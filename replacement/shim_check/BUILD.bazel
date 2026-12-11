@@ -182,7 +182,7 @@ filegroup(
 
 haskell_library(
     name = "shim-catalog",
-    srcs = ["ShimCatalog.hs", "Coverage.hs", "LinkedReferences.hs", "BuildInventory.hs"],
+    srcs = ["ShimCatalog.hs", "Coverage.hs", "LinkedReferences.hs", "BuildInventory.hs", "StockEntries.hs"],
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
         "//emulation:case-sha256",
@@ -218,6 +218,26 @@ haskell_binary(
         "//host:filepath",
         "//host:host-support",
         "//host:text",
+    ],
+)
+
+# Regenerates replacement/stock-entries.json from the private stock images and the x70view index
+# (//tests:stock-entries-regeneration).
+haskell_binary(
+    name = "stock-entries",
+    srcs = ["StockEntriesMain.hs"],
+    main_file = "StockEntriesMain.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":shim-catalog",
+        "//emulation:case-sha256",
+        "//host/firmware:bank-allowlist",
+        "//host/firmware:stock-stack",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host:filepath",
+        "//host:host-support",
     ],
 )
 

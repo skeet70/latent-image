@@ -17,6 +17,7 @@ import Data.Word (Word32)
 import qualified Emulation.Sha256 as SHA
 import qualified FujiAF.Host as H
 import qualified LinkedReferences
+import StockEntries (StockEntries (..), entryAddress, hexValue, inCode)
 import System.Directory (doesFileExist, listDirectory)
 import System.FilePath ((</>), isAbsolute, splitDirectories)
 
@@ -37,14 +38,18 @@ data EvidenceKind = Export | Import | Layout | Publication | RetainedEntry | Ref
 data Predicates = Predicates { callerClosure :: Truth, sameImageComparison :: Truth, directOwnedApi :: Truth } deriving (Eq, Show)
 data ComparisonReceipt = ComparisonReceipt ContractPath Digest Digest deriving (Eq, Show)
 data ComparisonProof = ComparisonProof ImageId Digest [UnitId] Predicates Bool deriving (Eq, Show)
-data Evidence = Evidence { evidenceImage :: Maybe ImageId, evidenceKind :: EvidenceKind, evidenceSymbols :: [SymbolName], evidenceAddresses :: [GuestAddress], evidenceTargets :: [GuestAddress], evidenceContract :: Maybe ContractPath, evidenceRequirement :: String, evidenceDispatchers :: [LinkedReferences.Dispatcher] } deriving (Eq, Show)
+data Evidence = Evidence { evidenceImage :: Maybe ImageId, evidenceKind :: EvidenceKind, evidenceSymbols :: [SymbolName], evidenceAddresses :: [GuestAddress], evidenceTargets :: [GuestAddress], evidenceContract :: Maybe ContractPath, evidenceRequirement :: String, evidenceDispatchers :: [LinkedReferences.Dispatcher], evidenceSiteExceptions :: [LinkedReferences.SiteException], evidenceCodeExceptions :: [CodeException] } deriving (Eq, Show)
+-- | The closed kinds of stock code address an image may reference without it being a function entry:
+-- the word after a guard's site (GuardContinuation address site), a patched site with its stock word
+-- (PatchSite address word), and a code word read as data (CodeAsData address).
+data CodeException = GuardContinuation Word32 Word32 | PatchSite Word32 Word32 | CodeAsData Word32 deriving (Eq, Show)
 data Row = Row { rowId :: ShimId, rowShim :: String, rowKind :: Kind, rowOther :: String, rowOwned :: Ownership, rowRemoval :: String, rowState :: ShimState, rowEvidence :: [Evidence], rowPredicates :: Predicates, rowComparison :: Maybe ComparisonReceipt, rowConsumers :: [UnitId] } deriving (Eq, Show)
 data Unit = Unit { unitId :: UnitId, unitSummary :: String, unitClass :: UnitClass, unitRows :: [Row] } deriving (Eq, Show)
 data PinnedArtifact = PinnedArtifact ContractPath Digest deriving (Eq, Show)
 data Image = Image { imageId :: ImageId, imageElf :: ContractPath, imageUnits :: [UnitId], imageClass :: ImageClass, imageContracts :: [ContractPath], imageExports :: [SymbolName], imageImports :: [SymbolName], imageExpected :: Maybe Digest, imageQualified :: [PinnedArtifact] } deriving (Eq, Show)
 data ReferenceArtifact = ReferenceArtifact ImageId [UnitId] ContractPath String deriving (Eq, Show)
 data Manifest = Manifest [Image] [ReferenceArtifact] deriving (Eq, Show)
-data ErrorCode = MissingDeclaration | MissingExport | UnexpectedImport | StaleArtifact | FalseRemoval | ContradictorySeam | UnboundSeam | InvalidCatalog | MissingArtifact deriving (Eq, Show)
+data ErrorCode = MissingDeclaration | MissingExport | UnexpectedImport | StaleArtifact | FalseRemoval | ContradictorySeam | UnboundSeam | InvalidCatalog | MissingArtifact | UnverifiedStockEntry deriving (Eq, Show)
 data Refusal = Refusal ErrorCode String deriving (Eq, Show)
 data RowOutcome = RowOutcome ShimId Truth ShimState deriving (Eq, Show)
 data ImageOutcome = ImageOutcome ImageId Digest [RowOutcome] deriving (Eq, Show)
@@ -101,7 +106,25 @@ instance FromJSON ComparisonProof where
     version <- o .: "schema" :: Parser Int
     unless (version == 1) (fail "unsupported comparison proof")
     ComparisonProof <$> o .: "image" <*> o .: "image_sha256" <*> o .: "compared_units" <*> o .: "predicates" <*> o .: "accepted"
-instance FromJSON Evidence where parseJSON = withObject "evidence" $ \o -> Evidence <$> o .:? "image" <*> o .: "kind" <*> o .:? "symbols" .!= [] <*> o .:? "addresses" .!= [] <*> o .:? "retained_targets" .!= [] <*> o .:? "contract" <*> o .: "requirement" <*> (mapM dispatcher =<< o .:? "dispatchers" .!= [])
+instance FromJSON Evidence where parseJSON = withObject "evidence" $ \o -> Evidence <$> o .:? "image" <*> o .: "kind" <*> o .:? "symbols" .!= [] <*> o .:? "addresses" .!= [] <*> o .:? "retained_targets" .!= [] <*> o .:? "contract" <*> o .: "requirement" <*> (mapM dispatcher =<< o .:? "dispatchers" .!= []) <*> (mapM siteException =<< o .:? "site_exceptions" .!= []) <*> (mapM codeException =<< o .:? "code_exceptions" .!= [])
+
+-- | `{"site", "word", "reading"}`: a dispatcher call the rules refuse, bound to its instruction word.
+siteException :: Value -> Parser LinkedReferences.SiteException
+siteException = withObject "site exception" $ \o -> LinkedReferences.SiteException <$> (o .: "site" >>= hexValue) <*> (o .: "word" >>= hexValue) <*> (o .: "reading" >>= nonempty "site exception reading")
+
+codeException :: Value -> Parser CodeException
+codeException = withObject "code exception" $ \o -> do
+  kind <- o .: "kind" :: Parser Text
+  case kind of
+    "guard-continuation" -> GuardContinuation <$> (o .: "address" >>= hexValue) <*> (o .: "site" >>= hexValue)
+    "patch-site" -> PatchSite <$> (o .: "address" >>= hexValue) <*> (o .: "old_word" >>= hexValue)
+    "code-as-data" -> CodeAsData <$> (o .: "address" >>= hexValue)
+    _ -> fail "code exception kind must be guard-continuation, patch-site or code-as-data"
+
+exceptionAddress :: CodeException -> Word32
+exceptionAddress (GuardContinuation address _) = address
+exceptionAddress (PatchSite address _) = address
+exceptionAddress (CodeAsData address) = address
 
 -- | A dispatcher declaration `{"symbol", "register", "class"}`, the class one of `constant-target`,
 -- `owned-target`, `kernel-slot` (with `"content_check"`: where the owed slot content check is
@@ -225,12 +248,12 @@ validateCatalog units (Manifest images references) = do
 require :: Bool -> ErrorCode -> String -> Either Refusal ()
 require yes code detail = unless yes (Left (Refusal code detail))
 
-checkImage :: [Unit] -> Image -> Digest -> E.Elf -> Either Refusal ImageOutcome
-checkImage units image digest elf = do
+checkImage :: StockEntries -> [Unit] -> Image -> Digest -> E.Elf -> Either Refusal ImageOutcome
+checkImage stock units image digest elf = do
   case imageExpected image of
     Just expected -> require (expected == digest) StaleArtifact (show (imageId image))
     Nothing -> Left (Refusal StaleArtifact ("missing expected identity: " ++ show (imageId image)))
-  (linkedReferences,constantTargets) <- referenceTargets (concatMap (evidenceDispatchers . snd) active) elf
+  (linkedReferences,constantTargets) <- referenceTargets (concatMap (evidenceDispatchers . snd) active) (concatMap (evidenceSiteExceptions . snd) active) elf
   forM_ (imageExports image) $ \name -> require (exported name) MissingExport (show (imageId image,name))
   forM_ actualImports $ \name -> do
     require (name `elem` imageImports image) UnexpectedImport (show (imageId image,name))
@@ -258,7 +281,7 @@ checkImage units image digest elf = do
   -- A reference may name an absolute import declared by its family or a layout label this image defines and its own
   -- publication rows declare: a linker end label such as a BSS endpoint lies one past its allocated section.
   let published = S.fromList [name | (_,evidence) <- active, evidenceKind evidence == Publication, name <- evidenceSymbols evidence]
-      declaredTargets = S.fromList (concatMap (evidenceTargets . snd) active
+      declaredTargets = S.fromList (concatMap (evidenceTargets . snd) active ++ map (GuestAddress . exceptionAddress) exceptions
         ++ [GuestAddress (E.symbolValue symbol) | symbol <- E.globalSymbols elf, E.symbolSection symbol == E.Absolute, SymbolName (E.symbolName symbol) `elem` imageImports image, S.member (SymbolName (E.symbolName symbol)) declared]
         ++ [GuestAddress (E.symbolValue symbol) | symbol <- E.globalSymbols elf, E.symbolSection symbol `notElem` [E.Undefined,E.Absolute], S.member (SymbolName (E.symbolName symbol)) published])
   let unexpected = [target | target@(GuestAddress address) <- S.toList linkedReferences, not (allocated address || S.member target declaredTargets)]
@@ -267,6 +290,18 @@ checkImage units image digest elf = do
   -- merely an address inside the image.
   let undeclaredDispatch = [target | target <- S.toList constantTargets, not (S.member target declaredTargets)]
   require (null undeclaredDispatch) UnexpectedImport (show (imageId image,"constant-target dispatcher" :: String,undeclaredDispatch))
+  -- The range rule: a stock code address this image references, or a row declares, is a verified stock entry or one
+  -- of the closed exceptions, each checked against the stock words the entries file carries.
+  let entries = S.fromList (map entryAddress (entriesEntries stock))
+      stockWords = M.fromList (entriesWords stock)
+      excepted = S.fromList (map exceptionAddress exceptions)
+      stockCode = [address | GuestAddress address <- S.toList linkedReferences ++ concatMap (evidenceTargets . snd) active, not (allocated address), inCode stock address]
+      unverified = S.toList (S.fromList [address | address <- stockCode, not (S.member address entries || S.member address excepted)])
+  require (null unverified) UnverifiedStockEntry (show (imageId image,map LinkedReferences.hex unverified))
+  forM_ exceptions $ \exception -> require (case exception of
+      GuardContinuation address site -> address == site + 4 && M.member address stockWords && M.member site stockWords
+      PatchSite address word -> M.lookup address stockWords == Just word
+      CodeAsData address -> inCode stock address && M.member address stockWords) UnverifiedStockEntry (show (imageId image,exception))
   forM_ [(row,evidence) | unit <- units, unitId unit `elem` imageUnits image, row <- unitRows unit, evidence <- rowEvidence row, evidenceKind evidence == Reference] $ \(row,evidence) ->
     forM_ (evidenceSymbols evidence) $ \name -> require (not (M.member name symbols)) ContradictorySeam (show (rowId row,imageId image,name))
   pure (ImageOutcome (imageId image) digest [RowOutcome (rowId row) (removalTruth (rowPredicates row)) (rowState row) | row <- participating])
@@ -279,12 +314,13 @@ checkImage units image digest elf = do
     actualImports = [SymbolName (E.symbolName symbol) | symbol <- E.globalSymbols elf, E.symbolSection symbol `elem` [E.Undefined,E.Absolute], not (null (E.symbolName symbol))]
     participating = [row | unit <- units, unitId unit `elem` imageUnits image, row <- unitRows unit, any ((== Just (imageId image)) . evidenceImage) (rowEvidence row)]
     active = [(row,evidence) | row <- participating, evidence <- rowEvidence row, evidenceImage evidence == Just (imageId image)]
+    exceptions = concatMap (evidenceCodeExceptions . snd) active
     rustItem text = any (`isPrefixOf` text) ["_R","_ZN"]
     allocated = LinkedReferences.allocatedAddress elf
     forM_ = flip mapM_
 
-referenceTargets :: [LinkedReferences.Dispatcher] -> E.Elf -> Either Refusal (S.Set GuestAddress, S.Set GuestAddress)
-referenceTargets dispatchers elf = either (Left . Refusal UnboundSeam) (\(references,constants) -> Right (S.map GuestAddress references,S.map GuestAddress constants)) (LinkedReferences.linkedReferences dispatchers [] elf)
+referenceTargets :: [LinkedReferences.Dispatcher] -> [LinkedReferences.SiteException] -> E.Elf -> Either Refusal (S.Set GuestAddress, S.Set GuestAddress)
+referenceTargets dispatchers exceptions elf = either (Left . Refusal UnboundSeam) (\(references,constants) -> Right (S.map GuestAddress references,S.map GuestAddress constants)) (LinkedReferences.linkedReferences dispatchers exceptions elf)
 
 checkAll :: FilePath -> [Unit] -> Manifest -> IO (Either Refusal [ImageOutcome])
 checkAll root = checkAllWithBuildRoot root root
@@ -294,6 +330,9 @@ checkAllWithBuildRoot buildRoot root units manifest@(Manifest images references)
   Left refusal -> pure (Left refusal)
   Right () -> do
     inventory <- I.discover buildRoot
+    let stockPath = root </> "replacement/stock-entries.json"
+    stockExists <- doesFileExist stockPath
+    stock <- if stockExists then Right <$> readJson stockPath else pure (Left (Refusal MissingArtifact stockPath))
     let inventoryCheck = do
           mapM_ (\(I.InventoryUnit owner) -> require (UnitId owner `elem` map unitId units) MissingDeclaration ("firmware build unit: " ++ owner)) (I.firmwareUnits inventory)
           mapM_ (\(I.InventoryImage target) -> require (ImageId target `elem` map imageId images) MissingDeclaration ("Root composition input: " ++ target)) (I.rootImages inventory)
@@ -315,7 +354,8 @@ checkAllWithBuildRoot buildRoot root units manifest@(Manifest images references)
           sequence_ rowChecks
           sequence_ comparisons
           elf <- either (Left . Refusal InvalidCatalog) Right (E.parseElf bytes)
-          checkImage units image digest elf
+          entries <- stock
+          checkImage entries units image digest elf
     pure (inventoryCheck >> sequence_ referenceChecks >> sequence_ referenceRows >> sequence checks)
   where
     resolve (ContractPath path) = root </> path
@@ -352,10 +392,11 @@ inspectArtifacts root units (Manifest images _) = do
     let ContractPath path = imageElf image
         ImageId target = imageId image
         dispatchers = [d | unit <- units, row <- unitRows unit, evidence <- rowEvidence row, evidenceImage evidence == Just (imageId image), d <- evidenceDispatchers evidence]
+        exceptions = [e | unit <- units, row <- unitRows unit, evidence <- rowEvidence row, evidenceImage evidence == Just (imageId image), e <- evidenceSiteExceptions evidence]
     bytes <- readInput (256*1024*1024) (root </> path)
     elf <- either H.failH pure (E.parseElf bytes)
-    references <- either (H.failH . show) pure (fst <$> referenceTargets [] elf)
-    dispatch <- either H.failH pure (LinkedReferences.dispatchAnalysis dispatchers [] elf)
+    references <- either (H.failH . show) pure (fst <$> referenceTargets [] [] elf)
+    dispatch <- either H.failH pure (LinkedReferences.dispatchAnalysis dispatchers exceptions elf)
     let Digest digest = digestBytes bytes
     pure (object ["image" .= target,"sha256" .= digest,"symbols" .= map symbolReport (E.elfSymbols elf),"global_symbols" .= map E.symbolName (E.globalSymbols elf),"reference_targets" .= [address | GuestAddress address <- S.toList references],"external_targets" .= [address | GuestAddress address <- S.toList references, not (LinkedReferences.allocatedAddress elf address)],"dispatch" .= dispatchReport dispatch])
   pure (object ["admission_performed" .= False,"artifacts" .= artifacts])

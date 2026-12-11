@@ -11,6 +11,7 @@ module StockEntries
   , inCode
   , render
   , hexWord
+  , hexValue
   ) where
 
 import Control.Monad (unless)
@@ -36,8 +37,8 @@ inCode stock address = any (\r -> rangeStart r <= address && address < rangeEnd 
 hexWord :: Word32 -> String
 hexWord value = "0x" ++ let digits = showHex value "" in replicate (8 - length digits) '0' ++ digits
 
-address :: Value -> Parser Word32
-address = withText "hex word" $ \text -> case unpack text of
+hexValue :: Value -> Parser Word32
+hexValue = withText "hex word" $ \text -> case unpack text of
   '0':'x':digits | length digits == 8, [(value,"")] <- readHex digits -> pure value
   _ -> fail "a word is 0x and eight hex digits"
 
@@ -49,10 +50,10 @@ instance FromJSON StockEntries where
     StockEntries <$> provenance .: "generator" <*> provenance .: "decomp_commit" <*> (mapM source =<< provenance .: "images")
       <*> (mapM range =<< o .: "code_ranges") <*> (mapM entry =<< o .: "entries") <*> (mapM word =<< o .: "words")
     where
-      source = withObject "source" $ \s -> Source <$> s .: "path" <*> (s .: "base" >>= address) <*> s .: "sha256"
-      range = withObject "code range" $ \r -> CodeRange <$> r .: "section" <*> (r .: "start" >>= address) <*> (r .: "end" >>= address)
-      entry = withObject "entry" $ \e -> Entry <$> (e .: "address" >>= address) <*> e .: "name" <*> e .: "c" <*> (e .: "size" >>= address) <*> e .: "sha256" <*> e .: "stack_words"
-      word = withObject "word" $ \w -> (,) <$> (w .: "address" >>= address) <*> (w .: "word" >>= address)
+      source = withObject "source" $ \s -> Source <$> s .: "path" <*> (s .: "base" >>= hexValue) <*> s .: "sha256"
+      range = withObject "code range" $ \r -> CodeRange <$> r .: "section" <*> (r .: "start" >>= hexValue) <*> (r .: "end" >>= hexValue)
+      entry = withObject "entry" $ \e -> Entry <$> (e .: "address" >>= hexValue) <*> e .: "name" <*> e .: "c" <*> (e .: "size" >>= hexValue) <*> e .: "sha256" <*> e .: "stack_words"
+      word = withObject "word" $ \w -> (,) <$> (w .: "address" >>= hexValue) <*> (w .: "word" >>= hexValue)
 
 -- | One line per code range, entry and word, so a regeneration diff names what moved.
 render :: StockEntries -> L.ByteString

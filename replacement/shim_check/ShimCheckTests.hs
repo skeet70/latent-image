@@ -14,6 +14,7 @@ import qualified LinkedReferences as D
 import Data.Word (Word32, Word8)
 import qualified FujiAF.Host as H
 import ShimCatalog
+import StockEntries (hexWord)
 import System.Directory (createDirectoryIfMissing, removeDirectoryRecursive)
 import System.FilePath ((</>))
 import System.IO.Error (tryIOError)
@@ -23,7 +24,7 @@ main = H.withTemporary "shim-check-behavior" $ \root -> do
   let bytes = fixture [("xm1_fixture",1)]
       digest = digestBytes bytes
       image = Image (ImageId "//fixture:image") (ContractPath "fixture.elf") [UnitId "fixture"] Production [] [SymbolName "xm1_fixture"] [] (Just digest) []
-      evidence = Evidence (Just (imageId image)) Export [SymbolName "xm1_fixture"] [] [] Nothing "retained caller enters the linked fixture export" []
+      evidence = Evidence (Just (imageId image)) Export [SymbolName "xm1_fixture"] [] [] Nothing "retained caller enters the linked fixture export" [] [] []
       pending = Predicates Unestablished Unestablished Unestablished
       row = Row (ShimId "fixture-entry") "fixture export" StockExport "retained caller" Owned "all callers use the direct owned entry" Required [evidence] pending Nothing []
       unit = Unit (UnitId "fixture") "Synthetic behavioral fixture, not firmware evidence." LinkedUnit [row]
@@ -33,6 +34,7 @@ main = H.withTemporary "shim-check-behavior" $ \root -> do
       withRow replacement = [unit {unitRows = [replacement]}]
       fixtureDirectory = root </> "replacement/fixture"
   createDirectoryIfMissing True fixtureDirectory
+  writeEntries root [] [] []
   writeFile (fixtureDirectory </> "BUILD.bazel") "xm1_rust_elf(name = \"image\", asm_srcs = [\"entry.S\"])\n"
   writeFile (fixtureDirectory </> "entry.S") ""
   B.writeFile (root </> "fixture.elf") bytes
@@ -109,7 +111,7 @@ main = H.withTemporary "shim-check-behavior" $ \root -> do
   expect FalseRemoval (run [unit {unitRows = [row,removedRow {rowEvidence = [evidence]}]},caller] (Manifest [joined] []))
   B.writeFile (root </> "comparison.json") "{}"
   expect StaleArtifact (run [unit {unitRows = [row,removedRow]},caller] (Manifest [joined] []))
-  let nonlinked = row {rowEvidence = [Evidence Nothing Reference [] [] [] (Just (ContractPath "fixture.ld")) "no linked production artifact exists" []]}
+  let nonlinked = row {rowEvidence = [Evidence Nothing Reference [] [] [] (Just (ContractPath "fixture.ld")) "no linked production artifact exists" [] [] []]}
       referenceUnit = unit {unitClass = ReferenceUnit,unitRows = [nonlinked]}
   referenceResult <- run [referenceUnit] (Manifest [] [ReferenceArtifact (ImageId "//fixture:reference") [UnitId "fixture"] (ContractPath "fixture.ld") "frozen reference-only fixture"])
   unless (referenceResult == Right []) (H.failH "nonlinked reference cannot masquerade as a checked image")
@@ -141,7 +143,7 @@ main = H.withTemporary "shim-check-behavior" $ \root -> do
     , regression "family export is local" MissingExport privateExportBytes [unit] image {imageExports = []}
     , regression "required export is absolute" MissingExport absoluteExportBytes [unit] image {imageImports = [SymbolName "xm1_fixture"]}
     , regression "family export is absolute" MissingExport absoluteExportBytes [unit] image {imageExports = [],imageImports = [SymbolName "xm1_fixture"]}
-    , regression "linked symbol claimed reference-only" ContradictorySeam bytes [unit {unitRows = [row,nonlinked {rowId = ShimId "false-reference",rowEvidence = [Evidence Nothing Reference [SymbolName "xm1_fixture"] [] [] (Just (ContractPath "fixture.ld")) "this entry is claimed absent" []]}]}] image
+    , regression "linked symbol claimed reference-only" ContradictorySeam bytes [unit {unitRows = [row,nonlinked {rowId = ShimId "false-reference",rowEvidence = [Evidence Nothing Reference [SymbolName "xm1_fixture"] [] [] (Just (ContractPath "fixture.ld")) "this entry is claimed absent" [] [] []]}]}] image
     ]
   B.writeFile (root </> "fixture.elf") untypedBytes
   declaredUntyped <- run [unit] (Manifest [image {imageExpected = Just (digestBytes untypedBytes)}] [])
@@ -283,11 +285,46 @@ main = H.withTemporary "shim-check-behavior" $ \root -> do
   unless (isRight fromDeclaredField) (H.failH ("a callback loaded from its declared field should be admitted: " ++ show fromDeclaredField))
   expectDispatch UnboundSeam "refused-call:0x00001008" (dispatching (callback []) (callbackSymbols []) (fromField [8]) [])
   expectDispatch UnboundSeam "refused-call:0x0000100c" (dispatching (callback store) (callbackSymbols store) (fromField [4]) [])
+  -- A site exception takes a call the rules refuse while the site holds its declared word.
+  let excepting word = do
+        let elfBytes = fixtureWithSymbols (constantCall 0xe59d0000 0x2000) constantSymbols
+        B.writeFile (root </> "fixture.elf") elfBytes
+        run (withRow row {rowEvidence = [evidence,retained {evidenceSymbols = [SymbolName "xm1_fixture"],evidenceTargets = [],evidenceDispatchers = constantTarget,evidenceSiteExceptions = [D.SiteException 0x100c word "a word read from the stack"]}]}) (Manifest [image {imageExpected = Just (digestBytes elfBytes)}] [])
+  excepted <- excepting (branch True 0x100c 0x1000)
+  unless (isRight excepted) (H.failH ("a declared site exception bound to its word should be admitted: " ++ show excepted))
+  expectDispatch UnboundSeam "refused-call:0x0000100c" (excepting 0xe1a00000)
+  -- The range rule: stock code in [0x2000, 0x4000) holds one verified entry, 0x2000, and the words at 0x3000-0x3004.
+  writeEntries root [(0x2000,0x4000)] [0x2000] [(0x3000,0xe92d4010),(0x3004,0xe1a00000)]
+  let ranged literal targets exceptions = do
+        let elfBytes = fixtureWithSymbols (constantCall literalLoad literal) constantSymbols
+        B.writeFile (root </> "fixture.elf") elfBytes
+        run (withRow row {rowEvidence = [evidence,retained {evidenceSymbols = [SymbolName "xm1_fixture"],evidenceTargets = map GuestAddress targets,evidenceDispatchers = constantTarget,evidenceCodeExceptions = exceptions}]}) (Manifest [image {imageExpected = Just (digestBytes elfBytes)}] [])
+  verified <- ranged 0x2000 [0x2000] []
+  unless (isRight verified) (H.failH ("a verified stock entry should be admitted: " ++ show verified))
+  expectDispatch UnverifiedStockEntry "0x00003000" (ranged 0x3000 [0x3000] [])
+  asData <- ranged 0x3000 [] [CodeAsData 0x3000]
+  unless (isRight asData) (H.failH ("a code word read as data with its stock word should be admitted: " ++ show asData))
+  expect UnverifiedStockEntry (ranged 0x3008 [] [CodeAsData 0x3008])
+  continuation <- ranged 0x3004 [] [GuardContinuation 0x3004 0x3000]
+  unless (isRight continuation) (H.failH ("the word after a guard's site should be admitted: " ++ show continuation))
+  expect UnverifiedStockEntry (ranged 0x3004 [] [GuardContinuation 0x3004 0x2ffc])
+  patched <- ranged 0x3000 [] [PatchSite 0x3000 0xe92d4010]
+  unless (isRight patched) (H.failH ("a patch site with its stock word should be admitted: " ++ show patched))
+  expect UnverifiedStockEntry (ranged 0x3000 [] [PatchSite 0x3000 0xe1a00000])
   putStrLn "shim checker behavioral admission and refusal cases passed"
 
 refusalCode :: Either Refusal a -> Maybe ErrorCode
 refusalCode (Left (Refusal code _)) = Just code
 refusalCode (Right _) = Nothing
+
+-- | A stock-entries file at the fixture root: code ranges, verified entries and stock words.
+writeEntries :: FilePath -> [(Word32,Word32)] -> [Word32] -> [(Word32,Word32)] -> IO ()
+writeEntries root ranges entries stockWords = L.writeFile (root </> "replacement/stock-entries.json") (encode (object
+  [ "schema" .= (1 :: Int)
+  , "provenance" .= object ["generator" .= ("fixture" :: String), "decomp_commit" .= ("none" :: String), "images" .= ([] :: [String])]
+  , "code_ranges" .= [object ["section" .= ("fixture" :: String), "start" .= hexWord a, "end" .= hexWord b] | (a,b) <- ranges]
+  , "entries" .= [object ["address" .= hexWord a, "name" .= ("fixture" :: String), "c" .= ("exact" :: String), "size" .= hexWord 4, "sha256" .= replicate 64 '0', "stack_words" .= (4 :: Int)] | a <- entries]
+  , "words" .= [object ["address" .= hexWord a, "word" .= hexWord w] | (a,w) <- stockWords] ]))
 
 fixture :: [(String,Word32)] -> B.ByteString
 fixture functions = fixtureWithBindings [(name,sectionIndex,0x12) | (name,sectionIndex) <- functions]
