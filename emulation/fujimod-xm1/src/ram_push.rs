@@ -1406,9 +1406,6 @@ impl Server {
             None => machine.traces.arm(&machine.session, sites)?,
         }
         machine.traces.stop_labels = [RENDEZVOUS_LOCKED.to_owned()].into();
-        if !requested.is_empty() {
-            self.bridge.enable_keepalive();
-        }
         Ok(count)
     }
 
@@ -2229,7 +2226,6 @@ impl Server {
             "transfer_profile": self.bridge.profile,
             "request_profile": self.requests,
             "rendezvous_activity": self.bridge.rendezvous,
-            "keepalive_inputs": self.bridge.keepalive_inputs,
             // Written from `Contexts` by `write_receipt`.
             "contexts": Value::Null,
             "modal_observation": self.bridge.machine.traces.modal_observation_report(),
@@ -4230,17 +4226,24 @@ mod tests {
     }
 
     /// A program that passes the four rendezvous trace sites once, at the given controller-74 state,
-    /// with the input scanner registered over disjoint calibrated key intervals and the dial-push row bound.
+    /// with the inputs bound as `bind_inputs` binds them.
     fn rendezvous_server(top_state: u16, rendezvous: RendezvousInputs) -> Server {
-        const CALIBRATION: u64 = 0x00a0_0000;
         let mut server = server_with(&[0xe1a0_0000, 0xe1a0_0000, 0xe1a0_0000, 0xe1a0_0000, 0xeaff_fffe], rendezvous);
         server.handle(request(json!({"command": "trace-sites", "sites": {
             "0x00000000": "rendezvous-locked", "0x00000004": "cpu0-window-exit",
             "0x00000008": "cpu1-window-exit", "0x0000000c": "query-callback-result"}}))).unwrap();
+        server.bridge.machine.session.board.write_physical(0x0146_761c, &top_state.to_le_bytes()).unwrap();
+        bind_inputs(&server);
+        server
+    }
+
+    /// Registers the input scanner over disjoint calibrated key intervals and binds the dial-push row, so a press of
+    /// any key the bridge drives is admitted.
+    fn bind_inputs(server: &Server) {
+        const CALIBRATION: u64 = 0x00a0_0000;
         let machine = &server.bridge.machine;
         let (firmware, board) = (&machine.document.firmware, &machine.session.board);
         let row = |row: u64| firmware.key_table.base.0 + row * firmware.key_table.row_bytes;
-        board.write_physical(0x0146_761c, &top_state.to_le_bytes()).unwrap();
         board.write_physical(firmware.scanner_registered.0, &1u32.to_le_bytes()).unwrap();
         board.write_physical(firmware.calibration_pointer.0, &(CALIBRATION as u32).to_le_bytes()).unwrap();
         for (index, binding) in firmware.keys.iter().enumerate() {
@@ -4262,7 +4265,6 @@ mod tests {
         record[12..16].copy_from_slice(&(u32::from(dial.port) << 16 | u32::from(dial.pin)).to_le_bytes());
         record[0x12..0x14].copy_from_slice(&u16::from(dial.pressed_high).to_le_bytes());
         board.write_physical(row(dial.row), &record).unwrap();
-        server
     }
 
     /// Every GPIO pad level and ADC sample the bridge drives.
@@ -4293,7 +4295,7 @@ mod tests {
         let before = inputs(&server);
         server.bridge.advance(100).unwrap();
         assert!(server.bridge.rendezvous_active());
-        // The keepalive press returns with its release applied to the pads the guest reads, before the rendezvous hold ends.
+        // The dial push returns with its release applied to the pads the guest reads, before the rendezvous hold ends.
         assert_eq!(inputs(&server), before);
         server.bridge.release_rendezvous().unwrap();
         assert!(!server.bridge.rendezvous_active());
@@ -4308,6 +4310,37 @@ mod tests {
         assert_eq!(release["pressed_at_request"], true, "{activity}");
         assert_eq!(release["applied_instructions"], release["requested_instructions"], "{activity}");
         assert!(server.bridge.machine.session.board.now() - activity[0]["latched_tick"].as_u64().unwrap() >= 180 * TICKS_PER_MS);
+    }
+
+    /// An emulator session carries no stimulus the body would not receive: with trace sites armed, ff80 transfers
+    /// deliver no input of their own. The guest ORs every change of GPIO port 0's input-status word (shutter S1 and
+    /// S2 on pins 2 and 3, the sub-command dial push on pin 10) into r4, so r4 holds exactly the pins it saw move.
+    #[test]
+    fn a_traced_session_moves_only_its_requested_inputs() {
+        let mut server = server(&[
+            0xe59f_0014, // ldr r0, =0xfff89014
+            0xe590_1000, // ldr r1, [r0]
+            0xe3a0_4000, // mov r4, #0
+            0xe590_2000, // ldr r2, [r0]
+            0xe022_3001, // eor r3, r2, r1
+            0xe184_4003, // orr r4, r4, r3
+            0xeaff_fffb, // b the second load
+            0xfff8_9014,
+        ]);
+        server.handle(request(json!({"command": "trace-sites", "sites": {"0x00000100": "unreached"}}))).unwrap();
+        bind_inputs(&server);
+        server.bridge.advance(1_000).unwrap();
+        for _ in 0..96 {
+            let refused = server.handle(request(json!({"command": "transfer", "transfer": "bulk-out", "endpoint": 3, "bytes": ""})));
+            assert!(refused.unwrap_err().contains("bulk OUT endpoint 2"));
+        }
+        let moved = |server: &Server| server.bridge.machine.session.board
+            .read_register(0, fujimod_emulator_cpu::Register::Arm32(fujimod_emulator_cpu::arm::Register::R(4))).unwrap();
+        server.bridge.advance(1_000).unwrap();
+        assert_eq!(moved(&server), 0);
+        server.handle(request(json!({"command": "shutter-sequence"}))).unwrap();
+        assert_eq!(moved(&server), 1 << 2 | 1 << 3);
+        assert_eq!(server.key_log.len(), 1);
     }
 
     #[test]
