@@ -734,6 +734,7 @@
     },
     {
       "id": "//replacement/first_stage:first-stage-fixed-image",
+      "range_rule": "enforced",
       "elf": "replacement/first_stage/first-stage-fixed-image.elf",
       "units": [
         "first_stage"
@@ -1896,6 +1897,7 @@
     },
     {
       "id": "//replacement/rtos_platform:platform-a",
+      "range_rule": "enforced",
       "elf": "replacement/rtos_platform/platform-a.elf",
       "units": [
         "rtos_cyclic",
@@ -1958,6 +1960,7 @@
     },
     {
       "id": "//replacement/rtos_platform:platform-b",
+      "range_rule": "enforced",
       "elf": "replacement/rtos_platform/platform-b.elf",
       "units": [
         "rtos_cyclic",

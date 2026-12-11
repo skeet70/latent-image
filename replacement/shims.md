@@ -28,7 +28,7 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/display_scanout:display-scanout` | Production | display_scanout | 4 | reported |
 | `//replacement/display_scanout:display-scanout-panel` | Production | display_scanout | 4 | reported |
 | `//replacement/exif_writer:exif-writer-image` | Production | exif_writer | 3 | reported |
-| `//replacement/first_stage:first-stage-fixed-image` | Production | first_stage | 7 | reported |
+| `//replacement/first_stage:first-stage-fixed-image` | Production | first_stage | 7 | enforced |
 | `//replacement/first_stage:first-stage-image` | Production | first_stage | 7 | reported |
 | `//replacement/fixed_image:probe-image` | Qualification | fixed_image | 5 | reported |
 | `//replacement/general_heap:general-heap-fixed-image` | Production | general_heap | 5 | reported |
@@ -60,8 +60,8 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/rtos_exception:exception-b` | Production | rtos_exception | 3 | reported |
 | `//replacement/rtos_irq_control:irq-a` | Production | rtos_irq_control | 2 | reported |
 | `//replacement/rtos_irq_control:irq-b` | Production | rtos_irq_control | 2 | reported |
-| `//replacement/rtos_platform:platform-a` | Production | rtos_cyclic, rtos_data_queue, rtos_fixed_pool, rtos_global_lock, rtos_irq_control, rtos_kernel_init, rtos_objects, rtos_own_first, rtos_platform, rtos_scheduler, rtos_semaphore, rtos_task_records, rtos_timer | 34 | reported |
-| `//replacement/rtos_platform:platform-b` | Production | rtos_cyclic, rtos_data_queue, rtos_fixed_pool, rtos_global_lock, rtos_irq_control, rtos_kernel_init, rtos_objects, rtos_own_first, rtos_platform, rtos_scheduler, rtos_semaphore, rtos_task_records, rtos_timer | 34 | reported |
+| `//replacement/rtos_platform:platform-a` | Production | rtos_cyclic, rtos_data_queue, rtos_fixed_pool, rtos_global_lock, rtos_irq_control, rtos_kernel_init, rtos_objects, rtos_own_first, rtos_platform, rtos_scheduler, rtos_semaphore, rtos_task_records, rtos_timer | 34 | enforced |
+| `//replacement/rtos_platform:platform-b` | Production | rtos_cyclic, rtos_data_queue, rtos_fixed_pool, rtos_global_lock, rtos_irq_control, rtos_kernel_init, rtos_objects, rtos_own_first, rtos_platform, rtos_scheduler, rtos_semaphore, rtos_task_records, rtos_timer | 34 | enforced |
 | `//replacement/saclac:saclac-image` | Production | display_scanout, executable_loading, file_service, menu_engine, modal_runtime, owned_menu, record_store, render_adapter, rtos_objects, saclac, saclac_interface, settings_storage | 46 | enforced |
 | `//replacement/save:save-owned` | Qualification | save | 6 | reported |
 | `//replacement/save_file_machine:save-file-machine-image` | Production | save_file_machine | 3 | reported |
