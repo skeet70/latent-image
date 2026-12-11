@@ -1271,6 +1271,26 @@ Scope: Emulated X-M1 1.50 DAT 43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26a
 
 <!-- /evidence-record E-RECORD-STORE-REBOOT-ATTACH-150 -->
 
+## Body B live view and lens cells
+
+Stock reads that bind the [emulator's live-view cadence](../emulation/README.md#on-fujimods-runtime) and the lens cells the C1 lens source tests.
+
+<!-- evidence-record E-BODY-B-LIVE-VIEW-POOL-150 -->
+
+E-BODY-B-LIVE-VIEW-POOL-150: On body B, stock X-M1 1.50 keeps the live-view output pool in HOLD at idle. In each of 16 samples one record is displayed (state 5) and records 3–6 are free (state 0), and the refill and completion counters at 0x01703080/0x01703084 differ by 0 to 1, so output completions keep up with input frames, one per frame. The displayed record moves among records [0,1,2], the buffers ["0x43386000","0x4342ec00","0x434d7800"]; stock uses only these three buffers. Input frames refill at 10.0013 fps with no lens (1147 refills in 114.69 s, 1199843 board ticks per frame at 12000000 ticks per second) and at 10.0076 fps with the Viltrox (294 refills in 29.38 s, 1199088 ticks per frame). The pipeline words blk+0x4414..+0x441c (0x01703048..0x01703050) read 99986 in every sample, and 99986 in the emulator's stock v3 RAM; what they hold is not established. That emulator run ends with record 3 displayed (pool states [2,0,6,5,3,0,0]), so it uses a fourth buffer.
+
+Scope: Stock X-M1 1.50 DAT 43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490 on body B, idle at the shooting screen, read-only read-ram plan d9c77876b9932cd2752e071292b7b57c973d374429286276211f0ccf30219f1b: 4 + 8 samples in one battery-out boot with no lens and the body cap on, and 4 in one power-switch boot with a Viltrox 28mm mounted; consecutive samples 9.14–9.9 s apart (mean 9.57 s). A sample's time is the host clock of its counter read in the read-ram journal, whose digests match the read windows; rates average over the interval between reads and do not resolve per-frame order. The emulator comparison is C1Emu's stock session on scenario v3 on the frame-edge-corrected engine, RAM at finish.
+
+<!-- /evidence-record E-BODY-B-LIVE-VIEW-POOL-150 -->
+
+<!-- evidence-record E-BODY-B-LENS-CELLS-150 -->
+
+E-BODY-B-LENS-CELLS-150: On body B, stock X-M1 1.50's lens cells separate the two states in every sample: 0x009504d4, 0x00950508, 0x0095e1d4 and bit 24 of 0x0094f8bc read 0/0/0/0 in all 12 no-lens samples (body cap on) and 1/0/1/1 in all 4 samples with a Viltrox 28mm mounted. The word at 0x00828230 reads 2 without the lens and 2 with it, so it does not tell them apart and is not lens evidence. The emulator's stock v3 RAM, lens detect deasserted, reads 0/0/0/0 and 2 there.
+
+Scope: Stock X-M1 1.50 DAT 43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490 on body B, read-only read-ram plan d9c77876b9932cd2752e071292b7b57c973d374429286276211f0ccf30219f1b, at the idle shooting screen after boot: no lens with the body cap on in one battery-out boot, the Viltrox in one power-switch boot. The emulator comparison is C1Emu's stock session on scenario v3, RAM at finish.
+
+<!-- /evidence-record E-BODY-B-LENS-CELLS-150 -->
+
 ## Authoritative references
 
 | Question | Home |
