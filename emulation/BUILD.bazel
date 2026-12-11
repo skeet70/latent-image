@@ -294,6 +294,79 @@ haskell_test(
     ],
 )
 
+haskell_library(
+    name = "lens-detect-lib",
+    srcs = ["Emulation/LensDetect.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    src_strip_prefix = ".",
+    deps = [
+        "//host:aeson",
+        "//host:base",
+        "//host:vector",
+    ],
+)
+
+haskell_test(
+    name = "lens-detect-tests",
+    size = "small",
+    srcs = ["LensDetectTests.hs"],
+    args = ["$(rootpath fujimod-xm1/data/xm1-150.json)"],
+    data = ["fujimod-xm1/data/xm1-150.json"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":lens-detect-lib",
+        "//host:aeson",
+        "//host:base",
+        "//host:vector",
+    ],
+)
+
+haskell_library(
+    name = "body-scenario-lib",
+    srcs = ["Emulation/BodyScenario.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    src_strip_prefix = ".",
+    deps = [
+        ":lens-detect-lib",
+        "//host:aeson",
+        "//host:base",
+        "//host:scientific",
+        "//host:vector",
+    ],
+)
+
+haskell_test(
+    name = "body-scenario-tests",
+    size = "small",
+    srcs = ["BodyScenarioTests.hs"],
+    args = ["$(rootpath fujimod-xm1/data/xm1-150.json)"],
+    data = ["fujimod-xm1/data/xm1-150.json"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":body-scenario-lib",
+        ":lens-detect-lib",
+        "//host:aeson",
+        "//host:base",
+        "//host:vector",
+    ],
+)
+
+haskell_binary(
+    name = "c1-body-scenario",
+    srcs = ["C1BodyScenarioMain.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":body-scenario-lib",
+        ":fujimod-paths",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:directory",
+        "//host:filepath",
+        "//host:process",
+    ],
+)
+
 haskell_binary(
     name = "flash-boot-check",
     srcs = ["FlashBootCheck.hs"],
@@ -403,6 +476,7 @@ haskell_binary(
         ":emulator-slot-lib",
         ":flash-boot-route-lib",
         ":fujimod-paths",
+        ":lens-detect-lib",
         ":viewer-runtime-lib",
         "//host:aeson",
         "//host:base",
@@ -1043,7 +1117,10 @@ haskell_test(
 
 haskell_test(
     name = "fujimod-xm1-tests",
-    size = "medium",
+    # Board-time settles on the RAM-push suite's spinning synthetic guests take 24 instructions a tick: its
+    # snapshot-key rewind test runs two full 4,080 ms settles and 2,720 ms display waits (about 650 s).
+    # The RAM-push harness alone took 1,016 s on a loaded host, past "large"'s 900 s.
+    size = "enormous",
     srcs = ["FujimodXm1Tests.hs"],
     args = ["$(rootpath @lab_fujimod_xm1_tests//:test-manifest)"],
     data = [
@@ -1587,6 +1664,49 @@ haskell_binary(
     ],
 )
 
+haskell_library(
+    name = "key-press-options",
+    srcs = ["Emulation/KeyPressOptions.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = ["//host:base"],
+)
+
+haskell_test(
+    name = "key-press-options-tests",
+    size = "small",
+    srcs = ["KeyPressOptionsTests.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":key-press-options",
+        "//host:base",
+    ],
+)
+
+# The halt control: one key, the screen over time, then read-ram over the endpoint transport.
+haskell_binary(
+    name = "xm1-halt-read-e2e",
+    srcs = ["Xm1HaltReadE2E.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    tags = ["manual"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":composed-unit",
+        ":emulator-slot-lib",
+        ":emulator-usb",
+        ":fujimod-paths",
+        ":presentation-sites",
+        ":viewer-runtime-lib",
+        ":watch-observation",
+        "//host:aeson",
+        "//host:base",
+        "//host:containers",
+        "//host:bytestring",
+        "//host:directory",
+        "//host:filepath",
+        "//transport:camera-core",
+    ],
+)
+
 # press-key against the bridge's stock input stimulus on the FujiMod RAM-push
 # bridge (reports/key-press-injection.md).
 haskell_binary(
@@ -1597,9 +1717,12 @@ haskell_binary(
     tags = ["manual"],
     visibility = ["//visibility:public"],
     deps = [
+        ":key-press-options",
+        ":composed-unit",
         ":emulator-slot-lib",
         ":emulator-usb",
         ":fujimod-paths",
+        ":presentation-sites",
         ":viewer-runtime-lib",
         ":watch-observation",
         "//host:aeson",
@@ -1798,9 +1921,29 @@ sh_binary(
     visibility = ["//visibility:public"],
 )
 
+sh_binary(
+    name = "device-stores",
+    srcs = ["@lab_fujimod_xm1//:bin/fujimod-xm1-device-stores"],
+    visibility = ["//visibility:public"],
+)
+
 filegroup(
     name = "saclac-census-sites",
     srcs = ["saclac-census-sites.json"],
+    visibility = ["//visibility:public"],
+)
+
+# Checks a saclac census of live view at idle for one output and statistics
+# completion per frame; see README "Image pipeline completion cadence".
+sh_binary(
+    name = "image-cadence",
+    srcs = ["@lab_fujimod_xm1//:bin/fujimod-xm1-image-cadence"],
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "image-cadence-diagnostic",
+    srcs = ["image-cadence-diagnostic.json"],
     visibility = ["//visibility:public"],
 )
 

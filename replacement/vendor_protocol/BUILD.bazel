@@ -1,5 +1,5 @@
 load("@rules_haskell//haskell:defs.bzl", "haskell_binary", "haskell_test")
-load("//replacement/toolchain:rust.bzl", "xm1_rust_debuginfo_cmd")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_debuginfo_cmd", "xm1_rust_rlib_genrule")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -117,11 +117,12 @@ _ARM_FLAGS = " --target=armv7r-none-eabi -C panic=abort -C relocation-model=stat
 _ARM_FLAVOURS = [("", "arm"), ("-fixed-bank", "arm-fixed-bank")]
 
 [
-    genrule(
+    xm1_rust_rlib_genrule(
         name = "settings-core-arm" + suffix,
         srcs = _SETTINGS_SOURCES + [_ARM_RECORD + suffix, _ARM_VALIDATOR],
         outs = [out + "/libxm1_settings_storage_core.rlib"],
-        cmd = xm1_rust_debuginfo_cmd("$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-type=rlib --crate-name=xm1_settings_storage_core -C metadata=vendor --cfg settings_storage_library" + _ARM_FLAGS + " --extern record_store=$(location " + _ARM_RECORD + suffix + ") --extern area3_validator=$(location " + _ARM_VALIDATOR + ") $(location //replacement/settings_storage:src/lib.rs) -o $@"),
+        cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-type=rlib --crate-name=xm1_settings_storage_core -C metadata=vendor --cfg settings_storage_library" + _ARM_FLAGS + " --extern record_store=$(location " + _ARM_RECORD + suffix + ") --extern area3_validator=$(location " + _ARM_VALIDATOR + ") $(location //replacement/settings_storage:src/lib.rs) -o $@",
+        debuginfo = True,
         tools = ["@lab_xm1_rust//:bin/rustc"],
     )
     for suffix, out in _ARM_FLAVOURS
@@ -135,11 +136,12 @@ _ARM_LINK_PATHS = " ".join([" -L dependency=$$(dirname $(location " + dependency
 _ARM_FLAVOURED = [":settings-core-arm", _ARM_RECORD, _ARM_POWER, _ARM_POWER_APPLICATION]
 
 [
-    genrule(
+    xm1_rust_rlib_genrule(
         name = "core-arm" + suffix,
         srcs = ["lib.rs"] + _CORE_SOURCES + [dep + suffix if dep in _ARM_FLAVOURED else dep for dep in _ARM_DEPS] + _IRQ_SOURCES + _SCHEDULER_SOURCES,
         outs = [out + "/libxm1_vendor_protocol.rlib"],
-        cmd = xm1_rust_debuginfo_cmd(_UNPACK_CRYPTO["arm"] + "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-type=rlib --crate-name=xm1_vendor_protocol --cfg 'feature=\"stage\"' --cfg 'feature=\"bound-locks\"'" + _ARM_FLAGS + (_ARM_EXTERNS + _ARM_LINK_PATHS).replace(":settings-core-arm)", ":settings-core-arm" + suffix + ")").replace(_ARM_RECORD + ")", _ARM_RECORD + suffix + ")").replace(_ARM_POWER + ")", _ARM_POWER + suffix + ")").replace(_ARM_POWER_APPLICATION + ")", _ARM_POWER_APPLICATION + suffix + ")") + " $(location lib.rs) -o $@"),
+        cmd = _UNPACK_CRYPTO["arm"] + "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-type=rlib --crate-name=xm1_vendor_protocol --cfg 'feature=\"stage\"' --cfg 'feature=\"bound-locks\"'" + _ARM_FLAGS + (_ARM_EXTERNS + _ARM_LINK_PATHS).replace(":settings-core-arm)", ":settings-core-arm" + suffix + ")").replace(_ARM_RECORD + ")", _ARM_RECORD + suffix + ")").replace(_ARM_POWER + ")", _ARM_POWER + suffix + ")").replace(_ARM_POWER_APPLICATION + ")", _ARM_POWER_APPLICATION + suffix + ")") + " $(location lib.rs) -o $@",
+        debuginfo = True,
         tools = ["@lab_xm1_rust//:bin/rustc", "@lab_gnutar//:bin/tar"],
     )
     for suffix, out in _ARM_FLAVOURS

@@ -10,8 +10,11 @@ use fujimod_xm1::bridge::{read, sha256, write};
 use fujimod_xm1::checkpoint::{BootIdentity, PostBootReceipt, SHARED_STORE, post_boot};
 use fujimod_xm1::trace::{Hit, SiteRead, TaskCapture};
 use fujimod_xm1::guest::{GpioKey, ModeDialPosition, RouteKey, ShutterStage};
+use fujimod_xm1::image_pipeline::{self, ImagePipeline};
 use fujimod_xm1::machine::{Hold, KeyPulse, MENU_PULSE, Machine, RunOutcome, SCANNED_HOLD_TICKS, key_pulse};
+use fujimod_xm1::nand_image::CommittedImage;
 use fujimod_xm1::run::{self, RunDocument, ValidatedUpdate};
+use fujimod_xm1::sd_ram_image::{RamImage, Substitution};
 use fujimod_xm1::stimulus::{Deadline, Origin, StimulusClock, StimulusReceipt, Stimuli, TickSchedule};
 use serde::{Deserialize, Serialize, Serializer};
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,15 +29,18 @@ mod saclac_interface;
 mod saclac_retained_stack;
 mod time_interface;
 
-const CONTEXT_HIT_LIMIT: usize = 500_000;
+/// Pending-context hits one phase may log (context-traffic.jsonl); a one-boot session's route phase
+/// passes 500,000 in stock by its fourth stop, and the bound leaves room for about 50 s of board time.
+const CONTEXT_HIT_LIMIT: usize = 4_000_000;
 
-const USAGE: &str = "saclac-census --run RUN --update STOCK_DAT --boot-rom ROM --sites SITES --scenario prepare-boot|cold-boot|menu-route|half-press|shoot-without-lens|capture|playback|mode-dial [--steps STEPS] [--checkpoints ROOT] [--start reset|post-boot] [--stimulus-ticks SCHEDULE | --route-anchor ANCHORED_SCHEDULE [--cycle-route CYCLE_ROUTE]] [--context-interface CONTRACT] [--preparation-ticks BOOT_SCHEDULE] [--diagnostic DIAGNOSTIC] --output NEW_DIR | saclac-census schedule CENSUS_JSON SCHEDULE_JSON";
+const USAGE: &str = "saclac-census --run RUN --update STOCK_DAT --boot-rom ROM --sites SITES --scenario prepare-boot|cold-boot|menu-route|half-press|shoot-without-lens|capture|playback|mode-dial|session [--steps STEPS] [--session ACTIONS] [--checkpoints ROOT] [--start reset|post-boot] [--stimulus-ticks SCHEDULE | --route-anchor ANCHORED_SCHEDULE [--cycle-route CYCLE_ROUTE]] [--context-interface CONTRACT] [--preparation-ticks BOOT_SCHEDULE] [--diagnostic DIAGNOSTIC] [--committed-nand NAND] [--sd-ram-image SD_IMAGE_DIR --installed-dat DAT] [--idle INSTRUCTIONS] [--sd-card-image CARD] --output NEW_DIR | saclac-census schedule CENSUS_JSON SCHEDULE_JSON";
 const SITE_LABEL: &str = "saclac-site";
 const SITE_LIMIT: usize = 4096;
 const CONTEXT_LIMIT: usize = 1024;
 const CALLER_LIMIT: usize = 512;
 const ADDRESS_LIMIT: usize = 32_768;
-const INSTRUCTION_LIMIT: u64 = 1_500_000_000;
+/// Room for a one-boot session of about 50 s of board time in the owned roles.
+const INSTRUCTION_LIMIT: u64 = 3_000_000_000;
 const WATCH_LIMIT: usize = 1 << 20;
 const WATCH_ROTATE_ROWS: usize = WATCH_LIMIT / 2;
 /// One observed step between rotation checks; below a quarter of the rotation headroom so a step that
@@ -78,6 +84,12 @@ const LENS_ROW: u32 = 20;
 const LENS_SETTING: u32 = 0xa3;
 /// Cursor of SHOOT WITHOUT LENS ON.
 const LENS_ON_CURSOR: u32 = 0;
+/// Board ticks of one session idle second: xm1-halt-read-e2e's `idle:N` settles 1000 ms N times at its
+/// 12,000 board ticks per millisecond.
+const SESSION_SECOND_TICKS: u64 = 1_000 * 12_000;
+/// The bridge key's GPIO pulse (ram_push.rs `GPIO_PULSE`), which xm1-halt-read-e2e's `play` and
+/// `half-press` use under the default key timing.
+const SESSION_GPIO_PULSE: KeyPulse = KeyPulse::instructions(8_000_000, 8_000_000);
 
 fn require(condition: bool, message: &str) -> Result<(), String> {
     if condition { Ok(()) } else { Err(message.into()) }
@@ -404,7 +416,7 @@ impl Key {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
-enum Scenario { PrepareBoot, ColdBoot, MenuRoute, HalfPress, ShootWithoutLens, Capture, Playback, ModeDial }
+enum Scenario { PrepareBoot, ColdBoot, MenuRoute, HalfPress, ShootWithoutLens, Capture, Playback, ModeDial, Session }
 
 #[derive(Debug, Deserialize)]
 struct Trajectory { before_unload: Vec<TrajectoryPhase> }
@@ -436,6 +448,34 @@ impl From<StepShape> for Step {
     }
 }
 
+/// One action of a one-boot session, in xm1-halt-read-e2e's words: a key or GPIO input pressed once,
+/// `idle:N` seconds of board ticks, or `stop:LABEL`, which records a milestone named LABEL.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum SessionAction { Press(Input), Idle(u64), Stop(String) }
+
+/// A session document, `{"actions": [WORD, ...]}`, with at least one stop and no label repeated.
+fn parse_session(bytes: &[u8]) -> Result<Vec<SessionAction>, String> {
+    #[derive(Deserialize)]
+    struct Document { actions: Vec<String> }
+    let Document { actions } = serde_json::from_slice(bytes).map_err(|error| format!("session: {error}"))?;
+    let mut labels = BTreeSet::new();
+    let actions = actions.into_iter().map(|word| {
+        if let Some(seconds) = word.strip_prefix("idle:") {
+            let seconds = seconds.parse::<u64>().ok().filter(|seconds| *seconds > 0)
+                .ok_or_else(|| format!("session: {word} is not a positive whole number of seconds"))?;
+            return Ok(SessionAction::Idle(seconds));
+        }
+        if let Some(label) = word.strip_prefix("stop:") {
+            require(!label.is_empty() && labels.insert(label.to_owned()), "session: a stop label is empty or repeated")?;
+            return Ok(SessionAction::Stop(label.to_owned()));
+        }
+        serde_json::from_value::<Input>(serde_json::Value::String(word.clone()))
+            .map(SessionAction::Press).map_err(|_| format!("session: {word} is not a key, GPIO input, idle or stop"))
+    }).collect::<Result<Vec<_>, String>>()?;
+    require(!labels.is_empty(), "session: no stop")?;
+    Ok(actions)
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 struct MenuTriple { menu: u32, setting: u32, cursor: u32 }
 
@@ -455,12 +495,14 @@ enum PressKind { HalfPress, FullPress, Play }
 enum Input { Key(Key), Gpio(PressKind) }
 
 /// What the census does to the guest at a schedule point.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case", tag = "action")]
 enum Stimulus {
     Press { input: Input },
     Release { input: Input },
     ModeDial { position: ModeDialPosition },
+    /// A session stop: the census records a milestone named `stop` here.
+    Mark { stop: String },
     /// The observation ends.
     End,
 }
@@ -1166,6 +1208,10 @@ struct Report<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     cycle_window: Option<&'a saclac_cycle_route::Witness>,
     preparation: Option<PreparationReceipt>,
+    /// The SD RAM image swapped in at the ROM handoff, built from the `--update` DAT over `--installed-dat`, which
+    /// supplies the NAND; kept out of `inputs`, whose entries other than the DAT must agree between compared roles.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sd_ram_image: Option<Binding>,
     context: Option<ContextReceipt>,
     stimuli: StimulusReceipt<'a, Stimulus>,
     milestones: &'a [Milestone],
@@ -1183,6 +1229,7 @@ struct Report<'a> {
     task_stack: Option<TaskStackSnapshot>,
     #[serde(skip_serializing_if = "Option::is_none")]
     diagnostic: Option<DiagnosticReport>,
+    image_pipeline: Option<ImagePipeline>,
     error: Option<String>,
     machine_failure: Option<String>,
 }
@@ -1365,6 +1412,10 @@ struct Census<'a> {
     cycle_anchor_deadline: Option<u64>,
     owned_phase: Option<Address>,
     stimuli: Stimuli<Stimulus>,
+    /// The cold start and its setup have run, here or before a restored checkpoint.
+    prepared: bool,
+    /// The NAND holds programmed settings: no first-start screen comes up and none is answered.
+    programmed_settings: bool,
 }
 
 fn byte_at(machine: &Machine, address: Address) -> Result<u8, String> {
@@ -1667,11 +1718,16 @@ impl<'a> Census<'a> {
     }
 
     fn hold(&mut self, machine: &mut Machine, hold: Hold) -> Result<(), String> {
-        let count = match hold {
+        let count = Self::count(machine, hold);
+        self.wait(machine, count)
+    }
+
+    /// The census runs a bound as instructions: a tick bound as the most its ticks can hold.
+    fn count(machine: &Machine, bound: Hold) -> u64 {
+        match bound {
             Hold::Instructions(count) => count,
             Hold::BoardTicks(ticks) => machine.hold_bound(ticks),
-        };
-        self.wait(machine, count)
+        }
     }
 
     fn pulse(&mut self, machine: &mut Machine, key: Key, pulse: KeyPulse) -> Result<Pulse, String> {
@@ -1689,7 +1745,8 @@ impl<'a> Census<'a> {
                 self.reach(machine, Stimulus::Release { input: Input::Key(key) })?;
                 machine.release_key(route)?;
                 let released = machine.instructions();
-                let (settled, debounced) = self.poll(machine, pulse.release, RELEASE_POLL,
+                let release = Self::count(machine, pulse.release);
+                let (settled, debounced) = self.poll(machine, release, RELEASE_POLL,
                     |_, machine| machine.document.firmware.released(&machine.session, route))?;
                 Pulse { key, pressed, released, settled, debounced }
             }
@@ -1722,7 +1779,8 @@ impl<'a> Census<'a> {
     /// Holds and releases a GPIO key, advancing through the census so a stop inside the hold is recorded.
     fn gpio_row(&mut self, machine: &mut Machine, input: Input, gpio: GpioKey, pulse: KeyPulse) -> Result<(u64, u64, u64, bool), String> {
         let pressed = self.gpio_down(machine, input, gpio, pulse.hold)?;
-        let (released, settled, debounced) = self.gpio_up(machine, input, gpio, pulse.release)?;
+        let release = Self::count(machine, pulse.release);
+        let (released, settled, debounced) = self.gpio_up(machine, input, gpio, release)?;
         Ok((pressed, released, settled, debounced))
     }
 
@@ -1796,14 +1854,18 @@ impl<'a> Census<'a> {
     /// Runs the cold start and the initial setup. With `open_menu`, the MENU press that opens
     /// the shooting menu follows; the key routes start from the live view before it.
     fn boot(&mut self, machine: &mut Machine, open_menu: bool) -> Result<(), String> {
-        if machine.instructions() == 0 {
+        if !self.prepared {
             self.prepare_boot(machine)?;
         }
         self.open_menu(machine, open_menu)
     }
 
     fn prepare_boot(&mut self, machine: &mut Machine) -> Result<(), String> {
+        self.prepared = true;
         self.phase = "cold-start".into();
+        if self.programmed_settings {
+            return self.wait(machine, INITIAL_MENU + SETUP_SETTLE);
+        }
         let erased = MenuTriple { menu: 69, setting: 52, cursor: 12 };
         let first = self.advance_to(machine, INITIAL_MENU, erased)?;
         self.endpoint(machine, None, erased, first)?;
@@ -1811,8 +1873,7 @@ impl<'a> Census<'a> {
         for key in std::iter::repeat_n(Key::Up, 12).chain([Key::Ok, Key::Ok]) {
             self.pulse(machine, key, KeyPulse::instructions(SETUP_HOLD, SETUP_RELEASE))?;
         }
-        self.wait(machine, SETUP_SETTLE)?;
-        Ok(())
+        self.wait(machine, SETUP_SETTLE)
     }
 
     fn open_menu(&mut self, machine: &mut Machine, open_menu: bool) -> Result<(), String> {
@@ -1920,7 +1981,52 @@ impl<'a> Census<'a> {
         self.wait(machine, MODE_DIAL_SETTLE)
     }
 
-    fn scenario(&mut self, machine: &mut Machine, scenario: Scenario, trajectory: Vec<TrajectoryPhase>) -> Result<(), String> {
+    /// Runs a session's actions in order: each key or GPIO input is pressed once with the bridge key's
+    /// default pulse, each idle runs its seconds of board ticks, and each stop records a milestone.
+    fn session(&mut self, machine: &mut Machine, actions: Vec<SessionAction>) -> Result<(), String> {
+        self.phase = "session".into();
+        for action in actions {
+            match action {
+                SessionAction::Press(Input::Key(key)) => { self.pulse(machine, key, key.pulse())?; }
+                SessionAction::Press(Input::Gpio(kind)) => {
+                    let gpio = match kind {
+                        PressKind::HalfPress => machine.document.firmware.shutter(&machine.session, ShutterStage::Half)?,
+                        PressKind::FullPress => machine.document.firmware.shutter(&machine.session, ShutterStage::Full)?,
+                        PressKind::Play => machine.document.firmware.play(&machine.session)?,
+                    };
+                    self.press_row(machine, kind, gpio, SESSION_GPIO_PULSE)?;
+                }
+                SessionAction::Idle(seconds) => {
+                    let ticks = seconds.checked_mul(SESSION_SECOND_TICKS).ok_or("session idle overflows")?;
+                    self.idle_ticks(machine, ticks)?;
+                }
+                SessionAction::Stop(stop) => {
+                    self.reach(machine, Stimulus::Mark { stop: stop.clone() })?;
+                    let at = machine.instructions();
+                    let observed = Self::menu(machine)?;
+                    self.milestones.push(Milestone {
+                        phase: stop.clone(), pulse: None, expected: None, first: Some(at), reached: Some(at), observed, finished: at,
+                    });
+                    self.phase = stop;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Runs `ticks` board ticks on the instruction clock; on the board-tick clock the next point's
+    /// scheduled tick already places what follows.
+    fn idle_ticks(&mut self, machine: &mut Machine, ticks: u64) -> Result<(), String> {
+        match self.stimuli.clock() {
+            StimulusClock::Instructions => {
+                let end = machine.session.board.now().checked_add(ticks).ok_or("session idle overflows")?;
+                self.run_to(machine, Deadline::board_tick(end))
+            }
+            StimulusClock::BoardTicks => Ok(()),
+        }
+    }
+
+    fn scenario(&mut self, machine: &mut Machine, scenario: Scenario, trajectory: Vec<TrajectoryPhase>, session: Vec<SessionAction>) -> Result<(), String> {
         match scenario {
             Scenario::PrepareBoot => self.boot(machine, false),
             Scenario::ColdBoot => self.boot(machine, true),
@@ -1958,6 +2064,10 @@ impl<'a> Census<'a> {
             Scenario::ModeDial => {
                 self.boot(machine, false)?;
                 self.mode_dial(machine)
+            }
+            Scenario::Session => {
+                self.boot(machine, false)?;
+                self.session(machine, session)
             }
         }?;
         self.reach(machine, Stimulus::End)?;
@@ -2006,7 +2116,7 @@ fn arguments() -> Result<BTreeMap<String, PathBuf>, String> {
     while let Some(flag) = arguments.next() {
         let name = flag.to_str().ok_or(USAGE)?.to_owned();
         let value = arguments.next().ok_or(USAGE)?;
-        require(REQUIRED.contains(&name.as_str()) || ["--steps", "--checkpoints", "--start", "--stimulus-ticks", "--preparation-ticks", "--context-interface", "--route-anchor", "--cycle-route", "--diagnostic"].contains(&name.as_str()), USAGE)?;
+        require(REQUIRED.contains(&name.as_str()) || ["--steps", "--session", "--checkpoints", "--start", "--stimulus-ticks", "--preparation-ticks", "--context-interface", "--route-anchor", "--cycle-route", "--diagnostic", "--committed-nand", "--sd-ram-image", "--installed-dat", "--idle", "--sd-card-image"].contains(&name.as_str()), USAGE)?;
         require(paths.insert(name, PathBuf::from(value)).is_none(), USAGE)?;
     }
     for name in REQUIRED {
@@ -2031,6 +2141,7 @@ fn parse_scenario(text: &str) -> Result<Scenario, String> {
         "capture" => Scenario::Capture,
         "playback" => Scenario::Playback,
         "mode-dial" => Scenario::ModeDial,
+        "session" => Scenario::Session,
         "movie" => return Err("movie: the fujimod-xm1 input API declares no movie key".into()),
         _ => return Err(format!("{text}: unknown scenario")),
     })
@@ -2053,6 +2164,30 @@ fn drive() -> Result<(), String> {
     };
     require(!reset_boot || start == ObservationStart::Reset, "boot scenarios require --start reset")?;
     require(start != ObservationStart::Reset || !paths.contains_key("--checkpoints"), "--checkpoints is not allowed with --start reset")?;
+    require(start == ObservationStart::Reset || !paths.contains_key("--committed-nand") && !paths.contains_key("--sd-ram-image"),
+        "--committed-nand and --sd-ram-image require --start reset")?;
+    let (committed, committed_binding) = paths.get("--committed-nand").map(|path| bound(path)).transpose()?.unzip();
+    let (sd_image, sd_image_binding, sd_input_dat, installed) = match paths.get("--sd-ram-image") {
+        Some(directory) => {
+            let (installed, installed_binding) = bound(paths.get("--installed-dat").ok_or("--sd-ram-image requires --installed-dat")?)?;
+            let (manifest, _) = bound(&directory.join("manifest.json"))?;
+            let manifest: serde_json::Value = serde_json::from_slice(&manifest).map_err(|error| format!("SD RAM image manifest: {error}"))?;
+            let (image, image_binding) = bound(&directory.join("ffboot.bin"))?;
+            let named = |field: &str| manifest[field]["sha256"].as_str().map(str::to_owned);
+            require(named("ffboot").as_deref() == Some(image_binding.sha256.as_str()), "ffboot.bin is not the SD image manifest's")?;
+            require(named("official_dat").as_deref() == Some(installed_binding.sha256.as_str()),
+                "--installed-dat is not the SD image's official DAT")?;
+            (Some(RamImage::new(image)?), Some(image_binding), named("input_dat"), Some((installed, installed_binding)))
+        }
+        None => {
+            require(!paths.contains_key("--installed-dat"), "--installed-dat belongs to --sd-ram-image")?;
+            (None, None, None, None)
+        }
+    };
+    let (installed, installed_binding) = installed.unzip();
+    let idle = paths.get("--idle").map(|text| text.to_str().and_then(|text| text.parse::<u64>().ok()).ok_or("--idle takes an instruction count"))
+        .transpose()?;
+    require(idle.is_none() || !paths.contains_key("--route-anchor"), "--idle does not follow an anchored route")?;
     let anchored = paths.contains_key("--route-anchor");
     require(!anchored || scenario == Scenario::HalfPress && start == ObservationStart::PostBoot
         && !paths.contains_key("--stimulus-ticks"), "--route-anchor requires a post-boot half-press and replaces --stimulus-ticks")?;
@@ -2065,6 +2200,7 @@ fn drive() -> Result<(), String> {
     require(!paths.contains_key("--context-interface") || board_clock, "--context-interface requires a board-clock observation")?;
     let (run_bytes, run_binding) = bound(&paths["--run"])?;
     let (dat, dat_binding) = bound(&paths["--update"])?;
+    require(sd_input_dat.as_ref().is_none_or(|input| *input == dat_binding.sha256), "the SD RAM image is not built from --update")?;
     let (rom, rom_binding) = bound(&paths["--boot-rom"])?;
     let (sites_bytes, sites_binding) = bound(&paths["--sites"])?;
     let (cycle_route, cycle_binding) = if let Some(path) = paths.get("--cycle-route") {
@@ -2084,6 +2220,15 @@ fn drive() -> Result<(), String> {
         (_, None) => (Trajectory { before_unload: Vec::new() }, None),
     };
     let phases = trajectory.before_unload;
+    let (session_actions, session_binding) = match (scenario, paths.get("--session")) {
+        (Scenario::Session, Some(path)) => {
+            let (bytes, binding) = bound(path)?;
+            (parse_session(&bytes)?, Some(binding))
+        }
+        (Scenario::Session, None) => return Err("session needs --session".into()),
+        (_, Some(_)) => return Err("--session belongs to session only".into()),
+        (_, None) => (Vec::new(), None),
+    };
     let (anchor, mut schedule, schedule_binding) = match paths.get("--route-anchor").or_else(|| paths.get("--stimulus-ticks")) {
         Some(path) => {
             let (bytes, binding) = bound(path)?;
@@ -2123,9 +2268,20 @@ fn drive() -> Result<(), String> {
     fujimod_emulator_models::register();
     let document = RunDocument::parse(&run_bytes)?;
     let maps = run::memory_maps(&document)?;
-    let mut session = run::open(&document, &ValidatedUpdate(dat), &rom)?;
+    let flash = ValidatedUpdate(installed.unwrap_or(dat));
+    let mut session = run::open(&document, &flash, &rom)?;
     session.board.set_execution_policy(document.execution_policy.into())?;
+    if let Some(bytes) = &committed {
+        CommittedImage::parse(bytes)?.apply_owned(&mut session, &document.nand, run::nand_base(&document, &flash)?.as_ref())?;
+    }
     let mut machine = Machine::new(document, session)?;
+    let mut card_binding = None;
+    if let Some(path) = paths.get("--sd-card-image") {
+        let card = fujimod_xm1::bridge::load_card(&run_bytes, path, fujimod_xm1::sd_host::Backing::Sparse)?;
+        card_binding = Some(Binding { path: path.clone(), sha256: card.image.sha256.clone() });
+        machine.insert_card(card)?;
+    }
+    let mut substitution = sd_image.as_ref().map(|image| Substitution::begin(&mut machine, image)).transpose()?;
     let mut checkpoint = None;
     let context = context_bytes.as_deref().map(|bytes| ContextHistory::new(bytes, &output,
         if reset_boot || observed_preparation { ContextPhase::Boot } else { ContextPhase::Route })).transpose()?;
@@ -2179,11 +2335,14 @@ fn drive() -> Result<(), String> {
         cycle_anchor_deadline: None,
         owned_phase: None,
         stimuli: Stimuli::instructions(&machine),
+        prepared: false,
+        programmed_settings: committed.is_some(),
     };
     let setup = if start == ObservationStart::PostBoot && !observed_preparation {
         let root = paths.get("--checkpoints").map(PathBuf::as_path).unwrap_or_else(|| Path::new(SHARED_STORE));
         post_boot(&mut machine, &boot_identity, root, |machine| census.prepare_boot(machine)).map(|receipt| {
             checkpoint = Some(receipt);
+            census.prepared = true;
             census.milestones.clear();
             census.menu_trace.clear();
             census.key_pulses.clear();
@@ -2286,7 +2445,13 @@ fn drive() -> Result<(), String> {
         }
         match cycle_deadline {
             Some(deadline) => census.cycle_half_press(&mut machine, deadline),
-            None => census.scenario(&mut machine, scenario, phases),
+            None => census.scenario(&mut machine, scenario, phases, session_actions).and_then(|()| match idle {
+                Some(budget) => {
+                    census.phase = "idle".into();
+                    census.wait(&mut machine, budget)
+                }
+                None => Ok(()),
+            }),
         }
     })();
     let interface_end = census.record_stores();
@@ -2306,9 +2471,13 @@ fn drive() -> Result<(), String> {
         Ok(snapshot) => (snapshot, None),
         Err(error) => (None, Some(error)),
     };
-    let error = observed.err().or(interface_end.err()).or(ended.err()).or(context_error).or(task_stack_error);
-    let inputs = [Some(run_binding), Some(dat_binding), Some(rom_binding), Some(sites_binding), trajectory_binding, schedule_binding,
-        cycle_binding, preparation_binding, context_binding, diagnostic_binding, Some(executable_binding)]
+    let pipeline = image_pipeline::report(&machine);
+    let sd_end = substitution.take().map(|open| open.finish(&machine, &output.join("sd-ram-image.json"))).transpose()
+        .map_err(|error| format!("SD RAM image receipt: {error}"));
+    let error = observed.err().or(interface_end.err()).or(ended.err()).or(context_error).or(task_stack_error).or(sd_end.err())
+        .or(pipeline.as_ref().err().cloned());
+    let inputs = [Some(run_binding), Some(dat_binding), Some(rom_binding), Some(sites_binding), trajectory_binding, session_binding, schedule_binding,
+        cycle_binding, preparation_binding, context_binding, diagnostic_binding, committed_binding, installed_binding, card_binding, Some(executable_binding)]
         .into_iter().flatten().collect();
     let report = Report {
         schema: if census.diagnostic.is_some() { 6 } else { 5 },
@@ -2328,6 +2497,7 @@ fn drive() -> Result<(), String> {
         route_anchor: census.route_anchor.as_ref().and_then(|anchor| anchor.witness),
         cycle_window: census.cycle_route.as_ref().map(|route| &route.witness),
         preparation,
+        sd_ram_image: sd_image_binding,
         context,
         stimuli: census.stimuli.receipt(),
         milestones: &census.milestones,
@@ -2361,6 +2531,7 @@ fn drive() -> Result<(), String> {
         interface: &census.interface,
         task_stack,
         diagnostic: census.diagnostic.as_ref().map(DiagnosticState::report),
+        image_pipeline: pipeline.ok(),
         error: error.clone(),
         machine_failure: machine.failure.clone(),
     };
@@ -2386,10 +2557,44 @@ fn write_schedule(census: &Path, output: &Path) -> Result<(), String> {
     write(output, &serde_json::to_vec_pretty(&schedule).map_err(|error| error.to_string())?)
 }
 
+/// A session's board-tick schedule, built in board time with no instruction-clocked run: the first
+/// action at `start`, each idle advancing its seconds, each press released `SCANNED_HOLD_TICKS` later
+/// (the bridge holds its GPIO Fn key that long too) with the next action no earlier than
+/// `SCANNED_HOLD_TICKS` after the release, each stop a mark, and the end at the last action's tick.
+fn session_schedule(actions: &[SessionAction], start: u64) -> Result<TickSchedule<Stimulus>, String> {
+    let mut tick = start;
+    let mut points = Vec::new();
+    let mut point = |stimulus: Stimulus, tick: u64| points.push(serde_json::json!({"stimulus": stimulus, "tick": tick}));
+    for action in actions {
+        match action {
+            SessionAction::Press(input) => {
+                point(Stimulus::Press { input: *input }, tick);
+                let released = tick.checked_add(SCANNED_HOLD_TICKS).ok_or("session schedule overflows")?;
+                point(Stimulus::Release { input: *input }, released);
+                tick = released.checked_add(SCANNED_HOLD_TICKS).ok_or("session schedule overflows")?;
+            }
+            SessionAction::Idle(seconds) => {
+                tick = seconds.checked_mul(SESSION_SECOND_TICKS).and_then(|ticks| tick.checked_add(ticks))
+                    .ok_or("session schedule overflows")?;
+            }
+            SessionAction::Stop(stop) => point(Stimulus::Mark { stop: stop.clone() }, tick),
+        }
+    }
+    point(Stimulus::End, tick);
+    TickSchedule::parse(&serde_json::to_vec(&serde_json::json!({"points": points})).map_err(|error| error.to_string())?)
+}
+
+fn write_session_schedule(session: &Path, start: &std::ffi::OsStr, output: &Path) -> Result<(), String> {
+    let start = start.to_str().and_then(|text| text.parse::<u64>().ok()).ok_or("session-schedule takes the first action's board tick")?;
+    let schedule = session_schedule(&parse_session(&read(session)?)?, start)?;
+    write(output, &serde_json::to_vec_pretty(&schedule).map_err(|error| error.to_string())?)
+}
+
 fn main() -> ExitCode {
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
     let result = match arguments.as_slice() {
         [command, census, output] if command == "schedule" => write_schedule(Path::new(census), Path::new(output)),
+        [command, session, start, output] if command == "session-schedule" => write_session_schedule(Path::new(session), start, Path::new(output)),
         _ => drive(),
     };
     match result {
@@ -2591,6 +2796,7 @@ mod tests {
             Stimulus::Release { input: Input::Key(Key::Fn) },
             Stimulus::Press { input: Input::Gpio(PressKind::HalfPress) },
             Stimulus::ModeDial { position: ModeDialPosition::M },
+            Stimulus::Mark { stop: "menu-2".into() },
             Stimulus::End,
         ];
         let section = serde_json::json!({
@@ -2602,13 +2808,14 @@ mod tests {
         });
         assert_eq!(section["points"][0]["stimulus"], serde_json::json!({"action": "press", "input": "down"}));
         assert_eq!(section["points"][2]["stimulus"], serde_json::json!({"action": "press", "input": "half-press"}));
-        assert_eq!(section["points"][4]["stimulus"], serde_json::json!({"action": "end"}));
+        assert_eq!(section["points"][4]["stimulus"], serde_json::json!({"action": "mark", "stop": "menu-2"}));
+        assert_eq!(section["points"][5]["stimulus"], serde_json::json!({"action": "end"}));
         let schedule = TickSchedule::<Stimulus>::parse(&serde_json::to_vec(&section).unwrap()).unwrap();
         let reparsed = serde_json::json!({"points": points.iter().enumerate().map(|(tick, stimulus)| serde_json::json!({
             "stimulus": stimulus, "tick": tick * 1_000,
         })).collect::<Vec<_>>()});
-        for stimulus in points {
-            assert_eq!(serde_json::from_value::<Stimulus>(serde_json::to_value(stimulus).unwrap()).unwrap(), stimulus);
+        for stimulus in &points {
+            assert_eq!(&serde_json::from_value::<Stimulus>(serde_json::to_value(stimulus).unwrap()).unwrap(), stimulus);
         }
         assert_eq!(schedule, TickSchedule::parse(&serde_json::to_vec(&reparsed).unwrap()).unwrap());
     }
@@ -2627,5 +2834,46 @@ mod tests {
         let ticks: Vec<_> = serde_json::to_value(&schedule).unwrap()["points"].as_array().unwrap().iter()
             .map(|point| point["tick"].as_u64().unwrap()).collect();
         assert_eq!(ticks, [0, 1_000, 721_000, 2_719_900, 9_719_900]);
+    }
+
+    #[test]
+    fn a_session_reads_halt_read_words_in_order() {
+        let actions = parse_session(br#"{"actions": ["idle:2", "stop:idle", "play", "right", "half-press", "menu", "down",
+            "back", "idle:1", "stop:menu"]}"#).unwrap();
+        assert_eq!(actions, [
+            SessionAction::Idle(2), SessionAction::Stop("idle".into()), SessionAction::Press(Input::Gpio(PressKind::Play)),
+            SessionAction::Press(Input::Key(Key::Right)), SessionAction::Press(Input::Gpio(PressKind::HalfPress)),
+            SessionAction::Press(Input::Key(Key::Menu)), SessionAction::Press(Input::Key(Key::Down)),
+            SessionAction::Press(Input::Key(Key::Back)), SessionAction::Idle(1), SessionAction::Stop("menu".into()),
+        ]);
+    }
+
+    #[test]
+    fn a_session_refuses_repeated_stops_bad_idles_unknown_words_and_no_stop() {
+        for document in [
+            r#"{"actions": ["stop:menu", "menu", "stop:menu"]}"#,
+            r#"{"actions": ["idle:0", "stop:idle"]}"#,
+            r#"{"actions": ["idle:x", "stop:idle"]}"#,
+            r#"{"actions": ["press-key:play", "stop:play"]}"#,
+            r#"{"actions": ["stop:", "menu"]}"#,
+            r#"{"actions": ["menu", "idle:1"]}"#,
+        ] {
+            assert!(parse_session(document.as_bytes()).is_err(), "{document}");
+        }
+    }
+
+    #[test]
+    fn a_session_schedule_is_laid_out_in_board_ticks() {
+        let actions = parse_session(br#"{"actions": ["idle:2", "stop:idle", "play", "idle:1", "down", "stop:menu"]}"#).unwrap();
+        let schedule = serde_json::to_value(session_schedule(&actions, 1_000).unwrap()).unwrap();
+        let points: Vec<_> = schedule["points"].as_array().unwrap().iter()
+            .map(|point| (point["stimulus"]["action"].as_str().unwrap().to_owned(), point["tick"].as_u64().unwrap())).collect();
+        let idle = 1_000 + 2 * SESSION_SECOND_TICKS;
+        let down = idle + 2 * SCANNED_HOLD_TICKS + SESSION_SECOND_TICKS;
+        assert_eq!(points, [
+            ("mark".into(), idle), ("press".into(), idle), ("release".into(), idle + SCANNED_HOLD_TICKS),
+            ("press".into(), down), ("release".into(), down + SCANNED_HOLD_TICKS),
+            ("mark".into(), down + 2 * SCANNED_HOLD_TICKS), ("end".into(), down + 2 * SCANNED_HOLD_TICKS),
+        ]);
     }
 }

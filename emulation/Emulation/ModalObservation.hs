@@ -54,6 +54,7 @@ module Emulation.ModalObservation
   , ModalLifetimeSource
   , bindModalLifetimeSource
   , stockSettingsWriters
+  , stockPlaybackSettingsWriters
   , ownedSettingsWriters
   , SettingsReload
   , stockSettingsReloads
@@ -1217,6 +1218,14 @@ stockPropertySetter = either error id (watchRange (watchAddress 0x00624694) (wat
 -- | The stock image's live-settings writer.
 stockSettingsWriters :: [WatchRange]
 stockSettingsWriters = [stockPropertySetter]
+
+-- | Stock's string routines `format_unsigned_decimal` `[0x722218, 0x72232c)` and `string_copy_n`
+-- `[0x721b40, 0x721bac)` (x70view decomp c44204c8c), which write the current-profile record from
+-- `0x0096cc74` in RAM while PLAY runs (C1Scenario run 20261209T181434Z-scen-c1-stock-play); no bank calls them.
+stockPlaybackSettingsWriters :: [WatchRange]
+stockPlaybackSettingsWriters = either error id <$>
+  [ watchRange (watchAddress 0x00722218) (watchAddress 0x0072232c)
+  , watchRange (watchAddress 0x00721b40) (watchAddress 0x00721bac) ]
 
 -- | The store functions the owned storage boundary exports.
 ownedStorageStoreFunctions :: [String]

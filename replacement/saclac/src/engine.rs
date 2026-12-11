@@ -226,6 +226,8 @@ pub fn dispatch<T: Tables, P: Ports>(
     };
     let mut result = 0;
     if let Some(word) = StockCodeWord::new(table.actions.word(action)) {
+        #[cfg(xm1_c1)]
+        xm1_trace::dispatched(xm1_trace::CensusSet::SaclacAction, machine.index() as u16, u16::from(action.get()));
         result = ports.enter(word, table.actions.base(), a1, a2);
     }
     // Stock reads the second byte after the action, from the cell address it computed
@@ -234,6 +236,8 @@ pub fn dispatch<T: Tables, P: Ports>(
     if next > 0 {
         if let Some(index) = WordIndex::new(next as u8, table.second_count) {
             if let Some(word) = StockCodeWord::new(table.seconds.word(index)) {
+                #[cfg(xm1_c1)]
+                xm1_trace::dispatched(xm1_trace::CensusSet::SaclacSecond, machine.index() as u16, u16::from(index.get()));
                 ports.enter(word, table.seconds.base(), a1, a2);
             }
         }

@@ -1,4 +1,4 @@
-load("//replacement/toolchain:rust.bzl", "xm1_rust_staticlib")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_host_test", "xm1_rust_staticlib")
 load("@rules_haskell//haskell:defs.bzl", "haskell_binary", "haskell_library", "haskell_test")
 
 package(default_visibility = ["//visibility:public"])
@@ -64,6 +64,16 @@ genrule(
     tools = ["@lab_xm1_rust//:bin/rustc"],
     outs = ["host-adapter-tests.passed"],
     cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --test --cfg 'feature=\"guest\"' $(location src/lib.rs) -o $(@D)/host-adapter-tests && $(@D)/host-adapter-tests && touch $@",
+)
+
+# The C1 guest entries (`--cfg xm1_c1`): the refusing medium they build and its trace records.
+xm1_rust_host_test(
+    name = "host-adapter-c1-tests",
+    src = "src/lib.rs",
+    crate_name = "xm1_record_store",
+    data = ["src/tests.rs", "src/lifecycle.rs", "src/guest.rs", "src/guest_tests.rs"],
+    rlib_deps = {"xm1_trace": "//replacement/trace:host"},
+    rustc_flags = ["'--cfg=feature=\"guest\"'", "--cfg", "xm1_c1"],
 )
 
 genrule(

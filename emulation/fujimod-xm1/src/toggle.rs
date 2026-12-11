@@ -27,7 +27,6 @@ const USAGE: &str = "Usage: fujimod-xm1-toggle --run RUN.json --boot-rom ROM --i
 const RECORD: &str = "usb-toggle-boot.json";
 const CHECKPOINT_SCHEMA: u32 = 1;
 const MAX_RUN: u64 = 4_000_000_000;
-const MAX_ENUMERATE: u64 = 1_000_000_000;
 const MAX_PHASE: u64 = 100_000_000;
 const MAX_READ: usize = 4096;
 const ADC_CHANNELS: usize = 12;
@@ -180,7 +179,8 @@ enum Request {
     ReadMemory { address: u64, count: usize },
     TraceSites { sites: Vec<Site> },
     TraceHits { from: usize },
-    Enumerate { budget: u64 },
+    /// Enumerates the attached device once its controller activates within the bridge's 10 s of board time.
+    Enumerate,
     Transfer(Transfer),
     Capture { label: String },
     AccessProbe,
@@ -404,11 +404,8 @@ impl Server {
                 }
                 json!({"count": self.hits.len(), "hits": &self.hits[from..]})
             }
-            Request::Enumerate { budget } => {
-                if !(1..=MAX_ENUMERATE).contains(&budget) {
-                    return Err(format!("enumerate takes an activation budget of 1..{MAX_ENUMERATE} instructions"));
-                }
-                let enumeration = self.bridge.enumerate_attached(budget)?;
+            Request::Enumerate => {
+                let enumeration = self.bridge.enumerate_attached()?;
                 self.collect(&BTreeSet::new())?;
                 json!({"device": encode_hex(&enumeration.device), "configuration": encode_hex(&enumeration.configuration),
                     "attempts": enumeration.attempts, "lost_stages": enumeration.lost_stages, "instructions": self.bridge.machine.instructions()})

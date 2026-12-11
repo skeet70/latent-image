@@ -2,6 +2,8 @@
 
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 
+load(":c1.bzl", "C1_CFG", "C1_FLAVOURS", "C1_RLIBS", "C1_TRACE", "c1_flavours", "c1_label", "c1_out")
+
 _RUSTC = "@lab_xm1_rust//:bin/rustc"
 _CLANG = "@lab_clang//:bin/clang"
 _LLD = "@lab_lld//:bin/ld.lld"
@@ -86,6 +88,48 @@ def _rust_cmd(make_cmd, debuginfo_override, layout_receipt = False):
         })
     return select(settings)
 
+def xm1_rust_rlib_genrule(name, srcs, outs, cmd, tools, debuginfo = False, testonly = False, visibility = None):
+    """A hand-written rustc rlib genrule; `debuginfo` wraps `cmd` in `xm1_rust_debuginfo_cmd`.
+
+    A target listed in `c1.bzl`'s `C1_RLIBS` also gets its `<name>-c1` twin: every
+    `$(location LABEL)` of a listed rlib names its twin, the outputs move under `c1/`, and the
+    command compiles with `--cfg xm1_c1` and the trace crate. A flavour listing the target adds
+    its `<name><flavour>` twin the same way, with the flavour's twins and cfgs and its outputs
+    under the flavour's directory. `cmd` must end in ` -o $@`.
+    Twins are `manual`: they build where a C1 image needs them.
+    """
+    native.genrule(
+        name = name,
+        srcs = srcs,
+        outs = outs,
+        cmd = xm1_rust_debuginfo_cmd(cmd) if debuginfo else cmd,
+        tools = tools,
+        testonly = testonly,
+        visibility = visibility,
+    )
+    package = native.package_name()
+    flavours = c1_flavours("//%s:%s" % (package, name))
+    if not flavours:
+        return
+    if not cmd.endswith(" -o $@"):
+        fail("%s: a C1 rlib command must end in ' -o $@'" % name)
+    for flavour in flavours:
+        twin = cmd
+        for label in srcs:
+            if c1_label(label, package, flavour) != label:
+                twin = twin.replace("$(location %s)" % label, "$(location %s)" % c1_label(label, package, flavour))
+        cfgs = "".join([" --cfg %s" % cfg for cfg in [C1_CFG] + C1_FLAVOURS[flavour].cfgs])
+        twin = twin[:-len(" -o $@")] + "%s --extern xm1_trace=$(location %s) -L dependency=$$(dirname $(location %s)) -o $@" % (cfgs, C1_TRACE, C1_TRACE)
+        native.genrule(
+            name = name + flavour,
+            srcs = [c1_label(label, package, flavour) for label in srcs] + [C1_TRACE],
+            outs = [c1_out(out, flavour) for out in outs],
+            cmd = xm1_rust_debuginfo_cmd(twin) if debuginfo else twin,
+            tools = tools,
+            testonly = testonly,
+            tags = ["manual"],
+        )
+
 def xm1_rust_debuginfo_cmd(cmd):
     """Adds DWARF only when `--define=xm1_rust_debuginfo=2` is set.
 
@@ -150,7 +194,8 @@ def xm1_rust_staticlib(
         rlib_search_deps = [],
         dependency_archives = [],
         debuginfo_override = None,
-        tags = []):
+        tags = [],
+        target_compatible_with = None):
     """Compiles one no_std crate root to a staticlib for armv7r-none-eabi.
 
     `data` stages additional module files at their package paths; `mod` names in
@@ -193,6 +238,7 @@ def xm1_rust_staticlib(
         message = "Cross-compiling %s for armv7r-none-eabi" % crate_name,
         testonly = testonly,
         tags = tags,
+        target_compatible_with = target_compatible_with,
         tools = [_RUSTC] + (["@lab_gnutar//:bin/tar"] if dependency_archives else []),
         visibility = visibility,
     )
@@ -211,7 +257,8 @@ def xm1_rust_elf(
         link_map = False,
         testonly = False,
         visibility = None,
-        tags = []):
+        tags = [],
+        target_compatible_with = None):
     """Links a Rust staticlib with C/assembly into an ELF, flat image and symbol list.
 
     The linker script owns the load addresses. `link_includes` are scripts it
@@ -291,6 +338,7 @@ def xm1_rust_elf(
         testonly = testonly,
         tools = [_CLANG, _LLD, _OBJCOPY, _NM, _OBJDUMP],
         tags = tags,
+        target_compatible_with = target_compatible_with,
         visibility = visibility,
     )
 
@@ -327,7 +375,8 @@ def xm1_rust_rlib(
         qualification = False,
         qualification_deps = [],
         qualification_rustc_flags = [],
-        qualification_tags = []):
+        qualification_tags = [],
+        c1_rlib_deps = {}):
     """Compiles one no_std crate root to an rlib for armv7r-none-eabi.
 
     The rlib carries no panic handler unless its root declares one, so a final
@@ -340,6 +389,8 @@ def xm1_rust_rlib(
     `qualification` adds a test-only `<name>-qualification` rlib compiled with
     `--cfg saclac_qualification -C debuginfo=2`; labels named in
     `qualification_deps` are rewritten to their qualification targets.
+    A target listed in `c1.bzl`'s `C1_RLIBS` also gets its `<name>-c1` twin, which also takes
+    `c1_rlib_deps`, the crates only its `xm1_c1` code uses.
     """
     if crate_name == None:
         crate_name = name.replace("-", "_")
@@ -393,6 +444,28 @@ def xm1_rust_rlib(
             rlib_search_deps = qualified_search,
             dependency_archives = dependency_archives,
             debuginfo_override = "2",
+        )
+
+    package = native.package_name()
+    for flavour in c1_flavours("//%s:%s" % (package, name)):
+        _xm1_rust_rlib(
+            name = name + flavour,
+            src = src,
+            crate_name = crate_name,
+            edition = edition,
+            opt_level = opt_level,
+            rustc_flags = rustc_flags + [flag for cfg in [C1_CFG] + C1_FLAVOURS[flavour].cfgs for flag in ["--cfg", cfg]],
+            data = data,
+            rlib_deps = dict({crate: c1_label(label, package, flavour) for crate, label in (rlib_deps | c1_rlib_deps).items()}.items() + [("xm1_trace", C1_TRACE)]),
+            env = env,
+            out = c1_out(out, flavour),
+            strict_align = strict_align,
+            testonly = testonly,
+            tags = tags + ["manual"],
+            visibility = visibility,
+            rlib_search_deps = [c1_label(label, package, flavour) for label in rlib_search_deps],
+            dependency_archives = dependency_archives,
+            debuginfo_override = debuginfo_override,
         )
 
 def _xm1_rust_rlib(

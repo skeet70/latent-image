@@ -93,6 +93,9 @@ impl Root {
 
     pub fn handle(&mut self, message: Message<'_>, port: &mut impl Port) -> Outcome {
         let input = Input::Message(message);
+        // C1 first idle: the first message Root takes with live view running.
+        #[cfg(xm1_c1)]
+        if self.mode == Mode::Live { c1_once(&C1_FIRST_IDLE, xm1_trace::milestone::FIRST_IDLE); }
         if matches!(message, Message::Completed(completed) if completed.completion == xm1_saclac_interface::Completion::Lens3c) {
             if matches!(self.mode, Mode::Stopped | Mode::Started) { return Self::fault(port); }
             let record = port.context(Context::Root, Allocation::Reuse, input);
@@ -106,6 +109,8 @@ impl Root {
                     let stopped = self.mode == Mode::Stopped;
                     let startup = port.startup();
                     let resume_live = stopped && startup == Startup::ResumeLive;
+                    #[cfg(xm1_c1)]
+                    c1_once(&C1_ROOT_ENABLE, xm1_trace::milestone::ROOT_ENABLE);
                     port.initialize_contexts();
                     let record = port.context(Context::Lens, Allocation::Replace, input);
                     port.initialize_services(record, command.parameters);
@@ -453,6 +458,22 @@ fn live_completion(input: Input<'_>) -> bool {
     matches!(input, Input::Message(Message::Completed(completed)) if matches!(completed.completion,
         C::Lens33 | C::Lens34 | C::Image43 | C::Lens3d | C::Image44 | C::Statistics82 |
         C::Lens37 | C::Statistics77 | C::Calculation8b | C::Image47 | C::Image66 | C::Lens39))
+}
+
+#[cfg(xm1_c1)]
+static C1_ROOT_ENABLE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+#[cfg(xm1_c1)]
+static C1_FIRST_IDLE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// Records milestone `id` the first time only; Root runs on task 43 alone, so plain loads and
+/// stores suffice.
+#[cfg(xm1_c1)]
+fn c1_once(seen: &core::sync::atomic::AtomicU32, id: u32) {
+    use core::sync::atomic::Ordering;
+    if seen.load(Ordering::Relaxed) == 0 {
+        seen.store(1, Ordering::Relaxed);
+        xm1_trace::milestone(id, 0);
+    }
 }
 
 #[cfg(saclac_qualification)]

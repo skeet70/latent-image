@@ -7,12 +7,12 @@ const STOCK_STACK_BYTES: u32 = 0x1000;
 pub const STACK_BYTES: u32 = 0x8000;
 const HEAP_START: u32 = 0xa71a00;
 const ALLOCATING: u32 = 1;
-static STACK: AtomicU32 = AtomicU32::new(0);
+pub(crate) static STACK: AtomicU32 = AtomicU32::new(0);
 
 #[cold]
 #[inline(never)]
 fn halt_stack_guard() -> ! {
-    unsafe { core::arch::asm!("cpsid if", "2: b 2b", options(noreturn, nostack)) }
+    #[cfg(xm1_c1)] xm1_trace::halt(crate::c1::STACK_GUARD, 43, 0, 0); unsafe { core::arch::asm!("cpsid if", "2: b 2b", options(noreturn, nostack)) }
 }
 
 #[no_mangle]

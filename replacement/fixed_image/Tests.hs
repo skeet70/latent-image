@@ -5,6 +5,7 @@ import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import qualified FujiAF.UpdateContainer as U
 import Replacement.FixedImage.Layout
+import Replacement.FixedImage.LensPolicy
 import Replacement.FixedImage.Record
 import System.Environment (getArgs)
 import System.Exit (die)
@@ -55,6 +56,22 @@ main = do
   check "fixed owned heap package admitted" (applyPublications Image4 stockLoad [] (heap imageBase) == Right (heap imageBase))
   check "default owned heap package refused under RC0's load" (isLeft (applyPublications Image4 rc0Load [] (rc0Prefix <> heap 0xbf1a00)))
   check "fixed owned heap package admitted under RC0's load" (isRight (applyPublications Image4 rc0Load [] (rc0Prefix <> heap imageBase)))
+  let markerBase = imageBase + headerBytes
+      markerBody = U.putWord32 0 <> U.putWord32 1 <> U.putWord32 1 <> U.putWord32 2
+      emulatorMarker = Marker "XM1_REQUIRES_LENS_SAFETY_CONTRACT" (markerBase + 4) 4
+      absentMarker = Marker "XM1_LENS_ABSENT_ONLY" (markerBase + 8) 4
+      policyOf = lensPolicy markerBase markerBody
+      unrelated = Marker "xm1_unrelated" markerBase 4
+  check "unmarked body admits no lens post" (policyOf [unrelated] == Right NoLensAdmission)
+  check "emulator marker stamps emulator_only" (policyOf [unrelated, emulatorMarker] == Right EmulatorOnlyImage)
+  check "lens-absent marker stamps lens_absent_only" (policyOf [absentMarker, unrelated] == Right LensAbsentOnlyImage)
+  check "both markers refused" (isLeft (policyOf [emulatorMarker, absentMarker]))
+  check "repeated lens-absent marker refused" (isLeft (policyOf [absentMarker, absentMarker]))
+  check "lens-absent marker word 0 refused" (isLeft (policyOf [Marker "XM1_LENS_ABSENT_ONLY" markerBase 4]))
+  check "lens-absent marker word 2 refused" (isLeft (policyOf [Marker "XM1_LENS_ABSENT_ONLY" (markerBase + 12) 4]))
+  check "lens-absent marker past the body refused" (isLeft (policyOf [Marker "XM1_LENS_ABSENT_ONLY" (markerBase + 16) 4]))
+  check "lens-absent marker below the body refused" (isLeft (policyOf [Marker "XM1_LENS_ABSENT_ONLY" (markerBase - 4) 4]))
+  check "lens-absent marker of another width refused" (isLeft (policyOf [Marker "XM1_LENS_ABSENT_ONLY" (markerBase + 8) 8]))
   arguments <- getArgs
   case arguments of
     [defaultPath,fixedPath] -> do

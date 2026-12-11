@@ -287,6 +287,15 @@ fn count_fallback(reason: FallbackReason) {
 /// the frame step's return value when it ends before the wait.
 #[no_mangle]
 pub unsafe extern "C" fn rb_render_frame_commit() -> i32 {
+    // C1: the first frame the owned frame step submits.
+    #[cfg(xm1_c1)]
+    {
+        static SUBMITTED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+        if SUBMITTED.load(core::sync::atomic::Ordering::Relaxed) == 0 {
+            SUBMITTED.store(1, core::sync::atomic::Ordering::Relaxed);
+            xm1_trace::milestone(xm1_trace::milestone::FIRST_FRAME_SUBMITTED, 0);
+        }
+    }
     let state = unsafe { &mut *(&raw mut STATE) };
     match decide(state) {
         Ok(prepared) => commit(state, prepared),

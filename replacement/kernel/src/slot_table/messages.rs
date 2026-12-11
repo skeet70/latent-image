@@ -11,6 +11,8 @@ struct StockCodeWord(u32);
 impl StockCodeWord {
     unsafe fn call(self, first: u32, second: u32, third: u32) -> u32 {
         let entry: unsafe extern "C" fn(u32, u32, u32) -> u32 = unsafe { core::mem::transmute(self.0 as usize) };
+        #[cfg(xm1_c1)]
+        return super::c1::traced(super::c1::MESSAGE_WORD, self.0, || unsafe { entry(first, second, third) });
         unsafe { entry(first, second, third) }
     }
 }

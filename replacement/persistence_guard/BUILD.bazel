@@ -1,0 +1,39 @@
+load("//replacement/toolchain:c1.bzl", "C1_CFG", "C1_TRACE")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_host_test", "xm1_rust_rlib")
+
+package(default_visibility = ["//visibility:public"])
+
+# C1's persistence lock (C1 only; `writers.md`, guard list). The C1 bank links `:arm`; the control
+# image that shows the issuer layer alone links `:arm-issuers-only`.
+_VARIANTS = {
+    "arm": [],
+    "arm-issuers-only": ["guard_issuers_only"],
+    "arm-fifo-forced": ["guard_fifo_forced"],
+}
+
+[
+    xm1_rust_rlib(
+        name = name,
+        src = "src/lib.rs",
+        crate_name = "xm1_persistence_guard",
+        data = ["src/target.rs"],
+        out = name + "/libxm1_persistence_guard.rlib",
+        rlib_deps = {"xm1_trace": C1_TRACE},
+        rustc_flags = ["--cfg", C1_CFG] + [flag for cfg in cfgs for flag in ["--cfg", cfg]],
+        tags = ["manual"],
+    )
+    for name, cfgs in _VARIANTS.items()
+]
+
+xm1_rust_host_test(
+    name = "host-tests",
+    src = "src/lib.rs",
+    crate_name = "xm1_persistence_guard",
+    data = ["src/tests.rs"],
+)
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = glob(["shims.json", "**/*.json", "**/*.ld"]) + ["BUILD.bazel"],
+    visibility = ["//replacement/shim_check:__pkg__"],
+)

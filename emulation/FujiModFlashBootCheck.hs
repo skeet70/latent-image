@@ -6,12 +6,13 @@
 module Main where
 
 import Control.Exception (IOException, catch, displayException)
-import Data.Aeson (Value (..), eitherDecodeFileStrict, encode, object, toJSON, (.=))
+import Data.Aeson (Value (..), eitherDecodeFileStrict, encode, encodeFile, object, toJSON, (.=))
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString.Lazy as BL
 import Data.List (sort)
 import Emulation.EmulatorSlot (reexecInSlot, slotPolicyFromEnvironment)
 import Emulation.FlashBootRoute
+import Emulation.LensDetect (lensDetectDeasserted)
 import Emulation.ViewerRuntime (DefaultRuntime (..), Firmware (..), Runtime (..), freshRuntime, resolve, validateFirmware, workspace)
 import FujiModPaths (fujimodDriver, fujimodRun)
 import GHC.Clock (getMonotonicTime)
@@ -24,7 +25,7 @@ import System.Process (proc, readCreateProcessWithExitCode, readProcess)
 
 usage :: String
 usage = unlines
-  [ "Usage: bazel run //emulation:fujimod-flash-boot-check -- --firmware DAT [--sd-ram-image FFBOOT | --nand-command-watch] [--output DIR]"
+  [ "Usage: bazel run //emulation:fujimod-flash-boot-check -- --firmware DAT [--sd-ram-image FFBOOT | --nand-command-watch] [--lens-detect-deasserted] [--output DIR]"
   , ""
   , "Cold-boot the exact DAT bytes with the captured X-M1 ROM on FujiMod's EXR II runtime,"
   , "drive the route of //emulation:flash-boot-check and exit 0 only at SHOOTING MENU"
@@ -38,6 +39,10 @@ usage = unlines
   , "                       The check then also requires 0x61c008 = 1, no NAND program or"
   , "                       erase command and an unchanged NAND medium"
   , "  --nand-command-watch The same command watch on the ordinary NAND boot, as a control"
+  , "  --lens-detect-deasserted"
+  , "                       Hold the lens-detect input (GPIO port 0 bit 4) deasserted from reset:"
+  , "                       no lens mounted, instead of the default document's detected but"
+  , "                       silent lens (Emulation.LensDetect)"
   , "  --output PATH        Fresh directory beneath workspace/private-data/"
   , "                       (default: private-data/fujimod-flash-boot-check-PID-MICROS)"
   ]
@@ -45,20 +50,21 @@ usage = unlines
 -- | An `ffboot.bin` swapped in at the ROM handoff, or the NAND boot under the same command watch.
 data SdBoot = SdImage FilePath | NandControl
 
-data Command = Help | Check (Maybe Runtime) Firmware (Maybe SdBoot)
+data Command = Help | Check (Maybe Runtime) Firmware (Maybe SdBoot) Bool
 
 parseCommand :: [String] -> IO Command
 parseCommand arguments
   | "--help" `elem` arguments = pure Help
-  | otherwise = go Nothing Nothing Nothing arguments
+  | otherwise = go Nothing Nothing Nothing False arguments
   where
-    go output (Just firmware) boot [] = pure (Check output firmware boot)
-    go _ Nothing _ [] = ioError (userError ("--firmware is required\n" ++ usage))
-    go output _ boot ("--firmware" : value : rest) | not (null value) = go output (Just (Firmware value)) boot rest
-    go output firmware Nothing ("--sd-ram-image" : value : rest) | not (null value) = go output firmware (Just (SdImage value)) rest
-    go output firmware Nothing ("--nand-command-watch" : rest) = go output firmware (Just NandControl) rest
-    go _ firmware boot ("--output" : value : rest) | not (null value) = go (Just (Runtime value)) firmware boot rest
-    go _ _ _ (argument : _) = ioError (userError ("Unknown option or missing value: " ++ argument ++ "\n" ++ usage))
+    go output (Just firmware) boot lens [] = pure (Check output firmware boot lens)
+    go _ Nothing _ _ [] = ioError (userError ("--firmware is required\n" ++ usage))
+    go output _ boot lens ("--firmware" : value : rest) | not (null value) = go output (Just (Firmware value)) boot lens rest
+    go output firmware Nothing lens ("--sd-ram-image" : value : rest) | not (null value) = go output firmware (Just (SdImage value)) lens rest
+    go output firmware Nothing lens ("--nand-command-watch" : rest) = go output firmware (Just NandControl) lens rest
+    go output firmware boot False ("--lens-detect-deasserted" : rest) = go output firmware boot True rest
+    go _ firmware boot lens ("--output" : value : rest) | not (null value) = go (Just (Runtime value)) firmware boot lens rest
+    go _ _ _ _ (argument : _) = ioError (userError ("Unknown option or missing value: " ++ argument ++ "\n" ++ usage))
 
 sha256File :: FilePath -> IO Sha256
 sha256File path = do
@@ -102,8 +108,8 @@ sdReceipt path = do
     Right _ -> ioError (userError (path ++ ": no passed verdict"))
     Left message -> ioError (userError (path ++ ": " ++ message))
 
-check :: Maybe Runtime -> Firmware -> Maybe SdBoot -> IO ()
-check output (Firmware supplied) boot = do
+check :: Maybe Runtime -> Firmware -> Maybe SdBoot -> Bool -> IO ()
+check output (Firmware supplied) boot lensDeasserted = do
   root <- workspace Nothing
   let dat = resolve root supplied
       rom = resolve root "private-data/analysis/x-m1-1.50/bootrom/bootrom-0x80000000-4000.bin"
@@ -117,8 +123,13 @@ check output (Firmware supplied) boot = do
   policy <- slotPolicyFromEnvironment
   reexecInSlot policy arguments
   let driver = fujimodDriver
-      run = fujimodRun
   Runtime directory <- freshRuntime root output (UniqueRuntime "fujimod-flash-boot-check")
+  run <- if not lensDeasserted then pure fujimodRun else do
+    canonical <- either (ioError . userError . ((fujimodRun ++ ": ") ++)) pure =<< eitherDecodeFileStrict fujimodRun
+    scenario <- either (ioError . userError) pure (lensDetectDeasserted canonical)
+    let path = directory </> "run-lens-detect-deasserted.json"
+    encodeFile path (scenario :: Value)
+    pure path
   let commands = [probeCommand step | (_, steps) <- freshBootRoute, step <- steps] ++ ["quit"]
       frames = directory </> "frames"
   started <- getMonotonicTime
@@ -152,6 +163,7 @@ check output (Firmware supplied) boot = do
         , "emulator_source" .= object
             [ "driver" .= object ["path" .= driver, "sha256" .= sha256Text driverDigest]
             , "run_document" .= object ["path" .= run, "sha256" .= sha256Text runDigest]
+            , "scenario" .= (if lensDeasserted then "lens-detect-deasserted" else "default" :: String)
             , "rom_sha256" .= sha256Text romDigest
             ]
         , "drive_wall_seconds" .= (finished - started)
@@ -177,6 +189,6 @@ main :: IO ()
 main = (getArgs >>= parseCommand >>= run) `catch` report
   where
     run Help = putStr usage
-    run (Check output firmware boot) = check output firmware boot
+    run (Check output firmware boot lens) = check output firmware boot lens
     report :: IOException -> IO ()
     report errorValue = hPutStrLn stderr (displayException errorValue) >> exitFailure

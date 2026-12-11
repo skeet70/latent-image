@@ -36,9 +36,14 @@ pub mod stock;
 #[cfg(target_arch = "arm")]
 #[allow(unsafe_code)]
 mod task_stack;
+#[cfg(xm1_c1)]
+#[allow(unsafe_code)]
+mod c1;
 
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod driver_tests;
+#[cfg(all(target_arch = "arm", xm1_c1))]
+extern crate xm1_persistence_guard;
 

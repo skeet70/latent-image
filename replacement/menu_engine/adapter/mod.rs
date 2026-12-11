@@ -67,7 +67,8 @@ fn engine_halt(argument: u32) -> ! {
 /// `rb_unit_halt` and `rb_unit_panic` branch here. A task in SVC with IRQ enabled on its own stack
 /// (`HaltingCpu::may_park`) that the kernel's dispatch-prohibited sense (slot `0x154`) admits sleeps (slot `0x24`)
 /// again after every wakeup, keeping every lock it holds, the allocator's included; any other state, and a sleep's
-/// error, masks IRQ and FIQ and spins. Its owned frame is bounded by the bank's stack gates.
+/// error, masks IRQ and FIQ and spins. The terminal entry (`entry.S`) leaves interrupts open only where this may
+/// park, so a handler arrives here already masked. Its owned frame is bounded by the bank's stack gates.
 #[cfg(target_arch = "arm")]
 #[no_mangle]
 #[link_section = ".text.rb_menu_engine_unit_park"]

@@ -520,6 +520,7 @@ struct Report<'a> {
     fetches: &'a FetchLedger,
     milestones: &'a [Milestone],
     reach: Vec<SlotReach<'a>>,
+    image_pipeline: Option<fujimod_xm1::image_pipeline::ImagePipeline>,
     error: Option<String>,
     machine_failure: Option<String>,
 }
@@ -676,11 +677,11 @@ impl Census {
         }
         machine.release_key(key.guest())?;
         let released = machine.instructions();
+        let start = machine.progress();
         let debounced = loop {
             if machine.document.firmware.released(&machine.session, key.guest())? { break true; }
-            let spent = machine.instructions() - released;
-            if spent >= pulse.release { break false; }
-            self.advance(machine, (pulse.release - spent).min(RELEASE_POLL))?;
+            let Some(left) = machine.left(pulse.release, start) else { break false };
+            self.advance(machine, left.min(RELEASE_POLL))?;
         };
         Ok(Pulse { key, pressed, released, finished: machine.instructions(), debounced })
     }
@@ -862,7 +863,8 @@ fn drive() -> Result<(), String> {
     if let Some(events) = census.events.take() {
         written = written.and(events.finish().and_then(|mut inner| inner.flush()).map_err(|error| error.to_string()));
     }
-    let error = observed.err().or(ended.err()).or(written.err());
+    let pipeline = fujimod_xm1::image_pipeline::report(&machine);
+    let error = observed.err().or(ended.err()).or(written.err()).or(pipeline.as_ref().err().cloned());
     let report = Report {
         schema: 1,
         inputs: vec![run_binding, dat_binding, rom_binding, loader_a_binding, loader_b_binding, manifest_binding, trajectory_binding, executable_binding],
@@ -884,6 +886,7 @@ fn drive() -> Result<(), String> {
         fetches: &census.ledger,
         milestones: &census.milestones,
         reach: census.reach(),
+        image_pipeline: pipeline.ok(),
         error: error.clone(),
         machine_failure: machine.failure.clone(),
     };

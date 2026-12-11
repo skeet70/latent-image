@@ -101,7 +101,7 @@ renderLinkerScriptFor debug union = case (entries, extents) of
         | (index, entry) <- zip [0 :: Int ..] entries
         ]
       ++ [ "  .text : { __fixed_body_start = .; KEEP(*(.decoder.*)) *(.text*) } > OWNED_FIXED"
-         , "  .rodata : { KEEP(*(.rodata.XM1_KERNEL_BOUNDARY)) KEEP(*(.rodata.XM1_SACLAC_TASK_STACK)) KEEP(*(.rodata.XM1_SACLAC_CONSTRUCTOR_STACK)) KEEP(*(.rodata.XM1_REQUIRES_LENS_SAFETY_CONTRACT)) *(.rodata*) *(.menu_engine.rodata*) . = ALIGN(4); } > OWNED_FIXED"
+         , "  .rodata : { KEEP(*(.rodata.XM1_KERNEL_BOUNDARY)) KEEP(*(.rodata.XM1_SACLAC_TASK_STACK)) KEEP(*(.rodata.XM1_SACLAC_CONSTRUCTOR_STACK)) KEEP(*(.rodata.XM1_REQUIRES_LENS_SAFETY_CONTRACT)) KEEP(*(.rodata.XM1_LENS_ABSENT_ONLY)) *(.rodata*) *(.menu_engine.rodata*) . = ALIGN(4); } > OWNED_FIXED"
          , "  .menu_engine_stack : {"
          , "    KEEP(*(.data.rb_menu_engine_stack_state))"
          , "    . = ALIGN(8);"

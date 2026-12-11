@@ -11,6 +11,10 @@ module Replacement.Saclac.Artifact
   , entries
   , loadingEntries
   , heapEntries
+  , issuerGuards
+  , lockGuards
+  , siteGuards
+  , linkedGuards
   , Retained (..)
   , retainedExternals
   , retainedData
@@ -127,6 +131,67 @@ loadingEntries =
 -- | `runtime_extend_heap_break`, whose stock ceiling is image 5 (`heap_break.rs`).
 heapEntries :: [(Word32, String)]
 heapEntries = [(0x72b110, "xm1_saclac_heap_extend")]
+
+-- | C1's persistence lock (`replacement/persistence_guard`, C1Writers' `writers.md` guard list):
+-- the five NAND command issuers, the only packers of program and erase commands.
+issuerGuards :: [(Word32, String)]
+issuerGuards =
+  [ (0x6efbac, "xm1_c1_guard_write_pages")
+  , (0x6f0278, "xm1_c1_guard_write_pages_dma")
+  , (0x6f0f6c, "xm1_c1_guard_write_transfer")
+  , (0x6f0670, "xm1_c1_guard_erase_block")
+  , (0x6f0e18, "xm1_c1_guard_erase_repeated")
+  ]
+
+-- | The NAND driver's write and erase request entries, the named firmware, raw and
+-- adjustment-area writers, the backup-register writer, and the built-in flash charger's start
+-- (`flash_start_output`, the only code that turns the charger on; C1 does not charge the flash).
+lockGuards :: [(Word32, String)]
+lockGuards =
+  [ (0x6faf5c, "xm1_c1_guard_write_physical_blocks")
+  , (0x6fb13c, "xm1_c1_guard_erase_physical_blocks")
+  , (0x6fb38c, "xm1_c1_guard_write_mapped_blocks")
+  , (0x6fb57c, "xm1_c1_guard_erase_mapped_blocks")
+  , (0x6fb644, "xm1_c1_guard_write_mapped_blocks_default")
+  , (0x6fb7c8, "xm1_c1_guard_write_mapped_bytes")
+  , (0x6a9010, "xm1_c1_guard_raw_erase")
+  , (0x6a9268, "xm1_c1_guard_raw_write")
+  , (0x6a9aa4, "xm1_c1_guard_trailer_erase")
+  , (0x6ab4cc, "xm1_c1_guard_firmware_write")
+  , (0x69fea8, "xm1_c1_guard_configuration_flush_all")
+  , (0x6a9fdc, "xm1_c1_guard_configuration_flush")
+  , (0x6a59b8, "xm1_c1_guard_backup_write")
+  , (0x6b5b40, "xm1_c1_guard_flash_start_output")
+  ]
+
+-- | Guards published over an instruction inside a stock function rather than its entry, with that
+-- function's entry (`guard-check` holds the trampoline to the function's own frame):
+-- `driver_write_output_word_1c`'s `orr r3, r3, r1` at 0x64c5e0, the FIFO-control mask
+-- (`replacement/persistence_guard`, `fifo_control_value`).
+siteGuards :: [(Word32, Word32, String)]
+siteGuards = [(0x64c5e0, 0x64c4e0, "xm1_c1_guard_fifo_control")]
+
+-- | The guard rows a bank links: each layer whole or absent, and the other guards only with the
+-- issuer layer (the issuer-only control image links that layer alone). The site guards belong to
+-- the lock layer.
+linkedGuards :: [F.Symbol] -> Either String [(Word32, String)]
+linkedGuards symbols = do
+  issuers <- layer "issuer" issuerGuards
+  locks <- layer "request, named, backup, charger and site" (lockGuards ++ [(site, name) | (site, _, name) <- siteGuards])
+  when (null issuers && not (null locks)) (Left "persistence guards linked without the issuer layer")
+  pure (issuers ++ locks)
+  where
+    present name = either (const False) (const True) (F.lookupSymbol symbols name)
+    layer what rows = case [name | (_, name) <- rows, not (present name)] of
+      missing | length missing == length rows -> Right []
+      [] -> Right rows
+      missing -> Left ("partial " ++ what ++ " guard layer, missing: " ++ unwords missing)
+
+-- | Stack `xm1_c1_guard_refuse` may use: a guard stack (`GUARD_STACK_BYTES`, 512 per core) less
+-- the trampoline's 32 bytes on it. The trampolines themselves put 8 bytes on the stock caller's
+-- stack (`guard-check` compares that with the stock function's frame).
+guardStackBudget :: Word32
+guardStackBudget = 512 - 32
 
 -- | The receiver task's stock-created stack (`0x725dd8` descriptor word 3).
 loadingTaskStackBytes :: Int
@@ -658,13 +723,20 @@ symbolKinds bytes =
 
 -- | Task43 receives the linked stack contract before its retained creation call.
 -- The linked gate counts direct owned frames. The other allowances are charged outside it.
-ownedStackBudget :: Word32
-ownedStackBudget = taskStackBytes - guardBand - 4096 - callbackAllowance - kernelFrames - interruptFrames
+-- The argument says whether the link is a C1 bank (`XM1_TRACE` linked).
+ownedStackBudget :: Bool -> Word32
+ownedStackBudget c1 = taskStackBytes - guardBand - 4096 - callbackAllowance - kernelFrames - interruptFrames
   where
-    (callbackAllowance, kernelFrames, interruptFrames) = task43StackAllowances
+    (callbackAllowance, kernelFrames, interruptFrames) = task43StackAllowances c1
 
-task43StackAllowances :: (Word32, Word32, Word32)
-task43StackAllowances = (2704, 668, 64)
+-- | Escaped-callback, kernel and interrupt allowances of task 43's stack; the base bank's callback
+-- allowance is 2704 with the halt-park fix. A C1 bank's callbacks also carry its trace records'
+-- out-of-line frames: its deepest, `xm1_saclac_root_pipeline_statistics_progress`, takes 2912 direct
+-- bytes with the park path (2784 before it), so C1 allows 2944 and its owned budget gives up the
+-- extra 240 bytes (20900, above C1's 20176-byte driver entry); the stack and its guard band are
+-- unchanged.
+task43StackAllowances :: Bool -> (Word32, Word32, Word32)
+task43StackAllowances c1 = (if c1 then 2944 else 2704, 668, 64)
 
 guardBand :: Word32
 guardBand = 4096
@@ -687,16 +759,18 @@ bankStackEntries union admitted = do
             Right (body, unitStackBudget)
       _ -> Left (EntryNotOwned (F.symbolName veneer) at)
   pure $
-    [(entryBody entry, ownedStackBudget) | entry <- entries]
-    ++ [(name, ownedStackBudget) | (_, name) <- decoderEntries ++ loadingEntries]
-    ++ [ (Agg.carrierEntrySymbol entry, ownedStackBudget)
+    [(entryBody entry, owned) | entry <- entries]
+    ++ [(name, owned) | (_, name) <- decoderEntries ++ loadingEntries]
+    ++ [ (Agg.carrierEntrySymbol entry, owned)
        | entry <- Agg.carrierEntriesA union ++ Agg.carrierEntriesB union, Agg.carrierEntryBody entry == Agg.BankBody ]
     ++ [("xm1_saclac_create_task", fromIntegral constructorOwnedStackBudget), ("xm1_loading_task", fromIntegral loadingTaskStackBytes)]
     ++ [(name, unitStackBudget) | Scanout.Entry name _ <- Scanout.entries]
     ++ [(name, unitStackBudget) | (_, name) <- heapEntries]
     ++ fileService
+    ++ [("xm1_c1_guard_refuse", guardStackBudget) | Right _ <- [F.lookupSymbol symbols "xm1_c1_guard_refuse"]]
   where
     symbols = admittedSymbols admitted
+    owned = ownedStackBudget (either (const False) (const True) (F.lookupSymbol symbols "XM1_TRACE"))
 
 -- | Admit layout and direct control-flow targets.
 admit :: Agg.CarrierUnion -> B.ByteString -> B.ByteString -> B.ByteString -> B.ByteString -> B.ByteString -> Either PlacementError Admitted
@@ -760,7 +834,10 @@ admit union elfBytes bin symbolsBytes disasm sectionsBytes = do
     require (A.decode (entryAddress entry) (wordAt admitted (entryAddress entry))
              == A.Branch (A.Cond 14) False (F.symbolAddress body))
       (EntryBranchMismatch (entryVeneer entry) (entryAddress entry) (F.symbolAddress body))
-  marker <- either (const (Left SafetyMarkerInvalid)) Right (F.lookupSymbol symbols "XM1_REQUIRES_LENS_SAFETY_CONTRACT")
+  -- Root builds its lens admission from exactly one linked marker: the emulator bank's, or C1's.
+  marker <- case [marker | name <- ["XM1_REQUIRES_LENS_SAFETY_CONTRACT", "XM1_LENS_ABSENT_ONLY"], Right marker <- [F.lookupSymbol symbols name]] of
+    [marker] -> Right marker
+    _ -> Left SafetyMarkerInvalid
   require (F.symbolSize marker == 4 && wordAt admitted (F.symbolAddress marker) == 1) SafetyMarkerInvalid
   forM_ (zip [0 :: Int ..] machineLengths) $ \(index, lengths) -> do
     let wordOf array =
@@ -942,7 +1019,8 @@ decoderPublications image4 admitted = do
   H.ensure (B.length image4 == 0x282800
     && digest image4 == "f2e2acab892dafeed85171f6870a411f0a2d5eae10921b86a24630d401dcff16")
     "canonical image4 differs"
-  forM (decoderEntries ++ loadingEntries ++ heapEntries) $ \(address, name) -> do
+  guards <- either H.failH pure (linkedGuards (admittedSymbols admitted))
+  forM (decoderEntries ++ loadingEntries ++ heapEntries ++ guards) $ \(address, name) -> do
     target <- either H.failH pure (F.symbolAddress <$> F.lookupSymbol (admittedSymbols admitted) name)
     H.ensure (target `mod` 4 == 0 && extentContains fixedExtent target) ("image4 entry leaves fixed body: " ++ name)
     let delta = toInteger target - toInteger address - 8

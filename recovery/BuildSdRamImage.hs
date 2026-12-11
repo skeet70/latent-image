@@ -23,7 +23,7 @@ usage :: String
 usage = unlines
   [ "usage: build-sd-ram-image FFLZD build OFFICIAL_DAT [--candidate DAT] PRIVATE_DATA_SUBDIRECTORY"
   , "       build-sd-ram-image FFLZD compare-fujimod OFFICIAL_DAT FUJIMOD_FFBOOT FUJIMOD_FFSYS PRIVATE_DATA_SUBDIRECTORY"
-  , "       build-sd-ram-image FFLZD compare-ram FFBOOT RAM_DUMP FUNCTION_RANGES_TSV OUTPUT_JSON"
+  , "       build-sd-ram-image FFLZD compare-ram FFBOOT RAM_DUMP FUNCTION_RANGES_TSV OUTPUT_JSON [BANK_SECTIONS]"
   ]
 
 privateOutput :: FilePath -> IO FilePath
@@ -140,14 +140,16 @@ compareFujimod decoder officialPath ffbootPath ffsysPath outArg = do
   putStrLn "self-check passed. No camera, card or USB I/O was performed."
 
 -- | Compares a RAM dump with the image it started from over the decomp's function ranges and
--- the bank record; exits nonzero when a code byte differs.
-compareRam :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
-compareRam imagePath ramPath rangesPath outPath = do
+-- the bank record up to its first writable section (BANK_SECTIONS, the bank's `llvm-readelf -S`
+-- text); exits nonzero when a code byte differs.
+compareRam :: FilePath -> FilePath -> FilePath -> FilePath -> Maybe FilePath -> IO ()
+compareRam imagePath ramPath rangesPath outPath sectionsPath = do
   image <- H.readRegular (32*1024*1024) =<< resolve imagePath
   ram <- H.readRegular (32*1024*1024) =<< resolve ramPath
   rangeText <- H.readRegular (64*1024*1024) =<< resolve rangesPath
   functions <- either H.failH pure (parseFunctionRanges rangeText)
-  let ranges = functions ++ maybe [] pure (bankCodeRange image)
+  writable <- maybe (pure []) (\path -> either H.failH pure . parseWritableSections =<< H.readRegular (16*1024*1024) =<< resolve path) sectionsPath
+  let ranges = functions ++ maybe [] pure (bankCodeRange image writable)
   differing <- either H.failH pure (codeDifferences ranges image ram)
   digests <- mapM H.sha256 [image, ram, rangeText]
   let total = length (filter id (B.zipWith (/=) image ram))
@@ -157,7 +159,7 @@ compareRam imagePath ramPath rangesPath outPath = do
   BL.writeFile out (encode (object
     [ "image_sha256" .= (digests !! 0), "ram_sha256" .= (digests !! 1), "function_ranges_sha256" .= (digests !! 2)
     , "code_ranges" .= length ranges, "code_bytes" .= sum (map rangeBytes ranges)
-    , "bank_record" .= fmap rangeValue (bankCodeRange image)
+    , "bank_record" .= fmap rangeValue (bankCodeRange image writable)
     , "differing_bytes" .= total
     , "code_ranges_differing" .= [object ["range" .= rangeValue (differingRange d), "differing_bytes" .= differingBytes d] | d <- differing]
     , "code_intact" .= intact
@@ -169,7 +171,8 @@ run :: [String] -> IO ()
 run (decoder:"build":official:"--candidate":candidate:[output]) = build (DecoderExecutable decoder) official (Just candidate) output
 run [decoder,"build",official,output] = build (DecoderExecutable decoder) official Nothing output
 run [decoder,"compare-fujimod",official,ffboot,ffsys,output] = compareFujimod (DecoderExecutable decoder) official ffboot ffsys output
-run [_,"compare-ram",image,ram,ranges,output] = compareRam image ram ranges output
+run [_,"compare-ram",image,ram,ranges,output] = compareRam image ram ranges output Nothing
+run [_,"compare-ram",image,ram,ranges,output,sections] = compareRam image ram ranges output (Just sections)
 run _ = H.failH usage
 
 main :: IO ()

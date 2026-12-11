@@ -1,36 +1,18 @@
 load("@rules_haskell//haskell:defs.bzl", "haskell_binary", "haskell_library", "haskell_test")
 load("//replacement/toolchain:rust.bzl", "fixed_body_archive", "xm1_rust_elf", "xm1_rust_host_test", "xm1_rust_rlib", "xm1_rust_staticlib")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load(":bank.bzl", "BANK_VARIANTS")
+load(":bank.bzl", "BANK_ARM_DEPS", "BANK_ARM_SEARCH_DEPS", "BANK_VARIANTS", "C1_WRAPPED", "c1_wrap_source")
+load("//replacement/fixed_image:layout.bzl", "layout_compatible", "layout_files")
 
 package(default_visibility = ["//visibility:public"])
 
-_SOURCES = ["src/driver.rs", "src/engine.rs", "src/heap_break.rs", "src/machine0.rs", "src/stock.rs", "src/task_stack.rs"]
+_SOURCES = ["src/c1.rs", "src/driver.rs", "src/engine.rs", "src/heap_break.rs", "src/machine0.rs", "src/stock.rs", "src/task_stack.rs"]
 
-_ARM_DEPS = {
-    "xm1_saclac_root": "//replacement/saclac/root:root",
-    "xm1_kernel": "//replacement/kernel:arm",
-    "xm1_saclac_interface": "//replacement/saclac_interface:saclac-interface",
-    "xm1_rtos_own_first_component": "//replacement/rtos_own_first:own-first-a-component",
-    "xm1_rtos_global_lock_component": "//replacement/rtos_global_lock:global-lock-component",
-    "xm1_fixed_image_layout": "//replacement/fixed_image:layout",
-    "xm1_image5_decoder": "//replacement/image5_load:decoder-arm",
-    "xm1_rtos_objects_bank_a": "//replacement/rtos_objects:objects-bank-a",
-    "xm1_rtos_objects_bank_b": "//replacement/rtos_objects:objects-bank-b",
-    "xm1_file_service": "//replacement/file_service:arm",
-    "xm1_display_scanout": "//replacement/display_scanout:fixed-bank-owned",
-    "xm1_executable_loading": "//replacement/executable_loading:arm-root",
-    "xm1_loading_policy": "//replacement/executable_loading:policy-fujimod-root",
-    "menu_engine": "//replacement/menu_engine:arm",
-    "menu_engine_adapter": "//replacement/menu_engine:adapter-fixed-bank",
-    "menu_widgets": "//replacement/menu_widgets:arm",
-    "modal_runtime": "//replacement/modal_runtime:arm-modal75-fixed-bank",
-    "render_adapter": "//replacement/render_adapter:arm-frame-fixed-bank",
-    "render_commands": "//replacement/render_commands:runtime-arm",
-    "libm": "//replacement/render_commands:libm-arm",
-    "owned_menu": "//replacement/owned_menu:arm",
-    "xm1_property_service": "//replacement/property_service:property-service-fixed-bank",
-}
+_ARM_DEPS = BANK_ARM_DEPS
+
+# The staged C1 banks. `-c1-stubs` (the counting stubs, `wrapped`) is left out: it no longer fits
+# OWNED_FIXED under the c1 shift and does not ship.
+C1_SUFFIXES = [suffix for suffix, variant in BANK_VARIANTS.items() if variant.layout == "c1" and not variant.wrapped]
 
 # The scripts the generated bank script INCLUDEs: the file service's retired extents.
 _BANK_LINK_INCLUDES = [
@@ -38,36 +20,7 @@ _BANK_LINK_INCLUDES = [
     "//replacement/file_service:retired-memory.ld",
 ]
 
-_ARM_SEARCH_DEPS = [
-
-    "//replacement/calibration_core:libxm1_calibration_core",
-    "//replacement/power_lifecycle:arm-core-fixed-bank",
-    "//replacement/vendor_protocol:core-arm-fixed-bank",
-    "//replacement/saclac/root/search_bindings:bindings",
-    "//replacement/shot_sequence:shot-sequence",
-    "//replacement/saclac/focus_search:focus-search",
-    "//replacement/display_scanout:libdisplay_scanout_panel",
-    "//replacement/calibration_liveview:libcalibration_liveview",
-    "//replacement/focus_measurement/round:round",
-    "//replacement/saclac/calc:calc",
-    "//replacement/saclac/config:config",
-    "//replacement/saclac/controllers:controllers",
-    "//replacement/saclac/imaging:imaging",
-    "//replacement/saclac/lens_drive:lens-drive",
-    "//replacement/saclac/peers:peers",
-    "//replacement/saclac/profile_geometry:profile_geometry",
-    "//replacement/saclac/profile_records:profile_records",
-    "//replacement/saclac/shared:shared",
-    "//replacement/settings_storage:record-store-guest-rlib-fixed-bank",
-    "//replacement/settings_storage:property-core",
-    "//replacement/settings_storage:area3-validator-arm-rlib",
-    "//replacement/power_lifecycle:services-arm-fixed-bank",
-    "//replacement/callback_core:arm",
-    "//replacement/vendor_protocol:settings-core-arm-fixed-bank",
-    "//replacement/vendor_protocol:arm/libxm1_wireless_crypto.rlib",
-    "//replacement/lens_transport:libxm1_lens_transport",
-    "//replacement/rtos_own_first:libxm1_rtos_own_first",
-]
+_ARM_SEARCH_DEPS = BANK_ARM_SEARCH_DEPS
 
 # The cfg-enabled crates: their qualification variants carry the declared
 # Root-state views and must be used consistently by every dependent.
@@ -106,7 +59,8 @@ xm1_rust_rlib(
 # The bank root archive inherits record_store's fixed-bank panic handler (record-store-guest-rlib-fixed-bank: a panic
 # enters the unit's terminal path, rb_unit_panic_enter/rb_unit_panic). Fat LTO links every
 # crate of the bank as one module. Merge-functions is off so domain A and B bodies stay
-# distinct; `-Z` needs RUSTC_BOOTSTRAP on the pinned stable rustc.
+# distinct; `-Z` needs RUSTC_BOOTSTRAP on the pinned stable rustc. A variant with its own layout
+# builds only through `layout_files` with that layout.
 [
     xm1_rust_staticlib(
         name = "saclac-rust" + suffix,
@@ -116,9 +70,10 @@ xm1_rust_rlib(
         env = {"RUSTC_BOOTSTRAP": "1"},
         data = _SOURCES,
         rlib_deps = dict(_ARM_DEPS.items() + variant.deps.items()),
-        rlib_search_deps = _ARM_SEARCH_DEPS,
+        rlib_search_deps = [variant.search.get(label, label) for label in _ARM_SEARCH_DEPS],
         dependency_archives = ["//replacement/vendor_protocol:arm/wireless-crypto-deps.tar"],
         testonly = variant.testonly,
+        target_compatible_with = layout_compatible(variant.layout) if variant.layout else None,
     )
     for suffix, variant in BANK_VARIANTS.items()
 ]
@@ -132,15 +87,28 @@ xm1_rust_rlib(
     for suffix, variant in BANK_VARIANTS.items()
 ]
 
+genrule(
+    name = "c1-wrap",
+    outs = ["c1-wrap.S"],
+    cmd = "cat > $@ <<'EOF'\n" + c1_wrap_source(C1_WRAPPED) + "EOF",
+)
+
+genrule(
+    name = "saclac-c1-stubs-linker-script",
+    srcs = [":saclac.ld", "c1-wrap-ld.awk"],
+    outs = ["saclac-c1-stubs.ld"],
+    cmd = "awk -v names='%s' -f $(location c1-wrap-ld.awk) $(location :saclac.ld) > $@" % " ".join(C1_WRAPPED),
+)
+
 [
     xm1_rust_elf(
         name = "saclac-image" + suffix,
         rust_staticlib = ":saclac-fixed-body-archive" + suffix,
-        asm_srcs = ["entry.S", "render-unit.S", "//replacement/property_service:storage-boundary.S"],
+        asm_srcs = ["entry.S", "render-unit.S", "//replacement/property_service:storage-boundary.S"] + ([":c1-wrap.S"] if variant.wrapped else []),
         entry = variant.entry,
-        link_script = ":saclac.ld",
+        link_script = ":saclac-c1-stubs.ld" if variant.wrapped else ":saclac.ld",
         link_includes = _BANK_LINK_INCLUDES,
-        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs", "-Wl,--error-limit=0"],
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs", "-Wl,--error-limit=0"] + ["-Wl,--undefined=" + root for root in variant.roots],
         testonly = variant.testonly,
     )
     for suffix, variant in BANK_VARIANTS.items()
@@ -157,6 +125,90 @@ xm1_rust_rlib(
     )
     for suffix, variant in BANK_VARIANTS.items()
 ]
+
+# Everything that stages a C1 image and reads the fixed-image layout, built under the `c1`
+# layout: the C1 banks with their sections, loader pairs and task-43 platform receipts, the
+# stagers, the first stage, and the stack gates' tools (bank entries, the menu engine with the
+# interrupt overhead, task 1). `replacement/saclac/stage-c1.sh` stages and checks from these.
+layout_files(
+    name = "c1-stage-inputs",
+    layout = "c1",
+    srcs = [
+        target
+        for suffix in C1_SUFFIXES
+        for target in [
+            ":saclac-image" + suffix,
+            ":saclac-image%s-sections" % suffix,
+            "//replacement/rtos_platform:platform-a" + suffix,
+            "//replacement/rtos_platform:platform-b" + suffix,
+            "//replacement/rtos_platform:placement-a%s.json" % suffix,
+            "//replacement/rtos_platform:placement-b%s.json" % suffix,
+            "//replacement/rtos_platform:task43-platform-stack" + suffix,
+            ":engine-stack" + suffix,
+        ]
+    ] + [
+        ":stage-saclac",
+        "//replacement/rtos_platform:stage-platform",
+        "//replacement/fixed_image:stage-fixed-image",
+        "//replacement/first_stage:first-stage-fixed-image",
+        ":saclac-extents",
+        ":bank-allowlist",
+        "//replacement/fixed_image:check-fixed-image",
+        "//replacement/file_service:file-service-stage",
+        "//replacement/persistence_check:guard-check",
+        ":engine-stack-gate",
+        ":render-unit-stack",
+    ],
+)
+
+# Task 43's stack gate for each C1 bank (`replacement/saclac/c1-task43-gate.sh`): its transfer
+# table generated from the base table (`task43-transfer-map`), its escaped-entry receipt and
+# platform receipt, under the c1 layout.
+layout_files(
+    name = "c1-task43-inputs",
+    layout = "c1",
+    srcs = [
+        target
+        for suffix in C1_SUFFIXES
+        for target in [
+            ":saclac-image" + suffix,
+            ":task43-transfer-table" + suffix,
+            ":task43-escaped-owned" + suffix,
+            "//replacement/rtos_platform:task43-platform-stack" + suffix,
+        ]
+    ] + [":saclac-extents"],
+)
+
+# Judging a C1 bank's Root stream: its census sites and the interface compare, both reading the
+# fixed extent of the c1 layout.
+layout_files(
+    name = "c1-root-compare",
+    layout = "c1",
+    srcs = [":saclac-census-sites-c1", ":saclac-interface-compare"],
+)
+
+haskell_binary(
+    name = "bank-contents",
+    srcs = ["BankContentsMain.hs"],
+    main_file = "BankContentsMain.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = ["//host:aeson", "//host:base", "//host:containers"],
+)
+
+# The C1 bank's owned contents (`c1-contents.md`, rendered by `replacement/saclac/c1-contents.sh`)
+# against its link.
+sh_test(
+    name = "c1-contents-tests",
+    srcs = ["bank-contents-test.sh"],
+    args = [
+        "$(rootpath :bank-contents)",
+        "$(rootpath bank-contents.json)",
+        "$(rootpath c1-contents.md)",
+        "-c1",
+        "$(rootpaths :c1-stage-inputs)",
+    ],
+    data = [":bank-contents", "bank-contents.json", "c1-contents.md", ":c1-stage-inputs"],
+)
 
 # Build with `--define=xm1_rust_debuginfo=2 --platform_suffix=xm1-debuginfo`.
 # DWARF may change allocation and code generation.
@@ -299,6 +351,34 @@ haskell_test(
     ],
 )
 
+# The two gates above as binaries, for the C1 banks (`stage-c1.sh`, under the c1 layout).
+haskell_binary(
+    name = "engine-stack-gate",
+    srcs = ["EngineStackGateMain.hs"],
+    main_file = "EngineStackGateMain.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host/firmware:bank-allowlist",
+    ],
+)
+
+haskell_binary(
+    name = "render-unit-stack",
+    srcs = ["RenderUnitStackMain.hs"],
+    main_file = "RenderUnitStackMain.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror"],
+    deps = [
+        ":saclac-render-unit",
+        "//host:base",
+        "//host:bytestring",
+        "//host/firmware:bank-allowlist",
+    ],
+)
+
 haskell_binary(
     name = "composed-dat",
     srcs = ["ComposedDatMain.hs"],
@@ -378,6 +458,70 @@ genrule(
     tools = ["task43-escaped-owned.sh"] + _TASK43_ESCAPED_OWNED_TOOLS,
 )
 
+haskell_binary(
+    name = "task43-transfer-map",
+    srcs = ["Task43TransferMapMain.hs"],
+    main_file = "Task43TransferMapMain.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host:scientific",
+        "//host:text",
+        "//host:vector",
+        ":task43-transfer-analysis",
+        "//host/firmware:bank-allowlist",
+    ],
+)
+
+# Each link's symbol names with their demangled paths, for `task43-transfer-map`.
+[
+    genrule(
+        name = "saclac-image%s-demangled" % suffix,
+        srcs = [":saclac-image%s.elf" % suffix],
+        outs = ["saclac-image%s.demangled" % suffix],
+        cmd = "$(location @lab_llvm//:bin/llvm-nm) --defined-only --numeric-sort --just-symbol-name $< > $@.names && $(location @lab_llvm//:bin/llvm-nm) --defined-only --numeric-sort --just-symbol-name --demangle $< > $@.paths && paste $@.names $@.paths > $@ && rm $@.names $@.paths",
+        tools = ["@lab_llvm//:bin/llvm-nm"],
+    )
+    for suffix in [""] + C1_SUFFIXES
+]
+
+# Each C1 bank's menu-engine transfer declarations, task-43 transfer table and escaped-entry
+# receipt, generated from the base declarations and both links (the base bank built under the
+# same layout).
+[
+    [
+        genrule(
+            name = "engine-stack" + suffix,
+            srcs = ["engine-stack.json", "c1-transfer-adjustments.json", ":saclac-image.elf", ":saclac-image-demangled", ":saclac-image%s.elf" % suffix, ":saclac-image%s-demangled" % suffix],
+            outs = ["engine-stack%s.json" % suffix],
+            cmd = "$(location :task43-transfer-map) $(location engine-stack.json) $(location :saclac-image.elf) $(location :saclac-image-demangled) $(location :saclac-image%s.elf) $(location :saclac-image%s-demangled) $(location c1-transfer-adjustments.json) $@" % (suffix, suffix),
+            tools = [":task43-transfer-map"],
+        ),
+        genrule(
+            name = "task43-transfer-table" + suffix,
+            srcs = ["task43-transfer-table.json", "c1-transfer-adjustments.json", ":saclac-image.elf", ":saclac-image-demangled", ":saclac-image%s.elf" % suffix, ":saclac-image%s-demangled" % suffix],
+            outs = ["task43-transfer-table%s.json" % suffix],
+            cmd = "$(location //replacement/fixed_image:check-fixed-image) --stack-inventory $(location :saclac-image%s.elf) xm1_saclac_driver $@.inventory > /dev/null && " % suffix +
+                  "$(location :task43-transfer-map) $(location task43-transfer-table.json) $(location :saclac-image.elf) $(location :saclac-image-demangled) $(location :saclac-image%s.elf) $(location :saclac-image%s-demangled) $(location c1-transfer-adjustments.json) $@ $@.inventory && rm $@.inventory" % (suffix, suffix),
+            tools = [":task43-transfer-map", "//replacement/fixed_image:check-fixed-image"],
+        ),
+        genrule(
+            name = "task43-escaped-owned" + suffix,
+            srcs = [":saclac-image%s.elf" % suffix, ":saclac-image%s.symbols" % suffix, "task43-callback-fields.tsv", ":task43-transfer-table" + suffix],
+            outs = ["task43-escaped-owned%s.generated.jsonl" % suffix],
+            cmd = "bash $(location task43-escaped-owned.sh) " + " ".join(
+                ["$(location %s)" % label for label in _TASK43_ESCAPED_OWNED_TOOLS] +
+                ["$(location :saclac-image%s.elf)" % suffix, "$(location :saclac-image%s.symbols)" % suffix, "$(location task43-callback-fields.tsv)", "$(location :task43-transfer-table%s)" % suffix],
+            ) + " $@",
+            tools = ["task43-escaped-owned.sh"] + _TASK43_ESCAPED_OWNED_TOOLS,
+        ),
+    ]
+    for suffix in C1_SUFFIXES
+]
+
 sh_test(
     name = "task43-escaped-owned-tests",
     size = "small",
@@ -417,6 +561,24 @@ genrule(
     outs = ["saclac-census-sites.json"],
     cmd = "$(location :saclac-extents) census-sites $(location //emulation:saclac-census-sites) $(location payload-fields.json) $@ $(location //replacement/rtos_platform:carriers.json) " + " ".join(["$(location " + label + ")" for label in _CENSUS_IMAGE_FILES]),
     tools = [":saclac-extents"],
+)
+
+# The census sites bound from the C1 banks' links instead (owned posts, callbacks and client calls at
+# their C1 addresses), one file observing -c1 and its wrong-driver-store control as the base file
+# does its images; built through `c1-root-compare` under the c1 layout.
+_C1_CENSUS_IMAGE_FILES = [
+    ":saclac-image" + variant + suffix
+    for variant in ["-c1", "-c1-wrong-driver-store"]
+    for suffix in [".elf", ".bin", ".symbols", ".disasm", ".sections"]
+]
+
+genrule(
+    name = "saclac-census-sites-c1",
+    srcs = ["//emulation:saclac-census-sites", "payload-fields.json", "//replacement/rtos_platform:carriers.json"] + _C1_CENSUS_IMAGE_FILES,
+    outs = ["saclac-census-sites-c1.json"],
+    cmd = "$(location :saclac-extents) census-sites $(location //emulation:saclac-census-sites) $(location payload-fields.json) $@ $(location //replacement/rtos_platform:carriers.json) " + " ".join(["$(location " + label + ")" for label in _C1_CENSUS_IMAGE_FILES]),
+    tools = [":saclac-extents"],
+    target_compatible_with = layout_compatible("c1"),
 )
 
 haskell_library(

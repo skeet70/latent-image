@@ -4,7 +4,7 @@
 //! `cardless-ram-push-bridge` (without), with attach and install checkpoints
 //! saved as FujiMod session snapshots.
 use fujimod_xm1::adjustment::AdjustmentNand;
-use fujimod_xm1::attach_boot::{Attachment, attach};
+use fujimod_xm1::attach_boot::{Attachment, FirstStart, attach};
 use fujimod_xm1::checkpoint::{BootIdentity, CheckpointKey, initialized_reset};
 use fujimod_xm1::record_medium::RecordMedium;
 use fujimod_xm1::bridge::{self, Inputs, SNAPSHOT, emit, load_card, menu_value, read, restore, sha256, write};
@@ -12,12 +12,13 @@ use fujimod_xm1::bridge::BootSource;
 use fujimod_xm1::nand_image::CommittedImage;
 use fujimod_xm1::ff80::{Ff80, RENDEZVOUS_LOCKED, RendezvousInputs, Transfer, encode_hex};
 use fujimod_xm1::guest::{DialTurn, ModeDialPosition, PhysicalShutterPosition, Press, RouteKey};
-use fujimod_xm1::machine::{KeyPulse, Machine, ReleaseSegment, RunOutcome, SCANNED_HOLD, key_pulse};
+use fujimod_xm1::machine::{Hold, KeyPulse, Machine, ReleaseSegment, RunOutcome, SCANNED_HOLD, Spent, TICKS_PER_MS, key_pulse};
 use fujimod_xm1::modal_trace::BeginRequest as ModalBeginRequest;
 use fujimod_xm1::presentation::{OwnedPublication, OwnedSites, OWNED_FRONT_STORE, OWNED_HAND_OFF_RETURN};
-use fujimod_xm1::render::MAX_SETTLE;
+use fujimod_xm1::render::{DEFAULT_SETTLE, MAX_SETTLE};
 use fujimod_xm1::run::{self, NodeName};
 use fujimod_xm1::reset_observation::{ResetObserver, Spec as ResetObservationSpec};
+use fujimod_xm1::sd_ram_image::{RamImage, Substitution};
 use fujimod_emulator::board::observation::{MemoryWatch, ViewPolicy, WatchKinds, WatchRange};
 use fujimod_emulator::board::bus::TransactionBatch;
 use fujimod_emulator::board::preservation::{
@@ -32,6 +33,7 @@ use fujimod_emulator_devices::exr2::clock::Clocks;
 use fujimod_emulator_exr2_codecs::lz::{ClockGate, Decompressor};
 use fujimod_emulator_exr2_isp_input::ImageInput;
 use fujimod_emulator_exr2_isp_output::OutputChannel;
+use fujimod_emulator_exr2_serial::spi::SpiController;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -42,8 +44,8 @@ use std::{
 };
 
 const USAGE: &str = "Usage: fujimod-xm1-ram-push --run RUN.json --boot-rom ROM --installed-dat DAT \
-(--adjustment-nand NAND [--record-nand NAND] | --committed-nand NAND --fresh-boot) --output DIR --ram-push-checkpoints DIR [--sd-card-image CARD] \
-[--attach-hold-key KEY] [--capture-ram] [--presentation-sites JSON] [--lz-clock-gate] [--lz-withhold-destination 0xADDR] [--fresh-boot [--reset-observation SPEC.json] [--stack-observation JSON] [--af-prestate-proof | --prepare-af-reset-cache]]\n";
+(--adjustment-nand NAND [--record-nand NAND] | --committed-nand NAND --fresh-boot [--programmed-settings]) --output DIR --ram-push-checkpoints DIR [--sd-card-image CARD] \
+[--first-start-keys KEYS.json] [--attach-hold-key KEY] [--capture-ram] [--presentation-sites JSON] [--lz-clock-gate] [--lz-withhold-destination 0xADDR] [--fresh-boot [--sd-ram-image FFBOOT] [--reset-observation SPEC.json] [--stack-observation JSON] [--af-prestate-proof | --prepare-af-reset-cache]]\n";
 
 /// Engine diagnostics applied before the session's first instruction (`build-support/fujimod-lz-diagnostics.patch`).
 #[derive(Clone, Copy, Default, Serialize)]
@@ -86,11 +88,19 @@ const ATTACH_RECORD: &str = "ram-push-attach.json";
 const INSTALL_RECORD: &str = "ram-push-install.json";
 const RESET_OBSERVATION_RECORD: &str = "reset-observation.json";
 const CHECKPOINT_SCHEMA: u32 = 1;
-const MODE_DIAL_SETTLE: u64 = 40_000_000;
-const GPIO_HOLD: u64 = 8_000_000;
-const GPIO_PULSE: KeyPulse = KeyPulse::instructions(GPIO_HOLD, 8_000_000);
-/// `tools/probe_setup_menus.py` DIAL_PULSE.
-const DIAL_PULSE: KeyPulse = KeyPulse::instructions(4_000_000, 1_000_000);
+/// The mode dial's settle after a position change: 1,810 ms, the board time its 40M-instruction form took at the 22,040
+/// instructions per millisecond the UI's long-press timer ran at in this bridge (reports/key-press-injection.md
+/// section 4), to 10 ms.
+const MODE_DIAL_SETTLE: u64 = 1_810 * TICKS_PER_MS;
+/// The shutter sequence's held phases and each of its two release phases, in board ticks: 360 ms and 180 ms, the board
+/// time of their 8M- and 4M-instruction forms at that rate, to 10 ms.
+const SHUTTER_HOLD: u64 = 360 * TICKS_PER_MS;
+const SHUTTER_RELEASE: u64 = 180 * TICKS_PER_MS;
+/// Default GPIO and dial pulses: the board time of the 8M-instruction GPIO hold and release cap and of
+/// `tools/probe_setup_menus.py` DIAL_PULSE (4M-instruction hold, 1M release cap) at the 22,040 instructions per
+/// millisecond the UI's long-press timer ran at in this bridge (reports/key-press-injection.md section 4), to 10 ms.
+const GPIO_PULSE: KeyPulse = KeyPulse::ticks(360 * TICKS_PER_MS, 360 * TICKS_PER_MS);
+const DIAL_PULSE: KeyPulse = KeyPulse::ticks(180 * TICKS_PER_MS, 50 * TICKS_PER_MS);
 const MAX_PHASE: u64 = 15_000_000;
 const MAX_READ: usize = 4096;
 
@@ -141,8 +151,14 @@ struct Arguments {
     checkpoints: PathBuf,
     sd_card_image: Option<PathBuf>,
     reset_observation: Option<PathBuf>,
+    /// An `ffboot.bin` swapped in at the ROM handoff (`sd_ram_image`); `--installed-dat` then supplies only the NAND.
+    sd_ram_image: Option<PathBuf>,
     attach_hold: Option<RouteKey>,
     fresh_boot: bool,
+    /// The committed NAND holds programmed settings, so no first-start screen comes up and attach answers none.
+    programmed_settings: bool,
+    /// Keys answering the first-start screen in place of the default answer: a JSON array of key names.
+    first_start_keys: Option<Vec<RouteKey>>,
     af_reset: AfResetMode,
     ram_capture: RamCapture,
     presentation_sites: Option<OwnedSites>,
@@ -157,6 +173,8 @@ fn presentation_sites(text: &str) -> Result<OwnedSites, String> {
 fn arguments() -> Result<Arguments, String> {
     let mut values: BTreeMap<String, PathBuf> = BTreeMap::new();
     let mut fresh_boot = false;
+    let mut programmed_settings = false;
+    let mut first_start_keys = None;
     let mut attach_hold = None;
     let mut af_reset = AfResetMode::Disabled;
     let mut ram_capture = RamCapture::Disabled;
@@ -169,6 +187,18 @@ fn arguments() -> Result<Arguments, String> {
         if matches!(flag.as_str(), "--af-prestate-proof" | "--prepare-af-reset-cache") {
             if af_reset.active() { return Err(USAGE.into()); }
             af_reset = if flag == "--af-prestate-proof" { AfResetMode::RequireRestored } else { AfResetMode::Prepare };
+            continue;
+        }
+        if flag == "--programmed-settings" {
+            if programmed_settings { return Err(USAGE.into()); }
+            programmed_settings = true;
+            continue;
+        }
+        if flag == "--first-start-keys" {
+            let path = args.next().map(PathBuf::from).ok_or(USAGE)?;
+            let keys: Vec<RouteKey> = serde_json::from_slice(&read(&path)?)
+                .map_err(|error| format!("--first-start-keys {}: {error}", path.display()))?;
+            if keys.is_empty() || first_start_keys.replace(keys).is_some() { return Err(USAGE.into()); }
             continue;
         }
         if flag == "--fresh-boot" {
@@ -225,6 +255,7 @@ fn arguments() -> Result<Arguments, String> {
             "--ram-push-checkpoints",
             "--sd-card-image",
             "--reset-observation",
+            "--sd-ram-image",
         ]
         .contains(&flag.as_str())
         {
@@ -240,12 +271,19 @@ fn arguments() -> Result<Arguments, String> {
     let adjustment_nand = values.remove("--adjustment-nand");
     let committed_nand = values.remove("--committed-nand");
     validate_sources(adjustment_nand.is_some(), record_nand.is_some(), committed_nand.is_some(), fresh_boot)?;
+    if programmed_settings && committed_nand.is_none() {
+        return Err("--programmed-settings requires --committed-nand".into());
+    }
+    if programmed_settings && first_start_keys.is_some() {
+        return Err("--first-start-keys answers a first-start screen that programmed settings do not show".into());
+    }
     let reset_observation = values.remove("--reset-observation");
-    if (reset_observation.is_some() || af_reset.active() || stack_observation.is_some()) && !fresh_boot {
+    let sd_ram_image = values.remove("--sd-ram-image");
+    if (reset_observation.is_some() || af_reset.active() || stack_observation.is_some() || sd_ram_image.is_some()) && !fresh_boot {
         return Err(USAGE.into());
     }
-    if af_reset.active() && (reset_observation.is_some() || attach_hold.is_some()) {
-        return Err("AF reset proof does not admit a reset observer or held input".into());
+    if af_reset.active() && (reset_observation.is_some() || attach_hold.is_some() || sd_ram_image.is_some()) {
+        return Err("AF reset proof does not admit a reset observer, held input or SD RAM image".into());
     }
     let mut take = |name: &str| values.remove(name).ok_or_else(|| USAGE.to_owned());
     Ok(Arguments {
@@ -259,8 +297,11 @@ fn arguments() -> Result<Arguments, String> {
         checkpoints: take("--ram-push-checkpoints")?,
         sd_card_image,
         reset_observation,
+        sd_ram_image,
         attach_hold,
         fresh_boot,
+        programmed_settings,
+        first_start_keys,
         af_reset,
         ram_capture,
         presentation_sites: sites,
@@ -293,13 +334,22 @@ enum StartKind {
     Installed,
 }
 
-fn boot_key(arguments: &Arguments, inputs: &Inputs, adjustment: &[u8], records: Option<&[u8]>, committed: Option<&[u8]>) -> Result<BootKey, String> {
-    let procedure = serde_json::to_vec(&json!({
+fn boot_key(arguments: &Arguments, inputs: &Inputs, adjustment: &[u8], records: Option<&[u8]>, committed: Option<&[u8]>,
+    sd_image: Option<&RamImage>) -> Result<BootKey, String> {
+    let mut procedure = json!({
         "source": include_str!("attach_boot.rs"),
         "attach_hold_key": arguments.attach_hold,
         "rendezvous": if inputs.card.is_some() { "dial-push-write-protect" } else { "dial-push" },
         "save": "release-rendezvous-disarm-checkpoint-rearm-v1",
-    })).map_err(|error| error.to_string())?;
+        "first_start_answers": !arguments.programmed_settings,
+    });
+    if let Some(keys) = &arguments.first_start_keys {
+        procedure["first_start_keys"] = json!(keys);
+    }
+    if let Some(image) = sd_image {
+        procedure["sd_ram_image"] = json!(image.sha256());
+    }
+    let procedure = serde_json::to_vec(&procedure).map_err(|error| error.to_string())?;
     let identity = BootIdentity::new(
         &inputs.document_bytes, &inputs.update, &inputs.boot_rom, adjustment,
         inputs.card.as_ref().map(|card| card.image.sha256.as_str()), &procedure,
@@ -408,9 +458,12 @@ enum DisplayCompletion { AvailablePlane, AcknowledgedFrame }
 enum Request {
     List,
     NandExport { label: NandArtifactLabel },
+    /// The backup companion's registers and clock counter, as `backup-LABEL.json` in the output directory.
+    BackupExport { label: NandArtifactLabel },
     Transfer(Transfer),
     Cable { connected: bool },
-    Enumerate { budget: GuestInstructions },
+    /// Enumerates the attached device once its controller activates within the bridge's 10 s of board time.
+    Enumerate,
     TraceSites { sites: BTreeMap<String, String>, #[serde(default)] reads: BTreeMap<String, Vec<SiteRead>>,
         #[serde(default)] task: TaskCapture, #[serde(default)] pauses: BTreeMap<String, u8> },
     TraceHits { from: usize, #[serde(default)] limit: Option<std::num::NonZeroUsize> },
@@ -444,6 +497,11 @@ enum Request {
     ReleaseContext { segment: Option<ReleaseSegment> },
     ModeDial { position: ModeDialPosition },
     ReadMemory { address: u64, count: usize },
+    /// One core's view, so a core-private TCM reads as that core sees it.
+    ReadCoreMemory { core: usize, address: u64, count: usize },
+    /// Fills `[address, address + count)` in one core's view with `value`, ending below that core's stack
+    /// pointer when it lies inside, so no live frame is overwritten.
+    PaintCoreMemory { core: usize, address: u64, count: usize, value: u8 },
     MediaRead { first: SectorAddress, count: SectorCount },
     NandRead { first: RowAddress, count: RowCount },
     WatchBegin {
@@ -484,6 +542,7 @@ enum Request {
 enum RequestKind {
     List,
     NandExport,
+    BackupExport,
     Transfer,
     Cable,
     Enumerate,
@@ -517,6 +576,8 @@ enum RequestKind {
     ReleaseContext,
     ModeDial,
     ReadMemory,
+    ReadCoreMemory,
+    PaintCoreMemory,
     MediaRead,
     NandRead,
     WatchBegin,
@@ -545,6 +606,7 @@ impl Request {
         match self {
             Request::List => RequestKind::List,
             Request::NandExport { .. } => RequestKind::NandExport,
+            Request::BackupExport { .. } => RequestKind::BackupExport,
             Request::Transfer(_) => RequestKind::Transfer,
             Request::Cable { .. } => RequestKind::Cable,
             Request::Enumerate { .. } => RequestKind::Enumerate,
@@ -578,6 +640,8 @@ impl Request {
             Request::ReleaseContext { .. } => RequestKind::ReleaseContext,
             Request::ModeDial { .. } => RequestKind::ModeDial,
             Request::ReadMemory { .. } => RequestKind::ReadMemory,
+            Request::ReadCoreMemory { .. } => RequestKind::ReadCoreMemory,
+            Request::PaintCoreMemory { .. } => RequestKind::PaintCoreMemory,
             Request::MediaRead { .. } => RequestKind::MediaRead,
             Request::NandRead { .. } => RequestKind::NandRead,
             Request::WatchBegin { .. } => RequestKind::WatchBegin,
@@ -663,6 +727,9 @@ struct Server {
     /// The guest reached the stock POWER OFF terminal.
     powered_off: bool,
     released_hits: Option<ReleasedHits>,
+    /// The NAND command watch of an SD RAM image boot, drained after every request; its receipt is
+    /// `sd-ram-image.json` beside the session receipt.
+    sd_boot: Option<Substitution>,
 }
 
 const RELEASED_HITS: &str = "trace-hits-released.jsonl";
@@ -736,8 +803,10 @@ impl Serialize for SessionReceipt<'_> {
 /// About 120 MB per held snapshot of the X-M1 run document.
 const SNAPSHOT_LIMIT: usize = 24;
 
-const DISPLAY_STEP: u64 = 2_000_000;
-const DISPLAY_WAIT: u64 = 60_000_000;
+/// A display wait's poll and its cap, in board ticks: 90 ms and 2,720 ms, the board time of their 2M- and
+/// 60M-instruction forms at the 22,040 instructions per millisecond above, to 10 ms.
+const DISPLAY_STEP: u64 = 90 * TICKS_PER_MS;
+const DISPLAY_WAIT: u64 = 2_720 * TICKS_PER_MS;
 /// The store entry the render pair arms as `render-osd-buffer`; its callers hand off the stage-0 buffers.
 const PUBLICATION_SITE: u32 = 0x006d_76ec;
 
@@ -815,6 +884,13 @@ enum NandExport {
     },
     Refused { reason: NandExportRefusal },
 }
+
+/// The backup companion: the register file behind `serial_spi1`'s clocked route.
+const BACKUP_NODE: &str = "serial_spi1";
+
+/// `ClockOptions` of FujiMod's serial register file, as its fingerprint carries it.
+#[derive(Deserialize)]
+struct BackupClock { registers: [u8; 4], initial_seconds: u32, ticks_per_second: u64, maximum_seconds: u32, started: u64 }
 #[derive(Clone, Deserialize)]
 #[serde(try_from = "String")]
 struct PressName {
@@ -853,7 +929,7 @@ struct GuestInstructions(u64);
 #[serde(transparent)]
 struct BoardTicks(u64);
 
-const CAPTURE_OBSERVATION_WINDOW: GuestInstructions = GuestInstructions(MODE_DIAL_SETTLE);
+const CAPTURE_OBSERVATION_WINDOW: BoardTicks = BoardTicks(MODE_DIAL_SETTLE);
 
 #[derive(Deserialize, Serialize)]
 #[serde(transparent)]
@@ -977,29 +1053,37 @@ struct ShutterPhaseObservation {
     position: PhysicalShutterPosition,
     started: GuestInstructions,
     finished: GuestInstructions,
+    started_tick: BoardTicks,
+    finished_tick: BoardTicks,
     #[serde(skip_serializing_if = "Option::is_none")]
     before: Option<CaptureObservationState>,
     #[serde(skip_serializing_if = "Option::is_none")]
     after: Option<CaptureObservationState>,
 }
 
+impl ShutterPhaseObservation {
+    fn new(position: PhysicalShutterPosition, started: Spent, finished: Spent,
+        before: Option<CaptureObservationState>, after: Option<CaptureObservationState>) -> Self {
+        Self {
+            position, started: GuestInstructions(started.instructions), finished: GuestInstructions(finished.instructions),
+            started_tick: BoardTicks(started.ticks), finished_tick: BoardTicks(finished.ticks), before, after,
+        }
+    }
+}
+
 fn shutter_phase(
     bridge: &mut Ff80,
     position: PhysicalShutterPosition,
-    duration: GuestInstructions,
+    duration: BoardTicks,
 ) -> Result<ShutterPhaseObservation, String> {
-    let started = GuestInstructions(bridge.machine.instructions());
+    let started = bridge.machine.progress();
     let observing = bridge.machine.traces.capture_observation_active();
     let before = observing.then(|| capture_observation_state(&bridge.machine)).transpose()?;
     bridge.machine.set_shutter_position(position)?;
-    bridge.advance(duration.0)?;
-    Ok(ShutterPhaseObservation {
-        position,
-        started,
-        finished: GuestInstructions(bridge.machine.instructions()),
-        before,
-        after: observing.then(|| capture_observation_state(&bridge.machine)).transpose()?,
-    })
+    bridge.advance_ticks(duration.0)?;
+    let finished = bridge.machine.progress();
+    let after = observing.then(|| capture_observation_state(&bridge.machine)).transpose()?;
+    Ok(ShutterPhaseObservation::new(position, started, finished, before, after))
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -1042,10 +1126,10 @@ impl ShutterPhaseIndex {
         }
     }
 
-    fn duration(self) -> GuestInstructions {
-        GuestInstructions(match self {
-            Self::HalfLead | Self::Full => GPIO_HOLD,
-            Self::HalfRelease | Self::Released => GPIO_PULSE.release / 2,
+    fn duration(self) -> BoardTicks {
+        BoardTicks(match self {
+            Self::HalfLead | Self::Full => SHUTTER_HOLD,
+            Self::HalfRelease | Self::Released => SHUTTER_RELEASE,
         })
     }
 
@@ -1061,13 +1145,14 @@ impl ShutterPhaseIndex {
 
 struct PendingShutterPhase {
     index: ShutterPhaseIndex,
-    started: GuestInstructions,
+    started: Spent,
     before: CaptureObservationState,
 }
 
 struct PendingCapture {
     operation: CaptureOperation,
-    endpoint: GuestInstructions,
+    /// The board tick the operation, or its current phase, ends at.
+    endpoint: BoardTicks,
     phases: Vec<ShutterPhaseObservation>,
     current: Option<PendingShutterPhase>,
 }
@@ -1084,7 +1169,8 @@ struct CaptureProgress<'a> {
     state: CaptureProgressState,
     operation: CaptureOperation,
     instructions: GuestInstructions,
-    intended_endpoint: GuestInstructions,
+    tick: BoardTicks,
+    intended_endpoint_tick: BoardTicks,
     #[serde(skip_serializing_if = "Option::is_none")]
     pause_id: Option<PauseId>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1097,6 +1183,9 @@ struct CaptureProgress<'a> {
 
 impl Server {
     fn begin_jpeg_observation(&mut self) -> Result<(), String> {
+        if self.sd_boot.is_some() {
+            return Err("the SD RAM image boot's NAND command watch holds the transaction watch".into());
+        }
         if self.jpeg_observation.is_some() {
             return Err("a JPEG observation is already armed".into());
         }
@@ -1115,6 +1204,39 @@ impl Server {
         let batch = self.bridge.machine.session.board.transaction_watch_end()?;
         self.jpeg_observation = None;
         Ok(JpegObservationBatch { active: false, batch })
+    }
+
+    /// The backup companion's registers and the counter its clock reads now, written as `backup-LABEL.json` in the
+    /// shape a run document's register endpoint takes.
+    fn export_backup(&self, label: NandArtifactLabel) -> Result<Value, String> {
+        if self.pending_capture.is_some() || self.bridge.rendezvous_active() {
+            return Err("backup export requires a guest with no capture or rendezvous in flight".into());
+        }
+        let machine = &self.bridge.machine;
+        let node = machine.session.node(BACKUP_NODE)?;
+        let state = machine.session.board.inspect_device::<SpiController, _>(node, |device| device.fingerprint())?;
+        let now = machine.session.board.now();
+        let clocked: Vec<&Value> = state["channels"].as_array().ok_or("SPI fingerprint lacks channels")?
+            .iter().map(|channel| &channel["part"]).filter(|part| !part["clock"].is_null()).collect();
+        let [part] = clocked.as_slice() else {
+            return Err(format!("{BACKUP_NODE} has no single clocked register file"));
+        };
+        let decode = |field: &str| part[field].clone();
+        let clock: BackupClock = serde_json::from_value(decode("clock")).map_err(|e| e.to_string())?;
+        let values: Vec<u8> = serde_json::from_value(decode("values")).map_err(|e| e.to_string())?;
+        let present: Vec<bool> = serde_json::from_value(decode("present")).map_err(|e| e.to_string())?;
+        let registers: Vec<(usize, u8)> = values.iter().zip(&present).enumerate()
+            .filter(|(_, (_, present))| **present).map(|(address, (value, _))| (address, *value)).collect();
+        let seconds = (u64::from(clock.initial_seconds) + now.saturating_sub(clock.started) / clock.ticks_per_second)
+            .min(u64::from(clock.maximum_seconds));
+        let export = json!({"node": BACKUP_NODE, "registers": registers,
+            "clock": {"registers": clock.registers, "seconds": seconds},
+            "board_ticks": now, "instructions": machine.instructions(), "inputs": self.key.inputs});
+        let bytes = serde_json::to_vec(&export).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&self.output).map_err(|e| e.to_string())?;
+        let path = self.output.join(format!("backup-{}.json", label.0.0));
+        write(&path, &bytes)?;
+        Ok(json!({"path": path, "sha256": sha256(&bytes), "backup": export}))
     }
 
     fn export_nand(&self, label: NandArtifactLabel) -> Result<Value, String> {
@@ -1171,8 +1293,8 @@ impl Server {
         let pending = match operation {
             CaptureOperation::Window => PendingCapture {
                 operation,
-                endpoint: GuestInstructions(self.bridge.machine.instructions().checked_add(CAPTURE_OBSERVATION_WINDOW.0)
-                    .ok_or("capture instruction endpoint exceeds 64 bits")?),
+                endpoint: BoardTicks(self.bridge.machine.session.board.now().checked_add(CAPTURE_OBSERVATION_WINDOW.0)
+                    .ok_or("capture tick endpoint exceeds 64 bits")?),
                 phases: Vec::new(), current: None,
             },
             CaptureOperation::ShutterSequence => self.start_capture_phase(ShutterPhaseIndex::HalfLead, Vec::with_capacity(4))?,
@@ -1181,9 +1303,9 @@ impl Server {
     }
 
     fn start_capture_phase(&mut self, index: ShutterPhaseIndex, phases: Vec<ShutterPhaseObservation>) -> Result<PendingCapture, String> {
-        let started = GuestInstructions(self.bridge.machine.instructions());
-        let endpoint = GuestInstructions(started.0.checked_add(index.duration().0)
-            .ok_or("capture instruction endpoint exceeds 64 bits")?);
+        let started = self.bridge.machine.progress();
+        let endpoint = BoardTicks(started.ticks.checked_add(index.duration().0)
+            .ok_or("capture tick endpoint exceeds 64 bits")?);
         let before = capture_observation_state(&self.bridge.machine)?;
         self.bridge.machine.set_shutter_position(index.position())?;
         Ok(PendingCapture {
@@ -1194,8 +1316,7 @@ impl Server {
 
     fn continue_capture(&mut self, mut pending: PendingCapture) -> Result<Value, String> {
         loop {
-            let remaining = pending.endpoint.0.saturating_sub(self.bridge.machine.instructions());
-            let outcome = match self.bridge.advance(remaining) {
+            let outcome = match self.bridge.advance_to_tick(pending.endpoint.0) {
                 Ok(outcome) => outcome,
                 Err(error) => {
                     self.pending_capture = Some(pending);
@@ -1206,12 +1327,10 @@ impl Server {
             let paused = self.bridge.machine.traces.paused;
             if !drained && !paused {
                 if let Some(current) = pending.current.take() {
-                    pending.phases.push(ShutterPhaseObservation {
-                        position: current.index.position(), started: current.started,
-                        finished: GuestInstructions(self.bridge.machine.instructions()),
-                        before: Some(current.before),
-                        after: Some(capture_observation_state(&self.bridge.machine)?),
-                    });
+                    let finished = self.bridge.machine.progress();
+                    let after = capture_observation_state(&self.bridge.machine)?;
+                    pending.phases.push(ShutterPhaseObservation::new(current.index.position(), current.started, finished,
+                        Some(current.before), Some(after)));
                     if let Some(next) = current.index.next() {
                         pending = self.start_capture_phase(next, pending.phases)?;
                         continue;
@@ -1222,7 +1341,8 @@ impl Server {
                 state: if paused { CaptureProgressState::TracePaused } else if drained { CaptureProgressState::DrainRequired } else { CaptureProgressState::Completed },
                 operation: pending.operation,
                 instructions: GuestInstructions(self.bridge.machine.instructions()),
-                intended_endpoint: pending.endpoint,
+                tick: BoardTicks(self.bridge.machine.session.board.now()),
+                intended_endpoint_tick: pending.endpoint,
                 pause_id: self.bridge.machine.traces.pause_id(),
                 current_phase: pending.current.as_ref().map(|phase| phase.index),
                 position: pending.current.as_ref().map(|phase| phase.index.position()),
@@ -1286,9 +1406,6 @@ impl Server {
             None => machine.traces.arm(&machine.session, sites)?,
         }
         machine.traces.stop_labels = [RENDEZVOUS_LOCKED.to_owned()].into();
-        if !requested.is_empty() {
-            self.bridge.enable_keepalive();
-        }
         Ok(count)
     }
 
@@ -1312,29 +1429,39 @@ impl Server {
         Ok(cleared)
     }
 
+    /// One display poll: `DISPLAY_STEP` of board time, failing on a guarded presentation failure.
+    fn display_step(&mut self) -> Result<(), String> {
+        if self.bridge.advance_ticks(DISPLAY_STEP)? != RunOutcome::Completed {
+            return Err("a capture drain or trace pause stopped the display wait".into());
+        }
+        self.bridge.machine.require_running()?;
+        self.bridge.machine.require_presentations()
+    }
+
+    /// Waits up to `DISPLAY_WAIT` board ticks; returns the instructions it ran.
     fn await_display_plane(&mut self, completion: DisplayCompletion) -> Result<(u64, Option<fujimod_xm1::presentation::Acknowledgement>), String> {
-        let mut waited = 0;
+        let start = self.bridge.machine.progress();
         let mut target = None;
         loop {
+            let ran = self.bridge.machine.instructions() - start.instructions;
             let available = self.bridge.machine.presents_display_plane()?;
             match completion {
-                DisplayCompletion::AvailablePlane if available => return Ok((waited, None)),
+                DisplayCompletion::AvailablePlane if available => return Ok((ran, None)),
                 DisplayCompletion::AcknowledgedFrame => {
                     if target.is_none() && available { target = self.bridge.machine.select_presentation_target()?; }
                     if let Some(token) = target {
                         if let Some(acknowledgement) = self.bridge.machine.presentation_acknowledgement(token)? {
-                            if available { return Ok((waited, Some(acknowledgement))); }
+                            if available { return Ok((ran, Some(acknowledgement))); }
                         }
                     }
                 }
                 DisplayCompletion::AvailablePlane => {}
             }
+            let waited = self.bridge.machine.session.board.now() - start.ticks;
             if waited >= DISPLAY_WAIT {
-                return Err(format!("no acknowledged display plane after {waited} instructions"));
+                return Err(format!("no acknowledged display plane after {waited} board ticks"));
             }
-            self.bridge.advance(DISPLAY_STEP)?;
-            self.bridge.machine.require_running()?;
-            waited += DISPLAY_STEP;
+            self.display_step()?;
         }
     }
 
@@ -1362,44 +1489,57 @@ impl Server {
         Ok(())
     }
 
+    /// Waits up to `budget` board ticks for a committed publication after instruction `after`.
     fn await_publication(&mut self, start: usize, after: u64, budget: u64)
         -> Result<(Hit, Hit, fujimod_xm1::presentation::Acknowledgement), String> {
         let owned = self.presentation_sites.map(OwnedSites::publication);
-        let mut waited = 0;
+        let began = self.bridge.machine.session.board.now();
+        let expired = |server: &Self| {
+            let waited = server.bridge.machine.session.board.now() - began;
+            (waited >= budget).then(|| format!("no committed render-osd-buffer publication after presented frame within {waited} board ticks"))
+        };
         loop {
             let found = publication_pair(&self.bridge.machine.traces.hits, start, after, owned)
                 .map(|(buffer, increment)| (buffer.clone(), increment.clone(), increment.instructions));
             if let Some(owned) = owned.filter(|_| found.is_some()) { self.check_owned_publication_words(owned)?; }
             if let Some((buffer, increment, commit)) = found {
                 while self.bridge.machine.instructions() <= commit {
-                    if waited >= budget {
-                        return Err(format!("no committed render-osd-buffer publication after presented frame within {waited} instructions"));
-                    }
-                    self.bridge.advance(DISPLAY_STEP)?;
-                    self.bridge.machine.require_running()?;
-                    waited += DISPLAY_STEP;
+                    if let Some(error) = expired(self) { return Err(error); }
+                    self.display_step()?;
                 }
                 let (_, acknowledgement) = self.await_display_plane(DisplayCompletion::AcknowledgedFrame)?;
                 let acknowledgement = acknowledgement.ok_or("publication invocation lacks a presented acknowledgement")?;
                 return Ok((buffer, increment, acknowledgement));
             }
-            if waited >= budget {
-                return Err(format!("no committed render-osd-buffer publication after presented frame within {waited} instructions"));
-            }
-            self.bridge.advance(DISPLAY_STEP)?;
-            self.bridge.machine.require_running()?;
-            waited += DISPLAY_STEP;
+            if let Some(error) = expired(self) { return Err(error); }
+            self.display_step()?;
         }
     }
 
+    /// Presses `key` and waits for its display; a failed press is returned as the response's `failure`, while a tracked
+    /// presentation that fails at any point, the key's release and settle included, fails the request.
     fn display_press(&mut self, key: &PressName, snapshot: Option<&SnapshotName>, completion: DisplayCompletion) -> Result<Value, String> {
+        self.bridge.machine.guard_presentations();
+        let result = self.guarded_display_press(key, snapshot, completion);
+        self.bridge.machine.end_presentation_guard();
+        result
+    }
+
+    fn guarded_display_press(&mut self, key: &PressName, snapshot: Option<&SnapshotName>, completion: DisplayCompletion) -> Result<Value, String> {
         let started = Instant::now();
         let before = self.bridge.machine.instructions();
         let publication_start = self.bridge.machine.traces.hits.len();
         let publication_armed = matches!(completion, DisplayCompletion::AcknowledgedFrame) && self.publication_armed()?;
-        let pressed = self.bridge.settled_key(key.press, default_pulse(key.press), MAX_SETTLE)
+        let pressed = self.bridge.settled_key(key.press, default_pulse(key.press), DEFAULT_SETTLE)
             .and_then(|settle| self.bridge.machine.require_running().map(|()| settle))
             .and_then(|settle| self.await_display_plane(completion).map(|(waited, acknowledgement)| (settle, waited, acknowledgement)));
+        let fail = |server: &mut Self, settle: Value, display_wait: Value, presentation: Value, error: String| -> Result<Value, String> {
+            let instructions = server.bridge.machine.instructions() - before;
+            server.key_log.push(json!({"key": key.name, "snapshot": snapshot, "seconds": started.elapsed().as_secs_f64(),
+                "instructions": instructions, "settle": settle, "display_wait_instructions": display_wait,
+                "presentation": presentation, "publication": Value::Null, "failure": error}));
+            Err(error)
+        };
         let (settle, display_wait, presentation, menu, failure, publication) = match pressed {
             Ok((settle, waited, acknowledgement)) => {
                 let publication = if publication_armed {
@@ -1408,18 +1548,21 @@ impl Server {
                             "buffer": {"site": buffer.site, "instructions": buffer.instructions, "core": buffer.core, "lr": buffer.lr},
                             "increment": {"site": increment.site, "instructions": increment.instructions, "core": increment.core, "lr": increment.lr},
                             "acknowledgement": acknowledgement}),
-                        Err(error) => {
-                            let instructions = self.bridge.machine.instructions() - before;
-                            self.key_log.push(json!({"key": key.name, "snapshot": snapshot, "seconds": started.elapsed().as_secs_f64(),
-                                "instructions": instructions, "settle": json!(settle), "display_wait_instructions": json!(waited),
-                                "presentation": json!(acknowledgement), "publication": Value::Null, "failure": error}));
-                            return Err(error);
-                        }
+                        Err(error) => return fail(self, json!(settle), json!(waited), json!(acknowledgement), error),
                     }
                 } else { Value::Null };
+                if let Err(error) = self.bridge.machine.require_presentations() {
+                    return fail(self, json!(settle), json!(waited), json!(acknowledgement), error);
+                }
                 (json!(settle), json!(waited), json!(acknowledgement), menu_value(self.bridge.machine.menu()?), Value::Null, publication)
             }
-            Err(failure) => (Value::Null, Value::Null, Value::Null, Value::Null, json!(failure), Value::Null),
+            Err(failure) => {
+                if let Err(error) = self.bridge.machine.require_presentations() {
+                    let acknowledged = json!(self.bridge.machine.acknowledged_presentation());
+                    return fail(self, Value::Null, Value::Null, acknowledged, error);
+                }
+                (Value::Null, Value::Null, Value::Null, Value::Null, json!(failure), Value::Null)
+            }
         };
         let instructions = self.bridge.machine.instructions() - before;
         self.key_log.push(json!({"key": key.name, "snapshot": snapshot, "seconds": started.elapsed().as_secs_f64(),
@@ -1446,15 +1589,16 @@ impl Server {
             return Err(self.bridge.machine.failure.as_ref().ok_or("terminal failure disappeared")?.clone());
         }
         let read_only = tail_request || matches!(&request, Request::List | Request::TraceHits { .. }
-            | Request::ImageInputFingerprint { .. } | Request::ReadMemory { .. } | Request::MediaRead { .. } | Request::NandRead { .. }
-            | Request::WatchState | Request::PreservationState | Request::MediaState | Request::NandExport { .. } | Request::UiState);
+            | Request::ImageInputFingerprint { .. } | Request::ReadMemory { .. } | Request::ReadCoreMemory { .. } | Request::MediaRead { .. } | Request::NandRead { .. }
+            | Request::WatchState | Request::PreservationState | Request::MediaState | Request::NandExport { .. }
+            | Request::BackupExport { .. } | Request::UiState);
         let read_only = read_only || matches!(request, Request::JpegObservationBegin(_) | Request::JpegObservationDrain(_));
         if (self.pending_key.is_some() || self.bridge.machine.traces.paused) && !read_only
             && !matches!(request, Request::TraceResume { .. }) {
             return Err("trace continuation must resume before mutation".into());
         }
         if self.powered_off && !read_only && !matches!(request, Request::WatchEnd) {
-            return Err("the guest is at the stock POWER OFF terminal; only reads, watch-end, nand-export and finish remain".into());
+            return Err("the guest is at the stock POWER OFF terminal; only reads, watch-end, nand-export, backup-export and finish remain".into());
         }
         if self.bridge.machine.traces.pauses_active() && !read_only
             && !matches!(request, Request::TraceSites { .. } | Request::TraceResume { .. } | Request::Key { .. }
@@ -1521,6 +1665,7 @@ impl Server {
             Request::JpegObservationEnd(_) => serde_json::to_value(self.end_jpeg_observation()?)
                 .map_err(|error| error.to_string())?,
             Request::NandExport { label } => self.export_nand(label)?,
+            Request::BackupExport { label } => self.export_backup(label)?,
             Request::PowerOff { budget_instructions } => {
                 if !(1..=MAX_POWER_OFF).contains(&budget_instructions) {
                     return Err(format!("power-off budget must be 1..{MAX_POWER_OFF} instructions"));
@@ -1549,11 +1694,8 @@ impl Server {
                     .as_bool().ok_or("USB status lacks a boolean connected field")?;
                 json!({"usb_connected": actual, "instructions": self.bridge.machine.instructions()})
             }
-            Request::Enumerate { budget: GuestInstructions(budget) } => {
-                if !(1..=MAX_SETTLE).contains(&budget) {
-                    return Err(format!("enumerate activation instructions must be 1..{MAX_SETTLE}"));
-                }
-                let enumeration = self.bridge.enumerate_attached(budget)?;
+            Request::Enumerate => {
+                let enumeration = self.bridge.enumerate_attached()?;
                 json!({"device": encode_hex(&enumeration.device), "configuration": encode_hex(&enumeration.configuration),
                     "attempts": enumeration.attempts, "lost_stages": enumeration.lost_stages, "instructions": self.bridge.machine.instructions()})
             }
@@ -1706,8 +1848,8 @@ impl Server {
                     _ => return Err(format!("hold and release must both be 1..{MAX_PHASE}")),
                 };
                 let budget = match settle_instructions {
-                    None => MAX_SETTLE,
-                    Some(budget) if (1..=MAX_SETTLE).contains(&budget) => budget,
+                    None => DEFAULT_SETTLE,
+                    Some(budget) if (1..=MAX_SETTLE).contains(&budget) => Hold::Instructions(budget),
                     Some(_) => return Err(format!("settle_instructions must be 1..{MAX_SETTLE}")),
                 };
                 if self.bridge.machine.traces.pauses_active() {
@@ -1735,10 +1877,10 @@ impl Server {
                     return Ok(Some(self.start_capture_operation(CaptureOperation::ShutterSequence)?));
                 }
                 let phases = [
-                    shutter_phase(&mut self.bridge, PhysicalShutterPosition::Half, GuestInstructions(GPIO_HOLD))?,
-                    shutter_phase(&mut self.bridge, PhysicalShutterPosition::Full, GuestInstructions(GPIO_HOLD))?,
-                    shutter_phase(&mut self.bridge, PhysicalShutterPosition::Half, GuestInstructions(GPIO_PULSE.release / 2))?,
-                    shutter_phase(&mut self.bridge, PhysicalShutterPosition::Released, GuestInstructions(GPIO_PULSE.release / 2))?,
+                    shutter_phase(&mut self.bridge, PhysicalShutterPosition::Half, BoardTicks(SHUTTER_HOLD))?,
+                    shutter_phase(&mut self.bridge, PhysicalShutterPosition::Full, BoardTicks(SHUTTER_HOLD))?,
+                    shutter_phase(&mut self.bridge, PhysicalShutterPosition::Half, BoardTicks(SHUTTER_RELEASE))?,
+                    shutter_phase(&mut self.bridge, PhysicalShutterPosition::Released, BoardTicks(SHUTTER_RELEASE))?,
                 ];
                 if !self.bridge.machine.traces.capture_observation_active() {
                     self.key_log.push(json!({"physical_shutter_sequence": phases}));
@@ -1768,12 +1910,13 @@ impl Server {
                 if self.bridge.machine.traces.capture_observation_active() || self.bridge.machine.traces.pauses_active() {
                     return Ok(Some(self.start_capture_operation(CaptureOperation::Window)?));
                 }
-                self.bridge.advance(CAPTURE_OBSERVATION_WINDOW.0)?;
-                json!({"instructions": GuestInstructions(self.bridge.machine.instructions())})
+                self.bridge.advance_ticks(CAPTURE_OBSERVATION_WINDOW.0)?;
+                json!({"instructions": GuestInstructions(self.bridge.machine.instructions()),
+                    "tick": BoardTicks(self.bridge.machine.session.board.now())})
             }
             Request::ModeDial { position } => {
                 let window = self.bridge.machine.set_mode_dial(position)?;
-                self.bridge.advance(MODE_DIAL_SETTLE)?;
+                self.bridge.advance_ticks(MODE_DIAL_SETTLE)?;
                 json!({"position": position, "sample": window.midpoint(), "low": window.low, "high": window.high,
                     "menu": menu_value(self.bridge.machine.menu()?)})
             }
@@ -1782,6 +1925,25 @@ impl Server {
                     return Err("read-memory requires an address and 1..4096 bytes".into());
                 }
                 json!({"bytes": encode_hex(&self.bridge.machine.read(address, count)?)})
+            }
+            Request::ReadCoreMemory { core, address, count } => {
+                if !(1..=MAX_READ).contains(&count) || address.checked_add(count as u64).is_none_or(|end| end > 1 << 32) {
+                    return Err("read-core-memory requires an address and 1..4096 bytes".into());
+                }
+                let mut bytes = vec![0; count];
+                self.bridge.machine.session.board.read_memory(core, address, &mut bytes)?;
+                json!({"core": core, "bytes": encode_hex(&bytes)})
+            }
+            Request::PaintCoreMemory { core, address, count, value } => {
+                let end = address.checked_add(count as u64).filter(|end| *end <= 1 << 32)
+                    .ok_or("paint-core-memory range leaves the address space")?;
+                let sp = self.bridge.machine.session.board.read_register(core, fujimod_emulator_cpu::Register::Arm32(fujimod_emulator_cpu::arm::Register::R(13)))?;
+                let painted_end = if (address..end).contains(&sp) { sp & !3 } else { end };
+                if painted_end > address {
+                    self.bridge.machine.session.board.write_memory(core, address, &vec![value; (painted_end - address) as usize])?;
+                }
+                json!({"core": core, "address": address, "painted_end": painted_end, "sp": sp,
+                    "cpsr": self.bridge.machine.session.board.read_register(core, fujimod_emulator_cpu::Register::Arm32(fujimod_emulator_cpu::arm::Register::Cpsr))?})
             }
             Request::MediaRead { first, count } => {
                 let read = self.bridge.machine.read_media(first, count)?;
@@ -2044,6 +2206,10 @@ impl Server {
                 .map_err(|error| format!("preservation receipt: {error}"))?,
             None => Value::Null,
         };
+        let image_pipeline = match fujimod_xm1::image_pipeline::report(&self.bridge.machine) {
+            Ok(pipeline) => serde_json::to_value(pipeline).map_err(|error| format!("image pipeline receipt: {error}"))?,
+            Err(error) => json!({"error": error}),
+        };
         let mut receipt = json!({
             "schema": 1,
             "scope": format!("emulated X-M1 ordinary-boot {card} RAM push on FujiMod's EXR II runtime"),
@@ -2060,7 +2226,6 @@ impl Server {
             "transfer_profile": self.bridge.profile,
             "request_profile": self.requests,
             "rendezvous_activity": self.bridge.rendezvous,
-            "keepalive_inputs": self.bridge.keepalive_inputs,
             // Written from `Contexts` by `write_receipt`.
             "contexts": Value::Null,
             "modal_observation": self.bridge.machine.traces.modal_observation_report(),
@@ -2069,6 +2234,7 @@ impl Server {
             "preservation": preservation,
             "jpeg_observation_tail": self.jpeg_observation_tail,
             "sd_host": self.bridge.machine.card_state().unwrap_or_else(|error| json!({"error": error})),
+            "image_pipeline": image_pipeline,
             "boundary": {"instructions": self.bridge.machine.instructions(), "failure": self.bridge.machine.failure},
         });
         if let Some(scenario) = fujimod_xm1::second_filter::receipt(&self.bridge.machine.session)? {
@@ -2129,7 +2295,11 @@ impl Server {
                             }
                         })
                     } else {
-                        self.handle(request).map(Reply::Value)
+                        let handled = self.handle(request).map(Reply::Value);
+                        if let Some(open) = &mut self.sd_boot {
+                            open.stop(&self.bridge.machine);
+                        }
+                        handled
                     };
                     let profile = self.requests.kinds.entry(kind).or_default();
                     profile.requests += 1;
@@ -2184,6 +2354,12 @@ impl Server {
         if self.jpeg_observation.is_some() {
             error.get_or_insert_with(|| "producer ended with an active JPEG observation".into());
             self.jpeg_observation_tail = Some(self.end_jpeg_observation()?);
+        }
+        if let Some(open) = self.sd_boot.take() {
+            let receipt = self.output.join("sd-ram-image.json");
+            if let Err(failure) = open.finish(&self.bridge.machine, &receipt) {
+                error.get_or_insert(format!("SD RAM image receipt: {failure}"));
+            }
         }
         self.write_receipt(error.as_deref())
     }
@@ -2283,7 +2459,8 @@ fn drive() -> Result<(), String> {
     };
     std::fs::create_dir_all(&arguments.output).map_err(|e| format!("{}: {e}", arguments.output.display()))?;
     let observation = arguments.reset_observation.as_deref().map(|path| ResetObservationSpec::parse(&read(path)?)).transpose()?;
-    let key = boot_key(&arguments, &inputs, &adjustment_bytes, record_bytes.as_deref(), committed_bytes.as_deref())?;
+    let sd_image = arguments.sd_ram_image.as_deref().map(RamImage::read).transpose()?;
+    let key = boot_key(&arguments, &inputs, &adjustment_bytes, record_bytes.as_deref(), committed_bytes.as_deref(), sd_image.as_ref())?;
     let nand_source = if committed_bytes.is_some() { NandSourceKind::FullCommitted } else { NandSourceKind::InitialSeeded };
     let key_seconds = started.elapsed().as_secs_f64();
     let root = arguments.checkpoints.clone();
@@ -2324,6 +2501,7 @@ fn drive() -> Result<(), String> {
     let restore_started = Instant::now();
     let mut initialized_template = None;
     let mut installed_observation = None;
+    let mut substitution = None;
     let (bridge, attachment, checkpoint) = match start.installed {
         Some(_) if observation.is_some() || arguments.af_reset.active() => return Err("reset proofs start from no install checkpoint".into()),
         Some(directory) => {
@@ -2399,9 +2577,19 @@ fn drive() -> Result<(), String> {
                 machine.begin_stack_observation(request)?;
             }
             apply_lz_diagnostics(&mut machine, arguments.lz)?;
-            let mut observer = observation.as_ref().map(|spec| ResetObserver::begin(&mut machine, spec)).transpose()?;
+            substitution = sd_image.as_ref().map(|image| Substitution::begin(&mut machine, image)).transpose()?;
+            let mut observer = observation.as_ref().map(|spec| match substitution {
+                Some(_) => ResetObserver::begin_at_handoff(&mut machine, spec),
+                None => ResetObserver::begin(&mut machine, spec),
+            }).transpose()?;
             let mut pre_attach = Value::Null;
-            let (mut bridge, attachment) = match attach(machine, rendezvous, arguments.attach_hold, observer.as_mut(), &mut pre_attach) {
+            let first_start = match &arguments.first_start_keys {
+                _ if arguments.programmed_settings => FirstStart::Programmed,
+                Some(keys) => FirstStart::Declared(keys),
+                None => FirstStart::Default,
+            };
+            let (mut bridge, attachment) = match attach(machine, rendezvous, arguments.attach_hold, first_start,
+                observer.as_mut(), &mut pre_attach) {
                 Ok(result) => result,
                 Err(error) => {
                     if !pre_attach.is_null() {
@@ -2449,6 +2637,9 @@ fn drive() -> Result<(), String> {
         checkpoint["r4f_substitution"] = substitution;
     }
     checkpoint["lz_diagnostics"] = json!(arguments.lz);
+    if let Some(open) = &substitution {
+        checkpoint["sd_ram_image"] = serde_json::to_value(open.swap()).map_err(|error| error.to_string())?;
+    }
     let mut server = Server {
         bridge,
         attachment,
@@ -2476,6 +2667,7 @@ fn drive() -> Result<(), String> {
         presentation_sites: arguments.presentation_sites,
         powered_off: false,
         released_hits: None,
+        sd_boot: substitution,
     };
     server.arm_sites(observation.as_ref().map_or(&BTreeMap::new(), ResetObservationSpec::sites), None)?;
     server.serve()
@@ -2727,6 +2919,8 @@ mod tests {
         position: PhysicalShutterPosition,
         started: u64,
         finished: u64,
+        started_tick: u64,
+        finished_tick: u64,
     }
 
     #[derive(Debug, Deserialize, Eq, PartialEq)]
@@ -2752,7 +2946,8 @@ mod tests {
         current_phase: Option<u8>,
         instructions: Option<u64>,
         usb_connected: Option<bool>,
-        intended_endpoint: Option<u64>,
+        tick: Option<u64>,
+        intended_endpoint_tick: Option<u64>,
         next: Option<CaptureCursor>,
         from: Option<CaptureCursor>,
         acknowledged: Option<CaptureCursor>,
@@ -2925,7 +3120,12 @@ mod tests {
             descriptor[18..20].copy_from_slice(&interrupt.to_le_bytes());
             machine.session.board.write_physical(table.base.0 + binding.row.get() * table.row_bytes, &descriptor).unwrap();
         }
-        let output = std::env::temp_dir().join(format!("capture-stream-{}-{}", std::process::id(), SERIAL.fetch_add(1, Ordering::Relaxed)));
+        // Under Bazel, TEST_TMPDIR is fresh for each run. Elsewhere the process id alone can repeat
+        // in a persistent TMPDIR, and nand-export refuses an existing artifact, so the clock keeps
+        // each server's directory new.
+        let base = std::env::var_os("TEST_TMPDIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let output = base.join(format!("capture-stream-{}-{started}-{}", std::process::id(), SERIAL.fetch_add(1, Ordering::Relaxed)));
         Server {
             bridge: Ff80::new(machine, rendezvous),
             attachment: Attachment { pre_attach: Value::Null, device: Vec::new(), configuration: Vec::new() },
@@ -2946,6 +3146,7 @@ mod tests {
             presentation_sites: None,
             powered_off: false,
             released_hits: None,
+            sd_boot: None,
         }
     }
 
@@ -3161,19 +3362,6 @@ mod tests {
         assert_eq!(responses.iter().map(|response| response.ok).collect::<Vec<_>>(), [true, true, false, true]);
         assert_eq!(server.bridge.machine.session.usb_status(&usb).unwrap(), before);
         assert!(receipt.bridge_error.is_none());
-    }
-
-    #[test]
-    fn enumeration_refuses_out_of_bound_activation_without_advancing_guest() {
-        for budget in [0, MAX_SETTLE + 1] {
-            let mut server = server(&[0xeaff_fffe]);
-            let before = server.bridge.machine.instructions();
-            let (responses, receipt) = exchange(&mut server, &format!(
-                "{{\"command\":\"enumerate\",\"budget\":{budget}}}\n"));
-            assert_eq!(responses.iter().map(|response| response.ok).collect::<Vec<_>>(), [true, false]);
-            assert!(receipt.bridge_error.is_some());
-            assert_eq!(server.bridge.machine.instructions(), before);
-        }
     }
 
     #[test]
@@ -3650,7 +3838,8 @@ mod tests {
         assert_eq!(pauses, 3);
         let actual = observed.handle(request(json!({"command":"machine-fingerprint"}))).unwrap().unwrap();
         let expected = baseline.handle(request(json!({"command":"machine-fingerprint"}))).unwrap().unwrap();
-        assert_eq!(actual["counts"].as_array().unwrap().iter().map(|v|v.as_u64().unwrap()).sum::<u64>(),40_000_000);
+        assert_eq!(observed.bridge.machine.session.board.now(), CAPTURE_OBSERVATION_WINDOW.0);
+        assert_eq!(baseline.bridge.machine.session.board.now(), CAPTURE_OBSERVATION_WINDOW.0);
         assert!(actual["counts"].as_array().unwrap().iter().all(|v|v.as_u64().unwrap()>0));
         assert_eq!(actual, expected);
         let memory = observed.handle(request(json!({"command":"read-memory","address":0x100000,"count":8}))).unwrap().unwrap();
@@ -3699,21 +3888,25 @@ mod tests {
     );
 
     #[test]
-    fn shutter_resume_retains_contacts_phase_observations_and_the_fixed_24m_endpoint() {
+    fn shutter_resume_retains_contacts_phase_observations_and_the_fixed_board_time_endpoint() {
         let mut server = server(&[0xe3a00000, 0xe2800001, 0xe3500041, 0x9afffffc, 0xeafffffe]);
         let (responses, receipt) = exchange(&mut server, &format!("{DRAIN_FIRST_PAUSE}{{\"command\":\"finish\"}}\n"));
         assert_eq!(responses.iter().find_map(|response| response.protocol), Some(2));
         let pause = responses.iter().find(|response| response.state == Some(ProgressState::DrainRequired)).unwrap();
         assert_eq!(pause.current_phase, Some(0));
-        assert_eq!(pause.intended_endpoint, Some(8_000_000));
-        assert!(pause.instructions.unwrap() < 8_000_000);
+        assert_eq!(pause.intended_endpoint_tick, Some(SHUTTER_HOLD));
+        assert!(pause.tick.unwrap() < SHUTTER_HOLD);
         assert_eq!(responses.iter().filter(|response| !response.ok).count(), 2);
         let completed = responses.iter().find(|response| response.state == Some(ProgressState::Completed)).unwrap();
-        assert_eq!(completed.instructions, Some(24_000_000));
-        assert_eq!(completed.intended_endpoint, completed.instructions);
+        let (hold, release) = (SHUTTER_HOLD, SHUTTER_RELEASE);
+        assert_eq!(completed.tick, Some(2 * hold + 2 * release));
+        assert_eq!(completed.intended_endpoint_tick, completed.tick);
         let phases = completed.phases.as_ref().unwrap();
-        assert_eq!(phases.iter().map(|phase| (phase.started, phase.finished)).collect::<Vec<_>>(),
-            [(0, 8_000_000), (8_000_000, 16_000_000), (16_000_000, 20_000_000), (20_000_000, 24_000_000)]);
+        assert_eq!(phases.iter().map(|phase| (phase.started_tick, phase.finished_tick)).collect::<Vec<_>>(),
+            [(0, hold), (hold, 2 * hold), (2 * hold, 2 * hold + release), (2 * hold + release, 2 * hold + 2 * release)]);
+        assert_eq!(phases[0].started, 0);
+        assert!(phases.windows(2).all(|pair| pair[0].finished == pair[1].started && pair[0].started < pair[0].finished));
+        assert_eq!(Some(phases[3].finished), completed.instructions);
         assert_eq!(phases.iter().map(|phase| phase.position).collect::<Vec<_>>(),
             [PhysicalShutterPosition::Half, PhysicalShutterPosition::Full, PhysicalShutterPosition::Half, PhysicalShutterPosition::Released]);
         assert!(responses.last().unwrap().ok);
@@ -3723,18 +3916,18 @@ mod tests {
     }
 
     #[test]
-    fn window_resume_completes_at_the_fixed_40m_endpoint() {
+    fn window_resume_completes_at_the_fixed_board_time_endpoint() {
         let mut server = server(&[0xe3a00000, 0xe2800001, 0xe3500041, 0x9afffffc, 0xeafffffe]);
         let script = DRAIN_FIRST_PAUSE.replace("\"shutter-sequence\"", "\"capture-observation-window\"");
         let (responses, receipt) = exchange(&mut server, &format!("{script}{{\"command\":\"finish\"}}\n"));
         let pause = responses.iter().find(|response| response.state == Some(ProgressState::DrainRequired)).unwrap();
-        assert_eq!(pause.intended_endpoint, Some(40_000_000));
+        assert_eq!(pause.intended_endpoint_tick, Some(MODE_DIAL_SETTLE));
         assert!(pause.current_phase.is_none());
         let completed = responses.iter().find(|response| response.state == Some(ProgressState::Completed)).unwrap();
-        assert_eq!(completed.instructions, Some(40_000_000));
-        assert_eq!(completed.intended_endpoint, completed.instructions);
+        assert_eq!(completed.tick, Some(MODE_DIAL_SETTLE));
+        assert_eq!(completed.intended_endpoint_tick, completed.tick);
         assert!(completed.phases.is_none());
-        assert_eq!(receipt.boundary.instructions, 40_000_000);
+        assert_eq!(Some(receipt.boundary.instructions), completed.instructions);
         assert!(receipt.bridge_error.is_none());
     }
 
@@ -4038,17 +4231,24 @@ mod tests {
     }
 
     /// A program that passes the four rendezvous trace sites once, at the given controller-74 state,
-    /// with the input scanner registered over disjoint calibrated key intervals and the dial-push row bound.
+    /// with the inputs bound as `bind_inputs` binds them.
     fn rendezvous_server(top_state: u16, rendezvous: RendezvousInputs) -> Server {
-        const CALIBRATION: u64 = 0x00a0_0000;
         let mut server = server_with(&[0xe1a0_0000, 0xe1a0_0000, 0xe1a0_0000, 0xe1a0_0000, 0xeaff_fffe], rendezvous);
         server.handle(request(json!({"command": "trace-sites", "sites": {
             "0x00000000": "rendezvous-locked", "0x00000004": "cpu0-window-exit",
             "0x00000008": "cpu1-window-exit", "0x0000000c": "query-callback-result"}}))).unwrap();
+        server.bridge.machine.session.board.write_physical(0x0146_761c, &top_state.to_le_bytes()).unwrap();
+        bind_inputs(&server);
+        server
+    }
+
+    /// Registers the input scanner over disjoint calibrated key intervals and binds the dial-push row, so a press of
+    /// any key the bridge drives is admitted.
+    fn bind_inputs(server: &Server) {
+        const CALIBRATION: u64 = 0x00a0_0000;
         let machine = &server.bridge.machine;
         let (firmware, board) = (&machine.document.firmware, &machine.session.board);
         let row = |row: u64| firmware.key_table.base.0 + row * firmware.key_table.row_bytes;
-        board.write_physical(0x0146_761c, &top_state.to_le_bytes()).unwrap();
         board.write_physical(firmware.scanner_registered.0, &1u32.to_le_bytes()).unwrap();
         board.write_physical(firmware.calibration_pointer.0, &(CALIBRATION as u32).to_le_bytes()).unwrap();
         for (index, binding) in firmware.keys.iter().enumerate() {
@@ -4070,7 +4270,6 @@ mod tests {
         record[12..16].copy_from_slice(&(u32::from(dial.port) << 16 | u32::from(dial.pin)).to_le_bytes());
         record[0x12..0x14].copy_from_slice(&u16::from(dial.pressed_high).to_le_bytes());
         board.write_physical(row(dial.row), &record).unwrap();
-        server
     }
 
     /// Every GPIO pad level and ADC sample the bridge drives.
@@ -4101,6 +4300,8 @@ mod tests {
         let before = inputs(&server);
         server.bridge.advance(100).unwrap();
         assert!(server.bridge.rendezvous_active());
+        // The dial push returns with its release applied to the pads the guest reads, before the rendezvous hold ends.
+        assert_eq!(inputs(&server), before);
         server.bridge.release_rendezvous().unwrap();
         assert!(!server.bridge.rendezvous_active());
         assert_eq!(inputs(&server), before);
@@ -4110,6 +4311,41 @@ mod tests {
         assert_eq!(activity[0]["controller_74_state"], 4, "{activity}");
         assert!(activity[0]["dial_push_latched"].is_boolean(), "{activity}");
         assert!(activity[0]["released_instructions"].is_u64(), "{activity}");
+        let release = &activity[0]["dial_push_release"];
+        assert_eq!(release["pressed_at_request"], true, "{activity}");
+        assert_eq!(release["applied_instructions"], release["requested_instructions"], "{activity}");
+        assert!(server.bridge.machine.session.board.now() - activity[0]["latched_tick"].as_u64().unwrap() >= 180 * TICKS_PER_MS);
+    }
+
+    /// An emulator session carries no stimulus the body would not receive: with trace sites armed, ff80 transfers
+    /// deliver no input of their own. The guest ORs every change of GPIO port 0's input-status word (shutter S1 and
+    /// S2 on pins 2 and 3, the sub-command dial push on pin 10) into r4, so r4 holds exactly the pins it saw move.
+    #[test]
+    fn a_traced_session_moves_only_its_requested_inputs() {
+        let mut server = server(&[
+            0xe59f_0014, // ldr r0, =0xfff89014
+            0xe590_1000, // ldr r1, [r0]
+            0xe3a0_4000, // mov r4, #0
+            0xe590_2000, // ldr r2, [r0]
+            0xe022_3001, // eor r3, r2, r1
+            0xe184_4003, // orr r4, r4, r3
+            0xeaff_fffb, // b the second load
+            0xfff8_9014,
+        ]);
+        server.handle(request(json!({"command": "trace-sites", "sites": {"0x00000100": "unreached"}}))).unwrap();
+        bind_inputs(&server);
+        server.bridge.advance(1_000).unwrap();
+        for _ in 0..96 {
+            let refused = server.handle(request(json!({"command": "transfer", "transfer": "bulk-out", "endpoint": 3, "bytes": ""})));
+            assert!(refused.unwrap_err().contains("bulk OUT endpoint 2"));
+        }
+        let moved = |server: &Server| server.bridge.machine.session.board
+            .read_register(0, fujimod_emulator_cpu::Register::Arm32(fujimod_emulator_cpu::arm::Register::R(4))).unwrap();
+        server.bridge.advance(1_000).unwrap();
+        assert_eq!(moved(&server), 0);
+        server.handle(request(json!({"command": "shutter-sequence"}))).unwrap();
+        assert_eq!(moved(&server), 1 << 2 | 1 << 3);
+        assert_eq!(server.key_log.len(), 1);
     }
 
     #[test]
@@ -4416,18 +4652,24 @@ mod tests {
             checkpoints: "checkpoints".into(),
             sd_card_image: None,
             reset_observation: None,
+            sd_ram_image: None,
             attach_hold: None,
             fresh_boot: false,
+            programmed_settings: false,
+            first_start_keys: None,
             af_reset: AfResetMode::Disabled,
             ram_capture: RamCapture::Disabled,
             presentation_sites: None,
             stack_observation: None,
             lz: LzDiagnostics::default(),
         };
-        let without = boot_key(&arguments(None), &inputs, &adjustment, None, None).unwrap();
-        let first = boot_key(&arguments(Some("a.nand")), &inputs, &adjustment, Some(b"first"), None).unwrap();
-        let moved = boot_key(&arguments(Some("b.nand")), &inputs, &adjustment, Some(b"first"), None).unwrap();
-        let second = boot_key(&arguments(Some("a.nand")), &inputs, &adjustment, Some(b"second"), None).unwrap();
+        let without = boot_key(&arguments(None), &inputs, &adjustment, None, None, None).unwrap();
+        let first = boot_key(&arguments(Some("a.nand")), &inputs, &adjustment, Some(b"first"), None, None).unwrap();
+        let moved = boot_key(&arguments(Some("b.nand")), &inputs, &adjustment, Some(b"first"), None, None).unwrap();
+        let second = boot_key(&arguments(Some("a.nand")), &inputs, &adjustment, Some(b"second"), None, None).unwrap();
+        let image = RamImage::new(vec![0; 4]).unwrap();
+        let sd = boot_key(&arguments(None), &inputs, &adjustment, None, None, Some(&image)).unwrap();
+        assert_ne!(sd.key, without.key, "an SD-booted attach checkpoint must not be restored for a NAND boot");
         assert!(without.inputs["record_nand"].is_null());
         assert_eq!(first.inputs["record_nand"], sha256(b"first"));
         assert_eq!(first.key, moved.key);

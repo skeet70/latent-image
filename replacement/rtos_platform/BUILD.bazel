@@ -508,6 +508,31 @@ $(location :platform-stack) $(location carriers.json) $(location //replacement/s
 """,
 )
 
+# The same receipt for each C1 bank and its own loader pair (built under the c1 layout through
+# `//replacement/saclac:c1-stage-inputs`), for C1's stack gates.
+[
+    genrule(
+        name = "task43-platform-stack" + suffix,
+        srcs = [
+            "carriers.json",
+            "task43-stack-a.json",
+            "task43-stack-b.json",
+            ":platform-a%s.elf" % suffix,
+            ":platform-b%s.elf" % suffix,
+            "//replacement/saclac:saclac-image%s.elf" % suffix,
+        ],
+        outs = ["task43-platform-stack%s.json" % suffix],
+        tools = [":platform-stack"],
+        cmd = """
+$(location :platform-stack) $(location carriers.json) $(location //replacement/saclac:saclac-image%s.elf) \
+    $(location :platform-a%s.elf) $(location task43-stack-a.json) \
+    $(location :platform-b%s.elf) $(location task43-stack-b.json) $@
+""" % (suffix, suffix, suffix),
+    )
+    for suffix, variant in BANK_VARIANTS.items()
+    if variant.layout == "c1"
+]
+
 haskell_library(
     name = "platform-artifact",
     srcs = [

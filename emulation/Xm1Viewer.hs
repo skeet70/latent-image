@@ -95,6 +95,8 @@ data Options = Options
   , stackObservationOption :: Maybe StackObservation
   , resetObservationOption :: Maybe FilePath
   , lzDiagnosticsOption :: LzDiagnostics
+  , sdRamImageOption :: Maybe FilePath
+  , committedNandOption :: Bool
   }
 
 -- | A no-install observation that drives its own keys from held snapshots, with its config path.
@@ -217,6 +219,11 @@ usage = unlines
   , "                         engine clock enable 0xfff88030 bit 2 is clear"
   , "  --lz-withhold-destination 0xADDR"
   , "                         --ram-push-e2e --fujimod: never complete an LZ job programmed with destination ADDR"
+  , "  --sd-ram-image FFBOOT  With --composed-elf or --no-push: swap this //recovery:build-sd-ram-image ffboot.bin in"
+  , "                         at the ROM handoff; --firmware then supplies only the NAND. The bridge's NAND command"
+  , "                         watch receipt is sd-ram-image.json in the runtime's bridge output"
+  , "  --committed-nand       With --composed-elf or --no-push: --installed-nand is a committed NAND export whose"
+  , "                         settings are programmed, not an adjustment NAND"
   , ""
   , "Default DAT: private-data/firmware/x-m1-1.50/FWUP0002.DAT"
   , "Source: emulation/xm1-upstream; native engine and Python come from devenv."
@@ -230,8 +237,14 @@ parseCommand args
   | "--help" `elem` args = pure Help
   | otherwise = Launch <$> go defaults args
   where
-    defaults = Options Nothing Nothing Nothing Nothing Nothing Nothing False False ReviewedRelink Nothing CheckpointedBoot Nothing RamPush Nothing BankD3Choice [] NoAttachHold DeclaredUiCpuFallback Nothing WithCard RetainedChoice (Port 0) IPv4Loopback False NoModalDiagnostic NoModalLifetimeGuard Nothing Nothing Nothing Nothing False RetainedRender False Nothing False Nothing Nothing Nothing False NoRamCapture Nothing Nothing Nothing Nothing noLzDiagnostics
-    go options [] = validateModalLifetimeOptions options >> validateAllocationKeeperOptions options >> validateNoPushOptions options >> validateComposedOptions options >> validateStackObservationOptions options >> pure options
+    defaults = Options Nothing Nothing Nothing Nothing Nothing Nothing False False ReviewedRelink Nothing CheckpointedBoot Nothing RamPush Nothing BankD3Choice [] NoAttachHold DeclaredUiCpuFallback Nothing WithCard RetainedChoice (Port 0) IPv4Loopback False NoModalDiagnostic NoModalLifetimeGuard Nothing Nothing Nothing Nothing False RetainedRender False Nothing False Nothing Nothing Nothing False NoRamCapture Nothing Nothing Nothing Nothing noLzDiagnostics Nothing False
+    go options [] = validateModalLifetimeOptions options >> validateAllocationKeeperOptions options >> validateNoPushOptions options >> validateComposedOptions options >> validateStackObservationOptions options >> validateSdRamImageOptions options >> pure options
+    go options ("--sd-ram-image" : value : rest) = do
+      require (not (null value) && sdRamImageOption options == Nothing) "--sd-ram-image takes one nonempty path and may appear only once"
+      go options { sdRamImageOption = Just value } rest
+    go options ("--committed-nand" : rest) = do
+      require (not (committedNandOption options)) "--committed-nand may appear only once"
+      go options { committedNandOption = True } rest
     go options ("--stack-observation" : value : rest) = do
       require (stackObservationOption options == Nothing) "--stack-observation may appear only once"
       observation <- either (ioError . userError . ("--stack-observation: " ++)) pure (parseStackObservation value)
@@ -417,6 +430,12 @@ validateComposedOptions options = when (isJust (composedElfOption options) || is
     && relinkModeOption options == ReviewedRelink && allowlistOverrideOption options == Nothing)
     "a composed image takes no --flash-candidate, RAM payload or relink option"
   require (wholeFixedRoute options) "a composed image runs one whole --trajectories route without other observers or packages"
+
+-- | An SD RAM image boot or a committed NAND belongs to a fixed fresh-boot session on the FujiMod bridge.
+validateSdRamImageOptions :: Options -> IO ()
+validateSdRamImageOptions options = when (isJust (sdRamImageOption options) || committedNandOption options) $
+  require (wholeFixedRoute options && (isJust (composedElfOption options) || pushModeOption options == NoPushBoot))
+    "--sd-ram-image and --committed-nand require the fixed --composed-elf or --no-push session"
 
 -- | Exactly one of --cardless and --sd-card-image.
 fixedCard :: Options -> Bool
@@ -777,6 +796,8 @@ launch options = do
               (stackObservationOption options)
               (ResetObservation . resolve root <$> resetObservationOption options)
               (lzDiagnosticsOption options)
+              (resolve root <$> sdRamImageOption options)
+              (committedNandOption options)
         trajectory <- case trajectoriesOption options of
           Just (TrajectoryFile path) -> pure (Just (resolve root path))
           Nothing -> do

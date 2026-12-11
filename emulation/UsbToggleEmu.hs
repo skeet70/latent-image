@@ -812,7 +812,7 @@ enumerate ctx index = do
       named suffix = name <> ": " <> suffix
   model <- readIORef (ctxModel ctx)
   _ <- collect ctx
-  reply <- call srv "enumerate" ["budget" .= (200000000 :: Int)]
+  reply <- call srv "enumerate" []
   device <- textField "device" reply >>= hexDecode
   configuration <- textField "configuration" reply
   cells <- readCells srv

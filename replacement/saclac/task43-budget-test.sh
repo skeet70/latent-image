@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
-extents=$1 jq=$2 elf=$3 platform=$4 escapes=$5
-budget=$("$extents" task43-stack-allowances)
+# Optional VARIANT `c1`: the C1 bank's allowances (`saclac-extents task43-stack-allowances c1`).
+extents=$1 jq=$2 elf=$3 platform=$4 escapes=$5 variant=${6:-}
+budget=$("$extents" task43-stack-allowances ${variant:+"$variant"})
 sha=$(sha256sum "$elf" | cut -d' ' -f1)
 "$jq" -e --arg sha "$sha" --argjson budget "$budget" '
     .bank_elf_sha256 == $sha and

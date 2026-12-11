@@ -412,10 +412,16 @@ pub unsafe extern "C" fn rb_modal_dispatch(controller: u32) -> u32 {
     let index = CellIndex::compute(captured.event, captured.width, captured.state);
     let cell = CellAddress(CellAddress::offset(cell_base.0, index));
     let action = captured.action.entry(cell.action_index());
+    #[cfg(xm1_c1)]
+    let refused = c1::updater_entry(controller.word(), cell.action_index().0, action.map(ActionTarget::word));
+    #[cfg(xm1_c1)]
+    let action = if refused { None } else { action };
 
     #[cfg(not(rb_modal75_owned))]
     let (carried_first, carried_second, result) = match action {
         Some(target) => {
+            #[cfg(xm1_c1)]
+            xm1_trace::dispatched(xm1_trace::CensusSet::Modal, controller.word() as u16, cell.action_index().0);
             // The retained prehook returns with r2 still holding the event.
             let action_residue = residue(unsafe {
                 rb_modal_call(
@@ -445,6 +451,8 @@ pub unsafe extern "C" fn rb_modal_dispatch(controller: u32) -> u32 {
     let (carried_first, carried_second, result) = match (owned_result, action) {
         (Some(result), _) => (result, prehook.second, result),
         (None, Some(target)) => {
+            #[cfg(xm1_c1)]
+            xm1_trace::dispatched(xm1_trace::CensusSet::Modal, controller.word() as u16, cell.action_index().0);
             let action_residue = residue(unsafe {
                 rb_modal_call(
                     target.word(),
@@ -457,6 +465,8 @@ pub unsafe extern "C" fn rb_modal_dispatch(controller: u32) -> u32 {
         }
         (None, None) => (prehook.first, prehook.second, 0),
     };
+    #[cfg(xm1_c1)]
+    let (carried_first, result) = if refused { (c1::REFUSED_RESULT, c1::REFUSED_RESULT) } else { (carried_first, result) };
 
     let high = cell.high();
     if let Some(index) = high.positive_index() {
@@ -478,4 +488,28 @@ pub unsafe extern "C" fn rb_modal_dispatch(controller: u32) -> u32 {
     }
 
     result
+}
+
+/// Body-B candidate C1: the UI action entries that reach the firmware updater's request posters
+/// (C1Writers' caller walk from the firmware writer 0x6ab4cc, the raw erase/program routines and
+/// the adjustment commit; the writers inventory of #186, "Irrecoverable writers against the owned
+/// dispatchers' tables"). On no session route.
+#[cfg(xm1_c1)]
+mod c1 {
+    /// (controller, action word): posts 0x601, 0x600 (opens FWUP0002.DAT), 0x602, 0x603 (in root
+    /// state 4 the firmware writer, then the adjustment commit).
+    const UPDATER_ENTRIES: [(u32, u32); 4] = [(43, 0xc32410), (44, 0xc32488), (45, 0xc32518), (46, 0xc32588)];
+    const SITE: u16 = 0x0383;
+
+    /// Each stock entry returns 2 after posting; a refused entry returns the same without posting.
+    pub const REFUSED_RESULT: u32 = 2;
+
+    /// Whether the selected action is an updater entry; each refusal is a `PersistRefused` record
+    /// (operation 1, record kind 0xf, offset = controller << 8 | action index, length 0).
+    pub fn updater_entry(controller: u32, index: u16, word: Option<u32>) -> bool {
+        let Some(word) = word else { return false };
+        if !UPDATER_ENTRIES.contains(&(controller, word)) { return false; }
+        xm1_trace::persist_refused(SITE, 0, 1, 0xf, 0, controller << 8 | u32::from(index), 0);
+        true
+    }
 }

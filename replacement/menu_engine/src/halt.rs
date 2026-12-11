@@ -147,5 +147,8 @@ unsafe extern "C" {
 
 #[cfg(target_arch = "arm")]
 pub fn halt(halt: Halt) -> ! {
+    // C1: word 0 is `entry << 8 | class`, word 1 the argument (site 0x0401).
+    #[cfg(xm1_c1)]
+    xm1_trace::halt(0x0401, 0, (halt.entry as u32) << 8 | halt.class as u32, halt.argument);
     unsafe { rb_unit_halt(halt.entry as u32, halt.class as u32, halt.argument) }
 }

@@ -1,6 +1,6 @@
 load("@rules_haskell//haskell:defs.bzl", "haskell_binary", "haskell_library", "haskell_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//replacement/toolchain:rust.bzl", "xm1_rust_debuginfo_cmd", "xm1_rust_elf")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_debuginfo_cmd", "xm1_rust_elf", "xm1_rust_rlib_genrule")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -61,12 +61,13 @@ sh_test(
 )
 
 [
-    genrule(
+    xm1_rust_rlib_genrule(
         name = "services-arm" + suffix,
         srcs = _SERVICES_SOURCE + [record if dep == _ARM_RECORD else dep for dep in _SERVICES_ARM_DEPS],
         tools = [_RUSTC],
         outs = [out + "/libxm1_power_services.rlib"],
-        cmd = xm1_rust_debuginfo_cmd("$(location " + _RUSTC + ") --edition=2021 --crate-name=xm1_power_services --crate-type=rlib" + _ARM_FLAGS + " --cfg power_native" + _SERVICES_ARM_EXTERNS.replace(_ARM_RECORD + ")", record + ")") + " $(location src/services.rs) -o $@"),
+        cmd = "$(location " + _RUSTC + ") --edition=2021 --crate-name=xm1_power_services --crate-type=rlib" + _ARM_FLAGS + " --cfg power_native" + _SERVICES_ARM_EXTERNS.replace(_ARM_RECORD + ")", record + ")") + " $(location src/services.rs) -o $@",
+        debuginfo = True,
     )
     for suffix, out, record in _ARM_FLAVOURS
 ]
@@ -97,12 +98,13 @@ sh_test(
 )
 
 [
-    genrule(
+    xm1_rust_rlib_genrule(
         name = "arm-core" + suffix,
         srcs = _RUST_SOURCE + [record if dep == _ARM_RECORD else ":services-arm" + suffix if dep == ":services-arm" else dep for dep in _ARM_DEPS],
         tools = [_RUSTC],
         outs = [out + "/libxm1_power_lifecycle.rlib"],
-        cmd = xm1_rust_debuginfo_cmd("$(location " + _RUSTC + ") --edition=2021 --crate-name=xm1_power_lifecycle --crate-type=rlib" + _ARM_FLAGS + " --cfg power_native" + _ARM_EXTERNS.replace(_ARM_RECORD + ")", record + ")").replace(":services-arm)", ":services-arm" + suffix + ")") + " $(location src/lib.rs) -o $@"),
+        cmd = "$(location " + _RUSTC + ") --edition=2021 --crate-name=xm1_power_lifecycle --crate-type=rlib" + _ARM_FLAGS + " --cfg power_native" + _ARM_EXTERNS.replace(_ARM_RECORD + ")", record + ")").replace(":services-arm)", ":services-arm" + suffix + ")") + " $(location src/lib.rs) -o $@",
+        debuginfo = True,
     )
     for suffix, out, record in _ARM_FLAVOURS
 ]

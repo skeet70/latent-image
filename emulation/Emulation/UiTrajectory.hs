@@ -10,6 +10,7 @@ module Emulation.UiTrajectory
   , StepCompletion (..)
   , presentedFrameMenu
   , maxStepIdle
+  , Idle (..)
   , Segment (..)
   , LifecycleAction (..)
   , AfOwnershipAction (..)
@@ -60,8 +61,8 @@ import qualified Data.Text as T
 import Data.Word (Word8, Word32, Word64)
 import Data.Int (Int32)
 import Emulation.PreservationObservation (PreservationRanges, checkPreservationRangeCount, preservationRangeList, preservationRanges)
-import Emulation.WatchObservation (ExecutionInterval (..), executionIntervalLabel, Instructions (..), WatchAddress, WatchRange, unionWatchRanges, watchAddress, watchAddressValue, watchRange, watchRangeBounds)
-import EmulatorUsb (CrawlKey, SiteRead (..), KeyPulse (..), KeyTiming (..), ModeDial (..), OutputClockTicks (..), SettleBudget (..), defaultKeyTiming, modeDialName)
+import Emulation.WatchObservation (ExecutionInterval (..), executionIntervalLabel, Instructions (..), Tick (..), WatchAddress, WatchRange, unionWatchRanges, watchAddress, watchAddressValue, watchRange, watchRangeBounds)
+import EmulatorUsb (CrawlKey, SiteRead (..), KeyPulse (..), KeyTiming (..), ModeDial (..), NandExportLabel, OutputClockTicks (..), SettleBudget (..), defaultKeyTiming, modeDialName, nandExportLabel)
 import Numeric (readHex)
 
 data MenuState = MenuState Int Int Int deriving (Eq, Show)
@@ -130,12 +131,22 @@ instance FromJSON ReadExpectation where
           _ -> fail "invalid read expectation byte"
         bytes _ = fail "incomplete read expectation byte"
     ReadExpectation label . B.pack <$> bytes (T.unpack text)
+
+-- | Refuses an object carrying a field outside NAMES.
+knownFields :: String -> [K.Key] -> Object -> Parser ()
+knownFields what names fields = case filter (`notElem` names) (KM.keys fields) of
+  [] -> pure ()
+  unknown -> fail ("unknown " ++ what ++ " field: " ++ unwords (map K.toString unknown))
+
 data StepCompletion = PacketCompletion | PresentedFrameCompletion CrawlKey deriving (Eq, Show)
--- | `stepIdle` is the guest instructions run with no input before the press (FujiMod only).
+-- | A stretch run with no input: guest instructions (a cost), or board ticks (time, the clock every role shares).
+data Idle = IdleInstructions Instructions | IdleTicks Tick deriving (Eq, Show)
+
+-- | `stepIdle` is the stretch run with no input before the press (FujiMod only).
 -- `stepOutputClock` sets the output banks' fixed transfer clock before that idle (FujiMod only):
 -- a route-relative scenario input, not X-M1 timing.
 data Step = Step
-  { stepKey :: String, stepExpected :: MenuState, stepTiming :: KeyTiming, stepIdle :: Maybe Instructions
+  { stepKey :: String, stepExpected :: MenuState, stepTiming :: KeyTiming, stepIdle :: Maybe Idle
   , stepOutputClock :: Maybe OutputClockTicks, stepCompletion :: StepCompletion } deriving (Eq, Show)
 
 data DisplaySettle = DisplayUnpressed | DisplayConsumed | DisplayUnsettled deriving (Eq)
@@ -168,8 +179,7 @@ instance FromJSON Step where
       step key menu setting cursor (timing, idle, clock, completion) =
         Step <$> parseJSON key <*> (MenuState <$> parseJSON menu <*> parseJSON setting <*> parseJSON cursor) <*> pure timing <*> pure idle <*> pure clock <*> pure completion
       keyTiming key timing = do
-        unless (all (`elem` ["hold_instructions", "release_instructions", "settle_instructions", "idle_instructions", "output_clock_ticks", "completion"]) (KM.keys timing))
-          (fail "unknown step contract field")
+        knownFields "step contract" ["hold_instructions", "release_instructions", "settle_instructions", "idle_instructions", "idle_ticks", "output_clock_ticks", "completion"] timing
         completion <- timing .:? "completion" >>= \value -> case (value :: Maybe T.Text) of
           Nothing -> pure PacketCompletion
           Just "packet-consumed" -> pure PacketCompletion
@@ -180,13 +190,18 @@ instance FromJSON Step where
           else pure Nothing
         settle <- timing .:? "settle_instructions"
         when (settle == Just 0) (fail "settle_instructions must be positive")
-        idle <- timing .:? "idle_instructions"
-        unless (all (\count -> count >= 1 && count <= maxStepIdle) idle) (fail ("idle_instructions must be 1.." ++ show maxStepIdle))
+        instructions <- timing .:? "idle_instructions"
+        unless (all (\count -> count >= 1 && count <= maxStepIdle) instructions) (fail ("idle_instructions must be 1.." ++ show maxStepIdle))
+        ticks <- timing .:? "idle_ticks"
+        when (ticks == Just (0 :: Word64)) (fail "idle_ticks must be positive")
+        idle <- case (instructions, ticks) of
+          (Just _, Just _) -> fail "a step idles in instructions or in board ticks, not both"
+          _ -> pure ((IdleInstructions . Instructions . fromInteger <$> instructions) <|> (IdleTicks . Tick <$> ticks))
         clock <- timing .:? "output_clock_ticks"
         when (clock == Just (0 :: Word64)) (fail "output_clock_ticks must be positive")
         when (completion /= PacketCompletion && (isJust pulse || isJust settle || isJust idle || isJust clock))
           (fail "presented-frame uses the bridge's bounded display-key contract without timing overrides")
-        pure (KeyTiming pulse (SettleBudget <$> settle), Instructions . fromInteger <$> idle, OutputClockTicks <$> clock, completion)
+        pure (KeyTiming pulse (SettleBudget <$> settle), idle, OutputClockTicks <$> clock, completion)
 
 data LifecycleRole = RetainedLifecycle | OwnedLifecycle deriving (Eq, Show)
 data LifecycleAction = LifecycleAction
@@ -204,7 +219,8 @@ instance FromJSON LifecycleRole where
       _ -> fail "lifecycle program must be retained or owned"
 
 instance FromJSON LifecycleAction where
-  parseJSON = withObject "save lifecycle" $ \row ->
+  parseJSON = withObject "save lifecycle" $ \row -> do
+    knownFields "save lifecycle" ["image5", "image6", "program"] row
     LifecycleAction <$> row .: "image5" <*> row .: "image6" <*> row .: "program"
 
 data AfOwnershipAction = ArmAfOwnership | EndAfOwnership deriving (Eq, Show)
@@ -682,7 +698,16 @@ validateAfOwnershipReceipt (AfMappingCatalogue expectedMappings) plan@(AfOwnersh
 -- recorded after the last key, and `film_row` is the row whose stored film code the segment
 -- requires after its last key. `key_pulse` gives every key of the segment an explicit hold and
 -- release cap instead of the bridge's per-class default. After the last key, `shutter` runs the bridge's
--- shutter sequence and one capture window, then `idle_after` runs that many guest instructions with no input.
+-- shutter sequence and one capture window, then `idle_after` runs that many guest instructions with no input (or
+-- `idle_after_ticks` that many board ticks, not both), then
+-- `power_off` switches POWER OFF and runs to the stock terminal within that many instructions; after it the bridge
+-- admits only reads, so it ends the route. `paint` fills `[core, address, bytes, byte]` ranges in that core's view
+-- before the segment's first key, below the core's stack pointer when it lies inside; `core_reads`
+-- `[label, core, address, bytes]` are read in that core's view with `reads`. `transport_read` names a private
+-- read-ram plan file whose windows the camera's own read-ram reads once over the bridge's endpoint transport,
+-- after the shutter and before `idle_after`, so the guest's handling of the requests runs inside the segment.
+-- Last, `export` takes the bridge's `nand-export` and `backup-export` under that label, with no guest instruction
+-- between them: without `power_off` it is the state a power pull leaves.
 data Segment = Segment
   { segmentPhase :: T.Text
   , segmentModeDial :: Maybe ModeDial
@@ -700,11 +725,27 @@ data Segment = Segment
   , segmentSaveLifecycle :: Maybe LifecycleAction
   , segmentAfOwnership :: Maybe AfOwnershipAction
   , segmentShutter :: Bool
-  , segmentIdleAfter :: Maybe Integer
+  , segmentIdleAfter :: Maybe Idle
+  , segmentPowerOff :: Maybe Integer
+  , segmentPaint :: [(Int, Word32, Int, Word8)]
+  , segmentCoreReads :: [(String, Int, Word32, Int)]
+  , segmentExport :: Maybe NandExportLabel
+  , segmentTransportRead :: Maybe FilePath
   }
+
+-- | A segment's `idle_after` (positive guest instructions) or `idle_after_ticks` (positive board ticks), not both.
+idleAfter :: Object -> Parser (Maybe Idle)
+idleAfter segment = do
+  instructions <- segment .:? "idle_after"
+  ticks <- segment .:? "idle_after_ticks"
+  unless (all (> 0) instructions && all (> 0) ticks) (fail "idle_after and idle_after_ticks must be positive")
+  case (instructions, ticks) of
+    (Just _, Just _) -> fail "a segment idles after its keys in instructions or in board ticks, not both"
+    _ -> pure ((IdleInstructions . Instructions <$> instructions) <|> (IdleTicks . Tick <$> ticks))
 
 instance FromJSON Segment where
   parseJSON = withObject "segment" $ \segment -> do
+    knownFields "segment" segmentFields segment
     result <- Segment
       <$> segment .: "phase"
       <*> (traverse modeDial =<< segment .:? "mode_dial")
@@ -716,14 +757,20 @@ instance FromJSON Segment where
       <*> segment .:? "requires" .!= []
       <*> segment .:? "trace_requires" .!= []
       <*> segment .:? "film_row"
-      <*> (traverse keyPulse =<< segment .:? "key_pulse")
+      <*> (traverse (\pulse -> knownFields "key_pulse" ["hold_instructions", "release_instructions"] pulse >> keyPulse pulse) =<< segment .:? "key_pulse")
       <*> segment .:? "read_expectations" .!= []
       <*> segment .:? "read_preservations" .!= []
       <*> segment .:? "save_lifecycle"
       <*> segment .:? "af_ownership"
       <*> segment .:? "shutter" .!= False
-      <*> segment .:? "idle_after"
-    unless (all (> 0) (segmentIdleAfter result)) (fail "idle_after must be positive")
+      <*> idleAfter segment
+      <*> segment .:? "power_off"
+      <*> (mapM coreRange =<< segment .:? "paint" .!= [])
+      <*> (mapM coreWindow =<< segment .:? "core_reads" .!= [])
+      <*> (traverse (either fail pure . nandExportLabel) =<< segment .:? "export")
+      <*> segment .:? "transport_read"
+    when (segmentTransportRead result == Just "") (fail "transport_read must name a plan file")
+    unless (all (\budget -> budget >= 1 && budget <= 4000000000) (segmentPowerOff result)) (fail "power_off must be 1..4000000000 instructions")
     when (isJust (segmentKeyPulse result) && any ((/= PacketCompletion) . stepCompletion) (segmentSteps result))
       (fail "presented-frame cannot combine with a segment key pulse")
     let expectations = segmentReadExpectations result
@@ -738,12 +785,26 @@ instance FromJSON Segment where
       (fail "read preservation must name exactly one same-segment read")) preserved
     pure result
     where
+      segmentFields = ["phase", "mode_dial", "capture", "steps", "messages", "observe", "reads", "requires", "trace_requires",
+        "film_row", "key_pulse", "read_expectations", "read_preservations", "save_lifecycle", "af_ownership", "shutter",
+        "idle_after", "idle_after_ticks", "power_off", "paint", "core_reads", "export", "transport_read"]
       modeDial position = case lookup (T.unpack position) [(modeDialName p, p) | p <- [minBound .. maxBound]] of
         Just p -> pure p
         Nothing -> fail ("unsupported mode-dial position: " ++ T.unpack position)
       window (label, address, len) = do
         start <- either fail pure (readAddress address)
         pure (label, start, len)
+      fixed address = either fail pure (readAddress address) >>= \parsed -> case parsed of
+        FixedAddress value -> pure value
+        RuntimeSymbol _ _ -> fail "paint and core reads take fixed addresses"
+      coreRange (core, address, len, value) = do
+        unless (core `elem` [0, 1 :: Int] && len > 0) (fail "paint needs core 0 or 1 and a nonempty range")
+        start <- fixed address
+        pure (core, start, len, value)
+      coreWindow (label, core, address, len) = do
+        unless (core `elem` [0, 1 :: Int] && len > 0 && len <= 65536) (fail "core reads need core 0 or 1 and 1..65536 bytes")
+        start <- fixed address
+        pure (label, core, start, len)
 
 readAddress :: T.Text -> Either String ReadAddress
 readAddress address = case T.unpack address of
@@ -802,7 +863,7 @@ instance FromJSON TraceSite where
     (entryReads, wantsLr, wantsSp) <- case options of
       Nothing -> pure ([], False, False)
       Just fields -> do
-        unless (all (`elem` ["reads", "lr", "sp"]) (KM.keys fields)) (fail "trace site options take reads, lr and sp")
+        knownFields "trace site option" ["reads", "lr", "sp"] fields
         (,,) <$> fields .:? "reads" .!= [] <*> fields .:? "lr" .!= False <*> fields .:? "sp" .!= False
     let siteReads = entryReads :: [SiteRead]
     pure (TraceSite site label siteReads (if wantsLr || not (null siteReads) then RecordsLr else OmitsLr)
@@ -835,6 +896,9 @@ data Trajectories = Trajectories
 
 instance FromJSON Trajectories where
   parseJSON = withObject "trajectories" $ \document -> do
+    -- `entry` (the route's starting state) and `source_bindings` (what each segment rests on) are prose for readers.
+    knownFields "trajectory" ["schema", "trace_sites", "protected_writes", "protected_memory", "expect", "forbidden_execution",
+      "forbidden_execution_interval", "forbidden_execution_control_pc", "before_unload", "after_unload", "entry", "source_bindings"] document
     schema <- document .: "schema"
     unless (schema == (1 :: Int)) (fail "unsupported trajectory schema")
     sites <- document .:? "trace_sites" .!= []

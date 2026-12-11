@@ -298,7 +298,7 @@
         "xm1_stock_61d8a4",
         "xm1_stock_61df44"
       ],
-      "expected_sha256": "62a266ca1419b4adf1b3b79831ad39c4ac16d9d389b81e08665dceceb7c95e10"
+      "expected_sha256": "f1677f39c20a3b5d4081800675298bbd28a9f62f96ac7033fd0b1ff60e365c21"
     },
     {
       "id": "//host/firmware:engine-elf-modal75-menu-engine-render",
@@ -377,7 +377,7 @@
         "xm1_stock_61d8a4",
         "xm1_stock_61df44"
       ],
-      "expected_sha256": "c2bb4fb450edef85806e45ac4422c43305f5f3b3f6a19aeb82acc3e419ecb4d5"
+      "expected_sha256": "7c5f0e15007aa952a21bc377f20f97a7f6b3141fe48a04347ed001ecbee593dd"
     },
     {
       "id": "//replacement/abi:pilot-image",
@@ -1754,7 +1754,7 @@
         "record_store_state",
         "record_store_wrappers"
       ],
-      "expected_sha256": "ab9f21de8ad531c38fcf434fac4ee64287cc33e3f01a833d2a9ae3ea976dbdbc"
+      "expected_sha256": "a991919d430308ac0536d3e0cf35708dea0667683359593a2ebc1a6616c93527"
     },
     {
       "id": "//replacement/root_task:root-task-image",
@@ -1948,11 +1948,11 @@
         "xm1_semaphore_stock_wait_enqueue_timed",
         "xm1_semaphore_stock_wait_release"
       ],
-      "expected_sha256": "a8c65480c7c7c8777bbf77812e9dd41d7ce3cdf7bf83adc573737d53b01477f6",
+      "expected_sha256": "b7e14550878fb33dfa08e11a58532306177c897c0c8438aec8e831241c7a63b9",
       "qualified_artifacts": [
         {
           "path": "replacement/rtos_platform/platform-a.bin",
-          "sha256": "2967f76337f2d3ec0de61e95c5f055ee05db1200bd850fd5eb941defaee80d80"
+          "sha256": "a0864003baca5f10e3cdb7bb63393fd526389a7966f255dfd5477a49e7bc357d"
         }
       ]
     },
@@ -2010,11 +2010,11 @@
         "xm1_semaphore_stock_wait_enqueue_timed",
         "xm1_semaphore_stock_wait_release"
       ],
-      "expected_sha256": "81a9609b5f5576fed19203b5071152266877814afcdef9269b9d641b18bf5a41",
+      "expected_sha256": "d5ccbc9446708b1b534ada9b002a79aacaaf00789f58bba06d936880a4a1ac7d",
       "qualified_artifacts": [
         {
           "path": "replacement/rtos_platform/platform-b.bin",
-          "sha256": "8901d3d9fa5f79b932d263796349c843425d786afcccd256576eb7fe056b94e4"
+          "sha256": "5cd75224cae2d83cb9b6d24f9a3251bf30ec460888e793fc63192623be6086e2"
         }
       ]
     },
@@ -2233,7 +2233,7 @@
         "xm1_stock_61df44",
         "xm1_stock_635944"
       ],
-      "expected_sha256": "b93f9e311772c743688775e7d38afa01eaf2912c32f13de97a0e5ad023e8dda0"
+      "expected_sha256": "536976f22c806b7f3a583deffc7c06acdc8767eda8039e285b0d5943aabe8cac"
     },
     {
       "id": "//replacement/save:save-owned",
@@ -2397,7 +2397,7 @@
         "xm1_stock_custom_config_read",
         "xm1_stock_custom_reset_modes"
       ],
-      "expected_sha256": "9de019defe657952a6dba8542b4913bc77b471c4fa0cf59e57406a2e7d57b7fa"
+      "expected_sha256": "29b9f5aee13bda5c6cc42a2d81b161d54b2b9e4d8615f6567102c22e13ef3ff0"
     },
     {
       "id": "//replacement/settings_storage:custom-settings-published-image",
@@ -2459,7 +2459,7 @@
         "xm1_stock_custom_config_read",
         "xm1_stock_custom_reset_modes"
       ],
-      "expected_sha256": "27ced092bc63e5e4c75e44c6a63242eb23bc14cc176ab8aec59538c1cd665f6a"
+      "expected_sha256": "3d1772674590cffda6a7c53df628cc65b15c69c5f8f69f3575912b4e24c8cc47"
     },
     {
       "id": "//replacement/settings_storage:settings-storage-image",

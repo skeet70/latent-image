@@ -37,8 +37,8 @@ main = do
       admitted <- admitImage union image
       manifest <- either (failH . show) pure (bankStackEntries union admitted)
       mapM_ (\(name, budget) -> putStrLn (name ++ " " ++ show budget)) manifest
-    ["task43-stack-allowances"] -> do
-      let (callback, kernel, interrupt) = task43StackAllowances
+    "task43-stack-allowances" : variant | variant `elem` [[], ["c1"]] -> do
+      let (callback, kernel, interrupt) = task43StackAllowances (variant == ["c1"])
       L.putStr (J.encode (J.object ["callback_bytes" J..= callback, "kernel_bytes" J..= kernel, "interrupt_bytes" J..= interrupt]))
     "census-sites" : inputPath : fieldsPath : outputPath : carriersPath : images@(_ : _) | length images `mod` 5 == 0 -> do
       union <- readCarriers carriersPath
@@ -47,7 +47,7 @@ main = do
       admitted <- mapM (admitImage union) (groups images)
       updated <- either failH pure (insertWatchRanges value >>= bindOwnedPosts admitted >>= bindOwnedEntries identities admitted)
       L.writeFile outputPath (J.encode updated)
-    _ -> failH "usage: saclac-extents linker-script CARRIERS | linker-script-debug CARRIERS | allowlist CARRIERS OUTPUT | stack-entries CARRIERS ELF BIN SYMBOLS DISASM SECTIONS | task43-stack-allowances | census-sites INPUT FIELDS OUTPUT CARRIERS (ELF BIN SYMBOLS DISASM SECTIONS)..."
+    _ -> failH "usage: saclac-extents linker-script CARRIERS | linker-script-debug CARRIERS | allowlist CARRIERS OUTPUT | stack-entries CARRIERS ELF BIN SYMBOLS DISASM SECTIONS | task43-stack-allowances [c1] | census-sites INPUT FIELDS OUTPUT CARRIERS (ELF BIN SYMBOLS DISASM SECTIONS)..."
 
 readCarriers :: FilePath -> IO CarrierUnion
 readCarriers path = either failH pure . parseCarrierUnion =<< B.readFile path

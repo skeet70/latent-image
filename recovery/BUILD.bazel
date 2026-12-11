@@ -1,5 +1,6 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary")
 load("@rules_haskell//haskell:defs.bzl", "haskell_binary", "haskell_library", "haskell_test")
+load("//replacement/fixed_image:layout.bzl", "layout_files")
 
 haskell_binary(
     name = "prepare-card",
@@ -92,6 +93,7 @@ haskell_library(
         "-XGHC2021",
     ],
     src_strip_prefix = ".",
+    visibility = ["//replacement/trace:__pkg__"],
     deps = [
         ":firmware-components",
         ":firmware-reader",
@@ -130,6 +132,13 @@ haskell_binary(
         "//host:host-support",
         "//host/firmware:boot-card",
     ],
+)
+
+# The builder compiled against the c1 layout, whose bank record sits at that layout's imageBase.
+layout_files(
+    name = "build-sd-ram-image-c1",
+    layout = "c1",
+    srcs = [":build-sd-ram-image"],
 )
 
 haskell_test(
@@ -179,6 +188,66 @@ haskell_test(
         "//host:bytestring",
         "//host:directory",
         "//host:filepath",
+        "//host/firmware:boot-card",
+    ],
+)
+
+haskell_library(
+    name = "sd-boot-card",
+    srcs = ["SdBootCard.hs"],
+    ghcopts = [
+        "-Wall",
+        "-Werror",
+        "-O2",
+        "-XGHC2021",
+    ],
+    src_strip_prefix = ".",
+    deps = [
+        "//host:base",
+        "//host:bytestring",
+    ],
+)
+
+# The only command that writes a device is `write`, which a person runs with the card in a host reader.
+haskell_binary(
+    name = "prepare-sd-boot-card",
+    srcs = ["PrepareSdBootCard.hs"],
+    ghcopts = [
+        "-Wall",
+        "-Werror",
+        "-O2",
+        "-XGHC2021",
+        "-threaded",
+    ],
+    deps = [
+        ":sd-boot-card",
+        "//host:base",
+        "//host:bytestring",
+        "//host:directory",
+        "//host:filepath",
+        "//host:host-support",
+        "//host:process",
+    ],
+)
+
+haskell_test(
+    name = "sd-boot-card-tests",
+    size = "small",
+    srcs = ["SdBootCardTests.hs"],
+    ghcopts = [
+        "-Wall",
+        "-Werror",
+        "-O2",
+        "-XGHC2021",
+        "-threaded",
+    ],
+    deps = [
+        ":sd-boot-card",
+        "//host:base",
+        "//host:bytestring",
+        "//host:filepath",
+        "//host:host-support",
+        "//host:unix",
         "//host/firmware:boot-card",
     ],
 )

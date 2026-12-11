@@ -174,6 +174,19 @@ impl ResetObserver {
         if machine.instructions() != 0 {
             return Err("restored reset executed instructions".into());
         }
+        Self::arm(machine, spec, bytes)
+    }
+
+    /// [`ResetObserver::begin`] at an SD RAM image's handoff (`sd_ram_image::Substitution::begin`): the record's
+    /// reset is the swapped session, exported unrestored at its handoff instruction count.
+    pub fn begin_at_handoff(machine: &mut Machine, spec: &Spec) -> Result<Self, String> {
+        machine.disarm()?;
+        let exported = machine.session.checkpoint(None).and_then(|snapshot| snapshot.export());
+        machine.rearm()?;
+        Self::arm(machine, spec, exported?)
+    }
+
+    fn arm(machine: &mut Machine, spec: &Spec, bytes: Vec<u8>) -> Result<Self, String> {
         machine.traces.bound_registers(spec.hit_limit, spec.registers);
         machine.traces.arm_with_task_capture(&machine.session, spec.sites.clone(), spec.task)?;
         machine.traces.site_reads = spec.site_reads.clone();
@@ -194,7 +207,7 @@ impl ResetObserver {
             watch: None,
             record: Record {
                 schema: SCHEMA,
-                reset: Reset { instructions: 0, snapshot_sha256: sha256(&bytes), snapshot_bytes: bytes.len() },
+                reset: Reset { instructions: machine.instructions(), snapshot_sha256: sha256(&bytes), snapshot_bytes: bytes.len() },
                 regions_at_reset: regions(machine, &region_ranges)?,
                 segments: Vec::new(),
             },

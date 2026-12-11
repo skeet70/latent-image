@@ -979,7 +979,8 @@ captureAdvance bridge journal observed operation input = do
         reply <- call bridge request
         progressReply <- either harness pure (CS.parseAdvance operation (Object reply))
         current <- readIORef (obsCapture observed) >>= maybe (harness "capture was not begun") pure
-        either harness pure (CS.validateAdvance progressReply (captureCoverage current))
+        validated <- either harness pure (CS.validateAdvance progressReply (captureCoverage current))
+        modifyCaptureProgress observed (\p -> p { captureCoverage = validated })
         note journal "capture-observation-progress" (Object reply)
         _ <- captureObservationHits bridge journal observed
         collected <- readIORef (obsCapture observed) >>= maybe (harness "capture was not begun") pure

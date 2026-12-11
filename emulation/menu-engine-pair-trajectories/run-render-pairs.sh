@@ -363,7 +363,8 @@ guest() {
   local launch=(env) started finished run_status
   [ -n "${RENDER_VIEWER_GHCRTS:-}" ] && launch+=("GHCRTS=$RENDER_VIEWER_GHCRTS")
   [ -n "${XM1_EMULATOR_SLOTS:-}" ] && launch+=("XM1_EMULATOR_SLOTS=$XM1_EMULATOR_SLOTS")
-  [ -n "${XM1_SPI0_STORE_LOG:-}" ] && launch+=("XM1_SPI0_STORE_LOG=$(realpath -m "$XM1_SPI0_STORE_LOG")")
+  [ -n "${XM1_DEVICE_STORE_LOG:-}" ] && launch+=("XM1_DEVICE_STORE_LOG=$(realpath -m "$XM1_DEVICE_STORE_LOG")")
+  [ -n "${XM1_DEVICE_STORE_RAW:-}" ] && launch+=("XM1_DEVICE_STORE_RAW=$XM1_DEVICE_STORE_RAW")
   composed_environment "$role" || return 2
   rm -rf "$O/heap/$dir.log" "$O/heap/$dir.json"
   launch+=("XM1_HEAP_LOG=$(realpath -m "$O/heap/$dir.log")")

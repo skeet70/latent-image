@@ -120,6 +120,8 @@ renderFramePresentation = do
         , E2E.stackObservation = Nothing
         , E2E.resetObservation = Nothing
         , E2E.lzDiagnostics = E2E.noLzDiagnostics
+        , E2E.sdRamImage = Nothing
+        , E2E.committedNand = False
         }
       bridge configured = E2E.sessionBridge configured "python" "installed.dat" "adjustment.bin" E2E.FreshBoot "receipt"
       refused = either (const True) (const False)
@@ -345,6 +347,8 @@ main = do
           , E2E.stackObservation = Nothing
           , E2E.resetObservation = Nothing
           , E2E.lzDiagnostics = E2E.noLzDiagnostics
+          , E2E.sdRamImage = Nothing
+          , E2E.committedNand = False
           }
     (executable, arguments) <- E2E.sessionBridge settings "python" "installed.dat" "adjustment.bin" E2E.FreshBoot "receipt"
     check "both AF arms select the actual bridge" (executable == "bridge")

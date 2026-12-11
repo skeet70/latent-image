@@ -596,3 +596,54 @@ impl<D: BackupDriver> SettingsBackend for SharedBacking<'_, D> {
 #[cfg(test)]
 #[path = "mirror_tests.rs"]
 mod tests;
+
+/// Body-B candidate C1 (brief §4): a backup driver whose device writes are refused. Header-byte
+/// writes to the settings backup device and the custom-block refresh never reach `D`; each attempt
+/// becomes a `PersistRefused` trace record and the caller sees the device's own failure status.
+/// Everything else (task, semaphore, diagnostics, request status) is `D`'s.
+#[cfg(xm1_c1)]
+pub struct RefusedBackupWrites<D> { driver: D }
+#[cfg(xm1_c1)]
+impl<D> RefusedBackupWrites<D> {
+    pub const fn wrap(driver: D) -> Self { Self { driver } }
+    pub fn driver(&self) -> &D { &self.driver }
+}
+/// Stock's backup-field write (`0x6a59b8`) returns only 0 or, for a field index above 0x22,
+/// `mvn r0, #29` (0x6a5aa4, X-M1 1.50 image 4).
+#[cfg(xm1_c1)]
+pub const BACKUP_REFUSED: DeviceStatus = DeviceStatus(-30);
+/// `PersistRefused` record kind of a refusal outside the record store.
+#[cfg(xm1_c1)]
+pub const BACKUP_RECORD_KIND: u8 = 0xf;
+#[cfg(xm1_c1)]
+pub const BACKUP_WRITE_SITE: u16 = 0x0380;
+#[cfg(xm1_c1)]
+pub const CUSTOM_REFRESH_SITE: u16 = 0x0381;
+#[cfg(xm1_c1)]
+impl<D: HeaderBackupDriver> HeaderBackupDriver for RefusedBackupWrites<D> {
+    type Task = D::Task;
+    fn task(&mut self) -> Option<D::Task> { self.driver.task() }
+    fn acquire(&mut self, task: &D::Task, semaphore: BackupSemaphore) { self.driver.acquire(task, semaphore) }
+    fn release(&mut self, task: &D::Task, semaphore: BackupSemaphore) { self.driver.release(task, semaphore) }
+    fn diagnostic(&mut self, diagnostic: BackupDiagnostic) { self.driver.diagnostic(diagnostic) }
+    fn admit(&mut self, direction: RequestDirection) -> Result<(), DeviceStatus> { self.driver.admit(direction) }
+    fn write_backup(&mut self, key: BackupKey, value: BackupValue, _: BackupWriteMode) -> DeviceStatus { refused_backup_write(key, value) }
+    fn store_request_status(&mut self, status: RequestStatus) { self.driver.store_request_status(status) }
+    fn report_failure(&mut self, status: RequestStatus) { self.driver.report_failure(status) }
+}
+#[cfg(xm1_c1)]
+impl<D: BackupDriver> BackupDriver for RefusedBackupWrites<D> {
+    fn refresh_custom(&mut self, _: &[u8; CUSTOM_BYTES]) { refused_custom_refresh() }
+}
+/// A refused header-byte write: offset word the field key above the value byte, length 1.
+#[cfg(xm1_c1)]
+pub fn refused_backup_write(key: BackupKey, value: BackupValue) -> DeviceStatus {
+    xm1_trace::persist_refused(BACKUP_WRITE_SITE, 0, xm1_trace::persist::PROGRAM, BACKUP_RECORD_KIND, 0, u32::from(key.0) << 8 | u32::from(value.0), 1);
+    BACKUP_REFUSED
+}
+/// A refused custom-block refresh. Stock's refresh (`0x6a86c4`) appends the block as a record when
+/// it changed; offset word the block's backing offset, length the block.
+#[cfg(xm1_c1)]
+pub fn refused_custom_refresh() {
+    xm1_trace::persist_refused(CUSTOM_REFRESH_SITE, 0, xm1_trace::persist::PROGRAM, BACKUP_RECORD_KIND, 0, 0x140, CUSTOM_BYTES as u32);
+}

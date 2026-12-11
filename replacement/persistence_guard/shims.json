@@ -1,0 +1,95 @@
+{
+  "unit": "persistence_guard",
+  "summary": "Body-B candidate C1's persistence lock (#186), linked only into the -c1 bank variants. This declaration does not yet make shim-check cover the C1 images: their image rows and the analysis of C1's dispatcher calls (ShimDispatch) are open work.",
+  "classification": "module",
+  "rows": [
+    {
+      "id": "persistence_guard-01",
+      "shim": "`b xm1_c1_guard_<name>` published over each guarded stock entry's first word (19 entries) and over the FIFO-control `orr` at 0x64c5e0",
+      "kind": "veneer or carrier at a stock address",
+      "other_side": "every stock caller of the NAND write and erase request entries, the named firmware, raw and adjustment-area writers, the five NAND command issuers, the backup-register writer 0x6a59b8 and the flash charger start 0x6b5b40; driver_write_output_word_1c (0x64c4e0) for the FIFO-control mask",
+      "owned": "partly",
+      "removal": "the owned units that replace those callers no longer reach the stock writers, so no published branch is needed",
+      "state": "required",
+      "evidence": [
+        {
+          "kind": "reference-only",
+          "contract": "replacement/persistence_guard/BUILD.bazel",
+          "addresses": [7273388, 7275128, 7278444, 7276144, 7278104, 7319388, 7319868, 7320460, 7320956, 7321156, 7321544, 6983696, 6984296, 6986404, 6993100, 6946472, 6987740, 6969784, 7035712, 6604256],
+          "requirement": "`issuerGuards`, `lockGuards` and `siteGuards` in `Replacement.Saclac.Artifact` list the published words; the C1 stager writes them and `//replacement/persistence_check:guard-check` checks each in a staged C1 DAT. No produced image in the shim manifest carries them."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "persistence_guard-02",
+      "shim": "the backup guard's admission continuation: replays the displaced `push {r4, r5, r11, lr}` (stock word 0xe92d4830 at the guard site 0x6a59b8) and continues at 0x6a59bc (stock word 0xe28db00c); trace site 0x0395",
+      "kind": "trampoline into retained stock",
+      "other_side": "stock `power_pin_write_field` 0x6a59b8 past its first instruction, for the admitted backup-register writes",
+      "owned": "no",
+      "removal": "no admitted backup-register write reaches stock, or an owned writer performs it",
+      "state": "required",
+      "evidence": [
+        {
+          "kind": "reference-only",
+          "contract": "replacement/persistence_guard/BUILD.bazel",
+          "addresses": [6969784, 6969788],
+          "requirement": "The backup trampoline's literal `.word 0x006a59bc` (`src/target.rs`); continuing into stock at a word other than an entry is outside what shim-check's retained-target walk sees in the manifest images."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "persistence_guard-03",
+      "shim": "the FIFO-control mask's continuation: replaces `orr r3, r3, r1` (stock word 0xe1833001 at the guard site 0x64c5e0) and continues at 0x64c5e4 (stock word 0xe5823000); trace site 0x0397",
+      "kind": "trampoline into retained stock",
+      "other_side": "stock `driver_write_output_word_1c` (0x64c4e0) after its FIFO-control `orr`",
+      "owned": "no",
+      "removal": "the FIFO-control writer is owned, or stock's uninitialised local is fixed at its source",
+      "state": "required",
+      "evidence": [
+        {
+          "kind": "reference-only",
+          "contract": "replacement/persistence_guard/BUILD.bazel",
+          "addresses": [6604256, 6604260],
+          "requirement": "The FIFO-control trampolines' literal `.word 0x0064c5e4` (`src/target.rs`; E-XM1-SPI0-FIFO-CONTROL-UNINITIALISED-150); continuing into stock mid-function is outside what shim-check's retained-target walk sees in the manifest images."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "persistence_guard-04",
+      "shim": "stock words the refusers read for what the guarded function would have touched: the trailer erase's block count (0x7c8c90) and the configuration cache pointer (0x96ca50)",
+      "kind": "guest-memory layout view",
+      "other_side": "stock NAND trailer and configuration-cache state",
+      "owned": "no",
+      "removal": "the owned writers own that state",
+      "state": "required",
+      "evidence": [
+        {
+          "kind": "reference-only",
+          "contract": "replacement/persistence_guard/BUILD.bazel",
+          "addresses": [8162448, 9882192],
+          "requirement": "`TRAILER_COUNT_WORD` and `CONFIGURATION_CACHE_WORD` (`src/lib.rs`), read only to report the refused operation's extent."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}
