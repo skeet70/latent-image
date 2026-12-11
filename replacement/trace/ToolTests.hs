@@ -13,7 +13,7 @@ import qualified Data.ByteString.Lazy as L
 import Data.Bits (shiftR, (.&.))
 import Data.Either (isLeft)
 import Data.IORef
-import Data.List (isInfixOf, isPrefixOf, isSuffixOf, sortOn)
+import Data.List (isInfixOf, isPrefixOf, isSuffixOf, nub, sort, sortOn)
 import qualified Data.Map.Strict as M
 import qualified Data.Vector as V
 import Data.Word (Word32)
@@ -70,6 +70,7 @@ contentWith lastEnd trace w = B.take (windowBytes w) (B.drop offset region)
       LogHeader -> (logStoreAddress, C.pack "syslog Ver 2.3" <> B.replicate 14 0 <> B.pack [0xfc, 0x1f, 0x33, 0x03] <> B.replicate 20 0)
       Tick -> (tickAddress, le32 1234)
       LogSlots -> (logStoreAddress + 0x34, B.replicate 16 7 <> B.replicate (logStoreBytes - 0x34 - 16) 0)
+      ModeStack _ -> (windowAddress w, B.replicate (windowBytes w) 0xd5)
       Task1StackLow -> (task1StackLowAddress, staleStack)
       AutoPowerOff _ -> (windowAddress w, B.replicate (windowBytes w) 0)
       _ -> (0x40bf0000, trace)
@@ -205,7 +206,14 @@ main = do
   header <- either fail pure (planWindows PlanMinimal symbols)
   let roles = map windowRole full
       firstOf role = length (takeWhile (/= role) roles)
-  check "the full plan is 941 windows and the minimal plan 173" (length full == 941 && length header == 173)
+  check "the full plan is 947 windows and the minimal plan 179" (length full == 947 && length header == 179)
+  check "core 0's FIQ and SYS stack regions are read whole after the minimal plan's other windows, in every plan and resume plan"
+    (let modeWindows ws = [(windowRole w, windowAddress w, windowBytes w) | w <- ws, case windowRole w of ModeStack _ -> True; _ -> False]
+         expectedRows = [ (ModeStack "FIQ", 0x70000e00, 248), (ModeStack "FIQ", 0x70000ef8, 248), (ModeStack "FIQ", 0x70000ff0, 16)
+                        , (ModeStack "SYS", 0x70000c00, 248), (ModeStack "SYS", 0x70000cf8, 248), (ModeStack "SYS", 0x70000df0, 16) ]
+     in modeWindows header == expectedRows && modeWindows full == expectedRows
+          && [(windowRole w, windowAddress w, windowBytes w) | w <- drop (length header - 6) header] == expectedRows
+          && either (const False) ((== expectedRows) . modeWindows) (resumePlan (length full - 1) full))
   check "each core's display-interrupt counter (index 389) is read next to each live-view read, the second read a word earlier"
     ([(windowRole w, windowAddress w, windowBytes w) | w <- full, case windowRole w of ScanoutCommits _ _ -> True; _ -> False]
       == [ (ScanoutCommits 0 0, 0x40bf2f54, 4), (ScanoutCommits 0 1, 0x40bf5f54, 4), (ScanoutCommits 1 0, 0x40bf2f50, 8), (ScanoutCommits 1 1, 0x40bf5f50, 8) ]
@@ -243,7 +251,7 @@ main = do
   check "the rendered plan parses back to the same windows"
     (parsePlan (renderPlan full) == Right [(windowIndex w, windowAddress w, windowBytes w, windowPurpose w) | w <- full])
   check "the decoder matches a plan only against its own symbols"
-    (fmap (length . matchGiven) (matchPlan symbols (renderPlan header)) == Right 173
+    (fmap (length . matchGiven) (matchPlan symbols (renderPlan header)) == Right 179
       && isLeft (matchPlan (parsed [(if n == "rb_heap_halt_record" then a + 4 else a, s, n) | (a, s, n) <- imageSymbols]) (renderPlan full)))
   let refuses rows = isLeft (planWindows PlanFull (parsed rows))
   check "a trace symbol of another size is refused" (refuses [(a, if n == "XM1_TRACE" then 0x6000 else s, n) | (a, s, n) <- imageSymbols])
@@ -387,7 +395,7 @@ main = do
   haltedFull <- either fail pure (planWindows PlanFull haltedSymbols)
   haltedMinimal <- either fail pure (planWindows PlanMinimal haltedSymbols)
   check "the minimal plan reads the terminal word and mark, when the image has them, ahead of the halt records"
-    (length haltedMinimal == 175
+    (length haltedMinimal == 181
       && [(windowRole w, windowAddress w, windowBytes w) | w <- take 3 (drop 16 haltedMinimal)]
            == [(HaltRecord "rb_unit_terminal", 0x00be0000, 4), (HaltRecord "rb_unit_terminal_mark", 0x00be0004, 8), (HaltRecord "rb_unit_halt_record", 0x00bdf8c0, 0x18)])
   capturePass (scratch </> "unit-halt") 0 haltedFull withHalt (const True)
@@ -611,7 +619,8 @@ main = do
   -- The expected guard set: from the body's decode as if it were the emulator's for route-a stop menu.
   expected <- either fail pure (expectFrom "route-a" "menu" bj)
   let siteRows e = [(siteCore s, siteName s, siteExceptions s, siteCount s) | s <- expectedSites e]
-      checked e d = either (const Nothing) Just (checkGuards e (json d))
+      checked e d = either (const Nothing) Just (checkGuards [] e (json d))
+      noCheck = GuardCheck [] [] [] [] []
       unexpectedOf e d = maybe [] checkUnexpected (checked e d)
       what v = map (`field` v) ["what", "core", "site", "count", "dropped"]
   check "expect lists every refusal site that fired, per core, with its count"
@@ -631,7 +640,10 @@ main = do
       && isLeft (selectExpected "playback" Nothing [expected]))
   check "a read that fired only the expected sites is clean"
     (fmap (\c -> (guardUnexpected c, length (checkOver c), length (checkQuiet c))) (checked expected body) == Just (False, 0, 0)
-      && field "verdict" (field "expected_guards" (withGuardCheck "e.json" expected (maybe (GuardCheck [] [] [] []) id (checked expected body)) bj)) == String "clean")
+      && field "verdict" (field "expected_guards" (withGuardCheck "e.json" expected (maybe noCheck id (checked expected body)) bj)) == String "clean")
+  check "expect fixes the callers and descriptors of the records the emulator kept"
+    ([sort (nub (map fst (siteFixed s))) | s <- expectedSites expected, siteName s == "0x0385"] == [["persist-refused", "retained-enter"]]
+      && parseExpected (renderExpected [expected]) == Right [expected])
   check "a site firing more often than expected is reported with both counts and is not unexpected"
     (let fewer = expected { expectedSites = [s { siteCount = if siteName s == "0x0385" then 5 else siteCount s } | s <- expectedSites expected] }
      in fmap (\c -> (guardUnexpected c, [map (`field` o) ["site", "count", "expected_count"] | o <- checkOver c])) (checked fewer body)
@@ -639,27 +651,79 @@ main = do
   -- Two scenario inputs after playback: the charger's charge done (the body's decode: 0x0385
   -- fired 12 times) and not done (0x0385 20 times, and 0x0396 4 times), merged per site.
   let withCount name n e = e { expectedSites = [s { siteCount = if siteName s == name then n else siteCount s } | s <- expectedSites e] }
-      notDone = (withCount "0x0385" 20 expected) { expectedSites = expectedSites (withCount "0x0385" 20 expected) ++ [ExpectedSite 0 "0x0396" False 4 []], expectedHeapBreak = Just 0x00a01000 }
-      labelled = mergeLabelled "charge-not-done" notDone (mergeLabelled "charge-done" expected [expected { expectedRoute = "route-b" }])
+      notDone = (withCount "0x0385" 20 expected) { expectedSites = expectedSites (withCount "0x0385" 20 expected) ++ [ExpectedSite 0 "0x0396" False 4 [] []], expectedHeapBreak = Just 0x00a01000 }
+      merge label rowRanges e es = either (const []) id (mergeLabelled label rowRanges e es)
+      labelled = merge "charge-not-done" [] notDone (merge "charge-done" [] expected [expected { expectedRoute = "route-b" }])
       allowedOf entries name = [(siteCount s, siteAllowed s) | e <- entries, expectedRoute e == "route-a", s <- expectedSites e, siteName s == name]
       matchLines e d = maybe [] (map fst . checkMatches) (checked e d)
-  check "expect merges labelled captures into per-site allowed counts, 0 where an input did not fire a site, replacing only the same label"
-    (allowedOf labelled "0x0385" == [(20, [("charge-done", 12), ("charge-not-done", 20)])]
-      && allowedOf labelled "0x0396" == [(4, [("charge-done", 0), ("charge-not-done", 4)])]
-      && allowedOf labelled "0x0390" == [(1, [("charge-done", 1), ("charge-not-done", 1)])]
+      withRanges doneRange notDoneRange =
+        last (merge "charge-not-done" [("0x0385", fst notDoneRange, snd notDoneRange)] (withCount "0x0385" (fst notDoneRange) expected)
+                (merge "charge-done" [("0x0385", fst doneRange, snd doneRange)] (withCount "0x0385" (fst doneRange) expected) []))
+      unexpectedWhat e d = [field "what" u | u <- unexpectedOf e d]
+  check "expect merges labelled captures into per-site ranges, 0..0 where an input did not fire a site, replacing only the same label"
+    (allowedOf labelled "0x0385" == [(20, [Range "charge-done" 12 12, Range "charge-not-done" 20 20])]
+      && allowedOf labelled "0x0396" == [(4, [Range "charge-done" 0 0, Range "charge-not-done" 4 4])]
+      && allowedOf labelled "0x0390" == [(1, [Range "charge-done" 1 1, Range "charge-not-done" 1 1])]
       && [(expectedHeapBreak e, map fst (expectedLabels e)) | e <- labelled, expectedRoute e == "route-a"] == [(Just 0x00a01000, ["charge-done", "charge-not-done"])]
       && map expectedRoute labelled == ["route-b", "route-a"]
-      && allowedOf (mergeLabelled "charge-done" (withCount "0x0385" 10 expected) labelled) "0x0385" == [(20, [("charge-not-done", 20), ("charge-done", 10)])]
+      && allowedOf (merge "charge-done" [] (withCount "0x0385" 10 expected) labelled) "0x0385" == [(20, [Range "charge-not-done" 20 20, Range "charge-done" 10 10])]
       && parseExpected (renderExpected labelled) == Right labelled
-      && allowedOf (mergeLabelled "charge-done" expected [notDone]) "0x0396" == [])
-  check "decode --expected accepts any allowed count and names the scenario input it matched"
-    (let routeA = last labelled
-         otherCounts = last (mergeLabelled "charge-not-done" (withCount "0x0385" 20 expected) (mergeLabelled "charge-done" (withCount "0x0385" 10 expected) []))
-     in fmap (\c -> (guardUnexpected c, length (checkOver c))) (checked routeA body) == Just (False, 0)
-          && matchLines routeA body == ["site 0x0385 on core 0 12: matches charge-done", "site 0x0396 on core 0 0: matches charge-done"]
-          && matchLines otherCounts body == ["site 0x0385 on core 0 12: matches no scenario input (allowed 10 charge-done, 20 charge-not-done)"]
-          && [field "matches" m | m <- array (field "scenario_matches" (field "expected_guards" (withGuardCheck "e.json" routeA (maybe (GuardCheck [] [] [] []) id (checked routeA body)) bj)))]
-               == [toJSON ["charge-done" :: String], toJSON ["charge-done" :: String]])
+      && allowedOf (merge "charge-done" [] expected [notDone]) "0x0396" == [])
+  check "an allowed row gives the label a range from the code, refused when the capture's own count is outside it"
+    (allowedOf [withRanges (10, 14) (20, 30)] "0x0385" == [(30, [Range "charge-done" 10 14, Range "charge-not-done" 20 30])]
+      && isLeft (mergeLabelled "charge-done" [("0x0385", 13, 20)] expected [])
+      && isLeft (mergeLabelled "charge-done" [("0x0396", 1, 3)] expected [])
+      && isLeft (mergeLabelled "charge-done" [("0x0385", 14, 10)] expected [])
+      && allowedOf [last (merge "charge-done" [("0x0396", 0, 3)] expected [])] "0x0396" == [])
+  check "decode --expected accepts a count in a label's range and names the scenario inputs whose range holds it"
+    (fmap (\c -> (guardUnexpected c, length (checkOver c))) (checked (withRanges (10, 14) (20, 30)) body) == Just (False, 0)
+      && matchLines (withRanges (10, 14) (20, 30)) body == ["site 0x0385 on core 0 12: matches charge-done"]
+      && matchLines (withRanges (10, 14) (12, 30)) body == ["site 0x0385 on core 0 12: matches charge-done and charge-not-done"]
+      && matchLines (last labelled) body == ["site 0x0385 on core 0 12: matches charge-done", "site 0x0396 on core 0 0: matches charge-done"]
+      && [field "matches" m | m <- array (field "scenario_matches" (field "expected_guards" (withGuardCheck "e.json" (last labelled) (maybe noCheck id (checked (last labelled) body)) bj)))]
+           == [toJSON ["charge-done" :: String], toJSON ["charge-done" :: String]])
+  check "a count over every label's limit is UNEXPECTED with the ranges, and raises an alert"
+    (let over = withRanges (10, 11) (20, 30)
+     in unexpectedWhat over body == [String "outside-range"]
+          && matchLines over body == ["site 0x0385 on core 0 12: matches no scenario input (allowed 10..11 charge-done, 20..30 charge-not-done)"]
+          && String "UNEXPECTED at stop menu: site 0x0385 on core 0 fired 12 time(s), outside every allowed range (10..11 charge-done, 20..30 charge-not-done)"
+               `elem` array (field "alerts" (withGuardCheck "e.json" over (maybe noCheck id (checked over body)) bj)))
+  check "a kept record whose caller is not among the site's fixed ones is UNEXPECTED, and raises an alert"
+    (let moved = expected { expectedSites = [ if siteName s == "0x0385" then s { siteFixed = [(k, if k == "retained-enter" then w + 4 else w) | (k, w) <- siteFixed s] } else s
+                                            | s <- expectedSites expected ] }
+         records = [u | u <- unexpectedOf moved body, field "what" u == String "record"]
+         out = withGuardCheck "e.json" moved (maybe noCheck id (checked moved body)) bj
+     in not (null records) && all (\u -> field "kind" u == String "retained-enter" && field "site" u == String "0x0385") records
+          && maybe False guardUnexpected (checked moved body)
+          && any (\a -> case a of String t -> "UNEXPECTED at stop menu: site 0x0385 on core 0 kept a retained-enter record with 0x" `isInfixOf` show t; _ -> False)
+                 (array (field "alerts" out))
+          && [map (`field` k) ["site", "records", "count"] | k <- array (field "kept_records" (field "expected_guards" out)), field "site" k == String "0x0385"]
+               == [[String "0x0385", Number 4, Number 12]])
+  -- Two reads of one stop with no key between: the second capture's guard counter 416 (site
+  -- 0x0385) one higher, or equal.
+  let guardCounted n = setWord (0x2940 + 4 * 416) n bodyTrace
+  twoReads <- decodeStops "same-stop-increase" symbols full [contentWith 0x1500 bodyTrace, contentWith 0x1500 (guardCounted 13)]
+  twoEqual <- decodeStops "same-stop-equal" symbols full [contentWith 0x1500 bodyTrace, contentWith 0x1500 bodyTrace]
+  check "a guard count that grows between two reads of one stop with no key between is UNEXPECTED whatever its range allows"
+    (map (\u -> map (`field` u) ["what", "site", "core", "first_count", "second_count"]) (either (const []) id (sameStopChanges [(0, "held"), (1, "held")] (json twoReads)))
+        == [[String "same-stop", String "0x0385", Number 0, Number 12, Number 13]]
+      && either (const False) null (sameStopChanges [(0, "play"), (1, "held")] (json twoReads))
+      && either (const False) null (sameStopChanges [(0, "held"), (1, "held")] (json twoEqual))
+      && either (const False) (any (\u -> field "what" u == String "same-stop") . checkUnexpected)
+           (checkGuards [(0, "held"), (1, "held")] (withRanges (10, 14) (12, 30)) (json twoReads)))
+  -- Core 0's FIQ stack region with one byte changed at the second stop (0x70000e02).
+  let fiqChanged w
+        | windowRole w == ModeStack "FIQ" && windowAddress w == 0x70000e00 = B.pack [0xd5, 0xd5, 0x00] <> B.replicate (windowBytes w - 3) 0xd5
+        | otherwise = contentWith 0x1500 bodyTrace w
+      modeOf d = [(field "region" r, field "changed" r) | r <- array (field "regions" (field "mode_stacks" (json d)))]
+  modeChanged <- decodeStops "mode-stack-changed" symbols full [contentWith 0x1500 bodyTrace, fiqChanged]
+  check "core 0's FIQ and SYS stack regions unchanged since the first read pass"
+    (not (decodedUnexpected twoEqual) && modeOf twoEqual == [(String "FIQ", Bool False), (String "SYS", Bool False)]
+      && not (any (\a -> "stack region" `isInfixOf` show a) (array (field "alerts" (json twoEqual)))))
+  check "one changed byte in core 0's FIQ stack region is UNEXPECTED and raises an alert naming the region"
+    (decodedUnexpected modeChanged && modeOf modeChanged == [(String "FIQ", Bool True), (String "SYS", Bool False)]
+      && [ () | String a <- array (field "alerts" (json modeChanged))
+              , "core 0's FIQ stack region [0x70000e00, 0x70001000) changed since its first read at stop 0, 1 byte(s), first at 0x70000e02" `isInfixOf` show a ] == [()])
   -- One extra site: core 0's refusal slot 6 holds a persist refusal at 0x0391, committed 7.
   let slot6 = 0x6900 + 6 * 16
       extraTrace = foldr (\(at, v) t -> setWord at v t) bodyTrace
@@ -669,7 +733,7 @@ main = do
     (map what (unexpectedOf expected extra) == [[String "site", Number 0, String "0x0391", Number 1, Null]]
       && [length (array (field "records" u)) | u <- unexpectedOf expected extra] == [1]
       && maybe False guardUnexpected (checked expected extra)
-      && let out = withGuardCheck "e.json" expected (maybe (GuardCheck [] [] [] []) id (checked expected extra)) (json extra)
+      && let out = withGuardCheck "e.json" expected (maybe noCheck id (checked expected extra)) (json extra)
          in field "verdict" (field "expected_guards" out) == String "unexpected"
               && String "UNEXPECTED at stop menu: site 0x0391 on core 0 fired 1 time(s)" `elem` array (field "alerts" out))
   check "a full refusal area is UNEXPECTED even when every site is expected"
@@ -681,7 +745,7 @@ main = do
         == [[String "rejected", Number 1, Number 2, Number 0, Number 0]]
       && maybe False guardUnexpected (checked expected rejectedBody)
       && String "UNEXPECTED at stop menu: core 1 rejected 2 normal-operation call(s) for out-of-range arguments (expected 0), first at capture 0"
-           `elem` array (field "alerts" (withGuardCheck "e.json" expected (maybe (GuardCheck [] [] [] []) id (checked expected rejectedBody)) (json rejectedBody)))
+           `elem` array (field "alerts" (withGuardCheck "e.json" expected (maybe noCheck id (checked expected rejectedBody)) (json rejectedBody)))
       && fmap (\c -> null [() | u <- checkUnexpected c, field "what" u == String "rejected"]) (checked expected body) == Just True)
   -- The FIFO-control guard 0x0397 (counter 435): core 0's refusal slot 6 holds its RetainedEnter
   -- (0x0064c5e0, the contaminated local `value`) by task 43, committed 7; counter `n`. 0xfff87351

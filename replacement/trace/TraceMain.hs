@@ -24,11 +24,12 @@ usage = unlines
   , "  minimal: only what the booted image cannot tell (no stock tables, log store header only); full (default): all"
   , "trace-tool decode SYMBOLS FUNCTION_RANGES_TSV REPO_ROOT OUT_JSON [--pass N] [--sites SITES_JSON] [--image SD_RAM_IMAGE] [--expected EXPECTED_JSON --stop NAME[,NAME...] [--route NAME]] CAPTURE_DIR PLAN_JSON [CAPTURE_DIR PLAN_JSON ...]"
   , "  captures are one boot's attaches (stops) in order; each stop decodes on its own under stops, and each merged window comes from the latest stop holding it"
-  , "  --expected: the route stop each capture is, one name for the latest capture or one per capture in order: the refusal sites that fired (latest) are checked against the latest name's set, and each named capture's heap break against its stop's"
-  , "  exit status 3 when the unit halted or panicked or a CPU exception was recorded at any stop (C1 HALTED / C1 PANIC / CPU EXCEPTION lines first, then the operator's instruction), or anything UNEXPECTED is present (a site outside the expected set, a full refusal area, a core's trace rejected count above the expected 0 at any capture, a heap break more than 0x1000 above the emulator's, task 1's stack low end touched); the FIFO-control guard 0x0397 is optional with no count limit"
-  , "trace-tool expect DECODED_JSON ROUTE STOP OUT_EXPECTED_JSON [--label SCENARIO_INPUT]"
-  , "  the refusal sites a decoded emulator capture fired per core (the FIFO-control guard 0x0397 apart), with counts, its heap break and rejected 0, as route ROUTE stop STOP; added to OUT if it exists (replacing that route and stop); warns when the emulator capture itself rejected calls"
-  , "  --label: the capture is of one scenario input the body's state leaves open (e.g. charge-done, charge-not-done): it is merged into that route and stop's labelled entry, replacing only this label's counts, so each site allows its count under every label and decode --expected names the label a body count matches"
+  , "  --expected: the route stop each capture is, one name for the latest capture or one per capture in order: the refusal sites that fired (latest) are checked against the latest name's set, each named capture's heap break against its stop's, and two consecutive captures of the same name (two reads of one stop with no key between) must count every guard site equally"
+  , "  exit status 3 when the unit halted or panicked or a CPU exception was recorded at any stop (C1 HALTED / C1 PANIC / CPU EXCEPTION lines first, then the operator's instruction), or anything UNEXPECTED is present (a site outside the expected set, a count outside every scenario input's range, a kept record whose caller or descriptor is not among the site's fixed ones, a guard count that changed between two reads of one stop, a full refusal area, a core's trace rejected count above the expected 0 at any capture, a heap break more than 0x1000 above the emulator's, task 1's stack low end touched, core 0's FIQ or SYS stack region changed since its first read); the FIFO-control guard 0x0397 is optional with no count limit"
+  , "trace-tool expect DECODED_JSON ROUTE STOP OUT_EXPECTED_JSON [--label SCENARIO_INPUT [--allow SITE=MIN..MAX ...]]"
+  , "  the refusal sites a decoded emulator capture fired per core (the FIFO-control guard 0x0397 apart), with counts, the callers and descriptors of their kept records (fixed: a body record with another is UNEXPECTED), its heap break and rejected 0, as route ROUTE stop STOP; added to OUT if it exists (replacing that route and stop); warns when the emulator capture itself rejected calls"
+  , "  --label: the capture is of one scenario input the body's state leaves open (e.g. charge-done, charge-not-done): it is merged into that route and stop's labelled entry, replacing only this label's ranges; each site allows its count under this label (0 under a label that did not fire it), and decode --expected names the labels whose range a body count is in, a count outside every range being UNEXPECTED"
+  , "  --allow: the site's range under this label is MIN..MAX (a bound from the code) instead of the capture's count; refused when the capture's own count lies outside it"
   , "trace-tool compare EMULATOR_JSON BODY_JSON OUT_JSON"
   , "trace-tool panic-gate ELF OUT_JSON [--entry SYMBOL ...]"
   , "  walks the linked ELF's direct calls from the trace's normal-operation entries (and each --entry symbol); fails when one reaches a panic or a transfer the walk cannot follow"
@@ -84,7 +85,7 @@ main = hSetEncoding stdout utf8 >> getArgs >>= \case
           _ -> die ("--stop names one stop for the latest capture or one per capture (" ++ show (length sources) ++ ")")
         selected <- either (die . ((path ++ ": ") ++)) pure (mapM (\(k, name) -> (,) k <$> selectExpected name route entries) named)
         latest <- maybe (die "no stop names the latest capture") pure (lookup lastIndex selected)
-        check <- either die pure (checkGuards latest decodedValue)
+        check <- either die pure (checkGuards named latest decodedValue)
         heap <- either die pure (checkHeap selected decodedValue)
         pure (Just (withHeapCheck path heap (withGuardCheck path latest check decodedValue), check, heap))
       (Nothing, Nothing) -> pure Nothing
@@ -102,14 +103,11 @@ main = hSetEncoding stdout utf8 >> getArgs >>= \case
         mapM_ putStrLn [a | Just a <- map heapRowAlert heap]
         pure (any (maybe False (const True) . heapRowAlert) heap)
       Nothing -> pure False
-    when (decodedUnexpected decoded) (putStrLn "task 1's stack low end: touched (UNEXPECTED)")
+    when (decodedUnexpected decoded) (putStrLn "UNEXPECTED: task 1's stack low end touched, or core 0's FIQ or SYS stack region changed since its first read (the alerts name it)")
     when (not (null (decodedTerminal decoded)) || decodedUnexpected decoded || heapUnexpected || maybe False (\(_, check, _) -> guardUnexpected check) checked)
       (exitWith (ExitFailure 3))
   "expect" : decodedPath : route : stop : out : options -> do
-    label <- case options of
-      [] -> pure Nothing
-      ["--label", name] | not (null name) -> pure (Just name)
-      _ -> die usage
+    (label, rows) <- either die pure (expectOptions options)
     decoded <- B.readFile decodedPath >>= either (die . ((decodedPath ++ ": ") ++)) pure . eitherDecodeStrict'
     entry <- either (die . ((decodedPath ++ ": ") ++)) pure (expectFrom route stop decoded)
     rejected <- either (die . ((decodedPath ++ ": ") ++)) pure (rejectedCalls decoded)
@@ -117,7 +115,8 @@ main = hSetEncoding stdout utf8 >> getArgs >>= \case
       ++ " normal-operation call(s) at capture " ++ show k ++ "; the expected value stays 0")) [r | r@(_, _, n) <- rejected, n > 0]
     exists <- doesFileExist out
     entries <- if exists then B.readFile out >>= either (die . ((out ++ ": ") ++)) pure . parseExpected else pure []
-    B.writeFile out (renderExpected (maybe mergeExpected mergeLabelled label entry entries))
+    merged <- either (die . ((decodedPath ++ ": ") ++)) pure (maybe (Right (mergeExpected entry entries)) (\l -> mergeLabelled l rows entry entries) label)
+    B.writeFile out (renderExpected merged)
     putStrLn ("expect: route " ++ route ++ " stop " ++ stop ++ maybe "" (" scenario input " ++) label ++ ", " ++ show (length (expectedSites entry)) ++ " site(s) fired")
   ["compare", emulator, body, out] -> do
     let load path = B.readFile path >>= either (die . ((path ++ ": ") ++)) pure . eitherDecodeStrict'
@@ -166,6 +165,16 @@ main = hSetEncoding stdout utf8 >> getArgs >>= \case
     splitOn text = case break (== ',') text of
       (name, _ : rest) -> name : splitOn rest
       (name, []) -> [name]
+    expectOptions options = case options of
+      [] -> Right (Nothing, [])
+      "--label" : name : rest | not (null name) -> (\rows -> (Just name, rows)) <$> allowOptions rest
+      _ -> Left usage
+    allowOptions options = case options of
+      [] -> Right []
+      "--allow" : row : rest
+        | (site@(_ : _), '=' : range) <- break (== '=') row, (lo, '.' : '.' : hi) <- break (== '.') range
+        , [(low, "")] <- reads lo, [(high, "")] <- reads hi -> ((site, low, high) :) <$> allowOptions rest
+      _ -> Left usage
     entryOptions options = case options of
       [] -> Right []
       "--entry" : name : rest -> (name :) <$> entryOptions rest

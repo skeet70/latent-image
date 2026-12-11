@@ -4,7 +4,7 @@
 module Replacement.Trace.Plan
   ( Role (..), Window (..), PlanScope (..)
   , maxWindowBytes, maxRequests, flagAddress, heapBreakAddress, bootLogAddress, bootLogBytes, bootLogControlAddress, task1StackLowAddress, task1StackLowBytes, task1StackFill
-  , logStoreAddress, logStoreHeaderBytes, logStoreBytes, tickAddress, haltSymbols, optionalHaltSymbols, lensWindows, autoPowerOffCells
+  , logStoreAddress, logStoreHeaderBytes, logStoreBytes, tickAddress, haltSymbols, optionalHaltSymbols, lensWindows, autoPowerOffCells, modeStacks
   , dispatchTablesAddress, dispatchTablesBytes, actionTableBases, secondTableBases, saclacActionCounts
   , modalActionPointers, modalActionTables
   , planWindows, resumePlan, renderPlan, renderRows, parsePlan
@@ -55,6 +55,13 @@ bootLogBytes, logStoreHeaderBytes, logStoreBytes :: Int
 bootLogBytes = 0xa0
 logStoreHeaderBytes = 0x34
 logStoreBytes = 0x1fff4
+
+-- | Core 0's FIQ and SYS stack regions, below its handler area [0x70001000, 0x70002000): read whole
+-- at every stop after the minimal plan's other windows, a tripwire against the session's first
+-- read (a change means a nest deeper than the handler area, or a mode believed unused, ran):
+-- name, start, bytes.
+modeStacks :: [(String, Word32, Int)]
+modeStacks = [("FIQ", 0x70000e00, 0x200), ("SYS", 0x70000c00, 0x200)]
 
 -- | saclac's 37 machines: machine m's action table base is the word at `actionTableBases + 4m`, its
 -- two-word second table's at `secondTableBases + 4m` (replacement/saclac/src/stock.rs on
@@ -127,7 +134,7 @@ modalRuns = foldr join [] (sortOn fst ((modalActionPointers, 4 * length modalAct
 
 data Role
   = Flag | TraceHead | Refusals | Exceptions | Task1StackLow | Lens String | LiveView Int String | RootCycles Int | ScanoutCommits Int Int | BankRecord | HaltRecord String | HeapBreak | AutoPowerOff String | Counters Int | Census | KeepFirst Int
-  | Wrapping Int | StatusAgain | BootLogControl | BootLog | DispatchTables | ModalTables | LogHeader | Tick | LogSlots
+  | Wrapping Int | StatusAgain | BootLogControl | BootLog | DispatchTables | ModalTables | LogHeader | Tick | ModeStack String | LogSlots
   deriving (Eq, Show)
 
 -- | The 30 s auto power-off override's inputs, each read as its word: the override is armed when
@@ -241,6 +248,8 @@ regions scope symbols = do
        | scope == PlanFull, (address, bytes) <- modalRuns ]
     ++ [ Region LogHeader logStoreAddress logStoreHeaderBytes "syslog Ver 2.3 store header: capacity +0x1c, next index +0x1e (reports/console-trace-instrument.md, E-LOG-STORE-150)"
        , Region Tick tickAddress 4 "loader tick cell 0x400c0800, the log store's tick (reports/firmware-extraction.md, E-LOG-TICK-SOURCE-150)" ]
+    ++ [ Region (ModeStack name) address bytes ("core 0's " ++ name ++ " stack region, below the handler area: tripwire against the session's first read, read at every stop")
+       | (name, address, bytes) <- modeStacks ]
     ++ [ Region LogSlots (logStoreAddress + fromIntegral logStoreHeaderBytes) (logStoreBytes - logStoreHeaderBytes) "syslog store slots, 8188 x 16 B to 0x400c07f4 (reports/console-trace-instrument.md, E-LOG-STORE-150)"
        | scope == PlanFull ]
 
@@ -267,22 +276,24 @@ hex8 value = "0x" ++ replicate (8 - length digits) '0' ++ digits where digits = 
 -- | The plan to read after an attach that ended before window `from`: the windows from `from` on,
 -- preceded by the trace header group, the refusal area, the exception records, task 1's stack low
 -- end, the heap break, the auto power-off override's cells, the terminal words with the unit halt
--- and panic records, both samples of stock's live-view pool and words with Root's cycle count, the first keep-first window
--- of each core (the initialisation records) and the boot log, which bracket this capture's rings,
--- tie it to the earlier boot and give every stop its tripwire, heap, override, halt/panic and live
+-- and panic records, both samples of stock's live-view pool and words with Root's cycle count, core
+-- 0's FIQ and SYS stack regions, the first keep-first window of each core (the initialisation
+-- records) and the boot log, which bracket this capture's rings, tie it to the earlier boot and give
+-- every stop its tripwires, heap, override, halt/panic and live
 -- view reads. Windows keep their indices in the full plan; `renderPlan` numbers them by position.
 resumePlan :: Int -> [Window] -> Either String [Window]
 resumePlan from full = do
   unless (from >= 0 && from < length full) (Left ("resume window " ++ show from ++ " is outside the plan's 0.." ++ show (length full - 1)))
   let firstOf role = take 1 [windowIndex w | w <- full, windowRole w == role]
       identity = [ windowIndex w | w <- full
-                 , windowRole w `elem` [TraceHead, Refusals, Exceptions, Task1StackLow, HeapBreak] || isAutoPowerOff (windowRole w) || isTerminal (windowRole w) || isLiveRead (windowRole w) ]
+                 , windowRole w `elem` [TraceHead, Refusals, Exceptions, Task1StackLow, HeapBreak] || isAutoPowerOff (windowRole w) || isTerminal (windowRole w) || isLiveRead (windowRole w) || isModeStack (windowRole w) ]
         ++ firstOf BootLog ++ concat [firstOf (KeepFirst core) | core <- [0 .. coreCount - 1]]
   pure [w | w <- full, windowIndex w >= from || windowIndex w `elem` identity]
   where
     isAutoPowerOff role = case role of AutoPowerOff _ -> True; _ -> False
     isTerminal role = case role of HaltRecord name -> name `elem` terminalSymbols; _ -> False
     isLiveRead role = case role of LiveView _ _ -> True; RootCycles _ -> True; ScanoutCommits _ _ -> True; _ -> False
+    isModeStack role = case role of ModeStack _ -> True; _ -> False
 
 renderPlan :: [Window] -> B.ByteString
 renderPlan windows = renderRows [(windowAddress w, windowBytes w, windowPurpose w) | w <- windows]

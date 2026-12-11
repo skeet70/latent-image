@@ -9,16 +9,21 @@
 -- The FIFO-control guard (`fifoControlSite`) is an optional member at every stop with no count
 -- limit: it is never an expected site and never unexpected. An entry may merge the captures of
 -- several scenario inputs (`mergeLabelled`, e.g. the charger's charge done or not done): each
--- site then allows its count under every label, and a body count is matched to the labels it
--- equals (`checkMatches`).
+-- site then allows a range of counts under every label (the capture's count, or a row's range
+-- bounded by the code), a count outside every label's range is UNEXPECTED, and a body count is
+-- matched to the labels whose range holds it (`checkMatches`). Each site fixes the callers and
+-- descriptors of the records the emulator kept (`siteFixed`): a kept body record with another is
+-- UNEXPECTED; beyond the kept records only the counter speaks. Two reads of one stop with no key
+-- between them must count every guard site equally (`sameStopChanges`): refusals come with
+-- events, not with time.
 module Replacement.Trace.Expect
-  ( Expected (..), ExpectedSite (..), Fired (..), GuardCheck (..), HeapRow (..)
+  ( Expected (..), ExpectedSite (..), Range (..), Fired (..), GuardCheck (..), HeapRow (..)
   , firedSites, rejectedCalls, expectFrom, renderExpected, parseExpected, mergeExpected, mergeLabelled, selectExpected
-  , checkGuards, guardUnexpected, withGuardCheck
+  , recordFixed, sameStopChanges, checkGuards, guardUnexpected, withGuardCheck
   , heapIncrement, checkHeap, withHeapCheck
   ) where
 
-import Control.Monad (forM)
+import Control.Monad (forM, forM_, when)
 import Data.Aeson (FromJSON (..), ToJSON (..), Value (..), eitherDecodeStrict', encode, object, withObject, (.:), (.:?), (.=))
 import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (Parser, parseEither)
@@ -26,15 +31,23 @@ import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as L
 import Data.List (intercalate, nub, sort, sortOn)
 import Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
+import qualified Data.Text as T
 import qualified Data.Vector as V
 import Numeric (readHex, showHex)
 import Replacement.Trace.Decode (fifoControlSite)
 
+-- | The counts one scenario input allows a site: every count from `rangeMin` to `rangeMax`.
+data Range = Range { rangeLabel :: String, rangeMin, rangeMax :: Integer }
+  deriving (Eq, Show)
+
 -- | One site that fired on one core: its site word as the decoder prints it, whether it is the
 -- exception records' entry (site 0), and its count (the site's counter, the exception count, or the
--- records the area kept when neither exists). `siteAllowed`: in a labelled entry, the count under
--- each scenario input (0 where that input's capture did not fire it); `siteCount` is their largest.
-data ExpectedSite = ExpectedSite { siteCore :: Int, siteName :: String, siteExceptions :: Bool, siteCount :: Integer, siteAllowed :: [(String, Integer)] }
+-- records the area kept when neither exists). `siteAllowed`: in a labelled entry, the range each
+-- scenario input allows (0..0 where that input's capture did not fire it); `siteCount` is the
+-- largest count any allows. `siteFixed`: the (record kind, second word) of every retained-enter
+-- (its caller's return address) and persist-refused (its descriptor) record the emulator kept.
+data ExpectedSite = ExpectedSite
+  { siteCore :: Int, siteName :: String, siteExceptions :: Bool, siteCount :: Integer, siteAllowed :: [Range], siteFixed :: [(String, Integer)] }
   deriving (Eq, Show)
 
 -- | `expectedHeapBreak`: the general heap's break word (0x00829a08) the emulator read at this stop
@@ -56,8 +69,15 @@ instance ToJSON Expected where
       ++ [ "labels" .= [object ["label" .= l, "heap_break" .= (hexWord <$> b)] | (l, b) <- expectedLabels e] | not (null (expectedLabels e)) ] )
     where
       siteJson s = object
-        ( ["site" .= siteName s, "exceptions" .= siteExceptions s, "count" .= siteCount s]
-          ++ ["allowed" .= [object ["label" .= l, "count" .= n] | (l, n) <- siteAllowed s] | not (null (siteAllowed s))] )
+        ( [ "site" .= siteName s, "exceptions" .= siteExceptions s, "count" .= siteCount s
+          , "fixed" .= [object ["kind" .= k, "word" .= hexWord w] | (k, w) <- siteFixed s] ]
+          ++ ["allowed" .= map rangeJson (siteAllowed s) | not (null (siteAllowed s))] )
+
+rangeJson :: Range -> Value
+rangeJson r = object ["label" .= rangeLabel r, "min" .= rangeMin r, "max" .= rangeMax r]
+
+rangeText :: Range -> String
+rangeText r = show (rangeMin r) ++ ".." ++ show (rangeMax r) ++ " " ++ rangeLabel r
 
 instance FromJSON Expected where
   parseJSON = withObject "expected stop" $ \o -> do
@@ -67,8 +87,10 @@ instance FromJSON Expected where
       rows <- c .: "sites" :: Parser [Value]
       forM rows $ withObject "expected site" $ \s -> do
         allowed <- fromMaybe [] <$> (s .:? "allowed" :: Parser (Maybe [Value]))
-        pairs <- forM allowed $ withObject "allowed count" $ \a -> (,) <$> a .: "label" <*> a .: "count"
-        ExpectedSite core <$> s .: "site" <*> s .: "exceptions" <*> s .: "count" <*> pure pairs
+        ranges <- forM allowed $ withObject "allowed range" $ \a -> Range <$> a .: "label" <*> a .: "min" <*> a .: "max"
+        fixedRows <- s .: "fixed" :: Parser [Value]
+        fixed <- forM fixedRows $ withObject "fixed record" $ \f -> (,) <$> f .: "kind" <*> (f .: "word" >>= hexValue)
+        ExpectedSite core <$> s .: "site" <*> s .: "exceptions" <*> s .: "count" <*> pure ranges <*> pure fixed
     heap <- o .:? "heap_break" >>= traverse hexValue
     rejected <- fromMaybe 0 <$> o .:? "rejected"
     labelRows <- fromMaybe [] <$> (o .:? "labels" :: Parser (Maybe [Value]))
@@ -125,7 +147,7 @@ firedSites = parseEither $ withObject "decoded capture" $ \o -> do
       held <- c .: "records"
       count <- c .:? "count"
       let records = [r | (k, _, keyed) <- coreRows, k == core, (key, r) <- keyed, key == (site, exceptions)]
-      pure (Fired (ExpectedSite core site exceptions (fromMaybe held count) []) records name)
+      pure (Fired (ExpectedSite core site exceptions (fromMaybe held count) [] []) records name)
   pure ([f | f <- fired, siteCount (firedSite f) > 0, siteName (firedSite f) /= fifoSiteName || siteExceptions (firedSite f)], [(core, dropped) | (core, dropped, _) <- coreRows])
 
 -- | Each core's trace `rejected` count per stop of a decoded capture, (stop, core, count): the
@@ -143,13 +165,31 @@ rejectedCalls = parseEither $ withObject "decoded capture" $ \o -> do
     transposeCounts :: [[Integer]] -> [[Integer]]
     transposeCounts rows = [[row !! core | row <- rows, core < length row] | core <- [0 .. maximum (0 : map length rows) - 1]]
 
+-- | The record kinds whose second word `siteFixed` fixes: retained-enter (the caller's return
+-- address) and persist-refused (the offset, the charger's flash descriptor).
+fixedKinds :: [String]
+fixedKinds = ["retained-enter", "persist-refused"]
+
+-- | A kept refusal record's (kind, second word) when its kind is one `siteFixed` fixes.
+recordFixed :: Value -> Maybe (String, Integer)
+recordFixed = either (const Nothing) id . parseEither (withObject "refusal record" $ \r -> do
+  kind <- r .: "kind"
+  ws <- r .: "words" :: Parser [String]
+  case ws of
+    [_, w] | kind `elem` fixedKinds -> Just . (,) kind <$> hexValue w
+    _ -> pure Nothing)
+
+fixedText :: (String, Integer) -> String
+fixedText (kind, w) = kind ++ " " ++ hexWord w
+
 -- | The expected set of route `route`, stop `stop`, from a decoded emulator capture: the sites
--- that fired and the heap break, both as of its latest stop, and no rejected calls.
+-- that fired with the callers and descriptors of their kept records, and the heap break, all as of
+-- its latest stop, and no rejected calls.
 expectFrom :: String -> String -> Value -> Either String Expected
 expectFrom route stop decoded = do
   (fired, _) <- firedSites decoded
   (_, heap, _) <- heapBreaks decoded
-  pure (Expected route stop (sortOn siteKey (map firedSite fired)) heap 0 [])
+  pure (Expected route stop (sortOn siteKey [(firedSite f) { siteFixed = nub (sort (mapMaybe recordFixed (firedRecords f))) } | f <- fired]) heap 0 [])
 
 siteKey :: ExpectedSite -> (Int, String, Bool)
 siteKey s = (siteCore s, siteName s, siteExceptions s)
@@ -166,21 +206,35 @@ mergeExpected entry entries = [e | e <- entries, (expectedRoute e, expectedStop 
 
 -- | Adds `entry`, the expected set from the capture of scenario input `label` (one of the inputs
 -- the body's state on the day leaves open, e.g. charge done or not done), to the labelled entry of
--- the same route and stop, replacing that label's earlier counts; an unlabelled entry there is
--- replaced. Each site of the result allows its count under every label, 0 where that input's
--- capture did not fire it; its count is the largest; the heap break is the highest of the inputs'.
-mergeLabelled :: String -> Expected -> [Expected] -> [Expected]
-mergeLabelled label entry entries = [e | e <- entries, not (same e)] ++ [combined]
+-- the same route and stop, replacing that label's earlier ranges; an unlabelled entry there is
+-- replaced. `rows` (site, min, max) give a site its range under this label (a bound from the code
+-- rather than one capture's count); the capture's own count must lie in it, else this refuses.
+-- Every other site allows exactly its count under this label, and 0..0 under a label whose capture
+-- did not fire it (or that label's row range); its count is the largest any range allows. The
+-- fixed records are the union of the inputs'; the heap break is the highest of the inputs'.
+mergeLabelled :: String -> [(String, Integer, Integer)] -> Expected -> [Expected] -> Either String [Expected]
+mergeLabelled label rows entry entries = do
+  forM_ rows $ \(name, lo, hi) -> do
+    when (lo < 0 || hi < lo) (Left ("range " ++ show lo ++ ".." ++ show hi ++ " for site " ++ name ++ " is empty"))
+    forM_ (orZero [siteCount s | s <- expectedSites entry, siteName s == name]) $ \n ->
+      when (n < lo || n > hi)
+        (Left ("the " ++ label ++ " capture's own count " ++ show n ++ " of site " ++ name ++ " at stop " ++ expectedStop entry
+                 ++ " is outside the row's range " ++ show lo ++ ".." ++ show hi))
+  pure ([e | e <- entries, not (same e)] ++ [combined])
   where
+    orZero counts = if null counts then [0] else counts
     same e = (expectedRoute e, expectedStop e) == (expectedRoute entry, expectedStop entry)
     kept = [e | e <- entries, same e, not (null (expectedLabels e))]
     priorLabels = [(l, b) | e <- kept, (l, b) <- expectedLabels e, l /= label]
     labels = priorLabels ++ [(label, expectedHeapBreak entry)]
-    counts = [((siteKey s, l), n) | e <- kept, s <- expectedSites e, (l, n) <- siteAllowed s, l /= label]
-      ++ [((siteKey s, label), siteCount s) | s <- expectedSites entry]
-    keys = sort (nub (map (fst . fst) counts))
-    sites = [ ExpectedSite core name exceptions (maximum (map snd allowed)) allowed
-            | k@(core, name, exceptions) <- keys, let allowed = [(l, fromMaybe 0 (lookup (k, l) counts)) | (l, _) <- labels] ]
+    row name = listToMaybe [(lo, hi) | (n, lo, hi) <- rows, n == name]
+    ranges = [((siteKey s, rangeLabel r), r) | e <- kept, s <- expectedSites e, r <- siteAllowed s, rangeLabel r /= label]
+      ++ [((siteKey s, label), maybe (Range label (siteCount s) (siteCount s)) (uncurry (Range label)) (row (siteName s))) | s <- expectedSites entry]
+    keys = sort (nub (map (fst . fst) ranges))
+    absent k@(_, name, _) l = fromMaybe (if l == label then maybe (Range l 0 0) (uncurry (Range l)) (row name) else Range l 0 0) (lookup (k, l) ranges)
+    fixedOf k = nub (sort [f | e <- kept ++ [entry], s <- expectedSites e, siteKey s == k, f <- siteFixed s])
+    sites = [ ExpectedSite core name exceptions (maximum (map rangeMax allowed)) allowed (fixedOf k)
+            | k@(core, name, exceptions) <- keys, let allowed = [absent k l | (l, _) <- labels] ]
     heaps = mapMaybe snd labels
     combined = entry { expectedSites = sites, expectedHeapBreak = if null heaps then Nothing else Just (maximum heaps), expectedLabels = labels }
 
@@ -191,48 +245,93 @@ selectExpected stop route entries = case [e | e <- entries, expectedStop e == st
   [] -> Left ("the expected file has no stop " ++ stop ++ maybe "" (" on route " ++) route)
   _ -> Left ("the expected file has stop " ++ stop ++ " on several routes; name one with --route")
 
--- | `checkMatches`: for each expected site whose allowed counts differ between scenario inputs, its
--- line ("<site> N: matches <label>") and record.
-data GuardCheck = GuardCheck { checkUnexpected, checkOver, checkQuiet :: [Value], checkMatches :: [(String, Value)] }
+-- | Every guard site's counter that differs between two reads of one stop with no key between
+-- them: consecutive captures `names` gives the same stop name (e.g. the minimal plan, then the full
+-- plan, at the end). Refusals come with events, not with time, so each is UNEXPECTED whatever the
+-- site's range allows. Budgeted sites only (the FIFO-control guard apart); a capture whose
+-- counters were not read is skipped.
+sameStopChanges :: [(Int, String)] -> Value -> Either String [Value]
+sameStopChanges names = parseEither $ withObject "decoded capture" $ \o -> do
+  budgeted <- o .: "budgeted_sites" :: Parser [Value]
+  sites <- forM budgeted $ withObject "budgeted site" $ \b -> (,) <$> b .: "site" <*> b .: "counter"
+  stops <- o .: "stops" :: Parser [Value]
+  values <- forM stops $ withObject "stop" $ \s -> do
+    k <- s .: "stop"
+    counters <- fromMaybe [] <$> (s .:? "counters" :: Parser (Maybe [Value]))
+    rows <- forM counters $ withObject "counter" $ \c -> (,) <$> ((,) <$> c .: "core" <*> c .: "index") <*> c .: "value"
+    pure (k :: Int, rows :: [((Int, Integer), Integer)])
+  pure
+    [ object [ "what" .= ("same-stop" :: String), "core" .= core, "site" .= site, "first_capture" .= k0, "second_capture" .= k1
+             , "first_count" .= v0, "second_count" .= v1
+             , "alert" .= ("site " ++ site ++ " on core " ++ show core ++ " counted " ++ show v0 ++ " at capture " ++ show k0 ++ " and " ++ show v1
+                           ++ " at capture " ++ show k1 ++ ", two reads of one stop with no key between (refusals come with events, not with time)") ]
+    | ((k0, name0), (k1, name1)) <- zip names (drop 1 names), name0 == name1
+    , Just c0 <- [lookup k0 values], Just c1 <- [lookup k1 values]
+    , (site, counter) <- sites, site /= fifoSiteName
+    , ((core, index), v1) <- c1, index == (counter :: Integer), Just v0 <- [lookup (core, index) c0], v0 /= v1 ]
+
+-- | `checkMatches`: for each expected site whose allowed ranges differ between scenario inputs, its
+-- line ("<site> N: matches <label>") and record. `checkKept`: per fired site in the set, the
+-- records kept and the count, the fixed callers and descriptors they were held to.
+data GuardCheck = GuardCheck { checkUnexpected, checkOver, checkQuiet :: [Value], checkMatches :: [(String, Value)], checkKept :: [Value] }
 
 guardUnexpected :: GuardCheck -> Bool
 guardUnexpected = not . null . checkUnexpected
 
 -- | Compares the sites that fired in a decoded capture with the expected set, and each core's
--- rejected calls at every stop with the expected count. A count up to the largest allowed is in
--- the set; where the scenario inputs allow different counts, the count is matched to the labels
--- whose count it equals.
-checkGuards :: Expected -> Value -> Either String GuardCheck
-checkGuards expected decoded = do
+-- rejected calls at every stop with the expected count. In a labelled entry a count outside every
+-- scenario input's range is UNEXPECTED, and where the inputs allow different ranges the count is
+-- matched to the labels whose range holds it; in an unlabelled one a count up to the expected is in
+-- the set and a larger one is reported over expected. A kept record whose caller or descriptor is
+-- not among the site's fixed ones is UNEXPECTED, and so is every change `sameStopChanges` finds
+-- between captures `names` gives the same stop.
+checkGuards :: [(Int, String)] -> Expected -> Value -> Either String GuardCheck
+checkGuards names expected decoded = do
   (fired, dropped) <- firedSites decoded
   rejected <- rejectedCalls decoded
+  changes <- sameStopChanges names decoded
   let key = siteKey
-      expectedCount s = lookup (key s) [(key e, siteCount e) | e <- expectedSites expected]
+      labelled = not (null (expectedLabels expected))
+      expectedOf s = lookup (key s) [(key e, e) | e <- expectedSites expected]
+      holding e n = [rangeLabel r | r <- siteAllowed e, rangeMin r <= n, n <= rangeMax r]
+      allowedText e = intercalate ", " (map rangeText (siteAllowed e))
       siteFields s = ["core" .= siteCore s, "site" .= siteName s, "exceptions" .= siteExceptions s]
       over' = [(k, core, n) | (k, core, n) <- rejected, n > expectedRejected expected]
       unexpected =
         [ object (("what" .= ("site" :: String)) : siteFields s ++ ["count" .= siteCount s, "records" .= firedRecords f])
-        | f <- fired, let s = firedSite f, expectedCount s == Nothing ]
+        | f <- fired, let s = firedSite f, Nothing <- [expectedOf s] ]
         ++ [ object ["what" .= ("refusal-area-full" :: String), "core" .= core, "dropped" .= n] | (core, n) <- dropped, n > 0 ]
         ++ [ object ["what" .= ("rejected" :: String), "core" .= core, "count" .= maximum counts, "expected" .= expectedRejected expected, "first_stop" .= minimum stops]
            | core <- nub [core | (_, core, _) <- over'], let stops = [k | (k, c, _) <- over', c == core], let counts = [n | (_, c, n) <- over', c == core] ]
-      over = [ object (siteFields s ++ ["count" .= siteCount s, "expected_count" .= n])
-             | f <- fired, let s = firedSite f, Just n <- [expectedCount s], siteCount s > n ]
+        ++ [ object (("what" .= ("outside-range" :: String)) : siteFields s
+                     ++ [ "count" .= siteCount s, "allowed" .= map rangeJson (siteAllowed e)
+                        , "alert" .= ("site " ++ siteName s ++ " on core " ++ show (siteCore s) ++ " fired " ++ show (siteCount s)
+                                      ++ " time(s), outside every allowed range (" ++ allowedText e ++ ")") ])
+           | labelled, f <- fired, let s = firedSite f, Just e <- [expectedOf s], null (holding e (siteCount s)) ]
+        ++ [ object (("what" .= ("record" :: String)) : siteFields s
+                     ++ [ "kind" .= kind, "word" .= hexWord w, "record" .= r, "fixed" .= map fixedText (siteFixed e)
+                        , "alert" .= ("site " ++ siteName s ++ " on core " ++ show (siteCore s) ++ " kept a " ++ kind ++ " record with "
+                                      ++ hexWord w ++ ", not among its fixed " ++ (if null (siteFixed e) then "none" else intercalate ", " (map fixedText (siteFixed e)))) ])
+           | f <- fired, let s = firedSite f, Just e <- [expectedOf s], r <- firedRecords f, Just (kind, w) <- [recordFixed r], (kind, w) `notElem` siteFixed e ]
+        ++ changes
+      over = [ object (siteFields s ++ ["count" .= siteCount s, "expected_count" .= siteCount e])
+             | not labelled, f <- fired, let s = firedSite f, Just e <- [expectedOf s], siteCount s > siteCount e ]
       quiet = [object (siteFields e ++ ["expected_count" .= siteCount e]) | e <- expectedSites expected, key e `notElem` map (key . firedSite) fired]
       matches =
         [ ( described ++ " " ++ show count ++ ": "
-              ++ (if null labels
-                    then "matches no scenario input (allowed " ++ intercalate ", " [show n ++ " " ++ l | (l, n) <- siteAllowed e] ++ ")"
-                    else "matches " ++ intercalate " and " labels)
-          , object (siteFields e ++ ["count" .= count, "allowed" .= [object ["label" .= l, "count" .= n] | (l, n) <- siteAllowed e], "matches" .= labels]) )
-        | e <- expectedSites expected, length (nub (map snd (siteAllowed e))) > 1
+              ++ (if null labels then "matches no scenario input (allowed " ++ allowedText e ++ ")" else "matches " ++ intercalate " and " labels)
+          , object (siteFields e ++ ["count" .= count, "allowed" .= map rangeJson (siteAllowed e), "matches" .= labels]) )
+        | e <- expectedSites expected, length (nub [(rangeMin r, rangeMax r) | r <- siteAllowed e]) > 1
         , let found = [f | f <- fired, key (firedSite f) == key e]
               count = maybe 0 (siteCount . firedSite) (listToMaybe found)
-              labels = [l | (l, n) <- siteAllowed e, n == count]
+              labels = holding e count
               described = case listToMaybe found >>= firedName of
                 Just name -> name ++ " (site " ++ siteName e ++ ", core " ++ show (siteCore e) ++ ")"
                 Nothing -> "site " ++ siteName e ++ " on core " ++ show (siteCore e) ]
-  pure (GuardCheck unexpected over quiet matches)
+      kept =
+        [ object (siteFields s ++ ["records" .= length (firedRecords f), "count" .= siteCount s, "fixed" .= map fixedText (siteFixed e)])
+        | f <- fired, let s = firedSite f, Just e <- [expectedOf s] ]
+  pure (GuardCheck unexpected over quiet matches kept)
 
 -- | The decoded document with `expected_guards` and an UNEXPECTED alert per unexpected entry.
 withGuardCheck :: FilePath -> Expected -> GuardCheck -> Value -> Value
@@ -243,10 +342,12 @@ withGuardCheck file expected check (Object o) = Object (KM.insert "expected_guar
       , "verdict" .= (if guardUnexpected check then "unexpected" else "clean" :: String)
       , "unexpected" .= checkUnexpected check, "over_expected" .= checkOver check, "expected_not_fired" .= checkQuiet check
       , "labels" .= map fst (expectedLabels expected), "scenario_matches" .= map snd (checkMatches check), "scenario_lines" .= map fst (checkMatches check)
-      , "meaning" .= ("refusal sites that fired at this read against the emulator's set for this route and stop: a site outside it, a full refusal area, or a core whose trace rejected count (normal-operation calls dropped for out-of-range arguments) exceeds the expected count (0) at any stop is UNEXPECTED; over_expected sites are in the set but fired more often than any scenario input allows; counts are each site's counter, the exception count, or the records the area kept. Where the set merges scenario inputs (labels, e.g. charge done or not done) that allow a site different counts, scenario_matches names the inputs whose count the read's equals. The FIFO-control guard (0x0397) is optional at every stop with no count limit, so it is never listed here" :: String) ]
+      , "kept_records" .= checkKept check
+      , "meaning" .= ("refusal sites that fired at this read against the emulator's set for this route and stop: a site outside it, a full refusal area, or a core whose trace rejected count (normal-operation calls dropped for out-of-range arguments) exceeds the expected count (0) at any stop is UNEXPECTED. Where the set merges scenario inputs (labels, e.g. charge done or not done), each allows a site a range of counts (a capture's count, or a range bounded by the code); a count outside every range is UNEXPECTED and scenario_matches names the inputs whose range holds it; in a set from one capture, over_expected sites fired more often than it did. kept_records: the refusal area keeps each site's first records per boot; their callers (retained-enter) and descriptors (persist-refused) must be among the site's fixed ones from the emulator's records, else UNEXPECTED; beyond the kept records only the counter speaks. Two reads of one stop with no key between them must count every guard site equally (same-stop): refusals come with events, not with time. Counts are each site's counter, the exception count, or the records the area kept. The FIFO-control guard (0x0397) is optional at every stop with no count limit, so it is never listed here" :: String) ]
     existing = case KM.lookup "alerts" o of Just (Array a) -> V.toList a; _ -> []
     alerts = Array (V.fromList (existing ++ map (toJSON . alertText) (checkUnexpected check)))
     alertText v = case v of
+      Object u | Just (String a) <- KM.lookup "alert" u -> stopText ++ T.unpack a
       Object u | KM.lookup "what" u == Just "refusal-area-full" -> stopText ++ "REFUSAL AREA FULL on core " ++ shown (KM.lookup "core" u) ++ ", " ++ shown (KM.lookup "dropped" u) ++ " dropped"
       Object u | KM.lookup "what" u == Just "rejected" -> stopText ++ "core " ++ shown (KM.lookup "core" u) ++ " rejected " ++ shown (KM.lookup "count" u)
         ++ " normal-operation call(s) for out-of-range arguments (expected " ++ shown (KM.lookup "expected" u) ++ "), first at capture " ++ shown (KM.lookup "first_stop" u)

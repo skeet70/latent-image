@@ -68,6 +68,7 @@ haskell_library(
         "//host:first-stage",
         "//host/firmware:bank-allowlist",
         "//recovery:sd-ram-image",
+        "//host:text",
         "//host:vector",
         "//replacement/fixed_image:contract",
         "//replacement/shim_check:shim-catalog",
