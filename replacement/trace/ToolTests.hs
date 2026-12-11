@@ -71,6 +71,7 @@ contentWith lastEnd trace w = B.take (windowBytes w) (B.drop offset region)
       Tick -> (tickAddress, le32 1234)
       LogSlots -> (logStoreAddress + 0x34, B.replicate 16 7 <> B.replicate (logStoreBytes - 0x34 - 16) 0)
       ModeStack _ -> (windowAddress w, B.replicate (windowBytes w) 0xd5)
+      StrobeState -> (windowAddress w, le32 0x00010009)
       Task1StackLow -> (task1StackLowAddress, staleStack)
       AutoPowerOff _ -> (windowAddress w, B.replicate (windowBytes w) 0)
       _ -> (0x40bf0000, trace)
@@ -206,7 +207,11 @@ main = do
   header <- either fail pure (planWindows PlanMinimal symbols)
   let roles = map windowRole full
       firstOf role = length (takeWhile (/= role) roles)
-  check "the full plan is 947 windows and the minimal plan 179" (length full == 947 && length header == 179)
+  check "the full plan is 948 windows and the minimal plan 180" (length full == 948 && length header == 180)
+  check "the plan reads stock's strobe charger state at every stop, before the FIQ and SYS regions"
+    ([(windowAddress w, windowBytes w) | w <- header, windowRole w == StrobeState] == [(0x0096b56c, 4)]
+      && [windowRole w | w <- take 1 (drop (length header - 7) header)] == [StrobeState]
+      && either (const False) (any ((== StrobeState) . windowRole)) (resumePlan (length full - 1) full))
   check "core 0's FIQ and SYS stack regions are read whole after the minimal plan's other windows, in every plan and resume plan"
     (let modeWindows ws = [(windowRole w, windowAddress w, windowBytes w) | w <- ws, case windowRole w of ModeStack _ -> True; _ -> False]
          expectedRows = [ (ModeStack "FIQ", 0x70000e00, 248), (ModeStack "FIQ", 0x70000ef8, 248), (ModeStack "FIQ", 0x70000ff0, 16)
@@ -251,7 +256,7 @@ main = do
   check "the rendered plan parses back to the same windows"
     (parsePlan (renderPlan full) == Right [(windowIndex w, windowAddress w, windowBytes w, windowPurpose w) | w <- full])
   check "the decoder matches a plan only against its own symbols"
-    (fmap (length . matchGiven) (matchPlan symbols (renderPlan header)) == Right 179
+    (fmap (length . matchGiven) (matchPlan symbols (renderPlan header)) == Right 180
       && isLeft (matchPlan (parsed [(if n == "rb_heap_halt_record" then a + 4 else a, s, n) | (a, s, n) <- imageSymbols]) (renderPlan full)))
   let refuses rows = isLeft (planWindows PlanFull (parsed rows))
   check "a trace symbol of another size is refused" (refuses [(a, if n == "XM1_TRACE" then 0x6000 else s, n) | (a, s, n) <- imageSymbols])
@@ -395,7 +400,7 @@ main = do
   haltedFull <- either fail pure (planWindows PlanFull haltedSymbols)
   haltedMinimal <- either fail pure (planWindows PlanMinimal haltedSymbols)
   check "the minimal plan reads the terminal word and mark, when the image has them, ahead of the halt records"
-    (length haltedMinimal == 181
+    (length haltedMinimal == 182
       && [(windowRole w, windowAddress w, windowBytes w) | w <- take 3 (drop 16 haltedMinimal)]
            == [(HaltRecord "rb_unit_terminal", 0x00be0000, 4), (HaltRecord "rb_unit_terminal_mark", 0x00be0004, 8), (HaltRecord "rb_unit_halt_record", 0x00bdf8c0, 0x18)])
   capturePass (scratch </> "unit-halt") 0 haltedFull withHalt (const True)
@@ -717,6 +722,9 @@ main = do
         | otherwise = contentWith 0x1500 bodyTrace w
       modeOf d = [(field "region" r, field "changed" r) | r <- array (field "regions" (field "mode_stacks" (json d)))]
   modeChanged <- decodeStops "mode-stack-changed" symbols full [contentWith 0x1500 bodyTrace, fiqChanged]
+  check "each stop names the charge label from stock's strobe state halfword (9: charge not done)"
+    ([(field "strobe_state" st, field "charge_label" st) | st <- array (field "stops" (json twoEqual))]
+        == replicate 2 (Number 9, String "charge-not-done"))
   check "core 0's FIQ and SYS stack regions unchanged since the first read pass"
     (not (decodedUnexpected twoEqual) && modeOf twoEqual == [(String "FIQ", Bool False), (String "SYS", Bool False)]
       && not (any (\a -> "stack region" `isInfixOf` show a) (array (field "alerts" (json twoEqual)))))

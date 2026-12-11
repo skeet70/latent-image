@@ -95,6 +95,16 @@ data Capture = Capture { captureWindows :: M.Map Int B.ByteString, captureTicks 
 emptyCapture :: Capture
 emptyCapture = Capture M.empty M.empty False [] False
 
+-- | The charge label a read of stock's strobe state (`strobeStateAddress`) names: 8, the last
+-- trickle poll read the charge done; 9 or 10, trickling with the charge not done; any other state
+-- (start-up, the other charge modes) names none.
+chargeLabel :: Word32 -> Maybe String
+chargeLabel state = case state of
+  8 -> Just "charge-done"
+  9 -> Just "charge-not-done"
+  10 -> Just "charge-not-done"
+  _ -> Nothing
+
 -- | Whether a `read-ram` journal's session clock is emulated: its `pass-start` notes give the
 -- session clock (`clock-ns`), which on the body is the host's monotonic clock the journal stamps
 -- every line with, so the two agree within microseconds; an emulator transport's session clock
@@ -874,6 +884,7 @@ decodeSources resolution symbols image windows pass sources = do
                         | core <- [0 .. coreCount - 1], index <- [0 .. counterCapacity - 1]
                         , Just new <- [counterRead c core index], Just old <- [counterRead (chosen p) core index], new /= old
                         , let named = counterNamed core index new ]
+            strobeState = (.&. 0xffff) . flip word32At 0 <$> wholeIn windows c StrobeState
         in object
           [ "stop" .= k, "directory" .= sourceDirectory s, "resume_from" .= matchResumeFrom (sourceMatch s)
           , "readable" .= isJust (headerOf c)
@@ -884,7 +895,11 @@ decodeSources resolution symbols image windows pass sources = do
           , "counter_deltas" .= deltas
           , "exceptions" .= fmap (zipWith (exceptionJson resolution) [0 ..]) (exceptionsIn c)
           , "stack_marks" .= fmap marksJson (marksIn c)
-          , "refusals" .= refusalCountsJson c ]
+          , "refusals" .= refusalCountsJson c
+          , "strobe_state" .= strobeState
+          , "charge_label" .= (strobeState >>= chargeLabel)
+          , "read_clock_ns" .= (if M.null (captureTicks c) then Nothing else Just (minimum (M.elems (captureTicks c))))
+          , "emulated_clock" .= captureEmulatedClock c ]
       handlerOver = [(core, markUsed m) | (core, m) <- zip [0 :: Int ..] (take coreCount marks), fromIntegral (markUsed m) > handlerAlertBytes]
       rest =
         [ "storage_untrusted" .= object
