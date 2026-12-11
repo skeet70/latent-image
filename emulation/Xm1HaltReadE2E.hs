@@ -7,6 +7,7 @@
 -- idle, repeated routes, single controls). Each action records its failure instead of stopping the next.
 module Main (main) where
 
+import Control.Applicative ((<|>))
 import Control.Exception (SomeException, bracket, displayException, try)
 import Control.Monad (forM)
 import Data.Bits ((.&.))
@@ -209,11 +210,13 @@ run options = do
                                                      , "callers" .= callers mine ]
                        | (_, label) <- optTraces options, let mine = [ hit | hit <- hits, traceSite hit == label ] ])
         -- Hits grouped by core, return address, CPSR, r0, the --trace-read words and the 4 KiB stack page they ran on
-        -- (which names the task's stack).
-        callers mine = [ object ["core" .= core, "lr" .= fmap hex lr, "cpsr" .= fmap hex cpsr, "r0" .= hex r0, "reads" .= memory, "sp_page" .= fmap hex page, "count" .= n]
-                       | ((core, lr, cpsr, r0, memory, page), n) <- Map.toList (Map.fromListWith (+)
-                           [ ((traceCore hit, traceLr hit, traceCpsr hit, traceR0 hit, stackWords (B.concat (traceMemory hit)), (`div` 4096) <$> traceSp hit), 1 :: Int)
+        -- (which names the task's stack), with the group's lowest SP (its deepest entry).
+        callers mine = [ object ["core" .= core, "lr" .= fmap hex lr, "cpsr" .= fmap hex cpsr, "r0" .= hex r0, "reads" .= memory, "sp_page" .= fmap hex page
+                                , "sp_min" .= fmap hex low, "count" .= n]
+                       | ((core, lr, cpsr, r0, memory, page), (n, low)) <- Map.toList (Map.fromListWith (\(a, x) (b, y) -> (a + b, lowest x y))
+                           [ ((traceCore hit, traceLr hit, traceCpsr hit, traceR0 hit, stackWords (B.concat (traceMemory hit)), (`div` 4096) <$> traceSp hit), (1 :: Int, traceSp hit))
                            | hit <- mine ]) ]
+        lowest x y = case (x, y) of (Just a, Just b) -> Just (min a b); _ -> x <|> y
         memoryReads = object <$> forM (optReads options) (\(address, count, label) ->
           (K.fromString label .=) . stackWords <$> emulatorReadMemory emulator address count)
         -- The plan read with read-ram over the endpoint transport into DIRECTORY.
