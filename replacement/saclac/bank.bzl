@@ -355,6 +355,9 @@ BANK_VARIANTS = dict(
         # The Root judge's control for C1, as `-wrong-driver-store` is base's: the driver's
         # store defect on top of -c1. Never ships.
         ("-c1-wrong-driver-store", _c1(cfgs = ["saclac_wrong_driver_store"], entry = _DRIVER)),
+        # The same control on the binding image's layout: the driver's store defect on -c1-lens-detect, so the
+        # judge's census sites bound from this pair are shown to catch a wrong store there. Never ships.
+        ("-c1-lens-detect-wrong-driver-store", _c1(flavour = "-c1-lens-detect", cfgs = ["saclac_wrong_driver_store"], entry = _DRIVER)),
         # The terminal-event controls (never shipped): Root's task (43) panics, or takes a CPU fault
         # through stock's exception dispatcher and C1's hook with stock's resume gate clear, on its
         # first cyclic wake at or after `c1::TERMINAL_EVENT_TICK`; the scanout commit interrupt

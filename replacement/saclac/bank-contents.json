@@ -338,6 +338,11 @@
       "expected": "The Root interface compare against stock finds the store order defect, as it does for base's `-wrong-driver-store`; every symbol and trace site as in -c1."
     },
     {
+      "suffix": "-c1-lens-detect-wrong-driver-store",
+      "change": "Base's `saclac_wrong_driver_store` defect on -c1-lens-detect (the binding image): the driver sets a command's flag before copying its parameters, not after. The Root judge's control on the binding image's layout; never ships.",
+      "expected": "The Root interface compare against stock, with the census sites bound from -c1-lens-detect and this control, finds the store order defect; every symbol and trace site as in -c1-lens-detect."
+    },
+    {
       "suffix": "-c1-fifo-forced",
       "change": "C1Writers' FIFO-control guard control: every FIFO-control store at 0x64c5e0 takes the masked path. Never ships.",
       "expected": "The guard stores 0x3311 where stock stores 0x7731 (SPI0 store log), counter 435 counts every call and site 0x0397's records carry the local; -c1 writes stock's values call by call."

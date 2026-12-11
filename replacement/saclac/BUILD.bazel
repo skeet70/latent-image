@@ -180,11 +180,18 @@ layout_files(
 )
 
 # Judging a C1 bank's Root stream: its census sites and the interface compare, both reading the
-# fixed extent of the c1 layout.
+# fixed extent of the c1 layout (`c1-root-compare` for -c1, `c1-lens-detect-root-compare` for the
+# binding image -c1-lens-detect).
 layout_files(
     name = "c1-root-compare",
     layout = "c1",
     srcs = [":saclac-census-sites-c1", ":saclac-interface-compare"],
+)
+
+layout_files(
+    name = "c1-lens-detect-root-compare",
+    layout = "c1",
+    srcs = [":saclac-census-sites-c1-lens-detect", ":saclac-interface-compare"],
 )
 
 haskell_binary(
@@ -577,6 +584,22 @@ genrule(
     srcs = ["//emulation:saclac-census-sites", "payload-fields.json", "//replacement/rtos_platform:carriers.json"] + _C1_CENSUS_IMAGE_FILES,
     outs = ["saclac-census-sites-c1.json"],
     cmd = "$(location :saclac-extents) census-sites $(location //emulation:saclac-census-sites) $(location payload-fields.json) $@ $(location //replacement/rtos_platform:carriers.json) " + " ".join(["$(location " + label + ")" for label in _C1_CENSUS_IMAGE_FILES]),
+    tools = [":saclac-extents"],
+    target_compatible_with = layout_compatible("c1"),
+)
+
+# The same, bound from the binding image -c1-lens-detect and its wrong-driver-store control.
+_C1_LENS_DETECT_CENSUS_IMAGE_FILES = [
+    ":saclac-image" + variant + suffix
+    for variant in ["-c1-lens-detect", "-c1-lens-detect-wrong-driver-store"]
+    for suffix in [".elf", ".bin", ".symbols", ".disasm", ".sections"]
+]
+
+genrule(
+    name = "saclac-census-sites-c1-lens-detect",
+    srcs = ["//emulation:saclac-census-sites", "payload-fields.json", "//replacement/rtos_platform:carriers.json"] + _C1_LENS_DETECT_CENSUS_IMAGE_FILES,
+    outs = ["saclac-census-sites-c1-lens-detect.json"],
+    cmd = "$(location :saclac-extents) census-sites $(location //emulation:saclac-census-sites) $(location payload-fields.json) $@ $(location //replacement/rtos_platform:carriers.json) " + " ".join(["$(location " + label + ")" for label in _C1_LENS_DETECT_CENSUS_IMAGE_FILES]),
     tools = [":saclac-extents"],
     target_compatible_with = layout_compatible("c1"),
 )
