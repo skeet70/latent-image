@@ -10,7 +10,7 @@ use fujimod_xm1::bridge::{read, sha256, write};
 use fujimod_xm1::checkpoint::{BootIdentity, PostBootReceipt, SHARED_STORE, post_boot};
 use fujimod_xm1::trace::{Hit, SiteRead, TaskCapture};
 use fujimod_xm1::guest::{GpioKey, ModeDialPosition, RouteKey, ShutterStage};
-use fujimod_xm1::machine::{Hold, KeyPulse, MENU_PULSE, Machine, RunOutcome, SCANNED_HOLD_TICKS, key_pulse};
+use fujimod_xm1::machine::{Hold, KeyPulse, MENU_PULSE, Machine, RunOutcome, SCANNED_HOLD_TICKS, TICKS_PER_MS, key_pulse};
 use fujimod_xm1::nand_image::CommittedImage;
 use fujimod_xm1::run::{self, RunDocument, ValidatedUpdate};
 use fujimod_xm1::sd_ram_image::{RamImage, Substitution};
@@ -29,8 +29,9 @@ mod saclac_retained_stack;
 mod time_interface;
 
 /// Pending-context hits one phase may log (context-traffic.jsonl); a one-boot session's route phase
-/// passes 500,000 in stock by its fourth stop, and the bound leaves room for about 50 s of board time.
-const CONTEXT_HIT_LIMIT: usize = 4_000_000;
+/// passes 500,000 in stock by its fourth stop, and the bound leaves room for C1Final's full session
+/// (about 85 s of board time).
+const CONTEXT_HIT_LIMIT: usize = 12_000_000;
 
 const USAGE: &str = "saclac-census --run RUN --update STOCK_DAT --boot-rom ROM --sites SITES --scenario prepare-boot|cold-boot|menu-route|half-press|shoot-without-lens|capture|playback|mode-dial|session [--steps STEPS] [--session ACTIONS] [--checkpoints ROOT] [--start reset|post-boot] [--stimulus-ticks SCHEDULE | --route-anchor ANCHORED_SCHEDULE [--cycle-route CYCLE_ROUTE]] [--context-interface CONTRACT] [--preparation-ticks BOOT_SCHEDULE] [--diagnostic DIAGNOSTIC] [--committed-nand NAND] [--sd-ram-image SD_IMAGE_DIR --installed-dat DAT] [--idle INSTRUCTIONS] [--sd-card-image CARD] --output NEW_DIR | saclac-census schedule CENSUS_JSON SCHEDULE_JSON";
 const SITE_LABEL: &str = "saclac-site";
@@ -38,8 +39,8 @@ const SITE_LIMIT: usize = 4096;
 const CONTEXT_LIMIT: usize = 1024;
 const CALLER_LIMIT: usize = 512;
 const ADDRESS_LIMIT: usize = 32_768;
-/// Room for a one-boot session of about 50 s of board time in the owned roles.
-const INSTRUCTION_LIMIT: u64 = 3_000_000_000;
+/// Room for C1Final's full one-boot session (about 85 s of board time) in the owned roles.
+const INSTRUCTION_LIMIT: u64 = 8_000_000_000;
 const WATCH_LIMIT: usize = 1 << 20;
 const WATCH_ROTATE_ROWS: usize = WATCH_LIMIT / 2;
 /// One observed step between rotation checks; below a quarter of the rotation headroom so a step that
@@ -86,9 +87,9 @@ const LENS_ON_CURSOR: u32 = 0;
 /// Board ticks of one session idle second: xm1-halt-read-e2e's `idle:N` settles 1000 ms N times at its
 /// 12,000 board ticks per millisecond.
 const SESSION_SECOND_TICKS: u64 = 1_000 * 12_000;
-/// The bridge key's GPIO pulse (ram_push.rs `GPIO_PULSE`), which xm1-halt-read-e2e's `play` and
-/// `half-press` use under the default key timing.
-const SESSION_GPIO_PULSE: KeyPulse = KeyPulse::instructions(8_000_000, 8_000_000);
+/// The bridge key's GPIO pulse (ram_push.rs `GPIO_PULSE`, 360 ms hold and release), which
+/// xm1-halt-read-e2e's `play` and `half-press` use under the default key timing.
+const SESSION_GPIO_PULSE: KeyPulse = KeyPulse::ticks(360 * TICKS_PER_MS, 360 * TICKS_PER_MS);
 
 fn require(condition: bool, message: &str) -> Result<(), String> {
     if condition { Ok(()) } else { Err(message.into()) }
@@ -2553,9 +2554,10 @@ fn write_schedule(census: &Path, output: &Path) -> Result<(), String> {
 }
 
 /// A session's board-tick schedule, built in board time with no instruction-clocked run: the first
-/// action at `start`, each idle advancing its seconds, each press released `SCANNED_HOLD_TICKS` later
-/// (the bridge holds its GPIO Fn key that long too) with the next action no earlier than
-/// `SCANNED_HOLD_TICKS` after the release, each stop a mark, and the end at the last action's tick.
+/// action at `start`, each idle advancing its seconds, each press held and given its release budget
+/// as the RAM-push bridge's default pulse does (an ADC key's `key_pulse`, a GPIO input
+/// `SESSION_GPIO_PULSE`), the next action after that budget, each stop a mark, and the end at the
+/// last action's tick. The bridge's render-gated settle after a key is not modelled.
 fn session_schedule(actions: &[SessionAction], start: u64) -> Result<TickSchedule<Stimulus>, String> {
     let mut tick = start;
     let mut points = Vec::new();
@@ -2563,10 +2565,14 @@ fn session_schedule(actions: &[SessionAction], start: u64) -> Result<TickSchedul
     for action in actions {
         match action {
             SessionAction::Press(input) => {
+                let pulse = match input { Input::Key(key) => key.pulse(), Input::Gpio(_) => SESSION_GPIO_PULSE };
+                let (Hold::BoardTicks(hold), Hold::BoardTicks(release)) = (pulse.hold, pulse.release) else {
+                    return Err(format!("session schedule: {input:?} has an instruction-clocked pulse"));
+                };
                 point(Stimulus::Press { input: *input }, tick);
-                let released = tick.checked_add(SCANNED_HOLD_TICKS).ok_or("session schedule overflows")?;
+                let released = tick.checked_add(hold).ok_or("session schedule overflows")?;
                 point(Stimulus::Release { input: *input }, released);
-                tick = released.checked_add(SCANNED_HOLD_TICKS).ok_or("session schedule overflows")?;
+                tick = released.checked_add(release).ok_or("session schedule overflows")?;
             }
             SessionAction::Idle(seconds) => {
                 tick = seconds.checked_mul(SESSION_SECOND_TICKS).and_then(|ticks| tick.checked_add(ticks))
@@ -2864,11 +2870,13 @@ mod tests {
         let points: Vec<_> = schedule["points"].as_array().unwrap().iter()
             .map(|point| (point["stimulus"]["action"].as_str().unwrap().to_owned(), point["tick"].as_u64().unwrap())).collect();
         let idle = 1_000 + 2 * SESSION_SECOND_TICKS;
-        let down = idle + 2 * SCANNED_HOLD_TICKS + SESSION_SECOND_TICKS;
+        let gpio = 360 * TICKS_PER_MS;
+        let down = idle + 2 * gpio + SESSION_SECOND_TICKS;
+        let Hold::BoardTicks(directional) = key_pulse(RouteKey::Down).release else { panic!("directional release in ticks") };
         assert_eq!(points, [
-            ("mark".into(), idle), ("press".into(), idle), ("release".into(), idle + SCANNED_HOLD_TICKS),
+            ("mark".into(), idle), ("press".into(), idle), ("release".into(), idle + gpio),
             ("press".into(), down), ("release".into(), down + SCANNED_HOLD_TICKS),
-            ("mark".into(), down + 2 * SCANNED_HOLD_TICKS), ("end".into(), down + 2 * SCANNED_HOLD_TICKS),
+            ("mark".into(), down + SCANNED_HOLD_TICKS + directional), ("end".into(), down + SCANNED_HOLD_TICKS + directional),
         ]);
     }
 }
