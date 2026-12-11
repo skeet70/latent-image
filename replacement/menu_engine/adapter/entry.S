@@ -132,16 +132,20 @@ __aeabi_memclr8:
 .size __aeabi_memclr4, .-__aeabi_memclr4
 
 @ The terminal entry, shared: rb_unit_panic_enter (kind 1, r12 = 1) and rb_unit_halt (kind 0, r12 = 0) run it from
-@ .Lrb_unit_terminal with r4 and r5 saved. It sets this core's byte of rb_unit_terminal first (core 0 runs loader A,
-@ core 1 loader B, told apart by the debug identity 0x4003 that rtos_own_first's DebugIdentity::PRIMARY names), then
-@ compares this core's rb_unit_terminal_mark with the running task (the kernel's running word, A 0x40054760 / B
-@ 0x400e4720). The mark is the running task's record with bit 0 = the kind of its first entry. The same task back in
-@ the terminal path (from a record, a panic in the park's kernel calls, the sleep included) goes to
-@ .Lrb_unit_reentered with r5 = that kind; without a running task (word 0) nothing is taken as a re-entry. Otherwise
-@ it marks the task, returns to a panic's handler, and goes on to a halt's record.
+@ .Lrb_unit_terminal. Its first instructions mask IRQ and FIQ, so a handler's terminal path (a panic or halt in an
+@ interrupt handler, entered with I clear) cannot be nested upon from here to its masked spin. The entry state is
+@ restored at once only where rb_unit_park may park (HaltingCpu::may_park: SVC with I clear, sp outside the IRQ
+@ ATCM [0x70000000, 0x70002000]), so a task's terminal path runs and parks as before; every other state stays masked
+@ and rb_unit_park, seeing I set, spins. With r4 and r5 saved it sets this core's byte of rb_unit_terminal (core 0
+@ runs loader A, core 1 loader B, told apart by the debug identity 0x4003 that rtos_own_first's
+@ DebugIdentity::PRIMARY names), then compares this core's rb_unit_terminal_mark with the running task (the kernel's
+@ running word, A 0x40054760 / B 0x400e4720). The mark is the running task's record with bit 0 = the kind of its
+@ first entry. The same task back in the terminal path (from a record, a panic in the park's kernel calls, the sleep
+@ included) goes to .Lrb_unit_reentered with r5 = that kind; without a running task (word 0) nothing is taken as a
+@ re-entry. Otherwise it marks the task, returns to a panic's handler, and goes on to a halt's record.
 
 @ The fixed bank's panic handler (record_store's `unit-panic` handler) calls this first; it returns on a task's
-@ first entry and masks and spins on a re-entry. Stack: 8 bytes.
+@ first entry (masked in a handler) and masks and spins on a re-entry. Stack: 8 bytes, pushed masked.
 .section .text.rb_menu_engine_unit_halt,"ax",%progbits
 .balign 4
 .global rb_unit_panic_enter
@@ -155,13 +159,23 @@ rb_unit_panic_enter:
 @ keeps the first halt in rb_unit_halt_record (entry, written last, is never 0) and counts later ones, passes the
 @ traced rb_unit_halt_site and stops in rb_unit_park (adapter/mod.rs), which parks the task in the kernel or masks
 @ and spins. A re-entry counts one more on the record of the task's first entry (halt or panic) and masks and
-@ spins, calling nothing. Stack: 8 bytes until rb_unit_park.
+@ spins, calling nothing. Stack: 8 bytes until rb_unit_park, pushed masked.
 .global rb_unit_halt
 .type rb_unit_halt,%function
 rb_unit_halt:
     mov     r12, #0
 .Lrb_unit_terminal:
+    mrs     r3, cpsr
+    cpsid   if
     push    {r4, r5}
+    and     r4, r3, #0x9f
+    cmp     r4, #0x13
+    bne     1f
+    add     r4, sp, #8
+    sub     r4, r4, #0x70000000
+    cmp     r4, #0x2000
+    msrhi   cpsr_c, r3
+1:
     mrc     p14, 0, r5, c2, c0, 0
     movw    r4, #0x4003
     subs    r5, r5, r4
