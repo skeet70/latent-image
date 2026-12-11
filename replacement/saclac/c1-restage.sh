@@ -6,7 +6,9 @@
 # and fails if any image did not swap in. -c1-panic-sleep's task-43 gate refuses its recursion by
 # construction (stage-c1.sh); its refusal is reported and the control staged regardless.
 set -uo pipefail
-inputs=private-data/scratch/C1Variant/inputs
+# run-output's task directory: the branch without agent/, any other / as - (build-support/README.md).
+branch=$(git rev-parse --abbrev-ref HEAD); branch=${branch#agent/}
+inputs=private-data/scratch/${branch//\//-}/inputs
 failed=0
 for suffix in "$@"; do
   if ! run-output exec --label "c1-task43-gate$suffix" -- bash replacement/saclac/c1-task43-gate.sh "$suffix" > /dev/null 2>&1; then

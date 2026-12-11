@@ -38,7 +38,8 @@ instance FromJSON Variant where
   parseJSON = withObject "variant" $ \o ->
     Variant <$> o .: "suffix" <*> o .: "change" <*> o .: "expected"
 
--- | A defect fix made after the image's feature set was frozen, with the defect it fixes.
+-- | A change made after the image's feature set was frozen (a defect fix, an approved exception or
+-- a host-only tool batch), with its reason.
 data Fix = Fix {fixChange :: String, fixReason :: String}
 
 instance FromJSON Fix where
@@ -153,9 +154,9 @@ render result =
          ]
       ++ ["| `" ++ variantSuffix variant ++ "` | " ++ variantChange variant ++ " | " ++ variantExpected variant ++ " |" | variant <- variants result]
       ++ [ ""
-         , "## Defect fixes since the frozen feature set (" ++ frozen result ++ ")"
+         , "## Changes since the frozen feature set (" ++ frozen result ++ ")"
          , ""
-         , "| Fix | Defect |"
+         , "| Change | Reason |"
          , "|---|---|"
          ]
       ++ ["| " ++ fixChange fix ++ " | " ++ fixReason fix ++ " |" | fix <- fixes result]

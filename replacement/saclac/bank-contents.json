@@ -324,7 +324,7 @@
     },
     {
       "suffix": "-c1-lens-detect",
-      "change": "Peers' `StockLensDetect` lens source (both S1 lens words) in place of the two-word one.",
+      "change": "The binding image session 1 runs: peers' `StockLensDetect` lens source in place of -c1's two-word one (which stays staged as the fallback). Absent only when both S1-gate lens words (0x009504d4, 0x00950508), the UI's lens-detect flag (0x0094f8bc bit 24) and the lens driver's attach word (0x0095e1d4) all read 0.",
       "expected": "None while no lens is attached; with a lens, which lens words gate lens-reaching posts (site 0x0201) differs."
     },
     {
@@ -398,6 +398,22 @@
     {
       "change": "Main's terminal-path mask (main 02181e6ca7, `agent/PanicMask`; carried as `agent/C1PanicMask`): the unit's terminal entry (`rb_unit_halt`, `rb_unit_panic_enter`) masks IRQ and FIQ as its first instructions and restores the entry state only where `rb_unit_park` may park (SVC, CPSR.I clear, off the IRQ ATCM stack); C1's halt does the same before its trace record. A halt or panic in a task runs and parks as before; one in an interrupt handler writes its records (the unit's and C1's) and reaches the masked spin with no handler nested on it. No stack added; C1's fixed region grows 96 bytes (464 free, 560 before).",
       "reason": "G2Bound (C1 stage a33684e26): a panic in an interrupt handler (the loader clears CPSR.I before calling handlers) ran the unit's terminal entry, C1's panic record and `rb_unit_park`'s frame with interrupts open until the park's `cpsid if`; in the scanout commit that left 1,728 bytes of the handler stack open to a nested handler, against 1,664 now (masked from `rb_unit_panic_enter`)."
+    },
+    {
+      "change": "C1 only: the trace's normal-operation entries cannot panic (C1Trace c14dd23ab, carried by `agent/ChargerRow`): a census entry no table has, a counter index past the table and a record kind outside 1..=13 are dropped and counted in each core's `rejected` status word (+0x24, formerly `census_rejected`); `dispatched` loses its bounds-check panic and the C entries count where they ignored. `trace-tool panic-gate` walks the linked image's direct calls from those entries and fails on any panic path or unfollowed transfer.",
+      "reason": "The entries run inside every hooked owned path, interrupt handlers included: with the halt-park fix a panic there ends the unit through the terminal path, and a call ignored without a count hid a wrong argument. The decoder reports any nonzero `rejected` as UNEXPECTED."
+    },
+    {
+      "change": "The one approved freeze exception (C1Trace 2fef0745d, carried by `agent/ChargerRow`): under `xm1_c1`, `xm1_scanout_commit_zero` and `xm1_scanout_commit_one` count owned counter 5 (counter table index 389) through `xm1_trace::count` (interrupts masked, per-core word) before the commit. With it -c1 keeps 464 bytes of its fixed region free and the binding image -c1-lens-detect 368.",
+      "reason": "Display interrupts per input frame: the plan reads each core's counter next to each live-view read and the decoder divides the commits by the live-view refills, a rate no stock word counts. No handler stack added (-c1's handler figure 2008 B before and after); the no-panic gate passes."
+    },
+    {
+      "change": "Trace tool before LW1R (host only, no image bytes; C1Trace, carried by `agent/C1Variant`): a lens seen after start-up raises `lens_seen` and the decoder says when C1 saw a lens and refused Root's live-view start; a tripwire over the low end of task 1's stack (the 0x01 id pattern, a missing fill reported, never an overflow); the heap break and margin at each stop against the emulator's; the first panic and unit halt reported as the cause; the terminal word as per-core byte lanes and the terminal mark; modal controllers 0 and 74 expected during reads; the 30 s auto power-off override's cells and the operation-log-on-fault windows (config item 0x266, latch) at every stop.",
+      "reason": "Session 1's read and verdict rules: what the decoder reads at each stop and what it flags, from the emulator passes and the halt-park work; no image change."
+    },
+    {
+      "change": "The post-LW1R trace batch (host only apart from the two rows above; C1Trace c14dd23ab..e3298095a and ChargerRow f54bd91af..05c5420b3, merged as `agent/ChargerRow` 05c5420b3): a nonzero `rejected` count is UNEXPECTED (expect records 0); C1 HALTED / C1 PANIC first-line alerts with the operator line, the halt's entry and class by name; the FIFO-control guard (0x0397, counter 435) optional with no count limit, each firing's task and value; stock's live-view pool and words at every stop, with the completion lag, Root cycles per output frame, display interrupts per input frame and the frame rate; labelled expected sets (charge done, charge not done) as allowed-count sets per site, a body count outside every set UNEXPECTED; stock's strobe charger state read at every stop naming each read's charge label; the charger guard (0x0396) held per interval between named reads by its label's row, with fixed callers and descriptors and the same-stop rule; core 0's handler line in four tiers (to 2,528 B predicted, to 3,072 B a third level reported, above it UNEXPECTED, the whole 4,096 B area STOP NOW); core 0's FIQ and SYS windows out of the plan. The binding image's plan is 177 windows minimal (every stop) and 945 full (once), every window inside read-ram's DRAM grant.",
+      "reason": "LW1R and the charger and handler-mark findings after it: the session needs the live-view rates, the charger guard's label-dependent counts and the handler mark's tiers to judge a read, and read-ram grants DRAM only, so the FIQ/SYS windows could not be read."
     }
   ]
 }
