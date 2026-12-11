@@ -3,12 +3,14 @@ module Main where
 
 import Control.Monad (unless)
 import Data.Aeson (eitherDecodeStrict', encode, object, (.=))
-import Data.Bits (shiftR)
+import Data.Bits ((.&.), (.|.), shiftR)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import qualified Data.ByteString.Lazy as L
 import Data.Either (isRight)
-import Data.List (mapAccumL)
+import Data.Int (Int32)
+import Data.List (isInfixOf, mapAccumL)
+import qualified LinkedReferences as D
 import Data.Word (Word32, Word8)
 import qualified FujiAF.Host as H
 import ShimCatalog
@@ -219,6 +221,68 @@ main = H.withTemporary "shim-check-behavior" $ \root -> do
   let admittedMutations = filter (not . snd) mutationOutcomes
   mapM_ print admittedMutations
   unless (null admittedMutations) (H.failH "mutable platform stage metadata was admitted")
+  writeFile (rootDirectory </> "BUILD.bazel") "haskell_binary(name = \"stage-platform\", data = [\"//fixture:image.bin\"])\n"
+  -- Dispatchers. `_RNvCs0_7fixture8dispatch` at 0x1000 is `bx r0`: a local function transferring to its
+  -- entry r0. A constant-target call carries an exactly derived stock constant the rows declare.
+  let dispatchSymbol = "_RNvCs0_7fixture8dispatch"
+      forwarder = "_RNvCs0_7fixture7forward"
+      local name at size = (name,1,0x02,at,size)
+      exported at size = ("xm1_fixture",1,0x12,at,size)
+      dispatching instructions symbols declarations targets = do
+        let elfBytes = fixtureWithSymbols instructions symbols
+        B.writeFile (root </> "fixture.elf") elfBytes
+        run (withRow row {rowEvidence = [evidence,retained {evidenceSymbols = [SymbolName "xm1_fixture"],evidenceTargets = map GuestAddress targets,evidenceDispatchers = declarations}]}) (Manifest [image {imageExpected = Just (digestBytes elfBytes)}] [])
+      expectDispatch code detail action = action >>= \result -> case result of
+        Left (Refusal observed text) | observed == code && detail `isInfixOf` text -> pure ()
+        _ -> H.failH ("expected " ++ show code ++ " naming " ++ detail ++ ", got " ++ show result)
+      -- push {r4, lr}; LOAD; bl 0x1000; pop {r4, pc}; nop; LITERAL, after the dispatcher.
+      constantCall load literal = [0xe12fff10,0xe92d4010,load,branch True 0x100c 0x1000,0xe8bd8010,0xe1a00000,literal]
+      constantSymbols = [local dispatchSymbol 0x1000 4,exported 0x1004 0x18]
+      constantTarget = [D.Dispatcher dispatchSymbol 0 D.ConstantTarget]
+      literalLoad = 0xe59f0008
+  admittedConstant <- dispatching (constantCall literalLoad 0x2000) constantSymbols constantTarget [0x2000]
+  unless (isRight admittedConstant) (H.failH ("a declared stock constant through a declared dispatcher should be admitted: " ++ show admittedConstant))
+  expect UnboundSeam (dispatching (constantCall literalLoad 0x2000) constantSymbols [] [0x2000])
+  expectDispatch UnexpectedImport "12288" (dispatching (constantCall literalLoad 0x3000) constantSymbols constantTarget [])
+  expectDispatch UnexpectedImport "constant-target dispatcher" (dispatching (constantCall literalLoad 0x1004) constantSymbols constantTarget [])
+  expectDispatch UnboundSeam "refused-call:0x0000100c" (dispatching (constantCall 0xe59d0000 0x2000) constantSymbols constantTarget [0x2000])
+  -- A value is exact when it comes from exact operands through an operation the walk models completely:
+  -- ldr r0, =0x2000; add r0, r0, #4 carries 0x2004.
+  let arithmetic step = [0xe12fff10,0xe92d4010,literalLoad,step,branch True 0x1010 0x1000,0xe8bd8010,0x2000]
+  baseOffset <- dispatching (arithmetic 0xe2800004) constantSymbols constantTarget [0x2004]
+  unless (isRight baseOffset) (H.failH ("a base plus an immediate is an exact target: " ++ show baseOffset))
+  -- add r0, r0, r1, lsl #2: an operation the walk does not model.
+  expectDispatch UnboundSeam "refused-call:0x00001010:xm1_fixture->_RNvCs0_7fixture8dispatch:unknown" (dispatching (arithmetic 0xe0800101) constantSymbols constantTarget [0x2000])
+  -- cmp r1, #0; beq; ldr r0, =0x2000 | ldr r0, =0x3000; bl: two paths bring two exact constants, an exact set whose
+  -- every member is a target the rows must declare.
+  let twoPaths = [0xe12fff10,0xe92d4010,0xe3510000,0x0a000001,0xe59f0010,0xea000000,0xe59f000c,branch True 0x101c 0x1000,0xe8bd8010,0xe1a00000,0x2000,0x3000]
+      twoPathSymbols = [local dispatchSymbol 0x1000 4,exported 0x1004 0x2c]
+  joinedSet <- dispatching twoPaths twoPathSymbols constantTarget [0x2000,0x3000]
+  unless (isRight joinedSet) (H.failH ("a join of exact constants is an exact set: " ++ show joinedSet))
+  expectDispatch UnexpectedImport "12288" (dispatching twoPaths twoPathSymbols constantTarget [0x2000])
+  -- An owned-target call carries an address in this image's code.
+  ownedTarget <- dispatching (constantCall literalLoad 0x1004) constantSymbols [D.Dispatcher dispatchSymbol 0 D.OwnedTarget] []
+  unless (isRight ownedTarget) (H.failH ("an owned target inside the image should be admitted: " ++ show ownedTarget))
+  expectDispatch UnboundSeam "outside-image-code:0x00002000" (dispatching (constantCall literalLoad 0x2000) constantSymbols [D.Dispatcher dispatchSymbol 0 D.OwnedTarget] [0x2000])
+  -- The forwarder at 0x1004 passes its own entry r0 on (after a nop, or after adding 4 to it); its caller
+  -- at 0x1014 loads the stock constant.
+  let forwarding step = [0xe12fff10,0xe92d4010,step,branch True 0x100c 0x1000,0xe8bd8010,0xe92d4010,0xe59f0008,branch True 0x101c 0x1004,0xe8bd8010,0xe1a00000,0x2000]
+      forwardingSymbols = [local dispatchSymbol 0x1000 4,local forwarder 0x1004 0x10,exported 0x1014 0x18]
+      forwardingTargets = [D.Dispatcher dispatchSymbol 0 D.ConstantTarget,D.Dispatcher forwarder 0 D.ConstantTarget]
+  forwarded <- dispatching (forwarding 0xe1a00000) forwardingSymbols forwardingTargets [0x2000]
+  unless (isRight forwarded) (H.failH ("an unmodified forwarded target should be admitted: " ++ show forwarded))
+  expect UnboundSeam (dispatching (forwarding 0xe1a00000) forwardingSymbols constantTarget [0x2000])
+  expectDispatch UnboundSeam "refused-call:0x0000100c" (dispatching (forwarding 0xe2800004) forwardingSymbols forwardingTargets [0x2000])
+  -- A stock-callback target: the exported caller loads it from its r0 structure at +4 ([str r2, [r0, #4];]
+  -- ldr r0, [r0, #4]; b 0x1000).
+  let callback stores = [0xe12fff10] ++ stores ++ [0xe5900004,branch False (0x1008 + 4 * fromIntegral (length stores)) 0x1000]
+      callbackSymbols stores = [local dispatchSymbol 0x1000 4,exported 0x1004 (8 + 4 * fromIntegral (length stores))]
+      fromField path = [D.Dispatcher dispatchSymbol 0 (D.CallbackTarget [D.FieldOf "xm1_fixture" 0 path])]
+      store = [0xe5802004 :: Word32]
+  fromDeclaredField <- dispatching (callback []) (callbackSymbols []) (fromField [4]) []
+  unless (isRight fromDeclaredField) (H.failH ("a callback loaded from its declared field should be admitted: " ++ show fromDeclaredField))
+  expectDispatch UnboundSeam "refused-call:0x00001008" (dispatching (callback []) (callbackSymbols []) (fromField [8]) [])
+  expectDispatch UnboundSeam "refused-call:0x0000100c" (dispatching (callback store) (callbackSymbols store) (fromField [4]) [])
   putStrLn "shim checker behavioral admission and refusal cases passed"
 
 refusalCode :: Either Refusal a -> Maybe ErrorCode
@@ -227,6 +291,10 @@ refusalCode (Right _) = Nothing
 
 fixture :: [(String,Word32)] -> B.ByteString
 fixture functions = fixtureWithBindings [(name,sectionIndex,0x12) | (name,sectionIndex) <- functions]
+
+-- | The A32 `bl` (or `b`) at `from` to `to`.
+branch :: Bool -> Word32 -> Word32 -> Word32
+branch link from to = (if link then 0xeb000000 else 0xea000000) .|. (fromIntegral ((fromIntegral to - fromIntegral from - 8 :: Int32) `div` 4) .&. 0xffffff)
 
 fixtureWithBindings :: [(String,Word32,Word8)] -> B.ByteString
 fixtureWithBindings = fixtureWithInstructions [0xe12fff1e]
