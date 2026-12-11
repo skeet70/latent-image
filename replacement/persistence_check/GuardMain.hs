@@ -11,7 +11,9 @@
 -- what its trampoline pushes on the caller's stack before `mov sp, r12` moves it to its guard
 -- stack. `lock` requires every row published; `issuers` (the issuer-only control) requires the
 -- issuer rows published and every other row at its stock word. Every linked refuser must use no
--- more caller stack than its stock function. Exits 1 when a requirement fails.
+-- more caller stack than its stock function. A refuser that transfers into stock continues into the
+-- function it guards: each such transfer must be a declared continuation (`continuingGuards`),
+-- checked by `continuation` against image 4. Exits 1 when a requirement fails.
 module Main (main) where
 
 import ArmElf (Elf (..), Section (..), Symbol (..), SymbolSection (..), parseElf)
@@ -25,7 +27,7 @@ import Data.Word (Word32)
 import qualified FujiAF.Host as H
 import qualified FujiAF.UpdateContainer as U
 import Numeric (showHex)
-import Replacement.Saclac.Artifact (issuerGuards, lockGuards, siteGuards)
+import Replacement.Saclac.Artifact (Continuation (..), Replay (..), continuingGuards, issuerGuards, lockGuards, siteGuards)
 import System.Directory (getTemporaryDirectory)
 import System.Environment (getArgs)
 import System.Exit (ExitCode (..), exitFailure)
@@ -61,13 +63,15 @@ row elf stock staged mode (address, function, name, required) =
     , "original_word" .= hex original, "publication_word" .= fmap hex branch, "staged_word" .= hex held
     , "required" .= required, "published" .= published
     , "stock_stack_bytes" .= stockBytes, "refuser_caller_stack_bytes" .= refuserBytes, "stack_within_stock" .= stackOk
+    , "continuations" .= map snd continuations, "undeclared_continuations" .= map hex undeclared
     , "ok" .= ok ])
  where
   original = stockWord stock address
   held = U.word32At staged (fromIntegral (address - image4Base))
-  linked = case [symbolValue s | s <- elfSymbols elf, symbolName s == name, symbolSection s `notElem` [Undefined, Absolute]] of
-    value : _ -> Just value
+  refuser = case [s | s <- elfSymbols elf, symbolName s == name, symbolSection s `notElem` [Undefined, Absolute]] of
+    s : _ -> Just s
     [] -> Nothing
+  linked = symbolValue <$> refuser
   branch = fmap (branchTo address) linked
   published = Just held == branch
   -- A site guard sits inside its function, whose own frame is the budget.
@@ -77,7 +81,53 @@ row elf stock staged mode (address, function, name, required) =
   placed | required = published
          | mode == "issuers" = held == original
          | otherwise = published
-  ok = placed && stackOk
+  -- Where the linked refuser transfers into stock, every such transfer is a declared continuation.
+  transfers' = maybe [] (stockTransfers elf stock) refuser
+  declared = [c | refuser /= Nothing, c <- continuingGuards, continuationRefuser c == name]
+  continuations = map (continuation elf stock address transfers') declared
+  undeclared = [target | (target, _) <- transfers', target `notElem` map continuationTarget declared]
+  ok = placed && stackOk && null undeclared && all fst continuations
+
+-- | The rule for a guard that continues into the stock function it guards: its site is the
+-- published entry, the site's stock word is the pinned old word, the trampoline stands in for that
+-- word as declared (`ReplayExact`: it executes it bit for bit right before the transfer), the
+-- continuation is the site plus four and the stock word there is the pinned one.
+continuation :: Elf -> B.ByteString -> Word32 -> [(Word32, Word32)] -> Continuation -> (Bool, Aeson.Value)
+continuation elf stock address transfers' c =
+  (ok, object
+    [ "site" .= hex (continuationSite c), "site_word" .= hex siteWord, "pinned_site_word" .= hex (continuationSiteWord c)
+    , "continuation" .= hex (continuationTarget c), "continuation_word" .= hex targetWord
+    , "pinned_continuation_word" .= hex (continuationWord c), "transfer" .= fmap hex at
+    , "replay" .= replayName, "replayed_word" .= fmap hex replayed, "ok" .= ok ])
+ where
+  siteWord = stockWord stock (continuationSite c)
+  targetWord = stockWord stock (continuationTarget c)
+  at = lookup (continuationTarget c) transfers'
+  replayed = at >>= \transfer -> elfWord elf (transfer - 4)
+  (replayName, replayOk) = case continuationReplay c of
+    ReplayExact -> ("exact" :: String, replayed == Just (continuationSiteWord c))
+    Transformed test -> ("transformed; value test: " ++ test, True)
+  ok = at /= Nothing && continuationSite c == address && continuationTarget c == address + 4
+    && siteWord == continuationSiteWord c && targetWord == continuationWord c && replayOk
+
+-- | The refuser's transfers into stock image 4, each with the transferring instruction's address:
+-- a literal `ldr pc, [pc, #±imm]` or a direct `b`.
+stockTransfers :: Elf -> B.ByteString -> Symbol -> [(Word32, Word32)]
+stockTransfers elf stock refuser =
+  [ (target, at)
+  | at <- [start, start + 4 .. start + symbolSize refuser - 4]
+  , Just word <- [elfWord elf at]
+  , Just target <- [literalPc at word >>= elfWord elf, directBranch at word]
+  , target >= image4Base && target < image4Base + fromIntegral (B.length stock) ]
+ where
+  start = symbolValue refuser
+  literalPc at word
+    | word .&. 0x0f7ff000 == 0x051ff000 =
+        Just (if testBit word 23 then at + 8 + (word .&. 0xfff) else at + 8 - (word .&. 0xfff))
+    | otherwise = Nothing
+  directBranch at word
+    | word .&. 0x0f000000 == 0x0a000000 = Just (branchTarget at word)
+    | otherwise = Nothing
 
 -- | The A32 `b` from `address` to `target`.
 branchTo :: Word32 -> Word32 -> Word32

@@ -14,6 +14,9 @@ module Replacement.Saclac.Artifact
   , issuerGuards
   , lockGuards
   , siteGuards
+  , Continuation (..)
+  , Replay (..)
+  , continuingGuards
   , linkedGuards
   , Retained (..)
   , retainedExternals
@@ -170,6 +173,41 @@ lockGuards =
 -- (`replacement/persistence_guard`, `fifo_control_value`).
 siteGuards :: [(Word32, Word32, String)]
 siteGuards = [(0x64c5e0, 0x64c4e0, "xm1_c1_guard_fifo_control")]
+
+-- | How a guard that continues into stock stands in for the instruction its branch displaced.
+data Replay
+  = -- | The trampoline executes the displaced stock word itself, bit for bit, right before it loads
+    -- the continuation into pc.
+    ReplayExact
+  | -- | The trampoline transforms the displaced instruction by design; the named value test holds
+    -- the transformation.
+    Transformed String
+  deriving (Eq, Show)
+
+-- | A guard that continues into the stock function it guards (`guard-check`): the published site
+-- and its stock word, how the trampoline stands in for that word, and the continuation the
+-- trampoline loads into pc (the site plus four) with the stock word pinned there. Every other
+-- guard returns to its stock caller without re-entering the function it guards.
+data Continuation = Continuation
+  { continuationRefuser :: String
+  , continuationSite :: Word32
+  , continuationSiteWord :: Word32
+  , continuationReplay :: Replay
+  , continuationTarget :: Word32
+  , continuationWord :: Word32
+  } deriving (Eq, Show)
+
+-- | The stock words are canonical image 4's (`guard-check` reads them there): the backup guard's
+-- admission replays `push {r4, r5, r11, lr}` and continues at `add r11, sp, #12`; the FIFO-control
+-- mask replays its `orr r3, r3, r1` only under `eq` (a clean local) and otherwise stores the
+-- masked value, continuing at `str r3, [r2]`.
+continuingGuards :: [Continuation]
+continuingGuards =
+  [ Continuation "xm1_c1_guard_backup_write" 0x6a59b8 0xe92d4830 ReplayExact 0x6a59bc 0xe28db00c
+  , Continuation "xm1_c1_guard_fifo_control" 0x64c5e0 0xe1833001
+      (Transformed "persistence_guard tests: contaminated_fifo_control_local_stores_the_clean_value_and_is_recorded (fifo_control_value)")
+      0x64c5e4 0xe5823000
+  ]
 
 -- | The guard rows a bank links: each layer whole or absent, and the other guards only with the
 -- issuer layer (the issuer-only control image links that layer alone). The site guards belong to
