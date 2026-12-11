@@ -3120,7 +3120,12 @@ mod tests {
             descriptor[18..20].copy_from_slice(&interrupt.to_le_bytes());
             machine.session.board.write_physical(table.base.0 + binding.row.get() * table.row_bytes, &descriptor).unwrap();
         }
-        let output = std::env::temp_dir().join(format!("capture-stream-{}-{}", std::process::id(), SERIAL.fetch_add(1, Ordering::Relaxed)));
+        // Under Bazel, TEST_TMPDIR is fresh for each run. Elsewhere the process id alone can repeat
+        // in a persistent TMPDIR, and nand-export refuses an existing artifact, so the clock keeps
+        // each server's directory new.
+        let base = std::env::var_os("TEST_TMPDIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let output = base.join(format!("capture-stream-{}-{started}-{}", std::process::id(), SERIAL.fetch_add(1, Ordering::Relaxed)));
         Server {
             bridge: Ff80::new(machine, rendezvous),
             attachment: Attachment { pre_attach: Value::Null, device: Vec::new(), configuration: Vec::new() },

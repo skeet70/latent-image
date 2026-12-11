@@ -1754,7 +1754,7 @@
         "record_store_state",
         "record_store_wrappers"
       ],
-      "expected_sha256": "ab9f21de8ad531c38fcf434fac4ee64287cc33e3f01a833d2a9ae3ea976dbdbc"
+      "expected_sha256": "a991919d430308ac0536d3e0cf35708dea0667683359593a2ebc1a6616c93527"
     },
     {
       "id": "//replacement/root_task:root-task-image",
