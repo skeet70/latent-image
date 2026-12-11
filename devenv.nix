@@ -1,4 +1,4 @@
-{ pkgs, ... }:
+{ pkgs, config, ... }:
 let
   xm1Python = pkgs.python3.withPackages (p: [ p.numpy p.unicorn ]);
   xm1Native = import ./build-support/xm1-native.nix { inherit pkgs; };
@@ -57,6 +57,12 @@ in {
   env.X70_UNICORN_LIBRARY = unicornX70.library;
   # Emulator checkpoint keys hash multi-GiB card images with it.
   env.XM1_OPENSSL = "${pkgs.openssl.bin}/bin/openssl";
+  # /tmp is RAM-backed on the host; temporaries go to disk (AGENTS.md).
+  # Exported here because devenv resets TMPDIR after env.* is applied.
+  enterShell = ''
+    export TMPDIR="${config.devenv.root}/private-data/tmp"
+    mkdir -p "$TMPDIR"
+  '';
 
   # No activation hook may enumerate or open a camera.
 }
