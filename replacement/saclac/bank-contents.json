@@ -350,7 +350,7 @@
     {
       "suffix": "-c1-panic-handler",
       "change": "Terminal-event control, never ships: the scanout commit (`xm1_scanout_commit`, interrupt context) panics at its first commit at or after `c1::TERMINAL_EVENT_TICK`.",
-      "expected": "From that tick: core 0's panic record in interrupt context and the bank panic handler's spin in the scanout interrupt; every earlier record as in -c1."
+      "expected": "From that tick: core 0's panic record in interrupt context and the bank panic handler's spin in the scanout interrupt, masked from `rb_unit_panic_enter` on: 1,664 bytes of the commit's handler stack open (the panic frames to `rust_begin_unwind`), the rest of the terminal path masked, no handler nested; every earlier record as in -c1."
     },
     {
       "suffix": "-c1-panic-core1-task",
