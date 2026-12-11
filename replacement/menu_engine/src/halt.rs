@@ -147,8 +147,24 @@ unsafe extern "C" {
 
 #[cfg(target_arch = "arm")]
 pub fn halt(halt: Halt) -> ! {
-    // C1: word 0 is `entry << 8 | class`, word 1 the argument (site 0x0401).
+    // C1: word 0 is `entry << 8 | class`, word 1 the argument (site 0x0401). The record is written after the terminal
+    // entry's mask, which `rb_unit_halt` repeats.
+    #[cfg(xm1_c1)]
+    mask_unless_parking();
     #[cfg(xm1_c1)]
     xm1_trace::halt(0x0401, 0, (halt.entry as u32) << 8 | halt.class as u32, halt.argument);
     unsafe { rb_unit_halt(halt.entry as u32, halt.class as u32, halt.argument) }
+}
+
+/// The terminal entry's first step (`adapter/entry.S`): masks IRQ and FIQ, and restores the entry state only where
+/// [`HaltingCpu::may_park`] holds, so a task's halt stays as open as the task was while a halt in a handler is not
+/// nested upon from here to its spin. Masked again, it stays masked: a masked state never may park.
+#[cfg(all(target_arch = "arm", xm1_c1))]
+#[inline(always)]
+fn mask_unless_parking() {
+    let (cpsr, sp): (u32, u32);
+    unsafe { core::arch::asm!("mrs {0}, cpsr", "cpsid if", "mov {1}, sp", out(reg) cpsr, out(reg) sp, options(nostack, preserves_flags)) };
+    if (HaltingCpu { cpsr, sp }).may_park() {
+        unsafe { core::arch::asm!("msr cpsr_c, {0}", in(reg) cpsr, options(nostack, preserves_flags)) };
+    }
 }
