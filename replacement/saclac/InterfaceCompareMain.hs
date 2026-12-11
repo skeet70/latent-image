@@ -183,7 +183,7 @@ maskCopiedPadding receipt = receipt { events = map observedEvent rows, timedEven
 
 load :: FilePath -> IO Receipt
 load path = do
-  bytes <- H.readRegular (16 * 1024 * 1024) path
+  bytes <- H.readRegular (64 * 1024 * 1024) path
   either H.failH pure (eitherDecodeStrict bytes)
 
 applyProjection :: Payload.Role -> Payload.Declaration -> Receipt -> IO Receipt
