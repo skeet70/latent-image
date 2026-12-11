@@ -10,6 +10,7 @@ use fujimod_xm1::bridge::{read, sha256, write};
 use fujimod_xm1::checkpoint::{BootIdentity, PostBootReceipt, SHARED_STORE, post_boot};
 use fujimod_xm1::trace::{Hit, SiteRead, TaskCapture};
 use fujimod_xm1::guest::{GpioKey, ModeDialPosition, RouteKey, ShutterStage};
+use fujimod_xm1::image_pipeline::{self, ImagePipeline};
 use fujimod_xm1::machine::{Hold, KeyPulse, MENU_PULSE, Machine, RunOutcome, SCANNED_HOLD_TICKS, key_pulse};
 use fujimod_xm1::run::{self, RunDocument, ValidatedUpdate};
 use fujimod_xm1::stimulus::{Deadline, Origin, StimulusClock, StimulusReceipt, Stimuli, TickSchedule};
@@ -1183,6 +1184,7 @@ struct Report<'a> {
     task_stack: Option<TaskStackSnapshot>,
     #[serde(skip_serializing_if = "Option::is_none")]
     diagnostic: Option<DiagnosticReport>,
+    image_pipeline: Option<ImagePipeline>,
     error: Option<String>,
     machine_failure: Option<String>,
 }
@@ -2306,7 +2308,9 @@ fn drive() -> Result<(), String> {
         Ok(snapshot) => (snapshot, None),
         Err(error) => (None, Some(error)),
     };
-    let error = observed.err().or(interface_end.err()).or(ended.err()).or(context_error).or(task_stack_error);
+    let pipeline = image_pipeline::report(&machine);
+    let error = observed.err().or(interface_end.err()).or(ended.err()).or(context_error).or(task_stack_error)
+        .or(pipeline.as_ref().err().cloned());
     let inputs = [Some(run_binding), Some(dat_binding), Some(rom_binding), Some(sites_binding), trajectory_binding, schedule_binding,
         cycle_binding, preparation_binding, context_binding, diagnostic_binding, Some(executable_binding)]
         .into_iter().flatten().collect();
@@ -2361,6 +2365,7 @@ fn drive() -> Result<(), String> {
         interface: &census.interface,
         task_stack,
         diagnostic: census.diagnostic.as_ref().map(DiagnosticState::report),
+        image_pipeline: pipeline.ok(),
         error: error.clone(),
         machine_failure: machine.failure.clone(),
     };

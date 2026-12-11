@@ -25,6 +25,7 @@ pub mod observation_contract;
 pub mod handoff;
 pub mod heap_log;
 pub mod spi0_log;
+pub mod image_pipeline;
 pub mod machine;
 mod loader_code;
 mod memory_view;

@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "sites": [
+    {"label": "input", "address": "0x00740f8c"},
+    {"label": "program", "address": "0x006734d4"},
+    {"label": "promote", "address": "0x0103fd88"}
+  ],
+  "reads": [
+    {"label": "counters", "address": "0x01703080", "bytes": 8},
+    {"label": "shadow", "address": "0x0096bb9c", "bytes": 4}
+  ],
+  "writes": [
+    {"label": "shadow", "start": "0x0096bb9c", "end": "0x0096bba0"}
+  ]
+}
