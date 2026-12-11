@@ -1,3 +1,5 @@
+**Status.** Body-B candidate C1's machinery as of the emulator-bump landing that brought it to main. It has not had its independent review. It is not the binding image: that is the digest named in the review request, built from the candidate's own branch. Do not take a `-c1` build from main for the reviewed image.
+
 ## Owned subsystems the image links
 
 | Subsystem | Landed as | Crates (symbols) | Entry points |

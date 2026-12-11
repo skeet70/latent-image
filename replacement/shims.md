@@ -165,6 +165,7 @@ These rows are derived from the C-ABI bridge declarations. Each removal predicat
 | settings_storage | `xm1_storage_output8`/`_output16`/`_status32` externs | required | unestablished |
 | settings_storage | `xm1_getter_owned`, `xm1_setter_owned`, `xm1_storage_initialize` exports | required | unestablished |
 | task_submission | `xm1_task_submit`/`xm1_task_release` exports | required | unestablished |
+| trace | `XM1_TRACE` and the `xm1_trace_record`, `xm1_trace_count`, `xm1_trace_panic`, `xm1_trace_storage_untrusted` and `xm1_trace_exception` exports | required | unestablished |
 | vendor_protocol | `xm1_app_nand_*`, `xm1_power_*`, `xm1_scanout_*`, `xm1_rtos_own_first_slot_*` externs (owned units) | required | unestablished |
 
 ## abi
@@ -668,6 +669,29 @@ Classification: `linked`. [Declarations](peer_wait_control/shims.json).
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `xm1_peer_wait_control_entry`, `_poll`, `_acknowledged`, `_failure`, `_end` in `entry.S` | veneer or carrier at a stock address | the stock loader peer-wait site | no | the loader peer wait is owned | required | unestablished | `//replacement/peer_wait_control:peer-wait-control-image` (Publication, 1 symbols, 0 definite references); `//replacement/peer_wait_control:peer-wait-control-image` (Import, 1 symbols, 0 definite references) |
 | Global untyped assembly entries and linker publication labels | veneer or carrier at a stock address | retained entry, compiler ABI and image-layout consumers | partly | no consumer requires these published ABI or layout labels and both sides have stock comparisons in the same image | required | unestablished | `//replacement/peer_wait_control:peer-wait-control-image` (Publication, 4 symbols, 0 definite references) |
+
+## persistence_check
+
+The link-time persistence check for body-B candidate C1 (#186) and its guard check over a staged C1 DAT. Its only firmware is five test-only link controls (`control-*.elf`) that the check must refuse or admit; no produced image carries them. This declaration does not yet make shim-check cover the C1 images: their image rows and the analysis of C1's dispatcher calls (ShimDispatch) are open work.
+
+Classification: `module`. [Declarations](persistence_check/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| the controls' stock bindings: `xm1_backup_diagnostic726c74` 0x726c74, `xm1_backup_write6a59b8` 0x6a59b8, `xm1_backup_report633594` 0x633594 (property_service's storage-boundary.S retained calls) and `file_service_after_written_close` 0x71141c, with the `literal` control's data word 0x71141c | trampoline into retained stock | stock's serial backup writers and the file service's numbering writer, which the check classifies as persistent writers | no | the check reads its writer inventory from owned declarations instead of link controls | required | unestablished | reference-only: The controls link with `testonly`; `persistence-check-controls` requires the check to refuse every control but `refused`. |
+
+## persistence_guard
+
+Body-B candidate C1's persistence lock (#186), linked only into the -c1 bank variants. This declaration does not yet make shim-check cover the C1 images: their image rows and the analysis of C1's dispatcher calls (ShimDispatch) are open work.
+
+Classification: `module`. [Declarations](persistence_guard/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `b xm1_c1_guard_<name>` published over each guarded stock entry's first word (19 entries) and over the FIFO-control `orr` at 0x64c5e0 | veneer or carrier at a stock address | every stock caller of the NAND write and erase request entries, the named firmware, raw and adjustment-area writers, the five NAND command issuers, the backup-register writer 0x6a59b8 and the flash charger start 0x6b5b40; driver_write_output_word_1c (0x64c4e0) for the FIFO-control mask | partly | the owned units that replace those callers no longer reach the stock writers, so no published branch is needed | required | unestablished | reference-only: `issuerGuards`, `lockGuards` and `siteGuards` in `Replacement.Saclac.Artifact` list the published words; the C1 stager writes them and `//replacement/persistence_check:guard-check` checks each in a staged C1 DAT. No produced image in the shim manifest carries them. |
+| the backup guard's admission continuation: replays the displaced `push {r4, r5, r11, lr}` (stock word 0xe92d4830 at the guard site 0x6a59b8) and continues at 0x6a59bc (stock word 0xe28db00c); trace site 0x0395 | trampoline into retained stock | stock `power_pin_write_field` 0x6a59b8 past its first instruction, for the admitted backup-register writes | no | no admitted backup-register write reaches stock, or an owned writer performs it | required | unestablished | reference-only: The backup trampoline's literal `.word 0x006a59bc` (`src/target.rs`); continuing into stock at a word other than an entry is outside what shim-check's retained-target walk sees in the manifest images. |
+| the FIFO-control mask's continuation: replaces `orr r3, r3, r1` (stock word 0xe1833001 at the guard site 0x64c5e0) and continues at 0x64c5e4 (stock word 0xe5823000); trace site 0x0397 | trampoline into retained stock | stock `driver_write_output_word_1c` (0x64c4e0) after its FIFO-control `orr` | no | the FIFO-control writer is owned, or stock's uninitialised local is fixed at its source | required | unestablished | reference-only: The FIFO-control trampolines' literal `.word 0x0064c5e4` (`src/target.rs`; E-XM1-SPI0-FIFO-CONTROL-UNINITIALISED-150); continuing into stock mid-function is outside what shim-check's retained-target walk sees in the manifest images. |
+| stock words the refusers read for what the guarded function would have touched: the trailer erase's block count (0x7c8c90) and the configuration cache pointer (0x96ca50) | guest-memory layout view | stock NAND trailer and configuration-cache state | no | the owned writers own that state | required | unestablished | reference-only: `TRAILER_COUNT_WORD` and `CONFIGURATION_CACHE_WORD` (`src/lib.rs`), read only to report the refused operation's extent. |
 
 ## plain_load
 
@@ -1285,6 +1309,18 @@ Classification: `linked`. [Declarations](time_services/shims.json).
 | Stock memory in `time_services/src/stock.rs` | guest-memory layout view | interrupt handles and sources 0x940e9c, delay and timer descriptors 0x95dc08 and 0x96bd40, tick count 0x96e97c, timer handle table 0x95aa9c, task arguments 0x89f76c | partly | no retained code reads these words and the retained allocator no longer holds the handle tables | required | unestablished | `//replacement/time_services:image` (Layout, 1 symbols, 0 definite references); `//replacement/time_services:image` (Layout, 1 symbols, 0 definite references) |
 | Definite retained references in the current linked instruction and relocation metadata | retained stock seam in assembly | retained code and guest address contracts reached by the composed image | partly | all declared retained targets have owned typed replacements and both sides are compared in the same image | required | unestablished | `//replacement/time_services:image` (RetainedEntry, 0 symbols, 3 definite references) |
 | Global untyped assembly entries and linker publication labels | veneer or carrier at a stock address | retained entry, compiler ABI and image-layout consumers | partly | no consumer requires these published ABI or layout labels and both sides have stock comparisons in the same image | required | unestablished | `//replacement/time_services:image` (Publication, 4 symbols, 0 definite references) |
+
+## trace
+
+Body-B candidate C1's interface telemetry (#186): the `XM1_TRACE` structure and its recording entries, linked only into the -c1 bank variants, plus host decoders. This declaration does not yet make shim-check cover the C1 images: their image rows and the analysis of C1's dispatcher calls (ShimDispatch) are open work.
+
+Classification: `module`. [Declarations](trace/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `XM1_TRACE` and the `xm1_trace_record`, `xm1_trace_count`, `xm1_trace_panic`, `xm1_trace_storage_untrusted` and `xm1_trace_exception` exports | C-ABI bridge between two owned units | the C1 hooks in the -c1 builds of the owned units (the saclac bank, record_store, settings_storage, persistence_guard and the twins `replacement/toolchain/c1.bzl` builds) | yes | the hooks call the trace crate directly in one Rust link, with no C-ABI names | required | unestablished | reference-only: The exports are defined only in the -c1 bank variants, which have no image rows in the shim manifest. |
+| the exception hook installed in both loaders' hook words (core 0 at 0x4004f114, loader A; core 1 at 0x400df0d4, loader B), chaining to the stock hook found there | callback registry for guest words | the loaders' exception dispatchers and stock `cpu_exception_report` | partly | an owned exception path records the exception without a hook word | required | unestablished | reference-only: `EXCEPTION_HOOKS` (`src/target.rs`); `install_exception_hooks` stores `xm1_trace_exception_hook` there as the loaders' setters do. |
+| stock layout the recorder reads: the loaders' exception nesting words (0x400545a4, 0x400e4564), the handler stack window [0x70001000, 0x70002000) with its saved-SP word 0x70001ffc, each core's ATCM [0x70000000, 0x70002000), and the bit-30 non-cacheable alias of MPU region 1 | guest-memory layout view | the loaders' vector bodies and the boot records' MPU and stack programming | no | the owned kernel provides the exception context and the stacks | required | unestablished | reference-only: `NESTING`, `ATCM` (`src/target.rs`) and `HANDLER_STACK_*`/`HANDLER_PAINT_END` (`src/lib.rs`); the alias rests on E-XM1-MPU-BOOT-RECORD-150 and E-XM1-MPU-CORE1-REGION1-150. |
 
 ## validator
 

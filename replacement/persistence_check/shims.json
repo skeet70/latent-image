@@ -1,0 +1,30 @@
+{
+  "unit": "persistence_check",
+  "summary": "The link-time persistence check for body-B candidate C1 (#186) and its guard check over a staged C1 DAT. Its only firmware is five test-only link controls (`control-*.elf`) that the check must refuse or admit; no produced image carries them. This declaration does not yet make shim-check cover the C1 images: their image rows and the analysis of C1's dispatcher calls (ShimDispatch) are open work.",
+  "classification": "module",
+  "rows": [
+    {
+      "id": "persistence_check-01",
+      "shim": "the controls' stock bindings: `xm1_backup_diagnostic726c74` 0x726c74, `xm1_backup_write6a59b8` 0x6a59b8, `xm1_backup_report633594` 0x633594 (property_service's storage-boundary.S retained calls) and `file_service_after_written_close` 0x71141c, with the `literal` control's data word 0x71141c",
+      "kind": "trampoline into retained stock",
+      "other_side": "stock's serial backup writers and the file service's numbering writer, which the check classifies as persistent writers",
+      "owned": "no",
+      "removal": "the check reads its writer inventory from owned declarations instead of link controls",
+      "state": "required",
+      "evidence": [
+        {
+          "kind": "reference-only",
+          "contract": "replacement/persistence_check/control-imports.ld",
+          "symbols": ["xm1_backup_diagnostic726c74", "xm1_backup_write6a59b8", "xm1_backup_report633594", "file_service_after_written_close"],
+          "addresses": [7498868, 6969784, 6501780, 7410716],
+          "requirement": "The controls link with `testonly`; `persistence-check-controls` requires the check to refuse every control but `refused`."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}

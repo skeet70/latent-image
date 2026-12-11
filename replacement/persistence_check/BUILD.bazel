@@ -4,8 +4,8 @@ load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_staticlib")
 
 package(default_visibility = ["//visibility:public"])
 
-# Body-B candidate C1's persistence inventory as a link-time check (brief §4.2,
-# private-data/scratch/C1Writers/writers.md).
+# Body-B candidate C1's persistence inventory as a link-time check (brief §4.2; the writers
+# inventory of #186).
 haskell_library(
     name = "persistence-check-lib",
     srcs = ["Replacement/PersistenceCheck.hs"],
@@ -123,4 +123,10 @@ haskell_test(
     data = [":c1-image"],
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = _CHECK_TEST_DEPS,
+)
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = glob(["shims.json", "**/*.json", "**/*.ld"]) + ["BUILD.bazel"],
+    visibility = ["//replacement/shim_check:__pkg__"],
 )
