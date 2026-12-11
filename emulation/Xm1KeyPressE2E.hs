@@ -201,19 +201,13 @@ routerTaskAddress, routerCodeAddress :: Word32
 routerTaskAddress = 0x0072b22c
 routerCodeAddress = 0x0072b26c
 
--- | The UI pass arms no trace site. Arming one starts the bridge's keepalive,
--- which presses the sub-command dial push every fixed number of ff80
--- transfers (fujimod-xm1 ff80.rs Ff80::transfer), so only the code pass sees
--- those presses.
+-- | The UI pass arms no trace site, so its UI reading and screen come from a
+-- run without instruction points; the code pass arms the trace sites.
 data Pass = UiPass | CodePass deriving (Eq)
 
 passName :: Pass -> String
 passName UiPass = "ui"
 passName CodePass = "codes"
-
--- | KEY_CMDL_PUSH and its release, the keepalive's input codes.
-keepaliveCodes :: [Word32]
-keepaliveCodes = [0x2b, 0xab]
 
 -- | One press-key call, a traced entry returning to the bootstrap, and what
 -- followed it on its core: the code of the next key_release_notification
@@ -268,7 +262,7 @@ screenDigest _ = Nothing
 
 data Arm = Arm
   { armObservation :: Observation, armScreen :: Maybe T.Text
-  -- | Codes key_release_notification was entered with, keepalive presses included.
+  -- | Codes key_release_notification was entered with.
   , armNotified :: [Word32]
   , armChains :: [Chain]
   , armRecord :: Value }
@@ -335,7 +329,6 @@ runScenario emulator receipt pass (Scenario label key stimulus setup) = do
   emulatorSnapshotDrop emulator pre
   let own = armChains injectedArm
       senders = nub [ task | Just (task, _) <- map chainRouted own ]
-      withoutKeepalive = filter (`notElem` keepaliveCodes)
       spanMs = case own of
         first : _ : _ -> (\from to -> (to - from) `div` toInteger ticksPerMillisecond) <$> chainTick first <*> chainTick (last own)
         _ -> Nothing
@@ -358,9 +351,9 @@ runScenario emulator receipt pass (Scenario label key stimulus setup) = do
           , ("press-key left the stock stimulus's screen", isJust (armScreen stock) && armScreen injectedArm == armScreen stock) ]
         (UiPass, Nothing) -> []
         (CodePass, Just stock) ->
-          [ ("stock stimulus reached key_release_notification with the gesture's codes", withoutKeepalive (armNotified stock) == codes)
-          , ("press-key reached key_release_notification with the stock stimulus's codes besides keepalive presses"
-            , withoutKeepalive (armNotified injectedArm) == withoutKeepalive (armNotified stock)) ]
+          [ ("stock stimulus reached key_release_notification with the gesture's codes", armNotified stock == codes)
+          , ("press-key reached key_release_notification with the stock stimulus's codes"
+            , armNotified injectedArm == armNotified stock) ]
           ++ pressKeyChecks
         (CodePass, Nothing) -> pressKeyChecks
       passed = all snd checks
