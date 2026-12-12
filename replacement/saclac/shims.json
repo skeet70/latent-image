@@ -3456,7 +3456,13 @@
           "symbols": [],
           "retained_targets": [
             6676328,
+            6681560,
+            6681884,
+            6683080,
             6683828,
+            6684016,
+            6684736,
+            6685484,
             7043120,
             7043136,
             7097324,
@@ -3529,7 +3535,7 @@
             17893656
           ],
           "contract": "replacement/stock-entries.json",
-          "requirement": "Each of the 72 targets is the start of its x70view c44204c8c1 function-range row with the row's bytes in the pinned images, and the stack words it reads equal the words its dispatcher sites pass where it reads any (ShimDispatch run 20261211T224818Z-verify-targets, verification table targets-saclac-image.tsv); shim-check refuses a traced call passing fewer stack words than its entry reads. 0x006e384c, 0x0074947c and 0x00da0ab0 were previously named only in reference-only rows. 0x00ef5190, 0x00ef54fc and 0x00ef5d44 are entered through geometry_services::rectangle with 2 or 3 words by its mode byte; none reads a stack word. 0x00fea418 and 0x01039580 are the exact set enter_with receives at 0x00bb9194 (controller_lifecycle, 1 or 2 words); neither reads a stack word. rb_modal_call enters the stock modal action (0x00cfe2a8) and transition (0x00d0013c) tables' words at the controller and cell indices. Site exceptions carry a first reading of each target's source; the per-site trace-back and the kernel-slot content check are owed on #117.",
+          "requirement": "Each of the 78 targets is the start of its x70view c44204c8c1 function-range row with the row's bytes in the pinned images, and the stack words it reads equal the words its dispatcher sites pass where it reads any; shim-check refuses a traced call passing fewer stack words than its entry reads. 72 of them rest on ShimDispatch run 20261211T224818Z-verify-targets (verification table targets-saclac-image.tsv); the six root-stages targets at 0x00b47fc8 (0x0065f3d8, 0x0065f51c, 0x0065f9c8, 0x0065fd70, 0x00660040 and 0x0066032c) were verified as function starts by the stock-entries regeneration in run 20261212T010045Z-bankrow-regen and by the same-code comparison of their bank function 0xb46b9c with C1's 0xb3dbc8. 0x006e384c, 0x0074947c and 0x00da0ab0 were previously named only in reference-only rows. 0x00ef5190, 0x00ef54fc and 0x00ef5d44 are entered through geometry_services::rectangle with 2 or 3 words by its mode byte; none reads a stack word. 0x00fea418 and 0x01039580 are the exact set enter_with receives at 0x00bb9194 (controller_lifecycle, 1 or 2 words); neither reads a stack word. rb_modal_call enters the stock modal action (0x00cfe2a8) and transition (0x00d0013c) tables' words at the controller and cell indices. Site exceptions carry a first reading of each target's source; the per-site trace-back and the kernel-slot content check are owed on #117.",
           "dispatchers": [
             {
               "symbol": "_RINvMs2_NtNtCsjw6Ar5Xz5I4_4core3fmt8buildersNtB6_10DebugTuple10field_withNCNvB2_5field0EBa_",
@@ -4002,7 +4008,15 @@
             {
               "site": "0x00b47fc8",
               "word": "0xebfee578",
-              "reading": "first reading from the bytes: join of exact constants with one unknown path (root stages)"
+              "reading": "first reading from the bytes: an exact constant on each of the five paths meeting at the call, 0x0065f3d8, 0x0065f51c, 0x0065f9c8, 0x0065fd70, 0x00660040 and 0x0066032c, which the walk's state limit meets with an unknown (root stages)",
+              "targets": [
+                "0x0065f3d8",
+                "0x0065f51c",
+                "0x0065f9c8",
+                "0x0065fd70",
+                "0x00660040",
+                "0x0066032c"
+              ]
             },
             {
               "site": "0x00b4c738",
