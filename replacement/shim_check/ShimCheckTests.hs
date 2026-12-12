@@ -11,6 +11,7 @@ import Data.Either (isRight)
 import Data.Int (Int32)
 import Data.List (isInfixOf, mapAccumL)
 import qualified LinkedReferences as D
+import qualified Data.Map.Strict as M
 import Data.Word (Word32, Word8)
 import qualified FujiAF.Host as H
 import ShimCatalog
@@ -289,7 +290,7 @@ main = H.withTemporary "shim-check-behavior" $ \root -> do
   let excepting word = do
         let elfBytes = fixtureWithSymbols (constantCall 0xe59d0000 0x2000) constantSymbols
         B.writeFile (root </> "fixture.elf") elfBytes
-        run (withRow row {rowEvidence = [evidence,retained {evidenceSymbols = [SymbolName "xm1_fixture"],evidenceTargets = [],evidenceDispatchers = constantTarget,evidenceSiteExceptions = [D.SiteException 0x100c word "a word read from the stack" [] []]}]}) (Manifest [image {imageExpected = Just (digestBytes elfBytes)}] [])
+        run (withRow row {rowEvidence = [evidence,retained {evidenceSymbols = [SymbolName "xm1_fixture"],evidenceTargets = [],evidenceDispatchers = constantTarget,evidenceSiteExceptions = [D.SiteException 0x100c word "a word read from the stack" [] [] []]}]}) (Manifest [image {imageExpected = Just (digestBytes elfBytes)}] [])
   excepted <- excepting (branch True 0x100c 0x1000)
   unless (isRight excepted) (H.failH ("a declared site exception bound to its word should be admitted: " ++ show excepted))
   expectDispatch UnboundSeam "refused-call:0x0000100c" (excepting 0xe1a00000)
@@ -363,7 +364,7 @@ main = H.withTemporary "shim-check-behavior" $ \root -> do
   let partialPaths = [0xe12fff10,0xe92d4010,0xe3510000,0x0a000001,0xe59f0010,0xea000000,0xe59d0000,branch True 0x101c 0x1000,0xe8bd8010,0xe1a00000,0x2000,0x3000]
       targetSet declarations members targets = do
         let elfBytes = fixtureWithSymbols partialPaths twoPathSymbols
-            exception = D.SiteException 0x101c (branch True 0x101c 0x1000) "r0 is 0x2000 or a word the caller's caller left" [] members
+            exception = D.SiteException 0x101c (branch True 0x101c 0x1000) "r0 is 0x2000 or a word the caller's caller left" [] members []
         B.writeFile (root </> "fixture.elf") elfBytes
         run (withRow row {rowEvidence = [evidence,retained {evidenceSymbols = [SymbolName "xm1_fixture"],evidenceTargets = map GuestAddress targets,evidenceDispatchers = declarations,evidenceSiteExceptions = [exception]}]}) (Manifest [image {imageExpected = Just (digestBytes elfBytes)}] [])
   setAdmitted <- targetSet constantTarget [0x2000,0x3000] [0x2000,0x3000]
@@ -371,8 +372,46 @@ main = H.withTemporary "shim-check-behavior" $ \root -> do
   expectDispatch UnexpectedImport "12288" (targetSet constantTarget [0x2000,0x3000] [0x2000])
   expectDispatch UnboundSeam "target-set-missing:0x0000101c:0x00002000" (targetSet constantTarget [0x3000] [0x3000])
   expectDispatch UnboundSeam "target-set-not-constant-target:0x0000101c" (targetSet [D.Dispatcher dispatchSymbol 0 D.OwnedTarget Nothing] [0x2000,0x3000] [0x2000,0x3000])
+  -- The variant line counts apart the members of a target set whose base sites the base reaches unjudged: the base
+  -- excepts its call at 0x100c without a target set; the variant gives its call at 0x101c the set {0x2000, 0x3000}.
+  let unjudgedBase sites = do
+        let baseElf = fixtureWithSymbols (constantCall 0xe59d0000 0x2000) constantSymbols
+            variantElf = fixtureWithSymbols partialPaths twoPathSymbols
+            setVariant = image {imageId = ImageId "//fixture:variant",imageElf = ContractPath "variant.elf",imageExpected = Just (digestBytes variantElf),imageVariantOf = Just (imageId image)}
+            baseException = D.SiteException 0x100c (branch True 0x100c 0x1000) "a word read from the stack" [] [] []
+            variantException = D.SiteException 0x101c (branch True 0x101c 0x1000) "r0 is 0x2000 or a word the caller's caller left" [] [0x2000,0x3000] sites
+        B.writeFile (root </> "fixture.elf") baseElf
+        B.writeFile (root </> "variant.elf") variantElf
+        C.unpack . L.toStrict . encode . report <$> run (withRow row {rowEvidence =
+          [ evidence,retained {evidenceSymbols = [SymbolName "xm1_fixture"],evidenceTargets = [],evidenceDispatchers = constantTarget,evidenceSiteExceptions = [baseException]}
+          , evidence {evidenceImage = Just (imageId setVariant)}
+          , retained {evidenceImage = Just (imageId setVariant),evidenceSymbols = [SymbolName "xm1_fixture"],evidenceTargets = [GuestAddress 0x2000,GuestAddress 0x3000],evidenceDispatchers = constantTarget,evidenceSiteExceptions = [variantException]} ]})
+          (Manifest [image {imageExpected = Just (digestBytes baseElf)},setVariant] [])
+  apart <- unjudgedBase [0x100c]
+  unless (all (`isInfixOf` apart) ["\"adds\":[]","\"other\":0","0x00003000"]) (H.failH ("a target set's members the base reaches at an unjudged site are counted apart: " ++ apart))
+  uncounted <- unjudgedBase [0x1010]
+  unless (all (`isInfixOf` uncounted) ["\"adds\":[\"0x0000","\"unjudged_in_base\":0"]) (H.failH ("a base site the base judges leaves the members in the adds: " ++ uncounted))
+  -- An opaque transfer: push {r4, lr}; ldr r1, [sp, #8]; blx r1; pop {r4, pc}. The walk holds the caller's stack word
+  -- for r1; a target set bound to the blx word makes its members the transfer's targets, which the rows must declare
+  -- and the range rule judges.
+  let transferSet word members = do
+        let elfBytes = fixtureWithSymbols [0xe92d4010,0xe59d1008,0xe12fff31,0xe8bd8010] [exported 0x1000 0x10]
+        B.writeFile (root </> "fixture.elf") elfBytes
+        run (withRow row {rowEvidence = [evidence,retained {evidenceSymbols = [SymbolName "xm1_fixture"],evidenceTargets = map GuestAddress members,evidenceSiteExceptions = [D.SiteException 0x1008 word "the caller's stack word" [] members []]}]}) (Manifest [image {imageExpected = Just (digestBytes elfBytes),imageRangeEnforced = True}] [])
+  coveredTransfer <- transferSet 0xe12fff31 [0x2000,0x3000]
+  unless (fmap (map (M.keys . outcomeRangeJudged)) coveredTransfer == Right [[0x2000,0x3000]]) (H.failH ("an opaque transfer's target set gives its judged targets: " ++ show coveredTransfer))
+  expectDispatch UnboundSeam "unused-site-exception:0x00001008" (transferSet 0xe12fff30 [0x2000,0x3000])
+  -- A kernel-slot call carrying an exact constant is judged like a constant-target call, and the rows declare it.
+  let slotCall literal = do
+        let elfBytes = fixtureWithSymbols (constantCall literalLoad literal) constantSymbols
+        B.writeFile (root </> "fixture.elf") elfBytes
+        run (withRow row {rowEvidence = [evidence,retained {evidenceSymbols = [SymbolName "xm1_fixture"],evidenceTargets = [GuestAddress literal],evidenceDispatchers = [D.Dispatcher dispatchSymbol 0 (D.KernelSlot "owed") Nothing]}]}) (Manifest [image {imageExpected = Just (digestBytes elfBytes),imageRangeEnforced = True}] [])
+  slotted <- slotCall 0x2000
+  unless (fmap (map (M.keys . outcomeRangeJudged)) slotted == Right [[0x2000]]) (H.failH ("a kernel-slot call's exact constant is judged: " ++ show slotted))
   writeEntries root [(0x2000,0x4000)] [(0x2000,4)] []
   expectDispatch UnverifiedStockEntry "site exception target set" (targetSet constantTarget [0x2000,0x3000] [0x2000,0x3000])
+  expectDispatch UnverifiedStockEntry "site exception target set" (transferSet 0xe12fff31 [0x2000,0x3000])
+  expectDispatch UnverifiedStockEntry "0x00003000" (slotCall 0x3000)
   putStrLn "shim checker behavioral admission and refusal cases passed"
 
 refusalCode :: Either Refusal a -> Maybe ErrorCode

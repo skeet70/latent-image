@@ -404,6 +404,43 @@ Scope: X-M1 1.50 FujiMod fixed-record boot and corrupt-record fail-stop on the r
 
 `bank.bzl` also builds body-B candidate C1's `-c1` variants (#186): the bank under the c1 layout and cfg (`replacement/toolchain/c1.bzl`) with C1's telemetry (`replacement/trace`) and persistence lock (`replacement/persistence_guard`), staged by `saclac/stage-c1.sh`; `saclac/c1-contents.md` lists what each links and each variant's purpose. They are the candidate's machinery as of the emulator-bump landing that brought them to main. It has not had its independent review. It is not the binding image: that is the digest named in the review request, built from the candidate's own branch. Do not take a `-c1` build from main for the reviewed image.
 
+shim-check admits `-c1` and `-c1-lens-detect` as variants of `saclac-image` with the range rule enforced (`shim-images.json`; the ELFs under the c1 layout, `//replacement/saclac:c1-shim-images`). Each bank evidence entry is copied for them unchanged but for the image, apart from the C1 bank's own exports, reference set and dispatcher row (`saclac-c1-dispatched-retained-targets`); `//replacement/shim_check:c1-catalog-tests` holds the copies and the guard continuations to their originals. The [persistence check](persistence_check/README.md) states which guards may continue into stock.
+
+C1's dispatcher row gives a target set to each of its constant-target site exceptions whose target the bytes fix on every path, eleven per image. These are joins or conditionals that the walk's state limit merges with an unknown, read-only or stack tables, and a spilled constant. The remaining site exceptions read run-time values, such as a services lookup or an owned call's return.
+
+A target set may name its `base_sites`: the bank's sites of the same call whose targets the gate does not judge, either an opaque transfer or an exception without a set. The variant line's `add_counts` then splits the adds into three counts:
+
+- `declared`: the two guard continuations.
+- `unjudged_in_base`: members of a set whose base sites all lie where the gate does not judge the bank.
+- `other`: everything else, which is zero.
+
+The table below gives, for each site with base sites, the bank's site and the targets derived from both images' bytes. The `-c1-lens-detect` sites hold the same code as the `-c1` sites, and each pair of functions is the same Rust item, C1's instance having one more type parameter.
+
+| `-c1` site | Function | Bank site | Targets |
+| --- | --- | --- | --- |
+| `0xb0c65c` | `SceneRecognition::vote` | `0xb15054` | equal: the entry words of its four stack records, `0xfb2438` plus 0, 356, 620 and 932 |
+| `0xb18e60` | `ShotPorts` capture | `0xb21a2c` | equal: `0x7411c4` plus 584 |
+| `0xb3d1f0` | `rebuild_scan_configuration` | `0xb461f4` | equal: the 14 tag-1 records of the same 15-record read-only table |
+| `0xb3eff4` | `StageDriver` stages | `0xb47fc8`, excepted without a set | equal: the same code, 2,031 words |
+| `0xb420c0` | `set_scan` | `0xb4b088`, with `0xb4b03c` resolved | equal: the 27 calling arms of the same switch over the same four literals |
+| `0xb42718` | `StockScanLibrary::apply` | `0xb4b69c` | equal: the six-word stack array |
+| `0xb42740` | `StockScanLibrary::apply` | `0xb4b6c4`, with `0xb4b6f8` resolved | equal: the 13 arms over the same five literals |
+| `0xb5fd64` | shot_platform `Platform::hold` | `0xb691bc` | equal: `0x740d3c` and `0x740d50` |
+| `0xb6089c` | shot_diagnostics `Diagnostics::dump` | `0xb69ce0` | equal: `0xf48e74`, `0xf48f1c` and `0xf48f54` |
+
+The bank's other two sets, shot_ports' join and controller_layers', are resolved in the bank and add nothing.
+
+The variant line's drops are eight stock entries that C1 no longer references, each traced to a C1 change:
+
+| Stock entry | The bank | C1 |
+| --- | --- | --- |
+| `0x71141c` | `bl` at `0xae1868` in `workers::after_close` | The persistence lock: `refuse_after_written_close` (`file_service/src/stock_workers.rs`) records the attempt instead of calling it. The lock also stops its effect at the backup device and at the NAND request layer. |
+| `0x7247ac`, `0x724974`, `0x724ad8`, `0x724f08` | walked transfers in the inlined `StockCodeWord::call` | The telemetry's retained enter and return records keep `StockCodeWord::call` out of line. The words reach it as its argument (`0xadba80`, `0xadb8bc`, `0xadb97c`, `0xadb5ac`), at calls the gate judges kernel-internal. |
+| `0x74fc64`, `0x7503ec` | `blx` to the entry `header_byte` picks | `c1_entered` sits between `header_byte`'s choice and its tail transfer (`0xaf6fd0`, opaque). |
+| `0x76dba4` | `blx` to `0x76d9a8` plus 508 | The shared `c1_entered` sits between `LensControl::probe`'s choice and its call (`0xb0b3f0`), and likewise in the controller services' copy (`0xb6cb50`); both transfers are opaque. |
+
+The gate leaves the targets of opaque transfers unjudged in either image. On the bank they are verified entries only by way of C1's rows. Target sets for such transfers in the bank are owed (#191).
+
 `//replacement/saclac:render-unit-stack-tests` bounds each of the render unit's 23 rows statically in `saclac-image.elf` against the stock task its target runs on, with the 1,024-byte retained-stock margin: the modal dispatcher and the engine wrapper on task 1 (2,680 bytes below `0xbf95c8`'s entry); the tree, picker and pane on task 33 (3,416, 3,720, and 4,000 bytes less the draw root's prefix) and the draw root within 4,000; the frame step on task 73 (`checkRenderFrameStack`, 4,032); and each presenter arm on task 1 on top of the modal dispatcher and wrapper, since the sixteen call sites lie in modal machine actions. A row whose target has no bound fails the test.
 
 The bank archives link with fat LTO (`-C lto=fat` at opt-level z with one codegen unit), so the sysroot `core` and `compiler_builtins` and the wireless-crypto rlibs carry embedded bitcode. LTO places every crate's `global_asm!` in one object, so each block in a bank unit names its own `.text.<name>` section; section GC then keeps only referenced blocks. With the render unit composed, the linked body is 1,161,320 bytes and BSS 48,024 bytes (ELF `536976f22c806b7f3a583deffc7c06acdc8767eda8039e285b0d5943aabe8cac`), leaving 480 of the fixed range's 1,209,856 bytes free. Task 43's owned bound at `xm1_saclac_driver` is 19,952 bytes. Functions LTO inlines side by side share one frame, so the builders on task 43's worst path are `#[inline(never)]`: `summarize`, `dump_frame`, `area_statistics`, `summary_words`, `Candidates::primary`, the Root `Records::area_statistics` and `read_bytes`, `Search::new` and `Search::initialize`, `changed_from_reference`, `changed_from_snapshot`, `note_reference`, `ExposureWork::begin_live` and `request_correction`.

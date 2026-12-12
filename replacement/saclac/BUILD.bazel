@@ -180,6 +180,15 @@ layout_files(
     ] + [":saclac-extents"],
 )
 
+# The C1 banks shim-check admits (`replacement/shim-images.json`), under the c1 layout they are
+# staged with.
+layout_files(
+    name = "c1-shim-images",
+    layout = "c1",
+    srcs = [":saclac-image-c1.elf", ":saclac-image-c1-lens-detect.elf"],
+    visibility = ["//replacement/shim_check:__pkg__"],
+)
+
 # Judging a C1 bank's Root stream: its census sites and the interface compare, both reading the
 # fixed extent of the c1 layout.
 layout_files(

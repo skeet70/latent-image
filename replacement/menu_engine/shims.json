@@ -84,6 +84,44 @@
           ],
           "contract": "replacement/saclac/Replacement/Saclac/RenderUnit.hs",
           "requirement": "`rb_menu_engine_entry` in `adapter/entry.S`, published at `0xbf95c8`. the stock stage consumer. the owned key layer and stage consumers call the engine directly"
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1",
+          "kind": "export",
+          "symbols": [
+            "rb_menu_engine_apply",
+            "rb_menu_engine_entry",
+            "rb_unit_halt",
+            "rb_unit_halt_record",
+            "rb_unit_halt_site",
+            "rb_unit_panic",
+            "rb_unit_panic_enter",
+            "rb_unit_panic_record",
+            "rb_unit_park",
+            "rb_unit_terminal",
+            "rb_unit_terminal_mark"
+          ],
+          "contract": "replacement/saclac/Replacement/Saclac/RenderUnit.hs",
+          "requirement": "`rb_menu_engine_entry` in `adapter/entry.S`, published at `0xbf95c8`. the stock stage consumer. the owned key layer and stage consumers call the engine directly"
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1-lens-detect",
+          "kind": "export",
+          "symbols": [
+            "rb_menu_engine_apply",
+            "rb_menu_engine_entry",
+            "rb_unit_halt",
+            "rb_unit_halt_record",
+            "rb_unit_halt_site",
+            "rb_unit_panic",
+            "rb_unit_panic_enter",
+            "rb_unit_panic_record",
+            "rb_unit_park",
+            "rb_unit_terminal",
+            "rb_unit_terminal_mark"
+          ],
+          "contract": "replacement/saclac/Replacement/Saclac/RenderUnit.hs",
+          "requirement": "`rb_menu_engine_entry` in `adapter/entry.S`, published at `0xbf95c8`. the stock stage consumer. the owned key layer and stage consumers call the engine directly"
         }
       ],
       "predicates": {
@@ -125,6 +163,38 @@
         },
         {
           "image": "//replacement/saclac:saclac-image",
+          "kind": "retained-entry",
+          "symbols": [
+            "rb_menu_engine_call_availability",
+            "rb_menu_engine_call_initial_row",
+            "rb_menu_engine_call_notify"
+          ],
+          "contract": "replacement/saclac/Replacement/Saclac/RenderUnit.hs",
+          "requirement": "`rb_menu_engine_call_*` retained services (availability, initial row, notify). stock menu services. the tree and typed settings service answer them",
+          "retained_targets": [
+            13969028,
+            13994168,
+            14005072
+          ]
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1",
+          "kind": "retained-entry",
+          "symbols": [
+            "rb_menu_engine_call_availability",
+            "rb_menu_engine_call_initial_row",
+            "rb_menu_engine_call_notify"
+          ],
+          "contract": "replacement/saclac/Replacement/Saclac/RenderUnit.hs",
+          "requirement": "`rb_menu_engine_call_*` retained services (availability, initial row, notify). stock menu services. the tree and typed settings service answer them",
+          "retained_targets": [
+            13969028,
+            13994168,
+            14005072
+          ]
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1-lens-detect",
           "kind": "retained-entry",
           "symbols": [
             "rb_menu_engine_call_availability",
@@ -189,6 +259,24 @@
           "retained_targets": [
             318060
           ]
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1",
+          "kind": "retained-entry",
+          "contract": "replacement/saclac/Replacement/Saclac/RenderUnit.hs",
+          "requirement": "`__aeabi_*` in `adapter/entry.S`. stock ABI helper routines. the engine no longer needs the stock ABI helpers",
+          "retained_targets": [
+            318060
+          ]
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1-lens-detect",
+          "kind": "retained-entry",
+          "contract": "replacement/saclac/Replacement/Saclac/RenderUnit.hs",
+          "requirement": "`__aeabi_*` in `adapter/entry.S`. stock ABI helper routines. the engine no longer needs the stock ABI helpers",
+          "retained_targets": [
+            318060
+          ]
         }
       ],
       "predicates": {
@@ -238,6 +326,30 @@
         },
         {
           "image": "//replacement/saclac:saclac-image",
+          "kind": "layout",
+          "symbols": [
+            "__rb_menu_engine_stack_bottom",
+            "__rb_menu_engine_stack_limit",
+            "__rb_menu_engine_stack_top",
+            "rb_menu_engine_stack_state"
+          ],
+          "contract": "replacement/saclac/Replacement/Saclac/RenderUnit.hs",
+          "requirement": "block mirror at `0x430` bytes and `0x01467580/84` (`src/state.rs`). stock readers and writers of the menu block. no stock code reads or writes the block"
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1",
+          "kind": "layout",
+          "symbols": [
+            "__rb_menu_engine_stack_bottom",
+            "__rb_menu_engine_stack_limit",
+            "__rb_menu_engine_stack_top",
+            "rb_menu_engine_stack_state"
+          ],
+          "contract": "replacement/saclac/Replacement/Saclac/RenderUnit.hs",
+          "requirement": "block mirror at `0x430` bytes and `0x01467580/84` (`src/state.rs`). stock readers and writers of the menu block. no stock code reads or writes the block"
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1-lens-detect",
           "kind": "layout",
           "symbols": [
             "__rb_menu_engine_stack_bottom",

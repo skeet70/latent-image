@@ -33,6 +33,50 @@
           "contract": "replacement/saclac/saclac.ld",
           "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished.",
           "retained_targets": []
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1",
+          "kind": "publication",
+          "symbols": [
+            "xm1_saclac_dispatch_entry",
+            "xm1_saclac_router_entry",
+            "xm1_saclac_driver_entry"
+          ],
+          "contract": "replacement/saclac/saclac.ld",
+          "requirement": "three four-byte image-5 veneers at `0xefca6c`, `0xefcb88` and `0xf01bc8`, with bodies in the shared fixed image beginning at `0x00aca420`; unused retired extent bytes carry trap word `0xe7f000f0`. retained row-function callers, task constructor and nested stock action calls. every machine and retained entry caller is owned. Caller closure, direct owned API use and same-image comparison remain unestablished."
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1",
+          "kind": "export",
+          "symbols": [
+            "xm1_saclac_dispatch",
+            "xm1_saclac_router"
+          ],
+          "contract": "replacement/saclac/saclac.ld",
+          "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished.",
+          "retained_targets": []
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1-lens-detect",
+          "kind": "publication",
+          "symbols": [
+            "xm1_saclac_dispatch_entry",
+            "xm1_saclac_router_entry",
+            "xm1_saclac_driver_entry"
+          ],
+          "contract": "replacement/saclac/saclac.ld",
+          "requirement": "three four-byte image-5 veneers at `0xefca6c`, `0xefcb88` and `0xf01bc8`, with bodies in the shared fixed image beginning at `0x00aca420`; unused retired extent bytes carry trap word `0xe7f000f0`. retained row-function callers, task constructor and nested stock action calls. every machine and retained entry caller is owned. Caller closure, direct owned API use and same-image comparison remain unestablished."
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1-lens-detect",
+          "kind": "export",
+          "symbols": [
+            "xm1_saclac_dispatch",
+            "xm1_saclac_router"
+          ],
+          "contract": "replacement/saclac/saclac.ld",
+          "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished.",
+          "retained_targets": []
         }
       ],
       "predicates": {
@@ -52,6 +96,32 @@
       "evidence": [
         {
           "image": "//replacement/saclac:saclac-image",
+          "kind": "layout",
+          "symbols": [
+            "SACLAC_ACTION_COUNTS",
+            "SACLAC_CELL_COUNTS",
+            "SACLAC_ROW_COUNTS",
+            "SACLAC_ROW_MAP",
+            "SACLAC_SECOND_COUNTS"
+          ],
+          "contract": "replacement/saclac/Replacement/Saclac/Artifact.hs",
+          "requirement": "`StockTables`, `StockPorts` and the guest addresses in `src/stock.rs`, with the four per-machine count arrays `SACLAC_CELL_COUNTS`, `SACLAC_ACTION_COUNTS`, `SACLAC_SECOND_COUNTS` and `SACLAC_ROW_COUNTS` and machine 0's row map `SACLAC_ROW_MAP` exported for the layout check. the cell, action and second tables at `0xf12f70`, `0xf133ec` and `0xf12074`, the state counts at `0xf1158c`, and the two halfword arrays. every machine owned"
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1",
+          "kind": "layout",
+          "symbols": [
+            "SACLAC_ACTION_COUNTS",
+            "SACLAC_CELL_COUNTS",
+            "SACLAC_ROW_COUNTS",
+            "SACLAC_ROW_MAP",
+            "SACLAC_SECOND_COUNTS"
+          ],
+          "contract": "replacement/saclac/Replacement/Saclac/Artifact.hs",
+          "requirement": "`StockTables`, `StockPorts` and the guest addresses in `src/stock.rs`, with the four per-machine count arrays `SACLAC_CELL_COUNTS`, `SACLAC_ACTION_COUNTS`, `SACLAC_SECOND_COUNTS` and `SACLAC_ROW_COUNTS` and machine 0's row map `SACLAC_ROW_MAP` exported for the layout check. the cell, action and second tables at `0xf12f70`, `0xf133ec` and `0xf12074`, the state counts at `0xf1158c`, and the two halfword arrays. every machine owned"
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1-lens-detect",
           "kind": "layout",
           "symbols": [
             "SACLAC_ACTION_COUNTS",
@@ -90,6 +160,30 @@
           ],
           "contract": "replacement/saclac/Replacement/Saclac/Artifact.hs",
           "requirement": "the trace entry `0xf46c38` called through the literal word at `0xefcce4`, declared in `Replacement.Saclac.Artifact.retainedExternals`. the stock trace body at `0xf46c38`. the trace recorder is owned"
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1",
+          "kind": "retained-entry",
+          "symbols": [
+            "xm1_saclac_router_entry"
+          ],
+          "retained_targets": [
+            16018488
+          ],
+          "contract": "replacement/saclac/Replacement/Saclac/Artifact.hs",
+          "requirement": "the trace entry `0xf46c38` called through the literal word at `0xefcce4`, declared in `Replacement.Saclac.Artifact.retainedExternals`. the stock trace body at `0xf46c38`. the trace recorder is owned"
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1-lens-detect",
+          "kind": "retained-entry",
+          "symbols": [
+            "xm1_saclac_router_entry"
+          ],
+          "retained_targets": [
+            16018488
+          ],
+          "contract": "replacement/saclac/Replacement/Saclac/Artifact.hs",
+          "requirement": "the trace entry `0xf46c38` called through the literal word at `0xefcce4`, declared in `Replacement.Saclac.Artifact.retainedExternals`. the stock trace body at `0xf46c38`. the trace recorder is owned"
         }
       ],
       "predicates": {
@@ -109,6 +203,24 @@
       "evidence": [
         {
           "image": "//replacement/saclac:saclac-image",
+          "kind": "retained-entry",
+          "symbols": [
+            "xm1_saclac_dispatch_entry"
+          ],
+          "contract": "replacement/saclac/Replacement/Saclac/Artifact.hs",
+          "requirement": "stock action words and second-table words entered through `StockCodeWord` with r2 = the machine's table base word and r3 = the entered word, the values stock's dispatcher holds at `0xefcb20` and `0xefcb58`. the 813 distinct action words the cells reference, all image-5 code addresses, of which 701 are declared function starts and 112 are entries the decomp does not declare; no cell selects a second-table word; no entry reads r2, and 224 save r3 in a store-multiple prologue, the only r3 read the walk finds. every machine owned"
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1",
+          "kind": "retained-entry",
+          "symbols": [
+            "xm1_saclac_dispatch_entry"
+          ],
+          "contract": "replacement/saclac/Replacement/Saclac/Artifact.hs",
+          "requirement": "stock action words and second-table words entered through `StockCodeWord` with r2 = the machine's table base word and r3 = the entered word, the values stock's dispatcher holds at `0xefcb20` and `0xefcb58`. the 813 distinct action words the cells reference, all image-5 code addresses, of which 701 are declared function starts and 112 are entries the decomp does not declare; no cell selects a second-table word; no entry reads r2, and 224 save r3 in a store-multiple prologue, the only r3 read the walk finds. every machine owned"
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1-lens-detect",
           "kind": "retained-entry",
           "symbols": [
             "xm1_saclac_dispatch_entry"
@@ -2468,6 +2580,226 @@
           "retained_targets": [],
           "contract": "replacement/saclac/saclac.ld",
           "requirement": "The exact linked imports remain required by the current contiguous image. Caller closure, direct owned API migration and same-image comparison remain unestablished."
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1",
+          "kind": "retained-entry",
+          "symbols": [],
+          "retained_targets": [
+            6834440,
+            6834504,
+            6897100,
+            6979176,
+            7043104,
+            7479752,
+            7487228,
+            7487356,
+            7597460,
+            7603676,
+            7603856,
+            7604752,
+            7604788,
+            7604824,
+            7610452,
+            7610468,
+            7617992,
+            7626776,
+            7628668,
+            7628984,
+            7659636,
+            7660992,
+            7661128,
+            7666084,
+            7666220,
+            7694112,
+            7703656,
+            7710268,
+            7710412,
+            7726788,
+            7788792,
+            7788880,
+            7788984,
+            7789128,
+            7791792,
+            7797836,
+            12523568,
+            14041436,
+            14043200,
+            14043456,
+            14043472,
+            14043624,
+            14044716,
+            14046076,
+            14069272,
+            14069732,
+            14127480,
+            14127508,
+            14282912,
+            15567604,
+            15577180,
+            15579644,
+            15638548,
+            15650196,
+            15650268,
+            15684368,
+            15685480,
+            15686492,
+            15702808,
+            16688168,
+            16790708,
+            16795160,
+            16799488,
+            16802656,
+            16809184,
+            17060268,
+            17119340,
+            17119396,
+            17123024,
+            17123040,
+            17894020
+          ],
+          "contract": "replacement/saclac/saclac.ld",
+          "requirement": "The exact linked definite references of the C1 bank that no other C1 row declares (its constant-target dispatcher targets are in saclac-c1-dispatched-retained-targets) are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished."
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1",
+          "kind": "retained-import",
+          "symbols": [
+            "__saclac_runtime_create_task",
+            "__saclac_runtime_malloc",
+            "__saclac_runtime_stack_words",
+            "xm1_decoder_clock_give",
+            "xm1_decoder_clock_take",
+            "xm1_decoder_complete_entry",
+            "xm1_decoder_current_task",
+            "xm1_decoder_give",
+            "xm1_decoder_irq_attach",
+            "xm1_decoder_irq_detach",
+            "xm1_decoder_marker",
+            "xm1_decoder_progress_entry",
+            "xm1_decoder_route",
+            "xm1_decoder_take",
+            "xm1_kernel_console9",
+            "xm1_kernel_critical_enter",
+            "xm1_kernel_critical_exit",
+            "xm1_lower_read_clean_invalidate",
+            "xm1_lower_read_clock_mask",
+            "xm1_lower_read_clock_restore",
+            "xm1_stock_635944"
+          ],
+          "retained_targets": [],
+          "contract": "replacement/saclac/saclac.ld",
+          "requirement": "The exact linked imports remain required by the current contiguous image. Caller closure, direct owned API migration and same-image comparison remain unestablished."
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1-lens-detect",
+          "kind": "retained-entry",
+          "symbols": [],
+          "retained_targets": [
+            6834440,
+            6834504,
+            6897100,
+            6979176,
+            7043104,
+            7479752,
+            7487228,
+            7487356,
+            7597460,
+            7603676,
+            7603856,
+            7604752,
+            7604788,
+            7604824,
+            7610452,
+            7610468,
+            7617992,
+            7626776,
+            7628668,
+            7628984,
+            7659636,
+            7660992,
+            7661128,
+            7666084,
+            7666220,
+            7694112,
+            7703656,
+            7710268,
+            7710412,
+            7726788,
+            7788792,
+            7788880,
+            7788984,
+            7789128,
+            7791792,
+            7797836,
+            12523664,
+            14041436,
+            14043200,
+            14043456,
+            14043472,
+            14043624,
+            14044716,
+            14046076,
+            14069272,
+            14069732,
+            14127480,
+            14127508,
+            14282912,
+            15567604,
+            15577180,
+            15579644,
+            15638548,
+            15650196,
+            15650268,
+            15684368,
+            15685480,
+            15686492,
+            15702808,
+            16688168,
+            16790708,
+            16795160,
+            16799488,
+            16802656,
+            16809184,
+            17060268,
+            17119340,
+            17119396,
+            17123024,
+            17123040,
+            17894020
+          ],
+          "contract": "replacement/saclac/saclac.ld",
+          "requirement": "The exact linked definite references of the C1 bank that no other C1 row declares (its constant-target dispatcher targets are in saclac-c1-dispatched-retained-targets) are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished."
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1-lens-detect",
+          "kind": "retained-import",
+          "symbols": [
+            "__saclac_runtime_create_task",
+            "__saclac_runtime_malloc",
+            "__saclac_runtime_stack_words",
+            "xm1_decoder_clock_give",
+            "xm1_decoder_clock_take",
+            "xm1_decoder_complete_entry",
+            "xm1_decoder_current_task",
+            "xm1_decoder_give",
+            "xm1_decoder_irq_attach",
+            "xm1_decoder_irq_detach",
+            "xm1_decoder_marker",
+            "xm1_decoder_progress_entry",
+            "xm1_decoder_route",
+            "xm1_decoder_take",
+            "xm1_kernel_console9",
+            "xm1_kernel_critical_enter",
+            "xm1_kernel_critical_exit",
+            "xm1_lower_read_clean_invalidate",
+            "xm1_lower_read_clock_mask",
+            "xm1_lower_read_clock_restore",
+            "xm1_stock_635944"
+          ],
+          "retained_targets": [],
+          "contract": "replacement/saclac/saclac.ld",
+          "requirement": "The exact linked imports remain required by the current contiguous image. Caller closure, direct owned API migration and same-image comparison remain unestablished."
         }
       ],
       "predicates": {
@@ -2644,6 +2976,332 @@
           ],
           "contract": "replacement/saclac/saclac.ld",
           "requirement": "The exact linked exports remain required by the current contiguous image. Caller closure, direct owned API migration and same-image comparison remain unestablished."
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1",
+          "kind": "export",
+          "symbols": [
+            "XM1_DECODER_STATE",
+            "XM1_KERNEL_BOUNDARY",
+            "XM1_LENS_ABSENT_ONLY",
+            "XM1_SACLAC_CONSTRUCTOR_STACK",
+            "XM1_SACLAC_ROOT_STATISTICS_RESULTS",
+            "XM1_SACLAC_SELECTION_HALT",
+            "XM1_SACLAC_TASK_STACK",
+            "helper_observe",
+            "helper_release",
+            "helper_try",
+            "rb_call_preview_clear",
+            "xm1_c1_panic_record",
+            "xm1_decoder_complete",
+            "xm1_decoder_feed",
+            "xm1_decoder_finish",
+            "xm1_decoder_init",
+            "xm1_decoder_progress",
+            "xm1_kernel_enter_slot",
+            "xm1_kernel_enter_slot_untraced",
+            "xm1_power_cache_disable",
+            "xm1_power_cache_enable",
+            "xm1_power_command_diagnostic",
+            "xm1_power_current_task",
+            "xm1_power_dcache_clean_invalidate_all",
+            "xm1_power_dcache_clean_range",
+            "xm1_power_diagnostic_calendar_header",
+            "xm1_power_diagnostic_report_status",
+            "xm1_power_interrupt_lock",
+            "xm1_power_interrupt_unlock",
+            "xm1_power_record_helper_10029a8",
+            "xm1_power_record_helper_103b044",
+            "xm1_power_record_helper_10517f8",
+            "xm1_power_record_helper_69f8fc",
+            "xm1_power_record_helper_74e648",
+            "xm1_power_record_helper_74e718",
+            "xm1_power_record_helper_74eba8",
+            "xm1_power_record_helper_74f1ac",
+            "xm1_power_record_helper_74f3cc",
+            "xm1_power_record_helper_74fc64",
+            "xm1_power_record_helper_7503ec",
+            "xm1_power_record_helper_75060c",
+            "xm1_power_record_helper_750a4c",
+            "xm1_power_record_helper_751d3c",
+            "xm1_power_record_helper_752714",
+            "xm1_power_record_helper_752928",
+            "xm1_power_record_helper_753a10",
+            "xm1_power_record_helper_7557dc",
+            "xm1_power_record_helper_75587c",
+            "xm1_power_record_helper_755914",
+            "xm1_power_record_helper_7559bc",
+            "xm1_power_record_helper_755a5c",
+            "xm1_power_record_helper_755b0c",
+            "xm1_power_record_helper_755bac",
+            "xm1_power_record_helper_755c5c",
+            "xm1_power_record_helper_755cfc",
+            "xm1_power_record_helper_75624c",
+            "xm1_power_record_helper_7562e4",
+            "xm1_power_record_helper_7563d4",
+            "xm1_power_record_helper_75641c",
+            "xm1_power_record_helper_7564c0",
+            "xm1_power_record_helper_756550",
+            "xm1_power_record_helper_7565e0",
+            "xm1_power_record_helper_756670",
+            "xm1_power_record_helper_756734",
+            "xm1_power_record_helper_756754",
+            "xm1_power_record_helper_7582c0",
+            "xm1_power_record_helper_758578",
+            "xm1_power_record_helper_7588e8",
+            "xm1_power_record_helper_75ae3c",
+            "xm1_power_record_helper_75ae78",
+            "xm1_power_record_helper_75ae8c",
+            "xm1_power_record_helper_75af54",
+            "xm1_power_record_helper_75d490",
+            "xm1_power_record_helper_75e6f0",
+            "xm1_power_record_helper_76f394",
+            "xm1_power_record_helper_76f438",
+            "xm1_power_record_helper_efa028",
+            "xm1_power_record_helper_efab18",
+            "xm1_power_record_helper_efae88",
+            "xm1_power_record_helper_f15cbc",
+            "xm1_power_record_service_error",
+            "xm1_power_restore_irq",
+            "xm1_power_save_irq",
+            "xm1_power_semaphore_signal",
+            "xm1_power_semaphore_wait",
+            "xm1_power_service_error",
+            "xm1_power_service_post_trace",
+            "xm1_power_standby_task",
+            "xm1_power_task50_post",
+            "xm1_power_wait_current_any",
+            "xm1_power_whole_cache",
+            "xm1_rtos_global_lock_observe",
+            "xm1_rtos_global_lock_release",
+            "xm1_rtos_global_lock_try",
+            "xm1_rtos_own_first_slot_1618",
+            "xm1_rtos_own_first_slot_1618_body",
+            "xm1_rtos_own_first_slot_164",
+            "xm1_rtos_own_first_slot_168",
+            "xm1_saclac_check_stack_guard",
+            "xm1_saclac_client_call",
+            "xm1_saclac_create_task",
+            "xm1_saclac_driver",
+            "xm1_saclac_root_adjustment_synchronized",
+            "xm1_saclac_root_area_evaluated",
+            "xm1_saclac_root_area_refined",
+            "xm1_saclac_root_calculated",
+            "xm1_saclac_root_capture_first",
+            "xm1_saclac_root_capture_fourth",
+            "xm1_saclac_root_capture_lens_absolute",
+            "xm1_saclac_root_capture_lens_relative",
+            "xm1_saclac_root_capture_second",
+            "xm1_saclac_root_capture_statistics_setting",
+            "xm1_saclac_root_capture_statistics_setup",
+            "xm1_saclac_root_capture_third",
+            "xm1_saclac_root_command_28_finished",
+            "xm1_saclac_root_command_c_finished",
+            "xm1_saclac_root_exposure_corrected",
+            "xm1_saclac_root_exposure_evaluated",
+            "xm1_saclac_root_exposure_statistics",
+            "xm1_saclac_root_finish_lens_absolute",
+            "xm1_saclac_root_finish_lens_relative",
+            "xm1_saclac_root_image_finished",
+            "xm1_saclac_root_lens_corrected",
+            "xm1_saclac_root_lens_status",
+            "xm1_saclac_root_lens_synchronized",
+            "xm1_saclac_root_measurement_finished",
+            "xm1_saclac_root_measurement_ready",
+            "xm1_saclac_root_measurement_transferred",
+            "xm1_saclac_root_pipeline_commit_finished",
+            "xm1_saclac_root_pipeline_frame_finished",
+            "xm1_saclac_root_pipeline_gradation_calculated",
+            "xm1_saclac_root_pipeline_output_finished",
+            "xm1_saclac_root_pipeline_raw_calculated",
+            "xm1_saclac_root_pipeline_raw_checked",
+            "xm1_saclac_root_pipeline_statistics_committed",
+            "xm1_saclac_root_pipeline_statistics_finished",
+            "xm1_saclac_root_pipeline_statistics_progress",
+            "xm1_saclac_root_pipeline_tone_calculated",
+            "xm1_saclac_root_pipeline_tone_finished",
+            "xm1_saclac_root_pipeline_tone_progress",
+            "xm1_saclac_root_primary_complete",
+            "xm1_saclac_root_primary_delivery",
+            "xm1_saclac_root_primary_end",
+            "xm1_saclac_root_primary_notice",
+            "xm1_saclac_root_primary_output",
+            "xm1_saclac_root_primary_readout",
+            "xm1_saclac_root_primary_statistics_setting",
+            "xm1_saclac_root_round_auxiliary",
+            "xm1_saclac_root_round_search_mode",
+            "xm1_saclac_root_round_source",
+            "xm1_saclac_root_round_window",
+            "xm1_saclac_root_s1_result",
+            "xm1_saclac_root_snapshot_finished",
+            "xm1_saclac_root_subject_selected",
+            "xm1_trace_config"
+          ],
+          "contract": "replacement/saclac/saclac.ld",
+          "requirement": "The exact linked exports remain required by the C1 bank. In place of the bank's lens-safety marker it exports `XM1_LENS_ABSENT_ONLY` (lens-absent admission), and it adds the C1 hooks `xm1_trace_config` and `xm1_c1_panic_record` and the untraced slot entry `xm1_kernel_enter_slot_untraced`. Caller closure, direct owned API migration and same-image comparison remain unestablished."
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1-lens-detect",
+          "kind": "export",
+          "symbols": [
+            "XM1_DECODER_STATE",
+            "XM1_KERNEL_BOUNDARY",
+            "XM1_LENS_ABSENT_ONLY",
+            "XM1_SACLAC_CONSTRUCTOR_STACK",
+            "XM1_SACLAC_ROOT_STATISTICS_RESULTS",
+            "XM1_SACLAC_SELECTION_HALT",
+            "XM1_SACLAC_TASK_STACK",
+            "helper_observe",
+            "helper_release",
+            "helper_try",
+            "rb_call_preview_clear",
+            "xm1_c1_panic_record",
+            "xm1_decoder_complete",
+            "xm1_decoder_feed",
+            "xm1_decoder_finish",
+            "xm1_decoder_init",
+            "xm1_decoder_progress",
+            "xm1_kernel_enter_slot",
+            "xm1_kernel_enter_slot_untraced",
+            "xm1_power_cache_disable",
+            "xm1_power_cache_enable",
+            "xm1_power_command_diagnostic",
+            "xm1_power_current_task",
+            "xm1_power_dcache_clean_invalidate_all",
+            "xm1_power_dcache_clean_range",
+            "xm1_power_diagnostic_calendar_header",
+            "xm1_power_diagnostic_report_status",
+            "xm1_power_interrupt_lock",
+            "xm1_power_interrupt_unlock",
+            "xm1_power_record_helper_10029a8",
+            "xm1_power_record_helper_103b044",
+            "xm1_power_record_helper_10517f8",
+            "xm1_power_record_helper_69f8fc",
+            "xm1_power_record_helper_74e648",
+            "xm1_power_record_helper_74e718",
+            "xm1_power_record_helper_74eba8",
+            "xm1_power_record_helper_74f1ac",
+            "xm1_power_record_helper_74f3cc",
+            "xm1_power_record_helper_74fc64",
+            "xm1_power_record_helper_7503ec",
+            "xm1_power_record_helper_75060c",
+            "xm1_power_record_helper_750a4c",
+            "xm1_power_record_helper_751d3c",
+            "xm1_power_record_helper_752714",
+            "xm1_power_record_helper_752928",
+            "xm1_power_record_helper_753a10",
+            "xm1_power_record_helper_7557dc",
+            "xm1_power_record_helper_75587c",
+            "xm1_power_record_helper_755914",
+            "xm1_power_record_helper_7559bc",
+            "xm1_power_record_helper_755a5c",
+            "xm1_power_record_helper_755b0c",
+            "xm1_power_record_helper_755bac",
+            "xm1_power_record_helper_755c5c",
+            "xm1_power_record_helper_755cfc",
+            "xm1_power_record_helper_75624c",
+            "xm1_power_record_helper_7562e4",
+            "xm1_power_record_helper_7563d4",
+            "xm1_power_record_helper_75641c",
+            "xm1_power_record_helper_7564c0",
+            "xm1_power_record_helper_756550",
+            "xm1_power_record_helper_7565e0",
+            "xm1_power_record_helper_756670",
+            "xm1_power_record_helper_756734",
+            "xm1_power_record_helper_756754",
+            "xm1_power_record_helper_7582c0",
+            "xm1_power_record_helper_758578",
+            "xm1_power_record_helper_7588e8",
+            "xm1_power_record_helper_75ae3c",
+            "xm1_power_record_helper_75ae78",
+            "xm1_power_record_helper_75ae8c",
+            "xm1_power_record_helper_75af54",
+            "xm1_power_record_helper_75d490",
+            "xm1_power_record_helper_75e6f0",
+            "xm1_power_record_helper_76f394",
+            "xm1_power_record_helper_76f438",
+            "xm1_power_record_helper_efa028",
+            "xm1_power_record_helper_efab18",
+            "xm1_power_record_helper_efae88",
+            "xm1_power_record_helper_f15cbc",
+            "xm1_power_record_service_error",
+            "xm1_power_restore_irq",
+            "xm1_power_save_irq",
+            "xm1_power_semaphore_signal",
+            "xm1_power_semaphore_wait",
+            "xm1_power_service_error",
+            "xm1_power_service_post_trace",
+            "xm1_power_standby_task",
+            "xm1_power_task50_post",
+            "xm1_power_wait_current_any",
+            "xm1_power_whole_cache",
+            "xm1_rtos_global_lock_observe",
+            "xm1_rtos_global_lock_release",
+            "xm1_rtos_global_lock_try",
+            "xm1_rtos_own_first_slot_1618",
+            "xm1_rtos_own_first_slot_1618_body",
+            "xm1_rtos_own_first_slot_164",
+            "xm1_rtos_own_first_slot_168",
+            "xm1_saclac_check_stack_guard",
+            "xm1_saclac_client_call",
+            "xm1_saclac_create_task",
+            "xm1_saclac_driver",
+            "xm1_saclac_root_adjustment_synchronized",
+            "xm1_saclac_root_area_evaluated",
+            "xm1_saclac_root_area_refined",
+            "xm1_saclac_root_calculated",
+            "xm1_saclac_root_capture_first",
+            "xm1_saclac_root_capture_fourth",
+            "xm1_saclac_root_capture_lens_absolute",
+            "xm1_saclac_root_capture_lens_relative",
+            "xm1_saclac_root_capture_second",
+            "xm1_saclac_root_capture_statistics_setting",
+            "xm1_saclac_root_capture_statistics_setup",
+            "xm1_saclac_root_capture_third",
+            "xm1_saclac_root_command_28_finished",
+            "xm1_saclac_root_command_c_finished",
+            "xm1_saclac_root_exposure_corrected",
+            "xm1_saclac_root_exposure_evaluated",
+            "xm1_saclac_root_exposure_statistics",
+            "xm1_saclac_root_finish_lens_absolute",
+            "xm1_saclac_root_finish_lens_relative",
+            "xm1_saclac_root_image_finished",
+            "xm1_saclac_root_lens_corrected",
+            "xm1_saclac_root_lens_status",
+            "xm1_saclac_root_lens_synchronized",
+            "xm1_saclac_root_measurement_finished",
+            "xm1_saclac_root_measurement_ready",
+            "xm1_saclac_root_measurement_transferred",
+            "xm1_saclac_root_pipeline_commit_finished",
+            "xm1_saclac_root_pipeline_frame_finished",
+            "xm1_saclac_root_pipeline_gradation_calculated",
+            "xm1_saclac_root_pipeline_output_finished",
+            "xm1_saclac_root_pipeline_raw_calculated",
+            "xm1_saclac_root_pipeline_raw_checked",
+            "xm1_saclac_root_pipeline_statistics_committed",
+            "xm1_saclac_root_pipeline_statistics_finished",
+            "xm1_saclac_root_pipeline_statistics_progress",
+            "xm1_saclac_root_pipeline_tone_calculated",
+            "xm1_saclac_root_pipeline_tone_finished",
+            "xm1_saclac_root_pipeline_tone_progress",
+            "xm1_saclac_root_primary_complete",
+            "xm1_saclac_root_primary_delivery",
+            "xm1_saclac_root_primary_end",
+            "xm1_saclac_root_primary_notice",
+            "xm1_saclac_root_primary_output",
+            "xm1_saclac_root_primary_readout",
+            "xm1_saclac_root_primary_statistics_setting",
+            "xm1_saclac_root_round_auxiliary",
+            "xm1_saclac_root_round_search_mode",
+            "xm1_saclac_root_round_source",
+            "xm1_saclac_root_round_window",
+            "xm1_saclac_root_s1_result",
+            "xm1_saclac_root_snapshot_finished",
+            "xm1_saclac_root_subject_selected",
+            "xm1_trace_config"
+          ],
+          "contract": "replacement/saclac/saclac.ld",
+          "requirement": "The exact linked exports remain required by the C1 bank. In place of the bank's lens-safety marker it exports `XM1_LENS_ABSENT_ONLY` (lens-absent admission), and it adds the C1 hooks `xm1_trace_config` and `xm1_c1_panic_record` and the untraced slot entry `xm1_kernel_enter_slot_untraced`. Caller closure, direct owned API migration and same-image comparison remain unestablished."
         }
       ],
       "predicates": {
@@ -2663,6 +3321,34 @@
       "evidence": [
         {
           "image": "//replacement/saclac:saclac-image",
+          "kind": "publication",
+          "symbols": [
+            "__fixed_body_end",
+            "__fixed_body_start",
+            "__fixed_bss_end",
+            "__fixed_bss_start",
+            "__power_cpu_end",
+            "__power_cpu_start"
+          ],
+          "contract": "replacement/saclac/saclac.ld",
+          "requirement": "The exact global STT_NOTYPE entry and layout labels remain published by this linked image. Untyped symbols are not exempt from family accounting."
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1",
+          "kind": "publication",
+          "symbols": [
+            "__fixed_body_end",
+            "__fixed_body_start",
+            "__fixed_bss_end",
+            "__fixed_bss_start",
+            "__power_cpu_end",
+            "__power_cpu_start"
+          ],
+          "contract": "replacement/saclac/saclac.ld",
+          "requirement": "The exact global STT_NOTYPE entry and layout labels remain published by this linked image. Untyped symbols are not exempt from family accounting."
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1-lens-detect",
           "kind": "publication",
           "symbols": [
             "__fixed_body_end",
@@ -2702,6 +3388,44 @@
         },
         {
           "image": "//replacement/saclac:saclac-image",
+          "kind": "export",
+          "symbols": [
+            "rb_heap_halt_record"
+          ],
+          "contract": "replacement/saclac/saclac.ld",
+          "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished.",
+          "retained_targets": []
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1",
+          "kind": "publication",
+          "symbols": [
+            "xm1_saclac_heap_extend"
+          ],
+          "contract": "replacement/saclac/saclac.ld",
+          "requirement": "the image-4 branch at `0x72b110` to `xm1_saclac_heap_extend`. newlib malloc's heap extension and trim calls. the general heap is owned with its ceiling at `imageBase`. Caller closure, direct owned API use and same-image comparison remain unestablished."
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1",
+          "kind": "export",
+          "symbols": [
+            "rb_heap_halt_record"
+          ],
+          "contract": "replacement/saclac/saclac.ld",
+          "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished.",
+          "retained_targets": []
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1-lens-detect",
+          "kind": "publication",
+          "symbols": [
+            "xm1_saclac_heap_extend"
+          ],
+          "contract": "replacement/saclac/saclac.ld",
+          "requirement": "the image-4 branch at `0x72b110` to `xm1_saclac_heap_extend`. newlib malloc's heap extension and trim calls. the general heap is owned with its ceiling at `imageBase`. Caller closure, direct owned API use and same-image comparison remain unestablished."
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1-lens-detect",
           "kind": "export",
           "symbols": [
             "rb_heap_halt_record"
@@ -3348,6 +4072,2298 @@
               "site": "0x00bb8554",
               "word": "0xebfd6ec1",
               "reading": "first reading from the bytes: join of a literal, a return value and field +0x20 of r0 (root_ports reply)"
+            }
+          ]
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "saclac-c1-dispatched-retained-targets",
+      "shim": "Stock entries the C1 banks call through their owned dispatchers (Machine::enter and its forwarders, and the telemetry wrappers C1 links out of line), with each dispatcher's class",
+      "kind": "trampoline into retained stock",
+      "other_side": "the stock functions listed in replacement/stock-entries.json, entered through the C1 banks' dispatchers",
+      "owned": "no",
+      "removal": "every listed stock entry has an owned typed replacement and both sides are compared in the same image",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/saclac:saclac-image-c1",
+          "kind": "retained-entry",
+          "symbols": [],
+          "retained_targets": [
+            6583372,
+            6592556,
+            6676328,
+            6676680,
+            6681560,
+            6681884,
+            6683080,
+            6683828,
+            6684016,
+            6684736,
+            6685484,
+            6886312,
+            6887708,
+            6889332,
+            6889872,
+            6890448,
+            6891232,
+            6892168,
+            6892428,
+            6892776,
+            6893076,
+            6894124,
+            6894480,
+            6894812,
+            6896364,
+            6938876,
+            6938952,
+            6945020,
+            6946832,
+            6979040,
+            7043120,
+            7043136,
+            7097324,
+            7203592,
+            7222272,
+            7222408,
+            7222772,
+            7223108,
+            7223372,
+            7224076,
+            7343320,
+            7343392,
+            7404392,
+            7404540,
+            7456328,
+            7456604,
+            7456700,
+            7457080,
+            7485972,
+            7488424,
+            7489452,
+            7489908,
+            7490264,
+            7491336,
+            7495980,
+            7505708,
+            7554368,
+            7554716,
+            7574924,
+            7603076,
+            7603204,
+            7603308,
+            7604144,
+            7604252,
+            7604360,
+            7604952,
+            7605016,
+            7605120,
+            7605204,
+            7605308,
+            7605444,
+            7605496,
+            7605564,
+            7605584,
+            7605820,
+            7605876,
+            7606724,
+            7607308,
+            7610504,
+            7610520,
+            7610684,
+            7610708,
+            7610960,
+            7610976,
+            7613036,
+            7621352,
+            7621704,
+            7626836,
+            7627040,
+            7627176,
+            7627496,
+            7630024,
+            7630188,
+            7631180,
+            7631620,
+            7631880,
+            7633580,
+            7635864,
+            7636784,
+            7637016,
+            7637132,
+            7639636,
+            7640188,
+            7641312,
+            7641504,
+            7642084,
+            7642688,
+            7644992,
+            7647324,
+            7650660,
+            7652712,
+            7666788,
+            7668716,
+            7668852,
+            7726808,
+            7726832,
+            7726852,
+            7768864,
+            7780532,
+            7788968,
+            7789000,
+            7789036,
+            7789112,
+            7789188,
+            7789476,
+            7789492,
+            7795520,
+            7795552,
+            7795604,
+            7796188,
+            7797588,
+            7797676,
+            7810856,
+            8996728,
+            14015720,
+            14016468,
+            14016760,
+            14042148,
+            14043136,
+            14043412,
+            14043572,
+            14043996,
+            14046184,
+            14046236,
+            14046500,
+            14046708,
+            14046892,
+            14047132,
+            14047284,
+            14047392,
+            14047676,
+            14048484,
+            14048912,
+            14049000,
+            14049172,
+            14049532,
+            14049952,
+            14050272,
+            14070776,
+            14122876,
+            14122988,
+            14123100,
+            14123120,
+            14124012,
+            14124296,
+            14124344,
+            14124456,
+            14124512,
+            14124640,
+            14124716,
+            14124984,
+            14125676,
+            14125696,
+            14125808,
+            14126520,
+            14126828,
+            14126976,
+            14127004,
+            14127032,
+            14127352,
+            14127372,
+            14127404,
+            14127844,
+            14127876,
+            14127908,
+            14127940,
+            14282556,
+            14284036,
+            14286824,
+            14287708,
+            14289396,
+            14289584,
+            14293836,
+            14294344,
+            14334208,
+            15576712,
+            15577260,
+            15579768,
+            15634032,
+            15635172,
+            15636464,
+            15636776,
+            15636844,
+            15636976,
+            15637168,
+            15649984,
+            15651800,
+            15654020,
+            15654728,
+            15655444,
+            15676468,
+            15679236,
+            15680116,
+            15682548,
+            15683528,
+            15683544,
+            15683984,
+            15684860,
+            15685324,
+            15686980,
+            15692772,
+            15692860,
+            15692972,
+            15693028,
+            16018464,
+            16027252,
+            16027420,
+            16027476,
+            16064620,
+            16219276,
+            16219896,
+            16221432,
+            16223524,
+            16410932,
+            16415672,
+            16458808,
+            16459164,
+            16459428,
+            16459740,
+            16688152,
+            16689052,
+            16689068,
+            16689084,
+            16689100,
+            16689868,
+            16689884,
+            16696468,
+            16697732,
+            16764880,
+            16796896,
+            16796932,
+            16797032,
+            16801272,
+            16801632,
+            16801792,
+            16802284,
+            16809540,
+            17012096,
+            17012240,
+            17109224,
+            17109708,
+            17110944,
+            17119428,
+            17212144,
+            17893656
+          ],
+          "contract": "replacement/stock-entries.json",
+          "requirement": "Each target is a constant the image's constant-target dispatcher or kernel-slot calls carry, or a member of a site exception's target set at a dispatcher call or an opaque transfer, and no other C1 row declares (C1 inventory, C1Row runs under private-data/scratch/C1Bind). Outside the image, the range rule requires each to be a verified entry of replacement/stock-entries.json: the start of its x70view c44204c8c1 function-range row with the row's bytes in the pinned images; shim-check refuses a traced call passing fewer stack words than its entry reads. Word counts come from the source: StockTaskEntry::call passes 1, call3, StockCodeWord::call, statistics::levels and xm1_kernel_enter_slot_untraced 3, the StockScanLibrary closure 2 and StockPorts::enter 4. The C1 telemetry links its entry wrappers (call3, the entry! closures, StockTaskEntry::call, StockCodeWord::call and the kernel's counted slot entries) out of line, so calls the bank makes directly reach stock through these dispatchers. Site exceptions carry a first reading of each target's source from the bytes; a join site's reading lists the constants it hides. The per-site trace-back and the kernel-slot content check are owed on #117.",
+          "dispatchers": [
+            {
+              "symbol": "_RINvMs2_NtNtCsjw6Ar5Xz5I4_4core3fmt8buildersNtB6_10DebugTuple10field_withNCNvB2_5field0EBa_",
+              "register": 2,
+              "class": "owned-target"
+            },
+            {
+              "symbol": "_RINvNtCsaIjtcu5l7Aa_26xm1_saclac_search_bindings5stock4callNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestECsdKWFKxhINoS_15xm1_saclac_root",
+              "register": 0,
+              "class": "constant-target"
+            },
+            {
+              "symbol": "_RINvNtCsdKWFKxhINoS_15xm1_saclac_root13capture_gains12gain_tripletNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestEB4_",
+              "register": 1,
+              "class": "constant-target"
+            },
+            {
+              "symbol": "_RINvNtCslFoJdAgYj1v_16xm1_file_service5paths11cancellableNtNtB4_11stock_paths10StockPathsEB4_",
+              "register": 2,
+              "class": "owned-target"
+            },
+            {
+              "symbol": "_RINvNtCslFoJdAgYj1v_16xm1_file_service5paths6finishNtNtB4_11stock_paths10StockPathsEB4_",
+              "register": 1,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "caller": "xm1_file_service_attribute_set_worker",
+                  "register": 0,
+                  "path": [
+                    8,
+                    0
+                  ]
+                },
+                {
+                  "caller": "xm1_file_service_filename_set_worker",
+                  "register": 0,
+                  "path": [
+                    8,
+                    0
+                  ]
+                }
+              ]
+            },
+            {
+              "symbol": "_RINvNtCslFoJdAgYj1v_16xm1_file_service6counts8completeNtNtB4_12stock_counts11StockCountsEB4_",
+              "register": 1,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "caller": "xm1_file_service_file_counts_worker",
+                  "register": 0,
+                  "path": [
+                    8,
+                    0
+                  ]
+                },
+                {
+                  "caller": "xm1_file_service_file_position_worker",
+                  "register": 0,
+                  "path": [
+                    8,
+                    0
+                  ]
+                }
+              ]
+            },
+            {
+              "symbol": "_RINvNtCslFoJdAgYj1v_16xm1_file_service6search6finishNtNtB4_12stock_search11StockSearchEB4_",
+              "register": 1,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "caller": "xm1_file_service_find_first_entry_worker",
+                  "register": 0,
+                  "path": [
+                    8,
+                    0
+                  ]
+                },
+                {
+                  "caller": "xm1_file_service_find_first_worker",
+                  "register": 0,
+                  "path": [
+                    8,
+                    0
+                  ]
+                },
+                {
+                  "caller": "xm1_file_service_find_next_entry_worker",
+                  "register": 0,
+                  "path": [
+                    8,
+                    0
+                  ]
+                },
+                {
+                  "caller": "xm1_file_service_find_next_worker",
+                  "register": 0,
+                  "path": [
+                    8,
+                    0
+                  ]
+                }
+              ]
+            },
+            {
+              "symbol": "_RINvNtNtCsdKWFKxhINoS_15xm1_saclac_root5stock11acquisition5enterNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestEB6_",
+              "register": 0,
+              "class": "constant-target"
+            },
+            {
+              "symbol": "_RINvNtNtCsdKWFKxhINoS_15xm1_saclac_root5stock17geometry_services9rectangleNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestEB6_",
+              "register": 1,
+              "class": "constant-target"
+            },
+            {
+              "symbol": "_RNCNvXs8_NtCslAcvdY2SyaO_17xm1_saclac_config5stockNtB7_16StockScanLibraryINtNtB9_4scan11ScanLibraryNtB7_15StockScanBlocksE5apply0B9_",
+              "register": 2,
+              "class": "constant-target",
+              "words": {
+                "fixed": 2
+              }
+            },
+            {
+              "symbol": "_RNvMNtCsaIjtcu5l7Aa_26xm1_saclac_search_bindings5portsINtB4_7SessionNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestNtNtCs5kAHsEiqitj_26xm1_saclac_profile_records5stock11StockMemoryNtB1T_5StockINtNtCsdKWFKxhINoS_15xm1_saclac_root13peer_services5PeersB14_NtNtCsjPY53278zkB_10xm1_kernel10slot_table9SlotTableINtNtCs1U3PIwajLf0_16xm1_saclac_peers8lensless14LenslessAccessINtB4Y_14StockLensWordsB14_EEEE5enterB3b_",
+              "register": 1,
+              "class": "constant-target"
+            },
+            {
+              "symbol": "_RNvMNtNtCsjPY53278zkB_10xm1_kernel10slot_table4taskNtB2_14StockTaskEntry4call",
+              "register": 0,
+              "class": "constant-target",
+              "words": {
+                "fixed": 1
+              }
+            },
+            {
+              "symbol": "_RNvMNtNtCsjPY53278zkB_10xm1_kernel10slot_table8messagesNtB2_13StockCodeWord4call",
+              "register": 0,
+              "class": "kernel-slot",
+              "words": {
+                "fixed": 3
+              },
+              "content_check": "owed: enumerate the slot writers and require in-image or verified stock values (#117)"
+            },
+            {
+              "symbol": "_RNvMs0_NtNtCsbHM9ifSs3iD_23xm1_saclac_focus_search8contrast11peak_searchNtB5_6Series5taken",
+              "register": 1,
+              "class": "owned-target"
+            },
+            {
+              "symbol": "_RNvMs0_NtNtCsbHM9ifSs3iD_23xm1_saclac_focus_search8contrast11peak_searchNtB5_6Series6newest",
+              "register": 1,
+              "class": "owned-target"
+            },
+            {
+              "symbol": "_RNvNtCs5dX5h91vudr_10xm1_saclac5stock5call3",
+              "register": 0,
+              "class": "constant-target",
+              "words": {
+                "fixed": 3
+              }
+            },
+            {
+              "symbol": "_RNvNtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock10statistics6levels",
+              "register": 1,
+              "class": "constant-target",
+              "words": {
+                "fixed": 3
+              }
+            },
+            {
+              "symbol": "_RNvNtNtCsjPY53278zkB_10xm1_kernel10slot_table2c13raw",
+              "register": 0,
+              "class": "kernel-slot",
+              "content_check": "owed: enumerate the slot writers and require in-image or verified stock values (#117)"
+            },
+            {
+              "symbol": "_RNvXNtCs8VxUP7rHAIU_17xm1_saclac_shared5stockNtB2_5GuestNtB2_7Machine12enter_client",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": []
+            },
+            {
+              "symbol": "_RNvXNtCs8VxUP7rHAIU_17xm1_saclac_shared5stockNtB2_5GuestNtB2_7Machine5enter",
+              "register": 0,
+              "class": "constant-target",
+              "words": {
+                "register": 2
+              }
+            },
+            {
+              "symbol": "_RNvXNtCsjPY53278zkB_10xm1_kernel10slot_tableNtB2_10StockGuestNtB2_5Guest13enter_counted",
+              "register": 0,
+              "class": "kernel-slot",
+              "content_check": "owed: enumerate the slot writers and require in-image or verified stock values (#117)"
+            },
+            {
+              "symbol": "_RNvXNtCsjPY53278zkB_10xm1_kernel10slot_tableNtB2_10StockGuestNtB2_5Guest5enter",
+              "register": 0,
+              "class": "kernel-slot",
+              "content_check": "owed: enumerate the slot writers and require in-image or verified stock values (#117)"
+            },
+            {
+              "symbol": "_RNvXs2_NtCs5dX5h91vudr_10xm1_saclac5stockNtB5_10StockPortsNtNtB7_6engine5Ports5enter",
+              "register": 0,
+              "class": "stock-callback",
+              "words": {
+                "fixed": 4
+              },
+              "provenance": [
+                {
+                  "table": "0x00f133ec",
+                  "levels": 2
+                },
+                {
+                  "table": "0x00f12074",
+                  "levels": 2
+                }
+              ]
+            },
+            {
+              "symbol": "_RNvXs2_NtCs8VxUP7rHAIU_17xm1_saclac_shared5stockINtB5_5StockNtB5_5GuestENtNtB7_8commands7Clients5enterCsdKWFKxhINoS_15xm1_saclac_root",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": []
+            },
+            {
+              "symbol": "_RNvXs_NtCsdKWFKxhINoS_15xm1_saclac_root18controller_repliesINtB4_7ClientsNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestENtNtCsdzCypa939IH_22xm1_saclac_controllers7replies7Clients5enterB6_",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": []
+            },
+            {
+              "symbol": "_RNvYNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestNtB4_7Machine10enter_withCsdKWFKxhINoS_15xm1_saclac_root",
+              "register": 0,
+              "class": "constant-target"
+            },
+            {
+              "symbol": "rb_modal_call",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "table": "0x00cfe2a8",
+                  "levels": 2
+                },
+                {
+                  "table": "0x00d0013c",
+                  "levels": 2
+                }
+              ]
+            },
+            {
+              "symbol": "xm1_file_service_close",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "entry": "xm1_file_service_close",
+                  "register": 0
+                },
+                {
+                  "null": true
+                }
+              ]
+            },
+            {
+              "symbol": "xm1_file_service_close_async",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "entry": "xm1_file_service_close_async",
+                  "register": 0
+                }
+              ]
+            },
+            {
+              "symbol": "xm1_file_service_entry_close",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "entry": "xm1_file_service_entry_close",
+                  "register": 0
+                }
+              ]
+            },
+            {
+              "symbol": "xm1_file_service_entry_close_async",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "entry": "xm1_file_service_entry_close_async",
+                  "register": 0
+                }
+              ]
+            },
+            {
+              "symbol": "xm1_file_service_entry_open",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "entry": "xm1_file_service_entry_open",
+                  "register": 0
+                }
+              ]
+            },
+            {
+              "symbol": "xm1_file_service_entry_open_async",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "entry": "xm1_file_service_entry_open_async",
+                  "register": 0
+                }
+              ]
+            },
+            {
+              "symbol": "xm1_file_service_entry_open_unflagged",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "entry": "xm1_file_service_entry_open_unflagged",
+                  "register": 0
+                }
+              ]
+            },
+            {
+              "symbol": "xm1_file_service_entry_read",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "entry": "xm1_file_service_entry_read",
+                  "register": 0
+                }
+              ]
+            },
+            {
+              "symbol": "xm1_file_service_entry_read_async",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "entry": "xm1_file_service_entry_read_async",
+                  "register": 0
+                }
+              ]
+            },
+            {
+              "symbol": "xm1_file_service_entry_write",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "entry": "xm1_file_service_entry_write",
+                  "register": 0
+                }
+              ]
+            },
+            {
+              "symbol": "xm1_file_service_entry_write_async",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "entry": "xm1_file_service_entry_write_async",
+                  "register": 0
+                }
+              ]
+            },
+            {
+              "symbol": "xm1_file_service_open",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "entry": "xm1_file_service_open",
+                  "register": 0
+                },
+                {
+                  "null": true
+                }
+              ]
+            },
+            {
+              "symbol": "xm1_file_service_open_async",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "entry": "xm1_file_service_open_async",
+                  "register": 0
+                }
+              ]
+            },
+            {
+              "symbol": "xm1_file_service_open_unflagged",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "entry": "xm1_file_service_open_unflagged",
+                  "register": 0
+                }
+              ]
+            },
+            {
+              "symbol": "xm1_file_service_read",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "entry": "xm1_file_service_read",
+                  "register": 0
+                },
+                {
+                  "null": true
+                }
+              ]
+            },
+            {
+              "symbol": "xm1_file_service_read_async",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "entry": "xm1_file_service_read_async",
+                  "register": 0
+                }
+              ]
+            },
+            {
+              "symbol": "xm1_file_service_write",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "entry": "xm1_file_service_write",
+                  "register": 0
+                },
+                {
+                  "null": true
+                }
+              ]
+            },
+            {
+              "symbol": "xm1_file_service_write_async",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "entry": "xm1_file_service_write_async",
+                  "register": 0
+                }
+              ]
+            },
+            {
+              "symbol": "xm1_kernel_enter_slot",
+              "register": 0,
+              "class": "kernel-slot",
+              "words": {
+                "fixed": 3
+              },
+              "content_check": "owed: enumerate the slot writers and require in-image or verified stock values (#117)"
+            },
+            {
+              "symbol": "xm1_kernel_enter_slot_untraced",
+              "register": 0,
+              "class": "kernel-slot",
+              "words": {
+                "fixed": 3
+              },
+              "content_check": "owed: enumerate the slot writers and require in-image or verified stock values (#117)"
+            },
+            {
+              "symbol": "xm1_loading_legacy_request",
+              "register": 1,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "entry": "xm1_loading_legacy_request",
+                  "register": 1
+                }
+              ]
+            },
+            {
+              "symbol": "xm1_saclac_client_call",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "entry": "xm1_saclac_client_call",
+                  "register": 0
+                }
+              ]
+            }
+          ],
+          "site_exceptions": [
+            {
+              "site": "0x00ac25cc",
+              "word": "0xeb000002",
+              "reading": "first reading from the bytes: the dyn Debug fmt slot (+12) of the vtable each caller of debug_tuple_field1_finish stores as stack argument 0: 0x00bcd838, 0x00bcd3e8, 0x00bc0c80, 0x00bce5b8, 0x00bcd728, 0x00bcd468, 0x00bcd374, 0x00bce3ec, and in PeerError's Debug fmt 0x00bce3a4 or 0x00bce3c8 under complementary conditions the walk does not split (core::fmt)",
+              "table": [
+                "0x00bcd844",
+                "0x00bcd3f4",
+                "0x00bc0c8c",
+                "0x00bce5c4",
+                "0x00bcd734",
+                "0x00bcd474",
+                "0x00bcd380",
+                "0x00bce3f8",
+                "0x00bce3b0",
+                "0x00bce3d4"
+              ]
+            },
+            {
+              "site": "0x00ad7884",
+              "word": "0xe12fff36",
+              "reading": "first reading from the bytes: fs_write_volume_pages 0x00700d20 or fs_read_volume_pages 0x00700cd8, two literals chosen by the direction (file_service media_io::transfer)",
+              "targets": [
+                "0x00700cd8",
+                "0x00700d20"
+              ]
+            },
+            {
+              "site": "0x00af6fd0",
+              "word": "0xe12fff11",
+              "reading": "first reading from the bytes: header_byte's five-way choice of the entry it tail-transfers to, 0x0074e648, 0x0074f9a4, 0x0074f9a4 plus 136 and plus 704, and 0x007503ec, with the trace's retained enter between the choice and the transfer (profile_records StockEntries::header_byte)",
+              "targets": [
+                "0x0074e648",
+                "0x0074f9a4",
+                "0x0074fa2c",
+                "0x0074fc64",
+                "0x007503ec"
+              ]
+            },
+            {
+              "site": "0x00b036c4",
+              "word": "0xe12fff35",
+              "reading": "first reading from the bytes: the literal 0x00744ae8, or 0x00746018 when the kind is 9, with c1_entered between the choice and the call (shot_finish)",
+              "targets": [
+                "0x00744ae8",
+                "0x00746018"
+              ]
+            },
+            {
+              "site": "0x00b0b258",
+              "word": "0xeb00010e",
+              "reading": "first reading from the bytes: r5 = the return value of an owned call, tested nonzero and kept across calls (controller_replies scalar_reply)"
+            },
+            {
+              "site": "0x00b0b3b0",
+              "word": "0xeb000075",
+              "reading": "first reading from the bytes: r7 = the second word returned by the owned Commands::callback, kept across calls (commands reply_autofocus_lens)"
+            },
+            {
+              "site": "0x00b0b3f0",
+              "word": "0xe12fff34",
+              "reading": "first reading from the bytes: the literal 0x0076d9a8 plus 0, 144 or 508 by the probe kind, with c1_entered between the choice and the call (shared LensControl::probe)",
+              "targets": [
+                "0x0076d9a8",
+                "0x0076da38",
+                "0x0076dba4"
+              ]
+            },
+            {
+              "site": "0x00b0c65c",
+              "word": "0xebffb062",
+              "reading": "first reading from the bytes: the entry word of the 8-byte records of a stack table the loop indexes, filled with 0x00fb2438, 0x00fb259c, 0x00fb26a4 and 0x00fb27dc (calc scene_recognition vote)",
+              "targets": [
+                "0x00fb2438",
+                "0x00fb259c",
+                "0x00fb26a4",
+                "0x00fb27dc"
+              ],
+              "base_sites": [
+                "0x00b15054"
+              ]
+            },
+            {
+              "site": "0x00b0e30c",
+              "word": "0xebffa936",
+              "reading": "first reading from the bytes: the return value of Services::shared, a services-table lookup, tested nonzero (calc scene_recognition publish_live)"
+            },
+            {
+              "site": "0x00b18e60",
+              "word": "0xebff7e61",
+              "reading": "first reading from the bytes: 0x0074140c (a literal-pool word plus 584), spilled to the stack before the loop and reloaded after calls given stack addresses (shot_sequence shot_ports)",
+              "targets": [
+                "0x0074140c"
+              ],
+              "base_sites": [
+                "0x00b21a2c"
+              ]
+            },
+            {
+              "site": "0x00b1a604",
+              "word": "0xebff7878",
+              "reading": "first reading from the bytes: 0x0071c938 or 0x0071c7bc (a literal-pool word plus 476 or 96) on the two arms meeting at the call, which the walk's state limit meets into an unknown (shot_sequence shot_ports)",
+              "targets": [
+                "0x0071c7bc",
+                "0x0071c938"
+              ]
+            },
+            {
+              "site": "0x00b24090",
+              "word": "0xe12fff36",
+              "reading": "first reading from the bytes: the literal 0x0069e0fc plus 76, or 0x0069e0fc when r1 is nonzero, with c1_entered between the choice and the call (shot_capture_platform monitor_device_commands)",
+              "targets": [
+                "0x0069e0fc",
+                "0x0069e148"
+              ]
+            },
+            {
+              "site": "0x00b29644",
+              "word": "0xebff3c68",
+              "reading": "first reading from the bytes: r10 = the return value of Services::shared, tested nonzero and kept across calls (shot_sequence record_load::load)"
+            },
+            {
+              "site": "0x00b37904",
+              "word": "0xebff03b8",
+              "reading": "first reading from the bytes: the return value of the geometry memory's owned lookup, tested nonzero (profile_geometry lifecycle)"
+            },
+            {
+              "site": "0x00b3d1f0",
+              "word": "0xebfeed7d",
+              "reading": "first reading from the bytes: word +4 of the 8-byte Option record the scan's filter yields from the read-only table 0x00bce12c (records with tag 1: 0x006913a8, 0x0069191c, 0x00691f74, 0x00692190, 0x006923d0, 0x006926e0, 0x00692a88, 0x00692b8c, 0x00692ce8, 0x00692e14, 0x0069322c, 0x00693390, 0x006934dc, 0x00693aec), loaded at a run-time index (profile_geometry scan)",
+              "targets": [
+                "0x006913a8",
+                "0x0069191c",
+                "0x00691f74",
+                "0x00692190",
+                "0x006923d0",
+                "0x006926e0",
+                "0x00692a88",
+                "0x00692b8c",
+                "0x00692ce8",
+                "0x00692e14",
+                "0x0069322c",
+                "0x00693390",
+                "0x006934dc",
+                "0x00693aec"
+              ],
+              "base_sites": [
+                "0x00b461f4"
+              ]
+            },
+            {
+              "site": "0x00b3eff4",
+              "word": "0xebfee5e0",
+              "reading": "first reading from the bytes: an exact constant on each of the five paths meeting at the call, 0x0065f3d8, 0x0065f51c, 0x0065f9c8, 0x0065fd70, 0x00660040 and 0x0066032c, which the walk's state limit meets with an unknown (root stages)",
+              "targets": [
+                "0x0065f3d8",
+                "0x0065f51c",
+                "0x0065f9c8",
+                "0x0065fd70",
+                "0x00660040",
+                "0x0066032c"
+              ],
+              "base_sites": [
+                "0x00b47fc8"
+              ]
+            },
+            {
+              "site": "0x00b420c0",
+              "word": "0xebfed9c9",
+              "reading": "first reading from the bytes: an exact constant on each of the 27 arms of the scan kind's switch that call, more arms than the walk's eight states (root geometry set_scan)",
+              "targets": [
+                "0x00d77f7c",
+                "0x00d77fec",
+                "0x00d7805c",
+                "0x00d78070",
+                "0x00d783ec",
+                "0x00d78508",
+                "0x00d78538",
+                "0x00d785a8",
+                "0x00d785e0",
+                "0x00d78660",
+                "0x00d786ac",
+                "0x00d787b8",
+                "0x00d78a6c",
+                "0x00d78a80",
+                "0x00d78af0",
+                "0x00d78db8",
+                "0x00d78eec",
+                "0x00d78f80",
+                "0x00d78f9c",
+                "0x00d78fb8",
+                "0x00d790f8",
+                "0x00d7910c",
+                "0x00d7912c",
+                "0x00d792e4",
+                "0x00d79304",
+                "0x00d79324",
+                "0x00d79344"
+              ],
+              "base_sites": [
+                "0x00b4b088"
+              ]
+            },
+            {
+              "site": "0x00b42718",
+              "word": "0xebfeac6b",
+              "reading": "first reading from the bytes: a word of the six-word stack array the Seventeenth part's loop indexes: 0x00d659bc, 0x00d65ce4, 0x00d65e90, 0x00d65ee8, 0x00d65f94 and 0x00d660fc (config StockScanLibrary::apply)",
+              "targets": [
+                "0x00d659bc",
+                "0x00d65ce4",
+                "0x00d65e90",
+                "0x00d65ee8",
+                "0x00d65f94",
+                "0x00d660fc"
+              ],
+              "base_sites": [
+                "0x00b4b69c"
+              ]
+            },
+            {
+              "site": "0x00b42740",
+              "word": "0xebfeac61",
+              "reading": "first reading from the bytes: the entry each StockPart arm passes the out-of-line closure: 0x00d64424, 0x00d64914, 0x00d649b4, 0x00d64b5c, 0x00d653e8, 0x00d6541c, 0x00d65524, 0x00d655f4, 0x00d656ac, 0x00d65834, 0x00d658a0, and 0x00d662a0 or 0x00d663e0 by an addeq/addne pair; thirteen arms meet at the call, more than the walk's eight states (config StockScanLibrary::apply)",
+              "targets": [
+                "0x00d64424",
+                "0x00d64914",
+                "0x00d649b4",
+                "0x00d64b5c",
+                "0x00d653e8",
+                "0x00d6541c",
+                "0x00d65524",
+                "0x00d655f4",
+                "0x00d656ac",
+                "0x00d65834",
+                "0x00d658a0",
+                "0x00d662a0",
+                "0x00d663e0"
+              ],
+              "base_sites": [
+                "0x00b4b6c4"
+              ]
+            },
+            {
+              "site": "0x00b437c8",
+              "word": "0xeb01c392",
+              "reading": "first reading from the bytes: word loaded from the owned static cell 0x00954dd8 (lens notify_bounds client)"
+            },
+            {
+              "site": "0x00b5fd64",
+              "word": "0xebfe62a0",
+              "reading": "first reading from the bytes: 0x00740d3c when its r1 is nonzero, else 0x00740d50: a conditional movw/movt pair the walk does not split (root shot_platform)",
+              "targets": [
+                "0x00740d3c",
+                "0x00740d50"
+              ],
+              "base_sites": [
+                "0x00b691bc"
+              ]
+            },
+            {
+              "site": "0x00b6089c",
+              "word": "0xebfe5fd2",
+              "reading": "first reading from the bytes: 0x00f48f1c, 0x00f48e74 or 0x00f48f54 by its selector byte (0, 1, other): a conditional add the walk does not split (root shot_diagnostics)",
+              "targets": [
+                "0x00f48e74",
+                "0x00f48f1c",
+                "0x00f48f54"
+              ],
+              "base_sites": [
+                "0x00b69ce0"
+              ]
+            },
+            {
+              "site": "0x00b6c1d8",
+              "word": "0xebfe3183",
+              "reading": "first reading from the bytes: r6 = the second word returned by an owned InPlaceCell borrow, reloaded from the stack (focus_measurement_round image start)"
+            },
+            {
+              "site": "0x00b6caf4",
+              "word": "0xeb011ec7",
+              "reading": "first reading from the bytes: word +4 of the structure its function receives in r1, loaded after a call (measurement_runtime client)"
+            },
+            {
+              "site": "0x00b6cb50",
+              "word": "0xe12fff34",
+              "reading": "first reading from the bytes: the literal 0x0076d9a8 plus 0, 144 or 508 by the probe kind, with c1_entered between the choice and the call (controller_services LensControl::overridden)",
+              "targets": [
+                "0x0076d9a8",
+                "0x0076da38",
+                "0x0076dba4"
+              ]
+            },
+            {
+              "site": "0x00b78e84",
+              "word": "0xebfdd418",
+              "reading": "first reading from the bytes: the fn word of the &'static series test_fall's loop element names: the read-only statics 0x00bc0a28 and 0x00bc0a2c (focus_search Series::taken)",
+              "table": [
+                "0x00bc0a28",
+                "0x00bc0a2c"
+              ]
+            },
+            {
+              "site": "0x00b803f8",
+              "word": "0xebffa121",
+              "reading": "first reading from the bytes: the return value of Services::shared, tested nonzero (acquisition binding)"
+            },
+            {
+              "site": "0x00b8ad08",
+              "word": "0xeb00a642",
+              "reading": "first reading from the bytes: word loaded from the owned static cell 0x0169d09c (xm1_saclac_root_primary_notice client)"
+            },
+            {
+              "site": "0x00b927c4",
+              "word": "0xebfde3b3",
+              "reading": "first reading from the bytes: stack spill of r10 (controller_layers reply)"
+            },
+            {
+              "site": "0x00b97bc4",
+              "word": "0xebfdce70",
+              "reading": "first reading from the bytes: the second word returned by the owned Commands::callback (lens_ports Clients::enter)"
+            },
+            {
+              "site": "0x00b97cd0",
+              "word": "0xebfdce2d",
+              "reading": "first reading from the bytes: r8 = the function's r1, kept across calls (commands reply_lens_drive)"
+            },
+            {
+              "site": "0x00b9a864",
+              "word": "0xebff3806",
+              "reading": "first reading from the bytes: the return value of Services::shared, tested nonzero (focus_measurement_round acquisition)"
+            },
+            {
+              "site": "0x00ba7df0",
+              "word": "0x1bfd427d",
+              "reading": "first reading from the bytes: the return value of Services::shared, a services-table lookup, tested nonzero (live_profile notice_owner)"
+            },
+            {
+              "site": "0x00ba94a0",
+              "word": "0xebfd3cd1",
+              "reading": "first reading from the bytes: 0x00740404, or 0x0074046c when its r1 is nonzero: a conditional orr the walk does not split (root controller_layers)",
+              "targets": [
+                "0x00740404",
+                "0x0074046c"
+              ]
+            },
+            {
+              "site": "0x00baf7f4",
+              "word": "0xebfd6fa7",
+              "reading": "first reading from the bytes: r9 = the function's r2, kept across calls (root_ports reply)"
+            },
+            {
+              "site": "0x00bb04b8",
+              "word": "0xe12fff10",
+              "reading": "first reading from the bytes: the literal 0x00fea418 plus 16, with c1_entered between it and the tail transfer (controller_lifecycle Effects::emit)",
+              "targets": [
+                "0x00fea428"
+              ]
+            }
+          ]
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1-lens-detect",
+          "kind": "retained-entry",
+          "symbols": [],
+          "retained_targets": [
+            6583372,
+            6592556,
+            6676328,
+            6676680,
+            6681560,
+            6681884,
+            6683080,
+            6683828,
+            6684016,
+            6684736,
+            6685484,
+            6886312,
+            6887708,
+            6889332,
+            6889872,
+            6890448,
+            6891232,
+            6892168,
+            6892428,
+            6892776,
+            6893076,
+            6894124,
+            6894480,
+            6894812,
+            6896364,
+            6938876,
+            6938952,
+            6945020,
+            6946832,
+            6979040,
+            7043120,
+            7043136,
+            7097324,
+            7203592,
+            7222272,
+            7222408,
+            7222772,
+            7223108,
+            7223372,
+            7224076,
+            7343320,
+            7343392,
+            7404392,
+            7404540,
+            7456328,
+            7456604,
+            7456700,
+            7457080,
+            7485972,
+            7488424,
+            7489452,
+            7489908,
+            7490264,
+            7491336,
+            7495980,
+            7505708,
+            7554368,
+            7554716,
+            7574924,
+            7603076,
+            7603204,
+            7603308,
+            7604144,
+            7604252,
+            7604360,
+            7604952,
+            7605016,
+            7605120,
+            7605204,
+            7605308,
+            7605444,
+            7605496,
+            7605564,
+            7605584,
+            7605820,
+            7605876,
+            7606724,
+            7607308,
+            7610504,
+            7610520,
+            7610684,
+            7610708,
+            7610960,
+            7610976,
+            7613036,
+            7621352,
+            7621704,
+            7626836,
+            7627040,
+            7627176,
+            7627496,
+            7630024,
+            7630188,
+            7631180,
+            7631620,
+            7631880,
+            7633580,
+            7635864,
+            7636784,
+            7637016,
+            7637132,
+            7639636,
+            7640188,
+            7641312,
+            7641504,
+            7642084,
+            7642688,
+            7644992,
+            7647324,
+            7650660,
+            7652712,
+            7666788,
+            7668716,
+            7668852,
+            7726808,
+            7726832,
+            7726852,
+            7768864,
+            7780532,
+            7788968,
+            7789000,
+            7789036,
+            7789112,
+            7789188,
+            7789476,
+            7789492,
+            7795520,
+            7795552,
+            7795604,
+            7796188,
+            7797588,
+            7797676,
+            7810856,
+            8996728,
+            14015720,
+            14016468,
+            14016760,
+            14042148,
+            14043136,
+            14043412,
+            14043572,
+            14043996,
+            14046184,
+            14046236,
+            14046500,
+            14046708,
+            14046892,
+            14047132,
+            14047284,
+            14047392,
+            14047676,
+            14048484,
+            14048912,
+            14049000,
+            14049172,
+            14049532,
+            14049952,
+            14050272,
+            14070776,
+            14122876,
+            14122988,
+            14123100,
+            14123120,
+            14124012,
+            14124296,
+            14124344,
+            14124456,
+            14124512,
+            14124640,
+            14124716,
+            14124984,
+            14125676,
+            14125696,
+            14125808,
+            14126520,
+            14126828,
+            14126976,
+            14127004,
+            14127032,
+            14127352,
+            14127372,
+            14127404,
+            14127844,
+            14127876,
+            14127908,
+            14127940,
+            14282556,
+            14284036,
+            14286824,
+            14287708,
+            14289396,
+            14289584,
+            14293836,
+            14294344,
+            14334208,
+            15576712,
+            15577260,
+            15579768,
+            15634032,
+            15635172,
+            15636464,
+            15636776,
+            15636844,
+            15636976,
+            15637168,
+            15649984,
+            15651800,
+            15654020,
+            15654728,
+            15655444,
+            15676468,
+            15679236,
+            15680116,
+            15682548,
+            15683528,
+            15683544,
+            15683984,
+            15684860,
+            15685324,
+            15686980,
+            15692772,
+            15692860,
+            15692972,
+            15693028,
+            16018464,
+            16027252,
+            16027420,
+            16027476,
+            16064620,
+            16219276,
+            16219896,
+            16221432,
+            16223524,
+            16410932,
+            16415672,
+            16458808,
+            16459164,
+            16459428,
+            16459740,
+            16688152,
+            16689052,
+            16689068,
+            16689084,
+            16689100,
+            16689868,
+            16689884,
+            16696468,
+            16697732,
+            16764880,
+            16796896,
+            16796932,
+            16797032,
+            16801272,
+            16801632,
+            16801792,
+            16802284,
+            16809540,
+            17012096,
+            17012240,
+            17109224,
+            17109708,
+            17110944,
+            17119428,
+            17212144,
+            17893656
+          ],
+          "contract": "replacement/stock-entries.json",
+          "requirement": "Each target is a constant the image's constant-target dispatcher or kernel-slot calls carry, or a member of a site exception's target set at a dispatcher call or an opaque transfer, and no other C1 row declares (C1 inventory, C1Row runs under private-data/scratch/C1Bind). Outside the image, the range rule requires each to be a verified entry of replacement/stock-entries.json: the start of its x70view c44204c8c1 function-range row with the row's bytes in the pinned images; shim-check refuses a traced call passing fewer stack words than its entry reads. Word counts come from the source: StockTaskEntry::call passes 1, call3, StockCodeWord::call, statistics::levels and xm1_kernel_enter_slot_untraced 3, the StockScanLibrary closure 2 and StockPorts::enter 4. The C1 telemetry links its entry wrappers (call3, the entry! closures, StockTaskEntry::call, StockCodeWord::call and the kernel's counted slot entries) out of line, so calls the bank makes directly reach stock through these dispatchers. Site exceptions carry a first reading of each target's source from the bytes; a join site's reading lists the constants it hides. The per-site trace-back and the kernel-slot content check are owed on #117.",
+          "dispatchers": [
+            {
+              "symbol": "_RINvMs2_NtNtCsjw6Ar5Xz5I4_4core3fmt8buildersNtB6_10DebugTuple10field_withNCNvB2_5field0EBa_",
+              "register": 2,
+              "class": "owned-target"
+            },
+            {
+              "symbol": "_RINvNtCsaIjtcu5l7Aa_26xm1_saclac_search_bindings5stock4callNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestECsdKWFKxhINoS_15xm1_saclac_root",
+              "register": 0,
+              "class": "constant-target"
+            },
+            {
+              "symbol": "_RINvNtCsdKWFKxhINoS_15xm1_saclac_root13capture_gains12gain_tripletNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestEB4_",
+              "register": 1,
+              "class": "constant-target"
+            },
+            {
+              "symbol": "_RINvNtCslFoJdAgYj1v_16xm1_file_service5paths11cancellableNtNtB4_11stock_paths10StockPathsEB4_",
+              "register": 2,
+              "class": "owned-target"
+            },
+            {
+              "symbol": "_RINvNtCslFoJdAgYj1v_16xm1_file_service5paths6finishNtNtB4_11stock_paths10StockPathsEB4_",
+              "register": 1,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "caller": "xm1_file_service_attribute_set_worker",
+                  "register": 0,
+                  "path": [
+                    8,
+                    0
+                  ]
+                },
+                {
+                  "caller": "xm1_file_service_filename_set_worker",
+                  "register": 0,
+                  "path": [
+                    8,
+                    0
+                  ]
+                }
+              ]
+            },
+            {
+              "symbol": "_RINvNtCslFoJdAgYj1v_16xm1_file_service6counts8completeNtNtB4_12stock_counts11StockCountsEB4_",
+              "register": 1,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "caller": "xm1_file_service_file_counts_worker",
+                  "register": 0,
+                  "path": [
+                    8,
+                    0
+                  ]
+                },
+                {
+                  "caller": "xm1_file_service_file_position_worker",
+                  "register": 0,
+                  "path": [
+                    8,
+                    0
+                  ]
+                }
+              ]
+            },
+            {
+              "symbol": "_RINvNtCslFoJdAgYj1v_16xm1_file_service6search6finishNtNtB4_12stock_search11StockSearchEB4_",
+              "register": 1,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "caller": "xm1_file_service_find_first_entry_worker",
+                  "register": 0,
+                  "path": [
+                    8,
+                    0
+                  ]
+                },
+                {
+                  "caller": "xm1_file_service_find_first_worker",
+                  "register": 0,
+                  "path": [
+                    8,
+                    0
+                  ]
+                },
+                {
+                  "caller": "xm1_file_service_find_next_entry_worker",
+                  "register": 0,
+                  "path": [
+                    8,
+                    0
+                  ]
+                },
+                {
+                  "caller": "xm1_file_service_find_next_worker",
+                  "register": 0,
+                  "path": [
+                    8,
+                    0
+                  ]
+                }
+              ]
+            },
+            {
+              "symbol": "_RINvNtNtCsdKWFKxhINoS_15xm1_saclac_root5stock11acquisition5enterNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestEB6_",
+              "register": 0,
+              "class": "constant-target"
+            },
+            {
+              "symbol": "_RINvNtNtCsdKWFKxhINoS_15xm1_saclac_root5stock17geometry_services9rectangleNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestEB6_",
+              "register": 1,
+              "class": "constant-target"
+            },
+            {
+              "symbol": "_RNCNvXs8_NtCslAcvdY2SyaO_17xm1_saclac_config5stockNtB7_16StockScanLibraryINtNtB9_4scan11ScanLibraryNtB7_15StockScanBlocksE5apply0B9_",
+              "register": 2,
+              "class": "constant-target",
+              "words": {
+                "fixed": 2
+              }
+            },
+            {
+              "symbol": "_RNvMNtCsaIjtcu5l7Aa_26xm1_saclac_search_bindings5portsINtB4_7SessionNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestNtNtCs5kAHsEiqitj_26xm1_saclac_profile_records5stock11StockMemoryNtB1T_5StockINtNtCsdKWFKxhINoS_15xm1_saclac_root13peer_services5PeersB14_NtNtCsjPY53278zkB_10xm1_kernel10slot_table9SlotTableINtNtCs1U3PIwajLf0_16xm1_saclac_peers8lensless14LenslessAccessINtB4Y_15StockLensDetectB14_EEEE5enterB3b_",
+              "register": 1,
+              "class": "constant-target"
+            },
+            {
+              "symbol": "_RNvMNtNtCsjPY53278zkB_10xm1_kernel10slot_table4taskNtB2_14StockTaskEntry4call",
+              "register": 0,
+              "class": "constant-target",
+              "words": {
+                "fixed": 1
+              }
+            },
+            {
+              "symbol": "_RNvMNtNtCsjPY53278zkB_10xm1_kernel10slot_table8messagesNtB2_13StockCodeWord4call",
+              "register": 0,
+              "class": "kernel-slot",
+              "words": {
+                "fixed": 3
+              },
+              "content_check": "owed: enumerate the slot writers and require in-image or verified stock values (#117)"
+            },
+            {
+              "symbol": "_RNvMs0_NtNtCsbHM9ifSs3iD_23xm1_saclac_focus_search8contrast11peak_searchNtB5_6Series5taken",
+              "register": 1,
+              "class": "owned-target"
+            },
+            {
+              "symbol": "_RNvMs0_NtNtCsbHM9ifSs3iD_23xm1_saclac_focus_search8contrast11peak_searchNtB5_6Series6newest",
+              "register": 1,
+              "class": "owned-target"
+            },
+            {
+              "symbol": "_RNvNtCs5dX5h91vudr_10xm1_saclac5stock5call3",
+              "register": 0,
+              "class": "constant-target",
+              "words": {
+                "fixed": 3
+              }
+            },
+            {
+              "symbol": "_RNvNtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock10statistics6levels",
+              "register": 1,
+              "class": "constant-target",
+              "words": {
+                "fixed": 3
+              }
+            },
+            {
+              "symbol": "_RNvNtNtCsjPY53278zkB_10xm1_kernel10slot_table2c13raw",
+              "register": 0,
+              "class": "kernel-slot",
+              "content_check": "owed: enumerate the slot writers and require in-image or verified stock values (#117)"
+            },
+            {
+              "symbol": "_RNvXNtCs8VxUP7rHAIU_17xm1_saclac_shared5stockNtB2_5GuestNtB2_7Machine12enter_client",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": []
+            },
+            {
+              "symbol": "_RNvXNtCs8VxUP7rHAIU_17xm1_saclac_shared5stockNtB2_5GuestNtB2_7Machine5enter",
+              "register": 0,
+              "class": "constant-target",
+              "words": {
+                "register": 2
+              }
+            },
+            {
+              "symbol": "_RNvXNtCsjPY53278zkB_10xm1_kernel10slot_tableNtB2_10StockGuestNtB2_5Guest13enter_counted",
+              "register": 0,
+              "class": "kernel-slot",
+              "content_check": "owed: enumerate the slot writers and require in-image or verified stock values (#117)"
+            },
+            {
+              "symbol": "_RNvXNtCsjPY53278zkB_10xm1_kernel10slot_tableNtB2_10StockGuestNtB2_5Guest5enter",
+              "register": 0,
+              "class": "kernel-slot",
+              "content_check": "owed: enumerate the slot writers and require in-image or verified stock values (#117)"
+            },
+            {
+              "symbol": "_RNvXs2_NtCs5dX5h91vudr_10xm1_saclac5stockNtB5_10StockPortsNtNtB7_6engine5Ports5enter",
+              "register": 0,
+              "class": "stock-callback",
+              "words": {
+                "fixed": 4
+              },
+              "provenance": [
+                {
+                  "table": "0x00f133ec",
+                  "levels": 2
+                },
+                {
+                  "table": "0x00f12074",
+                  "levels": 2
+                }
+              ]
+            },
+            {
+              "symbol": "_RNvXs2_NtCs8VxUP7rHAIU_17xm1_saclac_shared5stockINtB5_5StockNtB5_5GuestENtNtB7_8commands7Clients5enterCsdKWFKxhINoS_15xm1_saclac_root",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": []
+            },
+            {
+              "symbol": "_RNvXs_NtCsdKWFKxhINoS_15xm1_saclac_root18controller_repliesINtB4_7ClientsNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestENtNtCsdzCypa939IH_22xm1_saclac_controllers7replies7Clients5enterB6_",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": []
+            },
+            {
+              "symbol": "_RNvYNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestNtB4_7Machine10enter_withCsdKWFKxhINoS_15xm1_saclac_root",
+              "register": 0,
+              "class": "constant-target"
+            },
+            {
+              "symbol": "rb_modal_call",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "table": "0x00cfe2a8",
+                  "levels": 2
+                },
+                {
+                  "table": "0x00d0013c",
+                  "levels": 2
+                }
+              ]
+            },
+            {
+              "symbol": "xm1_file_service_close",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "entry": "xm1_file_service_close",
+                  "register": 0
+                },
+                {
+                  "null": true
+                }
+              ]
+            },
+            {
+              "symbol": "xm1_file_service_close_async",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "entry": "xm1_file_service_close_async",
+                  "register": 0
+                }
+              ]
+            },
+            {
+              "symbol": "xm1_file_service_entry_close",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "entry": "xm1_file_service_entry_close",
+                  "register": 0
+                }
+              ]
+            },
+            {
+              "symbol": "xm1_file_service_entry_close_async",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "entry": "xm1_file_service_entry_close_async",
+                  "register": 0
+                }
+              ]
+            },
+            {
+              "symbol": "xm1_file_service_entry_open",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "entry": "xm1_file_service_entry_open",
+                  "register": 0
+                }
+              ]
+            },
+            {
+              "symbol": "xm1_file_service_entry_open_async",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "entry": "xm1_file_service_entry_open_async",
+                  "register": 0
+                }
+              ]
+            },
+            {
+              "symbol": "xm1_file_service_entry_open_unflagged",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "entry": "xm1_file_service_entry_open_unflagged",
+                  "register": 0
+                }
+              ]
+            },
+            {
+              "symbol": "xm1_file_service_entry_read",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "entry": "xm1_file_service_entry_read",
+                  "register": 0
+                }
+              ]
+            },
+            {
+              "symbol": "xm1_file_service_entry_read_async",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "entry": "xm1_file_service_entry_read_async",
+                  "register": 0
+                }
+              ]
+            },
+            {
+              "symbol": "xm1_file_service_entry_write",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "entry": "xm1_file_service_entry_write",
+                  "register": 0
+                }
+              ]
+            },
+            {
+              "symbol": "xm1_file_service_entry_write_async",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "entry": "xm1_file_service_entry_write_async",
+                  "register": 0
+                }
+              ]
+            },
+            {
+              "symbol": "xm1_file_service_open",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "entry": "xm1_file_service_open",
+                  "register": 0
+                },
+                {
+                  "null": true
+                }
+              ]
+            },
+            {
+              "symbol": "xm1_file_service_open_async",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "entry": "xm1_file_service_open_async",
+                  "register": 0
+                }
+              ]
+            },
+            {
+              "symbol": "xm1_file_service_open_unflagged",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "entry": "xm1_file_service_open_unflagged",
+                  "register": 0
+                }
+              ]
+            },
+            {
+              "symbol": "xm1_file_service_read",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "entry": "xm1_file_service_read",
+                  "register": 0
+                },
+                {
+                  "null": true
+                }
+              ]
+            },
+            {
+              "symbol": "xm1_file_service_read_async",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "entry": "xm1_file_service_read_async",
+                  "register": 0
+                }
+              ]
+            },
+            {
+              "symbol": "xm1_file_service_write",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "entry": "xm1_file_service_write",
+                  "register": 0
+                },
+                {
+                  "null": true
+                }
+              ]
+            },
+            {
+              "symbol": "xm1_file_service_write_async",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "entry": "xm1_file_service_write_async",
+                  "register": 0
+                }
+              ]
+            },
+            {
+              "symbol": "xm1_kernel_enter_slot",
+              "register": 0,
+              "class": "kernel-slot",
+              "words": {
+                "fixed": 3
+              },
+              "content_check": "owed: enumerate the slot writers and require in-image or verified stock values (#117)"
+            },
+            {
+              "symbol": "xm1_kernel_enter_slot_untraced",
+              "register": 0,
+              "class": "kernel-slot",
+              "words": {
+                "fixed": 3
+              },
+              "content_check": "owed: enumerate the slot writers and require in-image or verified stock values (#117)"
+            },
+            {
+              "symbol": "xm1_loading_legacy_request",
+              "register": 1,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "entry": "xm1_loading_legacy_request",
+                  "register": 1
+                }
+              ]
+            },
+            {
+              "symbol": "xm1_saclac_client_call",
+              "register": 0,
+              "class": "stock-callback",
+              "provenance": [
+                {
+                  "entry": "xm1_saclac_client_call",
+                  "register": 0
+                }
+              ]
+            }
+          ],
+          "site_exceptions": [
+            {
+              "site": "0x00ac25cc",
+              "word": "0xeb000002",
+              "reading": "first reading from the bytes: the dyn Debug fmt slot (+12) of the vtable each caller of debug_tuple_field1_finish stores as stack argument 0: 0x00bcd880, 0x00bcd430, 0x00bc0cc8, 0x00bce600, 0x00bcd770, 0x00bcd4b0, 0x00bcd3bc, 0x00bce434, and in PeerError's Debug fmt 0x00bce3ec or 0x00bce410 under complementary conditions the walk does not split (core::fmt)",
+              "table": [
+                "0x00bcd88c",
+                "0x00bcd43c",
+                "0x00bc0cd4",
+                "0x00bce60c",
+                "0x00bcd77c",
+                "0x00bcd4bc",
+                "0x00bcd3c8",
+                "0x00bce440",
+                "0x00bce3f8",
+                "0x00bce41c"
+              ]
+            },
+            {
+              "site": "0x00ad7884",
+              "word": "0xe12fff36",
+              "reading": "first reading from the bytes: fs_write_volume_pages 0x00700d20 or fs_read_volume_pages 0x00700cd8, two literals chosen by the direction (file_service media_io::transfer)",
+              "targets": [
+                "0x00700cd8",
+                "0x00700d20"
+              ]
+            },
+            {
+              "site": "0x00af6fd0",
+              "word": "0xe12fff11",
+              "reading": "first reading from the bytes: header_byte's five-way choice of the entry it tail-transfers to, 0x0074e648, 0x0074f9a4, 0x0074f9a4 plus 136 and plus 704, and 0x007503ec, with the trace's retained enter between the choice and the transfer (profile_records StockEntries::header_byte)",
+              "targets": [
+                "0x0074e648",
+                "0x0074f9a4",
+                "0x0074fa2c",
+                "0x0074fc64",
+                "0x007503ec"
+              ]
+            },
+            {
+              "site": "0x00b036c4",
+              "word": "0xe12fff35",
+              "reading": "first reading from the bytes: the literal 0x00744ae8, or 0x00746018 when the kind is 9, with c1_entered between the choice and the call (shot_finish)",
+              "targets": [
+                "0x00744ae8",
+                "0x00746018"
+              ]
+            },
+            {
+              "site": "0x00b0b258",
+              "word": "0xeb00010e",
+              "reading": "first reading from the bytes: r5 = the return value of an owned call, tested nonzero and kept across calls (controller_replies scalar_reply)"
+            },
+            {
+              "site": "0x00b0b3b0",
+              "word": "0xeb000075",
+              "reading": "first reading from the bytes: r7 = the second word returned by the owned Commands::callback, kept across calls (commands reply_autofocus_lens)"
+            },
+            {
+              "site": "0x00b0b3f0",
+              "word": "0xe12fff34",
+              "reading": "first reading from the bytes: the literal 0x0076d9a8 plus 0, 144 or 508 by the probe kind, with c1_entered between the choice and the call (shared LensControl::probe)",
+              "targets": [
+                "0x0076d9a8",
+                "0x0076da38",
+                "0x0076dba4"
+              ]
+            },
+            {
+              "site": "0x00b0c65c",
+              "word": "0xebffb062",
+              "reading": "first reading from the bytes: the entry word of the 8-byte records of a stack table the loop indexes, filled with 0x00fb2438, 0x00fb259c, 0x00fb26a4 and 0x00fb27dc (calc scene_recognition vote)",
+              "targets": [
+                "0x00fb2438",
+                "0x00fb259c",
+                "0x00fb26a4",
+                "0x00fb27dc"
+              ],
+              "base_sites": [
+                "0x00b15054"
+              ]
+            },
+            {
+              "site": "0x00b0e30c",
+              "word": "0xebffa936",
+              "reading": "first reading from the bytes: the return value of Services::shared, a services-table lookup, tested nonzero (calc scene_recognition publish_live)"
+            },
+            {
+              "site": "0x00b18e60",
+              "word": "0xebff7e61",
+              "reading": "first reading from the bytes: 0x0074140c (a literal-pool word plus 584), spilled to the stack before the loop and reloaded after calls given stack addresses (shot_sequence shot_ports)",
+              "targets": [
+                "0x0074140c"
+              ],
+              "base_sites": [
+                "0x00b21a2c"
+              ]
+            },
+            {
+              "site": "0x00b1a604",
+              "word": "0xebff7878",
+              "reading": "first reading from the bytes: 0x0071c938 or 0x0071c7bc (a literal-pool word plus 476 or 96) on the two arms meeting at the call, which the walk's state limit meets into an unknown (shot_sequence shot_ports)",
+              "targets": [
+                "0x0071c7bc",
+                "0x0071c938"
+              ]
+            },
+            {
+              "site": "0x00b240d4",
+              "word": "0xe12fff36",
+              "reading": "first reading from the bytes: the literal 0x0069e0fc plus 76, or 0x0069e0fc when r1 is nonzero, with c1_entered between the choice and the call (shot_capture_platform monitor_device_commands)",
+              "targets": [
+                "0x0069e0fc",
+                "0x0069e148"
+              ]
+            },
+            {
+              "site": "0x00b29688",
+              "word": "0xebff3c57",
+              "reading": "first reading from the bytes: r10 = the return value of Services::shared, tested nonzero and kept across calls (shot_sequence record_load::load)"
+            },
+            {
+              "site": "0x00b37948",
+              "word": "0xebff03a7",
+              "reading": "first reading from the bytes: the return value of the geometry memory's owned lookup, tested nonzero (profile_geometry lifecycle)"
+            },
+            {
+              "site": "0x00b3d234",
+              "word": "0xebfeed6c",
+              "reading": "first reading from the bytes: word +4 of the 8-byte Option record the scan's filter yields from the read-only table 0x00bce174 (records with tag 1: 0x006913a8, 0x0069191c, 0x00691f74, 0x00692190, 0x006923d0, 0x006926e0, 0x00692a88, 0x00692b8c, 0x00692ce8, 0x00692e14, 0x0069322c, 0x00693390, 0x006934dc, 0x00693aec), loaded at a run-time index (profile_geometry scan)",
+              "targets": [
+                "0x006913a8",
+                "0x0069191c",
+                "0x00691f74",
+                "0x00692190",
+                "0x006923d0",
+                "0x006926e0",
+                "0x00692a88",
+                "0x00692b8c",
+                "0x00692ce8",
+                "0x00692e14",
+                "0x0069322c",
+                "0x00693390",
+                "0x006934dc",
+                "0x00693aec"
+              ],
+              "base_sites": [
+                "0x00b461f4"
+              ]
+            },
+            {
+              "site": "0x00b3f038",
+              "word": "0xebfee5cf",
+              "reading": "first reading from the bytes: an exact constant on each of the five paths meeting at the call, 0x0065f3d8, 0x0065f51c, 0x0065f9c8, 0x0065fd70, 0x00660040 and 0x0066032c, which the walk's state limit meets with an unknown (root stages)",
+              "targets": [
+                "0x0065f3d8",
+                "0x0065f51c",
+                "0x0065f9c8",
+                "0x0065fd70",
+                "0x00660040",
+                "0x0066032c"
+              ],
+              "base_sites": [
+                "0x00b47fc8"
+              ]
+            },
+            {
+              "site": "0x00b42104",
+              "word": "0xebfed9b8",
+              "reading": "first reading from the bytes: an exact constant on each of the 27 arms of the scan kind's switch that call, more arms than the walk's eight states (root geometry set_scan)",
+              "targets": [
+                "0x00d77f7c",
+                "0x00d77fec",
+                "0x00d7805c",
+                "0x00d78070",
+                "0x00d783ec",
+                "0x00d78508",
+                "0x00d78538",
+                "0x00d785a8",
+                "0x00d785e0",
+                "0x00d78660",
+                "0x00d786ac",
+                "0x00d787b8",
+                "0x00d78a6c",
+                "0x00d78a80",
+                "0x00d78af0",
+                "0x00d78db8",
+                "0x00d78eec",
+                "0x00d78f80",
+                "0x00d78f9c",
+                "0x00d78fb8",
+                "0x00d790f8",
+                "0x00d7910c",
+                "0x00d7912c",
+                "0x00d792e4",
+                "0x00d79304",
+                "0x00d79324",
+                "0x00d79344"
+              ],
+              "base_sites": [
+                "0x00b4b088"
+              ]
+            },
+            {
+              "site": "0x00b4275c",
+              "word": "0xebfeac5a",
+              "reading": "first reading from the bytes: a word of the six-word stack array the Seventeenth part's loop indexes: 0x00d659bc, 0x00d65ce4, 0x00d65e90, 0x00d65ee8, 0x00d65f94 and 0x00d660fc (config StockScanLibrary::apply)",
+              "targets": [
+                "0x00d659bc",
+                "0x00d65ce4",
+                "0x00d65e90",
+                "0x00d65ee8",
+                "0x00d65f94",
+                "0x00d660fc"
+              ],
+              "base_sites": [
+                "0x00b4b69c"
+              ]
+            },
+            {
+              "site": "0x00b42784",
+              "word": "0xebfeac50",
+              "reading": "first reading from the bytes: the entry each StockPart arm passes the out-of-line closure: 0x00d64424, 0x00d64914, 0x00d649b4, 0x00d64b5c, 0x00d653e8, 0x00d6541c, 0x00d65524, 0x00d655f4, 0x00d656ac, 0x00d65834, 0x00d658a0, and 0x00d662a0 or 0x00d663e0 by an addeq/addne pair; thirteen arms meet at the call, more than the walk's eight states (config StockScanLibrary::apply)",
+              "targets": [
+                "0x00d64424",
+                "0x00d64914",
+                "0x00d649b4",
+                "0x00d64b5c",
+                "0x00d653e8",
+                "0x00d6541c",
+                "0x00d65524",
+                "0x00d655f4",
+                "0x00d656ac",
+                "0x00d65834",
+                "0x00d658a0",
+                "0x00d662a0",
+                "0x00d663e0"
+              ],
+              "base_sites": [
+                "0x00b4b6c4"
+              ]
+            },
+            {
+              "site": "0x00b4380c",
+              "word": "0xeb01c392",
+              "reading": "first reading from the bytes: word loaded from the owned static cell 0x00954dd8 (lens notify_bounds client)"
+            },
+            {
+              "site": "0x00b5fda8",
+              "word": "0xebfe628f",
+              "reading": "first reading from the bytes: 0x00740d3c when its r1 is nonzero, else 0x00740d50: a conditional movw/movt pair the walk does not split (root shot_platform)",
+              "targets": [
+                "0x00740d3c",
+                "0x00740d50"
+              ],
+              "base_sites": [
+                "0x00b691bc"
+              ]
+            },
+            {
+              "site": "0x00b608e0",
+              "word": "0xebfe5fc1",
+              "reading": "first reading from the bytes: 0x00f48f1c, 0x00f48e74 or 0x00f48f54 by its selector byte (0, 1, other): a conditional add the walk does not split (root shot_diagnostics)",
+              "targets": [
+                "0x00f48e74",
+                "0x00f48f1c",
+                "0x00f48f54"
+              ],
+              "base_sites": [
+                "0x00b69ce0"
+              ]
+            },
+            {
+              "site": "0x00b6c21c",
+              "word": "0xebfe3172",
+              "reading": "first reading from the bytes: r6 = the second word returned by an owned InPlaceCell borrow, reloaded from the stack (focus_measurement_round image start)"
+            },
+            {
+              "site": "0x00b6cb38",
+              "word": "0xeb011ec7",
+              "reading": "first reading from the bytes: word +4 of the structure its function receives in r1, loaded after a call (measurement_runtime client)"
+            },
+            {
+              "site": "0x00b6cb94",
+              "word": "0xe12fff34",
+              "reading": "first reading from the bytes: the literal 0x0076d9a8 plus 0, 144 or 508 by the probe kind, with c1_entered between the choice and the call (controller_services LensControl::overridden)",
+              "targets": [
+                "0x0076d9a8",
+                "0x0076da38",
+                "0x0076dba4"
+              ]
+            },
+            {
+              "site": "0x00b78ec8",
+              "word": "0xebfdd407",
+              "reading": "first reading from the bytes: the fn word of the &'static series test_fall's loop element names: the read-only statics 0x00bc0a70 and 0x00bc0a74 (focus_search Series::taken)",
+              "table": [
+                "0x00bc0a70",
+                "0x00bc0a74"
+              ]
+            },
+            {
+              "site": "0x00b8043c",
+              "word": "0xebffa121",
+              "reading": "first reading from the bytes: the return value of Services::shared, tested nonzero (acquisition binding)"
+            },
+            {
+              "site": "0x00b8ad4c",
+              "word": "0xeb00a642",
+              "reading": "first reading from the bytes: word loaded from the owned static cell 0x0169d09c (xm1_saclac_root_primary_notice client)"
+            },
+            {
+              "site": "0x00b92808",
+              "word": "0xebfde3a2",
+              "reading": "first reading from the bytes: stack spill of r10 (controller_layers reply)"
+            },
+            {
+              "site": "0x00b97c08",
+              "word": "0xebfdce5f",
+              "reading": "first reading from the bytes: the second word returned by the owned Commands::callback (lens_ports Clients::enter)"
+            },
+            {
+              "site": "0x00b97d14",
+              "word": "0xebfdce1c",
+              "reading": "first reading from the bytes: r8 = the function's r1, kept across calls (commands reply_lens_drive)"
+            },
+            {
+              "site": "0x00b9a8a8",
+              "word": "0xebff3806",
+              "reading": "first reading from the bytes: the return value of Services::shared, tested nonzero (focus_measurement_round acquisition)"
+            },
+            {
+              "site": "0x00ba7e34",
+              "word": "0x1bfd426c",
+              "reading": "first reading from the bytes: the return value of Services::shared, a services-table lookup, tested nonzero (live_profile notice_owner)"
+            },
+            {
+              "site": "0x00ba94e4",
+              "word": "0xebfd3cc0",
+              "reading": "first reading from the bytes: 0x00740404, or 0x0074046c when its r1 is nonzero: a conditional orr the walk does not split (root controller_layers)",
+              "targets": [
+                "0x00740404",
+                "0x0074046c"
+              ]
+            },
+            {
+              "site": "0x00baf838",
+              "word": "0xebfd6f96",
+              "reading": "first reading from the bytes: r9 = the function's r2, kept across calls (root_ports reply)"
+            },
+            {
+              "site": "0x00bb04fc",
+              "word": "0xe12fff10",
+              "reading": "first reading from the bytes: the literal 0x00fea418 plus 16, with c1_entered between it and the tail transfer (controller_lifecycle Effects::emit)",
+              "targets": [
+                "0x00fea428"
+              ]
             }
           ]
         }

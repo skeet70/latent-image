@@ -104,6 +104,98 @@
           ],
           "contract": "replacement/rtos_platform/carriers.json",
           "requirement": "`xm1_rtos_objects_*_a`/`_b` family entries in the fixed bank, reached through the aggregate veneers at the stock entries. stock flag/mailbox callers. every object caller is owned or migrated"
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1",
+          "kind": "export",
+          "symbols": [
+            "xm1_rtos_objects_check_a",
+            "xm1_rtos_objects_check_b",
+            "xm1_rtos_objects_family_flag_clear_a",
+            "xm1_rtos_objects_family_flag_clear_b",
+            "xm1_rtos_objects_family_flag_create_a",
+            "xm1_rtos_objects_family_flag_create_b",
+            "xm1_rtos_objects_family_flag_delete_a",
+            "xm1_rtos_objects_family_flag_delete_b",
+            "xm1_rtos_objects_family_flag_poll_a",
+            "xm1_rtos_objects_family_flag_poll_b",
+            "xm1_rtos_objects_family_flag_set_a",
+            "xm1_rtos_objects_family_flag_set_b",
+            "xm1_rtos_objects_family_flag_set_handler_a",
+            "xm1_rtos_objects_family_flag_set_handler_b",
+            "xm1_rtos_objects_family_flag_timed_wait_a",
+            "xm1_rtos_objects_family_flag_timed_wait_b",
+            "xm1_rtos_objects_family_flag_wait_a",
+            "xm1_rtos_objects_family_flag_wait_b",
+            "xm1_rtos_objects_family_mailbox_create_a",
+            "xm1_rtos_objects_family_mailbox_create_b",
+            "xm1_rtos_objects_family_mailbox_delete_a",
+            "xm1_rtos_objects_family_mailbox_delete_b",
+            "xm1_rtos_objects_family_mailbox_poll_a",
+            "xm1_rtos_objects_family_mailbox_poll_b",
+            "xm1_rtos_objects_family_mailbox_receive_a",
+            "xm1_rtos_objects_family_mailbox_receive_b",
+            "xm1_rtos_objects_family_mailbox_send_a",
+            "xm1_rtos_objects_family_mailbox_send_b",
+            "xm1_rtos_objects_family_mailbox_timed_receive_a",
+            "xm1_rtos_objects_family_mailbox_timed_receive_b",
+            "xm1_rtos_objects_release_a",
+            "xm1_rtos_objects_release_b",
+            "xm1_rtos_objects_wait_block_a",
+            "xm1_rtos_objects_wait_block_b",
+            "xm1_rtos_objects_wait_block_timed_a",
+            "xm1_rtos_objects_wait_block_timed_b",
+            "xm1_rtos_objects_wait_release_a",
+            "xm1_rtos_objects_wait_release_b"
+          ],
+          "contract": "replacement/rtos_platform/carriers.json",
+          "requirement": "`xm1_rtos_objects_*_a`/`_b` family entries in the fixed bank, reached through the aggregate veneers at the stock entries. stock flag/mailbox callers. every object caller is owned or migrated"
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1-lens-detect",
+          "kind": "export",
+          "symbols": [
+            "xm1_rtos_objects_check_a",
+            "xm1_rtos_objects_check_b",
+            "xm1_rtos_objects_family_flag_clear_a",
+            "xm1_rtos_objects_family_flag_clear_b",
+            "xm1_rtos_objects_family_flag_create_a",
+            "xm1_rtos_objects_family_flag_create_b",
+            "xm1_rtos_objects_family_flag_delete_a",
+            "xm1_rtos_objects_family_flag_delete_b",
+            "xm1_rtos_objects_family_flag_poll_a",
+            "xm1_rtos_objects_family_flag_poll_b",
+            "xm1_rtos_objects_family_flag_set_a",
+            "xm1_rtos_objects_family_flag_set_b",
+            "xm1_rtos_objects_family_flag_set_handler_a",
+            "xm1_rtos_objects_family_flag_set_handler_b",
+            "xm1_rtos_objects_family_flag_timed_wait_a",
+            "xm1_rtos_objects_family_flag_timed_wait_b",
+            "xm1_rtos_objects_family_flag_wait_a",
+            "xm1_rtos_objects_family_flag_wait_b",
+            "xm1_rtos_objects_family_mailbox_create_a",
+            "xm1_rtos_objects_family_mailbox_create_b",
+            "xm1_rtos_objects_family_mailbox_delete_a",
+            "xm1_rtos_objects_family_mailbox_delete_b",
+            "xm1_rtos_objects_family_mailbox_poll_a",
+            "xm1_rtos_objects_family_mailbox_poll_b",
+            "xm1_rtos_objects_family_mailbox_receive_a",
+            "xm1_rtos_objects_family_mailbox_receive_b",
+            "xm1_rtos_objects_family_mailbox_send_a",
+            "xm1_rtos_objects_family_mailbox_send_b",
+            "xm1_rtos_objects_family_mailbox_timed_receive_a",
+            "xm1_rtos_objects_family_mailbox_timed_receive_b",
+            "xm1_rtos_objects_release_a",
+            "xm1_rtos_objects_release_b",
+            "xm1_rtos_objects_wait_block_a",
+            "xm1_rtos_objects_wait_block_b",
+            "xm1_rtos_objects_wait_block_timed_a",
+            "xm1_rtos_objects_wait_block_timed_b",
+            "xm1_rtos_objects_wait_release_a",
+            "xm1_rtos_objects_wait_release_b"
+          ],
+          "contract": "replacement/rtos_platform/carriers.json",
+          "requirement": "`xm1_rtos_objects_*_a`/`_b` family entries in the fixed bank, reached through the aggregate veneers at the stock entries. stock flag/mailbox callers. every object caller is owned or migrated"
         }
       ],
       "predicates": {
@@ -362,6 +454,54 @@
           ],
           "contract": "replacement/rtos_platform/carriers.json",
           "requirement": "`xm1_rtos_scheduler_*` externs (acquire, insert, notify, prepare, release, remove, reset, save). rtos_scheduler. the object crate links the scheduler crate directly and both sides compare with stock in one image. The bank family links them as the `_a`/`_b` loader entries"
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_rtos_scheduler_acquire_a",
+            "xm1_rtos_scheduler_acquire_b",
+            "xm1_rtos_scheduler_insert_a",
+            "xm1_rtos_scheduler_insert_b",
+            "xm1_rtos_scheduler_notify_a",
+            "xm1_rtos_scheduler_notify_b",
+            "xm1_rtos_scheduler_prepare_a",
+            "xm1_rtos_scheduler_prepare_b",
+            "xm1_rtos_scheduler_release_a",
+            "xm1_rtos_scheduler_release_b",
+            "xm1_rtos_scheduler_remove_a",
+            "xm1_rtos_scheduler_remove_b",
+            "xm1_rtos_scheduler_reset_a",
+            "xm1_rtos_scheduler_reset_b",
+            "xm1_rtos_scheduler_save_a",
+            "xm1_rtos_scheduler_save_b"
+          ],
+          "contract": "replacement/rtos_platform/carriers.json",
+          "requirement": "`xm1_rtos_scheduler_*` externs (acquire, insert, notify, prepare, release, remove, reset, save). rtos_scheduler. the object crate links the scheduler crate directly and both sides compare with stock in one image. The bank family links them as the `_a`/`_b` loader entries"
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1-lens-detect",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_rtos_scheduler_acquire_a",
+            "xm1_rtos_scheduler_acquire_b",
+            "xm1_rtos_scheduler_insert_a",
+            "xm1_rtos_scheduler_insert_b",
+            "xm1_rtos_scheduler_notify_a",
+            "xm1_rtos_scheduler_notify_b",
+            "xm1_rtos_scheduler_prepare_a",
+            "xm1_rtos_scheduler_prepare_b",
+            "xm1_rtos_scheduler_release_a",
+            "xm1_rtos_scheduler_release_b",
+            "xm1_rtos_scheduler_remove_a",
+            "xm1_rtos_scheduler_remove_b",
+            "xm1_rtos_scheduler_reset_a",
+            "xm1_rtos_scheduler_reset_b",
+            "xm1_rtos_scheduler_save_a",
+            "xm1_rtos_scheduler_save_b"
+          ],
+          "contract": "replacement/rtos_platform/carriers.json",
+          "requirement": "`xm1_rtos_scheduler_*` externs (acquire, insert, notify, prepare, release, remove, reset, save). rtos_scheduler. the object crate links the scheduler crate directly and both sides compare with stock in one image. The bank family links them as the `_a`/`_b` loader entries"
         }
       ],
       "predicates": {
@@ -415,6 +555,30 @@
           ],
           "contract": "replacement/rtos_platform/carriers.json",
           "requirement": "The loader supplies both timer veneers used by the fixed bank."
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_rtos_timer_insert_a",
+            "xm1_rtos_timer_insert_b",
+            "xm1_rtos_timer_remove_a",
+            "xm1_rtos_timer_remove_b"
+          ],
+          "contract": "replacement/rtos_platform/carriers.json",
+          "requirement": "The unchanged bank imports fixed loader addresses. Their veneers enter the pooled timer bodies."
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1-lens-detect",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_rtos_timer_insert_a",
+            "xm1_rtos_timer_insert_b",
+            "xm1_rtos_timer_remove_a",
+            "xm1_rtos_timer_remove_b"
+          ],
+          "contract": "replacement/rtos_platform/carriers.json",
+          "requirement": "The unchanged bank imports fixed loader addresses. Their veneers enter the pooled timer bodies."
         }
       ],
       "predicates": {
@@ -439,6 +603,26 @@
         },
         {
           "image": "//replacement/saclac:saclac-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_rtos_scheduler_timeout_a",
+            "xm1_rtos_scheduler_timeout_b"
+          ],
+          "contract": "replacement/rtos_platform/carriers.json",
+          "requirement": "`xm1_rtos_objects_stock_timeout`, linked as the `xm1_rtos_scheduler_timeout_a`/`_b` loader entries (`0x44318`/`0xd42d8`). the owned scheduler timeout body behind the aggregate veneer. the object crate names the owned timeout callback directly"
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_rtos_scheduler_timeout_a",
+            "xm1_rtos_scheduler_timeout_b"
+          ],
+          "contract": "replacement/rtos_platform/carriers.json",
+          "requirement": "`xm1_rtos_objects_stock_timeout`, linked as the `xm1_rtos_scheduler_timeout_a`/`_b` loader entries (`0x44318`/`0xd42d8`). the owned scheduler timeout body behind the aggregate veneer. the object crate names the owned timeout callback directly"
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1-lens-detect",
           "kind": "retained-import",
           "symbols": [
             "xm1_rtos_scheduler_timeout_a",

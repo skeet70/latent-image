@@ -58,6 +58,7 @@ filegroup(
         "//replacement/rtos_irq_control:irq-b.elf",
         "//replacement/rtos_platform:platform-a.elf",
         "//replacement/rtos_platform:platform-b.elf",
+        "//replacement/saclac:c1-shim-images",
         "//replacement/saclac:saclac-image.elf",
         "//replacement/save:save-owned.elf",
         "//replacement/save_file_machine:save-file-machine-image.elf",
@@ -80,12 +81,21 @@ filegroup(
     name = "catalog-data",
     testonly = True,
     srcs = [
+        ":catalog-declarations",
         ":linked-images",
         "//host/firmware:bank-linked-00c40000.bin",
         "//host/firmware:bank-linked-00c4fc88.bin",
         "//replacement/root_task:root-task-image.bin",
         "//replacement/rtos_platform:platform-a.bin",
         "//replacement/rtos_platform:platform-b.bin",
+    ],
+)
+
+# The units' declarations, the manifest and the generated files, without the images they declare.
+filegroup(
+    name = "catalog-declarations",
+    testonly = True,
+    srcs = [
         "//menu:shim-contract-data",
         "//replacement/abi:shim-catalog-data",
         "//replacement/af_result:shim-catalog-data",
@@ -279,5 +289,23 @@ haskell_test(
         "//host:filepath",
         "//host:host-support",
         "//host:text",
+    ],
+)
+
+# The checked-in catalog's C1 declarations: each bank evidence entry copied for every variant of the bank, and the
+# variants' guard continuations equal to `guard-check`'s `continuingGuards` with the stock words the entries file pins.
+haskell_test(
+    name = "c1-catalog-tests",
+    size = "small",
+    srcs = ["C1CatalogTests.hs"],
+    main_file = "C1CatalogTests.hs",
+    data = [":catalog-declarations"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":shim-catalog",
+        "//host:base",
+        "//host:containers",
+        "//host:host-support",
+        "//replacement/saclac:saclac-artifact",
     ],
 )

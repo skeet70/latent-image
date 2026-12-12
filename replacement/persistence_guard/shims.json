@@ -1,6 +1,6 @@
 {
   "unit": "persistence_guard",
-  "summary": "Body-B candidate C1's persistence lock (#186), linked only into the -c1 bank variants. This declaration does not yet make shim-check cover the C1 images: their image rows and the analysis of C1's dispatcher calls (ShimDispatch) are open work.",
+  "summary": "Body-B candidate C1's persistence lock (#186), linked only into the -c1 bank variants. shim-check admits the C1 banks `-c1` and `-c1-lens-detect` as variants of the bank (`replacement/shim-images.json`); the published words themselves are in each staged C1 DAT, which `//replacement/persistence_check:guard-check` checks.",
   "classification": "module",
   "rows": [
     {
@@ -16,7 +16,19 @@
           "kind": "reference-only",
           "contract": "replacement/persistence_guard/BUILD.bazel",
           "addresses": [7273388, 7275128, 7278444, 7276144, 7278104, 7319388, 7319868, 7320460, 7320956, 7321156, 7321544, 6983696, 6984296, 6986404, 6993100, 6946472, 6987740, 6969784, 7035712, 6604256],
-          "requirement": "`issuerGuards`, `lockGuards` and `siteGuards` in `Replacement.Saclac.Artifact` list the published words; the C1 stager writes them and `//replacement/persistence_check:guard-check` checks each in a staged C1 DAT. No produced image in the shim manifest carries them."
+          "requirement": "`issuerGuards`, `lockGuards` and `siteGuards` in `Replacement.Saclac.Artifact` list the published words; the C1 stager writes them and `//replacement/persistence_check:guard-check` checks each in a staged C1 DAT. The words are in the DAT, not in any manifest image."
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1",
+          "kind": "export",
+          "symbols": ["XM1_C1_GUARD_ADDRESSES", "XM1_C1_GUARD_BACKUP_ADMITTED", "XM1_C1_GUARD_STACKS", "xm1_c1_guard_backup_write", "xm1_c1_guard_configuration_flush", "xm1_c1_guard_configuration_flush_all", "xm1_c1_guard_erase_block", "xm1_c1_guard_erase_mapped_blocks", "xm1_c1_guard_erase_physical_blocks", "xm1_c1_guard_erase_repeated", "xm1_c1_guard_fifo_control", "xm1_c1_guard_firmware_write", "xm1_c1_guard_flash_start_output", "xm1_c1_guard_raw_erase", "xm1_c1_guard_raw_write", "xm1_c1_guard_refuse", "xm1_c1_guard_trailer_erase", "xm1_c1_guard_write_mapped_blocks", "xm1_c1_guard_write_mapped_blocks_default", "xm1_c1_guard_write_mapped_bytes", "xm1_c1_guard_write_pages", "xm1_c1_guard_write_pages_dma", "xm1_c1_guard_write_physical_blocks", "xm1_c1_guard_write_transfer"],
+          "requirement": "The refusers the published branches enter, their shared refusal, each core's guard stack, the guarded entries' addresses (the one place the image holds them) and the admitted backup writes, the two tables `//replacement/persistence_check` admits by name; `guard-check` requires each refuser to use no more of its stock caller's stack than the stock function."
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1-lens-detect",
+          "kind": "export",
+          "symbols": ["XM1_C1_GUARD_ADDRESSES", "XM1_C1_GUARD_BACKUP_ADMITTED", "XM1_C1_GUARD_STACKS", "xm1_c1_guard_backup_write", "xm1_c1_guard_configuration_flush", "xm1_c1_guard_configuration_flush_all", "xm1_c1_guard_erase_block", "xm1_c1_guard_erase_mapped_blocks", "xm1_c1_guard_erase_physical_blocks", "xm1_c1_guard_erase_repeated", "xm1_c1_guard_fifo_control", "xm1_c1_guard_firmware_write", "xm1_c1_guard_flash_start_output", "xm1_c1_guard_raw_erase", "xm1_c1_guard_raw_write", "xm1_c1_guard_refuse", "xm1_c1_guard_trailer_erase", "xm1_c1_guard_write_mapped_blocks", "xm1_c1_guard_write_mapped_blocks_default", "xm1_c1_guard_write_mapped_bytes", "xm1_c1_guard_write_pages", "xm1_c1_guard_write_pages_dma", "xm1_c1_guard_write_physical_blocks", "xm1_c1_guard_write_transfer"],
+          "requirement": "The refusers the published branches enter, their shared refusal, each core's guard stack, the guarded entries' addresses (the one place the image holds them) and the admitted backup writes, the two tables `//replacement/persistence_check` admits by name; `guard-check` requires each refuser to use no more of its stock caller's stack than the stock function."
         }
       ],
       "predicates": {
@@ -35,10 +47,20 @@
       "state": "required",
       "evidence": [
         {
-          "kind": "reference-only",
+          "image": "//replacement/saclac:saclac-image-c1",
+          "kind": "retained-entry",
+          "symbols": ["xm1_c1_guard_backup_write"],
           "contract": "replacement/persistence_guard/BUILD.bazel",
-          "addresses": [6969784, 6969788],
-          "requirement": "The backup trampoline's literal `.word 0x006a59bc` (`src/target.rs`); continuing into stock at a word other than an entry is outside what shim-check's retained-target walk sees in the manifest images."
+          "code_exceptions": [{"kind": "guard-continuation", "address": "0x006a59bc", "site": "0x006a59b8"}],
+          "requirement": "The backup trampoline's literal `.word 0x006a59bc` (`src/target.rs`), entered after it replays the site's stock word exactly; `continuingGuards` (`Replacement.Saclac.Artifact`) declares it for `guard-check` and `//replacement/shim_check:c1-catalog-tests` ties the two declarations' words."
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1-lens-detect",
+          "kind": "retained-entry",
+          "symbols": ["xm1_c1_guard_backup_write"],
+          "contract": "replacement/persistence_guard/BUILD.bazel",
+          "code_exceptions": [{"kind": "guard-continuation", "address": "0x006a59bc", "site": "0x006a59b8"}],
+          "requirement": "The backup trampoline's literal `.word 0x006a59bc` (`src/target.rs`), entered after it replays the site's stock word exactly; `continuingGuards` (`Replacement.Saclac.Artifact`) declares it for `guard-check` and `//replacement/shim_check:c1-catalog-tests` ties the two declarations' words."
         }
       ],
       "predicates": {
@@ -57,10 +79,20 @@
       "state": "required",
       "evidence": [
         {
-          "kind": "reference-only",
+          "image": "//replacement/saclac:saclac-image-c1",
+          "kind": "retained-entry",
+          "symbols": ["xm1_c1_guard_fifo_control"],
           "contract": "replacement/persistence_guard/BUILD.bazel",
-          "addresses": [6604256, 6604260],
-          "requirement": "The FIFO-control trampolines' literal `.word 0x0064c5e4` (`src/target.rs`; E-XM1-SPI0-FIFO-CONTROL-UNINITIALISED-150); continuing into stock mid-function is outside what shim-check's retained-target walk sees in the manifest images."
+          "code_exceptions": [{"kind": "guard-continuation", "address": "0x0064c5e4", "site": "0x0064c5e0"}],
+          "requirement": "The FIFO-control trampolines' literal `.word 0x0064c5e4` (`src/target.rs`; E-XM1-SPI0-FIFO-CONTROL-UNINITIALISED-150), entered after the masked store that stands in for the site's `orr` by design; `continuingGuards` (`Replacement.Saclac.Artifact`) declares it for `guard-check` and `//replacement/shim_check:c1-catalog-tests` ties the two declarations' words."
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1-lens-detect",
+          "kind": "retained-entry",
+          "symbols": ["xm1_c1_guard_fifo_control"],
+          "contract": "replacement/persistence_guard/BUILD.bazel",
+          "code_exceptions": [{"kind": "guard-continuation", "address": "0x0064c5e4", "site": "0x0064c5e0"}],
+          "requirement": "The FIFO-control trampolines' literal `.word 0x0064c5e4` (`src/target.rs`; E-XM1-SPI0-FIFO-CONTROL-UNINITIALISED-150), entered after the masked store that stands in for the site's `orr` by design; `continuingGuards` (`Replacement.Saclac.Artifact`) declares it for `guard-check` and `//replacement/shim_check:c1-catalog-tests` ties the two declarations' words."
         }
       ],
       "predicates": {

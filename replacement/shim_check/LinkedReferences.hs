@@ -24,7 +24,7 @@ import qualified A32 as A
 import qualified ArmElf as E
 import Data.Bits ((.&.), (.|.), complement, shiftL, xor)
 import Data.Int (Int32)
-import Data.List (intercalate, isPrefixOf, nub, sort, sortOn)
+import Data.List (intercalate, isPrefixOf, nub, sort, sortOn, (\\))
 import qualified Data.Map.Strict as M
 import Data.Maybe (catMaybes, isJust)
 import qualified Data.Set as S
@@ -44,8 +44,9 @@ data Dispatcher = Dispatcher {dispatcherSymbol :: String, dispatcherRegister :: 
 -- requires each to be declared). OwnedTarget: every call carries exact addresses inside this
 -- image's code, or the word at an offset of in-image read-only tables its function receives in an
 -- argument; stock cannot reach the function (it is no exported entry and no data reference takes
--- its address). KernelSlot: the target is a kernel slot's content; calls are listed, not judged,
--- and the content check is owed where the text says. CallbackTarget: stock supplies the target;
+-- its address). KernelSlot: the target is a kernel slot's content; a call carrying exact constants is
+-- judged like a constant-target call, any other is listed, not judged, and the content check is owed
+-- where the text says. CallbackTarget: stock supplies the target;
 -- every call carries it from a declared provenance.
 data DispatcherKind = ConstantTarget | OwnedTarget | KernelSlot String | CallbackTarget [Provenance] deriving (Eq, Show)
 
@@ -62,14 +63,16 @@ data Provenance = FieldOf String Int [Int32] | ParameterOf String Int | NullCall
 -- (WordsIn), or a fixed number (FixedWords). A forwarder's count is derived from its calls.
 data Words = WordsIn Int | FixedWords Int deriving (Eq, Show)
 
--- | A dispatcher call the walk cannot judge, declared at its site and bound to the call's
--- instruction word, with a stated reading of where its target comes from. A site of an
+-- | A dispatcher call or indirect transfer the walk cannot judge, declared at its site and bound to the
+-- instruction word there, with a stated reading of where its target comes from. A site of an
 -- owned-target dispatcher may name the in-image words its target is loaded from (`exceptionTable`):
 -- each must lie in the image's read-only data and hold the start of one of its functions. A site of a
--- constant-target dispatcher may name its target set (`exceptionTargets`): the set holds every constant
--- the walk sees at the site, each member is a verified stock entry (the catalog judges that), and the
--- members are then the call's resolved targets.
-data SiteException = SiteException {exceptionSite :: Word32, exceptionWord :: Word32, exceptionReading :: String, exceptionTable :: [Word32], exceptionTargets :: [Word32]}
+-- constant-target dispatcher, or an indirect transfer the walk leaves opaque, may name its target set
+-- (`exceptionTargets`): the set holds every constant the walk sees at the site, each member is a verified
+-- stock entry (the catalog judges that), and the members are then the site's targets. A target set may also
+-- name its base sites (`exceptionBase`): in the image this one is a variant of, the sites of the same call whose
+-- targets the gate does not judge. The dispatcher analysis does not read them.
+data SiteException = SiteException {exceptionSite :: Word32, exceptionWord :: Word32, exceptionReading :: String, exceptionTable :: [Word32], exceptionTargets :: [Word32], exceptionBase :: [Word32]}
   deriving (Eq, Show)
 
 -- | `Excepted reading targets`: a call its site exception takes, with the exception's target set (empty when it
@@ -93,15 +96,16 @@ data DispatchCall = DispatchCall {callSite :: Word32, callCaller :: String, call
 -- | Every call to a declared dispatcher with its outcome; the dispatchers the walk discovers (a
 -- function with an indirect transfer through an unmodified entry register, or one passing an
 -- unmodified entry register to a discovered dispatcher as its target, with that register); the
--- indirect transfers whose target is neither a constant nor an entry register (site and function),
--- outside this analysis; the declared dispatchers whose argument word count is neither declared nor
+-- indirect transfers whose target is neither a constant nor an entry register (site, function and what the
+-- walk holds for the target), outside this analysis unless a target set covers them; the declared dispatchers
+-- whose argument word count is neither declared nor
 -- derived; and the refusals: a refused call, a call the walk never reached, a declared dispatcher
 -- the image does not define, a constant- or owned-target dispatcher stock can reach, a parameter
 -- provenance naming no exported entry, a stock-table provenance inside the image, a declared table
--- word outside the image's read-only data or not one of its functions, a target set at a site that is
--- not a constant-target dispatcher's or missing a constant the walk sees there, and any difference
+-- word outside the image's read-only data or not one of its functions, a target set at a dispatcher call that
+-- is not a constant-target dispatcher's or missing a constant the walk sees there, and any difference
 -- between the discovered and declared sets.
-data Dispatch = Dispatch {dispatchCalls :: [DispatchCall], dispatchDiscovered :: [(String, Int)], dispatchOpaque :: [(Word32, String)], dispatchUntraced :: [String], dispatchRefusals :: [String]}
+data Dispatch = Dispatch {dispatchCalls :: [DispatchCall], dispatchDiscovered :: [(String, Int)], dispatchOpaque :: [(Word32, String, String)], dispatchUntraced :: [String], dispatchRefusals :: [String]}
   deriving (Eq, Show)
 
 -- | A value in the walk: a constant with the instructions it was derived from; the function's entry
@@ -123,8 +127,9 @@ data Value = Known Word32 [Origin] | Entry Int | Field Int [Int32] | Slot Int In
 -- and loaded back keeps its value while no stack address has escaped.
 data Origin = Literal Word32 | Immediate Word32 | Arithmetic Word32 deriving (Eq, Ord, Show)
 
--- | A branch to a function start carries r0-r3 and the first four stack words there.
-data Found = Target Word32 | Branch Word32 Word32 [Maybe Value] | Indirect Value | Opaque Word32 deriving (Eq, Show)
+-- | A branch to a function start carries r0-r3 and the first four stack words there. `Opaque` carries what the walk
+-- holds for the target; `Covered` marks an indirect transfer a target set covers, with the constant the walk saw.
+data Found = Target Word32 | Branch Word32 Word32 [Maybe Value] | Indirect Value | Opaque Word32 String | Covered Word32 (Maybe Word32) deriving (Eq, Show)
 
 memory, confined :: A.Reg
 memory = A.Reg 16
@@ -398,21 +403,31 @@ analyse dispatchers exceptions elf = do
         fallthrough condition = if condition == A.Cond 14 then [] else [(address+4,before)]
     -- What a visit finds: transfer targets; each direct branch to a function start with r0-r3 and the first four
     -- stack words there (so calls are matched to dispatchers and forwarders discovered afterwards); indirect
-    -- transfers through a register holding an entry r0-r3 value; and other indirect transfers to an unknown target.
+    -- transfers through a register holding an entry r0-r3 value; and other indirect transfers to an unknown target,
+    -- whose declared target set, where the site holds its word, gives their targets.
     found address instruction before after = case instruction of
       A.Branch _ _ target -> Target target : [Branch address target (arguments before) | M.member target functionAt]
       A.BranchExchange _ _ register
         | register == A.lr -> maybe [] (pure . Target) (value address before register)
-        | otherwise -> maybe (indirect (M.lookup register before)) (pure . Target) (value address before register)
-      A.Load _ _ _ destination base _ _ | destination == A.pc -> maybe [Opaque address | base /= A.sp] (pure . Target) (known after A.pc)
-      A.DataProcessing _ _ _ destination _ operand | destination == A.pc -> case known after A.pc of
+        | otherwise -> covered (maybe (indirect register (M.lookup register before)) (pure . Target) (value address before register))
+      A.Load _ _ _ destination base _ _ | destination == A.pc -> covered (maybe [Opaque address "load" | base /= A.sp] (pure . Target) (known after A.pc))
+      A.DataProcessing _ _ _ destination _ operand | destination == A.pc -> covered $ case known after A.pc of
         Just target -> [Target target]
-        Nothing | A.ShiftedImmediate register A.LSL 0 <- operand, register /= A.lr -> indirect (M.lookup register before)
-        Nothing -> [Opaque address]
+        Nothing | A.ShiftedImmediate register A.LSL 0 <- operand, register /= A.lr -> indirect register (M.lookup register before)
+        Nothing -> [Opaque address "computed"]
       _ -> []
       where
-        indirect (Just held@(Entry register)) | register < 4 = [Indirect held]
-        indirect _ = [Opaque address]
+        indirect _ (Just held@(Entry register)) | register < 4 = [Indirect held]
+        indirect (A.Reg number) held = [Opaque address ('r' : show number ++ "=" ++ describeValue held)]
+        covered results = case M.lookup address transferSets of
+          Nothing -> results
+          Just members -> map Target members ++ concatMap (\result -> case result of
+            Opaque _ _ -> [Covered address Nothing]
+            Target target -> [Target target,Covered address (Just target)]
+            other -> [other]) results
+    -- The target sets declared at indirect transfers, where the site still holds its word.
+    transferSets = M.fromList [(exceptionSite exception,exceptionTargets exception) | exception <- exceptions, not (null (exceptionTargets exception)), M.lookup (exceptionSite exception) code == Just (exceptionWord exception)]
+    coveredSites = [(site,seen) | (_,results) <- walked, Covered site seen <- results]
     arguments registers = [M.lookup (A.Reg n) registers | n <- [0 .. 3]] ++ case M.lookup A.sp registers of
       Just (Frame at) -> [M.lookup (slot (at + 4 * n)) registers | n <- [0 .. 3]]
       _ -> replicate 4 Nothing
@@ -436,6 +451,7 @@ analyse dispatchers exceptions elf = do
         | Just constants <- exactSet helds, all inCode constants -> Resolved constants
         | Just constants <- exactSet helds -> Refused ("outside-image-code:" ++ unwords (map hex (filter (not . inCode) constants)))
         | Just argumentTable <- tableArgument helds -> either Refused Resolved (tableTargets taken caller argumentTable)
+      KernelSlot _ | Just constants <- exactSet helds -> Resolved constants
       KernelSlot _ -> KernelInternal
       CallbackTarget provenances | all (fromProvenance caller provenances) helds -> FromProvenance
       _ -> Refused (unwords (map describeValue (nub helds)))
@@ -509,17 +525,17 @@ analyse dispatchers exceptions elf = do
           next = S.union found' more
        in if next == found' then found' else grow next
     declaredSet = sort [(dispatcherSymbol dispatcher,dispatcherRegister dispatcher) | dispatcher <- dispatchers]
-    opaque = sort [(site,functionSymbols M.! function) | (function,results) <- walked, Opaque site <- results]
+    opaque = sort (nub [(site,functionSymbols M.! function,held) | (function,results) <- walked, Opaque site held <- results])
     dispatch taken = let (calls,untraced) = traced (judged taken) in Dispatch calls discovered opaque untraced (refusals calls taken)
     refusals calls taken
       | null dispatchers && null exceptions = []
       | otherwise =
           ["refused-call:" ++ hex (callSite call) ++ ":" ++ callCaller call ++ "->" ++ callDispatcher call ++ ":" ++ why | call <- calls, Refused why <- [callOutcome call]]
-          ++ ["unused-site-exception:" ++ hex (exceptionSite exception) | exception <- exceptions, exceptionSite exception `notElem` [callSite call | call <- calls, Excepted _ _ <- [callOutcome call]]]
+          ++ ["unused-site-exception:" ++ hex (exceptionSite exception) | exception <- exceptions, exceptionSite exception `notElem` ([callSite call | call <- calls, Excepted _ _ <- [callOutcome call]] ++ map fst coveredSites)]
           ++ ["table-site-not-owned-target:" ++ hex (exceptionSite exception) | exception <- exceptions, not (null (exceptionTable exception)), any (\call -> callSite call == exceptionSite exception && kindOf call /= Just OwnedTarget) calls]
           ++ ["target-set-not-constant-target:" ++ hex (exceptionSite exception) | exception <- exceptions, not (null (exceptionTargets exception)), any (\call -> callSite call == exceptionSite exception && kindOf call /= Just ConstantTarget) calls]
           ++ ["target-set-missing:" ++ hex (exceptionSite exception) ++ ":" ++ unwords (map hex missing) | exception <- exceptions, not (null (exceptionTargets exception))
-             , let missing = sort (nub [constant | call <- calls, callSite call == exceptionSite exception, Just (Known constant _) <- callValues call, constant `notElem` exceptionTargets exception]), not (null missing)]
+             , let missing = sort (nub ([constant | call <- calls, callSite call == exceptionSite exception, Just (Known constant _) <- callValues call] ++ [constant | (site,Just constant) <- coveredSites, site == exceptionSite exception]) \\ exceptionTargets exception), not (null missing)]
           ++ ["table-outside-image:" ++ hex address | exception <- exceptions, address <- exceptionTable exception, not (isJust (tableEntry address))]
           ++ ["unreached-call:" ++ hex site | site <- staticSites, site `notElem` map callSite calls]
           ++ ["undefined-dispatcher:" ++ dispatcherSymbol dispatcher | dispatcher <- dispatchers, not (M.member (dispatcherSymbol dispatcher) addresses)]

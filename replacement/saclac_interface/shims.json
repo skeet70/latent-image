@@ -20,6 +20,24 @@
           ],
           "contract": "replacement/saclac/Replacement/Saclac/Artifact.hs",
           "requirement": "Command, parameter-block and callback descriptors in `src/stock.rs`. retained queue-43 command producers, their 46 shared parameter blocks and 106 completion callbacks. queue-43 producers and completion callbacks are owned and no retained consumer reads the parameter blocks"
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1",
+          "kind": "layout",
+          "symbols": [
+            "xm1_saclac_dispatch_entry"
+          ],
+          "contract": "replacement/saclac/Replacement/Saclac/Artifact.hs",
+          "requirement": "Command, parameter-block and callback descriptors in `src/stock.rs`. retained queue-43 command producers, their 46 shared parameter blocks and 106 completion callbacks. queue-43 producers and completion callbacks are owned and no retained consumer reads the parameter blocks"
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1-lens-detect",
+          "kind": "layout",
+          "symbols": [
+            "xm1_saclac_dispatch_entry"
+          ],
+          "contract": "replacement/saclac/Replacement/Saclac/Artifact.hs",
+          "requirement": "Command, parameter-block and callback descriptors in `src/stock.rs`. retained queue-43 command producers, their 46 shared parameter blocks and 106 completion callbacks. queue-43 producers and completion callbacks are owned and no retained consumer reads the parameter blocks"
         }
       ],
       "predicates": {

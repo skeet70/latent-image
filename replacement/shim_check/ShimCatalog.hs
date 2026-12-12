@@ -58,9 +58,11 @@ data RowOutcome = RowOutcome ShimId Truth ShimState deriving (Eq, Show)
 -- | An admitted image: its rows' outcomes; the stock addresses it references (outside its own sections) and, of
 -- those, the ones its rows declare as code exceptions or published labels; the image it is a variant of; the
 -- declared dispatchers whose argument word count is untraced, then each resolved call whose count is unknown;
--- whether the range rule is enforced on it, with what the rule finds (empty when enforced); and every stock code
--- address the rule judges, with how the image reaches it.
-data ImageOutcome = ImageOutcome { outcomeImage :: ImageId, outcomeDigest :: Digest, outcomeRows :: [RowOutcome], outcomeTargets :: S.Set Word32, outcomeExcepted :: S.Set Word32, outcomeVariantOf :: Maybe ImageId, outcomeUntraced :: [String], outcomeRangeEnforced :: Bool, outcomeRangeUnverified :: [Word32], outcomeRangeJudged :: M.Map Word32 Reach } deriving (Eq, Show)
+-- whether the range rule is enforced on it, with what the rule finds (empty when enforced); every stock code
+-- address the rule judges, with how the image reaches it; the sites whose targets the gate does not judge (opaque
+-- transfers, and dispatcher calls a site exception takes without a target set); and each target set's base sites
+-- and members.
+data ImageOutcome = ImageOutcome { outcomeImage :: ImageId, outcomeDigest :: Digest, outcomeRows :: [RowOutcome], outcomeTargets :: S.Set Word32, outcomeExcepted :: S.Set Word32, outcomeVariantOf :: Maybe ImageId, outcomeUntraced :: [String], outcomeRangeEnforced :: Bool, outcomeRangeUnverified :: [Word32], outcomeRangeJudged :: M.Map Word32 Reach, outcomeUnjudged :: S.Set Word32, outcomeTargetSets :: [(S.Set Word32,S.Set Word32)] } deriving (Eq, Show)
 -- | How an image reaches a stock code address the range rule judges: a row declares it as a target; otherwise a
 -- call through a declared dispatcher resolves to it (its argument words checked where traced), a transfer the image
 -- makes reaches it (a branch, a branch relocation or a walked transfer: no argument check), or the image only holds
@@ -121,12 +123,13 @@ instance FromJSON ComparisonProof where
     ComparisonProof <$> o .: "image" <*> o .: "image_sha256" <*> o .: "compared_units" <*> o .: "predicates" <*> o .: "accepted"
 instance FromJSON Evidence where parseJSON = withObject "evidence" $ \o -> Evidence <$> o .:? "image" <*> o .: "kind" <*> o .:? "symbols" .!= [] <*> o .:? "addresses" .!= [] <*> o .:? "retained_targets" .!= [] <*> o .:? "contract" <*> o .: "requirement" <*> (mapM dispatcher =<< o .:? "dispatchers" .!= []) <*> (mapM siteException =<< o .:? "site_exceptions" .!= []) <*> (mapM codeException =<< o .:? "code_exceptions" .!= [])
 
--- | `{"site", "word", "reading"}`: a dispatcher call the rules refuse, bound to its instruction word; an
--- owned-target site may add `"table"`, the in-image words its target is loaded from, and a constant-target site
--- `"targets"`, its target set: every constant the walk sees there, each a verified stock entry, then the call's
--- resolved targets.
+-- | `{"site", "word", "reading"}`: a dispatcher call the rules refuse or an opaque indirect transfer, bound to its
+-- instruction word; an owned-target site may add `"table"`, the in-image words its target is loaded from, and a
+-- constant-target call or an opaque transfer `"targets"`, its target set: every constant the walk sees there, each a
+-- verified stock entry, then the site's targets. A target set may add `"base_sites"`, the base image's sites of the
+-- same call whose targets the gate does not judge, for the variant line.
 siteException :: Value -> Parser LinkedReferences.SiteException
-siteException = withObject "site exception" $ \o -> LinkedReferences.SiteException <$> (o .: "site" >>= hexValue) <*> (o .: "word" >>= hexValue) <*> (o .: "reading" >>= nonempty "site exception reading") <*> (mapM hexValue =<< o .:? "table" .!= []) <*> (mapM hexValue =<< o .:? "targets" .!= [])
+siteException = withObject "site exception" $ \o -> LinkedReferences.SiteException <$> (o .: "site" >>= hexValue) <*> (o .: "word" >>= hexValue) <*> (o .: "reading" >>= nonempty "site exception reading") <*> (mapM hexValue =<< o .:? "table" .!= []) <*> (mapM hexValue =<< o .:? "targets" .!= []) <*> (mapM hexValue =<< o .:? "base_sites" .!= [])
 
 codeException :: Value -> Parser CodeException
 codeException = withObject "code exception" $ \o -> do
@@ -354,15 +357,15 @@ checkImage stock ownedEntry units image digest elf = do
       stockCode = [address | GuestAddress address <- S.toList linkedReferences ++ concatMap (evidenceTargets . snd) active, external address, inStockCode address]
       unranged = [address | address <- S.toList (LinkedReferences.linkedTransfers linked), external address, not (inStockCode address), not (ownedEntry address), not (S.member address excepted)]
       unverified = S.toList (S.fromList ([address | address <- stockCode, not (S.member address entries || S.member address excepted)] ++ unranged))
+  -- A site exception's target set enters stock: each member is a verified stock entry, whether or not the range rule
+  -- is enforced.
+  let unentered = [(LinkedReferences.hex (LinkedReferences.exceptionSite exception),LinkedReferences.hex member) | exception <- siteExceptions, member <- LinkedReferences.exceptionTargets exception, not (S.member member entries)]
+  require (null unentered) UnverifiedStockEntry (show (imageId image,"site exception target set (site, member)" :: String,unentered))
   when (imageRangeEnforced image) $ require (null unverified) UnverifiedStockEntry (show (imageId image,map LinkedReferences.hex unverified))
   forM_ exceptions $ \exception -> require (case exception of
       GuardContinuation address site -> address == site + 4 && M.member address stockWords && M.member site stockWords
       PatchSite address word -> M.lookup address stockWords == Just word
       CodeAsData address -> inStockCode address && M.member address stockWords) UnverifiedStockEntry (show (imageId image,exception))
-  -- A site exception's target set enters stock: each member is a verified stock entry, whether or not the range rule
-  -- is enforced.
-  let unentered = [(LinkedReferences.hex (LinkedReferences.exceptionSite exception),LinkedReferences.hex member) | exception <- siteExceptions, member <- LinkedReferences.exceptionTargets exception, not (S.member member entries)]
-  require (null unentered) UnverifiedStockEntry (show (imageId image,"site exception target set (site, member)" :: String,unentered))
   -- The argument words: a resolved stock entry that reads stack words receives at least the words it reads at every
   -- call whose count is traced; more are allowed, as the caller cleans up. The words read come from the deepest stack
   -- read on any path of the function, so a correct call whose arguments never take that path can be refused (resolved
@@ -389,7 +392,9 @@ checkImage stock ownedEntry units image digest elf = do
     , outcomeRows = [RowOutcome (rowId row) (removalTruth (rowPredicates row)) (rowState row) | row <- participating]
     , outcomeTargets = stockTargets, outcomeExcepted = S.intersection stockTargets (S.fromList (map exceptionAddress exceptions ++ labels))
     , outcomeVariantOf = imageVariantOf image, outcomeUntraced = LinkedReferences.dispatchUntraced dispatch ++ untracedCalls
-    , outcomeRangeEnforced = imageRangeEnforced image, outcomeRangeUnverified = unverified, outcomeRangeJudged = M.fromList [(address,reach address) | address <- stockCode] }
+    , outcomeRangeEnforced = imageRangeEnforced image, outcomeRangeUnverified = unverified, outcomeRangeJudged = M.fromList [(address,reach address) | address <- stockCode]
+    , outcomeUnjudged = S.fromList ([site | (site,_,_) <- LinkedReferences.dispatchOpaque dispatch] ++ [LinkedReferences.callSite call | call <- calls, LinkedReferences.Excepted _ [] <- [LinkedReferences.callOutcome call]])
+    , outcomeTargetSets = [(S.fromList (LinkedReferences.exceptionBase exception),S.fromList (LinkedReferences.exceptionTargets exception)) | exception <- siteExceptions, not (null (LinkedReferences.exceptionTargets exception))] }
   where
     symbols = M.fromList [(SymbolName (E.symbolName symbol),symbol) | symbol <- E.elfSymbols elf, not (null (E.symbolName symbol))]
     defined name = maybe False ((/= E.Undefined) . E.symbolSection) (M.lookup name symbols)
@@ -513,7 +518,7 @@ dispatchReport (LinkedReferences.Dispatch calls discovered opaque untraced refus
     | name <- S.toList (S.fromList (map LinkedReferences.callDispatcher calls))
     , let mine = [call | call <- calls, LinkedReferences.callDispatcher call == name] ]
   , "discovered" .= [object ["symbol" .= name, "register" .= register] | (name, register) <- discovered]
-  , "opaque_transfers" .= [object ["site" .= LinkedReferences.hex address, "function" .= function] | (address, function) <- opaque]
+  , "opaque_transfers" .= [object ["site" .= LinkedReferences.hex address, "function" .= function, "target" .= held] | (address, function, held) <- opaque]
   , "untraced_word_counts" .= untraced
   , "refusals" .= refusals ]
   where
@@ -570,13 +575,22 @@ report (Right outcomes) = object ["link_admitted" .= True,"removal_closed" .= (n
       [ "count" .= M.size judged, "declared_targets" .= M.size (M.filter (== DeclaredTarget) judged)
       , "undeclared" .= object [label .= object ["count" .= length addresses, "addresses" .= map LinkedReferences.hex addresses] | (label,reach) <- [("dispatched",Dispatched),("transferred",Transferred),("held",Held)], let addresses = M.keys (M.filter (== reach) judged)] ]
     -- A variant's stock targets against its base's: those it adds and those it drops, each apart from the addresses
-    -- the declaring image's rows give as code exceptions or published labels.
+    -- the declaring image's rows give as code exceptions or published labels. Of the rest of the adds, the members
+    -- of a target set whose base sites are each a site the base reaches unjudged are counted apart: the base reaches
+    -- them too, where the gate does not see it. `adds` is what remains.
     variant outcome = case (outcomeVariantOf outcome,[base | base <- outcomes, Just (outcomeImage base) == outcomeVariantOf outcome]) of
       (Just (ImageId baseName),base : _) ->
-        let open excepted set = map LinkedReferences.hex (S.toList (S.difference set excepted))
-            declared excepted set = map LinkedReferences.hex (S.toList (S.intersection set excepted))
+        let open excepted set = S.difference set excepted
+            declared excepted set = S.intersection set excepted
+            hexes = map LinkedReferences.hex . S.toList
             adds = S.difference (outcomeTargets outcome) (outcomeTargets base)
             drops = S.difference (outcomeTargets base) (outcomeTargets outcome)
-         in ["variant" .= object ["base" .= baseName,"adds" .= open (outcomeExcepted outcome) adds,"adds_declared" .= declared (outcomeExcepted outcome) adds,"drops" .= open (outcomeExcepted base) drops,"drops_declared" .= declared (outcomeExcepted base) drops]]
+            unjudgedInBase = S.unions [members | (sites,members) <- outcomeTargetSets outcome, not (S.null sites), sites `S.isSubsetOf` outcomeUnjudged base]
+            addsDeclared = declared (outcomeExcepted outcome) adds
+            addsUnjudged = S.intersection (open (outcomeExcepted outcome) adds) unjudgedInBase
+            addsOther = S.difference (open (outcomeExcepted outcome) adds) unjudgedInBase
+         in ["variant" .= object ["base" .= baseName,"adds" .= hexes addsOther,"adds_declared" .= hexes addsDeclared,"adds_unjudged_in_base" .= hexes addsUnjudged
+              ,"add_counts" .= object ["declared" .= S.size addsDeclared,"unjudged_in_base" .= S.size addsUnjudged,"other" .= S.size addsOther]
+              ,"drops" .= hexes (open (outcomeExcepted base) drops),"drops_declared" .= hexes (declared (outcomeExcepted base) drops)]]
       _ -> []
     rowReport (RowOutcome (ShimId name) truth state) = object ["id" .= name,"removal" .= truthName truth,"state" .= stateName state]

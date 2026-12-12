@@ -1,11 +1,11 @@
 {
   "unit": "trace",
-  "summary": "Body-B candidate C1's interface telemetry (#186): the `XM1_TRACE` structure and its recording entries, linked only into the -c1 bank variants, plus host decoders. This declaration does not yet make shim-check cover the C1 images: their image rows and the analysis of C1's dispatcher calls (ShimDispatch) are open work.",
+  "summary": "Body-B candidate C1's interface telemetry (#186): the `XM1_TRACE` structure and its recording entries, linked only into the -c1 bank variants, plus host decoders. shim-check admits the C1 banks `-c1` and `-c1-lens-detect` as variants of the bank (`replacement/shim-images.json`).",
   "classification": "module",
   "rows": [
     {
       "id": "trace-01",
-      "shim": "`XM1_TRACE` and the `xm1_trace_record`, `xm1_trace_count`, `xm1_trace_panic`, `xm1_trace_storage_untrusted` and `xm1_trace_exception` exports",
+      "shim": "`XM1_TRACE` and the `xm1_trace_exception` and `xm1_trace_exception_hook` exports",
       "kind": "C-ABI bridge between two owned units",
       "other_side": "the C1 hooks in the -c1 builds of the owned units (the saclac bank, record_store, settings_storage, persistence_guard and the twins `replacement/toolchain/c1.bzl` builds)",
       "owned": "yes",
@@ -13,10 +13,16 @@
       "state": "required",
       "evidence": [
         {
-          "kind": "reference-only",
-          "contract": "replacement/trace/BUILD.bazel",
-          "symbols": ["XM1_TRACE", "xm1_trace_record", "xm1_trace_count", "xm1_trace_panic", "xm1_trace_storage_untrusted", "xm1_trace_exception"],
-          "requirement": "The exports are defined only in the -c1 bank variants, which have no image rows in the shim manifest."
+          "image": "//replacement/saclac:saclac-image-c1",
+          "kind": "export",
+          "symbols": ["XM1_TRACE", "xm1_trace_exception", "xm1_trace_exception_hook"],
+          "requirement": "The C1 bank links the trace structure and its exception entries; the crate's other C-ABI entries (`xm1_trace_record`, `xm1_trace_count`, `xm1_trace_panic`, `xm1_trace_storage_untrusted`) are not in its link."
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1-lens-detect",
+          "kind": "export",
+          "symbols": ["XM1_TRACE", "xm1_trace_exception", "xm1_trace_exception_hook"],
+          "requirement": "The C1 bank links the trace structure and its exception entries; the crate's other C-ABI entries (`xm1_trace_record`, `xm1_trace_count`, `xm1_trace_panic`, `xm1_trace_storage_untrusted`) are not in its link."
         }
       ],
       "predicates": {

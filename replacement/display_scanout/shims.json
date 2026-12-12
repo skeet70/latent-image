@@ -122,6 +122,48 @@
           "contract": "replacement/display_scanout/Replacement/DisplayScanout/Artifact.hs",
           "requirement": "The twelve exports the published stock entry branches reach in the owned fixed range. Caller closure, direct owned API migration and same-image comparison remain unestablished.",
           "retained_targets": []
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1",
+          "kind": "export",
+          "symbols": [
+            "xm1_scanout_blank",
+            "xm1_scanout_capture",
+            "xm1_scanout_commit",
+            "xm1_scanout_commit_one",
+            "xm1_scanout_commit_zero",
+            "xm1_scanout_group_options",
+            "xm1_scanout_isr_one",
+            "xm1_scanout_isr_zero",
+            "xm1_scanout_item_configuration",
+            "xm1_scanout_range_enabled",
+            "xm1_scanout_range_packet",
+            "xm1_scanout_scheduler_register"
+          ],
+          "contract": "replacement/display_scanout/Replacement/DisplayScanout/Artifact.hs",
+          "requirement": "The twelve exports the published stock entry branches reach in the owned fixed range. Caller closure, direct owned API migration and same-image comparison remain unestablished.",
+          "retained_targets": []
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1-lens-detect",
+          "kind": "export",
+          "symbols": [
+            "xm1_scanout_blank",
+            "xm1_scanout_capture",
+            "xm1_scanout_commit",
+            "xm1_scanout_commit_one",
+            "xm1_scanout_commit_zero",
+            "xm1_scanout_group_options",
+            "xm1_scanout_isr_one",
+            "xm1_scanout_isr_zero",
+            "xm1_scanout_item_configuration",
+            "xm1_scanout_range_enabled",
+            "xm1_scanout_range_packet",
+            "xm1_scanout_scheduler_register"
+          ],
+          "contract": "replacement/display_scanout/Replacement/DisplayScanout/Artifact.hs",
+          "requirement": "The twelve exports the published stock entry branches reach in the owned fixed range. Caller closure, direct owned API migration and same-image comparison remain unestablished.",
+          "retained_targets": []
         }
       ],
       "predicates": {
@@ -199,6 +241,32 @@
           ],
           "contract": "replacement/saclac/Replacement/Saclac/Artifact.hs",
           "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished."
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1",
+          "kind": "retained-import",
+          "symbols": [
+            "scanout_enter_critical",
+            "scanout_irq_configure",
+            "scanout_irq_release",
+            "scanout_leave_critical",
+            "scanout_yield"
+          ],
+          "contract": "replacement/saclac/Replacement/Saclac/Artifact.hs",
+          "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished."
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1-lens-detect",
+          "kind": "retained-import",
+          "symbols": [
+            "scanout_enter_critical",
+            "scanout_irq_configure",
+            "scanout_irq_release",
+            "scanout_leave_critical",
+            "scanout_yield"
+          ],
+          "contract": "replacement/saclac/Replacement/Saclac/Artifact.hs",
+          "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished."
         }
       ],
       "predicates": {
@@ -236,6 +304,24 @@
         },
         {
           "image": "//replacement/saclac:saclac-image",
+          "kind": "export",
+          "symbols": [
+            "xm1_scanout_scheduler_register"
+          ],
+          "contract": "replacement/display_scanout/Replacement/DisplayScanout/Artifact.hs",
+          "requirement": "Retained clients register through the published branch at 0x6c7318 into the owned scheduler. S8 removal still needs every retained client's request contract or its migration."
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1",
+          "kind": "export",
+          "symbols": [
+            "xm1_scanout_scheduler_register"
+          ],
+          "contract": "replacement/display_scanout/Replacement/DisplayScanout/Artifact.hs",
+          "requirement": "Retained clients register through the published branch at 0x6c7318 into the owned scheduler. S8 removal still needs every retained client's request contract or its migration."
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1-lens-detect",
           "kind": "export",
           "symbols": [
             "xm1_scanout_scheduler_register"
@@ -324,6 +410,46 @@
       "evidence": [
         {
           "image": "//replacement/saclac:saclac-image",
+          "kind": "export",
+          "symbols": [
+            "xm1_scanout_blank",
+            "xm1_scanout_capture",
+            "xm1_scanout_commit",
+            "xm1_scanout_commit_one",
+            "xm1_scanout_commit_zero",
+            "xm1_scanout_group_options",
+            "xm1_scanout_isr_one",
+            "xm1_scanout_isr_zero",
+            "xm1_scanout_item_configuration",
+            "xm1_scanout_range_enabled",
+            "xm1_scanout_range_packet",
+            "xm1_scanout_scheduler_register"
+          ],
+          "contract": "replacement/display_scanout/Replacement/DisplayScanout/Artifact.hs",
+          "requirement": "`artifact publish` writes one `b` per stock entry to these exports; the scanout pair admits fetches of the retired bodies only at those twelve words."
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1",
+          "kind": "export",
+          "symbols": [
+            "xm1_scanout_blank",
+            "xm1_scanout_capture",
+            "xm1_scanout_commit",
+            "xm1_scanout_commit_one",
+            "xm1_scanout_commit_zero",
+            "xm1_scanout_group_options",
+            "xm1_scanout_isr_one",
+            "xm1_scanout_isr_zero",
+            "xm1_scanout_item_configuration",
+            "xm1_scanout_range_enabled",
+            "xm1_scanout_range_packet",
+            "xm1_scanout_scheduler_register"
+          ],
+          "contract": "replacement/display_scanout/Replacement/DisplayScanout/Artifact.hs",
+          "requirement": "`artifact publish` writes one `b` per stock entry to these exports; the scanout pair admits fetches of the retired bodies only at those twelve words."
+        },
+        {
+          "image": "//replacement/saclac:saclac-image-c1-lens-detect",
           "kind": "export",
           "symbols": [
             "xm1_scanout_blank",
