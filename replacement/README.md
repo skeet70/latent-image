@@ -458,7 +458,7 @@ Each C1 image has 156 sites whose targets the gate does not judge: 138 opaque tr
 | run-time | `0xad64d4`, `0xad6c54`, `0xad7068`, `0xad78b8`, `0xad7ddc`, `0xad7f98`, `0xad8190`, `0xad81b4`, `0xad82b8`, `0xad82dc`, `0xad8334`, `0xad83c0`, `0xad8680`, `0xad8848`, `0xad8b48`, `0xad9168`, `0xad917c`, `0xad92b4`, `0xad9320`, `0xad9570`, `0xad95d8`, `0xad96d0`, `0xad9748`, `0xad9830`, `0xad9b44`, `0xad9bdc`, `0xad9c84`, `0xada2e8`, `0xada544`, `0xada55c` | the file service's request callback word, from the caller of the stock-callback entries |
 | run-time | `0xad8eb4` | the open request's original callback, which open routing saves |
 | run-time | `0xad43e0` | the callback of `xm1_loading_legacy_request` (stock-callback) |
-| run-time | `0xac1168` | the stock exception hook the loader registered (`cpu_exception_report` `0x69cc6c`), read from its hook word when the trace installs |
+| run-time | `0xac1168` | whatever hook the loader's exception-hook word held when `install_exception_hooks` read it: `0x4004f114` (loader A, core 0) or `0x400df0d4` (loader B, core 1), which each loader's setter (`0x40c6c`, `0xd0c6c`) writes; stock registers `cpu_exception_report` `0x69cc6c` there (`trace/src/target.rs`; x70view c44204c8c1 exact C) |
 | run-time | `0xacc16c` | the six frame callbacks stock registers at `0x8e21b0` |
 | run-time | `0xacfe24`, `0xacfe5c`, `0xad136c` | scanout IRQ and commit-completion callbacks registered in stock's tables (`0x917ed0`, the layout block) |
 | run-time | `0xadcf40`, `0xae27a8`, `0xae2fc4`, `0xae3184` | a registered word `CallbackRegistry::resolve` returns (power callback registry) |
