@@ -2732,7 +2732,13 @@
           "symbols": [],
           "retained_targets": [
             6676328,
+            6681560,
+            6681884,
+            6683080,
             6683828,
+            6684016,
+            6684736,
+            6685484,
             7043120,
             7043136,
             7097324,
@@ -3278,7 +3284,15 @@
             {
               "site": "0x00b47fc8",
               "word": "0xebfee578",
-              "reading": "first reading from the bytes: join of exact constants with one unknown path (root stages)"
+              "reading": "first reading from the bytes: an exact constant on each of the five paths meeting at the call, 0x0065f3d8, 0x0065f51c, 0x0065f9c8, 0x0065fd70, 0x00660040 and 0x0066032c, which the walk's state limit meets with an unknown (root stages)",
+              "targets": [
+                "0x0065f3d8",
+                "0x0065f51c",
+                "0x0065f9c8",
+                "0x0065fd70",
+                "0x00660040",
+                "0x0066032c"
+              ]
             },
             {
               "site": "0x00b4c738",
