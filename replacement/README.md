@@ -412,11 +412,19 @@ Root admission's control walk (`Replacement.Saclac.Artifact`, `StackWalk.classif
 
 <!-- evidence-record E-XM1-LOADER-COMPLETION-REGISTRATION-150 -->
 
-E-XM1-LOADER-COMPLETION-REGISTRATION-150: On a no-lens emulator boot of the fixed bank, executable-loader command 7 registered stock lens data completion once, at the linked call 0xaddb10, with kind 0x00000000 and release callback 0x0073b378. The matching wait entry was observed and the caller resumed after release on the registration's stack page 0x00000a1c. The old no-argument declaration passed unrelated register values instead of the stock arguments.
+E-XM1-LOADER-COMPLETION-REGISTRATION-150: Executable-loader command 7 registered stock lens-data completion with kind 0x00000000 and release callback 0x0073b378 on the fixed base and on combined C1. On C1, registration at instruction 30916901 preceded matching wait entry at 30918471, release at 31783289, and caller resumption at 31783572. Registration, wait and resume share core 0 and stack page 0x00000a1c. The old no-argument declaration passed unrelated register values.
 
-Scope: X-M1 1.50, fixed base ELF 66c7c561cd3ee9de7ebbc40f9452dc2b4c404927656ee6b0d42397c1329ff0c7, v4 d400k from SD handoff through idle. The boot contained an unrelated kind-0 lens-data registration with a different caller and callback.
+Scope: X-M1 1.50, fixed base ELF 66c7c561cd3ee9de7ebbc40f9452dc2b4c404927656ee6b0d42397c1329ff0c7 and combined C1 ELF 4ff9f9907944c04ff1960a746c0204a7674ed9e4252719d17093bfc95478bea6, v4 d400k no-lens SD handoff through idle. The unrelated later kind-0 lens-data registration had a different caller and callback.
 
 <!-- /evidence-record E-XM1-LOADER-COMPLETION-REGISTRATION-150 -->
+
+<!-- evidence-record E-XM1-C1-LENS-LINK-REFUSAL-150 -->
+
+E-XM1-C1-LENS-LINK-REFUSAL-150: The combined C1 lens-link guard refused a forced 0x7200 without leaving lens communication state 1. Refusals with detect deasserted and asserted were 0/0 in the unforced references and 1/1 in the forced controls. There was no downstream driver entry or sender callback dispatch. GPIO address, value and source matched within each pair: 4 writes with detect deasserted and 4 with detect asserted.
+
+Scope: Emulated X-M1 1.50 SD RAM handoff, combined -c1-lens-detect ELF 4ff9f9907944c04ff1960a746c0204a7674ed9e4252719d17093bfc95478bea6 against its forced control, v4 d400k with the detect input deasserted and asserted. The no-lens session through held idle accounted for every lens-communication queue post and saw no 0x7200 receive or link-open entry.
+
+<!-- /evidence-record E-XM1-C1-LENS-LINK-REFUSAL-150 -->
 
 <!-- evidence-record E-DISPLAY-SCANOUT-FIXED-PAIR-150 -->
 

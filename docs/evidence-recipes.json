@@ -11923,21 +11923,55 @@
   {
     "id": "E-XM1-LOADER-COMPLETION-REGISTRATION-150",
     "camera_state_change": "none",
-    "claim": "On a no-lens emulator boot of the fixed bank, executable-loader command 7 registered stock lens data completion once, at the linked call {{register_site}}, with kind {{kind}} and release callback {{callback}}. The matching wait entry was observed and the caller resumed after release on the registration's stack page {{page}}. The old no-argument declaration passed unrelated register values instead of the stock arguments.",
-    "scope": "X-M1 1.50, fixed base ELF {{elf}}, v4 d400k from SD handoff through idle. The boot contained an unrelated kind-0 lens-data registration with a different caller and callback.",
-    "notes": "This receipt lacks a per-caller entry timestamp for the shared wait and does not establish wait-before-release ordering by itself. It is not timing equivalence, combined C1 qualification, or hardware evidence. The audit did not qualify command 2–5 priority handling or omitted stock tracing.",
+    "claim": "Executable-loader command 7 registered stock lens-data completion with kind {{kind}} and release callback {{callback}} on the fixed base and on combined C1. On C1, registration at instruction {{registered}} preceded matching wait entry at {{waited}}, release at {{released}}, and caller resumption at {{resumed}}. Registration, wait and resume share core {{core}} and stack page {{page}}. The old no-argument declaration passed unrelated register values.",
+    "scope": "X-M1 1.50, fixed base ELF {{elf}} and combined C1 ELF {{c1_elf}}, v4 d400k no-lens SD handoff through idle. The unrelated later kind-0 lens-data registration had a different caller and callback.",
+    "notes": "The base receipt does not timestamp the matching wait entry. The combined result establishes ordering on its observed boot, not timing equivalence or hardware behavior. Command 2–5 priority handling is not qualified.",
     "artifacts": [
       "private-data/scratch/RegisterFix/runs/20261212T072321Z-lp-v4d400k-fixed-idle/result/inputs.sha256",
-      "private-data/scratch/RegisterFix/runs/20261212T084022Z-landing-gate-final/result/elf.sha256"
+      "private-data/scratch/RegisterFix/runs/20261212T084022Z-landing-gate-final/result/elf.sha256",
+      "private-data/scratch/C1Bind/runs/20261212T091059Z-lp-v4d400k-c1-lens-detect-idle-bound-7a311e70fefe/result/binding.sha256",
+      "private-data/scratch/C1Bind/runs/20261212T091059Z-lp-v4d400k-c1-lens-detect-idle-bound-7a311e70fefe/result/inputs.sha256"
     ],
     "facts": [
       {"name":"firmware_sha256","path":"private-data/scratch/RegisterFix/runs/20261212T035808Z-stage-final/result/default-saclac-contract.json","pointer":["canonical_dat_sha256"]},
       {"name":"elf","path":"private-data/scratch/RegisterFix/runs/20261212T035808Z-stage-final/result/default-saclac-contract.json","pointer":["linked_elf_sha256"],"expected":"66c7c561cd3ee9de7ebbc40f9452dc2b4c404927656ee6b0d42397c1329ff0c7"},
-      {"name":"register_site","path":"private-data/scratch/RegisterFix/runs/20261212T072321Z-lp-v4d400k-fixed-idle/result/route5.json","pointer":["register_call_site"]},
       {"name":"kind","path":"private-data/scratch/RegisterFix/runs/20261212T072321Z-lp-v4d400k-fixed-idle/result/route5.json","pointer":["registrations","0","r0"],"expected":"0x00000000"},
       {"name":"callback","path":"private-data/scratch/RegisterFix/runs/20261212T072321Z-lp-v4d400k-fixed-idle/result/route5.json","pointer":["registrations","0","r1"],"expected":"0x0073b378"},
-      {"name":"page","path":"private-data/scratch/RegisterFix/runs/20261212T072321Z-lp-v4d400k-fixed-idle/result/route5.json","pointer":["registrations","0","sp_page"]},
-      {"name":"pass","path":"private-data/scratch/RegisterFix/runs/20261212T072321Z-lp-v4d400k-fixed-idle/result/route5.json","pointer":["pass"],"expected":true}
+      {"name":"base_pass","path":"private-data/scratch/RegisterFix/runs/20261212T072321Z-lp-v4d400k-fixed-idle/result/route5.json","pointer":["pass"],"expected":true},
+      {"name":"c1_elf","path":"private-data/scratch/C1Bind/runs/20261212T085302Z-combined-final-stage/result/saclac-contract.json","pointer":["linked_elf_sha256"]},
+      {"name":"c1_kind","path":"private-data/scratch/C1Bind/runs/20261212T091059Z-lp-v4d400k-c1-lens-detect-idle-bound-7a311e70fefe/result/route5.json","pointer":["registrations","0","r0"],"expected":"0x00000000"},
+      {"name":"c1_callback","path":"private-data/scratch/C1Bind/runs/20261212T091059Z-lp-v4d400k-c1-lens-detect-idle-bound-7a311e70fefe/result/route5.json","pointer":["registrations","0","r1"],"expected":"0x0073b378"},
+      {"name":"registered","path":"private-data/scratch/C1Bind/runs/20261212T091059Z-lp-v4d400k-c1-lens-detect-idle-bound-7a311e70fefe/result/route5.json","pointer":["first","register_entry"]},
+      {"name":"waited","path":"private-data/scratch/C1Bind/runs/20261212T091059Z-lp-v4d400k-c1-lens-detect-idle-bound-7a311e70fefe/result/route5.json","pointer":["first","wait_entry"]},
+      {"name":"released","path":"private-data/scratch/C1Bind/runs/20261212T091059Z-lp-v4d400k-c1-lens-detect-idle-bound-7a311e70fefe/result/route5.json","pointer":["first","release"]},
+      {"name":"resumed","path":"private-data/scratch/C1Bind/runs/20261212T091059Z-lp-v4d400k-c1-lens-detect-idle-bound-7a311e70fefe/result/route5.json","pointer":["first","resumed"]},
+      {"name":"core","path":"private-data/scratch/C1Bind/runs/20261212T091059Z-lp-v4d400k-c1-lens-detect-idle-bound-7a311e70fefe/result/route5.json","pointer":["registrations","0","core"]},
+      {"name":"page","path":"private-data/scratch/C1Bind/runs/20261212T091059Z-lp-v4d400k-c1-lens-detect-idle-bound-7a311e70fefe/result/route5.json","pointer":["registrations","0","sp_page"]},
+      {"name":"c1_pass","path":"private-data/scratch/C1Bind/runs/20261212T091059Z-lp-v4d400k-c1-lens-detect-idle-bound-7a311e70fefe/result/route5.json","pointer":["pass"],"expected":true}
+    ]
+  },
+  {
+    "id": "E-XM1-C1-LENS-LINK-REFUSAL-150",
+    "camera_state_change": "none",
+    "claim": "The combined C1 lens-link guard refused a forced 0x7200 without leaving lens communication state 1. Refusals with detect deasserted and asserted were {{ref_absent}}/{{ref_present}} in the unforced references and {{forced_absent}}/{{forced_present}} in the forced controls. There was no downstream driver entry or sender callback dispatch. GPIO address, value and source matched within each pair: {{gpio_absent}} writes with detect deasserted and {{gpio_present}} with detect asserted.",
+    "scope": "Emulated X-M1 1.50 SD RAM handoff, combined -c1-lens-detect ELF {{elf}} against its forced control, v4 d400k with the detect input deasserted and asserted. The no-lens session through held idle accounted for every lens-communication queue post and saw no 0x7200 receive or link-open entry.",
+    "notes": "The forced sender supplied a null callback. The model cannot supply a physical lens response. The paint mark is whole-task stack use, not a bound on the guard alone. The ordinary session did not power off.",
+    "artifacts": [
+      "private-data/scratch/C1Bind/runs/20261212T093330Z-combined-bound-lens-receipts/result/inputs.sha256",
+      "private-data/scratch/C1Bind/runs/20261212T093330Z-combined-bound-lens-receipts/result/binding.sha256",
+      "private-data/scratch/C1Bind/runs/20261212T093330Z-combined-bound-lens-receipts/result/verdict.txt"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/C1Bind/runs/20261212T085302Z-combined-final-stage/result/saclac-contract.json","pointer":["canonical_dat_sha256"]},
+      {"name":"elf","path":"private-data/scratch/C1Bind/runs/20261212T085302Z-combined-final-stage/result/saclac-contract.json","pointer":["linked_elf_sha256"]},
+      {"name":"matrix_pass","path":"private-data/scratch/C1Bind/runs/20261212T093330Z-combined-bound-lens-receipts/run.json","pointer":["outcome"],"expected":"passed"},
+      {"name":"ordinary_pass","path":"private-data/scratch/C1Bind/runs/20261212T091337Z-lp-v4d400k-c1-lens-detect-session-bound-7a311e70fefe/result/verdict.json","pointer":["verdict"],"expected":"pass"},
+      {"name":"ref_absent","path":"private-data/scratch/C1Bind/runs/20261212T092016Z-lg3-d400k-c1-lens-detect-bound-7a311e70fefe/result/lensguard-proof.json","pointer":["captures","1","guard_refusals"],"expected":0},
+      {"name":"ref_present","path":"private-data/scratch/C1Bind/runs/20261212T092931Z-lg3-d400k-lens-present-c1-lens-detect-bound-7a311e70fefe/result/lensguard-proof.json","pointer":["captures","0","guard_refusals"],"expected":0},
+      {"name":"forced_absent","path":"private-data/scratch/C1Bind/runs/20261212T092454Z-lg3-d400k-c1-lens-link-forced-bound-7a311e70fefe/result/lensguard-proof.json","pointer":["captures","1","guard_refusals"],"expected":1},
+      {"name":"forced_present","path":"private-data/scratch/C1Bind/runs/20261212T093133Z-lg3-d400k-lens-present-c1-lens-link-forced-bound-7a311e70fefe/result/lensguard-proof.json","pointer":["captures","0","guard_refusals"],"expected":1},
+      {"name":"gpio_absent","path":"private-data/scratch/C1Bind/runs/20261212T093330Z-combined-bound-lens-receipts/result/d400k-gpio.json","pointer":[],"operation":"length","expected":4},
+      {"name":"gpio_present","path":"private-data/scratch/C1Bind/runs/20261212T093330Z-combined-bound-lens-receipts/result/d400k-lens-present-gpio.json","pointer":[],"operation":"length","expected":4}
     ]
   }
 ]
