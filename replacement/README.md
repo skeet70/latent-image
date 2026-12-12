@@ -406,7 +406,7 @@ Scope: X-M1 1.50 FujiMod fixed-record boot and corrupt-record fail-stop on the r
 
 shim-check admits `-c1` and `-c1-lens-detect` as variants of `saclac-image` with the range rule enforced (`shim-images.json`; the ELFs under the c1 layout, `//replacement/saclac:c1-shim-images`). Each bank evidence entry is copied for them unchanged but for the image, apart from the C1 bank's own exports, reference set and dispatcher row (`saclac-c1-dispatched-retained-targets`); `//replacement/shim_check:c1-catalog-tests` holds the copies and the guard continuations to their originals. The [persistence check](persistence_check/README.md) states which guards may continue into stock.
 
-C1's dispatcher row gives a target set to each of its constant-target site exceptions whose target the bytes fix on every path, eleven per image. These are joins or conditionals that the walk's state limit merges with an unknown, read-only or stack tables, and a spilled constant. The remaining site exceptions read run-time values, such as a services lookup or an owned call's return.
+C1's dispatcher row gives a target set to each of its constant-target site exceptions whose target the bytes fix on every path, eleven per image. These are joins or conditionals that the walk's state limit merges with an unknown, read-only or stack tables, and a spilled constant. The remaining site exceptions read run-time values, such as a services lookup or an owned call's return. The row also gives a target set to each indirect transfer the walk leaves opaque whose targets the image's own bytes fix, seven per image: `header_byte` (`0xaf6fd0`), `shot_finish` (`0xb036c4`), `LensControl::probe` and the controller services' copy (`0xb0b3f0`, `0xb6cb50`), `shot_capture_platform` (`0xb24090`), `controller_lifecycle`'s `Effects::emit` (`0xbb04b8`) and `media_io::transfer` (`0xad7884`). Each loads its literals on separate paths or chooses among them with a conditional move, and most call the trace's `c1_entered` or retained enter between the choice and the transfer. A kernel-slot call whose walk holds an exact constant is judged like a constant-target call.
 
 A target set may name its `base_sites`: the bank's sites of the same call whose targets the gate does not judge, either an opaque transfer or an exception without a set. The variant line's `add_counts` then splits the adds into three counts:
 
@@ -421,25 +421,54 @@ The table below gives, for each site with base sites, the bank's site and the ta
 | `0xb0c65c` | `SceneRecognition::vote` | `0xb15054` | equal: the entry words of its four stack records, `0xfb2438` plus 0, 356, 620 and 932 |
 | `0xb18e60` | `ShotPorts` capture | `0xb21a2c` | equal: `0x7411c4` plus 584 |
 | `0xb3d1f0` | `rebuild_scan_configuration` | `0xb461f4` | equal: the 14 tag-1 records of the same 15-record read-only table |
-| `0xb3eff4` | `StageDriver` stages | `0xb47fc8`, excepted without a set | equal: the same code, 2,031 words |
+| `0xb3eff4` | `StageDriver` stages | `0xb47fc8`, which now carries the same set, so its members are no adds | equal: the same code, 2,031 words |
 | `0xb420c0` | `set_scan` | `0xb4b088`, with `0xb4b03c` resolved | equal: the 27 calling arms of the same switch over the same four literals |
 | `0xb42718` | `StockScanLibrary::apply` | `0xb4b69c` | equal: the six-word stack array |
 | `0xb42740` | `StockScanLibrary::apply` | `0xb4b6c4`, with `0xb4b6f8` resolved | equal: the 13 arms over the same five literals |
 | `0xb5fd64` | shot_platform `Platform::hold` | `0xb691bc` | equal: `0x740d3c` and `0x740d50` |
 | `0xb6089c` | shot_diagnostics `Diagnostics::dump` | `0xb69ce0` | equal: `0xf48e74`, `0xf48f1c` and `0xf48f54` |
+| `0xb036c4` | `shot_finish` | `0xb0c09c`, opaque | equal: `0x744ae8`, or `0x746018` when the kind is 9 |
+| `0xb24090` | `shot_capture_platform` `monitor_device_commands` | `0xb2d098`, opaque | equal: `0x69e0fc` plus 76, or `0x69e0fc` |
+| `0xbb04b8` | `controller_lifecycle` `Effects::emit` | `0xbb91e8`, opaque | equal: the eleven literals its arms bring to the shared tail transfer |
 
-The bank's other two sets, shot_ports' join and controller_layers', are resolved in the bank and add nothing.
+The bank's other two sets, shot_ports' join and controller_layers', are resolved in the bank and add nothing. Neither do C1's sets at `header_byte`, the lens probes and `media_io::transfer`: the bank references their members.
 
-The variant line's drops are eight stock entries that C1 no longer references, each traced to a C1 change:
+The variant line drops one stock entry, by a named C1 change:
 
 | Stock entry | The bank | C1 |
 | --- | --- | --- |
 | `0x71141c` | `bl` at `0xae1868` in `workers::after_close` | The persistence lock: `refuse_after_written_close` (`file_service/src/stock_workers.rs`) records the attempt instead of calling it. The lock also stops its effect at the backup device and at the NAND request layer. |
-| `0x7247ac`, `0x724974`, `0x724ad8`, `0x724f08` | walked transfers in the inlined `StockCodeWord::call` | The telemetry's retained enter and return records keep `StockCodeWord::call` out of line. The words reach it as its argument (`0xadba80`, `0xadb8bc`, `0xadb97c`, `0xadb5ac`), at calls the gate judges kernel-internal. |
-| `0x74fc64`, `0x7503ec` | `blx` to the entry `header_byte` picks | `c1_entered` sits between `header_byte`'s choice and its tail transfer (`0xaf6fd0`, opaque). |
-| `0x76dba4` | `blx` to `0x76d9a8` plus 508 | The shared `c1_entered` sits between `LensControl::probe`'s choice and its call (`0xb0b3f0`), and likewise in the controller services' copy (`0xb6cb50`); both transfers are opaque. |
 
-The gate leaves the targets of opaque transfers unjudged in either image. On the bank they are verified entries only by way of C1's rows. Target sets for such transfers in the bank are owed (#191).
+The kernel-code words `0x7247ac`, `0x724974`, `0x724ad8` and `0x724f08`, which C1's telemetry passes to the out-of-line `StockCodeWord::call` as exact constants, and the entries behind `header_byte`'s and the lens probes' choices are judged in C1 as in the bank.
+
+Each C1 image has 156 sites whose targets the gate does not judge: 138 opaque transfers and 18 dispatcher-call exceptions without a target set. Of these, 79 reach only owned code. The other 77 take a word that exists only at run time: a callback a caller registered or passed, a services or registry word, or a kernel interface slot. None has a target the image's bytes fix. The `-c1` sites:
+
+| Class | Sites | Target |
+| --- | --- | --- |
+| owned | `0xac1ed4`, `0xac1f40`, `0xac1fd0`, `0xac2190`, `0xac21c0`, `0xac22a0`, `0xac2418`, `0xac250c`, `0xac2534`, `0xac25a4`, `0xac2638`, `0xac266c`, `0xac26d4`, `0xac2764`, `0xac2790`, `0xac2898`, `0xac28e0`, `0xac2938`, `0xac296c`, `0xac29f8`, `0xac2a28`, `0xac2b30`, `0xac2b68`, `0xac2cc8`, `0xac2d4c`, `0xac2d68`, `0xac2d84`, `0xac2d9c`, `0xac2dbc`, `0xac2e34`, `0xac2e54`, `0xac31dc`, `0xac31f0`, `0xac3210`, `0xac3258`, `0xac3278`, `0xac32d4`, `0xac32fc`, `0xac3390`, `0xaf9410`, `0xb038fc`, `0xb0393c`, `0xb03950`, `0xb03964`, `0xb03978`, `0xb0398c`, `0xb039a0`, `0xb03a84`, `0xb03df0`, `0xb22854`, `0xb28064`, `0xb48494`, `0xb4f1c0`, `0xb89fac`, `0xb89fc0`, `0xb8a068`, `0xb8a07c`, `0xb8a090`, `0xb8a0a4`, `0xb8a0b8`, `0xb8a0cc`, `0xb8a0e0`, `0xb8a0f4`, `0xb8a108`, `0xb8b8ac`, `0xb8b9c0`, `0xbafe7c` | core::fmt and `Debug` impls: a slot of a `dyn Write` or `dyn Debug` vtable, or a `fmt::Argument` formatter, of an owned type |
+| owned | `0xac21f0` | `Formatter::padding`'s switch table in its own code |
+| owned | `0xac0750` | the media task's worker table `0xbbd9c0`: 34 rows, each an owned worker |
+| owned | `0xb40810` | `adjusted_values`' `FnMut` vtables `0xbc328c` and `0xbc32a4`: owned closures `0xb40894`, `0xb40864` |
+| owned | `0xb58e70` | `clear_section`'s `FnMut` vtable `0xbc3478`: owned closure `0xb58de8` |
+| owned | `0xb72944` | the focus log's `Field` rows `0xbc1000`, `0xbc1094`, `0xbc1110`: 21 owned closures |
+| owned | `0xad5058` | `ProgressSink::Consumer`: `plain_prefix` or `image5_prefix` |
+| owned | `0xad54bc` | `DrainContract::External`'s `quiescent`; `xm1_loading_startup`, the one configure call, sets drain kind 1 without one |
+| owned | `0xae3b64`, `0xae3b7c`, `0xae3b90` | `ClockSource::ExternalDevice`; the image constructs only `NativeCore0` |
+| owned | exceptions `0xac25cc`, `0xb78e84` | owned-target sites whose in-image table words the gate checks |
+| run-time | `0xad64d4`, `0xad6c54`, `0xad7068`, `0xad78b8`, `0xad7ddc`, `0xad7f98`, `0xad8190`, `0xad81b4`, `0xad82b8`, `0xad82dc`, `0xad8334`, `0xad83c0`, `0xad8680`, `0xad8848`, `0xad8b48`, `0xad9168`, `0xad917c`, `0xad92b4`, `0xad9320`, `0xad9570`, `0xad95d8`, `0xad96d0`, `0xad9748`, `0xad9830`, `0xad9b44`, `0xad9bdc`, `0xad9c84`, `0xada2e8`, `0xada544`, `0xada55c` | the file service's request callback word, from the caller of the stock-callback entries |
+| run-time | `0xad8eb4` | the open request's original callback, which open routing saves |
+| run-time | `0xad43e0` | the callback of `xm1_loading_legacy_request` (stock-callback) |
+| run-time | `0xac1168` | the stock exception hook the loader registered (`cpu_exception_report` `0x69cc6c`), read from its hook word when the trace installs |
+| run-time | `0xacc16c` | the six frame callbacks stock registers at `0x8e21b0` |
+| run-time | `0xacfe24`, `0xacfe5c`, `0xad136c` | scanout IRQ and commit-completion callbacks registered in stock's tables (`0x917ed0`, the layout block) |
+| run-time | `0xadcf40`, `0xae27a8`, `0xae2fc4`, `0xae3184` | a registered word `CallbackRegistry::resolve` returns (power callback registry) |
+| run-time | `0xad5564`, `0xad5584`, `0xadb61c`, `0xae28b0`, `0xae2e20`, `0xae2e58`, `0xae2ec0`, `0xae2eec`, `0xae2f24`, `0xae36e0`, `0xae370c`, `0xae3738`, `0xae377c`, `0xae379c`, `0xae3808`, `0xae3890`, `0xae40b8`, `0xae413c` | kernel interface slots read at run time, from the published interface block (`+0x6c` to `+0x170`, `+0x1618` to `+0x1620`) or a slot-table block (`+0x9c`): kernel-internal |
+| run-time | `0xb0b1b0` | command `0x3b06`'s callback word at `0x169d05c` |
+| run-time | `0xb91c4c`; exceptions `0xb0e30c`, `0xb29644`, `0xb803f8`, `0xb9a864`, `0xba7df0` | a word of stock's services table |
+| run-time | exceptions `0xb37904`, `0xb6c1d8` | a word read from the geometry memory; the second word of an `InPlaceCell` borrow |
+| run-time | exceptions `0xb0b258`, `0xb0b3b0`, `0xb437c8`, `0xb6caf4`, `0xb8ad08`, `0xb927c4`, `0xb97bc4`, `0xb97cd0`, `0xbaf7f4` | stock-callback dispatcher calls: a client's callback word (owned call returns, owned static cells `0x954dd8` and `0x169d09c`, a structure word, a spill, the function's arguments) |
+
+The bank's opaque transfers are verified entries only by way of C1's rows. Target sets for its transfers are owed (#191).
 
 `//replacement/saclac:render-unit-stack-tests` bounds each of the render unit's 23 rows statically in `saclac-image.elf` against the stock task its target runs on, with the 1,024-byte retained-stock margin: the modal dispatcher and the engine wrapper on task 1 (2,680 bytes below `0xbf95c8`'s entry); the tree, picker and pane on task 33 (3,416, 3,720, and 4,000 bytes less the draw root's prefix) and the draw root within 4,000; the frame step on task 73 (`checkRenderFrameStack`, 4,032); and each presenter arm on task 1 on top of the modal dispatcher and wrapper, since the sixteen call sites lie in modal machine actions. A row whose target has no bound fails the test.
 

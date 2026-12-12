@@ -4369,9 +4369,13 @@
             16809540,
             17012096,
             17012240,
+            17108876,
+            17108900,
             17109224,
             17109708,
             17110944,
+            17113012,
+            17113036,
             17119428,
             17212144,
             17893656
@@ -4929,6 +4933,9 @@
               "targets": [
                 "0x00744ae8",
                 "0x00746018"
+              ],
+              "base_sites": [
+                "0x00b0c09c"
               ]
             },
             {
@@ -4997,6 +5004,9 @@
               "targets": [
                 "0x0069e0fc",
                 "0x0069e148"
+              ],
+              "base_sites": [
+                "0x00b2d098"
               ]
             },
             {
@@ -5236,9 +5246,22 @@
             {
               "site": "0x00bb04b8",
               "word": "0xe12fff10",
-              "reading": "first reading from the bytes: the literal 0x00fea418 plus 16, with c1_entered between it and the tail transfer (controller_lifecycle Effects::emit)",
+              "reading": "first reading from the bytes: the shared tail transfer of Effects::emit's arms, each loading its own literal: 0x01051fb4 or 0x01050f8c (also plus 24), 0x0075e6c4, 0x00ef9b18, 0x010546d0 (also plus 16), 0x0076d8f8 (also plus 88) and 0x00fea418 plus 16, with c1_entered between the choice and the transfer (controller_lifecycle Effects::emit)",
               "targets": [
-                "0x00fea428"
+                "0x0075e6c4",
+                "0x0076d8f8",
+                "0x0076d950",
+                "0x00ef9b18",
+                "0x00fea428",
+                "0x01050f8c",
+                "0x01050fa4",
+                "0x01051fb4",
+                "0x01051fcc",
+                "0x010546d0",
+                "0x010546e0"
+              ],
+              "base_sites": [
+                "0x00bb91e8"
               ]
             }
           ]
@@ -5507,9 +5530,13 @@
             16809540,
             17012096,
             17012240,
+            17108876,
+            17108900,
             17109224,
             17109708,
             17110944,
+            17113012,
+            17113036,
             17119428,
             17212144,
             17893656
@@ -6067,6 +6094,9 @@
               "targets": [
                 "0x00744ae8",
                 "0x00746018"
+              ],
+              "base_sites": [
+                "0x00b0c09c"
               ]
             },
             {
@@ -6135,6 +6165,9 @@
               "targets": [
                 "0x0069e0fc",
                 "0x0069e148"
+              ],
+              "base_sites": [
+                "0x00b2d098"
               ]
             },
             {
@@ -6374,9 +6407,22 @@
             {
               "site": "0x00bb04fc",
               "word": "0xe12fff10",
-              "reading": "first reading from the bytes: the literal 0x00fea418 plus 16, with c1_entered between it and the tail transfer (controller_lifecycle Effects::emit)",
+              "reading": "first reading from the bytes: the shared tail transfer of Effects::emit's arms, each loading its own literal: 0x01051fb4 or 0x01050f8c (also plus 24), 0x0075e6c4, 0x00ef9b18, 0x010546d0 (also plus 16), 0x0076d8f8 (also plus 88) and 0x00fea418 plus 16, with c1_entered between the choice and the transfer (controller_lifecycle Effects::emit)",
               "targets": [
-                "0x00fea428"
+                "0x0075e6c4",
+                "0x0076d8f8",
+                "0x0076d950",
+                "0x00ef9b18",
+                "0x00fea428",
+                "0x01050f8c",
+                "0x01050fa4",
+                "0x01051fb4",
+                "0x01051fcc",
+                "0x010546d0",
+                "0x010546e0"
+              ],
+              "base_sites": [
+                "0x00bb91e8"
               ]
             }
           ]
