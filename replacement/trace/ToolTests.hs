@@ -212,7 +212,7 @@ main = do
   header <- either fail pure (planWindows PlanMinimal symbols)
   let roles = map windowRole full
       firstOf role = length (takeWhile (/= role) roles)
-  check "the full plan is 945 windows and the minimal plan 177" (length full == 945 && length header == 177)
+  check "the full plan is 946 windows and the minimal plan 178" (length full == 946 && length header == 178)
   check "the plan reads stock's strobe charger state at every stop, as the minimal plan's last window, in every plan and resume plan"
     ([(windowAddress w, windowBytes w) | w <- header, windowRole w == StrobeState] == [(0x0096b56c, 4)]
       && [windowRole w | w <- drop (length header - 1) header] == [StrobeState]
@@ -256,14 +256,14 @@ main = do
   check "the rendered plan parses back to the same windows"
     (parsePlan (renderPlan full) == Right [(windowIndex w, windowAddress w, windowBytes w, windowPurpose w) | w <- full])
   check "the decoder matches a plan only against its own symbols"
-    (fmap (length . matchGiven) (matchPlan symbols (renderPlan header)) == Right 177
+    (fmap (length . matchGiven) (matchPlan symbols (renderPlan header)) == Right 178
       && isLeft (matchPlan (parsed [(if n == "rb_heap_halt_record" then a + 4 else a, s, n) | (a, s, n) <- imageSymbols]) (renderPlan full)))
   -- An older plan: the minimal plan without the window added since (the strobe state), renumbered
   -- as an earlier tool wrote it.
   let olderPlan = zipWith (\i w -> w { windowIndex = i }) [0 ..] [w | w <- header, windowRole w /= StrobeState]
   check "an older plan whose windows are all the generated plan's, in order, matches the smallest such plan with the others left out"
     (fmap (\m -> (length (matchFull m), map windowIndex (matchGiven m), matchResumeFrom m)) (matchPlan symbols (renderPlan olderPlan))
-        == Right (177, [windowIndex w | w <- header, windowRole w /= StrobeState], Nothing)
+        == Right (178, [windowIndex w | w <- header, windowRole w /= StrobeState], Nothing)
       && isLeft (matchPlan symbols (renderPlan (reverse (take 2 olderPlan)))))
   let refuses rows = isLeft (planWindows PlanFull (parsed rows))
   check "a trace symbol of another size is refused" (refuses [(a, if n == "XM1_TRACE" then 0x6000 else s, n) | (a, s, n) <- imageSymbols])
@@ -408,7 +408,7 @@ main = do
   haltedFull <- either fail pure (planWindows PlanFull haltedSymbols)
   haltedMinimal <- either fail pure (planWindows PlanMinimal haltedSymbols)
   check "the minimal plan reads the terminal word and mark, when the image has them, ahead of the halt records"
-    (length haltedMinimal == 179
+    (length haltedMinimal == 180
       && [(windowRole w, windowAddress w, windowBytes w) | w <- take 3 (drop 16 haltedMinimal)]
            == [(HaltRecord "rb_unit_terminal", 0x00be0000, 4), (HaltRecord "rb_unit_terminal_mark", 0x00be0004, 8), (HaltRecord "rb_unit_halt_record", 0x00bdf8c0, 0x18)])
   capturePass (scratch </> "unit-halt") 0 haltedFull withHalt (const True)
@@ -950,6 +950,16 @@ main = do
         == [Bool True, String "30 s auto power-off override ARMED", String "0x00000001", String "0x00000003", Number 0]
       && [field "state" s | s <- array (field "stops" (powerOff armed))] == [String "30 s auto power-off override ARMED"]
       && length (armedWarning armed) == 1 && not (decodedUnexpected armed))
+  -- The UI's startup mode at 8 (the firmware-update screen), as the mode word 0x9500ec or as the
+  -- pending mode 0x9500f8: STOP NOW, with the four words.
+  let withPending pending bytesFor w = if windowRole w == LensCom "startup-mode" then B.concat (map le32 [3, 0, pending]) else bytesFor w
+  updateMode <- decodeBytes "startup-mode-8" (withPowerOff 0 8 0 (contentWith 0x1500 quietBody)) (const True)
+  updatePending <- decodeBytes "startup-pending-8" (withPending 8 (withPowerOff 0 3 0 (contentWith 0x1500 quietBody))) (const True)
+  let startupAlerts d = [a | String a <- array (field "alerts" (json d)), "the firmware-update screen" `isInfixOf` show a]
+  check "a startup mode or pending mode of 8 stops the session, naming the four words; mode 3 does not"
+    (decodedStopNow updateMode && decodedStopNow updatePending && not (decodedStopNow armed)
+      && map length [startupAlerts updateMode, startupAlerts updatePending, startupAlerts armed] == [1, 1, 0]
+      && any ("UI startup mode 3/3/0/8" `isInfixOf`) (map show (startupAlerts updatePending)))
 
   -- Root's live-view start refused by the lens policy: a PeerRefused record in core 0's refusal
   -- slot 6 (site 0x0201, DirectDrive), with and without core 0's first-idle milestone.

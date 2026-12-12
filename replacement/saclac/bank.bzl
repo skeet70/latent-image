@@ -353,6 +353,10 @@ BANK_VARIANTS = dict(
         # masked path (the local's bit 16 set), so each FIFO_CONTROL store at 0x64c5e4 shows the masked
         # value. Never ships.
         ("-c1-fifo-forced", _c1(guard_variant = "-fifo-forced")),
+        # The lens-link guard's forced control: the binding image with Root's first enable posting one
+        # 0x7200 to lens communication (stock 0x6bd934(0, 0)), which the guard (site 0x0398) must
+        # refuse with lens communication left in state 1. Never ships.
+        ("-c1-lens-link-forced", _c1(flavour = "-c1-lens-link-forced")),
         # The Root judge's control for C1, as `-wrong-driver-store` is base's: the driver's
         # store defect on top of -c1. Never ships.
         ("-c1-wrong-driver-store", _c1(cfgs = ["saclac_wrong_driver_store"], entry = _DRIVER)),

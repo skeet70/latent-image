@@ -15,6 +15,7 @@ module Replacement.Saclac.Artifact
   , lockGuards
   , siteGuards
   , RefusingGuard (..)
+  , GuardTask (..)
   , refusingGuards
   , Continuation (..)
   , Replay (..)
@@ -184,11 +185,27 @@ data RefusingGuard = RefusingGuard
   , refusingEntry :: Word32
   , refusingEntryWord :: Word32
   , refusingPins :: [(Word32, Word32, String)]
+  , refusingTask :: GuardTask
+  } deriving (Eq, Show)
+
+-- | The stock task a refusing guard's trampoline runs on (`guard-check`'s stack row): its name, the
+-- stack bytes its stock create function gives it, the create and call words that bind that stack
+-- to the path (pinned), and the stock functions whose frames stand on the task's stack when the
+-- trampoline runs, outermost first. Each path function builds its whole frame in its prologue (no
+-- later `push` or `sub sp` in its extent; bytes), so `guard-check`'s prologue figure is its frame.
+data GuardTask = GuardTask
+  { guardTaskName :: String
+  , guardTaskStack :: Integer
+  , guardTaskPins :: [(Word32, Word32, String)]
+  , guardTaskPath :: [Word32]
   } deriving (Eq, Show)
 
 -- | Lens communication's link open `0x6b8f78` (`replacement/persistence_guard`, `LensLinkOpen`):
 -- the refuser returns event 5, which machine `0x6b9b8c` dispatches in state 1 through the null row
--- {0, 0} and returns from before the state shift, so state 1 holds.
+-- {0, 0} and returns from before the state shift, so state 1 holds. It runs on lens communication's
+-- task (`lens_communication_create_task` 0x6bd9a0, x70view c44204c8c1
+-- `app/drivers/lens/lens_communication_start.c`, exact): queue 0x62, priority 4, a 0xc00-byte stack,
+-- entry 0x6b9c68, whose receive loop enters the machine, which calls the action.
 refusingGuards :: [RefusingGuard]
 refusingGuards =
   [ RefusingGuard "xm1_c1_guard_lens_link_open" 0x6b8f78 0xe92d48f0
@@ -201,6 +218,15 @@ refusingGuards =
       , (0x6b9c34, 0x1affffdc, "bne 0x6b9bac: a nonzero return is dispatched in the same state")
       , (0x6b9c40, 0x08bd88f0, "popeq: next state 0 returns before the state shift")
       ]
+      (GuardTask "lens communication (task and queue 0x62)" 0xc00
+        [ (0x6bda0c, 0xe3a03062, "mov r3, #0x62: the task's queue")
+        , (0x6bda28, 0xe3a03b03, "mov r3, #0xc00: the task's stack bytes")
+        , (0x6bda30, 0xe3093c68, "movw r3, #0x9c68: the task entry's low half")
+        , (0x6bda34, 0xe340306b, "movt r3, #0x6b: task entry 0x6b9c68")
+        , (0x6b9cb8, 0xebffffb3, "bl 0x6b9b8c: the receive loop enters the machine")
+        , (0x6b9c2c, 0xe12fff33, "blx r3: the machine calls the action, the guarded entry")
+        ]
+        [0x6b9c68, 0x6b9b8c])
   ]
 
 -- | How a guard that continues into stock stands in for the instruction its branch displaced.

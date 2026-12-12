@@ -4,7 +4,7 @@
 
 `persistence-check` lists every reference an image's code or data makes to a retained device-writer entry and admits one only inside a declared boundary stub that nothing in the image references; `persistence-check-c1` requires the C1 bank to have no other, and `persistence-check-controls` requires every control link but `refused` to fail.
 
-`guard-check FFLZD DAT ELF STOCK_IMAGE4 (lock|issuers) OUT_JSON` checks the persistence lock in a staged C1 DAT (`replacement/saclac/stage-c1.sh` runs it on each C1 image): every guard row of `Replacement.Saclac.Artifact` published over its stock word, and each refuser using no more of its stock caller's stack than the stock function.
+`guard-check FFLZD DAT ELF STOCK_IMAGE4 (lock|issuers) OUT_JSON` checks the persistence lock in a staged C1 DAT (`replacement/saclac/stage-c1.sh` runs it on each C1 image): every guard row of `Replacement.Saclac.Artifact` published over its stock word, and each refuser using no more of its stock caller's stack than the stock function. A refusing guard (`refusingGuards`, the lens-link guard over `0x6b8f78`) also has a stack row for the stock task its trampoline runs on: the task's stock stack with its create and call words pinned, the frames of the stock path to the guarded entry plus the trampoline's caller-stack bytes, and the margin. For the lens-link guard that is lens communication's 3,072-byte stack (task and queue `0x62`): entry `0x6b9c68` 24 B, machine `0x6b9b8c` 24 B and the trampoline's 8 B.
 
 ## Continuations
 

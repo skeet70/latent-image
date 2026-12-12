@@ -111,8 +111,8 @@ main = hSetEncoding stdout utf8 >> getArgs >>= \case
         pure (any (maybe False (const True) . heapRowAlert) heap)
       Nothing -> pure False
     if decodedStopNow decoded
-      then putStrLn "STOP NOW: a handler mark of the whole 4,096 B area, a nest reached its bottom (the alerts name it): battery removal now, without finishing the read"
-      else when (decodedUnexpected decoded) (putStrLn "UNEXPECTED: task 1's stack low end touched, or a handler mark above 3,072 B (the alerts name it): finish the read, full plan once, then end the session")
+      then putStrLn "STOP NOW: a handler mark of the whole 4,096 B area (a nest reached its bottom), or the UI's startup mode at 8 (the firmware-update screen); the alerts name it: battery removal now, without finishing the read"
+      else when (decodedUnexpected decoded) (putStrLn "UNEXPECTED: task 1's stack low end touched, a handler mark above 3,072 B, or the lens link refused or open (the alerts name it): finish the read, full plan once, then end the session")
     when (not (null (decodedTerminal decoded)) || decodedUnexpected decoded || heapUnexpected || maybe False (\(_, check, _) -> guardUnexpected check) checked)
       (exitWith (ExitFailure 3))
   "expect" : decodedPath : route : stop : out : options -> do

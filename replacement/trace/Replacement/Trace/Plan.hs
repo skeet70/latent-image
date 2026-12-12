@@ -158,13 +158,17 @@ lensWindows =
 
 -- | Lens communication (queue 98, task 0x6b9c68; x70view c44204c8c1 tu_006b7a8c.c, bytes): its
 -- state words, the last message it received and its link transfer queue. State 2 (link open) is
--- entered only from state 1 by a received 0x7200, which C1's lens guard (site 0x0398) refuses:
--- name, address, bytes, purpose.
+-- entered only from state 1 by a received 0x7200, which C1's lens guard (site 0x0398) refuses. With
+-- them, the words after the UI's startup mode, which gate the firmware-update screen, the only way
+-- to UI machine 46's 0x7200 producer; the mode itself, 0x9500ec, is the auto power-off cell's
+-- window (read-ram names a capture by address, so no second window starts there): name, address,
+-- bytes, purpose.
 lensComWindows :: [(String, Word32, Int, String)]
 lensComWindows =
   [ ("state", 0x00973760, 16, "lens communication state 0x973760 and previous states +4/+8/+0xc: 1 local answers, 2 link open (machine 0x6b9b8c writes them; create 0x6bd9cc stores 1; bytes)")
   , ("message", 0x0091a548, 4, "lens communication's last received message header 0x91a548: opcode halfword, sender byte, queue byte (receive at 0x6b9c98; bytes)")
-  , ("transfer", 0x009738b8, 12, "lens link transfer queue 0x9738b8: head, tail, count (filled only in state 2: 0x6b99a4; bytes)") ]
+  , ("transfer", 0x009738b8, 12, "lens link transfer queue 0x9738b8: head, tail, count (filled only in state 2: 0x6b99a4; bytes)")
+  , ("startup-mode", 0x009500f0, 12, "UI startup mode's two previous modes 0x9500f0 and the pending mode 0x9500f8 (frame 0x00944580+0xbb70..0xbb78; ui_frame_set_bf10, exact C, x70view c44204c8c1): 8 is the firmware-update screen") ]
 
 data Window = Window
   { windowIndex :: Int, windowAddress :: Word32, windowBytes :: Int, windowPurpose :: String, windowRole :: Role }

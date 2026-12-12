@@ -15,7 +15,10 @@
 -- function it guards: each such transfer must be a declared continuation (`continuingGuards`),
 -- checked by `continuation` against image 4. A refusing guard (`refusingGuards`) has none: its
 -- entry word and every stock word its refusal rests on are pinned, and no transfer in the linked
--- image reaches its entry plus four. Exits 1 when a requirement fails.
+-- image reaches its entry plus four. Its stack row names the stock task the trampoline runs on:
+-- that task's stock stack (its create and call words pinned), the frames of the stock path to the
+-- guarded entry plus the trampoline's caller-stack bytes, and the margin left. Exits 1 when a
+-- requirement fails.
 module Main (main) where
 
 import ArmElf (Elf (..), Section (..), Symbol (..), SymbolSection (..), parseElf)
@@ -29,7 +32,7 @@ import Data.Word (Word32)
 import qualified FujiAF.Host as H
 import qualified FujiAF.UpdateContainer as U
 import Numeric (showHex)
-import Replacement.Saclac.Artifact (Continuation (..), RefusingGuard (..), Replay (..), continuingGuards, issuerGuards, lockGuards, refusingGuards, siteGuards)
+import Replacement.Saclac.Artifact (Continuation (..), GuardTask (..), RefusingGuard (..), Replay (..), continuingGuards, issuerGuards, lockGuards, refusingGuards, siteGuards)
 import System.Directory (getTemporaryDirectory)
 import System.Environment (getArgs)
 import System.Exit (ExitCode (..), exitFailure)
@@ -90,22 +93,36 @@ row elf stock staged mode (address, function, name, required) =
   declared = [c | refuser /= Nothing, c <- continuingGuards, continuationRefuser c == name]
   continuations = map (continuation elf stock address transfers') declared
   undeclared = [target | (target, _) <- transfers', target `notElem` map continuationTarget declared]
-  refusing = fmap (refusingCheck elf stock) (lookup name [(refusingRefuser g, g) | g <- refusingGuards])
+  refusing = fmap (refusingCheck elf stock refuserBytes) (lookup name [(refusingRefuser g, g) | g <- refusingGuards])
   ok = placed && stackOk && null undeclared && all fst continuations && maybe True fst refusing
 
--- | A refusing guard: its entry's stock word and each pinned word as declared, and no direct
--- branch or literal in the linked image's executable sections to the entry plus four.
-refusingCheck :: Elf -> B.ByteString -> RefusingGuard -> (Bool, Aeson.Value)
-refusingCheck elf stock g =
+-- | A refusing guard: its entry's stock word and each pinned word as declared, no direct branch or
+-- literal in the linked image's executable sections to the entry plus four, and its task's stack
+-- row: the task's pinned words hold and the path's frames plus the trampoline's caller-stack bytes
+-- fit the task's stack.
+refusingCheck :: Elf -> B.ByteString -> Maybe Integer -> RefusingGuard -> (Bool, Aeson.Value)
+refusingCheck elf stock trampoline g =
   (ok, object
     [ "entry_word" .= hex entryWord, "pinned_entry_word" .= hex (refusingEntryWord g)
-    , "pins" .= [object ["address" .= hex a, "word" .= hex (stockWord stock a), "pinned" .= hex w, "why" .= why] | (a, w, why) <- refusingPins g]
-    , "body" .= hex body, "transfers_to_body" .= map hex reaching, "ok" .= ok ])
+    , "pins" .= pinRows (refusingPins g)
+    , "body" .= hex body, "transfers_to_body" .= map hex reaching
+    , "task_stack" .= object
+        [ "task" .= guardTaskName task, "stack_bytes" .= guardTaskStack task, "pins" .= pinRows (guardTaskPins task)
+        , "path" .= [object ["function" .= hex f, "frame_bytes" .= bytes] | (f, bytes) <- frames]
+        , "trampoline_caller_bytes" .= trampoline, "path_bytes" .= pathBytes, "margin_bytes" .= fmap (guardTaskStack task -) pathBytes
+        , "ok" .= taskOk ]
+    , "ok" .= ok ])
  where
+  task = refusingTask g
   entryWord = stockWord stock (refusingEntry g)
   body = refusingEntry g + 4
   reaching = [at | (at, word) <- executableWords elf, word == body || (word .&. 0x0e000000 == 0x0a000000 && branchTarget at word == body)]
-  ok = entryWord == refusingEntryWord g && and [stockWord stock a == w | (a, w, _) <- refusingPins g] && null reaching
+  pinRows pins = [object ["address" .= hex a, "word" .= hex (stockWord stock a), "pinned" .= hex w, "why" .= why] | (a, w, why) <- pins]
+  pinsHold pins = and [stockWord stock a == w | (a, w, _) <- pins]
+  frames = [(f, stockFrame stock 0 f) | f <- guardTaskPath task]
+  pathBytes = (sum (map snd frames) +) <$> trampoline
+  taskOk = pinsHold (guardTaskPins task) && maybe False (< guardTaskStack task) pathBytes
+  ok = entryWord == refusingEntryWord g && pinsHold (refusingPins g) && null reaching && taskOk
 
 -- | Every word of the linked image's executable sections, with its address.
 executableWords :: Elf -> [(Word32, Word32)]

@@ -15,7 +15,9 @@ scanout commit interrupt at a set kernel tick; only the bank root depends on the
 `-c1-panic-core1-task` (likewise) panics in a core-1 task's `Kernel::context`; every twin
 depends on the kernel, so the flavour covers them all. `-c1-halt-task1` and `-c1-panic-sleep` (likewise)
 take main's `menu-down` and `sleep-panic` park controls (`menu_engine/park_controls.bzl`) into the engine
-adapter; the render adapter is its one dependent among the twins.
+adapter; the render adapter is its one dependent among the twins. `-c1-lens-link-forced` (a
+mechanism control, never shipped) is `-c1-lens-detect` with Root's first enable posting one `0x7200`
+to lens communication through stock `0x6bd934`; only `saclac/root` carries the call.
 """
 
 C1_CFG = "xm1_c1"
@@ -86,6 +88,7 @@ _ADAPTER_RLIBS = [
 C1_FLAVOURS = {
     "-c1": struct(cfgs = [], rlibs = C1_RLIBS),
     "-c1-lens-detect": struct(cfgs = ["xm1_c1_lens_detect"], rlibs = _LENS_DETECT_RLIBS),
+    "-c1-lens-link-forced": struct(cfgs = ["xm1_c1_lens_detect", "xm1_c1_lens_link_forced"], rlibs = _LENS_DETECT_RLIBS),
     "-c1-control": struct(cfgs = ["xm1_c1_control_no_acquisition_enter"], rlibs = ["//replacement/saclac/root:root"]),
     "-c1-panic-handler": struct(cfgs = ["xm1_c1_panic_handler"], rlibs = ["//replacement/display_scanout:fixed-bank-owned"]),
     "-c1-panic-core1-task": struct(cfgs = ["xm1_c1_panic_core1_task"], rlibs = C1_RLIBS),

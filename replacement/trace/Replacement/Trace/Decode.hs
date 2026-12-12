@@ -330,10 +330,11 @@ instance FromJSON Gap where
   parseJSON = withObject "gap" $ \o -> Gap <$> o .: "core" <*> o .: "keep_first_full" <*> o .: "wrapping_lost" <*> o .: "bracketed"
 
 -- | `decodedUnexpected`: an UNEXPECTED event the decode itself found (task 1's stack low end
--- touched, or a handler mark above 3,072 B). `decodedStopNow`: a handler mark of the whole
--- 4,096 B area (a nest reached its bottom), which stops the session at once, without finishing
--- the read. `decodedHandlerLine`: core 0's handler mark and its reading (predicted, a third level
--- joined, UNEXPECTED, or the full area).
+-- touched, a handler mark above 3,072 B, a lens-link refusal or open link, or the startup mode
+-- below). `decodedStopNow`: a handler mark of the whole 4,096 B area (a nest reached its bottom),
+-- or the UI's startup mode or pending mode at 8 (the firmware-update screen), which stops the
+-- session at once, without finishing the read. `decodedHandlerLine`: core 0's handler mark and
+-- its reading (predicted, a third level joined, UNEXPECTED, or the full area).
 -- `decodedTerminal`: the first-line alerts when the unit halted or panicked or a CPU exception was
 -- recorded at any stop, ending with the operator's instruction; empty otherwise.
 data Decoded = Decoded
@@ -841,21 +842,37 @@ decodeSources resolution symbols image windows pass sources = do
       lensComOpen = [(k, s, ws) | (k, s, Just ws, _) <- lensComStops, 2 `elem` ws]
       lensLinkRefusals = [e | (_, records) <- refusalsByCore, e <- records, eventSite e == lensLinkSite, eventKind e == "persist-refused"]
       lensLinkCount = max (toInteger (length lensLinkRefusals)) (sum [toInteger n | core <- [0 .. coreCount - 1], Just n <- [budgetCount core lensLinkSite]])
+      -- Callback 0 is an update flow (no callback): USB-update machine 2's rows 13/106/143, or the
+      -- firmware-update screen's write start, application machine 46 (modal 0x2e) action 2, which
+      -- posts syscont 0x0603; task 43 with callback 0 is only the -c1-lens-link-forced control.
       lensLinkSender e = let (a, callback) = eventWords e in
         "sender task " ++ show (a .&. 0xfffff) ++ ", callback " ++ hex8 callback
-          ++ (if callback == 0x006c4a84 then " (lens watch 0x6c31f0)" else if callback == 0 then " (an update flow: USB update rows or UI machine 46's lens update, no callback)" else "")
+          ++ (if callback == 0x006c4a84 then " (lens watch 0x6c31f0)"
+              else if callback == 0 && a .&. 0xfffff == 43 then " (Root's task: the -c1-lens-link-forced control's post)"
+              else if callback == 0 then " (an update flow, no callback: a USB-update row, or the firmware-update screen's write start, UI machine 46 through syscont 0x0603)"
+              else "")
       lensLinkLine = "UNEXPECTED: lens link 0x7200 refused " ++ show lensLinkCount ++ " time(s) at lens communication ("
         ++ intercalate "; " (map lensLinkSender (take 4 lensLinkRefusals)) ++ "): the guard kept state 1, so the link never opened; on a no-lens body no 0x7200 is expected"
       lensComAlert (k, s, ws) = "UNEXPECTED at stop " ++ show k ++ " (" ++ sourceDirectory s ++ "): lens communication state words " ++ intercalate "/" (map show ws)
         ++ " hold 2 (link open), which C1's lens guard should make impossible"
-      lensComUnexpected = lensLinkCount > 0 || not (null lensComOpen)
+      -- The UI's startup mode (+0xbb6c, the two before it, pending +0xbb78): 8 is the firmware-update
+      -- screen (power-on input 9 held), the only way to UI machine 46's 0x7200 producer.
+      startupModeStops = [ (k, s, (mode, word32At b 0, word32At b 4, word32At b 8))
+                         | (k, s) <- numbered, Just b <- [wholeIn windows (chosen s) (LensCom "startup-mode")]
+                         , Just mode <- [flip word32At 0 <$> wholeIn windows (chosen s) (AutoPowerOff "0x9500ec")] ]
+      startupUpdate = [stop | stop@(_, _, (mode, _, _, pending)) <- startupModeStops, mode == 8 || pending == 8]
+      startupAlert (k, s, (mode, p1, p2, pending)) = "STOP NOW at stop " ++ show k ++ " (" ++ sourceDirectory s ++ "): UI startup mode " ++ intercalate "/" (map show [mode, p1, p2, pending])
+        ++ " holds 8, the firmware-update screen; the session must hold no key at power-on"
+      lensComUnexpected = lensLinkCount > 0 || not (null lensComOpen) || not (null startupUpdate)
       lensComJson = object
         [ "stops" .= [ object ["stop" .= k, "directory" .= sourceDirectory s, "states" .= ws, "last_message" .= fmap hex8 m] | (k, s, ws, m) <- lensComStops ]
         , "transfer_queue" .= (wordsOf <$> whole (LensCom "transfer"))
         , "link_open_stops" .= [k | (k, _, _) <- lensComOpen]
         , "guard_site" .= hex4 lensLinkSite, "guard_refusals" .= lensLinkCount
         , "refusals" .= [object ["core" .= eventCore e, "clock" .= eventClock e, "sender_task" .= (fst (eventWords e) .&. 0xfffff), "callback" .= hex8 (snd (eventWords e))] | e <- lensLinkRefusals]
-        , "meaning" .= ("lens communication (queue 98) at each stop: state, previous states (1 local answers, 2 link open), the last message header (opcode | sender << 16 | queue << 24) and the link transfer queue (head, tail, count). C1's lens guard (site 0x0398) refuses state 1's action for 0x7200, the only way into state 2, returning event 5 so state 1 holds; its history ring 0x957a1c shows (1, 2) then (1, 5) per refusal, not an 0x7251. A refusal or a state-2 word is UNEXPECTED on a no-lens body" :: String) ]
+        , "startup_mode" .= [object ["stop" .= k, "directory" .= sourceDirectory s, "mode" .= mode, "previous" .= [p1, p2], "pending" .= pending] | (k, s, (mode, p1, p2, pending)) <- startupModeStops]
+        , "update_screen_stops" .= [k | (k, _, _) <- startupUpdate]
+        , "meaning" .= ("lens communication (queue 98) at each stop: state, previous states (1 local answers, 2 link open), the last message header (opcode | sender << 16 | queue << 24) and the link transfer queue (head, tail, count). C1's lens guard (site 0x0398) refuses state 1's action for 0x7200, the only way into state 2, returning event 5 so state 1 holds; its history ring 0x957a1c shows (1, 2) then (1, 5) per refusal, not an 0x7251. A refusal or a state-2 word is UNEXPECTED on a no-lens body. startup_mode: the UI's startup mode words 0x9500ec (mode, two previous, pending); 8 is the firmware-update screen, a STOP NOW (the binding image's runs read 3/4/3/0 after playback, 3/1/0/0 without)" :: String) ]
       imageBase = either (const Nothing) (Just . subtract 32 . F.symbolAddress) (F.lookupSymbol symbols "__fixed_body_start")
       breakIn c = flip word32At 0 <$> wholeIn windows c HeapBreak
       marginOf b = (\top -> toInteger top - toInteger b) <$> imageBase
@@ -974,6 +991,7 @@ decodeSources resolution symbols image windows pass sources = do
             ++ [lensSeenText | lensSeen]
             ++ [lensLinkLine | lensLinkCount > 0]
             ++ map lensComAlert lensComOpen
+            ++ map startupAlert startupUpdate
             ++ map stackAlert stackTouched
             ++ [ "WARNING at stop " ++ show k ++ " (" ++ sourceDirectory s ++ "): 30 s auto power-off override ARMED" | (k, s, Just (_, _, _, True)) <- powerOffStops ]
             ++ [ "PANIC on core " ++ show (panicCore p) ++ ": first at pc " ++ hex8 (panicPc p) ++ " (the cause), " ++ show (max 1 (panicCount p) - 1) ++ " later panic(s)"
@@ -1103,7 +1121,7 @@ decodeSources resolution symbols image windows pass sources = do
               address = (+ 4 * fromIntegral index) <$> tableBase
               word = address >>= tableWord ]
   pure (Decoded (concatMap fst eventsAndGaps) counters (mapMaybe snd eventsAndGaps) census missing (M.map fst windowSource) (map (sourceDirectory . snd) numbered)
-    (not (null stackTouched) || handlerUnexpected || lensComUnexpected) handlerStopNow ((\(_, _, line) -> line) <$> core0Reading)
+    (not (null stackTouched) || handlerUnexpected || lensComUnexpected) (handlerStopNow || not (null startupUpdate)) ((\(_, _, line) -> line) <$> core0Reading)
     terminalAlerts liveLines (rest ++ ["image" .= imageJson]))
   where
     orElse (Just x) _ = Just x

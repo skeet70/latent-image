@@ -26,6 +26,8 @@ module Replacement.SessionConditions
   , faultLogEnabled
   , lensComCells
   , lensLinkOpen
+  , startupModeCells
+  , updateScreen
   , bootEndReminder
   ) where
 
@@ -124,7 +126,7 @@ planWindows table =
     : [ Window (imageAddress table n + fromIntegral low) (high - low + 1)
           ("profile image " ++ show n ++ " bytes 0x" ++ showHex low "" ++ "..0x" ++ showHex high "" ++ ": " ++ names)
       | n <- [0, 1 :: Int] ]
-    ++ [ Window address bytes purpose | (address, bytes, purpose) <- overrideCells ++ faultLogCells ++ lensComCells ]
+    ++ [ Window address bytes purpose | (address, bytes, purpose) <- overrideCells ++ faultLogCells ++ lensComCells ++ startupModeCells ]
   where
     (low, high) = span' table
     names = intercalate "; " [settingName s ++ " (0x" ++ showHex (settingId s) "" ++ ")" | s <- tableSettings table]
@@ -172,6 +174,17 @@ lensComCells =
 lensLinkOpen :: Outcome -> Bool
 lensLinkOpen outcome = let (states, _, _) = outcomeLensCom outcome in 2 `elem` states
 
+-- | The UI's pending startup mode, frame_policy +0xbb78 (the mode itself, +0xbb6c, is the second
+-- override cell). The power-on classifier `ui_frame_set_bf10` (exact C, x70view c44204c8c1
+-- `ui_record_state_bodies_2_exact3.c`) sets mode 8, the firmware-update screen and the only way to
+-- UI machine 46's 0x7200 producer, only with input 9 held at power-on.
+startupModeCells :: [(Word32, Int, String)]
+startupModeCells = [(0x009500f8, 4, "UI pending startup mode: frame_policy +0xbb78 (8 = firmware-update screen)")]
+
+-- | Whether the startup mode or the pending one reads 8: the firmware-update screen, a stop.
+updateScreen :: Outcome -> Bool
+updateScreen outcome = let (_, mode, _) = outcomeOverride outcome in mode == 8 || outcomeStartupPending outcome == 8
+
 imageAddress :: Table -> Int -> Word32
 imageAddress table n = imagesBase table + imagesStride table * fromIntegral n
 
@@ -217,6 +230,7 @@ data Outcome = Outcome
   , outcomeOverride :: (Word32, Word32, Word32)  -- ^ the three override cells, in `overrideCells` order
   , outcomeFaultLog :: (Word32, Word32, Word32)  -- ^ base pointer, bytes 0x264..0x267, latch (`faultLogCells`)
   , outcomeLensCom :: ([Word32], Word32, [Word32])  -- ^ state words, last message header, transfer queue (`lensComCells`)
+  , outcomeStartupPending :: Word32  -- ^ the pending startup mode (`startupModeCells`)
   } deriving (Show)
 
 -- | Whether FUN_00d0bf78 would arm its 30 s auto-power-off delay regardless of the setting.
@@ -233,7 +247,7 @@ faultLogEnabled outcome = case outcomeFaultLog outcome of
     | otherwise -> Right ((bytes `shiftR` 16) .&. 1 == 1 && latch == 0)
 
 decodePass :: Table -> Pass -> Outcome
-decodePass table (Pass windows) = Outcome selector active (map row (tableSettings table)) override faultLog lensCom
+decodePass table (Pass windows) = Outcome selector active (map row (tableSettings table)) override faultLog lensCom pending
   where
     (selectorBytes, images, cells) = case windows of
       s : i0 : i1 : rest -> (s, [i0, i1], rest)
@@ -247,9 +261,12 @@ decodePass table (Pass windows) = Outcome selector active (map row (tableSetting
       [base, bytes, latch] -> (word base, word bytes, word latch)
       _ -> (0, 0, 0)
     wordsOf bytes = [word (B.take 4 (B.drop (4 * i) bytes)) | i <- [0 .. B.length bytes `div` 4 - 1]]
-    lensCom = case drop 6 cells of
+    lensCom = case take 3 (drop 6 cells) of
       [states, header, transfer] -> (wordsOf states, word header, wordsOf transfer)
       _ -> ([], 0, [])
+    pending = case drop 9 cells of
+      [mode] -> word mode
+      _ -> 0
     active = if selector == selectorImage0 table then 0 else 1
     (low, _) = span' table
     byteIn n s = B.index (images !! n) (settingByte s - low)

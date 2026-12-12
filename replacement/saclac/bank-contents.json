@@ -344,6 +344,11 @@
       "expected": "The guard stores 0x3311 where stock stores 0x7731 (SPI0 store log), counter 435 counts every call and site 0x0397's records carry the local; -c1 writes stock's values call by call."
     },
     {
+      "suffix": "-c1-lens-link-forced",
+      "change": "The lens-link guard's forced control, never ships: the binding image (-c1-lens-detect) with Root's first enable posting one 0x7200 to lens communication through stock 0x6bd934(0, 0) (`saclac/root/src/root_ports.rs` `lens_link_forced`).",
+      "expected": "Root's retained enter of 0x6bd934 (site 0x0183) at the first Root enable, then one refusal at site 0x0398 (counter 436): the retained enter of 0x6b8f78 from 0x6b9c30 and its persist-refused record (op 4, layer 7, sender task 43, callback 0), decoded UNEXPECTED; lens communication in state 1 with previous states 1 at every read, its history ring holding (1, 2) then (1, 5); no store to 0xfff89000/0xfff89004, no entry to 0x6bf380 and no call of 0x6c4a84; every other record as in -c1-lens-detect."
+    },
+    {
       "suffix": "-c1-panic-task",
       "change": "Terminal-event control, never ships: Root's task (43) panics on its first cyclic wake at or after the kernel tick `c1::TERMINAL_EVENT_TICK`.",
       "expected": "From that tick: core 0's panic record (`XMPN`, Root's task context) and the bank panic handler's spin in task 43; every earlier record as in -c1."
@@ -415,6 +420,14 @@
     {
       "change": "The post-LW1R trace batch (host only apart from the two rows above; C1Trace c14dd23ab..e3298095a and ChargerRow f54bd91af..05c5420b3, merged as `agent/ChargerRow` 05c5420b3): a nonzero `rejected` count is UNEXPECTED (expect records 0); C1 HALTED / C1 PANIC first-line alerts with the operator line, the halt's entry and class by name; the FIFO-control guard (0x0397, counter 435) optional with no count limit, each firing's task and value; stock's live-view pool and words at every stop, with the completion lag, Root cycles per output frame, display interrupts per input frame and the frame rate; labelled expected sets (charge done, charge not done) as allowed-count sets per site, a body count outside every set UNEXPECTED; stock's strobe charger state read at every stop naming each read's charge label; the charger guard (0x0396) held per interval between named reads by its label's row, with fixed callers and descriptors and the same-stop rule; core 0's handler line in four tiers (to 2,528 B predicted, to 3,072 B a third level reported, above it UNEXPECTED, the whole 4,096 B area STOP NOW); core 0's FIQ and SYS windows out of the plan. The binding image's plan is 177 windows minimal (every stop) and 945 full (once), every window inside read-ram's DRAM grant.",
       "reason": "LW1R and the charger and handler-mark findings after it: the session needs the live-view rates, the charger guard's label-dependent counts and the handler mark's tiers to judge a read, and read-ram grants DRAM only, so the FIQ/SYS windows could not be read."
+    },
+    {
+      "change": "C1 only: the lens-link guard (site 0x0398, counter 436): `xm1_c1_guard_lens_link_open` over lens communication's link open 0x6b8f78, the state-1 action for 0x7200 and the machine's only way into state 2, refuses every call and returns event 5, so the machine at 0x6b9b8c takes state 1's null row and keeps state 1 with the message consumed. Its guard-check row refuses only: the entry word and the table and dispatcher words the refusal rests on are pinned, nothing in the image branches to 0x6b8f7c, and its stack row bounds the path on lens communication's 3,072-byte stack (entry 0x6b9c68 24 B, machine 0x6b9b8c 24 B, the trampoline's 8 B). The C1 minimal plan and the stock pre-read read lens communication's state words, last message header and transfer queue, and the UI's startup mode 0x9500ec with its pending mode 0x9500f8; a 0x0398 refusal or a state-2 word decodes UNEXPECTED, a startup or pending mode of 8 (the firmware-update screen, the only way to UI machine 46's 0x7200 producer) STOP NOW. Fixed region: 160 bytes (208 free in -c1-lens-detect).",
+      "reason": "The architect's ruling for C1 (#187): under C1 the lens link never opens, whoever posts 0x7200, independent of the detect source. With no lens 0x7200 never arrives; with a lens, lens communication answers every lens-link request locally from state 1. The transport's read-ram, press-key and commit-f7 reach none of 0x7200's producers (guard source note)."
+    },
+    {
+      "change": "Host classes only, no image bytes: shot_sequence's `Effect::lens_effect`, `Reply::lens_effect` and `blocking_lens_effect` classify adjustment synchronization, record preparation, the imgdc and image-processor effects and every reply but half-press as unclassified, not no lens drive; the controllers' `ChildRequest::lens_effect` (S1 acquisition as measurement only) is removed with its test.",
+      "reason": "LensRoutes2's closures: 0x744c48 posts lenscom 0x7210, 0x742a6c lenscom 0x722d, acquisition imgdc 0x3f2d/0x3f2c/0x3f45, and no closure clears the other handlers. Only these classes' own tests read them; admission reads `saclac_interface::lens_effect`, and `Peers::synchronize` checks admission only for the lens rendezvous (a known divergence, #187, which the lens-link guard covers)."
     }
   ]
 }

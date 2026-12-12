@@ -40,7 +40,8 @@ report table (n, pass) = do
   putStrLn (overrideLine outcome)
   putStrLn (faultLogLine outcome)
   putStrLn (lensComLine outcome)
-  pure (passMet outcome)
+  putStrLn (startupModeLine outcome)
+  pure (passMet outcome && not (updateScreen outcome))
   where
     row (s, b, value, other, named, ok) =
       putStrLn
@@ -81,3 +82,12 @@ lensComLine outcome =
   in if lensLinkOpen outcome
        then "  WARNING (exit status unchanged): lens communication reached state 2, its link was open; " ++ raw
        else "  lens communication: link closed; " ++ raw
+
+-- | A stop when either startup mode word reads 8 (the firmware-update screen): NOT MET.
+startupModeLine :: Outcome -> String
+startupModeLine outcome =
+  let (_, mode, _) = outcomeOverride outcome
+      raw = "mode " ++ show mode ++ " ([0x9500ec]), pending " ++ show (outcomeStartupPending outcome) ++ " ([0x9500f8])"
+  in if updateScreen outcome
+       then "  STOP NOW: the UI's startup mode reads 8, the firmware-update screen (a key was held at power-on); battery removal now; " ++ raw
+       else "  startup mode: not the firmware-update screen; " ++ raw

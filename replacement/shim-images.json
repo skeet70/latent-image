@@ -2457,7 +2457,7 @@
         "xm1_stock_61df44",
         "xm1_stock_635944"
       ],
-      "expected_sha256": "ff36397b92596466287a015b8271b7178c448566081891fbb3e0a3c2e042392d",
+      "expected_sha256": "6e511a6f12f96e78015745592a83d86be69f1aacf64f5e6dc587201de35aeaad",
       "variant_of": "//replacement/saclac:saclac-image"
     },
     {
@@ -2678,7 +2678,7 @@
         "xm1_stock_61df44",
         "xm1_stock_635944"
       ],
-      "expected_sha256": "1e372ce910dbb072b1d4174e3526a4d7ed428b6632860db8fa269f7fb85d3a7e",
+      "expected_sha256": "71edd512648deef6730c22a5f3d7831b54f24ec328173b2dcebb1ce889f4aa38",
       "variant_of": "//replacement/saclac:saclac-image"
     },
     {

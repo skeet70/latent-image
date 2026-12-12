@@ -142,7 +142,7 @@ pub const LINK_REFUSED_EVENT: i32 = 5;
 // no storage request; `commit-f7`'s 0x22 at 0x80 selects row 26 (`0xecc66c`). `0xdc85a0`
 // (`0xdc86d8`) is reached from syscont machine 9's row 3 (handler `0xec34a0`, set by
 // `0xec1b5c` for syscont message `0x0603`), whose only poster `0xdb5988` is called only from UI
-// machine 46's action 2 (`0xc32588`). So the refusal is invisible to the transport.
+// machine 46's action 2 (`0xc32588`, the firmware-update write start); the transport reaches none.
 
 /// Stock-caller stack bytes a refuser uses: the trampoline's r4/r5 save before it moves to its
 /// core's guard stack. `guard-check` holds every guarded entry's stock frame to at least this.
