@@ -861,8 +861,8 @@ decodeSources resolution symbols image windows pass sources = do
                          | (k, s) <- numbered, Just b <- [wholeIn windows (chosen s) (LensCom "startup-mode")]
                          , Just mode <- [flip word32At 0 <$> wholeIn windows (chosen s) (AutoPowerOff "0x9500ec")] ]
       startupUpdate = [stop | stop@(_, _, (mode, _, _, pending)) <- startupModeStops, mode == 8 || pending == 8]
-      startupAlert (k, s, (mode, p1, p2, pending)) = "STOP NOW at stop " ++ show k ++ " (" ++ sourceDirectory s ++ "): UI startup mode " ++ intercalate "/" (map show [mode, p1, p2, pending])
-        ++ " holds 8, the firmware-update screen; the session must hold no key at power-on"
+      startupAlert (k, s, (mode, p1, p2, pending)) = "STOP NOW: remove the battery; do not press BACK. UI startup mode "
+        ++ intercalate "/" (map show [mode, p1, p2, pending]) ++ " holds 8 (the firmware-update screen) at stop " ++ show k ++ " (" ++ sourceDirectory s ++ ")"
       lensComUnexpected = lensLinkCount > 0 || not (null lensComOpen) || not (null startupUpdate)
       lensComJson = object
         [ "stops" .= [ object ["stop" .= k, "directory" .= sourceDirectory s, "states" .= ws, "last_message" .= fmap hex8 m] | (k, s, ws, m) <- lensComStops ]
