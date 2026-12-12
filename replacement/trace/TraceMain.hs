@@ -26,7 +26,7 @@ usage = unlines
   , "trace-tool decode SYMBOLS FUNCTION_RANGES_TSV REPO_ROOT OUT_JSON [--pass N] [--sites SITES_JSON] [--image SD_RAM_IMAGE] [--expected EXPECTED_JSON --stop NAME[,NAME...] [--route NAME]] CAPTURE_DIR PLAN_JSON [CAPTURE_DIR PLAN_JSON ...]"
   , "  captures are one boot's attaches (stops) in order; each stop decodes on its own under stops, and each merged window comes from the latest stop holding it"
   , "  --expected: the route stop each capture is, one name for the latest capture or one per capture in order: the refusal sites that fired (latest) are checked against the latest name's set, each named capture's heap break against its stop's, two consecutive captures of the same name (two reads of one stop with no key between) must count every guard site equally, and a site with rows (the charger guard) is held per interval between consecutive named captures by the row of the charge label each read names (from stock's strobe state), its cumulative range checked at the first named capture"
-  , "  exit status 3 when the unit halted or panicked or a CPU exception was recorded at any stop (C1 HALTED / C1 PANIC / CPU EXCEPTION lines first, then the operator's instruction), or anything UNEXPECTED is present (a site outside the expected set, a count outside every scenario input's range, a row site's change between two named captures outside its row's bound, a kept record whose caller or descriptor is not among the site's fixed ones, a guard count that changed between two reads of one stop, a full refusal area, a core's trace rejected count above the expected 0 at any capture, a heap break more than 0x1000 above the emulator's, task 1's stack low end touched, a handler mark above 3,072 B; finish the read, full plan once, then end the session), or the session stops now (STOP NOW: a handler mark of the whole 4,096 B area, a nest reached its bottom: battery removal without finishing the read); the FIFO-control guard 0x0397 is optional with no count limit"
+  , "  exit status 3 for an immediate stop, a recorded halt, or an unexpected observation or expected-set mismatch. The decoder cannot establish UI responsiveness or approve another read. FIFO-control guard 0x0397 is optional with no count limit."
   , "  the handler line gives core 0's mark and its reading: up to 2,528 B predicted (the priority-10 handler on the scanout chain at level 2), above it and up to 3,072 B a third level joined (reported, not a stop), above 3,072 B UNEXPECTED, the whole 4,096 B area STOP NOW; a mark never comes down, so a rise between stops is no event"
   , "trace-tool expect DECODED_JSON ROUTE STOP OUT_EXPECTED_JSON [--events N] [--label SCENARIO_INPUT [--allow SITE=MIN..MAX ...] [--row SITE=MIN..MAX[,per=N/SECONDS][,leaving=N][,pending=STATE+N] ...] [--note TEXT]]"
   , "  the refusal sites a decoded emulator capture fired per core (the FIFO-control guard 0x0397 apart), with counts, the callers and descriptors of their kept records (fixed: a body record with another is UNEXPECTED), its heap break and rejected 0, as route ROUTE stop STOP; added to OUT if it exists (replacing that route and stop); warns when the emulator capture itself rejected calls"
@@ -79,7 +79,10 @@ main = hSetEncoding stdout utf8 >> getArgs >>= \case
     image <- traverse B.readFile imagePath
     decoded <- either die pure (decodeSources resolution symbols image full pass sources)
     let decodedValue = decodedJson decoded
-    checked <- case (expectedPath, stop) of
+        intrinsic = decodedDecision decoded
+    mapM_ putStrLn (decodedTerminal decoded ++ decodedStopAlerts decoded)
+    when (intrinsic == StopNow) (mapM_ putStrLn (operatorLine StopNow))
+    checked <- if intrinsic == StopNow then pure Nothing else case (expectedPath, stop) of
       (Just path, Just names) -> do
         entries <- B.readFile path >>= either (die . ((path ++ ": ") ++)) pure . parseExpected
         let stopNames = splitOn names
@@ -96,7 +99,6 @@ main = hSetEncoding stdout utf8 >> getArgs >>= \case
       (Nothing, Nothing) -> pure Nothing
       _ -> die "--expected and --stop go together"
     L.writeFile out (encode (maybe decodedValue (\(v, _, _) -> v) checked))
-    mapM_ putStrLn (decodedTerminal decoded)
     putStrLn ("decode: " ++ show (length full - length (decodedMissing decoded)) ++ " of " ++ show (length full)
       ++ " windows from " ++ show (length sources) ++ " captures, " ++ show (length (decodedEvents decoded)) ++ " records, "
       ++ show (length (decodedMissing decoded)) ++ " missing")
@@ -110,11 +112,10 @@ main = hSetEncoding stdout utf8 >> getArgs >>= \case
         mapM_ putStrLn [a | Just a <- map heapRowAlert heap]
         pure (any (maybe False (const True) . heapRowAlert) heap)
       Nothing -> pure False
-    if decodedStopNow decoded
-      then putStrLn "STOP NOW: a handler mark of the whole 4,096 B area (a nest reached its bottom), or the UI's startup mode at 8 (the firmware-update screen); the alerts name it: battery removal now, without finishing the read"
-      else when (decodedUnexpected decoded) (putStrLn "UNEXPECTED: task 1's stack low end touched, a handler mark above 3,072 B, or the lens link refused or open (the alerts name it): finish the read, full plan once, then end the session")
-    when (not (null (decodedTerminal decoded)) || decodedUnexpected decoded || heapUnexpected || maybe False (\(_, check, _) -> guardUnexpected check) checked)
-      (exitWith (ExitFailure 3))
+    let expectedMismatch = heapUnexpected || maybe False (\(_, check, _) -> guardUnexpected check) checked
+        decision = if expectedMismatch then max intrinsic Unexpected else intrinsic
+    unless (intrinsic == StopNow) (mapM_ putStrLn (operatorLine decision))
+    when (decision /= Continue) (exitWith (ExitFailure 3))
   "expect" : decodedPath : route : stop : out : options -> do
     (events, label, rows, intervalRows, note) <- either die pure (expectOptions options)
     decoded <- B.readFile decodedPath >>= either (die . ((decodedPath ++ ": ") ++)) pure . eitherDecodeStrict'

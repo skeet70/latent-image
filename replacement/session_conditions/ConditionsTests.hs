@@ -38,16 +38,6 @@ main = do
   forM_ [((0, 3, 0), 0, False), ((0, 8, 0), 0, True), ((0, 3, 0), 8, True), ((0, 4, 0), 3, False)] $ \(cells, pending, update) -> do
     let outcome = decodePass confirmed (syntheticFull cells (0x41acd800, 0x05000000, 0) [1, 1, 1, 1] pending confirmed 0 1 offValue onValue)
     check ("startup mode " ++ show cells ++ " pending " ++ show pending ++ (if update then " is" else " is not") ++ " the firmware-update screen") (updateScreen outcome == update)
-  forM_ [([1, 1, 1, 1], False), ([2, 1, 1, 1], True), ([1, 2, 1, 1], True), ([1, 1, 1, 2], True)] $ \(states, open) -> do
-    let outcome = decodePass confirmed (syntheticLens states confirmed 0 1 offValue onValue)
-    check ("lens communication " ++ show states ++ (if open then " was open" else " closed")) (lensLinkOpen outcome == open)
-    check ("lens communication " ++ show states ++ " leaves the verdict alone") (passMet outcome)
-  forM_ [ ((0x41acd800, 0x05000000, 0), Right False), ((0x41acd800, 0x05010000, 0), Right True)
-        , ((0x41acd800, 0x05010000, 1), Right False), ((0x41acd800, 0x050e0000, 0), Right False)
-        , ((0x41ace000, 0x05010000, 0), Left 0x41ace000) ] $ \(cells, expected) -> do
-    let outcome = decodePass confirmed (syntheticFull (0, 0, 0) cells [1, 1, 1, 1] 0 confirmed 0 1 offValue onValue)
-    check ("fault log " ++ show cells ++ " -> " ++ show expected) (faultLogEnabled outcome == expected)
-    check ("fault log " ++ show cells ++ " leaves the verdict alone") (passMet outcome)
   forM_ [((1, 3, 0), True), ((1, 3, 1), False), ((0, 3, 0), False), ((1, 2, 0), False), ((1, 3, 2), True)] $ \(cells, armed) -> do
     let outcome = decodePass confirmed (syntheticWith cells confirmed 0 1 offValue onValue)
     check ("override " ++ show cells ++ (if armed then " armed" else " disarmed")) (overrideArmed outcome == armed)
@@ -94,14 +84,35 @@ main = do
   check "check prints how the stock boot must end" (bootEndReminder `elem` lines out)
   check "check prints the override as disarmed" (any (isInfixOf "30 s auto power-off override disarmed") (lines out))
   check "check prints the operation log on fault as disabled" (any (isInfixOf "operation log on fault: disabled") (lines out))
-  check "check prints lens communication's link as closed" (any (isInfixOf "lens communication: link closed") (lines out))
+  check "check prints the lens-absent baseline" (any (isInfixOf "lens communication: lens-absent baseline") (lines out))
   check "check prints the startup mode as not the update screen" (any (isInfixOf "startup mode: not the firmware-update screen") (lines out))
   forM_ [0, 1] $ \n -> writePass root n (syntheticFull (0, 0, 0) (0x41acd800, 0x05000000, 0) [1, 1, 1, 1] 8 confirmed 0 1 offValue onValue)
   (updateCode, updateOut, _) <- readProcessWithExitCode binary ["check", tablePath, root] ""
-  check "a pending startup mode of 8 stops: STOP NOW and not met" (updateCode /= ExitSuccess && any (isInfixOf "STOP NOW") (lines updateOut))
+  check "a pending startup mode of 8 requires immediate battery removal"
+    (updateCode /= ExitSuccess && any (isInfixOf "STOP NOW") (lines updateOut) && bootEndReminder `notElem` lines updateOut)
+  forM_ [([2, 0, 0, 0], [0, 0, 0]), ([1, 0, 2, 0], [0, 0, 0]), ([0, 0, 0, 0], [0, 0, 0]),
+         ([1, 0, 0, 0], [0, 0, 1]), ([1, 0, 0, 0], [1, 1, 0])] $ \(states, queue) -> do
+    writePass root 0 (syntheticLensQueue [1, 0, 0, 0] [0, 0, 0] confirmed 0 1 offValue onValue)
+    writePass root 1 (syntheticLensQueue states queue confirmed 0 1 offValue onValue)
+    (lensCode, lensOut, _) <- readProcessWithExitCode binary ["check", tablePath, root] ""
+    check ("a non-baseline lens pass blocks C1: " ++ show (states, queue))
+      (lensCode == ExitFailure 1 && any (isInfixOf "do not boot C1") (lines lensOut))
+  forM_ [((0x41acd800, 0x050e0000, 0), ExitSuccess), ((0x41acd800, 0x05010000, 0), ExitFailure 1),
+         ((0x41acd800, 0x05010000, 1), ExitFailure 1), ((0x41ace000, 0x05000000, 0), ExitFailure 1)] $ \(faultLog, want) -> do
+    writePass root 1 (syntheticFull (0, 3, 0) faultLog [1, 0, 0, 0] 0 confirmed 0 1 offValue onValue)
+    (logCode, logOut, _) <- readProcessWithExitCode binary ["check", tablePath, root] ""
+    check ("pre-read qualifies the fault-log setting regardless of the one-shot latch: " ++ show faultLog)
+      (logCode == want && (want == ExitSuccess || any (isInfixOf "do not boot C1") (lines logOut)))
   forM_ [0, 1] $ \n -> writePass root n (syntheticWith (1, 3, 0) confirmed 0 1 offValue onValue)
   (armedCode, armedOut, _) <- readProcessWithExitCode binary ["check", tablePath, root] ""
   check "an armed override warns and leaves the exit status at 0" (armedCode == ExitSuccess && any (isInfixOf "30 s auto power-off override armed") (lines armedOut))
+  B.writeFile (root </> captureName 1 0x41acda64) B.empty
+  (shortFaultLogCode, _, _) <- readProcessWithExitCode binary ["check", tablePath, root] ""
+  check "a short fault-log configuration capture blocks C1" (shortFaultLogCode /= ExitSuccess)
+  writePass root 1 (syntheticWith (1, 3, 0) confirmed 0 1 offValue onValue)
+  B.writeFile (root </> captureName 1 0x009738b8) B.empty
+  (shortQueueCode, _, _) <- readProcessWithExitCode binary ["check", tablePath, root] ""
+  check "a short lens queue capture blocks C1" (shortQueueCode /= ExitSuccess)
   B.writeFile (root </> captureName 1 (windowAddress (windows !! 1))) (B.replicate 3 0)
   short <- try (loadPasses confirmed root) :: IO (Either SomeException [(Int, Pass)])
   check "a capture shorter than its window stops" (either (const True) (const False) short)
@@ -140,9 +151,12 @@ synthetic table selector active activeValue otherValue =
 syntheticWith :: (Word32, Word32, Word32) -> Table -> Word32 -> Int -> (Setting -> Int) -> (Setting -> Int) -> Pass
 syntheticWith override = syntheticFull override (0x41acd800, 0x05000000, 0) [1, 1, 1, 1] 0
 
--- | As `synthetic`, with lens communication's four state words.
-syntheticLens :: [Word32] -> Table -> Word32 -> Int -> (Setting -> Int) -> (Setting -> Int) -> Pass
-syntheticLens states = syntheticFull (0, 0, 0) (0x41acd800, 0x05000000, 0) states 0
+syntheticLensQueue :: [Word32] -> [Word32] -> Table -> Word32 -> Int -> (Setting -> Int) -> (Setting -> Int) -> Pass
+syntheticLensQueue states queue table selector active activeValue otherValue =
+  let Pass windows = syntheticFull (0, 3, 0) (0x41acd800, 0x05000000, 0) states 0 table selector active activeValue otherValue
+      (prefix, transferAndPending) = splitAt 11 windows
+      queueBytes = B.pack [fromIntegral (word `shiftR` s) | word <- queue, s <- [0, 8, 16, 24]]
+  in Pass (prefix ++ queueBytes : drop 1 transferAndPending)
 
 -- | As `syntheticWith`, with the fault log cells (base pointer, bytes 0x264..0x267, latch), lens
 -- communication's state words (its message header 0x6200_7228 and an empty transfer queue) and the

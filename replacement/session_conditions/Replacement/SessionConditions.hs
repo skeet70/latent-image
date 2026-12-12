@@ -23,9 +23,10 @@ module Replacement.SessionConditions
   , overrideCells
   , overrideArmed
   , faultLogCells
-  , faultLogEnabled
+  , FaultLogSetting (..)
+  , faultLogSetting
   , lensComCells
-  , lensLinkOpen
+  , lensPremiseMet
   , startupModeCells
   , updateScreen
   , bootEndReminder
@@ -148,8 +149,7 @@ overrideCells =
 -- - 0xed45f8(type) returns bit 0 of configuration item 0x266, which `read_cfgdata_byte` 0x69f8fc
 --   reads at [*0x96ca50 + 0x266].
 -- - The writer runs only while latch word 0x4167780c reads 0, and sets it to 1 just before writing.
--- The item's window assumes the base pointer 0x41acd800 that every v3 run reads; another base
--- needs a re-read at the new base + 0x264.
+-- The fault-log window applies only at the expected configuration base, 0x41acd800.
 faultLogCells :: [(Word32, Int, String)]
 faultLogCells =
   [ (0x0096ca50, 4, "operation log on fault: configuration base pointer (expected 0x41acd800)")
@@ -170,9 +170,10 @@ lensComCells =
   , (0x009738b8, 12, "lens link transfer queue: head, tail, count (filled only in state 2)")
   ]
 
--- | Whether lens communication's state or a previous state reads 2 (the link was open).
-lensLinkOpen :: Outcome -> Bool
-lensLinkOpen outcome = let (states, _, _) = outcomeLensCom outcome in 2 `elem` states
+lensPremiseMet :: Outcome -> Bool
+lensPremiseMet outcome = case outcomeLensCom outcome of
+  ([1, previous, older, oldest], _, [0, 0, 0]) -> 2 `notElem` [previous, older, oldest]
+  _ -> False
 
 -- | The UI's pending startup mode, frame_policy +0xbb78 (the mode itself, +0xbb6c, is the second
 -- override cell). The power-on classifier `ui_frame_set_bf10` (exact C, x70view c44204c8c1
@@ -238,13 +239,14 @@ overrideArmed :: Outcome -> Bool
 overrideArmed outcome = case outcomeOverride outcome of
   (input, mode, skip) -> input == 1 && mode == 3 && skip /= 1
 
--- | Whether the fault log writer would write on a type 1-4 fault: item 0x266 bit 0 set and the
--- latch clear. `Left` names the base to re-read at when the pointer is not the expected one.
-faultLogEnabled :: Outcome -> Either Word32 Bool
-faultLogEnabled outcome = case outcomeFaultLog outcome of
-  (base, bytes, latch)
-    | base /= faultLogBase -> Left base
-    | otherwise -> Right ((bytes `shiftR` 16) .&. 1 == 1 && latch == 0)
+data FaultLogSetting = FaultLogDisabled | FaultLogEnabled | FaultLogUnresolved deriving (Eq)
+
+faultLogSetting :: Outcome -> FaultLogSetting
+faultLogSetting outcome = case outcomeFaultLog outcome of
+  (base, bytes, _)
+    | base /= faultLogBase -> FaultLogUnresolved
+    | (bytes `shiftR` 16) .&. 1 /= 0 -> FaultLogEnabled
+    | otherwise -> FaultLogDisabled
 
 decodePass :: Table -> Pass -> Outcome
 decodePass table (Pass windows) = Outcome selector active (map row (tableSettings table)) override faultLog lensCom pending
@@ -283,11 +285,6 @@ decodePass table (Pass windows) = Outcome selector active (map row (tableSetting
 passMet :: Outcome -> Bool
 passMet = all (\(_, _, _, _, _, ok) -> ok) . outcomeRows
 
--- | How the stock pre-read boot must end. A battery pull during stock's power-off write leaves a
--- block the C1 map build repairs with an erase and programs the lock refuses, which ends the
--- session at the first read (C1Writers writers.md, boot repair).
+-- | The verification boot must not commit settings or change the header used to start C1.
 bootEndReminder :: String
-bootEndReminder =
-  "End this stock boot by removing the battery at the idle shooting screen, or by a power-off that has fully completed; \
-  \never pull the battery while the camera is powering off (a cut power-off write leaves a block C1 cannot repair, \
-  \and the session would end at the first read)."
+bootEndReminder = "End this read-only stock boot by removing the battery at the idle shooting screen. Do not use the power switch."

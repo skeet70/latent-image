@@ -8,6 +8,7 @@ module Replacement.Trace.Decode
   , PlanMatch (..), matchPlan
   , Resolution (..), loadResolution, emptyResolution
   , Event (..), CounterValue (..), Gap (..), Decoded (..), CensusEntry (..)
+  , SessionDecision (..), operatorLine
   , BootStamp (..), bootStamps, bootStages, bootSteps
   , decodeSources, decodedJson, hex8, censusReadNote, censusDuringReads, fifoControlSite, fifoControlCounter, liveViewPasses
   ) where
@@ -329,18 +330,19 @@ instance ToJSON Gap where
 instance FromJSON Gap where
   parseJSON = withObject "gap" $ \o -> Gap <$> o .: "core" <*> o .: "keep_first_full" <*> o .: "wrapping_lost" <*> o .: "bracketed"
 
--- | `decodedUnexpected`: an UNEXPECTED event the decode itself found (task 1's stack low end
--- touched, a handler mark above 3,072 B, a lens-link refusal or open link, or the startup mode
--- below). `decodedStopNow`: a handler mark of the whole 4,096 B area (a nest reached its bottom),
--- or the UI's startup mode or pending mode at 8 (the firmware-update screen), which stops the
--- session at once, without finishing the read. `decodedHandlerLine`: core 0's handler mark and
--- its reading (predicted, a third level joined, UNEXPECTED, or the full area).
--- `decodedTerminal`: the first-line alerts when the unit halted or panicked or a CPU exception was
--- recorded at any stop, ending with the operator's instruction; empty otherwise.
+data SessionDecision = Continue | Unexpected | EndSession | StopNow deriving (Eq, Ord, Show)
+
+operatorLine :: SessionDecision -> Maybe String
+operatorLine Continue = Nothing
+operatorLine Unexpected = Just "OPERATOR: UNEXPECTED; no further keys or power switch. Follow the session stop rule."
+operatorLine EndSession = Just "OPERATOR: end the session by removing the battery. No further keys or power switch."
+operatorLine StopNow = Just "STOP NOW: remove the battery immediately. No additional read, key or power switch."
+
+-- | Terminal facts and the stop decision for all captures from one boot.
 data Decoded = Decoded
   { decodedEvents :: [Event], decodedCounters :: [CounterValue], decodedGaps :: [Gap], decodedCensus :: Maybe [CensusEntry]
-  , decodedMissing :: [Window], decodedSources :: M.Map Int Int, decodedStopNames :: [FilePath], decodedUnexpected, decodedStopNow :: Bool
-  , decodedHandlerLine :: Maybe String, decodedTerminal :: [String], decodedLiveView :: [String], decodedRest :: [Pair] }
+  , decodedMissing :: [Window], decodedSources :: M.Map Int Int, decodedStopNames :: [FilePath], decodedDecision :: SessionDecision
+  , decodedHandlerLine :: Maybe String, decodedTerminal, decodedStopAlerts, decodedLiveView :: [String], decodedRest :: [Pair] }
 
 -- | A handler mark's tier above the predicted reading (`handlerTier` in `decodeSources`).
 data HandlerTier = HandlerThirdLevel | HandlerUnexpected | HandlerFullArea deriving (Eq, Ord)
@@ -352,10 +354,6 @@ data TerminalHalt = TerminalHalt
 -- | A panic as one stop's read shows it: its core, task and pc, or the bank record's location.
 data TerminalPanic = TerminalPanic
   { terminalPanicCore :: Maybe Int, terminalPanicTask, terminalPanicPc, terminalPanicLocation :: Maybe Word32, terminalPanicSource :: String }
-
--- | What the operator does once the read shows the unit halted, panicked or faulted.
-operatorLine :: String
-operatorLine = "OPERATOR: no further keys, no power switch; if the minimal plan completed, run the full plan once; then take the battery out"
 
 -- | The task id of a terminal mark (running task record, bit 0 the panic flag) on `core`: the
 -- kernel's task records, A 0x4005ff0c / B 0x400efecc, 120 of 0x38 bytes, task N at index N-1
@@ -564,7 +562,8 @@ decodeSources resolution symbols image windows pass sources = do
         symbol <- either (const Nothing) Just (F.lookupSymbol symbols name)
         bytes <- whole (HaltRecord name)
         pure (object ["symbol" .= name, "address" .= hex8 (F.symbolAddress symbol), "words" .= wordsOf bytes])
-      wordsOf b = [hex8 (word32At b i) | i <- [0, 4 .. B.length b - 4]]
+      readWords b = [word32At b i | i <- [0, 4 .. B.length b - 4]]
+      wordsOf = map hex8 . readWords
       -- Each core's panic record of the latest stop: the first panic (the cause) and the count.
       panicRecords = maybe [] (\(_, bytes) -> [p | p <- parsePanics (B.take (coreCount * panicStride) (B.drop panicOffset bytes)), panicMagicWord p == panicMagic]) (headerOf merged)
       panicsJson = [ panicJson resolution p `withFields` ["ring_records" .= length [() | e <- allEvents, eventCore e == fromIntegral (panicCore p), eventKind e == "panic"]]
@@ -627,9 +626,10 @@ decodeSources resolution symbols image windows pass sources = do
       exceptionAlerts =
         [ "CPU EXCEPTION on core " ++ show core ++ ": " ++ exceptionTypeName (exceptionType e) ++ " at pc " ++ hex8 (exceptionPc e)
           ++ " (" ++ show (exceptionCount e) ++ " in all)"
-        | (core, e) <- zip [0 :: Int ..] exceptions, exceptionMagicWord e == exceptionMagic ]
+        | core <- [0 .. coreCount - 1]
+        , Just e <- [listToMaybe [r | (_, s) <- reverse numbered, Just rs <- [exceptionsIn (chosen s)]
+                                  , let r = rs !! core, exceptionMagicWord r == exceptionMagic]] ]
       terminalHeads = map haltAlert (maybe [] pure firstHalt) ++ map panicAlert firstPanics ++ exceptionAlerts
-      terminalAlerts = terminalHeads ++ [operatorLine | not (null terminalHeads)]
       terminalJson = object
         [ "halted" .= fmap (\(k, h) -> object
             [ "stop" .= k, "core" .= terminalHaltCore h, "task" .= terminalHaltTask h, "class" .= terminalHaltClass h, "class_name" .= (terminalHaltClass h >>= haltClassName)
@@ -640,7 +640,7 @@ decodeSources resolution symbols image windows pass sources = do
             , "bank_location" .= (hex8 <$> terminalPanicLocation p), "from" .= terminalPanicSource p ]
           | (k, p) <- firstPanics ]
         , "stops" .= [object ["stop" .= k, "halted" .= isJust h, "panicked" .= not (null ps)] | (k, (h, ps)) <- terminalStops]
-        , "operator" .= (if null terminalHeads then Nothing else Just operatorLine)
+        , "operator" .= (if null terminalHeads then Nothing else operatorLine decision)
         , "meaning" .= ("the first stop at which the unit halt record (RBHL), a panic record (the trace's XMPN, the bank's RBPN) or the terminal word with its marks shows the unit halted or panicked; task from the terminal mark (the running task record, A 0x4005ff0c / B 0x400efecc, stride 0x38, task N at N-1) unless the panic record names it; halt pc is the halt's caller lr. With the park, live view keeps running after a halt, so this read is the detector; exit status 3" :: String) ]
       -- The 30 s auto power-off override (FUN_00d0bf78, x70view c44204c8c1 tu_00d0b9d0.c:206):
       -- armed when [0x956b8c] == 1, [0x9500ec] == 3 and the byte [0x96b465] != 1.
@@ -728,16 +728,19 @@ decodeSources resolution symbols image windows pass sources = do
       latest field = [ maximum (0 : [field (st !! core) | (_, s, _, _) <- views', Just st <- [againOf (chosen s) `orElse` statusesOf (chosen s)]])
                      | core <- [0 .. coreCount - 1] ]
       unmasked = latest unmaskedCalls
-      -- Per core, the status read with the most storage refusals, so its first-refusal words are set.
+      storageStatuses =
+        [ (core, st)
+        | core <- [0 .. coreCount - 1]
+        , st : _ <- [reverse (sortOn storageUntrusted [ss !! core | (_, s) <- numbered, ss <- catMaybes [statusesOf (chosen s), againOf (chosen s)]])]
+        , storageUntrusted st > 0 ]
       storageCores =
         [ object
             [ "core" .= core, "count" .= storageUntrusted st, "first_guard_site" .= hex4 (fromIntegral (storageSite st))
             , "first_command" .= hex8 (storageCommand st), "first_detail" .= hex8 (storageDetail st), "first_clock" .= storageClock st
             , "ring_records" .= length [() | e <- allEvents, eventCore e == core, eventKind e == "storage-untrusted"]
             , "budget_hit" .= (storageUntrusted st > siteBudget) ]
-        | core <- [0 .. coreCount - 1]
-        , st : _ <- [reverse (sortOn storageUntrusted [all' !! core | (_, s, _, _) <- views', Just all' <- [againOf (chosen s) `orElse` statusesOf (chosen s)]])]
-        , storageUntrusted st > 0 ]
+        | (core, st) <- storageStatuses ]
+      storageAlerts = ["STORAGE UNTRUSTED on core " ++ show core ++ ": NAND issuer refusal(s)" | (core, _) <- storageStatuses]
       views' = [(k, s, h, bytes) | (k, s) <- numbered, Just (h, bytes) <- [headerOf (chosen s)]]
       allEvents = concatMap fst eventsAndGaps
       budgetedSites =
@@ -831,15 +834,11 @@ decodeSources resolution symbols image windows pass sources = do
       lensSeenText
         | core0FirstIdle = "C1 saw a lens after start-up: it refused a live-view start at clock " ++ show refusalClock ++ ", live view stopped; a dark shooting screen is expected; the session ends by battery removal after one read."
         | otherwise = "C1 saw a lens: it refused the live-view start, live view never started and Root never reached first idle; a dark shooting screen is expected; the session ends by battery removal after one read."
-      -- Lens communication and C1's lens guard (`lensLinkSite`): the guard refuses lens
-      -- communication's state-1 action for a received 0x7200, the only way into state 2 (link
-      -- open), so state 1 holds. Each refusal is RetainedEnter (0x6b8f78, 0x6b9c30) then
-      -- PersistRefused (operation 4, bank 7, offset = the sender's callback, length = the sender's
-      -- task); its machine's history ring shows (1, 2) then (1, 5). On a no-lens body neither a
-      -- refusal nor a state-2 reading is expected: both are UNEXPECTED.
-      lensComIn c = (\b -> [word32At b (4 * i) | i <- [0 .. B.length b `div` 4 - 1]]) <$> wholeIn windows c (LensCom "state")
-      lensComStops = [(k, s, lensComIn (chosen s), flip word32At 0 <$> wholeIn windows (chosen s) (LensCom "message")) | (k, s) <- numbered]
-      lensComOpen = [(k, s, ws) | (k, s, Just ws, _) <- lensComStops, 2 `elem` ws]
+      lensComStops =
+        [ (k, s, readWords <$> wholeIn windows c (LensCom "state"), flip word32At 0 <$> wholeIn windows c (LensCom "message"), readWords <$> wholeIn windows c (LensCom "transfer"))
+        | (k, s) <- numbered, let c = chosen s ]
+      lensComOpen = [(k, s, ws) | (k, s, Just ws, _, _) <- lensComStops, 2 `elem` ws]
+      lensTransferChanged = [(k, s, qs) | (k, s, _, _, Just qs) <- lensComStops, qs /= [0, 0, 0]]
       lensLinkRefusals = [e | (_, records) <- refusalsByCore, e <- records, eventSite e == lensLinkSite, eventKind e == "persist-refused"]
       lensLinkCount = max (toInteger (length lensLinkRefusals)) (sum [toInteger n | core <- [0 .. coreCount - 1], Just n <- [budgetCount core lensLinkSite]])
       -- Callback 0 is an update flow (no callback): USB-update machine 2's rows 13/106/143, or the
@@ -852,27 +851,27 @@ decodeSources resolution symbols image windows pass sources = do
               else if callback == 0 then " (an update flow, no callback: a USB-update row, or the firmware-update screen's write start, UI machine 46 through syscont 0x0603)"
               else "")
       lensLinkLine = "UNEXPECTED: lens link 0x7200 refused " ++ show lensLinkCount ++ " time(s) at lens communication ("
-        ++ intercalate "; " (map lensLinkSender (take 4 lensLinkRefusals)) ++ "): the guard kept state 1, so the link never opened; on a no-lens body no 0x7200 is expected"
-      lensComAlert (k, s, ws) = "UNEXPECTED at stop " ++ show k ++ " (" ++ sourceDirectory s ++ "): lens communication state words " ++ intercalate "/" (map show ws)
-        ++ " hold 2 (link open), which C1's lens guard should make impossible"
+        ++ intercalate "; " (map lensLinkSender (take 4 lensLinkRefusals)) ++ "): on a no-lens body no 0x7200 is expected"
+      lensComAlert (k, s, ws) = "Lens communication at stop " ++ show k ++ " (" ++ sourceDirectory s ++ "): state words " ++ intercalate "/" (map show ws)
+        ++ " hold 2 (link open)"
+      lensTransferAlert (k, s, qs) = "Lens communication at stop " ++ show k ++ " (" ++ sourceDirectory s ++ "): transfer queue " ++ intercalate "/" (map show qs)
+        ++ " differs from the lens-absent baseline 0/0/0"
       -- The UI's startup mode (+0xbb6c, the two before it, pending +0xbb78): 8 is the firmware-update
       -- screen (power-on input 9 held), the only way to UI machine 46's 0x7200 producer.
       startupModeStops = [ (k, s, (mode, word32At b 0, word32At b 4, word32At b 8))
                          | (k, s) <- numbered, Just b <- [wholeIn windows (chosen s) (LensCom "startup-mode")]
                          , Just mode <- [flip word32At 0 <$> wholeIn windows (chosen s) (AutoPowerOff "0x9500ec")] ]
       startupUpdate = [stop | stop@(_, _, (mode, _, _, pending)) <- startupModeStops, mode == 8 || pending == 8]
-      startupAlert (k, s, (mode, p1, p2, pending)) = "STOP NOW at stop " ++ show k ++ " (" ++ sourceDirectory s ++ "): UI startup mode " ++ intercalate "/" (map show [mode, p1, p2, pending])
-        ++ " holds 8, the firmware-update screen; the session must hold no key at power-on"
-      lensComUnexpected = lensLinkCount > 0 || not (null lensComOpen) || not (null startupUpdate)
+      startupAlert (k, s, (mode, p1, p2, pending)) = "At stop " ++ show k ++ " (" ++ sourceDirectory s ++ "): UI startup mode " ++ intercalate "/" (map show [mode, p1, p2, pending])
+        ++ " holds 8, the firmware-update screen"
       lensComJson = object
-        [ "stops" .= [ object ["stop" .= k, "directory" .= sourceDirectory s, "states" .= ws, "last_message" .= fmap hex8 m] | (k, s, ws, m) <- lensComStops ]
-        , "transfer_queue" .= (wordsOf <$> whole (LensCom "transfer"))
+        [ "stops" .= [ object ["stop" .= k, "directory" .= sourceDirectory s, "states" .= fmap (map hex8) ws, "last_message" .= fmap hex8 m, "transfer_queue" .= q] | (k, s, ws, m, q) <- lensComStops ]
         , "link_open_stops" .= [k | (k, _, _) <- lensComOpen]
         , "guard_site" .= hex4 lensLinkSite, "guard_refusals" .= lensLinkCount
         , "refusals" .= [object ["core" .= eventCore e, "clock" .= eventClock e, "sender_task" .= (fst (eventWords e) .&. 0xfffff), "callback" .= hex8 (snd (eventWords e))] | e <- lensLinkRefusals]
         , "startup_mode" .= [object ["stop" .= k, "directory" .= sourceDirectory s, "mode" .= mode, "previous" .= [p1, p2], "pending" .= pending] | (k, s, (mode, p1, p2, pending)) <- startupModeStops]
         , "update_screen_stops" .= [k | (k, _, _) <- startupUpdate]
-        , "meaning" .= ("lens communication (queue 98) at each stop: state, previous states (1 local answers, 2 link open), the last message header (opcode | sender << 16 | queue << 24) and the link transfer queue (head, tail, count). C1's lens guard (site 0x0398) refuses state 1's action for 0x7200, the only way into state 2, returning event 5 so state 1 holds; its history ring 0x957a1c shows (1, 2) then (1, 5) per refusal, not an 0x7251. A refusal or a state-2 word is UNEXPECTED on a no-lens body. startup_mode: the UI's startup mode words 0x9500ec (mode, two previous, pending); 8 is the firmware-update screen, a STOP NOW (the binding image's runs read 3/4/3/0 after playback, 3/1/0/0 without)" :: String) ]
+        , "meaning" .= ("lens communication (queue 98) at each stop: current and previous states (1 local answers, 2 link open), last message header (opcode | sender << 16 | queue << 24), and transfer queue (head, tail, count). A 0x0398 refusal is unexpected on a no-lens body. State 2 or a queue different from 0/0/0 is an immediate stop. In startup_mode the current or pending mode 8 is the firmware-update screen and an immediate stop." :: String) ]
       imageBase = either (const Nothing) (Just . subtract 32 . F.symbolAddress) (F.lookupSymbol symbols "__fixed_body_start")
       breakIn c = flip word32At 0 <$> wholeIn windows c HeapBreak
       marginOf b = (\top -> toInteger top - toInteger b) <$> imageBase
@@ -881,8 +880,7 @@ decodeSources resolution symbols image windows pass sources = do
       -- still in the first stop's lowest word, every word off the fill is a touch, at that stop too.
       -- Without it there (or with no fill configured) the fill is absent: reported, never a touch,
       -- and that stop is the baseline: a word changed at a later stop is a touch.
-      stackWords bytes = [word32At bytes (4 * i) | i <- [0 .. B.length bytes `div` 4 - 1]]
-      stackReads = [(k, s, stackWords <$> wholeIn windows (chosen s) Task1StackLow) | (k, s) <- numbered]
+      stackReads = [(k, s, readWords <$> wholeIn windows (chosen s) Task1StackLow) | (k, s) <- numbered]
       stackBaseline = listToMaybe [(k, ws) | (k, _, Just ws) <- stackReads]
       (stackForm, stackFill) = case (stackBaseline, task1StackFill) of
         (Just (_, w : _), Just f) | w == f -> (Just ("fill" :: String), Just f)
@@ -902,7 +900,6 @@ decodeSources resolution symbols image windows pass sources = do
         "UNEXPECTED at stop " ++ show k ++ " (" ++ sourceDirectory s ++ "): task 1's stack low end " ++ stackRange ++ " touched over ["
           ++ hex8 (stackAddress (minimum changed)) ++ ", " ++ hex8 (stackAddress (maximum changed + 1)) ++ "), lowest touched address " ++ hex8 (stackAddress (minimum changed))
           ++ ", " ++ show (length changed) ++ " word(s) " ++ maybe "changed since the first stop" (\f -> "differ from the fill " ++ hex8 f) stackFill
-          ++ "; full plan once, then battery removal"
       stackJson = object
         [ "range" .= stackRange, "bytes" .= task1StackLowBytes
         , "form" .= stackForm, "expected_fill" .= (hex8 <$> task1StackFill)
@@ -918,7 +915,7 @@ decodeSources resolution symbols image windows pass sources = do
             , "lowest_touched" .= (lookup k [(k', hex8 (stackAddress (minimum c))) | (k', _, c) <- stackTouched])
             , "touched_words" .= (lookup k [(k', length c) | (k', _, c) <- stackTouches]) ]
           | (k, s, ws) <- stackReads ]
-        , "meaning" .= ("the low 1,024 B of task 1's stack [0xa4b200, 0xa4be00), kept for stock callees, read at every stop; the stack grows down. form fill: the first stop's lowest word holds task 1's id pattern 0x01010101 (patterned before task creation), and every word off it is a touch at every stop; form baseline: the fill is absent (fill_absent, reported, never a touch), the first stop is the baseline and a word changed after it is a touch. A touch is UNEXPECTED (below lies task 0x50's stack, whose top frames are live): full plan once, then battery removal" :: String) ]
+        , "meaning" .= ("the low 1,024 B of task 1's stack [0xa4b200, 0xa4b600), below it task 0x50's live top frames. When the first stop has the 0x01010101 fill, differing words are touches; otherwise a word changed from the first stop is a touch. A touch is unexpected." :: String) ]
       stopJson ((k, s), previous) =
         let c = chosen s
             deltas = case previous of
@@ -945,13 +942,7 @@ decodeSources resolution symbols image windows pass sources = do
           , "counters_clock_ns" .= listToMaybe (sort [t | w <- windows, isCounters (windowRole w), Just t <- [M.lookup (windowIndex w) (captureTicks c)]])
           , "emulated_clock" .= captureEmulatedClock c ]
       isCounters role = case role of Counters _ -> True; _ -> False
-      -- Each handler core's mark against the tiers, at the first stop whose read shows it in one
-      -- (a mark never comes down, so a rise between stops is no event): core 0 above
-      -- `handlerPredictedBytes` (its priority-10 handler on the scanout chain at level 2) and up to
-      -- `handlerAlertBytes` a third level joined, reported, not a stop; any core above
-      -- `handlerAlertBytes` UNEXPECTED (deeper than any run; for core 0 inside the analysed bound):
-      -- finish the read, full plan once, then end the session; the area's size `handlerStackBytes`
-      -- (a nest reached the bottom of the painted area, the only overrun signal) stops it now.
+      -- Handler marks do not descend. Report each observed tier once per core.
       handlerTier core used
         | used >= handlerStackBytes = Just HandlerFullArea
         | used > handlerAlertBytes = Just HandlerUnexpected
@@ -965,34 +956,37 @@ decodeSources resolution symbols image windows pass sources = do
       handlerUnexpected = or [tier /= HandlerThirdLevel | ((_, tier), _) <- handlerMarks]
       handlerAlert ((core, tier), (k, s, used)) = case tier of
         HandlerFullArea -> "HANDLER STACK at stop " ++ show k ++ " (" ++ sourceDirectory s ++ "): core " ++ show core ++ "'s handler mark " ++ show used
-          ++ " B is the whole " ++ show handlerStackBytes ++ " B area [0x70001000, 0x70002000): a nest reached its bottom; stop the session now (battery removal)"
+          ++ " B is the whole " ++ show handlerStackBytes ++ " B area [0x70001000, 0x70002000): a nest reached its bottom"
         HandlerUnexpected -> "UNEXPECTED at stop " ++ show k ++ " (" ++ sourceDirectory s ++ "): core " ++ show core ++ "'s handler mark " ++ show used
           ++ " B, above " ++ show handlerAlertBytes ++ " B and below the " ++ show handlerStackBytes ++ " B area: deeper than any run"
-          ++ (if core == 0 then ", inside the analysed bound" else "") ++ "; finish the read, full plan once, then end the session"
+          ++ (if core == 0 then ", inside the analysed bound" else "")
         HandlerThirdLevel -> "HANDLER STACK at stop " ++ show k ++ " (" ++ sourceDirectory s ++ "): core 0's handler mark " ++ show used
           ++ " B, above the predicted " ++ show handlerPredictedBytes ++ " B and up to " ++ show handlerAlertBytes ++ " B: a third level joined (reported, not a stop)"
       -- Core 0's handler line: its latest mark's reading.
       core0Reading = listToMaybe marks <&> \m ->
         let used = fromIntegral (markUsed m) :: Int
             (reading, text) = case handlerTier (0 :: Int) used of
-              Just HandlerFullArea -> ("full-area" :: String, "the whole " ++ show handlerStackBytes ++ " B area: a nest reached its bottom; stop the session now")
-              Just HandlerUnexpected -> ("unexpected", "UNEXPECTED, above " ++ show handlerAlertBytes ++ " B: deeper than any run, inside the analysed bound; finish the read, full plan once, then end the session")
+              Just HandlerFullArea -> ("full-area" :: String, "the whole " ++ show handlerStackBytes ++ " B area: a nest reached its bottom")
+              Just HandlerUnexpected -> ("unexpected", "UNEXPECTED, above " ++ show handlerAlertBytes ++ " B: deeper than any run, inside the analysed bound")
               Just HandlerThirdLevel -> ("third-level", "above the predicted " ++ show handlerPredictedBytes ++ " B: a third level joined (reported, not a stop)")
               Nothing -> ("predicted", "predicted, up to " ++ show handlerPredictedBytes ++ " B: the priority-10 handler on the scanout chain at level 2")
         in (used, reading, "handler: core 0 mark " ++ show used ++ " B, " ++ text)
+      stopAlerts = storageAlerts ++ map handlerAlert handlerMarks ++ [lensLinkLine | lensLinkCount > 0]
+        ++ map lensComAlert lensComOpen ++ map lensTransferAlert lensTransferChanged ++ map startupAlert startupUpdate ++ map stackAlert stackTouched
+      decision
+        | handlerStopNow || not (null firstPanics && null exceptionAlerts && null storageStatuses && null startupUpdate
+            && null lensComOpen && null lensTransferChanged) = StopNow
+        | isJust firstHalt = EndSession
+        | handlerUnexpected || not (null stackTouched) || lensLinkCount > 0 = Unexpected
+        | otherwise = Continue
       rest =
         [ "storage_untrusted" .= object
             [ "set" .= not (null storageCores), "cores" .= storageCores
             , "meaning" .= ("a NAND command issuer refused a program or erase the request layer did not stop; storage is not trusted and the session ended" :: String) ]
-        , "alerts" .= (terminalAlerts ++ [fifoLine | fifoCount > 0] ++ [ "STORAGE UNTRUSTED on core " ++ show core ++ ": NAND issuer refusal(s), the session ended" | (core, n) <- zip [0 :: Int ..] (latest storageUntrusted), n > 0 ]
-            ++ map handlerAlert handlerMarks
+        , "alerts" .= (terminalHeads ++ [fifoLine | fifoCount > 0] ++ stopAlerts
             ++ [ "REFUSAL AREA FULL on core " ++ show core ++ ": " ++ show n ++ " refusal record(s) of sites within their budget were not kept"
                | (core, n) <- zip [0 :: Int ..] refusalDroppedNow, n > 0 ]
             ++ [lensSeenText | lensSeen]
-            ++ [lensLinkLine | lensLinkCount > 0]
-            ++ map lensComAlert lensComOpen
-            ++ map startupAlert startupUpdate
-            ++ map stackAlert stackTouched
             ++ [ "WARNING at stop " ++ show k ++ " (" ++ sourceDirectory s ++ "): 30 s auto power-off override ARMED" | (k, s, Just (_, _, _, True)) <- powerOffStops ]
             ++ [ "PANIC on core " ++ show (panicCore p) ++ ": first at pc " ++ hex8 (panicPc p) ++ " (the cause), " ++ show (max 1 (panicCount p) - 1) ++ " later panic(s)"
                | p <- panicRecords ]
@@ -1029,7 +1023,7 @@ decodeSources resolution symbols image windows pass sources = do
             , "handler_unexpected_above_bytes" .= handlerAlertBytes
             , "handler_stop_at_bytes" .= handlerStackBytes
             , "core0_reading" .= fmap (\(used, reading, line) -> object ["used_bytes" .= used, "reading" .= reading, "line" .= line]) core0Reading
-            , "meaning" .= ("the deepest use seen of each painted stack, in bytes below its top, as of its last scan (milestones, panic and exception records); a mark never comes down. A handler stack is painted [0x70001000, 0x70001ffc) with 0xd5d5d5d5 from task context, below its saved-SP word, so an untouched one reads 4 and one whose bottom word a nest overwrote reads the whole 4096; state is the handler's painted bytes or the stack's base, 0 before either. core0_reading: up to handler_predicted_bytes predicted (the priority-10 handler on the scanout chain at level 2); above it and up to handler_unexpected_above_bytes a third level joined (reported, not a stop); above that UNEXPECTED, deeper than any run, inside the analysed bound (finish the read, full plan once, then end the session; core 1 likewise); a mark of handler_stop_at_bytes (the whole area: the only overrun signal, either core) stops the session now" :: String) ]
+            , "meaning" .= ("maximum painted stack use in bytes below its top. The core-0 mark through 2,528 B is predicted; 2,529 through 3,072 B reports a third level. A mark above 3,072 B is unexpected. A mark of the whole area on either core is an immediate stop." :: String) ]
         , "exceptions" .= object
             [ "read" .= isJust exceptionBytes
             , "cores" .= [exceptionJson resolution core e | (core, e) <- zip [0 :: Int ..] exceptions]
@@ -1121,8 +1115,7 @@ decodeSources resolution symbols image windows pass sources = do
               address = (+ 4 * fromIntegral index) <$> tableBase
               word = address >>= tableWord ]
   pure (Decoded (concatMap fst eventsAndGaps) counters (mapMaybe snd eventsAndGaps) census missing (M.map fst windowSource) (map (sourceDirectory . snd) numbered)
-    (not (null stackTouched) || handlerUnexpected || lensComUnexpected) (handlerStopNow || not (null startupUpdate)) ((\(_, _, line) -> line) <$> core0Reading)
-    terminalAlerts liveLines (rest ++ ["image" .= imageJson]))
+    decision ((\(_, _, line) -> line) <$> core0Reading) terminalHeads stopAlerts liveLines (rest ++ ["image" .= imageJson]))
   where
     orElse (Just x) _ = Just x
     orElse Nothing y = y

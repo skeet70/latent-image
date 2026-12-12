@@ -82,8 +82,7 @@ markStride = 0x10
 -- `painted_use` (lib.rs) reads 4 when untouched and this, the area's size, once a nest has
 -- overwritten the bottom word; a handler mark of it stops the session at once.
 handlerStackBytes = 0x1000
--- | Deeper than any run: a handler mark above this at any read is UNEXPECTED (finish the read,
--- full plan once, then end the session).
+-- | A handler mark above this is deeper than any observed run.
 handlerAlertBytes = 3072
 -- | Core 0's predicted handler use: the priority-10 handler on the scanout chain at nesting level 2
 -- (2,288-2,416 B seen at the body's input period; ceiling 1,712 + 32 + 784). Above it and up to

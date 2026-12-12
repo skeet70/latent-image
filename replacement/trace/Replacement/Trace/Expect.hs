@@ -564,7 +564,7 @@ checkHeap named decoded = do
           alert = case (brk, expectedHeapBreak e, above) of
             (Just b, Just x, Just d) | d > heapIncrement ->
               Just ("UNEXPECTED at stop " ++ show k ++ " (" ++ expectedStop e ++ "): heap break " ++ hexWord b ++ " is " ++ show d ++ " B above the emulator's "
-                ++ hexWord x ++ " (margin " ++ show (base - b) ++ " B against " ++ show (base - x) ++ " B), more than one 0x1000 increment; full plan once, then battery removal")
+                ++ hexWord x ++ " (margin " ++ show (base - b) ++ " B against " ++ show (base - x) ++ " B), more than one 0x1000 increment")
             _ -> Nothing ]
   where isJust' = maybe False (const True)
 

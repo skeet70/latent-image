@@ -20,6 +20,7 @@ import qualified Data.Vector as V
 import Data.Word (Word32)
 import qualified Emulation.Sha256 as S
 import qualified FujiAF.FirstStage as F
+import GHC.IO.Encoding (setLocaleEncoding, utf8)
 import qualified Replacement.FixedImage.Layout as FL
 import Replacement.Trace.Compare
 import Replacement.Trace.Decode
@@ -28,8 +29,9 @@ import Replacement.Trace.Plan
 import Replacement.Trace.LiveView
 import System.Directory (createDirectoryIfMissing)
 import System.Environment (getArgs, getEnv)
-import System.Exit (exitFailure)
+import System.Exit (ExitCode (..), exitFailure)
 import System.FilePath ((</>))
+import System.Process (readProcessWithExitCode)
 
 symbolsText :: [(Word32, Word32, String)] -> B.ByteString
 symbolsText rows = C.unlines [C.pack (hex address ++ " " ++ hex size ++ " D " ++ name) | (address, size, name) <- rows]
@@ -200,7 +202,8 @@ array _ = []
 
 main :: IO ()
 main = do
-  [emulatorPath, bodyPath, overflowPath] <- getArgs
+  setLocaleEncoding utf8
+  [emulatorPath, bodyPath, overflowPath, binary] <- getArgs
   [emulatorTrace, bodyTrace, overflowTrace] <- mapM B.readFile [emulatorPath, bodyPath, overflowPath]
   scratch <- getEnv "TEST_TMPDIR"
   failures <- newIORef (0 :: Int)
@@ -298,7 +301,8 @@ main = do
     [ "{\"sites\":[{\"site\":\"0x0101\",\"name\":\"task create\"}]"
     , ",\"counters\":[{\"counter\":5,\"name\":\"kernel_task_create\",\"target\":\"0x0004d39c\"}"
     , ",{\"counter\":6,\"name\":\"heap halt\",\"target\":\"rb_heap_halt_record\"}"
-    , ",{\"counter\":416,\"name\":\"guard 0x0385 refusals\",\"budget_site\":\"0x0385\"}]}" ]))
+    , ",{\"counter\":416,\"name\":\"guard 0x0385 refusals\",\"budget_site\":\"0x0385\"}"
+    , ",{\"counter\":436,\"name\":\"lens link refusals\",\"budget_site\":\"0x0398\"}]}" ]))
   resolution <- loadResolution symbols rangesPath root (Just sitesPath)
   check "a counter target named by an owned symbol resolves through the image's symbols"
     (M.lookup 6 (resolutionCounters resolution) == Just ("heap halt", Just 0x00bdf8d4))
@@ -314,7 +318,6 @@ main = do
       decodeIn name trace = decodeBytes name (content trace)
       kinds core d = [eventKind e | e <- decodedEvents d, eventCore e == core]
       json = decodedJson
-      operator = "OPERATOR: no further keys, no power switch; if the minimal plan completed, run the full plan once; then take the battery out"
 
   -- The emulator's route, whole.
   emulator <- decodeIn "emulator" emulatorTrace (const True)
@@ -427,10 +430,10 @@ main = do
         (map (`field` field "terminal" hj) ["word", "terminal_cores"] == [String "0x00000100", toJSON [1 :: Int]]
           && [map (`field` c) ["core", "terminal", "lane", "mark_task_record"] | c <- array (field "cores" (field "terminal" hj))]
                == [[Number 0, Bool False, Number 0, String "0x00000000"], [Number 1, Bool True, Number 1, String "0x400f086c"]])
-      check "the halt leads the alerts: class, the task from core 1's mark (task 45's record), core and the caller lr as pc, then the panic, the exception and the operator's instruction"
+      check "the halt still names its class and task when a panic and exception require an immediate stop"
         (take 1 (array (field "alerts" hj)) == [String "C1 HALTED at stop 0: unit halt class 7 (PresenterNode), task 45, core 1, pc 0x0004d39c"]
           && take 1 (decodedTerminal d) == ["C1 HALTED at stop 0: unit halt class 7 (PresenterNode), task 45, core 1, pc 0x0004d39c"]
-          && drop 3 (decodedTerminal d) == [operator]
+          && decodedDecision d == StopNow
           && map toJSON (decodedTerminal d) == take (length (decodedTerminal d)) (array (field "alerts" hj)))
   -- The Q-halt run's read (TerminalEvents 20261210T063605Z-te-c1-halt-q, read at t2): RBHL entry 9
   -- (HeapBreak), class 10 (HeapCeiling), argument the increment 0x1000, from 0x00ac73a0; core 0's
@@ -449,9 +452,10 @@ main = do
           either fail pure (matchPlan stopSymbols (renderPlan plan)) >>= readSource directory
         either (\e -> fail (name ++ ": " ++ e)) pure (decodeSources resolution stopSymbols Nothing plan 0 sources)
   qHaltRun <- decodeStops "q-halt" haltedSymbols haltedFull [qHalt False, qHalt True]
-  check "a halt first read at stop 1 leads the alerts with C1 HALTED, stop, class, task, core and pc, then the operator's instruction"
-    (decodedTerminal qHaltRun == ["C1 HALTED at stop 1: unit halt class 10 (HeapCeiling), task 73, core 0, pc 0x00ac73a0", operator]
-      && take 2 (array (field "alerts" (json qHaltRun))) == map toJSON (decodedTerminal qHaltRun)
+  check "a halt first read at stop 1 names the task and ends the session"
+    (decodedTerminal qHaltRun == ["C1 HALTED at stop 1: unit halt class 10 (HeapCeiling), task 73, core 0, pc 0x00ac73a0"]
+      && decodedDecision qHaltRun == EndSession
+      && take 1 (array (field "alerts" (json qHaltRun))) == map toJSON (decodedTerminal qHaltRun)
       && [map (`field` s) ["stop", "halted", "panicked"] | s <- array (field "stops" (field "terminal_events" (json qHaltRun)))]
            == [[Number 0, Bool False, Bool False], [Number 1, Bool True, Bool False]]
       && map (`field` field "halted" (field "terminal_events" (json qHaltRun))) ["entry", "entry_name", "class_name", "argument", "task"]
@@ -597,16 +601,17 @@ main = do
       && all (\name -> any ((== HaltRecord name) . windowRole) panicResume) ["rb_unit_terminal", "rb_unit_terminal_mark", "rb_unit_panic_record", "rb_unit_halt_record"])
   bankPanic <- decodeStops "bank-panic" panicSymbols panicFull [bankPanicked]
   check "a bank panic record and a panic mark lead the alerts with C1 PANIC, core, task, and the record's location when no pc is kept"
-    (decodedTerminal bankPanic == ["C1 PANIC at stop 0: core 0, task 43, pc ? (bank panic record: location 0x00b01234)", operator])
+    (decodedDecision bankPanic == StopNow
+      && decodedTerminal bankPanic == ["C1 PANIC at stop 0: core 0, task 43, pc ? (bank panic record: location 0x00b01234)"])
   check "storage untrusted is reported with the first refusal and an alert"
     (field "set" (field "storage_untrusted" bj) == Bool True
       && [map (`field` c) ["core", "count", "first_guard_site", "first_command", "first_detail"] | c <- array (field "cores" (field "storage_untrusted" bj))]
            == [[Number 0, Number 1, String "0x0390", String "0x00000080", String "0x00012340"]]
-      && [a | a <- array (field "alerts" bj), a == String "STORAGE UNTRUSTED on core 0: NAND issuer refusal(s), the session ended"] /= []
-      && length (array (field "alerts" bj)) == 6
+      && String "STORAGE UNTRUSTED on core 0: NAND issuer refusal(s)" `elem` array (field "alerts" bj)
+      && decodedDecision body == StopNow
       && take 1 (map toJSON (decodedTerminal body)) == take 1 (array (field "alerts" bj))
       && [isPrefixOf "C1 PANIC at stop 0: core 0, task " a && isSuffixOf ", pc 0x00acc000" a | a <- take 1 (decodedTerminal body)] == [True]
-      && drop 1 (decodedTerminal body) == ["CPU EXCEPTION on core 1: data-abort at pc 0x00acd000 (2 in all)", operator]
+      && drop 1 (decodedTerminal body) == ["CPU EXCEPTION on core 1: data-abort at pc 0x00acd000 (2 in all)"]
       && field "set" (field "storage_untrusted" (json emulator)) == Bool False && null (array (field "alerts" (json emulator))))
   check "a budgeted site reports every refusal counted and the ring budget hit"
     ([ map (`field` c) ["core", "count", "ring_records", "budget_hit"]
@@ -712,12 +717,11 @@ main = do
                  (array (field "alerts" out))
           && [map (`field` k) ["site", "records", "count"] | k <- array (field "kept_records" (field "expected_guards" out)), field "site" k == String "0x0385"]
                == [[String "0x0385", Number 4, Number 12]])
-  -- Two reads of one stop with no key between: the second capture's guard counter 416 (site
-  -- 0x0385) one higher, or equal. Core 0's handler mark is 2,288 B (as in the emulator's runs), so
-  -- nothing else in these reads is UNEXPECTED.
+  -- Two reads of one stop with no key between; the only change is the guard count.
   let quietBody = setWord 0x68b0 2288 bodyTrace
       guardCounted n = setWord (0x2940 + 4 * 416) n quietBody
       sameStop e = [(0, e), (1, e)]
+      readingFor d = field "reading" (field "core0_reading" (field "stack_marks" (json d)))
   twoReads <- decodeStops "same-stop-increase" symbols full [contentWith 0x1500 quietBody, contentWith 0x1500 (guardCounted 13)]
   twoEqual <- decodeStops "same-stop-equal" symbols full [contentWith 0x1500 quietBody, contentWith 0x1500 quietBody]
   check "a guard count that grows between two reads of one stop with no key between is UNEXPECTED whatever its range allows"
@@ -731,22 +735,20 @@ main = do
   check "each stop names the charge label from stock's strobe state halfword (9: charge not done) and its counters' read clock"
     ([(field "strobe_state" st, field "charge_label" st, field "counters_clock_ns" st) | st <- array (field "stops" (json twoEqual))]
         == replicate 2 (Number 9, String "charge-not-done", Number 99)
-      && not (decodedUnexpected twoEqual) && not (decodedStopNow twoEqual))
+      && readingFor twoEqual == String "predicted")
   -- Core 0's handler mark at the tiers' boundaries. C1's painted_use (lib.rs) over the area
   -- [0x70001000, 0x70002000), painted to the saved-SP word at 0x70001ffc, reads 4 untouched, 4,092
   -- with only the bottom word still painted, and the area's 4,096 once a nest overwrote that word:
   -- up to 2,528 B predicted; up to 3,072 B a third level joined (reported, not a stop); 3,073 ..
-  -- 4,095 B UNEXPECTED (finish the read, full plan once, end the session); 4,096 B, the full-area
-  -- mark, stops the session now.
+  -- 4,095 B unexpected; 4,096 B stops the session immediately.
   handlerRuns <- forM [2528, 2529, 3072, 3073, 4092, 4096] $ \used ->
-    (,) used <$> decodeBytes ("handler-mark-" ++ show used) (contentWith 0x1500 (setWord 0x68b0 used quietBody)) (const True)
+    (,) used <$> decodeBytes ("handler-mark-" ++ show used) (contentWith 0x1500 (setWord 0x68b0 used emulatorTrace)) (const True)
   let handlerAlerts d = [a | String a <- array (field "alerts" (json d)), "handler mark" `isInfixOf` show a]
-      reading d = field "reading" (field "core0_reading" (field "stack_marks" (json d)))
-      tierOf (used, d) = (used, reading d, decodedUnexpected d, decodedStopNow d, length (handlerAlerts d))
+      tierOf (used, d) = (used, readingFor d, decodedDecision d, length (handlerAlerts d))
   check "core 0's handler readings: 2,528 B predicted; 2,529 and 3,072 B a third level joined, not UNEXPECTED; 3,073 and 4,092 B UNEXPECTED without stopping now; the full-area 4,096 B stops now"
     (map tierOf handlerRuns
-       == [ (2528, String "predicted", False, False, 0), (2529, String "third-level", False, False, 1), (3072, String "third-level", False, False, 1)
-          , (3073, String "unexpected", True, False, 1), (4092, String "unexpected", True, False, 1), (4096, String "full-area", True, True, 1) ])
+       == [ (2528, String "predicted", Continue, 0), (2529, String "third-level", Continue, 1), (3072, String "third-level", Continue, 1)
+          , (3073, String "unexpected", Unexpected, 1), (4092, String "unexpected", Unexpected, 1), (4096, String "full-area", StopNow, 1) ])
   check "the handler line and alerts name each reading: predicted, a third level joined, deeper than any run inside the analysed bound, stop now"
     (map (decodedHandlerLine . snd) (take 2 handlerRuns)
         == [ Just "handler: core 0 mark 2528 B, predicted, up to 2528 B: the priority-10 handler on the scanout chain at level 2"
@@ -754,12 +756,12 @@ main = do
       && map (map T.unpack . handlerAlerts . snd) (drop 1 handlerRuns)
        == [ ["HANDLER STACK at stop 0 (" ++ (scratch </> "handler-mark-2529") ++ "): core 0's handler mark 2529 B, above the predicted 2528 B and up to 3072 B: a third level joined (reported, not a stop)"]
           , ["HANDLER STACK at stop 0 (" ++ (scratch </> "handler-mark-3072") ++ "): core 0's handler mark 3072 B, above the predicted 2528 B and up to 3072 B: a third level joined (reported, not a stop)"]
-          , ["UNEXPECTED at stop 0 (" ++ (scratch </> "handler-mark-3073") ++ "): core 0's handler mark 3073 B, above 3072 B and below the 4096 B area: deeper than any run, inside the analysed bound; finish the read, full plan once, then end the session"]
-          , ["UNEXPECTED at stop 0 (" ++ (scratch </> "handler-mark-4092") ++ "): core 0's handler mark 4092 B, above 3072 B and below the 4096 B area: deeper than any run, inside the analysed bound; finish the read, full plan once, then end the session"]
-          , ["HANDLER STACK at stop 0 (" ++ (scratch </> "handler-mark-4096") ++ "): core 0's handler mark 4096 B is the whole 4096 B area [0x70001000, 0x70002000): a nest reached its bottom; stop the session now (battery removal)"] ])
-  risingMarks <- decodeStops "handler-mark-rising" symbols full [contentWith 0x1500 (setWord 0x68b0 m quietBody) | m <- [2288, 2416, 2600]]
+          , ["UNEXPECTED at stop 0 (" ++ (scratch </> "handler-mark-3073") ++ "): core 0's handler mark 3073 B, above 3072 B and below the 4096 B area: deeper than any run, inside the analysed bound"]
+          , ["UNEXPECTED at stop 0 (" ++ (scratch </> "handler-mark-4092") ++ "): core 0's handler mark 4092 B, above 3072 B and below the 4096 B area: deeper than any run, inside the analysed bound"]
+          , ["HANDLER STACK at stop 0 (" ++ (scratch </> "handler-mark-4096") ++ "): core 0's handler mark 4096 B is the whole 4096 B area [0x70001000, 0x70002000): a nest reached its bottom"] ])
+  risingMarks <- decodeStops "handler-mark-rising" symbols full [contentWith 0x1500 (setWord 0x68b0 m emulatorTrace) | m <- [2288, 2416, 2600]]
   check "a handler mark rising between stops is no event: predicted to a third level is reported once, not UNEXPECTED"
-    (not (decodedUnexpected risingMarks) && reading risingMarks == String "third-level"
+    (decodedDecision risingMarks == Continue && readingFor risingMarks == String "third-level"
       && map T.unpack (handlerAlerts risingMarks)
            == ["HANDLER STACK at stop 2 (" ++ (scratch </> "handler-mark-rising-2") ++ "): core 0's handler mark 2600 B, above the predicted 2528 B and up to 3072 B: a third level joined (reported, not a stop)"])
 
@@ -918,7 +920,7 @@ main = do
       && [field "above_expected" r | r <- heapRows expected belowEmulator] == [Number (-0x1000)])
   check "a break more than one increment above the emulator's is UNEXPECTED, with both breaks and margins"
     (heapAlerts expected overIncrement
-       == ["UNEXPECTED at stop 0 (menu): heap break 0x00a01004 is 4100 B above the emulator's 0x00a00000 (margin 824316 B against 828416 B), more than one 0x1000 increment; full plan once, then battery removal"]
+       == ["UNEXPECTED at stop 0 (menu): heap break 0x00a01004 is 4100 B above the emulator's 0x00a00000 (margin 824316 B against 828416 B), more than one 0x1000 increment"]
       && let out = withHeapCheck "e.json" (either (const []) id (checkHeap [(0, expected)] (json overIncrement))) (json overIncrement)
          in field "verdict" (field "expected_heap" out) == String "unexpected"
               && any (\a -> "heap break 0x00a01004" `isInfixOf` show a) (array (field "alerts" out)))
@@ -933,11 +935,11 @@ main = do
       check "each named stop is checked against its own route stop's break"
         ([field "unexpected" (heapRowJson r) | r <- heapStops] == [Bool False, Bool True]
           && [field "route_stop" (heapRowJson r) | r <- heapStops] == [String "boot", String "play"]
-          && [a | Just a <- map heapRowAlert heapStops] == ["UNEXPECTED at stop 1 (play): heap break 0x00a03000 is 8192 B above the emulator's 0x00a01000 (margin 816128 B against 824320 B), more than one 0x1000 increment; full plan once, then battery removal"])
+          && [a | Just a <- map heapRowAlert heapStops] == ["UNEXPECTED at stop 1 (play): heap break 0x00a03000 is 8192 B above the emulator's 0x00a01000 (margin 816128 B against 824320 B), more than one 0x1000 increment"])
 
   -- The 30 s auto power-off override: armed when [0x956b8c] == 1, [0x9500ec] == 3 and the byte
   -- [0x96b465] != 1; a warning, never UNEXPECTED.
-  armed <- decodeBytes "power-off-armed" (withPowerOff 1 3 0 (contentWith 0x1500 quietBody)) (const True)
+  armed <- decodeBytes "power-off-armed" (withPowerOff 1 3 0 (contentWith 0x1500 emulatorTrace)) (const True)
   lockedOut <- decodeBytes "power-off-byte-1" (withPowerOff 1 3 1 (contentWith 0x1500 bodyTrace)) (const True)
   let powerOff d = field "auto_power_off" (json d)
       armedWarning d = [a | String a <- array (field "alerts" (json d)), "auto power-off override ARMED" `isInfixOf` show a]
@@ -949,17 +951,70 @@ main = do
     (map (`field` powerOff armed) ["armed", "state", "0x956b8c", "0x9500ec", "0x96b465"]
         == [Bool True, String "30 s auto power-off override ARMED", String "0x00000001", String "0x00000003", Number 0]
       && [field "state" s | s <- array (field "stops" (powerOff armed))] == [String "30 s auto power-off override ARMED"]
-      && length (armedWarning armed) == 1 && not (decodedUnexpected armed))
+      && length (armedWarning armed) == 1 && decodedDecision armed == Continue)
   -- The UI's startup mode at 8 (the firmware-update screen), as the mode word 0x9500ec or as the
   -- pending mode 0x9500f8: STOP NOW, with the four words.
   let withPending pending bytesFor w = if windowRole w == LensCom "startup-mode" then B.concat (map le32 [3, 0, pending]) else bytesFor w
-  updateMode <- decodeBytes "startup-mode-8" (withPowerOff 0 8 0 (contentWith 0x1500 quietBody)) (const True)
-  updatePending <- decodeBytes "startup-pending-8" (withPending 8 (withPowerOff 0 3 0 (contentWith 0x1500 quietBody))) (const True)
+  updateMode <- decodeBytes "startup-mode-8" (withPowerOff 0 8 0 (contentWith 0x1500 emulatorTrace)) (const True)
+  updatePending <- decodeBytes "startup-pending-8" (withPending 8 (withPowerOff 0 3 0 (contentWith 0x1500 emulatorTrace))) (const True)
   let startupAlerts d = [a | String a <- array (field "alerts" (json d)), "the firmware-update screen" `isInfixOf` show a]
   check "a startup mode or pending mode of 8 stops the session, naming the four words; mode 3 does not"
-    (decodedStopNow updateMode && decodedStopNow updatePending && not (decodedStopNow armed)
+    (map decodedDecision [updateMode, updatePending, armed] == [StopNow, StopNow, Continue]
       && map length [startupAlerts updateMode, startupAlerts updatePending, startupAlerts armed] == [1, 1, 0]
       && any ("UI startup mode 3/3/0/8" `isInfixOf`) (map show (startupAlerts updatePending)))
+
+  let cliSymbols = scratch </> "cli.symbols"
+      cliPlan = scratch </> "cli.plan.json"
+      cliDecoded = scratch </> "cli.decoded.json"
+      cliExpected = scratch </> "cli.expected.json"
+      cliDecode options captures = readProcessWithExitCode binary
+        (["decode", cliSymbols, rangesPath, root, cliDecoded, "--sites", sitesPath] ++ options
+          ++ concatMap (\s -> [sourceDirectory s, cliPlan]) captures) ""
+      actionLines out = [l | l <- lines out, any (`isPrefixOf` l) ["OPERATOR:", "STOP NOW:"]]
+      stoppedNow name need (code, out, err) = check name
+        (code == ExitFailure 3 && null err && any (isInfixOf need) (lines out)
+          && case actionLines out of [l] -> "STOP NOW:" `isPrefixOf` l && not ("full plan" `isInfixOf` out); _ -> False)
+      withLens values bytesFor w = case lookup (windowRole w) values of
+        Just ws -> B.concat (map le32 ws)
+        Nothing -> bytesFor w
+      storageOnly core = content (setWord (0xa8 + core * 0x40) 1 emulatorTrace)
+      refusedOnly = content (setWord (0x2940 + 4 * 436) 1 emulatorTrace)
+  B.writeFile cliSymbols (symbolsText imageSymbols)
+  B.writeFile cliPlan (renderPlan header)
+  normal <- source "cli-normal" header [(0, content emulatorTrace, const True)]
+  (normalCode, normalOut, _) <- cliDecode [] [normal]
+  check "a normal read succeeds without an operator action" (normalCode == ExitSuccess && null (actionLines normalOut))
+  (expectCode, _, _) <- readProcessWithExitCode binary ["expect", cliDecoded, "session", "idle", cliExpected] ""
+  check "expect generates a baseline from the corrected decoder output" (expectCode == ExitSuccess)
+  let expectedOpts = ["--expected", cliExpected, "--stop", "idle"]
+  (expectedCode, _, _) <- cliDecode expectedOpts [normal]
+  check "the baseline admits the normal capture with expected checks enabled" (expectedCode == ExitSuccess)
+  forM_ [0, 1 :: Int] $ \core -> do
+    storage <- source ("cli-storage-core-" ++ show core) header [(0, storageOnly core, const True)]
+    cliDecode [] [storage] >>= stoppedNow "an issuer flag without a ring entry is an immediate stop" ("STORAGE UNTRUSTED on core " ++ show core)
+  mixed <- source "cli-storage-and-heap" header [(0, withHeap 0xa03000 (storageOnly 0), const True)]
+  cliDecode expectedOpts [mixed] >>= stoppedNow "storage failure takes precedence over an expected heap mismatch" "STORAGE UNTRUSTED"
+  cliDecode ["--expected", scratch </> "missing.json", "--stop", "idle"] [mixed]
+    >>= stoppedNow "missing expectations cannot hide an observed immediate stop" "STORAGE UNTRUSTED"
+  partial <- source "cli-lens-incomplete" header [(0, content emulatorTrace, (\w -> windowRole w /= LensCom "transfer"))]
+  forM_ [([2, 1, 0, 0], [0, 0, 0], "2/1/0/0"), ([1, 2, 0, 0], [0, 0, 0], "1/2/0/0"),
+         ([1, 0, 0, 0], [0, 0, 1], "transfer queue 0/0/1"), ([1, 0, 0, 0], [1, 1, 0], "transfer queue 1/1/0")] $ \(states, queue, fact) -> do
+    let bytes = withLens [(LensCom "state", states), (LensCom "transfer", queue)] refusedOnly
+    sample <- source ("cli-lens-" ++ show (states, queue)) header [(0, bytes, const True)]
+    cliDecode [] [normal, sample, partial] >>= stoppedNow "a non-baseline lens state survives a later missing read" fact
+    report <- either fail pure . eitherDecodeStrict' =<< B.readFile cliDecoded
+    let stops = array (field "stops" (field "lens_communication" report))
+    check "each stop exposes only its own transfer queue" (map (field "transfer_queue") stops == [toJSON [0, 0, 0 :: Word32], toJSON queue, Null])
+  refused <- source "cli-lens-refusal" header [(0, refusedOnly, const True)]
+  (refusedCode, refusedOut, _) <- cliDecode [] [refused]
+  check "a refusal alone follows the unexpected stop rule without authorizing another read"
+    (refusedCode == ExitFailure 3 && not ("full plan" `isInfixOf` refusedOut)
+      && case actionLines refusedOut of [l] -> "OPERATOR: UNEXPECTED" `isPrefixOf` l; _ -> False)
+  let exceptionOnly w
+        | windowRole w == Exceptions = B.take 0x80 (content bodyTrace w) <> B.drop 0x80 (content emulatorTrace w)
+        | otherwise = content emulatorTrace w
+  fault <- source "cli-fault" header [(0, exceptionOnly, const True)]
+  cliDecode expectedOpts [fault, normal] >>= stoppedNow "a recorded CPU exception never offers a full read" "CPU EXCEPTION"
 
   -- Root's live-view start refused by the lens policy: a PeerRefused record in core 0's refusal
   -- slot 6 (site 0x0201, DirectDrive), with and without core 0's first-idle milestone.
@@ -1002,7 +1057,7 @@ main = do
   check "the marks decode per stack, and only the body's handler use over 3,072 B raises the UNEXPECTED alert"
     (usedOf bj == map Number [3200, 0, 0x900, 0x180] && usedOf (json emulator) == map Number [1000, 0, 0, 0]
       && map (field "painted") (stacks bj) == [Bool True, Bool False, Bool True, Bool True]
-      && decodedUnexpected body && not (decodedStopNow body)
+      && decodedDecision body == StopNow
       && any (\a -> "core 0's handler mark 3200 B, above 3072 B and below the 4096 B area: deeper than any run, inside the analysed bound" `isInfixOf` show a) (array (field "alerts" bj))
       && null (array (field "alerts" (json emulator))))
 
@@ -1079,7 +1134,7 @@ main = do
         ([counterValue c | c <- decodedCounters stops, counterCore c == 0, counterIndex c == 5] == [7]
           && [field "stop" w | w <- array (field "window_sources" sj)] == [toJSON (scratch </> "stop-2")])
       check "an untouched task 1 stack low end is no event"
-        (not (decodedUnexpected stops) && field "touched" (field "task1_stack_low" sj) == Bool False
+        (decodedDecision stops == Continue && field "touched" (field "task1_stack_low" sj) == Bool False
           && field "form" (field "task1_stack_low" sj) == String "baseline")
 
   -- Task 1's stack low end: baseline form (first stop not filled, a later stop changed two words)
@@ -1092,29 +1147,29 @@ main = do
   case decodeWith [base1, base2] of
     Left e -> check ("two stops with a changed stack decode: " ++ e) False
     Right d -> check "a word changed since the first stop is an UNEXPECTED touch, with its lowest address and the range"
-      (decodedUnexpected d && field "form" (stackOf d) == String "baseline" && field "baseline_stop" (stackOf d) == Number 0
+      (decodedDecision d == Unexpected && field "form" (stackOf d) == String "baseline" && field "baseline_stop" (stackOf d) == Number 0
         && [field "lowest_touched" s | s <- array (field "stops" (stackOf d))] == [Null, String "0x00a4b5e8"]
-        && map show (stackAlerts d) == [show ("UNEXPECTED at stop 1 (" ++ (scratch </> "stack-base-2") ++ "): task 1's stack low end [0x00a4b200, 0x00a4b600) touched over [0x00a4b5e8, 0x00a4b5f0), lowest touched address 0x00a4b5e8, 2 word(s) changed since the first stop; full plan once, then battery removal")])
+        && map show (stackAlerts d) == [show ("UNEXPECTED at stop 1 (" ++ (scratch </> "stack-base-2") ++ "): task 1's stack low end [0x00a4b200, 0x00a4b600) touched over [0x00a4b5e8, 0x00a4b5f0), lowest touched address 0x00a4b5e8, 2 word(s) changed since the first stop")])
   let filled word = B.concat (replicate 256 (le32 word))
       absentStack = stackWith 240 255 0x1234 (filled 0xd5d5d5d5)
   filledClean <- decodeBytes "stack-fill-clean" (withStack (filled 0x01010101) (content emulatorTrace)) (const True)
   filledTouched <- decodeBytes "stack-fill-touched" (withStack (stackWith 200 255 0x1234 (filled 0x01010101)) (content emulatorTrace)) (const True)
   absentOnly <- decodeBytes "stack-fill-absent" (withStack absentStack (content emulatorTrace)) (const True)
   check "the lowest words still 0x01 with the upper part altered is a touch, UNEXPECTED with its address"
-    (not (decodedUnexpected filledClean) && field "form" (stackOf filledClean) == String "fill" && null (stackAlerts filledClean)
-      && decodedUnexpected filledTouched && field "form" (stackOf filledTouched) == String "fill"
+    (decodedDecision filledClean == Continue && field "form" (stackOf filledClean) == String "fill" && null (stackAlerts filledClean)
+      && decodedDecision filledTouched == Unexpected && field "form" (stackOf filledTouched) == String "fill"
       && field "fill_word" (stackOf filledTouched) == String "0x01010101" && field "fill_absent" (stackOf filledTouched) == Bool False
       && [field "lowest_touched" s | s <- array (field "stops" (stackOf filledTouched))] == [String "0x00a4b520"]
       && length (stackAlerts filledTouched) == 1)
   check "a window without 0x01 in its lowest words at the first stop is reported as fill absent, never UNEXPECTED"
-    (not (decodedUnexpected absentOnly) && null (stackAlerts absentOnly)
+    (decodedDecision absentOnly == Continue && null (stackAlerts absentOnly)
       && field "form" (stackOf absentOnly) == String "baseline" && field "fill_absent" (stackOf absentOnly) == Bool True
       && field "first_stop_lowest_word" (stackOf absentOnly) == String "0xd5d5d5d5"
       && field "note" (stackOf absentOnly) /= Null && field "touched" (stackOf absentOnly) == Bool False)
   absent1 <- source "stack-absent-1" full [(0, withStack absentStack (content emulatorTrace), const True)]
   absent2 <- source "stack-absent-2" resume [(0, withStack (stackWith 100 100 0x5678 absentStack) (content emulatorTrace), const True)]
   check "with the fill absent, a later change from the first stop is the touch"
-    (either (const False) (\d -> decodedUnexpected d && field "fill_absent" (stackOf d) == Bool True
+    (either (const False) (\d -> decodedDecision d == Unexpected && field "fill_absent" (stackOf d) == Bool True
         && [field "lowest_touched" s | s <- array (field "stops" (stackOf d))] == [Null, String "0x00a4b390"])
       (decodeWith [absent1, absent2]))
 
