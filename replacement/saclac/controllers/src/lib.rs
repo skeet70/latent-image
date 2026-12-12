@@ -68,6 +68,4 @@ mod synchronous_tests;
 #[cfg(test)]
 mod boundary_tests;
 #[cfg(test)]
-mod child_contract_tests;
-#[cfg(test)]
 mod record_tests;

@@ -15,15 +15,19 @@
 //! and the backup-register writer `0x6a59b8`. Outside persistence, the same mechanism holds the
 //! built-in flash's main-capacitor charger off: `flash_start_output` 0x6b5b40 is the only code that
 //! turns the charger's output on (GPIO 0xfff891c0) and programs its timer resource 0x14
-//! (`driver_program_timer_request` 0x650738). `writers.md` (C1Writers) lists the evidence per
-//! entry. With the `guard_issuers_only` cfg only the issuer layer is compiled: the control image
-//! that shows the issuer layer alone refuses the power-off route's settings programs.
+//! (`driver_program_timer_request` 0x650738), and the lens link stays closed: lens communication's
+//! only transition into its link state, the state-1 action `0x6b8f78` that opens the link for a
+//! `0x7200`, is refused. `writers.md` (C1Writers) lists the evidence per persistence entry. With the
+//! `guard_issuers_only` cfg only the issuer layer is compiled: the control image that shows the
+//! issuer layer alone refuses the power-off route's settings programs.
 
 /// The persist-refused operation codes of `xm1_trace::persist`.
 pub const PROGRAM: u8 = 1;
 pub const ERASE: u8 = 2;
 /// The operation code of a refused flash-charger start (decoded as `persist 3`).
 pub const CHARGE: u8 = 3;
+/// The operation code of a refused lens-link open (decoded as `persist 4`).
+pub const LINK: u8 = 4;
 /// Record kind of every non-record-store refusal (`writers.md`, refusal codes).
 pub const RECORD_KIND: u8 = 0xf;
 
@@ -36,6 +40,7 @@ pub enum Layer {
     Backup = 4,
     Charger = 5,
     Spi = 6,
+    Lens = 7,
 }
 
 /// One guarded stock entry.
@@ -61,6 +66,7 @@ pub enum Guard {
     BackupWrite,
     FlashStartOutput,
     FifoControl,
+    LensLinkOpen,
 }
 
 /// Static facts of a guard; `status` is the stock function's own failure return.
@@ -106,13 +112,45 @@ pub const fn fifo_control_value(register_high: u32) -> u32 {
 /// 0x2000.
 pub const FIFO_CONTROL_CLEAN_LOCAL: u32 = 0x3311;
 
+/// Lens communication (queue 98, task 0x6b9c68) receives each message into `0x0091a548`: the
+/// halfword opcode, the sender byte at `+2`, the queue byte at `+3`, the payload from `+0xc`
+/// (x70view c44204c8c1 `tu_006b7a8c.c`, bytes `0x6b9c70..0x6b9c98`). `0x7200`'s first payload word
+/// is the sender's completion callback (`0x6bd934` stores its first argument there; lens watch
+/// passes `0x6c4a84`, the update flows 0).
+pub const LENS_COM_MESSAGE: u32 = 0x0091_a548;
+pub const LENS_COM_CALLBACK: u32 = LENS_COM_MESSAGE + 0xc;
+
+/// The lens-link guard's return to lens communication's machine `0x6b9b8c` (NONMATCHING; bytes):
+/// a nonzero action return is dispatched as the next event in the same state (`0x6b9c30`
+/// `subs r2, r0, #0`, `bne 0x6b9bac`), so table `0x7cbe10`'s next state 2 is never applied. State
+/// 1's event 5 row (`0x7cbe28`, `0x7cbe2c`) is `{0, 0}`: no action (`0x6b9c24`) and no next state
+/// (`0x6b9c40` `popeq`), so the machine returns with the state words untouched and the message
+/// consumed. Its history ring `0x957a1c` shows (1, 2) then (1, 5) for each refusal, never written
+/// otherwise for one message (an `0x7251` shows (1, 1) then (1, 5)).
+pub const LINK_REFUSED_EVENT: i32 = 5;
+
+// The guard refuses every `0x7200` (stock's only poster `0x6bd934`; event 2 comes only from that
+// opcode, jump table `0x6b7e5c`). Its producers: lens watch `0x6c31f0` (return `0x6c3570`), and
+// four update flows that are not on the transport's path. `0xdbb3a4` (return `0xdbb45c`) and
+// `0xdc52b8` (`0xdc53a0`) are USB-update machine 2's rows 13 and 106 (dispatcher `0xec9b50`,
+// handlers `0xecdf7c`), which `0xeca4c0` selects only for queue-7 `0x1707` with payload 14
+// (`0xeca6c0`) or 0xc0 (`0xecb2a4`); `storage_service_write_image` (`0xdc9db4`) is row 143, only
+// for `0x1708` (`0xecb75c`). `0x1707`'s only poster `0xed1300` is called only from `0xdc7564`,
+// the config `0x1a0002` function-3 callback, for a write at index 0x80; `0x1708`'s only poster
+// `0xed1328` is called only from `storage_service_request_pair` `0xdc7848`, a registered storage
+// update request. The transport's `read-ram` and `press-key` make no function-3 config write and
+// no storage request; `commit-f7`'s 0x22 at 0x80 selects row 26 (`0xecc66c`). `0xdc85a0`
+// (`0xdc86d8`) is reached from syscont machine 9's row 3 (handler `0xec34a0`, set by
+// `0xec1b5c` for syscont message `0x0603`), whose only poster `0xdb5988` is called only from UI
+// machine 46's action 2 (`0xc32588`). So the refusal is invisible to the transport.
+
 /// Stock-caller stack bytes a refuser uses: the trampoline's r4/r5 save before it moves to its
 /// core's guard stack. `guard-check` holds every guarded entry's stock frame to at least this.
 pub const CALLER_STACK_BYTES: u32 = 8;
 /// Each core's guard stack, which the refusal itself runs on (the bank stack check bounds it).
 pub const GUARD_STACK_BYTES: usize = 512;
 
-pub const ENTRIES: [Entry; 20] = [
+pub const ENTRIES: [Entry; 21] = [
     entry(Guard::WritePhysicalBlocks, "xm1_c1_guard_write_physical_blocks", 0x006f_af5c, Layer::Request, PROGRAM, 0x0384, DEVICE_FAILURE),
     entry(Guard::ErasePhysicalBlocks, "xm1_c1_guard_erase_physical_blocks", 0x006f_b13c, Layer::Request, ERASE, 0x0385, DEVICE_FAILURE),
     entry(Guard::WriteMappedBlocks, "xm1_c1_guard_write_mapped_blocks", 0x006f_b38c, Layer::Request, PROGRAM, 0x0386, DEVICE_FAILURE),
@@ -133,6 +171,7 @@ pub const ENTRIES: [Entry; 20] = [
     entry(Guard::BackupWrite, "xm1_c1_guard_backup_write", 0x006a_59b8, Layer::Backup, PROGRAM, 0x0395, BACKUP_ACCEPTED),
     entry(Guard::FlashStartOutput, "xm1_c1_guard_flash_start_output", 0x006b_5b40, Layer::Charger, CHARGE, 0x0396, CHARGER_RETURN),
     entry(Guard::FifoControl, "xm1_c1_guard_fifo_control", 0x0064_c5e0, Layer::Spi, 0, 0x0397, 0),
+    entry(Guard::LensLinkOpen, "xm1_c1_guard_lens_link_open", 0x006b_8f78, Layer::Lens, LINK, 0x0398, LINK_REFUSED_EVENT),
 ];
 
 impl Guard {
@@ -295,6 +334,11 @@ fn extent(guard: Guard, frame: &Frame, memory: &mut dyn Memory) -> (u32, u32) {
         Guard::FlashStartOutput => (r0, r1),
         // `orr r3, r3, r1` at 0x64c5e0: r1 is the function's local, r3 FIFO_CONTROL's upper half.
         Guard::FifoControl => (r1, 0),
+        // `0x6b8f78(event)`, entered by lens communication's machine for a received `0x7200`: the
+        // sender's callback (offset) and the sender's task byte (length). The refusal stores
+        // nothing: the link gate and power words 0xfff89000/0xfff89004, the link open 0x6bf380,
+        // the sender's callback and the state words stay as they were.
+        Guard::LensLinkOpen => (memory.read(LENS_COM_CALLBACK), memory.read(LENS_COM_MESSAGE) >> 16 & 0xff),
     }
 }
 

@@ -32,13 +32,17 @@ main = do
   committed <- Aeson.decodeStrict <$> B.readFile planPath
   check "committed plan equals the table's plan" (committed == (Aeson.decode (planJson table) :: Maybe Aeson.Value))
   let windows = planWindows table
-  check "plan: selector word, one window per image, the three override cells, the three fault-log cells"
-    (map windowLength windows == [4, 0x41, 0x41, 4, 4, 1, 4, 4, 4])
-  check "plan: override and fault-log cells" (map windowAddress (drop 3 windows) == [0x00956b8c, 0x009500ec, 0x0096b465, 0x0096ca50, 0x41acda64, 0x4167780c])
+  check "plan: selector word, one window per image, the three override cells, the three fault-log cells, the three lens communication windows"
+    (map windowLength windows == [4, 0x41, 0x41, 4, 4, 1, 4, 4, 4, 16, 4, 12])
+  check "plan: override, fault-log and lens communication cells" (map windowAddress (drop 3 windows) == [0x00956b8c, 0x009500ec, 0x0096b465, 0x0096ca50, 0x41acda64, 0x4167780c, 0x00973760, 0x0091a548, 0x009738b8])
+  forM_ [([1, 1, 1, 1], False), ([2, 1, 1, 1], True), ([1, 2, 1, 1], True), ([1, 1, 1, 2], True)] $ \(states, open) -> do
+    let outcome = decodePass confirmed (syntheticLens states confirmed 0 1 offValue onValue)
+    check ("lens communication " ++ show states ++ (if open then " was open" else " closed")) (lensLinkOpen outcome == open)
+    check ("lens communication " ++ show states ++ " leaves the verdict alone") (passMet outcome)
   forM_ [ ((0x41acd800, 0x05000000, 0), Right False), ((0x41acd800, 0x05010000, 0), Right True)
         , ((0x41acd800, 0x05010000, 1), Right False), ((0x41acd800, 0x050e0000, 0), Right False)
         , ((0x41ace000, 0x05010000, 0), Left 0x41ace000) ] $ \(cells, expected) -> do
-    let outcome = decodePass confirmed (syntheticFull (0, 0, 0) cells confirmed 0 1 offValue onValue)
+    let outcome = decodePass confirmed (syntheticFull (0, 0, 0) cells [1, 1, 1, 1] confirmed 0 1 offValue onValue)
     check ("fault log " ++ show cells ++ " -> " ++ show expected) (faultLogEnabled outcome == expected)
     check ("fault log " ++ show cells ++ " leaves the verdict alone") (passMet outcome)
   forM_ [((1, 3, 0), True), ((1, 3, 1), False), ((0, 3, 0), False), ((1, 2, 0), False), ((1, 3, 2), True)] $ \(cells, armed) -> do
@@ -87,6 +91,7 @@ main = do
   check "check prints how the stock boot must end" (bootEndReminder `elem` lines out)
   check "check prints the override as disarmed" (any (isInfixOf "30 s auto power-off override disarmed") (lines out))
   check "check prints the operation log on fault as disabled" (any (isInfixOf "operation log on fault: disabled") (lines out))
+  check "check prints lens communication's link as closed" (any (isInfixOf "lens communication: link closed") (lines out))
   forM_ [0, 1] $ \n -> writePass root n (syntheticWith (1, 3, 0) confirmed 0 1 offValue onValue)
   (armedCode, armedOut, _) <- readProcessWithExitCode binary ["check", tablePath, root] ""
   check "an armed override warns and leaves the exit status at 0" (armedCode == ExitSuccess && any (isInfixOf "30 s auto power-off override armed") (lines armedOut))
@@ -102,7 +107,7 @@ main = do
       let path = root </> captureName n address
       createDirectoryIfMissing True (takeDirectory path)
       B.writeFile path payload
-    planWindows' _ = [0x00951564, 0x0096ccc3, 0x0096ce85, 0x00956b8c, 0x009500ec, 0x0096b465, 0x0096ca50, 0x41acda64, 0x4167780c]
+    planWindows' _ = [0x00951564, 0x0096ccc3, 0x0096ce85, 0x00956b8c, 0x009500ec, 0x0096b465, 0x0096ca50, 0x41acda64, 0x4167780c, 0x00973760, 0x0091a548, 0x009738b8]
 
 -- | The required (off) value and the on values of each setting, from its mapping.
 offValue :: Setting -> Int
@@ -126,12 +131,18 @@ synthetic table selector active activeValue otherValue =
 
 -- | As `synthetic`, with the three auto-power-off override cells (fault log as on v3: disabled).
 syntheticWith :: (Word32, Word32, Word32) -> Table -> Word32 -> Int -> (Setting -> Int) -> (Setting -> Int) -> Pass
-syntheticWith override = syntheticFull override (0x41acd800, 0x05000000, 0)
+syntheticWith override = syntheticFull override (0x41acd800, 0x05000000, 0) [1, 1, 1, 1]
 
--- | As `syntheticWith`, with the fault log cells (base pointer, bytes 0x264..0x267, latch).
-syntheticFull :: (Word32, Word32, Word32) -> (Word32, Word32, Word32) -> Table -> Word32 -> Int -> (Setting -> Int) -> (Setting -> Int) -> Pass
-syntheticFull (input, mode, skip) (base, bytes, latch) table selector active activeValue otherValue =
-  Pass [le 4 selector, image 0, image 1, le 4 input, le 4 mode, le 1 skip, le 4 base, le 4 bytes, le 4 latch]
+-- | As `synthetic`, with lens communication's four state words.
+syntheticLens :: [Word32] -> Table -> Word32 -> Int -> (Setting -> Int) -> (Setting -> Int) -> Pass
+syntheticLens = syntheticFull (0, 0, 0) (0x41acd800, 0x05000000, 0)
+
+-- | As `syntheticWith`, with the fault log cells (base pointer, bytes 0x264..0x267, latch) and lens
+-- communication's state words (its message header 0x6200_7228 and an empty transfer queue).
+syntheticFull :: (Word32, Word32, Word32) -> (Word32, Word32, Word32) -> [Word32] -> Table -> Word32 -> Int -> (Setting -> Int) -> (Setting -> Int) -> Pass
+syntheticFull (input, mode, skip) (base, bytes, latch) states table selector active activeValue otherValue =
+  Pass ([le 4 selector, image 0, image 1, le 4 input, le 4 mode, le 1 skip, le 4 base, le 4 bytes, le 4 latch]
+    ++ [B.concat (map (le 4) states), le 4 (0x62037228 :: Word32), B.concat (map (le 4) [0, 0, 0 :: Word32])])
   where
     le n value = B.pack [fromIntegral (value `shiftR` (8 * i)) | i <- [0 .. n - 1]]
     low = minimum (map settingByte (tableSettings table))

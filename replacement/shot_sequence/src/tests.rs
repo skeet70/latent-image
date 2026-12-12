@@ -342,9 +342,13 @@ fn every_lens_move_and_the_half_press_reply_need_the_lens_safety_contract() {
         assert!(Effect::Lens(lens).lens_effect().requires_lens_safety_contract());
     }
     assert!(blocking_lens_effect(BlockingRequest::LensSynchronize).requires_lens_safety_contract());
-    assert!(!blocking_lens_effect(BlockingRequest::AdjustmentSynchronize).requires_lens_safety_contract());
+    // 0x744c48 posts lenscom 0x7210.
+    assert!(blocking_lens_effect(BlockingRequest::AdjustmentSynchronize).requires_lens_safety_contract());
     let half_press = Reply { command: CommandKind::HalfPress, record: None, status: CompletionStatus(0) };
     assert!(half_press.lens_effect().requires_lens_safety_contract());
-    assert_eq!(Reply { command: CommandKind::Command07, ..half_press }.lens_effect(), LensEffect::NoLensDrive);
-    assert_eq!(Effect::Pipeline(PipelineEffect::Request(PipelineRequest::Image1d)).lens_effect(), LensEffect::NoLensDrive);
+    assert!(Reply { command: CommandKind::Command07, ..half_press }.lens_effect().requires_lens_safety_contract());
+    // Preparing records enters 0x742a6c (lenscom 0x722d); pipeline requests post to imgdc.
+    assert!(Effect::Sequence(SequenceEffect::PrepareRecords(Branch::HalfPress)).lens_effect().requires_lens_safety_contract());
+    assert!(Effect::Pipeline(PipelineEffect::Request(PipelineRequest::Image1d)).lens_effect().requires_lens_safety_contract());
+    assert_eq!(Effect::Sequence(SequenceEffect::Replied).lens_effect(), LensEffect::NoLensDrive);
 }

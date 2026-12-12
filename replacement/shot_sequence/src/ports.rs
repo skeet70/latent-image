@@ -395,10 +395,16 @@ pub enum Effect {
 }
 
 impl Effect {
+    /// No lens drive only where the effect's closure reaches no lens-queue poster (LensRoutes2):
+    /// the sequence's bookkeeping and the calc jobs (calc's handler table reaches none). Preparing
+    /// records enters 0x742a6c (select_first_mode), which posts lenscom 0x722d; the other effects
+    /// post imgdc or image-processor requests, whose handlers no closure has cleared.
     pub const fn lens_effect(self) -> LensEffect {
         match self {
             Self::Lens(lens) => lens.lens_effect(),
-            _ => LensEffect::NoLensDrive,
+            Self::Sequence(SequenceEffect::PrepareRecords(_)) => LensEffect::Unclassified,
+            Self::Sequence(_) | Self::Calculations(_) => LensEffect::NoLensDrive,
+            _ => LensEffect::Unclassified,
         }
     }
 }
@@ -423,19 +429,23 @@ pub enum Query {
 pub struct Reply { pub command: CommandKind, pub record: Option<RecordHandle>, pub status: CompletionStatus }
 
 impl Reply {
-    /// The half-press reply sends lensdc 0x4220 before it enters the client callback.
+    /// The half-press reply sends lensdc 0x4220 before it enters the client callback; every reply
+    /// enters a client callback whose closure is not resolved, so none is claimed free of lens drive.
     pub const fn lens_effect(self) -> LensEffect {
         match self.command {
             CommandKind::HalfPress => lens_effect(PeerOperation::LensDc(LensDcOperation::Request20)),
-            _ => LensEffect::NoLensDrive,
+            _ => LensEffect::Unclassified,
         }
     }
 }
 
+/// Both rendezvous reach lens communication: the lens one through lensdc 0x4217, the adjustment one
+/// through 0x744c48, which posts lenscom 0x7210 (its event 4, the link's transfer when the link is
+/// open), a payload not classified from what we hold.
 pub const fn blocking_lens_effect(request: BlockingRequest) -> LensEffect {
     match request {
         BlockingRequest::LensSynchronize => lens_effect(PeerOperation::LensDc(LensDcOperation::Request17)),
-        BlockingRequest::AdjustmentSynchronize => LensEffect::NoLensDrive,
+        BlockingRequest::AdjustmentSynchronize => LensEffect::Unclassified,
     }
 }
 

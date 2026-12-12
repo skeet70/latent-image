@@ -121,26 +121,6 @@ pub enum ChildRequest<'a> {
     Shot(ShotEvent<'a>),
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum LensEffect {
-    MeasurementOnly,
-    LensReaching,
-}
-
-impl ChildRequest<'_> {
-    pub const fn lens_effect(&self) -> LensEffect {
-        match self {
-            Self::S1Acquisition(_) => LensEffect::MeasurementOnly,
-            Self::Measurement(_)
-            | Self::S1Search(_)
-            | Self::LensBringUp { .. }
-            | Self::LensLive(_)
-            | Self::LensS1(_)
-            | Self::Shot(_) => LensEffect::LensReaching,
-        }
-    }
-}
-
 pub trait Children {
     fn handle(&mut self, request: ChildRequest<'_>) -> ChildOutcome;
 }

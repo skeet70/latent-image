@@ -26,7 +26,7 @@ module Replacement.PersistenceCheck
   ) where
 
 import ArmElf
-import Replacement.Saclac.Artifact (issuerGuards, lockGuards, siteGuards)
+import Replacement.Saclac.Artifact (RefusingGuard (..), issuerGuards, lockGuards, refusingGuards, siteGuards)
 import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import qualified Data.ByteString as B
 import Data.List (nub, sortOn)
@@ -168,7 +168,7 @@ checkImage elf = do
   guards = [ (entry, name, case [symbolValue s | s <- elfSymbols elf, symbolName s == name, symbolSection s `notElem` [Undefined, Absolute]] of
                value : _ -> Just value
                [] -> Nothing)
-           | (entry, name) <- issuerGuards ++ lockGuards ++ [(site, name) | (site, _, name) <- siteGuards] ]
+           | (entry, name) <- issuerGuards ++ lockGuards ++ [(site, name) | (site, _, name) <- siteGuards] ++ [(refusingEntry g, refusingRefuser g) | g <- refusingGuards] ]
   entries = S.fromList (map writerEntry writers)
   stubSpans = [ (stubSymbol stub, symbolValue symbol, symbolValue symbol + max 4 (symbolSize symbol))
               | stub <- stubs, symbol <- elfSymbols elf, symbolName symbol == stubSymbol stub, symbolSection symbol `notElem` [Undefined, Absolute] ]

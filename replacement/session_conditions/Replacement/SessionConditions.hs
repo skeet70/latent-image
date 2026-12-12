@@ -24,6 +24,8 @@ module Replacement.SessionConditions
   , overrideArmed
   , faultLogCells
   , faultLogEnabled
+  , lensComCells
+  , lensLinkOpen
   , bootEndReminder
   ) where
 
@@ -122,7 +124,7 @@ planWindows table =
     : [ Window (imageAddress table n + fromIntegral low) (high - low + 1)
           ("profile image " ++ show n ++ " bytes 0x" ++ showHex low "" ++ "..0x" ++ showHex high "" ++ ": " ++ names)
       | n <- [0, 1 :: Int] ]
-    ++ [ Window address bytes purpose | (address, bytes, purpose) <- overrideCells ++ faultLogCells ]
+    ++ [ Window address bytes purpose | (address, bytes, purpose) <- overrideCells ++ faultLogCells ++ lensComCells ]
   where
     (low, high) = span' table
     names = intercalate "; " [settingName s ++ " (0x" ++ showHex (settingId s) "" ++ ")" | s <- tableSettings table]
@@ -155,6 +157,20 @@ faultLogCells =
 
 faultLogBase :: Word32
 faultLogBase = 0x41acd800
+
+-- | Lens communication (queue 98; x70view c44204c8c1 tu_006b7a8c.c, bytes): its state and
+-- previous states (1 local answers, 2 link open, entered only from state 1 by a received 0x7200),
+-- its last message header and its link transfer queue, read as C1's plan reads them.
+lensComCells :: [(Word32, Int, String)]
+lensComCells =
+  [ (0x00973760, 16, "lens communication state and previous states (1 local answers, 2 link open; machine 0x6b9b8c)")
+  , (0x0091a548, 4, "lens communication last message header: opcode halfword, sender byte, queue byte")
+  , (0x009738b8, 12, "lens link transfer queue: head, tail, count (filled only in state 2)")
+  ]
+
+-- | Whether lens communication's state or a previous state reads 2 (the link was open).
+lensLinkOpen :: Outcome -> Bool
+lensLinkOpen outcome = let (states, _, _) = outcomeLensCom outcome in 2 `elem` states
 
 imageAddress :: Table -> Int -> Word32
 imageAddress table n = imagesBase table + imagesStride table * fromIntegral n
@@ -200,6 +216,7 @@ data Outcome = Outcome
     -- ^ setting, active byte, active value, other image's value, its name, whether it is as required
   , outcomeOverride :: (Word32, Word32, Word32)  -- ^ the three override cells, in `overrideCells` order
   , outcomeFaultLog :: (Word32, Word32, Word32)  -- ^ base pointer, bytes 0x264..0x267, latch (`faultLogCells`)
+  , outcomeLensCom :: ([Word32], Word32, [Word32])  -- ^ state words, last message header, transfer queue (`lensComCells`)
   } deriving (Show)
 
 -- | Whether FUN_00d0bf78 would arm its 30 s auto-power-off delay regardless of the setting.
@@ -216,7 +233,7 @@ faultLogEnabled outcome = case outcomeFaultLog outcome of
     | otherwise -> Right ((bytes `shiftR` 16) .&. 1 == 1 && latch == 0)
 
 decodePass :: Table -> Pass -> Outcome
-decodePass table (Pass windows) = Outcome selector active (map row (tableSettings table)) override faultLog
+decodePass table (Pass windows) = Outcome selector active (map row (tableSettings table)) override faultLog lensCom
   where
     (selectorBytes, images, cells) = case windows of
       s : i0 : i1 : rest -> (s, [i0, i1], rest)
@@ -226,9 +243,13 @@ decodePass table (Pass windows) = Outcome selector active (map row (tableSetting
     override = case cells of
       input : mode : skip : _ -> (word input, word mode, word skip)
       _ -> (0, 0, 0)
-    faultLog = case drop 3 cells of
+    faultLog = case take 3 (drop 3 cells) of
       [base, bytes, latch] -> (word base, word bytes, word latch)
       _ -> (0, 0, 0)
+    wordsOf bytes = [word (B.take 4 (B.drop (4 * i) bytes)) | i <- [0 .. B.length bytes `div` 4 - 1]]
+    lensCom = case drop 6 cells of
+      [states, header, transfer] -> (wordsOf states, word header, wordsOf transfer)
+      _ -> ([], 0, [])
     active = if selector == selectorImage0 table then 0 else 1
     (low, _) = span' table
     byteIn n s = B.index (images !! n) (settingByte s - low)

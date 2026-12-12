@@ -39,6 +39,7 @@ report table (n, pass) = do
   mapM_ row (outcomeRows outcome)
   putStrLn (overrideLine outcome)
   putStrLn (faultLogLine outcome)
+  putStrLn (lensComLine outcome)
   pure (passMet outcome)
   where
     row (s, b, value, other, named, ok) =
@@ -70,3 +71,13 @@ faultLogLine outcome =
        Right enabled -> "  operation log on fault: " ++ (if enabled then "enabled" else "disabled") ++ raw
        Left moved -> "  operation log on fault: UNKNOWN, configuration base is 0x" ++ showHex moved "" ++ "; re-read 4 B at 0x"
          ++ showHex (moved + 0x264) "" ++ raw
+
+-- | Information only (a warning when the link was open): the exit status follows the four settings.
+lensComLine :: Outcome -> String
+lensComLine outcome =
+  let (states, header, transfer) = outcomeLensCom outcome
+      raw = "states " ++ show states ++ " ([0x973760..0x97376c]), last message 0x" ++ showHex header ""
+        ++ " ([0x91a548]: opcode | sender << 16 | queue << 24), transfer queue " ++ show transfer ++ " ([0x9738b8..0x9738c0])"
+  in if lensLinkOpen outcome
+       then "  WARNING (exit status unchanged): lens communication reached state 2, its link was open; " ++ raw
+       else "  lens communication: link closed; " ++ raw

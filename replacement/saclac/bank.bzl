@@ -98,6 +98,7 @@ C1_GUARD_LOCK = [
     "xm1_c1_guard_backup_write",
     "xm1_c1_guard_flash_start_output",
     "xm1_c1_guard_fifo_control",
+    "xm1_c1_guard_lens_link_open",
 ]
 
 # The linker-script stock functions whose direct calls `-c1-stubs` counts (counters 0..142, in this

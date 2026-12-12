@@ -101,6 +101,7 @@ fn nand_layers_fail_and_the_backup_guard_reports_success() {
             Layer::Request | Layer::Named => -255,
             Layer::Issuer => 11,
             Layer::Backup | Layer::Charger | Layer::Spi => 0,
+            Layer::Lens => LINK_REFUSED_EVENT,
         };
         assert_eq!(entry.status, expected, "{}", entry.symbol);
     }
@@ -199,6 +200,7 @@ fn only_issuer_refusals_mark_storage_untrusted() {
     ram.words.insert(TRAILER_COUNT_WORD, 1);
     ram.words.insert(CONFIGURATION_CACHE_WORD, 0x41ac_d800);
     ram.words.insert(0x4000_1000, 0);
+    lens_message(&mut ram, 0x63, 0x006c_4a84);
     for entry in ENTRIES {
         let (_, records) = run(entry.guard, [0x3000, 1, 2, 3], &mut ram);
         let untrusted = records.iter().filter(|event| matches!(event, Event::Untrusted { .. })).count();
@@ -294,4 +296,33 @@ fn contaminated_fifo_control_local_stores_the_clean_value_and_is_recorded() {
     assert_eq!(records, vec![Event::Masked { site: 0x0397, target: 0x0064_c5e0, local: 0xfff8_7311 }]);
     // Stock's residue with a CPSR in the slot (0x20000053 | 0x3311) is contaminated as well.
     assert_eq!(fifo_control_value(0xabcd_0000), 0xabcd_3311);
+}
+
+/// Lens communication's receive buffer holding a `0x7200` from `sender` with `callback` as its
+/// first payload word (`0x6bd934`'s descriptor: opcode, sender, queue 98).
+fn lens_message(ram: &mut Ram, sender: u8, callback: u32) {
+    ram.words.insert(LENS_COM_MESSAGE, 0x6200_7200 | u32::from(sender) << 16);
+    ram.words.insert(LENS_COM_CALLBACK, callback);
+}
+
+#[test]
+fn lens_link_open_is_refused_with_a_null_event_and_records_sender_and_callback() {
+    // The machine `0x6b9b8c` calls the action with the event (2) from 0x6b9c2c; the trampoline sees
+    // the return 0x6b9c30.
+    for (sender, callback) in [(0x63, 0x006c_4a84), (0x07, 0)] {
+        let mut ram = Ram::default();
+        lens_message(&mut ram, sender, callback);
+        let mut records = Records::default();
+        let frame = Frame { args: [2, 0, 0, 0], lr: 0x006b_9c30, stack: 0x4000_1000 };
+        let status = refuse(Guard::LensLinkOpen, &frame, &mut ram, &mut records);
+        assert_eq!(status, LINK_REFUSED_EVENT);
+        assert!(ram.writes.is_empty(), "nothing is stored: state words, link gate, callback");
+        assert_eq!(
+            records.0,
+            vec![
+                Event::Enter { site: 0x0398, target: 0x006b_8f78, lr: 0x006b_9c30 },
+                Event::Refused { site: 0x0398, op: LINK, kind: 0xf, layer: 7, offset: callback, length: u32::from(sender) },
+            ]
+        );
+    }
 }

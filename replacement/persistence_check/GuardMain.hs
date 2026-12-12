@@ -13,7 +13,9 @@
 -- issuer rows published and every other row at its stock word. Every linked refuser must use no
 -- more caller stack than its stock function. A refuser that transfers into stock continues into the
 -- function it guards: each such transfer must be a declared continuation (`continuingGuards`),
--- checked by `continuation` against image 4. Exits 1 when a requirement fails.
+-- checked by `continuation` against image 4. A refusing guard (`refusingGuards`) has none: its
+-- entry word and every stock word its refusal rests on are pinned, and no transfer in the linked
+-- image reaches its entry plus four. Exits 1 when a requirement fails.
 module Main (main) where
 
 import ArmElf (Elf (..), Section (..), Symbol (..), SymbolSection (..), parseElf)
@@ -27,7 +29,7 @@ import Data.Word (Word32)
 import qualified FujiAF.Host as H
 import qualified FujiAF.UpdateContainer as U
 import Numeric (showHex)
-import Replacement.Saclac.Artifact (Continuation (..), Replay (..), continuingGuards, issuerGuards, lockGuards, siteGuards)
+import Replacement.Saclac.Artifact (Continuation (..), RefusingGuard (..), Replay (..), continuingGuards, issuerGuards, lockGuards, refusingGuards, siteGuards)
 import System.Directory (getTemporaryDirectory)
 import System.Environment (getArgs)
 import System.Exit (ExitCode (..), exitFailure)
@@ -49,7 +51,8 @@ main = do
   staged <- decodeImage4 decoder datPath
   let rows = map (row elf stock staged mode)
         ( [(a, Nothing, n, True) | (a, n) <- issuerGuards] ++ [(a, Nothing, n, mode == "lock") | (a, n) <- lockGuards]
-          ++ [(a, Just function, n, mode == "lock") | (a, function, n) <- siteGuards] )
+          ++ [(a, Just function, n, mode == "lock") | (a, function, n) <- siteGuards]
+          ++ [(refusingEntry g, Nothing, refusingRefuser g, mode == "lock") | g <- refusingGuards] )
       failed = [name | (name, ok, _) <- rows, not ok]
   BL.writeFile output (Aeson.encode (object
     [ "dat" .= datPath, "elf" .= elfPath, "mode" .= mode, "failed" .= not (null failed), "guards" .= [value | (_, _, value) <- rows] ]))
@@ -64,6 +67,7 @@ row elf stock staged mode (address, function, name, required) =
     , "required" .= required, "published" .= published
     , "stock_stack_bytes" .= stockBytes, "refuser_caller_stack_bytes" .= refuserBytes, "stack_within_stock" .= stackOk
     , "continuations" .= map snd continuations, "undeclared_continuations" .= map hex undeclared
+    , "refusing" .= fmap snd refusing
     , "ok" .= ok ])
  where
   original = stockWord stock address
@@ -86,7 +90,29 @@ row elf stock staged mode (address, function, name, required) =
   declared = [c | refuser /= Nothing, c <- continuingGuards, continuationRefuser c == name]
   continuations = map (continuation elf stock address transfers') declared
   undeclared = [target | (target, _) <- transfers', target `notElem` map continuationTarget declared]
-  ok = placed && stackOk && null undeclared && all fst continuations
+  refusing = fmap (refusingCheck elf stock) (lookup name [(refusingRefuser g, g) | g <- refusingGuards])
+  ok = placed && stackOk && null undeclared && all fst continuations && maybe True fst refusing
+
+-- | A refusing guard: its entry's stock word and each pinned word as declared, and no direct
+-- branch or literal in the linked image's executable sections to the entry plus four.
+refusingCheck :: Elf -> B.ByteString -> RefusingGuard -> (Bool, Aeson.Value)
+refusingCheck elf stock g =
+  (ok, object
+    [ "entry_word" .= hex entryWord, "pinned_entry_word" .= hex (refusingEntryWord g)
+    , "pins" .= [object ["address" .= hex a, "word" .= hex (stockWord stock a), "pinned" .= hex w, "why" .= why] | (a, w, why) <- refusingPins g]
+    , "body" .= hex body, "transfers_to_body" .= map hex reaching, "ok" .= ok ])
+ where
+  entryWord = stockWord stock (refusingEntry g)
+  body = refusingEntry g + 4
+  reaching = [at | (at, word) <- executableWords elf, word == body || (word .&. 0x0e000000 == 0x0a000000 && branchTarget at word == body)]
+  ok = entryWord == refusingEntryWord g && and [stockWord stock a == w | (a, w, _) <- refusingPins g] && null reaching
+
+-- | Every word of the linked image's executable sections, with its address.
+executableWords :: Elf -> [(Word32, Word32)]
+executableWords elf =
+  [ (at, U.word32At (elfBytes elf) (fromIntegral (sectionOffset s + at - sectionAddress s)))
+  | s <- elfSections elf, sectionType s == 1, testBit (sectionFlags s) 2
+  , at <- [sectionAddress s, sectionAddress s + 4 .. sectionAddress s + sectionSize s - 4] ]
 
 -- | The rule for a guard that continues into the stock function it guards: its site is the
 -- published entry, the site's stock word is the pinned old word, the trampoline stands in for that

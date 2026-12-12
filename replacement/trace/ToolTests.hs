@@ -59,6 +59,8 @@ contentWith lastEnd trace w = B.take (windowBytes w) (B.drop offset region)
       Flag -> (flagAddress, le32 1)
       Lens "detect-input" -> (0x00828230, B.pack [2, 0, 0, 0])
       Lens _ -> (windowAddress w, B.replicate (windowBytes w) 0)
+      LensCom "state" -> (windowAddress w, B.concat (replicate (windowBytes w `div` 4) (le32 1)))
+      LensCom _ -> (windowAddress w, B.replicate (windowBytes w) 0)
       LiveView _ _ -> (windowAddress w, B.replicate (windowBytes w) 0)
       BankRecord -> (0x00aca400, bankBytes)
       HaltRecord "rb_unit_halt_record" -> (0x00bdf8c0, le32 0x4c484252 <> B.replicate 16 0)
@@ -95,6 +97,9 @@ isPowerOff role = case role of AutoPowerOff _ -> True; _ -> False
 
 isLiveView :: Role -> Bool
 isLiveView role = case role of LiveView _ _ -> True; RootCycles _ -> True; ScanoutCommits _ _ -> True; _ -> False
+
+isLensCom :: Role -> Bool
+isLensCom role = case role of LensCom _ -> True; _ -> False
 
 -- | `bytesFor` with the general heap's break word reading `value`.
 withHeap :: Word32 -> (Window -> B.ByteString) -> Window -> B.ByteString
@@ -207,7 +212,7 @@ main = do
   header <- either fail pure (planWindows PlanMinimal symbols)
   let roles = map windowRole full
       firstOf role = length (takeWhile (/= role) roles)
-  check "the full plan is 942 windows and the minimal plan 174" (length full == 942 && length header == 174)
+  check "the full plan is 945 windows and the minimal plan 177" (length full == 945 && length header == 177)
   check "the plan reads stock's strobe charger state at every stop, as the minimal plan's last window, in every plan and resume plan"
     ([(windowAddress w, windowBytes w) | w <- header, windowRole w == StrobeState] == [(0x0096b56c, 4)]
       && [windowRole w | w <- drop (length header - 1) header] == [StrobeState]
@@ -251,14 +256,14 @@ main = do
   check "the rendered plan parses back to the same windows"
     (parsePlan (renderPlan full) == Right [(windowIndex w, windowAddress w, windowBytes w, windowPurpose w) | w <- full])
   check "the decoder matches a plan only against its own symbols"
-    (fmap (length . matchGiven) (matchPlan symbols (renderPlan header)) == Right 174
+    (fmap (length . matchGiven) (matchPlan symbols (renderPlan header)) == Right 177
       && isLeft (matchPlan (parsed [(if n == "rb_heap_halt_record" then a + 4 else a, s, n) | (a, s, n) <- imageSymbols]) (renderPlan full)))
   -- An older plan: the minimal plan without the window added since (the strobe state), renumbered
   -- as an earlier tool wrote it.
   let olderPlan = zipWith (\i w -> w { windowIndex = i }) [0 ..] [w | w <- header, windowRole w /= StrobeState]
   check "an older plan whose windows are all the generated plan's, in order, matches the smallest such plan with the others left out"
     (fmap (\m -> (length (matchFull m), map windowIndex (matchGiven m), matchResumeFrom m)) (matchPlan symbols (renderPlan olderPlan))
-        == Right (174, [windowIndex w | w <- header, windowRole w /= StrobeState], Nothing)
+        == Right (177, [windowIndex w | w <- header, windowRole w /= StrobeState], Nothing)
       && isLeft (matchPlan symbols (renderPlan (reverse (take 2 olderPlan)))))
   let refuses rows = isLeft (planWindows PlanFull (parsed rows))
   check "a trace symbol of another size is refused" (refuses [(a, if n == "XM1_TRACE" then 0x6000 else s, n) | (a, s, n) <- imageSymbols])
@@ -266,8 +271,9 @@ main = do
   check "a plan over 2,032 requests is refused" (refuses [(a, if n == "rb_render_frame_record" then 0x80000 else s, n) | (a, s, n) <- imageSymbols])
   resume <- either fail pure (resumePlan 60 full)
   let identity = [windowIndex w | w <- resume, windowIndex w < 60]
-  check "a resume plan re-reads the trace header, the refusal area, the exception records, task 1's stack low end, the unit halt record, the live-view windows, both cores' first keep-first windows and the boot log, then window 60 on"
-    (identity == filter (< 60) ([1 .. 15] ++ [firstOf (HaltRecord "rb_unit_halt_record")] ++ [windowIndex w | w <- full, isLiveView (windowRole w)] ++ [firstOf HeapBreak]
+  check "a resume plan re-reads the trace header, the refusal area, the exception records, task 1's stack low end, the unit halt record, lens communication, the live-view windows, both cores' first keep-first windows and the boot log, then window 60 on"
+    (identity == filter (< 60) ([1 .. 15] ++ [firstOf (HaltRecord "rb_unit_halt_record")] ++ [windowIndex w | w <- full, isLensCom (windowRole w)]
+                                ++ [windowIndex w | w <- full, isLiveView (windowRole w)] ++ [firstOf HeapBreak]
                                 ++ [windowIndex w | w <- full, isPowerOff (windowRole w)] ++ [firstOf (KeepFirst 0), firstOf (KeepFirst 1), firstOf BootLog])
       && length [() | w <- resume, isLiveView (windowRole w)] == 2 * length liveViewWindows + 2 + 4
       && [windowIndex w | w <- resume, windowIndex w >= 60] == [60 .. length full - 1])
@@ -402,7 +408,7 @@ main = do
   haltedFull <- either fail pure (planWindows PlanFull haltedSymbols)
   haltedMinimal <- either fail pure (planWindows PlanMinimal haltedSymbols)
   check "the minimal plan reads the terminal word and mark, when the image has them, ahead of the halt records"
-    (length haltedMinimal == 176
+    (length haltedMinimal == 179
       && [(windowRole w, windowAddress w, windowBytes w) | w <- take 3 (drop 16 haltedMinimal)]
            == [(HaltRecord "rb_unit_terminal", 0x00be0000, 4), (HaltRecord "rb_unit_terminal_mark", 0x00be0004, 8), (HaltRecord "rb_unit_halt_record", 0x00bdf8c0, 0x18)])
   capturePass (scratch </> "unit-halt") 0 haltedFull withHalt (const True)

@@ -371,6 +371,10 @@ taskOfMark core mark =
 fifoControlSite :: Word16
 fifoControlSite = 0x0397
 
+-- | C1's lens guard over lens communication's link open (persistence_guard `LensLinkOpen`).
+lensLinkSite :: Word16
+lensLinkSite = 0x0398
+
 fifoControlCounter :: Int
 fifoControlCounter = 435
 
@@ -826,6 +830,32 @@ decodeSources resolution symbols image windows pass sources = do
       lensSeenText
         | core0FirstIdle = "C1 saw a lens after start-up: it refused a live-view start at clock " ++ show refusalClock ++ ", live view stopped; a dark shooting screen is expected; the session ends by battery removal after one read."
         | otherwise = "C1 saw a lens: it refused the live-view start, live view never started and Root never reached first idle; a dark shooting screen is expected; the session ends by battery removal after one read."
+      -- Lens communication and C1's lens guard (`lensLinkSite`): the guard refuses lens
+      -- communication's state-1 action for a received 0x7200, the only way into state 2 (link
+      -- open), so state 1 holds. Each refusal is RetainedEnter (0x6b8f78, 0x6b9c30) then
+      -- PersistRefused (operation 4, bank 7, offset = the sender's callback, length = the sender's
+      -- task); its machine's history ring shows (1, 2) then (1, 5). On a no-lens body neither a
+      -- refusal nor a state-2 reading is expected: both are UNEXPECTED.
+      lensComIn c = (\b -> [word32At b (4 * i) | i <- [0 .. B.length b `div` 4 - 1]]) <$> wholeIn windows c (LensCom "state")
+      lensComStops = [(k, s, lensComIn (chosen s), flip word32At 0 <$> wholeIn windows (chosen s) (LensCom "message")) | (k, s) <- numbered]
+      lensComOpen = [(k, s, ws) | (k, s, Just ws, _) <- lensComStops, 2 `elem` ws]
+      lensLinkRefusals = [e | (_, records) <- refusalsByCore, e <- records, eventSite e == lensLinkSite, eventKind e == "persist-refused"]
+      lensLinkCount = max (toInteger (length lensLinkRefusals)) (sum [toInteger n | core <- [0 .. coreCount - 1], Just n <- [budgetCount core lensLinkSite]])
+      lensLinkSender e = let (a, callback) = eventWords e in
+        "sender task " ++ show (a .&. 0xfffff) ++ ", callback " ++ hex8 callback
+          ++ (if callback == 0x006c4a84 then " (lens watch 0x6c31f0)" else if callback == 0 then " (an update flow: USB update rows or UI machine 46's lens update, no callback)" else "")
+      lensLinkLine = "UNEXPECTED: lens link 0x7200 refused " ++ show lensLinkCount ++ " time(s) at lens communication ("
+        ++ intercalate "; " (map lensLinkSender (take 4 lensLinkRefusals)) ++ "): the guard kept state 1, so the link never opened; on a no-lens body no 0x7200 is expected"
+      lensComAlert (k, s, ws) = "UNEXPECTED at stop " ++ show k ++ " (" ++ sourceDirectory s ++ "): lens communication state words " ++ intercalate "/" (map show ws)
+        ++ " hold 2 (link open), which C1's lens guard should make impossible"
+      lensComUnexpected = lensLinkCount > 0 || not (null lensComOpen)
+      lensComJson = object
+        [ "stops" .= [ object ["stop" .= k, "directory" .= sourceDirectory s, "states" .= ws, "last_message" .= fmap hex8 m] | (k, s, ws, m) <- lensComStops ]
+        , "transfer_queue" .= (wordsOf <$> whole (LensCom "transfer"))
+        , "link_open_stops" .= [k | (k, _, _) <- lensComOpen]
+        , "guard_site" .= hex4 lensLinkSite, "guard_refusals" .= lensLinkCount
+        , "refusals" .= [object ["core" .= eventCore e, "clock" .= eventClock e, "sender_task" .= (fst (eventWords e) .&. 0xfffff), "callback" .= hex8 (snd (eventWords e))] | e <- lensLinkRefusals]
+        , "meaning" .= ("lens communication (queue 98) at each stop: state, previous states (1 local answers, 2 link open), the last message header (opcode | sender << 16 | queue << 24) and the link transfer queue (head, tail, count). C1's lens guard (site 0x0398) refuses state 1's action for 0x7200, the only way into state 2, returning event 5 so state 1 holds; its history ring 0x957a1c shows (1, 2) then (1, 5) per refusal, not an 0x7251. A refusal or a state-2 word is UNEXPECTED on a no-lens body" :: String) ]
       imageBase = either (const Nothing) (Just . subtract 32 . F.symbolAddress) (F.lookupSymbol symbols "__fixed_body_start")
       breakIn c = flip word32At 0 <$> wholeIn windows c HeapBreak
       marginOf b = (\top -> toInteger top - toInteger b) <$> imageBase
@@ -942,6 +972,8 @@ decodeSources resolution symbols image windows pass sources = do
             ++ [ "REFUSAL AREA FULL on core " ++ show core ++ ": " ++ show n ++ " refusal record(s) of sites within their budget were not kept"
                | (core, n) <- zip [0 :: Int ..] refusalDroppedNow, n > 0 ]
             ++ [lensSeenText | lensSeen]
+            ++ [lensLinkLine | lensLinkCount > 0]
+            ++ map lensComAlert lensComOpen
             ++ map stackAlert stackTouched
             ++ [ "WARNING at stop " ++ show k ++ " (" ++ sourceDirectory s ++ "): 30 s auto power-off override ARMED" | (k, s, Just (_, _, _, True)) <- powerOffStops ]
             ++ [ "PANIC on core " ++ show (panicCore p) ++ ": first at pc " ++ hex8 (panicPc p) ++ " (the cause), " ++ show (max 1 (panicCount p) - 1) ++ " later panic(s)"
@@ -965,6 +997,7 @@ decodeSources resolution symbols image windows pass sources = do
             , "terminal_cores" .= [core | Just t <- [terminalWord], core <- [0 .. coreCount - 1], lane t core /= 0]
             , "meaning" .= ("rb_unit_terminal: one byte lane per core (byte 0 core 0, byte 1 core 1), nonzero once that core entered the unit halt or panic path (the halt or panic record says which); rb_unit_terminal_mark: per core the running task's record pointer (kernel word 0x40054760 core 0, 0x400e4720 core 1) of the last task that entered it, bit 0 set when that entry was a panic, never cleared, 0 = none" :: String) ]))
         , "task1_stack_low" .= stackJson
+        , "lens_communication" .= lensComJson
         , "lens_seen" .= object
             [ "set" .= lensSeen, "live_view_refusals" .= liveViewRefusals
             , "first_refusal_clock" .= (if lensSeen then Just refusalClock else Nothing)
@@ -1070,7 +1103,7 @@ decodeSources resolution symbols image windows pass sources = do
               address = (+ 4 * fromIntegral index) <$> tableBase
               word = address >>= tableWord ]
   pure (Decoded (concatMap fst eventsAndGaps) counters (mapMaybe snd eventsAndGaps) census missing (M.map fst windowSource) (map (sourceDirectory . snd) numbered)
-    (not (null stackTouched) || handlerUnexpected) handlerStopNow ((\(_, _, line) -> line) <$> core0Reading)
+    (not (null stackTouched) || handlerUnexpected || lensComUnexpected) handlerStopNow ((\(_, _, line) -> line) <$> core0Reading)
     terminalAlerts liveLines (rest ++ ["image" .= imageJson]))
   where
     orElse (Just x) _ = Just x

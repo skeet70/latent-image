@@ -14,6 +14,8 @@ module Replacement.Saclac.Artifact
   , issuerGuards
   , lockGuards
   , siteGuards
+  , RefusingGuard (..)
+  , refusingGuards
   , Continuation (..)
   , Replay (..)
   , continuingGuards
@@ -174,6 +176,33 @@ lockGuards =
 siteGuards :: [(Word32, Word32, String)]
 siteGuards = [(0x64c5e0, 0x64c4e0, "xm1_c1_guard_fifo_control")]
 
+-- | A guard that always refuses, over the entry of a stock function whose body is dead under C1:
+-- no continuation, so `guard-check` requires that nothing in the image branches to the entry plus
+-- four. Each pinned stock word is one the refusal's effect rests on; a change to any is caught.
+data RefusingGuard = RefusingGuard
+  { refusingRefuser :: String
+  , refusingEntry :: Word32
+  , refusingEntryWord :: Word32
+  , refusingPins :: [(Word32, Word32, String)]
+  } deriving (Eq, Show)
+
+-- | Lens communication's link open `0x6b8f78` (`replacement/persistence_guard`, `LensLinkOpen`):
+-- the refuser returns event 5, which machine `0x6b9b8c` dispatches in state 1 through the null row
+-- {0, 0} and returns from before the state shift, so state 1 holds.
+refusingGuards :: [RefusingGuard]
+refusingGuards =
+  [ RefusingGuard "xm1_c1_guard_lens_link_open" 0x6b8f78 0xe92d48f0
+      [ (0x7cbe10, 0x006b8f78, "state 1 event 2's action: the guarded entry")
+      , (0x7cbe14, 0x00000002, "state 1 event 2's next state, applied only after a zero return")
+      , (0x7cbe28, 0x00000000, "state 1 event 5's action: none")
+      , (0x7cbe2c, 0x00000000, "state 1 event 5's next state: none")
+      , (0x6b9c24, 0x0a000003, "beq 0x6b9c38: a null action is not called")
+      , (0x6b9c30, 0xe2502000, "subs r2, r0, #0: the action's return is the next event")
+      , (0x6b9c34, 0x1affffdc, "bne 0x6b9bac: a nonzero return is dispatched in the same state")
+      , (0x6b9c40, 0x08bd88f0, "popeq: next state 0 returns before the state shift")
+      ]
+  ]
+
 -- | How a guard that continues into stock stands in for the instruction its branch displaced.
 data Replay
   = -- | The trampoline executes the displaced stock word itself, bit for bit, right before it loads
@@ -215,7 +244,7 @@ continuingGuards =
 linkedGuards :: [F.Symbol] -> Either String [(Word32, String)]
 linkedGuards symbols = do
   issuers <- layer "issuer" issuerGuards
-  locks <- layer "request, named, backup, charger and site" (lockGuards ++ [(site, name) | (site, _, name) <- siteGuards])
+  locks <- layer "request, named, backup, charger, site and lens" (lockGuards ++ [(site, name) | (site, _, name) <- siteGuards] ++ [(refusingEntry g, refusingRefuser g) | g <- refusingGuards])
   when (null issuers && not (null locks)) (Left "persistence guards linked without the issuer layer")
   pure (issuers ++ locks)
   where

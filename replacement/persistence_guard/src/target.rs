@@ -73,6 +73,12 @@ trampolines!(
 #[cfg(not(guard_issuers_only))]
 trampolines!("xm1_c1_guard_flash_start_output" = 18);
 
+// The lens-link guard over `0x6b8f78`, lens communication's state-1 action for `0x7200`: refuses
+// every call (no continuation; the function's body after its entry word is dead under C1) and
+// returns `LINK_REFUSED_EVENT` to the machine, which keeps state 1.
+#[cfg(not(guard_issuers_only))]
+trampolines!("xm1_c1_guard_lens_link_open" = 20);
+
 // The backup guard: on `ADMIT` (an admitted triple, `XM1_C1_GUARD_BACKUP_ADMITTED`) it restores the caller's registers, stack and
 // interrupt mask, replays the entry's displaced `push {r4, r5, r11, lr}` (0xe92d4830) and continues
 // at 0x6a59bc, so stock writes exactly as if unguarded.

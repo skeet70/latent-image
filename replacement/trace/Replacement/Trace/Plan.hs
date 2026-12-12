@@ -4,7 +4,7 @@
 module Replacement.Trace.Plan
   ( Role (..), Window (..), PlanScope (..)
   , maxWindowBytes, maxRequests, flagAddress, heapBreakAddress, bootLogAddress, bootLogBytes, bootLogControlAddress, task1StackLowAddress, task1StackLowBytes, task1StackFill
-  , logStoreAddress, logStoreHeaderBytes, logStoreBytes, tickAddress, haltSymbols, optionalHaltSymbols, lensWindows, autoPowerOffCells, strobeStateAddress
+  , logStoreAddress, logStoreHeaderBytes, logStoreBytes, tickAddress, haltSymbols, optionalHaltSymbols, lensWindows, lensComWindows, autoPowerOffCells, strobeStateAddress
   , dispatchTablesAddress, dispatchTablesBytes, actionTableBases, secondTableBases, saclacActionCounts
   , modalActionPointers, modalActionTables
   , planWindows, resumePlan, renderPlan, renderRows, parsePlan
@@ -133,7 +133,7 @@ modalRuns = foldr join [] (sortOn fst ((modalActionPointers, 4 * length modalAct
     join run rest = run : rest
 
 data Role
-  = Flag | TraceHead | Refusals | Exceptions | Task1StackLow | Lens String | LiveView Int String | RootCycles Int | ScanoutCommits Int Int | BankRecord | HaltRecord String | HeapBreak | AutoPowerOff String | Counters Int | Census | KeepFirst Int
+  = Flag | TraceHead | Refusals | Exceptions | Task1StackLow | Lens String | LensCom String | LiveView Int String | RootCycles Int | ScanoutCommits Int Int | BankRecord | HaltRecord String | HeapBreak | AutoPowerOff String | Counters Int | Census | KeepFirst Int
   | Wrapping Int | StatusAgain | BootLogControl | BootLog | DispatchTables | ModalTables | LogHeader | Tick | StrobeState | LogSlots
   deriving (Eq, Show)
 
@@ -155,6 +155,16 @@ lensWindows =
   , ("ui-flags", 0x0094f8bc, 4, "UI flag word 0x0094f8bc: bit 24 = notification 0x38, lens detected (set 0x6329c4, clear 0x632a00, bytes; x70view c44204c8c1; C1Lens lens-predicate.md)")
   , ("lens-driver", 0x0095e1d0, 12, "lens driver block 0x0095e1d0: +4 attach word, stored only by the retained lens driver (0x6c1f00, 0x6c2460, 0x6c2868, 0x6c28c0, 0x6c2968, bytes; C1Lens lens-predicate.md)")
   , ("detect-input", 0x00828230, 4, "input row 0x0082821c (code 0x38, GPIO port 0 bit 4) +0x14: debounce, debounced lens detect (+0x15, 1 = detected, writer 0x6a1238), latest and previous samples (C1Lens lens-predicate.md)") ]
+
+-- | Lens communication (queue 98, task 0x6b9c68; x70view c44204c8c1 tu_006b7a8c.c, bytes): its
+-- state words, the last message it received and its link transfer queue. State 2 (link open) is
+-- entered only from state 1 by a received 0x7200, which C1's lens guard (site 0x0398) refuses:
+-- name, address, bytes, purpose.
+lensComWindows :: [(String, Word32, Int, String)]
+lensComWindows =
+  [ ("state", 0x00973760, 16, "lens communication state 0x973760 and previous states +4/+8/+0xc: 1 local answers, 2 link open (machine 0x6b9b8c writes them; create 0x6bd9cc stores 1; bytes)")
+  , ("message", 0x0091a548, 4, "lens communication's last received message header 0x91a548: opcode halfword, sender byte, queue byte (receive at 0x6b9c98; bytes)")
+  , ("transfer", 0x009738b8, 12, "lens link transfer queue 0x9738b8: head, tail, count (filled only in state 2: 0x6b99a4; bytes)") ]
 
 data Window = Window
   { windowIndex :: Int, windowAddress :: Word32, windowBytes :: Int, windowPurpose :: String, windowRole :: Role }
@@ -230,6 +240,7 @@ regions scope symbols = do
     , Region Task1StackLow task1StackLowAddress task1StackLowBytes "task 1's stack [0xa4b200, 0xa4be00), its low 1,024 B kept for stock callees, patterned 0x01: tripwire, read at every stop (HandlerStack, task record)" ]
     ++ terminal ++ halts
     ++ [Region (Lens name) address bytes purpose | (name, address, bytes, purpose) <- lensWindows]
+    ++ [Region (LensCom name) address bytes purpose | (name, address, bytes, purpose) <- lensComWindows]
     ++ rootCycles 0 ++ scanoutCommits 0 ++ liveView 0 " (first read)"
     ++ [ Region BankRecord (body - 32) 32 "fixed record header at __fixed_body_start - 32: magic, load address, size, CRC, build id, BSS bounds (replacement/fixed_image/Replacement/FixedImage/Record.hs)" ]
     ++ [Region HeapBreak heapBreakAddress 4 "general heap break word of runtime_extend_heap_break 0x72b110 (replacement/saclac/src/heap_break.rs; emulation/README.md heap log)"]
@@ -285,13 +296,14 @@ resumePlan from full = do
   unless (from >= 0 && from < length full) (Left ("resume window " ++ show from ++ " is outside the plan's 0.." ++ show (length full - 1)))
   let firstOf role = take 1 [windowIndex w | w <- full, windowRole w == role]
       identity = [ windowIndex w | w <- full
-                 , windowRole w `elem` [TraceHead, Refusals, Exceptions, Task1StackLow, HeapBreak, StrobeState] || isAutoPowerOff (windowRole w) || isTerminal (windowRole w) || isLiveRead (windowRole w) ]
+                 , windowRole w `elem` [TraceHead, Refusals, Exceptions, Task1StackLow, HeapBreak, StrobeState] || isAutoPowerOff (windowRole w) || isTerminal (windowRole w) || isLiveRead (windowRole w) || isLensCom (windowRole w) ]
         ++ firstOf BootLog ++ concat [firstOf (KeepFirst core) | core <- [0 .. coreCount - 1]]
   pure [w | w <- full, windowIndex w >= from || windowIndex w `elem` identity]
   where
     isAutoPowerOff role = case role of AutoPowerOff _ -> True; _ -> False
     isTerminal role = case role of HaltRecord name -> name `elem` terminalSymbols; _ -> False
     isLiveRead role = case role of LiveView _ _ -> True; RootCycles _ -> True; ScanoutCommits _ _ -> True; _ -> False
+    isLensCom role = case role of LensCom _ -> True; _ -> False
 
 renderPlan :: [Window] -> B.ByteString
 renderPlan windows = renderRows [(windowAddress w, windowBytes w, windowPurpose w) | w <- windows]

@@ -5,9 +5,9 @@
   "rows": [
     {
       "id": "persistence_guard-01",
-      "shim": "`b xm1_c1_guard_<name>` published over each guarded stock entry's first word (19 entries) and over the FIFO-control `orr` at 0x64c5e0",
+      "shim": "`b xm1_c1_guard_<name>` published over each guarded stock entry's first word (20 entries) and over the FIFO-control `orr` at 0x64c5e0",
       "kind": "veneer or carrier at a stock address",
-      "other_side": "every stock caller of the NAND write and erase request entries, the named firmware, raw and adjustment-area writers, the five NAND command issuers, the backup-register writer 0x6a59b8 and the flash charger start 0x6b5b40; driver_write_output_word_1c (0x64c4e0) for the FIFO-control mask",
+      "other_side": "every stock caller of the NAND write and erase request entries, the named firmware, raw and adjustment-area writers, the five NAND command issuers, the backup-register writer 0x6a59b8 and the flash charger start 0x6b5b40; driver_write_output_word_1c (0x64c4e0) for the FIFO-control mask; lens communication's machine 0x6b9b8c for its link open 0x6b8f78 (state 1, event 2: a received 0x7200)",
       "owned": "partly",
       "removal": "the owned units that replace those callers no longer reach the stock writers, so no published branch is needed",
       "state": "required",
@@ -15,19 +15,19 @@
         {
           "kind": "reference-only",
           "contract": "replacement/persistence_guard/BUILD.bazel",
-          "addresses": [7273388, 7275128, 7278444, 7276144, 7278104, 7319388, 7319868, 7320460, 7320956, 7321156, 7321544, 6983696, 6984296, 6986404, 6993100, 6946472, 6987740, 6969784, 7035712, 6604256],
-          "requirement": "`issuerGuards`, `lockGuards` and `siteGuards` in `Replacement.Saclac.Artifact` list the published words; the C1 stager writes them and `//replacement/persistence_check:guard-check` checks each in a staged C1 DAT. The words are in the DAT, not in any manifest image."
+          "addresses": [7273388, 7275128, 7278444, 7276144, 7278104, 7319388, 7319868, 7320460, 7320956, 7321156, 7321544, 6983696, 6984296, 6986404, 6993100, 6946472, 6987740, 6969784, 7035712, 6604256, 7049080],
+          "requirement": "`issuerGuards`, `lockGuards`, `siteGuards` and `refusingGuards` in `Replacement.Saclac.Artifact` list the published words; the C1 stager writes them and `//replacement/persistence_check:guard-check` checks each in a staged C1 DAT. The words are in the DAT, not in any manifest image."
         },
         {
           "image": "//replacement/saclac:saclac-image-c1",
           "kind": "export",
-          "symbols": ["XM1_C1_GUARD_ADDRESSES", "XM1_C1_GUARD_BACKUP_ADMITTED", "XM1_C1_GUARD_STACKS", "xm1_c1_guard_backup_write", "xm1_c1_guard_configuration_flush", "xm1_c1_guard_configuration_flush_all", "xm1_c1_guard_erase_block", "xm1_c1_guard_erase_mapped_blocks", "xm1_c1_guard_erase_physical_blocks", "xm1_c1_guard_erase_repeated", "xm1_c1_guard_fifo_control", "xm1_c1_guard_firmware_write", "xm1_c1_guard_flash_start_output", "xm1_c1_guard_raw_erase", "xm1_c1_guard_raw_write", "xm1_c1_guard_refuse", "xm1_c1_guard_trailer_erase", "xm1_c1_guard_write_mapped_blocks", "xm1_c1_guard_write_mapped_blocks_default", "xm1_c1_guard_write_mapped_bytes", "xm1_c1_guard_write_pages", "xm1_c1_guard_write_pages_dma", "xm1_c1_guard_write_physical_blocks", "xm1_c1_guard_write_transfer"],
+          "symbols": ["XM1_C1_GUARD_ADDRESSES", "XM1_C1_GUARD_BACKUP_ADMITTED", "XM1_C1_GUARD_STACKS", "xm1_c1_guard_backup_write", "xm1_c1_guard_configuration_flush", "xm1_c1_guard_configuration_flush_all", "xm1_c1_guard_erase_block", "xm1_c1_guard_erase_mapped_blocks", "xm1_c1_guard_erase_physical_blocks", "xm1_c1_guard_erase_repeated", "xm1_c1_guard_fifo_control", "xm1_c1_guard_firmware_write", "xm1_c1_guard_flash_start_output", "xm1_c1_guard_lens_link_open", "xm1_c1_guard_raw_erase", "xm1_c1_guard_raw_write", "xm1_c1_guard_refuse", "xm1_c1_guard_trailer_erase", "xm1_c1_guard_write_mapped_blocks", "xm1_c1_guard_write_mapped_blocks_default", "xm1_c1_guard_write_mapped_bytes", "xm1_c1_guard_write_pages", "xm1_c1_guard_write_pages_dma", "xm1_c1_guard_write_physical_blocks", "xm1_c1_guard_write_transfer"],
           "requirement": "The refusers the published branches enter, their shared refusal, each core's guard stack, the guarded entries' addresses (the one place the image holds them) and the admitted backup writes, the two tables `//replacement/persistence_check` admits by name; `guard-check` requires each refuser to use no more of its stock caller's stack than the stock function."
         },
         {
           "image": "//replacement/saclac:saclac-image-c1-lens-detect",
           "kind": "export",
-          "symbols": ["XM1_C1_GUARD_ADDRESSES", "XM1_C1_GUARD_BACKUP_ADMITTED", "XM1_C1_GUARD_STACKS", "xm1_c1_guard_backup_write", "xm1_c1_guard_configuration_flush", "xm1_c1_guard_configuration_flush_all", "xm1_c1_guard_erase_block", "xm1_c1_guard_erase_mapped_blocks", "xm1_c1_guard_erase_physical_blocks", "xm1_c1_guard_erase_repeated", "xm1_c1_guard_fifo_control", "xm1_c1_guard_firmware_write", "xm1_c1_guard_flash_start_output", "xm1_c1_guard_raw_erase", "xm1_c1_guard_raw_write", "xm1_c1_guard_refuse", "xm1_c1_guard_trailer_erase", "xm1_c1_guard_write_mapped_blocks", "xm1_c1_guard_write_mapped_blocks_default", "xm1_c1_guard_write_mapped_bytes", "xm1_c1_guard_write_pages", "xm1_c1_guard_write_pages_dma", "xm1_c1_guard_write_physical_blocks", "xm1_c1_guard_write_transfer"],
+          "symbols": ["XM1_C1_GUARD_ADDRESSES", "XM1_C1_GUARD_BACKUP_ADMITTED", "XM1_C1_GUARD_STACKS", "xm1_c1_guard_backup_write", "xm1_c1_guard_configuration_flush", "xm1_c1_guard_configuration_flush_all", "xm1_c1_guard_erase_block", "xm1_c1_guard_erase_mapped_blocks", "xm1_c1_guard_erase_physical_blocks", "xm1_c1_guard_erase_repeated", "xm1_c1_guard_fifo_control", "xm1_c1_guard_firmware_write", "xm1_c1_guard_flash_start_output", "xm1_c1_guard_lens_link_open", "xm1_c1_guard_raw_erase", "xm1_c1_guard_raw_write", "xm1_c1_guard_refuse", "xm1_c1_guard_trailer_erase", "xm1_c1_guard_write_mapped_blocks", "xm1_c1_guard_write_mapped_blocks_default", "xm1_c1_guard_write_mapped_bytes", "xm1_c1_guard_write_pages", "xm1_c1_guard_write_pages_dma", "xm1_c1_guard_write_physical_blocks", "xm1_c1_guard_write_transfer"],
           "requirement": "The refusers the published branches enter, their shared refusal, each core's guard stack, the guarded entries' addresses (the one place the image holds them) and the admitted backup writes, the two tables `//replacement/persistence_check` admits by name; `guard-check` requires each refuser to use no more of its stock caller's stack than the stock function."
         }
       ],
