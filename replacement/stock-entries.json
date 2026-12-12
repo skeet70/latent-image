@@ -2376,6 +2376,7 @@
   {"address":"0x0073abec","c":"exact","name":"loadtest_current_state","sha256":"50d7ee0e4dff57ebbd7f5dbf807685f5e9f59eb68caea2a456a62efa61b09c78","size":"0x00000020","stack_words":4},
   {"address":"0x0073ac60","c":"exact","name":"loadtest_read_setting","sha256":"e3215d1053f9154a92d579db4edd49c42940ab3d94b609ba8b04a1f203cf7f18","size":"0x00000014","stack_words":4},
   {"address":"0x0073aca4","c":"exact","name":"flashloader_cancel_wrapper","sha256":"961d3ae62976195216f5c06bcf50f8138aebad68f269878035895b1b172c80d5","size":"0x00000010","stack_words":4},
+  {"address":"0x0073b378","c":"exact","name":"flashloader_release_task","sha256":"986e12b59a69252f8b679e169f5efcd43d9828a3ab12baee9063c3a7f93e5c62","size":"0x00000028","stack_words":4},
   {"address":"0x0073b924","c":"exact","name":"FUN_0073b924","sha256":"ece2848b192562bce3510ee618706b6f8b37400a60055e31fa20c256593606a9","size":"0x000000c8","stack_words":4},
   {"address":"0x0073ed94","c":"exact","name":"configuration_copy_selected_words","sha256":"0312b62427f22e1d5281cb0155548b45fada6ac4489dbfc5325dc66104f045c3","size":"0x00000048","stack_words":4},
   {"address":"0x00740384","c":"exact","name":"configuration_reset_channel_flags","sha256":"af61b1e6d601256b9a5a3d58d62d05f0b991718de775bf116ea9ac38578568c7","size":"0x00000010","stack_words":4},

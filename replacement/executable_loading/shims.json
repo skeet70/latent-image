@@ -212,6 +212,8 @@
             "xm1_loading_region",
             "xm1_loading_initialize_storage",
             "xm1_loading_register_completion",
+            "xm1_loading_release_task",
+            "xm1_loading_sleep",
             "xm1_loading_auxiliary",
             "xm1_loading_fill_request",
             "xm1_loading_fill_done",

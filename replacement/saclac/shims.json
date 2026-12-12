@@ -2549,7 +2549,7 @@
             1084601172
           ],
           "contract": "replacement/saclac/saclac.ld",
-          "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished. 0x0064744c (selection_storage_trace, NONMATCHING in x70view c44204c8c1) is a four-byte stub that reads no stack word; owned callers pass it varying word counts (search_bindings at 0x00b8188c three, calc at 0x00b155e0 two and at 0x00b157d8 twenty-three), which it ignores."
+          "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished. 0x0064744c (selection_storage_trace, NONMATCHING in x70view c44204c8c1) is a four-byte stub that reads no stack word; owned callers pass it varying word counts (search_bindings at 0x00b818b0 three, calc at 0x00b15604 two and at 0x00b157fc twenty-three), which it ignores."
         },
         {
           "image": "//replacement/saclac:saclac-image",
@@ -3535,7 +3535,7 @@
             17893656
           ],
           "contract": "replacement/stock-entries.json",
-          "requirement": "Each of the 78 targets is the start of its x70view c44204c8c1 function-range row with the row's bytes in the pinned images, and the stack words it reads equal the words its dispatcher sites pass where it reads any; shim-check refuses a traced call passing fewer stack words than its entry reads. 72 of them rest on ShimDispatch run 20261211T224818Z-verify-targets (verification table targets-saclac-image.tsv); the six root-stages targets at 0x00b47fc8 (0x0065f3d8, 0x0065f51c, 0x0065f9c8, 0x0065fd70, 0x00660040 and 0x0066032c) were verified as function starts by the stock-entries regeneration in run 20261212T010045Z-bankrow-regen and by the same-code comparison of their bank function 0xb46b9c with C1's 0xb3dbc8. 0x006e384c, 0x0074947c and 0x00da0ab0 were previously named only in reference-only rows. 0x00ef5190, 0x00ef54fc and 0x00ef5d44 are entered through geometry_services::rectangle with 2 or 3 words by its mode byte; none reads a stack word. 0x00fea418 and 0x01039580 are the exact set enter_with receives at 0x00bb9194 (controller_lifecycle, 1 or 2 words); neither reads a stack word. rb_modal_call enters the stock modal action (0x00cfe2a8) and transition (0x00d0013c) tables' words at the controller and cell indices. Site exceptions carry a first reading of each target's source; the per-site trace-back and the kernel-slot content check are owed on #117.",
+          "requirement": "Each of the 78 targets is the start of its x70view c44204c8c1 function-range row with the row's bytes in the pinned images, and the stack words it reads equal the words its dispatcher sites pass where it reads any; shim-check refuses a traced call passing fewer stack words than its entry reads. 72 of them rest on ShimDispatch run 20261211T224818Z-verify-targets (verification table targets-saclac-image.tsv); the six root-stages targets at 0x00b47fec (0x0065f3d8, 0x0065f51c, 0x0065f9c8, 0x0065fd70, 0x00660040 and 0x0066032c) were verified as function starts by the stock-entries regeneration in run 20261212T010045Z-bankrow-regen and by the same-code comparison of their bank function 0xb46b9c with C1's 0xb3dbc8. 0x006e384c, 0x0074947c and 0x00da0ab0 were previously named only in reference-only rows. 0x00ef5190, 0x00ef54fc and 0x00ef5d44 are entered through geometry_services::rectangle with 2 or 3 words by its mode byte; none reads a stack word. 0x00fea418 and 0x01039580 are the exact set enter_with receives at 0x00bb91b8 (controller_lifecycle, 1 or 2 words); neither reads a stack word. rb_modal_call enters the stock modal action (0x00cfe2a8) and transition (0x00d0013c) tables' words at the controller and cell indices. Site exceptions carry a first reading of each target's source; the per-site trace-back and the kernel-slot content check are owed on #117.",
           "dispatchers": [
             {
               "symbol": "_RINvMs2_NtNtCsjw6Ar5Xz5I4_4core3fmt8buildersNtB6_10DebugTuple10field_withNCNvB2_5field0EBa_",
@@ -3971,42 +3971,42 @@
             {
               "site": "0x00acc8f0",
               "word": "0xeb000002",
-              "reading": "first reading from the bytes: the dyn Debug fmt slot (+12) of the vtable each caller of debug_tuple_field1_finish stores as stack argument 0: 0x00bd4ea8, 0x00bd4a58, 0x00bc8310, 0x00bd5c28, 0x00bd5a5c, 0x00bd4d98, 0x00bd4ad8, 0x00bd49e4, and at 0x00b94a78 0x00bd5a14 or 0x00bd5a38 under complementary conditions the walk does not split (core::fmt)",
+              "reading": "first reading from the bytes: the dyn Debug fmt slot (+12) of the vtable each caller of debug_tuple_field1_finish stores as stack argument 0: 0x00bd4ed0, 0x00bd4a80, 0x00bc8338, 0x00bd5c50, 0x00bd5a84, 0x00bd4dc0, 0x00bd4b00, 0x00bd4a0c, and at 0x00b94a9c 0x00bd5a3c or 0x00bd5a60 under complementary conditions the walk does not split (core::fmt)",
               "table": [
-                "0x00bd4eb4",
-                "0x00bd4a64",
-                "0x00bc831c",
-                "0x00bd5c34",
-                "0x00bd5a68",
-                "0x00bd4da4",
-                "0x00bd4ae4",
-                "0x00bd49f0",
-                "0x00bd5a20",
-                "0x00bd5a44"
+                "0x00bd4edc",
+                "0x00bd4a8c",
+                "0x00bc8344",
+                "0x00bd5c5c",
+                "0x00bd5a90",
+                "0x00bd4dcc",
+                "0x00bd4b0c",
+                "0x00bd4a18",
+                "0x00bd5a48",
+                "0x00bd5a6c"
               ]
             },
             {
-              "site": "0x00b13c84",
+              "site": "0x00b13ca8",
               "word": "0xeb0000f5",
               "reading": "first reading from the bytes: r5 = r0 after calls (controller_replies scalar_reply)"
             },
             {
-              "site": "0x00b13dc0",
+              "site": "0x00b13de4",
               "word": "0xeb000063",
               "reading": "first reading from the bytes: r7 = r1 after calls (commands Clients::enter)"
             },
             {
-              "site": "0x00b3262c",
+              "site": "0x00b32650",
               "word": "0xeb022b52",
               "reading": "first reading from the bytes: r10 holds the return value of an owned call (shot_sequence record_load::load)"
             },
             {
-              "site": "0x00b40a24",
+              "site": "0x00b40a48",
               "word": "0xeb01f254",
-              "reading": "first reading from the bytes: return value of owned 0x00b01a40 (profile_geometry lifecycle)"
+              "reading": "first reading from the bytes: return value of owned 0x00b01a64 (profile_geometry lifecycle)"
             },
             {
-              "site": "0x00b47fc8",
+              "site": "0x00b47fec",
               "word": "0xebfee578",
               "reading": "first reading from the bytes: an exact constant on each of the five paths meeting at the call, 0x0065f3d8, 0x0065f51c, 0x0065f9c8, 0x0065fd70, 0x00660040 and 0x0066032c, which the walk's state limit meets with an unknown (root stages)",
               "targets": [
@@ -4019,71 +4019,71 @@
               ]
             },
             {
-              "site": "0x00b4c738",
+              "site": "0x00b4c75c",
               "word": "0xeb01c2d7",
               "reading": "first reading from the bytes: word loaded from an owned static cell (lens notify_bounds client)"
             },
             {
-              "site": "0x00b75b98",
+              "site": "0x00b75bbc",
               "word": "0xeb011dbf",
               "reading": "first reading from the bytes: word +4 of the structure its function receives in r1, loaded after a call (measurement_runtime client)"
             },
             {
-              "site": "0x00b81ec4",
+              "site": "0x00b81ee8",
               "word": "0xebfdd625",
-              "reading": "first reading from the bytes: the fn word of the &'static series test_fall's loop element names: the read-only statics SECONDS (0x00bc80b8) and COMBINED (0x00bc80bc) (focus_search Series::taken)",
+              "reading": "first reading from the bytes: the fn word of the &'static series test_fall's loop element names: the read-only statics SECONDS (0x00bc80e0) and COMBINED (0x00bc80e4) (focus_search Series::taken)",
               "table": [
-                "0x00bc80b8",
-                "0x00bc80bc"
+                "0x00bc80e0",
+                "0x00bc80e4"
               ]
             },
             {
-              "site": "0x00b89468",
+              "site": "0x00b8948c",
               "word": "0xebffa197",
-              "reading": "first reading from the bytes: return value of Services::shared 0x00b0b690 (acquisition binding)"
+              "reading": "first reading from the bytes: return value of Services::shared 0x00b0b6b4 (acquisition binding)"
             },
             {
-              "site": "0x00b93e54",
+              "site": "0x00b93e78",
               "word": "0xeb00a510",
               "reading": "first reading from the bytes: word loaded from an owned static cell (xm1_saclac_root_primary_notice client)"
             },
             {
-              "site": "0x00b98cb0",
+              "site": "0x00b98cd4",
               "word": "0xeb0003e6",
               "reading": "first reading from the bytes: r2 = r4, a word reloaded from the stack and tested nonzero (controllers s1_statistics leaf reply client)"
             },
             {
-              "site": "0x00b9b7f4",
+              "site": "0x00b9b818",
               "word": "0xebfde219",
               "reading": "first reading from the bytes: stack spill of r10 (controller_layers reply)"
             },
             {
-              "site": "0x00ba0bf4",
+              "site": "0x00ba0c18",
               "word": "0xebfdccd6",
-              "reading": "first reading from the bytes: second word returned by owned 0x00b13e34 (lens_ports Clients::enter)"
+              "reading": "first reading from the bytes: second word returned by owned 0x00b13e58 (lens_ports Clients::enter)"
             },
             {
-              "site": "0x00ba0d00",
+              "site": "0x00ba0d24",
               "word": "0xebfdcc93",
               "reading": "first reading from the bytes: r8 = r1 with a join (commands Clients::enter)"
             },
             {
-              "site": "0x00ba38b0",
+              "site": "0x00ba38d4",
               "word": "0xebff3885",
-              "reading": "first reading from the bytes: return value of Services::shared 0x00b0b690 (focus_measurement_round acquisition)"
+              "reading": "first reading from the bytes: return value of Services::shared 0x00b0b6b4 (focus_measurement_round acquisition)"
             },
             {
-              "site": "0x00bae0e8",
+              "site": "0x00bae10c",
               "word": "0xebffaed8",
-              "reading": "first reading from the bytes: return value of owned controller_layers lookup 0x00b990ac (root live_view_ports reply client)"
+              "reading": "first reading from the bytes: return value of owned controller_layers lookup 0x00b990d0 (root live_view_ports reply client)"
             },
             {
-              "site": "0x00bb0cdc",
+              "site": "0x00bb0d00",
               "word": "0x1b0031a6",
-              "reading": "first reading from the bytes: return value of Services::shared 0x00b0b690, a services-table lookup (live_profile notice_owner)"
+              "reading": "first reading from the bytes: return value of Services::shared 0x00b0b6b4, a services-table lookup (live_profile notice_owner)"
             },
             {
-              "site": "0x00bb8554",
+              "site": "0x00bb8578",
               "word": "0xebfd6ec1",
               "reading": "first reading from the bytes: join of a literal, a return value and field +0x20 of r0 (root_ports reply)"
             }

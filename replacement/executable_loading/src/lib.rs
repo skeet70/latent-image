@@ -2,6 +2,7 @@
 
 pub mod bss;
 pub mod client;
+pub mod delegated;
 pub mod protocol;
 pub mod receiver;
 pub mod sender;
@@ -111,3 +112,5 @@ extern crate std;
 mod tests;
 #[cfg(test)]
 mod bss_tests;
+#[cfg(test)]
+mod delegated_tests;

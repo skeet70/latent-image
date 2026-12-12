@@ -343,6 +343,8 @@ loadingRetained =
   , Retained "xm1_loading_region" 0x6aa750
   , Retained "xm1_loading_initialize_storage" 0x69f920
   , Retained "xm1_loading_register_completion" 0x6c1444
+  , Retained "xm1_loading_release_task" 0x73b378
+  , Retained "xm1_loading_sleep" 0x7240c8
   , Retained "xm1_loading_auxiliary" 0x6aa838
   , Retained "xm1_loading_fill_request" 0x66609c
   , Retained "xm1_loading_fill_done" 0x6a8bec
