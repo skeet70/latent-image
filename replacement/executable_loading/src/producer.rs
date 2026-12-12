@@ -1,6 +1,7 @@
 use core::{ptr::{addr_of, addr_of_mut, read_volatile, write_volatile, NonNull}, slice};
 
 use crate::{LoadedProof, Producer, ProducerCompletion, Retention};
+use crate::delegated::{self, DelegatedPorts, Release};
 use crate::bss::{self, Bss, FillPorts};
 use crate::protocol::{CommandKind, Request};
 use crate::nand::{PhysicalBlock, BLOCK_BYTES};
@@ -62,7 +63,9 @@ extern "C" {
     fn xm1_loading_selected(index: u32) -> i32;
     fn xm1_loading_region(index: u32) -> i32;
     fn xm1_loading_initialize_storage() -> i32;
-    fn xm1_loading_register_completion() -> i32;
+    fn xm1_loading_register_completion(kind: i32, release: unsafe extern "C" fn(i32)) -> i32;
+    fn xm1_loading_release_task(maintenance_needed: i32);
+    fn xm1_loading_sleep() -> i32;
     fn xm1_loading_auxiliary(selection: u32) -> i32;
     fn xm1_loading_fill_request(base: u32, words: u32, value: u32, done: unsafe extern "C" fn()) -> i32;
     fn xm1_loading_fill_done();
@@ -81,6 +84,23 @@ impl FillPorts for NativeFill {
     fn cpu_fill(&mut self, base: u32, bytes: u32) { unsafe { core::ptr::write_bytes(base as *mut u8, 0, bytes as usize) } }
 
     fn publish(&mut self) { unsafe { xm1_loading_cache(0, 0) } }
+}
+
+struct NativeDelegated;
+
+impl DelegatedPorts for NativeDelegated {
+    fn action1(&mut self) -> i32 { unsafe { xm1_loading_action1() } }
+    fn action2(&mut self) -> i32 { unsafe { xm1_loading_action2() } }
+    fn section3(&mut self) -> i32 { unsafe { xm1_loading_section3() } }
+    fn selected_region(&mut self, index: u32) -> i32 { unsafe { xm1_loading_selected(index) } }
+    fn overlay(&mut self, index: u32) -> i32 { unsafe { xm1_loading_region(index) } }
+    fn copy_extended_storage(&mut self) -> i32 { unsafe { xm1_loading_initialize_storage() } }
+    fn register_release(&mut self, kind: i32, release: Release) -> i32 {
+        let release = match release { Release::LoaderTask => xm1_loading_release_task };
+        unsafe { xm1_loading_register_completion(kind, release) }
+    }
+    fn await_release(&mut self) -> i32 { unsafe { xm1_loading_sleep() } }
+    fn auxiliary(&mut self, selection: u32) -> i32 { unsafe { xm1_loading_auxiliary(selection) } }
 }
 
 pub struct NativeDestination { address: u32, bytes: usize }
@@ -331,21 +351,7 @@ impl NativeProducer {
         if self.clock.now() >= request.deadline.instant() {
             return Self::failed(PrimaryError::Deadline(Phase::Publication), Self::report_zero(), Retention::Released);
         }
-        let status = unsafe {
-            match request.kind {
-                CommandKind::FixedBlock => xm1_loading_action1(),
-                CommandKind::Selected => {
-                    let first = xm1_loading_action2();
-                    if first == 0 { xm1_loading_section3() } else { first }
-                }
-                CommandKind::Region => xm1_loading_selected(request.argument.0),
-                CommandKind::Section3 => xm1_loading_region(request.argument.0),
-                CommandKind::Initialize => xm1_loading_initialize_storage(),
-                CommandKind::RegisterCompletion => xm1_loading_register_completion(),
-                CommandKind::Auxiliary => xm1_loading_auxiliary(0),
-                _ => -30,
-            }
-        };
+        let status = delegated::run(request.kind, request.argument.0, &mut NativeDelegated);
         if status == 0 { ProducerCompletion::Delegated }
         else { Self::failed(PrimaryError::Lower(LowerStatus::new(status).unwrap()), Self::report_zero(), Retention::Released) }
     }
