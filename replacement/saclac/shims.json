@@ -2622,7 +2622,7 @@
             7789128,
             7791792,
             7797836,
-            12523728,
+            12523792,
             14041436,
             14043200,
             14043456,
@@ -2732,7 +2732,7 @@
             7789128,
             7791792,
             7797836,
-            12523824,
+            12523856,
             14041436,
             14043200,
             14043456,
@@ -4891,22 +4891,22 @@
             {
               "site": "0x00ac2628",
               "word": "0xeb000002",
-              "reading": "first reading from the bytes: the dyn Debug fmt slot (+12) of the vtable each caller of debug_tuple_field1_finish stores as stack argument 0: 0x00bcd8d8, 0x00bcd488, 0x00bc0d20, 0x00bce658, 0x00bcd7c8, 0x00bcd508, 0x00bcd414, 0x00bce48c, and in PeerError's Debug fmt 0x00bce444 or 0x00bce468 under complementary conditions the walk does not split (core::fmt)",
+              "reading": "first reading from the bytes: the dyn Debug fmt slot (+12) of the vtable each caller of debug_tuple_field1_finish stores as stack argument 0: 0x00bcd900, 0x00bcd4b0, 0x00bc0d48, 0x00bce680, 0x00bcd7f0, 0x00bcd530, 0x00bcd43c, 0x00bce4b4, and in PeerError's Debug fmt 0x00bce46c or 0x00bce490 under complementary conditions the walk does not split (core::fmt)",
               "table": [
-                "0x00bcd8e4",
-                "0x00bcd494",
-                "0x00bc0d2c",
-                "0x00bce664",
-                "0x00bcd7d4",
-                "0x00bcd514",
-                "0x00bcd420",
-                "0x00bce498",
-                "0x00bce450",
-                "0x00bce474"
+                "0x00bcd90c",
+                "0x00bcd4bc",
+                "0x00bc0d54",
+                "0x00bce68c",
+                "0x00bcd7fc",
+                "0x00bcd53c",
+                "0x00bcd448",
+                "0x00bce4c0",
+                "0x00bce478",
+                "0x00bce49c"
               ]
             },
             {
-              "site": "0x00ad78e0",
+              "site": "0x00ad7904",
               "word": "0xe12fff36",
               "reading": "first reading from the bytes: fs_write_volume_pages 0x00700d20 or fs_read_volume_pages 0x00700cd8, two literals chosen by the direction (file_service media_io::transfer)",
               "targets": [
@@ -4915,7 +4915,7 @@
               ]
             },
             {
-              "site": "0x00af7058",
+              "site": "0x00af707c",
               "word": "0xe12fff11",
               "reading": "first reading from the bytes: header_byte's five-way choice of the entry it tail-transfers to, 0x0074e648, 0x0074f9a4, 0x0074f9a4 plus 136 and plus 704, and 0x007503ec, with the trace's retained enter between the choice and the transfer (profile_records StockEntries::header_byte)",
               "targets": [
@@ -4927,7 +4927,7 @@
               ]
             },
             {
-              "site": "0x00b0374c",
+              "site": "0x00b03770",
               "word": "0xe12fff35",
               "reading": "first reading from the bytes: the literal 0x00744ae8, or 0x00746018 when the kind is 9, with c1_entered between the choice and the call (shot_finish)",
               "targets": [
@@ -4935,21 +4935,21 @@
                 "0x00746018"
               ],
               "base_sites": [
-                "0x00b0c09c"
+                "0x00b0c0c0"
               ]
             },
             {
-              "site": "0x00b0b2e0",
+              "site": "0x00b0b304",
               "word": "0xeb00010e",
               "reading": "first reading from the bytes: r5 = the return value of an owned call, tested nonzero and kept across calls (controller_replies scalar_reply)"
             },
             {
-              "site": "0x00b0b438",
+              "site": "0x00b0b45c",
               "word": "0xeb000075",
               "reading": "first reading from the bytes: r7 = the second word returned by the owned Commands::callback, kept across calls (commands reply_autofocus_lens)"
             },
             {
-              "site": "0x00b0b478",
+              "site": "0x00b0b49c",
               "word": "0xe12fff34",
               "reading": "first reading from the bytes: the literal 0x0076d9a8 plus 0, 144 or 508 by the probe kind, with c1_entered between the choice and the call (shared LensControl::probe)",
               "targets": [
@@ -4959,7 +4959,7 @@
               ]
             },
             {
-              "site": "0x00b0c6e4",
+              "site": "0x00b0c708",
               "word": "0xebffb062",
               "reading": "first reading from the bytes: the entry word of the 8-byte records of a stack table the loop indexes, filled with 0x00fb2438, 0x00fb259c, 0x00fb26a4 and 0x00fb27dc (calc scene_recognition vote)",
               "targets": [
@@ -4969,27 +4969,27 @@
                 "0x00fb27dc"
               ],
               "base_sites": [
-                "0x00b15054"
+                "0x00b15078"
               ]
             },
             {
-              "site": "0x00b0e394",
+              "site": "0x00b0e3b8",
               "word": "0xebffa936",
               "reading": "first reading from the bytes: the return value of Services::shared, a services-table lookup, tested nonzero (calc scene_recognition publish_live)"
             },
             {
-              "site": "0x00b18ee8",
+              "site": "0x00b18f0c",
               "word": "0xebff7e61",
               "reading": "first reading from the bytes: 0x0074140c (a literal-pool word plus 584), spilled to the stack before the loop and reloaded after calls given stack addresses (shot_sequence shot_ports)",
               "targets": [
                 "0x0074140c"
               ],
               "base_sites": [
-                "0x00b21a2c"
+                "0x00b21a50"
               ]
             },
             {
-              "site": "0x00b1a68c",
+              "site": "0x00b1a6b0",
               "word": "0xebff7878",
               "reading": "first reading from the bytes: 0x0071c938 or 0x0071c7bc (a literal-pool word plus 476 or 96) on the two arms meeting at the call, which the walk's state limit meets into an unknown (shot_sequence shot_ports)",
               "targets": [
@@ -4998,7 +4998,7 @@
               ]
             },
             {
-              "site": "0x00b24118",
+              "site": "0x00b2413c",
               "word": "0xe12fff36",
               "reading": "first reading from the bytes: the literal 0x0069e0fc plus 76, or 0x0069e0fc when r1 is nonzero, with c1_entered between the choice and the call (shot_capture_platform monitor_device_commands)",
               "targets": [
@@ -5006,23 +5006,23 @@
                 "0x0069e148"
               ],
               "base_sites": [
-                "0x00b2d098"
+                "0x00b2d0bc"
               ]
             },
             {
-              "site": "0x00b296cc",
+              "site": "0x00b296f0",
               "word": "0xebff3c68",
               "reading": "first reading from the bytes: r10 = the return value of Services::shared, tested nonzero and kept across calls (shot_sequence record_load::load)"
             },
             {
-              "site": "0x00b3798c",
+              "site": "0x00b379b0",
               "word": "0xebff03b8",
               "reading": "first reading from the bytes: the return value of the geometry memory's owned lookup, tested nonzero (profile_geometry lifecycle)"
             },
             {
-              "site": "0x00b3d278",
+              "site": "0x00b3d29c",
               "word": "0xebfeed7d",
-              "reading": "first reading from the bytes: word +4 of the 8-byte Option record the scan's filter yields from the read-only table 0x00bce1cc (records with tag 1: 0x006913a8, 0x0069191c, 0x00691f74, 0x00692190, 0x006923d0, 0x006926e0, 0x00692a88, 0x00692b8c, 0x00692ce8, 0x00692e14, 0x0069322c, 0x00693390, 0x006934dc, 0x00693aec), loaded at a run-time index (profile_geometry scan)",
+              "reading": "first reading from the bytes: word +4 of the 8-byte Option record the scan's filter yields from the read-only table 0x00bce1f4 (records with tag 1: 0x006913a8, 0x0069191c, 0x00691f74, 0x00692190, 0x006923d0, 0x006926e0, 0x00692a88, 0x00692b8c, 0x00692ce8, 0x00692e14, 0x0069322c, 0x00693390, 0x006934dc, 0x00693aec), loaded at a run-time index (profile_geometry scan)",
               "targets": [
                 "0x006913a8",
                 "0x0069191c",
@@ -5040,11 +5040,11 @@
                 "0x00693aec"
               ],
               "base_sites": [
-                "0x00b461f4"
+                "0x00b46218"
               ]
             },
             {
-              "site": "0x00b3f07c",
+              "site": "0x00b3f0a0",
               "word": "0xebfee5e0",
               "reading": "first reading from the bytes: an exact constant on each of the five paths meeting at the call, 0x0065f3d8, 0x0065f51c, 0x0065f9c8, 0x0065fd70, 0x00660040 and 0x0066032c, which the walk's state limit meets with an unknown (root stages)",
               "targets": [
@@ -5056,11 +5056,11 @@
                 "0x0066032c"
               ],
               "base_sites": [
-                "0x00b47fc8"
+                "0x00b47fec"
               ]
             },
             {
-              "site": "0x00b42148",
+              "site": "0x00b4216c",
               "word": "0xebfed9c9",
               "reading": "first reading from the bytes: an exact constant on each of the 27 arms of the scan kind's switch that call, more arms than the walk's eight states (root geometry set_scan)",
               "targets": [
@@ -5093,11 +5093,11 @@
                 "0x00d79344"
               ],
               "base_sites": [
-                "0x00b4b088"
+                "0x00b4b0ac"
               ]
             },
             {
-              "site": "0x00b427a0",
+              "site": "0x00b427c4",
               "word": "0xebfeac6b",
               "reading": "first reading from the bytes: a word of the six-word stack array the Seventeenth part's loop indexes: 0x00d659bc, 0x00d65ce4, 0x00d65e90, 0x00d65ee8, 0x00d65f94 and 0x00d660fc (config StockScanLibrary::apply)",
               "targets": [
@@ -5109,11 +5109,11 @@
                 "0x00d660fc"
               ],
               "base_sites": [
-                "0x00b4b69c"
+                "0x00b4b6c0"
               ]
             },
             {
-              "site": "0x00b427c8",
+              "site": "0x00b427ec",
               "word": "0xebfeac61",
               "reading": "first reading from the bytes: the entry each StockPart arm passes the out-of-line closure: 0x00d64424, 0x00d64914, 0x00d649b4, 0x00d64b5c, 0x00d653e8, 0x00d6541c, 0x00d65524, 0x00d655f4, 0x00d656ac, 0x00d65834, 0x00d658a0, and 0x00d662a0 or 0x00d663e0 by an addeq/addne pair; thirteen arms meet at the call, more than the walk's eight states (config StockScanLibrary::apply)",
               "targets": [
@@ -5132,16 +5132,16 @@
                 "0x00d663e0"
               ],
               "base_sites": [
-                "0x00b4b6c4"
+                "0x00b4b6e8"
               ]
             },
             {
-              "site": "0x00b43850",
+              "site": "0x00b43874",
               "word": "0xeb01c392",
               "reading": "first reading from the bytes: word loaded from the owned static cell 0x00954dd8 (lens notify_bounds client)"
             },
             {
-              "site": "0x00b5fdec",
+              "site": "0x00b5fe10",
               "word": "0xebfe62a0",
               "reading": "first reading from the bytes: 0x00740d3c when its r1 is nonzero, else 0x00740d50: a conditional movw/movt pair the walk does not split (root shot_platform)",
               "targets": [
@@ -5149,11 +5149,11 @@
                 "0x00740d50"
               ],
               "base_sites": [
-                "0x00b691bc"
+                "0x00b691e0"
               ]
             },
             {
-              "site": "0x00b60924",
+              "site": "0x00b60948",
               "word": "0xebfe5fd2",
               "reading": "first reading from the bytes: 0x00f48f1c, 0x00f48e74 or 0x00f48f54 by its selector byte (0, 1, other): a conditional add the walk does not split (root shot_diagnostics)",
               "targets": [
@@ -5162,21 +5162,21 @@
                 "0x00f48f54"
               ],
               "base_sites": [
-                "0x00b69ce0"
+                "0x00b69d04"
               ]
             },
             {
-              "site": "0x00b6c260",
+              "site": "0x00b6c284",
               "word": "0xebfe3183",
               "reading": "first reading from the bytes: r6 = the second word returned by an owned InPlaceCell borrow, reloaded from the stack (focus_measurement_round image start)"
             },
             {
-              "site": "0x00b6cb7c",
+              "site": "0x00b6cba0",
               "word": "0xeb011ec7",
               "reading": "first reading from the bytes: word +4 of the structure its function receives in r1, loaded after a call (measurement_runtime client)"
             },
             {
-              "site": "0x00b6cbd8",
+              "site": "0x00b6cbfc",
               "word": "0xe12fff34",
               "reading": "first reading from the bytes: the literal 0x0076d9a8 plus 0, 144 or 508 by the probe kind, with c1_entered between the choice and the call (controller_services LensControl::overridden)",
               "targets": [
@@ -5186,51 +5186,51 @@
               ]
             },
             {
-              "site": "0x00b78f0c",
+              "site": "0x00b78f30",
               "word": "0xebfdd418",
-              "reading": "first reading from the bytes: the fn word of the &'static series test_fall's loop element names: the read-only statics 0x00bc0ac8 and 0x00bc0acc (focus_search Series::taken)",
+              "reading": "first reading from the bytes: the fn word of the &'static series test_fall's loop element names: the read-only statics 0x00bc0af0 and 0x00bc0af4 (focus_search Series::taken)",
               "table": [
-                "0x00bc0ac8",
-                "0x00bc0acc"
+                "0x00bc0af0",
+                "0x00bc0af4"
               ]
             },
             {
-              "site": "0x00b80480",
+              "site": "0x00b804a4",
               "word": "0xebffa121",
               "reading": "first reading from the bytes: the return value of Services::shared, tested nonzero (acquisition binding)"
             },
             {
-              "site": "0x00b8ad90",
+              "site": "0x00b8adb4",
               "word": "0xeb00a642",
               "reading": "first reading from the bytes: word loaded from the owned static cell 0x0169d09c (xm1_saclac_root_primary_notice client)"
             },
             {
-              "site": "0x00b9284c",
+              "site": "0x00b92870",
               "word": "0xebfde3b3",
               "reading": "first reading from the bytes: stack spill of r10 (controller_layers reply)"
             },
             {
-              "site": "0x00b97c4c",
+              "site": "0x00b97c70",
               "word": "0xebfdce70",
               "reading": "first reading from the bytes: the second word returned by the owned Commands::callback (lens_ports Clients::enter)"
             },
             {
-              "site": "0x00b97d58",
+              "site": "0x00b97d7c",
               "word": "0xebfdce2d",
               "reading": "first reading from the bytes: r8 = the function's r1, kept across calls (commands reply_lens_drive)"
             },
             {
-              "site": "0x00b9a8ec",
+              "site": "0x00b9a910",
               "word": "0xebff3806",
               "reading": "first reading from the bytes: the return value of Services::shared, tested nonzero (focus_measurement_round acquisition)"
             },
             {
-              "site": "0x00ba7e78",
+              "site": "0x00ba7e9c",
               "word": "0x1bfd427d",
               "reading": "first reading from the bytes: the return value of Services::shared, a services-table lookup, tested nonzero (live_profile notice_owner)"
             },
             {
-              "site": "0x00ba9528",
+              "site": "0x00ba954c",
               "word": "0xebfd3cd1",
               "reading": "first reading from the bytes: 0x00740404, or 0x0074046c when its r1 is nonzero: a conditional orr the walk does not split (root controller_layers)",
               "targets": [
@@ -5239,12 +5239,12 @@
               ]
             },
             {
-              "site": "0x00baf87c",
+              "site": "0x00baf8a0",
               "word": "0xebfd6fa7",
               "reading": "first reading from the bytes: r9 = the function's r2, kept across calls (root_ports reply)"
             },
             {
-              "site": "0x00bb0540",
+              "site": "0x00bb0564",
               "word": "0xe12fff10",
               "reading": "first reading from the bytes: the shared tail transfer of Effects::emit's arms, each loading its own literal: 0x01051fb4 or 0x01050f8c (also plus 24), 0x0075e6c4, 0x00ef9b18, 0x010546d0 (also plus 16), 0x0076d8f8 (also plus 88) and 0x00fea418 plus 16, with c1_entered between the choice and the transfer (controller_lifecycle Effects::emit)",
               "targets": [
@@ -5261,7 +5261,7 @@
                 "0x010546e0"
               ],
               "base_sites": [
-                "0x00bb91e8"
+                "0x00bb920c"
               ]
             }
           ]
@@ -6052,22 +6052,22 @@
             {
               "site": "0x00ac2628",
               "word": "0xeb000002",
-              "reading": "first reading from the bytes: the dyn Debug fmt slot (+12) of the vtable each caller of debug_tuple_field1_finish stores as stack argument 0: 0x00bcd920, 0x00bcd4d0, 0x00bc0d68, 0x00bce6a0, 0x00bcd810, 0x00bcd550, 0x00bcd45c, 0x00bce4d4, and in PeerError's Debug fmt 0x00bce48c or 0x00bce4b0 under complementary conditions the walk does not split (core::fmt)",
+              "reading": "first reading from the bytes: the dyn Debug fmt slot (+12) of the vtable each caller of debug_tuple_field1_finish stores as stack argument 0: 0x00bcd940, 0x00bcd4f0, 0x00bc0d88, 0x00bce6c0, 0x00bcd830, 0x00bcd570, 0x00bcd47c, 0x00bce4f4, and in PeerError's Debug fmt 0x00bce4ac or 0x00bce4d0 under complementary conditions the walk does not split (core::fmt)",
               "table": [
-                "0x00bcd92c",
-                "0x00bcd4dc",
-                "0x00bc0d74",
-                "0x00bce6ac",
-                "0x00bcd81c",
-                "0x00bcd55c",
-                "0x00bcd468",
-                "0x00bce4e0",
-                "0x00bce498",
-                "0x00bce4bc"
+                "0x00bcd94c",
+                "0x00bcd4fc",
+                "0x00bc0d94",
+                "0x00bce6cc",
+                "0x00bcd83c",
+                "0x00bcd57c",
+                "0x00bcd488",
+                "0x00bce500",
+                "0x00bce4b8",
+                "0x00bce4dc"
               ]
             },
             {
-              "site": "0x00ad78e0",
+              "site": "0x00ad7904",
               "word": "0xe12fff36",
               "reading": "first reading from the bytes: fs_write_volume_pages 0x00700d20 or fs_read_volume_pages 0x00700cd8, two literals chosen by the direction (file_service media_io::transfer)",
               "targets": [
@@ -6076,7 +6076,7 @@
               ]
             },
             {
-              "site": "0x00af7058",
+              "site": "0x00af707c",
               "word": "0xe12fff11",
               "reading": "first reading from the bytes: header_byte's five-way choice of the entry it tail-transfers to, 0x0074e648, 0x0074f9a4, 0x0074f9a4 plus 136 and plus 704, and 0x007503ec, with the trace's retained enter between the choice and the transfer (profile_records StockEntries::header_byte)",
               "targets": [
@@ -6088,7 +6088,7 @@
               ]
             },
             {
-              "site": "0x00b0374c",
+              "site": "0x00b03770",
               "word": "0xe12fff35",
               "reading": "first reading from the bytes: the literal 0x00744ae8, or 0x00746018 when the kind is 9, with c1_entered between the choice and the call (shot_finish)",
               "targets": [
@@ -6096,21 +6096,21 @@
                 "0x00746018"
               ],
               "base_sites": [
-                "0x00b0c09c"
+                "0x00b0c0c0"
               ]
             },
             {
-              "site": "0x00b0b2e0",
+              "site": "0x00b0b304",
               "word": "0xeb00010e",
               "reading": "first reading from the bytes: r5 = the return value of an owned call, tested nonzero and kept across calls (controller_replies scalar_reply)"
             },
             {
-              "site": "0x00b0b438",
+              "site": "0x00b0b45c",
               "word": "0xeb000075",
               "reading": "first reading from the bytes: r7 = the second word returned by the owned Commands::callback, kept across calls (commands reply_autofocus_lens)"
             },
             {
-              "site": "0x00b0b478",
+              "site": "0x00b0b49c",
               "word": "0xe12fff34",
               "reading": "first reading from the bytes: the literal 0x0076d9a8 plus 0, 144 or 508 by the probe kind, with c1_entered between the choice and the call (shared LensControl::probe)",
               "targets": [
@@ -6120,7 +6120,7 @@
               ]
             },
             {
-              "site": "0x00b0c6e4",
+              "site": "0x00b0c708",
               "word": "0xebffb062",
               "reading": "first reading from the bytes: the entry word of the 8-byte records of a stack table the loop indexes, filled with 0x00fb2438, 0x00fb259c, 0x00fb26a4 and 0x00fb27dc (calc scene_recognition vote)",
               "targets": [
@@ -6130,27 +6130,27 @@
                 "0x00fb27dc"
               ],
               "base_sites": [
-                "0x00b15054"
+                "0x00b15078"
               ]
             },
             {
-              "site": "0x00b0e394",
+              "site": "0x00b0e3b8",
               "word": "0xebffa936",
               "reading": "first reading from the bytes: the return value of Services::shared, a services-table lookup, tested nonzero (calc scene_recognition publish_live)"
             },
             {
-              "site": "0x00b18ee8",
+              "site": "0x00b18f0c",
               "word": "0xebff7e61",
               "reading": "first reading from the bytes: 0x0074140c (a literal-pool word plus 584), spilled to the stack before the loop and reloaded after calls given stack addresses (shot_sequence shot_ports)",
               "targets": [
                 "0x0074140c"
               ],
               "base_sites": [
-                "0x00b21a2c"
+                "0x00b21a50"
               ]
             },
             {
-              "site": "0x00b1a68c",
+              "site": "0x00b1a6b0",
               "word": "0xebff7878",
               "reading": "first reading from the bytes: 0x0071c938 or 0x0071c7bc (a literal-pool word plus 476 or 96) on the two arms meeting at the call, which the walk's state limit meets into an unknown (shot_sequence shot_ports)",
               "targets": [
@@ -6159,7 +6159,7 @@
               ]
             },
             {
-              "site": "0x00b2415c",
+              "site": "0x00b24180",
               "word": "0xe12fff36",
               "reading": "first reading from the bytes: the literal 0x0069e0fc plus 76, or 0x0069e0fc when r1 is nonzero, with c1_entered between the choice and the call (shot_capture_platform monitor_device_commands)",
               "targets": [
@@ -6167,23 +6167,23 @@
                 "0x0069e148"
               ],
               "base_sites": [
-                "0x00b2d098"
+                "0x00b2d0bc"
               ]
             },
             {
-              "site": "0x00b29710",
+              "site": "0x00b29734",
               "word": "0xebff3c57",
               "reading": "first reading from the bytes: r10 = the return value of Services::shared, tested nonzero and kept across calls (shot_sequence record_load::load)"
             },
             {
-              "site": "0x00b379d0",
+              "site": "0x00b379f4",
               "word": "0xebff03a7",
               "reading": "first reading from the bytes: the return value of the geometry memory's owned lookup, tested nonzero (profile_geometry lifecycle)"
             },
             {
-              "site": "0x00b3d2bc",
+              "site": "0x00b3d2e0",
               "word": "0xebfeed6c",
-              "reading": "first reading from the bytes: word +4 of the 8-byte Option record the scan's filter yields from the read-only table 0x00bce214 (records with tag 1: 0x006913a8, 0x0069191c, 0x00691f74, 0x00692190, 0x006923d0, 0x006926e0, 0x00692a88, 0x00692b8c, 0x00692ce8, 0x00692e14, 0x0069322c, 0x00693390, 0x006934dc, 0x00693aec), loaded at a run-time index (profile_geometry scan)",
+              "reading": "first reading from the bytes: word +4 of the 8-byte Option record the scan's filter yields from the read-only table 0x00bce234 (records with tag 1: 0x006913a8, 0x0069191c, 0x00691f74, 0x00692190, 0x006923d0, 0x006926e0, 0x00692a88, 0x00692b8c, 0x00692ce8, 0x00692e14, 0x0069322c, 0x00693390, 0x006934dc, 0x00693aec), loaded at a run-time index (profile_geometry scan)",
               "targets": [
                 "0x006913a8",
                 "0x0069191c",
@@ -6201,11 +6201,11 @@
                 "0x00693aec"
               ],
               "base_sites": [
-                "0x00b461f4"
+                "0x00b46218"
               ]
             },
             {
-              "site": "0x00b3f0c0",
+              "site": "0x00b3f0e4",
               "word": "0xebfee5cf",
               "reading": "first reading from the bytes: an exact constant on each of the five paths meeting at the call, 0x0065f3d8, 0x0065f51c, 0x0065f9c8, 0x0065fd70, 0x00660040 and 0x0066032c, which the walk's state limit meets with an unknown (root stages)",
               "targets": [
@@ -6217,11 +6217,11 @@
                 "0x0066032c"
               ],
               "base_sites": [
-                "0x00b47fc8"
+                "0x00b47fec"
               ]
             },
             {
-              "site": "0x00b4218c",
+              "site": "0x00b421b0",
               "word": "0xebfed9b8",
               "reading": "first reading from the bytes: an exact constant on each of the 27 arms of the scan kind's switch that call, more arms than the walk's eight states (root geometry set_scan)",
               "targets": [
@@ -6254,11 +6254,11 @@
                 "0x00d79344"
               ],
               "base_sites": [
-                "0x00b4b088"
+                "0x00b4b0ac"
               ]
             },
             {
-              "site": "0x00b427e4",
+              "site": "0x00b42808",
               "word": "0xebfeac5a",
               "reading": "first reading from the bytes: a word of the six-word stack array the Seventeenth part's loop indexes: 0x00d659bc, 0x00d65ce4, 0x00d65e90, 0x00d65ee8, 0x00d65f94 and 0x00d660fc (config StockScanLibrary::apply)",
               "targets": [
@@ -6270,11 +6270,11 @@
                 "0x00d660fc"
               ],
               "base_sites": [
-                "0x00b4b69c"
+                "0x00b4b6c0"
               ]
             },
             {
-              "site": "0x00b4280c",
+              "site": "0x00b42830",
               "word": "0xebfeac50",
               "reading": "first reading from the bytes: the entry each StockPart arm passes the out-of-line closure: 0x00d64424, 0x00d64914, 0x00d649b4, 0x00d64b5c, 0x00d653e8, 0x00d6541c, 0x00d65524, 0x00d655f4, 0x00d656ac, 0x00d65834, 0x00d658a0, and 0x00d662a0 or 0x00d663e0 by an addeq/addne pair; thirteen arms meet at the call, more than the walk's eight states (config StockScanLibrary::apply)",
               "targets": [
@@ -6293,16 +6293,16 @@
                 "0x00d663e0"
               ],
               "base_sites": [
-                "0x00b4b6c4"
+                "0x00b4b6e8"
               ]
             },
             {
-              "site": "0x00b43894",
+              "site": "0x00b438b8",
               "word": "0xeb01c392",
               "reading": "first reading from the bytes: word loaded from the owned static cell 0x00954dd8 (lens notify_bounds client)"
             },
             {
-              "site": "0x00b5fe30",
+              "site": "0x00b5fe54",
               "word": "0xebfe628f",
               "reading": "first reading from the bytes: 0x00740d3c when its r1 is nonzero, else 0x00740d50: a conditional movw/movt pair the walk does not split (root shot_platform)",
               "targets": [
@@ -6310,11 +6310,11 @@
                 "0x00740d50"
               ],
               "base_sites": [
-                "0x00b691bc"
+                "0x00b691e0"
               ]
             },
             {
-              "site": "0x00b60968",
+              "site": "0x00b6098c",
               "word": "0xebfe5fc1",
               "reading": "first reading from the bytes: 0x00f48f1c, 0x00f48e74 or 0x00f48f54 by its selector byte (0, 1, other): a conditional add the walk does not split (root shot_diagnostics)",
               "targets": [
@@ -6323,21 +6323,21 @@
                 "0x00f48f54"
               ],
               "base_sites": [
-                "0x00b69ce0"
+                "0x00b69d04"
               ]
             },
             {
-              "site": "0x00b6c2a4",
+              "site": "0x00b6c2c8",
               "word": "0xebfe3172",
               "reading": "first reading from the bytes: r6 = the second word returned by an owned InPlaceCell borrow, reloaded from the stack (focus_measurement_round image start)"
             },
             {
-              "site": "0x00b6cbc0",
+              "site": "0x00b6cbe4",
               "word": "0xeb011ec7",
               "reading": "first reading from the bytes: word +4 of the structure its function receives in r1, loaded after a call (measurement_runtime client)"
             },
             {
-              "site": "0x00b6cc1c",
+              "site": "0x00b6cc40",
               "word": "0xe12fff34",
               "reading": "first reading from the bytes: the literal 0x0076d9a8 plus 0, 144 or 508 by the probe kind, with c1_entered between the choice and the call (controller_services LensControl::overridden)",
               "targets": [
@@ -6347,51 +6347,51 @@
               ]
             },
             {
-              "site": "0x00b78f50",
+              "site": "0x00b78f74",
               "word": "0xebfdd407",
-              "reading": "first reading from the bytes: the fn word of the &'static series test_fall's loop element names: the read-only statics 0x00bc0b10 and 0x00bc0b14 (focus_search Series::taken)",
+              "reading": "first reading from the bytes: the fn word of the &'static series test_fall's loop element names: the read-only statics 0x00bc0b30 and 0x00bc0b34 (focus_search Series::taken)",
               "table": [
-                "0x00bc0b10",
-                "0x00bc0b14"
+                "0x00bc0b30",
+                "0x00bc0b34"
               ]
             },
             {
-              "site": "0x00b804c4",
+              "site": "0x00b804e8",
               "word": "0xebffa121",
               "reading": "first reading from the bytes: the return value of Services::shared, tested nonzero (acquisition binding)"
             },
             {
-              "site": "0x00b8add4",
+              "site": "0x00b8adf8",
               "word": "0xeb00a642",
               "reading": "first reading from the bytes: word loaded from the owned static cell 0x0169d09c (xm1_saclac_root_primary_notice client)"
             },
             {
-              "site": "0x00b92890",
+              "site": "0x00b928b4",
               "word": "0xebfde3a2",
               "reading": "first reading from the bytes: stack spill of r10 (controller_layers reply)"
             },
             {
-              "site": "0x00b97c90",
+              "site": "0x00b97cb4",
               "word": "0xebfdce5f",
               "reading": "first reading from the bytes: the second word returned by the owned Commands::callback (lens_ports Clients::enter)"
             },
             {
-              "site": "0x00b97d9c",
+              "site": "0x00b97dc0",
               "word": "0xebfdce1c",
               "reading": "first reading from the bytes: r8 = the function's r1, kept across calls (commands reply_lens_drive)"
             },
             {
-              "site": "0x00b9a930",
+              "site": "0x00b9a954",
               "word": "0xebff3806",
               "reading": "first reading from the bytes: the return value of Services::shared, tested nonzero (focus_measurement_round acquisition)"
             },
             {
-              "site": "0x00ba7ebc",
+              "site": "0x00ba7ee0",
               "word": "0x1bfd426c",
               "reading": "first reading from the bytes: the return value of Services::shared, a services-table lookup, tested nonzero (live_profile notice_owner)"
             },
             {
-              "site": "0x00ba956c",
+              "site": "0x00ba9590",
               "word": "0xebfd3cc0",
               "reading": "first reading from the bytes: 0x00740404, or 0x0074046c when its r1 is nonzero: a conditional orr the walk does not split (root controller_layers)",
               "targets": [
@@ -6400,12 +6400,12 @@
               ]
             },
             {
-              "site": "0x00baf8c0",
+              "site": "0x00baf8e4",
               "word": "0xebfd6f96",
               "reading": "first reading from the bytes: r9 = the function's r2, kept across calls (root_ports reply)"
             },
             {
-              "site": "0x00bb0584",
+              "site": "0x00bb05a8",
               "word": "0xe12fff10",
               "reading": "first reading from the bytes: the shared tail transfer of Effects::emit's arms, each loading its own literal: 0x01051fb4 or 0x01050f8c (also plus 24), 0x0075e6c4, 0x00ef9b18, 0x010546d0 (also plus 16), 0x0076d8f8 (also plus 88) and 0x00fea418 plus 16, with c1_entered between the choice and the transfer (controller_lifecycle Effects::emit)",
               "targets": [
@@ -6422,7 +6422,7 @@
                 "0x010546e0"
               ],
               "base_sites": [
-                "0x00bb91e8"
+                "0x00bb920c"
               ]
             }
           ]

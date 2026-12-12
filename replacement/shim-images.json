@@ -2419,11 +2419,13 @@
         "xm1_loading_receive_message",
         "xm1_loading_region",
         "xm1_loading_register_completion",
+        "xm1_loading_release_task",
         "xm1_loading_section3",
         "xm1_loading_segment",
         "xm1_loading_selected",
         "xm1_loading_send_message",
         "xm1_loading_signal_reserved",
+        "xm1_loading_sleep",
         "xm1_loading_take",
         "xm1_loading_wait_reserved",
         "xm1_lower_read_clean_invalidate",
@@ -2459,7 +2461,7 @@
         "xm1_stock_61df44",
         "xm1_stock_635944"
       ],
-      "expected_sha256": "6e511a6f12f96e78015745592a83d86be69f1aacf64f5e6dc587201de35aeaad",
+      "expected_sha256": "23dc000796202253d701c41a765702aaed52b7f4db702fe50e0fc2543aede985",
       "variant_of": "//replacement/saclac:saclac-image"
     },
     {
@@ -2640,11 +2642,13 @@
         "xm1_loading_receive_message",
         "xm1_loading_region",
         "xm1_loading_register_completion",
+        "xm1_loading_release_task",
         "xm1_loading_section3",
         "xm1_loading_segment",
         "xm1_loading_selected",
         "xm1_loading_send_message",
         "xm1_loading_signal_reserved",
+        "xm1_loading_sleep",
         "xm1_loading_take",
         "xm1_loading_wait_reserved",
         "xm1_lower_read_clean_invalidate",
@@ -2680,7 +2684,7 @@
         "xm1_stock_61df44",
         "xm1_stock_635944"
       ],
-      "expected_sha256": "71edd512648deef6730c22a5f3d7831b54f24ec328173b2dcebb1ce889f4aa38",
+      "expected_sha256": "4ff9f9907944c04ff1960a746c0204a7674ed9e4252719d17093bfc95478bea6",
       "variant_of": "//replacement/saclac:saclac-image"
     },
     {
