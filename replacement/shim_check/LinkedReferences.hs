@@ -4,6 +4,7 @@ module LinkedReferences
   , SiteException (..)
   , allocatedAddress
   , ownExtent
+  , resolvedTargets
   , Linked (..)
   , Dispatcher (..)
   , DispatcherKind (..)
@@ -64,11 +65,23 @@ data Words = WordsIn Int | FixedWords Int deriving (Eq, Show)
 -- | A dispatcher call the walk cannot judge, declared at its site and bound to the call's
 -- instruction word, with a stated reading of where its target comes from. A site of an
 -- owned-target dispatcher may name the in-image words its target is loaded from (`exceptionTable`):
--- each must lie in the image's read-only data and hold the start of one of its functions.
-data SiteException = SiteException {exceptionSite :: Word32, exceptionWord :: Word32, exceptionReading :: String, exceptionTable :: [Word32]}
+-- each must lie in the image's read-only data and hold the start of one of its functions. A site of a
+-- constant-target dispatcher may name its target set (`exceptionTargets`): the set holds every constant
+-- the walk sees at the site, each member is a verified stock entry (the catalog judges that), and the
+-- members are then the call's resolved targets.
+data SiteException = SiteException {exceptionSite :: Word32, exceptionWord :: Word32, exceptionReading :: String, exceptionTable :: [Word32], exceptionTargets :: [Word32]}
   deriving (Eq, Show)
 
-data Outcome = Resolved [Word32] | Forwarded | FromProvenance | KernelInternal | Excepted String | Refused String deriving (Eq, Show)
+-- | `Excepted reading targets`: a call its site exception takes, with the exception's target set (empty when it
+-- declares none).
+data Outcome = Resolved [Word32] | Forwarded | FromProvenance | KernelInternal | Excepted String [Word32] | Refused String deriving (Eq, Show)
+
+-- | The targets a call resolves to: the exact constants it carries, or its site exception's target set.
+resolvedTargets :: Outcome -> [Word32]
+resolvedTargets outcome = case outcome of
+  Resolved targets -> targets
+  Excepted _ targets -> targets
+  _ -> []
 
 -- | A call to a declared dispatcher: its site, caller, dispatcher, outcome and the distinct values
 -- its target register holds there on the paths the walk follows (Nothing: unknown).
@@ -85,8 +98,9 @@ data DispatchCall = DispatchCall {callSite :: Word32, callCaller :: String, call
 -- derived; and the refusals: a refused call, a call the walk never reached, a declared dispatcher
 -- the image does not define, a constant- or owned-target dispatcher stock can reach, a parameter
 -- provenance naming no exported entry, a stock-table provenance inside the image, a declared table
--- word outside the image's read-only data or not one of its functions, and any difference between
--- the discovered and declared sets.
+-- word outside the image's read-only data or not one of its functions, a target set at a site that is
+-- not a constant-target dispatcher's or missing a constant the walk sees there, and any difference
+-- between the discovered and declared sets.
 data Dispatch = Dispatch {dispatchCalls :: [DispatchCall], dispatchDiscovered :: [(String, Int)], dispatchOpaque :: [(Word32, String)], dispatchUntraced :: [String], dispatchRefusals :: [String]}
   deriving (Eq, Show)
 
@@ -126,9 +140,9 @@ slotBase = 0x1000000
 isSlot :: A.Reg -> Bool
 isSlot (A.Reg n) = n >= slotBase `div` 2
 
--- | An image's references: every target (relocations, direct branches, walked transfers and the constants calls to
--- declared dispatchers carry); the transfer targets among them (branch relocations, direct branches, walked
--- transfers and dispatcher constants); the constant-target dispatchers' targets; and the dispatcher analysis.
+-- | An image's references: every target (relocations, direct branches, walked transfers and the targets calls to
+-- declared dispatchers resolve to); the transfer targets among them (branch relocations, direct branches, walked
+-- transfers and dispatcher targets); the constant-target dispatchers' targets; and the dispatcher analysis.
 data Linked = Linked {linkedTargets :: S.Set Word32, linkedTransfers :: S.Set Word32, linkedConstantTargets :: S.Set Word32, linkedDispatch :: Dispatch}
   deriving (Eq, Show)
 
@@ -141,7 +155,7 @@ linkedReferences dispatchers exceptions elf = do
     [] -> pure (Linked (S.union references constants) (S.union transfers constants) (resolved dispatchers dispatch (== ConstantTarget)) dispatch)
     refusals -> Left ("dispatcher analysis: " ++ unwords refusals)
 
--- | The reference targets with every constant a call to a declared dispatcher carries, whether or not
+-- | The reference targets with every target a call to a declared dispatcher resolves to, whether or not
 -- the analysis refuses.
 referenceSet :: [Dispatcher] -> [SiteException] -> E.Elf -> Either String (S.Set Word32)
 referenceSet dispatchers exceptions elf = do
@@ -149,7 +163,7 @@ referenceSet dispatchers exceptions elf = do
   pure (S.union references (resolved dispatchers dispatch (const True)))
 
 resolved :: [Dispatcher] -> Dispatch -> (DispatcherKind -> Bool) -> S.Set Word32
-resolved dispatchers dispatch kinds = S.fromList (concat [targets | call <- dispatchCalls dispatch, Resolved targets <- [callOutcome call], any (\d -> dispatcherSymbol d == callDispatcher call && kinds (dispatcherKind d)) dispatchers])
+resolved dispatchers dispatch kinds = S.fromList (concat [resolvedTargets (callOutcome call) | call <- dispatchCalls dispatch, any (\d -> dispatcherSymbol d == callDispatcher call && kinds (dispatcherKind d)) dispatchers])
 
 dispatchAnalysis :: [Dispatcher] -> [SiteException] -> E.Elf -> Either String Dispatch
 dispatchAnalysis dispatchers exceptions elf = (\(_,_,dispatch) -> dispatch) <$> analyse dispatchers exceptions elf
@@ -413,7 +427,7 @@ analyse dispatchers exceptions elf = do
     -- A declared site exception takes a call the rules refuse while the site still holds its word.
     exceptionAt = M.fromList [(exceptionSite exception,exception) | exception <- exceptions]
     except site outcome = case (outcome,M.lookup site exceptionAt) of
-      (Refused _,Just exception) | M.lookup site code == Just (exceptionWord exception) -> Excepted (exceptionReading exception)
+      (Refused _,Just exception) | M.lookup site code == Just (exceptionWord exception) -> Excepted (exceptionReading exception) (exceptionTargets exception)
       _ -> outcome
     judge taken caller dispatcher helds = case dispatcherKind dispatcher of
       _ | all (forwarded caller) helds -> Forwarded
@@ -479,9 +493,9 @@ analyse dispatchers exceptions elf = do
           Nothing -> Nothing
     traced calls =
       let wordCounts = counts calls
-          wordsOf call = case (callOutcome call,M.lookup (callDispatcher call) wordCounts) of
-            (Resolved _,Just (FixedWords count)) -> Just [count]
-            (Resolved _,Just (WordsIn register)) -> map fromIntegral <$> exactSet (map (!! register) (callRegisters call))
+          wordsOf call = case (resolvedTargets (callOutcome call),M.lookup (callDispatcher call) wordCounts) of
+            (_ : _,Just (FixedWords count)) -> Just [count]
+            (_ : _,Just (WordsIn register)) -> map fromIntegral <$> exactSet (map (!! register) (callRegisters call))
             _ -> Nothing
        in ([call {callWords = wordsOf call} | call <- calls],sort [dispatcherSymbol dispatcher | (dispatcher,_) <- declared, M.notMember (dispatcherSymbol dispatcher) wordCounts])
     -- Every direct branch to a declared dispatcher must have been reached by the walk.
@@ -501,8 +515,11 @@ analyse dispatchers exceptions elf = do
       | null dispatchers && null exceptions = []
       | otherwise =
           ["refused-call:" ++ hex (callSite call) ++ ":" ++ callCaller call ++ "->" ++ callDispatcher call ++ ":" ++ why | call <- calls, Refused why <- [callOutcome call]]
-          ++ ["unused-site-exception:" ++ hex (exceptionSite exception) | exception <- exceptions, exceptionSite exception `notElem` [callSite call | call <- calls, Excepted _ <- [callOutcome call]]]
-          ++ ["table-site-not-owned-target:" ++ hex (exceptionSite exception) | exception <- exceptions, not (null (exceptionTable exception)), any (\call -> callSite call == exceptionSite exception && fmap dispatcherKind (lookup (callDispatcher call) [(dispatcherSymbol d,d) | d <- dispatchers]) /= Just OwnedTarget) calls]
+          ++ ["unused-site-exception:" ++ hex (exceptionSite exception) | exception <- exceptions, exceptionSite exception `notElem` [callSite call | call <- calls, Excepted _ _ <- [callOutcome call]]]
+          ++ ["table-site-not-owned-target:" ++ hex (exceptionSite exception) | exception <- exceptions, not (null (exceptionTable exception)), any (\call -> callSite call == exceptionSite exception && kindOf call /= Just OwnedTarget) calls]
+          ++ ["target-set-not-constant-target:" ++ hex (exceptionSite exception) | exception <- exceptions, not (null (exceptionTargets exception)), any (\call -> callSite call == exceptionSite exception && kindOf call /= Just ConstantTarget) calls]
+          ++ ["target-set-missing:" ++ hex (exceptionSite exception) ++ ":" ++ unwords (map hex missing) | exception <- exceptions, not (null (exceptionTargets exception))
+             , let missing = sort (nub [constant | call <- calls, callSite call == exceptionSite exception, Just (Known constant _) <- callValues call, constant `notElem` exceptionTargets exception]), not (null missing)]
           ++ ["table-outside-image:" ++ hex address | exception <- exceptions, address <- exceptionTable exception, not (isJust (tableEntry address))]
           ++ ["unreached-call:" ++ hex site | site <- staticSites, site `notElem` map callSite calls]
           ++ ["undefined-dispatcher:" ++ dispatcherSymbol dispatcher | dispatcher <- dispatchers, not (M.member (dispatcherSymbol dispatcher) addresses)]
@@ -511,6 +528,7 @@ analyse dispatchers exceptions elf = do
           ++ ["image-table-provenance:" ++ hex table | dispatcher <- dispatchers, CallbackTarget provenances <- [dispatcherKind dispatcher], StockTable table _ <- provenances, allocatedAddress elf table]
           ++ ["undeclared-dispatcher:" ++ name ++ ":r" ++ show register | (name,register) <- discovered, (name,register) `notElem` declaredSet]
           ++ ["undiscovered-dispatcher:" ++ name ++ ":r" ++ show register | (name,register) <- declaredSet, (name,register) `notElem` discovered]
+    kindOf call = dispatcherKind <$> lookup (callDispatcher call) [(dispatcherSymbol d,d) | d <- dispatchers]
     -- Constant- and owned-target dispatchers are judged at every call, so no call may escape the walk:
     -- stock cannot enter them and owned code cannot call them through a taken address.
     closedKind ConstantTarget = True
@@ -521,9 +539,11 @@ allocatedAddress :: E.Elf -> Word32 -> Bool
 allocatedAddress elf address = any contains (E.elfSections elf)
   where contains section = E.sectionAllocated section && E.sectionAddress section <= address && toInteger address < toInteger (E.sectionAddress section) + toInteger (E.sectionSize section)
 
--- | The image's own extent: from its lowest load segment's address to its highest one's end, inclusive of the end, so
--- the image's own base and end labels are not stock for it.
+-- | The image's own extent: its allocated sections, the bytes it supplies, and a section's end where the image defines a
+-- label there (its own end label is not stock for it). A gap between two sections is stock even where a load segment
+-- spans it, and so is an unlabelled address after a section.
 ownExtent :: E.Elf -> Word32 -> Bool
-ownExtent elf address = case [(toInteger (E.segmentAddress segment),toInteger (E.segmentAddress segment) + toInteger (E.segmentMemorySize segment)) | segment <- E.elfSegments elf, E.loadSegment segment] of
-  [] -> False
-  extents -> minimum (map fst extents) <= toInteger address && toInteger address <= maximum (map snd extents)
+ownExtent elf address = allocatedAddress elf address || any ending (E.elfSections elf) && labelled
+  where
+    ending section = E.sectionAllocated section && toInteger (E.sectionAddress section) + toInteger (E.sectionSize section) == toInteger address
+    labelled = any (\symbol -> E.symbolValue symbol == address && E.symbolSection symbol `notElem` [E.Undefined,E.Absolute]) (E.elfSymbols elf)

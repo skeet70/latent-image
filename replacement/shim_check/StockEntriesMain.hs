@@ -61,10 +61,13 @@ main = do
     elf <- either H.failH pure (E.parseElf bytes)
     let mine = [evidence | evidence <- evidences, evidenceImage evidence == Just (imageId image)]
     set <- either H.failH pure (LinkedReferences.referenceSet (concatMap evidenceDispatchers mine) (concatMap evidenceSiteExceptions mine) elf)
-    pure (S.filter (\address -> not (LinkedReferences.allocatedAddress elf address || LinkedReferences.ownExtent elf address)) set)) manifest
+    pure (S.filter (not . LinkedReferences.ownExtent elf) set)) manifest
   let declared = S.fromList [address | evidence <- evidences, GuestAddress address <- evidenceTargets evidence]
       excepted = S.fromList (concatMap exceptionAddresses exceptions)
-      candidates = S.toList (S.filter (\a -> code a && not (S.member a excepted)) (S.union referenced declared))
+      -- A code exception's own address is no entry candidate; a guard continuation's site stays one, its word
+      -- recorded with the address's.
+      own = S.fromList (map exceptionAddress exceptions)
+      candidates = S.toList (S.filter (\a -> code a && not (S.member a own)) (S.union referenced declared))
       judged = [(address,entry address) | address <- candidates]
       entry address = case [r | r <- ranges, start r <= address, address < start r + size r] of
         r : _ | start r /= address -> Left ("not the start of " ++ name r ++ " at " ++ hexWord (start r))

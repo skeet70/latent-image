@@ -68,6 +68,10 @@ done
 guards=lock; [[ $suffix == -c1-guard-issuers ]] && guards=issuers
 "$(pick guard-check)" "$B/lz/fflzd" "$O/candidate.DAT" "$image.elf" "$A/lz/id4-0061c400.bin" "$guards" \
   "$XM1_RUN_RESULT/guards.json" > "$XM1_RUN_RESULT/guards.txt"
+# The bank's segment gaps hold stock in the staged DAT, as the shim gate's own extent assumes
+# (`replacement/shim_check:staged-gaps`).
+"$(pick staged-gaps)" "$B/lz/fflzd" "$O/candidate.DAT" "$image.elf" "$A/lz/id4-0061c400.bin" "$A/lz/id5-00bf1a00.bin" \
+  "$XM1_RUN_RESULT/staged-gaps.json" > "$XM1_RUN_RESULT/staged-gaps.txt"
 cp "$image.elf" "$image.symbols" "$image.bin" "$image.disasm" "$sections" "$first.bin" "$first.symbols" "$O/"
 cp "$O/candidate.DAT.json" "$O/saclac-contract.json" "$O/platform/bank-entries.json" "$XM1_RUN_RESULT/"
 (cd "$O" && sha256sum candidate.DAT fixed-body.bin publications.json saclac-contract.json "saclac-image$suffix.elf" \

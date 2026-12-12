@@ -6,7 +6,7 @@ A removal requires established caller closure, direct owned API use and a qualif
 
 ## Linked compositions
 
-The range rule (every stock code address an image references is a verified stock entry or a declared exception, and every other transfer out of it enters another image of the manifest) refuses the images marked enforced; on the rest the gate reports what it finds. An image is not considered for a camera run unless the range rule is enforced on it.
+The range rule (every stock code address an image references is a verified stock entry or a declared exception, and every other transfer out of it enters another image of the manifest) refuses the images marked enforced; on the rest the gate reports what it finds. An image owns its allocated sections, the bytes the composition writes, and a section's end only where the image itself defines a non-absolute label there: a gap between its sections stays stock even where a load segment spans it, and the address after its bytes is not its own. An image is not considered for a camera run unless the range rule is enforced on it.
 
 | Image | Classification | Owning units | Bound families | Range rule |
 | --- | --- | --- | --- | --- |

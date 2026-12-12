@@ -242,6 +242,26 @@ haskell_binary(
     ],
 )
 
+# The own extent against a staged DAT: every gap word of a linked image's load segments holds the stock word there
+# (`replacement/saclac/stage-c1.sh` runs it on each C1 image).
+haskell_binary(
+    name = "staged-gaps",
+    srcs = ["StagedGapsMain.hs"],
+    main_file = "StagedGapsMain.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":shim-catalog",
+        "//host/firmware:bank-allowlist",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:directory",
+        "//host:filepath",
+        "//host:host-support",
+        "//host:update-container",
+    ],
+)
+
 haskell_test(
     name = "shim-check-tests",
     srcs = ["ShimCheckTests.hs"],

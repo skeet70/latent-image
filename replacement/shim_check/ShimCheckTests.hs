@@ -289,7 +289,7 @@ main = H.withTemporary "shim-check-behavior" $ \root -> do
   let excepting word = do
         let elfBytes = fixtureWithSymbols (constantCall 0xe59d0000 0x2000) constantSymbols
         B.writeFile (root </> "fixture.elf") elfBytes
-        run (withRow row {rowEvidence = [evidence,retained {evidenceSymbols = [SymbolName "xm1_fixture"],evidenceTargets = [],evidenceDispatchers = constantTarget,evidenceSiteExceptions = [D.SiteException 0x100c word "a word read from the stack" []]}]}) (Manifest [image {imageExpected = Just (digestBytes elfBytes)}] [])
+        run (withRow row {rowEvidence = [evidence,retained {evidenceSymbols = [SymbolName "xm1_fixture"],evidenceTargets = [],evidenceDispatchers = constantTarget,evidenceSiteExceptions = [D.SiteException 0x100c word "a word read from the stack" [] []]}]}) (Manifest [image {imageExpected = Just (digestBytes elfBytes)}] [])
   excepted <- excepting (branch True 0x100c 0x1000)
   unless (isRight excepted) (H.failH ("a declared site exception bound to its word should be admitted: " ++ show excepted))
   expectDispatch UnboundSeam "refused-call:0x0000100c" (excepting 0xe1a00000)
@@ -356,6 +356,23 @@ main = H.withTemporary "shim-check-behavior" $ \root -> do
   variants <- run (withRow row {rowEvidence = [evidence,calling (imageId image) 0x2000,evidence {evidenceImage = Just (imageId variantImage)},calling (imageId variantImage) 0x3000]}) (Manifest [image {imageExpected = Just (digestBytes baseBytes)},variantImage] [])
   let variantLine = C.unpack (L.toStrict (encode (report variants)))
   unless (all (`isInfixOf` variantLine) ["\"adds\":[\"0x00003000\"]","\"drops\":[\"0x00002000\"]","\"base\":\"//fixture:image\""]) (H.failH ("a variant's added and dropped targets are reported against its base: " ++ variantLine))
+  -- A target-set site exception: cmp r1, #0; beq; ldr r0, =0x2000 | ldr r0, [sp]; bl. The walk sees 0x2000 on one
+  -- path and an unknown on the other, so the call is refused; the set {0x2000, 0x3000} holds the constant, its
+  -- members are verified stock entries, and they are the call's targets, which the rows must declare.
+  writeEntries root [(0x2000,0x4000)] [(0x2000,4),(0x3000,4)] []
+  let partialPaths = [0xe12fff10,0xe92d4010,0xe3510000,0x0a000001,0xe59f0010,0xea000000,0xe59d0000,branch True 0x101c 0x1000,0xe8bd8010,0xe1a00000,0x2000,0x3000]
+      targetSet declarations members targets = do
+        let elfBytes = fixtureWithSymbols partialPaths twoPathSymbols
+            exception = D.SiteException 0x101c (branch True 0x101c 0x1000) "r0 is 0x2000 or a word the caller's caller left" [] members
+        B.writeFile (root </> "fixture.elf") elfBytes
+        run (withRow row {rowEvidence = [evidence,retained {evidenceSymbols = [SymbolName "xm1_fixture"],evidenceTargets = map GuestAddress targets,evidenceDispatchers = declarations,evidenceSiteExceptions = [exception]}]}) (Manifest [image {imageExpected = Just (digestBytes elfBytes)}] [])
+  setAdmitted <- targetSet constantTarget [0x2000,0x3000] [0x2000,0x3000]
+  unless (isRight setAdmitted) (H.failH ("a target set holding the walk's constants, each a verified entry, should be admitted: " ++ show setAdmitted))
+  expectDispatch UnexpectedImport "12288" (targetSet constantTarget [0x2000,0x3000] [0x2000])
+  expectDispatch UnboundSeam "target-set-missing:0x0000101c:0x00002000" (targetSet constantTarget [0x3000] [0x3000])
+  expectDispatch UnboundSeam "target-set-not-constant-target:0x0000101c" (targetSet [D.Dispatcher dispatchSymbol 0 D.OwnedTarget Nothing] [0x2000,0x3000] [0x2000,0x3000])
+  writeEntries root [(0x2000,0x4000)] [(0x2000,4)] []
+  expectDispatch UnverifiedStockEntry "site exception target set" (targetSet constantTarget [0x2000,0x3000] [0x2000,0x3000])
   putStrLn "shim checker behavioral admission and refusal cases passed"
 
 refusalCode :: Either Refusal a -> Maybe ErrorCode
