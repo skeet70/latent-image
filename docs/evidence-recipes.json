@@ -11919,5 +11919,25 @@
       {"name":"emulator_d","path":"private-data/scratch/OutputEdge/runs/20261211T082902Z-body-b-lw1r-facts/result/facts.json","pointer":["lens_cells","emulator","0x0094f8bc_bit24"]},
       {"name":"emulator_row","path":"private-data/scratch/OutputEdge/runs/20261211T082902Z-body-b-lw1r-facts/result/facts.json","pointer":["lens_cells","emulator","0x00828230"]}
     ]
+  },
+  {
+    "id": "E-XM1-LOADER-COMPLETION-REGISTRATION-150",
+    "camera_state_change": "none",
+    "claim": "On a no-lens emulator boot of the fixed bank, executable-loader command 7 registered stock lens data completion once, at the linked call {{register_site}}, with kind {{kind}} and release callback {{callback}}. The matching wait entry was observed and the caller resumed after release on the registration's stack page {{page}}. The old no-argument declaration passed unrelated register values instead of the stock arguments.",
+    "scope": "X-M1 1.50, fixed base ELF {{elf}}, v4 d400k from SD handoff through idle. The boot contained an unrelated kind-0 lens-data registration with a different caller and callback.",
+    "notes": "This receipt lacks a per-caller entry timestamp for the shared wait and does not establish wait-before-release ordering by itself. It is not timing equivalence, combined C1 qualification, or hardware evidence. The audit did not qualify command 2–5 priority handling or omitted stock tracing.",
+    "artifacts": [
+      "private-data/scratch/RegisterFix/runs/20261212T072321Z-lp-v4d400k-fixed-idle/result/inputs.sha256",
+      "private-data/scratch/RegisterFix/runs/20261212T084022Z-landing-gate-final/result/elf.sha256"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/RegisterFix/runs/20261212T035808Z-stage-final/result/default-saclac-contract.json","pointer":["canonical_dat_sha256"]},
+      {"name":"elf","path":"private-data/scratch/RegisterFix/runs/20261212T035808Z-stage-final/result/default-saclac-contract.json","pointer":["linked_elf_sha256"],"expected":"66c7c561cd3ee9de7ebbc40f9452dc2b4c404927656ee6b0d42397c1329ff0c7"},
+      {"name":"register_site","path":"private-data/scratch/RegisterFix/runs/20261212T072321Z-lp-v4d400k-fixed-idle/result/route5.json","pointer":["register_call_site"]},
+      {"name":"kind","path":"private-data/scratch/RegisterFix/runs/20261212T072321Z-lp-v4d400k-fixed-idle/result/route5.json","pointer":["registrations","0","r0"],"expected":"0x00000000"},
+      {"name":"callback","path":"private-data/scratch/RegisterFix/runs/20261212T072321Z-lp-v4d400k-fixed-idle/result/route5.json","pointer":["registrations","0","r1"],"expected":"0x0073b378"},
+      {"name":"page","path":"private-data/scratch/RegisterFix/runs/20261212T072321Z-lp-v4d400k-fixed-idle/result/route5.json","pointer":["registrations","0","sp_page"]},
+      {"name":"pass","path":"private-data/scratch/RegisterFix/runs/20261212T072321Z-lp-v4d400k-fixed-idle/result/route5.json","pointer":["pass"],"expected":true}
+    ]
   }
 ]
