@@ -156,6 +156,7 @@ layout_files(
         "//replacement/fixed_image:check-fixed-image",
         "//replacement/file_service:file-service-stage",
         "//replacement/persistence_check:guard-check",
+        "//replacement/shim_check:staged-gaps",
         ":engine-stack-gate",
         ":render-unit-stack",
     ],
