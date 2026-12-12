@@ -13,7 +13,7 @@
 -- issuer rows published and every other row at its stock word. Every linked refuser must use no
 -- more caller stack than its stock function. A refuser that transfers into stock continues into the
 -- function it guards: each such transfer must be a declared continuation (`continuingGuards`),
--- checked by `continuation` against image 4. A refusing guard (`refusingGuards`) has none: its
+-- checked by `continuation` against image 4. A linked refusing guard (`refusingGuards`) has none: its
 -- entry word and every stock word its refusal rests on are pinned, and no transfer in the linked
 -- image reaches its entry plus four. Its stack row names the stock task the trampoline runs on:
 -- that task's stock stack (its create and call words pinned), the frames of the stock path to the
@@ -93,7 +93,7 @@ row elf stock staged mode (address, function, name, required) =
   declared = [c | refuser /= Nothing, c <- continuingGuards, continuationRefuser c == name]
   continuations = map (continuation elf stock address transfers') declared
   undeclared = [target | (target, _) <- transfers', target `notElem` map continuationTarget declared]
-  refusing = fmap (refusingCheck elf stock refuserBytes) (lookup name [(refusingRefuser g, g) | g <- refusingGuards])
+  refusing = refusingCheck elf stock refuserBytes <$> (refuser *> lookup name [(refusingRefuser g, g) | g <- refusingGuards])
   ok = placed && stackOk && null undeclared && all fst continuations && maybe True fst refusing
 
 -- | A refusing guard: its entry's stock word and each pinned word as declared, no direct branch or
