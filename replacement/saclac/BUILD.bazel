@@ -197,6 +197,12 @@ layout_files(
     srcs = [":saclac-census-sites-c1", ":saclac-interface-compare"],
 )
 
+layout_files(
+    name = "c1-lens-detect-root-compare",
+    layout = "c1",
+    srcs = [":saclac-census-sites-c1-lens-detect", ":saclac-interface-compare"],
+)
+
 haskell_binary(
     name = "bank-contents",
     srcs = ["BankContentsMain.hs"],
@@ -587,6 +593,21 @@ genrule(
     srcs = ["//emulation:saclac-census-sites", "payload-fields.json", "//replacement/rtos_platform:carriers.json"] + _C1_CENSUS_IMAGE_FILES,
     outs = ["saclac-census-sites-c1.json"],
     cmd = "$(location :saclac-extents) census-sites $(location //emulation:saclac-census-sites) $(location payload-fields.json) $@ $(location //replacement/rtos_platform:carriers.json) " + " ".join(["$(location " + label + ")" for label in _C1_CENSUS_IMAGE_FILES]),
+    tools = [":saclac-extents"],
+    target_compatible_with = layout_compatible("c1"),
+)
+
+_C1_LENS_DETECT_CENSUS_IMAGE_FILES = [
+    ":saclac-image" + variant + suffix
+    for variant in ["-c1-lens-detect", "-c1-lens-detect-wrong-driver-store"]
+    for suffix in [".elf", ".bin", ".symbols", ".disasm", ".sections"]
+]
+
+genrule(
+    name = "saclac-census-sites-c1-lens-detect",
+    srcs = ["//emulation:saclac-census-sites", "payload-fields.json", "//replacement/rtos_platform:carriers.json"] + _C1_LENS_DETECT_CENSUS_IMAGE_FILES,
+    outs = ["saclac-census-sites-c1-lens-detect.json"],
+    cmd = "$(location :saclac-extents) census-sites $(location //emulation:saclac-census-sites) $(location payload-fields.json) $@ $(location //replacement/rtos_platform:carriers.json) " + " ".join(["$(location " + label + ")" for label in _C1_LENS_DETECT_CENSUS_IMAGE_FILES]),
     tools = [":saclac-extents"],
     target_compatible_with = layout_compatible("c1"),
 )

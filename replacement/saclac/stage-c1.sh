@@ -1,18 +1,15 @@
 #!/usr/bin/env bash
-# stage-c1.sh SUFFIX: stages saclac-image$SUFFIX (-c1, its completeness control -c1-control,
-# -c1-lens-detect, the issuer-only persistence-lock control -c1-guard-issuers, the mechanism controls
-# -c1-fifo-forced and -c1-lens-link-forced, the Root judge's control -c1-wrong-driver-store or the
-# terminal-event controls -c1-panic-task, -c1-panic-handler, -c1-panic-core1-task, -c1-fault,
-# -c1-halt-task1 and -c1-panic-sleep) as the
-# base bank is staged (stage-saclac, stage-platform with its own loader pair, stage-fixed-image),
-# using the stagers and first stage `//replacement/saclac:c1-stage-inputs` builds under the c1
-# layout, after the base bank's stack gates over the C1 image (bank entries in bank-stack.txt;
-# the menu engine and task 1 in stack-gates.txt; task 43 runs in c1-task43-gate.sh). Run from the
-# checkout root under run-output exec (c1-restage.sh does, then swaps the set in); the staged files
-# are kept as inputs/c1$SUFFIX.next and the receipts written to $XM1_RUN_RESULT.
+# stage-c1.sh SUFFIX runs the stage stack and guard checks. C1_STAGE_SET keeps inputs/SET/c1$SUFFIX;
+# without it, c1-restage.sh promotes inputs/c1$SUFFIX.next after the separate task-43 gate.
 set -euo pipefail
-suffix=${1:?usage: stage-c1.sh -c1|-c1-control|-c1-lens-detect|-c1-guard-issuers|-c1-wrong-driver-store|-c1-fifo-forced|-c1-lens-link-forced|-c1-panic-task|-c1-panic-handler|-c1-panic-core1-task|-c1-fault|-c1-halt-task1|-c1-panic-sleep}
+suffix=${1:?usage: stage-c1.sh SUFFIX}
 : "${XM1_RUN_WORK:?run under run-output exec}" "${XM1_RUN_RESULT:?run under run-output exec}"
+set_name=${C1_STAGE_SET:-}
+stage=c1$suffix.next
+if [[ -n $set_name ]]; then
+  [[ $set_name =~ ^[a-z][a-z0-9-]+$ ]] || { printf 'invalid C1_STAGE_SET: %s\n' "$set_name" >&2; exit 2; }
+  stage=$set_name/c1$suffix
+fi
 export TMPDIR="$XM1_RUN_WORK"
 host-build build --lockfile_mode=error //host/firmware:build-first-stage //host/firmware:rebuild-update //lz:lz-encode //lz:fflzd \
   //replacement/saclac:c1-stage-inputs > "$XM1_RUN_RESULT/build.log" 2>&1
@@ -27,7 +24,7 @@ B=bazel-bin
 A=private-data/analysis/x-m1-1.50
 F=private-data/firmware/x-m1-1.50/FWUP0002.DAT
 CARRIERS=replacement/rtos_platform/carriers.json
-O=$XM1_RUN_WORK/c1$suffix.next
+O=$XM1_RUN_WORK/$stage
 image=$(pick "saclac-image$suffix.elf"); image=${image%.elf}
 sections=$(pick "saclac-image$suffix.sections")
 first=$(pick first-stage-fixed-image.bin); first=${first%.bin}
@@ -79,12 +76,12 @@ guards=lock; [[ $suffix == -c1-guard-issuers ]] && guards=issuers
   "$XM1_RUN_RESULT/staged-gaps.json" > "$XM1_RUN_RESULT/staged-gaps.txt"
 cp "$image.elf" "$image.symbols" "$image.bin" "$image.disasm" "$sections" "$first.bin" "$first.symbols" "$O/"
 cp "$O/candidate.DAT.json" "$O/saclac-contract.json" "$O/platform/bank-entries.json" "$XM1_RUN_RESULT/"
-(cd "$O" && sha256sum candidate.DAT fixed-body.bin publications.json saclac-contract.json "saclac-image$suffix.elf" \
-  "saclac-image$suffix.symbols" platform/candidate.DAT platform/bank-entries.json platform/protected-fetch-words.json) \
+(cd "$O" && sha256sum candidate.DAT candidate.DAT.json fixed-body.bin publications.json saclac-contract.json "saclac-image$suffix.elf" \
+  "saclac-image$suffix.symbols" "saclac-image$suffix.disasm" platform/candidate.DAT platform/bank-entries.json platform/protected-fetch-words.json) \
   > "$XM1_RUN_RESULT/identities.sha256"
 git rev-parse HEAD > "$XM1_RUN_RESULT/head"
-# `run-output keep` moves the set to inputs/c1$SUFFIX.next when the run closes; c1-restage.sh swaps
-# it in for inputs/c1$SUFFIX once this run and the image's task-43 gate have passed.
-inputs=$(dirname "$(dirname "$(dirname "$XM1_RUN_RESULT")")")/inputs
-rm -rf "$inputs/c1$suffix.next"
+if [[ -z $set_name ]]; then
+  inputs=$(dirname "$(dirname "$(dirname "$XM1_RUN_RESULT")")")/inputs
+  rm -rf "$inputs/$stage"
+fi
 run-output keep "$O"
