@@ -29,6 +29,8 @@ import System.FilePath ((</>), addTrailingPathSeparator, isAbsolute, takeDirecto
 newtype Address = Address Word32 deriving (Eq, Ord)
 newtype Token = Token B.ByteString
 
+data ChargerPolicy = StockCharger | RefuseCharge FilePath
+
 data Lane = LaneA | LaneB
 
 data Span = Span Address Int
@@ -103,6 +105,13 @@ laneBytes lane = rowBytes * (1 + laneRows lane)
 
 identityPrefix :: B.ByteString
 identityPrefix = "XM1SDDSP" <> U.putWord32 1 <> U.putWord32 1
+
+chargerRole :: ChargerPolicy -> Word32
+chargerRole StockCharger = 1
+chargerRole (RefuseCharge _) = 2
+
+stagedIdentity :: ChargerPolicy -> Token -> B.ByteString
+stagedIdentity policy (Token raw) = B.take 12 identityPrefix <> U.putWord32 (chargerRole policy) <> raw
 
 tokenBytes :: Int
 tokenBytes = 16
@@ -220,9 +229,76 @@ compareImages base changes plain candidate = do
       require (slice at count plain == before && slice at count candidate == after) ("authorized span differs at " ++ addressHex address)
       pure (at + count)
 
-placeToken :: Linked -> Token -> B.ByteString -> B.ByteString
-placeToken linked (Token raw) body = B.take start body <> raw <> B.drop (start + tokenBytes) body
-  where start = offsetFrom bodyBase (spanAddress (linkedIdentity linked)) + B.length identityPrefix
+placeIdentity :: Linked -> B.ByteString -> B.ByteString -> B.ByteString
+placeIdentity linked identity body = B.take start body <> identity <> B.drop (start + rowBytes) body
+  where start = offsetFrom bodyBase (spanAddress (linkedIdentity linked))
+
+chargerEntry :: Address
+chargerEntry = Address 0x6b5b40
+
+chargerRefusal :: Either String [R.Publication]
+chargerRefusal = sequence
+  [ R.publication (addressWord chargerEntry) 0xe92d4830 0xe3a00000
+  , R.publication (addressWord chargerEntry + 4) 0xe28db00c 0xe12fff1e
+  ]
+
+chargerCallers :: [Word32]
+chargerCallers =
+  [ 0x6b5d08, 0x6b5fc0, 0x6b6008, 0x6b609c, 0x6b6130
+  , 0x6b6230, 0x6b6324, 0x6b642c, 0x6b6544, 0x6b659c
+  ]
+
+proveChargerRefusal :: B.ByteString -> Either String [J.Value]
+proveChargerRefusal boot = do
+  let site = addressWord chargerEntry
+      word = U.word32At boot . fromIntegral
+  require (B.length boot >= fromIntegral (maximum chargerCallers + 4)) "charger proof leaves the emitted image"
+  require (map word [site, site + 4] == [0xe3a00000, 0xe12fff1e])
+    "charger entry is not an unconditional zero return through LR"
+  require (word (site + 8) == 0xe24dd018) "charger body after the refusal differs from stock"
+  traverse (\caller -> do
+    let opcode = word caller
+    require (opcode .&. 0xff000000 == 0xeb000000 && E.directBranchTarget caller opcode == Just site)
+      ("stock charger call does not enter the refusal at " ++ U.showHexWord caller)
+    pure (J.object ["bl" .= caller, "target" .= site, "return" .= (caller + 4)])) chargerCallers
+
+noChargeProof :: Linked -> B.ByteString -> B.ByteString -> B.ByteString -> B.ByteString -> Either String J.Value
+noChargeProof linked identity record reference candidate = do
+  let ram = Address 0
+      identityAddress = addressWord (spanAddress (linkedIdentity linked))
+      slot = Span (Address (identityAddress + 12)) 20
+      integrity = Span (Address (addressWord bankBase + 12)) 8
+      replace extent final = Change (spanAddress extent) (readSpan ram extent reference) final
+      replaceWord address value bytes =
+        let at = fromIntegral address in B.take at bytes <> U.putWord32 value <> B.drop (at + 4) bytes
+      site = addressWord chargerEntry
+  require (digest reference == "3b8c5dd49e947d36b8293a20daffa8e8003a6a2d268d63b9bb6c44256c629d82")
+    "no-charge staging requires the pinned unguarded dispatcher FFBOOT"
+  require (B.drop 16 identity /= readSpan ram (Span (Address (identityAddress + 16)) tokenBytes) reference)
+    "no-charge identity reuses the unguarded token"
+  refusal <- chargerRefusal
+  let verify bytes = do
+        callers <- proveChargerRefusal bytes
+        compareImages ram (map publicationChange refusal ++
+          [replace integrity (slice 12 8 record), replace slot (B.drop 12 identity)]) reference bytes
+        pure callers
+      controls =
+        [ ("nonzero-return" :: String, site, 0xe3a00001)
+        , ("displaced-body-reachable", site + 4, 0xe1a00000)
+        , ("effect-before-return", site, 0xe5800000)
+        , ("changed-caller", 0x6b5d08, 0xe1a00000)
+        , ("extra-image4-word", site + 12, 0xe1a00000)
+        ]
+  calls <- verify candidate
+  mapM_ (\(name, address, value) -> case verify (replaceWord address value candidate) of
+    Left _ -> pure ()
+    Right _ -> Left ("no-charge admission accepted control " ++ name)) controls
+  pure (J.object
+    [ "unguarded_ffboot_sha256" .= digest reference
+    , "leaf" .= J.object (spanFields (Span chargerEntry 8) candidate)
+    , "known_direct_callers" .= calls
+    , "adverse_controls" .= [name | (name, _, _) <- controls]
+    ])
 
 stageDat :: I.Tools -> I.ScratchDirectory -> B.ByteString -> B.ByteString -> B.ByteString -> IO B.ByteString
 stageDat tools scratch dat image4 record = do
@@ -290,7 +366,10 @@ outputDirectory work given = do
 
 main :: IO ()
 main = do
-  arguments <- getArgs
+  rawArguments <- getArgs
+  let (policy, arguments) = case reverse rawArguments of
+        reference : "--no-charge" : rest -> (RefuseCharge reference, reverse rest)
+        _ -> (StockCharger, rawArguments)
   case arguments of
     [encoder,rebuild,decoderArg,builderArg,elfPath,binPath,sourceArg,imagePath,loaderAPath,loaderBPath,tokenPath,outArg] -> do
       work <- getEnv "XM1_RUN_WORK" >>= canonicalizePath
@@ -314,12 +393,16 @@ main = do
             (addressWord (spanAddress (linkedLaneA linked))) (addressWord (spanAddress (linkedLaneB linked)))
       _ <- either (H.failH . show) pure (deriveSdProof geometry bin)
       token@(Token rawToken) <- readToken (input tokenPath)
+      let expectedIdentity = stagedIdentity policy token
+      extraPublications <- case policy of
+        StockCharger -> pure []
+        RefuseCharge _ -> liftCheck chargerRefusal
       branch <- liftCheck (branchPublication (linkedEntry linked))
-      let publications = branch : R.reservationPublications
+      let publications = branch : R.reservationPublications ++ extraPublications
           changes = map publicationChange publications
       stagedImage <- liftCheck (R.applyPublications R.Image4 (R.LoadAddress (addressWord image4Base)) publications original)
       liftCheck (compareImages image4Base changes original stagedImage)
-      let body = placeToken linked token bin
+      let body = placeIdentity linked expectedIdentity bin
           buildId = R.crc32 (body <> B.concat [U.putWord32 word | R.Publication _ address before after <- publications, word <- [address,before,after]])
           bounds = R.BodyBounds (addressWord bodyBase) (addressWord (spanEnd (linkedBody linked)))
       record <- liftCheck (R.makeRecord (R.BuildId buildId) bounds (linkedBss linked) body)
@@ -347,9 +430,15 @@ main = do
         H.ensure (readSpan ram (Span modeCell 4) ffboot == U.putWord32 1) "final SD1 preloaded-mode cell is not 1"
         proof <- either (H.failH . show) pure (deriveSdProof geometry carriedBody)
         mutants <- either (H.failH . show) pure (checkSdMutants geometry carriedBody)
-        H.ensure (carriedIdentity == identityPrefix <> rawToken) "final SD1 immutable identity differs"
+        H.ensure (carriedIdentity == expectedIdentity) "final SD1 immutable identity differs"
+        chargeFields <- case policy of
+          StockCharger -> pure []
+          RefuseCharge path -> do
+            reference <- H.readRegular maxBoot (input path)
+            charge <- liftCheck (noChargeProof linked expectedIdentity record reference ffboot)
+            pure ["no_charge" .= charge]
         let R.Bss bssStart bssEnd = linkedBss linked
-            receipt = J.encode (J.object
+            receipt = J.encode (J.object $
               [ "schema" .= (1 :: Int)
               , "qualification" .= ("emitted-artifact-only" :: String)
               , "route" .= ("stock-first-boot-record-sd1" :: String)
@@ -380,7 +469,7 @@ main = do
                   ]
               , "identity" .= J.object
                   ([ "wire_hex" .= hexBytes carriedIdentity, "token_hex" .= hexBytes rawToken
-                   , "schema" .= (1 :: Word32), "role" .= (1 :: Word32)
+                   , "schema" .= (1 :: Word32), "role" .= chargerRole policy
                    , "planned_windows" .= viewWindows ffboot identity
                    ] ++ spanFields identity ffboot)
               , "lanes" .= J.object
@@ -390,7 +479,7 @@ main = do
                   ]
               , "emitted_proof" .= sdProofValue proof
               , "adverse_controls" .= mutants
-              ]) <> "\n"
+              ] ++ chargeFields) <> "\n"
         output <- outputDirectory work (input outArg)
         renameFile candidatePath (output </> "candidate.DAT")
         renameFile (stagedPath </> "ffboot.bin") (output </> "ffboot.bin")
@@ -399,4 +488,4 @@ main = do
         let receiptName = "startup-dispatch-sd.json"
         L.writeFile (output </> receiptName) receipt
         L.writeFile (result </> receiptName) receipt
-    _ -> H.failH "usage: stage-startup-dispatch-sd ENCODER REBUILD DECODER SD_BUILDER ELF BIN SOURCE_DAT IMAGE4 LOADER_A LOADER_B TOKEN OUTDIR"
+    _ -> H.failH "usage: stage-startup-dispatch-sd ENCODER REBUILD DECODER SD_BUILDER ELF BIN SOURCE_DAT IMAGE4 LOADER_A LOADER_B TOKEN OUTDIR [--no-charge UNGUARDED_FFBOOT]"
