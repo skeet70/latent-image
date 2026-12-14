@@ -12185,5 +12185,33 @@
       {"name":"sd_unchanged","path":"private-data/scratch/StartupDispatchReadout/runs/20261214T111214Z-startup-dispatch-native-facts/result/verdict.json","pointer":["sd_unchanged"],"expected":true},
       {"name":"nand_unchanged","path":"private-data/scratch/StartupDispatchReadout/runs/20261214T111214Z-startup-dispatch-native-facts/result/verdict.json","pointer":["nand_unchanged"],"expected":true}
     ]
+  },
+  {
+    "id": "E-XM1-STARTUP-DISPATCH-NO-CHARGE-ARTIFACT-150",
+    "claim": "The separate SD-only startup dispatcher, role {{role}}, replaces the stock charger entry with an A32 return-zero leaf. The stager and independent byte comparison bind {{direct_callers}} direct call sites. The artifact checker refuses {{controls}} adverse controls. FFBOOT differs from the unguarded reference only at the leaf and the role, token and integrity fields. The default stager still emits the same bytes.",
+    "scope": "The artifact receipt at {{artifact_receipt_commit}} preceded source commit {{source_commit}}. The separately closed static sink census examined the exact carried FFBOOT and captured ROM. The bounded OSAL allocation table has {{slot3_routes}} selectors for physical slot 3; the separate programming caller at {{alternate_site}} accepts an existing live handle by value. The candidate was not executed.",
+    "notes": "The direct leaf does not establish continuous slot-3 or GPIO pad exclusion. Runtime code and handle provenance, pre-initialization model pad state, and reset-through-Finish observation remain open. The model has no measured physical charger load.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T115123Z-startup-dispatch-no-charge-adjudicate/result/ffboot-delta.txt",
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T115123Z-startup-dispatch-no-charge-adjudicate/result/caller-target-return.tsv",
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T115515Z-startup-dispatch-no-charge-sink-census/result/census.tsv",
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T115515Z-startup-dispatch-no-charge-sink-census/result/source-lookup-words.tsv",
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T115935Z-startup-dispatch-no-charge-sink-coverage/result/coverage.md",
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T115935Z-startup-dispatch-no-charge-sink-coverage/result/provenance.sha256"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T115123Z-startup-dispatch-no-charge-adjudicate/result/no-charge-manifest.json","pointer":["candidate_dat","sha256"],"expected":"5b6138c793c710d672095e0abfa1833eba367007d7c911cbf278aab6bff268a3"},
+      {"name":"ffboot","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T115935Z-startup-dispatch-no-charge-sink-coverage/result/verdict.json","pointer":["artifact","ffboot_sha256"],"expected":"943088f22459a6b40fb03ba6ff028461ddf06c607e31ea9ae5b09c9ba828e9aa"},
+      {"name":"role","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T115935Z-startup-dispatch-no-charge-sink-coverage/result/verdict.json","pointer":["artifact","role"],"expected":2},
+      {"name":"direct_callers","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T115935Z-startup-dispatch-no-charge-sink-coverage/result/verdict.json","pointer":["artifact","direct_callers"],"expected":10},
+      {"name":"controls","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T115935Z-startup-dispatch-no-charge-sink-coverage/result/verdict.json","pointer":["artifact","controls"],"operation":"length","expected":5},
+      {"name":"default_unchanged","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T115935Z-startup-dispatch-no-charge-sink-coverage/result/verdict.json","pointer":["artifact","stock_profile_byte_identical"],"expected":true},
+      {"name":"artifact_receipt_commit","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T115935Z-startup-dispatch-no-charge-sink-coverage/result/verdict.json","pointer":["artifact_receipt_commit"]},
+      {"name":"source_commit","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T115935Z-startup-dispatch-no-charge-sink-coverage/result/verdict.json","pointer":["source_commit"]},
+      {"name":"slot3_routes","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T115935Z-startup-dispatch-no-charge-sink-coverage/result/verdict.json","pointer":["alternate_caller_evidence","normal_osal_selectors_for_slot_3"],"expected":0},
+      {"name":"alternate_site","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T115935Z-startup-dispatch-no-charge-sink-coverage/result/verdict.json","pointer":["alternate_caller_evidence","site"],"expected":"0x7430b8"},
+      {"name":"guest_boots","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T115935Z-startup-dispatch-no-charge-sink-coverage/result/verdict.json","pointer":["guest_boots"],"expected":0}
+    ]
   }
 ]
