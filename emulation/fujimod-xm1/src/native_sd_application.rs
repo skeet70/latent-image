@@ -277,8 +277,10 @@ impl Gate {
                 .detach(machine, app.memory.as_ref().ok_or("missing startup-dispatch lease")?, before)?;
             before["startup_dispatch_retained_safety"] = app.require_detached_effects(machine)?;
         }
+        bridge.machine.traces.advance_retained_probes(crate::trace::RetainedProbePhase::UsbActivation)?;
         match bridge.enumerate_once() {
             Ok(enumeration) => {
+                bridge.machine.traces.advance_retained_probes(crate::trace::RetainedProbePhase::Readout)?;
                 before["enumeration_attempts"] = json!(enumeration.attempts);
                 before["enumeration_lost_stages"] = json!(enumeration.lost_stages);
                 Ok(Attachment { pre_attach: before.take(), device: enumeration.device, configuration: enumeration.configuration })
@@ -718,6 +720,7 @@ impl AppWatch {
         if let Some((evidence, _)) = &charge {
             report["charger_observation"] = evidence.clone();
             report["retained_bus"] = json!(retained_bus);
+            report["retained_probe_scope"] = json!(machine.traces.retained_probe_summary());
         }
         if classified {
             if let Some(rows) = report["suffix"]["watch"]["records"].as_array_mut() {

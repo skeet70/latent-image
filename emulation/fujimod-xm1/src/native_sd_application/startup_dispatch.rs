@@ -164,9 +164,12 @@ impl Dispatch {
         machine.traces.arm_branch_targets(&machine.session, trace::branches(), trace::target_labels())?;
         machine.traces.fixed_stack_reads = Some(trace::stack_reads(maps.clone()));
         if image == ImageRole::NoCharge {
-            let additions = charger::sites().into_iter().filter(|(pc, _)| !machine.traces.sites.contains_key(pc)).collect();
+            let additions: std::collections::BTreeMap<_, _> = charger::sites().into_iter()
+                .filter(|(pc, _)| !machine.traces.sites.contains_key(pc)).collect();
+            let conditional = charger::conditional_sites().filter(|pc| additions.contains_key(pc)).collect();
             machine.traces.add_sites(&machine.session, additions)?;
             machine.traces.stop_labels.retain(|label| !label.starts_with("sd-no-charge-"));
+            machine.traces.scope_retained_probes(charger::routes(), conditional)?;
             for (pc, reads) in charger::site_reads() { machine.traces.site_reads.entry(pc).or_insert(reads); }
             if let Some(samples) = &mut machine.traces.fixed_stack_reads { samples.sites.extend(charger::stack_sites()); }
         }
@@ -199,6 +202,7 @@ impl Dispatch {
             .or_else(|| violation.as_ref().map(|error| format!("SD lease lost coverage: {error}")))
             .or_else(|| accesses.as_ref().err().cloned())
             .or_else(|| attempts.as_ref().and_then(|attempts| attempts.refusal).map(str::to_owned))
+            .or_else(|| machine.traces.require_closed_retained_probes().err())
             .or_else(|| charge.as_ref().filter(|charge| !charge.accepted()).map(|_| "SD charger call or retained stack evidence did not close".to_owned()));
         before["startup_dispatch_before_attach"] = json!({
             "decoded":decoded, "mapped_snapshot":wire.as_ref().map(|wire| encode_hex(*wire)),
@@ -237,6 +241,7 @@ impl Dispatch {
             let detached = self.detached.as_ref().ok_or("SD dispatcher did not reach the paused boundary")?;
             let wire = final_wire.map_err(String::as_str)?;
             if self.image == ImageRole::NoCharge {
+                machine.traces.require_closed_retained_probes()?;
                 if records.violation().is_some() || records.rows_since(detached.watch_cursor)?.iter().any(|row| dispatcher_row(row, self.suffix)) {
                     return Err("SD dispatcher memory changed after the detached cursor".into());
                 }

@@ -1,4 +1,4 @@
-use crate::{provenance::Guest, trace::{FixedStackFrame, Hit, SiteRead}};
+use crate::{modal_permit::CoreId, provenance::Guest, trace::{FixedStackFrame, Hit, RetainedProbeRoute, SiteRead}};
 use fujimod_emulator::board::observation::{WatchKinds, WatchRange};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -37,12 +37,25 @@ const LOG_TRACE_CALLBACK: u32 = 0x6470fc;
 const ARM_MASKED: u32 = 0xd3;
 const CPU_STATE: u32 = 0x3ff;
 
+fn aliases(pc: u32) -> impl Iterator<Item = u32> {
+    [Some(pc), (pc < HIGH).then_some(pc | HIGH)].into_iter().flatten()
+}
+
+pub(super) fn conditional_sites() -> impl Iterator<Item = u32> {
+    [0x723398, LOG_TRACE_CALLBACK, 0x725e74, 0x725e78, 0x726064, 0x725e84, 0x44f2c, 0xd4eec].into_iter()
+        .chain(WRAPPER_PATH).chain(LOG).chain(ERROR).chain(EXCEPTION).flat_map(aliases)
+}
+
+pub(super) fn routes() -> Vec<RetainedProbeRoute> {
+    SPLICES.into_iter().map(|(core, branch, target, _)| RetainedProbeRoute {
+        core: CoreId(core), branch: Guest(branch), target: Guest(target),
+    }).collect()
+}
+
 pub(super) fn sites() -> BTreeMap<u32, String> {
     [ENTRY, BX, PROGRAM, PROGRAM_STATE, PROGRAM_MISS, PROGRAM_EXIT, OSAL_PROGRAM, OSAL_RETURN,
-        ACQUIRE, ACQUIRE_SLOT, ACQUIRE_HANDLE, ACQUIRE_EXIT, 0x723398, LOG_TRACE_CALLBACK, 0x725e74, 0x725e78,
-        0x726064, 0x725e84, 0x6b5edc, 0x6b5ef0]
-        .into_iter().chain(WRAPPER_PATH).chain([0x44f2c,0xd4eec]).chain(CALLER).chain(CALLER.map(|pc| pc + 4)).chain(LOG).chain(ERROR).chain(EXCEPTION)
-        .flat_map(|pc| if pc < HIGH { [pc, pc | HIGH] } else { [pc, pc] })
+        ACQUIRE, ACQUIRE_SLOT, ACQUIRE_HANDLE, ACQUIRE_EXIT, 0x6b5edc, 0x6b5ef0]
+        .into_iter().chain(CALLER).chain(CALLER.map(|pc| pc + 4)).flat_map(aliases).chain(conditional_sites())
         .map(|pc| (pc, format!("sd-no-charge-{pc:08x}"))).collect()
 }
 
@@ -487,6 +500,10 @@ mod tests {
         assert!(peer.violations.contains(&Finding::StackAliasOrInterference));
         let aborting=[hit(call,0,1),entry,hit(0x10,0,4),hit(call+4,1,5)];
         assert!(adjudicate(&aborting,Coverage::default()).violations.contains(&Finding::ExceptionOrMask));
+        let mut off_stack = hit(0x725dfc | HIGH, 0, 4);
+        off_stack.sp = "0x40063000".into();
+        let off_stack = [complete[0].clone(), complete[1].clone(), off_stack, complete[2].clone()];
+        assert!(adjudicate(&off_stack,Coverage::default()).violations.contains(&Finding::StackAliasOrInterference));
     }
 
     #[test]

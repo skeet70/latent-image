@@ -23,6 +23,10 @@ mod task_context;
 pub use task_context::{TaskCapture, TaskContext};
 #[path = "trace_calls.rs"]
 pub mod calls;
+#[path = "trace_retained_scope.rs"]
+mod retained_scope;
+pub use retained_scope::RetainedProbePhase;
+pub(crate) use retained_scope::Route as RetainedProbeRoute;
 
 #[derive(Serialize, Deserialize)]
 pub struct InstalledObservation {
@@ -1129,6 +1133,7 @@ pub struct TraceSites {
     capture_memory: Option<CaptureMemory>,
     modal_observation: Option<ModalTrace>,
     stack_scope: Option<StackScope>,
+    retained_scope: Option<retained_scope::Scope>,
     presentation: Option<crate::presentation::Tracker>,
     task_context: Option<task_context::Observer>,
     pub(crate) render_object_provenance_sequence: Option<u64>,
@@ -1230,6 +1235,28 @@ impl TraceSites {
 
     pub fn stack_scope_summary(&self) -> Option<&TraceStackScopeSummary> {
         self.stack_scope.as_ref().map(|scope| &scope.summary)
+    }
+
+    pub(crate) fn scope_retained_probes(&mut self, routes: Vec<RetainedProbeRoute>, conditional: BTreeSet<u32>) -> Result<(), String> {
+        if self.retained_scope.is_some() || self.hit_limit.is_none() || self.stack_scope.is_some()
+            || self.modal_observation_active() || self.capture_observation_active()
+            || conditional.iter().any(|pc| !self.sites.contains_key(pc)) {
+            return Err("retained-probe scope requires a single bounded trace with its conditional sites armed".into());
+        }
+        self.retained_scope = Some(retained_scope::Scope::new(routes, conditional)?);
+        Ok(())
+    }
+
+    pub(crate) fn require_closed_retained_probes(&self) -> Result<(), String> {
+        self.retained_scope.as_ref().map_or(Ok(()), retained_scope::Scope::require_closed)
+    }
+
+    pub(crate) fn advance_retained_probes(&mut self, phase: RetainedProbePhase) -> Result<(), String> {
+        self.retained_scope.as_mut().map_or(Ok(()), |scope| scope.advance(phase))
+    }
+
+    pub fn retained_probe_summary(&self) -> Option<impl Serialize + '_> {
+        Some(self.retained_scope.as_ref()?.summary(self.hit_count(), self.hit_limit?.get()))
     }
 
     pub fn bound_full_registers(&mut self, limit: std::num::NonZeroUsize) {
@@ -1968,6 +1995,15 @@ impl TraceSites {
                 }
             }
             let selected = matches!(self.cores, CoreSelection::All) || *core == 0;
+            let probe_point = self.retained_scope.as_ref().map(|_| retained_scope::Point {
+                pc: Guest(address), core: CoreId(*core), retired: counts[*core], tick: session.board.now(),
+            });
+            let probe_kept = if let (Some(scope), Some(probe_point)) = (&mut self.retained_scope, probe_point) {
+                let branch_target = self.branch_targets.as_ref().and_then(|scope| scope.pending[*core])
+                    .is_some_and(|(target, _)| target == address);
+                let probe = selected && self.sites.contains_key(&address) || branch_target;
+                scope.observe(probe_point, probe, self.released + self.hits.len(), self.hit_limit.map_or(0, |limit| limit.get()))?
+            } else { true };
             let scoped_label = if let Some(scope) = &mut self.branch_targets {
                 if let Some((target, entered)) = scope.pending[*core].take() {
                     branch_targets_changed = true;
@@ -1985,7 +2021,7 @@ impl TraceSites {
             } else {
                 None
             };
-            let Some(site) = self.sites.get(&address).filter(|_| selected).or(scoped_label) else {
+            let Some(site) = self.sites.get(&address).filter(|_| selected).or(scoped_label).filter(|_| probe_kept) else {
                 let current = session.board.read_register(*core, Register::Pc)?;
                 points.resume(current, pc);
                 if let Some(observer) = &self.task_context { observer.resume(CoreId(*core), (current == pc).then_some(pending.pc)); }
@@ -2146,6 +2182,9 @@ impl TraceSites {
                     stack_memory,
                     observation,
                 });
+                if let (Some(scope), Some(probe_point)) = (&mut self.retained_scope, probe_point) {
+                    scope.retained(probe_point)?;
+                }
                 if let StackPoint::Inside { index, next } = scoped {
                     if let Some(scope) = &mut self.stack_scope {
                         scope.summary.sites[index].recorded[*core] = next;

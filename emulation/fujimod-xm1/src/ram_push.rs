@@ -873,6 +873,12 @@ impl Serialize for SessionReceipt<'_> {
     }
 }
 
+fn write_session_file(path: &Path, fields: &serde_json::Map<String, Value>, contexts: Contexts<'_>) -> Result<(), String> {
+    let mut file = BufWriter::new(std::fs::File::create(path).map_err(|error| format!("{}: {error}", path.display()))?);
+    serde_json::to_writer_pretty(&mut file, &SessionReceipt { fields, contexts }).map_err(|error| format!("{}: {error}", path.display()))?;
+    file.write_all(b"\n").and_then(|()| file.flush()).map_err(|error| format!("{}: {error}", path.display()))
+}
+
 /// About 120 MB per held snapshot of the X-M1 run document.
 const SNAPSHOT_LIMIT: usize = 24;
 
@@ -2365,6 +2371,9 @@ impl Server {
             "image_pipeline": image_pipeline,
             "boundary": {"instructions": self.bridge.machine.instructions(), "failure": self.bridge.machine.failure},
         });
+        if let Some(summary) = self.bridge.machine.traces.retained_probe_summary() {
+            receipt["retained_probe_scope"] = json!(summary);
+        }
         if let Some(scenario) = fujimod_xm1::second_filter::receipt(&self.bridge.machine.session)? {
             receipt["second_filter_scenario"] = scenario;
         }
@@ -2506,12 +2515,8 @@ impl Server {
         let fields = receipt.as_object().ok_or("receipt must be an object")?;
         let released = self.released_hits.take().map(ReleasedHits::finish).transpose()?;
         let path = self.output.join("emulator-session.json");
-        let file = std::fs::File::create(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-        let mut file = BufWriter::new(file);
         let contexts = Contexts { released: released.as_deref(), retained: &self.bridge.machine.traces.hits };
-        serde_json::to_writer_pretty(&mut file, &SessionReceipt { fields, contexts })
-            .map_err(|error| format!("{}: {error}", path.display()))?;
-        file.write_all(b"\n").and_then(|()| file.flush()).map_err(|error| format!("{}: {error}", path.display()))?;
+        write_session_file(&path, fields, contexts)?;
         match released {
             Some(released) => std::fs::remove_file(&released).map_err(|error| format!("{}: {error}", released.display())),
             None => Ok(()),
@@ -2738,6 +2743,21 @@ fn drive() -> Result<(), String> {
                             if !gate.closed_vendor_read() { return Err(cleanup); }
                             let field = if gate.is_fixed_probe() { "fixed_probe_cleanup_error" } else { "startup_dispatch_cleanup_error" };
                             pre_attach[field] = json!(cleanup);
+                        }
+                        if let Some(summary) = bridge.machine.traces.retained_probe_summary() {
+                            let receipt = json!({
+                                "pre_attach": pre_attach.take(), "bridge_error": error, "retained_probe_scope": summary,
+                                "contexts": Value::Null, "transfer_log": bridge.transfer_log,
+                                "rendezvous_activity": bridge.rendezvous,
+                                "boundary": {"instructions": bridge.machine.instructions(), "failure": bridge.machine.failure},
+                            });
+                            let path = arguments.output.join("emulator-session.json");
+                            let contexts = Contexts { released: None, retained: &bridge.machine.traces.hits };
+                            if let Some(fields) = receipt.as_object() {
+                                if let Err(problem) = write_session_file(&path, fields, contexts) {
+                                    eprintln!("failed to preserve startup trace: {problem}");
+                                }
+                            }
                         }
                         Err(error)
                     }
