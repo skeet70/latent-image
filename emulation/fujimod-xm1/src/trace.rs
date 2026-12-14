@@ -70,9 +70,18 @@ pub(crate) struct FixedStackSample { pub sp: Guest, pub bytes: Box<[u8]> }
 pub(crate) struct FixedStackReads {
     pub maps: Vec<MemoryMap>,
     pub sites: BTreeMap<u32, [FixedStackFrame; 2]>,
+    pub words: BTreeMap<u32, Guest>,
 }
 
 impl FixedStackReads {
+    fn mapped_word(&self, session: &Session, address: u32) -> Result<Option<[u8; 4]>, String> {
+        let Some(&cell) = self.words.get(&address) else { return Ok(None); };
+        let mut bytes = [0; 4];
+        FixedMemory { session, maps: &self.maps }.read(cell, &mut bytes)
+            .map_err(|error| format!("fixed word backing at {:#x}: {error:?}", cell.0))?;
+        Ok(Some(bytes))
+    }
+
     fn sample(&self, session: &Session, address: u32, core: usize, sp: Guest) -> Option<Result<FixedStackSample, String>> {
         let frames = self.sites.get(&address)?;
         Some((|| {
@@ -1076,6 +1085,13 @@ struct ResumeMarker {
 }
 
 #[derive(Default)]
+struct BranchTargets {
+    by_branch: BTreeMap<u32, u32>,
+    labels: BTreeMap<u32, String>,
+    pending: [Option<(u32, u64)>; 2],
+}
+
+#[derive(Default)]
 pub struct TraceSites {
     pub sites: BTreeMap<u32, String>,
     /// Labels whose entry ends the current run.
@@ -1090,6 +1106,7 @@ pub struct TraceSites {
     /// Physical ranges each site's hits read at entry, by site address.
     pub site_reads: BTreeMap<u32, Vec<SiteRead>>,
     pub(crate) fixed_stack_reads: Option<FixedStackReads>,
+    branch_targets: Option<BranchTargets>,
     pub calls: calls::Calls,
     hit_limit: Option<std::num::NonZeroUsize>,
     /// Hits record r0-r12 rather than r0-r3.
@@ -1120,6 +1137,18 @@ fn register(session: &Session, core: usize, register: arm::Register) -> Result<u
 }
 
 impl TraceSites {
+    pub(crate) fn arm_branch_targets(&mut self, session: &Session, routes: BTreeMap<u32, u32>,
+        labels: BTreeMap<u32, String>) -> Result<(), String> {
+        if self.branch_targets.is_some() || self.point_set_mode != PointSetMode::Fixed
+            || session.board.instruction_counts().len() != 2
+            || routes.iter().any(|(branch, target)| !self.sites.contains_key(branch) || !labels.contains_key(target))
+            || labels.keys().any(|target| self.sites.contains_key(target)) {
+            return Err("invalid scoped trace branch targets".into());
+        }
+        self.branch_targets = Some(BranchTargets { by_branch: routes, labels, pending: [None; 2] });
+        self.rearm_points(session, PointScope::UserAndModal)
+    }
+
     pub(crate) fn begin_presentation_tracking(&mut self, session: &Session, sites: Option<crate::presentation::OwnedSites>) -> Result<(), String> {
         if self.presentation.is_some() { return Err("presentation tracking already active".into()); }
         self.presentation = Some(crate::presentation::Tracker::new(sites));
@@ -1772,6 +1801,15 @@ impl TraceSites {
             if !selected {
                 continue;
             }
+            let mut scoped_addresses;
+            let addresses = if let Some((target, _)) = self.branch_targets.as_ref().and_then(|scope| scope.pending[core]) {
+                scoped_addresses = addresses.clone();
+                scoped_addresses.push(u64::from(target));
+                scoped_addresses.sort_unstable();
+                &scoped_addresses
+            } else {
+                &addresses
+            };
             for chunk in addresses.chunks(FIXED_POINT_SET_LIMIT) {
                 let points = session.board.instruction_points_begin(core, chunk.to_vec())?;
                 self.points.push((core, points));
@@ -1888,6 +1926,7 @@ impl TraceSites {
         let mut call_returns = Vec::new();
         let mut observed_modal = [None; 2];
         let counts = session.board.instruction_counts();
+        let mut branch_targets_changed = false;
         self.take_events()?;
         for (point_index, (core, points)) in self.points.iter().enumerate() {
             let Some(pending) = self.pending_points[point_index] else { continue };
@@ -1923,7 +1962,24 @@ impl TraceSites {
                 }
             }
             let selected = matches!(self.cores, CoreSelection::All) || *core == 0;
-            let Some(site) = self.sites.get(&address).filter(|_| selected) else {
+            let scoped_label = if let Some(scope) = &mut self.branch_targets {
+                if let Some((target, entered)) = scope.pending[*core].take() {
+                    branch_targets_changed = true;
+                    if address != target || entered.checked_add(1) != Some(counts[*core]) {
+                        return Err(format!("scoped branch did not enter {target:#x} on its next instruction (observed {address:#x})"));
+                    }
+                    scope.labels.get(&target)
+                } else if let Some(&target) = scope.by_branch.get(&address) {
+                    scope.pending[*core] = Some((target, counts[*core]));
+                    branch_targets_changed = true;
+                    None
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let Some(site) = self.sites.get(&address).filter(|_| selected).or(scoped_label) else {
                 let current = session.board.read_register(*core, Register::Pc)?;
                 points.resume(current, pc);
                 if let Some(observer) = &self.task_context { observer.resume(CoreId(*core), (current == pc).then_some(pending.pc)); }
@@ -2003,7 +2059,7 @@ impl TraceSites {
                         stop = true;
                     }
                 }
-                if self.hit_limit.is_some_and(|limit| self.hit_count() >= limit.get()) {
+                if self.hit_limit.is_some_and(|limit| self.hits.len() + self.released >= limit.get()) {
                     return Err("trace hit limit reached".into());
                 }
                 let instructions = counts.iter().sum();
@@ -2059,8 +2115,13 @@ impl TraceSites {
                         })),
                     }
                 }
-                if let Some(frame) = self.fixed_stack_reads.as_ref().and_then(|reads| reads.sample(session, address, *core, Guest(sp))) {
-                    stack_memory.push(StackRead::fixed(frame));
+                if let Some(reads) = &self.fixed_stack_reads {
+                    if let Some(frame) = reads.sample(session, address, *core, Guest(sp)) {
+                        stack_memory.push(StackRead::fixed(frame));
+                    }
+                    if let Some(bytes) = reads.mapped_word(session, address)? {
+                        memory.push(crate::ff80::encode_hex(&bytes));
+                    }
                 }
                 self.hits.push(Hit {
                     site,
@@ -2110,7 +2171,7 @@ impl TraceSites {
         let sites_before = self.sites.len();
         self.sites.retain(|address, label| label != "call-return" || self.calls.pending_return(*address));
         calls_changed |= self.sites.len() != sites_before;
-        if calls_changed || new_returns.iter().any(Option::is_some) {
+        if branch_targets_changed || calls_changed || new_returns.iter().any(Option::is_some) {
             if let Some(modal) = &mut self.modal_observation {
                 for (&core, marker) in &mut self.resumed {
                     if new_returns.contains(&Some(marker.pc)) && marker.modal == ModalPointState::Unobserved

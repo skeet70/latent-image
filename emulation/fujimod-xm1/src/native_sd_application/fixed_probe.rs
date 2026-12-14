@@ -144,7 +144,7 @@ fn stack_reads(maps: Vec<MemoryMap>) -> FixedStackReads {
         let frames = LOADERS.each_ref().map(|loader| FixedStackFrame { sp: Guest(loader.sp - bytes as u32), bytes });
         [site.pc(), site.pc() | HIGH_VIEW as u32].map(|pc| (pc, frames))
     }).collect();
-    FixedStackReads { maps, sites }
+    FixedStackReads { maps, sites, words: Default::default() }
 }
 
 fn hex_word(text: &str) -> Option<u32> { u32::from_str_radix(text.strip_prefix("0x")?, 16).ok() }

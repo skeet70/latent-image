@@ -16,10 +16,13 @@ use serde_json::{Value, json, value::RawValue};
 use std::{collections::BTreeMap, num::NonZeroUsize, path::Path};
 
 mod fixed_probe;
+mod startup_dispatch;
+mod startup_dispatch_trace;
 
 pub const FIXED_PROBE_ADDRESS: u32 = 0x00ac_a400;
 pub const FIXED_PROBE_BYTES: usize = 144;
 const FIXED_PROBE_GATE_SHA256: &str = "7a65b101743c8026a9d07db10d398cc251af4913524692cd0fe4f312b2d783d8";
+const STARTUP_DISPATCH_GATE_SHA256: &str = "c37f134762999c58c0612e4311c8f648dde3d007c1361b0206fd4c78ebd1ead0";
 
 const DETACHED_TICKS: u64 = 2_600 * TICKS_PER_MS;
 const C1_DETACHED_TICKS: u64 = DETACHED_TICKS - 2_499;
@@ -47,11 +50,11 @@ const C1_SITES: [(u32, &str); 7] = [
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Role { InstallerComparison, FrozenC1, WriterFreeTask1, FixedProbe }
+enum Role { InstallerComparison, FrozenC1, WriterFreeTask1, FixedProbe, StartupDispatch }
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
-enum Scope { WriterFreeTask1, CurrentLayoutFixedProbe }
+enum Scope { WriterFreeTask1, CurrentLayoutFixedProbe, CurrentLayoutStartupDispatch }
 const SD: u64 = 0xfff5_0000;
 
 #[derive(Deserialize)]
@@ -98,6 +101,10 @@ impl Gate {
         Self::read_for(path, Role::FixedProbe)
     }
 
+    pub fn read_startup_dispatch(path: &Path) -> Result<Self, String> {
+        Self::read_for(path, Role::StartupDispatch)
+    }
+
     fn read_for(path: &Path, role: Role) -> Result<Self, String> {
         let bytes = read(path)?;
         let input: RawGate = serde_json::from_slice(&bytes).map_err(|error| format!("native SD application gate: {error}"))?;
@@ -105,12 +112,16 @@ impl Gate {
             Role::InstallerComparison | Role::FrozenC1 => None,
             Role::WriterFreeTask1 => Some(Scope::WriterFreeTask1),
             Role::FixedProbe => Some(Scope::CurrentLayoutFixedProbe),
+            Role::StartupDispatch => Some(Scope::CurrentLayoutStartupDispatch),
         };
         if input.scope != scope {
             return Err("native SD gate scope does not match the selected route".into());
         }
         if role == Role::FixedProbe && sha256(&bytes) != FIXED_PROBE_GATE_SHA256 {
             return Err("frozen fixed-probe gate bytes differ".into());
+        }
+        if role == Role::StartupDispatch && sha256(&bytes) != STARTUP_DISPATCH_GATE_SHA256 {
+            return Err("frozen startup-dispatch gate bytes differ".into());
         }
         let effects = Spec::parse(input.effects.get().as_bytes())?;
         if input.ffboot_bytes.get() > 32 << 20 { return Err("native FFBOOT exceeds 32 MiB".into()); }
@@ -140,13 +151,16 @@ impl Gate {
     pub fn length(&self) -> NonZeroUsize { self.input.ffboot_bytes }
     pub fn sites(&self) -> &BTreeMap<u32, String> { self.effects.sites() }
     pub fn is_fixed_probe(&self) -> bool { self.role == Role::FixedProbe }
-    pub fn keeps_native_trace(&self) -> bool { matches!(self.role, Role::WriterFreeTask1 | Role::FixedProbe) }
+    pub fn is_startup_dispatch(&self) -> bool { self.role == Role::StartupDispatch }
+    pub fn closed_vendor_read(&self) -> bool { self.is_fixed_probe() || self.is_startup_dispatch() }
+    pub fn keeps_native_trace(&self) -> bool { self.closed_vendor_read() || self.role == Role::WriterFreeTask1 }
 
     pub fn admit_nand(&self, nand: &[u8]) -> Result<(), String> {
         if self.role != Role::InstallerComparison && sha256(nand) != CONFIGURED_NAND_SHA256 {
             return Err(match self.role {
                 Role::FrozenC1 => "frozen C1 committed NAND differs",
                 Role::FixedProbe => "frozen fixed-probe committed NAND differs",
+                Role::StartupDispatch => "frozen startup-dispatch committed NAND differs",
                 _ => "frozen task-1 committed NAND differs",
             }.into());
         }
@@ -161,6 +175,7 @@ impl Gate {
             return Err(match self.role {
                 Role::FrozenC1 => "frozen C1 reset inputs differ or authorize instruction substitution",
                 Role::FixedProbe => "frozen fixed-probe reset inputs differ or authorize instruction substitution",
+                Role::StartupDispatch => "frozen startup-dispatch reset inputs differ or authorize instruction substitution",
                 _ => "frozen task-1 reset inputs differ or authorize instruction substitution",
             }.into());
         }
@@ -224,6 +239,11 @@ impl Gate {
             before["fixed_probe_retained_safety"] = app.require_detached_effects(machine)?;
             app.fixed_probe.as_mut().ok_or("missing fixed-probe state")?
                 .detach(machine, app.memory.as_ref().ok_or("missing fixed-probe lease")?, before)?;
+        }
+        if self.role == Role::StartupDispatch {
+            app.startup_dispatch.as_mut().ok_or("missing startup-dispatch state")?
+                .detach(machine, app.memory.as_ref().ok_or("missing startup-dispatch lease")?, before)?;
+            before["startup_dispatch_retained_safety"] = app.require_detached_effects(machine)?;
         }
         match bridge.enumerate_once() {
             Ok(enumeration) => {
@@ -456,6 +476,7 @@ pub struct AppWatch {
     memory: Option<Box<MemoryWatch>>,
     task1: Option<Task1Watch>,
     fixed_probe: Option<fixed_probe::Probe>,
+    startup_dispatch: Option<startup_dispatch::Dispatch>,
     suffix_start: u64,
     suffix_bytes: usize,
     before: CardStatus,
@@ -477,21 +498,25 @@ impl AppWatch {
         if role == Role::FrozenC1 {
             ranges.push(WatchRange { start:XMTR_ADDRESS, end:XMTR_ADDRESS+4, kinds:WatchKinds::CPU_WRITE });
         }
-        let (task1, fixed_probe, memory) = match role {
+        let (task1, fixed_probe, startup_dispatch, memory) = match role {
             Role::WriterFreeTask1 => {
                 let (control, watch) = Task1Watch::begin(machine, (start as u64, end as u64))?;
-                (Some(control), None, Some(watch))
+                (Some(control), None, None, Some(watch))
             }
             Role::FixedProbe => {
                 let (probe, watch) = fixed_probe::Probe::begin(machine, (start as u64, end as u64))?;
-                (None, Some(probe), Some(watch))
+                (None, Some(probe), None, Some(watch))
             }
-            _ if ranges.is_empty() => (None, None, None),
-            _ => (None, None, Some(machine.session.board.memory_watch_begin_classified(
+            Role::StartupDispatch => {
+                let (dispatch, watch) = startup_dispatch::Dispatch::begin(machine, (start as u64, end as u64))?;
+                (None, None, Some(dispatch), Some(watch))
+            }
+            _ if ranges.is_empty() => (None, None, None, None),
+            _ => (None, None, None, Some(machine.session.board.memory_watch_begin_classified(
                 ranges, 4096, crate::run::memory_maps(&machine.document)?, ViewPolicy::Observe)?)),
         };
         machine.session.board.transaction_watch_begin(Self::transaction_ranges(role), 100_000)?;
-        Ok(Self { vector, memory, task1, fixed_probe, suffix_start:start as u64, suffix_bytes:end-start, before, media_before, role,
+        Ok(Self { vector, memory, task1, fixed_probe, startup_dispatch, suffix_start:start as u64, suffix_bytes:end-start, before, media_before, role,
             pre_attach_transactions:None })
     }
     fn observe_task1(&self, machine: &Machine) -> Result<Option<Task1WatchObservation>, String> {
@@ -504,10 +529,14 @@ impl AppWatch {
         self.fixed_probe.as_ref().and_then(fixed_probe::Probe::detached_block)
     }
 
+    pub fn startup_dispatch_detached(&self) -> Option<&crate::startup_dispatch_transcript::Wire> {
+        self.startup_dispatch.as_ref().and_then(startup_dispatch::Dispatch::detached_wire)
+    }
+
     fn transaction_ranges(role: Role) -> Vec<(u64, u64)> {
         let mut ranges = vec![(SD + 4, SD + 16), (NAND_COMMAND, NAND_COMMAND + 4)];
         if role == Role::FrozenC1 { ranges.push(GREEN_PORT); }
-        if matches!(role, Role::WriterFreeTask1 | Role::FixedProbe) { ranges.push((CHARGER_LATCH, CHARGER_LATCH + 4)); }
+        if matches!(role, Role::WriterFreeTask1 | Role::FixedProbe | Role::StartupDispatch) { ranges.push((CHARGER_LATCH, CHARGER_LATCH + 4)); }
         ranges
     }
 
@@ -539,6 +568,7 @@ impl AppWatch {
         if safe { Ok(summary) } else {
             Err(match self.role {
                 Role::FixedProbe => "fixed probe detached control lacks stock charger, lens or media evidence",
+                Role::StartupDispatch => "startup dispatch detached control lacks stock charger, lens or media evidence",
                 _ => "writer-free detached control lacks stock charger, lens or media evidence",
             }.into())
         }
@@ -559,7 +589,10 @@ impl AppWatch {
             self.memory.as_ref().ok_or_else(|| "missing fixed-probe lease".to_string())
                 .and_then(|watch| probe.finish(machine, watch))
         });
-        let probe_teardown = if probe.is_some() {
+        let dispatch = self.startup_dispatch.as_ref().and_then(|dispatch|
+            self.memory.as_ref().map(|lease| dispatch.finish(machine, lease)));
+        let classified = probe.is_some() || dispatch.is_some();
+        let classified_teardown = if classified {
             self.memory.as_mut().map(|watch| machine.session.board.memory_watch_end(watch)).transpose().err()
         } else { None };
         let mut batch = transactions?;
@@ -576,7 +609,7 @@ impl AppWatch {
                     "violation":control.watch["violation"], "records":control.suffix}),
                 None => watch.records.borrow().state(),
             };
-            if probe.is_none() { machine.session.board.memory_watch_end(&mut watch)?; }
+            if !classified { machine.session.board.memory_watch_end(&mut watch)?; }
             Some(state)
         } else { None };
         let state = card_status(machine)?;
@@ -612,7 +645,13 @@ impl AppWatch {
                 Ok(evidence) => evidence.clone(),
                 Err(error) => json!({"refusal":error}),
             };
-            report["fixed_probe"]["lease_teardown_error"] = json!(probe_teardown);
+            report["fixed_probe"]["lease_teardown_error"] = json!(classified_teardown);
+        }
+        if let Some((proof, _)) = &dispatch {
+            report["startup_dispatch"] = json!(proof);
+            report["startup_dispatch"]["lease_teardown_error"] = json!(classified_teardown);
+        }
+        if classified {
             if let Some(rows) = report["suffix"]["watch"]["records"].as_array_mut() {
                 rows.retain(|row| row["physical"].as_u64().zip(row["size"].as_u64())
                     .is_some_and(|(address, size)| address < self.suffix_start + self.suffix_bytes as u64
@@ -623,11 +662,17 @@ impl AppWatch {
         if let Some(observation) = &task1 {
             observation.require_clean()?;
         }
-        if let Some(error) = probe_teardown { return Err(error); }
+        if let Some(error) = classified_teardown { return Err(error); }
         if route_error.is_none() && self.role == Role::FixedProbe {
             probe.ok_or("missing fixed-probe final observation")??;
             if suffix_now.as_ref().ok() != Some(&self.vector.sector_suffix_sha256) {
                 return Err("fixed probe final sector suffix differs from the native vector".into());
+            }
+        }
+        if route_error.is_none() && self.role == Role::StartupDispatch {
+            if let Some(error) = dispatch.ok_or("missing startup-dispatch final observation")?.1 { return Err(error); }
+            if suffix_now.as_ref().ok() != Some(&self.vector.sector_suffix_sha256) {
+                return Err("startup-dispatch final sector suffix differs from the native vector".into());
             }
         }
         if route_error.is_none() && (!coverage_complete || !unchanged || mutating != 0 || suffix_now.is_err()

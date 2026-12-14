@@ -1577,4 +1577,30 @@ pub(crate) mod tests {
         assert!(machine.hold_bound(tick(1) - tick(0)) >= 240_000, "hits {} and {} ticks", tick(0), tick(1));
         assert!(tick(1) <= machine.session.board.now());
     }
+
+    #[test]
+    fn startup_dispatch_scoped_branch_witness_excludes_ordinary_helper_calls() {
+        use fujimod_emulator_cpu::Register;
+        const START: u32 = 0x0010_0000;
+        const BRANCH: u32 = START + 4;
+        const AFTER: u32 = START + 8;
+        const HELPER: u32 = START + 16;
+        for target in [HELPER, HELPER + 4] {
+            let mut machine = machine();
+            code_at(&machine, START, &[0xeb00_0002, 0xeb00_0001, SPIN, NOP, 0xe12f_ff1e]);
+            machine.session.board.write_register(0, Register::Pc, u64::from(START)).unwrap();
+            machine.traces.arm(&machine.session, [(BRANCH, "selected BL".into()), (AFTER, "continuation".into())].into()).unwrap();
+            machine.traces.arm_branch_targets(&machine.session, [(BRANCH, target)].into(), [(target, "actual retained entry".into())].into()).unwrap();
+            if target == HELPER {
+                assert_eq!(machine.run(7), RunOutcome::Completed);
+                let edges: Vec<_> = machine.traces.hits.iter().take(3).map(|hit| hit.site.as_str()).collect();
+                assert_eq!(edges, ["selected BL", "actual retained entry", "continuation"]);
+                assert_eq!(machine.traces.hits[1].lr, "0x100008");
+            } else {
+                let _ = machine.run(7);
+                assert!(machine.require_running().unwrap_err().contains("scoped branch did not enter"));
+                assert!(!machine.traces.hits.iter().any(|hit| hit.site == "actual retained entry"));
+            }
+        }
+    }
 }

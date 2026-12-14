@@ -50,7 +50,7 @@ use fixed_probe_protocol::Protocol as FixedProbeProtocol;
 
 const USAGE: &str = "Usage: fujimod-xm1-ram-push --run RUN.json --boot-rom ROM --installed-dat DAT \
 (--adjustment-nand NAND [--record-nand NAND] | --committed-nand NAND --fresh-boot [--programmed-settings]) --output DIR --ram-push-checkpoints DIR [--sd-card-image CARD] \
-[--first-start-keys KEYS.json] [--attach-hold-key KEY] [--capture-ram] [--presentation-sites JSON] [--lz-clock-gate] [--lz-withhold-destination 0xADDR] [--fresh-boot [--sd-ram-image FFBOOT | --native-sd-gate GATE.json | --native-c1-gate GATE.json | --native-task1-gate GATE.json | --native-fixed-probe-gate GATE.json] [--reset-observation SPEC.json] [--stack-observation JSON] [--af-prestate-proof | --prepare-af-reset-cache]]\n";
+[--first-start-keys KEYS.json] [--attach-hold-key KEY] [--capture-ram] [--presentation-sites JSON] [--lz-clock-gate] [--lz-withhold-destination 0xADDR] [--fresh-boot [--sd-ram-image FFBOOT | --native-sd-gate GATE.json | --native-c1-gate GATE.json | --native-task1-gate GATE.json | --native-fixed-probe-gate GATE.json | --native-startup-dispatch-gate GATE.json] [--reset-observation SPEC.json] [--stack-observation JSON] [--af-prestate-proof | --prepare-af-reset-cache]]\n";
 
 /// Engine diagnostics applied before the session's first instruction (`build-support/fujimod-lz-diagnostics.patch`).
 #[derive(Clone, Copy, Default, Serialize)]
@@ -150,13 +150,14 @@ enum NativeGatePath {
     FrozenC1(PathBuf),
     WriterFreeTask1(PathBuf),
     FixedProbe(PathBuf),
+    StartupDispatch(PathBuf),
 }
 
 impl NativeGatePath {
     fn path(&self) -> &Path {
         match self {
             Self::InstallerComparison(path) | Self::FrozenC1(path) | Self::WriterFreeTask1(path)
-            | Self::FixedProbe(path) => path,
+            | Self::FixedProbe(path) | Self::StartupDispatch(path) => path,
         }
     }
 
@@ -166,6 +167,7 @@ impl NativeGatePath {
             Self::FrozenC1(path) => NativeSdGate::read_frozen_c1(path),
             Self::WriterFreeTask1(path) => NativeSdGate::read_writer_free_task1(path),
             Self::FixedProbe(path) => NativeSdGate::read_fixed_probe(path),
+            Self::StartupDispatch(path) => NativeSdGate::read_startup_dispatch(path),
         }
     }
 }
@@ -291,6 +293,7 @@ fn arguments() -> Result<Arguments, String> {
             "--native-c1-gate",
             "--native-task1-gate",
             "--native-fixed-probe-gate",
+            "--native-startup-dispatch-gate",
         ]
         .contains(&flag.as_str())
         {
@@ -319,6 +322,7 @@ fn arguments() -> Result<Arguments, String> {
         values.remove("--native-c1-gate").map(NativeGatePath::FrozenC1),
         values.remove("--native-task1-gate").map(NativeGatePath::WriterFreeTask1),
         values.remove("--native-fixed-probe-gate").map(NativeGatePath::FixedProbe),
+        values.remove("--native-startup-dispatch-gate").map(NativeGatePath::StartupDispatch),
     ].into_iter().flatten();
     let native_sd_gate = gates.next();
     if gates.next().is_some() { return Err("native SD gates are mutually exclusive".into()); }
@@ -327,9 +331,9 @@ fn arguments() -> Result<Arguments, String> {
         && stack_observation.is_none() && !lz.clock_gate && lz.withheld_destination.is_none()) {
         return Err("native SD gates need fresh programmed NAND and an SD image without substitutions or held keys".into());
     }
-    if matches!(native_sd_gate, Some(NativeGatePath::FixedProbe(_)))
+    if matches!(native_sd_gate, Some(NativeGatePath::FixedProbe(_) | NativeGatePath::StartupDispatch(_)))
         && (sites.is_some() || ram_capture == RamCapture::Enabled) {
-        return Err("native fixed probe refuses extra presentation sites and RAM capture".into());
+        return Err("closed native read refuses extra presentation sites and RAM capture".into());
     }
     if (reset_observation.is_some() || af_reset.active() || stack_observation.is_some() || sd_ram_image.is_some()) && !fresh_boot {
         return Err(USAGE.into());
@@ -2271,17 +2275,21 @@ impl Server {
 
     fn serve_fixed_probe(&mut self, block: &[u8; fujimod_xm1::native_sd_application::FIXED_PROBE_BYTES],
         input: impl BufRead, mut output: impl Write) -> Result<(), String> {
+        self.serve_closed_read(FixedProbeProtocol::new(block), input, output)
+    }
+
+    fn serve_closed_read(&mut self, mut protocol: FixedProbeProtocol<'_>,
+        input: impl BufRead, mut output: impl Write) -> Result<(), String> {
         let result = (|| {
             if self.bridge.keepalive || self.bridge.rendezvous_active() || !self.bridge.rendezvous.is_empty() {
-                return Err("fixed probe refuses keepalive or rendezvous activity".into());
+                return Err("closed native read refuses keepalive or rendezvous activity".into());
             }
             write_reply(&mut output, &self.ready())?;
-            let mut protocol = FixedProbeProtocol::new(block);
             let mut listed = false;
             for line in input.lines() {
                 let line = line.map_err(|e| e.to_string())?;
                 let request = serde_json::from_str::<FixedProbeRequest>(&line)
-                    .map_err(|e| format!("fixed probe refuses bridge request: {e}"))?;
+                    .map_err(|e| format!("closed native read refuses bridge request: {e}"))?;
                 match request {
                     FixedProbeRequest::List {} if !listed => {
                         let mut candidate = self.candidate()?;
@@ -2300,10 +2308,10 @@ impl Server {
                         write_reply(&mut output, &json!({"ok":true,"finished":true}))?;
                         return Ok(());
                     }
-                    _ => return Err("fixed probe requires one discovery, one vendor exchange, then finish".into()),
+                    _ => return Err("closed native read requires one discovery, one vendor exchange, then finish".into()),
                 }
             }
-            Err("fixed probe producer ended without explicit finish".into())
+            Err("closed native read producer ended without explicit finish".into())
         })();
         if let Err(error) = &result {
             let _ = write_reply(&mut output, &json!({"ok":false,"error":"BridgeError","message":error}));
@@ -2620,9 +2628,9 @@ fn drive() -> Result<(), String> {
     let mut line = String::new();
     std::io::stdin().lock().read_line(&mut line).map_err(|e| e.to_string())?;
     let start: Start = serde_json::from_str(&line).map_err(|e| format!("RAM-push start: {e}"))?;
-    if native_sd.as_ref().is_some_and(|(gate, _)| gate.is_fixed_probe())
+    if native_sd.as_ref().is_some_and(|(gate, _)| gate.closed_vendor_read())
         && (start.installed.is_some() || start.expected_snapshot_sha256.is_some()) {
-        return Err("native fixed probe requires an unmodified fresh start".into());
+        return Err("closed native read requires an unmodified fresh start".into());
     }
     let attach_directory = root.join(key.key.as_str());
     let restore_started = Instant::now();
@@ -2724,8 +2732,9 @@ fn drive() -> Result<(), String> {
                     Ok(attachment) => { native_app = Some(watch); Ok((bridge, attachment)) }
                     Err(error) => {
                         if let Err(cleanup) = watch.finish(&bridge.machine, &arguments.output, Some(&error)) {
-                            if !gate.is_fixed_probe() { return Err(cleanup); }
-                            pre_attach["fixed_probe_cleanup_error"] = json!(cleanup);
+                            if !gate.closed_vendor_read() { return Err(cleanup); }
+                            let field = if gate.is_fixed_probe() { "fixed_probe_cleanup_error" } else { "startup_dispatch_cleanup_error" };
+                            pre_attach[field] = json!(cleanup);
                         }
                         Err(error)
                     }
@@ -2823,6 +2832,11 @@ fn drive() -> Result<(), String> {
         match native_app.as_ref().and_then(|watch| watch.fixed_probe_detached()) {
             Some(block) => server.serve_fixed_probe(block, std::io::stdin().lock(), std::io::stdout().lock()),
             None => Err("native fixed probe did not capture a detached block".into()),
+        }
+    } else if native_sd.as_ref().is_some_and(|(gate, _)| gate.is_startup_dispatch()) {
+        match native_app.as_ref().and_then(|watch| watch.startup_dispatch_detached()) {
+            Some(wire) => server.serve_closed_read(FixedProbeProtocol::startup_dispatch(wire), std::io::stdin().lock(), std::io::stdout().lock()),
+            None => Err("native startup dispatch did not capture a detached wire".into()),
         }
     } else {
         server.serve()
