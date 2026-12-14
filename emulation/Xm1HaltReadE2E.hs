@@ -13,6 +13,7 @@ import Data.Bits ((.&.))
 import Data.Aeson (ToJSON (..), Value (..), eitherDecodeStrict', encode, object, withObject, (.:), (.=))
 import Data.Aeson.Types (parseEither)
 import qualified Data.Aeson.Key as K
+import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as BC
 import qualified Data.ByteString.Lazy as BL
@@ -32,6 +33,7 @@ import EmulatorUsb
   ( BootStart (FreshBootStart), Emulator, EmulatorStart (..), SiteRead (..), TraceHit (..), defaultKeyTiming, emulatedClock, emulatorCapture
   , emulatorIdleTicks, emulatorKey, emulatorPowerOff, emulatorReadMemory, emulatorTraceHitTotal, emulatorTraceHits, emulatorTraceSitesReading
   , emulatorUsbApi, startEmulator, stopEmulator )
+import FujiAF.JSON (decodeStrict)
 import FujiAF.KeyPress (defaultHold, keyPressResultLine, parseKey, runKeyPress)
 import FujiAF.PlanDocument (parseRoutePlan, privateRegular, readRoutePlanFile)
 import FujiAF.ReadRam (mkRamWatch, ramCaptureName, runReadRam, singlePass)
@@ -87,6 +89,7 @@ usage = unlines
   , "The writer-free task-1 gate requires exactly one 128-byte window at 0x00aca400."
   , "The fixed probe requires the exact 144-byte read plan and stop:attached; it sends only that stock read exchange."
   , "The startup dispatcher requires its exact six high-view windows. --startup-dispatch-preflight checks the gate and plan without starting the guest."
+  , "xm1-halt-read-e2e --check-startup-dispatch-receipt ARCHIVE checks retained reply files, journals and both snapshots without starting a guest."
   , "Boots FFBOOT's bank fresh from the committed NAND to attach, then runs each ACTION in order: KEY (the bridge's"
   , "stock stimulus), press-key:KEY (press-key's codes over the endpoint transport), idle:N (N board-tick seconds, the"
   , "heap break read after each), stop:LABEL (screen capture, heap break, the --read words and, per --trace site, its"
@@ -177,14 +180,18 @@ fixedProbeDigests receipt = do
 dispatchWindows :: [(Int, Int)]
 dispatchWindows = [(0x40aca920,32),(0x40aca940,224),(0x40acaa20,224),(0x40acab00,160),(0x40acaba0,224),(0x40acac80,64)]
 
+dispatchBytes :: Int
+dispatchBytes = sum (map snd dispatchWindows)
+
 fromHexBytes :: String -> Maybe B.ByteString
 fromHexBytes = fmap B.pack . go
   where
     go [] = Just []
-    go (a:b:rest) = case readHex [a,b] of
+    go (a:b:rest) | lowerHex a && lowerHex b = case readHex [a,b] of
       [(byte, "")] -> (byte :) <$> go rest
       _ -> Nothing
     go _ = Nothing
+    lowerHex c = ('0' <= c && c <= '9') || ('a' <= c && c <= 'f')
 
 wordBytes :: Word32 -> [Word8]
 wordBytes value = [ fromIntegral (value `div` (256 ^ shift)) | shift <- [(0 :: Int)..3] ]
@@ -192,7 +199,7 @@ wordBytes value = [ fromIntegral (value `div` (256 ^ shift)) | shift <- [(0 :: I
 requestBytes :: Word32 -> [Word32] -> B.ByteString
 requestBytes op rest = B.pack (concatMap wordBytes (op : 0 : 0 : 0 : rest))
 
-dispatchWireEvidence :: FilePath -> [B.ByteString] -> IO ()
+dispatchWireEvidence :: FilePath -> [B.ByteString] -> IO Int
 dispatchWireEvidence directory payloads = do
   journal <- events "journal.v1" (256 * 1024)
   outgoing <- events "outgoing.v1" (32 * 1024)
@@ -238,6 +245,7 @@ dispatchWireEvidence directory payloads = do
     && exact "read-ram-complete-stock-unverified" "6 read requests;passes=1;no write sent"
     && all ((/= "session-uncertain") . fst) journal)
     "SD dispatcher raw journal did not complete six ordered read-only windows"
+  pure (length replies)
   where
     events name cap = do
       bytes <- privateRegular "SD dispatcher journal" (directory </> name) cap
@@ -255,13 +263,52 @@ dispatchWireEvidence directory payloads = do
 
 dispatchPausedBytes :: FilePath -> IO (B.ByteString, B.ByteString)
 dispatchPausedBytes receipt = do
-  bytes <- privateRegular "native startup-dispatch receipt" (receipt </> "bridge" </> "native-application.json") (16 * 1024 * 1024)
-  either (ioError . userError) pure (eitherDecodeStrict' bytes >>= parseEither parse)
+  bytes <- privateRegular "native startup-dispatch receipt" receipt (16 * 1024 * 1024)
+  either (ioError . userError) pure (decodeStrict bytes >>= parseEither parse)
   where
     parse = withObject "native application receipt" $ \record ->
       record .: "startup_dispatch" >>= withObject "startup dispatcher evidence" (\proof -> do
-        let decode key = proof .: key >>= maybe (fail "invalid startup-dispatch snapshot bytes") pure . fromHexBytes
-        (,) <$> decode "detached_hex" <*> decode "final_hex")
+        let final key = proof .: key >>= withObject (K.toString key ++ " result") (\result ->
+              case KM.keys result of
+                ["Ok"] -> result .: "Ok"
+                _ -> fail ("startup-dispatch " ++ K.toString key ++ " requires exactly one Ok arm"))
+            snapshot label encoded digestText = do
+              wire <- maybe (fail ("invalid startup-dispatch " ++ label ++ " snapshot bytes")) pure (fromHexBytes encoded)
+              digest <- either fail pure (parseSha256Hex digestText)
+              if B.length wire == dispatchBytes && sha256 wire == digest
+                then pure wire
+                else fail ("startup-dispatch " ++ label ++ " snapshot length or digest differs")
+        detachedHex <- proof .: "detached_hex"
+        detachedDigest <- proof .: "detached_sha256"
+        finalHex <- final "final_hex"
+        finalDigest <- final "final_sha256"
+        detached <- snapshot "detached" detachedHex detachedDigest
+        finished <- snapshot "final" finalHex finalDigest
+        pure (detached, finished))
+
+dispatchReadback :: FilePath -> FilePath -> FilePath -> IO Value
+dispatchReadback application exchange replies = do
+  payloads <- forM dispatchWindows $ \(address, cap) ->
+    privateRegular "startup-dispatch reply" (replies </> (ramCaptureName 0 address ++ ".bin")) cap
+  transfers <- dispatchWireEvidence exchange payloads
+  let wire = B.concat payloads
+  (detached, final) <- dispatchPausedBytes application
+  require (B.length wire == dispatchBytes && wire == detached && wire == final)
+    "native startup-dispatch replies differ from the exact paused and final bytes"
+  pure (object ["requests" .= length payloads, "transfers" .= transfers, "windows" .= dispatchWindows
+    , "bytes" .= B.length wire, "sha256" .= sha256Hex (sha256 wire)
+    , "window_sha256" .= map (sha256Hex . sha256) payloads])
+
+checkArchivedDispatch :: FilePath -> IO ()
+checkArchivedDispatch supplied = do
+  root <- Runtime.workspace Nothing
+  private <- canonicalizePath (resolve root "private-data")
+  directory <- canonicalizePath (resolve root supplied)
+  exists <- doesDirectoryExist directory
+  require (exists && splitDirectories private `isPrefixOf` splitDirectories directory)
+    "startup-dispatch receipt archive must be a directory beneath private-data/"
+  evidence <- dispatchReadback (directory </> "native-application.json") directory directory
+  BL.putStr (encode (object ["schema" .= (1 :: Int), "scope" .= ("archived startup-dispatch readback" :: String), "read_ram" .= evidence]) <> "\n")
 
 run :: Options -> IO ()
 run options = do
@@ -387,19 +434,11 @@ run options = do
           requests <- runReadRam ramWatch clock (emulatorUsbApi emulator) directory
           require (requests == 6) "native startup-dispatch requires exactly six vendor RAM replies"
           pure (bootStart start)
-        payloads <- forM dispatchWindows $ \(address, cap) ->
-          privateRegular "startup-dispatch reply" (directory </> "ram" </> (ramCaptureName 0 address ++ ".bin")) cap
-        dispatchWireEvidence directory payloads
-        let wire = B.concat payloads
-        (detached, final) <- dispatchPausedBytes receipt
-        require (B.length wire == 928 && wire == detached && wire == final)
-          "native startup-dispatch replies differ from the exact paused and final bytes"
+        evidence <- dispatchReadback (receipt </> "bridge" </> "native-application.json") directory (directory </> "ram")
         BL.writeFile (receipt </> "result.json") (encode (object
           [ "schema" .= (2 :: Int), "scope" .= (bootScope :: String), "emulator_start" .= show startKind
           , "bridge" .= bridge, "run_document" .= document, "sd_card_image" .= card, "plan" .= planPath
-          , "read_ram" .= object ["requests" .= (6 :: Int), "transfers" .= (36 :: Int), "windows" .= dispatchWindows
-            , "bytes" .= B.length wire, "sha256" .= sha256Hex (sha256 wire)
-            , "window_sha256" .= map (sha256Hex . sha256) payloads] ]))
+          , "read_ram" .= evidence ]))
   if fixedProbe then runFixedProbe else if startupDispatch then runDispatch else bracket startBridge stopBridge $ \(emulator, start, ()) -> do
     putStrLn ("emulator start: " ++ show (bootStart start))
     let heapBreak = hex . littleWord <$> emulatorReadMemory emulator 0x00829a08 4
@@ -506,4 +545,7 @@ run options = do
   putStrLn ("halt-read e2e: " ++ receipt </> "result.json")
 
 main :: IO ()
-main = getArgs >>= \arguments -> if arguments == ["--help"] then putStr usage else either (ioError . userError) run (parseOptions arguments)
+main = getArgs >>= \arguments -> case arguments of
+  ["--help"] -> putStr usage
+  ["--check-startup-dispatch-receipt", directory] -> checkArchivedDispatch directory
+  _ -> either (ioError . userError) run (parseOptions arguments)
