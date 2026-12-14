@@ -10,7 +10,9 @@ import Data.Maybe (fromMaybe)
 import Data.Word (Word64)
 import qualified ExactSdMedium as Exact
 #ifdef linux_HOST_OS
+import Data.Aeson (ToJSON)
 import qualified ExactSdDeviceLinux as Device
+import ExactSdSupervisor (DeadlineMicros(..), supervise)
 #endif
 import qualified FujiAF.Host as H
 import SdBootCard
@@ -29,7 +31,8 @@ usage = unlines
   , "       prepare-sd-boot-card check-exact-source FFBOOT FFSYS CONFIRMED_SHA256"
   , "       prepare-sd-boot-card verify-exact-file REGULAR_IMAGE"
 #ifdef linux_HOST_OS
-  , "       prepare-sd-boot-card write-exact BY_ID_DEVICE --confirmed-disposable-card MARK FFBOOT FFSYS CONFIRMED_SHA256"
+  , "       prepare-sd-boot-card inspect-exact-target BY_ID_DEVICE --owner-identified-card MARK"
+  , "       prepare-sd-boot-card write-exact BY_ID_DEVICE --confirmed-disposable-card MARK TARGET_RECEIPT ACCEPTED_TARGET_SHA256 FFBOOT FFSYS CONFIRMED_SHA256"
   , "       prepare-sd-boot-card verify-exact-reinserted BY_ID_DEVICE --owner-reinserted-card MARK FIRST_RECEIPT ACCEPTED_SHA256"
 #endif
   , ""
@@ -42,6 +45,7 @@ usage = unlines
   , "Exact mode is only for the frozen Body B no-charge boot image. It validates every logical byte, including zeros."
 #ifdef linux_HOST_OS
   , "write-exact erases the separately approved expendable card and emits its first read-only verification receipt."
+  , "It requires the exact hash of the previously accepted read-only target inspection receipt."
   , "verify-exact-reinserted is read-only. It requires the same owner-identified card, reader and accepted receipt."
 #endif
   , "Each FOLDER/NAME=JPEG puts the file JPEG on the card as DCIM/FOLDER/NAME, a DCF folder (NNNXXXXX) and file"
@@ -176,20 +180,27 @@ run ["check-exact-source", boot, system, confirmed] = do
   Exact.printReceipt . Exact.sourceReadback =<< Exact.role2Source digest boot system
 run ["verify-exact-file", file] = Exact.printReceipt =<< Exact.verifyFile Exact.role2Spec file
 #ifdef linux_HOST_OS
-run ["write-exact", byId, "--confirmed-disposable-card", mark, boot, system, confirmed] = do
+run ["inspect-exact-target", byId, "--owner-identified-card", mark] = do
   (reader, custody) <- exactCustody byId mark
+  runMediaPhase 20 (Exact.inspectTarget Exact.role2Spec custody (Device.reader reader))
+run ["write-exact", byId, "--confirmed-disposable-card", mark, inspection, accepted, boot, system, confirmed] = do
+  (reader, custody) <- exactCustody byId mark
+  acceptedTarget <- either H.failH pure (Exact.parseDigest accepted) >>= (`Exact.loadTargetReceipt` inspection)
   digest <- either H.failH pure (Exact.parseDigest confirmed)
   source <- Exact.role2Source digest boot system
-  Exact.printReceipt =<< Exact.prepareMedium source custody (Device.writer reader) (Device.reader reader)
+  runMediaPhase 2400 (Exact.prepareMedium source custody acceptedTarget (Device.writer reader) (Device.reader reader))
 run ["verify-exact-reinserted", byId, "--owner-reinserted-card", mark, receipt, accepted] = do
   (reader, custody) <- exactCustody byId mark
   digest <- either H.failH pure (Exact.parseDigest accepted)
   first <- Exact.loadFirstReceipt digest receipt
-  Exact.printReceipt =<< Exact.verifyReinserted Exact.role2Spec custody first (Device.reader reader)
+  runMediaPhase 1200 (Exact.verifyReinserted Exact.role2Spec custody first (Device.reader reader))
 #endif
 run _ = H.failH usage
 
 #ifdef linux_HOST_OS
+runMediaPhase :: ToJSON a => Int -> IO a -> IO ()
+runMediaPhase seconds action = B.putStr =<< supervise (DeadlineMicros (seconds * 1000000)) (Exact.receiptBytes <$> action)
+
 exactCustody :: FilePath -> String -> IO (Exact.ReaderById, Exact.Custody)
 exactCustody path mark = do
   reader <- either H.failH pure (Exact.readerById path)

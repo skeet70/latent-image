@@ -5,8 +5,10 @@ module ExactSdMedium
   ( ByteCount(..), Digest, parseDigest, digestOf, SectorBytes(..), MediumSpec(..)
   , MediaSource, validateSource, sourceReadback, role2Source, role2Spec, verifyFile
   , ReaderById, readerById, readerPath, CardMark, cardMark, Custody(..)
-  , MediaInstance(..), ReadMedium(..), WriteMedium(..), FirstReceipt, ReinsertReceipt(..), Readback(..)
-  , receiptDigest, loadFirstReceipt, prepareMedium, verifyReinserted, printReceipt
+  , MediaInstance(..), DeviceNumber(..), PartitionIdentity(..)
+  , ReadMedium(..), WriteMedium(..), TargetReceipt, FirstReceipt, ReinsertReceipt(..), Readback(..)
+  , inspectTarget, loadTargetReceipt, receiptDigest, loadFirstReceipt, prepareMedium, verifyReinserted
+  , receiptBytes, printReceipt
   ) where
 
 import Control.Exception (bracket, onException)
@@ -17,7 +19,7 @@ import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as BL
 import Data.Char (isAsciiLower, isAsciiUpper)
 import Data.List (stripPrefix)
-import Data.Word (Word64)
+import Data.Word (Word32, Word64)
 import qualified FujiAF.Host as H
 import GHC.Generics (Generic)
 import Numeric (showHex)
@@ -26,8 +28,8 @@ import System.IO (Handle, hClose, hFlush)
 import System.Posix.Files (fileSize, getFdStatus, getSymbolicLinkStatus, isRegularFile)
 import System.Posix.IO (OpenFileFlags(..), OpenMode(ReadOnly), closeFd, defaultFileFlags, fdToHandle, openFd)
 
-newtype ByteCount = ByteCount Word64 deriving stock (Eq, Show)
-newtype SectorBytes = SectorBytes Word64 deriving stock (Eq, Show)
+newtype ByteCount = ByteCount Word64 deriving stock (Eq, Show) deriving newtype (ToJSON, FromJSON)
+newtype SectorBytes = SectorBytes Word64 deriving stock (Eq, Show) deriving newtype (ToJSON, FromJSON)
 newtype Digest = Digest String deriving stock (Eq, Show) deriving newtype (ToJSON, FromJSON)
 newtype ReaderById = ReaderById FilePath deriving stock (Eq, Show) deriving newtype (ToJSON, FromJSON)
 newtype CardMark = CardMark String deriving stock (Eq, Show) deriving newtype (ToJSON, FromJSON)
@@ -36,21 +38,32 @@ data MediumSpec = MediumSpec ByteCount SectorBytes Digest
 data MediaSource = MediaSource MediumSpec B.ByteString Word64
 
 data Custody = Custody ReaderById CardMark deriving (Eq, Show, Generic, ToJSON, FromJSON)
+data DeviceNumber = DeviceNumber Word32 Word32 deriving (Eq, Ord, Show, Generic, ToJSON, FromJSON)
+data PartitionIdentity = PartitionIdentity Word32 DeviceNumber deriving (Eq, Ord, Show, Generic, ToJSON, FromJSON)
 data MediaInstance = MediaInstance
   { hostBoot :: String
   , deviceNode :: FilePath
   , deviceNumber :: Word64
   , deviceInode :: Word64
   , diskSequence :: Word64
+  , partitions :: [PartitionIdentity]
   } deriving (Eq, Show, Generic, ToJSON, FromJSON)
 
 data Readback = Readback { byteCount :: Word64, sha256 :: Digest }
   deriving (Eq, Show, Generic, ToJSON, FromJSON)
 
+data TargetReceipt = TargetReceipt
+  { inspectedCustody :: Custody
+  , inspectedInstance :: MediaInstance
+  , inspectedSectorBytes :: SectorBytes
+  , intendedMedium :: Readback
+  } deriving (Eq, Show, Generic, ToJSON, FromJSON)
+
 data FirstReceipt = FirstReceipt
   { firstCustody :: Custody
   , firstInstance :: MediaInstance
   , firstReadback :: Readback
+  , approvedTargetSha256 :: Digest
   } deriving (Eq, Show, Generic, ToJSON, FromJSON)
 
 data ReinsertReceipt = ReinsertReceipt
@@ -62,7 +75,7 @@ data ReinsertReceipt = ReinsertReceipt
   } deriving (Eq, Show, Generic, ToJSON)
 
 newtype ReadMedium = ReadMedium (forall a. (MediaInstance -> ByteCount -> SectorBytes -> Handle -> IO a) -> IO a)
-newtype WriteMedium = WriteMedium (forall a. (MediaInstance -> ByteCount -> SectorBytes -> Handle -> IO a) -> IO a)
+newtype WriteMedium = WriteMedium (forall a. (MediaInstance -> ByteCount -> SectorBytes -> IO () -> Handle -> IO a) -> IO a)
 
 expectedReadback :: MediumSpec -> Readback
 expectedReadback (MediumSpec (ByteCount count) _ digest) = Readback count digest
@@ -174,10 +187,20 @@ verifyFile spec path = do
           H.ensure (isRegularFile st && toInteger (fileSize st) == toInteger (byteCount (expectedReadback spec))) "whole-medium fixture extent differs"
           fdToHandle fd) `onException` closeFd fd
 
-prepareMedium :: MediaSource -> Custody -> WriteMedium -> ReadMedium -> IO FirstReceipt
-prepareMedium (MediaSource spec prefix remainder) custody (WriteMedium write) (ReadMedium readOnly) = do
-  written <- write $ \opened bytes sector handle -> do
+inspectTarget :: MediumSpec -> Custody -> ReadMedium -> IO TargetReceipt
+inspectTarget spec custody (ReadMedium readOnly) =
+  readOnly $ \opened bytes sector _ -> do
     checkGeometry spec bytes sector
+    pure (TargetReceipt custody opened sector (expectedReadback spec))
+
+prepareMedium :: MediaSource -> Custody -> TargetReceipt -> WriteMedium -> ReadMedium -> IO FirstReceipt
+prepareMedium (MediaSource spec prefix remainder) custody approved (WriteMedium write) reader@(ReadMedium readOnly) = do
+  current <- inspectTarget spec custody reader
+  H.ensure (current == approved) "read-only target differs from the approved insertion, custody or medium"
+  written <- write $ \opened bytes sector checkFlush handle -> do
+    checkGeometry spec bytes sector
+    H.ensure (opened == inspectedInstance approved) "opened write target differs from the approved insertion"
+    checkFlush
     B.hPut handle prefix
     foldZeroRemainder (\() -> B.hPut handle) () remainder
     hFlush handle
@@ -185,17 +208,24 @@ prepareMedium (MediaSource spec prefix remainder) custody (WriteMedium write) (R
   readOnly $ \opened bytes sector handle -> do
     H.ensure (opened == written) "medium changed between write and first read-only verification"
     checkGeometry spec bytes sector
-    FirstReceipt custody opened <$> readWhole spec handle
+    observed <- readWhole spec handle
+    pure (FirstReceipt custody opened observed (receiptDigest approved))
 
-receiptDigest :: FirstReceipt -> Digest
-receiptDigest = digestOf . BL.toStrict . encode
+receiptDigest :: ToJSON a => a -> Digest
+receiptDigest = digestOf . receiptBytes
+
+loadTargetReceipt :: Digest -> FilePath -> IO TargetReceipt
+loadTargetReceipt = loadReceipt "approved target"
 
 loadFirstReceipt :: Digest -> FilePath -> IO FirstReceipt
-loadFirstReceipt accepted path = do
-  bytes <- H.readRegular 8192 path
-  H.ensure (digestOf bytes == accepted) "first readback receipt differs from the accepted digest"
+loadFirstReceipt = loadReceipt "first readback"
+
+loadReceipt :: (ToJSON a, FromJSON a) => String -> Digest -> FilePath -> IO a
+loadReceipt name accepted path = do
+  bytes <- H.readRegular 16384 path
+  H.ensure (digestOf bytes == accepted) (name ++ " receipt differs from the accepted digest")
   receipt <- either H.failH pure (eitherDecodeStrict' bytes)
-  H.ensure (bytes == BL.toStrict (encode (receipt :: FirstReceipt))) "first readback receipt is not the exact generated document"
+  H.ensure (bytes == receiptBytes receipt) (name ++ " receipt is not the exact generated document")
   pure receipt
 
 verifyReinserted :: MediumSpec -> Custody -> FirstReceipt -> ReadMedium -> IO ReinsertReceipt
@@ -211,5 +241,8 @@ verifyReinserted spec custody first (ReadMedium readOnly) = do
     pure (medium, result)
   pure (ReinsertReceipt (receiptDigest first) (firstReadback first) observed opened custody)
 
+receiptBytes :: ToJSON a => a -> B.ByteString
+receiptBytes = BL.toStrict . encode
+
 printReceipt :: ToJSON a => a -> IO ()
-printReceipt = BL.putStr . encode
+printReceipt = B.putStr . receiptBytes

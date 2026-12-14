@@ -230,7 +230,11 @@ haskell_library(
 
 haskell_library(
     name = "sd-boot-exact-device-linux",
-    srcs = ["ExactSdDeviceLinux.hs"],
+    srcs = [
+        "ExactSdDeviceLinux.hs",
+        "ExactSdLinuxPolicy.hs",
+        "ExactSdSupervisor.hs",
+    ],
     ghcopts = ["-Wall", "-Werror", "-O2", "-XGHC2021"],
     src_strip_prefix = ".",
     target_compatible_with = ["@platforms//os:linux"],
@@ -252,7 +256,21 @@ haskell_test(
     ghcopts = ["-Wall", "-Werror", "-O2", "-XGHC2021"],
     deps = [
         ":sd-boot-exact-medium",
-        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:filepath",
+    ],
+)
+
+haskell_test(
+    name = "sd-boot-exact-linux-tests",
+    size = "small",
+    srcs = ["ExactSdLinuxTests.hs"],
+    ghcopts = ["-Wall", "-Werror", "-O2", "-XGHC2021", "-threaded"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":sd-boot-exact-device-linux",
+        ":sd-boot-exact-medium",
         "//host:base",
         "//host:bytestring",
         "//host:filepath",
@@ -279,7 +297,7 @@ haskell_binary(
         "//host:host-support",
         "//host:process",
     ] + select({
-        "@platforms//os:linux": [":sd-boot-exact-device-linux"],
+        "@platforms//os:linux": [":sd-boot-exact-device-linux", "//host:aeson"],
         "//conditions:default": [],
     }),
 )
