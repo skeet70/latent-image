@@ -2,6 +2,9 @@ use crate::attach_boot::Attachment;
 use crate::bridge::{Inputs, menu_value, read, sha256, write};
 use crate::ff80::Ff80;
 use crate::machine::{Machine, RunOutcome, TICKS_PER_MS};
+use crate::modal_memory::FixedMemory;
+use crate::modal_task::ValidatedTaskMemory;
+use crate::provenance::Guest;
 use crate::reset_observation::Spec;
 use crate::sd_host::{SdHost, SectorAddress};
 use crate::sd_ram_image::{NAND_COMMAND, NandCommand};
@@ -18,8 +21,19 @@ const XMTR_ADDRESS: u64 = 0x00be_a960;
 const XMTR: u64 = 0x5254_4d58;
 const GREEN_PORT: (u64, u64) = (0xfff8_93c0, 0xfff8_9400);
 const GUARD_SHA256: &str = "508e0dbd1ca742e89ad282978486d56d4c0b92cbfdd142b5c311cd326d749b35";
-const C1_RUN_SHA256: &str = "08ca51489a7e634baca898f66f3ff8762e3c67ce8b2ba74b0d3756741924e7d7";
-const C1_NAND_SHA256: &str = "8f41be151e631f9ea93f0a408b4eca6ba1f5285873dbe175d48b30eed473929e";
+const CONFIGURED_RUN_SHA256: &str = "08ca51489a7e634baca898f66f3ff8762e3c67ce8b2ba74b0d3756741924e7d7";
+const CONFIGURED_NAND_SHA256: &str = "8f41be151e631f9ea93f0a408b4eca6ba1f5285873dbe175d48b30eed473929e";
+const WRITER_FREE_FFBOOT: &str = "938f769c3d5b12c7f9b35e27e6077a1557d069f61136e8fc9873827e79f59da1";
+const WRITER_FREE_CARD: &str = "994000b8d9896719c68ebc875c03d59749322578b88daf3c5a8cf48496c37ade";
+const CHARGER_LATCH: u64 = 0xfff8_91c0;
+const CHARGER_PIN: u64 = 1 << 4;
+const TASK1_STACK: (u64, u64) = (0xa4c200, 0xa4ce00);
+const TASK1_LENS_SITES: [(u32, &str); 3] = [
+    (0x6bf380, "lens-link-open"), (0x6b8ebc, "lens-transfer-issue"), (0x6c28c0, "lens-detect-clear"),
+];
+const WRITER_FREE_RANGES: [(u32, u32); 4] = [
+    (0xaca400, 0xaca480), (0xbfb124, 0xbfb1b8), (0xbfbd20, 0xbfbd40), (0xc22f60, 0xc2327c),
+];
 const C1_SITES: [(u32, &str); 7] = [
     (0x2668, "first-port-output"), (0xbb6d48, "ready-cold"), (0xbb6e58, "xmtr-publication-store"),
     (0xac1848, "task43-entry"), (0xf01bc8, "task43-slot"), (0xf2f6ac, "root-cycle"),
@@ -27,7 +41,11 @@ const C1_SITES: [(u32, &str); 7] = [
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Role { InstallerComparison, FrozenC1 }
+enum Role { InstallerComparison, FrozenC1, WriterFreeTask1 }
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Scope { WriterFreeTask1 }
 const SD: u64 = 0xfff5_0000;
 
 #[derive(Deserialize)]
@@ -51,6 +69,7 @@ struct RawGate {
     ffsys_sha256: Digest,
     card_sha256: Digest,
     detached_png_sha256: Digest,
+    scope: Option<Scope>,
     effects: Box<RawValue>,
 }
 
@@ -67,6 +86,11 @@ impl Gate {
 
     fn read_for(path: &Path, role: Role) -> Result<Self, String> {
         let input: RawGate = serde_json::from_slice(&read(path)?).map_err(|error| format!("native SD application gate: {error}"))?;
+        let role = match input.scope {
+            None => role,
+            Some(Scope::WriterFreeTask1) if role == Role::InstallerComparison => Role::WriterFreeTask1,
+            Some(_) => return Err("native task-1 scope cannot be combined with C1".into()),
+        };
         let effects = Spec::parse(input.effects.get().as_bytes())?;
         if input.ffboot_bytes.get() > 32 << 20 { return Err("native FFBOOT exceeds 32 MiB".into()); }
         if role == Role::FrozenC1 {
@@ -81,25 +105,40 @@ impl Gate {
                 return Err("frozen C1 gate inputs or trace sites differ".into());
             }
         }
+        if role == Role::WriterFreeTask1 && (input.ffboot_bytes.get() != 24_231_488
+            || input.ffboot_sha256.0 != WRITER_FREE_FFBOOT
+            || input.ffsys_sha256.0 != "c393cd3cabdedb7680a92855539d4a9bc9b7ec18dcb09b9b73ec4e6ad5c6c19e"
+            || input.card_sha256.0 != WRITER_FREE_CARD
+            || input.detached_png_sha256.0 != "21c58ac954bb7a536812e7a4a68fcaeb6973f77c809dfda82598c2582c7bed0e"
+            || TASK1_LENS_SITES.iter().any(|(pc, label)| effects.sites().get(pc).map(String::as_str) != Some(*label))) {
+            return Err("frozen writer-free task-1 image or reference differs".into());
+        }
         Ok(Self { input, effects, role })
     }
 
     pub fn length(&self) -> NonZeroUsize { self.input.ffboot_bytes }
     pub fn sites(&self) -> &BTreeMap<u32, String> { self.effects.sites() }
+    pub fn keeps_native_trace(&self) -> bool { self.role == Role::WriterFreeTask1 }
 
     pub fn admit_nand(&self, nand: &[u8]) -> Result<(), String> {
-        if self.role == Role::FrozenC1 && sha256(nand) != C1_NAND_SHA256 {
-            return Err("frozen C1 committed NAND differs".into());
+        if self.role != Role::InstallerComparison && sha256(nand) != CONFIGURED_NAND_SHA256 {
+            return Err(match self.role {
+                Role::FrozenC1 => "frozen C1 committed NAND differs",
+                _ => "frozen task-1 committed NAND differs",
+            }.into());
         }
         Ok(())
     }
 
     pub fn admit_input(&self, inputs: &Inputs) -> Result<(), String> {
-        if self.role == Role::FrozenC1 && (sha256(&inputs.document_bytes) != C1_RUN_SHA256
+        if self.role != Role::InstallerComparison && (sha256(&inputs.document_bytes) != CONFIGURED_RUN_SHA256
             || sha256(&inputs.boot_rom) != "4ecedfbfc1910bde488d36abe4380621f8845e6afcfc6cf54a49a33ec0abf9be"
             || sha256(&inputs.update) != "43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"
             || std::env::var_os(crate::r4f::SUBSTITUTION_FLAG).is_some()) {
-            return Err("frozen C1 reset inputs differ or authorize instruction substitution".into());
+            return Err(match self.role {
+                Role::FrozenC1 => "frozen C1 reset inputs differ or authorize instruction substitution",
+                _ => "frozen task-1 reset inputs differ or authorize instruction substitution",
+            }.into());
         }
         if inputs.card.as_ref().is_some_and(|card| card.image.sha256 == self.input.card_sha256.0) {
             Ok(())
@@ -117,12 +156,12 @@ impl Gate {
     }
 
     pub fn attach(&self, bridge: &mut Ff80, app: &mut AppWatch, output: &Path, before: &mut Value) -> Result<Attachment, String> {
-        let elapsed = match self.role { Role::InstallerComparison => DETACHED_TICKS, Role::FrozenC1 => C1_DETACHED_TICKS };
+        let elapsed = match self.role { Role::FrozenC1 => C1_DETACHED_TICKS, _ => DETACHED_TICKS };
         let until = app.vector.tick.checked_add(elapsed).ok_or("detached endpoint overflow")?;
         *before = json!({"native_vector_tick":app.vector.tick, "detached_deadline_tick":until});
         match self.role {
-            Role::InstallerComparison => advance(bridge, until)?,
             Role::FrozenC1 => advance_to_c1_gate(bridge, until, before)?,
+            _ => advance(bridge, until)?,
         }
         let machine = &bridge.machine;
         let usb_connected = connected(machine)?;
@@ -138,11 +177,17 @@ impl Gate {
         before["detached_scanout"]["png_sha256"] = json!(actual);
         if usb_connected || menu.is_some() || actual != self.input.detached_png_sha256.0 {
             return Err(match self.role {
-                Role::InstallerComparison => "native detached scanout did not match the stock shooting icons",
                 Role::FrozenC1 => "native detached scanout did not match the frozen C1 shooting icons",
+                _ => "native detached scanout did not match the stock shooting icons",
             }.into());
         }
         app.require_unchanged(machine)?;
+        if let Some(task1) = &app.task1 {
+            let observation = task1.observe(machine);
+            before["task1_before_attach"] = json!(observation);
+            observation.require_clean()?;
+            before["task1_retained_safety"] = app.require_task1_effects(machine)?;
+        }
         if self.role == Role::FrozenC1 {
             let facts = c1_milestones(machine, app);
             let ordered = facts["ordered_xmtr_task43_root"].as_bool() == Some(true);
@@ -283,9 +328,82 @@ fn app_sd(rows: &[Transaction]) -> Result<AppSd, String> {
     Ok(result)
 }
 
+struct Task1Watch {
+    watch: Box<MemoryWatch>,
+    stack: Box<MemoryWatch>,
+    vector_digests: [String; WRITER_FREE_RANGES.len()],
+}
+
+#[derive(Serialize)]
+struct Task1WatchObservation {
+    tick: u64,
+    watch: Value,
+    stack: Value,
+    alias_match: bool,
+    alias_error: Option<String>,
+}
+
+impl Task1WatchObservation {
+    fn require_clean(&self) -> Result<(), String> {
+        let fixed_view = |watch: &Value| {
+            watch["enabled"] == true && watch["views"] == "fixed"
+                && watch.get("violation").is_some_and(Value::is_null)
+        };
+        if !fixed_view(&self.watch) || !fixed_view(&self.stack)
+            || !self.watch["records"].as_array().is_some_and(Vec::is_empty) {
+            return Err("writer-free task-1 control recorded a write or lost fixed-view coverage".into());
+        }
+        if !self.alias_match {
+            return Err(self.alias_error.clone().unwrap_or_else(|| "writer-free task-1 bytes differ from the vector".into()));
+        }
+        Ok(())
+    }
+}
+
+impl Task1Watch {
+    fn digests(machine: &Machine) -> Result<[String; WRITER_FREE_RANGES.len()], String> {
+        let memory = FixedMemory { session: &machine.session, maps: machine.session.board.mappings() };
+        let mut bytes = [0; 0x31c];
+        let mut digests = WRITER_FREE_RANGES.map(|_| String::new());
+        for ((start, end), digest) in WRITER_FREE_RANGES.into_iter().zip(&mut digests) {
+            let span = &mut bytes[..(end-start) as usize];
+            memory.read(Guest(start), span).map_err(|error| format!("control range {start:#x}..{end:#x}: {error:?}"))?;
+            *digest = sha256(span);
+        }
+        Ok(digests)
+    }
+
+    fn begin(machine: &Machine) -> Result<Self, String> {
+        let vector_digests = Self::digests(machine)?;
+        let ranges = WRITER_FREE_RANGES.into_iter().map(|(start, end)| WatchRange {
+            start: u64::from(start), end: u64::from(end), kinds: WatchKinds::WRITES,
+        }).collect();
+        let maps = crate::run::memory_maps(&machine.document)?;
+        let watch = machine.session.board.memory_watch_begin_classified(
+            ranges, 32, maps.clone(), ViewPolicy::Fixed,
+        )?;
+        let stack = machine.session.board.memory_watch_begin_classified(vec![WatchRange {
+            start: TASK1_STACK.0, end: TASK1_STACK.1, kinds: WatchKinds::WRITES,
+        }], 16_384, maps, ViewPolicy::Fixed)?;
+        Ok(Self { watch, stack, vector_digests })
+    }
+
+    fn observe(&self, machine: &Machine) -> Task1WatchObservation {
+        let aliases = Self::digests(machine);
+        Task1WatchObservation {
+            tick: machine.session.board.now(),
+            watch: self.watch.records.borrow().state(),
+            stack: self.stack.records.borrow().state(),
+            alias_match: aliases.as_ref().is_ok_and(|digests| digests == &self.vector_digests),
+            alias_error: aliases.err(),
+        }
+    }
+}
+
 pub struct AppWatch {
     vector: ModeOneVector,
     memory: Option<Box<MemoryWatch>>,
+    task1: Option<Task1Watch>,
     suffix_start: u64,
     suffix_bytes: usize,
     before: CardStatus,
@@ -310,14 +428,16 @@ impl AppWatch {
         let memory = if ranges.is_empty() { None } else {
             Some(machine.session.board.memory_watch_begin_classified(ranges, 4096, crate::run::memory_maps(&machine.document)?, ViewPolicy::Observe)?)
         };
+        let task1 = (role == Role::WriterFreeTask1).then(|| Task1Watch::begin(machine)).transpose()?;
         machine.session.board.transaction_watch_begin(Self::transaction_ranges(role), 100_000)?;
-        Ok(Self { vector, memory, suffix_start:start as u64, suffix_bytes:end-start, before, media_before, role,
+        Ok(Self { vector, memory, task1, suffix_start:start as u64, suffix_bytes:end-start, before, media_before, role,
             pre_attach_transactions:None })
     }
 
     fn transaction_ranges(role: Role) -> Vec<(u64, u64)> {
         let mut ranges = vec![(SD + 4, SD + 16), (NAND_COMMAND, NAND_COMMAND + 4)];
         if role == Role::FrozenC1 { ranges.push(GREEN_PORT); }
+        if role == Role::WriterFreeTask1 { ranges.push((CHARGER_LATCH, CHARGER_LATCH + 4)); }
         ranges
     }
 
@@ -329,6 +449,24 @@ impl AppWatch {
         self.pre_attach_transactions = Some(batch);
         machine.session.board.transaction_watch_begin(Self::transaction_ranges(self.role), 100_000)?;
         if safe { Ok(()) } else { Err("frozen C1 detached transactions lack the expected latch write or clean medium evidence".into()) }
+    }
+
+    fn require_task1_effects(&mut self, machine: &Machine) -> Result<Value, String> {
+        let batch = machine.session.board.transaction_watch_end()?;
+        let last_latch = batch.transactions.iter().rev().find(|row| row.accepted && row.operation == "write"
+            && row.address == CHARGER_LATCH && row.size == 4 && row.value & (CHARGER_PIN << 16) != 0);
+        let lens = &machine.traces.hits;
+        let state = card_status(machine)?;
+        let safe = batch.omitted == 0 && !batch.transactions.iter().any(nand_mutating)
+            && !state.pending && state.started == state.completed
+            && app_sd(&batch.transactions).is_ok_and(|sd| state.started.checked_sub(self.before.started) == Some(sd.command_count))
+            && last_latch.is_some_and(|row| row.cpu == 0 && row.pc == 0x6b4fc0 && row.value & CHARGER_PIN == 0)
+            && lens.iter().any(|hit| hit.site == "lens-detect-clear")
+            && !lens.iter().any(|hit| matches!(hit.site.as_str(), "lens-link-open" | "lens-transfer-issue"));
+        let summary = json!({"charger_latch":last_latch,"media":state,"transactions_omitted":batch.omitted,"admitted":safe});
+        self.pre_attach_transactions = Some(batch);
+        machine.session.board.transaction_watch_begin(Self::transaction_ranges(self.role), 100_000)?;
+        if safe { Ok(summary) } else { Err("writer-free detached control lacks stock charger, lens or media evidence".into()) }
     }
 
     fn require_unchanged(&self, machine: &Machine) -> Result<(), String> {
@@ -348,6 +486,12 @@ impl AppWatch {
             batch = pre_attach;
         }
         let c1 = (self.role == Role::FrozenC1).then(|| c1_milestones(machine, &self));
+        let task1 = if let Some(mut task1) = self.task1.take() {
+            let observation = task1.observe(machine);
+            machine.session.board.memory_watch_end(&mut task1.watch)?;
+            machine.session.board.memory_watch_end(&mut task1.stack)?;
+            Some(observation)
+        } else { None };
         let suffix_watch = if let Some(mut watch) = self.memory.take() {
             let state = watch.records.borrow().state();
             machine.session.board.memory_watch_end(&mut watch)?;
@@ -378,7 +522,13 @@ impl AppWatch {
                 rows.retain(|row| row["physical"] != XMTR_ADDRESS);
             }
         }
+        if let Some(observation) = &task1 {
+            report["task1_final_observation"] = json!(observation);
+        }
         write(&output.join("native-application.json"), &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
+        if let Some(observation) = &task1 {
+            observation.require_clean()?;
+        }
         if route_error.is_none() && (!coverage_complete || !unchanged || mutating != 0 || suffix_now.is_err()
             || suffix_watch.as_ref().is_some_and(|watch| !watch["violation"].is_null())) {
             return Err("native application ended with incomplete evidence or a medium effect".into());
@@ -390,4 +540,24 @@ impl AppWatch {
 fn nand_mutating(row: &Transaction) -> bool {
     row.address == NAND_COMMAND && row.operation == "write"
         && matches!(NandCommand::classify(row.value), NandCommand::Program | NandCommand::Erase)
+}
+
+#[cfg(test)]
+mod task1_control_tests {
+    use super::*;
+
+    #[test]
+    fn same_value_write_refuses_even_when_alias_samples_match() {
+        let mut observation = Task1WatchObservation {
+            tick: 31_200_000,
+            watch: json!({"enabled":true,"views":"fixed","violation":null,"records":[]}),
+            stack: json!({"enabled":true,"views":"fixed","violation":null,"records":[]}),
+            alias_match: true,
+            alias_error: None,
+        };
+        assert!(observation.require_clean().is_ok());
+        observation.watch["records"] = json!([{"source":"cpu-write","core":1,
+            "address":0x40aca420,"physical":0xaca420,"size":4,"before":[0,0,0,0],"value":0}]);
+        assert!(observation.require_clean().is_err());
+    }
 }

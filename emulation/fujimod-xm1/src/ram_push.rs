@@ -2736,8 +2736,10 @@ fn drive() -> Result<(), String> {
         released_hits: None,
         sd_boot: substitution,
     };
-    let sites = native_sd.as_ref().map(|(gate, _)| gate.sites()).or_else(|| observation.as_ref().map(ResetObservationSpec::sites));
-    server.arm_sites(sites.unwrap_or(&BTreeMap::new()), None)?;
+    if !native_sd.as_ref().is_some_and(|(gate, _)| gate.keeps_native_trace()) {
+        let sites = native_sd.as_ref().map(|(gate, _)| gate.sites()).or_else(|| observation.as_ref().map(ResetObservationSpec::sites));
+        server.arm_sites(sites.unwrap_or(&BTreeMap::new()), None)?;
+    }
     let result = server.serve();
     if let Some(watch) = native_app {
         watch.finish(&server.bridge.machine, &server.output, result.as_ref().err().map(String::as_str))?;
