@@ -12089,12 +12089,12 @@
   {
     "id": "E-XM1-TASK1-SD-WRITER-FREE-150",
     "claim": "On X-M1 1.50 the ordinary preloaded SD builder packages the unchanged task-1 actor, once-duty and application pump with a disjoint {{bank_bytes}}-byte fixed record at {{bank_base}}. The {{object_bytes}}-byte file-backed object is Empty. The decoded DAT and FFBOOT agree on all three whole carriers, with {{publication_words}} changed image-5 words. The SD image retains the stock boot route, loaders, allocator implementation and FFSYS, with the default reservation's ceiling and startup-clear clamp.",
-    "scope": "Writer-free host artifact gate. DAT {{dat_sha256}}, FFBOOT {{ffboot_sha256}}, object identity {{identity}}. Both files reproduce byte for byte. Changed preimage, overlap, the unclamped J7 arena, wrong linked identity and altered Empty content are refused. The synthetic native mode-1 run verified the entire FFBOOT in both DRAM views at tick {{native_vector_tick}}. A host deadline stopped the run before an application verdict.",
-    "notes": "The fixed object link has no executable sections and no BSS extent. The DAT first-stage build id is not an SD execution witness. Task-1 entry, runtime stack, object lifetime, vendor readback and terminal emulated media state remain unproved.",
+    "scope": "Writer-free host artifact gate. DAT {{dat_sha256}}, FFBOOT {{ffboot_sha256}}, object identity {{identity}}. Both files reproduce byte for byte. Changed preimage, overlap, the unclamped J7 arena, wrong linked identity and altered Empty content are refused. Emulation verified the entire FFBOOT in both DRAM views at native ROM tick {{native_vector_tick}} and matched the detached stock scanout at tick {{detached_tick}}, with unchanged emulated SD and NAND through that boundary. Stack traffic filled the {{stack_rows}}-row memory-observation bound, stopping the control before USB attachment.",
+    "notes": "The fixed object link has no executable sections and no BSS extent. The DAT first-stage build id is not an SD execution witness. The retained stack prefix does not prove continuous report-bank coverage or identify the first receive. Vendor readback and later emulated media state remain unproved.",
     "camera_state_change": "none",
     "artifacts": [
       "private-data/scratch/Task1SdArtifact/runs/20261214T055405Z-task1-sd-artifact-evidence/result/artifact-facts.json",
-      "private-data/scratch/Task1SdArtifact/runs/20261214T070410Z-task1-sd-native-writer-free-receipt/result/verdict.json"
+      "private-data/scratch/Task1SdArtifact/runs/20261214T075935Z-task1-sd-owner-retry-verdict/result/verdict.json"
     ],
     "facts": [
       {"name":"firmware_sha256","path":"private-data/scratch/Task1SdArtifact/runs/20261214T055405Z-task1-sd-artifact-evidence/result/artifact-facts.json","pointer":["firmware_sha256"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
@@ -12105,8 +12105,10 @@
       {"name":"dat_sha256","path":"private-data/scratch/Task1SdArtifact/runs/20261214T055405Z-task1-sd-artifact-evidence/result/artifact-facts.json","pointer":["dat_sha256"]},
       {"name":"ffboot_sha256","path":"private-data/scratch/Task1SdArtifact/runs/20261214T055405Z-task1-sd-artifact-evidence/result/artifact-facts.json","pointer":["ffboot_sha256"]},
       {"name":"identity","path":"private-data/scratch/Task1SdArtifact/runs/20261214T055405Z-task1-sd-artifact-evidence/result/artifact-facts.json","pointer":["identity"]},
-      {"name":"native_vector_tick","path":"private-data/scratch/Task1SdArtifact/runs/20261214T070410Z-task1-sd-native-writer-free-receipt/result/verdict.json","pointer":["rom_vector","tick"],"expected":19408157},
-      {"name":"native_control_status","path":"private-data/scratch/Task1SdArtifact/runs/20261214T070410Z-task1-sd-native-writer-free-receipt/result/verdict.json","pointer":["status"],"expected":"host-deadline-incomplete-after-native-vector"}
+      {"name":"native_vector_tick","path":"private-data/scratch/Task1SdArtifact/runs/20261214T075935Z-task1-sd-owner-retry-verdict/result/verdict.json","pointer":["rom_vector","tick"],"expected":19408157},
+      {"name":"detached_tick","path":"private-data/scratch/Task1SdArtifact/runs/20261214T075935Z-task1-sd-owner-retry-verdict/result/verdict.json","pointer":["detached","tick"],"expected":50608157},
+      {"name":"stack_rows","path":"private-data/scratch/Task1SdArtifact/runs/20261214T075935Z-task1-sd-owner-retry-verdict/result/verdict.json","pointer":["retained_prefix","stack_rows"],"expected":16384},
+      {"name":"native_control_status","path":"private-data/scratch/Task1SdArtifact/runs/20261214T075935Z-task1-sd-owner-retry-verdict/result/verdict.json","pointer":["status"],"expected":"detached-refusal-stack-retention-exhausted"}
     ]
   }
 ]
