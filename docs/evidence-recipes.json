@@ -12213,5 +12213,29 @@
       {"name":"alternate_site","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T115935Z-startup-dispatch-no-charge-sink-coverage/result/verdict.json","pointer":["alternate_caller_evidence","site"],"expected":"0x7430b8"},
       {"name":"guest_boots","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T115935Z-startup-dispatch-no-charge-sink-coverage/result/verdict.json","pointer":["guest_boots"],"expected":0}
     ]
+  },
+  {
+    "id": "E-XM1-STARTUP-DISPATCH-NO-CHARGE-OBSERVER-PREFLIGHT-150",
+    "claim": "The distinct SD startup dispatcher charger observer passes {{unit_tests}} offline observation and wire tests and refuses {{cli_refusals}} adverse CLI inputs. The archived unguarded CPU-store stream independently distinguishes {{pin}} pin assertions, {{program}} slot-3 programs and {{enable}} slot-3 enables as attempts.",
+    "scope": "The frozen role-two FFBOOT {{ffboot}} rebuilt with its original token. The role-two parser positive is synthetic and the older role-one readback is archived. This preflight started {{guest_boots}} guests.",
+    "notes": "Archived store attempts do not measure accepted transactions, exact ticks or electrical state. The observer has not collected a live reset-to-Finish candidate receipt or reached-branch stack trace. The initial modeled charger pad remains unknown before the stock setup is witnessed.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T124428Z-startup-dispatch-no-charge-committed-preflight/result/observer-scope.md",
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T124428Z-startup-dispatch-no-charge-committed-preflight/result/reused-built-inputs.txt",
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T124428Z-startup-dispatch-no-charge-committed-preflight/result/test-native_sd_applicationcharger_.txt",
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T124428Z-startup-dispatch-no-charge-committed-preflight/result/test-startup_dispatch_transcript.txt",
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T120410Z-startup-dispatch-no-charge-committed-rebind/result/rebound-sha256.txt"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T115123Z-startup-dispatch-no-charge-adjudicate/result/no-charge-manifest.json","pointer":["candidate_dat","sha256"],"expected":"5b6138c793c710d672095e0abfa1833eba367007d7c911cbf278aab6bff268a3"},
+      {"name":"ffboot","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T124428Z-startup-dispatch-no-charge-committed-preflight/result/verification.json","pointer":["ffboot_sha256"],"expected":"943088f22459a6b40fb03ba6ff028461ddf06c607e31ea9ae5b09c9ba828e9aa"},
+      {"name":"unit_tests","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T124428Z-startup-dispatch-no-charge-committed-preflight/result/verification.json","pointer":["unit_tests"],"expected":19},
+      {"name":"cli_refusals","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T124428Z-startup-dispatch-no-charge-committed-preflight/result/verification.json","pointer":["cli_refusals"],"expected":12},
+      {"name":"pin","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T124428Z-startup-dispatch-no-charge-committed-preflight/result/verification.json","pointer":["archive","pin_on"],"expected":2},
+      {"name":"program","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T124428Z-startup-dispatch-no-charge-committed-preflight/result/verification.json","pointer":["archive","slot_3_program"],"expected":2},
+      {"name":"enable","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T124428Z-startup-dispatch-no-charge-committed-preflight/result/verification.json","pointer":["archive","slot_3_enable"],"expected":2},
+      {"name":"guest_boots","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T124428Z-startup-dispatch-no-charge-committed-preflight/result/verification.json","pointer":["guest_boots"],"expected":0}
+    ]
   }
 ]
