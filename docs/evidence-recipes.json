@@ -12237,5 +12237,29 @@
       {"name":"enable","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T124428Z-startup-dispatch-no-charge-committed-preflight/result/verification.json","pointer":["archive","slot_3_enable"],"expected":2},
       {"name":"guest_boots","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T124428Z-startup-dispatch-no-charge-committed-preflight/result/verification.json","pointer":["guest_boots"],"expected":0}
     ]
+  },
+  {
+    "id": "E-XM1-STARTUP-DISPATCH-NO-CHARGE-COLD-150",
+    "claim": "The frozen no-charge startup dispatcher passed detached admission, then exhausted the {{limit}}-hit trace budget during modeled USB controller activation. It delivered {{reads}} vendor reads.",
+    "scope": "One cold original raw-low model run. Reset pad knowledge was {{pad}} before stock setup. The accepted charger transactions contained {{assertions}} asserting commands and {{polls}} done-low reads through the observation stop. Detached and stopped paused transcript bytes agreed; model SD and NAND were unchanged.",
+    "notes": "The trace stop is an observation failure, not a firmware failure or a completed transport result. The attach-error receipt does not preserve all primary hit contexts or identify which sites exhausted the budget. The run does not establish a physical charger or reset-pad state.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T124749Z-startup-dispatch-no-charge-cold-original/result/bridge.stderr",
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T124749Z-startup-dispatch-no-charge-cold-original/result/medium-before.txt",
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T124749Z-startup-dispatch-no-charge-cold-original/result/medium-after.txt",
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T125038Z-startup-dispatch-no-charge-cold-classification/result/bounded-findings.json"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T115123Z-startup-dispatch-no-charge-adjudicate/result/no-charge-manifest.json","pointer":["candidate_dat","sha256"],"expected":"5b6138c793c710d672095e0abfa1833eba367007d7c911cbf278aab6bff268a3"},
+      {"name":"limit","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T125209Z-startup-dispatch-no-charge-cold-verdict/result/verdict.json","pointer":["trace_limit"],"expected":16384},
+      {"name":"reads","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T125209Z-startup-dispatch-no-charge-cold-verdict/result/verdict.json","pointer":["qualified_vendor_reads"],"expected":0},
+      {"name":"assertions","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T125209Z-startup-dispatch-no-charge-cold-verdict/result/verdict.json","pointer":["accepted_sink_assertions"],"expected":0},
+      {"name":"polls","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T125209Z-startup-dispatch-no-charge-cold-verdict/result/verdict.json","pointer":["charger_done_low_reads"],"expected":1},
+      {"name":"pad","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T125209Z-startup-dispatch-no-charge-cold-verdict/result/verdict.json","pointer":["reset_pad"],"expected":"unknown"},
+      {"name":"detached_admission","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T125209Z-startup-dispatch-no-charge-cold-verdict/result/verdict.json","pointer":["detached_admission"],"expected":true},
+      {"name":"medium","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T125209Z-startup-dispatch-no-charge-cold-verdict/result/verdict.json","pointer":["unchanged_sd"],"expected":true},
+      {"name":"nand","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T125209Z-startup-dispatch-no-charge-cold-verdict/result/verdict.json","pointer":["unchanged_nand"],"expected":true}
+    ]
   }
 ]
