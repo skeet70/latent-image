@@ -12242,7 +12242,7 @@
     "id": "E-XM1-STARTUP-DISPATCH-NO-CHARGE-COLD-150",
     "claim": "The frozen no-charge dispatcher passed a cold model boot from reset through Finish. Its {{reads}} vendor reads returned {{bytes}} bytes identical to the detached and final snapshots. It retained {{hits}} of {{limit}} trace hits with no refused probe.",
     "scope": "Original raw-low model document only. Reset pad knowledge was {{pad}} before stock setup. The observer paired {{refusals}} charger return-zero calls and saw {{polls}} done-low path with {{assertions}} asserting commands through Finish. The model medium and selected non-charger detached effects were unchanged. Seven reached stack splices were checked for write range, caller-live preservation, actual depth and nested selectors.",
-    "notes": "The first cold run stopped at the trace budget during USB activation. The qualified retry changed only host observation scope; generic exception and service probes now retain hits only in the matching per-core call interval. Neither the never-done input nor the physical charger or reset-pad condition is established.",
+    "notes": "The first cold run stopped at the trace budget during USB activation. The qualified retry changed only host observation scope; generic exception and service probes now retain hits only in the matching per-core call interval. This raw-low result does not establish the physical charger or reset-pad condition.",
     "camera_state_change": "none",
     "artifacts": [
       "private-data/scratch/StartupDispatchNoCharge/runs/20261214T124749Z-startup-dispatch-no-charge-cold-original/result/bridge.stderr",
@@ -12264,6 +12264,33 @@
       {"name":"reset_through_finish","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T130725Z-startup-dispatch-no-charge-scope-adjudication/result/verdict.json","pointer":["observed_from_reset_through_finish"],"expected":true},
       {"name":"unchanged_medium","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T130725Z-startup-dispatch-no-charge-scope-adjudication/result/verdict.json","pointer":["model_medium_unchanged"],"expected":true},
       {"name":"baseline_effects","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T130725Z-startup-dispatch-no-charge-scope-adjudication/result/verdict.json","pointer":["non_charger_detached_effects_equal"],"expected":true}
+    ]
+  },
+  {
+    "id": "E-XM1-STARTUP-DISPATCH-NEVER-DONE-PAIR-150",
+    "claim": "With the modeled charge-done input held high, the unguarded dispatcher asserted the charger pin {{pin}} times and programmed and enabled slot 3 {{pwm}} times. The observer vetoed before USB. The separate guarded dispatcher refused both charger requests, delivered {{reads}} vendor reads totaling {{bytes}} matching bytes, and issued {{assertions}} charger asserting commands through Finish.",
+    "scope": "One cold boot per frozen guest, both with the same diagnostic document derived by changing only port 7 input bit 2. The unguarded pre-attachment prefix paired {{positive_polls}} never-done branches; the guarded route through Finish paired {{guarded_polls}}. The guarded trace saw {{stops}} completion-stop commands. Both model media stayed unchanged and the guarded selected non-charger effects matched the done-low comparison.",
+    "notes": "The input during this model comparison was declared before reset. The output pad remains unknown until its stock setup. These results do not establish silicon charger voltage, physical reset or refusal evidence, a physical media comparison, or recovery to fresh stock operation.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T131107Z-startup-dispatch-no-charge-never-done-inputs/result/pins.txt",
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T132416Z-startup-dispatch-no-charge-never-done-committed/result/never-done-seal.json",
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T132636Z-startup-dispatch-no-charge-never-done-positive-adjudication/result/verdict.json",
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T132941Z-startup-dispatch-no-charge-never-done-guarded-adjudication/result/high-vs-done-low-effects.json",
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T132941Z-startup-dispatch-no-charge-never-done-guarded-adjudication/result/verdict.json"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T115123Z-startup-dispatch-no-charge-adjudicate/result/no-charge-manifest.json","pointer":["candidate_dat","sha256"],"expected":"5b6138c793c710d672095e0abfa1833eba367007d7c911cbf278aab6bff268a3"},
+      {"name":"pin","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T132636Z-startup-dispatch-no-charge-never-done-positive-adjudication/result/verdict.json","pointer":["active_pin_assertions"],"expected":2},
+      {"name":"pwm","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T132636Z-startup-dispatch-no-charge-never-done-positive-adjudication/result/verdict.json","pointer":["timer_enables"],"expected":2},
+      {"name":"positive_polls","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T132636Z-startup-dispatch-no-charge-never-done-positive-adjudication/result/verdict.json","pointer":["never_done_paths"],"expected":59},
+      {"name":"positive_enumerations","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T132636Z-startup-dispatch-no-charge-never-done-positive-adjudication/result/verdict.json","pointer":["enumeration_attempts"],"expected":0},
+      {"name":"guarded_polls","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T132941Z-startup-dispatch-no-charge-never-done-guarded-adjudication/result/verdict.json","pointer":["never_done_paths"],"expected":147},
+      {"name":"reads","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T132941Z-startup-dispatch-no-charge-never-done-guarded-adjudication/result/verdict.json","pointer":["reads"],"expected":6},
+      {"name":"bytes","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T132941Z-startup-dispatch-no-charge-never-done-guarded-adjudication/result/verdict.json","pointer":["wire_bytes"],"expected":928},
+      {"name":"assertions","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T132941Z-startup-dispatch-no-charge-never-done-guarded-adjudication/result/verdict.json","pointer":["charger_asserting_commands"],"expected":0},
+      {"name":"stops","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T132941Z-startup-dispatch-no-charge-never-done-guarded-adjudication/result/verdict.json","pointer":["completion_stop_commands"],"expected":0},
+      {"name":"both_guarded_requests","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T132941Z-startup-dispatch-no-charge-never-done-guarded-adjudication/result/verdict.json","pointer":["charger_refusals"],"expected":2}
     ]
   }
 ]
