@@ -12062,5 +12062,28 @@
       {"name":"core0_wrapping_lost","path":"private-data/scratch/C1NativeCold/runs/20261214T043011Z-c1-startup-telemetry-scope/result/decoded-scope.json","pointer":["gaps","0","wrapping_lost"],"expected":15228},
       {"name":"core0_refusal_records","path":"private-data/scratch/C1NativeCold/runs/20261214T043011Z-c1-startup-telemetry-scope/result/decoded-scope.json","pointer":["refusal_area","cores","0","records"],"operation":"length","expected":7}
     ]
+  },
+  {
+    "id": "E-XM1-DISPATCH-FIRST-TASK-150",
+    "claim": "ABI7 Observe at dispatcher 0xbfb028 attributes the first patched hit to domain A task {{task}} by independent live-node and descriptor witnesses. Journal-off and journal-on each call and return through stock 0x723cb8 once before the stock continuation; the stack overlaps are {{bare_stack}} and {{journal_stack}} bytes. The slot-2 refusal control calls zero times. Visits are {{bare_hits}}, {{journal_hits}} and {{refusal_hits}}. The TK0W samples read {{tick}}.",
+    "scope": "Three fresh cardless FujiMod boots share the automatic installer dial condition and controller/menu tuple. Scanout and timing equivalence are not established. The journal corroborates a separate PC, register and memory witness. The guest specializes to slot 1; the compiler folded the task-id calculation. The external judge derives the slot from the live node and binds both samples to the actual stack and context.",
+    "notes": "Fourteen negative observations refuse, including nesting during first entry, a later claimant, invalid journal state and mismatches against independently observed task context. Identical tick samples do not imply atomicity. No physical read supplies the emulator witness; no live selector or camera trigger is established.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/DispatchTaskId/runs/20261214T050041Z-dispatch-task-bound-activation/result/activation.json",
+      "private-data/scratch/DispatchTaskId/runs/20261214T052009Z-dispatch-task-matched-verdict/result/observation-witness.txt",
+      "private-data/scratch/DispatchTaskId/runs/20261214T052009Z-dispatch-task-matched-verdict/result/ui-match.json",
+      "private-data/scratch/DispatchTaskId/runs/20261214T052009Z-dispatch-task-matched-verdict/result/verdict.txt"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/DispatchTaskId/runs/20261214T051351Z-dispatch-task-query-journal/result/session.json","pointer":["inputs","installed_dat"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
+      {"name":"task","path":"private-data/scratch/DispatchTaskId/runs/20261214T052009Z-dispatch-task-matched-verdict/result/decoded.json","pointer":["task"],"expected":1},
+      {"name":"tick","path":"private-data/scratch/DispatchTaskId/runs/20261214T052009Z-dispatch-task-matched-verdict/result/decoded.json","pointer":["before"],"expected":3507},
+      {"name":"bare_stack","path":"private-data/scratch/DispatchTaskId/runs/20261214T052009Z-dispatch-task-matched-verdict/result/query-only.json","pointer":["overlap"],"expected":148},
+      {"name":"journal_stack","path":"private-data/scratch/DispatchTaskId/runs/20261214T052009Z-dispatch-task-matched-verdict/result/query-journal.json","pointer":["overlap"],"expected":260},
+      {"name":"bare_hits","path":"private-data/scratch/DispatchTaskId/runs/20261214T052009Z-dispatch-task-matched-verdict/result/query-only.json","pointer":["probe_entries"],"expected":6},
+      {"name":"journal_hits","path":"private-data/scratch/DispatchTaskId/runs/20261214T052009Z-dispatch-task-matched-verdict/result/query-journal.json","pointer":["probe_entries"],"expected":8},
+      {"name":"refusal_hits","path":"private-data/scratch/DispatchTaskId/runs/20261214T052009Z-dispatch-task-matched-verdict/result/query-refusal.json","pointer":["probe_entries"],"expected":8}
+    ]
   }
 ]

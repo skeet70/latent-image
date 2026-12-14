@@ -1,0 +1,46 @@
+load("//replacement/toolchain:rust.bzl", "xm1_rust_staticlib")
+
+_VARIANTS = [
+    ("query-only", []),
+    ("query-journal", ["--cfg", "dispatch_journal"]),
+    ("query-refusal", ["--cfg", "dispatch_journal", "--cfg", "dispatch_refuse"]),
+]
+
+[
+    xm1_rust_staticlib(
+        name = name + "-rust",
+        testonly = True,
+        src = "probe.rs",
+        data = ["record.rs"],
+        crate_name = "xm1_dispatch_task_probe",
+        rlib_deps = {"xm1_rtos_own_first": "//replacement/rtos_own_first:libxm1_rtos_own_first"},
+        rustc_flags = flags,
+    )
+    for name, flags in _VARIANTS
+]
+
+[
+    genrule(
+        name = name,
+        testonly = True,
+        srcs = [":" + name + "-rust", "probe.rs", "record.rs", "BUILD.bazel", "//replacement/rtos_own_first:libxm1_rtos_own_first"],
+        outs = [name + ".o", name + ".sources.sha256"],
+        cmd = """
+set -eu
+$(location @lab_lld//:bin/ld.lld) -m armelf -r --gc-sections -u dispatch_task_observe $(location :{name}-rust) -o $(location {name}.o)
+$(location @lab_coreutils//:bin/sha256sum) $(SRCS) > $(location {name}.sources.sha256)
+""".format(name = name),
+        tools = ["@lab_lld//:bin/ld.lld", "@lab_coreutils//:bin/sha256sum"],
+    )
+    for name, _ in _VARIANTS
+]
+
+genrule(
+    name = "decode",
+    testonly = True,
+    srcs = ["decode.rs", "record.rs"],
+    outs = ["dispatch-task-decode"],
+    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 -C opt-level=2 $(location decode.rs) -o $@",
+    executable = True,
+    tools = ["@lab_xm1_rust//:bin/rustc"],
+)
