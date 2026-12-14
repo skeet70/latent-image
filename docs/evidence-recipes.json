@@ -12117,5 +12117,30 @@
       {"name":"synthetic_str","path":"private-data/scratch/Task1SdArtifact/runs/20261214T082025Z-task1-sd-store-attribution-verdict/result/verdict.json","pointer":["instructions","1","pc"],"expected":"0xc2327c"},
       {"name":"native_control_status","path":"private-data/scratch/Task1SdArtifact/runs/20261214T075935Z-task1-sd-owner-retry-verdict/result/verdict.json","pointer":["status"],"expected":"detached-refusal-stack-retention-exhausted"}
     ]
+  },
+  {
+    "id": "E-XM1-COMPOSE176-FIXED-PROBE-NATIVE-150",
+    "claim": "One Compose176 fixed-probe cold native SD run reached the ROM vector at tick {{native_vector_tick}} with {{ffboot_bytes}} bytes matched to both DRAM views. It matched the stock detached shooting frame at tick {{detached_tick}} with SD and NAND unchanged. The host rejected the instruction trace before USB enumeration: {{trace_refusal}}. No vendor reply was obtained.",
+    "scope": "Configured, no-lens X-M1 1.50 FujiMod model with the exact Compose176 SD probe, a synthetic regular-file card and no key. Source order places the two-view immutable-record and publication checks, nonzero counter and clear failure word before the trace refusal. The gate assumes that only core 0 may enter the probe, but the stock loaders call the displaced dispatcher on both cores. The archived stock caller observation is a separate route.",
+    "notes": "The rejected hit, numeric counter and continuous attempt census were not retained. The attempt is not evidence for counter-store ownership, completed vendor readback, task-1 confinement or camera readiness.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/Task1SdArtifact/runs/20261214T091835Z-compose176-native-fixed-probe-readback/result/bridge.stderr"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/Task1SdArtifact/runs/20261214T092048Z-compose176-native-refusal-observations/result/verdict.json","pointer":["firmware_sha256"],"expected":"c870b7d63115555a71075c58167e1a5ea35b1e9335816d16be4ccae701e3964b"},
+      {"name":"native_vector_tick","path":"private-data/scratch/Task1SdArtifact/runs/20261214T092048Z-compose176-native-refusal-observations/result/verdict.json","pointer":["native_vector_tick"],"expected":19408157},
+      {"name":"ffboot_bytes","path":"private-data/scratch/Task1SdArtifact/runs/20261214T092048Z-compose176-native-refusal-observations/result/verdict.json","pointer":["ffboot_bytes"],"expected":24231488},
+      {"name":"detached_tick","path":"private-data/scratch/Task1SdArtifact/runs/20261214T092048Z-compose176-native-refusal-observations/result/verdict.json","pointer":["detached_tick"],"expected":50608157},
+      {"name":"stock_frame_equal","path":"private-data/scratch/Task1SdArtifact/runs/20261214T092048Z-compose176-native-refusal-observations/result/verdict.json","pointer":["stock_frame_equal"],"expected":true},
+      {"name":"sd_unchanged","path":"private-data/scratch/Task1SdArtifact/runs/20261214T092048Z-compose176-native-refusal-observations/result/verdict.json","pointer":["sd_unchanged"],"expected":true},
+      {"name":"nand_unchanged","path":"private-data/scratch/Task1SdArtifact/runs/20261214T092048Z-compose176-native-refusal-observations/result/verdict.json","pointer":["nand_unchanged"],"expected":true},
+      {"name":"usb_enumeration","path":"private-data/scratch/Task1SdArtifact/runs/20261214T092048Z-compose176-native-refusal-observations/result/verdict.json","pointer":["usb_enumeration"],"expected":false},
+      {"name":"vendor_reply","path":"private-data/scratch/Task1SdArtifact/runs/20261214T092048Z-compose176-native-refusal-observations/result/verdict.json","pointer":["vendor_reply"],"expected":false},
+      {"name":"trace_refusal","path":"private-data/scratch/Task1SdArtifact/runs/20261214T092048Z-compose176-native-refusal-observations/result/verdict.json","pointer":["trace_refusal"],"expected":"fixed probe trace site does not bind its actual core and address"},
+      {"name":"rejected_trace_hit_retained","path":"private-data/scratch/Task1SdArtifact/runs/20261214T092048Z-compose176-native-refusal-observations/result/verdict.json","pointer":["rejected_trace_hit_retained"],"expected":false},
+      {"name":"exact_count_retained","path":"private-data/scratch/Task1SdArtifact/runs/20261214T092048Z-compose176-native-refusal-observations/result/verdict.json","pointer":["exact_count_retained"],"expected":false},
+      {"name":"attempt_count_retained","path":"private-data/scratch/Task1SdArtifact/runs/20261214T092048Z-compose176-native-refusal-observations/result/verdict.json","pointer":["attempt_count_retained"],"expected":false}
+    ]
   }
 ]
