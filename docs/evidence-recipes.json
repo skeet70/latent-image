@@ -12320,5 +12320,26 @@
       {"name":"origin_bound","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T135110Z-startup-dispatch-no-charge-reviewed-archive-seal/result/verdict.json","pointer":["role2_archive_provenance_bound"],"expected":true},
       {"name":"guest_boots","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T135110Z-startup-dispatch-no-charge-reviewed-archive-seal/result/verdict.json","pointer":["guest_boots"],"expected":0}
     ]
+  },
+  {
+    "id": "E-XM1-ROLE2-SD-MEDIUM-HOST-150",
+    "claim": "The host tool rendered and verified the same {{logical_bytes}}-byte logical no-charge SD medium against an independent regular-file projection. {{cli_refusals}} CLI controls refused. Synthetic tests passed for the accepted insertion binding, pre-write flush denial, changed Linux partition facts and late or interrupted device workers.",
+    "scope": "Frozen role-2 FFBOOT and FFSYS. The full-medium source render and projection matched SHA-256 {{medium_sha256}}. The focused portable and Linux tests used regular files or injected host facts; no physical medium or camera was accessed.",
+    "notes": "Linux reader identity and disk sequence do not authenticate the physical card. No assertion about real block-device cache or quiescence behavior, silicon charger refusal, powered-attempt bounds or recovery follows.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T115123Z-startup-dispatch-no-charge-adjudicate/result/no-charge-manifest.json",
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T142309Z-startup-dispatch-no-charge-reviewed-exact-sd-medium/result/regular-file-refusals.tsv",
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T142543Z-startup-dispatch-no-charge-reviewed-exact-sd-medium-seal/result/checked-receipt-sha256.txt",
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T142543Z-startup-dispatch-no-charge-reviewed-exact-sd-medium-seal/result/committed-source-sha256.txt",
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T142543Z-startup-dispatch-no-charge-reviewed-exact-sd-medium-seal/result/focused-tests.txt"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T115123Z-startup-dispatch-no-charge-adjudicate/result/no-charge-manifest.json","pointer":["candidate_dat","sha256"],"expected":"5b6138c793c710d672095e0abfa1833eba367007d7c911cbf278aab6bff268a3"},
+      {"name":"logical_bytes","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T142543Z-startup-dispatch-no-charge-reviewed-exact-sd-medium-seal/result/verdict.json","pointer":["whole_logical_bytes"],"expected":7744782336},
+      {"name":"medium_sha256","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T142543Z-startup-dispatch-no-charge-reviewed-exact-sd-medium-seal/result/verdict.json","pointer":["whole_logical_sha256"],"expected":"771fce3a7035d8fc525a9f6ce0d6c80afb251c91d3d5a1b94482434a6a027057"},
+      {"name":"cli_refusals","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T142543Z-startup-dispatch-no-charge-reviewed-exact-sd-medium-seal/result/verdict.json","pointer":["cli_refusal_controls"],"expected":6},
+      {"name":"physical_operations","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T142543Z-startup-dispatch-no-charge-reviewed-exact-sd-medium-seal/result/verdict.json","pointer":["physical_device_operations"],"expected":0}
+    ]
   }
 ]
