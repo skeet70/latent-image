@@ -4,14 +4,14 @@ use crate::nand_image::CommittedImage;
 use crate::power_hold::{HOLD, HoldState};
 use crate::provenance::Guest;
 use crate::sd_host::{Backing, DmaAddress, MediaImage};
-use crate::sd_ram_image::ROM_HANDOFF;
+use crate::sd_ram_image::{ROM_HANDOFF, RamImage, Substitution};
 use crate::trace::{Hit, RegisterCapture, SiteRead};
 use fujimod_emulator::board::bus::Transaction;
 use fujimod_emulator::board::observation::{ViewPolicy, WatchKinds, WatchRange};
 use fujimod_emulator_cpu::Register;
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::{ffi::OsString, num::NonZeroUsize, path::Path};
+use std::{ffi::{OsStr, OsString}, num::NonZeroUsize, path::Path};
 
 const LIMIT_TICKS: u64 = 2_600 * TICKS_PER_MS;
 const ROM: u64 = 0x8000_0000;
@@ -175,10 +175,42 @@ pub struct ModeOneVector {
     pub sector_suffix_sha256: String,
 }
 
-
 pub fn run(args: &[OsString]) -> Result<(), String> {
     let [scenario, rom, dat, nand, card, length, receipt] = args else { return Err(USAGE.into()); };
     let length = length.to_str().and_then(|s| s.parse::<NonZeroUsize>().ok()).filter(|n| n.get() <= 32 << 20).ok_or(USAGE)?;
+    let (inputs, identities) = load_inputs([scenario, rom, dat, nand, card])?;
+    let (mut machine, _) = inputs.into_machine()?;
+    observe_vector(&mut machine, length, &identities, Path::new(receipt)).map(|_| ())
+}
+
+pub fn run_substituted_vector(args: &[OsString]) -> Result<(), String> {
+    let [scenario, rom, dat, nand, card, image, receipt] = args else {
+        return Err("observe-substituted-vector RUN ROM DAT COMMITTED_NAND CARD FFBOOT RECEIPT".into());
+    };
+    let (inputs, identities) = load_inputs([scenario, rom, dat, nand, card])?;
+    let image = RamImage::read(Path::new(image))?;
+    let (mut machine, _) = inputs.into_machine()?;
+    let substitution = Substitution::begin(&mut machine, &image)?;
+    let handoff = machine.traces.hits.last().cloned().ok_or("substituted handoff hit absent")?;
+    let vector = vector_edge(&mut machine)?;
+    let nand = machine.session.board.transaction_watch_end()?;
+    let connected = machine.session.usb_status(&machine.document.usb.0)?["connected"].as_bool();
+    let ffboot_sha256 = digest(&machine, 0, image.bytes().len())?;
+    let report = json!({"inputs":identities,"handoff":handoff,"substitution":substitution.swap(),
+        "vector":vector,"tick":machine.session.board.now(),"instructions":machine.instructions(),
+        "core0_pc":machine.session.board.read_register(0, Register::Pc)?,"ffboot_sha256":ffboot_sha256,
+        "guest_failure":machine.failure,"usb_connected":connected,"nand_transactions":nand.transactions,
+        "nand_rows_omitted":nand.omitted});
+    write(Path::new(receipt), &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
+    if vector && machine.failure.is_none() && connected == Some(false)
+        && ffboot_sha256 == image.sha256() && nand.transactions.is_empty() && nand.omitted == 0 {
+        Ok(())
+    } else {
+        Err("substituted comparison did not end at the detached vector".into())
+    }
+}
+
+fn load_inputs([scenario, rom, dat, nand, card]: [&OsStr; 5]) -> Result<(Inputs, RomInputs), String> {
     let document_bytes = read(Path::new(scenario))?;
     let retained = load_card(&document_bytes, Path::new(card), Backing::Sparse)?;
     let boot_rom = read(Path::new(rom))?;
@@ -186,8 +218,14 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
     let nand_bytes = read(Path::new(nand))?;
     let inputs = Inputs { document_bytes, update, boot_rom, nand: BootSource::FullCommitted(CommittedImage::parse(&nand_bytes)?), card: Some(retained) };
     let identities = RomInputs::new(&inputs, &nand_bytes)?;
-    let (mut machine, _) = inputs.into_machine()?;
-    observe_vector(&mut machine, length, &identities, Path::new(receipt)).map(|_| ())
+    Ok((inputs, identities))
+}
+
+fn vector_edge(machine: &mut Machine) -> Result<bool, String> {
+    machine.traces.add_sites(&machine.session, [(0, "vector".into())].into())?;
+    machine.traces.stop_labels = ["vector".into()].into();
+    Ok(machine.run(4) == RunOutcome::Stopped
+        && machine.traces.hits.last().is_some_and(|hit| hit.site == "vector" && hit.core == 0))
 }
 
 pub fn observe_vector(machine: &mut Machine, length: NonZeroUsize, identities: &RomInputs, receipt: &Path) -> Result<ModeOneVector, String> {
@@ -215,9 +253,7 @@ pub fn observe_vector(machine: &mut Machine, length: NonZeroUsize, identities: &
     let mut vector = false;
     if reached {
         machine.traces.remove_sites(&machine.session, &[Guest(ROM_HANDOFF), Guest(ROM_HANDOFF & 0x7fff_ffff)])?;
-        machine.traces.add_sites(&machine.session, [(0, "vector".into())].into())?;
-        machine.traces.stop_labels = ["vector".into()].into();
-        vector = machine.run(4) == RunOutcome::Stopped && machine.traces.hits.last().is_some_and(|hit| hit.site == "vector" && hit.core == 0);
+        vector = vector_edge(machine)?;
     }
     let batch = machine.session.board.transaction_watch_end()?;
     machine.session.board.memory_watch_end(&mut write_watch)?;

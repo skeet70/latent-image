@@ -1690,6 +1690,7 @@ haskell_binary(
     tags = ["manual"],
     visibility = ["//visibility:public"],
     deps = [
+        ":case-sha256",
         ":composed-unit",
         ":emulator-slot-lib",
         ":emulator-usb",

@@ -24,6 +24,7 @@ import Emulation.EmulatorSlot (reexecInSlot, slotPolicyFromEnvironment)
 import Emulation.PresentationSites (presentationSitesArguments)
 import Emulation.ViewerRuntime (DefaultRuntime (..), Firmware (..), Workspace (..), require, resolve, stagedFirmwarePath)
 import qualified Emulation.ViewerRuntime as Runtime
+import Emulation.Sha256 (sha256File, sha256Hex)
 import Emulation.WatchObservation (Tick (..))
 import EmulatorUsb
   ( Emulator, EmulatorStart (..), SiteRead (..), TraceHit (..), defaultKeyTiming, emulatedClock, emulatorCapture
@@ -56,7 +57,9 @@ parseAction text
   | not (null text) && ':' `notElem` text = Right (BridgeKey text)
   | otherwise = Left ("bad action " ++ text)
 
-data SdBoot = SwappedImage FilePath | NativeGate FilePath
+data NativeRoute = InstallerComparison | FrozenC1
+
+data SdBoot = SwappedImage FilePath | NativeGate NativeRoute FilePath
 
 data Options = Options
   { optNand, optReceipt, optFirmware, optRunDocument, optCard, optPlan :: Maybe FilePath
@@ -71,10 +74,10 @@ data Options = Options
 
 usage :: String
 usage = unlines
-  [ "xm1-halt-read-e2e --installed-nand NAND (--sd-ram-image FFBOOT | --native-sd-gate GATE) [--composed-elf ELF --composed-publications JSON]"
+  [ "xm1-halt-read-e2e --installed-nand NAND (--sd-ram-image FFBOOT | --native-sd-gate GATE | --native-c1-gate GATE) [--composed-elf ELF --composed-publications JSON]"
   , "    --fujimod-run-document RUN --sd-card-image CARD --receipt-output DIR [--plan PLAN] [--firmware DAT] [--fujimod-sdk SDK] ACTION..."
   , "With --fujimod-sdk the bridge is SDK/bin/fujimod-xm1-ram-push instead of the pinned build."
-  , "The native SD gate requires stop:attached and one 11-window plan; no composed image or extra actions."
+  , "Native gates require stop:attached and no composed image or extra actions. C1 requires its exact 22-window plan; the installer comparison needs 11 windows."
   , "Boots FFBOOT's bank fresh from the committed NAND to attach, then runs each ACTION in order: KEY (the bridge's"
   , "stock stimulus), press-key:KEY (press-key's codes over the endpoint transport), idle:N (N board-tick seconds, the"
   , "heap break read after each), stop:LABEL (screen capture, heap break, the --read words and, per --trace site, its"
@@ -94,7 +97,8 @@ parseOptions = go (Options Nothing Nothing Nothing Nothing Nothing Nothing Nothi
     go o ("--receipt-output" : v : rest) = go o { optReceipt = Just v } rest
     go o ("--firmware" : v : rest) = go o { optFirmware = Just v } rest
     go o@Options { optSdBoot = Nothing } ("--sd-ram-image" : v : rest) = go o { optSdBoot = Just (SwappedImage v) } rest
-    go o@Options { optSdBoot = Nothing } ("--native-sd-gate" : v : rest) = go o { optSdBoot = Just (NativeGate v) } rest
+    go o@Options { optSdBoot = Nothing } ("--native-sd-gate" : v : rest) = go o { optSdBoot = Just (NativeGate InstallerComparison v) } rest
+    go o@Options { optSdBoot = Nothing } ("--native-c1-gate" : v : rest) = go o { optSdBoot = Just (NativeGate FrozenC1 v) } rest
     go o ("--fujimod-run-document" : v : rest) = go o { optRunDocument = Just v } rest
     go o ("--sd-card-image" : v : rest) = go o { optCard = Just v } rest
     go o ("--plan" : v : rest) = go o { optPlan = Just v } rest
@@ -157,13 +161,16 @@ run options = do
     Just (SwappedImage image) -> do
       input <- privateInput root "--sd-ram-image" (Just image)
       pure (["--sd-ram-image", input], "emulated X-M1 1.50 SD RAM image with its composed bank on the FujiMod RAM-push bridge, one boot: the actions in order with the heap break after each, heap extensions traced from attach, then read-ram over the endpoint transport")
-    Just (NativeGate gate) -> do
+    Just (NativeGate role gate) -> do
       require (optActions options == [Stop "attached"] && optComposed options == Nothing
         && null (optTraces options) && null (optReads options) && null (optTraceReads options))
         "native SD gate requires only stop:attached, with no composed image or additional observation requests"
-      input <- privateInput root "--native-sd-gate" (Just gate)
-      pure (["--native-sd-gate", input], "emulated X-M1 1.50 native SD ROM and detached application with one endpoint read")
-    Nothing -> ioError (userError "--sd-ram-image or --native-sd-gate is required")
+      let (flag, description) = case role of
+            InstallerComparison -> ("--native-sd-gate", "emulated X-M1 1.50 native SD ROM and detached application with one endpoint read")
+            FrozenC1 -> ("--native-c1-gate", "emulated X-M1 1.50 frozen C1 native SD startup with one bounded endpoint read")
+      input <- privateInput root flag (Just gate)
+      pure ([flag, input], description)
+    Nothing -> ioError (userError "--sd-ram-image, --native-sd-gate or --native-c1-gate is required")
   document <- privateInput root "--fujimod-run-document" (optRunDocument options)
   card <- privateInput root "--sd-card-image" (optCard options)
   planPath <- traverse (privateInput root "--plan" . Just) (optPlan options)
@@ -178,7 +185,12 @@ run options = do
   require (not (null (optActions options))) "at least one ACTION is required"
   windows <- maybe (pure []) readRoutePlanFile planPath
   case optSdBoot options of
-    Just (NativeGate _) -> require (length windows == 11) "native SD gate requires one 11-window plan"
+    Just (NativeGate InstallerComparison _) -> require (length windows == 11) "native SD gate requires one 11-window plan"
+    Just (NativeGate FrozenC1 _) -> do
+      path <- maybe (ioError (userError "native C1 gate requires the reviewed startup-only plan")) pure planPath
+      digest <- sha256Hex <$> sha256File path
+      require (length windows == 22 && digest == "cfd8bf14b160a657c453185fa983f739ca2e29535d16724534701444081948de")
+        "native C1 gate requires the exact reviewed 22-window plan"
     _ -> pure ()
   watch <- if null windows then pure Nothing else either (ioError . userError) (pure . Just) (mkRamWatch windows singlePass)
   require (not (null windows) || null [ () | ReadRam _ <- optActions options ]) "read:LABEL needs --plan"

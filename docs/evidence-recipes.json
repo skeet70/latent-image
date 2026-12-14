@@ -12028,5 +12028,39 @@
       {"name":"gpio_absent","path":"private-data/scratch/C1Bind/runs/20261212T093330Z-combined-bound-lens-receipts/result/d400k-gpio.json","pointer":[],"operation":"length","expected":4},
       {"name":"gpio_present","path":"private-data/scratch/C1Bind/runs/20261212T093330Z-combined-bound-lens-receipts/result/d400k-lens-present-gpio.json","pointer":[],"operation":"length","expected":4}
     ]
+  },
+  {
+    "id": "E-XM1-C1-NATIVE-STARTUP-150",
+    "claim": "Frozen C1 boots from native X-M1 ROM on the exact regular-file card in the configured no-lens emulator. At vector tick {{vector_tick}} both FFBOOT views match. Core 0 freshly writes XMTR at tick {{xmtr_tick}}, takes linked task 43 at {{task43_tick}} and reaches the Root-cycle callback at {{root_tick}}. At +{{detached_ticks}} ticks from the vector the USB-detached frame matches C1's ordinary no-lens reference. The camera model enumerates once and the reviewed {{windows}}-window read decodes its bank header, startup state and bounded refusal area. The ROM reads {{rom_reads}} sectors; the application reads {{app_reads}} including two allocated directory clusters, without SD or NAND mutation. The {{suffix_bytes}}-byte ROM DMA suffix is unchanged with {{suffix_accesses}} observed accesses through the read.",
+    "scope": "FujiMod with the original C1 bytes, deasserted lens detect and programmed NAND, native mode-1 strap, no injected image or hold. A substituted calibration measures only the old pre-instruction vector at tick {{substituted_vector_tick}}. Actual green-latch store sites and bracketed device observations do not measure light. The historical asserted-detect endpoint pass had no completed output plane and is a different fixture.",
+    "notes": "The startup plan omits ordinary keep-first and wrapping ring payloads, per-core counters, the dispatch census and table words. It is not a whole-image check or a retained-interface history. Core 0's status records overwritten wrapping entries. The seven refusal-area records are three backup entries without paired refusal rows there, and two charger entry/refusal pairs at the site's record budget. The separate FIFO guard trace counts entries, not corrections. Neither Body B start is explained.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/C1NativeCold/runs/20261214T041245Z-c1-native-input-identity/result/identity.json",
+      "private-data/scratch/C1NativeCold/runs/20261214T042654Z-c1-native-reviewed-detached/result/detached.json",
+      "private-data/scratch/C1NativeCold/runs/20261214T042654Z-c1-native-reviewed-detached/result/green-latch.jsonl",
+      "private-data/scratch/C1NativeCold/runs/20261214T042904Z-c1-native-startup-facts/result/guard-sites.json",
+      "private-data/scratch/C1NativeCold/runs/20261214T042904Z-c1-native-startup-facts/result/journal-end.txt",
+      "private-data/scratch/C1NativeCold/runs/20261214T042935Z-c1-native-directory-allocation/result/allocations.txt",
+      "private-data/scratch/C1NativeCold/runs/20261214T043011Z-c1-startup-telemetry-scope/result/plan-scope.json"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/C1NativeCold/runs/20261214T042904Z-c1-native-startup-facts/result/facts.json","pointer":["firmware_sha256"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
+      {"name":"substituted_vector_tick","path":"private-data/scratch/C1NativeCold/runs/20261214T042648Z-c1-substituted-vector-anchor/result/anchor-verdict.json","pointer":["arm_vector_tick"],"expected":2499},
+      {"name":"vector_tick","path":"private-data/scratch/C1NativeCold/runs/20261214T042904Z-c1-native-startup-facts/result/facts.json","pointer":["vector_tick"],"expected":19408157},
+      {"name":"detached_ticks","path":"private-data/scratch/C1NativeCold/runs/20261214T042904Z-c1-native-startup-facts/result/facts.json","pointer":["detached_after_vector"],"expected":31197501},
+      {"name":"xmtr_tick","path":"private-data/scratch/C1NativeCold/runs/20261214T042904Z-c1-native-startup-facts/result/facts.json","pointer":["c1_events","xmtr"]},
+      {"name":"task43_tick","path":"private-data/scratch/C1NativeCold/runs/20261214T042904Z-c1-native-startup-facts/result/facts.json","pointer":["c1_events","task43"]},
+      {"name":"root_tick","path":"private-data/scratch/C1NativeCold/runs/20261214T042904Z-c1-native-startup-facts/result/facts.json","pointer":["c1_events","root"]},
+      {"name":"windows","path":"private-data/scratch/C1NativeCold/runs/20261214T042904Z-c1-native-startup-facts/result/facts.json","pointer":["vendor_windows"],"expected":22},
+      {"name":"rom_reads","path":"private-data/scratch/C1NativeCold/runs/20261214T042904Z-c1-native-startup-facts/result/facts.json","pointer":["rom","reads"],"expected":53256},
+      {"name":"app_reads","path":"private-data/scratch/C1NativeCold/runs/20261214T042904Z-c1-native-startup-facts/result/facts.json","pointer":["application","reads"],"expected":14764},
+      {"name":"suffix_bytes","path":"private-data/scratch/C1NativeCold/runs/20261214T042904Z-c1-native-startup-facts/result/facts.json","pointer":["suffix","bytes"],"expected":448},
+      {"name":"suffix_accesses","path":"private-data/scratch/C1NativeCold/runs/20261214T042904Z-c1-native-startup-facts/result/facts.json","pointer":["suffix","observed_accesses"],"expected":0},
+      {"name":"ordinary_events","path":"private-data/scratch/C1NativeCold/runs/20261214T043011Z-c1-startup-telemetry-scope/result/decoded-scope.json","pointer":["normal_event_count"],"expected":0},
+      {"name":"dispatch_words_checked","path":"private-data/scratch/C1NativeCold/runs/20261214T043011Z-c1-startup-telemetry-scope/result/decoded-scope.json","pointer":["table_words_checked"],"expected":0},
+      {"name":"core0_wrapping_lost","path":"private-data/scratch/C1NativeCold/runs/20261214T043011Z-c1-startup-telemetry-scope/result/decoded-scope.json","pointer":["gaps","0","wrapping_lost"],"expected":15228},
+      {"name":"core0_refusal_records","path":"private-data/scratch/C1NativeCold/runs/20261214T043011Z-c1-startup-telemetry-scope/result/decoded-scope.json","pointer":["refusal_area","cores","0","records"],"operation":"length","expected":7}
+    ]
   }
 ]

@@ -47,7 +47,7 @@ use std::{
 
 const USAGE: &str = "Usage: fujimod-xm1-ram-push --run RUN.json --boot-rom ROM --installed-dat DAT \
 (--adjustment-nand NAND [--record-nand NAND] | --committed-nand NAND --fresh-boot [--programmed-settings]) --output DIR --ram-push-checkpoints DIR [--sd-card-image CARD] \
-[--first-start-keys KEYS.json] [--attach-hold-key KEY] [--capture-ram] [--presentation-sites JSON] [--lz-clock-gate] [--lz-withhold-destination 0xADDR] [--fresh-boot [--sd-ram-image FFBOOT | --native-sd-gate GATE.json] [--reset-observation SPEC.json] [--stack-observation JSON] [--af-prestate-proof | --prepare-af-reset-cache]]\n";
+[--first-start-keys KEYS.json] [--attach-hold-key KEY] [--capture-ram] [--presentation-sites JSON] [--lz-clock-gate] [--lz-withhold-destination 0xADDR] [--fresh-boot [--sd-ram-image FFBOOT | --native-sd-gate GATE.json | --native-c1-gate GATE.json] [--reset-observation SPEC.json] [--stack-observation JSON] [--af-prestate-proof | --prepare-af-reset-cache]]\n";
 
 /// Engine diagnostics applied before the session's first instruction (`build-support/fujimod-lz-diagnostics.patch`).
 #[derive(Clone, Copy, Default, Serialize)]
@@ -142,6 +142,24 @@ impl AfResetMode {
     fn active(self) -> bool { self != Self::Disabled }
 }
 
+enum NativeGatePath {
+    InstallerComparison(PathBuf),
+    FrozenC1(PathBuf),
+}
+
+impl NativeGatePath {
+    fn path(&self) -> &Path {
+        match self { Self::InstallerComparison(path) | Self::FrozenC1(path) => path }
+    }
+
+    fn read_gate(&self) -> Result<NativeSdGate, String> {
+        match self {
+            Self::InstallerComparison(path) => NativeSdGate::read(path),
+            Self::FrozenC1(path) => NativeSdGate::read_frozen_c1(path),
+        }
+    }
+}
+
 struct Arguments {
     run: PathBuf,
     boot_rom: PathBuf,
@@ -155,7 +173,7 @@ struct Arguments {
     reset_observation: Option<PathBuf>,
     /// An `ffboot.bin` swapped in at the ROM handoff (`sd_ram_image`); `--installed-dat` then supplies only the NAND.
     sd_ram_image: Option<PathBuf>,
-    native_sd_gate: Option<PathBuf>,
+    native_sd_gate: Option<NativeGatePath>,
     attach_hold: Option<RouteKey>,
     fresh_boot: bool,
     /// The committed NAND holds programmed settings, so no first-start screen comes up and attach answers none.
@@ -260,6 +278,7 @@ fn arguments() -> Result<Arguments, String> {
             "--reset-observation",
             "--sd-ram-image",
             "--native-sd-gate",
+            "--native-c1-gate",
         ]
         .contains(&flag.as_str())
         {
@@ -283,7 +302,12 @@ fn arguments() -> Result<Arguments, String> {
     }
     let reset_observation = values.remove("--reset-observation");
     let sd_ram_image = values.remove("--sd-ram-image");
-    let native_sd_gate = values.remove("--native-sd-gate");
+    let native_sd_gate = match (values.remove("--native-sd-gate"), values.remove("--native-c1-gate")) {
+        (None, None) => None,
+        (Some(path), None) => Some(NativeGatePath::InstallerComparison(path)),
+        (None, Some(path)) => Some(NativeGatePath::FrozenC1(path)),
+        (Some(_), Some(_)) => return Err("native SD and C1 gates are mutually exclusive".into()),
+    };
     if native_sd_gate.is_some() && !(fresh_boot && programmed_settings && sd_card_image.is_some()
         && sd_ram_image.is_none() && reset_observation.is_none() && attach_hold.is_none() && !af_reset.active()
         && stack_observation.is_none() && !lz.clock_gate && lz.withheld_destination.is_none()) {
@@ -360,8 +384,8 @@ fn boot_key(arguments: &Arguments, inputs: &Inputs, adjustment: &[u8], records: 
     if let Some(image) = sd_image {
         procedure["sd_ram_image"] = json!(image.sha256());
     }
-    if let Some(path) = &arguments.native_sd_gate {
-        procedure["native_sd_gate"] = json!(sha256(&read(path)?));
+    if let Some(gate) = &arguments.native_sd_gate {
+        procedure["native_sd_gate"] = json!(sha256(&read(gate.path())?));
     }
     let procedure = serde_json::to_vec(&procedure).map_err(|error| error.to_string())?;
     let identity = BootIdentity::new(
@@ -2448,6 +2472,9 @@ fn drive() -> Result<(), String> {
     if command_args.first().is_some_and(|command| command == "observe-sd-rom") {
         return fujimod_xm1::sd_rom_observe::run(&command_args[1..]);
     }
+    if command_args.first().is_some_and(|command| command == "observe-substituted-vector") {
+        return fujimod_xm1::sd_rom_observe::run_substituted_vector(&command_args[1..]);
+    }
     fujimod_xm1::r4f::admit_substitution_flag();
     let started = Instant::now();
     let arguments = arguments()?;
@@ -2477,10 +2504,11 @@ fn drive() -> Result<(), String> {
     std::fs::create_dir_all(&arguments.output).map_err(|e| format!("{}: {e}", arguments.output.display()))?;
     let observation = arguments.reset_observation.as_deref().map(|path| ResetObservationSpec::parse(&read(path)?)).transpose()?;
     let sd_image = arguments.sd_ram_image.as_deref().map(RamImage::read).transpose()?;
-    let native_sd = arguments.native_sd_gate.as_deref().map(|path| {
-        let gate = NativeSdGate::read(path)?;
+    let native_sd = arguments.native_sd_gate.as_ref().map(|input| {
+        let gate = input.read_gate()?;
         gate.admit_input(&inputs)?;
         let nand = committed_bytes.as_deref().ok_or("native SD gate requires committed NAND")?;
+        gate.admit_nand(nand)?;
         Ok::<_, String>((gate, RomInputs::new(&inputs, nand)?))
     }).transpose()?;
     let key = boot_key(&arguments, &inputs, &adjustment_bytes, record_bytes.as_deref(), committed_bytes.as_deref(), sd_image.as_ref())?;
@@ -2614,9 +2642,9 @@ fn drive() -> Result<(), String> {
             };
             let attached = if let Some((gate, identities)) = &native_sd {
                 let vector = observe_vector(&mut machine, gate.length(), identities, &arguments.output.join("rom-to-vector.json"))?;
-                let watch = gate.begin(&mut machine, vector)?;
+                let mut watch = gate.begin(&mut machine, vector)?;
                 let mut bridge = Ff80::new(machine, rendezvous);
-                match gate.attach(&mut bridge, &watch, &arguments.output, &mut pre_attach) {
+                match gate.attach(&mut bridge, &mut watch, &arguments.output, &mut pre_attach) {
                     Ok(attachment) => { native_app = Some(watch); Ok((bridge, attachment)) }
                     Err(error) => {
                         watch.finish(&bridge.machine, &arguments.output, Some(&error))?;
