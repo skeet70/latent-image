@@ -12269,15 +12269,17 @@
   {
     "id": "E-XM1-STARTUP-DISPATCH-NEVER-DONE-PAIR-150",
     "claim": "With the modeled charge-done input held high, the unguarded dispatcher asserted the charger pin {{pin}} times and programmed and enabled slot 3 {{pwm}} times. The observer vetoed before USB. The separate guarded dispatcher refused both charger requests, delivered {{reads}} vendor reads totaling {{bytes}} matching bytes, and issued {{assertions}} charger asserting commands through Finish.",
-    "scope": "One cold boot per frozen guest, both with the same diagnostic document derived by changing only port 7 input bit 2. The unguarded pre-attachment prefix paired {{positive_polls}} never-done branches; the guarded route through Finish paired {{guarded_polls}}. The guarded trace saw {{stops}} completion-stop commands. Both model media stayed unchanged and the guarded selected non-charger effects matched the done-low comparison.",
-    "notes": "The input during this model comparison was declared before reset. The output pad remains unknown until its stock setup. These results do not establish silicon charger voltage, physical reset or refusal evidence, a physical media comparison, or recovery to fresh stock operation.",
+    "scope": "One cold boot per frozen guest, both with the same diagnostic document derived by changing only port 7 input bit 2. The unguarded pre-attachment prefix paired {{positive_polls}} never-done branches; the guarded route through Finish paired {{guarded_polls}}. The guarded trace saw {{stops}} completion-stop commands. Both model media stayed unchanged and the guarded selected non-charger effects matched the done-low comparison. Each guarded archive shows {{guarded_registry}} classified attempts in the timer registry after vector entry through Finish, all startup clearing or initialization of {{osal_rows}} OSAL rows. The unguarded prefix shows {{positive_registry}} attempts through the detached veto. Its two slot-3 uses match sampled handle and state and accepted PWM program and enable writes, with a handle-clear attempt and a zero before-value before the second publication.",
+    "notes": "The output pad remains unknown until stock setup. The registry lease counts attempts, not committed stores or pre-vector state. The writer-PC sequence is consistent with the carried stock bytes and x70view 55436fc85c0560dd252b0410af6f2427fe198cd3; sampled PCs do not attribute individual stores. The second handle was sampled at program entry; no later clear attempt was observed through the detached veto. The model does not establish physical refusal, charger voltage, reset state, a powered-attempt limit, media comparison or recovery.",
     "camera_state_change": "none",
     "artifacts": [
       "private-data/scratch/StartupDispatchNoCharge/runs/20261214T131107Z-startup-dispatch-no-charge-never-done-inputs/result/pins.txt",
       "private-data/scratch/StartupDispatchNoCharge/runs/20261214T132416Z-startup-dispatch-no-charge-never-done-committed/result/never-done-seal.json",
       "private-data/scratch/StartupDispatchNoCharge/runs/20261214T132636Z-startup-dispatch-no-charge-never-done-positive-adjudication/result/verdict.json",
       "private-data/scratch/StartupDispatchNoCharge/runs/20261214T132941Z-startup-dispatch-no-charge-never-done-guarded-adjudication/result/high-vs-done-low-effects.json",
-      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T132941Z-startup-dispatch-no-charge-never-done-guarded-adjudication/result/verdict.json"
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T132941Z-startup-dispatch-no-charge-never-done-guarded-adjudication/result/verdict.json",
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T153208Z-charger-registry-archive-proof/result/verdict.json",
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T153208Z-charger-registry-archive-proof/result/carried-bytes.txt"
     ],
     "facts": [
       {"name":"firmware_sha256","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T115123Z-startup-dispatch-no-charge-adjudicate/result/no-charge-manifest.json","pointer":["candidate_dat","sha256"],"expected":"5b6138c793c710d672095e0abfa1833eba367007d7c911cbf278aab6bff268a3"},
@@ -12290,7 +12292,11 @@
       {"name":"bytes","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T132941Z-startup-dispatch-no-charge-never-done-guarded-adjudication/result/verdict.json","pointer":["wire_bytes"],"expected":928},
       {"name":"assertions","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T132941Z-startup-dispatch-no-charge-never-done-guarded-adjudication/result/verdict.json","pointer":["charger_asserting_commands"],"expected":0},
       {"name":"stops","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T132941Z-startup-dispatch-no-charge-never-done-guarded-adjudication/result/verdict.json","pointer":["completion_stop_commands"],"expected":0},
-      {"name":"both_guarded_requests","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T132941Z-startup-dispatch-no-charge-never-done-guarded-adjudication/result/verdict.json","pointer":["charger_refusals"],"expected":2}
+      {"name":"both_guarded_requests","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T132941Z-startup-dispatch-no-charge-never-done-guarded-adjudication/result/verdict.json","pointer":["charger_refusals"],"expected":2},
+      {"name":"guarded_registry","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T153208Z-charger-registry-archive-proof/result/guarded-high.json","pointer":["registry_attempts"],"expected":289},
+      {"name":"low_registry","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T153208Z-charger-registry-archive-proof/result/guarded-low.json","pointer":["registry_attempts"],"expected":289},
+      {"name":"osal_rows","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T153208Z-charger-registry-archive-proof/result/guarded-high.json","pointer":["initialized_osal_rows"],"expected":40},
+      {"name":"positive_registry","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T153208Z-charger-registry-archive-proof/result/positive.json","pointer":["registry_attempts"],"expected":301}
     ]
   },
   {
