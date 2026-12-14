@@ -12151,5 +12151,39 @@
       {"name":"readback_hash","path":"private-data/scratch/Task1SdArtifact/runs/20261214T095907Z-compose176-native-dual-core-facts/result/verdict.json","pointer":["readback","sha256"],"expected":"872e9e1d63b9f0044229edff59cff2c415c2d526077fedf578180391c8f8d947"},
       {"name":"preload_count","path":"private-data/scratch/Task1SdArtifact/runs/20261214T083728Z-compose176-fixed-probe-window/result/verdict.json","pointer":["preload","count"],"expected":0}
     ]
+  },
+  {
+    "id": "E-XM1-STARTUP-DISPATCH-NATIVE-READBACK-150",
+    "claim": "One native mode-1 boot of the SD-only Rust startup dispatcher returned {{windows}} high-view vendor RAM replies totaling {{wire_bytes}} bytes, equal to both mapped snapshots. The lane event counts were {{event_counts}} and the independently observed loader returns by core were {{returns}}. Retained mode returned {{mode_result}}, the void clear received {{clear_arguments}}, and the installer returned {{installer_result}}. The four retained task submissions returned {{submit_status}}. Both stock callback stores committed {{callback_words}} to {{callback_cells}}.",
+    "scope": "The native bridge reached the stock detached screen, used one enumeration and {{transfers}} vendor transfers, and finished with unchanged modeled SD and NAND. The supervisor failed after transport by parsing a fallible final snapshot as a string. The corrected production reader accepted the archived raw journal, windows and both snapshots, refused {{archive_controls}} adverse controls and started {{additional_archive_guest_boots}} more guests. The classified lease recorded {{watch_attempts}} write attempts by core with no post-cursor access.",
+    "notes": "Submission returns are not task outcomes, and memory-write attempts are not store-PC attribution. Selected detached stock effects matched, not all possible device effects or physical charger safety. The result does not establish a clean corrected-runner native execution, C1 entry, or silicon behavior.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/StartupDispatchReadout/runs/20261214T105633Z-startup-dispatch-single-native/result/verdict.json",
+      "private-data/scratch/StartupDispatchReadout/runs/20261214T111214Z-startup-dispatch-native-facts/result/source-sha256.txt"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/StartupDispatchReadout/runs/20261214T111214Z-startup-dispatch-native-facts/result/verdict.json","pointer":["firmware_sha256"]},
+      {"name":"windows","path":"private-data/scratch/StartupDispatchReadout/runs/20261214T111214Z-startup-dispatch-native-facts/result/verdict.json","pointer":["windows"],"expected":6},
+      {"name":"wire_bytes","path":"private-data/scratch/StartupDispatchReadout/runs/20261214T111214Z-startup-dispatch-native-facts/result/verdict.json","pointer":["wire_bytes"],"expected":928},
+      {"name":"wire_sha256","path":"private-data/scratch/StartupDispatchReadout/runs/20261214T111214Z-startup-dispatch-native-facts/result/verdict.json","pointer":["wire_sha256"]},
+      {"name":"event_counts","path":"private-data/scratch/StartupDispatchReadout/runs/20261214T111214Z-startup-dispatch-native-facts/result/verdict.json","pointer":["event_counts"],"expected":[18,8]},
+      {"name":"returns","path":"private-data/scratch/StartupDispatchReadout/runs/20261214T111214Z-startup-dispatch-native-facts/result/verdict.json","pointer":["returns"],"expected":[4,2]},
+      {"name":"clocks","path":"private-data/scratch/StartupDispatchReadout/runs/20261214T111214Z-startup-dispatch-native-facts/result/verdict.json","pointer":["clocks"],"expected":[18,8]},
+      {"name":"mode_result","path":"private-data/scratch/StartupDispatchReadout/runs/20261214T111214Z-startup-dispatch-native-facts/result/verdict.json","pointer":["mode_result"],"expected":"0x1"},
+      {"name":"installer_result","path":"private-data/scratch/StartupDispatchReadout/runs/20261214T111214Z-startup-dispatch-native-facts/result/verdict.json","pointer":["installer_result"],"expected":"0x0"},
+      {"name":"clear_arguments","path":"private-data/scratch/StartupDispatchReadout/runs/20261214T111214Z-startup-dispatch-native-facts/result/verdict.json","pointer":["clear_arguments"]},
+      {"name":"submit_status","path":"private-data/scratch/StartupDispatchReadout/runs/20261214T111214Z-startup-dispatch-native-facts/result/verdict.json","pointer":["submit_status"],"expected":[-25,-25,-25,-25]},
+      {"name":"callback_cells","path":"private-data/scratch/StartupDispatchReadout/runs/20261214T111214Z-startup-dispatch-native-facts/result/verdict.json","pointer":["callback_cells"]},
+      {"name":"callback_words","path":"private-data/scratch/StartupDispatchReadout/runs/20261214T111214Z-startup-dispatch-native-facts/result/verdict.json","pointer":["callback_words"],"expected":["0x69cc6c","0x69cc6c"]},
+      {"name":"transfers","path":"private-data/scratch/StartupDispatchReadout/runs/20261214T111214Z-startup-dispatch-native-facts/result/verdict.json","pointer":["transfers"],"expected":36},
+      {"name":"archive_controls","path":"private-data/scratch/StartupDispatchReadout/runs/20261214T111214Z-startup-dispatch-native-facts/result/verdict.json","pointer":["archive_controls"],"expected":19},
+      {"name":"additional_archive_guest_boots","path":"private-data/scratch/StartupDispatchReadout/runs/20261214T111214Z-startup-dispatch-native-facts/result/verdict.json","pointer":["additional_archive_guest_boots"],"expected":0},
+      {"name":"watch_attempts","path":"private-data/scratch/StartupDispatchReadout/runs/20261214T111214Z-startup-dispatch-native-facts/result/verdict.json","pointer":["watch_attempts"],"expected":[108,48]},
+      {"name":"post_cursor_rows","path":"private-data/scratch/StartupDispatchReadout/runs/20261214T111214Z-startup-dispatch-native-facts/result/verdict.json","pointer":["post_cursor_rows"],"expected":0},
+      {"name":"selected_stock_effects_equal","path":"private-data/scratch/StartupDispatchReadout/runs/20261214T111214Z-startup-dispatch-native-facts/result/verdict.json","pointer":["selected_stock_effects_equal"],"expected":true},
+      {"name":"sd_unchanged","path":"private-data/scratch/StartupDispatchReadout/runs/20261214T111214Z-startup-dispatch-native-facts/result/verdict.json","pointer":["sd_unchanged"],"expected":true},
+      {"name":"nand_unchanged","path":"private-data/scratch/StartupDispatchReadout/runs/20261214T111214Z-startup-dispatch-native-facts/result/verdict.json","pointer":["nand_unchanged"],"expected":true}
+    ]
   }
 ]
