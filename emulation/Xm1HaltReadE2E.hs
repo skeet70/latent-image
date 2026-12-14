@@ -66,6 +66,7 @@ parseAction text
   | otherwise = Left ("bad action " ++ text)
 
 data NativeRoute = InstallerComparison | FrozenC1 | WriterFreeTask1 | FixedProbe | StartupDispatch | StartupDispatchNoCharge
+  | StartupDispatchNeverDonePositive | StartupDispatchNeverDoneGuarded
 
 data SdBoot = SwappedImage FilePath | NativeGate NativeRoute FilePath
 
@@ -90,6 +91,7 @@ usage = unlines
   , "The writer-free task-1 gate requires exactly one 128-byte window at 0x00aca400."
   , "The fixed probe requires the exact 144-byte read plan and stop:attached; it sends only that stock read exchange."
   , "The startup dispatcher requires its exact six high-view windows. --startup-dispatch-preflight checks the gate and plan without starting the guest."
+  , "The never-done diagnostic gates select the exact high-input document. The positive gate refuses before USB attachment."
   , "xm1-halt-read-e2e --check-startup-dispatch-receipt ARCHIVE checks retained reply files, journals and both snapshots without starting a guest."
   , "xm1-halt-read-e2e --decode-startup-dispatch-capture READ_RAM_DIRECTORY FFBOOT validates a camera archive and decodes its captured bytes offline."
   , "Boots FFBOOT's bank fresh from the committed NAND to attach, then runs each ACTION in order: KEY (the bridge's"
@@ -117,6 +119,8 @@ parseOptions = go (Options Nothing Nothing Nothing Nothing Nothing Nothing Nothi
     go o@Options { optSdBoot = Nothing } ("--native-fixed-probe-gate" : v : rest) = go o { optSdBoot = Just (NativeGate FixedProbe v) } rest
     go o@Options { optSdBoot = Nothing } ("--native-startup-dispatch-gate" : v : rest) = go o { optSdBoot = Just (NativeGate StartupDispatch v) } rest
     go o@Options { optSdBoot = Nothing } ("--native-startup-dispatch-no-charge-gate" : v : rest) = go o { optSdBoot = Just (NativeGate StartupDispatchNoCharge v) } rest
+    go o@Options { optSdBoot = Nothing } ("--native-startup-dispatch-never-done-positive-gate" : v : rest) = go o { optSdBoot = Just (NativeGate StartupDispatchNeverDonePositive v) } rest
+    go o@Options { optSdBoot = Nothing } ("--native-startup-dispatch-never-done-guarded-gate" : v : rest) = go o { optSdBoot = Just (NativeGate StartupDispatchNeverDoneGuarded v) } rest
     go o@Options { optDispatchPreflight = False } ("--startup-dispatch-preflight" : rest) = go o { optDispatchPreflight = True } rest
     go o ("--fujimod-run-document" : v : rest) = go o { optRunDocument = Just v } rest
     go o ("--sd-card-image" : v : rest) = go o { optCard = Just v } rest
@@ -371,6 +375,8 @@ run options = do
             FixedProbe -> ("--native-fixed-probe-gate", "emulated X-M1 1.50 frozen current-layout fixed probe with one stock vendor read")
             StartupDispatch -> ("--native-startup-dispatch-gate", "emulated X-M1 1.50 startup dispatcher with one stock vendor session and six high-view reads")
             StartupDispatchNoCharge -> ("--native-startup-dispatch-no-charge-gate", "emulated X-M1 1.50 startup dispatcher with bounded charger observation and six high-view reads")
+            StartupDispatchNeverDonePositive -> ("--native-startup-dispatch-never-done-positive-gate", "emulated X-M1 1.50 unguarded high-input charger veto before USB")
+            StartupDispatchNeverDoneGuarded -> ("--native-startup-dispatch-never-done-guarded-gate", "emulated X-M1 1.50 no-charge high-input diagnostic and six high-view reads")
       input <- privateInput root flag (Just gate)
       case role of
         FixedProbe -> do
@@ -385,6 +391,12 @@ run options = do
           bytes <- privateRegular "native startup-dispatch no-charge gate" input 65536
           require (sha256Hex (sha256 bytes) == "885d3f760e097a7076b70e10107a607fe035f4f5b8f24cf191193f6d51a60caf")
             "native startup-dispatch no-charge gate bytes differ"
+        StartupDispatchNeverDonePositive -> do
+          digest <- sha256Hex . sha256 <$> privateRegular "never-done unguarded gate" input 65536
+          require (digest == "3dae42131a62590dad46c8a06700b21e8551e291a8e3b3297c6c90a05ae73d78") "never-done positive gate bytes differ"
+        StartupDispatchNeverDoneGuarded -> do
+          digest <- sha256Hex . sha256 <$> privateRegular "never-done guarded gate" input 65536
+          require (digest == "916d9ed501e4f39449b5e8906f366c87d4d7aef64539e33108b49eed3fee0156") "never-done guarded gate bytes differ"
         _ -> pure ()
       pure ([flag, input], description)
     Nothing -> ioError (userError "--sd-ram-image or one native SD gate is required")
@@ -404,7 +416,19 @@ run options = do
       startupDispatch = case optSdBoot options of
         Just (NativeGate StartupDispatch _) -> True
         Just (NativeGate StartupDispatchNoCharge _) -> True
+        Just (NativeGate StartupDispatchNeverDonePositive _) -> True
+        Just (NativeGate StartupDispatchNeverDoneGuarded _) -> True
         _ -> False
+      neverDone = case optSdBoot options of
+        Just (NativeGate StartupDispatchNeverDonePositive _) -> True
+        Just (NativeGate StartupDispatchNeverDoneGuarded _) -> True
+        _ -> False
+  when startupDispatch $ do
+    digest <- sha256Hex . sha256 <$> privateRegular "startup-dispatch run document" document 1048576
+    let expected = if neverDone
+          then "cc12a8623f30056a97892f6b7bee67ccbd8d64dbeacab422e093256634c514d5"
+          else "08ca51489a7e634baca898f66f3ff8762e3c67ce8b2ba74b0d3756741924e7d7"
+    require (digest == expected) "startup-dispatch run document bytes differ"
   require (not (optDispatchPreflight options) || startupDispatch) "startup-dispatch preflight requires its native gate"
   windows <- if fixedProbe
     then do

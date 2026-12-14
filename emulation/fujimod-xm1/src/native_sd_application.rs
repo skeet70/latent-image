@@ -28,6 +28,9 @@ pub const FIXED_PROBE_BYTES: usize = 144;
 const FIXED_PROBE_GATE_SHA256: &str = "7a65b101743c8026a9d07db10d398cc251af4913524692cd0fe4f312b2d783d8";
 const STARTUP_DISPATCH_GATE_SHA256: &str = "c37f134762999c58c0612e4311c8f648dde3d007c1361b0206fd4c78ebd1ead0";
 const STARTUP_DISPATCH_NO_CHARGE_GATE_SHA256: &str = "885d3f760e097a7076b70e10107a607fe035f4f5b8f24cf191193f6d51a60caf";
+const NEVER_DONE_POSITIVE_GATE: &str = "3dae42131a62590dad46c8a06700b21e8551e291a8e3b3297c6c90a05ae73d78";
+const NEVER_DONE_GUARDED_GATE: &str = "916d9ed501e4f39449b5e8906f366c87d4d7aef64539e33108b49eed3fee0156";
+const NEVER_DONE_DOCUMENT: &str = "cc12a8623f30056a97892f6b7bee67ccbd8d64dbeacab422e093256634c514d5";
 pub const STARTUP_DISPATCH_NO_CHARGE_FFBOOT_SHA256: &str = "943088f22459a6b40fb03ba6ff028461ddf06c607e31ea9ae5b09c9ba828e9aa";
 
 const DETACHED_TICKS: u64 = 2_600 * TICKS_PER_MS;
@@ -56,21 +59,40 @@ const C1_SITES: [(u32, &str); 7] = [
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Role { InstallerComparison, FrozenC1, WriterFreeTask1, FixedProbe, StartupDispatch, StartupDispatchNoCharge }
+pub enum NeverDoneRole { Unguarded, Guarded }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role { InstallerComparison, FrozenC1, WriterFreeTask1, FixedProbe, StartupDispatch, StartupDispatchNoCharge, NeverDone(NeverDoneRole) }
 
 impl Role {
     fn dispatch_image(self) -> Option<ImageRole> {
         match self {
-            Self::StartupDispatch => Some(ImageRole::StartupDispatch),
-            Self::StartupDispatchNoCharge => Some(ImageRole::NoCharge),
+            Self::StartupDispatch | Self::NeverDone(NeverDoneRole::Unguarded) => Some(ImageRole::StartupDispatch),
+            Self::StartupDispatchNoCharge | Self::NeverDone(NeverDoneRole::Guarded) => Some(ImageRole::NoCharge),
             _ => None,
         }
+    }
+
+    fn charger_profile(self) -> Option<charger_route::Profile> {
+        match self {
+            Self::StartupDispatchNoCharge => Some(charger_route::Profile::OriginalDoneLow),
+            Self::NeverDone(NeverDoneRole::Unguarded) => Some(charger_route::Profile::UnguardedNeverDone),
+            Self::NeverDone(NeverDoneRole::Guarded) => Some(charger_route::Profile::GuardedNeverDone),
+            _ => None,
+        }
+    }
+
+    fn document_digest(self) -> &'static str {
+        if matches!(self, Self::NeverDone(_)) { NEVER_DONE_DOCUMENT } else { CONFIGURED_RUN_SHA256 }
     }
 }
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
-enum Scope { WriterFreeTask1, CurrentLayoutFixedProbe, CurrentLayoutStartupDispatch, CurrentLayoutStartupDispatchNoCharge }
+enum Scope {
+    WriterFreeTask1, CurrentLayoutFixedProbe, CurrentLayoutStartupDispatch, CurrentLayoutStartupDispatchNoCharge,
+    CurrentLayoutStartupDispatchNeverDonePositive, CurrentLayoutStartupDispatchNeverDoneGuarded,
+}
 const SD: u64 = 0xfff5_0000;
 
 #[derive(Deserialize)]
@@ -125,6 +147,20 @@ impl Gate {
         Self::read_for(path, Role::StartupDispatchNoCharge)
     }
 
+    pub fn read_never_done(path: &Path, role: NeverDoneRole) -> Result<Self, String> {
+        Self::read_for(path, Role::NeverDone(role))
+    }
+
+    pub fn preflight_never_done(&self, document: &[u8], ffboot: &[u8], medium_sha256: &str) -> Result<(), String> {
+        if !matches!(self.role, Role::NeverDone(_)) || sha256(document) != self.role.document_digest() {
+            return Err("never-done diagnostic document digest differs".into());
+        }
+        if ffboot.len() != self.length().get() || sha256(ffboot) != self.input.ffboot_sha256.0 {
+            return Err("never-done diagnostic FFBOOT digest differs".into());
+        }
+        self.require_medium_digest(Some(medium_sha256))
+    }
+
     pub fn preflight_charger_archive(&self, input: impl std::io::BufRead) -> Result<impl Serialize, String> {
         if self.role != Role::StartupDispatchNoCharge { return Err("charger archive requires the no-charge observer gate".into()); }
         charger_sinks::archived_attempts(input)
@@ -139,6 +175,8 @@ impl Gate {
             Role::FixedProbe => Some(Scope::CurrentLayoutFixedProbe),
             Role::StartupDispatch => Some(Scope::CurrentLayoutStartupDispatch),
             Role::StartupDispatchNoCharge => Some(Scope::CurrentLayoutStartupDispatchNoCharge),
+            Role::NeverDone(NeverDoneRole::Unguarded) => Some(Scope::CurrentLayoutStartupDispatchNeverDonePositive),
+            Role::NeverDone(NeverDoneRole::Guarded) => Some(Scope::CurrentLayoutStartupDispatchNeverDoneGuarded),
         };
         if input.scope != scope {
             return Err("native SD gate scope does not match the selected route".into());
@@ -152,6 +190,13 @@ impl Gate {
         if role == Role::StartupDispatchNoCharge && (sha256(&bytes) != STARTUP_DISPATCH_NO_CHARGE_GATE_SHA256
             || input.ffboot_sha256.0 != STARTUP_DISPATCH_NO_CHARGE_FFBOOT_SHA256) {
             return Err("frozen startup-dispatch no-charge gate bytes differ".into());
+        }
+        if let Role::NeverDone(variant) = role {
+            let expected = match variant {
+                NeverDoneRole::Unguarded => NEVER_DONE_POSITIVE_GATE,
+                NeverDoneRole::Guarded => NEVER_DONE_GUARDED_GATE,
+            };
+            if sha256(&bytes) != expected { return Err("never-done diagnostic gate bytes differ".into()); }
         }
         let effects = Spec::parse(input.effects.get().as_bytes())?;
         if input.ffboot_bytes.get() > 32 << 20 { return Err("native FFBOOT exceeds 32 MiB".into()); }
@@ -190,7 +235,7 @@ impl Gate {
             return Err(match self.role {
                 Role::FrozenC1 => "frozen C1 committed NAND differs",
                 Role::FixedProbe => "frozen fixed-probe committed NAND differs",
-                Role::StartupDispatch | Role::StartupDispatchNoCharge => "frozen startup-dispatch committed NAND differs",
+                Role::StartupDispatch | Role::StartupDispatchNoCharge | Role::NeverDone(_) => "frozen startup-dispatch committed NAND differs",
                 _ => "frozen task-1 committed NAND differs",
             }.into());
         }
@@ -198,24 +243,27 @@ impl Gate {
     }
 
     pub fn admit_input(&self, inputs: &Inputs) -> Result<(), String> {
-        if self.role != Role::InstallerComparison && (sha256(&inputs.document_bytes) != CONFIGURED_RUN_SHA256
+        if self.role != Role::InstallerComparison && (sha256(&inputs.document_bytes) != self.role.document_digest()
             || sha256(&inputs.boot_rom) != "4ecedfbfc1910bde488d36abe4380621f8845e6afcfc6cf54a49a33ec0abf9be"
             || sha256(&inputs.update) != "43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"
             || std::env::var_os(crate::r4f::SUBSTITUTION_FLAG).is_some()) {
             return Err(match self.role {
                 Role::FrozenC1 => "frozen C1 reset inputs differ or authorize instruction substitution",
                 Role::FixedProbe => "frozen fixed-probe reset inputs differ or authorize instruction substitution",
-                Role::StartupDispatch | Role::StartupDispatchNoCharge => "frozen startup-dispatch reset inputs differ or authorize instruction substitution",
+                Role::StartupDispatch | Role::StartupDispatchNoCharge | Role::NeverDone(_) => "frozen startup-dispatch reset inputs differ or authorize instruction substitution",
                 _ => "frozen task-1 reset inputs differ or authorize instruction substitution",
             }.into());
         }
-        if inputs.card.as_ref().is_some_and(|card| card.image.sha256 == self.input.card_sha256.0) {
-            Ok(())
-        } else { Err("native SD application card digest differs".into()) }
+        self.require_medium_digest(inputs.card.as_ref().map(|card| card.image.sha256.as_str()))
+    }
+
+    fn require_medium_digest(&self, digest: Option<&str>) -> Result<(), String> {
+        if digest == Some(self.input.card_sha256.0.as_str()) { Ok(()) }
+        else { Err("native SD application card digest differs".into()) }
     }
 
     pub fn begin_at_reset(&self, machine: &mut Machine, identities: &RomInputs, receipt: &Path) -> Result<AppWatch, String> {
-        let mut charge = (self.role == Role::StartupDispatchNoCharge).then(|| charger_route::Capture::new(machine)).transpose()?;
+        let mut charge = self.role.charger_profile().map(|profile| charger_route::Capture::new(machine, profile)).transpose()?;
         let vector = observe_vector_with_sink(machine, self.length(), identities, receipt, charge.as_mut())?;
         if vector.ffsys_sha256 != self.input.ffsys_sha256.0
             || vector.ffboot_sha256.iter().any(|hash| hash != &self.input.ffboot_sha256.0) {
@@ -256,7 +304,7 @@ impl Gate {
         if let Some(observation) = app.observe_task1(machine)? {
             before["task1_before_attach"] = json!(observation);
             observation.require_clean()?;
-            before["task1_retained_safety"] = app.require_detached_effects(machine)?;
+            app.require_detached_effects(machine, &mut before["task1_retained_safety"])?;
         }
         if self.role == Role::FrozenC1 {
             let facts = c1_milestones(machine, app);
@@ -268,14 +316,23 @@ impl Gate {
             }
         }
         if self.role == Role::FixedProbe {
-            before["fixed_probe_retained_safety"] = app.require_detached_effects(machine)?;
+            app.require_detached_effects(machine, &mut before["fixed_probe_retained_safety"])?;
             app.fixed_probe.as_mut().ok_or("missing fixed-probe state")?
                 .detach(machine, app.memory.as_ref().ok_or("missing fixed-probe lease")?, before)?;
         }
         if self.is_startup_dispatch() {
-            app.startup_dispatch.as_mut().ok_or("missing startup-dispatch state")?
-                .detach(machine, app.memory.as_ref().ok_or("missing startup-dispatch lease")?, before)?;
-            before["startup_dispatch_retained_safety"] = app.require_detached_effects(machine)?;
+            let dispatch = app.startup_dispatch.as_mut().ok_or("missing startup-dispatch state")?
+                .detach(machine, app.memory.as_ref().ok_or("missing startup-dispatch lease")?, before);
+            if self.role == Role::NeverDone(NeverDoneRole::Unguarded) {
+                let effects = app.require_detached_effects(machine, &mut before["startup_dispatch_retained_safety"]);
+                before["enumeration_attempts"] = json!(0);
+                before["enumeration_lost_stages"] = json!([]);
+                dispatch?;
+                effects?;
+                return Err("never-done positive veto: independent charger pin and slot-3 PWM assertions".into());
+            }
+            dispatch?;
+            app.require_detached_effects(machine, &mut before["startup_dispatch_retained_safety"])?;
         }
         bridge.machine.traces.advance_retained_probes(crate::trace::RetainedProbePhase::UsbActivation)?;
         match bridge.enumerate_once() {
@@ -544,9 +601,9 @@ impl AppWatch {
                 let (probe, watch) = fixed_probe::Probe::begin(machine, (start as u64, end as u64))?;
                 (None, Some(probe), None, Some(watch))
             }
-            Role::StartupDispatch | Role::StartupDispatchNoCharge => {
+            Role::StartupDispatch | Role::StartupDispatchNoCharge | Role::NeverDone(_) => {
                 let image = role.dispatch_image().ok_or("missing startup-dispatch image role")?;
-                let (dispatch, watch) = startup_dispatch::Dispatch::begin(machine, (start as u64, end as u64), image)?;
+                let (dispatch, watch) = startup_dispatch::Dispatch::begin(machine, (start as u64, end as u64), image, role.charger_profile())?;
                 (None, None, Some(dispatch), Some(watch))
             }
             _ if ranges.is_empty() => (None, None, None, None),
@@ -580,7 +637,7 @@ impl AppWatch {
         let mut ranges = vec![(SD + 4, SD + 16), (NAND_COMMAND, NAND_COMMAND + 4)];
         if role == Role::FrozenC1 { ranges.push(GREEN_PORT); }
         if matches!(role, Role::WriterFreeTask1 | Role::FixedProbe | Role::StartupDispatch) { ranges.push((CHARGER_LATCH, CHARGER_LATCH + 4)); }
-        if role == Role::StartupDispatchNoCharge { ranges.extend(charger_route::retained_bus_ranges()); }
+        if role.charger_profile().is_some() { ranges.extend(charger_route::retained_bus_ranges()); }
         ranges
     }
 
@@ -594,7 +651,7 @@ impl AppWatch {
         if safe { Ok(()) } else { Err("frozen C1 detached transactions lack the expected latch write or clean medium evidence".into()) }
     }
 
-    fn require_detached_effects(&mut self, machine: &Machine) -> Result<Value, String> {
+    fn require_detached_effects(&mut self, machine: &Machine, output: &mut Value) -> Result<(), String> {
         let (batch, charge_admission) = match &mut self.charge {
             Some(charge) => {
                 let batch = charge.end_pre_attach(machine)?;
@@ -609,27 +666,31 @@ impl AppWatch {
         let lens = &machine.traces.hits;
         let state = card_status(machine)?;
         let retained_bus = self.charge.as_ref().map(|_| charger_route::retained_bus(&batch.transactions, lens));
-        let safe = batch.omitted == 0 && !batch.transactions.iter().any(nand_mutating)
+        let clean = batch.omitted == 0 && !batch.transactions.iter().any(nand_mutating)
             && !state.pending && state.started == state.completed
             && app_sd(&batch.transactions).is_ok_and(|sd| state.started.checked_sub(self.before.started) == Some(sd.command_count))
-            && charge_admission.as_ref().map_or_else(
-                || last_latch.is_some_and(|row| row.cpu == 0 && row.pc == 0x6b4fc0 && row.value & CHARGER_PIN == 0),
-                |(_, admitted)| *admitted)
             && retained_bus.as_ref().is_none_or(Result::is_ok)
             && lens.iter().any(|hit| hit.site == "lens-detect-clear")
             && !lens.iter().any(|hit| matches!(hit.site.as_str(), "lens-link-open" | "lens-transfer-issue"));
+        let safe = clean && charge_admission.as_ref().map_or_else(
+            || last_latch.is_some_and(|row| row.cpu == 0 && row.pc == 0x6b4fc0 && row.value & CHARGER_PIN == 0),
+            |report| report.safe);
+        let positive = clean && charge_admission.as_ref().is_some_and(|report| report.positive
+            && self.startup_dispatch.as_ref().is_some_and(|dispatch| dispatch.resolved_slot3(&report.pwm_enables)));
         let mut summary = json!({"charger_latch":last_latch,"media":state,"transactions_omitted":batch.omitted,"admitted":safe});
-        if let Some((report, _)) = charge_admission {
-            summary["charger_observation"] = report;
+        if let Some(report) = charge_admission {
+            summary["charger_observation"] = report.evidence;
             summary["retained_bus"] = json!(retained_bus);
+            summary["resolved_positive_sink_veto"] = json!(positive);
         }
         self.pre_attach_transactions = Some(batch);
         if self.charge.is_none() { machine.session.board.transaction_watch_begin(Self::transaction_ranges(self.role), 100_000)?; }
-        if safe { Ok(summary) } else {
+        *output = summary;
+        if safe || positive { Ok(()) } else {
             Err(match self.role {
                 Role::FixedProbe => "fixed probe detached control lacks stock charger, lens or media evidence",
                 Role::StartupDispatch => "startup dispatch detached control lacks stock charger, lens or media evidence",
-                Role::StartupDispatchNoCharge => "startup dispatch detached control lacks charger, FIFO, lens or media evidence",
+                Role::StartupDispatchNoCharge | Role::NeverDone(_) => "startup dispatch detached control lacks charger, FIFO, lens or media evidence",
                 _ => "writer-free detached control lacks stock charger, lens or media evidence",
             }.into())
         }
@@ -717,8 +778,8 @@ impl AppWatch {
             report["startup_dispatch"] = json!(proof);
             report["startup_dispatch"]["lease_teardown_error"] = json!(classified_teardown);
         }
-        if let Some((evidence, _)) = &charge {
-            report["charger_observation"] = evidence.clone();
+        if let Some(observation) = &charge {
+            report["charger_observation"] = observation.evidence.clone();
             report["retained_bus"] = json!(retained_bus);
             report["retained_probe_scope"] = json!(machine.traces.retained_probe_summary());
         }
@@ -746,7 +807,7 @@ impl AppWatch {
                 return Err("startup-dispatch final sector suffix differs from the native vector".into());
             }
         }
-        if route_error.is_none() && charge.is_some_and(|(_, admitted)| !admitted) {
+        if route_error.is_none() && charge.is_some_and(|observation| !observation.safe) {
             return Err("startup-dispatch charger evidence did not close at Finish".into());
         }
         if route_error.is_none() && let Some(Err(error)) = retained_bus {

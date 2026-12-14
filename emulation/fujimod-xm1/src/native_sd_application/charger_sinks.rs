@@ -10,6 +10,7 @@ const CH3: u64 = PULSE + 0x400;
 const PIN: u32 = 1 << 4;
 const MUX: u32 = 3 << 8;
 const SLOT: u32 = 1 << 3;
+const STOCK_PWM: [u32; 5] = [0x8800, 0, 0x960, 0x95f, 0x690];
 pub(super) const RANGES: [(u64, u64); 2] = [(GPIO, GPIO + 0x40), (PULSE, PULSE + 0xd00)];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -65,6 +66,8 @@ impl Snapshot {
             enable: pulse.enabled, route: pulse.route, clock: pulse.clock_route, due: channel.due, interval: channel.interval })
     }
 
+    pub(super) fn done_high(&self) -> bool { self.done_high }
+
     fn pad(&self) -> Pad {
         match (self.pin[0].selected(PIN), self.pin[1].selected(PIN), self.pin[2].selected(PIN), self.pin[3].selected(MUX)) {
             (_, Some(0), _, _) | (_, _, Some(0), _) => Pad::Disabled,
@@ -97,7 +100,11 @@ pub(super) struct Report {
     first_deasserted_tick: Option<u64>,
     stock_init_mask: u8,
     slot_3_commands: u64,
+    slot_3_program_mask: u8,
+    stock_pwm_enables: Vec<(usize, u64)>,
     active_latch_commands: u64,
+    active_pad_observed: bool,
+    completion_stop_commands: u64,
     shared_clock_changes: u64,
     done_low_polls: u64,
     never_done_high_polls: u64,
@@ -107,11 +114,21 @@ pub(super) struct Report {
 
 impl Report {
     pub(super) fn passes(&self) -> bool { self.findings.is_empty() }
+    pub(super) fn positive(&self, node: &Snapshot) -> bool {
+        self.reset_pad == Pad::Unknown && node.pad() == Pad::Active && self.active_pad_observed
+            && self.active_latch_commands != 0 && !self.stock_pwm_enables.is_empty()
+            && node.timer == STOCK_PWM && u32::from(node.enable) & SLOT != 0
+            && self.completion_stop_commands == 0 && self.poll_paths != 0
+            && self.findings.iter().all(|&(phase, why)| phase == PhaseName::PreAttach
+                && matches!(why, Finding::OutputCommand | Finding::ActiveOrReconfiguredPad | Finding::TimerCommand))
+    }
+
+    pub(super) fn pwm_enables(&self) -> &[(usize, u64)] { &self.stock_pwm_enables }
     fn flag(&mut self, phase: PhaseName, reason: Finding) {
         if !self.findings.contains(&(phase, reason)) { self.findings.push((phase, reason)); }
     }
 
-    pub(super) fn bind_done_low(&mut self, phases: &[Phase<'_>], hits: &[Hit], finish: bool) {
+    pub(super) fn bind_poll(&mut self, phases: &[Phase<'_>], hits: &[Hit], expected_high: bool, required: Option<usize>) {
         let reads = phases.iter().flat_map(|phase| &phase.batch.transactions).filter_map(|row| {
             (row.accepted && row.address == GPIO + 0x14 && row.operation == "read" && row.pc & !0x4000_0000 == 0x6b5ec4)
                 .then_some(PollRead { core:row.cpu, tick:row.tick, high:row.value & 4 != 0 })
@@ -123,7 +140,7 @@ impl Report {
                 descriptor:hit.registers.get("r0").and_then(|value| u32::from_str_radix(value.strip_prefix("0x")?,16).ok()),
             })
         });
-        let (count, issue) = poll_evidence(reads, paths, false, finish);
+        let (count, issue) = poll_evidence(reads, paths, expected_high, required);
         self.poll_paths=count;
         if let Some(issue)=issue { self.flag(PhaseName::Application,issue); }
     }
@@ -132,7 +149,7 @@ impl Report {
 struct PollRead { core: usize, tick: u64, high: bool }
 struct PollPath { core: usize, tick: u64, never_done: bool, descriptor: Option<u32> }
 
-fn poll_evidence(reads: impl Iterator<Item=PollRead>, paths: impl Iterator<Item=PollPath>, expected_high: bool, finish: bool)
+fn poll_evidence(reads: impl Iterator<Item=PollRead>, paths: impl Iterator<Item=PollPath>, expected_high: bool, required: Option<usize>)
     -> (usize, Option<Finding>)
 {
     let mut by_core = [Vec::new(),Vec::new()];
@@ -146,13 +163,14 @@ fn poll_evidence(reads: impl Iterator<Item=PollRead>, paths: impl Iterator<Item=
         if path.core>=2 { return (indexes.iter().sum(),Some(Finding::WrongPollPath)); }
         let index=&mut indexes[path.core];
         let Some(read)=by_core[path.core].get(*index) else { return (indexes.iter().sum(),Some(Finding::WrongPollPath)); };
-        if path.never_done!=read.high || path.descriptor!=Some(0x7cbc28) || path.tick<read.tick {
+        if path.never_done!=read.high || path.descriptor!=Some(0x7cbc28) || path.tick<read.tick
+            || by_core[path.core].get(*index + 1).is_some_and(|next| path.tick >= next.tick) {
             return (indexes.iter().sum(),Some(Finding::WrongPollPath));
         }
         *index+=1;
     }
     let total=indexes.iter().sum();
-    if finish && (total==0 || indexes.iter().zip(by_core).any(|(&paths,reads)| paths!=reads.len())) {
+    if required.is_some_and(|min| total<min || indexes.iter().zip(by_core).any(|(&paths,reads)| paths!=reads.len())) {
         (total,Some(Finding::MissingPoll))
     } else { (total,None) }
 }
@@ -189,9 +207,16 @@ fn observe(state: &mut Snapshot, phase: PhaseName, row: &Transaction, report: &m
                 report.active_latch_commands += 1;
                 report.flag(phase, Finding::OutputCommand);
             }
+            if index == 0 && site == 0x6b4fc0 && value & (PIN << 16 | PIN) == PIN << 16 {
+                report.completion_stop_commands += 1;
+            }
             state.masked_pin_write(index, value);
             match state.pad() {
-                Pad::Active | Pad::Peripheral => report.flag(phase, Finding::ActiveOrReconfiguredPad),
+                Pad::Active => {
+                    report.active_pad_observed = true;
+                    report.flag(phase, Finding::ActiveOrReconfiguredPad);
+                }
+                Pad::Peripheral => report.flag(phase, Finding::ActiveOrReconfiguredPad),
                 Pad::Unknown | Pad::Disabled if report.first_deasserted_tick.is_some() => report.flag(phase, Finding::ActiveOrReconfiguredPad),
                 Pad::Deasserted => { report.first_deasserted_tick.get_or_insert(row.tick); }
                 _ => {}
@@ -204,7 +229,10 @@ fn observe(state: &mut Snapshot, phase: PhaseName, row: &Transaction, report: &m
         address if (CH3..CH3 + 20).contains(&address) => {
             report.slot_3_commands += 1;
             report.flag(phase, Finding::TimerCommand);
-            state.timer[((address - CH3) / 4) as usize] = value;
+            let word = ((address - CH3) / 4) as usize;
+            if word == 0 { report.slot_3_program_mask = 0; }
+            report.slot_3_program_mask |= 1 << word;
+            state.timer[word] = value;
         }
         PULSE => {
             let mask = value >> 16;
@@ -215,7 +243,13 @@ fn observe(state: &mut Snapshot, phase: PhaseName, row: &Transaction, report: &m
             }
             if mask & !0xfff != 0 || levels & !mask != 0 {
                 report.flag(phase, Finding::RejectedOrMalformed);
-            } else { state.enable = ((u32::from(state.enable) & !mask) | levels) as u16; }
+            } else {
+                state.enable = ((u32::from(state.enable) & !mask) | levels) as u16;
+                if levels & SLOT != 0 && report.slot_3_program_mask == 31 && state.timer == STOCK_PWM
+                    && row.pc & !0x4000_0000 == 0x6513ec {
+                    report.stock_pwm_enables.push((row.cpu,row.tick));
+                }
+            }
         }
         address if address == PULSE + 0x10 => {
             if (state.route | value) & 0xf000 != 0 { report.flag(phase, Finding::TimerCommand); }
@@ -232,8 +266,9 @@ fn observe(state: &mut Snapshot, phase: PhaseName, row: &Transaction, report: &m
 
 pub(super) fn adjudicate_phases(phases: &[Phase<'_>], reset: &Snapshot) -> Report {
     let mut report = Report { reset_pad: reset.pad(), first_deasserted_tick: None, stock_init_mask: 0,
-        slot_3_commands: 0, active_latch_commands: 0, shared_clock_changes: 0, done_low_polls: 0, never_done_high_polls: 0,
-        findings: Vec::new(), poll_paths: 0 };
+        slot_3_commands: 0, slot_3_program_mask: 0, stock_pwm_enables: Vec::new(), active_latch_commands: 0,
+        active_pad_observed: false, completion_stop_commands: 0, shared_clock_changes: 0,
+        done_low_polls: 0, never_done_high_polls: 0, findings: Vec::new(), poll_paths: 0 };
     let mut state = *reset;
     if u32::from(reset.enable) & SLOT != 0 || reset.due.is_some() || reset.interval != 0 || reset.timer != [0; 5] || reset.route & 0xf000 != 0 {
         report.flag(PhaseName::Rom, Finding::ResetTimerArmed);
@@ -345,12 +380,15 @@ mod tests {
     fn poll_requires_the_designated_read_and_corresponding_taken_path() {
         let read=|high| PollRead { core:0,tick:7,high };
         let path=|never_done| PollPath {core:0,tick:8,never_done,descriptor:Some(0x7cbc28)};
-        assert_eq!(poll_evidence([read(false)].into_iter(),[path(false)].into_iter(),false,true),(1,None));
-        assert_eq!(poll_evidence([read(true)].into_iter(),[path(true)].into_iter(),true,true),(1,None));
-        assert_eq!(poll_evidence(std::iter::empty(),std::iter::empty(),false,true).1,Some(Finding::MissingPoll));
-        assert_eq!(poll_evidence([read(false)].into_iter(),std::iter::empty(),false,true).1,Some(Finding::MissingPoll));
-        assert_eq!(poll_evidence([read(true)].into_iter(),[path(true)].into_iter(),false,true).1,Some(Finding::WrongPollPolarity));
-        assert_eq!(poll_evidence([read(false)].into_iter(),[path(true)].into_iter(),false,true).1,Some(Finding::WrongPollPath));
+        assert_eq!(poll_evidence([read(false)].into_iter(),[path(false)].into_iter(),false,Some(1)),(1,None));
+        assert_eq!(poll_evidence([read(true)].into_iter(),[path(true)].into_iter(),true,Some(1)),(1,None));
+        assert_eq!(poll_evidence([read(true)].into_iter(),[path(true)].into_iter(),true,Some(2)).1,Some(Finding::MissingPoll));
+        assert_eq!(poll_evidence(std::iter::empty(),std::iter::empty(),false,Some(1)).1,Some(Finding::MissingPoll));
+        assert_eq!(poll_evidence([read(false)].into_iter(),std::iter::empty(),false,Some(1)).1,Some(Finding::MissingPoll));
+        assert_eq!(poll_evidence([read(true)].into_iter(),[path(true)].into_iter(),false,Some(1)).1,Some(Finding::WrongPollPolarity));
+        assert_eq!(poll_evidence([read(false)].into_iter(),[path(true)].into_iter(),false,Some(1)).1,Some(Finding::WrongPollPath));
+        assert_eq!(poll_evidence([read(false)].into_iter(),[path(false)].into_iter(),true,Some(1)).1,Some(Finding::WrongPollPolarity));
+        assert_eq!(poll_evidence([read(true),PollRead {tick:8,..read(true)}].into_iter(),[path(true)].into_iter(),true,Some(1)).1,Some(Finding::WrongPollPath));
     }
 
     #[test]
@@ -360,5 +398,34 @@ mod tests {
         let outcome=result(&batch,&configured());
         assert!(outcome.findings.contains(&(PhaseName::PreAttach,Finding::TimerCommand)));
         assert!(outcome.findings.contains(&(PhaseName::PreAttach,Finding::RejectedOrMalformed)));
+    }
+
+    #[test]
+    fn positive_requires_both_independent_accepted_and_sustained_sinks() {
+        let mut batch = prefix();
+        let mut asserted = configured();
+        batch.transactions.push(row(0x6b5c94, GPIO, 0x100010));
+        asserted.pin[0].value = PIN;
+        let mut pin_only = result(&batch, &asserted);
+        pin_only.poll_paths = 1;
+        assert!(!pin_only.positive(&asserted));
+
+        let mut pwm = prefix();
+        for (index, word) in STOCK_PWM.into_iter().enumerate() {
+            pwm.transactions.push(row(0x65122c, CH3 + 4 * index as u64, u64::from(word)));
+        }
+        pwm.transactions.push(row(0x6513ec, PULSE, 0x80008));
+        let programmed = Snapshot { timer:STOCK_PWM,enable:SLOT as u16,..configured() };
+        let mut timer_only = result(&pwm, &programmed);
+        timer_only.poll_paths = 1;
+        assert!(!timer_only.positive(&programmed));
+
+        pwm.transactions.push(row(0x6b5c94, GPIO, 0x100010));
+        let both = Snapshot { pin:asserted.pin,..programmed };
+        let mut report = result(&pwm, &both);
+        assert!(!report.positive(&both));
+        report.poll_paths = 1;
+        assert!(report.positive(&both));
+        assert!(!report.passes());
     }
 }

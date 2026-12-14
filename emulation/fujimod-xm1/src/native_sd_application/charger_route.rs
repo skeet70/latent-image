@@ -41,7 +41,19 @@ struct ClosedPhase {
     finish: Snapshot,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum Profile { OriginalDoneLow, GuardedNeverDone, UnguardedNeverDone }
+
+pub(super) struct Assessment {
+    pub(super) evidence: Value,
+    pub(super) safe: bool,
+    pub(super) positive: bool,
+    pub(super) pwm_enables: Vec<(usize,u64)>,
+}
+
 pub(crate) struct Capture {
+    profile: Profile,
     reset: Snapshot,
     reset_medium: (Value, Value),
     phase: Edge,
@@ -51,12 +63,16 @@ pub(crate) struct Capture {
 }
 
 impl Capture {
-    pub(super) fn new(machine: &Machine) -> Result<Self, String> {
+    pub(super) fn new(machine: &Machine, profile: Profile) -> Result<Self, String> {
         let next = Stamp::sample(machine)?;
         if next.tick != 0 || next.retired != [0, 0] {
             return Err("charger watch requires the unexecuted reset state".into());
         }
-        Ok(Self { reset: Snapshot::capture(machine)?, reset_medium: super::media_state(machine)?,
+        let reset = Snapshot::capture(machine)?;
+        if reset.done_high() != (profile != Profile::OriginalDoneLow) {
+            return Err("initial modeled charger input does not match the pinned profile".into());
+        }
+        Ok(Self { profile, reset, reset_medium: super::media_state(machine)?,
             phase: Edge::Reset, next, open: false, closed: Vec::with_capacity(3) })
     }
 
@@ -132,18 +148,25 @@ impl Capture {
         Ok(batch)
     }
 
-    pub(super) fn assess(&self, finish: bool, hits: &[Hit]) -> (Value, bool) {
+    pub(super) fn assess(&self, finish: bool, hits: &[Hit]) -> Assessment {
         let phases: Vec<_> = self.closed.iter().map(|phase| Phase {
             name: phase.name, batch: &phase.batch, finish: &phase.finish,
         }).collect();
         let mut report = sinks::adjudicate_phases(&phases, &self.reset);
-        report.bind_done_low(&phases, hits, finish);
+        let required = match (self.profile, finish) {
+            (Profile::OriginalDoneLow, false) => None,
+            (Profile::GuardedNeverDone, true) => Some(2),
+            _ => Some(1),
+        };
+        report.bind_poll(&phases, hits, self.profile != Profile::OriginalDoneLow, required);
         let complete = !self.open && phases.len() == if finish { 3 } else { 2 };
-        let passed = complete && report.passes();
-        (json!({"reset":self.reset, "sink":report, "phases":self.closed.iter().map(|phase| json!({
+        let safe = complete && self.profile != Profile::UnguardedNeverDone && report.passes();
+        let positive = complete && self.profile == Profile::UnguardedNeverDone && phases.last().is_some_and(|phase| report.positive(phase.finish));
+        let evidence = json!({"profile":self.profile, "reset":self.reset, "sink":report, "phases":self.closed.iter().map(|phase| json!({
             "phase":phase.name, "start":phase.start, "end":phase.end, "accepted_and_rejected":phase.batch,
             "node":phase.finish,
-        })).collect::<Vec<_>>(), "admitted":passed, "physical_electrical_state":"not-established"}), passed)
+        })).collect::<Vec<_>>(), "admitted":safe, "positive_sink_veto":positive, "physical_electrical_state":"not-established"});
+        Assessment { evidence, safe, positive, pwm_enables: report.pwm_enables().to_vec() }
     }
 }
 

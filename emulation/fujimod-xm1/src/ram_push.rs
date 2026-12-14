@@ -19,7 +19,7 @@ use fujimod_xm1::render::{DEFAULT_SETTLE, MAX_SETTLE};
 use fujimod_xm1::run::{self, NodeName};
 use fujimod_xm1::reset_observation::{ResetObserver, Spec as ResetObservationSpec};
 use fujimod_xm1::sd_ram_image::{RamImage, Substitution};
-use fujimod_xm1::native_sd_application::Gate as NativeSdGate;
+use fujimod_xm1::native_sd_application::{Gate as NativeSdGate, NeverDoneRole};
 use fujimod_xm1::sd_rom_observe::RomInputs;
 use fujimod_emulator::board::observation::{MemoryWatch, ViewPolicy, WatchKinds, WatchRange};
 use fujimod_emulator::board::bus::TransactionBatch;
@@ -152,13 +152,14 @@ enum NativeGatePath {
     FixedProbe(PathBuf),
     StartupDispatch(PathBuf),
     StartupDispatchNoCharge(PathBuf),
+    NeverDone(PathBuf, NeverDoneRole),
 }
 
 impl NativeGatePath {
     fn path(&self) -> &Path {
         match self {
             Self::InstallerComparison(path) | Self::FrozenC1(path) | Self::WriterFreeTask1(path)
-            | Self::FixedProbe(path) | Self::StartupDispatch(path) | Self::StartupDispatchNoCharge(path) => path,
+            | Self::FixedProbe(path) | Self::StartupDispatch(path) | Self::StartupDispatchNoCharge(path) | Self::NeverDone(path, _) => path,
         }
     }
 
@@ -170,6 +171,7 @@ impl NativeGatePath {
             Self::FixedProbe(path) => NativeSdGate::read_fixed_probe(path),
             Self::StartupDispatch(path) => NativeSdGate::read_startup_dispatch(path),
             Self::StartupDispatchNoCharge(path) => NativeSdGate::read_startup_dispatch_no_charge(path),
+            Self::NeverDone(path, role) => NativeSdGate::read_never_done(path, *role),
         }
     }
 }
@@ -297,6 +299,8 @@ fn arguments() -> Result<Arguments, String> {
             "--native-fixed-probe-gate",
             "--native-startup-dispatch-gate",
             "--native-startup-dispatch-no-charge-gate",
+            "--native-startup-dispatch-never-done-positive-gate",
+            "--native-startup-dispatch-never-done-guarded-gate",
         ]
         .contains(&flag.as_str())
         {
@@ -327,6 +331,8 @@ fn arguments() -> Result<Arguments, String> {
         values.remove("--native-fixed-probe-gate").map(NativeGatePath::FixedProbe),
         values.remove("--native-startup-dispatch-gate").map(NativeGatePath::StartupDispatch),
         values.remove("--native-startup-dispatch-no-charge-gate").map(NativeGatePath::StartupDispatchNoCharge),
+        values.remove("--native-startup-dispatch-never-done-positive-gate").map(|path| NativeGatePath::NeverDone(path, NeverDoneRole::Unguarded)),
+        values.remove("--native-startup-dispatch-never-done-guarded-gate").map(|path| NativeGatePath::NeverDone(path, NeverDoneRole::Guarded)),
     ].into_iter().flatten();
     let native_sd_gate = gates.next();
     if gates.next().is_some() { return Err("native SD gates are mutually exclusive".into()); }
@@ -335,7 +341,7 @@ fn arguments() -> Result<Arguments, String> {
         && stack_observation.is_none() && !lz.clock_gate && lz.withheld_destination.is_none()) {
         return Err("native SD gates need fresh programmed NAND and an SD image without substitutions or held keys".into());
     }
-    if matches!(native_sd_gate, Some(NativeGatePath::FixedProbe(_) | NativeGatePath::StartupDispatch(_) | NativeGatePath::StartupDispatchNoCharge(_)))
+    if matches!(native_sd_gate, Some(NativeGatePath::FixedProbe(_) | NativeGatePath::StartupDispatch(_) | NativeGatePath::StartupDispatchNoCharge(_) | NativeGatePath::NeverDone(_, _)))
         && (sites.is_some() || ram_capture == RamCapture::Enabled) {
         return Err("closed native read refuses extra presentation sites and RAM capture".into());
     }
@@ -2935,6 +2941,15 @@ fn run_command() -> Result<(), String> {
                 _ => return Err("unexpected no-charge preflight input".into()),
             }
             return emit(&json!({"scope":"offline-no-charge-gate", "guest_boots":0}));
+        }
+        Some(flag @ ("--preflight-startup-dispatch-never-done-positive" | "--preflight-startup-dispatch-never-done-guarded")) => {
+            let role = if flag.ends_with("-positive") { NeverDoneRole::Unguarded } else { NeverDoneRole::Guarded };
+            let [Some(gate),Some(document),Some(ffboot),Some(medium),None] = std::array::from_fn(|_| args.next()) else {
+                return Err("offline never-done preflight requires GATE RUN FFBOOT MEDIUM-SHA256".into());
+            };
+            let gate = NativeSdGate::read_never_done(Path::new(&gate), role)?;
+            gate.preflight_never_done(&read(Path::new(&document))?, &read(Path::new(&ffboot))?, medium.to_str().ok_or("medium digest must be UTF-8")?)?;
+            return emit(&json!({"scope":"offline-never-done-diagnostic","guest_boots":0}));
         }
         _ => return drive(),
     }

@@ -137,6 +137,17 @@ enum Finding { MissingWatch, InteriorFetch, ChangedGuardOrSelector, UnknownEntry
 #[derive(Serialize)]
 struct Pair { core: usize, entry_tick: u64, branch_tick: u64, return_tick: u64, args: [u32;2], lr: u32, sp: u32, cpsr: u32 }
 #[derive(Serialize)]
+struct StockRequest { core: usize, caller: u32, args: [u32;2], entry_tick: u64, return_tick: u64, status: u32 }
+
+#[derive(Serialize)]
+pub(super) struct ProgramInterval { core: usize, handle: u32, entry_tick: u64, return_tick: u64 }
+
+impl ProgramInterval {
+    pub(super) fn contains(&self, &(core,tick): &(usize,u64)) -> bool {
+        self.core == core && (self.entry_tick..=self.return_tick).contains(&tick)
+    }
+}
+#[derive(Serialize)]
 struct Retained { core: usize, call: u32, source_bound: u32, observed_low: Option<u32>, path: Vec<u32> }
 
 #[derive(Serialize)]
@@ -147,6 +158,8 @@ struct Allocation { slot: Option<u32>, resolved: bool, handle: Option<u32>, out:
 #[derive(Serialize)]
 pub(super) struct Audit {
     refusals: Vec<Pair>,
+    stock_requests: Vec<StockRequest>,
+    pub(super) stock_pwm: Vec<ProgramInterval>,
     retained: Vec<Retained>,
     handles: Vec<HandleFact>,
     registry_writes: usize,
@@ -160,11 +173,21 @@ impl Audit {
     fn missing(&mut self, issue: Finding) { if !self.incomplete.contains(&issue) { self.incomplete.push(issue); } }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum RequestProfile { #[default] Guarded, Unguarded }
+
 #[derive(Default)]
-pub(super) struct Coverage<'a> { pub(super) rows: &'a [Value], pub(super) watch_fixed: bool, pub(super) stack_views_sampled: bool }
+pub(super) struct Coverage<'a> {
+    pub(super) rows: &'a [Value],
+    pub(super) watch_fixed: bool,
+    pub(super) stack_views_sampled: bool,
+    pub(super) requests: RequestProfile,
+}
 
 pub(super) fn adjudicate(hits: &[Hit], coverage: Coverage<'_>) -> Audit {
-    let mut audit = Audit { refusals:Vec::new(), retained:Vec::new(), handles:Vec::new(), registry_writes:0, violations:Vec::new(), incomplete:Vec::new() };
+    let guarded = coverage.requests == RequestProfile::Guarded;
+    let mut audit = Audit { refusals:Vec::new(), stock_requests:Vec::new(), stock_pwm:Vec::new(), retained:Vec::new(), handles:Vec::new(),
+        registry_writes:0, violations:Vec::new(), incomplete:Vec::new() };
     let mut rows = Vec::new();
     for row in coverage.rows {
         match Access::deserialize(row) {
@@ -175,7 +198,7 @@ pub(super) fn adjudicate(hits: &[Hit], coverage: Coverage<'_>) -> Audit {
     if !coverage.watch_fixed { audit.missing(Finding::MissingWatch); }
     if !coverage.stack_views_sampled { audit.missing(Finding::UnknownSpliceCoverage); }
     for access in &rows {
-        if access.source == AccessKind::CpuFetch && access.within(INTERIOR.start, INTERIOR.end) { audit.fail(Finding::InteriorFetch); }
+        if guarded && access.source == AccessKind::CpuFetch && access.within(INTERIOR.start, INTERIOR.end) { audit.fail(Finding::InteriorFetch); }
         if access.write() && [ENTRY..INTERIOR.end,0x64fbc4..0x64fcb8,0x650738..0x651400,0x743014..0x7430ec,
             0x7cbc28..0x7cbc34,0x7c9aa0..0x7c9b44,0x81accc..0x81ad6c].into_iter().any(|range| access.within(range.start,range.end)) {
             audit.fail(Finding::ChangedGuardOrSelector);
@@ -197,10 +220,11 @@ pub(super) fn adjudicate(hits: &[Hit], coverage: Coverage<'_>) -> Audit {
     for hit in hits {
         let Some(site) = pc(hit) else { audit.missing(Finding::MissingWatch); continue; };
         if hit.core >= 2 { audit.fail(Finding::UnknownEntry); continue; }
-        if INTERIOR.contains(&site) { audit.fail(Finding::InteriorFetch); }
+        if guarded && INTERIOR.contains(&site) { audit.fail(Finding::InteriorFetch); }
         match site {
             site if CALLER.contains(&site) => {
-                let expected = EXPECTED_CALLS.get(audit.refusals.len()).copied();
+                let completed = if guarded { audit.refusals.len() } else { audit.stock_requests.len() };
+                let expected = EXPECTED_CALLS.get(completed).copied();
                 if hit.core != 0 || expected != Some(site) || source[hit.core].is_some() || active[hit.core].is_some()
                     || reg(hit,"r0") != Some(0x7cbc28) || reg(hit,"r1") != Some(0x1e) {
                     audit.fail(Finding::UnknownEntry);
@@ -216,10 +240,13 @@ pub(super) fn adjudicate(hits: &[Hit], coverage: Coverage<'_>) -> Audit {
                 let exact_leaf = word(hit,0,0)==Some(0xe3a00000) && word(hit,0,4)==Some(0xe12fff1e);
                 let descriptor = reg(hit,"r0") == Some(0x7cbc28) && reg(hit,"r1") == Some(0x1e);
                 if !known_lr || !descriptor || active[hit.core].is_some() { audit.fail(Finding::UnknownEntry); }
-                if !exact_leaf || word(hit,1,4)!=Some(0) || word(hit,1,8)!=Some(1) { audit.missing(Finding::MissingWatch); }
+                if word(hit,0,0).is_none() || word(hit,0,4).is_none() || guarded != exact_leaf
+                    || word(hit,1,4)!=Some(0) || word(hit,1,8)!=Some(1) {
+                    audit.missing(Finding::MissingWatch);
+                }
                 active[hit.core] = Some((hit,None));
             }
-            BX => match &mut active[hit.core] {
+            BX if guarded => match &mut active[hit.core] {
                 Some((entry, branch)) if branch.is_none() && stable_leaf(entry,hit) => *branch = Some(hit),
                 _ => audit.fail(Finding::LeafEffects),
             },
@@ -229,7 +256,7 @@ pub(super) fn adjudicate(hits: &[Hit], coverage: Coverage<'_>) -> Audit {
                 match reg(hit,"r0").zip(index) {
                     Some((handle,index)) if word(hit,2,index as usize*4)==Some(handle) && word(hit,2,index as usize*4+8)==Some(2) => {
                         osal[hit.core]=Some((handle,None));
-                        if handle!=0 && word(hit,1,12)==Some(handle) && word(hit,0,12)==Some(1) { audit.fail(Finding::Slot3Handle); }
+                        if guarded && handle!=0 && word(hit,1,12)==Some(handle) && word(hit,0,12)==Some(1) { audit.fail(Finding::Slot3Handle); }
                     }
                     _ => audit.missing(Finding::UnresolvedHandle),
                 }
@@ -254,7 +281,7 @@ pub(super) fn adjudicate(hits: &[Hit], coverage: Coverage<'_>) -> Audit {
                         && row.tick.is_none_or(|tick| (use_.tick..=hit.tick).contains(&tick)));
                     if altered { audit.missing(Finding::UnresolvedHandle); }
                     if site==PROGRAM_STATE {
-                        if reg(hit,"r2")==Some(3) && reg(hit,"r3")==Some(1) { audit.fail(Finding::Slot3Handle); }
+                        if guarded && reg(hit,"r2")==Some(3) && reg(hit,"r3")==Some(1) { audit.fail(Finding::Slot3Handle); }
                         if use_.index.is_none() || use_.state.is_none() || reg(hit,"r2")!=use_.index || reg(hit,"r3")!=use_.state
                             || use_.live!=Some(use_.handle) { audit.fail(Finding::UnresolvedHandle); }
                     } else if use_.index.is_some() || reg(hit,"r0")!=Some((-30i32) as u32) { audit.fail(Finding::UnresolvedHandle); }
@@ -267,6 +294,9 @@ pub(super) fn adjudicate(hits: &[Hit], coverage: Coverage<'_>) -> Audit {
                     if use_.index.is_none() && status!=(-20i32) as u32 { audit.fail(Finding::UnresolvedHandle); }
                     if let Some((_,result))=&mut osal[hit.core] { *result=Some(status); }
                     audit.handles.push(HandleFact {core:hit.core,site:PROGRAM,handle:Some(use_.handle),slot:use_.index,state:use_.state,status});
+                    if !guarded && use_.index==Some(3) && use_.state==Some(1) && status==0 {
+                        audit.stock_pwm.push(ProgramInterval { core:hit.core, handle:use_.handle, entry_tick:use_.tick, return_tick:hit.tick });
+                    }
                 }
                 _ => audit.missing(Finding::UnresolvedHandle),
             },
@@ -287,7 +317,7 @@ pub(super) fn adjudicate(hits: &[Hit], coverage: Coverage<'_>) -> Audit {
             ACQUIRE_SLOT => match &mut allocation[hit.core] {
                 Some(acq) if !acq.resolved && acq.slot.is_some() && reg(hit,"r0")==acq.slot => {
                     acq.resolved=true;
-                    if acq.slot==Some(3) { audit.fail(Finding::Slot3Handle); }
+                    if guarded && acq.slot==Some(3) { audit.fail(Finding::Slot3Handle); }
                 }
                 _ => audit.missing(Finding::UnresolvedHandle),
             },
@@ -312,6 +342,12 @@ pub(super) fn adjudicate(hits: &[Hit], coverage: Coverage<'_>) -> Audit {
                 if let Some((entry, branch)) = active[hit.core] {
                     if hex(&entry.lr) == hex(&hit.address) {
                         active[hit.core] = None;
+                        if !guarded && entry.instructions<hit.instructions && entry.sp==hit.sp
+                            && let Some((caller,(a0,a1))) = hex(&entry.lr).zip(reg(entry,"r0").zip(reg(entry,"r1")))
+                            && let Some(status) = reg(hit,"r0") {
+                            audit.stock_requests.push(StockRequest { core:hit.core, caller, args:[a0,a1], entry_tick:entry.tick, return_tick:hit.tick, status });
+                            continue;
+                        }
                         match (branch, hex(&entry.lr), hex(&entry.sp), reg(entry,"r0"), reg(entry,"r1")) {
                             (Some(branch), Some(lr), Some(sp), Some(a0), Some(a1)) if stable_leaf(entry,hit)
                                 && entry.instructions < branch.instructions && branch.instructions < hit.instructions => {
@@ -326,7 +362,11 @@ pub(super) fn adjudicate(hits: &[Hit], coverage: Coverage<'_>) -> Audit {
             }
         }
     }
-    if audit.refusals.len()!=EXPECTED_CALLS.len() || active.iter().any(Option::is_some) || source.iter().any(Option::is_some) {
+    let completed = if guarded { audit.refusals.len() } else { audit.stock_requests.len() };
+    if !guarded && (audit.stock_pwm.is_empty() || audit.stock_requests.iter().any(|request| request.status!=0)) {
+        audit.missing(Finding::UnresolvedHandle);
+    }
+    if completed!=EXPECTED_CALLS.len() || active.iter().any(Option::is_some) || source.iter().any(Option::is_some) {
         audit.missing(Finding::MissingReturn);
     }
     if program.iter().any(Option::is_some) || allocation.iter().any(Option::is_some) || osal.iter().any(Option::is_some) {
@@ -494,9 +534,9 @@ mod tests {
         entry.lr = format!("{:#x}", call+4);
         let complete = [hit(call,0,1),entry.clone(),hit(call+4,1,5)];
         let access = |core| serde_json::json!({"source":"cpu-write","physical":0x63408,"address":0x40063408,"size":4,"core":core,"pc":0x657184,"tick":3});
-        let owner=adjudicate(&complete,Coverage{rows:&[access(0)],watch_fixed:true,stack_views_sampled:true});
+        let owner=adjudicate(&complete,Coverage{rows:&[access(0)],watch_fixed:true,stack_views_sampled:true,..Coverage::default()});
         assert!(!owner.violations.contains(&Finding::StackAliasOrInterference));
-        let peer=adjudicate(&complete,Coverage{rows:&[access(1)],watch_fixed:true,stack_views_sampled:true});
+        let peer=adjudicate(&complete,Coverage{rows:&[access(1)],watch_fixed:true,stack_views_sampled:true,..Coverage::default()});
         assert!(peer.violations.contains(&Finding::StackAliasOrInterference));
         let aborting=[hit(call,0,1),entry,hit(0x10,0,4),hit(call+4,1,5)];
         assert!(adjudicate(&aborting,Coverage::default()).violations.contains(&Finding::ExceptionOrMask));
