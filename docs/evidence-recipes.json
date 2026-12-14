@@ -8851,6 +8851,43 @@
     ]
   },
   {
+    "id": "E-XM1-NATIVE-ROM-SD-INGESTION-150",
+    "claim": "The captured X-M1 1.50 ROM selects mode 1, loads and applies FFSYS from the stock SD1 and frozen SDInstall regular files, and performs its own power hold. Both runs reach vector {{vector}} at {{board_ticks}} board ticks and match in the ordered ROM ingestion trace. Each reads {{sector_reads}} sectors ({{unique_sectors}} distinct) from the MBR and partition, with {{gap_reads}} gap reads, {{unallocated_reads}} unallocated filesystem reads and {{tail_reads}} partition-tail reads. Both DRAM views match the corresponding stock and SDInstall logical FFBOOT digests {{stock_boot}} and {{owned_boot}} over {{logical_bytes}} bytes in {{file_reads}} returned ROM reads. The final {{last_dma_bytes}}-byte DMA write includes {{suffix_bytes}} matching source-sector bytes beyond the file. The stock mode-4 control reaches USB {{mode4_ready}}.",
+    "scope": "Strict native FujiMod on X-M1 1.50, pre-instruction vector edge, programmed NAND, modeled GPIO strap and two 15126528-sector regular input files. No checkpoint restore, RAM image or hold injection. The pre-correction control observes the guest FFSYS apply and hold before the host's first SDMA bus refusal at LBA {{denied_lba}}. The pinned bus keeps reset ROM read-only and independently authorizes high DRAM.",
+    "notes": "Modeled SD/card timing and LBA coverage apply to these exact synthetic files. No alternate layout, physical medium, hardware startup, application or installer execution, restore route, or body observation is qualified. Anchor later native application observations to the actual guest handoff.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/main/runs/20261214T031422Z-sd1-frozen-stock-fat-coverage/result/geometry.json",
+      "private-data/scratch/main/runs/20261214T031422Z-sd1-frozen-stock-fat-coverage/result/allocations.txt",
+      "private-data/scratch/SdRomIngestion/runs/20261214T031214Z-sd1-dma-denial-board-ticks/result/rom.json",
+      "private-data/scratch/SdRomIngestion/runs/20261214T032159Z-sd-rom-compact-observer-sdk/result/sd-host-tests.txt",
+      "private-data/scratch/SdRomIngestion/runs/20261214T032919Z-sd1-native-rom-five-gib/result/rom.json",
+      "private-data/scratch/SdRomIngestion/runs/20261214T032919Z-sd1-native-rom-five-gib/result/sdk.sha256",
+      "private-data/scratch/SdRomIngestion/runs/20261214T032919Z-sd1-native-rom-five-gib/result/stderr",
+      "private-data/scratch/SdRomIngestion/runs/20261214T033049Z-sdinstall-native-rom-five-gib/result/rom.json"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/SdRomIngestion/runs/20261214T033049Z-sdinstall-native-rom-five-gib/result/comparison.json","pointer":["firmware_sha256"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
+      {"name":"verdict","path":"private-data/scratch/SdRomIngestion/runs/20261214T033049Z-sdinstall-native-rom-five-gib/result/comparison.json","pointer":["verdict"],"expected":"same-native-ingestion-to-vector"},
+      {"name":"wrong_mode_refused","path":"private-data/scratch/SdRomIngestion/runs/20261214T033458Z-sd-rom-explicit-mode-validation/result/mode-validation.json","pointer":["wrong_mode_refused"],"expected":true},
+      {"name":"vector","path":"private-data/scratch/SdRomIngestion/runs/20261214T033049Z-sdinstall-native-rom-five-gib/result/comparison.json","pointer":["vector_pc"],"expected":0},
+      {"name":"board_ticks","path":"private-data/scratch/SdRomIngestion/runs/20261214T032919Z-sd1-native-rom-five-gib/result/coverage.json","pointer":["board_ticks"]},
+      {"name":"stock_boot","path":"private-data/scratch/SdRomIngestion/runs/20261214T033049Z-sdinstall-native-rom-five-gib/result/comparison.json","pointer":["stock_ffboot_sha256"]},
+      {"name":"owned_boot","path":"private-data/scratch/SdRomIngestion/runs/20261214T033049Z-sdinstall-native-rom-five-gib/result/comparison.json","pointer":["owned_ffboot_sha256"]},
+      {"name":"logical_bytes","path":"private-data/scratch/SdRomIngestion/runs/20261214T033049Z-sdinstall-native-rom-five-gib/result/comparison.json","pointer":["logical_bytes"]},
+      {"name":"file_reads","path":"private-data/scratch/SdRomIngestion/runs/20261214T033049Z-sdinstall-native-rom-five-gib/result/comparison.json","pointer":["logical_chunks"]},
+      {"name":"sector_reads","path":"private-data/scratch/SdRomIngestion/runs/20261214T033049Z-sdinstall-native-rom-five-gib/result/comparison.json","pointer":["source_read_count"]},
+      {"name":"unique_sectors","path":"private-data/scratch/SdRomIngestion/runs/20261214T033049Z-sdinstall-native-rom-five-gib/result/comparison.json","pointer":["unique_source_sectors"]},
+      {"name":"gap_reads","path":"private-data/scratch/SdRomIngestion/runs/20261214T033049Z-sdinstall-native-rom-five-gib/result/comparison.json","pointer":["outside_partition_reads"],"expected":0},
+      {"name":"unallocated_reads","path":"private-data/scratch/SdRomIngestion/runs/20261214T033049Z-sdinstall-native-rom-five-gib/result/comparison.json","pointer":["unallocated_reads"],"expected":0},
+      {"name":"tail_reads","path":"private-data/scratch/SdRomIngestion/runs/20261214T033049Z-sdinstall-native-rom-five-gib/result/comparison.json","pointer":["partition_tail_reads"],"expected":0},
+      {"name":"last_dma_bytes","path":"private-data/scratch/SdRomIngestion/runs/20261214T033049Z-sdinstall-native-rom-five-gib/result/comparison.json","pointer":["final_sector_write_bytes"],"expected":512},
+      {"name":"suffix_bytes","path":"private-data/scratch/SdRomIngestion/runs/20261214T033049Z-sdinstall-native-rom-five-gib/result/comparison.json","pointer":["final_sector_tail_bytes"],"expected":448},
+      {"name":"mode4_ready","path":"private-data/scratch/SdRomIngestion/runs/20261214T032953Z-sd-native-mode4-five-gib/result/boot.json","pointer":["event"],"expected":"ready"},
+      {"name":"denied_lba","path":"private-data/scratch/SdRomIngestion/runs/20261214T031214Z-sd1-dma-denial-board-ticks/result/summary.json","pointer":["without_successful_return","0","lba"],"expected":31584}
+    ]
+  },
+  {
     "id": "E-BODY-B-CPU-IDENTITY-150",
     "claim": "The TS1 sampler on body B read CP15 on core {{core}}, entered at CPSR {{entry_cpsr}} (mode {{cpsr_mode}} SVC, T {{cpsr_t}}, F {{cpsr_f}}, I {{cpsr_i}}, A {{cpsr_a}}). MIDR {{midr}}: implementer {{implementer}} (ARM), variant {{variant}}, architecture {{architecture}}, part {{part}} (Cortex-R4), revision {{revision}}, so Cortex-R4 r1p4. MPIDR {{mpidr}}. MPUIR {{mpuir}}: {{mpu_regions}} regions, unified (S {{mpu_separate}}). SCTLR {{sctlr}}: M {{m}} (MPU on), A {{a}}, C {{c}} (data cache on), Z {{z}} (branch prediction on), I {{i}} (instruction cache on), V {{v}} (low vectors), RR {{rr}}, BR {{br}}, DZ {{dz}}, FI {{fi}}, VE {{ve}}, EE {{ee}}, NMFI {{nmfi}}, TE {{te}}, IE {{ie}}, with the should-be-one bits 6:3 at {{sbo_6_3}} and bits 16, 18, 22 and 23 at {{sbo_hi}}. ACTLR {{actlr}}. CLIDR {{clidr}}: level 1 type {{ctype1}} (separate instruction and data caches), LoC {{loc}}, LoUU {{louu}}. CCSIDR {{ccsidr}} for both caches (equal: {{ccsidr_same}}): {{line_bytes}}-byte lines, {{ways}} ways, {{sets}} sets, {{cache_bytes}} bytes each, write-through, write-back, read-allocate and write-allocate support {{wtwb}}. ATCM region register {{atcm}}: base {{atcm_base}}, size code {{atcm_size}} (8 KiB), enabled {{atcm_enabled}}; BTCM register {{btcm}} (disabled). PMNC {{pmnc}}: implementer {{pmu_imp}}, PMU id {{pmu_id}}, {{pmu_counters}} event counters, counters off at entry (E {{pmu_enabled}}); saved and restored equal ({{pmu_restored}}) with {{pmu_mismatches}} restore mismatches.",
     "scope": "Stock X-M1 1.50 body B with stored 0xf7 = 1, one RAM-pushed timer_sampler session (TimerSampler ef199ffb1, independently reviewed) under the owner's go in a battery-out boot on Day 2 (2026-12-05 UTC); core 0 only, peer not parked. Comparators before and after: {{g1_pass}} and {{post_pass}} of 12.",

@@ -157,16 +157,24 @@ Attach USB only after the shooting screen, on a start without DISP/BACK; the upd
 
 ## 6. Limits and risks
 
-- The ROM's mode-1 path is not run: no SD controller grammar, FAT parse or 23 MiB card transfer, and the controller and SRAM state the ROM leaves are mode 4's (NAND controller initialized, `0xfff98000` mode bits for mode 4). The stock record re-initializes storage at `0x2034`.
+- Stage 3a does not run ROM mode 1. Its controller and SRAM state at handoff come from mode 4. The stock record re-initializes storage at `0x2034`. The separate stage 3b experiment below runs the actual ROM card path.
 - The probe's mode-1 code paths are exercised only to the shooting menu on the first-start route. No capture, playback, settings retention, power-off or USB route was driven.
 - Regions 5-7 at `0xa9b8a0` on silicon are unmeasured (section 4.3).
 - The lens safety contract applies unchanged to Root-based images, and this work does not evaluate them against #180's landed fix; the Root candidate image was built, not run.
 - `//recovery:prepare-sd-boot-card` builds the card: an MBR (disk identifier `0x1234abcd`, one type-`0x0c` partition from sector 2048 to the card's end) and the FAT32 layout `mkfs.fat 4.2 -F 32 -S 512 -h 2048 --invariant` makes there (for the 15,126,528-sector reader card: 8-sector clusters, 32 reserved sectors, 14,744-sector FATs, 255 heads, 63 sectors per track), with `ffsys.bin` and `ffboot.bin` contiguous from cluster 3. `//recovery:sd-boot-card-tests` pins that layout and the empty filesystem's digest to mkfs.fat's; `fsck.fat -n` and mtools read a card image of the composed bank back clean. The SD1/SD2 card was formatted by `mkfs.fat` on the device and its boot sector was not read back, so its volume ID and the geometry fields mkfs.fat took from the reader [INFERENCE: 255/63] may differ from this card's. The ROM-model check of the card (`BootCard.mountRom`, generalized to a 23 MiB file) remains.
 - Silicon timing, card compatibility and cache behaviour are not modelled.
 
-## 7. What stage 3b (full ROM SD boot in the emulator) still needs
+## 7. Stage 3b: native ROM ingestion to the vector
 
-Study section 3, unchanged by this work: a run-document overlay with GPIO port-0 bits 11:10 clear (mode 1); ROM grammar in `sd_host.rs` beside the application grammar (CMD17 PIO and SDMA, byte accesses to `+0x28`, `+0x29`, `+0x2f`, ACMD41 `0x40100000`, the `+0x2c` clock helper), with tests per command; a whole-card backing for a FAT32 card of `ffsys.bin` and `ffboot.bin`; a runner that records the ROM's selected mode, staged byte count and handoff and then reuses this report's command watch, code check and `0x61c008` read; and a check of the ROM's low-alias table read at `0x22e0`. It also needs a non-erased-settings NAND so a zero-program criterion can hold.
+E-XM1-NATIVE-ROM-SD-INGESTION-150 qualifies two exact synthetic FAT32 regular files on FujiMod `3d90035d7d8d651e126f89f94f30765506e6f53f`: stock SD1 (`ebf77d9e…31f7` FFBOOT) and frozen SDInstall (`71b8aee8…54be`). With the same captured ROM, programmed NAND, and modeled GPIO port-0 bits 11:10 clear, the guest selects mode 1 at `0x158`, reads the table through the low alias at `0x22e0`, mounts FAT32, and loads the same 1,024-byte FFSYS into SRAM. The guest stores 1 to the hold word first at `0xec` and again when applying FFSYS at `0x330`. No host hold, FFBOOT injection, checkpoint restore, or USB attachment participates.
+
+Both runs complete 53,256 sector reads, 47,380 distinct LBAs: `[0,1)`, `[2048,2049)`, `[2080,2127)`, `[31568,31569)`, `[31576,31578)`, and `[31584,78912)`. Those are the MBR, FAT32 boot sector, first FAT sectors, root, FFSYS, and FFBOOT. The ROM reads neither the partition gap, the second FAT, unallocated filesystem sectors, nor the partition tail through vector entry. Independent FAT32 file and allocation reads bind those ranges to both regular files; this does not characterize physical cards or another filesystem layout.
+
+All 47,328 FFBOOT sectors complete as SDMA writes and the ROM consumes the 24,231,488 logical bytes in 740 file reads. Both DRAM views match the corresponding file digest after the guest changes the low decode and takes the jump from `0x800022c0` to vector 0. The final 512-byte DMA write at bus address `0x4171be00` includes the separately verified 448-byte source-sector suffix at DRAM offsets `[0x171be40,0x171c000)`, beyond image-5 BSS. Those bytes are a write, not inferred spare memory or part of the file's digest. The capture stops before execution of the vector instruction at 19,408,157 board ticks in both runs.
+
+The pre-correction control reaches the same FFSYS and guest hold then fails on the first FFBOOT DMA: LBA 31584 requested bus address `0x40000000`, but the SD host sent address zero. The pinned bus declares the high DRAM aperture writable while reset still maps its low aperture to read-only ROM. The correction retains the programmed bus address and leaves the bus permission check in force. Low ROM bytes match before the guest remap and high ROM bytes remain intact. The separate mode-4 stock control reaches one ordinary USB enumeration with the same attached snapshot as before the correction.
+
+Application startup and installer execution after this natural handoff remain unobserved. Anchor later application observations to the guest handoff, not the prior mode-4 absolute tick deadlines. No physical media, silicon timing, startup fault diagnosis, or readiness is qualified here.
 
 ## 8. Review status
 
