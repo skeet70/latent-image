@@ -33,6 +33,7 @@ import EmulatorUsb
 import FujiAF.KeyPress (defaultHold, keyPressResultLine, parseKey, runKeyPress)
 import FujiAF.PlanDocument (readRoutePlanFile)
 import FujiAF.ReadRam (mkRamWatch, runReadRam, singlePass)
+import FujiAF.Routes (RouteWindow (..))
 import FujiAF.Transport (Clock (..), ensurePrivateDirectory)
 import FujiModPaths (fujimodRamPushBridge)
 import Numeric (readHex, showHex)
@@ -57,7 +58,7 @@ parseAction text
   | not (null text) && ':' `notElem` text = Right (BridgeKey text)
   | otherwise = Left ("bad action " ++ text)
 
-data NativeRoute = InstallerComparison | FrozenC1
+data NativeRoute = InstallerComparison | FrozenC1 | WriterFreeTask1
 
 data SdBoot = SwappedImage FilePath | NativeGate NativeRoute FilePath
 
@@ -74,10 +75,11 @@ data Options = Options
 
 usage :: String
 usage = unlines
-  [ "xm1-halt-read-e2e --installed-nand NAND (--sd-ram-image FFBOOT | --native-sd-gate GATE | --native-c1-gate GATE) [--composed-elf ELF --composed-publications JSON]"
+  [ "xm1-halt-read-e2e --installed-nand NAND (--sd-ram-image FFBOOT | --native-sd-gate GATE | --native-c1-gate GATE | --native-task1-gate GATE) [--composed-elf ELF --composed-publications JSON]"
   , "    --fujimod-run-document RUN --sd-card-image CARD --receipt-output DIR [--plan PLAN] [--firmware DAT] [--fujimod-sdk SDK] ACTION..."
   , "With --fujimod-sdk the bridge is SDK/bin/fujimod-xm1-ram-push instead of the pinned build."
   , "Native gates require stop:attached and no composed image or extra actions. C1 requires its exact 22-window plan; the installer comparison needs 11 windows."
+  , "The writer-free task-1 gate requires exactly one 128-byte window at 0x00aca400."
   , "Boots FFBOOT's bank fresh from the committed NAND to attach, then runs each ACTION in order: KEY (the bridge's"
   , "stock stimulus), press-key:KEY (press-key's codes over the endpoint transport), idle:N (N board-tick seconds, the"
   , "heap break read after each), stop:LABEL (screen capture, heap break, the --read words and, per --trace site, its"
@@ -99,6 +101,7 @@ parseOptions = go (Options Nothing Nothing Nothing Nothing Nothing Nothing Nothi
     go o@Options { optSdBoot = Nothing } ("--sd-ram-image" : v : rest) = go o { optSdBoot = Just (SwappedImage v) } rest
     go o@Options { optSdBoot = Nothing } ("--native-sd-gate" : v : rest) = go o { optSdBoot = Just (NativeGate InstallerComparison v) } rest
     go o@Options { optSdBoot = Nothing } ("--native-c1-gate" : v : rest) = go o { optSdBoot = Just (NativeGate FrozenC1 v) } rest
+    go o@Options { optSdBoot = Nothing } ("--native-task1-gate" : v : rest) = go o { optSdBoot = Just (NativeGate WriterFreeTask1 v) } rest
     go o ("--fujimod-run-document" : v : rest) = go o { optRunDocument = Just v } rest
     go o ("--sd-card-image" : v : rest) = go o { optCard = Just v } rest
     go o ("--plan" : v : rest) = go o { optPlan = Just v } rest
@@ -152,9 +155,6 @@ attempt action = either (\e -> object ["error" .= displayException (e :: SomeExc
 run :: Options -> IO ()
 run options = do
   hSetBuffering stdout LineBuffering
-  arguments <- getArgs
-  policy <- slotPolicyFromEnvironment
-  reexecInSlot policy arguments
   root@(Workspace workspace) <- Runtime.workspace Nothing
   nand <- privateInput root "--installed-nand" (optNand options)
   (bootArguments, bootScope) <- case optSdBoot options of
@@ -168,9 +168,10 @@ run options = do
       let (flag, description) = case role of
             InstallerComparison -> ("--native-sd-gate", "emulated X-M1 1.50 native SD ROM and detached application with one endpoint read")
             FrozenC1 -> ("--native-c1-gate", "emulated X-M1 1.50 frozen C1 native SD startup with one bounded endpoint read")
+            WriterFreeTask1 -> ("--native-task1-gate", "emulated X-M1 1.50 writer-free task-1 SD control with one report window")
       input <- privateInput root flag (Just gate)
       pure ([flag, input], description)
-    Nothing -> ioError (userError "--sd-ram-image, --native-sd-gate or --native-c1-gate is required")
+    Nothing -> ioError (userError "--sd-ram-image or one native SD gate is required")
   document <- privateInput root "--fujimod-run-document" (optRunDocument options)
   card <- privateInput root "--sd-card-image" (optCard options)
   planPath <- traverse (privateInput root "--plan" . Just) (optPlan options)
@@ -191,12 +192,18 @@ run options = do
       digest <- sha256Hex <$> sha256File path
       require (length windows == 22 && digest == "cfd8bf14b160a657c453185fa983f739ca2e29535d16724534701444081948de")
         "native C1 gate requires the exact reviewed 22-window plan"
+    Just (NativeGate WriterFreeTask1 _) ->
+      require (case windows of [RouteWindow 0 0x00aca400 128 _] -> True; _ -> False)
+        "native task-1 gate requires one 128-byte window at 0x00aca400"
     _ -> pure ()
   watch <- if null windows then pure Nothing else either (ioError . userError) (pure . Just) (mkRamWatch windows singlePass)
   require (not (null windows) || null [ () | ReadRam _ <- optActions options ]) "read:LABEL needs --plan"
   receipt <- maybe (ioError (userError "--receipt-output is required")) (pure . resolve root) (optReceipt options)
   existing <- doesDirectoryExist receipt
   require (not existing) "--receipt-output must be a new directory"
+  arguments <- getArgs
+  policy <- slotPolicyFromEnvironment
+  reexecInSlot policy arguments
   ensurePrivateDirectory receipt
   (Runtime.Runtime destination, _) <- Runtime.stageFujiModRuntime root Nothing (UniqueRuntime "xm1-halt-read-e2e") (Firmware <$> optFirmware options)
   let bridgeArguments =

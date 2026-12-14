@@ -47,7 +47,7 @@ use std::{
 
 const USAGE: &str = "Usage: fujimod-xm1-ram-push --run RUN.json --boot-rom ROM --installed-dat DAT \
 (--adjustment-nand NAND [--record-nand NAND] | --committed-nand NAND --fresh-boot [--programmed-settings]) --output DIR --ram-push-checkpoints DIR [--sd-card-image CARD] \
-[--first-start-keys KEYS.json] [--attach-hold-key KEY] [--capture-ram] [--presentation-sites JSON] [--lz-clock-gate] [--lz-withhold-destination 0xADDR] [--fresh-boot [--sd-ram-image FFBOOT | --native-sd-gate GATE.json | --native-c1-gate GATE.json] [--reset-observation SPEC.json] [--stack-observation JSON] [--af-prestate-proof | --prepare-af-reset-cache]]\n";
+[--first-start-keys KEYS.json] [--attach-hold-key KEY] [--capture-ram] [--presentation-sites JSON] [--lz-clock-gate] [--lz-withhold-destination 0xADDR] [--fresh-boot [--sd-ram-image FFBOOT | --native-sd-gate GATE.json | --native-c1-gate GATE.json | --native-task1-gate GATE.json] [--reset-observation SPEC.json] [--stack-observation JSON] [--af-prestate-proof | --prepare-af-reset-cache]]\n";
 
 /// Engine diagnostics applied before the session's first instruction (`build-support/fujimod-lz-diagnostics.patch`).
 #[derive(Clone, Copy, Default, Serialize)]
@@ -145,17 +145,19 @@ impl AfResetMode {
 enum NativeGatePath {
     InstallerComparison(PathBuf),
     FrozenC1(PathBuf),
+    WriterFreeTask1(PathBuf),
 }
 
 impl NativeGatePath {
     fn path(&self) -> &Path {
-        match self { Self::InstallerComparison(path) | Self::FrozenC1(path) => path }
+        match self { Self::InstallerComparison(path) | Self::FrozenC1(path) | Self::WriterFreeTask1(path) => path }
     }
 
     fn read_gate(&self) -> Result<NativeSdGate, String> {
         match self {
             Self::InstallerComparison(path) => NativeSdGate::read(path),
             Self::FrozenC1(path) => NativeSdGate::read_frozen_c1(path),
+            Self::WriterFreeTask1(path) => NativeSdGate::read_writer_free_task1(path),
         }
     }
 }
@@ -279,6 +281,7 @@ fn arguments() -> Result<Arguments, String> {
             "--sd-ram-image",
             "--native-sd-gate",
             "--native-c1-gate",
+            "--native-task1-gate",
         ]
         .contains(&flag.as_str())
         {
@@ -302,16 +305,17 @@ fn arguments() -> Result<Arguments, String> {
     }
     let reset_observation = values.remove("--reset-observation");
     let sd_ram_image = values.remove("--sd-ram-image");
-    let native_sd_gate = match (values.remove("--native-sd-gate"), values.remove("--native-c1-gate")) {
-        (None, None) => None,
-        (Some(path), None) => Some(NativeGatePath::InstallerComparison(path)),
-        (None, Some(path)) => Some(NativeGatePath::FrozenC1(path)),
-        (Some(_), Some(_)) => return Err("native SD and C1 gates are mutually exclusive".into()),
-    };
+    let mut gates = [
+        values.remove("--native-sd-gate").map(NativeGatePath::InstallerComparison),
+        values.remove("--native-c1-gate").map(NativeGatePath::FrozenC1),
+        values.remove("--native-task1-gate").map(NativeGatePath::WriterFreeTask1),
+    ].into_iter().flatten();
+    let native_sd_gate = gates.next();
+    if gates.next().is_some() { return Err("native SD gates are mutually exclusive".into()); }
     if native_sd_gate.is_some() && !(fresh_boot && programmed_settings && sd_card_image.is_some()
         && sd_ram_image.is_none() && reset_observation.is_none() && attach_hold.is_none() && !af_reset.active()
         && stack_observation.is_none() && !lz.clock_gate && lz.withheld_destination.is_none()) {
-        return Err("--native-sd-gate needs fresh programmed NAND and an SD image without substitutions or held keys".into());
+        return Err("native SD gates need fresh programmed NAND and an SD image without substitutions or held keys".into());
     }
     if (reset_observation.is_some() || af_reset.active() || stack_observation.is_some() || sd_ram_image.is_some()) && !fresh_boot {
         return Err(USAGE.into());

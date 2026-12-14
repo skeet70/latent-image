@@ -43,7 +43,7 @@ const C1_SITES: [(u32, &str); 7] = [
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Role { InstallerComparison, FrozenC1, WriterFreeTask1 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 enum Scope { WriterFreeTask1 }
 const SD: u64 = 0xfff5_0000;
@@ -84,13 +84,15 @@ impl Gate {
         Self::read_for(path, Role::FrozenC1)
     }
 
+    pub fn read_writer_free_task1(path: &Path) -> Result<Self, String> {
+        Self::read_for(path, Role::WriterFreeTask1)
+    }
+
     fn read_for(path: &Path, role: Role) -> Result<Self, String> {
         let input: RawGate = serde_json::from_slice(&read(path)?).map_err(|error| format!("native SD application gate: {error}"))?;
-        let role = match input.scope {
-            None => role,
-            Some(Scope::WriterFreeTask1) if role == Role::InstallerComparison => Role::WriterFreeTask1,
-            Some(_) => return Err("native task-1 scope cannot be combined with C1".into()),
-        };
+        if (input.scope == Some(Scope::WriterFreeTask1)) != (role == Role::WriterFreeTask1) {
+            return Err("native SD gate scope does not match the selected route".into());
+        }
         let effects = Spec::parse(input.effects.get().as_bytes())?;
         if input.ffboot_bytes.get() > 32 << 20 { return Err("native FFBOOT exceeds 32 MiB".into()); }
         if role == Role::FrozenC1 {
@@ -182,8 +184,7 @@ impl Gate {
             }.into());
         }
         app.require_unchanged(machine)?;
-        if let Some(task1) = &app.task1 {
-            let observation = task1.observe(machine);
+        if let Some(observation) = app.observe_task1(machine)? {
             before["task1_before_attach"] = json!(observation);
             observation.require_clean()?;
             before["task1_retained_safety"] = app.require_task1_effects(machine)?;
@@ -329,8 +330,7 @@ fn app_sd(rows: &[Transaction]) -> Result<AppSd, String> {
 }
 
 struct Task1Watch {
-    watch: Box<MemoryWatch>,
-    stack: Box<MemoryWatch>,
+    suffix: (u64, u64),
     vector_digests: [String; WRITER_FREE_RANGES.len()],
 }
 
@@ -338,25 +338,50 @@ struct Task1Watch {
 struct Task1WatchObservation {
     tick: u64,
     watch: Value,
-    stack: Value,
+    stack: Vec<Value>,
+    suffix: Vec<Value>,
     alias_match: bool,
     alias_error: Option<String>,
 }
 
 impl Task1WatchObservation {
     fn require_clean(&self) -> Result<(), String> {
-        let fixed_view = |watch: &Value| {
-            watch["enabled"] == true && watch["views"] == "fixed"
-                && watch.get("violation").is_some_and(Value::is_null)
-        };
-        if !fixed_view(&self.watch) || !fixed_view(&self.stack)
-            || !self.watch["records"].as_array().is_some_and(Vec::is_empty) {
+        if self.watch["enabled"] != true || self.watch["views"] != "fixed"
+            || !self.watch.get("violation").is_some_and(Value::is_null)
+            || !self.watch["records"].as_array().is_some_and(Vec::is_empty) || !self.suffix.is_empty() {
             return Err("writer-free task-1 control recorded a write or lost fixed-view coverage".into());
         }
         if !self.alias_match {
             return Err(self.alias_error.clone().unwrap_or_else(|| "writer-free task-1 bytes differ from the vector".into()));
         }
         Ok(())
+    }
+
+    fn split_records(mut self, suffix_range: (u64, u64)) -> Result<Self, String> {
+        let rows = self.watch["records"].as_array_mut().ok_or("missing writer-free control records")?;
+        for row in std::mem::take(rows) {
+            let start = row["physical"].as_u64().ok_or("writer-free control record lacks a physical address")?;
+            let width = row["size"].as_u64().filter(|width| *width != 0)
+                .ok_or("writer-free control record lacks an access width")?;
+            let end = start.checked_add(width).ok_or("writer-free control record range overflow")?;
+            let overlaps = |(lo, hi)| start < hi && lo < end;
+            let protected = WRITER_FREE_RANGES.iter().any(|&(lo, hi)| overlaps((u64::from(lo), u64::from(hi))));
+            match (protected, overlaps(TASK1_STACK), overlaps(suffix_range)) {
+                (true, stack, suffix) => {
+                    if stack { self.stack.push(row.clone()); }
+                    if suffix { self.suffix.push(row.clone()); }
+                    rows.push(row);
+                }
+                (false, true, true) => {
+                    self.stack.push(row.clone());
+                    self.suffix.push(row);
+                }
+                (false, true, false) => self.stack.push(row),
+                (false, false, true) => self.suffix.push(row),
+                (false, false, false) => rows.push(row),
+            }
+        }
+        Ok(self)
     }
 }
 
@@ -373,30 +398,29 @@ impl Task1Watch {
         Ok(digests)
     }
 
-    fn begin(machine: &Machine) -> Result<Self, String> {
+    fn begin(machine: &Machine, suffix: (u64, u64)) -> Result<(Self, Box<MemoryWatch>), String> {
         let vector_digests = Self::digests(machine)?;
-        let ranges = WRITER_FREE_RANGES.into_iter().map(|(start, end)| WatchRange {
+        let mut ranges: Vec<_> = WRITER_FREE_RANGES.into_iter().map(|(start, end)| WatchRange {
             start: u64::from(start), end: u64::from(end), kinds: WatchKinds::WRITES,
         }).collect();
-        let maps = crate::run::memory_maps(&machine.document)?;
+        ranges.push(WatchRange { start: TASK1_STACK.0, end: TASK1_STACK.1, kinds: WatchKinds::WRITES });
+        ranges.push(WatchRange { start: suffix.0, end: suffix.1, kinds: WatchKinds::ALL });
         let watch = machine.session.board.memory_watch_begin_classified(
-            ranges, 32, maps.clone(), ViewPolicy::Fixed,
+            ranges, 16_384, crate::run::memory_maps(&machine.document)?, ViewPolicy::Fixed,
         )?;
-        let stack = machine.session.board.memory_watch_begin_classified(vec![WatchRange {
-            start: TASK1_STACK.0, end: TASK1_STACK.1, kinds: WatchKinds::WRITES,
-        }], 16_384, maps, ViewPolicy::Fixed)?;
-        Ok(Self { watch, stack, vector_digests })
+        Ok((Self { suffix, vector_digests }, watch))
     }
 
-    fn observe(&self, machine: &Machine) -> Task1WatchObservation {
+    fn observe(&self, machine: &Machine, watch: &MemoryWatch) -> Result<Task1WatchObservation, String> {
         let aliases = Self::digests(machine);
         Task1WatchObservation {
             tick: machine.session.board.now(),
-            watch: self.watch.records.borrow().state(),
-            stack: self.stack.records.borrow().state(),
+            watch: watch.records.borrow().state(),
+            stack: Vec::new(),
+            suffix: Vec::new(),
             alias_match: aliases.as_ref().is_ok_and(|digests| digests == &self.vector_digests),
             alias_error: aliases.err(),
-        }
+        }.split_records(self.suffix)
     }
 }
 
@@ -425,13 +449,22 @@ impl AppWatch {
         if role == Role::FrozenC1 {
             ranges.push(WatchRange { start:XMTR_ADDRESS, end:XMTR_ADDRESS+4, kinds:WatchKinds::CPU_WRITE });
         }
-        let memory = if ranges.is_empty() { None } else {
-            Some(machine.session.board.memory_watch_begin_classified(ranges, 4096, crate::run::memory_maps(&machine.document)?, ViewPolicy::Observe)?)
+        let (task1, memory) = if role == Role::WriterFreeTask1 {
+            let (control, watch) = Task1Watch::begin(machine, (start as u64, end as u64))?;
+            (Some(control), Some(watch))
+        } else if ranges.is_empty() {
+            (None, None)
+        } else {
+            (None, Some(machine.session.board.memory_watch_begin_classified(ranges, 4096, crate::run::memory_maps(&machine.document)?, ViewPolicy::Observe)?))
         };
-        let task1 = (role == Role::WriterFreeTask1).then(|| Task1Watch::begin(machine)).transpose()?;
         machine.session.board.transaction_watch_begin(Self::transaction_ranges(role), 100_000)?;
         Ok(Self { vector, memory, task1, suffix_start:start as u64, suffix_bytes:end-start, before, media_before, role,
             pre_attach_transactions:None })
+    }
+    fn observe_task1(&self, machine: &Machine) -> Result<Option<Task1WatchObservation>, String> {
+        self.task1.as_ref().map(|control| {
+            control.observe(machine, self.memory.as_ref().ok_or("writer-free control watch is missing")?)
+        }).transpose()
     }
 
     fn transaction_ranges(role: Role) -> Vec<(u64, u64)> {
@@ -486,14 +519,13 @@ impl AppWatch {
             batch = pre_attach;
         }
         let c1 = (self.role == Role::FrozenC1).then(|| c1_milestones(machine, &self));
-        let task1 = if let Some(mut task1) = self.task1.take() {
-            let observation = task1.observe(machine);
-            machine.session.board.memory_watch_end(&mut task1.watch)?;
-            machine.session.board.memory_watch_end(&mut task1.stack)?;
-            Some(observation)
-        } else { None };
+        let task1 = self.observe_task1(machine)?;
         let suffix_watch = if let Some(mut watch) = self.memory.take() {
-            let state = watch.records.borrow().state();
+            let state = match &task1 {
+                Some(control) => json!({"enabled":control.watch["enabled"], "views":control.watch["views"],
+                    "violation":control.watch["violation"], "records":control.suffix}),
+                None => watch.records.borrow().state(),
+            };
             machine.session.board.memory_watch_end(&mut watch)?;
             Some(state)
         } else { None };
@@ -546,18 +578,30 @@ fn nand_mutating(row: &Transaction) -> bool {
 mod task1_control_tests {
     use super::*;
 
-    #[test]
-    fn same_value_write_refuses_even_when_alias_samples_match() {
-        let mut observation = Task1WatchObservation {
+    fn observation(records: Value) -> Task1WatchObservation {
+        Task1WatchObservation {
             tick: 31_200_000,
-            watch: json!({"enabled":true,"views":"fixed","violation":null,"records":[]}),
-            stack: json!({"enabled":true,"views":"fixed","violation":null,"records":[]}),
+            watch: json!({"enabled":true,"views":"fixed","violation":null,"records":records}),
+            stack: Vec::new(),
+            suffix: Vec::new(),
             alias_match: true,
             alias_error: None,
-        };
-        assert!(observation.require_clean().is_ok());
-        observation.watch["records"] = json!([{"source":"cpu-write","core":1,
-            "address":0x40aca420,"physical":0xaca420,"size":4,"before":[0,0,0,0],"value":0}]);
+        }.split_records((24_231_488, 24_231_936)).unwrap()
+    }
+
+    #[test]
+    fn same_value_write_refuses_even_when_alias_samples_match() {
+        assert!(observation(json!([])).require_clean().is_ok());
+        assert!(observation(json!([{"source":"cpu-write","core":1,
+            "address":0x40aca420,"physical":0xaca420,"size":4,"before":[0,0,0,0],"value":0}])).require_clean().is_err());
+    }
+
+    #[test]
+    fn stack_write_does_not_hide_a_bulk_transfer_into_the_bank() {
+        let start = TASK1_STACK.1 - 4;
+        assert!(observation(json!([{"source":"host-write","physical":start,"size":4}])).require_clean().is_ok());
+        let observation = observation(json!([{"source":"model-bus-write","physical":start,"size":0xaca401 - start}]));
+        assert_eq!(observation.stack.len(), 1);
         assert!(observation.require_clean().is_err());
     }
 }
