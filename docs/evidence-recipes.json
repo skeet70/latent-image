@@ -12240,26 +12240,30 @@
   },
   {
     "id": "E-XM1-STARTUP-DISPATCH-NO-CHARGE-COLD-150",
-    "claim": "The frozen no-charge startup dispatcher passed detached admission, then exhausted the {{limit}}-hit trace budget during modeled USB controller activation. It delivered {{reads}} vendor reads.",
-    "scope": "One cold original raw-low model run. Reset pad knowledge was {{pad}} before stock setup. The accepted charger transactions contained {{assertions}} asserting commands and {{polls}} done-low reads through the observation stop. Detached and stopped paused transcript bytes agreed; model SD and NAND were unchanged.",
-    "notes": "The trace stop is an observation failure, not a firmware failure or a completed transport result. The attach-error receipt does not preserve all primary hit contexts or identify which sites exhausted the budget. The run does not establish a physical charger or reset-pad state.",
+    "claim": "The frozen no-charge dispatcher passed a cold model boot from reset through Finish. Its {{reads}} vendor reads returned {{bytes}} bytes identical to the detached and final snapshots. It retained {{hits}} of {{limit}} trace hits with no refused probe.",
+    "scope": "Original raw-low model document only. Reset pad knowledge was {{pad}} before stock setup. The observer paired {{refusals}} charger return-zero calls and saw {{polls}} done-low path with {{assertions}} asserting commands through Finish. The model medium and selected non-charger detached effects were unchanged. Seven reached stack splices were checked for write range, caller-live preservation, actual depth and nested selectors.",
+    "notes": "The first cold run stopped at the trace budget during USB activation. The qualified retry changed only host observation scope; generic exception and service probes now retain hits only in the matching per-core call interval. Neither the never-done input nor the physical charger or reset-pad condition is established.",
     "camera_state_change": "none",
     "artifacts": [
       "private-data/scratch/StartupDispatchNoCharge/runs/20261214T124749Z-startup-dispatch-no-charge-cold-original/result/bridge.stderr",
-      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T124749Z-startup-dispatch-no-charge-cold-original/result/medium-before.txt",
-      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T124749Z-startup-dispatch-no-charge-cold-original/result/medium-after.txt",
-      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T125038Z-startup-dispatch-no-charge-cold-classification/result/bounded-findings.json"
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T130725Z-startup-dispatch-no-charge-scope-adjudication/result/wire.json",
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T130511Z-startup-dispatch-no-charge-cold-scope-retry/result/medium-after.txt",
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T130725Z-startup-dispatch-no-charge-scope-adjudication/result/hit-scope.json",
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T130725Z-startup-dispatch-no-charge-scope-adjudication/result/verdict.json"
     ],
     "facts": [
       {"name":"firmware_sha256","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T115123Z-startup-dispatch-no-charge-adjudicate/result/no-charge-manifest.json","pointer":["candidate_dat","sha256"],"expected":"5b6138c793c710d672095e0abfa1833eba367007d7c911cbf278aab6bff268a3"},
-      {"name":"limit","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T125209Z-startup-dispatch-no-charge-cold-verdict/result/verdict.json","pointer":["trace_limit"],"expected":16384},
-      {"name":"reads","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T125209Z-startup-dispatch-no-charge-cold-verdict/result/verdict.json","pointer":["qualified_vendor_reads"],"expected":0},
-      {"name":"assertions","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T125209Z-startup-dispatch-no-charge-cold-verdict/result/verdict.json","pointer":["accepted_sink_assertions"],"expected":0},
-      {"name":"polls","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T125209Z-startup-dispatch-no-charge-cold-verdict/result/verdict.json","pointer":["charger_done_low_reads"],"expected":1},
-      {"name":"pad","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T125209Z-startup-dispatch-no-charge-cold-verdict/result/verdict.json","pointer":["reset_pad"],"expected":"unknown"},
-      {"name":"detached_admission","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T125209Z-startup-dispatch-no-charge-cold-verdict/result/verdict.json","pointer":["detached_admission"],"expected":true},
-      {"name":"medium","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T125209Z-startup-dispatch-no-charge-cold-verdict/result/verdict.json","pointer":["unchanged_sd"],"expected":true},
-      {"name":"nand","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T125209Z-startup-dispatch-no-charge-cold-verdict/result/verdict.json","pointer":["unchanged_nand"],"expected":true}
+      {"name":"limit","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T130725Z-startup-dispatch-no-charge-scope-adjudication/result/verdict.json","pointer":["trace_limit"],"expected":16384},
+      {"name":"hits","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T130725Z-startup-dispatch-no-charge-scope-adjudication/result/verdict.json","pointer":["total_retained"],"expected":3053},
+      {"name":"reads","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T130725Z-startup-dispatch-no-charge-scope-adjudication/result/verdict.json","pointer":["reads"],"expected":6},
+      {"name":"bytes","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T130725Z-startup-dispatch-no-charge-scope-adjudication/result/verdict.json","pointer":["wire_bytes"],"expected":928},
+      {"name":"assertions","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T130725Z-startup-dispatch-no-charge-scope-adjudication/result/verdict.json","pointer":["charger_asserting_commands"],"expected":0},
+      {"name":"refusals","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T130725Z-startup-dispatch-no-charge-scope-adjudication/result/verdict.json","pointer":["charger_refusals"],"expected":2},
+      {"name":"polls","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T130725Z-startup-dispatch-no-charge-scope-adjudication/result/verdict.json","pointer":["done_low_paths"],"expected":1},
+      {"name":"pad","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T130725Z-startup-dispatch-no-charge-scope-adjudication/result/verdict.json","pointer":["initial_pad"],"expected":"unknown"},
+      {"name":"reset_through_finish","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T130725Z-startup-dispatch-no-charge-scope-adjudication/result/verdict.json","pointer":["observed_from_reset_through_finish"],"expected":true},
+      {"name":"unchanged_medium","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T130725Z-startup-dispatch-no-charge-scope-adjudication/result/verdict.json","pointer":["model_medium_unchanged"],"expected":true},
+      {"name":"baseline_effects","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T130725Z-startup-dispatch-no-charge-scope-adjudication/result/verdict.json","pointer":["non_charger_detached_effects_equal"],"expected":true}
     ]
   }
 ]
