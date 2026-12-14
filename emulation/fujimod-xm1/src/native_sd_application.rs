@@ -15,6 +15,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json, value::RawValue};
 use std::{collections::BTreeMap, num::NonZeroUsize, path::Path};
 
+mod fixed_probe;
+
+pub const FIXED_PROBE_ADDRESS: u32 = 0x00ac_a400;
+pub const FIXED_PROBE_BYTES: usize = 144;
+const FIXED_PROBE_GATE_SHA256: &str = "7a65b101743c8026a9d07db10d398cc251af4913524692cd0fe4f312b2d783d8";
+
 const DETACHED_TICKS: u64 = 2_600 * TICKS_PER_MS;
 const C1_DETACHED_TICKS: u64 = DETACHED_TICKS - 2_499;
 const XMTR_ADDRESS: u64 = 0x00be_a960;
@@ -41,11 +47,11 @@ const C1_SITES: [(u32, &str); 7] = [
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Role { InstallerComparison, FrozenC1, WriterFreeTask1 }
+enum Role { InstallerComparison, FrozenC1, WriterFreeTask1, FixedProbe }
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
-enum Scope { WriterFreeTask1 }
+enum Scope { WriterFreeTask1, CurrentLayoutFixedProbe }
 const SD: u64 = 0xfff5_0000;
 
 #[derive(Deserialize)]
@@ -88,10 +94,23 @@ impl Gate {
         Self::read_for(path, Role::WriterFreeTask1)
     }
 
+    pub fn read_fixed_probe(path: &Path) -> Result<Self, String> {
+        Self::read_for(path, Role::FixedProbe)
+    }
+
     fn read_for(path: &Path, role: Role) -> Result<Self, String> {
-        let input: RawGate = serde_json::from_slice(&read(path)?).map_err(|error| format!("native SD application gate: {error}"))?;
-        if (input.scope == Some(Scope::WriterFreeTask1)) != (role == Role::WriterFreeTask1) {
+        let bytes = read(path)?;
+        let input: RawGate = serde_json::from_slice(&bytes).map_err(|error| format!("native SD application gate: {error}"))?;
+        let scope = match role {
+            Role::InstallerComparison | Role::FrozenC1 => None,
+            Role::WriterFreeTask1 => Some(Scope::WriterFreeTask1),
+            Role::FixedProbe => Some(Scope::CurrentLayoutFixedProbe),
+        };
+        if input.scope != scope {
             return Err("native SD gate scope does not match the selected route".into());
+        }
+        if role == Role::FixedProbe && sha256(&bytes) != FIXED_PROBE_GATE_SHA256 {
+            return Err("frozen fixed-probe gate bytes differ".into());
         }
         let effects = Spec::parse(input.effects.get().as_bytes())?;
         if input.ffboot_bytes.get() > 32 << 20 { return Err("native FFBOOT exceeds 32 MiB".into()); }
@@ -120,12 +139,14 @@ impl Gate {
 
     pub fn length(&self) -> NonZeroUsize { self.input.ffboot_bytes }
     pub fn sites(&self) -> &BTreeMap<u32, String> { self.effects.sites() }
-    pub fn keeps_native_trace(&self) -> bool { self.role == Role::WriterFreeTask1 }
+    pub fn is_fixed_probe(&self) -> bool { self.role == Role::FixedProbe }
+    pub fn keeps_native_trace(&self) -> bool { matches!(self.role, Role::WriterFreeTask1 | Role::FixedProbe) }
 
     pub fn admit_nand(&self, nand: &[u8]) -> Result<(), String> {
         if self.role != Role::InstallerComparison && sha256(nand) != CONFIGURED_NAND_SHA256 {
             return Err(match self.role {
                 Role::FrozenC1 => "frozen C1 committed NAND differs",
+                Role::FixedProbe => "frozen fixed-probe committed NAND differs",
                 _ => "frozen task-1 committed NAND differs",
             }.into());
         }
@@ -139,6 +160,7 @@ impl Gate {
             || std::env::var_os(crate::r4f::SUBSTITUTION_FLAG).is_some()) {
             return Err(match self.role {
                 Role::FrozenC1 => "frozen C1 reset inputs differ or authorize instruction substitution",
+                Role::FixedProbe => "frozen fixed-probe reset inputs differ or authorize instruction substitution",
                 _ => "frozen task-1 reset inputs differ or authorize instruction substitution",
             }.into());
         }
@@ -187,7 +209,7 @@ impl Gate {
         if let Some(observation) = app.observe_task1(machine)? {
             before["task1_before_attach"] = json!(observation);
             observation.require_clean()?;
-            before["task1_retained_safety"] = app.require_task1_effects(machine)?;
+            before["task1_retained_safety"] = app.require_detached_effects(machine)?;
         }
         if self.role == Role::FrozenC1 {
             let facts = c1_milestones(machine, app);
@@ -197,6 +219,11 @@ impl Gate {
             if !ordered || before["first_output_completion"].is_null() || before["first_scanout_plane"].is_null() {
                 return Err("frozen C1 startup or first output is not established at the detached gate".into());
             }
+        }
+        if self.role == Role::FixedProbe {
+            before["fixed_probe_retained_safety"] = app.require_detached_effects(machine)?;
+            before["fixed_probe_before_attach"] = app.fixed_probe.as_mut().ok_or("missing fixed-probe state")?
+                .detach(machine, app.memory.as_ref().ok_or("missing fixed-probe lease")?)?;
         }
         match bridge.enumerate_once() {
             Ok(enumeration) => {
@@ -428,6 +455,7 @@ pub struct AppWatch {
     vector: ModeOneVector,
     memory: Option<Box<MemoryWatch>>,
     task1: Option<Task1Watch>,
+    fixed_probe: Option<fixed_probe::Probe>,
     suffix_start: u64,
     suffix_bytes: usize,
     before: CardStatus,
@@ -449,16 +477,21 @@ impl AppWatch {
         if role == Role::FrozenC1 {
             ranges.push(WatchRange { start:XMTR_ADDRESS, end:XMTR_ADDRESS+4, kinds:WatchKinds::CPU_WRITE });
         }
-        let (task1, memory) = if role == Role::WriterFreeTask1 {
-            let (control, watch) = Task1Watch::begin(machine, (start as u64, end as u64))?;
-            (Some(control), Some(watch))
-        } else if ranges.is_empty() {
-            (None, None)
-        } else {
-            (None, Some(machine.session.board.memory_watch_begin_classified(ranges, 4096, crate::run::memory_maps(&machine.document)?, ViewPolicy::Observe)?))
+        let (task1, fixed_probe, memory) = match role {
+            Role::WriterFreeTask1 => {
+                let (control, watch) = Task1Watch::begin(machine, (start as u64, end as u64))?;
+                (Some(control), None, Some(watch))
+            }
+            Role::FixedProbe => {
+                let (probe, watch) = fixed_probe::Probe::begin(machine, (start as u64, end as u64))?;
+                (None, Some(probe), Some(watch))
+            }
+            _ if ranges.is_empty() => (None, None, None),
+            _ => (None, None, Some(machine.session.board.memory_watch_begin_classified(
+                ranges, 4096, crate::run::memory_maps(&machine.document)?, ViewPolicy::Observe)?)),
         };
         machine.session.board.transaction_watch_begin(Self::transaction_ranges(role), 100_000)?;
-        Ok(Self { vector, memory, task1, suffix_start:start as u64, suffix_bytes:end-start, before, media_before, role,
+        Ok(Self { vector, memory, task1, fixed_probe, suffix_start:start as u64, suffix_bytes:end-start, before, media_before, role,
             pre_attach_transactions:None })
     }
     fn observe_task1(&self, machine: &Machine) -> Result<Option<Task1WatchObservation>, String> {
@@ -467,10 +500,14 @@ impl AppWatch {
         }).transpose()
     }
 
+    pub fn fixed_probe_detached(&self) -> Option<&[u8; FIXED_PROBE_BYTES]> {
+        self.fixed_probe.as_ref().and_then(fixed_probe::Probe::detached_block)
+    }
+
     fn transaction_ranges(role: Role) -> Vec<(u64, u64)> {
         let mut ranges = vec![(SD + 4, SD + 16), (NAND_COMMAND, NAND_COMMAND + 4)];
         if role == Role::FrozenC1 { ranges.push(GREEN_PORT); }
-        if role == Role::WriterFreeTask1 { ranges.push((CHARGER_LATCH, CHARGER_LATCH + 4)); }
+        if matches!(role, Role::WriterFreeTask1 | Role::FixedProbe) { ranges.push((CHARGER_LATCH, CHARGER_LATCH + 4)); }
         ranges
     }
 
@@ -484,7 +521,7 @@ impl AppWatch {
         if safe { Ok(()) } else { Err("frozen C1 detached transactions lack the expected latch write or clean medium evidence".into()) }
     }
 
-    fn require_task1_effects(&mut self, machine: &Machine) -> Result<Value, String> {
+    fn require_detached_effects(&mut self, machine: &Machine) -> Result<Value, String> {
         let batch = machine.session.board.transaction_watch_end()?;
         let last_latch = batch.transactions.iter().rev().find(|row| row.accepted && row.operation == "write"
             && row.address == CHARGER_LATCH && row.size == 4 && row.value & (CHARGER_PIN << 16) != 0);
@@ -499,7 +536,12 @@ impl AppWatch {
         let summary = json!({"charger_latch":last_latch,"media":state,"transactions_omitted":batch.omitted,"admitted":safe});
         self.pre_attach_transactions = Some(batch);
         machine.session.board.transaction_watch_begin(Self::transaction_ranges(self.role), 100_000)?;
-        if safe { Ok(summary) } else { Err("writer-free detached control lacks stock charger, lens or media evidence".into()) }
+        if safe { Ok(summary) } else {
+            Err(match self.role {
+                Role::FixedProbe => "fixed probe detached control lacks stock charger, lens or media evidence",
+                _ => "writer-free detached control lacks stock charger, lens or media evidence",
+            }.into())
+        }
     }
 
     fn require_unchanged(&self, machine: &Machine) -> Result<(), String> {
@@ -512,7 +554,15 @@ impl AppWatch {
     }
 
     pub fn finish(mut self, machine: &Machine, output: &Path, route_error: Option<&str>) -> Result<(), String> {
-        let mut batch = machine.session.board.transaction_watch_end()?;
+        let transactions = machine.session.board.transaction_watch_end();
+        let probe = self.fixed_probe.as_ref().map(|probe| {
+            self.memory.as_ref().ok_or_else(|| "missing fixed-probe lease".to_string())
+                .and_then(|watch| probe.finish(machine, watch))
+        });
+        let probe_teardown = if probe.is_some() {
+            self.memory.as_mut().map(|watch| machine.session.board.memory_watch_end(watch)).transpose().err()
+        } else { None };
+        let mut batch = transactions?;
         if let Some(mut pre_attach) = self.pre_attach_transactions.take() {
             pre_attach.transactions.append(&mut batch.transactions);
             pre_attach.omitted += batch.omitted;
@@ -526,7 +576,7 @@ impl AppWatch {
                     "violation":control.watch["violation"], "records":control.suffix}),
                 None => watch.records.borrow().state(),
             };
-            machine.session.board.memory_watch_end(&mut watch)?;
+            if probe.is_none() { machine.session.board.memory_watch_end(&mut watch)?; }
             Some(state)
         } else { None };
         let state = card_status(machine)?;
@@ -557,9 +607,28 @@ impl AppWatch {
         if let Some(observation) = &task1 {
             report["task1_final_observation"] = json!(observation);
         }
+        if let Some(probe) = &probe {
+            report["fixed_probe"] = match probe {
+                Ok(evidence) => evidence.clone(),
+                Err(error) => json!({"refusal":error}),
+            };
+            report["fixed_probe"]["lease_teardown_error"] = json!(probe_teardown);
+            if let Some(rows) = report["suffix"]["watch"]["records"].as_array_mut() {
+                rows.retain(|row| row["physical"].as_u64().zip(row["size"].as_u64())
+                    .is_some_and(|(address, size)| address < self.suffix_start + self.suffix_bytes as u64
+                        && address.saturating_add(size) > self.suffix_start));
+            }
+        }
         write(&output.join("native-application.json"), &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
         if let Some(observation) = &task1 {
             observation.require_clean()?;
+        }
+        if let Some(error) = probe_teardown { return Err(error); }
+        if route_error.is_none() && self.role == Role::FixedProbe {
+            probe.ok_or("missing fixed-probe final observation")??;
+            if suffix_now.as_ref().ok() != Some(&self.vector.sector_suffix_sha256) {
+                return Err("fixed probe final sector suffix differs from the native vector".into());
+            }
         }
         if route_error.is_none() && (!coverage_complete || !unchanged || mutating != 0 || suffix_now.is_err()
             || suffix_watch.as_ref().is_some_and(|watch| !watch["violation"].is_null())) {

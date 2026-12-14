@@ -45,9 +45,12 @@ use std::{
     time::Instant,
 };
 
+mod fixed_probe_protocol;
+use fixed_probe_protocol::Protocol as FixedProbeProtocol;
+
 const USAGE: &str = "Usage: fujimod-xm1-ram-push --run RUN.json --boot-rom ROM --installed-dat DAT \
 (--adjustment-nand NAND [--record-nand NAND] | --committed-nand NAND --fresh-boot [--programmed-settings]) --output DIR --ram-push-checkpoints DIR [--sd-card-image CARD] \
-[--first-start-keys KEYS.json] [--attach-hold-key KEY] [--capture-ram] [--presentation-sites JSON] [--lz-clock-gate] [--lz-withhold-destination 0xADDR] [--fresh-boot [--sd-ram-image FFBOOT | --native-sd-gate GATE.json | --native-c1-gate GATE.json | --native-task1-gate GATE.json] [--reset-observation SPEC.json] [--stack-observation JSON] [--af-prestate-proof | --prepare-af-reset-cache]]\n";
+[--first-start-keys KEYS.json] [--attach-hold-key KEY] [--capture-ram] [--presentation-sites JSON] [--lz-clock-gate] [--lz-withhold-destination 0xADDR] [--fresh-boot [--sd-ram-image FFBOOT | --native-sd-gate GATE.json | --native-c1-gate GATE.json | --native-task1-gate GATE.json | --native-fixed-probe-gate GATE.json] [--reset-observation SPEC.json] [--stack-observation JSON] [--af-prestate-proof | --prepare-af-reset-cache]]\n";
 
 /// Engine diagnostics applied before the session's first instruction (`build-support/fujimod-lz-diagnostics.patch`).
 #[derive(Clone, Copy, Default, Serialize)]
@@ -146,11 +149,15 @@ enum NativeGatePath {
     InstallerComparison(PathBuf),
     FrozenC1(PathBuf),
     WriterFreeTask1(PathBuf),
+    FixedProbe(PathBuf),
 }
 
 impl NativeGatePath {
     fn path(&self) -> &Path {
-        match self { Self::InstallerComparison(path) | Self::FrozenC1(path) | Self::WriterFreeTask1(path) => path }
+        match self {
+            Self::InstallerComparison(path) | Self::FrozenC1(path) | Self::WriterFreeTask1(path)
+            | Self::FixedProbe(path) => path,
+        }
     }
 
     fn read_gate(&self) -> Result<NativeSdGate, String> {
@@ -158,6 +165,7 @@ impl NativeGatePath {
             Self::InstallerComparison(path) => NativeSdGate::read(path),
             Self::FrozenC1(path) => NativeSdGate::read_frozen_c1(path),
             Self::WriterFreeTask1(path) => NativeSdGate::read_writer_free_task1(path),
+            Self::FixedProbe(path) => NativeSdGate::read_fixed_probe(path),
         }
     }
 }
@@ -282,6 +290,7 @@ fn arguments() -> Result<Arguments, String> {
             "--native-sd-gate",
             "--native-c1-gate",
             "--native-task1-gate",
+            "--native-fixed-probe-gate",
         ]
         .contains(&flag.as_str())
         {
@@ -309,6 +318,7 @@ fn arguments() -> Result<Arguments, String> {
         values.remove("--native-sd-gate").map(NativeGatePath::InstallerComparison),
         values.remove("--native-c1-gate").map(NativeGatePath::FrozenC1),
         values.remove("--native-task1-gate").map(NativeGatePath::WriterFreeTask1),
+        values.remove("--native-fixed-probe-gate").map(NativeGatePath::FixedProbe),
     ].into_iter().flatten();
     let native_sd_gate = gates.next();
     if gates.next().is_some() { return Err("native SD gates are mutually exclusive".into()); }
@@ -316,6 +326,10 @@ fn arguments() -> Result<Arguments, String> {
         && sd_ram_image.is_none() && reset_observation.is_none() && attach_hold.is_none() && !af_reset.active()
         && stack_observation.is_none() && !lz.clock_gate && lz.withheld_destination.is_none()) {
         return Err("native SD gates need fresh programmed NAND and an SD image without substitutions or held keys".into());
+    }
+    if matches!(native_sd_gate, Some(NativeGatePath::FixedProbe(_)))
+        && (sites.is_some() || ram_capture == RamCapture::Enabled) {
+        return Err("native fixed probe refuses extra presentation sites and RAM capture".into());
     }
     if (reset_observation.is_some() || af_reset.active() || stack_observation.is_some() || sd_ram_image.is_some()) && !fresh_boot {
         return Err(USAGE.into());
@@ -738,6 +752,15 @@ struct Start {
 #[serde(rename_all = "kebab-case")]
 enum StartCommand {
     Start,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "command", rename_all = "kebab-case", deny_unknown_fields)]
+enum FixedProbeRequest { List {}, Transfer(Transfer), Finish {} }
+
+fn write_reply(output: &mut impl Write, value: &impl Serialize) -> Result<(), String> {
+    serde_json::to_writer(&mut *output, value).map_err(|error| error.to_string())?;
+    output.write_all(b"\n").and_then(|()| output.flush()).map_err(|error| error.to_string())
 }
 
 struct Server {
@@ -1716,14 +1739,7 @@ impl Server {
                 self.powered_off = true;
                 serde_json::to_value(off).map_err(|error| error.to_string())?
             }
-            Request::List => {
-                let c = &self.attachment.configuration;
-                let byte = |index: usize| c.get(index).copied().ok_or("configuration descriptor is short");
-                json!({"candidate": {"path": "emulator:xm1", "vid": 0x04cb, "pid": 0xff80,
-                    "configuration": byte(5)?, "interface": 0, "alternate": 0, "class": byte(14)?,
-                    "subclass": byte(15)?, "protocol": byte(16)?, "input": 0x81, "output": 2,
-                    "input_packet": 64, "output_packet": 64}})
-            }
+            Request::List => self.candidate()?,
             Request::Transfer(transfer) => {
                 let (count, payload) = self.bridge.transfer(&transfer)?;
                 json!({"count": count, "bytes": encode_hex(&payload)})
@@ -2238,6 +2254,64 @@ impl Server {
         }))
     }
 
+    fn candidate(&self) -> Result<Value, String> {
+        let c = &self.attachment.configuration;
+        let byte = |index: usize| c.get(index).copied().ok_or("configuration descriptor is short");
+        Ok(json!({"candidate": {"path": "emulator:xm1", "vid": 0x04cb, "pid": 0xff80,
+            "configuration": byte(5)?, "interface": 0, "alternate": 0, "class": byte(14)?,
+            "subclass": byte(15)?, "protocol": byte(16)?, "input": 0x81, "output": 2,
+            "input_packet": 64, "output_packet": 64}}))
+    }
+
+    fn ready(&self) -> Value {
+        json!({"ok": true, "event": "ready", "device": encode_hex(&self.attachment.device),
+            "configuration": encode_hex(&self.attachment.configuration),
+            "pre_attach": self.attachment.pre_attach, "checkpoint": self.checkpoint})
+    }
+
+    fn serve_fixed_probe(&mut self, block: &[u8; fujimod_xm1::native_sd_application::FIXED_PROBE_BYTES],
+        input: impl BufRead, mut output: impl Write) -> Result<(), String> {
+        let result = (|| {
+            if self.bridge.keepalive || self.bridge.rendezvous_active() || !self.bridge.rendezvous.is_empty() {
+                return Err("fixed probe refuses keepalive or rendezvous activity".into());
+            }
+            write_reply(&mut output, &self.ready())?;
+            let mut protocol = FixedProbeProtocol::new(block);
+            let mut listed = false;
+            for line in input.lines() {
+                let line = line.map_err(|e| e.to_string())?;
+                let request = serde_json::from_str::<FixedProbeRequest>(&line)
+                    .map_err(|e| format!("fixed probe refuses bridge request: {e}"))?;
+                match request {
+                    FixedProbeRequest::List {} if !listed => {
+                        let mut candidate = self.candidate()?;
+                        candidate["ok"] = true.into();
+                        write_reply(&mut output, &candidate)?;
+                        listed = true;
+                    }
+                    FixedProbeRequest::Transfer(transfer) if listed => {
+                        protocol.admit(&transfer)?;
+                        let (count, bytes) = self.bridge.transfer(&transfer)?;
+                        protocol.observe(count, &bytes)?;
+                        write_reply(&mut output, &json!({"ok":true,"count":count,"bytes":encode_hex(&bytes)}))?;
+                    }
+                    FixedProbeRequest::Finish {} if listed => {
+                        protocol.finish()?;
+                        write_reply(&mut output, &json!({"ok":true,"finished":true}))?;
+                        return Ok(());
+                    }
+                    _ => return Err("fixed probe requires one discovery, one vendor exchange, then finish".into()),
+                }
+            }
+            Err("fixed probe producer ended without explicit finish".into())
+        })();
+        if let Err(error) = &result {
+            let _ = write_reply(&mut output, &json!({"ok":false,"error":"BridgeError","message":error}));
+        }
+        self.write_receipt(result.as_ref().err().map(String::as_str))?;
+        result
+    }
+
     fn receipt(&self, error: Option<&str>) -> Result<Value, String> {
         let card = match self.rendezvous {
             RendezvousInputs::DialPushAndWriteProtect => "card-backed",
@@ -2300,14 +2374,8 @@ impl Server {
             #[serde(flatten)]
             evidence: T,
         }
-        fn emit_reply(output: &mut impl Write, value: &impl Serialize) -> Result<(), String> {
-            serde_json::to_writer(&mut *output, value).map_err(|error| error.to_string())?;
-            output.write_all(b"\n").and_then(|()| output.flush()).map_err(|error| error.to_string())
-        }
         self.bridge.machine.begin_render_provenance(self.presentation_sites)?;
-        emit_reply(&mut output, &json!({"ok": true, "event": "ready", "device": encode_hex(&self.attachment.device),
-            "configuration": encode_hex(&self.attachment.configuration),
-            "pre_attach": self.attachment.pre_attach, "checkpoint": self.checkpoint}))?;
+        write_reply(&mut output, &self.ready())?;
         let mut error = None;
         let mut waiting = Instant::now();
         for line in input.lines() {
@@ -2331,7 +2399,7 @@ impl Server {
                     let result = if matches!(request, Request::WatchState) && self.watch.is_none() {
                         self.admit_request(&request).and_then(|()| {
                             match self.bridge.machine.traces.modal_watch_state() {
-                                Some(evidence) => Ok(Reply::Written(emit_reply(&mut output,
+                                Some(evidence) => Ok(Reply::Written(write_reply(&mut output,
                                     &WatchReply { ok: true, evidence }))),
                                 None => Err("watch-state requires an armed memory watch".into()),
                             }
@@ -2379,7 +2447,7 @@ impl Server {
             };
             let written = match response {
                 Reply::Written(written) => written,
-                Reply::Value(Some(response)) => emit_reply(&mut output, &response),
+                Reply::Value(Some(response)) => write_reply(&mut output, &response),
                 Reply::Value(None) => unreachable!(),
             };
             if let Err(io_error) = written {
@@ -2552,6 +2620,10 @@ fn drive() -> Result<(), String> {
     let mut line = String::new();
     std::io::stdin().lock().read_line(&mut line).map_err(|e| e.to_string())?;
     let start: Start = serde_json::from_str(&line).map_err(|e| format!("RAM-push start: {e}"))?;
+    if native_sd.as_ref().is_some_and(|(gate, _)| gate.is_fixed_probe())
+        && (start.installed.is_some() || start.expected_snapshot_sha256.is_some()) {
+        return Err("native fixed probe requires an unmodified fresh start".into());
+    }
     let attach_directory = root.join(key.key.as_str());
     let restore_started = Instant::now();
     let mut initialized_template = None;
@@ -2744,7 +2816,14 @@ fn drive() -> Result<(), String> {
         let sites = native_sd.as_ref().map(|(gate, _)| gate.sites()).or_else(|| observation.as_ref().map(ResetObservationSpec::sites));
         server.arm_sites(sites.unwrap_or(&BTreeMap::new()), None)?;
     }
-    let result = server.serve();
+    let result = if native_sd.as_ref().is_some_and(|(gate, _)| gate.is_fixed_probe()) {
+        match native_app.as_ref().and_then(|watch| watch.fixed_probe_detached()) {
+            Some(block) => server.serve_fixed_probe(block, std::io::stdin().lock(), std::io::stdout().lock()),
+            None => Err("native fixed probe did not capture a detached block".into()),
+        }
+    } else {
+        server.serve()
+    };
     if let Some(watch) = native_app {
         watch.finish(&server.bridge.machine, &server.output, result.as_ref().err().map(String::as_str))?;
     }
@@ -3480,6 +3559,44 @@ mod tests {
 
     fn request(value: Value) -> Request {
         serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn fixed_probe_refuses_host_and_observation_mutation_before_dispatch() {
+        for command in [
+            r#"{"command":"paint-core-memory","core":0,"address":11314312,"count":1,"value":9}"#,
+            r#"{"command":"snapshot-save","name":"fixed-probe"}"#,
+            r#"{"command":"watch-begin","ranges":[[11314304,11314320]],"limit":1}"#,
+            r#"{"command":"trace-sites","sites":{}}"#,
+            r#"{"command":"watch-state"}"#,
+            r#"{"command":"key","key":"MENU"}"#,
+            r#"{"command":"list","extra":true}"#,
+        ] {
+            let mut server = server(&[0xeaff_fffe]);
+            let before = server.bridge.machine.word(0xaca488).unwrap();
+            let mut output = Vec::new();
+            let verdict = server.serve_fixed_probe(&[0; 144], command.as_bytes(), &mut output);
+            assert!(verdict.is_err());
+            assert_eq!(server.bridge.machine.word(0xaca488).unwrap(), before);
+            assert_eq!(server.bridge.machine.instructions(), 0);
+            assert!(std::fs::read(server.output.join("emulator-session.json")).is_ok());
+            std::fs::remove_dir_all(&server.output).unwrap();
+        }
+    }
+
+    #[test]
+    fn eof_is_not_a_fixed_probe_finish() {
+        let mut server = server(&[0xeaff_fffe]);
+        assert!(server.serve_fixed_probe(&[0; 144], &b""[..], Vec::new()).is_err());
+        std::fs::remove_dir_all(&server.output).unwrap();
+    }
+
+    #[test]
+    fn fixed_probe_wire_admits_the_drivers_json_requests() {
+        assert!(matches!(serde_json::from_str(r#"{"command":"list"}"#).unwrap(), FixedProbeRequest::List {}));
+        assert!(matches!(serde_json::from_str(r#"{"command":"transfer","transfer":"bulk-in","endpoint":129,"count":8}"#).unwrap(),
+            FixedProbeRequest::Transfer(Transfer::BulkIn { endpoint: 0x81, count: 8 })));
+        assert!(matches!(serde_json::from_str(r#"{"command":"finish"}"#).unwrap(), FixedProbeRequest::Finish {}));
     }
 
     #[test]

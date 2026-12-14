@@ -1076,6 +1076,46 @@ pub(crate) mod tests {
         Machine::new(document, session).unwrap()
     }
 
+    #[test]
+    fn fixed_probe_lease_observes_exclusive_and_crossing_guest_writes() {
+        use fujimod_emulator::board::observation::{ViewPolicy, WatchKinds, WatchRange};
+        use fujimod_emulator_cpu::{Register, arm};
+        const START: u64 = 0xaca400;
+        const END: u64 = 0xaca490;
+        const COUNT: u64 = END - 8;
+        const ALIAS: u64 = 0x4000_0000;
+        let mut machine = machine_with_code(&[
+            0xe191_0f9f, 0xe181_3f92, 0xe191_0f9f, 0xe181_3f92, 0xe584_2000, SPIN,
+        ]);
+        let board = &machine.session.board;
+        for (reg, value) in [(1, ALIAS | COUNT), (2, 0x44332211), (4, END - 2)] {
+            board.write_register(0, Register::Arm32(arm::Register::R(reg)), value).unwrap();
+        }
+        let mut watch = board.memory_watch_begin_classified(
+            vec![WatchRange { start: START, end: END, kinds: WatchKinds::WRITES }],
+            16, crate::run::memory_maps(&machine.document).unwrap(), ViewPolicy::Fixed,
+        ).unwrap();
+        let _ = machine.run(5);
+        let board = &machine.session.board;
+        assert_eq!(board.read_register(0, Register::Arm32(arm::Register::R(3))).unwrap(), 0);
+        assert_eq!(machine.word(COUNT).unwrap(), 0x44332211);
+        assert_eq!(machine.word(END - 2).unwrap(), 0x44332211);
+        board.memory_watch_end(&mut watch).unwrap();
+        let records = watch.records.borrow();
+        assert_eq!(records.violation(), None);
+        let rows = records.rows_since(0).unwrap();
+        let stores: Vec<_> = rows.iter().map(|row| (
+            row["source"].as_str(), row["address"].as_u64(), row["physical"].as_u64(), row["size"].as_u64(),
+            row["value"].as_u64(),
+        )).collect();
+        eprintln!("fixed probe stores: {stores:?}");
+        assert_eq!(stores, [
+            (Some("cpu-write"), Some(ALIAS | COUNT), Some(COUNT), Some(4), Some(0x44332211)),
+            (Some("cpu-write"), Some(ALIAS | COUNT), Some(COUNT), Some(4), Some(0x44332211)),
+            (Some("cpu-write"), Some(END - 2), Some(END - 2), Some(4), Some(0x44332211)),
+        ]);
+    }
+
     const NOP: u32 = 0xe1a0_0000;
 
     fn power_status(machine: &Machine) -> u8 {

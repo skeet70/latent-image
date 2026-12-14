@@ -10,7 +10,8 @@ module Main (main) where
 import Control.Exception (SomeException, bracket, displayException, try)
 import Control.Monad (forM)
 import Data.Bits ((.&.))
-import Data.Aeson (ToJSON (..), Value (..), encode, object, (.=))
+import Data.Aeson (ToJSON (..), Value (..), eitherDecodeStrict', encode, object, withObject, (.:), (.=))
+import Data.Aeson.Types (parseEither)
 import qualified Data.Aeson.Key as K
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as BL
@@ -24,14 +25,14 @@ import Emulation.EmulatorSlot (reexecInSlot, slotPolicyFromEnvironment)
 import Emulation.PresentationSites (presentationSitesArguments)
 import Emulation.ViewerRuntime (DefaultRuntime (..), Firmware (..), Workspace (..), require, resolve, stagedFirmwarePath)
 import qualified Emulation.ViewerRuntime as Runtime
-import Emulation.Sha256 (sha256File, sha256Hex)
+import Emulation.Sha256 (Sha256, parseSha256Hex, sha256, sha256File, sha256Hex)
 import Emulation.WatchObservation (Tick (..))
 import EmulatorUsb
-  ( Emulator, EmulatorStart (..), SiteRead (..), TraceHit (..), defaultKeyTiming, emulatedClock, emulatorCapture
+  ( BootStart (FreshBootStart), Emulator, EmulatorStart (..), SiteRead (..), TraceHit (..), defaultKeyTiming, emulatedClock, emulatorCapture
   , emulatorIdleTicks, emulatorKey, emulatorPowerOff, emulatorReadMemory, emulatorTraceHitTotal, emulatorTraceHits, emulatorTraceSitesReading
   , emulatorUsbApi, startEmulator, stopEmulator )
 import FujiAF.KeyPress (defaultHold, keyPressResultLine, parseKey, runKeyPress)
-import FujiAF.PlanDocument (readRoutePlanFile)
+import FujiAF.PlanDocument (parseRoutePlan, privateRegular, readRoutePlanFile)
 import FujiAF.ReadRam (mkRamWatch, runReadRam, singlePass)
 import FujiAF.Routes (RouteWindow (..))
 import FujiAF.Transport (Clock (..), ensurePrivateDirectory)
@@ -40,7 +41,7 @@ import Numeric (readHex, showHex)
 import System.Directory (canonicalizePath, doesDirectoryExist, doesFileExist)
 import System.Environment (getArgs)
 import System.FilePath (splitDirectories, (</>))
-import System.IO (BufferMode (LineBuffering), hSetBuffering, stdout)
+import System.IO (BufferMode (LineBuffering), IOMode (ReadMode), hSetBuffering, stdout, withBinaryFile)
 
 -- | One step: a bridge key with its stock stimulus, a press-key control over the endpoint transport, board-tick
 -- seconds of idle (the break read after each second), a labelled stop (screen capture and break), a labelled
@@ -58,7 +59,7 @@ parseAction text
   | not (null text) && ':' `notElem` text = Right (BridgeKey text)
   | otherwise = Left ("bad action " ++ text)
 
-data NativeRoute = InstallerComparison | FrozenC1 | WriterFreeTask1
+data NativeRoute = InstallerComparison | FrozenC1 | WriterFreeTask1 | FixedProbe
 
 data SdBoot = SwappedImage FilePath | NativeGate NativeRoute FilePath
 
@@ -75,11 +76,12 @@ data Options = Options
 
 usage :: String
 usage = unlines
-  [ "xm1-halt-read-e2e --installed-nand NAND (--sd-ram-image FFBOOT | --native-sd-gate GATE | --native-c1-gate GATE | --native-task1-gate GATE) [--composed-elf ELF --composed-publications JSON]"
+  [ "xm1-halt-read-e2e --installed-nand NAND (--sd-ram-image FFBOOT | --native-sd-gate GATE | --native-c1-gate GATE | --native-task1-gate GATE | --native-fixed-probe-gate GATE) [--composed-elf ELF --composed-publications JSON]"
   , "    --fujimod-run-document RUN --sd-card-image CARD --receipt-output DIR [--plan PLAN] [--firmware DAT] [--fujimod-sdk SDK] ACTION..."
   , "With --fujimod-sdk the bridge is SDK/bin/fujimod-xm1-ram-push instead of the pinned build."
   , "Native gates require stop:attached and no composed image or extra actions. C1 requires its exact 22-window plan; the installer comparison needs 11 windows."
   , "The writer-free task-1 gate requires exactly one 128-byte window at 0x00aca400."
+  , "The fixed probe requires the exact 144-byte read plan and stop:attached; it sends only that stock read exchange."
   , "Boots FFBOOT's bank fresh from the committed NAND to attach, then runs each ACTION in order: KEY (the bridge's"
   , "stock stimulus), press-key:KEY (press-key's codes over the endpoint transport), idle:N (N board-tick seconds, the"
   , "heap break read after each), stop:LABEL (screen capture, heap break, the --read words and, per --trace site, its"
@@ -102,6 +104,7 @@ parseOptions = go (Options Nothing Nothing Nothing Nothing Nothing Nothing Nothi
     go o@Options { optSdBoot = Nothing } ("--native-sd-gate" : v : rest) = go o { optSdBoot = Just (NativeGate InstallerComparison v) } rest
     go o@Options { optSdBoot = Nothing } ("--native-c1-gate" : v : rest) = go o { optSdBoot = Just (NativeGate FrozenC1 v) } rest
     go o@Options { optSdBoot = Nothing } ("--native-task1-gate" : v : rest) = go o { optSdBoot = Just (NativeGate WriterFreeTask1 v) } rest
+    go o@Options { optSdBoot = Nothing } ("--native-fixed-probe-gate" : v : rest) = go o { optSdBoot = Just (NativeGate FixedProbe v) } rest
     go o ("--fujimod-run-document" : v : rest) = go o { optRunDocument = Just v } rest
     go o ("--sd-card-image" : v : rest) = go o { optCard = Just v } rest
     go o ("--plan" : v : rest) = go o { optPlan = Just v } rest
@@ -152,6 +155,18 @@ stackWords bytes
 attempt :: IO Value -> IO Value
 attempt action = either (\e -> object ["error" .= displayException (e :: SomeException)]) id <$> try action
 
+fixedProbeDigests :: FilePath -> IO (Sha256, Sha256)
+fixedProbeDigests receipt = do
+  let cap = 16 * 1024 * 1024
+  bytes <- withBinaryFile (receipt </> "bridge" </> "native-application.json") ReadMode (`B.hGet` (cap + 1))
+  require (B.length bytes <= cap) "native fixed-probe receipt exceeds its bound"
+  either (ioError . userError) pure (eitherDecodeStrict' bytes >>= parseEither parse)
+  where
+    parse = withObject "native application receipt" $ \record -> record .: "fixed_probe" >>= withObject "fixed probe evidence" (\proof -> do
+      detached <- proof .: "detached_sha256" >>= either fail pure . parseSha256Hex
+      final <- proof .: "final_sha256" >>= either fail pure . parseSha256Hex
+      pure (detached, final))
+
 run :: Options -> IO ()
 run options = do
   hSetBuffering stdout LineBuffering
@@ -169,7 +184,14 @@ run options = do
             InstallerComparison -> ("--native-sd-gate", "emulated X-M1 1.50 native SD ROM and detached application with one endpoint read")
             FrozenC1 -> ("--native-c1-gate", "emulated X-M1 1.50 frozen C1 native SD startup with one bounded endpoint read")
             WriterFreeTask1 -> ("--native-task1-gate", "emulated X-M1 1.50 writer-free task-1 SD control with one report window")
+            FixedProbe -> ("--native-fixed-probe-gate", "emulated X-M1 1.50 frozen current-layout fixed probe with one stock vendor read")
       input <- privateInput root flag (Just gate)
+      case role of
+        FixedProbe -> do
+          bytes <- privateRegular "native fixed-probe gate" input 65536
+          require (sha256Hex (sha256 bytes) == "7a65b101743c8026a9d07db10d398cc251af4913524692cd0fe4f312b2d783d8")
+            "native fixed-probe gate bytes differ"
+        _ -> pure ()
       pure ([flag, input], description)
     Nothing -> ioError (userError "--sd-ram-image or one native SD gate is required")
   document <- privateInput root "--fujimod-run-document" (optRunDocument options)
@@ -184,7 +206,15 @@ run options = do
       either (ioError . userError . ("composed image: " ++)) (pure . presentationSitesArguments . composedPresentationSites)
         (bindComposedImage elfBytes publicationsBytes)
   require (not (null (optActions options))) "at least one ACTION is required"
-  windows <- maybe (pure []) readRoutePlanFile planPath
+  let fixedProbe = case optSdBoot options of Just (NativeGate FixedProbe _) -> True; _ -> False
+  windows <- if fixedProbe
+    then do
+      path <- maybe (ioError (userError "native fixed probe needs its exact 144-byte plan")) pure planPath
+      bytes <- privateRegular "native fixed-probe plan" path 4096
+      require (sha256Hex (sha256 bytes) == "f797a00e65588f5d32e5decf1160a738b6a33b0ba550fb53518e974c5ff94367")
+        "native fixed probe needs its exact 144-byte plan at 0x00aca400"
+      either (ioError . userError) parseRoutePlan (eitherDecodeStrict' bytes)
+    else maybe (pure []) readRoutePlanFile planPath
   case optSdBoot options of
     Just (NativeGate InstallerComparison _) -> require (length windows == 11) "native SD gate requires one 11-window plan"
     Just (NativeGate FrozenC1 _) -> do
@@ -214,7 +244,28 @@ run options = do
         , "--fresh-boot" ]
         ++ bootArguments ++ presentation
   let bridge = maybe fujimodRamPushBridge (</> "bin/fujimod-xm1-ram-push") (optSdk options)
-  bracket (startEmulator bridge destination bridgeArguments (\_ -> pure (Nothing, ()))) (\(emulator, _, _) -> stopEmulator emulator) $ \(emulator, start, ()) -> do
+  let startBridge = startEmulator bridge destination bridgeArguments (\_ -> pure (Nothing, ()))
+      stopBridge (emulator, _, _) = stopEmulator emulator
+      runFixedProbe = do
+        ramWatch <- maybe (ioError (userError "native fixed probe lacks its read plan")) pure watch
+        let directory = receipt </> "read-ram"
+        startKind <- bracket startBridge stopBridge $ \(emulator, start, ()) -> do
+          require (bootStart start == FreshBootStart) "native fixed probe did not start from reset"
+          ensurePrivateDirectory directory
+          clock <- emulatedClock
+          requests <- runReadRam ramWatch clock (emulatorUsbApi emulator) directory
+          require (requests == 1) "native fixed probe requires exactly one vendor RAM reply"
+          pure (bootStart start)
+        block <- privateRegular "fixed-probe reply" (directory </> "ram" </> "000-00aca400.bin") 144
+        (detached, final) <- fixedProbeDigests receipt
+        let digest = sha256 block
+        require (B.length block == 144 && digest == detached && digest == final)
+          "native fixed-probe vendor reply does not equal both paused observations"
+        BL.writeFile (receipt </> "result.json") (encode (object
+          [ "schema" .= (2 :: Int), "scope" .= (bootScope :: String), "emulator_start" .= show startKind
+          , "bridge" .= bridge, "run_document" .= document, "sd_card_image" .= card, "plan" .= planPath
+          , "read_ram" .= object ["requests" .= (1 :: Int), "windows" .= (1 :: Int), "sha256" .= sha256Hex digest] ]))
+  if fixedProbe then runFixedProbe else bracket startBridge stopBridge $ \(emulator, start, ()) -> do
     putStrLn ("emulator start: " ++ show (bootStart start))
     let heapBreak = hex . littleWord <$> emulatorReadMemory emulator 0x00829a08 4
     case optSdBoot options of
