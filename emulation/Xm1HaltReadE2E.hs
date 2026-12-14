@@ -37,7 +37,7 @@ import FujiAF.JSON (decodeStrict)
 import FujiAF.KeyPress (defaultHold, keyPressResultLine, parseKey, runKeyPress)
 import FujiAF.PlanDocument (parseRoutePlan, privateRegular, readRoutePlanFile)
 import FujiAF.ReadRam (mkRamWatch, ramCaptureName, runReadRam, singlePass)
-import FujiAF.ReadRamArchive (ramPayloads, readPinnedRamWatch, verifiedRamPayloads)
+import FujiAF.ReadRamArchive (archiveBinding, archivePayloads, ramPayloads, readPinnedRamWatch, verifyArchive)
 import FujiAF.Routes (RouteWindow (..))
 import FujiAF.Transport (Clock (..), ensurePrivateDirectory)
 import FujiModPaths (fujimodRamPushBridge)
@@ -46,8 +46,8 @@ import System.Directory (canonicalizePath, doesDirectoryExist, doesFileExist)
 import System.Environment (getArgs)
 import System.Exit (ExitCode (ExitSuccess), exitSuccess)
 import System.FilePath (splitDirectories, (</>))
-import System.IO (BufferMode (LineBuffering), IOMode (ReadMode), hClose, hSetBuffering, stdout, withBinaryFile)
-import System.Process (CreateProcess (std_in), StdStream (CreatePipe), proc, waitForProcess, withCreateProcess)
+import System.IO (BufferMode (LineBuffering), Handle, IOMode (ReadMode), hClose, hSetBuffering, stdout, withBinaryFile)
+import System.Process (CreateProcess (std_in, std_out), StdStream (CreatePipe), proc, waitForProcess, withCreateProcess)
 import Text.Read (readMaybe)
 
 -- | One step: a bridge key with its stock stimulus, a press-key control over the endpoint transport, board-tick
@@ -70,8 +70,6 @@ data NativeRoute = InstallerComparison | FrozenC1 | WriterFreeTask1 | FixedProbe
   | StartupDispatchNeverDonePositive | StartupDispatchNeverDoneGuarded
 
 data SdBoot = SwappedImage FilePath | NativeGate NativeRoute FilePath
-
-data DispatchCaptureRole = UnguardedCapture | NoChargeCapture
 
 data Options = Options
   { optNand, optReceipt, optFirmware, optRunDocument, optCard, optPlan :: Maybe FilePath
@@ -351,7 +349,11 @@ decodeDispatchCapture supplied artifact = do
   directory <- privateDispatchDirectory root supplied
   ffboot <- privateInput root "startup-dispatch FFBOOT" (Just artifact)
   (payloads, _) <- readDispatchExchange directory (directory </> "ram")
-  decodeDispatchWire UnguardedCapture ffboot payloads
+  let command = (proc fujimodRamPushBridge ["--decode-startup-dispatch-wire", ffboot]) { std_in = CreatePipe }
+  withCreateProcess command $ \input _ _ handle -> do
+    sendDispatchWire input payloads
+    code <- waitForProcess handle
+    require (code == ExitSuccess) "startup-dispatch archive did not contain a complete loss-free mode-1 record"
 
 decodeNoChargeDispatchCapture :: FilePath -> FilePath -> FilePath -> IO ()
 decodeNoChargeDispatchCapture suppliedPlan suppliedArchive artifact = do
@@ -360,21 +362,32 @@ decodeNoChargeDispatchCapture suppliedPlan suppliedArchive artifact = do
   ffboot <- privateInput root "startup-dispatch no-charge FFBOOT" (Just artifact)
   plan <- privateInput root "startup-dispatch no-charge read plan" (Just suppliedPlan)
   watch <- readPinnedRamWatch "bceef875d424cc4e2d39463c7b51cc43e0f381e42120136700b770c6d88e1deb" plan
-  capture <- verifiedRamPayloads watch directory
-  decodeDispatchWire NoChargeCapture ffboot (ramPayloads capture)
-
-decodeDispatchWire :: DispatchCaptureRole -> FilePath -> [B.ByteString] -> IO ()
-decodeDispatchWire role ffboot payloads = do
-  let flag = case role of
-        UnguardedCapture -> "--decode-startup-dispatch-wire"
-        NoChargeCapture -> "--decode-startup-dispatch-no-charge-wire"
-      command = (proc fujimodRamPushBridge [flag, ffboot]) { std_in = CreatePipe }
-  withCreateProcess command $ \input _ _ handle -> do
-    sink <- maybe (ioError (userError "missing startup-dispatch decoder pipe")) pure input
-    mapM_ (B.hPut sink) payloads
-    hClose sink
+  archive <- verifyArchive watch directory
+  let wire = B.concat (ramPayloads (archivePayloads archive))
+      command = (proc fujimodRamPushBridge ["--decode-startup-dispatch-no-charge-wire", ffboot])
+        { std_in = CreatePipe, std_out = CreatePipe }
+      decoderOutputCap = 32 * 1024
+  withCreateProcess command $ \input output _ handle -> do
+    sendDispatchWire input [wire]
+    source <- maybe (ioError (userError "missing startup-dispatch decoder output pipe")) pure output
+    raw <- B.hGet source (decoderOutputCap + 1)
+    require (B.length raw <= decoderOutputCap) "startup-dispatch decoder output exceeds its bound"
+    result <- if B.null raw then pure Nothing else Just <$> either fail pure (eitherDecodeStrict' raw :: Either String Value)
     code <- waitForProcess handle
-    require (code == ExitSuccess) "startup-dispatch archive did not contain a complete loss-free mode-1 record"
+    let complete = code == ExitSuccess
+    require (not complete || result /= Nothing) "successful startup-dispatch decoder lacked a report"
+    BL.putStr (encode (object
+      [ "schema" .= (1 :: Int), "archive" .= archiveBinding archive
+      , "wire_sha256" .= sha256Hex (sha256 wire)
+      , "complete" .= complete, "decoder" .= result
+      ]) <> "\n")
+    require complete "startup-dispatch archive did not contain a complete loss-free mode-1 record"
+
+sendDispatchWire :: Maybe Handle -> [B.ByteString] -> IO ()
+sendDispatchWire input payloads = do
+  sink <- maybe (ioError (userError "missing startup-dispatch decoder input pipe")) pure input
+  mapM_ (B.hPut sink) payloads
+  hClose sink
 
 run :: Options -> IO ()
 run options = do

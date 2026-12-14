@@ -119,7 +119,7 @@ devenv shell -- bazel --output_base="$HOME/.cache/bazel/latent-image-CardlessCap
   --repeat 2 --interval-ms 1000
 ```
 
-The tool creates a journaled session under `private-data/sessions/`. Decode the two scanner bytes in file order and the remaining fields as little-endian 32-bit words. Each pass is stored as `ram/000-ADDRESS.bin` or `ram/001-ADDRESS.bin`; the warning file contains the cached id followed by the first active-mask word. The session's `pass-start` and `ram-read` records supply timing and window identities. A normal result is `read-ram: 10 read requests;passes=2;no write sent, so the session needs no supply cut`. This is an expected result, not an observed run.
+The tool creates a journaled session under `private-data/sessions/`. Decode the two scanner bytes in file order and the remaining fields as little-endian 32-bit words. Each pass is stored as `ram/000-ADDRESS.bin` or `ram/001-ADDRESS.bin`; the warning file contains the cached id followed by the first active-mask word. The session's `pass-start` and `ram-read` records supply timing and window identities. A normal result is `read-ram: 10 read requests;passes=2;no write sent`. This is an expected result, not an observed run.
 
 #### Interpretation
 

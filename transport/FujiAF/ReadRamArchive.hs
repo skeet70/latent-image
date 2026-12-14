@@ -1,13 +1,17 @@
+{-# LANGUAGE OverloadedStrings #-}
 module FujiAF.ReadRamArchive
-  ( RamPayloads(..), readRamPayloads, verifiedRamPayloads, recordRamRehearsal
-  , checkBodyBStockPair, readPinnedRamWatch ) where
+  ( RamPayloads(..), readRamPayloads, recordRamRehearsal
+  , Archive, verifyArchive, archivePayloads, archiveBinding
+  , checkBodyBStockPre, checkBodyBStockPair, readPinnedRamWatch ) where
 
 import Control.Monad (forM, forM_, unless)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict (StateT, evalStateT, get, put)
+import Data.Aeson (Value, encode, object, (.=))
 import Data.Bits ((.&.))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
+import qualified Data.ByteString.Lazy as BL
 import Data.Char (digitToInt)
 import Data.List (sort, sortOn, stripPrefix)
 import Data.Word (Word8, Word64)
@@ -40,7 +44,7 @@ data Event = Event Word64 Kind String
 data ArchiveOrigin = ScriptedReplies | UnattestedTransport deriving (Eq, Show)
 
 data Archive = Archive
-  { payloads :: RamPayloads
+  { archivePayloads :: RamPayloads
   , origin :: ArchiveOrigin
   , started :: Word64
   , finished :: Word64
@@ -245,33 +249,87 @@ verifyArchive watch directory = do
       first:_ -> pure (Archive capture source (recordTick first) (recordTick (last events)) (sha256 journal) (sha256 outgoing))
       [] -> Left "empty native camera archive"
 
-verifiedRamPayloads :: RamWatch -> FilePath -> IO RamPayloads
-verifiedRamPayloads watch directory = payloads <$> verifyArchive watch directory
+archiveBinding :: Archive -> Value
+archiveBinding archive = object
+  [ "origin" .= (case origin archive of ScriptedReplies -> "scripted_replies"; UnattestedTransport -> "unattested_transport" :: String)
+  , "physical_session_attested" .= False
+  , "start_host_monotonic_ns" .= started archive
+  , "finish_host_monotonic_ns" .= finished archive
+  , "journal_sha256" .= journalHash archive
+  , "outgoing_sha256" .= outgoingHash archive
+  ]
 
-checkBodyBStockPair :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
-checkBodyBStockPair plan manifest prePath postPath = do
-  watch <- readPinnedRamWatch "7bf6881bc9f556ca528ee3a3dffe9c1a090cd8e6118bd839b325385b32932d53" plan
+data StockReference = StockReference RamWatch [String]
+data StockReading = StockReading RouteWindow Int String
+
+stockPlanHash, stockManifestHash, stockConfigHash :: String
+stockPlanHash = "7bf6881bc9f556ca528ee3a3dffe9c1a090cd8e6118bd839b325385b32932d53"
+stockManifestHash = "2678bf3867bb84dd926a987d9c18293f6b15231ac0b77a4a0cbac74f13cd0ceb"
+stockConfigHash = "c16c5e7ad8b1fadd7109c5f2e1190c68226fcd29472d0169a9d678247f558872"
+
+loadStockReference :: FilePath -> FilePath -> IO StockReference
+loadStockReference plan manifest = do
+  watch <- readPinnedRamWatch stockPlanHash plan
   expected <- privateRegular "pinned Body B stock window manifest" manifest 4096
-  checked (require (sha256 expected == "2678bf3867bb84dd926a987d9c18293f6b15231ac0b77a4a0cbac74f13cd0ceb")
-    "ordinary-stock RAM manifest digest differs from the pinned sources")
-  pre <- verifyArchive watch prePath
-  post <- verifyArchive watch postPath
+  checked (require (sha256 expected == stockManifestHash) "ordinary-stock RAM manifest digest differs from the pinned sources")
+  let rows = lines (C.unpack expected)
+  checked (require (length rows == length (watchWindows watch)) "pinned stock manifest window count differs")
+  pure (StockReference watch rows)
+
+checkedStock :: StockReference -> FilePath -> IO (Archive, [StockReading])
+checkedStock (StockReference watch expected) path = do
+  archive <- verifyArchive watch path
+  let captured = archivePayloads archive
+  checked (require (sha256 (configPayload captured) == stockConfigHash) "Body B config window 0 differs from ordinary stock")
+  readings <- forM (zip3 (watchWindows watch) expected (ramPayloads captured)) $ \(w,wanted,bytes) -> do
+    let size = B.length bytes
+        digest = sha256 bytes
+        address = "0x" ++ probeName (routeWindowAddress w)
+        row = show (routeWindowIndex w) ++ "\t" ++ address ++ "\t" ++ show size ++ "\t" ++ digest
+    checked (require (row == wanted) ("stock RAM window differs at " ++ address))
+    pure (StockReading w size digest)
+  pure (archive, readings)
+
+stockFindings :: [StockReading] -> Value
+stockFindings readings = object
+  [ "plan_sha256" .= stockPlanHash
+  , "stock_manifest_sha256" .= stockManifestHash
+  , "config_window0" .= object ["length" .= readWindowLength, "sha256" .= stockConfigHash]
+  , "ram_windows" .= map reading readings
+  ]
+  where
+    reading (StockReading window size digest) = object
+      [ "index" .= routeWindowIndex window
+      , "address" .= ("0x" ++ probeName (routeWindowAddress window))
+      , "length" .= size
+      , "sha256" .= digest
+      ]
+
+precheckReceipt :: Archive -> [StockReading] -> BL.ByteString
+precheckReceipt archive readings = encode (object
+  [ "schema" .= (1 :: Int), "scope" .= ("body-b-ordinary-stock-precheck" :: String)
+  , "archive" .= archiveBinding archive, "stock" .= stockFindings readings
+  ]) <> "\n"
+
+checkBodyBStockPre :: FilePath -> FilePath -> FilePath -> IO ()
+checkBodyBStockPre plan manifest path = do
+  reference <- loadStockReference plan manifest
+  (archive, readings) <- checkedStock reference path
+  BL.putStr (precheckReceipt archive readings)
+
+checkBodyBStockPair :: FilePath -> FilePath -> FilePath -> String -> FilePath -> FilePath -> IO ()
+checkBodyBStockPair plan manifest receiptPath acceptedHash prePath postPath = do
+  reference <- loadStockReference plan manifest
+  accepted <- privateRegular "accepted Body B stock precheck receipt" receiptPath 16384
+  checked (require (sha256 accepted == acceptedHash) "stock precheck receipt digest differs from the accepted digest")
+  (pre, readings) <- checkedStock reference prePath
+  checked (require (accepted == BL.toStrict (precheckReceipt pre readings)) "pre archive differs from the accepted stock precheck receipt")
+  (post, _) <- checkedStock reference postPath
   checked (require (origin pre == origin post) "stock archives mix scripted replies with unattested transport provenance")
-  checked (require (finished pre < started post) "stock archives are not distinct, ordered sessions on one host clock")
-  let stockConfig = "c16c5e7ad8b1fadd7109c5f2e1190c68226fcd29472d0169a9d678247f558872"
-      expectedRows = lines (C.unpack expected)
-      rows archive = zipWith entry (watchWindows watch) (ramPayloads (payloads archive))
-      entry w bytes = show (routeWindowIndex w) ++ "\t0x" ++ probeName (routeWindowAddress w)
-        ++ "\t" ++ show (B.length bytes) ++ "\t" ++ sha256 bytes
-  checked (require (length expectedRows == length (watchWindows watch)) "pinned stock manifest window count differs")
-  forM_ [("pre", pre), ("post", post)] $ \(side, archive) -> do
-    checked (require (sha256 (configPayload (payloads archive)) == stockConfig) (side ++ " Body B config window 0 differs from ordinary stock"))
-    forM_ (zip3 (watchWindows watch) expectedRows (rows archive)) $ \(w, wanted, observed) ->
-      checked (require (observed == wanted) (side ++ " stock RAM window differs at 0x" ++ probeName (routeWindowAddress w)))
-  checked (require (payloads pre == payloads post) "pre/post Body B stock bytes differ")
-  forM_ [("pre", pre), ("post", post)] $ \(side, archive) ->
-    putStrLn (side ++ " origin=" ++ show (origin archive) ++ " host-monotonic-ns=" ++ show (started archive) ++ ".." ++ show (finished archive)
-      ++ " journal-sha256=" ++ journalHash archive ++ " outgoing-sha256=" ++ outgoingHash archive)
-  putStrLn ("config-000000\t256\t" ++ stockConfig)
-  mapM_ putStrLn (rows pre)
-  putStrLn "PASS: 19 RAM windows and config window 0 match between archives and pinned ordinary-stock sources; physical session provenance unverified"
+  checked (require (finished pre < started post) "stock archive timestamps are not distinct and ordered")
+  checked (require (archivePayloads pre == archivePayloads post) "pre/post Body B stock bytes differ")
+  BL.putStr (encode (object
+    [ "schema" .= (1 :: Int), "scope" .= ("body-b-stock-restoration-byte-match" :: String)
+    , "precheck_receipt_sha256" .= acceptedHash
+    , "pre" .= archiveBinding pre, "post" .= archiveBinding post, "stock" .= stockFindings readings
+    ]) <> "\n")

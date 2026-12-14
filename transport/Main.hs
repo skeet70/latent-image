@@ -31,7 +31,7 @@ import FujiAF.Ownership
 import FujiAF.StoredGate
 import FujiAF.Routes
 import FujiAF.ReadRam
-import FujiAF.ReadRamArchive (checkBodyBStockPair, readRamPayloads)
+import FujiAF.ReadRamArchive (checkBodyBStockPair, checkBodyBStockPre, readRamPayloads)
 import FujiAF.ReadBulk
 import FujiAF.RamPush
 import FujiAF.KeyPress (HoldMs, Key, KeyPressOutcome(..), keyName, keyPressArguments, keyPressResultLine, runKeyPress)
@@ -50,7 +50,8 @@ import RamPushToggleReviewedPins (reviewedToggleContract)
 data RouteSource = RoutesFixed | RoutesDerived FilePath
 data Operation = Identify | ReadConfig FilePath | EndSetting | ProbeRam | ReadLog | ProbeBootRom | ProbeArea2 | ProbeStraps | ProbeCode | ProbeOwnership | ProbeRoutes RouteSource | DumpRam DumpSegment | ReadMedia | ArmAutoAct DeviceStart | CommitF7 CommitDirection FilePath | ReadRam FilePath (Maybe (Int,Int)) | ProbeSdHost (Maybe (Int,Int)) | ReadBulk Int Int | RamAlloc Int | RamRelink FilePath | RamPush FilePath FilePath | RamFree FilePath | RamUnload FilePath | PressKey Key HoldMs
 data Command = Help | Live Operation (Maybe FilePath) | Rehearse Operation
-  | RehearseRamArchive FilePath FilePath FilePath | CheckBodyBStock FilePath FilePath FilePath FilePath
+  | RehearseRamArchive FilePath FilePath FilePath | CheckBodyBStockPre FilePath FilePath FilePath
+  | CheckBodyBStock FilePath FilePath FilePath String FilePath FilePath
   | DebugFlag DebugFlagStep (Maybe FilePath) | RamSession String PinPolicy Payload (Maybe FilePath)
 
 -- | The guided debug-flag steps, each built from read-config or commit-f7.
@@ -138,7 +139,9 @@ parse ["rehearse","arm-auto-act"] = Just (Rehearse (ArmAutoAct RequirePresent))
 parse ["rehearse","commit-f7-enable",reference] = Just (Rehearse (CommitF7 EnableStoredGate reference))
 parse ["rehearse","commit-f7-restore",reference] = Just (Rehearse (CommitF7 RestoreStoredGate reference))
 parse ["rehearse","read-ram",plan,"--reply-archive",source,directory] = Just (RehearseRamArchive plan source directory)
-parse ["check-body-b-stock-restoration",plan,manifest,pre,post] = Just (CheckBodyBStock plan manifest pre post)
+parse ["check-body-b-stock-pre",plan,manifest,pre] = Just (CheckBodyBStockPre plan manifest pre)
+parse ["check-body-b-stock-restoration",plan,manifest,receipt,digest,pre,post] =
+  Just (CheckBodyBStock plan manifest receipt digest pre post)
 parse ("rehearse":"read-ram":tokens) = case readRamArguments tokens of
   Just (plan,pacing,Nothing) -> Just (Rehearse (ReadRam plan pacing))
   _ -> Nothing
@@ -210,7 +213,7 @@ dispatch Help = putStr $ unlines
   , "arm-auto-act [--wait-for-device] [OUTDIR] the reviewed AUTO_ACT preconditions, arm and readback, first/end boot ticks and bounded witness watch, gate restore and C4; --wait-for-device polls for up to 120 s before the session; end by supply cut"
   , "commit-f7-enable REFERENCE_BIN [OUTDIR] stores adjustment index 0xf7 = 0x01 through the whole-area commit, which also stores 0x80 = 0x22, 0x81 = 0xff and every other cache byte: identity, start windows equal to the private at-rest window-0 capture REFERENCE_BIN outside 0x80/0x81/0xf7 with 0xa2 = 0, state precondition, 0xf7 write, 0x81 = 0xff arm, 0x80 = 0x22 trigger with its reply held up to 33 s, bounded result poll, 0x80 = 0x33 disarm, C4. Afterwards every ordinary-boot USB attach starts ff80 service mode 3 instead of PTP, runs a 41 MB 0xff fill and gives any host the debug RAM write, and a cable at a button-less boot gives mode 3; an ordinary firmware update with its refresh flags set returns 0xf7/0x80/0x81 to 0x00 and is the only reverse route not marked unproved; whether a jig session starts with 0xf7 stored, for verification or restore, is unproved. End by dummy-battery supply cut unless the result says to wait"
   , "commit-f7-restore REFERENCE_BIN [OUTDIR] the same sequence from stored 0xf7 = 0x01, storing 0xf7 = 0x00; stored 0x80 stays 0x22; needs a session to start with 0xf7 stored, which is unproved"
-  , "read-ram PLAN_JSON [--repeat N --interval-ms M] [OUTDIR] read-only RAM watch on a body with 0xf7 already nonzero, in a jig boot or an ordinary boot's ff80 route: identity, config window 0x000000 refused unless 0xf7 != 0, then one 0x200001 function 2 request per plan window (1..248 bytes) for N passes M ms apart (N 1..600, M 100..10000, N * windows <= 2032), C4; no write is sent, so no supply cut is needed"
+  , "read-ram PLAN_JSON [--repeat N --interval-ms M] [OUTDIR] read-only RAM watch on a body with 0xf7 already nonzero, in a jig boot or an ordinary boot's ff80 route: identity, config window 0x000000 refused unless 0xf7 != 0, then one 0x200001 function 2 request per plan window (1..248 bytes) for N passes M ms apart (N 1..600, M 100..10000, N * windows <= 2032), C4; no write is sent. Follow the ending for the booted image."
   , "probe-sd-host [--repeat N --interval-ms M] [OUTDIR] read-only capture of the SD slot's host-controller registers on a body with 0xf7 already nonzero: identity, config window 0x000000 refused unless 0xf7 != 0, then per pass 0xfff50000 +0x00 (32 B), +0x24 (6 B), +0x2c (16 B) and +0x3e (2 B), never the +0x20 data port, for N passes M ms apart (N 1..508, M 100..10000), C4; no write is sent"
   , "read-bulk ADDRESS LENGTH [OUTDIR] read one DRAM window through the stock ff80 bulk path on a body with 0xf7 already nonzero: identity, config window 0x000000 refused unless 0xf7 != 0, one 0x450006 tag-0x80 query, a function 2 read pinning the published source pointer 0x4b2ece00, then one E1 and one bulk IN per 1 MiB chunk, C4; ADDRESS is 0x-hex and 4-byte aligned, LENGTH 0x-hex and a multiple of 64, the window inside [0x00000000,0x20000000) or [0x40000000,0x60000000) with its physical end at most 0x0b3f6e00; no write is sent"
   , "ram-alloc SIZE [OUTDIR]       allocate and peer-prepare an X-M1 RAM workspace; SIZE is a payload's fixed bound, 0x1dc98 (recipe bank, D3 and Classic Chrome), 0x1560 (Classic Chrome), 0x21fc (Classic Chrome with icon) or 0xd20 (USB toggle); retain ram-alloc-state.json"
@@ -227,7 +230,8 @@ dispatch Help = putStr $ unlines
   , "ram-session experiment NAME [OUTDIR] the same sequence for the developer experiment in experiments/NAME, which has no pins: hook-site, layout, entry-offset and old-word checks only; remove it by taking out the battery"
   , "rehearse identify|read-config PLAN_JSON|end-setting|probe-ram|read-log|probe-bootrom|probe-area2|probe-straps|probe-code|probe-ownership|probe-routes fixed|probe-routes derived PLAN_JSON|dump-ram SEGMENT|read-media|arm-auto-act|commit-f7-enable REFERENCE_BIN|commit-f7-restore REFERENCE_BIN|read-ram PLAN_JSON [--repeat N --interval-ms M]|probe-sd-host [--repeat N --interval-ms M]|read-bulk ADDRESS LENGTH|ram-alloc SIZE|ram-push STATE MANIFEST|ram-free STATE|ram-unload STATE|press-key KEY [--hold-ms N]"
   , "rehearse read-ram PLAN_JSON --reply-archive SOURCE OUTDIR replays SOURCE/{config-000000.bin,ram/} through the scripted read-only transport to create a native-format archive"
-  , "check-body-b-stock-restoration PINNED_PLAN PINNED_MANIFEST PRE_ARCHIVE POST_ARCHIVE compares complete ordered archives against 19 ordinary-stock RAM windows and config window 0; offline only"
+  , "check-body-b-stock-pre PINNED_PLAN PINNED_MANIFEST PRE_ARCHIVE checks 19 ordinary-stock RAM windows and config window 0 and emits a precheck receipt; offline only"
+  , "check-body-b-stock-restoration PINNED_PLAN PINNED_MANIFEST PRE_RECEIPT ACCEPTED_SHA256 PRE_ARCHIVE POST_ARCHIVE compares both complete archives and rebinds the precheck to its accepted receipt; offline only"
   , "--help"
   , "OUTDIR must be absolute and must not exist; it is created with mode 0700."
   , "Without OUTDIR a live operation writes to"
@@ -260,7 +264,8 @@ dispatch (RehearseRamArchive plan source directory) = do
   path <- resolveNamed "read-ram-rehearsal" (Just directory)
   createOutput path
   rehearseReadRamArchive watch replies path
-dispatch (CheckBodyBStock plan manifest pre post) = checkBodyBStockPair plan manifest pre post
+dispatch (CheckBodyBStockPre plan manifest pre) = checkBodyBStockPre plan manifest pre
+dispatch (CheckBodyBStock plan manifest receipt digest pre post) = checkBodyBStockPair plan manifest receipt digest pre post
 dispatch (Rehearse (ProbeSdHost pacing)) = sdHostPacedWatch pacing >>= rehearseReadRam
 dispatch (Rehearse (ReadBulk address size)) = either P.reject pure (mkBulkWindow address size) >>= rehearseReadBulk
 dispatch (Rehearse (RamAlloc size)) = rehearseRamAlloc size
@@ -341,7 +346,7 @@ dispatch (Live operation requested) = case operation of
     withOutput operation requested $ \directory -> do
       requests <- runReadRam watch realClock nativeApi directory
       pure ("read-ram: "++show requests++" read requests;passes="++show (pacingPasses (watchPacing watch))
-            ++";no write sent, so the session needs no supply cut")
+            ++";no write sent")
   ProbeSdHost pacing -> do
     watch <- sdHostPacedWatch pacing
     withOutput operation requested $ \directory -> do
