@@ -22,6 +22,7 @@ haskell_toolchain_library(
         "//emulation:__pkg__",
         "//host/firmware:__pkg__",
         "//matching:__pkg__",
+        "//recovery:__pkg__",
         "//replacement/media_permit:__pkg__",
         "//replacement/modal_runtime:__pkg__",
         "//replacement/saclac:__pkg__",

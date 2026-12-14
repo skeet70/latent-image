@@ -212,7 +212,53 @@ haskell_library(
     ],
 )
 
-# The only command that writes a device is `write`, which a person runs with the card in a host reader.
+haskell_library(
+    name = "sd-boot-exact-medium",
+    srcs = ["ExactSdMedium.hs"],
+    ghcopts = ["-Wall", "-Werror", "-O2", "-XGHC2021"],
+    src_strip_prefix = ".",
+    deps = [
+        ":sd-boot-card",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:cryptohash-sha256",
+        "//host:host-support",
+        "//host:unix",
+    ],
+)
+
+haskell_library(
+    name = "sd-boot-exact-device-linux",
+    srcs = ["ExactSdDeviceLinux.hs"],
+    ghcopts = ["-Wall", "-Werror", "-O2", "-XGHC2021"],
+    src_strip_prefix = ".",
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":sd-boot-exact-medium",
+        "//host:base",
+        "//host:bytestring",
+        "//host:directory",
+        "//host:filepath",
+        "//host:host-support",
+        "//host:unix",
+    ],
+)
+
+haskell_test(
+    name = "sd-boot-exact-medium-tests",
+    size = "small",
+    srcs = ["ExactSdMediumTests.hs"],
+    ghcopts = ["-Wall", "-Werror", "-O2", "-XGHC2021"],
+    deps = [
+        ":sd-boot-exact-medium",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:filepath",
+    ],
+)
+
 haskell_binary(
     name = "prepare-sd-boot-card",
     srcs = ["PrepareSdBootCard.hs"],
@@ -225,13 +271,17 @@ haskell_binary(
     ],
     deps = [
         ":sd-boot-card",
+        ":sd-boot-exact-medium",
         "//host:base",
         "//host:bytestring",
         "//host:directory",
         "//host:filepath",
         "//host:host-support",
         "//host:process",
-    ],
+    ] + select({
+        "@platforms//os:linux": [":sd-boot-exact-device-linux"],
+        "//conditions:default": [],
+    }),
 )
 
 haskell_test(

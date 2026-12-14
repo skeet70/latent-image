@@ -1,3 +1,4 @@
+{-# LANGUAGE CPP #-}
 -- | Builds, checks and writes the SD-boot card of `SdBootCard` for one `//recovery:build-sd-ram-image` output.
 module Main (main) where
 
@@ -7,6 +8,10 @@ import qualified Data.ByteString as B
 import Data.List (isPrefixOf, nub, sort)
 import Data.Maybe (fromMaybe)
 import Data.Word (Word64)
+import qualified ExactSdMedium as Exact
+#ifdef linux_HOST_OS
+import qualified ExactSdDeviceLinux as Device
+#endif
 import qualified FujiAF.Host as H
 import SdBootCard
 import System.Directory (canonicalizePath, doesPathExist)
@@ -21,13 +26,24 @@ usage = unlines
   [ "usage: prepare-sd-boot-card image SECTORS FFBOOT FFSYS OUTPUT [FOLDER/NAME=JPEG ...]"
   , "       prepare-sd-boot-card verify CARD_OR_PREFIX FFBOOT_SHA256 FFSYS_SHA256 [FOLDER/NAME=SHA256 ...]"
   , "       prepare-sd-boot-card write BY_ID_DEVICE SECTORS FFBOOT FFBOOT_SHA256 FFSYS FFSYS_SHA256 [FOLDER/NAME=JPEG ...]"
+  , "       prepare-sd-boot-card check-exact-source FFBOOT FFSYS CONFIRMED_SHA256"
+  , "       prepare-sd-boot-card verify-exact-file REGULAR_IMAGE"
+#ifdef linux_HOST_OS
+  , "       prepare-sd-boot-card write-exact BY_ID_DEVICE --confirmed-disposable-card MARK FFBOOT FFSYS CONFIRMED_SHA256"
+  , "       prepare-sd-boot-card verify-exact-reinserted BY_ID_DEVICE --owner-reinserted-card MARK FIRST_RECEIPT ACCEPTED_SHA256"
+#endif
   , ""
   , "image writes the card's written prefix for a card of SECTORS 512-byte sectors to the new file OUTPUT."
   , "verify reads a card image, prefix or read-back and requires exactly ffsys.bin and ffboot.bin with the digests,"
   , "and the listed DCIM files with theirs."
   , "write checks the device /dev/disk/by-id/... resolves to a removable whole /dev/sdX of exactly SECTORS sectors,"
   , "with 512-byte logical blocks and nothing mounted, writes the prefix and zeros its last 2048 sectors through"
-  , "sudo dd, then reads the prefix back and verifies it. Only write touches a device."
+  , "sudo dd, then reads the prefix back and verifies it."
+  , "Exact mode is only for the frozen Body B no-charge boot image. It validates every logical byte, including zeros."
+#ifdef linux_HOST_OS
+  , "write-exact erases the separately approved expendable card and emits its first read-only verification receipt."
+  , "verify-exact-reinserted is read-only. It requires the same owner-identified card, reader and accepted receipt."
+#endif
   , "Each FOLDER/NAME=JPEG puts the file JPEG on the card as DCIM/FOLDER/NAME, a DCF folder (NNNXXXXX) and file"
   , "(XXXXNNNN.JPG); folders and files keep the order given."
   ]
@@ -155,7 +171,31 @@ run ("verify" : card : bootDigest : systemDigest : dcim) = do
   verify bytes bootDigest systemDigest =<< dcimArguments dcim
   putStrLn "PASS card holds ffsys.bin, ffboot.bin and the listed DCIM files only, digests match"
 run ("write" : rest) = write rest
+run ["check-exact-source", boot, system, confirmed] = do
+  digest <- either H.failH pure (Exact.parseDigest confirmed)
+  Exact.printReceipt . Exact.sourceReadback =<< Exact.role2Source digest boot system
+run ["verify-exact-file", file] = Exact.printReceipt =<< Exact.verifyFile Exact.role2Spec file
+#ifdef linux_HOST_OS
+run ["write-exact", byId, "--confirmed-disposable-card", mark, boot, system, confirmed] = do
+  (reader, custody) <- exactCustody byId mark
+  digest <- either H.failH pure (Exact.parseDigest confirmed)
+  source <- Exact.role2Source digest boot system
+  Exact.printReceipt =<< Exact.prepareMedium source custody (Device.writer reader) (Device.reader reader)
+run ["verify-exact-reinserted", byId, "--owner-reinserted-card", mark, receipt, accepted] = do
+  (reader, custody) <- exactCustody byId mark
+  digest <- either H.failH pure (Exact.parseDigest accepted)
+  first <- Exact.loadFirstReceipt digest receipt
+  Exact.printReceipt =<< Exact.verifyReinserted Exact.role2Spec custody first (Device.reader reader)
+#endif
 run _ = H.failH usage
+
+#ifdef linux_HOST_OS
+exactCustody :: FilePath -> String -> IO (Exact.ReaderById, Exact.Custody)
+exactCustody path mark = do
+  reader <- either H.failH pure (Exact.readerById path)
+  card <- either H.failH pure (Exact.cardMark mark)
+  pure (reader, Exact.Custody reader card)
+#endif
 
 main :: IO ()
 main = do
