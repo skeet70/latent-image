@@ -26,7 +26,9 @@ const BASE: u64 = 0xfff5_0000;
 /// The three catalog windows: registers, status/enables, vendor words.
 const WINDOWS: [(u64, u64); 3] = [(BASE, 0x30), (BASE + 0x30, 0x10), (BASE + 0x100, 8)];
 const CLOCK: u64 = 0x2c;
-/// Every register address the host models, at any admitted width.
+const DRAM_ALIAS: u64 = 0x4000_0000;
+const DRAM_APERTURE_BYTES: u64 = 0x2000_0000;
+/// Register bases bound by the run document's provenance.
 pub const REGISTERS: [u32; 29] = {
     const OFFSETS: [u32; 29] = [
         0, 4, 6, 8, 0xa, 0xc, 0xe, 0x10, 0x12, 0x14, 0x16, 0x18, 0x1a, 0x1c, 0x1e, 0x20, 0x24, 0x28, 0x2c, 0x2e,
@@ -48,7 +50,7 @@ fn halfword(offset: u64) -> bool {
 }
 
 fn word(offset: u64) -> bool {
-    matches!(offset, 0 | 12 | 0x20 | 0x24)
+    matches!(offset, 0 | 8 | 12 | 0x10 | 0x20 | 0x24)
 }
 
 fn command_word(command: u8) -> Option<u32> {
@@ -63,6 +65,7 @@ fn command_word(command: u8) -> Option<u32> {
         12 => 0x0cdb_0000,
         13 => 0x0d1a_0000,
         16 => 0x101a_0000,
+        17 => 0x113a_0011,
         18 => 0x123a_0037,
         25 => 0x193a_0027,
         55 => 0x371a_0000,
@@ -218,6 +221,16 @@ enum Completion {
     PioReadSector,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(transparent)]
+pub(crate) struct DmaAddress(pub(crate) u32);
+
+impl DmaAddress {
+    fn bus(self) -> u64 {
+        u64::from(self.0)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Request {
     word: u32,
@@ -234,7 +247,7 @@ struct Request {
     clock: u16,
     quantity: u32,
     cursor: u32,
-    dma_start: u32,
+    dma_start: DmaAddress,
     boundary_wait: bool,
     due: Option<(u64, Completion)>,
 }
@@ -381,13 +394,15 @@ impl SdHost {
         self.contacts.level(self.options.protect)
     }
 
-    fn physical(&self, address: u32, length: u32) -> Result<u64, String> {
-        let address = u64::from(address);
-        let physical = if (0x4000_0000..0x6000_0000).contains(&address) { address & 0x3fff_ffff } else { address };
-        if address & 3 != 0 || !(1..=0x200_0000).contains(&length) || physical + u64::from(length) > self.options.ram_bytes {
+    // The DMA bus owns permission and alias resolution, including the reset ROM overlay at zero.
+    fn validate_dma(&self, address: DmaAddress, length: u32) -> Result<(), String> {
+        let bus = address.bus();
+        let offset = if (DRAM_ALIAS..DRAM_ALIAS + DRAM_APERTURE_BYTES).contains(&bus) { bus - DRAM_ALIAS } else { bus };
+        if bus & 3 != 0 || !(1..=0x200_0000).contains(&length)
+            || offset + u64::from(length) > self.options.ram_bytes.min(DRAM_APERTURE_BYTES) {
             return Err("SD DMA address/quantity exceeds aligned modeled DRAM".into());
         }
-        Ok(physical)
+        Ok(())
     }
 
     fn r1(&self, application: bool) -> u32 {
@@ -423,7 +438,7 @@ impl SdHost {
         let command = (word >> 24 & 0x3f) as u8;
         let application = self.application_pending && command != 55;
         let expected = if application { application_word(command) } else { command_word(command) };
-        let pio = !application && matches!((command, word), (25, 0x193a_0026) | (18, 0x123a_0036));
+        let pio = !application && matches!((command, word), (17, 0x113a_0010) | (18, 0x123a_0036) | (25, 0x193a_0026));
         if expected != Some(word) && !pio {
             let kind = if application { "ACMD" } else { "CMD" };
             return Err(format!("Unsupported SD {kind}{command} word {word:#x}"));
@@ -462,7 +477,7 @@ impl SdHost {
                 next_app = true;
             }
             41 if application => {
-                if self.state != CardState::Idle || argument != 0x4110_0000 {
+                if self.state != CardState::Idle || !matches!(argument, 0x4010_0000 | 0x4110_0000) {
                     return refuse("SDHC ACMD41 requires recovered HCS/OCR request");
                 }
                 response = Response::Short(0xc010_0000);
@@ -537,16 +552,18 @@ impl SdHost {
                 switch[13] = 1;
                 data = Data::Metadata(switch);
             }
-            18 | 25 => {
+            17 | 18 | 25 => {
                 if self.block_length != 512 {
                     return refuse("SD sector transaction before restored512-byte block length");
                 }
                 if command == 25 && self.protected()? {
                     return refuse("SD sector write requires an unprotected declared card");
                 }
-                let count = match self.regs.get(6) {
-                    0 => 65536,
-                    count => u32::from(count),
+                let count = match (command, self.regs.get(6)) {
+                    (17, 1) => 1,
+                    (17, _) => return refuse("SD CMD17 requires one block"),
+                    (_, 0) => 65536,
+                    (_, count) => u32::from(count),
                 };
                 self.card.range(argument, count)?;
                 data = Data::Sectors { first: argument, count, write: command == 25 };
@@ -578,7 +595,7 @@ impl SdHost {
             clock: 0,
             quantity: 0,
             cursor: 0,
-            dma_start: 0,
+            dma_start: DmaAddress(0),
             boundary_wait: false,
             due: None,
         })
@@ -601,18 +618,18 @@ impl SdHost {
         let argument = self.regs.word(8);
         let mut request = self.plan(word, argument)?;
         let data = !matches!(request.data, Data::None);
-        let expected_status = if data { 2 } else { 1 };
-        if data && self.regs.get(0x34) & self.regs.get(0x38) & expected_status == 0
+        if data && self.regs.get(0x34) & 2 == 0
             || self.regs.get(0x30) != 0
             || self.regs.get(0x32) != 0
         {
-            return Err("SD command requires cleared status and enabled completion signal".into());
+            return Err("SD command requires cleared status and enabled completion status".into());
         }
         let quantity = match &request.data {
             Data::None => 0,
             Data::Metadata(bytes) => bytes.len() as u32,
             Data::Sectors { count, .. } => count * SECTOR as u32,
         };
+        let address = DmaAddress(self.regs.word(0));
         if data {
             let sectors = matches!(request.data, Data::Sectors { .. });
             if u32::from(self.regs.get(4) & 0xfff) != if sectors { SECTOR as u32 } else { quantity } {
@@ -621,11 +638,10 @@ impl SdHost {
             if self.regs.get(0x28) & 0x18 != 0 {
                 return Err("SD DMA mode is not the recovered SDMA path".into());
             }
-            let address = self.regs.word(0);
             if request.pio.is_some() {
-                let signals = if request.command == 25 { 0x13 } else { 0x23 };
-                if self.regs.get(0x34) & self.regs.get(0x38) & signals != signals {
-                    return Err("SD PIO requires command/data/directional buffer-ready signals".into());
+                let status = if request.command == 25 { 0x13 } else { 0x23 };
+                if self.regs.get(0x34) & status != status {
+                    return Err("SD PIO requires command/data/directional buffer-ready status".into());
                 }
                 if let Data::Sectors { first, count, write: true } = request.data {
                     self.card
@@ -633,24 +649,24 @@ impl SdHost {
                         .map_err(|_| "SD PIO write exceeds reserved sparse dirty-sector bound".to_owned())?;
                 }
             } else {
-                self.physical(address, quantity)?;
+                self.validate_dma(address, quantity)?;
                 let boundary = 4096u32 << (self.regs.get(4) >> 12 & 7);
-                if quantity > boundary - address % boundary && self.regs.get(0x34) & self.regs.get(0x38) & 8 == 0 {
-                    return Err("SDMA boundary crossing requires enabled DMA interrupt".into());
+                if quantity > boundary - address.0 % boundary && self.regs.get(0x34) & 8 == 0 {
+                    return Err("SDMA boundary crossing requires enabled DMA status".into());
                 }
             }
             if let (Data::Sectors { first, write: true, .. }, None) = (&request.data, &request.pio) {
-                let alignment = if address & 0x4000_0000 != 0 { 7 } else { 31 };
-                if address & alignment != 0 {
+                let alignment = if address.bus() & DRAM_ALIAS != 0 { 7 } else { 31 };
+                if address.0 & alignment != 0 {
                     return Err("SD sector-write address is outside stock SDMA alignment".into());
                 }
-                let source = cx.ram_bytes(self.physical(address, quantity)?, quantity as usize)?;
+                let source = cx.ram_bytes(address.bus(), quantity as usize)?;
                 self.preflight_write(*first, &source)?;
             }
         }
         request.clock = self.clock;
         request.quantity = quantity;
-        request.dma_start = self.regs.word(0);
+        request.dma_start = address;
         self.schedule(cx, &mut request, Completion::Transfer)?;
         self.request = Some(request);
         self.regs.set(12, word as u16);
@@ -715,7 +731,7 @@ impl SdHost {
         if let Some(pio) = request.pio.as_mut() {
             self.response = request.response.bytes();
             pio.state = PioState::BufferReady;
-            if request.command == 18 {
+            if matches!(request.data, Data::Sectors { write: false, .. }) {
                 let mut sector = vec![0; SECTOR];
                 self.card.read_bytes(u64::from(request.argument) * SECTOR as u64, &mut sector)?;
                 pio.buffer = sector;
@@ -728,15 +744,14 @@ impl SdHost {
         let mut end = quantity;
         if quantity != 0 {
             let boundary = 4096u32 << (self.regs.get(4) >> 12 & 7);
-            let address = request.dma_start.wrapping_add(cursor);
-            end = quantity.min(cursor + boundary - address % boundary);
+            let address = DmaAddress(request.dma_start.0 + cursor);
+            end = quantity.min(cursor + boundary - address.0 % boundary);
             let length = end - cursor;
-            let physical = self.physical(address, length)?;
             let mut bytes = vec![0; length as usize];
             let offset = u64::from(Self::sectors_first(&request)) * SECTOR as u64 + u64::from(cursor);
             match &request.data {
                 Data::Sectors { write: true, .. } => {
-                    cx.ram_read(physical, &mut bytes)?;
+                    cx.ram_read(address.bus(), &mut bytes)?;
                     let writes = self.counters.accepted_writes.0.checked_add(1)
                         .ok_or("SD accepted-write count overflow")?;
                     let accepted = self.counters.accepted_write_bytes.0.checked_add(bytes.len() as u64)
@@ -747,16 +762,16 @@ impl SdHost {
                 }
                 Data::Sectors { write: false, .. } => {
                     self.card.read_bytes(offset, &mut bytes)?;
-                    cx.ram_write(physical, &bytes)?;
+                    cx.ram_write(address.bus(), &bytes)?;
                 }
                 Data::Metadata(payload) => {
                     bytes.copy_from_slice(&payload[cursor as usize..end as usize]);
-                    cx.ram_write(physical, &bytes)?;
+                    cx.ram_write(address.bus(), &bytes)?;
                 }
                 Data::None => unreachable!("a quantity implies data"),
             }
             request.cursor = end;
-            self.regs.put_word(0, request.dma_start.wrapping_add(end));
+            self.regs.put_word(0, request.dma_start.0 + end);
             if matches!(request.command, 18 | 25) {
                 self.regs.set(6, (quantity - end).div_ceil(SECTOR as u32) as u16);
             }
@@ -834,20 +849,18 @@ impl SdHost {
         self.signal(cx)
     }
 
-    /// The PIO request of `command` with a ready buffer the owner core has acknowledged.
-    fn ready_pio(&self, cx: &Cx<'_>, command: u8, ready: u16) -> Result<(), String> {
+    fn ready_pio(&self, cx: &Cx<'_>, commands: &[u8], status: u16) -> Result<(), String> {
         let ready_request = self.request.as_ref().is_some_and(|request| {
-            request.command == command && request.pio.as_ref().is_some_and(|pio| pio.state == PioState::BufferReady)
+            commands.contains(&request.command) && request.pio.as_ref().is_some_and(|pio| pio.state == PioState::BufferReady)
         });
-        if !ready_request || cx.cpu != self.options.irq.core || self.regs.get(0x30) & ready != 0 {
-            let direction = if command == 25 { "word" } else { "read" };
-            return Err(format!("SD PIO {direction} requires its ready owner and real buffer-status ACK"));
+        if !ready_request || cx.cpu != self.options.irq.core || self.regs.get(0x30) & status != 0 {
+            return Err("SD PIO access requires its ready owner and real buffer-status ACK".into());
         }
         Ok(())
     }
 
     fn pio_word(&mut self, cx: &mut Cx<'_>, value: u32) -> Result<(), String> {
-        self.ready_pio(cx, 25, 0x10)?;
+        self.ready_pio(cx, &[25], 0x10)?;
         let mut request = self.request.take().ok_or("SD PIO without request")?;
         let result = (|| {
             self.check(&request)?;
@@ -867,7 +880,7 @@ impl SdHost {
     }
 
     fn pio_read_word(&mut self, cx: &mut Cx<'_>) -> Result<u32, String> {
-        self.ready_pio(cx, 18, 0x20)?;
+        self.ready_pio(cx, &[17, 18], 0x20)?;
         let mut request = self.request.take().ok_or("SD PIO without request")?;
         let result = (|| {
             self.check(&request)?;
@@ -904,17 +917,31 @@ impl SdHost {
     }
 
     fn load(&mut self, cx: &mut Cx<'_>, offset: u64, size: u8) -> Result<u32, String> {
+        if size == 1 {
+            return Ok(u32::from(self.regs.get(offset & !1) >> ((offset & 1) * 8) & 0xff));
+        }
         Ok(match offset {
             0x24 => self.present_state()?,
+            0x10 if size == 4 => {
+                let [a, b, c, d, ..] = self.response;
+                u32::from_le_bytes([a, b, c, d])
+            }
             16..32 => u32::from(u16::from_le_bytes([self.response[(offset - 16) as usize], self.response[(offset - 15) as usize]])),
             0x20 => self.pio_read_word(cx)?,
-            0 => self.regs.word(0),
-            12 if size == 4 => self.regs.word(12),
+            0 | 8 | 12 if size == 4 => self.regs.word(offset),
             _ => u32::from(self.regs.get(offset)),
         })
     }
 
     fn store(&mut self, cx: &mut Cx<'_>, offset: u64, size: u8, value: u32) -> Result<(), String> {
+        let (offset, size, value) = if size == 1 {
+            let shift = (offset & 1) * 8;
+            let offset = offset & !1;
+            let other_lane = u32::from(self.regs.get(offset)) & !(0xff << shift);
+            (offset, 2, other_lane | (value << shift))
+        } else {
+            (offset, size, value)
+        };
         if offset == 0x24 || (16..32).contains(&offset) {
             return Err("SD present-state/response registers are read-only".into());
         }
@@ -981,7 +1008,9 @@ impl SdHost {
     }
 
     fn admitted(offset: u64, size: u8) -> bool {
-        size == 2 && halfword(offset) || size == 4 && word(offset)
+        matches!((size, offset), (1, 0x28 | 0x29 | 0x2e | 0x2f))
+            || size == 2 && halfword(offset)
+            || size == 4 && word(offset)
     }
 }
 
@@ -1231,11 +1260,13 @@ mod tests {
             Ok(())
         }
         fn ram_read(&self, address: u64, out: &mut [u8]) -> Result<(), String> {
-            out.copy_from_slice(&self.ram[address as usize..address as usize + out.len()]);
+            let offset = address as usize & !(DRAM_ALIAS as usize);
+            out.copy_from_slice(&self.ram[offset..offset + out.len()]);
             Ok(())
         }
         fn ram_write(&mut self, address: u64, bytes: &[u8]) -> Result<(), String> {
-            self.ram[address as usize..address as usize + bytes.len()].copy_from_slice(bytes);
+            let offset = address as usize & !(DRAM_ALIAS as usize);
+            self.ram[offset..offset + bytes.len()].copy_from_slice(bytes);
             Ok(())
         }
         fn record(&mut self, _: Record) {}
@@ -1332,6 +1363,31 @@ mod tests {
     }
 
     #[test]
+    fn rom_power_and_reset_bytes_preserve_adjacent_lanes() {
+        let mut rig = Rig::new();
+        rig.write(CLOCK, 2, 5).unwrap();
+        rig.write(0x28, 1, 2).unwrap();
+        assert!(rig.write(12, 4, 0).is_err());
+        rig.write(0x29, 1, 15).unwrap();
+        assert_eq!(rig.read(0x28, 1), 2);
+        assert_eq!(rig.read(0x29, 1), 15);
+        rig.write(0x2e, 1, 10).unwrap();
+        rig.write(8, 2, 0x1aa).unwrap();
+        rig.write(12, 4, 0x081a_0000).unwrap();
+        assert!(rig.write(0x2f, 1, 8).is_err());
+        assert_eq!(rig.read(0x24, 4) & 1, 1);
+
+        rig.write(0x2f, 1, 1).unwrap();
+        assert_eq!(rig.read(0x2f, 1), 0);
+        assert_eq!(rig.read(0x2e, 1), 10);
+        assert_eq!(rig.read(0x24, 4), 3 << 16);
+        rig.elapse();
+        assert_eq!(rig.read(0x30, 2), 0);
+        assert_eq!(rig.command(0x081a_0000, 0x1aa), 1);
+        assert_eq!(rig.response(), 0x1aa);
+    }
+
+    #[test]
     fn absent_card_refuses_commands_and_reports_no_presence() {
         let mut rig = Rig::powered();
         rig.levels.set(DETECT, true);
@@ -1363,9 +1419,115 @@ mod tests {
     #[test]
     fn unknown_command_words_and_byte_accesses_refuse() {
         let mut rig = Rig::selected();
-        rig.write(12, 2, 0x10).unwrap();
+        rig.write(12, 2, 0x12).unwrap();
         assert!(rig.write(14, 2, 0x113a).is_err());
-        assert!(rig.write(0x29, 1, 0xf).is_err());
+        assert!(rig.write(0x09, 1, 0).is_err());
+    }
+
+    #[test]
+    fn rom_word_accesses_enumerate_without_signaling_irqs() {
+        let mut rig = Rig::powered();
+        rig.write(0x38, 2, 0).unwrap();
+        for (word, argument, status) in [
+            (0, 0, 1),
+            (0x081a, 0x1aa, 1),
+            (0x371a, 0, 1),
+            (0x2902, 0x4010_0000, 1),
+            (0x0209, 0, 1),
+            (0x031a, 0, 1),
+            (0x071b, u64::from(RCA), 3),
+            (0x101a, 512, 1),
+            (0x371a, u64::from(RCA), 1),
+            (0x061a, 2, 1),
+        ] {
+            rig.write(8, 4, argument).unwrap();
+            rig.write(12, 2, 0).unwrap();
+            rig.write(14, 2, word).unwrap();
+            rig.elapse();
+            assert_eq!(rig.read(0x30, 2), status);
+            match word {
+                0x2902 => assert_eq!(rig.read(0x10, 4), 0xc010_0000),
+                0x031a => assert_eq!(rig.read(0x10, 4) & 0xffff_0000, u64::from(RCA)),
+                _ => (),
+            }
+            rig.write(0x30, 2, status).unwrap();
+        }
+        assert!(rig.board.irqs.is_empty());
+        assert!(rig.write(0x10, 4, 0).is_err());
+    }
+
+    #[test]
+    fn rom_single_sector_pio_and_sdma_read_with_status_and_no_irq_signal() {
+        let mut rig = Rig::selected();
+        let sector: [u8; SECTOR] = std::array::from_fn(|i| (i.wrapping_mul(17) ^ (i >> 5)) as u8);
+        let lba = 0x0012_0042;
+        rig.host.card.write_bytes(lba * SECTOR as u64, &sector).unwrap();
+        rig.write(0x38, 2, 0).unwrap();
+        rig.board.irqs.clear();
+        rig.write(4, 2, 512).unwrap();
+        rig.write(8, 4, lba).unwrap();
+        rig.write(12, 2, 0x10).unwrap();
+        rig.write(6, 2, 2).unwrap();
+        assert!(rig.write(14, 2, 0x113a).is_err());
+        rig.write(6, 2, 1).unwrap();
+        rig.write(0x34, 2, 3).unwrap();
+        assert!(rig.write(14, 2, 0x113a).is_err());
+        rig.write(0x34, 2, 0x1fff).unwrap();
+        rig.write(14, 2, 0x113a).unwrap();
+        rig.elapse();
+        assert_eq!(rig.read(0x30, 2), 0x21);
+        rig.write(0x30, 2, 1).unwrap();
+        rig.write(0x30, 2, 0x20).unwrap();
+        for word in sector.chunks_exact(4) {
+            assert_eq!(rig.read(0x20, 4).to_le_bytes()[..4], *word);
+        }
+        rig.elapse();
+        assert_eq!(rig.read(0x30, 2), 2);
+        rig.write(0x30, 2, 2).unwrap();
+        rig.write(0, 4, 0x4000_0e00).unwrap();
+        rig.write(6, 2, 1).unwrap();
+        rig.write(12, 2, 0x11).unwrap();
+        rig.write(14, 2, 0x113a).unwrap();
+        rig.elapse();
+        assert_eq!(rig.read(0x30, 2), 3);
+        assert_eq!(rig.board.ram[0xe00..0x1000], sector);
+        assert!(rig.board.irqs.is_empty());
+    }
+
+    #[test]
+    fn rom_sdma_refuses_out_of_capacity_and_crossing_the_dram_extent() {
+        let mut rig = Rig::selected();
+        rig.write(4, 2, 512).unwrap();
+        rig.write(6, 2, 1).unwrap();
+        rig.write(8, 4, 0x80_0000).unwrap();
+        rig.write(0, 4, DRAM_ALIAS + 0xf_fe00).unwrap();
+        assert!(rig.write(12, 4, 0x113a_0011).is_err());
+        rig.write(8, 4, 1).unwrap();
+        rig.write(0, 4, DRAM_ALIAS + 0xf_ff00).unwrap();
+        assert!(rig.write(12, 4, 0x113a_0011).is_err());
+        rig.write(0, 4, DRAM_ALIAS + 0xf_fe00).unwrap();
+        rig.write(12, 4, 0x113a_0011).unwrap();
+        rig.elapse();
+        assert_eq!(rig.read(0x30, 2), 3);
+    }
+
+    #[test]
+    fn reset_bus_allows_high_dram_dma_without_making_low_rom_writable() {
+        use crate::run::{self, RunDocument, ValidatedUpdate};
+        fujimod_emulator_exr2_board::register_board_builder();
+        fujimod_emulator_models::register();
+        let document = RunDocument::parse(include_bytes!("../data/xm1-150.json")).unwrap();
+        let update = ValidatedUpdate(vec![0xff; document.update_flash_offset + 2048]);
+        let rom = [0xa5; 0x4000];
+        let mut session = run::open(&document, &update, &rom).unwrap();
+        let sd = session.node(&document.sd.0).unwrap();
+        session.board.device_input::<SdHost, _>(sd, |_, cx| cx.ram_write(DRAM_ALIAS, &[1, 2, 3, 4])).unwrap();
+        assert!(session.board.device_input::<SdHost, _>(sd, |_, cx| cx.ram_write(0, &[0; 4])).is_err());
+        let mut word = [0; 4];
+        session.board.read_physical(DRAM_ALIAS, &mut word).unwrap();
+        assert_eq!(word, [1, 2, 3, 4]);
+        session.board.read_physical(0, &mut word).unwrap();
+        assert_eq!(word, [0xa5; 4]);
     }
 
     #[test]
@@ -1523,7 +1685,7 @@ mod tests {
     }
 
     #[test]
-    fn listed_registers_are_exactly_the_readable_addresses() {
+    fn listed_registers_cover_every_readable_register_base() {
         let mut rig = Rig::powered();
         let mut readable = Vec::new();
         for &(base, size) in &WINDOWS {
@@ -1534,10 +1696,11 @@ mod tests {
                     !cx.is_unmodeled()
                 });
                 if admitted {
-                    readable.push(address as u32);
+                    readable.push(address as u32 & !1);
                 }
             }
         }
+        readable.dedup();
         assert_eq!(readable, REGISTERS);
     }
 

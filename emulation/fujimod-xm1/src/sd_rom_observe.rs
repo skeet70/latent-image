@@ -1,0 +1,225 @@
+use crate::bridge::{BootSource, Inputs, load_card, read, sha256, write};
+use crate::machine::{Machine, RunOutcome, TICKS_PER_MS};
+use crate::nand_image::CommittedImage;
+use crate::power_hold::{HOLD, HoldState};
+use crate::provenance::Guest;
+use crate::sd_host::{Backing, DmaAddress};
+use crate::sd_ram_image::ROM_HANDOFF;
+use crate::trace::{Hit, RegisterCapture, SiteRead};
+use fujimod_emulator::board::bus::Transaction;
+use fujimod_emulator::board::observation::{ViewPolicy, WatchKinds, WatchRange};
+use fujimod_emulator_cpu::Register;
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::{ffi::OsString, num::NonZeroUsize, path::Path};
+
+const LIMIT_TICKS: u64 = 2_600 * TICKS_PER_MS;
+const ROM: u64 = 0x8000_0000;
+const FFSYS: u64 = 0xfff0_0004;
+const DRAM: u64 = 0x4000_0000;
+const SD: u64 = 0xfff5_0000;
+const REMAP: u64 = 0xfff9_8008;
+const SECTOR_BYTES: u32 = 512;
+const USAGE: &str = "observe-sd-rom RUN ROM DAT COMMITTED_NAND CARD FFBOOT_BYTES RECEIPT";
+
+const SITES: [(u32, &str); 13] = [
+    (0x158, "mode-1"), (0x1a0, "mode-4"), (0x11bc, "table-address"), (0x11c0, "table-word"),
+    (0x864, "fat-mounted"), (0x8a0, "ffsys-loaded"), (0x8a4, "ffsys-applied"),
+    (0x8d8, "ffboot-open"), (0x938, "nand-loader"), (0x8fc, "ffboot-chunk"),
+    (0x2050, "pio-return"), (0x22a8, "rom-before-remap"), (ROM_HANDOFF & 0x7fff_ffff, "handoff"),
+];
+
+#[derive(Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(transparent)]
+struct Lba(u32);
+
+#[derive(Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+enum ReadPath { Pio, Sdma }
+
+#[derive(Clone, Copy, Serialize)]
+struct ReadStart { lba: Lba, dma_address: Option<DmaAddress>, path: ReadPath, tick: u64 }
+
+#[derive(Serialize)]
+struct ReadRange { first: ReadStart, sectors: u32, last_pio_return_tick: Option<u64> }
+
+impl ReadRange {
+    fn extend(&mut self, next: ReadStart, last_pio_return_tick: Option<u64>) -> bool {
+        if self.first.path != next.path || self.first.lba.0.checked_add(self.sectors) != Some(next.lba.0) {
+            return false;
+        }
+        if let Some(first) = self.first.dma_address && first.0.checked_add(self.sectors * SECTOR_BYTES).map(DmaAddress) != next.dma_address {
+            return false;
+        }
+        self.sectors += 1;
+        self.last_pio_return_tick = last_pio_return_tick;
+        true
+    }
+}
+
+#[derive(Default, Serialize)]
+struct Transfers {
+    other_commands: Vec<(u32, u32, u64)>,
+    completed: Vec<ReadRange>,
+    last_completed: Option<ReadStart>,
+    without_successful_return: Vec<ReadStart>,
+}
+
+fn transfers(transactions: &[Transaction], hits: &[Hit], writes: &[Value]) -> Result<Transfers, String> {
+    let mut returns = hits.iter().filter(|hit| hit.core == 0 && hit.site == "pio-return").peekable();
+    let mut writes = writes.iter().filter(|row| row["source"] == "model-bus-write").peekable();
+    let mut result = Transfers::default();
+    let mut started = Vec::new();
+    let (mut argument, mut mode, mut dma_address) = (None, None, None);
+    for row in transactions.iter().filter(|row| row.operation == "write" && row.accepted && row.cpu == 0) {
+        match (row.address.wrapping_sub(SD), row.size) {
+            (0, 4) => dma_address = Some(DmaAddress(row.value as u32)),
+            (8, 4) => argument = Some(row.value as u32),
+            (12, 2) => mode = Some(row.value as u32),
+            (14, 2) => {
+                let arg = argument.take().ok_or("ROM command without captured argument")?;
+                let word = (row.value as u32) << 16 | mode.take().ok_or("ROM command without captured transfer mode")?;
+                match word {
+                    0x113a_0010 => started.push(ReadStart { lba: Lba(arg), dma_address: None, path: ReadPath::Pio, tick: row.tick }),
+                    0x113a_0011 => started.push(ReadStart { lba: Lba(arg), dma_address: Some(dma_address.take().ok_or("ROM SDMA without captured destination")?), path: ReadPath::Sdma, tick: row.tick }),
+                    _ => result.other_commands.push((word, arg, row.tick)),
+                }
+            }
+            _ => (),
+        }
+    }
+    for (index, &start) in started.iter().enumerate() {
+        let next_tick = started.get(index + 1).map(|row| row.tick).unwrap_or(u64::MAX);
+        let mut last_pio_return_tick = None;
+        let completed = match start.dma_address {
+            Some(address) => writes.next_if(|row| {
+                row["address"].as_u64() == Some(u64::from(address.0))
+                    && row["physical"].as_u64() == u64::from(address.0).checked_sub(DRAM)
+                    && row["size"].as_u64() == Some(u64::from(SECTOR_BYTES))
+            }).is_some(),
+            None => returns.next_if(|hit| (start.tick..next_tick).contains(&hit.tick))
+                .filter(|hit| hit.registers.get("r0").is_some_and(|value| value == "0x0"))
+                .is_some_and(|hit| { last_pio_return_tick = Some(hit.tick); true }),
+        };
+        if completed {
+            if !result.completed.last_mut().is_some_and(|last| last.extend(start, last_pio_return_tick)) {
+                result.completed.push(ReadRange { first: start, sectors: 1, last_pio_return_tick });
+            }
+            result.last_completed = Some(start);
+            continue;
+        }
+        result.without_successful_return.push(start);
+    }
+    if returns.next().is_some() { return Err("ROM sector return without matching command".into()); }
+    if writes.next().is_some() { return Err("ROM DMA write without matching sector command".into()); }
+    Ok(result)
+}
+
+fn digest(machine: &Machine, address: u64, size: usize) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    let mut chunk = [0; 0x8000];
+    let mut done = 0usize;
+    while done < size {
+        let bytes = &mut chunk[..(size - done).min(0x8000)];
+        machine.session.board.read_physical(address + done as u64, bytes)?;
+        hash.update(&*bytes);
+        done += bytes.len();
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+fn site_digest(machine: &Machine, site: &str) -> Result<Option<String>, String> {
+    machine.traces.hits.iter().find(|hit| hit.site == site && hit.core == 0)
+        .and_then(|hit| hit.memory.first()).map(|bytes| crate::ff80::decode_hex(bytes).map(|bytes| sha256(&bytes))).transpose()
+}
+#[derive(Serialize)]
+struct FileRead { completed_chunks: usize, bytes: u64 }
+
+fn file_read(hits: &[Hit]) -> Result<FileRead, String> {
+    let mut result = FileRead { completed_chunks: 0, bytes: 0 };
+    let register = |hit: &Hit, name: &str| hit.registers.get(name).and_then(|value| value.strip_prefix("0x"))
+        .and_then(|value| u64::from_str_radix(value, 16).ok()).ok_or("ROM chunk register is absent");
+    for hit in hits.iter().filter(|hit| hit.core == 0 && hit.site == "ffboot-chunk") {
+        let bytes = register(hit, "r5")?;
+        if register(hit, "r0")? != 0 || register(hit, "r6")? != DRAM + result.bytes || !(1..=0x8000).contains(&bytes) {
+            return Err("ROM failed or repeated a FFBOOT logical chunk".into());
+        }
+        result.bytes += bytes;
+        result.completed_chunks += 1;
+    }
+    Ok(result)
+}
+
+
+pub fn run(args: &[OsString]) -> Result<(), String> {
+    let [scenario, rom, dat, nand, card, length, receipt] = args else { return Err(USAGE.into()); };
+    let length = length.to_str().and_then(|s| s.parse::<NonZeroUsize>().ok()).filter(|n| n.get() <= 32 << 20).ok_or(USAGE)?;
+    let document_bytes = read(Path::new(scenario))?;
+    let retained = load_card(&document_bytes, Path::new(card), Backing::Sparse)?;
+    let boot_rom = read(Path::new(rom))?;
+    let update = read(Path::new(dat))?;
+    let nand_bytes = read(Path::new(nand))?;
+    let identities = json!({"run":sha256(&document_bytes), "rom":sha256(&boot_rom), "dat":sha256(&update),
+        "nand":sha256(&nand_bytes), "card":retained.image});
+    let inputs = Inputs { document_bytes, update, boot_rom, nand: BootSource::FullCommitted(CommittedImage::parse(&nand_bytes)?), card: Some(retained) };
+    let (mut machine, _) = inputs.into_machine()?;
+    let padded_end = length.get().next_multiple_of(SECTOR_BYTES as usize);
+    let sector_base = (padded_end - SECTOR_BYTES as usize) as u64;
+    let dma = WatchRange { start: 0, end: padded_end as u64, kinds: WatchKinds::MODEL_BUS_WRITE };
+    let final_sector = WatchRange { start: sector_base, end: padded_end as u64, kinds: WatchKinds::WRITES };
+    let mut write_watch = machine.session.board.memory_watch_begin_classified(
+        vec![dma, final_sector], 70_000, crate::run::memory_maps(&machine.document)?, ViewPolicy::Observe,
+    )?;
+    let sites = SITES.into_iter().flat_map(|(addr, label)| [addr, addr | 0x8000_0000].map(|pc| (pc, label.into()))).collect();
+    machine.traces.bound_registers(NonZeroUsize::new(20_000).unwrap(), RegisterCapture::General);
+    machine.traces.site_reads = [(0x8a0, [FFSYS, 1024]), (0x22a8, [0, 0x4000])].into_iter()
+        .flat_map(|(addr, read)| [addr, addr | 0x8000_0000].map(|pc| (pc, vec![SiteRead::Absolute(read)]))).collect();
+    machine.traces.arm_primary(&machine.session, sites)?;
+    machine.traces.stop_labels.insert("handoff".into());
+    machine.session.board.transaction_watch_begin(vec![(SD, SD + 16), (HOLD.0, HOLD.0 + 4), (REMAP, REMAP + 4)], 400_000)?;
+    let outcome = machine.run_until(machine.hold_bound(LIMIT_TICKS), Some(LIMIT_TICKS));
+    let handoff = machine.traces.hits.last().filter(|hit| hit.site == "handoff" && hit.core == 0);
+    let reached = outcome == RunOutcome::Stopped && handoff.is_some() && machine.failure.is_none();
+    let handoff = handoff.cloned();
+    let mut vector = false;
+    if reached {
+        machine.traces.remove_sites(&machine.session, &[Guest(ROM_HANDOFF), Guest(ROM_HANDOFF & 0x7fff_ffff)])?;
+        machine.traces.add_sites(&machine.session, [(0, "vector".into())].into())?;
+        machine.traces.stop_labels = ["vector".into()].into();
+        vector = machine.run(4) == RunOutcome::Stopped && machine.traces.hits.last().is_some_and(|hit| hit.site == "vector" && hit.core == 0);
+    }
+    let batch = machine.session.board.transaction_watch_end()?;
+    machine.session.board.memory_watch_end(&mut write_watch)?;
+    let write_watch = write_watch.records.borrow();
+    let writes = write_watch.rows_since(0)?;
+    let final_sector_writes: Vec<_> = writes.iter().filter(|row| row["physical"].as_u64().zip(row["size"].as_u64())
+        .is_some_and(|(address, bytes)| address < final_sector.end && address.saturating_add(bytes) > final_sector.start)).collect();
+    let access_rows = batch.transactions.iter().filter(|row| !row.accepted || row.address == HOLD.0 || row.address == REMAP);
+    let transfers = transfers(&batch.transactions, &machine.traces.hits, writes);
+    let file_read = file_read(&machine.traces.hits);
+    let mode_one_vector = vector && machine.traces.hits.iter().any(|hit| hit.site == "mode-1" && hit.core == 0);
+    let payload = if mode_one_vector {
+        Some([digest(&machine, DRAM, length.get())?, digest(&machine, 0, length.get())?])
+    } else { None };
+    let tail_len = padded_end - length.get();
+    let tail_sha256 = if mode_one_vector { Some(digest(&machine, length.get() as u64, tail_len)?) } else { None };
+    let ffsys = site_digest(&machine, "ffsys-loaded")?;
+    let rom_before_remap = site_digest(&machine, "rom-before-remap")?;
+    let checkpoints: Vec<_> = machine.traces.hits.iter().filter(|hit| !matches!(hit.site.as_str(), "pio-return" | "ffboot-chunk"))
+        .map(|hit| json!({"site":hit.site, "address":hit.address, "core":hit.core, "registers":hit.registers, "tick":hit.tick,
+            "instructions":hit.instructions, "cpsr":hit.cpsr})).collect();
+    let sd = machine.session.node(&machine.document.sd.0)?;
+    let valid = vector && machine.failure.is_none() && batch.omitted == 0 && transfers.is_ok() && write_watch.violation().is_none()
+        && (!mode_one_vector || file_read.as_ref().is_ok_and(|read| read.bytes == length.get() as u64));
+    let report = json!({"schema":1, "inputs":identities, "vector":vector, "handoff":handoff, "instructions":machine.instructions(), "board_ticks":machine.session.board.now(),
+        "failure":machine.failure, "core0_pc":machine.session.board.read_register(0, Register::Pc).ok(), "checkpoints":checkpoints,
+        "ffsys_sha256":ffsys, "hold":HoldState::read(&machine)?, "ffboot_bytes":length.get(), "ffboot_high_then_low_sha256":payload,
+        "ffboot_file_read":file_read, "ffboot_sector_tail":{"bytes":tail_len, "sha256":tail_sha256,
+            "watch":{"records":final_sector_writes, "violation":write_watch.violation()}},
+        "rom_low_sha256_before_remap":rom_before_remap,
+        "rom_sha256_after":digest(&machine, ROM, 0x4000)?, "bus_accesses":access_rows.collect::<Vec<_>>(), "bus_rows_omitted":batch.omitted,
+        "sd_host":machine.session.board.device_save(sd)?, "transfers":transfers});
+    write(Path::new(receipt), &serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?)?;
+    if valid { Ok(()) } else { Err(machine.failure.unwrap_or_else(|| "ROM observation did not reach an unambiguous handoff".into())) }
+}

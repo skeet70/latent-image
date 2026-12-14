@@ -2431,6 +2431,9 @@ fn drive() -> Result<(), String> {
     }
     fujimod_emulator_exr2_board::register_board_builder();
     fujimod_emulator_models::register();
+    if command_args.first().is_some_and(|command| command == "observe-sd-rom") {
+        return fujimod_xm1::sd_rom_observe::run(&command_args[1..]);
+    }
     fujimod_xm1::r4f::admit_substitution_flag();
     let started = Instant::now();
     let arguments = arguments()?;
