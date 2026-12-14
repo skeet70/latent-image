@@ -12120,27 +12120,36 @@
   },
   {
     "id": "E-XM1-COMPOSE176-FIXED-PROBE-NATIVE-150",
-    "claim": "One Compose176 fixed-probe cold native SD run reached the ROM vector at tick {{native_vector_tick}} with {{ffboot_bytes}} bytes matched to both DRAM views. It matched the stock detached shooting frame at tick {{detached_tick}} with SD and NAND unchanged. The host rejected the instruction trace before USB enumeration: {{trace_refusal}}. No vendor reply was obtained.",
-    "scope": "Configured, no-lens X-M1 1.50 FujiMod model with the exact Compose176 SD probe, a synthetic regular-file card and no key. Source order places the two-view immutable-record and publication checks, nonzero counter and clear failure word before the trace refusal. The gate assumes that only core 0 may enter the probe, but the stock loaders call the displaced dispatcher on both cores. The archived stock caller observation is a separate route.",
-    "notes": "The rejected hit, numeric counter and continuous attempt census were not retained. The attempt is not evidence for counter-store ownership, completed vendor readback, task-1 confinement or camera readiness.",
+    "claim": "One cold native SD boot of the Compose176 fixed startup probe on the X-M1 1.50 model returned one {{reply_bytes}}-byte vendor RAM reply. The counter started at {{preload_count}} at the ROM vector and read {{count}} with failure word {{failure}}, matching independent detached and final alias samples. The two loader paths supplied {{core0_calls}} and {{core1_calls}} complete entry, Rust return and stock-resume triples. The fixed lease retained {{attempts}} counter-write attempts by core before cursor {{cursor}} and no access after it.",
+    "scope": "The captured ROM selected mode 1 and matched {{image_bytes}} FFBOOT bytes in both DRAM views at tick {{vector_tick}}. The unchanged synthetic card and configured NAND reached the stock shooting frame at tick {{detached_tick}}, with one enumeration, {{transfers}} transfers, no key and an explicit finish. The selected stock comparison matched {{fifo_rows}} FIFO rows, {{backup_boundaries}} backup boundaries, {{spi_select_rows}} SPI-selection rows, the lens-clear path and the charger-stop latch. SD and NAND were unchanged through finish.",
+    "notes": "Counter attempts are not individual completed stores or store-PC attribution. The result qualifies only this probe and read window in the model, not task-1 confinement, silicon startup, the C1 stops or physical readiness.",
     "camera_state_change": "none",
     "artifacts": [
-      "private-data/scratch/Task1SdArtifact/runs/20261214T091835Z-compose176-native-fixed-probe-readback/result/bridge.stderr"
+      "private-data/scratch/Task1SdArtifact/runs/20261214T095907Z-compose176-native-dual-core-facts/result/direct-sha256.txt",
+      "private-data/scratch/Task1SdArtifact/runs/20261214T095709Z-compose176-native-dual-core-readback/result/readback.json"
     ],
     "facts": [
-      {"name":"firmware_sha256","path":"private-data/scratch/Task1SdArtifact/runs/20261214T092048Z-compose176-native-refusal-observations/result/verdict.json","pointer":["firmware_sha256"],"expected":"c870b7d63115555a71075c58167e1a5ea35b1e9335816d16be4ccae701e3964b"},
-      {"name":"native_vector_tick","path":"private-data/scratch/Task1SdArtifact/runs/20261214T092048Z-compose176-native-refusal-observations/result/verdict.json","pointer":["native_vector_tick"],"expected":19408157},
-      {"name":"ffboot_bytes","path":"private-data/scratch/Task1SdArtifact/runs/20261214T092048Z-compose176-native-refusal-observations/result/verdict.json","pointer":["ffboot_bytes"],"expected":24231488},
-      {"name":"detached_tick","path":"private-data/scratch/Task1SdArtifact/runs/20261214T092048Z-compose176-native-refusal-observations/result/verdict.json","pointer":["detached_tick"],"expected":50608157},
-      {"name":"stock_frame_equal","path":"private-data/scratch/Task1SdArtifact/runs/20261214T092048Z-compose176-native-refusal-observations/result/verdict.json","pointer":["stock_frame_equal"],"expected":true},
-      {"name":"sd_unchanged","path":"private-data/scratch/Task1SdArtifact/runs/20261214T092048Z-compose176-native-refusal-observations/result/verdict.json","pointer":["sd_unchanged"],"expected":true},
-      {"name":"nand_unchanged","path":"private-data/scratch/Task1SdArtifact/runs/20261214T092048Z-compose176-native-refusal-observations/result/verdict.json","pointer":["nand_unchanged"],"expected":true},
-      {"name":"usb_enumeration","path":"private-data/scratch/Task1SdArtifact/runs/20261214T092048Z-compose176-native-refusal-observations/result/verdict.json","pointer":["usb_enumeration"],"expected":false},
-      {"name":"vendor_reply","path":"private-data/scratch/Task1SdArtifact/runs/20261214T092048Z-compose176-native-refusal-observations/result/verdict.json","pointer":["vendor_reply"],"expected":false},
-      {"name":"trace_refusal","path":"private-data/scratch/Task1SdArtifact/runs/20261214T092048Z-compose176-native-refusal-observations/result/verdict.json","pointer":["trace_refusal"],"expected":"fixed probe trace site does not bind its actual core and address"},
-      {"name":"rejected_trace_hit_retained","path":"private-data/scratch/Task1SdArtifact/runs/20261214T092048Z-compose176-native-refusal-observations/result/verdict.json","pointer":["rejected_trace_hit_retained"],"expected":false},
-      {"name":"exact_count_retained","path":"private-data/scratch/Task1SdArtifact/runs/20261214T092048Z-compose176-native-refusal-observations/result/verdict.json","pointer":["exact_count_retained"],"expected":false},
-      {"name":"attempt_count_retained","path":"private-data/scratch/Task1SdArtifact/runs/20261214T092048Z-compose176-native-refusal-observations/result/verdict.json","pointer":["attempt_count_retained"],"expected":false}
+      {"name":"firmware_sha256","path":"private-data/scratch/Task1SdArtifact/runs/20261214T095907Z-compose176-native-dual-core-facts/result/verdict.json","pointer":["firmware_sha256"],"expected":"c870b7d63115555a71075c58167e1a5ea35b1e9335816d16be4ccae701e3964b"},
+      {"name":"native_boots","path":"private-data/scratch/Task1SdArtifact/runs/20261214T095907Z-compose176-native-dual-core-facts/result/verdict.json","pointer":["native_boots"],"expected":1},
+      {"name":"reply_bytes","path":"private-data/scratch/Task1SdArtifact/runs/20261214T095907Z-compose176-native-dual-core-facts/result/verdict.json","pointer":["readback","bytes"],"expected":144},
+      {"name":"count","path":"private-data/scratch/Task1SdArtifact/runs/20261214T095907Z-compose176-native-dual-core-facts/result/verdict.json","pointer":["readback","count"],"expected":6},
+      {"name":"failure","path":"private-data/scratch/Task1SdArtifact/runs/20261214T095907Z-compose176-native-dual-core-facts/result/verdict.json","pointer":["readback","failure"],"expected":0},
+      {"name":"core0_calls","path":"private-data/scratch/Task1SdArtifact/runs/20261214T095907Z-compose176-native-dual-core-facts/result/verdict.json","pointer":["invocations_by_core","0"],"expected":4,"operation":"length"},
+      {"name":"core1_calls","path":"private-data/scratch/Task1SdArtifact/runs/20261214T095907Z-compose176-native-dual-core-facts/result/verdict.json","pointer":["invocations_by_core","1"],"expected":2,"operation":"length"},
+      {"name":"attempts","path":"private-data/scratch/Task1SdArtifact/runs/20261214T095907Z-compose176-native-dual-core-facts/result/verdict.json","pointer":["attempts_by_core"],"expected":[4,2]},
+      {"name":"cursor","path":"private-data/scratch/Task1SdArtifact/runs/20261214T095907Z-compose176-native-dual-core-facts/result/verdict.json","pointer":["cursor"],"expected":6},
+      {"name":"rows_after_cursor","path":"private-data/scratch/Task1SdArtifact/runs/20261214T095907Z-compose176-native-dual-core-facts/result/verdict.json","pointer":["rows_after_cursor"],"expected":0},
+      {"name":"image_bytes","path":"private-data/scratch/Task1SdArtifact/runs/20261214T095907Z-compose176-native-dual-core-facts/result/verdict.json","pointer":["ffboot_bytes"],"expected":24231488},
+      {"name":"vector_tick","path":"private-data/scratch/Task1SdArtifact/runs/20261214T095907Z-compose176-native-dual-core-facts/result/verdict.json","pointer":["vector_tick"],"expected":19408157},
+      {"name":"detached_tick","path":"private-data/scratch/Task1SdArtifact/runs/20261214T095907Z-compose176-native-dual-core-facts/result/verdict.json","pointer":["detached_tick"],"expected":50608157},
+      {"name":"transfers","path":"private-data/scratch/Task1SdArtifact/runs/20261214T095907Z-compose176-native-dual-core-facts/result/verdict.json","pointer":["transfers"],"expected":16},
+      {"name":"fifo_rows","path":"private-data/scratch/Task1SdArtifact/runs/20261214T095907Z-compose176-native-dual-core-facts/result/verdict.json","pointer":["comparison","detached_fifo_rows"],"expected":739},
+      {"name":"backup_boundaries","path":"private-data/scratch/Task1SdArtifact/runs/20261214T095907Z-compose176-native-dual-core-facts/result/verdict.json","pointer":["comparison","backup_boundaries"],"expected":9},
+      {"name":"spi_select_rows","path":"private-data/scratch/Task1SdArtifact/runs/20261214T095907Z-compose176-native-dual-core-facts/result/verdict.json","pointer":["comparison","spi_select_rows"],"expected":25472},
+      {"name":"media_sd","path":"private-data/scratch/Task1SdArtifact/runs/20261214T095907Z-compose176-native-dual-core-facts/result/verdict.json","pointer":["comparison","sd_unchanged"],"expected":true},
+      {"name":"media_nand","path":"private-data/scratch/Task1SdArtifact/runs/20261214T095907Z-compose176-native-dual-core-facts/result/verdict.json","pointer":["comparison","nand_unchanged"],"expected":true},
+      {"name":"readback_hash","path":"private-data/scratch/Task1SdArtifact/runs/20261214T095907Z-compose176-native-dual-core-facts/result/verdict.json","pointer":["readback","sha256"],"expected":"872e9e1d63b9f0044229edff59cff2c415c2d526077fedf578180391c8f8d947"},
+      {"name":"preload_count","path":"private-data/scratch/Task1SdArtifact/runs/20261214T083728Z-compose176-fixed-probe-window/result/verdict.json","pointer":["preload","count"],"expected":0}
     ]
   }
 ]
