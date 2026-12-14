@@ -12248,15 +12248,17 @@
   {
     "id": "E-XM1-STARTUP-DISPATCH-NO-CHARGE-COLD-150",
     "claim": "The frozen no-charge dispatcher passed a cold model boot from reset through Finish. Its {{reads}} vendor reads returned {{bytes}} bytes identical to the detached and final snapshots. It retained {{hits}} of {{limit}} trace hits with no refused probe.",
-    "scope": "Original raw-low model document only. Reset pad knowledge was {{pad}} before stock setup. The observer paired {{refusals}} charger return-zero calls and saw {{polls}} done-low path with {{assertions}} asserting commands through Finish. The model medium and selected non-charger detached effects were unchanged. Seven reached stack splices were checked for write range, caller-live preservation, actual depth and nested selectors.",
-    "notes": "The first cold run stopped at the trace budget during USB activation. The qualified retry changed only host observation scope; generic exception and service probes now retain hits only in the matching per-core call interval. This raw-low result does not establish the physical charger or reset-pad condition.",
+    "scope": "Original raw-low model document only. Reset pad knowledge was {{pad}} before stock setup. The observer paired {{refusals}} charger return-zero calls and saw {{polls}} done-low path with {{assertions}} asserting commands through Finish. The model medium and selected non-charger detached effects were unchanged. Seven reached stack splices were checked for write range, caller-live preservation, actual depth and nested selectors. The host archive projection checked {{refusal_projection_cases}} synthetic record cases.",
+    "notes": "The first cold run stopped at the trace budget during USB activation. The retry scoped generic steps to matching per-core call intervals. The six windows contain only image identity and startup lanes, not the refusal pairs. Two stock charger calls also returned zero, then stock stopped the charger. Synthetic same-image replay is refused without boot initialization evidence; no warm restart was exercised. Physical charger state and a powered bound remain unmeasured.",
     "camera_state_change": "none",
     "artifacts": [
       "private-data/scratch/StartupDispatchNoCharge/runs/20261214T124749Z-startup-dispatch-no-charge-cold-original/result/bridge.stderr",
       "private-data/scratch/StartupDispatchNoCharge/runs/20261214T130725Z-startup-dispatch-no-charge-scope-adjudication/result/wire.json",
       "private-data/scratch/StartupDispatchNoCharge/runs/20261214T130511Z-startup-dispatch-no-charge-cold-scope-retry/result/medium-after.txt",
       "private-data/scratch/StartupDispatchNoCharge/runs/20261214T130725Z-startup-dispatch-no-charge-scope-adjudication/result/hit-scope.json",
-      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T130725Z-startup-dispatch-no-charge-scope-adjudication/result/verdict.json"
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T130725Z-startup-dispatch-no-charge-scope-adjudication/result/verdict.json",
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T172150Z-startup-dispatch-refusal-witness-feasibility/result/verdict.json",
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T172150Z-startup-dispatch-refusal-witness-feasibility/result/source-receipts.sha256"
     ],
     "facts": [
       {"name":"firmware_sha256","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T115123Z-startup-dispatch-no-charge-adjudicate/result/no-charge-manifest.json","pointer":["candidate_dat","sha256"],"expected":"5b6138c793c710d672095e0abfa1833eba367007d7c911cbf278aab6bff268a3"},
@@ -12270,7 +12272,10 @@
       {"name":"pad","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T130725Z-startup-dispatch-no-charge-scope-adjudication/result/verdict.json","pointer":["initial_pad"],"expected":"unknown"},
       {"name":"reset_through_finish","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T130725Z-startup-dispatch-no-charge-scope-adjudication/result/verdict.json","pointer":["observed_from_reset_through_finish"],"expected":true},
       {"name":"unchanged_medium","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T130725Z-startup-dispatch-no-charge-scope-adjudication/result/verdict.json","pointer":["model_medium_unchanged"],"expected":true},
-      {"name":"baseline_effects","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T130725Z-startup-dispatch-no-charge-scope-adjudication/result/verdict.json","pointer":["non_charger_detached_effects_equal"],"expected":true}
+      {"name":"baseline_effects","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T130725Z-startup-dispatch-no-charge-scope-adjudication/result/verdict.json","pointer":["non_charger_detached_effects_equal"],"expected":true},
+      {"name":"refusal_witness","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T172150Z-startup-dispatch-refusal-witness-feasibility/result/verdict.json","pointer":["verdict"],"expected":"not-observable-in-frozen-carrier"},
+      {"name":"read_boot_binding","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T172150Z-startup-dispatch-refusal-witness-feasibility/result/verdict.json","pointer":["boot_freshness_from_read"],"expected":false},
+      {"name":"refusal_projection_cases","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T172150Z-startup-dispatch-refusal-witness-feasibility/result/verdict.json","pointer":["synthetic_record_controls"],"operation":"length","expected":11}
     ]
   },
   {

@@ -200,6 +200,12 @@ The 22 windows contain the header, core status, panic/exception and stack sample
 
 This result narrows the emulator gap on #186. No silicon fetch, lamp behavior, cause for either Body B stop, further detect state, or physical session is established.
 
+### 7.3 What the no-charge dispatcher read can establish
+
+The frozen role-2 dispatcher returns 928 bytes in one six-window read: immutable image identity and startup lanes A/B. Those windows end at the linked body boundary. The charger leaf writes no record. The independent emulator observer sees the two refusal returns at `0x6b6430` and `0x6b6234`; neither is on the wire. In the native stock control, both callers also return zero, after two charger programs and before the stock stop clears the modeled latch. A return marker or an idle check cannot distinguish these outcomes.
+
+The four C1 refusal rows in §7.2 show the record shape, not a witness for role 2. A separate carrier would require an owned slot, a writer reached only on the refusal path, and initialization before either caller that the read can bind to this boot. A constant image token does not exclude an intact record left over from a warm restart. `E-XM1-STARTUP-DISPATCH-NO-CHARGE-COLD-150` binds the archive check and its synthetic rejection cases. No warm restart was exercised. A read after USB cannot establish charger exclusion during a pre-USB freeze or supply a safe physical power cutoff.
+
 ## 8. Review status
 
 The review of `b2ffe2693` found the builder correct and recommended the first card be F3's image minus the stub and reset literal. That is the stock-only image `ebf77d9e…31f7` with `ffsys.bin` `c393cd3c…c19e`. A narrow re-review of the `ed01a077d` diff (the two production words, the self-check expectation) follows.
