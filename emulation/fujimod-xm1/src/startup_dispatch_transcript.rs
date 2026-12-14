@@ -203,7 +203,14 @@ impl fmt::Display for DecodeError {
 
 impl std::error::Error for DecodeError {}
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageRole { StartupDispatch = 1, NoCharge = 2 }
+
 pub fn decode(expected_identity: &[u8; 32], bytes: Option<&Wire>) -> Result<Transcript, DecodeError> {
+    decode_for_role(ImageRole::StartupDispatch, expected_identity, bytes)
+}
+
+pub fn decode_for_role(role: ImageRole, expected_identity: &[u8; 32], bytes: Option<&Wire>) -> Result<Transcript, DecodeError> {
     let Some(bytes) = bytes else {
         return Ok(Transcript::Missing);
     };
@@ -211,7 +218,7 @@ pub fn decode(expected_identity: &[u8; 32], bytes: Option<&Wire>) -> Result<Tran
     if identity != expected_identity
         || &identity[..8] != b"XM1SDDSP"
         || word(identity, 8) != 1
-        || word(identity, 12) != 1
+        || word(identity, 12) != role as u32
         || all_zero(&identity[16..])
     {
         return Err(DecodeError::Identity);
@@ -417,7 +424,7 @@ impl<'a> LaneDecoder<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::{DecodeError, Kind, Lane, LaneCompletion, Loss, Outcome, Outstanding, TaskId, Transcript, Wire, decode};
+    use super::{DecodeError, ImageRole, Kind, Lane, LaneCompletion, Loss, Outcome, Outstanding, TaskId, Transcript, Wire, decode, decode_for_role};
 
     const IDENTITY: [u8; 32] = *b"XM1SDDSP\x01\x00\x00\x00\x01\x00\x00\x00\xb1\x2d\x45\xd8\xdd\xeb\x22\x56\x6e\xdb\xa8\x46\x97\x3c\x59\xbd";
     const A: [[u32; 5]; 18] = [
@@ -614,5 +621,15 @@ mod tests {
         wire[16..32].fill(0);
         let matching_manifest = wire[..32].try_into().unwrap();
         assert_eq!(decode(&matching_manifest, Some(&wire)), Err(DecodeError::Identity));
+    }
+
+    #[test]
+    fn the_no_charge_role_has_a_separate_wire_identity() {
+        let mut wire = fixture(&A, &B);
+        assert_eq!(decode_for_role(ImageRole::NoCharge, &IDENTITY, Some(&wire)), Err(DecodeError::Identity));
+        put(&mut wire, 12, 2);
+        let new_identity = wire[..32].try_into().unwrap();
+        assert_eq!(decode(&new_identity, Some(&wire)), Err(DecodeError::Identity));
+        assert!(decode_for_role(ImageRole::NoCharge, &new_identity, Some(&wire)).unwrap().is_full_mode1());
     }
 }

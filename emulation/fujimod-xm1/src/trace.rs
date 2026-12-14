@@ -123,6 +123,12 @@ impl StackRead {
     pub(crate) fn fixed_result(&self) -> Option<&Result<FixedStackSample, String>> {
         if let StackReadSample::FixedSp { result } = &self.0 { Some(result) } else { None }
     }
+
+    pub(crate) fn register_word(&self, base: u8, displacement: i32) -> Option<u32> {
+        let StackReadSample::Register { register, offset, bytes, .. } = &self.0 else { return None; };
+        if (*register, *offset, bytes.len()) != (base, displacement, 8) { return None; }
+        u32::from_str_radix(bytes, 16).ok().map(u32::swap_bytes)
+    }
 }
 
 #[derive(Clone, Copy, Default, Deserialize)]

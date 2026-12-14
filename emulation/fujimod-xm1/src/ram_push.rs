@@ -20,7 +20,7 @@ use fujimod_xm1::run::{self, NodeName};
 use fujimod_xm1::reset_observation::{ResetObserver, Spec as ResetObservationSpec};
 use fujimod_xm1::sd_ram_image::{RamImage, Substitution};
 use fujimod_xm1::native_sd_application::Gate as NativeSdGate;
-use fujimod_xm1::sd_rom_observe::{RomInputs, observe_vector};
+use fujimod_xm1::sd_rom_observe::RomInputs;
 use fujimod_emulator::board::observation::{MemoryWatch, ViewPolicy, WatchKinds, WatchRange};
 use fujimod_emulator::board::bus::TransactionBatch;
 use fujimod_emulator::board::preservation::{
@@ -50,7 +50,7 @@ use fixed_probe_protocol::Protocol as FixedProbeProtocol;
 
 const USAGE: &str = "Usage: fujimod-xm1-ram-push --run RUN.json --boot-rom ROM --installed-dat DAT \
 (--adjustment-nand NAND [--record-nand NAND] | --committed-nand NAND --fresh-boot [--programmed-settings]) --output DIR --ram-push-checkpoints DIR [--sd-card-image CARD] \
-[--first-start-keys KEYS.json] [--attach-hold-key KEY] [--capture-ram] [--presentation-sites JSON] [--lz-clock-gate] [--lz-withhold-destination 0xADDR] [--fresh-boot [--sd-ram-image FFBOOT | --native-sd-gate GATE.json | --native-c1-gate GATE.json | --native-task1-gate GATE.json | --native-fixed-probe-gate GATE.json | --native-startup-dispatch-gate GATE.json] [--reset-observation SPEC.json] [--stack-observation JSON] [--af-prestate-proof | --prepare-af-reset-cache]]\n";
+[--first-start-keys KEYS.json] [--attach-hold-key KEY] [--capture-ram] [--presentation-sites JSON] [--lz-clock-gate] [--lz-withhold-destination 0xADDR] [--fresh-boot [--sd-ram-image FFBOOT | --native-sd-gate GATE.json | --native-c1-gate GATE.json | --native-task1-gate GATE.json | --native-fixed-probe-gate GATE.json | --native-startup-dispatch-gate GATE.json | --native-startup-dispatch-no-charge-gate GATE.json] [--reset-observation SPEC.json] [--stack-observation JSON] [--af-prestate-proof | --prepare-af-reset-cache]]\n";
 
 /// Engine diagnostics applied before the session's first instruction (`build-support/fujimod-lz-diagnostics.patch`).
 #[derive(Clone, Copy, Default, Serialize)]
@@ -151,13 +151,14 @@ enum NativeGatePath {
     WriterFreeTask1(PathBuf),
     FixedProbe(PathBuf),
     StartupDispatch(PathBuf),
+    StartupDispatchNoCharge(PathBuf),
 }
 
 impl NativeGatePath {
     fn path(&self) -> &Path {
         match self {
             Self::InstallerComparison(path) | Self::FrozenC1(path) | Self::WriterFreeTask1(path)
-            | Self::FixedProbe(path) | Self::StartupDispatch(path) => path,
+            | Self::FixedProbe(path) | Self::StartupDispatch(path) | Self::StartupDispatchNoCharge(path) => path,
         }
     }
 
@@ -168,6 +169,7 @@ impl NativeGatePath {
             Self::WriterFreeTask1(path) => NativeSdGate::read_writer_free_task1(path),
             Self::FixedProbe(path) => NativeSdGate::read_fixed_probe(path),
             Self::StartupDispatch(path) => NativeSdGate::read_startup_dispatch(path),
+            Self::StartupDispatchNoCharge(path) => NativeSdGate::read_startup_dispatch_no_charge(path),
         }
     }
 }
@@ -294,6 +296,7 @@ fn arguments() -> Result<Arguments, String> {
             "--native-task1-gate",
             "--native-fixed-probe-gate",
             "--native-startup-dispatch-gate",
+            "--native-startup-dispatch-no-charge-gate",
         ]
         .contains(&flag.as_str())
         {
@@ -323,6 +326,7 @@ fn arguments() -> Result<Arguments, String> {
         values.remove("--native-task1-gate").map(NativeGatePath::WriterFreeTask1),
         values.remove("--native-fixed-probe-gate").map(NativeGatePath::FixedProbe),
         values.remove("--native-startup-dispatch-gate").map(NativeGatePath::StartupDispatch),
+        values.remove("--native-startup-dispatch-no-charge-gate").map(NativeGatePath::StartupDispatchNoCharge),
     ].into_iter().flatten();
     let native_sd_gate = gates.next();
     if gates.next().is_some() { return Err("native SD gates are mutually exclusive".into()); }
@@ -331,7 +335,7 @@ fn arguments() -> Result<Arguments, String> {
         && stack_observation.is_none() && !lz.clock_gate && lz.withheld_destination.is_none()) {
         return Err("native SD gates need fresh programmed NAND and an SD image without substitutions or held keys".into());
     }
-    if matches!(native_sd_gate, Some(NativeGatePath::FixedProbe(_) | NativeGatePath::StartupDispatch(_)))
+    if matches!(native_sd_gate, Some(NativeGatePath::FixedProbe(_) | NativeGatePath::StartupDispatch(_) | NativeGatePath::StartupDispatchNoCharge(_)))
         && (sites.is_some() || ram_capture == RamCapture::Enabled) {
         return Err("closed native read refuses extra presentation sites and RAM capture".into());
     }
@@ -2725,8 +2729,7 @@ fn drive() -> Result<(), String> {
                 None => FirstStart::Default,
             };
             let attached = if let Some((gate, identities)) = &native_sd {
-                let vector = observe_vector(&mut machine, gate.length(), identities, &arguments.output.join("rom-to-vector.json"))?;
-                let mut watch = gate.begin(&mut machine, vector)?;
+                let mut watch = gate.begin_at_reset(&mut machine, identities, &arguments.output.join("rom-to-vector.json"))?;
                 let mut bridge = Ff80::new(machine, rendezvous);
                 match gate.attach(&mut bridge, &mut watch, &arguments.output, &mut pre_attach) {
                     Ok(attachment) => { native_app = Some(watch); Ok((bridge, attachment)) }
@@ -2847,15 +2850,18 @@ fn drive() -> Result<(), String> {
     result
 }
 
-const DECODE_DISPATCH_USAGE: &str = "Usage: fujimod-xm1-ram-push --decode-startup-dispatch-wire FFBOOT";
+const DECODE_DISPATCH_USAGE: &str = "Usage: fujimod-xm1-ram-push (--decode-startup-dispatch-wire | --decode-startup-dispatch-no-charge-wire) FFBOOT";
 
-fn decode_startup_dispatch_wire(path: &Path) -> Result<(), String> {
-    use fujimod_xm1::startup_dispatch_transcript::{self as transcript, Wire};
+fn decode_startup_dispatch_wire(path: &Path, role: fujimod_xm1::startup_dispatch_transcript::ImageRole) -> Result<(), String> {
+    use fujimod_xm1::startup_dispatch_transcript::{self as transcript, ImageRole, Wire};
     use sha2::{Digest, Sha256};
     use std::io::{Read, Seek, SeekFrom};
 
     const FFBOOT_BYTES: u64 = 24_231_488;
-    const FFBOOT_SHA256: &str = "3b8c5dd49e947d36b8293a20daffa8e8003a6a2d268d63b9bb6c44256c629d82";
+    let ffboot_sha256 = match role {
+        ImageRole::StartupDispatch => "3b8c5dd49e947d36b8293a20daffa8e8003a6a2d268d63b9bb6c44256c629d82",
+        ImageRole::NoCharge => fujimod_xm1::native_sd_application::STARTUP_DISPATCH_NO_CHARGE_FFBOOT_SHA256,
+    };
     let metadata = std::fs::symlink_metadata(path).map_err(|error| error.to_string())?;
     if !metadata.is_file() || metadata.len() != FFBOOT_BYTES {
         return Err("startup-dispatch reader requires the frozen regular FFBOOT image".into());
@@ -2864,7 +2870,7 @@ fn decode_startup_dispatch_wire(path: &Path) -> Result<(), String> {
     let mut hash = Sha256::new();
     let bytes = std::io::copy(&mut Read::by_ref(&mut image).take(FFBOOT_BYTES + 1), &mut hash)
         .map_err(|error| error.to_string())?;
-    if bytes != FFBOOT_BYTES || encode_hex(&hash.finalize()) != FFBOOT_SHA256 {
+    if bytes != FFBOOT_BYTES || encode_hex(&hash.finalize()) != ffboot_sha256 {
         return Err("startup-dispatch FFBOOT digest differs from the frozen artifact".into());
     }
     let mut identity = [0; 32];
@@ -2877,8 +2883,8 @@ fn decode_startup_dispatch_wire(path: &Path) -> Result<(), String> {
     if input.read(&mut [0; 1]).map_err(|error| error.to_string())? != 0 {
         return Err("startup-dispatch wire exceeds the exact six windows".into());
     }
-    let observed = transcript::decode(&identity, Some(&wire)).map_err(|error| error.to_string())?;
-    emit(&json!({"schema":1,"scope":"captured-owned-telemetry","ffboot_sha256":FFBOOT_SHA256,
+    let observed = transcript::decode_for_role(role, &identity, Some(&wire)).map_err(|error| error.to_string())?;
+    emit(&json!({"schema":1,"scope":"captured-owned-telemetry","ffboot_sha256":ffboot_sha256,
         "wire_sha256":sha256(&wire),"identity_sha256":sha256(&identity),"transcript":observed}))?;
     if !observed.is_full_mode1() {
         return Err("startup-dispatch record does not establish a complete loss-free mode-1 transcript".into());
@@ -2890,10 +2896,25 @@ fn run_command() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
     match args.next().as_deref().and_then(|flag| flag.to_str()) {
         Some("--compare-second-filter") => {}
-        Some("--decode-startup-dispatch-wire") => {
+        Some(flag @ ("--decode-startup-dispatch-wire" | "--decode-startup-dispatch-no-charge-wire")) => {
+            use fujimod_xm1::startup_dispatch_transcript::ImageRole;
+            let role = if flag == "--decode-startup-dispatch-wire" { ImageRole::StartupDispatch } else { ImageRole::NoCharge };
             let ffboot = args.next().ok_or(DECODE_DISPATCH_USAGE)?;
             if args.next().is_some() { return Err(DECODE_DISPATCH_USAGE.into()); }
-            return decode_startup_dispatch_wire(Path::new(&ffboot));
+            return decode_startup_dispatch_wire(Path::new(&ffboot), role);
+        }
+        Some("--preflight-startup-dispatch-no-charge") => {
+            let gate = args.next().ok_or("offline no-charge preflight requires the exact gate")?;
+            let gate = NativeSdGate::read_startup_dispatch_no_charge(Path::new(&gate))?;
+            match args.next().as_deref().and_then(|flag| flag.to_str()) {
+                Some("--archive-attempts") if args.next().is_none() => {
+                    let archive = gate.preflight_charger_archive(std::io::stdin().lock())?;
+                    return emit(&json!({"scope":"historical-cpu-store-attempts","archive":archive,"guest_boots":0}));
+                }
+                None => {},
+                _ => return Err("unexpected no-charge preflight input".into()),
+            }
+            return emit(&json!({"scope":"offline-no-charge-gate", "guest_boots":0}));
         }
         _ => return drive(),
     }

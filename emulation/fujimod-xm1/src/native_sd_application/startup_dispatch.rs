@@ -1,10 +1,10 @@
-use super::{Machine, startup_dispatch_trace as trace};
+use super::{Machine, charger_execution as charger, startup_dispatch_trace as trace};
 use crate::bridge::sha256;
 use crate::ff80::encode_hex;
 use crate::modal_memory::FixedMemory;
 use crate::modal_task::ValidatedTaskMemory;
 use crate::provenance::Guest;
-use crate::startup_dispatch_transcript::{self as transcript, Row, Transcript, WINDOWS, Wire};
+use crate::startup_dispatch_transcript::{self as transcript, ImageRole, Row, Transcript, WINDOWS, Wire};
 use fujimod_emulator::board::factory::MemoryMap;
 use fujimod_emulator::board::observation::{MemoryWatch, Records, ViewPolicy, WatchKinds, WatchRange};
 use serde::{Deserialize, Serialize};
@@ -17,16 +17,22 @@ const IMMUTABLE_BYTES: usize = 0x540;
 const RECORD_BYTES: usize = IDENTITY_OFFSET + transcript::WIRE_BYTES;
 const IMMUTABLE_SHA256: &str = "a24016def5cfdc86a9af8a91057d61a5a0867270ae03b6d035981cfee9d589eb";
 const PRELOAD_SHA256: &str = "25a5af90aab34ad4855e550646c28932b3f43646d84a4442e8b42b4bf5e01fd4";
+const NO_CHARGE_IMMUTABLE_SHA256: &str = "7e7b078a1b7c8e0c09ca6de3a561518e0be911c198c180b0bcf034815b0a70f8";
+const NO_CHARGE_PRELOAD_SHA256: &str = "77d4c8ca2f2199642ef72dd387b12e2b2295504913dd5e18832aed15083df313";
 const PUBLICATIONS: [(u32, u32); 5] = [
     (0x69cdf8, 0xea10b588), (0x69ce18, 0xe30b2800), (0x69ce1c, 0xe3402022),
     (0x72b12c, 0xe30a3400), (0x72b130, 0xe34030ac),
 ];
 
-fn snapshot(machine: &Machine, maps: &[MemoryMap]) -> Result<[u8; RECORD_BYTES], String> {
+fn snapshot(machine: &Machine, maps: &[MemoryMap], image: ImageRole) -> Result<[u8; RECORD_BYTES], String> {
     let memory = FixedMemory { session: &machine.session, maps };
     let mut record = [0; RECORD_BYTES];
     memory.read(Guest(BANK_START), &mut record).map_err(|error| format!("SD record view: {error:?}"))?;
-    if sha256(&record[..IMMUTABLE_BYTES]) != IMMUTABLE_SHA256 { return Err("SD immutable record differs".into()); }
+    let expected = match image {
+        ImageRole::StartupDispatch => IMMUTABLE_SHA256,
+        ImageRole::NoCharge => NO_CHARGE_IMMUTABLE_SHA256,
+    };
+    if sha256(&record[..IMMUTABLE_BYTES]) != expected { return Err("SD immutable record differs".into()); }
     for (address, expected) in PUBLICATIONS {
         let mut bytes = [0; 4];
         memory.read(Guest(address), &mut bytes).map_err(|error| format!("SD publication {address:#x}: {error:?}"))?;
@@ -65,7 +71,7 @@ struct Attempts<'a> {
 }
 
 impl<'a> Attempts<'a> {
-    fn compare(lanes: [&[Row]; 2], accesses: &'a [Value]) -> Self {
+    fn compare(lanes: [&[Row]; 2], accesses: impl IntoIterator<Item = &'a Value>) -> Self {
         let lane_base = [WINDOWS[1].0, WINDOWS[4].0];
         let mut last_tick = [0; 2];
         let mut expected = std::array::from_fn::<_, 2, _>(|core| lanes[core].iter().flat_map(move |row| row_writes(lane_base[core], row)));
@@ -108,42 +114,69 @@ fn snapshot_wire(record: &[u8; RECORD_BYTES]) -> &Wire {
     record[IDENTITY_OFFSET..].try_into().unwrap()
 }
 
-fn read_transcript(expected: &[u8; 32], wire: Option<&Wire>) -> Result<Transcript, String> {
-    transcript::decode(expected, wire).map_err(|error| error.to_string())
+fn read_transcript(image: ImageRole, expected: &[u8; 32], wire: Option<&Wire>) -> Result<Transcript, String> {
+    transcript::decode_for_role(image, expected, wire).map_err(|error| error.to_string())
 }
 
 struct Detached { wire: Wire, watch_cursor: usize, trace_cursor: usize }
 
 pub(super) struct Dispatch {
     maps: Vec<MemoryMap>,
+    image: ImageRole,
+    suffix: (u64, u64),
     identity: [u8; 32],
     trace_start: usize,
     detached: Option<Detached>,
 }
 
+#[derive(Deserialize)]
+struct ObservedSpan { physical: u64, size: u64 }
+
+fn dispatcher_row(row: &Value, suffix: (u64, u64)) -> bool {
+    let Ok(span) = ObservedSpan::deserialize(row) else { return true; };
+    let overlaps = |start, end| span.physical < end && start < span.physical.saturating_add(span.size);
+    overlaps(u64::from(BANK_START), u64::from(BANK_END)) || overlaps(suffix.0, suffix.1)
+        || PUBLICATIONS.iter().any(|&(address, _)| overlaps(u64::from(address), u64::from(address) + 4))
+}
+
 impl Dispatch {
-    pub(super) fn begin(machine: &mut Machine, suffix: (u64, u64)) -> Result<(Self, Box<MemoryWatch>), String> {
+    pub(super) fn begin(machine: &mut Machine, suffix: (u64, u64), image: ImageRole) -> Result<(Self, Box<MemoryWatch>), String> {
         let maps = crate::run::memory_maps(&machine.document)?;
-        let preloaded = snapshot(machine, &maps)?;
-        if sha256(&preloaded) != PRELOAD_SHA256 || preloaded[IMMUTABLE_BYTES..].iter().any(|&byte| byte != 0) {
+        let preloaded = snapshot(machine, &maps, image)?;
+        let expected = match image {
+            ImageRole::StartupDispatch => PRELOAD_SHA256,
+            ImageRole::NoCharge => NO_CHARGE_PRELOAD_SHA256,
+        };
+        if sha256(&preloaded) != expected || preloaded[IMMUTABLE_BYTES..].iter().any(|&byte| byte != 0) {
             return Err("SD reserved record differs from the exact preloaded artifact".into());
         }
         let identity = preloaded[IDENTITY_OFFSET..IMMUTABLE_BYTES].try_into().unwrap();
         let writes = |start: u32, end: u32| WatchRange { start: u64::from(start), end: u64::from(end), kinds: WatchKinds::WRITES };
         let mut ranges = vec![writes(BANK_START, BANK_END), WatchRange { start: suffix.0, end: suffix.1, kinds: WatchKinds::ALL }];
         ranges.extend(PUBLICATIONS.map(|(address, _)| writes(address, address + 4)));
-        let lease = machine.session.board.memory_watch_begin_classified(ranges, 4096, maps.clone(), ViewPolicy::Fixed)?;
+        let limit = if image == ImageRole::NoCharge {
+            ranges.extend(charger::watch_ranges());
+            32768
+        } else { 4096 };
+        let lease = machine.session.board.memory_watch_begin_classified(ranges, limit, maps.clone(), ViewPolicy::Fixed)?;
         machine.traces.add_sites(&machine.session, trace::sites())?;
         machine.traces.stop_labels.retain(|label| !label.starts_with("sd-dispatch-"));
         machine.traces.arm_branch_targets(&machine.session, trace::branches(), trace::target_labels())?;
         machine.traces.fixed_stack_reads = Some(trace::stack_reads(maps.clone()));
-        Ok((Self { maps, identity, trace_start: machine.traces.hit_count(), detached: None }, lease))
+        if image == ImageRole::NoCharge {
+            let additions = charger::sites().into_iter().filter(|(pc, _)| !machine.traces.sites.contains_key(pc)).collect();
+            machine.traces.add_sites(&machine.session, additions)?;
+            machine.traces.stop_labels.retain(|label| !label.starts_with("sd-no-charge-"));
+            for (pc, reads) in charger::site_reads() { machine.traces.site_reads.entry(pc).or_insert(reads); }
+            if let Some(samples) = &mut machine.traces.fixed_stack_reads { samples.sites.extend(charger::stack_sites()); }
+        }
+        Ok((Self { maps, image, suffix, identity, trace_start: machine.traces.hit_count(), detached: None }, lease))
     }
 
     pub(super) fn detach(&mut self, machine: &Machine, watch: &MemoryWatch, before: &mut Value) -> Result<(), String> {
-        let record = snapshot(machine, &self.maps);
+        let record = snapshot(machine, &self.maps, self.image);
         let wire = record.as_ref().map(snapshot_wire);
-        let decoded = read_transcript(&self.identity, wire.as_ref().ok().copied());
+        let decoded = read_transcript(self.image, &self.identity, wire.as_ref().ok().copied());
         let hits = machine.traces.hits_from(self.trace_start);
         let audit = decoded.as_ref().ok().map(|decoded| trace::Audit::observe(hits.clone(), decoded));
         let records = watch.records.borrow();
@@ -151,14 +184,22 @@ impl Dispatch {
         let violation = records.violation();
         let accesses = records.rows_since(0);
         let attempts = match (decoded.as_ref(), accesses.as_ref()) {
-            (Ok(Transcript::Present { a, b, .. }), Ok(accesses)) => Some(Attempts::compare([&a.rows, &b.rows], accesses)),
+            (Ok(Transcript::Present { a, b, .. }), Ok(accesses)) => Some(Attempts::compare([&a.rows, &b.rows],
+                accesses.iter().filter(|row| self.image != ImageRole::NoCharge || dispatcher_row(row, self.suffix)))),
             _ => None,
         };
+        let charge = (self.image == ImageRole::NoCharge).then(|| charger::adjudicate(
+            hits.as_ref().copied().unwrap_or_default(), charger::Coverage {
+                rows: accesses.as_ref().copied().unwrap_or_default(),
+                watch_fixed: accesses.is_ok() && hits.is_ok() && violation.is_none(),
+                stack_views_sampled: audit.as_ref().is_some_and(|audit| audit.refusal.is_none()),
+            }));
         let refusal = record.as_ref().err().or(decoded.as_ref().err()).cloned()
             .or_else(|| audit.as_ref().and_then(|audit| audit.refusal.clone()))
             .or_else(|| violation.as_ref().map(|error| format!("SD lease lost coverage: {error}")))
             .or_else(|| accesses.as_ref().err().cloned())
-            .or_else(|| attempts.as_ref().and_then(|attempts| attempts.refusal).map(str::to_owned));
+            .or_else(|| attempts.as_ref().and_then(|attempts| attempts.refusal).map(str::to_owned))
+            .or_else(|| charge.as_ref().filter(|charge| !charge.accepted()).map(|_| "SD charger call or retained stack evidence did not close".to_owned()));
         before["startup_dispatch_before_attach"] = json!({
             "decoded":decoded, "mapped_snapshot":wire.as_ref().map(|wire| encode_hex(*wire)),
             "windows":WINDOWS, "trace":audit,
@@ -166,6 +207,7 @@ impl Dispatch {
             "lease":{"cursor":watch_cursor,"violation":violation,"attempts":attempts,"rows":accesses},
             "refusal":refusal,
         });
+        if let Some(charge) = charge { before["startup_dispatch_before_attach"]["charger_execution"] = json!(charge); }
         if let Some(error) = refusal { return Err(error); }
         self.detached = Some(Detached { wire: *wire.map_err(String::as_str)?, watch_cursor, trace_cursor: machine.traces.hit_count() });
         Ok(())
@@ -174,18 +216,36 @@ impl Dispatch {
     pub(super) fn detached_wire(&self) -> Option<&Wire> { self.detached.as_ref().map(|detached| &detached.wire) }
 
     pub(super) fn finish(&self, machine: &Machine, watch: &MemoryWatch) -> (Value, Option<String>) {
-        let snapshot = snapshot(machine, &self.maps);
+        let snapshot = snapshot(machine, &self.maps, self.image);
         let records = watch.records.borrow();
         let rows = self.detached.as_ref().map(|detached| records.rows_since(detached.watch_cursor));
         let trace = self.detached.as_ref().map(|detached| machine.traces.hits_from(detached.trace_cursor));
         let raw_trace = self.detached.is_none().then(|| machine.traces.hits_from(self.trace_start)
             .map(|hits| hits.iter().filter(|hit| hit.site.starts_with("sd-dispatch-")).collect::<Vec<_>>()));
         let unclosed_lease = self.detached.is_none().then(|| records.rows_since(0));
+        let charge = (self.image == ImageRole::NoCharge).then(|| {
+            let all_rows = records.rows_since(0);
+            let all_hits = machine.traces.hits_from(self.trace_start);
+            charger::adjudicate(all_hits.as_ref().copied().unwrap_or_default(), charger::Coverage {
+                rows: all_rows.as_ref().copied().unwrap_or_default(),
+                watch_fixed: all_rows.is_ok() && all_hits.is_ok() && records.violation().is_none(),
+                stack_views_sampled: self.detached.is_some(),
+            })
+        });
         let final_wire = snapshot.as_ref().map(snapshot_wire);
         let result = (|| {
             let detached = self.detached.as_ref().ok_or("SD dispatcher did not reach the paused boundary")?;
             let wire = final_wire.map_err(String::as_str)?;
-            require_quiet(&records, detached.watch_cursor)?;
+            if self.image == ImageRole::NoCharge {
+                if records.violation().is_some() || records.rows_since(detached.watch_cursor)?.iter().any(|row| dispatcher_row(row, self.suffix)) {
+                    return Err("SD dispatcher memory changed after the detached cursor".into());
+                }
+                if charge.as_ref().is_none_or(|charge| !charge.accepted()) {
+                    return Err("SD charger call or retained stack observation is incomplete at Finish".into());
+                }
+            } else {
+                require_quiet(&records, detached.watch_cursor)?;
+            }
             if machine.traces.hits_from(detached.trace_cursor)?.iter().any(|hit| hit.site.starts_with("sd-dispatch-")) {
                 return Err("SD dispatcher entered after the paused trace cursor".into());
             }
@@ -193,7 +253,7 @@ impl Dispatch {
             Ok::<_, String>(())
         })();
         let refusal = result.err();
-        (json!({
+        let mut report = json!({
             "detached_hex":self.detached_wire().map(|wire| encode_hex(wire)),
             "final_hex":final_wire.as_ref().map(|wire| encode_hex(*wire)),
             "detached_sha256":self.detached_wire().map(|wire| sha256(wire)),
@@ -202,7 +262,9 @@ impl Dispatch {
             "dispatch_hits_after_cursor":trace.map(|hits| hits.map(|hits| hits.iter().filter(|hit| hit.site.starts_with("sd-dispatch-")).collect::<Vec<_>>())),
             "refused_run_trace":raw_trace, "refused_run_accesses":unclosed_lease,
             "refusal":refusal,
-        }), refusal)
+        });
+        if let Some(charge) = charge { report["charger_execution"] = json!(charge); }
+        (report, refusal)
     }
 }
 

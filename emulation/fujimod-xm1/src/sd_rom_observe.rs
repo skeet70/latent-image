@@ -229,6 +229,12 @@ fn vector_edge(machine: &mut Machine) -> Result<bool, String> {
 }
 
 pub fn observe_vector(machine: &mut Machine, length: NonZeroUsize, identities: &RomInputs, receipt: &Path) -> Result<ModeOneVector, String> {
+    observe_vector_with_sink(machine, length, identities, receipt, None)
+}
+
+pub(crate) fn observe_vector_with_sink(machine: &mut Machine, length: NonZeroUsize, identities: &RomInputs,
+    receipt: &Path, sink: Option<&mut crate::native_sd_application::charger_route::Capture>) -> Result<ModeOneVector, String>
+{
     if machine.instructions() != 0 || length.get() > 32 << 20 {
         return Err("native SD observation requires fresh reset and at most 32 MiB of FFBOOT".into());
     }
@@ -236,8 +242,10 @@ pub fn observe_vector(machine: &mut Machine, length: NonZeroUsize, identities: &
     let sector_base = (padded_end - SECTOR_BYTES as usize) as u64;
     let dma = WatchRange { start: 0, end: padded_end as u64, kinds: WatchKinds::MODEL_BUS_WRITE };
     let final_sector = WatchRange { start: sector_base, end: padded_end as u64, kinds: WatchKinds::WRITES };
+    let guard = sink.as_ref().map(|_| crate::native_sd_application::charger_execution::ROM_GUARD);
+    let ranges = [dma, final_sector].into_iter().chain(guard).collect();
     let mut write_watch = machine.session.board.memory_watch_begin_classified(
-        vec![dma, final_sector], 70_000, crate::run::memory_maps(&machine.document)?, ViewPolicy::Observe,
+        ranges, 70_000, crate::run::memory_maps(&machine.document)?, ViewPolicy::Observe,
     )?;
     let sites = SITES.into_iter().flat_map(|(addr, label)| [addr, addr | 0x8000_0000].map(|pc| (pc, label.into()))).collect();
     machine.traces.bound_registers(NonZeroUsize::new(20_000).unwrap(), RegisterCapture::General);
@@ -245,7 +253,13 @@ pub fn observe_vector(machine: &mut Machine, length: NonZeroUsize, identities: &
         .flat_map(|(addr, read)| [addr, addr | 0x8000_0000].map(|pc| (pc, vec![SiteRead::Absolute(read)]))).collect();
     machine.traces.arm_primary(&machine.session, sites)?;
     machine.traces.stop_labels.insert("handoff".into());
-    machine.session.board.transaction_watch_begin(vec![(SD, SD + 16), (HOLD.0, HOLD.0 + 4), (REMAP, REMAP + 4)], 400_000)?;
+    let ranges = vec![(SD, SD + 16), (HOLD.0, HOLD.0 + 4), (REMAP, REMAP + 4)];
+    let mut sink = sink;
+    if let Some(sink) = sink.as_deref_mut() {
+        sink.begin_rom(machine, ranges)?;
+    } else {
+        machine.session.board.transaction_watch_begin(ranges, 400_000)?;
+    }
     let outcome = machine.run_until(machine.hold_bound(LIMIT_TICKS), Some(LIMIT_TICKS));
     let handoff = machine.traces.hits.last().filter(|hit| hit.site == "handoff" && hit.core == 0);
     let reached = outcome == RunOutcome::Stopped && handoff.is_some() && machine.failure.is_none();
@@ -255,10 +269,16 @@ pub fn observe_vector(machine: &mut Machine, length: NonZeroUsize, identities: &
         machine.traces.remove_sites(&machine.session, &[Guest(ROM_HANDOFF), Guest(ROM_HANDOFF & 0x7fff_ffff)])?;
         vector = vector_edge(machine)?;
     }
-    let batch = machine.session.board.transaction_watch_end()?;
+    let batch = match sink {
+        Some(sink) => sink.end_rom(machine)?,
+        None => machine.session.board.transaction_watch_end()?,
+    };
     machine.session.board.memory_watch_end(&mut write_watch)?;
     let write_watch = write_watch.records.borrow();
     let writes = write_watch.rows_since(0)?;
+    let guarded_fetch = guard.and_then(|guard| writes.iter().find(|row| row["source"] == "cpu-fetch"
+        && row["physical"].as_u64().zip(row["size"].as_u64())
+            .is_some_and(|(address, size)| address < guard.end && guard.start < address.saturating_add(size))));
     let final_sector_writes: Vec<_> = writes.iter().filter(|row| row["physical"].as_u64().zip(row["size"].as_u64())
         .is_some_and(|(address, bytes)| address < final_sector.end && address.saturating_add(bytes) > final_sector.start)).collect();
     let access_rows = batch.transactions.iter().filter(|row| !row.accepted || row.address == HOLD.0 || row.address == REMAP);
@@ -281,9 +301,10 @@ pub fn observe_vector(machine: &mut Machine, length: NonZeroUsize, identities: &
     let valid = mode_one_vector && machine.failure.is_none() && batch.omitted == 0
         && transfers.as_ref().is_ok_and(|reads| reads.without_successful_return.is_empty())
         && write_watch.violation().is_none() && held.held && held.power_off_due.is_none()
+        && guarded_fetch.is_none()
         && file_read.as_ref().is_ok_and(|read| read.bytes == length.get() as u64)
         && rom_before_remap.as_deref() == Some(identities.rom.as_str()) && rom_after == identities.rom;
-    let report = json!({"schema":1, "inputs":identities, "vector":vector, "handoff":handoff, "instructions":machine.instructions(), "board_ticks":machine.session.board.now(),
+    let mut report = json!({"schema":1, "inputs":identities, "vector":vector, "handoff":handoff, "instructions":machine.instructions(), "board_ticks":machine.session.board.now(),
         "failure":machine.failure, "core0_pc":machine.session.board.read_register(0, Register::Pc).ok(), "checkpoints":checkpoints,
         "ffsys_sha256":ffsys, "hold":held, "ffboot_bytes":length.get(), "ffboot_high_then_low_sha256":payload,
         "ffboot_file_read":file_read, "ffboot_sector_tail":{"bytes":tail_len, "sha256":tail_sha256,
@@ -291,6 +312,7 @@ pub fn observe_vector(machine: &mut Machine, length: NonZeroUsize, identities: &
         "rom_low_sha256_before_remap":rom_before_remap,
         "rom_sha256_after":rom_after, "bus_accesses":access_rows.collect::<Vec<_>>(), "bus_rows_omitted":batch.omitted,
         "sd_host":machine.session.board.device_save(sd)?, "transfers":transfers});
+    if guard.is_some() { report["charger_code_fetch_before_vector"] = json!(guarded_fetch); }
     write(receipt, &serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?)?;
     if !valid {
         return Err(machine.failure.clone().unwrap_or_else(|| "ROM observation did not reach an unambiguous mode-1 vector".into()));

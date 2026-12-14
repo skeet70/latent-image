@@ -65,7 +65,7 @@ parseAction text
   | not (null text) && ':' `notElem` text = Right (BridgeKey text)
   | otherwise = Left ("bad action " ++ text)
 
-data NativeRoute = InstallerComparison | FrozenC1 | WriterFreeTask1 | FixedProbe | StartupDispatch
+data NativeRoute = InstallerComparison | FrozenC1 | WriterFreeTask1 | FixedProbe | StartupDispatch | StartupDispatchNoCharge
 
 data SdBoot = SwappedImage FilePath | NativeGate NativeRoute FilePath
 
@@ -83,7 +83,7 @@ data Options = Options
 
 usage :: String
 usage = unlines
-  [ "xm1-halt-read-e2e --installed-nand NAND (--sd-ram-image FFBOOT | --native-sd-gate GATE | --native-c1-gate GATE | --native-task1-gate GATE | --native-fixed-probe-gate GATE | --native-startup-dispatch-gate GATE) [--composed-elf ELF --composed-publications JSON]"
+  [ "xm1-halt-read-e2e --installed-nand NAND (--sd-ram-image FFBOOT | --native-sd-gate GATE | --native-c1-gate GATE | --native-task1-gate GATE | --native-fixed-probe-gate GATE | --native-startup-dispatch-gate GATE | --native-startup-dispatch-no-charge-gate GATE) [--composed-elf ELF --composed-publications JSON]"
   , "    --fujimod-run-document RUN --sd-card-image CARD --receipt-output DIR [--plan PLAN] [--firmware DAT] [--fujimod-sdk SDK] ACTION..."
   , "With --fujimod-sdk the bridge is SDK/bin/fujimod-xm1-ram-push instead of the pinned build."
   , "Native gates require stop:attached and no composed image or extra actions. C1 requires its exact 22-window plan; the installer comparison needs 11 windows."
@@ -116,6 +116,7 @@ parseOptions = go (Options Nothing Nothing Nothing Nothing Nothing Nothing Nothi
     go o@Options { optSdBoot = Nothing } ("--native-task1-gate" : v : rest) = go o { optSdBoot = Just (NativeGate WriterFreeTask1 v) } rest
     go o@Options { optSdBoot = Nothing } ("--native-fixed-probe-gate" : v : rest) = go o { optSdBoot = Just (NativeGate FixedProbe v) } rest
     go o@Options { optSdBoot = Nothing } ("--native-startup-dispatch-gate" : v : rest) = go o { optSdBoot = Just (NativeGate StartupDispatch v) } rest
+    go o@Options { optSdBoot = Nothing } ("--native-startup-dispatch-no-charge-gate" : v : rest) = go o { optSdBoot = Just (NativeGate StartupDispatchNoCharge v) } rest
     go o@Options { optDispatchPreflight = False } ("--startup-dispatch-preflight" : rest) = go o { optDispatchPreflight = True } rest
     go o ("--fujimod-run-document" : v : rest) = go o { optRunDocument = Just v } rest
     go o ("--sd-card-image" : v : rest) = go o { optCard = Just v } rest
@@ -369,6 +370,7 @@ run options = do
             WriterFreeTask1 -> ("--native-task1-gate", "emulated X-M1 1.50 writer-free task-1 SD control with one report window")
             FixedProbe -> ("--native-fixed-probe-gate", "emulated X-M1 1.50 frozen current-layout fixed probe with one stock vendor read")
             StartupDispatch -> ("--native-startup-dispatch-gate", "emulated X-M1 1.50 startup dispatcher with one stock vendor session and six high-view reads")
+            StartupDispatchNoCharge -> ("--native-startup-dispatch-no-charge-gate", "emulated X-M1 1.50 startup dispatcher with bounded charger observation and six high-view reads")
       input <- privateInput root flag (Just gate)
       case role of
         FixedProbe -> do
@@ -379,6 +381,10 @@ run options = do
           bytes <- privateRegular "native startup-dispatch gate" input 65536
           require (sha256Hex (sha256 bytes) == "c37f134762999c58c0612e4311c8f648dde3d007c1361b0206fd4c78ebd1ead0")
             "native startup-dispatch gate bytes differ"
+        StartupDispatchNoCharge -> do
+          bytes <- privateRegular "native startup-dispatch no-charge gate" input 65536
+          require (sha256Hex (sha256 bytes) == "885d3f760e097a7076b70e10107a607fe035f4f5b8f24cf191193f6d51a60caf")
+            "native startup-dispatch no-charge gate bytes differ"
         _ -> pure ()
       pure ([flag, input], description)
     Nothing -> ioError (userError "--sd-ram-image or one native SD gate is required")
@@ -395,7 +401,10 @@ run options = do
         (bindComposedImage elfBytes publicationsBytes)
   require (not (null (optActions options))) "at least one ACTION is required"
   let fixedProbe = case optSdBoot options of Just (NativeGate FixedProbe _) -> True; _ -> False
-      startupDispatch = case optSdBoot options of Just (NativeGate StartupDispatch _) -> True; _ -> False
+      startupDispatch = case optSdBoot options of
+        Just (NativeGate StartupDispatch _) -> True
+        Just (NativeGate StartupDispatchNoCharge _) -> True
+        _ -> False
   require (not (optDispatchPreflight options) || startupDispatch) "startup-dispatch preflight requires its native gate"
   windows <- if fixedProbe
     then do
@@ -415,13 +424,13 @@ run options = do
     Just (NativeGate WriterFreeTask1 _) ->
       require (case windows of [RouteWindow 0 0x00aca400 128 _] -> True; _ -> False)
         "native task-1 gate requires one 128-byte window at 0x00aca400"
-    Just (NativeGate StartupDispatch _) -> do
-      path <- maybe (ioError (userError "native startup-dispatch needs its exact six-window plan")) pure planPath
-      bytes <- privateRegular "native startup-dispatch plan" path 4096
-      require (sha256Hex (sha256 bytes) == "bceef875d424cc4e2d39463c7b51cc43e0f381e42120136700b770c6d88e1deb"
-        && map (\window -> (routeWindowAddress window, routeWindowBytes window)) windows == dispatchWindows)
-        "native startup-dispatch needs its exact six-window high-view plan"
     _ -> pure ()
+  when startupDispatch $ do
+    path <- maybe (ioError (userError "native startup-dispatch needs its exact six-window plan")) pure planPath
+    bytes <- privateRegular "native startup-dispatch plan" path 4096
+    require (sha256Hex (sha256 bytes) == "bceef875d424cc4e2d39463c7b51cc43e0f381e42120136700b770c6d88e1deb"
+      && map (\window -> (routeWindowAddress window, routeWindowBytes window)) windows == dispatchWindows)
+      "native startup-dispatch needs its exact six-window high-view plan"
   watch <- if null windows then pure Nothing else either (ioError . userError) (pure . Just) (mkRamWatch windows singlePass)
   require (not (null windows) || null [ () | ReadRam _ <- optActions options ]) "read:LABEL needs --plan"
   receipt <- maybe (ioError (userError "--receipt-output is required")) (pure . resolve root) (optReceipt options)
