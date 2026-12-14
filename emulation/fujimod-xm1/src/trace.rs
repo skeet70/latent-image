@@ -3,6 +3,8 @@
 use crate::provenance::Guest;
 use crate::modal_permit::CoreId;
 use crate::memory_view::{MemoryAddress, MemoryCore, TcmRegister, static_span, tcm_window};
+use crate::modal_memory::FixedMemory;
+use crate::modal_task::ValidatedTaskMemory;
 use crate::modal_trace::{Config as ModalConfig, ModalTrace, Report as ModalReport};
 use fujimod_emulator::board::factory::{Graph, MemoryMap};
 use fujimod_emulator::board::observation::{InstructionPointEvent, InstructionPoints};
@@ -59,6 +61,31 @@ pub struct Hit {
     pub observation: Option<calls::Observation>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct FixedStackFrame { pub sp: Guest, pub bytes: usize }
+
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct FixedStackSample { pub sp: Guest, pub bytes: Box<[u8]> }
+
+pub(crate) struct FixedStackReads {
+    pub maps: Vec<MemoryMap>,
+    pub sites: BTreeMap<u32, [FixedStackFrame; 2]>,
+}
+
+impl FixedStackReads {
+    fn sample(&self, session: &Session, address: u32, core: usize, sp: Guest) -> Option<Result<FixedStackSample, String>> {
+        let frames = self.sites.get(&address)?;
+        Some((|| {
+            let frame = frames.get(core).ok_or("fixed stack read has no frame for this core")?;
+            if frame.sp != sp { return Err(format!("fixed stack read expected SP {:#x}, got {:#x}", frame.sp.0, sp.0)); }
+            let mut bytes = vec![0; frame.bytes].into_boxed_slice();
+            FixedMemory { session, maps: &self.maps }.read(sp, &mut bytes)
+                .map_err(|error| format!("fixed stack backing at {:#x}: {error:?}", sp.0))?;
+            Ok(FixedStackSample { sp, bytes })
+        })())
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum SiteRead {
@@ -69,24 +96,24 @@ pub enum SiteRead {
 }
 
 #[derive(Clone, Debug, Serialize)]
-pub struct StackRead {
-    kind: StackReadKind,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    sp: Option<i32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    register: Option<u8>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    offset: Option<i32>,
-    address: String,
-    bytes: String,
-}
+pub struct StackRead(StackReadSample);
 
 #[derive(Clone, Debug, Serialize)]
-enum StackReadKind {
-    #[serde(rename = "sp")]
-    Sp,
-    #[serde(rename = "register")]
-    Register,
+#[serde(tag = "kind", rename_all = "kebab-case")]
+enum StackReadSample {
+    Sp { sp: i32, address: String, bytes: String },
+    Register { register: u8, offset: i32, address: String, bytes: String },
+    FixedSp { result: Result<FixedStackSample, String> },
+}
+
+impl StackRead {
+    pub(crate) fn fixed(result: Result<FixedStackSample, String>) -> Self {
+        Self(StackReadSample::FixedSp { result })
+    }
+
+    pub(crate) fn fixed_result(&self) -> Option<&Result<FixedStackSample, String>> {
+        if let StackReadSample::FixedSp { result } = &self.0 { Some(result) } else { None }
+    }
 }
 
 #[derive(Clone, Copy, Default, Deserialize)]
@@ -1062,6 +1089,7 @@ pub struct TraceSites {
     released: usize,
     /// Physical ranges each site's hits read at entry, by site address.
     pub site_reads: BTreeMap<u32, Vec<SiteRead>>,
+    pub(crate) fixed_stack_reads: Option<FixedStackReads>,
     pub calls: calls::Calls,
     hit_limit: Option<std::num::NonZeroUsize>,
     /// Hits record r0-r12 rather than r0-r3.
@@ -2023,15 +2051,16 @@ impl TraceSites {
                     let bytes = bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
                     match *read {
                         SiteRead::Absolute(_) => memory.push(bytes),
-                        SiteRead::Stack { sp, .. } => stack_memory.push(StackRead {
-                            kind: StackReadKind::Sp, sp: Some(sp), register: None, offset: None,
-                            address: format!("{resolved:#x}"), bytes,
-                        }),
-                        SiteRead::Register { register, offset, .. } => stack_memory.push(StackRead {
-                            kind: StackReadKind::Register, sp: None, register: Some(register), offset: Some(offset),
-                            address: format!("{resolved:#x}"), bytes,
-                        }),
+                        SiteRead::Stack { sp, .. } => stack_memory.push(StackRead(StackReadSample::Sp {
+                            sp, address: format!("{resolved:#x}"), bytes,
+                        })),
+                        SiteRead::Register { register, offset, .. } => stack_memory.push(StackRead(StackReadSample::Register {
+                            register, offset, address: format!("{resolved:#x}"), bytes,
+                        })),
                     }
+                }
+                if let Some(frame) = self.fixed_stack_reads.as_ref().and_then(|reads| reads.sample(session, address, *core, Guest(sp))) {
+                    stack_memory.push(StackRead::fixed(frame));
                 }
                 self.hits.push(Hit {
                     site,

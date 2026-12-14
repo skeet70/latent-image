@@ -2723,7 +2723,10 @@ fn drive() -> Result<(), String> {
                 match gate.attach(&mut bridge, &mut watch, &arguments.output, &mut pre_attach) {
                     Ok(attachment) => { native_app = Some(watch); Ok((bridge, attachment)) }
                     Err(error) => {
-                        watch.finish(&bridge.machine, &arguments.output, Some(&error))?;
+                        if let Err(cleanup) = watch.finish(&bridge.machine, &arguments.output, Some(&error)) {
+                            if !gate.is_fixed_probe() { return Err(cleanup); }
+                            pre_attach["fixed_probe_cleanup_error"] = json!(cleanup);
+                        }
                         Err(error)
                     }
                 }

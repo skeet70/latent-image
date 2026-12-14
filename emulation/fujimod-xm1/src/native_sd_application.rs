@@ -222,8 +222,8 @@ impl Gate {
         }
         if self.role == Role::FixedProbe {
             before["fixed_probe_retained_safety"] = app.require_detached_effects(machine)?;
-            before["fixed_probe_before_attach"] = app.fixed_probe.as_mut().ok_or("missing fixed-probe state")?
-                .detach(machine, app.memory.as_ref().ok_or("missing fixed-probe lease")?)?;
+            app.fixed_probe.as_mut().ok_or("missing fixed-probe state")?
+                .detach(machine, app.memory.as_ref().ok_or("missing fixed-probe lease")?, before)?;
         }
         match bridge.enumerate_once() {
             Ok(enumeration) => {
@@ -465,7 +465,7 @@ pub struct AppWatch {
 }
 
 impl AppWatch {
-    fn begin(machine: &Machine, vector: ModeOneVector, length: NonZeroUsize, role: Role) -> Result<Self, String> {
+    fn begin(machine: &mut Machine, vector: ModeOneVector, length: NonZeroUsize, role: Role) -> Result<Self, String> {
         let before = card_status(machine)?;
         let media_before = media_state(machine)?;
         let start = length.get();
