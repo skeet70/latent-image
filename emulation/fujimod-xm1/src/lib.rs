@@ -40,6 +40,7 @@ pub mod modal_trace;
 pub mod nand_image;
 pub mod nand_read;
 pub mod native_case;
+pub mod native_sd_application;
 pub mod peer_witness;
 pub mod pc_profile;
 pub mod provenance;

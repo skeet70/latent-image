@@ -19,6 +19,8 @@ use fujimod_xm1::render::{DEFAULT_SETTLE, MAX_SETTLE};
 use fujimod_xm1::run::{self, NodeName};
 use fujimod_xm1::reset_observation::{ResetObserver, Spec as ResetObservationSpec};
 use fujimod_xm1::sd_ram_image::{RamImage, Substitution};
+use fujimod_xm1::native_sd_application::Gate as NativeSdGate;
+use fujimod_xm1::sd_rom_observe::{RomInputs, observe_vector};
 use fujimod_emulator::board::observation::{MemoryWatch, ViewPolicy, WatchKinds, WatchRange};
 use fujimod_emulator::board::bus::TransactionBatch;
 use fujimod_emulator::board::preservation::{
@@ -45,7 +47,7 @@ use std::{
 
 const USAGE: &str = "Usage: fujimod-xm1-ram-push --run RUN.json --boot-rom ROM --installed-dat DAT \
 (--adjustment-nand NAND [--record-nand NAND] | --committed-nand NAND --fresh-boot [--programmed-settings]) --output DIR --ram-push-checkpoints DIR [--sd-card-image CARD] \
-[--first-start-keys KEYS.json] [--attach-hold-key KEY] [--capture-ram] [--presentation-sites JSON] [--lz-clock-gate] [--lz-withhold-destination 0xADDR] [--fresh-boot [--sd-ram-image FFBOOT] [--reset-observation SPEC.json] [--stack-observation JSON] [--af-prestate-proof | --prepare-af-reset-cache]]\n";
+[--first-start-keys KEYS.json] [--attach-hold-key KEY] [--capture-ram] [--presentation-sites JSON] [--lz-clock-gate] [--lz-withhold-destination 0xADDR] [--fresh-boot [--sd-ram-image FFBOOT | --native-sd-gate GATE.json] [--reset-observation SPEC.json] [--stack-observation JSON] [--af-prestate-proof | --prepare-af-reset-cache]]\n";
 
 /// Engine diagnostics applied before the session's first instruction (`build-support/fujimod-lz-diagnostics.patch`).
 #[derive(Clone, Copy, Default, Serialize)]
@@ -153,6 +155,7 @@ struct Arguments {
     reset_observation: Option<PathBuf>,
     /// An `ffboot.bin` swapped in at the ROM handoff (`sd_ram_image`); `--installed-dat` then supplies only the NAND.
     sd_ram_image: Option<PathBuf>,
+    native_sd_gate: Option<PathBuf>,
     attach_hold: Option<RouteKey>,
     fresh_boot: bool,
     /// The committed NAND holds programmed settings, so no first-start screen comes up and attach answers none.
@@ -256,6 +259,7 @@ fn arguments() -> Result<Arguments, String> {
             "--sd-card-image",
             "--reset-observation",
             "--sd-ram-image",
+            "--native-sd-gate",
         ]
         .contains(&flag.as_str())
         {
@@ -279,6 +283,12 @@ fn arguments() -> Result<Arguments, String> {
     }
     let reset_observation = values.remove("--reset-observation");
     let sd_ram_image = values.remove("--sd-ram-image");
+    let native_sd_gate = values.remove("--native-sd-gate");
+    if native_sd_gate.is_some() && !(fresh_boot && programmed_settings && sd_card_image.is_some()
+        && sd_ram_image.is_none() && reset_observation.is_none() && attach_hold.is_none() && !af_reset.active()
+        && stack_observation.is_none() && !lz.clock_gate && lz.withheld_destination.is_none()) {
+        return Err("--native-sd-gate needs fresh programmed NAND and an SD image without substitutions or held keys".into());
+    }
     if (reset_observation.is_some() || af_reset.active() || stack_observation.is_some() || sd_ram_image.is_some()) && !fresh_boot {
         return Err(USAGE.into());
     }
@@ -298,6 +308,7 @@ fn arguments() -> Result<Arguments, String> {
         sd_card_image,
         reset_observation,
         sd_ram_image,
+        native_sd_gate,
         attach_hold,
         fresh_boot,
         programmed_settings,
@@ -348,6 +359,9 @@ fn boot_key(arguments: &Arguments, inputs: &Inputs, adjustment: &[u8], records: 
     }
     if let Some(image) = sd_image {
         procedure["sd_ram_image"] = json!(image.sha256());
+    }
+    if let Some(path) = &arguments.native_sd_gate {
+        procedure["native_sd_gate"] = json!(sha256(&read(path)?));
     }
     let procedure = serde_json::to_vec(&procedure).map_err(|error| error.to_string())?;
     let identity = BootIdentity::new(
@@ -2463,6 +2477,12 @@ fn drive() -> Result<(), String> {
     std::fs::create_dir_all(&arguments.output).map_err(|e| format!("{}: {e}", arguments.output.display()))?;
     let observation = arguments.reset_observation.as_deref().map(|path| ResetObservationSpec::parse(&read(path)?)).transpose()?;
     let sd_image = arguments.sd_ram_image.as_deref().map(RamImage::read).transpose()?;
+    let native_sd = arguments.native_sd_gate.as_deref().map(|path| {
+        let gate = NativeSdGate::read(path)?;
+        gate.admit_input(&inputs)?;
+        let nand = committed_bytes.as_deref().ok_or("native SD gate requires committed NAND")?;
+        Ok::<_, String>((gate, RomInputs::new(&inputs, nand)?))
+    }).transpose()?;
     let key = boot_key(&arguments, &inputs, &adjustment_bytes, record_bytes.as_deref(), committed_bytes.as_deref(), sd_image.as_ref())?;
     let nand_source = if committed_bytes.is_some() { NandSourceKind::FullCommitted } else { NandSourceKind::InitialSeeded };
     let key_seconds = started.elapsed().as_secs_f64();
@@ -2505,6 +2525,7 @@ fn drive() -> Result<(), String> {
     let mut initialized_template = None;
     let mut installed_observation = None;
     let mut substitution = None;
+    let mut native_app = None;
     let (bridge, attachment, checkpoint) = match start.installed {
         Some(_) if observation.is_some() || arguments.af_reset.active() => return Err("reset proofs start from no install checkpoint".into()),
         Some(directory) => {
@@ -2591,8 +2612,21 @@ fn drive() -> Result<(), String> {
                 Some(keys) => FirstStart::Declared(keys),
                 None => FirstStart::Default,
             };
-            let (mut bridge, attachment) = match attach(machine, rendezvous, arguments.attach_hold, first_start,
-                observer.as_mut(), &mut pre_attach) {
+            let attached = if let Some((gate, identities)) = &native_sd {
+                let vector = observe_vector(&mut machine, gate.length(), identities, &arguments.output.join("rom-to-vector.json"))?;
+                let watch = gate.begin(&mut machine, vector)?;
+                let mut bridge = Ff80::new(machine, rendezvous);
+                match gate.attach(&mut bridge, &watch, &arguments.output, &mut pre_attach) {
+                    Ok(attachment) => { native_app = Some(watch); Ok((bridge, attachment)) }
+                    Err(error) => {
+                        watch.finish(&bridge.machine, &arguments.output, Some(&error))?;
+                        Err(error)
+                    }
+                }
+            } else {
+                attach(machine, rendezvous, arguments.attach_hold, first_start, observer.as_mut(), &mut pre_attach)
+            };
+            let (mut bridge, attachment) = match attached {
                 Ok(result) => result,
                 Err(error) => {
                     if !pre_attach.is_null() {
@@ -2616,6 +2650,8 @@ fn drive() -> Result<(), String> {
                 None if arguments.af_reset == AfResetMode::RequireRestored => json!({"key":key.key,"inputs":key.inputs,
                     "key_seconds":key_seconds,"start":start,"boot_seconds":boot_seconds,"saved":false,
                     "reset_prestate":"af-reset-prestate.json"}),
+                None if native_app.is_some() => json!({"key":key.key,"inputs":key.inputs,
+                    "key_seconds":key_seconds,"start":start,"boot_seconds":boot_seconds,"saved":false}),
                 None => {
                     let save_started = Instant::now();
                     let record = json!({"schema": CHECKPOINT_SCHEMA, "key": key.key, "inputs": key.inputs,
@@ -2672,8 +2708,13 @@ fn drive() -> Result<(), String> {
         released_hits: None,
         sd_boot: substitution,
     };
-    server.arm_sites(observation.as_ref().map_or(&BTreeMap::new(), ResetObservationSpec::sites), None)?;
-    server.serve()
+    let sites = native_sd.as_ref().map(|(gate, _)| gate.sites()).or_else(|| observation.as_ref().map(ResetObservationSpec::sites));
+    server.arm_sites(sites.unwrap_or(&BTreeMap::new()), None)?;
+    let result = server.serve();
+    if let Some(watch) = native_app {
+        watch.finish(&server.bridge.machine, &server.output, result.as_ref().err().map(String::as_str))?;
+    }
+    result
 }
 
 fn run_command() -> Result<(), String> {
@@ -4656,6 +4697,7 @@ mod tests {
             sd_card_image: None,
             reset_observation: None,
             sd_ram_image: None,
+            native_sd_gate: None,
             attach_hold: None,
             fresh_boot: false,
             programmed_settings: false,

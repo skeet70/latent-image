@@ -673,9 +673,17 @@ impl Ff80 {
 
     /// Raises the cable level first; enumerates the ff80 device.
     pub fn enumerate(&mut self) -> Result<Enumeration, EnumerationError> {
+        self.enumerate_cable(EnumerationAttempts::Recovery)
+    }
+
+    pub fn enumerate_once(&mut self) -> Result<Enumeration, EnumerationError> {
+        self.enumerate_cable(EnumerationAttempts::Once)
+    }
+
+    fn enumerate_cable(&mut self, attempts: EnumerationAttempts) -> Result<Enumeration, EnumerationError> {
         let cable = self.machine.document.usb_cable.0.clone();
         self.machine.session.logic_input(&cable, true)?;
-        let enumeration = self.enumerate_attached()?;
+        let enumeration = enumerate_port(self, ACTIVATION_TICKS, attempts)?;
         if enumeration.device[8..12] != VENDOR_PRODUCT {
             return Err(EnumerationError {
                 message: format!("unexpected device descriptor {}", encode_hex(&enumeration.device)),
@@ -688,7 +696,7 @@ impl Ff80 {
     /// Standard enumeration of whatever device the guest presents, once the
     /// controller activates within `ACTIVATION_TICKS`.
     pub fn enumerate_attached(&mut self) -> Result<Enumeration, EnumerationError> {
-        enumerate_port(self, ACTIVATION_TICKS)
+        enumerate_port(self, ACTIVATION_TICKS, EnumerationAttempts::Recovery)
     }
 }
 
@@ -798,18 +806,21 @@ impl EnumerationPort for Ff80 {
     }
 }
 
-fn enumerate_port(port: &mut impl EnumerationPort, activation: u64) -> Result<Enumeration, EnumerationError> {
+enum EnumerationAttempts { Once, Recovery }
+
+fn enumerate_port(port: &mut impl EnumerationPort, activation: u64, policy: EnumerationAttempts) -> Result<Enumeration, EnumerationError> {
+    let limit = match policy { EnumerationAttempts::Once => 1, EnumerationAttempts::Recovery => ENUMERATION_ATTEMPTS };
     port.await_activation(activation)?;
     let mut lost_stages = Vec::new();
-    for attempts in 1..=ENUMERATION_ATTEMPTS {
+    for attempts in 1..=limit {
         match enumerate_after_reset(port) {
             Ok((device, configuration)) => return Ok(Enumeration { device, configuration, attempts, lost_stages }),
             Err(AttemptError::Lost(stage)) => lost_stages.push(stage),
             Err(AttemptError::Failed(message)) => return Err(EnumerationError { message, attempts, lost_stages }),
         }
     }
-    let message = format!("each of {ENUMERATION_ATTEMPTS} enumerations lost a control stage: {lost_stages:?}");
-    Err(EnumerationError { message, attempts: ENUMERATION_ATTEMPTS, lost_stages })
+    let message = format!("each of {limit} enumerations lost a control stage: {lost_stages:?}");
+    Err(EnumerationError { message, attempts: limit, lost_stages })
 }
 
 fn enumerate_after_reset(port: &mut impl EnumerationPort) -> Result<(Vec<u8>, Vec<u8>), AttemptError> {
@@ -963,7 +974,7 @@ mod tests {
     #[test]
     fn enumeration_requests_follow_reset_and_set_address_by_board_time() {
         let mut bench = Bench::new();
-        let configuration = enumerate_port(&mut bench, ACTIVATION_TICKS).unwrap().configuration;
+        let configuration = enumerate_port(&mut bench, ACTIVATION_TICKS, EnumerationAttempts::Recovery).unwrap().configuration;
         assert_eq!(configuration, CONFIGURATION);
         assert_eq!(bench.tick_of([0x80, 6, 0, 1, 0, 0, 0, 0]) - bench.resets[0], 600_000);
         assert_eq!(bench.tick_of([0x80, 6, 0, 2, 0, 0, 0, 0]) - bench.tick_of(SET_ADDRESS), 120_000);
@@ -973,7 +984,7 @@ mod tests {
     fn a_lost_status_stage_is_recovered_by_a_bus_reset_and_a_second_enumeration() {
         let mut bench = Bench::new();
         bench.lost_statuses = 1;
-        let enumeration = enumerate_port(&mut bench, ACTIVATION_TICKS).unwrap();
+        let enumeration = enumerate_port(&mut bench, ACTIVATION_TICKS, EnumerationAttempts::Recovery).unwrap();
         assert_eq!((enumeration.attempts, enumeration.configuration.as_slice()), (2, CONFIGURATION.as_slice()));
         assert_eq!(enumeration.lost_stages, [EnumerationStage::SetAddress]);
         assert_eq!(bench.resets.len(), 2);
@@ -985,7 +996,7 @@ mod tests {
     fn three_consecutive_lost_status_stages_fail_enumeration() {
         let mut bench = Bench::new();
         bench.lost_statuses = 3;
-        let error = enumerate_port(&mut bench, ACTIVATION_TICKS).err().unwrap();
+        let error = enumerate_port(&mut bench, ACTIVATION_TICKS, EnumerationAttempts::Recovery).err().unwrap();
         assert_eq!(error.attempts, 3);
         assert_eq!(error.lost_stages, [EnumerationStage::SetAddress; 3]);
         assert_eq!(bench.resets.len(), 3);
@@ -994,10 +1005,21 @@ mod tests {
     }
 
     #[test]
+    fn single_attempt_refuses_a_lost_stage_without_a_second_bus_reset() {
+        let mut bench = Bench::new();
+        bench.lost_statuses = 1;
+        let error = enumerate_port(&mut bench, ACTIVATION_TICKS, EnumerationAttempts::Once).err().unwrap();
+        assert_eq!(error.attempts, 1);
+        assert_eq!(error.lost_stages, [EnumerationStage::SetAddress]);
+        assert_eq!(bench.resets.len(), 1);
+        assert_eq!(bench.sent(SET_ADDRESS), 1);
+    }
+
+    #[test]
     fn an_outstanding_capture_page_ends_enumeration_before_the_first_request() {
         let mut bench = Bench::new();
         bench.drain = true;
-        assert!(enumerate_port(&mut bench, ACTIVATION_TICKS).is_err());
+        assert!(enumerate_port(&mut bench, ACTIVATION_TICKS, EnumerationAttempts::Recovery).is_err());
         assert_eq!(bench.resets.len(), 1);
         assert!(bench.setups.is_empty());
     }

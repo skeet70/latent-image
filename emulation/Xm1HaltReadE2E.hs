@@ -56,8 +56,11 @@ parseAction text
   | not (null text) && ':' `notElem` text = Right (BridgeKey text)
   | otherwise = Left ("bad action " ++ text)
 
+data SdBoot = SwappedImage FilePath | NativeGate FilePath
+
 data Options = Options
-  { optNand, optReceipt, optFirmware, optSdRamImage, optRunDocument, optCard, optPlan :: Maybe FilePath
+  { optNand, optReceipt, optFirmware, optRunDocument, optCard, optPlan :: Maybe FilePath
+  , optSdBoot :: Maybe SdBoot
   , optComposed :: Maybe (FilePath, FilePath)
   , optActions :: [Action]
   , optTraces :: [(Word32, String)]
@@ -68,9 +71,10 @@ data Options = Options
 
 usage :: String
 usage = unlines
-  [ "xm1-halt-read-e2e --installed-nand NAND --sd-ram-image FFBOOT [--composed-elf ELF --composed-publications JSON]"
+  [ "xm1-halt-read-e2e --installed-nand NAND (--sd-ram-image FFBOOT | --native-sd-gate GATE) [--composed-elf ELF --composed-publications JSON]"
   , "    --fujimod-run-document RUN --sd-card-image CARD --receipt-output DIR [--plan PLAN] [--firmware DAT] [--fujimod-sdk SDK] ACTION..."
   , "With --fujimod-sdk the bridge is SDK/bin/fujimod-xm1-ram-push instead of the pinned build."
+  , "The native SD gate requires stop:attached and one 11-window plan; no composed image or extra actions."
   , "Boots FFBOOT's bank fresh from the committed NAND to attach, then runs each ACTION in order: KEY (the bridge's"
   , "stock stimulus), press-key:KEY (press-key's codes over the endpoint transport), idle:N (N board-tick seconds, the"
   , "heap break read after each), stop:LABEL (screen capture, heap break, the --read words and, per --trace site, its"
@@ -89,7 +93,8 @@ parseOptions = go (Options Nothing Nothing Nothing Nothing Nothing Nothing Nothi
     go o ("--installed-nand" : v : rest) = go o { optNand = Just v } rest
     go o ("--receipt-output" : v : rest) = go o { optReceipt = Just v } rest
     go o ("--firmware" : v : rest) = go o { optFirmware = Just v } rest
-    go o ("--sd-ram-image" : v : rest) = go o { optSdRamImage = Just v } rest
+    go o@Options { optSdBoot = Nothing } ("--sd-ram-image" : v : rest) = go o { optSdBoot = Just (SwappedImage v) } rest
+    go o@Options { optSdBoot = Nothing } ("--native-sd-gate" : v : rest) = go o { optSdBoot = Just (NativeGate v) } rest
     go o ("--fujimod-run-document" : v : rest) = go o { optRunDocument = Just v } rest
     go o ("--sd-card-image" : v : rest) = go o { optCard = Just v } rest
     go o ("--plan" : v : rest) = go o { optPlan = Just v } rest
@@ -148,7 +153,17 @@ run options = do
   reexecInSlot policy arguments
   root@(Workspace workspace) <- Runtime.workspace Nothing
   nand <- privateInput root "--installed-nand" (optNand options)
-  sdImage <- privateInput root "--sd-ram-image" (optSdRamImage options)
+  (bootArguments, bootScope) <- case optSdBoot options of
+    Just (SwappedImage image) -> do
+      input <- privateInput root "--sd-ram-image" (Just image)
+      pure (["--sd-ram-image", input], "emulated X-M1 1.50 SD RAM image with its composed bank on the FujiMod RAM-push bridge, one boot: the actions in order with the heap break after each, heap extensions traced from attach, then read-ram over the endpoint transport")
+    Just (NativeGate gate) -> do
+      require (optActions options == [Stop "attached"] && optComposed options == Nothing
+        && null (optTraces options) && null (optReads options) && null (optTraceReads options))
+        "native SD gate requires only stop:attached, with no composed image or additional observation requests"
+      input <- privateInput root "--native-sd-gate" (Just gate)
+      pure (["--native-sd-gate", input], "emulated X-M1 1.50 native SD ROM and detached application with one endpoint read")
+    Nothing -> ioError (userError "--sd-ram-image or --native-sd-gate is required")
   document <- privateInput root "--fujimod-run-document" (optRunDocument options)
   card <- privateInput root "--sd-card-image" (optCard options)
   planPath <- traverse (privateInput root "--plan" . Just) (optPlan options)
@@ -162,6 +177,9 @@ run options = do
         (bindComposedImage elfBytes publicationsBytes)
   require (not (null (optActions options))) "at least one ACTION is required"
   windows <- maybe (pure []) readRoutePlanFile planPath
+  case optSdBoot options of
+    Just (NativeGate _) -> require (length windows == 11) "native SD gate requires one 11-window plan"
+    _ -> pure ()
   watch <- if null windows then pure Nothing else either (ioError . userError) (pure . Just) (mkRamWatch windows singlePass)
   require (not (null windows) || null [ () | ReadRam _ <- optActions options ]) "read:LABEL needs --plan"
   receipt <- maybe (ioError (userError "--receipt-output is required")) (pure . resolve root) (optReceipt options)
@@ -174,14 +192,17 @@ run options = do
         , "--installed-dat", stagedFirmwarePath, "--committed-nand", nand, "--programmed-settings"
         , "--output", receipt </> "bridge"
         , "--ram-push-checkpoints", workspace </> "private-data/emulator-checkpoints/xm1-ram-push-fujimod"
-        , "--fresh-boot", "--sd-ram-image", sdImage ]
-        ++ presentation
+        , "--fresh-boot" ]
+        ++ bootArguments ++ presentation
   let bridge = maybe fujimodRamPushBridge (</> "bin/fujimod-xm1-ram-push") (optSdk options)
   bracket (startEmulator bridge destination bridgeArguments (\_ -> pure (Nothing, ()))) (\(emulator, _, _) -> stopEmulator emulator) $ \(emulator, start, ()) -> do
     putStrLn ("emulator start: " ++ show (bootStart start))
     let heapBreak = hex . littleWord <$> emulatorReadMemory emulator 0x00829a08 4
-    emulatorTraceSitesReading emulator ((0x0072b110, "heap-extend", [StackRead 0 512])
-      : [ (address, label, [ SiteRead from count | (from, count) <- optTraceReads options ]) | (address, label) <- optTraces options ])
+    case optSdBoot options of
+      Just (SwappedImage _) ->
+        emulatorTraceSitesReading emulator ((0x0072b110, "heap-extend", [StackRead 0 512])
+          : [ (address, label, [ SiteRead from count | (from, count) <- optTraceReads options ]) | (address, label) <- optTraces options ])
+      _ -> pure ()
     hitStart <- emulatorTraceHitTotal emulator
     cursor <- newIORef hitStart
     kept <- newIORef []
@@ -271,7 +292,7 @@ run options = do
     duringRead <- if null (optTraces options) || null windows then pure Null else attempt sitesSince
     let record = object
           [ "schema" .= (2 :: Int)
-          , "scope" .= String "emulated X-M1 1.50 SD RAM image with its composed bank on the FujiMod RAM-push bridge, one boot: the actions in order with the heap break after each, heap extensions traced from attach, then read-ram over the endpoint transport"
+          , "scope" .= (bootScope :: String)
           , "emulator_start" .= show (bootStart start), "bridge" .= bridge
           , "run_document" .= document, "sd_card_image" .= card, "plan" .= planPath
           , "break_at_attach" .= breakAtAttach, "steps" .= steps, "heap_extensions" .= extensions, "read_ram" .= readResult

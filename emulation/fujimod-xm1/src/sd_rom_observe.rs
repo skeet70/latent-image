@@ -3,7 +3,7 @@ use crate::machine::{Machine, RunOutcome, TICKS_PER_MS};
 use crate::nand_image::CommittedImage;
 use crate::power_hold::{HOLD, HoldState};
 use crate::provenance::Guest;
-use crate::sd_host::{Backing, DmaAddress};
+use crate::sd_host::{Backing, DmaAddress, MediaImage};
 use crate::sd_ram_image::ROM_HANDOFF;
 use crate::trace::{Hit, RegisterCapture, SiteRead};
 use fujimod_emulator::board::bus::Transaction;
@@ -151,6 +151,30 @@ fn file_read(hits: &[Hit]) -> Result<FileRead, String> {
     Ok(result)
 }
 
+#[derive(Serialize)]
+pub struct RomInputs {
+    run: String,
+    rom: String,
+    dat: String,
+    nand: String,
+    card: MediaImage,
+}
+
+impl RomInputs {
+    pub fn new(inputs: &Inputs, committed_nand: &[u8]) -> Result<Self, String> {
+        let card = inputs.card.as_ref().ok_or("native SD ROM observation requires an inserted regular image")?;
+        Ok(Self { run: sha256(&inputs.document_bytes), rom: sha256(&inputs.boot_rom), dat: sha256(&inputs.update),
+            nand: sha256(committed_nand), card: card.image.clone() })
+    }
+}
+
+pub struct ModeOneVector {
+    pub tick: u64,
+    pub ffboot_sha256: [String; 2],
+    pub ffsys_sha256: String,
+    pub sector_suffix_sha256: String,
+}
+
 
 pub fn run(args: &[OsString]) -> Result<(), String> {
     let [scenario, rom, dat, nand, card, length, receipt] = args else { return Err(USAGE.into()); };
@@ -160,10 +184,16 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
     let boot_rom = read(Path::new(rom))?;
     let update = read(Path::new(dat))?;
     let nand_bytes = read(Path::new(nand))?;
-    let identities = json!({"run":sha256(&document_bytes), "rom":sha256(&boot_rom), "dat":sha256(&update),
-        "nand":sha256(&nand_bytes), "card":retained.image});
     let inputs = Inputs { document_bytes, update, boot_rom, nand: BootSource::FullCommitted(CommittedImage::parse(&nand_bytes)?), card: Some(retained) };
+    let identities = RomInputs::new(&inputs, &nand_bytes)?;
     let (mut machine, _) = inputs.into_machine()?;
+    observe_vector(&mut machine, length, &identities, Path::new(receipt)).map(|_| ())
+}
+
+pub fn observe_vector(machine: &mut Machine, length: NonZeroUsize, identities: &RomInputs, receipt: &Path) -> Result<ModeOneVector, String> {
+    if machine.instructions() != 0 || length.get() > 32 << 20 {
+        return Err("native SD observation requires fresh reset and at most 32 MiB of FFBOOT".into());
+    }
     let padded_end = length.get().next_multiple_of(SECTOR_BYTES as usize);
     let sector_base = (padded_end - SECTOR_BYTES as usize) as u64;
     let dma = WatchRange { start: 0, end: padded_end as u64, kinds: WatchKinds::MODEL_BUS_WRITE };
@@ -200,26 +230,40 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
     let file_read = file_read(&machine.traces.hits);
     let mode_one_vector = vector && machine.traces.hits.iter().any(|hit| hit.site == "mode-1" && hit.core == 0);
     let payload = if mode_one_vector {
-        Some([digest(&machine, DRAM, length.get())?, digest(&machine, 0, length.get())?])
+        Some([digest(machine, DRAM, length.get())?, digest(machine, 0, length.get())?])
     } else { None };
     let tail_len = padded_end - length.get();
-    let tail_sha256 = if mode_one_vector { Some(digest(&machine, length.get() as u64, tail_len)?) } else { None };
-    let ffsys = site_digest(&machine, "ffsys-loaded")?;
-    let rom_before_remap = site_digest(&machine, "rom-before-remap")?;
+    let tail_sha256 = if mode_one_vector { Some(digest(machine, length.get() as u64, tail_len)?) } else { None };
+    let ffsys = site_digest(machine, "ffsys-loaded")?;
+    let rom_before_remap = site_digest(machine, "rom-before-remap")?;
     let checkpoints: Vec<_> = machine.traces.hits.iter().filter(|hit| !matches!(hit.site.as_str(), "pio-return" | "ffboot-chunk"))
         .map(|hit| json!({"site":hit.site, "address":hit.address, "core":hit.core, "registers":hit.registers, "tick":hit.tick,
             "instructions":hit.instructions, "cpsr":hit.cpsr})).collect();
     let sd = machine.session.node(&machine.document.sd.0)?;
-    let valid = vector && machine.failure.is_none() && batch.omitted == 0 && transfers.is_ok() && write_watch.violation().is_none()
-        && (!mode_one_vector || file_read.as_ref().is_ok_and(|read| read.bytes == length.get() as u64));
+    let held = HoldState::read(machine)?;
+    let rom_after = digest(machine, ROM, 0x4000)?;
+    let valid = mode_one_vector && machine.failure.is_none() && batch.omitted == 0
+        && transfers.as_ref().is_ok_and(|reads| reads.without_successful_return.is_empty())
+        && write_watch.violation().is_none() && held.held && held.power_off_due.is_none()
+        && file_read.as_ref().is_ok_and(|read| read.bytes == length.get() as u64)
+        && rom_before_remap.as_deref() == Some(identities.rom.as_str()) && rom_after == identities.rom;
     let report = json!({"schema":1, "inputs":identities, "vector":vector, "handoff":handoff, "instructions":machine.instructions(), "board_ticks":machine.session.board.now(),
         "failure":machine.failure, "core0_pc":machine.session.board.read_register(0, Register::Pc).ok(), "checkpoints":checkpoints,
-        "ffsys_sha256":ffsys, "hold":HoldState::read(&machine)?, "ffboot_bytes":length.get(), "ffboot_high_then_low_sha256":payload,
+        "ffsys_sha256":ffsys, "hold":held, "ffboot_bytes":length.get(), "ffboot_high_then_low_sha256":payload,
         "ffboot_file_read":file_read, "ffboot_sector_tail":{"bytes":tail_len, "sha256":tail_sha256,
             "watch":{"records":final_sector_writes, "violation":write_watch.violation()}},
         "rom_low_sha256_before_remap":rom_before_remap,
-        "rom_sha256_after":digest(&machine, ROM, 0x4000)?, "bus_accesses":access_rows.collect::<Vec<_>>(), "bus_rows_omitted":batch.omitted,
+        "rom_sha256_after":rom_after, "bus_accesses":access_rows.collect::<Vec<_>>(), "bus_rows_omitted":batch.omitted,
         "sd_host":machine.session.board.device_save(sd)?, "transfers":transfers});
-    write(Path::new(receipt), &serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?)?;
-    if valid { Ok(()) } else { Err(machine.failure.unwrap_or_else(|| "ROM observation did not reach an unambiguous handoff".into())) }
+    write(receipt, &serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?)?;
+    if !valid {
+        return Err(machine.failure.clone().unwrap_or_else(|| "ROM observation did not reach an unambiguous mode-1 vector".into()));
+    }
+    let edge = ModeOneVector { tick: machine.session.board.now(), ffboot_sha256: payload.ok_or("vector payload is absent")?,
+        ffsys_sha256: ffsys.ok_or("vector FFSYS is absent")?, sector_suffix_sha256: tail_sha256.ok_or("vector sector suffix is absent")? };
+    machine.traces.disarm(&machine.session)?;
+    machine.traces.stop_labels.clear();
+    machine.traces.site_reads.clear();
+    machine.traces.hits.clear();
+    Ok(edge)
 }

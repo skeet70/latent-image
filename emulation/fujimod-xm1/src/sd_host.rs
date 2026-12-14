@@ -117,7 +117,7 @@ pub struct MediaImage {
     pub nonzero_sectors: u64,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub struct SectorAddress(pub u32);
 

@@ -94,6 +94,14 @@ impl Spec {
     pub fn sites(&self) -> &BTreeMap<u32, String> {
         &self.sites
     }
+
+    pub(crate) fn arm_trace(&self, machine: &mut Machine) -> Result<(), String> {
+        machine.traces.bound_registers(self.hit_limit, self.registers);
+        machine.traces.arm_with_task_capture(&machine.session, self.sites.clone(), self.task)?;
+        machine.traces.site_reads = self.site_reads.clone();
+        machine.traces.calls.captures = self.captures.clone();
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -187,10 +195,7 @@ impl ResetObserver {
     }
 
     fn arm(machine: &mut Machine, spec: &Spec, bytes: Vec<u8>) -> Result<Self, String> {
-        machine.traces.bound_registers(spec.hit_limit, spec.registers);
-        machine.traces.arm_with_task_capture(&machine.session, spec.sites.clone(), spec.task)?;
-        machine.traces.site_reads = spec.site_reads.clone();
-        machine.traces.calls.captures = spec.captures.clone();
+        spec.arm_trace(machine)?;
         let region_ranges: Vec<_> = spec.write_ranges.iter().map(|range| WatchRange {
             start: u64::from(range[0]), end: u64::from(range[1]), kinds: WatchKinds::WRITES,
         }).collect();
