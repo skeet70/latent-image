@@ -19,6 +19,25 @@ xm1_rust_elf(
     extra_ldflags = ["-Wl,--gc-sections"],
 )
 
+xm1_rust_staticlib(
+    name = "startup-dispatch-sd-rust",
+    src = "src.rs",
+    crate_name = "xm1_startup_dispatch",
+    data = ["recorder.rs"],
+    rlib_deps = {"xm1_fixed_image_layout": "//replacement/fixed_image:layout"},
+    rustc_flags = ["-C", "jump-tables=no", "--cfg", "sd_startup_dispatch"],
+)
+
+xm1_rust_elf(
+    name = "startup-dispatch-sd-image",
+    rust_staticlib = ":startup-dispatch-sd-rust",
+    asm_srcs = ["entry.S"],
+    entry = "xm1_startup_dispatch_entry",
+    link_script = "startup-dispatch-sd.ld",
+    link_includes = ["//replacement/fixed_image:memory-region"],
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
+)
+
 haskell_library(
     name = "startup-dispatch-artifact",
     srcs = [
@@ -36,6 +55,7 @@ haskell_library(
         "//host:containers",
         "//host:first-stage",
         "//host:update-container",
+        "//replacement/fixed_image:contract",
         "//host/firmware:bank-allowlist",
     ],
 )
@@ -57,6 +77,37 @@ haskell_binary(
         "//host:base",
         "//host:bytestring",
         "//host:host-support",
+    ],
+)
+
+_SD_STAGE_INPUTS = [
+    "//lz:lz-encode",
+    "//host/firmware:rebuild-update",
+    "//lz:fflzd",
+    "//recovery:build-sd-ram-image",
+    ":startup-dispatch-sd-image.elf",
+    ":startup-dispatch-sd-image.bin",
+]
+
+haskell_binary(
+    name = "stage-startup-dispatch-sd",
+    srcs = ["SdStageMain.hs"],
+    args = ["$(rootpath %s)" % label for label in _SD_STAGE_INPUTS],
+    data = _SD_STAGE_INPUTS,
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":startup-dispatch-artifact",
+        "//emulation:case-sha256",
+        "//emulation:image4-staging-lib",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:directory",
+        "//host:filepath",
+        "//host:host-support",
+        "//host:update-container",
+        "//host/firmware:bank-allowlist",
+        "//replacement/fixed_image:contract",
     ],
 )
 
