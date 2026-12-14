@@ -8,7 +8,7 @@ import qualified Data.ByteString.Char8 as C
 import Data.Bits ((.|.))
 import Data.Char (isAsciiLower)
 import Data.Word (Word64)
-import ExactSdLinuxPolicy (LinuxFacts(..), checkIdleDisk)
+import ExactSdLinuxPolicy (LinuxFacts(..), SwapBacking(..), checkIdleDisk)
 import ExactSdMedium
 import Foreign.C.Error (throwErrnoIfMinus1, throwErrnoIfMinus1_)
 import Foreign.C.String (CString, withCString)
@@ -20,9 +20,9 @@ import qualified FujiAF.Host as H
 import System.Directory (canonicalizePath, listDirectory, pathIsSymbolicLink)
 import System.FilePath ((</>), takeFileName)
 import System.IO (Handle, IOMode(ReadMode), hClose, withBinaryFile)
-import System.Posix.Files (FileStatus, deviceID, fileID, getFdStatus, getSymbolicLinkStatus, getFileStatus, isBlockDevice, specialDeviceID)
+import System.Posix.Files (FileStatus, deviceID, fileID, getFdStatus, getSymbolicLinkStatus, getFileStatus, isBlockDevice, isRegularFile, specialDeviceID)
 import System.Posix.IO (closeFd, dup, fdToHandle)
-import System.Posix.Types (Fd(..))
+import System.Posix.Types (DeviceID, Fd(..))
 import System.Posix.Unistd (fileSynchronise)
 
 foreign import capi safe "fcntl.h open" openDevice :: CString -> CInt -> IO CInt
@@ -102,21 +102,21 @@ sameNode :: FileStatus -> FileStatus -> Bool
 sameNode a b = isBlockDevice a && isBlockDevice b
   && deviceID a == deviceID b && fileID a == fileID b && specialDeviceID a == specialDeviceID b
 
-blockNumber :: FileStatus -> DeviceNumber
-blockNumber st = DeviceNumber (fromIntegral (majorNumber raw)) (fromIntegral (minorNumber raw))
-  where raw = fromIntegral (specialDeviceID st)
+blockNumber :: DeviceID -> DeviceNumber
+blockNumber dev = DeviceNumber (fromIntegral (majorNumber raw)) (fromIntegral (minorNumber raw))
+  where raw = fromIntegral dev
 
-sysNumber :: DeviceNumber -> String
-sysNumber (DeviceNumber major minor) = show major ++ ":" ++ show minor
+sysBlock :: DeviceNumber -> FilePath
+sysBlock (DeviceNumber major minor) = "/sys/dev/block" </> (show major ++ ":" ++ show minor)
 
 snapshot :: ReaderById -> FilePath -> FileStatus -> Fd -> IO Snapshot
 snapshot byId path designated fd = do
   opened <- getFdStatus fd
   (now, current) <- selectedNode byId
   H.ensure (now == path && sameNode designated current && sameNode current opened) "opened SD device differs from the selected by-id node"
-  let number = blockNumber opened
-      sys = "/sys/dev/block" </> sysNumber number
-  sysPath <- canonicalizePath sys
+  let number = blockNumber (specialDeviceID opened)
+      sys = sysBlock number
+  sysPath <- resolveBlockDirectory linuxFacts number
   H.ensure (takeFileName sysPath == takeFileName path) "opened SD node does not match its sysfs disk"
   removable <- words <$> linuxFact (sys </> "removable")
   H.ensure (removable == ["1"]) "exact SD target is not a removable whole disk"
@@ -140,6 +140,17 @@ linuxFact path = withBinaryFile path ReadMode $ \h -> do
   pure (C.unpack bytes)
 
 linuxFacts :: LinuxFacts
-linuxFacts = LinuxFacts listDirectory linuxFact $ \source -> do
-  status <- getFileStatus source
-  pure (if isBlockDevice status then Just (blockNumber status) else Nothing)
+linuxFacts = LinuxFacts listDirectory linuxFact blockDirectory swapBacking
+  where
+    blockDirectory number = do
+      let link = sysBlock number
+      linked <- pathIsSymbolicLink link
+      H.ensure linked "missing sysfs reverse block symlink"
+      canonicalizePath link
+    swapBacking source = do
+      status <- getFileStatus source
+      if isBlockDevice status
+        then pure (SwapPartition (blockNumber (specialDeviceID status)))
+        else if isRegularFile status
+          then pure (SwapFile (blockNumber (deviceID status)))
+          else H.failH "Linux swap source is neither a block device nor a regular file"

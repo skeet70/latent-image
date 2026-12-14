@@ -33,7 +33,7 @@ On the host with the complete device, mount, swap and holder view, stop automoun
 
 After the owner removes and reinserts the same marked card in the same reader, close any automatic mounts without formatting. `verify-exact-reinserted BY_ID_DEVICE --owner-reinserted-card MARK FIRST_RECEIPT ACCEPTED_SHA256` requires the recorded receipt and a new kernel disk instance in the same host boot. It reads the complete medium read-only and never starts another write.
 
-Inspection, writing with first verification, and reinsertion verification have separate host deadlines of 20, 2,400 and 1,200 seconds. A failure, interrupt or timeout does not yield a valid receipt. A timed-out kernel call may still be active: do not remove the card, retry or enter another phase until I/O quiescence is established. The kernel's exclusive block-device claim does not exclude other nonexclusive raw accesses. Both successful readbacks establish host preparation only, not camera safety or permission to boot.
+Inspection, writing with first verification, and reinsertion verification have separate host deadlines of 20, 2,400 and 1,200 seconds. Accept receipt bytes only if the command also exits successfully. A timed-out kernel call may still be active: do not remove the card, retry or enter another phase until I/O quiescence is established. The kernel's exclusive block-device claim does not exclude other nonexclusive raw accesses. Both successful readbacks establish host preparation only, not camera safety or permission to boot.
 
 ## Host setup and files
 

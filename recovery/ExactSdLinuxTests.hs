@@ -5,7 +5,7 @@ import Control.Exception (AsyncException(UserInterrupt), IOException, try)
 import Control.Monad (unless)
 import qualified Data.ByteString as B
 import Data.IORef (atomicModifyIORef', newIORef)
-import ExactSdLinuxPolicy (LinuxFacts(..), checkIdleDisk)
+import ExactSdLinuxPolicy (LinuxFacts(..), SwapBacking(..), checkIdleDisk)
 import ExactSdMedium (DeviceNumber(..), PartitionIdentity(..))
 import ExactSdSupervisor (DeadlineMicros(..), supervise)
 import GHC.Clock (getMonotonicTimeNSec)
@@ -41,7 +41,7 @@ header :: String
 header = "Filename Type Size Used Priority\n"
 
 facts :: LinuxFacts
-facts = LinuxFacts entries contents swapDevice
+facts = LinuxFacts entries contents reverseDevice swapDevice
   where
     entries path
       | path == sys = pure ["queue", "holders", "sdx1"]
@@ -51,13 +51,19 @@ facts = LinuxFacts entries contents swapDevice
       | path == sys </> "dev" = pure "8:32\n"
       | path == childIndex = pure "1\n"
       | path == childDev = pure "8:33\n"
-      | path == mounts = pure "1 0 253:0 / / rw - ext4 /dev/other rw\n"
+      | path == mounts = pure "1 0 253:0 / / rw - ext4 /dev/other rw\n2 1 0:1 / /run rw shared:4 - tmpfs tmpfs rw\n"
       | path == swaps = pure header
       | otherwise = fail "unexpected synthetic fact"
+    reverseDevice number
+      | number == disk = pure sys
+      | number == part = pure child
+      | otherwise = pure "/fixture/unrelated-block"
     swapDevice path = case path of
-      "/fixture/card" -> pure (Just disk)
-      "/fixture/card-part" -> pure (Just part)
-      "/fixture/other" -> pure (Just (DeviceNumber 8 17))
+      "/fixture/card" -> pure (SwapPartition disk)
+      "/fixture/card-part" -> pure (SwapPartition part)
+      "/fixture/other" -> pure (SwapPartition (DeviceNumber 8 17))
+      "/fixture/swapfile" -> pure (SwapFile (DeviceNumber 0 8))
+      "/fixture/card-swapfile" -> pure (SwapFile part)
       _ -> fail "cannot identify synthetic swap source"
 
 replaceRead :: FilePath -> IO String -> LinuxFacts
@@ -70,29 +76,52 @@ checkPolicy :: IO ()
 checkPolicy = do
   let inspect policy = checkIdleDisk policy sys disk
       activeSwap path = header ++ path ++ " partition 1024 32 -2\n"
+      fileSwap path = header ++ path ++ " file 1024 32 -2\n"
       mount dev = "2 1 " ++ dev ++ " / /card rw - vfat /dev/fixture rw\n"
       inaccessible path = ioError (mkIOError permissionErrorType "synthetic inaccessible Linux fact" Nothing (Just path))
   check "ordinary idle partition missing from verified inventory" . (== [PartitionIdentity 1 part]) =<< inspect facts
   _ <- inspect (replaceRead swaps (pure (activeSwap "/fixture/other")))
+  _ <- inspect (replaceRead swaps (pure (fileSwap "/fixture/swapfile")))
+  let withDeviceNumber number text = (replaceRead childDev (pure text)) {resolveBlockDirectory = \dev ->
+        if dev == number then pure child else resolveBlockDirectory facts dev}
+  check "valid nonconsecutive partition with zero minor rejected" . (== [PartitionIdentity 1 (DeviceNumber 259 0)]) =<<
+    inspect (withDeviceNumber (DeviceNumber 259 0) "259:0\n")
   refuses "whole-disk holder" $ inspect (replaceDir diskHolders (pure ["dm-1"]))
   refuses "partition holder" $ inspect (replaceDir childHolders (pure ["dm-1"]))
   refuses "whole-disk mount" $ inspect (replaceRead mounts (pure (mount "8:32")))
   refuses "partition mount" $ inspect (replaceRead mounts (pure (mount "8:33")))
   refuses "whole-disk swap" $ inspect (replaceRead swaps (pure (activeSwap "/fixture/card")))
   refuses "partition swap" $ inspect (replaceRead swaps (pure (activeSwap "/fixture/card-part")))
+  refuses "partition-backed swap file" $ inspect (replaceRead swaps (pure (fileSwap "/fixture/card-swapfile")))
+  refuses "non-block source claimed as a swap partition" $ inspect (replaceRead swaps (pure (activeSwap "/fixture/swapfile")))
+  refuses "block source claimed as a swap file" $ inspect (replaceRead swaps (pure (fileSwap "/fixture/other")))
   refuses "inaccessible partition index" $ inspect (replaceRead childIndex (inaccessible childIndex))
   refuses "inaccessible partition holders" $ inspect (replaceDir childHolders (inaccessible childHolders))
   refuses "vanished listed child identity" $ inspect (replaceRead childDev (fail "partition disappeared"))
   refuses "malformed partition ID" $ inspect (replaceRead childDev (pure "8::33\n"))
+  refuses "zero partition device number" $ inspect (withDeviceNumber (DeviceNumber 0 0) "0:0\n")
+  refuses "out-of-range partition device number" $ inspect (withDeviceNumber (DeviceNumber 8 1048576) "8:1048576\n")
+  refuses "unrelated reverse sysfs identity" $ inspect (replaceRead childDev (pure "8:17\n"))
+  refuses "inaccessible reverse sysfs identity" $ inspect (facts {resolveBlockDirectory = \_ -> inaccessible child})
   refuses "partition index disagreement" $ inspect (replaceRead childIndex (pure "2\n"))
   refuses "malformed mountinfo" $ inspect (replaceRead mounts (pure (mount "8,33")))
+  refuses "truncated mountinfo header" $ inspect (replaceRead mounts (pure "1 0 253:0\n"))
+  refuses "truncated mountinfo tail" $ inspect (replaceRead mounts (pure "1 0 253:0 / / rw - ext4 /dev/other\n"))
+  refuses "partial final mountinfo line" $ inspect (replaceRead mounts (pure "1 0 253:0 / / rw - ext4 /dev/other rw"))
+  refuses "truncated swaps header" $ inspect (replaceRead swaps (pure "Filename\n"))
   refuses "malformed swaps" $ inspect (replaceRead swaps (pure (header ++ "/fixture/card-part partition\n")))
   changes <- newIORef False
-  let substituted = facts {readFact = \path ->
-        if path == childDev
-          then atomicModifyIORef' changes (\changed -> (True, if changed then "8:34\n" else "8:33\n"))
-          else readFact facts path}
+  let substituted = facts {resolveBlockDirectory = \dev ->
+        if dev == part
+          then atomicModifyIORef' changes (\changed -> (True, if changed then "/fixture/unrelated-block" else child))
+          else resolveBlockDirectory facts dev}
   refuses "partition identity substituted during inspection" (inspect substituted)
+  disappeared <- newIORef False
+  let changedInventory = facts {listFactDirectory = \path ->
+        if path == sys
+          then atomicModifyIORef' disappeared (\changed -> (True, ["holders"] ++ ["sdx1" | not changed]))
+          else listFactDirectory facts path}
+  refuses "partition membership changed between complete scans" (inspect changedInventory)
 
 checkDeadline :: FilePath -> IO ()
 checkDeadline target = do
