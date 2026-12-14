@@ -113,7 +113,10 @@ haskell_binary(
     srcs = ["BuildSdRamImage.hs"],
     args = ["$(location //lz:fflzd)"],
     data = ["//lz:fflzd"],
-    visibility = ["//replacement/startup_artifact:__pkg__"],
+    visibility = [
+        "//replacement/startup_artifact:__pkg__",
+        "//replacement/startup_dispatch:__pkg__",
+    ],
     ghcopts = [
         "-Wall",
         "-Werror",
