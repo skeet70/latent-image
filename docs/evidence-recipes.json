@@ -12292,5 +12292,33 @@
       {"name":"stops","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T132941Z-startup-dispatch-no-charge-never-done-guarded-adjudication/result/verdict.json","pointer":["completion_stop_commands"],"expected":0},
       {"name":"both_guarded_requests","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T132941Z-startup-dispatch-no-charge-never-done-guarded-adjudication/result/verdict.json","pointer":["charger_refusals"],"expected":2}
     ]
+  },
+  {
+    "id": "E-XM1-STARTUP-DISPATCH-NO-CHARGE-ARCHIVES-150",
+    "claim": "The frozen no-charge dispatcher archive and the camera tool's scripted replay decoded the same {{wire_bytes}} telemetry bytes with different, explicitly bound archive origins. The offline Body B precheck accepted {{stock_windows}} RAM windows and the separate {{config_bytes}}-byte config window 0 against pinned ordinary stock before a post archive existed. The closing comparison rebound that exact precheck and found the same bytes. {{refusals}} adverse controls were refused.",
+    "scope": "One saved native role-2 exchange and the same payloads replayed through the read-only transport, with the older unguarded decoder kept separate. The stock archives replayed source-derived ordinary X-M1 1.50 bytes, including both instructions at 0x006b5b40, and archived Body B config bytes. Either changed charger instruction, a partial or uncertain pre-read, and a valid but substituted pre-read failed. An incomplete two-row decoder prefix preserved its outstanding mode call and archive provenance.",
+    "notes": "The archives do not authenticate physical session provenance, prove actual loader resumption, establish charger refusal on silicon or verify fresh recovery. Host monotonic timestamps do not bind a host boot or the intervening candidate attempt. Exact whole-medium physical preparation and independent reinsertion readback remain open.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T133412Z-startup-dispatch-no-charge-transport-stock-freeze/result/verdict.json",
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T133412Z-startup-dispatch-no-charge-transport-stock-freeze/result/stock-address-length-sha256.tsv",
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T134905Z-startup-dispatch-no-charge-reviewed-archive-controls/result/precheck.json",
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T134905Z-startup-dispatch-no-charge-reviewed-archive-controls/result/stock-positive.json",
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T134905Z-startup-dispatch-no-charge-reviewed-archive-controls/result/refusals.tsv",
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T134905Z-startup-dispatch-no-charge-reviewed-archive-controls/result/incomplete-prefix.stdout",
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T135110Z-startup-dispatch-no-charge-reviewed-archive-seal/result/binding.json",
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T135110Z-startup-dispatch-no-charge-reviewed-archive-seal/result/committed-source-sha256.txt",
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T135110Z-startup-dispatch-no-charge-reviewed-archive-seal/result/checked-receipt-sha256.txt"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T115123Z-startup-dispatch-no-charge-adjudicate/result/no-charge-manifest.json","pointer":["candidate_dat","sha256"],"expected":"5b6138c793c710d672095e0abfa1833eba367007d7c911cbf278aab6bff268a3"},
+      {"name":"wire_bytes","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T135110Z-startup-dispatch-no-charge-reviewed-archive-seal/result/verdict.json","pointer":["role2_wire_bytes"],"expected":928},
+      {"name":"stock_windows","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T135110Z-startup-dispatch-no-charge-reviewed-archive-seal/result/verdict.json","pointer":["ordinary_stock_ram_windows"],"expected":19},
+      {"name":"config_bytes","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T135110Z-startup-dispatch-no-charge-reviewed-archive-seal/result/verdict.json","pointer":["config_window0_bytes"],"expected":256},
+      {"name":"refusals","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T135110Z-startup-dispatch-no-charge-reviewed-archive-seal/result/verdict.json","pointer":["refused_controls"],"expected":35},
+      {"name":"same_transcript","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T135110Z-startup-dispatch-no-charge-reviewed-archive-seal/result/verdict.json","pointer":["role2_native_original_and_replayed_equal"],"expected":true},
+      {"name":"origin_bound","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T135110Z-startup-dispatch-no-charge-reviewed-archive-seal/result/verdict.json","pointer":["role2_archive_provenance_bound"],"expected":true},
+      {"name":"guest_boots","path":"private-data/scratch/StartupDispatchNoCharge/runs/20261214T135110Z-startup-dispatch-no-charge-reviewed-archive-seal/result/verdict.json","pointer":["guest_boots"],"expected":0}
+    ]
   }
 ]
