@@ -31,6 +31,7 @@ import FujiAF.Ownership
 import FujiAF.StoredGate
 import FujiAF.Routes
 import FujiAF.ReadRam
+import FujiAF.ReadRamArchive (checkBodyBStockPair, readRamPayloads)
 import FujiAF.ReadBulk
 import FujiAF.RamPush
 import FujiAF.KeyPress (HoldMs, Key, KeyPressOutcome(..), keyName, keyPressArguments, keyPressResultLine, runKeyPress)
@@ -48,7 +49,9 @@ import RamPushToggleReviewedPins (reviewedToggleContract)
 
 data RouteSource = RoutesFixed | RoutesDerived FilePath
 data Operation = Identify | ReadConfig FilePath | EndSetting | ProbeRam | ReadLog | ProbeBootRom | ProbeArea2 | ProbeStraps | ProbeCode | ProbeOwnership | ProbeRoutes RouteSource | DumpRam DumpSegment | ReadMedia | ArmAutoAct DeviceStart | CommitF7 CommitDirection FilePath | ReadRam FilePath (Maybe (Int,Int)) | ProbeSdHost (Maybe (Int,Int)) | ReadBulk Int Int | RamAlloc Int | RamRelink FilePath | RamPush FilePath FilePath | RamFree FilePath | RamUnload FilePath | PressKey Key HoldMs
-data Command = Help | Live Operation (Maybe FilePath) | Rehearse Operation | DebugFlag DebugFlagStep (Maybe FilePath) | RamSession String PinPolicy Payload (Maybe FilePath)
+data Command = Help | Live Operation (Maybe FilePath) | Rehearse Operation
+  | RehearseRamArchive FilePath FilePath FilePath | CheckBodyBStock FilePath FilePath FilePath FilePath
+  | DebugFlag DebugFlagStep (Maybe FilePath) | RamSession String PinPolicy Payload (Maybe FilePath)
 
 -- | The guided debug-flag steps, each built from read-config or commit-f7.
 data DebugFlagStep = FlagStatus | FlagBackup | FlagEnable | FlagDisable
@@ -134,6 +137,8 @@ parse ["rehearse","read-media"] = Just (Rehearse ReadMedia)
 parse ["rehearse","arm-auto-act"] = Just (Rehearse (ArmAutoAct RequirePresent))
 parse ["rehearse","commit-f7-enable",reference] = Just (Rehearse (CommitF7 EnableStoredGate reference))
 parse ["rehearse","commit-f7-restore",reference] = Just (Rehearse (CommitF7 RestoreStoredGate reference))
+parse ["rehearse","read-ram",plan,"--reply-archive",source,directory] = Just (RehearseRamArchive plan source directory)
+parse ["check-body-b-stock-restoration",plan,manifest,pre,post] = Just (CheckBodyBStock plan manifest pre post)
 parse ("rehearse":"read-ram":tokens) = case readRamArguments tokens of
   Just (plan,pacing,Nothing) -> Just (Rehearse (ReadRam plan pacing))
   _ -> Nothing
@@ -221,6 +226,8 @@ dispatch Help = putStr $ unlines
   , "ram-session KIND [--waive-pins] [OUTDIR] relink KIND at its reference base against the compiled pins, then ram-alloc, ram-relink and ram-push into OUTDIR/alloc, OUTDIR/link and OUTDIR/push; KIND is recipe-bank, classic-chrome, classic-chrome-icon or usb-toggle. --waive-pins skips the source-identity and publication-contract comparison and pushes the relink as built; the builders' own input checks, the bank ELF allowlist, the compiled installer entry offsets and the installer's old-word checks still apply"
   , "ram-session experiment NAME [OUTDIR] the same sequence for the developer experiment in experiments/NAME, which has no pins: hook-site, layout, entry-offset and old-word checks only; remove it by taking out the battery"
   , "rehearse identify|read-config PLAN_JSON|end-setting|probe-ram|read-log|probe-bootrom|probe-area2|probe-straps|probe-code|probe-ownership|probe-routes fixed|probe-routes derived PLAN_JSON|dump-ram SEGMENT|read-media|arm-auto-act|commit-f7-enable REFERENCE_BIN|commit-f7-restore REFERENCE_BIN|read-ram PLAN_JSON [--repeat N --interval-ms M]|probe-sd-host [--repeat N --interval-ms M]|read-bulk ADDRESS LENGTH|ram-alloc SIZE|ram-push STATE MANIFEST|ram-free STATE|ram-unload STATE|press-key KEY [--hold-ms N]"
+  , "rehearse read-ram PLAN_JSON --reply-archive SOURCE OUTDIR replays SOURCE/{config-000000.bin,ram/} through the scripted read-only transport to create a native-format archive"
+  , "check-body-b-stock-restoration PINNED_PLAN PINNED_MANIFEST PRE_ARCHIVE POST_ARCHIVE compares complete ordered archives against 19 ordinary-stock RAM windows and config window 0; offline only"
   , "--help"
   , "OUTDIR must be absolute and must not exist; it is created with mode 0700."
   , "Without OUTDIR a live operation writes to"
@@ -247,6 +254,13 @@ dispatch (Rehearse (CommitF7 direction path)) = do
   putStrLn ("reference: "++path++" sha256="++referenceDigest reference)
   rehearseCommitF7 direction reference
 dispatch (Rehearse (ReadRam path pacing)) = ramWatch path pacing >>= rehearseReadRam
+dispatch (RehearseRamArchive plan source directory) = do
+  watch <- ramWatch plan Nothing
+  replies <- readRamPayloads watch source
+  path <- resolveNamed "read-ram-rehearsal" (Just directory)
+  createOutput path
+  rehearseReadRamArchive watch replies path
+dispatch (CheckBodyBStock plan manifest pre post) = checkBodyBStockPair plan manifest pre post
 dispatch (Rehearse (ProbeSdHost pacing)) = sdHostPacedWatch pacing >>= rehearseReadRam
 dispatch (Rehearse (ReadBulk address size)) = either P.reject pure (mkBulkWindow address size) >>= rehearseReadBulk
 dispatch (Rehearse (RamAlloc size)) = rehearseRamAlloc size

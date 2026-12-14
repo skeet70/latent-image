@@ -1,7 +1,7 @@
 -- Offline rehearsals construct no native provider. Bound operations run
 -- against scripted replies; unbound RAM-push operations prove their
 -- pre-provider refusal.
-module FujiAF.Rehearsal (rehearseIdentify, rehearseReadConfig, rehearseEndSetting, rehearseProbeRam, rehearseReadLog, rehearseProbeBootRom, rehearseProbeArea2, rehearseProbeStraps, rehearseProbeCode, rehearseProbeOwnership, rehearseProbeRoutesFixed, rehearseProbeRoutesDerived, rehearseDumpRam, rehearseReadMedia, rehearseArmAutoAct, rehearseCommitF7, rehearseReadRam, rehearseReadBulk, rehearseRamAlloc, rehearseRamPush, rehearseRamFree, rehearseRamUnload, rehearseKeyPress, ScriptedOperation (..), scriptedApi, rehearsalCandidate, identifyScript, readConfigScript, endSettingScript, probeRamScript, readLogScript, probeBootRomScript, probeArea2Script, probeStrapsScript, probeCodeScript, probeOwnershipScript, probeRoutesScript, dumpRamScript, readMediaScript, armAutoActScript, commitF7Script, readRamScript, BulkCamera (..), stockBulkCamera, bulkRehearsalMemory, bulkCameraDevice, bulkCameraApi) where
+module FujiAF.Rehearsal (rehearseIdentify, rehearseReadConfig, rehearseEndSetting, rehearseProbeRam, rehearseReadLog, rehearseProbeBootRom, rehearseProbeArea2, rehearseProbeStraps, rehearseProbeCode, rehearseProbeOwnership, rehearseProbeRoutesFixed, rehearseProbeRoutesDerived, rehearseDumpRam, rehearseReadMedia, rehearseArmAutoAct, rehearseCommitF7, rehearseReadRam, rehearseReadRamArchive, rehearseReadBulk, rehearseRamAlloc, rehearseRamPush, rehearseRamFree, rehearseRamUnload, rehearseKeyPress, ScriptedOperation (..), scriptedApi, rehearsalCandidate, identifyScript, readConfigScript, endSettingScript, probeRamScript, readLogScript, probeBootRomScript, probeArea2Script, probeStrapsScript, probeCodeScript, probeOwnershipScript, probeRoutesScript, dumpRamScript, readMediaScript, armAutoActScript, commitF7Script, readRamScript, BulkCamera (..), stockBulkCamera, bulkRehearsalMemory, bulkCameraDevice, bulkCameraApi) where
 
 import Control.Exception (bracket)
 import Control.Monad (forM_, unless)
@@ -29,6 +29,7 @@ import FujiAF.Ownership
 import FujiAF.Routes
 import FujiAF.StoredGate
 import FujiAF.ReadRam
+import FujiAF.ReadRamArchive (RamPayloads(..), recordRamRehearsal)
 import FujiAF.ReadBulk
 import FujiAF.RamPush
 import qualified FujiAF.KeyPress as Key
@@ -900,23 +901,25 @@ rehearseCommitF7 direction reference = do
   putStrLn ("budget exception: the D1 control after the 0x80 = 0x22 frame waits up to " ++ show commitAllowanceMs ++ " ms")
   runRehearsal realClock (commitF7Script direction reference)
 
--- The read-ram rehearsal: window 0 carries 0xf7 = 0x01 and every RAM reply
--- echoes its request with payload that follows the address.
 readRamSteps :: RamWatch -> [P.Step]
-readRamSteps watch = openSteps ++ identityExchange ++ gateRead ++ concat (replicate passes ramReads) ++ closeSteps
+readRamSteps watch = readRamStepsWith watch (gateRehearsalPayload 1)
+  [routeRehearsalPayload (routeWindowAddress window) (routeWindowBytes window) | window <- watchWindows watch]
+
+readRamStepsWith :: RamWatch -> [Word8] -> [[Word8]] -> [P.Step]
+readRamStepsWith watch config samples = openSteps ++ identityExchange ++ gateRead ++ concat (replicate passes ramReads) ++ closeSteps
   where
     passes = pacingPasses (watchPacing watch)
     gateRead =
       [ P.Step (P.controlTransfer (P.control 0xd0 readRequestBytes rehearsalSid)) (P.Transferred 12)
       , P.Step (P.BulkOut 2 (readRequestFrame gateWindow)) (P.Transferred readRequestBytes)
       , P.Step (P.controlTransfer (P.control 0xd1 readReplyBytes rehearsalSid)) (P.Transferred 12)
-      , P.Step (P.BulkIn 0x81 readReplyBytes) (P.Reply (probeGateWindowReply (gateRehearsalPayload 1))) ]
+      , P.Step (P.BulkIn 0x81 readReplyBytes) (P.Reply (probeGateWindowReply config)) ]
     ramReads = concat
       [ [ P.Step (P.controlTransfer (P.control 0xd0 debugRequestBytes rehearsalSid)) (P.Transferred 12)
         , P.Step (P.BulkOut 2 (routeRequestFrame address size)) (P.Transferred debugRequestBytes)
         , P.Step (P.controlTransfer (P.control 0xd1 (routeReplyBytes size) rehearsalSid)) (P.Transferred 12)
-        , P.Step (P.BulkIn 0x81 (routeReplyBytes size)) (P.Reply (routeChunkReply address size (routeRehearsalPayload address size))) ]
-      | window <- watchWindows watch
+        , P.Step (P.BulkIn 0x81 (routeReplyBytes size)) (P.Reply (routeChunkReply address size sample)) ]
+      | (window,sample) <- zip (watchWindows watch) samples
       , let address = routeWindowAddress window
             size = routeWindowBytes window ]
 
@@ -934,6 +937,16 @@ rehearseReadRam watch = do
   let clock = TimedClock ((+) <$> getMonotonicTimeNSec <*> readIORef skipped)
                          (\ms -> modifyIORef' skipped (+ fromIntegral ms * 1000000))
   runRehearsal clock (readRamScript watch)
+
+rehearseReadRamArchive :: RamWatch -> RamPayloads -> FilePath -> IO ()
+rehearseReadRamArchive watch capture directory = do
+  let steps = readRamStepsWith watch (B.unpack (configPayload capture)) (map B.unpack (ramPayloads capture))
+  script <- newIORef steps
+  recordRamRehearsal watch directory
+  requests <- runReadRam watch realClock (scriptedApi script) directory
+  rest <- readIORef script
+  unless (null rest && requests == readRamRequestCount watch) (P.reject "RAM archive rehearsal did not exhaust its script")
+  putStrLn ("rehearsed read-ram: " ++ show requests ++ " read requests; no write sent; offline scripted archive")
 
 -- The read-bulk camera. It answers C0, the tag-4 identity, config function 2,
 -- the 0x450006 tag-0x80 query, 0x200001 function 2 and E1 from its memory and

@@ -37,6 +37,7 @@ import FujiAF.JSON (decodeStrict)
 import FujiAF.KeyPress (defaultHold, keyPressResultLine, parseKey, runKeyPress)
 import FujiAF.PlanDocument (parseRoutePlan, privateRegular, readRoutePlanFile)
 import FujiAF.ReadRam (mkRamWatch, ramCaptureName, runReadRam, singlePass)
+import FujiAF.ReadRamArchive (ramPayloads, readPinnedRamWatch, verifiedRamPayloads)
 import FujiAF.Routes (RouteWindow (..))
 import FujiAF.Transport (Clock (..), ensurePrivateDirectory)
 import FujiModPaths (fujimodRamPushBridge)
@@ -70,6 +71,8 @@ data NativeRoute = InstallerComparison | FrozenC1 | WriterFreeTask1 | FixedProbe
 
 data SdBoot = SwappedImage FilePath | NativeGate NativeRoute FilePath
 
+data DispatchCaptureRole = UnguardedCapture | NoChargeCapture
+
 data Options = Options
   { optNand, optReceipt, optFirmware, optRunDocument, optCard, optPlan :: Maybe FilePath
   , optSdBoot :: Maybe SdBoot
@@ -94,6 +97,7 @@ usage = unlines
   , "The never-done diagnostic gates select the exact high-input document. The positive gate refuses before USB attachment."
   , "xm1-halt-read-e2e --check-startup-dispatch-receipt ARCHIVE checks retained reply files, journals and both snapshots without starting a guest."
   , "xm1-halt-read-e2e --decode-startup-dispatch-capture READ_RAM_DIRECTORY FFBOOT validates a camera archive and decodes its captured bytes offline."
+  , "xm1-halt-read-e2e --decode-startup-dispatch-no-charge-capture PINNED_PLAN READ_RAM_DIRECTORY FFBOOT verifies a complete native role-2 archive and decodes it offline."
   , "Boots FFBOOT's bank fresh from the committed NAND to attach, then runs each ACTION in order: KEY (the bridge's"
   , "stock stimulus), press-key:KEY (press-key's codes over the endpoint transport), idle:N (N board-tick seconds, the"
   , "heap break read after each), stop:LABEL (screen capture, heap break, the --read words and, per --trace site, its"
@@ -347,7 +351,24 @@ decodeDispatchCapture supplied artifact = do
   directory <- privateDispatchDirectory root supplied
   ffboot <- privateInput root "startup-dispatch FFBOOT" (Just artifact)
   (payloads, _) <- readDispatchExchange directory (directory </> "ram")
-  let command = (proc fujimodRamPushBridge ["--decode-startup-dispatch-wire", ffboot]) { std_in = CreatePipe }
+  decodeDispatchWire UnguardedCapture ffboot payloads
+
+decodeNoChargeDispatchCapture :: FilePath -> FilePath -> FilePath -> IO ()
+decodeNoChargeDispatchCapture suppliedPlan suppliedArchive artifact = do
+  root <- Runtime.workspace Nothing
+  directory <- privateDispatchDirectory root suppliedArchive
+  ffboot <- privateInput root "startup-dispatch no-charge FFBOOT" (Just artifact)
+  plan <- privateInput root "startup-dispatch no-charge read plan" (Just suppliedPlan)
+  watch <- readPinnedRamWatch "bceef875d424cc4e2d39463c7b51cc43e0f381e42120136700b770c6d88e1deb" plan
+  capture <- verifiedRamPayloads watch directory
+  decodeDispatchWire NoChargeCapture ffboot (ramPayloads capture)
+
+decodeDispatchWire :: DispatchCaptureRole -> FilePath -> [B.ByteString] -> IO ()
+decodeDispatchWire role ffboot payloads = do
+  let flag = case role of
+        UnguardedCapture -> "--decode-startup-dispatch-wire"
+        NoChargeCapture -> "--decode-startup-dispatch-no-charge-wire"
+      command = (proc fujimodRamPushBridge [flag, ffboot]) { std_in = CreatePipe }
   withCreateProcess command $ \input _ _ handle -> do
     sink <- maybe (ioError (userError "missing startup-dispatch decoder pipe")) pure input
     mapM_ (B.hPut sink) payloads
@@ -622,4 +643,5 @@ main = getArgs >>= \arguments -> case arguments of
   ["--help"] -> putStr usage
   ["--check-startup-dispatch-receipt", directory] -> checkArchivedDispatch directory
   ["--decode-startup-dispatch-capture", directory, artifact] -> decodeDispatchCapture directory artifact
+  ["--decode-startup-dispatch-no-charge-capture", plan, directory, artifact] -> decodeNoChargeDispatchCapture plan directory artifact
   _ -> either (ioError . userError) run (parseOptions arguments)
