@@ -25,6 +25,7 @@ haskell_toolchain_library(
         "//replacement/media_permit:__pkg__",
         "//replacement/modal_runtime:__pkg__",
         "//replacement/saclac:__pkg__",
+        "//replacement/startup_artifact:__pkg__",
         "//transport:__pkg__",
     ],
 )
