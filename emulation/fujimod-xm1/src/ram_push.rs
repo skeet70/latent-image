@@ -2847,10 +2847,55 @@ fn drive() -> Result<(), String> {
     result
 }
 
+const DECODE_DISPATCH_USAGE: &str = "Usage: fujimod-xm1-ram-push --decode-startup-dispatch-wire FFBOOT";
+
+fn decode_startup_dispatch_wire(path: &Path) -> Result<(), String> {
+    use fujimod_xm1::startup_dispatch_transcript::{self as transcript, Wire};
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Seek, SeekFrom};
+
+    const FFBOOT_BYTES: u64 = 24_231_488;
+    const FFBOOT_SHA256: &str = "3b8c5dd49e947d36b8293a20daffa8e8003a6a2d268d63b9bb6c44256c629d82";
+    let metadata = std::fs::symlink_metadata(path).map_err(|error| error.to_string())?;
+    if !metadata.is_file() || metadata.len() != FFBOOT_BYTES {
+        return Err("startup-dispatch reader requires the frozen regular FFBOOT image".into());
+    }
+    let mut image = std::fs::File::open(path).map_err(|error| error.to_string())?;
+    let mut hash = Sha256::new();
+    let bytes = std::io::copy(&mut Read::by_ref(&mut image).take(FFBOOT_BYTES + 1), &mut hash)
+        .map_err(|error| error.to_string())?;
+    if bytes != FFBOOT_BYTES || encode_hex(&hash.finalize()) != FFBOOT_SHA256 {
+        return Err("startup-dispatch FFBOOT digest differs from the frozen artifact".into());
+    }
+    let mut identity = [0; 32];
+    image.seek(SeekFrom::Start(u64::from(transcript::WINDOWS[0].0 & 0x3fff_ffff)))
+        .and_then(|_| image.read_exact(&mut identity)).map_err(|error| error.to_string())?;
+
+    let mut wire: Wire = [0; transcript::WIRE_BYTES];
+    let mut input = std::io::stdin().lock();
+    input.read_exact(&mut wire).map_err(|error| format!("startup-dispatch wire is incomplete: {error}"))?;
+    if input.read(&mut [0; 1]).map_err(|error| error.to_string())? != 0 {
+        return Err("startup-dispatch wire exceeds the exact six windows".into());
+    }
+    let observed = transcript::decode(&identity, Some(&wire)).map_err(|error| error.to_string())?;
+    emit(&json!({"schema":1,"scope":"captured-owned-telemetry","ffboot_sha256":FFBOOT_SHA256,
+        "wire_sha256":sha256(&wire),"identity_sha256":sha256(&identity),"transcript":observed}))?;
+    if !observed.is_full_mode1() {
+        return Err("startup-dispatch record does not establish a complete loss-free mode-1 transcript".into());
+    }
+    Ok(())
+}
+
 fn run_command() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
-    if args.next().as_deref() != Some(std::ffi::OsStr::new("--compare-second-filter")) {
-        return drive();
+    match args.next().as_deref().and_then(|flag| flag.to_str()) {
+        Some("--compare-second-filter") => {}
+        Some("--decode-startup-dispatch-wire") => {
+            let ffboot = args.next().ok_or(DECODE_DISPATCH_USAGE)?;
+            if args.next().is_some() { return Err(DECODE_DISPATCH_USAGE.into()); }
+            return decode_startup_dispatch_wire(Path::new(&ffboot));
+        }
+        _ => return drive(),
     }
     let stock = args.next().ok_or(COMPARE_SECOND_FILTER_USAGE)?;
     let owned = args.next().ok_or(COMPARE_SECOND_FILTER_USAGE)?;

@@ -1705,6 +1705,7 @@ haskell_binary(
         "//host:directory",
         "//host:filepath",
         "//host:json",
+        "//host:process",
         "//transport:camera-core",
     ],
 )

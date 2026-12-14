@@ -43,9 +43,10 @@ import FujiModPaths (fujimodRamPushBridge)
 import Numeric (readHex, showHex)
 import System.Directory (canonicalizePath, doesDirectoryExist, doesFileExist)
 import System.Environment (getArgs)
-import System.Exit (exitSuccess)
+import System.Exit (ExitCode (ExitSuccess), exitSuccess)
 import System.FilePath (splitDirectories, (</>))
-import System.IO (BufferMode (LineBuffering), IOMode (ReadMode), hSetBuffering, stdout, withBinaryFile)
+import System.IO (BufferMode (LineBuffering), IOMode (ReadMode), hClose, hSetBuffering, stdout, withBinaryFile)
+import System.Process (CreateProcess (std_in), StdStream (CreatePipe), proc, waitForProcess, withCreateProcess)
 import Text.Read (readMaybe)
 
 -- | One step: a bridge key with its stock stimulus, a press-key control over the endpoint transport, board-tick
@@ -90,6 +91,7 @@ usage = unlines
   , "The fixed probe requires the exact 144-byte read plan and stop:attached; it sends only that stock read exchange."
   , "The startup dispatcher requires its exact six high-view windows. --startup-dispatch-preflight checks the gate and plan without starting the guest."
   , "xm1-halt-read-e2e --check-startup-dispatch-receipt ARCHIVE checks retained reply files, journals and both snapshots without starting a guest."
+  , "xm1-halt-read-e2e --decode-startup-dispatch-capture READ_RAM_DIRECTORY FFBOOT validates a camera archive and decodes its captured bytes offline."
   , "Boots FFBOOT's bank fresh from the committed NAND to attach, then runs each ACTION in order: KEY (the bridge's"
   , "stock stimulus), press-key:KEY (press-key's codes over the endpoint transport), idle:N (N board-tick seconds, the"
   , "heap break read after each), stop:LABEL (screen capture, heap break, the --read words and, per --trace site, its"
@@ -223,11 +225,25 @@ dispatchWireEvidence directory payloads = do
         ,control 0xd0 36 sid,requestBytes 0x1a0002 [2,1,0,0,256],control 0xd1 292 sid]
       header addr n = requestBytes 0x200001 [2,0,0,fromIntegral addr,fromIntegral n]
       request (addr,n) = [control 0xd0 36 sid,header addr n,control 0xd1 (n+36) sid]
+      dispatchControl bytes = "dispatch ControlWrite 67 0 0 0 " ++ show (B.unpack bytes)
+      dispatchOut bytes = "dispatch BulkOut 2 " ++ show (B.unpack bytes)
+      dispatchIn n = "dispatch BulkIn 129 " ++ show (n :: Int)
+      windowDispatch (addr,n) = [dispatchControl (control 0xd0 36 sid),dispatchOut (header addr n)
+        ,dispatchControl (control 0xd1 (n+36) sid),dispatchIn (n+36)]
+      expectedDispatch =
+        [dispatchControl (control 0xc0 8 [0,0]),dispatchIn 8
+        ,dispatchControl (control 0xd0 32 sid),dispatchOut (requestBytes 0x150000 [4,0,0,0])
+        ,dispatchControl (control 0xd1 128 sid),dispatchIn 128
+        ,dispatchControl (control 0xd0 36 sid),dispatchOut (requestBytes 0x1a0002 [2,1,0,0,256])
+        ,dispatchControl (control 0xd1 292 sid),dispatchIn 292]
+        ++ concatMap windowDispatch dispatchWindows ++ [dispatchControl (control 0xc4 2 sid),dispatchIn 2]
   require (B.drop 2 open == B.pack [0,0,0,0,1,0]
     && B.take 26 identity == B.pack ([0,0,21,0] ++ replicate 12 0 ++ [88,0,45,0,77,0,49,0,0,0])
     && B.take 36 config == requestBytes 0x1a0002 [2,1,0,0,256] && B.index config (36+0xf7) /= 0
     && sent == fixed ++ concatMap request dispatchWindows ++ [control 0xc4 2 sid])
     "SD dispatcher raw open, identity, f7, request sequence or close differs"
+  require ([body | ("stage-intent",body) <- journal, "dispatch " `isPrefixOf` body] == expectedDispatch)
+    "SD dispatcher raw journal endpoint or operation differs"
   let ramReplies = [bodies !! i | i <- [13,17..33]]
       captures = zipWith3 (\(addr,n) payload raw -> B.length payload == n && raw == header addr n <> payload)
         dispatchWindows payloads ramReplies
@@ -286,11 +302,16 @@ dispatchPausedBytes receipt = do
         finished <- snapshot "final" finalHex finalDigest
         pure (detached, finished))
 
-dispatchReadback :: FilePath -> FilePath -> FilePath -> IO Value
-dispatchReadback application exchange replies = do
+readDispatchExchange :: FilePath -> FilePath -> IO ([B.ByteString], Int)
+readDispatchExchange exchange replies = do
   payloads <- forM dispatchWindows $ \(address, cap) ->
     privateRegular "startup-dispatch reply" (replies </> (ramCaptureName 0 address ++ ".bin")) cap
   transfers <- dispatchWireEvidence exchange payloads
+  pure (payloads, transfers)
+
+dispatchReadback :: FilePath -> FilePath -> FilePath -> IO Value
+dispatchReadback application exchange replies = do
+  (payloads, transfers) <- readDispatchExchange exchange replies
   let wire = B.concat payloads
   (detached, final) <- dispatchPausedBytes application
   require (B.length wire == dispatchBytes && wire == detached && wire == final)
@@ -299,16 +320,35 @@ dispatchReadback application exchange replies = do
     , "bytes" .= B.length wire, "sha256" .= sha256Hex (sha256 wire)
     , "window_sha256" .= map (sha256Hex . sha256) payloads])
 
-checkArchivedDispatch :: FilePath -> IO ()
-checkArchivedDispatch supplied = do
-  root <- Runtime.workspace Nothing
+privateDispatchDirectory :: Workspace -> FilePath -> IO FilePath
+privateDispatchDirectory root supplied = do
   private <- canonicalizePath (resolve root "private-data")
   directory <- canonicalizePath (resolve root supplied)
   exists <- doesDirectoryExist directory
   require (exists && splitDirectories private `isPrefixOf` splitDirectories directory)
     "startup-dispatch receipt archive must be a directory beneath private-data/"
+  pure directory
+
+checkArchivedDispatch :: FilePath -> IO ()
+checkArchivedDispatch supplied = do
+  root <- Runtime.workspace Nothing
+  directory <- privateDispatchDirectory root supplied
   evidence <- dispatchReadback (directory </> "native-application.json") directory directory
   BL.putStr (encode (object ["schema" .= (1 :: Int), "scope" .= ("archived startup-dispatch readback" :: String), "read_ram" .= evidence]) <> "\n")
+
+decodeDispatchCapture :: FilePath -> FilePath -> IO ()
+decodeDispatchCapture supplied artifact = do
+  root <- Runtime.workspace Nothing
+  directory <- privateDispatchDirectory root supplied
+  ffboot <- privateInput root "startup-dispatch FFBOOT" (Just artifact)
+  (payloads, _) <- readDispatchExchange directory (directory </> "ram")
+  let command = (proc fujimodRamPushBridge ["--decode-startup-dispatch-wire", ffboot]) { std_in = CreatePipe }
+  withCreateProcess command $ \input _ _ handle -> do
+    sink <- maybe (ioError (userError "missing startup-dispatch decoder pipe")) pure input
+    mapM_ (B.hPut sink) payloads
+    hClose sink
+    code <- waitForProcess handle
+    require (code == ExitSuccess) "startup-dispatch archive did not contain a complete loss-free mode-1 record"
 
 run :: Options -> IO ()
 run options = do
@@ -548,4 +588,5 @@ main :: IO ()
 main = getArgs >>= \arguments -> case arguments of
   ["--help"] -> putStr usage
   ["--check-startup-dispatch-receipt", directory] -> checkArchivedDispatch directory
+  ["--decode-startup-dispatch-capture", directory, artifact] -> decodeDispatchCapture directory artifact
   _ -> either (ioError . userError) run (parseOptions arguments)
