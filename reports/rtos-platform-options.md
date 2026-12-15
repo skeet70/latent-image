@@ -594,6 +594,10 @@ The guest admits only the exact slot-1 node and backlink. Rust's `task_id` check
 
 The roles match the rendezvous controller state and menu tuple, not necessarily scanout or timing. The record corroborates a separately observed call; an endpoint read alone supplies neither first-entry ordering nor live CPU, node, stack or freshness evidence. This is a test-only cardless attribution result, not admission for all dispatchers, an owned replacement for the retained query, or a camera trigger.
 
+**Ordinary-stock return and readback (E-XM1-DTA2-ORDINARY-READBACK-150).** In one fresh cardless FujiMod boot, owned Rust predicted task 1. An independent trace saw the retained current-task service return 1 to Rust and the stock dispatcher resume with its original arguments. The pre-publication observer matched the exact upload, empty record and claim, and stock publication words. In the same emulator process the relocated 212-byte record matched the native-format read and both stopped board samples. The closed trace has one owned call, no second owned call during readback, two automatic dial windows for install and rollback, no manual input, and four direct dispatcher entries after the two stock words were restored. The rejudgment used the saved run without booting another guest.
+
+The general Observe trampoline consumes 64 bytes before any caller, mode, core or stack check. The selected admitted context has a 432-byte synchronous path through the record checksum, excluding asynchronous interrupt cost. That fixed-context calculation and one model result do not bound the general dispatcher, witness a physical trigger, or qualify the earlier C1 startup path.
+
 **Intentional differences from stock (S2, approved).** Each is a typed redesign item. Its native case shows stock's defective result and the owned fixed result as an expected difference, keyed by the id. A case or natural call is tagged with an id only when the trigger holds; untagged cases must match stock.
 
 | Id | Stock | Owned | Trigger | How a retained dependence would show |

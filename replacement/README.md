@@ -1047,6 +1047,14 @@ An older topic checkout may still provide an older launcher. Use the current qua
 
 [RTOS workflow](rtos.md) and [platform contract](../reports/rtos-platform-options.md).
 
+<!-- evidence-record E-XM1-DTA2-ORDINARY-READBACK-150 -->
+
+E-XM1-DTA2-ORDINARY-READBACK-150: On one fresh cardless FujiMod stock boot, the exact ABI7 DTA2 record was initialized before publication and read in 1 native-format RAM request. The retained current-task service returned 1 as predicted and stock resumed. Readback's 43 trace contexts include no owned query. Rollback verified two original words and 4 subsequent stock dispatcher entries did not traverse the Observe trampoline.
+
+Scope: Automatic dial during install and rollback, zero manual keys. The same closed emulator process bounds fresh allocation, verified upload, installed state, native reply, stopped board samples and teardown. Native record digest 08e36170d525d94e80fd0e5713dae4c78fe97377fd8015a537d50a5a7dd967f3; allocated base 0x00a81be0. The first external judge refused the two dial windows under its one-dial expectation. Archived rejudgment verified separate install and rollback windows and refused 5 adverse controls without another guest launch.
+
+<!-- /evidence-record E-XM1-DTA2-ORDINARY-READBACK-150 -->
+
 <!-- evidence-record E-RTOS-PLATFORM-SOURCE-ADMISSION-150 -->
 
 E-RTOS-PLATFORM-SOURCE-ADMISSION-150: Platform source admission requires supplied A/B loader bytes to equal the corresponding loaders extracted from the source container. Both domains reject same-size one-bit mismatches and truncation. Actual staging exits 0 and reproduces candidate a78209f93a96ad9e436e00369c31ac3729df04820eab3ecf928d54b4e857f797 with loaders fe28e845a4a2376e81e7b6d9e68bf065f599569539072fdab10bef3f9e9cc22f and 43cf5c574095362253009cda1f5a444ace9c5e41e695d2fbc0e658cc2f6bdf7e. The owned reset/menu observer smoke exits 0; its raw observation is retained (false). Firmware bytes are unchanged.
