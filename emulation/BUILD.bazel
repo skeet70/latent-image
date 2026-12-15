@@ -1446,6 +1446,40 @@ haskell_library(
     ],
 )
 
+haskell_library(
+    name = "dispatch-task-archive",
+    srcs = ["Emulation/DispatchTaskArchive.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":case-sha256",
+        ":emulator-usb",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:directory",
+        "//host:unix",
+        "//transport:camera-core",
+    ],
+)
+
+haskell_test(
+    name = "dispatch-task-archive-tests",
+    size = "small",
+    srcs = ["DispatchTaskArchiveTests.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":dispatch-task-archive",
+        "//broker:core",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:directory",
+        "//host:filepath",
+        "//host:unix",
+        "//transport:camera-core",
+    ],
+)
+
 haskell_binary(
     name = "xm1-viewer",
     srcs = [
@@ -1473,6 +1507,7 @@ haskell_binary(
         ":ff80-rehearsal-lib",
         ":viewer-runtime-lib",
         ":emulator-usb",
+        ":dispatch-task-archive",
         ":observation-stream-lib",
         ":modal-watch-stream",
         "//replacement/modal_runtime:render-object-provenance-lib",
@@ -1531,6 +1566,7 @@ haskell_test(
         ":ff80-rehearsal-lib",
         ":viewer-runtime-lib",
         ":emulator-usb",
+        ":dispatch-task-archive",
         ":observation-stream-lib",
         ":modal-watch-stream",
         "//replacement/modal_runtime:render-object-provenance-lib",
@@ -2367,6 +2403,7 @@ genrule(
         "EmulatorUsb.hs",
         "Xm1RamPushE2E.hs",
         "Emulation/LiveSettings.hs",
+        "Emulation/DispatchTaskArchive.hs",
         "Emulation/MachineFingerprint.hs",
         "Emulation/CaptureStream.hs",
         "Emulation/SaveLifecycle.hs",

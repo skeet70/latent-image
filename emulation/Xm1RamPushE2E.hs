@@ -8,7 +8,7 @@ import Data.Aeson (FromJSON (..), Value (..), eitherDecodeStrict', encode, objec
 import Data.Aeson.Types (Parser, parseEither)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (find, nub, sort)
-import Data.Maybe (catMaybes, isJust, isNothing)
+import Data.Maybe (catMaybes, isJust, isNothing, maybeToList)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.ByteString.Char8 as C
@@ -37,6 +37,7 @@ import Emulation.SegmentReceipt (SegmentReceipt (..), SegmentResult (..), elapse
 import Emulation.Symbols (SymbolTable, parseSymbolTable, resolveSymbol)
 import qualified Emulation.Symbols as Symbols
 import Emulation.ComposedUnit
+import qualified Emulation.DispatchTaskArchive as DTA
 import Emulation.NoPushSession (noPushFailed, noPushQualified, noPushSessionKind)
 import Emulation.BridgeBoot (BootNand (..), BridgeBoot (..), bridgeBootArguments)
 import Emulation.PresentationSites (PresentationInstruction (..), PresentationSites (..))
@@ -1194,6 +1195,7 @@ runSession settings python runtime installedMedia adjustmentNand plan e2e = do
         pure result
       selected = e2ePayload settings
       experimental = payloadKind selected == Experiment
+      dispatchEndpoint = lookup "EXPERIMENT" (payloadRelinkInputs selected) == Just ("experiments" </> "dispatch_task_endpoint")
       scoped = payloadKind selected `elem` [RecipeBankModal75, RecipeBankModalLifecycle, RecipeBankModal75MenuEngine]
       lifetimeGuarded = scoped || modalLifetimeGuard settings == ContinuousModalLifetimeGuard
       unreviewedBank = payloadKind selected `elem` [RecipeBankModal75, RecipeBankLifecycle, RecipeBankModalLifecycle, RecipeBankModal75MenuEngine]
@@ -1268,6 +1270,20 @@ runSession settings python runtime installedMedia adjustmentNand plan e2e = do
   when (isJust (prelinkedModalBuild settings)) $ do
     require (isJust (modalOwnedPackage settings)) "a prelinked build requires an owned modal package"
     require (relinkMode settings /= ReviewedRelink) "a prelinked build requires an unreviewed relink"
+  when dispatchEndpoint $
+    require (pushMode settings == RamPush && emulationCardMode settings == Cardless && bootMode settings == FreshBoot
+      && not (planFromInstall plan) && not (isJust splitPath) && not lifetimeGuarded && planUnload plan
+      && sdRamImage settings == Nothing
+      && all (\segment -> segmentPowerOff segment == Nothing && null (segmentPaint segment)
+        && segmentTransportRead segment == Nothing) (planBefore plan)
+      && case emulationRuntime settings of FujiModRuntime _ -> True; _ -> False)
+      "DTA2 requires a fresh cardless FujiMod stock boot, one install and read before unload, and no pre-read power-off or paint"
+  dispatchPins <- if dispatchEndpoint then do
+    let pin name = do
+          value <- lookupEnv name >>= maybe (ioError (userError ("DTA2 requires " ++ name))) pure
+          either (ioError . userError) pure (parseSha256Hex value)
+    Just <$> ((,) <$> pin "XM1_DTA2_RUNTIME_SHA256" <*> pin "XM1_DTA2_ELF_SHA256")
+    else pure Nothing
   when (isJust stackDiagnostic) $ do
     require lifetimeGuarded "render stack diagnostic requires the continuous modal lifetime guard"
     require (case emulationRuntime settings of FujiModRuntime _ -> True; _ -> False)
@@ -1297,6 +1313,9 @@ runSession settings python runtime installedMedia adjustmentNand plan e2e = do
     (\(emulator, _, _) -> ((finishAfOwnership emulator e2e enabledAfPlan `catch` \(_ :: SomeException) -> pure ()) `finally` finishModalLifetime emulator e2e lifetimeSession) `finally` stopEmulator emulator) $ \(emulator, start, installed) -> recordModalLifetimeFailure lifetimeSession $ do
     putStrLn ("emulator start: " ++ show (bootStart start) ++ "; relink: " ++ T.unpack (relinkModeText (relinkMode settings))
       ++ "; payload: " ++ T.unpack (payloadText selected))
+    when dispatchEndpoint $
+      require (bootStart start `elem` [ColdStart, FreshBootStart] && not (isJust installed))
+        "DTA2 cannot observe a restored boot"
     afCatalogue <- traverse (\validator -> case emulationRuntime settings of
       FujiModRuntime bridge -> loadAfMappingCatalogue validator (fujimodRunDocument bridge) (e2e </> "af-source-catalogue")
       _ -> ioError (userError "AF mapping catalogue requires the native FujiMod bridge")) afBinding
@@ -1376,6 +1395,10 @@ runSession settings python runtime installedMedia adjustmentNand plan e2e = do
         allocationPath = retainedStatePath retained
         Address base = allocBase allocation
     manifest <- readRamPushManifest (relinkDirectory </> "ram-push-manifest.json")
+    forM_ dispatchPins $ \(runtimePin, elfPin) -> do
+      actualElf <- sha256File (relinkDirectory </> "kernel.elf")
+      require (runtimeDigest manifest == sha256Hex runtimePin && actualElf == elfPin)
+        "DTA2 actual-base runtime or ELF differs from the qualified offline link"
     modalObservation <- if lifetimeGuarded then do
       runtimeSources <- map runtimeFileBindingValue <$> runtimeFileBindings (emulationRuntime settings) adjustmentNand
       runtimeBytes <- B.readFile (relinkDirectory </> "runtime.bin")
@@ -1459,6 +1482,14 @@ runSession settings python runtime installedMedia adjustmentNand plan e2e = do
           require (toInteger (unAddress address) + toInteger count <= 0x100000000) "--read window overflows the guest address space"
           pure (text, address, count)
       else pure []
+    dispatchUpload <- if dispatchEndpoint then do
+      let symbol name = Address <$> resolveName name
+      record <- symbol "DTA2_RECORD"
+      claim <- symbol "DTA2_CLAIM"
+      window <- either (ioError . userError) pure (DTA.bindWindow manifest allocation record claim)
+      witness <- newIORef Nothing
+      pure (Just (window, witness))
+      else pure Nothing
     let readAddress = resolveAddress
     let readMailbox = mailboxReport <$> emulatorReadMemory emulator mailbox 104
         stop phase message = do
@@ -1493,7 +1524,13 @@ runSession settings python runtime installedMedia adjustmentNand plan e2e = do
         writePrivateBytes path (hostPushState host)
         pure (path, hostInstallMailbox host)
       Nothing -> do
-        let observer = maybe NoRamPushObserver (\_ -> BeforeRamPublication (armModalLifetime emulator e2e lifetimeSession (afOwnershipPlanJson <$> enabledAfPlan))) modalObservation
+        let observer = case dispatchUpload of
+              Just (window, witness) -> BeforeRamPublication $ do
+                current <- readIORef witness
+                require (not (isJust current)) "DTA2 prepublication observer repeated"
+                observed <- DTA.observeUpload emulator window
+                writeIORef witness (Just observed)
+              Nothing -> maybe NoRamPushObserver (\_ -> BeforeRamPublication (armModalLifetime emulator e2e lifetimeSession (afOwnershipPlanJson <$> enabledAfPlan))) modalObservation
         pushClock <- emulatedClock
         settingsBeforePush <- readLiveSettings emulator
         statePath <- timed "ram-push" (stagedSession pushDirectory (pushWith observer retained manifest pushClock api)) >>= \outcome -> case outcome of
@@ -1531,6 +1568,9 @@ runSession settings python runtime installedMedia adjustmentNand plan e2e = do
     case lifecycle of
       Nothing -> do
         state <- readRamPushState statePath
+        dispatchInstalled <- forM dispatchUpload $ \(_, witness) -> do
+          uploaded <- readIORef witness >>= maybe (ioError (userError "DTA2 prepublication witness missing")) pure
+          DTA.observeInstall uploaded state
         -- A caught trajectory failure is recorded once, in the result written below.
         let caught = experimental || not (null (planForbiddenExecution plan)) || lifetimeGuarded
             segmentStop phase message
@@ -1669,11 +1709,13 @@ runSession settings python runtime installedMedia adjustmentNand plan e2e = do
             bytes <- emulatorReadMemory emulator address count
             putStrLn ("read " ++ T.unpack name ++ " " ++ hexAddress address ++ " (" ++ show count ++ " bytes): " ++ hexBytes bytes)
             pure (object ["symbol" .= name, "address" .= hexAddress address, "length" .= count, "bytes" .= hexBytes bytes])
-          pure (captured, windows)
-        (capturedBefore, symbolReads, trajectoryFailure) <- case trajectoryOutcome of
-          Right (captured, windows) -> pure (captured, windows, Nothing)
+          dispatchArchive <- forM dispatchInstalled $ \installedWindow ->
+            timed "dta2-read-archive" (DTA.captureArchive installedWindow (e2e </> "dta2-read"))
+          pure (captured, windows, dispatchArchive)
+        (capturedBefore, symbolReads, dispatchArchive, trajectoryFailure) <- case trajectoryOutcome of
+          Right (captured, windows, archive) -> pure (captured, windows, archive, Nothing)
           Left (failure :: SomeException)
-            | experimental || executionGuarded || lifetimeGuarded -> pure ([], [], Just (displayException failure))
+            | experimental || executionGuarded || lifetimeGuarded -> pure ([], [], Nothing, Just (displayException failure))
             | otherwise -> throwIO failure
         forM_ trajectoryFailure (recordModalLifetimeProblem lifetimeSession)
         case planExecutionInterval plan of
@@ -1843,7 +1885,7 @@ runSession settings python runtime installedMedia adjustmentNand plan e2e = do
               , "unload" .= (if planUnload plan
                   then Just (String (T.pack (show (length (manifestPublications manifest)) ++ " old words verified; allocation retained until power-off")))
                   else Nothing)
-              ] ++ protectionFields ++
+              ] ++ ["dispatch_task_archive" .= archive | archive <- maybeToList dispatchArchive] ++ protectionFields ++
               [ "modal_observation" .= object
                   [ "receipt" .= (e2e </> "e2e-modal-observation.json")
                   , "interval" .= String "before-installer-through-reverse-rollback-and-after-unload-keys"
