@@ -2,7 +2,7 @@ load("//replacement/toolchain:rust.bzl", "fixed_body_archive", "xm1_rust_elf", "
 
 package(default_visibility = ["//visibility:public"])
 
-exports_files(["format.rs", "engine.rs"])
+exports_files(["decode_test_crc.rs", "format.rs", "engine.rs"])
 
 # The first-record image is 11,368 bytes, SHA-256 78184804... (E-FIRST-RECORD-FLASH-BOOT-CHECK-150),
 # and its three fault controls are derived from this source.

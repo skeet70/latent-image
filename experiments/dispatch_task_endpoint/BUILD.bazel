@@ -1,0 +1,47 @@
+load("//replacement/toolchain:rust.bzl", "xm1_rust_host_test", "xm1_rust_staticlib")
+
+_CORE = ["context.rs", "record.rs", "transition.rs", "//replacement/first_stage:decode_test_crc.rs"]
+
+xm1_rust_staticlib(
+    name = "endpoint-rust",
+    src = "probe.rs",
+    data = _CORE,
+    rlib_deps = {"xm1_rtos_own_first": "//replacement/rtos_own_first:libxm1_rtos_own_first"},
+)
+
+genrule(
+    name = "endpoint-object",
+    srcs = _CORE + [
+        ":endpoint-rust",
+        "BUILD.bazel",
+        "entry.S",
+        "hooks.json",
+        "prelinked.json",
+        "probe.rs",
+        "//replacement/rtos_own_first:libxm1_rtos_own_first",
+    ],
+    outs = ["dispatch-task-endpoint.o", "dispatch-task-endpoint.sources.sha256"],
+    cmd = """
+set -eu
+$(location @lab_lld//:bin/ld.lld) -m armelf -r --gc-sections -u dispatch_task_endpoint_observe_claimed -u DTA2_CLAIM $(location :endpoint-rust) -o $(location dispatch-task-endpoint.o)
+$(location @lab_coreutils//:bin/sha256sum) $(SRCS) > $(location dispatch-task-endpoint.sources.sha256)
+""",
+    tools = ["@lab_coreutils//:bin/sha256sum", "@lab_lld//:bin/ld.lld"],
+)
+
+genrule(
+    name = "endpoint-decode",
+    srcs = ["decode.rs", "record.rs", "//replacement/first_stage:decode_test_crc.rs"],
+    outs = ["dispatch-task-endpoint-decode"],
+    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 -C opt-level=2 $(location decode.rs) -o $@",
+    executable = True,
+    tools = ["@lab_xm1_rust//:bin/rustc"],
+)
+
+xm1_rust_host_test(
+    name = "endpoint-tests",
+    src = "tests.rs",
+    crate_name = "xm1_dispatch_task_endpoint_tests",
+    data = _CORE,
+    rlib_deps = {"xm1_rtos_own_first": "//replacement/rtos_own_first:host-core"},
+)
