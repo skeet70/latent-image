@@ -20,7 +20,7 @@ import System.Posix.Files (setFileMode)
 import System.Posix.Temp (mkdtemp)
 
 record :: B.ByteString
-record = "DTA2\SOH\NUL\NUL\NUL\xd4\NUL\NUL\NULDTA2-Offline-001\xb8\x3c\x72\NUL" <> B.replicate 180 0
+record = "DTA2\SOH\NUL\NUL\NUL\xd4\NUL\NUL\NUL\xff\xfb\x35\x66\xab\x78\xc2\x12\xac\x4f\xd9\xfa\x5f\xdf\xd2\x6f\xb8\x3c\x72\NUL" <> B.replicate 180 0
 
 replaced :: Int -> B.ByteString -> B.ByteString -> B.ByteString
 replaced offset update bytes = B.take offset bytes <> update <> B.drop (offset + B.length update) bytes

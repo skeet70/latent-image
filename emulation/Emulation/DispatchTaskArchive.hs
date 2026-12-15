@@ -26,7 +26,9 @@ recordExtent :: Int
 recordExtent = 212
 
 emptyRecord :: B.ByteString
-emptyRecord = B.concat ["DTA2", B.pack [1,0,0,0,212,0,0,0], "DTA2-Offline-001", B.pack [0xb8,0x3c,0x72,0], B.replicate (recordExtent - 32) 0]
+emptyRecord = B.concat ["DTA2", B.pack [1,0,0,0,212,0,0,0],
+  B.pack [0xff,0xfb,0x35,0x66,0xab,0x78,0xc2,0x12,0xac,0x4f,0xd9,0xfa,0x5f,0xdf,0xd2,0x6f],
+  B.pack [0xb8,0x3c,0x72,0], B.replicate (recordExtent - 32) 0]
 
 data BoundWindow = BoundWindow RamPushManifest RamAllocState Address Address
 data UploadedWindow = UploadedWindow Emulator BoundWindow
@@ -52,8 +54,8 @@ bindWindow manifest allocation record claim = do
     && allocationSize manifest == 0x8000 && B.length bytes == 0x8000
     && toInteger base + 0x8000 <= 0x04000000) "DTA2 allocation does not match the linked runtime"
   require (publications ==
-    [ Publication 0 Setup (Address 0x00bfb02c) (WordValue 0xe28db020) (WordValue base) UnknownCore
-    , Publication 1 Activation (Address 0x00bfb028) (WordValue 0xe92d4ff0) (WordValue 0xe51ff004) UnknownCore ]) "DTA2 publication tuple differs"
+    [ Publication 0 Setup (Address 0x00bfbd24) (WordValue 0xe28db00c) (WordValue base) UnknownCore
+    , Publication 1 Activation (Address 0x00bfbd20) (WordValue 0xe92d4818) (WordValue 0xe51ff004) UnknownCore ]) "DTA2 pump publication tuple differs"
   require (within record (toInteger recordExtent) && within claim 4
     && (claimOffset + 4 <= offset || offset + recordExtent <= claimOffset)) "DTA2 record or claim is outside the owned extent or overlaps"
   require (slice offset recordExtent == emptyRecord && slice claimOffset 4 == B.replicate 4 0) "DTA2 linked record or claim is not empty"
@@ -88,7 +90,7 @@ recordAlias (Address address) = address .|. 0x40000000
 
 dispatchTaskWatch :: Address -> Either String RamWatch
 dispatchTaskWatch record =
-  mkRamWatch [RouteWindow 0 (fromIntegral (recordAlias record)) recordExtent "DTA2 bounded dispatch task record"] singlePass
+  mkRamWatch [RouteWindow 0 (fromIntegral (recordAlias record)) recordExtent "DTA2 Task1 pump record"] singlePass
 
 verifyCapturedWindow :: RamWatch -> B.ByteString -> B.ByteString -> FilePath -> IO Archive
 verifyCapturedWindow watch before after directory = do

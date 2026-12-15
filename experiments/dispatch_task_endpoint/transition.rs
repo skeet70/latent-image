@@ -49,7 +49,6 @@ pub unsafe fn observe_claimed<M: QueryContext>(machine: &mut M, record: *mut Rec
 #[cfg(test)]
 /// `record` and `claim` belong to this attempt and are never reused.
 pub unsafe fn observe<M: QueryContext>(machine: &mut M, claim: &Claim, record: *mut Record, attempt: Attempt, dispatch: Dispatch) {
-    if !Dispatch::admitted(dispatch.caller, dispatch.args[0], dispatch.entry_sp)
-        || !machine.eligible_writer() || !claim.take() { return; }
+    if !dispatch.admitted() || !machine.eligible_writer() || !claim.take() { return; }
     unsafe { observe_claimed(machine, record, attempt, dispatch) };
 }

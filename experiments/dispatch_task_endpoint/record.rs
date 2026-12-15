@@ -3,13 +3,13 @@
 mod crc;
 
 pub const SERVICE: u32 = 0x0072_3cb8;
-pub const CALLER: u32 = 0x00bf_bd10;
+pub const CALLER: u32 = 0x00c2_3278;
 pub const ROOT_A: u32 = 0x4004_dae0;
 pub const PRIMARY: u32 = 0x4003;
 pub const CONTROL_MASK: u32 = (1 << 24) | 0x3ff;
 pub const MODE_MASK: u32 = (1 << 24) | (1 << 9) | (1 << 7) | (1 << 6) | (1 << 5) | 0x1f;
 pub const SVC_ARM_IRQ_ENABLED_FIQ_MASKED: u32 = 0x53;
-pub const ENTRY_SP: u32 = 0x00a4_cdb8;
+pub const ENTRY_SP: u32 = 0x00a4_cdd0;
 pub const STACK_BASE: u32 = 0x00a4_c200;
 pub const STACK_BYTES: u32 = 0xc00;
 pub const QUERY_STACK: u32 = 36;
@@ -41,7 +41,7 @@ const COMMITTED_COMPLETION: u32 = u32::from_le_bytes(*b"DTC1");
 pub struct Attempt(pub [u32; 4]);
 
 impl Attempt {
-    pub const QUALIFICATION: Self = Self([0x3241_5444, 0x6666_4f2d, 0x656e_696c, 0x3130_302d]);
+    pub const QUALIFICATION: Self = Self([0x6635_fbff, 0x12c2_78ab, 0xfad9_4fac, 0x6fd2_df5f]);
 
     const fn header(self) -> [u32; HEADER] {
         let [a, b, c, d] = self.0;
@@ -115,8 +115,8 @@ pub struct Dispatch {
 }
 
 impl Dispatch {
-    pub fn admitted(caller: u32, machine: u32, entry_sp: u32) -> bool {
-        caller == CALLER && machine == 0 && entry_sp == ENTRY_SP
+    pub fn admitted(self) -> bool {
+        self.caller == CALLER && self.entry_sp == ENTRY_SP
     }
 }
 
@@ -277,7 +277,7 @@ pub fn decode(bytes: &[u8], attempt: Attempt) -> Result<Finding, InvalidRecord> 
     let [phase, caller, entry_sp, a, b, c, d, prediction, raw @ ..] = &words[PREFIX_START..PREFIX_SEAL] else { return Err(InvalidRecord::InvalidPrefix); };
     let sample = Sample(raw.try_into().map_err(|_| InvalidRecord::InvalidPrefix)?);
     let dispatch = Dispatch { caller: *caller, entry_sp: *entry_sp, args: [*a, *b, *c, *d] };
-    if !Dispatch::admitted(dispatch.caller, dispatch.args[0], dispatch.entry_sp) || !sample.canonical() {
+    if !dispatch.admitted() || !sample.canonical() {
         return Err(InvalidRecord::InvalidPrefix);
     }
     let prediction = TaskResult(*prediction);

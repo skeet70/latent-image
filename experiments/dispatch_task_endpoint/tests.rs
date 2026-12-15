@@ -8,7 +8,7 @@ use std::{cell::Cell, panic::{AssertUnwindSafe, catch_unwind}};
 use transition::{Claim, observe};
 use xm1_rtos_own_first::GuestAddress;
 
-const DISPATCH: Dispatch = Dispatch { caller: CALLER, entry_sp: ENTRY_SP, args: [0, 0xa0d, 0x30, 0x0146_76e4] };
+const DISPATCH: Dispatch = Dispatch { caller: CALLER, entry_sp: ENTRY_SP, args: [0xb308, 0xbeb4, 0x203, 1] };
 const TOKEN: Attempt = Attempt::QUALIFICATION;
 
 struct Stock {
@@ -120,7 +120,6 @@ fn refuses_noisy_early_entries_without_taking_the_one_shot() {
     stock.0.record = &raw mut record;
     for (dispatch, cpsr, core, replacements) in [
         (Dispatch { caller: CALLER + 4, ..DISPATCH }, 0x6000_0053, 0x4003, &[][..]),
-        (Dispatch { args: [1, 0xa0d, 0x30, 0x0146_76e4], ..DISPATCH }, 0x6000_0053, 0x4003, &[][..]),
         (Dispatch { entry_sp: ENTRY_SP - 8, ..DISPATCH }, 0x6000_0053, 0x4003, &[][..]),
         (DISPATCH, 0x6000_0010, 0x4003, &[][..]),
         (DISPATCH, 0x6000_00d3, 0x4003, &[][..]),

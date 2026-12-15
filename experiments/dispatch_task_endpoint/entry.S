@@ -6,14 +6,11 @@
 .type dispatch_task_endpoint_observe,%function
 dispatch_task_endpoint_observe:
     ldr r1, [r0, #52]
-    ldr r2, =0x00bfbd10
+    ldr r2, =0x00c23278
     cmp r1, r2
     bne .Lreturn
-    ldr r1, [r0]
-    cmp r1, #0
-    bne .Lreturn
     add r1, r0, #56
-    ldr r2, =0x00a4cdb8
+    ldr r2, =0x00a4cdd0
     cmp r1, r2
     bne .Lreturn
     mrs r1, cpsr
