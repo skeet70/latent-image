@@ -134,7 +134,7 @@ pub unsafe trait ReadPorts {
     fn close_channel(&mut self, channel: &mut Self::Channel) -> Result<(), LowerStatus>;
     fn unlock_driver(&mut self, driver: &mut Self::Driver) -> Result<(), LowerStatus>;
     /// Reports a proved completed prefix, not aggregate success or permission to reuse backing.
-    fn progress(&mut self, bytes: ByteCount) -> Result<(), LowerStatus>;
+    fn progress(&mut self, bytes: ByteCount, deadline: Deadline) -> Result<(), PrimaryError>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -262,7 +262,7 @@ impl<P: ReadPorts, B: DmaDestination> DmaReadOwner<P, B> {
                 transferred = end;
                 if primary.is_none() {
                     report.bytes = ByteCount::new(transferred);
-                    ports.progress(report.bytes).map_err(PrimaryError::Lower)?;
+                    ports.progress(report.bytes, deadline)?;
                 }
             }
             Ok(())

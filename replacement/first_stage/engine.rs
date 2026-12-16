@@ -186,9 +186,13 @@ pub fn completed<B: Bus>(bus: &mut B) -> Result<bool, EngineError> {
     }
 }
 
+pub fn acknowledge<B: Bus>(bus: &mut B) {
+    bus.write(Register::Engine(EngineRegister::Status), 1);
+}
+
 pub fn take_output<B: Bus>(bus: &mut B) -> u32 {
     let count = bus.read(Register::Engine(EngineRegister::OutputCount));
-    bus.write(Register::Engine(EngineRegister::Status), 1);
+    acknowledge(bus);
     count
 }
 

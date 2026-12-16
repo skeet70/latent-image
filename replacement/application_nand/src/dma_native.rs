@@ -3,7 +3,7 @@ use core::ptr::{read_volatile, write_volatile, NonNull};
 use core::task::Poll;
 
 use super::boot_skip::BootSkipTable;
-use super::dma_read::{BlockDisposition, ByteCount, Instant, LowerStatus, ReadPorts, TransferCompletion};
+use super::dma_read::{BlockDisposition, ByteCount, Deadline, Instant, LowerStatus, PrimaryError, ReadPorts, TransferCompletion};
 use super::{Controller, DriverState, NandSemaphore, PhysicalBlock, PinClaim, BLOCK_BYTES, PAGES_PER_BLOCK};
 
 #[path = "../../embassy_platform/src/clock.rs"]
@@ -70,7 +70,7 @@ pub enum DrainContract {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KernelLeafContract { UncontendedRunnableTask }
 
-pub type PrefixConsumer = unsafe fn(ByteCount) -> Result<(), LowerStatus>;
+pub type PrefixConsumer = unsafe fn(ByteCount, Deadline, &ClockBinding) -> Result<(), PrimaryError>;
 
 #[derive(Clone, Copy)]
 pub enum ProgressSink {
@@ -529,10 +529,10 @@ unsafe impl ReadPorts for NandReadPorts {
         Ok(())
     }
 
-    fn progress(&mut self, completed: ByteCount) -> Result<(), LowerStatus> {
+    fn progress(&mut self, completed: ByteCount, deadline: Deadline) -> Result<(), PrimaryError> {
         match self.progress {
             ProgressSink::None => Ok(()),
-            ProgressSink::Consumer(consume) => unsafe { consume(completed) },
+            ProgressSink::Consumer(consume) => unsafe { consume(completed, deadline, self.clock) },
         }
     }
 }

@@ -116,10 +116,10 @@ unsafe impl ReadPorts for Ports {
         device.driver_held = false;
         Ok(())
     }
-    fn progress(&mut self, prefix: ByteCount) -> Result<(), LowerStatus> {
+    fn progress(&mut self, prefix: ByteCount, _: Deadline) -> Result<(), PrimaryError> {
         let mut device = self.0.borrow_mut();
         assert!(!device.active);
-        fault(device.consumer_error)?;
+        fault(device.consumer_error).map_err(PrimaryError::Lower)?;
         device.published_prefixes.push(prefix);
         Ok(())
     }

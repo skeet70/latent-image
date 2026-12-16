@@ -338,7 +338,7 @@ unsafe impl ReadPorts for QualifiedPorts {
     fn finish_transfer(&mut self, _: &mut ()) -> Result<TransferCompletion, LowerStatus> { Ok(TransferCompletion::DataReady) }
     fn close_channel(&mut self, _: &mut ()) -> Result<(), LowerStatus> { Ok(()) }
     fn unlock_driver(&mut self, _: &mut ()) -> Result<(), LowerStatus> { Ok(()) }
-    fn progress(&mut self, _: ByteCount) -> Result<(), LowerStatus> { Ok(()) }
+    fn progress(&mut self, _: ByteCount, _: Deadline) -> Result<(), PrimaryError> { Ok(()) }
 }
 
 struct DmaEngine { owner: DmaReadOwner<QualifiedPorts, FixedBuffer> }

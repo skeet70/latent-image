@@ -1,5 +1,5 @@
 use core::slice;
-use xm1_image5_decoder::{self as decoder, Destination, InitFailure, RemainingCounts, Source};
+use xm1_image5_decoder::{self as decoder, DecoderFailure, Destination, RemainingCounts, Source};
 
 use crate::{LoadedProof, Producer, ProducerCompletion, Retention};
 use crate::delegated::{self, DelegatedPorts, Release};
@@ -10,7 +10,7 @@ use crate::nand::dma_native::{
     ClockBinding, DrainContract, KernelLeafContract, NandReadPorts, ProgressSink,
 };
 use crate::nand::dma_read::{
-    AdmissionError, BlockCount, ByteCount, CleanupError, DmaDestination, DmaReadOwner, Failure,
+    AdmissionError, BlockCount, ByteCount, CleanupError, Deadline, DmaDestination, DmaReadOwner, Failure,
     LowerStatus, Phase, PrimaryError, ReadOutcome, ReadPlan, ReadReport, SkipBudget,
 };
 
@@ -54,8 +54,6 @@ extern "C" {
     fn xm1_loading_give(resource: u32) -> i32;
     fn xm1_loading_delay(ticks: u32) -> i32;
     fn xm1_loading_cache(start: u32, bytes: u32);
-    fn xm1_decoder_feed(loaded: u32);
-    fn xm1_decoder_finish();
 
     fn xm1_loading_action1() -> i32;
     fn xm1_loading_action2() -> i32;
@@ -123,14 +121,25 @@ impl AsMut<[u8]> for NativeDestination {
 
 unsafe impl DmaDestination for NativeDestination {}
 
-unsafe fn plain_prefix(completed: ByteCount) -> Result<(), LowerStatus> {
+unsafe fn plain_prefix(completed: ByteCount, _: Deadline, _: &ClockBinding) -> Result<(), PrimaryError> {
     unsafe { xm1_loading_plain_progress(completed.get() as u32); }
     Ok(())
 }
 
-unsafe fn image5_prefix(completed: ByteCount) -> Result<(), LowerStatus> {
-    unsafe { xm1_decoder_feed(completed.get() as u32); }
-    Ok(())
+fn remaining(deadline: Deadline, clock: &ClockBinding) -> Option<RemainingCounts> {
+    deadline.instant().count().checked_sub(clock.now().count()).and_then(RemainingCounts::new)
+}
+
+fn decoder_failure(error: DecoderFailure) -> PrimaryError {
+    match error {
+        DecoderFailure::Expired => PrimaryError::Deadline(Phase::Decoder),
+        DecoderFailure::AlreadyOwned | DecoderFailure::Unproved => PrimaryError::Admission(AdmissionError::Retained),
+        DecoderFailure::Kernel(code) => PrimaryError::Lower(LowerStatus::from_nonzero(code)),
+    }
+}
+
+unsafe fn image5_prefix(completed: ByteCount, deadline: Deadline, clock: &ClockBinding) -> Result<(), PrimaryError> {
+    unsafe { decoder::task60_feed(completed.get() as u32, &|| remaining(deadline, clock)) }.map_err(decoder_failure)
 }
 
 type Owner = DmaReadOwner<NandReadPorts, NativeDestination>;
@@ -320,19 +329,14 @@ impl NativeProducer {
 
     fn image5_load(&mut self, request: Request, segment: &Segment, plan: ReadPlan, destination: NativeDestination) -> Result<(Image5Mode, ReadReport), Image5Failure> {
         let mode = if unsafe { xm1_loading_mode() } != 0 { Image5Mode::Skip } else { Image5Mode::Decode };
+        let clock = self.clock;
+        let remaining = || remaining(request.deadline, clock);
         let progress = match mode {
             Image5Mode::Skip => ProgressSink::None,
             Image5Mode::Decode => {
-                let remaining = || request.deadline.instant().count().checked_sub(self.clock.now().count())
-                    .and_then(RemainingCounts::new);
                 if let Err(error) = unsafe { decoder::task60_init(Destination(segment.destination), Source(IMAGE5_STAGING), &remaining) } {
-                    let primary = match error {
-                        InitFailure::Expired => PrimaryError::Deadline(Phase::Decoder),
-                        InitFailure::AlreadyOwned => PrimaryError::Admission(AdmissionError::Retained),
-                        InitFailure::Kernel(code) => PrimaryError::Lower(LowerStatus::from_nonzero(code)),
-                    };
                     return Err(Image5Failure {
-                        failure: Failure::Primary { primary, cleanup: None },
+                        failure: Failure::Primary { primary: decoder_failure(error), cleanup: None },
                         report: Self::report_zero(), retention: Retention::Unproved,
                     });
                 }
@@ -340,7 +344,13 @@ impl NativeProducer {
             }
         };
         let read = unsafe { self.nand.read_with_progress(plan, destination, request.deadline, progress) };
-        let retention = |nand| match mode { Image5Mode::Decode => Retention::Unproved, Image5Mode::Skip => nand };
+        let retention = |nand| match mode {
+            Image5Mode::Decode => {
+                unsafe { decoder::task60_quarantine(); }
+                Retention::Unproved
+            }
+            Image5Mode::Skip => nand,
+        };
         let report = match read {
             ReadOutcome::Success { report, .. } => report,
             ReadOutcome::ReleasedFailure { report, failure, .. } =>
@@ -348,16 +358,15 @@ impl NativeProducer {
             ReadOutcome::HeldQuiescent { report, failure } =>
                 return Err(Image5Failure { failure, report, retention: retention(Retention::HeldQuiescent) }),
             ReadOutcome::UnprovedDma { report, failure } =>
-                return Err(Image5Failure { failure, report, retention: Retention::Unproved }),
+                return Err(Image5Failure { failure, report, retention: retention(Retention::Unproved) }),
         };
         if let Image5Mode::Decode = mode {
-            if self.clock.now() >= request.deadline.instant() {
+            if let Err(error) = unsafe { decoder::task60_finish(&remaining) } {
                 return Err(Image5Failure {
-                    failure: Failure::Primary { primary: PrimaryError::Deadline(Phase::Decoder), cleanup: None },
+                    failure: Failure::Primary { primary: decoder_failure(error), cleanup: None },
                     report, retention: Retention::Unproved,
                 });
             }
-            unsafe { xm1_decoder_finish(); }
         }
         Ok((mode, report))
     }

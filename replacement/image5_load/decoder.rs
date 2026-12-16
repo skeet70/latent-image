@@ -3,7 +3,7 @@
 #[path = "../first_stage/engine.rs"]
 mod engine;
 mod decoder_native;
-pub use decoder_native::{task60_init, xm1_decoder_init, xm1_decoder_feed, xm1_decoder_progress, xm1_decoder_complete, xm1_decoder_finish};
+pub use decoder_native::{task60_feed, task60_finish, task60_init, task60_quarantine, xm1_decoder_init, xm1_decoder_feed, xm1_decoder_progress, xm1_decoder_complete, xm1_decoder_finish};
 pub use engine::{Destination, Source};
 
 #[allow(dead_code)]
@@ -22,10 +22,28 @@ impl RemainingCounts {
 }
 
 #[derive(Debug)]
-pub enum InitFailure {
+pub enum DecoderFailure {
     Expired,
     AlreadyOwned,
     Kernel(NonZeroI32),
+    Unproved,
+}
+
+#[derive(Clone, Copy)]
+struct Budget<'a>(Option<&'a dyn Fn() -> Option<RemainingCounts>>);
+
+impl Budget<'_> {
+    fn live(self) -> bool { self.0.is_none_or(|sample| sample().is_some()) }
+    fn check(self) -> Result<(), DecoderFailure> {
+        if self.live() { Ok(()) } else { Err(DecoderFailure::Expired) }
+    }
+    fn wait(self) -> Result<Wait, DecoderFailure> {
+        match self.0 {
+            Some(sample) => sample().map(Wait::within).ok_or(DecoderFailure::Expired),
+            None => Ok(Wait::FOREVER),
+        }
+    }
+    fn owned(self) -> bool { self.0.is_some() }
 }
 
 #[derive(Clone, Copy)]
@@ -53,7 +71,12 @@ struct Handle(u32);
 #[repr(transparent)]
 struct ServiceStatus(i32);
 
-impl ServiceStatus { fn succeeded(self) -> bool { self.0 == 0 } }
+impl ServiceStatus {
+    fn succeeded(self) -> bool { self.0 == 0 }
+    fn check(self) -> Result<(), DecoderFailure> {
+        match NonZeroI32::new(self.0) { Some(code) => Err(DecoderFailure::Kernel(code)), None => Ok(()) }
+    }
+}
 #[derive(Clone, Copy)]
 enum Flag { Clear, Set }
 
@@ -82,6 +105,17 @@ impl Word for Flag {
     fn encode(self) -> u32 { match self { Self::Clear => 0, Self::Set => 1 } }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+enum Stage { Idle, Legacy, Streaming, Complete, Quarantined }
+
+impl Word for Stage {
+    fn decode(value: u32) -> Self {
+        match value { 0 => Self::Idle, 1 => Self::Legacy, 2 => Self::Streaming, 3 => Self::Complete, _ => Self::Quarantined }
+    }
+    fn encode(self) -> u32 { self as u32 }
+}
+
 #[repr(transparent)]
 struct StateCell<T> { word: core::sync::atomic::AtomicU32, marker: core::marker::PhantomData<T> }
 impl<T> StateCell<T> {
@@ -91,7 +125,7 @@ impl<T> StateCell<T> {
 #[repr(C)]
 struct State {
     owned: StateCell<Flag>,
-    started: StateCell<Flag>,
+    stage: StateCell<Stage>,
     clock: StateCell<Handle>,
     final_started: StateCell<Flag>,
     consumed: StateCell<Bytes>,
@@ -107,7 +141,7 @@ struct State {
 
 #[no_mangle]
 static XM1_DECODER_STATE: State = State {
-    owned: StateCell::zero(), started: StateCell::zero(), clock: StateCell::zero(),
+    owned: StateCell::zero(), stage: StateCell::zero(), clock: StateCell::zero(),
     final_started: StateCell::zero(), consumed: StateCell::zero(), irq: StateCell::zero(),
     header: StateCell::zero(), available: StateCell::zero(), output: StateCell::zero(),
     input: StateCell::zero(), active: StateCell::zero(), produced: StateCell::zero(), task: StateCell::zero(),
@@ -123,7 +157,7 @@ impl<T> Cell<T> {
 }
 
 const OWNED: Cell<Flag> = Cell::at(core::mem::offset_of!(State, owned));
-const STARTED: Cell<Flag> = Cell::at(core::mem::offset_of!(State, started));
+const STAGE: Cell<Stage> = Cell::at(core::mem::offset_of!(State, stage));
 const CLOCK: Cell<Handle> = Cell::at(core::mem::offset_of!(State, clock));
 const FINAL: Cell<Flag> = Cell::at(core::mem::offset_of!(State, final_started));
 const CONSUMED: Cell<Bytes> = Cell::at(core::mem::offset_of!(State, consumed));
@@ -136,7 +170,7 @@ const ACTIVE: Cell<Flag> = Cell::at(core::mem::offset_of!(State, active));
 const PRODUCED: Cell<Bytes> = Cell::at(core::mem::offset_of!(State, produced));
 const TASK: Cell<Task> = Cell::at(core::mem::offset_of!(State, task));
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
 enum Resource { Engine = 0x2b, Stream = 0x48 }
 #[derive(Clone, Copy)]
@@ -156,55 +190,71 @@ trait Port: Bus {
     fn task(&mut self) -> Task;
     fn take(&mut self, resource: Resource, wait: Wait) -> ServiceStatus;
     fn give(&mut self, resource: Resource) -> ServiceStatus;
-    fn route(&mut self, level: RouteLevel);
+    fn route(&mut self, level: RouteLevel) -> ServiceStatus;
     fn reserve_clock(&mut self) -> ServiceStatus;
-    fn release_clock(&mut self, handle: Handle);
-    fn attach(&mut self, callback: Callback);
-    fn detach(&mut self, handle: Handle);
+    fn release_clock(&mut self, handle: Handle) -> ServiceStatus;
+    fn attach(&mut self, callback: Callback) -> ServiceStatus;
+    fn detach(&mut self, handle: Handle) -> ServiceStatus;
     fn marker(&mut self, marker: Marker);
 }
-
-#[derive(Debug)]
-enum Refusal { Release, Uninitialized, ZeroPage }
 
 struct Decoder<P: Port> { port: P }
 impl<P: Port> Decoder<P> {
     fn new(port: P) -> Self { Self { port } }
 
-    fn ready(&mut self) -> Result<(), Refusal> {
-        if self.port.load(OWNED).is_one() && self.port.load(STARTED).is_one() { Ok(()) }
-        else { Err(Refusal::Uninitialized) }
+    fn ready(&mut self) -> Result<(), DecoderFailure> {
+        if self.port.load(OWNED).is_one() && matches!(self.port.load(STAGE), Stage::Legacy | Stage::Streaming) { Ok(()) }
+        else { Err(DecoderFailure::Unproved) }
     }
 
-    fn stop(&mut self) -> Result<(), Refusal> {
+    #[inline(never)]
+    fn take(&mut self, resource: Resource, budget: Budget<'_>) -> Result<(), DecoderFailure> {
+        let status = self.port.take(resource, budget.wait()?);
+        if resource == Resource::Engine && status.succeeded() { self.port.store(OWNED, Flag::SET); }
+        budget.check()?;
+        if budget.owned() || resource == Resource::Engine { status.check()?; }
+        Ok(())
+    }
+
+    fn quarantine(&mut self) {
+        self.port.store(STAGE, Stage::Quarantined);
+    }
+
+    fn stop(&mut self, budget: Budget<'_>) -> Result<(), DecoderFailure> {
         if self.port.load(OWNED).is_one() {
-            self.port.store(OWNED, Flag::CLEAR);
-            self.port.store(STARTED, Flag::CLEAR);
+            if budget.owned() {
+                budget.check()?;
+                self.port.store(ACTIVE, Flag::CLEAR);
+            } else {
+                self.port.store(OWNED, Flag::CLEAR);
+                self.port.store(STAGE, Stage::Idle);
+            }
             engine::close(&mut self.port);
-            self.port.route(RouteLevel::Released);
+            budget.check()?;
+            let route = self.port.route(RouteLevel::Released);
+            if budget.owned() { route.check()?; }
+            budget.check()?;
             let handle = self.port.load(CLOCK);
-            self.port.release_clock(handle);
+            let clock = self.port.release_clock(handle);
+            if budget.owned() { clock.check()?; }
             self.port.store(CLOCK, Handle(0));
-            if !self.port.give(Resource::Engine).succeeded() { return Err(Refusal::Release); }
+            budget.check()?;
+            self.port.give(Resource::Engine).check()?;
+            if budget.owned() { self.port.store(OWNED, Flag::CLEAR); }
         }
         Ok(())
     }
 
-    fn program(&mut self, source: Source, destination: Destination, length: Bytes, framing: Framing) -> Result<(), Refusal> {
+    fn program(&mut self, source: Source, destination: Destination, length: Bytes, framing: Framing) -> Result<(), DecoderFailure> {
         self.ready()?;
         engine::program(&mut self.port, source, destination, JobLength::from_register_field(length.0), framing);
         Ok(())
     }
 
-    fn kick(&mut self) -> Result<(), Refusal> {
+    fn kick(&mut self) -> Result<(), DecoderFailure> {
         self.ready()?;
         engine::trigger(&mut self.port);
         Ok(())
-    }
-
-    fn produced(&mut self) -> Result<Bytes, Refusal> {
-        self.ready()?;
-        Ok(Bytes(engine::take_output(&mut self.port)))
     }
 
     fn length(&mut self) -> Bytes {
@@ -212,15 +262,15 @@ impl<P: Port> Decoder<P> {
         Bytes(self.port.word(Address(header.0.wrapping_add(4))))
     }
 
-    fn ready_length(&mut self, header: Address, available: Bytes) -> Result<Bytes, Refusal> {
+    fn ready_length(&mut self, header: Address, available: Bytes) -> Result<Bytes, DecoderFailure> {
         let length = self.port.word(Address(header.0.wrapping_add(4)));
         if length <= available.0 { return Ok(Bytes(length.wrapping_sub(20))); }
         let page = self.port.word(Address(header.0.wrapping_add(12)));
-        if page == 0 { return Err(Refusal::ZeroPage); }
+        if page == 0 { return Err(DecoderFailure::Unproved); }
         Ok(Bytes((available.0 / page * page).wrapping_sub(20)))
     }
 
-    fn submit_tail(&mut self, length: Bytes) -> Result<(), Refusal> {
+    fn submit_tail(&mut self, length: Bytes) -> Result<(), DecoderFailure> {
         let source = self.port.load(INPUT);
         let consumed = self.port.load(CONSUMED);
         let output = self.port.load(OUTPUT);
@@ -245,46 +295,37 @@ impl<P: Port> Decoder<P> {
     }
 
     #[inline(never)]
-    fn init(&mut self, destination: Destination, staging: Source, remaining: Option<&dyn Fn() -> Option<RemainingCounts>>) -> Result<(), InitFailure> {
+    fn init(&mut self, destination: Destination, staging: Source, budget: Budget<'_>) -> Result<(), DecoderFailure> {
         let owned = self.port.load(OWNED).is_one();
-        if owned && remaining.is_some() { return Err(InitFailure::AlreadyOwned); }
-        let sample_wait = || match remaining {
-            Some(sample) => sample().map(Wait::within).ok_or(InitFailure::Expired),
-            None => Ok(Wait::FOREVER),
-        };
-        let mut wait = sample_wait()?;
+        if (owned && budget.owned()) || self.port.load(STAGE) == Stage::Quarantined { return Err(DecoderFailure::AlreadyOwned); }
+        budget.check()?;
         self.prepare_stream(destination, staging);
-
-        for resource in [Resource::Stream, Resource::Engine] {
-            let engine = matches!(resource, Resource::Engine);
-            if engine && owned { break; }
-            let status = self.port.take(resource, wait);
-            if engine && status.succeeded() { self.port.store(OWNED, Flag::SET); }
-            if engine {
-                if remaining.is_some_and(|sample| sample().is_none()) { return Err(InitFailure::Expired); }
-            } else {
-                wait = sample_wait()?;
-            }
-            if engine || remaining.is_some() {
-                if let Some(error) = NonZeroI32::new(status.0) { return Err(InitFailure::Kernel(error)); }
-            }
-        }
-
-        self.port.route(RouteLevel::Held);
-        if remaining.is_some_and(|sample| sample().is_none()) { return Err(InitFailure::Expired); }
+        self.take(Resource::Stream, budget)?;
+        if !owned { self.take(Resource::Engine, budget)?; }
+        let route = self.port.route(RouteLevel::Held);
+        if budget.owned() { route.check()?; }
+        budget.check()?;
         let clock = self.port.reserve_clock();
-        if remaining.is_some() {
-            if let Some(error) = NonZeroI32::new(clock.0) { return Err(InitFailure::Kernel(error)); }
-            if self.port.load(CLOCK).0 == 0 { return Err(InitFailure::Kernel(NonZeroI32::new(-20).unwrap())); }
+        if budget.owned() {
+            clock.check()?;
+            if self.port.load(CLOCK).0 == 0 { return Err(DecoderFailure::Unproved); }
         }
-        if !engine::reset_before(&mut self.port, || remaining.is_none_or(|sample| sample().is_some())) {
-            return Err(InitFailure::Expired);
-        }
-        self.port.store(STARTED, Flag::SET);
+        if !engine::reset_before(&mut self.port, || budget.live()) { return Err(DecoderFailure::Expired); }
+        self.port.store(STAGE, if budget.owned() { Stage::Streaming } else { Stage::Legacy });
         Ok(())
     }
 
-    fn feed(&mut self, loaded: Bytes) -> Result<(), Refusal> {
+    fn attach(&mut self, kind: Callback) -> Result<(), DecoderFailure> {
+        let status = self.port.attach(kind);
+        if self.port.load(STAGE) == Stage::Streaming {
+            status.check()?;
+            if self.port.load(IRQ).0 == 0 { return Err(DecoderFailure::Unproved); }
+        }
+        Ok(())
+    }
+
+    fn feed(&mut self, loaded: Bytes, budget: Budget<'_>) -> Result<(), DecoderFailure> {
+        budget.check()?;
         if self.port.load(AVAILABLE).0 > loaded.0 || loaded.0 <= 20 || !self.port.load(FINAL).is_zero() { return Ok(()); }
         let total = self.length();
         let loaded = Bytes(loaded.0.min(total.0));
@@ -297,24 +338,37 @@ impl<P: Port> Decoder<P> {
         self.port.store(ACTIVE, Flag::SET);
         if total.0 == loaded.0 {
             self.port.store(FINAL, Flag::SET);
-            self.port.attach(Callback::Final);
-        } else { self.port.attach(Callback::Progress); }
+            self.attach(Callback::Final)?;
+        } else { self.attach(Callback::Progress)?; }
+        budget.check()?;
         self.submit_tail(Bytes(ready.0.wrapping_sub(consumed.0)))?;
         self.port.store(CONSUMED, ready);
         self.kick()
     }
 
-    fn account(&mut self) -> Result<(), Refusal> {
-        let count = self.produced()?;
-        let produced = self.port.load(PRODUCED);
-        self.port.store(PRODUCED, Bytes(produced.0.wrapping_add(count.0)));
+    fn account(&mut self) -> Result<(), DecoderFailure> {
+        self.ready()?;
+        let strict = self.port.load(STAGE) == Stage::Streaming;
+        let complete = !strict || engine::completed(&mut self.port) == Ok(true);
+        let count = engine::take_output(&mut self.port);
+        if complete {
+            let produced = self.port.load(PRODUCED);
+            self.port.store(PRODUCED, Bytes(produced.0.wrapping_add(count)));
+        }
         let handle = self.port.load(IRQ);
-        self.port.detach(handle);
+        let status = self.port.detach(handle);
+        if strict { status.check()?; }
         self.port.store(IRQ, Handle(0));
-        Ok(())
+        if complete { Ok(()) } else { Err(DecoderFailure::Unproved) }
     }
 
-    fn progress(&mut self) -> Result<(), Refusal> {
+    fn acknowledge_quarantined_irq(&mut self) {
+        if self.port.load(ACTIVE).is_one() && self.port.load(CLOCK).0 != 0 {
+            engine::acknowledge(&mut self.port);
+        }
+    }
+
+    fn progress(&mut self) -> Result<(), DecoderFailure> {
         self.account()?;
         let available = self.port.load(AVAILABLE);
         let consumed = self.port.load(CONSUMED);
@@ -326,8 +380,8 @@ impl<P: Port> Decoder<P> {
                 let total = self.length();
                 if available.0 == total.0 {
                     self.port.store(FINAL, Flag::SET);
-                    self.port.attach(Callback::Final);
-                } else { self.port.attach(Callback::Progress); }
+                    self.attach(Callback::Final)?;
+                } else { self.attach(Callback::Progress)?; }
                 self.submit_tail(Bytes(ready.0.wrapping_sub(consumed.0)))?;
                 self.port.store(CONSUMED, ready);
                 self.kick()?;
@@ -338,30 +392,63 @@ impl<P: Port> Decoder<P> {
         Ok(())
     }
 
-    fn complete(&mut self) -> Result<(), Refusal> {
+    fn complete(&mut self) -> Result<(), DecoderFailure> {
         self.account()?;
-        if self.port.load(TASK).0 != 0 { let _ = self.port.give(Resource::Stream); }
+        if self.port.load(TASK).0 != 0 {
+            let status = self.port.give(Resource::Stream);
+            if self.port.load(STAGE) == Stage::Streaming {
+                status.check()?;
+                self.port.store(STAGE, Stage::Complete);
+            }
+        }
         Ok(())
     }
 
-    fn finish(&mut self) -> Result<(), Refusal> {
+    fn await_owned_completion(&mut self, budget: Budget<'_>) -> Result<(), DecoderFailure> {
+        budget.check()?;
+        if !matches!(self.port.load(STAGE), Stage::Streaming | Stage::Complete)
+            || self.port.load(ACTIVE).is_zero() || self.port.load(AVAILABLE).0 != self.length().0
+        {
+            return Err(DecoderFailure::Unproved);
+        }
+        self.port.marker(Marker::Wait);
+        self.take(Resource::Stream, budget)?;
+        if self.port.load(STAGE) != Stage::Complete { return Err(DecoderFailure::Unproved); }
+        Ok(())
+    }
+
+    fn await_legacy_completion(&mut self) -> Result<(), DecoderFailure> {
+        let budget = Budget(None);
         let total = self.length();
         self.port.store(AVAILABLE, total);
-        if !self.port.load(ACTIVE).is_zero() {
+        if self.port.load(ACTIVE).is_one() {
             self.port.marker(Marker::Wait);
-            let _ = self.port.take(Resource::Stream, Wait::FOREVER);
+            self.take(Resource::Stream, budget)?;
         }
         if self.port.load(FINAL).is_zero() {
-            self.port.attach(Callback::Final);
+            self.attach(Callback::Final)?;
             let total = self.length();
             let consumed = self.port.load(CONSUMED);
             self.submit_tail(Bytes(total.0.wrapping_sub(consumed.0).wrapping_sub(20)))?;
             self.kick()?;
             self.port.marker(Marker::FinalWait);
-            let _ = self.port.take(Resource::Stream, Wait::FOREVER);
+            self.take(Resource::Stream, budget)?;
         }
-        self.stop()?;
-        let _ = self.port.give(Resource::Stream);
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn finish(&mut self, budget: Budget<'_>) -> Result<(), DecoderFailure> {
+        if budget.owned() { self.await_owned_completion(budget)?; }
+        else { self.await_legacy_completion()?; }
+        self.stop(budget)?;
+        budget.check()?;
+        let status = self.port.give(Resource::Stream);
+        if budget.owned() {
+            status.check()?;
+            budget.check()?;
+            self.port.store(STAGE, Stage::Idle);
+        }
         self.port.marker(Marker::End);
         Ok(())
     }

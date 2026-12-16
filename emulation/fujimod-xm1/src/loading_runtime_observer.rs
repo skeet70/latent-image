@@ -247,15 +247,17 @@ fn drive() -> Result<(), String> {
     let body_request = required(&symbols, "xm1_loading_legacy_request")?.address;
     let body_cancel = required(&symbols, "xm1_loading_legacy_cancel")?.address;
     let decoder_entry = |kind| contract.entries.iter().find(|entry| entry.kind == kind).map(|entry| entry.address).ok_or("decoder export absent");
-    let decoder_init = {
-        let mut matches = symbols.iter().filter(|(name, symbol)| name.contains("xm1_image5_decoder") && name.ends_with("11task60_init")
+    let decoder_body = |suffix: &str| -> Result<Guest, String> {
+        let mut matches = symbols.iter().filter(|(name, symbol)| name.contains("xm1_image5_decoder") && name.ends_with(suffix)
             && matches!(symbol.kind, 't' | 'T') && symbol.bytes != 0);
         match (matches.next(), matches.next()) {
-            (Some((_, symbol)), None) => Guest(symbol.address),
-            _ => return Err("Task60 decoder init is not one bank function".into()),
+            (Some((_, symbol)), None) => Ok(Guest(symbol.address)),
+            _ => Err(format!("Task60 decoder operation {suffix} is not one bank function")),
         }
     };
-    let decoder_finish = decoder_entry(Entry::DecoderFinish)?;
+    let decoder_init = decoder_body("11task60_init")?;
+    let decoder_finish = decoder_body("13task60_finish")?;
+    let legacy_finish = decoder_entry(Entry::DecoderFinish)?;
     let (mut read_control, channel_release) = if role == Role::Image5ReadRefusal {
         let release = required(&symbols, "xm1_power_semaphore_signal")?;
         require(release.kind == 'T' && release.bytes != 0 && release.address >= contract.body_start.0
@@ -275,7 +277,7 @@ fn drive() -> Result<(), String> {
         && text_ranges.iter().all(|(address, bytes)| *address >= contract.body_start.0 && address + bytes <= contract.body_start.0 + contract.body_bytes),
         "loading-owned text or state is not in the bank")?;
     let mut sites: BTreeMap<u32, String> =
-        [0x73ac74, 0x73ac94, 0x73aca4, task_entry, body_receive, body_startup, body_request, body_cancel, decoder_init.0, 0x6ae360, 0x6ae3f4]
+        [0x73ac74, 0x73ac94, 0x73aca4, task_entry, body_receive, body_startup, body_request, body_cancel, decoder_init.0, decoder_finish.0, 0x6ae360, 0x6ae3f4]
             .into_iter().map(|address| (address, "loading-runtime".into())).collect();
     for entry in &contract.entries { sites.insert(entry.address.0, "loading-runtime".into()); }
     if role == Role::FujiModSuccess { sites.insert(IMAGE5_CONSUMER.0, "loading-runtime".into()); }
@@ -364,7 +366,7 @@ fn drive() -> Result<(), String> {
                         require(core == 0 && snapshot.task == 60 && regs.sp == init.sp && snapshot.nand_state == 0
                             && snapshot.handle == 0 && snapshot.latches[0] == 0, "decoder return is not before the image5 read")?;
                         let decoder = decoder_state(&machine, init.decoder_address)?;
-                        require(decoder[0..2] == [1, 1] && decoder[2] != 0 && decoder[5..] == [0, 0x43e40000, 0, 0x40bf1a00, 0x43e40014, 0, 0, 60],
+                        require(decoder[0..2] == [1, 2] && decoder[2] != 0 && decoder[5..] == [0, 0x43e40000, 0, 0x40bf1a00, 0x43e40014, 0, 0, 60],
                             "decoder did not return initialized and idle")?;
                         require(words(&machine, 0x4061c00c, 1)?[0] == 0x4061c184 && words(&machine, 0x4061c188, 1)?[0] == SKIP_COUNT.0,
                             "stored skip-table publication differs before refusal")?;
@@ -451,8 +453,10 @@ fn drive() -> Result<(), String> {
                 require(final_state.latches[0] == 0 && final_state.busy == 1
                     && callbacks.iter().any(|callback| callback.kind == 0 && callback.failed == 1),
                     "image5 refusal published success or cleared busy")?;
-                require(decoder_state(&machine, witness.decoder_address)? == witness.decoder
-                    && !events.iter().any(|event| event.pc == decoder_finish),
+                let mut quarantined = witness.decoder;
+                quarantined[1] = 4;
+                require(decoder_state(&machine, witness.decoder_address)? == quarantined
+                    && !events.iter().any(|event| event.pc == decoder_finish || event.pc == legacy_finish),
                     "image5 refusal did not retain exactly the initialized decoder")?;
                 require(witness.bss_before == Digest::of(&memory(&machine, IMAGE5_BSS.0, IMAGE5_BSS_BYTES)?),
                     "image5 refusal changed BSS while the decoder was retained")?;
