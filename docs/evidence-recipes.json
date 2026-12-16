@@ -6923,48 +6923,52 @@
   },
   {
     "id": "E-LATER-TASK60-BSS-DEADLINE-150",
-    "claim": "The linked image5 skip route publishes its completion when the accepted fill has completed. With the same read and an uncompleted fill at the original request deadline, NAND state and handle are zero, the command latch is {{pending_latch}}, busy is {{pending_busy}}, and the callback reports failure. The wire result carries the BSS cleanup deadline. No CPU fill substitutes for an accepted request.",
-    "scope": "{{linked_cases}} passed native ARM runtime roles with synthetic RTOS, elapsed clock, fill completion and NAND drain. The Root composition built separately. The two BSS roles exercise skip mode, not an initialized decoder.",
-    "notes": "The missing-completion control advances the synthetic clock after driver release. It does not demonstrate fault reachability, cancellation, physical write quiescence, or bounded retained submission and decoder waits.",
+    "claim": "Task60 clears image5 BSS on the CPU and completes cache maintenance before success. The prefilled ARM fixture clears all {{full_bytes}} bytes with both halos preserved. The original-deadline partial control clears {{partial_bytes}} bytes and performs {{partial_sweeps}} post-clear sweeps; the late-cache control clears the extent but also refuses success. The late role's latch and busy state are {{late_done}} and {{failed_bss_busy}}: it has no outstanding fill DMA lease. From reset the Root image reads all {{consumer_bytes}} BSS bytes as zero at the success callback and at the first observed image5 consumer.",
+    "scope": "X-M1 1.50, {{cases}} linked ARM cases including synthetic CPU-clear deadline controls and three FujiMod reset roles. The default DAT is {{candidate_dat}}. The next request's tick brackets the image5 callback at least {{margin_lower_counts}} modeled counts before the original deadline.",
+    "notes": "The modeled margin is not camera timing or cross-core cache proof. The in-place producer retains its independent DMA path. In-flight decoder waits, physical write quiescence and recovery remain open.",
     "camera_state_change": "none",
     "artifacts": [
-      "private-data/scratch/LoadingTerminalStatus/runs/20261216T160045Z-loading-bss-deadline/result/native.json",
-      "private-data/scratch/LoadingTerminalStatus/runs/20261216T160251Z-loading-bss-deadline-verdict/result/verdict.json"
+      "private-data/scratch/LoadingTerminalStatus/runs/20261216T171813Z-task60-bss-cpu-root/result/native.json",
+      "private-data/scratch/LoadingTerminalStatus/runs/20261216T171813Z-task60-bss-cpu-root/result/fujimod-receipt.json",
+      "private-data/scratch/LoadingTerminalStatus/runs/20261216T172506Z-task60-bss-cpu-verdict/result/verdict.json"
     ],
     "facts": [
-      {"name":"firmware_sha256","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T160251Z-loading-bss-deadline-verdict/result/verdict.json","pointer":["firmware_sha256"],"expected":null},
-      {"name":"linked_cases","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T160251Z-loading-bss-deadline-verdict/result/verdict.json","pointer":["linked_cases"],"expected":6},
-      {"name":"nand_state","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T160251Z-loading-bss-deadline-verdict/result/verdict.json","pointer":["nand_state"],"expected":0},
-      {"name":"released_handle","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T160251Z-loading-bss-deadline-verdict/result/verdict.json","pointer":["released_handle"],"expected":0},
-      {"name":"completed_latch","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T160251Z-loading-bss-deadline-verdict/result/verdict.json","pointer":["completed_latch"],"expected":1},
-      {"name":"pending_latch","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T160251Z-loading-bss-deadline-verdict/result/verdict.json","pointer":["pending_latch"],"expected":0},
-      {"name":"pending_busy","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T160251Z-loading-bss-deadline-verdict/result/verdict.json","pointer":["pending_busy"],"expected":1},
-      {"name":"pending_failure_callback","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T160251Z-loading-bss-deadline-verdict/result/verdict.json","pointer":["pending_failure_callback"],"expected":1},
-      {"name":"pending_protocol","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T160251Z-loading-bss-deadline-verdict/result/verdict.json","pointer":["pending_protocol"],"expected":57856}
+      {"name":"firmware_sha256","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T172506Z-task60-bss-cpu-verdict/result/verdict.json","pointer":["firmware_sha256"]},
+      {"name":"candidate_dat","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T172506Z-task60-bss-cpu-verdict/result/verdict.json","pointer":["candidate_dat"]},
+      {"name":"cases","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T172506Z-task60-bss-cpu-verdict/result/verdict.json","pointer":["cases"],"expected":9},
+      {"name":"full_bytes","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T172506Z-task60-bss-cpu-verdict/result/verdict.json","pointer":["full_bytes"],"expected":2866752},
+      {"name":"partial_bytes","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T172506Z-task60-bss-cpu-verdict/result/verdict.json","pointer":["partial_bytes"],"expected":32768},
+      {"name":"partial_sweeps","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T172506Z-task60-bss-cpu-verdict/result/verdict.json","pointer":["partial_sweeps"],"expected":0},
+      {"name":"partial_done","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T172506Z-task60-bss-cpu-verdict/result/verdict.json","pointer":["partial_done"],"expected":0},
+      {"name":"late_done","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T172506Z-task60-bss-cpu-verdict/result/verdict.json","pointer":["late_done"],"expected":0},
+      {"name":"failed_bss_busy","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T172506Z-task60-bss-cpu-verdict/result/verdict.json","pointer":["failed_bss_busy"],"expected":0},
+      {"name":"cache_late_protocol","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T172506Z-task60-bss-cpu-verdict/result/verdict.json","pointer":["cache_late_protocol"],"expected":57856},
+      {"name":"consumer_bytes","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T172506Z-task60-bss-cpu-verdict/result/verdict.json","pointer":["consumer_bytes"],"expected":2866752},
+      {"name":"margin_lower_counts","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T172506Z-task60-bss-cpu-verdict/result/verdict.json","pointer":["margin_lower_counts"],"expected":89943559}
     ]
   },
   {
     "id": "E-LATER-TASK60-IMAGE5-READ-REFUSAL-150",
     "claim": "After Task60 initializes the image5 decoder, a synthetic skip-count rejection releases the idle NAND channel (handle {{idle_handle}} at release, {{released_handle}} at callback) without starting owned NAND DMA. The decoder state stays unchanged and normal finish is not called. The image5 latch is {{image5_latch}}, busy is {{busy}}, and the failure callback reports {{callback_failed}}.",
-    "scope": "One X-M1 1.50 FujiMod reset with the exact staged Root bank and candidate DAT {{candidate_dat}}. The observer changes the skip count after decoder initialization and stops at the image5 failure callback entry. The accepted BSS fill has completed.",
-    "notes": "This control is not a natural read fault or hardware qualification. Decoder and retained fill-submission waits, recovery after quarantine and the callback continuation remain unproved.",
+    "scope": "One X-M1 1.50 FujiMod reset with the exact staged Root bank and candidate DAT {{candidate_dat}}. The observer changes the skip count after decoder initialization and stops at the image5 failure callback entry. BSS bytes match the pre-read sample while the decoder stays held.",
+    "notes": "This control is not a natural read fault or hardware qualification. In-flight decoder waits, recovery after quarantine and the callback continuation remain unproved.",
     "camera_state_change": "none",
     "artifacts": [
-      "private-data/scratch/LoadingTerminalStatus/runs/20261216T162259Z-image5-read-refusal-quarantine/result/fujimod-runtime-contract.json",
-      "private-data/scratch/LoadingTerminalStatus/runs/20261216T162259Z-image5-read-refusal-quarantine/result/fujimod-receipt.json"
+      "private-data/scratch/LoadingTerminalStatus/runs/20261216T171813Z-task60-bss-cpu-root/result/fujimod-runtime-contract.json",
+      "private-data/scratch/LoadingTerminalStatus/runs/20261216T171813Z-task60-bss-cpu-root/result/read-refusal-receipt.json"
     ],
     "facts": [
-      {"name":"firmware_sha256","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T162259Z-image5-read-refusal-quarantine/result/fujimod-runtime-contract.json","pointer":["firmware_sha256"]},
-      {"name":"candidate_dat","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T162259Z-image5-read-refusal-quarantine/result/fujimod-runtime-contract.json","pointer":["candidate_dat_sha256"]},
-      {"name":"passed","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T162259Z-image5-read-refusal-quarantine/result/fujimod-receipt.json","pointer":["passed"],"expected":true},
-      {"name":"role","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T162259Z-image5-read-refusal-quarantine/result/fujimod-receipt.json","pointer":["role"],"expected":"image5-read-refusal"},
-      {"name":"idle_handle","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T162259Z-image5-read-refusal-quarantine/result/fujimod-receipt.json","pointer":["image5_read_refusal","released_handle"],"expected":145},
-      {"name":"released_handle","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T162259Z-image5-read-refusal-quarantine/result/fujimod-receipt.json","pointer":["final_state","handle"],"expected":0},
-      {"name":"nand_state","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T162259Z-image5-read-refusal-quarantine/result/fujimod-receipt.json","pointer":["final_state","nand_state"],"expected":0},
-      {"name":"image5_latch","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T162259Z-image5-read-refusal-quarantine/result/fujimod-receipt.json","pointer":["final_state","latches","0"],"expected":0},
-      {"name":"busy","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T162259Z-image5-read-refusal-quarantine/result/fujimod-receipt.json","pointer":["final_state","busy"],"expected":1},
-      {"name":"callback_kind","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T162259Z-image5-read-refusal-quarantine/result/fujimod-receipt.json","pointer":["callbacks","0","kind"],"expected":0},
-      {"name":"callback_failed","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T162259Z-image5-read-refusal-quarantine/result/fujimod-receipt.json","pointer":["callbacks","0","failed"],"expected":1}
+      {"name":"firmware_sha256","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T171813Z-task60-bss-cpu-root/result/fujimod-runtime-contract.json","pointer":["firmware_sha256"]},
+      {"name":"candidate_dat","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T171813Z-task60-bss-cpu-root/result/fujimod-runtime-contract.json","pointer":["candidate_dat_sha256"]},
+      {"name":"passed","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T171813Z-task60-bss-cpu-root/result/read-refusal-receipt.json","pointer":["passed"],"expected":true},
+      {"name":"role","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T171813Z-task60-bss-cpu-root/result/read-refusal-receipt.json","pointer":["role"],"expected":"image5-read-refusal"},
+      {"name":"idle_handle","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T171813Z-task60-bss-cpu-root/result/read-refusal-receipt.json","pointer":["image5_read_refusal","released_handle"],"expected":143},
+      {"name":"released_handle","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T171813Z-task60-bss-cpu-root/result/read-refusal-receipt.json","pointer":["final_state","handle"],"expected":0},
+      {"name":"nand_state","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T171813Z-task60-bss-cpu-root/result/read-refusal-receipt.json","pointer":["final_state","nand_state"],"expected":0},
+      {"name":"image5_latch","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T171813Z-task60-bss-cpu-root/result/read-refusal-receipt.json","pointer":["final_state","latches","0"],"expected":0},
+      {"name":"busy","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T171813Z-task60-bss-cpu-root/result/read-refusal-receipt.json","pointer":["final_state","busy"],"expected":1},
+      {"name":"callback_kind","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T171813Z-task60-bss-cpu-root/result/read-refusal-receipt.json","pointer":["callbacks","0","kind"],"expected":0},
+      {"name":"callback_failed","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T171813Z-task60-bss-cpu-root/result/read-refusal-receipt.json","pointer":["callbacks","0","failed"],"expected":1}
     ]
   },
   {
@@ -6990,7 +6994,7 @@
     "id": "E-LATER-TASK60-DECODER-ADMISSION-150",
     "claim": "Task60 uses its existing absolute deadline for decoder acquisition and reset. The linked short-budget control passes wait argument {{poll_timeout}} and reports an unavailable Stream without resetting the engine. The linked missing-reset control passes finite wait argument {{finite_timeout}} and returns the decoder deadline without clearing reset status, starting NAND or publishing success. Both leave busy set. The staged Root normal-load, false-drain and image5 read-refusal roles pass without moving the fixed limit.",
     "scope": "X-M1 1.50 canonical source with {{native_cases}} linked ARM cases and three FujiMod reset routes. The default candidate {{candidate_dat}} uses the owned init path and keeps all five stock veneers; the default and false-drain links have {{default_headroom}} and {{retention_headroom}} bytes of fixed margin.",
-    "notes": "The acquisition and reset faults use synthetic service and clock leaves. Finite scheduler waits still require the retained services and runnable Task60. In-flight decoder completion, retained fill submission, physical quiescence and recovery remain open.",
+    "notes": "The acquisition and reset faults use synthetic service and clock leaves. Finite scheduler waits still require the retained services and runnable Task60. This link still uses the retained fill submission; E-LATER-TASK60-BSS-DEADLINE-150 covers its replacement. In-flight decoder completion, physical quiescence and recovery remain open.",
     "camera_state_change": "none",
     "artifacts": [
       "private-data/scratch/LoadingTerminalStatus/runs/20261216T170321Z-task60-decoder-native-controls/result/native.json",
