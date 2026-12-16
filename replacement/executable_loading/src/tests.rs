@@ -7,7 +7,7 @@ use std::{cell::Cell, collections::VecDeque, rc::Rc, vec::Vec};
 use xm1_application_nand::{PhysicalBlock, BLOCK_BYTES};
 use xm1_application_nand::dma_read::{
     BlockCount, BlockDisposition, ByteCount, CleanupError, DmaDestination, DmaReadOwner, LowerStatus,
-    Phase, PrimaryError, ReadOutcome, ReadPlan, ReadPorts, SkipBudget,
+    Phase, PrimaryError, ReadOutcome, ReadPlan, ReadPorts, SkipBudget, TransferCompletion,
 };
 
 #[derive(Clone)]
@@ -335,7 +335,7 @@ unsafe impl ReadPorts for QualifiedPorts {
     fn poll_controller(&mut self, _: &mut ()) -> core::task::Poll<Result<(), LowerStatus>> { core::task::Poll::Ready(Ok(())) }
     fn request_stop(&mut self, _: &mut ()) -> Result<(), LowerStatus> { Ok(()) }
     fn poll_quiescent(&mut self, _: &mut ()) -> core::task::Poll<Result<(), LowerStatus>> { core::task::Poll::Ready(Ok(())) }
-    fn finish_transfer(&mut self, _: &mut ()) -> Result<(), LowerStatus> { Ok(()) }
+    fn finish_transfer(&mut self, _: &mut ()) -> Result<TransferCompletion, LowerStatus> { Ok(TransferCompletion::DataReady) }
     fn close_channel(&mut self, _: &mut ()) -> Result<(), LowerStatus> { Ok(()) }
     fn unlock_driver(&mut self, _: &mut ()) -> Result<(), LowerStatus> { Ok(()) }
     fn progress(&mut self, _: ByteCount) -> Result<(), LowerStatus> { Ok(()) }

@@ -16,6 +16,10 @@ struct Device {
     classify_error: Option<i32>,
     consumer_error: Option<i32>,
     drain_pending: bool,
+    current_block: Option<PhysicalBlock>,
+    timing_fault: Option<PhysicalBlock>,
+    undrained_block: Option<PhysicalBlock>,
+    published_prefixes: Vec<ByteCount>,
     bad: Vec<u32>,
     dropped_buffers: usize,
     dropped_leases: usize,
@@ -68,6 +72,7 @@ unsafe impl ReadPorts for Ports {
         assert_eq!(destination.len(), BLOCK_BYTES as usize);
         destination.fill(block.index() as u8 ^ 0xa5);
         device.destination = Some((destination.as_mut_ptr(), destination.len()));
+        device.current_block = Some(block);
         device.active = true;
         Ok(())
     }
@@ -81,14 +86,21 @@ unsafe impl ReadPorts for Ports {
     fn request_stop(&mut self, _: &mut Lease) -> Result<(), LowerStatus> { fault(self.0.borrow().stop_error) }
     fn poll_quiescent(&mut self, _: &mut Lease) -> Poll<Result<(), LowerStatus>> {
         let mut device = self.0.borrow_mut();
-        if device.drain_pending { return Poll::Pending; }
+        if device.drain_pending || device.undrained_block.is_some_and(|block| Some(block) == device.current_block) {
+            return Poll::Pending;
+        }
         device.active = false;
         device.destination = None;
         Poll::Ready(Ok(()))
     }
-    fn finish_transfer(&mut self, _: &mut Lease) -> Result<(), LowerStatus> {
-        assert!(!self.0.borrow().active);
-        Ok(())
+    fn finish_transfer(&mut self, _: &mut Lease) -> Result<TransferCompletion, LowerStatus> {
+        let device = self.0.borrow();
+        assert!(!device.active);
+        Ok(if device.timing_fault.is_some_and(|block| Some(block) == device.current_block) {
+            TransferCompletion::TimingFault
+        } else {
+            TransferCompletion::DataReady
+        })
     }
     fn close_channel(&mut self, _: &mut Lease) -> Result<(), LowerStatus> {
         let mut device = self.0.borrow_mut();
@@ -104,10 +116,12 @@ unsafe impl ReadPorts for Ports {
         device.driver_held = false;
         Ok(())
     }
-    fn progress(&mut self, _: ByteCount) -> Result<(), LowerStatus> {
-        let device = self.0.borrow();
+    fn progress(&mut self, prefix: ByteCount) -> Result<(), LowerStatus> {
+        let mut device = self.0.borrow_mut();
         assert!(!device.active);
-        fault(device.consumer_error)
+        fault(device.consumer_error)?;
+        device.published_prefixes.push(prefix);
+        Ok(())
     }
 }
 fn fixture() -> (Rc<RefCell<Device>>, DmaReadOwner<Ports, Buffer>) {
@@ -245,15 +259,51 @@ fn recognized_statuses_keep_mapping_and_continuation() {
         let (device, mut owner) = fixture();
         device.borrow_mut().controller = Controller::Error(lower);
         match owner.read(plan(2), buffer(&device, 2), deadline(100)) {
-            ReadOutcome::ReleasedFailure { failure: Failure::Primary { primary: PrimaryError::Lower(status), cleanup: None }, report, .. } => {
+            ReadOutcome::ReleasedFailure { destination, failure: Failure::Primary { primary: PrimaryError::Lower(status), cleanup: None }, report } => {
                 assert_eq!(status.code(), lower);
                 assert_eq!(status.aggregate_code(), aggregate);
-                assert_eq!(report.bytes.get(), completed * BLOCK_BYTES as usize);
+                assert_eq!(report.bytes.get(), 0);
+                let written = destination.bytes.chunks_exact(BLOCK_BYTES as usize).filter(|block| block[0] != 0).count();
+                assert_eq!(written, completed.max(1));
             }
             other => panic!("unexpected outcome {}", outcome_name(&other)),
         }
     }
 }
+#[test]
+fn timing_fault_freezes_published_prefix_while_later_blocks_still_transfer() {
+    let (device, mut owner) = fixture();
+    device.borrow_mut().timing_fault = PhysicalBlock::new(1).ok();
+    let block_bytes = BLOCK_BYTES as usize;
+    let outcome = owner.read(plan(3), buffer(&device, 3), deadline(100));
+    let ReadOutcome::ReleasedFailure { destination, report, failure } = outcome else {
+        panic!("unexpected outcome {}", outcome_name(&outcome));
+    };
+    assert_eq!(failure, Failure::Primary { primary: PrimaryError::Lower(status(10)), cleanup: None });
+    assert_eq!(report.bytes, ByteCount::new(block_bytes));
+    assert_eq!(device.borrow().published_prefixes, [report.bytes]);
+    assert_eq!(destination.bytes[2 * block_bytes], 0xa7);
+    assert_eq!(owner.availability(), Availability::Available);
+}
+
+#[test]
+fn timing_fault_remains_primary_if_the_next_block_cannot_drain() {
+    let (device, mut owner) = fixture();
+    device.borrow_mut().timing_fault = PhysicalBlock::new(1).ok();
+    device.borrow_mut().undrained_block = PhysicalBlock::new(2).ok();
+    let outcome = owner.read(plan(3), buffer(&device, 3), deadline(100));
+    let ReadOutcome::UnprovedDma { failure, report } = outcome else {
+        panic!("unexpected outcome {}", outcome_name(&outcome));
+    };
+    assert_eq!(failure, Failure::Primary {
+        primary: PrimaryError::Lower(status(10)),
+        cleanup: Some(CleanupError::Deadline(Phase::Quiescence)),
+    });
+    assert_eq!(report.bytes, ByteCount::new(BLOCK_BYTES as usize));
+    assert_eq!(device.borrow().published_prefixes, [report.bytes]);
+    assert_eq!(owner.availability(), Availability::Retained);
+}
+
 #[test]
 fn mandatory_deadline_rejects_infinite_and_expiry_before_acquire_is_safe() {
     assert!(Deadline::new(Instant::new(u64::MAX)).is_none());

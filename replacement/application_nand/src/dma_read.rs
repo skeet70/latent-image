@@ -28,6 +28,8 @@ impl ByteCount {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LowerStatus(NonZeroI32);
 impl LowerStatus {
+    const TIMING_FAULT: Self = Self(NonZeroI32::new(10).unwrap());
+
     pub const fn new(code: i32) -> Option<Self> {
         match NonZeroI32::new(code) { Some(code) => Some(Self(code)), None => None }
     }
@@ -106,6 +108,8 @@ impl ReadPlan {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlockDisposition { Usable, Bad }
 
+pub enum TransferCompletion { DataReady, TimingFault }
+
 /// Quiescence success excludes further destination writes. Failed release retains its lease.
 /// All methods are nonblocking; a failed start may have activated DMA.
 ///
@@ -123,7 +127,7 @@ pub unsafe trait ReadPorts {
     fn poll_controller(&mut self, channel: &mut Self::Channel) -> Poll<Result<(), LowerStatus>>;
     fn request_stop(&mut self, channel: &mut Self::Channel) -> Result<(), LowerStatus>;
     fn poll_quiescent(&mut self, channel: &mut Self::Channel) -> Poll<Result<(), LowerStatus>>;
-    fn finish_transfer(&mut self, channel: &mut Self::Channel) -> Result<(), LowerStatus>;
+    fn finish_transfer(&mut self, channel: &mut Self::Channel) -> Result<TransferCompletion, LowerStatus>;
     fn close_channel(&mut self, channel: &mut Self::Channel) -> Result<(), LowerStatus>;
     fn unlock_driver(&mut self, driver: &mut Self::Driver) -> Result<(), LowerStatus>;
     /// Reports a proved completed prefix, not aggregate success or permission to reuse backing.
@@ -133,7 +137,11 @@ pub unsafe trait ReadPorts {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Availability { Available, Retained }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ReadReport { pub bytes: ByteCount, pub bad_blocks: BlockCount }
+pub struct ReadReport {
+    /// Contiguous validated prefix of the destination.
+    pub bytes: ByteCount,
+    pub bad_blocks: BlockCount,
+}
 #[derive(Debug)]
 pub enum ReadOutcome<B> {
     Success { destination: B, report: ReadReport },
@@ -207,9 +215,9 @@ impl<P: ReadPorts, B: DmaDestination> DmaReadOwner<P, B> {
             operation.driver = Some(ManuallyDrop::new(wait(ports, deadline, Phase::DriverAcquire, |p| p.try_driver())?));
             operation.channel = Some(ManuallyDrop::new(wait(ports, deadline, Phase::ChannelAcquire, |p| p.try_channel(operation.driver.as_mut().unwrap()))?));
             let mut skipped = 0;
-            let mut accumulated = None;
+            let mut transferred = 0;
             let mut physical = plan.first.index();
-            while report.bytes.get() < plan.capacity_bytes() {
+            while transferred < plan.capacity_bytes() {
                 check(ports, deadline, Phase::Classify)?;
                 let block = PhysicalBlock::new(physical)
                     .map_err(|_| PrimaryError::Admission(AdmissionError::BlockRange))?;
@@ -230,29 +238,33 @@ impl<P: ReadPorts, B: DmaDestination> DmaReadOwner<P, B> {
                 }
                 check(ports, deadline, Phase::Start)?;
                 let channel = operation.channel.as_mut().unwrap();
-                let begin = report.bytes.get();
+                let end = transferred + BLOCK_BYTES as usize;
                 operation.active = true;
-                ports.start(channel, block, &mut operation.destination.as_mut()[begin..begin + BLOCK_BYTES as usize])
+                ports.start(channel, block, &mut operation.destination.as_mut()[transferred..end])
                     .map_err(PrimaryError::Lower)?;
-                let controller = wait(ports, deadline, Phase::Controller, |p| p.poll_controller(channel));
-                if let Err(error) = controller {
+                if let Err(error) = wait(ports, deadline, Phase::Controller, |p| p.poll_controller(channel)) {
                     if !matches!(error, PrimaryError::Lower(status) if status.continues()) {
                         return Err(error);
                     }
-                    if accumulated.is_none() { accumulated = Some(error); }
+                    primary.get_or_insert(error);
                 }
                 match stop(ports, channel, deadline) {
                     Ok(()) => operation.active = false,
-                    Err(error) => { cleanup = Some(error); return controller; },
+                    Err(error) => { cleanup = Some(error); return Ok(()); },
                 }
                 check(ports, deadline, Phase::FinishTransfer)?;
-                ports.finish_transfer(channel).map_err(PrimaryError::Lower)?;
-                report.bytes = ByteCount::new(begin + BLOCK_BYTES as usize);
-                ports.progress(report.bytes).map_err(PrimaryError::Lower)?;
+                if let TransferCompletion::TimingFault = ports.finish_transfer(channel).map_err(PrimaryError::Lower)? {
+                    primary.get_or_insert(PrimaryError::Lower(LowerStatus::TIMING_FAULT));
+                }
+                transferred = end;
+                if primary.is_none() {
+                    report.bytes = ByteCount::new(transferred);
+                    ports.progress(report.bytes).map_err(PrimaryError::Lower)?;
+                }
             }
-            match accumulated { Some(error) => Err(error), None => Ok(()) }
+            Ok(())
         })();
-        if let Err(error) = execution { primary = Some(error); }
+        if let Err(error) = execution { primary.get_or_insert(error); }
         if operation.active && cleanup.is_none() {
             match stop(ports, operation.channel.as_mut().unwrap(), deadline) {
                 Ok(()) => operation.active = false,

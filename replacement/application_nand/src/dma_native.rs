@@ -3,7 +3,7 @@ use core::ptr::{read_volatile, write_volatile, NonNull};
 use core::task::Poll;
 
 use super::boot_skip::BootSkipTable;
-use super::dma_read::{BlockDisposition, ByteCount, Instant, LowerStatus, ReadPorts};
+use super::dma_read::{BlockDisposition, ByteCount, Instant, LowerStatus, ReadPorts, TransferCompletion};
 use super::{Controller, DriverState, NandSemaphore, PhysicalBlock, PinClaim, BLOCK_BYTES, PAGES_PER_BLOCK};
 
 #[path = "../../embassy_platform/src/clock.rs"]
@@ -261,6 +261,17 @@ impl NandReadPorts {
         Ok(())
     }
 
+    fn finish_registers(&self, channel: &mut ChannelLease) -> Result<(), LowerStatus> {
+        self.check_channel(channel, SoftwareState::Acquired)?;
+        if channel.phase != ChannelPhase::Drained { return Err(lower(-11)); }
+        unsafe {
+            store(NAND + 0x10, 0);
+            store(NAND + 0x18, 0x80a3);
+        }
+        channel.phase = ChannelPhase::Idle;
+        Ok(())
+    }
+
     fn modeled_drain(&self) -> bool {
         match self.drain_contract {
             DrainContract::FujiMod3d90035d => {
@@ -424,7 +435,7 @@ unsafe impl ReadPorts for NandReadPorts {
                     return Poll::Pending;
                 }
             }
-            Poll::Ready(if timing & 0x100 != 0 { Err(lower(10)) } else { Ok(()) })
+            Poll::Ready(Ok(()))
         }
     }
 
@@ -472,20 +483,18 @@ unsafe impl ReadPorts for NandReadPorts {
         Poll::Ready(Ok(()))
     }
 
-    fn finish_transfer(&mut self, channel: &mut Self::Channel) -> Result<(), LowerStatus> {
-        self.check_channel(channel, SoftwareState::Acquired)?;
-        if channel.phase != ChannelPhase::Drained { return Err(lower(-11)); }
-        unsafe {
-            store(NAND + 0x10, 0);
-            store(NAND + 0x18, 0x80a3);
-            store(NAND + 8, 0);
-        }
-        channel.phase = ChannelPhase::Idle;
-        Ok(())
+    fn finish_transfer(&mut self, channel: &mut Self::Channel) -> Result<TransferCompletion, LowerStatus> {
+        self.finish_registers(channel)?;
+        let timing = unsafe { load(NAND + 4) };
+        unsafe { store(NAND + 8, 0); }
+        Ok(if timing & 0x100 == 0 { TransferCompletion::DataReady } else { TransferCompletion::TimingFault })
     }
 
     fn close_channel(&mut self, channel: &mut Self::Channel) -> Result<(), LowerStatus> {
-        if channel.phase == ChannelPhase::Drained { self.finish_transfer(channel)?; }
+        if channel.phase == ChannelPhase::Drained {
+            self.finish_registers(channel)?;
+            unsafe { store(NAND + 8, 0); }
+        }
         self.check_channel(channel, SoftwareState::Acquired)?;
         if channel.phase != ChannelPhase::Idle {
             return Err(lower(-11));

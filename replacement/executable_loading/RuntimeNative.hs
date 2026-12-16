@@ -48,7 +48,15 @@ ret value = assemble (wide 0 value ++ [0xe12fff1e])
 branch :: Word32 -> Word32 -> Word32
 branch site target = 0xea000000 .|. (fromIntegral ((toInteger target - toInteger site - 8) `div` 4) .&. 0xffffff)
 
-createChannel, createTask, sendMessage, receiveMessage, callback, progress, clockMask :: B.ByteString
+data Role = Success | Retention | EarlyTiming | LateTiming deriving Eq
+
+roleName :: Role -> String
+roleName Success = "success"
+roleName Retention = "retention"
+roleName EarlyTiming = "early-timing"
+roleName LateTiming = "late-timing"
+
+createChannel, createTask, sendMessage, receiveMessage, callback, progress :: B.ByteString
 createChannel = assemble $
   wide 12 sink ++ [0xe58c0000, 0xe5912000, 0xe58c2004, 0xe5912004, 0xe58c2008, 0xe3a00000, 0xe12fff1e]
 createTask = assemble $
@@ -65,14 +73,24 @@ receiveMessage = assemble $
   [0xe3a00000, 0xe12fff1e]
 callback = assemble $ wide 12 sink ++ [0xe59c30a0, 0xe2833001, 0xe58c30a0, 0xe58c00a4, 0xe58c10a8, 0xe12fff1e]
 progress = assemble $ wide 12 sink ++ [0xe59c30b0, 0xe2833001, 0xe58c30b0, 0xe58c00b4, 0xe3a00000, 0xe12fff1e]
-clockMask = assemble $
-  wide 12 0xfff91000 ++ [0xe59c3000, 0xe2833001, 0xe58c3000] ++
-  wide 12 0x916528 ++ [0xe59c3000, 0xe3530002, 0x1a000008] ++
-  wide 12 sink ++ [0xe59c20c0, 0xe3520000, 0x1a000003] ++
-  wide 12 0xfff52004 ++ [0xe3a03000, 0xe58c3000, 0xe3a00000, 0xe12fff1e]
+clockMask :: Role -> B.ByteString
+clockMask role = assemble $
+  wide 12 0xfff91000 ++ [0xe59c3000, 0xe2833001, 0xe58c3000, 0xe3a00000] ++
+  case role of
+    Retention -> [0xe12fff1e]
+    _ -> wide 12 0x916528 ++ [0xe59c3000, 0xe3530002, 0x112fff1e, 0xe3a03000] ++
+         timing ++ wide 12 0xfff52004 ++ [0xe58c3000, 0xe12fff1e]
+  where
+    channel = wide 12 0xfff52880 ++ [0xe59c2004, 0xe3120001]
+    timing = case role of
+      EarlyTiming -> channel ++ [0x13a03c01]
+      -- The sixth block crosses the first stock progress extent at 0xc0000.
+      LateTiming -> channel ++ [0x03a03c01, 0xe59c2024]
+                    ++ wide 1 0x411a0000 ++ [0xe1520001, 0x13a03000]
+      _ -> []
 
-stubBodies :: [(Word32, B.ByteString)]
-stubBodies =
+stubBodies :: Role -> [(Word32, B.ByteString)]
+stubBodies role =
   [ (0x724cdc, createChannel)
   , (0x725dd8, createTask)
   , (0x72503c, sendMessage)
@@ -87,7 +105,7 @@ stubBodies =
   , (0x723ce8, ret 0)
   , (0x6499d0, ret 0)
   , (callbackAddress, callback)
-  , (helperAddress, clockMask)
+  , (helperAddress, clockMask role)
   ]
 
 lowStubs :: B.ByteString
@@ -120,7 +138,7 @@ runtimeBounds path = do
       (_, entryBytes) = functionSymbol symbols "xm1_loading_qualification_drive"
   pure (word "__fixed_body_start", word "__fixed_body_end", word "__fixed_bss_start", word "__fixed_bss_end", entryBytes)
 
-prepareFixture :: String -> FilePath -> FilePath -> IO (CaseSpec, Word32, (Int, Int))
+prepareFixture :: Role -> FilePath -> FilePath -> IO (CaseSpec, Word32, (Int, Int))
 prepareFixture role bodyPath symbolsPath = do
   body <- B.readFile bodyPath
   (bodyStart, bodyEnd, bssStart, bssEnd, _) <- runtimeBounds symbolsPath
@@ -132,7 +150,7 @@ prepareFixture role bodyPath symbolsPath = do
       taskEntry = guestWord (symbolAddress symbols "xm1_loading_task")
       deadlineCalls = guestWord (symbolAddress symbols "XM1_LOADING_DEADLINE_CALLS")
       envelopes = guestWord (symbolAddress symbols "XM1_LOADING_ENVELOPES")
-      stubs = [(address stubBase, fromIntegral (B.length bytes)) | (stubBase, bytes) <- stubBodies]
+      stubs = [(address stubBase, fromIntegral (B.length bytes)) | (stubBase, bytes) <- stubBodies role]
       lowFunctions = [(address 0x42560, 4), (address 0x42568, 4), (address 0x42634, 4)]
       fixture = fixtureTemplate role body bodyStart bssStart bssEnd entry (bodyFunctions ++ stubs ++ lowFunctions)
   unless (deadlineCalls >= bssStart && deadlineCalls + 4 <= bssEnd && envelopes >= bssStart && envelopes + 9 * 24 <= bssEnd)
@@ -140,7 +158,7 @@ prepareFixture role bodyPath symbolsPath = do
   pure (fixture, taskEntry, (fromIntegral (deadlineCalls - bssStart), fromIntegral (envelopes - bssStart)))
   where
     fixtureTemplate role' body bodyStart bssStart bssEnd entry functions = CaseSpec
-      { caseId = "loading-runtime-" ++ role'
+      { caseId = "loading-runtime-" ++ roleName role'
       , caseProvenance = "Synthetic bounded RTOS and synchronous-copy host fixture around the actual linked ARM loading runtime. The case executes configured startup, Sender envelope construction, Receiver decode, NativeProducer/NandReadPorts stop/drain/publication and the legacy callback. External quiescence is explicit artifact policy."
       , caseExclusion = "Host-only conditional synchronous-copy/quiescence fixture; not physical NAND quiescence evidence, reset reachability or a production deadline value."
       , caseEntry = address entry
@@ -149,11 +167,11 @@ prepareFixture role bodyPath symbolsPath = do
           region "body" bodyStart (fromIntegral (B.length body)) ReadExecute body,
           region "bss" bssStart (fromIntegral (bssEnd - bssStart)) ReadWrite B.empty,
           region "low-stubs" 0x42000 0x1000 ReadExecute lowStubs] ++
-          [region ("stub-" ++ show index) baseAddress (B.length bytes) ReadExecute bytes | (index, (baseAddress, bytes)) <- zip [(0::Int)..] stubBodies] ++
+          [region ("stub-" ++ show index) baseAddress (B.length bytes) ReadExecute bytes | (index, (baseAddress, bytes)) <- zip [(0::Int)..] (stubBodies role')] ++
           [region "skip-table" 0x4000 0x1000 ReadWrite (wordsAt 0x1000 [(0x310, 0)]),
            region "boot-header" 0x4061c000 0x1000 ReadWrite (wordsAt 0x1000 [(0x00c, 0x4061c184), (0x188, 0x4310)]),
            region "descriptor" 0x230000 0x1000 ReadOnly (wordsAt 0x1000 [(0,6),(4,0x1100000),(8,0x360000),(12,0),(16,0),(20,0x5a0000),(24,0x360000),(0x100,0),(0x104,0x1100000),(0x108,0x360000)]),
-           region "sink" sink 0x1000 ReadWrite (wordsAt 0x1000 [(0xc0, if role' == "retention" then 1 else 0)]), region "result" resultAddress 0x1000 ReadWrite B.empty,
+           region "sink" sink 0x1000 ReadWrite B.empty, region "result" resultAddress 0x1000 ReadWrite B.empty,
            region "stack" 0x300000 0x20000 ReadWrite B.empty, region "destination" 0x1100000 0x360000 ReadWrite B.empty,
            region "service-semaphores" 0x817000 0x1000 ReadWrite B.empty, region "controller-tag" 0x812000 0x1000 ReadWrite B.empty,
            region "task-state" 0x914000 0x1000 ReadWrite B.empty, region "nand-state" 0x916000 0x1000 ReadWrite B.empty,
@@ -174,16 +192,17 @@ main = do
   args <- getArgs
   case args of
     [runner, successBody, successSymbols, retentionBody, retentionSymbols, output, "--native-jobs", "1"] -> do
-      prepared <- sequence [prepareFixture "success" successBody successSymbols, prepareFixture "retention" retentionBody retentionSymbols]
+      let roles = [Success, Retention, EarlyTiming, LateTiming]
+      prepared <- forM roles $ \role -> do
+        let (body, symbols) = if role == Retention then (retentionBody, retentionSymbols) else (successBody, successSymbols)
+        prepareFixture role body symbols
       let specs = [spec | (spec, _, _) <- prepared]
-          taskEntries = [taskEntry | (_, taskEntry, _) <- prepared]
-          offsets = [offset | (_, _, offset) <- prepared]
       work <- getEnv "XM1_RUN_WORK"
       batch <- writeBatchWithProfile Resource8 (work ++ "/loading-runtime.cases") specs
       observed <- loadObservedBatch runner batch
       runnerBytes <- B.readFile runner
       root <- makeAbsolute output
-      results <- forM (zip (zip3 specs taskEntries offsets) (map snd observed)) $ \((spec, taskEntry, (deadlineOffset, envelopeOffset)), observation) -> do
+      results <- forM (zip3 roles prepared (map snd observed)) $ \(role, (spec, taskEntry, (deadlineOffset, envelopeOffset)), observation) -> do
         let memory name = regionBytesOf observation (RegionId name)
             completion = [readWordAt (memory "result") offset | offset <- [0,4..28]]
             transport = [readWordAt (memory "sink") offset | offset <- [0,4..8]]
@@ -192,9 +211,13 @@ main = do
             payload = [readWordAt (memory "sink") offset | offset <- [0x60,0x64]]
             envelope = [readWordAt (memory "bss") (envelopeOffset + 3 * 24 + offset) | offset <- [0,4..20]]
             callbackWords = [readWordAt (memory "sink") offset | offset <- [0xa0,0xa4,0xa8]]
-            retained = caseId spec == "loading-runtime-retention"
-            expectedCompletion = if retained then [3,1,3,10,0,0,0,0x6201] else [0,1,3,0,0,0x360000,0,0]
-            expectedCallback = if retained then [1,0x12345678,1] else [1,0x12345678,0]
+            retained = role == Retention
+            loaded = role == Success || role == EarlyTiming
+            expectedCompletion = case role of
+              Retention -> [3,1,3,0,0,0,0,0x6200]
+              LateTiming -> [1,1,3,10,0,0xa0000,0,1]
+              _ -> [0,1,3,0,0,0x360000,0,0]
+            expectedCallback = [1,0x12345678,if loaded then 0 else 1]
             state = readWordAt (memory "nand-state") 0x528
             -- Linked configurations: success uses the startup-class 30000 ms bound, retention the 2 ms test input.
             expectedTimeoutCounts = if retained then 2 * 3000 else 30000 * 3000
@@ -203,19 +226,25 @@ main = do
             done = readWordAt (memory "done") 0x44c
             busy = readWordAt (memory "mailbox") 0x600
             progressWords = [readWordAt (memory "sink") 0xb0, readWordAt (memory "sink") 0xb4]
-            progressOk = if retained then progressWords == [0,0] else progressWords == [28,0x360000]
+            expectedProgress = case role of
+              Retention -> [0,0]
+              LateTiming -> [5,0xa0000]
+              _ -> [28,0x360000]
+            dmaDestination = readWordAt (memory "nand") 0x8a4
             deadlineCalls = readWordAt (memory "bss") deadlineOffset
-            lifecycle = if retained then state == 2 && handle /= 0 && token == 0 && done == 0 && busy == 1 else state == 0 && handle == 0 && token == 0 && done == 1 && busy == 0
+            lifecycle = if retained then state == 2 && handle /= 0 && token == 0 && busy == 1 else state == 0 && handle == 0 && token == 0 && busy == 0
+            expectedDone = if loaded then 1 else 0
             passed = nativeStatus observation == Returned && completion == expectedCompletion && callbackWords == expectedCallback
               && transport == [60,48,16] && task == [60,4,0xc00,taskEntry] && message == [60,0x3c3c4c03,8] && payload == [1,3]
               && take 2 envelope == [1,1] && envelope !! 4 == callbackAddress && envelope !! 5 == 0x12345678
               -- Fixture tick cell is 0, so now is the polled counter; the deadline is now + timeout * 3000 counts.
               && envelope !! 3 == 0 && envelope !! 2 >= expectedTimeoutCounts && envelope !! 2 < expectedTimeoutCounts + 1000000
-              && lifecycle && progressOk && deadlineCalls == 1
+              && lifecycle && done == expectedDone && progressWords == expectedProgress && deadlineCalls == 1
+              && (retained || dmaDestination == 0x41440000)
         pure (passed, object ["case" .= caseId spec, "passed" .= passed, "status" .= runnerStatusLabel (nativeStatus observation),
           "completion_words" .= completion, "transport_words" .= transport, "task_words" .= task, "message_words" .= message,
           "payload_words" .= payload, "envelope_words" .= envelope, "callback_words" .= callbackWords, "progress_words" .= progressWords,
-          "state" .= state, "handle" .= handle,
+          "state" .= state, "handle" .= handle, "dma_destination" .= dmaDestination,
           "token" .= token, "done" .= done, "busy" .= busy, "deadline_calls" .= deadlineCalls,
           "stop_registers" .= [(show register, value) | (register, value) <- M.toList (nativeRegisters observation)],
           "engine_error" .= show (nativeEngineError observation)])
@@ -227,5 +256,5 @@ main = do
         "scope" .= ("conditional-host-synchronous-copy-and-explicit-quiescence" :: String)]))
       unless (all fst results) (fail ("loading runtime native qualifier differs: " ++ root))
       removeDirectoryRecursive (work ++ "/loading-runtime.cases")
-      putStrLn "actual linked ARM loading Sender/Receiver/producer success and retained-quiescence control pass"
+      putStrLn "linked ARM loading success, early/late timing and retained-quiescence cases pass"
     _ -> fail "usage: loading-runtime-native RUNNER SUCCESS_BIN SUCCESS_SYMBOLS RETENTION_BIN RETENTION_SYMBOLS REPORT --native-jobs 1"
