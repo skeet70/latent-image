@@ -63,6 +63,7 @@ import BankAllowlist (Report, checkBankFile, renderFinding, reportValue, violati
 import BankAllowlistComposition (bankAllowlistSourcePaths, composeBankAllowlist)
 import qualified Replacement.GeneralHeap.Admission as Heap
 import qualified RamPushLayout as Layout
+import qualified ExperimentCallLayout as CallLayout
 
 newtype Address = Address { unAddress :: Word32 } deriving (Eq, Ord, Show)
 newtype WordValue = WordValue { unWordValue :: Word32 } deriving (Eq, Show)
@@ -419,14 +420,14 @@ payloadWithVariant variant size = do
         , payloadActivationCount = Layout.publicationActivationCountFor selected
         }
 
-payloadWithPublications :: Maybe Layout.BankVariant -> Int -> [Publication] -> IO Payload
-payloadWithPublications variant size publications = do
+payloadWithPublications :: Maybe Layout.BankVariant -> Address -> Int -> [Publication] -> IO Payload
+payloadWithPublications variant base size publications = do
   payload <- payloadWithVariant variant size
   if payloadKind payload /= Experiment then pure payload else
     case publications of
-      [publication] | task1PumpCallPublication publication ->
+      [publication] | task1PumpCallPublication base publication ->
         pure payload
-          { payloadAbiVersion = Layout.experimentTask1PumpCallAbiVersion
+          { payloadAbiVersion = CallLayout.experimentTask1PumpCallAbiVersion
           , payloadSetupCount = 0
           , payloadActivationCount = 1
           }
@@ -438,19 +439,21 @@ payloadWithPublications variant size publications = do
           "experiment publications must contain one setup and one activation per hook"
         pure payload { payloadSetupCount = hooks, payloadActivationCount = hooks }
 
-task1PumpCallPublication :: Publication -> Bool
-task1PumpCallPublication publication =
-  publicationIndex publication == 0
+task1PumpCallPublication :: Address -> Publication -> Bool
+task1PumpCallPublication (Address base) publication =
+  base .&. 7 == 0 && toInteger base + 0x8000 <= 0x04000000
+    && publicationIndex publication == 0
     && publicationPhase publication == Activation
     && publicationCore publication == UnknownCore
-    && publicationAddress publication == Address Layout.experimentTask1PumpCallSite
-    && publicationOld publication == WordValue Layout.experimentTask1PumpCallOldWord
-    && Layout.decodeA32CallTarget Layout.experimentTask1PumpCallSite
-      (unWordValue (publicationNew publication)) /= Nothing
+    && publicationAddress publication == Address CallLayout.experimentTask1PumpCallSite
+    && publicationOld publication == WordValue CallLayout.experimentTask1PumpCallOldWord
+    && CallLayout.encodeA32Call CallLayout.experimentTask1PumpCallSite base
+      == Right (unWordValue (publicationNew publication))
 
 payloadForManifest :: RamPushManifest -> IO Payload
 payloadForManifest manifest =
-  payloadWithPublications (manifestBankVariant manifest) (allocationSize manifest) (manifestPublications manifest)
+  payloadWithPublications (manifestBankVariant manifest) (allocationBase manifest)
+    (allocationSize manifest) (manifestPublications manifest)
 
 parsePayloadPublications :: Payload -> Value -> IO [Publication]
 parsePayloadPublications payload value = do
@@ -505,13 +508,13 @@ payloadEntries payload (Address base) =
         UsbToggle -> (0x23c, 0x268)
         _ -> (0x238, 0x264)
   in if task1PumpCallPayload payload
-    then let (start, rollback, status) = Layout.experimentTask1PumpEntries installer
+    then let (start, rollback, status) = CallLayout.experimentTask1PumpEntries installer
          in RamPushEntries (Address start) (Address rollback) (Address status)
     else RamPushEntries (Address install) (Address (install+rollbackOffset)) (Address (install+statusOffset))
 
 task1PumpCallPayload :: Payload -> Bool
 task1PumpCallPayload payload = payloadKind payload == Experiment
-  && payloadAbiVersion payload == Layout.experimentTask1PumpCallAbiVersion
+  && payloadAbiVersion payload == CallLayout.experimentTask1PumpCallAbiVersion
 
 configGateIndex, mailboxBytes, reviewedAllocationSize :: Int
 configGateIndex = 0xf7
@@ -688,7 +691,7 @@ parseOrdinaryManifest path document runtime value = do
   identity <- parseSourceIdentity (field value "source_identity")
   entries <- parseEntries (field value "entry")
   publications <- parsePayloadPublications payload (field value "publications")
-  boundPayload <- payloadWithPublications variant size publications
+  boundPayload <- payloadWithPublications variant (Address base) size publications
   validateExperimentLayout boundPayload base runtime entries publications (field value "experiment_layout")
   validateManifest (RamPushManifest path (takeDirectory path </> "runtime.bin") (sha256 document) identity (Address base) size digest runtime entries publications variant)
 
@@ -712,18 +715,11 @@ validateExperimentLayout payload base runtime entries publications layout = do
     "experiment publication table escapes its installer layout"
   when task1Call $ do
     identity <- text (field layout "identity") 64
-    require (identity == Layout.experimentTask1PumpCallIdentity)
+    require (identity == CallLayout.experimentTask1PumpCallIdentity)
       "Task1 pump call experiment_layout identity differs"
-    require (table == installer - base + Layout.experimentTask1PumpTableOffset
-      && end == installer - base + Layout.experimentTask1PumpInstallerExtent)
+    require (table == installer - base + CallLayout.experimentTask1PumpTableOffset
+      && end == installer - base + CallLayout.experimentTask1PumpInstallerExtent)
       "Task1 pump call publication table or installer extent differs from ABI 8"
-    target <- case publications of
-      [publication] | task1PumpCallPublication publication ->
-        maybe (P.reject "Task1 pump call publication is not an A32 BL") pure
-          (Layout.decodeA32CallTarget Layout.experimentTask1PumpCallSite
-            (unWordValue (publicationNew publication)))
-      _ -> P.reject "Task1 pump call publication vector differs"
-    require (target == base) "Task1 pump call target differs from its linked wrapper base"
   require (all (\entry -> toInteger (unAddress entry) < toInteger base + toInteger table)
     [installEntry entries, rollbackEntry entries, statusEntry entries])
     "experiment entries overlap its publication table or mutable installer state"
@@ -1929,7 +1925,8 @@ runRamUnloadWith availability state clock api directory
   | availability == PeerCacheUnbound = pure (RamUnloadRefused "X-M1 peer-core cache binding is unbound; no camera write sent")
   | Nothing <- payloadOfSize (stateSize state) = pure (RamUnloadRefused ("installed state size "++show (stateSize state)++" is no payload's extent"))
   | Just _ <- payloadOfSize (stateSize state) = do
-      payload <- payloadWithPublications (stateBankVariant state) (stateSize state) (statePublications state)
+      payload <- payloadWithPublications (stateBankVariant state) (stateBase state)
+        (stateSize state) (statePublications state)
       let count = payloadPublicationCount payload
           cap = ramUnloadJournalCapBytes payload; deadline = transferTimeoutMs*(600 + 2*count)
       session <- newSession clock api directory cap deadline

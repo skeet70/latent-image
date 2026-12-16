@@ -18,7 +18,7 @@ SECTIONS {
   .ram_push.text : {
     *ram_push_installer.o(.text .text.* .rodata .rodata.*)
   }
-  . = ALIGN(4);
+  . = ALIGN(RAM_PUSH_EXPERIMENT_ABI == 8 ? 8 : 4);
   .ram_push.publications : {
     __ram_push_publications_start = .;
     KEEP(*(.ram_push.publications))

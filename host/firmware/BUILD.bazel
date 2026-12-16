@@ -2463,6 +2463,14 @@ haskell_library(
     deps = ["//host:base"],
 )
 
+haskell_library(
+    name = "experiment-call-layout",
+    srcs = ["ExperimentCallLayout.hs"],
+    ghcopts = ["-Wall", "-Werror", "-XGHC2021"],
+    visibility = ["//emulation:__pkg__", "//transport:__pkg__"],
+    deps = ["//host:base"],
+)
+
 haskell_binary(
     name = "build-experiment-ram",
     srcs = [
@@ -2473,9 +2481,9 @@ haskell_binary(
     ghcopts = ["-Wall", "-Werror", "-O2", "-XGHC2021", "-threaded"],
     deps = [
         ":bank-allowlist",
+        ":experiment-call-layout",
         ":ram-push-toolchain",
         ":playback-contract",
-        ":ram-push-layout",
         "//host:aeson",
         "//host:base",
         "//host:bytestring",
@@ -2498,8 +2506,8 @@ haskell_test(
     main_file = "ExperimentHookTest.hs",
     deps = [
         ":bank-allowlist",
+        ":experiment-call-layout",
         ":playback-contract",
-        ":ram-push-layout",
         "//host:base",
     ],
 )

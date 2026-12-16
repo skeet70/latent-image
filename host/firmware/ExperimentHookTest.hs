@@ -7,7 +7,7 @@ import ExperimentHook (positionIndependent, HookMode (..), HookAdmission (..), b
 import PlaybackContract (PlaybackEntry (..), SourceSha256 (..), playbackContract, jpegEntries)
 import Numeric (showHex)
 import System.Exit (exitFailure)
-import qualified RamPushLayout as Layout
+import qualified ExperimentCallLayout as Layout
 
 -- | (address, word, may it be displaced?)
 cases :: [(Word32, Word32, Bool)]
@@ -47,11 +47,8 @@ main = do
   check "Task1 pump call is live-admitted"
     (admitHook ObserveOnly ObserveTask1PumpCall == Right ())
   check "Task1 pump call publishes one checked linked call"
-    (case linkedCallPublication Layout.experimentTask1PumpCallSite Layout.experimentTask1PumpCallOldWord 0x00a82000 of
-      Right (site, old, branch) -> site == Layout.experimentTask1PumpCallSite
-        && old == Layout.experimentTask1PumpCallOldWord
-        && Layout.decodeA32CallTarget site branch == Just 0x00a82000
-      Left _ -> False)
+    (linkedCallPublication Layout.experimentTask1PumpCallSite Layout.experimentTask1PumpCallOldWord 0x00a81be0
+      == Right (0x00c23274, 0xebff62a9, 0xebf97a59))
   check "Task1 pump call excludes no stock body" (originalBody ObserveTask1PumpCall == Nothing)
   mapM_ (check "invalid Task1 pump call identity was accepted" . refused)
     [ bindTask1PumpCall (Layout.experimentTask1PumpCallSite + 4) "dispatch_task_endpoint_observe"

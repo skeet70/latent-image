@@ -1,15 +1,6 @@
 #include "ram_push_abi.h"
 
-#if RAM_PUSH_ABI_VERSION == 8
-_Static_assert(RAM_PUSH_PUBLICATION_COUNT == 1u, "ABI 8 has one publication");
-_Static_assert(RAM_PUSH_SETUP_COUNT == 0u, "ABI 8 has no setup publication");
-_Static_assert(RAM_PUSH_ACTIVATION_COUNT == 1u, "ABI 8 has one activation publication");
-#define RAM_PUSH_PUBLICATION_ALIGNMENT 8
-#else
-#define RAM_PUSH_PUBLICATION_ALIGNMENT 4
-#endif
-
-__attribute__((section(".ram_push.publications"), aligned(RAM_PUSH_PUBLICATION_ALIGNMENT), used))
+__attribute__((section(".ram_push.publications"), aligned(4), used))
 struct ram_push_publication ram_push_publications[RAM_PUSH_PUBLICATION_CAPACITY] = {{0}};
 
 #ifdef RAM_PUSH_PROPERTY_PUBLICATION

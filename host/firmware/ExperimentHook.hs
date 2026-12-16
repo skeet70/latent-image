@@ -8,7 +8,7 @@ module ExperimentHook
 import A32 (Instruction (..), Offset (..), Operand (..), Reg, pc)
 import Data.Word (Word32)
 import PlaybackContract (PlaybackEntry, SourceSha256, playbackContract, playbackEntries)
-import qualified RamPushLayout as Layout
+import qualified ExperimentCallLayout as Layout
 
 data HookMode = Observe | ObserveTask1PumpCall | ReplaceEntry PlaybackEntry deriving (Eq, Show)
 data HookAdmission = ObserveOnly | EmulatorOnly deriving (Eq, Show)

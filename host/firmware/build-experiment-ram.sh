@@ -82,7 +82,7 @@ NIX_HARDENING_ENABLE= "$CLANG" "${ARM[@]}" "${FREE[@]}" -Oz -Wall -Wextra \
 NIX_HARDENING_ENABLE= "$CLANG" "${ARM[@]}" -nostdlib -static -fuse-ld=lld "--ld-path=$LD_LLD" \
   -Wl,--no-dynamic-linker -Wl,--build-id=none -Wl,-T,experiments/sdk/experiment.ld \
   -Wl,-Map,"$OUT/kernel.map" -Wl,--defsym=RAM_PUSH_BASE="$BASE" \
-  -Wl,--defsym=RAM_PUSH_PUBLICATION_COUNT="$count" \
+  -Wl,--defsym=RAM_PUSH_PUBLICATION_COUNT="$count" -Wl,--defsym=RAM_PUSH_EXPERIMENT_ABI="$abi" \
   "${objects[@]}" "$OUT/ram_push_installer.o" -o "$OUT/kernel.elf"
 "$OBJCOPY" -O binary "$OUT/kernel.elf" "$OUT/linked.bin"
 "$NM" --defined-only --numeric-sort "$OUT/kernel.elf" > "$OUT/kernel.syms"

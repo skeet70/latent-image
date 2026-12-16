@@ -26,7 +26,7 @@ import System.Posix.Files (setFileMode)
 import qualified FujiAF.Host as H
 import FujiAF.JSON (encodeCanonical)
 import RamPushToolchain
-import qualified RamPushLayout as Layout
+import qualified ExperimentCallLayout as Layout
 
 -- | Allocation layout; transport/FujiAF/RamPush.hs `experimentPayload` holds the same numbers.
 allocationBytes, codeWindowBytes :: Word32
@@ -234,7 +234,8 @@ build base linked out experiment hooks = do
     && tableEnd <= installerEnd) "publication table size differs from the actual hook vector"
   let task1Call = any ((== ObserveTask1PumpCall) . hookMode) hooks
   if task1Call then
-    H.ensure ((install, rollback, status) == Layout.experimentTask1PumpEntries installer
+    H.ensure (toInteger base + toInteger allocationBytes <= 0x04000000
+      && (install, rollback, status) == Layout.experimentTask1PumpEntries installer
       && table == installer + Layout.experimentTask1PumpTableOffset && table .&. 7 == 0
       && installerEnd == installer + Layout.experimentTask1PumpInstallerExtent)
       "Task1 pump call installer entries, extent or table differ from the ABI 8 layout"
@@ -338,7 +339,7 @@ builderSources :: [FilePath]
 builderSources =
   [ "menu/ram_push_installer.c", "menu/ram_push_abi.h", "experiments/sdk/experiment.ld", "experiments/sdk/experiment.h"
   , "host/firmware/build-experiment-ram.sh", "host/firmware/BuildExperimentRam.hs"
-  , "host/firmware/ExperimentHook.hs", "host/firmware/RamPushLayout.hs" ]
+  , "host/firmware/ExperimentHook.hs", "host/firmware/ExperimentCallLayout.hs" ]
 
 word32 :: Word32 -> B.ByteString
 word32 value = B.pack [fromIntegral (value `div` (256 ^ k)) | k <- [0 .. 3 :: Int]]

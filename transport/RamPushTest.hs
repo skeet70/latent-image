@@ -23,6 +23,7 @@ import FujiAF.Transport
 import qualified FujiAF.Broker as P
 import RamPushLayout (installerInstallOffset, installerRollbackOffset, installerStatusOffset, runtimeAllocationSize, runtimeAllocationSizeFor, runtimeInstallerBase, standardBankVariant, modalScopedBankVariant, lifecycleBankVariant, modalLifecycleBankVariant, modalEngineBankVariant, modalRenderBankVariant, modalValueBankVariant, bankVariantTag)
 import qualified RamPushLayout as Layout
+import qualified ExperimentCallLayout as CallLayout
 import qualified Replacement.GeneralHeap.Admission as Heap
 import RamPushModel
 
@@ -306,14 +307,14 @@ main = do
         first : laterPublications -> refusesManifest "experiment refuses activation before setup"
           (candidate { manifestPublications = first { publicationPhase = Activation } : laterPublications })
         [] -> fail "nonempty experiment vector required"
-  task1Branch <- either fail pure (Layout.encodeA32Call Layout.experimentTask1PumpCallSite base)
-  let task1Publication = Publication 0 Activation (Address Layout.experimentTask1PumpCallSite)
-        (WordValue Layout.experimentTask1PumpCallOldWord) (WordValue task1Branch) UnknownCore
+  task1Branch <- either fail pure (CallLayout.encodeA32Call CallLayout.experimentTask1PumpCallSite base)
+  let task1Publication = Publication 0 Activation (Address CallLayout.experimentTask1PumpCallSite)
+        (WordValue CallLayout.experimentTask1PumpCallOldWord) (WordValue task1Branch) UnknownCore
       task1TableOffset = 0x59d0
       task1Extent = 0x5ae0
       task1Table = B.pack (concatMap word32le
-        [ Layout.experimentTask1PumpCallSite
-        , Layout.experimentTask1PumpCallOldWord
+        [ CallLayout.experimentTask1PumpCallSite
+        , CallLayout.experimentTask1PumpCallOldWord
         , task1Branch
         , 1
         ])
@@ -334,10 +335,10 @@ main = do
           :: IO (Either SomeException RamPushManifest)
         check label (case result of Left _ -> True; Right _ -> False)
   task1Parsed <- parseRamPushManifest "/synthetic/task1-pump.json"
-    (task1Document (Just Layout.experimentTask1PumpCallIdentity)) task1Bytes
+    (task1Document (Just CallLayout.experimentTask1PumpCallIdentity)) task1Bytes
   task1Payload <- payloadForManifest task1Parsed
   check "typed Task1 pump call selects the one-activation ABI"
-    (payloadAbiVersion task1Payload == Layout.experimentTask1PumpCallAbiVersion
+    (payloadAbiVersion task1Payload == CallLayout.experimentTask1PumpCallAbiVersion
       && payloadSetupCount task1Payload == 0
       && payloadActivationCount task1Payload == 1)
   refuseTask1 "Task1 pump call refuses a missing experiment identity"
@@ -345,13 +346,13 @@ main = do
   refuseTask1 "Task1 pump call refuses a wrong experiment identity"
     (task1Document (Just "other-experiment")) task1Bytes
   refuseTask1 "Task1 pump call refuses a four-byte-aligned publication table"
-    (manifestDocumentWithIdentityLayout (Just Layout.experimentTask1PumpCallIdentity)
+    (manifestDocumentWithIdentityLayout (Just CallLayout.experimentTask1PumpCallIdentity)
       (Just (fromIntegral task1TableOffset + 4, task1Extent)) task1Candidate) task1Bytes
-  outsideBranch <- either fail pure (Layout.encodeA32Call Layout.experimentTask1PumpCallSite 0x00630000)
+  outsideBranch <- either fail pure (CallLayout.encodeA32Call CallLayout.experimentTask1PumpCallSite 0x00630000)
   let outsidePublication = task1Publication { publicationNew = WordValue outsideBranch }
       outsideTable = B.pack (concatMap word32le
-        [ Layout.experimentTask1PumpCallSite
-        , Layout.experimentTask1PumpCallOldWord
+        [ CallLayout.experimentTask1PumpCallSite
+        , CallLayout.experimentTask1PumpCallOldWord
         , outsideBranch
         , 1
         ])
@@ -362,7 +363,7 @@ main = do
         , runtimeDigest = sha256 outsideBytes
         , manifestPublications = [outsidePublication]
         }
-      outsideDocument = manifestDocumentWithIdentityLayout (Just Layout.experimentTask1PumpCallIdentity)
+      outsideDocument = manifestDocumentWithIdentityLayout (Just CallLayout.experimentTask1PumpCallIdentity)
         (Just (fromIntegral task1TableOffset, task1Extent)) outsideCandidate
   refuseTask1 "Task1 pump call refuses a target outside its allocation"
     outsideDocument outsideBytes
