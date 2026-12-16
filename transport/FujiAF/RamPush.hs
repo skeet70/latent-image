@@ -5,7 +5,7 @@ module FujiAF.RamPush
   , PeerCacheAvailability(..), xm1PeerCacheAvailability
   , RamAllocOutcome(..), RamPushOutcome(..), RamFreeOutcome(..), RamUnloadOutcome(..)
   , RamPushObserver(..)
-  , FrozenTask1, readFrozenTask1, frozenTask1Base, verifyFrozenTask1, consumeTask1Attempt
+  , FrozenTask1, Task1Symbols(..), readFrozenTask1, frozenTask1Base, verifyFrozenTask1, consumeTask1Attempt
   , task1PumpCallPayload
   , bootstrapAddress, bootstrapBytes, peerPrepareBytes, freeBootstrapBytes, callbackSlotAddress
   , callbackTablePointerAddress, callbackTableAddress, callbackStockWord
@@ -92,6 +92,11 @@ data FrozenTask1 = FrozenTask1
   , frozenTask1Claim :: Address
   }
 
+data Task1Symbols = Task1Symbols
+  { task1Record :: Address
+  , task1Claim :: Address
+  } deriving (Eq, Show)
+
 data Task1Initial = Task1Initial Address Address B.ByteString
 
 data RamPushObserver
@@ -115,6 +120,7 @@ data RamPushManifest = RamPushManifest
   , manifestEntries :: RamPushEntries
   , manifestPublications :: [Publication]
   , manifestBankVariant :: Maybe Layout.BankVariant
+  , manifestTask1Symbols :: Maybe Task1Symbols
   } deriving (Eq, Show)
 data RamAllocState = RamAllocState
   { allocBase :: Address
@@ -709,17 +715,18 @@ parseOrdinaryManifest path document runtime value = do
   entries <- parseEntries (field value "entry")
   publications <- parsePayloadPublications payload (field value "publications")
   boundPayload <- payloadWithPublications variant (Address base) size publications
-  validateExperimentLayout boundPayload base runtime entries publications (field value "experiment_layout")
-  validateManifest (RamPushManifest path (takeDirectory path </> "runtime.bin") (sha256 document) identity (Address base) size digest runtime entries publications variant)
+  symbols <- validateExperimentLayout boundPayload base runtime entries publications (field value "experiment_layout")
+  validateManifest (RamPushManifest path (takeDirectory path </> "runtime.bin") (sha256 document) identity (Address base) size digest runtime entries publications variant symbols)
 
-validateExperimentLayout :: Payload -> Word32 -> B.ByteString -> RamPushEntries -> [Publication] -> Value -> IO ()
+validateExperimentLayout :: Payload -> Word32 -> B.ByteString -> RamPushEntries -> [Publication] -> Value -> IO (Maybe Task1Symbols)
 validateExperimentLayout payload _ _ _ _ Null = do
   require (not (task1PumpCallPayload payload))
     "Task1 pump call manifest requires its exact experiment_layout identity"
+  pure Nothing
 validateExperimentLayout payload base runtime entries publications layout = do
   require (payloadKind payload == Experiment) "experiment_layout requires an experiment payload"
   let task1Call = task1PumpCallPayload payload
-  closed layout (["table_offset", "installer_end_offset"] ++ ["identity" | task1Call])
+  closed layout (["table_offset", "installer_end_offset"] ++ if task1Call then ["identity", "task1_symbols"] else [])
   table <- hex32 (field layout "table_offset")
   end <- hex32 (field layout "installer_end_offset")
   let records = B.pack (concatMap (concatMap word32le . wordsOf) publications)
@@ -730,18 +737,30 @@ validateExperimentLayout payload base runtime entries publications layout = do
     && toInteger base + toInteger table >= toInteger installer
     && table .&. alignmentMask == 0 && tableEnd <= toInteger end && toInteger end <= toInteger (B.length runtime))
     "experiment publication table escapes its installer layout"
-  when task1Call $ do
+  symbols <- if task1Call then do
     identity <- text (field layout "identity") 64
     require (identity == CallLayout.experimentTask1PumpCallIdentity)
       "Task1 pump call experiment_layout identity differs"
     require (table == installer - base + CallLayout.experimentTask1PumpTableOffset
       && end == installer - base + CallLayout.experimentTask1PumpInstallerExtent)
       "Task1 pump call publication table or installer extent differs from ABI 8"
+    let named = field layout "task1_symbols"
+    closed named ["record", "claim"]
+    record@(Address recordAt) <- Address <$> hex32 (field named "record")
+    claim@(Address claimAt) <- Address <$> hex32 (field named "claim")
+    let inside addr bytes = addr .&. 3 == 0 && base <= addr
+          && toInteger addr + bytes <= toInteger base + 0x5000
+    require (inside recordAt 212 && inside claimAt 4
+      && (toInteger recordAt + 212 <= toInteger claimAt || toInteger claimAt + 4 <= toInteger recordAt))
+      "linked Task1 symbols escape the code window or overlap"
+    pure (Just (Task1Symbols record claim))
+  else pure Nothing
   require (all (\entry -> toInteger (unAddress entry) < toInteger base + toInteger table)
     [installEntry entries, rollbackEntry entries, statusEntry entries])
     "experiment entries overlap its publication table or mutable installer state"
   require (B.take (B.length records) (B.drop (fromIntegral table) runtime) == records)
     "experiment runtime publication table differs from its manifest"
+  pure symbols
   where
     wordsOf publication = [unAddress (publicationAddress publication), unWordValue (publicationOld publication),
       unWordValue (publicationNew publication), if publicationPhase publication == Setup then 0 else 1]
@@ -767,7 +786,8 @@ verifyFrozenTask1 :: FrozenTask1 -> RamPushManifest -> IO RamPushObserver
 verifyFrozenTask1 freeze manifest = do
   payload <- payloadForManifest manifest
   require (task1PumpCallPayload payload && allocationBase manifest == frozenTask1Base freeze
-    && manifestDigest manifest == frozenTask1Manifest freeze)
+    && manifestDigest manifest == frozenTask1Manifest freeze
+    && manifestTask1Symbols manifest == Just (Task1Symbols (frozenTask1Record freeze) (frozenTask1Claim freeze)))
     "Task1 attempt does not match its exact actual-base manifest"
   let Address base = allocationBase manifest
       record@(Address recordAt) = frozenTask1Record freeze
@@ -870,7 +890,7 @@ readRamPushPrepublication path = do
     && base <= address && toInteger address + 4 <= end) entryAddresses)
     "prepublication installer entries differ from the declared allocation"
   pure (RamPushManifest path (takeDirectory path </> "runtime.bin") (sha256 document) identity
-    (Address base) size digest runtime entries publications (Just variant), elf)
+    (Address base) size digest runtime entries publications (Just variant) Nothing, elf)
 
 propertyCountsForRuntime :: Layout.BankVariant -> Word32 -> B.ByteString -> Either String (Layout.PropertyPublicationLayout, Layout.PublicationCounts)
 propertyCountsForRuntime variant base runtime = do
@@ -943,7 +963,7 @@ parsePropertyManifest path document runtime value = do
   let count = Layout.publicationActualCount counts
   publications <- array (field value "publications") count count >>= mapM (parsePublication count)
   validateManifest (RamPushManifest path (takeDirectory path </> "runtime.bin") (sha256 document) identity
-    (Address base) size digest runtime entries publications (Just variant))
+    (Address base) size digest runtime entries publications (Just variant) Nothing)
 
 hexWord :: Word32 -> String
 hexWord value = "0x" ++ replicate (8 - length digits) '0' ++ digits where digits = showHex value ""
@@ -1135,7 +1155,7 @@ parseState document = do
   nonce <- hex32 (field value "nonce")
   let state = RamPushState manifestHash runtimeHash base size entries publications slot original nonce variant
       zeros = B.replicate size 0
-      dummy = RamPushManifest "" "" manifestHash [] base size (sha256 zeros) zeros entries publications (payloadBankVariant payload)
+      dummy = RamPushManifest "" "" manifestHash [] base size (sha256 zeros) zeros entries publications (payloadBankVariant payload) Nothing
   _ <- validateManifest dummy
   pure state
 

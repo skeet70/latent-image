@@ -14,7 +14,7 @@ import Emulation.Sha256 (sha256, sha256Hex)
 import EmulatorUsb (Emulator, emulatedClock, emulatorReadMemory, emulatorTraceHitTotal, emulatorUsbApi)
 import FujiAF.RamPush
   ( Address(..), CoreScope(..), Publication(..), PublicationPhase(..), RamAllocState(..)
-  , RamPushManifest(..), RamPushState(..), WordValue(..), requireReviewedState
+  , RamPushManifest(..), RamPushState(..), Task1Symbols(..), WordValue(..), requireReviewedState
   )
 import FujiAF.ReadRam (RamWatch, mkRamWatch, readRamRequestCount, runReadRam, singlePass)
 import FujiAF.ReadRamArchive (Archive, RamPayloads(..), archiveBinding, archivePayloads, verifyArchive)
@@ -41,8 +41,10 @@ require condition = unless condition . Left
 checked :: Either String a -> IO a
 checked = either (ioError . userError) pure
 
-bindWindow :: RamPushManifest -> RamAllocState -> Address -> Address -> Either String BoundWindow
-bindWindow manifest allocation record claim = do
+bindWindow :: RamPushManifest -> RamAllocState -> Either String BoundWindow
+bindWindow manifest allocation = do
+  Task1Symbols record claim <- maybe (Left "DTA2 manifest lacks linked record and claim symbols")
+    Right (manifestTask1Symbols manifest)
   let base = unAddress (allocBase allocation)
       offset = fromIntegral (unAddress record - base)
       claimOffset = fromIntegral (unAddress claim - base)

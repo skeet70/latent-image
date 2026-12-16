@@ -108,7 +108,10 @@ manifestDocumentWithIdentityLayout identity layout candidate = BL.toStrict (enco
   ++ ["experiment_layout" .= object
         ( [ "table_offset" .= hexWord table
           , "installer_end_offset" .= hexWord end
-          ] ++ ["identity" .= selected | Just selected <- [identity]])
+          ] ++ ["identity" .= selected | Just selected <- [identity]]
+            ++ ["task1_symbols" .= object
+                  ["record" .= unAddressHex (task1Record symbols), "claim" .= unAddressHex (task1Claim symbols)]
+               | Just symbols <- [manifestTask1Symbols candidate]])
      | Just (table, end) <- [layout]]))
   where
     entries = manifestEntries candidate
@@ -327,6 +330,7 @@ main = do
         , manifestEntries = RamPushEntries (Address (base + 0x55ac)) (Address (base + 0x57c0)) (Address (base + 0x57ec))
         , manifestPublications = [task1Publication]
         , manifestBankVariant = Nothing
+        , manifestTask1Symbols = Just (Task1Symbols (Address (base + 0x1000)) (Address (base + 0x1100)))
         }
       task1Document identity = manifestDocumentWithIdentityLayout identity
         (Just (fromIntegral task1TableOffset, task1Extent)) task1Candidate
@@ -345,6 +349,10 @@ main = do
     (manifestDocumentWithLayout (Just (fromIntegral task1TableOffset, task1Extent)) task1Candidate) task1Bytes
   refuseTask1 "Task1 pump call refuses a wrong experiment identity"
     (task1Document (Just "other-experiment")) task1Bytes
+  refuseTask1 "Task1 pump call refuses missing linked symbol addresses"
+    (manifestDocumentWithIdentityLayout (Just CallLayout.experimentTask1PumpCallIdentity)
+      (Just (fromIntegral task1TableOffset, task1Extent))
+      task1Candidate { manifestTask1Symbols = Nothing }) task1Bytes
   refuseTask1 "Task1 pump call refuses a four-byte-aligned publication table"
     (manifestDocumentWithIdentityLayout (Just CallLayout.experimentTask1PumpCallIdentity)
       (Just (fromIntegral task1TableOffset + 4, task1Extent)) task1Candidate) task1Bytes
@@ -400,6 +408,9 @@ main = do
   readFrozenTask1 siblingPath >>= \different -> refuseFrozen "Task1 attempt refuses a different Empty ID" different expectedParsed
   overlapPath <- publishPlan "task1-overlap.json" attemptId (manifestDigest expectedParsed) recordAt recordAt
   readFrozenTask1 overlapPath >>= \overlapped -> refuseFrozen "Task1 attempt refuses overlapping claim" overlapped expectedParsed
+  paddingPath <- publishPlan "task1-padding.json" attemptId (manifestDigest expectedParsed) recordAt "0x00a84ffc"
+  readFrozenTask1 paddingPath >>= \padding ->
+    refuseFrozen "Task1 attempt refuses a zero-filled padding word instead of the linked claim" padding expectedParsed
   modelPath <- publishPlan "task1-model.json" ("6d6f64656c0000000000000000000001" :: String)
     (manifestDigest expectedParsed) recordAt claimAt
   badRole <- try (readFrozenTask1 modelPath) :: IO (Either SomeException FrozenTask1)

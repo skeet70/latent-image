@@ -8,7 +8,8 @@ module Main where
 import A32 (decode)
 import ExperimentHook (positionIndependent, HookMode (..), HookAdmission (..), bindReplacement, bindTask1PumpCall, admitHook, entryPublications, linkedCallPublication, originalBody)
 import PlaybackContract (SourceSha256 (..), playbackContract)
-import ArmElf (Elf (..), Section (..), Symbol (..), SymbolKind (..), parseElf)
+import ArmElf (Elf (..), Section (..), Symbol (..), SymbolKind (..), SymbolSection (..),
+  parseElf, sectionAllocated, sectionWritable, sectionExecutable)
 import Control.Monad (filterM, forM, forM_, unless, when)
 import Data.Aeson (Value (..))
 import Data.Bits (shiftL, shiftR, (.&.), (.|.))
@@ -229,6 +230,26 @@ build base linked out experiment hooks = do
     ("experiment code and data take " ++ show (codeEnd - base) ++ " bytes; the limit is " ++ show codeWindowBytes)
   H.ensure (installer == (base + codeWindowBytes + 31) .&. 0xffffffe0) "installer start differs from the experiment layout"
   H.ensure (installerEnd <= base + allocationBytes) "installer runs past the allocation"
+  task1Symbols <- if any ((== ObserveTask1PumpCall) . hookMode) hooks then do
+    let object name extent = case [s | s <- elfSymbols elf, symbolName s == name] of
+          [s] | symbolKind s == ObjectSymbol && symbolSize s == extent
+            , InSection index <- symbolSection s
+            , [section] <- take 1 (drop index (elfSections elf))
+            , sectionAllocated section && sectionWritable section && not (sectionExecutable section)
+            , sectionName section `elem` [".data", ".bss"]
+            , sectionAddress section <= symbolValue s
+            , toInteger (symbolValue s) + toInteger extent <=
+                toInteger (sectionAddress section) + toInteger (sectionSize section)
+            , base <= symbolValue s
+            , toInteger (symbolValue s) + toInteger extent <= toInteger base + toInteger codeWindowBytes ->
+              pure (symbolValue s)
+          _ -> H.failH ("exact linked Task1 object required: " ++ name)
+    record <- object "DTA2_RECORD" 212
+    claim <- object "DTA2_CLAIM" 4
+    H.ensure (toInteger record + 212 <= toInteger claim || toInteger claim + 4 <= toInteger record)
+      "Task1 record and claim overlap"
+    pure (Just (record, claim))
+  else pure Nothing
   let (publicationCount, _, _, _) = publicationShape hooks
   H.ensure (table >= installer && tableEnd >= table && toInteger tableEnd - toInteger table == 16 * toInteger publicationCount
     && tableEnd <= installerEnd) "publication table size differs from the actual hook vector"
@@ -298,8 +319,10 @@ build base linked out experiment hooks = do
         , ("experiment_layout", H.obj
             ([ ("table_offset", H.s (hex (table - base)))
              , ("installer_end_offset", H.s (hex (installerEnd - base)))
-             ] ++ [("identity", H.s Layout.experimentTask1PumpCallIdentity)
-                  | task1Call]))
+             ] ++ maybe [] (\(record, claim) ->
+                [ ("identity", H.s Layout.experimentTask1PumpCallIdentity)
+                , ("task1_symbols", H.obj [("record", H.s (hex record)), ("claim", H.s (hex claim))])
+                ]) task1Symbols))
         , ("publications", H.arr
             [ H.obj [("index", H.n index), ("phase", H.s (if phase == 0 then "setup" else "activation")), ("address", H.s (hex address)), ("old", H.s (hex old)), ("new", H.s (hex new)), ("core", H.s "unknown")]
             | (index, (address, old, new, phase)) <- zip [0 :: Integer ..] publications ]) ]

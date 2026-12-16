@@ -1218,6 +1218,7 @@ runSession settings python runtime installedMedia adjustmentNand plan e2e = do
             ReviewedRelink -> case observer of
               NoRamPushObserver -> runRamPush (payloadContract selected) retained
               BeforeRamPublication _ -> \_ _ _ _ -> ioError (userError "installed-lifetime observation requires an unreviewed emulation relink")
+              RequireTask1Initial _ -> \_ _ _ _ -> ioError (userError "Task1 initial observation requires an unreviewed emulation relink")
             UnreviewedRelink _ -> runUnreviewedRamPush observer retained
       unloadWith
         | experimental = runRamUnloadWith xm1PeerCacheAvailability
@@ -1483,10 +1484,14 @@ runSession settings python runtime installedMedia adjustmentNand plan e2e = do
           pure (text, address, count)
       else pure []
     dispatchUpload <- if dispatchEndpoint then do
-      let symbol name = Address <$> resolveName name
-      record <- symbol "DTA2_RECORD"
-      claim <- symbol "DTA2_CLAIM"
-      window <- either (ioError . userError) pure (DTA.bindWindow manifest allocation record claim)
+      Task1Symbols record claim <- maybe
+        (ioError (userError "DTA2 manifest lacks linked record and claim symbols"))
+        pure (manifestTask1Symbols manifest)
+      actualRecord <- Address <$> resolveName "DTA2_RECORD"
+      actualClaim <- Address <$> resolveName "DTA2_CLAIM"
+      unless (record == actualRecord && claim == actualClaim)
+        (ioError (userError "DTA2 linked symbols differ from the manifest"))
+      window <- either (ioError . userError) pure (DTA.bindWindow manifest allocation)
       witness <- newIORef Nothing
       pure (Just (window, witness))
       else pure Nothing

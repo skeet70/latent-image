@@ -1182,7 +1182,8 @@ runtimeManifestFixture runtime = Ram.RamPushManifest
   , Ram.manifestPublications =
       [ Ram.Publication index Ram.Setup (Ram.Address address) (Ram.WordValue 0x11111111) (Ram.WordValue 0x22222222) Ram.Both
       | (index,address) <- zip [222,221 .. 0] [0x20000,0x20004 .. 0x20378] ]
-  , Ram.manifestBankVariant = Just Layout.standardBankVariant }
+  , Ram.manifestBankVariant = Just Layout.standardBankVariant
+  , Ram.manifestTask1Symbols = Nothing }
 
 runtimeBindingTests :: Maybe Catalogue.OwnedUnionCatalogueInputs -> IO ()
 runtimeBindingTests ownedInputs = do
