@@ -60,26 +60,26 @@ main = do
     make second watch alternateRecord
     make wrongAddress otherWatch record
     make wrongToken watch alternateToken
-    archive <- verifyCapturedWindow watch record record first
+    archive <- verifyCapturedWindow watch record record record first
     origin <- either fail pure $ parseEither (withObject "binding" (.: "origin")) (archiveBinding archive)
     unless (origin == ("scripted_replies" :: String)) (fail "the scripted archive lost its origin")
-    refusesComparison "an independent snapshot changed" (verifyCapturedWindow watch record alternateRecord first)
-    refusesComparison "a previous archive with a different record" (verifyCapturedWindow watch alternateRecord alternateRecord first)
-    refusesArchive "the reference build used instead of the relocated window" (verifyCapturedWindow watch record record wrongAddress)
-    refusesComparison "a foreign attempt token" (verifyCapturedWindow watch alternateToken alternateToken wrongToken)
+    refusesComparison "an independent snapshot changed" (verifyCapturedWindow watch record record alternateRecord first)
+    refusesComparison "a previous archive with a different record" (verifyCapturedWindow watch record alternateRecord alternateRecord first)
+    refusesArchive "the reference build used instead of the relocated window" (verifyCapturedWindow watch record record record wrongAddress)
+    refusesComparison "a foreign attempt token" (verifyCapturedWindow watch record alternateToken alternateToken wrongToken)
     let capture = first </> "ram" </> "000-40c50b10.bin"
         outgoing = first </> "outgoing.v1"
         journal = first </> "journal.v1"
     B.writeFile capture alternateRecord
-    refusesArchive "payload file swapped without its reply" (verifyCapturedWindow watch alternateRecord alternateRecord first)
+    refusesArchive "payload file swapped without its reply" (verifyCapturedWindow watch record alternateRecord alternateRecord first)
     B.writeFile capture record
     originalOutgoing <- B.readFile outgoing
     B.readFile (second </> "outgoing.v1") >>= B.writeFile outgoing
-    refusesArchive "outgoing events spliced from another archive" (verifyCapturedWindow watch record record first)
+    refusesArchive "outgoing events spliced from another archive" (verifyCapturedWindow watch record record record first)
     B.writeFile outgoing originalOutgoing
     originalJournal <- C.readFile journal
     C.appendFile journal (C.unlines (take 1 (C.lines originalJournal)))
-    refusesArchive "a repeated journal event" (verifyCapturedWindow watch record record first)
+    refusesArchive "a repeated journal event" (verifyCapturedWindow watch record record record first)
     C.writeFile journal originalJournal
-    _ <- verifyCapturedWindow watch record record first
+    _ <- verifyCapturedWindow watch record record record first
     pure ()

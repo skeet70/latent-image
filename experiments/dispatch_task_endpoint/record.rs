@@ -42,6 +42,7 @@ pub struct Attempt(pub [u32; 4]);
 
 impl Attempt {
     pub const QUALIFICATION: Self = Self([0x6635_fbff, 0x12c2_78ab, 0xfad9_4fac, 0x6fd2_df5f]);
+    pub const LIVE: Self = Self([0x4556_494c, 0x20cd_bd2e, 0x6e01_7beb, 0x70dc_f289]);
 
     const fn header(self) -> [u32; HEADER] {
         let [a, b, c, d] = self.0;

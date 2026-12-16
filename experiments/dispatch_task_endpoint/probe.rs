@@ -17,7 +17,7 @@ const UNCACHED: usize = 0x4000_0000;
 static DTA2_CLAIM: Claim = Claim::fresh();
 
 #[no_mangle]
-static mut DTA2_RECORD: Record = Record::empty(Attempt::QUALIFICATION);
+static mut DTA2_RECORD: Record = Record::empty(Attempt::LIVE);
 
 #[repr(C)]
 pub struct SavedCall {
@@ -69,7 +69,7 @@ pub unsafe extern "C" fn dispatch_task_endpoint_observe_claimed(saved: *const Sa
     let args = unsafe { [words.read_volatile(), words.add(1).read_volatile(), words.add(2).read_volatile(), words.add(3).read_volatile()] };
     let entry_sp = saved.addr() as u32 + core::mem::size_of::<SavedCall>() as u32;
     let record = (addr_of_mut!(DTA2_RECORD) as usize | UNCACHED) as *mut Record;
-    unsafe { observe_claimed(&mut Context(Arm), record, Attempt::QUALIFICATION, Dispatch { caller, entry_sp, args }) };
+    unsafe { observe_claimed(&mut Context(Arm), record, Attempt::LIVE, Dispatch { caller, entry_sp, args }) };
 }
 
 #[panic_handler]

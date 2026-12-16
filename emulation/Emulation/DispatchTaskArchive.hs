@@ -26,12 +26,14 @@ import System.Posix.Files (setFileMode)
 recordExtent :: Int
 recordExtent = 212
 
-emptyRecord :: B.ByteString
-emptyRecord = B.concat ["DTA2", B.pack [1,0,0,0,212,0,0,0],
-  B.pack [0xff,0xfb,0x35,0x66,0xab,0x78,0xc2,0x12,0xac,0x4f,0xd9,0xfa,0x5f,0xdf,0xd2,0x6f],
-  B.pack [0xb8,0x3c,0x72,0], B.replicate (recordExtent - 32) 0]
+validEmptyRecord :: B.ByteString -> Bool
+validEmptyRecord bytes =
+  B.length bytes == recordExtent
+    && B.take 12 bytes == B.pack [0x44,0x54,0x41,0x32,1,0,0,0,212,0,0,0]
+    && B.take 4 (B.drop 28 bytes) == B.pack [0xb8,0x3c,0x72,0]
+    && B.all (== 0) (B.drop 32 bytes)
 
-data BoundWindow = BoundWindow RamPushManifest RamAllocState Address Address
+data BoundWindow = BoundWindow RamPushManifest RamAllocState Address Address B.ByteString
 data UploadedWindow = UploadedWindow Emulator BoundWindow
 data InstalledWindow = InstalledWindow Emulator BoundWindow
 
@@ -61,8 +63,10 @@ bindWindow manifest allocation = do
     (WordValue Layout.experimentTask1PumpCallOldWord) (WordValue call) UnknownCore]) "DTA2 pump publication tuple differs"
   require (within record (toInteger recordExtent) && within claim 4
     && (claimOffset + 4 <= offset || offset + recordExtent <= claimOffset)) "DTA2 record or claim is outside the owned extent or overlaps"
-  require (slice offset recordExtent == emptyRecord && slice claimOffset 4 == B.replicate 4 0) "DTA2 linked record or claim is not empty"
-  pure (BoundWindow manifest allocation record claim)
+  let initial = slice offset recordExtent
+  require (validEmptyRecord initial && slice claimOffset 4 == B.replicate 4 0)
+    "DTA2 linked record or claim is not empty"
+  pure (BoundWindow manifest allocation record claim initial)
 
 readWord :: Emulator -> Word32 -> IO WordValue
 readWord emulator address = do
@@ -79,19 +83,19 @@ checkStockContinuation emulator = do
   checked (require (next == WordValue Layout.experimentTask1PumpCallNextWord) "DTA2 stock loop continuation differs")
 
 observeUpload :: Emulator -> BoundWindow -> IO UploadedWindow
-observeUpload emulator window@(BoundWindow manifest _ record claim) = do
+observeUpload emulator window@(BoundWindow manifest _ record claim initial) = do
   bytes <- emulatorReadMemory emulator (unAddress (allocationBase manifest)) (allocationSize manifest)
   aliasRecord <- emulatorReadMemory emulator (recordAlias record) recordExtent
   aliasClaim <- emulatorReadMemory emulator (recordAlias claim) 4
   wordsAtSites <- publicationWords emulator manifest
   checked (require (bytes == runtimeBytes manifest) "DTA2 prepublication runtime differs from the exact linked bytes")
-  checked (require (aliasRecord == emptyRecord && aliasClaim == B.replicate 4 0) "DTA2 prepublication record or claim differs through the uncached alias")
+  checked (require (aliasRecord == initial && aliasClaim == B.replicate 4 0) "DTA2 prepublication record or claim differs through the uncached alias")
   checked (require (wordsAtSites == map publicationOld (manifestPublications manifest)) "DTA2 prepublication observation lacks the stock words")
   checkStockContinuation emulator
   pure (UploadedWindow emulator window)
 
 observeInstall :: UploadedWindow -> RamPushState -> IO InstalledWindow
-observeInstall (UploadedWindow emulator window@(BoundWindow manifest allocation _ _)) state = do
+observeInstall (UploadedWindow emulator window@(BoundWindow manifest allocation _ _ _)) state = do
   requireReviewedState state manifest
   checked (require (stateSlotWord state == allocSlotWord allocation) "DTA2 installer returned for a different allocation slot")
   wordsAtSites <- publicationWords emulator manifest
@@ -106,15 +110,16 @@ dispatchTaskWatch :: Address -> Either String RamWatch
 dispatchTaskWatch record =
   mkRamWatch [RouteWindow 0 (fromIntegral (recordAlias record)) recordExtent "DTA2 Task1 pump record"] singlePass
 
-verifyCapturedWindow :: RamWatch -> B.ByteString -> B.ByteString -> FilePath -> IO Archive
-verifyCapturedWindow watch before after directory = do
+verifyCapturedWindow :: RamWatch -> B.ByteString -> B.ByteString -> B.ByteString -> FilePath -> IO Archive
+verifyCapturedWindow watch initial before after directory = do
   archive <- verifyArchive watch directory
   checked (require (ramPayloads (archivePayloads archive) == [before] && before == after) "DTA2 native archive disagrees with the independent stopped memory reads")
-  checked (require (B.length before == recordExtent && B.take 32 before == B.take 32 emptyRecord) "DTA2 native archive changed the record identity")
+  checked (require (validEmptyRecord initial && B.length before == recordExtent && B.take 32 before == B.take 32 initial)
+    "DTA2 native archive changed the record identity")
   pure archive
 
 captureArchive :: InstalledWindow -> FilePath -> IO Value
-captureArchive (InstalledWindow emulator (BoundWindow manifest _ record _)) directory = do
+captureArchive (InstalledWindow emulator (BoundWindow manifest _ record _ initial)) directory = do
   let address = recordAlias record
       readRecord = emulatorReadMemory emulator address recordExtent
   watch <- checked (dispatchTaskWatch record)
@@ -127,7 +132,7 @@ captureArchive (InstalledWindow emulator (BoundWindow manifest _ record _)) dire
   after <- readRecord
   traceEnd <- emulatorTraceHitTotal emulator
   checked (require (count == readRamRequestCount watch) "DTA2 native reply count differs")
-  archive <- verifyCapturedWindow watch before after directory
+  archive <- verifyCapturedWindow watch initial before after directory
   let binding = archiveBinding archive
   checked $ flip parseEither binding $ withObject "DTA2 archive binding" $ \fields -> do
     origin <- fields .: "origin"
