@@ -163,7 +163,7 @@ fn phase(code: u32) -> Option<Phase> {
         Phase::DriverAcquire, Phase::ChannelAcquire, Phase::Classify, Phase::Start,
         Phase::Controller, Phase::Stop, Phase::Quiescence, Phase::FinishTransfer,
         Phase::ChannelRelease, Phase::DriverRelease, Phase::SkipResource,
-        Phase::SkipProgress, Phase::Decoder, Phase::Publication,
+        Phase::SkipProgress, Phase::Decoder, Phase::Publication, Phase::BssFill,
     ].get(code as usize).copied()
 }
 fn admission(code: u32) -> Option<AdmissionError> {

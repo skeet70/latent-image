@@ -48,13 +48,21 @@ ret value = assemble (wide 0 value ++ [0xe12fff1e])
 branch :: Word32 -> Word32 -> Word32
 branch site target = 0xea000000 .|. (fromIntegral ((toInteger target - toInteger site - 8) `div` 4) .&. 0xffffff)
 
-data Role = Success | Retention | EarlyTiming | LateTiming deriving Eq
+data Role = Success | Retention | EarlyTiming | LateTiming | BssComplete | BssPending deriving Eq
 
 roleName :: Role -> String
 roleName Success = "success"
 roleName Retention = "retention"
 roleName EarlyTiming = "early-timing"
 roleName LateTiming = "late-timing"
+roleName BssComplete = "bss-complete"
+roleName BssPending = "bss-pending"
+
+bssRole :: Role -> Bool
+bssRole role = role == BssComplete || role == BssPending
+
+command :: Role -> Word32
+command role = if bssRole role then 0 else 3
 
 createChannel, createTask, sendMessage, receiveMessage, callback, progress :: B.ByteString
 createChannel = assemble $
@@ -89,6 +97,16 @@ clockMask role = assemble $
                     ++ wide 1 0x411a0000 ++ [0xe1520001, 0x13a03000]
       _ -> []
 
+signalSemaphore :: Role -> B.ByteString
+signalSemaphore BssPending = assemble $
+  [0xe3500024, 0xe3a00000, 0x112fff1e] ++ wide 12 0x400c0800 ++ wide 3 3001 ++ [0xe58c3000, 0xe12fff1e]
+signalSemaphore _ = ret 0
+
+fillRequest :: Role -> B.ByteString
+fillRequest BssComplete = assemble $
+  wide 12 0x89f8ac ++ [0xe3a03001, 0xe58c3000, 0xe3a00000, 0xe12fff1e]
+fillRequest _ = ret 0
+
 stubBodies :: Role -> [(Word32, B.ByteString)]
 stubBodies role =
   [ (0x724cdc, createChannel)
@@ -97,10 +115,11 @@ stubBodies role =
   , (0x725318, receiveMessage)
   , (0x723cb8, ret 60)
   , (0x724b68, ret 0)
-  , (0x724c00, ret 0)
+  , (0x724c00, signalSemaphore role)
   , (0x657114, ret 0x230000)
   , (0x6571a0, ret 0x230100)
-  , (0x657184, ret 0)
+  , (0x657184, ret (if bssRole role then 1 else 0))
+  , (0x66609c, fillRequest role)
   , (0x73b924, progress)
   , (0x723ce8, ret 0)
   , (0x6499d0, ret 0)
@@ -170,9 +189,13 @@ prepareFixture role bodyPath symbolsPath = do
           [region ("stub-" ++ show index) baseAddress (B.length bytes) ReadExecute bytes | (index, (baseAddress, bytes)) <- zip [(0::Int)..] (stubBodies role')] ++
           [region "skip-table" 0x4000 0x1000 ReadWrite (wordsAt 0x1000 [(0x310, 0)]),
            region "boot-header" 0x4061c000 0x1000 ReadWrite (wordsAt 0x1000 [(0x00c, 0x4061c184), (0x188, 0x4310)]),
-           region "descriptor" 0x230000 0x1000 ReadOnly (wordsAt 0x1000 [(0,6),(4,0x1100000),(8,0x360000),(12,0),(16,0),(20,0x5a0000),(24,0x360000),(0x100,0),(0x104,0x1100000),(0x108,0x360000)]),
+           region "descriptor" 0x230000 0x1000 ReadOnly (wordsAt 0x1000
+             (if bssRole role' then [(0,5),(4,0xbf1a00),(8,0x4f1e60),(12,0x1460000),(16,0x2bbe40),(20,0x2c0000),(24,0x2e0000)]
+              else [(0,6),(4,0x1100000),(8,0x360000),(12,0),(16,0),(20,0x5a0000),(24,0x360000),(0x100,0),(0x104,0x1100000),(0x108,0x360000)])),
            region "sink" sink 0x1000 ReadWrite B.empty, region "result" resultAddress 0x1000 ReadWrite B.empty,
-           region "stack" 0x300000 0x20000 ReadWrite B.empty, region "destination" 0x1100000 0x360000 ReadWrite B.empty,
+           region "stack" 0x300000 0x20000 ReadWrite B.empty,
+           if bssRole role' then region "destination" 0x43e40000 0x2e0000 ReadWrite B.empty else region "destination" 0x1100000 0x360000 ReadWrite B.empty,
+           region "fill-flag" 0x89f000 0x1000 ReadWrite B.empty,
            region "service-semaphores" 0x817000 0x1000 ReadWrite B.empty, region "controller-tag" 0x812000 0x1000 ReadWrite B.empty,
            region "task-state" 0x914000 0x1000 ReadWrite B.empty, region "nand-state" 0x916000 0x1000 ReadWrite B.empty,
            region "done" 0x944000 0x1000 ReadWrite B.empty, region "mailbox" 0x957000 0x1000 ReadWrite B.empty,
@@ -182,7 +205,7 @@ prepareFixture role bodyPath symbolsPath = do
            region "handle-counter" 0x409c2000 0x1000 ReadWrite B.empty, region "critical-count" 0x40a0f000 0x1000 ReadWrite B.empty,
            region "nand-clock-gate" 0xfff88000 0x1000 ReadWrite B.empty, region "device-enable" 0x941000 0x1000 ReadWrite B.empty]
       , caseFunctions = functions
-      , caseInitial = [(R0,3),(R1,callbackAddress),(R2,0x12345678),(R3,resultAddress),(Sp,0x320000),(Lr,0x100000),(Cpsr,0x13)] ++ [(reg,0) | reg <- [R4 .. R12]]
+      , caseInitial = [(R0,command role'),(R1,callbackAddress),(R2,0x12345678),(R3,resultAddress),(Sp,0x320000),(Lr,0x100000),(Cpsr,0x13)] ++ [(reg,0) | reg <- [R4 .. R12]]
       , caseExpectedStatus = Returned, caseExpectedRegisters = [(R0,0)], caseExpectedMemory = [], caseIgnoredMemory = []
       , caseCp14Identity = Nothing, caseKernel = Just (KernelCase (InstructionLimit 16000000) Nothing Nothing Nothing Nothing [] [] Nothing Nothing)
       }
@@ -192,7 +215,7 @@ main = do
   args <- getArgs
   case args of
     [runner, successBody, successSymbols, retentionBody, retentionSymbols, output, "--native-jobs", "1"] -> do
-      let roles = [Success, Retention, EarlyTiming, LateTiming]
+      let roles = [Success, Retention, EarlyTiming, LateTiming, BssComplete, BssPending]
       prepared <- forM roles $ \role -> do
         let (body, symbols) = if role == Retention then (retentionBody, retentionSymbols) else (successBody, successSymbols)
         prepareFixture role body symbols
@@ -209,38 +232,45 @@ main = do
             task = [readWordAt (memory "sink") offset | offset <- [0x20,0x28,0x2c,0x30]]
             message = [readWordAt (memory "sink") offset | offset <- [0x50,0x54,0x58]]
             payload = [readWordAt (memory "sink") offset | offset <- [0x60,0x64]]
-            envelope = [readWordAt (memory "bss") (envelopeOffset + 3 * 24 + offset) | offset <- [0,4..20]]
+            cmd = command role
+            envelope = [readWordAt (memory "bss") (envelopeOffset + fromIntegral cmd * 24 + offset) | offset <- [0,4..20]]
             callbackWords = [readWordAt (memory "sink") offset | offset <- [0xa0,0xa4,0xa8]]
             retained = role == Retention
-            loaded = role == Success || role == EarlyTiming
+            published = role == Success || role == EarlyTiming || role == BssComplete
             expectedCompletion = case role of
               Retention -> [3,1,3,0,0,0,0,0x6200]
               LateTiming -> [1,1,3,10,0,0xa0000,0,1]
+              BssComplete -> [0,1,0,0,0,0x2e0000,0,2]
+              BssPending -> [3,1,0,0,0,0x2e0000,0,0xe200]
               _ -> [0,1,3,0,0,0x360000,0,0]
-            expectedCallback = [1,0x12345678,if loaded then 0 else 1]
+            expectedCallback = [1,0x12345678,if published then 0 else 1]
             state = readWordAt (memory "nand-state") 0x528
             -- Linked configurations: success uses the startup-class 30000 ms bound, retention the 2 ms test input.
             expectedTimeoutCounts = if retained then 2 * 3000 else 30000 * 3000
             handle = readWordAt (memory "nand-state") 0x538
             token = readWordAt (memory "nand-state") 0x540
-            done = readWordAt (memory "done") 0x44c
+            done = readWordAt (memory "done") (0x440 + fromIntegral cmd * 4)
             busy = readWordAt (memory "mailbox") 0x600
             progressWords = [readWordAt (memory "sink") 0xb0, readWordAt (memory "sink") 0xb4]
             expectedProgress = case role of
               Retention -> [0,0]
               LateTiming -> [5,0xa0000]
+              BssComplete -> [0,0]
+              BssPending -> [0,0]
               _ -> [28,0x360000]
             dmaDestination = readWordAt (memory "nand") 0x8a4
             deadlineCalls = readWordAt (memory "bss") deadlineOffset
-            lifecycle = if retained then state == 2 && handle /= 0 && token == 0 && busy == 1 else state == 0 && handle == 0 && token == 0 && busy == 0
-            expectedDone = if loaded then 1 else 0
+            lifecycle = if retained then state == 2 && handle /= 0 && token == 0 else state == 0 && handle == 0 && token == 0
+            expectedBusy = if retained || role == BssPending then 1 else 0
+            expectedDone = if published then 1 else 0
+            finalDestination = if bssRole role then 0x44100000 else 0x41440000
             passed = nativeStatus observation == Returned && completion == expectedCompletion && callbackWords == expectedCallback
-              && transport == [60,48,16] && task == [60,4,0xc00,taskEntry] && message == [60,0x3c3c4c03,8] && payload == [1,3]
+              && transport == [60,48,16] && task == [60,4,0xc00,taskEntry] && message == [60,0x3c3c4c00 + cmd,8] && payload == [1,cmd]
               && take 2 envelope == [1,1] && envelope !! 4 == callbackAddress && envelope !! 5 == 0x12345678
               -- Fixture tick cell is 0, so now is the polled counter; the deadline is now + timeout * 3000 counts.
               && envelope !! 3 == 0 && envelope !! 2 >= expectedTimeoutCounts && envelope !! 2 < expectedTimeoutCounts + 1000000
-              && lifecycle && done == expectedDone && progressWords == expectedProgress && deadlineCalls == 1
-              && (retained || dmaDestination == 0x41440000)
+              && lifecycle && busy == expectedBusy && done == expectedDone && progressWords == expectedProgress && deadlineCalls == 1
+              && (retained || dmaDestination == finalDestination)
         pure (passed, object ["case" .= caseId spec, "passed" .= passed, "status" .= runnerStatusLabel (nativeStatus observation),
           "completion_words" .= completion, "transport_words" .= transport, "task_words" .= task, "message_words" .= message,
           "payload_words" .= payload, "envelope_words" .= envelope, "callback_words" .= callbackWords, "progress_words" .= progressWords,
@@ -256,5 +286,5 @@ main = do
         "scope" .= ("conditional-host-synchronous-copy-and-explicit-quiescence" :: String)]))
       unless (all fst results) (fail ("loading runtime native qualifier differs: " ++ root))
       removeDirectoryRecursive (work ++ "/loading-runtime.cases")
-      putStrLn "linked ARM loading success, early/late timing and retained-quiescence cases pass"
+      putStrLn "linked ARM loading, timing, drain retention and BSS completion cases pass"
     _ -> fail "usage: loading-runtime-native RUNNER SUCCESS_BIN SUCCESS_SYMBOLS RETENTION_BIN RETENTION_SYMBOLS REPORT --native-jobs 1"

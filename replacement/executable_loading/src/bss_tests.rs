@@ -1,6 +1,7 @@
 use std::vec::Vec;
 
-use crate::bss::{begin, finish, Bss, FillPorts};
+use crate::bss::{begin, finish, Bss, FillPorts, FillUnproved};
+use crate::nand::dma_read::{Deadline, Instant};
 
 #[derive(Debug, Eq, PartialEq)]
 enum Effect {
@@ -37,14 +38,30 @@ impl FillPorts for Ports {
 
 const IMAGE5: Bss = Bss { base: 0x0146_0000, bytes: 0x2b_be40 };
 
+fn deadline(tick: u64) -> Deadline { Deadline::new(Instant::new(tick)).unwrap() }
+
 #[test]
 fn an_accepted_request_is_awaited_and_the_cpu_never_fills() {
     let mut ports = Ports::new(0);
     ports.polls_until_set = 3;
     let fill = begin(IMAGE5, &mut ports);
     assert_eq!(ports.effects, [Effect::ClearFlag, Effect::Request(0x0146_0000, 0xa_ef90)]);
-    finish(IMAGE5, fill, &mut ports);
-    assert_eq!(ports.polls_until_set, 0);
+    let mut clock = 0;
+    let result = finish(IMAGE5, fill, &mut ports, deadline(4), || {
+        let tick = clock;
+        clock += 1;
+        Instant::new(tick)
+    });
+    assert_eq!(result, Ok(()));
+    assert_eq!(ports.effects, [Effect::ClearFlag, Effect::Request(0x0146_0000, 0xa_ef90)]);
+}
+
+#[test]
+fn completion_at_the_deadline_leaves_the_fill_unproved_without_cpu_writes() {
+    let mut ports = Ports::new(0);
+    let fill = begin(IMAGE5, &mut ports);
+    let result = finish(IMAGE5, fill, &mut ports, deadline(4), || Instant::new(4));
+    assert_eq!(result, Err(FillUnproved));
     assert_eq!(ports.effects, [Effect::ClearFlag, Effect::Request(0x0146_0000, 0xa_ef90)]);
 }
 
@@ -53,7 +70,7 @@ fn a_rejected_request_falls_back_to_a_cpu_fill_and_cache_publication_after_the_l
     let mut ports = Ports::new(-1);
     let fill = begin(IMAGE5, &mut ports);
     assert_eq!(ports.effects, [Effect::ClearFlag, Effect::Request(0x0146_0000, 0xa_ef90)]);
-    finish(IMAGE5, fill, &mut ports);
+    assert_eq!(finish(IMAGE5, fill, &mut ports, deadline(1), || Instant::new(0)), Ok(()));
     assert_eq!(ports.effects, [
         Effect::ClearFlag,
         Effect::Request(0x0146_0000, 0xa_ef90),
@@ -68,7 +85,7 @@ fn an_unaligned_extent_is_never_requested() {
         let mut ports = Ports::new(0);
         let fill = begin(bss, &mut ports);
         assert!(ports.effects.is_empty());
-        finish(bss, fill, &mut ports);
+        assert_eq!(finish(bss, fill, &mut ports, deadline(1), || Instant::new(0)), Ok(()));
         assert_eq!(ports.effects, [Effect::CpuFill(bss.base, bss.bytes), Effect::Publish]);
     }
 }

@@ -57,6 +57,7 @@ pub enum Phase {
     SkipProgress,
     Decoder,
     Publication,
+    BssFill,
 }
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

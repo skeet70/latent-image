@@ -136,6 +136,14 @@ unsafe fn image5_prefix(_: PrefixContext, completed: ByteCount) -> Result<(), Lo
 
 type Owner = DmaReadOwner<NandReadPorts, NativeDestination>;
 
+enum Image5Mode { Decode, Skip }
+
+struct Image5Failure {
+    failure: Failure,
+    report: ReadReport,
+    retention: Retention,
+}
+
 pub struct NativeProducer {
     clock: &'static ClockBinding,
     plain: Owner,
@@ -183,9 +191,8 @@ impl NativeProducer {
         ReadPlan::new(first, blocks, SkipBudget::Unlimited)
     }
 
-    fn outcome(outcome: ReadOutcome<NativeDestination>, skipped: bool) -> ProducerCompletion {
+    fn plain_outcome(outcome: ReadOutcome<NativeDestination>) -> ProducerCompletion {
         match outcome {
-            ReadOutcome::Success { report, .. } if skipped => ProducerCompletion::Skipped(report),
             ReadOutcome::Success { report, .. } => ProducerCompletion::Loaded(unsafe { LoadedProof::from_validated_read(report) }),
             ReadOutcome::ReleasedFailure { report, failure, .. } => ProducerCompletion::Failed { failure, report, retention: Retention::Released },
             ReadOutcome::HeldQuiescent { report, failure } => ProducerCompletion::Failed { failure, report, retention: Retention::HeldQuiescent },
@@ -211,9 +218,9 @@ impl NativeProducer {
         match outcome {
             ReadOutcome::Success { destination, report } => {
                 unsafe { xm1_loading_plain_progress(segment.flash_bytes); }
-                Self::outcome(ReadOutcome::Success { destination, report }, false)
+                Self::plain_outcome(ReadOutcome::Success { destination, report })
             }
-            other => Self::outcome(other, false),
+            other => Self::plain_outcome(other),
         }
     }
 
@@ -303,14 +310,6 @@ impl NativeProducer {
         if self.clock.now() >= request.deadline.instant() {
             return Self::failed(PrimaryError::Deadline(Phase::Publication), Self::report_zero(), Retention::Released);
         }
-        let bss = Bss { base: segment.bss, bytes: segment.bss_bytes };
-        let fill = bss::begin(bss, &mut NativeFill);
-        let completion = self.image5_load(request, segment);
-        bss::finish(bss, fill, &mut NativeFill);
-        completion
-    }
-
-    fn image5_load(&mut self, request: Request, segment: &Segment) -> ProducerCompletion {
         let plan = match Self::plan(segment.flash_offset / BLOCK_BYTES, segment.flash_bytes) {
             Ok(plan) => plan,
             Err(error) => return Self::failed(PrimaryError::Admission(error), Self::report_zero(), Retention::Released),
@@ -319,26 +318,62 @@ impl NativeProducer {
             Ok(destination) => destination,
             Err(error) => return Self::failed(PrimaryError::Admission(error), Self::report_zero(), Retention::Released),
         };
-        if unsafe { xm1_loading_mode() } != 0 {
-            return Self::outcome(self.image5_skip.read(plan, destination, request.deadline), true);
+        let bss = Bss { base: segment.bss, bytes: segment.bss_bytes };
+        let fill = bss::begin(bss, &mut NativeFill);
+        let image = self.image5_load(request, segment, plan, destination);
+        let cleared = bss::finish(bss, fill, &mut NativeFill, request.deadline, || self.clock.now());
+        let fill_error = CleanupError::Deadline(Phase::BssFill);
+        match (image, cleared) {
+            (Ok((Image5Mode::Decode, report)), Ok(())) =>
+                ProducerCompletion::Loaded(unsafe { LoadedProof::from_validated_read(report) }),
+            (Ok((Image5Mode::Skip, report)), Ok(())) => ProducerCompletion::Skipped(report),
+            (Ok((_, report)), Err(_)) =>
+                ProducerCompletion::Failed { failure: Failure::Cleanup(fill_error), report, retention: Retention::Unproved },
+            (Err(Image5Failure { mut failure, report, mut retention }), cleared) => {
+                if cleared.is_err() {
+                    if let Failure::Primary { cleanup, .. } = &mut failure { cleanup.get_or_insert(fill_error); }
+                    retention = Retention::Unproved;
+                }
+                ProducerCompletion::Failed { failure, report, retention }
+            }
         }
-        if self.clock.now() >= request.deadline.instant() {
-            return Self::failed(PrimaryError::Deadline(Phase::Decoder), Self::report_zero(), Retention::Released);
-        }
-        unsafe { xm1_decoder_init(segment.destination, IMAGE5_STAGING); }
-        let report = match self.image5_feed.read(plan, destination, request.deadline) {
-            ReadOutcome::Success { report, .. } => report,
-            ReadOutcome::ReleasedFailure { report, failure, .. }
-            | ReadOutcome::HeldQuiescent { report, failure }
-            | ReadOutcome::UnprovedDma { report, failure } => {
-                return ProducerCompletion::Failed { failure, report, retention: Retention::Unproved };
+    }
+
+    fn image5_load(&mut self, request: Request, segment: &Segment, plan: ReadPlan, destination: NativeDestination) -> Result<(Image5Mode, ReadReport), Image5Failure> {
+        let mode = if unsafe { xm1_loading_mode() } != 0 { Image5Mode::Skip } else { Image5Mode::Decode };
+        let read = match mode {
+            Image5Mode::Skip => self.image5_skip.read(plan, destination, request.deadline),
+            Image5Mode::Decode => {
+                if self.clock.now() >= request.deadline.instant() {
+                    return Err(Image5Failure {
+                        failure: Failure::Primary { primary: PrimaryError::Deadline(Phase::Decoder), cleanup: None },
+                        report: Self::report_zero(), retention: Retention::Released,
+                    });
+                }
+                unsafe { xm1_decoder_init(segment.destination, IMAGE5_STAGING); }
+                self.image5_feed.read(plan, destination, request.deadline)
             }
         };
-        if self.clock.now() >= request.deadline.instant() {
-            return Self::failed(PrimaryError::Deadline(Phase::Decoder), report, Retention::Unproved);
+        let retention = |nand| match mode { Image5Mode::Decode => Retention::Unproved, Image5Mode::Skip => nand };
+        let report = match read {
+            ReadOutcome::Success { report, .. } => report,
+            ReadOutcome::ReleasedFailure { report, failure, .. } =>
+                return Err(Image5Failure { failure, report, retention: retention(Retention::Released) }),
+            ReadOutcome::HeldQuiescent { report, failure } =>
+                return Err(Image5Failure { failure, report, retention: retention(Retention::HeldQuiescent) }),
+            ReadOutcome::UnprovedDma { report, failure } =>
+                return Err(Image5Failure { failure, report, retention: Retention::Unproved }),
+        };
+        if let Image5Mode::Decode = mode {
+            if self.clock.now() >= request.deadline.instant() {
+                return Err(Image5Failure {
+                    failure: Failure::Primary { primary: PrimaryError::Deadline(Phase::Decoder), cleanup: None },
+                    report, retention: Retention::Unproved,
+                });
+            }
+            unsafe { xm1_decoder_finish(); }
         }
-        unsafe { xm1_decoder_finish(); }
-        ProducerCompletion::Loaded(unsafe { LoadedProof::from_validated_read(report) })
+        Ok((mode, report))
     }
 
     fn delegated(&mut self, request: Request) -> ProducerCompletion {
