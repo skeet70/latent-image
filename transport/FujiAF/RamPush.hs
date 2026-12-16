@@ -5,6 +5,8 @@ module FujiAF.RamPush
   , PeerCacheAvailability(..), xm1PeerCacheAvailability
   , RamAllocOutcome(..), RamPushOutcome(..), RamFreeOutcome(..), RamUnloadOutcome(..)
   , RamPushObserver(..)
+  , FrozenTask1, readFrozenTask1, frozenTask1Base, verifyFrozenTask1, consumeTask1Attempt
+  , task1PumpCallPayload
   , bootstrapAddress, bootstrapBytes, peerPrepareBytes, freeBootstrapBytes, callbackSlotAddress
   , callbackTablePointerAddress, callbackTableAddress, callbackStockWord
   , queryOutputAddress, configGateIndex, mailboxBytes
@@ -50,6 +52,8 @@ import System.FilePath ((</>), (<.>), makeRelative, takeDirectory)
 import System.IO (hClose, openTempFile)
 import System.IO.Error (isDoesNotExistError)
 import System.Posix.Files (getSymbolicLinkStatus, setFileMode)
+import qualified System.Posix.IO as Posix
+import System.Posix.Unistd (fileSynchronise)
 import System.Process (CreateProcess(cwd, env), proc, readCreateProcessWithExitCode)
 import FujiAF.JSON (decodeStrictIntegers, encodeCanonical)
 import FujiAF.PlanDocument (privateRegular)
@@ -78,9 +82,22 @@ data Publication = Publication
   , publicationCore :: CoreScope
   } deriving (Eq, Show)
 
+newtype Task1AttemptId = Task1AttemptId String
+
+data FrozenTask1 = FrozenTask1
+  { frozenTask1Id :: Task1AttemptId
+  , frozenTask1Base :: Address
+  , frozenTask1Manifest :: String
+  , frozenTask1Record :: Address
+  , frozenTask1Claim :: Address
+  }
+
+data Task1Initial = Task1Initial Address Address B.ByteString
+
 data RamPushObserver
   = NoRamPushObserver
   | BeforeRamPublication (IO ())
+  | RequireTask1Initial Task1Initial
 data RamPushEntries = RamPushEntries
   { installEntry :: Address
   , rollbackEntry :: Address
@@ -729,6 +746,56 @@ validateExperimentLayout payload base runtime entries publications layout = do
     wordsOf publication = [unAddress (publicationAddress publication), unWordValue (publicationOld publication),
       unWordValue (publicationNew publication), if publicationPhase publication == Setup then 0 else 1]
 
+readFrozenTask1 :: FilePath -> IO FrozenTask1
+readFrozenTask1 path = do
+  document <- privateRegular "Task1 attempt freeze" path 4096
+  fields <- either P.reject pure (decodeStrictIntegers document)
+  closed fields ["schema", "attempt_id", "base", "manifest_sha256", "record", "claim"]
+  _ <- integer (field fields "schema") 1 1
+  ident <- text (field fields "attempt_id") 32
+  require (length ident == 32 && all (`elem` ("0123456789abcdef" :: String)) ident
+    && "4c495645" `isPrefixOf` ident && any (/= '0') (drop 8 ident))
+    "Task1 attempt requires a fresh 16-byte LIVE identifier"
+  digest <- text (field fields "manifest_sha256") 64
+  require (hexDigest digest) "Task1 attempt manifest digest is invalid"
+  base <- Address <$> hex32 (field fields "base")
+  record <- Address <$> hex32 (field fields "record")
+  claim <- Address <$> hex32 (field fields "claim")
+  pure (FrozenTask1 (Task1AttemptId ident) base digest record claim)
+
+verifyFrozenTask1 :: FrozenTask1 -> RamPushManifest -> IO RamPushObserver
+verifyFrozenTask1 freeze manifest = do
+  payload <- payloadForManifest manifest
+  require (task1PumpCallPayload payload && allocationBase manifest == frozenTask1Base freeze
+    && manifestDigest manifest == frozenTask1Manifest freeze)
+    "Task1 attempt does not match its exact actual-base manifest"
+  let Address base = allocationBase manifest
+      record@(Address recordAt) = frozenTask1Record freeze
+      claim@(Address claimAt) = frozenTask1Claim freeze
+      Task1AttemptId ident = frozenTask1Id freeze
+      readId (high:low:rest) = fromIntegral (16 * digitToInt high + digitToInt low) : readId rest
+      readId _ = []
+      empty = C.pack "DTA2" <> B.pack (word32le 1 ++ word32le 212 ++ readId ident ++ word32le 0x00723cb8)
+        <> B.replicate 180 0
+      inside addr n = addr .&. 3 == 0 && base <= addr && toInteger addr + n <= toInteger base + 0x5000
+      slice addr n = B.take n (B.drop (fromIntegral (addr - base)) (runtimeBytes manifest))
+  require (inside recordAt 212 && inside claimAt 4 && (claimAt + 4 <= recordAt || recordAt + 212 <= claimAt))
+    "Task1 record or claim is out of bounds or overlaps"
+  require (slice recordAt 212 == empty && slice claimAt 4 == B.replicate 4 0)
+    "Task1 runtime does not contain the frozen Empty record and claim"
+  pure (RequireTask1Initial (Task1Initial record claim empty))
+
+consumeTask1Attempt :: FilePath -> FrozenTask1 -> IO ()
+consumeTask1Attempt ledger freeze = do
+  ensurePrivateDirectory ledger
+  let Task1AttemptId ident = frozenTask1Id freeze
+      sync path = bracket
+        (Posix.openFd path Posix.ReadOnly Posix.defaultFileFlags {Posix.directory=True,Posix.cloexec=True})
+        Posix.closeFd fileSynchronise
+  writePrivateBytes (ledger </> ident) (C.pack (frozenTask1Manifest freeze ++ "\n"))
+  sync ledger
+  sync (takeDirectory ledger)
+
 readRamPushManifest :: FilePath -> IO RamPushManifest
 readRamPushManifest path = do
   document <- privateRegular "RAM-push manifest" path (512*1024)
@@ -1176,8 +1243,9 @@ allocationJournalCapBytes request = ramJournalCapFor $
         size = fromIntegral bytes
 ramPushJournalCapBytes payload = ramJournalCapFor $
   replicate 2 (ReadExchange 4) ++ publicationReadExchanges payload ++ chunkedExchanges payload (pure . ReadExchange)
-  ++ chunkedExchanges payload verifiedWriteExchanges ++ retargetExchanges ++ retargetExchanges ++ outputCallExchanges
-  ++ publicationReadExchanges payload
+  ++ chunkedExchanges payload verifiedWriteExchanges ++ retargetExchanges ++ retargetExchanges
+  ++ (if task1PumpCallPayload payload then map ReadExchange [212, 4, 8] else [])
+  ++ outputCallExchanges ++ publicationReadExchanges payload
 ramFreeJournalCapBytes payload = ramJournalCapFor $
   replicate 2 (ReadExchange 4) ++ chunkedExchanges payload (pure . ReadExchange)
   ++ verifiedWriteExchanges (B.length consumedAllocationTag) ++ bootstrapExchanges ++ [ReadExchange 4]
@@ -1808,6 +1876,16 @@ runRamPushWith availability observer allocation manifest clock api directory
         case observer of
           NoRamPushObserver -> pure ()
           BeforeRamPublication observe -> observe
+          RequireTask1Initial (Task1Initial record claim empty) -> do
+            let uncached (Address address) = Address (address .|. 0x40000000)
+            actual <- readMemory live (uncached record) 212
+            claimed <- readMemory live (uncached claim) 4
+            call <- readMemory live (Address CallLayout.experimentTask1PumpCallSite) 8
+            require (actual == empty && claimed == B.replicate 4 0)
+              "Task1 uncached record or claim differs before publication"
+            require (call == B.pack (word32le CallLayout.experimentTask1PumpCallOldWord
+              ++ word32le CallLayout.experimentTask1PumpCallNextWord))
+              "Task1 stock call or continuation differs before publication"
         nonce <- pure (nonceFor manifest)
         mailbox <- retargetOutputCall live (allocationBase manifest) (allocationSize manifest) (unAddress (installEntry (manifestEntries manifest))) nonce
         installed <- mailboxStatus payload mailbox nonce 1

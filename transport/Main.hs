@@ -53,12 +53,13 @@ data Command = Help | Live Operation (Maybe FilePath) | Rehearse Operation
   | RehearseRamArchive FilePath FilePath FilePath | CheckBodyBStockPre FilePath FilePath FilePath
   | CheckBodyBStock FilePath FilePath FilePath String FilePath FilePath
   | DebugFlag DebugFlagStep (Maybe FilePath) | RamSession String PinPolicy Payload (Maybe FilePath)
+  | RehearseTask1 FilePath
 
 -- | The guided debug-flag steps, each built from read-config or commit-f7.
 data DebugFlagStep = FlagStatus | FlagBackup | FlagEnable | FlagDisable
 
 -- | Whether a ram-session requires the relink to match the compiled pins.
-data PinPolicy = RequirePins | WaivePins
+data PinPolicy = RequirePins | WaivePins | FreezeTask1 FilePath
 
 operationName :: Operation -> String
 operationName Identify = "identify"
@@ -161,6 +162,9 @@ parse ("rehearse":"press-key":tokens) = case keyPressArguments tokens of
   Just (key,hold,Nothing) -> Just (Rehearse (PressKey key hold))
   _ -> Nothing
 parse ("debug-flag":step:rest) = DebugFlag <$> debugFlagStep step <*> output rest
+parse ["rehearse","ram-session","task1-attempt",freeze] = Just (RehearseTask1 freeze)
+parse ("ram-session":"task1-attempt":freeze:rest) =
+  RamSession "task1-attempt" (FreezeTask1 freeze) task1Payload <$> output rest
 parse ("ram-session":"experiment":name:rest) = RamSession ("experiment-"++name) WaivePins <$> experimentSession name <*> output rest
 parse ("ram-session":kind:"--waive-pins":rest) = RamSession kind WaivePins <$> sessionPayload kind <*> output rest
 parse ("ram-session":kind:rest) = RamSession kind RequirePins <$> sessionPayload kind <*> output rest
@@ -185,6 +189,9 @@ sessionPayloads =
 
 sessionPayload :: String -> Maybe Payload
 sessionPayload kind = lookup kind sessionPayloads
+
+task1Payload :: Payload
+task1Payload = experimentPayload "dispatch_task_endpoint"
 
 -- | The experiment under experiments/NAME; NAME is a directory name of
 -- lowercase letters, digits, '-' and '_'.
@@ -228,6 +235,8 @@ dispatch Help = putStr $ unlines
   , "debug-flag disable [OUTDIR]   commit-f7-restore with the kept reference"
   , "ram-session KIND [--waive-pins] [OUTDIR] relink KIND at its reference base against the compiled pins, then ram-alloc, ram-relink and ram-push into OUTDIR/alloc, OUTDIR/link and OUTDIR/push; KIND is recipe-bank, classic-chrome, classic-chrome-icon or usb-toggle. --waive-pins skips the source-identity and publication-contract comparison and pushes the relink as built; the builders' own input checks, the bank ELF allowlist, the compiled installer entry offsets and the installer's old-word checks still apply"
   , "ram-session experiment NAME [OUTDIR] the same sequence for the developer experiment in experiments/NAME, which has no pins: hook-site, layout, entry-offset and old-word checks only; remove it by taking out the battery"
+  , "ram-session task1-attempt FREEZE [OUTDIR] one Task1 attempt bound to the reviewed actual-base manifest and a single-use identifier"
+  , "rehearse ram-session task1-attempt FREEZE validate that exact link without USB or consuming the attempt"
   , "rehearse identify|read-config PLAN_JSON|end-setting|probe-ram|read-log|probe-bootrom|probe-area2|probe-straps|probe-code|probe-ownership|probe-routes fixed|probe-routes derived PLAN_JSON|dump-ram SEGMENT|read-media|arm-auto-act|commit-f7-enable REFERENCE_BIN|commit-f7-restore REFERENCE_BIN|read-ram PLAN_JSON [--repeat N --interval-ms M]|probe-sd-host [--repeat N --interval-ms M]|read-bulk ADDRESS LENGTH|ram-alloc SIZE|ram-push STATE MANIFEST|ram-free STATE|ram-unload STATE|press-key KEY [--hold-ms N]"
   , "rehearse read-ram PLAN_JSON --reply-archive SOURCE OUTDIR replays SOURCE/{config-000000.bin,ram/} through the scripted read-only transport to create a native-format archive"
   , "check-body-b-stock-pre PINNED_PLAN PINNED_MANIFEST PRE_ARCHIVE checks 19 ordinary-stock RAM windows and config window 0 and emits a precheck receipt; offline only"
@@ -279,6 +288,11 @@ dispatch (Rehearse (RamRelink _)) = P.reject "ram-relink has no rehearsal"
 dispatch (Rehearse (PressKey key hold)) = rehearseKeyPress key hold
 dispatch (DebugFlag step requested) = debugFlag step requested
 dispatch (RamSession kind policy payload requested) = ramSession kind policy payload requested
+dispatch (RehearseTask1 path) = do
+  freeze <- readFrozenTask1 path
+  relinker <- runfilesRelinker task1Payload
+  validateTask1Reference relinker freeze
+  putStrLn "task1-attempt: exact offline link verified; no device I/O and identifier not consumed"
 dispatch (Live operation requested) = case operation of
   Identify -> withOutput operation requested $ \directory -> do
     ProductModel model <- runIdentify realClock nativeApi directory
@@ -498,6 +512,11 @@ ramPushLine outcome = case outcome of
   RamPushRefused reason -> P.reject ("ram-push refused: "++reason)
   RamPushUncertain reason -> P.reject ("ram-push uncertain: "++reason++";send nothing further and power off")
 
+validateTask1Reference :: RamPushRelinker -> FrozenTask1 -> IO ()
+validateTask1Reference relinker freeze =
+  withRelinkedBuildUsing relinker EnforceAllowlist (frozenTask1Base freeze) $ \built ->
+    verifyFrozenTask1 freeze (pinnedManifest built) >> pure ()
+
 -- | One payload kind's alloc, relink and push in one session directory, after
 -- a relink at the reference base that must match the compiled pins unless
 -- they are waived.
@@ -508,15 +527,21 @@ ramSession kind policy payload requested = do
   workspace <- workspaceRoot
   createDirectoryIfMissing True (workspace </> payloadBuildRoot payload)
   relinker <- runfilesRelinker payload
+  freeze <- case policy of
+    FreezeTask1 path -> Just <$> readFrozenTask1 path
+    _ -> pure Nothing
   case policy of
     RequirePins -> do
       withPinnedReviewedBuildUsing (contractFor size) relinker (Address referenceBase) (\_ -> pure ())
       putStrLn ("ram-session: "++kind++" relinks at 0x"++showHex referenceBase ""++" and matches the compiled pins")
     WaivePins -> do
-      withRelinkedBuildUsing relinker EnforceAllowlist (Address referenceBase) (requireCompiledEntries (Address referenceBase))
+      withRelinkedBuildUsing relinker EnforceAllowlist (Address referenceBase) $ \built -> do
+        requireCompiledEntries (Address referenceBase) built
+        noUnfrozenTask1 (pinnedManifest built)
       putStrLn ("ram-session: "++kind++" relinks at 0x"++showHex referenceBase ""++case payloadKind payload of
         Experiment -> "; experiments carry no pins"
         _ -> "; pins waived, so the build is not compared with the compiled source identity or publication contract")
+    FreezeTask1 _ -> mapM_ (validateTask1Reference relinker) freeze
   root <- resolveNamed ("ram-session-"++kind) requested
   createOutput root
   let allocation = root </> "alloc"
@@ -524,17 +549,21 @@ ramSession kind policy payload requested = do
       pushed = root </> "push"
       state = allocation </> "ram-alloc-state.json"
       manifestPath = linked </> "ram-push-manifest.json"
-      retainedNotice = hPutStrLn stderr ("ram-session: the allocation in "++state++" is retained and not installed; ram-free it or remove all power")
+      retainedNotice = hPutStrLn stderr ("ram-session: the allocation in "++state++" is retained and not installed;"++case freeze of
+        Nothing -> " ram-free it or remove all power"
+        Just _ -> " send nothing further and remove all power")
+  mapM_ (consumeTask1Attempt (workspace </> "private-data" </> "body-b-task1-attempts")) freeze
   dispatch (Live (RamAlloc size) (Just allocation))
   case policy of
     RequirePins -> do
       dispatch (Live (RamRelink state) (Just linked)) `onException` retainedNotice
       (readRetainedAllocation state >> readRamPushManifest manifestPath >> pure ()) `onException` retainedNotice
       dispatch (Live (RamPush state manifestPath) (Just pushed))
-    WaivePins -> do
-      (retained, manifest) <- (do
+    _ -> do
+      (retained, manifest, observer) <- (do
         retained <- readRetainedAllocation state
         let base = allocBase (retainedAllocation retained)
+        mapM_ (\expected -> unless (frozenTask1Base expected == base) (P.reject "Task1 allocation differs from the frozen base")) freeze
         createOutput linked
         withRelinkedBuildUsing relinker EnforceAllowlist base $ \built -> do
           requireCompiledEntries base built
@@ -547,11 +576,17 @@ ramSession kind policy payload requested = do
           Experiment -> ";symbol addresses in "++(linked </> "experiment.json")
           _ -> ";pins waived")
         manifest <- readRamPushManifest manifestPath
+        observer <- case freeze of
+          Nothing -> noUnfrozenTask1 manifest >> pure NoRamPushObserver
+          Just expected -> verifyFrozenTask1 expected manifest
         createOutput pushed
-        pure (retained, manifest)) `onException` retainedNotice
+        pure (retained, manifest, observer)) `onException` retainedNotice
       putStrLn ("output: "++pushed)
-      runRamPushWith xm1PeerCacheAvailability NoRamPushObserver (retainedAllocation retained) manifest realClock nativeApi pushed >>= ramPushLine >>= putStrLn
+      runRamPushWith xm1PeerCacheAvailability observer (retainedAllocation retained) manifest realClock nativeApi pushed >>= ramPushLine >>= putStrLn
   where
+    noUnfrozenTask1 manifest = do
+      bound <- payloadForManifest manifest
+      when (task1PumpCallPayload bound) (P.reject "Task1 pump publication requires a frozen task1-attempt")
     requireCompiledEntries base built =
       unless (payloadKind payload == Experiment
         || manifestEntries (pinnedManifest built) == payloadEntries payload base)

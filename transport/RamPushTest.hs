@@ -371,6 +371,47 @@ main = do
       nonCallCandidate = task1Candidate { manifestPublications = [nonCallPublication] }
   refusesManifest "experiment refuses an untyped one-row vector" nonCallCandidate
 
+  let attemptId = "4c4956450123456789abcdef01234567" :: String
+      attemptRecord = C.pack "DTA2" <> B.pack (word32le 1 ++ word32le 212
+        ++ [0x4c,0x49,0x56,0x45,0x01,0x23,0x45,0x67,0x89,0xab,0xcd,0xef,0x01,0x23,0x45,0x67]
+        ++ word32le 0x00723cb8) <> B.replicate 180 0
+      expectedBytes = B.take 0x1000 task1Bytes <> attemptRecord <> B.drop (0x1000 + 212) task1Bytes
+      expectedManifest = task1Candidate { runtimeBytes = expectedBytes, runtimeDigest = sha256 expectedBytes }
+      expectedDocument = manifestDocumentWithIdentityLayout (Just CallLayout.experimentTask1PumpCallIdentity)
+        (Just (fromIntegral task1TableOffset, task1Extent)) expectedManifest
+      publishPlan filename ident digest recordText claimText = do
+        let path = root </> filename
+        writePrivateBytes path (BL.toStrict (encode (object
+          [ "schema" .= (1 :: Int), "attempt_id" .= ident, "manifest_sha256" .= digest
+          , "base" .= ("0x00a80000" :: String), "record" .= (recordText :: String), "claim" .= (claimText :: String) ])))
+        pure path
+      recordAt = "0x00a81000"
+      claimAt = "0x00a81100"
+      refuseFrozen label frozen bytes = do
+        result <- try (verifyFrozenTask1 frozen bytes) :: IO (Either SomeException RamPushObserver)
+        check label (case result of Left _ -> True; Right _ -> False)
+  expectedParsed <- parseRamPushManifest "/synthetic/task1-pump.json" expectedDocument expectedBytes
+  freezePath <- publishPlan "task1-freeze.json" attemptId (manifestDigest expectedParsed) recordAt claimAt
+  frozen <- readFrozenTask1 freezePath
+  _ <- verifyFrozenTask1 frozen expectedParsed
+  refuseFrozen "Task1 attempt refuses a different actual-base manifest" frozen task1Parsed
+  siblingPath <- publishPlan "task1-other-id.json" ("4c495645fedcba9876543210fedcba98" :: String)
+    (manifestDigest expectedParsed) recordAt claimAt
+  readFrozenTask1 siblingPath >>= \different -> refuseFrozen "Task1 attempt refuses a different Empty ID" different expectedParsed
+  overlapPath <- publishPlan "task1-overlap.json" attemptId (manifestDigest expectedParsed) recordAt recordAt
+  readFrozenTask1 overlapPath >>= \overlapped -> refuseFrozen "Task1 attempt refuses overlapping claim" overlapped expectedParsed
+  modelPath <- publishPlan "task1-model.json" ("6d6f64656c0000000000000000000001" :: String)
+    (manifestDigest expectedParsed) recordAt claimAt
+  badRole <- try (readFrozenTask1 modelPath) :: IO (Either SomeException FrozenTask1)
+  check "Task1 attempt refuses an emulator-domain ID" (case badRole of Left _ -> True; Right _ -> False)
+  let ledger = root </> "task1-attempts"
+  consumeTask1Attempt ledger frozen
+  copyPath <- publishPlan "task1-freeze-copy.json" attemptId (manifestDigest task1Parsed) recordAt claimAt
+  copy <- readFrozenTask1 copyPath
+  reused <- try (consumeTask1Attempt ledger copy) :: IO (Either SomeException ())
+  check "Task1 attempt cannot reuse an identifier from another manifest or plan path"
+    (case reused of Left _ -> True; Right _ -> False)
+
   let renderRuntime = B.replicate 0x3dd00 0
       renderPublications = publications ++
         [Publication index Activation (Address (0x00630000 + 4 * fromIntegral index))

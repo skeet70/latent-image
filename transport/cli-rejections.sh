@@ -172,6 +172,13 @@ for bad in "ram-session" "ram-session af-ring" "ram-session bogus" "rehearse ram
   if "$binary" $bad; then exit 1; fi
 done
 
+for mode in live rehearse; do
+  prefix=()
+  if [[ $mode == rehearse ]]; then prefix=(rehearse); fi
+  if BUILD_WORKSPACE_DIRECTORY="$tmpdir" "$binary" "${prefix[@]}" ram-session task1-attempt "$tmpdir/missing-freeze.json"; then exit 1; fi
+  test ! -e "$tmpdir/private-data/body-b-task1-attempts"
+done
+
 ramplan="$tmpdir/read-ram-plan.json"
 printf '{"windows":[{"index":0,"address":"0x400a0800","length":64,"purpose":"log store header"},{"index":1,"address":"0x400c0800","length":4,"purpose":"boot tick cell"},{"index":2,"address":"0x009571d0","length":16,"purpose":"menu frame and cursor"}]}\n' > "$ramplan"
 chmod 600 "$ramplan"

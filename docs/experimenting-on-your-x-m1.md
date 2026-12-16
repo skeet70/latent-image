@@ -135,6 +135,8 @@ bazel run //transport:camera -- ram-session experiment my-feature
 
 It builds your experiment, refuses before touching the camera if a check fails, then allocates the RAM, links your code there and installs the hooks. Success ends with `ram-push: installed`. The output directory's `link/experiment.json` lists where each of your symbols landed.
 
+The Task1 pump observer is a separate reviewed operation. It changes only the actor's call word, not the pump entry. `ram-session experiment` refuses it. `rehearse ram-session task1-attempt FREEZE` checks the planned actual-base link offline; `ram-session task1-attempt FREEZE [OUTDIR]` consumes the identifier before opening USB and refuses an allocation or manifest change before upload. Its private freeze JSON has schema `1`, a fresh lowercase `attempt_id` of 32 hex digits starting with `4c495645` (`LIVE`), the reviewed `manifest_sha256`, and hexadecimal `base`, `record` and `claim` addresses from the reviewed link. A failed live attempt does not release the identifier. This gate does not substitute for the camera-run review, fresh stock precheck or closing stock check.
+
 ### Read what it recorded
 
 Point `read-ram` at a symbol's address from `experiment.json` with `0x40000000` added (so `0x00a8f0c8` becomes `0x40a8f0c8`), written as 8 lowercase hex digits, for up to 248 bytes:
