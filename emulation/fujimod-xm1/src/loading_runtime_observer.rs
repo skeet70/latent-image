@@ -3,15 +3,20 @@ use fujimod_emulator_cpu::{Register, arm};
 use fujimod_xm1::{bridge::{read, write}, machine::Machine, provenance::Guest, run::{self, RunDocument, ValidatedUpdate}};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use std::{collections::{BTreeMap, BTreeSet}, num::NonZeroUsize, path::{Path, PathBuf}, process::ExitCode};
+use std::{collections::{BTreeMap, BTreeSet}, num::{NonZeroU32, NonZeroUsize}, path::{Path, PathBuf}, process::ExitCode};
 
-const USAGE: &str = "fujimod-xm1-loading-runtime --run RUN --update DAT --boot-rom ROM --artifact DIR --output NEW_DIR";
+const USAGE: &str = "fujimod-xm1-loading-runtime [--image5-read-refusal] --run RUN --update DAT --boot-rom ROM --artifact DIR --output NEW_DIR";
 const SOURCE_UPDATE: &str = "43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490";
 const RUN_SHA256: &str = "efa32ff8d2a378ba9e098ac28015faf82856765c866d5db5b97cb1c38342deef";
 const ROM_SHA256: &str = "4ecedfbfc1910bde488d36abe4380621f8845e6afcfc6cf54a49a33ec0abf9be";
 /// Plain (kind 3) is the last of the natural boot requests; the stock natural
 /// plain run reaches the shooting menu at 382,000,000 instructions.
 const LIMIT: u64 = 400_000_000;
+const READ_REFUSAL_LIMIT: u64 = 70_000_000;
+const SKIP_COUNT: Guest = Guest(0x4310);
+const SKIP_CAPACITY: u32 = 314;
+const NAND_CHANNEL_RESOURCE: u32 = 10;
+const IMAGE5_FILL_FLAG: u32 = 0x89f8ac;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 struct Digest(String);
@@ -43,7 +48,7 @@ struct Contract {
 }
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
-enum Role { FujiModSuccess, RetentionControl }
+enum Role { FujiModSuccess, RetentionControl, Image5ReadRefusal }
 #[derive(Clone, Debug)]
 struct Symbol { address: u32, bytes: u32, kind: char }
 fn symbols(bytes: &[u8]) -> Result<Vec<(String, Symbol)>, String> {
@@ -116,6 +121,27 @@ fn state(machine: &Machine) -> Result<State, String> {
 struct Event { instructions: u64, core: usize, pc: Guest, registers: Registers, state: State, descriptor: Option<Vec<u32>>, envelope: Option<Vec<u32>> }
 #[derive(Clone, Debug, Serialize)]
 struct Callback { kind: u32, address: Guest, argument: u32, failed: u32, instructions: u64 }
+
+struct InitReturn { pc: Guest, sp: Guest, decoder_address: Guest }
+
+#[derive(Serialize)]
+struct ReadRefusal {
+    address: Guest, original_count: u32, refused_count: u32, instructions: u64,
+    decoder_address: Guest, decoder: [u32; 13], released_handle: Option<NonZeroU32>,
+}
+
+enum ReadControl { Disabled, AwaitInit(Guest), AwaitReturn(InitReturn), Injected(ReadRefusal) }
+
+impl ReadControl {
+    fn injected(&self) -> Option<&ReadRefusal> {
+        match self { Self::Injected(witness) => Some(witness), _ => None }
+    }
+}
+
+fn decoder_state(machine: &Machine, address: Guest) -> Result<[u32; 13], String> {
+    words(machine, address.0, 13)?.try_into().map_err(|_| "decoder state extent differs".into())
+}
+
 #[derive(Serialize)]
 struct Receipt {
     schema: u32, role: Role, run: FileIdentity, update: FileIdentity, rom: FileIdentity, executable: FileIdentity,
@@ -123,6 +149,8 @@ struct Receipt {
     events: Vec<Event>, callbacks: Vec<Callback>, transactions: TransactionBatch, final_state: State,
     loading_text_installed: bool, loading_state_zero: bool, loading_text_ranges: usize, loading_state_ranges: usize,
     deadline_calls: u32, instructions: u64, machine_failure: Option<String>, trace: FileIdentity,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    image5_read_refusal: Option<ReadRefusal>,
     limits: Vec<String>, passed: bool,
 }
 
@@ -133,21 +161,28 @@ fn role(contract: &Contract) -> Result<Role, String> {
         _ => Err("runtime qualification policy scope differs".into()),
     }
 }
-fn parse_args() -> Result<BTreeMap<String, PathBuf>, String> {
+enum Selection { LinkedPolicy, Image5ReadRefusal }
+
+fn parse_args() -> Result<(BTreeMap<String, PathBuf>, Selection), String> {
     let mut args = std::env::args_os().skip(1);
     let mut values = BTreeMap::new();
+    let mut selection = Selection::LinkedPolicy;
     while let Some(flag) = args.next() {
+        if flag == "--image5-read-refusal" && matches!(selection, Selection::LinkedPolicy) {
+            selection = Selection::Image5ReadRefusal;
+            continue;
+        }
         let flag = flag.to_str().ok_or(USAGE)?.to_owned();
         if !["--run", "--update", "--boot-rom", "--artifact", "--output"].contains(&flag.as_str()) { return Err(USAGE.into()); }
         let value = PathBuf::from(args.next().ok_or(USAGE)?);
         if values.insert(flag, value).is_some() { return Err(USAGE.into()); }
     }
-    if values.len() == 5 { Ok(values) } else { Err(USAGE.into()) }
+    if values.len() == 5 { Ok((values, selection)) } else { Err(USAGE.into()) }
 }
 fn take(values: &mut BTreeMap<String, PathBuf>, key: &str) -> Result<PathBuf, String> { values.remove(key).ok_or_else(|| USAGE.into()) }
 
 fn drive() -> Result<(), String> {
-    let mut args = parse_args()?;
+    let (mut args, selection) = parse_args()?;
     let run_path = take(&mut args, "--run")?;
     let update_path = take(&mut args, "--update")?;
     let rom_path = take(&mut args, "--boot-rom")?;
@@ -161,7 +196,11 @@ fn drive() -> Result<(), String> {
     let (body_bytes, body_id) = identity(&artifact.join("runtime.bin"))?;
     let (symbol_bytes, symbol_id) = identity(&artifact.join("runtime.symbols"))?;
     let contract: Contract = serde_json::from_slice(&contract_bytes).map_err(|error| error.to_string())?;
-    let role = role(&contract)?;
+    let role = match (selection, role(&contract)?) {
+        (Selection::Image5ReadRefusal, Role::FujiModSuccess) => Role::Image5ReadRefusal,
+        (Selection::Image5ReadRefusal, _) => return Err("image5 read refusal requires the normal FujiMod drain policy".into()),
+        (Selection::LinkedPolicy, linked) => linked,
+    };
     require(contract.schema == 1 && contract.firmware_sha256.is(SOURCE_UPDATE), "runtime source contract differs")?;
     require(run_id.sha256.is(RUN_SHA256) && rom_id.sha256.is(ROM_SHA256) && update_id.sha256 == contract.candidate_dat_sha256, "runtime input identity differs")?;
     require(body_id.sha256 == contract.body_sha256 && symbol_id.sha256 == contract.symbols_sha256 && body_bytes.len() == contract.body_bytes as usize, "runtime body identity differs")?;
@@ -199,7 +238,20 @@ fn drive() -> Result<(), String> {
     let body_startup = required(&symbols, "xm1_loading_startup")?.address;
     let body_request = required(&symbols, "xm1_loading_legacy_request")?.address;
     let body_cancel = required(&symbols, "xm1_loading_legacy_cancel")?.address;
-    let decoder_finish = contract.entries.iter().find(|entry| entry.kind == Entry::DecoderFinish).ok_or("decoder finish export absent")?.address;
+    let decoder_entry = |kind| contract.entries.iter().find(|entry| entry.kind == kind).map(|entry| entry.address).ok_or("decoder export absent");
+    let decoder_init = decoder_entry(Entry::DecoderInit)?;
+    let decoder_finish = decoder_entry(Entry::DecoderFinish)?;
+    let (mut read_control, channel_release) = if role == Role::Image5ReadRefusal {
+        let release = required(&symbols, "xm1_power_semaphore_signal")?;
+        require(release.kind == 'T' && release.bytes != 0 && release.address >= contract.body_start.0
+            && release.address.checked_add(release.bytes).is_some_and(|end| end <= contract.body_start.0 + contract.body_bytes),
+            "NAND channel release is not linked in the bank")?;
+        let symbol = required(&symbols, "XM1_DECODER_STATE")?;
+        require(symbol.bytes == 52 && symbol.address >= contract.bss[0].0
+            && symbol.address.checked_add(symbol.bytes).is_some_and(|end| end <= contract.bss[1].0),
+            "decoder state is not in the loaded BSS")?;
+        (ReadControl::AwaitInit(Guest(symbol.address)), Some(Guest(release.address)))
+    } else { (ReadControl::Disabled, None) };
     let deadline_calls_address = required(&symbols, "XM1_LOADING_DEADLINE_CALLS")?.address;
     let envelopes_address = required(&symbols, "XM1_LOADING_ENVELOPES")?.address;
     let text_ranges = loading_text(&symbols);
@@ -223,11 +275,12 @@ fn drive() -> Result<(), String> {
     let mut transaction_started = false;
     let mut seen_requests = BTreeSet::new();
     let mut returns: BTreeMap<u32, u32> = BTreeMap::new();
+    let limit = if role == Role::Image5ReadRefusal { READ_REFUSAL_LIMIT } else { LIMIT };
     let outcome = (|| -> Result<(), String> {
         loop {
-            require(machine.instructions() < LIMIT, "runtime observer deadline exhausted")?;
+            require(machine.instructions() < limit, "runtime observer deadline exhausted")?;
             let before = machine.instructions();
-            machine.run(LIMIT - before);
+            machine.run(limit - before);
             machine.require_running()?;
             while cursor < machine.traces.hits.len() {
                 let hit = &machine.traces.hits[cursor];
@@ -281,6 +334,46 @@ fn drive() -> Result<(), String> {
                     Some(message)
                 } else { None };
                 let snapshot = state(&machine)?;
+                match &mut read_control {
+                    ReadControl::AwaitInit(decoder_address) if pc == decoder_init => {
+                        require(core == 0 && snapshot.task == 60 && seen_requests.contains(&0)
+                            && [regs.r[0], regs.r[1]] == [0xbf1a00, 0x43e40000],
+                            "image5 refusal did not reach the expected Task60 decoder initialization")?;
+                        require((contract.body_start.0..contract.body_start.0 + contract.body_bytes).contains(&regs.lr.0)
+                            && !machine.traces.sites.contains_key(&regs.lr.0), "decoder initialization continuation is not a fresh bank site")?;
+                        machine.traces.add_sites(&machine.session, [(regs.lr.0, "loading-return".into())].into())?;
+                        read_control = ReadControl::AwaitReturn(InitReturn { pc: regs.lr, sp: regs.sp, decoder_address: *decoder_address });
+                    }
+                    ReadControl::AwaitReturn(init) if pc == init.pc => {
+                        require(core == 0 && snapshot.task == 60 && regs.sp == init.sp && snapshot.nand_state == 0
+                            && snapshot.handle == 0 && snapshot.latches[0] == 0, "decoder return is not before the image5 read")?;
+                        let decoder = decoder_state(&machine, init.decoder_address)?;
+                        require(decoder[0..2] == [1, 1] && decoder[2] != 0 && decoder[5] == 0 && decoder[7] == 0 && decoder[10] == 0,
+                            "decoder did not return initialized and idle")?;
+                        require(words(&machine, 0x4061c00c, 1)?[0] == 0x4061c184 && words(&machine, 0x4061c188, 1)?[0] == SKIP_COUNT.0,
+                            "stored skip-table publication differs before refusal")?;
+                        let original_count = words(&machine, SKIP_COUNT.0, 1)?[0];
+                        require(original_count <= SKIP_CAPACITY, "skip table already exceeds capacity")?;
+                        let refused_count = SKIP_CAPACITY + 1;
+                        machine.session.board.write_memory(core, u64::from(SKIP_COUNT.0), &refused_count.to_le_bytes())?;
+                        require(words(&machine, SKIP_COUNT.0, 1)?[0] == refused_count, "refused skip count was not installed")?;
+                        machine.traces.remove_sites(&machine.session, &[pc])?;
+                        let release = channel_release.ok_or("NAND channel release site absent")?;
+                        machine.traces.add_sites(&machine.session, [(release.0, "loading-service".into())].into())?;
+                        read_control = ReadControl::Injected(ReadRefusal {
+                            address: SKIP_COUNT, original_count, refused_count, instructions: machine.instructions(),
+                            decoder_address: init.decoder_address, decoder, released_handle: None,
+                        });
+                    }
+                    ReadControl::Injected(witness) if Some(pc) == channel_release && snapshot.task == 60 && regs.r[0] == NAND_CHANNEL_RESOURCE => {
+                        require(core == 0 && snapshot.nand_state == 1 && snapshot.token == 0
+                            && regs.lr.0 >= contract.body_start.0 && regs.lr.0 < contract.body_start.0 + contract.body_bytes,
+                            "refused read did not release its acquired idle NAND channel from the bank")?;
+                        let handle = NonZeroU32::new(snapshot.handle).ok_or("idle NAND release has no channel handle")?;
+                        require(witness.released_handle.replace(handle).is_none(), "NAND channel released more than once")?;
+                    }
+                    _ => {}
+                }
                 if pc == Guest(0x73ac94) && regs.r[1] != 0 {
                     callback_kinds.insert(regs.r[1], regs.r[0]);
                     if !machine.traces.sites.contains_key(&regs.r[1]) { machine.traces.add_sites(&machine.session, [(regs.r[1], "loading-callback".into())].into())?; }
@@ -305,6 +398,7 @@ fn drive() -> Result<(), String> {
                         && events.iter().any(|event| event.pc == decoder_finish),
                     Role::RetentionControl => snapshot.busy == 1 && snapshot.nand_state == 2 && snapshot.handle != 0 && snapshot.latches[0] == 0
                         && callbacks.iter().any(|callback| callback.kind == 0 && callback.failed == 1),
+                    Role::Image5ReadRefusal => callbacks.iter().any(|callback| callback.kind == 0),
                 };
                 if terminal { return Ok(()); }
             }
@@ -312,26 +406,42 @@ fn drive() -> Result<(), String> {
         }
     })();
     let transactions = if transaction_started { machine.session.board.transaction_watch_end()? } else { TransactionBatch { transactions: Vec::new(), omitted: 0 } };
+    let starts = transactions.transactions.iter().filter(|row| row.operation == "write" && row.address == 0xfff5201c && row.value == 0x00300000).count();
+    let outcome = outcome.and_then(|()| {
+        let final_state = state(&machine)?;
+        require(transactions.omitted == 0 && transactions.transactions.iter().all(|row| row.accepted), "runtime NAND transaction observation was refused or exhausted")?;
+        match role {
+            // The NAND window is shared with stock storage users; the owner alone issues 23 image5 + 27 plain block starts.
+            Role::FujiModSuccess => require(starts >= 50 && final_state.nand_state == 0 && final_state.handle == 0 && final_state.token == 0 && final_state.latches[0] == 1 && final_state.latches[3] == 1 && final_state.busy == 0, "runtime successful read/stop/publication lifecycle differs")?,
+            Role::RetentionControl => require(starts >= 1 && final_state.nand_state == 2 && final_state.handle != 0 && final_state.latches[0] == 0 && final_state.busy == 1, "runtime failed drain did not retain the storage lease")?,
+            Role::Image5ReadRefusal => {
+                let witness = read_control.injected().ok_or("image5 refusal did not inject the skip-table control")?;
+                require(witness.released_handle.is_some() && final_state.nand_state == 0 && final_state.handle == 0 && final_state.token == 0,
+                    "image5 refusal did not release NAND")?;
+                require(final_state.latches[0] == 0 && final_state.busy == 1
+                    && callbacks.iter().any(|callback| callback.kind == 0 && callback.failed == 1),
+                    "image5 refusal published success or cleared busy")?;
+                require(decoder_state(&machine, witness.decoder_address)? == witness.decoder && words(&machine, IMAGE5_FILL_FLAG, 1)?[0] != 0
+                    && !events.iter().any(|event| event.pc == decoder_finish),
+                    "image5 refusal did not retain exactly the initialized decoder after BSS completion")?;
+                require(!transactions.transactions.iter().any(|row| row.operation == "write" && row.address == 0xfff5201c
+                    && row.value == 0x00300000 && (u64::from(contract.body_start.0)..u64::from(contract.body_start.0 + contract.body_bytes)).contains(&row.pc)),
+                    "refused image5 read started owned NAND DMA")?;
+            }
+        }
+        Ok(final_state)
+    });
     if let Err(error) = &outcome {
-        let starts = transactions.transactions.iter().filter(|row| row.operation == "write" && row.address == 0xfff5201c && row.value == 0x00300000).count();
         let failure = serde_json::json!({
             "error": error, "role": role, "instructions": machine.instructions(), "machine_failure": machine.failure,
             "final_state": state(&machine).ok(), "seen_requests": seen_requests, "transaction_starts": starts,
             "transactions": transactions.transactions.len(), "deadline_calls": words(&machine, deadline_calls_address, 1).ok(),
-            "callbacks": callbacks, "events": events,
+            "callbacks": callbacks, "events": events, "image5_read_refusal": read_control.injected(),
             "stop_context": (0..2usize).map(|core| (machine.session.board.read_register(core, Register::Pc).ok(), registers(&machine, core).ok())).collect::<Vec<_>>(),
         });
         write(&output.join("failure.json"), &serde_json::to_vec_pretty(&failure).map_err(|error| error.to_string())?)?;
     }
-    outcome?;
-    let final_state = state(&machine)?;
-    let starts = transactions.transactions.iter().filter(|row| row.operation == "write" && row.address == 0xfff5201c && row.value == 0x00300000).count();
-    require(transactions.omitted == 0 && transactions.transactions.iter().all(|row| row.accepted), "runtime NAND transaction observation was refused or exhausted")?;
-    match role {
-        // The NAND window is shared with stock storage users; the owner alone issues 23 image5 + 27 plain block starts.
-        Role::FujiModSuccess => require(starts >= 50 && final_state.nand_state == 0 && final_state.handle == 0 && final_state.token == 0 && final_state.latches[0] == 1 && final_state.latches[3] == 1 && final_state.busy == 0, "runtime successful read/stop/publication lifecycle differs")?,
-        Role::RetentionControl => require(starts >= 1 && final_state.nand_state == 2 && final_state.handle != 0 && final_state.latches[0] == 0 && final_state.busy == 1, "runtime failed drain did not retain the storage lease")?,
-    }
+    let final_state = outcome?;
     require(machine.failure.is_none() && final_state.task == 60, "owned task60 context or machine state differs")?;
     let sends: Vec<_> = events.iter().filter(|event| event.pc == Guest(0x72503c)).collect();
     let receives: Vec<_> = events.iter().filter(|event| event.pc == Guest(0x725318)).collect();
@@ -366,7 +476,16 @@ fn drive() -> Result<(), String> {
         events, callbacks, transactions, final_state, loading_text_installed: body_installed, loading_state_zero: state_zero,
         loading_text_ranges: text_ranges.len(), loading_state_ranges: state_ranges.len(), deadline_calls, instructions: machine.instructions(),
         machine_failure: machine.failure.clone(), trace: trace_id,
-        limits: vec!["FujiMod-3d90035d synchronous-copy drain is emulator-only".into(), "retention control uses an explicit false external quiescence leaf".into(), "physical NAND quiescence remains unproved".into()], passed: true };
+        image5_read_refusal: match read_control { ReadControl::Injected(witness) => Some(witness), _ => None },
+        limits: vec![
+            "FujiMod-3d90035d synchronous-copy drain is emulator-only".into(),
+            match role {
+                Role::RetentionControl => "retention control uses an explicit false external quiescence leaf".into(),
+                Role::Image5ReadRefusal => "image5 read refusal uses a synthetic invalid skip-table count after decoder initialization".into(),
+                Role::FujiModSuccess => "only the natural boot success route is observed".into(),
+            },
+            "physical NAND quiescence remains unproved".into(),
+        ], passed: true };
     write(&output.join("receipt.json"), &serde_json::to_vec_pretty(&receipt).map_err(|error| error.to_string())?)?;
     Ok(())
 }

@@ -3,10 +3,15 @@
 # Root bank (saclac-image and its retention control) staged with the platform
 # loaders it calls and observed from reset.
 # Run from the worktree root under run-output exec:
-#   loading-runtime-runs.sh CANONICAL_DAT CANONICAL_IMAGE4 CANONICAL_IMAGE5 BOOT_ROM STOCK_LOADER_A STOCK_LOADER_B STOCK_IMAGE6
+#   loading-runtime-runs.sh [--image5-read-refusal] DAT IMAGE4 IMAGE5 BOOT_ROM STOCK_LOADER_A STOCK_LOADER_B STOCK_IMAGE6
 set -euo pipefail
 : "${XM1_RUN_WORK:?}" "${XM1_RUN_RESULT:?}"
-[ "$#" -eq 7 ] || { echo "usage: loading-runtime-runs.sh DAT IMAGE4 IMAGE5 BOOT_ROM STOCK_LOADER_A STOCK_LOADER_B STOCK_IMAGE6" >&2; exit 2; }
+observer_args=()
+if [[ ${1:-} == --image5-read-refusal ]]; then
+  observer_args=("$1")
+  shift
+fi
+[ "$#" -eq 7 ] || { echo "usage: loading-runtime-runs.sh [--image5-read-refusal] DAT IMAGE4 IMAGE5 BOOT_ROM STOCK_LOADER_A STOCK_LOADER_B STOCK_IMAGE6" >&2; exit 2; }
 DAT=$1 ID4=$2 ID5=$3 ROM=$(realpath "$4") STOCK_LOADER_A=$5 STOCK_LOADER_B=$6 ID6=$7
 RUN=emulation/fujimod-xm1/data/xm1-150.json
 B=bazel-bin
@@ -15,9 +20,11 @@ S=$B/replacement/saclac
 P=$B/replacement/rtos_platform
 CARRIERS=replacement/rtos_platform/carriers.json
 
-"$B/emulation/emulator-slot" --native "$L/runtime-native-qualify" "$B/emulation/native-runner" \
-  "$L/runtime-native.bin" "$L/runtime-native.symbols" "$L/runtime-retention.bin" "$L/runtime-retention.symbols" \
-  "$XM1_RUN_RESULT/native.json" --native-jobs 1
+if [ "${#observer_args[@]}" -eq 0 ]; then
+  "$B/emulation/emulator-slot" --native "$L/runtime-native-qualify" "$B/emulation/native-runner" \
+    "$L/runtime-native.bin" "$L/runtime-native.symbols" "$L/runtime-retention.bin" "$L/runtime-retention.symbols" \
+    "$XM1_RUN_RESULT/native.json" --native-jobs 1
+fi
 
 "$B/host/firmware/build-first-stage" "$DAT" "$B/replacement/first_stage/first-stage-fixed-image.bin" \
   "$B/replacement/first_stage/first-stage-fixed-image.symbols" "$XM1_RUN_WORK/first-stage.DAT" \
@@ -51,7 +58,7 @@ stage() {
 observe() {
   local policy=$1 out=$XM1_RUN_WORK/$1 status=0
   XM1_PROTECTED_FETCH_WORDS="$out/platform/protected-fetch-words.json" \
-    "$B/emulation/emulator-slot" "$PWD/$B/emulation/loading-runtime-observer" --run "$PWD/$RUN" \
+    "$B/emulation/emulator-slot" "$PWD/$B/emulation/loading-runtime-observer" "${observer_args[@]}" --run "$PWD/$RUN" \
     --update "$out/candidate.DAT" --boot-rom "$ROM" --artifact "$out/artifact" \
     --output "$out/observed" > "$XM1_RUN_RESULT/$policy-observer.log" 2>&1 || status=$?
   echo "$status" > "$XM1_RUN_RESULT/$policy-observer.status"
@@ -62,6 +69,10 @@ observe() {
 
 # Success links the Root startup caller policy (30000 ms); retention links its explicit 22 ms test input.
 stage fujimod "" fujimod-3d90035d 30000
-stage retention -retention-control synthetic-retention-control 22
+if [ "${#observer_args[@]}" -eq 0 ]; then
+  stage retention -retention-control synthetic-retention-control 22
+fi
 observe fujimod
-observe retention
+if [ "${#observer_args[@]}" -eq 0 ]; then
+  observe retention
+fi
