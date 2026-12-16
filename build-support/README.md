@@ -85,6 +85,8 @@ Disable OMP's clone-first worktrees with `worktree.clone = false`. Clone-first a
 devenv shell -- host-build test --jobs=2 --local_test_jobs=1 //emulation:native-sdk-tests //emulation:native-runner-tests
 ```
 
+Targets tagged `manual` stay out of `//...`, so no gate builds them. `devenv shell -- build-support/build-manual-targets.sh [BAZEL_OPTION...]` builds every one through `host-build` with `--keep_going`, except those reading the `SYNTHETIC_*` `--repo_env` inputs; run it before landing a change to an interface they use. A manual target that needs owner-supplied inputs is a binary taking their paths after Bazel's arguments (`FujiAF.Host.callerArguments`), not a test that `bazel test` would run without them.
+
 ### Rust source boundaries
 
 `rust_source_boundary_test` in `rust_source_boundary.bzl` checks a crate's Rust source without changing compiler inputs. Its `srcs` must include every Rust file under the manifest's `source_roots`; those roots are relative to the declaration and may be directories or individual files. The shared checker strips comments and literals, finds declared item extents, and refuses undeclared `unsafe`, assembly and linkage-attribute tokens before cfg selection.

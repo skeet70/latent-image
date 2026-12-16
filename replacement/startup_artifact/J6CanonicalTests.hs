@@ -23,7 +23,6 @@ import Replacement.StartupArtifact.Stage
 import Replacement.StartupArtifact.Targets
 import Replacement.StartupArtifact.Types
 import System.Directory (canonicalizePath)
-import System.Environment (getArgs)
 
 check :: IORef Int -> String -> Bool -> IO ()
 check counter name ok = do
@@ -56,7 +55,7 @@ patchWord base image address value =
 
 main :: IO ()
 main = do
-  arguments <- getArgs
+  arguments <- H.callerArguments 2
   (encoder, rebuild, decoder, imagePaths, datPath, scratchPath) <- case arguments of
     encoder : rebuild : decoder : rest | length rest == 30 ->
       pure (encoder, rebuild, decoder, take 28 rest, rest !! 28, rest !! 29)
