@@ -1899,10 +1899,10 @@ runRamPushWith availability observer allocation manifest clock api directory
           RequireTask1Initial (Task1Initial record claim empty) -> do
             let uncached (Address address) = Address (address .|. 0x40000000)
             actual <- readMemory live (uncached record) 212
+            require (actual == empty) "Task1 uncached record differs before publication"
             claimed <- readMemory live (uncached claim) 4
+            require (claimed == B.replicate 4 0) "Task1 uncached claim differs before publication"
             call <- readMemory live (Address CallLayout.experimentTask1PumpCallSite) 8
-            require (actual == empty && claimed == B.replicate 4 0)
-              "Task1 uncached record or claim differs before publication"
             require (call == B.pack (word32le CallLayout.experimentTask1PumpCallOldWord
               ++ word32le CallLayout.experimentTask1PumpCallNextWord))
               "Task1 stock call or continuation differs before publication"

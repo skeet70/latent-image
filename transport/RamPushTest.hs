@@ -401,7 +401,55 @@ main = do
   expectedParsed <- parseRamPushManifest "/synthetic/task1-pump.json" expectedDocument expectedBytes
   freezePath <- publishPlan "task1-freeze.json" attemptId (manifestDigest expectedParsed) recordAt claimAt
   frozen <- readFrozenTask1 freezePath
-  _ <- verifyFrozenTask1 frozen expectedParsed
+  task1Initial <- verifyFrozenTask1 frozen expectedParsed
+  let task1Allocation = allocation
+        { allocSize = 0x8000, allocGuard = sha256 (B.replicate 0x8000 0) }
+      recordRead = ReadMem (base + 0x40001000) 212
+      claimRead = ReadMem (base + 0x40001100) 4
+      callRead = ReadMem CallLayout.experimentTask1PumpCallSite 8
+      task1ObserverCase label change expectedReads = do
+        model <- newModelFor task1Allocation expectedParsed Nothing
+        writeWord (modelMemory model) CallLayout.experimentTask1PumpCallSite
+          CallLayout.experimentTask1PumpCallOldWord
+        writeWord (modelMemory model) (CallLayout.experimentTask1PumpCallSite + 4)
+          CallLayout.experimentTask1PumpCallNextWord
+        _ <- change model
+        let directory = root </> ("task1-initial-" ++ label)
+        makeDir directory
+        outcome <- runRamPushWith PeerCacheBound task1Initial task1Allocation expectedParsed
+          (Clock (pure 0)) (modelApi model) directory
+        check ("Task1 " ++ label ++ " stops as an uncertain upload")
+          (case outcome of RamPushUncertain _ -> True; _ -> False)
+        sent <- readIORef (modelRequests model)
+        check ("Task1 " ++ label ++ " sends no transfer after its mismatch")
+          (dropWhile (/= recordRead) sent == expectedReads)
+        readIORef (modelInternalWrites model) >>= check ("Task1 " ++ label ++ " never publishes") . null
+        doesFileExist (directory </> "ram-push-state.json") >>= check ("Task1 " ++ label ++ " leaves no installed state") . not
+  task1ObserverCase "wrong-empty"
+    (\model -> writeBytes (modelMemory model) (base + 0x40001000) [1])
+    [recordRead]
+  task1ObserverCase "claimed"
+    (\model -> writeBytes (modelMemory model) (base + 0x40001100) [1])
+    [recordRead,claimRead]
+  task1ObserverCase "wrong-continuation"
+    (\model -> writeWord (modelMemory model) (CallLayout.experimentTask1PumpCallSite + 4) 0)
+    [recordRead,claimRead,callRead]
+  task1SuccessModel <- newModelFor task1Allocation expectedParsed Nothing
+  writeWord (modelMemory task1SuccessModel) CallLayout.experimentTask1PumpCallSite
+    CallLayout.experimentTask1PumpCallOldWord
+  writeWord (modelMemory task1SuccessModel) (CallLayout.experimentTask1PumpCallSite + 4)
+    CallLayout.experimentTask1PumpCallNextWord
+  let task1SuccessDir = root </> "task1-initial-success"
+  makeDir task1SuccessDir
+  task1Success <- runRamPushWith PeerCacheBound task1Initial task1Allocation expectedParsed
+    (Clock (pure 0)) (modelApi task1SuccessModel) task1SuccessDir
+  check "Task1 matching initial bytes permit an installed state"
+    (case task1Success of RamPushInstalled _ -> True; _ -> False)
+  task1Requests <- readIORef (modelRequests task1SuccessModel)
+  check "Task1 matching initial bytes read record, claim and call before installation"
+    (take 3 (dropWhile (/= recordRead) task1Requests) == [recordRead,claimRead,callRead])
+  readIORef (modelInternalWrites task1SuccessModel) >>= check "Task1 installer publishes its one call"
+    . (== [(CallLayout.experimentTask1PumpCallSite,task1Branch)])
   refuseFrozen "Task1 attempt refuses a different actual-base manifest" frozen task1Parsed
   siblingPath <- publishPlan "task1-other-id.json" ("4c495645fedcba9876543210fedcba98" :: String)
     (manifestDigest expectedParsed) recordAt claimAt

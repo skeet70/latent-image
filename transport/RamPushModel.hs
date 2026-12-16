@@ -66,6 +66,7 @@ data Model = Model
   , modelInstallStatus :: IORef Word32
   , modelSpinReport :: IORef (Word32,Word32,Word32)
   , modelUsbCalls :: IORef Int
+  , modelRequests :: IORef [Pending]
   }
 
 writeBytes :: IORef (Map.Map Word32 Word8) -> Word32 -> [Word8] -> IO ()
@@ -88,21 +89,31 @@ identityReply :: [Word8]
 identityReply = [0,0,0x15,0] ++ replicate 12 0 ++ [88,0,45,0,77,0,49,0] ++ replicate 104 0
 
 -- | Spin report is (spin bound, CPU0 ACK-wait spins, CPU0 PARKED-wait spins).
-mailbox :: Word32 -> Word32 -> Word32 -> (Word32,Word32,Word32) -> [Word8]
-mailbox nonce operation status (bound,ackSpins,parkSpins) = concatMap word32le
-  [0x31504d52,installerAbiVersion,nonce,operation,status,count publicationCount,if operation == 1 then count setupCount else 0,if operation == 1 then count activationCount else 0,if operation == 2 then count publicationCount else 0,0x4003,nonce,0x8003,0,count publicationCount,bound,ackSpins,nonce,nonce,nonce,parkSpins,41,0,0,0,0,0]
+mailbox :: Payload -> Word32 -> Word32 -> Word32 -> (Word32,Word32,Word32) -> [Word8]
+mailbox payload nonce operation status (bound,ackSpins,parkSpins) = concatMap word32le
+  [0x31504d52,payloadAbiVersion payload,nonce,operation,status,count (payloadPublicationCount payload),if operation == 1 then count (payloadSetupCount payload) else 0,if operation == 1 then count (payloadActivationCount payload) else 0,if operation == 2 then count (payloadPublicationCount payload) else 0,0x4003,nonce,0x8003,0,count (payloadPublicationCount payload),bound,ackSpins,nonce,nonce,nonce,parkSpins,41,0,0,0,0,0]
   where count = fromIntegral
 
 measuredSpins :: (Word32,Word32,Word32)
 measuredSpins = (0x80000,3,17)
 
 newModel :: Maybe Int -> IO Model
-newModel failWriteReply = do
+newModel = newModelFor allocation manifest
+
+newModelFor :: RamAllocState -> RamPushManifest -> Maybe Int -> IO Model
+newModelFor selectedAllocation selectedManifest failWriteReply = do
+  selectedPayload <- payloadForManifest selectedManifest
+  let selectedPublications = manifestPublications selectedManifest
+      selectedEntries = manifestEntries selectedManifest
+      selectedBase = unAddress (allocBase selectedAllocation)
+      selectedMailbox = min mailboxAddress
+        (selectedBase + fromIntegral (allocSize selectedAllocation - mailboxBytes - 16))
   memory <- newIORef Map.empty
   writeWord memory (unAddress callbackTablePointerAddress) (unAddress callbackTableAddress)
   writeWord memory (unAddress callbackSlotAddress) (unWordValue callbackStockWord)
-  forM_ publications $ \publication -> writeWord memory (unAddress (publicationAddress publication)) (unWordValue (publicationOld publication))
+  forM_ selectedPublications $ \publication -> writeWord memory (unAddress (publicationAddress publication)) (unWordValue (publicationOld publication))
   pending <- newIORef Open
+  requests <- newIORef []
   writes <- newIORef []
   internal <- newIORef []
   freed <- newIORef False
@@ -130,26 +141,26 @@ newModel failWriteReply = do
           bytes <- B.pack <$> readBytes memory (unAddress bootstrapAddress) 32
           if bytes == bootstrapBytes
             then do
-              writeWord memory (unAddress queryOutputAddress) base
+              writeWord memory (unAddress queryOutputAddress) selectedBase
               writeWord memory (unAddress queryOutputAddress+4) 0x4003
             else if bytes == peerPrepareBytes
               then writeWord memory (unAddress queryOutputAddress) 0
               else when (bytes == freeBootstrapBytes) (writeIORef freed True)
-        else if slot == unAddress (installEntry (manifestEntries manifest)) then do
+        else if slot == unAddress (installEntry selectedEntries) then do
           status <- readIORef installStatus
           spins <- readIORef spinReport
-          writeBytes memory mailboxAddress (mailbox tag 1 status spins)
-          writeWord memory (unAddress queryOutputAddress) mailboxAddress
+          writeBytes memory selectedMailbox (mailbox selectedPayload tag 1 status spins)
+          writeWord memory (unAddress queryOutputAddress) selectedMailbox
           writeWord memory (unAddress queryOutputAddress+4) (fromIntegral mailboxBytes)
-          when (status == 0) $ forM_ publications $ \publication -> do
+          when (status == 0) $ forM_ selectedPublications $ \publication -> do
             writeWord memory (unAddress (publicationAddress publication)) (unWordValue (publicationNew publication))
             modifyIORef' internal (++[(unAddress (publicationAddress publication),unWordValue (publicationNew publication))])
-        else if slot == unAddress (rollbackEntry (manifestEntries manifest)) then do
+        else if slot == unAddress (rollbackEntry selectedEntries) then do
           spins <- readIORef spinReport
-          writeBytes memory mailboxAddress (mailbox tag 2 0 spins)
-          writeWord memory (unAddress queryOutputAddress) mailboxAddress
+          writeBytes memory selectedMailbox (mailbox selectedPayload tag 2 0 spins)
+          writeWord memory (unAddress queryOutputAddress) selectedMailbox
           writeWord memory (unAddress queryOutputAddress+4) (fromIntegral mailboxBytes)
-          forM_ (reverse publications) $ \publication -> do
+          forM_ (reverse selectedPublications) $ \publication -> do
             writeWord memory (unAddress (publicationAddress publication)) (unWordValue (publicationOld publication))
             modifyIORef' internal (++[(unAddress (publicationAddress publication),unWordValue (publicationOld publication))])
         else pure ()
@@ -161,7 +172,15 @@ newModel failWriteReply = do
         Config -> do bytes <- readIORef config; pure (bytes,False)
         ReadMem address bytes -> do
           check "X-M1 RAM read exceeds its 248-byte payload" (bytes <= 248)
-          payload <- readBytes memory address bytes
+          payload <- if manifestTask1Symbols selectedManifest /= Nothing
+              && address >= 0x40000000 && address < 0x50000000
+            then do
+              contents <- readIORef memory
+              let byte offset = Map.findWithDefault
+                    (Map.findWithDefault 0 (address - 0x40000000 + offset) contents)
+                    (address + offset) contents
+              pure [byte (fromIntegral offset) | offset <- [0 .. bytes - 1]]
+            else readBytes memory address bytes
           pure (concatMap word32le [0x200001,0,0,0,2,0,0,address,fromIntegral bytes]++payload,False)
         WriteMem address bytes -> do
           ordinal <- readIORef writeReplies
@@ -170,8 +189,8 @@ newModel failWriteReply = do
           pure (concatMap word32le [0x200001,0,0,0,3,0,0,address,fromIntegral (length bytes)],ordinal `elem` failures)
         Query _tag -> do
           slot <- u32 0 <$> readBytes memory (unAddress callbackSlotAddress) 4
-          if slot == unAddress (installEntry (manifestEntries manifest)) ||
-             slot == unAddress (rollbackEntry (manifestEntries manifest))
+          if slot == unAddress (installEntry selectedEntries) ||
+             slot == unAddress (rollbackEntry selectedEntries)
             then pure (take 32 (concatMap word32le [0x00450006,0,0,0,0,fromIntegral mailboxBytes] ++ repeat 0),False)
           else if slot == unAddress bootstrapAddress
             then pure (take count (word32le 0x00450006 ++ word32le 1 ++ word32le 0xffff ++ repeat 0),False)
@@ -181,13 +200,17 @@ newModel failWriteReply = do
           advance
           case transfer of
             P.ControlWrite _ _ _ _ bytes -> do
-              case bytes of 0xc0:_ -> writeIORef pending Open; 0xc4:_ -> writeIORef pending Close; _ -> pure ()
+              case bytes of
+                0xc0:_ -> writeIORef pending Open >> modifyIORef' requests (++[Open])
+                0xc4:_ -> writeIORef pending Close >> modifyIORef' requests (++[Close])
+                _ -> pure ()
               pure (12,[])
             P.BulkOut _ frame -> do
               if length frame >= 0xa4
                 then writeBytes memory (unAddress bootstrapAddress) (take 32 (drop 0x84 frame))
                 else writeBytes memory (unAddress bootstrapAddress) (replicate 32 0)
               let request = parse frame
+              modifyIORef' requests (++[request])
               case request of
                 WriteMem address bytes -> do
                   writeBytes memory address bytes
@@ -203,4 +226,4 @@ newModel failWriteReply = do
               check ("fake reply length for "++show request) (length bytes == count)
               pure (count,bytes))
         (\_ _ -> advance) (\_ -> advance) (\_ -> advance)
-  pure (Model api memory writes internal freed identity config writeReplies writeFailures installStatus spinReport clock)
+  pure (Model api memory writes internal freed identity config writeReplies writeFailures installStatus spinReport clock requests)
