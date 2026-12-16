@@ -1,91 +1,80 @@
+use core::cell::Cell;
+use std::vec;
 use std::vec::Vec;
 
-use crate::bss::{begin, finish, Bss, FillPorts, FillUnproved};
+use crate::bss::{clear, Bss, ClearExpired, FillPorts};
 use crate::nand::dma_read::{Deadline, Instant};
 
-#[derive(Debug, Eq, PartialEq)]
-enum Effect {
-    ClearFlag,
-    Request(u32, u32),
-    CpuFill(u32, u32),
-    Publish,
+const BASE: u32 = 0x0146_0000;
+const BSS: Bss = Bss { base: BASE, bytes: 96 * 1024 + 17 };
+const PREFILL: u8 = 0xa5;
+
+struct Ports<'a> {
+    memory: Vec<u8>,
+    clock: &'a Cell<u64>,
+    cache_completed: bool,
 }
 
-struct Ports {
-    answer: i32,
-    polls_until_set: usize,
-    effects: Vec<Effect>,
-}
-
-impl Ports {
-    fn new(answer: i32) -> Self { Self { answer, polls_until_set: 0, effects: Vec::new() } }
-}
-
-impl FillPorts for Ports {
-    fn clear_flag(&mut self) { self.effects.push(Effect::ClearFlag) }
-    fn request(&mut self, base: u32, words: u32) -> i32 {
-        self.effects.push(Effect::Request(base, words));
-        self.answer
+impl<'a> Ports<'a> {
+    fn new(clock: &'a Cell<u64>) -> Self {
+        Self { memory: vec![PREFILL; BSS.bytes as usize + 2], clock, cache_completed: false }
     }
-    fn flag_set(&mut self) -> bool {
-        let set = self.polls_until_set == 0;
-        self.polls_until_set = self.polls_until_set.saturating_sub(1);
-        set
+
+    fn run(&mut self, expires: u64) -> Result<(), ClearExpired> {
+        let clock = self.clock;
+        clear(BSS, self, Deadline::new(Instant::new(expires)).unwrap(), || Instant::new(clock.get()))
     }
-    fn cpu_fill(&mut self, base: u32, bytes: u32) { self.effects.push(Effect::CpuFill(base, bytes)) }
-    fn publish(&mut self) { self.effects.push(Effect::Publish) }
-}
 
-const IMAGE5: Bss = Bss { base: 0x0146_0000, bytes: 0x2b_be40 };
-
-fn deadline(tick: u64) -> Deadline { Deadline::new(Instant::new(tick)).unwrap() }
-
-#[test]
-fn an_accepted_request_is_awaited_and_the_cpu_never_fills() {
-    let mut ports = Ports::new(0);
-    ports.polls_until_set = 3;
-    let fill = begin(IMAGE5, &mut ports);
-    assert_eq!(ports.effects, [Effect::ClearFlag, Effect::Request(0x0146_0000, 0xa_ef90)]);
-    let mut clock = 0;
-    let result = finish(IMAGE5, fill, &mut ports, deadline(4), || {
-        let tick = clock;
-        clock += 1;
-        Instant::new(tick)
-    });
-    assert_eq!(result, Ok(()));
-    assert_eq!(ports.effects, [Effect::ClearFlag, Effect::Request(0x0146_0000, 0xa_ef90)]);
-}
-
-#[test]
-fn completion_at_the_deadline_leaves_the_fill_unproved_without_cpu_writes() {
-    let mut ports = Ports::new(0);
-    let fill = begin(IMAGE5, &mut ports);
-    let result = finish(IMAGE5, fill, &mut ports, deadline(4), || Instant::new(4));
-    assert_eq!(result, Err(FillUnproved));
-    assert_eq!(ports.effects, [Effect::ClearFlag, Effect::Request(0x0146_0000, 0xa_ef90)]);
-}
-
-#[test]
-fn a_rejected_request_falls_back_to_a_cpu_fill_and_cache_publication_after_the_load() {
-    let mut ports = Ports::new(-1);
-    let fill = begin(IMAGE5, &mut ports);
-    assert_eq!(ports.effects, [Effect::ClearFlag, Effect::Request(0x0146_0000, 0xa_ef90)]);
-    assert_eq!(finish(IMAGE5, fill, &mut ports, deadline(1), || Instant::new(0)), Ok(()));
-    assert_eq!(ports.effects, [
-        Effect::ClearFlag,
-        Effect::Request(0x0146_0000, 0xa_ef90),
-        Effect::CpuFill(0x0146_0000, 0x2b_be40),
-        Effect::Publish,
-    ]);
-}
-
-#[test]
-fn an_unaligned_extent_is_never_requested() {
-    for bss in [Bss { base: 0x0146_0002, bytes: 0x40 }, Bss { base: 0x0146_0000, bytes: 0x41 }] {
-        let mut ports = Ports::new(0);
-        let fill = begin(bss, &mut ports);
-        assert!(ports.effects.is_empty());
-        assert_eq!(finish(bss, fill, &mut ports, deadline(1), || Instant::new(0)), Ok(()));
-        assert_eq!(ports.effects, [Effect::CpuFill(bss.base, bss.bytes), Effect::Publish]);
+    fn bss(&self) -> &[u8] {
+        assert_eq!(self.memory[0], PREFILL);
+        assert_eq!(self.memory[self.memory.len() - 1], PREFILL);
+        &self.memory[1..self.memory.len() - 1]
     }
+}
+
+impl FillPorts for Ports<'_> {
+    fn zero(&mut self, range: Bss) {
+        let start = (range.base - BASE) as usize + 1;
+        self.memory[start..start + range.bytes as usize].fill(0);
+        self.clock.set(self.clock.get() + u64::from(range.bytes));
+    }
+
+    fn publish(&mut self) {
+        assert!(self.bss().iter().all(|&byte| byte == 0));
+        self.cache_completed = true;
+        self.clock.set(self.clock.get() + 1);
+    }
+}
+
+#[test]
+fn clears_the_entire_extent_and_preserves_both_halos() {
+    let clock = Cell::new(0);
+    let mut ports = Ports::new(&clock);
+    assert_eq!(ports.run(u64::from(BSS.bytes) + 2), Ok(()));
+    assert!(ports.cache_completed);
+    assert!(ports.bss().iter().all(|&byte| byte == 0));
+}
+
+#[test]
+fn stops_partial_clear_at_the_original_deadline_without_cache_publication() {
+    let clock = Cell::new(0);
+    let mut ports = Ports::new(&clock);
+    assert_eq!(ports.run(40 * 1024), Err(ClearExpired));
+    let cleared = ports.bss().iter().take_while(|&&byte| byte == 0).count();
+    assert!(cleared >= 40 * 1024 && cleared < BSS.bytes as usize);
+    assert!(ports.bss()[cleared..].iter().all(|&byte| byte == PREFILL));
+    assert!(!ports.cache_completed);
+}
+
+#[test]
+fn neither_an_already_expired_clear_nor_a_late_cache_return_reports_success() {
+    let clock = Cell::new(0);
+    let mut ports = Ports::new(&clock);
+    assert_eq!(ports.run(0), Err(ClearExpired));
+    assert!(ports.bss().iter().all(|&byte| byte == PREFILL));
+    assert!(!ports.cache_completed);
+
+    assert_eq!(ports.run(u64::from(BSS.bytes) + 1), Err(ClearExpired));
+    assert!(ports.cache_completed);
+    assert!(ports.bss().iter().all(|&byte| byte == 0));
 }

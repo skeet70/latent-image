@@ -1,4 +1,4 @@
-use core::{ptr::{addr_of, addr_of_mut, read_volatile, write_volatile}, slice};
+use core::slice;
 use xm1_image5_decoder::{self as decoder, Destination, InitFailure, RemainingCounts, Source};
 
 use crate::{LoadedProof, Producer, ProducerCompletion, Retention};
@@ -67,23 +67,22 @@ extern "C" {
     fn xm1_loading_release_task(maintenance_needed: i32);
     fn xm1_loading_sleep() -> i32;
     fn xm1_loading_auxiliary(selection: u32) -> i32;
-    fn xm1_loading_fill_request(base: u32, words: u32, value: u32, done: unsafe extern "C" fn()) -> i32;
-    fn xm1_loading_fill_done();
-    static mut xm1_loading_fill_flag: u32;
 }
 
 struct NativeFill;
 
 impl FillPorts for NativeFill {
-    fn clear_flag(&mut self) { unsafe { write_volatile(addr_of_mut!(xm1_loading_fill_flag), 0) } }
+    fn zero(&mut self, range: Bss) {
+        unsafe { core::ptr::write_bytes(range.base as *mut u8, 0, range.bytes as usize) }
+    }
 
-    fn request(&mut self, base: u32, words: u32) -> i32 { unsafe { xm1_loading_fill_request(base, words, 0, xm1_loading_fill_done) } }
-
-    fn flag_set(&mut self) -> bool { unsafe { read_volatile(addr_of!(xm1_loading_fill_flag)) != 0 } }
-
-    fn cpu_fill(&mut self, base: u32, bytes: u32) { unsafe { core::ptr::write_bytes(base as *mut u8, 0, bytes as usize) } }
-
-    fn publish(&mut self) { unsafe { xm1_loading_cache(0, 0) } }
+    fn publish(&mut self) {
+        unsafe {
+            core::arch::asm!("dsb sy", options(nostack, preserves_flags));
+            xm1_loading_cache(0, 0);
+            core::arch::asm!("dsb sy", options(nostack, preserves_flags));
+        }
+    }
 }
 
 struct NativeDelegated;
@@ -301,20 +300,18 @@ impl NativeProducer {
             Err(error) => return Self::failed(PrimaryError::Admission(error), Self::report_zero(), Retention::Released),
         };
         let bss = Bss { base: segment.bss, bytes: segment.bss_bytes };
-        let fill = bss::begin(bss, &mut NativeFill);
         let image = self.image5_load(request, segment, plan, destination);
-        let cleared = bss::finish(bss, fill, &mut NativeFill, request.deadline, || self.clock.now());
-        let fill_error = CleanupError::Deadline(Phase::BssFill);
-        match (image, cleared) {
-            (Ok((Image5Mode::Decode, report)), Ok(())) =>
-                ProducerCompletion::Loaded(unsafe { LoadedProof::from_validated_read(report) }),
-            (Ok((Image5Mode::Skip, report)), Ok(())) => ProducerCompletion::Skipped(report),
-            (Ok((_, report)), Err(_)) =>
-                ProducerCompletion::Failed { failure: Failure::Cleanup(fill_error), report, retention: Retention::Unproved },
-            (Err(Image5Failure { mut failure, report, mut retention }), cleared) => {
-                if cleared.is_err() {
-                    if let Failure::Primary { cleanup, .. } = &mut failure { cleanup.get_or_insert(fill_error); }
-                    retention = Retention::Unproved;
+        let clear_error = CleanupError::Deadline(Phase::BssFill);
+        let clear = || bss::clear(bss, &mut NativeFill, request.deadline, || self.clock.now());
+        match image {
+            Ok((mode, report)) => match (mode, clear()) {
+                (Image5Mode::Decode, Ok(())) => ProducerCompletion::Loaded(unsafe { LoadedProof::from_validated_read(report) }),
+                (Image5Mode::Skip, Ok(())) => ProducerCompletion::Skipped(report),
+                (_, Err(_)) => ProducerCompletion::Failed { failure: Failure::Cleanup(clear_error), report, retention: Retention::Released },
+            },
+            Err(Image5Failure { mut failure, report, retention }) => {
+                if retention != Retention::Unproved && clear().is_err() {
+                    if let Failure::Primary { cleanup, .. } = &mut failure { cleanup.get_or_insert(clear_error); }
                 }
                 ProducerCompletion::Failed { failure, report, retention }
             }

@@ -18,11 +18,14 @@ import Numeric (readHex)
 import System.Directory (makeAbsolute, removeDirectoryRecursive)
 import System.Environment (getArgs, getEnv)
 
-sink, resultAddress, callbackAddress, helperAddress :: Word32
+sink, resultAddress, callbackAddress, helperAddress, cacheAddress, bssBase, bssBytes :: Word32
 sink = 0x250000
 resultAddress = 0x260000
 callbackAddress = 0x240000
 helperAddress = 0x241000
+cacheAddress = 0x242000
+bssBase = 0x1460000
+bssBytes = 0x2bbe40
 
 address :: Word32 -> GuestAddress
 address = GuestAddress . fromIntegral
@@ -48,7 +51,7 @@ ret value = assemble (wide 0 value ++ [0xe12fff1e])
 branch :: Word32 -> Word32 -> Word32
 branch site target = 0xea000000 .|. (fromIntegral ((toInteger target - toInteger site - 8) `div` 4) .&. 0xffffff)
 
-data Role = Success | Retention | EarlyTiming | LateTiming | BssComplete | BssPending | DecoderUnavailable | DecoderResetPending deriving Eq
+data Role = Success | Retention | EarlyTiming | LateTiming | BssComplete | BssPartial | BssCacheLate | DecoderUnavailable | DecoderResetPending deriving Eq
 
 roleName :: Role -> String
 roleName Success = "success"
@@ -56,12 +59,13 @@ roleName Retention = "retention"
 roleName EarlyTiming = "early-timing"
 roleName LateTiming = "late-timing"
 roleName BssComplete = "bss-complete"
-roleName BssPending = "bss-pending"
+roleName BssPartial = "bss-partial"
+roleName BssCacheLate = "bss-cache-late"
 roleName DecoderUnavailable = "decoder-unavailable"
 roleName DecoderResetPending = "decoder-reset-pending"
 
 skipImage5, decodeImage5, image5, shortPolicy :: Role -> Bool
-skipImage5 role = role == BssComplete || role == BssPending
+skipImage5 role = role `elem` [BssComplete, BssPartial, BssCacheLate]
 decodeImage5 role = role == DecoderUnavailable || role == DecoderResetPending
 image5 role = skipImage5 role || decodeImage5 role
 shortPolicy role = role == Retention || role == DecoderUnavailable
@@ -94,9 +98,13 @@ clockMask role = assemble $
     DecoderResetPending -> wide 12 0xfff43000 ++ [0xe59c3000, 0xe3530000, 0x112fff1e]
                          ++ wide 12 sink ++ [0xe59c30c0, 0xe2833001, 0xe58c30c0, 0xe3530008, 0x312fff1e]
                          ++ wide 12 0x400c0800 ++ wide 3 3001 ++ [0xe58c3000, 0xe12fff1e]
-    _ -> wide 12 0x916528 ++ [0xe59c3000, 0xe3530002, 0x112fff1e, 0xe3a03000] ++
+    _ -> bssDeadline ++ wide 12 0x916528 ++ [0xe59c3000, 0xe3530002, 0x112fff1e, 0xe3a03000] ++
          timing ++ wide 12 0xfff52004 ++ [0xe58c3000, 0xe12fff1e]
   where
+    bssDeadline
+      | role == BssPartial = wide 12 bssBase ++ [0xe59c3000, 0xe3530000, 0x1a000004]
+                          ++ wide 12 0x400c0800 ++ wide 3 3001 ++ [0xe58c3000]
+      | otherwise = []
     channel = wide 12 0xfff52880 ++ [0xe59c2004, 0xe3120001]
     timing = case role of
       EarlyTiming -> channel ++ [0x13a03c01]
@@ -105,16 +113,14 @@ clockMask role = assemble $
                     ++ wide 1 0x411a0000 ++ [0xe1520001, 0x13a03000]
       _ -> []
 
-signalSemaphore :: Role -> B.ByteString
-signalSemaphore BssPending = assemble $
-  [0xe3500024, 0xe3a00000, 0x112fff1e] ++ wide 12 0x400c0800 ++ wide 3 3001 ++ [0xe58c3000, 0xe12fff1e]
-signalSemaphore _ = ret 0
-
-fillRequest :: Role -> B.ByteString
-fillRequest role
-  | role == BssComplete || decodeImage5 role = assemble $
-      wide 12 0x89f8ac ++ [0xe3a03001, 0xe58c3000, 0xe3a00000, 0xe12fff1e]
-  | otherwise = ret 0
+cacheSweep :: Role -> B.ByteString
+cacheSweep role
+  | skipImage5 role = assemble $
+      wide 12 (bssBase + bssBytes - 4) ++ [0xe59c3000, 0xe3530000, 0x112fff1e]
+      ++ wide 12 sink ++ [0xe59c30c4, 0xe2833001, 0xe58c30c4]
+      ++ (if role == BssCacheLate then wide 12 0x400c0800 ++ wide 3 3001 ++ [0xe58c3000] else [])
+      ++ [0xe12fff1e]
+  | otherwise = assemble [0xe12fff1e]
 
 waitSemaphore :: Role -> B.ByteString
 waitSemaphore role
@@ -131,24 +137,24 @@ stubBodies role =
   , (0x725318, receiveMessage)
   , (0x723cb8, ret 60)
   , (0x724b68, waitSemaphore role)
-  , (0x724c00, signalSemaphore role)
+  , (0x724c00, ret 0)
   , (0x657114, ret 0x230000)
   , (0x6571a0, ret 0x230100)
   , (0x657184, ret (if skipImage5 role then 1 else 0))
-  , (0x66609c, fillRequest role)
   , (0x73b924, progress)
   , (0x723ce8, ret 0)
   , (0x6499d0, ret 0)
   , (0x649c4c, assemble [0xe3a03001, 0xe5813000, 0xe3a00000, 0xe12fff1e])
   , (callbackAddress, callback)
   , (helperAddress, clockMask role)
+  , (cacheAddress, cacheSweep role)
   ]
 
 lowStubs :: B.ByteString
 lowStubs = foldl put (B.replicate 0x1000 0)
   [ (0x560, word32le (branch 0x42560 helperAddress))
   , (0x568, assemble [0xe12fff1e])
-  , (0x634, assemble [0xe12fff1e])
+  , (0x634, word32le (branch 0x42634 cacheAddress))
   ]
 
 parseWord :: String -> Maybe Word32
@@ -213,7 +219,6 @@ prepareFixture role bodyPath symbolsPath = do
            region "stack" 0x300000 0x20000 ReadWrite B.empty,
            if image5 role' then region "destination" 0x43e40000 0x2e0000 ReadWrite B.empty else region "destination" 0x1100000 0x360000 ReadWrite B.empty,
            region "decoder" 0xfff43000 0x1000 ReadWrite (wordsAt 0x1000 [(0,1),(0x88,0x1234)]),
-           region "fill-flag" 0x89f000 0x1000 ReadWrite B.empty,
            region "service-semaphores" 0x817000 0x1000 ReadWrite B.empty, region "controller-tag" 0x812000 0x1000 ReadWrite B.empty,
            region "task-state" 0x914000 0x1000 ReadWrite B.empty, region "nand-state" 0x916000 0x1000 ReadWrite B.empty,
            region "done" 0x944000 0x1000 ReadWrite B.empty, region "mailbox" 0x957000 0x1000 ReadWrite B.empty,
@@ -222,6 +227,8 @@ prepareFixture role bodyPath symbolsPath = do
            region "counter" 0xfff91000 0x1000 ReadWrite B.empty, region "nand" 0xfff52000 0x1000 ReadWrite B.empty,
            region "handle-counter" 0x409c2000 0x1000 ReadWrite B.empty, region "critical-count" 0x40a0f000 0x1000 ReadWrite B.empty,
            region "nand-clock-gate" 0xfff88000 0x1000 ReadWrite B.empty, region "device-enable" 0x941000 0x1000 ReadWrite B.empty]
+          ++ [region "image5-bss" (bssBase - 16) size ReadWrite (B.replicate size 0xa5)
+             | skipImage5 role', let size = fromIntegral bssBytes + 32]
       , caseFunctions = functions
       , caseInitial = [(R0,command role'),(R1,callbackAddress),(R2,0x12345678),(R3,resultAddress),(Sp,0x320000),(Lr,0x100000),(Cpsr,0x13)] ++ [(reg,0) | reg <- [R4 .. R12]]
       , caseExpectedStatus = Returned, caseExpectedRegisters = [(R0,0)], caseExpectedMemory = [], caseIgnoredMemory = []
@@ -233,7 +240,7 @@ main = do
   args <- getArgs
   case args of
     [runner, successBody, successSymbols, retentionBody, retentionSymbols, output, "--native-jobs", "1"] -> do
-      let roles = [Success, Retention, EarlyTiming, LateTiming, BssComplete, BssPending, DecoderUnavailable, DecoderResetPending]
+      let roles = [Success, Retention, EarlyTiming, LateTiming, BssComplete, BssPartial, BssCacheLate, DecoderUnavailable, DecoderResetPending]
       prepared <- forM roles $ \role -> do
         let (body, symbols) = if shortPolicy role then (retentionBody, retentionSymbols) else (successBody, successSymbols)
         prepareFixture role body symbols
@@ -259,9 +266,10 @@ main = do
               Retention -> [3,1,3,0,0,0,0,0x6200]
               LateTiming -> [1,1,3,10,0,0xa0000,0,1]
               BssComplete -> [0,1,0,0,0,0x2e0000,0,2]
-              BssPending -> [3,1,0,0,0,0x2e0000,0,0xe200]
+              BssPartial -> [1,1,0,0,0,0x2e0000,0,0xe200]
+              BssCacheLate -> [1,1,0,0,0,0x2e0000,0,0xe200]
               DecoderUnavailable -> [3,1,0,0xffffffce,0,0,0,1]
-              DecoderResetPending -> [3,1,0,0,0,0,0,0xe2c2]
+              DecoderResetPending -> [3,1,0,0,0,0,0,0xc2]
               _ -> [0,1,3,0,0,0x360000,0,0]
             expectedCallback = [1,0x12345678,if published then 0 else 1]
             state = readWordAt (memory "nand-state") 0x528
@@ -275,14 +283,15 @@ main = do
               Retention -> [0,0]
               LateTiming -> [5,0xa0000]
               BssComplete -> [0,0]
-              BssPending -> [0,0]
+              BssPartial -> [0,0]
+              BssCacheLate -> [0,0]
               DecoderUnavailable -> [0,0]
               DecoderResetPending -> [0,0]
               _ -> [28,0x360000]
             dmaDestination = readWordAt (memory "nand") 0x8a4
             deadlineCalls = readWordAt (memory "bss") deadlineOffset
             lifecycle = if retained then state == 2 && handle /= 0 && token == 0 else state == 0 && handle == 0 && token == 0
-            expectedBusy = if retained || role == BssPending || decodeImage5 role then 1 else 0
+            expectedBusy = if retained || decodeImage5 role then 1 else 0
             expectedDone = if published then 1 else 0
             finalDestination
               | decodeImage5 role = 0
@@ -297,19 +306,29 @@ main = do
               DecoderUnavailable -> streamSeen && streamTimeout == 0 && reset == 1 && decoderStatus == 0x1234
               DecoderResetPending -> streamSeen && streamTimeout > 0 && streamTimeout <= 29990 && reset == 0 && decoderStatus == 0x1234
               _ -> True
+            bssMemory = memory "image5-bss"
+            bss = B.take (fromIntegral bssBytes) (B.drop 16 bssMemory)
+            (cleared, uncleared) = B.span (== 0) bss
+            cacheSweeps = readWordAt (memory "sink") 0xc4
+            bssControl = not (skipImage5 role) || (B.take 16 bssMemory == B.replicate 16 0xa5
+              && B.drop (16 + fromIntegral bssBytes) bssMemory == B.replicate 16 0xa5
+              && if role == BssPartial
+                   then not (B.null cleared) && not (B.null uncleared) && B.all (== 0xa5) uncleared && cacheSweeps == 0
+                   else B.null uncleared && cacheSweeps == 1)
             passed = nativeStatus observation == Returned && completion == expectedCompletion && callbackWords == expectedCallback
               && transport == [60,48,16] && task == [60,4,0xc00,taskEntry] && message == [60,0x3c3c4c00 + cmd,8] && payload == [1,cmd]
               && take 2 envelope == [1,1] && envelope !! 4 == callbackAddress && envelope !! 5 == 0x12345678
               -- Fixture tick cell is 0, so now is the polled counter; the deadline is now + timeout * 3000 counts.
               && envelope !! 3 == 0 && envelope !! 2 >= expectedTimeoutCounts && envelope !! 2 < expectedTimeoutCounts + 1000000
               && lifecycle && busy == expectedBusy && done == expectedDone && progressWords == expectedProgress && deadlineCalls == 1
-              && (retained || dmaDestination == finalDestination) && decoderControl
+              && (retained || dmaDestination == finalDestination) && decoderControl && bssControl
         pure (passed, object ["case" .= caseId spec, "passed" .= passed, "status" .= runnerStatusLabel (nativeStatus observation),
           "completion_words" .= completion, "transport_words" .= transport, "task_words" .= task, "message_words" .= message,
           "payload_words" .= payload, "envelope_words" .= envelope, "callback_words" .= callbackWords, "progress_words" .= progressWords,
           "state" .= state, "handle" .= handle, "dma_destination" .= dmaDestination,
           "token" .= token, "done" .= done, "busy" .= busy, "deadline_calls" .= deadlineCalls,
           "decoder_reset" .= reset, "decoder_status" .= decoderStatus, "decoder_stream_poll" .= streamPoll,
+          "bss_cleared_bytes" .= (if skipImage5 role then B.length cleared else 0), "bss_cache_sweeps" .= cacheSweeps,
           "stop_registers" .= [(show register, value) | (register, value) <- M.toList (nativeRegisters observation)],
           "engine_error" .= show (nativeEngineError observation)])
       successBytes <- B.readFile successBody

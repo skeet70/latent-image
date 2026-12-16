@@ -1,7 +1,4 @@
-//! Image5 BSS zeroing as X-M1 1.50 `0x6a96c0` does it: a memory-DMA fill requested before the
-//! load (`0x6a96f4..0x6a9738`) and awaited after it (`0x6a97f0..0x6a9808`), or a CPU fill and
-//! cache publication after the load when the extent is unaligned or the request is refused
-//! (`0x6a9810..0x6a9828`).
+//! Image5 BSS clear and cache publication follow the load, as in the CPU path at `0x6a9810`.
 
 use crate::nand::dma_read::{Deadline, Instant};
 
@@ -11,50 +8,26 @@ pub struct Bss {
     pub bytes: u32,
 }
 
-/// How the extent is being zeroed once the load is under way.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Fill {
-    /// `0x66609c` accepted the request; its completion `0x6a8bec` sets the flag.
-    Requested,
-    /// The extent is zeroed by the CPU after the load.
-    Cpu,
-}
-
 pub trait FillPorts {
-    /// Stores 0 to the completion flag `0x89f8ac`.
-    fn clear_flag(&mut self);
-    /// `0x66609c(base, words, 0, 0x6a8bec)`; 0 is an accepted request.
-    fn request(&mut self, base: u32, words: u32) -> i32;
-    fn flag_set(&mut self) -> bool;
-    /// `0x7221c8(base, 0, bytes)`.
-    fn cpu_fill(&mut self, base: u32, bytes: u32);
-    /// `0x42634(0, 0)`.
+    fn zero(&mut self, range: Bss);
     fn publish(&mut self);
 }
 
-pub fn begin(bss: Bss, ports: &mut impl FillPorts) -> Fill {
-    if bss.base & 3 != 0 || bss.bytes & 3 != 0 {
-        return Fill::Cpu;
-    }
-    ports.clear_flag();
-    if ports.request(bss.base, bss.bytes >> 2) == 0 { Fill::Requested } else { Fill::Cpu }
-}
-
 #[derive(Debug, Eq, PartialEq)]
-pub struct FillUnproved;
+pub struct ClearExpired;
 
-pub fn finish(bss: Bss, fill: Fill, ports: &mut impl FillPorts, deadline: Deadline, mut now: impl FnMut() -> Instant) -> Result<(), FillUnproved> {
-    match fill {
-        Fill::Requested => {
-            while now() < deadline.instant() {
-                if ports.flag_set() { return Ok(()); }
-            }
-            Err(FillUnproved)
-        }
-        Fill::Cpu => {
-            ports.cpu_fill(bss.base, bss.bytes);
-            ports.publish();
-            Ok(())
-        }
+const CHUNK_BYTES: u32 = 32 * 1024;
+
+pub fn clear(bss: Bss, ports: &mut impl FillPorts, deadline: Deadline, mut now: impl FnMut() -> Instant) -> Result<(), ClearExpired> {
+    let mut offset = 0;
+    while offset < bss.bytes {
+        if now() >= deadline.instant() { return Err(ClearExpired); }
+        let bytes = (bss.bytes - offset).min(CHUNK_BYTES);
+        ports.zero(Bss { base: bss.base + offset, bytes });
+        offset += bytes;
     }
+    if now() >= deadline.instant() { return Err(ClearExpired); }
+    ports.publish();
+    if now() >= deadline.instant() { return Err(ClearExpired); }
+    Ok(())
 }

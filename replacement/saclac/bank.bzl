@@ -227,7 +227,6 @@ C1_WRAPPED = [
     "xm1_loading_current_task",
     "xm1_loading_delay",
     "xm1_loading_extents",
-    "xm1_loading_fill_request",
     "xm1_loading_give",
     "xm1_loading_initialize_storage",
     "xm1_loading_mode",

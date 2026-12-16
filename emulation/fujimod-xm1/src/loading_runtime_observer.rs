@@ -16,7 +16,9 @@ const READ_REFUSAL_LIMIT: u64 = 70_000_000;
 const SKIP_COUNT: Guest = Guest(0x4310);
 const SKIP_CAPACITY: u32 = 314;
 const NAND_CHANNEL_RESOURCE: u32 = 10;
-const IMAGE5_FILL_FLAG: u32 = 0x89f8ac;
+const IMAGE5_BSS: Guest = Guest(0x01460000);
+const IMAGE5_BSS_BYTES: usize = 0x2bbe40;
+const IMAGE5_CONSUMER: Guest = Guest(0xd985a4);
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 struct Digest(String);
@@ -128,7 +130,11 @@ struct InitReturn { pc: Guest, sp: Guest, decoder_address: Guest }
 struct ReadRefusal {
     address: Guest, original_count: u32, refused_count: u32, instructions: u64,
     decoder_address: Guest, decoder: [u32; 13], released_handle: Option<NonZeroU32>,
+    bss_before: Digest,
 }
+
+#[derive(Serialize)]
+struct BssPublication { bytes: usize, callback: u64, consumer: Option<u64> }
 
 enum ReadControl { Disabled, AwaitInit(Guest), AwaitReturn(InitReturn), Injected(ReadRefusal) }
 
@@ -151,6 +157,8 @@ struct Receipt {
     deadline_calls: u32, instructions: u64, machine_failure: Option<String>, trace: FileIdentity,
     #[serde(skip_serializing_if = "Option::is_none")]
     image5_read_refusal: Option<ReadRefusal>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    image5_bss: Option<BssPublication>,
     limits: Vec<String>, passed: bool,
 }
 
@@ -270,12 +278,14 @@ fn drive() -> Result<(), String> {
         [0x73ac74, 0x73ac94, 0x73aca4, task_entry, body_receive, body_startup, body_request, body_cancel, decoder_init.0, 0x6ae360, 0x6ae3f4]
             .into_iter().map(|address| (address, "loading-runtime".into())).collect();
     for entry in &contract.entries { sites.insert(entry.address.0, "loading-runtime".into()); }
+    if role == Role::FujiModSuccess { sites.insert(IMAGE5_CONSUMER.0, "loading-runtime".into()); }
     machine.traces.bound_full_registers(NonZeroUsize::new(131_072).ok_or("zero trace bound")?);
     machine.traces.stop_labels = ["loading-runtime".into(), "loading-service".into(), "loading-callback".into(), "loading-return".into()].into();
     machine.traces.arm(&machine.session, sites)?;
     let mut cursor = 0usize;
     let mut events = Vec::new();
     let mut callbacks = Vec::new();
+    let mut bss_publication: Option<BssPublication> = None;
     let mut callback_kinds = BTreeMap::new();
     let mut body_installed = false;
     let mut state_zero = false;
@@ -369,6 +379,7 @@ fn drive() -> Result<(), String> {
                         read_control = ReadControl::Injected(ReadRefusal {
                             address: SKIP_COUNT, original_count, refused_count, instructions: machine.instructions(),
                             decoder_address: init.decoder_address, decoder, released_handle: None,
+                            bss_before: Digest::of(&memory(&machine, IMAGE5_BSS.0, IMAGE5_BSS_BYTES)?),
                         });
                     }
                     ReadControl::Injected(witness) if Some(pc) == channel_release && snapshot.task == 60 && regs.r[0] == NAND_CHANNEL_RESOURCE => {
@@ -386,6 +397,18 @@ fn drive() -> Result<(), String> {
                 }
                 if let Some(kind) = callback_kinds.get(&pc.0).copied() {
                     callbacks.push(Callback { kind, address: pc, argument: regs.r[0], failed: regs.r[1], instructions: machine.instructions() });
+                    if role == Role::FujiModSuccess && kind == 0 && regs.r[1] == 0 && bss_publication.is_none() {
+                        require(memory(&machine, IMAGE5_BSS.0, IMAGE5_BSS_BYTES)?.iter().all(|byte| *byte == 0),
+                            "image5 BSS was not zero when success was delivered")?;
+                        bss_publication = Some(BssPublication { bytes: IMAGE5_BSS_BYTES, callback: machine.instructions(), consumer: None });
+                    }
+                }
+                if pc == IMAGE5_CONSUMER {
+                    let publication = bss_publication.as_mut().ok_or("image5 consumer ran before BSS publication")?;
+                    require(memory(&machine, IMAGE5_BSS.0, IMAGE5_BSS_BYTES)?.iter().all(|byte| *byte == 0),
+                        "image5 BSS differed at its first observed consumer")?;
+                    publication.consumer = Some(machine.instructions());
+                    machine.traces.remove_sites(&machine.session, &[pc])?;
                 }
                 let link = regs.lr.0;
                 events.push(Event { instructions: machine.instructions(), core, pc, registers: regs, state: snapshot.clone(), descriptor, envelope });
@@ -401,7 +424,8 @@ fn drive() -> Result<(), String> {
                 let terminal = match role {
                     Role::FujiModSuccess => snapshot.latches[0] == 1 && snapshot.latches[3] == 1 && snapshot.busy == 0 && snapshot.nand_state == 0
                         && seen_requests.contains(&0) && seen_requests.contains(&3) && callbacks.iter().any(|callback| callback.kind == 0 && callback.failed == 0)
-                        && events.iter().any(|event| event.pc == decoder_init) && events.iter().any(|event| event.pc == decoder_finish),
+                        && events.iter().any(|event| event.pc == decoder_init) && events.iter().any(|event| event.pc == decoder_finish)
+                        && bss_publication.as_ref().is_some_and(|publication| publication.consumer.is_some()),
                     Role::RetentionControl => snapshot.busy == 1 && snapshot.nand_state == 2 && snapshot.handle != 0 && snapshot.latches[0] == 0
                         && callbacks.iter().any(|callback| callback.kind == 0 && callback.failed == 1),
                     Role::Image5ReadRefusal => callbacks.iter().any(|callback| callback.kind == 0),
@@ -427,9 +451,11 @@ fn drive() -> Result<(), String> {
                 require(final_state.latches[0] == 0 && final_state.busy == 1
                     && callbacks.iter().any(|callback| callback.kind == 0 && callback.failed == 1),
                     "image5 refusal published success or cleared busy")?;
-                require(decoder_state(&machine, witness.decoder_address)? == witness.decoder && words(&machine, IMAGE5_FILL_FLAG, 1)?[0] != 0
+                require(decoder_state(&machine, witness.decoder_address)? == witness.decoder
                     && !events.iter().any(|event| event.pc == decoder_finish),
-                    "image5 refusal did not retain exactly the initialized decoder after BSS completion")?;
+                    "image5 refusal did not retain exactly the initialized decoder")?;
+                require(witness.bss_before == Digest::of(&memory(&machine, IMAGE5_BSS.0, IMAGE5_BSS_BYTES)?),
+                    "image5 refusal changed BSS while the decoder was retained")?;
                 require(!transactions.transactions.iter().any(|row| row.operation == "write" && row.address == 0xfff5201c
                     && row.value == 0x00300000 && (u64::from(contract.body_start.0)..u64::from(contract.body_start.0 + contract.body_bytes)).contains(&row.pc)),
                     "refused image5 read started owned NAND DMA")?;
@@ -442,7 +468,7 @@ fn drive() -> Result<(), String> {
             "error": error, "role": role, "instructions": machine.instructions(), "machine_failure": machine.failure,
             "final_state": state(&machine).ok(), "seen_requests": seen_requests, "transaction_starts": starts,
             "transactions": transactions.transactions.len(), "deadline_calls": words(&machine, deadline_calls_address, 1).ok(),
-            "callbacks": callbacks, "events": events, "image5_read_refusal": read_control.injected(),
+            "callbacks": callbacks, "events": events, "image5_read_refusal": read_control.injected(), "image5_bss": bss_publication,
             "stop_context": (0..2usize).map(|core| (machine.session.board.read_register(core, Register::Pc).ok(), registers(&machine, core).ok())).collect::<Vec<_>>(),
         });
         write(&output.join("failure.json"), &serde_json::to_vec_pretty(&failure).map_err(|error| error.to_string())?)?;
@@ -483,6 +509,7 @@ fn drive() -> Result<(), String> {
         loading_text_ranges: text_ranges.len(), loading_state_ranges: state_ranges.len(), deadline_calls, instructions: machine.instructions(),
         machine_failure: machine.failure.clone(), trace: trace_id,
         image5_read_refusal: match read_control { ReadControl::Injected(witness) => Some(witness), _ => None },
+        image5_bss: bss_publication,
         limits: vec![
             "FujiMod-3d90035d synchronous-copy drain is emulator-only".into(),
             match role {
