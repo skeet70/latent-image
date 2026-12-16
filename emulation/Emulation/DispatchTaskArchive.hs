@@ -19,6 +19,7 @@ import FujiAF.RamPush
 import FujiAF.ReadRam (RamWatch, mkRamWatch, readRamRequestCount, runReadRam, singlePass)
 import FujiAF.ReadRamArchive (Archive, RamPayloads(..), archiveBinding, archivePayloads, verifyArchive)
 import FujiAF.Routes (RouteWindow(..))
+import qualified RamPushLayout as Layout
 import System.Directory (createDirectory)
 import System.Posix.Files (setFileMode)
 
@@ -53,18 +54,27 @@ bindWindow manifest allocation record claim = do
   require (allocationBase manifest == allocBase allocation && allocSize allocation == 0x8000
     && allocationSize manifest == 0x8000 && B.length bytes == 0x8000
     && toInteger base + 0x8000 <= 0x04000000) "DTA2 allocation does not match the linked runtime"
-  require (publications ==
-    [ Publication 0 Setup (Address 0x00bfbd24) (WordValue 0xe28db00c) (WordValue base) UnknownCore
-    , Publication 1 Activation (Address 0x00bfbd20) (WordValue 0xe92d4818) (WordValue 0xe51ff004) UnknownCore ]) "DTA2 pump publication tuple differs"
+  call <- Layout.encodeA32Call Layout.experimentTask1PumpCallSite base
+  require (publications == [Publication 0 Activation (Address Layout.experimentTask1PumpCallSite)
+    (WordValue Layout.experimentTask1PumpCallOldWord) (WordValue call) UnknownCore]) "DTA2 pump publication tuple differs"
   require (within record (toInteger recordExtent) && within claim 4
     && (claimOffset + 4 <= offset || offset + recordExtent <= claimOffset)) "DTA2 record or claim is outside the owned extent or overlaps"
   require (slice offset recordExtent == emptyRecord && slice claimOffset 4 == B.replicate 4 0) "DTA2 linked record or claim is not empty"
   pure (BoundWindow manifest allocation record claim)
 
-publicationWords :: Emulator -> RamPushManifest -> IO [WordValue]
-publicationWords emulator manifest = forM (manifestPublications manifest) $ \publication -> do
-  bytes <- emulatorReadMemory emulator (unAddress (publicationAddress publication)) 4
+readWord :: Emulator -> Word32 -> IO WordValue
+readWord emulator address = do
+  bytes <- emulatorReadMemory emulator address 4
   pure (WordValue (foldr (\byte acc -> acc * 256 + fromIntegral byte) 0 (B.unpack bytes)))
+
+publicationWords :: Emulator -> RamPushManifest -> IO [WordValue]
+publicationWords emulator manifest =
+  forM (manifestPublications manifest) (readWord emulator . unAddress . publicationAddress)
+
+checkStockContinuation :: Emulator -> IO ()
+checkStockContinuation emulator = do
+  next <- readWord emulator (Layout.experimentTask1PumpCallSite + 4)
+  checked (require (next == WordValue Layout.experimentTask1PumpCallNextWord) "DTA2 stock loop continuation differs")
 
 observeUpload :: Emulator -> BoundWindow -> IO UploadedWindow
 observeUpload emulator window@(BoundWindow manifest _ record claim) = do
@@ -75,6 +85,7 @@ observeUpload emulator window@(BoundWindow manifest _ record claim) = do
   checked (require (bytes == runtimeBytes manifest) "DTA2 prepublication runtime differs from the exact linked bytes")
   checked (require (aliasRecord == emptyRecord && aliasClaim == B.replicate 4 0) "DTA2 prepublication record or claim differs through the uncached alias")
   checked (require (wordsAtSites == map publicationOld (manifestPublications manifest)) "DTA2 prepublication observation lacks the stock words")
+  checkStockContinuation emulator
   pure (UploadedWindow emulator window)
 
 observeInstall :: UploadedWindow -> RamPushState -> IO InstalledWindow
@@ -83,6 +94,7 @@ observeInstall (UploadedWindow emulator window@(BoundWindow manifest allocation 
   checked (require (stateSlotWord state == allocSlotWord allocation) "DTA2 installer returned for a different allocation slot")
   wordsAtSites <- publicationWords emulator manifest
   checked (require (wordsAtSites == map publicationNew (manifestPublications manifest)) "DTA2 install observation lacks the published words")
+  checkStockContinuation emulator
   pure (InstalledWindow emulator window)
 
 recordAlias :: Address -> Word32

@@ -1,14 +1,16 @@
 -- | Which stock instructions an experiment hook may displace into its trampoline.
 module ExperimentHook
   ( positionIndependent, HookMode (..), HookAdmission (..)
-  , bindReplacement, admitHook, entryPublications, originalBody
+  , bindReplacement, bindTask1PumpCall, admitHook, entryPublications
+  , linkedCallPublication, originalBody
   ) where
 
 import A32 (Instruction (..), Offset (..), Operand (..), Reg, pc)
 import Data.Word (Word32)
 import PlaybackContract (PlaybackEntry, SourceSha256, playbackContract, playbackEntries)
+import qualified RamPushLayout as Layout
 
-data HookMode = Observe | ReplaceEntry PlaybackEntry deriving (Eq, Show)
+data HookMode = Observe | ObserveTask1PumpCall | ReplaceEntry PlaybackEntry deriving (Eq, Show)
 data HookAdmission = ObserveOnly | EmulatorOnly deriving (Eq, Show)
 
 bindReplacement :: Word32 -> String -> Word32 -> Word32 -> SourceSha256 -> Either String HookMode
@@ -23,6 +25,16 @@ bindReplacement site handler entry end digest = do
       then Left ("ReplaceEntry handler must be " ++ expectedHandler)
       else Right (ReplaceEntry supported)
 
+bindTask1PumpCall :: Word32 -> String -> Word32 -> Word32 -> Either String HookMode
+bindTask1PumpCall site handler first second
+  | (site, handler, first, second)
+      /= ( Layout.experimentTask1PumpCallSite
+         , "dispatch_task_endpoint_observe"
+         , Layout.experimentTask1PumpCallOldWord
+         , Layout.experimentTask1PumpCallNextWord
+         ) = Left "Task1 pump call differs from its exact site, handler or stock words"
+  | otherwise = Right ObserveTask1PumpCall
+
 admitHook :: HookAdmission -> HookMode -> Either String ()
 admitHook ObserveOnly (ReplaceEntry _) = Left "ReplaceEntry is emulator-only; the live experiment builder admits Observe hooks only"
 admitHook _ _ = Right ()
@@ -31,8 +43,14 @@ entryPublications :: Word32 -> Word32 -> Word32 -> Word32 -> ((Word32, Word32, W
 entryPublications site first second target =
   ((site + 4, second, target), (site, first, 0xe51ff004))
 
+linkedCallPublication :: Word32 -> Word32 -> Word32 -> Either String (Word32, Word32, Word32)
+linkedCallPublication site old target = do
+  branch <- Layout.encodeA32Call site target
+  pure (site, old, branch)
+
 originalBody :: HookMode -> Maybe (Word32, Word32)
 originalBody Observe = Nothing
+originalBody ObserveTask1PumpCall = Nothing
 originalBody (ReplaceEntry entry) = let (start, end, _, _) = playbackContract entry in Just (start + 8, end)
 
 -- | Whether the instruction behaves the same at another address: it neither

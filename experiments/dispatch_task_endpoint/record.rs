@@ -321,6 +321,7 @@ fn mask_through(field: Field) -> u32 {
 }
 
 fn valid_refusal(reason: Refusal, sample: &Sample, prediction: TaskResult) -> bool {
+    if reason != Refusal::Prediction && prediction != TaskResult(0) { return false; }
     use Field::*;
     let expected = match reason {
         Refusal::Mode => if sample.raw(Core).is_some() { mask_through(Core) } else { mask_through(Cpsr) },
@@ -346,7 +347,7 @@ fn valid_refusal(reason: Refusal, sample: &Sample, prediction: TaskResult) -> bo
         Refusal::Prediction => accepted_sample(sample) && prediction.0 != 1,
         Refusal::Root | Refusal::Changed => true,
     };
-    sample.0[0] == expected && prediction.0 == sample.raw(Node).map_or(0, predict_task) && reason_matches
+    sample.0[0] == expected && reason_matches
 }
 
 fn predict_task(node: u32) -> u32 {

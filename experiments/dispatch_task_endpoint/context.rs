@@ -36,7 +36,7 @@ impl<C: Cpu> QueryContext for Context<C> {
             && self.0.load(Domain::A.words().handler_context) == 0
     }
 
-    fn capture(&mut self, sample: &mut Sample) -> Result<(), Refusal> {
+    fn capture(&mut self, sample: &mut Sample) -> Result<Task, Refusal> {
         let cpu = &self.0;
         let status = cpu.status();
         sample.insert(Field::Cpsr, status);
@@ -83,12 +83,12 @@ impl<C: Cpu> QueryContext for Context<C> {
             return Err(Refusal::Changed);
         }
         sample.mark_coherent();
-        Ok(())
+        Ok(node)
     }
 
     #[inline(never)]
-    fn predict(&self, node: u32) -> TaskResult {
-        TaskResult(task_id(Domain::A.words().task_table, GuestAddress(node)).0)
+    fn predict(&self, node: Task) -> TaskResult {
+        TaskResult(task_id(Domain::A.words().task_table, node.0).0)
     }
 
     fn query(&mut self) -> TaskResult {

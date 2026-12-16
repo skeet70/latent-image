@@ -89,7 +89,10 @@ manifestDocument :: RamPushManifest -> B.ByteString
 manifestDocument = manifestDocumentWithLayout Nothing
 
 manifestDocumentWithLayout :: Maybe (Word32, Word32) -> RamPushManifest -> B.ByteString
-manifestDocumentWithLayout layout candidate = BL.toStrict (encode (object $
+manifestDocumentWithLayout = manifestDocumentWithIdentityLayout Nothing
+
+manifestDocumentWithIdentityLayout :: Maybe String -> Maybe (Word32, Word32) -> RamPushManifest -> B.ByteString
+manifestDocumentWithIdentityLayout identity layout candidate = BL.toStrict (encode (object $
   [ "schema" .= (1 :: Int)
   , "base" .= unAddressHex (allocationBase candidate)
   , "size" .= allocationSize candidate
@@ -101,7 +104,10 @@ manifestDocumentWithLayout layout candidate = BL.toStrict (encode (object $
       , "status" .= unAddressHex (statusEntry entries) ]
   , "publications" .= map publication (manifestPublications candidate) ]
   ++ ["bank_variant" .= bankVariantTag variant | Just variant <- [manifestBankVariant candidate], variant `elem` [modalRenderBankVariant, modalValueBankVariant]]
-  ++ ["experiment_layout" .= object ["table_offset" .= hexWord table, "installer_end_offset" .= hexWord end]
+  ++ ["experiment_layout" .= object
+        ( [ "table_offset" .= hexWord table
+          , "installer_end_offset" .= hexWord end
+          ] ++ ["identity" .= selected | Just selected <- [identity]])
      | Just (table, end) <- [layout]]))
   where
     entries = manifestEntries candidate
@@ -300,6 +306,70 @@ main = do
         first : laterPublications -> refusesManifest "experiment refuses activation before setup"
           (candidate { manifestPublications = first { publicationPhase = Activation } : laterPublications })
         [] -> fail "nonempty experiment vector required"
+  task1Branch <- either fail pure (Layout.encodeA32Call Layout.experimentTask1PumpCallSite base)
+  let task1Publication = Publication 0 Activation (Address Layout.experimentTask1PumpCallSite)
+        (WordValue Layout.experimentTask1PumpCallOldWord) (WordValue task1Branch) UnknownCore
+      task1TableOffset = 0x59d0
+      task1Extent = 0x5ae0
+      task1Table = B.pack (concatMap word32le
+        [ Layout.experimentTask1PumpCallSite
+        , Layout.experimentTask1PumpCallOldWord
+        , task1Branch
+        , 1
+        ])
+      task1Bytes = B.replicate task1TableOffset 0 <> task1Table
+        <> B.replicate (0x8000 - task1TableOffset - B.length task1Table) 0
+      task1Candidate = manifest
+        { allocationSize = 0x8000
+        , runtimeBytes = task1Bytes
+        , runtimeDigest = sha256 task1Bytes
+        , manifestEntries = RamPushEntries (Address (base + 0x55ac)) (Address (base + 0x57c0)) (Address (base + 0x57ec))
+        , manifestPublications = [task1Publication]
+        , manifestBankVariant = Nothing
+        }
+      task1Document identity = manifestDocumentWithIdentityLayout identity
+        (Just (fromIntegral task1TableOffset, task1Extent)) task1Candidate
+      refuseTask1 label document bytes = do
+        result <- try (parseRamPushManifest "/synthetic/task1-pump.json" document bytes)
+          :: IO (Either SomeException RamPushManifest)
+        check label (case result of Left _ -> True; Right _ -> False)
+  task1Parsed <- parseRamPushManifest "/synthetic/task1-pump.json"
+    (task1Document (Just Layout.experimentTask1PumpCallIdentity)) task1Bytes
+  task1Payload <- payloadForManifest task1Parsed
+  check "typed Task1 pump call selects the one-activation ABI"
+    (payloadAbiVersion task1Payload == Layout.experimentTask1PumpCallAbiVersion
+      && payloadSetupCount task1Payload == 0
+      && payloadActivationCount task1Payload == 1)
+  refuseTask1 "Task1 pump call refuses a missing experiment identity"
+    (manifestDocumentWithLayout (Just (fromIntegral task1TableOffset, task1Extent)) task1Candidate) task1Bytes
+  refuseTask1 "Task1 pump call refuses a wrong experiment identity"
+    (task1Document (Just "other-experiment")) task1Bytes
+  refuseTask1 "Task1 pump call refuses a four-byte-aligned publication table"
+    (manifestDocumentWithIdentityLayout (Just Layout.experimentTask1PumpCallIdentity)
+      (Just (fromIntegral task1TableOffset + 4, task1Extent)) task1Candidate) task1Bytes
+  outsideBranch <- either fail pure (Layout.encodeA32Call Layout.experimentTask1PumpCallSite 0x00630000)
+  let outsidePublication = task1Publication { publicationNew = WordValue outsideBranch }
+      outsideTable = B.pack (concatMap word32le
+        [ Layout.experimentTask1PumpCallSite
+        , Layout.experimentTask1PumpCallOldWord
+        , outsideBranch
+        , 1
+        ])
+      outsideBytes = B.take task1TableOffset task1Bytes <> outsideTable
+        <> B.drop (task1TableOffset + B.length outsideTable) task1Bytes
+      outsideCandidate = task1Candidate
+        { runtimeBytes = outsideBytes
+        , runtimeDigest = sha256 outsideBytes
+        , manifestPublications = [outsidePublication]
+        }
+      outsideDocument = manifestDocumentWithIdentityLayout (Just Layout.experimentTask1PumpCallIdentity)
+        (Just (fromIntegral task1TableOffset, task1Extent)) outsideCandidate
+  refuseTask1 "Task1 pump call refuses a target outside its allocation"
+    outsideDocument outsideBytes
+  let nonCallPublication = task1Publication { publicationNew = WordValue 0xea000000 }
+      nonCallCandidate = task1Candidate { manifestPublications = [nonCallPublication] }
+  refusesManifest "experiment refuses an untyped one-row vector" nonCallCandidate
+
   let renderRuntime = B.replicate 0x3dd00 0
       renderPublications = publications ++
         [Publication index Activation (Address (0x00630000 + 4 * fromIntegral index))

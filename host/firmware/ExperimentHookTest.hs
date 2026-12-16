@@ -3,10 +3,11 @@ module Main (main) where
 import A32 (decode)
 import Control.Monad (unless)
 import Data.Word (Word32)
-import ExperimentHook (positionIndependent, HookMode (..), HookAdmission (..), bindReplacement, admitHook, entryPublications, originalBody)
+import ExperimentHook (positionIndependent, HookMode (..), HookAdmission (..), bindReplacement, bindTask1PumpCall, admitHook, entryPublications, linkedCallPublication, originalBody)
 import PlaybackContract (PlaybackEntry (..), SourceSha256 (..), playbackContract, jpegEntries)
 import Numeric (showHex)
 import System.Exit (exitFailure)
+import qualified RamPushLayout as Layout
 
 -- | (address, word, may it be displaced?)
 cases :: [(Word32, Word32, Bool)]
@@ -40,6 +41,32 @@ main = do
     (entryPublications 0x1000 0xe1a04000 0xe1a05001 0xc40100
       == ((0x1004, 0xe1a05001, 0xc40100), (0x1000, 0xe1a04000, 0xe51ff004)))
   check "Observe excludes no original body" (originalBody Observe == Nothing)
+  check "Task1 pump call binds only its exact call, handler and adjacent stock word"
+    (bindTask1PumpCall Layout.experimentTask1PumpCallSite "dispatch_task_endpoint_observe"
+      Layout.experimentTask1PumpCallOldWord Layout.experimentTask1PumpCallNextWord == Right ObserveTask1PumpCall)
+  check "Task1 pump call is live-admitted"
+    (admitHook ObserveOnly ObserveTask1PumpCall == Right ())
+  check "Task1 pump call publishes one checked linked call"
+    (case linkedCallPublication Layout.experimentTask1PumpCallSite Layout.experimentTask1PumpCallOldWord 0x00a82000 of
+      Right (site, old, branch) -> site == Layout.experimentTask1PumpCallSite
+        && old == Layout.experimentTask1PumpCallOldWord
+        && Layout.decodeA32CallTarget site branch == Just 0x00a82000
+      Left _ -> False)
+  check "Task1 pump call excludes no stock body" (originalBody ObserveTask1PumpCall == Nothing)
+  mapM_ (check "invalid Task1 pump call identity was accepted" . refused)
+    [ bindTask1PumpCall (Layout.experimentTask1PumpCallSite + 4) "dispatch_task_endpoint_observe"
+        Layout.experimentTask1PumpCallOldWord Layout.experimentTask1PumpCallNextWord
+    , bindTask1PumpCall Layout.experimentTask1PumpCallSite "other_handler"
+        Layout.experimentTask1PumpCallOldWord Layout.experimentTask1PumpCallNextWord
+    , bindTask1PumpCall Layout.experimentTask1PumpCallSite "dispatch_task_endpoint_observe"
+        (Layout.experimentTask1PumpCallOldWord + 1) Layout.experimentTask1PumpCallNextWord
+    , bindTask1PumpCall Layout.experimentTask1PumpCallSite "dispatch_task_endpoint_observe"
+        Layout.experimentTask1PumpCallOldWord (Layout.experimentTask1PumpCallNextWord + 1)
+    ]
+  check "linked call refuses misalignment"
+    (refused (linkedCallPublication Layout.experimentTask1PumpCallSite Layout.experimentTask1PumpCallOldWord 0x00a82002))
+  check "linked call refuses an out-of-range target"
+    (refused (linkedCallPublication 0x04000000 Layout.experimentTask1PumpCallOldWord 0x01000000))
   check "source replacement binds the exact supported contract"
     (source 0x0120b40c "xm1_playback_source_entry" 0x0120b40c 0x0120b778 sourceHash == Right (ReplaceEntry PlaybackSource))
   check "mode replacement binds the exact supported contract"

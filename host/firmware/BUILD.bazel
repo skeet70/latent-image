@@ -2475,6 +2475,7 @@ haskell_binary(
         ":bank-allowlist",
         ":ram-push-toolchain",
         ":playback-contract",
+        ":ram-push-layout",
         "//host:aeson",
         "//host:base",
         "//host:bytestring",
@@ -2498,6 +2499,7 @@ haskell_test(
     deps = [
         ":bank-allowlist",
         ":playback-contract",
+        ":ram-push-layout",
         "//host:base",
     ],
 )

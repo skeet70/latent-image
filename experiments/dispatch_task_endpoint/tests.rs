@@ -149,6 +149,7 @@ fn refuses_inconsistent_roots_context_nodes_descriptors_and_stack_without_query(
         (&[(0x0096_bd20, 0x400d_daa0)], Refusal::Root),
         (&[(0x4004_dc4c, 0xdead_badc)], Refusal::Root),
         (&[(0x4005_4760, 0x4005_ff44)], Refusal::Node),
+        (&[(0x4005_4760, 0x4005_ff10)], Refusal::Node),
         (&[(0x4005_ff2c, 2)], Refusal::Domain),
         (&[(0x4005_ff14, 0xdead_badc)], Refusal::Descriptor),
         (&[(0x4005_becc, 2)], Refusal::Descriptor),
@@ -161,10 +162,10 @@ fn refuses_inconsistent_roots_context_nodes_descriptors_and_stack_without_query(
         assert_eq!(count, 0);
         let Finding::Refused(reason, call, sample, prediction) = decoded(&record) else { panic!("expected refusal {expected:?}"); };
         assert_eq!((reason, call), (expected, DISPATCH));
+        assert_eq!(prediction, TaskResult(0));
         if expected == Refusal::Node {
-            assert_eq!(sample.raw(Field::Node), Some(0x4005_ff44));
+            assert_eq!(sample.raw(Field::Node), Some(replacements[0].1));
             assert_eq!(sample.raw(Field::Backlink), None);
-            assert_eq!(prediction, TaskResult(2));
         }
     }
     let (record, count) = with_stock(|stock| stock.move_during_capture = true);
@@ -243,6 +244,11 @@ fn refuses_correctly_sealed_impossible_shapes() {
     let mut prediction = Record::empty(TOKEN);
     unsafe { Record::prefix(&raw mut prediction, TOKEN, &prefix, Some(Refusal::Prediction)) };
     assert_eq!(decode(&prediction.encode(), TOKEN), Err(InvalidRecord::InvalidPrefix));
+    let mismatched = Prefix { prediction: TaskResult(7), ..prefix };
+    let mut refusal = Record::empty(TOKEN);
+    unsafe { Record::prefix(&raw mut refusal, TOKEN, &mismatched, Some(Refusal::Prediction)) };
+    assert!(matches!(decoded(&refusal), Finding::Refused(Refusal::Prediction, _, _, TaskResult(7))));
+    let prefix = Prefix { dispatch: DISPATCH, sample: stock.expected_before(), prediction: TaskResult(1) };
 
     let mut completion = Record::empty(TOKEN);
     let prefix_seal = unsafe { Record::prefix(&raw mut completion, TOKEN, &prefix, None) };

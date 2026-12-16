@@ -6,7 +6,7 @@
 module Main where
 
 import A32 (decode)
-import ExperimentHook (positionIndependent, HookMode (..), HookAdmission (..), bindReplacement, admitHook, entryPublications, originalBody)
+import ExperimentHook (positionIndependent, HookMode (..), HookAdmission (..), bindReplacement, bindTask1PumpCall, admitHook, entryPublications, linkedCallPublication, originalBody)
 import PlaybackContract (SourceSha256 (..), playbackContract)
 import ArmElf (Elf (..), Section (..), Symbol (..), SymbolKind (..), parseElf)
 import Control.Monad (filterM, forM, forM_, unless, when)
@@ -26,6 +26,7 @@ import System.Posix.Files (setFileMode)
 import qualified FujiAF.Host as H
 import FujiAF.JSON (encodeCanonical)
 import RamPushToolchain
+import qualified RamPushLayout as Layout
 
 -- | Allocation layout; transport/FujiAF/RamPush.hs `experimentPayload` holds the same numbers.
 allocationBytes, codeWindowBytes :: Word32
@@ -53,21 +54,28 @@ main = do
     ["--abi", experiment, id4, id5, plain] -> do
       images <- loadImages id4 id5 plain
       hooks <- readHooks admission experiment images
-      let count = length hooks
-      putStrLn (unwords (map show [2 * count, count, count, 7]))
+      let (count, setup, activation, abi) = publicationShape hooks
+      putStrLn (unwords (map show [count, setup, activation, abi]))
     ["--trampolines", experiment, id4, id5, plain, output] -> do
       images <- loadImages id4 id5 plain
       hooks <- readHooks admission experiment images
-      refuseBranchesIntoSecondWord images hooks
+      refuseBranchesIntoSecondWord images [hook | hook <- hooks, hookMode hook /= ObserveTask1PumpCall]
       B.writeFile output (C.pack (trampolineSource hooks))
       putStrLn ("experiment: " ++ show (length hooks) ++ " hooks")
     [baseText, linked, out, experiment, id4, id5, plain] -> do
       base <- parseHex "base" baseText
       images <- loadImages id4 id5 plain
       hooks <- readHooks admission experiment images
-      refuseBranchesIntoSecondWord images hooks
+      refuseBranchesIntoSecondWord images [hook | hook <- hooks, hookMode hook /= ObserveTask1PumpCall]
       build base linked out experiment hooks
     _ -> H.failH "usage: build-experiment-ram --abi EXPERIMENT ID4 ID5 PLAIN | --trampolines EXPERIMENT ID4 ID5 PLAIN OUT.S | BASE LINKED_DIR OUT_DIR EXPERIMENT ID4 ID5 PLAIN"
+
+publicationShape :: [Hook] -> (Int, Int, Int, Int)
+publicationShape [hook] | hookMode hook == ObserveTask1PumpCall =
+  (1, 0, 1, fromIntegral Layout.experimentTask1PumpCallAbiVersion)
+publicationShape hooks = (2 * count, count, count, 7)
+ where
+  count = length hooks
 
 parseHex :: String -> String -> IO Word32
 parseHex label text = case text of
@@ -115,6 +123,8 @@ readHooks admission experiment images = do
     mode <- case H.get entry "mode" of
       Null -> pure Observe
       String "observe" -> pure Observe
+      String "observe_task1_pump_call" ->
+        either H.failH pure (bindTask1PumpCall site handler first second)
       String "replace_entry" -> do
         let source = H.get entry "source"
         sourceEntry <- text source "entry" >>= parseHex "ReplaceEntry source entry"
@@ -129,7 +139,7 @@ readHooks admission experiment images = do
         actual <- SourceSha256 <$> H.sha256 bytes
         H.ensure (actual == sourceHash) ("hook at " ++ hex site ++ ": ReplaceEntry source bytes differ from their pinned sha256")
         pure replacement
-      _ -> H.failH "hooks.json: mode must be observe or replace_entry"
+      _ -> H.failH "hooks.json: mode must be observe, observe_task1_pump_call or replace_entry"
     either H.failH pure (admitHook admission mode)
     when (mode == Observe) $
       forM_ [(site, first), (site + 4, second)] $ \(address, word) ->
@@ -138,7 +148,10 @@ readHooks admission experiment images = do
             ++ " reads or writes the PC or branches, so it cannot run displaced in the trampoline; hook a different address")
     pure (Hook index site handler first second mode)
   let sites = sort (map hookSite hooks)
+      task1Calls = [hook | hook <- hooks, hookMode hook == ObserveTask1PumpCall]
   H.ensure (and (zipWith (\a b -> b >= a + 8) sites (drop 1 sites))) "hooks.json: hooked words overlap; hook sites must be at least 8 bytes apart"
+  H.ensure (null task1Calls || length hooks == 1)
+    "observe_task1_pump_call is an exact one-hook experiment identity"
   pure hooks
  where
   text value key = case H.get value key of
@@ -148,6 +161,7 @@ readHooks admission experiment images = do
 -- | Refuses a hook whose second word is a stock B or BL target: after setup
 -- that word holds the trampoline address.
 refuseBranchesIntoSecondWord :: [Image] -> [Hook] -> IO ()
+refuseBranchesIntoSecondWord _ [] = pure ()
 refuseBranchesIntoSecondWord images hooks =
   case [ (address, target)
        | image <- images, offset <- [0, 4 .. B.length (imageBytes image) - 4]
@@ -164,22 +178,29 @@ refuseBranchesIntoSecondWord images hooks =
   signExtend24 value = if value .&. 0x800000 /= 0 then value .|. 0xff000000 else value
   wordAt bytes offset = foldr (\k acc -> acc `shiftL` 8 .|. fromIntegral (B.index bytes (offset + k))) 0 [0 .. 3]
 
--- | One trampoline per hook: save the caller's registers and flags, call the
--- handler with a pointer to the saved r0-r12 and lr, restore, run the two
--- displaced instructions and continue at the site's third word.
+observes :: HookMode -> Bool
+observes (ReplaceEntry _) = False
+observes _ = True
+
+-- | The saved frame exposes r0-r12 and lr. A call retarget tail-transfers to the untouched callee.
 trampolineSource :: [Hook] -> String
 trampolineSource hooks = unlines $
   [ "@ Generated by build-experiment-ram from hooks.json.", ".syntax unified", ".arm", ".section .text.experiment_trampolines,\"ax\",%progbits" ]
-  ++ concatMap trampoline [hook | hook <- hooks, hookMode hook == Observe]
+  ++ concatMap trampoline [hook | hook <- hooks, observes (hookMode hook)]
  where
   trampoline hook =
     [ ".global " ++ name hook, ".type " ++ name hook ++ ",%function", ".balign 4", name hook ++ ":"
     , "    push {r0-r12, lr}", "    mrs r12, cpsr", "    push {r12, lr}", "    add r0, sp, #8"
     , "    bl " ++ hookHandler hook
     , "    pop {r12, lr}", "    msr cpsr_f, r12", "    pop {r0-r12, lr}"
-    , "    .word " ++ hex (hookFirst hook), "    .word " ++ hex (hookSecond hook)
-    , "    ldr pc, [pc, #-4]", "    .word " ++ hex (hookSite hook + 8)
-    , ".size " ++ name hook ++ ", .-" ++ name hook ]
+    ] ++ continuation hook ++ [".size " ++ name hook ++ ", .-" ++ name hook]
+  continuation hook = case hookMode hook of
+    Observe ->
+      [ "    .word " ++ hex (hookFirst hook), "    .word " ++ hex (hookSecond hook)
+      , "    ldr pc, [pc, #-4]", "    .word " ++ hex (hookSite hook + 8) ]
+    ObserveTask1PumpCall ->
+      [ "    ldr pc, [pc, #-4]", "    .word " ++ hex Layout.experimentTask1PumpTarget ]
+    ReplaceEntry _ -> []
   name hook = "__experiment_hook_" ++ show (hookIndex hook)
 
 build :: Word32 -> FilePath -> FilePath -> FilePath -> [Hook] -> IO ()
@@ -208,21 +229,38 @@ build base linked out experiment hooks = do
     ("experiment code and data take " ++ show (codeEnd - base) ++ " bytes; the limit is " ++ show codeWindowBytes)
   H.ensure (installer == (base + codeWindowBytes + 31) .&. 0xffffffe0) "installer start differs from the experiment layout"
   H.ensure (installerEnd <= base + allocationBytes) "installer runs past the allocation"
-  H.ensure (table >= installer && tableEnd >= table && toInteger tableEnd - toInteger table == 32 * toInteger (length hooks)
+  let (publicationCount, _, _, _) = publicationShape hooks
+  H.ensure (table >= installer && tableEnd >= table && toInteger tableEnd - toInteger table == 16 * toInteger publicationCount
     && tableEnd <= installerEnd) "publication table size differs from the actual hook vector"
-  H.ensure (install - installer == 0x600) "installer entry offset differs from the shared installer layout"
+  let task1Call = any ((== ObserveTask1PumpCall) . hookMode) hooks
+  if task1Call then
+    H.ensure ((install, rollback, status) == Layout.experimentTask1PumpEntries installer
+      && table == installer + Layout.experimentTask1PumpTableOffset && table .&. 7 == 0
+      && installerEnd == installer + Layout.experimentTask1PumpInstallerExtent)
+      "Task1 pump call installer entries, extent or table differ from the ABI 8 layout"
+  else H.ensure (install - installer == 0x600) "installer entry offset differs from the shared installer layout"
+  let trampoline hook = do
+        target <- symbol ("__experiment_hook_" ++ show (hookIndex hook))
+        H.ensure (base <= target && target < base + codeWindowBytes) "trampoline escapes the code window"
+        pure target
   trampolines <- forM hooks $ \hook -> case hookMode hook of
-    Observe -> do
-      target <- symbol ("__experiment_hook_" ++ show (hookIndex hook))
-      H.ensure (base <= target && target < base + codeWindowBytes) "trampoline escapes the code window"
-      pure target
+    Observe -> trampoline hook
+    ObserveTask1PumpCall -> trampoline hook
     ReplaceEntry _ -> symbol (hookHandler hook)
   forM_ hooks $ \hook -> case [s | s <- elfSymbols elf, symbolName s == hookHandler hook] of
     [s] | symbolKind s == FunctionSymbol, base <= symbolValue s, symbolValue s < codeEnd
-        , hookMode hook == Observe || symbolValue s .&. 3 == 0
-        , symbolValue s `notElem` [target | (observed, target) <- zip hooks trampolines, hookMode observed == Observe] -> pure ()
+        , observes (hookMode hook) || symbolValue s .&. 3 == 0
+        , symbolValue s `notElem` [target | (observed, target) <- zip hooks trampolines, observes (hookMode observed)] -> pure ()
     _ -> H.failH ("hook at " ++ hex (hookSite hook) ++ ": handler " ++ hookHandler hook ++ " must be an aligned A32 function in the experiment's own code")
-  let (setups, activations) = unzip [entryPublications (hookSite hook) (hookFirst hook) (hookSecond hook) target | (hook, target) <- zip hooks trampolines]
+  groups <- forM (zip hooks trampolines) $ \(hook, target) -> case hookMode hook of
+    ObserveTask1PumpCall -> do
+      H.ensure (target == base) "Task1 pump call wrapper must start at the allocation base"
+      activation <- either H.failH pure (linkedCallPublication (hookSite hook) (hookFirst hook) target)
+      pure ([], [activation])
+    _ -> let (setup, activation) = entryPublications (hookSite hook) (hookFirst hook) (hookSecond hook) target
+         in pure ([setup], [activation])
+  let setups = concatMap fst groups
+      activations = concatMap snd groups
       publications = [(a, old, new, 0 :: Int) | (a, old, new) <- setups] ++ [(a, old, new, 1) | (a, old, new) <- activations]
   H.ensure (length (nub [a | (a, _, _, _) <- publications]) == length publications) "publication addresses must be distinct"
   forM_ publications $ \(address, _, _, _) ->
@@ -256,7 +294,11 @@ build base linked out experiment hooks = do
         , ("source_identity", H.obj (identities ++ [("ram-push-toolchain", H.s ramPushToolchainDigest)]))
         , ("base", H.s (hex base)), ("size", H.n (toInteger allocationBytes))
         , ("runtime_sha256", H.s runtimeHash), ("entry", entries)
-        , ("experiment_layout", H.obj [("table_offset", H.s (hex (table - base))), ("installer_end_offset", H.s (hex (installerEnd - base)))])
+        , ("experiment_layout", H.obj
+            ([ ("table_offset", H.s (hex (table - base)))
+             , ("installer_end_offset", H.s (hex (installerEnd - base)))
+             ] ++ [("identity", H.s Layout.experimentTask1PumpCallIdentity)
+                  | task1Call]))
         , ("publications", H.arr
             [ H.obj [("index", H.n index), ("phase", H.s (if phase == 0 then "setup" else "activation")), ("address", H.s (hex address)), ("old", H.s (hex old)), ("new", H.s (hex new)), ("core", H.s "unknown")]
             | (index, (address, old, new, phase)) <- zip [0 :: Integer ..] publications ]) ]
@@ -279,6 +321,10 @@ build base linked out experiment hooks = do
 
 replacementMetadata :: HookMode -> [(String, Value)]
 replacementMetadata Observe = []
+replacementMetadata ObserveTask1PumpCall =
+  [ ("mode", H.s "observe_task1_pump_call")
+  , ("original_target", H.s (hex Layout.experimentTask1PumpTarget))
+  ]
 replacementMetadata mode@(ReplaceEntry entry) =
   let (start, end, SourceSha256 digest, _) = playbackContract entry
       body = case originalBody mode of
@@ -291,7 +337,8 @@ replacementMetadata mode@(ReplaceEntry entry) =
 builderSources :: [FilePath]
 builderSources =
   [ "menu/ram_push_installer.c", "menu/ram_push_abi.h", "experiments/sdk/experiment.ld", "experiments/sdk/experiment.h"
-  , "host/firmware/build-experiment-ram.sh", "host/firmware/BuildExperimentRam.hs" ]
+  , "host/firmware/build-experiment-ram.sh", "host/firmware/BuildExperimentRam.hs"
+  , "host/firmware/ExperimentHook.hs", "host/firmware/RamPushLayout.hs" ]
 
 word32 :: Word32 -> B.ByteString
 word32 value = B.pack [fromIntegral (value `div` (256 ^ k)) | k <- [0 .. 3 :: Int]]

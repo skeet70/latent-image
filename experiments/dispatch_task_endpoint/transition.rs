@@ -1,11 +1,14 @@
-use core::sync::atomic::{AtomicU32, Ordering};
-use crate::record::{Attempt, Completion, Dispatch, Field, Outcome, Prefix, Record, Refusal, Sample, TaskResult};
+use core::sync::atomic::AtomicU32;
+#[cfg(test)]
+use core::sync::atomic::Ordering;
+use crate::record::{Attempt, Completion, Dispatch, Outcome, Prefix, Record, Refusal, Sample, TaskResult};
+use xm1_rtos_own_first::Task;
 
 pub trait QueryContext {
     #[cfg(test)]
     fn eligible_writer(&mut self) -> bool;
-    fn capture(&mut self, sample: &mut Sample) -> Result<(), Refusal>;
-    fn predict(&self, node: u32) -> TaskResult;
+    fn capture(&mut self, sample: &mut Sample) -> Result<Task, Refusal>;
+    fn predict(&self, node: Task) -> TaskResult;
     fn query(&mut self) -> TaskResult;
     fn tick(&self) -> u32;
 }
@@ -26,11 +29,13 @@ impl Claim {
 }
 pub unsafe fn observe_claimed<M: QueryContext>(machine: &mut M, record: *mut Record, attempt: Attempt, dispatch: Dispatch) {
     let mut prefix = Prefix { dispatch, sample: Sample::EMPTY, prediction: TaskResult(0) };
-    let admitted = machine.capture(&mut prefix.sample);
-    if let Some(node) = prefix.sample.raw(Field::Node) {
-        prefix.prediction = machine.predict(node);
-    }
-    let refusal = admitted.err().or_else(|| (prefix.prediction.0 != 1).then_some(Refusal::Prediction));
+    let refusal = match machine.capture(&mut prefix.sample) {
+        Ok(node) => {
+            prefix.prediction = machine.predict(node);
+            (prefix.prediction != TaskResult(1)).then_some(Refusal::Prediction)
+        }
+        Err(reason) => Some(reason),
+    };
     let prefix_seal = unsafe { Record::prefix(record, attempt, &prefix, refusal) };
     if refusal.is_some() { return; }
     let result = machine.query();

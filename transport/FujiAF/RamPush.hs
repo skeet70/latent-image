@@ -422,13 +422,31 @@ payloadWithVariant variant size = do
 payloadWithPublications :: Maybe Layout.BankVariant -> Int -> [Publication] -> IO Payload
 payloadWithPublications variant size publications = do
   payload <- payloadWithVariant variant size
-  if payloadKind payload /= Experiment then pure payload else do
-    let count = length publications
-        hooks = count `div` 2
-    require (even count && count * 16 <= size - 0x5000) "experiment publication vector exceeds its installer allocation"
-    require (map publicationPhase publications == replicate hooks Setup ++ replicate hooks Activation)
-      "experiment publications must contain one setup and one activation per hook"
-    pure payload { payloadSetupCount = hooks, payloadActivationCount = hooks }
+  if payloadKind payload /= Experiment then pure payload else
+    case publications of
+      [publication] | task1PumpCallPublication publication ->
+        pure payload
+          { payloadAbiVersion = Layout.experimentTask1PumpCallAbiVersion
+          , payloadSetupCount = 0
+          , payloadActivationCount = 1
+          }
+      _ -> do
+        let count = length publications
+            hooks = count `div` 2
+        require (even count && count * 16 <= size - 0x5000) "experiment publication vector exceeds its installer allocation"
+        require (map publicationPhase publications == replicate hooks Setup ++ replicate hooks Activation)
+          "experiment publications must contain one setup and one activation per hook"
+        pure payload { payloadSetupCount = hooks, payloadActivationCount = hooks }
+
+task1PumpCallPublication :: Publication -> Bool
+task1PumpCallPublication publication =
+  publicationIndex publication == 0
+    && publicationPhase publication == Activation
+    && publicationCore publication == UnknownCore
+    && publicationAddress publication == Address Layout.experimentTask1PumpCallSite
+    && publicationOld publication == WordValue Layout.experimentTask1PumpCallOldWord
+    && Layout.decodeA32CallTarget Layout.experimentTask1PumpCallSite
+      (unWordValue (publicationNew publication)) /= Nothing
 
 payloadForManifest :: RamPushManifest -> IO Payload
 payloadForManifest manifest =
@@ -480,12 +498,20 @@ payloadPublicationCount payload = payloadSetupCount payload + payloadActivationC
 -- | Entry offsets for each payload's count-specialized installer.
 payloadEntries :: Payload -> Address -> RamPushEntries
 payloadEntries payload (Address base) =
-  let install = payloadInstallerStart payload base + 0x600
+  let installer = payloadInstallerStart payload base
+      install = installer + 0x600
       (rollbackOffset, statusOffset) = case payloadKind payload of
         AfRing -> (0x234, 0x260)
         UsbToggle -> (0x23c, 0x268)
         _ -> (0x238, 0x264)
-  in RamPushEntries (Address install) (Address (install+rollbackOffset)) (Address (install+statusOffset))
+  in if task1PumpCallPayload payload
+    then let (start, rollback, status) = Layout.experimentTask1PumpEntries installer
+         in RamPushEntries (Address start) (Address rollback) (Address status)
+    else RamPushEntries (Address install) (Address (install+rollbackOffset)) (Address (install+statusOffset))
+
+task1PumpCallPayload :: Payload -> Bool
+task1PumpCallPayload payload = payloadKind payload == Experiment
+  && payloadAbiVersion payload == Layout.experimentTask1PumpCallAbiVersion
 
 configGateIndex, mailboxBytes, reviewedAllocationSize :: Int
 configGateIndex = 0xf7
@@ -629,9 +655,12 @@ validateManifest manifest = do
   require (all (\address -> address .&. 3 == 0) entryAddresses && length (unique entryAddresses) == 3) "manifest entries must be distinct aligned words"
   require (all (\address -> not (inside address base size) && address /= unAddress callbackSlotAddress && not (inside address (unAddress bootstrapAddress) 32)) addresses) "manifest publication overlaps loader-owned RAM"
   when (size == payloadAllocationSize (experimentPayload "")) $ do
-    let installer = payloadInstallerStart (experimentPayload "") base
-    require (unAddress (installEntry entries) == installer + 0x600
-      && all (>= installer) entryAddresses) "experiment entries differ from its linked installer window"
+    payload <- payloadForManifest manifest
+    let installer = payloadInstallerStart payload base
+    require (if task1PumpCallPayload payload
+      then entries == payloadEntries payload (Address base)
+      else unAddress (installEntry entries) == installer + 0x600 && all (>= installer) entryAddresses)
+      "experiment entries differ from its linked installer window"
   pure manifest
   where
     inside :: Word32 -> Word32 -> Int -> Bool
@@ -659,23 +688,42 @@ parseOrdinaryManifest path document runtime value = do
   identity <- parseSourceIdentity (field value "source_identity")
   entries <- parseEntries (field value "entry")
   publications <- parsePayloadPublications payload (field value "publications")
-  validateExperimentLayout payload base runtime entries publications (field value "experiment_layout")
+  boundPayload <- payloadWithPublications variant size publications
+  validateExperimentLayout boundPayload base runtime entries publications (field value "experiment_layout")
   validateManifest (RamPushManifest path (takeDirectory path </> "runtime.bin") (sha256 document) identity (Address base) size digest runtime entries publications variant)
 
 validateExperimentLayout :: Payload -> Word32 -> B.ByteString -> RamPushEntries -> [Publication] -> Value -> IO ()
-validateExperimentLayout _ _ _ _ _ Null = pure ()
+validateExperimentLayout payload _ _ _ _ Null = do
+  require (not (task1PumpCallPayload payload))
+    "Task1 pump call manifest requires its exact experiment_layout identity"
 validateExperimentLayout payload base runtime entries publications layout = do
   require (payloadKind payload == Experiment) "experiment_layout requires an experiment payload"
-  closed layout ["table_offset", "installer_end_offset"]
+  let task1Call = task1PumpCallPayload payload
+  closed layout (["table_offset", "installer_end_offset"] ++ ["identity" | task1Call])
   table <- hex32 (field layout "table_offset")
   end <- hex32 (field layout "installer_end_offset")
   let records = B.pack (concatMap (concatMap word32le . wordsOf) publications)
       tableEnd = toInteger table + toInteger (B.length records)
       installer = payloadInstallerStart payload base
+      alignmentMask = if task1Call then 7 else 3
   require (toInteger base + toInteger end <= 0x100000000
     && toInteger base + toInteger table >= toInteger installer
-    && table .&. 3 == 0 && tableEnd <= toInteger end && toInteger end <= toInteger (B.length runtime))
+    && table .&. alignmentMask == 0 && tableEnd <= toInteger end && toInteger end <= toInteger (B.length runtime))
     "experiment publication table escapes its installer layout"
+  when task1Call $ do
+    identity <- text (field layout "identity") 64
+    require (identity == Layout.experimentTask1PumpCallIdentity)
+      "Task1 pump call experiment_layout identity differs"
+    require (table == installer - base + Layout.experimentTask1PumpTableOffset
+      && end == installer - base + Layout.experimentTask1PumpInstallerExtent)
+      "Task1 pump call publication table or installer extent differs from ABI 8"
+    target <- case publications of
+      [publication] | task1PumpCallPublication publication ->
+        maybe (P.reject "Task1 pump call publication is not an A32 BL") pure
+          (Layout.decodeA32CallTarget Layout.experimentTask1PumpCallSite
+            (unWordValue (publicationNew publication)))
+      _ -> P.reject "Task1 pump call publication vector differs"
+    require (target == base) "Task1 pump call target differs from its linked wrapper base"
   require (all (\entry -> toInteger (unAddress entry) < toInteger base + toInteger table)
     [installEntry entries, rollbackEntry entries, statusEntry entries])
     "experiment entries overlap its publication table or mutable installer state"

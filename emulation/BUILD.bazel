@@ -1453,6 +1453,7 @@ haskell_library(
     deps = [
         ":case-sha256",
         ":emulator-usb",
+        "//host/firmware:ram-push-layout",
         "//host:aeson",
         "//host:base",
         "//host:bytestring",
