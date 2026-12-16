@@ -16,6 +16,8 @@ const READ_REFUSAL_LIMIT: u64 = 70_000_000;
 const SKIP_COUNT: Guest = Guest(0x4310);
 const SKIP_CAPACITY: u32 = 314;
 const NAND_CHANNEL_RESOURCE: u32 = 10;
+const IMAGE5: Guest = Guest(0xbf1a00);
+const IMAGE5_BYTES: usize = 0x4f1e60;
 const IMAGE5_BSS: Guest = Guest(0x01460000);
 const IMAGE5_BSS_BYTES: usize = 0x2bbe40;
 const IMAGE5_CONSUMER: Guest = Guest(0xd985a4);
@@ -44,6 +46,7 @@ struct DeadlinePolicy { scope: String, timeout_ms: u32, counts_per_millisecond: 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct Contract {
     schema: u32, firmware_sha256: Digest, staging_dat_sha256: Digest, candidate_dat_sha256: Digest, candidate_image4_sha256: Digest,
+    candidate_image5_sha256: Digest,
     body_sha256: Digest, symbols_sha256: Digest, body_bytes: u32, body_start: Guest, bss: [Guest; 2],
     entries: Vec<Export>, publications: Vec<Publication>, deadline_policy: DeadlinePolicy,
     drain_scope: String,
@@ -136,6 +139,10 @@ struct ReadRefusal {
 #[derive(Serialize)]
 struct BssPublication { bytes: usize, callback: u64, consumer: Option<u64> }
 
+fn image5_matches(machine: &Machine, expected: &Digest) -> Result<bool, String> {
+    Ok(Digest::of(&memory(machine, IMAGE5.0, IMAGE5_BYTES)?) == *expected)
+}
+
 enum ReadControl { Disabled, AwaitInit(Guest), AwaitReturn(InitReturn), Injected(ReadRefusal) }
 
 impl ReadControl {
@@ -159,6 +166,8 @@ struct Receipt {
     image5_read_refusal: Option<ReadRefusal>,
     #[serde(skip_serializing_if = "Option::is_none")]
     image5_bss: Option<BssPublication>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    image5_committed_sha256: Option<Digest>,
     limits: Vec<String>, passed: bool,
 }
 
@@ -209,7 +218,7 @@ fn drive() -> Result<(), String> {
         (Selection::Image5ReadRefusal, _) => return Err("image5 read refusal requires the normal FujiMod drain policy".into()),
         (Selection::LinkedPolicy, linked) => linked,
     };
-    require(contract.schema == 1 && contract.firmware_sha256.is(SOURCE_UPDATE), "runtime source contract differs")?;
+    require(contract.schema == 2 && contract.firmware_sha256.is(SOURCE_UPDATE), "runtime source contract differs")?;
     require(run_id.sha256.is(RUN_SHA256) && rom_id.sha256.is(ROM_SHA256) && update_id.sha256 == contract.candidate_dat_sha256, "runtime input identity differs")?;
     require(body_id.sha256 == contract.body_sha256 && symbol_id.sha256 == contract.symbols_sha256 && body_bytes.len() == contract.body_bytes as usize, "runtime body identity differs")?;
     require(contract.deadline_policy.formed_once_per_request && contract.deadline_policy.cleanup_budget == 0 && contract.deadline_policy.timeout_ms != 0
@@ -400,6 +409,8 @@ fn drive() -> Result<(), String> {
                 if let Some(kind) = callback_kinds.get(&pc.0).copied() {
                     callbacks.push(Callback { kind, address: pc, argument: regs.r[0], failed: regs.r[1], instructions: machine.instructions() });
                     if role == Role::FujiModSuccess && kind == 0 && regs.r[1] == 0 && bss_publication.is_none() {
+                        require(core == 0 && image5_matches(&machine, &contract.candidate_image5_sha256)?,
+                            "committed image5 differs from the independent decode at success")?;
                         require(memory(&machine, IMAGE5_BSS.0, IMAGE5_BSS_BYTES)?.iter().all(|byte| *byte == 0),
                             "image5 BSS was not zero when success was delivered")?;
                         bss_publication = Some(BssPublication { bytes: IMAGE5_BSS_BYTES, callback: machine.instructions(), consumer: None });
@@ -407,6 +418,8 @@ fn drive() -> Result<(), String> {
                 }
                 if pc == IMAGE5_CONSUMER {
                     let publication = bss_publication.as_mut().ok_or("image5 consumer ran before BSS publication")?;
+                    require(core == 0 && image5_matches(&machine, &contract.candidate_image5_sha256)?,
+                        "committed image5 differs from the independent decode at its first consumer")?;
                     require(memory(&machine, IMAGE5_BSS.0, IMAGE5_BSS_BYTES)?.iter().all(|byte| *byte == 0),
                         "image5 BSS differed at its first observed consumer")?;
                     publication.consumer = Some(machine.instructions());
@@ -513,6 +526,7 @@ fn drive() -> Result<(), String> {
         loading_text_ranges: text_ranges.len(), loading_state_ranges: state_ranges.len(), deadline_calls, instructions: machine.instructions(),
         machine_failure: machine.failure.clone(), trace: trace_id,
         image5_read_refusal: match read_control { ReadControl::Injected(witness) => Some(witness), _ => None },
+        image5_committed_sha256: bss_publication.as_ref().and_then(|record| record.consumer.map(|_| contract.candidate_image5_sha256)),
         image5_bss: bss_publication,
         limits: vec![
             "FujiMod-3d90035d synchronous-copy drain is emulator-only".into(),

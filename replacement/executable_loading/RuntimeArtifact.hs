@@ -133,20 +133,28 @@ main = do
       candidate <- H.readRegular (64 * 1024 * 1024) candidatePath
       parsed <- either H.failH pure (U.parseContainer candidate)
       H.ensure (all U.checkPassed (U.checks parsed ++ U.carriedChecks parsed)) "candidate container checks differ"
-      work <- getEnv "XM1_RUN_WORK"
-      H.withTemporaryAt work "loading-contract-" $ \temporary -> do
-        let record = U.partRecord4 (U.parsedParts parsed)
-            stream = temporary </> "image4-record.bin"
-            decoded = temporary </> "image4.bin"
-        B.writeFile stream (B.map complement (U.serializeRecord record))
-        (timed, status, _, errors) <- H.runBounded 1800000000 1048576 decoder [stream, "0", decoded, show (U.recDecodedSize (U.recHeader record))] B.empty
-        H.ensure (not timed && status == ExitSuccess) ("image4 decode failed: " ++ C.unpack errors)
-        actual <- H.readRegular 0x400000 decoded
-        H.ensure (actual == expected) "candidate image4 differs from canonical source plus exact publications"
       let parts = U.parsedParts parsed
+          record5 = U.partRecord5 parts
+          image5Bytes = 0x4f1e60
       image5 <- case filter ((== 5) . U.segId) (U.partSegments parts) of
         [segment] -> pure segment
         _ -> H.failH "candidate lacks unique image5 segment"
+      H.ensure (U.segLoad image5 == 0xbf1a00 && U.recDecodedSize (U.recHeader record5) == image5Bytes)
+        "candidate image5 decoded extent differs"
+      work <- getEnv "XM1_RUN_WORK"
+      image5Digest <- H.withTemporaryAt work "loading-contract-" $ \temporary -> do
+        let decode label limit record = do
+              let stream = temporary </> (label ++ "-record.bin")
+                  decoded = temporary </> (label ++ ".bin")
+              B.writeFile stream (B.map complement (U.serializeRecord record))
+              (timed, status, _, errors) <- H.runBounded 1800000000 1048576 decoder [stream, "0", decoded, show (U.recDecodedSize (U.recHeader record))] B.empty
+              H.ensure (not timed && status == ExitSuccess) (label ++ " decode failed: " ++ C.unpack errors)
+              H.readRegular limit decoded
+        actual <- decode "image4" 0x400000 (U.partRecord4 parts)
+        H.ensure (actual == expected) "candidate image4 differs from canonical source plus exact publications"
+        actual5 <- decode "image5" (fromIntegral image5Bytes) record5
+        H.ensure (B.length actual5 == fromIntegral image5Bytes) "candidate image5 decode returned a different extent"
+        pure (identity actual5)
       let postStart = toInteger (U.segFlash image5) + toInteger U.recordHeaderBytes + toInteger (B.length (U.recStream (U.partRecord5 parts)))
           offset = toInteger recordFlash - postStart
           recordLength = fromIntegral headerBytes + B.length body
@@ -159,12 +167,13 @@ main = do
         pure (object ["kind" .= show entry, "symbol" .= entryName entry, "veneer" .= entryAddress entry, "address" .= F.symbolAddress value, "bytes" .= F.symbolSize value])
       symbolBytes <- H.readRegular (64 * 1024 * 1024) symbolsPath
       B.writeFile output (encodeCanonical (object
-        [ "schema" .= (1 :: Int)
+        [ "schema" .= (2 :: Int)
         , "composition" .= ("root-fixed-bank" :: String)
         , "firmware_sha256" .= identity source
         , "staging_dat_sha256" .= identity staging
         , "candidate_dat_sha256" .= identity candidate
         , "candidate_image4_sha256" .= identity expected
+        , "candidate_image5_sha256" .= image5Digest
         , "body_sha256" .= identity body
         , "symbols_sha256" .= identity symbolBytes
         , "body_bytes" .= B.length body

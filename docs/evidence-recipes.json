@@ -6972,6 +6972,31 @@
     ]
   },
   {
+    "id": "E-LATER-TASK60-IMAGE5-COMMITTED-VIEW-150",
+    "claim": "The complete 5,185,120-byte decoded image5 in Root matches the independent software decode of the exact staged DAT at the successful load callback (instruction {{callback}}) and first observed image5 entry ({{consumer}}). Its digest is {{image5_sha256}}. All {{bss_bytes}} BSS bytes also read as zero at both boundaries. A crossed expected digest refuses at the callback without accepting the image.",
+    "scope": "X-M1 1.50 FujiMod reset on the staged Root DAT {{candidate_dat}}. The two refusal routes publish no committed-image witness. The host observer and contract changed; guest bytes did not.",
+    "notes": "These are stopped core-0 DRAM views. They do not prove continuous write confinement, alias or cache coherence on hardware, or post-entry lifetime.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/LoadingTerminalStatus/runs/20261216T175658Z-task60-image5-committed-views/result/verdict.json",
+      "private-data/scratch/LoadingTerminalStatus/runs/20261216T175658Z-task60-image5-committed-views/result/fujimod-runtime-contract.json",
+      "private-data/scratch/LoadingTerminalStatus/runs/20261216T175658Z-task60-image5-committed-views/result/fujimod-receipt.json",
+      "private-data/scratch/LoadingTerminalStatus/runs/20261216T175658Z-task60-image5-committed-views/result/wrong-digest.json"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T175658Z-task60-image5-committed-views/result/verdict.json","pointer":["firmware_sha256"]},
+      {"name":"candidate_dat","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T175658Z-task60-image5-committed-views/result/verdict.json","pointer":["candidate_dat"]},
+      {"name":"image5_sha256","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T175658Z-task60-image5-committed-views/result/verdict.json","pointer":["image5_sha256"]},
+      {"name":"bss_bytes","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T175658Z-task60-image5-committed-views/result/verdict.json","pointer":["bss","bytes"],"expected":2866752},
+      {"name":"callback","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T175658Z-task60-image5-committed-views/result/verdict.json","pointer":["bss","callback"]},
+      {"name":"consumer","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T175658Z-task60-image5-committed-views/result/verdict.json","pointer":["bss","consumer"]},
+      {"name":"success","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T175658Z-task60-image5-committed-views/result/verdict.json","pointer":["success"],"expected":true},
+      {"name":"retention","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T175658Z-task60-image5-committed-views/result/verdict.json","pointer":["retention"],"expected":true},
+      {"name":"read_refusal","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T175658Z-task60-image5-committed-views/result/verdict.json","pointer":["read_refusal"],"expected":true},
+      {"name":"wrong_digest","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T175658Z-task60-image5-committed-views/result/wrong-digest.json","pointer":["error"],"expected":"committed image5 differs from the independent decode at success"}
+    ]
+  },
+  {
     "id": "E-ROOT-TASK60-FIXED-HEADROOM-150",
     "claim": "Replacing three exclusive Task60 NAND owners with one increases Root's linked headroom from {{original_headroom}} to {{shared_headroom}} bytes. Halfword Task43 count arrays bring it to {{compact_headroom}} bytes in the default link and {{control_headroom}} bytes in the false-drain link. The reservation does not move.",
     "scope": "X-M1 1.50 Root links with the contiguous fixed extent. The shared-owner links pass the natural loading, false-drain and read-refusal FujiMod cases. The halfword links are measured separately, with the default checked by exact ELF and count admission.",
