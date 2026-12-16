@@ -475,6 +475,7 @@ data PlacementError
   | ExtentImageMismatch Word32 Int
   | FillDiffers Word32
   | OwnedArrayMissing String
+  | OwnedArrayLayout String
   | TableLengthMismatch String Int Word32 Word32
   | SafetyMarkerInvalid
   | ElfRejected String
@@ -787,7 +788,13 @@ admit union elfBytes bin symbolsBytes disasm sectionsBytes = do
         (const (Left (OwnedArrayMissing (ownedArraySymbol array))))
         Right
         (F.lookupSymbol symbols (ownedArraySymbol array))
-      pure (array, F.symbolAddress symbol, F.symbolSize symbol)
+      let address = F.symbolAddress symbol
+          bytes = F.symbolSize symbol
+          expectedBytes = 2 * (if array == OwnedRowMap then 61 else fromIntegral (length machineLengths))
+      require (bytes == expectedBytes && address `mod` 2 == 0
+        && extentContains fixedExtent address && toInteger address + toInteger bytes <= toInteger (extentHigh fixedExtent))
+        (OwnedArrayLayout (ownedArraySymbol array))
+      pure (array, address, bytes)
   let admitted = Admitted elfBytes bin symbolsBytes disasm sectionsBytes sections symbols ownedArrays
       published = filter publishedSection sections
       inPublished address = any (\section -> sectionLow section <= address
@@ -814,6 +821,16 @@ admit union elfBytes bin symbolsBytes disasm sectionsBytes = do
                            (ELF.sectionAllocated section) (ELF.sectionWritable section) (ELF.sectionType section == 8)
                        | section <- ELF.elfSections elf, ELF.sectionType section `elem` [1, 8] ])
     SectionsDifferFromElf
+  forM_ ownedArrays $ \(array, address, bytes) -> do
+    let name = ownedArraySymbol array
+        linked = [(ELF.symbolValue symbol, ELF.symbolSize symbol) | symbol <- ELF.elfSymbols elf,
+                   ELF.symbolName symbol == name, ELF.symbolSection symbol /= ELF.Undefined]
+        covered section = sectionAllocated section && not (sectionWritable section) && not (sectionNoBits section)
+          && sectionLow section <= address
+          && toInteger address + toInteger bytes <= toInteger (sectionLow section) + toInteger (sectionBytes section)
+    require (linked == [(address, bytes)] && any covered sections
+      && address >= binBase admitted && toInteger (address - binBase admitted) + toInteger bytes <= toInteger (B.length bin))
+      (OwnedArrayLayout name)
   forM_ published $ \section -> do
     let low = sectionLow section
     require (low `mod` 4 == 0 && sectionBytes section `mod` 4 == 0) (SectionOutside (sectionName section) low (sectionBytes section))
@@ -842,18 +859,14 @@ admit union elfBytes bin symbolsBytes disasm sectionsBytes = do
     _ -> Left SafetyMarkerInvalid
   require (F.symbolSize marker == 4 && wordAt admitted (F.symbolAddress marker) == 1) SafetyMarkerInvalid
   forM_ (zip [0 :: Int ..] machineLengths) $ \(index, lengths) -> do
-    let wordOf array =
-          case [address | (other, address, _) <- ownedArrays, other == array] of
-            (address : _) -> wordAt admitted (address + 4 * fromIntegral index)
-            [] -> 0
-    require (wordOf OwnedCellCounts == machineCellCount lengths)
-      (TableLengthMismatch "SACLAC_CELL_COUNTS" index (machineCellCount lengths) (wordOf OwnedCellCounts))
-    require (wordOf OwnedActionCounts == machineActionWords lengths)
-      (TableLengthMismatch "SACLAC_ACTION_COUNTS" index (machineActionWords lengths) (wordOf OwnedActionCounts))
-    require (wordOf OwnedSecondCounts == machineSecondWords lengths)
-      (TableLengthMismatch "SACLAC_SECOND_COUNTS" index (machineSecondWords lengths) (wordOf OwnedSecondCounts))
-    require (wordOf OwnedRowCounts == machineRowCount lengths)
-      (TableLengthMismatch "SACLAC_ROW_COUNTS" index (machineRowCount lengths) (wordOf OwnedRowCounts))
+    forM_ [(OwnedCellCounts, machineCellCount lengths), (OwnedActionCounts, machineActionWords lengths),
+           (OwnedSecondCounts, machineSecondWords lengths), (OwnedRowCounts, machineRowCount lengths)] $ \(array, expected) -> do
+      let name = ownedArraySymbol array
+      base <- case [address | (other, address, _) <- ownedArrays, other == array] of
+        [address] -> Right (fromIntegral (address - binBase admitted))
+        _ -> Left (OwnedArrayMissing name)
+      let actual = fromIntegral (U.word16At bin (base + 2 * index))
+      require (actual == expected) (TableLengthMismatch name index expected actual)
   checkTaskStackContract admitted
   checkReferences (loaderEntryAddresses union) elfBytes admitted
   checkControl (loaderEntryAddresses union) admitted instructions dataWords

@@ -12,6 +12,7 @@ import Data.Word (Word32)
 import qualified FujiAF.FirstStage as F
 import qualified FujiAF.Host as H
 import qualified FujiAF.UpdateContainer as U
+import Numeric (showHex)
 import qualified Replacement.RtosPlatform.Aggregate as Agg
 import Replacement.Saclac.Artifact hiding (admit)
 import qualified Replacement.Saclac.Artifact as Artifact
@@ -109,8 +110,11 @@ main = do
       refused "published entry branch into retained stock" (PublishedWordInvalid open (branch open 0x724b68))
         (admit (patch base bin open (branch open 0x724b68)) symbols disasm sections)
       counts <- F.symbolAddress <$> symbol symbols "SACLAC_CELL_COUNTS"
+      let offset = fromIntegral (counts - base)
       refused "retained table extent mismatch" (TableLengthMismatch "SACLAC_CELL_COUNTS" 0 528 529)
-        (admit (patch base bin counts 529) symbols disasm sections)
+        (admit (B.take offset bin <> U.putWord16 529 <> B.drop (offset + 2) bin) symbols disasm sections)
+      refused "stale four-byte count metadata" (OwnedArrayLayout "SACLAC_CELL_COUNTS")
+        (admit bin (replaceSymbol symbols "SACLAC_CELL_COUNTS" (C.pack (showHex counts " 00000094 R SACLAC_CELL_COUNTS"))) disasm sections)
       marker <- F.symbolAddress <$> symbol symbols "XM1_REQUIRES_LENS_SAFETY_CONTRACT"
       refused "missing lens safety flag" SafetyMarkerInvalid
         (admit (patch base bin marker 0) symbols disasm sections)

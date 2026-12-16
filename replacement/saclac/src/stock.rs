@@ -184,7 +184,7 @@ fn call3(word: u32, a: u32, b: u32, c: u32) -> i32 {
     entry(a, b, c)
 }
 
-fn entry(values: &[u32; 37], machine: Machine) -> u32 {
+fn entry(values: &[u16; 37], machine: Machine) -> u16 {
     values.get(machine.index() as usize).copied().unwrap_or(0)
 }
 
@@ -200,7 +200,7 @@ pub static SACLAC_ROW_MAP: [u16; 61] = [
 /// Each machine's row count, from its cell table's bytes and state count.
 #[no_mangle]
 #[used]
-pub static SACLAC_ROW_COUNTS: [u32; 37] = [
+pub static SACLAC_ROW_COUNTS: [u16; 37] = [
     48, 20, 9, 15, 5, 4, 8, 7, 28, 12, 6, 21, 51, 20, 6, 4, 7, 28, 8, 7, 3, 4, 13, 9, 8, 2, 52,
     9, 14, 6, 6, 6, 8, 4, 9, 6, 5,
 ];
@@ -208,7 +208,7 @@ pub static SACLAC_ROW_COUNTS: [u32; 37] = [
 /// Each machine's cell count, from its cell table's bytes.
 #[no_mangle]
 #[used]
-pub static SACLAC_CELL_COUNTS: [u32; 37] = [
+pub static SACLAC_CELL_COUNTS: [u16; 37] = [
     528, 280, 54, 150, 15, 24, 24, 63, 84, 72, 42, 651, 1275, 120, 24, 16, 21, 504, 48, 49, 9, 8,
     104, 180, 40, 8, 676, 99, 252, 24, 24, 66, 56, 28, 144, 12, 20,
 ];
@@ -216,7 +216,7 @@ pub static SACLAC_CELL_COUNTS: [u32; 37] = [
 /// Each machine's action-table word count, from its table's bytes.
 #[no_mangle]
 #[used]
-pub static SACLAC_ACTION_COUNTS: [u32; 37] = [
+pub static SACLAC_ACTION_COUNTS: [u16; 37] = [
     46, 26, 13, 35, 8, 12, 11, 15, 45, 24, 12, 57, 95, 25, 13, 9, 14, 49, 17, 13, 8, 7, 33, 43,
     16, 8, 55, 24, 33, 13, 13, 14, 19, 16, 27, 11, 8,
 ];
@@ -224,7 +224,7 @@ pub static SACLAC_ACTION_COUNTS: [u32; 37] = [
 /// Each machine's second-table word count, from its table's bytes.
 #[no_mangle]
 #[used]
-pub static SACLAC_SECOND_COUNTS: [u32; 37] = [
+pub static SACLAC_SECOND_COUNTS: [u16; 37] = [
     2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
     2, 2, 2, 2, 2, 2, 2,
 ];
@@ -285,10 +285,10 @@ impl Tables for StockTables {
                 base: seconds as *const u32,
             },
             state_count,
-            row_count: entry(&SACLAC_ROW_COUNTS, id) as u16,
-            cell_count: entry(&SACLAC_CELL_COUNTS, id) as u16,
-            action_count: entry(&SACLAC_ACTION_COUNTS, id),
-            second_count: entry(&SACLAC_SECOND_COUNTS, id),
+            row_count: entry(&SACLAC_ROW_COUNTS, id),
+            cell_count: entry(&SACLAC_CELL_COUNTS, id),
+            action_count: u32::from(entry(&SACLAC_ACTION_COUNTS, id)),
+            second_count: u32::from(entry(&SACLAC_SECOND_COUNTS, id)),
         })
     }
 }
