@@ -6922,6 +6922,28 @@
     ]
   },
   {
+    "id": "E-LATER-TASK60-BSS-DEADLINE-150",
+    "claim": "The linked image5 skip route publishes its completion when the accepted fill has completed. With the same read and an uncompleted fill at the original request deadline, NAND state and handle are zero, the command latch is {{pending_latch}}, busy is {{pending_busy}}, and the callback reports failure. The wire result carries the BSS cleanup deadline. No CPU fill substitutes for an accepted request.",
+    "scope": "{{linked_cases}} passed native ARM runtime roles with synthetic RTOS, elapsed clock, fill completion and NAND drain. The Root composition built separately. The two BSS roles exercise skip mode, not an initialized decoder.",
+    "notes": "The missing-completion control advances the synthetic clock after driver release. It does not demonstrate fault reachability, cancellation, physical write quiescence, or bounded retained submission and decoder waits.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/LoadingTerminalStatus/runs/20261216T160045Z-loading-bss-deadline/result/native.json",
+      "private-data/scratch/LoadingTerminalStatus/runs/20261216T160251Z-loading-bss-deadline-verdict/result/verdict.json"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T160251Z-loading-bss-deadline-verdict/result/verdict.json","pointer":["firmware_sha256"],"expected":null},
+      {"name":"linked_cases","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T160251Z-loading-bss-deadline-verdict/result/verdict.json","pointer":["linked_cases"],"expected":6},
+      {"name":"nand_state","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T160251Z-loading-bss-deadline-verdict/result/verdict.json","pointer":["nand_state"],"expected":0},
+      {"name":"released_handle","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T160251Z-loading-bss-deadline-verdict/result/verdict.json","pointer":["released_handle"],"expected":0},
+      {"name":"completed_latch","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T160251Z-loading-bss-deadline-verdict/result/verdict.json","pointer":["completed_latch"],"expected":1},
+      {"name":"pending_latch","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T160251Z-loading-bss-deadline-verdict/result/verdict.json","pointer":["pending_latch"],"expected":0},
+      {"name":"pending_busy","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T160251Z-loading-bss-deadline-verdict/result/verdict.json","pointer":["pending_busy"],"expected":1},
+      {"name":"pending_failure_callback","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T160251Z-loading-bss-deadline-verdict/result/verdict.json","pointer":["pending_failure_callback"],"expected":1},
+      {"name":"pending_protocol","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T160251Z-loading-bss-deadline-verdict/result/verdict.json","pointer":["pending_protocol"],"expected":57856}
+    ]
+  },
+  {
     "id": "E-SECOND-FILTER-SAVE-SCENARIO-ADMISSION-150",
     "claim": "The FujiMod opt-in second-filter-save-software-v1 records every aligned 32-bit zero store to 0xfff30010 from guest PC 0x00689490. All {{tests_passed}} focused strict-bus and receipt tests passed. The default configuration refuses even the exact store; the scenario refuses other addresses, widths, values and PCs, and all reads. The public comparator accepted identical nonempty synthetic sequences (exit {{equal_pair_exit}}) and rejected one extra write as a capture-path difference (exit {{extra_write_exit}}).",
     "scope": "Host-only default-board, strict-bus and synthetic receipt controls on the readback bridge SHA-256 {{bridge_sha256}}. The default run document is opened without any stock guest code; a single synthetic store tests its real MMIO mapping. Stock and owned must issue the same admitted-write sequence. Image content and capture timing are scenario-defined.",
