@@ -202,9 +202,9 @@ The staged evidence copies at `filmsim/patch-02/rev2/` are byte-identical to the
 ## 7. Residuals
 
 **Source-inspected, with static-inference:** the three source questions are answered in sections 7.1-7.3 (E-FILMSIM-Q-SURFACE-150). This establishes rendering dispatch, bracket label-field consumers and RAW processing-family selection, not a visually accepted or installed patch.
-**Unproved visual acceptance:** the selected Q strings must be seen in the complete cell, selected and unselected, without overlap or clipping. The source passes each string's own declared dimensions to the renderer; accepting a string id does not prove that `w=120`, `w=440` or the bracket variant looks right.
+**Emulated visual check (section 7.4):** on FujiMod the revision-2 image draws both new Q glyphs in the complete cell, selected and unselected, without overlap or clipping, and the bracket list draws both new names. A camera look at an installed image is still missing.
 **Static-inference:** the apply wrappers and the query's cell arithmetic are byte-read, but the mode argument's provenance chain (`0x639c14` -> `0x6439ac` -> `0x6438ec` -> `0x6434f8`, mode from `FUN_0063b4c8`) is not executed on a patched image, and whether any other path consults these matrices with a different mode class is unproved; the stock rows' own shape supports columns 4-7 being the classes that matter. The revision-1 claim that properties `0x100`-`0x102` have no availability descriptor is withdrawn: they are entries 98-100 of the list at `0x0079944c`.
-**Rebuild status:** the revision-2 chain is built and its applier, encoder, round-trip, header and container numbers are measured (section 6.1); no camera-side look at a patched image exists.
+**Rebuild status:** the revision-2 chain is built and its applier, encoder, round-trip, header and container numbers are measured (section 6.1); the image has been run in emulation (section 7.4), and no camera-side look at a patched image exists.
 **Inherited:** the runtime-writer absence for the prefix (filmsim-patch-01 section 5.3) and the Q-cell direct-path variant of `FUN_00bf93e0` (E-FILMSIM-Q-SURFACE-150 limits).
 **Static-inference:** an image carrying this patch set and the D3 recipe prefix does not fit the tail; the window forces one combined decision (E-FILMSIM-PATCH-02-150).
 
@@ -233,6 +233,21 @@ The staged evidence copies at `filmsim/patch-02/rev2/` are byte-identical to the
 **Byte-read:** `FUN_012546a8` first maps parameter word 2 (`+8`) `{0,3,5,6,7}` to lower film values `{0,1,3,0xb,0xc}` at `0x01514220`. It then reads word 7 (`+0x1c`): values `{6,7,8,9,10}` override that film value with `{4,8,9,10,5}`. The two switches establish the family precedence even when both channels contain values. For the ten defined rows, the final lower values are therefore `{0,3,1,0xc,0xb,4,8,9,10,5}`. The overlap of RAW codes 6/7 cannot select the wrong family after the row writer has set the channels.
 
 **Byte-read:** `FUN_01254f8c` passes `0x01514218` to `FUN_00ea1838`, which calls `FUN_00ebf880`; the latter copies its parameter word 2 to the lower develop record at `+0x508`. PRO Neg Std/Hi therefore reach the existing lower film domain as `0xb`/`0xc`. This is not an equation between metadata offsets and processing offsets, nor proof of finished pixels. RAW output and the patched Q layout remain execution/visual acceptance work; neither changes revision 2's RAW exclusion or the combined placement decision with [#17](https://github.com/skeet70/latent-image/issues/17).
+
+### 7.4 Revision 2 in emulation
+
+**Emulated, E-FILMSIM-PATCH-02-EMU-150.** The revision-2 container (`6b087012…`) and, as the control, the installed prefix container `update/prefix/FWUP0002-prefix.DAT` were each fresh-booted on the FujiMod RAM-push bridge with the `f7-1` adjustment NAND and no card. Keys and the mode dial went through the bridge; every observation is a scanout screenshot.
+
+| Surface | Prefix control | Revision 2 |
+| --- | --- | --- |
+| Q film cell, rear-dial cycle | 5 values: STD, V, S, B, SEPIA | 7 values: the same five, then PRO Neg Std and PRO Neg Hi; the five shared frames are byte-identical to the control's |
+| FILM 1 list | 5 rows | 7 rows, the last two `PRO Neg. Std` and `PRO Neg. Hi` with their icons |
+
+The two new Q glyphs draw inside the cell when selected and when the cursor has moved off, without overlap or clipping. The Colour cell stays enabled for them and greys for B and SEPIA, as for the stock colour films. After the Q change the shooting screen's top row shows the PRO Neg Hi icon.
+
+In S mode FILM 1 was set to PRO Neg Hi and FILM 2 to PRO Neg Std; FILM 3 kept ASTIA. The FILM SIMULATION BKT page then showed the same three values in P, A, M and C. On a fresh boot FILM 3 was set in each mode in turn, PRO Neg Hi in P and M and PRO Neg Std in A and C, and each page afterwards showed the chosen value with FILM 1 and FILM 2 still at PROVIA and Velvia. A chosen PRO Neg value therefore survives the list's apply in S, P, A, M and C, and the per-slot defaults are unchanged. Which matrix column each mode reads is not observed.
+
+This covers menu state and drawing only. No bracket exposure was taken, because the capture route does not run on FujiMod yet, and RAW conversion stays excluded from revision 2.
 
 ## Reproduction
 
