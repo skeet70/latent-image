@@ -6987,6 +6987,31 @@
     ]
   },
   {
+    "id": "E-LATER-TASK60-DECODER-ADMISSION-150",
+    "claim": "Task60 uses its existing absolute deadline for decoder acquisition and reset. The linked short-budget control passes wait argument {{poll_timeout}} and reports an unavailable Stream without resetting the engine. The linked missing-reset control passes finite wait argument {{finite_timeout}} and returns the decoder deadline without clearing reset status, starting NAND or publishing success. Both leave busy set. The staged Root normal-load, false-drain and image5 read-refusal roles pass without moving the fixed limit.",
+    "scope": "X-M1 1.50 canonical source with {{native_cases}} linked ARM cases and three FujiMod reset routes. The default candidate {{candidate_dat}} uses the owned init path and keeps all five stock veneers; the default and false-drain links have {{default_headroom}} and {{retention_headroom}} bytes of fixed margin.",
+    "notes": "The acquisition and reset faults use synthetic service and clock leaves. Finite scheduler waits still require the retained services and runnable Task60. In-flight decoder completion, retained fill submission, physical quiescence and recovery remain open.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/LoadingTerminalStatus/runs/20261216T170321Z-task60-decoder-native-controls/result/native.json",
+      "private-data/scratch/LoadingTerminalStatus/runs/20261216T165634Z-task60-decoder-admission/result/fujimod-runtime-contract.json",
+      "private-data/scratch/LoadingTerminalStatus/runs/20261216T165634Z-task60-decoder-admission/result/fujimod-receipt.json",
+      "private-data/scratch/LoadingTerminalStatus/runs/20261216T165634Z-task60-decoder-admission/result/retention-receipt.json",
+      "private-data/scratch/LoadingTerminalStatus/runs/20261216T165634Z-task60-decoder-admission/result/read-refusal-receipt.json",
+      "private-data/scratch/LoadingTerminalStatus/runs/20261216T170505Z-task60-decoder-admission-verdict/result/verdict.json"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T165634Z-task60-decoder-admission/result/fujimod-runtime-contract.json","pointer":["firmware_sha256"]},
+      {"name":"candidate_dat","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T165634Z-task60-decoder-admission/result/fujimod-runtime-contract.json","pointer":["candidate_dat_sha256"]},
+      {"name":"native_cases","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T170321Z-task60-decoder-native-controls/result/native.json","pointer":["results"],"operation":"length","expected":8},
+      {"name":"native_passed","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T170321Z-task60-decoder-native-controls/result/native.json","pointer":["passed"],"expected":true},
+      {"name":"poll_timeout","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T170321Z-task60-decoder-native-controls/result/native.json","pointer":["results","6","decoder_stream_poll","0"],"expected":0},
+      {"name":"finite_timeout","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T170321Z-task60-decoder-native-controls/result/native.json","pointer":["results","7","decoder_stream_poll","0"],"expected":29980},
+      {"name":"default_headroom","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T170505Z-task60-decoder-admission-verdict/result/verdict.json","pointer":["default_headroom"],"expected":208},
+      {"name":"retention_headroom","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T170505Z-task60-decoder-admission-verdict/result/verdict.json","pointer":["retention_headroom"],"expected":192}
+    ]
+  },
+  {
     "id": "E-SECOND-FILTER-SAVE-SCENARIO-ADMISSION-150",
     "claim": "The FujiMod opt-in second-filter-save-software-v1 records every aligned 32-bit zero store to 0xfff30010 from guest PC 0x00689490. All {{tests_passed}} focused strict-bus and receipt tests passed. The default configuration refuses even the exact store; the scenario refuses other addresses, widths, values and PCs, and all reads. The public comparator accepted identical nonempty synthetic sequences (exit {{equal_pair_exit}}) and rejected one extra write as a capture-path difference (exit {{extra_write_exit}}).",
     "scope": "Host-only default-board, strict-bus and synthetic receipt controls on the readback bridge SHA-256 {{bridge_sha256}}. The default run document is opened without any stock guest code; a single synthetic store tests its real MMIO mapping. Stock and owned must issue the same admitted-write sequence. Image content and capture timing are scenario-defined.",
