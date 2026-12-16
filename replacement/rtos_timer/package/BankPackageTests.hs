@@ -11,11 +11,10 @@ import qualified FujiAF.Host as H
 import qualified FujiAF.RamPush as Ram
 import Replacement.RtosTimer.BankPackage
 import System.Directory (canonicalizePath)
-import System.Environment (getArgs)
 
 main :: IO ()
 main = do
-  arguments <- getArgs
+  arguments <- H.callerArguments 8
   case arguments of
     [manifestPath, elfPath, editPath, headerPath, storagePath, armPath, fieldsPath, uiPath] -> do
       manifest <- Ram.readRamPushManifest manifestPath

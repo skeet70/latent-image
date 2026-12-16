@@ -13,11 +13,10 @@ import Replacement.StartupArtifact.Stage
 import Replacement.StartupArtifact.Targets
 import Replacement.StartupArtifact.Types
 import System.Directory (canonicalizePath)
-import System.Environment (getArgs)
 
 main :: IO ()
 main = do
-  arguments <- getArgs
+  arguments <- H.callerArguments 2
   (encoder,rebuild,decoder,ctorBin,ctorSymbols,submitBin,submitSymbols,initBin,initSymbols,datPath,scratchPath) <- case arguments of
     [a,b,c,d,e,f,g,h,i,j,k] -> pure (a,b,c,d,e,f,g,h,i,j,k)
     _ -> H.failH "usage: startup-artifact-j10-canonical-tests ENCODER REBUILD DECODER CTOR_BIN CTOR_SYMBOLS SUBMIT_BIN SUBMIT_SYMBOLS INIT_BIN INIT_SYMBOLS CANONICAL_DAT SCRATCH_DIR"

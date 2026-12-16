@@ -29,7 +29,6 @@ import qualified Replacement.RtosOwnFirst.Artifact as OF
 import qualified Replacement.RtosOwnFirst.Pins as OP
 import qualified Replacement.RtosOwnFirst.Regions as OR
 import System.Directory (canonicalizePath)
-import System.Environment (getArgs)
 
 check :: IORef Int -> String -> Bool -> IO ()
 check counter name ok = do
@@ -60,7 +59,7 @@ editSpansOf target pieces = normalizeSpans [editSpan change | piece <- pieces, c
 
 main :: IO ()
 main = do
-  arguments <- getArgs
+  arguments <- H.callerArguments 2
   (encoder, rebuild, decoder, imagePaths, datPath, scratchPath) <- case arguments of
     encoder : rebuild : decoder : rest | length rest == 37 ->
       pure (encoder, rebuild, decoder, take 35 rest, rest !! 35, rest !! 36)

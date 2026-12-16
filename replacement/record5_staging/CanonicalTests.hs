@@ -10,7 +10,6 @@ import qualified Replacement.ApplicationPump.Artifact as Pump
 import qualified Replacement.ApplicationPump.Staging as PumpStaging
 import qualified Replacement.GeneralHeap.Artifact as Heap
 import System.Directory (canonicalizePath)
-import System.Environment (getArgs)
 
 digest :: B.ByteString -> String
 digest = SHA.sha256Hex . SHA.sha256
@@ -20,7 +19,7 @@ refused = either (H.failH . show) pure
 
 main :: IO ()
 main = do
-  arguments <- getArgs
+  arguments <- H.callerArguments 4
   case arguments of
     [encoder, rebuild, decoder, heapBin, heapSymbols, pumpBin, pumpSymbols, datPath, image4Path, image5Path, scratchPath] -> do
       [encoder', rebuild', decoder', heapBin', heapSymbols', pumpBin', pumpSymbols'] <-

@@ -655,7 +655,7 @@ haskell_binary(
         "//emulation:owned-case",
         "//host:base",
         "//host:bytestring",
-        "//host:filepath",
+        "//host:host-support",
     ],
 )
 

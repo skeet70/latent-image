@@ -133,7 +133,7 @@ haskell_test(
     ],
 )
 
-haskell_test(
+haskell_binary(
     name = "timer-compose-tests",
     srcs = ["TimerComposeTests.hs"],
     args = [
@@ -233,9 +233,10 @@ _IMAGES = [
     "//replacement/kernel_install:kernel-install-image.symbols",
 ]
 
-# Canonical inputs come from private-data:
-# bazel run //replacement/startup_artifact:startup-artifact-canonical-tests -- CANONICAL_DAT SCRATCH_DIR
-haskell_test(
+# The canonical checks and timer-compose-tests take owner-supplied inputs after Bazel's arguments: the canonical
+# DAT, an existing scratch directory under private-data/scratch and, for J11, an output path.
+# devenv shell -- host-build run //replacement/startup_artifact:startup-artifact-j4-canonical-tests -- CANONICAL_DAT SCRATCH_DIR
+haskell_binary(
     name = "startup-artifact-canonical-tests",
     srcs = ["CanonicalTests.hs"],
     args = _TOOL_ARGS + ["$(rootpath %s)" % image for image in _IMAGES] + ["$(rootpath //emulation:fujimod-xm1/tests/data/composed-contract-v4.json)"],
@@ -266,9 +267,7 @@ _J4_IMAGES = [
     "//replacement/task_storage:task-storage-image.symbols",
 ]
 
-# Canonical inputs come from private-data:
-# bazel run //replacement/startup_artifact:startup-artifact-j4-canonical-tests -- CANONICAL_DAT SCRATCH_DIR
-haskell_test(
+haskell_binary(
     name = "startup-artifact-j4-canonical-tests",
     srcs = ["J4CanonicalTests.hs"],
     args = _TOOL_ARGS + ["$(rootpath %s)" % image for image in _J4_IMAGES],
@@ -291,9 +290,7 @@ _J5_IMAGES = _J4_IMAGES + [
     "//replacement/rtos_cyclic:app-callback.symbols",
 ]
 
-# Canonical inputs come from private-data:
-# bazel run //replacement/startup_artifact:startup-artifact-j5-canonical-tests -- CANONICAL_DAT SCRATCH_DIR
-haskell_test(
+haskell_binary(
     name = "startup-artifact-j5-canonical-tests",
     srcs = ["J5CanonicalTests.hs"],
     args = _TOOL_ARGS + ["$(rootpath %s)" % image for image in _J5_IMAGES],
@@ -315,9 +312,7 @@ _J6_IMAGES = _J5_IMAGES + [
     "//replacement/plain_load:plain-load-image.symbols",
 ]
 
-# Canonical inputs come from private-data:
-# bazel run //replacement/startup_artifact:startup-artifact-j6-canonical-tests -- CANONICAL_DAT SCRATCH_DIR
-haskell_test(
+haskell_binary(
     name = "startup-artifact-j6-canonical-tests",
     srcs = ["J6CanonicalTests.hs"],
     args = _TOOL_ARGS + ["$(rootpath %s)" % image for image in _J6_IMAGES],
@@ -330,9 +325,7 @@ haskell_test(
     ],
 )
 
-# Canonical inputs come from private-data:
-# bazel run //replacement/startup_artifact:startup-artifact-j7-canonical-tests -- CANONICAL_DAT SCRATCH_DIR
-haskell_test(
+haskell_binary(
     name = "startup-artifact-j7-canonical-tests",
     srcs = ["J7CanonicalTests.hs"],
     args = _TOOL_ARGS + ["$(rootpath %s)" % image for image in _J6_IMAGES],
@@ -358,10 +351,7 @@ _KERNEL_SLOT_IMAGES = _J6_IMAGES + [
     "//replacement/general_heap:general-heap-image.symbols",
 ]
 
-# Canonical inputs come from private-data. `bazel run` of a test target crashes with "Multiple entries with
-# same key: PATH" under the devenv shell, so pass them as test arguments:
-# bazel test //replacement/startup_artifact:startup-artifact-kernel-slot-canonical-tests --test_arg=CANONICAL_DAT --test_arg=SCRATCH_DIR --sandbox_writable_path=SCRATCH_DIR
-haskell_test(
+haskell_binary(
     name = "startup-artifact-kernel-slot-canonical-tests",
     srcs = ["KernelSlotCanonicalTests.hs"],
     args = _TOOL_ARGS + ["$(rootpath %s)" % image for image in _KERNEL_SLOT_IMAGES],
@@ -383,9 +373,7 @@ _J7_HEAP_IMAGES = _J6_IMAGES + [
     "//replacement/general_heap:general-heap-image.symbols",
 ]
 
-# Canonical inputs come from private-data:
-# bazel run //replacement/startup_artifact:startup-artifact-j7-heap-canonical-tests -- CANONICAL_DAT SCRATCH_DIR
-haskell_test(
+haskell_binary(
     name = "startup-artifact-j7-heap-canonical-tests",
     srcs = ["J7HeapCanonicalTests.hs"],
     args = _TOOL_ARGS + ["$(rootpath %s)" % image for image in _J7_HEAP_IMAGES],
@@ -406,9 +394,7 @@ _J8_IMAGES = _J6_IMAGES + [
     "//replacement/application_pump:application-pump-image.symbols",
 ]
 
-# Canonical inputs come from private-data:
-# bazel run //replacement/startup_artifact:startup-artifact-j8-canonical-tests -- CANONICAL_DAT SCRATCH_DIR
-haskell_test(
+haskell_binary(
     name = "startup-artifact-j8-canonical-tests",
     srcs = ["J8CanonicalTests.hs"],
     args = _TOOL_ARGS + ["$(rootpath %s)" % image for image in _J8_IMAGES],
@@ -427,7 +413,7 @@ _J11_IMAGES = [
     "//replacement/image5_load:image5-load-image.symbols",
 ]
 
-haskell_test(
+haskell_binary(
     name = "startup-artifact-j11-canonical-tests",
     srcs = ["J11CanonicalTests.hs"],
     args = _TOOL_ARGS + ["$(rootpath %s)" % image for image in _J11_IMAGES],
@@ -446,7 +432,7 @@ _J10_IMAGES = [
     "//replacement/image5_init:image5-init-image.symbols",
 ]
 
-haskell_test(
+haskell_binary(
     name = "startup-artifact-j10-canonical-tests",
     srcs = ["J10CanonicalTests.hs"],
     args = _TOOL_ARGS + ["$(rootpath %s)" % image for image in _J10_IMAGES],
@@ -460,7 +446,7 @@ _J9_IMAGES = _J8_IMAGES + [
     "//replacement/image5_init:image5-init-image.bin",
     "//replacement/image5_init:image5-init-image.symbols",
 ]
-haskell_test(
+haskell_binary(
     name = "startup-artifact-j9-canonical-tests",
     srcs = ["J9CanonicalTests.hs"],
     args = _TOOL_ARGS + ["$(rootpath %s)" % image for image in _J9_IMAGES],

@@ -7,11 +7,12 @@ import Data.Aeson.Types (parseMaybe)
 import qualified Data.ByteString as B
 import Data.Either (isLeft)
 import Emulation.CpuWorkerSource
+import qualified FujiAF.Host as H
 import System.Environment (getArgs)
 
 main :: IO ()
 main = do
-  arguments <- getArgs
+  arguments <- getArgs >>= H.callerPaths
   image4 <- case arguments of
     [path] -> B.readFile path
     _ -> fail "usage: cpu-worker-source-tests ADMITTED_FULL02_IMAGE4"
