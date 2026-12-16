@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 480" width="720" height="480" font-family="Helvetica, Arial, sans-serif">
+  <rect width="720" height="480" fill="#0b0b0b"/>
+  <text x="24" y="30" fill="#8a8a8a" font-size="18">P</text>
+  <text x="360" y="30" fill="#8a8a8a" font-size="18" text-anchor="middle">CONTROL 1/2</text>
+  <text x="696" y="30" fill="#8a8a8a" font-size="18" text-anchor="end">412 · ▮▮▮</text>
+  <g font-size="20" fill="#8a8a8a">
+    <rect x="12" y="48" width="224" height="204" rx="10" fill="#1a1a1a" stroke="#f0a020" stroke-width="4"/>
+    <text x="28" y="82">ISO</text>
+    <rect x="248" y="48" width="224" height="204" rx="10" fill="#1a1a1a"/>
+    <text x="264" y="82">SHUTTER</text>
+    <rect x="484" y="48" width="224" height="204" rx="10" fill="#1a1a1a"/>
+    <text x="500" y="82">APERTURE</text>
+    <rect x="12" y="264" width="224" height="204" rx="10" fill="#1a1a1a"/>
+    <text x="28" y="298">EXPOSURE</text>
+    <rect x="248" y="264" width="224" height="204" rx="10" fill="#1a1a1a"/>
+    <text x="264" y="298">WHITE BALANCE</text>
+    <rect x="484" y="264" width="224" height="204" rx="10" fill="#1a1a1a"/>
+    <text x="500" y="298">FILM</text>
+  </g>
+  <g font-size="48" fill="#f2f2f2" text-anchor="middle">
+    <text x="124" y="184">400</text>
+    <text x="360" y="184">1/250</text>
+    <text x="596" y="184">F4.5</text>
+    <text x="124" y="400">±0</text>
+    <text x="360" y="400">AUTO</text>
+    <text x="596" y="400">PROVIA</text>
+  </g>
+  <text x="124" y="230" fill="#f0a020" font-size="16" text-anchor="middle">◂ main dial ▸</text>
+</svg>
