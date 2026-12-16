@@ -234,7 +234,7 @@ _IMAGES = [
 ]
 
 # The canonical checks and timer-compose-tests take owner-supplied inputs after Bazel's arguments: the canonical
-# DAT, an existing scratch directory under private-data/scratch and, for J11, an output path.
+# DAT, an existing scratch directory (replacement/startup.md) and, for J11, an output path.
 # devenv shell -- host-build run //replacement/startup_artifact:startup-artifact-j4-canonical-tests -- CANONICAL_DAT SCRATCH_DIR
 haskell_binary(
     name = "startup-artifact-canonical-tests",
