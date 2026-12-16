@@ -6899,6 +6899,29 @@
     ]
   },
   {
+    "id": "E-LATER-TASK60-TERMINAL-TIMING-150",
+    "claim": "The actual linked ARM plain producer and task60 publication passed {{linked_cases}} conditional native cases. An early-only timing bit still loads. A timing bit first observed after stop on the sixth block yields status {{plain_failure}}, keeps {{plain_prefix_bytes}} validated bytes and {{plain_progress_calls}} progress notifications, and does not set the completion latch. The last block is still submitted. False drain retains busy state without inventing a terminal primary error.",
+    "scope": "Native ARM loader qualification with synthetic RTOS, controller status and drain; the separate Root composition linked as ELF {{root_elf_sha256}}. No guest reset session or hardware access.",
+    "notes": "This result does not establish occurrence of a timing fault on hardware, physical DMA quiescence, or image5 nonpublication after NAND releases while the decoder is held. The initialized image5 decoder is quarantined by source; its exact released-NAND failure sequence and bounded waits remain open.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/LoadingTerminalStatus/runs/20261216T155047Z-loading-terminal-status/result/native.json",
+      "private-data/scratch/LoadingTerminalStatus/runs/20261216T155451Z-task60-terminal-status-verdict/result/verdict.json"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T155451Z-task60-terminal-status-verdict/result/verdict.json","pointer":["firmware_sha256"],"expected":null},
+      {"name":"root_elf_sha256","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T155451Z-task60-terminal-status-verdict/result/verdict.json","pointer":["root_elf_sha256"]},
+      {"name":"linked_cases","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T155451Z-task60-terminal-status-verdict/result/verdict.json","pointer":["linked_cases"],"expected":4},
+      {"name":"plain_prefix_bytes","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T155451Z-task60-terminal-status-verdict/result/verdict.json","pointer":["plain_prefix_bytes"],"expected":655360},
+      {"name":"plain_progress_calls","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T155451Z-task60-terminal-status-verdict/result/verdict.json","pointer":["plain_progress_calls"],"expected":5},
+      {"name":"plain_failure","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T155451Z-task60-terminal-status-verdict/result/verdict.json","pointer":["plain_failure"],"expected":10},
+      {"name":"plain_done","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T155451Z-task60-terminal-status-verdict/result/verdict.json","pointer":["plain_done"],"expected":0},
+      {"name":"plain_final_destination","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T155451Z-task60-terminal-status-verdict/result/verdict.json","pointer":["plain_final_destination"],"expected":1094975488},
+      {"name":"blocked_drain_busy","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T155451Z-task60-terminal-status-verdict/result/verdict.json","pointer":["blocked_drain_busy"],"expected":1},
+      {"name":"blocked_drain_primary","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T155451Z-task60-terminal-status-verdict/result/verdict.json","pointer":["blocked_drain_primary"],"expected":0}
+    ]
+  },
+  {
     "id": "E-SECOND-FILTER-SAVE-SCENARIO-ADMISSION-150",
     "claim": "The FujiMod opt-in second-filter-save-software-v1 records every aligned 32-bit zero store to 0xfff30010 from guest PC 0x00689490. All {{tests_passed}} focused strict-bus and receipt tests passed. The default configuration refuses even the exact store; the scenario refuses other addresses, widths, values and PCs, and all reads. The public comparator accepted identical nonempty synthetic sequences (exit {{equal_pair_exit}}) and rejected one extra write as a capture-path difference (exit {{extra_write_exit}}).",
     "scope": "Host-only default-board, strict-bus and synthetic receipt controls on the readback bridge SHA-256 {{bridge_sha256}}. The default run document is opened without any stock guest code; a single synthetic store tests its real MMIO mapping. Stock and owned must issue the same admitted-write sequence. Image content and capture timing are scenario-defined.",
