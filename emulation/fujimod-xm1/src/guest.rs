@@ -352,10 +352,14 @@ pub struct ModeDialRow {
 #[serde(deny_unknown_fields)]
 pub struct ModeDial {
     pub channel: usize,
-    /// Positions the session runs past; the others reach unmodelled devices.
+    /// Positions the session runs past, with `RUNNING_PAST_DOCUMENT`; the others reach unmodelled devices.
     pub running: Vec<ModeDialPosition>,
     pub rows: Vec<ModeDialRow>,
 }
+
+/// Positions that also run on this crate's devices, SR+ through the FFF47000 scene scaler; the
+/// digest-pinned run document's `running` list omits them.
+const RUNNING_PAST_DOCUMENT: [ModeDialPosition; 3] = [ModeDialPosition::SrAuto, ModeDialPosition::Scene, ModeDialPosition::Advanced];
 
 /// A position's loaded calibrated interval.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -447,7 +451,7 @@ impl FirmwareFacts {
     }
 
     pub fn mode_dial_window(&self, session: &Session, position: ModeDialPosition) -> Result<ModeDialWindow, String> {
-        if !self.mode_dial.running.contains(&position) {
+        if !self.mode_dial.running.contains(&position) && !RUNNING_PAST_DOCUMENT.contains(&position) {
             return Err(format!("{position:?} stops the emulator at an unmodelled device"));
         }
         let windows = self.mode_dial_windows(session)?;
