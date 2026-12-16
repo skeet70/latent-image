@@ -625,7 +625,10 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P: Calc + Calc1 + ImgDc + S
     }
     fn request_acquisition(&mut self, branch: Branch, request: &AcquisitionRequest, grid: EvaluationGrid) {
         let services = &mut *self.services;
-        let grid = match grid { EvaluationGrid::Current => &services.acquisition.grids[branch_index(branch)], EvaluationGrid::Empty => &EMPTY_GRID };
+        let grid = match grid {
+            EvaluationGrid::Current => GridSource::Stored(&services.acquisition.grids[branch_index(branch)]),
+            EvaluationGrid::Empty => GridSource::Empty,
+        };
         let mut peers = CalculationPeers { machine: &mut services.machine, peers: &mut services.peers };
         if xm1_saclac_calc::requests::request_acquisition(&mut peers, grid, *request, boundary::acquisition_callback(branch).0).is_err() { boundary::fault(&services.machine); }
     }

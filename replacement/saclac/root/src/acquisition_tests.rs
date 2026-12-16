@@ -686,9 +686,12 @@ fn empty_s1_evaluation_preserves_both_persistent_selection_grids() {
     root.set_grid_configuration(Branch::Live, 0x12);
     root.set_grid_configuration(Branch::S1, 0x34);
     let grid = crate::stock::acquisition::CALC1_GRID.0;
+    for offset in 0..=1236 { machine.set_byte(grid + offset, 0xa5); }
+    machine.set_byte(grid - 1, 0xa5);
     let request = AcquisitionRequest::default();
     root.request_acquisition(Branch::S1, &request, EvaluationGrid::Empty);
     assert!((0..1236).all(|offset| machine.byte(grid + offset) == 0));
+    assert_eq!((machine.byte(grid - 1), machine.byte(grid + 1236)), (0xa5, 0xa5));
     root.request_acquisition(Branch::S1, &request, EvaluationGrid::Current);
     assert_eq!((machine.word(grid), machine.byte(grid + 0x458)), (9, 0x34));
     root.request_acquisition(Branch::Live, &request, EvaluationGrid::Current);

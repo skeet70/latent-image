@@ -11,6 +11,7 @@ use xm1_focus_measurement_round::profile::{FrameInterval, GridCell, ProfileSelec
 use xm1_focus_measurement_round::record::{Adjustment, AdjustmentWords, Trace, TraceMark};
 use xm1_saclac_calc::adjust::{configuration, profile_adjustment as programs, rate_policy, sample_grid};
 use xm1_saclac_calc::exposure::ports::{Properties, Property};
+use xm1_saclac_calc::requests::GridSource;
 use xm1_saclac_config::table::{self, Row, Step};
 use xm1_saclac_interface::calc::{AcquisitionGrid, Calc1Payload, CalcPayload, SharedAddress};
 use xm1_saclac_interface::round_acquisition::*;
@@ -51,7 +52,6 @@ impl AcquisitionState {
 fn branch_index(branch: Branch) -> usize { match branch { Branch::Live => 0, Branch::S1 => 1 } }
 fn profile_selection(word: u32) -> ProfileSelection { match word { 0 => ProfileSelection::Unselected, 1 => ProfileSelection::Record, other => ProfileSelection::Other(other as u8) } }
 fn selection_word(selection: ProfileSelection) -> u32 { match selection { ProfileSelection::Unselected => 0, ProfileSelection::Record => 1, ProfileSelection::Other(word) => u32::from(word) } }
-static EMPTY_GRID: AcquisitionGrid = AcquisitionGrid([0; 1236]);
 
 impl<M: Machine + Clone, R: Memory, E: StockEntries, P> Services<M, R, E, P> {
     /// The controllers' 0xf251c4 report; S1 consumes it after restoring the selection.
@@ -146,9 +146,17 @@ impl<M: Machine, P: Calc + Calc1> xm1_saclac_calc::requests::Peers for Calculati
         let (operation, bytes) = wire::calc1_payload(payload);
         Calc1::request(self.peers, Calc1Request { operation, parameters: wire::parameters(bytes.bytes()), completions: &[] }).map_err(|_| ())
     }
-    fn store_acquisition_grid(&mut self, grid: &AcquisitionGrid) {
-        boundary::place(self.machine, boundary::CALC1_GRID.0, &grid.0);
-        boundary::clean(self.machine, boundary::CALC1_GRID.0, wire::ACQUISITION_GRID.2);
+    fn store_acquisition_grid(&mut self, grid: GridSource<'_>) {
+        let address = boundary::CALC1_GRID.0;
+        match grid {
+            GridSource::Stored(grid) => boundary::place(self.machine, address, &grid.0),
+            GridSource::Empty => {
+                for offset in 0..core::mem::size_of::<AcquisitionGrid>() as u32 {
+                    self.machine.write_u8(address + offset, 0);
+                }
+            }
+        }
+        boundary::clean(self.machine, address, wire::ACQUISITION_GRID.2);
     }
 }
 
@@ -160,7 +168,7 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P: Calc + Calc1> xm1_saclac
     fn calc1(&mut self, payload: &Calc1Payload) -> Result<(), ()> {
         xm1_saclac_calc::requests::Peers::calc1(&mut CalculationPeers { machine: &mut self.machine, peers: &mut self.peers }, payload)
     }
-    fn store_acquisition_grid(&mut self, grid: &AcquisitionGrid) {
+    fn store_acquisition_grid(&mut self, grid: GridSource<'_>) {
         xm1_saclac_calc::requests::Peers::store_acquisition_grid(&mut CalculationPeers { machine: &mut self.machine, peers: &mut self.peers }, grid)
     }
 }
