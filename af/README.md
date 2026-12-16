@@ -17,6 +17,24 @@ The library has no I/O, allocator, floating-point dependency or global mutable s
 
 The stdio adapter accepts `CANDIDATE2 A3-libcamera maximum initial_position` for triggered scanning, or `A3-libcamera-continuous` for continuous replay. Reply to `WAIT_FRAME request position` with `FRAME`, to `OBSERVE` with a score or `SCENE contrast red green blue`, and to `MONITOR request position focused|failed` with `SCENE`. Continuous mode requires scene statistics throughout its scan and monitoring. The five-curve harness runs triggered mode; the Rust replay suite exercises continuous scene changes.
 
+## Bounded synthetic batches
+
+`//af:af-batch` plans and runs a bounded autofocus batch against the Rust candidate controller. It automates interior start positions, stages from each direction, pairs the baseline and candidate policies, and writes JSON Lines to a new output path. Every observation comes from a synthetic `.curve` fixture; results are not X-M1 timing, lens behaviour, or stock autofocus.
+
+The `af-batch-v1` spec is a closed JSON object. `schema` is `af-batch-v1`, `origin` is `synthetic`, `session` is 1 to 64 characters from `[a-z0-9-]`, and `seed` is a uint64. `scenes` holds 1 to 16 `{id, curve}` entries whose curve paths use the existing tagged curve format; a relative curve path resolves against the spec file's directory, falling back to the process working directory. `pair` names two distinct policies from `A0-structural`, `A1`, `A2` and `A3-libcamera`. `starts` gives `count` (1 to 16) and `margin_units`; positions are evenly spaced with integer arithmetic over `[low+margin, high-margin]`, with a single start at the midpoint. `stage_offset_units` is positive, `directions` is a non-empty subset of `from-low` and `from-high`, and `repeats` is 1 to 8. `limits` gives `min_position`, `max_position`, `max_attempt_travel`, `max_attempt_observations` (at most 64), `max_attempt_frames` (at most 256), `max_session_attempts` and `max_session_travel`.
+
+The runner refuses unknown fields and out-of-range values at load, and writes nothing. It also refuses any start or staging point outside `[min_position, max_position]`; a `from-low` attempt stages at `start - stage_offset_units` and a `from-high` attempt stages at `start + stage_offset_units`. One pair is planned per scene, start, direction and repeat, so each pair yields two attempts, baseline first or candidate first. The attempt id is `SESSION/SCENE/sINDEX/DIRECTION/rREPEAT/POLICY/SEQUENCE`, with a zero-padded running sequence number in execution order.
+
+The plan uses a local splitmix64 generator seeded with `seed`. The Fisher-Yates shuffle consumes one draw per step from `n-1` down to `1`; after the shuffle, one further draw per pair selects the order, with an even draw placing the baseline first and an odd draw placing the candidate first. A different seed therefore changes both the pair sequence and each pair's order.
+
+Staging travel is `stage_offset_units` and counts toward the attempt and session travel. A synthetic curve has no backlash or hysteresis, so the direction changes only the recorded staging, not the observations. The candidate receives the start as its initial position and the curve high as its maximum. Every requested position must stay inside `[min_position, max_position]`, and every move must keep attempt and session travel within their limits. Observations and frames are bounded per attempt, and session attempts and travel are bounded across the batch. A violation ends that attempt as a typed `refused` record and stops the session; remaining attempts are `not-run`. An adapter start failure, timeout, malformed line or nonzero exit is `uncertain-reply`, which also stops the session without retry. A candidate `FAIL` is a normal `failed` record and the batch continues.
+
+The output has a header with the run schema, origin, spec SHA-256, seed, planned count and pair names; one record per planned attempt in execution order with ids, scene, start index and position, direction, repeat, policy, order slot, outcome and reason, final position and absolute error when focused, observations, frames, staging travel and total travel; and a footer with outcome counts, session travel and `complete` or the typed stop reason. `--output` must not already exist. The same spec and binary produce byte-identical output.
+
+```sh
+devenv shell -- host-build run //af:af-batch -- --spec /absolute/batch.json --output /absolute/run.jsonl
+```
+
 ## Legacy synthetic C prototype
 
 This package exercises one bounded coarse/fine contrast search in portable C. It has no camera adapter, firmware bytes, lens calibration, or target addresses. A `move_to` is an output decision consumed by an artificial lens model. `hand_back_to_stock` requests hand-back; it does not demonstrate restoration of any target state.
