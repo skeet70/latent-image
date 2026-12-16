@@ -75,6 +75,7 @@ xm1_rust_staticlib(
         "xm1_kernel": "//replacement/kernel:arm",
         "xm1_executable_loading": "//replacement/executable_loading:arm",
         "xm1_application_nand": "//replacement/application_nand:arm",
+        "xm1_image5_decoder": "//replacement/image5_load:decoder-arm",
     },
     strict_align = False,
     data = [

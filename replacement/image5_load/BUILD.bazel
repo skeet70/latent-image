@@ -54,7 +54,7 @@ xm1_rust_staticlib(
     name = "image5-decoder-rust",
     src = "decoder.rs",
     crate_name = "xm1_image5_decoder",
-    data = ["decoder_native.rs", "//replacement/first_stage:engine.rs"],
+    data = ["decoder_native.rs", "//replacement/first_stage:engine.rs", "//replacement/embassy_platform:src/clock.rs"],
     rustc_flags = ["--cfg", "decoder_standalone"],
 )
 
@@ -62,7 +62,7 @@ xm1_rust_rlib(
     name = "decoder-arm",
     src = "decoder.rs",
     crate_name = "xm1_image5_decoder",
-    data = ["decoder_native.rs", "//replacement/first_stage:engine.rs"],
+    data = ["decoder_native.rs", "//replacement/first_stage:engine.rs", "//replacement/embassy_platform:src/clock.rs"],
     out = "arm/libxm1_image5_decoder.rlib",
 )
 

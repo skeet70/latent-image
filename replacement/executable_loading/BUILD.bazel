@@ -38,7 +38,10 @@ xm1_rust_rlib(
     crate_name = "xm1_executable_loading",
     out = "arm/libxm1_executable_loading.rlib",
     data = _CORE + ["src/native.rs", "src/producer.rs"],
-    rlib_deps = {"xm1_application_nand": "//replacement/application_nand:arm"},
+    rlib_deps = {
+        "xm1_application_nand": "//replacement/application_nand:arm",
+        "xm1_image5_decoder": "//replacement/image5_load:decoder-arm",
+    },
 )
 
 # The Root bank's flavour: record_store with the fixed bank's panic handler and the Power services built over it.
@@ -60,7 +63,10 @@ xm1_rust_rlib(
     out = "arm-root/libxm1_executable_loading.rlib",
     data = _CORE + ["src/native.rs", "src/producer.rs"],
     rustc_flags = ["--cfg", "loading_nand_in_power_services"],
-    rlib_deps = {"xm1_power_services": "//replacement/power_lifecycle:services-arm-fixed-bank"},
+    rlib_deps = {
+        "xm1_image5_decoder": "//replacement/image5_load:decoder-arm",
+        "xm1_power_services": "//replacement/power_lifecycle:services-arm-fixed-bank",
+    },
     rlib_search_deps = _POWER_SERVICES_SEARCH,
 )
 
@@ -81,7 +87,7 @@ _OWNERS = {
         crate_name = "xm1_loading_policy",
         out = "policy-%s-%s/libxm1_loading_policy.rlib" % (variant, composition),
         rlib_deps = {"xm1_executable_loading": _OWNERS[composition][0]},
-        rlib_search_deps = _OWNERS[composition][1],
+        rlib_search_deps = _OWNERS[composition][1] + ["//replacement/image5_load:decoder-arm"],
         rustc_flags = ["--cfg", "loading_qualification_" + variant],
         env = {"XM1_LOADING_TEST_TIMEOUT_MS": test_timeout} if test_timeout else {},
         testonly = (variant, composition) != ("fujimod", "root"),

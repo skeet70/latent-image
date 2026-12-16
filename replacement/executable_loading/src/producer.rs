@@ -1,4 +1,5 @@
 use core::{ptr::{addr_of, addr_of_mut, read_volatile, write_volatile}, slice};
+use xm1_image5_decoder::{self as decoder, Destination, InitFailure, RemainingCounts, Source};
 
 use crate::{LoadedProof, Producer, ProducerCompletion, Retention};
 use crate::delegated::{self, DelegatedPorts, Release};
@@ -53,7 +54,6 @@ extern "C" {
     fn xm1_loading_give(resource: u32) -> i32;
     fn xm1_loading_delay(ticks: u32) -> i32;
     fn xm1_loading_cache(start: u32, bytes: u32);
-    fn xm1_decoder_init(destination: u32, staging: u32);
     fn xm1_decoder_feed(loaded: u32);
     fn xm1_decoder_finish();
 
@@ -326,13 +326,19 @@ impl NativeProducer {
         let progress = match mode {
             Image5Mode::Skip => ProgressSink::None,
             Image5Mode::Decode => {
-                if self.clock.now() >= request.deadline.instant() {
+                let remaining = || request.deadline.instant().count().checked_sub(self.clock.now().count())
+                    .and_then(RemainingCounts::new);
+                if let Err(error) = unsafe { decoder::task60_init(Destination(segment.destination), Source(IMAGE5_STAGING), &remaining) } {
+                    let primary = match error {
+                        InitFailure::Expired => PrimaryError::Deadline(Phase::Decoder),
+                        InitFailure::AlreadyOwned => PrimaryError::Admission(AdmissionError::Retained),
+                        InitFailure::Kernel(code) => PrimaryError::Lower(LowerStatus::from_nonzero(code)),
+                    };
                     return Err(Image5Failure {
-                        failure: Failure::Primary { primary: PrimaryError::Deadline(Phase::Decoder), cleanup: None },
-                        report: Self::report_zero(), retention: Retention::Released,
+                        failure: Failure::Primary { primary, cleanup: None },
+                        report: Self::report_zero(), retention: Retention::Unproved,
                     });
                 }
-                unsafe { xm1_decoder_init(segment.destination, IMAGE5_STAGING); }
                 ProgressSink::Consumer(image5_prefix)
             }
         };

@@ -30,6 +30,8 @@ pub struct LowerStatus(NonZeroI32);
 impl LowerStatus {
     const TIMING_FAULT: Self = Self(NonZeroI32::new(10).unwrap());
 
+    pub const fn from_nonzero(code: NonZeroI32) -> Self { Self(code) }
+
     pub const fn new(code: i32) -> Option<Self> {
         match NonZeroI32::new(code) { Some(code) => Some(Self(code)), None => None }
     }

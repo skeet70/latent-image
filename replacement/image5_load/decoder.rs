@@ -3,9 +3,43 @@
 #[path = "../first_stage/engine.rs"]
 mod engine;
 mod decoder_native;
-pub use decoder_native::{xm1_decoder_init, xm1_decoder_feed, xm1_decoder_progress, xm1_decoder_complete, xm1_decoder_finish};
+pub use decoder_native::{task60_init, xm1_decoder_init, xm1_decoder_feed, xm1_decoder_progress, xm1_decoder_complete, xm1_decoder_finish};
+pub use engine::{Destination, Source};
 
-use engine::{Bus, Destination, Framing, JobLength, Source};
+#[allow(dead_code)]
+#[path = "../embassy_platform/src/clock.rs"]
+mod timer_contract;
+
+use core::num::{NonZeroI32, NonZeroU64};
+use engine::{Bus, Framing, JobLength};
+
+pub struct RemainingCounts(NonZeroU64);
+
+impl RemainingCounts {
+    pub const fn new(counts: u64) -> Option<Self> {
+        match NonZeroU64::new(counts) { Some(counts) => Some(Self(counts)), None => None }
+    }
+}
+
+#[derive(Debug)]
+pub enum InitFailure {
+    Expired,
+    AlreadyOwned,
+    Kernel(NonZeroI32),
+}
+
+#[derive(Clone, Copy)]
+struct Wait(u32);
+
+impl Wait {
+    const FOREVER: Self = Self(u32::MAX);
+    fn within(remaining: RemainingCounts) -> Self {
+        // The timer starts at the next tick and tests expiry before advancing.
+        let ticks = (remaining.0.get() / u64::from(timer_contract::RELOAD)).saturating_sub(1);
+        let ticks = ticks.min((i32::MAX / 10) as u64) as i32;
+        Self((ticks * 10) as u32)
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Address(u32);
@@ -120,10 +154,10 @@ trait Port: Bus {
     fn word(&mut self, address: Address) -> u32;
     fn byte(&mut self, address: Address) -> u8;
     fn task(&mut self) -> Task;
-    fn take(&mut self, resource: Resource) -> ServiceStatus;
+    fn take(&mut self, resource: Resource, wait: Wait) -> ServiceStatus;
     fn give(&mut self, resource: Resource) -> ServiceStatus;
     fn route(&mut self, level: RouteLevel);
-    fn reserve_clock(&mut self);
+    fn reserve_clock(&mut self) -> ServiceStatus;
     fn release_clock(&mut self, handle: Handle);
     fn attach(&mut self, callback: Callback);
     fn detach(&mut self, handle: Handle);
@@ -131,7 +165,7 @@ trait Port: Bus {
 }
 
 #[derive(Debug)]
-enum Refusal { Acquire, Release, Uninitialized, ZeroPage }
+enum Refusal { Release, Uninitialized, ZeroPage }
 
 struct Decoder<P: Port> { port: P }
 impl<P: Port> Decoder<P> {
@@ -140,18 +174,6 @@ impl<P: Port> Decoder<P> {
     fn ready(&mut self) -> Result<(), Refusal> {
         if self.port.load(OWNED).is_one() && self.port.load(STARTED).is_one() { Ok(()) }
         else { Err(Refusal::Uninitialized) }
-    }
-
-    fn start(&mut self) -> Result<(), Refusal> {
-        if self.port.load(OWNED).is_zero() {
-            if !self.port.take(Resource::Engine).succeeded() { return Err(Refusal::Acquire); }
-            self.port.store(OWNED, Flag::SET);
-        }
-        self.port.route(RouteLevel::Held);
-        self.port.reserve_clock();
-        engine::reset(&mut self.port);
-        self.port.store(STARTED, Flag::SET);
-        Ok(())
     }
 
     fn stop(&mut self) -> Result<(), Refusal> {
@@ -208,7 +230,7 @@ impl<P: Port> Decoder<P> {
         self.program(Source(source.0.wrapping_add(consumed.0)), Destination(output.0.wrapping_add(produced.0)), length, framing)
     }
 
-    fn init(&mut self, destination: Destination, staging: Source) -> Result<(), Refusal> {
+    fn prepare_stream(&mut self, destination: Destination, staging: Source) {
         let staging = staging.0 | 0x40000000;
         self.port.store(HEADER, Address(staging));
         self.port.store(INPUT, Source(staging.wrapping_add(20)));
@@ -220,8 +242,46 @@ impl<P: Port> Decoder<P> {
         self.port.store(ACTIVE, Flag::CLEAR);
         let task = self.port.task();
         self.port.store(TASK, task);
-        let _ = self.port.take(Resource::Stream);
-        self.start()
+    }
+
+    #[inline(never)]
+    fn init(&mut self, destination: Destination, staging: Source, remaining: Option<&dyn Fn() -> Option<RemainingCounts>>) -> Result<(), InitFailure> {
+        let owned = self.port.load(OWNED).is_one();
+        if owned && remaining.is_some() { return Err(InitFailure::AlreadyOwned); }
+        let sample_wait = || match remaining {
+            Some(sample) => sample().map(Wait::within).ok_or(InitFailure::Expired),
+            None => Ok(Wait::FOREVER),
+        };
+        let mut wait = sample_wait()?;
+        self.prepare_stream(destination, staging);
+
+        for resource in [Resource::Stream, Resource::Engine] {
+            let engine = matches!(resource, Resource::Engine);
+            if engine && owned { break; }
+            let status = self.port.take(resource, wait);
+            if engine && status.succeeded() { self.port.store(OWNED, Flag::SET); }
+            if engine {
+                if remaining.is_some_and(|sample| sample().is_none()) { return Err(InitFailure::Expired); }
+            } else {
+                wait = sample_wait()?;
+            }
+            if engine || remaining.is_some() {
+                if let Some(error) = NonZeroI32::new(status.0) { return Err(InitFailure::Kernel(error)); }
+            }
+        }
+
+        self.port.route(RouteLevel::Held);
+        if remaining.is_some_and(|sample| sample().is_none()) { return Err(InitFailure::Expired); }
+        let clock = self.port.reserve_clock();
+        if remaining.is_some() {
+            if let Some(error) = NonZeroI32::new(clock.0) { return Err(InitFailure::Kernel(error)); }
+            if self.port.load(CLOCK).0 == 0 { return Err(InitFailure::Kernel(NonZeroI32::new(-20).unwrap())); }
+        }
+        if !engine::reset_before(&mut self.port, || remaining.is_none_or(|sample| sample().is_some())) {
+            return Err(InitFailure::Expired);
+        }
+        self.port.store(STARTED, Flag::SET);
+        Ok(())
     }
 
     fn feed(&mut self, loaded: Bytes) -> Result<(), Refusal> {
@@ -289,7 +349,7 @@ impl<P: Port> Decoder<P> {
         self.port.store(AVAILABLE, total);
         if !self.port.load(ACTIVE).is_zero() {
             self.port.marker(Marker::Wait);
-            let _ = self.port.take(Resource::Stream);
+            let _ = self.port.take(Resource::Stream, Wait::FOREVER);
         }
         if self.port.load(FINAL).is_zero() {
             self.port.attach(Callback::Final);
@@ -298,7 +358,7 @@ impl<P: Port> Decoder<P> {
             self.submit_tail(Bytes(total.0.wrapping_sub(consumed.0).wrapping_sub(20)))?;
             self.kick()?;
             self.port.marker(Marker::FinalWait);
-            let _ = self.port.take(Resource::Stream);
+            let _ = self.port.take(Resource::Stream, Wait::FOREVER);
         }
         self.stop()?;
         let _ = self.port.give(Resource::Stream);

@@ -113,11 +113,32 @@ impl Framing {
     }
 }
 
-pub fn reset<B: Bus>(bus: &mut B) {
+fn begin_reset<B: Bus>(bus: &mut B) {
     bus.write(Register::Engine(EngineRegister::Enable), 0);
     bus.write(Register::Engine(EngineRegister::Reset), 0);
-    while bus.read(Register::Engine(EngineRegister::Reset)) & 1 == 0 {}
+}
+
+fn reset_ready<B: Bus>(bus: &mut B) -> bool {
+    bus.read(Register::Engine(EngineRegister::Reset)) & 1 != 0
+}
+
+pub fn reset<B: Bus>(bus: &mut B) {
+    begin_reset(bus);
+    while !reset_ready(bus) {}
     bus.write(Register::Engine(EngineRegister::Status), STATUS_CLEAR);
+}
+
+pub fn reset_before<B: Bus>(bus: &mut B, mut live: impl FnMut() -> bool) -> bool {
+    if !live() { return false; }
+    begin_reset(bus);
+    while live() {
+        if reset_ready(bus) {
+            if !live() { return false; }
+            bus.write(Register::Engine(EngineRegister::Status), STATUS_CLEAR);
+            return true;
+        }
+    }
+    false
 }
 
 /// Polls reset bit 0 at most `limit` times and returns the polls taken.
@@ -137,8 +158,7 @@ pub fn await_reset<B: Bus>(bus: &mut B, limit: u32) -> Result<u32, Timeout> {
 
 /// `reset` with the poll bounded by `limit`; the status clear follows only a completed reset.
 pub fn reset_bounded<B: Bus>(bus: &mut B, limit: u32) -> Result<u32, Timeout> {
-    bus.write(Register::Engine(EngineRegister::Enable), 0);
-    bus.write(Register::Engine(EngineRegister::Reset), 0);
+    begin_reset(bus);
     let polls = await_reset(bus, limit)?;
     bus.write(Register::Engine(EngineRegister::Status), STATUS_CLEAR);
     Ok(polls)

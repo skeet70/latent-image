@@ -20,7 +20,7 @@ extern "C" {
     fn xm1_decoder_take(resource: Resource, timeout: u32) -> ServiceStatus;
     fn xm1_decoder_give(resource: Resource) -> ServiceStatus;
     fn xm1_decoder_route(stage: Stage, owner: Owner, level: RouteLevel);
-    fn xm1_decoder_clock_take(resource: Clock, handle: *mut u32);
+    fn xm1_decoder_clock_take(resource: Clock, handle: *mut u32) -> ServiceStatus;
     fn xm1_decoder_clock_give(handle: u32);
     fn xm1_decoder_irq_attach(source: Interrupt, handler: unsafe extern "C" fn(), handle: *mut u32) -> ServiceStatus;
     fn xm1_decoder_irq_detach(handle: u32) -> ServiceStatus;
@@ -44,10 +44,10 @@ impl Port for Native {
     fn word(&mut self, address: Address) -> u32 { unsafe { core::ptr::read_volatile(address.0 as *const u32) } }
     fn byte(&mut self, address: Address) -> u8 { unsafe { core::ptr::read_volatile(address.0 as *const u8) } }
     fn task(&mut self) -> Task { Task(unsafe { xm1_decoder_current_task() }) }
-    fn take(&mut self, resource: Resource) -> ServiceStatus { unsafe { xm1_decoder_take(resource, u32::MAX) } }
+    fn take(&mut self, resource: Resource, wait: Wait) -> ServiceStatus { unsafe { xm1_decoder_take(resource, wait.0) } }
     fn give(&mut self, resource: Resource) -> ServiceStatus { unsafe { xm1_decoder_give(resource) } }
     fn route(&mut self, level: RouteLevel) { unsafe { xm1_decoder_route(Stage::Decoder, Owner::Decoder, level); } }
-    fn reserve_clock(&mut self) { unsafe { xm1_decoder_clock_take(Clock::Decoder, cell_pointer(CLOCK).cast()); } }
+    fn reserve_clock(&mut self) -> ServiceStatus { unsafe { xm1_decoder_clock_take(Clock::Decoder, cell_pointer(CLOCK).cast()) } }
     fn release_clock(&mut self, handle: Handle) { unsafe { xm1_decoder_clock_give(handle.0); } }
     fn attach(&mut self, callback: Callback) {
         let handler: unsafe extern "C" fn() = match callback { Callback::Progress => xm1_decoder_progress_entry, Callback::Final => xm1_decoder_complete_entry };
@@ -57,7 +57,7 @@ impl Port for Native {
     fn marker(&mut self, marker: Marker) { unsafe { xm1_decoder_marker(marker); } }
 }
 
-fn retain_refusal(result: Result<(), Refusal>) {
+fn retain_refusal<E>(result: Result<(), E>) {
     if result.is_err() { loop { core::hint::spin_loop(); } }
 }
 
@@ -104,7 +104,7 @@ unsafe extern "C" fn complete_callback() { retain_refusal(Decoder::new(Native).c
 #[no_mangle]
 #[link_section = ".decoder.init"]
 pub unsafe extern "C" fn xm1_decoder_init(destination: u32, staging: u32) {
-    retain_refusal(Decoder::new(Native).init(Destination(destination), Source(staging)));
+    retain_refusal(Decoder::new(Native).init(Destination(destination), Source(staging), None));
 }
 
 #[no_mangle]
@@ -114,6 +114,13 @@ pub unsafe extern "C" fn xm1_decoder_finish() { retain_refusal(Decoder::new(Nati
 #[no_mangle]
 #[link_section = ".decoder.feed"]
 pub unsafe extern "C" fn xm1_decoder_feed(loaded: u32) { retain_refusal(Decoder::new(Native).feed(Bytes(loaded))); }
+
+/// # Safety
+/// Task60 is the sole caller on core 0. Keep both mappings reserved until reset on failure.
+#[inline(never)]
+pub unsafe fn task60_init(destination: Destination, staging: Source, remaining: &dyn Fn() -> Option<RemainingCounts>) -> Result<(), InitFailure> {
+    Decoder::new(Native).init(destination, staging, Some(remaining))
+}
 
 #[cfg(all(target_arch = "arm", decoder_standalone))]
 #[panic_handler]

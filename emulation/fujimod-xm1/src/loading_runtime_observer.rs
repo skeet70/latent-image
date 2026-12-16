@@ -239,7 +239,14 @@ fn drive() -> Result<(), String> {
     let body_request = required(&symbols, "xm1_loading_legacy_request")?.address;
     let body_cancel = required(&symbols, "xm1_loading_legacy_cancel")?.address;
     let decoder_entry = |kind| contract.entries.iter().find(|entry| entry.kind == kind).map(|entry| entry.address).ok_or("decoder export absent");
-    let decoder_init = decoder_entry(Entry::DecoderInit)?;
+    let decoder_init = {
+        let mut matches = symbols.iter().filter(|(name, symbol)| name.contains("xm1_image5_decoder") && name.ends_with("11task60_init")
+            && matches!(symbol.kind, 't' | 'T') && symbol.bytes != 0);
+        match (matches.next(), matches.next()) {
+            (Some((_, symbol)), None) => Guest(symbol.address),
+            _ => return Err("Task60 decoder init is not one bank function".into()),
+        }
+    };
     let decoder_finish = decoder_entry(Entry::DecoderFinish)?;
     let (mut read_control, channel_release) = if role == Role::Image5ReadRefusal {
         let release = required(&symbols, "xm1_power_semaphore_signal")?;
@@ -260,7 +267,7 @@ fn drive() -> Result<(), String> {
         && text_ranges.iter().all(|(address, bytes)| *address >= contract.body_start.0 && address + bytes <= contract.body_start.0 + contract.body_bytes),
         "loading-owned text or state is not in the bank")?;
     let mut sites: BTreeMap<u32, String> =
-        [0x73ac74, 0x73ac94, 0x73aca4, task_entry, body_receive, body_startup, body_request, body_cancel, 0x6ae360, 0x6ae3f4]
+        [0x73ac74, 0x73ac94, 0x73aca4, task_entry, body_receive, body_startup, body_request, body_cancel, decoder_init.0, 0x6ae360, 0x6ae3f4]
             .into_iter().map(|address| (address, "loading-runtime".into())).collect();
     for entry in &contract.entries { sites.insert(entry.address.0, "loading-runtime".into()); }
     machine.traces.bound_full_registers(NonZeroUsize::new(131_072).ok_or("zero trace bound")?);
@@ -336,8 +343,7 @@ fn drive() -> Result<(), String> {
                 let snapshot = state(&machine)?;
                 match &mut read_control {
                     ReadControl::AwaitInit(decoder_address) if pc == decoder_init => {
-                        require(core == 0 && snapshot.task == 60 && seen_requests.contains(&0)
-                            && [regs.r[0], regs.r[1]] == [0xbf1a00, 0x43e40000],
+                        require(core == 0 && snapshot.task == 60 && seen_requests.contains(&0),
                             "image5 refusal did not reach the expected Task60 decoder initialization")?;
                         require((contract.body_start.0..contract.body_start.0 + contract.body_bytes).contains(&regs.lr.0)
                             && !machine.traces.sites.contains_key(&regs.lr.0), "decoder initialization continuation is not a fresh bank site")?;
@@ -348,7 +354,7 @@ fn drive() -> Result<(), String> {
                         require(core == 0 && snapshot.task == 60 && regs.sp == init.sp && snapshot.nand_state == 0
                             && snapshot.handle == 0 && snapshot.latches[0] == 0, "decoder return is not before the image5 read")?;
                         let decoder = decoder_state(&machine, init.decoder_address)?;
-                        require(decoder[0..2] == [1, 1] && decoder[2] != 0 && decoder[5] == 0 && decoder[7] == 0 && decoder[10] == 0,
+                        require(decoder[0..2] == [1, 1] && decoder[2] != 0 && decoder[5..] == [0, 0x43e40000, 0, 0x40bf1a00, 0x43e40014, 0, 0, 60],
                             "decoder did not return initialized and idle")?;
                         require(words(&machine, 0x4061c00c, 1)?[0] == 0x4061c184 && words(&machine, 0x4061c188, 1)?[0] == SKIP_COUNT.0,
                             "stored skip-table publication differs before refusal")?;
@@ -395,7 +401,7 @@ fn drive() -> Result<(), String> {
                 let terminal = match role {
                     Role::FujiModSuccess => snapshot.latches[0] == 1 && snapshot.latches[3] == 1 && snapshot.busy == 0 && snapshot.nand_state == 0
                         && seen_requests.contains(&0) && seen_requests.contains(&3) && callbacks.iter().any(|callback| callback.kind == 0 && callback.failed == 0)
-                        && events.iter().any(|event| event.pc == decoder_finish),
+                        && events.iter().any(|event| event.pc == decoder_init) && events.iter().any(|event| event.pc == decoder_finish),
                     Role::RetentionControl => snapshot.busy == 1 && snapshot.nand_state == 2 && snapshot.handle != 0 && snapshot.latches[0] == 0
                         && callbacks.iter().any(|callback| callback.kind == 0 && callback.failed == 1),
                     Role::Image5ReadRefusal => callbacks.iter().any(|callback| callback.kind == 0),
