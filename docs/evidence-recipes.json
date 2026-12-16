@@ -6973,15 +6973,16 @@
   },
   {
     "id": "E-LATER-TASK60-IMAGE5-COMMITTED-VIEW-150",
-    "claim": "The complete 5,185,120-byte decoded image5 in Root matches the independent software decode of the exact staged DAT at the successful load callback (instruction {{callback}}) and first observed image5 entry ({{consumer}}). Its digest is {{image5_sha256}}. All {{bss_bytes}} BSS bytes also read as zero at both boundaries. A crossed expected digest refuses at the callback without accepting the image.",
-    "scope": "X-M1 1.50 FujiMod reset on the staged Root DAT {{candidate_dat}}. The two refusal routes publish no committed-image witness. The host observer and contract changed; guest bytes did not.",
-    "notes": "These are stopped core-0 DRAM views. They do not prove continuous write confinement, alias or cache coherence on hardware, or post-entry lifetime.",
+    "claim": "The complete 5,185,120-byte decoded image5 in Root matches the independent software decode of the exact staged DAT at the successful load callback (instruction {{callback}}) and first observed image5 entry ({{consumer}}). Its digest is {{image5_sha256}}. All {{bss_bytes}} BSS bytes also read as zero at both boundaries. A fixed-view watch spans that entire interval with {{writes}} CPU, host or model-bus writes to either extent. A crossed expected digest refuses at the callback without accepting the image.",
+    "scope": "X-M1 1.50 FujiMod reset on the staged Root DAT {{candidate_dat}}. The native watch is armed before executing the callback and read at consumer entry. The two earlier refusal routes publish no committed-image witness. The host observer and contract changed; guest bytes did not.",
+    "notes": "The fixed-view result covers only publication to first consumer. Post-entry lifetime, hardware alias and cache coherence are separate.",
     "camera_state_change": "none",
     "artifacts": [
       "private-data/scratch/LoadingTerminalStatus/runs/20261216T175658Z-task60-image5-committed-views/result/verdict.json",
       "private-data/scratch/LoadingTerminalStatus/runs/20261216T175658Z-task60-image5-committed-views/result/fujimod-runtime-contract.json",
-      "private-data/scratch/LoadingTerminalStatus/runs/20261216T175658Z-task60-image5-committed-views/result/fujimod-receipt.json",
-      "private-data/scratch/LoadingTerminalStatus/runs/20261216T175658Z-task60-image5-committed-views/result/wrong-digest.json"
+      "private-data/scratch/LoadingTerminalStatus/runs/20261216T175658Z-task60-image5-committed-views/result/wrong-digest.json",
+      "private-data/scratch/Image5PublicationWindow/runs/20261216T220800Z-task60-image5-publication-window/result/verdict.json",
+      "private-data/scratch/Image5PublicationWindow/runs/20261216T220800Z-task60-image5-publication-window/result/fujimod-publication-watch.json"
     ],
     "facts": [
       {"name":"firmware_sha256","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T175658Z-task60-image5-committed-views/result/verdict.json","pointer":["firmware_sha256"]},
@@ -6991,6 +6992,10 @@
       {"name":"callback","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T175658Z-task60-image5-committed-views/result/verdict.json","pointer":["bss","callback"]},
       {"name":"consumer","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T175658Z-task60-image5-committed-views/result/verdict.json","pointer":["bss","consumer"]},
       {"name":"success","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T175658Z-task60-image5-committed-views/result/verdict.json","pointer":["success"],"expected":true},
+      {"name":"writes","path":"private-data/scratch/Image5PublicationWindow/runs/20261216T220800Z-task60-image5-publication-window/result/fujimod-publication-watch.json","pointer":["records"],"operation":"length","expected":0},
+      {"name":"views","path":"private-data/scratch/Image5PublicationWindow/runs/20261216T220800Z-task60-image5-publication-window/result/fujimod-publication-watch.json","pointer":["views"],"expected":"fixed"},
+      {"name":"watch_enabled","path":"private-data/scratch/Image5PublicationWindow/runs/20261216T220800Z-task60-image5-publication-window/result/fujimod-publication-watch.json","pointer":["enabled"],"expected":true},
+      {"name":"physical_admission","path":"private-data/scratch/Image5PublicationWindow/runs/20261216T220800Z-task60-image5-publication-window/result/verdict.json","pointer":["physical_admission"],"expected":false},
       {"name":"retention","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T175658Z-task60-image5-committed-views/result/verdict.json","pointer":["retention"],"expected":true},
       {"name":"read_refusal","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T175658Z-task60-image5-committed-views/result/verdict.json","pointer":["read_refusal"],"expected":true},
       {"name":"wrong_digest","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T175658Z-task60-image5-committed-views/result/wrong-digest.json","pointer":["error"],"expected":"committed image5 differs from the independent decode at success"}

@@ -1,4 +1,5 @@
 use fujimod_emulator::board::bus::TransactionBatch;
+use fujimod_emulator::board::observation::{MemoryWatch, ViewPolicy, WatchKinds, WatchRange};
 use fujimod_emulator_cpu::{Register, arm};
 use fujimod_xm1::{bridge::{read, write}, machine::Machine, provenance::Guest, run::{self, RunDocument, ValidatedUpdate}};
 use serde::{Deserialize, Serialize};
@@ -141,6 +142,39 @@ struct BssPublication { bytes: usize, callback: u64, consumer: Option<u64> }
 
 fn image5_matches(machine: &Machine, expected: &Digest) -> Result<bool, String> {
     Ok(Digest::of(&memory(machine, IMAGE5.0, IMAGE5_BYTES)?) == *expected)
+}
+
+fn watch_committed_image5(machine: &mut Machine) -> Result<Box<MemoryWatch>, String> {
+    let ranges = [(IMAGE5, IMAGE5_BYTES), (IMAGE5_BSS, IMAGE5_BSS_BYTES)].into_iter().map(|(start, bytes)| {
+        WatchRange { start: start.0.into(), end: u64::from(start.0) + bytes as u64, kinds: WatchKinds::WRITES }
+    }).collect();
+    machine.session.board.memory_watch_begin_classified(ranges, 64, run::memory_maps(&machine.document)?, ViewPolicy::Fixed)
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+enum ObservedViews { Fixed, Observe }
+
+#[derive(Deserialize)]
+struct PublicationWrites {
+    enabled: bool,
+    violation: Option<serde::de::IgnoredAny>,
+    views: ObservedViews,
+    records: Vec<serde::de::IgnoredAny>,
+}
+
+fn require_unchanged_publication(state: PublicationWrites) -> Result<(), String> {
+    require(state.enabled && state.violation.is_none() && state.views == ObservedViews::Fixed,
+        "image5 publication watch lost fixed-view coverage")?;
+    require(state.records.is_empty(), "a write entered the committed image5 or BSS before its first consumer")
+}
+
+fn finish_image5_watch(machine: &mut Machine, mut watch: Box<MemoryWatch>, output: &Path) -> Result<(), String> {
+    let captured = watch.records.borrow().state();
+    let stopped = machine.session.board.memory_watch_end(&mut watch);
+    write(&output.join("image5-publication-watch.json"), &serde_json::to_vec_pretty(&captured).map_err(|error| error.to_string())?)?;
+    stopped?;
+    require_unchanged_publication(serde_json::from_value(captured).map_err(|error| error.to_string())?)
 }
 
 enum ReadControl { Disabled, AwaitInit(Guest), AwaitReturn(InitReturn), Injected(ReadRefusal) }
@@ -297,6 +331,7 @@ fn drive() -> Result<(), String> {
     let mut events = Vec::new();
     let mut callbacks = Vec::new();
     let mut bss_publication: Option<BssPublication> = None;
+    let mut publication_watch = None;
     let mut callback_kinds = BTreeMap::new();
     let mut body_installed = false;
     let mut state_zero = false;
@@ -413,11 +448,14 @@ fn drive() -> Result<(), String> {
                             "committed image5 differs from the independent decode at success")?;
                         require(memory(&machine, IMAGE5_BSS.0, IMAGE5_BSS_BYTES)?.iter().all(|byte| *byte == 0),
                             "image5 BSS was not zero when success was delivered")?;
+                        publication_watch = Some(watch_committed_image5(&mut machine)?);
                         bss_publication = Some(BssPublication { bytes: IMAGE5_BSS_BYTES, callback: machine.instructions(), consumer: None });
                     }
                 }
                 if pc == IMAGE5_CONSUMER {
                     let publication = bss_publication.as_mut().ok_or("image5 consumer ran before BSS publication")?;
+                    let watch = publication_watch.take().ok_or("image5 consumer has no publication watch")?;
+                    finish_image5_watch(&mut machine, watch, &output)?;
                     require(core == 0 && image5_matches(&machine, &contract.candidate_image5_sha256)?,
                         "committed image5 differs from the independent decode at its first consumer")?;
                     require(memory(&machine, IMAGE5_BSS.0, IMAGE5_BSS_BYTES)?.iter().all(|byte| *byte == 0),
@@ -450,6 +488,10 @@ fn drive() -> Result<(), String> {
             require(machine.instructions() > before, "runtime observer made no progress")?;
         }
     })();
+    let outcome = if let Some(watch) = publication_watch.take() {
+        let stopped = finish_image5_watch(&mut machine, watch, &output);
+        outcome.and(stopped).and(Err("image5 publication watch stopped before its first consumer".into()))
+    } else { outcome };
     let transactions = if transaction_started { machine.session.board.transaction_watch_end()? } else { TransactionBatch { transactions: Vec::new(), omitted: 0 } };
     let starts = transactions.transactions.iter().filter(|row| row.operation == "write" && row.address == 0xfff5201c && row.value == 0x00300000).count();
     let outcome = outcome.and_then(|()| {
@@ -543,4 +585,28 @@ fn drive() -> Result<(), String> {
 
 fn main() -> ExitCode {
     match drive() { Ok(()) => ExitCode::SUCCESS, Err(error) => { eprintln!("{error}"); ExitCode::FAILURE } }
+}
+
+#[cfg(test)]
+mod publication_tests {
+    use super::*;
+
+    #[test]
+    fn equal_boundary_bytes_do_not_excuse_a_write_in_the_interval() {
+        let empty = r#"{"enabled":true,"violation":null,"views":"fixed","records":[]}"#;
+        let write = r#"{"enabled":true,"violation":null,"views":"fixed","records":[{"source":"cpu-write"}]}"#;
+        assert!(require_unchanged_publication(serde_json::from_str(empty).unwrap()).is_ok());
+        assert!(require_unchanged_publication(serde_json::from_str(write).unwrap()).is_err());
+    }
+
+    #[test]
+    fn an_empty_watch_requires_fixed_live_views_without_a_violation() {
+        for state in [
+            r#"{"enabled":false,"violation":null,"views":"fixed","records":[]}"#,
+            r#"{"enabled":true,"violation":null,"views":"observe","records":[]}"#,
+            r#"{"enabled":true,"violation":"record limit","views":"fixed","records":[]}"#,
+        ] {
+            assert!(require_unchanged_publication(serde_json::from_str(state).unwrap()).is_err());
+        }
+    }
 }
