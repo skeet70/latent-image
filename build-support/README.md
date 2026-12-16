@@ -5,6 +5,7 @@ Bazel owns the project build graph and host tests. The project structure is Hask
 ## Pinned inputs
 
 - `.bazelversion` selects Bazel 7.6.0, matching the `bazel_7` package in `devenv.nix`.
+- `devenv.yaml` requires the devenv CLI 2.3.0 or later; earlier releases race on GC-root removal when two shells activate in one checkout.
 - `MODULE.bazel` selects Haskell rules 1.0 and Nixpkgs rules 0.14.0, plus C/shell/platform support. `MODULE.bazel.lock` records resolved module metadata and extension inputs. The Nix C/POSIX modules come from integrity-checked subdirectories of the upstream release archive.
 - `nixpkgs.nix` reads the `nixpkgs-src` revision and NAR hash directly from `devenv.lock`. It imports that source with no user overlays through the Nixpkgs rules. `ghc.nix` selects GHC 9.10.3 with Aeson 2.2.4.1, Attoparsec 0.14.4, cryptohash-sha256 0.11.102.1 and zlib 0.7.1.1 from that exact package set; both devenv and Bazel use it. `//host:cryptohash-sha256` is visible to `//emulation`, whose native case suites hash in process, and `//matching`. `repositories.bzl` also declares GCC, Unicorn, jq, and check-jsonschema repositories from this input.
 - `fuji-usb.nix` (`lab_fuji_usb`) builds [the transport's USB provider](../transport/README.md#native-provider), `transport/usb`, as a static library and runs its unit tests.
