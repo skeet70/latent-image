@@ -70,20 +70,12 @@ pub enum DrainContract {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KernelLeafContract { UncontendedRunnableTask }
 
-#[derive(Clone, Copy)]
-pub struct PrefixContext(NonNull<()>);
-
-impl PrefixContext {
-    pub const fn new(context: NonNull<()>) -> Self { Self(context) }
-    pub const fn as_ptr(self) -> *mut () { self.0.as_ptr() }
-}
-
-pub type PrefixConsumer = unsafe fn(PrefixContext, ByteCount) -> Result<(), LowerStatus>;
+pub type PrefixConsumer = unsafe fn(ByteCount) -> Result<(), LowerStatus>;
 
 #[derive(Clone, Copy)]
 pub enum ProgressSink {
     None,
-    Consumer { context: PrefixContext, consume: PrefixConsumer },
+    Consumer(PrefixConsumer),
 }
 
 #[derive(Clone, Copy)]
@@ -239,16 +231,17 @@ impl NandReadPorts {
     /// The boot skip table remains immutable and mapped. Destinations have valid uncached aliases.
     /// FujiMod qualification requires device revision 3d90035d.
     /// All calls run on core 0. Kernel semaphore locks are uncontended; the caller remains runnable in task context.
-    /// Consumer context stays valid while the owner retains the operation; its callback is nonblocking.
-    pub const unsafe fn new(clock: &'static ClockBinding, drain_contract: DrainContract, _kernel_contract: KernelLeafContract, progress: ProgressSink) -> Self {
+    pub const unsafe fn new(clock: &'static ClockBinding, drain_contract: DrainContract, _kernel_contract: KernelLeafContract) -> Self {
         Self {
             clock,
             drain_contract,
             driver_held: false,
             table: None,
-            progress,
+            progress: ProgressSink::None,
         }
     }
+
+    pub(super) fn select_progress(&mut self, progress: ProgressSink) { self.progress = progress; }
 
     fn check_channel(&self, channel: &ChannelLease, state: SoftwareState) -> Result<(), LowerStatus> {
         if !self.driver_held || channel.phase == ChannelPhase::Released {
@@ -539,7 +532,7 @@ unsafe impl ReadPorts for NandReadPorts {
     fn progress(&mut self, completed: ByteCount) -> Result<(), LowerStatus> {
         match self.progress {
             ProgressSink::None => Ok(()),
-            ProgressSink::Consumer { context, consume } => unsafe { consume(context, completed) },
+            ProgressSink::Consumer(consume) => unsafe { consume(completed) },
         }
     }
 }

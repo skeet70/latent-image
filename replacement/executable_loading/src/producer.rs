@@ -1,4 +1,4 @@
-use core::{ptr::{addr_of, addr_of_mut, read_volatile, write_volatile, NonNull}, slice};
+use core::{ptr::{addr_of, addr_of_mut, read_volatile, write_volatile}, slice};
 
 use crate::{LoadedProof, Producer, ProducerCompletion, Retention};
 use crate::delegated::{self, DelegatedPorts, Release};
@@ -6,7 +6,7 @@ use crate::bss::{self, Bss, FillPorts};
 use crate::protocol::{CommandKind, Request};
 use crate::nand::{PhysicalBlock, BLOCK_BYTES};
 use crate::nand::dma_native::{
-    ClockBinding, DrainContract, KernelLeafContract, NandReadPorts, PrefixContext, ProgressSink,
+    ClockBinding, DrainContract, KernelLeafContract, NandReadPorts, ProgressSink,
 };
 use crate::nand::dma_read::{
     AdmissionError, BlockCount, ByteCount, CleanupError, DmaDestination, DmaReadOwner, Failure,
@@ -124,12 +124,12 @@ impl AsMut<[u8]> for NativeDestination {
 
 unsafe impl DmaDestination for NativeDestination {}
 
-unsafe fn plain_prefix(_: PrefixContext, completed: ByteCount) -> Result<(), LowerStatus> {
+unsafe fn plain_prefix(completed: ByteCount) -> Result<(), LowerStatus> {
     unsafe { xm1_loading_plain_progress(completed.get() as u32); }
     Ok(())
 }
 
-unsafe fn image5_prefix(_: PrefixContext, completed: ByteCount) -> Result<(), LowerStatus> {
+unsafe fn image5_prefix(completed: ByteCount) -> Result<(), LowerStatus> {
     unsafe { xm1_decoder_feed(completed.get() as u32); }
     Ok(())
 }
@@ -146,9 +146,7 @@ struct Image5Failure {
 
 pub struct NativeProducer {
     clock: &'static ClockBinding,
-    plain: Owner,
-    image5_feed: Owner,
-    image5_skip: Owner,
+    nand: Owner,
 }
 
 impl NativeProducer {
@@ -156,24 +154,8 @@ impl NativeProducer {
     /// The selected drain contract is valid for this device. The canonical X-M1 1.50 segment
     /// table and fixed staging/backing ranges remain mapped for the lifetime of this producer.
     pub unsafe fn new(clock: &'static ClockBinding, drain: DrainContract) -> Self {
-        let context = PrefixContext::new(NonNull::dangling());
-        let plain_ports = unsafe { NandReadPorts::new(
-            clock, drain, KernelLeafContract::UncontendedRunnableTask,
-            ProgressSink::Consumer { context, consume: plain_prefix },
-        ) };
-        let image5_feed_ports = unsafe { NandReadPorts::new(
-            clock, drain, KernelLeafContract::UncontendedRunnableTask,
-            ProgressSink::Consumer { context, consume: image5_prefix },
-        ) };
-        let image5_skip_ports = unsafe { NandReadPorts::new(
-            clock, drain, KernelLeafContract::UncontendedRunnableTask, ProgressSink::None,
-        ) };
-        Self {
-            clock,
-            plain: DmaReadOwner::new(plain_ports),
-            image5_feed: DmaReadOwner::new(image5_feed_ports),
-            image5_skip: DmaReadOwner::new(image5_skip_ports),
-        }
+        let ports = unsafe { NandReadPorts::new(clock, drain, KernelLeafContract::UncontendedRunnableTask) };
+        Self { clock, nand: DmaReadOwner::new(ports) }
     }
 
     fn failed(primary: PrimaryError, report: ReadReport, retention: Retention) -> ProducerCompletion {
@@ -214,7 +196,7 @@ impl NativeProducer {
             Ok(destination) => destination,
             Err(error) => return Self::failed(PrimaryError::Admission(error), Self::report_zero(), Retention::Released),
         };
-        let outcome = self.plain.read(plan, destination, request.deadline);
+        let outcome = unsafe { self.nand.read_with_progress(plan, destination, request.deadline, ProgressSink::Consumer(plain_prefix)) };
         match outcome {
             ReadOutcome::Success { destination, report } => {
                 unsafe { xm1_loading_plain_progress(segment.flash_bytes); }
@@ -341,8 +323,8 @@ impl NativeProducer {
 
     fn image5_load(&mut self, request: Request, segment: &Segment, plan: ReadPlan, destination: NativeDestination) -> Result<(Image5Mode, ReadReport), Image5Failure> {
         let mode = if unsafe { xm1_loading_mode() } != 0 { Image5Mode::Skip } else { Image5Mode::Decode };
-        let read = match mode {
-            Image5Mode::Skip => self.image5_skip.read(plan, destination, request.deadline),
+        let progress = match mode {
+            Image5Mode::Skip => ProgressSink::None,
             Image5Mode::Decode => {
                 if self.clock.now() >= request.deadline.instant() {
                     return Err(Image5Failure {
@@ -351,9 +333,10 @@ impl NativeProducer {
                     });
                 }
                 unsafe { xm1_decoder_init(segment.destination, IMAGE5_STAGING); }
-                self.image5_feed.read(plan, destination, request.deadline)
+                ProgressSink::Consumer(image5_prefix)
             }
         };
+        let read = unsafe { self.nand.read_with_progress(plan, destination, request.deadline, progress) };
         let retention = |nand| match mode { Image5Mode::Decode => Retention::Unproved, Image5Mode::Skip => nand };
         let report = match read {
             ReadOutcome::Success { report, .. } => report,

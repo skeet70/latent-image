@@ -311,6 +311,16 @@ impl<P: ReadPorts, B: DmaDestination> DmaReadOwner<P, B> {
     }
 }
 
+#[cfg(target_arch = "arm")]
+impl<B: DmaDestination> DmaReadOwner<super::dma_native::NandReadPorts, B> {
+    /// # Safety
+    /// A prefix consumer runs in task context and must not block or reenter this owner.
+    pub unsafe fn read_with_progress(&mut self, plan: ReadPlan, destination: B, deadline: Deadline, progress: super::dma_native::ProgressSink) -> ReadOutcome<B> {
+        if self.retained.is_none() { self.ports.select_progress(progress); }
+        self.read(plan, destination, deadline)
+    }
+}
+
 #[cfg(all(test, xm1_application_nand_host_tests))]
 #[path = "dma_read_tests.rs"]
 mod tests;
