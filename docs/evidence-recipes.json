@@ -6949,26 +6949,26 @@
   },
   {
     "id": "E-LATER-TASK60-IMAGE5-READ-REFUSAL-150",
-    "claim": "After Task60 initializes the image5 decoder, a synthetic skip-count rejection releases the idle NAND channel (handle {{idle_handle}} at release, {{released_handle}} at callback) without starting owned NAND DMA. The decoder state stays unchanged and normal finish is not called. The image5 latch is {{image5_latch}}, busy is {{busy}}, and the failure callback reports {{callback_failed}}.",
+    "claim": "After Task60 initializes the image5 decoder, a synthetic skip-count rejection releases the idle NAND channel (handle {{idle_handle}} at release, {{released_handle}} at callback) without starting owned NAND DMA. The decoder changes only from streaming to quarantined and normal finish is not called. The image5 latch is {{image5_latch}}, busy is {{busy}}, and the failure callback reports {{callback_failed}}.",
     "scope": "One X-M1 1.50 FujiMod reset with the exact staged Root bank and candidate DAT {{candidate_dat}}. The observer changes the skip count after decoder initialization and stops at the image5 failure callback entry. BSS bytes match the pre-read sample while the decoder stays held.",
-    "notes": "This control is not a natural read fault or hardware qualification. In-flight decoder waits, recovery after quarantine and the callback continuation remain unproved.",
+    "notes": "This control is not a natural read fault or hardware qualification. Recovery after quarantine and the callback continuation remain unproved.",
     "camera_state_change": "none",
     "artifacts": [
-      "private-data/scratch/LoadingTerminalStatus/runs/20261216T171813Z-task60-bss-cpu-root/result/fujimod-runtime-contract.json",
-      "private-data/scratch/LoadingTerminalStatus/runs/20261216T171813Z-task60-bss-cpu-root/result/read-refusal-receipt.json"
+      "private-data/scratch/LoadingTerminalStatus/runs/20261216T174303Z-task60-decoder-final-root/result/fujimod-runtime-contract.json",
+      "private-data/scratch/LoadingTerminalStatus/runs/20261216T174303Z-task60-decoder-final-root/result/read-refusal-receipt.json"
     ],
     "facts": [
-      {"name":"firmware_sha256","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T171813Z-task60-bss-cpu-root/result/fujimod-runtime-contract.json","pointer":["firmware_sha256"]},
-      {"name":"candidate_dat","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T171813Z-task60-bss-cpu-root/result/fujimod-runtime-contract.json","pointer":["candidate_dat_sha256"]},
-      {"name":"passed","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T171813Z-task60-bss-cpu-root/result/read-refusal-receipt.json","pointer":["passed"],"expected":true},
-      {"name":"role","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T171813Z-task60-bss-cpu-root/result/read-refusal-receipt.json","pointer":["role"],"expected":"image5-read-refusal"},
-      {"name":"idle_handle","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T171813Z-task60-bss-cpu-root/result/read-refusal-receipt.json","pointer":["image5_read_refusal","released_handle"],"expected":143},
-      {"name":"released_handle","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T171813Z-task60-bss-cpu-root/result/read-refusal-receipt.json","pointer":["final_state","handle"],"expected":0},
-      {"name":"nand_state","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T171813Z-task60-bss-cpu-root/result/read-refusal-receipt.json","pointer":["final_state","nand_state"],"expected":0},
-      {"name":"image5_latch","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T171813Z-task60-bss-cpu-root/result/read-refusal-receipt.json","pointer":["final_state","latches","0"],"expected":0},
-      {"name":"busy","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T171813Z-task60-bss-cpu-root/result/read-refusal-receipt.json","pointer":["final_state","busy"],"expected":1},
-      {"name":"callback_kind","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T171813Z-task60-bss-cpu-root/result/read-refusal-receipt.json","pointer":["callbacks","0","kind"],"expected":0},
-      {"name":"callback_failed","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T171813Z-task60-bss-cpu-root/result/read-refusal-receipt.json","pointer":["callbacks","0","failed"],"expected":1}
+      {"name":"firmware_sha256","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T174303Z-task60-decoder-final-root/result/fujimod-runtime-contract.json","pointer":["firmware_sha256"]},
+      {"name":"candidate_dat","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T174303Z-task60-decoder-final-root/result/fujimod-runtime-contract.json","pointer":["candidate_dat_sha256"]},
+      {"name":"passed","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T174303Z-task60-decoder-final-root/result/read-refusal-receipt.json","pointer":["passed"],"expected":true},
+      {"name":"role","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T174303Z-task60-decoder-final-root/result/read-refusal-receipt.json","pointer":["role"],"expected":"image5-read-refusal"},
+      {"name":"idle_handle","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T174303Z-task60-decoder-final-root/result/read-refusal-receipt.json","pointer":["image5_read_refusal","released_handle"],"expected":143},
+      {"name":"released_handle","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T174303Z-task60-decoder-final-root/result/read-refusal-receipt.json","pointer":["final_state","handle"],"expected":0},
+      {"name":"nand_state","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T174303Z-task60-decoder-final-root/result/read-refusal-receipt.json","pointer":["final_state","nand_state"],"expected":0},
+      {"name":"image5_latch","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T174303Z-task60-decoder-final-root/result/read-refusal-receipt.json","pointer":["final_state","latches","0"],"expected":0},
+      {"name":"busy","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T174303Z-task60-decoder-final-root/result/read-refusal-receipt.json","pointer":["final_state","busy"],"expected":1},
+      {"name":"callback_kind","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T174303Z-task60-decoder-final-root/result/read-refusal-receipt.json","pointer":["callbacks","0","kind"],"expected":0},
+      {"name":"callback_failed","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T174303Z-task60-decoder-final-root/result/read-refusal-receipt.json","pointer":["callbacks","0","failed"],"expected":1}
     ]
   },
   {
@@ -6992,27 +6992,32 @@
   },
   {
     "id": "E-LATER-TASK60-DECODER-ADMISSION-150",
-    "claim": "Task60 uses its existing absolute deadline for decoder acquisition and reset. The linked short-budget control passes wait argument {{poll_timeout}} and reports an unavailable Stream without resetting the engine. The linked missing-reset control passes finite wait argument {{finite_timeout}} and returns the decoder deadline without clearing reset status, starting NAND or publishing success. Both leave busy set. The staged Root normal-load, false-drain and image5 read-refusal roles pass without moving the fixed limit.",
-    "scope": "X-M1 1.50 canonical source with {{native_cases}} linked ARM cases and three FujiMod reset routes. The default candidate {{candidate_dat}} uses the owned init path and keeps all five stock veneers; the default and false-drain links have {{default_headroom}} and {{retention_headroom}} bytes of fixed margin.",
-    "notes": "The acquisition and reset faults use synthetic service and clock leaves. Finite scheduler waits still require the retained services and runnable Task60. This link still uses the retained fill submission; E-LATER-TASK60-BSS-DEADLINE-150 covers its replacement. In-flight decoder completion, physical quiescence and recovery remain open.",
+    "claim": "Task60 uses the original request deadline for decoder acquisition, reset, feed and final completion. An unavailable Stream refuses the initial poll ({{admission_poll}} ms); a missing reset refuses without starting NAND. With half the request time elapsed during the read, the linked final wait passes {{final_wait}} ms. A missing final interrupt refuses on deadline; a successful semaphore wake without final interrupt accounting also refuses. Both controls leave the decoder held, busy {{retained_busy}}, image5 latch {{success_latch}} and BSS unchanged. Exact staged Root normal-load, false-drain and image5 read-refusal routes pass.",
+    "scope": "X-M1 1.50 with {{native_cases}} linked ARM cases and three FujiMod reset routes. The default DAT is {{candidate_dat}}. All five standalone decoder veneers still link. The default and false-drain Root links have {{default_headroom}} and {{retention_headroom}} bytes of margin without moving the fixed limit.",
+    "notes": "The refusal controls use synthetic clock and RTOS leaves; finite waits rely on a runnable Task60 and returning service leaves. Physical NAND/decoder quiescence, cache coherence and recovery are unqualified.",
     "camera_state_change": "none",
     "artifacts": [
-      "private-data/scratch/LoadingTerminalStatus/runs/20261216T170321Z-task60-decoder-native-controls/result/native.json",
-      "private-data/scratch/LoadingTerminalStatus/runs/20261216T165634Z-task60-decoder-admission/result/fujimod-runtime-contract.json",
-      "private-data/scratch/LoadingTerminalStatus/runs/20261216T165634Z-task60-decoder-admission/result/fujimod-receipt.json",
-      "private-data/scratch/LoadingTerminalStatus/runs/20261216T165634Z-task60-decoder-admission/result/retention-receipt.json",
-      "private-data/scratch/LoadingTerminalStatus/runs/20261216T165634Z-task60-decoder-admission/result/read-refusal-receipt.json",
-      "private-data/scratch/LoadingTerminalStatus/runs/20261216T170505Z-task60-decoder-admission-verdict/result/verdict.json"
+      "private-data/scratch/LoadingTerminalStatus/runs/20261216T174303Z-task60-decoder-final-root/result/native.json",
+      "private-data/scratch/LoadingTerminalStatus/runs/20261216T174303Z-task60-decoder-final-root/result/fujimod-receipt.json",
+      "private-data/scratch/LoadingTerminalStatus/runs/20261216T174303Z-task60-decoder-final-root/result/retention-receipt.json",
+      "private-data/scratch/LoadingTerminalStatus/runs/20261216T174303Z-task60-decoder-final-root/result/read-refusal-receipt.json",
+      "private-data/scratch/LoadingTerminalStatus/runs/20261216T175010Z-task60-decoder-final-verdict/result/standalone-entries.txt",
+      "private-data/scratch/LoadingTerminalStatus/runs/20261216T175010Z-task60-decoder-final-verdict/result/verdict.json"
     ],
     "facts": [
-      {"name":"firmware_sha256","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T165634Z-task60-decoder-admission/result/fujimod-runtime-contract.json","pointer":["firmware_sha256"]},
-      {"name":"candidate_dat","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T165634Z-task60-decoder-admission/result/fujimod-runtime-contract.json","pointer":["candidate_dat_sha256"]},
-      {"name":"native_cases","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T170321Z-task60-decoder-native-controls/result/native.json","pointer":["results"],"operation":"length","expected":8},
-      {"name":"native_passed","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T170321Z-task60-decoder-native-controls/result/native.json","pointer":["passed"],"expected":true},
-      {"name":"poll_timeout","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T170321Z-task60-decoder-native-controls/result/native.json","pointer":["results","6","decoder_stream_poll","0"],"expected":0},
-      {"name":"finite_timeout","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T170321Z-task60-decoder-native-controls/result/native.json","pointer":["results","7","decoder_stream_poll","0"],"expected":29980},
-      {"name":"default_headroom","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T170505Z-task60-decoder-admission-verdict/result/verdict.json","pointer":["default_headroom"],"expected":208},
-      {"name":"retention_headroom","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T170505Z-task60-decoder-admission-verdict/result/verdict.json","pointer":["retention_headroom"],"expected":192}
+      {"name":"firmware_sha256","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T175010Z-task60-decoder-final-verdict/result/verdict.json","pointer":["firmware_sha256"]},
+      {"name":"candidate_dat","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T175010Z-task60-decoder-final-verdict/result/verdict.json","pointer":["candidate_dat"]},
+      {"name":"native_cases","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T175010Z-task60-decoder-final-verdict/result/verdict.json","pointer":["native_cases"],"expected":11},
+      {"name":"passed","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T175010Z-task60-decoder-final-verdict/result/verdict.json","pointer":["passed"],"expected":true},
+      {"name":"admission_poll","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T175010Z-task60-decoder-final-verdict/result/verdict.json","pointer":["admission_poll"],"expected":0},
+      {"name":"final_wait","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T175010Z-task60-decoder-final-verdict/result/verdict.json","pointer":["final_wait"],"expected":14980},
+      {"name":"deadline_tag","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T175010Z-task60-decoder-final-verdict/result/verdict.json","pointer":["deadline_tag"],"expected":194},
+      {"name":"false_wake_tag","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T175010Z-task60-decoder-final-verdict/result/verdict.json","pointer":["false_wake_tag"],"expected":3},
+      {"name":"retained_busy","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T175010Z-task60-decoder-final-verdict/result/verdict.json","pointer":["retained_busy"],"expected":1},
+      {"name":"success_latch","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T175010Z-task60-decoder-final-verdict/result/verdict.json","pointer":["success_latch"],"expected":0},
+      {"name":"bss_sweeps","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T175010Z-task60-decoder-final-verdict/result/verdict.json","pointer":["bss_sweeps"],"expected":0},
+      {"name":"default_headroom","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T175010Z-task60-decoder-final-verdict/result/verdict.json","pointer":["default_headroom"],"expected":264},
+      {"name":"retention_headroom","path":"private-data/scratch/LoadingTerminalStatus/runs/20261216T175010Z-task60-decoder-final-verdict/result/verdict.json","pointer":["retention_headroom"],"expected":248}
     ]
   },
   {
