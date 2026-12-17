@@ -89,6 +89,7 @@ _FUJIMOD_NIX_DEPS = [
 # Bazel invalidation dependencies for the crate copied by fujimod-xm1.nix.
 _FUJIMOD_XM1_CRATE = [
     "//replacement/fixed_image:layout.json",
+    "//emulation:fujimod-xm1-host-only.txt",
     "//emulation:fujimod-xm1/Cargo.lock",
     "//emulation:fujimod-xm1/Cargo.toml",
     "//emulation:fujimod-xm1/data/xm1-150.json",

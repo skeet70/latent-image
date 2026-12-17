@@ -6,7 +6,7 @@
 //! exported NAND alone to the shooting screen. Sites, schedule and receipt
 //! fields follow `emulation/UpdaterF7.hs`.
 use fujimod_xm1::bridge::{load_card, read, sha256, write};
-use fujimod_xm1::guest::RouteKey;
+use fujimod_xm1::guest::{Press, RouteKey};
 use fujimod_xm1::handoff::Handoff;
 use fujimod_xm1::machine::{KeyPulse, Machine};
 use fujimod_xm1::nand_image::CommittedImage;
@@ -251,7 +251,7 @@ fn drive() -> Result<bool, String> {
     run_until(&mut reboot, FIRST_START_AT)?;
     let first_start_frame = capture(&reboot, &frames, "first-start")?;
     for key in std::iter::repeat_n(RouteKey::Up, 12).chain([RouteKey::Ok, RouteKey::Ok]) {
-        reboot.key(key, PULSE)?;
+        reboot.press_latched(Press::Key(key), PULSE)?;
     }
     let settled = reboot.instructions() + SHOOTING_SETTLE;
     run_until(&mut reboot, settled)?;
