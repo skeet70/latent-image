@@ -15,6 +15,18 @@ const READY_BYTES: u32 = 0xc0000;
 const CONSUMER: Guest = Guest(0x110f9d8);
 const WORKER_RETURN: Guest = Guest(0x73be60);
 const EXTENT_DONE: u32 = 0x61c1c0;
+const FINAL_START: Guest = Guest(0x11e0000);
+const FINAL_BYTES: usize = 0x26a5e0;
+const FINAL_DONE: u32 = 0x61c1f0;
+const FINAL_ID: u32 = 3;
+const NOTICE: u32 = 0x73b760;
+const PREFIX_RECEIVED: u32 = 0x73bd24;
+const HOOK_CALL: u32 = 0x73be5c;
+const RELEASE_CALL: u32 = 0x73be78;
+const RELEASE_RETURN: u32 = 0x73be7c;
+const CALLBACK_CALL: u32 = 0x73beac;
+const NEXT_RECEIVE: u32 = 0x73bd10;
+const PROGRESS_MESSAGE: u32 = 0x5f3c6f00;
 
 #[derive(Serialize)]
 struct Boundary { pc: Guest, core: usize, instructions: u64, tick: u64 }
@@ -46,13 +58,13 @@ fn save(output: &Path, value: &Value) -> Result<(), String> {
     write(output, &serde_json::to_vec_pretty(value).map_err(|error| error.to_string())?)
 }
 
-fn verify_extent(machine: &Machine, expected: &[u8]) -> Result<(), String> {
+fn verify_extent(machine: &Machine, start: Guest, expected: &[u8]) -> Result<(), String> {
     let mut bytes = vec![0; expected.len()];
     let board = &machine.session.board;
-    board.read_physical(u64::from(START.0), &mut bytes)?;
+    board.read_physical(u64::from(start.0), &mut bytes)?;
     require(bytes == expected, "plain extent physical bytes differ from staged raw image")?;
     for core in 0..2 {
-        for address in [START.0, START.0 | ALIAS] {
+        for address in [start.0, start.0 | ALIAS] {
             board.read_memory(core, u64::from(address), &mut bytes)?;
             require(bytes == expected, "plain extent processor view differs from staged raw image")?;
         }
@@ -98,7 +110,7 @@ pub(super) fn observe(
     let committed = committed?;
     let early = early?;
     require(early["records"].as_array().is_some_and(Vec::is_empty), "plain extent was fetched before sufficient progress")?;
-    verify_extent(machine, expected)?;
+    verify_extent(machine, START, expected)?;
     machine.traces.remove_sites(&machine.session, &[reporter, Guest(reporter.0 | ALIAS)])?;
     let interval = watch(machine, WatchKinds::CPU_FETCH.union(WatchKinds::WRITES))?;
     let consumer = stop(machine);
@@ -113,10 +125,130 @@ pub(super) fn observe(
     require(fetches.len() <= 1 && fetches.iter().all(|fetch| fetch.source == "cpu-fetch" && fetch.physical == CONSUMER.0
         && fetch.core == consumer.core && fetch.pc == consumer.pc.0 && fetch.instructions == consumer.instructions),
         "plain extent changed or had an earlier fetch after sufficient progress")?;
-    verify_extent(machine, expected)?;
+    verify_extent(machine, START, expected)?;
     let status = state(machine)?;
     save(&output.join("plain-first-entry.json"), &json!({"passed":true,"schema":1,"update":update,"source":source,
         "extent_bytes":EXTENT_BYTES,"extent_sha256":Digest::of(expected),"ready_bytes":READY_BYTES,"watch_start":started,
         "committed":committed,"consumer":consumer,"consumer_command_done":status.latches[3],"consumer_loader_busy":status.busy,
-        "boundary_fetch_rows":fetches.len(),"physical_admission":false}))
+        "boundary_fetch_rows":fetches.len(),"physical_admission":false}))?;
+    machine.traces.remove_sites(&machine.session, &[CONSUMER, Guest(CONSUMER.0 | ALIAS)])?;
+    let offset = (FINAL_START.0 - START.0) as usize;
+    final_publication(machine, contract, &update, &plain[offset..offset + FINAL_BYTES], output)
+}
+
+struct Notice { entry: Boundary, continuation: Guest, stack: Guest }
+struct Cycle { received: Boundary, frame: u32 }
+
+fn final_publication(
+    machine: &mut Machine, contract: &Contract, update: &FileIdentity, expected: &[u8], output: &Path,
+) -> Result<(), String> {
+    let hooks = expected.chunks_exact(4).take(16).map(|bytes| u32::from_le_bytes(bytes.try_into().expect("hook word")))
+        .take_while(|&pc| pc != 0).collect::<Vec<_>>();
+    require(!hooks.is_empty() && hooks.len() < 16, "staged final extent has no bounded hook list")?;
+    let sites = [
+        (NOTICE, "notice"), (PREFIX_RECEIVED, "prefix"), (HOOK_CALL, "hook"),
+        (WORKER_RETURN.0, "hook-return"), (RELEASE_CALL, "release"), (RELEASE_RETURN, "release-return"),
+        (CALLBACK_CALL, "deferred-callback"), (NEXT_RECEIVE, "next-receive"),
+    ];
+    machine.traces.add_sites(&machine.session, sites.into_iter().flat_map(|(pc, label)| {
+        [pc, pc | ALIAS].map(|address| (address, label.to_owned()))
+    }).collect())?;
+    let mut notice: Option<Notice> = None;
+    let mut wake = None;
+    let mut cycle: Option<Cycle> = None;
+    let mut returned_hooks = 0;
+    let mut pending_hook = false;
+    let mut release = None;
+    let mut released = None;
+    let mut callbacks = 0;
+    let mut handback = None;
+    for _ in 0..256 {
+        let at = stop(machine)?;
+        let pc = at.pc.0 & !ALIAS;
+        let regs = registers(machine, at.core)?;
+        if notice.as_ref().is_some_and(|sent| at.pc == sent.continuation) {
+            let sent = notice.as_ref().expect("bound notice");
+            require(wake.is_none() && at.core == sent.entry.core && regs.sp == sent.stack && regs.r[0] == 0,
+                "final notice did not return accepted to its original producer frame")?;
+            machine.traces.remove_sites(&machine.session, &[at.pc])?;
+            wake = Some(at);
+        } else {
+            match pc {
+                NOTICE if regs.r[0] == PROGRESS_MESSAGE & 0xffff && words(machine, regs.r[2], 1)? == [PLAIN_BYTES as u32] => {
+                    require(notice.is_none() && at.core == 0 && regs.r[1] == 4 && words(machine, FINAL_DONE, 1)? == [0]
+                        && (contract.body_start.0..contract.body_start.0 + contract.body_bytes).contains(&(regs.lr.0 & !ALIAS)),
+                        "final notice did not originate in the linked producer with a pending extent")?;
+                    machine.traces.add_sites(&machine.session, [(regs.lr.0, "final-notice-return".to_owned())].into())?;
+                    notice = Some(Notice { entry: at, continuation: regs.lr, stack: regs.sp });
+                }
+                PREFIX_RECEIVED if regs.r[3] == PROGRESS_MESSAGE & 0xffff => {
+                    let frame = regs.r[11];
+                    let prefix = frame.checked_sub(0x38).ok_or("Task95 receive frame underflows")?;
+                    if words(machine, prefix, 1)? == [PLAIN_BYTES as u32] {
+                        require(notice.is_some() && cycle.is_none() && at.core == 0 && regs.r[0] == 0
+                            && words(machine, prefix + 8, 2)? == [PROGRESS_MESSAGE, 4]
+                            && words(machine, FINAL_DONE, 1)? == [0], "final notice did not reach the Task95 receive frame")?;
+                        verify_extent(machine, FINAL_START, expected)?;
+                        cycle = Some(Cycle { received: at, frame });
+                    }
+                }
+                HOOK_CALL | RELEASE_CALL | RELEASE_RETURN | CALLBACK_CALL if regs.r[7] == FINAL_ID => {
+                    let received = cycle.as_ref().ok_or("final extent entered before its worker prefix")?;
+                    require(at.core == received.received.core && regs.r[11] == received.frame && handback.is_none(),
+                        "final extent event is outside its receive cycle")?;
+                    match pc {
+                        HOOK_CALL => {
+                            require(!pending_hook && hooks.get(returned_hooks) == Some(&regs.r[3])
+                                && words(machine, FINAL_DONE, 1)? == [0], "final extent ran a wrong or already published hook")?;
+                            pending_hook = true;
+                        }
+                        RELEASE_CALL => {
+                            require(!pending_hook && returned_hooks == hooks.len() && regs.r[0] == 0x47
+                                && regs.r[4] & !ALIAS == FINAL_DONE - 0x10 && words(machine, FINAL_DONE, 1)? == [1]
+                                && release.is_none(), "final extent release did not follow every hook and the done store")?;
+                            release = Some(at);
+                        }
+                        RELEASE_RETURN => {
+                            require(release.is_some() && released.is_none() && regs.r[0] == 0,
+                                "final extent resource did not successfully return")?;
+                            released = Some(at);
+                        }
+                        _ => {
+                            require(released.is_some() && regs.r[4] < 0x100 && regs.r[4] % 8 == 0 && regs.r[5] == 0x914838
+                                && words(machine, regs.r[5] + regs.r[4], 2)? == [4, 0],
+                                "final extent callback slot was not cleared after release")?;
+                            callbacks += 1;
+                        }
+                    }
+                }
+                p if p == WORKER_RETURN.0 && regs.r[7] == FINAL_ID => {
+                    let received = cycle.as_ref().ok_or("final hook returned without a worker prefix")?;
+                    require(pending_hook && at.core == received.received.core && regs.r[11] == received.frame,
+                        "final hook did not return to its original worker frame")?;
+                    pending_hook = false;
+                    returned_hooks += 1;
+                }
+                NEXT_RECEIVE if cycle.is_some() && handback.is_none() => {
+                    let received = cycle.as_ref().expect("bound worker cycle");
+                    require(released.is_some() && at.core == received.received.core && regs.r[11] == received.frame
+                        && words(machine, EXTENT_DONE, 1)? == [1] && words(machine, EXTENT_DONE + 24, 1)? == [1]
+                        && words(machine, FINAL_DONE, 1)? == [1], "worker returned to receive with an incomplete final extent")?;
+                    verify_extent(machine, FINAL_START, expected)?;
+                    handback = Some(at);
+                }
+                p if p == RETAINED_REPORTER.0 => return Err("linked Task60 reached retained plain progress during final publication".into()),
+                _ => {}
+            }
+        }
+        if let (Some(sent), Some(accepted), Some(received), Some(release), Some(released), Some(handback)) =
+            (&notice, &wake, &cycle, &release, &released, &handback) {
+            return save(&output.join("plain-final-publication.json"), &json!({
+                "passed":true, "schema":1, "update":update, "notice":sent.entry, "notice_accepted":accepted,
+                "prefix_received":received.received, "release":release, "release_returned":released, "next_receive":handback,
+                "extent_bytes":expected.len(), "extent_sha256":Digest::of(expected), "hooks_returned":returned_hooks,
+                "deferred_callbacks":callbacks, "physical_admission":false,
+            }));
+        }
+    }
+    Err("final plain publication did not complete within the observed event bound".into())
 }

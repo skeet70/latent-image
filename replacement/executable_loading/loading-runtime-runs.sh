@@ -72,7 +72,7 @@ observe() {
   if [ -f "$out/observed/failure.json" ]; then cp "$out/observed/failure.json" "$XM1_RUN_RESULT/$policy-failure.json"; fi
   if [ -f "$out/observed/image5-publication-watch.json" ]; then cp "$out/observed/image5-publication-watch.json" "$XM1_RUN_RESULT/$policy-publication-watch.json"; fi
   local name
-  for name in plain-first-entry.json plain-before-progress.json plain-progress-to-entry.json; do
+  for name in plain-first-entry.json plain-before-progress.json plain-progress-to-entry.json plain-final-publication.json; do
     if [[ -f "$out/observed/$name" ]]; then cp "$out/observed/$name" "$XM1_RUN_RESULT/$name"; fi
   done
   return "$status"
