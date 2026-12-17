@@ -47,7 +47,46 @@ use std::{
 
 const USAGE: &str = "Usage: fujimod-xm1-ram-push --run RUN.json --boot-rom ROM --installed-dat DAT \
 (--adjustment-nand NAND [--record-nand NAND] | --committed-nand NAND --fresh-boot [--programmed-settings]) --output DIR --ram-push-checkpoints DIR [--sd-card-image CARD] \
-[--first-start-keys KEYS.json] [--attach-hold-key KEY] [--capture-ram] [--presentation-sites JSON] [--lz-clock-gate] [--lz-withhold-destination 0xADDR] [--fresh-boot [--sd-ram-image FFBOOT | --native-sd-gate GATE.json | --native-c1-gate GATE.json] [--reset-observation SPEC.json] [--stack-observation JSON] [--af-prestate-proof | --prepare-af-reset-cache]]\n";
+[--first-start-keys KEYS.json] [--attach-hold-key KEY] [--ui-conversion-profile strict|declared-ui-cpu-fallback] [--capture-ram] [--presentation-sites JSON] [--lz-clock-gate] [--lz-withhold-destination 0xADDR] [--fresh-boot [--sd-ram-image FFBOOT | --native-sd-gate GATE.json | --native-c1-gate GATE.json] [--reset-observation SPEC.json] [--stack-observation JSON] [--af-prestate-proof | --prepare-af-reset-cache]]\n";
+
+/// The UI conversion contract a session boots with.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum UiConversionProfile {
+    /// The run document's declared conversion at 0xfff47000, which the mode guide of a dial move needs.
+    #[default]
+    DeclaredCpuFallback,
+    /// No device at 0xfff47000, so the guest's first access there stops the machine.
+    Strict,
+}
+
+impl UiConversionProfile {
+    fn parse(text: &str) -> Result<Self, String> {
+        match text {
+            "declared-ui-cpu-fallback" => Ok(Self::DeclaredCpuFallback),
+            "strict" => Ok(Self::Strict),
+            _ => Err("--ui-conversion-profile takes strict or declared-ui-cpu-fallback".into()),
+        }
+    }
+
+    /// The run document the session boots: under `Strict`, without its one declared-conversion node and that node's
+    /// provenance windows.
+    fn document(self, bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+        if self == Self::DeclaredCpuFallback {
+            return Ok(bytes);
+        }
+        let mut document: Value = serde_json::from_slice(&bytes).map_err(|error| format!("run document: {error}"))?;
+        let nodes = document["devices"]["nodes"].as_array_mut().ok_or("run document has no devices.nodes")?;
+        let declared = |node: &Value| node["model"]["adapter"]["implementation"] == fujimod_xm1::ui_conversion::IMPLEMENTATION;
+        let names: Vec<Value> = nodes.iter().filter(|node| declared(node)).map(|node| node["name"].clone()).collect();
+        let [name] = names.as_slice() else {
+            return Err("a strict UI conversion profile needs a run document with one declared conversion node".into());
+        };
+        nodes.retain(|node| !declared(node));
+        let windows = document["provenance"]["windows"].as_array_mut().ok_or("run document has no provenance.windows")?;
+        windows.retain(|window| window["node"] != *name);
+        serde_json::to_vec(&document).map_err(|error| error.to_string())
+    }
+}
 
 /// Engine diagnostics applied before the session's first instruction (`build-support/fujimod-lz-diagnostics.patch`).
 #[derive(Clone, Copy, Default, Serialize)]
@@ -176,6 +215,7 @@ struct Arguments {
     native_sd_gate: Option<NativeGatePath>,
     attach_hold: Option<RouteKey>,
     fresh_boot: bool,
+    ui_conversion: UiConversionProfile,
     /// The committed NAND holds programmed settings, so no first-start screen comes up and attach answers none.
     programmed_settings: bool,
     /// Keys answering the first-start screen in place of the default answer: a JSON array of key names.
@@ -194,6 +234,7 @@ fn presentation_sites(text: &str) -> Result<OwnedSites, String> {
 fn arguments() -> Result<Arguments, String> {
     let mut values: BTreeMap<String, PathBuf> = BTreeMap::new();
     let mut fresh_boot = false;
+    let mut ui_conversion = None;
     let mut programmed_settings = false;
     let mut first_start_keys = None;
     let mut attach_hold = None;
@@ -224,6 +265,14 @@ fn arguments() -> Result<Arguments, String> {
         }
         if flag == "--fresh-boot" {
             fresh_boot = true;
+            continue;
+        }
+        if flag == "--ui-conversion-profile" {
+            let text = args.next().ok_or(USAGE)?;
+            let profile = UiConversionProfile::parse(text.to_str().ok_or(USAGE)?)?;
+            if ui_conversion.replace(profile).is_some() {
+                return Err("--ui-conversion-profile may appear only once".into());
+            }
             continue;
         }
         if flag == "--capture-ram" {
@@ -335,6 +384,7 @@ fn arguments() -> Result<Arguments, String> {
         native_sd_gate,
         attach_hold,
         fresh_boot,
+        ui_conversion: ui_conversion.unwrap_or_default(),
         programmed_settings,
         first_start_keys,
         af_reset,
@@ -2481,7 +2531,7 @@ fn drive() -> Result<(), String> {
     let adjustment_bytes = arguments.adjustment_nand.as_deref().map(read).transpose()?.unwrap_or_default();
     let committed_bytes = arguments.committed_nand.as_deref().map(read).transpose()?;
     let record_bytes = arguments.record_nand.as_deref().map(read).transpose()?;
-    let document_bytes = read(&arguments.run)?;
+    let document_bytes = arguments.ui_conversion.document(read(&arguments.run)?)?;
     let card = arguments
         .sd_card_image
         .as_deref()
@@ -4699,6 +4749,25 @@ mod tests {
     }
 
     #[test]
+    fn a_strict_ui_conversion_boots_without_the_declared_conversion() {
+        let conversion = json!({"name": "ui_conversion", "model": {"kind": "adapter",
+            "adapter": {"implementation": fujimod_xm1::ui_conversion::IMPLEMENTATION}}});
+        let other = json!({"name": "serial_spi1", "model": {"kind": "spi-controller"}});
+        let window = |node: &str| json!({"node": node, "base": 0, "size": 4});
+        let document = serde_json::to_vec(&json!({"devices": {"nodes": [conversion, other]},
+            "provenance": {"windows": [window("ui_conversion"), window("serial_spi1")]}})).unwrap();
+        let declared = UiConversionProfile::parse("declared-ui-cpu-fallback").unwrap();
+        let strict = UiConversionProfile::parse("strict").unwrap();
+        assert_eq!(declared.document(document.clone()).unwrap(), document);
+        let stripped: Value = serde_json::from_slice(&strict.document(document).unwrap()).unwrap();
+        assert_eq!(stripped["devices"]["nodes"], json!([other]));
+        assert_eq!(stripped["provenance"]["windows"], json!([window("serial_spi1")]));
+        let without = serde_json::to_vec(&json!({"devices": {"nodes": [other]}, "provenance": {"windows": []}})).unwrap();
+        assert!(strict.document(without).is_err());
+        assert!(UiConversionProfile::parse("fallback").is_err());
+    }
+
+    #[test]
     fn a_record_nand_keys_the_attach_checkpoint_only_when_given() {
         use fujimod_xm1::nand_image::{CommittedImage, PAGES_PER_BLOCK, PAGE_BYTES, SPARE_BYTES};
         let pages = fujimod_xm1::adjustment::BLOCKS
@@ -4728,6 +4797,7 @@ mod tests {
             native_sd_gate: None,
             attach_hold: None,
             fresh_boot: false,
+            ui_conversion: UiConversionProfile::DeclaredCpuFallback,
             programmed_settings: false,
             first_start_keys: None,
             af_reset: AfResetMode::Disabled,
