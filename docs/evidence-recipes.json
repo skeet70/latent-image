@@ -7002,6 +7002,36 @@
     ]
   },
   {
+    "id": "E-LATER-TASK60-PLAIN-EXTENT0-COMMITTED-150",
+    "claim": "Root's first plain-image extent compares byte-for-byte with the staged DAT's raw source at first sufficient Task60 progress and at the retained extent worker's first hook. The {{extent_bytes}} bytes match physical memory and both aliases on each core. Fixed-view observation from Task60 entry finds no earlier extent fetch; the {{interval_instructions}} instructions after sufficient progress contain no CPU, host or model-bus write to the extent and only the stopped entry fetch at the hook. The hook runs with the plain command still busy and its completion latch clear.",
+    "scope": "X-M1 1.50 FujiMod cold reset with Root DAT {{candidate_dat}}. The extent-0 digest is {{extent_sha256}}. The oracle extracts the exact staged media, which has four admitted carrier words within this extent. Unmodified stock plain bytes are refused as the reference.",
+    "notes": "The interval ends at the first hook entry. Other extents, subsequent execution, fault paths and physical cache coherence remain outside this result.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/PlainPublicationWindow/runs/20261217T095203Z-task60-plain-first-consumer/result/verdict.json",
+      "private-data/scratch/PlainPublicationWindow/runs/20261217T095203Z-task60-plain-first-consumer/result/plain-first-entry.json",
+      "private-data/scratch/PlainPublicationWindow/runs/20261217T095203Z-task60-plain-first-consumer/result/plain-before-progress.json",
+      "private-data/scratch/PlainPublicationWindow/runs/20261217T095203Z-task60-plain-first-consumer/result/plain-progress-to-entry.json",
+      "private-data/scratch/PlainPublicationWindow/runs/20261217T095203Z-task60-plain-first-consumer/result/stock-source.log",
+      "private-data/scratch/PlainPublicationWindow/runs/20261217T095052Z-task60-staged-plain-comparator/result/first-deltas.txt"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/PlainPublicationWindow/runs/20261217T095203Z-task60-plain-first-consumer/result/verdict.json","pointer":["firmware_sha256"]},
+      {"name":"candidate_dat","path":"private-data/scratch/PlainPublicationWindow/runs/20261217T095203Z-task60-plain-first-consumer/result/verdict.json","pointer":["candidate_dat"]},
+      {"name":"extent_bytes","path":"private-data/scratch/PlainPublicationWindow/runs/20261217T095203Z-task60-plain-first-consumer/result/verdict.json","pointer":["extent_bytes"],"expected":705952},
+      {"name":"extent_sha256","path":"private-data/scratch/PlainPublicationWindow/runs/20261217T095203Z-task60-plain-first-consumer/result/verdict.json","pointer":["extent_sha256"]},
+      {"name":"interval_instructions","path":"private-data/scratch/PlainPublicationWindow/runs/20261217T095203Z-task60-plain-first-consumer/result/verdict.json","pointer":["interval_instructions"]},
+      {"name":"latch","path":"private-data/scratch/PlainPublicationWindow/runs/20261217T095203Z-task60-plain-first-consumer/result/verdict.json","pointer":["consumer_command_done"],"expected":0},
+      {"name":"busy","path":"private-data/scratch/PlainPublicationWindow/runs/20261217T095203Z-task60-plain-first-consumer/result/verdict.json","pointer":["consumer_loader_busy"],"expected":1},
+      {"name":"early_fetches","path":"private-data/scratch/PlainPublicationWindow/runs/20261217T095203Z-task60-plain-first-consumer/result/plain-before-progress.json","pointer":["records"],"operation":"length","expected":0},
+      {"name":"interval_rows","path":"private-data/scratch/PlainPublicationWindow/runs/20261217T095203Z-task60-plain-first-consumer/result/plain-progress-to-entry.json","pointer":["records"],"operation":"length","expected":1},
+      {"name":"entry_row","path":"private-data/scratch/PlainPublicationWindow/runs/20261217T095203Z-task60-plain-first-consumer/result/plain-progress-to-entry.json","pointer":["records","0","source"],"expected":"cpu-fetch"},
+      {"name":"passed","path":"private-data/scratch/PlainPublicationWindow/runs/20261217T095203Z-task60-plain-first-consumer/result/verdict.json","pointer":["passed"],"expected":true},
+      {"name":"stock_source_refused","path":"private-data/scratch/PlainPublicationWindow/runs/20261217T095203Z-task60-plain-first-consumer/result/verdict.json","pointer":["stock_source_refused"],"expected":true},
+      {"name":"physical_admission","path":"private-data/scratch/PlainPublicationWindow/runs/20261217T095203Z-task60-plain-first-consumer/result/verdict.json","pointer":["physical_admission"],"expected":false}
+    ]
+  },
+  {
     "id": "E-ROOT-TASK60-FIXED-HEADROOM-150",
     "claim": "Replacing three exclusive Task60 NAND owners with one increases Root's linked headroom from {{original_headroom}} to {{shared_headroom}} bytes. Halfword Task43 count arrays bring it to {{compact_headroom}} bytes in the default link and {{control_headroom}} bytes in the false-drain link. The reservation does not move.",
     "scope": "X-M1 1.50 Root links with the contiguous fixed extent. The shared-owner links pass the natural loading, false-drain and read-refusal FujiMod cases. The halfword links are measured separately, with the default checked by exact ELF and count admission.",
