@@ -235,6 +235,13 @@ fn legacy_deadline() -> Result<Deadline, ProtocolError> {
     deadline_after(timeout)
 }
 
+#[cfg(loading_startup_publication)]
+#[no_mangle]
+#[inline(never)]
+extern "C" fn xm1_loading_sender_task() -> u8 {
+    xm1_kernel::Kernel::new(xm1_kernel::SlotTable).task().map_or(0, |task| task.id().get())
+}
+
 impl SenderKernel for NativeKernel {
     fn initialize_queue(&mut self, queue: u32, messages: u32, message_bytes: u32) -> Result<(), ProtocolError> {
         if queue != QUEUE_ID || messages != QUEUE_MESSAGES || message_bytes != QUEUE_MESSAGE_BYTES
@@ -270,6 +277,9 @@ impl SenderKernel for NativeKernel {
         payload[4..].copy_from_slice(&(kind as u32).to_le_bytes());
         let message = Message {
             operation,
+            #[cfg(loading_startup_publication)]
+            sender: xm1_loading_sender_task(),
+            #[cfg(not(loading_startup_publication))]
             sender: unsafe { xm1_loading_current_task() } as u8,
             destination: queue as u8,
             length: MESSAGE_PAYLOAD_BYTES,

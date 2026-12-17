@@ -44,6 +44,8 @@ xm1_rust_rlib(
     },
 )
 
+_KERNEL_RLIB = "//replacement/kernel:arm"
+
 # The Root bank's flavour: record_store with the fixed bank's panic handler and the Power services built over it.
 _POWER_SERVICES_SEARCH = [
     "//replacement/settings_storage:record-store-guest-rlib-fixed-bank",
@@ -51,7 +53,7 @@ _POWER_SERVICES_SEARCH = [
     "//replacement/display_scanout:libdisplay_scanout_panel",
     "//replacement/calibration_liveview:libcalibration_liveview",
     "//replacement/callback_core:arm",
-    "//replacement/kernel:arm",
+    _KERNEL_RLIB,
 ]
 
 # The Root bank already links application_nand inside power services; this
@@ -67,8 +69,8 @@ _POWER_SERVICES_SEARCH = [
         rlib_deps = {
             "xm1_image5_decoder": "//replacement/image5_load:decoder-arm",
             "xm1_power_services": "//replacement/power_lifecycle:services-arm-fixed-bank",
-        },
-        rlib_search_deps = _POWER_SERVICES_SEARCH,
+        } | ({"xm1_kernel": _KERNEL_RLIB} if suffix else {}),
+        rlib_search_deps = [dep for dep in _POWER_SERVICES_SEARCH if not suffix or dep != _KERNEL_RLIB],
     )
     for suffix in ["", "-startup"]
 ]

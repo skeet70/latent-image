@@ -264,7 +264,12 @@ fn parse_args() -> Result<(BTreeMap<String, PathBuf>, Selection), String> {
 }
 fn take(values: &mut BTreeMap<String, PathBuf>, key: &str) -> Result<PathBuf, String> { values.remove(key).ok_or_else(|| USAGE.into()) }
 
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum SenderTaskQuery { Retained, OwnedKernel }
+
 struct StartupSender {
+    task_query: SenderTaskQuery,
     task_return: u32,
     post_call: u32,
     post_return: u32,
@@ -281,26 +286,37 @@ impl StartupSender {
         let offset = sender.address.checked_sub(contract.body_start.0).ok_or("sender precedes bank body")? as usize;
         let end = offset.checked_add(sender.bytes as usize).ok_or("sender extent overflow")?;
         let code = body.get(offset..end).ok_or("sender leaves bank body")?;
+        let calls = |target| code.chunks_exact(4).enumerate().filter_map(move |(offset, bytes)| {
+            let word = u32::from_le_bytes(bytes.try_into().expect("instruction word"));
+            let pc = sender.address + (offset as u32) * 4;
+            let displacement = (((word << 8) as i32) >> 6) as u32;
+            (word >> 24 == 0xeb && pc.wrapping_add(8).wrapping_add(displacement) == target).then_some(pc)
+        });
         let call = |target| {
-            let mut calls = code.chunks_exact(4).enumerate().filter_map(|(offset, bytes)| {
-                let word = u32::from_le_bytes(bytes.try_into().expect("instruction word"));
-                let pc = sender.address + (offset as u32) * 4;
-                let displacement = (((word << 8) as i32) >> 6) as u32;
-                (word >> 24 == 0xeb && pc.wrapping_add(8).wrapping_add(displacement) == target).then_some(pc)
-            });
-            match (calls.next(), calls.next()) {
+            let mut sites = calls(target);
+            match (sites.next(), sites.next()) {
                 (Some(pc), None) => Ok(pc),
                 _ => Err("startup sender call target is missing or ambiguous"),
             }
         };
-        let task_return = call(0x723cb8)? + 4;
+        let (task_query, task_target) = if symbols.iter().any(|(name, _)| name == "xm1_loading_sender_task") {
+            let query = required(symbols, "xm1_loading_sender_task")?;
+            require(query.bytes != 0 && query.address >= contract.body_start.0
+                && query.address.checked_add(query.bytes).is_some_and(|end| end <= contract.body_start.0 + contract.body_bytes),
+                "owned sender task query leaves bank body")?;
+            require(calls(0x723cb8).next().is_none(), "owned sender also calls the retained task query")?;
+            (SenderTaskQuery::OwnedKernel, query.address)
+        } else {
+            (SenderTaskQuery::Retained, 0x723cb8)
+        };
+        let task_return = call(task_target)? + 4;
         let post_call = call(0x72503c)?;
         require(task_return < post_call, "startup task query does not precede the post")?;
         let envelopes = required(symbols, "XM1_LOADING_ENVELOPES")?;
         require(envelopes.bytes == 9 * 24 && envelopes.address >= contract.bss[0].0
             && envelopes.address.checked_add(envelopes.bytes).is_some_and(|end| end <= contract.bss[1].0),
             "startup envelopes leave owned BSS")?;
-        Ok(Self { task_return, post_call, post_return: post_call + 4, plain_envelope: envelopes.address + 3 * 24 })
+        Ok(Self { task_query, task_return, post_call, post_return: post_call + 4, plain_envelope: envelopes.address + 3 * 24 })
     }
 
     fn sites(&self) -> [(u32, &'static str); 3] {
@@ -316,6 +332,7 @@ struct SenderQuery {
 
 #[derive(Serialize)]
 struct PlainPost {
+    task_query: SenderTaskQuery,
     query_instructions: u64,
     post_instructions: u64,
     return_instructions: Option<u64>,
@@ -394,7 +411,8 @@ fn startup_order(machine: &mut Machine, contract: &Contract, update: FileIdentit
                         let envelope = fixed_words(machine, Guest(sender.plain_envelope))?;
                         require(kind == 3 && envelope[0..2] == [1, request.get()] && envelope[4..6] == [0, 0],
                             "plain queue payload does not name its owned envelope")?;
-                        plain_post = Some(PlainPost { query_instructions: query.instructions, post_instructions: hit.instructions,
+                        plain_post = Some(PlainPost { task_query: sender.task_query,
+                            query_instructions: query.instructions, post_instructions: hit.instructions,
                             return_instructions: None, task, sender: sender_byte, request, envelope, status: None });
                     }
                 } else if site == sender.post_return && let Some(post) = plain_post.as_mut().filter(|post| post.status.is_none()) {
