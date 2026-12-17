@@ -1,12 +1,14 @@
 use super::{
-    NativeClock, NativeKernel, SenderGuard, clock, completion_slot, latched, legacy_deadline,
-    published_id, ready, sender_mut, xm1_loading_receive_message, XM1_LOADING_PLAIN_FINAL_CYCLE,
+    NativeClock, NativeKernel, PostQueue, QueuePayload, SenderGuard, clock, completion_slot, latched,
+    legacy_deadline, published_id, ready, sender_mut, status, xm1_loading_receive_message,
+    XM1_LOADING_PLAIN_FINAL_CYCLE,
 };
 use crate::nand::dma_read::Deadline;
 use crate::producer::{PLAIN_FLASH_BYTES, final_notice_status};
 use crate::protocol::{Callback, CallbackArgument, CommandKind, ProtocolError, RequestId};
 use crate::timeout;
 use core::sync::atomic::{AtomicU32, Ordering};
+use xm1_kernel::{Context, Error, Header, Kernel, MessageQueue, PostError, QueueId, SlotTable, TaskContext};
 
 extern "C" {
     fn xm1_loading_delay(time: u32) -> i32;
@@ -71,6 +73,29 @@ fn park_startup() -> ! {
     loop { unsafe { xm1_loading_sleep(); } }
 }
 
+struct StartupTaskQueue<'k>(TaskContext<'k, SlotTable>);
+
+impl PostQueue for StartupTaskQueue<'_> {
+    fn submit(&self, queue: u32, operation: u16, payload: &mut QueuePayload) -> Result<(), ProtocolError> {
+        status(xm1_loading_post_task59(&self.0, queue, operation, payload))
+    }
+}
+
+#[no_mangle]
+#[inline(never)]
+extern "C" fn xm1_loading_post_task59(task: &TaskContext<'_, SlotTable>, queue: u32, operation: u16, payload: &QueuePayload) -> i32 {
+    let Some(queue) = u8::try_from(queue).ok().and_then(QueueId::new) else {
+        return Error::InvalidId.status().0;
+    };
+    let header = Header { operation, sender: task.id().get(), destination: queue.get() };
+    match MessageQueue::stock(queue).post(task, header, payload) {
+        Ok(()) => 0,
+        Err(PostError::TooLong) => -60,
+        Err(PostError::NoBlock) => -62,
+        Err(PostError::Kernel(error)) => error.status().0,
+    }
+}
+
 fn startup_issue() -> Result<(RequestId, Deadline), ProtocolError> {
     if !ready() { return Err(ProtocolError::NotConfigured); }
     let kind = CommandKind::Plain;
@@ -80,9 +105,13 @@ fn startup_issue() -> Result<(RequestId, Deadline), ProtocolError> {
     let deadline = timeout::deadline_after(clock().now(), timeout::STARTUP_CLASS_HANG_BOUND)
         .ok_or(ProtocolError::NonFiniteDeadline)?;
     let load_deadline = legacy_deadline()?;
+    let kernel = Kernel::new(SlotTable);
+    let Context::Task(task) = kernel.context() else { return Err(ProtocolError::Kernel(Error::Context.status().0)); };
+    if task.id().get() != 59 { return Err(ProtocolError::Kernel(Error::Context.status().0)); }
     let _guard = SenderGuard::acquire().map_err(ProtocolError::Kernel)?;
     let sender = sender_mut().ok_or(ProtocolError::NotConfigured)?;
-    let request = sender.send(kind, load_deadline, Callback::None, CallbackArgument(0), &mut NativeClock, &mut NativeKernel)?;
+    let mut port = NativeKernel(StartupTaskQueue(task));
+    let request = sender.send(kind, load_deadline, Callback::None, CallbackArgument(0), &mut NativeClock, &mut port)?;
     Ok((request.id, deadline))
 }
 

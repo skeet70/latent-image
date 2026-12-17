@@ -133,7 +133,18 @@ impl Clock for NativeClock {
     fn now(&mut self) -> Instant { clock().now() }
 }
 
-struct NativeKernel;
+type QueuePayload = [u8; MESSAGE_PAYLOAD_BYTES as usize];
+
+trait PostQueue {
+    fn submit(&self, queue: u32, operation: u16, payload: &mut QueuePayload) -> Result<(), ProtocolError>;
+}
+
+struct RetainedQueue;
+struct NativeKernel<P = RetainedQueue>(P);
+
+impl NativeKernel {
+    fn retained() -> Self { Self(RetainedQueue) }
+}
 
 static mut CLOCK: MaybeUninit<ClockBinding> = MaybeUninit::uninit();
 static TASK_NAME: &[u8; 15] = b"flashloader-rs\0";
@@ -242,7 +253,23 @@ extern "C" fn xm1_loading_sender_task() -> u8 {
     xm1_kernel::Kernel::new(xm1_kernel::SlotTable).task().map_or(0, |task| task.id().get())
 }
 
-impl SenderKernel for NativeKernel {
+impl PostQueue for RetainedQueue {
+    fn submit(&self, queue: u32, operation: u16, payload: &mut QueuePayload) -> Result<(), ProtocolError> {
+        let message = Message {
+            operation,
+            #[cfg(loading_startup_publication)]
+            sender: xm1_loading_sender_task(),
+            #[cfg(not(loading_startup_publication))]
+            sender: unsafe { xm1_loading_current_task() } as u8,
+            destination: queue as u8,
+            length: MESSAGE_PAYLOAD_BYTES,
+            data: payload.as_mut_ptr(),
+        };
+        status(unsafe { xm1_loading_send_message(queue, &message) })
+    }
+}
+
+impl<P: PostQueue> SenderKernel for NativeKernel<P> {
     fn initialize_queue(&mut self, queue: u32, messages: u32, message_bytes: u32) -> Result<(), ProtocolError> {
         if queue != QUEUE_ID || messages != QUEUE_MESSAGES || message_bytes != QUEUE_MESSAGE_BYTES
             || message_bytes != 8 + MESSAGE_PAYLOAD_BYTES
@@ -275,17 +302,7 @@ impl SenderKernel for NativeKernel {
         let mut payload = [0u8; MESSAGE_PAYLOAD_BYTES as usize];
         payload[..4].copy_from_slice(&id.to_le_bytes());
         payload[4..].copy_from_slice(&(kind as u32).to_le_bytes());
-        let message = Message {
-            operation,
-            #[cfg(loading_startup_publication)]
-            sender: xm1_loading_sender_task(),
-            #[cfg(not(loading_startup_publication))]
-            sender: unsafe { xm1_loading_current_task() } as u8,
-            destination: queue as u8,
-            length: MESSAGE_PAYLOAD_BYTES,
-            data: payload.as_mut_ptr(),
-        };
-        status(unsafe { xm1_loading_send_message(queue, &message) })
+        self.0.submit(queue, operation, &mut payload)
     }
 
     fn peek_completion(&mut self, id: RequestId, kind: CommandKind) -> Option<Completion> {
@@ -434,7 +451,7 @@ pub unsafe extern "C" fn xm1_loading_initialize(argument: u32) -> i32 {
         store(PUBLIC_BUSY, 0);
         ptr::addr_of_mut!(PRODUCER).cast::<NativeProducer>().write(NativeProducer::new(clock(), drain));
     }
-    let mut kernel = NativeKernel;
+    let mut kernel = NativeKernel::retained();
     match Sender::new(&mut kernel) {
         Ok(sender) => {
             unsafe { ptr::addr_of_mut!(SENDER).cast::<Sender>().write(sender); }
@@ -458,7 +475,7 @@ pub unsafe extern "C" fn xm1_loading_request(
     let Some(sender) = sender_mut() else { return -1; };
     let callback = match Callback::parse(callback) { Some(callback) => callback, None => return -30 };
     let mut clock = NativeClock;
-    let mut kernel = NativeKernel;
+    let mut kernel = NativeKernel::retained();
     match sender.send(kind, deadline, callback, CallbackArgument(argument), &mut clock, &mut kernel) {
         Ok(_) => 0,
         Err(error) => external_status(error),
@@ -473,7 +490,7 @@ pub unsafe extern "C" fn xm1_loading_request_sync(kind: u32, deadline: u64, resu
     let _guard = match SenderGuard::acquire() { Ok(guard) => guard, Err(code) => return code };
     let Some(sender) = sender_mut() else { return -1; };
     let mut clock = NativeClock;
-    let mut kernel = NativeKernel;
+    let mut kernel = NativeKernel::retained();
     let completion = match sender.request_sync(kind, deadline, &mut clock, &mut kernel) {
         Ok(completion) => completion,
         Err(error) => return external_status(error),
@@ -512,7 +529,7 @@ pub unsafe extern "C" fn xm1_loading_wait_channel(kind: u32, result: *mut Comple
     let Some(sender) = sender_mut() else { return -1; };
     let Some(request) = sender.pending_for_kind(kind) else { return -30; };
     let mut clock = NativeClock;
-    let mut kernel = NativeKernel;
+    let mut kernel = NativeKernel::retained();
     let completion = match sender.wait(request, &mut clock, &mut kernel) {
         Ok(completion) => completion,
         Err(error) => return external_status(error),
@@ -548,7 +565,7 @@ fn receive_once() -> Result<(), ProtocolError> {
     let producer = producer_mut();
     let receiver = receiver_mut();
     let mut clock = NativeClock;
-    let mut kernel = NativeKernel;
+    let mut kernel = NativeKernel::retained();
     let result = receiver.receive(message.operation, bytes, &mut clock, producer, &mut kernel);
     if result.is_err() { store(PUBLIC_BUSY, 1); }
     result.map(|_| ())
