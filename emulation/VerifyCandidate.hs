@@ -81,6 +81,9 @@ routeReceiptRequirement route = case route of
   FujiModUsbToggleEmu -> NoE2EQualification
   FujiModUpdaterRc0Toggle -> NoE2EQualification
   FujiModUpdaterCcToggle -> NoE2EQualification
+  FujiModFlashCandidateIcon -> RequireE2ECandidateQualification
+  FujiModFlashCandidateQTile -> RequireE2ECandidateQualification
+  FujiModFlashCandidateRefresh -> RequireE2ECandidateQualification
 
 candidateQualification :: FilePath -> IO (Maybe String)
 candidateQualification receipt = do
@@ -152,7 +155,8 @@ emulatorOrder :: [Route]
 emulatorOrder =
   [ UsbToggleEmu, RamPushVolatile, RamPushClassicChromeIcon, RamPushClassicChrome, UsbToggleE8
   , FlashCandidateIcon, FlashCandidateQTile, FlashCandidateRefresh, UpdaterRc0Toggle, UpdaterCcToggle, RamPushCcIconCardless, RamPushCcCardless
-  , FujiModUsbToggleEmu, FlashBootCheck, FujiModRamPushVolatile, FujiModRamPushCcIconCardless, FujiModRamPushCcCardless
+  , FujiModUsbToggleEmu, FujiModFlashCandidateIcon, FujiModFlashCandidateQTile, FujiModFlashCandidateRefresh
+  , FlashBootCheck, FujiModRamPushVolatile, FujiModRamPushCcIconCardless, FujiModRamPushCcCardless
   , FujiModRamPushCc, FujiModUsbToggleE8, FujiModUpdaterRc0Toggle, FujiModUpdaterCcToggle, FujiModFlashBootCheck ]
 
 newtype Workspace = Workspace FilePath
@@ -192,6 +196,11 @@ volatileScenario = "private-data/analysis/x-m1-1.50/ram-push/VolatileBank/scenar
 classicChromeTrajectories = "emulation/ram-push-cc-e2e-trajectories.json"
 classicChromeIconTrajectories = "emulation/ram-push-cc-icon-e2e-trajectories.json"
 
+iconFlashTrajectories, qTileFlashTrajectories, refreshTrajectories :: FilePath
+iconFlashTrajectories = "emulation/classic-chrome-icon-trajectories.json"
+qTileFlashTrajectories = "emulation/classic-chrome-q-tile-trajectories.json"
+refreshTrajectories = "emulation/ui-trajectories.json"
+
 -- | @NAME.fujimod.json@ beside a retained @NAME.json@.
 fujimodVariant :: FilePath -> FilePath
 fujimodVariant path = dropExtension path ++ ".fujimod.json"
@@ -212,11 +221,11 @@ routeInvocation context route receipt = case route of
   RamPushClassicChrome -> ramPush (["--classic-chrome", "--firmware", prefixDat, "--installed-nand", storedF7One] ++ card)
   RamPushClassicChromeIcon -> ramPush (["--classic-chrome-icon", "--firmware", prefixDat, "--installed-nand", storedF7One] ++ card)
   FlashCandidateIcon -> ramPush (["--flash-candidate", "--firmware", iconFlashDat, "--installed-nand", storedF7One] ++ card
-    ++ ["--trajectories", "emulation/classic-chrome-icon-trajectories.json"])
+    ++ ["--trajectories", iconFlashTrajectories])
   FlashCandidateQTile -> ramPush (["--flash-candidate", "--firmware", iconFlashDat, "--installed-nand", storedF7One] ++ card
-    ++ ["--trajectories", "emulation/classic-chrome-q-tile-trajectories.json"])
+    ++ ["--trajectories", qTileFlashTrajectories])
   FlashCandidateRefresh -> ramPush (["--flash-candidate", "--firmware", refreshFlashDat, "--installed-nand", storedF7One
-    , "--sd-card-image", refreshCard, "--trajectories", "emulation/ui-trajectories.json", "--segments", "dial-refresh"])
+    , "--sd-card-image", refreshCard, "--trajectories", refreshTrajectories, "--segments", "dial-refresh"])
   UsbToggleE8 -> ramPush (["--classic-chrome", "--attach-hold-q", "--firmware", rc0ToggleDat, "--installed-nand", storedF7Zero] ++ card)
   UpdaterRc0Toggle -> updater "//emulation:updater-f7" "--receipt-output" "restore-rc0-toggle"
   UpdaterCcToggle -> updater "//emulation:updater-f7" "--receipt-output" "restore-cc-toggle"
@@ -235,6 +244,13 @@ routeInvocation context route receipt = case route of
   FujiModUsbToggleE8 -> fujimod classicChromeTrajectories
     (["--classic-chrome", "--attach-hold-q", "--firmware", rc0ToggleDat, "--installed-nand", storedF7Zero] ++ card)
   FujiModUsbToggleEmu -> launcher "//emulation:usb-toggle-emu" ["--fujimod", "--fresh-boot", "--runs", "all", "--receipt-output", receipt]
+  FujiModFlashCandidateIcon -> fujimod iconFlashTrajectories
+    (["--flash-candidate", "--firmware", iconFlashDat, "--installed-nand", storedF7One] ++ card)
+  FujiModFlashCandidateQTile -> fujimod qTileFlashTrajectories
+    (["--flash-candidate", "--firmware", iconFlashDat, "--installed-nand", storedF7One] ++ card)
+  FujiModFlashCandidateRefresh -> fujimod refreshTrajectories
+    ["--flash-candidate", "--firmware", refreshFlashDat, "--installed-nand", storedF7One, "--sd-card-image", refreshCard
+    , "--segments", "dial-refresh"]
   FujiModUpdaterRc0Toggle -> updater "//emulation:fujimod-updater-f7" "--output" "restore-rc0-toggle"
   FujiModUpdaterCcToggle -> updater "//emulation:fujimod-updater-f7" "--output" "restore-cc-toggle"
   where
@@ -413,6 +429,9 @@ routeCheck route = case route of
   FujiModUsbToggleE8 -> AgainstCounterpart UsbToggleE8 True
   -- usb-toggle-emu exits 1 while any scenario blocks; the summary's results are compared.
   FujiModUsbToggleEmu -> AgainstCounterpart UsbToggleEmu False
+  FujiModFlashCandidateIcon -> AgainstCounterpart FlashCandidateIcon True
+  FujiModFlashCandidateQTile -> AgainstCounterpart FlashCandidateQTile True
+  FujiModFlashCandidateRefresh -> AgainstCounterpart FlashCandidateRefresh True
   FujiModUpdaterRc0Toggle -> AgainstCounterpartObservation UpdaterRc0Toggle updaterCounterpartSpec
   FujiModUpdaterCcToggle -> AgainstCounterpartObservation UpdaterCcToggle updaterCounterpartSpec
 
@@ -1596,7 +1615,8 @@ main = do
   writeCheckpoint checkpointPath (checkpointOf initialEvidence)
 
   variants <- filterM (doesFileExist . resolve root)
-    (map fujimodVariant [volatileScenario, classicChromeTrajectories, classicChromeIconTrajectories])
+    (map fujimodVariant [volatileScenario, classicChromeTrajectories, classicChromeIconTrajectories
+      , iconFlashTrajectories, qTileFlashTrajectories, refreshTrajectories])
   clockStart <- getMonotonicTime
   evidenceLock <- newMVar initialEvidence
   executions <- if null toExecute then pure Map.empty else do
