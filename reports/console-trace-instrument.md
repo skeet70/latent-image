@@ -54,12 +54,16 @@ Original loader A initialises a private store at `0x40063460` and the shared pri
 
 | Kind | Writer | `+1` | `+2` | `+4` | `+8` | `+0xc` | Callers |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 0 | `0x000415a0` | caller type | caller halfword | caller word | tick | timer delta | `0x00040aa4` boot record with halfword and word 0; image-4 dispatcher `0x00725c28` `(2, channel id, state block)` |
+| 0 | `0x000415a0` | caller type | caller halfword | caller word | tick | timer delta | `0x00040aa4` boot record with halfword and word 0; image-4 guard check `0x00725b74` at `0x00725c28` `(2, id, guard address)` |
 | 1 | `0x00041668` | code | current task id | value | tick | timer delta | `kernel_exception_dispatch` `0x00040cf4` `(vector type 2 to 5, faulting pc)`; `0x000431c8` `(6, unhandled IRQ count)` |
 | 2 | `0x00041730` | service id | zero | entry tick | leave tick | entry and leave deltas, two halfwords | none found in the loaders or images 4 and 5 |
 | 4 | `0x00041880` | caller id | caller halfword | caller word | tick | timer delta | none found |
 
 Kind 1 therefore records CPU exceptions and unhandled IRQs. None of the four writers masks interrupts, and the store has no first-failure latch. The camera capture's next index 0 matches an emulated boot: after boot and three MENU/BACK pairs on FujiMod the private header reads capacity 8188, next index 0 and core word 0, with slot 0 zero.
+
+The guard check is x70view `dispatch_check_task_stack` (exact C at `c44204c8`), run by `cpu_stack_guard_tick` `0x0069cc18`. That tick checks one id per call from the counter at `0x00828094` and wraps after 104. For id `n`, the check follows the core's kernel table entry `+0x190` (44-byte entries from `0x4004dae0` on core 0) to a guard address. It compares the 16 bytes there with the byte `n` repeated. On a mismatch it writes the kind-0 record and returns `-64`. The tick then calls `0x007235d8` and branches to itself (**byte-read**). In the Run-3 RAM all 74 populated ids in core 0's table hold their pattern.
+
+**Emulated, 2026-12-17, E-CONSOLE-RECORD-PAYLOADS-150.** On a fresh FujiMod boot the counter read `0x49`. The guards of ids 75 (`0x00a51a00`) and 76 (`0x00a52600`) held their patterns, and both were then painted with `0xee`. Within 1.2 million board ticks the private store held one record. The header's next index read 1. Slot 0 read kind 0, code 2, halfword `0x004b`, word `0x00a51a00`, tick `0x489` and delta `0x7527`. The counter stayed at `0x4b`, so id 76 was never checked. This is the first private-store record seen at runtime. It comes from a forced guard failure, not from a stock event.
 
 ### 2.2 Record layout
 
@@ -95,7 +99,7 @@ Neither nonzero type nor next index is an atomic commit marker: the type precede
 
 Unfiltered decoding gives **3960 decoded nonzero slots**, including **1082 type-`0x81` records**, all with category `0x00000002` and code `0x00000055`. Those records carry task bytes `0x02` (2), `0x03` (1072), `0x1c` (7) and `0x3b` (1). For example, slot 87 agrees with the source and decoder at task `0x1c`, tick 74, category 2 and code `0x55`. This is agreement for the captured fields and values, not hardware verification of nonzero high payload words; that coverage remains synthetic. The six `SD_TMOUT` markers in slots 81 to 86 come from the card initializer's failing transfers (below).
 
-Both headers have the expected magic and capacity 8188; next indices are 3946 before and 3978 after, with only header byte `+0x1e` changed. The body was copied between those samples while writers could continue. The decoded nonzero count is not occupancy or completeness, and the index change does not establish wrap history, chronology, unchanged body contents or a coherent snapshot. This observation does not cover the second store, unknown formats, type-`0x71` payload meanings, failure/change semantics, restart or persistence.
+Both headers have the expected magic and capacity 8188; next indices are 3946 before and 3978 after, with only header byte `+0x1e` changed. The body was copied between those samples while writers could continue. Slots 3946 to 3959 are nonzero and every slot from 3960 to the end is zero, so the store had not wrapped. The body therefore holds 14 of the 32 records appended after the first sample, and decoders see them as ordinary slots past the header's index (**byte-read** of the capture). The decoded nonzero count is not occupancy or completeness, and the index change does not establish wrap history, chronology, unchanged body contents or a coherent snapshot. This observation does not cover the second store, unknown formats, type-`0x71` payload meanings, failure/change semantics, restart or persistence.
 
 **Producer of the captured code (byte-read, E-CONSOLE-ERROR-RECORD-150).** Category-2 codes `0x50`, `0x55`, `0x53` and `0x52` come from the storage module and stand for bits 0 to 3 of the media flag byte at `[0x00910204] + 0x16bd8`. `storage_refresh_device_summary` (`0x0071d66c`) sets each bit from its device summary and reports that bit's code (`0x0071d6c0..0x0071d79c`). `storage_check_media_ready` (`0x0071ddf0`) reports the code of the first set bit: bit 0 always (`0x50`), bit 1 when its argument is at most 1 (`0x55`), bit 2 always (`0x53`) and bit 3 when its argument is 0 (`0x52`). In the Run-3 body RAM capture, taken with the damaged slot reading present, the flag byte is `0x02`, the bit behind code `0x55`. An emulated cardless boot holds `0x08` and writes `(2, 0x52)` instead: 2717 of the 8187 records in the wrapped store of section 2.1, nearly all from task `0x03` in bursts beside `UPDATE_R` markers. No hardware run has changed the card state to move the code.
 
@@ -163,7 +167,20 @@ A restart through `kernel_start` clears both stores (**byte-read**). Loader A ca
 
 The fatal-exception path does not restart (**byte-read**). Image 4's two abort handlers call loader A's exception reporter `0x00040cac` with codes 3 and 4 (`0x0061c780..0x0061c78c`, `0x0061c834..0x0061c840`). The reporter saves the registers at `0x4004f118`, writes a private-store record through `0x00041668` and calls the hook at `0x4004f114` if one is set. It returns from the exception only when `0x4004f10c` is nonzero. Otherwise it repeats `0x00040df8` until that returns nonzero, then calls `0x000410fc`, which branches to itself (`0x00040d3c..0x00040d4c`).
 
-A fatal exception therefore halts with both stores intact. No warm-reset or watchdog route to the reset vector is established ([recovery routes](recovery-hardware-routes.md)), so every established restart passes through `kernel_start`. Other software entries into the loader were not searched exhaustively.
+A fatal exception therefore halts with both stores intact. No warm-reset or watchdog route to the reset vector is established ([recovery routes](recovery-hardware-routes.md)), so every established restart passes through `kernel_start`.
+
+No software entry into either loader restarts without `kernel_start` (**byte-read**, with the Run-3 RAM for the runtime tables). `kernel_start` is `0x000409ac` in loader A and `0x000d09ac` in loader B. Its only direct caller in each is the reset entry's branch (`0x000400c4`, `0x000d00c4`). The search covered every way code in images 4, 5 and 6 reaches loader code:
+- Every branch-shaped word in images 4, 5 and 6 that targets loader code: 36 distinct targets from images 4 and 5 (some of the words are data) and 10 from image 6, all in loader A. The code targets are runtime services such as division, copy, interrupt masking and the console writers.
+- 7 loader-A function entries held as literal words in images 4 and 5, and none in image 6.
+- The RTOS service pointers in the kernels' data areas, which `0x00725a04` locates through each loader's header word `+0x10`: 107 loader-A code pointers in `0x0004dae0..0x00060000` and 104 loader-B code pointers in `0x000ddaa0..0x000f0000`.
+
+None of these reaches either reset entry or `kernel_start` by direct control flow. Their indirect transfers in loader A are of four kinds:
+- 284 calls through a function pointer (`blx r3`), which return;
+- exception and interrupt returns (`movs pc, lr` at `0x00040124`, `mov pc, lr` at `0x00043684`);
+- the abort entry's `bx r2` at `0x00040144` to the exception reporter `0x00040cac`;
+- two task dispatches: `ldr pc` at `0x000436e8` resumes a saved context, and `0x00043758` starts a task at its control block's entry.
+
+Loader B's are 277 function-pointer calls and the same two dispatches (`0x000d36e8`, `0x000d3758`). Every other branch word in images 4 to 6 that decodes to an address below `0x00040000` or inside loader B lies in data. Not covered: addresses computed at run time other than the kernels' tables, and code outside images 4 to 6 and the two loaders.
 
 Consequences for use: acts and read must share one boot, so nothing carries across boots and an ordinary boot's trace is unreadable after the next boot. Events before the clear are lost while held states published after it are present. At capacity the append overwrites the oldest entries, so a busy boot can lose its own early records before any read (**static-inference**).
 
@@ -184,7 +201,7 @@ Completeness is bounded by an allowlist. The hook looks each message id up in a 
 - Per-boot clearing and capacity overwrite bound what any one capture can hold (section 2.4).
 - The read is not atomic: `read-log` walks 512 windows over minutes while the ring keeps appending, so the header's next index can move during the read and a decode must expect the header index and the occupied slots to differ, with the acts preceding the read (**hardware-observed**, **static-inference**, input map section 1).
 - Tick resolution is about 10 ms and the `+2` delta is not comparable across boots (section 2.3).
-- The type `0x0f` `+8` word, the `0x71` and `0x09` payloads and the private-store format are bound statically (sections 2.1, 2.2 and 2.2.2). What message word `+4` and `+8` mean for a non-input send logged with a nonzero mode byte depends on the message; no capture holds one. Captures and emulation agree on the boot `0x09` and overlay `0x71` records; the private store has only been seen empty.
+- The type `0x0f` `+8` word, the `0x71` and `0x09` payloads and the private-store format are bound statically (sections 2.1, 2.2 and 2.2.2). What message word `+4` and `+8` mean for a non-input send logged with a nonzero mode byte depends on the message; no capture holds one. Captures and emulation agree on the boot `0x09` and overlay `0x71` records. The private store has been seen empty on the camera; in emulation only a forced guard failure has filled it.
 - Ring wrap and chronological order across it are emulated only (section 2.1); no camera capture has wrapped.
 - Ordinary-boot RAM access is hardware-observed, but an ordinary AF search and its useful trace with USB attached remain unproved. Maintenance-mode key behavior does not constrain this new route; a RAM-to-card recorder is no longer an access prerequisite.
 - The console text ring that service opcode `0x200001` functions 1 and 4 drain is a different facility, an 8 KiB ring at `0x41acb800` installed at the connect edge; whether those drains reach this store is **unproved**, and the operation's own module comment records the same open question.
