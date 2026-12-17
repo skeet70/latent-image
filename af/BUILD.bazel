@@ -202,3 +202,101 @@ sh_test(
         ":candidate-decision",
     ] + glob(["candidates/fixtures/*.curve"]),
 )
+
+haskell_library(
+    name = "batch",
+    srcs = ["AF/Batch.hs"],
+    ghcopts = [
+        "-Wall",
+        "-Werror",
+        "-O2",
+        "-XGHC2021",
+    ],
+    deps = [
+        "//broker:core",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:directory",
+        "//host:filepath",
+        "//host:host-support",
+        "//host:json",
+        "//host:process",
+        "//host:vector",
+    ],
+)
+
+haskell_binary(
+    name = "af-batch-hs",
+    srcs = ["BatchMain.hs"],
+    ghcopts = [
+        "-Wall",
+        "-Werror",
+        "-XGHC2021",
+        "-threaded",
+    ],
+    deps = [
+        ":batch",
+        "//host:base",
+        "//host:host-support",
+    ],
+)
+
+sh_binary(
+    name = "af-batch",
+    srcs = ["af-batch.sh"],
+    args = [
+        "$(location :af-batch-hs)",
+        "$(location :candidate-decision)",
+    ],
+    data = [
+        ":af-batch-hs",
+        ":candidate-decision",
+    ],
+)
+
+sh_binary(
+    name = "exit-now-stub",
+    srcs = ["batch-fixtures/exit-now.sh"],
+)
+
+haskell_binary(
+    name = "af-batch-tests-hs",
+    srcs = ["BatchTests.hs"],
+    ghcopts = [
+        "-Wall",
+        "-Werror",
+        "-XGHC2021",
+        "-threaded",
+    ],
+    deps = [
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:directory",
+        "//host:filepath",
+        "//host:host-support",
+        "//host:json",
+        "//host:process",
+    ],
+)
+
+sh_test(
+    name = "af-batch-tests",
+    size = "small",
+    srcs = ["candidate-replay-tests.sh"],
+    args = [
+        "$(location :af-batch-tests-hs)",
+        "$(location :af-batch-hs)",
+        "$(location :candidate-decision)",
+        "$(location candidates/fixtures/single-peak.curve)",
+        "$(location candidates/fixtures/two-depths.curve)",
+        "$(location :exit-now-stub)",
+    ],
+    data = [
+        ":af-batch-tests-hs",
+        ":af-batch-hs",
+        ":candidate-decision",
+        ":exit-now-stub",
+    ] + glob(["candidates/fixtures/*.curve"]),
+)
