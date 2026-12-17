@@ -54,12 +54,16 @@ Original loader A initialises a private store at `0x40063460` and the shared pri
 
 | Kind | Writer | `+1` | `+2` | `+4` | `+8` | `+0xc` | Callers |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 0 | `0x000415a0` | caller type | caller halfword | caller word | tick | timer delta | `0x00040aa4` boot record with halfword and word 0; image-4 dispatcher `0x00725c28` `(2, channel id, state block)` |
+| 0 | `0x000415a0` | caller type | caller halfword | caller word | tick | timer delta | `0x00040aa4` boot record with halfword and word 0; image-4 guard check `0x00725b74` at `0x00725c28` `(2, id, guard address)` |
 | 1 | `0x00041668` | code | current task id | value | tick | timer delta | `kernel_exception_dispatch` `0x00040cf4` `(vector type 2 to 5, faulting pc)`; `0x000431c8` `(6, unhandled IRQ count)` |
 | 2 | `0x00041730` | service id | zero | entry tick | leave tick | entry and leave deltas, two halfwords | none found in the loaders or images 4 and 5 |
 | 4 | `0x00041880` | caller id | caller halfword | caller word | tick | timer delta | none found |
 
 Kind 1 therefore records CPU exceptions and unhandled IRQs. None of the four writers masks interrupts, and the store has no first-failure latch. The camera capture's next index 0 matches an emulated boot: after boot and three MENU/BACK pairs on FujiMod the private header reads capacity 8188, next index 0 and core word 0, with slot 0 zero.
+
+The guard check is x70view `dispatch_check_task_stack` (exact C at `c44204c8`), run by `cpu_stack_guard_tick` `0x0069cc18`. That tick checks one id per call from the counter at `0x00828094` and wraps after 104. For id `n`, the check follows the core's kernel table entry `+0x190` (44-byte entries from `0x4004dae0` on core 0) to a guard address. It compares the 16 bytes there with the byte `n` repeated. On a mismatch it writes the kind-0 record and returns `-64`. The tick then calls `0x007235d8` and branches to itself (**byte-read**). In the Run-3 RAM all 74 populated ids in core 0's table hold their pattern.
+
+**Emulated, 2026-12-17, E-CONSOLE-RECORD-PAYLOADS-150.** On a fresh FujiMod boot the counter read `0x49`. The guards of ids 75 (`0x00a51a00`) and 76 (`0x00a52600`) held their patterns, and both were then painted with `0xee`. Within 1.2 million board ticks the private store held one record. The header's next index read 1. Slot 0 read kind 0, code 2, halfword `0x004b`, word `0x00a51a00`, tick `0x489` and delta `0x7527`. The counter stayed at `0x4b`, so id 76 was never checked. This is the first private-store record seen at runtime. It comes from a forced guard failure, not from a stock event.
 
 ### 2.2 Record layout
 
@@ -197,7 +201,7 @@ Completeness is bounded by an allowlist. The hook looks each message id up in a 
 - Per-boot clearing and capacity overwrite bound what any one capture can hold (section 2.4).
 - The read is not atomic: `read-log` walks 512 windows over minutes while the ring keeps appending, so the header's next index can move during the read and a decode must expect the header index and the occupied slots to differ, with the acts preceding the read (**hardware-observed**, **static-inference**, input map section 1).
 - Tick resolution is about 10 ms and the `+2` delta is not comparable across boots (section 2.3).
-- The type `0x0f` `+8` word, the `0x71` and `0x09` payloads and the private-store format are bound statically (sections 2.1, 2.2 and 2.2.2). What message word `+4` and `+8` mean for a non-input send logged with a nonzero mode byte depends on the message; no capture holds one. Captures and emulation agree on the boot `0x09` and overlay `0x71` records; the private store has only been seen empty.
+- The type `0x0f` `+8` word, the `0x71` and `0x09` payloads and the private-store format are bound statically (sections 2.1, 2.2 and 2.2.2). What message word `+4` and `+8` mean for a non-input send logged with a nonzero mode byte depends on the message; no capture holds one. Captures and emulation agree on the boot `0x09` and overlay `0x71` records. The private store has been seen empty on the camera; in emulation only a forced guard failure has filled it.
 - Ring wrap and chronological order across it are emulated only (section 2.1); no camera capture has wrapped.
 - Ordinary-boot RAM access is hardware-observed, but an ordinary AF search and its useful trace with USB attached remain unproved. Maintenance-mode key behavior does not constrain this new route; a RAM-to-card recorder is no longer an access prerequisite.
 - The console text ring that service opcode `0x200001` functions 1 and 4 drain is a different facility, an 8 KiB ring at `0x41acb800` installed at the connect edge; whether those drains reach this store is **unproved**, and the operation's own module comment records the same open question.
