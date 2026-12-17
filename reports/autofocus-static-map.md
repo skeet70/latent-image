@@ -532,7 +532,33 @@ All four rows take input codes `0x15`/`0x16` with qualifier 0 or `0x80` (`0x00c0
 
 The operation-`0x48` chain therefore starts at those two key codes in those UI states. No S1-release or S2-press action reaches a function on it. Senders that pass the id or code in a register are not covered by the constant search.
 
-**Producers of engine operation `0xcc`.** Entries 4, 6 and 8 of the selector-`0x08` action table at `0x00f12eb4` (`0x00f049b4`, `0x00f04ce4`, `0x00f04ef8`) load `0xcc` and call `0x00f0172c` (`0x00f049f0`, `0x00f04d48`, `0x00f04f20`). No branch in image 5 targets these three functions. `0x00f0172c` forwards through selector `0x21` to `0x00f002a8`. That function maps `0xcc` to row 2 of selector `0x17` (`0x00f00318..0x00f0033c`), whose state-2 action is the drain gate `0x00f0ca0c` above. Selector `0x08`'s event mapper `0x00efddc4` maps event `0xbd` to row 1, `0xc4` to row 3 and `0xc1` to row 4 (`0x00efddfc..0x00efde98`), and the state-0 cells of those rows select actions 4, 6 and 8. Those events come from selector-`0x0d` actions 5, 7, 23 and 24 (`0x00f0a0d4`, `0x00f0a12c`, `0x00f0a4cc`, `0x00f0a610`), which `0x00eff23c` selects for message ids `0xb8`, `0xb9` and any unlisted id. Ids `0xb8` and `0xb9` come from selector-`0x0c` actions 5, 7 and 8 (`0x00f07cc4`, `0x00f07de8`, `0x00f07e38`), which the saclac machine-11 actions drive. No shutter or timer event appears on the chain; what first drives machine 11 into those states is open.
+**Producers of engine operation `0xcc`.** Entries 4, 6 and 8 of the selector-`0x08` action table at `0x00f12eb4` (`0x00f049b4`, `0x00f04ce4`, `0x00f04ef8`) load `0xcc` and call `0x00f0172c` (`0x00f049f0`, `0x00f04d48`, `0x00f04f20`). No branch in image 5 targets these three functions. `0x00f0172c` forwards through selector `0x21` to `0x00f002a8`. That function maps `0xcc` to row 2 of selector `0x17` (`0x00f00318..0x00f0033c`), whose state-2 action is the drain gate `0x00f0ca0c` above. Selector `0x08`'s event mapper `0x00efddc4` maps event `0xbd` to row 1, `0xc4` to row 3 and `0xc1` to row 4 (`0x00efddfc..0x00efde98`), and the state-0 cells of those rows select actions 4, 6 and 8. Those events come from selector-`0x0d` actions 5, 7, 23 and 24 (`0x00f0a0d4`, `0x00f0a12c`, `0x00f0a4cc`, `0x00f0a610`), which `0x00eff23c` selects for message ids `0xb8`, `0xb9` and any unlisted id. Ids `0xb8` and `0xb9` come from selector-`0x0c` actions 5, 7 and 8 (`0x00f07cc4`, `0x00f07de8`, `0x00f07e38`), which the saclac machine-11 actions drive. No shutter or timer event appears on the chain.
+
+**How selector `0x0c` reaches those actions.** Saclac's stepper `0x00efca6c` uses the lensdc cell format with the following tables:
+- matrix `0x00f12f70`, actions `0x00f133ec`, second actions `0x00f12074`;
+- width `u16 0x00f1158c`, row `u16 0x0169d468`, state `u16 0x0169d4b4`.
+
+Selector `0x0c`'s dispatcher `0x00efe95c` maps event `0xab` to row 1 and `0xa8` to row 2. Action 5 runs at row 1, state 5 (`0x00f108fc`). Action 7 runs at row 2, state 5, and action 8 at row 2, state 15. Most of the selector's state changes are constant stores inside its actions rather than cell transitions.
+
+Over both kinds of change, every route from state 0 to states 5 and 15 passes state 4:
+- State 4 is entered from state 0 on event `0x2a`, from state 2 on `0x3f` or `0x40`, and from state 3 on events that have no row of their own (rows 46, 49 and 50).
+- State 4 moves to 5 on event `0x41`, `0x4a` or `0x7e`, or on any event from `0x69` to `0x83` that has no row of its own (row 48).
+- State 5 is also entered from ten other states.
+- In state 5, event `0x11` runs action 20, `0x00f08430`, which stores state 15 (`0x00f08464`).
+
+On the route from state 0 through events `0x2a` and `0x41`, the first event's action supplies the second:
+- Event `0x2a` runs action 43, `0x00f08f30`, which stores state 4 (`0x00f08f6c`) and calls `0x00f30f64`.
+- `0x00f30f64` submits AF-bridge request `0x3f26` through `0x00fea49c` with callback `0x00f2f778`.
+- That callback is the only sender of saclac operation `0x41` (`0x00f2f78c..0x00f2f794`).
+- In state 4, event `0x41` runs action 50, `0x00f091cc`, which stores state 5 (`0x00f09268`).
+- Selector `0x0b`'s default row forwards unlisted events to selector `0x0c` in most of its states.
+
+Event `0x2a` has one constant sender, root selector 0's action 42 `0x00f02cc0`, which serves its default row in root state 6. It forwards the operation to `0x00efe584`. When that returns 1, it stores root state 4 and, when `0x00f14944()` is nonzero, sends selector `0x0c` event `0x2a` (`0x00f02cf4..0x00f02d28`).
+
+Selector `0x0b`'s actions send event `0xa8` with a constant from six places (`0x00f06350`, `0x00f064e0`, `0x00f06648`, `0x00f066e8`, `0x00f06d0c`, `0x00f0713c`). These remain open:
+- a constant sender of `0xab` (none was found);
+- the senders of the other state-4 entries and exits;
+- how root state 6 is entered.
 
 **The lensdc stop attempt.** Selector-1 state `0x0b`'s `0x00f03218` calls `0x00f14e38`. That function posts message `0x4208` to task `0x32`, lensdc, through `0x0076df7c` with the twelve-byte payload `{0, pending operation-0x0f word 1, cancellation payload pointer}` (`0x00f14e44..0x00f14e54`, `0x0076dfa8..0x0076dff0`). `0x0076df7c` returns 0 when the post succeeds and `0x84` when it fails. It registers no completion and waits for no reply. Lensdc's loop `0x0075fe54` subtracts `0x4200` from the message id (`0x0075fe94`), so `0x4208` is its event 8. The payload goes to job entry 8 (`0x0095dd8c`).
 
