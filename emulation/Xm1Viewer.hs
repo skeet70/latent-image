@@ -644,7 +644,7 @@ launch options = do
       selectedCard = if cardless then WithoutCard else WithCard
   require (not (ff80 && e2e)) "--ff80-rehearsal and --ram-push-e2e are exclusive"
   require (e2e || not cardless) "--cardless belongs to --ram-push-e2e"
-  require (runtimeOption options == RetainedChoice || ff80 || (e2e && (pushModeOption options `elem` [RamPush, NoPushBoot] || cardless)))
+  require (runtimeOption options == RetainedChoice || ff80 || (e2e && (pushModeOption options `elem` [RamPush, NoPushBoot, FlashCandidate] || cardless)))
     "--fujimod belongs to --ram-push-e2e or --ff80-rehearsal"
   require (runDocumentOption options == Nothing || (e2e && runtimeOption options == FujiModChoice))
     "--fujimod-run-document requires --ram-push-e2e --fujimod"

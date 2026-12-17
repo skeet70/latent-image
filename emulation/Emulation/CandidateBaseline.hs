@@ -80,6 +80,8 @@ data ExclusionReason
   | CheckpointState
   | CandidateIdentity
   | SourcePhase
+  -- | Recorded by one engine only or in another form: layout, PNG encoding or live-view scene source.
+  | EngineRecord
   deriving (Eq, Show)
 
 data Exclusion = Exclusion

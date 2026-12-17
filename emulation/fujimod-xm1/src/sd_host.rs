@@ -5,6 +5,10 @@
 //! former `sd_clocks` node, FujiMod's `sdhci::Clocks`: stable after
 //! `clock_ticks`, bits 3-5 refused.
 //!
+//! The interrupt line is a level, high while a status bit is set with both
+//! its status and signal enables. The retained host pulses it once per
+//! status event.
+//!
 //! Not ported: the retained host's check of the interrupt controller's
 //! line-78 programming, and its media-failure controls.
 
@@ -271,6 +275,7 @@ struct AcceptedBytes(u64);
 struct Counters {
     started: u64,
     completed: u64,
+    /// Status events that found an enabled signal.
     irqs: u64,
     dma_boundaries: u64,
     accepted_writes: AcceptedWrites,
@@ -322,6 +327,8 @@ pub struct SdHost {
     response: [u8; 16],
     counters: Counters,
     history: Vec<Finished>,
+    /// The level last driven on the interrupt line.
+    line_high: bool,
 }
 
 impl SdHost {
@@ -353,6 +360,7 @@ impl SdHost {
             response: [0; 16],
             counters: Counters::default(),
             history: Vec::new(),
+            line_high: false,
         })
     }
 
@@ -424,12 +432,25 @@ impl SdHost {
         (value >> 8).to_le_bytes()
     }
 
-    fn signal(&mut self, cx: &mut Cx<'_>) -> Result<(), String> {
+    fn asserted(&self) -> bool {
         let normal = self.regs.get(0x30) & self.regs.get(0x34) & self.regs.get(0x38);
         let error = self.regs.get(0x32) & self.regs.get(0x36) & self.regs.get(0x3a);
-        if normal != 0 || error != 0 {
-            cx.raise_irq(self.options.irq.core, self.options.irq.line)?;
+        normal != 0 || error != 0
+    }
+
+    /// After a status event.
+    fn signal(&mut self, cx: &mut Cx<'_>) -> Result<(), String> {
+        if self.asserted() {
             self.counters.irqs += 1;
+        }
+        self.drive(cx)
+    }
+
+    fn drive(&mut self, cx: &mut Cx<'_>) -> Result<(), String> {
+        let high = self.asserted();
+        if high != self.line_high {
+            cx.set_core_irq(self.options.irq.core, self.options.irq.line, high)?;
+            self.line_high = high;
         }
         Ok(())
     }
@@ -1029,6 +1050,7 @@ impl Device for SdHost {
         response: [u8; 16],
         counters: Counters,
         history: Vec<Finished>,
+        line_high: bool,
     );
 
     fn fingerprint(&self) -> Result<serde_json::Value, String> {
@@ -1036,7 +1058,7 @@ impl Device for SdHost {
             "card": self.card.fingerprint(), "image": self.image, "registers": self.regs.0.as_slice(),
             "clock": self.clock, "clocks": self.clocks.save(), "state": self.state, "block_length": self.block_length, "bus_width": self.bus_width,
             "application_pending": self.application_pending, "request": self.request, "response": self.response,
-            "counters": self.counters, "history": self.history,
+            "counters": self.counters, "history": self.history, "line_high": self.line_high,
         }))
     }
 
@@ -1087,7 +1109,7 @@ impl Device for SdHost {
         if cx.refusal().is_some() {
             return;
         }
-        if let Err(error) = self.store(cx, offset, size, value as u32) {
+        if let Err(error) = self.store(cx, offset, size, value as u32).and_then(|()| self.drive(cx)) {
             cx.fail(error);
         }
     }
@@ -1244,7 +1266,8 @@ mod tests {
     struct Board {
         now: u64,
         ram: Vec<u8>,
-        irqs: Vec<(usize, u32)>,
+        /// Interrupt level changes as (core, line, high).
+        lines: Vec<(usize, u32, bool)>,
     }
 
     impl Host for Board {
@@ -1255,8 +1278,11 @@ mod tests {
         fn set_irq(&mut self, _: u32, _: bool) {
             panic!("the SD host raises its owner core's line");
         }
-        fn raise_irq(&mut self, cpu: usize, line: u32) -> Result<(), String> {
-            self.irqs.push((cpu, line));
+        fn raise_irq(&mut self, _: usize, _: u32) -> Result<(), String> {
+            panic!("the SD host drives a level");
+        }
+        fn set_core_irq(&mut self, cpu: usize, line: u32, high: bool) -> Result<(), String> {
+            self.lines.push((cpu, line, high));
             Ok(())
         }
         fn ram_read(&self, address: u64, out: &mut [u8]) -> Result<(), String> {
@@ -1297,7 +1323,7 @@ mod tests {
                 rca: 0x1234,
             };
             let host = SdHost::new(options, Box::new(levels.clone()), NodeName("serial_gpio".into())).unwrap();
-            Rig { host, board: Board { now: 0, ram: vec![0; 0x10_0000], irqs: Vec::new() }, levels }
+            Rig { host, board: Board { now: 0, ram: vec![0; 0x10_0000], lines: Vec::new() }, levels }
         }
 
         fn write(&mut self, offset: u64, size: u8, value: u64) -> Result<(), String> {
@@ -1413,7 +1439,21 @@ mod tests {
         assert_eq!(rig.command(0x0cdb_0000, 0), 3);
         assert_eq!(rig.command(0x0d1a_0000, RCA), 1);
         assert_eq!(rig.response(), 4 << 9 | 0x100);
-        assert!(rig.board.irqs.iter().all(|irq| *irq == (0, 78)));
+        assert!(rig.board.lines.iter().all(|&(core, line, _)| (core, line) == (0, 78)));
+        assert_eq!(rig.board.lines.last(), Some(&(0, 78, false)));
+    }
+
+    #[test]
+    fn the_line_follows_enabled_status_until_acknowledged() {
+        let mut rig = Rig::powered();
+        rig.write(8, 2, 0x1aa).unwrap();
+        rig.write(12, 4, 0x081a_0000).unwrap();
+        rig.elapse();
+        assert_eq!(rig.board.lines, [(0, 78, true)]);
+        rig.write(0x38, 2, 0).unwrap();
+        rig.write(0x38, 2, 0x1fff).unwrap();
+        rig.write(0x30, 2, 1).unwrap();
+        assert_eq!(rig.board.lines, [(0, 78, true), (0, 78, false), (0, 78, true), (0, 78, false)]);
     }
 
     #[test]
@@ -1452,7 +1492,7 @@ mod tests {
             }
             rig.write(0x30, 2, status).unwrap();
         }
-        assert!(rig.board.irqs.is_empty());
+        assert!(rig.board.lines.is_empty());
         assert!(rig.write(0x10, 4, 0).is_err());
     }
 
@@ -1463,7 +1503,7 @@ mod tests {
         let lba = 0x0012_0042;
         rig.host.card.write_bytes(lba * SECTOR as u64, &sector).unwrap();
         rig.write(0x38, 2, 0).unwrap();
-        rig.board.irqs.clear();
+        rig.board.lines.clear();
         rig.write(4, 2, 512).unwrap();
         rig.write(8, 4, lba).unwrap();
         rig.write(12, 2, 0x10).unwrap();
@@ -1491,7 +1531,7 @@ mod tests {
         rig.elapse();
         assert_eq!(rig.read(0x30, 2), 3);
         assert_eq!(rig.board.ram[0xe00..0x1000], sector);
-        assert!(rig.board.irqs.is_empty());
+        assert!(rig.board.lines.is_empty());
     }
 
     #[test]
