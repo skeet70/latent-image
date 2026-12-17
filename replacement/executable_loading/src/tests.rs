@@ -96,6 +96,22 @@ fn request_deadline() -> xm1_application_nand::dma_read::Deadline {
 fn loaded() -> ProducerCompletion { ProducerCompletion::Loaded(unsafe { LoadedProof::from_validated_read(report()) }) }
 
 #[test]
+fn request_encodes_the_full_deadline_and_callback_on_the_wire() {
+    let request = Request {
+        id: RequestId::new(0x8182_8384).unwrap(),
+        kind: CommandKind::Plain,
+        deadline: Deadline::new(Instant::new(0x0123_4567_89ab_cdef)).unwrap(),
+        callback: Callback::Address(CallbackAddress::new(0x1020_3040).unwrap()),
+        argument: CallbackArgument(0x0022_4488),
+    };
+    assert_eq!(request.encode(), [
+        0x01, 0x00, 0x00, 0x00, 0x84, 0x83, 0x82, 0x81,
+        0xef, 0xcd, 0xab, 0x89, 0x67, 0x45, 0x23, 0x01,
+        0x40, 0x30, 0x20, 0x10, 0x88, 0x44, 0x22, 0x00,
+    ]);
+}
+
+#[test]
 fn sync_consumer_receives_loaded_proof_after_spurious_wake() {
     let mut transport = Transport::new(loaded());
     transport.spurious = true;
