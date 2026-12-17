@@ -30,6 +30,9 @@ const PLAIN_DESTINATION: u32 = 0x0110_0000;
 const PLAIN_BYTES: usize = 0x36_0000;
 const PLAIN_FLASH_OFFSET: u32 = 0x5a_0000;
 const PLAIN_FLASH_BYTES: u32 = 0x36_0000;
+const PLAIN_HIGH_WATER: *mut u32 = 0x0091_4834 as *mut u32;
+const OVERLAY_LOADED: u16 = 0x6f00;
+const PROGRESS_MARK: u32 = 0x1111;
 
 #[repr(C)]
 struct Segment {
@@ -43,13 +46,33 @@ struct Segment {
 }
 
 #[repr(C)]
-struct Extents { entries: u32, destination: u32, bytes: u32 }
+struct Extents { entries: *const OverlayExtent, destination: u32, bytes: u32 }
+
+#[repr(C)]
+struct OverlayExtent {
+    id: u32,
+    start: u32,
+    bytes: u32,
+    reserved: u32,
+    ready: u32,
+    resource: u32,
+}
+
+#[repr(transparent)]
+struct NoticeStatus(i32);
+
+#[repr(C)]
+struct NoticeResult { bytes: u32, status: NoticeStatus }
+
+#[no_mangle]
+static mut XM1_LOADING_PLAIN_NOTICE: NoticeResult = NoticeResult { bytes: 0, status: NoticeStatus(0) };
 
 extern "C" {
     fn xm1_loading_segment(id: u32) -> *const Segment;
     fn xm1_loading_extents() -> *const Extents;
     fn xm1_loading_mode() -> u32;
-    fn xm1_loading_plain_progress(bytes: u32);
+    fn xm1_loading_progress_trace(first: u32, second: u32);
+    fn xm1_loading_overlay_notice(kind: u16, bytes: u32, data: *const u32) -> i32;
     fn xm1_loading_take(resource: u32, timeout: u32) -> i32;
     fn xm1_loading_give(resource: u32) -> i32;
     fn xm1_loading_delay(ticks: u32) -> i32;
@@ -121,8 +144,34 @@ impl AsMut<[u8]> for NativeDestination {
 
 unsafe impl DmaDestination for NativeDestination {}
 
+// Task95 can publish ready words between reports.
+#[inline(never)]
+#[no_mangle]
+unsafe extern "C" fn xm1_loading_report_plain_prefix(bytes: u32) {
+    unsafe {
+        if bytes <= PLAIN_HIGH_WATER.read_volatile() { return; }
+        PLAIN_HIGH_WATER.write_volatile(bytes);
+        let extents = &*xm1_loading_extents();
+        let loaded = extents.destination.wrapping_add(bytes);
+        for index in 0..3 {
+            let extent = extents.entries.add(index);
+            let id = core::ptr::addr_of!((*extent).id).read();
+            if id == u32::MAX { return; }
+            let ready = core::ptr::addr_of!((*extent).ready).read_volatile();
+            let end = core::ptr::addr_of!((*extent).start).read().wrapping_add(core::ptr::addr_of!((*extent).bytes).read());
+            if ready == 0 && end <= loaded {
+                xm1_loading_progress_trace(id, PROGRESS_MARK);
+                xm1_loading_progress_trace(loaded, bytes);
+                let status = NoticeStatus(xm1_loading_overlay_notice(OVERLAY_LOADED, 4, &bytes));
+                core::ptr::addr_of_mut!(XM1_LOADING_PLAIN_NOTICE).write_volatile(NoticeResult { bytes, status });
+                return;
+            }
+        }
+    }
+}
+
 unsafe fn plain_prefix(completed: ByteCount, _: Deadline, _: &ClockBinding) -> Result<(), PrimaryError> {
-    unsafe { xm1_loading_plain_progress(completed.get() as u32); }
+    unsafe { xm1_loading_report_plain_prefix(completed.get() as u32); }
     Ok(())
 }
 
@@ -207,7 +256,7 @@ impl NativeProducer {
         let outcome = unsafe { self.nand.read_with_progress(plan, destination, request.deadline, ProgressSink::Consumer(plain_prefix)) };
         match outcome {
             ReadOutcome::Success { destination, report } => {
-                unsafe { xm1_loading_plain_progress(segment.flash_bytes); }
+                unsafe { xm1_loading_report_plain_prefix(segment.flash_bytes); }
                 Self::plain_outcome(ReadOutcome::Success { destination, report })
             }
             other => Self::plain_outcome(other),
@@ -254,7 +303,7 @@ impl NativeProducer {
                 };
             }
             let bytes = completed as usize * BLOCK_BYTES as usize;
-            unsafe { xm1_loading_plain_progress(bytes as u32); }
+            unsafe { xm1_loading_report_plain_prefix(bytes as u32); }
             report.bytes = ByteCount::new(bytes);
         }
         if self.clock.now() >= request.deadline.instant() {
@@ -285,7 +334,7 @@ impl NativeProducer {
             };
         }
         first = false;
-        unsafe { xm1_loading_plain_progress(segment.flash_bytes); }
+        unsafe { xm1_loading_report_plain_prefix(segment.flash_bytes); }
         let _ = (first, second);
         ProducerCompletion::Skipped(report)
     }

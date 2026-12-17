@@ -6,13 +6,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{num::NonZeroUsize, path::Path};
 
-const UPDATE_SHA256: &str = "e43aac45a886fa4c04be78a0685ac5ab962b43f285ffb05a3abd934c78f09608";
 const PLAIN_BYTES: usize = 0x360000;
-const PLAIN_SHA256: &str = "5401a00761026aad6832e363116914a9f5652aa19f248397fb1fe34c049401bf";
 const START: Guest = Guest(0x1100000);
 const EXTENT_BYTES: usize = 0xac5a0;
 const ALIAS: u32 = 0x4000_0000;
-const PROGRESS: Guest = Guest(0x73b924);
+const RETAINED_REPORTER: Guest = Guest(0x73b924);
 const READY_BYTES: u32 = 0xc0000;
 const CONSUMER: Guest = Guest(0x110f9d8);
 const WORKER_RETURN: Guest = Guest(0x73be60);
@@ -66,13 +64,13 @@ fn verify_extent(machine: &Machine, expected: &[u8]) -> Result<(), String> {
 struct Fetch { source: String, physical: u32, core: usize, pc: u32, instructions: u64 }
 
 pub(super) fn observe(
-    machine: &mut Machine, task: Guest, contract: &Contract, update: FileIdentity, source: &Path, output: &Path,
+    machine: &mut Machine, task: Guest, reporter: Guest, contract: &Contract, update: FileIdentity, source: &Path, output: &Path,
 ) -> Result<(), String> {
     let (plain, source) = identity(source)?;
-    require(update.sha256.is(UPDATE_SHA256) && plain.len() == PLAIN_BYTES && source.sha256.is(PLAIN_SHA256),
+    require(plain.len() == PLAIN_BYTES && source.sha256 == contract.candidate_plain_sha256,
         "plain extent source is not the selected DAT's staged raw image")?;
     let expected = &plain[..EXTENT_BYTES];
-    let sites = [(task,"task60-entry"), (PROGRESS,"plain-progress"), (CONSUMER,"extent-0-hook")];
+    let sites = [(task,"task60-entry"), (reporter,"plain-progress"), (RETAINED_REPORTER,"retained-reporter"), (CONSUMER,"extent-0-hook")];
     machine.traces.bound_full_registers(NonZeroUsize::new(64).unwrap());
     machine.traces.stop_labels = sites.iter().map(|&(_, label)| label.to_owned()).collect();
     machine.traces.arm(&machine.session, sites.into_iter().flat_map(|(addr, label)| {
@@ -85,7 +83,8 @@ pub(super) fn observe(
     let committed = (|| -> Result<Boundary, String> {
         loop {
             let boundary = stop(machine)?;
-            require(boundary.pc.0 & !ALIAS == PROGRESS.0, "plain consumer entered before sufficient progress")?;
+            require(boundary.pc.0 & !ALIAS != RETAINED_REPORTER.0, "linked Task60 reached retained plain progress")?;
+            require(boundary.pc.0 & !ALIAS == reporter.0, "plain consumer entered before sufficient progress")?;
             let regs = registers(machine, boundary.core)?;
             if regs.r[0] < READY_BYTES { continue; }
             require(boundary.core == 0 && regs.r[0] == READY_BYTES && (contract.body_start.0..contract.body_start.0 + contract.body_bytes).contains(&(regs.lr.0 & !ALIAS)),
@@ -100,12 +99,13 @@ pub(super) fn observe(
     let early = early?;
     require(early["records"].as_array().is_some_and(Vec::is_empty), "plain extent was fetched before sufficient progress")?;
     verify_extent(machine, expected)?;
-    machine.traces.remove_sites(&machine.session, &[PROGRESS, Guest(PROGRESS.0 | ALIAS)])?;
+    machine.traces.remove_sites(&machine.session, &[reporter, Guest(reporter.0 | ALIAS)])?;
     let interval = watch(machine, WatchKinds::CPU_FETCH.union(WatchKinds::WRITES))?;
     let consumer = stop(machine);
     let capture = finish(machine, interval, &output.join("plain-progress-to-entry.json"));
     let consumer = consumer?;
     let capture = capture?;
+    require(consumer.pc.0 & !ALIAS != RETAINED_REPORTER.0, "linked Task60 reached retained plain progress after sufficient progress")?;
     require(consumer.pc.0 & !ALIAS == CONSUMER.0 && consumer.instructions > committed.instructions
         && registers(machine, consumer.core)?.lr.0 & !ALIAS == WORKER_RETURN.0 && words(machine, EXTENT_DONE, 1)? == [0],
         "first plain candidate entry is not the retained extent-0 worker handoff")?;

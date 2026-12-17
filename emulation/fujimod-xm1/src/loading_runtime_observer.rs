@@ -51,6 +51,7 @@ struct DeadlinePolicy { scope: String, timeout_ms: u32, counts_per_millisecond: 
 struct Contract {
     schema: u32, firmware_sha256: Digest, staging_dat_sha256: Digest, candidate_dat_sha256: Digest, candidate_image4_sha256: Digest,
     candidate_image5_sha256: Digest,
+    candidate_plain_sha256: Digest,
     body_sha256: Digest, symbols_sha256: Digest, body_bytes: u32, body_start: Guest, bss: [Guest; 2],
     entries: Vec<Export>, publications: Vec<Publication>, deadline_policy: DeadlinePolicy,
     drain_scope: String,
@@ -287,7 +288,10 @@ fn drive() -> Result<(), String> {
     let task_entry = required(&symbols, "xm1_loading_task")?.address;
     if let Some(source) = plain {
         require(role == Role::FujiModSuccess, "plain first entry requires the normal FujiMod policy")?;
-        return plain_entry::observe(&mut machine, Guest(task_entry), &contract, update_id, &source, &output);
+        let reporter = required(&symbols, "xm1_loading_report_plain_prefix")?;
+        require(reporter.bytes != 0 && reporter.address >= contract.body_start.0 && reporter.address.checked_add(reporter.bytes)
+            .is_some_and(|end| end <= contract.body_start.0 + contract.body_bytes), "plain reporter leaves the linked bank")?;
+        return plain_entry::observe(&mut machine, Guest(task_entry), Guest(reporter.address), &contract, update_id, &source, &output);
     }
     let body_receive = {
         let mut found = symbols.iter().filter(|(name, symbol)| name.contains("xm1_executable_loading") && name.ends_with("6native12receive_once") && matches!(symbol.kind, 't' | 'T'));

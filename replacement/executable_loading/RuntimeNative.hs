@@ -51,11 +51,12 @@ ret value = assemble (wide 0 value ++ [0xe12fff1e])
 branch :: Word32 -> Word32 -> Word32
 branch site target = 0xea000000 .|. (fromIntegral ((toInteger target - toInteger site - 8) `div` 4) .&. 0xffffff)
 
-data Role = Success | Retention | EarlyTiming | LateTiming | BssComplete | BssPartial | BssCacheLate
+data Role = Success | FinalNoticeRefused | Retention | EarlyTiming | LateTiming | BssComplete | BssPartial | BssCacheLate
           | DecoderUnavailable | DecoderResetPending | DecoderNoFinal | DecoderFalseWake deriving Eq
 
 roleName :: Role -> String
 roleName Success = "success"
+roleName FinalNoticeRefused = "plain-final-notice-refused"
 roleName Retention = "retention"
 roleName EarlyTiming = "early-timing"
 roleName LateTiming = "late-timing"
@@ -77,7 +78,7 @@ shortPolicy role = role == Retention || role == DecoderUnavailable
 command :: Role -> Word32
 command role = if image5 role then 0 else 3
 
-createChannel, createTask, sendMessage, receiveMessage, callback, progress :: B.ByteString
+createChannel, createTask, sendMessage, receiveMessage, callback, progressTrace :: B.ByteString
 createChannel = assemble $
   wide 12 sink ++ [0xe58c0000, 0xe5912000, 0xe58c2004, 0xe5912004, 0xe58c2008, 0xe3a00000, 0xe12fff1e]
 createTask = assemble $
@@ -93,7 +94,12 @@ receiveMessage = assemble $
   concat [[0xe59c2060 + offset, 0xe5832000 + offset] | offset <- ([0,4] :: [Word32])] ++
   [0xe3a00000, 0xe12fff1e]
 callback = assemble $ wide 12 sink ++ [0xe59c30a0, 0xe2833001, 0xe58c30a0, 0xe58c00a4, 0xe58c10a8, 0xe12fff1e]
-progress = assemble $ wide 12 sink ++ [0xe59c30b0, 0xe2833001, 0xe58c30b0, 0xe58c00b4, 0xe3a00000, 0xe12fff1e]
+progressTrace = assemble $
+  wide 12 sink ++ [0xe59c30d8, 0xe2833001, 0xe58c30d8, 0xe12fff1e]
+overlayNotice :: Role -> B.ByteString
+overlayNotice role = assemble $
+  wide 12 sink ++ [0xe58c00d0, 0xe58c10d4, 0xe5922000, 0xe58c20b4, 0xe59c30b0, 0xe2833001, 0xe58c30b0]
+  ++ [if role == FinalNoticeRefused then 0xe3e00031 else 0xe3a00000, 0xe12fff1e]
 clockMask :: Role -> B.ByteString
 clockMask role = assemble $
   wide 12 0xfff91000 ++ [0xe59c3000, 0xe2833001, 0xe58c3000, 0xe3a00000] ++
@@ -155,7 +161,7 @@ stubBodies role =
   , (0x657114, ret 0x230000)
   , (0x6571a0, ret 0x230100)
   , (0x657184, ret (if skipImage5 role then 1 else 0))
-  , (0x73b924, progress)
+  , (0x73b760, overlayNotice role)
   , (0x723ce8, ret 0)
   , (0x6499d0, ret 0)
   , (0x649c4c, assemble [0xe3a03001, 0xe5813000, 0xe3a00000, 0xe12fff1e])
@@ -167,7 +173,8 @@ stubBodies role =
 
 lowStubs :: B.ByteString
 lowStubs = foldl put (B.replicate 0x1000 0)
-  [ (0x188, assemble [0xe12fff1e])
+  [ (0x08c, progressTrace)
+  , (0x188, assemble [0xe12fff1e])
   , (0x560, word32le (branch 0x42560 helperAddress))
   , (0x568, assemble [0xe12fff1e])
   , (0x634, word32le (branch 0x42634 cacheAddress))
@@ -196,24 +203,26 @@ runtimeBounds path = do
       (_, entryBytes) = functionSymbol symbols "xm1_loading_qualification_drive"
   pure (word "__fixed_body_start", word "__fixed_body_end", word "__fixed_bss_start", word "__fixed_bss_end", entryBytes)
 
-prepareFixture :: Role -> FilePath -> FilePath -> IO (CaseSpec, Word32, (Int, Int))
+prepareFixture :: Role -> FilePath -> FilePath -> IO (CaseSpec, Word32, (Int, Int, Int))
 prepareFixture role bodyPath symbolsPath = do
   body <- B.readFile bodyPath
   (bodyStart, bodyEnd, bssStart, bssEnd, _) <- runtimeBounds symbolsPath
   unless (bodyStart + fromIntegral (B.length body) == bodyEnd && bssStart >= bodyEnd && bssEnd >= bssStart)
     (fail "loading runtime body/BSS bounds differ")
-  symbols <- parseSymbols ["xm1_loading_qualification_drive", "xm1_loading_task", "XM1_LOADING_DEADLINE_CALLS", "XM1_LOADING_ENVELOPES"] symbolsPath
+  symbols <- parseSymbols ["xm1_loading_qualification_drive", "xm1_loading_task", "XM1_LOADING_DEADLINE_CALLS", "XM1_LOADING_ENVELOPES", "XM1_LOADING_PLAIN_NOTICE"] symbolsPath
   bodyFunctions <- textFunctions symbolsPath bodyStart bodyEnd
   let entry = guestWord (symbolAddress symbols "xm1_loading_qualification_drive")
       taskEntry = guestWord (symbolAddress symbols "xm1_loading_task")
       deadlineCalls = guestWord (symbolAddress symbols "XM1_LOADING_DEADLINE_CALLS")
       envelopes = guestWord (symbolAddress symbols "XM1_LOADING_ENVELOPES")
+      notice = guestWord (symbolAddress symbols "XM1_LOADING_PLAIN_NOTICE")
       stubs = [(address stubBase, fromIntegral (B.length bytes)) | (stubBase, bytes) <- stubBodies role]
-      lowFunctions = [(address 0x42188, 4), (address 0x42560, 4), (address 0x42568, 4), (address 0x42634, 4)]
+      lowFunctions = [(address 0x4208c, fromIntegral (B.length progressTrace)), (address 0x42188, 4), (address 0x42560, 4), (address 0x42568, 4), (address 0x42634, 4)]
       fixture = fixtureTemplate role body bodyStart bssStart bssEnd entry (bodyFunctions ++ stubs ++ lowFunctions)
-  unless (deadlineCalls >= bssStart && deadlineCalls + 4 <= bssEnd && envelopes >= bssStart && envelopes + 9 * 24 <= bssEnd)
-    (fail "deadline counter or envelope records leave runtime BSS")
-  pure (fixture, taskEntry, (fromIntegral (deadlineCalls - bssStart), fromIntegral (envelopes - bssStart)))
+  unless (deadlineCalls >= bssStart && deadlineCalls + 4 <= bssEnd && envelopes >= bssStart && envelopes + 9 * 24 <= bssEnd
+          && notice >= bssStart && notice + 8 <= bssEnd)
+    (fail "deadline counter, envelopes or plain notice leave runtime BSS")
+  pure (fixture, taskEntry, (fromIntegral (deadlineCalls - bssStart), fromIntegral (envelopes - bssStart), fromIntegral (notice - bssStart)))
   where
     fixtureTemplate role' body bodyStart bssStart bssEnd entry functions = CaseSpec
       { caseId = "loading-runtime-" ++ roleName role'
@@ -230,7 +239,10 @@ prepareFixture role bodyPath symbolsPath = do
            region "boot-header" 0x4061c000 0x1000 ReadWrite (wordsAt 0x1000 [(0x00c, 0x4061c184), (0x188, 0x4310)]),
            region "descriptor" 0x230000 0x1000 ReadOnly (wordsAt 0x1000
              (if image5 role' then [(0,5),(4,0xbf1a00),(8,0x4f1e60),(12,0x1460000),(16,0x2bbe40),(20,0x2c0000),(24,0x2e0000)]
-              else [(0,6),(4,0x1100000),(8,0x360000),(12,0),(16,0),(20,0x5a0000),(24,0x360000),(0x100,0),(0x104,0x1100000),(0x108,0x360000)])),
+              else [(0,6),(4,0x1100000),(8,0x360000),(12,0),(16,0),(20,0x5a0000),(24,0x360000),(0x100,0x230200),(0x104,0x1100000),(0x108,0x360000)]
+                ++ [(0x200,0),(0x204,0x1100000),(0x208,0xac5a0),(0x210,earlyOverlayReady),(0x214,0x44),
+                    (0x218,2),(0x21c,0x11c0000),(0x220,0x1cca0),(0x228,earlyOverlayReady),(0x22c,0x46),
+                    (0x230,3),(0x234,0x11e0000),(0x238,0x26a5e0),(0x244,0x47),(0x248,0xffffffff)])),
            region "sink" sink 0x1000 ReadWrite B.empty, region "result" resultAddress 0x1000 ReadWrite B.empty,
            region "stack" 0x300000 0x20000 ReadWrite B.empty,
            if image5 role' then region "destination" 0x43e40000 0x2e0000 ReadWrite
@@ -252,13 +264,14 @@ prepareFixture role bodyPath symbolsPath = do
       , caseExpectedStatus = Returned, caseExpectedRegisters = [(R0,0)], caseExpectedMemory = [], caseIgnoredMemory = []
       , caseCp14Identity = Nothing, caseKernel = Just (KernelCase (InstructionLimit 16000000) Nothing Nothing Nothing Nothing [] [] Nothing Nothing)
       }
+      where earlyOverlayReady = if role' == FinalNoticeRefused then 1 else 0
 
 main :: IO ()
 main = do
   args <- getArgs
   case args of
     [runner, successBody, successSymbols, retentionBody, retentionSymbols, output, "--native-jobs", "1"] -> do
-      let roles = [Success, Retention, EarlyTiming, LateTiming, BssComplete, BssPartial, BssCacheLate,
+      let roles = [Success, FinalNoticeRefused, Retention, EarlyTiming, LateTiming, BssComplete, BssPartial, BssCacheLate,
                    DecoderUnavailable, DecoderResetPending, DecoderNoFinal, DecoderFalseWake]
       prepared <- forM roles $ \role -> do
         let (body, symbols) = if shortPolicy role then (retentionBody, retentionSymbols) else (successBody, successSymbols)
@@ -269,7 +282,7 @@ main = do
       observed <- loadObservedBatch runner batch
       runnerBytes <- B.readFile runner
       root <- makeAbsolute output
-      results <- forM (zip3 roles prepared (map snd observed)) $ \(role, (spec, taskEntry, (deadlineOffset, envelopeOffset)), observation) -> do
+      results <- forM (zip3 roles prepared (map snd observed)) $ \(role, (spec, taskEntry, (deadlineOffset, envelopeOffset, noticeOffset)), observation) -> do
         let memory name = regionBytesOf observation (RegionId name)
             completion = [readWordAt (memory "result") offset | offset <- [0,4..28]]
             transport = [readWordAt (memory "sink") offset | offset <- [0,4..8]]
@@ -280,7 +293,7 @@ main = do
             envelope = [readWordAt (memory "bss") (envelopeOffset + fromIntegral cmd * 24 + offset) | offset <- [0,4..20]]
             callbackWords = [readWordAt (memory "sink") offset | offset <- [0xa0,0xa4,0xa8]]
             retained = role == Retention
-            published = role == Success || role == EarlyTiming || role == BssComplete
+            published = role `elem` [Success, FinalNoticeRefused, EarlyTiming, BssComplete]
             expectedCompletion = case role of
               Retention -> [3,1,3,0,0,0,0,0x6200]
               LateTiming -> [1,1,3,10,0,0xa0000,0,1]
@@ -300,17 +313,20 @@ main = do
             done = readWordAt (memory "done") (0x440 + fromIntegral cmd * 4)
             busy = readWordAt (memory "mailbox") 0x600
             progressWords = [readWordAt (memory "sink") 0xb0, readWordAt (memory "sink") 0xb4]
-            expectedProgress = case role of
-              Retention -> [0,0]
-              LateTiming -> [5,0xa0000]
-              BssComplete -> [0,0]
-              BssPartial -> [0,0]
-              BssCacheLate -> [0,0]
-              DecoderUnavailable -> [0,0]
-              DecoderResetPending -> [0,0]
-              DecoderNoFinal -> [0,0]
-              DecoderFalseWake -> [0,0]
-              _ -> [28,0x360000]
+            progressHighWater = readWordAt (memory "task-state") 0x834
+            progressTraces = readWordAt (memory "sink") 0xd8
+            progressMessage = [readWordAt (memory "sink") 0xd0, readWordAt (memory "sink") 0xd4]
+            notice = [readWordAt (memory "bss") noticeOffset, readWordAt (memory "bss") (noticeOffset + 4)]
+            (expectedAttempts, expectedHighWater) = case role of
+              FinalNoticeRefused -> (1,0x360000)
+              LateTiming -> (0,0xa0000)
+              _ | image5 role || retained -> (0,0)
+                | otherwise -> (22,0x360000)
+            (expectedMessage, expectedOffset) = if expectedAttempts == 0 then ([0,0],0) else ([0x6f00,4],0x360000)
+            expectedNotice = [expectedOffset, if role == FinalNoticeRefused then 0xffffffce else 0]
+            progressOk = progressWords == [expectedAttempts,expectedOffset] && progressHighWater == expectedHighWater
+              && progressMessage == expectedMessage && progressTraces == expectedAttempts * 2 && notice == expectedNotice
+              && readWordAt (memory "descriptor") 0x240 == 0
             dmaDestination = readWordAt (memory "nand") 0x8a4
             deadlineCalls = readWordAt (memory "bss") deadlineOffset
             lifecycle = if retained then state == 2 && handle /= 0 && token == 0 else state == 0 && handle == 0 && token == 0
@@ -350,11 +366,13 @@ main = do
               && take 2 envelope == [1,1] && envelope !! 4 == callbackAddress && envelope !! 5 == 0x12345678
               -- Fixture tick cell is 0, so now is the polled counter; the deadline is now + timeout * 3000 counts.
               && envelope !! 3 == 0 && envelope !! 2 >= expectedTimeoutCounts && envelope !! 2 < expectedTimeoutCounts + 1000000
-              && lifecycle && busy == expectedBusy && done == expectedDone && progressWords == expectedProgress && deadlineCalls == 1
+              && lifecycle && busy == expectedBusy && done == expectedDone && progressOk && deadlineCalls == 1
               && (retained || dmaDestination == finalDestination) && decoderControl && bssControl
         pure (passed, object ["case" .= caseId spec, "passed" .= passed, "status" .= runnerStatusLabel (nativeStatus observation),
           "completion_words" .= completion, "transport_words" .= transport, "task_words" .= task, "message_words" .= message,
           "payload_words" .= payload, "envelope_words" .= envelope, "callback_words" .= callbackWords, "progress_words" .= progressWords,
+          "plain_high_water" .= progressHighWater, "plain_trace_calls" .= progressTraces, "plain_message" .= progressMessage,
+          "plain_notice" .= notice, "plain_final_extent_done" .= readWordAt (memory "descriptor") 0x240,
           "state" .= state, "handle" .= handle, "dma_destination" .= dmaDestination,
           "token" .= token, "done" .= done, "busy" .= busy, "deadline_calls" .= deadlineCalls,
           "decoder_reset" .= reset, "decoder_status" .= decoderStatus, "decoder_stream_poll" .= streamPoll,

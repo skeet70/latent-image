@@ -238,7 +238,8 @@ loadingRetained =
   , Retained "xm1_loading_segment" 0x657114
   , Retained "xm1_loading_extents" 0x6571a0
   , Retained "xm1_loading_mode" 0x657184
-  , Retained "xm1_loading_plain_progress" 0x73b924
+  , Retained "xm1_loading_progress_trace" 0x4208c
+  , Retained "xm1_loading_overlay_notice" 0x73b760
   , Retained "xm1_loading_take" 0x724b68
   , Retained "xm1_loading_give" 0x724c00
   , Retained "xm1_loading_delay" 0x723ce8

@@ -80,10 +80,12 @@
             "XM1_LOADING_DEADLINE_CALLS",
             "XM1_LOADING_ENVELOPES",
             "XM1_LOADING_LEGACY_TIMEOUT_MS",
-            "xm1_loading_task"
+            "XM1_LOADING_PLAIN_NOTICE",
+            "xm1_loading_task",
+            "xm1_loading_report_plain_prefix"
           ],
           "contract": "replacement/saclac/Replacement/Saclac/Artifact.hs",
-          "requirement": "The task-60 entry the bank stack check budgets, and the envelope, formed-deadline-count and stock-wrapper timeout words the runtime contract reads by symbol.",
+          "requirement": "The budgeted Task60 entry, the owned plain reporter and its last raw notice result, and the envelope and deadline policy words read by symbol.",
           "retained_targets": []
         }
       ],
@@ -108,7 +110,8 @@
             "xm1_loading_segment",
             "xm1_loading_extents",
             "xm1_loading_mode",
-            "xm1_loading_plain_progress",
+            "xm1_loading_progress_trace",
+            "xm1_loading_overlay_notice",
             "xm1_loading_take",
             "xm1_loading_give",
             "xm1_loading_delay",
@@ -125,7 +128,7 @@
             "xm1_loading_auxiliary"
           ],
           "contract": "replacement/saclac/Replacement/Saclac/Artifact.hs",
-          "requirement": "The DMA unit is 0x20000 bytes; plain backing 0x360000 and image5 staging 0x2e0000 bytes; 0x100000 is a controller budget. Producers use stock segment ids 5 (image5) and 6 (plain); the plain progress reporter is the source-inspected void ABI at 0x73b924. NAND and decoder are owned and linked in the same bank.",
+          "requirement": "The DMA unit is 0x20000 bytes; plain backing 0x360000 and image5 staging 0x2e0000 bytes; 0x100000 is a controller budget. Producers use stock segment ids 5 (image5) and 6 (plain). Rust owns plain high-water and extent selection; the stock trace and queue-95 sender remain, and the send status is not read completion. NAND and decoder are owned and linked in the same bank.",
           "image": "//replacement/saclac:saclac-image",
           "retained_targets": []
         },

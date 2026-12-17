@@ -136,6 +136,9 @@ main = do
       let parts = U.parsedParts parsed
           record5 = U.partRecord5 parts
           image5Bytes = 0x4f1e60
+      plain <- either H.failH pure (U.extractPlain parts)
+      let plainBytes = U.mediaImageBytes plain
+      H.ensure (B.length plainBytes == 0x360000) "candidate plain extent differs"
       image5 <- case filter ((== 5) . U.segId) (U.partSegments parts) of
         [segment] -> pure segment
         _ -> H.failH "candidate lacks unique image5 segment"
@@ -174,6 +177,7 @@ main = do
         , "candidate_dat_sha256" .= identity candidate
         , "candidate_image4_sha256" .= identity expected
         , "candidate_image5_sha256" .= image5Digest
+        , "candidate_plain_sha256" .= identity plainBytes
         , "body_sha256" .= identity body
         , "symbols_sha256" .= identity symbolBytes
         , "body_bytes" .= B.length body
