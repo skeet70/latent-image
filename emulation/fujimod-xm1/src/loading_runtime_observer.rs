@@ -6,7 +6,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::{collections::{BTreeMap, BTreeSet}, num::{NonZeroU32, NonZeroUsize}, path::{Path, PathBuf}, process::ExitCode};
 
-const USAGE: &str = "fujimod-xm1-loading-runtime [--image5-read-refusal] --run RUN --update DAT --boot-rom ROM --artifact DIR --output NEW_DIR";
+#[path = "loading_runtime_observer/plain_entry.rs"]
+mod plain_entry;
+
+const USAGE: &str = "fujimod-xm1-loading-runtime [--image5-read-refusal|--plain-first IMAGE6] --run RUN --update DAT --boot-rom ROM --artifact DIR --output NEW_DIR";
 const SOURCE_UPDATE: &str = "43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490";
 const RUN_SHA256: &str = "efa32ff8d2a378ba9e098ac28015faf82856765c866d5db5b97cb1c38342deef";
 const ROM_SHA256: &str = "4ecedfbfc1910bde488d36abe4380621f8845e6afcfc6cf54a49a33ec0abf9be";
@@ -224,11 +227,13 @@ fn parse_args() -> Result<(BTreeMap<String, PathBuf>, Selection), String> {
             continue;
         }
         let flag = flag.to_str().ok_or(USAGE)?.to_owned();
-        if !["--run", "--update", "--boot-rom", "--artifact", "--output"].contains(&flag.as_str()) { return Err(USAGE.into()); }
+        if !["--run", "--update", "--boot-rom", "--artifact", "--output", "--plain-first"].contains(&flag.as_str()) { return Err(USAGE.into()); }
         let value = PathBuf::from(args.next().ok_or(USAGE)?);
         if values.insert(flag, value).is_some() { return Err(USAGE.into()); }
     }
-    if values.len() == 5 { Ok((values, selection)) } else { Err(USAGE.into()) }
+    if ["--run", "--update", "--boot-rom", "--artifact", "--output"].iter().all(|key| values.contains_key(*key)) {
+        Ok((values, selection))
+    } else { Err(USAGE.into()) }
 }
 fn take(values: &mut BTreeMap<String, PathBuf>, key: &str) -> Result<PathBuf, String> { values.remove(key).ok_or_else(|| USAGE.into()) }
 
@@ -239,6 +244,7 @@ fn drive() -> Result<(), String> {
     let rom_path = take(&mut args, "--boot-rom")?;
     let artifact = take(&mut args, "--artifact")?;
     let output = take(&mut args, "--output")?;
+    let plain = args.remove("--plain-first");
     std::fs::create_dir(&output).map_err(|error| error.to_string())?;
     let (run_bytes, run_id) = identity(&run_path)?;
     let (update_bytes, update_id) = identity(&update_path)?;
@@ -279,6 +285,10 @@ fn drive() -> Result<(), String> {
     let mut machine = Machine::new(document, session)?;
     require(machine.instructions() == 0, "runtime observer did not start from reset")?;
     let task_entry = required(&symbols, "xm1_loading_task")?.address;
+    if let Some(source) = plain {
+        require(role == Role::FujiModSuccess, "plain first entry requires the normal FujiMod policy")?;
+        return plain_entry::observe(&mut machine, Guest(task_entry), &contract, update_id, &source, &output);
+    }
     let body_receive = {
         let mut found = symbols.iter().filter(|(name, symbol)| name.contains("xm1_executable_loading") && name.ends_with("6native12receive_once") && matches!(symbol.kind, 't' | 'T'));
         match (found.next(), found.next()) {

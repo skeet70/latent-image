@@ -3,7 +3,7 @@
 # Root bank (saclac-image and its retention control) staged with the platform
 # loaders it calls and observed from reset.
 # Run from the worktree root under run-output exec:
-#   loading-runtime-runs.sh [--image5-read-refusal|--success-only] DAT IMAGE4 IMAGE5 BOOT_ROM STOCK_LOADER_A STOCK_LOADER_B STOCK_IMAGE6
+#   loading-runtime-runs.sh [--image5-read-refusal|--success-only|--plain-first-consumer] DAT IMAGE4 IMAGE5 BOOT_ROM STOCK_LOADER_A STOCK_LOADER_B STOCK_IMAGE6
 set -euo pipefail
 : "${XM1_RUN_WORK:?}" "${XM1_RUN_RESULT:?}"
 observer_args=()
@@ -11,8 +11,9 @@ selection=all
 case ${1:-} in
   --image5-read-refusal) selection=refusal; observer_args=("$1"); shift ;;
   --success-only) selection=success; shift ;;
+  --plain-first-consumer) selection=plain; shift ;;
 esac
-[ "$#" -eq 7 ] || { echo "usage: loading-runtime-runs.sh [--image5-read-refusal|--success-only] DAT IMAGE4 IMAGE5 BOOT_ROM STOCK_LOADER_A STOCK_LOADER_B STOCK_IMAGE6" >&2; exit 2; }
+[ "$#" -eq 7 ] || { echo "usage: loading-runtime-runs.sh [--image5-read-refusal|--success-only|--plain-first-consumer] DAT IMAGE4 IMAGE5 BOOT_ROM STOCK_LOADER_A STOCK_LOADER_B STOCK_IMAGE6" >&2; exit 2; }
 DAT=$1 ID4=$2 ID5=$3 ROM=$(realpath "$4") STOCK_LOADER_A=$5 STOCK_LOADER_B=$6 ID6=$7
 RUN=emulation/fujimod-xm1/data/xm1-150.json
 B=bazel-bin
@@ -58,6 +59,10 @@ stage() {
 
 observe() {
   local policy=$1 out=$XM1_RUN_WORK/$1 status=0
+  if [[ $selection == plain ]]; then
+    "$B/host/firmware/rebuild-update" extract-plain "$out/candidate.DAT" "$out/artifact/plain-media.bin"
+    observer_args=(--plain-first "$out/artifact/plain-media.bin")
+  fi
   XM1_PROTECTED_FETCH_WORDS="$out/platform/protected-fetch-words.json" \
     "$B/emulation/emulator-slot" "$PWD/$B/emulation/loading-runtime-observer" "${observer_args[@]}" --run "$PWD/$RUN" \
     --update "$out/candidate.DAT" --boot-rom "$ROM" --artifact "$out/artifact" \
@@ -66,6 +71,10 @@ observe() {
   if [ -f "$out/observed/receipt.json" ]; then cp "$out/observed/receipt.json" "$XM1_RUN_RESULT/$policy-receipt.json"; fi
   if [ -f "$out/observed/failure.json" ]; then cp "$out/observed/failure.json" "$XM1_RUN_RESULT/$policy-failure.json"; fi
   if [ -f "$out/observed/image5-publication-watch.json" ]; then cp "$out/observed/image5-publication-watch.json" "$XM1_RUN_RESULT/$policy-publication-watch.json"; fi
+  local name
+  for name in plain-first-entry.json plain-before-progress.json plain-progress-to-entry.json; do
+    if [[ -f "$out/observed/$name" ]]; then cp "$out/observed/$name" "$XM1_RUN_RESULT/$name"; fi
+  done
   return "$status"
 }
 

@@ -147,6 +147,7 @@ _FUJIMOD_XM1_CRATE = [
     "//emulation:fujimod-xm1/src/device_stores_main.rs",
     "//emulation:fujimod-xm1/src/pc_profile.rs",
     "//emulation:fujimod-xm1/src/loading_runtime_observer.rs",
+    "//emulation:fujimod-xm1/src/loading_runtime_observer/plain_entry.rs",
     "//emulation:fujimod-xm1/src/loader_continuations_check.rs",
     "//emulation:fujimod-xm1/src/loader_orchestration_owned.rs",
     "//emulation:fujimod-xm1/src/loader_reset_check.rs",
