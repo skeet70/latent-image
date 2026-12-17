@@ -9,11 +9,12 @@ import Data.Either (isLeft)
 import Emulation.ContextCatalogue
 import Emulation.LoaderCode (loaderSpans)
 import Emulation.WatchObservation (WatchAddress, watchAddress, watchAddressValue)
+import qualified FujiAF.Host as H
 import System.Environment (getArgs)
 
 main :: IO ()
 main = do
-  arguments <- getArgs
+  arguments <- getArgs >>= H.callerPaths
   inputs <- case arguments of
     [loaderA, loaderB, symbolsA, symbolsB] -> OwnedUnionCatalogueInputs <$> B.readFile loaderA <*> B.readFile loaderB <*> B.readFile symbolsA <*> B.readFile symbolsB
     _ -> fail "usage: context-catalogue-tests LOADER_A LOADER_B SYMBOLS_A SYMBOLS_B"

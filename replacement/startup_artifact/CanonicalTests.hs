@@ -31,7 +31,6 @@ import Replacement.StartupArtifact.Stage
 import Replacement.StartupArtifact.Targets
 import Replacement.StartupArtifact.Types
 import System.Directory (canonicalizePath)
-import System.Environment (getArgs)
 import System.FilePath ((</>))
 
 check :: IORef Int -> String -> Bool -> IO ()
@@ -71,7 +70,7 @@ contractKeys = Set.filter (\path -> take 3 path /= ["guard", "attach_state", "re
 
 main :: IO ()
 main = do
-  arguments <- getArgs
+  arguments <- H.callerArguments 2
   (encoder, rebuild, decoder, imagePaths, fixturePath, datPath, scratchPath) <- case arguments of
     [encoder, rebuild, decoder, firstBin, firstSymbols, pairBin, pairSymbols, publisherBin, publisherSymbols, orchestrationBin, orchestrationSymbols
       , orchestrationABin, orchestrationASymbols, dispatcherBin, dispatcherSymbols, installerBin, installerSymbols, fixture, dat, scratch] ->
