@@ -30,7 +30,6 @@ import qualified Replacement.StartupComposition.TaskSubmission as TS
 import qualified Replacement.TaskSubmission.Admission as WA
 import qualified Replacement.TaskSubmission.Artifact as W
 import System.Directory (canonicalizePath)
-import System.Environment (getArgs)
 
 check :: IORef Int -> String -> Bool -> IO ()
 check counter name ok = do
@@ -59,7 +58,7 @@ branchLink site target = 0xeb000000 .|. (((target - site - 8) `div` 4) .&. 0xfff
 
 main :: IO ()
 main = do
-  arguments <- getArgs
+  arguments <- H.callerArguments 2
   (encoder, rebuild, decoder, imagePaths, datPath, scratchPath) <- case arguments of
     [encoder, rebuild, decoder, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, dat, scratch] ->
       pure (encoder, rebuild, decoder, [a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18], dat, scratch)

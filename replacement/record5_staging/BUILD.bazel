@@ -1,4 +1,4 @@
-load("@rules_haskell//haskell:defs.bzl", "haskell_library", "haskell_test")
+load("@rules_haskell//haskell:defs.bzl", "haskell_binary", "haskell_library")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -28,14 +28,14 @@ _IMAGES = [
     "//replacement/application_pump:application-pump-image.symbols",
 ]
 
-# Canonical inputs come from private-data; SCRATCH_DIR must lie under private-data/scratch/app154:
-# bazel run //replacement/record5_staging:record5-staging-canonical-tests -- CANONICAL_DAT IMAGE4 IMAGE5 SCRATCH_DIR
 filegroup(
     name = "all",
     srcs = [":record5-staging"],
 )
 
-haskell_test(
+# Owner-supplied inputs follow Bazel's arguments; SCRATCH_DIR must lie under private-data/scratch/app154:
+# devenv shell -- host-build run //replacement/record5_staging:record5-staging-canonical-tests -- CANONICAL_DAT IMAGE4 IMAGE5 SCRATCH_DIR
+haskell_binary(
     name = "record5-staging-canonical-tests",
     srcs = ["CanonicalTests.hs"],
     args = ["$(rootpath %s)" % label for label in _TOOLS + _IMAGES],
