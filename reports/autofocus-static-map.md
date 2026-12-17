@@ -98,6 +98,33 @@ Movement support must consume actual lenscom traffic. X-M1 focus serializer `0x0
 
 Still missing are the closed attach-to-lens-state producer graph, successful X-M1 descriptor/calibration reply framing, successful command ACK bytes, position-query response progression and the external busy transition's meaning/timing. Existing upstream lens fixtures are not evidence for these X-M1 facts. The final RAM words and serializer alone do not bound a faithful endpoint implementation. No lens-state patch, sibling-model response fixture or invented completion is added. These requirements join the non-synthetic statistic gaps below in the pending #102 issue update.
 
+#### Emulated lens attach on FujiMod
+
+**Detection (byte-read; emulated, E-XM1-LENS-ATTACH-EMU-150).** The lens-control task's start handler `0x006c31f0` serves message `0x7301` in mode 0. It sets mode 1 and reads three GPIO input registers. It accepts the lens when all of these hold:
+- `0xfff89014` bit 4 is clear and bit 7 is set;
+- `0xfff89094` bit 12 is set, while lens-control words `+0x3c` and `+0x40` are zero;
+- `0xfff89354` bit 8 is set, bit 2 is clear and bit 5 is set.
+
+Otherwise it tests an alternate pattern that leads to mode 5, then retries. Boot record 2 (base `0x10000`) applies the same normal pattern at `0x00011dd0..0x00011e14` before it powers the lens interface.
+
+FujiMod's run document declares `serial_gpio` port 0 as `0xe6c`, port 2 as `0x1200` and port 13 as 0, and these are the registers above. On a fresh boot, `0x00db5774` sends `0x7301` at tick 91,294,780. The handler reads `0xe6c`, `0x1200` and 0 and finds error bits `0x2a` and alternate-pattern bits `0x30`. The mode goes from 1 to 3 to 0. Over the next 2,000,000 ticks the lens ring, reply history and descriptor stay zero and no lens word is queued.
+
+**First unmodeled register.** A scratch copy of the run document with port 0 = `0xeec` and port 13 = `0x120` stops FujiMod during boot: `unmodeled MMIO read4 at 0xfffb3040, CPU1 PC=0x11e68`. When boot record 2 accepts the lens, it programs line 15 of `irq0`:
+- writes to `+0x60`, `+0x100`, `+0x120`, `+0x140`, `+0x180`, `+0x43c` and `+0x83c`;
+- a read of `+0x40` at `0x00011e68`, whose value it discards.
+
+FujiMod's interrupt controller models no read at `+0x40..+0x4c`. Image 4's attach machine tests bit 15 of the same register (`0x006c3bfc`).
+
+**The lens handshake.** An uncommitted engine patch reads `+0x40..+0x4c` as each group's raw input levels, and with it the boot completes. The lens word `0x009504d4` then reads 1, as on the body. The detect test passes, and `0x006bd934` starts the lens transport. Its callback `0x006c4a84` posts `0x730b` event 13. In mode 1 the attach machine `0x006c3b70` handles event 13. It calls `0x006b8284(0, 0x006c3948)`, which registers handler `0x006b84fc` for interrupt id `0x75`. It then arms timer callback `0x006c3984` for 550, or 5000 when lens-control `+0x30` is nonzero. The handler acts once `0xfff89014` bit 7 reads low. No such interrupt arrives, `0x006c3948` never runs and no lens word is queued. The timer expires 6.6 million ticks later; the timeout path unregisters the handler (`0x006c39d8`) and the mode drops back to 0. The attempt repeats about every 14 million ticks. In the interrupt-id table at `0x007c9124` (12 bytes per id, read by `0x0064e918`), id `0x75` is controller line 15 with priority 12 and trigger code 2. Ids `0x74` and `0x76` use the same line with codes 3 and 1. Line 15 is therefore the line boot record 2 programs and the attach machine tests.
+
+FujiMod's `serial_gpio` declares interrupts for port 0 pins 0, 2 and 3 only. Its `lens-unit` endpoint on `lens_serial` is the X70's motor-level model, with motors and an encoder, and nothing in FujiMod answers the X-M1 lens's word protocol. An emulated X-M1 lens therefore needs, in order:
+1. the detect levels;
+2. the `+0x40` read;
+3. a lens that drives `0xfff89014` bit 7 low, with the interrupt behind id `0x75` routed;
+4. an endpoint that answers the word protocol below on the lens transport.
+
+The first two are a run-document and an engine change, and both move the qualified model.
+
 #### Bounded Run-3 lens reply search
 
 The Run-3 RAM capture retains concrete X-M1 receive-side state worth binding before inventing a lens profile. `0x006b97f8` takes the current response from `0x0091a554/58`, records its first word in the ten-word history at `0x0091a5fc`, and dequeues its matching 16-byte command/callback record through `0x006b9058`. Literal `0x006b999c` points its decoder's data argument at `0x0091a628`, the zero word withheld requests decode (see suppressed requests under lens receive framing); `0x006b95dc` separately checks a variable-length payload's additive checksum. These addresses come from X-M1 code, not sibling models.
