@@ -163,7 +163,20 @@ A restart through `kernel_start` clears both stores (**byte-read**). Loader A ca
 
 The fatal-exception path does not restart (**byte-read**). Image 4's two abort handlers call loader A's exception reporter `0x00040cac` with codes 3 and 4 (`0x0061c780..0x0061c78c`, `0x0061c834..0x0061c840`). The reporter saves the registers at `0x4004f118`, writes a private-store record through `0x00041668` and calls the hook at `0x4004f114` if one is set. It returns from the exception only when `0x4004f10c` is nonzero. Otherwise it repeats `0x00040df8` until that returns nonzero, then calls `0x000410fc`, which branches to itself (`0x00040d3c..0x00040d4c`).
 
-A fatal exception therefore halts with both stores intact. No warm-reset or watchdog route to the reset vector is established ([recovery routes](recovery-hardware-routes.md)), so every established restart passes through `kernel_start`. Other software entries into the loader were not searched exhaustively.
+A fatal exception therefore halts with both stores intact. No warm-reset or watchdog route to the reset vector is established ([recovery routes](recovery-hardware-routes.md)), so every established restart passes through `kernel_start`.
+
+No software entry into either loader restarts without `kernel_start` (**byte-read**, with the Run-3 RAM for the runtime tables). `kernel_start` is `0x000409ac` in loader A and `0x000d09ac` in loader B. Its only direct caller in each is the reset entry's branch (`0x000400c4`, `0x000d00c4`). The search covered every way code in images 4, 5 and 6 reaches loader code:
+- Every branch-shaped word in images 4, 5 and 6 that targets loader code: 36 distinct targets from images 4 and 5 (some of the words are data) and 10 from image 6, all in loader A. The code targets are runtime services such as division, copy, interrupt masking and the console writers.
+- 7 loader-A function entries held as literal words in images 4 and 5, and none in image 6.
+- The RTOS service pointers in the kernels' data areas, which `0x00725a04` locates through each loader's header word `+0x10`: 107 loader-A code pointers in `0x0004dae0..0x00060000` and 104 loader-B code pointers in `0x000ddaa0..0x000f0000`.
+
+None of these reaches either reset entry or `kernel_start` by direct control flow. Their indirect transfers in loader A are of four kinds:
+- 284 calls through a function pointer (`blx r3`), which return;
+- exception and interrupt returns (`movs pc, lr` at `0x00040124`, `mov pc, lr` at `0x00043684`);
+- the abort entry's `bx r2` at `0x00040144` to the exception reporter `0x00040cac`;
+- two task dispatches: `ldr pc` at `0x000436e8` resumes a saved context, and `0x00043758` starts a task at its control block's entry.
+
+Loader B's are 277 function-pointer calls and the same two dispatches (`0x000d36e8`, `0x000d3758`). Every other branch word in images 4 to 6 that decodes to an address below `0x00040000` or inside loader B lies in data. Not covered: addresses computed at run time other than the kernels' tables, and code outside images 4 to 6 and the two loaders.
 
 Consequences for use: acts and read must share one boot, so nothing carries across boots and an ordinary boot's trace is unreadable after the next boot. Events before the clear are lost while held states published after it are present. At capacity the append overwrites the oldest entries, so a busy boot can lose its own early records before any read (**static-inference**).
 
