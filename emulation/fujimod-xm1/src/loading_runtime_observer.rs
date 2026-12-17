@@ -9,7 +9,7 @@ use std::{collections::{BTreeMap, BTreeSet}, num::{NonZeroU32, NonZeroUsize}, pa
 #[path = "loading_runtime_observer/plain_entry.rs"]
 mod plain_entry;
 
-const USAGE: &str = "fujimod-xm1-loading-runtime [--image5-read-refusal|--plain-first IMAGE6] --run RUN --update DAT --boot-rom ROM --artifact DIR --output NEW_DIR";
+const USAGE: &str = "fujimod-xm1-loading-runtime [--image5-read-refusal|--plain-first IMAGE6|--startup-order] --run RUN --update DAT --boot-rom ROM --artifact DIR --output NEW_DIR";
 const SOURCE_UPDATE: &str = "43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490";
 const RUN_SHA256: &str = "efa32ff8d2a378ba9e098ac28015faf82856765c866d5db5b97cb1c38342deef";
 const ROM_SHA256: &str = "4ecedfbfc1910bde488d36abe4380621f8845e6afcfc6cf54a49a33ec0abf9be";
@@ -219,15 +219,22 @@ fn role(contract: &Contract) -> Result<Role, String> {
         _ => Err("runtime qualification policy scope differs".into()),
     }
 }
-enum Selection { LinkedPolicy, Image5ReadRefusal }
+#[derive(Clone, Copy)]
+enum Selection { LinkedPolicy, Image5ReadRefusal, StartupOrder }
 
 fn parse_args() -> Result<(BTreeMap<String, PathBuf>, Selection), String> {
     let mut args = std::env::args_os().skip(1);
     let mut values = BTreeMap::new();
     let mut selection = Selection::LinkedPolicy;
     while let Some(flag) = args.next() {
-        if flag == "--image5-read-refusal" && matches!(selection, Selection::LinkedPolicy) {
-            selection = Selection::Image5ReadRefusal;
+        let selected = if flag == "--image5-read-refusal" {
+            Some(Selection::Image5ReadRefusal)
+        } else if flag == "--startup-order" {
+            Some(Selection::StartupOrder)
+        } else { None };
+        if let Some(selected) = selected {
+            require(matches!(selection, Selection::LinkedPolicy), USAGE)?;
+            selection = selected;
             continue;
         }
         let flag = flag.to_str().ok_or(USAGE)?.to_owned();
@@ -235,11 +242,64 @@ fn parse_args() -> Result<(BTreeMap<String, PathBuf>, Selection), String> {
         let value = PathBuf::from(args.next().ok_or(USAGE)?);
         if values.insert(flag, value).is_some() { return Err(USAGE.into()); }
     }
-    if ["--run", "--update", "--boot-rom", "--artifact", "--output"].iter().all(|key| values.contains_key(*key)) {
+    if ["--run", "--update", "--boot-rom", "--artifact", "--output"].iter().all(|key| values.contains_key(*key))
+        && (matches!(selection, Selection::LinkedPolicy) || !values.contains_key("--plain-first"))
+    {
         Ok((values, selection))
     } else { Err(USAGE.into()) }
 }
 fn take(values: &mut BTreeMap<String, PathBuf>, key: &str) -> Result<PathBuf, String> { values.remove(key).ok_or_else(|| USAGE.into()) }
+
+fn startup_order(machine: &mut Machine, receipt: &PlainReceipt, update: FileIdentity, output: &Path) -> Result<(), String> {
+    const STARTUP_ORDER_LIMIT: u64 = 70_000_000;
+    let sites = [
+        (0x73e048, "initcont-entry"), (0x73e0a4, "initcont-receive-call"),
+        (0x73e0a8, "initcont-receive-return"),
+        (0x73ebc0, "initcont-submit-loads"), (0x73cdb8, "initcont-submit-plain"),
+        (0x73ebc4, "initcont-loads-return"), (0x73cdc0, "initcont-image5-transition"),
+        (0x73c4a0, "initcont-enable"), (0x73e6b4, "initcont-set-channel-state"),
+        (0xd985a4, "image5-entry"), (0xd986ac, "image5-return"),
+        (0xec2668, "syscont-entry"), (0xec6ae8, "syscont-overlay3-wait"),
+        (0xec8228, "syscont-overlay3-check"), (0x73b7a0, "overlay-wait-entry"),
+        (0xec6aec, "syscont-overlay3-return"), (0xc22f60, "task1-entry"),
+        (0xc23150, "task1-receive-return"), (0x110f9d8, "first-plain-hook"),
+        (0x73be78, "overlay-release"), (0x73be7c, "overlay-release-return"),
+        (0xec62e4, "syscont-operation-e8"), (0xec630c, "syscont-overlay0-return"),
+        (0xc24530, "task1-resume-action"), (0xd0c3cc, "task1-resume-return"),
+        (0xdb8838, "task1-resume-entry"), (0xdb8864, "task1-reissue-uilib-start"),
+        (0xdb889c, "task1-replay-event"), (0xdb88d0, "task1-resume-notification"),
+        (0xdb6804, "post-uilib-request"),
+    ];
+    machine.traces.bound_full_registers(NonZeroUsize::new(1024).expect("positive trace bound"));
+    machine.traces.stop_labels.extend(sites.iter().map(|(_, name)| (*name).to_owned()));
+    machine.traces.arm(&machine.session, sites.into_iter().flat_map(|(pc, name)| {
+        [pc, pc | 0x4000_0000].map(|address| (address, name.to_owned()))
+    }).collect())?;
+    let mut rows = Vec::new();
+    while machine.instructions() < STARTUP_ORDER_LIMIT {
+        machine.run(STARTUP_ORDER_LIMIT - machine.instructions());
+        machine.require_running()?;
+        for hit in std::mem::take(&mut machine.traces.hits) {
+            let registers = registers(machine, hit.core)?;
+            let pc = machine.session.board.read_register(hit.core, Register::Pc)?;
+            require(hit.address == format!("0x{pc:x}"), "startup observation is not at the live boundary")?;
+            let deferred = if matches!(pc & !0x4000_0000, 0xdb8838 | 0xdb8864 | 0xd0c3cc) {
+                Some(words(machine, 0x14e32b0, 2)?)
+            } else { None };
+            rows.push(serde_json::json!({
+                "site": hit.site, "address": hit.address, "core": hit.core, "sp": hit.sp,
+                "instructions": hit.instructions, "tick": hit.tick, "lr": hit.lr, "r": registers.r[..4],
+                "cycle": words(machine, receipt.final_cycle.0, 1)?[0], "deferred": deferred,
+                "initcont_message": words(machine, 0x957084, 1)?[0], "startup_columns": words(machine, 0x972e88, 3)?,
+            }));
+        }
+        require(rows.len() <= 1024, "startup order exceeded its trace bound")?;
+    }
+    require(!rows.is_empty(), "startup order has no observed boundaries")?;
+    let raw = serde_json::to_vec_pretty(&serde_json::json!({"update": update, "rows": rows}))
+        .map_err(|error| error.to_string())?;
+    write(&output.join("startup-order.json"), &raw)
+}
 
 fn drive() -> Result<(), String> {
     let (mut args, selection) = parse_args()?;
@@ -260,6 +320,8 @@ fn drive() -> Result<(), String> {
     let role = match (selection, role(&contract)?) {
         (Selection::Image5ReadRefusal, Role::FujiModSuccess) => Role::Image5ReadRefusal,
         (Selection::Image5ReadRefusal, _) => return Err("image5 read refusal requires the normal FujiMod drain policy".into()),
+        (Selection::StartupOrder, Role::FujiModSuccess) => Role::FujiModSuccess,
+        (Selection::StartupOrder, _) => return Err("startup order requires the normal FujiMod drain policy".into()),
         (Selection::LinkedPolicy, linked) => linked,
     };
     require(contract.schema == 3 && contract.firmware_sha256.is(SOURCE_UPDATE), "runtime source contract differs")?;
@@ -299,6 +361,9 @@ fn drive() -> Result<(), String> {
     session.board.set_execution_policy(document.execution_policy.into())?;
     let mut machine = Machine::new(document, session)?;
     require(machine.instructions() == 0, "runtime observer did not start from reset")?;
+    if matches!(selection, Selection::StartupOrder) {
+        return startup_order(&mut machine, &contract.plain_receipt, update_id, &output);
+    }
     let task_entry = required(&symbols, "xm1_loading_task")?.address;
     if let Some(source) = plain {
         require(role == Role::FujiModSuccess, "plain first entry requires the normal FujiMod policy")?;
