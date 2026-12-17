@@ -7098,8 +7098,8 @@
   {
     "id": "E-LATER-PLAIN-STARTUP-DEADLINE-150",
     "claim": "The linked Root startup gate keeps the Task59 publication deadline independent of the Task60 load deadline. The normal reset preserves the first plain hook before the final cycle and admits the Task1 replay with fresh loading, an accepted final notice and cycle {{cycle_word}}. All {{controls}} controls refuse replay: expiry while queue59 is quiet, expiry on return with a real queued message, and a reported final-notice failure despite the later worker receipt. The exact opt-in image and unchanged Root DAT {{baseline_dat}} both complete the first-start key route and render the same shooting menu at the {{shooting_menu_sample}}-instruction sample.",
-    "scope": "X-M1 1.50 DAT {{candidate_dat}} in FujiMod. The opt-in link shares equal immutable menu row arrays and has {{bank_headroom}} bytes free under the unchanged fixed reservation. The default assembled bank matches its preserved pre-change digest {{base_bank_digest}}. The visible route uses erased settings, no card and lens detect deasserted.",
-    "notes": "The controls shorten only the owned deadline in the model or replace the final send-status observation; they do not reproduce a physical fault or prove a production timeout margin. The admission is before the deferred Task1 replay, not all UILIB entry, terminal camera-wide recovery, or retained initialization hangs. The visible comparison has no date-frame sample and does not measure input consumption, renderer completion or stable application readiness. No physical admission.",
+    "scope": "X-M1 1.50 DAT {{candidate_dat}} in FujiMod. The opt-in link shares equal immutable menu row arrays and has {{bank_headroom}} bytes free under the unchanged fixed reservation. The default assembled bank matches its preserved pre-change digest {{base_bank_digest}}. The visible route uses erased settings, no card and lens detect deasserted. The direct owned stack walk charges {{issue_stack}} bytes to Task59 issue, {{receive_stack}} to Task59 receive and {{resume_stack}} to Task1 resume. Task1 drops the gate frame before entering retained replay.",
+    "notes": "The controls shorten only the owned deadline in the model or replace the final send-status observation; they do not reproduce a physical fault or prove a production timeout margin. The admission is before the deferred Task1 replay, not all UILIB entry, terminal camera-wide recovery, or retained initialization hangs. The visible comparison has no date-frame sample and does not measure input consumption, renderer completion or stable application readiness. Clock and kernel register transfers, retained callees, interrupts and live allocation margin are not included in the stack bounds. No physical admission.",
     "camera_state_change": "none",
     "artifacts": [
       "private-data/scratch/OwnedPlainProgress/runs/20261217T174018Z-task59-startup-deadline-final/result/verdict.json",
@@ -7110,10 +7110,16 @@
       "private-data/scratch/OwnedPlainProgress/runs/20261217T174910Z-startup-deadline-visible-handoff/result/verdict.json",
       "private-data/scratch/OwnedPlainProgress/runs/20261217T174910Z-startup-deadline-visible-handoff/result/baseline/receipt.json",
       "private-data/scratch/OwnedPlainProgress/runs/20261217T174910Z-startup-deadline-visible-handoff/result/deadline/receipt.json",
-      "private-data/scratch/OwnedPlainProgress/runs/20261217T174910Z-startup-deadline-visible-handoff/result/deadline/frame-024.png"
+      "private-data/scratch/OwnedPlainProgress/runs/20261217T174910Z-startup-deadline-visible-handoff/result/deadline/frame-024.png",
+      "private-data/scratch/OwnedPlainProgress/runs/20261217T175710Z-root-publication-direct-stack/result/verdict.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261217T175710Z-root-publication-direct-stack/result/resume-disassembly.txt"
     ],
     "facts": [
       {"name":"firmware_sha256","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T174018Z-task59-startup-deadline-final/result/verdict.json","pointer":["firmware_sha256"]},
+      {"name":"issue_stack","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T175710Z-root-publication-direct-stack/result/verdict.json","pointer":["owned_direct_bytes","xm1_loading_startup_plain_issue"],"expected":464},
+      {"name":"receive_stack","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T175710Z-root-publication-direct-stack/result/verdict.json","pointer":["owned_direct_bytes","xm1_loading_startup_plain_receive"],"expected":104},
+      {"name":"resume_stack","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T175710Z-root-publication-direct-stack/result/verdict.json","pointer":["owned_direct_bytes","xm1_loading_startup_plain_resume"],"expected":88},
+      {"name":"linked_stack_check","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T175710Z-root-publication-direct-stack/result/verdict.json","pointer":["passed"],"expected":true},
       {"name":"baseline_dat","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T174910Z-startup-deadline-visible-handoff/result/verdict.json","pointer":["baseline_dat"],"expected":"d5fdde202fedf05309771750123ffc9f3418a788f9d0787b10ff77368899c4f9"},
       {"name":"visible_candidate_dat","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T174910Z-startup-deadline-visible-handoff/result/verdict.json","pointer":["candidate_dat"],"expected":"7006e8b0832fa6400be6a10ae13650fd8dd2c4288da4788c1f2f3f2892a3799d"},
       {"name":"visible_pair_passed","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T174910Z-startup-deadline-visible-handoff/result/verdict.json","pointer":["passed"],"expected":true},
