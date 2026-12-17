@@ -589,7 +589,7 @@ All four rows take input codes `0x15`/`0x16` with qualifier 0 or `0x80` (`0x00c0
 
 The operation-`0x48` chain therefore starts at those two key codes in those UI states. No S1-release or S2-press action reaches a function on it. Senders that pass the id or code in a register are not covered by the constant search.
 
-**Producers of engine operation `0xcc`.** Entries 4, 6 and 8 of the selector-`0x08` action table at `0x00f12eb4` (`0x00f049b4`, `0x00f04ce4`, `0x00f04ef8`) load `0xcc` and call `0x00f0172c` (`0x00f049f0`, `0x00f04d48`, `0x00f04f20`). No branch in image 5 targets these three functions. `0x00f0172c` forwards through selector `0x21` to `0x00f002a8`. That function maps `0xcc` to row 2 of selector `0x17` (`0x00f00318..0x00f0033c`), whose state-2 action is the drain gate `0x00f0ca0c` above. Selector `0x08`'s event mapper `0x00efddc4` maps event `0xbd` to row 1, `0xc4` to row 3 and `0xc1` to row 4 (`0x00efddfc..0x00efde98`), and the state-0 cells of those rows select actions 4, 6 and 8. Those events come from selector-`0x0d` actions 5, 7, 23 and 24 (`0x00f0a0d4`, `0x00f0a12c`, `0x00f0a4cc`, `0x00f0a610`), which `0x00eff23c` selects for message ids `0xb8`, `0xb9` and any unlisted id. Ids `0xb8` and `0xb9` come from selector-`0x0c` actions 5, 7 and 8 (`0x00f07cc4`, `0x00f07de8`, `0x00f07e38`), which the saclac machine-11 actions drive. No shutter or timer event appears on the chain.
+**Producers of engine operation `0xcc`.** Entries 4, 6 and 8 of the selector-`0x08` action table at `0x00f12eb4` (`0x00f049b4`, `0x00f04ce4`, `0x00f04ef8`) load `0xcc` and call `0x00f0172c` (`0x00f049f0`, `0x00f04d48`, `0x00f04f20`). No branch in image 5 targets these three functions. `0x00f0172c` forwards through selector `0x21` to `0x00f002a8`. That function maps `0xcc` to row 2 of selector `0x17` (`0x00f00318..0x00f0033c`), whose state-2 action is the drain gate `0x00f0ca0c` above. Selector `0x08`'s event mapper `0x00efddc4` maps event `0xbd` to row 1, `0xc4` to row 3 and `0xc1` to row 4 (`0x00efddfc..0x00efde98`), and the state-0 cells of those rows select actions 4, 6 and 8. Those events come from selector-`0x0d` actions 5, 7, 23 and 24 (`0x00f0a0d4`, `0x00f0a12c`, `0x00f0a4cc`, `0x00f0a610`), which `0x00eff23c` selects for message ids `0xb8`, `0xb9` and any unlisted id. Ids `0xb8` and `0xb9` come from selector-`0x0c` actions 5, 7 and 8 (`0x00f07cc4`, `0x00f07de8`, `0x00f07e38`), which the saclac machine-11 actions drive. The S1 request enters the chain through event `0xab`, below.
 
 **How selector `0x0c` reaches those actions.** Saclac's stepper `0x00efca6c` uses the lensdc cell format with the following tables:
 - matrix `0x00f12f70`, actions `0x00f133ec`, second actions `0x00f12074`;
@@ -626,10 +626,62 @@ The root dispatcher `0x00efcb88` maps operation 0 to row 0, 1 to row 1, 4 to row
 | 3 | `0x00ef8ed0` | `0x00dc26c8`, `0x00dc3014`, `0x00df13c8` |
 | `0x22` | `0x00ef96a8` | `0x00df5588` |
 
-Selector `0x0b`'s actions send event `0xa8` with a constant from six places (`0x00f06350`, `0x00f064e0`, `0x00f06648`, `0x00f066e8`, `0x00f06d0c`, `0x00f0713c`). These remain open:
-- a constant sender of `0xab` (none was found);
+Selector `0x0b`'s actions send event `0xa8` with a constant from six places (`0x00f06350`, `0x00f064e0`, `0x00f06648`, `0x00f066e8`, `0x00f06d0c`, `0x00f0713c`).
+
+**The S1 request and event `0xab` (byte-read).** Event `0xab` has two constant senders in image 5, both root-selector actions that pass it to selector `0x0b`:
+- `0x00f023e4` (`0x00f02424..0x00f0242c`), after selector 3 has taken the operation. In root state 4 it serves operations 6, 7 and 9 (rows `0x13`, `0x14` and `0x18`).
+- `0x00f02950` (`0x00f02978..0x00f02980`), which serves operation `0x2a` in root state 4 (row `0x2c`). When selector `0x0b` returns 1 it passes the root operation itself to selector `0x0c`, and when it returns 2 it stores root state 6.
+
+Operation 6 is the S1 request that `0x00ef8fa0` sends ([cardless feasibility](cardless-capture-feasibility.md#21-selected-stage-1-scope-and-post-admission-graph), [queue and transition binding](#queue-and-transition-binding)). Operation 7's one constant sender is `0x00ef9064`, called from `0x00e7a2b0`, `0x00e7b298` and `0x00e833b0`. Operation 9's is `0x00ef91a0`, called from `0x00e71e60`. No constant sender of operation `0x2a` goes through `0x00ef9a94`. From selector `0x0b` the event reaches operation `0xcc`:
+- Selector `0x0b` has no row for `0xab`. The actions of its fallback row `0x14` call selector `0x0c`'s dispatcher in all 31 states. In state 0, action `0x00f06e90` first offers the event to selector 1, whose fallback row returns 3 in all 14 states, and then passes it on.
+- Selector `0x0c` acts on `0xab` only in state 5, with action 5 `0x00f07cc4`. State 0 returns 1; the other states call `0x00f46c20` and return 0. Action 5 sends `0xb8` to selector `0x0d` on both of its branches (`0x00f07d10..0x00f07d18`).
+- Selector `0x0d` maps `0xb8` to row 1. States 2 to 4 run action 5 `0x00f0a0d4`, which sends `0xbd` to selector `0x08`. States 0 and 1 return 1, and state 5 returns 0.
+- Selector `0x08` runs action 4 `0x00f049b4` for `0xbd` in state 0. It offers `0xc7` to selector `0x18`, and when that returns 1 or 2 (states 0 to 3) it sends `0xcc` to selector `0x21`.
+- Selector `0x21` passes `0xcc` on to selector `0x17` through `0x00f002a8` only in state 1 (action 6 `0x00f0fca8`). In state 0, action 5 returns 1. Selector `0x17` runs the drain gate `0x00f0ca0c` for `0xcc` in state 2 and states 4 to 10.
+
+The Run-3 idle sample holds root state 4 and selector states `0x0b` = 0, `0x0c` = 5, `0x0d` = 2, `0x08` = 0, `0x18` = 1, `0x21` = 0 and `0x17` = 0. In those states an S1 request carries `0xcc` as far as selector `0x21` and stops there. The states that an admitted S1 request meets, after its own earlier steps have run, are not bound.
+
+**Record-machine cells for the root operations (byte-read).** Reccont stepper `0x00df74ec(m)` reads machine `m`'s row `u16[0x01545790 + 2m]`, state `u16[0x01545850 + 2m]` and width `u16[0x00e3af60 + 2m]`. It takes the two-byte cell at `[0x00e3c3a0 + 4m] + 2*(row*width + state)`. The low byte indexes the action table `[0x00e3a444 + 4m]`. The signed high byte calls transition `[0x00e3b330 + 4m]` when positive, and otherwise sets the state to its negation. The dispatchers of machines `0x19` (`0x00dfb0b4`), `0x1a` (`0x00dfb230`), `0x2f` (`0x00dfc878`) and `0x5a` (`0x00e00374`) set the row from a key word in the record task's context at `0x01526a78`, some rows also from the message id, and then step. One caller per operation is reached from these cells, each through one direct call from the action:
+
+| Operation | Machine | Action, through | Row and its key | States, then |
+| --- | --- | --- | --- | --- |
+| 0 | `0x5a` | 14 `0x00e38c6c`, `0x00deeb64` | 3; key `+0x81e0` 0 or 1, stepped after row 1 or 2 | 0, then 1 |
+| 0 | `0x5a` | 16 `0x00e38f5c`, `0x00deeb64` | 5; key 4 to 6 | 0, then 1 |
+| 0 | `0x18` | 15 `0x00e20b90` and 17 `0x00e20ec8`, `0x00deeb64` | 3 and 5 | 0, then 1 |
+| 4 | `0x19` | 4 `0x00e22f58`, `0x00df17c0` | 1; key `+0x9604` 0 to 4 | 0 and 2, then 1 |
+| 2 | `0x1a` | 4 `0x00e230a4`, `0x00df1118` | 1; key `+0x9618` 0 | 0 and 1, then 2 |
+| 2 | `0x1a` | 6 `0x00e230e8`, `0x00df1118` | 2; key 1 to 11 | 0, 1 and 4, then transition 1 |
+| 3 | `0x1a` | 8 `0x00e231ac`, `0x00df1334` | 3; key 12 or 16 | 4 and 5, then 6 |
+| 3 | `0x1a` | 8 | 4; key 13 to 15 or 17 to 23 | 1, 4 and 5, then 7 |
+| `0x22` | `0x2f` | 4 `0x00e27008`, `0x00df5560` | 1; key `+0x9430` 0 or 1 | 0, then 1 |
+
+Setters store the key and run the dispatcher:
+- `0x00df1798(key, word)` for `0x19`, which also stores `word` at `+0x9608`;
+- `0x00df10a0` for `0x1a`;
+- `0x00df51c0` for `0x2f`.
+
+No stepper call for machine `0x18` was found among those with a constant machine number. No reccont action reaches the callers `0x00dc270c`, `0x00dc3084`, `0x00dc26c8` or `0x00dc3014` within five direct calls.
+
+The Run-3 RAM holds:
+
+| Machine | State | Last row | Key |
+| --- | --- | --- | --- |
+| `0x19` | 2 | 6 | `+0x9604` = 14 |
+| `0x1a` | 5 | 6 | `+0x9618` = 26 |
+| `0x2f` | 0 | 0 | `+0x9430` = 0 |
+| `0x5a` | 0 | 0 | `+0x81e0` = 10 |
+| `0x18` | 0 | 0 | none |
+
+In those states:
+- operation 0 would follow a `0x5a` key of 0, 1 or 4 to 6;
+- operation 4 would follow a `0x19` key of 0 to 4;
+- operation 3 would follow a `0x1a` key of 12 to 23;
+- operation 2 would not follow any key, because neither of its `0x1a` cells serves state 5;
+- operation `0x22` would follow a `0x2f` key of 0 or 1.
+
+These remain open:
 - the senders of the other state-4 entries and exits;
-- which record-machine states reach the five operation callers above.
+- which setter calls supply the keys in the table above, and in what order an S1 request meets them.
 
 **The lensdc stop attempt.** Selector-1 state `0x0b`'s `0x00f03218` calls `0x00f14e38`. That function posts message `0x4208` to task `0x32`, lensdc, through `0x0076df7c` with the twelve-byte payload `{0, pending operation-0x0f word 1, cancellation payload pointer}` (`0x00f14e44..0x00f14e54`, `0x0076dfa8..0x0076dff0`). `0x0076df7c` returns 0 when the post succeeds and `0x84` when it fails. It registers no completion and waits for no reply. Lensdc's loop `0x0075fe54` subtracts `0x4200` from the message id (`0x0075fe94`), so `0x4208` is its event 8. The payload goes to job entry 8 (`0x0095dd8c`).
 
