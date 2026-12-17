@@ -330,6 +330,97 @@ struct SenderQuery {
     sp: Guest,
 }
 
+const STOCK_POST: u32 = 0x72503c;
+const STOCK_POST_SITES: [(u32, &str); 6] = [
+    (0x7250d0, "queue-hook-return"),
+    (0x725100, "queue-allocate-call"),
+    (0x725104, "queue-allocate-return"),
+    (0x725194, "queue-mode-return"),
+    (0x7251b4, "queue-submit-call"),
+    (0x7251b8, "queue-submit-return"),
+];
+
+#[derive(Serialize)]
+#[serde(tag = "stage", rename_all = "kebab-case")]
+enum StockPostStep {
+    HookReturned,
+    Allocate { slot: Guest, object: u32, output: Guest },
+    Block { address: Guest },
+    Mode { value: u32 },
+    Submit { slot: Guest, block: Guest },
+    Submitted { status: i32 },
+}
+
+struct StockPostProbe {
+    sp: Guest,
+    root: Guest,
+    descriptor: Guest,
+    header: u32,
+    steps: Vec<StockPostStep>,
+}
+
+impl StockPostProbe {
+    fn sites() -> impl Iterator<Item = (u32, &'static str)> {
+        STOCK_POST_SITES.into_iter().flat_map(|(pc, label)| [(pc, label), (pc | 0x4000_0000, label)])
+    }
+
+    fn arm(machine: &mut Machine, registers: &Registers, header: u32) -> Result<Self, String> {
+        let bytes = memory(machine, STOCK_POST, 472)?;
+        require(Digest::of(&bytes).is("0c02b587b70e68d634585bde3cd9f34240350253bb3a4f22341f742ed7da8b37"),
+            "queue witness does not match the retained send body")?;
+        let [root] = fixed_words(machine, Guest(0x96bd20))?;
+        let [capacity] = fixed_words(machine, Guest(0x40a0fa50 + 4 * 59))?;
+        require(capacity == 16, "queue60 capacity differs")?;
+        let sp = Guest(registers.sp.0.checked_sub(32).ok_or("queue frame address underflow")?);
+        machine.traces.add_sites(&machine.session, Self::sites().map(|(pc, label)| (pc, label.to_owned())).collect())?;
+        Ok(Self { sp, root: Guest(root), descriptor: Guest(registers.r[1]), header, steps: Vec::with_capacity(STOCK_POST_SITES.len()) })
+    }
+
+    fn observe(&mut self, machine: &Machine, site: u32, registers: &Registers, request: NonZeroU32) -> Result<(), String> {
+        let step = match (self.steps.as_slice(), site) {
+            ([], 0x7250d0) => {
+                let [header, length, payload] = fixed_words(machine, self.descriptor)?;
+                require(header == self.header && length == 8
+                    && fixed_words::<2>(machine, Guest(payload))? == [request.get(), 3],
+                    "queue hook changed the plain descriptor")?;
+                StockPostStep::HookReturned
+            }
+            ([StockPostStep::HookReturned], 0x725100) => {
+                let [root] = fixed_words(machine, Guest(0x96bd20))?;
+                let [slot] = fixed_words(machine, Guest(self.root.0 + 0x170))?;
+                require(root == self.root.0 && slot == registers.r[3] && registers.r[0] & 0xffff == 60,
+                    "queue allocation does not use the primary queue60 slot")?;
+                StockPostStep::Allocate { slot: Guest(slot), object: registers.r[0], output: Guest(registers.r[1]) }
+            }
+            ([_, StockPostStep::Allocate { output, .. }], 0x725104) => {
+                let [block] = fixed_words(machine, *output)?;
+                require(registers.r[0] == 0 && block != 0 && block % 4 == 0, "queue allocation did not return a block")?;
+                StockPostStep::Block { address: Guest(block) }
+            }
+            ([_, _, StockPostStep::Block { .. }], 0x725194) => {
+                require(registers.r[0] == 0, "queue mode did not select task submission")?;
+                StockPostStep::Mode { value: 0 }
+            }
+            ([_, StockPostStep::Allocate { object, .. }, StockPostStep::Block { address }, StockPostStep::Mode { .. }], 0x7251b4) => {
+                let [root] = fixed_words(machine, Guest(0x96bd20))?;
+                let [slot] = fixed_words(machine, Guest(self.root.0 + 0xac))?;
+                require(root == self.root.0 && slot == registers.r[3] && registers.r[0] == *object && registers.r[1] == address.0,
+                    "queue submission does not use the allocated block and primary task slot")?;
+                require(fixed_words::<4>(machine, Guest(address.0 + 4))? == [self.header, 8, request.get(), 3],
+                    "queue block does not contain the submitted plain message")?;
+                StockPostStep::Submit { slot: Guest(slot), block: *address }
+            }
+            ([_, _, _, _, StockPostStep::Submit { .. }], 0x7251b8) => {
+                require(registers.r[0] == 0, "task queue submission refused the plain block")?;
+                StockPostStep::Submitted { status: 0 }
+            }
+            _ => return Err("unexpected plain queue post sequence".into()),
+        };
+        self.steps.push(step);
+        Ok(())
+    }
+}
+
 #[derive(Serialize)]
 struct PlainPost {
     task_query: SenderTaskQuery,
@@ -341,6 +432,7 @@ struct PlainPost {
     request: NonZeroU32,
     envelope: [u32; 6],
     status: Option<i32>,
+    stock_queue: Vec<StockPostStep>,
 }
 
 fn startup_order(machine: &mut Machine, contract: &Contract, update: FileIdentity, output: &Path,
@@ -372,6 +464,7 @@ fn startup_order(machine: &mut Machine, contract: &Contract, update: FileIdentit
         [pc, pc | 0x4000_0000].map(|address| (address, name.to_owned()))
     }).collect(), task_capture)?;
     let mut query = None;
+    let mut stock_post: Option<StockPostProbe> = None;
     let mut plain_post: Option<PlainPost> = None;
     let mut rows = Vec::new();
     let mut injection = None;
@@ -390,6 +483,11 @@ fn startup_order(machine: &mut Machine, contract: &Contract, update: FileIdentit
             let pc = machine.session.board.read_register(hit.core, Register::Pc)?;
             require(hit.address == format!("0x{pc:x}"), "startup observation is not at the live boundary")?;
             let site = u32::try_from(pc).map_err(|_| "startup observation PC exceeds a word")? & !0x4000_0000;
+            if let (Some(probe), Some(post)) = (&mut stock_post, &plain_post)
+                && hit.core == 0 && registers.sp == probe.sp && STOCK_POST_SITES.iter().any(|&(pc, _)| pc == site)
+            {
+                probe.observe(machine, site, &registers, post.request)?;
+            }
             if let Some(sender) = &sender {
                 if site == sender.task_return {
                     query = Some(SenderQuery { instructions: hit.instructions, value: registers.r[0], sp: registers.sp });
@@ -411,13 +509,20 @@ fn startup_order(machine: &mut Machine, contract: &Contract, update: FileIdentit
                         let envelope = fixed_words(machine, Guest(sender.plain_envelope))?;
                         require(kind == 3 && envelope[0..2] == [1, request.get()] && envelope[4..6] == [0, 0],
                             "plain queue payload does not name its owned envelope")?;
+                        stock_post = Some(StockPostProbe::arm(machine, &registers, header)?);
                         plain_post = Some(PlainPost { task_query: sender.task_query,
                             query_instructions: query.instructions, post_instructions: hit.instructions,
-                            return_instructions: None, task, sender: sender_byte, request, envelope, status: None });
+                            return_instructions: None, task, sender: sender_byte, request, envelope, status: None, stock_queue: Vec::new() });
                     }
                 } else if site == sender.post_return && let Some(post) = plain_post.as_mut().filter(|post| post.status.is_none()) {
+                    let probe = stock_post.take().ok_or("plain stock queue observation is missing")?;
+                    require(matches!(probe.steps.last(), Some(StockPostStep::Submitted { status: 0 })),
+                        "plain queue return lacks the observed ownership transfer")?;
+                    let sites: Vec<_> = StockPostProbe::sites().map(|(pc, _)| Guest(pc)).collect();
+                    machine.traces.remove_sites(&machine.session, &sites)?;
                     post.status = Some(registers.r[0] as i32);
                     post.return_instructions = Some(hit.instructions);
+                    post.stock_queue = probe.steps;
                 }
             }
             let deferred = if matches!(site, 0xdb8838 | 0xdb8864 | 0xd0c3cc) {
