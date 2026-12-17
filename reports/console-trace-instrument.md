@@ -38,7 +38,9 @@ Task/message IDs, firmware layouts, input codes and recovered interfaces are pub
 
 ### 2.1 Location and geometry
 
-The primary store is a fixed loader-owned RAM region at `0x400a0800`, `0x1fff4` bytes: a `0x34`-byte header and 8188 entry slots of 16 bytes from `+0x34` to `+0x1fff3`, so the last slot ends at `0x400c07f3` (**byte-read**, E-LOG-STORE-150). The header halfword at `+0x1c` is the capacity `0x1ffc`, 8188 slots, and the halfword at `+0x1e` is the next index, which wraps to zero at capacity. The writers clear all sixteen bytes of the new next slot after advancement, so the store retains at most 8187 records once full (**byte-read** for advancement and clearing, **static-inference** for retained capacity; [same-boot carry closure §9.2](af-observe-instruments-150.md#92-writer-order-controls-and-coherence)). Runtime wrap has not been demonstrated.
+The primary store is a fixed loader-owned RAM region at `0x400a0800`, `0x1fff4` bytes: a `0x34`-byte header and 8188 entry slots of 16 bytes from `+0x34` to `+0x1fff3`, so the last slot ends at `0x400c07f3` (**byte-read**, E-LOG-STORE-150). The header halfword at `+0x1c` is the capacity `0x1ffc`, 8188 slots, and the halfword at `+0x1e` is the next index, which wraps to zero at capacity. The writers clear all sixteen bytes of the new next slot after advancement, so the store retains at most 8187 records once full (**byte-read** for advancement and clearing, **static-inference** for retained capacity; [same-boot carry closure §9.2](af-observe-instruments-150.md#92-writer-order-controls-and-coherence)).
+
+**Emulated wrap, E-CONSOLE-RING-WRAP-EMU-150.** Stock 1.50 on FujiMod, booted cardless from the stock DAT and the `f7-1` adjustment NAND, writes no record while idle on the shooting screen and 80 per MENU/BACK pair. After 95 pairs the next index went from 8183 to 75. The store then held 8187 nonzero records, the slot at the next index was zero, and the decoded ticks never decrease from the slot after the next index around to the one before it (tick 32 to 4330). The 75 overwritten slots were the earliest boot records. Header word `+0x20` read 2. `ring-check` and `trace-census` accept the wrapped store; the census prints in slot order, so its listing is not chronological after a wrap.
 
 Header fields (**byte-read**): the ASCII magic `syslog Ver 2.3` at `+0x00`; a constant halfword at `+0x14`; two bytes at `+0x16`/`+0x17`; a halfword at `+0x18`; a halfword at `+0x1a` that a second initialiser call rewrites from the low half of the timer block's `+0x004` register (**static-inference**); the word 2 at `+0x20`; and a sixteen-byte first-failure latch at `+0x24`. Writer `0x00041a34` copies its type-`0x09` record there only while the latch's type byte is zero; it is not a mirror of slot 0 ([same-boot carry closure §9.2](af-observe-instruments-150.md#92-writer-order-controls-and-coherence)).
 
@@ -48,7 +50,16 @@ Original loader A initialises a private store at `0x40063460` and the shared pri
 
 **Loader-A-private raw capture, 2026-10-28, hardware-observed, E-CONSOLE-SECONDARY-RAW-CAPTURE-150.** Three ordinary `read-ram` sessions completed a 52-byte header at `0x40063460`, the source-fixed 131008-byte body in 546 whole-record windows, then a separate 52-byte header. Each completed with X-M1 identity, stored gate 1 and no configuration or RAM write. The first header passed the source-qualified magic/constants/capacity/index/core-word gate before the body read; every body filename, length and plan order was checked before the after-header read. Independent actual-file review verified the exact first-header/body concatenation into a 131060-byte raw store. Both headers independently pass the gate and are byte-identical, with capacity 8188, next index 0 and initializer-core word 0. Equal headers and zero indices do not establish an empty log, unchanged body, coherence, occupancy, chronology, wrap, cause or persistence.
 
-The secondary body remains **undecoded**. Original private-A writers `0x000415a0` and `0x00041668` emit valid types 0 and 1; the primary decoder skips type 0 as empty. The primary `ring-check` and `trace-census` consumers were not run on this capture, and their record, latch and tick meanings do not transfer to it. Raw acquisition is separate from secondary-format and runtime-semantic validation.
+**Private-store format (byte-read).** The private store shares the primary header layout, but its slot byte `+0` is a record kind and byte `+1` a kind-specific code, so the primary decoder does not apply: it reads kind 0 as an empty slot. Kinds and writers:
+
+| Kind | Writer | `+1` | `+2` | `+4` | `+8` | `+0xc` | Callers |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 0 | `0x000415a0` | caller type | caller halfword | caller word | tick | timer delta | `0x00040aa4` boot record with halfword and word 0; image-4 dispatcher `0x00725c28` `(2, channel id, state block)` |
+| 1 | `0x00041668` | code | current task id | value | tick | timer delta | `kernel_exception_dispatch` `0x00040cf4` `(vector type 2 to 5, faulting pc)`; `0x000431c8` `(6, unhandled IRQ count)` |
+| 2 | `0x00041730` | service id | zero | entry tick | leave tick | entry and leave deltas, two halfwords | none found in the loaders or images 4 and 5 |
+| 4 | `0x00041880` | caller id | caller halfword | caller word | tick | timer delta | none found |
+
+Kind 1 therefore records CPU exceptions and unhandled IRQs. None of the four writers masks interrupts, and the store has no first-failure latch. The camera capture's next index 0 matches an emulated boot: after boot and three MENU/BACK pairs on FujiMod the private header reads capacity 8188, next index 0 and core word 0, with slot 0 zero.
 
 ### 2.2 Record layout
 
@@ -58,8 +69,8 @@ Four loader writers supply the earlier captured record types, and the layouts di
 | --- | --- | --- | --- | --- | --- | --- |
 | `0x0f` | message and event trace | writing task's id | timer delta | receiver, sender, message id | code and param | tick |
 | `0x72` | marker string | writing task's id | timer delta | tick | at most eight string bytes | |
-| `0x09` | dispatch failure | arg0 | arg1 | task id and arg2 packed | tick | timer delta |
-| `0x71` | two-word record, payload meanings unproved | writing task's id | timer delta | tick | arg0 | arg1 |
+| `0x09` | dispatch failure | failing call site id | targeted channel or task id | task id and returned status packed | tick | timer delta |
+| `0x71` | two-word record: the caller's `r0` and `r1` | writing task's id | timer delta | tick | arg0 | arg1 |
 | `0x81` | error report | writing task's id | timer delta | tick | error category | error code |
 
 All fields little-endian and the type byte is at `+0`. For `0x0f`, `0x72`, `0x71` and `0x81` the byte at `+1` is the low byte of the writing task's `TPIDRURW`, with zero used if its sign bit is set (**byte-read**). The `0x72` writer copies at most eight bytes of a NUL-terminated string. The `0x09` writer packs `(TPIDRURW & 0x7fffffff) << 16 | arg2` at `+4` and gates itself per id through a byte table, so a zero table byte suppresses the record (**byte-read**).
@@ -86,6 +97,26 @@ Unfiltered decoding gives **3960 decoded nonzero slots**, including **1082 type-
 
 Both headers have the expected magic and capacity 8188; next indices are 3946 before and 3978 after, with only header byte `+0x1e` changed. The body was copied between those samples while writers could continue. The decoded nonzero count is not occupancy or completeness, and the index change does not establish wrap history, chronology, unchanged body contents or a coherent snapshot. This observation does not cover the second store, unknown formats, type-`0x71` payload meanings, failure/change semantics, restart or persistence.
 
+**Producer of the captured code (byte-read, E-CONSOLE-ERROR-RECORD-150).** Category-2 codes `0x50`, `0x55`, `0x53` and `0x52` come from the storage module and stand for bits 0 to 3 of the media flag byte at `[0x00910204] + 0x16bd8`. `storage_refresh_device_summary` (`0x0071d66c`) sets each bit from its device summary and reports that bit's code (`0x0071d6c0..0x0071d79c`). `storage_check_media_ready` (`0x0071ddf0`) reports the code of the first set bit: bit 0 always (`0x50`), bit 1 when its argument is at most 1 (`0x55`), bit 2 always (`0x53`) and bit 3 when its argument is 0 (`0x52`). In the Run-3 body RAM capture, taken with the damaged slot reading present, the flag byte is `0x02`, the bit behind code `0x55`. An emulated cardless boot holds `0x08` and writes `(2, 0x52)` instead: 2717 of the 8187 records in the wrapped store of section 2.1, nearly all from task `0x03` in bursts beside `UPDATE_R` markers. The device summary that sets bit 1 on the body is not bound, and no hardware run has changed the card state to move the code.
+
+#### 2.2.2 Types `0x71` and `0x09`: payload meanings
+
+**Byte-read, X-M1 1.50.** The `0x71` writer `0x0004208c` stores its caller's `r0` and `r1` unmodified at `+8` and `+0xc` (`0x0004211c`, `0x00042120`) and has no per-id gate. No loader calls it; image 4 does from six sites and image 5 from thirteen.
+
+| Caller | arg0 | arg1 | Context |
+| --- | --- | --- | --- |
+| `0x0073b9a4` | overlay descriptor id | `0x1111` | overlay region publication, followed by message `0x6f00` |
+| `0x0073b9b4` | region address | the function's own argument | same path |
+| `0x0073bdc4` | selected region base | region size | overlay switch on message `0x6f00`, before the MPU range update |
+| `0x0073c088` | overlay id | descriptor word `+0x1c` | after marker `WaitLoad`, a load-wait failure |
+| `0x006f46d8`, `0x006f46f4` | pointer | length | after marker `DR_WRTNG`; both then halt |
+| image 5, 12 sites in `0x01063634` | marker 0 or a call result, then the first words at `0x01460018`, `0x01460020`, `0x01460028` and `0x01460030` | `0x99999999` or 0, then the second words | after marker `FR-----`, when byte `[0x01460016]` is 1 |
+| image 5 `0x0106ebc8` | table entry word | table entry byte | once, after marker `FD=====` |
+
+The jig-A camera store (E-LOG-PERSIST-150) and an emulated cardless boot hold the same nine overlay records with the same tasks and payloads, three loads of three records each. Task `0x3c` publishes descriptor ids 0, 2 and 3 with `0x1111` and then addresses `0x011c0000`, `0x011e0000` and `0x01460000`; task `0x5f` switches to those bases with sizes `0x2a0000`, `0x280000` and 0. Both stores hold one more `0x71` record, from task `0x04` with both words `0x01215480`, whose caller is not among the nineteen.
+
+The `0x09` writer `0x00041a34` has 99 callers, all in the image-4 OSAL dispatch wrappers. Each logs `(id, target, status)` after a nonzero interface return and then reports through `0x00723398`. Byte `+1` is a constant id the wrapper passes (3 to `0x4a`; id 3 has four sites, in `0x00725dd8` and `0x00728804`), `+2` the channel or task the call targeted, and the low half of `+4` the returned status, with the writing task's `TPIDRURW` low 16 bits above it. Both the jig-A store and the emulated boot begin with four id-3 records from task 0 for targets `0x5d`, `0x66`, `0x67` and `0x68`, each with status `0xffe7` (-25), and the emulated header latch at `+0x24` holds the first of them. Bound sites: `0x14` channel send (`0x00724784`), `0x15` state check returning `-0x3f` (`0x007247f8`), `0x16` release (`0x00724a5c`), `0x1b` channel close (`0x0072500c`) and `0x26` close cleanup, whose status is the OR of two results (`0x00724fbc`). The gate table is at `0x4004f5e4`, and the initializer enables ids 1 to 79 (`0x000414fc..0x00041514`).
+
 ### 2.3 Tick source and rate
 
 The tick word of a record is the 32-bit cell at `0x400c0800`, read at record-write time (**byte-read**). Loader A manages the cell in three places, mirrored by the second loader: an initialiser stores zero and registers an increment function as kernel timer callback id 32, the same code's other branch computes the timer block's counter register `0xFFF91000` divided by 1875 and stores the quotient in the cell, and a per-core check taken in the initialiser and again in the callback leaves one core to maintain it (**byte-read**, E-LOG-TICK-SOURCE-150). The code states the division in its own constants: `30000`, written to `0xFFF91004` in the same block, is `16 × 1875`. A debug read of the cell copies bytes and latches or clears nothing (**byte-read**).
@@ -98,6 +129,8 @@ The halfword at entry `+2` of `0x0f`, `0x72`, `0x71` and `0x81` records is `[0xF
 
 The store is per boot. The loader's initialiser writes the magic block, sets capacity `0x1ffc` and index 0 and clears all 8188 entry slots, and the loader's boot path calls it on both branches of its per-core test, so every boot that runs loader A clears the store; the second loader holds the same code at the same offsets (**static-inference**, E-LOG-STORE-150). **Hardware-observed:** captures of different boots share no non-zero slot, and every capture's store begins with the same boot-start pattern with its clock-derived fields freshly written (E-LOG-PERSIST-150). The bytes cannot separate a programmed clear from RAM failing to retain the store across a power cycle; the programmed clear is the operative fact either way.
 
+A restart through `kernel_start` clears both stores (**byte-read**). Loader A calls the initializer three times: `0x000409e4` with argument 0 on core 0, after zeroing `0x20100` bytes from `0x400a0800` (`0x000409d0..0x000409d8`); `0x00040a7c` with argument 1, which rewrites only header `+0x1a`; and `0x00040ab4` with argument 0 on core 1 after the handshake. Loader B has the same three calls at `+0x90000`. A reset that enters the loader without running `kernel_start` has not been examined.
+
 Consequences for use: acts and read must share one boot, so nothing carries across boots and an ordinary boot's trace is unreadable after the next boot. Events before the clear are lost while held states published after it are present. At capacity the append overwrites the oldest entries, so a busy boot can lose its own early records before any read (**static-inference**).
 
 ### 2.5 The multi-source structure
@@ -106,7 +139,7 @@ This is the part an earlier reading missed. An earlier pass read the ring throug
 
 - Type `0x0f` has one writer, and that writer's only caller is a hook the image-4 startup installs on the kernel's send path (**byte-read**, E-AF-TRACE-MECH-150). The stream is a trace of sends: every traced send is recorded whoever the sender, tasks that write no records of their own appear through their sends, and the record's task byte names the sender rather than a writer of the moment. The AF and lens tasks appear this way on this body (**hardware-observed**, E-AF-LENS-TRAFFIC-150), and which task and message ids they use is findings, not format.
 - The same record type carries input publications, which are sends from the input tasks (**byte-read**). They are distinguished by thread byte and `+4` signature, not by type, and press and release forms are split across emitters: one press publishes under one thread while its release appears under another and its held state under a third, and mode changes publish twice under different threads. Absence from one emitter is not absence from the ring, and a state publication is not proof of a fresh physical edge (**static-inference**, input map section 2).
-- The store is not a pure message log: `0x72` marker strings and `0x09` dispatch-failure records come from other writers with other layouts, and the `0x71` record's two payload words are uninterpreted (section 2.2).
+- The store is not a pure message log: `0x72` marker strings, `0x09` dispatch-failure records and `0x71` caller word pairs come from other writers with other layouts (section 2.2).
 
 Completeness is bounded by an allowlist. The hook looks each message id up in a 1716-entry sorted table at `0x81485c` and drops an id whose code falls below the threshold; the filter's mode byte, enable, threshold, write offset and trace buffer pointer live in readable RAM cells whose initialiser values are known (**byte-read**, E-AF-TRACE-MECH-150). A trace of any id family is complete only when that family's ids are admitted, which must be checked per firmware.
 
@@ -117,7 +150,8 @@ Completeness is bounded by an allowlist. The hook looks each message id up in a 
 - Per-boot clearing and capacity overwrite bound what any one capture can hold (section 2.4).
 - The read is not atomic: `read-log` walks 512 windows over minutes while the ring keeps appending, so the header's next index can move during the read and a decode must expect the header index and the occupied slots to differ, with the acts preceding the read (**hardware-observed**, **static-inference**, input map section 1).
 - Tick resolution is about 10 ms and the `+2` delta is not comparable across boots (section 2.3).
-- Type `0x71`'s two payload words, the type `0x09` thread fields, the type `0x0f` `+8` pair for non-input sends, the `+0x24` first-record copy and the second store's contents are **unproved**.
+- The type `0x0f` `+8` pair for non-input sends is **unproved**. The `0x71` and `0x09` payloads and the private-store format are bound statically (sections 2.1 and 2.2.2). Captures and emulation agree on the boot `0x09` and overlay `0x71` records; the private store has only been seen empty.
+- Ring wrap and chronological order across it are emulated only (section 2.1); no camera capture has wrapped.
 - Ordinary-boot RAM access is hardware-observed, but an ordinary AF search and its useful trace with USB attached remain unproved. Maintenance-mode key behavior does not constrain this new route; a RAM-to-card recorder is no longer an access prerequisite.
 - The console text ring that service opcode `0x200001` functions 1 and 4 drain is a different facility, an 8 KiB ring at `0x41acb800` installed at the connect edge; whether those drains reach this store is **unproved**, and the operation's own module comment records the same open question.
 
