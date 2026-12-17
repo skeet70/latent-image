@@ -44,10 +44,9 @@ const BULK_IN_PORT: usize = 1;
 /// focus-area selection at 455,645 instructions and did at 1,778,831 (emulated). The card stays write-protected as long.
 const RENDEZVOUS_HOLD_TICKS: u64 = 180 * TICKS_PER_MS;
 pub const VENDOR_PRODUCT: [u8; 4] = [0xcb, 0x04, 0x80, 0xff];
-const KEEPALIVE_PERIOD: u64 = 32;
 /// 90 ms and 90 ms, the board time the 2M-instruction hold and release cap took at the 22,040 instructions per
 /// millisecond the UI's long-press timer ran at in this bridge (reports/key-press-injection.md section 4), to 10 ms.
-const KEEPALIVE_PULSE: KeyPulse = KeyPulse::ticks(90 * TICKS_PER_MS, 90 * TICKS_PER_MS);
+const DIAL_PUSH_PULSE: KeyPulse = KeyPulse::ticks(90 * TICKS_PER_MS, 90 * TICKS_PER_MS);
 /// Controller 74's (modal 0x4a) state halfword, `0x01467588 + 2 * 74`.
 const TOP_CONTROLLER_STATE: u64 = 0x0146_761c;
 /// `[0x0096cc64, 0x0096ce26)`, the extent the stock BACK settings restore copies.
@@ -187,7 +186,7 @@ pub struct Rendezvous {
     controller_74_state: u16,
     inputs: Vec<&'static str>,
     dial_push_latched: Option<bool>,
-    /// The keepalive dial push's release on the guest's input-status word.
+    /// The rendezvous dial push's release on the guest's input-status word.
     dial_push_release: Option<PadRelease>,
     window_exits: Vec<WindowExit>,
     callback_instructions: Option<u64>,
@@ -236,11 +235,6 @@ pub struct Ff80 {
     /// Absolute index of the next trace hit the rendezvous protocol reads.
     hits_seen: usize,
     pub transfer_log: Vec<Value>,
-    /// Presses dial-push before every 32nd transfer; stock 1.50 live view
-    /// resets auto power-off on it with no screen or MENU change (emulated).
-    pub keepalive: bool,
-    transfers: u64,
-    pub keepalive_inputs: Vec<Value>,
     pub profile: TransferProfile,
 }
 
@@ -267,17 +261,8 @@ impl Ff80 {
             rendezvous_complete: false,
             hits_seen,
             transfer_log: Vec::new(),
-            keepalive: false,
-            transfers: 0,
-            keepalive_inputs: Vec::new(),
             profile: TransferProfile::default(),
         }
-    }
-
-    /// Starts counting transfers towards the next keepalive press.
-    pub fn enable_keepalive(&mut self) {
-        self.keepalive = true;
-        self.transfers = 0;
     }
 
     fn usb(&self) -> String {
@@ -373,8 +358,8 @@ impl Ff80 {
                         menu_after: None,
                         settings_at_latch,
                     });
-                    // The keepalive pulse: at live view it leaves the screen and the MENU path unchanged (emulated).
-                    let latched = self.machine.dial_push(KEEPALIVE_PULSE)? == Latch::Latched;
+                    // At live view the dial push leaves the screen and the MENU path unchanged (emulated).
+                    let latched = self.machine.dial_push(DIAL_PUSH_PULSE)? == Latch::Latched;
                     let event = self.rendezvous.last_mut().ok_or("rendezvous activity is missing")?;
                     event.dial_push_latched = Some(latched);
                     event.dial_push_release = self.machine.last_pad_release;
@@ -859,14 +844,6 @@ impl Ff80 {
         let started = self.machine.instructions();
         let clock = Instant::now();
         self.release_rendezvous()?;
-        self.transfers += 1;
-        if self.keepalive && self.transfers % KEEPALIVE_PERIOD == 0 {
-            let before = self.machine.instructions();
-            self.machine.dial_push(KEEPALIVE_PULSE)?;
-            self.observe()?;
-            self.keepalive_inputs.push(json!({"key": "dial-push", "before_instructions": before,
-                "after_instructions": self.machine.instructions(), "pad_release": self.machine.last_pad_release}));
-        }
         let (kind, frame, result) = match request {
             Transfer::Control { bytes } => {
                 let payload = decode_hex(bytes)?;

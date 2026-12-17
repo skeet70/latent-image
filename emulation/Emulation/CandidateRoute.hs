@@ -29,6 +29,11 @@ data Route
   | FujiModRamPushCc
   | FujiModUsbToggleE8
   | FujiModUsbToggleEmu
+  | FujiModUpdaterRc0Toggle
+  | FujiModUpdaterCcToggle
+  | FujiModFlashCandidateIcon
+  | FujiModFlashCandidateQTile
+  | FujiModFlashCandidateRefresh
   deriving (Eq, Ord, Enum, Bounded, Show)
 
 routeName :: Route -> String
@@ -55,6 +60,11 @@ routeName route = case route of
   FujiModRamPushCc -> "fujimod-ram-push-cc"
   FujiModUsbToggleE8 -> "fujimod-usb-toggle-e8"
   FujiModUsbToggleEmu -> "fujimod-usb-toggle-emu"
+  FujiModUpdaterRc0Toggle -> "fujimod-updater-f7-rc0-toggle"
+  FujiModUpdaterCcToggle -> "fujimod-updater-f7-cc-toggle"
+  FujiModFlashCandidateIcon -> "fujimod-flash-candidate-icon-b"
+  FujiModFlashCandidateQTile -> "fujimod-flash-candidate-q-tile-b"
+  FujiModFlashCandidateRefresh -> "fujimod-flash-candidate-refresh"
 
 parseRoute :: String -> Maybe Route
 parseRoute name = lookup name [(routeName route, route) | route <- allRoutes]
