@@ -7033,9 +7033,9 @@
   },
   {
     "id": "E-LATER-TASK60-OWNED-PLAIN-PROGRESS-150",
-    "claim": "Rust owns the plain-image progress high-water and first eligible extent decision in the linked Root Task60 producer. The first {{extent_bytes}}-byte extent matches staged raw bytes at sufficient progress and at the retained worker's first hook, before command completion. The linked ARM final-notice refusal leaves the read successful and extent 3 pending. A duplicate final report results in {{final_attempts}} total send attempt and {{final_traces}} trace calls.",
-    "scope": "X-M1 1.50 Root DAT {{candidate_dat}}. The cold FujiMod watch runs from Task60 entry to the first extent-0 hook and guards the retained reporter. The native final-extent refusal uses a synthetic queue recipient. The stock raw image is refused as the reference for the staged extent.",
-    "notes": "The retained sender and Task95 worker remain. The raw notice status and producer completion are separate. A final refused notice may strand a ready extent; no retry, recovery, later-hook, skip-mode reachability or physical coherence claim.",
+    "claim": "Rust owns the plain-image high-water and first eligible extent decision in the linked Root Task60 producer. The first {{extent_bytes}}-byte extent matches staged raw bytes at sufficient progress and at the first hook, before command completion. Task95 receives the final prefix before the send returns, completes all {{final_hooks}} final-extent hooks, successfully releases the extent resource and re-enters receive. All {{final_extent_bytes}} final-extent bytes match the staged raw image at receive and handback. A linked ARM final-notice refusal leaves the read successful and the final extent pending. The duplicate final report produces no second attempt.",
+    "scope": "X-M1 1.50 Root DAT {{candidate_dat}}. The cold FujiMod run guards the retained reporter and samples physical memory and both aliases on each core at the final boundaries. The native final-extent refusal uses a synthetic queue recipient. The stock raw image is refused as the reference.",
+    "notes": "The sender and Task95 worker remain retained. No deferred final-extent callback ran. Receive re-entry does not establish a companion-operation result. A fully loaded extent can remain unpublished after a refused final notice. Recovery, skip-mode reachability and physical coherence are not established.",
     "camera_state_change": "none",
     "artifacts": [
       "private-data/scratch/OwnedPlainProgress/runs/20261217T100705Z-task60-owned-plain-notice/result/verdict.json",
@@ -7043,7 +7043,10 @@
       "private-data/scratch/OwnedPlainProgress/runs/20261217T100705Z-task60-owned-plain-notice/result/plain-first-entry.json",
       "private-data/scratch/OwnedPlainProgress/runs/20261217T100705Z-task60-owned-plain-notice/result/plain-before-progress.json",
       "private-data/scratch/OwnedPlainProgress/runs/20261217T100705Z-task60-owned-plain-notice/result/plain-progress-to-entry.json",
-      "private-data/scratch/OwnedPlainProgress/runs/20261217T100705Z-task60-owned-plain-notice/result/wrong-source.log"
+      "private-data/scratch/OwnedPlainProgress/runs/20261217T100705Z-task60-owned-plain-notice/result/wrong-source.log",
+      "private-data/scratch/OwnedPlainProgress/runs/20261217T143503Z-task95-final-extent-handback/result/verdict.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261217T143503Z-task95-final-extent-handback/result/plain-final-publication.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261217T142104Z-owned-progress-whole-producer-lifecycle/result/verdict.json"
     ],
     "facts": [
       {"name":"firmware_sha256","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T100705Z-task60-owned-plain-notice/result/verdict.json","pointer":["firmware_sha256"]},
@@ -7059,6 +7062,13 @@
       {"name":"final_notice","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T100705Z-task60-owned-plain-notice/result/verdict.json","pointer":["final_refusal","plain_notice"],"expected":[3538944,4294967246]},
       {"name":"final_extent_done","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T100705Z-task60-owned-plain-notice/result/verdict.json","pointer":["final_refusal","plain_final_extent_done"],"expected":0},
       {"name":"final_command_done","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T100705Z-task60-owned-plain-notice/result/verdict.json","pointer":["final_refusal","done"],"expected":1},
+      {"name":"final_hooks","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T143503Z-task95-final-extent-handback/result/verdict.json","pointer":["hooks_returned"],"expected":14},
+      {"name":"final_extent_bytes","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T143503Z-task95-final-extent-handback/result/verdict.json","pointer":["extent_bytes"],"expected":2532832},
+      {"name":"final_extent_sha256","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T143503Z-task95-final-extent-handback/result/verdict.json","pointer":["extent_sha256"]},
+      {"name":"deferred_callbacks","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T143503Z-task95-final-extent-handback/result/verdict.json","pointer":["deferred_callbacks"],"expected":0},
+      {"name":"notice_to_handback","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T143503Z-task95-final-extent-handback/result/verdict.json","pointer":["notify_to_handback_instructions"]},
+      {"name":"producer_plain_latch","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T142104Z-owned-progress-whole-producer-lifecycle/result/verdict.json","pointer":["final_state","latches","3"],"expected":1},
+      {"name":"producer_lease","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T142104Z-owned-progress-whole-producer-lifecycle/result/verdict.json","pointer":["final_state","handle"],"expected":0},
       {"name":"wrong_source_refused","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T100705Z-task60-owned-plain-notice/result/verdict.json","pointer":["wrong_source_refused"],"expected":true},
       {"name":"passed","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T100705Z-task60-owned-plain-notice/result/verdict.json","pointer":["passed"],"expected":true},
       {"name":"physical_admission","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T100705Z-task60-owned-plain-notice/result/verdict.json","pointer":["physical_admission"],"expected":false}
