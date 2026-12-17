@@ -107,7 +107,19 @@ The two flash initializers store a media mode word (`0x009738c4 + 4`) of 5 or 1 
 
 The Run-3 body capture holds the slot's record (device 0) with `+0x78 = 2`, sector count 0, operation state `0x10`, mode word 0 and completion flag 0. That matches a failed card initialization: either flash initializer would have left its mode word. An emulated boot with the recipe-selection card completes card initialization: device 0 holds 0x800000 sectors, the mode word is 6, the completion flag is 1 and the flag byte is 0. A cardless emulated boot initializes the internal medium instead: device 1 has `+0x78 = 8`, the mode word is 5 and the flag byte is `0x08`.
 
-Which failure branch ran on the body is open. The body's card context at `0x008fc7c4` holds `+0x14 = 1` and `+0x18 = 1`, which only the operating-condition loop (`0x006f9570`, after a successful CMD8) and the CMD11 step (`0x006fa720`) write. It also holds the CMD8 flag `+0x10 = 0`, and each pass clears all 32 bytes at entry, so the captured context is not the end state of a single pass.
+**Which failure branch ran (byte-read).** The initializer clears the 32-byte card context at `0x008fc7c4` on entry. In the body capture it reads, from `+0` on: `0, 4, 0, 0, 1, 1, 0, 0`. That is one pass that got past the early checks:
+- `+0x10 = 1`: CMD8 `0x006f96f4` saw its check pattern `0xaa` echoed (`0x006f9744..0x006f9774`).
+- `+0x14 = 1`: the operating-condition loop `0x006f9570` saw the ready bit with the capacity bit (`0x006f9678..0x006f96a4`).
+- `+0x1c = 0`: the loop did not see the 1.8 V bit, so the voltage-switch step `0x006fa720` was skipped. It is the only writer of `+0x18 = 1`, and `+0x18` is 0.
+- `+8 = 0`: `0x006f9790` sets `+8` to 1 and clears it again when its command returns anything but 4 (`0x006f97a4..0x006f97cc`).
+- RCA word `0x0091654c` holds `0x59b4`. The address stage `0x006f94e8` stores the response's upper half there through `0x006f4028`.
+- `+4 = 4`: `+4` records the last clock mode of 2 or more that `0x006f42d4` set. The initializer sets mode 4 at `0x006fabd4`, after the address stage succeeds.
+
+The three early flag-5 branches therefore did not run: CMD0 failure (`0x006faae8`), a CMD8 result other than 0 or 4 (`0x006fab0c`), and a second CMD0 failure (`0x006fab34`). The flag came from the last site, `0x006fad20`, through an error in the chain after mode 4: `0x006f9180`, `0x006f3f8c`, `0x006f2d48`, `0x006f3a88`, `0x006f3c18`, `0x006f3b3c` or `0x006f981c`.
+
+`0x006f9024` alone would store `+4 = 5` on entry (`0x006f9048`), and would set `+0 = 1` on success (`0x006f9164..0x006f916c`). It can also leave `+4 = 4` and fail, on its no-high-speed path at `0x006f9108..0x006f911c`. So that path remains possible as well.
+
+The card data buffer `[0x0093b658]` (`0x4217ac80`) holds `0xff` in every inspected byte. Whether that is an all-ones read or untouched memory is not established.
 
 #### 2.2.2 Types `0x71` and `0x09`: payload meanings
 
