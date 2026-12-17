@@ -78,4 +78,5 @@ xm1_rust_host_test(
         "xm1_saclac_profile_geometry": ":host",
         "xm1_saclac_interface": "//replacement/saclac_interface:host",
     },
+    rlib_search_deps = ["//replacement/saclac/shared:host"],
 )

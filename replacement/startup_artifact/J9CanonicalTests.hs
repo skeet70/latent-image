@@ -18,7 +18,6 @@ import Replacement.StartupArtifact.Stage
 import Replacement.StartupArtifact.Targets
 import Replacement.StartupArtifact.Types
 import System.Directory (canonicalizePath)
-import System.Environment (getArgs)
 
 check :: IORef Int -> String -> Bool -> IO ()
 check counter name ok = do
@@ -33,7 +32,7 @@ wordAt targets target address = U.word32At (targetOf targets target) (fromIntegr
 
 main :: IO ()
 main = do
-  arguments <- getArgs
+  arguments <- H.callerArguments 2
   (encoder, rebuild, decoder, imagePaths, datPath, scratchPath) <- case arguments of
     encoder : rebuild : decoder : rest | length rest == 34 ->
       pure (encoder, rebuild, decoder, take 32 rest, rest !! 32, rest !! 33)

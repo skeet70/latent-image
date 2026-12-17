@@ -1116,6 +1116,21 @@ haskell_test(
 )
 
 haskell_test(
+    name = "checkpoint-model-tests",
+    srcs = ["CheckpointModelTests.hs"],
+    data = ["fujimod-xm1-host-only.txt"] + glob(["fujimod-xm1/src/**/*.rs"]),
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror"],
+    deps = [
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host:directory",
+        "//host:filepath",
+        "//host:text",
+    ],
+)
+
+haskell_test(
     name = "fujimod-xm1-tests",
     # Board-time settles on the RAM-push suite's spinning synthetic guests take 24 instructions a tick: its
     # snapshot-key rewind test runs two full 4,080 ms settles and 2,720 ms display waits (about 650 s).
@@ -4291,12 +4306,13 @@ haskell_binary(
     ],
 )
 
-haskell_test(
+# devenv shell -- host-build run //emulation:task-submission-control-regressions -- OWNED_UNLOCKED_DIR OWNED_PEER_LOCK_DIR OWNED_UNLOCK_REFUSAL_DIR [JOINED_UNLOCKED_DIR JOINED_PEER_LOCK_DIR JOINED_UNLOCK_REFUSAL_DIR]
+haskell_binary(
     name = "task-submission-control-regressions",
     srcs = ["TaskSubmissionControlTests.hs"],
     main_file = "TaskSubmissionControlTests.hs",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
-    tags = ["manual", "local"],
+    tags = ["manual"],
     deps = [
         ":startup-task-witness-lib",
         "//host:aeson",
@@ -5582,7 +5598,8 @@ haskell_test(
     deps = [":value-picker-cases-lib", ":render-cases-lib", "//host:base", "//host:bytestring"],
 )
 
-haskell_test(
+# devenv shell -- host-build run //emulation:cpu-worker-source-tests -- ADMITTED_FULL02_IMAGE4
+haskell_binary(
     name = "cpu-worker-source-tests",
     srcs = ["CpuWorkerSourceTests.hs"],
     main_file = "CpuWorkerSourceTests.hs",
@@ -5593,10 +5610,12 @@ haskell_test(
         "//host:aeson",
         "//host:base",
         "//host:bytestring",
+        "//host:host-support",
     ],
 )
 
-haskell_test(
+# devenv shell -- host-build run //emulation:context-catalogue-tests -- LOADER_A LOADER_B SYMBOLS_A SYMBOLS_B
+haskell_binary(
     name = "context-catalogue-tests",
     srcs = ["ContextCatalogueTests.hs"],
     main_file = "ContextCatalogueTests.hs",
@@ -5609,6 +5628,7 @@ haskell_test(
         "//host:aeson",
         "//host:base",
         "//host:bytestring",
+        "//host:host-support",
         "//host:text",
     ],
 )

@@ -169,7 +169,8 @@ haskell_library(
     ],
 )
 
-haskell_test(
+# devenv shell -- host-build run //replacement/rtos_timer:bank-package-canonical-tests -- MANIFEST ELF EDIT_C EDIT_H STORAGE_C ARM_S FIELDS UI_H
+haskell_binary(
     name = "bank-package-canonical-tests",
     srcs = ["package/BankPackageTests.hs"],
     main_file = "package/BankPackageTests.hs",
