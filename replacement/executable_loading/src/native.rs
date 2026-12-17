@@ -1,11 +1,11 @@
-use core::{mem::MaybeUninit, ptr::{self, NonNull}, sync::atomic::{AtomicBool, AtomicU32, AtomicU8, fence, Ordering}};
+use core::{mem::MaybeUninit, ptr::{self, NonNull}, sync::atomic::{AtomicBool, AtomicU32, fence, Ordering}};
 
 use crate::{
     CallbackResult, Clock, Completion, Publication, ReceiverKernel, SenderKernel,
     QUEUE_ID, QUEUE_MESSAGE_BYTES, QUEUE_MESSAGES,
 };
 use crate::client::CompletionWords;
-use crate::producer::NativeProducer;
+use crate::producer::{NativeProducer, PLAIN_FLASH_BYTES, ready_extent_mask};
 use crate::protocol::{
     Callback, CallbackArgument, CommandKind, ProtocolError, Request, RequestId,
     COMMAND_COUNT, ENVELOPE_BYTES,
@@ -27,6 +27,16 @@ struct ChannelConfiguration { messages: u32, message_bytes: u32 }
 
 /// Stock queue60 payload limit: 16-byte message minus the 8-byte header.
 const MESSAGE_PAYLOAD_BYTES: u32 = 8;
+
+const OVERLAY_PROGRESS: u16 = 0x6f00;
+const OVERLAY_CALLBACK: u16 = 0x6f01;
+const IGNORE_MESSAGE: u16 = 0;
+const INADMISSIBLE_MESSAGE: i32 = -30;
+
+static FINAL_CYCLE_IN_FLIGHT: AtomicU32 = AtomicU32::new(0);
+
+#[no_mangle]
+pub static XM1_LOADING_PLAIN_FINAL_CYCLE: AtomicU32 = AtomicU32::new(0);
 
 /// Owned per-command envelope records. The queue message carries only
 /// `(request id, command kind)`; the Sender admits one outstanding request per
@@ -63,6 +73,41 @@ extern "C" {
     fn xm1_loading_wait_reserved(semaphore: u32, timeout: u32) -> i32;
     fn xm1_loading_signal_reserved(semaphore: u32) -> i32;
     fn xm1_loading_configuration() -> *const LoadingConfiguration;
+}
+
+// A second receive means the previous stock dispatch arm returned to Task95.
+#[no_mangle]
+pub unsafe extern "C" fn xm1_loading_overlay_receive(channel: u32, output: *mut (), timeout: u32) -> i32 {
+    if FINAL_CYCLE_IN_FLIGHT.load(Ordering::Relaxed) != 0 {
+        let mask = unsafe { ready_extent_mask() };
+        XM1_LOADING_PLAIN_FINAL_CYCLE.store((mask << 24) | PLAIN_FLASH_BYTES, Ordering::Release);
+        FINAL_CYCLE_IN_FLIGHT.store(0, Ordering::Relaxed);
+    }
+
+    // The stock frame has eight payload bytes, the queue's configured maximum.
+    let output = output.cast::<Message>();
+    let status = unsafe { xm1_loading_receive_message(channel, output, timeout) };
+    unsafe {
+        let operation = ptr::addr_of_mut!((*output).operation);
+        if status != 0 {
+            operation.write(IGNORE_MESSAGE);
+            return status;
+        }
+        let length = ptr::addr_of!((*output).length).read();
+        match (operation.read(), length) {
+            (OVERLAY_PROGRESS, 4) => {
+                let bytes = ptr::addr_of!((*output).data).read().cast::<u32>().read();
+                if bytes != 0 && bytes <= PLAIN_FLASH_BYTES {
+                    FINAL_CYCLE_IN_FLIGHT.store(u32::from(bytes == PLAIN_FLASH_BYTES), Ordering::Relaxed);
+                    return 0;
+                }
+            }
+            (OVERLAY_CALLBACK, MESSAGE_PAYLOAD_BYTES) => return 0,
+            _ => {}
+        }
+        operation.write(IGNORE_MESSAGE);
+    }
+    INADMISSIBLE_MESSAGE
 }
 
 pub type QuiescenceLeaf = unsafe extern "C" fn(*mut ()) -> u32;
@@ -115,33 +160,27 @@ impl SenderGuard {
 impl Drop for SenderGuard {
     fn drop(&mut self) { SENDER_BORROWED.store(0, Ordering::Release); }
 }
-static mut COMPLETIONS: [MaybeUninit<Completion>; COMMAND_COUNT] =
+static mut COMPLETION_OUTCOMES: [MaybeUninit<crate::CompletionOutcome>; COMMAND_COUNT] =
     [const { MaybeUninit::uninit() }; COMMAND_COUNT];
-/// Publication flag per command; release/acquire order the completion record
-/// across the receiver task and callers on either core.
-static COMPLETION_VALID: [AtomicU8; COMMAND_COUNT] = [const { AtomicU8::new(0) }; COMMAND_COUNT];
+static COMPLETION_IDS: [AtomicU32; COMMAND_COUNT] = [const { AtomicU32::new(0) }; COMMAND_COUNT];
 
-fn completion_slot(kind: CommandKind) -> *mut Completion {
-    unsafe { ptr::addr_of_mut!(COMPLETIONS).cast::<MaybeUninit<Completion>>().add(kind.index()).cast() }
+fn completion_slot(kind: CommandKind) -> *mut crate::CompletionOutcome {
+    unsafe { ptr::addr_of_mut!(COMPLETION_OUTCOMES).cast::<MaybeUninit<crate::CompletionOutcome>>().add(kind.index()).cast() }
 }
 
-fn load_completion(kind: CommandKind) -> Option<Completion> {
-    if COMPLETION_VALID[kind.index()].load(Ordering::Acquire) == 0 { return None; }
-    let completion = unsafe { ptr::read_volatile(completion_slot(kind)) };
-    fence(Ordering::Acquire);
-    Some(completion)
+fn published_id(kind: CommandKind) -> Option<RequestId> {
+    RequestId::new(COMPLETION_IDS[kind.index()].load(Ordering::Acquire))
 }
 
-fn store_completion(kind: CommandKind, completion: Option<Completion>) {
-    match completion {
-        Some(completion) => {
-            COMPLETION_VALID[kind.index()].store(0, Ordering::Relaxed);
-            fence(Ordering::Release);
-            unsafe { ptr::write_volatile(completion_slot(kind), completion); }
-            COMPLETION_VALID[kind.index()].store(1, Ordering::Release);
-        }
-        None => COMPLETION_VALID[kind.index()].store(0, Ordering::Release),
-    }
+fn read_completion(id: RequestId, kind: CommandKind) -> Completion {
+    let outcome = unsafe { ptr::read_volatile(completion_slot(kind)) };
+    Completion { id, kind, outcome }
+}
+
+fn store_completion(completion: Completion) {
+    // The next request for this kind is posted only after the sender reads its outcome.
+    unsafe { ptr::write_volatile(completion_slot(completion.kind), completion.outcome); }
+    COMPLETION_IDS[completion.kind.index()].store(completion.id.word(), Ordering::Release);
 }
 
 fn configured() -> Option<(Milliseconds, DrainContract)> {
@@ -240,20 +279,13 @@ impl SenderKernel for NativeKernel {
     }
 
     fn peek_completion(&mut self, id: RequestId, kind: CommandKind) -> Option<Completion> {
-        match load_completion(kind) {
-            Some(completion) if completion.id == id && completion.kind == kind => Some(completion),
-            _ => None,
-        }
+        (published_id(kind) == Some(id)).then(|| read_completion(id, kind))
     }
 
     fn take_completion(&mut self, id: RequestId, kind: CommandKind) -> Option<Completion> {
-        match load_completion(kind) {
-            Some(completion) if completion.id == id && completion.kind == kind => {
-                store_completion(kind, None);
-                Some(completion)
-            }
-            _ => None,
-        }
+        let completion = self.peek_completion(id, kind)?;
+        COMPLETION_IDS[kind.index()].store(0, Ordering::Release);
+        Some(completion)
     }
 
     fn wait(&mut self, _: RequestId, kind: CommandKind, deadline: Deadline) -> Result<(), ProtocolError> {
@@ -275,7 +307,7 @@ impl ReceiverKernel for NativeKernel {
         {
             return Err(ProtocolError::Expired);
         }
-        store_completion(request.kind, Some(publication.completion));
+        store_completion(publication.completion);
         if publication.completed_latch {
             store(COMPLETION_LATCHES + request.kind.index() as u32 * 4, 1);
         }
@@ -379,8 +411,8 @@ pub unsafe extern "C" fn xm1_loading_initialize(argument: u32) -> i32 {
     unsafe {
         TASK_ARGUMENT = argument;
         ptr::addr_of_mut!(RECEIVER).cast::<Receiver>().write(Receiver::new());
-        for kind in 0..COMMAND_COUNT {
-            store_completion(CommandKind::parse(kind as u32).unwrap(), None);
+        for id in &COMPLETION_IDS {
+            id.store(0, Ordering::Release);
         }
         for index in 0..COMMAND_COUNT {
             store(COMPLETION_LATCHES + index as u32 * 4, 0);
@@ -518,8 +550,8 @@ pub unsafe extern "C" fn xm1_loading_receive_once() -> i32 {
 pub unsafe extern "C" fn xm1_loading_observe_completion(kind: u32, result: *mut CompletionWords) -> i32 {
     let Some(kind) = CommandKind::parse(kind) else { return -30; };
     if result.is_null() || (result as usize) & (core::mem::align_of::<CompletionWords>() - 1) != 0 { return -30; }
-    let Some(completion) = load_completion(kind) else { return -4; };
-    match CompletionWords::from_completion(completion) {
+    let Some(id) = published_id(kind) else { return -4; };
+    match CompletionWords::from_completion(read_completion(id, kind)) {
         Ok(words) => { unsafe { result.write(words); } 0 }
         Err(error) => external_status(error),
     }

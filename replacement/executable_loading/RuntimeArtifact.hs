@@ -27,7 +27,7 @@ import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
 import Text.Read (readMaybe)
 
-data Entry = LoaderInit | LoaderRequest | LoaderCancel | DecoderInit | DecoderFeed | DecoderProgress | DecoderComplete | DecoderFinish
+data Entry = LoaderInit | LoaderRequest | LoaderCancel | WorkerReceive | DecoderInit | DecoderFeed | DecoderProgress | DecoderComplete | DecoderFinish
   deriving (Bounded, Enum, Show)
 
 entryName :: Entry -> String
@@ -35,6 +35,7 @@ entryName entry = case entry of
   LoaderInit -> "xm1_loading_startup"
   LoaderRequest -> "xm1_loading_legacy_request"
   LoaderCancel -> "xm1_loading_legacy_cancel"
+  WorkerReceive -> "xm1_loading_overlay_receive"
   DecoderInit -> "xm1_decoder_init"
   DecoderFeed -> "xm1_decoder_feed"
   DecoderProgress -> "xm1_decoder_progress"
@@ -46,6 +47,7 @@ entryAddress entry = case entry of
   LoaderInit -> 0x73ac74
   LoaderRequest -> 0x73ac94
   LoaderCancel -> 0x73aca4
+  WorkerReceive -> 0x73bd1c
   DecoderInit -> 0x6ae360
   DecoderFeed -> 0x6ae500
   DecoderProgress -> 0x6ae1dc
@@ -78,11 +80,14 @@ linked bodyPath symbolsPath = do
     H.ensure (F.symbolAddress exported >= start && F.symbolAddress exported < end && F.symbolAddress exported .&. 3 == 0 && F.symbolSize exported > 0) "loading/decoder entry leaves contiguous body"
   pure (body, symbols, bssStart, bssEnd)
 
-branch :: Word32 -> Word32 -> IO Word32
-branch site target = do
-  let offset = toInteger target - toInteger site - 8
-  H.ensure (offset `mod` 4 == 0 && offset >= -0x2000000 && offset < 0x2000000) "entry veneer leaves A32 branch range"
-  pure (0xea000000 .|. (fromInteger (offset `div` 4) .&. 0xffffff))
+branch :: Entry -> Word32 -> IO Word32
+branch entry target = do
+  let offset = toInteger target - toInteger (entryAddress entry) - 8
+      opcode = case entry of
+        WorkerReceive -> 0xeb000000
+        _ -> 0xea000000
+  H.ensure (offset `mod` 4 == 0 && offset >= -0x2000000 && offset < 0x2000000) "entry publication leaves A32 branch range"
+  pure (opcode .|. (fromInteger (offset `div` 4) .&. 0xffffff))
 
 readRows :: B.ByteString -> IO [Publication]
 readRows bytes = do
@@ -122,7 +127,7 @@ main = do
           image4Rows = [row | row@(Publication Image4 _ _ _) <- rows]
       veneers <- forM [minBound .. maxBound :: Entry] $ \entry -> do
         target <- F.symbolAddress <$> symbol symbols (entryName entry)
-        new <- branch (entryAddress entry) target
+        new <- branch entry target
         pure (Publication Image4 (entryAddress entry) (word (entryAddress entry)) new)
       scanoutSymbols <- H.readRegular (64 * 1024 * 1024) symbolsPath
       scanout <- either (H.failH . show) pure (Scanout.canonicalPublications image scanoutSymbols)
@@ -168,9 +173,17 @@ main = do
       exports <- forM [minBound .. maxBound :: Entry] $ \entry -> do
         value <- symbol symbols (entryName entry)
         pure (object ["kind" .= show entry, "symbol" .= entryName entry, "veneer" .= entryAddress entry, "address" .= F.symbolAddress value, "bytes" .= F.symbolSize value])
+      receipts <- forM [("final_offer", "XM1_LOADING_PLAIN_FINAL_OFFER", 4),
+                        ("notice", "XM1_LOADING_PLAIN_NOTICE", 8),
+                        ("final_cycle", "XM1_LOADING_PLAIN_FINAL_CYCLE", 4)] $ \(field, name, size) -> do
+        value <- symbol symbols name
+        let address = F.symbolAddress value
+        H.ensure (address >= bssStart && address <= bssEnd && bssEnd - address >= size && F.symbolSize value == size)
+          ("plain publication receipt leaves fixed BSS: " ++ name)
+        pure (field .= address)
       symbolBytes <- H.readRegular (64 * 1024 * 1024) symbolsPath
       B.writeFile output (encodeCanonical (object
-        [ "schema" .= (2 :: Int)
+        [ "schema" .= (3 :: Int)
         , "composition" .= ("root-fixed-bank" :: String)
         , "firmware_sha256" .= identity source
         , "staging_dat_sha256" .= identity staging
@@ -184,6 +197,7 @@ main = do
         , "body_start" .= (imageBase + headerBytes)
         , "bss" .= [bssStart, bssEnd]
         , "entries" .= exports
+        , "plain_receipt" .= object receipts
         , "publications" .= rowsValue (reservationPublications ++ rows)
         , "render_unit_publications" .= rowsValue (classRenderUnit classes)
         , "heap_break_publications" .= rowsValue (classHeapBreak classes)

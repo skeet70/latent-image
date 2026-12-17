@@ -237,7 +237,7 @@ fn malformed_completion_words_cannot_claim_loaded_residency() {
 
 #[test]
 fn duplicate_requests_reuse_only_owned_published_residency() {
-    for kind in [CommandKind::Plain, CommandKind::Initialize, CommandKind::RegisterCompletion] {
+    for kind in [CommandKind::Image5, CommandKind::Plain, CommandKind::Initialize, CommandKind::RegisterCompletion] {
         let mut transport = Transport::new(if kind.owns_executable() { loaded() } else { ProducerCompletion::Delegated });
         let generation = transport.engine.resource_generation.clone();
         let mut clock = transport.counter.clone();

@@ -21,6 +21,7 @@
             "xm1_loading_initialize",
             "xm1_loading_legacy_cancel",
             "xm1_loading_legacy_request",
+            "xm1_loading_overlay_receive",
             "xm1_loading_request",
             "xm1_loading_request_sync",
             "xm1_loading_startup"
@@ -81,11 +82,13 @@
             "XM1_LOADING_ENVELOPES",
             "XM1_LOADING_LEGACY_TIMEOUT_MS",
             "XM1_LOADING_PLAIN_NOTICE",
+            "XM1_LOADING_PLAIN_FINAL_OFFER",
+            "XM1_LOADING_PLAIN_FINAL_CYCLE",
             "xm1_loading_task",
             "xm1_loading_report_plain_prefix"
           ],
           "contract": "replacement/saclac/Replacement/Saclac/Artifact.hs",
-          "requirement": "The budgeted Task60 entry, the owned plain reporter and its last raw notice result, and the envelope and deadline policy words read by symbol.",
+          "requirement": "The Task60 entry and plain reporter, final notice intent before queue submission, and the worker's final-prefix receipt on re-entry before its next receive. The receipt records the observed done mask, not release or companion status.",
           "retained_targets": []
         }
       ],

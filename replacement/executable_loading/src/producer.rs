@@ -1,4 +1,4 @@
-use core::slice;
+use core::{slice, sync::atomic::{AtomicI32, AtomicU32, Ordering}};
 use xm1_image5_decoder::{self as decoder, DecoderFailure, Destination, RemainingCounts, Source};
 
 use crate::{LoadedProof, Producer, ProducerCompletion, Retention};
@@ -29,7 +29,7 @@ const IMAGE5_FLASH_BYTES: u32 = 0x2e_0000;
 const PLAIN_DESTINATION: u32 = 0x0110_0000;
 const PLAIN_BYTES: usize = 0x36_0000;
 const PLAIN_FLASH_OFFSET: u32 = 0x5a_0000;
-const PLAIN_FLASH_BYTES: u32 = 0x36_0000;
+pub(super) const PLAIN_FLASH_BYTES: u32 = 0x36_0000;
 const PLAIN_HIGH_WATER: *mut u32 = 0x0091_4834 as *mut u32;
 const OVERLAY_LOADED: u16 = 0x6f00;
 const PROGRESS_MARK: u32 = 0x1111;
@@ -58,14 +58,26 @@ struct OverlayExtent {
     resource: u32,
 }
 
-#[repr(transparent)]
-struct NoticeStatus(i32);
-
 #[repr(C)]
-struct NoticeResult { bytes: u32, status: NoticeStatus }
+struct NoticeResult { bytes: AtomicU32, status: AtomicI32 }
 
 #[no_mangle]
-static mut XM1_LOADING_PLAIN_NOTICE: NoticeResult = NoticeResult { bytes: 0, status: NoticeStatus(0) };
+static XM1_LOADING_PLAIN_NOTICE: NoticeResult = NoticeResult { bytes: AtomicU32::new(0), status: AtomicI32::new(0) };
+
+#[no_mangle]
+static XM1_LOADING_PLAIN_FINAL_OFFER: AtomicU32 = AtomicU32::new(0);
+
+pub(super) unsafe fn ready_extent_mask() -> u32 {
+    unsafe {
+        let entries = (*xm1_loading_extents()).entries;
+        let mut ready = 0;
+        for index in 0..3 {
+            let extent = entries.add(index);
+            ready |= u32::from(core::ptr::addr_of!((*extent).ready).read_volatile() != 0) << index;
+        }
+        ready
+    }
+}
 
 extern "C" {
     fn xm1_loading_segment(id: u32) -> *const Segment;
@@ -125,17 +137,6 @@ impl DelegatedPorts for NativeDelegated {
 
 pub struct NativeDestination { address: u32, bytes: usize }
 
-impl NativeDestination {
-    unsafe fn new(address: u32, bytes: usize) -> Result<Self, AdmissionError> {
-        if address == 0 || address & 31 != 0 || bytes == 0
-            || address.checked_add(u32::try_from(bytes).map_err(|_| AdmissionError::BufferLength)?) .is_none()
-        {
-            return Err(AdmissionError::BufferLength);
-        }
-        Ok(Self { address, bytes })
-    }
-}
-
 impl AsMut<[u8]> for NativeDestination {
     fn as_mut(&mut self) -> &mut [u8] {
         unsafe { slice::from_raw_parts_mut(self.address as *mut u8, self.bytes) }
@@ -162,8 +163,12 @@ unsafe extern "C" fn xm1_loading_report_plain_prefix(bytes: u32) {
             if ready == 0 && end <= loaded {
                 xm1_loading_progress_trace(id, PROGRESS_MARK);
                 xm1_loading_progress_trace(loaded, bytes);
-                let status = NoticeStatus(xm1_loading_overlay_notice(OVERLAY_LOADED, 4, &bytes));
-                core::ptr::addr_of_mut!(XM1_LOADING_PLAIN_NOTICE).write_volatile(NoticeResult { bytes, status });
+                if bytes == PLAIN_FLASH_BYTES {
+                    XM1_LOADING_PLAIN_FINAL_OFFER.store(bytes, Ordering::Release);
+                }
+                let status = xm1_loading_overlay_notice(OVERLAY_LOADED, 4, &bytes);
+                XM1_LOADING_PLAIN_NOTICE.status.store(status, Ordering::Relaxed);
+                XM1_LOADING_PLAIN_NOTICE.bytes.store(bytes, Ordering::Release);
                 return;
             }
         }
@@ -245,19 +250,16 @@ impl NativeProducer {
         {
             return Self::failed(PrimaryError::Admission(AdmissionError::Descriptor), Self::report_zero(), Retention::Released);
         }
-        let plan = match Self::plan(segment.flash_offset / BLOCK_BYTES, segment.flash_bytes) {
+        let plan = match Self::plan(PLAIN_FLASH_OFFSET / BLOCK_BYTES, PLAIN_FLASH_BYTES) {
             Ok(plan) => plan,
             Err(error) => return Self::failed(PrimaryError::Admission(error), Self::report_zero(), Retention::Released),
         };
-        let destination = match unsafe { NativeDestination::new(extents.destination, PLAIN_BYTES) } {
-            Ok(destination) => destination,
-            Err(error) => return Self::failed(PrimaryError::Admission(error), Self::report_zero(), Retention::Released),
-        };
+        let destination = NativeDestination { address: PLAIN_DESTINATION, bytes: PLAIN_BYTES };
         let outcome = unsafe { self.nand.read_with_progress(plan, destination, request.deadline, ProgressSink::Consumer(plain_prefix)) };
         match outcome {
-            ReadOutcome::Success { destination, report } => {
-                unsafe { xm1_loading_report_plain_prefix(segment.flash_bytes); }
-                Self::plain_outcome(ReadOutcome::Success { destination, report })
+            ReadOutcome::Success { report, .. } => {
+                unsafe { xm1_loading_report_plain_prefix(PLAIN_FLASH_BYTES); }
+                ProducerCompletion::Loaded(unsafe { LoadedProof::from_validated_read(report) })
             }
             other => Self::plain_outcome(other),
         }
@@ -349,14 +351,11 @@ impl NativeProducer {
         if self.clock.now() >= request.deadline.instant() {
             return Self::failed(PrimaryError::Deadline(Phase::Publication), Self::report_zero(), Retention::Released);
         }
-        let plan = match Self::plan(segment.flash_offset / BLOCK_BYTES, segment.flash_bytes) {
+        let plan = match Self::plan(IMAGE5_FLASH_OFFSET / BLOCK_BYTES, IMAGE5_FLASH_BYTES) {
             Ok(plan) => plan,
             Err(error) => return Self::failed(PrimaryError::Admission(error), Self::report_zero(), Retention::Released),
         };
-        let destination = match unsafe { NativeDestination::new(IMAGE5_STAGING, IMAGE5_STAGING_BYTES) } {
-            Ok(destination) => destination,
-            Err(error) => return Self::failed(PrimaryError::Admission(error), Self::report_zero(), Retention::Released),
-        };
+        let destination = NativeDestination { address: IMAGE5_STAGING, bytes: IMAGE5_STAGING_BYTES };
         let bss = Bss { base: segment.bss, bytes: segment.bss_bytes };
         let image = self.image5_load(request, segment, plan, destination);
         let clear_error = CleanupError::Deadline(Phase::BssFill);

@@ -1,4 +1,4 @@
-use super::{Contract, Digest, FileIdentity, LIMIT, identity, registers, require, state, words};
+use super::{Contract, Digest, Entry, FileIdentity, LIMIT, identity, registers, require, state, words};
 use fujimod_emulator::board::observation::{MemoryWatch, ViewPolicy, WatchKinds, WatchRange};
 use fujimod_emulator_cpu::Register;
 use fujimod_xm1::{bridge::write, machine::{Machine, RunOutcome}, provenance::Guest, run};
@@ -26,6 +26,8 @@ const RELEASE_CALL: u32 = 0x73be78;
 const RELEASE_RETURN: u32 = 0x73be7c;
 const CALLBACK_CALL: u32 = 0x73beac;
 const NEXT_RECEIVE: u32 = 0x73bd10;
+const RETAINED_RECEIVE: u32 = 0x725318;
+const FINAL_CYCLE: u32 = 0x0700_0000 | PLAIN_BYTES as u32;
 const PROGRESS_MESSAGE: u32 = 0x5f3c6f00;
 
 #[derive(Serialize)]
@@ -162,6 +164,9 @@ fn final_publication(
     let mut released = None;
     let mut callbacks = 0;
     let mut handback = None;
+    let mut cycle_published = None;
+    let receipt = &contract.plain_receipt;
+    let worker = contract.entries.iter().find(|export| export.kind == Entry::WorkerReceive).ok_or("owned worker receive absent")?;
     for _ in 0..256 {
         let at = stop(machine)?;
         let pc = at.pc.0 & !ALIAS;
@@ -176,6 +181,8 @@ fn final_publication(
             match pc {
                 NOTICE if regs.r[0] == PROGRESS_MESSAGE & 0xffff && words(machine, regs.r[2], 1)? == [PLAIN_BYTES as u32] => {
                     require(notice.is_none() && at.core == 0 && regs.r[1] == 4 && words(machine, FINAL_DONE, 1)? == [0]
+                        && words(machine, receipt.final_offer.0, 1)? == [PLAIN_BYTES as u32]
+                        && words(machine, receipt.final_cycle.0, 1)? == [0]
                         && (contract.body_start.0..contract.body_start.0 + contract.body_bytes).contains(&(regs.lr.0 & !ALIAS)),
                         "final notice did not originate in the linked producer with a pending extent")?;
                     machine.traces.add_sites(&machine.session, [(regs.lr.0, "final-notice-return".to_owned())].into())?;
@@ -231,20 +238,34 @@ fn final_publication(
                 NEXT_RECEIVE if cycle.is_some() && handback.is_none() => {
                     let received = cycle.as_ref().expect("bound worker cycle");
                     require(released.is_some() && at.core == received.received.core && regs.r[11] == received.frame
+                        && words(machine, receipt.final_cycle.0, 1)? == [0]
                         && words(machine, EXTENT_DONE, 1)? == [1] && words(machine, EXTENT_DONE + 24, 1)? == [1]
                         && words(machine, FINAL_DONE, 1)? == [1], "worker returned to receive with an incomplete final extent")?;
                     verify_extent(machine, FINAL_START, expected)?;
+                    machine.traces.add_sites(&machine.session, [RETAINED_RECEIVE, RETAINED_RECEIVE | ALIAS]
+                        .map(|address| (address, "retained-receive".to_owned())).into())?;
                     handback = Some(at);
+                }
+                RETAINED_RECEIVE if handback.is_some() && regs.r[0] == 95 => {
+                    let caller = regs.lr.0 & !ALIAS;
+                    require((worker.address.0..worker.address.0 + worker.bytes).contains(&caller)
+                        && words(machine, receipt.final_cycle.0, 1)? == [FINAL_CYCLE],
+                        "next Task95 receive did not publish the completed final cycle")?;
+                    machine.traces.remove_sites(&machine.session, &[Guest(RETAINED_RECEIVE), Guest(RETAINED_RECEIVE | ALIAS)])?;
+                    cycle_published = Some(at);
                 }
                 p if p == RETAINED_REPORTER.0 => return Err("linked Task60 reached retained plain progress during final publication".into()),
                 _ => {}
             }
         }
-        if let (Some(sent), Some(accepted), Some(received), Some(release), Some(released), Some(handback)) =
-            (&notice, &wake, &cycle, &release, &released, &handback) {
+        if let (Some(sent), Some(accepted), Some(received), Some(release), Some(released), Some(handback), Some(published)) =
+            (&notice, &wake, &cycle, &release, &released, &handback, &cycle_published) {
+            let wake_record = words(machine, receipt.notice.0, 2)?;
+            require(wake_record == [PLAIN_BYTES as u32, 0], "owned notice result differs from the final return")?;
             return save(&output.join("plain-final-publication.json"), &json!({
                 "passed":true, "schema":1, "update":update, "notice":sent.entry, "notice_accepted":accepted,
                 "prefix_received":received.received, "release":release, "release_returned":released, "next_receive":handback,
+                "cycle_published":published, "cycle_word":FINAL_CYCLE, "wake_record":wake_record,
                 "extent_bytes":expected.len(), "extent_sha256":Digest::of(expected), "hooks_returned":returned_hooks,
                 "deferred_callbacks":callbacks, "physical_admission":false,
             }));

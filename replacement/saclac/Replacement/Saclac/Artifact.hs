@@ -120,12 +120,13 @@ decoderEntries =
   , (0x6ae3f4, "xm1_decoder_finish")
   ]
 
--- | The stock task60 constructor, request and cancel wrappers.
+-- | The Task60 entries and Task95 receive call.
 loadingEntries :: [(Word32, String)]
 loadingEntries =
   [ (0x73ac74, "xm1_loading_startup")
   , (0x73ac94, "xm1_loading_legacy_request")
   , (0x73aca4, "xm1_loading_legacy_cancel")
+  , (0x73bd1c, "xm1_loading_overlay_receive")
   ]
 
 -- | `runtime_extend_heap_break`, whose stock ceiling is image 5 (`heap_break.rs`).
@@ -1039,7 +1040,9 @@ decoderPublications image4 admitted = do
     let delta = toInteger target - toInteger address - 8
     H.ensure (delta `mod` 4 == 0 && delta >= -0x2000000 && delta < 0x2000000) ("image4 entry leaves A32 branch range: " ++ name)
     let old = U.word32At image4 (fromIntegral (address - 0x61c400))
-        new = 0xea000000 .|. (fromInteger (delta `div` 4) .&. 0xffffff)
+        opcode = if address == 0x73bd1c then 0xeb000000 else 0xea000000
+        new = opcode .|. (fromInteger (delta `div` 4) .&. 0xffffff)
+    H.ensure (address /= 0x73bd1c || old == 0xebffa57d) "Task95 receive call preimage differs"
     either H.failH pure (Fixed.publication address old new)
 
 -- | The display scanout's stock-entry branches, when the bank links the scanout; a partial

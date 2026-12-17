@@ -40,7 +40,7 @@ fn identity(path: &Path) -> Result<(Vec<u8>, FileIdentity), String> {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-enum Entry { LoaderInit, LoaderRequest, LoaderCancel, DecoderInit, DecoderFeed, DecoderProgress, DecoderComplete, DecoderFinish }
+enum Entry { LoaderInit, LoaderRequest, LoaderCancel, WorkerReceive, DecoderInit, DecoderFeed, DecoderProgress, DecoderComplete, DecoderFinish }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct Export { kind: Entry, symbol: String, veneer: Guest, address: Guest, bytes: u32 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -48,12 +48,15 @@ struct Publication { address: Guest, old: u32, new: u32 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct DeadlinePolicy { scope: String, timeout_ms: u32, counts_per_millisecond: u64, timer_contract: String, formed_once_per_request: bool, cleanup_budget: u32 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
+struct PlainReceipt { final_offer: Guest, notice: Guest, final_cycle: Guest }
+#[derive(Clone, Debug, Deserialize, Serialize)]
 struct Contract {
     schema: u32, firmware_sha256: Digest, staging_dat_sha256: Digest, candidate_dat_sha256: Digest, candidate_image4_sha256: Digest,
     candidate_image5_sha256: Digest,
     candidate_plain_sha256: Digest,
     body_sha256: Digest, symbols_sha256: Digest, body_bytes: u32, body_start: Guest, bss: [Guest; 2],
     entries: Vec<Export>, publications: Vec<Publication>, deadline_policy: DeadlinePolicy,
+    plain_receipt: PlainReceipt,
     drain_scope: String,
 }
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
@@ -95,7 +98,7 @@ fn loading_text(symbols: &[(String, Symbol)]) -> Vec<(u32, u32)> {
 /// Mutable state owned by the task60 loader and its policy.
 fn loading_state(symbols: &[(String, Symbol)], bss: [u32; 2]) -> Vec<(u32, u32)> {
     symbols.iter().filter(|(name, symbol)| symbol.bytes != 0 && symbol.address >= bss[0] && symbol.address < bss[1]
-        && ["xm1_executable_loading", "xm1_loading_policy", "XM1_LOADING_DEADLINE_CALLS", "XM1_LOADING_ENVELOPES"].iter().any(|crate_name| name.contains(crate_name)))
+        && ["xm1_executable_loading", "xm1_loading_policy", "XM1_LOADING_DEADLINE_CALLS", "XM1_LOADING_ENVELOPES", "XM1_LOADING_PLAIN_"].iter().any(|crate_name| name.contains(crate_name)))
         .map(|(_, symbol)| (symbol.address, symbol.bytes)).collect()
 }
 fn require(condition: bool, message: &str) -> Result<(), String> { if condition { Ok(()) } else { Err(message.into()) } }
@@ -259,7 +262,7 @@ fn drive() -> Result<(), String> {
         (Selection::Image5ReadRefusal, _) => return Err("image5 read refusal requires the normal FujiMod drain policy".into()),
         (Selection::LinkedPolicy, linked) => linked,
     };
-    require(contract.schema == 2 && contract.firmware_sha256.is(SOURCE_UPDATE), "runtime source contract differs")?;
+    require(contract.schema == 3 && contract.firmware_sha256.is(SOURCE_UPDATE), "runtime source contract differs")?;
     require(run_id.sha256.is(RUN_SHA256) && rom_id.sha256.is(ROM_SHA256) && update_id.sha256 == contract.candidate_dat_sha256, "runtime input identity differs")?;
     require(body_id.sha256 == contract.body_sha256 && symbol_id.sha256 == contract.symbols_sha256 && body_bytes.len() == contract.body_bytes as usize, "runtime body identity differs")?;
     require(contract.deadline_policy.formed_once_per_request && contract.deadline_policy.cleanup_budget == 0 && contract.deadline_policy.timeout_ms != 0
@@ -267,7 +270,8 @@ fn drive() -> Result<(), String> {
     require(contract.body_start.0 % 4 == 0 && contract.bss[0].0 >= contract.body_start.0 + contract.body_bytes && contract.bss[1].0 >= contract.bss[0].0 && contract.bss[1].0 <= 0xbf1a00, "bank fixed composition differs")?;
     let symbols = symbols(&symbol_bytes)?;
     let expected_entries = [(Entry::LoaderInit, "xm1_loading_startup", 0x73ac74), (Entry::LoaderRequest, "xm1_loading_legacy_request", 0x73ac94),
-        (Entry::LoaderCancel, "xm1_loading_legacy_cancel", 0x73aca4), (Entry::DecoderInit, "xm1_decoder_init", 0x6ae360),
+        (Entry::LoaderCancel, "xm1_loading_legacy_cancel", 0x73aca4), (Entry::WorkerReceive, "xm1_loading_overlay_receive", 0x73bd1c),
+        (Entry::DecoderInit, "xm1_decoder_init", 0x6ae360),
         (Entry::DecoderFeed, "xm1_decoder_feed", 0x6ae500), (Entry::DecoderProgress, "xm1_decoder_progress", 0x6ae1dc),
         (Entry::DecoderComplete, "xm1_decoder_complete", 0x6ae310), (Entry::DecoderFinish, "xm1_decoder_finish", 0x6ae3f4)];
     require(contract.entries.len() == expected_entries.len(), "runtime export count differs")?;
@@ -275,6 +279,16 @@ fn drive() -> Result<(), String> {
         let export = contract.entries.iter().find(|entry| entry.kind == kind).ok_or("runtime export absent")?;
         let symbol = required(&symbols, name)?;
         require(export.symbol == name && export.veneer == Guest(veneer) && export.address == Guest(symbol.address) && export.bytes == symbol.bytes && symbol.bytes != 0, "runtime export binding differs")?;
+    }
+    for (name, address, bytes) in [
+        ("XM1_LOADING_PLAIN_FINAL_OFFER", contract.plain_receipt.final_offer, 4),
+        ("XM1_LOADING_PLAIN_NOTICE", contract.plain_receipt.notice, 8),
+        ("XM1_LOADING_PLAIN_FINAL_CYCLE", contract.plain_receipt.final_cycle, 4),
+    ] {
+        let symbol = required(&symbols, name)?;
+        require(address.0 == symbol.address && symbol.bytes == bytes && address.0 >= contract.bss[0].0
+            && address.0.checked_add(bytes).is_some_and(|end| end <= contract.bss[1].0),
+            "plain publication receipt does not bind its BSS symbol")?;
     }
     let executable_path = std::env::current_exe().map_err(|error| error.to_string())?;
     let (_, executable_id) = identity(&executable_path)?;
@@ -336,7 +350,9 @@ fn drive() -> Result<(), String> {
     let mut sites: BTreeMap<u32, String> =
         [0x73ac74, 0x73ac94, 0x73aca4, task_entry, body_receive, body_startup, body_request, body_cancel, decoder_init.0, decoder_finish.0, 0x6ae360, 0x6ae3f4]
             .into_iter().map(|address| (address, "loading-runtime".into())).collect();
-    for entry in &contract.entries { sites.insert(entry.address.0, "loading-runtime".into()); }
+    for entry in contract.entries.iter().filter(|entry| entry.kind != Entry::WorkerReceive) {
+        sites.insert(entry.address.0, "loading-runtime".into());
+    }
     if role == Role::FujiModSuccess { sites.insert(IMAGE5_CONSUMER.0, "loading-runtime".into()); }
     machine.traces.bound_full_registers(NonZeroUsize::new(131_072).ok_or("zero trace bound")?);
     machine.traces.stop_labels = ["loading-runtime".into(), "loading-service".into(), "loading-callback".into(), "loading-return".into()].into();
