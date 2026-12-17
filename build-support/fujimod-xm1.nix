@@ -27,12 +27,15 @@ let
     name = "fujimod-xm1-source";
     filter = path: type: builtins.baseNameOf path != "target";
   };
+  hostOnly = builtins.filter (line: line != "" && builtins.substring 0 1 line != "#")
+    (pkgs.lib.splitString "\n" (builtins.readFile ../emulation/fujimod-xm1-host-only.txt));
+  checkpointModelRoot = toString ../emulation/fujimod-xm1;
+  # Cargo.toml enters the id without its targets, through `manifest` below.
   checkpointModel = builtins.path {
     path = ../emulation/fujimod-xm1;
     name = "fujimod-xm1-checkpoint-model";
-    filter = path: type: !(builtins.elem (builtins.baseNameOf path) [
-      "target" "tests" "ram_push.rs" "composed_startup.rs" "toggle.rs"
-    ]);
+    filter = path: type: !(builtins.elem (pkgs.lib.removePrefix "${checkpointModelRoot}/" (toString path))
+      ([ "target" "tests" "Cargo.toml" ] ++ map (source: "src/${source}") hostOnly));
   };
   cargoLock = ../emulation/fujimod-xm1/Cargo.lock;
   nativeTarget = "fujimod-xm1-native-case";
@@ -93,9 +96,12 @@ craneLib.mkCargoDerivation (common // {
   cargoArtifacts = deps;
   doInstallCargoArtifacts = false;
   XM1_CRATE_SOURCE_PATH = "${crate}";
+  # The engine part is the patched source and toolchain this crate compiles, not the engine
+  # package with its check phase.
   XM1_CHECKPOINT_MODEL_ID = builtins.hashString "sha256" (builtins.toJSON {
-    engine = "${fujimod}";
+    engine = { source = "${fujimod.src}"; toolchain = "${fujimod.passthru.toolchain}"; };
     owned = "${checkpointModel}";
+    manifest = removeAttrs manifest [ "bin" ];
     build = builtins.readFile ./fujimod-xm1.nix;
     inherit features target;
   });
