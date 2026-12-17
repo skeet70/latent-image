@@ -555,10 +555,24 @@ On the route from state 0 through events `0x2a` and `0x41`, the first event's ac
 
 Event `0x2a` has one constant sender, root selector 0's action 42 `0x00f02cc0`, which serves its default row in root state 6. It forwards the operation to `0x00efe584`. When that returns 1, it stores root state 4 and, when `0x00f14944()` is nonzero, sends selector `0x0c` event `0x2a` (`0x00f02cf4..0x00f02d28`).
 
+Root state 6 is entered in two ways, counting cell transitions and constant stores in root actions as before:
+- from root state 4 on operation 2, 3 or `0x22` (action `0x00f02030`), or on `0x2a` (`0x00f02950`);
+- from state 5 on an unlisted operation (`0x00f02b88`).
+
+The root dispatcher `0x00efcb88` maps operation 0 to row 0, 1 to row 1, 4 to row 2, 5 to row 3, 2 to row 4 and 3 to row 5. The shortest route from root state 0 is operation 0 (to state 1), then 4 (to state 4), then 2 (to state 6). Those operations, and operations 3 and `0x22`, each have one constant sender through `0x00ef9a94`. All five senders are reached from reccont code:
+
+| Operation | Sender | Callers |
+| --- | --- | --- |
+| 0 | `0x00ef8db4` | `0x00deecb8` |
+| 4 | `0x00ef8f14` | `0x00df1860` |
+| 2 | `0x00ef8e7c` | `0x00dc270c`, `0x00dc3084`, `0x00df1234` |
+| 3 | `0x00ef8ed0` | `0x00dc26c8`, `0x00dc3014`, `0x00df13c8` |
+| `0x22` | `0x00ef96a8` | `0x00df5588` |
+
 Selector `0x0b`'s actions send event `0xa8` with a constant from six places (`0x00f06350`, `0x00f064e0`, `0x00f06648`, `0x00f066e8`, `0x00f06d0c`, `0x00f0713c`). These remain open:
 - a constant sender of `0xab` (none was found);
 - the senders of the other state-4 entries and exits;
-- how root state 6 is entered.
+- which record-machine states reach the five operation callers above.
 
 **The lensdc stop attempt.** Selector-1 state `0x0b`'s `0x00f03218` calls `0x00f14e38`. That function posts message `0x4208` to task `0x32`, lensdc, through `0x0076df7c` with the twelve-byte payload `{0, pending operation-0x0f word 1, cancellation payload pointer}` (`0x00f14e44..0x00f14e54`, `0x0076dfa8..0x0076dff0`). `0x0076df7c` returns 0 when the post succeeds and `0x84` when it fails. It registers no completion and waits for no reply. Lensdc's loop `0x0075fe54` subtracts `0x4200` from the message id (`0x0075fe94`), so `0x4208` is its event 8. The payload goes to job entry 8 (`0x0095dd8c`).
 
