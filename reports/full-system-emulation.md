@@ -520,6 +520,24 @@ The SR pipeline runs FFF420 from `0x00ef0470` and `0x00ef0594`, through `0x00eef
 
 On FujiMod, with #195's SDK, a watch over the driver state covered the walk SR+, BACK, S, SP, MENU. The run stored callback `0x00eef8a8` at `0x014ce494` and registered the handler, and no write cleared the slot before the walk ended. The IRQ-59 handler never ran, and the SR callback was never called. FujiMod's raw conversion accepts command 1 and raises no IRQ, so the walk passes with that FFF420 job never completed.
 
+**FFF420 channel programming (byte-read; SR job values emulated).** `0x00da5f88` is the only caller of the two channel writers, and the two run functions `0x00da608c` and `0x00da6208` are its only callers. It accepts descriptor kind 3 only. Kind 2 and any other kind spin at `0x00da6024` or `0x00da6028`. It builds a 16-word block for the channel writer from four words of the 44-byte descriptor:
+
+| Descriptor word | Use | Register |
+| --- | --- | --- |
+| `+0`, kind | must be 3 | `+0x20` bits 12-13 |
+| `+4` | 16, 8, 4 and 2 become code 4, 3, 2 and 1, anything else 0 | `+0x20` bits 20-22 |
+| `+8` | one bit | `+0x04` bit 16 |
+| `+12` | 0 selects the FFF42100 block (`0x0068303c`), anything else FFF42180 (`0x00683408`, which also sets `+0x20` bit 28) | none |
+| `+16` | must be non-negative and 8-byte aligned; its low 26 bits, shifted left 2 | `+0x28` |
+
+Register `+0x04` bit 0 is always 1, and `+0x44` is 1 in the FFF42100 block and 0 in the FFF42180 block. Registers `+0x24`, `+0x2c`, `+0x30` and `+0x34..+0x3c` take only the constant 0 from this path, although the writers check `+0x24` and `+0x34..+0x3c` for 8-byte alignment. After either writer, `0x006837d4` writes FFF421f8 with bit 28 set and every other bit 0.
+
+On FujiMod with the current SDK, trace sites on this path recorded the SR job during the same walk. It had not run 2,000,000 ticks into SR+ and had run by the end of the walk. The run took modes 1 and 2 and callback `0x00eef8a8`:
+- Channel A (FFF42100): size word 16 (code 4), bit 0, word `+16` = `0x04000000`, which the 26-bit mask writes as 0.
+- Channel B (FFF42180): size word 1 (code 0), bit 1, word `+16` = `0x600`, written as `0x1800`.
+
+Neither value lies in the SR source or atlas buffers. What register `+0x28` holds, and where the job's input comes from and its output goes, are not bound.
+
 **Remaining input sources (X-M1 1.50 only).** The image-4 input and named-event tables bind S2 row 6/code 8/GPIO0.3 active-low/IRQ11 and Movie row 21/code `0x34`/ADC9/calibration tags `0x37a2` and `0x37a0`. Power row 11/code 6 invokes `0x006a00a8`, which returns the inverse of cached MCU bit 0. The scanner `0x006a30e0` refreshes it through `0x006a5920` descriptor 5, MCU endpoint 9/register `0x60`; the bridge changes that peripheral register and does not overwrite the firmware cache. The input-event consumer `0x00c09d24` writes application state `0x01467778`: S1 press/release 0/1, S2 press/release 2/3, Movie press `0x0d`, main-dial code `0x1d`/`0x1e` states `0x54`/`0x55`. These readbacks are firmware-consumer evidence sites, not input-latch substitutions. Power OFF remains latched and reaches the stock terminal branch `0x00ec5818`, after `0x00ec5804` calls `0x006568ec`. The strict emulator reports that halt without an instruction bypass. The application-mode word `0x009500f0` remains 3 at that stop and is not the shutdown criterion. No physical rotation direction or contact timing is inferred.
 
 The main dial uses ADC4, not the sub-command GPIO Gray cycle. Its descriptor at `0x007cb1f4` is `{1,0,0}`. `0x006a3c98` compares ADC4 with seventeen calibrated thresholds at `0x00828510`, debounces detent state at `0x00972ec8+1..4` and publishes the `0x007cb240[new*17+old]` direction code. `0x006a4164` builds thresholds from calibration tags at `0x007cb6c4`. The native binding changes only ADC4 to an adjacent detent selected from the source table, then holds it there. Firmware produces the pulse; returning ADC4 to the old detent would produce a reverse pulse. Neither GPIO3.10/11 nor clockwise direction is inferred.
