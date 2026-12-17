@@ -7032,6 +7032,39 @@
     ]
   },
   {
+    "id": "E-LATER-TASK60-OWNED-PLAIN-PROGRESS-150",
+    "claim": "Rust owns the plain-image progress high-water and first eligible extent decision in the linked Root Task60 producer. The first {{extent_bytes}}-byte extent matches staged raw bytes at sufficient progress and at the retained worker's first hook, before command completion. The linked ARM final-notice refusal leaves the read successful and extent 3 pending. A duplicate final report results in {{final_attempts}} total send attempt and {{final_traces}} trace calls.",
+    "scope": "X-M1 1.50 Root DAT {{candidate_dat}}. The cold FujiMod watch runs from Task60 entry to the first extent-0 hook and guards the retained reporter. The native final-extent refusal uses a synthetic queue recipient. The stock raw image is refused as the reference for the staged extent.",
+    "notes": "The retained sender and Task95 worker remain. The raw notice status and producer completion are separate. A final refused notice may strand a ready extent; no retry, recovery, later-hook, skip-mode reachability or physical coherence claim.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/OwnedPlainProgress/runs/20261217T100705Z-task60-owned-plain-notice/result/verdict.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261217T100705Z-task60-owned-plain-notice/result/fujimod-runtime-contract.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261217T100705Z-task60-owned-plain-notice/result/plain-first-entry.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261217T100705Z-task60-owned-plain-notice/result/plain-before-progress.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261217T100705Z-task60-owned-plain-notice/result/plain-progress-to-entry.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261217T100705Z-task60-owned-plain-notice/result/wrong-source.log"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T100705Z-task60-owned-plain-notice/result/verdict.json","pointer":["firmware_sha256"]},
+      {"name":"candidate_dat","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T100705Z-task60-owned-plain-notice/result/verdict.json","pointer":["candidate_dat"]},
+      {"name":"extent_bytes","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T100705Z-task60-owned-plain-notice/result/verdict.json","pointer":["extent_bytes"],"expected":705952},
+      {"name":"extent_sha256","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T100705Z-task60-owned-plain-notice/result/plain-first-entry.json","pointer":["extent_sha256"]},
+      {"name":"reporter","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T100705Z-task60-owned-plain-notice/result/verdict.json","pointer":["reporter"]},
+      {"name":"early_fetches","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T100705Z-task60-owned-plain-notice/result/plain-before-progress.json","pointer":["records"],"operation":"length","expected":0},
+      {"name":"boundary_fetches","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T100705Z-task60-owned-plain-notice/result/plain-first-entry.json","pointer":["boundary_fetch_rows"],"expected":1},
+      {"name":"latch","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T100705Z-task60-owned-plain-notice/result/verdict.json","pointer":["consumer_command_done"],"expected":0},
+      {"name":"final_attempts","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T100705Z-task60-owned-plain-notice/result/verdict.json","pointer":["final_refusal","progress_words","0"],"expected":1},
+      {"name":"final_traces","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T100705Z-task60-owned-plain-notice/result/verdict.json","pointer":["final_refusal","plain_trace_calls"],"expected":2},
+      {"name":"final_notice","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T100705Z-task60-owned-plain-notice/result/verdict.json","pointer":["final_refusal","plain_notice"],"expected":[3538944,4294967246]},
+      {"name":"final_extent_done","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T100705Z-task60-owned-plain-notice/result/verdict.json","pointer":["final_refusal","plain_final_extent_done"],"expected":0},
+      {"name":"final_command_done","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T100705Z-task60-owned-plain-notice/result/verdict.json","pointer":["final_refusal","done"],"expected":1},
+      {"name":"wrong_source_refused","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T100705Z-task60-owned-plain-notice/result/verdict.json","pointer":["wrong_source_refused"],"expected":true},
+      {"name":"passed","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T100705Z-task60-owned-plain-notice/result/verdict.json","pointer":["passed"],"expected":true},
+      {"name":"physical_admission","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T100705Z-task60-owned-plain-notice/result/verdict.json","pointer":["physical_admission"],"expected":false}
+    ]
+  },
+  {
     "id": "E-ROOT-TASK60-FIXED-HEADROOM-150",
     "claim": "Replacing three exclusive Task60 NAND owners with one increases Root's linked headroom from {{original_headroom}} to {{shared_headroom}} bytes. Halfword Task43 count arrays bring it to {{compact_headroom}} bytes in the default link and {{control_headroom}} bytes in the false-drain link. The reservation does not move.",
     "scope": "X-M1 1.50 Root links with the contiguous fixed extent. The shared-owner links pass the natural loading, false-drain and read-refusal FujiMod cases. The halfword links are measured separately, with the default checked by exact ELF and count admission.",
