@@ -378,6 +378,9 @@ sessionBridge settings python installedMedia adjustmentNand boot output = case (
         , bootFresh = boot == FreshBoot, bootCard = case card of CardBacked image -> Just image; Cardless -> Nothing
         , bootPresentation = presentationSites settings, bootSdRamImage = sdRamImage settings }
         ++ ["--af-prestate-proof" | isJust (afOwnershipPlanFile settings)] ++ attachHoldArguments (attachHold settings)
+        ++ (case flashUiConversion settings of
+              StrictUiConversion -> ["--ui-conversion-profile", "strict"]
+              DeclaredUiCpuFallback -> [])
         ++ ["--capture-ram" | ramCapture settings == CaptureRam]
         ++ maybe [] stackObservationArguments (stackObservation settings)
         ++ maybe [] (\(ResetObservation spec) -> ["--reset-observation", spec]) (resetObservation settings)

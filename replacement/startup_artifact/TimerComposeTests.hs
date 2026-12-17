@@ -11,12 +11,11 @@ import Replacement.StartupArtifact.Compose
 import Replacement.StartupArtifact.Joins
 import Replacement.StartupArtifact.Stage (loadCanonical)
 import Replacement.StartupArtifact.Types
-import System.Environment (getArgs)
 import System.Exit (exitFailure)
 
 main :: IO ()
 main = do
-  arguments <- getArgs
+  arguments <- H.callerArguments 2
   case arguments of
     [encoder, rebuild, decoder, timerABin, timerASymbols, timerBBin, timerBSymbols,
      loaderABin, loaderASymbols, loaderBBin, loaderBSymbols, dispatcherBin, dispatcherSymbols,
