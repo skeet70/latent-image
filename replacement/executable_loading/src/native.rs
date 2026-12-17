@@ -19,6 +19,7 @@ use crate::nand::dma_read::{Deadline, Instant};
 const COMPLETION_LATCHES: u32 = 0x0094_4440;
 const COMPLETION_SEMAPHORES: u32 = 0x0081_7700;
 const PUBLIC_BUSY: u32 = 0x0095_7600;
+const PUBLIC_LOADER_TASK: u32 = 0x0091_4830;
 
 /// Stock `dispatch_create_channel` order: message count, then per-message bytes
 /// (8-byte header plus payload). Queue60 keeps its 0x30 x 16-byte geometry.
@@ -552,9 +553,15 @@ fn receive_once() -> Result<(), ProtocolError> {
     status(unsafe { xm1_loading_receive_message(QUEUE_ID, &mut message, u32::MAX) })?;
     store(PUBLIC_BUSY, 1);
     let kind = CommandKind::from_operation(message.operation).ok_or(ProtocolError::InvalidCommand)?;
-    if message.data != payload.as_mut_ptr() || message.length != MESSAGE_PAYLOAD_BYTES
-        || u32::from_le_bytes([payload[4], payload[5], payload[6], payload[7]]) != kind as u32
-    {
+    if message.data != payload.as_mut_ptr() || message.length != MESSAGE_PAYLOAD_BYTES {
+        return Err(ProtocolError::EnvelopeSize);
+    }
+    dispatch_received(kind, &payload)
+}
+
+#[inline]
+fn dispatch_received(kind: CommandKind, payload: &QueuePayload) -> Result<(), ProtocolError> {
+    if u32::from_le_bytes([payload[4], payload[5], payload[6], payload[7]]) != kind as u32 {
         return Err(ProtocolError::EnvelopeSize);
     }
     fence(Ordering::Acquire);
@@ -566,7 +573,7 @@ fn receive_once() -> Result<(), ProtocolError> {
     let receiver = receiver_mut();
     let mut clock = NativeClock;
     let mut kernel = NativeKernel::retained();
-    let result = receiver.receive(message.operation, bytes, &mut clock, producer, &mut kernel);
+    let result = receiver.receive(kind.operation(), bytes, &mut clock, producer, &mut kernel);
     if result.is_err() { store(PUBLIC_BUSY, 1); }
     result.map(|_| ())
 }
@@ -597,8 +604,13 @@ pub unsafe extern "C" fn xm1_loading_task(_: *const u32) {
         }
     }
     store(PUBLIC_BUSY, 0);
-    store(0x0091_4830, unsafe { xm1_loading_current_task() });
-    loop { let _ = receive_once(); }
+    #[cfg(loading_startup_publication)]
+    startup_publication::receive_task60();
+    #[cfg(not(loading_startup_publication))]
+    {
+        store(PUBLIC_LOADER_TASK, unsafe { xm1_loading_current_task() });
+        loop { let _ = receive_once(); }
+    }
 }
 
 const _: () = {

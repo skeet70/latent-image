@@ -9,7 +9,7 @@ use std::{collections::{BTreeMap, BTreeSet}, num::{NonZeroU32, NonZeroUsize}, pa
 #[path = "loading_runtime_observer/plain_entry.rs"]
 mod plain_entry;
 
-const USAGE: &str = "fujimod-xm1-loading-runtime [--image5-read-refusal|--plain-first IMAGE6|--startup-order|--startup-quiet-expiry|--startup-traffic-expiry|--startup-refused-notice|--startup-refused-allocation|--startup-refused-submit] --run RUN --update DAT --boot-rom ROM --artifact DIR --output NEW_DIR";
+const USAGE: &str = "fujimod-xm1-loading-runtime [--image5-read-refusal|--plain-first IMAGE6|--startup-order|--startup-quiet-expiry|--startup-traffic-expiry|--startup-refused-notice|--startup-refused-allocation|--startup-refused-submit|--startup-receive-timeout] --run RUN --update DAT --boot-rom ROM --artifact DIR --output NEW_DIR";
 const SOURCE_UPDATE: &str = "43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490";
 const RUN_SHA256: &str = "efa32ff8d2a378ba9e098ac28015faf82856765c866d5db5b97cb1c38342deef";
 const ROM_SHA256: &str = "4ecedfbfc1910bde488d36abe4380621f8845e6afcfc6cf54a49a33ec0abf9be";
@@ -228,7 +228,7 @@ fn role(contract: &Contract) -> Result<Role, String> {
 }
 #[derive(Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
-enum StartupCase { Observe, QuietExpiry, TrafficExpiry, RefusedNotice, RefusedAllocation, RefusedSubmit }
+enum StartupCase { Observe, QuietExpiry, TrafficExpiry, RefusedNotice, RefusedAllocation, RefusedSubmit, ReceiveTimeout }
 
 impl StartupCase {
     fn post_refusal_status(self) -> Option<i32> {
@@ -256,6 +256,7 @@ fn parse_args() -> Result<(BTreeMap<String, PathBuf>, Selection), String> {
             Some("--startup-refused-notice") => Some(Selection::Startup(StartupCase::RefusedNotice)),
             Some("--startup-refused-allocation") => Some(Selection::Startup(StartupCase::RefusedAllocation)),
             Some("--startup-refused-submit") => Some(Selection::Startup(StartupCase::RefusedSubmit)),
+            Some("--startup-receive-timeout") => Some(Selection::Startup(StartupCase::ReceiveTimeout)),
             _ => None,
         };
         if let Some(selected) = selected {
@@ -362,6 +363,8 @@ struct SenderQuery {
 }
 
 const STOCK_POST: u32 = 0x72503c;
+const STOCK_RECEIVE: std::ops::Range<u32> = 0x725318..0x725424;
+const LOADING_QUEUE_OBJECT: u32 = 0x1003c;
 const STOCK_POST_SITES: [(u32, &str); 6] = [
     (0x7250d0, "queue-hook-return"),
     (0x725100, "queue-allocate-call"),
@@ -468,6 +471,7 @@ struct OwnedPostProbe {
     allocation: Guest,
     submission: Guest,
     release: Guest,
+    shared_release: bool,
     descriptor: Option<Guest>,
     output: Option<(u32, Guest)>,
     block: Option<Guest>,
@@ -475,7 +479,7 @@ struct OwnedPostProbe {
 }
 
 impl OwnedPostProbe {
-    fn arm(machine: &mut Machine) -> Result<Self, String> {
+    fn arm(machine: &mut Machine, reader: Option<&Task60Probe>) -> Result<Self, String> {
         let [root] = fixed_words(machine, Guest(0x96bd20))?;
         let [allocation] = fixed_words(machine, Guest(root + 0x170))?;
         let [submission] = fixed_words(machine, Guest(root + 0xac))?;
@@ -484,14 +488,20 @@ impl OwnedPostProbe {
         let [capacity] = fixed_words(machine, Guest(0x40a0fa50 + 4 * 59))?;
         require(capacity == 16, "owned queue60 capacity differs")?;
         let probe = Self { root: Guest(root), hook: Guest(hook), allocation: Guest(allocation), submission: Guest(submission),
-            release: Guest(release), descriptor: None, output: None, block: None, released: false };
-        machine.traces.add_sites(&machine.session, probe.sites().map(|(pc, label)| (pc.0, label.to_owned())).collect())?;
+            release: Guest(release), shared_release: reader.is_some_and(|reader| reader.release == Guest(release)),
+            descriptor: None, output: None, block: None, released: false };
+        machine.traces.add_sites(&machine.session, probe.temporary_sites().map(|(pc, label)| (pc.0, label.to_owned())).collect())?;
         Ok(probe)
     }
 
     fn sites(&self) -> impl Iterator<Item = (Guest, &'static str)> + use<> {
         [self.hook, self.allocation, self.submission, self.release, Guest(STOCK_POST)].into_iter()
             .zip(["owned-queue-hook", "owned-queue-allocate", "owned-queue-submit", "owned-queue-release", "owned-queue-legacy"])
+    }
+
+    fn temporary_sites(&self) -> impl Iterator<Item = (Guest, &'static str)> + use<> {
+        let shared = self.shared_release.then_some(self.release);
+        self.sites().filter(move |(pc, _)| Some(*pc) != shared)
     }
 
     fn observe(&mut self, machine: &Machine, pc: Guest, registers: &Registers, request: NonZeroU32) -> Result<(), String> {
@@ -507,7 +517,7 @@ impl OwnedPostProbe {
             let [observed_header, length, payload] = fixed_words(machine, descriptor)?;
             require(observed_header == header && length == 8 && fixed_words::<2>(machine, Guest(payload))? == [request.get(), 3],
                 "owned queue hook changed the plain descriptor")?;
-            require(self.output.replace((registers.r[0], Guest(registers.r[1]))).is_none() && registers.r[0] == 0x1003c,
+            require(self.output.replace((registers.r[0], Guest(registers.r[1]))).is_none() && registers.r[0] == LOADING_QUEUE_OBJECT,
                 "owned queue did not allocate exactly once for queue60")?;
         } else if pc == self.submission {
             let (object, output) = self.output.ok_or("owned queue submits before allocation")?;
@@ -535,6 +545,76 @@ impl OwnedPostProbe {
     }
 }
 
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum QueueReceiver { Retained, Owned }
+
+#[derive(Serialize)]
+struct PlainReceive {
+    receiver: QueueReceiver,
+    task: TaskContext,
+    block: Guest,
+    request: NonZeroU32,
+    wait_instructions: u64,
+    release_instructions: u64,
+}
+
+struct Task60Probe {
+    root: Guest,
+    receive: Guest,
+    release: Guest,
+    receiver: QueueReceiver,
+    pending: Option<(Guest, u64)>,
+    plain: Option<PlainReceive>,
+}
+
+impl Task60Probe {
+    fn arm(machine: &mut Machine, receiver: QueueReceiver) -> Result<Self, String> {
+        let [root] = fixed_words(machine, Guest(0x96bd20))?;
+        let [receive] = fixed_words(machine, Guest(root + 0xc8))?;
+        let [release] = fixed_words(machine, Guest(root + 0xf8))?;
+        machine.traces.add_sites(&machine.session,
+            [(receive, "task60-queue-wait".into()), (release, "task60-queue-release".into())].into())?;
+        Ok(Self { root: Guest(root), receive: Guest(receive), release: Guest(release), receiver, pending: None, plain: None })
+    }
+
+    fn watches(&self, pc: Guest) -> bool { pc == self.receive || pc == self.release }
+
+    fn observe(&mut self, machine: &Machine, contract: &Contract, pc: Guest, registers: &Registers,
+        task: TaskContext, instructions: u64) -> Result<(), String> {
+        if !self.watches(pc) || registers.r[0] != LOADING_QUEUE_OBJECT {
+            return Ok(());
+        }
+        let [root] = fixed_words(machine, Guest(0x96bd20))?;
+        let return_pc = registers.lr.0 & !0x4000_0000;
+        let owner = match self.receiver {
+            QueueReceiver::Retained => STOCK_RECEIVE,
+            QueueReceiver::Owned => contract.body_start.0..contract.body_start.0 + contract.body_bytes,
+        };
+        require(root == self.root.0 && owner.contains(&return_pc), "Task60 service root or receive owner differs")?;
+        if pc == self.receive {
+            require(registers.r[2] == u32::MAX, "Task60 receive is not an infinite wait")?;
+            self.pending = Some((Guest(registers.r[1]), instructions));
+        } else {
+            let (output, wait_instructions) = self.pending.take().ok_or("Task60 released without receiving")?;
+            let [block] = fixed_words(machine, output)?;
+            require(block != 0 && block % 4 == 0 && block == registers.r[1] && wait_instructions < instructions,
+                "Task60 does not release the block delivered by its wait")?;
+            let [header, bytes] = fixed_words(machine, Guest(block + 4))?;
+            if header as u16 == 0x4c03 {
+                require(self.plain.is_none() && header.to_le_bytes()[3] == 60 && bytes == 8,
+                    "Task60 plain receipt header or lifetime differs")?;
+                let [id, kind] = fixed_words(machine, Guest(block + 12))?;
+                let request = NonZeroU32::new(id).ok_or("Task60 plain receipt has no request ID")?;
+                require(kind == 3, "Task60 plain receipt has the wrong command kind")?;
+                self.plain = Some(PlainReceive { receiver: self.receiver, task, block: Guest(block), request,
+                    wait_instructions, release_instructions: instructions });
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Serialize)]
 struct PlainPost {
     task_query: SenderTaskQuery,
@@ -551,7 +631,8 @@ struct PlainPost {
 }
 
 fn startup_order(machine: &mut Machine, contract: &Contract, update: FileIdentity, output: &Path,
-    case: StartupCase, startup_receive: Option<&Symbol>, sender: Option<StartupSender>) -> Result<(), String> {
+    case: StartupCase, startup_receive: Option<&Symbol>, sender: Option<StartupSender>,
+    worker: (u32, QueueReceiver)) -> Result<(), String> {
     const STARTUP_ORDER_LIMIT: u64 = 70_000_000;
     let sites = [
         (0x73e048, "initcont-entry"), (0x73e0a4, "initcont-receive-call"),
@@ -571,7 +652,8 @@ fn startup_order(machine: &mut Machine, contract: &Contract, update: FileIdentit
         (0xdb889c, "task1-replay-event"), (0xdb88d0, "task1-resume-notification"),
         (0xdb6804, "post-uilib-request"),
     ];
-    let sites = sites.into_iter().chain(sender.as_ref().into_iter().flat_map(StartupSender::sites));
+    let sites = sites.into_iter().chain(sender.as_ref().into_iter().flat_map(StartupSender::sites))
+        .chain(sender.as_ref().map(|_| (worker.0, "task60-queue-entry")));
     machine.traces.bound_full_registers(NonZeroUsize::new(1024).expect("positive trace bound"));
     machine.traces.stop_labels.extend(sites.clone().map(|(_, name)| name.to_owned()));
     let task_capture = if sender.is_some() { TaskCapture::Logical } else { TaskCapture::Off };
@@ -581,6 +663,8 @@ fn startup_order(machine: &mut Machine, contract: &Contract, update: FileIdentit
     let mut query = None;
     let mut stock_post: Option<StockPostProbe> = None;
     let mut owned_post: Option<OwnedPostProbe> = None;
+    let mut worker_probe = None;
+    let mut plain_receive = None;
     let mut plain_post: Option<PlainPost> = None;
     let mut rows = Vec::new();
     let mut injection = None;
@@ -590,6 +674,8 @@ fn startup_order(machine: &mut Machine, contract: &Contract, update: FileIdentit
         require(contract.plain_startup_state.is_some() && startup_receive.is_some(), "startup control needs the linked deadline owner")?;
         require(case.post_refusal_status().is_none() || sender.as_ref().is_some_and(|sender| sender.task_return.is_none()),
             "queue refusal needs the linked Task59 post owner")?;
+        require(case != StartupCase::ReceiveTimeout || matches!(worker.1, QueueReceiver::Owned),
+            "receive control needs the linked Task60 receive owner")?;
         machine.traces.stop_labels.insert("startup-park".into());
         machine.traces.add_sites(&machine.session, [(0x7240c8, "startup-park".into())].into())?;
     }
@@ -600,7 +686,33 @@ fn startup_order(machine: &mut Machine, contract: &Contract, update: FileIdentit
             let registers = registers(machine, hit.core)?;
             let pc = machine.session.board.read_register(hit.core, Register::Pc)?;
             require(hit.address == format!("0x{pc:x}"), "startup observation is not at the live boundary")?;
-            let site = u32::try_from(pc).map_err(|_| "startup observation PC exceeds a word")? & !0x4000_0000;
+            let address = Guest(u32::try_from(pc).map_err(|_| "startup observation PC exceeds a word")?);
+            let site = address.0 & !0x4000_0000;
+            if worker_probe.as_ref().is_some_and(|probe: &Task60Probe| probe.watches(address))
+                && (hit.core != 0 || !matches!(hit.task, Some(TaskContext::Available { task_id, context_depth, .. })
+                    if matches!(task_id.get(), 59 | 60) && context_depth.get() == 0))
+            {
+                continue;
+            }
+            if sender.is_some() && hit.core == 0
+                && let Some(task @ TaskContext::Available { task_id, context_depth, .. }) = hit.task
+                && task_id.get() == 60 && context_depth.get() == 0
+            {
+                if site == worker.0 {
+                    require(worker_probe.is_none(), "Task60 entered twice during startup")?;
+                    worker_probe = Some(Task60Probe::arm(machine, worker.1)?);
+                } else if let Some(probe) = &mut worker_probe {
+                    probe.observe(machine, contract, address, &registers, task, hit.instructions)?;
+                    if case == StartupCase::ReceiveTimeout && address == probe.receive
+                        && registers.r[0] == LOADING_QUEUE_OBJECT && injection.is_none()
+                    {
+                        require(registers.lr.0 % 4 == 0, "Task60 receive does not have an ARM return boundary")?;
+                        machine.session.board.write_register(0, Register::Arm32(arm::Register::R(0)), u64::from((-50i32) as u32))?;
+                        machine.session.board.write_register(0, Register::Pc, u64::from(registers.lr.0))?;
+                        injection = Some(serde_json::json!({"pc": pc, "instructions": hit.instructions, "status": -50, "task":task}));
+                    }
+                }
+            }
             if let (Some(probe), Some(post)) = (&mut stock_post, &plain_post)
                 && hit.core == 0 && registers.sp == probe.sp && STOCK_POST_SITES.iter().any(|&(pc, _)| pc == site)
             {
@@ -655,7 +767,7 @@ fn startup_order(machine: &mut Machine, contract: &Contract, update: FileIdentit
                         require(kind == 3 && envelope[0..2] == [1, request.get()] && envelope[4..6] == [0, 0],
                             "plain queue payload does not name its owned envelope")?;
                         if owned {
-                            owned_post = Some(OwnedPostProbe::arm(machine)?);
+                            owned_post = Some(OwnedPostProbe::arm(machine, worker_probe.as_ref())?);
                         } else {
                             stock_post = Some(StockPostProbe::arm(machine, &registers, header)?);
                         }
@@ -666,7 +778,7 @@ fn startup_order(machine: &mut Machine, contract: &Contract, update: FileIdentit
                     }
                 } else if site == sender.post_return && let Some(post) = plain_post.as_mut().filter(|post| post.status.is_none()) {
                     if let Some(probe) = owned_post.take() {
-                        let sites: Vec<_> = probe.sites().map(|(pc, _)| pc).collect();
+                        let sites: Vec<_> = probe.temporary_sites().map(|(pc, _)| pc).collect();
                         machine.traces.remove_sites(&machine.session, &sites)?;
                         post.owned_queue = Some(probe.finish(case)?);
                     } else {
@@ -680,6 +792,13 @@ fn startup_order(machine: &mut Machine, contract: &Contract, update: FileIdentit
                     post.status = Some(registers.r[0] as i32);
                     post.return_instructions = Some(hit.instructions);
                 }
+            }
+            if plain_post.as_ref().is_some_and(|post| post.status == Some(0))
+                && worker_probe.as_ref().is_some_and(|probe| probe.plain.is_some())
+            {
+                let probe = worker_probe.take().ok_or("Task60 receipt lost its queue probe")?;
+                machine.traces.remove_sites(&machine.session, &[probe.receive, probe.release])?;
+                plain_receive = probe.plain;
             }
             let deferred = if matches!(site, 0xdb8838 | 0xdb8864 | 0xd0c3cc) {
                 Some(words(machine, 0x14e32b0, 2)?)
@@ -738,19 +857,28 @@ fn startup_order(machine: &mut Machine, contract: &Contract, update: FileIdentit
     require(!rows.is_empty(), "startup order has no observed boundaries")?;
     require(case == StartupCase::Observe || injection.is_some(), "startup control did not reach its natural input")?;
     let terminal = contract.plain_startup_state.map(|address| words(machine, address.0, 4)).transpose()?;
+    require(sender.is_none() || worker_probe.is_some() || plain_receive.is_some(), "startup did not enter Task60")?;
     if sender.is_some() {
         let post = plain_post.as_ref().ok_or("startup did not issue the plain request")?;
         if let Some(status) = case.post_refusal_status() {
-            require(post.status == Some(status) && terminal.as_deref() == Some(&[2, 0, 0, 0][..])
+            require(worker_probe.as_ref().is_some_and(|probe| probe.plain.is_none())
+                && post.status == Some(status) && terminal.as_deref() == Some(&[2, 0, 0, 0][..])
                 && rows.iter().all(|row| row["site"] != "task1-resume-entry" && row["site"] != "first-plain-hook" && row["cycle"] == 0),
                 "refused plain post published or reached the deferred replay")?;
         } else {
             require(post.status == Some(0) && terminal.as_ref().is_some_and(|state| state[1] == post.request.get()),
                 "plain post does not bind to the accepted startup request")?;
+            let received = plain_receive.as_ref().ok_or("Task60 never released the accepted plain request")?;
+            let posted_block = post.owned_queue.as_ref().and_then(|attempt| attempt.block)
+                .or_else(|| post.stock_queue.iter().find_map(|step| match step {
+                    StockPostStep::Submit { block, .. } => Some(*block), _ => None,
+                }));
+            require(Some(received.block) == posted_block && received.request == post.request
+                && received.release_instructions > post.post_instructions, "Task60 receipt does not match the Task59 post")?;
         }
     }
     let raw = serde_json::to_vec_pretty(&serde_json::json!({"update": update, "case": case, "injection": injection,
-        "terminal": terminal, "rows": rows, "plain_post": plain_post}))
+        "terminal": terminal, "rows": rows, "plain_post": plain_post, "plain_receive": plain_receive}))
         .map_err(|error| error.to_string())?;
     write(&output.join("startup-order.json"), &raw)
 }
@@ -820,12 +948,17 @@ fn drive() -> Result<(), String> {
     session.board.set_execution_policy(document.execution_policy.into())?;
     let mut machine = Machine::new(document, session)?;
     require(machine.instructions() == 0, "runtime observer did not start from reset")?;
+    let task_entry = required(&symbols, "xm1_loading_task")?.address;
     if let Selection::Startup(case) = selection {
         let receive = contract.plain_startup_state.map(|_| required(&symbols, "xm1_loading_startup_plain_receive")).transpose()?;
         let sender = contract.plain_startup_state.map(|_| StartupSender::bind(&contract, &symbols, &body_bytes)).transpose()?;
-        return startup_order(&mut machine, &contract, update_id, &output, case, receive, sender);
+        let receiver = if symbols.iter().any(|(name, _)| name == "xm1_loading_take_task60") {
+            QueueReceiver::Owned
+        } else {
+            QueueReceiver::Retained
+        };
+        return startup_order(&mut machine, &contract, update_id, &output, case, receive, sender, (task_entry, receiver));
     }
-    let task_entry = required(&symbols, "xm1_loading_task")?.address;
     if let Some(source) = plain {
         require(role == Role::FujiModSuccess, "plain first entry requires the normal FujiMod policy")?;
         let reporter = required(&symbols, "xm1_loading_report_plain_prefix")?;
