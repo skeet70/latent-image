@@ -1,7 +1,7 @@
 use fujimod_emulator::board::bus::TransactionBatch;
 use fujimod_emulator::board::observation::{MemoryWatch, ViewPolicy, WatchKinds, WatchRange};
 use fujimod_emulator_cpu::{Register, arm};
-use fujimod_xm1::{bridge::{read, write}, machine::Machine, provenance::Guest, run::{self, RunDocument, ValidatedUpdate}};
+use fujimod_xm1::{bridge::{read, write}, machine::Machine, provenance::Guest, run::{self, RunDocument, ValidatedUpdate}, trace::{TaskCapture, TaskContext}};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::{collections::{BTreeMap, BTreeSet}, num::{NonZeroU32, NonZeroUsize}, path::{Path, PathBuf}, process::ExitCode};
@@ -122,6 +122,12 @@ fn memory(machine: &Machine, address: u32, bytes: usize) -> Result<Vec<u8>, Stri
 fn words(machine: &Machine, address: u32, count: usize) -> Result<Vec<u32>, String> {
     let bytes = memory(machine, address, count.checked_mul(4).ok_or("word extent overflow")?)?;
     Ok(bytes.chunks_exact(4).map(|word| u32::from_le_bytes(word.try_into().expect("word chunk"))).collect())
+}
+
+fn fixed_words<const N: usize>(machine: &Machine, address: Guest) -> Result<[u32; N], String> {
+    let mut bytes = [[0; 4]; N];
+    machine.session.board.read_memory(0, u64::from(address.0), bytes.as_flattened_mut())?;
+    Ok(bytes.map(u32::from_le_bytes))
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -258,8 +264,70 @@ fn parse_args() -> Result<(BTreeMap<String, PathBuf>, Selection), String> {
 }
 fn take(values: &mut BTreeMap<String, PathBuf>, key: &str) -> Result<PathBuf, String> { values.remove(key).ok_or_else(|| USAGE.into()) }
 
+struct StartupSender {
+    task_return: u32,
+    post_call: u32,
+    post_return: u32,
+    plain_envelope: u32,
+}
+
+impl StartupSender {
+    fn bind(contract: &Contract, symbols: &[(String, Symbol)], body: &[u8]) -> Result<Self, String> {
+        let mut senders = symbols.iter().filter(|(name, symbol)| matches!(symbol.kind, 't' | 'T')
+            && name.contains("xm1_executable_loading") && name.contains("6Sender4send")
+            && name.contains("11NativeClock") && name.contains("12NativeKernel"));
+        let (Some((_, sender)), None) = (senders.next(), senders.next())
+            else { return Err("startup has no unique linked native sender".into()); };
+        let offset = sender.address.checked_sub(contract.body_start.0).ok_or("sender precedes bank body")? as usize;
+        let end = offset.checked_add(sender.bytes as usize).ok_or("sender extent overflow")?;
+        let code = body.get(offset..end).ok_or("sender leaves bank body")?;
+        let call = |target| {
+            let mut calls = code.chunks_exact(4).enumerate().filter_map(|(offset, bytes)| {
+                let word = u32::from_le_bytes(bytes.try_into().expect("instruction word"));
+                let pc = sender.address + (offset as u32) * 4;
+                let displacement = (((word << 8) as i32) >> 6) as u32;
+                (word >> 24 == 0xeb && pc.wrapping_add(8).wrapping_add(displacement) == target).then_some(pc)
+            });
+            match (calls.next(), calls.next()) {
+                (Some(pc), None) => Ok(pc),
+                _ => Err("startup sender call target is missing or ambiguous"),
+            }
+        };
+        let task_return = call(0x723cb8)? + 4;
+        let post_call = call(0x72503c)?;
+        require(task_return < post_call, "startup task query does not precede the post")?;
+        let envelopes = required(symbols, "XM1_LOADING_ENVELOPES")?;
+        require(envelopes.bytes == 9 * 24 && envelopes.address >= contract.bss[0].0
+            && envelopes.address.checked_add(envelopes.bytes).is_some_and(|end| end <= contract.bss[1].0),
+            "startup envelopes leave owned BSS")?;
+        Ok(Self { task_return, post_call, post_return: post_call + 4, plain_envelope: envelopes.address + 3 * 24 })
+    }
+
+    fn sites(&self) -> [(u32, &'static str); 3] {
+        [(self.task_return, "sender-task-return"), (self.post_call, "sender-post-call"), (self.post_return, "sender-post-return")]
+    }
+}
+
+struct SenderQuery {
+    instructions: u64,
+    value: u32,
+    sp: Guest,
+}
+
+#[derive(Serialize)]
+struct PlainPost {
+    query_instructions: u64,
+    post_instructions: u64,
+    return_instructions: Option<u64>,
+    task: TaskContext,
+    sender: u8,
+    request: NonZeroU32,
+    envelope: [u32; 6],
+    status: Option<i32>,
+}
+
 fn startup_order(machine: &mut Machine, contract: &Contract, update: FileIdentity, output: &Path,
-    case: StartupCase, startup_receive: Option<&Symbol>) -> Result<(), String> {
+    case: StartupCase, startup_receive: Option<&Symbol>, sender: Option<StartupSender>) -> Result<(), String> {
     const STARTUP_ORDER_LIMIT: u64 = 70_000_000;
     let sites = [
         (0x73e048, "initcont-entry"), (0x73e0a4, "initcont-receive-call"),
@@ -279,11 +347,15 @@ fn startup_order(machine: &mut Machine, contract: &Contract, update: FileIdentit
         (0xdb889c, "task1-replay-event"), (0xdb88d0, "task1-resume-notification"),
         (0xdb6804, "post-uilib-request"),
     ];
+    let sites = sites.into_iter().chain(sender.as_ref().into_iter().flat_map(StartupSender::sites));
     machine.traces.bound_full_registers(NonZeroUsize::new(1024).expect("positive trace bound"));
-    machine.traces.stop_labels.extend(sites.iter().map(|(_, name)| (*name).to_owned()));
-    machine.traces.arm(&machine.session, sites.into_iter().flat_map(|(pc, name)| {
+    machine.traces.stop_labels.extend(sites.clone().map(|(_, name)| name.to_owned()));
+    let task_capture = if sender.is_some() { TaskCapture::Logical } else { TaskCapture::Off };
+    machine.traces.arm_with_task_capture(&machine.session, sites.flat_map(|(pc, name)| {
         [pc, pc | 0x4000_0000].map(|address| (address, name.to_owned()))
-    }).collect())?;
+    }).collect(), task_capture)?;
+    let mut query = None;
+    let mut plain_post: Option<PlainPost> = None;
     let mut rows = Vec::new();
     let mut injection = None;
     let mut after_image5 = false;
@@ -300,7 +372,36 @@ fn startup_order(machine: &mut Machine, contract: &Contract, update: FileIdentit
             let registers = registers(machine, hit.core)?;
             let pc = machine.session.board.read_register(hit.core, Register::Pc)?;
             require(hit.address == format!("0x{pc:x}"), "startup observation is not at the live boundary")?;
-            let site = pc & !0x4000_0000;
+            let site = u32::try_from(pc).map_err(|_| "startup observation PC exceeds a word")? & !0x4000_0000;
+            if let Some(sender) = &sender {
+                if site == sender.task_return {
+                    query = Some(SenderQuery { instructions: hit.instructions, value: registers.r[0], sp: registers.sp });
+                } else if site == sender.post_call {
+                    let query = query.take().ok_or("sender post did not follow a task query")?;
+                    let [header, length, payload_address] = fixed_words(machine, Guest(registers.r[1]))?;
+                    let [low, high, sender_byte, destination] = header.to_le_bytes();
+                    if u16::from_le_bytes([low, high]) == 0x4c03 {
+                        let task = hit.task.ok_or("plain post lacks logical task identity")?;
+                        let TaskContext::Available { task_id, context_depth, .. } = task
+                            else { return Err("plain post has no current task".into()); };
+                        require(plain_post.is_none() && hit.core == 0 && context_depth.get() == 0 && task_id.get() == 59
+                            && query.value == u32::from(sender_byte) && sender_byte == 59
+                            && query.sp == registers.sp && query.instructions < hit.instructions,
+                            "plain sender does not match the observed Task59 query")?;
+                        require(registers.r[0] == 60 && destination == 60 && length == 8, "plain queue header differs")?;
+                        let [request, kind] = fixed_words(machine, Guest(payload_address))?;
+                        let request = NonZeroU32::new(request).ok_or("plain post has no request ID")?;
+                        let envelope = fixed_words(machine, Guest(sender.plain_envelope))?;
+                        require(kind == 3 && envelope[0..2] == [1, request.get()] && envelope[4..6] == [0, 0],
+                            "plain queue payload does not name its owned envelope")?;
+                        plain_post = Some(PlainPost { query_instructions: query.instructions, post_instructions: hit.instructions,
+                            return_instructions: None, task, sender: sender_byte, request, envelope, status: None });
+                    }
+                } else if site == sender.post_return && let Some(post) = plain_post.as_mut().filter(|post| post.status.is_none()) {
+                    post.status = Some(registers.r[0] as i32);
+                    post.return_instructions = Some(hit.instructions);
+                }
+            }
             let deferred = if matches!(site, 0xdb8838 | 0xdb8864 | 0xd0c3cc) {
                 Some(words(machine, 0x14e32b0, 2)?)
             } else { None };
@@ -358,8 +459,13 @@ fn startup_order(machine: &mut Machine, contract: &Contract, update: FileIdentit
     require(!rows.is_empty(), "startup order has no observed boundaries")?;
     require(case == StartupCase::Observe || injection.is_some(), "startup control did not reach its natural input")?;
     let terminal = contract.plain_startup_state.map(|address| words(machine, address.0, 4)).transpose()?;
+    if sender.is_some() {
+        let post = plain_post.as_ref().ok_or("startup did not issue the plain request")?;
+        require(post.status == Some(0) && terminal.as_ref().is_some_and(|state| state[1] == post.request.get()),
+            "plain post does not bind to the accepted startup request")?;
+    }
     let raw = serde_json::to_vec_pretty(&serde_json::json!({"update": update, "case": case, "injection": injection,
-        "terminal": terminal, "rows": rows}))
+        "terminal": terminal, "rows": rows, "plain_post": plain_post}))
         .map_err(|error| error.to_string())?;
     write(&output.join("startup-order.json"), &raw)
 }
@@ -431,7 +537,8 @@ fn drive() -> Result<(), String> {
     require(machine.instructions() == 0, "runtime observer did not start from reset")?;
     if let Selection::Startup(case) = selection {
         let receive = contract.plain_startup_state.map(|_| required(&symbols, "xm1_loading_startup_plain_receive")).transpose()?;
-        return startup_order(&mut machine, &contract, update_id, &output, case, receive);
+        let sender = contract.plain_startup_state.map(|_| StartupSender::bind(&contract, &symbols, &body_bytes)).transpose()?;
+        return startup_order(&mut machine, &contract, update_id, &output, case, receive, sender);
     }
     let task_entry = required(&symbols, "xm1_loading_task")?.address;
     if let Some(source) = plain {
