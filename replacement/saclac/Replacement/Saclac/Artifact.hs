@@ -10,6 +10,7 @@ module Replacement.Saclac.Artifact
   , Entry (..)
   , entries
   , loadingEntries
+  , startupPlainPublications
   , heapEntries
   , issuerGuards
   , lockGuards
@@ -128,6 +129,24 @@ loadingEntries =
   , (0x73aca4, "xm1_loading_legacy_cancel")
   , (0x73bd1c, "xm1_loading_overlay_receive")
   ]
+
+startupPlainCalls :: [(String, Word32, Word32)]
+startupPlainCalls =
+  [ ("xm1_loading_startup_plain_issue", 0x73cd44, 0xebfff7d2)
+  , ("xm1_loading_startup_plain_receive", 0x73e0a4, 0xebff9c9b)
+  , ("xm1_loading_startup_plain_resume", 0xd0c3c8, 0xeb02b11a)
+  ]
+
+startupPlainPublications :: [F.Symbol] -> Either String [Fixed.Publication]
+startupPlainPublications symbols = case [(name, F.lookupSymbol symbols name, site, old) | (name, site, old) <- startupPlainCalls] of
+  bindings | all (\(_, result, _, _) -> either (const True) (const False) result) bindings -> Right []
+  bindings -> forM bindings $ \(name, result, site, old) -> do
+    target <- F.symbolAddress <$> result
+    let delta = toInteger target - toInteger site - 8
+    unless (target `mod` 4 == 0 && extentContains fixedExtent target && delta >= -0x2000000 && delta < 0x2000000)
+      (Left ("startup publication target leaves the fixed body: " ++ name))
+    let branch = 0xeb000000 .|. (fromInteger (delta `div` 4) .&. 0xffffff)
+    Fixed.publication site old branch
 
 -- | `runtime_extend_heap_break`, whose stock ceiling is image 5 (`heap_break.rs`).
 heapEntries :: [(Word32, String)]
@@ -254,6 +273,7 @@ loadingRetained =
   , Retained "xm1_loading_register_completion" 0x6c1444
   , Retained "xm1_loading_release_task" 0x73b378
   , Retained "xm1_loading_sleep" 0x7240c8
+  , Retained "xm1_loading_retained_resume" 0xdb8838
   , Retained "xm1_loading_auxiliary" 0x6aa838
   , Retained "xm1_lower_read_clean_invalidate" 0x42634
   , Retained "xm1_lower_read_clock_mask" 0x42560
@@ -763,6 +783,7 @@ bankStackEntries union admitted = do
   pure $
     [(entryBody entry, owned) | entry <- entries]
     ++ [(name, owned) | (_, name) <- decoderEntries ++ loadingEntries]
+    ++ [(name, unitStackBudget) | (name, _, _) <- startupPlainCalls, Right _ <- [F.lookupSymbol symbols name]]
     ++ [ (Agg.carrierEntrySymbol entry, owned)
        | entry <- Agg.carrierEntriesA union ++ Agg.carrierEntriesB union, Agg.carrierEntryBody entry == Agg.BankBody ]
     ++ [("xm1_saclac_create_task", fromIntegral constructorOwnedStackBudget), ("xm1_loading_task", fromIntegral loadingTaskStackBytes)]
@@ -1091,7 +1112,10 @@ stageSaclac tools scratch dat image5 image4 elf bin symbolsBytes disasm sections
         | otherwise = Nothing
       symbol name = F.symbolAddress <$> F.lookupSymbol (admittedSymbols admitted) name
   renderUnitPublications <- either H.failH pure (Unit.unitPublications stockWord symbol)
-  let publications = image5Publications ++ image4Publications ++ unitPublications ++ scanoutPublications ++ renderUnitPublications
+  startupPublications <- either H.failH pure (startupPlainPublications (admittedSymbols admitted))
+  forM_ startupPublications $ \(Fixed.Publication _ address old _) ->
+    H.ensure (stockWord address == Just old) "plain startup caller preimage differs"
+  let publications = image5Publications ++ image4Publications ++ unitPublications ++ scanoutPublications ++ renderUnitPublications ++ startupPublications
       addresses = [address | Fixed.Publication _ address _ _ <- publications]
   H.ensure (S.size (S.fromList addresses) == length addresses) "two publications name one word"
   scratchDirectory <- Tools.validateScratchDirectory scratch

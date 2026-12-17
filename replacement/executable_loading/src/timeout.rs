@@ -19,6 +19,9 @@ mod timer_contract;
 
 const NOMINAL_TICK_MILLISECONDS: u32 = 10;
 
+#[cfg(loading_startup_publication)]
+pub(super) const POLL_KERNEL_UNITS: u32 = timer_contract::KERNEL_UNITS_PER_TICK as u32;
+
 /// Loader clock counts per millisecond under the timer contract.
 pub const COUNTS_PER_MILLISECOND: u64 = (timer_contract::RELOAD / NOMINAL_TICK_MILLISECONDS) as u64;
 

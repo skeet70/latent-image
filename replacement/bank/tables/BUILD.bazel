@@ -25,23 +25,22 @@ genrule(
     visibility = ["//visibility:public"],
 )
 
-# The fixed bank's tables: the stock menu tables alone, with no installed package.
-genrule(
-    name = "menu-tree-stock-rs",
-    srcs = ["@bank_image_inputs//:menu-tables.json"],
-    outs = [
-        "stock/menu-labels.rs",
-        "stock/menu-records.rs",
-        "stock/menu-tree.rs",
-    ],
-    cmd = "$(location //replacement/modal_runtime:menu-engine-tree)" +
-          " --tables $(location @bank_image_inputs//:menu-tables.json)" +
-          " --tree-out $(location stock/menu-tree.rs)" +
-          " --records-out $(location stock/menu-records.rs)" +
-          " --labels-out $(location stock/menu-labels.rs)",
-    tools = ["//replacement/modal_runtime:menu-engine-tree"],
-    visibility = ["//visibility:public"],
-)
+[
+    genrule(
+        name = "menu-tree-" + folder + "-rs",
+        srcs = ["@bank_image_inputs//:menu-tables.json"],
+        outs = [folder + "/menu-" + kind + ".rs" for kind in ["labels", "records", "tree"]],
+        cmd = "$(location //replacement/modal_runtime:menu-engine-tree)" +
+              " --tables $(location @bank_image_inputs//:menu-tables.json)" +
+              " --tree-out $(location " + folder + "/menu-tree.rs)" +
+              " --records-out $(location " + folder + "/menu-records.rs)" +
+              " --labels-out $(location " + folder + "/menu-labels.rs)" +
+              options,
+        tools = ["//replacement/modal_runtime:menu-engine-tree"],
+        visibility = ["//visibility:public"],
+    )
+    for folder, options in [("stock", ""), ("stock-shared", " --share-rows")]
+]
 
 genrule(
     name = "menu-value-rs",

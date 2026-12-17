@@ -3,7 +3,7 @@
 # Root bank (saclac-image and its retention control) staged with the platform
 # loaders it calls and observed from reset.
 # Run from the worktree root under run-output exec:
-#   loading-runtime-runs.sh [--image5-read-refusal|--success-only|--plain-first-consumer|--startup-order] DAT IMAGE4 IMAGE5 BOOT_ROM STOCK_LOADER_A STOCK_LOADER_B STOCK_IMAGE6
+#   loading-runtime-runs.sh [--image5-read-refusal|--success-only|--plain-first-consumer|--startup-order|--startup-publication] DAT IMAGE4 IMAGE5 BOOT_ROM STOCK_LOADER_A STOCK_LOADER_B STOCK_IMAGE6
 set -euo pipefail
 : "${XM1_RUN_WORK:?}" "${XM1_RUN_RESULT:?}"
 observer_args=()
@@ -13,8 +13,9 @@ case ${1:-} in
   --success-only) selection=success; shift ;;
   --plain-first-consumer) selection=plain; shift ;;
   --startup-order) selection=startup-order; observer_args=("$1"); shift ;;
+  --startup-publication) selection=startup-publication; observer_args=(--startup-order); shift ;;
 esac
-[ "$#" -eq 7 ] || { echo "usage: loading-runtime-runs.sh [--image5-read-refusal|--success-only|--plain-first-consumer|--startup-order] DAT IMAGE4 IMAGE5 BOOT_ROM STOCK_LOADER_A STOCK_LOADER_B STOCK_IMAGE6" >&2; exit 2; }
+[ "$#" -eq 7 ] || { echo "usage: loading-runtime-runs.sh [--image5-read-refusal|--success-only|--plain-first-consumer|--startup-order|--startup-publication] DAT IMAGE4 IMAGE5 BOOT_ROM STOCK_LOADER_A STOCK_LOADER_B STOCK_IMAGE6" >&2; exit 2; }
 DAT=$1 ID4=$2 ID5=$3 ROM=$(realpath "$4") STOCK_LOADER_A=$5 STOCK_LOADER_B=$6 ID6=$7
 RUN=emulation/fujimod-xm1/data/xm1-150.json
 B=bazel-bin
@@ -80,7 +81,9 @@ observe() {
 }
 
 # Success links the Root startup caller policy (30000 ms); retention links its explicit 22 ms test input.
-stage fujimod "" fujimod-3d90035d 30000
+suffix=
+if [[ $selection == startup-publication ]]; then suffix=-startup-publication; fi
+stage fujimod "$suffix" fujimod-3d90035d 30000
 if [[ $selection == all ]]; then
   stage retention -retention-control synthetic-retention-control 22
 fi

@@ -56,19 +56,22 @@ _POWER_SERVICES_SEARCH = [
 
 # The Root bank already links application_nand inside power services; this
 # variant uses that single NAND owner instead of a second copy.
-xm1_rust_rlib(
-    name = "arm-root",
-    src = "src/lib.rs",
-    crate_name = "xm1_executable_loading",
-    out = "arm-root/libxm1_executable_loading.rlib",
-    data = _CORE + ["src/native.rs", "src/producer.rs"],
-    rustc_flags = ["--cfg", "loading_nand_in_power_services"],
-    rlib_deps = {
-        "xm1_image5_decoder": "//replacement/image5_load:decoder-arm",
-        "xm1_power_services": "//replacement/power_lifecycle:services-arm-fixed-bank",
-    },
-    rlib_search_deps = _POWER_SERVICES_SEARCH,
-)
+[
+    xm1_rust_rlib(
+        name = "arm-root" + suffix,
+        src = "src/lib.rs",
+        crate_name = "xm1_executable_loading",
+        out = "arm-root" + suffix + "/libxm1_executable_loading.rlib",
+        data = _CORE + ["src/native.rs", "src/producer.rs"] + (["src/startup_publication.rs"] if suffix else []),
+        rustc_flags = ["--cfg", "loading_nand_in_power_services"] + (["--cfg", "loading_startup_publication"] if suffix else []),
+        rlib_deps = {
+            "xm1_image5_decoder": "//replacement/image5_load:decoder-arm",
+            "xm1_power_services": "//replacement/power_lifecycle:services-arm-fixed-bank",
+        },
+        rlib_search_deps = _POWER_SERVICES_SEARCH,
+    )
+    for suffix in ["", "-startup"]
+]
 
 # Compositions link exactly one configuration. The stock-wrapper timeout is the
 # Root startup caller policy (`timeout::STARTUP_CLASS_HANG_BOUND`) except in the
@@ -78,6 +81,7 @@ xm1_rust_rlib(
 _OWNERS = {
     "native": (":arm", ["//replacement/application_nand:arm"]),
     "root": (":arm-root", ["//replacement/power_lifecycle:services-arm-fixed-bank"] + _POWER_SERVICES_SEARCH),
+    "root-startup": (":arm-root-startup", ["//replacement/power_lifecycle:services-arm-fixed-bank"] + _POWER_SERVICES_SEARCH),
 }
 
 [
@@ -90,10 +94,11 @@ _OWNERS = {
         rlib_search_deps = _OWNERS[composition][1] + ["//replacement/image5_load:decoder-arm"],
         rustc_flags = ["--cfg", "loading_qualification_" + variant],
         env = {"XM1_LOADING_TEST_TIMEOUT_MS": test_timeout} if test_timeout else {},
-        testonly = (variant, composition) != ("fujimod", "root"),
+        testonly = variant != "fujimod",
     )
     for variant, composition, test_timeout in [
         ("fujimod", "root", None),
+        ("fujimod", "root-startup", None),
         ("retention", "root", "22"),
         ("external", "native", None),
         ("retention", "native", "2"),
@@ -199,6 +204,7 @@ haskell_binary(
         "//host:update-container",
         "//replacement/display_scanout:display-scanout-artifact",
         "//replacement/fixed_image:contract",
+        "//replacement/saclac:saclac-artifact",
     ],
 )
 

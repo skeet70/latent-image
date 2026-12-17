@@ -67,6 +67,12 @@ static XM1_LOADING_PLAIN_NOTICE: NoticeResult = NoticeResult { bytes: AtomicU32:
 #[no_mangle]
 static XM1_LOADING_PLAIN_FINAL_OFFER: AtomicU32 = AtomicU32::new(0);
 
+#[cfg(loading_startup_publication)]
+pub(super) fn final_notice_status() -> Option<i32> {
+    (XM1_LOADING_PLAIN_NOTICE.bytes.load(Ordering::Acquire) == PLAIN_FLASH_BYTES)
+        .then(|| XM1_LOADING_PLAIN_NOTICE.status.load(Ordering::Relaxed))
+}
+
 pub(super) unsafe fn ready_extent_mask() -> u32 {
     unsafe {
         let entries = (*xm1_loading_extents()).entries;

@@ -365,6 +365,10 @@ pub unsafe extern "C" fn xm1_loading_legacy_request(kind: u32, callback: u32, ar
     unsafe { xm1_loading_request(kind, deadline.instant().count(), callback, argument) }
 }
 
+#[cfg(loading_startup_publication)]
+#[path = "startup_publication.rs"]
+mod startup_publication;
+
 #[no_mangle]
 pub unsafe extern "C" fn xm1_loading_legacy_cancel(kind: u32) -> i32 {
     if !ready() { return -1; }

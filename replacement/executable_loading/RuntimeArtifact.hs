@@ -22,6 +22,7 @@ import Replacement.ExecutableLoading.Image4Classes
 import Replacement.FixedImage.Layout
 import Replacement.FixedImage.Record
 import qualified Replacement.DisplayScanout.Artifact as Scanout
+import qualified Replacement.Saclac.Artifact as Saclac
 import System.Environment (getArgs, getEnv)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
@@ -133,7 +134,11 @@ main = do
       scanout <- either (H.failH . show) pure (Scanout.canonicalPublications image scanoutSymbols)
       renderUnit <- either H.failH pure (renderUnitRows elf rowsBytes)
       heapBreak <- either H.failH pure (heapBreakRows elf image4Rows)
-      classes <- either H.failH pure (classifyImage4 (Expected veneers [Publication Image4 address old new | Scanout.Publication address old new <- scanout] renderUnit heapBreak) image4Rows)
+      startup <- either H.failH pure (Saclac.startupPlainPublications symbols)
+      let startup4 = [row | row@(Publication Image4 _ _ _) <- startup]
+          startup5 = [row | row@(Publication Image5 _ _ _) <- startup]
+      forM_ startup $ \row -> H.ensure (row `elem` rows) "startup call binding is absent from the publication list"
+      classes <- either H.failH pure (classifyImage4 (Expected (veneers ++ startup4) [Publication Image4 address old new | Scanout.Publication address old new <- scanout] renderUnit heapBreak) image4Rows)
       expected <- either (H.failH . show) pure (applyPublications Image4 (LoadAddress 0x61c400) (reservationPublications ++ rows) image)
       candidate <- H.readRegular (64 * 1024 * 1024) candidatePath
       parsed <- either H.failH pure (U.parseContainer candidate)
@@ -162,6 +167,8 @@ main = do
         H.ensure (actual == expected) "candidate image4 differs from canonical source plus exact publications"
         actual5 <- decode "image5" (fromIntegral image5Bytes) record5
         H.ensure (B.length actual5 == fromIntegral image5Bytes) "candidate image5 decode returned a different extent"
+        forM_ startup5 $ \(Publication _ site _ branchWord) ->
+          H.ensure (U.word32At actual5 (fromIntegral (site - 0xbf1a00)) == branchWord) "candidate image5 startup replay call differs"
         pure (identity actual5)
       let postStart = toInteger (U.segFlash image5) + toInteger U.recordHeaderBytes + toInteger (B.length (U.recStream (U.partRecord5 parts)))
           offset = toInteger recordFlash - postStart
@@ -181,6 +188,12 @@ main = do
         H.ensure (address >= bssStart && address <= bssEnd && bssEnd - address >= size && F.symbolSize value == size)
           ("plain publication receipt leaves fixed BSS: " ++ name)
         pure (field .= address)
+      startupState <- if null startup then pure Nothing else do
+        value <- symbol symbols "XM1_LOADING_STARTUP_PLAIN"
+        let address = F.symbolAddress value
+        H.ensure (address >= bssStart && address <= bssEnd && bssEnd - address >= 16 && F.symbolSize value == 16)
+          "plain startup state leaves fixed BSS"
+        pure (Just address)
       symbolBytes <- H.readRegular (64 * 1024 * 1024) symbolsPath
       B.writeFile output (encodeCanonical (object
         [ "schema" .= (3 :: Int)
@@ -198,6 +211,7 @@ main = do
         , "bss" .= [bssStart, bssEnd]
         , "entries" .= exports
         , "plain_receipt" .= object receipts
+        , "plain_startup_state" .= startupState
         , "publications" .= rowsValue (reservationPublications ++ rows)
         , "render_unit_publications" .= rowsValue (classRenderUnit classes)
         , "heap_break_publications" .= rowsValue (classHeapBreak classes)

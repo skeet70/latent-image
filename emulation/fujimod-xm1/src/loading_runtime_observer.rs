@@ -9,7 +9,7 @@ use std::{collections::{BTreeMap, BTreeSet}, num::{NonZeroU32, NonZeroUsize}, pa
 #[path = "loading_runtime_observer/plain_entry.rs"]
 mod plain_entry;
 
-const USAGE: &str = "fujimod-xm1-loading-runtime [--image5-read-refusal|--plain-first IMAGE6|--startup-order] --run RUN --update DAT --boot-rom ROM --artifact DIR --output NEW_DIR";
+const USAGE: &str = "fujimod-xm1-loading-runtime [--image5-read-refusal|--plain-first IMAGE6|--startup-order|--startup-quiet-expiry|--startup-traffic-expiry|--startup-refused-notice] --run RUN --update DAT --boot-rom ROM --artifact DIR --output NEW_DIR";
 const SOURCE_UPDATE: &str = "43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490";
 const RUN_SHA256: &str = "efa32ff8d2a378ba9e098ac28015faf82856765c866d5db5b97cb1c38342deef";
 const ROM_SHA256: &str = "4ecedfbfc1910bde488d36abe4380621f8845e6afcfc6cf54a49a33ec0abf9be";
@@ -57,6 +57,7 @@ struct Contract {
     body_sha256: Digest, symbols_sha256: Digest, body_bytes: u32, body_start: Guest, bss: [Guest; 2],
     entries: Vec<Export>, publications: Vec<Publication>, deadline_policy: DeadlinePolicy,
     plain_receipt: PlainReceipt,
+    plain_startup_state: Option<Guest>,
     drain_scope: String,
 }
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
@@ -219,19 +220,26 @@ fn role(contract: &Contract) -> Result<Role, String> {
         _ => Err("runtime qualification policy scope differs".into()),
     }
 }
+#[derive(Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+enum StartupCase { Observe, QuietExpiry, TrafficExpiry, RefusedNotice }
+
 #[derive(Clone, Copy)]
-enum Selection { LinkedPolicy, Image5ReadRefusal, StartupOrder }
+enum Selection { LinkedPolicy, Image5ReadRefusal, Startup(StartupCase) }
 
 fn parse_args() -> Result<(BTreeMap<String, PathBuf>, Selection), String> {
     let mut args = std::env::args_os().skip(1);
     let mut values = BTreeMap::new();
     let mut selection = Selection::LinkedPolicy;
     while let Some(flag) = args.next() {
-        let selected = if flag == "--image5-read-refusal" {
-            Some(Selection::Image5ReadRefusal)
-        } else if flag == "--startup-order" {
-            Some(Selection::StartupOrder)
-        } else { None };
+        let selected = match flag.to_str() {
+            Some("--image5-read-refusal") => Some(Selection::Image5ReadRefusal),
+            Some("--startup-order") => Some(Selection::Startup(StartupCase::Observe)),
+            Some("--startup-quiet-expiry") => Some(Selection::Startup(StartupCase::QuietExpiry)),
+            Some("--startup-traffic-expiry") => Some(Selection::Startup(StartupCase::TrafficExpiry)),
+            Some("--startup-refused-notice") => Some(Selection::Startup(StartupCase::RefusedNotice)),
+            _ => None,
+        };
         if let Some(selected) = selected {
             require(matches!(selection, Selection::LinkedPolicy), USAGE)?;
             selection = selected;
@@ -250,7 +258,8 @@ fn parse_args() -> Result<(BTreeMap<String, PathBuf>, Selection), String> {
 }
 fn take(values: &mut BTreeMap<String, PathBuf>, key: &str) -> Result<PathBuf, String> { values.remove(key).ok_or_else(|| USAGE.into()) }
 
-fn startup_order(machine: &mut Machine, receipt: &PlainReceipt, update: FileIdentity, output: &Path) -> Result<(), String> {
+fn startup_order(machine: &mut Machine, contract: &Contract, update: FileIdentity, output: &Path,
+    case: StartupCase, startup_receive: Option<&Symbol>) -> Result<(), String> {
     const STARTUP_ORDER_LIMIT: u64 = 70_000_000;
     let sites = [
         (0x73e048, "initcont-entry"), (0x73e0a4, "initcont-receive-call"),
@@ -276,6 +285,14 @@ fn startup_order(machine: &mut Machine, receipt: &PlainReceipt, update: FileIden
         [pc, pc | 0x4000_0000].map(|address| (address, name.to_owned()))
     }).collect())?;
     let mut rows = Vec::new();
+    let mut injection = None;
+    let mut after_image5 = false;
+    let mut receive_stack = None;
+    if case != StartupCase::Observe {
+        require(contract.plain_startup_state.is_some() && startup_receive.is_some(), "startup control needs the linked deadline owner")?;
+        machine.traces.stop_labels.insert("startup-park".into());
+        machine.traces.add_sites(&machine.session, [(0x7240c8, "startup-park".into())].into())?;
+    }
     while machine.instructions() < STARTUP_ORDER_LIMIT {
         machine.run(STARTUP_ORDER_LIMIT - machine.instructions());
         machine.require_running()?;
@@ -283,20 +300,66 @@ fn startup_order(machine: &mut Machine, receipt: &PlainReceipt, update: FileIden
             let registers = registers(machine, hit.core)?;
             let pc = machine.session.board.read_register(hit.core, Register::Pc)?;
             require(hit.address == format!("0x{pc:x}"), "startup observation is not at the live boundary")?;
-            let deferred = if matches!(pc & !0x4000_0000, 0xdb8838 | 0xdb8864 | 0xd0c3cc) {
+            let site = pc & !0x4000_0000;
+            let deferred = if matches!(site, 0xdb8838 | 0xdb8864 | 0xd0c3cc) {
                 Some(words(machine, 0x14e32b0, 2)?)
             } else { None };
+            let startup = contract.plain_startup_state.map(|address| words(machine, address.0, 4)).transpose()?;
+            let notice = words(machine, contract.plain_receipt.notice.0, 2)?;
+            let cycle = words(machine, contract.plain_receipt.final_cycle.0, 1)?[0];
+            if site == 0xd986ac { after_image5 = true; }
+            if case != StartupCase::Observe && injection.is_none() && hit.core == 0
+                && let Some(state) = &startup
+                && state[0] == 0 && state[1] != 0
+            {
+                if site == 0x73e0a4 && receive_stack.is_none() {
+                    receive_stack = Some(registers.sp.0);
+                    if case == StartupCase::TrafficExpiry {
+                        machine.traces.stop_labels.insert("startup-receive-before-return".into());
+                        machine.traces.add_sites(&machine.session, [(0x72541c, "startup-receive-before-return".into())].into())?;
+                    }
+                }
+                let replace_deadline = match case {
+                    StartupCase::QuietExpiry => site == 0x73e0a4 && after_image5,
+                    StartupCase::TrafficExpiry if site == 0x72541c && registers.r[0] == 0 => {
+                        let continuation = words(machine, registers.r[11], 1)?[0];
+                        startup_receive.is_some_and(|symbol| (symbol.address..symbol.address + symbol.bytes).contains(&continuation))
+                    }
+                    _ => false,
+                };
+                if replace_deadline {
+                    let address = contract.plain_startup_state.ok_or("startup control state absent")?;
+                    let tick = u64::from(words(machine, 0x400c0800, 1)?[0]);
+                    let next = (tick + u64::from(case == StartupCase::QuietExpiry)) * 30_000;
+                    let original = u64::from(state[2]) | u64::from(state[3]) << 32;
+                    require(next < original && cycle == 0, "startup expiry control is not before the original deadline and final cycle")?;
+                    machine.session.board.write_memory(0, u64::from(address.0) + 8, &next.to_le_bytes())?;
+                    injection = Some(serde_json::json!({"pc": pc, "instructions": hit.instructions,
+                        "old_deadline": original, "deadline": next, "stack": receive_stack}));
+                    if case == StartupCase::TrafficExpiry {
+                        machine.traces.remove_sites(&machine.session, &[Guest(0x72541c)])?;
+                    }
+                } else if case == StartupCase::RefusedNotice && site == 0x73be7c && registers.r[7] == 3 {
+                    require(notice == [0x360000, 0] && cycle == 0, "startup refusal control is not at the accepted final notification")?;
+                    machine.session.board.write_memory(0, u64::from(contract.plain_receipt.notice.0) + 4, &(-50i32).to_le_bytes())?;
+                    injection = Some(serde_json::json!({"pc": pc, "instructions": hit.instructions,
+                        "old_status": 0, "status": -50, "stack": receive_stack}));
+                }
+            }
             rows.push(serde_json::json!({
                 "site": hit.site, "address": hit.address, "core": hit.core, "sp": hit.sp,
                 "instructions": hit.instructions, "tick": hit.tick, "lr": hit.lr, "r": registers.r[..4],
-                "cycle": words(machine, receipt.final_cycle.0, 1)?[0], "deferred": deferred,
+                "cycle": cycle, "deferred": deferred, "notice": notice, "plain_startup": startup,
                 "initcont_message": words(machine, 0x957084, 1)?[0], "startup_columns": words(machine, 0x972e88, 3)?,
             }));
         }
         require(rows.len() <= 1024, "startup order exceeded its trace bound")?;
     }
     require(!rows.is_empty(), "startup order has no observed boundaries")?;
-    let raw = serde_json::to_vec_pretty(&serde_json::json!({"update": update, "rows": rows}))
+    require(case == StartupCase::Observe || injection.is_some(), "startup control did not reach its natural input")?;
+    let terminal = contract.plain_startup_state.map(|address| words(machine, address.0, 4)).transpose()?;
+    let raw = serde_json::to_vec_pretty(&serde_json::json!({"update": update, "case": case, "injection": injection,
+        "terminal": terminal, "rows": rows}))
         .map_err(|error| error.to_string())?;
     write(&output.join("startup-order.json"), &raw)
 }
@@ -320,8 +383,8 @@ fn drive() -> Result<(), String> {
     let role = match (selection, role(&contract)?) {
         (Selection::Image5ReadRefusal, Role::FujiModSuccess) => Role::Image5ReadRefusal,
         (Selection::Image5ReadRefusal, _) => return Err("image5 read refusal requires the normal FujiMod drain policy".into()),
-        (Selection::StartupOrder, Role::FujiModSuccess) => Role::FujiModSuccess,
-        (Selection::StartupOrder, _) => return Err("startup order requires the normal FujiMod drain policy".into()),
+        (Selection::Startup(_), Role::FujiModSuccess) => Role::FujiModSuccess,
+        (Selection::Startup(_), _) => return Err("startup order requires the normal FujiMod drain policy".into()),
         (Selection::LinkedPolicy, linked) => linked,
     };
     require(contract.schema == 3 && contract.firmware_sha256.is(SOURCE_UPDATE), "runtime source contract differs")?;
@@ -352,6 +415,11 @@ fn drive() -> Result<(), String> {
             && address.0.checked_add(bytes).is_some_and(|end| end <= contract.bss[1].0),
             "plain publication receipt does not bind its BSS symbol")?;
     }
+    if let Some(address) = contract.plain_startup_state {
+        let value = required(&symbols, "XM1_LOADING_STARTUP_PLAIN")?;
+        require(value.address == address.0 && value.bytes == 16 && address.0 >= contract.bss[0].0
+            && address.0.checked_add(16).is_some_and(|end| end <= contract.bss[1].0), "plain startup state differs")?;
+    }
     let executable_path = std::env::current_exe().map_err(|error| error.to_string())?;
     let (_, executable_id) = identity(&executable_path)?;
     fujimod_emulator_exr2_board::register_board_builder();
@@ -361,8 +429,9 @@ fn drive() -> Result<(), String> {
     session.board.set_execution_policy(document.execution_policy.into())?;
     let mut machine = Machine::new(document, session)?;
     require(machine.instructions() == 0, "runtime observer did not start from reset")?;
-    if matches!(selection, Selection::StartupOrder) {
-        return startup_order(&mut machine, &contract.plain_receipt, update_id, &output);
+    if let Selection::Startup(case) = selection {
+        let receive = contract.plain_startup_state.map(|_| required(&symbols, "xm1_loading_startup_plain_receive")).transpose()?;
+        return startup_order(&mut machine, &contract, update_id, &output, case, receive);
     }
     let task_entry = required(&symbols, "xm1_loading_task")?.address;
     if let Some(source) = plain {

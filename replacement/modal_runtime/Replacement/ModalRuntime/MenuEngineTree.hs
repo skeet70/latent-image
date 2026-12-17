@@ -23,6 +23,7 @@ module Replacement.ModalRuntime.MenuEngineTree
   , stringsPin
   , generate
   , generateComposed
+  , generateSharedRows
   ) where
 
 import Control.Monad (forM, forM_, unless, when)
@@ -46,9 +47,9 @@ newtype Address = Address Word32 deriving (Eq, Ord, Show)
 data RegistryEntry = RegistryEntry {registrySlot :: Word32, registryAddress :: Maybe Address} deriving (Eq, Show)
 
 -- | A row's child: none or a node of the tables.
-data RowChild = LeafChild | NodeChild Address deriving (Eq, Show)
+data RowChild = LeafChild | NodeChild Address deriving (Eq, Ord, Show)
 
-data TableRow = TableRow {rowToken :: Word32, rowChild :: RowChild} deriving (Eq, Show)
+data TableRow = TableRow {rowToken :: Word32, rowChild :: RowChild} deriving (Eq, Ord, Show)
 
 data TableLabel = TableLabel {labelPreview :: Word32, labelList :: Word32, labelHelp :: Word32, labelName :: Word32}
   deriving (Eq, Show)
@@ -161,20 +162,30 @@ registrySlots = 0x86
 
 -- | The first argument hashes the tree body; the identity is its lowercase hex SHA-256.
 generate :: (String -> String) -> String -> TablesDocument -> Either String Generated
-generate digest tablesSha document = generateWith [] digest tablesSha document
+generate digest tablesSha document = generateWith SeparateRows [] digest tablesSha document
 
 -- | The tables with the installed package, whose linked arrays the tree names by symbol.
 generateComposed :: (String -> String) -> String -> Composed -> Either String Generated
-generateComposed digest tablesSha composed = generateWith (composedLinked composed) digest tablesSha (composedDocument composed)
+generateComposed digest tablesSha composed = generateWith SeparateRows (composedLinked composed) digest tablesSha (composedDocument composed)
 
-generateWith :: [(Address, LinkedValues)] -> (String -> String) -> String -> TablesDocument -> Either String Generated
-generateWith linked digest tablesSha document = do
+generateSharedRows :: (String -> String) -> String -> Composed -> Either String Generated
+generateSharedRows digest tablesSha composed = generateWith SharedRows (composedLinked composed) digest tablesSha (composedDocument composed)
+
+data RowLayout = SeparateRows | SharedRows
+
+generateWith :: RowLayout -> [(Address, LinkedValues)] -> (String -> String) -> String -> TablesDocument -> Either String Generated
+generateWith layout linked digest tablesSha document = do
   unless (documentImage4 document == image4Pin) (Left "menu tables name another image 4")
   unless (documentStrings document == stringsPin) (Left "menu tables name another strings slot")
   unless (map registrySlot (documentRegistry document) == [0 .. registrySlots - 1]) (Left "registry is not slots 0..0x85 in order")
   let nodes = documentNodes document
       refs = M.fromList (zip (map nodeAddress nodes) [0 :: Int ..])
       refOf what (Address at) = maybe (Left (what ++ " " ++ hex at ++ " is not a decoded node")) Right (M.lookup (Address at) refs)
+      rowOwners = case layout of
+        SeparateRows -> M.empty
+        SharedRows -> M.fromListWith min
+          [(rows, index) | (index, node) <- zip [0 :: Int ..] nodes, Just rows <- [nodeRows node],
+                           lookup (nodeAddress node) linked == Nothing]
   when (M.size refs /= length nodes) (Left "duplicate node address")
   when (length nodes > 0xffff) (Left "more nodes than NodeRef holds")
   forM_ linked (\(at, _) -> refOf "linked values node" at)
@@ -194,8 +205,11 @@ generateWith linked digest tablesSha document = do
       Just _ -> Right Nothing
       Nothing -> traverse (mapM (\row -> (,) (rowToken row) <$> childText (rowChild row))) (nodeRows node)
     let rowText (token, child) = "Row { token: RowToken::new(" ++ hex token ++ "), child: " ++ child ++ " }"
-        rowsName = "MENU_ENGINE_ROWS_" ++ show index
-        rowsItem = fmap (\items -> [engineSection, "static " ++ rowsName ++ ": [Row; " ++ show (length items) ++ "] = [" ++ intercalate ", " (map rowText items) ++ "];"]) rows
+        owner = maybe index (\stockRows -> M.findWithDefault index stockRows rowOwners) (nodeRows node)
+        rowsName = "MENU_ENGINE_ROWS_" ++ show owner
+        rowsItem
+          | owner == index = fmap (\items -> [engineSection, "static " ++ rowsName ++ ": [Row; " ++ show (length items) ++ "] = [" ++ intercalate ", " (map rowText items) ++ "];"]) rows
+          | otherwise = Nothing
         valuesText = case (linkedValues, rows) of
           (Just values, _) -> "Values::Linked(unsafe { &" ++ linkedSymbol values ++ " })"
           (Nothing, Just _) -> "Values::Rows(&" ++ rowsName ++ ")"

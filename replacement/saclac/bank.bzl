@@ -315,6 +315,19 @@ def c1_wrap_source(symbols):
 BANK_VARIANTS = dict(
     [
         ("", _variant()),
+        ("-startup-publication", _variant(
+            deps = {
+                "menu_engine_adapter": "//replacement/menu_engine:adapter-fixed-bank-shared",
+                "render_adapter": "//replacement/render_adapter:arm-frame-fixed-bank-shared",
+                "xm1_executable_loading": "//replacement/executable_loading:arm-root-startup",
+                "xm1_loading_policy": "//replacement/executable_loading:policy-fujimod-root-startup",
+            },
+            roots = [
+                "xm1_loading_startup_plain_issue",
+                "xm1_loading_startup_plain_receive",
+                "xm1_loading_startup_plain_resume",
+            ],
+        )),
         ("-wrong-r3", _variant(cfgs = ["saclac_wrong_r3"])),
         ("-wrong-driver-store", _variant(cfgs = ["saclac_wrong_driver_store"], entry = _DRIVER)),
         # The defect is the cfg-compiled root rlib's `publish_history` index advance.

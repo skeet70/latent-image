@@ -43,7 +43,8 @@ main = do
     _ -> pure (Composed stock [])
   let digest text = sha256Hex (sha256 (B.pack (map (fromIntegral . fromEnum) text)))
       document = composedDocument composed
-  generated <- either fail pure (generateComposed digest tablesSha composed)
+      generateTree = if "--share-rows" `elem` arguments then generateSharedRows else generateComposed
+  generated <- either fail pure (generateTree digest tablesSha composed)
   writeNewFile treePath (generatedTree generated)
   writeNewFile recordsPath (generatedRecords generated)
   writeNewFile labelsPath (generatedLabels generated)
