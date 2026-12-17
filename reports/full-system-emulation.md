@@ -536,7 +536,15 @@ On FujiMod with the current SDK, trace sites on this path recorded the SR job du
 - Channel A (FFF42100): size word 16 (code 4), bit 0, word `+16` = `0x04000000`, which the 26-bit mask writes as 0.
 - Channel B (FFF42180): size word 1 (code 0), bit 1, word `+16` = `0x600`, written as `0x1800`.
 
-Neither value lies in the SR source or atlas buffers. What register `+0x28` holds, and where the job's input comes from and its output goes, are not bound.
+Neither value lies in the SR source or atlas buffers.
+
+The memory addresses come from the parameter setter instead. `0x00681f44`, reached through `0x00da5f14` from the SR path at `0x00ef055c` and from the raw-development path at `0x00e5f58c`, checks words `+8` and `+12` of its block for sign and 8-byte alignment. It writes their low 31 bits to FFF42010 and FFF42048, and writes word `+4` minus 1 and word `+0` minus 1 into FFF42050. The SR path fills the block from the SR context at `0x0169bb98`:
+- `+0` is context `+0x60` halved;
+- `+4` is `+0x58`;
+- `+8` is `+0x40`;
+- `+12` is `+0x110`.
+
+In the same walk, the one `0x00681f44` call before the run carried 416 and 336, FFF42010 = `0x4b3fde00` and FFF42048 = `0x5fea0280`. `0x4b3fde00` is the SR source buffer, 832 bytes by 336 rows, so 416 two-byte units per row. FFF42048 is then likely the job's output address (**[INFERENCE]**). The producer of `0x5fea0280` and what register `+0x28` holds are not bound.
 
 **Remaining input sources (X-M1 1.50 only).** The image-4 input and named-event tables bind S2 row 6/code 8/GPIO0.3 active-low/IRQ11 and Movie row 21/code `0x34`/ADC9/calibration tags `0x37a2` and `0x37a0`. Power row 11/code 6 invokes `0x006a00a8`, which returns the inverse of cached MCU bit 0. The scanner `0x006a30e0` refreshes it through `0x006a5920` descriptor 5, MCU endpoint 9/register `0x60`; the bridge changes that peripheral register and does not overwrite the firmware cache. The input-event consumer `0x00c09d24` writes application state `0x01467778`: S1 press/release 0/1, S2 press/release 2/3, Movie press `0x0d`, main-dial code `0x1d`/`0x1e` states `0x54`/`0x55`. These readbacks are firmware-consumer evidence sites, not input-latch substitutions. Power OFF remains latched and reaches the stock terminal branch `0x00ec5818`, after `0x00ec5804` calls `0x006568ec`. The strict emulator reports that halt without an instruction bypass. The application-mode word `0x009500f0` remains 3 at that stop and is not the shutdown criterion. No physical rotation direction or contact timing is inferred.
 
