@@ -1116,6 +1116,21 @@ haskell_test(
 )
 
 haskell_test(
+    name = "checkpoint-model-tests",
+    srcs = ["CheckpointModelTests.hs"],
+    data = ["fujimod-xm1-host-only.txt"] + glob(["fujimod-xm1/src/**/*.rs"]),
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror"],
+    deps = [
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host:directory",
+        "//host:filepath",
+        "//host:text",
+    ],
+)
+
+haskell_test(
     name = "fujimod-xm1-tests",
     # Board-time settles on the RAM-push suite's spinning synthetic guests take 24 instructions a tick: its
     # snapshot-key rewind test runs two full 4,080 ms settles and 2,720 ms display waits (about 650 s).
