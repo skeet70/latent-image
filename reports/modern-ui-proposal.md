@@ -290,18 +290,18 @@ Changed or dropped:
 
 ## 9. Cost of common tasks
 
-Inputs counted from the menu order in the X-M1 manual and the focus model above, with the stock menu cursor assumed on the first row and the Q cursor on its first cell; turning a dial by one detent counts as one. These are estimates to replace with counts measured in the emulator.
+Stock counts are emulated: stock 1.50 in the FujiMod emulator, each task from a fresh boot with the mode dial on S and the settings the emulator boots with (ISO 200, PROVIA, AWB). In that state MENU/OK opens on SHOOTING MENU 1 at ISO, Q opens on FOCUS MODE and reopens on its last cell, and the first DISP/BACK opens the display-mode selector. Proposed counts are estimates from the focus model above until a candidate runs. Turning a dial by one detent counts as one.
 
 | Task | Stock path | Stock | Proposed path | Proposed |
 | --- | --- | ---: | --- | ---: |
-| Film simulation PROVIA to Velvia | Q, ▼, ▶ ▶ ▶, sub-dial 1, Q | 7 | Q, ▼ ▼ ▶ ▶, main dial 1, half-press | 7 |
+| Film simulation PROVIA to Velvia | Q, ▼, ▶ ▶, sub-dial 1, Q | 6 | Q, ▼ ▼ ▶ ▶, main dial 1, half-press | 7 |
 | Same, second time | Q, sub-dial 1, Q (cursor kept) | 3 | Q, main dial 1, half-press (focus kept) | 3 |
 | ISO 400 to 1600 | Fn, ▲ × 6, OK | 8 | Fn, main dial 2 (coarse = 1 stop), OK | 4 |
-| White balance to shade | ▶, ▼ × 3, OK, OK (shift dialog) | 6 | ▶, ▼ × 3, OK | 5 |
-| Format the card | MENU/OK, ◀, ▼ (set-up tab), ▶, ▼ × 18, OK, ▲, OK | 25 | MENU/OK, ▼ ▼ ▶, OK, OK, ▶, OK | 8 |
-| Turn on the live histogram | MENU/OK, ▼ × 15, OK, ▼ × 3, OK, BACK × 2, then DISP/BACK × 2 to CUSTOM | 25 | DISP/BACK × 1 to Detailed | 1 |
+| White balance to shade | ▶, ▼ × 3, DISP/BACK (OK opens WB SHIFT instead) | 5 | ▶, ▼ × 3, OK | 5 |
+| Format the card | MENU/OK, ◀, ▲ (wraps to SET-UP 3), ▶, ▼ × 4, OK, ▲ (from CANCEL), OK | 11 | MENU/OK, ▼ ▼ ▶, OK, OK, ▶, OK | 8 |
+| Turn on the live histogram | DISP/BACK, ◀ (wraps to CUSTOM, whose default list includes the histogram), MENU/OK | 3 | DISP/BACK × 1 to Detailed | 1 |
 
-The main menu's focus starts on its first tile and is remembered afterwards; the Control Screen's starts on aperture. The two paths tie on a first film-simulation change; the gains are in the second and later changes, in scales instead of long lists, and in settings buried deep in the stock menu.
+The main menu's focus starts on its first tile and is remembered afterwards; the Control Screen's starts on aperture. Stock is one input shorter on a first film-simulation change and ties on the second and on white balance. The proposal saves four inputs on ISO, where a scale replaces a list in one-third-stop rows, three on formatting and two on the histogram; the stock menu's wrapping tab column and the CUSTOM display already keep those two short.
 
 ## 10. Implementing it on the owned firmware
 
@@ -314,7 +314,7 @@ The main menu's focus starts on its first tile and is remembered afterwards; the
 ## 11. How to evaluate it
 
 1. Render every screen in §6 with the owned renderer in the emulator and compare them with these mockups.
-2. Measure §9's tasks on stock and on the candidate in the emulator.
+2. Measure §9's tasks on the candidate in the emulator; the stock column is already measured.
 3. Hand-test on the camera once a candidate exists: whether the quick path (main dial) and the deliberate path (OK) are learnable, whether anything changes by accident, and whether the grey reasons are read.
 
 ## 12. Open questions
