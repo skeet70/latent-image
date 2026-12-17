@@ -12414,5 +12414,29 @@
       {"name":"journal_hits","path":"private-data/scratch/DispatchTaskId/runs/20261214T052009Z-dispatch-task-matched-verdict/result/query-journal.json","pointer":["probe_entries"],"expected":8},
       {"name":"refusal_hits","path":"private-data/scratch/DispatchTaskId/runs/20261214T052009Z-dispatch-task-matched-verdict/result/query-refusal.json","pointer":["probe_entries"],"expected":8}
     ]
+  },
+  {
+    "id": "E-ROOT-COLD-DATE-ACK-150",
+    "claim": "Stock X-M1 1.50 DAT {{firmware_sha256}} and the opt-in Task60 Root DAT {{root_dat}} both open the Date prompt from erased settings after the same language key sequence. Their Date PNG is byte-identical with SHA-256 {{date_frame}}. In both roles UILIB consumes token {{date_token}} and the graphics device reaches {{date_ack_count}} completed and acknowledged jobs, up from {{language_ack_count}} before language OK.",
+    "scope": "Paired FujiMod cold resets with lens detect deasserted and no card. The final language movement also advances the consumed token and acknowledged graphics, with matching PNGs. The Date sample observes released keys, waiting actors, drained UI, a fresh consumer acknowledgement, new completed graphics and identical PNG bytes. A duplicate render query preserves the instruction count, board tick, menu, graphics and frame digest in each role.",
+    "notes": "The observations stop before Date confirmation. This does not establish the earliest ready time, timing equality, accepted settings or calibration, pending-input arrival, or the physical panel. No physical admission.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/OwnedPlainProgress/runs/20261217T202501Z-root-cold-date-render-probe/result/verdict.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261217T202501Z-root-cold-date-render-probe/result/commands.txt",
+      "private-data/scratch/OwnedPlainProgress/runs/20261217T202501Z-root-cold-date-render-probe/result/stock.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261217T202501Z-root-cold-date-render-probe/result/root.json"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T202501Z-root-cold-date-render-probe/result/verdict.json","pointer":["stock"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
+      {"name":"root_dat","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T202501Z-root-cold-date-render-probe/result/verdict.json","pointer":["root"],"expected":"cd1298108ccea3710cb980a4d99a788f4ca457b982a85845843a83f3d36aebf8"},
+      {"name":"date_frame","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T202501Z-root-cold-date-render-probe/result/root.json","pointer":["date","frame"]},
+      {"name":"date_token","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T202501Z-root-cold-date-render-probe/result/root.json","pointer":["date","consumer_token"],"expected":16},
+      {"name":"date_ack_count","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T202501Z-root-cold-date-render-probe/result/root.json","pointer":["date","graphics","acknowledgments"],"expected":183},
+      {"name":"language_ack_count","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T202501Z-root-cold-date-render-probe/result/root.json","pointer":["language","graphics","acknowledgments"],"expected":165},
+      {"name":"stock_date_ack","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T202501Z-root-cold-date-render-probe/result/verdict.json","pointer":["stock_date_acknowledged"],"expected":true},
+      {"name":"root_date_ack","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T202501Z-root-cold-date-render-probe/result/verdict.json","pointer":["root_date_acknowledged"],"expected":true},
+      {"name":"date_frames_equal","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T202501Z-root-cold-date-render-probe/result/verdict.json","pointer":["date_frames_equal"],"expected":true}
+    ]
   }
 ]
