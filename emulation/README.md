@@ -1819,6 +1819,13 @@ The independent stage 3b observer is `fujimod-xm1-ram-push observe-sd-rom RUN RO
 
 A segment's `export` label then takes the bridge's `nand-export` and `backup-export` under that label, with no guest instruction between them or after the segment's last one, and records both replies in the segment's observation; a refused NAND export stops the route. With `power_off` it captures what POWER OFF left; without it, the state a power pull leaves.
 
+Observed 2026-12-17 (emulated, stock 1.50 over `f7-1.nand`, cardless, E-POWER-LOSS-CONTINUATION-EMU-150): one session answered first start, set Velvia in the Q menu, and exported NAND and backup twice. The first export pair is a cut, taken mid-run with the companion's boot status `0x10`. The second follows POWER OFF, with status `0x11`. Each NAND then booted as a committed NAND with programmed settings, under a run document from `c1-body-scenario --carry`. Results:
+- The POWER OFF NAND reaches the shooting screen with Velvia in the Q menu. The carried companion must present boot status `0x12` (`--boot-status 0x12`, body B's read after an ordinary power-off). Carried as exported (`0x11`), the firmware releases its power hold during boot and the machine stops.
+- The cut NAND stops at the first-start language screen at cursor 12 under either companion, so the session's settings, first-start answers included, are missing from it. The POWER OFF NAND reaches the shooting screen under either companion.
+- Without a carried companion, the POWER OFF NAND also stops at the first-start screen, at cursor 0.
+
+Stock commits ordinary settings only at an orderly power-off ([recipe design](../reports/recipe-design.md), P10), and both results fit that.
+
 A FujiMod route counts as payload acceptance only under the [trajectory variant rule](#trajectory-variants-on-fujimod).
 
 The run document `emulation/fujimod-xm1/data/xm1-150.json` keeps the node set, windows and timing values of FujiMod's `x70-110-rec` plan at `ecdb6cb6`. The timings are unmeasured model policy, and the windows carry the provenance below. The X-M1 values come from the retained closure: GPIO `0xe6c`, the `xm1-rec.json` ADC samples and MCU packet, boot reply `0x10` in MCU register `0x60` (E-XM1-BODY-BOOT-STATUS-150), whole sixteen-bit panel words (`panel_serial.py`, mask `0xffff`), the input processor's mode-2 command control and field-preserving phase acknowledge (`input_processing_devices.py`), and the key rows, calibration tags, current-menu node and release byte of `menu_inputs.py` and `native/src/menu.rs`. The live image and statistics assets are declared, unmeasured scene inputs.
