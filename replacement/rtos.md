@@ -212,7 +212,7 @@ XM1_EMULATOR_SLOTS=1 devenv shell -- host-build run --jobs=1 \
   "$PWD/private-data/scratch/timer-compose"
 ```
 
-Bazel supplies linked images; the command admits the actual Timer and LoaderStartup pieces and bounded joins. A plain test invocation without the private arguments fails its contract. Host composition and a role-grounded native oracle do not establish runtime arena ownership, independent-lock ownership or integrated hardware behavior.
+Bazel supplies linked images; the command admits the actual Timer and LoaderStartup pieces and bounded joins. Host composition and a role-grounded native oracle do not establish runtime arena ownership, independent-lock ownership or integrated hardware behavior.
 
 ### Packaged domain-A app join
 

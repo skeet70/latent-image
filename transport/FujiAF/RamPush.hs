@@ -342,7 +342,9 @@ usbTogglePayload = Payload
   , payloadRelinkScript = "build-usb-toggle-ram.sh"
   , payloadRelinkBuilder = "build-usb-toggle-ram"
   , payloadBuildRoot = "private-data/analysis/usb-toggle/ram-push"
-  , payloadBuildParent = RunWorkWhenSet
+  -- build-usb-toggle-ram.sh refuses an output directory outside this one,
+  -- and the toggle review record pins the script's digest.
+  , payloadBuildParent = BuildRootOnly
   , payloadRelinkInputs = [("RC0_ID5","private-data/analysis/x-m1-1.50/lz/id5-00bf1a00.bin")]
   , payloadBankVariant = Nothing
   }
@@ -359,7 +361,8 @@ afRingPayload = Payload
   , payloadRelinkScript = "build-af-ring-ram.sh"
   , payloadRelinkBuilder = "build-af-ring-ram"
   , payloadBuildRoot = "private-data/analysis/x-m1-1.50/af-ring/ram-push"
-  , payloadBuildParent = RunWorkWhenSet
+  -- build-af-ring-ram.sh refuses an output directory outside this one.
+  , payloadBuildParent = BuildRootOnly
   , payloadRelinkInputs = [("RC0_ID5","private-data/analysis/x-m1-1.50/lz/id5-00bf1a00.bin")]
   , payloadBankVariant = Nothing
   }

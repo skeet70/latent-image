@@ -8,6 +8,7 @@ import Data.Aeson (Value (..), object, (.=))
 import qualified Data.ByteString as B
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
+import Data.Maybe (fromMaybe)
 import Emulation.CachedNativeBatch (CacheBinding, cacheBindingEntry, cacheBindingManifestSha256, CacheInspection (..), defaultNativeCacheRoot, inspectCachedBatch, readCachedPayload)
 import Emulation.NativeCase (CaseId (..), caseIdText)
 import Emulation.PrimaryInitializerSource (ByteCount (..))
@@ -38,7 +39,7 @@ main = do
   plain <- required args "--plain" >>= readRegular 0x800000
   image2 <- required args "--image2" >>= readRegular 0x800000
   oldRoot <- required args "--old-root" >>= canonicalizePath
-  cacheRoot <- maybe defaultNativeCacheRoot id <$> optional args "--cache"
+  let cacheRoot = fromMaybe defaultNativeCacheRoot (optional args "--cache")
   createDirectoryIfMissing True cacheRoot
   runner <- required args "--runner"
   output <- required args "--out" >>= makeAbsolute
