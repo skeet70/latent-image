@@ -52,10 +52,10 @@ pub fn attach(machine: Machine, rendezvous: RendezvousInputs, hold: Option<Route
     match first_start {
         FirstStart::Programmed => (),
         FirstStart::Default => for key in [RouteKey::Up; 12].into_iter().chain([RouteKey::Ok, RouteKey::Ok]) {
-            bridge.key(key, FIRST_START_PULSE)?;
+            bridge.latched_key(key, FIRST_START_PULSE)?;
         },
         FirstStart::Declared(keys) => for &key in keys {
-            bridge.key(key, DECLARED_PULSE)?;
+            bridge.latched_key(key, DECLARED_PULSE)?;
             bridge.advance_ticks(DECLARED_SETTLE_TICKS)?;
         },
     }
