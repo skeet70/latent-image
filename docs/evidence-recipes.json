@@ -13212,9 +13212,9 @@
   },
   {
     "id": "E-XM1-NATIVE-SD-OWNED-FILES-STOCK-JPEG-150",
-    "claim": "The native SD image boots with {{entries}} Rust file-service entries and byte-identical retained JPEG code. Ordinary PLAY delivers {{deliveries}} successful file callbacks. Four same-boot USB reads return {{usb_bytes}} bytes that witness two closed file lifetimes without claiming owned decode.",
-    "scope": "FujiMod on FFBOOT {{firmware_sha256}}. The child differs from its retained-calibration parent only at the startup header and the linked file-service delta. The owned reads return {{first_read}} and {{second_read}} bytes, with a successful absolute seek to {{seek}} before the second read. Preview, full decode and final frame match stock, and the modeled card is unchanged. The selected read-only media task uses at most {{stack_used}} of {{stack_bytes}} stack bytes, including task-side IRQ preemption and the low guard.",
-    "notes": "The file-only image leaves the JPEG handler and subscriber path stock. For the separate combined image, E-XM1-OWNED-NATIVE-SD-FILE-SERVICE-150 bounds the returning handler on the observed targets without bounding nesting. Other dispatch, media mutation and whole-IRQ stack bounds remain outside this result. Neither image is physically admitted by this record.",
+    "claim": "The native SD image boots with {{entries}} Rust file-service entries and byte-identical retained JPEG code. Ordinary PLAY delivers {{deliveries}} successful file callbacks. Four same-boot USB reads return {{usb_bytes}} bytes that witness two closed file lifetimes without claiming owned decode. In a separate cold replay, the Rust attribute worker protects and unprotects the selected JPEG with the same directory changes as stock.",
+    "scope": "FujiMod on FFBOOT {{firmware_sha256}}. The child differs from its retained-calibration parent only at the startup header and the linked file-service delta. The owned reads return {{first_read}} and {{second_read}} bytes, with a successful absolute seek to {{seek}} before the second read. Preview, full decode and final frame match stock, and PLAY alone leaves the modeled card unchanged. The selected read-only media task uses at most {{stack_used}} of {{stack_bytes}} stack bytes, including task-side IRQ preemption and the low guard. PROTECT and unprotect each write {{sd_bytes_per_action}} bytes to the same directory block in both roles. PROTECT changes exactly one byte, and unprotect restores the original block byte for byte. The JPEG bytes and allocation slack match throughout.",
+    "notes": "Ordinary PLAY and menu input reach both confirmations without changing the model. Each owned attribute request reaches the Rust worker on core 0 Task28 and transfers success to retained callback 0x0121aa58 before returning to the dispatcher. The whole directory block, three sampled screens and JPEG allocation match the parent with retained file workers. The backing image is immutable; observations read the actual modeled SD sectors, not the backing file. The result does not establish interrupted-write recovery, write-path stack admission, capture/save or silicon durability. For the separate combined image, E-XM1-OWNED-NATIVE-SD-FILE-SERVICE-150 bounds the returning JPEG handler on the observed targets without bounding nesting. Neither image is physically admitted by this record.",
     "camera_state_change": "none",
     "artifacts": [
       "private-data/scratch/OwnedPlainProgress/runs/20261218T191155Z-play-files-stock-jpeg-stage/result/stage.sh",
@@ -13226,9 +13226,15 @@
       "private-data/scratch/OwnedPlainProgress/runs/20261218T191327Z-play-stock-jpeg-retained-stack/result/PlayRetainedStack.hs",
       "private-data/scratch/OwnedPlainProgress/runs/20261218T190649Z-play-jpeg-irq-stack-refusal/result/PlayIrqStack.hs",
       "private-data/scratch/OwnedPlainProgress/runs/20261218T190649Z-play-jpeg-irq-stack-refusal/result/closure.json",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T191444Z-play-files-stock-jpeg-verdict/result/verdict.json"
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T191444Z-play-files-stock-jpeg-verdict/result/verdict.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T213509Z-native-stock-protect-restore/result/run-play-protect.sh",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T213509Z-native-owned-protect-restore/result/PlayProtect.hs",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T213720Z-native-protect-pair-verdict/result/handbacks.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T213720Z-native-protect-pair-verdict/result/verdict.json"
     ],
     "facts": [
+      {"name":"sd_bytes_per_action","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T213720Z-native-protect-pair-verdict/result/verdict.json","pointer":["sd_bytes_per_action"],"expected":4096},
+      {"name":"successful_owned_handoffs","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T213720Z-native-protect-pair-verdict/result/verdict.json","pointer":["successful_owned_handoffs"],"expected":2},
       {"name":"firmware_sha256","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T191444Z-play-files-stock-jpeg-verdict/result/verdict.json","pointer":["ffboot"],"expected":"5229264e8a94231c74c1ffee6e9aa2557624bf2625c6ee5106dec0381db3b9a5"},
       {"name":"entries","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T191444Z-play-files-stock-jpeg-verdict/result/verdict.json","pointer":["owned_entries"],"expected":63},
       {"name":"deliveries","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T191444Z-play-files-stock-jpeg-verdict/result/verdict.json","pointer":["direct_deliveries"],"expected":7},

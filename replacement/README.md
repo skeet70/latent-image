@@ -1305,9 +1305,9 @@ Scope: FujiMod on compact witness FFBOOT 518702e7cac19d926ecdf58e37bea1749f7d8bd
 
 <!-- evidence-record E-XM1-NATIVE-SD-OWNED-FILES-STOCK-JPEG-150 -->
 
-E-XM1-NATIVE-SD-OWNED-FILES-STOCK-JPEG-150: The native SD image boots with 63 Rust file-service entries and byte-identical retained JPEG code. Ordinary PLAY delivers 7 successful file callbacks. Four same-boot USB reads return 300 bytes that witness two closed file lifetimes without claiming owned decode.
+E-XM1-NATIVE-SD-OWNED-FILES-STOCK-JPEG-150: The native SD image boots with 63 Rust file-service entries and byte-identical retained JPEG code. Ordinary PLAY delivers 7 successful file callbacks. Four same-boot USB reads return 300 bytes that witness two closed file lifetimes without claiming owned decode. In a separate cold replay, the Rust attribute worker protects and unprotects the selected JPEG with the same directory changes as stock.
 
-Scope: FujiMod on FFBOOT 5229264e8a94231c74c1ffee6e9aa2557624bf2625c6ee5106dec0381db3b9a5. The child differs from its retained-calibration parent only at the startup header and the linked file-service delta. The owned reads return 102400 and 3412792 bytes, with a successful absolute seek to 102400 before the second read. Preview, full decode and final frame match stock, and the modeled card is unchanged. The selected read-only media task uses at most 2096 of 3072 stack bytes, including task-side IRQ preemption and the low guard.
+Scope: FujiMod on FFBOOT 5229264e8a94231c74c1ffee6e9aa2557624bf2625c6ee5106dec0381db3b9a5. The child differs from its retained-calibration parent only at the startup header and the linked file-service delta. The owned reads return 102400 and 3412792 bytes, with a successful absolute seek to 102400 before the second read. Preview, full decode and final frame match stock, and PLAY alone leaves the modeled card unchanged. The selected read-only media task uses at most 2096 of 3072 stack bytes, including task-side IRQ preemption and the low guard. PROTECT and unprotect each write 4096 bytes to the same directory block in both roles. PROTECT changes exactly one byte, and unprotect restores the original block byte for byte. The JPEG bytes and allocation slack match throughout.
 
 <!-- /evidence-record E-XM1-NATIVE-SD-OWNED-FILES-STOCK-JPEG-150 -->
 
