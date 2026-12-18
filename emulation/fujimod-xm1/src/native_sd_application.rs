@@ -37,8 +37,7 @@ enum ApplicationObservationEnd {
     Finish,
 }
 const SD: u64 = 0xfff5_0000;
-const JOURNAL_A: SectorAddress = SectorAddress(65776);
-const JOURNAL_B: SectorAddress = SectorAddress(65784);
+const PARTITION_BOOT: SectorAddress = SectorAddress(2048);
 const JOURNAL_SECTORS: u32 = 8;
 
 #[derive(Deserialize)]
@@ -78,6 +77,9 @@ enum JournalExpectation { OneWrite, Unchanged }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct JournalPlan {
+    first_lba: SectorAddress,
+    card_sectors: u64,
+    partition_boot_sha256: Digest,
     slot_a_sha256: Digest,
     slot_b_sha256: Digest,
     expected: JournalExpectation,
@@ -85,8 +87,21 @@ pub(crate) struct JournalPlan {
 
 impl JournalPlan {
     pub(crate) fn read(path: &Path) -> Result<Self, String> {
-        serde_json::from_slice(&read(path)?).map_err(|error| format!("native SD startup journal plan: {error}"))
+        let plan: Self = serde_json::from_slice(&read(path)?).map_err(|error| format!("native SD startup journal plan: {error}"))?;
+        let first = plan.first_lba.0;
+        if first <= PARTITION_BOOT.0 || first % JOURNAL_SECTORS != 0
+            || u64::from(first) + 2 * u64::from(JOURNAL_SECTORS) > plan.card_sectors
+            || plan.card_sectors > u64::from(u32::MAX) {
+            return Err("native startup journal extents leave the prepared card".into());
+        }
+        Ok(plan)
     }
+
+    pub(crate) fn admit_geometry(&self, sectors: u64) -> Result<(), String> {
+        if sectors == self.card_sectors { Ok(()) } else { Err("native startup journal card geometry differs from the plan".into()) }
+    }
+
+    fn next(&self) -> SectorAddress { SectorAddress(self.first_lba.0 + JOURNAL_SECTORS) }
 }
 
 impl Gate {
@@ -221,16 +236,18 @@ impl Gate {
 
     pub(crate) fn observe_startup_journal(&self, bridge: &mut Ff80, vector: ModeOneVector, plan: &JournalPlan, output: &Path) -> Result<(), String> {
         let app = self.begin(&mut bridge.machine, vector)?;
-        let first = journal_slot(&bridge.machine, JOURNAL_A)?;
-        let second = journal_slot(&bridge.machine, JOURNAL_B)?;
+        let first = journal_extent(&bridge.machine, plan.first_lba, JOURNAL_SECTORS)?;
+        let second = journal_extent(&bridge.machine, plan.next(), JOURNAL_SECTORS)?;
+        let boot = journal_extent(&bridge.machine, PARTITION_BOOT, 1)?;
         if sha256(&first) != plan.slot_a_sha256.0 || sha256(&second) != plan.slot_b_sha256.0
+            || sha256(&boot) != plan.partition_boot_sha256.0
             || app.before.accepted_writes != 0 || app.before.accepted_write_bytes != 0 || app.before.pending {
             return Err("native startup journal is not at its pristine vector state".into());
         }
         let mut detached = Value::Null;
         self.observe_detached(bridge, &app, output, &mut detached)?;
-        let after_a = journal_slot(&bridge.machine, JOURNAL_A)?;
-        let after_b = journal_slot(&bridge.machine, JOURNAL_B)?;
+        let after_a = journal_extent(&bridge.machine, plan.first_lba, JOURNAL_SECTORS)?;
+        let after_b = journal_extent(&bridge.machine, plan.next(), JOURNAL_SECTORS)?;
         let correct_slots = after_a == first && match plan.expected {
             JournalExpectation::OneWrite => after_b != second,
             JournalExpectation::Unchanged => after_b == second,
@@ -239,12 +256,12 @@ impl Gate {
         write(&output.join("slot-a.bin"), &after_a)?;
         write(&output.join("slot-b.bin"), &after_b)?;
         write(&output.join("startup-trace.json"), &serde_json::to_vec(&bridge.machine.traces.hits).map_err(|error| error.to_string())?)?;
-        app.finish_inner(&bridge.machine, output, None, Some((&plan.expected, correct_slots)))
+        app.finish_inner(&bridge.machine, output, None, Some((plan, correct_slots)))
     }
 }
 
-fn journal_slot(machine: &Machine, first: SectorAddress) -> Result<Vec<u8>, String> {
-    let count = SectorCount::try_from(JOURNAL_SECTORS)?;
+fn journal_extent(machine: &Machine, first: SectorAddress, sectors: u32) -> Result<Vec<u8>, String> {
+    let count = SectorCount::try_from(sectors)?;
     machine.session.board.inspect_device::<SdHost, _>(machine.session.node(&machine.document.sd.0)?,
         |host| host.read_sectors(first, count).map(|read| read.bytes))
 }
@@ -441,7 +458,7 @@ impl AppWatch {
     }
 
     fn finish_inner(mut self, machine: &Machine, output: &Path, route_error: Option<&str>,
-        journal: Option<(&JournalExpectation, bool)>) -> Result<(), String> {
+        journal: Option<(&JournalPlan, bool)>) -> Result<(), String> {
         let mut batch = machine.session.board.transaction_watch_end()?;
         if let Some(mut pre_attach) = self.pre_attach_transactions.take() {
             pre_attach.transactions.append(&mut batch.transactions);
@@ -463,9 +480,9 @@ impl AppWatch {
         let mutating = nand.iter().filter(|row| nand_mutating(row)).count();
         let suffix_now = machine.read(self.suffix_start, self.suffix_bytes).map(|bytes| sha256(&bytes));
         let unchanged = after == self.media_before && state.accepted_writes == self.before.accepted_writes && state.accepted_write_bytes == self.before.accepted_write_bytes;
-        let journal_verdict = journal.map(|(expected, slots_match)| slots_match && after.1 == self.media_before.1
-            && journal_commands(&batch.transactions, expected)
-            && match expected {
+        let journal_verdict = journal.map(|(plan, slots_match)| slots_match && after.1 == self.media_before.1
+            && journal_commands(&batch.transactions, plan)
+            && match plan.expected {
                 JournalExpectation::OneWrite => state.accepted_writes == u64::from(JOURNAL_SECTORS)
                     && state.accepted_write_bytes == u64::from(JOURNAL_SECTORS) * 512,
                 JournalExpectation::Unchanged => unchanged,
@@ -479,8 +496,8 @@ impl AppWatch {
             "nand_mutating_operations":mutating, "transaction_rows_omitted":batch.omitted,
             "suffix":{"start":self.suffix_start, "bytes":self.suffix_bytes,"before_sha256":self.vector.sector_suffix_sha256,
                 "after_sha256":suffix_now,"watch":suffix_watch}});
-        if let Some(verdict) = journal_verdict {
-            report["startup_journal"] = json!({"passed":verdict,"first_lba":JOURNAL_B,"sectors":JOURNAL_SECTORS});
+        if let Some(((plan, _), verdict)) = journal.zip(journal_verdict) {
+            report["startup_journal"] = json!({"passed":verdict,"first_lba":plan.next(),"sectors":JOURNAL_SECTORS});
         }
         if !self.writes.is_empty() {
             let mut rows = Vec::new();
@@ -514,7 +531,7 @@ impl AppWatch {
     }
 }
 
-fn journal_commands(rows: &[Transaction], expected: &JournalExpectation) -> bool {
+fn journal_commands(rows: &[Transaction], plan: &JournalPlan) -> bool {
     let (mut argument_lo, mut argument_hi, mut blocks, mut transfer) = (None, None, None, None);
     let mut count = 0;
     for row in rows.iter().filter(|row| row.operation == "write") {
@@ -537,14 +554,14 @@ fn journal_commands(rows: &[Transaction], expected: &JournalExpectation) -> bool
         };
         match (command >> 8) & 0x3f {
             25 if row.accepted && row.cpu == 0 && command == 0x193a && transfer == Some(0x0026)
-                && argument_lo.zip(argument_hi).map(|(low, high)| u32::from(low) | u32::from(high) << 16) == Some(JOURNAL_B.0)
+                && argument_lo.zip(argument_hi).map(|(low, high)| u32::from(low) | u32::from(high) << 16) == Some(plan.next().0)
                 && blocks == Some(JOURNAL_SECTORS as u16) => count += 1,
             24 | 25 | 38 => return false,
             _ => {}
         }
         (argument_lo, argument_hi, blocks, transfer) = (None, None, None, None);
     }
-    count == match expected { JournalExpectation::OneWrite => 1, JournalExpectation::Unchanged => 0 }
+    count == match plan.expected { JournalExpectation::OneWrite => 1, JournalExpectation::Unchanged => 0 }
 }
 
 fn nand_mutating(row: &Transaction) -> bool {

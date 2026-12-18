@@ -10,6 +10,7 @@ module SdBootCard
   , CardFile (..), cardFile, DcimFolder (..), dcimFolder, renderCard
   , CardEntry (..), readCard
   , JournalSlot, slotFirstSector, slotSectorCount, readJournalSlots
+  , JournalCard (..), readJournalCard
   , DeviceFacts (..), checkDevice
   ) where
 
@@ -285,6 +286,9 @@ data CardLayout = CardLayout
   , layoutClusterSectors :: Word64
   , layoutFat :: B.ByteString
   , layoutRoot :: [Word64]
+  , layoutPartition :: Word64
+  , layoutCardEnd :: Word64
+  , layoutBootSector :: B.ByteString
   }
 
 readCardLayout :: B.ByteString -> Either String (CardLayout, [(CardEntry, [Word64])])
@@ -293,7 +297,8 @@ readCardLayout bytes = do
   unless (B.drop 0x1fe mbr == B.pack [0x55, 0xaa]) (Left "the MBR lacks its 0x55aa signature")
   unless (B.index mbr 0x1c2 `elem` [0x0b, 0x0c]) (Left "the first partition is not FAT32 (type 0x0b or 0x0c)")
   unless (B.all (== 0) (B.take 48 (B.drop 0x1ce mbr))) (Left "the MBR lists more than one partition")
-  let start = fromIntegral (word32At mbr 0x1c6) * sectorBytes
+  let partition = word32At mbr 0x1c6
+      start = fromIntegral partition * sectorBytes
       partitionSectors = word32At mbr 0x1ca
   boot <- slice bytes start sectorBytes
   backup <- slice bytes (start + 6 * sectorBytes) sectorBytes
@@ -360,14 +365,26 @@ readCardLayout bytes = do
               pure [(CardEntry name False contents, fileChain)])
   rootChain <- directoryClusters root []
   entries <- readDirectory "" root rootChain []
-  pure (CardLayout (fromIntegral (dataStart `div` sectorBytes)) clusterSectors fat rootChain, entries)
+  pure (CardLayout (fromIntegral (dataStart `div` sectorBytes)) clusterSectors fat rootChain
+    partition (partition + partitionSectors) boot, entries)
   where trimRight = reverse . dropWhile (== ' ') . reverse
 
 data JournalSlot = JournalSlot { slotFirstSector :: Word64, slotSectorCount :: Word64 } deriving (Eq, Show)
 
 -- | Two exclusive allocation units of the fixed-length root file xm1trace.bin on a prepared card image.
 readJournalSlots :: B.ByteString -> Either String (JournalSlot, JournalSlot)
-readJournalSlots bytes = do
+readJournalSlots bytes = journalSlots <$> readJournalCard bytes
+
+data JournalCard = JournalCard
+  { journalSlots :: (JournalSlot, JournalSlot)
+  , journalPartition :: Word64
+  , journalCardEnd :: Word64
+  , journalBootSector :: B.ByteString
+  , journalContents :: B.ByteString
+  }
+
+readJournalCard :: B.ByteString -> Either String JournalCard
+readJournalCard bytes = do
   (layout, entries) <- readCardLayout bytes
   let sectors = layoutClusterSectors layout
       first = layoutDataSector layout
@@ -384,7 +401,8 @@ readJournalSlots bytes = do
   check 2 claimed
   unless (first `mod` sectors == 0) (Left "journal slots do not start on allocation-unit boundaries")
   case filter ((== "xm1trace.bin") . map toLower . entryName . fst) entries of
-    [(entry, [a, b])] | not (entryDirectory entry) && B.length (entryBytes entry) == size -> Right (slot a, slot b)
+    [(entry, [a, b])] | not (entryDirectory entry) && B.length (entryBytes entry) == size ->
+      Right (JournalCard (slot a, slot b) (layoutPartition layout) (layoutCardEnd layout) (layoutBootSector layout) (entryBytes entry))
     _ -> Left "xm1trace.bin must own exactly two complete allocation units"
 
 -- | What the host reports for the device a by-id path resolves to.

@@ -209,10 +209,24 @@ haskell_library(
     ],
 )
 
+haskell_library(
+    name = "sd-telemetry-journal",
+    srcs = ["PlaybackJournal.hs"],
+    src_strip_prefix = ".",
+    visibility = ["//replacement/root_task:__pkg__"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":sd-boot-card",
+        "//host:base",
+        "//host:bytestring",
+        "//replacement/fixed_image:contract",
+    ],
+)
+
 # The only command that writes a device is `write`, which a person runs with the card in a host reader.
 haskell_binary(
     name = "prepare-sd-boot-card",
-    srcs = ["PlaybackJournal.hs", "PrepareSdBootCard.hs"],
+    srcs = ["PrepareSdBootCard.hs"],
     main_file = "PrepareSdBootCard.hs",
     ghcopts = [
         "-Wall",
@@ -223,6 +237,7 @@ haskell_binary(
     ],
     deps = [
         ":sd-boot-card",
+        ":sd-telemetry-journal",
         "//host:aeson",
         "//host:base",
         "//host:bytestring",
@@ -230,7 +245,6 @@ haskell_binary(
         "//host:filepath",
         "//host:host-support",
         "//host:process",
-        "//replacement/fixed_image:contract",
     ],
 )
 

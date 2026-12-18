@@ -190,12 +190,13 @@ pub fn run_startup_journal(args: &[OsString]) -> Result<(), String> {
         return Err("observe-startup-journal RUN ROM DAT COMMITTED_NAND CARD GATE PLAN OUTPUT".into());
     };
     let (inputs, identities) = load_inputs([scenario, rom, dat, nand, card])?;
-    if identities.card.sectors != 8_388_608 || std::env::var_os(crate::r4f::SUBSTITUTION_FLAG).is_some() {
-        return Err("startup journal requires the 4 GiB prepared card and a native reset".into());
+    if std::env::var_os(crate::r4f::SUBSTITUTION_FLAG).is_some() {
+        return Err("startup journal requires a native reset".into());
     }
     let gate = Gate::read(Path::new(gate))?;
     gate.admit_input(&inputs)?;
     let plan = JournalPlan::read(Path::new(plan))?;
+    plan.admit_geometry(identities.card.sectors)?;
     let (mut machine, _) = inputs.into_machine()?;
     let output = Path::new(output);
     std::fs::create_dir_all(output).map_err(|error| format!("{}: {error}", output.display()))?;

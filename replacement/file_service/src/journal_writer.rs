@@ -18,6 +18,8 @@ const HEADER: &[u8; 16] = b"XM1JNL01BOOTJ001";
 const BYTES: usize = 4096;
 const CRC_AT: usize = BYTES - 4;
 const SECTORS: Sectors = Sectors(8);
+#[cfg(file_service_journal_startup_probe)]
+const PARTITION_BOOT: Lba = Lba(2048);
 const DEVICE: Device = Device(0);
 const CONTEXT: u32 = 0x42163800;
 const DRAM_ALIAS: u32 = 0x40000000;
@@ -27,11 +29,27 @@ pub(crate) const PLAY_CLOSE_CALLBACK: u32 = 0x0121a988;
 pub(crate) const STARTUP_ATTACH_CALLBACK: u32 = 0x00de9128;
 
 #[derive(Clone, Copy)]
-enum Slot { Seed, Next }
+struct Lba(u32);
 
-impl Slot {
-    fn first_sector(self) -> u32 {
-        match self { Self::Seed => 65776, Self::Next => 65784 }
+#[cfg(file_service_journal_startup_probe)]
+#[no_mangle]
+#[used]
+#[link_section = ".rodata.XM1_JOURNAL_CARD_LAYOUT"]
+static XM1_JOURNAL_CARD_LAYOUT: [u32; 4] = [u32::from_le_bytes(*b"SJP1"), 0, 0, 0];
+
+#[cfg(file_service_journal_startup_probe)]
+struct PreparedLayout { first: Lba, boot_crc: u32 }
+
+#[cfg(file_service_journal_startup_probe)]
+impl PreparedLayout {
+    fn load(mounted: Sectors) -> Option<Self> {
+        let base = address(core::ptr::addr_of!(XM1_JOURNAL_CARD_LAYOUT)) + DRAM_ALIAS;
+        let first = Lba(read_word(base + 4));
+        let total = Sectors(read_word(base + 8));
+        let boot_crc = read_word(base + 12);
+        (read_word(base) == u32::from_le_bytes(*b"SJP1") && first.0 > PARTITION_BOOT.0 && first.0 % SECTORS.0 == 0
+            && u64::from(first.0) + 2 * u64::from(SECTORS.0) <= u64::from(total.0) && total <= mounted)
+            .then_some(Self { first, boot_crc })
     }
 }
 
@@ -78,7 +96,7 @@ extern "C" {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Volume {
     registration: u32,
-    capacity: u32,
+    capacity: Sectors,
 }
 
 fn volume() -> Option<Volume> {
@@ -88,10 +106,9 @@ fn volume() -> Option<Volume> {
         return None;
     }
     let registration = read_word(0x95c998);
-    let capacity = read_word(CONTEXT + 0x16c50);
+    let capacity = Sectors(read_word(CONTEXT + 0x16c50));
     let flags = read_byte(CONTEXT + 0x16bd8);
-    (registration != 0 && u64::from(capacity) >= u64::from(Slot::Next.first_sector()) + u64::from(SECTORS.0)
-        && completion::readiness(Media::Present { flags }, ReadinessMode(1)).status == ClientStatus::OK)
+    (registration != 0 && completion::readiness(Media::Present { flags }, ReadinessMode(1)).status == ClientStatus::OK)
         .then_some(Volume { registration, capacity })
 }
 
@@ -152,11 +169,11 @@ pub(crate) fn after_notification(completion: Completion) {
     receipt.phase.store(if passed { Phase::Returned } else { Phase::Refused } as u32, Release);
 }
 
-fn read(slot: Slot, page: u32, status: &AtomicU32, expected: Volume) -> bool {
+fn read(first: Lba, count: Sectors, page: u32, status: Option<&AtomicU32>, expected: Volume) -> bool {
     if volume() != Some(expected) { return false; }
     write_word(ATTACH_STATE, u32::MAX);
-    let raw = unsafe { file_service_read_pages(DEVICE.0, slot.first_sector(), SECTORS.0, page) };
-    status.store(raw, Relaxed);
+    let raw = unsafe { file_service_read_pages(DEVICE.0, first.0, count.0, page) };
+    if let Some(status) = status { status.store(raw, Relaxed); }
     raw == 0 && volume() == Some(expected)
 }
 
@@ -164,11 +181,26 @@ fn transact(completion: Completion, receipt: &Receipt) -> bool {
     let ptr = XM1_JOURNAL_WRITER_PAGE.bytes.get();
     let page = address(ptr) + DRAM_ALIAS;
     let expected = completion.volume;
-    if !read(Slot::Seed, page, &receipt.read_seed, expected) || !is_seed(unsafe { &*(page as *const [u8; BYTES]) }) {
+    #[cfg(not(file_service_journal_startup_probe))]
+    let first = {
+        if expected.capacity < Sectors(65792) { return false; }
+        Lba(65776)
+    };
+    #[cfg(file_service_journal_startup_probe)]
+    let first = {
+        let Some(layout) = PreparedLayout::load(expected.capacity) else { return false; };
+        if !read(PARTITION_BOOT, Sectors(1), page, None, expected)
+            || crc32(&unsafe { &*(page as *const [u8; BYTES]) }[..512]) != layout.boot_crc {
+            return false;
+        }
+        layout.first
+    };
+    let next = Lba(first.0 + SECTORS.0);
+    if !read(first, SECTORS, page, Some(&receipt.read_seed), expected) || !is_seed(unsafe { &*(page as *const [u8; BYTES]) }) {
         return false;
     }
     receipt.phase.store(Phase::ReadingNext as u32, Release);
-    if !read(Slot::Next, page, &receipt.read_next, expected) { return false; }
+    if !read(next, SECTORS, page, Some(&receipt.read_next), expected) { return false; }
     {
         let bytes = unsafe { &mut *(page as *mut [u8; BYTES]) };
         if !bytes.chunks_exact(512).zip(0xa0..=0xa7).all(|(sector, value)| sector.iter().all(|&b| b == value)) {
@@ -177,14 +209,14 @@ fn transact(completion: Completion, receipt: &Receipt) -> bool {
         bytes.fill(0);
         bytes[..16].copy_from_slice(HEADER);
         let reads = [receipt.read_seed.load(Relaxed), receipt.read_next.load(Relaxed)];
-        encode_sample(&completion.sample, bytes, reads, expected.capacity);
+        encode_sample(&completion.sample, bytes, reads, expected.capacity.0);
         let crc = crc32(&bytes[..CRC_AT]);
         bytes[CRC_AT..].copy_from_slice(&crc.to_le_bytes());
     }
     if volume() != Some(expected) { return false; }
     receipt.phase.store(Phase::Writing as u32, Release);
     write_word(ATTACH_STATE, u32::MAX);
-    let raw = unsafe { file_service_write_pages(DEVICE.0, Slot::Next.first_sector(), SECTORS.0, page) };
+    let raw = unsafe { file_service_write_pages(DEVICE.0, next.0, SECTORS.0, page) };
     receipt.write_next.store(raw, Relaxed);
     raw == 0 && volume() == Some(expected)
 }

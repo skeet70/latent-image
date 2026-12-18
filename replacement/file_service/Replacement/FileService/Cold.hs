@@ -26,7 +26,8 @@ data Boundary = Boundary { boundaryOperation :: FileOperation, boundaryCall :: W
 data ReceiptPlacement = ReceiptPlacement { receiptBase :: Word32, receiptLength :: Word32 }
 
 data JournalProbePlacement = JournalProbePlacement
-  { journalProbeBase :: Word32, journalProbeBytes :: Word32, journalProbeReceipt :: Word32, journalCut :: FileServiceCut }
+  { journalProbeBase :: Word32, journalProbeBytes :: Word32, journalProbeReceipt :: Word32
+  , journalCut :: FileServiceCut, journalPlanAddress :: Maybe Word32 }
 
 data FileServiceCut = WholeFileService | ReadWorkersOnly | JournalReadProbe | JournalWriteProbe | JournalStartupProbe
   deriving (Eq)
@@ -140,7 +141,16 @@ bindColdFileService input = do
         && low section == pages && E.sectionSize section == extent
         && E.sectionType section == 8 && E.sectionWritable section && not (E.sectionExecutable section))
         (Left "cold journal probe differs from its reserved writable extent")
-      pure (Just (JournalProbePlacement pages extent probeReceipt cut))
+      plan <- if cut == JournalStartupProbe then do
+          address <- unique "XM1_JOURNAL_CARD_LAYOUT"
+          unless (address `mod` 4 == 0 && any (\s -> not (E.sectionExecutable s)
+            && low s <= address && toInteger address + 16 <= end s) body)
+            (Left "startup journal card layout leaves the immutable bank")
+          wordsAt <- mapM wordAt [address, address + 4 .. address + 12]
+          unless (wordsAt == [0x31504a53, 0, 0, 0]) (Left "startup journal is already bound or its layout ABI changed")
+          pure (Just address)
+        else pure Nothing
+      pure (Just (JournalProbePlacement pages extent probeReceipt cut plan))
     _ -> Left "cold journal probe extent is not unique"
   relocations <- E.relocationRecords elf
   boundaries <- forM [(Open, "file_service_fs_open", 0x701634),
