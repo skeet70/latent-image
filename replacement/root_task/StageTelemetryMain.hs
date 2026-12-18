@@ -10,6 +10,7 @@ import Data.Either (isLeft)
 import Data.List (sortOn)
 import Data.Word (Word32)
 import qualified Emulation.Image4Staging as I
+import qualified Emulation.PlaybackOwned as Playback
 import qualified Emulation.Sha256 as SHA
 import qualified FujiAF.FirstStage as F
 import qualified FujiAF.Host as H
@@ -481,8 +482,56 @@ stageResidentTask60 (App.LinkedImage (App.ImageBytes body) (App.SymbolBytes name
      "task_entry" .= task, "bss_start" .= bssStart, "bss_end" .= bssEnd, "body_sha256" .= sha body,
      "carriers" .= map carrier (chunks ++ rows)]) <> "\n")
 
+stageColdPlayback :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdPlayback bootPath sysPath bodyPath elfPath = do
+  work <- getEnv "XM1_RUN_WORK"
+  result <- getEnv "XM1_RUN_RESULT"
+  parent <- H.readRegular 0x2000000 bootPath
+  sys <- H.readRegular 4096 sysPath
+  body <- H.readRegular 0x5000 bodyPath
+  elf <- H.readRegular 0x50000 elfPath
+  let parentDigest = "2e91c38c786c7a3c53c774e8cd186b11f2ccc885618c776c46c6be73e9ebeb32"
+      sysDigest = "c393cd3cabdedb7680a92855539d4a9bc9b7ec18dcb09b9b73ec4e6ad5c6c19e"
+      header = atOffset parent Layout.imageBase (fromIntegral Layout.headerBytes)
+      first = Layout.imageBase + Layout.headerBytes
+      priorEnd = Layout.imageBase + U.word32At header 8
+      priorBss = U.word32At header 20
+      priorBssEnd = U.word32At header 24
+      priorId = U.word32At header 16
+      priorBody = atOffset parent first (fromIntegral (priorEnd - first))
+  H.ensure (sha parent == parentDigest && sha sys == sysDigest) "cold playback requires the admitted calibration FFBOOT and FFSYS"
+  priorRecord <- checked (R.makeRecord (R.BuildId priorId) (R.BodyBounds first priorEnd) (R.Bss priorBss priorBssEnd) priorBody)
+  H.ensure (priorRecord == atOffset parent Layout.imageBase (B.length priorRecord)) "cold playback parent record differs from its CRC or bounds"
+  playback <- checked (Playback.bindColdPlayback parent body elf)
+  let start = Playback.coldStart playback
+      end = Playback.coldEnd playback
+      publications = Playback.coldPublications playback
+      newBody = atOffset parent first (fromIntegral (start-first)) <> body
+      encodePublication (site, old, new) = U.putWord32 site <> old <> new
+      build = R.crc32 (U.putWord32 priorId <> body <> B.concat (map encodePublication publications))
+  H.ensure (start >= priorBssEnd && end <= Layout.imageLimit && end <= fromIntegral (B.length parent)
+    && build /= priorId && B.all (== 0) (atOffset parent priorEnd (fromIntegral (end-priorEnd))))
+    "cold playback does not fit the admitted zero-backed extension"
+  record <- checked (R.makeRecord (R.BuildId build) (R.BodyBounds first end) (R.Bss end end) newBody)
+  candidate <- composeChanges parent ((Layout.imageBase, atOffset parent Layout.imageBase (B.length record), record) : publications)
+  _ <- checked (Charger.prove candidate)
+  H.ensure (atOffset candidate priorBss (fromIntegral (priorBssEnd - priorBss)) ==
+    atOffset parent priorBss (fromIntegral (priorBssEnd - priorBss))) "cold playback changed the prior BSS bytes"
+  B.writeFile (work </> "ffboot.bin") candidate
+  B.writeFile (work </> "ffsys.bin") sys
+  let carrier (pc,old,new) = object ["start" .= pc, "bytes" .= B.length new, "stock_sha256" .= sha old, "owned_sha256" .= sha new]
+      chunks = [(pc, atOffset parent pc (B.length bytes), bytes) | offset <- [0,4096 .. B.length body-1],
+        let pc = start+fromIntegral offset, let bytes = B.take 4096 (B.drop offset body)]
+  L.writeFile (result </> "cold-playback-sd.json") (encode (object
+    ["card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= parentDigest,
+     "ffboot_sha256" .= sha candidate, "ffsys_sha256" .= sysDigest, "build_id" .= build,
+     "playback_start" .= start, "playback_end" .= end, "body_sha256" .= sha body, "elf_sha256" .= sha elf,
+     "preserved_zero_storage" .= [priorBss, priorBssEnd], "publication_count" .= length publications,
+     "carriers" .= map carrier (chunks ++ publications)]) <> "\n")
+
 main :: IO ()
 main = getArgs >>= \args -> case args of
+  ["cold-playback", parentBoot, parentSys, body, elf] -> stageColdPlayback parentBoot parentSys body elf
   ["root-startup-resident", image5, image5Symbols, plain, plainSymbols, parentBoot, parentSys, dat, image4] -> do
     image5Artifact <- linked 388 image5 image5Symbols
     plainArtifact <- linked 244 plain plainSymbols
@@ -521,4 +570,5 @@ main = getArgs >>= \args -> case args of
     stageWith _ _ = H.failH (unlines
       ["usage: stage-root-telemetry [root-milestones | root-task1 ACTOR ACTOR_SYMBOLS PUMP PUMP_SYMBOLS | (root-startup | root-startup-receipt | root-startup-heap HEAP_BIN HEAP_SYMBOLS) INIT5 INIT5_SYMBOLS CONSTRUCTORS CONSTRUCTOR_SYMBOLS ACTOR ACTOR_SYMBOLS PUMP PUMP_SYMBOLS | registration | root-owned-registration | (owned-registration | guarded-registration) APP_BIN APP_SYMBOLS] ENCODER REBUILD DECODER BUILD_SD BODY SYMBOLS CANONICAL_DAT CANONICAL_IMAGE4"
       ,"       stage-root-telemetry root-startup-resident IMAGE5_BIN IMAGE5_SYMBOLS PLAIN_BIN PLAIN_SYMBOLS PARENT_FFBOOT PARENT_FFSYS CANONICAL_DAT CANONICAL_IMAGE4"
-      ,"       stage-root-telemetry root-startup-task60 TASK60_BIN TASK60_SYMBOLS PARENT_FFBOOT PARENT_FFSYS CANONICAL_DAT CANONICAL_IMAGE4"])
+      ,"       stage-root-telemetry root-startup-task60 TASK60_BIN TASK60_SYMBOLS PARENT_FFBOOT PARENT_FFSYS CANONICAL_DAT CANONICAL_IMAGE4"
+      ,"       stage-root-telemetry cold-playback PARENT_FFBOOT PARENT_FFSYS PLAYBACK_BIN PLAYBACK_ELF"])

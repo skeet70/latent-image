@@ -111,6 +111,7 @@ haskell_binary(
         ":root-task-artifact",
         "//emulation:case-sha256",
         "//emulation:image4-staging-lib",
+        "//emulation:playback-owned-lib",
         "//host:aeson",
         "//host:base",
         "//host:bytestring",

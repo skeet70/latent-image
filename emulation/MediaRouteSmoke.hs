@@ -63,6 +63,8 @@ newtype RunDocumentPath = RunDocumentPath FilePath
 
 newtype NativeSdGatePath = NativeSdGatePath FilePath
 
+data ColdPlaybackPaths = ColdPlaybackPaths FilePath FilePath FilePath
+
 -- | Row width of a `raw16-index-ramp12` sensor raster: sample i of the row-major raster holds i mod 4096.
 newtype RampRasterWidth = RampRasterWidth Int deriving (Show)
 
@@ -98,6 +100,7 @@ data Options = Options
   , optInstalled :: Maybe FilePath
   , optOwnedPlayback :: Maybe FilePath
   , optNativeSdGate :: Maybe NativeSdGatePath
+  , optColdPlayback :: Maybe ColdPlaybackPaths
   }
 
 usage :: String
@@ -108,6 +111,7 @@ usage = unlines
   , "  [--expect-ramp12-width N]"
   , "  [--installed DIR --owned-playback PACKAGE_DIR] (requires --route play)"
   , "  [--native-sd-gate JSON] (fresh programmed NAND and SD boot, requires --route play)"
+  , "  [--cold-playback PARENT_FFBOOT PLAYBACK_BIN PLAYBACK_ELF] (requires --native-sd-gate)"
   , "  [--capture-continuation-observation | --capture-second-filter-observation | --capture-second-filter-save-observation]"
   , "  (capture observation requires --route s1-s2 --windows 1)"
   , "Without --checkpoints the bridge uses private-data/emulator-checkpoints/xm1-ram-push-fujimod."
@@ -119,11 +123,13 @@ parseOptions = go Nothing Nothing Nothing Nothing defaults
   where
     defaults = Options "" (Digest "") "private-data/scratch/issue117-camera-fixture/DSCF3095-DCIM.img"
       "private-data/firmware/x-m1-1.50/FWUP0002.DAT" "private-data/analysis/x-m1-1.50/stored-f7/emulation/inputs/f7-1.nand"
-      "private-data/analysis/x-m1-1.50/bootrom/bootrom-0x80000000-4000.bin" "" PlayRoute Nothing 12 False Nothing Nothing Nothing NoCaptureObservation Nothing Nothing Nothing
+      "private-data/analysis/x-m1-1.50/bootrom/bootrom-0x80000000-4000.bin" "" PlayRoute Nothing 12 False Nothing Nothing Nothing NoCaptureObservation Nothing Nothing Nothing Nothing
     hex v = length v == 64 && all (`elem` ("0123456789abcdef" :: String)) v
     go (Just sdk) (Just sha) (Just output) (Just route) o []
       | captureObservationEnabled (optCaptureObservation o) && (route /= ShutterSequenceRoute || optWindows o /= 1) =
           usageError "capture observation requires --route s1-s2 --windows 1"
+      | isJust (optColdPlayback o) && not (isJust (optNativeSdGate o)) =
+          usageError "--cold-playback requires --native-sd-gate"
       | isJust (optNativeSdGate o) && route /= PlayRoute =
           usageError "--native-sd-gate requires --route play"
       | isJust (optNativeSdGate o) && (isJust (optInstalled o) || isJust (optOwnedPlayback o)) =
@@ -154,6 +160,8 @@ parseOptions = go Nothing Nothing Nothing Nothing defaults
     go s h out r o ("--installed-nand" : v : rest) = go s h out r o { optNand = v } rest
     go s h out r o ("--native-sd-gate" : v : rest)
       | not (isJust (optNativeSdGate o)) = go s h out r o { optNativeSdGate = Just (NativeSdGatePath v) } rest
+    go s h out r o ("--cold-playback" : parent : runtime : elf : rest)
+      | not (isJust (optColdPlayback o)) = go s h out r o { optColdPlayback = Just (ColdPlaybackPaths parent runtime elf) } rest
     go s h out r o ("--installed" : v : rest) = go s h out r o { optInstalled = Just v } rest
     go s h out r o ("--owned-playback" : v : rest) = go s h out r o { optOwnedPlayback = Just v } rest
     go s h out r o ("--boot-rom" : v : rest) = go s h out r o { optBootRom = v } rest
@@ -2067,7 +2075,14 @@ main :: IO ()
 main = do
   options <- getArgs >>= parseOptions
   selection <- either harness pure (PO.selection (optRoute options == PlayRoute) (optInstalled options) (optOwnedPlayback options))
-  owned <- mapM PO.loadPackage selection
+  installed <- mapM PO.loadPackage selection
+  owned <- case optColdPlayback options of
+    Nothing -> pure (snd <$> installed)
+    Just (ColdPlaybackPaths parent runtime elf) -> do
+      parentBytes <- B.readFile parent
+      runtimeBytes <- B.readFile runtime
+      elfBytes <- B.readFile elf
+      Just . PO.coldPackage <$> either harness pure (PO.bindColdPlayback parentBytes runtimeBytes elfBytes)
   ownedWitness <- newIORef Nothing
   ownedPreparation <- newIORef Nothing
   directory <- freshOutput (optOutput options)
@@ -2141,23 +2156,23 @@ main = do
   outcome <- try $ do
     startOptions <- event bridge "start-options"
     note journal "start-options" (Object startOptions)
-    start <- case owned of
+    start <- case installed of
       Nothing -> pure (object ["command" .= ("start" :: T.Text), "installed" .= Null])
       Just (selected, package) -> do
         record <- B.readFile (PO.installedDirectory selected </> "ram-push-install.json")
         either harness pure (PO.validateInstalled selected package record (Object startOptions))
     send bridge start
     ready <- event bridge "ready"
-    forM_ owned $ \(selected, _) -> either harness pure (PO.validateReady selected start (Object ready))
+    forM_ installed $ \(selected, _) -> either harness pure (PO.validateReady selected start (Object ready))
     note journal "ready" (object ["checkpoint" .= KM.lookup "checkpoint" ready, "pre_attach" .= KM.lookup "pre_attach" ready])
-    stopped <- try (runRoute options (snd <$> owned) ownedPreparation ownedWitness directory card bridge journal observed)
+    stopped <- try (runRoute options owned ownedPreparation ownedWitness directory card bridge journal observed)
     case stopped of
       Left (BridgeStopped message) -> do
         writeIORef (obsStop observed) (Just message)
         note journal "bridge-stopped" (toJSON message)
         jpegActive <- readIORef (obsJpegActive observed)
         when jpegActive $ do
-          tailResult <- try (jpegBatch directory bridge journal observed (snd <$> owned) False)
+          tailResult <- try (jpegBatch directory bridge journal observed owned False)
           case tailResult of
             Left e -> note journal "jpeg-observation-tail-error" (toJSON (displayException (e :: SomeException)))
             Right _ -> pure ()
@@ -2178,7 +2193,7 @@ main = do
         note journal "finish" (Object finished)
   jpegActive <- readIORef (obsJpegActive observed)
   when jpegActive $ do
-    tailResult <- try (jpegBatch directory bridge journal observed (snd <$> owned) False)
+    tailResult <- try (jpegBatch directory bridge journal observed owned False)
     case tailResult of
       Left e -> note journal "jpeg-observation-tail-error" (toJSON (displayException (e :: SomeException)))
       Right _ -> pure ()
@@ -2213,11 +2228,11 @@ main = do
   let pairWitness = PO.playWitness <$> epochEvidence
   let ownedFindings = case owned of
         Nothing -> []
-        Just (_, package) -> [Judged (Finding name Gate (maybe False predicate epochEvidence)
+        Just package -> [Judged (Finding name Gate (maybe False predicate epochEvidence)
           (if PO.qualificationScope package `elem` [PO.JpegConsumers, PO.JpegLifecycle]
             then maybe Null PO.qualificationEvidenceValue epochEvidence
             else maybe Null PO.witnessValue pairWitness)
-          "installed package bytes and loss-accounted SDK execution watch")
+          "owned package bytes and loss-accounted SDK execution watch")
           (if maybe False predicate epochEvidence then Nothing else Just
             (if PO.qualificationScope package `elem` [PO.JpegConsumers, PO.JpegLifecycle]
               then "owned entry unobserved in its required preparation or PLAY interval"
@@ -2226,7 +2241,7 @@ main = do
       findings = routeFindings ++ ownedFindings
       stopped = routeStopped <|> case owned of
         Nothing -> Nothing
-        Just (_, package) -> if maybe False (PO.qualificationEpochsObserved package) epochEvidence then Nothing
+        Just package -> if maybe False (PO.qualificationEpochsObserved package) epochEvidence then Nothing
           else Just (GateName (case PO.qualificationScope package of
             PO.PreparationPair -> "owned-playback-pair-unobserved"
             PO.JpegTransaction -> "owned-playback-jpeg-transaction-unobserved"
@@ -2285,7 +2300,9 @@ main = do
     , "media_inspection_reports" .= (["media-inspection-before.json", "media-inspection-after.json"] :: [T.Text]) ]
     ++ [ "second_filter_scenario" .= scenario | Just scenario <- [sessionField "second_filter_scenario"] ]
     ++ [ "owned_playback" .= object
-        ["installed" .= PO.installedDirectory selected, "package" .= PO.packageDirectory selected
+        (concat [["installed" .= PO.installedDirectory selected, "package" .= PO.packageDirectory selected]
+         | (selected, _) <- maybe [] pure installed] ++
+        ["origin" .= (if isJust installed then "installed" else "native-sd" :: T.Text)
         , "witness" .= fmap PO.witnessValue pairWitness
         , "integrated_pair" .= maybe False (\w -> PO.sourceObserved w && PO.modeObserved w) pairWitness
         , "qualification_scope" .= PO.qualificationScopeText (PO.qualificationScope package)
@@ -2293,7 +2310,7 @@ main = do
         , "epochs" .= object
             [ "preparation" .= fmap PO.witnessValue preparationWitness
             , "play" .= fmap PO.witnessValue pairWitness ]
-        , "whole_playback_acceptance" .= False] | (selected, package) <- maybe [] pure owned ])
+        , "whole_playback_acceptance" .= False]) | package <- maybe [] pure owned ])
   forM_ findings $ \(Judged f unknown) -> putStrLn
     ((if isJust unknown then "unknown " else if findingHolds f then "holds " else "fails ")
       ++ (if findingRole f == Gate then "gate    " else "context ") ++ T.unpack (findingName f))

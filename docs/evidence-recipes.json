@@ -12969,6 +12969,43 @@
     ]
   },
   {
+    "id": "E-XM1-OWNED-NATIVE-SD-JPEG-LIFECYCLE-150",
+    "claim": "The exact native SD image publishes {{entries}} Rust JPEG lifecycle entries and cold boots through the composed Rust startup. The pre-PLAY route executes owned develop job4, its request builder, notification and clear-record release. Ordinary PLAY completes the preview and full decode in the owned JPEG path; the {{preview_bytes}}- and {{full_bytes}}-byte outputs and final display PNG match archived stock byte for byte.",
+    "scope": "FujiMod on emulator-only FFBOOT {{ffboot}}. Both guarded epochs check linked bytes and entry veneers and see no fetch of a retired original body. Fifteen distinct owned entry points execute across the two epochs. PLAY makes 16 observed reads into the verified JPEG allocation, and both inspections match all {{sectors}} sectors without changing the original card image. A separate no-key native reset preserves the exact {{windows}}-window, {{usb_bytes}}-byte USB read with {{records}} Task60 completions. The relink preserves the startup code, addresses and {{old_zero_bytes}} bytes of zero-initialized receipt storage.",
+    "notes": "Same-length altered runtime bytes and a truncated runtime are refused before any image is emitted. This does not exercise restart, second completion, restart request, finish request or the mode preparation entry. The retained restart device helper, scheduler and file-service path remain, and the guest has no JPEG boundary ring in this image. The boot watch ends at ready; it does not measure NAND through PLAY. No charger, timing or silicon qualification; the reviewed Body B packet is unchanged.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T112517Z-cold-owned-playback-stage/result/cold-playback-sd.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T112517Z-cold-owned-playback-stage/result/short-runtime.log",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T153245Z-cold-playback-stage-controls/result/verdict.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T153919Z-cold-owned-playback-run/result/boot-observation.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T153919Z-cold-owned-playback-run/result/native-application-summary.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T153919Z-cold-owned-playback-run/result/result.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T153919Z-cold-owned-playback-run/result/media-inspection-after.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T154101Z-cold-owned-playback-usb/result/verdict.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T154101Z-cold-owned-playback-usb/result/plan.json"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T104532Z-resident-calibration-reviewed-stage/result/root-startup-task60-sd.json","pointer":["firmware_sha256"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
+      {"name":"entries","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T112517Z-cold-owned-playback-stage/result/cold-playback-sd.json","pointer":["publication_count"],"expected":20},
+      {"name":"old_zero_bytes","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T153245Z-cold-playback-stage-controls/result/verdict.json","pointer":["preserved_zero_storage_bytes"],"expected":2324},
+      {"name":"mutated_runtime_refused","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T153245Z-cold-playback-stage-controls/result/verdict.json","pointer":["rejected_same_length_runtime_mutation"],"expected":true},
+      {"name":"ffboot","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T153919Z-cold-owned-playback-run/result/verdict.json","pointer":["ffboot_sha256"],"expected":"c2301db8acea361dd350351f720d35431fb4ba6829ee188ca2f4d51e8991a0b7"},
+      {"name":"cold_qualification","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T153919Z-cold-owned-playback-run/result/verdict.json","pointer":["owned_playback","qualification_entries_observed"],"expected":true},
+      {"name":"owned_origin","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T153919Z-cold-owned-playback-run/result/verdict.json","pointer":["owned_playback","origin"],"expected":"native-sd"},
+      {"name":"outputs_match","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T153919Z-cold-owned-playback-run/result/verdict.json","pointer":["decoded_outputs_match_archived_stock"],"expected":true},
+      {"name":"png_matches","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T153919Z-cold-owned-playback-run/result/verdict.json","pointer":["final_png_matches_archived_stock"],"expected":true},
+      {"name":"preview_bytes","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T153919Z-cold-owned-playback-run/result/verdict.json","pointer":["jobs","0","output_bytes"],"expected":153600},
+      {"name":"full_bytes","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T153919Z-cold-owned-playback-run/result/verdict.json","pointer":["jobs","1","output_bytes"],"expected":27025920},
+      {"name":"sectors","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T153919Z-cold-owned-playback-run/result/media-inspection-after.json","pointer":["sectors_read"],"expected":6906},
+      {"name":"inspections_match","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T153919Z-cold-owned-playback-run/result/media-checked.json","pointer":[],"expected":true},
+      {"name":"usb_image","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T154101Z-cold-owned-playback-usb/result/verdict.json","pointer":["ffboot_sha256"],"expected":"c2301db8acea361dd350351f720d35431fb4ba6829ee188ca2f4d51e8991a0b7"},
+      {"name":"windows","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T154101Z-cold-owned-playback-usb/result/verdict.json","pointer":["windows"],"expected":11},
+      {"name":"usb_bytes","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T154101Z-cold-owned-playback-usb/result/verdict.json","pointer":["bytes"],"expected":1724},
+      {"name":"records","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T154101Z-cold-owned-playback-usb/result/verdict.json","pointer":["records"],"expected":32}
+    ]
+  },
+  {
     "id": "E-XM1-OWNED-RESIDENT-PRODUCERS-NATIVE-SD-150",
     "claim": "Rust owns the image5 and plain producers on the guarded native SD heap image. Both return zero to the retained Task60. Image5 requests the same BSS fill and reaches the same IRQ-set ready word, callback and first initializer entry without a storage read or decoder call inside the producer. The plain route offers {{progress}} ordered extents and a separate final offer. The first hook runs between extents six and seven; the last observed hook follows the producer return.",
     "scope": "FujiMod on exact FFBOOT {{ffboot}} with the same FFSYS and the already qualified owned heap parent. Both roles complete {{heap_calls}} matching allocator operations, show four byte-identical shooting and MENU frames, and agree on the acknowledgments for MENU, BACK and MENU again. The owned image has {{carriers}} checked carriers with matching expected bytes at attach and Finish in both aliases. The fixed watch sees no intervening carrier writes. Modeled SD and NAND are unchanged. The separate linked execution passes {{resident_controls}} mode and BSS-fallback combinations with dirty inputs and unchanged halos. A separate no-key cold boot completes the reviewed {{vendor_windows}}-window read with the expected header and both pairs of startup receipts.",

@@ -1263,6 +1263,14 @@ Scope: FujiMod on emulator-only FFBOOT 2e91c38c786c7a3c53c774e8cd186b11f2ccc8856
 
 <!-- /evidence-record E-XM1-OWNED-NATIVE-SD-STOCK-PLAY-150 -->
 
+<!-- evidence-record E-XM1-OWNED-NATIVE-SD-JPEG-LIFECYCLE-150 -->
+
+E-XM1-OWNED-NATIVE-SD-JPEG-LIFECYCLE-150: The exact native SD image publishes 20 Rust JPEG lifecycle entries and cold boots through the composed Rust startup. The pre-PLAY route executes owned develop job4, its request builder, notification and clear-record release. Ordinary PLAY completes the preview and full decode in the owned JPEG path; the 153600- and 27025920-byte outputs and final display PNG match archived stock byte for byte.
+
+Scope: FujiMod on emulator-only FFBOOT c2301db8acea361dd350351f720d35431fb4ba6829ee188ca2f4d51e8991a0b7. Both guarded epochs check linked bytes and entry veneers and see no fetch of a retired original body. Fifteen distinct owned entry points execute across the two epochs. PLAY makes 16 observed reads into the verified JPEG allocation, and both inspections match all 6906 sectors without changing the original card image. A separate no-key native reset preserves the exact 11-window, 1724-byte USB read with 32 Task60 completions. The relink preserves the startup code, addresses and 2324 bytes of zero-initialized receipt storage.
+
+<!-- /evidence-record E-XM1-OWNED-NATIVE-SD-JPEG-LIFECYCLE-150 -->
+
 ### Task60 loading owner in the Root bank
 
 [Startup workflow](startup.md#typed-lower-read-and-task60-owner).

@@ -2,6 +2,7 @@
 module Emulation.PlaybackOwned
   ( Selection, selection, installedDirectory, packageDirectory
   , Package, loadPackage, parsePackage, validateInstalled, validateReady
+  , ColdPlayback (..), bindColdPlayback
   , guestArtifacts, checkGuestArtifacts, watchRequest, validateWatchBegin
   , originalBodies, checkOriginalBodies
   , Witness, sourceObserved, modeObserved, witness, witnessValue
@@ -12,7 +13,7 @@ module Emulation.PlaybackOwned
   ) where
 
 import qualified ArmElf as E
-import Control.Monad (forM, forM_, unless)
+import Control.Monad (foldM, forM, forM_, unless)
 import qualified Crypto.Hash.SHA256 as SHA
 import Data.Aeson (Value (..), object, (.=))
 import qualified Data.Aeson as A
@@ -21,7 +22,7 @@ import qualified Data.Aeson.KeyMap as KM
 import Data.Bits (shiftR, (.&.))
 import qualified Data.ByteString as B
 import Data.Foldable (toList)
-import Data.List (sort)
+import Data.List (sort, sortOn)
 import qualified Data.Text as T
 import Data.Word (Word32)
 import qualified Emulation.WatchObservation as W
@@ -52,7 +53,15 @@ data Binding = Binding Entry Address Address Address (Maybe Address)
 data SourceIdentity = SourceIdentity Word32 Int B.ByteString Digest
 data InstallerStorage = RendezvousStorage | MailboxStorage deriving (Eq, Ord, Show)
 data DeviceFamily = RetainedDevice | OwnedDevice [(C.JpegDeviceService, Word32, Word32)]
-data Package = Package Address B.ByteString Digest Digest [Binding] [(Address, B.ByteString)] [SourceIdentity] [(InstallerStorage, Address)] DeviceFamily
+data PublicationOrigin = InstalledManifest Digest | ColdSdImage
+data Package = Package Address B.ByteString PublicationOrigin Digest [Binding] [(Address, B.ByteString)] [SourceIdentity] [(InstallerStorage, Address)] DeviceFamily
+
+data ColdPlayback = ColdPlayback
+  { coldPackage :: Package
+  , coldStart :: Word32
+  , coldEnd :: Word32
+  , coldPublications :: [(Word32, B.ByteString, B.ByteString)]
+  }
 
 ensure :: Bool -> String -> Either String ()
 ensure condition problem = unless condition (Left problem)
@@ -136,24 +145,10 @@ parsePackage manifestBytes metadataBytes runtime elfBytes = do
       && field "sha256" source == Right (String sourceDigest)) "pinned source identity differs"
     body <- field "original_body" hook
     ensure (at "start" body == Right (Address (site + 8)) && at "end" body == Right (Address end)) "original body exclusion differs"
-    target@(Address targetWord) <- field "trampoline" hook >>= address
-    symbol <- case [s | s <- E.globalSymbols elf, E.symbolName s == T.unpack name, E.symbolKind s == E.FunctionSymbol] of
-      [s] -> Right s
-      _ -> Left "unique owned entry ELF function required"
-    ensure (E.symbolValue symbol == targetWord && targetWord `mod` 4 == 0 && E.symbolSize symbol >= 4
-      && targetWord >= start && toInteger targetWord + toInteger (E.symbolSize symbol) <= toInteger start + 0x5000) "owned ELF entry lies outside preparation code window"
-    ensure (any (\s -> E.sectionExecutable s && not (E.sectionWritable s)
-      && targetWord >= E.sectionAddress s && toInteger targetWord + toInteger (E.symbolSize symbol)
-        <= toInteger (E.sectionAddress s) + toInteger (E.sectionSize s)) (E.elfSections elf)) "owned entry is not immutable executable code"
-    ensure (Just (B.take (fromIntegral (E.symbolSize symbol)) (B.drop (fromIntegral (targetWord - start)) runtime))
-      == (B.pack <$> mapM (E.byteAt elf . (targetWord +)) [0 .. E.symbolSize symbol - 1])) "owned entry runtime differs from ELF"
+    bound@(Binding _ _ _ target _) <- bindEntry elf start runtime entry
     symbols <- field "symbols" metadata
-    ensure (at name symbols == Right target) "metadata symbol differs from ELF"
-    released <- case entry of
-      C.PlaybackJpegFinishRequest -> observation "xm1_playback_jpeg_finish_released" symbol elf
-      C.PlaybackJpegCancelRequest -> observation "xm1_playback_jpeg_cancel_released" symbol elf
-      _ -> pure Nothing
-    pure (Binding entry (Address site) (Address end) target released)
+    ensure (at "trampoline" hook == Right target && at name symbols == Right target) "metadata symbol differs from ELF"
+    pure bound
   publications <- field "publications" manifest >>= array
   let historicalPadding = length hooks `elem` [2,6] && length publications == 16
         && case field "experiment_layout" manifest of Left _ -> True; Right _ -> False
@@ -205,51 +200,7 @@ parsePackage manifestBytes metadataBytes runtime elfBytes = do
       _ -> Left "source publication word missing")
     let (_, _, _, hash) = contract entry
     pure (SourceIdentity (site + 8) (fromIntegral (end - site - 8)) header (Digest hash))
-  let internalSources =
-        [ SourceIdentity internalStart (fromIntegral (internalEnd - internalStart)) B.empty (Digest (T.pack hash))
-        | C.PlaybackJpegAcquire `elem` entries
-        , C.PinnedBody internalStart internalEnd (C.SourceSha256 hash) <- C.jpegInternalBodies ]
-  let deviceSymbols service =
-        let (_, name) = C.jpegDeviceContract service
-        in [s | s <- E.globalSymbols elf, E.symbolName s == name]
-      deviceDefinitions service = [s | s <- deviceSymbols service, E.InSection _ <- [E.symbolSection s]]
-      present = [service | service <- C.jpegDeviceServices, not (null (deviceDefinitions service))]
-  ensure (null present || present == C.jpegDeviceServices) "owned JPEG device exports are incomplete"
-  forM_ C.jpegDeviceServices $ \service -> do
-    let (body, _) = C.jpegDeviceContract service
-    case deviceSymbols service of
-      [] -> ensure (null present) "owned JPEG device symbol missing"
-      [symbol] -> ensure (E.symbolKind symbol == E.FunctionSymbol && case E.symbolSection symbol of
-        E.InSection _ -> not (null present)
-        E.Absolute -> null present && E.symbolValue symbol == C.bodyStart body
-        E.Undefined -> False) "JPEG device symbol differs from selected source/owned family"
-      _ -> Left "duplicate JPEG device export"
-  family <- if null present then pure RetainedDevice else do
-    ensure (C.PlaybackJpegAcquire `elem` entries) "owned JPEG device requires the composed transaction"
-    definitions <- forM C.jpegDeviceServices $ \service -> do
-      symbol <- case deviceDefinitions service of
-        [s] | E.symbolKind s == E.FunctionSymbol -> pure s
-        _ -> Left "unique owned JPEG device ELF function required"
-      let low = E.symbolValue symbol
-          high = toInteger low + toInteger (E.symbolSize symbol)
-      ensure (low `mod` 4 == 0 && E.symbolSize symbol >= 4 && low >= start && high <= toInteger start + 0x5000)
-        "owned JPEG device definition lies outside immutable code window"
-      ensure (any (\s -> E.sectionExecutable s && not (E.sectionWritable s)
-        && low >= E.sectionAddress s && high <= toInteger (E.sectionAddress s) + toInteger (E.sectionSize s))
-        (E.elfSections elf)) "owned JPEG device definition is not immutable executable code"
-      ensure (Just (B.take (fromIntegral (E.symbolSize symbol)) (B.drop (fromIntegral (low - start)) runtime))
-        == (B.pack <$> mapM (E.byteAt elf . (low +)) [0 .. E.symbolSize symbol - 1]))
-        "owned JPEG device runtime differs from ELF"
-      pure (service, low, fromInteger high)
-    let spans = sort [(lo,hi) | (_,lo,hi) <- definitions]
-    ensure (and [hi <= next | ((_,hi),(next,_)) <- zip spans (drop 1 spans)]) "owned JPEG device definitions overlap"
-    pure (OwnedDevice definitions)
-  let deviceSources = case family of
-        RetainedDevice -> []
-        OwnedDevice _ ->
-          [ SourceIdentity low (fromIntegral (high-low)) B.empty (Digest (T.pack hash))
-          | service <- C.jpegDeviceServices
-          , let (C.PinnedBody low high (C.SourceSha256 hash), _) = C.jpegDeviceContract service ]
+  family <- deviceFamily elf start runtime entries
   let allocated = [s | s <- E.elfSections elf, E.sectionAllocated s, E.sectionSize s > 0]
   forM_ allocated $ \section -> do
     let low = toInteger (E.sectionAddress section)
@@ -263,32 +214,145 @@ parsePackage manifestBytes metadataBytes runtime elfBytes = do
     ".ram_push.mailbox" -> storage MailboxStorage section
     _ -> pure []
   ensure (null mutable || sort (map fst mutable) == [RendezvousStorage, MailboxStorage]) "installer scalar storage pair is incomplete"
-  pure (Package base runtime (digest manifestBytes) runtimeDigest bindings artifacts (sources ++ internalSources ++ deviceSources) mutable family)
+  pure (Package base runtime (InstalledManifest (digest manifestBytes)) runtimeDigest bindings artifacts
+    (sources ++ supplementalSources entries family) mutable family)
   where
-    observation name owner elf = case [s | s <- E.globalSymbols elf, E.symbolName s == name] of
-      [symbol] -> do
-        ensure (E.symbolKind symbol == E.OtherSymbol && notype symbol elf
-          && E.symbolSection symbol == E.symbolSection owner
-          && E.symbolValue symbol `mod` 4 == 0
-          && E.symbolValue symbol > E.symbolValue owner
-          && toInteger (E.symbolValue symbol) + 4 <= toInteger (E.symbolValue owner) + toInteger (E.symbolSize owner))
-          "release observation is not inside its immutable owned function"
-        pure (Just (Address (E.symbolValue symbol)))
-      _ -> Left "unique owned release observation ELF symbol required"
-    notype symbol elf = case
-      [ B.index (E.elfBytes elf) (fromIntegral (E.sectionOffset table) + index * 16 + 12)
-      | table <- E.elfSections elf, E.sectionType table == 2
-      , (index, candidate) <- zip [0..] (E.elfSymbols elf), candidate == symbol ] of
-        [info] -> info .&. 15 == 0
-        _ -> False
     storage kind section = do
       ensure (E.sectionWritable section && not (E.sectionExecutable section) && E.sectionSize section == 128) "installer scalar storage layout differs"
       pure [(kind, Address (E.sectionAddress section))]
     unique [] = []
     unique (x:xs) = x : unique (filter (/= x) xs)
 
+bindColdPlayback :: B.ByteString -> B.ByteString -> B.ByteString -> Either String ColdPlayback
+bindColdPlayback parent runtime elfBytes = do
+  elf <- E.parseElf elfBytes
+  start <- E.symbolValue <$> uniqueSymbol elf "__cold_playback_start"
+  end <- E.symbolValue <$> uniqueSymbol elf "__cold_playback_end"
+  ensure (start `mod` 32 == 0 && end `mod` 4 == 0 && end > start
+    && B.length runtime == fromIntegral (end - start) && B.length runtime <= 0x5000)
+    "native SD playback runtime bounds differ from the link"
+  let sections = sortOn E.sectionAddress
+        [s | s <- E.elfSections elf, E.sectionAllocated s, E.sectionSize s > 0]
+      checkSection cursor s = do
+        let lo = E.sectionAddress s
+            size = E.sectionSize s
+            index = fromIntegral (lo - start)
+            count = fromIntegral size
+        ensure (E.sectionType s == 1 && not (E.sectionWritable s)
+          && lo >= cursor && toInteger lo + toInteger size <= toInteger end)
+          "native SD playback has mutable, overlapping or out-of-range link state"
+        ensure (B.all (== 0) (B.take (fromIntegral (lo - cursor)) (B.drop (fromIntegral (cursor - start)) runtime))
+          && B.take count (B.drop index runtime) == B.take count (B.drop (fromIntegral (E.sectionOffset s)) elfBytes))
+          "native SD playback runtime differs from linked sections"
+        pure (lo + size)
+  lastByte <- foldM checkSection start sections
+  ensure (lastByte == end) "native SD playback link leaves a runtime tail"
+  let entries = C.playbackEntries
+  bindings <- mapM (bindEntry elf start runtime) entries
+  family <- deviceFamily elf start runtime entries
+  ensure (case family of OwnedDevice _ -> True; RetainedDevice -> False)
+    "native SD playback requires the linked JPEG device services"
+  let sourceBytes site count = B.take count (B.drop (fromIntegral site) parent)
+      checkedSource (SourceIdentity site count header expected) =
+        let bytes = sourceBytes site count
+        in ensure (B.length bytes == count && digest (header <> bytes) == expected)
+          ("native SD playback source body differs from pinned stock at " ++ showHex site "")
+      sources = [SourceIdentity (site + 8) (fromIntegral (finish - site - 8)) (sourceBytes site 8) (Digest hash)
+        | entry <- entries, let (site, finish, _, hash) = contract entry] ++ supplementalSources entries family
+      publications = [(site, sourceBytes site 8, word 0xe51ff004 <> word target)
+        | Binding _ (Address site) _ (Address target) _ <- bindings]
+      artifacts = [(Address site, new) | (site, _, new) <- publications]
+  mapM_ checkedSource sources
+  pure (ColdPlayback (Package (Address start) runtime ColdSdImage (digest runtime) bindings artifacts sources [] family)
+    start end publications)
+
+uniqueSymbol :: E.Elf -> String -> Either String E.Symbol
+uniqueSymbol elf name = case [s | s <- E.globalSymbols elf, E.symbolName s == name] of
+  [symbol] -> pure symbol
+  _ -> Left ("unique playback ELF symbol required: " ++ name)
+
+functionExtent :: E.Elf -> Word32 -> B.ByteString -> E.Symbol -> Either String Word32
+functionExtent elf start runtime symbol = do
+  let lo = E.symbolValue symbol
+      high = toInteger lo + toInteger (E.symbolSize symbol)
+  ensure (E.symbolKind symbol == E.FunctionSymbol && lo `mod` 4 == 0 && E.symbolSize symbol >= 4
+    && lo >= start && high <= toInteger start + min 0x5000 (toInteger (B.length runtime))) "owned ELF entry lies outside immutable code window"
+  ensure (any (\s -> E.sectionExecutable s && not (E.sectionWritable s)
+    && lo >= E.sectionAddress s && high <= toInteger (E.sectionAddress s) + toInteger (E.sectionSize s)) (E.elfSections elf))
+    "owned entry is not immutable executable code"
+  ensure (Just (B.take (fromIntegral (E.symbolSize symbol)) (B.drop (fromIntegral (lo - start)) runtime))
+    == (B.pack <$> mapM (E.byteAt elf . (lo +)) [0 .. E.symbolSize symbol - 1])) "owned entry runtime differs from ELF"
+  pure (fromInteger high)
+
+bindEntry :: E.Elf -> Word32 -> B.ByteString -> Entry -> Either String Binding
+bindEntry elf start runtime entry = do
+  let (site, end, name, _) = contract entry
+  symbol <- uniqueSymbol elf (T.unpack name)
+  high <- functionExtent elf start runtime symbol
+  let target = E.symbolValue symbol
+      observation label = do
+        released <- uniqueSymbol elf label
+        let atRelease = E.symbolValue released
+        ensure (E.symbolKind released == E.OtherSymbol && notype released
+          && E.symbolSection released == E.symbolSection symbol
+          && atRelease `mod` 4 == 0 && atRelease > target && toInteger atRelease + 4 <= toInteger high)
+          "release observation is not inside its immutable owned function"
+        pure (Just (Address atRelease))
+      notype candidate = case
+        [ B.index (E.elfBytes elf) (fromIntegral (E.sectionOffset table) + index * 16 + 12)
+        | table <- E.elfSections elf, E.sectionType table == 2
+        , (index, found) <- zip [0..] (E.elfSymbols elf), found == candidate ] of
+          [info] -> info .&. 15 == 0
+          _ -> False
+  released <- case entry of
+    C.PlaybackJpegFinishRequest -> observation "xm1_playback_jpeg_finish_released"
+    C.PlaybackJpegCancelRequest -> observation "xm1_playback_jpeg_cancel_released"
+    _ -> pure Nothing
+  pure (Binding entry (Address site) (Address end) (Address target) released)
+
+deviceFamily :: E.Elf -> Word32 -> B.ByteString -> [Entry] -> Either String DeviceFamily
+deviceFamily elf start runtime entries = do
+  let deviceSymbols service = let (_, name) = C.jpegDeviceContract service
+        in [s | s <- E.globalSymbols elf, E.symbolName s == name]
+      deviceDefinitions service = [s | s <- deviceSymbols service, E.InSection _ <- [E.symbolSection s]]
+      present = [service | service <- C.jpegDeviceServices, not (null (deviceDefinitions service))]
+  ensure (null present || present == C.jpegDeviceServices) "owned JPEG device exports are incomplete"
+  forM_ C.jpegDeviceServices $ \service -> do
+    let (body, _) = C.jpegDeviceContract service
+    case deviceSymbols service of
+      [] -> ensure (null present) "owned JPEG device symbol missing"
+      [symbol] -> ensure (E.symbolKind symbol == E.FunctionSymbol && case E.symbolSection symbol of
+        E.InSection _ -> not (null present)
+        E.Absolute -> null present && E.symbolValue symbol == C.bodyStart body
+        E.Undefined -> False) "JPEG device symbol differs from selected source/owned family"
+      _ -> Left "duplicate JPEG device export"
+  if null present then pure RetainedDevice else do
+    ensure (C.PlaybackJpegAcquire `elem` entries) "owned JPEG device requires the composed transaction"
+    definitions <- forM C.jpegDeviceServices $ \service -> do
+      symbol <- case deviceDefinitions service of
+        [s] -> pure s
+        _ -> Left "unique owned JPEG device ELF function required"
+      high <- functionExtent elf start runtime symbol
+      pure (service, E.symbolValue symbol, high)
+    let spans = sort [(lo,hi) | (_,lo,hi) <- definitions]
+    ensure (and [hi <= next | ((_,hi),(next,_)) <- zip spans (drop 1 spans)]) "owned JPEG device definitions overlap"
+    pure (OwnedDevice definitions)
+
+supplementalSources :: [Entry] -> DeviceFamily -> [SourceIdentity]
+supplementalSources entries family = map source (internals ++ devices)
+  where
+    internals = [body | C.PlaybackJpegAcquire `elem` entries, body <- C.jpegInternalBodies]
+    devices = case family of
+      RetainedDevice -> []
+      OwnedDevice _ -> map (fst . C.jpegDeviceContract) C.jpegDeviceServices
+    source (C.PinnedBody lo hi (C.SourceSha256 hash)) =
+      SourceIdentity lo (fromIntegral (hi-lo)) B.empty (Digest (T.pack hash))
+
 validateInstalled :: Selection -> Package -> B.ByteString -> Value -> Either String Value
-validateInstalled selected (Package base _ manifest runtime _ _ _ _ _) recordBytes options = do
+validateInstalled selected (Package base _ origin runtime _ _ _ _ _) recordBytes options = do
+  manifest <- case origin of
+    InstalledManifest value -> pure value
+    ColdSdImage -> Left "native SD playback has no install manifest"
   record <- A.eitherDecodeStrict' recordBytes
   listed <- field "installed" options >>= array
   candidate <- case [v | v <- listed, field "directory" v == Right (A.toJSON (installedDirectory selected))] of
@@ -514,8 +578,8 @@ witnessValue :: Witness -> Value
 witnessValue value@(Witness entries) = object $
   ["source_entry_observed" .= sourceObserved value, "mode_entry_observed" .= modeObserved value
   , "scope" .= (if C.PlaybackJpegAcquire `elem` map fst entries
-      then "installed bounded owned channel9 transaction; not pixel fidelity, whole playback acceptance or retirement/unload"
-      else "installed bounded owned preparation entries; not whole playback acceptance or retirement/unload" :: T.Text)]
+      then "bounded owned channel9 transaction; not pixel fidelity, whole playback acceptance or retirement/unload"
+      else "bounded owned preparation entries; not whole playback acceptance or retirement/unload" :: T.Text)]
   ++ ["jpeg_transaction" .= object
       [ "acquire_observed" .= entryObserved C.PlaybackJpegAcquire value
       , "interrupt_observed" .= entryObserved C.PlaybackJpegInterrupt value
