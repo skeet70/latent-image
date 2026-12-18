@@ -12765,6 +12765,41 @@
     ]
   },
   {
+    "id": "E-XM1-OWNED-HEAP-NATIVE-SD-150",
+    "claim": "The Rust general heap runs on the guarded native SD startup route with the owned Root, initializer, constructors and Task1. Against the stock heap over that same startup, {{calls}} completed allocator calls match by task, request and allocation lifetime: {{allocations}} successful allocations and {{frees}} frees, with {{live}} allocations still live at Finish. Both roles reach the same four shooting and MENU frames with {{open_acks}}, {{back_acks}} and {{reopen_acks}} render acknowledgments on open, exit and reentry.",
+    "scope": "Exact FFBOOT {{ffboot}} in FujiMod. The candidate changes five heap carriers and the fixed-bank build ID. Both roles clear the 32-byte heap boundary before first allocation, with no subsequent write to the guard or bank header in the watch. The owned role initializes its sentinel once; the stock sentinel stays zero. All {{carriers}} owned carrier digests agree in both aliases at attachment and Finish, with no intervening write. The receipt continues to decode both lanes, and modeled SD and NAND are unchanged.",
+    "notes": "The final artifact keeps the stock lock, loaders, renderer, USB and kernel. The build refuses an arena that overlaps the fixed bank; a matched allocator pointer need not preserve its stock address. The host comparator refuses a returned pointer in the bank and an orphan free. Resize, calloc, trim, exhaustion, cross-core heap use, combined physical stack headroom and silicon timings were not exercised by this menu route. The next physical candidate retains the stock heap.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T064628Z-whole-root-startup-heap-stage/result/heap-arena.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T064628Z-whole-root-startup-heap-stage/result/refusal.log",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T065804Z-startup-heap-image-lineage/result/differences.tsv",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T070123Z-native-sd-heap-sdk/result/sdk-sha256.txt",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T070123Z-native-sd-heap-sdk/result/provenance-tests.txt",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T070123Z-native-sd-heap-sdk/result/capture-test.txt",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T070535Z-whole-root-startup-heap-confirmed-stock/result/replay.sh",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T070535Z-whole-root-startup-heap-confirmed-stock/result/application.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T070535Z-whole-root-startup-heap-confirmed-owned/result/replay.sh",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T070535Z-whole-root-startup-heap-confirmed-owned/result/application.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T070658Z-whole-root-startup-heap-admit/result/replay.sh",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T070658Z-whole-root-startup-heap-admit/result/verdict.json"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T070658Z-whole-root-startup-heap-admit/result/verdict.json","pointer":["firmware_sha256"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
+      {"name":"ffboot","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T070658Z-whole-root-startup-heap-admit/result/verdict.json","pointer":["ffboot_sha256"],"expected":"1f49314b324fa620c9dc19bfc2232efc11143b1f455c84d44fa34bad01ef8c08"},
+      {"name":"calls","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T070658Z-whole-root-startup-heap-admit/result/verdict.json","pointer":["calls"],"expected":2185},
+      {"name":"allocations","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T070658Z-whole-root-startup-heap-admit/result/verdict.json","pointer":["operations","allocated"],"expected":1318},
+      {"name":"frees","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T070658Z-whole-root-startup-heap-admit/result/verdict.json","pointer":["operations","freed"],"expected":867},
+      {"name":"live","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T070658Z-whole-root-startup-heap-admit/result/verdict.json","pointer":["still_live"],"expected":451},
+      {"name":"open_acks","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T070658Z-whole-root-startup-heap-admit/result/verdict.json","pointer":["render_acks","0"],"expected":18},
+      {"name":"back_acks","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T070658Z-whole-root-startup-heap-admit/result/verdict.json","pointer":["render_acks","1"],"expected":6},
+      {"name":"reopen_acks","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T070658Z-whole-root-startup-heap-admit/result/verdict.json","pointer":["render_acks","2"],"expected":18},
+      {"name":"frames","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T070658Z-whole-root-startup-heap-admit/result/verdict.json","pointer":["identical_frames"],"expected":4},
+      {"name":"carriers","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T070658Z-whole-root-startup-heap-admit/result/verdict.json","pointer":["owned_carriers"],"expected":22},
+      {"name":"passed","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T070658Z-whole-root-startup-heap-admit/result/verdict.json","pointer":["passed"],"expected":true}
+    ]
+  },
+  {
     "id": "E-XM1-OWNED-STARTUP-RECEIPT-NATIVE-SD-150",
     "claim": "On native SD, the owned initializer and Task1 publish a 64-byte receipt in two independent lanes. The complete initializer records {{checks}} successful checked boundaries and its final raw marker result. Task1 records successful AV submission, raw result and command of the first normal receive, and the pump handback. An ordinary journaled {{windows}}-window USB pass reads both matching RAM aliases at sequence {{initial_seq}}. A separate matched MENU run advances the sequence to {{menu_seq}} without changing the first attempt's result.",
     "scope": "Exact emulator-only FFBOOT {{ffboot}} over the stock loaders and kernel. The uninstrumented e8092a71 parent restages byte for byte. All {{constructors}} observed constructor submissions and {{edges}} Task1 edges still match, with {{acks}} render acknowledgments and byte-identical shooting and MENU images. The recorder starts Empty at vector and all {{usb_writes}} and {{menu_writes}} stores to its two lanes on the USB and MENU runs are attributed to the linked observer. The initial normal-issue marker to retained receive distance is {{cost}} observed instructions, with the original SP, LR and request pointer. Modeled SD and NAND are unchanged.",
