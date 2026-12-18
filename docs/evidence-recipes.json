@@ -12418,8 +12418,8 @@
   {
     "id": "E-ROOT-COLD-DATE-ACK-150",
     "claim": "Stock X-M1 1.50 DAT {{firmware_sha256}} and the opt-in Task60 Root DAT {{root_dat}} both accept the same changed first-start date in FujiMod. The year-edit PNG matches at SHA-256 {{edit_frame}} with a fresh consumer token and completed and acknowledged graphics work. Only after OK does the date-set bit flip in both the current profile and modeled companion, which takes the clock base {{accepted_seconds}} s from 2000-01-01. Both then acknowledge the same idle live-view PNG {{live_frame}} and, after MENU, the same shooting-menu PNG {{shooting_frame}} with fresh token {{shooting_token}} and {{shooting_jobs}} independently completed and acknowledged graphics jobs.",
-    "scope": "Paired cold resets from erased settings with lens detect deasserted and no card. The last language movement and arrival at the Date prompt have matching acknowledged renders. The Date PNG SHA-256 is {{date_frame}} with consumed token {{date_token}} and {{date_ack_count}} completed and acknowledged jobs, up from {{language_ack_count}} before language OK. With board-timed date key pulses, both select 2014 before OK. Instruction-bounded Up was a rejected control: stock advanced to 2015 and Root to 2014. The early post-OK sample was not drained; the later paired run checks the drained UI, packet and renderer before MENU and the new acknowledgement following MENU. Duplicate render and backup queries preserve guest state and time.",
-    "notes": "No shutdown persistence, other settings or calibration validity, input while work is pending, timing equality, physical panel or physical admission. The no-card, no-lens case does not qualify capture.",
+    "scope": "Paired cold resets from erased settings with lens detect deasserted and no card. The last language movement and arrival at the Date prompt have matching acknowledged renders. The Date PNG SHA-256 is {{date_frame}} with consumed token {{date_token}} and {{date_ack_count}} completed and acknowledged jobs, up from {{language_ack_count}} before language OK. With board-timed date key pulses, both select 2014 before OK. Instruction-bounded Up selected 2015 on stock and 2014 on Root. The early post-OK sample was not drained; the later pair checks drained UI, packet and renderer before MENU and the new acknowledgement following MENU. Duplicate render and backup queries preserve guest state and time. A separate bridge pair on the same DATs answers the same changed date over the adjustment seed, reaches the ordinary OFF terminal and exports NAND and companion without advancing guest time. Each cold boot imports its own committed NAND and carried companion with the modeled ON status {{date_reboot_boot_status}}, runs no first-start answers, reaches the same live-view PNG and reads a set Date flag in the current profile and companion. Both clocks read {{date_reboot_seconds}} s from 2000-01-01 on reboot.",
+    "notes": "The reboot carries the companion and NAND together, so it does not place the clock in NAND or establish power-loss recovery. The stock-only presentation tracker refused the Root OFF route; the successful replay binds the owned render entry and four linked instructions without dropping the tracker. No other settings or calibration validity, pending-work input, timing equality, physical panel or physical admission. The no-card, no-lens case does not qualify capture.",
     "camera_state_change": "none",
     "artifacts": [
       "private-data/scratch/OwnedPlainProgress/runs/20261217T202501Z-root-cold-date-render-probe/result/verdict.json",
@@ -12435,7 +12435,13 @@
       "private-data/scratch/OwnedPlainProgress/runs/20261218T025103Z-root-date-to-ack-shooting/result/verdict.json",
       "private-data/scratch/OwnedPlainProgress/runs/20261218T025103Z-root-date-to-ack-shooting/result/commands.txt",
       "private-data/scratch/OwnedPlainProgress/runs/20261218T025103Z-root-date-to-ack-shooting/result/root-render-012.png",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T025103Z-root-date-to-ack-shooting/result/root-render-019.png"
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T025103Z-root-date-to-ack-shooting/result/root-render-019.png",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T025700Z-root-date-orderly-reboot/result/root-initial-off.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T025847Z-root-date-orderly-reboot/result/verdict.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T025847Z-root-date-orderly-reboot/result/first-start.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T025847Z-root-date-orderly-reboot/result/root-presentation-sites.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T025847Z-root-date-orderly-reboot/result/root-carried.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T025847Z-root-date-orderly-reboot/result/root-reboot.png"
     ],
     "facts": [
       {"name":"firmware_sha256","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T202501Z-root-cold-date-render-probe/result/verdict.json","pointer":["stock"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
@@ -12457,7 +12463,12 @@
       {"name":"shooting_token","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T025103Z-root-date-to-ack-shooting/result/verdict.json","pointer":["root","first_menu_ack","token"],"expected":28},
       {"name":"shooting_jobs","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T025103Z-root-date-to-ack-shooting/result/verdict.json","pointer":["root","first_menu_ack","graphics","acknowledgments"],"expected":308},
       {"name":"shooting_frame_equal","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T025103Z-root-date-to-ack-shooting/result/verdict.json","pointer":["menu_png_equal"],"expected":true},
-      {"name":"shooting_pair_ack","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T025103Z-root-date-to-ack-shooting/result/verdict.json","pointer":["menu_acked"],"expected":true}
+      {"name":"shooting_pair_ack","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T025103Z-root-date-to-ack-shooting/result/verdict.json","pointer":["menu_acked"],"expected":true},
+      {"name":"date_reboot_pair_passed","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T025847Z-root-date-orderly-reboot/result/verdict.json","pointer":["passed"],"expected":true},
+      {"name":"date_reboot_seconds","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T025847Z-root-date-orderly-reboot/result/verdict.json","pointer":["root","reboot","seconds"],"expected":441849634},
+      {"name":"stock_date_reboot_seconds","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T025847Z-root-date-orderly-reboot/result/verdict.json","pointer":["stock","reboot","seconds"],"expected":441849634},
+      {"name":"date_reboot_boot_status","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T025847Z-root-date-orderly-reboot/result/verdict.json","pointer":["boot_status_stimulus"],"expected":18},
+      {"name":"date_reboot_frame","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T025847Z-root-date-orderly-reboot/result/verdict.json","pointer":["root","reboot","capture","sha256"],"expected":"21c58ac954bb7a536812e7a4a68fcaeb6973f77c809dfda82598c2582c7bed0e"}
     ]
   }
 ]
