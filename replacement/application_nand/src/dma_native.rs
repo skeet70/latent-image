@@ -3,7 +3,10 @@ use core::ptr::{read_volatile, write_volatile, NonNull};
 use core::task::Poll;
 
 use super::boot_skip::BootSkipTable;
-use super::dma_read::{BlockDisposition, ByteCount, Deadline, Instant, LowerStatus, PrimaryError, ReadPorts, TransferCompletion};
+use super::dma_read::{
+    AdmissionError, BlockClassifier, BlockCount, BlockDisposition, ByteCount, Deadline, IndexedBlock,
+    Instant, LowerStatus, PrimaryError, ReadPorts, SkipBudget, TransferCompletion,
+};
 use super::{Controller, DriverState, NandSemaphore, PhysicalBlock, PinClaim, BLOCK_BYTES, PAGES_PER_BLOCK};
 
 #[path = "../../embassy_platform/src/clock.rs"]
@@ -198,7 +201,7 @@ struct DmaAddress(u32);
 enum SoftwareState { Acquired = 1, Active = 2 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ChannelPhase { Idle, Active, StopRequested, IdleStopRequested, Drained, Released }
+enum ChannelPhase { Idle, ProbingSpare(PhysicalBlock), Active, StopRequested, IdleStopRequested, Drained, Released }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PinLease { Unclaimed, Attempted, Held, Released }
@@ -363,14 +366,66 @@ unsafe impl ReadPorts for NandReadPorts {
         Poll::Ready(Ok(ChannelLease { handle, phase: ChannelPhase::Idle, destination_end: None }))
     }
 
-    fn classify(&mut self, block: PhysicalBlock) -> Result<BlockDisposition, LowerStatus> {
-        if !self.driver_held { return Err(lower(-11)); }
-        let table = self.table.as_ref().ok_or_else(|| lower(-10))?;
-        Ok(if table.iter().any(|entry| entry.index() == block.index()) {
-            BlockDisposition::Bad
-        } else {
-            BlockDisposition::Usable
-        })
+    fn supports_indexed(&self) -> bool { matches!(self.drain_contract, DrainContract::FujiMod3d90035d) }
+
+    fn resolve_indexed(&mut self, channel: &mut Self::Channel, logical: IndexedBlock, _: BlockClassifier) -> Result<(PhysicalBlock, SkipBudget), PrimaryError> {
+        self.check_channel(channel, SoftwareState::Acquired).map_err(PrimaryError::Lower)?;
+        let table = self.table.as_ref().ok_or(PrimaryError::Admission(AdmissionError::Descriptor))?;
+        unsafe {
+            if load(0x0082_8574) != 1 { return Err(PrimaryError::Lower(lower(-255))); }
+            let bad_blocks = load(0x0082_8578);
+            if load(0x0095_52f0) != table.address().as_mut_ptr() as u32 || bad_blocks as usize != table.iter().len() {
+                return Err(PrimaryError::Admission(AdmissionError::Descriptor));
+            }
+            let mapped = read_volatile((0x0082_8580 as *const u16).wrapping_add(logical.index() as usize));
+            // The stock rescan can rebuild this map after releasing the driver's semaphores.
+            let mut expected = logical.index();
+            for bad in table.iter() {
+                if bad.index() > expected { break; }
+                expected += 1;
+            }
+            if u32::from(mapped) != expected { return Err(PrimaryError::Admission(AdmissionError::Descriptor)); }
+            let first = PhysicalBlock::new(expected).map_err(|_| PrimaryError::Admission(AdmissionError::BlockRange))?;
+            let budget = load(0x007c_8ca0).checked_sub(bad_blocks)
+                .and_then(BlockCount::new).ok_or(PrimaryError::Admission(AdmissionError::SkipBudget))?;
+            let budget = if budget.get() == 0 { SkipBudget::Unlimited } else { SkipBudget::Limited(budget) };
+            Ok((first, budget))
+        }
+    }
+
+    fn poll_classify(&mut self, channel: &mut Self::Channel, block: PhysicalBlock, classifier: BlockClassifier) -> Poll<Result<BlockDisposition, LowerStatus>> {
+        if let Err(error) = self.check_channel(channel, SoftwareState::Acquired) { return Poll::Ready(Err(error)); }
+        match (classifier, channel.phase) {
+            (BlockClassifier::PublishedTable, ChannelPhase::Idle) => {
+                let Some(table) = &self.table else { return Poll::Ready(Err(lower(-10))); };
+                let bad = table.iter().any(|entry| entry.index() == block.index());
+                Poll::Ready(Ok(if bad { BlockDisposition::Bad } else { BlockDisposition::Usable }))
+            }
+            (BlockClassifier::PageZeroSpare, ChannelPhase::Idle) => {
+                channel.phase = ChannelPhase::ProbingSpare(block);
+                unsafe {
+                    Controller::configure_spare(block.page(0));
+                    Controller::issue_spare();
+                }
+                Poll::Pending
+            }
+            (BlockClassifier::PageZeroSpare, ChannelPhase::ProbingSpare(current)) if current == block => {
+                if !self.modeled_drain() { return Poll::Pending; }
+                let (bad, timing) = unsafe {
+                    let bad = load(NAND + 0x404) & 0xffff != 0xffff;
+                    store(NAND + 0x10, 0);
+                    store(NAND + 0x18, 0x80a3);
+                    let timing = load(NAND + 4);
+                    store(NAND + 8, 0);
+                    (bad, timing)
+                };
+                channel.phase = ChannelPhase::Idle;
+                Poll::Ready(if timing & 0x100 != 0 { Err(LowerStatus::TIMING_FAULT) }
+                    else if bad { Ok(BlockDisposition::Bad) }
+                    else { Ok(BlockDisposition::Usable) })
+            }
+            _ => Poll::Ready(Err(lower(-11))),
+        }
     }
 
     fn start(&mut self, channel: &mut Self::Channel, block: PhysicalBlock, destination: &mut [u8]) -> Result<(), LowerStatus> {

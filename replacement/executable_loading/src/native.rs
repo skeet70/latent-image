@@ -29,6 +29,27 @@ const COMPLETION_SEMAPHORES: u32 = 0x0081_7700;
 const PUBLIC_BUSY: u32 = 0x0095_7600;
 const PUBLIC_LOADER_TASK: u32 = 0x0091_4830;
 
+#[cfg(any(not(loading_resident), loading_resident_indexed))]
+pub(super) struct NativeDestination { address: u32, bytes: usize }
+
+#[cfg(any(not(loading_resident), loading_resident_indexed))]
+impl NativeDestination {
+    /// # Safety
+    /// The destination range is exclusively writable until this lease is returned.
+    pub(super) unsafe fn new(address: u32, bytes: usize) -> Self { Self { address, bytes } }
+}
+
+#[cfg(any(not(loading_resident), loading_resident_indexed))]
+impl AsMut<[u8]> for NativeDestination {
+    fn as_mut(&mut self) -> &mut [u8] {
+        if self.bytes == 0 { return &mut []; }
+        unsafe { core::slice::from_raw_parts_mut(self.address as *mut u8, self.bytes) }
+    }
+}
+
+#[cfg(any(not(loading_resident), loading_resident_indexed))]
+unsafe impl crate::nand::dma_read::DmaDestination for NativeDestination {}
+
 /// Stock `dispatch_create_channel` order: message count, then per-message bytes
 /// (8-byte header plus payload). Queue60 keeps its 0x30 x 16-byte geometry.
 #[repr(C)]

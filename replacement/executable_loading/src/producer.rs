@@ -1,8 +1,9 @@
-use core::{slice, sync::atomic::{AtomicI32, AtomicU32, Ordering}};
+use core::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use xm1_image5_decoder::{self as decoder, DecoderFailure, Destination, RemainingCounts, Source};
 
 use crate::{LoadedProof, Producer, ProducerCompletion, Retention};
 use crate::delegated;
+use crate::native::NativeDestination;
 use crate::bss::{self, Bss, FillPorts};
 use crate::protocol::{CommandKind, Request};
 use crate::nand::{PhysicalBlock, BLOCK_BYTES};
@@ -10,7 +11,7 @@ use crate::nand::dma_native::{
     ClockBinding, DrainContract, KernelLeafContract, NandReadPorts, ProgressSink,
 };
 use crate::nand::dma_read::{
-    AdmissionError, BlockCount, ByteCount, CleanupError, Deadline, DmaDestination, DmaReadOwner, Failure,
+    AdmissionError, BlockCount, ByteCount, CleanupError, Deadline, DmaReadOwner, Failure,
     LowerStatus, Phase, PrimaryError, ReadOutcome, ReadPlan, ReadReport, SkipBudget,
 };
 
@@ -112,16 +113,6 @@ impl FillPorts for NativeFill {
         }
     }
 }
-
-pub struct NativeDestination { address: u32, bytes: usize }
-
-impl AsMut<[u8]> for NativeDestination {
-    fn as_mut(&mut self) -> &mut [u8] {
-        unsafe { slice::from_raw_parts_mut(self.address as *mut u8, self.bytes) }
-    }
-}
-
-unsafe impl DmaDestination for NativeDestination {}
 
 // Task95 can publish ready words between reports.
 #[inline(never)]
@@ -232,7 +223,7 @@ impl NativeProducer {
             Ok(plan) => plan,
             Err(error) => return Self::failed(PrimaryError::Admission(error), Self::report_zero(), Retention::Released),
         };
-        let destination = NativeDestination { address: PLAIN_DESTINATION, bytes: PLAIN_BYTES };
+        let destination = unsafe { NativeDestination::new(PLAIN_DESTINATION, PLAIN_BYTES) };
         let outcome = unsafe { self.nand.read_with_progress(plan, destination, request.deadline, ProgressSink::Consumer(plain_prefix)) };
         match outcome {
             ReadOutcome::Success { report, .. } => {
@@ -333,7 +324,7 @@ impl NativeProducer {
             Ok(plan) => plan,
             Err(error) => return Self::failed(PrimaryError::Admission(error), Self::report_zero(), Retention::Released),
         };
-        let destination = NativeDestination { address: IMAGE5_STAGING, bytes: IMAGE5_STAGING_BYTES };
+        let destination = unsafe { NativeDestination::new(IMAGE5_STAGING, IMAGE5_STAGING_BYTES) };
         let bss = Bss { base: segment.bss, bytes: segment.bss_bytes };
         let image = self.image5_load(request, segment, plan, destination);
         let clear_error = CleanupError::Deadline(Phase::BssFill);

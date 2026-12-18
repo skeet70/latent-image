@@ -6,7 +6,7 @@ use crate::sender::Sender;
 use std::{cell::Cell, collections::VecDeque, rc::Rc, vec::Vec};
 use xm1_application_nand::{PhysicalBlock, BLOCK_BYTES};
 use xm1_application_nand::dma_read::{
-    BlockCount, BlockDisposition, ByteCount, CleanupError, DmaDestination, DmaReadOwner, LowerStatus,
+    BlockClassifier, BlockCount, BlockDisposition, ByteCount, CleanupError, DmaDestination, DmaReadOwner, LowerStatus,
     Phase, PrimaryError, ReadOutcome, ReadPlan, ReadPorts, SkipBudget, TransferCompletion,
 };
 
@@ -385,8 +385,8 @@ unsafe impl ReadPorts for QualifiedPorts {
     fn now(&mut self) -> Instant { let value = self.count; self.count += 1; Instant::new(value) }
     fn try_driver(&mut self) -> core::task::Poll<Result<(), LowerStatus>> { core::task::Poll::Ready(Ok(())) }
     fn try_channel(&mut self, _: &mut ()) -> core::task::Poll<Result<(), LowerStatus>> { core::task::Poll::Ready(Ok(())) }
-    fn classify(&mut self, block: PhysicalBlock) -> Result<BlockDisposition, LowerStatus> {
-        Ok(if block.index() == 0 { BlockDisposition::Bad } else { BlockDisposition::Usable })
+    fn poll_classify(&mut self, _: &mut (), block: PhysicalBlock, _: BlockClassifier) -> core::task::Poll<Result<BlockDisposition, LowerStatus>> {
+        core::task::Poll::Ready(Ok(if block.index() == 0 { BlockDisposition::Bad } else { BlockDisposition::Usable }))
     }
     fn start(&mut self, _: &mut (), block: PhysicalBlock, destination: &mut [u8]) -> Result<(), LowerStatus> {
         destination.fill(block.index() as u8);

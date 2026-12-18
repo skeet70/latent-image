@@ -23,6 +23,10 @@ xm1_loading_resident_image5 = 0x6a96c0;
 xm1_loading_resident_plain = 0x6a9844;
 PROVIDE(xm1_lower_read_clock_mask = 0x42560);
 PROVIDE(xm1_lower_read_clock_restore = 0x42568);
+PROVIDE(xm1_power_semaphore_wait = 0x724b68);
+PROVIDE(xm1_power_semaphore_signal = 0x724c00);
+PROVIDE(xm1_power_resource_route_request = 0x6499d0);
+PROVIDE(xm1_lower_read_clean_invalidate = 0x42634);
 
 MEMORY {
   INCLUDE fixed-memory.ld
@@ -32,13 +36,18 @@ PHDRS {
   data PT_LOAD FLAGS(6);
 }
 SECTIONS {
-  .text 0xacaa00 : { __resident_body_start = .; *(.text*) *(.rodata*) } > OWNED_FIXED :code
+  .text 0xacaa00 : {
+    __resident_body_start = .;
+    *(.text*)
+    KEEP(*(.rodata.resident_indexed_profile))
+    *(.rodata*)
+  } > OWNED_FIXED :code
   .data ALIGN(4) : { *(.data*) . = ALIGN(4); __resident_body_end = .; } > OWNED_FIXED :data
   .bss (NOLOAD) : {
     __resident_bss_start = .;
     . = ALIGN(32);
     __resident_boundary_receipt_start = .;
-    . += 384;
+    . += DEFINED(XM1_RESIDENT_INDEXED_PROFILE) ? 544 : 384;
     __resident_boundary_receipt_end = .;
     *(.bss*) *(COMMON)
     . = ALIGN(4);

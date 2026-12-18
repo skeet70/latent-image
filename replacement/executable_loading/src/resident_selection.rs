@@ -1,6 +1,19 @@
 use core::mem::offset_of;
 use crate::nand::BLOCK_BYTES;
 use crate::resident_transactions::{Boundary, Transaction};
+use crate::nand::dma_native::ClockBinding;
+use crate::protocol::Request;
+use crate::ProducerCompletion;
+#[cfg(loading_resident_indexed)]
+use crate::{
+    native::NativeDestination,
+    nand::{
+        dma_native::{DrainContract, KernelLeafContract, NandReadPorts},
+        dma_read::{AdmissionError, BlockClassifier, BlockCount, ByteCount, Deadline, DmaReadOwner, Failure,
+            IndexedBlock, PrimaryError, ReadOutcome, ReadPlan, ReadReport},
+    },
+    Retention,
+};
 
 const INVALID_SELECTION: i32 = -30;
 const BLOCK_SHIFT: u32 = BLOCK_BYTES.trailing_zeros();
@@ -58,34 +71,176 @@ struct SectionDescriptor {
 }
 
 #[repr(u32)]
+#[derive(Clone, Copy)]
 pub(super) enum ResourceSection { Two = 2, Three = 3 }
 
 #[repr(u32)]
-enum ReadSet { Indexed = 0, Alternate = 1 }
+#[derive(Clone, Copy)]
+enum ReadSet { PageZeroSpare = 0, PublishedTable = 1 }
+
+#[derive(Clone, Copy)]
+enum IndexedOperation {
+    FixedBlock,
+    Auxiliary,
+    Region,
+    Font,
+    Overlay,
+    SectionTwo,
+    SectionThree,
+}
+
+#[cfg(loading_resident_indexed)]
+impl IndexedOperation {
+    fn admits(self, destination: Destination, bytes: usize) -> bool {
+        let (base, max_blocks) = match self {
+            Self::FixedBlock => return bytes == 0,
+            Self::Auxiliary => (0x005b_c000, 3),
+            Self::Region => (0x0039_c000, 1),
+            Self::Font => (0x003b_c000, 11),
+            Self::Overlay => (0x0045_c000, 11),
+            Self::SectionTwo => (0x0013_0000, 19),
+            Self::SectionThree => (0x003b_c000, 4),
+        };
+        destination.0 == base && bytes != 0 && bytes <= max_blocks * BLOCK_BYTES as usize
+    }
+}
 
 extern "C" {
     fn xm1_loading_lookup_resource(section: ResourceSection) -> *const SectionDescriptor;
+    #[cfg(not(loading_resident_indexed))]
     fn xm1_loading_read_indexed(block: u32, count: TransferBlocks, destination: Destination, set: ReadSet) -> i32;
+    #[cfg(not(loading_resident_indexed))]
     fn xm1_loading_read_resource(block: u32, count: TransferBlocks, destination: Destination,
         progress: Option<unsafe extern "C" fn(u32)>, set: ReadSet) -> i32;
 }
 
-impl IndexedRead {
-    unsafe fn execute(self) -> i32 {
-        unsafe { xm1_loading_read_indexed(self.offset.0 >> BLOCK_SHIFT, self.count, self.destination, ReadSet::Indexed) }
+pub(super) struct IndexedReads {
+    #[cfg(loading_resident_indexed)]
+    owner: DmaReadOwner<NandReadPorts, NativeDestination>,
+}
+
+impl IndexedReads {
+    pub(super) fn new(_clock: &'static ClockBinding) -> Self {
+        Self {
+            #[cfg(loading_resident_indexed)]
+            owner: DmaReadOwner::new(unsafe { NandReadPorts::new(
+                _clock, DrainContract::FujiMod3d90035d, KernelLeafContract::UncontendedRunnableTask,
+            ) }),
+        }
+    }
+
+    pub(super) fn command<'a>(&'a mut self, request: Request, transaction: Transaction<'a>) -> IndexedCommand<'a> {
+        let _ = request;
+        IndexedCommand {
+            transaction,
+            #[cfg(loading_resident_indexed)]
+            reads: self,
+            #[cfg(loading_resident_indexed)]
+            deadline: request.deadline,
+            #[cfg(loading_resident_indexed)]
+            failure: None,
+        }
     }
 }
 
-pub(super) unsafe fn fixed_block(transaction: &mut Transaction<'_>) -> i32 {
-    let block = 0xd9;
-    let count = TransferBlocks(0);
-    let destination = Destination(0x0290_c800);
-    transaction.observe(Boundary::FixedBlock, [block, count.0, destination.0], || {
-        unsafe { xm1_loading_read_indexed(block, count, destination, ReadSet::Alternate) as u32 }
-    }) as i32
+pub(super) struct IndexedCommand<'a> {
+    pub(super) transaction: Transaction<'a>,
+    #[cfg(loading_resident_indexed)]
+    reads: &'a mut IndexedReads,
+    #[cfg(loading_resident_indexed)]
+    deadline: Deadline,
+    #[cfg(loading_resident_indexed)]
+    failure: Option<ProducerCompletion>,
 }
 
-pub(super) unsafe fn section(section: ResourceSection) -> i32 {
+impl IndexedCommand<'_> {
+    pub(super) fn failure(self) -> Option<ProducerCompletion> {
+        #[cfg(loading_resident_indexed)]
+        { self.failure }
+        #[cfg(not(loading_resident_indexed))]
+        { None }
+    }
+
+    #[cfg(not(loading_resident_indexed))]
+    unsafe fn read(&mut self, operation: IndexedOperation, block: u32, count: TransferBlocks, destination: Destination, set: ReadSet) -> i32 {
+        unsafe {
+            match operation {
+                IndexedOperation::FixedBlock => self.transaction.observe(Boundary::FixedBlock, [block, count.0, destination.0],
+                    || xm1_loading_read_indexed(block, count, destination, set) as u32) as i32,
+                IndexedOperation::SectionTwo | IndexedOperation::SectionThree => xm1_loading_read_resource(block, count, destination, None, set),
+                _ => xm1_loading_read_indexed(block, count, destination, set),
+            }
+        }
+    }
+
+    #[cfg(loading_resident_indexed)]
+    unsafe fn read(&mut self, operation: IndexedOperation, block: u32, count: TransferBlocks, destination: Destination, set: ReadSet) -> i32 {
+        let tag = match (operation, set) {
+            (IndexedOperation::FixedBlock, _) => Boundary::FixedBlock,
+            (_, ReadSet::PageZeroSpare) => Boundary::IndexedSpare,
+            (_, ReadSet::PublishedTable) => Boundary::IndexedTable,
+        };
+        let outcome = &mut self.failure;
+        let owner = &mut self.reads.owner;
+        let deadline = self.deadline;
+        self.transaction.observe(tag, [block, count.0, destination.0], || {
+            let result = unsafe { Self::read_owned(owner, operation, block, count, destination, set, deadline) };
+            let (failure, report, retention) = match result {
+                ReadOutcome::Success { .. } => return 0,
+                ReadOutcome::ReleasedFailure { failure, report, .. } => (failure, report, Retention::Released),
+                ReadOutcome::HeldQuiescent { failure, report } => (failure, report, Retention::HeldQuiescent),
+                ReadOutcome::UnprovedDma { failure, report } => (failure, report, Retention::Unproved),
+            };
+            let status = match failure {
+                Failure::Primary { primary: PrimaryError::Lower(raw), .. } => raw.code(),
+                Failure::Primary { primary: PrimaryError::Admission(AdmissionError::SkipBudget), .. } => -40,
+                Failure::Primary { primary: PrimaryError::Admission(AdmissionError::BlockRange | AdmissionError::BufferLength), .. } => -30,
+                Failure::Primary { primary: PrimaryError::Deadline(_), .. } => -3,
+                _ => -255,
+            };
+            *outcome = Some(ProducerCompletion::Failed { failure, report, retention });
+            status as u32
+        }) as i32
+    }
+
+    #[cfg(loading_resident_indexed)]
+    unsafe fn read_owned(owner: &mut DmaReadOwner<NandReadPorts, NativeDestination>, operation: IndexedOperation,
+        block: u32, count: TransferBlocks, destination: Destination, set: ReadSet, deadline: Deadline) -> ReadOutcome<NativeDestination> {
+        let plan = IndexedBlock::new(block).zip(BlockCount::new(count.0)).and_then(|(first, blocks)| {
+            let classifier = match set {
+                ReadSet::PageZeroSpare => BlockClassifier::PageZeroSpare,
+                ReadSet::PublishedTable => BlockClassifier::PublishedTable,
+            };
+            ReadPlan::indexed(first, blocks, classifier).ok()
+        });
+        if let Some(plan) = plan {
+            let bytes = plan.capacity_bytes();
+            if operation.admits(destination, bytes) {
+                return owner.read(plan, unsafe { NativeDestination::new(destination.0, bytes) }, deadline);
+            }
+        }
+        ReadOutcome::ReleasedFailure {
+            destination: unsafe { NativeDestination::new(0, 0) },
+            report: ReadReport { bytes: ByteCount::new(0), bad_blocks: BlockCount::new(0).unwrap() },
+            failure: Failure::Primary {
+                primary: PrimaryError::Admission(if plan.is_none() { AdmissionError::BlockRange } else { AdmissionError::BufferLength }),
+                cleanup: None,
+            },
+        }
+    }
+}
+
+impl IndexedRead {
+    unsafe fn execute(self, command: &mut IndexedCommand<'_>, operation: IndexedOperation) -> i32 {
+        unsafe { command.read(operation, self.offset.0 >> BLOCK_SHIFT, self.count, self.destination, ReadSet::PageZeroSpare) }
+    }
+}
+
+pub(super) unsafe fn fixed_block(command: &mut IndexedCommand<'_>) -> i32 {
+    unsafe { command.read(IndexedOperation::FixedBlock, 0xd9, TransferBlocks(0), Destination(0x0290_c800), ReadSet::PublishedTable) }
+}
+
+pub(super) unsafe fn section(command: &mut IndexedCommand<'_>, section: ResourceSection) -> i32 {
     unsafe {
         let descriptor = xm1_loading_lookup_resource(section);
         if descriptor.is_null() {
@@ -96,26 +251,30 @@ pub(super) unsafe fn section(section: ResourceSection) -> i32 {
         let bytes = descriptor.wrapping_byte_add(offset_of!(SectionDescriptor, flash_bytes)).cast::<u32>().read_volatile();
         let destination = descriptor.wrapping_byte_add(offset_of!(SectionDescriptor, destination)).cast::<Destination>().read_volatile();
         let blocks = TransferBlocks(bytes.wrapping_add(BLOCK_BYTES - 1) >> BLOCK_SHIFT);
-        xm1_loading_read_resource(offset.0 >> BLOCK_SHIFT, blocks, destination, None, ReadSet::Alternate)
+        let operation = match section {
+            ResourceSection::Two => IndexedOperation::SectionTwo,
+            ResourceSection::Three => IndexedOperation::SectionThree,
+        };
+        command.read(operation, offset.0 >> BLOCK_SHIFT, blocks, destination, ReadSet::PublishedTable)
     }
 }
 
-pub(super) unsafe fn auxiliary(raw: u32) -> i32 {
+pub(super) unsafe fn auxiliary(command: &mut IndexedCommand<'_>, raw: u32) -> i32 {
     let Some(selection) = Selection::<3>::new(raw) else { return INVALID_SELECTION };
     unsafe {
         if ACTIVE_AUXILIARY.read_volatile() == raw { return 0; }
-        let status = AUXILIARY_ROWS.wrapping_add(selection.0).read_volatile().execute();
+        let status = AUXILIARY_ROWS.wrapping_add(selection.0).read_volatile().execute(command, IndexedOperation::Auxiliary);
         if status == 0 { ACTIVE_AUXILIARY.write_volatile(raw); }
         status
     }
 }
 
-pub(super) unsafe fn overlay(raw: u32) -> i32 {
+pub(super) unsafe fn overlay(command: &mut IndexedCommand<'_>, raw: u32) -> i32 {
     let Some(selection) = Selection::<7>::new(raw) else { return INVALID_SELECTION };
-    unsafe { OVERLAY_ROWS.wrapping_add(selection.0).read_volatile().execute() }
+    unsafe { OVERLAY_ROWS.wrapping_add(selection.0).read_volatile().execute(command, IndexedOperation::Overlay) }
 }
 
-pub(super) unsafe fn region(raw: u32) -> i32 {
+pub(super) unsafe fn region(command: &mut IndexedCommand<'_>, raw: u32) -> i32 {
     let Some(selection) = Selection::<35>::new(raw) else { return INVALID_SELECTION };
     unsafe {
         let font = REGION_FONTS.wrapping_add(selection.0).read_volatile();
@@ -123,12 +282,12 @@ pub(super) unsafe fn region(raw: u32) -> i32 {
             let Some(index) = Selection::<3>::new(font) else { return INVALID_SELECTION };
             let row = FONT_ROWS.wrapping_add(index.0);
             if row.wrapping_byte_add(offset_of!(FontRead, enabled)).cast::<u32>().read_volatile() != 0 {
-                let status = row.cast::<IndexedRead>().read_volatile().execute();
+                let status = row.cast::<IndexedRead>().read_volatile().execute(command, IndexedOperation::Font);
                 // The stock font cache records the attempted selection on failure too.
                 ACTIVE_FONT.write_volatile(font);
                 if status != 0 { return status; }
             }
         }
-        REGION_ROWS.wrapping_add(selection.0).read_volatile().execute()
+        REGION_ROWS.wrapping_add(selection.0).read_volatile().execute(command, IndexedOperation::Region)
     }
 }

@@ -14,6 +14,10 @@ struct Device {
     close_error: Option<i32>,
     unlock_error: Option<i32>,
     classify_error: Option<i32>,
+    held_probe: Option<PhysicalBlock>,
+    probe_in_flight: Option<PhysicalBlock>,
+    issued_probes: Vec<PhysicalBlock>,
+    mapped_start: Option<PhysicalBlock>,
     consumer_error: Option<i32>,
     drain_pending: bool,
     current_block: Option<PhysicalBlock>,
@@ -61,10 +65,27 @@ unsafe impl ReadPorts for Ports {
         device.channel_held = true;
         Poll::Ready(Ok(Lease(self.0.clone())))
     }
-    fn classify(&mut self, block: PhysicalBlock) -> Result<BlockDisposition, LowerStatus> {
-        let device = self.0.borrow();
-        fault(device.classify_error)?;
-        Ok(if device.bad.contains(&block.index()) { BlockDisposition::Bad } else { BlockDisposition::Usable })
+    fn supports_indexed(&self) -> bool { true }
+    fn resolve_indexed(&mut self, _: &mut Lease, first: IndexedBlock, _: BlockClassifier) -> Result<(PhysicalBlock, SkipBudget), PrimaryError> {
+        let first = match self.0.borrow().mapped_start {
+            Some(mapped) => mapped,
+            None => PhysicalBlock::new(first.index() + 5).map_err(|_| PrimaryError::Admission(AdmissionError::BlockRange))?,
+        };
+        Ok((first, SkipBudget::Limited(BlockCount::new(1).unwrap())))
+    }
+    fn poll_classify(&mut self, _: &mut Lease, block: PhysicalBlock, classifier: BlockClassifier) -> Poll<Result<BlockDisposition, LowerStatus>> {
+        let mut device = self.0.borrow_mut();
+        if classifier == BlockClassifier::PageZeroSpare {
+            if device.probe_in_flight != Some(block) {
+                device.probe_in_flight = Some(block);
+                device.issued_probes.push(block);
+            }
+            if device.held_probe == Some(block) { return Poll::Pending; }
+            device.probe_in_flight = None;
+        }
+        Poll::Ready(fault(device.classify_error).map(|()| {
+            if device.bad.contains(&block.index()) { BlockDisposition::Bad } else { BlockDisposition::Usable }
+        }))
     }
     fn start(&mut self, _: &mut Lease, block: PhysicalBlock, destination: &mut [u8]) -> Result<(), LowerStatus> {
         let mut device = self.0.borrow_mut();
@@ -105,6 +126,7 @@ unsafe impl ReadPorts for Ports {
     fn close_channel(&mut self, _: &mut Lease) -> Result<(), LowerStatus> {
         let mut device = self.0.borrow_mut();
         assert!(!device.active);
+        if device.probe_in_flight.is_some() { return Err(status(-11)); }
         fault(device.close_error)?;
         device.channel_held = false;
         Ok(())
@@ -302,6 +324,58 @@ fn timing_fault_remains_primary_if_the_next_block_cannot_drain() {
     assert_eq!(report.bytes, ByteCount::new(BLOCK_BYTES as usize));
     assert_eq!(device.borrow().published_prefixes, [report.bytes]);
     assert_eq!(owner.availability(), Availability::Retained);
+}
+
+#[test]
+fn pending_second_spare_probe_retains_controller_and_keeps_first_validated_block() {
+    let (device, mut owner) = fixture();
+    let second = PhysicalBlock::new(6).unwrap();
+    device.borrow_mut().held_probe = Some(second);
+    let index = IndexedBlock::new(0).unwrap();
+    let request = ReadPlan::indexed(index, BlockCount::new(2).unwrap(), BlockClassifier::PageZeroSpare).unwrap();
+    let result = owner.read(request, buffer(&device, 2), deadline(100));
+    assert!(matches!(result, ReadOutcome::HeldQuiescent { report, failure: Failure::Primary {
+        primary: PrimaryError::Deadline(Phase::Classify), cleanup: Some(CleanupError::Deadline(Phase::ChannelRelease)),
+    }} if report.bytes == ByteCount::new(BLOCK_BYTES as usize)));
+    let retry = owner.read(request, buffer(&device, 2), deadline(200));
+    assert!(matches!(retry, ReadOutcome::ReleasedFailure { failure: Failure::Primary {
+        primary: PrimaryError::Admission(AdmissionError::Retained), ..
+    }, .. }));
+    let device = device.borrow();
+    assert_eq!(device.published_prefixes, [ByteCount::new(BLOCK_BYTES as usize)]);
+    assert_eq!(device.issued_probes, [PhysicalBlock::new(5).unwrap(), second]);
+    assert!(device.driver_held && device.channel_held && !device.active);
+}
+
+#[test]
+fn indexed_read_uses_mapped_start_and_skips_a_bad_block_without_advancing_the_destination() {
+    let (device, mut owner) = fixture();
+    device.borrow_mut().bad.push(6);
+    let request = ReadPlan::indexed(IndexedBlock::new(1).unwrap(), BlockCount::new(1).unwrap(), BlockClassifier::PageZeroSpare).unwrap();
+    let result = owner.read(request, buffer(&device, 1), deadline(100));
+    let ReadOutcome::Success { destination, report } = result else { panic!("indexed read failed"); };
+    assert_eq!(report.bad_blocks.get(), 1);
+    assert_eq!(report.bytes.get(), BLOCK_BYTES as usize);
+    assert!(destination.bytes.iter().all(|byte| *byte == 7 ^ 0xa5));
+    assert!(!device.borrow().channel_held && !device.borrow().driver_held);
+}
+
+#[test]
+fn indexed_read_never_probes_past_the_live_partition_after_a_bad_final_block() {
+    let (device, mut owner) = fixture();
+    device.borrow_mut().bad.push(313);
+    device.borrow_mut().mapped_start = Some(PhysicalBlock::new(313).unwrap());
+    let last = IndexedBlock::new(293).unwrap();
+    assert!(IndexedBlock::new(294).is_none());
+    assert_eq!(ReadPlan::indexed(last, BlockCount::new(2).unwrap(), BlockClassifier::PageZeroSpare), Err(AdmissionError::BlockRange));
+    let request = ReadPlan::indexed(last, BlockCount::new(1).unwrap(), BlockClassifier::PageZeroSpare).unwrap();
+
+    let result = owner.read(request, buffer(&device, 1), deadline(100));
+    let ReadOutcome::ReleasedFailure { destination, report, failure } = result else { panic!("partition overrun passed"); };
+    assert_eq!(failure, Failure::Primary { primary: PrimaryError::Admission(AdmissionError::BlockRange), cleanup: None });
+    assert_eq!(report.bytes.get(), 0);
+    assert_eq!(device.borrow().issued_probes, [PhysicalBlock::new(313).unwrap()]);
+    assert!(destination.bytes.iter().all(|byte| *byte == 0));
 }
 
 #[test]

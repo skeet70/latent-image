@@ -5,7 +5,17 @@ use calibration_liveview::CalibrationRegion;
 use crate::nand::dma_read::ByteCount;
 use crate::protocol::RequestId;
 
+#[cfg(not(loading_resident_indexed))]
 const CAPACITY: usize = 11;
+#[cfg(loading_resident_indexed)]
+const CAPACITY: usize = 16;
+const SCHEMA: u32 = if cfg!(loading_resident_indexed) { 2 } else { 1 };
+
+#[cfg(loading_resident_indexed)]
+#[no_mangle]
+#[used]
+#[link_section = ".rodata.resident_indexed_profile"]
+static XM1_RESIDENT_INDEXED_PROFILE: u32 = SCHEMA;
 const CONFIGURATION: *const *mut u8 = 0x0096_ca50 as *const *mut u8;
 
 #[repr(u32)]
@@ -22,6 +32,10 @@ pub(super) enum Boundary {
     CurrentTask = 9,
     ReleasePost = 10,
     ReleaseSleep = 11,
+    #[cfg(loading_resident_indexed)]
+    IndexedSpare = 12,
+    #[cfg(loading_resident_indexed)]
+    IndexedTable = 13,
 }
 
 #[repr(u32)]
@@ -50,7 +64,7 @@ struct Receipt {
     slots: [Slot; CAPACITY],
 }
 
-const _: () = assert!(core::mem::size_of::<Slot>() == 32 && core::mem::size_of::<Receipt>() == 384);
+const _: () = assert!(core::mem::size_of::<Slot>() == 32 && core::mem::size_of::<Receipt>() == 32 * (1 + CAPACITY));
 
 extern "C" {
     static xm1_resident_boundary_receipt_uncached: Receipt;
@@ -63,7 +77,7 @@ pub(super) struct Journal { next: usize, receipt: &'static Receipt }
 impl Journal {
     pub(super) fn new() -> Self {
         let receipt = unsafe { &xm1_resident_boundary_receipt_uncached };
-        receipt.schema.store(1, Ordering::Release);
+        receipt.schema.store(SCHEMA, Ordering::Release);
         Self { next: 0, receipt }
     }
 

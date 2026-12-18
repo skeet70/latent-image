@@ -458,8 +458,9 @@ stageResidentTask60 (App.LinkedImage (App.ImageBytes body) (App.SymbolBytes name
   receiptEnd <- address "__resident_boundary_receipt_end"
   receiptUncached <- address "xm1_resident_boundary_receipt_uncached"
   let receiptBytes = receiptEnd - receiptAddress
+      indexed = not (isLeft (F.lookupSymbol symbols "XM1_RESIDENT_INDEXED_PROFILE"))
   H.ensure (receiptAddress >= bssStart && receiptAddress `mod` 32 == 0 && receiptEnd > receiptAddress
-    && receiptEnd <= bssEnd && receiptBytes == 384 && receiptUncached == receiptAddress + 0x40000000)
+    && receiptEnd <= bssEnd && receiptBytes == (if indexed then 544 else 384) && receiptUncached == receiptAddress + 0x40000000)
     "Task60 transaction receipt leaves the aligned zero extent"
   candidate <- composeChanges parent ((Layout.imageBase,atOffset parent Layout.imageBase (B.length record),record):rows)
   _ <- checked (Charger.prove candidate)
@@ -473,7 +474,7 @@ stageResidentTask60 (App.LinkedImage (App.ImageBytes body) (App.SymbolBytes name
      "firmware_sha256" .= sha dat, "ffboot_sha256" .= sha candidate, "ffsys_sha256" .= sysDigest, "build_id" .= build,
      "startup_receipt_address" .= (0xaca9c0 :: Word32), "startup_receipt_bytes" .= (64 :: Int),
      "boundary_receipt_address" .= receiptAddress, "boundary_receipt_uncached" .= receiptUncached,
-     "boundary_receipt_bytes" .= receiptBytes,
+     "boundary_receipt_bytes" .= receiptBytes, "indexed_backend" .= indexed,
      "task_entry" .= task, "bss_start" .= bssStart, "bss_end" .= bssEnd, "body_sha256" .= sha body,
      "carriers" .= map carrier (chunks ++ rows)]) <> "\n")
 

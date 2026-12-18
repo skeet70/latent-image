@@ -1239,6 +1239,14 @@ Scope: FujiMod on exact FFBOOT 6ec67750368f7f14c92f5e0b92d856bf507bda94d1ee74195
 
 <!-- /evidence-record E-XM1-OWNED-RESIDENT-TASK60-TRANSACTIONS-150 -->
 
+<!-- evidence-record E-XM1-OWNED-RESIDENT-INDEXED-NAND-150 -->
+
+E-XM1-OWNED-RESIDENT-INDEXED-NAND-150: The opted-in resident Rust Task60 owns the indexed NAND transactions used by the configured cold route, including mapped start, both bad-block policies, deadline and driver/channel handback. The owned backend issues 29 DMA reads and 6 spare probes with no direct Task60 entry into the stock indexed reader. All 3801088 bytes across 5 resource backings match the retained role before the first key.
+
+Scope: FujiMod on exact FFBOOT 6073830247d8ae6574cde0c9c538e2b5b0dd7ca763e7c55196e80fc2df361c2f. All eight startup latches, 4 shooting and MENU frames, and 6 retained calibration-profile requests match. Modeled SD and NAND are unchanged. One ordinary emulated USB pass returns 1500 bytes across 11 windows, including both views of the 544-byte receipt with 14 handbacks. The request IDs match the posted envelopes and committed publications.
+
+<!-- /evidence-record E-XM1-OWNED-RESIDENT-INDEXED-NAND-150 -->
+
 ### Task60 loading owner in the Root bank
 
 [Startup workflow](startup.md#typed-lower-read-and-task60-owner).

@@ -302,6 +302,7 @@ data SelectionInputs = SelectionInputs { initialAuxiliary :: Word32, initialFont
 
 data BoundaryTag = FixedBlock | AdjustmentDefault | AdjustmentThird | AdjustmentFirst | AdjustmentFourth
                  | AdjustmentSecond | AdjustmentFifth | AdjustmentTemplate | ReadCurrentTask | ReleasePost | ReleaseSleep
+                 | IndexedSpare | IndexedTable
   deriving (Eq, Enum, Bounded, Show)
 
 data BoundaryObservation = BoundaryObservation
@@ -312,18 +313,21 @@ data BoundaryObservation = BoundaryObservation
   , boundaryArguments :: [Word32]
   }
 
-data BoundaryReceipt = BoundaryReceipt Bool (Maybe (Word32, Bool)) [BoundaryObservation]
+data BoundaryReceipt = BoundaryReceipt Word32 Bool (Maybe (Word32, Bool)) [BoundaryObservation]
 
 decodeBoundaryReceipt :: B.ByteString -> Either String BoundaryReceipt
 decodeBoundaryReceipt bytes = do
-  unless (B.length bytes == 384) (Left "Task60 boundary receipt must be 384 bytes")
+  schema <- case B.length bytes of
+    384 -> Right 1
+    544 -> Right 2
+    _ -> Left "Task60 boundary receipt must be 384 bytes (v1) or 544 bytes (v2)"
   let word = readWordAt bytes
       overflow = word 4
       gate = word 8
       gateRequest = word 12
-      offsets = [32,64..352]
+      offsets = [32,64..B.length bytes-32]
       (active, empty) = span ((/= 0) . word) offsets
-  unless (word 0 == 1 && overflow <= 1 && gate <= 2 && (gate == 0 || gateRequest /= 0)
+  unless (word 0 == schema && overflow <= 1 && gate <= 2 && (gate == 0 || gateRequest /= 0)
           && all ((== 0) . word) ([16,20,24,28] ++ empty)
           && (overflow == 0 || (null empty && all ((== 2) . (.&. 0xff) . word) active)))
     (Left "invalid Task60 boundary receipt header or slot sequence")
@@ -332,16 +336,16 @@ decodeBoundaryReceipt bytes = do
         phase = publication .&. 0xff
         tag = fromIntegral (publication `div` 256) - 1
         request = word (at+4)
-    unless (tag >= fromEnum (minBound :: BoundaryTag) && tag <= fromEnum (maxBound :: BoundaryTag)
+    unless (tag >= fromEnum (minBound :: BoundaryTag) && tag <= fromEnum (if schema == 1 then ReleaseSleep else maxBound)
             && request /= 0 && (phase == 2 || (phase == 1 && at == last active)))
       (Left "invalid Task60 boundary record")
     pure (BoundaryObservation (toEnum tag) request (word (at+8))
       (if phase == 1 then Nothing else Just (word (at+12), word (at+16))) (map (word . (at+)) [20,24,28]))
-  pure (BoundaryReceipt (overflow == 1) (if gate == 0 then Nothing else Just (gateRequest, gate == 2)) rows)
+  pure (BoundaryReceipt schema (overflow == 1) (if gate == 0 then Nothing else Just (gateRequest, gate == 2)) rows)
 
 receiptJSON :: BoundaryReceipt -> B.ByteString
-receiptJSON (BoundaryReceipt overflow gate rows) = encodeCanonical $ object
-  [ "schema" .= (1 :: Word32), "overflow" .= overflow
+receiptJSON (BoundaryReceipt schema overflow gate rows) = encodeCanonical $ object
+  [ "schema" .= schema, "overflow" .= overflow
   , "template" .= fmap (\(request,taken) -> object ["request_id" .= request, "selected" .= taken]) gate
   , "records" .= map record rows ]
   where
@@ -520,7 +524,7 @@ residentWaitControls runner bodyPath symbolsPath output = do
               Nothing -> Nothing
               Just expected -> case decodeBoundaryReceipt (regionBytesOf observation (RegionId "boundary-receipt")) of
                 Left message -> Just message
-                Right (BoundaryReceipt overflow gate rows) ->
+                Right (BoundaryReceipt _ overflow gate rows) ->
                   let observedRows = [(boundaryTag row, boundaryRequest row, fmap (fromIntegral . snd) (boundaryHandback row), boundaryArguments row) | row <- rows]
                    in if overflow == boundaryOverflow expected && gate == expectedGate expected && observedRows == expectedBoundaries expected
                         then Nothing else Just (show (overflow, gate, observedRows))

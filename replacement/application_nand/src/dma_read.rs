@@ -28,7 +28,7 @@ impl ByteCount {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LowerStatus(NonZeroI32);
 impl LowerStatus {
-    const TIMING_FAULT: Self = Self(NonZeroI32::new(10).unwrap());
+    pub(super) const TIMING_FAULT: Self = Self(NonZeroI32::new(10).unwrap());
 
     pub const fn from_nonzero(code: NonZeroI32) -> Self { Self(code) }
 
@@ -97,14 +97,41 @@ impl BlockCount {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SkipBudget { Unlimited, Limited(BlockCount) }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ReadPlan { first: PhysicalBlock, blocks: BlockCount, bad_budget: SkipBudget }
+pub struct IndexedBlock(u16);
+
+const INDEXED_LOGICAL_BLOCKS: u32 = 0x126;
+const INDEXED_PHYSICAL_BLOCKS: u32 = 0x13a;
+
+impl IndexedBlock {
+    pub const fn new(index: u32) -> Option<Self> {
+        if index < INDEXED_LOGICAL_BLOCKS { Some(Self(index as u16)) } else { None }
+    }
+    pub const fn index(self) -> u32 { self.0 as u32 }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockClassifier { PublishedTable, PageZeroSpare }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReadSource {
+    Physical { first: PhysicalBlock, bad_budget: SkipBudget },
+    Indexed { first: IndexedBlock, classifier: BlockClassifier },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReadPlan { source: ReadSource, blocks: BlockCount }
 impl ReadPlan {
     /// The block count is the required usable output count. Bad table entries advance
     /// the physical cursor without advancing the destination.
     pub fn new(first: PhysicalBlock, blocks: BlockCount, bad_budget: SkipBudget) -> Result<Self, AdmissionError> {
         if first.index() + blocks.get() > 1024 { return Err(AdmissionError::BlockRange); }
-        Ok(Self { first, blocks, bad_budget })
+        Ok(Self { source: ReadSource::Physical { first, bad_budget }, blocks })
+    }
+    pub const fn indexed(first: IndexedBlock, blocks: BlockCount, classifier: BlockClassifier) -> Result<Self, AdmissionError> {
+        if first.index() + blocks.get() > INDEXED_LOGICAL_BLOCKS { return Err(AdmissionError::BlockRange); }
+        Ok(Self { source: ReadSource::Indexed { first, classifier }, blocks })
     }
     pub const fn capacity_bytes(self) -> usize { self.blocks.get() as usize * BLOCK_BYTES as usize }
 }
@@ -125,7 +152,12 @@ pub unsafe trait ReadPorts {
     fn now(&mut self) -> Instant;
     fn try_driver(&mut self) -> Poll<Result<Self::Driver, LowerStatus>>;
     fn try_channel(&mut self, driver: &mut Self::Driver) -> Poll<Result<Self::Channel, LowerStatus>>;
-    fn classify(&mut self, block: PhysicalBlock) -> Result<BlockDisposition, LowerStatus>;
+    fn supports_indexed(&self) -> bool { false }
+    fn resolve_indexed(&mut self, _: &mut Self::Channel, _: IndexedBlock, _: BlockClassifier) -> Result<(PhysicalBlock, SkipBudget), PrimaryError> {
+        Err(PrimaryError::Admission(AdmissionError::Descriptor))
+    }
+    /// A pending classifier can hold the controller, but cannot write to the DMA destination.
+    fn poll_classify(&mut self, channel: &mut Self::Channel, block: PhysicalBlock, classifier: BlockClassifier) -> Poll<Result<BlockDisposition, LowerStatus>>;
     fn start(&mut self, channel: &mut Self::Channel, block: PhysicalBlock, destination: &mut [u8]) -> Result<(), LowerStatus>;
     fn poll_controller(&mut self, channel: &mut Self::Channel) -> Poll<Result<(), LowerStatus>>;
     fn request_stop(&mut self, channel: &mut Self::Channel) -> Result<(), LowerStatus>;
@@ -204,8 +236,10 @@ impl<P: ReadPorts, B: DmaDestination> DmaReadOwner<P, B> {
     }
     pub fn read(&mut self, plan: ReadPlan, mut destination: B, deadline: Deadline) -> ReadOutcome<B> {
         let mut report = ReadReport { bytes: ByteCount::new(0), bad_blocks: BlockCount(0) };
+        let capacity = plan.capacity_bytes();
         let admission = if self.retained.is_some() { Some(AdmissionError::Retained) }
-            else if destination.as_mut().len() < plan.capacity_bytes() { Some(AdmissionError::BufferLength) }
+            else if matches!(plan.source, ReadSource::Indexed { .. }) && !self.ports.supports_indexed() { Some(AdmissionError::Descriptor) }
+            else if destination.as_mut().len() < capacity { Some(AdmissionError::BufferLength) }
             else { None };
         if let Some(error) = admission {
             return ReadOutcome::ReleasedFailure { destination, report, failure: Failure::Primary { primary: PrimaryError::Admission(error), cleanup: None } };
@@ -219,16 +253,27 @@ impl<P: ReadPorts, B: DmaDestination> DmaReadOwner<P, B> {
             operation.channel = Some(ManuallyDrop::new(wait(ports, deadline, Phase::ChannelAcquire, |p| p.try_channel(operation.driver.as_mut().unwrap()))?));
             let mut skipped = 0;
             let mut transferred = 0;
-            let mut physical = plan.first.index();
-            while transferred < plan.capacity_bytes() {
-                check(ports, deadline, Phase::Classify)?;
+            let channel = operation.channel.as_mut().unwrap();
+            let (first, bad_budget, classifier, physical_limit) = match plan.source {
+                ReadSource::Physical { first, bad_budget } => (first, bad_budget, BlockClassifier::PublishedTable, 1024),
+                ReadSource::Indexed { first, classifier } => {
+                    check(ports, deadline, Phase::Classify)?;
+                    let (first, bad_budget) = ports.resolve_indexed(channel, first, classifier)?;
+                    if first.index() >= INDEXED_PHYSICAL_BLOCKS || first.index() + plan.blocks.get() > INDEXED_PHYSICAL_BLOCKS {
+                        return Err(PrimaryError::Admission(AdmissionError::BlockRange));
+                    }
+                    (first, bad_budget, classifier, INDEXED_PHYSICAL_BLOCKS)
+                }
+            };
+            let mut physical = first.index();
+            while transferred < capacity {
+                if physical >= physical_limit { return Err(PrimaryError::Admission(AdmissionError::BlockRange)); }
                 let block = PhysicalBlock::new(physical)
                     .map_err(|_| PrimaryError::Admission(AdmissionError::BlockRange))?;
-                physical = physical.checked_add(1)
-                    .ok_or(PrimaryError::Admission(AdmissionError::BlockRange))?;
-                match ports.classify(block).map_err(PrimaryError::Lower)? {
+                physical += 1;
+                match wait(ports, deadline, Phase::Classify, |p| p.poll_classify(channel, block, classifier))? {
                     BlockDisposition::Bad => {
-                        if let SkipBudget::Limited(limit) = plan.bad_budget {
+                        if let SkipBudget::Limited(limit) = bad_budget {
                             if skipped == limit.get() {
                                 return Err(PrimaryError::Admission(AdmissionError::SkipBudget));
                             }
@@ -240,7 +285,6 @@ impl<P: ReadPorts, B: DmaDestination> DmaReadOwner<P, B> {
                     BlockDisposition::Usable => {},
                 }
                 check(ports, deadline, Phase::Start)?;
-                let channel = operation.channel.as_mut().unwrap();
                 let end = transferred + BLOCK_BYTES as usize;
                 operation.active = true;
                 ports.start(channel, block, &mut operation.destination.as_mut()[transferred..end])
