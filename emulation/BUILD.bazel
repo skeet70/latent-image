@@ -4103,6 +4103,7 @@ haskell_binary(
         "//host/firmware:playback-contract",
         "//recovery:sd-boot-card",
         "//replacement/file_service:native-lib",
+        "//replacement/modal_runtime:task-records-lib",
         "//host:aeson",
         "//host:base",
         "//host:bytestring",

@@ -14,6 +14,8 @@ module Replacement.ModalRuntime.TaskRecords
   , CapturedRead (..)
   , taskTableReads
   , taskRecordsBase
+  , taskNodeAddress
+  , readTaskDefinition
   , taskDefinitionsBase
   , taskStackWindow
   , capturedTables
@@ -92,15 +94,36 @@ parseDefinition address bytes = do
   unless (B.length bytes == definitionStride) (Left "a task creation record is 40 bytes")
   pure (TaskDefinition address (word bytes 8) (word bytes 12) (TaskStack (word bytes 20) (word bytes 16)) (word bytes 32))
 
--- | Task N's creation record, through its task record's +8 pointer.
-taskDefinition :: TaskNumber -> TaskTables -> Either String TaskDefinition
-taskDefinition (TaskNumber number) tables = do
+taskNodeAddress :: TaskNumber -> Either String Word32
+taskNodeAddress (TaskNumber number) = do
   unless (number >= 1 && number <= taskCount) (Left ("task " ++ show number ++ " has no record"))
-  let pointer = word (tablesRecords tables) ((number - 1) * recordStride + 8)
-      offset = toInteger pointer - toInteger taskDefinitionsBase
+  pure (taskRecordsBase + fromIntegral ((number - 1) * recordStride))
+
+definitionOffset :: TaskNumber -> Word32 -> Either String Int
+definitionOffset (TaskNumber number) pointer = do
+  let offset = toInteger pointer - toInteger taskDefinitionsBase
   unless (offset >= 0 && offset < toInteger (taskCount * definitionStride) && offset `mod` toInteger definitionStride == 0)
     (Left ("task " ++ show number ++ "'s record points at 0x" ++ showHex pointer ", not a creation record"))
-  parseDefinition pointer (B.take definitionStride (B.drop (fromInteger offset) (tablesDefinitions tables)))
+  pure (fromInteger offset)
+
+-- | Task N's creation record, through its task record's +8 pointer.
+taskDefinition :: TaskNumber -> TaskTables -> Either String TaskDefinition
+taskDefinition number tables = do
+  node <- taskNodeAddress number
+  let pointer = word (tablesRecords tables) (fromIntegral (node - taskRecordsBase) + 8)
+  offset <- definitionOffset number pointer
+  parseDefinition pointer (B.take definitionStride (B.drop offset (tablesDefinitions tables)))
+
+readTaskDefinition :: Monad m => (Word32 -> Int -> m B.ByteString) -> TaskNumber -> m (Either String TaskDefinition)
+readTaskDefinition fetch number = case taskNodeAddress number of
+  Left problem -> pure (Left problem)
+  Right node -> do
+    pointerBytes <- fetch (node + 8) 4
+    if B.length pointerBytes /= 4 then pure (Left "task creation record pointer is truncated") else do
+      let pointer = word pointerBytes 0
+      case definitionOffset number pointer of
+        Left problem -> pure (Left problem)
+        Right _ -> parseDefinition pointer <$> fetch pointer definitionStride
 
 taskStack :: TaskNumber -> TaskTables -> Either String TaskStack
 taskStack number tables = definitionStack <$> taskDefinition number tables
