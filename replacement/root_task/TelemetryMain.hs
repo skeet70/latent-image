@@ -11,7 +11,7 @@ import Data.Word (Word16, Word32)
 import qualified FujiAF.Host as H
 import qualified Replacement.Trace.Layout as T
 import System.Environment (getArgs)
-import Task60Publication (Copies(..), decodeColdTask60)
+import Task60Publication (Copies(..), decodeColdTask60, decodePostedTask60)
 
 newtype RootSite = RootSite Word16 deriving (Eq)
 newtype TargetPc = TargetPc Word32 deriving (Eq)
@@ -254,6 +254,11 @@ decodeStartupReceipt bytes = do
 
 main :: IO ()
 main = getArgs >>= \args -> case args of
+  ["task60-posted-publication", env, ids] -> do
+    envelopes <- H.readRegular 216 env
+    publications <- H.readRegular 36 ids
+    result <- either (H.failH . show) pure (decodePostedTask60 envelopes publications)
+    L.putStrLn (encode result)
   ["task60-cold-publication", envLo, envHi, idsLo, idsHi, latchLo, latchHi, callsLo, callsHi] -> do
     let copies size lo hi = Copies <$> H.readRegular size lo <*> H.readRegular size hi
     envelopes <- copies 216 envLo envHi
@@ -281,4 +286,4 @@ main = getArgs >>= \args -> case args of
     L.putStrLn (encode (case result of
       NotInitialized -> object ["initialized" .= False]
       Initialized events -> object ["initialized" .= True, "calls" .= map callValue events]))
-  _ -> H.failH "usage: root-telemetry-check (STAGED_JSON TRACE_BIN | registration RECORD_BIN | milestones RECORD_BIN | startup-receipt RECORD_BIN | task60-cold-publication ENVELOPES_LO ENVELOPES_HI IDS_LO IDS_HI LATCHES_LO LATCHES_HI CALLS_LO CALLS_HI)"
+  _ -> H.failH "usage: root-telemetry-check (STAGED_JSON TRACE_BIN | registration RECORD_BIN | milestones RECORD_BIN | startup-receipt RECORD_BIN | task60-posted-publication ENVELOPES IDS | task60-cold-publication ENVELOPES_LO ENVELOPES_HI IDS_LO IDS_HI LATCHES_LO LATCHES_HI CALLS_LO CALLS_HI)"
