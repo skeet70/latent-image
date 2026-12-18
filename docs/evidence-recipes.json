@@ -12417,15 +12417,21 @@
   },
   {
     "id": "E-ROOT-COLD-DATE-ACK-150",
-    "claim": "Stock X-M1 1.50 DAT {{firmware_sha256}} and the opt-in Task60 Root DAT {{root_dat}} both open the Date prompt from erased settings after the same language key sequence. Their Date PNG is byte-identical with SHA-256 {{date_frame}}. In both roles UILIB consumes token {{date_token}} and the graphics device reaches {{date_ack_count}} completed and acknowledged jobs, up from {{language_ack_count}} before language OK.",
-    "scope": "Paired FujiMod cold resets with lens detect deasserted and no card. The final language movement also advances the consumed token and acknowledged graphics, with matching PNGs. The Date sample observes released keys, waiting actors, drained UI, a fresh consumer acknowledgement, new completed graphics and identical PNG bytes. A duplicate render query preserves the instruction count, board tick, menu, graphics and frame digest in each role.",
-    "notes": "The observations stop before Date confirmation. This does not establish the earliest ready time, timing equality, accepted settings or calibration, pending-input arrival, or the physical panel. No physical admission.",
+    "claim": "Stock X-M1 1.50 DAT {{firmware_sha256}} and the opt-in Task60 Root DAT {{root_dat}} both accept the same changed first-start date in FujiMod. The year-edit PNG matches at SHA-256 {{edit_frame}} with a fresh consumer token and completed and acknowledged graphics work. Only after OK does the date-set bit flip in both the current profile and modeled companion, which takes the clock base {{accepted_seconds}} s from 2000-01-01.",
+    "scope": "Paired cold resets from erased settings with lens detect deasserted and no card. The last language movement and arrival at the Date prompt have matching acknowledged renders. The Date PNG SHA-256 is {{date_frame}} with consumed token {{date_token}} and {{date_ack_count}} completed and acknowledged jobs, up from {{language_ack_count}} before language OK. With board-timed date key pulses, both select 2014 before OK. Instruction-bounded Up was a rejected control: stock advanced to 2015 and Root to 2014. Duplicate render and backup queries preserve guest state and time.",
+    "notes": "The post-OK frame is not independently acknowledged in these samples. Date update on the model does not establish shutdown persistence, acknowledged shooting, other settings or calibration validity, input while work is pending, timing equality or a physical panel. No physical admission.",
     "camera_state_change": "none",
     "artifacts": [
       "private-data/scratch/OwnedPlainProgress/runs/20261217T202501Z-root-cold-date-render-probe/result/verdict.json",
       "private-data/scratch/OwnedPlainProgress/runs/20261217T202501Z-root-cold-date-render-probe/result/commands.txt",
       "private-data/scratch/OwnedPlainProgress/runs/20261217T202501Z-root-cold-date-render-probe/result/stock.json",
-      "private-data/scratch/OwnedPlainProgress/runs/20261217T202501Z-root-cold-date-render-probe/result/root.json"
+      "private-data/scratch/OwnedPlainProgress/runs/20261217T202501Z-root-cold-date-render-probe/result/root.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T013245Z-root-cold-date-year-confirm/result/verdict.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T013449Z-root-cold-date-tick-confirm/result/verdict.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T013449Z-root-cold-date-tick-confirm/result/date-assertions.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T013449Z-root-cold-date-tick-confirm/result/commands.txt",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T013449Z-root-cold-date-tick-confirm/result/stock-render.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T013449Z-root-cold-date-tick-confirm/result/root-render.json"
     ],
     "facts": [
       {"name":"firmware_sha256","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T202501Z-root-cold-date-render-probe/result/verdict.json","pointer":["stock"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
@@ -12436,7 +12442,11 @@
       {"name":"language_ack_count","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T202501Z-root-cold-date-render-probe/result/root.json","pointer":["language","graphics","acknowledgments"],"expected":165},
       {"name":"stock_date_ack","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T202501Z-root-cold-date-render-probe/result/verdict.json","pointer":["stock_date_acknowledged"],"expected":true},
       {"name":"root_date_ack","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T202501Z-root-cold-date-render-probe/result/verdict.json","pointer":["root_date_acknowledged"],"expected":true},
-      {"name":"date_frames_equal","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T202501Z-root-cold-date-render-probe/result/verdict.json","pointer":["date_frames_equal"],"expected":true}
+      {"name":"date_frames_equal","path":"private-data/scratch/OwnedPlainProgress/runs/20261217T202501Z-root-cold-date-render-probe/result/verdict.json","pointer":["date_frames_equal"],"expected":true},
+      {"name":"edit_frame","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T013449Z-root-cold-date-tick-confirm/result/verdict.json","pointer":["root_result","changed_date_png"]},
+      {"name":"accepted_seconds","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T013449Z-root-cold-date-tick-confirm/result/verdict.json","pointer":["root_result","clock_bases","2"],"expected":441849600},
+      {"name":"stock_ok_render_done","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T013449Z-root-cold-date-tick-confirm/result/stock-render.json","pointer":["2","acknowledged"],"expected":false},
+      {"name":"root_ok_render_done","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T013449Z-root-cold-date-tick-confirm/result/root-render.json","pointer":["2","acknowledged"],"expected":false}
     ]
   }
 ]

@@ -8,9 +8,13 @@ use crate::record_medium::RecordMedium;
 use crate::nand_image::CommittedImage;
 use crate::run::{self, RunDocument, ValidatedUpdate};
 use crate::sd_host::{self, Backing, RetainedCard};
+use fujimod_emulator_devices::Device;
+use fujimod_emulator_exr2_serial::spi::SpiController;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::io::Write;
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 
 pub const SNAPSHOT: &str = "session.fujimod";
@@ -37,6 +41,46 @@ pub fn menu_value(menu: Option<MenuState>) -> Value {
         Some(menu) => json!({"menu_id": menu.menu_id, "setting_id": menu.setting_id, "cursor": menu.cursor}),
         None => json!({"menu_id": null, "setting_id": null, "cursor": null}),
     }
+}
+
+pub const BACKUP_NODE: &str = "serial_spi1";
+
+#[derive(Deserialize, Serialize)]
+pub struct CompanionClock {
+    pub registers: [u8; 4],
+    initial_seconds: u32,
+    ticks_per_second: NonZeroU64,
+    maximum_seconds: u32,
+    started: u64,
+}
+
+impl CompanionClock {
+    pub fn seconds_at(&self, tick: u64) -> u64 {
+        (u64::from(self.initial_seconds) + tick.saturating_sub(self.started) / self.ticks_per_second.get())
+            .min(u64::from(self.maximum_seconds))
+    }
+}
+
+#[derive(Serialize)]
+pub struct CompanionBackup {
+    pub registers: Vec<(usize, u8)>,
+    pub clock: CompanionClock,
+}
+
+pub fn companion_backup(machine: &Machine) -> Result<CompanionBackup, String> {
+    let node = machine.session.node(BACKUP_NODE)?;
+    let state = machine.session.board.inspect_device::<SpiController, _>(node, |device| device.fingerprint())?;
+    let mut clocked = state["channels"].as_array().ok_or("SPI fingerprint lacks channels")?
+        .iter().map(|channel| &channel["part"]).filter(|part| !part["clock"].is_null());
+    let (Some(part), None) = (clocked.next(), clocked.next()) else {
+        return Err(format!("{BACKUP_NODE} has no single clocked register file"));
+    };
+    let clock = CompanionClock::deserialize(&part["clock"]).map_err(|e| e.to_string())?;
+    let values = Vec::<u8>::deserialize(&part["values"]).map_err(|e| e.to_string())?;
+    let present = Vec::<bool>::deserialize(&part["present"]).map_err(|e| e.to_string())?;
+    let registers = values.into_iter().zip(present).enumerate()
+        .filter_map(|(address, (value, present))| present.then_some((address, value))).collect();
+    Ok(CompanionBackup { registers, clock })
 }
 
 /// Everything needed to build the same unexecuted session again.

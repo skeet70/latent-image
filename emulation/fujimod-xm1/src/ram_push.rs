@@ -35,7 +35,6 @@ use fujimod_emulator_devices::exr2::clock::Clocks;
 use fujimod_emulator_exr2_codecs::lz::{ClockGate, Decompressor};
 use fujimod_emulator_exr2_isp_input::ImageInput;
 use fujimod_emulator_exr2_isp_output::OutputChannel;
-use fujimod_emulator_exr2_serial::spi::SpiController;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -923,12 +922,6 @@ enum NandExport {
     Refused { reason: NandExportRefusal },
 }
 
-/// The backup companion: the register file behind `serial_spi1`'s clocked route.
-const BACKUP_NODE: &str = "serial_spi1";
-
-/// `ClockOptions` of FujiMod's serial register file, as its fingerprint carries it.
-#[derive(Deserialize)]
-struct BackupClock { registers: [u8; 4], initial_seconds: u32, ticks_per_second: u64, maximum_seconds: u32, started: u64 }
 #[derive(Clone, Deserialize)]
 #[serde(try_from = "String")]
 struct PressName {
@@ -1251,24 +1244,10 @@ impl Server {
             return Err("backup export requires a guest with no capture or rendezvous in flight".into());
         }
         let machine = &self.bridge.machine;
-        let node = machine.session.node(BACKUP_NODE)?;
-        let state = machine.session.board.inspect_device::<SpiController, _>(node, |device| device.fingerprint())?;
         let now = machine.session.board.now();
-        let clocked: Vec<&Value> = state["channels"].as_array().ok_or("SPI fingerprint lacks channels")?
-            .iter().map(|channel| &channel["part"]).filter(|part| !part["clock"].is_null()).collect();
-        let [part] = clocked.as_slice() else {
-            return Err(format!("{BACKUP_NODE} has no single clocked register file"));
-        };
-        let decode = |field: &str| part[field].clone();
-        let clock: BackupClock = serde_json::from_value(decode("clock")).map_err(|e| e.to_string())?;
-        let values: Vec<u8> = serde_json::from_value(decode("values")).map_err(|e| e.to_string())?;
-        let present: Vec<bool> = serde_json::from_value(decode("present")).map_err(|e| e.to_string())?;
-        let registers: Vec<(usize, u8)> = values.iter().zip(&present).enumerate()
-            .filter(|(_, (_, present))| **present).map(|(address, (value, _))| (address, *value)).collect();
-        let seconds = (u64::from(clock.initial_seconds) + now.saturating_sub(clock.started) / clock.ticks_per_second)
-            .min(u64::from(clock.maximum_seconds));
-        let export = json!({"node": BACKUP_NODE, "registers": registers,
-            "clock": {"registers": clock.registers, "seconds": seconds},
+        let backup = crate::bridge::companion_backup(machine)?;
+        let export = json!({"node": crate::bridge::BACKUP_NODE, "registers": backup.registers,
+            "clock": {"registers": backup.clock.registers, "seconds": backup.clock.seconds_at(now)},
             "board_ticks": now, "instructions": machine.instructions(), "inputs": self.key.inputs});
         let bytes = serde_json::to_vec(&export).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(&self.output).map_err(|e| e.to_string())?;
