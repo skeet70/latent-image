@@ -15,6 +15,7 @@ import qualified Emulation.Sha256 as SHA
 import qualified FujiAF.FirstStage as F
 import qualified FujiAF.Host as H
 import qualified FujiAF.UpdateContainer as U
+import qualified Replacement.FileService.Cold as FS
 import qualified Replacement.FixedImage.ChargerRefusal as Charger
 import qualified Replacement.FixedImage.Layout as Layout
 import qualified Replacement.FixedImage.Record as R
@@ -532,8 +533,56 @@ stageColdPlayback bootPath sysPath bodyPath elfPath = do
      "preserved_zero_storage" .= [priorBss, priorBssEnd], "publication_count" .= length publications,
      "carriers" .= map carrier (chunks ++ publications)]) <> "\n")
 
+stageColdFileService :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdFileService bootPath sysPath image4Path elfPath = do
+  work <- getEnv "XM1_RUN_WORK"
+  result <- getEnv "XM1_RUN_RESULT"
+  parent <- H.readRegular 0x2000000 bootPath
+  sys <- H.readRegular 4096 sysPath
+  image4 <- H.readRegular 0x300000 image4Path
+  elf <- H.readRegular 0x800000 elfPath
+  let parentDigest = "d9e89e9fe7af674a57b36e79a97d9a7ac4d9b149572950aaf7788f5f87b63c66"
+      sysDigest = "c393cd3cabdedb7680a92855539d4a9bc9b7ec18dcb09b9b73ec4e6ad5c6c19e"
+      header = atOffset parent Layout.imageBase (fromIntegral Layout.headerBytes)
+      first = Layout.imageBase + Layout.headerBytes
+      priorEnd = Layout.imageBase + U.word32At header 8
+      priorBss = U.word32At header 20
+      priorBssEnd = U.word32At header 24
+      priorId = U.word32At header 16
+  H.ensure (sha parent == parentDigest && sha sys == sysDigest
+    && sha image4 == "f2e2acab892dafeed85171f6870a411f0a2d5eae10921b86a24630d401dcff16")
+    "cold file service requires the admitted traced JPEG parent and stock image 4"
+  prior <- checked (R.makeRecord (R.BuildId priorId) (R.BodyBounds first priorEnd) (R.Bss priorBss priorBssEnd)
+    (atOffset parent first (fromIntegral (priorEnd-first))))
+  H.ensure (prior == atOffset parent Layout.imageBase (B.length prior)) "cold file service parent record differs from its CRC or bounds"
+  service <- checked (FS.bindColdFileService elf)
+  let FS.Span start body = FS.coldBody service
+      end = start + fromIntegral (B.length body)
+      publications = [(pc, atOffset image4 (pc-0x61c400) (B.length bytes), bytes) | FS.Span pc bytes <- FS.coldRetired service]
+      build = R.crc32 (U.putWord32 priorId <> body <> B.concat [U.putWord32 pc <> bytes | (pc,_,bytes) <- publications])
+  H.ensure (start >= priorBssEnd && end <= Layout.imageLimit && end <= fromIntegral (B.length parent)
+    && build /= priorId && B.all (== 0) (atOffset parent priorEnd (fromIntegral (end-priorEnd))))
+    "cold file service does not fit the zero-backed extension above the JPEG trace"
+  record <- checked (R.makeRecord (R.BuildId build) (R.BodyBounds first end) (R.Bss end end)
+    (atOffset parent first (fromIntegral (start-first)) <> body))
+  candidate <- composeChanges parent ((Layout.imageBase, atOffset parent Layout.imageBase (B.length record), record) : publications)
+  _ <- checked (Charger.prove candidate)
+  B.writeFile (work </> "ffboot.bin") candidate
+  B.writeFile (work </> "ffsys.bin") sys
+  let carrier (pc,old,new) = object ["start" .= pc, "bytes" .= B.length new, "stock_sha256" .= sha old, "owned_sha256" .= sha new]
+      chunks = [(pc, atOffset parent pc (B.length bytes), bytes) | offset <- [0,4096 .. B.length body-1],
+        let pc = start+fromIntegral offset, let bytes = B.take 4096 (B.drop offset body)]
+  L.writeFile (result </> "cold-file-service-sd.json") (encode (object
+    ["card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= parentDigest,
+     "ffboot_sha256" .= sha candidate, "ffsys_sha256" .= sysDigest, "build_id" .= build,
+     "service_start" .= start, "service_end" .= end, "body_sha256" .= sha body, "elf_sha256" .= sha elf,
+     "retired_bytes" .= sum [B.length bytes | (_,_,bytes) <- publications],
+     "retired_sections" .= length publications, "entry_count" .= length (FS.coldEntries service),
+     "carriers" .= map carrier (chunks ++ publications)]) <> "\n")
+
 main :: IO ()
 main = getArgs >>= \args -> case args of
+  ["cold-file-service", parentBoot, parentSys, image4, elf] -> stageColdFileService parentBoot parentSys image4 elf
   ["cold-playback", parentBoot, parentSys, body, elf] -> stageColdPlayback parentBoot parentSys body elf
   ["root-startup-resident", image5, image5Symbols, plain, plainSymbols, parentBoot, parentSys, dat, image4] -> do
     image5Artifact <- linked 388 image5 image5Symbols
@@ -574,4 +623,5 @@ main = getArgs >>= \args -> case args of
       ["usage: stage-root-telemetry [root-milestones | root-task1 ACTOR ACTOR_SYMBOLS PUMP PUMP_SYMBOLS | (root-startup | root-startup-receipt | root-startup-heap HEAP_BIN HEAP_SYMBOLS) INIT5 INIT5_SYMBOLS CONSTRUCTORS CONSTRUCTOR_SYMBOLS ACTOR ACTOR_SYMBOLS PUMP PUMP_SYMBOLS | registration | root-owned-registration | (owned-registration | guarded-registration) APP_BIN APP_SYMBOLS] ENCODER REBUILD DECODER BUILD_SD BODY SYMBOLS CANONICAL_DAT CANONICAL_IMAGE4"
       ,"       stage-root-telemetry root-startup-resident IMAGE5_BIN IMAGE5_SYMBOLS PLAIN_BIN PLAIN_SYMBOLS PARENT_FFBOOT PARENT_FFSYS CANONICAL_DAT CANONICAL_IMAGE4"
       ,"       stage-root-telemetry root-startup-task60 TASK60_BIN TASK60_SYMBOLS PARENT_FFBOOT PARENT_FFSYS CANONICAL_DAT CANONICAL_IMAGE4"
-      ,"       stage-root-telemetry cold-playback PARENT_FFBOOT PARENT_FFSYS PLAYBACK_BIN PLAYBACK_ELF"])
+      ,"       stage-root-telemetry cold-playback PARENT_FFBOOT PARENT_FFSYS PLAYBACK_BIN PLAYBACK_ELF"
+      ,"       stage-root-telemetry cold-file-service PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF"])

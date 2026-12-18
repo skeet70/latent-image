@@ -1,0 +1,74 @@
+module Replacement.FileService.Cold
+  ( ColdFileService (..), Span (..), Entry (..), bindColdFileService
+  ) where
+
+import qualified ArmElf as E
+import Control.Monad (forM, forM_, unless)
+import Data.Bits ((.&.), shiftL, shiftR)
+import qualified Data.ByteString as B
+import Data.Int (Int32)
+import Data.List (partition, sortOn, stripPrefix)
+import qualified Data.Map.Strict as Map
+import qualified Data.Set as Set
+import Data.Word (Word32)
+import Replacement.FileService.Native (Extent (..))
+import Replacement.FileService.StockRole (retiredRegions)
+
+data Span = Span { spanAddress :: Word32, spanBytes :: B.ByteString }
+
+data Entry = Entry { entryName :: String, entryTarget :: Word32 }
+
+data ColdFileService = ColdFileService
+  { coldBody :: Span
+  , coldRetired :: [Span]
+  , coldEntries :: [Entry]
+  }
+
+bindColdFileService :: B.ByteString -> Either String ColdFileService
+bindColdFileService input = do
+  elf <- E.parseElf input
+  let symbols = E.globalSymbols elf
+      unique name = case [E.symbolValue s | s <- symbols, E.symbolName s == name, E.symbolSection s /= E.Undefined] of
+        [value] -> Right value
+        _ -> Left ("missing or duplicate file service bound: " ++ name)
+      low = E.sectionAddress
+      end section = toInteger (low section) + toInteger (E.sectionSize section)
+      within start finish section = low section >= start && end section <= toInteger finish
+      sections = sortOn low [s | s <- E.elfSections elf, E.sectionAllocated s, E.sectionSize s > 0]
+      bytes section = B.take (fromIntegral (E.sectionSize section)) (B.drop (fromIntegral (E.sectionOffset section)) input)
+      sectionSpan section = Span (low section) (bytes section)
+  start <- unique "__fixed_body_start"
+  finish <- unique "__fixed_body_end"
+  let (body, retired) = partition (within start finish) sections
+      code = filter E.sectionExecutable body
+      executableStart address = any (\s -> low s <= address && toInteger address < end s) code
+      functions = Set.fromList [E.symbolValue s | s <- E.elfSymbols elf, E.symbolKind s == E.FunctionSymbol,
+        E.symbolSection s /= E.Undefined, executableStart (E.symbolValue s)]
+      veneerSymbols = [(E.symbolValue s, (name, E.symbolSize s)) | s <- symbols,
+        E.symbolKind s == E.FunctionSymbol, Just name <- [stripPrefix "xm1_file_service_entry_" (E.symbolName s)]]
+      veneers = Map.fromList veneerSymbols
+      isVeneerCode startAddress = any (\s -> E.sectionExecutable s && low s <= startAddress && toInteger startAddress < end s) retired
+      wordAt address = maybe (Left "file service publication is not backed by the ELF") Right (E.wordAt elf address)
+  unless (start == 0xae0000 && finish > start && finish <= 0xaf0000
+    && not (null code) && not (null retired) && any ((== start) . low) body && any ((== toInteger finish) . end) body
+    && and [end a <= toInteger (low b) | (a,b) <- zip sections (drop 1 sections)]
+    && all (\s -> E.sectionType s == 1 && not (E.sectionWritable s) && low s `mod` 4 == 0 && E.sectionSize s `mod` 4 == 0) sections
+    && all (\s -> any (\(Extent a b) -> within a b s) retiredRegions) retired
+    && all (\segment -> not (E.loadSegment segment && E.segmentWritable segment && E.segmentExecutable segment)) (E.elfSegments elf))
+    (Left "file service sections leave the immutable cold bank or retired stock extents")
+  unless (length veneerSymbols == 63 && Map.size veneers == 63 && all isVeneerCode (Map.keys veneers))
+    (Left "file service link does not define exactly 63 distinct stock-address veneers")
+  entries <- forM (Map.toAscList veneers) $ \(address, (name, size)) -> do
+    word <- wordAt address
+    let delta = (fromIntegral (word `shiftL` 8) :: Int32) `shiftR` 6
+        target = address + 8 + fromIntegral delta
+    unless (size == 4 && address `mod` 4 == 0 && word .&. 0xff000000 == 0xea000000 && Set.member target functions)
+      (Left ("file service veneer does not branch to a linked function: " ++ name))
+    pure (Entry name target)
+  forM_ retired $ \section -> forM_ [low section, low section+4 .. fromInteger (end section)-4] $ \address ->
+    unless (Map.member address veneers) $ do
+      word <- wordAt address
+      unless (word == 0xe7f000f0) (Left "retired file service body is not filled with the expected traps")
+  let previousEnds = start : map (fromInteger . end) body
+      flat = B.concat [B.replicate (fromIntegral (low s-before)) 0 <> bytes s | (before,s) <- zip previousEnds body]
+  pure (ColdFileService (Span start flat) (map sectionSpan retired) entries)

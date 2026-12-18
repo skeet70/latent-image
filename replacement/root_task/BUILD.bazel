@@ -120,6 +120,7 @@ haskell_binary(
         "//host:first-stage",
         "//host:host-support",
         "//host:update-container",
+        "//replacement/file_service:native-lib",
         "//replacement/fixed_image:charger-refusal",
         "//replacement/fixed_image:contract",
         "//replacement/image5_load:image5-load-artifact",

@@ -33,6 +33,7 @@ import qualified Emulation.PlaybackOwned as PO
 import qualified PlaybackContract as PC
 import GHC.Generics (Generic)
 import Numeric (readHex, showHex)
+import qualified Replacement.FileService.Cold as FS
 import qualified SdBootCard as SD
 import System.Directory (canonicalizePath, createDirectory, createDirectoryIfMissing, doesFileExist, doesPathExist, makeAbsolute)
 import System.Environment (getArgs, getEnvironment)
@@ -64,6 +65,7 @@ newtype RunDocumentPath = RunDocumentPath FilePath
 newtype NativeSdGatePath = NativeSdGatePath FilePath
 
 data ColdPlaybackPaths = ColdPlaybackPaths FilePath FilePath FilePath
+newtype ColdFileServicePath = ColdFileServicePath FilePath
 
 -- | Row width of a `raw16-index-ramp12` sensor raster: sample i of the row-major raster holds i mod 4096.
 newtype RampRasterWidth = RampRasterWidth Int deriving (Show)
@@ -101,6 +103,7 @@ data Options = Options
   , optOwnedPlayback :: Maybe FilePath
   , optNativeSdGate :: Maybe NativeSdGatePath
   , optColdPlayback :: Maybe ColdPlaybackPaths
+  , optColdFileService :: Maybe ColdFileServicePath
   }
 
 usage :: String
@@ -112,6 +115,7 @@ usage = unlines
   , "  [--installed DIR --owned-playback PACKAGE_DIR] (requires --route play)"
   , "  [--native-sd-gate JSON] (fresh programmed NAND and SD boot, requires --route play)"
   , "  [--cold-playback PARENT_FFBOOT PLAYBACK_BIN PLAYBACK_ELF] (requires --native-sd-gate)"
+  , "  [--cold-file-service FILE_SERVICE_ELF] (requires --cold-playback)"
   , "  [--capture-continuation-observation | --capture-second-filter-observation | --capture-second-filter-save-observation]"
   , "  (capture observation requires --route s1-s2 --windows 1)"
   , "Without --checkpoints the bridge uses private-data/emulator-checkpoints/xm1-ram-push-fujimod."
@@ -123,11 +127,13 @@ parseOptions = go Nothing Nothing Nothing Nothing defaults
   where
     defaults = Options "" (Digest "") "private-data/scratch/issue117-camera-fixture/DSCF3095-DCIM.img"
       "private-data/firmware/x-m1-1.50/FWUP0002.DAT" "private-data/analysis/x-m1-1.50/stored-f7/emulation/inputs/f7-1.nand"
-      "private-data/analysis/x-m1-1.50/bootrom/bootrom-0x80000000-4000.bin" "" PlayRoute Nothing 12 False Nothing Nothing Nothing NoCaptureObservation Nothing Nothing Nothing Nothing
+      "private-data/analysis/x-m1-1.50/bootrom/bootrom-0x80000000-4000.bin" "" PlayRoute Nothing 12 False Nothing Nothing Nothing NoCaptureObservation Nothing Nothing Nothing Nothing Nothing
     hex v = length v == 64 && all (`elem` ("0123456789abcdef" :: String)) v
     go (Just sdk) (Just sha) (Just output) (Just route) o []
       | captureObservationEnabled (optCaptureObservation o) && (route /= ShutterSequenceRoute || optWindows o /= 1) =
           usageError "capture observation requires --route s1-s2 --windows 1"
+      | isJust (optColdFileService o) && not (isJust (optColdPlayback o)) =
+          usageError "--cold-file-service requires --cold-playback"
       | isJust (optColdPlayback o) && not (isJust (optNativeSdGate o)) =
           usageError "--cold-playback requires --native-sd-gate"
       | isJust (optNativeSdGate o) && route /= PlayRoute =
@@ -162,6 +168,8 @@ parseOptions = go Nothing Nothing Nothing Nothing defaults
       | not (isJust (optNativeSdGate o)) = go s h out r o { optNativeSdGate = Just (NativeSdGatePath v) } rest
     go s h out r o ("--cold-playback" : parent : runtime : elf : rest)
       | not (isJust (optColdPlayback o)) = go s h out r o { optColdPlayback = Just (ColdPlaybackPaths parent runtime elf) } rest
+    go s h out r o ("--cold-file-service" : elf : rest)
+      | not (isJust (optColdFileService o)) = go s h out r o { optColdFileService = Just (ColdFileServicePath elf) } rest
     go s h out r o ("--installed" : v : rest) = go s h out r o { optInstalled = Just v } rest
     go s h out r o ("--owned-playback" : v : rest) = go s h out r o { optOwnedPlayback = Just v } rest
     go s h out r o ("--boot-rom" : v : rest) = go s h out r o { optBootRom = v } rest
@@ -1633,12 +1641,35 @@ newFiles directory before after = fmap concat . forM (viewFolders after) $ \fold
                   , "extents" .= map extentValue (extentsOf (viewVolume after) clusters)
                   , "sha256" .= digestText (digest bytes), "soi" .= soi, "eoi" .= eoi, "fujifilm_in_first_64k" .= fujifilm ]))
 
-runRoute :: Options -> Maybe PO.Package -> Maybe (TraceBoundary -> IO ()) -> IORef (Maybe PO.Witness) -> IORef (Maybe PO.QualificationEvidence) -> FilePath -> FilePath -> Bridge -> Journal -> Observed -> IO ()
-runRoute options owned telemetry ownedPreparation ownedWitness directory original bridge journal observed = do
+fileServiceLabel :: String -> T.Text
+fileServiceLabel name = T.pack ("owned-file-service-" ++ name)
+
+requiredFileEntries :: [String]
+requiredFileEntries = ["route", "read_worker"]
+
+fileServiceSites :: FS.ColdFileService -> [Site]
+fileServiceSites service =
+  [Site (FS.entryTarget entry) (fileServiceLabel name) "linked cold file service"
+  | entry <- FS.coldEntries service, let name = FS.entryName entry,
+    name `elem` ("open_worker" : "close_worker" : requiredFileEntries)]
+
+checkFileServiceGuest :: Bridge -> Journal -> FS.ColdFileService -> IO ()
+checkFileServiceGuest bridge journal service = do
+  let spans = FS.coldBody service : FS.coldRetired service
+  forM_ spans $ \(FS.Span address expected) -> do
+    actual <- readGuest bridge address (B.length expected)
+    require (actual == expected) ("cold file service differs from its link at " ++ hex32 address)
+  note journal "cold-file-service-guest-bytes" (object
+    ["spans" .= length spans, "bytes" .= sum (map (B.length . FS.spanBytes) spans)])
+
+runRoute :: Options -> Maybe PO.Package -> Maybe FS.ColdFileService -> Maybe (TraceBoundary -> IO ()) -> IORef (Maybe PO.Witness) -> IORef (Maybe PO.QualificationEvidence) -> FilePath -> FilePath -> Bridge -> Journal -> Observed -> IO ()
+runRoute options owned fileService telemetry ownedPreparation ownedWitness directory original bridge journal observed = do
   let route = optRoute options
       resetPause = [Site start jpegResetPause "owned reset entry after pending status publication"
         | isJust telemetry, (PC.JpegReset, start, _) <- PO.deviceServices owned]
       sites = routeSites route ++ (if route == PlayRoute then decodeObservationSites owned else [])
+        ++ maybe [] fileServiceSites fileService
+  forM_ fileService (checkFileServiceGuest bridge journal)
   _ <- call bridge (command "trace-sites" ["sites" .= object [K.fromString (hex32 (siteAddress s)) .= siteLabel s | s <- sites]])
   note journal "trace-sites" (toJSON (map siteValue sites))
   ownedPrefixAck <- forM owned $ \package -> do
@@ -1790,6 +1821,7 @@ runRoute options owned telemetry ownedPreparation ownedWitness directory origina
               , "sd_commands" .= map (sdCommandValue index) seen, "sd_commands_outside_history" .= lost ])
             window (index + 1) (if active || index == 0 then 0 else quiet + 1 :: Int) sd count
   final <- window (0 :: Int) (0 :: Int) sd0 startHits
+  forM_ fileService (checkFileServiceGuest bridge journal)
   when (route == PlayRoute) $ do
     tailBatch <- jpegBatch directory bridge journal observed owned False
     either harness pure (PJ.emptyBatch tailBatch)
@@ -2104,6 +2136,8 @@ main = do
       runtimeBytes <- B.readFile runtime
       elfBytes <- B.readFile elf
       Just <$> either harness pure (PO.bindColdPlayback parentBytes runtimeBytes elfBytes)
+  fileService <- forM (optColdFileService options) $ \(ColdFileServicePath elf) ->
+    B.readFile elf >>= either harness pure . FS.bindColdFileService
   let owned = case cold of
         Just playback -> Just (PO.coldPackage playback)
         Nothing -> snd <$> installed
@@ -2200,7 +2234,7 @@ main = do
     forM_ installed $ \(selected, _) -> either harness pure (PO.validateReady selected start (Object ready))
     note journal "ready" (object ["checkpoint" .= KM.lookup "checkpoint" ready, "pre_attach" .= KM.lookup "pre_attach" ready])
     snapshot TraceReady
-    stopped <- try (runRoute options owned snapshotTrace ownedPreparation ownedWitness directory card bridge journal observed)
+    stopped <- try (runRoute options owned fileService snapshotTrace ownedPreparation ownedWitness directory card bridge journal observed)
     case stopped of
       Left (BridgeStopped message) -> do
         writeIORef (obsStop observed) (Just message)
@@ -2253,7 +2287,7 @@ main = do
       | Just (Array contexts) <- KM.lookup "contexts" o, from <= length contexts
       , not (captureObservationEnabled (optCaptureObservation options))
       , rest <- drop from (toList contexts), parsed <- mapMaybe parseHit rest, length parsed == length rest -> do
-          let sites = map siteLabel (routeSites (optRoute options))
+          let sites = map siteLabel (routeSites (optRoute options) ++ maybe [] fileServiceSites fileService)
           traced <- foldHits observed AfterPress (filter ((`elem` sites) . hitLabel) parsed)
           writeIORef (obsRecovered observed) (Just (length rest))
           note journal "trace-recovered-from-session" (object ["from" .= from, "session_hits" .= length contexts, "trace" .= traced])
@@ -2265,7 +2299,12 @@ main = do
   (routeFindings, routeStopped) <- verdict (optRoute options) (optShootWithoutLens options) observed
   epochEvidence <- readIORef ownedWitness
   preparationWitness <- readIORef ownedPreparation
+  ledger <- readIORef (obsLedger observed)
   let pairWitness = PO.playWitness <$> epochEvidence
+      fileHits = Map.fromList [(siteLabel site,
+        Map.findWithDefault 0 (siteLabel site) (ledgerCounts ledger) - Map.findWithDefault 0 (siteLabel site) (ledgerBeforePress ledger))
+        | site <- maybe [] fileServiceSites fileService]
+      fileEntriesObserved = all (\name -> Map.findWithDefault 0 (fileServiceLabel name) fileHits > 0) requiredFileEntries
   let ownedFindings = case owned of
         Nothing -> []
         Just package -> [Judged (Finding name Gate (maybe False predicate epochEvidence)
@@ -2278,8 +2317,11 @@ main = do
               then "owned entry unobserved in its required preparation or PLAY interval"
               else "owned entry unobserved in the bounded PLAY interval"))
           | (name, predicate) <- PO.requiredEpochObservations package]
-      findings = routeFindings ++ ownedFindings
-      stopped = routeStopped <|> case owned of
+      fileFindings = [Judged (Finding "owned-file-service-read-path" Gate fileEntriesObserved (toJSON fileHits)
+        "linked file-service router and read worker during PLAY") Nothing | isJust fileService]
+      findings = routeFindings ++ ownedFindings ++ fileFindings
+      fileStopped = if isJust fileService && not fileEntriesObserved then Just (GateName "owned-file-service-unobserved") else Nothing
+      stopped = routeStopped <|> fileStopped <|> case owned of
         Nothing -> Nothing
         Just package -> if maybe False (PO.qualificationEpochsObserved package) epochEvidence then Nothing
           else Just (GateName (case PO.qualificationScope package of
@@ -2287,7 +2329,6 @@ main = do
             PO.JpegTransaction -> "owned-playback-jpeg-transaction-unobserved"
             PO.JpegConsumers -> "owned-playback-jpeg-consumers-unobserved"
             PO.JpegLifecycle -> "owned-playback-jpeg-lifecycle-unobserved"))
-  ledger <- readIORef (obsLedger observed)
   recoveredCount <- readIORef (obsRecovered observed)
   captureProgress <- readIORef (obsCapture observed)
   jpegBatches <- readIORef (obsJpegBatch observed)
@@ -2339,6 +2380,9 @@ main = do
     , "card_original_sha256_after" .= digestText originalShaAfter
     , "media_inspection_reports" .= (["media-inspection-before.json", "media-inspection-after.json"] :: [T.Text]) ]
     ++ [ "second_filter_scenario" .= scenario | Just scenario <- [sessionField "second_filter_scenario"] ]
+    ++ [ "owned_file_service" .= object
+        ["entry_count" .= length (FS.coldEntries service), "play_hits" .= fileHits,
+         "required_entries_observed" .= fileEntriesObserved] | service <- maybe [] pure fileService ]
     ++ [ "owned_playback" .= object
         (concat [["installed" .= PO.installedDirectory selected, "package" .= PO.packageDirectory selected]
          | (selected, _) <- maybe [] pure installed] ++

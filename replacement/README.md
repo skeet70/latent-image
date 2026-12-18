@@ -1287,6 +1287,14 @@ Scope: FujiMod on exact emulator-only FFBOOT d9e89e9fe7af674a57b36e79a97d9a7ac4d
 
 <!-- /evidence-record E-XM1-OWNED-NATIVE-SD-JPEG-TELEMETRY-150 -->
 
+<!-- evidence-record E-XM1-OWNED-NATIVE-SD-FILE-SERVICE-150 -->
+
+E-XM1-OWNED-NATIVE-SD-FILE-SERVICE-150: A cold SD image publishes all 63 Rust file-service entries alongside the owned JPEG lifecycle. Ordinary PLAY observes 12 owned route entries and 2 opens, 2 reads and 2 closes through the owned workers. The preview, full decode and rendered frame are byte-identical to stock.
+
+Scope: FujiMod on exact FFBOOT 72ec4b06fb8322c04d7f352c57beb9ed59de7aadd2636dcd77cb878b4e19240a. The stage binds 17980 retired bytes to stock image 4, and guest memory matches the linked bank and publications before and after PLAY. Both 6906-sector inspections match the card and the card image is unchanged. The firmware JPEG recorder still matches 81 independently observed register accesses without omission and pairs 65 retained call returns. Bad entry and retired-word controls refuse staging.
+
+<!-- /evidence-record E-XM1-OWNED-NATIVE-SD-FILE-SERVICE-150 -->
+
 ### Task60 loading owner in the Root bank
 
 [Startup workflow](startup.md#typed-lower-read-and-task60-owner).
