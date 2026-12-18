@@ -131,7 +131,7 @@ haskell_binary(
 haskell_binary(
     name = "root-telemetry-check",
     testonly = True,
-    srcs = ["TelemetryMain.hs"],
+    srcs = ["Task60Publication.hs", "TelemetryMain.hs"],
     main_file = "TelemetryMain.hs",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [

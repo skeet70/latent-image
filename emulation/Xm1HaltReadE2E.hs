@@ -57,7 +57,7 @@ parseAction text
   | not (null text) && ':' `notElem` text = Right (BridgeKey text)
   | otherwise = Left ("bad action " ++ text)
 
-data NativeRoute = InstallerComparison | ApplicationStartup | FrozenC1
+data NativeRoute = InstallerComparison | ApplicationStartup | Task60Publications | FrozenC1
 
 data SdBoot = SwappedImage FilePath | NativeGate NativeRoute FilePath
 
@@ -74,11 +74,11 @@ data Options = Options
 
 usage :: String
 usage = unlines
-  [ "xm1-halt-read-e2e --installed-nand NAND (--sd-ram-image FFBOOT | --native-sd-gate GATE | --native-application-gate GATE | --native-c1-gate GATE) [--composed-elf ELF --composed-publications JSON]"
+  [ "xm1-halt-read-e2e --installed-nand NAND (--sd-ram-image FFBOOT | --native-sd-gate GATE | --native-application-gate GATE | --native-task60-gate GATE | --native-c1-gate GATE) [--composed-elf ELF --composed-publications JSON]"
   , "    --fujimod-run-document RUN --sd-card-image CARD --receipt-output DIR [--plan PLAN] [--firmware DAT] [--fujimod-sdk SDK] ACTION..."
   , "With --fujimod-sdk the bridge is SDK/bin/fujimod-xm1-ram-push instead of the pinned build."
   , "Native gates require stop:attached and no composed image or extra actions. The installer comparison needs 11 windows."
-  , "Application startup and C1 require their reviewed five- and 22-window plans, respectively."
+  , "Application startup, Task60 publications and C1 require their exact five-, 13- and 22-window plans."
   , "Boots FFBOOT's bank fresh from the committed NAND to attach, then runs each ACTION in order: KEY (the bridge's"
   , "stock stimulus), press-key:KEY (press-key's codes over the endpoint transport), idle:N (N board-tick seconds, the"
   , "heap break read after each), stop:LABEL (screen capture, heap break, the --read words and, per --trace site, its"
@@ -100,6 +100,7 @@ parseOptions = go (Options Nothing Nothing Nothing Nothing Nothing Nothing Nothi
     go o@Options { optSdBoot = Nothing } ("--sd-ram-image" : v : rest) = go o { optSdBoot = Just (SwappedImage v) } rest
     go o@Options { optSdBoot = Nothing } ("--native-sd-gate" : v : rest) = go o { optSdBoot = Just (NativeGate InstallerComparison v) } rest
     go o@Options { optSdBoot = Nothing } ("--native-application-gate" : v : rest) = go o { optSdBoot = Just (NativeGate ApplicationStartup v) } rest
+    go o@Options { optSdBoot = Nothing } ("--native-task60-gate" : v : rest) = go o { optSdBoot = Just (NativeGate Task60Publications v) } rest
     go o@Options { optSdBoot = Nothing } ("--native-c1-gate" : v : rest) = go o { optSdBoot = Just (NativeGate FrozenC1 v) } rest
     go o ("--fujimod-run-document" : v : rest) = go o { optRunDocument = Just v } rest
     go o ("--sd-card-image" : v : rest) = go o { optCard = Just v } rest
@@ -170,6 +171,7 @@ run options = do
       let (flag, description) = case role of
             InstallerComparison -> ("--native-sd-gate", "emulated X-M1 1.50 native SD ROM and detached application with one endpoint read")
             ApplicationStartup -> ("--native-sd-gate", "emulated X-M1 1.50 native SD startup with one Root and application receipt read")
+            Task60Publications -> ("--native-sd-gate", "emulated X-M1 1.50 native SD startup with one Task60 publication read")
             FrozenC1 -> ("--native-c1-gate", "emulated X-M1 1.50 frozen C1 native SD startup with one bounded endpoint read")
       input <- privateInput root flag (Just gate)
       pure ([flag, input], description)
@@ -196,6 +198,9 @@ run options = do
     Just (NativeGate ApplicationStartup _) ->
       requirePlan 5 "97969770f7ce0a4ba0f0481479fa53f5b1614837041e2353942f3d1cbf9cb1b1"
         "native application gate requires the exact reviewed five-window plan"
+    Just (NativeGate Task60Publications _) ->
+      requirePlan 13 "946bdb4ecb735bc530c7cd615d577922e13e86bb788a78cc00ce3106c8d28f79"
+        "native Task60 gate requires the exact thirteen-window plan"
     Just (NativeGate FrozenC1 _) ->
       requirePlan 22 "cfd8bf14b160a657c453185fa983f739ca2e29535d16724534701444081948de"
         "native C1 gate requires the exact reviewed 22-window plan"
