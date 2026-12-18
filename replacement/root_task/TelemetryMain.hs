@@ -112,8 +112,69 @@ registrationValue capture = object ("call_site" .= (0x69d298 :: Word32) : case c
      "entered_tick" .= entered, "returned_tick" .= returned, clock])
   where clock = "clock" .= ("core0-kernel-tick" :: String)
 
+data RootPhase
+  = EmptyRoot | EnteredRoot | CreatingResources | ResourceLoopReturned | CheckingInitA | InitARefused
+  | CheckingInitB | InitBRefused | AlternateStartup | Registering | RegistrationDone
+  | CleanupRequested | CleanupReturned
+  deriving (Eq, Ord, Enum, Bounded)
+
+phaseName :: RootPhase -> String
+phaseName EmptyRoot = "empty"
+phaseName EnteredRoot = "entered"
+phaseName CreatingResources = "creating-resources"
+phaseName ResourceLoopReturned = "resource-loop-returned"
+phaseName CheckingInitA = "checking-init-a"
+phaseName InitARefused = "init-a-refused"
+phaseName CheckingInitB = "checking-init-b"
+phaseName InitBRefused = "init-b-refused"
+phaseName AlternateStartup = "alternate-startup"
+phaseName Registering = "registering"
+phaseName RegistrationDone = "registration-returned"
+phaseName CleanupRequested = "cleanup-requested"
+phaseName CleanupReturned = "cleanup-returned"
+
+decodeMilestones :: B.ByteString -> Either Refusal Value
+decodeMilestones bytes = do
+  unless (B.length bytes == 64) (Left WrongExtent)
+  let w n = T.word32At bytes (n * 4)
+      signed n = fromIntegral (w n) :: Int32
+      count = w 4
+      failures = w 5
+      firstId = w 6
+  unless (w 1 == 1 && w 13 == 0) (Left WrongHeader)
+  unless (w 0 <= fromIntegral (fromEnum (maxBound :: RootPhase))) (Left WrongRecord)
+  let phase = toEnum (fromIntegral (w 0)) :: RootPhase
+  unless (count <= 97 && failures <= count
+    && (if failures == 0 then firstId == 0 && w 7 == 0 else firstId > 0 && firstId <= count && w 7 /= 0)
+    && (phase < ResourceLoopReturned || count == 97)
+    && (phase >= CreatingResources || count == 0)
+    && (phase /= EmptyRoot || all ((== 0) . w) [2 .. 15])
+    && (phase /= InitARefused || w 8 /= 0)
+    && (phase /= InitBRefused || w 9 /= 0)
+    && w 14 <= 1 && (w 14 == 0 || phase >= Registering)) (Left WrongRecord)
+  pure (object
+    [ "phase" .= phaseName phase
+    , "clock" .= ("core0-kernel-tick" :: String)
+    , "entered_tick" .= if phase == EmptyRoot then Nothing else Just (w 2)
+    , "phase_tick" .= if phase == EmptyRoot then Nothing else Just (w 3)
+    , "resource_returns" .= count
+    , "resource_failures" .= failures
+    , "first_resource_failure" .= if failures == 0 then Nothing
+        else Just (object ["id" .= firstId, "raw_status" .= signed 7])
+    , "init_a_status" .= if phase < InitARefused then Nothing else Just (signed 8)
+    , "init_b_status" .= if phase < InitBRefused then Nothing else Just (signed 9)
+    , "registration" .= if phase < RegistrationDone then Nothing
+        else Just (object ["raw_status" .= signed 10, "raw_token" .= signed 11])
+    , "cleanup_status" .= if phase /= CleanupReturned then Nothing else Just (signed 12)
+    , "callback_entered_tick" .= if w 14 == 0 then Nothing else Just (w 15)
+    ])
+
 main :: IO ()
 main = getArgs >>= \args -> case args of
+  ["milestones", capture] -> do
+    bytes <- H.readRegular 64 capture
+    result <- either (H.failH . show) pure (decodeMilestones bytes)
+    L.putStrLn (encode result)
   ["registration", capture] -> do
     bytes <- H.readRegular 32 capture
     result <- either (H.failH . show) pure (decodeRegistration bytes)
@@ -125,4 +186,4 @@ main = getArgs >>= \args -> case args of
     L.putStrLn (encode (case result of
       NotInitialized -> object ["initialized" .= False]
       Initialized events -> object ["initialized" .= True, "calls" .= map callValue events]))
-  _ -> H.failH "usage: root-telemetry-check (STAGED_JSON TRACE_BIN | registration RECORD_BIN)"
+  _ -> H.failH "usage: root-telemetry-check (STAGED_JSON TRACE_BIN | registration RECORD_BIN | milestones RECORD_BIN)"

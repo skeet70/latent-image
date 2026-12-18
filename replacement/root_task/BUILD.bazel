@@ -38,6 +38,24 @@ xm1_rust_elf(
 )
 
 xm1_rust_staticlib(
+    name = "root-milestones-rust",
+    testonly = True,
+    src = "src.rs",
+    data = ["milestones.rs"],
+    rustc_flags = ["--cfg", "xm1_root_milestones"],
+)
+
+xm1_rust_elf(
+    name = "root-milestones",
+    testonly = True,
+    rust_staticlib = ":root-milestones-rust",
+    entry = "xm1_root_task",
+    link_script = "milestones.ld",
+    link_includes = ["root-services.ld", "//replacement/fixed_image:fixed-memory.ld"],
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
+)
+
+xm1_rust_staticlib(
     name = "root-registration-probe-rust",
     testonly = True,
     src = "registration_probe.rs",

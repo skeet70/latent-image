@@ -12676,5 +12676,41 @@
       {"name":"charger_refusals","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T052147Z-root-only-owned-registration-native/result/charger-verdict.json","pointer":["core0_leaf_returns"],"expected":2},
       {"name":"passed","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T052147Z-root-only-owned-registration-native/result/verdict.json","pointer":["passed"],"expected":true}
     ]
+  },
+  {
+    "id": "E-XM1-WHOLE-ROOT-MILESTONES-NATIVE-SD-150",
+    "claim": "On the stock-first cold SD route, the whole owned Root104 task completes {{resources}} resource calls with {{resource_failures}} failures, accepts both checked initializers, records the retained registration status {{status}} and token {{token}}, and requests cleanup. The independent trace confirms {{callback_returns}} complete dispatch, owned witness, retained guard and callback return sequences. The 64-byte receipt records callback entry at kernel tick {{callback_tick}}.",
+    "scope": "Official X-M1 1.50 NAND {{firmware_sha256}}, exact guarded FFBOOT {{ffboot}}, and a guarded stock-Root reference before its registration observation. Both roles make {{submissions}} identical effective task submissions by tag, descriptor address, auxiliary flag and method; {{different_tails}} raw inherited descriptor words change but map to the same flag. FujiMod attributes {{receipt_writes}} receipt writes, finds no writes to the watched header, charger leaf or callback code and literals, and reads back the exact receipt and identity in one {{vendor_windows}}-window pass with unchanged detached shooting and media. Both charger attempts return through the refusal without observed CPU charger assertion, timer programming or enabling. The two-window, 96-byte live plan passes offline rehearsal.",
+    "notes": "The live receipt distinguishes cleanup request from cleanup return and callback entry from callback completion; the model comparison separately sees the retained callbacks return. The tick can be overwritten by a nested first publication and is not an exact first-arrival time. This does not establish physical execution, stock fatal-path coverage, scheduler retirement, an electrical reset level or a new Body B authorization.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T053750Z-stage-frame-preserving-whole-root/result/root-milestones-sd.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T053907Z-frame-preserving-whole-root-native/result/verdict.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T053907Z-frame-preserving-whole-root-native/result/charger-verdict.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T053907Z-frame-preserving-whole-root-native/result/replay.sh",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T053907Z-frame-preserving-whole-root-native/result/task-submit-flags.jq",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T053907Z-frame-preserving-whole-root-native/result/task-submission.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T053907Z-stock-root-task-flags/result/task-submission.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T054042Z-root-milestone-decoder-controls/result/verdict.txt",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T054123Z-whole-root-paired-effects/result/verdict.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T054146Z-whole-root-transport-rehearsal/result/two-window-plan.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T054146Z-whole-root-transport-rehearsal/result/transport.log"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T053907Z-frame-preserving-whole-root-native/result/verdict.json","pointer":["firmware_sha256"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
+      {"name":"ffboot","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T053907Z-frame-preserving-whole-root-native/result/verdict.json","pointer":["ffboot_sha256"],"expected":"cd48708b439a8eb9f00cf3587e4cbc6b430d7198ad920b59404d781042151a0a"},
+      {"name":"resources","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T053907Z-frame-preserving-whole-root-native/result/verdict.json","pointer":["milestones","resource_returns"],"expected":97},
+      {"name":"resource_failures","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T053907Z-frame-preserving-whole-root-native/result/verdict.json","pointer":["milestones","resource_failures"],"expected":0},
+      {"name":"status","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T053907Z-frame-preserving-whole-root-native/result/verdict.json","pointer":["milestones","registration","raw_status"],"expected":0},
+      {"name":"token","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T053907Z-frame-preserving-whole-root-native/result/verdict.json","pointer":["milestones","registration","raw_token"],"expected":30001},
+      {"name":"callback_tick","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T053907Z-frame-preserving-whole-root-native/result/verdict.json","pointer":["milestones","callback_entered_tick"],"expected":3},
+      {"name":"receipt_writes","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T053907Z-frame-preserving-whole-root-native/result/verdict.json","pointer":["owned_record_writes"],"expected":118},
+      {"name":"vendor_windows","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T053907Z-frame-preserving-whole-root-native/result/verdict.json","pointer":["usb_windows"],"expected":11},
+      {"name":"submissions","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T054123Z-whole-root-paired-effects/result/verdict.json","pointer":["task_submissions"],"expected":28},
+      {"name":"different_tails","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T054123Z-whole-root-paired-effects/result/verdict.json","pointer":["raw_tails_changed"],"operation":"length","expected":6},
+      {"name":"effective_equal","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T054123Z-whole-root-paired-effects/result/verdict.json","pointer":["effective_task_flags_equal"],"expected":true},
+      {"name":"callback_returns","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T054123Z-whole-root-paired-effects/result/verdict.json","pointer":["complete_root_callback_returns"],"expected":173},
+      {"name":"passed","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T053907Z-frame-preserving-whole-root-native/result/verdict.json","pointer":["passed"],"expected":true}
+    ]
   }
 ]

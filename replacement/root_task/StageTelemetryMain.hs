@@ -25,14 +25,17 @@ import System.FilePath ((</>))
 
 data ChargerPolicy = StockCharger | RefuseCharger
 data RegistrationService = Retained | OwnedAtRoot | Owned ChargerPolicy Root.LinkedAppCallback
-data LinkKind = RootTrace | Registration RegistrationService
+data LinkKind = RootTrace | RootMilestones | Registration RegistrationService
 
 entryName, recordName, outputName :: LinkKind -> String
 entryName RootTrace = "xm1_root_telemetry"
+entryName RootMilestones = "xm1_root_task"
 entryName (Registration _) = "xm1_record_root_registration"
 recordName RootTrace = "XM1_TRACE"
+recordName RootMilestones = "XM1_ROOT_MILESTONES"
 recordName (Registration _) = "XM1_ROOT_REGISTRATION"
 outputName RootTrace = "root-telemetry-sd"
+outputName RootMilestones = "root-milestones-sd"
 outputName (Registration Retained) = "root-registration-sd"
 outputName (Registration OwnedAtRoot) = "root-only-owned-registration-sd"
 outputName (Registration (Owned StockCharger _)) = "owned-root-registration-sd"
@@ -40,13 +43,17 @@ outputName (Registration (Owned RefuseCharger _)) = "guarded-root-registration-s
 
 hookSite, hookWord, stockWord :: LinkKind -> Word32
 hookSite RootTrace = 0x69d160
+hookSite RootMilestones = hookSite RootTrace
 hookSite (Registration _) = 0x69d298
 hookWord RootTrace = 0xea000000
+hookWord RootMilestones = hookWord RootTrace
 hookWord (Registration _) = 0xeb000000
 stockWord RootTrace = 0xe92d4830
+stockWord RootMilestones = stockWord RootTrace
 stockWord (Registration _) = 0xeb022061
 
 chargerPolicy :: LinkKind -> ChargerPolicy
+chargerPolicy RootMilestones = RefuseCharger
 chargerPolicy (Registration OwnedAtRoot) = RefuseCharger
 chargerPolicy (Registration (Owned policy _)) = policy
 chargerPolicy _ = StockCharger
@@ -120,6 +127,21 @@ stage kind tools buildImage bodyPath symbolsPath datPath image4Path = do
       let bytes = B.replicate (fromIntegral recordBytes) 0
       pure (bytes, ["root_entry" .= hookSite kind, "initial_trace_sha256" .= sha bytes,
         "trace_address" .= recordAddress, "trace_bytes" .= recordBytes])
+    RootMilestones -> do
+      let bytes = B.concat (map U.putWord32 (0 : 1 : replicate 14 0))
+      callback <- symbol "xm1_root_callback_witness"
+      let pc = F.symbolAddress callback
+          size = F.symbolSize callback
+      H.ensure (recordBytes == 64 && recordAddress >= first && toInteger recordAddress + 64 == toInteger end
+        && bssFirst == end && bssEnd == end && B.drop (fromIntegral (recordAddress - first)) body == bytes)
+        "linked Root milestones are not the admitted Empty record"
+      H.ensure (pc > first && size > 0 && toInteger pc + toInteger size <= toInteger recordAddress)
+        "linked Root callback witness leaves its executable bank"
+      let stockEntry = fromIntegral (hookSite kind - 0x61c400)
+      H.ensure (B.take 4 body == B.take 4 (B.drop stockEntry image4))
+        "linked Root save mask differs from the stock task frame"
+      pure (bytes, ["root_entry" .= hookSite kind, "callback_entry" .= pc, "initial_record_sha256" .= sha bytes,
+        "record_address" .= recordAddress, "record_bytes" .= recordBytes])
     Registration _ -> do
       let bytes = B.concat (map U.putWord32 [0,1,hookSite kind,0,0,0,0,0])
       H.ensure (recordBytes == 32 && recordAddress >= first && toInteger recordAddress + 32 == toInteger end
@@ -195,6 +217,7 @@ main = getArgs >>= \args -> case args of
   "owned-registration" : appBin : appSymbols : rest -> stageOwned StockCharger appBin appSymbols rest
   "registration" : rest -> stageWith (Registration Retained) rest
   "root-owned-registration" : rest -> stageWith (Registration OwnedAtRoot) rest
+  "root-milestones" : rest -> stageWith RootMilestones rest
   rest -> stageWith RootTrace rest
   where
     stageOwned policy bin symbols rest = do
@@ -202,4 +225,4 @@ main = getArgs >>= \args -> case args of
       stageWith (Registration (Owned policy app)) rest
     stageWith kind [encoder, rebuild, decoder, builder, body, symbols, dat, image4] =
       stage kind (I.Tools encoder rebuild decoder) builder body symbols dat image4
-    stageWith _ _ = H.failH "usage: stage-root-telemetry [registration | root-owned-registration | (owned-registration | guarded-registration) APP_BIN APP_SYMBOLS] ENCODER REBUILD DECODER BUILD_SD BODY SYMBOLS CANONICAL_DAT CANONICAL_IMAGE4"
+    stageWith _ _ = H.failH "usage: stage-root-telemetry [root-milestones | registration | root-owned-registration | (owned-registration | guarded-registration) APP_BIN APP_SYMBOLS] ENCODER REBUILD DECODER BUILD_SD BODY SYMBOLS CANONICAL_DAT CANONICAL_IMAGE4"

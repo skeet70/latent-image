@@ -5,6 +5,18 @@ use core::panic::PanicInfo;
 #[cfg(xm1_root_telemetry)]
 mod telemetry;
 
+#[cfg(xm1_root_milestones)]
+mod milestones;
+#[cfg(xm1_root_milestones)]
+use milestones::Phase as Step;
+
+macro_rules! milestone {
+    ($name:ident($($arg:expr),*)) => {
+        #[cfg(xm1_root_milestones)]
+        milestones::$name($($arg),*);
+    };
+}
+
 #[repr(transparent)]
 struct ResourceId(u32);
 #[repr(u32)]
@@ -48,6 +60,7 @@ enum CallbackMode {
 }
 #[repr(transparent)]
 struct CallbackHandler(u32);
+#[derive(Clone, Copy)]
 #[repr(transparent)]
 struct TokenOutput(u32);
 #[repr(u32)]
@@ -126,27 +139,39 @@ fn halt() -> ! {
 #[link_section = ".text.xm1_root_task"]
 pub unsafe extern "C" fn xm1_root_task() -> CleanupStatus {
     unsafe {
+        milestone!(enter());
         root_platform_init();
         root_runtime_init();
         root_mark(PhaseMarker::Initial);
         root_install_table(DataAddress(0x72835c));
 
+        milestone!(phase(Step::CreatingResources));
         let mut resource = ResourceId(1);
         while resource.0 != 98 {
-            let _ = root_create_resource(ResourceId(resource.0), ResourceMode::One);
+            let _status = root_create_resource(ResourceId(resource.0), ResourceMode::One);
+            milestone!(resource(ResourceId(resource.0), _status));
             resource.0 += 1;
         }
 
+        milestone!(phase(Step::ResourceLoopReturned));
         root_create_workers();
         root_init_676054();
         root_init_662e48();
         root_init_665224();
         root_init_649070();
         root_init_6490dc(InitOption::One);
-        if root_checked_init_a().0 != 0 {
+        milestone!(phase(Step::CheckingInitA));
+        let init_a = root_checked_init_a();
+        if init_a.0 != 0 {
+            milestone!(init_a(init_a));
+            milestone!(phase(Step::InitARefused));
             halt();
         }
-        if root_checked_init_b().0 != 0 {
+        milestone!(phase(Step::CheckingInitB));
+        let init_b = root_checked_init_b();
+        if init_b.0 != 0 {
+            milestone!(init_b(init_b));
+            milestone!(phase(Step::InitBRefused));
             halt();
         }
 
@@ -158,6 +183,7 @@ pub unsafe extern "C" fn xm1_root_task() -> CleanupStatus {
         root_config_write(ConfigKey::Index34, ConfigValue(0), ConfigOption::Zero);
 
         if root_mode().0 == 0 {
+            milestone!(phase(Step::AlternateStartup));
             if root_config_query(ConfigKey::Index34).0 != 0 {
                 root_config_write(ConfigKey::Index34, ConfigValue(0), ConfigOption::Zero);
                 root_config_write(ConfigKey::Index31, ConfigValue(60), ConfigOption::Zero);
@@ -171,14 +197,25 @@ pub unsafe extern "C" fn xm1_root_task() -> CleanupStatus {
         }
 
         root_submit_later();
-        let _ = xm1_app_register_callback(
+        milestone!(phase(Step::Registering));
+        #[cfg(xm1_root_milestones)]
+        let handler = milestones::xm1_root_callback_witness;
+        #[cfg(not(xm1_root_milestones))]
+        let handler = root_periodic_callback;
+        let token = TokenOutput(core::ptr::addr_of!(root_periodic_context) as u32);
+        let _status = xm1_app_register_callback(
             PeriodTicks(30),
             CallbackMode::Event,
-            CallbackHandler(root_periodic_callback as *const () as u32),
-            TokenOutput(core::ptr::addr_of!(root_periodic_context) as u32),
+            CallbackHandler(handler as *const () as u32),
+            token,
         );
+        milestone!(registration(_status, token));
         root_mark(PhaseMarker::Later);
-        root_cleanup(CleanupTarget::Current)
+        milestone!(phase(Step::CleanupRequested));
+        let status = root_cleanup(CleanupTarget::Current);
+        #[cfg(xm1_root_milestones)]
+        let status = milestones::cleanup(status);
+        status
     }
 }
 
