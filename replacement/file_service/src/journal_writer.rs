@@ -1,20 +1,30 @@
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicU32, Ordering::{Acquire, Relaxed, Release}};
+use core::sync::atomic::{AtomicU32, Ordering::{Relaxed, Release}};
+#[cfg(not(file_service_journal_startup_probe))]
+use core::sync::atomic::Ordering::Acquire;
 
-use crate::cold_receipt::{self, CompletedPlayback};
+#[cfg(not(file_service_journal_startup_probe))]
+use crate::cold_receipt::{self, CompletedPlayback as Sample};
 use crate::completion::{self, ClientStatus, Media, ReadinessMode};
+#[cfg(not(file_service_journal_startup_probe))]
 use crate::handles::Tag;
 use crate::media_io::{Device, Sectors};
 use crate::stock::{address, read_byte, read_word, write_word, ATTACH_STATE};
 
+#[cfg(not(file_service_journal_startup_probe))]
 const HEADER: &[u8; 16] = b"XM1JNL01PLAYJ001";
+#[cfg(file_service_journal_startup_probe)]
+const HEADER: &[u8; 16] = b"XM1JNL01BOOTJ001";
 const BYTES: usize = 4096;
 const CRC_AT: usize = BYTES - 4;
 const SECTORS: Sectors = Sectors(8);
 const DEVICE: Device = Device(0);
 const CONTEXT: u32 = 0x42163800;
 const DRAM_ALIAS: u32 = 0x40000000;
+#[cfg(not(file_service_journal_startup_probe))]
 pub(crate) const PLAY_CLOSE_CALLBACK: u32 = 0x0121a988;
+#[cfg(file_service_journal_startup_probe)]
+pub(crate) const STARTUP_ATTACH_CALLBACK: u32 = 0x00de9128;
 
 #[derive(Clone, Copy)]
 enum Slot { Seed, Next }
@@ -51,7 +61,8 @@ struct Receipt {
 #[link_section = ".bss.XM1_JOURNAL_WRITER_PAGE"]
 static XM1_JOURNAL_WRITER_PAGE: Page = Page { prefix: 0, bytes: UnsafeCell::new([0; BYTES]) };
 
-#[no_mangle]
+#[cfg_attr(not(file_service_journal_startup_probe), no_mangle)]
+#[cfg_attr(file_service_journal_startup_probe, export_name = "XM1_JOURNAL_STARTUP_RECEIPT")]
 #[link_section = ".bss.XM1_JOURNAL_WRITER_RECEIPT"]
 static XM1_JOURNAL_WRITER_RECEIPT: Receipt = Receipt {
     offered_tag: AtomicU32::new(0), phase: AtomicU32::new(0), read_seed: AtomicU32::new(0),
@@ -84,6 +95,7 @@ fn volume() -> Option<Volume> {
         .then_some(Volume { registration, capacity })
 }
 
+#[cfg(not(file_service_journal_startup_probe))]
 pub(crate) fn offer(tag: u32) {
     if tag != 0 && cold_receipt::second_playback_close(tag) {
         let receipt = &XM1_JOURNAL_WRITER_RECEIPT;
@@ -91,18 +103,47 @@ pub(crate) fn offer(tag: u32) {
     }
 }
 
-pub(crate) struct CloseCompletion { sample: CompletedPlayback, volume: Volume }
+pub(crate) struct Completion { sample: Sample, volume: Volume }
 
-pub(crate) fn closing(tag: Tag, status: u32) -> Option<CloseCompletion> {
+#[cfg(not(file_service_journal_startup_probe))]
+pub(crate) fn closing(tag: Tag, status: u32) -> Option<Completion> {
     let receipt = &XM1_JOURNAL_WRITER_RECEIPT;
     if status != 0 || receipt.offered_tag.load(Acquire) != tag.word()
         || unsafe { file_service_current_task() } != u32::from(crate::routing::MEDIA_TASK) {
         return None;
     }
-    Some(CloseCompletion { sample: cold_receipt::completed_playback(tag)?, volume: volume()? })
+    Some(Completion { sample: cold_receipt::completed_playback(tag)?, volume: volume()? })
 }
 
-pub(crate) fn after_notification(completion: CloseCompletion) {
+#[cfg(file_service_journal_startup_probe)]
+struct Sample {
+    build: u32,
+    tick: u32,
+    root: [u32; 16],
+    startup: [u32; 16],
+}
+
+#[cfg(file_service_journal_startup_probe)]
+pub(crate) fn startup_checkpoint() -> Option<Completion> {
+    if unsafe { file_service_current_task() } != u32::from(crate::routing::MEDIA_TASK) {
+        return None;
+    }
+    let volume = volume()?;
+    const ROOT: u32 = 0x40aca760;
+    const APP: u32 = 0x40aca9c0;
+    let root = core::array::from_fn(|i| read_word(ROOT + 4 * i as u32));
+    let startup = core::array::from_fn(|i| read_word(APP + 4 * i as u32));
+    if root[0] != 11 || root[1] != 1 || root[14] != 1
+        || startup[0] != 16 || startup[1] != 1 || startup[8] != 4
+        || read_word(ROOT) != root[0] || read_word(APP + 40) != startup[10] {
+        return None;
+    }
+    let build = read_word(0x40aca410);
+    let tick = read_word(0x400c0800);
+    Some(Completion { sample: Sample { build, tick, root, startup }, volume })
+}
+
+pub(crate) fn after_notification(completion: Completion) {
     let receipt = &XM1_JOURNAL_WRITER_RECEIPT;
     if receipt.phase.compare_exchange(Phase::Idle as u32, Phase::ReadingSeed as u32, Relaxed, Relaxed).is_err() {
         return;
@@ -119,7 +160,7 @@ fn read(slot: Slot, page: u32, status: &AtomicU32, expected: Volume) -> bool {
     raw == 0 && volume() == Some(expected)
 }
 
-fn transact(completion: CloseCompletion, receipt: &Receipt) -> bool {
+fn transact(completion: Completion, receipt: &Receipt) -> bool {
     let ptr = XM1_JOURNAL_WRITER_PAGE.bytes.get();
     let page = address(ptr) + DRAM_ALIAS;
     let expected = completion.volume;
@@ -133,15 +174,10 @@ fn transact(completion: CloseCompletion, receipt: &Receipt) -> bool {
         if !bytes.chunks_exact(512).zip(0xa0..=0xa7).all(|(sector, value)| sector.iter().all(|&b| b == value)) {
             return false;
         }
-        let sample = completion.sample;
-        let tick = read_word(0x400c0800);
         bytes.fill(0);
         bytes[..16].copy_from_slice(HEADER);
         let reads = [receipt.read_seed.load(Relaxed), receipt.read_next.load(Relaxed)];
-        for (word, out) in [2, sample.build, tick, sample.preview, sample.image, reads[0], reads[1], expected.capacity]
-            .into_iter().zip(bytes[16..48].chunks_exact_mut(4)) {
-            out.copy_from_slice(&word.to_le_bytes());
-        }
+        encode_sample(&completion.sample, bytes, reads, expected.capacity);
         let crc = crc32(&bytes[..CRC_AT]);
         bytes[CRC_AT..].copy_from_slice(&crc.to_le_bytes());
     }
@@ -151,6 +187,23 @@ fn transact(completion: CloseCompletion, receipt: &Receipt) -> bool {
     let raw = unsafe { file_service_write_pages(DEVICE.0, Slot::Next.first_sector(), SECTORS.0, page) };
     receipt.write_next.store(raw, Relaxed);
     raw == 0 && volume() == Some(expected)
+}
+
+#[cfg(not(file_service_journal_startup_probe))]
+fn encode_sample(sample: &Sample, bytes: &mut [u8; BYTES], reads: [u32; 2], capacity: u32) {
+    let tick = read_word(0x400c0800);
+    let words = [2, sample.build, tick, sample.preview, sample.image, reads[0], reads[1], capacity];
+    for (word, out) in words.into_iter().zip(bytes[16..48].chunks_exact_mut(4)) {
+        out.copy_from_slice(&word.to_le_bytes());
+    }
+}
+
+#[cfg(file_service_journal_startup_probe)]
+fn encode_sample(sample: &Sample, bytes: &mut [u8; BYTES], reads: [u32; 2], capacity: u32) {
+    let common = [2, sample.build, sample.tick, reads[0], reads[1], capacity];
+    for (word, out) in common.into_iter().chain(sample.root).chain(sample.startup).zip(bytes[16..168].chunks_exact_mut(4)) {
+        out.copy_from_slice(&word.to_le_bytes());
+    }
 }
 
 fn is_seed(bytes: &[u8; BYTES]) -> bool {

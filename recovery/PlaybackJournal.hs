@@ -1,5 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
-module PlaybackJournal (JournalRecovery (..), PlaybackSample (..), playbackSeed, recoverPlayback) where
+module PlaybackJournal (JournalRecovery (..), PlaybackSample (..), StartupSample (..), playbackSeed, startupSeed, recoverJournal) where
 
 import Control.Monad (unless)
 import Data.Bits (shiftL)
@@ -13,13 +13,21 @@ data PlaybackSample = PlaybackSample
   , firstReadStatus :: Word32, secondReadStatus :: Word32, mediaCapacity :: Word32
   } deriving (Eq, Show)
 
-data JournalRecovery = SeedOnly | PriorOnly | PlaybackComplete PlaybackSample deriving (Eq, Show)
+data StartupSample = StartupSample
+  { startupBuild :: Word32, startupTick :: Word32, startupCapacity :: Word32
+  , rootWords :: [Word32], applicationWords :: [Word32]
+  } deriving (Eq, Show)
+
+data JournalRecovery = SeedOnly | PriorOnly | PlaybackComplete PlaybackSample | StartupComplete StartupSample deriving (Eq, Show)
+
+data JournalKind = Playback | Startup
 
 slotBytes :: Int
 slotBytes = 4096
 
-header :: B.ByteString
-header = "XM1JNL01PLAYJ001"
+header :: JournalKind -> B.ByteString
+header Playback = "XM1JNL01PLAYJ001"
+header Startup = "XM1JNL01BOOTJ001"
 
 wordAt :: B.ByteString -> Int -> Word32
 wordAt bytes start = sum [fromIntegral (B.index bytes (start + i)) `shiftL` (8 * i) | i <- [0..3]]
@@ -27,15 +35,18 @@ wordAt bytes start = sum [fromIntegral (B.index bytes (start + i)) `shiftL` (8 *
 leWord :: Word32 -> B.ByteString
 leWord word = B.pack [fromIntegral (word `div` 256^i) | i <- [0..3 :: Int]]
 
-seedSlot :: B.ByteString
-seedSlot = body <> leWord (crc32 body)
-  where body = header <> leWord 1 <> B.replicate (slotBytes - 24) 0
+seedSlot :: JournalKind -> B.ByteString
+seedSlot kind = body <> leWord (crc32 body)
+  where body = header kind <> leWord 1 <> B.replicate (slotBytes - 24) 0
 
 emptySlot :: B.ByteString
 emptySlot = B.concat [B.replicate 512 value | value <- [0xa0..0xa7]]
 
 playbackSeed :: B.ByteString
-playbackSeed = seedSlot <> emptySlot
+playbackSeed = seedSlot Playback <> emptySlot
+
+startupSeed :: B.ByteString
+startupSeed = seedSlot Startup <> emptySlot
 
 readSlot :: B.ByteString -> JournalSlot -> Either String B.ByteString
 readSlot card slot = do
@@ -44,21 +55,34 @@ readSlot card slot = do
   unless (B.length bytes == slotBytes) (Left "the card prefix does not contain the entire journal slot")
   pure bytes
 
-recoverPlayback :: B.ByteString -> Either String JournalRecovery
-recoverPlayback card = do
+recoverJournal :: B.ByteString -> Either String JournalRecovery
+recoverJournal card = do
   (a, b) <- readJournalSlots card
   first <- readSlot card a
-  unless (first == seedSlot) (Left "the playback journal seed is missing or changed")
+  kind <- case filter ((== first) . seedSlot) [Playback, Startup] of
+    [match] -> Right match
+    _ -> Left "the telemetry journal seed is missing or changed"
   second <- readSlot card b
-  pure (if second == emptySlot then SeedOnly else maybe PriorOnly PlaybackComplete (decode second))
+  pure (if second == emptySlot then SeedOnly else decode kind second)
+
+decode :: JournalKind -> B.ByteString -> JournalRecovery
+decode kind bytes
+  | B.take 16 bytes /= header kind || w 16 /= 2 = PriorOnly
+  | B.any (/= 0) (B.take (crcAt - payloadEnd) (B.drop payloadEnd bytes)) = PriorOnly
+  | w crcAt /= crc32 (B.take crcAt bytes) = PriorOnly
+  | w 20 == 0 = PriorOnly
+  | otherwise = case kind of
+      Playback
+        | w 28 /= 0, w 32 /= 0, w 36 == 0, w 40 == 0, slotEnd <= w 44 ->
+            PlaybackComplete (PlaybackSample (w 20) (w 24) (w 28) (w 32) (w 36) (w 40) (w 44))
+      Startup
+        | w 28 == 0, w 32 == 0, slotEnd <= w 36
+        , w 40 == 11, w 44 == 1, w 96 == 1
+        , w 104 == 16, w 108 == 1, w 136 == 4, w 144 >= 2, w 144 <= 128 ->
+            StartupComplete (StartupSample (w 20) (w 24) (w 36) (map w [40,44..100]) (map w [104,108..164]))
+      _ -> PriorOnly
   where
-    decode bytes
-      | B.take 16 bytes /= header || wordAt bytes 16 /= 2 = Nothing
-      | B.any (/= 0) (B.take (slotBytes - 52) (B.drop 48 bytes)) = Nothing
-      | wordAt bytes (slotBytes - 4) /= crc32 (B.take (slotBytes - 4) bytes) = Nothing
-      | otherwise = case map (wordAt bytes) [20,24..44] of
-          [build, tick, preview, image, first, second, capacity]
-            | build /= 0, preview /= 0, image /= 0, first == 0, second == 0, slotEnd <= capacity ->
-                Just (PlaybackSample build tick preview image first second capacity)
-          _ -> Nothing
+    crcAt = slotBytes - 4
+    w = wordAt bytes
+    payloadEnd = case kind of Playback -> 48; Startup -> 168
     slotEnd = 65792

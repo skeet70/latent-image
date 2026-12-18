@@ -28,7 +28,7 @@ data ReceiptPlacement = ReceiptPlacement { receiptBase :: Word32, receiptLength 
 data JournalProbePlacement = JournalProbePlacement
   { journalProbeBase :: Word32, journalProbeBytes :: Word32, journalProbeReceipt :: Word32, journalCut :: FileServiceCut }
 
-data FileServiceCut = WholeFileService | ReadWorkersOnly | JournalReadProbe | JournalWriteProbe
+data FileServiceCut = WholeFileService | ReadWorkersOnly | JournalReadProbe | JournalWriteProbe | JournalStartupProbe
   deriving (Eq)
 
 data ColdFileService = ColdFileService
@@ -42,11 +42,12 @@ data ColdFileService = ColdFileService
 
 selectFileServiceCut :: FileServiceCut -> ColdFileService -> Either String ColdFileService
 selectFileServiceCut cut service
-  | (if cut `elem` [JournalReadProbe, JournalWriteProbe] then Just cut else Nothing) /= (journalCut <$> coldJournalProbe service) =
+  | (if cut `elem` [JournalReadProbe, JournalWriteProbe, JournalStartupProbe] then Just cut else Nothing) /= (journalCut <$> coldJournalProbe service) =
       Left "the journal probe must use its own cold cut"
 selectFileServiceCut WholeFileService service = Right service
 selectFileServiceCut JournalReadProbe service = Right service
 selectFileServiceCut JournalWriteProbe service = Right service
+selectFileServiceCut JournalStartupProbe service = Right service
 selectFileServiceCut ReadWorkersOnly service = do
   case coldFileReceipt service of
     Nothing -> Left "the read-worker cut requires its file receipt"
@@ -128,7 +129,10 @@ bindColdFileService input = do
     [] -> pure Nothing
     [section] -> do
       let (cut, pagesName, receiptName, receiptOffset, extent) = case E.sectionName section of
-            ".bss.journal_writer" -> (JournalWriteProbe, "XM1_JOURNAL_WRITER_PAGE", "XM1_JOURNAL_WRITER_RECEIPT", 4100, 4120)
+            ".bss.journal_writer" ->
+              let kind = if any ((== "XM1_JOURNAL_STARTUP_RECEIPT") . E.symbolName) symbols then JournalStartupProbe else JournalWriteProbe
+              in (kind, "XM1_JOURNAL_WRITER_PAGE",
+                if kind == JournalStartupProbe then "XM1_JOURNAL_STARTUP_RECEIPT" else "XM1_JOURNAL_WRITER_RECEIPT", 4100, 4120)
             _ -> (JournalReadProbe, "XM1_JOURNAL_PROBE_PAGES", "XM1_JOURNAL_PROBE_RECEIPT", 8192, 8208)
       pages <- unique pagesName
       probeReceipt <- unique receiptName

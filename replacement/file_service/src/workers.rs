@@ -359,12 +359,12 @@ pub fn close<P: Port>(port: &mut P) -> u32 {
     if let Some(tag) = tag {
         crate::cold_receipt::closed(tag, FileIndex(port.word(HANDLE)), status);
     }
-    #[cfg(file_service_journal_write_probe)]
+    #[cfg(all(file_service_journal_write_probe, not(file_service_journal_startup_probe)))]
     let journal = tag.filter(|_| callback.0 == crate::journal_writer::PLAY_CLOSE_CALLBACK)
         .and_then(|tag| crate::journal_writer::closing(tag, status));
     port.complete_status(callback, status);
     deliver(port, close::BLOCKING, status, 0);
-    #[cfg(file_service_journal_write_probe)]
+    #[cfg(all(file_service_journal_write_probe, not(file_service_journal_startup_probe)))]
     if let Some(completed) = journal {
         crate::journal_writer::after_notification(completed);
     }

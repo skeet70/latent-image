@@ -13270,6 +13270,32 @@
     ]
   },
   {
+    "id": "E-XM1-NATIVE-SD-STARTUP-JOURNAL-150",
+    "claim": "Cold startup persists an owned Root and application checkpoint before USB attachment, without PLAY or another application input. Offline card recovery returns {{root_returns}} Root resource returns, {{init_checks}} successful startup checks and Task1's first successful normal receive and pump handback. A later receive is in flight in that checkpoint.",
+    "scope": "FujiMod on emulator-only FFBOOT {{firmware_sha256}}. Task28 commits after the second natural volume attach and its ordinary notification. One retained PIO command transfers {{persisted_bytes}} bytes to the exclusive newer slot while the first slot remains intact; write completion precedes both modeled charger requests. The detached shooting frame matches stock and NAND is unchanged. A wrong seed refuses with zero writes and the ordinary read-only gate still rejects the startup writer.",
+    "notes": "The first attach makes the volume available while the application lane is still empty. The exact image stopped at the ROM vector wrote nothing. Before the selected post-mount commit, the card may carry only its prepared seed. Root records callback entry and cleanup request, not their returns. This covers one emulator card, not physical durability, charger state, C1's physical stop, or Body B admission.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T225506Z-native-journal-mount-binding/result/verdict.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T225929Z-native-startup-journal-complete/result/replay.sh",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T225929Z-native-startup-journal-complete/result/verdict.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T225929Z-native-startup-journal-complete/result/root.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T225929Z-native-startup-journal-complete/result/app.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T225929Z-native-startup-journal-refusal/result/verdict.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T230152Z-native-startup-journal-vector-cut/result/verdict.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T230347Z-native-startup-journal-default-gate/result/verdict.json"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T225929Z-native-startup-journal-complete/result/cold-journal-startup-probe-sd.json","pointer":["ffboot_sha256"],"expected":"cd01319da44ff2757626454749d63dc5076f21394f6fc33abc048b47a9a61682"},
+      {"name":"root_returns","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T225929Z-native-startup-journal-complete/result/root.json","pointer":["resource_returns"],"expected":97},
+      {"name":"init_checks","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T225929Z-native-startup-journal-complete/result/app.json","pointer":["initializer","successful_checks"],"expected":11},
+      {"name":"persisted_bytes","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T225929Z-native-startup-journal-complete/result/native-application.json","pointer":["sd_after","accepted_write_bytes"],"expected":4096},
+      {"name":"usb_detached","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T225929Z-native-startup-journal-complete/result/verdict.json","pointer":["usb_detached"],"expected":true},
+      {"name":"before_first_commit_bytes","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T230152Z-native-startup-journal-vector-cut/result/verdict.json","pointer":["accepted_write_bytes"],"expected":0},
+      {"name":"readonly_refusal","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T230347Z-native-startup-journal-default-gate/result/verdict.json","pointer":["ordinary_gate_refused_startup_write"],"expected":true}
+    ]
+  },
+  {
     "id": "E-XM1-NATIVE-SD-PLAYBACK-JOURNAL-150",
     "claim": "A cold Rust SD image writes a playback receipt recoverable from the card with modeled USB detached. The intact run recovers generation {{complete_generation}} from {{complete_bytes}} bytes. Stopping before the second sector leaves {{cut_bytes}} bytes in the newer slot and the write command pending; the offline decoder rejects that slot and returns intact generation {{cut_generation}}. A different initial slot is refused before any write.",
     "scope": "FujiMod on emulator-only FFBOOT {{firmware_sha256}} and ordinary PLAY. The natural second successful close emits its normal notification before Task28 reads and validates both exclusive FAT allocation units, then issues a single retained PIO multi-sector write to the newer unit. Only the expected attach-status stores touched the watched device binding during the selected transaction; the preflush branch was a no-op. The complete run matches the stock PLAY frame. The interrupted run reads both slots directly from the modeled medium and closes without resuming the guest.",

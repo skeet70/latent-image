@@ -164,14 +164,14 @@ pub(crate) fn closed(tag: Tag, index: FileIndex, status: u32) {
     row.publish(Phase::Closed);
 }
 
-#[cfg(file_service_journal_write_probe)]
+#[cfg(all(file_service_journal_write_probe, not(file_service_journal_startup_probe)))]
 pub(crate) struct CompletedPlayback {
     pub(crate) build: u32,
     pub(crate) preview: u32,
     pub(crate) image: u32,
 }
 
-#[cfg(file_service_journal_write_probe)]
+#[cfg(all(file_service_journal_write_probe, not(file_service_journal_startup_probe)))]
 pub(crate) fn second_playback_close(tag: u32) -> bool {
     let state = ledger();
     state.count.load(Acquire) == 2 && state.active.load(Relaxed) == 2
@@ -179,7 +179,7 @@ pub(crate) fn second_playback_close(tag: u32) -> bool {
         && state.rows[0].at(Phase::Closed) && state.fault.load(Acquire) == 0
 }
 
-#[cfg(file_service_journal_write_probe)]
+#[cfg(all(file_service_journal_write_probe, not(file_service_journal_startup_probe)))]
 pub(crate) fn completed_playback(tag: Tag) -> Option<CompletedPlayback> {
     let state = ledger();
     let [preview, image] = &state.rows;

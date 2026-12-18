@@ -1,6 +1,8 @@
 use crate::bridge::{BootSource, Inputs, load_card, read, sha256, write};
+use crate::ff80::{Ff80, RendezvousInputs};
 use crate::machine::{Machine, RunOutcome, TICKS_PER_MS};
 use crate::nand_image::CommittedImage;
+use crate::native_sd_application::{Gate, JournalPlan};
 use crate::power_hold::{HOLD, HoldState};
 use crate::provenance::Guest;
 use crate::sd_host::{Backing, DmaAddress, MediaImage};
@@ -181,6 +183,25 @@ pub fn run(args: &[OsString]) -> Result<(), String> {
     let (inputs, identities) = load_inputs([scenario, rom, dat, nand, card])?;
     let (mut machine, _) = inputs.into_machine()?;
     observe_vector(&mut machine, length, &identities, Path::new(receipt)).map(|_| ())
+}
+
+pub fn run_startup_journal(args: &[OsString]) -> Result<(), String> {
+    let [scenario, rom, dat, nand, card, gate, plan, output] = args else {
+        return Err("observe-startup-journal RUN ROM DAT COMMITTED_NAND CARD GATE PLAN OUTPUT".into());
+    };
+    let (inputs, identities) = load_inputs([scenario, rom, dat, nand, card])?;
+    if identities.card.sectors != 8_388_608 || std::env::var_os(crate::r4f::SUBSTITUTION_FLAG).is_some() {
+        return Err("startup journal requires the 4 GiB prepared card and a native reset".into());
+    }
+    let gate = Gate::read(Path::new(gate))?;
+    gate.admit_input(&inputs)?;
+    let plan = JournalPlan::read(Path::new(plan))?;
+    let (mut machine, _) = inputs.into_machine()?;
+    let output = Path::new(output);
+    std::fs::create_dir_all(output).map_err(|error| format!("{}: {error}", output.display()))?;
+    let vector = observe_vector(&mut machine, gate.length(), &identities, &output.join("rom-to-vector.json"))?;
+    let mut bridge = Ff80::new(machine, RendezvousInputs::DialPushAndWriteProtect);
+    gate.observe_startup_journal(&mut bridge, vector, &plan, output)
 }
 
 pub fn run_substituted_vector(args: &[OsString]) -> Result<(), String> {

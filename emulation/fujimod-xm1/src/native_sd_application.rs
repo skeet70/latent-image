@@ -3,7 +3,7 @@ use crate::bridge::{Inputs, menu_value, read, sha256, write};
 use crate::ff80::Ff80;
 use crate::machine::{Machine, RunOutcome, TICKS_PER_MS};
 use crate::reset_observation::Spec;
-use crate::sd_host::{SdHost, SectorAddress};
+use crate::sd_host::{SdHost, SectorAddress, SectorCount};
 use crate::sd_ram_image::{NAND_COMMAND, NandCommand};
 use crate::sd_rom_observe::ModeOneVector;
 use fujimod_emulator::board::bus::{Transaction, TransactionBatch};
@@ -37,6 +37,9 @@ enum ApplicationObservationEnd {
     Finish,
 }
 const SD: u64 = 0xfff5_0000;
+const JOURNAL_A: SectorAddress = SectorAddress(65776);
+const JOURNAL_B: SectorAddress = SectorAddress(65784);
+const JOURNAL_SECTORS: u32 = 8;
 
 #[derive(Deserialize)]
 #[serde(try_from = "String")]
@@ -67,6 +70,24 @@ struct RawGate {
 }
 
 pub struct Gate { input: RawGate, effects: Spec, role: Role }
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum JournalExpectation { OneWrite, Unchanged }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct JournalPlan {
+    slot_a_sha256: Digest,
+    slot_b_sha256: Digest,
+    expected: JournalExpectation,
+}
+
+impl JournalPlan {
+    pub(crate) fn read(path: &Path) -> Result<Self, String> {
+        serde_json::from_slice(&read(path)?).map_err(|error| format!("native SD startup journal plan: {error}"))
+    }
+}
 
 impl Gate {
     pub fn read(path: &Path) -> Result<Self, String> {
@@ -142,7 +163,7 @@ impl Gate {
         AppWatch::begin(machine, vector, self.length(), self.role, writes, self.input.application_observation_end)
     }
 
-    pub fn attach(&self, bridge: &mut Ff80, app: &mut AppWatch, output: &Path, before: &mut Value) -> Result<Attachment, String> {
+    fn observe_detached(&self, bridge: &mut Ff80, app: &AppWatch, output: &Path, before: &mut Value) -> Result<(), String> {
         let elapsed = match self.role { Role::InstallerComparison => DETACHED_TICKS, Role::FrozenC1 => C1_DETACHED_TICKS };
         let until = app.vector.tick.checked_add(elapsed).ok_or("detached endpoint overflow")?;
         *before = json!({"native_vector_tick":app.vector.tick, "detached_deadline_tick":until});
@@ -168,6 +189,12 @@ impl Gate {
                 Role::FrozenC1 => "native detached scanout did not match the frozen C1 shooting icons",
             }.into());
         }
+        Ok(())
+    }
+
+    pub fn attach(&self, bridge: &mut Ff80, app: &mut AppWatch, output: &Path, before: &mut Value) -> Result<Attachment, String> {
+        self.observe_detached(bridge, app, output, before)?;
+        let machine = &bridge.machine;
         app.require_unchanged(machine)?;
         if self.role == Role::FrozenC1 {
             let facts = c1_milestones(machine, app);
@@ -191,6 +218,35 @@ impl Gate {
             }
         }
     }
+
+    pub(crate) fn observe_startup_journal(&self, bridge: &mut Ff80, vector: ModeOneVector, plan: &JournalPlan, output: &Path) -> Result<(), String> {
+        let app = self.begin(&mut bridge.machine, vector)?;
+        let first = journal_slot(&bridge.machine, JOURNAL_A)?;
+        let second = journal_slot(&bridge.machine, JOURNAL_B)?;
+        if sha256(&first) != plan.slot_a_sha256.0 || sha256(&second) != plan.slot_b_sha256.0
+            || app.before.accepted_writes != 0 || app.before.accepted_write_bytes != 0 || app.before.pending {
+            return Err("native startup journal is not at its pristine vector state".into());
+        }
+        let mut detached = Value::Null;
+        self.observe_detached(bridge, &app, output, &mut detached)?;
+        let after_a = journal_slot(&bridge.machine, JOURNAL_A)?;
+        let after_b = journal_slot(&bridge.machine, JOURNAL_B)?;
+        let correct_slots = after_a == first && match plan.expected {
+            JournalExpectation::OneWrite => after_b != second,
+            JournalExpectation::Unchanged => after_b == second,
+        };
+        write(&output.join("detached.json"), &serde_json::to_vec_pretty(&detached).map_err(|error| error.to_string())?)?;
+        write(&output.join("slot-a.bin"), &after_a)?;
+        write(&output.join("slot-b.bin"), &after_b)?;
+        write(&output.join("startup-trace.json"), &serde_json::to_vec(&bridge.machine.traces.hits).map_err(|error| error.to_string())?)?;
+        app.finish_inner(&bridge.machine, output, None, Some((&plan.expected, correct_slots)))
+    }
+}
+
+fn journal_slot(machine: &Machine, first: SectorAddress) -> Result<Vec<u8>, String> {
+    let count = SectorCount::try_from(JOURNAL_SECTORS)?;
+    machine.session.board.inspect_device::<SdHost, _>(machine.session.node(&machine.document.sd.0)?,
+        |host| host.read_sectors(first, count).map(|read| read.bytes))
 }
 
 fn advance(bridge: &mut Ff80, until: u64) -> Result<(), String> {
@@ -380,7 +436,12 @@ impl AppWatch {
 
     pub fn ends_at_ready(&self) -> bool { self.observation_end == ApplicationObservationEnd::Ready }
 
-    pub fn finish(mut self, machine: &Machine, output: &Path, route_error: Option<&str>) -> Result<(), String> {
+    pub fn finish(self, machine: &Machine, output: &Path, route_error: Option<&str>) -> Result<(), String> {
+        self.finish_inner(machine, output, route_error, None)
+    }
+
+    fn finish_inner(mut self, machine: &Machine, output: &Path, route_error: Option<&str>,
+        journal: Option<(&JournalExpectation, bool)>) -> Result<(), String> {
         let mut batch = machine.session.board.transaction_watch_end()?;
         if let Some(mut pre_attach) = self.pre_attach_transactions.take() {
             pre_attach.transactions.append(&mut batch.transactions);
@@ -402,6 +463,13 @@ impl AppWatch {
         let mutating = nand.iter().filter(|row| nand_mutating(row)).count();
         let suffix_now = machine.read(self.suffix_start, self.suffix_bytes).map(|bytes| sha256(&bytes));
         let unchanged = after == self.media_before && state.accepted_writes == self.before.accepted_writes && state.accepted_write_bytes == self.before.accepted_write_bytes;
+        let journal_verdict = journal.map(|(expected, slots_match)| slots_match && after.1 == self.media_before.1
+            && journal_commands(&batch.transactions, expected)
+            && match expected {
+                JournalExpectation::OneWrite => state.accepted_writes == u64::from(JOURNAL_SECTORS)
+                    && state.accepted_write_bytes == u64::from(JOURNAL_SECTORS) * 512,
+                JournalExpectation::Unchanged => unchanged,
+            });
         let mut report = json!({"schema":1, "route_error":route_error, "guest_failure":machine.failure, "vector_tick":self.vector.tick,
             "application_observation_end":self.observation_end,
             "end_tick":machine.session.board.now(), "end_instructions":machine.instructions(), "usb_connected":connected(machine).ok(),
@@ -411,6 +479,9 @@ impl AppWatch {
             "nand_mutating_operations":mutating, "transaction_rows_omitted":batch.omitted,
             "suffix":{"start":self.suffix_start, "bytes":self.suffix_bytes,"before_sha256":self.vector.sector_suffix_sha256,
                 "after_sha256":suffix_now,"watch":suffix_watch}});
+        if let Some(verdict) = journal_verdict {
+            report["startup_journal"] = json!({"passed":verdict,"first_lba":JOURNAL_B,"sectors":JOURNAL_SECTORS});
+        }
         if !self.writes.is_empty() {
             let mut rows = Vec::new();
             if let Some(records) = report["suffix"]["watch"]["records"].as_array_mut() {
@@ -435,12 +506,45 @@ impl AppWatch {
             }
         }
         write(&output.join("native-application.json"), &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
-        if route_error.is_none() && (!coverage_complete || !unchanged || mutating != 0 || suffix_now.is_err()
+        if route_error.is_none() && (!coverage_complete || !journal_verdict.unwrap_or(unchanged) || mutating != 0 || suffix_now.is_err()
             || suffix_watch.as_ref().is_some_and(|watch| !watch["violation"].is_null())) {
             return Err("native application ended with incomplete evidence or a medium effect".into());
         }
         Ok(())
     }
+}
+
+fn journal_commands(rows: &[Transaction], expected: &JournalExpectation) -> bool {
+    let (mut argument_lo, mut argument_hi, mut blocks, mut transfer) = (None, None, None, None);
+    let mut count = 0;
+    for row in rows.iter().filter(|row| row.operation == "write") {
+        let command = match (row.address.wrapping_sub(SD), row.size) {
+            (6, 2) if row.accepted => { blocks = Some(row.value as u16); continue; }
+            (8, 2) if row.accepted => { argument_lo = Some(row.value as u16); continue; }
+            (10, 2) if row.accepted => { argument_hi = Some(row.value as u16); continue; }
+            (8, 4) if row.accepted => {
+                argument_lo = Some(row.value as u16);
+                argument_hi = Some((row.value >> 16) as u16);
+                continue;
+            }
+            (12, 2) if row.accepted => { transfer = Some(row.value as u16); continue; }
+            (12, 4) => {
+                transfer = row.accepted.then_some(row.value as u16);
+                (row.value >> 16) as u16
+            }
+            (14, 2) => row.value as u16,
+            _ => continue,
+        };
+        match (command >> 8) & 0x3f {
+            25 if row.accepted && row.cpu == 0 && command == 0x193a && transfer == Some(0x0026)
+                && argument_lo.zip(argument_hi).map(|(low, high)| u32::from(low) | u32::from(high) << 16) == Some(JOURNAL_B.0)
+                && blocks == Some(JOURNAL_SECTORS as u16) => count += 1,
+            24 | 25 | 38 => return false,
+            _ => {}
+        }
+        (argument_lo, argument_hi, blocks, transfer) = (None, None, None, None);
+    }
+    count == match expected { JournalExpectation::OneWrite => 1, JournalExpectation::Unchanged => 0 }
 }
 
 fn nand_mutating(row: &Transaction) -> bool {

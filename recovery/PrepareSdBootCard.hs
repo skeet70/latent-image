@@ -11,7 +11,7 @@ import Data.List (isPrefixOf, nub, sort)
 import Data.Maybe (fromMaybe)
 import Data.Word (Word64)
 import qualified FujiAF.Host as H
-import PlaybackJournal (JournalRecovery (..), PlaybackSample (..), playbackSeed, recoverPlayback)
+import PlaybackJournal (JournalRecovery (..), PlaybackSample (..), StartupSample (..), playbackSeed, recoverJournal, startupSeed)
 import SdBootCard
 import System.Directory (canonicalizePath, doesPathExist)
 import System.Environment (getArgs)
@@ -25,7 +25,7 @@ usage = unlines
   [ "usage: prepare-sd-boot-card image SECTORS FFBOOT FFSYS OUTPUT [FOLDER/NAME=JPEG ...]"
   , "       prepare-sd-boot-card journal-image SECTORS FFBOOT FFSYS SLOTS OUTPUT [FOLDER/NAME=JPEG ...]"
   , "       prepare-sd-boot-card journal-layout CARD_PREFIX"
-  , "       prepare-sd-boot-card journal-seed OUTPUT"
+  , "       prepare-sd-boot-card journal-seed [startup] OUTPUT"
   , "       prepare-sd-boot-card journal-recover CARD_PREFIX"
   , "       prepare-sd-boot-card verify CARD_OR_PREFIX FFBOOT_SHA256 FFSYS_SHA256 [FOLDER/NAME=SHA256 ...]"
   , "       prepare-sd-boot-card write BY_ID_DEVICE SECTORS FFBOOT FFBOOT_SHA256 FFSYS FFSYS_SHA256 [FOLDER/NAME=JPEG ...]"
@@ -33,8 +33,8 @@ usage = unlines
   , "image writes the card's written prefix for a card of SECTORS 512-byte sectors to the new file OUTPUT."
   , "journal-image additionally reserves xm1trace.bin with exactly two allocation units from SLOTS in an image file."
   , "journal-layout independently reads the prefix and reports the two exclusive sector extents as JSON."
-  , "journal-seed creates the unarmed playback experiment's two-slot seed."
-  , "journal-recover selects the latest complete playback record from a regular card prefix file."
+  , "journal-seed creates the playback or startup experiment's two-slot seed."
+  , "journal-recover selects the latest complete telemetry record from a regular card prefix file."
   , "verify reads a card image, prefix or read-back and requires exactly ffsys.bin and ffboot.bin with the digests,"
   , "and the listed DCIM files with theirs."
   , "write checks the device /dev/disk/by-id/... resolves to a removable whole /dev/sdX of exactly SECTORS sectors,"
@@ -131,7 +131,7 @@ journalLayout path = H.readRegular prefixLimit path >>= either H.failH reportSlo
 
 journalRecover :: FilePath -> IO ()
 journalRecover path = do
-  decoded <- H.readRegular prefixLimit path >>= either H.failH pure . recoverPlayback
+  decoded <- H.readRegular prefixLimit path >>= either H.failH pure . recoverJournal
   BL.putStrLn (encode (case decoded of
     SeedOnly -> object ["generation" .= (1 :: Int), "status" .= ("seed" :: String)]
     PriorOnly -> object ["generation" .= (1 :: Int), "status" .= ("newer-invalid" :: String)]
@@ -140,6 +140,11 @@ journalRecover path = do
       , "tick" .= sampleTick sample, "preview_bytes" .= previewBytes sample, "image_bytes" .= imageBytes sample
       , "slot_a_read_status" .= firstReadStatus sample, "slot_b_read_status" .= secondReadStatus sample
       , "capacity_sectors" .= mediaCapacity sample
+      ]
+    StartupComplete sample -> object
+      [ "generation" .= (2 :: Int), "status" .= ("complete" :: String), "build" .= startupBuild sample
+      , "tick" .= startupTick sample, "capacity_sectors" .= startupCapacity sample
+      , "root_receipt_words" .= rootWords sample, "application_receipt_words" .= applicationWords sample
       ]))
 
 reportSlots :: (JournalSlot, JournalSlot) -> IO ()
@@ -204,6 +209,7 @@ run ("image" : rest) = image rest
 run ("journal-image" : rest) = journalImage rest
 run ["journal-layout", path] = journalLayout path
 run ["journal-seed", output] = writePrefix output playbackSeed
+run ["journal-seed", "startup", output] = writePrefix output startupSeed
 run ["journal-recover", path] = journalRecover path
 run ("verify" : card : bootDigest : systemDigest : dcim) = do
   bytes <- withBinaryFile card ReadMode (`B.hGet` prefixLimit)
