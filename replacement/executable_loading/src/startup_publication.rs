@@ -1,14 +1,15 @@
 use super::{
     NativeClock, NativeKernel, PostQueue, QueuePayload, SenderGuard, clock, completion_slot,
-    dispatch_received, latched, legacy_deadline, published_id, ready, sender_mut, status, store,
-    xm1_loading_receive_message, PUBLIC_BUSY, PUBLIC_LOADER_TASK, QUEUE_ID, XM1_LOADING_PLAIN_FINAL_CYCLE,
+    dispatch_received, latched, legacy_deadline, load, published_id, ready, sender_mut, status, store,
+    xm1_loading_receive_message, COMMAND_COUNT, COMPLETION_SEMAPHORES, PUBLIC_BUSY, PUBLIC_LOADER_TASK,
+    QUEUE_ID, XM1_LOADING_PLAIN_FINAL_CYCLE,
 };
 use crate::nand::dma_read::Deadline;
 use crate::producer::{PLAIN_FLASH_BYTES, final_notice_status};
 use crate::protocol::{Callback, CallbackArgument, CommandKind, ProtocolError, RequestId};
 use crate::timeout;
 use core::sync::atomic::{AtomicU32, Ordering};
-use xm1_kernel::{Context, Error, Header, Kernel, MessageQueue, PostError, QueueId, SlotTable, TaskContext, Timeout};
+use xm1_kernel::{Context, Error, Header, Kernel, MessageQueue, PostError, QueueId, Semaphore, SemaphoreId, SlotTable, TaskContext, Timeout};
 
 extern "C" {
     fn xm1_loading_delay(time: u32) -> i32;
@@ -110,11 +111,19 @@ fn xm1_loading_take_task60(
     result
 }
 
-pub(super) fn receive_task60() -> ! {
+pub(super) fn run_task60() -> ! {
     const QUEUE: QueueId = QueueId::new(QUEUE_ID as u8).unwrap();
     let kernel = Kernel::new(SlotTable);
     let Context::Task(task) = kernel.context() else { park_startup(); };
     if task.id().get() != QUEUE.get() { park_startup(); }
+    for index in 0..COMMAND_COUNT {
+        let word = load(COMPLETION_SEMAPHORES + index as u32 * 4);
+        if word == 0 { continue; }
+        let Some(id) = u8::try_from(word).ok().and_then(SemaphoreId::new) else { park_startup(); };
+        // Task60 proceeds after a returned wait error.
+        let _ = Semaphore::stock(id).wait(&task, Timeout::Forever);
+    }
+    store(PUBLIC_BUSY, 0);
     store(PUBLIC_LOADER_TASK, u32::from(task.id().get()));
     loop {
         if let Ok((kind, payload)) = xm1_loading_take_task60(MessageQueue::stock(QUEUE), &task) {

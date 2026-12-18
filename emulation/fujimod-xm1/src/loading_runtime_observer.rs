@@ -559,12 +559,66 @@ struct PlainReceive {
     release_instructions: u64,
 }
 
+#[derive(Serialize)]
+struct CreditWait {
+    word: u32,
+    entered: u64,
+    returned: u64,
+    continuation: Guest,
+    status: i32,
+}
+
+struct CreditProbe {
+    wait: Guest,
+    handles: [u32; 9],
+    continuation: Option<Guest>,
+    in_flight: Option<(u32, u64)>,
+    completed: Vec<CreditWait>,
+}
+
+impl CreditProbe {
+    fn watches(&self, pc: Guest) -> bool { pc == self.wait || self.continuation == Some(pc) }
+
+    fn observe(&mut self, machine: &mut Machine, pc: Guest, registers: &Registers, instructions: u64) -> Result<(), String> {
+        if pc == self.wait {
+            let id = self.handles.iter().copied().filter(|id| *id != 0).nth(self.completed.len());
+            let word = registers.r[0];
+            require(self.in_flight.is_none() && id == Some(word & 0xffff) && registers.r[1] == u32::MAX,
+                "Task60 waited for an unexpected initial credit")?;
+            let continuation = registers.lr;
+            require(continuation.0 % 4 == 0, "Task60 initial credit wait has no ARM continuation")?;
+            match self.continuation {
+                None => {
+                    machine.traces.add_sites(&machine.session, [(continuation.0, "task60-credit-result".into())].into())?;
+                    self.continuation = Some(continuation);
+                }
+                Some(prior) => require(prior == continuation, "Task60 changed its initial credit continuation")?,
+            }
+            self.in_flight = Some((word, instructions));
+        } else if let Some((word, entered)) = self.in_flight.take() {
+            require(instructions > entered, "Task60 credit returned before its wait")?;
+            self.completed.push(CreditWait { word, entered, returned: instructions, continuation: pc, status: registers.r[0] as i32 });
+        }
+        Ok(())
+    }
+
+    fn finish(self, machine: &mut Machine) -> Result<Vec<CreditWait>, String> {
+        require(self.in_flight.is_none() && self.completed.len() == self.handles.into_iter().filter(|id| *id != 0).count(),
+            "Task60 entered receive before returning from all its initial credit waits")?;
+        let mut sites = vec![self.wait];
+        sites.extend(self.continuation);
+        machine.traces.remove_sites(&machine.session, &sites)?;
+        Ok(self.completed)
+    }
+}
+
 struct Task60Probe {
     root: Guest,
     receive: Guest,
     release: Guest,
     receiver: QueueReceiver,
     pending: Option<(Guest, u64)>,
+    credit_probe: Option<CreditProbe>,
     plain: Option<PlainReceive>,
 }
 
@@ -573,15 +627,23 @@ impl Task60Probe {
         let [root] = fixed_words(machine, Guest(0x96bd20))?;
         let [receive] = fixed_words(machine, Guest(root + 0xc8))?;
         let [release] = fixed_words(machine, Guest(root + 0xf8))?;
-        machine.traces.add_sites(&machine.session,
-            [(receive, "task60-queue-wait".into()), (release, "task60-queue-release".into())].into())?;
-        Ok(Self { root: Guest(root), receive: Guest(receive), release: Guest(release), receiver, pending: None, plain: None })
+        let [wait] = fixed_words(machine, Guest(root + 0x7c))?;
+        let handles = fixed_words(machine, Guest(0x817700))?;
+        machine.traces.add_sites(&machine.session, [(receive, "task60-queue-wait".into()),
+            (release, "task60-queue-release".into()), (wait, "task60-credit-wait".into())].into())?;
+        let credit_probe = Some(CreditProbe { wait: Guest(wait), handles, continuation: None, in_flight: None, completed: Vec::new() });
+        Ok(Self { root: Guest(root), receive: Guest(receive), release: Guest(release), receiver, pending: None, credit_probe, plain: None })
     }
 
-    fn watches(&self, pc: Guest) -> bool { pc == self.receive || pc == self.release }
+    fn watches(&self, pc: Guest) -> bool {
+        pc == self.receive || pc == self.release || self.credit_probe.as_ref().is_some_and(|probe| probe.watches(pc))
+    }
 
-    fn observe(&mut self, machine: &Machine, contract: &Contract, pc: Guest, registers: &Registers,
-        task: TaskContext, instructions: u64) -> Result<(), String> {
+    fn observe(&mut self, machine: &mut Machine, contract: &Contract, pc: Guest, registers: &Registers,
+        task: TaskContext, instructions: u64, credits: &mut Option<Vec<CreditWait>>) -> Result<(), String> {
+        if let Some(probe) = self.credit_probe.as_mut().filter(|probe| probe.watches(pc)) {
+            return probe.observe(machine, pc, registers, instructions);
+        }
         if !self.watches(pc) || registers.r[0] != LOADING_QUEUE_OBJECT {
             return Ok(());
         }
@@ -593,6 +655,9 @@ impl Task60Probe {
         };
         require(root == self.root.0 && owner.contains(&return_pc), "Task60 service root or receive owner differs")?;
         if pc == self.receive {
+            if let Some(probe) = self.credit_probe.take() {
+                *credits = Some(probe.finish(machine)?);
+            }
             require(registers.r[2] == u32::MAX, "Task60 receive is not an infinite wait")?;
             self.pending = Some((Guest(registers.r[1]), instructions));
         } else {
@@ -664,6 +729,7 @@ fn startup_order(machine: &mut Machine, contract: &Contract, update: FileIdentit
     let mut stock_post: Option<StockPostProbe> = None;
     let mut owned_post: Option<OwnedPostProbe> = None;
     let mut worker_probe = None;
+    let mut credits = None;
     let mut plain_receive = None;
     let mut plain_post: Option<PlainPost> = None;
     let mut rows = Vec::new();
@@ -702,7 +768,7 @@ fn startup_order(machine: &mut Machine, contract: &Contract, update: FileIdentit
                     require(worker_probe.is_none(), "Task60 entered twice during startup")?;
                     worker_probe = Some(Task60Probe::arm(machine, worker.1)?);
                 } else if let Some(probe) = &mut worker_probe {
-                    probe.observe(machine, contract, address, &registers, task, hit.instructions)?;
+                    probe.observe(machine, contract, address, &registers, task, hit.instructions, &mut credits)?;
                     if case == StartupCase::ReceiveTimeout && address == probe.receive
                         && registers.r[0] == LOADING_QUEUE_OBJECT && injection.is_none()
                     {
@@ -857,7 +923,7 @@ fn startup_order(machine: &mut Machine, contract: &Contract, update: FileIdentit
     require(!rows.is_empty(), "startup order has no observed boundaries")?;
     require(case == StartupCase::Observe || injection.is_some(), "startup control did not reach its natural input")?;
     let terminal = contract.plain_startup_state.map(|address| words(machine, address.0, 4)).transpose()?;
-    require(sender.is_none() || worker_probe.is_some() || plain_receive.is_some(), "startup did not enter Task60")?;
+    require(sender.is_none() || credits.is_some(), "startup did not finish Task60's initial credit waits")?;
     if sender.is_some() {
         let post = plain_post.as_ref().ok_or("startup did not issue the plain request")?;
         if let Some(status) = case.post_refusal_status() {
@@ -878,7 +944,7 @@ fn startup_order(machine: &mut Machine, contract: &Contract, update: FileIdentit
         }
     }
     let raw = serde_json::to_vec_pretty(&serde_json::json!({"update": update, "case": case, "injection": injection,
-        "terminal": terminal, "rows": rows, "plain_post": plain_post, "plain_receive": plain_receive}))
+        "terminal": terminal, "rows": rows, "task60_credits": credits, "plain_post": plain_post, "plain_receive": plain_receive}))
         .map_err(|error| error.to_string())?;
     write(&output.join("startup-order.json"), &raw)
 }

@@ -597,17 +597,17 @@ pub unsafe extern "C" fn xm1_loading_observe_completion(kind: u32, result: *mut 
 
 #[no_mangle]
 pub unsafe extern "C" fn xm1_loading_task(_: *const u32) {
-    for index in 0..COMMAND_COUNT {
-        let semaphore = load(COMPLETION_SEMAPHORES + index as u32 * 4);
-        if semaphore != 0 {
-            let _ = unsafe { xm1_loading_wait_reserved(semaphore, u32::MAX) };
-        }
-    }
-    store(PUBLIC_BUSY, 0);
     #[cfg(loading_startup_publication)]
-    startup_publication::receive_task60();
+    startup_publication::run_task60();
     #[cfg(not(loading_startup_publication))]
     {
+        for index in 0..COMMAND_COUNT {
+            let semaphore = load(COMPLETION_SEMAPHORES + index as u32 * 4);
+            if semaphore != 0 {
+                let _ = unsafe { xm1_loading_wait_reserved(semaphore, u32::MAX) };
+            }
+        }
+        store(PUBLIC_BUSY, 0);
         store(PUBLIC_LOADER_TASK, unsafe { xm1_loading_current_task() });
         loop { let _ = receive_once(); }
     }
