@@ -609,8 +609,8 @@ stageColdFileService bootPath sysPath image4Path elfPath = do
   sys <- H.readRegular 4096 sysPath
   image4 <- H.readRegular 0x300000 image4Path
   elf <- H.readRegular 0x800000 elfPath
-  H.ensure (sha parent == "d9e89e9fe7af674a57b36e79a97d9a7ac4d9b149572950aaf7788f5f87b63c66" && sha sys == coldSysDigest)
-    "cold file service requires the admitted traced JPEG FFBOOT and FFSYS"
+  H.ensure (sha parent `elem` [calibrationDigest RetainedCalibration, "d9e89e9fe7af674a57b36e79a97d9a7ac4d9b149572950aaf7788f5f87b63c66"]
+    && sha sys == coldSysDigest) "cold file service requires the admitted calibration or traced JPEG FFBOOT and FFSYS"
   ColdStage boot report <- composeColdFileService Nothing parent image4 elf
   writeColdStage sys boot [("cold-file-service-sd.json", report)]
 

@@ -26,7 +26,7 @@ import qualified Data.Text.Encoding as TE
 import Data.Word (Word32, Word64, Word8)
 import Emulation.BridgeClient (Bridge (..), BridgeStopped (..), Fields, asObject, call, command, decodeHex, event, harness, num, objectAt, readMemory, require, send, textAt)
 import qualified Emulation.CaptureStream as CS
-import Emulation.CompactPlayReadback (readCompactPlay)
+import Emulation.CompactPlayReadback (readCompactPlay, readPlayFiles)
 import qualified Emulation.MediaInspection as MI
 import qualified Emulation.PlaybackDecode as PD
 import qualified Emulation.PlaybackDevice as PJ
@@ -117,7 +117,7 @@ usage = unlines
   , "  [--installed DIR --owned-playback PACKAGE_DIR] (requires --route play)"
   , "  [--native-sd-gate JSON] (fresh programmed NAND and SD boot, requires --route play)"
   , "  [--cold-playback PARENT_FFBOOT PLAYBACK_BIN PLAYBACK_ELF] (requires --native-sd-gate)"
-  , "  [--cold-file-service FILE_SERVICE_ELF] (requires --cold-playback)"
+  , "  [--cold-file-service FILE_SERVICE_ELF] (requires --native-sd-gate)"
   , "  [--capture-continuation-observation | --capture-second-filter-observation | --capture-second-filter-save-observation]"
   , "  (capture observation requires --route s1-s2 --windows 1)"
   , "Without --checkpoints the bridge uses private-data/emulator-checkpoints/xm1-ram-push-fujimod."
@@ -134,8 +134,8 @@ parseOptions = go Nothing Nothing Nothing Nothing defaults
     go (Just sdk) (Just sha) (Just output) (Just route) o []
       | captureObservationEnabled (optCaptureObservation o) && (route /= ShutterSequenceRoute || optWindows o /= 1) =
           usageError "capture observation requires --route s1-s2 --windows 1"
-      | isJust (optColdFileService o) && not (isJust (optColdPlayback o)) =
-          usageError "--cold-file-service requires --cold-playback"
+      | isJust (optColdFileService o) && not (isJust (optNativeSdGate o)) =
+          usageError "--cold-file-service requires --native-sd-gate"
       | isJust (optColdPlayback o) && not (isJust (optNativeSdGate o)) =
           usageError "--cold-playback requires --native-sd-gate"
       | isJust (optNativeSdGate o) && route /= PlayRoute =
@@ -2522,11 +2522,12 @@ main = do
             Right reply -> note journal "finish" (Object reply)
       Right () -> do
         snapshot TraceDone
-        forM_ playReceipt $ \play ->
-          forM_ (fileService >>= FS.coldFileReceipt) $ \file -> do
-            result <- readCompactPlay bridge (directory </> "compact-play-usb") file play
-            writeJson (directory </> "compact-play-usb.json") result
-            note journal "compact-play-usb" result
+        forM_ (fileService >>= FS.coldFileReceipt) $ \file -> do
+          (label, result) <- case playReceipt of
+            Just play -> (,) "compact-play-usb" <$> readCompactPlay bridge (directory </> "compact-play-usb") file play
+            Nothing -> (,) "play-files-usb" <$> readPlayFiles bridge (directory </> "play-files-usb") file
+          writeJson (directory </> label ++ ".json") result
+          note journal (T.pack label) result
         finished <- call bridge (command "finish" [])
         note journal "finish" (Object finished)
   jpegActive <- readIORef (obsJpegActive observed)

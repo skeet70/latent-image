@@ -1295,6 +1295,14 @@ Scope: FujiMod on compact witness FFBOOT 518702e7cac19d926ecdf58e37bea1749f7d8bd
 
 <!-- /evidence-record E-XM1-OWNED-NATIVE-SD-FILE-SERVICE-150 -->
 
+<!-- evidence-record E-XM1-NATIVE-SD-OWNED-FILES-STOCK-JPEG-150 -->
+
+E-XM1-NATIVE-SD-OWNED-FILES-STOCK-JPEG-150: The native SD image boots with 63 Rust file-service entries and byte-identical retained JPEG code. Ordinary PLAY delivers 7 successful file callbacks. Four same-boot USB reads return 300 bytes that witness two closed file lifetimes without claiming owned decode.
+
+Scope: FujiMod on FFBOOT 5229264e8a94231c74c1ffee6e9aa2557624bf2625c6ee5106dec0381db3b9a5. The child differs from its retained-calibration parent only at the startup header and the linked file-service delta. The owned reads return 102400 and 3412792 bytes, with a successful absolute seek to 102400 before the second read. Preview, full decode and final frame match stock, and the modeled card is unchanged. The selected read-only media task uses at most 2096 of 3072 stack bytes, including task-side IRQ preemption and the low guard.
+
+<!-- /evidence-record E-XM1-NATIVE-SD-OWNED-FILES-STOCK-JPEG-150 -->
+
 ### Task60 loading owner in the Root bank
 
 [Startup workflow](startup.md#typed-lower-read-and-task60-owner).
