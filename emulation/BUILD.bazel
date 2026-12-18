@@ -4055,6 +4055,38 @@ haskell_test(
     ],
 )
 
+haskell_library(
+    name = "compact-play-readback-lib",
+    srcs = ["Emulation/CompactPlayReadback.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    src_strip_prefix = ".",
+    deps = [
+        ":bridge-client",
+        ":emulator-usb",
+        ":playback-owned-lib",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:filepath",
+        "//replacement/file_service:native-lib",
+        "//transport:camera-core",
+    ],
+)
+
+haskell_test(
+    name = "compact-play-readback-tests",
+    size = "small",
+    srcs = ["CompactPlayReadbackTests.hs"],
+    main_file = "CompactPlayReadbackTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror"],
+    deps = [
+        ":compact-play-readback-lib",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+    ],
+)
+
 haskell_binary(
     name = "media-route-smoke",
     srcs = ["MediaRouteSmoke.hs"],
@@ -4063,6 +4095,7 @@ haskell_binary(
     deps = [
         ":bridge-client",
         ":capture-stream-lib",
+        ":compact-play-readback-lib",
         ":media-inspection-lib",
         ":playback-decode-lib",
         ":playback-device-lib",

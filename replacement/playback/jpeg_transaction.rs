@@ -142,6 +142,10 @@ mod device;
 #[path = "jpeg_consumers.rs"]
 mod consumers;
 
+#[cfg(xm1_playback_receipt)]
+#[path = "cold_play_receipt.rs"]
+mod cold_play_receipt;
+
 unsafe fn current() -> *mut Request {
     unsafe { read_volatile(ACTIVE).0 as *mut Request }
 }
@@ -229,6 +233,8 @@ unsafe fn configure(request: *mut Request) -> ServiceResult {
     unsafe { xm1_jpeg_program(configuration) };
     let result = unsafe { xm1_jpeg_interrupt_acquire(INTERRUPT_DESCRIPTOR, FIRMWARE_INTERRUPT_ENTRY, IRQ_TOKEN) };
     if result.0 != 0 { return result; }
+    #[cfg(xm1_playback_receipt)]
+    if consumers::is_play_request(request) { cold_play_receipt::programmed(configuration); }
     unsafe {
         xm1_jpeg_cache(CACHE_ARGUMENT, CACHE_ARGUMENT);
         xm1_jpeg_start();
@@ -236,7 +242,7 @@ unsafe fn configure(request: *mut Request) -> ServiceResult {
     ServiceResult(0)
 }
 
-unsafe fn finish() {
+unsafe fn finish() -> bool {
     #[cfg(xm1_playback_telemetry)]
     crate::cold_telemetry::reset_begin(crate::cold_telemetry::ResetOrigin::Release);
     unsafe { xm1_jpeg_reset() };
@@ -247,6 +253,7 @@ unsafe fn finish() {
             write_volatile(IRQ_TOKEN, InterruptToken(0));
         }
     }
+    token.0 != 0
 }
 
 /// # Safety
@@ -270,6 +277,8 @@ pub unsafe extern "C" fn xm1_playback_jpeg_acquire(address: u32) {
 /// A request must hold lock 9. The argument must cover the readable request layout, and the active request must remain writable. The retained endpoint-reprogram service must implement its source-bound completion wait.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn xm1_playback_jpeg_restart(address: u32) {
+    #[cfg(xm1_playback_receipt)]
+    if consumers::is_play_request(address as *mut Request) { cold_play_receipt::invalidate(); }
     let request = address as *const Request;
     write_field!(CONFIGURATION, source, read_field!(request, source));
     write_field!(CONFIGURATION, source_bytes, read_field!(request, source_bytes));
@@ -286,8 +295,14 @@ pub unsafe extern "C" fn xm1_playback_jpeg_restart(address: u32) {
 /// # Safety
 /// The caller must own lock 9. Reset and interrupt release must stop the current device transaction before its request storage is reused.
 #[unsafe(no_mangle)]
+#[inline(never)]
 pub unsafe extern "C" fn xm1_playback_jpeg_release() {
-    unsafe { finish() };
+    let _irq_removed = unsafe { finish() };
+    #[cfg(xm1_playback_receipt)]
+    {
+        let request = unsafe { current() };
+        cold_play_receipt::stopped(request, consumers::is_play_request(request), _irq_removed);
+    }
     let resource = unsafe { read_volatile(RESOURCE) };
     if resource.0 != 0 {
         unsafe {
@@ -295,7 +310,10 @@ pub unsafe extern "C" fn xm1_playback_jpeg_release() {
             write_volatile(RESOURCE, ResourceHandle(0));
         }
     }
-    match unsafe { xm1_jpeg_signal(TRANSACTION_LOCK).0 } { 0 | -43 => (), _ => fatal() }
+    let result = unsafe { xm1_jpeg_signal(TRANSACTION_LOCK) };
+    #[cfg(xm1_playback_receipt)]
+    cold_play_receipt::signal(result.0);
+    match result.0 { 0 | -43 => (), _ => fatal() }
 }
 
 /// # Safety

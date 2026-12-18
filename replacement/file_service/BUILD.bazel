@@ -16,7 +16,7 @@ _SOURCES = glob(["src/*.rs"], exclude = ["src/lib.rs", "src/cold.rs", "src/*test
     data = _SOURCES,
     out = "arm%s/libxm1_file_service.rlib" % suffix,
     rustc_flags = flags,
-) for suffix, flags in [("", [])] + [
+) for suffix, flags in [("", []), ("-receipt", ["--cfg", "file_service_cold_receipt"])] + [
     ("-control-" + control.replace("_", "-"), ["--cfg", "file_service_control_" + control])
     for control in FILE_SERVICE_CONTROLS
 ]]
@@ -34,27 +34,33 @@ grep -o 'xm1_file_service_entry_[a-z0-9_]*' $(location retired.ld) | sort -u |
     testonly = True,
 )
 
-xm1_rust_staticlib(
-    name = "cold-file-service-rust",
-    src = "src/cold.rs",
-    rlib_deps = {"xm1_file_service": ":arm"},
-    rustc_flags = ["-C", "jump-tables=no", "-C", "lto=fat"],
-    testonly = True,
-)
+[
+    xm1_rust_staticlib(
+        name = "cold-file-service-rust" + suffix,
+        src = "src/cold.rs",
+        rlib_deps = {"xm1_file_service": ":arm" + suffix},
+        rustc_flags = ["-C", "jump-tables=no", "-C", "lto=fat"],
+        testonly = True,
+    )
+    for suffix in ["", "-receipt"]
+]
 
-xm1_rust_elf(
-    name = "cold-file-service",
-    rust_staticlib = ":cold-file-service-rust",
-    link_script = "cold-file-service.ld",
-    link_includes = [
-        ":cold-file-service-symbols.ld",
-        "retired-memory.ld",
-        "retired.ld",
-        "//replacement/fixed_image:fixed-memory.ld",
-    ],
-    extra_ldflags = ["-Wl,--gc-sections,--emit-relocs"],
-    testonly = True,
-)
+[
+    xm1_rust_elf(
+        name = "cold-file-service" + suffix,
+        rust_staticlib = ":cold-file-service-rust" + suffix,
+        link_script = "cold-file-service.ld",
+        link_includes = [
+            ":cold-file-service-symbols.ld",
+            "retired-memory.ld",
+            "retired.ld",
+            "//replacement/fixed_image:fixed-memory.ld",
+        ],
+        extra_ldflags = ["-Wl,--gc-sections,--emit-relocs"],
+        testonly = True,
+    )
+    for suffix in ["", "-receipt"]
+]
 
 genrule(
     name = "host-tests",

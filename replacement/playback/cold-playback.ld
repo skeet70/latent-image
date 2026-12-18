@@ -29,10 +29,14 @@ SECTIONS {
     *(.bss.XM1_TRACE)
     *(.bss.XM1_JPEG_PENDING)
   } > OWNED_FIXED :trace
+  .bss.playback_receipt 0xadff80 (NOLOAD) : {
+    KEEP(*(.bss.XM1_COLD_PLAY_RECEIPT))
+  } > OWNED_FIXED :trace
   .bss (NOLOAD) : { *(.bss .bss.*) *(COMMON) } > OWNED_FIXED
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.ARM.attributes) *(.note*) *(.comment*) }
 }
 ASSERT(SIZEOF(.data) == 0 && SIZEOF(.bss) == 0, "cold JPEG component contains writable link state")
 ASSERT(SIZEOF(.bss.playback_trace) == 0 || SIZEOF(.bss.playback_trace) == 0x6f20, "cold JPEG trace storage size changed")
 ASSERT(SIZEOF(.bss.playback_trace) == 0 || __cold_playback_end <= ADDR(.bss.playback_trace), "cold JPEG code overlaps trace storage")
+ASSERT(SIZEOF(.bss.playback_receipt) == 0 || (SIZEOF(.bss.playback_trace) == 0x6f20 && SIZEOF(.bss.playback_receipt) == 128), "cold JPEG receipt layout changed")
 ASSERT(__cold_playback_end <= ORIGIN(OWNED_FIXED) + LENGTH(OWNED_FIXED), "cold JPEG component leaves the bank")

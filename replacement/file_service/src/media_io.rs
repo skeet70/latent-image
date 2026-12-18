@@ -260,21 +260,32 @@ pub fn transfer<P: Port>(port: &mut P, direction: Direction) -> u32 {
 /// The file read at 0x71edbc. In local mode it reads from the local source, delivers the
 /// untranslated status and the length to the callback, and signals no blocking caller.
 pub fn read<P: Port>(port: &mut P) -> u32 {
-    let index = port.lookup(port.word(read::HANDLE));
+    let tag = port.word(read::HANDLE);
+    let index = port.lookup(tag);
     port.set_word(read::HANDLE, index.0);
     let callback = Callback(port.word(CALLBACK));
     let record = port.local_record();
     if record.redirects() {
+        #[cfg(file_service_cold_receipt)]
+        crate::cold_receipt::redirected();
         let (status, length) = read_local(port, &record);
         port.complete(callback, status, length);
         return status;
     }
+    #[cfg(file_service_cold_receipt)]
+    let mut pending = None;
     let (count, raw) = if port.device().is_some() {
-        port.fs_read(index, port.word(read::BUFFER), port.word(read::LENGTH))
+        let buffer = port.word(read::BUFFER);
+        let length = port.word(read::LENGTH);
+        #[cfg(file_service_cold_receipt)]
+        { pending = crate::handles::Tag::new(tag).and_then(|tag| crate::cold_receipt::reading(tag, index, buffer, length)); }
+        port.fs_read(index, buffer, length)
     } else {
         (0, RAW_NO_CONTEXT)
     };
     let status = port.translate(raw);
+    #[cfg(file_service_cold_receipt)]
+    if let Some(pending) = pending { crate::cold_receipt::returned(pending, count, raw, status); }
     port.complete(callback, status, count);
     if port.word(read::FLAG) != 0 {
         let at = port.word(read::STATUS);

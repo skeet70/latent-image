@@ -26,6 +26,7 @@ import qualified Data.Text.Encoding as TE
 import Data.Word (Word32, Word64, Word8)
 import Emulation.BridgeClient (Bridge (..), BridgeStopped (..), Fields, call, command, decodeHex, event, harness, num, objectAt, readMemory, require, send, textAt)
 import qualified Emulation.CaptureStream as CS
+import Emulation.CompactPlayReadback (readCompactPlay)
 import qualified Emulation.MediaInspection as MI
 import qualified Emulation.PlaybackDecode as PD
 import qualified Emulation.PlaybackDevice as PJ
@@ -1708,6 +1709,9 @@ runRoute options owned fileService telemetry ownedPreparation ownedWitness direc
       sites = routeSites route ++ (if route == PlayRoute then decodeObservationSites owned else [])
         ++ maybe [] fileServiceSites fileService
   forM_ fileService (checkFileServiceGuest bridge journal)
+  forM_ (fileService >>= FS.coldFileReceipt) $ \receipt -> do
+    bytes <- readGuest bridge (FS.receiptBase receipt) (fromIntegral (FS.receiptLength receipt))
+    require (B.all (== 0) bytes) "cold file receipt was already active before PLAY"
   _ <- call bridge (command "trace-sites" ["sites" .= object [K.fromString (hex32 (siteAddress s)) .= siteLabel s | s <- sites]])
   note journal "trace-sites" (toJSON (map siteValue sites))
   ownedPrefixAck <- forM owned $ \package -> do
@@ -1860,6 +1864,9 @@ runRoute options owned fileService telemetry ownedPreparation ownedWitness direc
             window (index + 1) (if active || index == 0 then 0 else quiet + 1 :: Int) sd count
   final <- window (0 :: Int) (0 :: Int) sd0 startHits
   forM_ fileService (checkFileServiceGuest bridge journal)
+  forM_ (fileService >>= FS.coldFileReceipt) $ \receipt -> do
+    bytes <- readGuest bridge (FS.receiptBase receipt) (fromIntegral (FS.receiptLength receipt))
+    B.writeFile (directory </> "file-receipt.bin") bytes
   when (route == PlayRoute) $ do
     tailBatch <- jpegBatch directory bridge journal observed owned False
     either harness pure (PJ.emptyBatch tailBatch)
@@ -2180,6 +2187,9 @@ main = do
         Just playback -> Just (PO.coldPackage playback)
         Nothing -> snd <$> installed
       trace = cold >>= PO.coldTelemetry
+      playReceipt = cold >>= PO.coldPlayReceipt
+  require (not (isJust playReceipt) || isJust (fileService >>= FS.coldFileReceipt))
+    "the compact PLAY receipt requires the linked file witness"
   ownedWitness <- newIORef Nothing
   ownedPreparation <- newIORef Nothing
   directory <- freshOutput (optOutput options)
@@ -2255,6 +2265,12 @@ main = do
         bytes <- readGuest bridge (PO.coldTraceStart storage) (PO.coldTraceBytes storage)
         B.writeFile (directory </> ("jpeg-trace-" ++ label ++ ".bin")) bytes
         B.writeFile (directory </> ("jpeg-pending-" ++ label ++ ".bin")) pending
+        forM_ playReceipt $ \r -> do
+          compact <- readGuest bridge (PO.coldPlayReceiptStart r) (PO.coldPlayReceiptBytes r)
+          case boundary of
+            TraceReady -> require (B.all (== 0) compact) "compact PLAY receipt was already active before PLAY"
+            _ -> pure ()
+          B.writeFile (directory </> ("jpeg-receipt-" ++ label ++ ".bin")) compact
         note journal "jpeg-telemetry" (object ["boundary" .= label, "bytes" .= B.length bytes, "pending_sha256" .= digestText (digest pending)])
       snapshotTrace = snapshotFor <$> trace
       snapshot boundary = forM_ snapshotTrace ($ boundary)
@@ -2301,6 +2317,11 @@ main = do
             Right reply -> note journal "finish" (Object reply)
       Right () -> do
         snapshot TraceDone
+        forM_ playReceipt $ \play ->
+          forM_ (fileService >>= FS.coldFileReceipt) $ \file -> do
+            result <- readCompactPlay bridge (directory </> "compact-play-usb") file play
+            writeJson (directory </> "compact-play-usb.json") result
+            note journal "compact-play-usb" result
         finished <- call bridge (command "finish" [])
         note journal "finish" (Object finished)
   jpegActive <- readIORef (obsJpegActive observed)

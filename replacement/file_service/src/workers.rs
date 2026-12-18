@@ -5,6 +5,8 @@
 
 use crate::completion::RawStatus;
 use crate::handles::FileIndex;
+#[cfg(file_service_cold_receipt)]
+use crate::handles::Tag;
 use crate::requests::Callback;
 
 /// A byte offset into a posted request payload.
@@ -269,6 +271,10 @@ fn open_file<P: Port>(port: &mut P) -> u32 {
         port.set_word(open::DELIVERED, 0);
     }
     let status = port.translate(raw);
+    #[cfg(file_service_cold_receipt)]
+    if let Some(tag) = Tag::new(tag) {
+        crate::cold_receipt::opened(tag, index, &name, OpenMode::from_word(port.word(open::MODE)), raw, status);
+    }
     let delivered = port.word(open::DELIVERED);
     port.complete(callback, status, delivered);
     status
@@ -276,6 +282,8 @@ fn open_file<P: Port>(port: &mut P) -> u32 {
 
 /// The write worker at 0x7116e4: delivers the status and the count written.
 pub fn write<P: Port>(port: &mut P) -> u32 {
+    #[cfg(file_service_cold_receipt)]
+    crate::cold_receipt::mutation();
     let callback = Callback(port.word(CALLBACK));
     let (status, count) = if port.context() {
         port.set_word(CALLBACK, 0);
@@ -310,6 +318,8 @@ fn write_file<P: Port>(port: &mut P) -> u32 {
 
 /// The seek worker at 0x71eca4.
 pub fn seek<P: Port>(port: &mut P) -> u32 {
+    #[cfg(file_service_cold_receipt)]
+    let tag = Tag::new(port.word(HANDLE));
     let index = handle_index(port);
     let callback = Callback(port.word(CALLBACK));
     let raw = if port.context() {
@@ -319,6 +329,10 @@ pub fn seek<P: Port>(port: &mut P) -> u32 {
         RAW_NO_CONTEXT
     };
     let status = port.translate(raw);
+    #[cfg(file_service_cold_receipt)]
+    if let Some(tag) = tag {
+        crate::cold_receipt::seek(tag, index, port.word(seek::WHENCE), port.word(seek::LOW), port.word(seek::HIGH), status);
+    }
     port.complete_status(callback, status);
     deliver(port, seek::BLOCKING, status, 0);
     status
@@ -327,6 +341,8 @@ pub fn seek<P: Port>(port: &mut P) -> u32 {
 /// The close worker at 0x711768. Its callback and blocking caller receive the status;
 /// the worker returns 0.
 pub fn close<P: Port>(port: &mut P) -> u32 {
+    #[cfg(file_service_cold_receipt)]
+    let tag = Tag::new(port.word(HANDLE));
     let callback = Callback(port.word(CALLBACK));
     port.set_word(CALLBACK, 0);
     let status = if port.context() {
@@ -339,6 +355,10 @@ pub fn close<P: Port>(port: &mut P) -> u32 {
     } else {
         NO_CONTEXT
     };
+    #[cfg(file_service_cold_receipt)]
+    if let Some(tag) = tag {
+        crate::cold_receipt::closed(tag, FileIndex(port.word(HANDLE)), status);
+    }
     port.complete_status(callback, status);
     deliver(port, close::BLOCKING, status, 0);
     0

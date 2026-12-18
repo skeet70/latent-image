@@ -2,7 +2,7 @@
 module Emulation.PlaybackOwned
   ( Selection, selection, installedDirectory, packageDirectory
   , Package, loadPackage, parsePackage, validateInstalled, validateReady
-  , ColdPlayback (..), ColdTelemetry (..), bindColdPlayback
+  , ColdPlayback (..), ColdTelemetry (..), ColdPlayReceipt (..), bindColdPlayback
   , guestArtifacts, checkGuestArtifacts, watchRequest, validateWatchBegin
   , originalBodies, checkOriginalBodies
   , Witness, sourceObserved, modeObserved, witness, witnessValue
@@ -62,6 +62,7 @@ data ColdPlayback = ColdPlayback
   , coldEnd :: Word32
   , coldPublications :: [(Word32, B.ByteString, B.ByteString)]
   , coldTelemetry :: Maybe ColdTelemetry
+  , coldPlayReceipt :: Maybe ColdPlayReceipt
   }
 
 data ColdTelemetry = ColdTelemetry
@@ -69,6 +70,11 @@ data ColdTelemetry = ColdTelemetry
   , coldTraceBytes :: Int
   , coldPendingWord :: Word32
   , coldTraceStorageEnd :: Word32
+  }
+
+data ColdPlayReceipt = ColdPlayReceipt
+  { coldPlayReceiptStart :: Word32
+  , coldPlayReceiptBytes :: Int
   }
 
 ensure :: Bool -> String -> Either String ()
@@ -239,8 +245,9 @@ bindColdPlayback parent runtime elfBytes = do
   ensure (start `mod` 32 == 0 && end `mod` 4 == 0 && end > start
     && B.length runtime == fromIntegral (end - start) && B.length runtime <= 0x5000)
     "native SD playback runtime bounds differ from the link"
-  let (storage, sections) = partition ((== ".bss.playback_trace") . E.sectionName) (sortOn E.sectionAddress
+  let (receiptSections, remaining) = partition ((== ".bss.playback_receipt") . E.sectionName) (sortOn E.sectionAddress
         [s | s <- E.elfSections elf, E.sectionAllocated s, E.sectionSize s > 0])
+      (storage, sections) = partition ((== ".bss.playback_trace") . E.sectionName) remaining
       checkSection cursor s = do
         let lo = E.sectionAddress s
             size = E.sectionSize s
@@ -267,6 +274,17 @@ bindColdPlayback parent runtime elfBytes = do
         && objectAt trace lo 0x6f00 && objectAt pending (lo + 0x6f00) 32) "native SD playback trace layout differs"
       pure (Just (ColdTelemetry lo 0x6f00 (lo + 0x6f00) (lo + 0x6f20)))
     _ -> Left "native SD playback trace storage is not unique"
+  receipt <- case (receiptSections, telemetry) of
+    ([], _) -> pure Nothing
+    ([section], Just t) -> do
+      symbol <- uniqueSymbol elf "XM1_COLD_PLAY_RECEIPT"
+      let lo = E.sectionAddress section
+      ensure (lo == 0xadff80 && lo >= coldTraceStorageEnd t && E.sectionSize section == 128
+        && E.sectionType section == 8 && E.sectionWritable section && not (E.sectionExecutable section)
+        && E.symbolKind symbol == E.ObjectSymbol && E.symbolValue symbol == lo && E.symbolSize symbol == 128)
+        "native SD PLAY receipt layout differs"
+      pure (Just (ColdPlayReceipt lo 128))
+    _ -> Left "native SD PLAY receipt requires one separate extent and the JPEG trace"
   let entries = C.playbackEntries
   bindings <- mapM (bindEntry elf start runtime) entries
   family <- deviceFamily elf start runtime entries
@@ -284,7 +302,7 @@ bindColdPlayback parent runtime elfBytes = do
       artifacts = [(Address site, new) | (site, _, new) <- publications]
   mapM_ checkedSource sources
   pure (ColdPlayback (Package (Address start) runtime ColdSdImage (digest runtime) bindings artifacts sources [] family)
-    start end publications telemetry)
+    start end publications telemetry receipt)
 
 uniqueSymbol :: E.Elf -> String -> Either String E.Symbol
 uniqueSymbol elf name = case [s | s <- E.globalSymbols elf, E.symbolName s == name] of

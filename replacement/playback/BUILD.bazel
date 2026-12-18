@@ -78,25 +78,34 @@ xm1_rust_elf(
     testonly = True,
 )
 
-xm1_rust_staticlib(
-    name = "cold-playback-trace-rust",
-    src = "lib.rs",
-    testonly = True,
-    data = [src for src in _SOURCES if src != "lib.rs"] + ["cold_telemetry.rs"],
-    rustc_flags = ["--cfg", "xm1_playback_telemetry"],
-    rlib_deps = {"xm1_trace": "//replacement/trace:arm"},
-)
+[
+    xm1_rust_staticlib(
+        name = "cold-playback-trace-rust" + suffix,
+        src = "lib.rs",
+        testonly = True,
+        data = [src for src in _SOURCES if src != "lib.rs"] + ["cold_telemetry.rs"] + extra_sources,
+        rustc_flags = ["--cfg", "xm1_playback_telemetry"] + flags,
+        rlib_deps = {"xm1_trace": "//replacement/trace:arm"},
+    )
+    for suffix, extra_sources, flags in [
+        ("", [], []),
+        ("-receipt", ["cold_play_receipt.rs"], ["--cfg", "xm1_playback_receipt"]),
+    ]
+]
 
-xm1_rust_elf(
-    name = "cold-playback-traced",
-    rust_staticlib = ":cold-playback-trace-rust",
-    asm_srcs = ["//:experiments/playback_jpeg/bindings.S"],
-    asm_defines = ["XM1_PLAYBACK_TRACE"],
-    link_script = "cold-playback.ld",
-    link_includes = ["//replacement/fixed_image:fixed-memory.ld"],
-    extra_ldflags = ["-Wl,--emit-relocs,--gc-sections"],
-    testonly = True,
-)
+[
+    xm1_rust_elf(
+        name = "cold-playback-traced" + suffix,
+        rust_staticlib = ":cold-playback-trace-rust" + suffix,
+        asm_srcs = ["//:experiments/playback_jpeg/bindings.S"],
+        asm_defines = ["XM1_PLAYBACK_TRACE"],
+        link_script = "cold-playback.ld",
+        link_includes = ["//replacement/fixed_image:fixed-memory.ld"],
+        extra_ldflags = ["-Wl,--emit-relocs,--gc-sections"],
+        testonly = True,
+    )
+    for suffix in ["", "-receipt"]
+]
 
 genrule(
     name = "playback-jpeg-no-source-bytes",

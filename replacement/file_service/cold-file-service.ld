@@ -8,6 +8,9 @@ MEMORY {
 
 SECTIONS {
   INCLUDE retired.ld
+  .bss.file_receipt 0xadff20 (NOLOAD) : {
+    KEEP(*(.bss.XM1_COLD_FILE_RECEIPT))
+  } > OWNED_FIXED
   .text 0xae0000 : {
     __fixed_body_start = .;
     *(.text .text.*)
@@ -22,4 +25,5 @@ SECTIONS {
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.ARM.attributes) *(.note*) *(.comment*) }
 }
 ASSERT(SIZEOF(.data) == 0 && SIZEOF(.bss) == 0, "cold file service contains mutable link state")
+ASSERT(SIZEOF(.bss.file_receipt) == 0 || SIZEOF(.bss.file_receipt) == 96, "cold file service receipt layout changed")
 ASSERT(__fixed_body_end <= ORIGIN(OWNED_FIXED) + LENGTH(OWNED_FIXED), "cold file service leaves the bank")

@@ -2,6 +2,9 @@
 #![deny(unsafe_code)]
 
 pub mod catalog;
+#[cfg(file_service_cold_receipt)]
+#[allow(unsafe_code)]
+mod cold_receipt;
 pub mod completion;
 pub mod counts;
 pub mod handles;

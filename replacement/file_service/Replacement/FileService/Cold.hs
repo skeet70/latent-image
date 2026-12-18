@@ -1,5 +1,5 @@
 module Replacement.FileService.Cold
-  ( ColdFileService (..), Span (..), Entry (..), FileOperation (..), Boundary (..), bindColdFileService
+  ( ColdFileService (..), Span (..), Entry (..), FileOperation (..), Boundary (..), ReceiptPlacement (..), bindColdFileService
   ) where
 
 import qualified ArmElf as E
@@ -22,11 +22,14 @@ data FileOperation = Open | Read | Close deriving (Eq, Show)
 
 data Boundary = Boundary { boundaryOperation :: FileOperation, boundaryCall :: Word32 }
 
+data ReceiptPlacement = ReceiptPlacement { receiptBase :: Word32, receiptLength :: Word32 }
+
 data ColdFileService = ColdFileService
   { coldBody :: Span
   , coldRetired :: [Span]
   , coldEntries :: [Entry]
   , coldBoundaries :: [Boundary]
+  , coldFileReceipt :: Maybe ReceiptPlacement
   }
 
 bindColdFileService :: B.ByteString -> Either String ColdFileService
@@ -39,7 +42,8 @@ bindColdFileService input = do
       low = E.sectionAddress
       end section = toInteger (low section) + toInteger (E.sectionSize section)
       within start finish section = low section >= start && end section <= toInteger finish
-      sections = sortOn low [s | s <- E.elfSections elf, E.sectionAllocated s, E.sectionSize s > 0]
+      (storage, sections) = partition ((== ".bss.file_receipt") . E.sectionName)
+        (sortOn low [s | s <- E.elfSections elf, E.sectionAllocated s, E.sectionSize s > 0])
       bytes section = B.take (fromIntegral (E.sectionSize section)) (B.drop (fromIntegral (E.sectionOffset section)) input)
       sectionSpan section = Span (low section) (bytes section)
   start <- unique "__fixed_body_start"
@@ -74,6 +78,17 @@ bindColdFileService input = do
     unless (Map.member address veneers) $ do
       word <- wordAt address
       unless (word == 0xe7f000f0) (Left "retired file service body is not filled with the expected traps")
+  receipt <- case storage of
+    [] -> pure Nothing
+    [section] -> do
+      let base = low section
+          size = E.sectionSize section
+      at <- unique "XM1_COLD_FILE_RECEIPT"
+      unless (base == 0xadff20 && size == 96 && at == base && end section <= toInteger start
+        && E.sectionType section == 8 && E.sectionWritable section && not (E.sectionExecutable section))
+        (Left "cold file receipt differs from its reserved writable extent")
+      pure (Just (ReceiptPlacement base size))
+    _ -> Left "cold file receipt extent is not unique"
   relocations <- E.relocationRecords elf
   boundaries <- forM [(Open, "file_service_fs_open", 0x701634),
                       (Read, "file_service_fs_read", 0x6feeec),
@@ -90,4 +105,4 @@ bindColdFileService input = do
       _ -> Left ("missing or duplicate cold file operation call: " ++ name)
   let previousEnds = start : map (fromInteger . end) body
       flat = B.concat [B.replicate (fromIntegral (low s-before)) 0 <> bytes s | (before,s) <- zip previousEnds body]
-  pure (ColdFileService (Span start flat) (map sectionSpan retired) entries boundaries)
+  pure (ColdFileService (Span start flat) (map sectionSpan retired) entries boundaries receipt)
