@@ -153,7 +153,9 @@ Decode:
 - `0xa9b880`: equal to the image's 136 record bytes means the record is intact.
 - `0xa9b908` ≥ 1: the bank entry ran on silicon; `0xa9b90c` = 0: its integrity check passed.
 
-Attach USB only after the shooting screen, on a start without DISP/BACK; the update screen's USB behaviour is unobserved. With `0x1cb8` the green lamp is the primary stage indicator and the read is the confirmation.
+The successful Body B SD1 run held Fn and the sub-command dial push before switching ON and released them afterward. The [ROM entry mapping](sd-boot-forcing-sheet.md) binds those active-low inputs to mode selection. A no-key startup test excludes input after the ROM gesture, not the gesture itself. Record both controls and ON separately. The normal shooting screen alone does not identify the boot medium.
+
+Attach USB only after the shooting screen, without using DISP/BACK. The update screen's USB behaviour is unobserved. With `0x1cb8` the green lamp is a stage indicator and the read confirms the image identity.
 
 ## 6. Limits and risks
 
@@ -219,6 +221,10 @@ The instrumented cold MENU comparison still matches 13 constructor submissions, 
 A separate cold native run completed the exact reviewed 288-byte plan, with the build header and two aliases of each receipt in five requests. A same-size plan mutation is refused before boot.
 
 The `root-startup-heap` variant adds the Rust general heap without changing the startup receipt or stock inputs (`E-XM1-OWNED-HEAP-NATIVE-SD-150`). Both roles use the same cold SD route. The heap arena ends at the telemetry bank, with a 32-byte guard cleared before the first allocation and undisturbed thereafter. All 1,318 allocations and 867 frees match by caller task, request size and live allocation identity. MENU open, exit and reentry preserve matching frames and render acknowledgments. The stock lock stays in place; this route does not exercise resize, calloc, trim, exhaustion or a core-1 heap caller.
+
+`root-startup-resident` replaces the image5 and plain producers on the exact previously qualified native SD heap image (`E-XM1-OWNED-RESIDENT-PRODUCERS-NATIVE-SD-150`). The image5 producer admits only mode 1, asks the retained service to clear BSS, and returns through the same ready flag and callback without reloading image5. On the plain route, Task95 enters the first observed hook between progress offers six and seven of 27, and the last observed hook after Task60's return. The separate final offer is not another extent.
+
+Both calls return zero in their original Task60 frames. Four frames and the MENU/BACK/MENU acknowledgments match the retained producers, with no modeled SD or NAND change. Linked controls independently exercise dirty BSS, exact fill boundaries and mode refusals. The natural run observes the ready flag and first consumers but does not hash whole extents at first use. Task60, storage, decoder, worker hooks and kernel remain stock. The new image is not admitted on Body B.
 
 ### 7.2 Frozen C1 native startup and limited read
 

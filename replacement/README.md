@@ -1207,6 +1207,14 @@ Scope: Conditional X-M1 1.50 flashloader entry/caller continuation through retai
 
 <!-- /evidence-record E-LATER-IMAGE5-SKIP-REFUSAL-NATIVE-150 -->
 
+<!-- evidence-record E-XM1-OWNED-RESIDENT-PRODUCERS-NATIVE-SD-150 -->
+
+E-XM1-OWNED-RESIDENT-PRODUCERS-NATIVE-SD-150: Rust owns the image5 and plain producers on the guarded native SD heap image. Both return zero to the retained Task60 in the original frames. Image5 requests the same BSS fill and reaches the same IRQ-set ready word, callback and first initializer entry without a storage read or decoder call inside the producer. The plain route offers 27 ordered extents and a separate final offer. The first hook runs between extents six and seven; the last observed hook follows the producer return.
+
+Scope: Exact emulator-only FFBOOT 27897efc47bb2768ebaa8c646b1bfe556308f5ba8fc25cca1c548a3b5823af8e with the same FFSYS and the already qualified owned heap parent. Both roles complete 2185 matching allocator operations, show four byte-identical shooting and MENU frames, and agree on the acknowledgments for MENU, BACK and MENU again. The owned image has 24 checked carriers with matching expected bytes at attach and Finish in both aliases. The fixed watch sees no intervening carrier writes. Modeled SD and NAND are unchanged. The separate linked execution passes 15 mode and BSS-fallback combinations with dirty inputs and unchanged halos.
+
+<!-- /evidence-record E-XM1-OWNED-RESIDENT-PRODUCERS-NATIVE-SD-150 -->
+
 ### Task60 loading owner in the Root bank
 
 [Startup workflow](startup.md#typed-lower-read-and-task60-owner).
