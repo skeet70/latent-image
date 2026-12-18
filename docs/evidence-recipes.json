@@ -12802,7 +12802,7 @@
   {
     "id": "E-XM1-OWNED-RESIDENT-TASK60-NATIVE-SD-150",
     "claim": "The Rust Task60 actor receives the native SD boot commands over the retained queue service and calls the owned resident image publishers. From reset it matches the retained actor's latch order {{order}}, with the image5 latch preceding its callback and the command-7 latch preceding the single synchronous barrier. In {{waits}} separate linked controls, unrelated requests pass a pending waiter, a refused producer leaves its latch clear, and a refused signal does not erase the committed result.",
-    "scope": "Exact emulator-only FFBOOT {{ffboot}} over the resident publisher image. The command-7 barrier returns zero on the cold route without a new post. The two roles match {{frames}} shooting and MENU frames and the render acknowledgments; modeled SD and NAND are unchanged. All {{regressions}} ordinary linked loading cases pass separately.",
+    "scope": "Exact emulator-only FFBOOT {{ffboot}} over the resident publisher image. The command-7 barrier returns zero on the cold route without a new post. The two roles match {{frames}} shooting and MENU frames and the render acknowledgments; modeled SD and NAND are unchanged. All {{regressions}} ordinary linked loading cases pass separately. One exact cold vendor pass reads {{vendor_windows}} windows: the expected header, Root and application receipts, and matching aliases of the eight Task60 publications.",
     "notes": "The linked wait controls use synthetic queue delivery, semaphore and clock ports. They test duplicate admission, spurious credits, wait refusal, expiry after copying a receipt, refused publication wake and nonresident mode. The cold route does not execute a pending barrier. The actor keeps the retained kernel queue, semaphore and seven auxiliary command implementations. Stack samples are not a whole-stack bound. No physical charger, cross-core timing, new camera read grant or Body B cutover is established.",
     "camera_state_change": "none",
     "artifacts": [
@@ -12816,7 +12816,11 @@
       "private-data/scratch/OwnedPlainProgress/runs/20261218T081735Z-resident-task60-wait-final-admit/result/replay.sh",
       "private-data/scratch/OwnedPlainProgress/runs/20261218T081735Z-resident-task60-wait-final-admit/result/observable-pair.jsonl",
       "private-data/scratch/OwnedPlainProgress/runs/20261218T081735Z-resident-task60-wait-final-admit/result/stack-samples.json",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T081735Z-resident-task60-wait-final-admit/result/verdict.json"
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T081735Z-resident-task60-wait-final-admit/result/verdict.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T082808Z-resident-task60-thirteen-window-read/result/transport.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T082808Z-resident-task60-thirteen-window-read/result/task60.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T082808Z-resident-task60-thirteen-window-read/result/wrong-plan.log",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T083341Z-body-b-task60-offline-packet/result/transport-rehearsal.txt"
     ],
     "facts": [
       {"name":"firmware_sha256","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T081735Z-resident-task60-wait-final-admit/result/verdict.json","pointer":["firmware_sha256"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
@@ -12825,7 +12829,8 @@
       {"name":"frames","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T081735Z-resident-task60-wait-final-admit/result/verdict.json","pointer":["identical_frames"],"expected":4},
       {"name":"waits","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T081735Z-resident-task60-wait-final-admit/result/verdict.json","pointer":["waits"],"expected":6},
       {"name":"regressions","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T081735Z-resident-task60-wait-final-admit/result/verdict.json","pointer":["nand_regressions"],"expected":17},
-      {"name":"passed","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T081735Z-resident-task60-wait-final-admit/result/verdict.json","pointer":["passed"],"expected":true}
+      {"name":"passed","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T081735Z-resident-task60-wait-final-admit/result/verdict.json","pointer":["passed"],"expected":true},
+      {"name":"vendor_windows","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T082808Z-resident-task60-thirteen-window-read/result/transport.json","pointer":["read_ram","windows"],"expected":13}
     ]
   },
   {

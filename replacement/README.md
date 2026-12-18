@@ -1219,7 +1219,7 @@ Scope: Exact emulator-only FFBOOT 27897efc47bb2768ebaa8c646b1bfe556308f5ba8fc25c
 
 E-XM1-OWNED-RESIDENT-TASK60-NATIVE-SD-150: The Rust Task60 actor receives the native SD boot commands over the retained queue service and calls the owned resident image publishers. From reset it matches the retained actor's latch order [0,8,7,2,4,5,6,3], with the image5 latch preceding its callback and the command-7 latch preceding the single synchronous barrier. In 6 separate linked controls, unrelated requests pass a pending waiter, a refused producer leaves its latch clear, and a refused signal does not erase the committed result.
 
-Scope: Exact emulator-only FFBOOT fc675426546cc3e3483d3b2b8e58c5a730e2627010a21bc5f79dae53144e9da8 over the resident publisher image. The command-7 barrier returns zero on the cold route without a new post. The two roles match 4 shooting and MENU frames and the render acknowledgments; modeled SD and NAND are unchanged. All 17 ordinary linked loading cases pass separately.
+Scope: Exact emulator-only FFBOOT fc675426546cc3e3483d3b2b8e58c5a730e2627010a21bc5f79dae53144e9da8 over the resident publisher image. The command-7 barrier returns zero on the cold route without a new post. The two roles match 4 shooting and MENU frames and the render acknowledgments; modeled SD and NAND are unchanged. All 17 ordinary linked loading cases pass separately. One exact cold vendor pass reads 13 windows: the expected header, Root and application receipts, and matching aliases of the eight Task60 publications.
 
 <!-- /evidence-record E-XM1-OWNED-RESIDENT-TASK60-NATIVE-SD-150 -->
 
