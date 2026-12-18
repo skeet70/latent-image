@@ -2,12 +2,13 @@
 module Main (main) where
 
 import Control.Monad (foldM)
-import Data.Aeson (encode, object, (.=))
+import Data.Aeson (Value, encode, object, (.=))
 import Data.Bits ((.&.), (.|.))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy.Char8 as L
 import Data.Either (isLeft)
 import Data.List (sortOn)
+import Data.Maybe (isJust)
 import Data.Word (Word32)
 import qualified Emulation.Image4Staging as I
 import qualified Emulation.PlaybackOwned as Playback
@@ -483,16 +484,20 @@ stageResidentTask60 (App.LinkedImage (App.ImageBytes body) (App.SymbolBytes name
      "task_entry" .= task, "bss_start" .= bssStart, "bss_end" .= bssEnd, "body_sha256" .= sha body,
      "carriers" .= map carrier (chunks ++ rows)]) <> "\n")
 
-stageColdPlayback :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
-stageColdPlayback bootPath sysPath bodyPath elfPath = do
-  work <- getEnv "XM1_RUN_WORK"
-  result <- getEnv "XM1_RUN_RESULT"
-  parent <- H.readRegular 0x2000000 bootPath
-  sys <- H.readRegular 4096 sysPath
-  body <- H.readRegular 0x5000 bodyPath
-  elf <- H.readRegular 0x50000 elfPath
-  let parentDigest = "2e91c38c786c7a3c53c774e8cd186b11f2ccc885618c776c46c6be73e9ebeb32"
-      sysDigest = "c393cd3cabdedb7680a92855539d4a9bc9b7ec18dcb09b9b73ec4e6ad5c6c19e"
+data ColdCalibration = IndexedCalibration | RetainedCalibration
+
+data ColdStage = ColdStage B.ByteString Value
+
+calibrationDigest :: ColdCalibration -> String
+calibrationDigest IndexedCalibration = "2e91c38c786c7a3c53c774e8cd186b11f2ccc885618c776c46c6be73e9ebeb32"
+calibrationDigest RetainedCalibration = "f01c276821c2134f93b885a03c28440498f4fe942ca4609ed432c369b63e324f"
+
+coldSysDigest :: String
+coldSysDigest = "c393cd3cabdedb7680a92855539d4a9bc9b7ec18dcb09b9b73ec4e6ad5c6c19e"
+
+composeColdPlayback :: ColdCalibration -> B.ByteString -> B.ByteString -> B.ByteString -> B.ByteString -> IO ColdStage
+composeColdPlayback calibration parent sys body elf = do
+  let parentDigest = calibrationDigest calibration
       header = atOffset parent Layout.imageBase (fromIntegral Layout.headerBytes)
       first = Layout.imageBase + Layout.headerBytes
       priorEnd = Layout.imageBase + U.word32At header 8
@@ -500,10 +505,13 @@ stageColdPlayback bootPath sysPath bodyPath elfPath = do
       priorBssEnd = U.word32At header 24
       priorId = U.word32At header 16
       priorBody = atOffset parent first (fromIntegral (priorEnd - first))
-  H.ensure (sha parent == parentDigest && sha sys == sysDigest) "cold playback requires the admitted calibration FFBOOT and FFSYS"
+  H.ensure (sha parent == parentDigest && sha sys == coldSysDigest) "cold playback requires the admitted calibration FFBOOT and FFSYS"
   priorRecord <- checked (R.makeRecord (R.BuildId priorId) (R.BodyBounds first priorEnd) (R.Bss priorBss priorBssEnd) priorBody)
   H.ensure (priorRecord == atOffset parent Layout.imageBase (B.length priorRecord)) "cold playback parent record differs from its CRC or bounds"
   playback <- checked (Playback.bindColdPlayback parent body elf)
+  case calibration of
+    RetainedCalibration -> H.ensure (isJust (Playback.coldTelemetry playback)) "retained cold media requires the linked JPEG trace"
+    IndexedCalibration -> pure ()
   let start = Playback.coldStart playback
       end = Playback.coldEnd playback
       traceBounds = maybe (end,end) (\t -> (Playback.coldTraceStart t, Playback.coldTraceStorageEnd t)) (Playback.coldTelemetry playback)
@@ -519,39 +527,28 @@ stageColdPlayback bootPath sysPath bodyPath elfPath = do
   _ <- checked (Charger.prove candidate)
   H.ensure (atOffset candidate priorBss (fromIntegral (priorBssEnd - priorBss)) ==
     atOffset parent priorBss (fromIntegral (priorBssEnd - priorBss))) "cold playback changed the prior BSS bytes"
-  B.writeFile (work </> "ffboot.bin") candidate
-  B.writeFile (work </> "ffsys.bin") sys
   let carrier (pc,old,new) = object ["start" .= pc, "bytes" .= B.length new, "stock_sha256" .= sha old, "owned_sha256" .= sha new]
       chunks = [(pc, atOffset parent pc (B.length bytes), bytes) | offset <- [0,4096 .. B.length body-1],
         let pc = start+fromIntegral offset, let bytes = B.take 4096 (B.drop offset body)]
-  L.writeFile (result </> "cold-playback-sd.json") (encode (object
+  pure (ColdStage candidate (object
     ["card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= parentDigest,
-     "ffboot_sha256" .= sha candidate, "ffsys_sha256" .= sysDigest, "build_id" .= build,
+     "ffboot_sha256" .= sha candidate, "ffsys_sha256" .= coldSysDigest, "build_id" .= build,
      "playback_start" .= start, "playback_end" .= end, "body_sha256" .= sha body, "elf_sha256" .= sha elf,
      "playback_trace_storage" .= (fmap (\t -> object ["base" .= Playback.coldTraceStart t, "bytes" .= Playback.coldTraceBytes t,
        "pending_word" .= Playback.coldPendingWord t]) (Playback.coldTelemetry playback)),
      "preserved_zero_storage" .= [priorBss, priorBssEnd], "publication_count" .= length publications,
-     "carriers" .= map carrier (chunks ++ publications)]) <> "\n")
+     "carriers" .= map carrier (chunks ++ publications)]))
 
-stageColdFileService :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
-stageColdFileService bootPath sysPath image4Path elfPath = do
-  work <- getEnv "XM1_RUN_WORK"
-  result <- getEnv "XM1_RUN_RESULT"
-  parent <- H.readRegular 0x2000000 bootPath
-  sys <- H.readRegular 4096 sysPath
-  image4 <- H.readRegular 0x300000 image4Path
-  elf <- H.readRegular 0x800000 elfPath
-  let parentDigest = "d9e89e9fe7af674a57b36e79a97d9a7ac4d9b149572950aaf7788f5f87b63c66"
-      sysDigest = "c393cd3cabdedb7680a92855539d4a9bc9b7ec18dcb09b9b73ec4e6ad5c6c19e"
-      header = atOffset parent Layout.imageBase (fromIntegral Layout.headerBytes)
+composeColdFileService :: B.ByteString -> B.ByteString -> B.ByteString -> IO ColdStage
+composeColdFileService parent image4 elf = do
+  let header = atOffset parent Layout.imageBase (fromIntegral Layout.headerBytes)
       first = Layout.imageBase + Layout.headerBytes
       priorEnd = Layout.imageBase + U.word32At header 8
       priorBss = U.word32At header 20
       priorBssEnd = U.word32At header 24
       priorId = U.word32At header 16
-  H.ensure (sha parent == parentDigest && sha sys == sysDigest
-    && sha image4 == "f2e2acab892dafeed85171f6870a411f0a2d5eae10921b86a24630d401dcff16")
-    "cold file service requires the admitted traced JPEG parent and stock image 4"
+  H.ensure (sha image4 == "f2e2acab892dafeed85171f6870a411f0a2d5eae10921b86a24630d401dcff16")
+    "cold file service requires canonical stock image 4"
   prior <- checked (R.makeRecord (R.BuildId priorId) (R.BodyBounds first priorEnd) (R.Bss priorBss priorBssEnd)
     (atOffset parent first (fromIntegral (priorEnd-first))))
   H.ensure (prior == atOffset parent Layout.imageBase (B.length prior)) "cold file service parent record differs from its CRC or bounds"
@@ -567,21 +564,61 @@ stageColdFileService bootPath sysPath image4Path elfPath = do
     (atOffset parent first (fromIntegral (start-first)) <> body))
   candidate <- composeChanges parent ((Layout.imageBase, atOffset parent Layout.imageBase (B.length record), record) : publications)
   _ <- checked (Charger.prove candidate)
-  B.writeFile (work </> "ffboot.bin") candidate
-  B.writeFile (work </> "ffsys.bin") sys
   let carrier (pc,old,new) = object ["start" .= pc, "bytes" .= B.length new, "stock_sha256" .= sha old, "owned_sha256" .= sha new]
       chunks = [(pc, atOffset parent pc (B.length bytes), bytes) | offset <- [0,4096 .. B.length body-1],
         let pc = start+fromIntegral offset, let bytes = B.take 4096 (B.drop offset body)]
-  L.writeFile (result </> "cold-file-service-sd.json") (encode (object
-    ["card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= parentDigest,
-     "ffboot_sha256" .= sha candidate, "ffsys_sha256" .= sysDigest, "build_id" .= build,
+  pure (ColdStage candidate (object
+    ["card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= sha parent,
+     "ffboot_sha256" .= sha candidate, "ffsys_sha256" .= coldSysDigest, "build_id" .= build,
      "service_start" .= start, "service_end" .= end, "body_sha256" .= sha body, "elf_sha256" .= sha elf,
      "retired_bytes" .= sum [B.length bytes | (_,_,bytes) <- publications],
      "retired_sections" .= length publications, "entry_count" .= length (FS.coldEntries service),
-     "carriers" .= map carrier (chunks ++ publications)]) <> "\n")
+     "carriers" .= map carrier (chunks ++ publications)]))
+
+writeColdStage :: B.ByteString -> B.ByteString -> [(FilePath, Value)] -> IO ()
+writeColdStage sys boot reports = do
+  work <- getEnv "XM1_RUN_WORK"
+  result <- getEnv "XM1_RUN_RESULT"
+  B.writeFile (work </> "ffboot.bin") boot
+  B.writeFile (work </> "ffsys.bin") sys
+  mapM_ (\(name, value) -> L.writeFile (result </> name) (encode value <> "\n")) reports
+
+stageColdPlayback :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdPlayback bootPath sysPath bodyPath elfPath = do
+  parent <- H.readRegular 0x2000000 bootPath
+  sys <- H.readRegular 4096 sysPath
+  body <- H.readRegular 0x5000 bodyPath
+  elf <- H.readRegular 0x50000 elfPath
+  ColdStage boot report <- composeColdPlayback IndexedCalibration parent sys body elf
+  writeColdStage sys boot [("cold-playback-sd.json", report)]
+
+stageColdFileService :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdFileService bootPath sysPath image4Path elfPath = do
+  parent <- H.readRegular 0x2000000 bootPath
+  sys <- H.readRegular 4096 sysPath
+  image4 <- H.readRegular 0x300000 image4Path
+  elf <- H.readRegular 0x800000 elfPath
+  H.ensure (sha parent == "d9e89e9fe7af674a57b36e79a97d9a7ac4d9b149572950aaf7788f5f87b63c66" && sha sys == coldSysDigest)
+    "cold file service requires the admitted traced JPEG FFBOOT and FFSYS"
+  ColdStage boot report <- composeColdFileService parent image4 elf
+  writeColdStage sys boot [("cold-file-service-sd.json", report)]
+
+stageColdMedia :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdMedia bootPath sysPath image4Path jpegBodyPath jpegElfPath serviceElfPath = do
+  parent <- H.readRegular 0x2000000 bootPath
+  sys <- H.readRegular 4096 sysPath
+  image4 <- H.readRegular 0x300000 image4Path
+  jpegBody <- H.readRegular 0x5000 jpegBodyPath
+  jpegElf <- H.readRegular 0x50000 jpegElfPath
+  serviceElf <- H.readRegular 0x800000 serviceElfPath
+  ColdStage withPlayback playbackReport <- composeColdPlayback RetainedCalibration parent sys jpegBody jpegElf
+  ColdStage boot serviceReport <- composeColdFileService withPlayback image4 serviceElf
+  writeColdStage sys boot [("cold-playback-sd.json", playbackReport), ("cold-file-service-sd.json", serviceReport)]
 
 main :: IO ()
 main = getArgs >>= \args -> case args of
+  ["cold-media", parentBoot, parentSys, image4, jpegBody, jpegElf, serviceElf] ->
+    stageColdMedia parentBoot parentSys image4 jpegBody jpegElf serviceElf
   ["cold-file-service", parentBoot, parentSys, image4, elf] -> stageColdFileService parentBoot parentSys image4 elf
   ["cold-playback", parentBoot, parentSys, body, elf] -> stageColdPlayback parentBoot parentSys body elf
   ["root-startup-resident", image5, image5Symbols, plain, plainSymbols, parentBoot, parentSys, dat, image4] -> do
@@ -624,4 +661,5 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry root-startup-resident IMAGE5_BIN IMAGE5_SYMBOLS PLAIN_BIN PLAIN_SYMBOLS PARENT_FFBOOT PARENT_FFSYS CANONICAL_DAT CANONICAL_IMAGE4"
       ,"       stage-root-telemetry root-startup-task60 TASK60_BIN TASK60_SYMBOLS PARENT_FFBOOT PARENT_FFSYS CANONICAL_DAT CANONICAL_IMAGE4"
       ,"       stage-root-telemetry cold-playback PARENT_FFBOOT PARENT_FFSYS PLAYBACK_BIN PLAYBACK_ELF"
-      ,"       stage-root-telemetry cold-file-service PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF"])
+      ,"       stage-root-telemetry cold-file-service PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF"
+      ,"       stage-root-telemetry cold-media RETAINED_FFBOOT RETAINED_FFSYS CANONICAL_IMAGE4 JPEG_BIN JPEG_ELF FILE_SERVICE_ELF"])
