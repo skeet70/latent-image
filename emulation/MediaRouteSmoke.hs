@@ -24,7 +24,7 @@ import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Data.Word (Word32, Word64, Word8)
-import Emulation.BridgeClient (Bridge (..), BridgeStopped (..), Fields, call, command, decodeHex, event, harness, num, objectAt, readMemory, require, send, textAt)
+import Emulation.BridgeClient (Bridge (..), BridgeStopped (..), Fields, asObject, call, command, decodeHex, event, harness, num, objectAt, readMemory, require, send, textAt)
 import qualified Emulation.CaptureStream as CS
 import Emulation.CompactPlayReadback (readCompactPlay)
 import qualified Emulation.MediaInspection as MI
@@ -1657,6 +1657,132 @@ fileServiceSites service =
   | FS.Boundary operation pc <- FS.coldBoundaries service,
     (address,label) <- [(pc,fileCallLabel operation), (pc+4,fileReturnLabel operation)]]
 
+newtype CompletionTarget = CompletionTarget Word32
+
+data CompletionBody = LinkedInterceptor | StockCompletion Int Digest
+
+data FileCompletionLayout = FileCompletionLayout
+  { completionOperation :: FS.FileOperation
+  , completionLabel :: T.Text
+  , completionCode :: Word32
+  , completionFlagOffset :: Int
+  , completionReturnsValue :: Bool
+  , completionTarget :: CompletionTarget
+  , completionBody :: CompletionBody
+  }
+
+fileCompletionLayouts :: [FileCompletionLayout]
+fileCompletionLayouts =
+  [ FileCompletionLayout FS.Open (fileServiceLabel "open_worker") 0x2c17 0x40 True (CompletionTarget 0x007217f0) LinkedInterceptor
+  , FileCompletionLayout FS.Read (fileServiceLabel "read_worker") 0x2c18 0x10 True (CompletionTarget 0x0121a8e4)
+      (StockCompletion 56 (Digest "1f9ce6ac5ea38c4990b440506d5f8c50d2963ec0a6995f09d5e93dbe5b41bf49"))
+  , FileCompletionLayout FS.Close (fileServiceLabel "close_worker") 0x2c1a 0x20 False (CompletionTarget 0x0121a988)
+      (StockCompletion 52 (Digest "350341ba20d340b856b8fcd87dc1ab1a811957dec9f967eedd589963949a7402"))
+  ]
+
+checkFileCallbackGuest :: Bridge -> FS.ColdFileService -> IO ()
+checkFileCallbackGuest bridge service = forM_ fileCompletionLayouts $ \layout -> do
+  let CompletionTarget address = completionTarget layout
+  case completionBody layout of
+    LinkedInterceptor -> require (any ((== address) . FS.spanAddress) (FS.coldRetired service))
+      "PLAY open callback is not published by the linked file service"
+    StockCompletion bytes expected -> do
+      body <- readGuest bridge address bytes
+      require (digest body == expected) "PLAY file callback differs from its pinned stock bytes"
+
+callbackLabel :: FileCompletionLayout -> T.Text
+callbackLabel layout = "file-completion-callback-" <> fileOperationName (completionOperation layout)
+
+fileCallbackSites :: [Site]
+fileCallbackSites =
+  [ Site address (callbackLabel layout) "X-M1 1.50 PLAY completion"
+  | layout <- fileCompletionLayouts, let CompletionTarget address = completionTarget layout ]
+
+completionPayloadBytes :: FileCompletionLayout -> Int
+completionPayloadBytes layout = completionFlagOffset layout + if completionReturnsValue layout then 12 else 8
+
+fileCompletionReads :: [Site] -> Value
+fileCompletionReads sites = object
+  ([ K.fromString (hex32 (siteAddress site)) .=
+      [ registerRead 0 12 False, registerRead 8 (completionPayloadBytes layout) True ]
+  | site <- sites, layout <- fileCompletionLayouts, siteLabel site == completionLabel layout ]
+  ++ [K.fromString (hex32 address) .= [[savedOpenCallback,4] :: [Word32]]
+     | layout <- fileCompletionLayouts, LinkedInterceptor <- [completionBody layout], let CompletionTarget address = completionTarget layout])
+  where
+    savedOpenCallback = 0x91028c
+    registerRead :: Int -> Int -> Bool -> Value
+    registerRead offset bytes indirect = object
+      (["register" .= (0 :: Int), "offset" .= offset, "bytes" .= bytes] ++ ["indirect" .= True | indirect])
+
+fileCompletionSamples :: TraceLedger -> [Hit] -> Either String [Value]
+fileCompletionSamples ledger hits = do
+  let layouts = Map.fromList [(completionLabel layout, layout) | layout <- fileCompletionLayouts]
+      labels = Map.keys layouts ++ map callbackLabel fileCompletionLayouts
+      selected = filter ((`elem` labels) . hitLabel) hits
+      counts = Map.fromListWith (+) [(hitLabel hit, 1 :: Integer) | hit <- selected]
+      covered label = let n = Map.findWithDefault 0 label counts in n > 0 && n == sincePress ledger label
+      paired [] = Right []
+      paired (worker : callback : rest) = do
+        layout <- needed "worker before callback" (Map.lookup (hitLabel worker) layouts)
+        unless (hitLabel callback == callbackLabel layout) (Left "PLAY file callback is out of order")
+        entry <- sample layout worker callback
+        (entry :) <$> paired rest
+      paired _ = Left "PLAY file worker has no observed callback"
+  unless (all covered labels) (Left "PLAY file completion observations are incomplete")
+  paired selected
+  where
+    word :: B.ByteString -> Int -> Word32
+    word bytes offset = sum [fromIntegral (B.index bytes (offset + i)) `shiftL` (8*i) | i <- [0..3]]
+    needed label = maybe (Left ("PLAY file completion lacks " ++ label)) Right
+    sample layout hit callbackHit = do
+      record <- asObject (hitRaw hit)
+      callbackRecord <- asObject (hitRaw callbackHit)
+      core <- needed "core" (num "core" record :: Maybe Int)
+      sp <- needed "stack pointer" (textAt "sp" record)
+      link <- needed "return site" (textAt "lr" record)
+      psr <- needed "processor status" (num "cpsr" record :: Maybe Word32)
+      instructions <- needed "instruction count" (hitInstructions hit)
+      invoked <- needed "callback instruction count" (hitInstructions callbackHit)
+      callbackLink <- needed "callback return site" (textAt "lr" callbackRecord)
+      callbackStack <- needed "callback stack pointer" (textAt "sp" callbackRecord)
+      callbackPsr <- needed "callback processor status" (num "cpsr" callbackRecord :: Maybe Word32)
+      status <- needed "callback status" (hitR0 callbackHit)
+      forwarded <- case completionBody layout of
+        StockCompletion _ _ -> Right Nothing
+        LinkedInterceptor -> case KM.lookup "memory" callbackRecord of
+          Just (Array rows) | [String bytes] <- toList rows -> do
+            actual <- decodeHex bytes
+            unless (B.length actual == 4) (Left "PLAY open callback forwarding slot is truncated")
+            Right (Just (word actual 0))
+          _ -> Left "PLAY open callback lacks its forwarding slot"
+      let CompletionTarget target = completionTarget layout
+      unless (invoked > instructions && num "core" callbackRecord == Just core && callbackPsr .&. 31 == psr .&. 31)
+        (Left "PLAY file callback escaped the worker context")
+      headerAddress <- needed "header address" (hitR0 hit)
+      ranges <- case KM.lookup "stack_memory" record of
+        Just (Array rows) -> traverse (\row -> asObject row >>= needed "read bytes" . textAt "bytes" >>= decodeHex) (toList rows)
+        _ -> Left "PLAY file completion lacks request reads"
+      case ranges of
+        [header, payload]
+          | B.length header == 12, B.length payload == completionPayloadBytes layout
+          , word header 0 .&. 0xffff == completionCode layout -> do
+              let flags = completionFlagOffset layout
+                  callback = word payload 0
+                  blocking = word payload flags /= 0
+              unless (callback == target) (Left "PLAY file callback differs from the posted request")
+              value <- if completionReturnsValue layout
+                then Just <$> needed "callback return value" (hitR 1 callbackHit)
+                else Right Nothing
+              pure (object ["operation" .= fileOperationName (completionOperation layout),
+                "instruction" .= instructions, "core" .= core, "sp" .= sp, "lr" .= link,
+                "cpsr" .= psr, "header" .= headerAddress, "payload" .= word header 8,
+                "callback" .= callback, "callback_instruction" .= invoked, "callback_lr" .= callbackLink,
+                "callback_sp" .= callbackStack, "callback_cpsr" .= callbackPsr, "forwarded_callback" .= forwarded,
+                "status" .= status, "value" .= value, "blocking" .= blocking,
+                "status_slot" .= word payload (flags+4),
+                "result_slot" .= (if completionReturnsValue layout then Just (word payload (flags+8)) else Nothing)])
+        _ -> Left "PLAY file completion request differs from its layout"
+
 fileOperationName :: FS.FileOperation -> T.Text
 fileOperationName FS.Open = "open"
 fileOperationName FS.Read = "read"
@@ -1706,13 +1832,16 @@ runRoute options owned fileService telemetry ownedPreparation ownedWitness direc
   let route = optRoute options
       resetPause = [Site start jpegResetPause "owned reset entry after pending status publication"
         | isJust telemetry, (PC.JpegReset, start, _) <- PO.deviceServices owned]
+      receipt = fileService >>= FS.coldFileReceipt
       sites = routeSites route ++ (if route == PlayRoute then decodeObservationSites owned else [])
-        ++ maybe [] fileServiceSites fileService
+        ++ maybe [] fileServiceSites fileService ++ [site | isJust receipt, site <- fileCallbackSites]
+      completionReads = ["reads" .= fileCompletionReads sites | isJust receipt]
   forM_ fileService (checkFileServiceGuest bridge journal)
-  forM_ (fileService >>= FS.coldFileReceipt) $ \receipt -> do
-    bytes <- readGuest bridge (FS.receiptBase receipt) (fromIntegral (FS.receiptLength receipt))
+  forM_ receipt $ \placed -> do
+    bytes <- readGuest bridge (FS.receiptBase placed) (fromIntegral (FS.receiptLength placed))
     require (B.all (== 0) bytes) "cold file receipt was already active before PLAY"
-  _ <- call bridge (command "trace-sites" ["sites" .= object [K.fromString (hex32 (siteAddress s)) .= siteLabel s | s <- sites]])
+    forM_ fileService (checkFileCallbackGuest bridge)
+  _ <- call bridge (command "trace-sites" (["sites" .= object [K.fromString (hex32 (siteAddress s)) .= siteLabel s | s <- sites]] ++ completionReads))
   note journal "trace-sites" (toJSON (map siteValue sites))
   ownedPrefixAck <- forM owned $ \package -> do
     checkOwnedGuest bridge journal package
@@ -1804,9 +1933,9 @@ runRoute options owned fileService telemetry ownedPreparation ownedWitness direc
     note journal "jpeg-prefix-bus" (object
       ["empty" .= either (const False) (const True) (PJ.emptyBatch prefix), "qualified_play_jobs" .= False])
     _ <- call bridge (command "trace-sites"
-      [ "sites" .= object [K.fromString (hex32 (siteAddress s)) .= siteLabel s | s <- sites ++ resetPause]
+      ([ "sites" .= object [K.fromString (hex32 (siteAddress s)) .= siteLabel s | s <- sites ++ resetPause]
       , "pauses" .= object ([K.fromText label .= (64 :: Int) | label <- ["jpeg-preview-copy","jpeg-start-store","jpeg-status-loaded","jpeg-endpoint-loaded","jpeg-request-released","jpeg-request-cancelled"]]
-          ++ [K.fromText jpegResetPause .= (1 :: Int) | not (null resetPause)]) ])
+          ++ [K.fromText jpegResetPause .= (1 :: Int) | not (null resetPause)]) ] ++ completionReads))
     pure ()
   let advance = if route == PlayRoute then playbackAdvance directory bridge journal observed target owned telemetry else call bridge
   pressed <- if captureObservationEnabled (optCaptureObservation options)
@@ -1864,9 +1993,14 @@ runRoute options owned fileService telemetry ownedPreparation ownedWitness direc
             window (index + 1) (if active || index == 0 then 0 else quiet + 1 :: Int) sd count
   final <- window (0 :: Int) (0 :: Int) sd0 startHits
   forM_ fileService (checkFileServiceGuest bridge journal)
-  forM_ (fileService >>= FS.coldFileReceipt) $ \receipt -> do
-    bytes <- readGuest bridge (FS.receiptBase receipt) (fromIntegral (FS.receiptLength receipt))
+  forM_ receipt $ \placed -> do
+    bytes <- readGuest bridge (FS.receiptBase placed) (fromIntegral (FS.receiptLength placed))
     B.writeFile (directory </> "file-receipt.bin") bytes
+    ledger <- readIORef (obsLedger observed)
+    hits <- readIORef (obsHits observed)
+    completions <- either harness pure (fileCompletionSamples ledger hits)
+    writeJson (directory </> "file-completions.json") (toJSON completions)
+    note journal "file-completions" (toJSON completions)
   when (route == PlayRoute) $ do
     tailBatch <- jpegBatch directory bridge journal observed owned False
     either harness pure (PJ.emptyBatch tailBatch)
