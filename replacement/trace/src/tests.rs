@@ -336,12 +336,11 @@ fn out_of_range_arguments_are_dropped_and_counted_never_a_panic() {
         trace.dispatched(0, set, table, index);
     }
     assert_eq!(trace.census[0].iter().map(|w| w.load(Ordering::Relaxed)).sum::<u32>(), 0);
-    // A counter index past the table, and record kinds 0 and 14.
     trace.count(0, COUNTERS as u16);
     trace.count(0, u16::MAX);
     let before = entries(&trace, 0).len();
     assert_eq!(trace.record(0, Record { clock: 1, site: 1, kind: 0, context: 43, words: [0, 0] }), None);
-    assert_eq!(trace.record(0, Record { clock: 2, site: 1, kind: 14, context: 43, words: [0, 0] }), None);
+    assert_eq!(trace.record(0, Record { clock: 2, site: 1, kind: 16, context: 43, words: [0, 0] }), None);
     assert_eq!(entries(&trace, 0).len(), before);
     assert_eq!((trace.rejected(0), trace.rejected(1)), (10, 0));
     // In range, all still land.

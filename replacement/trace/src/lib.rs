@@ -208,6 +208,10 @@ pub enum Kind {
     StorageUntrusted = 12,
     /// A CPU exception reached stock's dispatcher: (pc, type << 24 | fault status bits 0..23).
     Exception = 13,
+    /// Words are the device address and the observed value.
+    MmioRead = 14,
+    /// Words are the device address and the issued value.
+    MmioWrite = 15,
 }
 
 impl Kind {
@@ -226,6 +230,8 @@ impl Kind {
             11 => Kind::KernelPost,
             12 => Kind::StorageUntrusted,
             13 => Kind::Exception,
+            14 => Kind::MmioRead,
+            15 => Kind::MmioWrite,
             _ => return None,
         })
     }
@@ -508,7 +514,7 @@ struct Status {
     /// race this core's interrupt handlers.
     unmasked_calls: AtomicU32,
     /// Normal-operation calls dropped for out-of-range arguments: census entries no table has
-    /// (`census_bit` refused them), counter indices past the table, record kinds outside 1..=13.
+    /// (`census_bit` refused them), counter indices past the table, unsupported record kinds.
     rejected: AtomicU32,
     /// NAND issuer-level refusals on this core (`storage_untrusted`); nonzero ends the session. The
     /// first one's site, command word, detail word and clock follow.
@@ -843,7 +849,7 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
     }
 
     /// Writes one record to `core`'s rings and, when its kind is refusal class, to its refusal area;
-    /// a kind outside 1..=13 is dropped and counted in `rejected`.
+    /// an unsupported kind is dropped and counted in `rejected`.
     pub fn record(&self, core: usize, record: Record) -> Option<Placement> {
         if Kind::from_byte(record.kind & 0x7f).is_none() {
             saturating_increment(&self.status[core % CORES].rejected);
@@ -1294,6 +1300,13 @@ fn on_core(f: impl FnOnce(usize)) {
             f(core);
         }
     });
+}
+
+/// Publishes the trace header on core 0 before its first instrumented operation.
+#[cfg(target_arch = "arm")]
+#[inline(never)]
+pub fn initialize_recorder() {
+    on_core(|_| {});
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]

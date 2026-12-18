@@ -1288,16 +1288,30 @@ data DecodeJob
 
 data DecodeRelease = DecodeRelease { releaseHolds :: Bool, releaseValue :: Value }
 data DecodePause = PreviewCopyPause | StartDecodePause | StatusPause | EndpointPause | ReleasePause
+data PlaybackPause = DecodeBoundary DecodePause | PendingReset
+data TraceBoundary = TraceReady | TraceReset | TraceStopped | TraceDone
 
-decodePause :: T.Text -> Either String DecodePause
-decodePause label = case label of
-  "jpeg-preview-copy" -> Right PreviewCopyPause
-  "jpeg-start-store" -> Right StartDecodePause
-  "jpeg-status-loaded" -> Right StatusPause
-  "jpeg-endpoint-loaded" -> Right EndpointPause
-  "jpeg-request-released" -> Right ReleasePause
-  "jpeg-request-cancelled" -> Right ReleasePause
-  _ -> Left "unexpected trace pause in playback"
+traceBoundaryName :: TraceBoundary -> String
+traceBoundaryName boundary = case boundary of
+  TraceReady -> "ready"
+  TraceReset -> "reset"
+  TraceStopped -> "stop"
+  TraceDone -> "done"
+
+jpegResetPause :: T.Text
+jpegResetPause = "jpeg-reset-pending"
+
+decodePause :: T.Text -> Either String PlaybackPause
+decodePause label
+  | label == jpegResetPause = Right PendingReset
+  | otherwise = DecodeBoundary <$> case label of
+      "jpeg-preview-copy" -> Right PreviewCopyPause
+      "jpeg-start-store" -> Right StartDecodePause
+      "jpeg-status-loaded" -> Right StatusPause
+      "jpeg-endpoint-loaded" -> Right EndpointPause
+      "jpeg-request-released" -> Right ReleasePause
+      "jpeg-request-cancelled" -> Right ReleasePause
+      _ -> Left "unexpected trace pause in playback"
 
 decodeObservationSites :: Maybe PO.Package -> [Site]
 decodeObservationSites owned =
@@ -1350,8 +1364,8 @@ checkCompletionCaller bridge journal owned = do
 
 newtype PlaybackPauseId = PlaybackPauseId Word64
 
-playbackAdvance :: FilePath -> Bridge -> Journal -> Observed -> Target -> Maybe PO.Package -> Value -> IO Fields
-playbackAdvance directory bridge journal observed target owned request = call bridge request >>= continue
+playbackAdvance :: FilePath -> Bridge -> Journal -> Observed -> Target -> Maybe PO.Package -> Maybe (TraceBoundary -> IO ()) -> Value -> IO Fields
+playbackAdvance directory bridge journal observed target owned telemetry request = call bridge request >>= continue
   where
     continue reply
       | textAt "state" reply /= Just "trace-paused" = pure reply
@@ -1364,6 +1378,11 @@ playbackAdvance directory bridge journal observed target owned request = call br
           hit <- maybe (harness "trace pause lacks its event") pure (case reverse hits of h:_ -> Just h; [] -> Nothing)
           require (case hitRaw hit of Object o -> num "core" o == Just (0 :: Int); _ -> False) "decode pause is not on the primary CPU"
           paused <- either harness pure (decodePause (hitLabel hit))
+          case paused of
+            PendingReset -> maybe (harness "unexpected JPEG reset snapshot") ($ TraceReset) telemetry
+            DecodeBoundary boundary -> sampleDecode boundary hit
+          call bridge (command "trace-resume" ["pause_id" .= pauseId]) >>= continue
+    sampleDecode paused hit = do
           bus <- jpegBatch directory bridge journal observed owned True
           case paused of
             PreviewCopyPause -> do
@@ -1473,7 +1492,6 @@ playbackAdvance directory bridge journal observed target owned request = call br
               modifyIORef' (obsDecodeReleases observed) (++ [DecodeRelease (either (const False) (const True) checked) receipt])
               writeIORef (obsDecodePending observed) Nothing
               note journal "decode-released" receipt
-          call bridge (command "trace-resume" ["pause_id" .= pauseId]) >>= continue
 
 data RawGeometry = RawGeometry
   { rgDestination :: Word32, rgLeft :: Int, rgTop :: Int, rgWidth :: Int, rgHeight :: Int
@@ -1615,9 +1633,11 @@ newFiles directory before after = fmap concat . forM (viewFolders after) $ \fold
                   , "extents" .= map extentValue (extentsOf (viewVolume after) clusters)
                   , "sha256" .= digestText (digest bytes), "soi" .= soi, "eoi" .= eoi, "fujifilm_in_first_64k" .= fujifilm ]))
 
-runRoute :: Options -> Maybe PO.Package -> IORef (Maybe PO.Witness) -> IORef (Maybe PO.QualificationEvidence) -> FilePath -> FilePath -> Bridge -> Journal -> Observed -> IO ()
-runRoute options owned ownedPreparation ownedWitness directory original bridge journal observed = do
+runRoute :: Options -> Maybe PO.Package -> Maybe (TraceBoundary -> IO ()) -> IORef (Maybe PO.Witness) -> IORef (Maybe PO.QualificationEvidence) -> FilePath -> FilePath -> Bridge -> Journal -> Observed -> IO ()
+runRoute options owned telemetry ownedPreparation ownedWitness directory original bridge journal observed = do
   let route = optRoute options
+      resetPause = [Site start jpegResetPause "owned reset entry after pending status publication"
+        | isJust telemetry, (PC.JpegReset, start, _) <- PO.deviceServices owned]
       sites = routeSites route ++ (if route == PlayRoute then decodeObservationSites owned else [])
   _ <- call bridge (command "trace-sites" ["sites" .= object [K.fromString (hex32 (siteAddress s)) .= siteLabel s | s <- sites]])
   note journal "trace-sites" (toJSON (map siteValue sites))
@@ -1711,10 +1731,11 @@ runRoute options owned ownedPreparation ownedWitness directory original bridge j
     note journal "jpeg-prefix-bus" (object
       ["empty" .= either (const False) (const True) (PJ.emptyBatch prefix), "qualified_play_jobs" .= False])
     _ <- call bridge (command "trace-sites"
-      [ "sites" .= object [K.fromString (hex32 (siteAddress s)) .= siteLabel s | s <- sites]
-      , "pauses" .= object [K.fromText label .= (64 :: Int) | label <- ["jpeg-preview-copy","jpeg-start-store","jpeg-status-loaded","jpeg-endpoint-loaded","jpeg-request-released","jpeg-request-cancelled"]] ])
+      [ "sites" .= object [K.fromString (hex32 (siteAddress s)) .= siteLabel s | s <- sites ++ resetPause]
+      , "pauses" .= object ([K.fromText label .= (64 :: Int) | label <- ["jpeg-preview-copy","jpeg-start-store","jpeg-status-loaded","jpeg-endpoint-loaded","jpeg-request-released","jpeg-request-cancelled"]]
+          ++ [K.fromText jpegResetPause .= (1 :: Int) | not (null resetPause)]) ])
     pure ()
-  let advance = if route == PlayRoute then playbackAdvance directory bridge journal observed target owned else call bridge
+  let advance = if route == PlayRoute then playbackAdvance directory bridge journal observed target owned telemetry else call bridge
   pressed <- if captureObservationEnabled (optCaptureObservation options)
     then captureAdvance bridge journal observed CS.ShutterSequence (routeInput route)
     else advance (routeInput route)
@@ -2076,13 +2097,17 @@ main = do
   options <- getArgs >>= parseOptions
   selection <- either harness pure (PO.selection (optRoute options == PlayRoute) (optInstalled options) (optOwnedPlayback options))
   installed <- mapM PO.loadPackage selection
-  owned <- case optColdPlayback options of
-    Nothing -> pure (snd <$> installed)
+  cold <- case optColdPlayback options of
+    Nothing -> pure Nothing
     Just (ColdPlaybackPaths parent runtime elf) -> do
       parentBytes <- B.readFile parent
       runtimeBytes <- B.readFile runtime
       elfBytes <- B.readFile elf
-      Just . PO.coldPackage <$> either harness pure (PO.bindColdPlayback parentBytes runtimeBytes elfBytes)
+      Just <$> either harness pure (PO.bindColdPlayback parentBytes runtimeBytes elfBytes)
+  let owned = case cold of
+        Just playback -> Just (PO.coldPackage playback)
+        Nothing -> snd <$> installed
+      trace = cold >>= PO.coldTelemetry
   ownedWitness <- newIORef Nothing
   ownedPreparation <- newIORef Nothing
   directory <- freshOutput (optOutput options)
@@ -2152,6 +2177,15 @@ main = do
     , env = Just (environment ++ [("XM1_KEY_RELEASE_LOG", directory </> "key-release.jsonl"), ("XM1_KEY_RELEASE_ROUTE", "issue124-" ++ routeName (optRoute options))]) }
   reader <- CS.newBoundedReader output
   let bridge = Bridge input reader requests replies
+      snapshotFor storage boundary = do
+        let label = traceBoundaryName boundary
+        pending <- readGuest bridge (PO.coldPendingWord storage) 4
+        bytes <- readGuest bridge (PO.coldTraceStart storage) (PO.coldTraceBytes storage)
+        B.writeFile (directory </> ("jpeg-trace-" ++ label ++ ".bin")) bytes
+        B.writeFile (directory </> ("jpeg-pending-" ++ label ++ ".bin")) pending
+        note journal "jpeg-telemetry" (object ["boundary" .= label, "bytes" .= B.length bytes, "pending_sha256" .= digestText (digest pending)])
+      snapshotTrace = snapshotFor <$> trace
+      snapshot boundary = forM_ snapshotTrace ($ boundary)
   observed <- newObserved
   outcome <- try $ do
     startOptions <- event bridge "start-options"
@@ -2165,11 +2199,16 @@ main = do
     ready <- event bridge "ready"
     forM_ installed $ \(selected, _) -> either harness pure (PO.validateReady selected start (Object ready))
     note journal "ready" (object ["checkpoint" .= KM.lookup "checkpoint" ready, "pre_attach" .= KM.lookup "pre_attach" ready])
-    stopped <- try (runRoute options owned ownedPreparation ownedWitness directory card bridge journal observed)
+    snapshot TraceReady
+    stopped <- try (runRoute options owned snapshotTrace ownedPreparation ownedWitness directory card bridge journal observed)
     case stopped of
       Left (BridgeStopped message) -> do
         writeIORef (obsStop observed) (Just message)
         note journal "bridge-stopped" (toJSON message)
+        stoppedTrace <- try (snapshot TraceStopped)
+        case stoppedTrace of
+          Left e -> note journal "jpeg-telemetry-stop-error" (toJSON (displayException (e :: SomeException)))
+          Right () -> pure ()
         jpegActive <- readIORef (obsJpegActive observed)
         when jpegActive $ do
           tailResult <- try (jpegBatch directory bridge journal observed owned False)
@@ -2189,6 +2228,7 @@ main = do
             Left e -> note journal "capture-observation-finish-error" (toJSON (displayException (e :: SomeException)))
             Right reply -> note journal "finish" (Object reply)
       Right () -> do
+        snapshot TraceDone
         finished <- call bridge (command "finish" [])
         note journal "finish" (Object finished)
   jpegActive <- readIORef (obsJpegActive observed)

@@ -168,8 +168,7 @@ fn clean_invalidate(start: usize, bytes: usize) {
     unsafe { core::arch::asm!("dsb", options(nostack, preserves_flags)) };
 }
 
-/// C entries for assembly paths. A kind outside 1..=13 or a counter past the table is dropped and
-/// counted in the core's `rejected` (`Trace::record`, `Trace::count`).
+/// Unsupported kinds and out-of-range counters are dropped and counted in the core's `rejected`.
 #[cfg(target_arch = "arm")]
 #[no_mangle]
 pub extern "C" fn xm1_trace_record(site: u32, kind: u32, context: u32, a: u32, b: u32) {

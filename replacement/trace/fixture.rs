@@ -143,6 +143,8 @@ fn main() {
     body.trace.raise_mark(mark::HANDLER_CORE0, 3200, body.clock, 0xffc);
     body.trace.raise_mark(mark::TASK43, 0x900, body.clock, 0x00a7_1a00);
     body.trace.raise_mark(mark::MENU_ENGINE, 0x180, body.clock, 0x00bd_7408);
+    body.put(0, 0x0702, Kind::MmioRead, context::IRQ, [0xffff_0004, 0x11]);
+    body.put(0, 0x0702, Kind::MmioWrite, context::IRQ, [0xffff_0004, 0x10]);
     body.save(&out.join("fixture-body.bin"));
 
     // Core 1 past both rings: the initialisation record and 383 kept, 301 more into a 256-slot ring,

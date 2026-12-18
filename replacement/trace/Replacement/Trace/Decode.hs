@@ -9,7 +9,7 @@ module Replacement.Trace.Decode
   , Resolution (..), loadResolution, emptyResolution
   , Event (..), CounterValue (..), Gap (..), Decoded (..), CensusEntry (..)
   , BootStamp (..), bootStamps, bootStages, bootSteps
-  , decodeSources, decodedJson, hex8, censusReadNote, censusDuringReads, fifoControlSite, fifoControlCounter, liveViewPasses
+  , decodeSources, decodeStopped, decodedJson, hex8, censusReadNote, censusDuringReads, fifoControlSite, fifoControlCounter, liveViewPasses
   ) where
 
 import Control.Monad (forM, forM_, mfilter, when)
@@ -389,6 +389,31 @@ wholeIn windows capture role = case [w | w <- windows, windowRole w == role] of
   [] -> Nothing
   ws@(first : _) -> bytesOf (capturedIn windows capture role) (windowAddress first) (sum (map windowBytes ws))
 
+decodeStopped :: [F.Symbol] -> FilePath -> B.ByteString -> Either String Decoded
+decodeStopped symbols path bytes = do
+  trace <- F.lookupSymbol symbols "XM1_TRACE"
+  when (B.length bytes /= traceBytes || F.symbolSize trace /= fromIntegral traceBytes)
+    (Left "stopped snapshot does not cover exactly one schema-1 trace")
+  header <- parseHeader bytes
+  let base = F.symbolAddress trace
+      alias = uncachedAlias base
+      statuses n = coreCount * n
+      regions =
+        [(TraceHead, 0, headBytes), (StatusAgain, statusOffset, statuses statusStride)
+        ,(Refusals, refusalCountsOffset, refusalRegionBytes)
+        ,(Exceptions, exceptionOffset, statuses exceptionStride + 4 * markStride)
+        ,(Census, censusOffset, statuses (censusWords * 4))]
+        ++ concat [[(KeepFirst core, keepOffset core, keepCapacity * recordBytes)
+                  ,(Wrapping core, wrapOffset core, wrapCapacity * recordBytes)
+                  ,(Counters core, counterOffset core, counterCapacity * 4)] | core <- [0 .. coreCount-1]]
+      windows = [Window index (alias + fromIntegral offset) count "stopped trace" role
+        | (index, (role, offset, count)) <- zip [0..] regions]
+      chunks = M.fromList [(index, B.take count (B.drop offset bytes))
+        | (index, (_, offset, count)) <- zip [0..] regions]
+      source = Source path (PlanMatch windows windows Nothing) (M.singleton 0 (Capture chunks M.empty False []))
+  when (headerBase header /= base) (Left "stopped trace header base differs from the link")
+  decodeSources emptyResolution symbols Nothing windows 0 [source]
+
 -- | Pass `pass` of each capture (stop), in the order given (the attach order of one boot). Each stop
 -- decodes on its own under `stops` (status, panic records, counters and their change since the
 -- stop before, exception records, stack marks, refusal-area counts). The merge takes each window
@@ -660,7 +685,7 @@ decodeSources resolution symbols image windows pass sources = do
               else Nothing)
           , "rejected" .= latest rejectedCalls
           , "rejected_note" .= (if any (> 0) (latest rejectedCalls)
-              then Just ("normal-operation calls were dropped for out-of-range arguments (census entries outside the published counts, counter indices past the table, record kinds outside 1..13); the trace never panics on them" :: String)
+              then Just ("normal-operation calls were dropped for unsupported census entries, counter indices or record kinds" :: String)
               else Nothing) ]
       latest field = [ maximum (0 : [field (st !! core) | (_, s, _, _) <- views', Just st <- [againOf (chosen s) `orElse` statusesOf (chosen s)]])
                      | core <- [0 .. coreCount - 1] ]
@@ -1178,6 +1203,7 @@ typedEvent resolution core ring index trusted record =
     a = recordWord0 record
     b = recordWord1 record
     queueOperation = "queue=" ++ show ((a `shiftR` 16) .&. 0xff) ++ " op=" ++ hex4 (fromIntegral (a .&. 0xffff))
+    mmio = (kindName kind ++ " " ++ hex8 a, Just (hex8 b), ["address" .= hex8 a, "value" .= hex8 b])
     (interface, result, detail) = case kind of
       RetainedEnter -> ("retained " ++ hex8 a, Nothing, ["target" .= code resolution a, "return_address" .= code resolution b])
       RetainedReturn -> ("retained " ++ hex8 a, Just (hex8 b), ["target" .= code resolution a])
@@ -1195,3 +1221,5 @@ typedEvent resolution core ring index trusted record =
       Milestone -> ("milestone " ++ milestoneName a, Nothing, ["argument" .= hex8 b])
       Exception -> ( "exception " ++ exceptionTypeName (b `shiftR` 24), Nothing
                    , ["pc" .= code resolution a, "fault_status_bits" .= hex8 (b .&. 0x00ffffff)] )
+      MmioRead -> mmio
+      MmioWrite -> mmio

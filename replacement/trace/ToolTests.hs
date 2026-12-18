@@ -357,6 +357,11 @@ main = do
   let bj = json body
       heap = [toJSON e | e <- decodedEvents body, eventKind e == "retained-enter", fst (eventWords e) == 0x0072b110]
   check "a retained target resolves to its shim row" (map (field "shim_rows" . field "target") heap == [Array (V.fromList [String "fixture-01"])])
+  check "one address can carry distinct IRQ register reads and writes in order"
+    ([(eventKind e, eventContext e, eventInterface e, eventResult e) | e <- decodedEvents body
+      , eventKind e `elem` ["mmio-read", "mmio-write"]] ==
+        [("mmio-read", 0x81, "mmio-read 0xffff0004", Just "0x00000011"),
+         ("mmio-write", 0x81, "mmio-write 0xffff0004", Just "0x00000010")])
   check "the panic record decodes with its location as the cause, in each stop and merged"
     ([field "location" (field "cause" p) | c <- array (field "stops" bj), p <- array (field "panic" c)] == [String "0x0000beef"]
       && [map (`field` p) ["core", "count", "later_panics", "ring_records"] | p <- array (field "cores" (field "panics" bj))] == [map Number [0, 1, 0, 0]]

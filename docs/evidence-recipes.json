@@ -13006,6 +13006,34 @@
     ]
   },
   {
+    "id": "E-XM1-OWNED-NATIVE-SD-JPEG-TELEMETRY-150",
+    "claim": "The cold SD JPEG firmware's own trace records all {{device_rows}} ordered channel-9 accesses seen by the independent FujiMod observer, including {{reads}} reads and {{writes}} writes. The same run pairs {{pairs}} retained call entries and R0 handbacks. The preview, full decode and final displayed image still match archived stock.",
+    "scope": "FujiMod on exact emulator-only FFBOOT {{ffboot}}, with one snapshot taken while paused at the owned configure-reset entry. The published pending word is {{pending}} before the command, its trace is an exact per-core prefix of the resumed trace, and the next device record is the actual reset command. At route finish the pending word is {{returned}} (generation six, Returned). All {{records}} decoded records are trusted, {{irq}} from IRQ context. Neither the rings nor the independent observer reports loss in this capture. Changing a bus value rejects the comparison.",
+    "notes": "The pending state marks a reset phase and does not establish a hang or timeout. Retained records cover the linked named service veneers, not dynamic callbacks, compiler copy helpers, or MMIO occurring inside retained code. The hardware tick provider is the stock-published TK0W word; its nominal ticks do not prove timing transparency. No physical IRQ stack, charger or timing admission. The separate completed Body B Task60 packet is not this image.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T155726Z-cold-jpeg-trace-stage/result/cold-playback-sd.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T160148Z-cold-jpeg-stop-controls-build/result/tests.log",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T160255Z-cold-jpeg-reset-pending-readback/result/verdict.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T160538Z-cold-jpeg-qualified-telemetry/result/verdict.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T160538Z-cold-jpeg-qualified-telemetry/result/decoded-trace.json"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T104532Z-resident-calibration-reviewed-stage/result/root-startup-task60-sd.json","pointer":["firmware_sha256"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
+      {"name":"ffboot","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T160255Z-cold-jpeg-reset-pending-readback/result/verdict.json","pointer":["ffboot_sha256"],"expected":"d9e89e9fe7af674a57b36e79a97d9a7ac4d9b149572950aaf7788f5f87b63c66"},
+      {"name":"render_match","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T160255Z-cold-jpeg-reset-pending-readback/result/verdict.json","pointer":["passed"],"expected":true},
+      {"name":"ordered_match","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T160538Z-cold-jpeg-qualified-telemetry/result/verdict.json","pointer":["passed"],"expected":true},
+      {"name":"device_rows","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T160538Z-cold-jpeg-qualified-telemetry/result/verdict.json","pointer":["device_rows"],"expected":81},
+      {"name":"reads","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T160538Z-cold-jpeg-qualified-telemetry/result/verdict.json","pointer":["read_rows"],"expected":24},
+      {"name":"writes","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T160538Z-cold-jpeg-qualified-telemetry/result/verdict.json","pointer":["write_rows"],"expected":57},
+      {"name":"pairs","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T160538Z-cold-jpeg-qualified-telemetry/result/verdict.json","pointer":["retained_pairs"],"expected":65},
+      {"name":"pending","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T160538Z-cold-jpeg-qualified-telemetry/result/verdict.json","pointer":["pending_reset_word"],"expected":49},
+      {"name":"returned","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T160538Z-cold-jpeg-qualified-telemetry/result/verdict.json","pointer":["done_reset_word"],"expected":96},
+      {"name":"records","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T160538Z-cold-jpeg-qualified-telemetry/result/verdict.json","pointer":["records"],"expected":213},
+      {"name":"irq","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T160538Z-cold-jpeg-qualified-telemetry/result/verdict.json","pointer":["irq_records"],"expected":25}
+    ]
+  },
+  {
     "id": "E-XM1-OWNED-RESIDENT-PRODUCERS-NATIVE-SD-150",
     "claim": "Rust owns the image5 and plain producers on the guarded native SD heap image. Both return zero to the retained Task60. Image5 requests the same BSS fill and reaches the same IRQ-set ready word, callback and first initializer entry without a storage read or decoder call inside the producer. The plain route offers {{progress}} ordered extents and a separate final offer. The first hook runs between extents six and seven; the last observed hook follows the producer return.",
     "scope": "FujiMod on exact FFBOOT {{ffboot}} with the same FFSYS and the already qualified owned heap parent. Both roles complete {{heap_calls}} matching allocator operations, show four byte-identical shooting and MENU frames, and agree on the acknowledgments for MENU, BACK and MENU again. The owned image has {{carriers}} checked carriers with matching expected bytes at attach and Finish in both aliases. The fixed watch sees no intervening carrier writes. Modeled SD and NAND are unchanged. The separate linked execution passes {{resident_controls}} mode and BSS-fallback combinations with dirty inputs and unchanged halos. A separate no-key cold boot completes the reviewed {{vendor_windows}}-window read with the expected header and both pairs of startup receipts.",

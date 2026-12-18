@@ -1271,6 +1271,14 @@ Scope: FujiMod on emulator-only FFBOOT c2301db8acea361dd350351f720d35431fb4ba682
 
 <!-- /evidence-record E-XM1-OWNED-NATIVE-SD-JPEG-LIFECYCLE-150 -->
 
+<!-- evidence-record E-XM1-OWNED-NATIVE-SD-JPEG-TELEMETRY-150 -->
+
+E-XM1-OWNED-NATIVE-SD-JPEG-TELEMETRY-150: The cold SD JPEG firmware's own trace records all 81 ordered channel-9 accesses seen by the independent FujiMod observer, including 24 reads and 57 writes. The same run pairs 65 retained call entries and R0 handbacks. The preview, full decode and final displayed image still match archived stock.
+
+Scope: FujiMod on exact emulator-only FFBOOT d9e89e9fe7af674a57b36e79a97d9a7ac4d9b149572950aaf7788f5f87b63c66, with one snapshot taken while paused at the owned configure-reset entry. The published pending word is 49 before the command, its trace is an exact per-core prefix of the resumed trace, and the next device record is the actual reset command. At route finish the pending word is 96 (generation six, Returned). All 213 decoded records are trusted, 25 from IRQ context. Neither the rings nor the independent observer reports loss in this capture. Changing a bus value rejects the comparison.
+
+<!-- /evidence-record E-XM1-OWNED-NATIVE-SD-JPEG-TELEMETRY-150 -->
+
 ### Task60 loading owner in the Root bank
 
 [Startup workflow](startup.md#typed-lower-read-and-task60-owner).

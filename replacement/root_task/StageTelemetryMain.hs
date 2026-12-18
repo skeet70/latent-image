@@ -505,14 +505,15 @@ stageColdPlayback bootPath sysPath bodyPath elfPath = do
   playback <- checked (Playback.bindColdPlayback parent body elf)
   let start = Playback.coldStart playback
       end = Playback.coldEnd playback
+      traceBounds = maybe (end,end) (\t -> (Playback.coldTraceStart t, Playback.coldTraceStorageEnd t)) (Playback.coldTelemetry playback)
       publications = Playback.coldPublications playback
       newBody = atOffset parent first (fromIntegral (start-first)) <> body
       encodePublication (site, old, new) = U.putWord32 site <> old <> new
       build = R.crc32 (U.putWord32 priorId <> body <> B.concat (map encodePublication publications))
-  H.ensure (start >= priorBssEnd && end <= Layout.imageLimit && end <= fromIntegral (B.length parent)
-    && build /= priorId && B.all (== 0) (atOffset parent priorEnd (fromIntegral (end-priorEnd))))
+  H.ensure (start >= priorBssEnd && snd traceBounds <= Layout.imageLimit && snd traceBounds <= fromIntegral (B.length parent)
+    && build /= priorId && B.all (== 0) (atOffset parent priorEnd (fromIntegral (snd traceBounds-priorEnd))))
     "cold playback does not fit the admitted zero-backed extension"
-  record <- checked (R.makeRecord (R.BuildId build) (R.BodyBounds first end) (R.Bss end end) newBody)
+  record <- checked (R.makeRecord (R.BuildId build) (R.BodyBounds first end) (uncurry R.Bss traceBounds) newBody)
   candidate <- composeChanges parent ((Layout.imageBase, atOffset parent Layout.imageBase (B.length record), record) : publications)
   _ <- checked (Charger.prove candidate)
   H.ensure (atOffset candidate priorBss (fromIntegral (priorBssEnd - priorBss)) ==
@@ -526,6 +527,8 @@ stageColdPlayback bootPath sysPath bodyPath elfPath = do
     ["card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= parentDigest,
      "ffboot_sha256" .= sha candidate, "ffsys_sha256" .= sysDigest, "build_id" .= build,
      "playback_start" .= start, "playback_end" .= end, "body_sha256" .= sha body, "elf_sha256" .= sha elf,
+     "playback_trace_storage" .= (fmap (\t -> object ["base" .= Playback.coldTraceStart t, "bytes" .= Playback.coldTraceBytes t,
+       "pending_word" .= Playback.coldPendingWord t]) (Playback.coldTelemetry playback)),
      "preserved_zero_storage" .= [priorBss, priorBssEnd], "publication_count" .= length publications,
      "carriers" .= map carrier (chunks ++ publications)]) <> "\n")
 

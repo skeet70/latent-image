@@ -162,10 +162,10 @@ fn fatal() -> ! {
 }
 
 unsafe fn configure(request: *mut Request) -> ServiceResult {
-    unsafe {
-        write_volatile(ACTIVE, JobAddress(request as u32));
-        xm1_jpeg_reset();
-    }
+    unsafe { write_volatile(ACTIVE, JobAddress(request as u32)) };
+    #[cfg(xm1_playback_telemetry)]
+    crate::cold_telemetry::reset_begin(crate::cold_telemetry::ResetOrigin::Configure);
+    unsafe { xm1_jpeg_reset() };
     let request = unsafe { current() };
     let configuration = CONFIGURATION;
     let width = read_field!(request, width);
@@ -237,6 +237,8 @@ unsafe fn configure(request: *mut Request) -> ServiceResult {
 }
 
 unsafe fn finish() {
+    #[cfg(xm1_playback_telemetry)]
+    crate::cold_telemetry::reset_begin(crate::cold_telemetry::ResetOrigin::Release);
     unsafe { xm1_jpeg_reset() };
     let token = unsafe { read_volatile(IRQ_TOKEN) };
     if token.0 != 0 {
@@ -251,6 +253,8 @@ unsafe fn finish() {
 /// The address must name a four-byte-aligned writable 0x54-byte request that remains live through release. Nonzero callbacks must implement void(void).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn xm1_playback_jpeg_acquire(address: u32) {
+    #[cfg(xm1_playback_telemetry)]
+    xm1_trace::initialize_recorder();
     let request = address as *mut Request;
     if unsafe { xm1_jpeg_wait(TRANSACTION_LOCK, WaitDeadline::Forever).0 } != 0 { fatal(); }
     if unsafe { read_volatile(RESOURCE).0 } == 0
