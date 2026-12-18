@@ -1303,6 +1303,14 @@ Scope: FujiMod on FFBOOT 5229264e8a94231c74c1ffee6e9aa2557624bf2625c6ee5106dec03
 
 <!-- /evidence-record E-XM1-NATIVE-SD-OWNED-FILES-STOCK-JPEG-150 -->
 
+<!-- evidence-record E-XM1-NATIVE-SD-READ-WORKERS-150 -->
+
+E-XM1-NATIVE-SD-READ-WORKERS-150: A child of the reviewed transaction-only FFBOOT publishes exactly four Rust file-worker entry branches while leaving the media dispatcher, the other 59 file-service entries, WRITE's private callee, JPEG and IRQ stock. Native cold startup and ordinary PLAY render both archived stock JPEG outputs and the final frame. In the same boot, four guarded vendor reads return 300 bytes for two closed file lifetimes.
+
+Scope: FujiMod FFBOOT ebcf599a989033cfe3125b581597caaa0357ba39599fb16f48604ba10abe33e0 from parent 6ec67750368f7f14c92f5e0b92d856bf507bda94d1ee7419514aba5d3be3698c. Only the header, owned bank, four branch words and reserved receipt carriers differ; the former BSS and receipt load at zero. The stock dispatcher sees six attachment and twelve PLAY commands, including two open, two read, two close and one seek routed through the selected workers on Task28. The readback records 102400 then 3412792 bytes with an absolute seek to 102400. From startup through the USB response the native SD watch records 358 commands, no accepted SD writes or NAND mutations, complete transaction coverage and unchanged SD/NAND images. The selected worker returning paths use at most 1872 bytes of synchronous stack; with the observed stock task wrapper, 88-byte task-side interrupt charge and 16-byte guard, the bound is 2096 of Task28's 3072 bytes. This is emulator evidence only; physical PLAY still requires an independent exact-byte review, the separate #190 residual-risk decision and a new owner go. It neither measures charger state nor establishes arbitrary live IRQ nesting.
+
+<!-- /evidence-record E-XM1-NATIVE-SD-READ-WORKERS-150 -->
+
 ### Task60 loading owner in the Root bank
 
 [Startup workflow](startup.md#typed-lower-read-and-task60-owner).

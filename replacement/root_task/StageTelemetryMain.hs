@@ -543,8 +543,8 @@ composeColdPlayback calibration parent sys body elf = do
       "carriers" .= map carrier (chunks ++ publications)] ++
      ["play_receipt" .= object ["base" .= Playback.coldPlayReceiptStart r, "bytes" .= Playback.coldPlayReceiptBytes r] | r <- maybe [] pure receipt])), receipt)
 
-composeColdFileService :: Maybe Playback.ColdPlayReceipt -> B.ByteString -> B.ByteString -> B.ByteString -> IO ColdStage
-composeColdFileService playReceipt parent image4 elf = do
+composeColdFileService :: FS.FileServiceCut -> Maybe Playback.ColdPlayReceipt -> B.ByteString -> B.ByteString -> B.ByteString -> IO ColdStage
+composeColdFileService cut playReceipt parent image4 elf = do
   let header = atOffset parent Layout.imageBase (fromIntegral Layout.headerBytes)
       first = Layout.imageBase + Layout.headerBytes
       priorEnd = Layout.imageBase + U.word32At header 8
@@ -556,7 +556,7 @@ composeColdFileService playReceipt parent image4 elf = do
   prior <- checked (R.makeRecord (R.BuildId priorId) (R.BodyBounds first priorEnd) (R.Bss priorBss priorBssEnd)
     (atOffset parent first (fromIntegral (priorEnd-first))))
   H.ensure (prior == atOffset parent Layout.imageBase (B.length prior)) "cold file service parent record differs from its CRC or bounds"
-  service <- checked (FS.bindColdFileService elf)
+  service <- checked (FS.bindColdFileService elf >>= FS.selectFileServiceCut cut)
   let FS.Span start body = FS.coldBody service
       end = start + fromIntegral (B.length body)
       publications = [(pc, atOffset image4 (pc-0x61c400) (B.length bytes), bytes) | FS.Span pc bytes <- FS.coldRetired service]
@@ -603,16 +603,23 @@ stageColdPlayback bootPath sysPath bodyPath elfPath = do
   (ColdStage boot report, _) <- composeColdPlayback IndexedCalibration parent sys body elf
   writeColdStage sys boot [("cold-playback-sd.json", report)]
 
-stageColdFileService :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
-stageColdFileService bootPath sysPath image4Path elfPath = do
+stageColdFileService :: FS.FileServiceCut -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdFileService cut bootPath sysPath image4Path elfPath = do
   parent <- H.readRegular 0x2000000 bootPath
   sys <- H.readRegular 4096 sysPath
   image4 <- H.readRegular 0x300000 image4Path
   elf <- H.readRegular 0x800000 elfPath
-  H.ensure (sha parent `elem` [calibrationDigest RetainedCalibration, "d9e89e9fe7af674a57b36e79a97d9a7ac4d9b149572950aaf7788f5f87b63c66"]
-    && sha sys == coldSysDigest) "cold file service requires the admitted calibration or traced JPEG FFBOOT and FFSYS"
-  ColdStage boot report <- composeColdFileService Nothing parent image4 elf
-  writeColdStage sys boot [("cold-file-service-sd.json", report)]
+  let parentDigest = sha parent
+      (accepted, reportName) = case cut of
+        FS.WholeFileService ->
+          (parentDigest `elem` [calibrationDigest RetainedCalibration, "d9e89e9fe7af674a57b36e79a97d9a7ac4d9b149572950aaf7788f5f87b63c66"],
+           "cold-file-service-sd.json")
+        FS.ReadWorkersOnly ->
+          (parentDigest == "6ec67750368f7f14c92f5e0b92d856bf507bda94d1ee7419514aba5d3be3698c",
+           "cold-file-read-workers-sd.json")
+  H.ensure (accepted && sha sys == coldSysDigest) "cold file service requires the admitted FFBOOT and FFSYS for this cut"
+  ColdStage boot report <- composeColdFileService cut Nothing parent image4 elf
+  writeColdStage sys boot [(reportName, report)]
 
 stageColdMedia :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
 stageColdMedia bootPath sysPath image4Path jpegBodyPath jpegElfPath serviceElfPath = do
@@ -623,14 +630,15 @@ stageColdMedia bootPath sysPath image4Path jpegBodyPath jpegElfPath serviceElfPa
   jpegElf <- H.readRegular 0x50000 jpegElfPath
   serviceElf <- H.readRegular 0x800000 serviceElfPath
   (ColdStage withPlayback playbackReport, receipt) <- composeColdPlayback RetainedCalibration parent sys jpegBody jpegElf
-  ColdStage boot serviceReport <- composeColdFileService receipt withPlayback image4 serviceElf
+  ColdStage boot serviceReport <- composeColdFileService FS.WholeFileService receipt withPlayback image4 serviceElf
   writeColdStage sys boot [("cold-playback-sd.json", playbackReport), ("cold-file-service-sd.json", serviceReport)]
 
 main :: IO ()
 main = getArgs >>= \args -> case args of
   ["cold-media", parentBoot, parentSys, image4, jpegBody, jpegElf, serviceElf] ->
     stageColdMedia parentBoot parentSys image4 jpegBody jpegElf serviceElf
-  ["cold-file-service", parentBoot, parentSys, image4, elf] -> stageColdFileService parentBoot parentSys image4 elf
+  ["cold-file-service", parentBoot, parentSys, image4, elf] -> stageColdFileService FS.WholeFileService parentBoot parentSys image4 elf
+  ["cold-file-read-workers", parentBoot, parentSys, image4, elf] -> stageColdFileService FS.ReadWorkersOnly parentBoot parentSys image4 elf
   ["cold-playback", parentBoot, parentSys, body, elf] -> stageColdPlayback parentBoot parentSys body elf
   ["root-startup-resident", image5, image5Symbols, plain, plainSymbols, parentBoot, parentSys, dat, image4] -> do
     image5Artifact <- linked 388 image5 image5Symbols

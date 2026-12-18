@@ -1,5 +1,6 @@
 module Replacement.FileService.Cold
-  ( ColdFileService (..), Span (..), Entry (..), FileOperation (..), Boundary (..), ReceiptPlacement (..), bindColdFileService
+  ( ColdFileService (..), Span (..), Entry (..), FileOperation (..), Boundary (..), ReceiptPlacement (..)
+  , FileServiceCut (..), bindColdFileService, selectFileServiceCut
   ) where
 
 import qualified ArmElf as E
@@ -24,6 +25,9 @@ data Boundary = Boundary { boundaryOperation :: FileOperation, boundaryCall :: W
 
 data ReceiptPlacement = ReceiptPlacement { receiptBase :: Word32, receiptLength :: Word32 }
 
+data FileServiceCut = WholeFileService | ReadWorkersOnly
+  deriving (Eq)
+
 data ColdFileService = ColdFileService
   { coldBody :: Span
   , coldRetired :: [Span]
@@ -31,6 +35,27 @@ data ColdFileService = ColdFileService
   , coldBoundaries :: [Boundary]
   , coldFileReceipt :: Maybe ReceiptPlacement
   }
+
+selectFileServiceCut :: FileServiceCut -> ColdFileService -> Either String ColdFileService
+selectFileServiceCut WholeFileService service = Right service
+selectFileServiceCut ReadWorkersOnly service = do
+  case coldFileReceipt service of
+    Nothing -> Left "the read-worker cut requires its file receipt"
+    Just _ -> pure ()
+  selected <- mapM publication [(0x7115a4, "open_worker"), (0x71edbc, "read_worker"),
+    (0x711768, "close_worker"), (0x71eca4, "seek_worker")]
+  pure service { coldRetired = map fst selected, coldEntries = map snd selected }
+  where
+    publication (site, name) = case ([entry | entry <- coldEntries service, entryName entry == name],
+      [B.take 4 (B.drop (fromIntegral (site - start)) bytes)
+      | Span start bytes <- coldRetired service, start <= site, toInteger site + 4 <= toInteger start + toInteger (B.length bytes)]) of
+      ([entry], [bytes]) -> do
+        let word = sum [fromIntegral (B.index bytes index) `shiftL` (8 * index) | index <- [0..3]] :: Word32
+            delta = (fromIntegral (word `shiftL` 8) :: Int32) `shiftR` 6
+        unless (word .&. 0xff000000 == 0xea000000 && site + 8 + fromIntegral delta == entryTarget entry)
+          (Left ("read-worker publication has the wrong target: " ++ name))
+        pure (Span site bytes, entry)
+      _ -> Left ("read-worker publication is missing or ambiguous: " ++ name)
 
 bindColdFileService :: B.ByteString -> Either String ColdFileService
 bindColdFileService input = do

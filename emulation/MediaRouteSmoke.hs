@@ -67,7 +67,7 @@ newtype RunDocumentPath = RunDocumentPath FilePath
 newtype NativeSdGatePath = NativeSdGatePath FilePath
 
 data ColdPlaybackPaths = ColdPlaybackPaths FilePath FilePath FilePath
-newtype ColdFileServicePath = ColdFileServicePath FilePath
+data ColdFileServicePath = ColdFileServicePath FS.FileServiceCut FilePath
 
 -- | Row width of a `raw16-index-ramp12` sensor raster: sample i of the row-major raster holds i mod 4096.
 newtype RampRasterWidth = RampRasterWidth Int deriving (Show)
@@ -117,7 +117,7 @@ usage = unlines
   , "  [--installed DIR --owned-playback PACKAGE_DIR] (requires --route play)"
   , "  [--native-sd-gate JSON] (fresh programmed NAND and SD boot, requires --route play)"
   , "  [--cold-playback PARENT_FFBOOT PLAYBACK_BIN PLAYBACK_ELF] (requires --native-sd-gate)"
-  , "  [--cold-file-service FILE_SERVICE_ELF] (requires --native-sd-gate)"
+  , "  [--cold-file-service FILE_SERVICE_ELF | --cold-file-read-workers FILE_SERVICE_ELF] (requires --native-sd-gate)"
   , "  [--capture-continuation-observation | --capture-second-filter-observation | --capture-second-filter-save-observation]"
   , "  (capture observation requires --route s1-s2 --windows 1)"
   , "Without --checkpoints the bridge uses private-data/emulator-checkpoints/xm1-ram-push-fujimod."
@@ -138,6 +138,8 @@ parseOptions = go Nothing Nothing Nothing Nothing defaults
           usageError "--cold-file-service requires --native-sd-gate"
       | isJust (optColdPlayback o) && not (isJust (optNativeSdGate o)) =
           usageError "--cold-playback requires --native-sd-gate"
+      | Just (ColdFileServicePath FS.ReadWorkersOnly _) <- optColdFileService o, isJust (optColdPlayback o) =
+          usageError "--cold-file-read-workers requires stock playback"
       | isJust (optNativeSdGate o) && route /= PlayRoute =
           usageError "--native-sd-gate requires --route play"
       | isJust (optNativeSdGate o) && (isJust (optInstalled o) || isJust (optOwnedPlayback o)) =
@@ -171,7 +173,9 @@ parseOptions = go Nothing Nothing Nothing Nothing defaults
     go s h out r o ("--cold-playback" : parent : runtime : elf : rest)
       | not (isJust (optColdPlayback o)) = go s h out r o { optColdPlayback = Just (ColdPlaybackPaths parent runtime elf) } rest
     go s h out r o ("--cold-file-service" : elf : rest)
-      | not (isJust (optColdFileService o)) = go s h out r o { optColdFileService = Just (ColdFileServicePath elf) } rest
+      | not (isJust (optColdFileService o)) = go s h out r o { optColdFileService = Just (ColdFileServicePath FS.WholeFileService elf) } rest
+    go s h out r o ("--cold-file-read-workers" : elf : rest)
+      | not (isJust (optColdFileService o)) = go s h out r o { optColdFileService = Just (ColdFileServicePath FS.ReadWorkersOnly elf) } rest
     go s h out r o ("--installed" : v : rest) = go s h out r o { optInstalled = Just v } rest
     go s h out r o ("--owned-playback" : v : rest) = go s h out r o { optOwnedPlayback = Just v } rest
     go s h out r o ("--boot-rom" : v : rest) = go s h out r o { optBootRom = v } rest
@@ -1646,21 +1650,24 @@ newFiles directory before after = fmap concat . forM (viewFolders after) $ \fold
 fileServiceLabel :: String -> T.Text
 fileServiceLabel name = T.pack ("owned-file-service-" ++ name)
 
-requiredFileEntries :: [String]
-requiredFileEntries = ["route", "read_worker"]
+requiredFileEntries :: FS.ColdFileService -> [String]
+requiredFileEntries service
+  | "route" `elem` names = ["route", "read_worker"]
+  | otherwise = names
+  where names = map FS.entryName (FS.coldEntries service)
 
 fileServiceSites :: FS.ColdFileService -> [Site]
 fileServiceSites service =
   [Site (FS.entryTarget entry) (fileServiceLabel name) "linked cold file service"
   | entry <- FS.coldEntries service, let name = FS.entryName entry,
-    name `elem` ("open_worker" : "close_worker" : "seek_worker" : requiredFileEntries)] ++
+    name `elem` ("open_worker" : "close_worker" : "seek_worker" : requiredFileEntries service)] ++
   [Site address label "bound owned call to retained filesystem"
   | FS.Boundary operation pc <- FS.coldBoundaries service,
     (address,label) <- [(pc,fileCallLabel operation), (pc+4,fileReturnLabel operation)]]
 
 newtype CompletionTarget = CompletionTarget Word32
 
-data CompletionBody = LinkedInterceptor | StockCompletion Int Digest
+data CompletionBody = OpenInterceptor | StockCompletion Int Digest
 
 data CompletionOperation = Transfer FS.FileOperation | SeekCompletion
 
@@ -1680,7 +1687,7 @@ data FileCompletionLayout = FileCompletionLayout
 
 fileCompletionLayouts :: [FileCompletionLayout]
 fileCompletionLayouts =
-  [ FileCompletionLayout (Transfer FS.Open) (fileServiceLabel "open_worker") 0x2c17 0x40 True (CompletionTarget 0x007217f0) LinkedInterceptor
+  [ FileCompletionLayout (Transfer FS.Open) (fileServiceLabel "open_worker") 0x2c17 0x40 True (CompletionTarget 0x007217f0) OpenInterceptor
   , FileCompletionLayout (Transfer FS.Read) (fileServiceLabel "read_worker") 0x2c18 0x10 True (CompletionTarget 0x0121a8e4)
       (StockCompletion 56 (Digest "1f9ce6ac5ea38c4990b440506d5f8c50d2963ec0a6995f09d5e93dbe5b41bf49"))
   , FileCompletionLayout (Transfer FS.Close) (fileServiceLabel "close_worker") 0x2c1a 0x20 False (CompletionTarget 0x0121a988)
@@ -1695,8 +1702,8 @@ checkFileCallbackGuest bridge service = do
   forM_ fileCompletionLayouts $ \layout -> do
     let CompletionTarget address = completionTarget layout
     case completionBody layout of
-      LinkedInterceptor -> require (any ((== address) . FS.spanAddress) (FS.coldRetired service))
-        "PLAY open callback is not published by the linked file service"
+      OpenInterceptor -> unless (any ((== address) . FS.spanAddress) (FS.coldRetired service)) $
+        checkStock address 68 (Digest "d8d74eb0efa932abe9886ee48dffdeb6e1a7d099a1e2d9ab5e51265f2c623735")
       StockCompletion bytes expected -> checkStock address bytes expected
   where
     checkStock address bytes expected = do
@@ -1744,7 +1751,7 @@ fileCompletionReads sites = object
   where
     currentTask = toJSON ([0x40054760,4] :: [Word32])
     saved layout = case completionBody layout of
-      LinkedInterceptor -> [toJSON ([0x91028c,4] :: [Word32])]
+      OpenInterceptor -> [toJSON ([0x91028c,4] :: [Word32])]
       StockCompletion {} -> []
     registerRead :: Int -> Int -> Bool -> Value
     registerRead offset bytes indirect = object
@@ -1763,7 +1770,7 @@ fileCompletionSamples task ledger hits = do
         unless (hitLabel callback == callbackLabel layout) (Left "PLAY file callback is out of order")
         (forwarded, remaining) <- case completionBody layout of
           StockCompletion {} -> Right (Nothing, rest)
-          LinkedInterceptor -> case rest of
+          OpenInterceptor -> case rest of
             forward : others | hitLabel forward == forwardedOpenLabel -> Right (Just forward, others)
             _ -> Left "PLAY open interceptor did not invoke the expected stock callback"
         entry <- sample node layout worker callback forwarded
@@ -2386,8 +2393,8 @@ main = do
       runtimeBytes <- B.readFile runtime
       elfBytes <- B.readFile elf
       Just <$> either harness pure (PO.bindColdPlayback parentBytes runtimeBytes elfBytes)
-  fileService <- forM (optColdFileService options) $ \(ColdFileServicePath elf) ->
-    B.readFile elf >>= either harness pure . FS.bindColdFileService
+  fileService <- forM (optColdFileService options) $ \(ColdFileServicePath cut elf) ->
+    B.readFile elf >>= \bytes -> either harness pure (FS.bindColdFileService bytes >>= FS.selectFileServiceCut cut)
   let owned = case cold of
         Just playback -> Just (PO.coldPackage playback)
         Nothing -> snd <$> installed
@@ -2571,7 +2578,7 @@ main = do
       fileHits = Map.fromList [(siteLabel site,
         Map.findWithDefault 0 (siteLabel site) (ledgerCounts ledger) - Map.findWithDefault 0 (siteLabel site) (ledgerBeforePress ledger))
         | site <- maybe [] fileServiceSites fileService]
-      fileEntriesObserved = all (\name -> Map.findWithDefault 0 (fileServiceLabel name) fileHits > 0) requiredFileEntries
+      fileEntriesObserved = maybe False (all (\name -> Map.findWithDefault 0 (fileServiceLabel name) fileHits > 0) . requiredFileEntries) fileService
   let ownedFindings = case owned of
         Nothing -> []
         Just package -> [Judged (Finding name Gate (maybe False predicate epochEvidence)
@@ -2585,7 +2592,9 @@ main = do
               else "owned entry unobserved in the bounded PLAY interval"))
           | (name, predicate) <- PO.requiredEpochObservations package]
       fileFindings = [Judged (Finding "owned-file-service-read-path" Gate fileEntriesObserved (toJSON fileHits)
-        "linked file-service router and read worker during PLAY") Nothing | isJust fileService]
+        (if FS.ReadWorkersOnly == cut then "linked open, seek, read and close workers during PLAY"
+          else "linked file-service router and read worker during PLAY")) Nothing
+        | Just (ColdFileServicePath cut _) <- [optColdFileService options]]
       findings = routeFindings ++ ownedFindings ++ fileFindings
       fileStopped = if isJust fileService && not fileEntriesObserved then Just (GateName "owned-file-service-unobserved") else Nothing
       stopped = routeStopped <|> fileStopped <|> case owned of
