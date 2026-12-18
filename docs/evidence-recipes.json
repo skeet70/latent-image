@@ -12800,6 +12800,35 @@
     ]
   },
   {
+    "id": "E-XM1-OWNED-RESIDENT-TASK60-NATIVE-SD-150",
+    "claim": "The Rust Task60 actor receives the native SD boot commands over the retained queue service and calls the owned resident image publishers. From reset it matches the retained actor's latch order {{order}}, with the image5 latch preceding its callback and the command-7 latch preceding the single synchronous barrier. In {{waits}} separate linked controls, unrelated requests pass a pending waiter, a refused producer leaves its latch clear, and a refused signal does not erase the committed result.",
+    "scope": "Exact emulator-only FFBOOT {{ffboot}} over the resident publisher image. The command-7 barrier returns zero on the cold route without a new post. The two roles match {{frames}} shooting and MENU frames and the render acknowledgments; modeled SD and NAND are unchanged. All {{regressions}} ordinary linked loading cases pass separately.",
+    "notes": "The linked wait controls use synthetic queue delivery, semaphore and clock ports. They test duplicate admission, spurious credits, wait refusal, expiry after copying a receipt, refused publication wake and nonresident mode. The cold route does not execute a pending barrier. The actor keeps the retained kernel queue, semaphore and seven auxiliary command implementations. Stack samples are not a whole-stack bound. No physical charger, cross-core timing, new camera read grant or Body B cutover is established.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T074539Z-resident-task60-request-lifetime/result/requests.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T081502Z-resident-task60-wait-final-stage/result/root-startup-task60-sd.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T081502Z-resident-task60-wait-final-stage/result/waits.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T081502Z-resident-task60-wait-final-stage/result/retained-regressions.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T081502Z-resident-task60-wait-final-stage/result/fixture-refusal.log",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T081503Z-resident-task60-wait-cold-menu/result/replay.sh",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T081503Z-resident-task60-wait-cold-menu/result/requests.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T081735Z-resident-task60-wait-final-admit/result/replay.sh",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T081735Z-resident-task60-wait-final-admit/result/observable-pair.jsonl",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T081735Z-resident-task60-wait-final-admit/result/stack-samples.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T081735Z-resident-task60-wait-final-admit/result/verdict.json"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T081735Z-resident-task60-wait-final-admit/result/verdict.json","pointer":["firmware_sha256"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
+      {"name":"ffboot","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T081735Z-resident-task60-wait-final-admit/result/verdict.json","pointer":["ffboot_sha256"],"expected":"fc675426546cc3e3483d3b2b8e58c5a730e2627010a21bc5f79dae53144e9da8"},
+      {"name":"order","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T081735Z-resident-task60-wait-final-admit/result/verdict.json","pointer":["command_latches"],"expected":[0,8,7,2,4,5,6,3]},
+      {"name":"frames","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T081735Z-resident-task60-wait-final-admit/result/verdict.json","pointer":["identical_frames"],"expected":4},
+      {"name":"waits","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T081735Z-resident-task60-wait-final-admit/result/verdict.json","pointer":["waits"],"expected":6},
+      {"name":"regressions","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T081735Z-resident-task60-wait-final-admit/result/verdict.json","pointer":["nand_regressions"],"expected":17},
+      {"name":"passed","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T081735Z-resident-task60-wait-final-admit/result/verdict.json","pointer":["passed"],"expected":true}
+    ]
+  },
+  {
     "id": "E-XM1-OWNED-RESIDENT-PRODUCERS-NATIVE-SD-150",
     "claim": "Rust owns the image5 and plain producers on the guarded native SD heap image. Both return zero to the retained Task60 in the original frames. Image5 requests the same BSS fill and reaches the same IRQ-set ready word, callback and first initializer entry without a storage read or decoder call inside the producer. The plain route offers {{progress}} ordered extents and a separate final offer. The first hook runs between extents six and seven; the last observed hook follows the producer return.",
     "scope": "Exact emulator-only FFBOOT {{ffboot}} with the same FFSYS and the already qualified owned heap parent. Both roles complete {{heap_calls}} matching allocator operations, show four byte-identical shooting and MENU frames, and agree on the acknowledgments for MENU, BACK and MENU again. The owned image has {{carriers}} checked carriers with matching expected bytes at attach and Finish in both aliases. The fixed watch sees no intervening carrier writes. Modeled SD and NAND are unchanged. The separate linked execution passes {{resident_controls}} mode and BSS-fallback combinations with dirty inputs and unchanged halos.",

@@ -226,6 +226,10 @@ The `root-startup-heap` variant adds the Rust general heap without changing the 
 
 Both calls return zero in their original Task60 frames. Four frames and the MENU/BACK/MENU acknowledgments match the retained producers, with no modeled SD or NAND change. Linked controls independently exercise dirty BSS, exact fill boundaries and mode refusals. The natural run observes the ready flag and first consumers but does not hash whole extents at first use. Task60, storage, decoder, worker hooks and kernel remain stock. The new image is not admitted on Body B.
 
+`root-startup-task60` adds the typed Rust Task60 actor over the qualified resident publishers (`E-XM1-OWNED-RESIDENT-TASK60-NATIVE-SD-150`). The cold pair matches eight asynchronous requests and the `0,8,7,2,4,5,6,3` latch order. The command-7 synchronous call sees an already completed latch. The old actor entry is not observed in the owned role. Shooting and three MENU transitions match the retained actor, with unchanged modeled media.
+
+A pending synchronous caller joins the existing command without holding the sender borrow. The linked controls admit unrelated posts before and after commitment, refuse duplicate waits and posts, and keep a refused signal separate from a committed result. The stock actor may latch a producer failure; the owned actor does not. The cold run does not exercise the pending barrier. Its Task60 stack samples do not establish interrupt margin or physical admission.
+
 ### 7.2 Frozen C1 native startup and limited read
 
 E-XM1-C1-NATIVE-STARTUP-150 observes the unchanged C1 image (`4c327e30…bd0b` FFBOOT) on the same host regular-file card, programmed NAND, and no-lens fixture as the prior substituted no-lens control, with a rebuilt SDK. GPIO port 0 bits 11:10 change from `11` to `00` for native SD boot; lens-detect bit 4 stays high. The separate substitution calibration stops at the pre-instruction vector at tick 2,499. The native run uses the previous programmed attach bound less that tick: 31,197,501 ticks after vector entry. The older 22-window endpoint rehearsal used asserted detect and no completed planes; it is not the no-lens display control.
