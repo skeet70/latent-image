@@ -12629,7 +12629,8 @@
       "private-data/scratch/OwnedPlainProgress/runs/20261218T050938Z-guarded-root-registration-native/result/charger-verdict.json",
       "private-data/scratch/OwnedPlainProgress/runs/20261218T050938Z-guarded-root-registration-native/result/charger-census.json",
       "private-data/scratch/OwnedPlainProgress/runs/20261218T050938Z-guarded-root-registration-native/result/charger-stores.jsonl",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T050938Z-guarded-root-registration-native/result/replay.sh"
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T050938Z-guarded-root-registration-native/result/replay.sh",
+      "private-data/scratch/StartupDispatchNoCharge/runs/20261214T132941Z-startup-dispatch-no-charge-never-done-guarded-adjudication/result/verdict.json"
     ],
     "facts": [
       {"name":"firmware_sha256","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050938Z-guarded-root-registration-native/result/verdict.json","pointer":["firmware_sha256"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
