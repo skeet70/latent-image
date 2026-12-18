@@ -216,6 +216,8 @@ The resulting cold image reaches the same shooting frame, settled queue wait and
 
 The instrumented cold MENU comparison still matches 13 constructor submissions, 407 Task1 edges, 18 render acknowledgments and the visible output. All 72 no-key and 84 MENU stores to the two lanes are attributed to owned code. Linked refusal and saturation controls cover the failed paths without substituting a successful return. The receipt shows the status of an owned caller's attempt; the scheduler's wait and the renderer's acknowledged output remain independently sampled.
 
+A separate cold native run completed the exact reviewed 288-byte plan, with the build header and two aliases of each receipt in five requests. A same-size plan mutation is refused before boot.
+
 The `root-startup-heap` variant adds the Rust general heap without changing the startup receipt or stock inputs (`E-XM1-OWNED-HEAP-NATIVE-SD-150`). Both roles use the same cold SD route. The heap arena ends at the telemetry bank, with a 32-byte guard cleared before the first allocation and undisturbed thereafter. All 1,318 allocations and 867 frees match by caller task, request size and live allocation identity. MENU open, exit and reentry preserve matching frames and render acknowledgments. The stock lock stays in place; this route does not exercise resize, calloc, trim, exhaustion or a core-1 heap caller.
 
 ### 7.2 Frozen C1 native startup and limited read

@@ -12803,7 +12803,7 @@
     "id": "E-XM1-OWNED-STARTUP-RECEIPT-NATIVE-SD-150",
     "claim": "On native SD, the owned initializer and Task1 publish a 64-byte receipt in two independent lanes. The complete initializer records {{checks}} successful checked boundaries and its final raw marker result. Task1 records successful AV submission, raw result and command of the first normal receive, and the pump handback. An ordinary journaled {{windows}}-window USB pass reads both matching RAM aliases at sequence {{initial_seq}}. A separate matched MENU run advances the sequence to {{menu_seq}} without changing the first attempt's result.",
     "scope": "Exact emulator-only FFBOOT {{ffboot}} over the stock loaders and kernel. The uninstrumented e8092a71 parent restages byte for byte. All {{constructors}} observed constructor submissions and {{edges}} Task1 edges still match, with {{acks}} render acknowledgments and byte-identical shooting and MENU images. The recorder starts Empty at vector and all {{usb_writes}} and {{menu_writes}} stores to its two lanes on the USB and MENU runs are attributed to the linked observer. The initial normal-issue marker to retained receive distance is {{cost}} observed instructions, with the original SP, LR and request pointer. Modeled SD and NAND are unchanged.",
-    "notes": "All eleven linked nonzero initializer results still enter the original refusal spin. Separate linked controls verify first issue, failed receive, the last return, both capped edges and AV refusal. The decoder rejects inconsistent data and distinguishes an in-flight attempt from a returned result. An odd sequence alone does not prove a scheduler block, a timeout or renderer completion. This is not general retained-call or MMIO coverage, independent electrical evidence, or a new physical grant.",
+    "notes": "The exact reviewed five-window plan completes from cold boot. One 288-byte pass returns the matching header and both aliases of the Root and application receipts. A same-size plan mutation is refused before boot. All eleven linked nonzero initializer results still enter the original refusal spin. Separate linked controls verify first issue, failed receive, the last return, both capped edges and AV refusal. The decoder rejects inconsistent data and distinguishes an in-flight attempt from a returned result. An odd sequence alone does not prove a scheduler block, a timeout or renderer completion. This is not general retained-call or MMIO coverage, independent electrical evidence, or a new physical grant.",
     "camera_state_change": "none",
     "artifacts": [
       "private-data/scratch/OwnedPlainProgress/runs/20261218T062806Z-wet-startup-receipt-stage/result/root-startup-receipt-sd.json",
@@ -12814,13 +12814,19 @@
       "private-data/scratch/OwnedPlainProgress/runs/20261218T063203Z-startup-receipt-decoder-controls/result/verdict.txt",
       "private-data/scratch/OwnedPlainProgress/runs/20261218T063502Z-whole-root-startup-receipt-verdict/result/replay.sh",
       "private-data/scratch/OwnedPlainProgress/runs/20261218T063502Z-whole-root-startup-receipt-verdict/result/verdict.json",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T063813Z-startup-receipt-linked-controls/result/verdict.txt"
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T063813Z-startup-receipt-linked-controls/result/verdict.txt",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T071551Z-application-startup-reviewed-plan/result/transport.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T071551Z-application-startup-reviewed-plan/result/vendor-root-decoded.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T071551Z-application-startup-reviewed-plan/result/altered-plan.log",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T071551Z-application-startup-reviewed-plan/result/verdict.txt",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T071551Z-application-startup-reviewed-plan/result/replay.sh"
     ],
     "facts": [
       {"name":"firmware_sha256","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T062806Z-wet-startup-receipt-stage/result/root-startup-receipt-sd.json","pointer":["firmware_sha256"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
       {"name":"ffboot","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T063502Z-whole-root-startup-receipt-verdict/result/verdict.json","pointer":["ffboot_sha256"],"expected":"5b5a03cfcfba2cd70d94169a3b1ed4a802f14b409f48c19a09922eb3ceff7e58"},
       {"name":"checks","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T063502Z-whole-root-startup-receipt-verdict/result/verdict.json","pointer":["initializer_checks"],"expected":11},
       {"name":"windows","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T063502Z-whole-root-startup-receipt-verdict/result/verdict.json","pointer":["vendor_windows"],"expected":11},
+      {"name":"live_windows","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T071551Z-application-startup-reviewed-plan/result/transport.json","pointer":["read_ram","windows"],"expected":5},
       {"name":"initial_seq","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T063502Z-whole-root-startup-receipt-verdict/result/verdict.json","pointer":["initial_sequence"],"expected":41},
       {"name":"menu_seq","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T063502Z-whole-root-startup-receipt-verdict/result/verdict.json","pointer":["menu_sequence"],"expected":53},
       {"name":"usb_writes","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T063502Z-whole-root-startup-receipt-verdict/result/verdict.json","pointer":["vendor_receipt_writes"],"expected":72},
