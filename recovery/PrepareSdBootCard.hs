@@ -9,9 +9,10 @@ import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy.Char8 as BL
 import Data.List (isPrefixOf, nub, sort)
 import Data.Maybe (fromMaybe)
-import Data.Word (Word64)
+import Data.Word (Word32, Word64)
 import qualified FujiAF.Host as H
-import PlaybackJournal (JournalRecovery (..), PlaybackSample (..), StartupSample (..), playbackSeed, recoverJournal, startupSeed)
+import PlaybackJournal (JournalRecovery (..), PlaybackSample (..), StartupLayout (..), StartupSample (..), bindStartupLayout, playbackSeed, recoverJournal, startupSeed)
+import Replacement.FixedImage.Record (BuildId (..))
 import SdBootCard
 import System.Directory (canonicalizePath, doesPathExist)
 import System.Environment (getArgs)
@@ -27,6 +28,7 @@ usage = unlines
   , "       prepare-sd-boot-card journal-layout CARD_PREFIX"
   , "       prepare-sd-boot-card journal-seed [startup] OUTPUT"
   , "       prepare-sd-boot-card journal-recover CARD_PREFIX"
+  , "       prepare-sd-boot-card journal-compare PREPARED_PREFIX PREFIX_SHA256 BUILD_ID READBACK_PREFIX"
   , "       prepare-sd-boot-card verify CARD_OR_PREFIX FFBOOT_SHA256 FFSYS_SHA256 [FOLDER/NAME=SHA256 ...]"
   , "       prepare-sd-boot-card write BY_ID_DEVICE SECTORS FFBOOT FFBOOT_SHA256 FFSYS FFSYS_SHA256 [FOLDER/NAME=JPEG ...]"
   , ""
@@ -35,6 +37,7 @@ usage = unlines
   , "journal-layout independently reads the prefix and reports the two exclusive sector extents as JSON."
   , "journal-seed creates the playback or startup experiment's two-slot seed."
   , "journal-recover selects the latest complete telemetry record from a regular card prefix file."
+  , "journal-compare checks a startup readback against the reviewed prefix and permits changes only in its newer slot."
   , "verify reads a card image, prefix or read-back and requires exactly ffsys.bin and ffboot.bin with the digests,"
   , "and the listed DCIM files with theirs."
   , "write checks the device /dev/disk/by-id/... resolves to a removable whole /dev/sdX of exactly SECTORS sectors,"
@@ -130,8 +133,32 @@ journalLayout :: FilePath -> IO ()
 journalLayout path = H.readRegular prefixLimit path >>= either H.failH reportSlots . readJournalSlots
 
 journalRecover :: FilePath -> IO ()
-journalRecover path = do
-  decoded <- H.readRegular prefixLimit path >>= either H.failH pure . recoverJournal
+journalRecover path = H.readRegular prefixLimit path >>= either H.failH reportJournal . recoverJournal
+
+journalCompare :: FilePath -> String -> String -> FilePath -> IO ()
+journalCompare preparedPath expectedDigest buildText readbackPath = do
+  build <- case reads buildText :: [(Integer, String)] of
+    [(value, "")] | value > 0 && value <= fromIntegral (maxBound :: Word32) -> pure (BuildId (fromIntegral value))
+    _ -> H.failH "not a startup build ID"
+  prepared <- H.readRegular prefixLimit preparedPath
+  digest <- H.sha256 prepared
+  unless (digest == expectedDigest) (H.failH "STOP prepared prefix SHA-256 differs from the reviewed one")
+  layout <- either H.failH pure (bindStartupLayout prepared)
+  readback <- H.readRegular prefixLimit readbackPath
+  let nextStart = (fromIntegral (startupFirstLba layout) + 8) * 512
+      nextEnd = nextStart + 8 * 512
+  unless (B.length readback == B.length prepared) (H.failH "STOP readback length differs from the prepared prefix")
+  unless (B.take nextStart readback == B.take nextStart prepared
+    && B.drop nextEnd readback == B.drop nextEnd prepared) (H.failH "STOP readback changed bytes outside the newer slot")
+  decoded <- either H.failH pure (recoverJournal readback)
+  case decoded of
+    StartupComplete sample ->
+      unless (BuildId (startupBuild sample) == build) (H.failH "STOP receipt is from a different firmware build")
+    _ -> pure ()
+  reportJournal decoded
+
+reportJournal :: JournalRecovery -> IO ()
+reportJournal decoded =
   BL.putStrLn (encode (case decoded of
     SeedOnly -> object ["generation" .= (1 :: Int), "status" .= ("seed" :: String)]
     PriorOnly -> object ["generation" .= (1 :: Int), "status" .= ("newer-invalid" :: String)]
@@ -211,6 +238,7 @@ run ["journal-layout", path] = journalLayout path
 run ["journal-seed", output] = writePrefix output playbackSeed
 run ["journal-seed", "startup", output] = writePrefix output startupSeed
 run ["journal-recover", path] = journalRecover path
+run ["journal-compare", prepared, digest, build, readback] = journalCompare prepared digest build readback
 run ("verify" : card : bootDigest : systemDigest : dcim) = do
   bytes <- withBinaryFile card ReadMode (`B.hGet` prefixLimit)
   verify bytes bootDigest systemDigest =<< dcimArguments dcim

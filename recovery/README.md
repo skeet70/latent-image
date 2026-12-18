@@ -24,6 +24,8 @@ Build an X-M1 SD BOOT candidate directly from a **known-good firmware DAT**, pre
 | Persistently restore damaged installed applications using the ordinary updater | Exercised in the full-system model for supplied 1.50 | Complete main-media comparison and independent no-card shooting/menu startup; physical recovery, unique-data preservation and cross-version restoration remain unaccepted |
 | Recover corrupted calibration, damaged early boot metadata or physical hardware | Not established | May require genuine body-specific backups, factory tools or hardware repair |
 
+For a startup journal, `prepare-sd-boot-card journal-image` creates the prepared prefix. Keep that prefix and its reviewed SHA-256. The existing `prepare-card` can verify and write a complete card image built from it; this does not authorize a camera run. After a run, save a regular-file readback of exactly the prepared prefix length. `prepare-sd-boot-card journal-compare PREPARED_PREFIX PREFIX_SHA256 BUILD_ID READBACK_PREFIX` refuses differences anywhere in that prefix outside the newer journal slot and refuses a complete record for another build. Only `status: complete` is a recovered startup record.
+
 ## Host setup and files
 
 Use a repository checkout containing this folder and its shared build dependencies, not a detached copy of the folder: the targets reuse the firmware parser, encoder, SD BOOT layout builder and target recovery sources. Build the explicit targets below; the recovery tools do not require the retained X70-derived emulator. Install Nix and devenv using their official instructions; [build integration](../build-support/README.md) documents the pinned Linux x86_64 toolchain.

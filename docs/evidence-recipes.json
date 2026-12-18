@@ -13273,7 +13273,7 @@
     "id": "E-XM1-NATIVE-SD-STARTUP-JOURNAL-150",
     "claim": "Cold startup persists an owned Root and application checkpoint before USB attachment, without PLAY or another application input. Offline card recovery returns {{root_returns}} Root resource returns, {{init_checks}} successful startup checks and Task1's first successful normal receive and pump handback. A later receive is in flight in that checkpoint.",
     "scope": "FujiMod on emulator-only FFBOOT {{firmware_sha256}}, built from the previously exercised Body B Task60 parent, and a regular card image with Card A's last measured {{card_sectors}}-sector capacity. The staged image preserves FFSYS and all stock dispatch except the {{published_bytes}}-byte volume-attach entry. After natural attachment Task28 completes one {{persisted_bytes}}-byte PIO write at LBA {{write_lba}} before both modeled charger requests. The first slot, NAND and the detached shooting frame stay unchanged. A writer bound to the smaller geometry reads the partition boot sector and refuses before reading either slot; a wrong seed on the matched layout refuses with zero writes. The separate 4 GiB calibration-parent role also recovers the checkpoint.",
-    "notes": "An independent review found that the earlier layout shared a cache line between the cached receipt and the uncached page CRC. The accepted linked layout puts the receipt on its own 32-byte line; FujiMod does not model that cache interaction. The first attach precedes application initialization. An exact-image stop at the ROM vector wrote nothing, and the ordinary read-only observer refused this writer before attaching. Root records callback entry and cleanup request, not their returns. Physical card preparation, retained write durability and stack closure, electrical charger state, and Body B admission remain separate.",
+    "notes": "The linked receipt occupies a separate 32-byte line from the uncached sector page; FujiMod does not model that cache interaction. An exact-image stop at the ROM vector wrote nothing, and the ordinary read-only observer refused this writer before attaching. Root records callback entry and cleanup request, not their returns. The existing card tool verified the complete regular image by digest, and mtools independently read its pristine seed. The offline comparator accepted the captured record and distinguished an unchanged seed from a partial record. It refused a wrong build, short readback, or any changed byte outside the newer slot within the prefix. These checks did not access a physical card. Durability, stack closure, electrical charger state and Body B admission remain separate.",
     "camera_state_change": "none",
     "artifacts": [
       "private-data/scratch/OwnedPlainProgress/runs/20261218T225506Z-native-journal-mount-binding/result/verdict.json",
@@ -13287,7 +13287,9 @@
       "private-data/scratch/OwnedPlainProgress/runs/20261218T233900Z-aligned-startup-journal-refusal/result/verdict.json",
       "private-data/scratch/OwnedPlainProgress/runs/20261218T234004Z-aligned-journal-frozen-packet/result/verdict.json",
       "private-data/scratch/OwnedPlainProgress/runs/20261218T233900Z-aligned-startup-journal-vector/result/verdict.json",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T233900Z-aligned-startup-journal-readonly-gate/result/verdict.json"
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T233900Z-aligned-startup-journal-readonly-gate/result/verdict.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T235000Z-aligned-startup-journal-readback/result/replay.sh",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T235000Z-aligned-startup-journal-readback/result/verdict.json"
     ],
     "facts": [
       {"name":"firmware_sha256","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T233900Z-aligned-startup-journal-complete/result/cold-journal-startup-probe-sd.json","pointer":["ffboot_sha256"],"expected":"b37835b37dd3860c8b7a87a4a7625d709e9e73c40d288ef701581e669962a272"},
@@ -13302,7 +13304,8 @@
       {"name":"usb_detached","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T233900Z-aligned-startup-journal-complete/result/verdict.json","pointer":["usb_detached"],"expected":true},
       {"name":"cross_geometry_writes","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T233900Z-aligned-startup-journal-mismatch/result/verdict.json","pointer":["write_count"],"expected":0},
       {"name":"before_first_commit_bytes","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T233900Z-aligned-startup-journal-vector/result/verdict.json","pointer":["accepted_write_bytes"],"expected":0},
-      {"name":"readonly_refusal","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T233900Z-aligned-startup-journal-readonly-gate/result/verdict.json","pointer":["ordinary_gate_refused_startup_write"],"expected":true}
+      {"name":"readonly_refusal","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T233900Z-aligned-startup-journal-readonly-gate/result/verdict.json","pointer":["ordinary_gate_refused_startup_write"],"expected":true},
+      {"name":"readback_confinement","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T235000Z-aligned-startup-journal-readback/result/verdict.json","pointer":["outside_slot_rejected"],"expected":true}
     ]
   },
   {

@@ -245,6 +245,7 @@ haskell_binary(
         "//host:filepath",
         "//host:host-support",
         "//host:process",
+        "//replacement/fixed_image:contract",
     ],
 )
 
