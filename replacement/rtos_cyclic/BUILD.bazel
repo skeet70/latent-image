@@ -1,5 +1,5 @@
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_staticlib")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_rlib", "xm1_rust_staticlib")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -60,25 +60,35 @@ xm1_rust_staticlib(
     for domain in ["a", "b"]
 ]
 
+_APP_CALLBACK_SOURCES = [
+    "src/app.rs",
+    "src/id.rs",
+    "src/machine.rs",
+    "src/ops.rs",
+    "src/status.rs",
+    "src/types.rs",
+    "stage/app_abi.rs",
+    "//replacement/rtos_layout:src/lib.rs",
+    "//replacement/rtos_reservation:src/lib.rs",
+]
+
+_APP_CALLBACK_CFG = ["--cfg", "'feature=\"stage-app\"'"]
+
 xm1_rust_staticlib(
     name = "app-callback-rust",
     src = "src/lib.rs",
     crate_name = "xm1_rtos_cyclic_app",
-    data = [
-        "src/app.rs",
-        "src/id.rs",
-        "src/machine.rs",
-        "src/ops.rs",
-        "src/status.rs",
-        "src/types.rs",
-        "stage/app_abi.rs",
-        "//replacement/rtos_layout:src/lib.rs",
-        "//replacement/rtos_reservation:src/lib.rs",
-    ],
-    rustc_flags = [
-        "--cfg",
-        "'feature=\"stage-app\"'",
-    ],
+    data = _APP_CALLBACK_SOURCES,
+    rustc_flags = _APP_CALLBACK_CFG,
+)
+
+xm1_rust_rlib(
+    name = "app-callback-rlib",
+    src = "src/lib.rs",
+    crate_name = "xm1_rtos_cyclic_app",
+    out = "libxm1_rtos_cyclic_app.rlib",
+    data = _APP_CALLBACK_SOURCES,
+    rustc_flags = _APP_CALLBACK_CFG,
 )
 
 xm1_rust_elf(

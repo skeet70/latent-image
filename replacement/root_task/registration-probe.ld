@@ -1,6 +1,6 @@
 MEMORY { INCLUDE fixed-memory.ld }
 ENTRY(xm1_record_root_registration)
-INCLUDE root-services.ld
+PROVIDE(xm1_app_register_callback = 0x725424);
 PHDRS {
   code PT_LOAD FLAGS(5);
   data PT_LOAD FLAGS(6);

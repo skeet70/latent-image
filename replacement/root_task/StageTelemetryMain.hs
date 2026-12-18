@@ -6,6 +6,7 @@ import Data.Aeson (encode, object, (.=))
 import Data.Bits ((.|.))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy.Char8 as L
+import Data.Either (isLeft)
 import Data.List (sortOn)
 import Data.Word (Word32)
 import qualified Emulation.Image4Staging as I
@@ -23,7 +24,7 @@ import System.Exit (ExitCode (ExitSuccess))
 import System.FilePath ((</>))
 
 data ChargerPolicy = StockCharger | RefuseCharger
-data RegistrationService = Retained | Owned ChargerPolicy Root.LinkedAppCallback
+data RegistrationService = Retained | OwnedAtRoot | Owned ChargerPolicy Root.LinkedAppCallback
 data LinkKind = RootTrace | Registration RegistrationService
 
 entryName, recordName, outputName :: LinkKind -> String
@@ -33,6 +34,7 @@ recordName RootTrace = "XM1_TRACE"
 recordName (Registration _) = "XM1_ROOT_REGISTRATION"
 outputName RootTrace = "root-telemetry-sd"
 outputName (Registration Retained) = "root-registration-sd"
+outputName (Registration OwnedAtRoot) = "root-only-owned-registration-sd"
 outputName (Registration (Owned StockCharger _)) = "owned-root-registration-sd"
 outputName (Registration (Owned RefuseCharger _)) = "guarded-root-registration-sd"
 
@@ -43,6 +45,11 @@ hookWord RootTrace = 0xea000000
 hookWord (Registration _) = 0xeb000000
 stockWord RootTrace = 0xe92d4830
 stockWord (Registration _) = 0xeb022061
+
+chargerPolicy :: LinkKind -> ChargerPolicy
+chargerPolicy (Registration OwnedAtRoot) = RefuseCharger
+chargerPolicy (Registration (Owned policy _)) = policy
+chargerPolicy _ = StockCharger
 
 sha :: B.ByteString -> String
 sha = SHA.sha256Hex . SHA.sha256
@@ -118,8 +125,21 @@ stage kind tools buildImage bodyPath symbolsPath datPath image4Path = do
       H.ensure (recordBytes == 32 && recordAddress >= first && toInteger recordAddress + 32 == toInteger end
         && bssFirst == end && bssEnd == end && B.drop (fromIntegral (recordAddress - first)) body == bytes)
         "linked registration record is not the admitted Empty record"
+      target <- symbol "xm1_app_register_callback"
+      let pc = F.symbolAddress target
+          size = F.symbolSize target
+          absent = isLeft . F.lookupSymbol symbols
+      ownedEntry <- case kind of
+        Registration OwnedAtRoot -> do
+          H.ensure (pc > first && toInteger pc + toInteger size <= toInteger recordAddress
+            && size > 0 && all absent ["xm1_app_dispatch_callback", "xm1_app_unregister_callback"])
+            "linked Root registration is not confined to the fixed bank"
+          pure ["owned_registration_entry" .= pc]
+        _ -> do
+          H.ensure (pc == 0x725424 && size == 0) "linked registration does not call the image-4 entry"
+          pure []
       pure (bytes, ["call_site" .= hookSite kind, "initial_record_sha256" .= sha bytes,
-        "record_address" .= recordAddress, "record_bytes" .= recordBytes])
+        "record_address" .= recordAddress, "record_bytes" .= recordBytes] ++ ownedEntry)
   hook <- checked (rootPublication kind entry)
   let (appImage, appPatches, appMetadata) = case kind of
         Registration (Owned _ app) ->
@@ -127,9 +147,9 @@ stage kind tools buildImage bodyPath symbolsPath datPath image4Path = do
           , Root.appCallbackPatches app
           , ["app_callback_sha256" .= sha (Root.appCallbackBytes app)] )
         _ -> (image4, [], [])
-  charger <- case kind of
-    Registration (Owned RefuseCharger _) -> checked Charger.publications
-    _ -> pure []
+  charger <- case chargerPolicy kind of
+    RefuseCharger -> checked Charger.publications
+    StockCharger -> pure []
   let rows = hook : R.reservationPublications ++ charger
       newWords publications = B.concat [U.putWord32 new | R.Publication _ _ _ new <- publications]
       build = R.crc32 (B.concat (body : newWords rows : map snd appPatches))
@@ -155,14 +175,14 @@ stage kind tools buildImage bodyPath symbolsPath datPath image4Path = do
     [(at, U.putWord32 old, U.putWord32 new) | R.Publication _ at old new <- rows] ++ appChanges)
   H.ensure (B.take (fromIntegral recordBytes) (B.drop (fromIntegral recordAddress) boot) == initial)
     "FFBOOT does not carry the initial telemetry record"
-  chargerMetadata <- case kind of
-    Registration (Owned RefuseCharger _) -> do
+  chargerMetadata <- case chargerPolicy kind of
+    RefuseCharger -> do
       calls <- checked (Charger.prove boot)
       let guard = newWords charger
           site = fromIntegral Charger.entry
           guardedStock = B.concat [B.take site stock, guard, B.drop (site + B.length guard) stock]
       pure ["guarded_stock_ffboot_sha256" .= sha guardedStock, "charger_callers" .= calls]
-    _ -> pure []
+    StockCharger -> pure []
   L.writeFile (result </> outputName kind ++ ".json") (encode (object
     ([ "card_use" .= ("emulator-only" :: String), "firmware_sha256" .= sha dat, "ffboot_sha256" .= sha boot, "ffsys_sha256" .= sha ffsys
      , "body_sha256" .= sha body, "entry" .= entry, "build_id" .= build
@@ -174,6 +194,7 @@ main = getArgs >>= \args -> case args of
   "guarded-registration" : appBin : appSymbols : rest -> stageOwned RefuseCharger appBin appSymbols rest
   "owned-registration" : appBin : appSymbols : rest -> stageOwned StockCharger appBin appSymbols rest
   "registration" : rest -> stageWith (Registration Retained) rest
+  "root-owned-registration" : rest -> stageWith (Registration OwnedAtRoot) rest
   rest -> stageWith RootTrace rest
   where
     stageOwned policy bin symbols rest = do
@@ -181,4 +202,4 @@ main = getArgs >>= \args -> case args of
       stageWith (Registration (Owned policy app)) rest
     stageWith kind [encoder, rebuild, decoder, builder, body, symbols, dat, image4] =
       stage kind (I.Tools encoder rebuild decoder) builder body symbols dat image4
-    stageWith _ _ = H.failH "usage: stage-root-telemetry [registration | (owned-registration | guarded-registration) APP_BIN APP_SYMBOLS] ENCODER REBUILD DECODER BUILD_SD BODY SYMBOLS CANONICAL_DAT CANONICAL_IMAGE4"
+    stageWith _ _ = H.failH "usage: stage-root-telemetry [registration | root-owned-registration | (owned-registration | guarded-registration) APP_BIN APP_SYMBOLS] ENCODER REBUILD DECODER BUILD_SD BODY SYMBOLS CANONICAL_DAT CANONICAL_IMAGE4"

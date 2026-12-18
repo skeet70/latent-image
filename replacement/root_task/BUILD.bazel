@@ -49,7 +49,26 @@ xm1_rust_elf(
     rust_staticlib = ":root-registration-probe-rust",
     entry = "xm1_record_root_registration",
     link_script = "registration-probe.ld",
-    link_includes = ["root-services.ld", "//replacement/fixed_image:fixed-memory.ld"],
+    link_includes = ["//replacement/fixed_image:fixed-memory.ld"],
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
+)
+
+xm1_rust_staticlib(
+    name = "root-owned-registration-rust",
+    testonly = True,
+    src = "registration_probe.rs",
+    crate_name = "xm1_root_owned_registration",
+    rlib_deps = {"xm1_rtos_cyclic_app": "//replacement/rtos_cyclic:app-callback-rlib"},
+    rustc_flags = ["--cfg", "xm1_owned_registration"],
+)
+
+xm1_rust_elf(
+    name = "root-owned-registration",
+    testonly = True,
+    rust_staticlib = ":root-owned-registration-rust",
+    entry = "xm1_record_root_registration",
+    link_script = "registration-probe.ld",
+    link_includes = ["//replacement/fixed_image:fixed-memory.ld"],
     extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
 )
 

@@ -50,6 +50,10 @@ static XM1_ROOT_REGISTRATION: RegistrationRecord = RegistrationRecord {
     reserved: 0,
 };
 
+#[cfg(xm1_owned_registration)]
+use xm1_rtos_cyclic_app::stage_app::xm1_app_register_callback;
+
+#[cfg(not(xm1_owned_registration))]
 extern "C" {
     fn xm1_app_register_callback(
         period: PeriodTicks,
@@ -78,7 +82,10 @@ unsafe extern "C" fn xm1_record_root_registration(
     record.entered.store(tick().0, Ordering::Relaxed);
     record.publication.store(Publication::Intent as u32, Ordering::Release);
     let token_word = token.0;
+    #[cfg(xm1_owned_registration)]
+    let status = RegistrationStatus(xm1_app_register_callback(period.0, mode.0, callback.0, token_word));
     // SAFETY: the sole caller at 0x69d298 supplies the stock argument words and output address.
+    #[cfg(not(xm1_owned_registration))]
     let status = unsafe { xm1_app_register_callback(period, mode, callback, token) };
     let returned = tick();
     record.token.store(unsafe { read_volatile(token_word) }, Ordering::Relaxed);
@@ -88,6 +95,7 @@ unsafe extern "C" fn xm1_record_root_registration(
     status
 }
 
+#[cfg(not(xm1_owned_registration))]
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
     loop { core::hint::spin_loop(); }
