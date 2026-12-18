@@ -28,6 +28,14 @@ const C1_SITES: [(u32, &str); 7] = [
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Role { InstallerComparison, FrozenC1 }
+
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum ApplicationObservationEnd {
+    Ready,
+    #[default]
+    Finish,
+}
 const SD: u64 = 0xfff5_0000;
 
 #[derive(Deserialize)]
@@ -53,6 +61,8 @@ struct RawGate {
     detached_png_sha256: Digest,
     #[serde(default)]
     observe_application_writes: bool,
+    #[serde(default)]
+    application_observation_end: ApplicationObservationEnd,
     effects: Box<RawValue>,
 }
 
@@ -82,6 +92,9 @@ impl Gate {
             }
         }
         if role == Role::FrozenC1 {
+            if input.application_observation_end != ApplicationObservationEnd::Finish {
+                return Err("frozen C1 requires application observation through finish".into());
+            }
             let protected = std::env::var_os("XM1_PROTECTED_FETCH_WORDS").ok_or("frozen C1 needs its protected fetch words")?;
             if sha256(&read(Path::new(&protected))?) != GUARD_SHA256
                 || input.ffboot_bytes.get() != 24_231_488
@@ -126,7 +139,7 @@ impl Gate {
         if connected(machine)? { return Err("native vector reached with USB already connected".into()); }
         self.effects.arm_trace(machine)?;
         let writes = self.effects.write_watch_ranges().filter(|_| self.input.observe_application_writes).collect();
-        AppWatch::begin(machine, vector, self.length(), self.role, writes)
+        AppWatch::begin(machine, vector, self.length(), self.role, writes, self.input.application_observation_end)
     }
 
     pub fn attach(&self, bridge: &mut Ff80, app: &mut AppWatch, output: &Path, before: &mut Value) -> Result<Attachment, String> {
@@ -307,6 +320,7 @@ pub struct AppWatch {
     media_before: (Value, Value),
     role: Role,
     pre_attach_transactions: Option<TransactionBatch>,
+    observation_end: ApplicationObservationEnd,
 }
 
 fn snapshot_ranges(machine: &Machine, ranges: &[WatchRange]) -> Result<Vec<Value>, String> {
@@ -317,7 +331,8 @@ fn snapshot_ranges(machine: &Machine, ranges: &[WatchRange]) -> Result<Vec<Value
 }
 
 impl AppWatch {
-    fn begin(machine: &Machine, vector: ModeOneVector, length: NonZeroUsize, role: Role, writes: Vec<WatchRange>) -> Result<Self, String> {
+    fn begin(machine: &Machine, vector: ModeOneVector, length: NonZeroUsize, role: Role, writes: Vec<WatchRange>,
+        observation_end: ApplicationObservationEnd) -> Result<Self, String> {
         let before = card_status(machine)?;
         let media_before = media_state(machine)?;
         let start = length.get();
@@ -335,7 +350,7 @@ impl AppWatch {
         };
         machine.session.board.transaction_watch_begin(Self::transaction_ranges(role), 100_000)?;
         Ok(Self { vector, memory, writes, at_vector, suffix_start:start as u64, suffix_bytes:end-start, before, media_before, role,
-            pre_attach_transactions:None })
+            pre_attach_transactions:None, observation_end })
     }
 
     fn transaction_ranges(role: Role) -> Vec<(u64, u64)> {
@@ -363,6 +378,8 @@ impl AppWatch {
         Ok(())
     }
 
+    pub fn ends_at_ready(&self) -> bool { self.observation_end == ApplicationObservationEnd::Ready }
+
     pub fn finish(mut self, machine: &Machine, output: &Path, route_error: Option<&str>) -> Result<(), String> {
         let mut batch = machine.session.board.transaction_watch_end()?;
         if let Some(mut pre_attach) = self.pre_attach_transactions.take() {
@@ -386,6 +403,7 @@ impl AppWatch {
         let suffix_now = machine.read(self.suffix_start, self.suffix_bytes).map(|bytes| sha256(&bytes));
         let unchanged = after == self.media_before && state.accepted_writes == self.before.accepted_writes && state.accepted_write_bytes == self.before.accepted_write_bytes;
         let mut report = json!({"schema":1, "route_error":route_error, "guest_failure":machine.failure, "vector_tick":self.vector.tick,
+            "application_observation_end":self.observation_end,
             "end_tick":machine.session.board.now(), "end_instructions":machine.instructions(), "usb_connected":connected(machine).ok(),
             "core0_pc":machine.session.board.read_register(0, fujimod_emulator_cpu::Register::Pc).ok(),
             "application_sd":sd, "application_sd_coverage_complete":coverage_complete, "sd_before":self.before, "sd_after":state,

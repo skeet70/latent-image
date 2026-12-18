@@ -195,6 +195,7 @@ haskell_test(
 haskell_library(
     name = "sd-boot-card",
     srcs = ["SdBootCard.hs"],
+    visibility = ["//emulation:__pkg__"],
     ghcopts = [
         "-Wall",
         "-Werror",

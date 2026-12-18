@@ -33,6 +33,7 @@ import qualified Emulation.PlaybackOwned as PO
 import qualified PlaybackContract as PC
 import GHC.Generics (Generic)
 import Numeric (readHex, showHex)
+import qualified SdBootCard as SD
 import System.Directory (canonicalizePath, createDirectory, createDirectoryIfMissing, doesFileExist, doesPathExist, makeAbsolute)
 import System.Environment (getArgs, getEnvironment)
 import System.Exit (ExitCode (..), exitWith)
@@ -59,6 +60,8 @@ newtype Digest = Digest String deriving (Eq, Show)
 
 -- | A run document the bridge receives unchanged as `--run`.
 newtype RunDocumentPath = RunDocumentPath FilePath
+
+newtype NativeSdGatePath = NativeSdGatePath FilePath
 
 -- | Row width of a `raw16-index-ramp12` sensor raster: sample i of the row-major raster holds i mod 4096.
 newtype RampRasterWidth = RampRasterWidth Int deriving (Show)
@@ -94,6 +97,7 @@ data Options = Options
   , optCaptureObservation :: CaptureObservation
   , optInstalled :: Maybe FilePath
   , optOwnedPlayback :: Maybe FilePath
+  , optNativeSdGate :: Maybe NativeSdGatePath
   }
 
 usage :: String
@@ -103,10 +107,11 @@ usage = unlines
   , "  [--installed-nand NAND] [--boot-rom ROM] [--run-document JSON [--run-document-sha256 HEX]]"
   , "  [--expect-ramp12-width N]"
   , "  [--installed DIR --owned-playback PACKAGE_DIR] (requires --route play)"
+  , "  [--native-sd-gate JSON] (fresh programmed NAND and SD boot, requires --route play)"
   , "  [--capture-continuation-observation | --capture-second-filter-observation | --capture-second-filter-save-observation]"
   , "  (capture observation requires --route s1-s2 --windows 1)"
   , "Without --checkpoints the bridge uses private-data/emulator-checkpoints/xm1-ram-push-fujimod."
-  , "It restores a matching keyed attach checkpoint or cold-boots and saves one."
+  , "Without --native-sd-gate it restores a matching keyed attach checkpoint or cold-boots and saves one."
   , "Without --run-document the bridge runs the SDK's share/fujimod-xm1/xm1-150.json." ]
 
 parseOptions :: [String] -> IO Options
@@ -114,11 +119,15 @@ parseOptions = go Nothing Nothing Nothing Nothing defaults
   where
     defaults = Options "" (Digest "") "private-data/scratch/issue117-camera-fixture/DSCF3095-DCIM.img"
       "private-data/firmware/x-m1-1.50/FWUP0002.DAT" "private-data/analysis/x-m1-1.50/stored-f7/emulation/inputs/f7-1.nand"
-      "private-data/analysis/x-m1-1.50/bootrom/bootrom-0x80000000-4000.bin" "" PlayRoute Nothing 12 False Nothing Nothing Nothing NoCaptureObservation Nothing Nothing
+      "private-data/analysis/x-m1-1.50/bootrom/bootrom-0x80000000-4000.bin" "" PlayRoute Nothing 12 False Nothing Nothing Nothing NoCaptureObservation Nothing Nothing Nothing
     hex v = length v == 64 && all (`elem` ("0123456789abcdef" :: String)) v
     go (Just sdk) (Just sha) (Just output) (Just route) o []
       | captureObservationEnabled (optCaptureObservation o) && (route /= ShutterSequenceRoute || optWindows o /= 1) =
           usageError "capture observation requires --route s1-s2 --windows 1"
+      | isJust (optNativeSdGate o) && route /= PlayRoute =
+          usageError "--native-sd-gate requires --route play"
+      | isJust (optNativeSdGate o) && (isJust (optInstalled o) || isJust (optOwnedPlayback o)) =
+          usageError "--native-sd-gate cannot be combined with an installed playback package"
       | otherwise = case PO.selection (route == PlayRoute) (optInstalled o) (optOwnedPlayback o) of
           Left problem -> usageError problem
           Right _ -> pure o { optSdk = sdk, optBridgeSha = sha, optOutput = output, optRoute = route }
@@ -143,6 +152,8 @@ parseOptions = go Nothing Nothing Nothing Nothing defaults
     go s h out r o ("--card" : v : rest) = go s h out r o { optCard = v } rest
     go s h out r o ("--firmware" : v : rest) = go s h out r o { optFirmware = v } rest
     go s h out r o ("--installed-nand" : v : rest) = go s h out r o { optNand = v } rest
+    go s h out r o ("--native-sd-gate" : v : rest)
+      | not (isJust (optNativeSdGate o)) = go s h out r o { optNativeSdGate = Just (NativeSdGatePath v) } rest
     go s h out r o ("--installed" : v : rest) = go s h out r o { optInstalled = Just v } rest
     go s h out r o ("--owned-playback" : v : rest) = go s h out r o { optOwnedPlayback = Just v } rest
     go s h out r o ("--boot-rom" : v : rest) = go s h out r o { optBootRom = v } rest
@@ -229,40 +240,73 @@ extentValue :: Extent -> Value
 extentValue (Extent (Sector first) count) = object ["first" .= first, "sectors" .= count]
 
 data Volume = Volume
-  { volClusterSectors :: Word32
+  { volStart :: Sector
+  , volClusterSectors :: Word32
   , volReserved :: Word32
   , volFats :: Word32
   , volFatSectors :: Word32
   , volRootCluster :: Cluster
   , volTotalSectors :: Word32
+  , volDataClusters :: Word32
   }
 
 volumeValue :: Volume -> Value
 volumeValue v = object
   [ "sectors_per_cluster" .= volClusterSectors v, "reserved_sectors" .= volReserved v, "fats" .= volFats v
   , "fat_sectors" .= volFatSectors v, "root_cluster" .= (let Cluster c = volRootCluster v in c)
-  , "total_sectors" .= volTotalSectors v, "data_start" .= dataStart v ]
+  , "total_sectors" .= volTotalSectors v, "start_sector" .= volumeStart v, "data_start" .= dataStart v ]
+
+volumeStart :: Volume -> Word32
+volumeStart v = let Sector s = volStart v in s
 
 dataStart :: Volume -> Word32
-dataStart v = volReserved v + volFats v * volFatSectors v
+dataStart v = volumeStart v + volReserved v + volFats v * volFatSectors v
 
 clusterSector :: Volume -> Cluster -> Sector
 clusterSector v (Cluster c) = Sector (dataStart v + (c - 2) * volClusterSectors v)
 
-parseVolume :: B.ByteString -> Either String Volume
-parseVolume boot
-  | B.length boot /= 512 = Left "boot sector length"
-  | B.index boot 510 /= 0x55 || B.index boot 511 /= 0xaa = Left "boot sector lacks 55aa"
+sectorSignature :: B.ByteString -> Bool
+sectorSignature bytes = B.length bytes == 512 && B.drop 510 bytes == "\x55\xaa"
+
+cardSectors :: Word64
+cardSectors = fromIntegral (cardBytes `div` 512)
+
+parseBootPartition :: B.ByteString -> Either String (Sector, Word64)
+parseBootPartition mbr
+  | not (sectorSignature mbr) = Left "invalid MBR signature"
+  | B.index mbr 446 `notElem` [0,0x80] || B.index mbr 450 /= 0x0c = Left "expected a primary FAT32 LBA partition"
+  | B.any (/=0) (B.take (3*16) (B.drop 462 mbr)) = Left "expected only one MBR partition"
+  | otherwise = do
+      geometry <- SD.cardGeometry cardSectors
+      if first == SD.partitionStart && size == SD.geometryPartitionSectors geometry
+        then Right (Sector (fromIntegral first), SD.geometryFilesystemSectors geometry)
+        else Left "MBR partition differs from the SD boot geometry"
+  where
+    first = le mbr 454 4
+    size = le mbr 458 4
+
+fat32BootMarker :: B.ByteString -> Bool
+fat32BootMarker boot = B.take 8 (B.drop 82 boot) == "FAT32   "
+
+parseVolume :: Sector -> Word64 -> B.ByteString -> Either String Volume
+parseVolume origin@(Sector start) capacity boot
+  | not (sectorSignature boot) = Left "boot sector lacks 55aa"
   | le boot 11 2 /= 512 = Left "bytes per sector is not 512"
-  | B.take 8 (B.drop 82 boot) /= "FAT32   " = Left "file-system type is not FAT32"
+  | not (fat32BootMarker boot) = Left "file-system type is not FAT32"
   | le boot 17 2 /= 0 || le boot 22 2 /= 0 = Left "FAT12/16 fields are nonzero"
   | spc == 0 || fats == 0 || fatSectors == 0 = Left "zero geometry field"
-  | otherwise = Right (Volume spc reserved fats fatSectors (Cluster (fromIntegral (le boot 44 4))) (fromIntegral (le boot 32 4)))
+  | start /= 0 && (le boot 28 4 /= fromIntegral start || total /= capacity) = Left "FAT32 volume differs from the SD boot geometry"
+  | total > capacity || metadata >= total = Left "FAT32 extent exceeds the volume or has no data"
+  | clusters < 1 || (clusters + 2) * 4 > fromIntegral fatSectors * 512 = Left "FAT32 data clusters exceed the FAT"
+  | otherwise = Right (Volume origin spc reserved fats fatSectors (Cluster (fromIntegral (le boot 44 4))) (fromIntegral total) (fromIntegral clusters))
   where
     spc = fromIntegral (B.index boot 13)
     reserved = fromIntegral (le boot 14 2)
     fats = fromIntegral (B.index boot 16)
     fatSectors = fromIntegral (le boot 36 4)
+    total = le boot 32 4
+    metadata = fromIntegral reserved + fromIntegral fats * fromIntegral fatSectors
+    clusters = (total - metadata) `div` fromIntegral spc
 
 maxMediaRead :: Word32
 maxMediaRead = 512
@@ -287,7 +331,7 @@ data Card = Card { cardRead :: SectorReader, cardVolume :: Volume, cardFat :: IO
 fatEntry :: Card -> Cluster -> IO Word32
 fatEntry card (Cluster c) = do
   let offset = fromIntegral c * 4 :: Word64
-      sector = volReserved (cardVolume card) + fromIntegral (offset `div` 512)
+      sector = volumeStart (cardVolume card) + volReserved (cardVolume card) + fromIntegral (offset `div` 512)
       within = fromIntegral (offset `mod` 512)
   cached <- Map.lookup sector <$> readIORef (cardFat card)
   bytes <- case cached of
@@ -303,6 +347,7 @@ chain card start limit = go start 0 []
   where
     go cluster@(Cluster c) n acc
       | c < 2 = harness ("FAT chain reaches reserved cluster " ++ show c)
+      | c - 2 >= volDataClusters (cardVolume card) = harness ("FAT chain reaches a cluster outside the volume " ++ show c)
       | n >= limit = harness "FAT chain exceeds its bound"
       | otherwise = do
           next <- fatEntry card cluster
@@ -370,8 +415,12 @@ data CardView = CardView { viewVolume :: Volume, viewCard :: Card, viewDcimExten
 
 walkCard :: SectorReader -> IO CardView
 walkCard reader = do
-  boot <- reader (Sector 0) 1
-  volume <- either (harness . ("card boot sector: " ++)) pure (parseVolume boot)
+  first <- reader (Sector 0) 1
+  (origin, capacity, boot) <- if fat32BootMarker first then pure (Sector 0, cardSectors, first) else do
+    (origin, capacity) <- either (harness . ("card partition: " ++)) pure (parseBootPartition first)
+    boot <- reader origin 1
+    pure (origin, capacity, boot)
+  volume <- either (harness . ("card boot sector: " ++)) pure (parseVolume origin capacity boot)
   cache <- newIORef Map.empty
   let card = Card reader volume cache
   (_, root) <- readDirectory card (volRootCluster volume)
@@ -2029,8 +2078,16 @@ main = do
   runDocument <- case optRunDocument options of
     Just (RunDocumentPath path) -> makeAbsolute path
     Nothing -> pure (optSdk options </> "share/fujimod-xm1/xm1-150.json")
+  nativeGate <- traverse (\(NativeSdGatePath path) -> makeAbsolute path) (optNativeSdGate options)
   let bridgePath = optSdk options </> "bin/fujimod-xm1-ram-push"
-  forM_ [bridgePath, runDocument, firmware, nand, rom] $ \path -> doesFileExist path >>= \present -> require present (path ++ " is missing")
+  forM_ ([bridgePath, runDocument, firmware, nand, rom] ++ maybe [] pure nativeGate) $ \path ->
+    doesFileExist path >>= \present -> require present (path ++ " is missing")
+  nativeGateSha <- forM nativeGate $ \path -> do
+    bytes <- B.readFile path
+    require (case A.eitherDecodeStrict' bytes of
+      Right (Object fields) -> KM.lookup "application_observation_end" fields == Just (String "ready")
+      _ -> False) "media routes require the native SD application observation to end at ready"
+    pure (digest bytes)
   bridgeSha <- fileDigest bridgePath
   require (bridgeSha == optBridgeSha options) ("bridge SHA-256 " ++ digestText bridgeSha ++ " differs from --bridge-sha256")
   runSha <- fileDigest runDocument
@@ -2053,8 +2110,11 @@ main = do
   checkpoints <- makeAbsolute (maybe "private-data/emulator-checkpoints/xm1-ram-push-fujimod" id (optCheckpoints options))
   createDirectoryIfMissing True checkpoints
   let arguments =
-        [ "--run", runDocument, "--boot-rom", rom, "--installed-dat", firmware, "--adjustment-nand", nand
+        [ "--run", runDocument, "--boot-rom", rom, "--installed-dat", firmware
         , "--output", directory </> "bridge", "--ram-push-checkpoints", checkpoints, "--sd-card-image", copy ]
+        ++ case nativeGate of
+          Nothing -> ["--adjustment-nand", nand]
+          Just path -> ["--committed-nand", nand, "--programmed-settings", "--fresh-boot", "--native-sd-gate", path]
   environment <- getEnvironment
   errors <- openBinaryFile (directory </> "bridge.stderr") WriteMode
   requests <- openBinaryFile (directory </> "bridge.stdin.jsonl") WriteMode
@@ -2064,6 +2124,7 @@ main = do
     [ "route" .= routeName (optRoute options), "bridge" .= bridgePath, "bridge_sha256" .= digestText bridgeSha
     , "run_document" .= runDocument, "run_document_sha256" .= digestText runSha
     , "run_document_selected" .= isJust (optRunDocument options)
+    , "native_sd_gate_sha256" .= fmap digestText nativeGateSha
     , "expect_ramp12_width" .= fmap (\(RampRasterWidth w) -> w) (optRamp options)
     , "arguments" .= arguments, "card_original" .= card, "card_original_stat" .= statValue originalBefore
     , "card_original_sha256" .= digestText originalShaBefore

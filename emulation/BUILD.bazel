@@ -4068,6 +4068,7 @@ haskell_binary(
         ":playback-device-lib",
         ":playback-owned-lib",
         "//host/firmware:playback-contract",
+        "//recovery:sd-boot-card",
         "//host:aeson",
         "//host:base",
         "//host:bytestring",

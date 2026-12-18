@@ -1255,6 +1255,14 @@ Scope: FujiMod on exact emulator-only FFBOOT 2e91c38c786c7a3c53c774e8cd186b11f2c
 
 <!-- /evidence-record E-XM1-OWNED-RESIDENT-CALIBRATION-SLICES-150 -->
 
+<!-- evidence-record E-XM1-OWNED-NATIVE-SD-STOCK-PLAY-150 -->
+
+E-XM1-OWNED-NATIVE-SD-STOCK-PLAY-150: The exact native SD Rust startup reaches ordinary PLAY with the retained JPEG path. The model completes the preview and full decode, producing 153600 and 27025920 bytes that match the archived stock outputs byte for byte. The final display PNG also matches stock.
+
+Scope: FujiMod on emulator-only FFBOOT 2e91c38c786c7a3c53c774e8cd186b11f2ccc885618c776c46c6be73e9ebeb32. The verified 3,515,192-byte card JPEG supplies the full job; the preview binds its copied codestream and preserved tail separately. PLAY issues 16 observed reads into the actual file allocation. Both independent inspections match all 6906 sectors, including the primary MBR and allocation slack. The source card image is unchanged.
+
+<!-- /evidence-record E-XM1-OWNED-NATIVE-SD-STOCK-PLAY-150 -->
+
 ### Task60 loading owner in the Root bank
 
 [Startup workflow](startup.md#typed-lower-read-and-task60-owner).
