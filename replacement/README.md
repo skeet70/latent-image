@@ -532,6 +532,14 @@ Scope: One cold stock s1-s2 route through the media observer and emulator slot, 
 
 <!-- /evidence-record E-SECOND-FILTER-SAVE-SCENARIO-STOCK-150 -->
 
+<!-- evidence-record E-XM1-STILL-MODE-ZERO-CONTRACT-150 -->
+
+E-XM1-STILL-MODE-ZERO-CONTRACT-150: In stock X-M1 1.50, still mode zero sends the source from row 0x00da52c0 and copies 240 bytes of the request to the runtime block at 0x014ce0dc plus 0x20. The request word at +0xc8 becomes the value at runtime+0xe8, sampled before the scheduler call, that supplies control bit 24. The mode registers subscriber 0x00da2630 through descriptor 54 on IRQ61. The subscriber reads and writes back status 0xfff40084 and dispatches the copied callback. The linked route's archived pre-filter-stop request carries a callback that sends event 16 to the task waiting on mask 48.
+
+Scope: Source-inspected stock image 4 and 5 bytes checked against x70view 55436fc85c0560dd252b0410af6f2427fe198cd3, with an archived stock scenario START write of 0x01000001 and an archived linked strict-filter request. The latter stops before START; the request corroborates the operand and callback, not a matched completed still job.
+
+<!-- /evidence-record E-XM1-STILL-MODE-ZERO-CONTRACT-150 -->
+
 ## Power lifecycle
 
 [`power_lifecycle/`](power_lifecycle/) is two crates. `xm1_power_services` (root `src/services.rs`) is the services leaf: OSAL and delay primitives, the timer services, queue construction, resource routes, the serial driver, area 2, standby, the shutdown path with its task 6, 7 and 8 executors, the settings and storage shutdown actors, a typed callback registry and the dispatch of stock's installed-callback words through it. `:services-host-tests` runs its host tests and `:services-arm` builds the ARM rlib.

@@ -27,6 +27,7 @@ import Data.Word (Word32, Word64, Word8)
 import Emulation.BridgeClient (Bridge (..), BridgeStopped (..), Fields, asObject, call, command, decodeHex, event, harness, num, objectAt, readMemory, require, send, textAt)
 import qualified Emulation.CaptureStream as CS
 import Emulation.CompactPlayReadback (readCompactPlay, readPlayFiles)
+import qualified Emulation.ComposedUnit as CU
 import qualified Emulation.MediaInspection as MI
 import qualified Emulation.PlaybackDecode as PD
 import qualified Emulation.PlaybackDevice as PJ
@@ -69,6 +70,8 @@ newtype NativeSdGatePath = NativeSdGatePath FilePath
 data ColdPlaybackPaths = ColdPlaybackPaths FilePath FilePath FilePath
 data ColdFileServicePath = ColdFileServicePath FS.FileServiceCut FilePath
 
+data ComposedCapture = ComposedCapture FilePath FilePath
+
 -- | Row width of a `raw16-index-ramp12` sensor raster: sample i of the row-major raster holds i mod 4096.
 newtype RampRasterWidth = RampRasterWidth Int deriving (Show)
 
@@ -106,6 +109,7 @@ data Options = Options
   , optNativeSdGate :: Maybe NativeSdGatePath
   , optColdPlayback :: Maybe ColdPlaybackPaths
   , optColdFileService :: Maybe ColdFileServicePath
+  , optComposedCapture :: Maybe ComposedCapture
   }
 
 usage :: String
@@ -120,6 +124,7 @@ usage = unlines
   , "  [--cold-file-service FILE_SERVICE_ELF | --cold-file-read-workers FILE_SERVICE_ELF] (requires --native-sd-gate)"
   , "  [--capture-continuation-observation | --capture-second-filter-observation | --capture-second-filter-save-observation]"
   , "  (capture observation requires --route s1-s2 --windows 1)"
+  , "  [--composed-elf ELF --composed-publications JSON] (requires capture observation)"
   , "Without --checkpoints the bridge uses private-data/emulator-checkpoints/xm1-ram-push-fujimod."
   , "Without --native-sd-gate it restores a matching keyed attach checkpoint or cold-boots and saves one."
   , "Without --run-document the bridge runs the SDK's share/fujimod-xm1/xm1-150.json." ]
@@ -129,11 +134,13 @@ parseOptions = go Nothing Nothing Nothing Nothing defaults
   where
     defaults = Options "" (Digest "") "private-data/scratch/issue117-camera-fixture/DSCF3095-DCIM.img"
       "private-data/firmware/x-m1-1.50/FWUP0002.DAT" "private-data/analysis/x-m1-1.50/stored-f7/emulation/inputs/f7-1.nand"
-      "private-data/analysis/x-m1-1.50/bootrom/bootrom-0x80000000-4000.bin" "" PlayRoute Nothing 12 False Nothing Nothing Nothing NoCaptureObservation Nothing Nothing Nothing Nothing Nothing
+      "private-data/analysis/x-m1-1.50/bootrom/bootrom-0x80000000-4000.bin" "" PlayRoute Nothing 12 False Nothing Nothing Nothing NoCaptureObservation Nothing Nothing Nothing Nothing Nothing Nothing
     hex v = length v == 64 && all (`elem` ("0123456789abcdef" :: String)) v
     go (Just sdk) (Just sha) (Just output) (Just route) o []
       | captureObservationEnabled (optCaptureObservation o) && (route /= ShutterSequenceRoute || optWindows o /= 1) =
           usageError "capture observation requires --route s1-s2 --windows 1"
+      | isJust (optComposedCapture o) && not (captureObservationEnabled (optCaptureObservation o)) =
+          usageError "--composed-elf requires capture observation"
       | isJust (optColdFileService o) && not (isJust (optNativeSdGate o)) =
           usageError "--cold-file-service requires --native-sd-gate"
       | isJust (optColdPlayback o) && not (isJust (optNativeSdGate o)) =
@@ -178,6 +185,8 @@ parseOptions = go Nothing Nothing Nothing Nothing defaults
       | not (isJust (optColdFileService o)) = go s h out r o { optColdFileService = Just (ColdFileServicePath FS.ReadWorkersOnly elf) } rest
     go s h out r o ("--installed" : v : rest) = go s h out r o { optInstalled = Just v } rest
     go s h out r o ("--owned-playback" : v : rest) = go s h out r o { optOwnedPlayback = Just v } rest
+    go s h out r o ("--composed-elf" : elf : "--composed-publications" : publications : rest)
+      | isNothing (optComposedCapture o) = go s h out r o { optComposedCapture = Just (ComposedCapture elf publications) } rest
     go s h out r o ("--boot-rom" : v : rest) = go s h out r o { optBootRom = v } rest
     go s h out r o ("--run-document" : v : rest) = go s h out r o { optRunDocument = Just (RunDocumentPath v) } rest
     go s h out r o ("--run-document-sha256" : v : rest)
@@ -901,13 +910,37 @@ secondFilterSaveSites =
   , Site 0x011c1b30 "exif-gps-directory" exif
   , Site 0x011cf990 "exif-filtered-directory" exif
   , Site 0x011d5aac "storage-machine-open" "reports/save-file-machine.md"
+  , Site 0x00da46ac "still-geometry-request" "image5 e92d49f8; request r0"
+  , Site 0x00da46e0 "still-request-copy" "image5 ebca7ba5; runtime+0x20, request, 240 bytes"
+  , Site 0x00da4768 "still-register-single" "image5 ebe2a86a; descriptor 0x36, callback, handle output"
+  , Site 0x00da476c "still-register-single-result" "image5 e3500000; subscription result"
+  , Site 0x00da47ac "still-register-first" "image5 ebe2a859; descriptor 0x36, callback, handle output"
+  , Site 0x00da47ec "still-register-second" "image5 ebe2a849; descriptor 0x37, callback, handle output"
+  , Site 0x00da482c "still-register-third" "image5 ebe2a839; descriptor 0x38, callback, handle output"
+  , Site 0x00e64910 "still-mode-call" "image5 ebfcf7fe; mode index from caller"
+  , Site 0x00da2944 "still-runtime-mode" "image5 e3530001; runtime+0x18 loaded after scheduler call"
+  , Site 0x00da2974 "still-runtime-alternate" "image5 13a03001; r3 from runtime+0xe8 before normalization"
+  , Site 0x00da295c "still-start-centered" "image5 ebe34772; source 0x40 path"
   , Site 0x00da2978 "still-start-call" "image5 ebe3476b BL 0067472c; r0-r3 select the transform source"
   , Site 0x006747dc "still-start-program" "image4 e5832000 STR r2,[r3]; full-word source programming"
   , Site 0x00674838 "still-start-update" "image4 e5832000 STR r2,[r3]; source 0x80 read-modify-write"
-  ]
+  , Site 0x00da2630 "still-mode-completion" "image5 e92d4870; non-0x80 source geometry subscriber"
+  ] ++ map (\(pc, label) -> Site pc label "image4 e5832000; r2 word, r3 register address") stillStores
   where
     dcf = "reports/capture-save-path.md"
     exif = "replacement/exif_writer/plain-overlay-unit.json"
+    stillStores =
+      [ (0x00674968, "still-store-mode")
+      , (0x00674cec, "still-store-raw-bounds")
+      , (0x00674e10, "still-store-raw-address")
+      , (0x00674e20, "still-store-raw-pitch")
+      , (0x00674fa0, "still-store-color-address")
+      , (0x00674fb0, "still-store-color-pitch")
+      , (0x006750a8, "still-store-writeback-address")
+      , (0x006750b8, "still-store-writeback-pitch")
+      , (0x006752b0, "still-store-color-window")
+      , (0x00675660, "still-store-writeback-window")
+      ]
 
 captureObservationSites :: Route -> CaptureObservation -> [Site]
 captureObservationSites _ NoCaptureObservation = []
@@ -2432,6 +2465,10 @@ main = do
     require (case runValue of
       Right (Object fields) -> KM.lookup "second_filter_scenario" fields == Just (String "second-filter-save-software-v1")
       _ -> False) "save observation requires the second-filter-save-software-v1 run document scenario"
+  composed <- forM (optComposedCapture options) $ \(ComposedCapture elf publications) -> do
+    elfBytes <- B.readFile elf
+    publicationBytes <- B.readFile publications
+    either (harness . ("composed image: " ++)) pure (CU.bindComposedImage elfBytes publicationBytes)
   originalBefore <- cardStat card
   let CardStat originalSize _ _ = originalBefore
   require (originalSize == cardBytes) "card image is not the declared 4 GiB capacity"
@@ -2499,6 +2536,10 @@ main = do
     ready <- event bridge "ready"
     forM_ installed $ \(selected, _) -> either harness pure (PO.validateReady selected start (Object ready))
     note journal "ready" (object ["checkpoint" .= KM.lookup "checkpoint" ready, "pre_attach" .= KM.lookup "pre_attach" ready])
+    forM_ composed $ \image -> do
+      mismatch <- CU.composedGuestMismatch (readGuest bridge) image
+      forM_ mismatch (harness . ("booted composed image: " ++) . show)
+      note journal "composed-image-verified" (CU.composedImageJson image)
     snapshot TraceReady
     stopped <- try (runRoute options owned fileService snapshotTrace ownedPreparation ownedWitness directory card bridge journal observed)
     case stopped of
@@ -2625,7 +2666,8 @@ main = do
   CS.closeJournal journal
   writeJson (directory </> "result.json") (object $
     [ "schema" .= (1 :: Int)
-    , "scope" .= ("emulated X-M1 1.50 stock " ++ routeName (optRoute options) ++ " route on the granted FujiMod SDK; diagnostic reachability, not acceptance"
+    , "scope" .= ("emulated X-M1 1.50 " ++ (if isJust composed then "composed " else "stock ")
+        ++ routeName (optRoute options) ++ " route on the granted FujiMod SDK; diagnostic reachability, not acceptance"
         ++ (case optRoute options of
               ShutterContactRoute -> "; one S2 contact (GPIO0.3, row6) with no host S1"
               ShutterSequenceRoute -> "; physical S1 hold, S1+S2, S1 hold, then both released; no firmware-state seeding"

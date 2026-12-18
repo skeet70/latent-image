@@ -7282,6 +7282,29 @@
     ]
   },
   {
+    "id": "E-XM1-STILL-MODE-ZERO-CONTRACT-150",
+    "claim": "In stock X-M1 1.50, still mode zero sends the source from row {{row}} and copies {{request_bytes}} bytes of the request to the runtime block at {{runtime}} plus 0x20. The request word at +0xc8 becomes the value at runtime+0xe8, sampled before the scheduler call, that supplies control bit 24. The mode registers subscriber {{subscriber}} through descriptor {{descriptor}} on IRQ{{line}}. The subscriber reads and writes back status {{status_word}} and dispatches the copied callback. The linked route's archived pre-filter-stop request carries a callback that sends event {{callback_event}} to the task waiting on mask {{wait_mask}}.",
+    "scope": "Source-inspected stock image 4 and 5 bytes checked against x70view {{decomp}}, with an archived stock scenario START write of {{start_value}} and an archived linked strict-filter request. The latter stops before START; the request corroborates the operand and callback, not a matched completed still job.",
+    "notes": "A nonzero request pointer explains the software flag, not the hardware meaning of bit 24. Descriptor-to-line mapping and event consumers are static. The evidence does not observe completion, actual raster ownership, filter behavior or physical timing and does not admit the unsupported command.",
+    "artifacts": [
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T204632Z-still-mode-source-contract/result/image-digests.txt"
+    ],
+    "facts": [
+      {"name": "firmware_sha256", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/verdict.json", "pointer": ["firmware_sha256"]},
+      {"name": "start_value", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/verdict.json", "pointer": ["start", "value"]},
+      {"name": "row", "path": "private-data/scratch/OwnedPlainProgress/runs/20261218T204632Z-still-mode-source-contract/result/verdict.json", "pointer": ["mode_zero", "row"]},
+      {"name": "request_bytes", "path": "private-data/scratch/OwnedPlainProgress/runs/20261218T204632Z-still-mode-source-contract/result/verdict.json", "pointer": ["mode_zero", "request_copy_bytes"]},
+      {"name": "runtime", "path": "private-data/scratch/OwnedPlainProgress/runs/20261218T204632Z-still-mode-source-contract/result/verdict.json", "pointer": ["mode_zero", "runtime"]},
+      {"name": "subscriber", "path": "private-data/scratch/OwnedPlainProgress/runs/20261218T204632Z-still-mode-source-contract/result/verdict.json", "pointer": ["mode_zero", "subscriber"]},
+      {"name": "descriptor", "path": "private-data/scratch/OwnedPlainProgress/runs/20261218T204632Z-still-mode-source-contract/result/verdict.json", "pointer": ["mode_zero", "descriptor"]},
+      {"name": "line", "path": "private-data/scratch/OwnedPlainProgress/runs/20261218T204632Z-still-mode-source-contract/result/verdict.json", "pointer": ["mode_zero", "irq_line"]},
+      {"name": "status_word", "path": "private-data/scratch/OwnedPlainProgress/runs/20261218T204632Z-still-mode-source-contract/result/verdict.json", "pointer": ["mode_zero", "status_word"]},
+      {"name": "callback_event", "path": "private-data/scratch/OwnedPlainProgress/runs/20261218T204632Z-still-mode-source-contract/result/verdict.json", "pointer": ["mode_zero", "callback_event"]},
+      {"name": "wait_mask", "path": "private-data/scratch/OwnedPlainProgress/runs/20261218T204632Z-still-mode-source-contract/result/verdict.json", "pointer": ["mode_zero", "wait_mask"]},
+      {"name": "decomp", "path": "private-data/scratch/OwnedPlainProgress/runs/20261218T204632Z-still-mode-source-contract/result/verdict.json", "pointer": ["decomp"]}
+    ]
+  },
+  {
     "id": "E-RENDER-FRAME-R1-COHORT-150",
     "claim": "The owned VGLIB stage-0 frame step (render-frame archive {{archive_sha256}}) passes {{passed}} of {{cases}} full-stock R1 pairs. Presentation passes in {{presentation_passed}} pairs and stage-0 submission is equal in {{submission_equal}}: {{owned_frames}} owned frame steps of {{submitted_frames}} compared, {{calls}} OpenVG and EGL calls and {{jobs}} vector-engine jobs. The seek-up and seek-down pairs refuse full stock at {{seek_up_stock_steps}}/{{seek_up_owned_steps}} and {{seek_down_stock_steps}}/{{seek_down_owned_steps}} oracle-path steps (stock/owned). Both pass presentation and submission against the render variant with the stock frame step, with {{matched_seek_up_frames}} and {{matched_seek_down_frames}} owned frame steps, respectively. Across the full-stock pairs with equal submission, owned frame steps take a mean {{owned_mean}} guest instructions per frame from entry to dispatcher return on both cores, against {{stock_mean}} for stock on the same frames ({{owned_to_stock_percent}}%).",
     "scope": "Emulated X-M1 1.50 replay on RC0 DAT {{firmware_sha256}} with fixed-bank-image.elf {{fixed_bank_elf_sha256}} (scanout rows only). The cohort did not run on the Root single bank. The checks are frame-presentation-check, frame-submission-check and run-render-pairs.sh check. The matched seek baseline uses the render variant with the owned menu engine and stock frame step. Pixels are produced by the retained vector engine.",

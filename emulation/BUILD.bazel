@@ -4096,6 +4096,7 @@ haskell_binary(
         ":bridge-client",
         ":capture-stream-lib",
         ":compact-play-readback-lib",
+        ":composed-unit",
         ":media-inspection-lib",
         ":playback-decode-lib",
         ":playback-device-lib",
