@@ -3,7 +3,7 @@ module Main (main) where
 
 import Control.Monad (foldM)
 import Data.Aeson (encode, object, (.=))
-import Data.Bits ((.|.))
+import Data.Bits ((.&.), (.|.))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy.Char8 as L
 import Data.Either (isLeft)
@@ -34,7 +34,8 @@ import System.FilePath ((</>))
 
 data ChargerPolicy = StockCharger | RefuseCharger
 data RegistrationService = Retained | OwnedAtRoot | Owned ChargerPolicy Root.LinkedAppCallback
-data Initializers = StockInitializers | OwnedInitializers App.LinkedImage App.LinkedImage
+data StartupTelemetry = WithoutReceipt | WithReceipt
+data Initializers = StockInitializers | OwnedInitializers StartupTelemetry App.LinkedImage App.LinkedImage
 data ApplicationScope = StockApplication | OwnedTask1 App.LinkedImage App.LinkedImage Initializers
 data LinkKind = RootTrace | RootMilestones ApplicationScope | Registration RegistrationService
 
@@ -48,7 +49,8 @@ recordName (Registration _) = "XM1_ROOT_REGISTRATION"
 outputName RootTrace = "root-telemetry-sd"
 outputName (RootMilestones StockApplication) = "root-milestones-sd"
 outputName (RootMilestones (OwnedTask1 _ _ StockInitializers)) = "root-task1-sd"
-outputName (RootMilestones (OwnedTask1 _ _ (OwnedInitializers _ _))) = "root-startup-sd"
+outputName (RootMilestones (OwnedTask1 _ _ (OwnedInitializers WithoutReceipt _ _))) = "root-startup-sd"
+outputName (RootMilestones (OwnedTask1 _ _ (OwnedInitializers WithReceipt _ _))) = "root-startup-receipt-sd"
 outputName (Registration Retained) = "root-registration-sd"
 outputName (Registration OwnedAtRoot) = "root-only-owned-registration-sd"
 outputName (Registration (Owned StockCharger _)) = "owned-root-registration-sd"
@@ -77,24 +79,74 @@ sha = SHA.sha256Hex . SHA.sha256
 checked :: Either String a -> IO a
 checked = either H.failH pure
 
+data BranchKind = Jump | Call
+
+branch :: BranchKind -> Word32 -> Word32 -> Either String Word32
+branch kind pc target =
+  let delta = toInteger target - toInteger pc - 8
+      opcode = case kind of Jump -> 0xea000000; Call -> 0xeb000000
+  in if delta `mod` 4 == 0 && delta >= -0x2000000 && delta < 0x2000000
+    then Right (opcode .|. (fromInteger (delta `div` 4) .&. 0xffffff))
+    else Left "receipt branch cannot reach its A32 target"
+
+receiptPublications :: (String -> IO F.Symbol) -> Word32 -> Word32 -> IO [R.Publication]
+receiptPublications symbol low high = do
+  command7 <- checked (branch Call 0xd985c4 0xed4acc)
+  task43 <- checked (branch Call 0xd98644 0xed2b00)
+  receive <- checked (branch Call 0xc23214 0xdb5124)
+  let checks = [(pc, 0xe3500000, Call, "xm1_receipt_init_check" ++ show ordinal)
+               | (ordinal,pc) <- zip [1 :: Int ..] [0xd985c8,0xd985ec,0xd985fc,0xd98610,0xd9861c,0xd98628,0xd98634,0xd98648,0xd98654,0xd98660,0xd9866c]]
+      sites = [(0xd985a4,0xe92d4800,Jump,"xm1_receipt_init_enter")
+              ,(0xd985c4,command7,Call,"xm1_receipt_init_command7")
+              ,(0xd985d4,0xe3040a8c,Jump,"xm1_receipt_init_settings")
+              ,(0xd98644,task43,Call,"xm1_receipt_init_task43")
+              ,(0xd98684,0xe8bd8800,Jump,"xm1_receipt_init_leave")
+              ,(0xc22f68,0xe320f000,Jump,"xm1_receipt_ui_enter")
+              ,(0xbfb174,0xe3500000,Jump,"xm1_receipt_ui_av")
+              ,(0xc22f8c,0xe320f000,Jump,"xm1_receipt_ui_controller")
+              ,(0xc23214,receive,Call,"xm1_receipt_ui_issue")
+              ,(0xc23218,0xe320f000,Jump,"xm1_receipt_ui_received")
+              ,(0xc231e8,0xe320f000,Jump,"xm1_receipt_ui_pumped")]
+  mapM (\(pc, old, kind, name) -> do
+    target <- symbol name
+    let addr = F.symbolAddress target
+        size = F.symbolSize target
+    H.ensure (addr >= low && size > 0 && size `mod` 4 == 0 && toInteger addr + toInteger size <= toInteger high)
+      "startup receipt entry leaves its linked code"
+    word <- checked (branch kind pc addr)
+    checked (R.publication pc old word)) (checks ++ sites)
+
+receiptEdits :: App.TargetBytes -> [(App.PieceKind, App.Span)] -> [R.Publication] -> IO [App.Edit]
+receiptEdits targets carriers = mapM $ \(R.Publication component pc old new) -> do
+  let target = App.Image5
+      range = App.Span target (App.Guest pc) (App.Guest (pc+4))
+      offset = fromIntegral (pc - App.targetBase target)
+      bytes = App.targetOf targets target
+  H.ensure (component == R.Image5 && App.coveredBy range (map snd carriers)
+    && offset + 4 <= B.length bytes && U.word32At bytes offset == old)
+    "startup receipt instruction differs from the admitted owned preimage"
+  maybe (H.failH "startup receipt write differs from a word") pure (App.edit range (U.putWord32 new))
+
 applicationStage :: LinkKind -> I.Tools -> I.ScratchDirectory -> FilePath -> B.ByteString -> B.ByteString -> FilePath
-  -> IO (B.ByteString, B.ByteString, [(Word32, B.ByteString, B.ByteString)])
-applicationStage (RootMilestones (OwnedTask1 actor pump initializers)) tools scratch sourcePath _ _ result = do
+  -> [R.Publication] -> IO (B.ByteString, B.ByteString, [(Word32, B.ByteString, B.ByteString)])
+applicationStage (RootMilestones (OwnedTask1 actor pump initializers)) tools scratch sourcePath _ _ result markers = do
   source <- App.loadCanonical tools scratch sourcePath
   ownedActor <- admitted (App.deriveTask1Actor source actor)
   ownedPump <- admitted (App.deriveApplicationPump source pump)
   additional <- case initializers of
     StockInitializers -> pure []
-    OwnedInitializers init5 constructors -> sequence
+    OwnedInitializers _ init5 constructors -> sequence
       [admitted (App.deriveImage5Initializer source init5), admitted (App.deriveTaskConstructors source constructors)]
   joined <- admitted (App.compose App.registeredJoins source (ownedActor : ownedPump : additional))
   let before = App.canonicalTargets source
-      after = App.compositionTargets joined
+      pristine = App.compositionTargets joined
       carriers = App.contractCarriers joined
       slice targets target start size =
         B.take size (B.drop (fromIntegral (start - App.targetBase target)) (App.targetOf targets target))
       image5 = (`App.targetOf` App.Image5)
       permitted target = target == App.Image5 || (target == App.Image4 && not (null additional))
+  edits <- receiptEdits pristine carriers markers
+  after <- admitted (App.applyTargetEdits edits pristine)
   H.ensure (all (\(target, bytes) -> permitted target || bytes == App.targetOf before target) (App.targetList after))
     "application composition modified a target outside its images"
   deltas <- mapM (\(_, App.Span target (App.Guest start) (App.Guest end)) -> do
@@ -111,7 +163,7 @@ applicationStage (RootMilestones (OwnedTask1 actor pump initializers)) tools scr
     | (start,old,new) <- deltas] <> "\n")
   pure (Record5.stagedRecord5Dat staged, App.targetOf after App.Image4, deltas)
   where admitted = either (H.failH . show) pure
-applicationStage _ _ _ _ dat image4 _ = pure (dat, image4, [])
+applicationStage _ _ _ _ dat image4 _ _ = pure (dat, image4, [])
 
 admitApp :: FilePath -> FilePath -> IO Root.LinkedAppCallback
 admitApp bin symbols = do
@@ -170,27 +222,43 @@ stage kind tools buildImage bodyPath symbolsPath datPath image4Path = do
   let recordAddress = F.symbolAddress record
       recordBytes = F.symbolSize record
   H.ensure (entry == first && recordAddress `mod` 32 == 0) "linked probe entry or record alignment differs"
-  (initial, metadata) <- case kind of
+  (initial, metadata, markers) <- case kind of
     RootTrace -> do
       H.ensure (recordAddress == bssFirst && recordBytes == 0x6f00 && bssEnd == bssFirst + recordBytes) "linked trace storage leaves its zero extent"
       let bytes = B.replicate (fromIntegral recordBytes) 0
       pure (bytes, ["root_entry" .= hookSite kind, "initial_trace_sha256" .= sha bytes,
-        "trace_address" .= recordAddress, "trace_bytes" .= recordBytes])
-    RootMilestones _ -> do
+        "trace_address" .= recordAddress, "trace_bytes" .= recordBytes], [])
+    RootMilestones application -> do
       let bytes = B.concat (map U.putWord32 (0 : 1 : replicate 14 0))
+          rootEnd = recordAddress + 64
+          bodyAt addr count = B.take count (B.drop (fromIntegral (addr - first)) body)
       callback <- symbol "xm1_root_callback_witness"
       let pc = F.symbolAddress callback
           size = F.symbolSize callback
-      H.ensure (recordBytes == 64 && recordAddress >= first && toInteger recordAddress + 64 == toInteger end
-        && bssFirst == end && bssEnd == end && B.drop (fromIntegral (recordAddress - first)) body == bytes)
+      H.ensure (recordBytes == 64 && recordAddress >= first && toInteger recordAddress + 64 <= toInteger end
+        && bssFirst == end && bssEnd == end && bodyAt recordAddress 64 == bytes)
         "linked Root milestones are not the admitted Empty record"
       H.ensure (pc > first && size > 0 && toInteger pc + toInteger size <= toInteger recordAddress)
         "linked Root callback witness leaves its executable bank"
       let stockEntry = fromIntegral (hookSite kind - 0x61c400)
       H.ensure (B.take 4 body == B.take 4 (B.drop stockEntry image4))
         "linked Root save mask differs from the stock task frame"
+      (receiptMetadata, publications) <- case application of
+        OwnedTask1 _ _ (OwnedInitializers WithReceipt _ _) -> do
+          receipt <- symbol "XM1_STARTUP_RECEIPT"
+          let addr = F.symbolAddress receipt
+              empty = B.concat (map U.putWord32 (0 : 1 : replicate 14 0))
+          H.ensure (addr > rootEnd && addr `mod` 32 == 0 && F.symbolSize receipt == 64
+            && toInteger addr + 64 == toInteger end && bodyAt addr 64 == empty
+            && sha (B.take (fromIntegral (rootEnd - first)) body) == "e6acccdeec0e0e4ef4f6de6aa2e99a4adb819660c5e996584708e5f022b7b2e8")
+            "startup receipt is not an Empty extension of the admitted Root body"
+          rows <- receiptPublications symbol rootEnd addr
+          pure (["startup_receipt_address" .= addr, "startup_receipt_bytes" .= (64 :: Int)], rows)
+        _ -> do
+          H.ensure (rootEnd == end) "Root milestones must end an unextended bank"
+          pure ([], [])
       pure (bytes, ["root_entry" .= hookSite kind, "callback_entry" .= pc, "initial_record_sha256" .= sha bytes,
-        "record_address" .= recordAddress, "record_bytes" .= recordBytes])
+        "record_address" .= recordAddress, "record_bytes" .= recordBytes] ++ receiptMetadata, publications)
     Registration _ -> do
       let bytes = B.concat (map U.putWord32 [0,1,hookSite kind,0,0,0,0,0])
       H.ensure (recordBytes == 32 && recordAddress >= first && toInteger recordAddress + 32 == toInteger end
@@ -210,9 +278,9 @@ stage kind tools buildImage bodyPath symbolsPath datPath image4Path = do
           H.ensure (pc == 0x725424 && size == 0) "linked registration does not call the image-4 entry"
           pure []
       pure (bytes, ["call_site" .= hookSite kind, "initial_record_sha256" .= sha bytes,
-        "record_address" .= recordAddress, "record_bytes" .= recordBytes] ++ ownedEntry)
+        "record_address" .= recordAddress, "record_bytes" .= recordBytes] ++ ownedEntry, [])
   hook <- checked (rootPublication kind entry)
-  (base, startupImage4, startupChanges) <- applicationStage kind tools scratch sourcePath dat image4 result
+  (base, startupImage4, startupChanges) <- applicationStage kind tools scratch sourcePath dat image4 result markers
   let (appImage, appPatches, appMetadata) = case kind of
         Registration (Owned _ app) ->
           ( Root.stageAppImage4 image4 app
@@ -269,13 +337,16 @@ main = getArgs >>= \args -> case args of
   "root-owned-registration" : rest -> stageWith (Registration OwnedAtRoot) rest
   "root-milestones" : rest -> stageWith (RootMilestones StockApplication) rest
   "root-task1" : rest -> stageTask1 StockInitializers rest
-  "root-startup" : init5 : init5Symbols : constructors : constructorSymbols : rest -> do
-    initializers <- OwnedInitializers <$> linked 0x10000 init5 init5Symbols <*> linked 0x10000 constructors constructorSymbols
-    stageTask1 initializers rest
+  "root-startup" : rest -> stageStartup WithoutReceipt rest
+  "root-startup-receipt" : rest -> stageStartup WithReceipt rest
   rest -> stageWith RootTrace rest
   where
     linked size image symbols =
       App.LinkedImage <$> (App.ImageBytes <$> H.readRegular size image) <*> (App.SymbolBytes <$> H.readRegular 0x10000 symbols)
+    stageStartup telemetry (init5 : init5Symbols : constructors : constructorSymbols : rest) = do
+      initializers <- OwnedInitializers telemetry <$> linked 0x10000 init5 init5Symbols <*> linked 0x10000 constructors constructorSymbols
+      stageTask1 initializers rest
+    stageStartup _ _ = H.failH "startup staging requires INIT5 INIT5_SYMBOLS CONSTRUCTORS CONSTRUCTOR_SYMBOLS"
     stageTask1 initializers (actor : actorSymbols : pump : pumpSymbols : rest) = do
       application <- OwnedTask1 <$> linked 0x30000 actor actorSymbols <*> linked 0x10000 pump pumpSymbols <*> pure initializers
       stageWith (RootMilestones application) rest
@@ -285,4 +356,4 @@ main = getArgs >>= \args -> case args of
       stageWith (Registration (Owned policy app)) rest
     stageWith kind [encoder, rebuild, decoder, builder, body, symbols, dat, image4] =
       stage kind (I.Tools encoder rebuild decoder) builder body symbols dat image4
-    stageWith _ _ = H.failH "usage: stage-root-telemetry [root-milestones | root-task1 ACTOR ACTOR_SYMBOLS PUMP PUMP_SYMBOLS | root-startup INIT5 INIT5_SYMBOLS CONSTRUCTORS CONSTRUCTOR_SYMBOLS ACTOR ACTOR_SYMBOLS PUMP PUMP_SYMBOLS | registration | root-owned-registration | (owned-registration | guarded-registration) APP_BIN APP_SYMBOLS] ENCODER REBUILD DECODER BUILD_SD BODY SYMBOLS CANONICAL_DAT CANONICAL_IMAGE4"
+    stageWith _ _ = H.failH "usage: stage-root-telemetry [root-milestones | root-task1 ACTOR ACTOR_SYMBOLS PUMP PUMP_SYMBOLS | (root-startup | root-startup-receipt) INIT5 INIT5_SYMBOLS CONSTRUCTORS CONSTRUCTOR_SYMBOLS ACTOR ACTOR_SYMBOLS PUMP PUMP_SYMBOLS | registration | root-owned-registration | (owned-registration | guarded-registration) APP_BIN APP_SYMBOLS] ENCODER REBUILD DECODER BUILD_SD BODY SYMBOLS CANONICAL_DAT CANONICAL_IMAGE4"

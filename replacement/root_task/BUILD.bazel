@@ -55,6 +55,17 @@ xm1_rust_elf(
     extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
 )
 
+xm1_rust_elf(
+    name = "root-startup-receipt",
+    testonly = True,
+    rust_staticlib = ":root-milestones-rust",
+    asm_srcs = ["application-receipt.S"],
+    entry = "xm1_root_task",
+    link_script = "milestones.ld",
+    link_includes = ["root-services.ld", "//replacement/fixed_image:fixed-memory.ld"],
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
+)
+
 xm1_rust_staticlib(
     name = "root-registration-probe-rust",
     testonly = True,
@@ -127,6 +138,23 @@ haskell_binary(
         "//host:bytestring",
         "//host:host-support",
         "//replacement/trace:trace-lib",
+    ],
+)
+
+haskell_binary(
+    name = "startup-receipt-cases",
+    testonly = True,
+    srcs = ["StartupReceiptCases.hs"],
+    main_file = "StartupReceiptCases.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        "//emulation:native-observation",
+        "//emulation:owned-case",
+        "//host:base",
+        "//host:bytestring",
+        "//host:first-stage",
+        "//host:host-support",
+        "//host:update-container",
     ],
 )
 

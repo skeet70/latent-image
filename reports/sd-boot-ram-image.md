@@ -212,6 +212,10 @@ The configured cold pair matches 407 Task1 edges by semantic label. Both observe
 
 The resulting cold image reaches the same shooting frame, settled queue wait and acknowledged menu. The software charger refusal and stock kernel, media loaders and renderer remain in place. This exposes the retained service boundaries of a larger owned startup on a native SD boot without replacing the reviewed whole-Root Body B handoff.
 
+`stage-root-telemetry root-startup-receipt` extends the bank with two single-writer lanes (`E-XM1-OWNED-STARTUP-RECEIPT-NATIVE-SD-150`). Task59 records eleven successful initializer checks and the final raw marker. Task1 records AV submission, its first normal queue receive and pump handback, and a bounded issue/return sequence. The first receive returns command `0x0810`; the later no-key USB sample reads an outstanding receive at sequence 41. Both receipt aliases match in the 11-window vendor pass.
+
+The instrumented cold MENU comparison still matches 13 constructor submissions, 407 Task1 edges, 18 render acknowledgments and the visible output. All 72 no-key and 84 MENU stores to the two lanes are attributed to owned code. Linked refusal and saturation controls cover the failed paths without substituting a successful return. The receipt shows the status of an owned caller's attempt; the scheduler's wait and the renderer's acknowledged output remain independently sampled.
+
 ### 7.2 Frozen C1 native startup and limited read
 
 E-XM1-C1-NATIVE-STARTUP-150 observes the unchanged C1 image (`4c327e30…bd0b` FFBOOT) on the same host regular-file card, programmed NAND, and no-lens fixture as the prior substituted no-lens control, with a rebuilt SDK. GPIO port 0 bits 11:10 change from `11` to `00` for native SD boot; lens-detect bit 4 stays high. The separate substitution calibration stops at the pre-instruction vector at tick 2,499. The native run uses the previous programmed attach bound less that tick: 31,197,501 ticks after vector entry. The older 22-window endpoint rehearsal used asserted detect and no completed planes; it is not the no-lens display control.

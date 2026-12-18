@@ -3,6 +3,7 @@ module Main (main) where
 
 import Control.Monad (unless)
 import Data.Aeson (FromJSON(..), Value, eitherDecodeStrict', encode, object, withObject, (.:), (.=))
+import Data.Bits (clearBit, testBit)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy.Char8 as L
 import Data.Int (Int32)
@@ -169,8 +170,92 @@ decodeMilestones bytes = do
     , "callback_entered_tick" .= if w 14 == 0 then Nothing else Just (w 15)
     ])
 
+data UiPhase = UiEmpty | UiEntered | AvReturned | ControllerReturned | FirstNormalPumped
+  deriving (Bounded, Enum, Eq, Ord)
+
+uiPhaseName :: UiPhase -> String
+uiPhaseName phase = case phase of
+  UiEmpty -> "empty"
+  UiEntered -> "entered"
+  AvReturned -> "av-returned"
+  ControllerReturned -> "controller-returned"
+  FirstNormalPumped -> "first-normal-pumped"
+
+data NormalReceive = NormalNotIssued | NormalInFlight Word32 | NormalReturned Word32 | NormalCapped
+
+normalReceiveValue :: NormalReceive -> Value
+normalReceiveValue current = object (case current of
+  NormalNotIssued -> ["state" .= ("not-issued" :: String)]
+  NormalInFlight ordinal -> ["state" .= ("in-flight" :: String), "ordinal" .= ordinal]
+  NormalReturned ordinal -> ["state" .= ("returned" :: String), "ordinal" .= ordinal]
+  NormalCapped -> ["state" .= ("capped" :: String), "ordinal" .= (64 :: Word32)])
+
+decodeStartupReceipt :: B.ByteString -> Either Refusal Value
+decodeStartupReceipt bytes = do
+  unless (B.length bytes == 64) (Left WrongExtent)
+  let w i = T.word32At bytes (i * 4)
+      raw i = fromIntegral (w i) :: Int32
+      stage = clearBit (w 0) 31
+      rejected = testBit (w 0) 31
+      checks = [3,5,6,7,8,9,10,12,13,14,15]
+      present when value = if when then Just value else Nothing
+      future when indices = unless (when || all ((==0) . w) indices) (Left Uncommitted)
+  unless (w 1 == 1) (Left WrongHeader)
+  unless (stage <= 16 && (not rejected || stage `elem` checks) && rejected == (w 6 /= 0)) (Left WrongRecord)
+  future (stage >= 1) [2]
+  future (stage >= 2) [3]
+  future (stage >= 4) [4]
+  future (stage >= 11) [5]
+  future (stage == 16) [7]
+  ui <- case [phase | phase <- [minBound .. maxBound], fromIntegral (fromEnum phase) == w 8] of
+    [phase] -> Right phase
+    _ -> Left WrongRecord
+  let seqNumber = w 10
+      normal
+        | seqNumber == 0 = NormalNotIssued
+        | seqNumber == 128 = NormalCapped
+        | odd seqNumber = NormalInFlight (seqNumber `div` 2 + 1)
+        | otherwise = NormalReturned (seqNumber `div` 2)
+  unless (seqNumber <= 128 && (seqNumber == 0 || ui >= ControllerReturned)
+    && (ui /= FirstNormalPumped || seqNumber >= 2)) (Left WrongRecord)
+  future (ui >= AvReturned) [9]
+  future (seqNumber >= 1) [11]
+  future (seqNumber >= 2) [12]
+  future (seqNumber >= 2 && w 12 == 0) [13,14]
+  future (ui == FirstNormalPumped) [15]
+  pure (object
+    [ "clock" .= ("core0-kernel-tick" :: String)
+    , "initializer" .= object
+      [ "stage" .= stage
+      , "entered_tick" .= present (stage >= 1) (w 2)
+      , "command7_raw" .= present (stage >= 2) (raw 3)
+      , "settings_raw" .= present (stage >= 4) (raw 4)
+      , "task43_raw" .= present (stage >= 11) (raw 5)
+      , "successful_checks" .= length (filter (if rejected then (< stage) else (<= stage)) checks)
+      , "rejected_raw" .= present rejected (raw 6)
+      , "leaving_raw" .= present (stage == 16) (raw 7)
+      ]
+    , "task1" .= object
+      [ "phase" .= uiPhaseName ui
+      , "av_submit_raw" .= present (ui >= AvReturned) (raw 9)
+      , "normal_sequence" .= seqNumber
+      , "current_normal_receive" .= normalReceiveValue normal
+      , "first_normal_receive" .= present (seqNumber >= 1) (object
+        [ "issue_tick" .= w 11
+        , "raw_status" .= present (seqNumber >= 2) (raw 12)
+        , "command" .= present (seqNumber >= 2 && w 12 == 0) (w 13)
+        , "argument" .= present (seqNumber >= 2 && w 12 == 0) (w 14)
+        , "pump_raw" .= present (ui == FirstNormalPumped) (raw 15)
+        ])
+      ]
+    ])
+
 main :: IO ()
 main = getArgs >>= \args -> case args of
+  ["startup-receipt", capture] -> do
+    bytes <- H.readRegular 64 capture
+    result <- either (H.failH . show) pure (decodeStartupReceipt bytes)
+    L.putStrLn (encode result)
   ["milestones", capture] -> do
     bytes <- H.readRegular 64 capture
     result <- either (H.failH . show) pure (decodeMilestones bytes)
@@ -186,4 +271,4 @@ main = getArgs >>= \args -> case args of
     L.putStrLn (encode (case result of
       NotInitialized -> object ["initialized" .= False]
       Initialized events -> object ["initialized" .= True, "calls" .= map callValue events]))
-  _ -> H.failH "usage: root-telemetry-check (STAGED_JSON TRACE_BIN | registration RECORD_BIN | milestones RECORD_BIN)"
+  _ -> H.failH "usage: root-telemetry-check (STAGED_JSON TRACE_BIN | registration RECORD_BIN | milestones RECORD_BIN | startup-receipt RECORD_BIN)"
