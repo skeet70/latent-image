@@ -16,6 +16,9 @@ PROVIDE(xm1_loading_read_indexed = 0x6a8ff0);
 PROVIDE(xm1_loading_read_resource = 0x6a8f1c);
 PROVIDE(xm1_loading_read_adjustment = 0x6a9c70);
 PROVIDE(xm1_loading_read_template = 0x6a9ac4);
+PROVIDE(xm1_loading_read_profile_blocks = 0x6a8e84);
+PROVIDE(xm1_loading_wait_calibration_scratch = 0x724b68);
+PROVIDE(xm1_loading_signal_calibration_scratch = 0x724c00);
 xm1_loading_release_task = 0x73b378;
 PROVIDE(xm1_loading_sleep = 0x7240c8);
 PROVIDE(xm1_loading_mode = 0x657184);
@@ -47,7 +50,7 @@ SECTIONS {
     __resident_bss_start = .;
     . = ALIGN(32);
     __resident_boundary_receipt_start = .;
-    . += DEFINED(XM1_RESIDENT_INDEXED_PROFILE) ? 544 : 384;
+    . += DEFINED(XM1_RESIDENT_CALIBRATION_PROFILE) ? 1312 : (DEFINED(XM1_RESIDENT_INDEXED_PROFILE) ? 544 : 384);
     __resident_boundary_receipt_end = .;
     *(.bss*) *(COMMON)
     . = ALIGN(4);

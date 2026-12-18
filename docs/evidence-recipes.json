@@ -12924,6 +12924,27 @@
     ]
   },
   {
+    "id": "E-XM1-OWNED-RESIDENT-CALIBRATION-SLICES-150",
+    "claim": "Resident Rust Task60 owns the byte ranges and scratch lease of command 6. Exact cold startup returns all six retained profile block reads in order (44, 70, 49, 70, 62, 71), each bracketed by a successful semaphore-38 wait and signal despite a zero-length caller slice.",
+    "scope": "FujiMod on exact emulator-only FFBOOT {{ffboot}}. A single ordinary USB pass returns {{bytes}} bytes in {{windows}} windows, including {{records}} returned boundaries and the command envelopes and committed IDs. The earlier 14 handbacks match with ticks removed. All eleven initializer checks pass, Task1 reaches the first normal pump, and modeled SD and NAND remain unchanged.",
+    "notes": "The factory-template flag is clear in the observed cold boot. Synthetic byte controls cover a template head, direct middle and tail, a refused middle, zero-length reads and extent rejection. They do not exercise a selected template through the modeled controller. Profile block I/O, live profile map, NAND writes and physical drain and IRQ qualification remain outside this result. The reviewed Body B packet is unchanged.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T104532Z-resident-calibration-reviewed-stage/result/host-tests.log",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T104912Z-resident-calibration-vendor-usb/result/receipt.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T104912Z-resident-calibration-vendor-usb/result/application-receipt.json"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T104532Z-resident-calibration-reviewed-stage/result/root-startup-task60-sd.json","pointer":["firmware_sha256"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
+      {"name":"ffboot","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T104912Z-resident-calibration-vendor-usb/result/verdict.json","pointer":["ffboot_sha256"],"expected":"2e91c38c786c7a3c53c774e8cd186b11f2ccc885618c776c46c6be73e9ebeb32"},
+      {"name":"passed","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T104912Z-resident-calibration-vendor-usb/result/verdict.json","pointer":["passed"],"expected":true},
+      {"name":"bytes","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T104912Z-resident-calibration-vendor-usb/result/verdict.json","pointer":["bytes"],"expected":1724},
+      {"name":"windows","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T104912Z-resident-calibration-vendor-usb/result/verdict.json","pointer":["windows"],"expected":11},
+      {"name":"records","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T104912Z-resident-calibration-vendor-usb/result/verdict.json","pointer":["records"],"expected":32},
+      {"name":"template_selected","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T104912Z-resident-calibration-vendor-usb/result/receipt.json","pointer":["template","selected"],"expected":false}
+    ]
+  },
+  {
     "id": "E-XM1-OWNED-RESIDENT-PRODUCERS-NATIVE-SD-150",
     "claim": "Rust owns the image5 and plain producers on the guarded native SD heap image. Both return zero to the retained Task60. Image5 requests the same BSS fill and reaches the same IRQ-set ready word, callback and first initializer entry without a storage read or decoder call inside the producer. The plain route offers {{progress}} ordered extents and a separate final offer. The first hook runs between extents six and seven; the last observed hook follows the producer return.",
     "scope": "FujiMod on exact FFBOOT {{ffboot}} with the same FFSYS and the already qualified owned heap parent. Both roles complete {{heap_calls}} matching allocator operations, show four byte-identical shooting and MENU frames, and agree on the acknowledgments for MENU, BACK and MENU again. The owned image has {{carriers}} checked carriers with matching expected bytes at attach and Finish in both aliases. The fixed watch sees no intervening carrier writes. Modeled SD and NAND are unchanged. The separate linked execution passes {{resident_controls}} mode and BSS-fallback combinations with dirty inputs and unchanged halos. A separate no-key cold boot completes the reviewed {{vendor_windows}}-window read with the expected header and both pairs of startup receipts.",

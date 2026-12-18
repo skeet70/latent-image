@@ -28,7 +28,8 @@ xm1_rust_host_test(
     name = "host-tests",
     src = "src/lib.rs",
     crate_name = "xm1_executable_loading",
-    data = _CORE + ["src/tests.rs", "src/bss_tests.rs", "src/delegated_tests.rs"],
+    data = _CORE + ["src/tests.rs", "src/bss_tests.rs", "src/delegated_tests.rs",
+                    "src/calibration_slice.rs", "src/calibration_slice_tests.rs"],
     rlib_deps = {"xm1_application_nand": "//replacement/application_nand:host"},
 )
 
@@ -50,15 +51,18 @@ xm1_rust_rlib(
         src = "src/lib.rs",
         crate_name = "xm1_executable_loading",
         out = "arm-resident" + suffix + "/libxm1_executable_loading.rlib",
-        data = _CORE + ["src/native.rs", "src/resident.rs", "src/resident_selection.rs", "src/resident_transactions.rs"],
+        data = _CORE + ["src/native.rs", "src/resident.rs", "src/resident_selection.rs",
+                        "src/resident_transactions.rs", "src/calibration_slice.rs"] +
+               (["src/resident_calibration.rs"] if suffix == "-calibration" else []),
         rlib_deps = {
             "calibration_liveview": "//replacement/calibration_liveview:libcalibration_liveview",
             "xm1_application_nand": "//replacement/application_nand:arm",
         },
-        rustc_flags = ["--cfg", "loading_resident"] + (["--cfg", "loading_resident_indexed"] if suffix else []),
+        rustc_flags = ["--cfg", "loading_resident"] + (["--cfg", "loading_resident_indexed"] if suffix else []) +
+                      (["--cfg", "loading_resident_calibration"] if suffix == "-calibration" else []),
         testonly = True,
     )
-    for suffix in ["", "-indexed"]
+    for suffix in ["", "-indexed", "-calibration"]
 ]
 
 _KERNEL_RLIB = "//replacement/kernel:arm"
@@ -101,6 +105,7 @@ _OWNERS = {
     "native": (":arm", ["//replacement/application_nand:arm"]),
     "resident": (":arm-resident", ["//replacement/application_nand:arm", "//replacement/calibration_liveview:libcalibration_liveview"]),
     "resident-indexed": (":arm-resident-indexed", ["//replacement/application_nand:arm", "//replacement/calibration_liveview:libcalibration_liveview"]),
+    "resident-calibration": (":arm-resident-calibration", ["//replacement/application_nand:arm", "//replacement/calibration_liveview:libcalibration_liveview"]),
     "root": (":arm-root", ["//replacement/power_lifecycle:services-arm-fixed-bank"] + _POWER_SERVICES_SEARCH),
     "root-startup": (":arm-root-startup", ["//replacement/power_lifecycle:services-arm-fixed-bank"] + _POWER_SERVICES_SEARCH),
 }
@@ -125,6 +130,7 @@ _OWNERS = {
         ("retention", "native", "2"),
         ("resident", "resident", None),
         ("resident", "resident-indexed", None),
+        ("resident", "resident-calibration", None),
     ]
 ]
 
@@ -178,12 +184,12 @@ genrule(
         rlib_deps = {
             "calibration_liveview": "//replacement/calibration_liveview:libcalibration_liveview",
             "xm1_application_nand": "//replacement/application_nand:arm",
-            "xm1_executable_loading": ":arm-resident-indexed" if suffix == "-indexed" else ":arm-resident",
-            "xm1_loading_policy": ":policy-resident-resident-indexed" if suffix == "-indexed" else ":policy-resident-resident",
+            "xm1_executable_loading": ":arm-resident" + (suffix if suffix != "-controls" else ""),
+            "xm1_loading_policy": ":policy-resident-resident" + (suffix if suffix != "-controls" else ""),
         },
         testonly = True,
     )
-    for suffix in ["", "-controls", "-indexed"]
+    for suffix in ["", "-controls", "-indexed", "-calibration"]
 ]
 
 [
@@ -196,7 +202,7 @@ genrule(
         extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
         testonly = True,
     )
-    for suffix in ["", "-controls", "-indexed"]
+    for suffix in ["", "-controls", "-indexed", "-calibration"]
 ]
 
 haskell_library(

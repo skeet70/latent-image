@@ -1247,6 +1247,14 @@ Scope: FujiMod on exact FFBOOT 6073830247d8ae6574cde0c9c538e2b5b0dd7ca763e7c5519
 
 <!-- /evidence-record E-XM1-OWNED-RESIDENT-INDEXED-NAND-150 -->
 
+<!-- evidence-record E-XM1-OWNED-RESIDENT-CALIBRATION-SLICES-150 -->
+
+E-XM1-OWNED-RESIDENT-CALIBRATION-SLICES-150: Resident Rust Task60 owns the byte ranges and scratch lease of command 6. Exact cold startup returns all six retained profile block reads in order (44, 70, 49, 70, 62, 71), each bracketed by a successful semaphore-38 wait and signal despite a zero-length caller slice.
+
+Scope: FujiMod on exact emulator-only FFBOOT 2e91c38c786c7a3c53c774e8cd186b11f2ccc885618c776c46c6be73e9ebeb32. A single ordinary USB pass returns 1724 bytes in 11 windows, including 32 returned boundaries and the command envelopes and committed IDs. The earlier 14 handbacks match with ticks removed. All eleven initializer checks pass, Task1 reaches the first normal pump, and modeled SD and NAND remain unchanged.
+
+<!-- /evidence-record E-XM1-OWNED-RESIDENT-CALIBRATION-SLICES-150 -->
+
 ### Task60 loading owner in the Root bank
 
 [Startup workflow](startup.md#typed-lower-read-and-task60-owner).

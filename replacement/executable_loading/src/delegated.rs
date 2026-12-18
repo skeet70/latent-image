@@ -138,7 +138,7 @@ mod native {
         #[cfg(not(loading_resident))]
         fn copy_extended_storage(&mut self) -> i32 { unsafe { xm1_loading_initialize_storage() } }
         #[cfg(loading_resident)]
-        fn copy_extended_storage(&mut self) -> i32 { unsafe { copy_adjustments(&mut self.0.transaction) } }
+        fn copy_extended_storage(&mut self) -> i32 { unsafe { copy_adjustments(&mut self.0) } }
         #[cfg(not(loading_resident))]
         fn register_release(&mut self, kind: i32, release: Release) -> i32 {
             let release = match release { Release::LoaderTask => xm1_loading_release_task };

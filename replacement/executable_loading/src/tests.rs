@@ -322,6 +322,7 @@ fn every_failure_phase_survives_the_completion_wire() {
         Phase::Controller, Phase::Stop, Phase::Quiescence, Phase::FinishTransfer,
         Phase::ChannelRelease, Phase::DriverRelease, Phase::SkipResource,
         Phase::SkipProgress, Phase::Decoder, Phase::Publication, Phase::BssFill,
+        Phase::ScratchAcquire, Phase::ScratchRelease,
     ] {
         for failure in [
             Failure::Primary { primary: PrimaryError::Deadline(phase), cleanup: None },

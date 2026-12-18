@@ -303,6 +303,7 @@ data SelectionInputs = SelectionInputs { initialAuxiliary :: Word32, initialFont
 data BoundaryTag = FixedBlock | AdjustmentDefault | AdjustmentThird | AdjustmentFirst | AdjustmentFourth
                  | AdjustmentSecond | AdjustmentFifth | AdjustmentTemplate | ReadCurrentTask | ReleasePost | ReleaseSleep
                  | IndexedSpare | IndexedTable
+                 | ScratchAcquire | ScratchRelease | ProfileBlocks | TemplateBlocks
   deriving (Eq, Enum, Bounded, Show)
 
 data BoundaryObservation = BoundaryObservation
@@ -320,7 +321,8 @@ decodeBoundaryReceipt bytes = do
   schema <- case B.length bytes of
     384 -> Right 1
     544 -> Right 2
-    _ -> Left "Task60 boundary receipt must be 384 bytes (v1) or 544 bytes (v2)"
+    1312 -> Right 3
+    _ -> Left "Task60 boundary receipt must be 384 bytes (v1), 544 bytes (v2) or 1312 bytes (v3)"
   let word = readWordAt bytes
       overflow = word 4
       gate = word 8
@@ -336,7 +338,8 @@ decodeBoundaryReceipt bytes = do
         phase = publication .&. 0xff
         tag = fromIntegral (publication `div` 256) - 1
         request = word (at+4)
-    unless (tag >= fromEnum (minBound :: BoundaryTag) && tag <= fromEnum (if schema == 1 then ReleaseSleep else maxBound)
+    let lastTag = if schema == 1 then ReleaseSleep else if schema == 2 then IndexedTable else TemplateBlocks
+    unless (tag >= fromEnum (minBound :: BoundaryTag) && tag <= fromEnum lastTag
             && request /= 0 && (phase == 2 || (phase == 1 && at == last active)))
       (Left "invalid Task60 boundary record")
     pure (BoundaryObservation (toEnum tag) request (word (at+8))

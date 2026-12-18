@@ -60,6 +60,8 @@ pub enum Phase {
     Decoder,
     Publication,
     BssFill,
+    ScratchAcquire,
+    ScratchRelease,
 }
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

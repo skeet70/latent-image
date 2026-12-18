@@ -65,6 +65,14 @@ pub fn request_sync(kind: CommandKind, deadline: Deadline) -> Result<CommandComp
     if status == 0 { unsafe { result.assume_init() }.parse(kind) } else { Err(owner_status(status)) }
 }
 
+// Bits 4..7 and 12..15 retain the original phase fields; bits 17 and 16 extend them.
+const FAILURE_WIRE_MASK: u32 = 0x3_f3f3;
+
+fn primary_phase_bits(phase: Phase) -> u32 {
+    let code = phase as u32;
+    ((code & 15) << 4) | ((code & 16) << 13)
+}
+
 impl CompletionWords {
     pub fn from_completion(completion: Completion) -> Result<Self, ProtocolError> {
         let mut words = Self { tag: 0, request_id: completion.id.word(), command_kind: completion.kind as u32,
@@ -89,7 +97,7 @@ impl CompletionWords {
                 if let Some(primary) = primary {
                     match primary {
                         PrimaryError::Lower(status) => { words.protocol_code = 1; words.primary_code = status.code() as u32; }
-                        PrimaryError::Deadline(phase) => { words.protocol_code = 2 | ((phase as u32) << 4); }
+                        PrimaryError::Deadline(phase) => { words.protocol_code = 2 | primary_phase_bits(phase); }
                         PrimaryError::Admission(error) => { words.protocol_code = 3 | ((error as u32) << 4); }
                     }
                 }
@@ -126,8 +134,8 @@ impl CompletionWords {
                 _ => Err(invalid),
             },
             1..=3 => {
-                if self.protocol_code & !0xf3f3 != 0 { return Err(invalid); }
-                let primary_detail = (self.protocol_code >> 4) & 15;
+                if self.protocol_code & !FAILURE_WIRE_MASK != 0 { return Err(invalid); }
+                let primary_detail = ((self.protocol_code >> 4) & 15) | ((self.protocol_code >> 13) & 16);
                 let primary = match self.protocol_code & 3 {
                     0 if self.primary_code == 0 && primary_detail == 0 => None,
                     1 if primary_detail == 0 => Some(PrimaryError::Lower(LowerStatus::new(self.primary_code as i32).ok_or(invalid)?)),
@@ -135,7 +143,7 @@ impl CompletionWords {
                     3 if self.primary_code == 0 => Some(PrimaryError::Admission(admission(primary_detail).ok_or(invalid)?)),
                     _ => return Err(invalid),
                 };
-                let cleanup_detail = (self.protocol_code >> 12) & 15;
+                let cleanup_detail = (self.protocol_code >> 12) & 31;
                 let cleanup = match (self.protocol_code >> 8) & 3 {
                     0 if self.cleanup_code == 0 && cleanup_detail == 0 => None,
                     1 => Some(CleanupError::Lower { phase: phase(cleanup_detail).ok_or(invalid)?, status: LowerStatus::new(self.cleanup_code as i32).ok_or(invalid)? }),
@@ -164,6 +172,7 @@ fn phase(code: u32) -> Option<Phase> {
         Phase::Controller, Phase::Stop, Phase::Quiescence, Phase::FinishTransfer,
         Phase::ChannelRelease, Phase::DriverRelease, Phase::SkipResource,
         Phase::SkipProgress, Phase::Decoder, Phase::Publication, Phase::BssFill,
+        Phase::ScratchAcquire, Phase::ScratchRelease,
     ].get(code as usize).copied()
 }
 fn admission(code: u32) -> Option<AdmissionError> {

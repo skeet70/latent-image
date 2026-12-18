@@ -12,8 +12,12 @@ pub mod timeout;
 mod producer;
 #[cfg(all(target_arch = "arm", loading_resident))]
 mod resident_selection;
+#[cfg(any(test, all(target_arch = "arm", loading_resident)))]
+mod calibration_slice;
 #[cfg(all(target_arch = "arm", loading_resident))]
 mod resident_transactions;
+#[cfg(all(target_arch = "arm", loading_resident_calibration))]
+mod resident_calibration;
 #[cfg(target_arch = "arm")]
 pub mod native;
 

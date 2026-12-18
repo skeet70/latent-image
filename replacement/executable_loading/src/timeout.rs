@@ -24,6 +24,14 @@ pub(super) const POLL_KERNEL_UNITS: u32 = timer_contract::KERNEL_UNITS_PER_TICK 
 #[cfg(target_arch = "arm")]
 pub(super) const COUNTS_PER_TICK: u64 = timer_contract::RELOAD as u64;
 
+#[cfg(loading_resident_calibration)]
+pub(super) fn kernel_wait_budget(now: Instant, deadline: Deadline) -> Option<u32> {
+    let remaining = deadline.instant().count().checked_sub(now.count()).filter(|&counts| counts != 0)?;
+    let ticks = remaining / COUNTS_PER_TICK;
+    let limit = i32::MAX as u64 / u64::from(POLL_KERNEL_UNITS);
+    Some(ticks.min(limit) as u32 * POLL_KERNEL_UNITS)
+}
+
 /// Loader clock counts per millisecond under the timer contract.
 pub const COUNTS_PER_MILLISECOND: u64 = (timer_contract::RELOAD / NOMINAL_TICK_MILLISECONDS) as u64;
 

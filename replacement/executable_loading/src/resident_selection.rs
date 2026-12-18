@@ -14,6 +14,8 @@ use crate::{
     },
     Retention,
 };
+#[cfg(loading_resident_calibration)]
+use crate::{nand::dma_read::{CleanupError, Instant, LowerStatus}, resident_calibration::{CACHE_BASE, TEMPLATE_BYTES, TEMPLATE_START, Target}};
 
 const INVALID_SELECTION: i32 = -30;
 const BLOCK_SHIFT: u32 = BLOCK_BYTES.trailing_zeros();
@@ -87,6 +89,8 @@ enum IndexedOperation {
     Overlay,
     SectionTwo,
     SectionThree,
+    #[cfg(loading_resident_calibration)]
+    Template(Target),
 }
 
 #[cfg(loading_resident_indexed)]
@@ -100,6 +104,12 @@ impl IndexedOperation {
             Self::Overlay => (0x0045_c000, 11),
             Self::SectionTwo => (0x0013_0000, 19),
             Self::SectionThree => (0x003b_c000, 4),
+            #[cfg(loading_resident_calibration)]
+            Self::Template(Target::Scratch) => (Target::Scratch.address(), 1),
+            #[cfg(loading_resident_calibration)]
+            Self::Template(Target::Direct(address)) => return destination.0 == address
+                && address >= CACHE_BASE + TEMPLATE_START && address & 31 == 0 && bytes != 0
+                && address.checked_add(bytes as u32).is_some_and(|end| end <= CACHE_BASE + TEMPLATE_START + TEMPLATE_BYTES),
         };
         destination.0 == base && bytes != 0 && bytes <= max_blocks * BLOCK_BYTES as usize
     }
@@ -117,6 +127,8 @@ extern "C" {
 pub(super) struct IndexedReads {
     #[cfg(loading_resident_indexed)]
     owner: DmaReadOwner<NandReadPorts, NativeDestination>,
+    #[cfg(loading_resident_calibration)]
+    clock: &'static ClockBinding,
 }
 
 impl IndexedReads {
@@ -126,6 +138,8 @@ impl IndexedReads {
             owner: DmaReadOwner::new(unsafe { NandReadPorts::new(
                 _clock, DrainContract::FujiMod3d90035d, KernelLeafContract::UncontendedRunnableTask,
             ) }),
+            #[cfg(loading_resident_calibration)]
+            clock: _clock,
         }
     }
 
@@ -150,15 +164,67 @@ pub(super) struct IndexedCommand<'a> {
     #[cfg(loading_resident_indexed)]
     deadline: Deadline,
     #[cfg(loading_resident_indexed)]
-    failure: Option<ProducerCompletion>,
+    failure: Option<StorageFailure>,
+}
+
+#[cfg(loading_resident_indexed)]
+pub(super) struct StorageFailure { failure: Failure, report: ReadReport, retention: Retention }
+
+#[cfg(loading_resident_calibration)]
+impl StorageFailure {
+    pub(super) fn new(primary: PrimaryError, retention: Retention) -> Self {
+        Self::with_failure(Failure::Primary { primary, cleanup: None }, retention)
+    }
+
+    fn with_failure(failure: Failure, retention: Retention) -> Self {
+        Self {
+            failure,
+            report: ReadReport { bytes: ByteCount::new(0), bad_blocks: BlockCount::new(0).unwrap() },
+            retention,
+        }
+    }
 }
 
 impl IndexedCommand<'_> {
     pub(super) fn failure(self) -> Option<ProducerCompletion> {
         #[cfg(loading_resident_indexed)]
-        { self.failure }
+        { self.failure.map(|f| ProducerCompletion::Failed { failure: f.failure, report: f.report, retention: f.retention }) }
         #[cfg(not(loading_resident_indexed))]
         { None }
+    }
+
+    #[cfg(loading_resident_calibration)]
+    pub(super) fn clock_now(&self) -> Instant { self.reads.clock.now() }
+    #[cfg(loading_resident_calibration)]
+    pub(super) fn deadline(&self) -> Deadline { self.deadline }
+    #[cfg(loading_resident_calibration)]
+    pub(super) fn live(&self) -> bool { self.clock_now() < self.deadline.instant() }
+    #[cfg(loading_resident_calibration)]
+    pub(super) fn failed(&self) -> bool { self.failure.is_some() }
+    #[cfg(loading_resident_calibration)]
+    pub(super) fn has_retained_storage(&self) -> bool {
+        self.failure.as_ref().is_some_and(|failure| failure.retention != Retention::Released)
+    }
+    #[cfg(loading_resident_calibration)]
+    pub(super) fn remember(&mut self, failure: StorageFailure) { self.failure.get_or_insert(failure); }
+
+    #[cfg(loading_resident_calibration)]
+    pub(super) fn scratch_release_failed(&mut self, raw: i32, error: CleanupError) {
+        if let Some(failure) = self.failure.as_mut() {
+            if let Failure::Primary { cleanup, .. } = &mut failure.failure { cleanup.get_or_insert(error); }
+            failure.retention = Retention::HeldQuiescent;
+            return;
+        }
+        let failure = match LowerStatus::new(raw) {
+            Some(status) => Failure::Primary { primary: PrimaryError::Lower(status), cleanup: Some(error) },
+            None => Failure::Cleanup(error),
+        };
+        self.remember(StorageFailure::with_failure(failure, Retention::HeldQuiescent));
+    }
+
+    #[cfg(loading_resident_calibration)]
+    pub(super) unsafe fn read_template_blocks(&mut self, block: u32, count: u32, target: Target) -> i32 {
+        unsafe { self.read(IndexedOperation::Template(target), block, TransferBlocks(count), Destination(target.address()), ReadSet::PageZeroSpare) }
     }
 
     #[cfg(not(loading_resident_indexed))]
@@ -177,6 +243,8 @@ impl IndexedCommand<'_> {
     unsafe fn read(&mut self, operation: IndexedOperation, block: u32, count: TransferBlocks, destination: Destination, set: ReadSet) -> i32 {
         let tag = match (operation, set) {
             (IndexedOperation::FixedBlock, _) => Boundary::FixedBlock,
+            #[cfg(loading_resident_calibration)]
+            (IndexedOperation::Template(_), _) => Boundary::TemplateBlocks,
             (_, ReadSet::PageZeroSpare) => Boundary::IndexedSpare,
             (_, ReadSet::PublishedTable) => Boundary::IndexedTable,
         };
@@ -198,7 +266,7 @@ impl IndexedCommand<'_> {
                 Failure::Primary { primary: PrimaryError::Deadline(_), .. } => -3,
                 _ => -255,
             };
-            *outcome = Some(ProducerCompletion::Failed { failure, report, retention });
+            *outcome = Some(StorageFailure { failure, report, retention });
             status as u32
         }) as i32
     }
