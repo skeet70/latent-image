@@ -107,6 +107,31 @@ main = do
                 , dcimFolder "116_FUJI" [("DSCF0000.JPG", B.empty)], dcimFolder "116_FUJI" [("DSCF6052.RAF", B.empty)]
                 , dcimFolder "116_FUJI" [("dscf6052.JPG", B.empty)] ])
   expect "a file repeated in a folder is refused" (isLeft (renderCard geometry files [folder {dcimFolderFiles = take 1 (dcimFolderFiles folder) ++ dcimFolderFiles folder}]))
+  let slotA = B.replicate 4096 0xa1
+      slotB = B.replicate 4096 0xb2
+      journal contents = do
+        traceFile <- cardFile "xm1trace.bin" contents
+        renderCard geometry (files ++ [traceFile]) [folder]
+  journalCard <- either (ioError . userError) pure (journal (slotA <> slotB))
+  (firstSlot, secondSlot) <- either (ioError . userError) pure (readJournalSlots journalCard)
+  let sectorRead slot = B.take (fromIntegral (slotSectorCount slot) * 512)
+        (B.drop (fromIntegral (slotFirstSector slot) * 512) journalCard)
+  expect "the two reserved units locate the independent seed markers in the image"
+    (slotSectorCount firstSlot == 8 && slotSectorCount secondSlot == 8
+      && slotFirstSector firstSlot + slotSectorCount firstSlot <= slotFirstSector secondSlot
+      && sectorRead firstSlot == slotA && sectorRead secondSlot == slotB)
+  let root = secondFat + 14744 * 512
+      traceEntry = B.take 32 (B.drop (root + 64) journalCard)
+      aliasEntry = B.pack [65,76,73,65,83,32,32,32,66,73,78] <> B.drop 11 traceEntry
+      alias = B.take (root + 128) journalCard <> aliasEntry <> B.drop (root + 160) journalCard
+      orphan = endChainAt (secondFat + 1000 * 4) (endChainAt (fat + 1000 * 4) journalCard)
+  expect "an alias sharing both valid journal units is refused" (isLeft (readJournalSlots alias))
+  expect "an unclaimed allocation in both identical FATs is refused" (isLeft (readJournalSlots orphan))
+  expect "a divergent second FAT is refused for an otherwise valid journal"
+    (isLeft (readJournalSlots (flipAt (secondFat + 16) journalCard)))
+  expect "a file with two allocations but a partially owned last unit is refused"
+    (isLeft (journal (slotA <> B.init slotB) >>= readJournalSlots))
+  expect "a card without the journal is refused" (isLeft (readJournalSlots dcim))
   expect "a 16 MiB card is too small for FAT32" (isLeft (cardGeometry 32768))
   let ready = DeviceFacts "/dev/sdc" True 15126528 512 False
   expect "the reader card passes the guards" (checkDevice 15126528 ready == Right ())

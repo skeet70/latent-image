@@ -1,9 +1,12 @@
+{-# LANGUAGE OverloadedStrings #-}
 -- | Builds, checks and writes the SD-boot card of `SdBootCard` for one `//recovery:build-sd-ram-image` output.
 module Main (main) where
 
 import Control.Exception (SomeException, displayException, try)
 import Control.Monad (forM_, unless, when)
+import Data.Aeson (encode, object, (.=))
 import qualified Data.ByteString as B
+import qualified Data.ByteString.Lazy.Char8 as BL
 import Data.List (isPrefixOf, nub, sort)
 import Data.Maybe (fromMaybe)
 import Data.Word (Word64)
@@ -19,10 +22,14 @@ import System.Process (callProcess, readProcess)
 usage :: String
 usage = unlines
   [ "usage: prepare-sd-boot-card image SECTORS FFBOOT FFSYS OUTPUT [FOLDER/NAME=JPEG ...]"
+  , "       prepare-sd-boot-card journal-image SECTORS FFBOOT FFSYS SLOTS OUTPUT [FOLDER/NAME=JPEG ...]"
+  , "       prepare-sd-boot-card journal-layout CARD_PREFIX"
   , "       prepare-sd-boot-card verify CARD_OR_PREFIX FFBOOT_SHA256 FFSYS_SHA256 [FOLDER/NAME=SHA256 ...]"
   , "       prepare-sd-boot-card write BY_ID_DEVICE SECTORS FFBOOT FFBOOT_SHA256 FFSYS FFSYS_SHA256 [FOLDER/NAME=JPEG ...]"
   , ""
   , "image writes the card's written prefix for a card of SECTORS 512-byte sectors to the new file OUTPUT."
+  , "journal-image additionally reserves xm1trace.bin with exactly two allocation units from SLOTS in an image file."
+  , "journal-layout independently reads the prefix and reports the two exclusive sector extents as JSON."
   , "verify reads a card image, prefix or read-back and requires exactly ffsys.bin and ffboot.bin with the digests,"
   , "and the listed DCIM files with theirs."
   , "write checks the device /dev/disk/by-id/... resolves to a removable whole /dev/sdX of exactly SECTORS sectors,"
@@ -61,11 +68,11 @@ sectorsArgument text = case reads text of
   [(value, "")] | value > 0 -> pure value
   _ -> H.failH ("not a sector count: " ++ text)
 
-prefix :: Word64 -> Inputs -> IO B.ByteString
-prefix sectors inputs = either H.failH pure $ do
+prefix :: Word64 -> [CardFile] -> Inputs -> IO B.ByteString
+prefix sectors extra inputs = either H.failH pure $ do
   geometry <- cardGeometry sectors
   files <- sequence [cardFile "ffsys.bin" (inputSystem inputs), cardFile "ffboot.bin" (inputBoot inputs)]
-  renderCard geometry files (inputDcim inputs)
+  renderCard geometry (files ++ extra) (inputDcim inputs)
 
 -- | The card holds exactly ffsys.bin, ffboot.bin and the DCIM files (FOLDER, [(NAME, SHA256)]) with the expected
 -- digests.
@@ -88,13 +95,39 @@ verify bytes bootDigest systemDigest dcim = do
 image :: [String] -> IO ()
 image (sectorsText : boot : system : output : dcim) = do
   sectors <- sectorsArgument sectorsText
-  exists <- doesPathExist output
-  when exists (H.failH (output ++ " exists"))
-  bytes <- prefix sectors =<< readInputs boot system dcim
-  B.writeFile output bytes
+  bytes <- prefix sectors [] =<< readInputs boot system dcim
+  writePrefix output bytes
   digest <- H.sha256 bytes
   putStrLn (output ++ ": card prefix of " ++ show (B.length bytes) ++ " bytes for " ++ show sectors ++ " sectors, sha256 " ++ digest)
 image _ = H.failH usage
+
+writePrefix :: FilePath -> B.ByteString -> IO ()
+writePrefix output bytes = do
+  exists <- doesPathExist output
+  when exists (H.failH (output ++ " exists"))
+  B.writeFile output bytes
+
+journalImage :: [String] -> IO ()
+journalImage (sectorsText : boot : system : seed : output : dcim) = do
+  sectors <- sectorsArgument sectorsText
+  geometry <- either H.failH pure (cardGeometry sectors)
+  let size = fromIntegral (geometryClusterSectors geometry) * 1024
+  contents <- H.readRegular size seed
+  unless (B.length contents == size) (H.failH "the journal seed must fill two allocation units")
+  file <- either H.failH pure (cardFile "xm1trace.bin" contents)
+  bytes <- prefix sectors [file] =<< readInputs boot system dcim
+  slots <- either H.failH pure (readJournalSlots bytes)
+  writePrefix output bytes
+  reportSlots slots
+journalImage _ = H.failH usage
+
+journalLayout :: FilePath -> IO ()
+journalLayout path = H.readRegular prefixLimit path >>= either H.failH reportSlots . readJournalSlots
+
+reportSlots :: (JournalSlot, JournalSlot) -> IO ()
+reportSlots (first, second) = do
+  let spanValue slot = object ["first_lba" .= slotFirstSector slot, "sectors" .= slotSectorCount slot]
+  BL.putStrLn (encode (object ["slot_a" .= spanValue first, "slot_b" .= spanValue second]))
 
 readFact :: FilePath -> IO String
 readFact path = filter (/= '\n') <$> readFile path
@@ -129,7 +162,7 @@ write (byId : sectorsText : boot : bootDigest : system : systemDigest : dcim) = 
   systemActual <- H.sha256 (inputSystem inputs)
   unless (bootActual == bootDigest && systemActual == systemDigest) (H.failH "STOP input digests differ from the given ones")
   dcimExpected <- dcimDigests inputs
-  bytes <- prefix sectors inputs
+  bytes <- prefix sectors [] inputs
   facts <- deviceFacts byId
   either H.failH pure (checkDevice sectors facts)
   let device = deviceResolved facts
@@ -150,6 +183,8 @@ write _ = H.failH usage
 
 run :: [String] -> IO ()
 run ("image" : rest) = image rest
+run ("journal-image" : rest) = journalImage rest
+run ["journal-layout", path] = journalLayout path
 run ("verify" : card : bootDigest : systemDigest : dcim) = do
   bytes <- withBinaryFile card ReadMode (`B.hGet` prefixLimit)
   verify bytes bootDigest systemDigest =<< dcimArguments dcim

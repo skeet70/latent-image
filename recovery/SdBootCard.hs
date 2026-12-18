@@ -9,6 +9,7 @@ module SdBootCard
   ( Geometry (..), cardGeometry, partitionStart
   , CardFile (..), cardFile, DcimFolder (..), dcimFolder, renderCard
   , CardEntry (..), readCard
+  , JournalSlot, slotFirstSector, slotSectorCount, readJournalSlots
   , DeviceFacts (..), checkDevice
   ) where
 
@@ -17,7 +18,7 @@ import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as BC
 import Data.Char (isAsciiLower, isAsciiUpper, isDigit, toLower, toUpper)
-import Data.List (sortOn)
+import Data.List (sort, sortOn)
 import Data.Word (Word32, Word64, Word8)
 
 sectorBytes :: Int
@@ -277,7 +278,17 @@ slice bytes at count
 -- only partition is FAT32 (type 0x0b or 0x0c), a boot sector whose backup at sector 6 equals it, two equal FATs, and
 -- chains that hold exactly each file's size.
 readCard :: B.ByteString -> Either String [CardEntry]
-readCard bytes = do
+readCard bytes = map fst . snd <$> readCardLayout bytes
+
+data CardLayout = CardLayout
+  { layoutDataSector :: Word64
+  , layoutClusterSectors :: Word64
+  , layoutFat :: B.ByteString
+  , layoutRoot :: [Word64]
+  }
+
+readCardLayout :: B.ByteString -> Either String (CardLayout, [(CardEntry, [Word64])])
+readCardLayout bytes = do
   mbr <- slice bytes 0 sectorBytes
   unless (B.drop 0x1fe mbr == B.pack [0x55, 0xaa]) (Left "the MBR lacks its 0x55aa signature")
   unless (B.index mbr 0x1c2 `elem` [0x0b, 0x0c]) (Left "the first partition is not FAT32 (type 0x0b or 0x0c)")
@@ -296,13 +307,14 @@ readCard bytes = do
       root = word32At boot 0x2c
   unless (word16At boot 0x0b == 512 && clusterSectors `elem` [1, 2, 4, 8, 16, 32, 64, 128] && fats == 2
           && word16At boot 0x11 == 0 && word16At boot 0x13 == 0 && word16At boot 0x16 == 0 && fatSectors > 0
-          && total <= partitionSectors && reserved >= 2)
+          && total <= partitionSectors && reserved >= 8 && reserved + fats * fatSectors < total)
     (Left "the boot sector is not a FAT32 BPB with 512-byte sectors and two FATs")
   let fatBytes = fromIntegral fatSectors * sectorBytes
       fatStart = start + fromIntegral reserved * sectorBytes
       dataStart = fatStart + 2 * fatBytes
       clusterBytes = fromIntegral clusterSectors * sectorBytes
       clusters = (total - reserved - fats * fatSectors) `div` clusterSectors
+  unless (clusters + 2 <= fatSectors * 128) (Left "the FAT cannot describe the data clusters")
   fat <- slice bytes fatStart fatBytes
   second <- slice bytes (fatStart + fatBytes) fatBytes
   unless (fat == second) (Left "the two FATs differ")
@@ -312,18 +324,16 @@ readCard bytes = do
         | not (inRange cluster) = Left ("a chain leaves the data clusters at " ++ show cluster)
         | remaining == (1 :: Word64) = if entry cluster >= 0x0ffffff8 then Right [cluster] else Left ("a chain runs past its size at " ++ show cluster)
         | otherwise = (cluster :) <$> walk (entry cluster) (remaining - 1)
-      chainBytes first count = do
-        chain <- walk first count
+      chainBytes chain =
         B.concat <$> mapM (\cluster -> slice bytes (dataStart + fromIntegral (cluster - 2) * clusterBytes) clusterBytes) chain
       directoryClusters cluster seen
         | cluster `elem` seen = Left "a directory chain loops"
         | not (inRange cluster) = Left "a directory chain leaves the data clusters"
         | entry cluster >= 0x0ffffff8 = Right (reverse (cluster : seen))
         | otherwise = directoryClusters (entry cluster) (cluster : seen)
-      readDirectory path first enclosing = do
+      readDirectory path first chain enclosing = do
         when (first `elem` enclosing) (Left ("the directory " ++ path ++ " repeats an enclosing directory"))
-        chain <- directoryClusters first []
-        directory <- B.concat <$> mapM (\cluster -> slice bytes (dataStart + fromIntegral (cluster - 2) * clusterBytes) clusterBytes) chain
+        directory <- chainBytes chain
         let records = takeWhile ((/= 0) . B.head) [B.take 32 (B.drop at directory) | at <- [0, 32 .. B.length directory - 32]]
             live = [record | record <- records, B.head record /= 0xe5, B.head record /= 0x2e, B.index record 11 .&. 0x0f /= 0x0f, B.index record 11 .&. 0x08 == 0]
         concat <$> forM live (\record -> do
@@ -339,14 +349,43 @@ readCard bytes = do
           if directoryFlag
             then do
               when (firstCluster == 0) (Left (name ++ " is a directory with no first cluster"))
-              (CardEntry name True B.empty :) <$> readDirectory (name ++ "/") firstCluster (first : enclosing)
+              childChain <- directoryClusters firstCluster []
+              ((CardEntry name True B.empty, childChain) :)
+                <$> readDirectory (name ++ "/") firstCluster childChain (first : enclosing)
             else do
-              contents <- if size == 0 then pure B.empty else do
+              fileChain <- if size == 0 then pure [] else do
                 when (firstCluster == 0) (Left (name ++ " has a size but no first cluster"))
-                B.take (fromIntegral size) <$> chainBytes firstCluster (ceilingDiv size (fromIntegral clusterBytes))
-              pure [CardEntry name False contents])
-  readDirectory "" root []
+                walk firstCluster (ceilingDiv size (fromIntegral clusterBytes))
+              contents <- B.take (fromIntegral size) <$> chainBytes fileChain
+              pure [(CardEntry name False contents, fileChain)])
+  rootChain <- directoryClusters root []
+  entries <- readDirectory "" root rootChain []
+  pure (CardLayout (fromIntegral (dataStart `div` sectorBytes)) clusterSectors fat rootChain, entries)
   where trimRight = reverse . dropWhile (== ' ') . reverse
+
+data JournalSlot = JournalSlot { slotFirstSector :: Word64, slotSectorCount :: Word64 } deriving (Eq, Show)
+
+-- | Two exclusive allocation units of the fixed-length root file xm1trace.bin on a prepared card image.
+readJournalSlots :: B.ByteString -> Either String (JournalSlot, JournalSlot)
+readJournalSlots bytes = do
+  (layout, entries) <- readCardLayout bytes
+  let sectors = layoutClusterSectors layout
+      first = layoutDataSector layout
+      size = 2 * fromIntegral sectors * sectorBytes
+      fat = layoutFat layout
+      claimed = sort (layoutRoot layout ++ concatMap snd entries)
+      free lo hi = B.all (== 0) (B.take (4 * fromIntegral (hi - lo)) (B.drop (4 * fromIntegral lo) fat))
+      check next [] = unless (free next (fromIntegral (B.length fat `div` 4))) (Left "the FAT has unclaimed allocation")
+      check next (cluster : rest) = do
+        unless (cluster >= next) (Left "card allocations overlap")
+        unless (free next cluster) (Left "the FAT has unclaimed allocation")
+        check (cluster + 1) rest
+      slot cluster = JournalSlot (first + (cluster - 2) * sectors) sectors
+  check 2 claimed
+  unless (first `mod` sectors == 0) (Left "journal slots do not start on allocation-unit boundaries")
+  case filter ((== "xm1trace.bin") . map toLower . entryName . fst) entries of
+    [(entry, [a, b])] | not (entryDirectory entry) && B.length (entryBytes entry) == size -> Right (slot a, slot b)
+    _ -> Left "xm1trace.bin must own exactly two complete allocation units"
 
 -- | What the host reports for the device a by-id path resolves to.
 data DeviceFacts = DeviceFacts

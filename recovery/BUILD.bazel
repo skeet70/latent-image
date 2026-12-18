@@ -222,6 +222,7 @@ haskell_binary(
     ],
     deps = [
         ":sd-boot-card",
+        "//host:aeson",
         "//host:base",
         "//host:bytestring",
         "//host:directory",
