@@ -12132,5 +12132,56 @@
       {"name":"candidate_status","path":"private-data/scratch/CameraSession/runs/20261218T042649Z-phase-zero-candidate-validated/run.json","pointer":["outcome"],"expected":"passed"},
       {"name":"post_status","path":"private-data/scratch/CameraSession/runs/20261218T042820Z-phase-zero-stock-restoration/run.json","pointer":["outcome"],"expected":"passed"}
     ]
+  },
+  {
+    "id": "E-BODY-B-ROOT-REGISTRATION-SD-150",
+    "claim": "In one stock-first SD cold boot on X-M1 1.50 body B, the exact Root104 image {{ffboot}} reached the ordinary shooting screen. The same USB pass read {{windows}} 32-byte windows: the bank header matched FFBOOT, and the owned registration record at 0x40aca480 decoded as {{state}}, signed raw status {{status}} and cyclic token {{token}}. Status zero and token 30001 in the paired stock token range 30001..39999 establish one successful retained callback registration from Root104, not callback delivery. Separate ordinary cardless stock reads before and after matched their pinned 20-window manifest and config window 0.",
+    "scope": "One 2026-12-18 UTC owner-approved Body B cold boot, after a {{card_status}} independent physical Card A reinsertion readback of the 40,402,944-byte prefix {{prefix}} and zero final 1 MiB. The cardless pre, candidate and cardless post archives each completed one USB read pass with no transport write. Separate precheck, candidate decoder/journal and stock restoration runs returned {{pre_status}}, {{candidate_status}} and {{post_status}}. The owner reported the normal screen and USB attachment at 18 seconds from ON; the host read started about 36 seconds and ended about 37 seconds after ON based on that report and the host attachment/read monotonic times. The owner cut dummy power, removed Card A before stock restoration, and finally disconnected USB and dummy power.",
+    "notes": "The two core-0 kernel tick samples both read 8; they do not measure duration. The image leaves stock startup and charger supervision in place. The stock comparison covers only selected windows, and the card's unused middle and post-boot contents were not checked. Transport origin is unattested; physical custody and screen/cut observations are owner-reported. This one-run flash-risk decision is consumed and does not admit callback delivery, charger state, C1 or another image.",
+    "camera_state_change": "temporary",
+    "artifacts": [
+      "private-data/scratch/OwnedPlainProgress/body-b-root-registration-review.md",
+      "private-data/scratch/OwnedPlainProgress/root-registration-independent-review.md",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T043925Z-root-registration-probe-native/result/staged.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T041914Z-root-telemetry-native/result/detached.png",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T044305Z-root-registration-transport-rehearsal/result/two-window-plan.json",
+      "private-data/scratch/CameraSession/runs/20261218T050450Z-root104-card-write/run.json",
+      "private-data/scratch/CameraSession/runs/20261218T050558Z-root104-card-reinsert/result/card-readback.txt",
+      "private-data/scratch/CameraSession/runs/20261218T050558Z-root104-card-reinsert/run.json",
+      "private-data/scratch/CameraSession/runs/20261218T050814Z-root104-stock-pre/run.json",
+      "private-data/sessions/20261218T050814Z-body-b-root104-stock-pre/journal.v1",
+      "private-data/sessions/20261218T050814Z-body-b-root104-stock-pre/outgoing.v1",
+      "private-data/scratch/CameraSession/runs/20261218T050831Z-root104-stock-check/result/stock-pre-receipt.json",
+      "private-data/scratch/CameraSession/runs/20261218T050831Z-root104-stock-check/run.json",
+      "private-data/scratch/CameraSession/runs/20261218T050952Z-root104-candidate-read/result/candidate-archive/journal.v1",
+      "private-data/scratch/CameraSession/runs/20261218T050952Z-root104-candidate-read/result/candidate-archive/outgoing.v1",
+      "private-data/scratch/CameraSession/runs/20261218T050952Z-root104-candidate-read/result/candidate-archive/config-000000.bin",
+      "private-data/scratch/CameraSession/runs/20261218T050952Z-root104-candidate-read/result/candidate-archive/ram/000-40aca400.bin",
+      "private-data/scratch/CameraSession/runs/20261218T050952Z-root104-candidate-read/result/candidate-archive/ram/000-40aca480.bin",
+      "private-data/scratch/CameraSession/runs/20261218T050952Z-root104-candidate-read/result/read-time.txt",
+      "private-data/scratch/CameraSession/runs/20261218T050952Z-root104-candidate-read/run.json",
+      "private-data/scratch/CameraSession/runs/20261218T051308Z-root104-candidate-validated/result/decoded.json",
+      "private-data/scratch/CameraSession/runs/20261218T051308Z-root104-candidate-validated/result/verdict.txt",
+      "private-data/scratch/CameraSession/runs/20261218T051308Z-root104-candidate-validated/run.json",
+      "private-data/scratch/CameraSession/runs/20261218T051815Z-root104-stock-post/run.json",
+      "private-data/sessions/20261218T051815Z-body-b-root104-stock-post/journal.v1",
+      "private-data/sessions/20261218T051815Z-body-b-root104-stock-post/outgoing.v1",
+      "private-data/scratch/CameraSession/runs/20261218T051830Z-root104-stock-restoration/result/restoration.json",
+      "private-data/scratch/CameraSession/runs/20261218T051830Z-root104-stock-restoration/run.json"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T043925Z-root-registration-probe-native/result/staged.json","pointer":["firmware_sha256"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
+      {"name":"ffboot","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T043925Z-root-registration-probe-native/result/staged.json","pointer":["ffboot_sha256"],"expected":"816a737d911e20377a00e41a4d6b83fe6ba82f55bf5e212407b3f0875a736693"},
+      {"name":"prefix","path":"private-data/scratch/CameraSession/runs/20261218T050558Z-root104-card-reinsert/run.json","pointer":["work_files","0","sha256"],"expected":"0a87043b42cbaceb1e421b33c49098b4abcf2c5240306a555d474b3054984e2d"},
+      {"name":"card_status","path":"private-data/scratch/CameraSession/runs/20261218T050558Z-root104-card-reinsert/run.json","pointer":["outcome"],"expected":"passed"},
+      {"name":"windows","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T044305Z-root-registration-transport-rehearsal/result/two-window-plan.json","pointer":["windows"],"operation":"length","expected":2},
+      {"name":"state","path":"private-data/scratch/CameraSession/runs/20261218T051308Z-root104-candidate-validated/result/decoded.json","pointer":["state"],"expected":"returned"},
+      {"name":"status","path":"private-data/scratch/CameraSession/runs/20261218T051308Z-root104-candidate-validated/result/decoded.json","pointer":["raw_status"],"expected":0},
+      {"name":"token","path":"private-data/scratch/CameraSession/runs/20261218T051308Z-root104-candidate-validated/result/decoded.json","pointer":["raw_token"],"expected":30001},
+      {"name":"pre_status","path":"private-data/scratch/CameraSession/runs/20261218T050831Z-root104-stock-check/run.json","pointer":["outcome"],"expected":"passed"},
+      {"name":"candidate_status","path":"private-data/scratch/CameraSession/runs/20261218T051308Z-root104-candidate-validated/run.json","pointer":["outcome"],"expected":"passed"},
+      {"name":"post_status","path":"private-data/scratch/CameraSession/runs/20261218T051830Z-root104-stock-restoration/run.json","pointer":["outcome"],"expected":"passed"},
+      {"name":"pre_receipt","path":"private-data/scratch/CameraSession/runs/20261218T051830Z-root104-stock-restoration/result/restoration.json","pointer":["precheck_receipt_sha256"],"expected":"ea496687daa37076dc5ca58ad1b78598dc0d419083b400c178bde5659b50db3a"}
+    ]
   }
 ]
