@@ -12862,6 +12862,36 @@
     ]
   },
   {
+    "id": "E-XM1-OWNED-RESIDENT-TASK60-TRANSACTIONS-150",
+    "claim": "Resident Rust Task60 owns fixed-block policy, extended calibration selection and default Task100 release registration above the retained storage and queue operations. On the matched cold route, both roles issue the same {{adjustments}} zero-length calibration calls and Task100 delivers {{callbacks}} matching release callback before the command-7 latch and startup barrier. Stock policy wrappers are absent from the observed owned Task60 path.",
+    "scope": "FujiMod on exact FFBOOT {{ffboot}}. Both roles match all eight startup latches, the five indexed storage requests and {{frames}} shooting and MENU frames with unchanged modeled SD and NAND. One ordinary emulated vendor pass reads {{windows}} windows ({{read_bytes}} bytes), including matching aliases of the {{receipt_bytes}}-byte receipt with {{records}} returned boundaries. The request IDs match both the envelopes and committed publications. All {{controls}} resident controls and {{regressions}} ordinary linked loading cases pass.",
+    "notes": "The configured cold route skips the optional calibration template and does not issue the fixed-block command. Linked ARM controls cover the fixed call, nonzero adjustment lengths, base changes, the conditional template, raw refusals, a read without handback, refused sleep and saturation. Adjustment handback and raw results are separate from stock's unconditional zero after returning. An Intent slot alone is not proof of callee entry or permanent nonreturn. Other stock callers, NAND timing and quiescence, electrical behavior and the frozen Body B packet are unchanged.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T095031Z-resident-last-commands-stage/result/root-startup-task60-sd.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T095031Z-resident-last-commands-stage/result/controls.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T094749Z-resident-last-commands-retained-cold/result/last-commands.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T095132Z-resident-last-commands-owned-cold/result/last-commands.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T095350Z-resident-last-commands-admit/result/boundaries.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T095627Z-resident-transaction-vendor-read/result/receipt.json"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T095350Z-resident-last-commands-admit/result/verdict.json","pointer":["firmware_sha256"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
+      {"name":"ffboot","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T095350Z-resident-last-commands-admit/result/verdict.json","pointer":["ffboot_sha256"],"expected":"6ec67750368f7f14c92f5e0b92d856bf507bda94d1ee7419514aba5d3be3698c"},
+      {"name":"adjustments","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T095350Z-resident-last-commands-admit/result/verdict.json","pointer":["adjustments"],"expected":6},
+      {"name":"callbacks","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T095350Z-resident-last-commands-admit/result/verdict.json","pointer":["release_callbacks"],"expected":1},
+      {"name":"frames","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T095350Z-resident-last-commands-admit/result/verdict.json","pointer":["frames"],"expected":4},
+      {"name":"controls","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T095350Z-resident-last-commands-admit/result/verdict.json","pointer":["resident_controls"],"expected":26},
+      {"name":"regressions","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T095350Z-resident-last-commands-admit/result/verdict.json","pointer":["nand_regressions"],"expected":17},
+      {"name":"passed","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T095350Z-resident-last-commands-admit/result/verdict.json","pointer":["passed"],"expected":true},
+      {"name":"readback_passed","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T095627Z-resident-transaction-vendor-read/result/verdict.json","pointer":["passed"],"expected":true},
+      {"name":"windows","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T095627Z-resident-transaction-vendor-read/result/verdict.json","pointer":["windows"],"expected":11},
+      {"name":"read_bytes","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T095627Z-resident-transaction-vendor-read/result/verdict.json","pointer":["bytes"],"expected":1308},
+      {"name":"receipt_bytes","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T095627Z-resident-transaction-vendor-read/result/verdict.json","pointer":["receipt_bytes"],"expected":384},
+      {"name":"records","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T095627Z-resident-transaction-vendor-read/result/verdict.json","pointer":["records"],"expected":9}
+    ]
+  },
+  {
     "id": "E-XM1-OWNED-RESIDENT-PRODUCERS-NATIVE-SD-150",
     "claim": "Rust owns the image5 and plain producers on the guarded native SD heap image. Both return zero to the retained Task60. Image5 requests the same BSS fill and reaches the same IRQ-set ready word, callback and first initializer entry without a storage read or decoder call inside the producer. The plain route offers {{progress}} ordered extents and a separate final offer. The first hook runs between extents six and seven; the last observed hook follows the producer return.",
     "scope": "FujiMod on exact FFBOOT {{ffboot}} with the same FFSYS and the already qualified owned heap parent. Both roles complete {{heap_calls}} matching allocator operations, show four byte-identical shooting and MENU frames, and agree on the acknowledgments for MENU, BACK and MENU again. The owned image has {{carriers}} checked carriers with matching expected bytes at attach and Finish in both aliases. The fixed watch sees no intervening carrier writes. Modeled SD and NAND are unchanged. The separate linked execution passes {{resident_controls}} mode and BSS-fallback combinations with dirty inputs and unchanged halos. A separate no-key cold boot completes the reviewed {{vendor_windows}}-window read with the expected header and both pairs of startup receipts.",

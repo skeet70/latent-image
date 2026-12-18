@@ -1231,6 +1231,14 @@ Scope: FujiMod on exact FFBOOT 048b09bea783fa95be252f35158ee5337129cfbb72ea839f4
 
 <!-- /evidence-record E-XM1-OWNED-RESIDENT-TASK60-SELECTION-150 -->
 
+<!-- evidence-record E-XM1-OWNED-RESIDENT-TASK60-TRANSACTIONS-150 -->
+
+E-XM1-OWNED-RESIDENT-TASK60-TRANSACTIONS-150: Resident Rust Task60 owns fixed-block policy, extended calibration selection and default Task100 release registration above the retained storage and queue operations. On the matched cold route, both roles issue the same 6 zero-length calibration calls and Task100 delivers 1 matching release callback before the command-7 latch and startup barrier. Stock policy wrappers are absent from the observed owned Task60 path.
+
+Scope: FujiMod on exact FFBOOT 6ec67750368f7f14c92f5e0b92d856bf507bda94d1ee7419514aba5d3be3698c. Both roles match all eight startup latches, the five indexed storage requests and 4 shooting and MENU frames with unchanged modeled SD and NAND. One ordinary emulated vendor pass reads 11 windows (1308 bytes), including matching aliases of the 384-byte receipt with 9 returned boundaries. The request IDs match both the envelopes and committed publications. All 26 resident controls and 17 ordinary linked loading cases pass.
+
+<!-- /evidence-record E-XM1-OWNED-RESIDENT-TASK60-TRANSACTIONS-150 -->
+
 ### Task60 loading owner in the Root bank
 
 [Startup workflow](startup.md#typed-lower-read-and-task60-owner).

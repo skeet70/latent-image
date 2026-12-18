@@ -1,5 +1,6 @@
 use core::mem::offset_of;
 use crate::nand::BLOCK_BYTES;
+use crate::resident_transactions::{Boundary, Transaction};
 
 const INVALID_SELECTION: i32 = -30;
 const BLOCK_SHIFT: u32 = BLOCK_BYTES.trailing_zeros();
@@ -60,7 +61,7 @@ struct SectionDescriptor {
 pub(super) enum ResourceSection { Two = 2, Three = 3 }
 
 #[repr(u32)]
-enum ReadSet { Indexed = 0, Section = 1 }
+enum ReadSet { Indexed = 0, Alternate = 1 }
 
 extern "C" {
     fn xm1_loading_lookup_resource(section: ResourceSection) -> *const SectionDescriptor;
@@ -75,6 +76,15 @@ impl IndexedRead {
     }
 }
 
+pub(super) unsafe fn fixed_block(transaction: &mut Transaction<'_>) -> i32 {
+    let block = 0xd9;
+    let count = TransferBlocks(0);
+    let destination = Destination(0x0290_c800);
+    transaction.observe(Boundary::FixedBlock, [block, count.0, destination.0], || {
+        unsafe { xm1_loading_read_indexed(block, count, destination, ReadSet::Alternate) as u32 }
+    }) as i32
+}
+
 pub(super) unsafe fn section(section: ResourceSection) -> i32 {
     unsafe {
         let descriptor = xm1_loading_lookup_resource(section);
@@ -86,7 +96,7 @@ pub(super) unsafe fn section(section: ResourceSection) -> i32 {
         let bytes = descriptor.wrapping_byte_add(offset_of!(SectionDescriptor, flash_bytes)).cast::<u32>().read_volatile();
         let destination = descriptor.wrapping_byte_add(offset_of!(SectionDescriptor, destination)).cast::<Destination>().read_volatile();
         let blocks = TransferBlocks(bytes.wrapping_add(BLOCK_BYTES - 1) >> BLOCK_SHIFT);
-        xm1_loading_read_resource(offset.0 >> BLOCK_SHIFT, blocks, destination, None, ReadSet::Section)
+        xm1_loading_read_resource(offset.0 >> BLOCK_SHIFT, blocks, destination, None, ReadSet::Alternate)
     }
 }
 

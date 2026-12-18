@@ -11,12 +11,11 @@ PROVIDE(xm1_loading_receive_message = 0x725318);
 PROVIDE(xm1_loading_current_task = 0x723cb8);
 PROVIDE(xm1_loading_wait_reserved = 0x724b68);
 PROVIDE(xm1_loading_signal_reserved = 0x724c00);
-PROVIDE(xm1_loading_action1 = 0x6aa5b4);
 PROVIDE(xm1_loading_lookup_resource = 0x657114);
 PROVIDE(xm1_loading_read_indexed = 0x6a8ff0);
 PROVIDE(xm1_loading_read_resource = 0x6a8f1c);
-xm1_loading_initialize_storage = 0x69f920;
-PROVIDE(xm1_loading_register_completion = 0x6c1444);
+PROVIDE(xm1_loading_read_adjustment = 0x6a9c70);
+PROVIDE(xm1_loading_read_template = 0x6a9ac4);
 xm1_loading_release_task = 0x73b378;
 PROVIDE(xm1_loading_sleep = 0x7240c8);
 PROVIDE(xm1_loading_mode = 0x657184);
@@ -35,7 +34,17 @@ PHDRS {
 SECTIONS {
   .text 0xacaa00 : { __resident_body_start = .; *(.text*) *(.rodata*) } > OWNED_FIXED :code
   .data ALIGN(4) : { *(.data*) . = ALIGN(4); __resident_body_end = .; } > OWNED_FIXED :data
-  .bss (NOLOAD) : { __resident_bss_start = .; *(.bss*) *(COMMON) . = ALIGN(4); __resident_bss_end = .; } > OWNED_FIXED :data
+  .bss (NOLOAD) : {
+    __resident_bss_start = .;
+    . = ALIGN(32);
+    __resident_boundary_receipt_start = .;
+    . += 384;
+    __resident_boundary_receipt_end = .;
+    *(.bss*) *(COMMON)
+    . = ALIGN(4);
+    __resident_bss_end = .;
+  } > OWNED_FIXED :data
+  xm1_resident_boundary_receipt_uncached = ABSOLUTE(__resident_boundary_receipt_start + 0x40000000);
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.note*) *(.comment*) }
 }
 ASSERT(__resident_bss_end <= ORIGIN(OWNED_FIXED) + LENGTH(OWNED_FIXED), "resident loader exceeds reservation")

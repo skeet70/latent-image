@@ -8,6 +8,7 @@ enum Case {
     AuxiliaryMiss, AuxiliaryHit, AuxiliaryRefused, RegionWithoutFont, RegionFontMiss, RegionFontRefused,
     RegionFontHit, RegionInvalid, LastOverlay, OverlayInvalid, Sections, SectionTwoRefused, SectionThreeRefused,
     MissingSection,
+    FixedRefused, AdjustmentSkipped, AdjustmentSelected, AdjustmentHeld, ReleaseSleepRefused, ReceiptOverflow,
 }
 
 impl Case {
@@ -19,6 +20,9 @@ impl Case {
             Self::LastOverlay => (CommandKind::Section3, 6),
             Self::OverlayInvalid => (CommandKind::Section3, 7),
             Self::Sections | Self::SectionTwoRefused | Self::SectionThreeRefused | Self::MissingSection => (CommandKind::Selected, 0),
+            Self::FixedRefused => (CommandKind::FixedBlock, 0),
+            Self::AdjustmentSkipped | Self::AdjustmentSelected | Self::AdjustmentHeld | Self::ReceiptOverflow => (CommandKind::Initialize, 0),
+            Self::ReleaseSleepRefused => (CommandKind::RegisterCompletion, 0),
             _ => return None,
         };
         Some((kind, CallbackArgument(raw)))
@@ -39,6 +43,17 @@ static mut TAKEN: usize = 0;
 static mut WAITS: u32 = 0;
 static mut WOKE: u32 = 0;
 static mut RESULT: *mut u32 = core::ptr::null_mut();
+static mut BOUNDARY_CALLS: usize = 0;
+
+fn boundary_call(tag: u32, arguments: [u32; 3]) {
+    unsafe {
+        if BOUNDARY_CALLS < 16 {
+            let row = (0x0025_0000 as *mut [u32; 4]).wrapping_add(BOUNDARY_CALLS);
+            row.write_volatile([tag, arguments[0], arguments[1], arguments[2]]);
+            BOUNDARY_CALLS += 1;
+        }
+    }
+}
 
 fn observe(index: usize, value: u32) { unsafe { RESULT.add(index).write(value) } }
 fn observed(index: usize) -> u32 { unsafe { RESULT.add(index).read() } }
@@ -59,7 +74,7 @@ unsafe fn selected_request(kind: CommandKind, argument: CallbackArgument) {
         }
         observe(8, (0x0082_87f4 as *const u32).read_volatile());
         observe(9, (0x0082_857c as *const u32).read_volatile());
-        observe(10, (0x0094_4440 as *const u32).add(kind.index()).read_volatile());
+        observe(10, (0x0094_4440 as *const u32).wrapping_add(kind.index()).read_volatile());
     }
 }
 
@@ -74,12 +89,17 @@ pub extern "C" fn xm1_resident_wait_control(role: u32, output: *mut [u32; 24]) -
             12 => Case::RegionFontHit, 13 => Case::RegionInvalid, 14 => Case::LastOverlay,
             15 => Case::OverlayInvalid, 16 => Case::Sections, 17 => Case::SectionTwoRefused,
             18 => Case::SectionThreeRefused, 19 => Case::MissingSection,
+            20 => Case::FixedRefused, 21 => Case::AdjustmentSkipped, 22 => Case::AdjustmentSelected,
+            23 => Case::AdjustmentHeld, 24 => Case::ReleaseSleepRefused, 25 => Case::ReceiptOverflow,
             _ => return -30,
         };
         RESULT = output.cast::<u32>();
         observe(0, native::xm1_loading_startup(0) as u32);
         if let Some((kind, argument)) = CASE.selected_request() {
             selected_request(kind, argument);
+            if CASE == Case::ReceiptOverflow {
+                for _ in 0..3 { selected_request(CommandKind::RegisterCompletion, CallbackArgument(0)); }
+            }
             return 0;
         }
         if CASE != Case::OtherMode {
@@ -136,9 +156,14 @@ extern "C" fn xm1_loading_current_task() -> u32 { 59 }
 #[no_mangle]
 extern "C" fn xm1_loading_send_message(queue: u32, message: *const Message) -> i32 {
     unsafe {
+        if queue == 100 {
+            if (*message).bytes != 8 { return -30; }
+            boundary_call(10, [(*message).header, (*message).data.read_unaligned(), (*message).data.wrapping_add(1).read_unaligned()]);
+            return if matches!(CASE, Case::RefusedProducer | Case::ReceiptOverflow) { -19 } else { 0 };
+        }
         if queue != 60 || (*message).bytes != 8 || SENT == 4 { return -30; }
         (&raw mut QUEUE).cast::<Envelope>().add(SENT).write(Envelope {
-            header: (*message).header, id: (*message).data.read(), kind: (*message).data.add(1).read(),
+            header: (*message).header, id: (*message).data.read_unaligned(), kind: (*message).data.wrapping_add(1).read_unaligned(),
         });
         SENT += 1;
     }
@@ -153,8 +178,8 @@ extern "C" fn xm1_loading_receive_message(queue: u32, message: *mut Message, _: 
         TAKEN += 1;
         (*message).header = entry.header;
         (*message).bytes = 8;
-        (*message).data.write(entry.id);
-        (*message).data.add(1).write(entry.kind);
+        (*message).data.write_unaligned(entry.id);
+        (*message).data.wrapping_add(1).write_unaligned(entry.kind);
     }
     0
 }
@@ -201,12 +226,10 @@ extern "C" fn xm1_loading_signal_reserved(_: u32) -> i32 {
 }
 
 #[no_mangle]
-extern "C" fn xm1_loading_register_completion(_: i32, _: unsafe extern "C" fn(i32)) -> i32 {
-    if unsafe { CASE } == Case::RefusedProducer { -19 } else { 0 }
+extern "C" fn xm1_loading_sleep() -> i32 {
+    boundary_call(11, [0; 3]);
+    if unsafe { CASE } == Case::ReleaseSleepRefused { -18 } else { 0 }
 }
-
-#[no_mangle]
-extern "C" fn xm1_loading_sleep() -> i32 { 0 }
 
 #[no_mangle]
 extern "C" fn xm1_loading_lookup_resource(section: u32) -> *const u32 {
@@ -232,6 +255,7 @@ fn retained_read(block: u32, count: u32, destination: u32, set: u32) -> i32 {
         observe(record + 3, set);
     }
     match unsafe { CASE } {
+        Case::FixedRefused => -23,
         Case::AuxiliaryRefused | Case::RegionFontRefused | Case::SectionTwoRefused if reads == 0 => -17,
         Case::SectionThreeRefused if reads == 1 => -19,
         _ => 0,
@@ -240,6 +264,7 @@ fn retained_read(block: u32, count: u32, destination: u32, set: u32) -> i32 {
 
 #[no_mangle]
 extern "C" fn xm1_loading_read_indexed(block: u32, count: u32, destination: u32, set: u32) -> i32 {
+    if unsafe { CASE } == Case::FixedRefused { boundary_call(set, [block, count, destination]); }
     retained_read(block, count, destination, set)
 }
 
@@ -252,7 +277,21 @@ extern "C" fn xm1_loading_read_resource(
 }
 
 #[no_mangle]
-extern "C" fn xm1_loading_action1() -> i32 { 0 }
+extern "C" fn xm1_loading_read_adjustment(destination: *mut u8, offset: u32, size: u32) -> i32 {
+    let index = unsafe { BOUNDARY_CALLS };
+    boundary_call(2 + index as u32, [destination.addr() as u32, offset, size]);
+    unsafe {
+        if index == 0 { (0x96ca50 as *mut u32).write_volatile(0x0027_0000); }
+        if index == 2 && CASE == Case::AdjustmentHeld { loop {} }
+    }
+    match index { 0 => -7, 3 => -19, _ => 0 }
+}
+
+#[no_mangle]
+extern "C" fn xm1_loading_read_template(destination: *mut u8, offset: u32, size: u32) -> i32 {
+    boundary_call(8, [destination.addr() as u32, offset, size]);
+    -27
+}
 
 #[no_mangle]
 extern "C" fn xm1_lower_read_clock_mask() -> u32 {

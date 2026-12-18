@@ -300,18 +300,85 @@ data ResidentControl = ResidentControl
 
 data SelectionInputs = SelectionInputs { initialAuxiliary :: Word32, initialFont :: Word32, fontEnabled :: Bool }
 
+data BoundaryTag = FixedBlock | AdjustmentDefault | AdjustmentThird | AdjustmentFirst | AdjustmentFourth
+                 | AdjustmentSecond | AdjustmentFifth | AdjustmentTemplate | ReadCurrentTask | ReleasePost | ReleaseSleep
+  deriving (Eq, Enum, Bounded, Show)
+
+data BoundaryObservation = BoundaryObservation
+  { boundaryTag :: BoundaryTag
+  , boundaryRequest :: Word32
+  , boundaryEntered :: Word32
+  , boundaryHandback :: Maybe (Word32, Word32)
+  , boundaryArguments :: [Word32]
+  }
+
+data BoundaryReceipt = BoundaryReceipt Bool (Maybe (Word32, Bool)) [BoundaryObservation]
+
+decodeBoundaryReceipt :: B.ByteString -> Either String BoundaryReceipt
+decodeBoundaryReceipt bytes = do
+  unless (B.length bytes == 384) (Left "Task60 boundary receipt must be 384 bytes")
+  let word = readWordAt bytes
+      overflow = word 4
+      gate = word 8
+      gateRequest = word 12
+      offsets = [32,64..352]
+      (active, empty) = span ((/= 0) . word) offsets
+  unless (word 0 == 1 && overflow <= 1 && gate <= 2 && (gate == 0 || gateRequest /= 0)
+          && all ((== 0) . word) ([16,20,24,28] ++ empty)
+          && (overflow == 0 || (null empty && all ((== 2) . (.&. 0xff) . word) active)))
+    (Left "invalid Task60 boundary receipt header or slot sequence")
+  rows <- forM active $ \at -> do
+    let publication = word at
+        phase = publication .&. 0xff
+        tag = fromIntegral (publication `div` 256) - 1
+        request = word (at+4)
+    unless (tag >= fromEnum (minBound :: BoundaryTag) && tag <= fromEnum (maxBound :: BoundaryTag)
+            && request /= 0 && (phase == 2 || (phase == 1 && at == last active)))
+      (Left "invalid Task60 boundary record")
+    pure (BoundaryObservation (toEnum tag) request (word (at+8))
+      (if phase == 1 then Nothing else Just (word (at+12), word (at+16))) (map (word . (at+)) [20,24,28]))
+  pure (BoundaryReceipt (overflow == 1) (if gate == 0 then Nothing else Just (gateRequest, gate == 2)) rows)
+
+receiptJSON :: BoundaryReceipt -> B.ByteString
+receiptJSON (BoundaryReceipt overflow gate rows) = encodeCanonical $ object
+  [ "schema" .= (1 :: Word32), "overflow" .= overflow
+  , "template" .= fmap (\(request,taken) -> object ["request_id" .= request, "selected" .= taken]) gate
+  , "records" .= map record rows ]
+  where
+    record row = object
+      [ "call" .= show (boundaryTag row), "request_id" .= boundaryRequest row
+      , "entered_tick" .= boundaryEntered row, "arguments" .= boundaryArguments row
+      , "returned_tick" .= fmap fst (boundaryHandback row), "raw_r0" .= fmap snd (boundaryHandback row)
+      , "status" .= (if boundaryTag row == ReadCurrentTask then Nothing
+                    else fmap (fromIntegral . snd) (boundaryHandback row) :: Maybe Int32) ]
+
+data TransactionControl = TransactionControl
+  { templateByte :: Maybe Word32
+  , boundaryOverflow :: Bool
+  , expectedGate :: Maybe (Word32, Bool)
+  , expectedBoundaries :: [(BoundaryTag, Word32, Maybe Int32, [Word32])]
+  , expectedPorts :: [[Word32]]
+  }
+
 residentWaitControls :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
 residentWaitControls runner bodyPath symbolsPath output = do
   body <- B.readFile bodyPath
-  symbols <- parseSymbols ["__resident_body_start", "__resident_body_end", "__resident_bss_start", "__resident_bss_end", "xm1_resident_wait_control"] symbolsPath
+  symbols <- parseSymbols ["__resident_body_start", "__resident_body_end", "__resident_bss_start", "__resident_bss_end",
+    "xm1_resident_wait_control", "__resident_boundary_receipt_start", "__resident_boundary_receipt_end",
+    "xm1_resident_boundary_receipt_uncached"] symbolsPath
   let word name = guestWord (symbolAddress symbols name)
       start = word "__resident_body_start"
       end = word "__resident_body_end"
       bss = word "__resident_bss_start"
       bssEnd = word "__resident_bss_end"
       entry = word "xm1_resident_wait_control"
+      receipt = word "__resident_boundary_receipt_start"
+      receiptEnd = word "__resident_boundary_receipt_end"
+      receiptUncached = word "xm1_resident_boundary_receipt_uncached"
   unless (end == start + fromIntegral (B.length body) && bss >= end && bssEnd > bss
-          && entry >= start && entry < end) (fail "resident wait control link bounds differ")
+          && entry >= start && entry < end && receipt >= bss && receiptEnd == receipt + 384 && receiptEnd <= bssEnd
+          && receiptUncached == receipt .|. 0x40000000)
+    (fail "resident wait control link bounds differ")
   functions <- textFunctions symbolsPath start end
   let cases =
         [ ("interleaved", [(0,0),(1,0),(2,0),(4,-2),(5,0),(6,0),(7,0),(8,1),(9,0x13579),(10,0),
@@ -319,7 +386,7 @@ residentWaitControls runner bodyPath symbolsPath output = do
         , ("wait-refused", [(0,0),(1,0),(2,-17),(3,0),(6,0),(8,1),(9,0x13579),(14,2),(15,1),(22,0),(23,1)], Nothing)
         , ("expires-after-copy", [(0,0),(1,-3),(3,0x12345678),(6,0),(14,1),(15,2),(16,7),(17,1),(19,-4),(20,0),(21,0),(22,0),(23,1)], Nothing)
         , ("signal-refused", [(0,0),(1,0),(2,0),(6,-17),(8,1),(9,0x13579),(10,0),(14,1),(15,1),(19,0),(20,0),(21,0),(22,0),(23,1)], Nothing)
-        , ("producer-refused", [(0,0),(1,0),(2,0),(6,0),(8,1),(9,0x13579),(10,1),(14,1),(15,1),(19,0),(20,1),(21,-19),(22,0),(23,0)], Nothing)
+        , ("producer-refused", [(0,0),(1,0),(2,0),(6,0),(8,1),(9,0x13579),(10,1),(14,1),(15,1),(19,0),(20,1),(21,-255),(22,0),(23,0)], Nothing)
         , ("not-preloaded", [(0,-30),(14,0),(15,0),(22,0),(23,0)], Nothing)
         ] :: [(String, [(Int, Int32)], Maybe SelectionInputs)]
       cold = SelectionInputs 4 3 False
@@ -330,14 +397,17 @@ residentWaitControls runner bodyPath symbolsPath output = do
       overlayRead = [0xd5,1,0x45c000,0]
       resourceTwo = [0x14,2,0x130000,1]
       resourceThree = [0x1f,1,0x3bc000,1]
-      selection name input aux font status transactions lookups =
+      selection name input aux font status operations lookups =
         let ok = status == 0
-            fixed = zip [0..11] [0,0,0,0,if ok then 0 else 1,status,1,0,aux,font,if ok then 1 else 0,fromIntegral (length transactions)]
-            transfers = zip [12..19] (take 8 (concat transactions ++ repeat 0))
+            fixed = zip [0..11] [0,0,0,0,if ok then 0 else 1,status,1,0,aux,font,if ok then 1 else 0,fromIntegral (length operations)]
+            transfers = zip [12..19] (take 8 (concat operations ++ repeat 0))
             sections = (20, fromIntegral (length lookups)) : zip [21..22] (take 2 (lookups ++ repeat 0))
          in ResidentControl name Returned (fixed ++ transfers ++ sections ++ [(23,0)]) (Just input)
-      controls = map (\(name, expected, inputs) -> ResidentControl name Returned expected inputs) cases
-        ++ [ selection "auxiliary-miss" cold 0 3 0 [auxRead] []
+      waitControls = map (\(name, expected, inputs) ->
+        (ResidentControl name Returned expected inputs,
+          if name == "producer-refused" then Just (transaction Nothing False Nothing (release 1 (-19) Nothing) packet) else Nothing)) cases
+      selectionControls = map (, Nothing)
+        [ selection "auxiliary-miss" cold 0 3 0 [auxRead] []
            , selection "auxiliary-hit" cold {initialAuxiliary = 0} 0 3 0 [] []
            , selection "auxiliary-refusal" cold 4 3 (-17) [auxRead] []
            , selection "region-no-font" cold 4 3 0 [regionRead] []
@@ -350,8 +420,53 @@ residentWaitControls runner bodyPath symbolsPath output = do
            , selection "both-sections" cold 4 3 0 [resourceTwo,resourceThree] [2,3]
            , selection "first-section-refusal" cold 4 3 (-17) [resourceTwo] [2]
            , selection "second-section-refusal" cold 4 3 (-19) [resourceTwo,resourceThree] [2,3]
-           , ResidentControl "missing-section" InstructionBudget [(0,0),(1,0),(11,0),(20,1),(21,2)] (Just cold)
-           ]
+        , ResidentControl "missing-section" InstructionBudget [(0,0),(1,0),(11,0),(20,1),(21,2)] (Just cold)
+        ]
+      transaction = TransactionControl
+      complete status = zip [0..7] [0,0,0,0,if status == 0 then 0 else 1,status,1,0] ++ [(10,if status == 0 then 1 else 0)]
+      transactions name disposition resultWords contract = (ResidentControl name disposition resultWords (Just cold), Just contract)
+      fixedReceipt = (FixedBlock, 1, Just (-23), [0xd9,0,0x0290c800])
+      adjustment =
+        [ (AdjustmentDefault, 1, Just (-7), [0x002b6800,0x76800,280742])
+        , (AdjustmentThird, 1, Just 0, [0x00624940,0x3b4940,0])
+        , (AdjustmentFirst, 1, Just 0, [0x0038c840,0x11c840,13])
+        , (AdjustmentFourth, 1, Just (-19), [0x00628ba8,0x3b8ba8,29])
+        , (AdjustmentSecond, 1, Just 0, [0x0052b8e0,0x2bb8e0,83])
+        , (AdjustmentFifth, 1, Just 0, [0x006331b0,0x3c31b0,110])
+        ]
+      adjustmentPorts = zipWith (\tag (_,_,_,args) -> tag:args) [2..] adjustment
+      templateArgs = [0x00273000,0x3000,0x3f000]
+      template = (AdjustmentTemplate, 1, Just (-27), templateArgs)
+      packetArgs = [0x643b7400,0x73b378,0]
+      packet = [10:packetArgs]
+      release ident postStatus sleep =
+        [(ReadCurrentTask, ident, Just 59, [0,0,0]), (ReleasePost, ident, Just postStatus, packetArgs)]
+        ++ [(ReleaseSleep, ident, Just result, [0,0,0]) | result <- maybe [] pure sleep]
+      controls = waitControls ++ selectionControls ++
+        [ transactions "fixed-zero-count-refusal" Returned (complete (-23) ++ zip [11..15] [1,0xd9,0,0x0290c800,1])
+            (transaction Nothing False Nothing [fixedReceipt] [[1,0xd9,0,0x0290c800]])
+        , transactions "adjustment-flag-two" Returned (complete 0)
+            (transaction (Just 2) False (Just (1,False)) adjustment adjustmentPorts)
+        , transactions "adjustment-flag-one" Returned (complete 0)
+            (transaction (Just 1) False (Just (1,True)) (adjustment ++ [template]) (adjustmentPorts ++ [8:templateArgs]))
+        , transactions "adjustment-no-handback" InstructionBudget [(0,0),(1,0),(3,0),(4,0),(10,0)]
+            (transaction (Just 1) False Nothing
+              (take 2 adjustment ++ [(AdjustmentFirst, 1, Nothing, [0x0038c840,0x11c840,13])]) (take 3 adjustmentPorts))
+        , transactions "release-sleep-refusal" Returned (complete (-18))
+            (transaction Nothing False Nothing (release 1 0 (Just (-18))) (packet ++ [[11,0,0,0]]))
+        , transactions "receipt-saturation" Returned (complete (-255))
+            (transaction (Just 1) True (Just (1,True)) (adjustment ++ [template] ++ release 2 (-19) Nothing ++ release 3 (-19) Nothing)
+              (adjustmentPorts ++ [8:templateArgs] ++ concat (replicate 3 packet)))
+        ]
+      configurationRegions enabled =
+        [ region "configuration-pointer" 0x96ca50 4 ReadWrite (word32le 0x240000)
+        , region "initial-configuration" 0x240000 0x2904 ReadWrite
+            (put (wordsAt 0x2904 [(0x244,3-enabled)]) (0x28e0,B.pack [3,2,1,5,0,0]))
+        , region "reloaded-configuration" 0x270000 0x2904 ReadWrite
+            (foldl put (wordsAt 0x2904 [(0x244,enabled)])
+              [(0x28e6,B.pack [1,0,0,1]),(0x28ec,B.pack [9,0,0,10]),
+               (0x28f8,B.pack [2,0,0,3]),(0x28fe,B.pack [17,0,0,7])])
+        ]
       selectionRegions input =
         [ region "selection-cache" 0x82857c 0x27c ReadWrite
             (wordsAt 0x27c [(0,initialFont input),(0x278,initialAuxiliary input)])
@@ -362,10 +477,12 @@ residentWaitControls runner bodyPath symbolsPath output = do
         , region "resource-descriptors" 0x230000 56 ReadOnly (wordsAt 56
             [(4,0x130000),(20,0x280020),(24,0x20001),(32,0x3bc000),(48,0x3e0000),(52,0x20000)])
         ]
-      expectedMemory control
-        | controlStatus control == InstructionBudget = [(RegionId "busy", word32le 1), (RegionId "latches", B.replicate 36 0)]
-        | otherwise = []
-      fixture role control = CaseSpec
+      expectedMemory control contract =
+        (if controlStatus control == InstructionBudget then [(RegionId "busy", word32le 1), (RegionId "latches", B.replicate 36 0)] else [])
+        ++ [ (RegionId "retained-ports", let observed = B.concat (map word32le (concat (expectedPorts checked)))
+                                        in observed <> B.replicate (256-B.length observed) 0)
+           | checked <- maybe [] pure contract ]
+      fixture role (control, contract) = CaseSpec
         { caseId = "resident-task60-" ++ controlName control
         , caseProvenance = "Linked resident Task60 actor with synthetic queue delivery, retained transaction, semaphore and clock ports."
         , caseExclusion = "Controlled callbacks, descriptors and retained transaction results, not RTOS scheduling or NAND evidence."
@@ -378,13 +495,16 @@ residentWaitControls runner bodyPath symbolsPath output = do
             region "semaphores" 0x817700 36 ReadWrite (wordsAt 36 [(28,0x53)]),
             region "latches" 0x944440 36 ReadWrite B.empty,
             region "busy" 0x957600 4 ReadWrite B.empty,
+            region "boundary-receipt" receiptUncached 384 ReadWrite B.empty,
+            region "retained-ports" sink 256 ReadWrite B.empty,
             region "tick" 0x400c0800 4 ReadWrite B.empty,
             region "counter" 0xfff91000 4 ReadWrite B.empty] ++ maybe [] selectionRegions (selectionInputs control)
+            ++ maybe [] configurationRegions (contract >>= templateByte)
         , caseFunctions = functions
         , caseInitial = [(R0,role),(R1,resultAddress),(R2,0),(R3,0),(Sp,0x320000),(Lr,0x100000),(Cpsr,0x13)] ++ [(reg,0) | reg <- [R4 .. R12]]
         , caseExpectedStatus = controlStatus control
         , caseExpectedRegisters = [(R0,0) | controlStatus control == Returned]
-        , caseExpectedMemory = expectedMemory control
+        , caseExpectedMemory = expectedMemory control contract
         , caseIgnoredMemory = []
         , caseCp14Identity = Nothing, caseKernel = Just (KernelCase (InstructionLimit 200000) Nothing Nothing Nothing Nothing [] [] Nothing Nothing)
         }
@@ -392,18 +512,26 @@ residentWaitControls runner bodyPath symbolsPath output = do
   work <- getEnv "XM1_RUN_WORK"
   batch <- writeBatchWithProfile Resource8 (work ++ "/resident-waits.cases") specs
   observed <- loadObservedBatch runner batch
-  let results = zipWith (\control (_, observation) ->
+  let results = zipWith (\(control, contract) (_, observation) ->
         let bytes = regionBytesOf observation (RegionId "result")
             mismatches = [(index,want,actual) | (index,want) <- controlWords control, let actual = readWordAt bytes (index*4), fromIntegral want /= actual]
-            memoryMismatches = [ident | (ident, want) <- expectedMemory control, regionBytesOf observation ident /= want]
+            memoryMismatches = [ident | (ident, want) <- expectedMemory control contract, regionBytesOf observation ident /= want]
+            boundaryError = case contract of
+              Nothing -> Nothing
+              Just expected -> case decodeBoundaryReceipt (regionBytesOf observation (RegionId "boundary-receipt")) of
+                Left message -> Just message
+                Right (BoundaryReceipt overflow gate rows) ->
+                  let observedRows = [(boundaryTag row, boundaryRequest row, fmap (fromIntegral . snd) (boundaryHandback row), boundaryArguments row) | row <- rows]
+                   in if overflow == boundaryOverflow expected && gate == expectedGate expected && observedRows == expectedBoundaries expected
+                        then Nothing else Just (show (overflow, gate, observedRows))
             status = nativeStatus observation
             heldState = if status == InstructionBudget
               then Just (object ["busy" .= readWordAt (regionBytesOf observation (RegionId "busy")) 0,
                                  "latches" .= map (readWordAt (regionBytesOf observation (RegionId "latches"))) [0,4..32]])
               else Nothing
-            ok = status == controlStatus control && null mismatches && null memoryMismatches
+            ok = status == controlStatus control && null mismatches && null memoryMismatches && boundaryError == Nothing
         in (ok, object ["case" .= controlName control, "passed" .= ok, "status" .= runnerStatusLabel status,
-          "mismatches" .= mismatches, "memory_mismatches" .= map show memoryMismatches, "hold" .= heldState,
+          "mismatches" .= mismatches, "memory_mismatches" .= map show memoryMismatches, "boundary_error" .= boundaryError, "hold" .= heldState,
           "words" .= map (readWordAt bytes) [0,4..92],
           "engine_error" .= show (nativeEngineError observation)])) controls observed
       passed = length observed == length controls && all fst results
@@ -414,6 +542,7 @@ main :: IO ()
 main = do
   args <- getArgs
   case args of
+    ["--resident-boundary-receipt", path] -> B.readFile path >>= either fail (B.putStr . receiptJSON) . decodeBoundaryReceipt
     [runner, "--resident-waits", body, symbols, output, "--native-jobs", "1"] ->
       residentWaitControls runner body symbols output
     [runner, successBody, successSymbols, retentionBody, retentionSymbols, output, "--native-jobs", "1"] -> do

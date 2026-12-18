@@ -79,6 +79,12 @@ struct Message {
     data: *mut u8,
 }
 
+impl Message {
+    fn outgoing(operation: u16, sender: u8, destination: u8, data: *mut u8) -> Self {
+        Self { operation, sender, destination, length: MESSAGE_PAYLOAD_BYTES, data }
+    }
+}
+
 extern "C" {
     fn xm1_loading_create_channel(channel: u32, configuration: *const ChannelConfiguration) -> i32;
     fn xm1_loading_create_task(configuration: *const TaskConfiguration) -> i32;
@@ -309,18 +315,36 @@ extern "C" fn xm1_loading_sender_task() -> u8 {
 
 impl PostQueue for RetainedQueue {
     fn submit(&self, queue: u32, operation: u16, payload: &mut QueuePayload) -> Result<(), ProtocolError> {
-        let message = Message {
-            operation,
-            #[cfg(loading_startup_publication)]
-            sender: xm1_loading_sender_task(),
-            #[cfg(not(loading_startup_publication))]
-            sender: unsafe { xm1_loading_current_task() } as u8,
-            destination: queue as u8,
-            length: MESSAGE_PAYLOAD_BYTES,
-            data: payload.as_mut_ptr(),
-        };
+        #[cfg(loading_startup_publication)]
+        let sender = xm1_loading_sender_task();
+        #[cfg(not(loading_startup_publication))]
+        let sender = unsafe { xm1_loading_current_task() } as u8;
+        let message = Message::outgoing(operation, sender, queue as u8, payload.as_mut_ptr());
         status(unsafe { xm1_loading_send_message(queue, &message) })
     }
+}
+
+#[cfg(loading_resident)]
+pub(super) fn post_loader_release(transaction: &mut crate::resident_transactions::Transaction<'_>, callback: unsafe extern "C" fn(i32)) -> i32 {
+    use crate::resident_transactions::Boundary;
+
+    #[repr(i32)]
+    enum ReleaseMode { Default = crate::delegated::RELEASE_KIND }
+
+    #[repr(C)]
+    struct ReleasePayload { callback: unsafe extern "C" fn(i32), mode: ReleaseMode }
+
+    const QUEUE: u8 = 100;
+    const REGISTER_RELEASE: u16 = 0x7400;
+    const _: () = assert!(core::mem::size_of::<ReleasePayload>() == MESSAGE_PAYLOAD_BYTES as usize);
+    let sender = transaction.observe(Boundary::CurrentTask, [0; 3], || unsafe { xm1_loading_current_task() }) as u8;
+    let mut payload = ReleasePayload { callback, mode: ReleaseMode::Default };
+    let message = Message::outgoing(REGISTER_RELEASE, sender, QUEUE, ptr::addr_of_mut!(payload).cast());
+    let header = u32::from(message.operation) | (u32::from(message.sender) << 16) | (u32::from(message.destination) << 24);
+    let raw = transaction.observe(Boundary::ReleasePost, [header, payload.callback as usize as u32, ReleaseMode::Default as u32], || {
+        unsafe { xm1_loading_send_message(u32::from(QUEUE), &message) as u32 }
+    });
+    if raw == 0 { 0 } else { -255 }
 }
 
 impl<P: PostQueue> SenderKernel for NativeKernel<P> {

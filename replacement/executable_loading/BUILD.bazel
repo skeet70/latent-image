@@ -49,8 +49,11 @@ xm1_rust_rlib(
     src = "src/lib.rs",
     crate_name = "xm1_executable_loading",
     out = "arm-resident/libxm1_executable_loading.rlib",
-    data = _CORE + ["src/native.rs", "src/resident.rs", "src/resident_selection.rs"],
-    rlib_deps = {"xm1_application_nand": "//replacement/application_nand:arm"},
+    data = _CORE + ["src/native.rs", "src/resident.rs", "src/resident_selection.rs", "src/resident_transactions.rs"],
+    rlib_deps = {
+        "calibration_liveview": "//replacement/calibration_liveview:libcalibration_liveview",
+        "xm1_application_nand": "//replacement/application_nand:arm",
+    },
     rustc_flags = ["--cfg", "loading_resident"],
     testonly = True,
 )
@@ -93,7 +96,7 @@ _POWER_SERVICES_SEARCH = [
 # Root bank links the fujimod configuration.
 _OWNERS = {
     "native": (":arm", ["//replacement/application_nand:arm"]),
-    "resident": (":arm-resident", ["//replacement/application_nand:arm"]),
+    "resident": (":arm-resident", ["//replacement/application_nand:arm", "//replacement/calibration_liveview:libcalibration_liveview"]),
     "root": (":arm-root", ["//replacement/power_lifecycle:services-arm-fixed-bank"] + _POWER_SERVICES_SEARCH),
     "root-startup": (":arm-root-startup", ["//replacement/power_lifecycle:services-arm-fixed-bank"] + _POWER_SERVICES_SEARCH),
 }
@@ -168,6 +171,7 @@ genrule(
         data = ["resident_wait_fixture.rs"] if suffix else [],
         rustc_flags = ["--cfg", "loading_resident_controls"] if suffix else [],
         rlib_deps = {
+            "calibration_liveview": "//replacement/calibration_liveview:libcalibration_liveview",
             "xm1_application_nand": "//replacement/application_nand:arm",
             "xm1_executable_loading": ":arm-resident",
             "xm1_loading_policy": ":policy-resident-resident",

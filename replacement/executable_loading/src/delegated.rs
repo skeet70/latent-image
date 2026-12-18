@@ -62,10 +62,14 @@ pub fn run(kind: CommandKind, argument: u32, ports: &mut impl DelegatedPorts) ->
     }
 }
 
-#[cfg(target_arch = "arm")]
+#[cfg(all(target_arch = "arm", not(loading_resident)))]
 pub(super) fn execute_native(kind: CommandKind, argument: u32) -> i32 {
-    use native::Retained;
-    run(kind, argument, &mut Retained)
+    run(kind, argument, &mut native::Ports)
+}
+
+#[cfg(all(target_arch = "arm", loading_resident))]
+pub(super) fn execute_native(request: crate::protocol::Request, transaction: crate::resident_transactions::Transaction<'_>) -> i32 {
+    run(request.kind, request.argument.0, &mut native::Ports(transaction))
 }
 
 #[cfg(target_arch = "arm")]
@@ -74,19 +78,21 @@ mod native {
     #[cfg(loading_resident)]
     use crate::resident_selection::{
         auxiliary as xm1_loading_auxiliary, overlay as xm1_loading_region, region as xm1_loading_selected,
-        section, ResourceSection,
+        fixed_block, section, ResourceSection,
     };
+    #[cfg(loading_resident)]
+    use crate::resident_transactions::{Boundary, Transaction, copy_adjustments};
 
     extern "C" {
-        fn xm1_loading_action1() -> i32;
-        fn xm1_loading_initialize_storage() -> i32;
-        fn xm1_loading_register_completion(kind: i32, release: unsafe extern "C" fn(i32)) -> i32;
         fn xm1_loading_release_task(maintenance_needed: i32);
         fn xm1_loading_sleep() -> i32;
     }
 
     #[cfg(not(loading_resident))]
     extern "C" {
+        fn xm1_loading_action1() -> i32;
+        fn xm1_loading_initialize_storage() -> i32;
+        fn xm1_loading_register_completion(kind: i32, release: unsafe extern "C" fn(i32)) -> i32;
         fn xm1_loading_action2() -> i32;
         fn xm1_loading_section3() -> i32;
         fn xm1_loading_selected(index: u32) -> i32;
@@ -94,10 +100,21 @@ mod native {
         fn xm1_loading_auxiliary(selection: u32) -> i32;
     }
 
-    pub(super) struct Retained;
+    #[cfg(not(loading_resident))]
+    pub(super) struct Ports;
+    #[cfg(loading_resident)]
+    pub(super) struct Ports<'a>(pub(super) Transaction<'a>);
 
-    impl DelegatedPorts for Retained {
+    #[cfg(loading_resident)]
+    type NativePorts<'a> = Ports<'a>;
+    #[cfg(not(loading_resident))]
+    type NativePorts<'a> = Ports;
+
+    impl DelegatedPorts for NativePorts<'_> {
+        #[cfg(not(loading_resident))]
         fn action1(&mut self) -> i32 { unsafe { xm1_loading_action1() } }
+        #[cfg(loading_resident)]
+        fn action1(&mut self) -> i32 { unsafe { fixed_block(&mut self.0) } }
         #[cfg(not(loading_resident))]
         fn action2(&mut self) -> i32 { unsafe { xm1_loading_action2() } }
         #[cfg(loading_resident)]
@@ -108,12 +125,26 @@ mod native {
         fn section3(&mut self) -> i32 { unsafe { section(ResourceSection::Three) } }
         fn selected_region(&mut self, index: u32) -> i32 { unsafe { xm1_loading_selected(index) } }
         fn overlay(&mut self, index: u32) -> i32 { unsafe { xm1_loading_region(index) } }
+        #[cfg(not(loading_resident))]
         fn copy_extended_storage(&mut self) -> i32 { unsafe { xm1_loading_initialize_storage() } }
+        #[cfg(loading_resident)]
+        fn copy_extended_storage(&mut self) -> i32 { unsafe { copy_adjustments(&mut self.0) } }
+        #[cfg(not(loading_resident))]
         fn register_release(&mut self, kind: i32, release: Release) -> i32 {
             let release = match release { Release::LoaderTask => xm1_loading_release_task };
             unsafe { xm1_loading_register_completion(kind, release) }
         }
+        #[cfg(loading_resident)]
+        fn register_release(&mut self, _: i32, release: Release) -> i32 {
+            let callback = match release { Release::LoaderTask => xm1_loading_release_task };
+            crate::native::post_loader_release(&mut self.0, callback)
+        }
+        #[cfg(not(loading_resident))]
         fn await_release(&mut self) -> i32 { unsafe { xm1_loading_sleep() } }
+        #[cfg(loading_resident)]
+        fn await_release(&mut self) -> i32 {
+            self.0.observe(Boundary::ReleaseSleep, [0; 3], || unsafe { xm1_loading_sleep() as u32 }) as i32
+        }
         fn auxiliary(&mut self, selection: u32) -> i32 { unsafe { xm1_loading_auxiliary(selection) } }
     }
 }

@@ -2,6 +2,7 @@ use crate::delegated;
 use crate::nand::dma_native::ClockBinding;
 use crate::nand::dma_read::{BlockCount, ByteCount, Failure, LowerStatus, PrimaryError, ReadReport};
 use crate::protocol::{CommandKind, Request};
+use crate::resident_transactions::Journal;
 use crate::{Producer, ProducerCompletion, Retention};
 
 extern "C" {
@@ -19,10 +20,12 @@ impl ResidentBoot {
     }
 }
 
-pub(super) struct NativeProducer { _boot: ResidentBoot }
+pub(super) struct NativeProducer { _boot: ResidentBoot, journal: Journal }
 
 impl NativeProducer {
-    pub(super) fn new(_: &'static ClockBinding, boot: ResidentBoot) -> Self { Self { _boot: boot } }
+    pub(super) fn new(_: &'static ClockBinding, boot: ResidentBoot) -> Self {
+        Self { _boot: boot, journal: Journal::new() }
+    }
 }
 
 impl Producer for NativeProducer {
@@ -30,7 +33,7 @@ impl Producer for NativeProducer {
         let (status, offered) = match request.kind {
             CommandKind::Image5 => (unsafe { xm1_loading_resident_image5() }, Some(ByteCount::new(0))),
             CommandKind::Plain => (unsafe { xm1_loading_resident_plain() }, Some(ByteCount::new(0x36_0000))),
-            _ => (delegated::execute_native(request.kind, request.argument.0), None),
+            _ => (delegated::execute_native(request, self.journal.transaction(request.id)), None),
         };
         let report = |bytes| ReadReport { bytes, bad_blocks: BlockCount::new(0).unwrap() };
         if let Some(status) = LowerStatus::new(status) {
