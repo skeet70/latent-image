@@ -13068,7 +13068,7 @@
     "id": "E-XM1-OWNED-NATIVE-SD-FILE-SERVICE-150",
     "claim": "Native SD boots all {{entries}} Rust file-service entries and the owned JPEG lifecycle with retained indexed NAND. Ordinary PLAY renders the same preview, full decode and final frame as stock. In the same boot, {{receipt_windows}} vendor USB reads return {{receipt_bytes}} bytes proving two closed file lifetimes and a separate full decode that released normally.",
     "scope": "FujiMod on compact witness FFBOOT {{compact_ffboot}}. The owned receipt records {{first_read}} bytes from offset zero and {{second_read}} from the explicit successful seek to offset {{second_offset}}. These two handbacks cover the {{decode_source}}-byte full decode source and its {{decode_output}}-byte result; the preview uses a different copied source. The before and after USB guard windows agree with the combined snapshot. The exact compact image matches stock output; both {{sectors}}-sector inspections agree and the card image is unchanged. The JPEG recorder matches {{device}} independent register accesses and {{returns}} retained replies without omission. On the base image {{ffboot}}, owned route entries execute {{routes}} times and workers open, read and close {{opens}}, {{reads}} and {{closes}} times respectively. The base image separately returns the same {{startup_records}} Task60 boundaries as its retained-reader parent in {{usb_bytes}} bytes across {{usb_windows}} windows, ticks excluded.",
-    "notes": "Ownership stops at retained filesystem and SD primitives; file mutation, format and whole-service timing are unqualified. The same-boot witness validates selected successful file and JPEG boundaries, not all retained file calls or charger state. Matched stock and owned FujiMod runs sample JPEG status acknowledgment and completion entry on the core-0 ATCM stack in SVC with IRQ enabled. This distinguishes those sites from the media task stack, not the maximum depth or nesting. The cancel route binds its four fixed veneer targets from the exact link; explicit retained stack mode stops at the still-unbounded stock software timer cancel. The 488 and 464 byte direct path maxima omit retained callees and asynchronous interrupt demand. Physical admission remains open.",
+    "notes": "Ownership stops at retained filesystem and SD primitives; file mutation, format and whole-service timing are unqualified. The same-boot witness validates selected successful file and JPEG boundaries, not all retained file calls or charger state. Matched stock and owned FujiMod runs sample JPEG status acknowledgment and completion entry on the core-0 ATCM stack in SVC with IRQ enabled. These are not stack maxima or nesting bounds. The cancel route includes all four fixed retained callees in its 384-byte synchronous bound, conditional on fixed kernel slots and context locks, closed error and trace callbacks, and no task exception. It excludes interrupted-task and handler frames. JPEG IRQ/callback and media task closure remain open for physical admission.",
     "camera_state_change": "none",
     "artifacts": [
       "private-data/scratch/OwnedPlainProgress/runs/20261218T170532Z-cold-media-retained-stage/result/cold-file-service-sd.json",
@@ -13090,8 +13090,11 @@
       "private-data/scratch/OwnedPlainProgress/runs/20261218T174610Z-compact-play-jpeg-trace/result/verdict.json",
       "private-data/scratch/OwnedPlainProgress/runs/20261218T174610Z-compact-play-stack-edges/result/summary.json",
       "private-data/scratch/OwnedPlainProgress/runs/20261218T180208Z-play-matched-stack-contexts/result/verdict.json",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T180030Z-play-cancel-explicit-retained/result/verdict.json",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T180030Z-play-cancel-explicit-retained/result/binding-evidence.json"
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T180030Z-play-cancel-explicit-retained/result/binding-evidence.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T180652Z-play-retained-stock-stack/result/retained.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T180652Z-play-retained-stock-stack/result/PlayRetainedStack.hs",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T180859Z-play-cancel-conditional-bound/result/verdict.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T180859Z-play-cancel-conditional-bound/result/control.json"
     ],
     "facts": [
       {"name":"firmware_sha256","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T104532Z-resident-calibration-reviewed-stage/result/root-startup-task60-sd.json","pointer":["firmware_sha256"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
@@ -13131,7 +13134,8 @@
       {"name":"compact_trace_match","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T174610Z-compact-play-jpeg-trace/result/verdict.json","pointer":["passed"],"expected":true},
       {"name":"play_irq_sp","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T180208Z-play-matched-stack-contexts/result/verdict.json","pointer":["owned","status_sp"],"expected":"0x70001fdc"},
       {"name":"play_irq_enabled","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T180208Z-play-matched-stack-contexts/result/verdict.json","pointer":["irq_enabled"],"expected":true},
-      {"name":"cancel_retained_refusal","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T180030Z-play-cancel-explicit-retained/result/verdict.json","pointer":["strict_refusal"],"expected":"UnboundedRetainedCall 6928292"}
+      {"name":"cancel_sync_bytes","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T180859Z-play-cancel-conditional-bound/result/verdict.json","pointer":["conditional_sync_bytes"],"expected":384},
+      {"name":"cancel_missing_bound_refusal","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T180859Z-play-cancel-conditional-bound/result/control.json","pointer":["refused"],"expected":"UnboundedRetainedCall 7490560"}
     ]
   },
   {
