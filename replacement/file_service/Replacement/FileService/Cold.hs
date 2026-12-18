@@ -1,6 +1,6 @@
 module Replacement.FileService.Cold
   ( ColdFileService (..), Span (..), Entry (..), FileOperation (..), Boundary (..), ReceiptPlacement (..)
-  , FileServiceCut (..), bindColdFileService, selectFileServiceCut
+  , JournalProbePlacement (..), FileServiceCut (..), bindColdFileService, selectFileServiceCut
   ) where
 
 import qualified ArmElf as E
@@ -25,7 +25,10 @@ data Boundary = Boundary { boundaryOperation :: FileOperation, boundaryCall :: W
 
 data ReceiptPlacement = ReceiptPlacement { receiptBase :: Word32, receiptLength :: Word32 }
 
-data FileServiceCut = WholeFileService | ReadWorkersOnly
+data JournalProbePlacement = JournalProbePlacement
+  { journalProbeBase :: Word32, journalProbeBytes :: Word32, journalProbeReceipt :: Word32 }
+
+data FileServiceCut = WholeFileService | ReadWorkersOnly | JournalReadProbe
   deriving (Eq)
 
 data ColdFileService = ColdFileService
@@ -34,10 +37,15 @@ data ColdFileService = ColdFileService
   , coldEntries :: [Entry]
   , coldBoundaries :: [Boundary]
   , coldFileReceipt :: Maybe ReceiptPlacement
+  , coldJournalProbe :: Maybe JournalProbePlacement
   }
 
 selectFileServiceCut :: FileServiceCut -> ColdFileService -> Either String ColdFileService
+selectFileServiceCut cut service
+  | (cut == JournalReadProbe) /= maybe False (const True) (coldJournalProbe service) =
+      Left "the journal probe must use its own cold cut"
 selectFileServiceCut WholeFileService service = Right service
+selectFileServiceCut JournalReadProbe service = Right service
 selectFileServiceCut ReadWorkersOnly service = do
   case coldFileReceipt service of
     Nothing -> Left "the read-worker cut requires its file receipt"
@@ -67,8 +75,9 @@ bindColdFileService input = do
       low = E.sectionAddress
       end section = toInteger (low section) + toInteger (E.sectionSize section)
       within start finish section = low section >= start && end section <= toInteger finish
-      (storage, sections) = partition ((== ".bss.file_receipt") . E.sectionName)
+      (probeStorage, allocated) = partition ((== ".bss.journal_probe") . E.sectionName)
         (sortOn low [s | s <- E.elfSections elf, E.sectionAllocated s, E.sectionSize s > 0])
+      (storage, sections) = partition ((== ".bss.file_receipt") . E.sectionName) allocated
       bytes section = B.take (fromIntegral (E.sectionSize section)) (B.drop (fromIntegral (E.sectionOffset section)) input)
       sectionSpan section = Span (low section) (bytes section)
   start <- unique "__fixed_body_start"
@@ -114,6 +123,17 @@ bindColdFileService input = do
         (Left "cold file receipt differs from its reserved writable extent")
       pure (Just (ReceiptPlacement base size))
     _ -> Left "cold file receipt extent is not unique"
+  probe <- case probeStorage of
+    [] -> pure Nothing
+    [section] -> do
+      pages <- unique "XM1_JOURNAL_PROBE_PAGES"
+      probeReceipt <- unique "XM1_JOURNAL_PROBE_RECEIPT"
+      unless (finish <= pages && pages == 0xaed000 && probeReceipt == pages + 8192
+        && low section == pages && E.sectionSize section == 8208
+        && E.sectionType section == 8 && E.sectionWritable section && not (E.sectionExecutable section))
+        (Left "cold journal probe differs from its reserved writable extent")
+      pure (Just (JournalProbePlacement pages 8208 probeReceipt))
+    _ -> Left "cold journal probe extent is not unique"
   relocations <- E.relocationRecords elf
   boundaries <- forM [(Open, "file_service_fs_open", 0x701634),
                       (Read, "file_service_fs_read", 0x6feeec),
@@ -130,4 +150,4 @@ bindColdFileService input = do
       _ -> Left ("missing or duplicate cold file operation call: " ++ name)
   let previousEnds = start : map (fromInteger . end) body
       flat = B.concat [B.replicate (fromIntegral (low s-before)) 0 <> bytes s | (before,s) <- zip previousEnds body]
-  pure (ColdFileService (Span start flat) (map sectionSpan retired) entries boundaries receipt)
+  pure (ColdFileService (Span start flat) (map sectionSpan retired) entries boundaries receipt probe)

@@ -15,10 +15,14 @@ SECTIONS {
     __fixed_body_start = .;
     *(.text .text.*)
   } > OWNED_FIXED
-  .rodata ALIGN(4) : {
+  .rodata ALIGN(8) : {
     *(.rodata .rodata.* .data.rel.ro .data.rel.ro.*)
     . = ALIGN(4);
     __fixed_body_end = .;
+  } > OWNED_FIXED
+  .bss.journal_probe 0xaed000 (NOLOAD) : {
+    KEEP(*(.bss.XM1_JOURNAL_PROBE_PAGES))
+    KEEP(*(.bss.XM1_JOURNAL_PROBE_RECEIPT))
   } > OWNED_FIXED
   .data : { *(.data .data.*) } > OWNED_FIXED
   .bss (NOLOAD) : { *(.bss .bss.*) *(COMMON) } > OWNED_FIXED
@@ -26,4 +30,7 @@ SECTIONS {
 }
 ASSERT(SIZEOF(.data) == 0 && SIZEOF(.bss) == 0, "cold file service contains mutable link state")
 ASSERT(SIZEOF(.bss.file_receipt) == 0 || SIZEOF(.bss.file_receipt) == 96, "cold file service receipt layout changed")
+ASSERT(SIZEOF(.bss.journal_probe) == 0 ||
+       (SIZEOF(.bss.journal_probe) == 8208 && __fixed_body_end <= ADDR(.bss.journal_probe)),
+       "cold file service journal probe storage changed")
 ASSERT(__fixed_body_end <= ORIGIN(OWNED_FIXED) + LENGTH(OWNED_FIXED), "cold file service leaves the bank")

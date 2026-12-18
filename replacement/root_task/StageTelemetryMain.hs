@@ -567,10 +567,17 @@ composeColdFileService cut playReceipt parent image4 elf = do
         (Just play, Just file) -> FS.receiptBase file + FS.receiptLength file == Playback.coldPlayReceiptStart play
           && Playback.coldPlayReceiptStart play + fromIntegral (Playback.coldPlayReceiptBytes play) == priorBssEnd
         (Just _, Nothing) -> False
+  let probe = FS.coldJournalProbe service
+      probeFits p = FS.journalProbeBase p >= end
+        && FS.journalProbeBase p + FS.journalProbeBytes p <= Layout.imageLimit
+        && B.all (== 0) (atOffset parent (FS.journalProbeBase p) (fromIntegral (FS.journalProbeBytes p)))
   H.ensure (start >= priorBssEnd && end <= Layout.imageLimit && end <= fromIntegral (B.length parent)
-    && receiptFits && build /= priorId && B.all (== 0) (atOffset parent priorEnd (fromIntegral (end-priorEnd))))
-    "cold file service does not fit the zero-backed extension above the JPEG trace"
-  record <- checked (R.makeRecord (R.BuildId build) (R.BodyBounds first end) (R.Bss end end)
+    && receiptFits && all probeFits probe && build /= priorId && B.all (== 0) (atOffset parent priorEnd (fromIntegral (end-priorEnd))))
+    "cold file service does not fit its zero-backed extension"
+  let bss = case probe of
+        Nothing -> R.Bss end end
+        Just p -> R.Bss (FS.journalProbeBase p) (FS.journalProbeBase p + FS.journalProbeBytes p)
+  record <- checked (R.makeRecord (R.BuildId build) (R.BodyBounds first end) bss
     (atOffset parent first (fromIntegral (start-first)) <> body))
   candidate <- composeChanges parent ((Layout.imageBase, atOffset parent Layout.imageBase (B.length record), record) : publications)
   _ <- checked (Charger.prove candidate)
@@ -584,7 +591,9 @@ composeColdFileService cut playReceipt parent image4 elf = do
       "retired_bytes" .= sum [B.length bytes | (_,_,bytes) <- publications],
       "retired_sections" .= length publications, "entry_count" .= length (FS.coldEntries service),
       "carriers" .= map carrier (chunks ++ publications)] ++
-     ["file_receipt" .= object ["base" .= FS.receiptBase r, "bytes" .= FS.receiptLength r] | r <- maybe [] pure (FS.coldFileReceipt service)])))
+     ["file_receipt" .= object ["base" .= FS.receiptBase r, "bytes" .= FS.receiptLength r] | r <- maybe [] pure (FS.coldFileReceipt service)] ++
+     ["journal_probe" .= object ["base" .= FS.journalProbeBase p, "bytes" .= FS.journalProbeBytes p, "receipt" .= FS.journalProbeReceipt p]
+       | p <- maybe [] pure probe])))
 
 writeColdStage :: B.ByteString -> B.ByteString -> [(FilePath, Value)] -> IO ()
 writeColdStage sys boot reports = do
@@ -617,6 +626,8 @@ stageColdFileService cut bootPath sysPath image4Path elfPath = do
         FS.ReadWorkersOnly ->
           (parentDigest == "6ec67750368f7f14c92f5e0b92d856bf507bda94d1ee7419514aba5d3be3698c",
            "cold-file-read-workers-sd.json")
+        FS.JournalReadProbe ->
+          (parentDigest == calibrationDigest RetainedCalibration, "cold-journal-read-probe-sd.json")
   H.ensure (accepted && sha sys == coldSysDigest) "cold file service requires the admitted FFBOOT and FFSYS for this cut"
   ColdStage boot report <- composeColdFileService cut Nothing parent image4 elf
   writeColdStage sys boot [(reportName, report)]
@@ -639,6 +650,7 @@ main = getArgs >>= \args -> case args of
     stageColdMedia parentBoot parentSys image4 jpegBody jpegElf serviceElf
   ["cold-file-service", parentBoot, parentSys, image4, elf] -> stageColdFileService FS.WholeFileService parentBoot parentSys image4 elf
   ["cold-file-read-workers", parentBoot, parentSys, image4, elf] -> stageColdFileService FS.ReadWorkersOnly parentBoot parentSys image4 elf
+  ["cold-journal-read-probe", parentBoot, parentSys, image4, elf] -> stageColdFileService FS.JournalReadProbe parentBoot parentSys image4 elf
   ["cold-playback", parentBoot, parentSys, body, elf] -> stageColdPlayback parentBoot parentSys body elf
   ["root-startup-resident", image5, image5Symbols, plain, plainSymbols, parentBoot, parentSys, dat, image4] -> do
     image5Artifact <- linked 388 image5 image5Symbols
@@ -680,5 +692,5 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry root-startup-resident IMAGE5_BIN IMAGE5_SYMBOLS PLAIN_BIN PLAIN_SYMBOLS PARENT_FFBOOT PARENT_FFSYS CANONICAL_DAT CANONICAL_IMAGE4"
       ,"       stage-root-telemetry root-startup-task60 TASK60_BIN TASK60_SYMBOLS PARENT_FFBOOT PARENT_FFSYS CANONICAL_DAT CANONICAL_IMAGE4"
       ,"       stage-root-telemetry cold-playback PARENT_FFBOOT PARENT_FFSYS PLAYBACK_BIN PLAYBACK_ELF"
-      ,"       stage-root-telemetry cold-file-service PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF"
+      ,"       stage-root-telemetry (cold-file-service | cold-journal-read-probe) PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF"
       ,"       stage-root-telemetry cold-media RETAINED_FFBOOT RETAINED_FFSYS CANONICAL_IMAGE4 JPEG_BIN JPEG_ELF FILE_SERVICE_ELF"])

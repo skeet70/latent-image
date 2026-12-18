@@ -5,6 +5,9 @@ pub mod catalog;
 #[cfg(file_service_cold_receipt)]
 #[allow(unsafe_code)]
 mod cold_receipt;
+#[cfg(file_service_journal_read_probe)]
+#[allow(unsafe_code)]
+mod journal_probe;
 pub mod completion;
 pub mod counts;
 pub mod handles;

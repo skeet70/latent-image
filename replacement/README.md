@@ -1319,6 +1319,14 @@ Scope: FujiMod FFBOOT ebcf599a989033cfe3125b581597caaa0357ba39599fb16f48604ba10a
 
 <!-- /evidence-record E-XM1-NATIVE-SD-READ-WORKERS-150 -->
 
+<!-- evidence-record E-XM1-NATIVE-SD-JOURNAL-READ-PROBE-150 -->
+
+E-XM1-NATIVE-SD-JOURNAL-READ-PROBE-150: A cold Rust image reads both reserved SD journal slots through the ordinary queued page service. Two successful handbacks match the complete seeded blocks. The independent SD observer records the actual two physical reads, with no SD or NAND change and no vendor read.
+
+Scope: FujiMod on emulator-only FFBOOT cb6fe9f620c6fbe15278f5c7b1e42a279bfc5f8842a2ea6694328c522c533380. Ordinary PLAY on Task4 posts the two page requests; the Rust worker on Task28 uses the mounted removable device. The observed SD commands read 8 sectors each at LBAs 65776 and 65784. Preparation verifies both FAT copies and exclusive cluster ownership of a fixed-length root file. The same PLAY photograph matches stock. The ordinary file-service image regenerates byte for byte without the probe.
+
+<!-- /evidence-record E-XM1-NATIVE-SD-JOURNAL-READ-PROBE-150 -->
+
 ### Task60 loading owner in the Root bank
 
 [Startup workflow](startup.md#typed-lower-read-and-task60-owner).

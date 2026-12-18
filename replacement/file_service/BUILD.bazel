@@ -16,7 +16,11 @@ _SOURCES = glob(["src/*.rs"], exclude = ["src/lib.rs", "src/cold.rs", "src/*test
     data = _SOURCES,
     out = "arm%s/libxm1_file_service.rlib" % suffix,
     rustc_flags = flags,
-) for suffix, flags in [("", []), ("-receipt", ["--cfg", "file_service_cold_receipt"])] + [
+) for suffix, flags in [
+    ("", []),
+    ("-receipt", ["--cfg", "file_service_cold_receipt"]),
+    ("-journal-read-probe", ["--cfg", "file_service_cold_receipt", "--cfg", "file_service_journal_read_probe"]),
+] + [
     ("-control-" + control.replace("_", "-"), ["--cfg", "file_service_control_" + control])
     for control in FILE_SERVICE_CONTROLS
 ]]
@@ -28,6 +32,7 @@ genrule(
     cmd = """
 set -eu
 awk '/^file_service_[a-z0-9_]+ = 0x[0-9a-f]+;$$/' $(location //replacement/saclac:saclac.ld) > $@
+printf '%s\\n' 'file_service_submit_read_pages = 0x0071b9e8;' >> $@
 grep -o 'xm1_file_service_entry_[a-z0-9_]*' $(location retired.ld) | sort -u |
     awk '{ print "EXTERN(" $$0 ")" }' >> $@
 """,
@@ -42,7 +47,7 @@ grep -o 'xm1_file_service_entry_[a-z0-9_]*' $(location retired.ld) | sort -u |
         rustc_flags = ["-C", "jump-tables=no", "-C", "lto=fat"],
         testonly = True,
     )
-    for suffix in ["", "-receipt"]
+    for suffix in ["", "-receipt", "-journal-read-probe"]
 ]
 
 [
@@ -59,7 +64,7 @@ grep -o 'xm1_file_service_entry_[a-z0-9_]*' $(location retired.ld) | sort -u |
         extra_ldflags = ["-Wl,--gc-sections,--emit-relocs"],
         testonly = True,
     )
-    for suffix in ["", "-receipt"]
+    for suffix in ["", "-receipt", "-journal-read-probe"]
 ]
 
 genrule(

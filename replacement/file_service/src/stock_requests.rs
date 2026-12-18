@@ -308,6 +308,10 @@ pub extern "C" fn xm1_file_service_close(callback: u32, handle: u32, word: u32, 
 /// 0x71c648.
 #[no_mangle]
 pub extern "C" fn xm1_file_service_open_async(callback: u32, path: u32, mode: u32) -> u32 {
+    #[cfg(file_service_journal_read_probe)]
+    if callback == 0x0121a8ac && mode == 0 && unsafe { file_service_current_task() } == 4 {
+        crate::journal_probe::offer();
+    }
     xm1_file_service_open(callback, path, mode, 0, 1, 0)
 }
 
