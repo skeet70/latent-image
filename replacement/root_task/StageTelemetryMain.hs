@@ -34,7 +34,8 @@ import System.FilePath ((</>))
 
 data ChargerPolicy = StockCharger | RefuseCharger
 data RegistrationService = Retained | OwnedAtRoot | Owned ChargerPolicy Root.LinkedAppCallback
-data ApplicationScope = StockApplication | OwnedTask1 App.LinkedImage App.LinkedImage
+data Initializers = StockInitializers | OwnedInitializers App.LinkedImage App.LinkedImage
+data ApplicationScope = StockApplication | OwnedTask1 App.LinkedImage App.LinkedImage Initializers
 data LinkKind = RootTrace | RootMilestones ApplicationScope | Registration RegistrationService
 
 entryName, recordName, outputName :: LinkKind -> String
@@ -46,7 +47,8 @@ recordName (RootMilestones _) = "XM1_ROOT_MILESTONES"
 recordName (Registration _) = "XM1_ROOT_REGISTRATION"
 outputName RootTrace = "root-telemetry-sd"
 outputName (RootMilestones StockApplication) = "root-milestones-sd"
-outputName (RootMilestones (OwnedTask1 _ _)) = "root-task1-sd"
+outputName (RootMilestones (OwnedTask1 _ _ StockInitializers)) = "root-task1-sd"
+outputName (RootMilestones (OwnedTask1 _ _ (OwnedInitializers _ _))) = "root-startup-sd"
 outputName (Registration Retained) = "root-registration-sd"
 outputName (Registration OwnedAtRoot) = "root-only-owned-registration-sd"
 outputName (Registration (Owned StockCharger _)) = "owned-root-registration-sd"
@@ -75,33 +77,41 @@ sha = SHA.sha256Hex . SHA.sha256
 checked :: Either String a -> IO a
 checked = either H.failH pure
 
-applicationStage :: LinkKind -> I.Tools -> I.ScratchDirectory -> FilePath -> B.ByteString -> FilePath
-  -> IO (B.ByteString, [(Word32, B.ByteString, B.ByteString)])
-applicationStage (RootMilestones (OwnedTask1 actor pump)) tools scratch sourcePath _ result = do
+applicationStage :: LinkKind -> I.Tools -> I.ScratchDirectory -> FilePath -> B.ByteString -> B.ByteString -> FilePath
+  -> IO (B.ByteString, B.ByteString, [(Word32, B.ByteString, B.ByteString)])
+applicationStage (RootMilestones (OwnedTask1 actor pump initializers)) tools scratch sourcePath _ _ result = do
   source <- App.loadCanonical tools scratch sourcePath
   ownedActor <- admitted (App.deriveTask1Actor source actor)
   ownedPump <- admitted (App.deriveApplicationPump source pump)
-  joined <- admitted (App.compose App.registeredJoins source [ownedActor, ownedPump])
+  additional <- case initializers of
+    StockInitializers -> pure []
+    OwnedInitializers init5 constructors -> sequence
+      [admitted (App.deriveImage5Initializer source init5), admitted (App.deriveTaskConstructors source constructors)]
+  joined <- admitted (App.compose App.registeredJoins source (ownedActor : ownedPump : additional))
   let before = App.canonicalTargets source
       after = App.compositionTargets joined
       carriers = App.contractCarriers joined
-      slice bytes start size = B.take size (B.drop (fromIntegral (start - App.targetBase App.Image5)) bytes)
-      image = (`App.targetOf` App.Image5)
-  H.ensure (and [lo == hi || target == App.Image5
-    | ((target,lo),(_,hi)) <- zip (App.targetList before) (App.targetList after)])
-    "Task1 composition modified a target other than image5"
+      slice targets target start size =
+        B.take size (B.drop (fromIntegral (start - App.targetBase target)) (App.targetOf targets target))
+      image5 = (`App.targetOf` App.Image5)
+      permitted target = target == App.Image5 || (target == App.Image4 && not (null additional))
+  H.ensure (all (\(target, bytes) -> permitted target || bytes == App.targetOf before target) (App.targetList after))
+    "application composition modified a target outside its images"
   deltas <- mapM (\(_, App.Span target (App.Guest start) (App.Guest end)) -> do
-    H.ensure (target == App.Image5) "Task1 carrier leaves image5"
+    H.ensure (permitted target) "application carrier leaves its images"
     let bytes = fromIntegral (end - start)
-    pure (start, slice (image before) start bytes, slice (image after) start bytes)) carriers
+    pure (start, slice before target start bytes, slice after target start bytes)) carriers
   plain <- admitted (App.plainImage (U.parsedParts (App.canonicalParsed source)))
   sites <- admitted (App.applicationSiteMap (App.compositionPieces joined))
   contract <- admitted (App.application sites carriers (App.RoleImages before plain) (App.RoleImages after plain))
-  staged <- Record5.stageRecord5 tools scratch (App.canonicalDat source) (image before) (image after)
+  staged <- Record5.stageRecord5 tools scratch (App.canonicalDat source) (image5 before) (image5 after)
   L.writeFile (result </> "task1-application.json") (encode (App.applicationValue contract) <> "\n")
-  pure (Record5.stagedRecord5Dat staged, deltas)
+  L.writeFile (result </> "application-carriers.json") (encode
+    [object ["start" .= start, "bytes" .= B.length old, "stock_sha256" .= sha old, "owned_sha256" .= sha new]
+    | (start,old,new) <- deltas] <> "\n")
+  pure (Record5.stagedRecord5Dat staged, App.targetOf after App.Image4, deltas)
   where admitted = either (H.failH . show) pure
-applicationStage _ _ _ _ dat _ = pure (dat, [])
+applicationStage _ _ _ _ dat image4 _ = pure (dat, image4, [])
 
 admitApp :: FilePath -> FilePath -> IO Root.LinkedAppCallback
 admitApp bin symbols = do
@@ -202,19 +212,19 @@ stage kind tools buildImage bodyPath symbolsPath datPath image4Path = do
       pure (bytes, ["call_site" .= hookSite kind, "initial_record_sha256" .= sha bytes,
         "record_address" .= recordAddress, "record_bytes" .= recordBytes] ++ ownedEntry)
   hook <- checked (rootPublication kind entry)
+  (base, startupImage4, startupChanges) <- applicationStage kind tools scratch sourcePath dat image4 result
   let (appImage, appPatches, appMetadata) = case kind of
         Registration (Owned _ app) ->
           ( Root.stageAppImage4 image4 app
           , Root.appCallbackPatches app
           , ["app_callback_sha256" .= sha (Root.appCallbackBytes app)] )
-        _ -> (image4, [], [])
-  (base, task1Changes) <- applicationStage kind tools scratch sourcePath dat result
+        _ -> (startupImage4, [], [])
   charger <- case chargerPolicy kind of
     RefuseCharger -> checked Charger.publications
     StockCharger -> pure []
   let rows = hook : R.reservationPublications ++ charger
       newWords publications = B.concat [U.putWord32 new | R.Publication _ _ _ new <- publications]
-      build = R.crc32 (B.concat (body : newWords rows : map snd appPatches ++ [new | (_,_,new) <- task1Changes]))
+      build = R.crc32 (B.concat (body : newWords rows : map snd appPatches ++ [new | (_,_,new) <- startupChanges]))
       appChanges = [(at, B.take (B.length new) (B.drop (fromIntegral (at - 0x61c400)) image4), new)
                    | (at, new) <- appPatches]
   patched <- checked (R.applyPublications R.Image4 (R.LoadAddress 0x61c400) rows appImage)
@@ -234,7 +244,7 @@ stage kind tools buildImage bodyPath symbolsPath datPath image4Path = do
   H.ensure (sha stock == "ebf77d9e0117237ff5406a26373103d0c41072c7a53816099e069b9b53de31f7"
     && sha ffsys == "c393cd3cabdedb7680a92855539d4a9bc9b7ec18dcb09b9b73ec4e6ad5c6c19e") "stock envelope changed"
   verifyChanges stock boot ((Layout.imageBase, B.replicate (B.length bank) 0, bank) :
-    [(at, U.putWord32 old, U.putWord32 new) | R.Publication _ at old new <- rows] ++ appChanges ++ task1Changes)
+    [(at, U.putWord32 old, U.putWord32 new) | R.Publication _ at old new <- rows] ++ appChanges ++ startupChanges)
   H.ensure (B.take (fromIntegral recordBytes) (B.drop (fromIntegral recordAddress) boot) == initial)
     "FFBOOT does not carry the initial telemetry record"
   chargerMetadata <- case chargerPolicy kind of
@@ -258,16 +268,21 @@ main = getArgs >>= \args -> case args of
   "registration" : rest -> stageWith (Registration Retained) rest
   "root-owned-registration" : rest -> stageWith (Registration OwnedAtRoot) rest
   "root-milestones" : rest -> stageWith (RootMilestones StockApplication) rest
-  "root-task1" : actor : actorSymbols : pump : pumpSymbols : rest -> do
-    let linked size image symbols =
-          App.LinkedImage <$> (App.ImageBytes <$> H.readRegular size image) <*> (App.SymbolBytes <$> H.readRegular 0x10000 symbols)
-    application <- OwnedTask1 <$> linked 0x30000 actor actorSymbols <*> linked 0x10000 pump pumpSymbols
-    stageWith (RootMilestones application) rest
+  "root-task1" : rest -> stageTask1 StockInitializers rest
+  "root-startup" : init5 : init5Symbols : constructors : constructorSymbols : rest -> do
+    initializers <- OwnedInitializers <$> linked 0x10000 init5 init5Symbols <*> linked 0x10000 constructors constructorSymbols
+    stageTask1 initializers rest
   rest -> stageWith RootTrace rest
   where
+    linked size image symbols =
+      App.LinkedImage <$> (App.ImageBytes <$> H.readRegular size image) <*> (App.SymbolBytes <$> H.readRegular 0x10000 symbols)
+    stageTask1 initializers (actor : actorSymbols : pump : pumpSymbols : rest) = do
+      application <- OwnedTask1 <$> linked 0x30000 actor actorSymbols <*> linked 0x10000 pump pumpSymbols <*> pure initializers
+      stageWith (RootMilestones application) rest
+    stageTask1 _ _ = H.failH "application staging requires ACTOR ACTOR_SYMBOLS PUMP PUMP_SYMBOLS"
     stageOwned policy bin symbols rest = do
       app <- admitApp bin symbols
       stageWith (Registration (Owned policy app)) rest
     stageWith kind [encoder, rebuild, decoder, builder, body, symbols, dat, image4] =
       stage kind (I.Tools encoder rebuild decoder) builder body symbols dat image4
-    stageWith _ _ = H.failH "usage: stage-root-telemetry [root-milestones | root-task1 ACTOR ACTOR_SYMBOLS PUMP PUMP_SYMBOLS | registration | root-owned-registration | (owned-registration | guarded-registration) APP_BIN APP_SYMBOLS] ENCODER REBUILD DECODER BUILD_SD BODY SYMBOLS CANONICAL_DAT CANONICAL_IMAGE4"
+    stageWith _ _ = H.failH "usage: stage-root-telemetry [root-milestones | root-task1 ACTOR ACTOR_SYMBOLS PUMP PUMP_SYMBOLS | root-startup INIT5 INIT5_SYMBOLS CONSTRUCTORS CONSTRUCTOR_SYMBOLS ACTOR ACTOR_SYMBOLS PUMP PUMP_SYMBOLS | registration | root-owned-registration | (owned-registration | guarded-registration) APP_BIN APP_SYMBOLS] ENCODER REBUILD DECODER BUILD_SD BODY SYMBOLS CANONICAL_DAT CANONICAL_IMAGE4"

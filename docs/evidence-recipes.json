@@ -12738,5 +12738,30 @@
       {"name":"pump_sp","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T060242Z-whole-root-task1-menu-pair/result/verdict.json","pointer":["pump_sp"],"expected":"0xa4cde0"},
       {"name":"passed","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T060242Z-whole-root-task1-menu-pair/result/verdict.json","pointer":["passed"],"expected":true}
     ]
+  },
+  {
+    "id": "E-XM1-WHOLE-ROOT-APP-INIT-NATIVE-SD-150",
+    "claim": "The stock-first SD startup image adds the owned image5 initializer, hook walk and {{constructors}} constructors between its already-owned Root104 and Task1. The control retains the image5 initializer and constructors. The natural configured FujiMod route joins every sampled constructor to the same six consumed descriptor words, effective auxiliary flag, queue and creation methods, create payload and result. The same settled MENU/OK route follows {{edges}} matching Task1 edges and {{acks}} new render acknowledgments per role.",
+    "scope": "Exact owned FFBOOT {{ffboot}}, with stock later-image loading and both stock kernels. All {{ranges}} application carrier extents match the staged view at attach and Finish in both aliases, with no intervening CPU, host or model-bus writes. The detached shooting and opened-menu PNGs match the Task1-only control. Modeled SD and NAND are unchanged. The one changed unwritten descriptor tail belongs to USB task 36 and still classifies to flag 4. Task80's separate inherited argument reaches the create payload unchanged at zero in both roles.",
+    "notes": "The hook observer binds the linked Rust entry 0xd98688 rather than the stock entry 0xd9856c. The code watch begins at USB attachment. This configured emulator route does not establish the first-ready instant or physical cache visibility. The Body B handoff remains the reviewed whole-Root image.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T060624Z-whole-root-initializers-stage/result/root-startup-sd.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T060624Z-whole-root-initializers-stage/result/application-carriers.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T060848Z-whole-root-retained-init-menu/result/replay.sh",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T061316Z-whole-root-linked-init-menu/result/replay.sh",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T061454Z-whole-root-initializers-menu-pair/result/replay.sh",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T061454Z-whole-root-initializers-menu-pair/result/verdict.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T061521Z-whole-root-initializers-controls/result/controls.txt"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T060624Z-whole-root-initializers-stage/result/root-startup-sd.json","pointer":["firmware_sha256"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
+      {"name":"ffboot","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T061454Z-whole-root-initializers-menu-pair/result/verdict.json","pointer":["ffboot_sha256"],"expected":"e8092a7176dcbe0554d81946d1859dfd8e2d53153abd9a2134d61c05f97a66fb"},
+      {"name":"constructors","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T061454Z-whole-root-initializers-menu-pair/result/verdict.json","pointer":["matched_constructors"],"expected":13},
+      {"name":"edges","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T061454Z-whole-root-initializers-menu-pair/result/verdict.json","pointer":["compared_task1_edges"],"expected":407},
+      {"name":"acks","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T061454Z-whole-root-initializers-menu-pair/result/verdict.json","pointer":["graphics_acknowledgments"],"expected":18},
+      {"name":"ranges","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T061454Z-whole-root-initializers-menu-pair/result/verdict.json","pointer":["watched_code_ranges"],"expected":17},
+      {"name":"passed","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T061454Z-whole-root-initializers-menu-pair/result/verdict.json","pointer":["passed"],"expected":true}
+    ]
   }
 ]
