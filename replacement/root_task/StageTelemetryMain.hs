@@ -34,7 +34,8 @@ import System.FilePath ((</>))
 
 data ChargerPolicy = StockCharger | RefuseCharger
 data RegistrationService = Retained | OwnedAtRoot | Owned ChargerPolicy Root.LinkedAppCallback
-data StartupTelemetry = WithoutReceipt | WithReceipt
+data HeapScope = StockHeap | OwnedFixedHeap App.LinkedImage
+data StartupTelemetry = WithoutReceipt | WithReceipt HeapScope
 data Initializers = StockInitializers | OwnedInitializers StartupTelemetry App.LinkedImage App.LinkedImage
 data ApplicationScope = StockApplication | OwnedTask1 App.LinkedImage App.LinkedImage Initializers
 data LinkKind = RootTrace | RootMilestones ApplicationScope | Registration RegistrationService
@@ -50,7 +51,8 @@ outputName RootTrace = "root-telemetry-sd"
 outputName (RootMilestones StockApplication) = "root-milestones-sd"
 outputName (RootMilestones (OwnedTask1 _ _ StockInitializers)) = "root-task1-sd"
 outputName (RootMilestones (OwnedTask1 _ _ (OwnedInitializers WithoutReceipt _ _))) = "root-startup-sd"
-outputName (RootMilestones (OwnedTask1 _ _ (OwnedInitializers WithReceipt _ _))) = "root-startup-receipt-sd"
+outputName (RootMilestones (OwnedTask1 _ _ (OwnedInitializers (WithReceipt StockHeap) _ _))) = "root-startup-receipt-sd"
+outputName (RootMilestones (OwnedTask1 _ _ (OwnedInitializers (WithReceipt (OwnedFixedHeap _)) _ _))) = "root-startup-heap-sd"
 outputName (Registration Retained) = "root-registration-sd"
 outputName (Registration OwnedAtRoot) = "root-only-owned-registration-sd"
 outputName (Registration (Owned StockCharger _)) = "owned-root-registration-sd"
@@ -137,7 +139,19 @@ applicationStage (RootMilestones (OwnedTask1 actor pump initializers)) tools scr
     StockInitializers -> pure []
     OwnedInitializers _ init5 constructors -> sequence
       [admitted (App.deriveImage5Initializer source init5), admitted (App.deriveTaskConstructors source constructors)]
-  joined <- admitted (App.compose App.registeredJoins source (ownedActor : ownedPump : additional))
+  heap <- case initializers of
+    OwnedInitializers (WithReceipt (OwnedFixedHeap linked)) _ _ -> do
+      piece <- admitted (App.deriveGeneralHeap source linked)
+      case App.pieceFacts piece of
+        App.GeneralHeapFacts facts -> do
+          let (start, end) = App.heapArena facts
+          H.ensure (start < end && end == Layout.imageBase) "owned heap does not end at the fixed bank"
+          L.writeFile (result </> "heap-arena.json") (encode (object
+            ["start" .= start, "end" .= end, "entries" .= App.heapEntries facts]) <> "\n")
+          pure [piece]
+        _ -> H.failH "owned heap facts missing"
+    _ -> pure []
+  joined <- admitted (App.compose App.registeredJoins source (ownedActor : ownedPump : additional ++ heap))
   let before = App.canonicalTargets source
       pristine = App.compositionTargets joined
       carriers = App.contractCarriers joined
@@ -244,7 +258,7 @@ stage kind tools buildImage bodyPath symbolsPath datPath image4Path = do
       H.ensure (B.take 4 body == B.take 4 (B.drop stockEntry image4))
         "linked Root save mask differs from the stock task frame"
       (receiptMetadata, publications) <- case application of
-        OwnedTask1 _ _ (OwnedInitializers WithReceipt _ _) -> do
+        OwnedTask1 _ _ (OwnedInitializers (WithReceipt _) _ _) -> do
           receipt <- symbol "XM1_STARTUP_RECEIPT"
           let addr = F.symbolAddress receipt
               empty = B.concat (map U.putWord32 (0 : 1 : replicate 14 0))
@@ -338,7 +352,10 @@ main = getArgs >>= \args -> case args of
   "root-milestones" : rest -> stageWith (RootMilestones StockApplication) rest
   "root-task1" : rest -> stageTask1 StockInitializers rest
   "root-startup" : rest -> stageStartup WithoutReceipt rest
-  "root-startup-receipt" : rest -> stageStartup WithReceipt rest
+  "root-startup-receipt" : rest -> stageStartup (WithReceipt StockHeap) rest
+  "root-startup-heap" : bin : symbols : rest -> do
+    heap <- OwnedFixedHeap <$> linked (App.imageLimit App.GeneralHeap) bin symbols
+    stageStartup (WithReceipt heap) rest
   rest -> stageWith RootTrace rest
   where
     linked size image symbols =
@@ -356,4 +373,4 @@ main = getArgs >>= \args -> case args of
       stageWith (Registration (Owned policy app)) rest
     stageWith kind [encoder, rebuild, decoder, builder, body, symbols, dat, image4] =
       stage kind (I.Tools encoder rebuild decoder) builder body symbols dat image4
-    stageWith _ _ = H.failH "usage: stage-root-telemetry [root-milestones | root-task1 ACTOR ACTOR_SYMBOLS PUMP PUMP_SYMBOLS | (root-startup | root-startup-receipt) INIT5 INIT5_SYMBOLS CONSTRUCTORS CONSTRUCTOR_SYMBOLS ACTOR ACTOR_SYMBOLS PUMP PUMP_SYMBOLS | registration | root-owned-registration | (owned-registration | guarded-registration) APP_BIN APP_SYMBOLS] ENCODER REBUILD DECODER BUILD_SD BODY SYMBOLS CANONICAL_DAT CANONICAL_IMAGE4"
+    stageWith _ _ = H.failH "usage: stage-root-telemetry [root-milestones | root-task1 ACTOR ACTOR_SYMBOLS PUMP PUMP_SYMBOLS | (root-startup | root-startup-receipt | root-startup-heap HEAP_BIN HEAP_SYMBOLS) INIT5 INIT5_SYMBOLS CONSTRUCTORS CONSTRUCTOR_SYMBOLS ACTOR ACTOR_SYMBOLS PUMP PUMP_SYMBOLS | registration | root-owned-registration | (owned-registration | guarded-registration) APP_BIN APP_SYMBOLS] ENCODER REBUILD DECODER BUILD_SD BODY SYMBOLS CANONICAL_DAT CANONICAL_IMAGE4"

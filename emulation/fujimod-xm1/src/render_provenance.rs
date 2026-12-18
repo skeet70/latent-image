@@ -5,8 +5,27 @@ use fujimod_emulator::session::Session;
 use fujimod_emulator_cpu::{Register, arm};
 use serde::{Serialize, Serializer};
 
-const SITES: [u64; 6] = [0x6dcc44, 0x6dce5c, 0x6dcf20, 0x117d804, 0x117d760, 0x89cdc4];
+const PUBLIC_FREE: u64 = 0x89cdc4;
+const SITES: [u64; 6] = [0x6dcc44, 0x6dce5c, 0x6dcf20, 0x117d804, 0x117d760, PUBLIC_FREE];
 const EVENT_LIMIT: usize = 65536;
+
+fn known_source(site: u64, first: u32, read_free_tail: impl FnOnce() -> Result<[u8; 16], String>) -> Result<bool, String> {
+    let expected: u32 = match site {
+        0x6dcc44 | 0x6dce5c | 0x6dcf20 => 0xe2505000,
+        0x117d804 | 0x117d760 => 0xe5840004,
+        PUBLIC_FREE => 0xe92d4008,
+        _ => return Err("unknown render provenance source".into()),
+    };
+    if first == expected {
+        return Ok(true);
+    }
+    if site != PUBLIC_FREE || first != 0xe1a01000 {
+        return Ok(false);
+    }
+    let tail = read_free_tail()?;
+    Ok(tail == [0x70, 0x09, 0x0c, 0xe3, 0x89, 0x00, 0x40, 0xe3,
+        0x00, 0x00, 0x90, 0xe5, 0xe1, 0x05, 0x00, 0xea])
+}
 
 #[derive(Clone, Copy, Serialize)]
 pub struct Boundary { instructions: u64, tick: u64 }
@@ -100,15 +119,13 @@ impl Collector {
         let counts = session.board.instruction_counts();
         for core in 0..self.points.len() {
             let Some(site) = self.points[core].points.event() else { continue };
-            let expected: u32 = match site {
-                0x6dcc44 | 0x6dce5c | 0x6dcf20 => 0xe2505000,
-                0x117d804 | 0x117d760 => 0xe5840004,
-                0x89cdc4 => 0xe92d4008,
-                _ => return Err("unknown render provenance source".into()),
-            };
-            let mut bytes = [0; 4];
-            crate::trace::read_identity_bytes(session, core, site as u32, &mut bytes, &self.maps)?;
-            if u32::from_le_bytes(bytes) != expected {
+            let mut first = [0; 4];
+            crate::trace::read_identity_bytes(session, core, site as u32, &mut first, &self.maps)?;
+            if !known_source(site, u32::from_le_bytes(first), || {
+                let mut tail = [0; 16];
+                crate::trace::read_identity_bytes(session, core, site as u32 + 4, &mut tail, &self.maps)?;
+                Ok(tail)
+            })? {
                 self.refused = true;
                 return Err("render provenance source instruction differs".into());
             }
@@ -136,7 +153,7 @@ impl Collector {
                 Kind::Allocate { constructor, allocation_base: Address(base), extent, ordinal: self.ordinals[index] }
             }
             0x117d804 | 0x117d760 if object != 0 => Kind::Bind { object_base: Address(object), allocation_base: Address(base) },
-            0x89cdc4 => Kind::Free { allocation_base: Address(base) },
+            PUBLIC_FREE => Kind::Free { allocation_base: Address(base) },
             _ => return Ok(()),
         };
         if self.events.len() == EVENT_LIMIT || self.sequence == u64::MAX {
@@ -162,6 +179,24 @@ impl Collector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn render_free_requires_the_stock_entry_or_the_complete_owned_bridge() {
+        let accepts = |site, memory: &[u8]| {
+            let first = u32::from_le_bytes(memory[..4].try_into().unwrap());
+            known_source(site, first, || memory.get(4..20).ok_or("short code")?
+                .try_into().map_err(|_| "short code".into()))
+        };
+        let stock = [0x08, 0x40, 0x2d, 0xe9];
+        let mut owned = [0x00, 0x10, 0xa0, 0xe1, 0x70, 0x09, 0x0c, 0xe3, 0x89, 0x00,
+            0x40, 0xe3, 0x00, 0x00, 0x90, 0xe5, 0xe1, 0x05, 0x00, 0xea];
+        assert_eq!(accepts(PUBLIC_FREE, &stock), Ok(true));
+        assert_eq!(accepts(PUBLIC_FREE, &owned), Ok(true));
+        assert_eq!(accepts(0x6dcc44, &owned), Ok(false));
+        assert!(accepts(PUBLIC_FREE, &owned[..4]).is_err());
+        owned[16] ^= 1;
+        assert_eq!(accepts(PUBLIC_FREE, &owned), Ok(false));
+    }
 
     #[test]
     fn overflow_refuses_without_discarding_prior_evidence() {

@@ -51,6 +51,8 @@ struct RawGate {
     ffsys_sha256: Digest,
     card_sha256: Digest,
     detached_png_sha256: Digest,
+    #[serde(default)]
+    observe_application_writes: bool,
     effects: Box<RawValue>,
 }
 
@@ -69,6 +71,16 @@ impl Gate {
         let input: RawGate = serde_json::from_slice(&read(path)?).map_err(|error| format!("native SD application gate: {error}"))?;
         let effects = Spec::parse(input.effects.get().as_bytes())?;
         if input.ffboot_bytes.get() > 32 << 20 { return Err("native FFBOOT exceeds 32 MiB".into()); }
+        if input.observe_application_writes {
+            let mut ranges: Vec<_> = effects.write_watch_ranges().collect();
+            ranges.sort_unstable_by_key(|range| range.start);
+            if role != Role::InstallerComparison
+                || ranges.len() > 4
+                || ranges.iter().any(|range| range.end > input.ffboot_bytes.get() as u64 || range.end - range.start > 64)
+                || ranges.windows(2).any(|pair| pair[0].end > pair[1].start) {
+                return Err("native SD application writes need disjoint bounded loaded-memory ranges".into());
+            }
+        }
         if role == Role::FrozenC1 {
             let protected = std::env::var_os("XM1_PROTECTED_FETCH_WORDS").ok_or("frozen C1 needs its protected fetch words")?;
             if sha256(&read(Path::new(&protected))?) != GUARD_SHA256
@@ -113,7 +125,8 @@ impl Gate {
         }
         if connected(machine)? { return Err("native vector reached with USB already connected".into()); }
         self.effects.arm_trace(machine)?;
-        AppWatch::begin(machine, vector, self.length(), self.role)
+        let writes = self.effects.write_watch_ranges().filter(|_| self.input.observe_application_writes).collect();
+        AppWatch::begin(machine, vector, self.length(), self.role, writes)
     }
 
     pub fn attach(&self, bridge: &mut Ff80, app: &mut AppWatch, output: &Path, before: &mut Value) -> Result<Attachment, String> {
@@ -286,6 +299,8 @@ fn app_sd(rows: &[Transaction]) -> Result<AppSd, String> {
 pub struct AppWatch {
     vector: ModeOneVector,
     memory: Option<Box<MemoryWatch>>,
+    writes: Vec<WatchRange>,
+    at_vector: Vec<Value>,
     suffix_start: u64,
     suffix_bytes: usize,
     before: CardStatus,
@@ -294,13 +309,21 @@ pub struct AppWatch {
     pre_attach_transactions: Option<TransactionBatch>,
 }
 
+fn snapshot_ranges(machine: &Machine, ranges: &[WatchRange]) -> Result<Vec<Value>, String> {
+    ranges.iter().map(|range| {
+        let bytes = machine.read(range.start, (range.end - range.start) as usize)?;
+        Ok(json!({"address":range.start,"bytes":bytes}))
+    }).collect()
+}
+
 impl AppWatch {
-    fn begin(machine: &Machine, vector: ModeOneVector, length: NonZeroUsize, role: Role) -> Result<Self, String> {
+    fn begin(machine: &Machine, vector: ModeOneVector, length: NonZeroUsize, role: Role, writes: Vec<WatchRange>) -> Result<Self, String> {
         let before = card_status(machine)?;
         let media_before = media_state(machine)?;
         let start = length.get();
         let end = start.next_multiple_of(512);
-        let mut ranges = Vec::new();
+        let at_vector = snapshot_ranges(machine, &writes)?;
+        let mut ranges = writes.clone();
         if end != start {
             ranges.push(WatchRange { start:start as u64, end:end as u64, kinds:WatchKinds::ALL });
         }
@@ -311,7 +334,7 @@ impl AppWatch {
             Some(machine.session.board.memory_watch_begin_classified(ranges, 4096, crate::run::memory_maps(&machine.document)?, ViewPolicy::Observe)?)
         };
         machine.session.board.transaction_watch_begin(Self::transaction_ranges(role), 100_000)?;
-        Ok(Self { vector, memory, suffix_start:start as u64, suffix_bytes:end-start, before, media_before, role,
+        Ok(Self { vector, memory, writes, at_vector, suffix_start:start as u64, suffix_bytes:end-start, before, media_before, role,
             pre_attach_transactions:None })
     }
 
@@ -370,6 +393,21 @@ impl AppWatch {
             "nand_mutating_operations":mutating, "transaction_rows_omitted":batch.omitted,
             "suffix":{"start":self.suffix_start, "bytes":self.suffix_bytes,"before_sha256":self.vector.sector_suffix_sha256,
                 "after_sha256":suffix_now,"watch":suffix_watch}});
+        if !self.writes.is_empty() {
+            let mut rows = Vec::new();
+            if let Some(records) = report["suffix"]["watch"]["records"].as_array_mut() {
+                records.retain_mut(|row| {
+                    let in_write_range = row["physical"].as_u64().zip(row["size"].as_u64()).is_some_and(|(start, size)| {
+                        let end = start.saturating_add(size);
+                        self.writes.iter().any(|range| start < range.end && range.start < end)
+                    });
+                    if in_write_range { rows.push(row.take()); }
+                    !in_write_range
+                });
+            }
+            report["application_writes"] = json!({"at_vector":self.at_vector,
+                "at_finish":snapshot_ranges(machine, &self.writes)?,"records":rows});
+        }
         if let Some(c1) = c1 {
             let latch: Vec<_> = batch.transactions.iter().filter(|row| row.operation == "write"
                 && (GREEN_PORT.0..GREEN_PORT.1).contains(&row.address)).collect();
