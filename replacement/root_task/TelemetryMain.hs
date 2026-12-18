@@ -217,6 +217,7 @@ decodeStartupReceipt bytes = do
         | odd seqNumber = NormalInFlight (seqNumber `div` 2 + 1)
         | otherwise = NormalReturned (seqNumber `div` 2)
   unless (seqNumber <= 128 && (seqNumber == 0 || ui >= ControllerReturned)
+    && (seqNumber <= 2 || ui == FirstNormalPumped)
     && (ui /= FirstNormalPumped || seqNumber >= 2)) (Left WrongRecord)
   future (ui >= AvReturned) [9]
   future (seqNumber >= 1) [11]
