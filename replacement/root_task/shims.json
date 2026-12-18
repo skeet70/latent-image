@@ -71,7 +71,7 @@
             "root_submit_later",
             "xm1_app_register_callback"
           ],
-          "contract": "replacement/root_task/root-task.ld",
+          "contract": "replacement/root_task/root-services.ld",
           "requirement": "28 `root_*` retained externs (checked init, cleanup, config query/write, resource/worker creation, descriptor/table install, platform/runtime init, periodic callback, later submission). stock kernel, resource and configuration services. the RTOS platform and owned configuration own those services",
           "retained_targets": []
         }
@@ -97,7 +97,7 @@
           "symbols": [
             "xm1_app_register_callback"
           ],
-          "contract": "replacement/root_task/root-task.ld",
+          "contract": "replacement/root_task/root-services.ld",
           "requirement": "`xm1_app_register_callback` retained service. the stock callback registry. the owned application registration owns it"
         }
       ],

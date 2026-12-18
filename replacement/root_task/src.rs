@@ -2,6 +2,9 @@
 
 use core::panic::PanicInfo;
 
+#[cfg(xm1_root_telemetry)]
+mod telemetry;
+
 #[repr(transparent)]
 struct ResourceId(u32);
 #[repr(u32)]
@@ -54,39 +57,60 @@ enum CleanupTarget {
 #[repr(transparent)]
 pub struct CleanupStatus(i32);
 
-extern "C" {
-    fn root_platform_init();
-    fn root_runtime_init();
-    fn root_mark(marker: PhaseMarker);
-    fn root_install_table(table: DataAddress);
-    fn root_create_resource(id: ResourceId, mode: ResourceMode) -> RetainedStatus;
-    fn root_create_workers();
-    fn root_init_676054();
-    fn root_init_662e48();
-    fn root_init_665224();
-    fn root_init_649070();
-    fn root_init_6490dc(option: InitOption);
-    fn root_checked_init_a() -> InitStatus;
-    fn root_checked_init_b() -> InitStatus;
-    fn root_init_69f204();
-    fn root_init_656788();
-    fn root_init_7262cc();
-    fn root_install_descriptor(descriptor: DataAddress);
-    fn root_init_6a5634();
-    fn root_config_write(key: ConfigKey, value: ConfigValue, option: ConfigOption);
-    fn root_mode() -> RootMode;
-    fn root_config_query(key: ConfigKey) -> ConfigValue;
-    fn root_init_6a564c();
-    fn root_init_6a5c08();
-    fn root_init_6568ec();
-    fn root_submit_later();
-    fn xm1_app_register_callback(
+macro_rules! retained_services {
+    ($( $site:literal => fn $name:ident($($arg:ident: $ty:ty),* $(,)?) $(-> $result:ty)?; )*) => {
+        extern "C" {
+            $(
+                #[cfg_attr(xm1_root_telemetry, link_name = concat!("__wrap_", stringify!($name)))]
+                fn $name($($arg: $ty),*) $(-> $result)?;
+            )*
+        }
+
+        #[cfg(xm1_root_telemetry)]
+        core::arch::global_asm!(
+            include_str!("telemetry-entry.S"),
+            $(concat!("traced_service ", stringify!($name), ", ", stringify!($site)),)*
+            options(raw),
+        );
+    };
+}
+
+retained_services! {
+    1 => fn root_platform_init();
+    2 => fn root_runtime_init();
+    3 => fn root_mark(marker: PhaseMarker);
+    4 => fn root_install_table(table: DataAddress);
+    5 => fn root_create_resource(id: ResourceId, mode: ResourceMode) -> RetainedStatus;
+    6 => fn root_create_workers();
+    7 => fn root_init_676054();
+    8 => fn root_init_662e48();
+    9 => fn root_init_665224();
+    10 => fn root_init_649070();
+    11 => fn root_init_6490dc(option: InitOption);
+    12 => fn root_checked_init_a() -> InitStatus;
+    13 => fn root_checked_init_b() -> InitStatus;
+    14 => fn root_init_69f204();
+    15 => fn root_init_656788();
+    16 => fn root_init_7262cc();
+    17 => fn root_install_descriptor(descriptor: DataAddress);
+    18 => fn root_init_6a5634();
+    19 => fn root_config_write(key: ConfigKey, value: ConfigValue, option: ConfigOption);
+    20 => fn root_mode() -> RootMode;
+    21 => fn root_config_query(key: ConfigKey) -> ConfigValue;
+    22 => fn root_init_6a564c();
+    23 => fn root_init_6a5c08();
+    24 => fn root_init_6568ec();
+    25 => fn root_submit_later();
+    26 => fn xm1_app_register_callback(
         period: PeriodTicks,
         mode: CallbackMode,
         callback: CallbackHandler,
         token: TokenOutput,
     ) -> RetainedStatus;
-    fn root_cleanup(target: CleanupTarget) -> CleanupStatus;
+    27 => fn root_cleanup(target: CleanupTarget) -> CleanupStatus;
+}
+
+extern "C" {
     fn root_periodic_callback();
     static root_periodic_context: u8;
 }

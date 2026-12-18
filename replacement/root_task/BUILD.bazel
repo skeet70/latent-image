@@ -14,7 +14,63 @@ xm1_rust_elf(
     rust_staticlib = ":root-task-rust",
     entry = "xm1_root_task",
     link_script = "root-task.ld",
+    link_includes = ["root-services.ld"],
     extra_ldflags = ["-Wl,--gc-sections"],
+)
+
+xm1_rust_staticlib(
+    name = "root-telemetry-rust",
+    testonly = True,
+    src = "src.rs",
+    data = ["telemetry.rs", "telemetry-entry.S"],
+    rlib_deps = {"xm1_trace": "//replacement/trace:arm"},
+    rustc_flags = ["--cfg", "xm1_root_telemetry"],
+)
+
+xm1_rust_elf(
+    name = "root-telemetry-image",
+    testonly = True,
+    rust_staticlib = ":root-telemetry-rust",
+    entry = "xm1_root_telemetry",
+    link_script = "telemetry.ld",
+    link_includes = ["root-services.ld", "//replacement/fixed_image:fixed-memory.ld"],
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
+)
+
+haskell_binary(
+    name = "stage-root-telemetry",
+    testonly = True,
+    srcs = ["StageTelemetryMain.hs"],
+    main_file = "StageTelemetryMain.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        "//emulation:case-sha256",
+        "//emulation:image4-staging-lib",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:directory",
+        "//host:filepath",
+        "//host:first-stage",
+        "//host:host-support",
+        "//host:update-container",
+        "//replacement/fixed_image:contract",
+    ],
+)
+
+haskell_binary(
+    name = "root-telemetry-check",
+    testonly = True,
+    srcs = ["TelemetryMain.hs"],
+    main_file = "TelemetryMain.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:host-support",
+        "//replacement/trace:trace-lib",
+    ],
 )
 
 haskell_library(

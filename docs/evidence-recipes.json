@@ -12513,5 +12513,38 @@
       {"name":"native_pair_passed","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T040226Z-root-only-stock-loader-native-sd/result/verdict.json","pointer":["passed"],"expected":true},
       {"name":"no_media_mutation","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T040226Z-root-only-stock-loader-native-sd/result/verdict.json","pointer":["no_nand_or_sd_mutation"],"expected":true}
     ]
+  },
+  {
+    "id": "E-XM1-ROOT-ONLY-TRACE-NATIVE-150",
+    "claim": "In continuous native mode-1 FujiMod boot, owned Root104 records {{entries}} retained entries, {{returns}} returns and {{resources}} resource calls in XMTR. No drop, wrap, or unmasked record is admitted. Each returned r0 word agrees with the independent retained continuation sample. The terminal cleanup has no return and the next independently sampled scheduler task is {{scheduler_task}}. The same detached shooting frame as the stock control is observed, with no modeled SD or NAND mutation.",
+    "scope": "Canonical X-M1 {{firmware_sha256}} NAND on the existing programmed fixture and exact emulator-only FFBOOT {{ffboot}}. The first writer masks interrupts for {{mask_instructions}} core instructions and {{mask_ticks}} board ticks. The fixed-image check bounds {{owned_stack}} bytes of owned stack, excluding retained call demand. One emulated enumeration precedes an exact {{trace_bytes}}-byte bridge memory capture; its decoder accepts the path and refuses {{refusals}} malformed controls.",
+    "notes": "A void retained service has no semantic return value even though the trace preserves r0. Bridge memory readback is not a vendor USB read. Scope excludes silicon, retained error chains and physical charger, lens and interrupt stack clearance. No change to Body B admission or the phase-zero image.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T042450Z-root-telemetry-stage-proof/result/abi.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T042450Z-root-telemetry-stage-proof/result/root-telemetry-sd.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T041914Z-root-telemetry-native/result/vector.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T041914Z-root-telemetry-native/result/application.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T041914Z-root-telemetry-native/result/transport.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T041914Z-root-telemetry-native/result/replay.sh",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T042334Z-root-telemetry-native-verify/result/calls.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T042334Z-root-telemetry-native-verify/result/refusals.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T042334Z-root-telemetry-native-verify/result/verdict.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T042334Z-root-telemetry-native-verify/result/check-receipt.sh"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T042334Z-root-telemetry-native-verify/result/verdict.json","pointer":["firmware_sha256"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
+      {"name":"ffboot","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T042334Z-root-telemetry-native-verify/result/verdict.json","pointer":["ffboot_sha256"],"expected":"7cc082442e8ddd1abb15833502874f64e854fa8e1aef184e0d3821223aabd5a2"},
+      {"name":"entries","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T042334Z-root-telemetry-native-verify/result/verdict.json","pointer":["root_calls"],"expected":120},
+      {"name":"returns","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T042334Z-root-telemetry-native-verify/result/verdict.json","pointer":["root_returns"],"expected":119},
+      {"name":"resources","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T042334Z-root-telemetry-native-verify/result/verdict.json","pointer":["resource_calls"],"expected":97},
+      {"name":"scheduler_task","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T042334Z-root-telemetry-native-verify/result/verdict.json","pointer":["cleanup","scheduler_task"],"expected":95},
+      {"name":"mask_instructions","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T042334Z-root-telemetry-native-verify/result/verdict.json","pointer":["cold_mask_instructions"],"expected":5772},
+      {"name":"mask_ticks","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T042334Z-root-telemetry-native-verify/result/verdict.json","pointer":["cold_mask_board_ticks"],"expected":241},
+      {"name":"owned_stack","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T042450Z-root-telemetry-stage-proof/result/abi.json","pointer":["entries","xm1_root_telemetry","owned_stack_bytes"],"expected":376},
+      {"name":"trace_bytes","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T042450Z-root-telemetry-stage-proof/result/root-telemetry-sd.json","pointer":["trace_bytes"],"expected":28416},
+      {"name":"refusals","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T042334Z-root-telemetry-native-verify/result/verdict.json","pointer":["expected_refusals"],"expected":6},
+      {"name":"passed","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T042334Z-root-telemetry-native-verify/result/verdict.json","pointer":["passed"],"expected":true}
+    ]
   }
 ]
