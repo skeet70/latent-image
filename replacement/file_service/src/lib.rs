@@ -8,6 +8,9 @@ mod cold_receipt;
 #[cfg(file_service_journal_read_probe)]
 #[allow(unsafe_code)]
 mod journal_probe;
+#[cfg(file_service_journal_write_probe)]
+#[allow(unsafe_code)]
+mod journal_writer;
 pub mod completion;
 pub mod counts;
 pub mod handles;

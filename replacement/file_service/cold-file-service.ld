@@ -24,6 +24,10 @@ SECTIONS {
     KEEP(*(.bss.XM1_JOURNAL_PROBE_PAGES))
     KEEP(*(.bss.XM1_JOURNAL_PROBE_RECEIPT))
   } > OWNED_FIXED
+  .bss.journal_writer 0xaed000 (NOLOAD) : {
+    KEEP(*(.bss.XM1_JOURNAL_WRITER_PAGE))
+    KEEP(*(.bss.XM1_JOURNAL_WRITER_RECEIPT))
+  } > OWNED_FIXED
   .data : { *(.data .data.*) } > OWNED_FIXED
   .bss (NOLOAD) : { *(.bss .bss.*) *(COMMON) } > OWNED_FIXED
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.ARM.attributes) *(.note*) *(.comment*) }
@@ -33,4 +37,7 @@ ASSERT(SIZEOF(.bss.file_receipt) == 0 || SIZEOF(.bss.file_receipt) == 96, "cold 
 ASSERT(SIZEOF(.bss.journal_probe) == 0 ||
        (SIZEOF(.bss.journal_probe) == 8208 && __fixed_body_end <= ADDR(.bss.journal_probe)),
        "cold file service journal probe storage changed")
+ASSERT(SIZEOF(.bss.journal_writer) == 0 ||
+       (SIZEOF(.bss.journal_probe) == 0 && SIZEOF(.bss.journal_writer) == 4120 && __fixed_body_end <= ADDR(.bss.journal_writer)),
+       "cold file service journal writer storage changed")
 ASSERT(__fixed_body_end <= ORIGIN(OWNED_FIXED) + LENGTH(OWNED_FIXED), "cold file service leaves the bank")

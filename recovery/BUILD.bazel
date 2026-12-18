@@ -212,7 +212,8 @@ haskell_library(
 # The only command that writes a device is `write`, which a person runs with the card in a host reader.
 haskell_binary(
     name = "prepare-sd-boot-card",
-    srcs = ["PrepareSdBootCard.hs"],
+    srcs = ["PlaybackJournal.hs", "PrepareSdBootCard.hs"],
+    main_file = "PrepareSdBootCard.hs",
     ghcopts = [
         "-Wall",
         "-Werror",
@@ -229,6 +230,7 @@ haskell_binary(
         "//host:filepath",
         "//host:host-support",
         "//host:process",
+        "//replacement/fixed_image:contract",
     ],
 )
 

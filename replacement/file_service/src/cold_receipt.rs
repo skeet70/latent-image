@@ -164,5 +164,34 @@ pub(crate) fn closed(tag: Tag, index: FileIndex, status: u32) {
     row.publish(Phase::Closed);
 }
 
+#[cfg(file_service_journal_write_probe)]
+pub(crate) struct CompletedPlayback {
+    pub(crate) build: u32,
+    pub(crate) preview: u32,
+    pub(crate) image: u32,
+}
+
+#[cfg(file_service_journal_write_probe)]
+pub(crate) fn second_playback_close(tag: u32) -> bool {
+    let state = ledger();
+    state.count.load(Acquire) == 2 && state.active.load(Relaxed) == 2
+        && state.tag.load(Relaxed) == tag && state.rows[1].at(Phase::Returned)
+        && state.rows[0].at(Phase::Closed) && state.fault.load(Acquire) == 0
+}
+
+#[cfg(file_service_journal_write_probe)]
+pub(crate) fn completed_playback(tag: Tag) -> Option<CompletedPlayback> {
+    let state = ledger();
+    let [preview, image] = &state.rows;
+    if !image.at(Phase::Closed) || !preview.at(Phase::Closed) || state.count.load(Acquire) != 2
+        || state.active.load(Relaxed) != 0 || state.tag.load(Relaxed) != tag.word()
+        || state.fault.load(Acquire) != 0
+        || preview.path_low.load(Relaxed) != image.path_low.load(Relaxed)
+        || preview.path_high.load(Relaxed) != image.path_high.load(Relaxed) {
+        return None;
+    }
+    Some(CompletedPlayback { build: state.build.load(Relaxed), preview: preview.returned.load(Relaxed), image: image.returned.load(Relaxed) })
+}
+
 pub(crate) fn redirected() { ledger().refuse(Refusal::Redirect); }
 pub(crate) fn mutation() { ledger().refuse(Refusal::Mutation); }

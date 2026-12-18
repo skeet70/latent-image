@@ -26,9 +26,9 @@ data Boundary = Boundary { boundaryOperation :: FileOperation, boundaryCall :: W
 data ReceiptPlacement = ReceiptPlacement { receiptBase :: Word32, receiptLength :: Word32 }
 
 data JournalProbePlacement = JournalProbePlacement
-  { journalProbeBase :: Word32, journalProbeBytes :: Word32, journalProbeReceipt :: Word32 }
+  { journalProbeBase :: Word32, journalProbeBytes :: Word32, journalProbeReceipt :: Word32, journalCut :: FileServiceCut }
 
-data FileServiceCut = WholeFileService | ReadWorkersOnly | JournalReadProbe
+data FileServiceCut = WholeFileService | ReadWorkersOnly | JournalReadProbe | JournalWriteProbe
   deriving (Eq)
 
 data ColdFileService = ColdFileService
@@ -42,10 +42,11 @@ data ColdFileService = ColdFileService
 
 selectFileServiceCut :: FileServiceCut -> ColdFileService -> Either String ColdFileService
 selectFileServiceCut cut service
-  | (cut == JournalReadProbe) /= maybe False (const True) (coldJournalProbe service) =
+  | (if cut `elem` [JournalReadProbe, JournalWriteProbe] then Just cut else Nothing) /= (journalCut <$> coldJournalProbe service) =
       Left "the journal probe must use its own cold cut"
 selectFileServiceCut WholeFileService service = Right service
 selectFileServiceCut JournalReadProbe service = Right service
+selectFileServiceCut JournalWriteProbe service = Right service
 selectFileServiceCut ReadWorkersOnly service = do
   case coldFileReceipt service of
     Nothing -> Left "the read-worker cut requires its file receipt"
@@ -75,7 +76,7 @@ bindColdFileService input = do
       low = E.sectionAddress
       end section = toInteger (low section) + toInteger (E.sectionSize section)
       within start finish section = low section >= start && end section <= toInteger finish
-      (probeStorage, allocated) = partition ((== ".bss.journal_probe") . E.sectionName)
+      (probeStorage, allocated) = partition ((`elem` [".bss.journal_probe", ".bss.journal_writer"]) . E.sectionName)
         (sortOn low [s | s <- E.elfSections elf, E.sectionAllocated s, E.sectionSize s > 0])
       (storage, sections) = partition ((== ".bss.file_receipt") . E.sectionName) allocated
       bytes section = B.take (fromIntegral (E.sectionSize section)) (B.drop (fromIntegral (E.sectionOffset section)) input)
@@ -126,13 +127,16 @@ bindColdFileService input = do
   probe <- case probeStorage of
     [] -> pure Nothing
     [section] -> do
-      pages <- unique "XM1_JOURNAL_PROBE_PAGES"
-      probeReceipt <- unique "XM1_JOURNAL_PROBE_RECEIPT"
-      unless (finish <= pages && pages == 0xaed000 && probeReceipt == pages + 8192
-        && low section == pages && E.sectionSize section == 8208
+      let (cut, pagesName, receiptName, receiptOffset, extent) = case E.sectionName section of
+            ".bss.journal_writer" -> (JournalWriteProbe, "XM1_JOURNAL_WRITER_PAGE", "XM1_JOURNAL_WRITER_RECEIPT", 4100, 4120)
+            _ -> (JournalReadProbe, "XM1_JOURNAL_PROBE_PAGES", "XM1_JOURNAL_PROBE_RECEIPT", 8192, 8208)
+      pages <- unique pagesName
+      probeReceipt <- unique receiptName
+      unless (finish <= pages && pages == 0xaed000 && probeReceipt == pages + receiptOffset
+        && low section == pages && E.sectionSize section == extent
         && E.sectionType section == 8 && E.sectionWritable section && not (E.sectionExecutable section))
         (Left "cold journal probe differs from its reserved writable extent")
-      pure (Just (JournalProbePlacement pages 8208 probeReceipt))
+      pure (Just (JournalProbePlacement pages extent probeReceipt cut))
     _ -> Left "cold journal probe extent is not unique"
   relocations <- E.relocationRecords elf
   boundaries <- forM [(Open, "file_service_fs_open", 0x701634),
