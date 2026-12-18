@@ -37,6 +37,22 @@ xm1_rust_elf(
     extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
 )
 
+xm1_rust_staticlib(
+    name = "root-registration-probe-rust",
+    testonly = True,
+    src = "registration_probe.rs",
+)
+
+xm1_rust_elf(
+    name = "root-registration-probe",
+    testonly = True,
+    rust_staticlib = ":root-registration-probe-rust",
+    entry = "xm1_record_root_registration",
+    link_script = "registration-probe.ld",
+    link_includes = ["root-services.ld", "//replacement/fixed_image:fixed-memory.ld"],
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
+)
+
 haskell_binary(
     name = "stage-root-telemetry",
     testonly = True,

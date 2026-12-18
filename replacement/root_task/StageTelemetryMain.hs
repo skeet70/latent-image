@@ -20,8 +20,23 @@ import System.Environment (getArgs, getEnv)
 import System.Exit (ExitCode (ExitSuccess))
 import System.FilePath ((</>))
 
-rootEntry :: Word32
-rootEntry = 0x69d160
+data LinkKind = RootTrace | Registration
+
+entryName, recordName, outputName :: LinkKind -> String
+entryName RootTrace = "xm1_root_telemetry"
+entryName Registration = "xm1_record_root_registration"
+recordName RootTrace = "XM1_TRACE"
+recordName Registration = "XM1_ROOT_REGISTRATION"
+outputName RootTrace = "root-telemetry-sd"
+outputName Registration = "root-registration-sd"
+
+hookSite, hookWord, stockWord :: LinkKind -> Word32
+hookSite RootTrace = 0x69d160
+hookSite Registration = 0x69d298
+hookWord RootTrace = 0xea000000
+hookWord Registration = 0xeb000000
+stockWord RootTrace = 0xe92d4830
+stockWord Registration = 0xeb022061
 
 sha :: B.ByteString -> String
 sha = SHA.sha256Hex . SHA.sha256
@@ -34,11 +49,12 @@ run tool arguments = do
   (stopped, status, _, errors) <- H.runBounded 120000000 1048576 tool arguments B.empty
   H.ensure (not stopped && status == ExitSuccess) (show errors)
 
-rootPublication :: Word32 -> Word32 -> Either String R.Publication
-rootPublication entry old =
-  let delta = toInteger entry - toInteger rootEntry - 8
+rootPublication :: LinkKind -> Word32 -> Either String R.Publication
+rootPublication kind entry =
+  let site = hookSite kind
+      delta = toInteger entry - toInteger site - 8
   in if delta `mod` 4 == 0 && delta >= 0 && delta < 0x2000000
-    then R.publication rootEntry old (0xea000000 .|. fromInteger (delta `div` 4))
+    then R.publication site (stockWord kind) (hookWord kind .|. fromInteger (delta `div` 4))
     else Left "Root telemetry bank entry is not an A32 branch target"
 
 verifyChanges :: B.ByteString -> B.ByteString -> [(Word32, B.ByteString, B.ByteString)] -> IO ()
@@ -56,8 +72,8 @@ verifyChanges stock boot changes = do
         && spanAt start len stock == before && spanAt start len boot == after) "FFBOOT change differs from its admitted extent"
       pure (start + len)
 
-stage :: I.Tools -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
-stage tools buildImage bodyPath symbolsPath datPath image4Path = do
+stage :: LinkKind -> I.Tools -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stage kind tools buildImage bodyPath symbolsPath datPath image4Path = do
   work <- getEnv "XM1_RUN_WORK" >>= canonicalizePath
   result <- getEnv "XM1_RUN_RESULT" >>= canonicalizePath
   scratch <- I.validateScratchDirectory work
@@ -70,17 +86,29 @@ stage tools buildImage bodyPath symbolsPath datPath image4Path = do
   symbols <- H.readRegular 0x400000 symbolsPath >>= checked . F.parseSymbols
   let symbol name = checked (F.lookupSymbol symbols name)
       address name = F.symbolAddress <$> symbol name
-  entry <- address "xm1_root_telemetry"
+  entry <- address (entryName kind)
   first <- address "__fixed_body_start"
   end <- address "__fixed_body_end"
   bssFirst <- address "__fixed_bss_start"
   bssEnd <- address "__fixed_bss_end"
-  trace <- symbol "XM1_TRACE"
-  let traceBytes = F.symbolSize trace
-  H.ensure (entry == first && F.symbolAddress trace == bssFirst && traceBytes == 0x6f00
-    && bssFirst `mod` 32 == 0 && bssEnd == bssFirst + traceBytes) "linked trace storage leaves its zero extent"
-  let stockRoot = U.word32At image4 (fromIntegral (rootEntry - 0x61c400))
-  hook <- checked (rootPublication entry stockRoot)
+  record <- symbol (recordName kind)
+  let recordAddress = F.symbolAddress record
+      recordBytes = F.symbolSize record
+  H.ensure (entry == first && recordAddress `mod` 32 == 0) "linked probe entry or record alignment differs"
+  (initial, metadata) <- case kind of
+    RootTrace -> do
+      H.ensure (recordAddress == bssFirst && recordBytes == 0x6f00 && bssEnd == bssFirst + recordBytes) "linked trace storage leaves its zero extent"
+      let bytes = B.replicate (fromIntegral recordBytes) 0
+      pure (bytes, ["root_entry" .= hookSite kind, "initial_trace_sha256" .= sha bytes,
+        "trace_address" .= recordAddress, "trace_bytes" .= recordBytes])
+    Registration -> do
+      let bytes = B.concat (map U.putWord32 [0,1,hookSite kind,0,0,0,0,0])
+      H.ensure (recordBytes == 32 && recordAddress >= first && toInteger recordAddress + 32 == toInteger end
+        && bssFirst == end && bssEnd == end && B.drop (fromIntegral (recordAddress - first)) body == bytes)
+        "linked registration record is not the admitted Empty record"
+      pure (bytes, ["call_site" .= hookSite kind, "initial_record_sha256" .= sha bytes,
+        "record_address" .= recordAddress, "record_bytes" .= recordBytes])
+  hook <- checked (rootPublication kind entry)
   let rows = hook : R.reservationPublications
       build = R.crc32 (body <> B.concat [U.putWord32 new | R.Publication _ _ _ new <- rows])
   patched <- checked (R.applyPublications R.Image4 (R.LoadAddress 0x61c400) rows image4)
@@ -90,7 +118,7 @@ stage tools buildImage bodyPath symbolsPath datPath image4Path = do
   candidate <- checked (R.stageRecord bank (U.parsedParts parsed) >>= U.rebuildContainer parsed)
   let input = work </> "candidate.DAT"
       stockDir = work </> "stock"
-      output = work </> "root-telemetry-sd"
+      output = work </> outputName kind
   B.writeFile input candidate
   run buildImage [decoder, "build", sourcePath, stockDir]
   run buildImage [decoder, "build", sourcePath, "--candidate", input, output]
@@ -101,17 +129,19 @@ stage tools buildImage bodyPath symbolsPath datPath image4Path = do
     && sha ffsys == "c393cd3cabdedb7680a92855539d4a9bc9b7ec18dcb09b9b73ec4e6ad5c6c19e") "stock envelope changed"
   verifyChanges stock boot ((Layout.imageBase, B.replicate (B.length bank) 0, bank) :
     [(at, U.putWord32 old, U.putWord32 new) | R.Publication _ at old new <- rows])
-  let zeroTrace = B.take (fromIntegral traceBytes) (B.drop (fromIntegral bssFirst) boot)
-  H.ensure (B.length zeroTrace == fromIntegral traceBytes && B.all (== 0) zeroTrace) "FFBOOT does not carry fresh zero trace storage"
-  L.writeFile (result </> "root-telemetry-sd.json") (encode (object
-    [ "card_use" .= ("emulator-only" :: String), "firmware_sha256" .= sha dat, "ffboot_sha256" .= sha boot, "ffsys_sha256" .= sha ffsys
-    , "body_sha256" .= sha body, "entry" .= entry, "root_entry" .= rootEntry, "build_id" .= build
-    , "bank_base" .= Layout.imageBase, "bank_bytes" .= B.length bank, "initial_trace_sha256" .= sha zeroTrace
-    , "trace_address" .= bssFirst, "trace_bytes" .= traceBytes, "publication_words" .= length rows
-    ]) <> "\n")
+  H.ensure (B.take (fromIntegral recordBytes) (B.drop (fromIntegral recordAddress) boot) == initial)
+    "FFBOOT does not carry the initial telemetry record"
+  L.writeFile (result </> outputName kind ++ ".json") (encode (object
+    ([ "card_use" .= ("emulator-only" :: String), "firmware_sha256" .= sha dat, "ffboot_sha256" .= sha boot, "ffsys_sha256" .= sha ffsys
+     , "body_sha256" .= sha body, "entry" .= entry, "build_id" .= build
+     , "bank_base" .= Layout.imageBase, "bank_bytes" .= B.length bank, "publication_words" .= length rows
+     ] ++ metadata)) <> "\n")
 
 main :: IO ()
 main = getArgs >>= \args -> case args of
-  [encoder, rebuild, decoder, builder, body, symbols, dat, image4] ->
-    stage (I.Tools encoder rebuild decoder) builder body symbols dat image4
-  _ -> H.failH "usage: stage-root-telemetry ENCODER REBUILD DECODER BUILD_SD BODY SYMBOLS CANONICAL_DAT CANONICAL_IMAGE4"
+  "registration" : rest -> stageWith Registration rest
+  rest -> stageWith RootTrace rest
+  where
+    stageWith kind [encoder, rebuild, decoder, builder, body, symbols, dat, image4] =
+      stage kind (I.Tools encoder rebuild decoder) builder body symbols dat image4
+    stageWith _ _ = H.failH "usage: stage-root-telemetry [registration] ENCODER REBUILD DECODER BUILD_SD BODY SYMBOLS CANONICAL_DAT CANONICAL_IMAGE4"

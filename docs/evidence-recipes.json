@@ -12546,5 +12546,45 @@
       {"name":"refusals","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T042334Z-root-telemetry-native-verify/result/verdict.json","pointer":["expected_refusals"],"expected":6},
       {"name":"passed","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T042334Z-root-telemetry-native-verify/result/verdict.json","pointer":["passed"],"expected":true}
     ]
+  },
+  {
+    "id": "E-XM1-ROOT-REGISTRATION-SD-150",
+    "claim": "The stock-first Root104 registration probe matches the unmodified stock call result in native FujiMod: retained status {{status}} and immediate token {{token}}. The probe records entry and return at core-0 tick {{entry_tick}} and {{return_tick}}, restores the original caller stack, and reaches unchanged detached shooting. Its exact header and 32-byte result match across one vendor pass with {{vendor_windows}} reads and unchanged modeled SD and NAND.",
+    "scope": "Official X-M1 1.50 NAND {{firmware_sha256}}, exact synthetic FFBOOT {{ffboot}}, stock records, kernels, Root caller and callback service. The fixed image contains only a one-call observer with a {{owned_stack}}-byte owned stack bound and the existing bank reservation. A second bridge observes all {{owned_writes}} core-0 record stores, with no header writes, Intent before retained entry and Returned before the first observed modeled charger entry. The isolated controls preserve a create-refused result of {{create_failure}} with token {{create_token}}, a start-refused result of {{start_failure}} with token {{start_token}}, and an intent-only stop with no reported return. The two-window plan separately passes offline rehearsal.",
+    "notes": "A token alone does not prove cyclic start or callback delivery. A stopped or refused registration is not retried. The isolated control supplies retained call results; it is not a natural startup failure observation. No silicon timing, charger or lens clearance, retained stack closure, SD-writer admission or new approval for Body B.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T043138Z-root-registration-stock-native/result/verdict.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T043533Z-stage-root-registration/result/abi.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T043533Z-stage-root-registration/result/root-registration-sd.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T043925Z-root-registration-probe-native/result/verdict.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T043925Z-root-registration-probe-native/result/card.log",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T043925Z-root-registration-probe-native/result/replay.sh",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T044305Z-root-registration-transport-rehearsal/result/two-window-plan.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T044305Z-root-registration-transport-rehearsal/result/transport.log",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T044410Z-root-registration-native-controls/result/verdict.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T044410Z-root-registration-native-controls/result/replay.sh",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T044923Z-root-registration-write-watch/result/verdict.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T044923Z-root-registration-write-watch/result/application.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T044923Z-root-registration-write-watch/result/replay.sh"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T043925Z-root-registration-probe-native/result/verdict.json","pointer":["firmware_sha256"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
+      {"name":"ffboot","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T043925Z-root-registration-probe-native/result/verdict.json","pointer":["ffboot_sha256"],"expected":"816a737d911e20377a00e41a4d6b83fe6ba82f55bf5e212407b3f0875a736693"},
+      {"name":"status","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T043925Z-root-registration-probe-native/result/verdict.json","pointer":["registration","raw_status"],"expected":0},
+      {"name":"token","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T043925Z-root-registration-probe-native/result/verdict.json","pointer":["registration","raw_token"],"expected":30001},
+      {"name":"entry_tick","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T043925Z-root-registration-probe-native/result/verdict.json","pointer":["registration","entered_tick"],"expected":0},
+      {"name":"return_tick","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T043925Z-root-registration-probe-native/result/verdict.json","pointer":["registration","returned_tick"],"expected":0},
+      {"name":"vendor_windows","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T043925Z-root-registration-probe-native/result/verdict.json","pointer":["usb_windows"],"expected":11},
+      {"name":"pre_charge","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T044923Z-root-registration-write-watch/result/verdict.json","pointer":["registration_before_first_modeled_charge"],"expected":true},
+      {"name":"owned_writes","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T044923Z-root-registration-write-watch/result/verdict.json","pointer":["owned_record_writes"],"expected":6},
+      {"name":"owned_stack","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T043533Z-stage-root-registration/result/abi.json","pointer":["entries","xm1_record_root_registration","owned_stack_bytes"],"expected":24},
+      {"name":"create_failure","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T044410Z-root-registration-native-controls/result/verdict.json","pointer":["create_refused","raw_status"],"expected":-41},
+      {"name":"create_token","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T044410Z-root-registration-native-controls/result/verdict.json","pointer":["create_refused","raw_token"],"expected":-1},
+      {"name":"start_failure","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T044410Z-root-registration-native-controls/result/verdict.json","pointer":["start_refused","raw_status"],"expected":-5},
+      {"name":"start_token","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T044410Z-root-registration-native-controls/result/verdict.json","pointer":["start_refused","raw_token"],"expected":30001},
+      {"name":"intent","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T044410Z-root-registration-native-controls/result/verdict.json","pointer":["retained_in_flight","state"],"expected":"intent"},
+      {"name":"passed","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T043925Z-root-registration-probe-native/result/verdict.json","pointer":["passed"],"expected":true}
+    ]
   }
 ]

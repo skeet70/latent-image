@@ -5,6 +5,7 @@ import Control.Monad (unless)
 import Data.Aeson (FromJSON(..), Value, eitherDecodeStrict', encode, object, withObject, (.:), (.=))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy.Char8 as L
+import Data.Int (Int32)
 import Data.Word (Word16, Word32)
 import qualified FujiAF.Host as H
 import qualified Replacement.Trace.Layout as T
@@ -86,8 +87,37 @@ callValue call = case call of
     value (Entry (RootSite site) (TargetPc target) (ContinuationPc resume)) result = object
       ["site" .= site, "target" .= target, "continuation" .= resume, "returned_r0" .= result]
 
+data Registration
+  = EmptyRegistration
+  | RegistrationIntent Word32
+  | RegistrationReturned Int32 Int32 Word32 Word32
+
+decodeRegistration :: B.ByteString -> Either Refusal Registration
+decodeRegistration bytes = do
+  unless (B.length bytes == 32) (Left WrongExtent)
+  let w n = T.word32At bytes (n * 4)
+  unless (w 1 == 1 && w 2 == 0x69d298 && w 7 == 0) (Left WrongHeader)
+  case w 0 of
+    0 | all ((== 0) . w) [3 .. 6] -> Right EmptyRegistration
+    1 -> Right (RegistrationIntent (w 5))
+    2 -> Right (RegistrationReturned (fromIntegral (w 3)) (fromIntegral (w 4)) (w 5) (w 6))
+    _ -> Left WrongRecord
+
+registrationValue :: Registration -> Value
+registrationValue capture = object ("call_site" .= (0x69d298 :: Word32) : case capture of
+  EmptyRegistration -> ["state" .= ("empty" :: String)]
+  RegistrationIntent entered -> ["state" .= ("intent" :: String), "entered_tick" .= entered, clock]
+  RegistrationReturned status token entered returned ->
+    ["state" .= ("returned" :: String), "raw_status" .= status, "raw_token" .= token,
+     "entered_tick" .= entered, "returned_tick" .= returned, clock])
+  where clock = "clock" .= ("core0-kernel-tick" :: String)
+
 main :: IO ()
 main = getArgs >>= \args -> case args of
+  ["registration", capture] -> do
+    bytes <- H.readRegular 32 capture
+    result <- either (H.failH . show) pure (decodeRegistration bytes)
+    L.putStrLn (encode (registrationValue result))
   [manifest, capture] -> do
     link <- H.readRegular 65536 manifest >>= either H.failH pure . eitherDecodeStrict'
     bytes <- H.readRegular (fromIntegral T.traceBytes) capture
@@ -95,4 +125,4 @@ main = getArgs >>= \args -> case args of
     L.putStrLn (encode (case result of
       NotInitialized -> object ["initialized" .= False]
       Initialized events -> object ["initialized" .= True, "calls" .= map callValue events]))
-  _ -> H.failH "usage: root-telemetry-check STAGED_JSON TRACE_BIN"
+  _ -> H.failH "usage: root-telemetry-check (STAGED_JSON TRACE_BIN | registration RECORD_BIN)"
