@@ -17,7 +17,16 @@ import qualified FujiAF.UpdateContainer as U
 import qualified Replacement.FixedImage.ChargerRefusal as Charger
 import qualified Replacement.FixedImage.Layout as Layout
 import qualified Replacement.FixedImage.Record as R
+import qualified Replacement.Record5Staging as Record5
 import qualified Replacement.RootTask.Artifact as Root
+import qualified Replacement.StartupArtifact.Adapters as App
+import qualified Replacement.StartupArtifact.Application as App
+import qualified Replacement.StartupArtifact.Compose as App
+import qualified Replacement.StartupArtifact.Contract as App
+import qualified Replacement.StartupArtifact.Joins as App
+import qualified Replacement.StartupArtifact.Stage as App
+import qualified Replacement.StartupArtifact.Targets as App
+import qualified Replacement.StartupArtifact.Types as App
 import System.Directory (canonicalizePath)
 import System.Environment (getArgs, getEnv)
 import System.Exit (ExitCode (ExitSuccess))
@@ -25,17 +34,19 @@ import System.FilePath ((</>))
 
 data ChargerPolicy = StockCharger | RefuseCharger
 data RegistrationService = Retained | OwnedAtRoot | Owned ChargerPolicy Root.LinkedAppCallback
-data LinkKind = RootTrace | RootMilestones | Registration RegistrationService
+data ApplicationScope = StockApplication | OwnedTask1 App.LinkedImage App.LinkedImage
+data LinkKind = RootTrace | RootMilestones ApplicationScope | Registration RegistrationService
 
 entryName, recordName, outputName :: LinkKind -> String
 entryName RootTrace = "xm1_root_telemetry"
-entryName RootMilestones = "xm1_root_task"
+entryName (RootMilestones _) = "xm1_root_task"
 entryName (Registration _) = "xm1_record_root_registration"
 recordName RootTrace = "XM1_TRACE"
-recordName RootMilestones = "XM1_ROOT_MILESTONES"
+recordName (RootMilestones _) = "XM1_ROOT_MILESTONES"
 recordName (Registration _) = "XM1_ROOT_REGISTRATION"
 outputName RootTrace = "root-telemetry-sd"
-outputName RootMilestones = "root-milestones-sd"
+outputName (RootMilestones StockApplication) = "root-milestones-sd"
+outputName (RootMilestones (OwnedTask1 _ _)) = "root-task1-sd"
 outputName (Registration Retained) = "root-registration-sd"
 outputName (Registration OwnedAtRoot) = "root-only-owned-registration-sd"
 outputName (Registration (Owned StockCharger _)) = "owned-root-registration-sd"
@@ -43,17 +54,17 @@ outputName (Registration (Owned RefuseCharger _)) = "guarded-root-registration-s
 
 hookSite, hookWord, stockWord :: LinkKind -> Word32
 hookSite RootTrace = 0x69d160
-hookSite RootMilestones = hookSite RootTrace
+hookSite (RootMilestones _) = hookSite RootTrace
 hookSite (Registration _) = 0x69d298
 hookWord RootTrace = 0xea000000
-hookWord RootMilestones = hookWord RootTrace
+hookWord (RootMilestones _) = hookWord RootTrace
 hookWord (Registration _) = 0xeb000000
 stockWord RootTrace = 0xe92d4830
-stockWord RootMilestones = stockWord RootTrace
+stockWord (RootMilestones _) = stockWord RootTrace
 stockWord (Registration _) = 0xeb022061
 
 chargerPolicy :: LinkKind -> ChargerPolicy
-chargerPolicy RootMilestones = RefuseCharger
+chargerPolicy (RootMilestones _) = RefuseCharger
 chargerPolicy (Registration OwnedAtRoot) = RefuseCharger
 chargerPolicy (Registration (Owned policy _)) = policy
 chargerPolicy _ = StockCharger
@@ -63,6 +74,34 @@ sha = SHA.sha256Hex . SHA.sha256
 
 checked :: Either String a -> IO a
 checked = either H.failH pure
+
+applicationStage :: LinkKind -> I.Tools -> I.ScratchDirectory -> FilePath -> B.ByteString -> FilePath
+  -> IO (B.ByteString, [(Word32, B.ByteString, B.ByteString)])
+applicationStage (RootMilestones (OwnedTask1 actor pump)) tools scratch sourcePath _ result = do
+  source <- App.loadCanonical tools scratch sourcePath
+  ownedActor <- admitted (App.deriveTask1Actor source actor)
+  ownedPump <- admitted (App.deriveApplicationPump source pump)
+  joined <- admitted (App.compose App.registeredJoins source [ownedActor, ownedPump])
+  let before = App.canonicalTargets source
+      after = App.compositionTargets joined
+      carriers = App.contractCarriers joined
+      slice bytes start size = B.take size (B.drop (fromIntegral (start - App.targetBase App.Image5)) bytes)
+      image = (`App.targetOf` App.Image5)
+  H.ensure (and [lo == hi || target == App.Image5
+    | ((target,lo),(_,hi)) <- zip (App.targetList before) (App.targetList after)])
+    "Task1 composition modified a target other than image5"
+  deltas <- mapM (\(_, App.Span target (App.Guest start) (App.Guest end)) -> do
+    H.ensure (target == App.Image5) "Task1 carrier leaves image5"
+    let bytes = fromIntegral (end - start)
+    pure (start, slice (image before) start bytes, slice (image after) start bytes)) carriers
+  plain <- admitted (App.plainImage (U.parsedParts (App.canonicalParsed source)))
+  sites <- admitted (App.applicationSiteMap (App.compositionPieces joined))
+  contract <- admitted (App.application sites carriers (App.RoleImages before plain) (App.RoleImages after plain))
+  staged <- Record5.stageRecord5 tools scratch (App.canonicalDat source) (image before) (image after)
+  L.writeFile (result </> "task1-application.json") (encode (App.applicationValue contract) <> "\n")
+  pure (Record5.stagedRecord5Dat staged, deltas)
+  where admitted = either (H.failH . show) pure
+applicationStage _ _ _ _ dat _ = pure (dat, [])
 
 admitApp :: FilePath -> FilePath -> IO Root.LinkedAppCallback
 admitApp bin symbols = do
@@ -127,7 +166,7 @@ stage kind tools buildImage bodyPath symbolsPath datPath image4Path = do
       let bytes = B.replicate (fromIntegral recordBytes) 0
       pure (bytes, ["root_entry" .= hookSite kind, "initial_trace_sha256" .= sha bytes,
         "trace_address" .= recordAddress, "trace_bytes" .= recordBytes])
-    RootMilestones -> do
+    RootMilestones _ -> do
       let bytes = B.concat (map U.putWord32 (0 : 1 : replicate 14 0))
       callback <- symbol "xm1_root_callback_witness"
       let pc = F.symbolAddress callback
@@ -169,17 +208,18 @@ stage kind tools buildImage bodyPath symbolsPath datPath image4Path = do
           , Root.appCallbackPatches app
           , ["app_callback_sha256" .= sha (Root.appCallbackBytes app)] )
         _ -> (image4, [], [])
+  (base, task1Changes) <- applicationStage kind tools scratch sourcePath dat result
   charger <- case chargerPolicy kind of
     RefuseCharger -> checked Charger.publications
     StockCharger -> pure []
   let rows = hook : R.reservationPublications ++ charger
       newWords publications = B.concat [U.putWord32 new | R.Publication _ _ _ new <- publications]
-      build = R.crc32 (B.concat (body : newWords rows : map snd appPatches))
+      build = R.crc32 (B.concat (body : newWords rows : map snd appPatches ++ [new | (_,_,new) <- task1Changes]))
       appChanges = [(at, B.take (B.length new) (B.drop (fromIntegral (at - 0x61c400)) image4), new)
                    | (at, new) <- appPatches]
   patched <- checked (R.applyPublications R.Image4 (R.LoadAddress 0x61c400) rows appImage)
   bank <- checked (R.makeRecord (R.BuildId build) (R.BodyBounds first end) (R.Bss bssFirst bssEnd) body)
-  staged <- I.candidateDat <$> I.runImage4Staging tools scratch dat dat patched
+  staged <- I.candidateDat <$> I.runImage4Staging tools scratch dat base patched
   parsed <- checked (U.parseContainer staged)
   candidate <- checked (R.stageRecord bank (U.parsedParts parsed) >>= U.rebuildContainer parsed)
   let input = work </> "candidate.DAT"
@@ -194,7 +234,7 @@ stage kind tools buildImage bodyPath symbolsPath datPath image4Path = do
   H.ensure (sha stock == "ebf77d9e0117237ff5406a26373103d0c41072c7a53816099e069b9b53de31f7"
     && sha ffsys == "c393cd3cabdedb7680a92855539d4a9bc9b7ec18dcb09b9b73ec4e6ad5c6c19e") "stock envelope changed"
   verifyChanges stock boot ((Layout.imageBase, B.replicate (B.length bank) 0, bank) :
-    [(at, U.putWord32 old, U.putWord32 new) | R.Publication _ at old new <- rows] ++ appChanges)
+    [(at, U.putWord32 old, U.putWord32 new) | R.Publication _ at old new <- rows] ++ appChanges ++ task1Changes)
   H.ensure (B.take (fromIntegral recordBytes) (B.drop (fromIntegral recordAddress) boot) == initial)
     "FFBOOT does not carry the initial telemetry record"
   chargerMetadata <- case chargerPolicy kind of
@@ -217,7 +257,12 @@ main = getArgs >>= \args -> case args of
   "owned-registration" : appBin : appSymbols : rest -> stageOwned StockCharger appBin appSymbols rest
   "registration" : rest -> stageWith (Registration Retained) rest
   "root-owned-registration" : rest -> stageWith (Registration OwnedAtRoot) rest
-  "root-milestones" : rest -> stageWith RootMilestones rest
+  "root-milestones" : rest -> stageWith (RootMilestones StockApplication) rest
+  "root-task1" : actor : actorSymbols : pump : pumpSymbols : rest -> do
+    let linked size image symbols =
+          App.LinkedImage <$> (App.ImageBytes <$> H.readRegular size image) <*> (App.SymbolBytes <$> H.readRegular 0x10000 symbols)
+    application <- OwnedTask1 <$> linked 0x30000 actor actorSymbols <*> linked 0x10000 pump pumpSymbols
+    stageWith (RootMilestones application) rest
   rest -> stageWith RootTrace rest
   where
     stageOwned policy bin symbols rest = do
@@ -225,4 +270,4 @@ main = getArgs >>= \args -> case args of
       stageWith (Registration (Owned policy app)) rest
     stageWith kind [encoder, rebuild, decoder, builder, body, symbols, dat, image4] =
       stage kind (I.Tools encoder rebuild decoder) builder body symbols dat image4
-    stageWith _ _ = H.failH "usage: stage-root-telemetry [root-milestones | registration | root-owned-registration | (owned-registration | guarded-registration) APP_BIN APP_SYMBOLS] ENCODER REBUILD DECODER BUILD_SD BODY SYMBOLS CANONICAL_DAT CANONICAL_IMAGE4"
+    stageWith _ _ = H.failH "usage: stage-root-telemetry [root-milestones | root-task1 ACTOR ACTOR_SYMBOLS PUMP PUMP_SYMBOLS | registration | root-owned-registration | (owned-registration | guarded-registration) APP_BIN APP_SYMBOLS] ENCODER REBUILD DECODER BUILD_SD BODY SYMBOLS CANONICAL_DAT CANONICAL_IMAGE4"

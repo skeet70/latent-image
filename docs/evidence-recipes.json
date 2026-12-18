@@ -12712,5 +12712,31 @@
       {"name":"callback_returns","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T054123Z-whole-root-paired-effects/result/verdict.json","pointer":["complete_root_callback_returns"],"expected":173},
       {"name":"passed","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T053907Z-frame-preserving-whole-root-native/result/verdict.json","pointer":["passed"],"expected":true}
     ]
+  },
+  {
+    "id": "E-XM1-WHOLE-ROOT-TASK1-NATIVE-SD-150",
+    "claim": "On the guarded whole-Root SD lineage, the owned Task1 startup and event loop plus its owned pump match the retained Task1 on the configured native SD shooting-to-MENU route. Initialization matches, {{edges}} observed Task1 edges agree by semantic label, the normal queue receive remains blocked over a {{settle}}-instruction sample, and the MENU/OK press and release each pass through the expected queue, pump and return. Each image receives {{acks}} new graphics acknowledgments and renders the same shooting menu.",
+    "scope": "FujiMod cold SD ROM, exact owned FFBOOT {{ffboot}} and the guarded whole-Root comparison parent cd48708b. The stager admits only the three application code carriers plus the existing Root and charger changes and the child identity. The linked actor enters at SP 0xa4ce00 and calls its pump at {{pump_sp}}, 16 bytes above the retained actor's call. Both views of all three executable carriers match the staged bytes at attachment and Finish, with no intervening writes. Both roles enumerate once. No modeled SD or NAND changes.",
+    "notes": "The child does not own executable loading, the retained constructors, the queue implementation, the renderer or USB. The sampled steady wait follows startup and is not an observation of the first-ready instant. Code writes are watched only from attach to Finish. This run is emulator-only and does not change the whole-Root Body B candidate or the C1 gate.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T055110Z-whole-root-task1-stage/result/root-task1-sd.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T055110Z-whole-root-task1-stage/result/task1-application.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T055823Z-whole-root-owned-ui-menu/result/replay.sh",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T055823Z-whole-root-owned-ui-menu/result/watch-end.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T055823Z-whole-root-owned-ui-menu/result/opened-menu.png",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T060242Z-whole-root-task1-menu-pair/result/replay.sh",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T060242Z-whole-root-task1-menu-pair/result/controls.txt",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T060242Z-whole-root-task1-menu-pair/result/verdict.json"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T055110Z-whole-root-task1-stage/result/root-task1-sd.json","pointer":["firmware_sha256"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
+      {"name":"ffboot","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T060242Z-whole-root-task1-menu-pair/result/verdict.json","pointer":["ffboot_sha256"],"expected":"152e03b8b8f63be9bc2dcb7f815b9a763f8dc7c6c5e12fd549741bbec865208e"},
+      {"name":"edges","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T060242Z-whole-root-task1-menu-pair/result/verdict.json","pointer":["compared_task1_edges"],"expected":407},
+      {"name":"settle","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T060242Z-whole-root-task1-menu-pair/result/verdict.json","pointer":["steady_wait_instructions"],"expected":1000000},
+      {"name":"acks","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T060242Z-whole-root-task1-menu-pair/result/verdict.json","pointer":["matched_acknowledgments"],"expected":18},
+      {"name":"pump_sp","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T060242Z-whole-root-task1-menu-pair/result/verdict.json","pointer":["pump_sp"],"expected":"0xa4cde0"},
+      {"name":"passed","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T060242Z-whole-root-task1-menu-pair/result/verdict.json","pointer":["passed"],"expected":true}
+    ]
   }
 ]
