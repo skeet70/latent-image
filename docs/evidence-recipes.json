@@ -12945,6 +12945,32 @@
     ]
   },
   {
+    "id": "E-XM1-OWNED-CALIBRATION-RETAINED-NAND-150",
+    "claim": "The resident Rust calibration slice and scratch owner runs from cold SD with the stock indexed NAND reader still linked. The same-pass receipt records all six retained profile block reads, each between an owned semaphore-38 acquire and release. The nine earlier Task60 boundary results match the retained-driver parent with ticks removed.",
+    "scope": "FujiMod on FFBOOT {{ffboot}}. One ordinary USB session reads {{bytes}} bytes in {{windows}} windows, decodes {{records}} returned boundaries with IDs 3 and 7, and confirms startup and Task1 readiness. The staging profile excludes owned indexed transactions and the link retains the stock reader at 0x6a8ff0. Modeled SD and NAND remain unchanged. The separately reviewed Body B transaction image is byte-unchanged.",
+    "notes": "The ordinary route did not select the factory template. This result proves neither the selected-template branch on silicon nor physical NAND drain. The new variant keeps retained reads rather than choosing the model's synchronous-copy rule.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T162933Z-retained-calibration-sd-stage/result/root-startup-task60-sd.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T162933Z-retained-calibration-sd-stage/result/loading-tests.log",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T162933Z-retained-calibration-sd-stage/result/frozen-body-packet.txt",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T163012Z-retained-calibration-vendor-usb/result/receipt.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T163012Z-retained-calibration-vendor-usb/result/application-receipt.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T163012Z-retained-calibration-vendor-usb/result/verdict.json"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T162933Z-retained-calibration-sd-stage/result/root-startup-task60-sd.json","pointer":["firmware_sha256"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
+      {"name":"ffboot","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T163012Z-retained-calibration-vendor-usb/result/verdict.json","pointer":["ffboot_sha256"],"expected":"f01c276821c2134f93b885a03c28440498f4fe942ca4609ed432c369b63e324f"},
+      {"name":"calibration","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T162933Z-retained-calibration-sd-stage/result/root-startup-task60-sd.json","pointer":["calibration_backend"],"expected":true},
+      {"name":"owned_indexed","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T162933Z-retained-calibration-sd-stage/result/root-startup-task60-sd.json","pointer":["indexed_backend"],"expected":false},
+      {"name":"passed","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T163012Z-retained-calibration-vendor-usb/result/verdict.json","pointer":["passed"],"expected":true},
+      {"name":"bytes","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T163012Z-retained-calibration-vendor-usb/result/verdict.json","pointer":["bytes"],"expected":1724},
+      {"name":"windows","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T163012Z-retained-calibration-vendor-usb/result/verdict.json","pointer":["windows"],"expected":11},
+      {"name":"records","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T163012Z-retained-calibration-vendor-usb/result/verdict.json","pointer":["records"],"expected":27},
+      {"name":"template_selected","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T163012Z-retained-calibration-vendor-usb/result/receipt.json","pointer":["template","selected"],"expected":false}
+    ]
+  },
+  {
     "id": "E-XM1-OWNED-NATIVE-SD-STOCK-PLAY-150",
     "claim": "The exact native SD Rust startup reaches ordinary PLAY with the retained JPEG path. The model completes the preview and full decode, producing {{preview_bytes}} and {{full_bytes}} bytes that match the archived stock outputs byte for byte. The final display PNG also matches stock.",
     "scope": "FujiMod on emulator-only FFBOOT {{ffboot}}. The verified 3,515,192-byte card JPEG supplies the full job; the preview binds its copied codestream and preserved tail separately. PLAY issues {{target_reads}} observed reads into the actual file allocation. Both independent inspections match all {{sectors}} sectors, including the primary MBR and allocation slack. The source card image is unchanged.",

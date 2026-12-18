@@ -9,13 +9,15 @@ use crate::{
     native::NativeDestination,
     nand::{
         dma_native::{DrainContract, KernelLeafContract, NandReadPorts},
-        dma_read::{AdmissionError, BlockClassifier, BlockCount, ByteCount, Deadline, DmaReadOwner, Failure,
-            IndexedBlock, PrimaryError, ReadOutcome, ReadPlan, ReadReport},
+        dma_read::{AdmissionError, BlockClassifier, DmaReadOwner, IndexedBlock, ReadOutcome, ReadPlan},
     },
-    Retention,
 };
+#[cfg(any(loading_resident_indexed, loading_resident_calibration))]
+use crate::{nand::dma_read::{BlockCount, ByteCount, Deadline, Failure, PrimaryError, ReadReport}, Retention};
 #[cfg(loading_resident_calibration)]
-use crate::{nand::dma_read::{CleanupError, Instant, LowerStatus}, resident_calibration::{CACHE_BASE, TEMPLATE_BYTES, TEMPLATE_START, Target}};
+use crate::{nand::dma_read::{CleanupError, Instant, LowerStatus}, resident_calibration::Target};
+#[cfg(all(loading_resident_indexed, loading_resident_calibration))]
+use crate::resident_calibration::{CACHE_BASE, TEMPLATE_BYTES, TEMPLATE_START};
 
 const INVALID_SELECTION: i32 = -30;
 const BLOCK_SHIFT: u32 = BLOCK_BYTES.trailing_zeros();
@@ -147,11 +149,11 @@ impl IndexedReads {
         let _ = request;
         IndexedCommand {
             transaction,
-            #[cfg(loading_resident_indexed)]
+            #[cfg(any(loading_resident_indexed, loading_resident_calibration))]
             reads: self,
-            #[cfg(loading_resident_indexed)]
+            #[cfg(any(loading_resident_indexed, loading_resident_calibration))]
             deadline: request.deadline,
-            #[cfg(loading_resident_indexed)]
+            #[cfg(any(loading_resident_indexed, loading_resident_calibration))]
             failure: None,
         }
     }
@@ -159,15 +161,15 @@ impl IndexedReads {
 
 pub(super) struct IndexedCommand<'a> {
     pub(super) transaction: Transaction<'a>,
-    #[cfg(loading_resident_indexed)]
+    #[cfg(any(loading_resident_indexed, loading_resident_calibration))]
     reads: &'a mut IndexedReads,
-    #[cfg(loading_resident_indexed)]
+    #[cfg(any(loading_resident_indexed, loading_resident_calibration))]
     deadline: Deadline,
-    #[cfg(loading_resident_indexed)]
+    #[cfg(any(loading_resident_indexed, loading_resident_calibration))]
     failure: Option<StorageFailure>,
 }
 
-#[cfg(loading_resident_indexed)]
+#[cfg(any(loading_resident_indexed, loading_resident_calibration))]
 pub(super) struct StorageFailure { failure: Failure, report: ReadReport, retention: Retention }
 
 #[cfg(loading_resident_calibration)]
@@ -187,9 +189,9 @@ impl StorageFailure {
 
 impl IndexedCommand<'_> {
     pub(super) fn failure(self) -> Option<ProducerCompletion> {
-        #[cfg(loading_resident_indexed)]
+        #[cfg(any(loading_resident_indexed, loading_resident_calibration))]
         { self.failure.map(|f| ProducerCompletion::Failed { failure: f.failure, report: f.report, retention: f.retention }) }
-        #[cfg(not(loading_resident_indexed))]
+        #[cfg(not(any(loading_resident_indexed, loading_resident_calibration)))]
         { None }
     }
 
@@ -234,6 +236,16 @@ impl IndexedCommand<'_> {
                 IndexedOperation::FixedBlock => self.transaction.observe(Boundary::FixedBlock, [block, count.0, destination.0],
                     || xm1_loading_read_indexed(block, count, destination, set) as u32) as i32,
                 IndexedOperation::SectionTwo | IndexedOperation::SectionThree => xm1_loading_read_resource(block, count, destination, None, set),
+                #[cfg(loading_resident_calibration)]
+                IndexedOperation::Template(target) => {
+                    let address = Destination(target.address());
+                    let raw = self.transaction.observe(Boundary::TemplateBlocks, [block, count.0, address.0],
+                        || xm1_loading_read_indexed(block, count, address, set) as u32) as i32;
+                    if let Some(status) = LowerStatus::new(raw) {
+                        self.remember(StorageFailure::new(PrimaryError::Lower(status), Retention::Unproved));
+                    }
+                    raw
+                }
                 _ => xm1_loading_read_indexed(block, count, destination, set),
             }
         }

@@ -462,7 +462,7 @@ stageResidentTask60 (App.LinkedImage (App.ImageBytes body) (App.SymbolBytes name
       indexed = not (isLeft (F.lookupSymbol symbols "XM1_RESIDENT_INDEXED_PROFILE"))
       calibration = not (isLeft (F.lookupSymbol symbols "XM1_RESIDENT_CALIBRATION_PROFILE"))
   H.ensure (receiptAddress >= bssStart && receiptAddress `mod` 32 == 0 && receiptEnd > receiptAddress
-    && receiptEnd <= bssEnd && (not calibration || indexed)
+    && receiptEnd <= bssEnd
     && receiptBytes == (if calibration then 1312 else if indexed then 544 else 384)
     && receiptUncached == receiptAddress + 0x40000000)
     "Task60 transaction receipt leaves the aligned zero extent"

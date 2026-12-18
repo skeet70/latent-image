@@ -53,16 +53,17 @@ xm1_rust_rlib(
         out = "arm-resident" + suffix + "/libxm1_executable_loading.rlib",
         data = _CORE + ["src/native.rs", "src/resident.rs", "src/resident_selection.rs",
                         "src/resident_transactions.rs", "src/calibration_slice.rs"] +
-               (["src/resident_calibration.rs"] if suffix == "-calibration" else []),
+               (["src/resident_calibration.rs"] if suffix.startswith("-calibration") else []),
         rlib_deps = {
             "calibration_liveview": "//replacement/calibration_liveview:libcalibration_liveview",
             "xm1_application_nand": "//replacement/application_nand:arm",
         },
-        rustc_flags = ["--cfg", "loading_resident"] + (["--cfg", "loading_resident_indexed"] if suffix else []) +
-                      (["--cfg", "loading_resident_calibration"] if suffix == "-calibration" else []),
+        rustc_flags = ["--cfg", "loading_resident"] +
+                      (["--cfg", "loading_resident_indexed"] if suffix in ["-indexed", "-calibration"] else []) +
+                      (["--cfg", "loading_resident_calibration"] if suffix.startswith("-calibration") else []),
         testonly = True,
     )
-    for suffix in ["", "-indexed", "-calibration"]
+    for suffix in ["", "-indexed", "-calibration", "-calibration-retained"]
 ]
 
 _KERNEL_RLIB = "//replacement/kernel:arm"
@@ -106,6 +107,7 @@ _OWNERS = {
     "resident": (":arm-resident", ["//replacement/application_nand:arm", "//replacement/calibration_liveview:libcalibration_liveview"]),
     "resident-indexed": (":arm-resident-indexed", ["//replacement/application_nand:arm", "//replacement/calibration_liveview:libcalibration_liveview"]),
     "resident-calibration": (":arm-resident-calibration", ["//replacement/application_nand:arm", "//replacement/calibration_liveview:libcalibration_liveview"]),
+    "resident-calibration-retained": (":arm-resident-calibration-retained", ["//replacement/application_nand:arm", "//replacement/calibration_liveview:libcalibration_liveview"]),
     "root": (":arm-root", ["//replacement/power_lifecycle:services-arm-fixed-bank"] + _POWER_SERVICES_SEARCH),
     "root-startup": (":arm-root-startup", ["//replacement/power_lifecycle:services-arm-fixed-bank"] + _POWER_SERVICES_SEARCH),
 }
@@ -131,6 +133,7 @@ _OWNERS = {
         ("resident", "resident", None),
         ("resident", "resident-indexed", None),
         ("resident", "resident-calibration", None),
+        ("resident", "resident-calibration-retained", None),
     ]
 ]
 
@@ -189,7 +192,7 @@ genrule(
         },
         testonly = True,
     )
-    for suffix in ["", "-controls", "-indexed", "-calibration"]
+    for suffix in ["", "-controls", "-indexed", "-calibration", "-calibration-retained"]
 ]
 
 [
@@ -202,7 +205,7 @@ genrule(
         extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
         testonly = True,
     )
-    for suffix in ["", "-controls", "-indexed", "-calibration"]
+    for suffix in ["", "-controls", "-indexed", "-calibration", "-calibration-retained"]
 ]
 
 haskell_library(

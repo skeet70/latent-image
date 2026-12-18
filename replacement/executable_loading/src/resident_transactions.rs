@@ -15,7 +15,7 @@ use crate::{
     Retention,
 };
 
-#[cfg(not(loading_resident_indexed))]
+#[cfg(not(any(loading_resident_indexed, loading_resident_calibration)))]
 const CAPACITY: usize = 11;
 #[cfg(all(loading_resident_indexed, not(loading_resident_calibration)))]
 const CAPACITY: usize = 16;
