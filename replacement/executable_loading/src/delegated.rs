@@ -71,17 +71,26 @@ pub(super) fn execute_native(kind: CommandKind, argument: u32) -> i32 {
 #[cfg(target_arch = "arm")]
 mod native {
     use super::{DelegatedPorts, Release};
+    #[cfg(loading_resident)]
+    use crate::resident_selection::{
+        auxiliary as xm1_loading_auxiliary, overlay as xm1_loading_region, region as xm1_loading_selected,
+        section, ResourceSection,
+    };
 
     extern "C" {
         fn xm1_loading_action1() -> i32;
-        fn xm1_loading_action2() -> i32;
-        fn xm1_loading_section3() -> i32;
-        fn xm1_loading_selected(index: u32) -> i32;
-        fn xm1_loading_region(index: u32) -> i32;
         fn xm1_loading_initialize_storage() -> i32;
         fn xm1_loading_register_completion(kind: i32, release: unsafe extern "C" fn(i32)) -> i32;
         fn xm1_loading_release_task(maintenance_needed: i32);
         fn xm1_loading_sleep() -> i32;
+    }
+
+    #[cfg(not(loading_resident))]
+    extern "C" {
+        fn xm1_loading_action2() -> i32;
+        fn xm1_loading_section3() -> i32;
+        fn xm1_loading_selected(index: u32) -> i32;
+        fn xm1_loading_region(index: u32) -> i32;
         fn xm1_loading_auxiliary(selection: u32) -> i32;
     }
 
@@ -89,8 +98,14 @@ mod native {
 
     impl DelegatedPorts for Retained {
         fn action1(&mut self) -> i32 { unsafe { xm1_loading_action1() } }
+        #[cfg(not(loading_resident))]
         fn action2(&mut self) -> i32 { unsafe { xm1_loading_action2() } }
+        #[cfg(loading_resident)]
+        fn action2(&mut self) -> i32 { unsafe { section(ResourceSection::Two) } }
+        #[cfg(not(loading_resident))]
         fn section3(&mut self) -> i32 { unsafe { xm1_loading_section3() } }
+        #[cfg(loading_resident)]
+        fn section3(&mut self) -> i32 { unsafe { section(ResourceSection::Three) } }
         fn selected_region(&mut self, index: u32) -> i32 { unsafe { xm1_loading_selected(index) } }
         fn overlay(&mut self, index: u32) -> i32 { unsafe { xm1_loading_region(index) } }
         fn copy_extended_storage(&mut self) -> i32 { unsafe { xm1_loading_initialize_storage() } }

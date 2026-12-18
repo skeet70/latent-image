@@ -1223,6 +1223,14 @@ Scope: FujiMod on exact FFBOOT fc675426546cc3e3483d3b2b8e58c5a730e2627010a21bc5f
 
 <!-- /evidence-record E-XM1-OWNED-RESIDENT-TASK60-NATIVE-SD-150 -->
 
+<!-- evidence-record E-XM1-OWNED-RESIDENT-TASK60-SELECTION-150 -->
+
+E-XM1-OWNED-RESIDENT-TASK60-SELECTION-150: The resident Rust Task60 owns the resource section pair, region/font, overlay and auxiliary profile policy above unchanged retained read transactions. The exact cold pair agrees on all 5 Task60 read tuples, including the progress and selector words, and the observed cache stores and eight successful latches. The owned Task60 does not enter the five stock policy helpers.
+
+Scope: FujiMod on exact FFBOOT 048b09bea783fa95be252f35158ee5337129cfbb72ea839f4954da8b0b392f09 over the frozen Task60 image. Both roles reach the same 4 shooting and MENU frames and acknowledgments with unchanged modeled SD and NAND. 20 linked resident controls exercise cache hit/miss, distinct selectors, refusal, ordered section reads and a held missing descriptor. All 17 ordinary linked loading regressions pass separately.
+
+<!-- /evidence-record E-XM1-OWNED-RESIDENT-TASK60-SELECTION-150 -->
+
 ### Task60 loading owner in the Root bank
 
 [Startup workflow](startup.md#typed-lower-read-and-task60-owner).

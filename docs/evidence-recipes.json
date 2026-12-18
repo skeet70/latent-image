@@ -12836,6 +12836,32 @@
     ]
   },
   {
+    "id": "E-XM1-OWNED-RESIDENT-TASK60-SELECTION-150",
+    "claim": "The resident Rust Task60 owns the resource section pair, region/font, overlay and auxiliary profile policy above unchanged retained read transactions. The exact cold pair agrees on all {{reads}} Task60 read tuples, including the progress and selector words, and the observed cache stores and eight successful latches. The owned Task60 does not enter the five stock policy helpers.",
+    "scope": "FujiMod on exact FFBOOT {{ffboot}} over the frozen Task60 image. Both roles reach the same {{frames}} shooting and MENU frames and acknowledgments with unchanged modeled SD and NAND. {{controls}} linked resident controls exercise cache hit/miss, distinct selectors, refusal, ordered section reads and a held missing descriptor. All {{regressions}} ordinary linked loading regressions pass separately.",
+    "notes": "The ARM controls supply transaction results and descriptor data. On a returned font error the attempted tag is written as in stock; the auxiliary tag changes only after a zero read result. The missing descriptor holds busy with no read or success latch. Other callers of the stock helpers stay retained, and no typed reuse policy or physical NAND completion law changes. The released Body B image is not replaced.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T093012Z-resident-task60-selection-reviewed-stage/result/root-startup-task60-sd.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T093012Z-resident-task60-selection-reviewed-stage/result/controls.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T093012Z-resident-task60-selection-reviewed-stage/result/retained.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T092429Z-resident-selection-retained-cold/result/transactions.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T093101Z-resident-selection-reviewed-cold/result/transactions.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T093242Z-resident-selection-reviewed-admission/result/owned-calls.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T093242Z-resident-selection-reviewed-admission/result/owned-cache-writes.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T093242Z-resident-selection-reviewed-admission/result/verdict.json"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T093242Z-resident-selection-reviewed-admission/result/verdict.json","pointer":["firmware_sha256"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
+      {"name":"ffboot","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T093242Z-resident-selection-reviewed-admission/result/verdict.json","pointer":["ffboot_sha256"],"expected":"048b09bea783fa95be252f35158ee5337129cfbb72ea839f4954da8b0b392f09"},
+      {"name":"reads","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T093242Z-resident-selection-reviewed-admission/result/verdict.json","pointer":["retained_reads"],"expected":5},
+      {"name":"frames","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T093242Z-resident-selection-reviewed-admission/result/verdict.json","pointer":["frames"],"expected":4},
+      {"name":"controls","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T093242Z-resident-selection-reviewed-admission/result/verdict.json","pointer":["resident_controls"],"expected":20},
+      {"name":"regressions","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T093242Z-resident-selection-reviewed-admission/result/verdict.json","pointer":["nand_regressions"],"expected":17},
+      {"name":"passed","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T093242Z-resident-selection-reviewed-admission/result/verdict.json","pointer":["passed"],"expected":true}
+    ]
+  },
+  {
     "id": "E-XM1-OWNED-RESIDENT-PRODUCERS-NATIVE-SD-150",
     "claim": "Rust owns the image5 and plain producers on the guarded native SD heap image. Both return zero to the retained Task60. Image5 requests the same BSS fill and reaches the same IRQ-set ready word, callback and first initializer entry without a storage read or decoder call inside the producer. The plain route offers {{progress}} ordered extents and a separate final offer. The first hook runs between extents six and seven; the last observed hook follows the producer return.",
     "scope": "FujiMod on exact FFBOOT {{ffboot}} with the same FFSYS and the already qualified owned heap parent. Both roles complete {{heap_calls}} matching allocator operations, show four byte-identical shooting and MENU frames, and agree on the acknowledgments for MENU, BACK and MENU again. The owned image has {{carriers}} checked carriers with matching expected bytes at attach and Finish in both aliases. The fixed watch sees no intervening carrier writes. Modeled SD and NAND are unchanged. The separate linked execution passes {{resident_controls}} mode and BSS-fallback combinations with dirty inputs and unchanged halos. A separate no-key cold boot completes the reviewed {{vendor_windows}}-window read with the expected header and both pairs of startup receipts.",

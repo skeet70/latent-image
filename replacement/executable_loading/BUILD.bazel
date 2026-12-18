@@ -49,7 +49,7 @@ xm1_rust_rlib(
     src = "src/lib.rs",
     crate_name = "xm1_executable_loading",
     out = "arm-resident/libxm1_executable_loading.rlib",
-    data = _CORE + ["src/native.rs", "src/resident.rs"],
+    data = _CORE + ["src/native.rs", "src/resident.rs", "src/resident_selection.rs"],
     rlib_deps = {"xm1_application_nand": "//replacement/application_nand:arm"},
     rustc_flags = ["--cfg", "loading_resident"],
     testonly = True,

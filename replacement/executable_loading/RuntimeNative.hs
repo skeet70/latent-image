@@ -291,6 +291,15 @@ prepareFixture role bodyPath symbolsPath = do
       }
       where earlyOverlayReady = if role' == FinalNoticeRefused || workerRole role' then 1 else 0
 
+data ResidentControl = ResidentControl
+  { controlName :: String
+  , controlStatus :: RunnerStatus
+  , controlWords :: [(Int, Int32)]
+  , selectionInputs :: Maybe SelectionInputs
+  }
+
+data SelectionInputs = SelectionInputs { initialAuxiliary :: Word32, initialFont :: Word32, fontEnabled :: Bool }
+
 residentWaitControls :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
 residentWaitControls runner bodyPath symbolsPath output = do
   body <- B.readFile bodyPath
@@ -306,17 +315,60 @@ residentWaitControls runner bodyPath symbolsPath output = do
   functions <- textFunctions symbolsPath start end
   let cases =
         [ ("interleaved", [(0,0),(1,0),(2,0),(4,-2),(5,0),(6,0),(7,0),(8,1),(9,0x13579),(10,0),
-              (11,0),(12,0),(13,0),(14,2),(15,3),(16,7),(17,1),(18,8),(19,-2),(22,0),(23,1)])
-        , ("wait-refused", [(0,0),(1,0),(2,-17),(3,0),(6,0),(8,1),(9,0x13579),(14,2),(15,1),(22,0),(23,1)])
-        , ("expires-after-copy", [(0,0),(1,-3),(3,0x12345678),(6,0),(14,1),(15,2),(16,7),(17,1),(19,-4),(20,0),(21,0),(22,0),(23,1)])
-        , ("signal-refused", [(0,0),(1,0),(2,0),(6,-17),(8,1),(9,0x13579),(10,0),(14,1),(15,1),(19,0),(20,0),(21,0),(22,0),(23,1)])
-        , ("producer-refused", [(0,0),(1,0),(2,0),(6,0),(8,1),(9,0x13579),(10,1),(14,1),(15,1),(19,0),(20,1),(21,-19),(22,0),(23,0)])
-        , ("not-preloaded", [(0,-30),(14,0),(15,0),(22,0),(23,0)])
-        ] :: [(String, [(Int, Int32)])]
-      fixture role name = CaseSpec
-        { caseId = "resident-task60-" ++ name
-        , caseProvenance = "Linked resident Task60 actor with synthetic queue delivery, semaphore, callback and clock ports."
-        , caseExclusion = "Controlled reentry at the wait boundary, not RTOS scheduling, physical timing or NAND evidence."
+              (11,0),(12,0),(13,0),(14,2),(15,3),(16,7),(17,1),(18,8),(19,-2),(22,0),(23,1)], Just cold)
+        , ("wait-refused", [(0,0),(1,0),(2,-17),(3,0),(6,0),(8,1),(9,0x13579),(14,2),(15,1),(22,0),(23,1)], Nothing)
+        , ("expires-after-copy", [(0,0),(1,-3),(3,0x12345678),(6,0),(14,1),(15,2),(16,7),(17,1),(19,-4),(20,0),(21,0),(22,0),(23,1)], Nothing)
+        , ("signal-refused", [(0,0),(1,0),(2,0),(6,-17),(8,1),(9,0x13579),(10,0),(14,1),(15,1),(19,0),(20,0),(21,0),(22,0),(23,1)], Nothing)
+        , ("producer-refused", [(0,0),(1,0),(2,0),(6,0),(8,1),(9,0x13579),(10,1),(14,1),(15,1),(19,0),(20,1),(21,-19),(22,0),(23,0)], Nothing)
+        , ("not-preloaded", [(0,-30),(14,0),(15,0),(22,0),(23,0)], Nothing)
+        ] :: [(String, [(Int, Int32)], Maybe SelectionInputs)]
+      cold = SelectionInputs 4 3 False
+      fontMiss = cold {fontEnabled = True}
+      auxRead = [0x5c,3,0x5bc000,0]
+      regionRead = [0xaa,1,0x39c000,0]
+      fontRead = [0xc6,11,0x3bc000,0]
+      overlayRead = [0xd5,1,0x45c000,0]
+      resourceTwo = [0x14,2,0x130000,1]
+      resourceThree = [0x1f,1,0x3bc000,1]
+      selection name input aux font status transactions lookups =
+        let ok = status == 0
+            fixed = zip [0..11] [0,0,0,0,if ok then 0 else 1,status,1,0,aux,font,if ok then 1 else 0,fromIntegral (length transactions)]
+            transfers = zip [12..19] (take 8 (concat transactions ++ repeat 0))
+            sections = (20, fromIntegral (length lookups)) : zip [21..22] (take 2 (lookups ++ repeat 0))
+         in ResidentControl name Returned (fixed ++ transfers ++ sections ++ [(23,0)]) (Just input)
+      controls = map (\(name, expected, inputs) -> ResidentControl name Returned expected inputs) cases
+        ++ [ selection "auxiliary-miss" cold 0 3 0 [auxRead] []
+           , selection "auxiliary-hit" cold {initialAuxiliary = 0} 0 3 0 [] []
+           , selection "auxiliary-refusal" cold 4 3 (-17) [auxRead] []
+           , selection "region-no-font" cold 4 3 0 [regionRead] []
+           , selection "region-font-miss" fontMiss 4 2 0 [fontRead,regionRead] []
+           , selection "region-font-refusal" fontMiss 4 2 (-17) [fontRead] []
+           , selection "region-font-hit" fontMiss {initialFont = 2} 4 2 0 [regionRead] []
+           , selection "region-out-of-range" cold 4 3 (-30) [] []
+           , selection "last-overlay" cold 4 3 0 [overlayRead] []
+           , selection "overlay-out-of-range" cold 4 3 (-30) [] []
+           , selection "both-sections" cold 4 3 0 [resourceTwo,resourceThree] [2,3]
+           , selection "first-section-refusal" cold 4 3 (-17) [resourceTwo] [2]
+           , selection "second-section-refusal" cold 4 3 (-19) [resourceTwo,resourceThree] [2,3]
+           , ResidentControl "missing-section" InstructionBudget [(0,0),(1,0),(11,0),(20,1),(21,2)] (Just cold)
+           ]
+      selectionRegions input =
+        [ region "selection-cache" 0x82857c 0x27c ReadWrite
+            (wordsAt 0x27c [(0,initialFont input),(0x278,initialAuxiliary input)])
+        , region "selection-tables" 0x7c8db0 0x2fc ReadOnly (wordsAt 0x2fc
+            [(0,0xb80000),(4,3),(8,0x5bc000),(0x1bc,0x1540000),(0x1c0,1),(0x1c4,0x39c000),
+             (0x234,0x1aa0000),(0x238,1),(0x23c,0x45c000),(0x2c8,2),
+             (0x2ec,0x18c0000),(0x2f0,11),(0x2f4,0x3bc000),(0x2f8,if fontEnabled input then 1 else 0)])
+        , region "resource-descriptors" 0x230000 56 ReadOnly (wordsAt 56
+            [(4,0x130000),(20,0x280020),(24,0x20001),(32,0x3bc000),(48,0x3e0000),(52,0x20000)])
+        ]
+      expectedMemory control
+        | controlStatus control == InstructionBudget = [(RegionId "busy", word32le 1), (RegionId "latches", B.replicate 36 0)]
+        | otherwise = []
+      fixture role control = CaseSpec
+        { caseId = "resident-task60-" ++ controlName control
+        , caseProvenance = "Linked resident Task60 actor with synthetic queue delivery, retained transaction, semaphore and clock ports."
+        , caseExclusion = "Controlled callbacks, descriptors and retained transaction results, not RTOS scheduling or NAND evidence."
         , caseEntry = address entry, caseExit = address 0x100000
         , caseRegions = [region "return" 0x100000 4 ReadExecute (word32le 0xe320f000),
             region "body" start (B.length body) ReadExecute body,
@@ -327,26 +379,36 @@ residentWaitControls runner bodyPath symbolsPath output = do
             region "latches" 0x944440 36 ReadWrite B.empty,
             region "busy" 0x957600 4 ReadWrite B.empty,
             region "tick" 0x400c0800 4 ReadWrite B.empty,
-            region "counter" 0xfff91000 4 ReadWrite B.empty]
+            region "counter" 0xfff91000 4 ReadWrite B.empty] ++ maybe [] selectionRegions (selectionInputs control)
         , caseFunctions = functions
         , caseInitial = [(R0,role),(R1,resultAddress),(R2,0),(R3,0),(Sp,0x320000),(Lr,0x100000),(Cpsr,0x13)] ++ [(reg,0) | reg <- [R4 .. R12]]
-        , caseExpectedStatus = Returned, caseExpectedRegisters = [(R0,0)], caseExpectedMemory = [], caseIgnoredMemory = []
+        , caseExpectedStatus = controlStatus control
+        , caseExpectedRegisters = [(R0,0) | controlStatus control == Returned]
+        , caseExpectedMemory = expectedMemory control
+        , caseIgnoredMemory = []
         , caseCp14Identity = Nothing, caseKernel = Just (KernelCase (InstructionLimit 200000) Nothing Nothing Nothing Nothing [] [] Nothing Nothing)
         }
-      specs = zipWith (\role (name,_) -> fixture role name) [0..] cases
+      specs = zipWith fixture [0..] controls
   work <- getEnv "XM1_RUN_WORK"
   batch <- writeBatchWithProfile Resource8 (work ++ "/resident-waits.cases") specs
   observed <- loadObservedBatch runner batch
-  let results = zipWith (\(name, expected) (_, observation) ->
+  let results = zipWith (\control (_, observation) ->
         let bytes = regionBytesOf observation (RegionId "result")
-            mismatches = [(index,want,actual) | (index,want) <- expected, let actual = readWordAt bytes (index*4), fromIntegral want /= actual]
-            ok = nativeStatus observation == Returned && null mismatches
-        in (ok, object ["case" .= name, "passed" .= ok, "status" .= runnerStatusLabel (nativeStatus observation),
-          "mismatches" .= mismatches, "words" .= map (readWordAt bytes) [0,4..92],
-          "engine_error" .= show (nativeEngineError observation)])) cases observed
-      passed = length observed == length cases && all fst results
+            mismatches = [(index,want,actual) | (index,want) <- controlWords control, let actual = readWordAt bytes (index*4), fromIntegral want /= actual]
+            memoryMismatches = [ident | (ident, want) <- expectedMemory control, regionBytesOf observation ident /= want]
+            status = nativeStatus observation
+            heldState = if status == InstructionBudget
+              then Just (object ["busy" .= readWordAt (regionBytesOf observation (RegionId "busy")) 0,
+                                 "latches" .= map (readWordAt (regionBytesOf observation (RegionId "latches"))) [0,4..32]])
+              else Nothing
+            ok = status == controlStatus control && null mismatches && null memoryMismatches
+        in (ok, object ["case" .= controlName control, "passed" .= ok, "status" .= runnerStatusLabel status,
+          "mismatches" .= mismatches, "memory_mismatches" .= map show memoryMismatches, "hold" .= heldState,
+          "words" .= map (readWordAt bytes) [0,4..92],
+          "engine_error" .= show (nativeEngineError observation)])) controls observed
+      passed = length observed == length controls && all fst results
   B.writeFile output (encodeCanonical (object ["passed" .= passed, "body_sha256" .= sha256Hex (sha256 body), "results" .= map snd results]))
-  unless passed (fail "resident Task60 linked wait controls differ")
+  unless passed (fail "resident Task60 linked controls differ")
 
 main :: IO ()
 main = do
