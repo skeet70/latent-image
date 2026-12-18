@@ -13,6 +13,7 @@ import qualified Emulation.Sha256 as SHA
 import qualified FujiAF.FirstStage as F
 import qualified FujiAF.Host as H
 import qualified FujiAF.UpdateContainer as U
+import qualified Replacement.FixedImage.ChargerRefusal as Charger
 import qualified Replacement.FixedImage.Layout as Layout
 import qualified Replacement.FixedImage.Record as R
 import qualified Replacement.RootTask.Artifact as Root
@@ -21,7 +22,8 @@ import System.Environment (getArgs, getEnv)
 import System.Exit (ExitCode (ExitSuccess))
 import System.FilePath ((</>))
 
-data RegistrationService = Retained | Owned Root.LinkedAppCallback
+data ChargerPolicy = StockCharger | RefuseCharger
+data RegistrationService = Retained | Owned ChargerPolicy Root.LinkedAppCallback
 data LinkKind = RootTrace | Registration RegistrationService
 
 entryName, recordName, outputName :: LinkKind -> String
@@ -31,7 +33,8 @@ recordName RootTrace = "XM1_TRACE"
 recordName (Registration _) = "XM1_ROOT_REGISTRATION"
 outputName RootTrace = "root-telemetry-sd"
 outputName (Registration Retained) = "root-registration-sd"
-outputName (Registration (Owned _)) = "owned-root-registration-sd"
+outputName (Registration (Owned StockCharger _)) = "owned-root-registration-sd"
+outputName (Registration (Owned RefuseCharger _)) = "guarded-root-registration-sd"
 
 hookSite, hookWord, stockWord :: LinkKind -> Word32
 hookSite RootTrace = 0x69d160
@@ -119,13 +122,17 @@ stage kind tools buildImage bodyPath symbolsPath datPath image4Path = do
         "record_address" .= recordAddress, "record_bytes" .= recordBytes])
   hook <- checked (rootPublication kind entry)
   let (appImage, appPatches, appMetadata) = case kind of
-        Registration (Owned app) ->
+        Registration (Owned _ app) ->
           ( Root.stageAppImage4 image4 app
           , Root.appCallbackPatches app
           , ["app_callback_sha256" .= sha (Root.appCallbackBytes app)] )
         _ -> (image4, [], [])
-      rows = hook : R.reservationPublications
-      build = R.crc32 (B.concat (body : [U.putWord32 new | R.Publication _ _ _ new <- rows] ++ map snd appPatches))
+  charger <- case kind of
+    Registration (Owned RefuseCharger _) -> checked Charger.publications
+    _ -> pure []
+  let rows = hook : R.reservationPublications ++ charger
+      newWords publications = B.concat [U.putWord32 new | R.Publication _ _ _ new <- publications]
+      build = R.crc32 (B.concat (body : newWords rows : map snd appPatches))
       appChanges = [(at, B.take (B.length new) (B.drop (fromIntegral (at - 0x61c400)) image4), new)
                    | (at, new) <- appPatches]
   patched <- checked (R.applyPublications R.Image4 (R.LoadAddress 0x61c400) rows appImage)
@@ -148,20 +155,30 @@ stage kind tools buildImage bodyPath symbolsPath datPath image4Path = do
     [(at, U.putWord32 old, U.putWord32 new) | R.Publication _ at old new <- rows] ++ appChanges)
   H.ensure (B.take (fromIntegral recordBytes) (B.drop (fromIntegral recordAddress) boot) == initial)
     "FFBOOT does not carry the initial telemetry record"
+  chargerMetadata <- case kind of
+    Registration (Owned RefuseCharger _) -> do
+      calls <- checked (Charger.prove boot)
+      let guard = newWords charger
+          site = fromIntegral Charger.entry
+          guardedStock = B.concat [B.take site stock, guard, B.drop (site + B.length guard) stock]
+      pure ["guarded_stock_ffboot_sha256" .= sha guardedStock, "charger_callers" .= calls]
+    _ -> pure []
   L.writeFile (result </> outputName kind ++ ".json") (encode (object
     ([ "card_use" .= ("emulator-only" :: String), "firmware_sha256" .= sha dat, "ffboot_sha256" .= sha boot, "ffsys_sha256" .= sha ffsys
      , "body_sha256" .= sha body, "entry" .= entry, "build_id" .= build
      , "bank_base" .= Layout.imageBase, "bank_bytes" .= B.length bank, "publication_words" .= length rows
-     ] ++ metadata ++ appMetadata)) <> "\n")
+     ] ++ metadata ++ appMetadata ++ chargerMetadata)) <> "\n")
 
 main :: IO ()
 main = getArgs >>= \args -> case args of
-  "owned-registration" : appBin : appSymbols : rest -> do
-    app <- admitApp appBin appSymbols
-    stageWith (Registration (Owned app)) rest
+  "guarded-registration" : appBin : appSymbols : rest -> stageOwned RefuseCharger appBin appSymbols rest
+  "owned-registration" : appBin : appSymbols : rest -> stageOwned StockCharger appBin appSymbols rest
   "registration" : rest -> stageWith (Registration Retained) rest
   rest -> stageWith RootTrace rest
   where
+    stageOwned policy bin symbols rest = do
+      app <- admitApp bin symbols
+      stageWith (Registration (Owned policy app)) rest
     stageWith kind [encoder, rebuild, decoder, builder, body, symbols, dat, image4] =
       stage kind (I.Tools encoder rebuild decoder) builder body symbols dat image4
-    stageWith _ _ = H.failH "usage: stage-root-telemetry [registration | owned-registration APP_BIN APP_SYMBOLS] ENCODER REBUILD DECODER BUILD_SD BODY SYMBOLS CANONICAL_DAT CANONICAL_IMAGE4"
+    stageWith _ _ = H.failH "usage: stage-root-telemetry [registration | (owned-registration | guarded-registration) APP_BIN APP_SYMBOLS] ENCODER REBUILD DECODER BUILD_SD BODY SYMBOLS CANONICAL_DAT CANONICAL_IMAGE4"

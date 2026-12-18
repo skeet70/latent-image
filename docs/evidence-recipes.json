@@ -12615,5 +12615,35 @@
       {"name":"native_failures","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050034Z-owned-app-callback-oracle/result/oracle.json","pointer":["failures"],"expected":0},
       {"name":"passed","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050034Z-owned-root-registration-native/result/verdict.json","pointer":["passed"],"expected":true}
     ]
+  },
+  {
+    "id": "E-XM1-ROOT-GUARDED-REGISTRATION-SD-150",
+    "claim": "The guarded owned-registration SD image completes the same normal shooting and {{vendor_windows}}-window vendor read in FujiMod. The CPU trace records {{refusals}} calls returning zero through the preloaded charger leaf, {{latch_low_writes}} charger latch deassertion writes, and no observed slot-3 program or enable attempts. Registration returns {{status}} with token {{token}}.",
+    "scope": "Official X-M1 1.50 NAND {{firmware_sha256}}, exact FFBOOT {{ffboot}}, guarded stock base identity {{guarded_stock_ffboot}}. Compared with the unguarded owned-registration image, only the two charger leaf words and four-byte bank build ID differ; the {{callers}} known direct call sites are unchanged. The ROM loads the guard before application execution, the memory observer sees it unchanged through Finish, and the vendor pass reads back the exact leaf. Stock status-check and charger-stop paths are retained. The separate CPU peripheral-store census covers the modeled GPIO and slot-3 destinations; SD and NAND are unchanged.",
+    "notes": "Reset pad state remains unknown. This is evidence about reached software commands, not electrical exclusion, arbitrary CPU halt, configuration or silicon. The earlier stuck-not-done control qualifies the same leaf in a different image; it is not an additional run of this child. Changes affecting charger control or its kernel, protection, publication and device dependencies reopen software qualification. No change to any physical authorization.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T050740Z-stage-guarded-root-registration/result/guarded-diff.txt",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T050836Z-seal-guarded-root-registration/result/guarded-root-registration-sd.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T050938Z-guarded-root-registration-native/result/verdict.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T050938Z-guarded-root-registration-native/result/charger-verdict.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T050938Z-guarded-root-registration-native/result/charger-census.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T050938Z-guarded-root-registration-native/result/charger-stores.jsonl",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T050938Z-guarded-root-registration-native/result/replay.sh"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050938Z-guarded-root-registration-native/result/verdict.json","pointer":["firmware_sha256"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
+      {"name":"ffboot","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050938Z-guarded-root-registration-native/result/verdict.json","pointer":["ffboot_sha256"],"expected":"3033bc2cd83a1d32bb2c47685f97f10b799cbda46f310938e4b00ed84230ce60"},
+      {"name":"guarded_stock_ffboot","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050938Z-guarded-root-registration-native/result/verdict.json","pointer":["guarded_stock_ffboot_sha256"],"expected":"27e832ae78c1771795d561b5ca750c5f326b7bb012ec1843cc69239516011633"},
+      {"name":"status","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050938Z-guarded-root-registration-native/result/verdict.json","pointer":["registration","raw_status"],"expected":0},
+      {"name":"token","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050938Z-guarded-root-registration-native/result/verdict.json","pointer":["registration","raw_token"],"expected":30001},
+      {"name":"vendor_windows","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050938Z-guarded-root-registration-native/result/verdict.json","pointer":["usb_windows"],"expected":11},
+      {"name":"callers","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050836Z-seal-guarded-root-registration/result/guarded-root-registration-sd.json","pointer":["charger_callers"],"operation":"length","expected":10},
+      {"name":"refusals","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050938Z-guarded-root-registration-native/result/charger-verdict.json","pointer":["core0_leaf_returns"],"expected":2},
+      {"name":"latch_low_writes","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050938Z-guarded-root-registration-native/result/charger-verdict.json","pointer":["latch_low_writes"],"expected":2},
+      {"name":"slot3_program","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050938Z-guarded-root-registration-native/result/charger-verdict.json","pointer":["slot3_program_attempts"],"expected":0},
+      {"name":"slot3_enable","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050938Z-guarded-root-registration-native/result/charger-verdict.json","pointer":["slot3_enable_attempts"],"expected":0},
+      {"name":"passed","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050938Z-guarded-root-registration-native/result/verdict.json","pointer":["passed"],"expected":true}
+    ]
   }
 ]

@@ -71,6 +71,7 @@ haskell_binary(
         "//host:first-stage",
         "//host:host-support",
         "//host:update-container",
+        "//replacement/fixed_image:charger-refusal",
         "//replacement/fixed_image:contract",
     ],
 )
