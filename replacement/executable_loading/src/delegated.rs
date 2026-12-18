@@ -61,3 +61,44 @@ pub fn run(kind: CommandKind, argument: u32, ports: &mut impl DelegatedPorts) ->
         CommandKind::Image5 | CommandKind::Plain => -30,
     }
 }
+
+#[cfg(target_arch = "arm")]
+pub(super) fn execute_native(kind: CommandKind, argument: u32) -> i32 {
+    use native::Retained;
+    run(kind, argument, &mut Retained)
+}
+
+#[cfg(target_arch = "arm")]
+mod native {
+    use super::{DelegatedPorts, Release};
+
+    extern "C" {
+        fn xm1_loading_action1() -> i32;
+        fn xm1_loading_action2() -> i32;
+        fn xm1_loading_section3() -> i32;
+        fn xm1_loading_selected(index: u32) -> i32;
+        fn xm1_loading_region(index: u32) -> i32;
+        fn xm1_loading_initialize_storage() -> i32;
+        fn xm1_loading_register_completion(kind: i32, release: unsafe extern "C" fn(i32)) -> i32;
+        fn xm1_loading_release_task(maintenance_needed: i32);
+        fn xm1_loading_sleep() -> i32;
+        fn xm1_loading_auxiliary(selection: u32) -> i32;
+    }
+
+    pub(super) struct Retained;
+
+    impl DelegatedPorts for Retained {
+        fn action1(&mut self) -> i32 { unsafe { xm1_loading_action1() } }
+        fn action2(&mut self) -> i32 { unsafe { xm1_loading_action2() } }
+        fn section3(&mut self) -> i32 { unsafe { xm1_loading_section3() } }
+        fn selected_region(&mut self, index: u32) -> i32 { unsafe { xm1_loading_selected(index) } }
+        fn overlay(&mut self, index: u32) -> i32 { unsafe { xm1_loading_region(index) } }
+        fn copy_extended_storage(&mut self) -> i32 { unsafe { xm1_loading_initialize_storage() } }
+        fn register_release(&mut self, kind: i32, release: Release) -> i32 {
+            let release = match release { Release::LoaderTask => xm1_loading_release_task };
+            unsafe { xm1_loading_register_completion(kind, release) }
+        }
+        fn await_release(&mut self) -> i32 { unsafe { xm1_loading_sleep() } }
+        fn auxiliary(&mut self, selection: u32) -> i32 { unsafe { xm1_loading_auxiliary(selection) } }
+    }
+}

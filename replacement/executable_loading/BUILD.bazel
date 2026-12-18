@@ -44,6 +44,17 @@ xm1_rust_rlib(
     },
 )
 
+xm1_rust_rlib(
+    name = "arm-resident",
+    src = "src/lib.rs",
+    crate_name = "xm1_executable_loading",
+    out = "arm-resident/libxm1_executable_loading.rlib",
+    data = _CORE + ["src/native.rs", "src/resident.rs"],
+    rlib_deps = {"xm1_application_nand": "//replacement/application_nand:arm"},
+    rustc_flags = ["--cfg", "loading_resident"],
+    testonly = True,
+)
+
 _KERNEL_RLIB = "//replacement/kernel:arm"
 
 # The Root bank's flavour: record_store with the fixed bank's panic handler and the Power services built over it.
@@ -82,6 +93,7 @@ _POWER_SERVICES_SEARCH = [
 # Root bank links the fujimod configuration.
 _OWNERS = {
     "native": (":arm", ["//replacement/application_nand:arm"]),
+    "resident": (":arm-resident", ["//replacement/application_nand:arm"]),
     "root": (":arm-root", ["//replacement/power_lifecycle:services-arm-fixed-bank"] + _POWER_SERVICES_SEARCH),
     "root-startup": (":arm-root-startup", ["//replacement/power_lifecycle:services-arm-fixed-bank"] + _POWER_SERVICES_SEARCH),
 }
@@ -93,7 +105,7 @@ _OWNERS = {
         crate_name = "xm1_loading_policy",
         out = "policy-%s-%s/libxm1_loading_policy.rlib" % (variant, composition),
         rlib_deps = {"xm1_executable_loading": _OWNERS[composition][0]},
-        rlib_search_deps = _OWNERS[composition][1] + ["//replacement/image5_load:decoder-arm"],
+        rlib_search_deps = _OWNERS[composition][1] + ([] if variant == "resident" else ["//replacement/image5_load:decoder-arm"]),
         rustc_flags = ["--cfg", "loading_qualification_" + variant],
         env = {"XM1_LOADING_TEST_TIMEOUT_MS": test_timeout} if test_timeout else {},
         testonly = variant != "fujimod",
@@ -104,6 +116,7 @@ _OWNERS = {
         ("retention", "root", "22"),
         ("external", "native", None),
         ("retention", "native", "2"),
+        ("resident", "resident", None),
     ]
 ]
 
@@ -146,6 +159,28 @@ genrule(
     )
     for variant in ["native", "retention"]
 ]
+
+xm1_rust_staticlib(
+    name = "resident-task60-rust",
+    src = "resident_runtime.rs",
+    crate_name = "xm1_resident_task60",
+    rlib_deps = {
+        "xm1_application_nand": "//replacement/application_nand:arm",
+        "xm1_executable_loading": ":arm-resident",
+        "xm1_loading_policy": ":policy-resident-resident",
+    },
+    testonly = True,
+)
+
+xm1_rust_elf(
+    name = "resident-task60",
+    rust_staticlib = ":resident-task60-rust",
+    entry = "xm1_loading_startup",
+    link_script = "resident.ld",
+    link_includes = ["//replacement/fixed_image:fixed-memory.ld"],
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
+    testonly = True,
+)
 
 haskell_library(
     name = "image4-classes",

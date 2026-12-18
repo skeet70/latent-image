@@ -8,6 +8,7 @@ pub mod receiver;
 pub mod sender;
 pub mod timeout;
 #[cfg(target_arch = "arm")]
+#[cfg_attr(loading_resident, path = "resident.rs")]
 mod producer;
 #[cfg(target_arch = "arm")]
 pub mod native;

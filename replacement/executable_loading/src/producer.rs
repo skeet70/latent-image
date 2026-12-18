@@ -2,7 +2,7 @@ use core::{slice, sync::atomic::{AtomicI32, AtomicU32, Ordering}};
 use xm1_image5_decoder::{self as decoder, DecoderFailure, Destination, RemainingCounts, Source};
 
 use crate::{LoadedProof, Producer, ProducerCompletion, Retention};
-use crate::delegated::{self, DelegatedPorts, Release};
+use crate::delegated;
 use crate::bss::{self, Bss, FillPorts};
 use crate::protocol::{CommandKind, Request};
 use crate::nand::{PhysicalBlock, BLOCK_BYTES};
@@ -95,17 +95,6 @@ extern "C" {
     fn xm1_loading_give(resource: u32) -> i32;
     fn xm1_loading_delay(ticks: u32) -> i32;
     fn xm1_loading_cache(start: u32, bytes: u32);
-
-    fn xm1_loading_action1() -> i32;
-    fn xm1_loading_action2() -> i32;
-    fn xm1_loading_section3() -> i32;
-    fn xm1_loading_selected(index: u32) -> i32;
-    fn xm1_loading_region(index: u32) -> i32;
-    fn xm1_loading_initialize_storage() -> i32;
-    fn xm1_loading_register_completion(kind: i32, release: unsafe extern "C" fn(i32)) -> i32;
-    fn xm1_loading_release_task(maintenance_needed: i32);
-    fn xm1_loading_sleep() -> i32;
-    fn xm1_loading_auxiliary(selection: u32) -> i32;
 }
 
 struct NativeFill;
@@ -122,23 +111,6 @@ impl FillPorts for NativeFill {
             core::arch::asm!("dsb sy", options(nostack, preserves_flags));
         }
     }
-}
-
-struct NativeDelegated;
-
-impl DelegatedPorts for NativeDelegated {
-    fn action1(&mut self) -> i32 { unsafe { xm1_loading_action1() } }
-    fn action2(&mut self) -> i32 { unsafe { xm1_loading_action2() } }
-    fn section3(&mut self) -> i32 { unsafe { xm1_loading_section3() } }
-    fn selected_region(&mut self, index: u32) -> i32 { unsafe { xm1_loading_selected(index) } }
-    fn overlay(&mut self, index: u32) -> i32 { unsafe { xm1_loading_region(index) } }
-    fn copy_extended_storage(&mut self) -> i32 { unsafe { xm1_loading_initialize_storage() } }
-    fn register_release(&mut self, kind: i32, release: Release) -> i32 {
-        let release = match release { Release::LoaderTask => xm1_loading_release_task };
-        unsafe { xm1_loading_register_completion(kind, release) }
-    }
-    fn await_release(&mut self) -> i32 { unsafe { xm1_loading_sleep() } }
-    fn auxiliary(&mut self, selection: u32) -> i32 { unsafe { xm1_loading_auxiliary(selection) } }
 }
 
 pub struct NativeDestination { address: u32, bytes: usize }
@@ -429,7 +401,7 @@ impl NativeProducer {
         if self.clock.now() >= request.deadline.instant() {
             return Self::failed(PrimaryError::Deadline(Phase::Publication), Self::report_zero(), Retention::Released);
         }
-        let status = delegated::run(request.kind, request.argument.0, &mut NativeDelegated);
+        let status = delegated::execute_native(request.kind, request.argument.0);
         if status == 0 { ProducerCompletion::Delegated }
         else { Self::failed(PrimaryError::Lower(LowerStatus::new(status).unwrap()), Self::report_zero(), Retention::Released) }
     }

@@ -215,6 +215,18 @@ verifyChanges stock boot changes = do
         && spanAt start len stock == before && spanAt start len boot == after) "FFBOOT change differs from its admitted extent"
       pure (start + len)
 
+atOffset :: B.ByteString -> Word32 -> Int -> B.ByteString
+atOffset bytes address count = B.take count (B.drop (fromIntegral address) bytes)
+
+composeChanges :: B.ByteString -> [(Word32, B.ByteString, B.ByteString)] -> IO B.ByteString
+composeChanges parent changes = do
+  let paint cursor [] = [B.drop (fromIntegral cursor) parent]
+      paint cursor ((address,_,bytes):rest) =
+        atOffset parent cursor (fromIntegral (address-cursor)) : bytes : paint (address+fromIntegral (B.length bytes)) rest
+      candidate = B.concat (paint 0 (sortOn (\(address,_,_) -> address) changes))
+  verifyChanges parent candidate changes
+  pure candidate
+
 stage :: LinkKind -> I.Tools -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
 stage kind tools buildImage bodyPath symbolsPath datPath image4Path = do
   work <- getEnv "XM1_RUN_WORK" >>= canonicalizePath
@@ -365,28 +377,22 @@ stageResidentLoaders (App.LinkedImage (App.ImageBytes image5) (App.SymbolBytes i
       image5Start = 0x6a96c0
       plainStart = 0x6a9844
       markerOffset = fromIntegral (0x6a97e8 - image5Start)
-      at :: B.ByteString -> Word32 -> Int -> B.ByteString
-      at bytes address count = B.take count (B.drop (fromIntegral address) bytes)
-      canonical address count = at image4 (address-base) count
+      canonical address count = atOffset image4 (address-base) count
       stockImage5 = canonical image5Start (B.length this)
       parentImage5 = B.take markerOffset stockImage5 <> U.putWord32 0xe3a00000 <> B.drop (markerOffset+4) stockImage5
       parentPlain = canonical plainStart (B.length next)
       buildOffset = Layout.imageBase + 16
-      priorBuild = at parent buildOffset 4
+      priorBuild = atOffset parent buildOffset 4
       build = R.crc32 (B.concat [priorBuild, this, next])
       changes = [(image5Start,parentImage5,this),(plainStart,parentPlain,next),(buildOffset,priorBuild,U.putWord32 build)]
-      paint cursor [] = [B.drop (fromIntegral cursor) parent]
-      paint cursor ((address,_,bytes):rest) =
-        at parent cursor (fromIntegral (address-cursor)) : bytes : paint (address+fromIntegral (B.length bytes)) rest
-      candidate = B.concat (paint 0 changes)
       producer address old new = object ["start" .= address, "bytes" .= B.length new, "stock_sha256" .= sha old, "owned_sha256" .= sha new]
   H.ensure (sha parent == parentDigest && sha sys == sysDigest && build /= U.word32At priorBuild 0)
     "resident producers require the qualified cold SD heap image"
   H.ensure (U.word32At stockImage5 markerOffset == 0xebfffdcb && U.word32At parent 0x61c008 == 1
-    && at parent 0x73b4ac 8 == B.concat (map U.putWord32 [0xebfdb883,0xe1a08000])
-    && at parent 0x73b554 8 == B.concat (map U.putWord32 [0xebfdb8ba,0xe1a08000]))
+    && atOffset parent 0x73b4ac 8 == B.concat (map U.putWord32 [0xebfdb883,0xe1a08000])
+    && atOffset parent 0x73b554 8 == B.concat (map U.putWord32 [0xebfdb8ba,0xe1a08000]))
     "preloaded marker or retained producer caller differs"
-  verifyChanges parent candidate changes
+  candidate <- composeChanges parent changes
   _ <- checked (Charger.prove candidate)
   B.writeFile (work </> "ffboot.bin") candidate
   B.writeFile (work </> "ffsys.bin") sys
@@ -394,9 +400,72 @@ stageResidentLoaders (App.LinkedImage (App.ImageBytes image5) (App.SymbolBytes i
     ["card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= parentDigest,
      "firmware_sha256" .= sha dat, "ffboot_sha256" .= sha candidate, "ffsys_sha256" .= sysDigest, "build_id" .= build,
      "startup_receipt_address" .= (0xaca9c0 :: Word32), "startup_receipt_bytes" .= (64 :: Int),
-     "image5_sha256" .= sha (at candidate 0xbf1a00 0x4f1e60), "plain_sha256" .= sha (at candidate 0x1100000 0x360000),
+     "image5_sha256" .= sha (atOffset candidate 0xbf1a00 0x4f1e60), "plain_sha256" .= sha (atOffset candidate 0x1100000 0x360000),
      "producers" .= [producer image5Start parentImage5 this, producer plainStart parentPlain next]]) <> "\n")
   where admitted value = either (H.failH . show) pure value
+
+stageResidentTask60 :: App.LinkedImage -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageResidentTask60 (App.LinkedImage (App.ImageBytes body) (App.SymbolBytes names)) bootPath sysPath datPath image4Path = do
+  work <- getEnv "XM1_RUN_WORK"
+  result <- getEnv "XM1_RUN_RESULT"
+  parent <- H.readRegular 0x2000000 bootPath
+  sys <- H.readRegular 4096 sysPath
+  dat <- H.readRegular (64 * 1024 * 1024) datPath
+  image4 <- H.readRegular 0x300000 image4Path
+  let parentDigest = "27897efc47bb2768ebaa8c646b1bfe556308f5ba8fc25cca1c548a3b5823af8e"
+      sysDigest = "c393cd3cabdedb7680a92855539d4a9bc9b7ec18dcb09b9b73ec4e6ad5c6c19e"
+      header = atOffset parent Layout.imageBase (fromIntegral Layout.headerBytes)
+      bodyStart = Layout.imageBase + Layout.headerBytes
+      parentEnd = Layout.imageBase + U.word32At header 8
+      priorBody = atOffset parent bodyStart (fromIntegral (parentEnd-bodyStart))
+      build = R.crc32 (atOffset parent (Layout.imageBase+16) 4 <> body)
+      canonical address = atOffset image4 (address-0x61c400) 4
+  H.ensure (sha parent == parentDigest && sha sys == sysDigest
+    && sha dat == "43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"
+    && sha image4 == "f2e2acab892dafeed85171f6870a411f0a2d5eae10921b86a24630d401dcff16")
+    "Task60 requires the exact qualified resident SD parent and canonical source"
+  symbols <- checked (F.parseSymbols names)
+  let symbol name = checked (F.lookupSymbol symbols name)
+      address name = F.symbolAddress <$> symbol name
+      entry name = do
+        target <- symbol name
+        H.ensure (F.symbolAddress target >= parentEnd && F.symbolSize target > 0
+          && toInteger (F.symbolAddress target) + toInteger (F.symbolSize target) <= toInteger parentEnd + toInteger (B.length body))
+          "Task60 entry leaves the linked body"
+        pure (F.symbolAddress target)
+  start <- address "__resident_body_start"
+  end <- address "__resident_body_end"
+  bssStart <- address "__resident_bss_start"
+  bssEnd <- address "__resident_bss_end"
+  H.ensure (U.word32At header 0 == Layout.recordMagic && U.word32At header 4 == Layout.imageBase
+    && U.word32At header 12 == R.crc32 priorBody && U.word32At header 20 == parentEnd && U.word32At header 24 == parentEnd
+    && start == parentEnd && start == 0xacaa00 && build /= U.word32At header 16
+    && toInteger end == toInteger start + toInteger (B.length body) && end <= bssStart
+    && bssStart < bssEnd && bssEnd <= Layout.imageLimit
+    && B.all (==0) (atOffset parent start (fromIntegral (bssEnd-start))))
+    "Task60 bank extension differs from the admitted initialized and zero extents"
+  record <- checked (R.makeRecord (R.BuildId build) (R.BodyBounds bodyStart end) (R.Bss bssStart bssEnd) (priorBody <> body))
+  rows <- mapM (\(pc,name) -> do
+    target <- entry name
+    word <- checked (branch Jump pc target)
+    let old = canonical pc
+    H.ensure (B.length old == 4 && old /= U.putWord32 word) "Task60 veneer lacks a changed source word"
+    pure (pc,old,U.putWord32 word))
+    [(0x73ac74,"xm1_loading_startup"),(0x73ac94,"xm1_loading_legacy_request"),(0x73aca4,"xm1_loading_legacy_cancel")]
+  task <- entry "xm1_loading_task"
+  candidate <- composeChanges parent ((Layout.imageBase,atOffset parent Layout.imageBase (B.length record),record):rows)
+  _ <- checked (Charger.prove candidate)
+  B.writeFile (work </> "ffboot.bin") candidate
+  B.writeFile (work </> "ffsys.bin") sys
+  let carrier (pc,old,new) = object ["start" .= pc, "bytes" .= B.length new, "stock_sha256" .= sha old, "owned_sha256" .= sha new]
+      chunks = [(pc, atOffset parent pc (B.length bytes), bytes) | offset <- [0,4096 .. B.length body-1],
+        let pc = start+fromIntegral offset, let bytes = B.take 4096 (B.drop offset body)]
+  L.writeFile (result </> "root-startup-task60-sd.json") (encode (object
+    ["card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= parentDigest,
+     "firmware_sha256" .= sha dat, "ffboot_sha256" .= sha candidate, "ffsys_sha256" .= sysDigest, "build_id" .= build,
+     "startup_receipt_address" .= (0xaca9c0 :: Word32), "startup_receipt_bytes" .= (64 :: Int),
+     "task_entry" .= task, "bss_start" .= bssStart, "bss_end" .= bssEnd, "body_sha256" .= sha body,
+     "carriers" .= map carrier (chunks ++ rows)]) <> "\n")
 
 main :: IO ()
 main = getArgs >>= \args -> case args of
@@ -404,6 +473,9 @@ main = getArgs >>= \args -> case args of
     image5Artifact <- linked 388 image5 image5Symbols
     plainArtifact <- linked 244 plain plainSymbols
     stageResidentLoaders image5Artifact plainArtifact parentBoot parentSys dat image4
+  ["root-startup-task60", body, symbols, parentBoot, parentSys, dat, image4] -> do
+    actor <- linked 0x20000 body symbols
+    stageResidentTask60 actor parentBoot parentSys dat image4
   "guarded-registration" : appBin : appSymbols : rest -> stageOwned RefuseCharger appBin appSymbols rest
   "owned-registration" : appBin : appSymbols : rest -> stageOwned StockCharger appBin appSymbols rest
   "registration" : rest -> stageWith (Registration Retained) rest
@@ -434,4 +506,5 @@ main = getArgs >>= \args -> case args of
       stage kind (I.Tools encoder rebuild decoder) builder body symbols dat image4
     stageWith _ _ = H.failH (unlines
       ["usage: stage-root-telemetry [root-milestones | root-task1 ACTOR ACTOR_SYMBOLS PUMP PUMP_SYMBOLS | (root-startup | root-startup-receipt | root-startup-heap HEAP_BIN HEAP_SYMBOLS) INIT5 INIT5_SYMBOLS CONSTRUCTORS CONSTRUCTOR_SYMBOLS ACTOR ACTOR_SYMBOLS PUMP PUMP_SYMBOLS | registration | root-owned-registration | (owned-registration | guarded-registration) APP_BIN APP_SYMBOLS] ENCODER REBUILD DECODER BUILD_SD BODY SYMBOLS CANONICAL_DAT CANONICAL_IMAGE4"
-      ,"       stage-root-telemetry root-startup-resident IMAGE5_BIN IMAGE5_SYMBOLS PLAIN_BIN PLAIN_SYMBOLS PARENT_FFBOOT PARENT_FFSYS CANONICAL_DAT CANONICAL_IMAGE4"])
+      ,"       stage-root-telemetry root-startup-resident IMAGE5_BIN IMAGE5_SYMBOLS PLAIN_BIN PLAIN_SYMBOLS PARENT_FFBOOT PARENT_FFSYS CANONICAL_DAT CANONICAL_IMAGE4"
+      ,"       stage-root-telemetry root-startup-task60 TASK60_BIN TASK60_SYMBOLS PARENT_FFBOOT PARENT_FFSYS CANONICAL_DAT CANONICAL_IMAGE4"])

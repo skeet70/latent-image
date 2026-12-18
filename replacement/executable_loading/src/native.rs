@@ -1,11 +1,17 @@
-use core::{mem::MaybeUninit, ptr::{self, NonNull}, sync::atomic::{AtomicBool, AtomicU32, fence, Ordering}};
+use core::{mem::MaybeUninit, ptr, sync::atomic::{AtomicBool, AtomicU32, fence, Ordering}};
+#[cfg(not(loading_resident))]
+use core::ptr::NonNull;
 
 use crate::{
     CallbackResult, Clock, Completion, Publication, ReceiverKernel, SenderKernel,
     QUEUE_ID, QUEUE_MESSAGE_BYTES, QUEUE_MESSAGES,
 };
 use crate::client::CompletionWords;
-use crate::producer::{NativeProducer, PLAIN_FLASH_BYTES, ready_extent_mask};
+use crate::producer::NativeProducer;
+#[cfg(loading_resident)]
+use crate::producer::ResidentBoot as ProducerBacking;
+#[cfg(not(loading_resident))]
+use crate::producer::{PLAIN_FLASH_BYTES, ready_extent_mask};
 use crate::protocol::{
     Callback, CallbackArgument, CommandKind, ProtocolError, Request, RequestId,
     COMMAND_COUNT, ENVELOPE_BYTES,
@@ -13,7 +19,9 @@ use crate::protocol::{
 use crate::receiver::Receiver;
 use crate::sender::Sender;
 use crate::timeout::{self, Milliseconds};
-use crate::nand::dma_native::{ClockBinding, ClockSource, CounterDirection, DrainContract};
+use crate::nand::dma_native::{ClockBinding, ClockSource, CounterDirection};
+#[cfg(not(loading_resident))]
+use crate::nand::dma_native::DrainContract as ProducerBacking;
 use crate::nand::dma_read::{Deadline, Instant};
 
 const COMPLETION_LATCHES: u32 = 0x0094_4440;
@@ -29,13 +37,19 @@ struct ChannelConfiguration { messages: u32, message_bytes: u32 }
 /// Stock queue60 payload limit: 16-byte message minus the 8-byte header.
 const MESSAGE_PAYLOAD_BYTES: u32 = 8;
 
+#[cfg(not(loading_resident))]
 const OVERLAY_PROGRESS: u16 = 0x6f00;
+#[cfg(not(loading_resident))]
 const OVERLAY_CALLBACK: u16 = 0x6f01;
+#[cfg(not(loading_resident))]
 const IGNORE_MESSAGE: u16 = 0;
+#[cfg(not(loading_resident))]
 const INADMISSIBLE_MESSAGE: i32 = -30;
 
+#[cfg(not(loading_resident))]
 static FINAL_CYCLE_IN_FLIGHT: AtomicU32 = AtomicU32::new(0);
 
+#[cfg(not(loading_resident))]
 #[no_mangle]
 pub static XM1_LOADING_PLAIN_FINAL_CYCLE: AtomicU32 = AtomicU32::new(0);
 
@@ -77,6 +91,7 @@ extern "C" {
 }
 
 // A second receive means the previous stock dispatch arm returned to Task95.
+#[cfg(not(loading_resident))]
 #[no_mangle]
 pub unsafe extern "C" fn xm1_loading_overlay_receive(channel: u32, output: *mut (), timeout: u32) -> i32 {
     if FINAL_CYCLE_IN_FLIGHT.load(Ordering::Relaxed) != 0 {
@@ -122,7 +137,7 @@ pub struct LoadingConfiguration {
     pub version: u32,
     /// Required, nonzero: the stock-wrapper callers' timeout in milliseconds.
     pub legacy_timeout_milliseconds: u32,
-    /// 1 selects the pinned FujiMod 3d90035d synchronous-copy contract;
+    /// 0 is the SD-only resident link; 1 selects the pinned FujiMod drain;
     /// 2 requires `quiescence` and its caller-owned context.
     pub drain_kind: u32,
     pub quiescence_context: *mut (),
@@ -150,7 +165,7 @@ impl NativeKernel {
 static mut CLOCK: MaybeUninit<ClockBinding> = MaybeUninit::uninit();
 static TASK_NAME: &[u8; 15] = b"flashloader-rs\0";
 static mut TASK_ARGUMENT: u32 = 0;
-static mut CONFIGURATION: MaybeUninit<(Milliseconds, DrainContract)> = MaybeUninit::uninit();
+static mut CONFIGURATION: MaybeUninit<(Milliseconds, ProducerBacking)> = MaybeUninit::uninit();
 /// Absolute deadlines formed for posted requests; one per request.
 #[no_mangle]
 pub static XM1_LOADING_DEADLINE_CALLS: AtomicU32 = AtomicU32::new(0);
@@ -195,9 +210,9 @@ fn store_completion(completion: Completion) {
     COMPLETION_IDS[completion.kind.index()].store(completion.id.word(), Ordering::Release);
 }
 
-fn configured() -> Option<(Milliseconds, DrainContract)> {
+fn configured() -> Option<(Milliseconds, ProducerBacking)> {
     if !CONFIGURED.load(Ordering::Acquire) { return None; }
-    Some(unsafe { ptr::addr_of!(CONFIGURATION).cast::<(Milliseconds, DrainContract)>().read() })
+    Some(unsafe { ptr::addr_of!(CONFIGURATION).cast::<(Milliseconds, ProducerBacking)>().read() })
 }
 
 fn clock() -> &'static ClockBinding {
@@ -416,30 +431,42 @@ pub unsafe extern "C" fn xm1_loading_configure(configuration: *const LoadingConf
     let Some(configuration) = (unsafe { configuration.as_ref() }) else { return -30; };
     if configuration.version != 2 { return -30; }
     let Some(legacy_timeout) = Milliseconds::new(configuration.legacy_timeout_milliseconds) else { return -30; };
-    let drain = match configuration.drain_kind {
-        1 => DrainContract::FujiMod3d90035d,
-        2 => {
-            let Some(context) = NonNull::new(configuration.quiescence_context) else { return -30; };
-            let Some(quiescent) = configuration.quiescence else { return -30; };
-            DrainContract::External { context, quiescent }
-        }
-        _ => return -30,
-    };
+    let Some(backing) = producer_backing(configuration) else { return -30; };
     unsafe {
         ptr::addr_of_mut!(CLOCK).cast::<ClockBinding>().write(ClockBinding::new(
             CounterDirection::Up,
             ClockSource::NativeCore0,
         ));
-        ptr::addr_of_mut!(CONFIGURATION).cast::<(Milliseconds, DrainContract)>().write((legacy_timeout, drain));
+        ptr::addr_of_mut!(CONFIGURATION).cast::<(Milliseconds, ProducerBacking)>().write((legacy_timeout, backing));
     }
     CONFIGURED.store(true, Ordering::Release);
     0
 }
 
+#[cfg(not(loading_resident))]
+fn producer_backing(configuration: &LoadingConfiguration) -> Option<ProducerBacking> {
+    match configuration.drain_kind {
+        1 => Some(ProducerBacking::FujiMod3d90035d),
+        2 => Some(ProducerBacking::External {
+            context: NonNull::new(configuration.quiescence_context)?,
+            quiescent: configuration.quiescence?,
+        }),
+        _ => None,
+    }
+}
+
+#[cfg(loading_resident)]
+fn producer_backing(configuration: &LoadingConfiguration) -> Option<ProducerBacking> {
+    if configuration.drain_kind != 0 || !configuration.quiescence_context.is_null() || configuration.quiescence.is_some() {
+        return None;
+    }
+    ProducerBacking::from_preloaded_mode()
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn xm1_loading_initialize(argument: u32) -> i32 {
     if SENDER_READY.load(Ordering::Acquire) { return 0; }
-    let Some((_, drain)) = configured() else { return -1; };
+    let Some((_, backing)) = configured() else { return -1; };
     unsafe {
         TASK_ARGUMENT = argument;
         ptr::addr_of_mut!(RECEIVER).cast::<Receiver>().write(Receiver::new());
@@ -450,7 +477,7 @@ pub unsafe extern "C" fn xm1_loading_initialize(argument: u32) -> i32 {
             store(COMPLETION_LATCHES + index as u32 * 4, 0);
         }
         store(PUBLIC_BUSY, 0);
-        ptr::addr_of_mut!(PRODUCER).cast::<NativeProducer>().write(NativeProducer::new(clock(), drain));
+        ptr::addr_of_mut!(PRODUCER).cast::<NativeProducer>().write(NativeProducer::new(clock(), backing));
     }
     let mut kernel = NativeKernel::retained();
     match Sender::new(&mut kernel) {
