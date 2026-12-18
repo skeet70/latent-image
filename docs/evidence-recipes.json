@@ -7285,7 +7285,7 @@
     "id": "E-XM1-STILL-MODE-ZERO-CONTRACT-150",
     "claim": "Stock and linked X-M1 1.50 capture call the {{request_bytes}}-byte geometry request copy with the same source and destination, successfully register subscriber {{subscriber}} through descriptor {{descriptor}} on IRQ{{line}}, and issue {{filter_count}} identical admitted filter write. The sampled request bytes match. For the mode zero row {{row}}, both sample the same nonzero request+0xc8 word at runtime {{runtime}} plus 0xe8 before it supplies control bit 24. The {{program_count}} sampled raster writes match in order: programmed RAW {{raw_extent}}, pitch word {{raw_pitch}}, and color {{color_extent}}, pitch word {{color_pitch}}. Both refuse START word {{start_value}}, before completion or any SD write command. Stock's subscriber reads and writes back status {{status_word}} and dispatches the copied callback. The archived linked strict-filter request's callback sends event {{callback_event}} to the task waiting on mask {{wait_mask}}.",
     "scope": "Stock image 4 and 5 bytes checked against x70view {{decomp}}. The matched pair runs ordinary half/full shutter input in FujiMod under the unchanged second-filter-save-software-v1 profile. Observer stock and composed roles retain {{stock_events}} and {{linked_events}} events with no dropped or pending events at the stop. The request snapshot and selected operands are bound, not the copied runtime destination; other RAM contexts are incomplete. The sensor and capture timing are scenario inputs.",
-    "notes": "The software flag, selected programmed words and IRQ registration do not establish bit 24's hardware effect, actual raster ownership, physical timing, filter behavior, DMA or callback delivery. No new device command is admitted.",
+    "notes": "The derived save candidate adds the owned EXIF and file-machine overlay while preserving the same selected prefix and v1 refusal; neither writer ran on that route. The software flag, selected programmed words and IRQ registration do not establish bit 24's hardware effect, actual raster ownership, physical timing, filter behavior, DMA or callback delivery. No new device command is admitted.",
     "artifacts": [
       "private-data/scratch/OwnedPlainProgress/runs/20261218T204632Z-still-mode-source-contract/result/image-digests.txt",
       "private-data/scratch/OwnedPlainProgress/runs/20261218T210309Z-still-prefix-pair-verdict/result/inputs.txt"
@@ -7313,7 +7313,11 @@
       {"name": "color_pitch", "path": "private-data/scratch/OwnedPlainProgress/runs/20261218T210412Z-still-prefix-raster-projection/result/verdict.json", "pointer": ["color_pitch_word"]},
       {"name": "card_write_commands", "path": "private-data/scratch/OwnedPlainProgress/runs/20261218T210412Z-still-prefix-raster-projection/result/verdict.json", "pointer": ["write_commands_seen"], "expected": 0},
       {"name": "stock_events", "path": "private-data/scratch/OwnedPlainProgress/runs/20261218T210145Z-still-prefix-stock/result/route-summary.json", "pointer": ["coverage", "captured"]},
-      {"name": "linked_events", "path": "private-data/scratch/OwnedPlainProgress/runs/20261218T210145Z-still-prefix-linked/result/route-summary.json", "pointer": ["coverage", "captured"]}
+      {"name": "linked_events", "path": "private-data/scratch/OwnedPlainProgress/runs/20261218T210145Z-still-prefix-linked/result/route-summary.json", "pointer": ["coverage", "captured"]},
+      {"name": "save_candidate", "path": "private-data/scratch/OwnedPlainProgress/runs/20261218T211128Z-linked-still-save-exact-overlay/result/verdict.json", "pointer": ["candidate_dat"]},
+      {"name": "save_candidate_overlay_verified", "path": "private-data/scratch/OwnedPlainProgress/runs/20261218T211128Z-linked-still-save-exact-overlay/result/verdict.json", "pointer": ["exact_overlay_readback"], "expected": true},
+      {"name": "save_candidate_parent_preserved", "path": "private-data/scratch/OwnedPlainProgress/runs/20261218T211128Z-linked-still-save-exact-overlay/result/verdict.json", "pointer": ["untouched_parent_outside_overlay"], "expected": true},
+      {"name": "save_candidate_prefix_equal", "path": "private-data/scratch/OwnedPlainProgress/runs/20261218T211303Z-still-prefix-linked-save-compare/result/compared.json", "pointer": ["same_observed_software_prefix"], "expected": true}
     ]
   },
   {
