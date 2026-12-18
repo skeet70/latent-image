@@ -60,6 +60,7 @@ haskell_binary(
     main_file = "StageTelemetryMain.hs",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
+        ":root-task-artifact",
         "//emulation:case-sha256",
         "//emulation:image4-staging-lib",
         "//host:aeson",

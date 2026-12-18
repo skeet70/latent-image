@@ -15,34 +15,43 @@ import qualified FujiAF.Host as H
 import qualified FujiAF.UpdateContainer as U
 import qualified Replacement.FixedImage.Layout as Layout
 import qualified Replacement.FixedImage.Record as R
+import qualified Replacement.RootTask.Artifact as Root
 import System.Directory (canonicalizePath)
 import System.Environment (getArgs, getEnv)
 import System.Exit (ExitCode (ExitSuccess))
 import System.FilePath ((</>))
 
-data LinkKind = RootTrace | Registration
+data RegistrationService = Retained | Owned Root.LinkedAppCallback
+data LinkKind = RootTrace | Registration RegistrationService
 
 entryName, recordName, outputName :: LinkKind -> String
 entryName RootTrace = "xm1_root_telemetry"
-entryName Registration = "xm1_record_root_registration"
+entryName (Registration _) = "xm1_record_root_registration"
 recordName RootTrace = "XM1_TRACE"
-recordName Registration = "XM1_ROOT_REGISTRATION"
+recordName (Registration _) = "XM1_ROOT_REGISTRATION"
 outputName RootTrace = "root-telemetry-sd"
-outputName Registration = "root-registration-sd"
+outputName (Registration Retained) = "root-registration-sd"
+outputName (Registration (Owned _)) = "owned-root-registration-sd"
 
 hookSite, hookWord, stockWord :: LinkKind -> Word32
 hookSite RootTrace = 0x69d160
-hookSite Registration = 0x69d298
+hookSite (Registration _) = 0x69d298
 hookWord RootTrace = 0xea000000
-hookWord Registration = 0xeb000000
+hookWord (Registration _) = 0xeb000000
 stockWord RootTrace = 0xe92d4830
-stockWord Registration = 0xeb022061
+stockWord (Registration _) = 0xeb022061
 
 sha :: B.ByteString -> String
 sha = SHA.sha256Hex . SHA.sha256
 
 checked :: Either String a -> IO a
 checked = either H.failH pure
+
+admitApp :: FilePath -> FilePath -> IO Root.LinkedAppCallback
+admitApp bin symbols = do
+  bytes <- H.readRegular 0x242c bin
+  names <- H.readRegular 0x400000 symbols
+  either (H.failH . show) pure (Root.deriveAppCallback bytes names)
 
 run :: FilePath -> [String] -> IO ()
 run tool arguments = do
@@ -101,7 +110,7 @@ stage kind tools buildImage bodyPath symbolsPath datPath image4Path = do
       let bytes = B.replicate (fromIntegral recordBytes) 0
       pure (bytes, ["root_entry" .= hookSite kind, "initial_trace_sha256" .= sha bytes,
         "trace_address" .= recordAddress, "trace_bytes" .= recordBytes])
-    Registration -> do
+    Registration _ -> do
       let bytes = B.concat (map U.putWord32 [0,1,hookSite kind,0,0,0,0,0])
       H.ensure (recordBytes == 32 && recordAddress >= first && toInteger recordAddress + 32 == toInteger end
         && bssFirst == end && bssEnd == end && B.drop (fromIntegral (recordAddress - first)) body == bytes)
@@ -109,9 +118,17 @@ stage kind tools buildImage bodyPath symbolsPath datPath image4Path = do
       pure (bytes, ["call_site" .= hookSite kind, "initial_record_sha256" .= sha bytes,
         "record_address" .= recordAddress, "record_bytes" .= recordBytes])
   hook <- checked (rootPublication kind entry)
-  let rows = hook : R.reservationPublications
-      build = R.crc32 (body <> B.concat [U.putWord32 new | R.Publication _ _ _ new <- rows])
-  patched <- checked (R.applyPublications R.Image4 (R.LoadAddress 0x61c400) rows image4)
+  let (appImage, appPatches, appMetadata) = case kind of
+        Registration (Owned app) ->
+          ( Root.stageAppImage4 image4 app
+          , Root.appCallbackPatches app
+          , ["app_callback_sha256" .= sha (Root.appCallbackBytes app)] )
+        _ -> (image4, [], [])
+      rows = hook : R.reservationPublications
+      build = R.crc32 (B.concat (body : [U.putWord32 new | R.Publication _ _ _ new <- rows] ++ map snd appPatches))
+      appChanges = [(at, B.take (B.length new) (B.drop (fromIntegral (at - 0x61c400)) image4), new)
+                   | (at, new) <- appPatches]
+  patched <- checked (R.applyPublications R.Image4 (R.LoadAddress 0x61c400) rows appImage)
   bank <- checked (R.makeRecord (R.BuildId build) (R.BodyBounds first end) (R.Bss bssFirst bssEnd) body)
   staged <- I.candidateDat <$> I.runImage4Staging tools scratch dat dat patched
   parsed <- checked (U.parseContainer staged)
@@ -128,20 +145,23 @@ stage kind tools buildImage bodyPath symbolsPath datPath image4Path = do
   H.ensure (sha stock == "ebf77d9e0117237ff5406a26373103d0c41072c7a53816099e069b9b53de31f7"
     && sha ffsys == "c393cd3cabdedb7680a92855539d4a9bc9b7ec18dcb09b9b73ec4e6ad5c6c19e") "stock envelope changed"
   verifyChanges stock boot ((Layout.imageBase, B.replicate (B.length bank) 0, bank) :
-    [(at, U.putWord32 old, U.putWord32 new) | R.Publication _ at old new <- rows])
+    [(at, U.putWord32 old, U.putWord32 new) | R.Publication _ at old new <- rows] ++ appChanges)
   H.ensure (B.take (fromIntegral recordBytes) (B.drop (fromIntegral recordAddress) boot) == initial)
     "FFBOOT does not carry the initial telemetry record"
   L.writeFile (result </> outputName kind ++ ".json") (encode (object
     ([ "card_use" .= ("emulator-only" :: String), "firmware_sha256" .= sha dat, "ffboot_sha256" .= sha boot, "ffsys_sha256" .= sha ffsys
      , "body_sha256" .= sha body, "entry" .= entry, "build_id" .= build
      , "bank_base" .= Layout.imageBase, "bank_bytes" .= B.length bank, "publication_words" .= length rows
-     ] ++ metadata)) <> "\n")
+     ] ++ metadata ++ appMetadata)) <> "\n")
 
 main :: IO ()
 main = getArgs >>= \args -> case args of
-  "registration" : rest -> stageWith Registration rest
+  "owned-registration" : appBin : appSymbols : rest -> do
+    app <- admitApp appBin appSymbols
+    stageWith (Registration (Owned app)) rest
+  "registration" : rest -> stageWith (Registration Retained) rest
   rest -> stageWith RootTrace rest
   where
     stageWith kind [encoder, rebuild, decoder, builder, body, symbols, dat, image4] =
       stage kind (I.Tools encoder rebuild decoder) builder body symbols dat image4
-    stageWith _ _ = H.failH "usage: stage-root-telemetry [registration] ENCODER REBUILD DECODER BUILD_SD BODY SYMBOLS CANONICAL_DAT CANONICAL_IMAGE4"
+    stageWith _ _ = H.failH "usage: stage-root-telemetry [registration | owned-registration APP_BIN APP_SYMBOLS] ENCODER REBUILD DECODER BUILD_SD BODY SYMBOLS CANONICAL_DAT CANONICAL_IMAGE4"

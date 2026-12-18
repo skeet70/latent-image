@@ -12586,5 +12586,34 @@
       {"name":"intent","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T044410Z-root-registration-native-controls/result/verdict.json","pointer":["retained_in_flight","state"],"expected":"intent"},
       {"name":"passed","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T043925Z-root-registration-probe-native/result/verdict.json","pointer":["passed"],"expected":true}
     ]
+  },
+  {
+    "id": "E-XM1-ROOT-OWNED-REGISTRATION-SD-150",
+    "claim": "The stock-first native SD image with the owned app callback unit gives Root104 the same registration status {{status}} and immediate token {{token}} as stock. It calls the retained cyclic allocator and starter for ID {{cyclic_id}}. After Root returns, {{deliveries}} owned slot-64 dispatch entries pair with the retained guard callback on the same core and IRQ frame.",
+    "scope": "Official X-M1 1.50 NAND {{firmware_sha256}} and exact synthetic FFBOOT {{ffboot}} using callback artifact {{app_callback}}. Only the app callback carriers change beyond the earlier registration probe and reservation. The six probe stores, two record aliases and exact linked carrier bytes are verified with one {{vendor_windows}}-window USB pass. Detached shooting matches stock and neither medium changes. The standalone linked app oracle passes {{cases}} cases including create and start refusal, token reuse and wrap, and unregister boundaries. The delivery comparator refuses omitted callbacks and wrong return addresses.",
+    "notes": "Cyclic service, timer delivery, guard callback, charger and lens behavior remain stock. The natural route does not qualify all registry users or indefinite callback lifetime. The standalone controls supply synthetic service outcomes. Not a physical admission or a replacement for Body B's reviewed telemetry image.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T045715Z-stage-owned-root-registration/result/owned-root-registration-sd.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T050034Z-owned-root-registration-native/result/verdict.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T050034Z-owned-root-registration-native/result/replay.sh",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T050034Z-owned-app-callback-oracle/result/oracle.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T050244Z-owned-root-delivery/result/verdict.json"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050034Z-owned-root-registration-native/result/verdict.json","pointer":["firmware_sha256"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
+      {"name":"ffboot","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050034Z-owned-root-registration-native/result/verdict.json","pointer":["ffboot_sha256"],"expected":"f30e36f5106082246873031f91110b5fff2de48bc42b3d8649ee5df20befd35f"},
+      {"name":"app_callback","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050034Z-owned-app-callback-oracle/result/oracle.json","pointer":["inputs","owned_bin_sha256"],"expected":"c815915b8e5107ba42da76206806cce81c0655a7cb1c68e3af1fc09bc540b0c6"},
+      {"name":"status","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050034Z-owned-root-registration-native/result/verdict.json","pointer":["registration","raw_status"],"expected":0},
+      {"name":"token","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050034Z-owned-root-registration-native/result/verdict.json","pointer":["registration","raw_token"],"expected":30001},
+      {"name":"cyclic_id","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050034Z-owned-root-registration-native/result/verdict.json","pointer":["retained_cyclic_id"],"expected":"0x10040"},
+      {"name":"vendor_windows","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050034Z-owned-root-registration-native/result/verdict.json","pointer":["usb_windows"],"expected":11},
+      {"name":"deliveries","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050244Z-owned-root-delivery/result/verdict.json","pointer":["paired_deliveries"],"expected":173},
+      {"name":"missing_callback_refused","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050244Z-owned-root-delivery/result/verdict.json","pointer":["shortened_trace_refused"],"expected":true},
+      {"name":"wrong_lr_refused","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050244Z-owned-root-delivery/result/verdict.json","pointer":["wrong_lr_refused"],"expected":true},
+      {"name":"cases","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050034Z-owned-app-callback-oracle/result/oracle.json","pointer":["cases"],"operation":"length","expected":13},
+      {"name":"native_failures","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050034Z-owned-app-callback-oracle/result/oracle.json","pointer":["failures"],"expected":0},
+      {"name":"passed","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T050034Z-owned-root-registration-native/result/verdict.json","pointer":["passed"],"expected":true}
+    ]
   }
 ]
