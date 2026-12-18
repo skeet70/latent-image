@@ -48,13 +48,18 @@ selectFileServiceCut cut service
 selectFileServiceCut WholeFileService service = Right service
 selectFileServiceCut JournalReadProbe service = Right service
 selectFileServiceCut JournalWriteProbe service = Right service
-selectFileServiceCut JournalStartupProbe service = Right service
+selectFileServiceCut JournalStartupProbe service =
+  selectWorkers [(0x7120d8, "volume_attach_worker")] service
 selectFileServiceCut ReadWorkersOnly service = do
   case coldFileReceipt service of
     Nothing -> Left "the read-worker cut requires its file receipt"
     Just _ -> pure ()
-  selected <- mapM publication [(0x7115a4, "open_worker"), (0x71edbc, "read_worker"),
-    (0x711768, "close_worker"), (0x71eca4, "seek_worker")]
+  selectWorkers [(0x7115a4, "open_worker"), (0x71edbc, "read_worker"),
+    (0x711768, "close_worker"), (0x71eca4, "seek_worker")] service
+
+selectWorkers :: [(Word32, String)] -> ColdFileService -> Either String ColdFileService
+selectWorkers workers service = do
+  selected <- mapM publication workers
   pure service { coldRetired = map fst selected, coldEntries = map snd selected }
   where
     publication (site, name) = case ([entry | entry <- coldEntries service, entryName entry == name],
@@ -64,9 +69,9 @@ selectFileServiceCut ReadWorkersOnly service = do
         let word = sum [fromIntegral (B.index bytes index) `shiftL` (8 * index) | index <- [0..3]] :: Word32
             delta = (fromIntegral (word `shiftL` 8) :: Int32) `shiftR` 6
         unless (word .&. 0xff000000 == 0xea000000 && site + 8 + fromIntegral delta == entryTarget entry)
-          (Left ("read-worker publication has the wrong target: " ++ name))
+          (Left ("worker publication has the wrong target: " ++ name))
         pure (Span site bytes, entry)
-      _ -> Left ("read-worker publication is missing or ambiguous: " ++ name)
+      _ -> Left ("worker publication is missing or ambiguous: " ++ name)
 
 bindColdFileService :: B.ByteString -> Either String ColdFileService
 bindColdFileService input = do

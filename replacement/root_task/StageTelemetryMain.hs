@@ -642,7 +642,8 @@ stageColdFileService cut cardPrefix bootPath sysPath image4Path elfPath = do
         FS.JournalWriteProbe ->
           (parentDigest == calibrationDigest RetainedCalibration, "cold-journal-write-probe-sd.json")
         FS.JournalStartupProbe ->
-          (parentDigest == calibrationDigest RetainedCalibration, "cold-journal-startup-probe-sd.json")
+          (parentDigest `elem` [calibrationDigest RetainedCalibration, "fc675426546cc3e3483d3b2b8e58c5a730e2627010a21bc5f79dae53144e9da8"],
+           "cold-journal-startup-probe-sd.json")
   H.ensure (accepted && sha sys == coldSysDigest) "cold file service requires the admitted FFBOOT and FFSYS for this cut"
   layout <- traverse (\path -> H.readRegular (128 * 1024 * 1024) path >>= checked . Journal.bindStartupLayout) cardPrefix
   ColdStage boot report <- composeColdFileService cut layout Nothing parent image4 elf
