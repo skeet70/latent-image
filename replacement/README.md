@@ -1259,7 +1259,7 @@ Scope: FujiMod on exact emulator-only FFBOOT 2e91c38c786c7a3c53c774e8cd186b11f2c
 
 E-XM1-OWNED-CALIBRATION-RETAINED-NAND-150: The resident Rust calibration slice and scratch owner runs from cold SD with the stock indexed NAND reader still linked. The same-pass receipt records all six retained profile block reads, each between an owned semaphore-38 acquire and release. The nine earlier Task60 boundary results match the retained-driver parent with ticks removed.
 
-Scope: FujiMod on FFBOOT f01c276821c2134f93b885a03c28440498f4fe942ca4609ed432c369b63e324f. One ordinary USB session reads 1724 bytes in 11 windows, decodes 27 returned boundaries with IDs 3 and 7, and confirms startup and Task1 readiness. The staging profile excludes owned indexed transactions and the link retains the stock reader at 0x6a8ff0. Modeled SD and NAND remain unchanged. The separately reviewed Body B transaction image is byte-unchanged.
+Scope: FujiMod on FFBOOT f01c276821c2134f93b885a03c28440498f4fe942ca4609ed432c369b63e324f. One ordinary USB session reads 1724 bytes in 11 windows, decodes 27 returned boundaries with IDs 3 and 7, and confirms startup and Task1 readiness. The staging profile excludes owned indexed transactions and the link retains the stock reader at 0x6a8ff0. Modeled SD and NAND remain unchanged. The exact linked Task60 receiver also passes native template controls with scripted stock handbacks: head, direct middle and tail are copied on success; on a returning -17 at the head the scratch lease and busy state remain held, with no next read or success latch. The separately reviewed Body B transaction image is byte-unchanged.
 
 <!-- /evidence-record E-XM1-OWNED-CALIBRATION-RETAINED-NAND-150 -->
 

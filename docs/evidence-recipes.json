@@ -12947,8 +12947,8 @@
   {
     "id": "E-XM1-OWNED-CALIBRATION-RETAINED-NAND-150",
     "claim": "The resident Rust calibration slice and scratch owner runs from cold SD with the stock indexed NAND reader still linked. The same-pass receipt records all six retained profile block reads, each between an owned semaphore-38 acquire and release. The nine earlier Task60 boundary results match the retained-driver parent with ticks removed.",
-    "scope": "FujiMod on FFBOOT {{ffboot}}. One ordinary USB session reads {{bytes}} bytes in {{windows}} windows, decodes {{records}} returned boundaries with IDs 3 and 7, and confirms startup and Task1 readiness. The staging profile excludes owned indexed transactions and the link retains the stock reader at 0x6a8ff0. Modeled SD and NAND remain unchanged. The separately reviewed Body B transaction image is byte-unchanged.",
-    "notes": "The ordinary route did not select the factory template. This result proves neither the selected-template branch on silicon nor physical NAND drain. The new variant keeps retained reads rather than choosing the model's synchronous-copy rule.",
+    "scope": "FujiMod on FFBOOT {{ffboot}}. One ordinary USB session reads {{bytes}} bytes in {{windows}} windows, decodes {{records}} returned boundaries with IDs 3 and 7, and confirms startup and Task1 readiness. The staging profile excludes owned indexed transactions and the link retains the stock reader at 0x6a8ff0. Modeled SD and NAND remain unchanged. The exact linked Task60 receiver also passes native template controls with scripted stock handbacks: head, direct middle and tail are copied on success; on a returning -17 at the head the scratch lease and busy state remain held, with no next read or success latch. The separately reviewed Body B transaction image is byte-unchanged.",
+    "notes": "The ordinary cold route skips the factory template. The native template controls use a supplied source-bound flag and scripted retained leaf effects, not actual NAND or physical quiescence. The new variant does not choose the model's synchronous-copy rule.",
     "camera_state_change": "none",
     "artifacts": [
       "private-data/scratch/OwnedPlainProgress/runs/20261218T162933Z-retained-calibration-sd-stage/result/root-startup-task60-sd.json",
@@ -12956,7 +12956,10 @@
       "private-data/scratch/OwnedPlainProgress/runs/20261218T162933Z-retained-calibration-sd-stage/result/frozen-body-packet.txt",
       "private-data/scratch/OwnedPlainProgress/runs/20261218T163012Z-retained-calibration-vendor-usb/result/receipt.json",
       "private-data/scratch/OwnedPlainProgress/runs/20261218T163012Z-retained-calibration-vendor-usb/result/application-receipt.json",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T163012Z-retained-calibration-vendor-usb/result/verdict.json"
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T163012Z-retained-calibration-vendor-usb/result/verdict.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T164524Z-retained-calibration-template-native/result/replay.sh",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T164524Z-retained-calibration-template-native/result/retained-template-false.receipt.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T164524Z-retained-calibration-template-native/result/retained-template-true.receipt.json"
     ],
     "facts": [
       {"name":"firmware_sha256","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T162933Z-retained-calibration-sd-stage/result/root-startup-task60-sd.json","pointer":["firmware_sha256"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
@@ -12967,7 +12970,9 @@
       {"name":"bytes","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T163012Z-retained-calibration-vendor-usb/result/verdict.json","pointer":["bytes"],"expected":1724},
       {"name":"windows","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T163012Z-retained-calibration-vendor-usb/result/verdict.json","pointer":["windows"],"expected":11},
       {"name":"records","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T163012Z-retained-calibration-vendor-usb/result/verdict.json","pointer":["records"],"expected":27},
-      {"name":"template_selected","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T163012Z-retained-calibration-vendor-usb/result/receipt.json","pointer":["template","selected"],"expected":false}
+      {"name":"template_selected","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T163012Z-retained-calibration-vendor-usb/result/receipt.json","pointer":["template","selected"],"expected":false},
+      {"name":"template_success","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T164524Z-retained-calibration-template-native/result/retained-template-false.json","pointer":["passed"],"expected":true},
+      {"name":"template_failure_control","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T164524Z-retained-calibration-template-native/result/retained-template-true.json","pointer":["passed"],"expected":true}
     ]
   },
   {
