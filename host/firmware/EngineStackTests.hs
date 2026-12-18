@@ -1,8 +1,9 @@
+{-# LANGUAGE OverloadedStrings #-}
 module Main (main) where
 
 import qualified ArmElf as ELF
 import Control.Monad (unless)
-import Data.Aeson (eitherDecodeStrict')
+import Data.Aeson (Value (Null), eitherDecodeStrict', object, (.=))
 import Data.Aeson.Types (parseEither)
 import Data.Bits (shiftR, (.&.), (.|.))
 import qualified Data.ByteString as B
@@ -103,6 +104,20 @@ main = do
       rootRow = ("root", 4, "fixture register binding", [OwnedTarget "callback"])
       callbackRow targets = ("callback", 0, "fixture tail binding", targets)
       declare = either error id . stackTable 64
+      exact :: [Value] -> [Value] -> StackTable
+      exact rows bounds = either error id (parseEither parseStackTable (object
+        ["schema" .= (1 :: Int), "retained_reserve" .= Null, "sites" .= rows, "retained_bounds" .= bounds]))
+      exactBound target bytes = object
+        ["target" .= (target :: Word32), "bytes" .= (bytes :: Word32), "evidence" .= ("fixture leaf" :: String)]
+      exactRow symbol offset target = object
+        ["symbol" .= (symbol :: String), "offset" .= (offset :: Word32), "evidence" .= ("fixture target" :: String)
+        , "targets" .= [target]]
+      targetAddress = 0x00d52684
+      directImage = load base (root ++ callee) functions
+      explicitLeaf table' = pathBytes <$> stackPathWithTable directImage inRuntime table' "root"
+      explicitIndirect bounds = pathBytes <$> stackPathWithTable indirect inRuntime
+        (exact [exactRow "root" 4 (object ["owned" .= ("callback" :: String)]),
+                exactRow "callback" 0 (object ["retained" .= targetAddress])] bounds) "root"
       indirectPath rows = stackPathWithTable indirect inRuntime (declare rows) "root"
       inventory tableInput = fmap (map (\site -> (transferSymbol site, transferOffset site, transferLinks site)))
         (stackInventory indirect inRuntime tableInput "root")
@@ -163,6 +178,14 @@ main = do
         , ("table mode charges retained direct calls without adding sibling frames",
             (pathBytes <$> stackPathWithTable (either error id (ELF.parseElf (textElf base (root ++ callee) functions)))
               inRuntime (declare []) "root") == Right 108)
+        , ("exact mode refuses a retained direct call without its bound", explicitLeaf (exact [] []) == Left (UnboundedRetainedCall targetAddress))
+        , ("exact mode refuses a retained indirect target without its bound", explicitIndirect [] == Left (UnboundedRetainedCall targetAddress))
+        , ("exact mode charges the bound of the actual retained target",
+            explicitLeaf (exact [] [exactBound targetAddress 32]) == Right 76
+            && explicitIndirect [exactBound targetAddress 32] == Right 40)
+        , ("a zero bound is usable only when declared for the reached target",
+            explicitLeaf (exact [] [exactBound targetAddress 0]) == Right 44
+            && explicitLeaf (exact [] [exactBound (targetAddress + 4) 0]) == Left (UnboundedRetainedCall targetAddress))
         , ("inventory discovers nested transfers through a partial table",
             inventory Nothing == Right [("root", 4, True)] &&
               inventory (Just (declare [rootRow])) == Right [("root",4,True), ("callback",0,False)])

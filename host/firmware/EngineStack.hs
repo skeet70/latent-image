@@ -93,6 +93,7 @@ data StackRefusal
   | AmbiguousTransferRow Word32
   | InvalidStackSwitch String Word32
   | InvalidRetainedTarget Word32
+  | UnboundedRetainedCall Word32
   deriving (Eq, Show)
 
 data Function = Function {functionName :: String, functionStart :: Word32, functionEnd :: Word32}
@@ -122,27 +123,31 @@ data RegisterSite = RegisterSite
 
 data StackTarget = OwnedTarget String | RetainedTarget Word32 deriving (Eq, Ord, Show)
 data StackSwitch = StackSwitch String Word32 Word32 deriving Show
--- | The reserve for a retained call, the declared register-transfer rows, the declared stack switches and
--- per-target retained bounds that replace the reserve for their target.
-data StackTable = StackTable Word32 [(String, Word32, [StackTarget])] [StackSwitch] (M.Map Word32 Word32) deriving Show
+data RetainedBudget = DefaultReserve Word32 | RequireRetainedBounds deriving (Eq, Show)
+
+data StackTable = StackTable RetainedBudget [(String, Word32, [StackTarget])] [StackSwitch] (M.Map Word32 Word32) deriving Show
 
 stackTable :: Word32 -> [(String, Word32, String, [StackTarget])] -> Either String StackTable
-stackTable reserve rows = do
+stackTable = checkedStackTable . DefaultReserve
+
+checkedStackTable :: RetainedBudget -> [(String, Word32, String, [StackTarget])] -> Either String StackTable
+checkedStackTable reserve rows = do
   let keys = [(symbol, offset) | (symbol, offset, _, _) <- rows]
   unless (length keys == S.size (S.fromList keys)) (Left "duplicate indirect stack site")
   entries <- mapM (\(symbol, offset, evidence, targets) -> do
     unless (not (null symbol) && offset `mod` 4 == 0 && any (`notElem` (" \t\r\n" :: String)) evidence
       && length targets == S.size (S.fromList targets)) (Left "invalid indirect stack row")
-    unless (reserve > 0 || all (\case OwnedTarget _ -> True; RetainedTarget _ -> False) targets)
+    unless (reserve /= DefaultReserve 0 || all (\case OwnedTarget _ -> True; RetainedTarget _ -> False) targets)
       (Left "retained indirect target needs a positive reserve")
     pure (symbol, offset, targets)) rows
   pure (StackTable reserve entries [] M.empty)
 
+-- | A null retained reserve requires an explicit bound at every reachable retained target.
 parseStackTable :: Value -> Parser StackTable
 parseStackTable = withObject "stack table" $ \o -> do
   schema <- o .: "schema"
   unless (schema == (1 :: Int)) (fail "unsupported stack table schema")
-  reserve <- o .: "retained_reserve"
+  reserve <- maybe RequireRetainedBounds DefaultReserve <$> o .: "retained_reserve"
   rows <- mapM (withObject "stack site" $ \row ->
     (,,,) <$> row .: "symbol" <*> row .: "offset" <*> row .: "evidence"
       <*> (row .: "targets" >>= mapM parseTarget)) =<< o .: "sites"
@@ -155,8 +160,8 @@ parseStackTable = withObject "stack table" $ \o -> do
     unless (any (`notElem` (" \t\r\n" :: String)) evidence) (fail "retained bound needs evidence")
     (,) <$> row .: "target" <*> row .: "bytes") =<< (o .:? "retained_bounds" .!= [])
   unless (length bounds == M.size (M.fromList bounds)) (fail "duplicate retained bound")
-  StackTable bytes transfers_ _ _ <- either fail pure (stackTable reserve rows)
-  pure (StackTable bytes transfers_ switches (M.fromList bounds))
+  StackTable budget transfers_ _ _ <- either fail pure (checkedStackTable reserve rows)
+  pure (StackTable budget transfers_ switches (M.fromList bounds))
   where
     parseTarget = withObject "stack target" $ \o -> case KM.keys o of
       ["owned"] -> OwnedTarget <$> o .: "owned"
@@ -351,8 +356,12 @@ analyzeStack images mode root = do
         Just owned -> ownedEdge address owned
         Nothing -> Right (RetainedEdge target)
       retainedBound address = case table of
-        Just (StackTable bytes _ _ bounds) -> M.findWithDefault bytes address bounds
-        Nothing -> 0
+        Just (StackTable budget _ _ bounds) -> case M.lookup address bounds of
+          Just bytes -> Right bytes
+          Nothing -> case budget of
+            DefaultReserve bytes -> Right bytes
+            RequireRetainedBounds -> Left (UnboundedRetainedCall address)
+        Nothing -> Left (UnboundedRetainedCall address)
       empty = StackPath 0 []
       validateSwitches seen (StackSwitch name offset expected) = do
         function <- named name
@@ -398,8 +407,9 @@ analyzeStack images mode root = do
             (deepest, memo') <- foldM (\(best, current) edge -> do
                 (path, after) <- case edge of
                   OwnedEdge callee -> depthOf current (S.insert (functionStart function) visiting) callee
-                  RetainedEdge address -> let bound = retainedBound address in
-                    Right (StackPath bound [StackFrame "<retained reserve>" address bound], current)
+                  RetainedEdge address -> do
+                    bound <- retainedBound address
+                    pure (StackPath bound [StackFrame "<retained reserve>" address bound], current)
                 pure (if pathBytes path > pathBytes best then path else best, after)) (empty, memo) next
             let depth = local + toInteger (pathBytes deepest)
             unless (depth <= toInteger (maxBound :: Word32)) (Left (DepthOverflow (functionStart function)))
