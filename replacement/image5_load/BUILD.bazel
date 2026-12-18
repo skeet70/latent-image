@@ -51,6 +51,22 @@ xm1_rust_elf(
 )
 
 xm1_rust_staticlib(
+    name = "image5-sd-resident-rust",
+    src = "src.rs",
+    crate_name = "xm1_image5_load",
+    rustc_flags = ["--cfg", "xm1_sd_resident"],
+)
+
+xm1_rust_elf(
+    name = "image5-sd-resident-image",
+    rust_staticlib = ":image5-sd-resident-rust",
+    asm_srcs = ["entry.S"],
+    entry = "xm1_image5_load_entry",
+    link_script = "image5-load.ld",
+    extra_ldflags = ["-Wl,--gc-sections"],
+)
+
+xm1_rust_staticlib(
     name = "image5-decoder-rust",
     src = "decoder.rs",
     crate_name = "xm1_image5_decoder",
@@ -179,8 +195,15 @@ haskell_test(
     args = [
         "$(rootpath :image5-load-image.bin)",
         "$(rootpath :image5-load-image.symbols)",
+        "$(rootpath :image5-sd-resident-image.bin)",
+        "$(rootpath :image5-sd-resident-image.symbols)",
     ],
-    data = [":image5-load-image.bin", ":image5-load-image.symbols"],
+    data = [
+        ":image5-load-image.bin",
+        ":image5-load-image.symbols",
+        ":image5-sd-resident-image.bin",
+        ":image5-sd-resident-image.symbols",
+    ],
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
         ":image5-load-artifact",

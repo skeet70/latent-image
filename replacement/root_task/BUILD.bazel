@@ -121,6 +121,8 @@ haskell_binary(
         "//host:update-container",
         "//replacement/fixed_image:charger-refusal",
         "//replacement/fixed_image:contract",
+        "//replacement/image5_load:image5-load-artifact",
+        "//replacement/plain_load:plain-load-artifact",
         "//replacement/record5_staging:record5-staging",
         "//replacement/startup_artifact:startup-artifact",
     ],

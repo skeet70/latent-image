@@ -17,6 +17,8 @@ import qualified FujiAF.UpdateContainer as U
 import qualified Replacement.FixedImage.ChargerRefusal as Charger
 import qualified Replacement.FixedImage.Layout as Layout
 import qualified Replacement.FixedImage.Record as R
+import qualified Replacement.Image5Load.Artifact as Image5
+import qualified Replacement.PlainLoad.Artifact as Plain
 import qualified Replacement.Record5Staging as Record5
 import qualified Replacement.RootTask.Artifact as Root
 import qualified Replacement.StartupArtifact.Adapters as App
@@ -343,8 +345,65 @@ stage kind tools buildImage bodyPath symbolsPath datPath image4Path = do
      , "bank_base" .= Layout.imageBase, "bank_bytes" .= B.length bank, "publication_words" .= length rows
      ] ++ metadata ++ appMetadata ++ chargerMetadata)) <> "\n")
 
+stageResidentLoaders :: App.LinkedImage -> App.LinkedImage -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageResidentLoaders (App.LinkedImage (App.ImageBytes image5) (App.SymbolBytes image5Symbols))
+  (App.LinkedImage (App.ImageBytes plain) (App.SymbolBytes plainSymbols)) bootPath sysPath datPath image4Path = do
+  work <- getEnv "XM1_RUN_WORK"
+  result <- getEnv "XM1_RUN_RESULT"
+  parent <- H.readRegular 0x2000000 bootPath
+  sys <- H.readRegular 4096 sysPath
+  dat <- H.readRegular (64 * 1024 * 1024) datPath
+  image4 <- H.readRegular 0x300000 image4Path
+  image5Artifact <- admitted (Image5.deriveResidentArtifact image5 image5Symbols)
+  plainArtifact <- admitted (Plain.deriveArtifact plain plainSymbols)
+  _ <- admitted (Plain.canonicalSource dat image4)
+  let parentDigest = "1f49314b324fa620c9dc19bfc2232efc11143b1f455c84d44fa34bad01ef8c08"
+      sysDigest = "c393cd3cabdedb7680a92855539d4a9bc9b7ec18dcb09b9b73ec4e6ad5c6c19e"
+      this = Image5.residentCarrier image5Artifact
+      next = Plain.plainCarrier plainArtifact
+      base = 0x61c400
+      image5Start = 0x6a96c0
+      plainStart = 0x6a9844
+      markerOffset = fromIntegral (0x6a97e8 - image5Start)
+      at :: B.ByteString -> Word32 -> Int -> B.ByteString
+      at bytes address count = B.take count (B.drop (fromIntegral address) bytes)
+      canonical address count = at image4 (address-base) count
+      stockImage5 = canonical image5Start (B.length this)
+      parentImage5 = B.take markerOffset stockImage5 <> U.putWord32 0xe3a00000 <> B.drop (markerOffset+4) stockImage5
+      parentPlain = canonical plainStart (B.length next)
+      buildOffset = Layout.imageBase + 16
+      priorBuild = at parent buildOffset 4
+      build = R.crc32 (B.concat [priorBuild, this, next])
+      changes = [(image5Start,parentImage5,this),(plainStart,parentPlain,next),(buildOffset,priorBuild,U.putWord32 build)]
+      paint cursor [] = [B.drop (fromIntegral cursor) parent]
+      paint cursor ((address,_,bytes):rest) =
+        at parent cursor (fromIntegral (address-cursor)) : bytes : paint (address+fromIntegral (B.length bytes)) rest
+      candidate = B.concat (paint 0 changes)
+      producer address old new = object ["start" .= address, "bytes" .= B.length new, "stock_sha256" .= sha old, "owned_sha256" .= sha new]
+  H.ensure (sha parent == parentDigest && sha sys == sysDigest && build /= U.word32At priorBuild 0)
+    "resident producers require the qualified cold SD heap image"
+  H.ensure (U.word32At stockImage5 markerOffset == 0xebfffdcb && U.word32At parent 0x61c008 == 1
+    && at parent 0x73b4ac 8 == B.concat (map U.putWord32 [0xebfdb883,0xe1a08000])
+    && at parent 0x73b554 8 == B.concat (map U.putWord32 [0xebfdb8ba,0xe1a08000]))
+    "preloaded marker or retained producer caller differs"
+  verifyChanges parent candidate changes
+  _ <- checked (Charger.prove candidate)
+  B.writeFile (work </> "ffboot.bin") candidate
+  B.writeFile (work </> "ffsys.bin") sys
+  L.writeFile (result </> "root-startup-resident-sd.json") (encode (object
+    ["card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= parentDigest,
+     "firmware_sha256" .= sha dat, "ffboot_sha256" .= sha candidate, "ffsys_sha256" .= sysDigest, "build_id" .= build,
+     "startup_receipt_address" .= (0xaca9c0 :: Word32), "startup_receipt_bytes" .= (64 :: Int),
+     "image5_sha256" .= sha (at candidate 0xbf1a00 0x4f1e60), "plain_sha256" .= sha (at candidate 0x1100000 0x360000),
+     "producers" .= [producer image5Start parentImage5 this, producer plainStart parentPlain next]]) <> "\n")
+  where admitted value = either (H.failH . show) pure value
+
 main :: IO ()
 main = getArgs >>= \args -> case args of
+  ["root-startup-resident", image5, image5Symbols, plain, plainSymbols, parentBoot, parentSys, dat, image4] -> do
+    image5Artifact <- linked 388 image5 image5Symbols
+    plainArtifact <- linked 244 plain plainSymbols
+    stageResidentLoaders image5Artifact plainArtifact parentBoot parentSys dat image4
   "guarded-registration" : appBin : appSymbols : rest -> stageOwned RefuseCharger appBin appSymbols rest
   "owned-registration" : appBin : appSymbols : rest -> stageOwned StockCharger appBin appSymbols rest
   "registration" : rest -> stageWith (Registration Retained) rest
@@ -373,4 +432,6 @@ main = getArgs >>= \args -> case args of
       stageWith (Registration (Owned policy app)) rest
     stageWith kind [encoder, rebuild, decoder, builder, body, symbols, dat, image4] =
       stage kind (I.Tools encoder rebuild decoder) builder body symbols dat image4
-    stageWith _ _ = H.failH "usage: stage-root-telemetry [root-milestones | root-task1 ACTOR ACTOR_SYMBOLS PUMP PUMP_SYMBOLS | (root-startup | root-startup-receipt | root-startup-heap HEAP_BIN HEAP_SYMBOLS) INIT5 INIT5_SYMBOLS CONSTRUCTORS CONSTRUCTOR_SYMBOLS ACTOR ACTOR_SYMBOLS PUMP PUMP_SYMBOLS | registration | root-owned-registration | (owned-registration | guarded-registration) APP_BIN APP_SYMBOLS] ENCODER REBUILD DECODER BUILD_SD BODY SYMBOLS CANONICAL_DAT CANONICAL_IMAGE4"
+    stageWith _ _ = H.failH (unlines
+      ["usage: stage-root-telemetry [root-milestones | root-task1 ACTOR ACTOR_SYMBOLS PUMP PUMP_SYMBOLS | (root-startup | root-startup-receipt | root-startup-heap HEAP_BIN HEAP_SYMBOLS) INIT5 INIT5_SYMBOLS CONSTRUCTORS CONSTRUCTOR_SYMBOLS ACTOR ACTOR_SYMBOLS PUMP PUMP_SYMBOLS | registration | root-owned-registration | (owned-registration | guarded-registration) APP_BIN APP_SYMBOLS] ENCODER REBUILD DECODER BUILD_SD BODY SYMBOLS CANONICAL_DAT CANONICAL_IMAGE4"
+      ,"       stage-root-telemetry root-startup-resident IMAGE5_BIN IMAGE5_SYMBOLS PLAIN_BIN PLAIN_SYMBOLS PARENT_FFBOOT PARENT_FFSYS CANONICAL_DAT CANONICAL_IMAGE4"])

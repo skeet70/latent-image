@@ -13,19 +13,20 @@ import Emulation.OwnedCase
 import Emulation.Sha256 (sha256, sha256Hex)
 import FujiAF.JSON (encodeCanonical)
 import qualified Replacement.PlainLoad.Admission as Plain
-import Replacement.Image5Load.Admission (deriveProducerProof, refusalPc)
+import Replacement.Image5Load.Admission (deriveProducerProof, deriveResidentProducerProof, refusalPc)
 import System.Directory (makeAbsolute, removeDirectoryRecursive)
 import System.Environment (getArgs, getEnv)
 
 newtype BssBase = BssBase Word32
 newtype FlashLength = FlashLength Word32
 newtype BssLength = BssLength Word32
+newtype ModeWord = ModeWord Word32
 
 data FillRoute = RequestRejected | UnalignedBase | UnalignedLength deriving (Eq, Show)
 data Route = Route FillRoute BssBase BssLength
 data Role = Retained | Owned | Faulty F.Fault deriving Show
 data Producer = Image5 | Plain deriving Show
-data Scenario = CpuFill Route | MissingSegment Producer GuestAddress | PlainSkip FlashLength
+data Scenario = CpuFill Route | ResidentFill ModeWord Route | MissingSegment Producer GuestAddress | PlainSkip FlashLength
 
 label :: Show a => a -> String
 label = map toLower . show
@@ -83,11 +84,14 @@ fixture stock producer role scenario = CaseSpec
   where
     (base,size) = case scenario of
       CpuFill (Route _ (BssBase start) (BssLength bytes)) -> (start,bytes)
+      ResidentFill _ (Route _ (BssBase start) (BssLength bytes)) -> (start,bytes)
       MissingSegment _ _ -> (0x210020,64)
       PlainSkip _ -> (0x210020,64)
     flashLength = case scenario of PlainSkip (FlashLength bytes) -> bytes; _ -> 0x2e0000
+    mode = case scenario of ResidentFill (ModeWord value) _ -> value; _ -> 1
     (scenarioName,missing,target,expectedStatus,expectedRegisters) = case scenario of
       CpuFill (Route name _ _) -> (label name,False,Image5,StopAddress,[(R0,0x3c),(R1,0x957604)])
+      ResidentFill (ModeWord value) (Route name _ _) -> ("resident-" ++ show value ++ "-" ++ label name,False,Image5,StopAddress,[(R0,0x3c),(R1,0x957604)])
       MissingSegment selected refusal -> ("missing-" ++ label selected,True,selected,InstructionBudget,[(Pc,guestWord refusal)])
       PlainSkip (FlashLength bytes) -> ("plain-skip-" ++ show bytes,False,Plain,StopAddress,[(R0,0x3c),(R1,0x957604)])
     (producerEntry,commandIndex) = case target of Image5 -> (0x6a96c0,0); Plain -> (0x6a9844,3)
@@ -95,13 +99,14 @@ fixture stock producer role scenario = CaseSpec
     stockBody a end = (a,B.take (fromIntegral (end-a)) (B.drop (fromIntegral (a-0x61c400)) stock))
     ret value = assemble (wide 0 value ++ [0xe12fff1e])
     countAt offset result = assemble (wide 12 0x220000 ++ [0xe59c3000 + offset,0xe2833001,0xe58c3000 + offset] ++
-      (if result <= 255 then [0xe3a00000 + result] else wide 0 result) ++ [0xe12fff1e])
+      (if result == maxBound then [0xe3e00000] else if result <= 255 then [0xe3a00000 + result] else wide 0 result)
+      ++ [0xe12fff1e])
     resourceEvent release = wide 12 0x220000 ++ [0xe59c3080,0xe28c2c01] ++
       (if release then [0xe3800102] else []) ++ [0xe7820103,0xe2833001,0xe58c3080]
     bodies = [stockBody 0x73b3a0 0x73b728,stockBody 0x6a8f1c 0x6a8ff0,stockBody 0x7221a0 0x722218,
       stockBody 0x73b924 0x73b9ec,stockBody 0x73b760 0x73b7a0,
       (producerEntry,producer),(0x657114,assemble (wide 12 0x220000 ++ [0xe58c0024] ++ wide 0 (if missing then 0 else 0x200000) ++ [0xe12fff1e])),
-      (0x657184,countAt 44 1),(0x6571a0,countAt 40 0x200200),(0x66609c,countAt 4 1),(0x723cb8,ret 60),(0x723a14,ret 0),
+      (0x657184,countAt 44 mode),(0x6571a0,countAt 40 0x200200),(0x66609c,countAt 4 1),(0x723cb8,ret 60),(0x723a14,ret 0),
       (0x724b68,assemble (resourceEvent False) <> countAt 8 0),
       (0x724c00,assemble (resourceEvent True ++ [0xe3c00102] ++ wide 12 0x220000 ++ [0xe58c000c] ++ wide 3 (0x944440+commandIndex*4) ++ [0xe5933000,0xe58c3010,0xe3a00000,0xe12fff1e])),
       (0x69b9c4,assemble (wide 12 0x220000 ++ [0xe58c0034]) <> countAt 48 0),
@@ -123,6 +128,8 @@ main = do
       runMissing runner stockPath ownedPath plainPath output
     [runner,stockPath,plainPath,output,"--plain-skip","--native-jobs","1"] ->
       runPlainSkip runner stockPath plainPath output
+    [runner,stockPath,residentPath,output,"--resident","--native-jobs","1"] ->
+      runResident runner stockPath residentPath output
     [runner,stockPath,ownedPath,output,"--native-jobs","1"] -> do
       stock <- B.readFile stockPath
       owned <- B.readFile ownedPath
@@ -156,7 +163,36 @@ main = do
       unless (all fst results) (fail ("native producer route differs: " ++ root))
       removeDirectoryRecursive (work ++ "/routes.cases")
       putStrLn "six actual flashloader/image5 skip-refusal/CPU-fill routes and nine executed controls pass"
-    _ -> fail "usage: image5-native-routes RUNNER IMAGE4 IMAGE5_BIN REPORT --native-jobs 1 | RUNNER IMAGE4 IMAGE5_BIN PLAIN_BIN REPORT --missing-segments --native-jobs 1 | RUNNER IMAGE4 PLAIN_BIN REPORT --plain-skip --native-jobs 1"
+    _ -> fail "usage: image5-native-routes RUNNER IMAGE4 IMAGE5_BIN REPORT [--resident] --native-jobs 1 | RUNNER IMAGE4 IMAGE5_BIN PLAIN_BIN REPORT --missing-segments --native-jobs 1 | RUNNER IMAGE4 PLAIN_BIN REPORT --plain-skip --native-jobs 1"
+
+runResident :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+runResident runner stockPath residentPath output = do
+  stock <- B.readFile stockPath
+  resident <- B.readFile residentPath
+  unless (sha256Hex (sha256 stock) == "f2e2acab892dafeed85171f6870a411f0a2d5eae10921b86a24630d401dcff16") (fail "stock image4 identity differs")
+  _ <- either (fail . show) pure (deriveResidentProducerProof resident)
+  work <- getEnv "XM1_RUN_WORK"
+  let specs = [(mode,route,fixture stock resident Owned (ResidentFill (ModeWord mode) route))
+              | mode <- [1,0,2,7,maxBound], route <- routes]
+  batch <- writeBatch (work ++ "/resident.cases") [spec | (_,_,spec) <- specs]
+  observed <- loadObservedBatch runner batch
+  results <- forM (zip specs observed) $ \((mode,Route route (BssBase base) (BssLength size),spec),(_,obs)) -> do
+    let memory name = regionBytesOf obs (RegionId name)
+        sink = memory "sink"
+        halo = fromIntegral (base-0x210000)
+        extent = fromIntegral size
+        cleared = B.replicate halo 0xa5 <> B.replicate extent 0 <> B.replicate (4096-halo-extent) 0xa5
+        failed = readWordAt sink 24
+        passed = nativeStatus obs == StopAddress && memory "bss" == cleared && memory "destination" == B.replicate 4096 0x5a
+          && failed == (if mode == 1 then 0 else 1)
+          && readWordAt sink 0x38 == 1 && readWordAt sink 16 == 1
+          && readWordAt (memory "done") 0x440 == 1 && readWordAt (memory "mailbox") 0x600 == 0
+    pure (passed,object ["case" .= caseId spec,"mode" .= mode,"route" .= label route,"passed" .= passed,
+      "callback_failed" .= failed,"bss_sha256" .= sha256Hex (sha256 (memory "bss"))])
+  B.writeFile output (encodeCanonical (object ["resident_sha256" .= sha256Hex (sha256 resident),
+    "passed" .= all fst results,"results" .= map snd results]))
+  unless (all fst results) (fail "resident image5 caller/BSS contract differs")
+  putStrLn "fifteen resident image5 mode and dirty-BSS caller cases pass"
 
 runMissing :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
 runMissing runner stockPath ownedPath plainPath output = do

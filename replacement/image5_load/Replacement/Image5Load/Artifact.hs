@@ -2,6 +2,7 @@
 module Replacement.Image5Load.Artifact
   ( CanonicalSource, LinkedArtifact, StagedImage4, StagedCandidate, ArtifactError (..)
   , canonicalSource, deriveArtifact, artifactProof, stageImage4, stagedBytes, contractValue
+  , ResidentArtifact, deriveResidentArtifact, residentCarrier
   , stageCandidate, candidateBytes, candidateContractValue
   ) where
 
@@ -26,6 +27,7 @@ data ArtifactError = SourceMismatch | ExtentRejected | SymbolRejected | CodeReje
   deriving (Eq, Show)
 data CanonicalSource = CanonicalSource OriginalDat DecodedImage4 SourceIdentities
 data LinkedArtifact = LinkedArtifact B.ByteString SourceIdentity SourceIdentity CodeAddress ProducerProof
+newtype ResidentArtifact = ResidentArtifact LinkedArtifact
 data StagedImage4 = StagedImage4 CanonicalSource LinkedArtifact DecodedImage4
 data StagedCandidate = StagedCandidate StagedImage4 Image4.StagedCandidate
 
@@ -54,7 +56,13 @@ canonicalSource dat image = do
   pure (CanonicalSource (OriginalDat dat) (DecodedImage4 image) (SourceIdentities datIdentity imageIdentity))
 
 deriveArtifact :: B.ByteString -> B.ByteString -> Either ArtifactError LinkedArtifact
-deriveArtifact bytes symbolBytes = do
+deriveArtifact = deriveWith deriveProducerProof
+
+deriveResidentArtifact :: B.ByteString -> B.ByteString -> Either ArtifactError ResidentArtifact
+deriveResidentArtifact bytes symbols = ResidentArtifact <$> deriveWith deriveResidentProducerProof bytes symbols
+
+deriveWith :: (B.ByteString -> Either AdmissionError ProducerProof) -> B.ByteString -> B.ByteString -> Either ArtifactError LinkedArtifact
+deriveWith derive bytes symbolBytes = do
   symbols <- either (const (Left SymbolRejected)) Right (F.parseSymbols symbolBytes)
   let address symbol = do
         let name = case symbol of
@@ -72,21 +80,25 @@ deriveArtifact bytes symbolBytes = do
   require (start == origin && end > start && end <= limit
     && toInteger (B.length bytes) == toInteger endWord-toInteger startWord) ExtentRejected
   require (entry == start && rust > start && rust < end) SymbolRejected
-  proof <- either (Left . CodeRejected) Right (deriveProducerProof bytes)
+  proof <- either (Left . CodeRejected) Right (derive bytes)
   pure (LinkedArtifact bytes (identity bytes) (identity symbolBytes) rust proof)
 
 artifactProof :: LinkedArtifact -> ProducerProof
 artifactProof (LinkedArtifact _ _ _ _ proof) = proof
 
 stageImage4 :: CanonicalSource -> LinkedArtifact -> StagedImage4
-stageImage4 source@(CanonicalSource _ (DecodedImage4 original) _) artifact@(LinkedArtifact linked _ _ _ _) =
+stageImage4 source@(CanonicalSource _ (DecodedImage4 original) _) artifact =
   let CodeAddress start = origin
-      CodeAddress end = limit
       offset = fromIntegral (start-image4Base)
-      extent = fromIntegral (end-start)
-      padding = B.concat (replicate ((extent-B.length linked) `div` 4) (U.putWord32 0xe320f000))
-      staged = B.take offset original <> linked <> padding <> B.drop (offset+extent) original
+      staged = B.take offset original <> paddedCarrier artifact <> B.drop (offset+carrierBytes) original
   in StagedImage4 source artifact (DecodedImage4 staged)
+
+paddedCarrier :: LinkedArtifact -> B.ByteString
+paddedCarrier (LinkedArtifact linked _ _ _ _) =
+  linked <> B.concat (replicate ((carrierBytes-B.length linked) `div` 4) (U.putWord32 0xe320f000))
+
+residentCarrier :: ResidentArtifact -> B.ByteString
+residentCarrier (ResidentArtifact artifact) = paddedCarrier artifact
 
 stagedBytes :: StagedImage4 -> B.ByteString
 stagedBytes (StagedImage4 _ _ (DecodedImage4 bytes)) = bytes
