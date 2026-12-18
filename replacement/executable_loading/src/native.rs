@@ -183,9 +183,56 @@ impl SenderGuard {
         SENDER_BORROWED.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
             .map(|_| Self).map_err(|_| -2)
     }
+
+    fn sender(&mut self) -> Option<&mut Sender> {
+        if !SENDER_READY.load(Ordering::Acquire) { return None; }
+        Some(unsafe { &mut *ptr::addr_of_mut!(SENDER).cast::<Sender>() })
+    }
 }
 impl Drop for SenderGuard {
     fn drop(&mut self) { SENDER_BORROWED.store(0, Ordering::Release); }
+}
+
+#[repr(u32)]
+enum WaitOwner { Available, Waiting, Consumed }
+
+static WAIT_OWNERS: [AtomicU32; COMMAND_COUNT] = [const { AtomicU32::new(WaitOwner::Available as u32) }; COMMAND_COUNT];
+
+struct WaitTicket { request: Request, unpin: bool }
+
+impl WaitTicket {
+    fn reserve(request: Request, _: &mut SenderGuard) -> Result<Self, ProtocolError> {
+        match WAIT_OWNERS[request.kind.index()].compare_exchange(
+            WaitOwner::Available as u32, WaitOwner::Waiting as u32, Ordering::AcqRel, Ordering::Acquire,
+        ) {
+            Ok(_) => Ok(Self { request, unpin: true }),
+            Err(word) if word == WaitOwner::Consumed as u32 => Err(ProtocolError::MissingCompletion),
+            Err(_) => Err(ProtocolError::Outstanding),
+        }
+    }
+
+    fn wait(mut self) -> Result<Completion, ProtocolError> {
+        let request = self.request;
+        let mut kernel = NativeKernel::retained();
+        loop {
+            if !request.live(clock().now()) { return Err(ProtocolError::Expired); }
+            if let Some(completion) = kernel.peek_completion(request.id, request.kind) {
+                // The reaper owns slot retirement after the typed receipt is consumed.
+                self.unpin = false;
+                WAIT_OWNERS[request.kind.index()].store(WaitOwner::Consumed as u32, Ordering::Release);
+                return request.live(clock().now()).then_some(completion).ok_or(ProtocolError::Expired);
+            }
+            kernel.wait(request.id, request.kind, request.deadline)?;
+        }
+    }
+}
+
+impl Drop for WaitTicket {
+    fn drop(&mut self) {
+        if self.unpin {
+            WAIT_OWNERS[self.request.kind.index()].store(WaitOwner::Available as u32, Ordering::Release);
+        }
+    }
 }
 static mut COMPLETION_OUTCOMES: [MaybeUninit<crate::CompletionOutcome>; COMMAND_COUNT] =
     [const { MaybeUninit::uninit() }; COMMAND_COUNT];
@@ -204,11 +251,6 @@ fn read_completion(id: RequestId, kind: CommandKind) -> Completion {
     Completion { id, kind, outcome }
 }
 
-fn store_completion(completion: Completion) {
-    // The next request for this kind is posted only after the sender reads its outcome.
-    unsafe { ptr::write_volatile(completion_slot(completion.kind), completion.outcome); }
-    COMPLETION_IDS[completion.kind.index()].store(completion.id.word(), Ordering::Release);
-}
 
 fn configured() -> Option<(Milliseconds, ProducerBacking)> {
     if !CONFIGURED.load(Ordering::Acquire) { return None; }
@@ -217,10 +259,6 @@ fn configured() -> Option<(Milliseconds, ProducerBacking)> {
 
 fn clock() -> &'static ClockBinding {
     unsafe { &*ptr::addr_of!(CLOCK).cast::<ClockBinding>() }
-}
-fn sender_mut() -> Option<&'static mut Sender> {
-    if !SENDER_READY.load(Ordering::Acquire) { return None; }
-    Some(unsafe { &mut *ptr::addr_of_mut!(SENDER).cast::<Sender>() })
 }
 
 fn producer_mut() -> &'static mut NativeProducer {
@@ -313,6 +351,8 @@ impl<P: PostQueue> SenderKernel for NativeKernel<P> {
         if clock().now() >= deadline.instant() { return Err(ProtocolError::Expired); }
         let kind = CommandKind::from_operation(operation).ok_or(ProtocolError::InvalidCommand)?;
         let id = u32::from_le_bytes([envelope[4], envelope[5], envelope[6], envelope[7]]);
+        COMPLETION_IDS[kind.index()].store(0, Ordering::Relaxed);
+        WAIT_OWNERS[kind.index()].store(WaitOwner::Available as u32, Ordering::Relaxed);
         unsafe { ptr::addr_of_mut!(XM1_LOADING_ENVELOPES).cast::<[u8; ENVELOPE_BYTES]>().add(kind.index()).write_volatile(*envelope); }
         fence(Ordering::Release);
         let mut payload = [0u8; MESSAGE_PAYLOAD_BYTES as usize];
@@ -325,6 +365,10 @@ impl<P: PostQueue> SenderKernel for NativeKernel<P> {
         (published_id(kind) == Some(id)).then(|| read_completion(id, kind))
     }
 
+    fn completion_reserved(&self, kind: CommandKind) -> bool {
+        WAIT_OWNERS[kind.index()].load(Ordering::Acquire) == WaitOwner::Waiting as u32
+    }
+
     fn take_completion(&mut self, id: RequestId, kind: CommandKind) -> Option<Completion> {
         let completion = self.peek_completion(id, kind)?;
         COMPLETION_IDS[kind.index()].store(0, Ordering::Release);
@@ -332,10 +376,12 @@ impl<P: PostQueue> SenderKernel for NativeKernel<P> {
     }
 
     fn wait(&mut self, _: RequestId, kind: CommandKind, deadline: Deadline) -> Result<(), ProtocolError> {
-        if clock().now() >= deadline.instant() { return Err(ProtocolError::Expired); }
+        let remaining = deadline.instant().count().checked_sub(clock().now().count())
+            .filter(|remaining| *remaining != 0).ok_or(ProtocolError::Expired)?;
         let semaphore = load(COMPLETION_SEMAPHORES + kind.index() as u32 * 4);
         if semaphore == 0 { return Err(ProtocolError::NotConfigured); }
-        match unsafe { xm1_loading_wait_reserved(semaphore, 0) } {
+        let timeout = if remaining >= timeout::COUNTS_PER_TICK { timeout::POLL_KERNEL_UNITS } else { 0 };
+        match unsafe { xm1_loading_wait_reserved(semaphore, timeout) } {
             0 => status(unsafe { xm1_loading_signal_reserved(semaphore) }),
             -50 => Ok(()),
             code => Err(ProtocolError::Kernel(code)),
@@ -350,19 +396,24 @@ impl ReceiverKernel for NativeKernel {
         {
             return Err(ProtocolError::Expired);
         }
-        store_completion(publication.completion);
+        unsafe { completion_slot(request.kind).write_volatile(publication.completion.outcome); }
         if publication.completed_latch {
             store(COMPLETION_LATCHES + request.kind.index() as u32 * 4, 1);
         }
         store(PUBLIC_BUSY, u32::from(publication.busy));
+        COMPLETION_IDS[request.kind.index()].store(request.id.word(), Ordering::Release);
+        Ok(())
+    }
+
+    fn notify(&mut self, request: Request, publication: Publication) -> Result<(), ProtocolError> {
         let semaphore = load(COMPLETION_SEMAPHORES + request.kind.index() as u32 * 4);
-        if semaphore != 0 { status(unsafe { xm1_loading_signal_reserved(semaphore) })?; }
+        let signaled = if semaphore != 0 { status(unsafe { xm1_loading_signal_reserved(semaphore) }) } else { Ok(()) };
         if let Callback::Address(address) = request.callback {
             let callback: unsafe extern "C" fn(u32, u32) =
                 unsafe { core::mem::transmute(address.word() as usize) };
             unsafe { callback(request.argument.0, publication.callback_result.legacy_failed()); }
         }
-        Ok(())
+        signaled
     }
 }
 
@@ -392,10 +443,12 @@ fn latched(kind: CommandKind) -> bool {
 #[no_mangle]
 pub unsafe extern "C" fn xm1_loading_legacy_request(kind: u32, callback: u32, argument: u32) -> i32 {
     if !ready() { return -1; }
-    let Some(kind_value) = CommandKind::parse(kind) else { return -30; };
-    let Some(callback_value) = Callback::parse(callback) else { return -30; };
-    if latched(kind_value) {
-        if let Callback::Address(address) = callback_value {
+    let Some(kind) = CommandKind::parse(kind) else { return -30; };
+    let Some(callback) = Callback::parse(callback) else { return -30; };
+    let mut guard = match SenderGuard::acquire() { Ok(guard) => guard, Err(code) => return code };
+    if latched(kind) {
+        drop(guard);
+        if let Callback::Address(address) = callback {
             let callback: unsafe extern "C" fn(u32, u32) = unsafe { core::mem::transmute(address.word() as usize) };
             unsafe { callback(argument, 0); }
         }
@@ -405,7 +458,8 @@ pub unsafe extern "C" fn xm1_loading_legacy_request(kind: u32, callback: u32, ar
         Ok(deadline) => deadline,
         Err(error) => return external_status(error),
     };
-    unsafe { xm1_loading_request(kind, deadline.instant().count(), callback, argument) }
+    let Some(sender) = guard.sender() else { return -1; };
+    post(sender, kind, deadline, callback, CallbackArgument(argument)).map_or_else(external_status, |_| 0)
 }
 
 #[cfg(loading_startup_publication)]
@@ -415,13 +469,29 @@ mod startup_publication;
 #[no_mangle]
 pub unsafe extern "C" fn xm1_loading_legacy_cancel(kind: u32) -> i32 {
     if !ready() { return -1; }
-    let Some(kind_value) = CommandKind::parse(kind) else { return -30; };
-    if latched(kind_value) { return 0; }
-    let deadline = match legacy_deadline() {
-        Ok(deadline) => deadline,
+    let Some(kind) = CommandKind::parse(kind) else { return -30; };
+    let mut guard = match SenderGuard::acquire() { Ok(guard) => guard, Err(code) => return code };
+    if latched(kind) { return 0; }
+    let Some(sender) = guard.sender() else { return -1; };
+    let request = match sender.pending_for_kind(kind) {
+        Some(request) => request,
+        None => {
+            let deadline = match legacy_deadline() {
+                Ok(deadline) => deadline,
+                Err(error) => return external_status(error),
+            };
+            match post(sender, kind, deadline, Callback::None, CallbackArgument(0)) {
+                Ok(request) => request,
+                Err(_) => return -255,
+            }
+        }
+    };
+    let ticket = match WaitTicket::reserve(request, &mut guard) {
+        Ok(ticket) => ticket,
         Err(error) => return external_status(error),
     };
-    unsafe { xm1_loading_cancel(kind, deadline.instant().count()) }
+    drop(guard);
+    ticket.wait().map_or_else(external_status, |_| 0)
 }
 
 #[no_mangle]
@@ -499,15 +569,14 @@ pub unsafe extern "C" fn xm1_loading_request(
 ) -> i32 {
     let Some(kind) = CommandKind::parse(kind) else { return -30; };
     let Some(deadline) = Deadline::new(Instant::new(deadline)) else { return -30; };
-    let _guard = match SenderGuard::acquire() { Ok(guard) => guard, Err(code) => return code };
-    let Some(sender) = sender_mut() else { return -1; };
-    let callback = match Callback::parse(callback) { Some(callback) => callback, None => return -30 };
-    let mut clock = NativeClock;
-    let mut kernel = NativeKernel::retained();
-    match sender.send(kind, deadline, callback, CallbackArgument(argument), &mut clock, &mut kernel) {
-        Ok(_) => 0,
-        Err(error) => external_status(error),
-    }
+    let mut guard = match SenderGuard::acquire() { Ok(guard) => guard, Err(code) => return code };
+    let Some(sender) = guard.sender() else { return -1; };
+    let Some(callback) = Callback::parse(callback) else { return -30; };
+    post(sender, kind, deadline, callback, CallbackArgument(argument)).map_or_else(external_status, |_| 0)
+}
+
+fn post(sender: &mut Sender, kind: CommandKind, deadline: Deadline, callback: Callback, argument: CallbackArgument) -> Result<Request, ProtocolError> {
+    sender.send(kind, deadline, callback, argument, &mut NativeClock, &mut NativeKernel::retained())
 }
 
 #[no_mangle]
@@ -515,11 +584,22 @@ pub unsafe extern "C" fn xm1_loading_request_sync(kind: u32, deadline: u64, resu
     let Some(kind) = CommandKind::parse(kind) else { return -30; };
     let Some(deadline) = Deadline::new(Instant::new(deadline)) else { return -30; };
     if result.is_null() || (result as usize) & (core::mem::align_of::<CompletionWords>() - 1) != 0 { return -30; }
-    let _guard = match SenderGuard::acquire() { Ok(guard) => guard, Err(code) => return code };
-    let Some(sender) = sender_mut() else { return -1; };
-    let mut clock = NativeClock;
-    let mut kernel = NativeKernel::retained();
-    let completion = match sender.request_sync(kind, deadline, &mut clock, &mut kernel) {
+    let mut guard = match SenderGuard::acquire() { Ok(guard) => guard, Err(code) => return code };
+    let Some(sender) = guard.sender() else { return -1; };
+    let request = match post(sender, kind, deadline, Callback::None, CallbackArgument(0)) {
+        Ok(request) => request,
+        Err(error) => return external_status(error),
+    };
+    let ticket = match WaitTicket::reserve(request, &mut guard) {
+        Ok(ticket) => ticket,
+        Err(error) => return external_status(error),
+    };
+    drop(guard);
+    unsafe { write_receipt(ticket.wait(), result) }
+}
+
+unsafe fn write_receipt(outcome: Result<Completion, ProtocolError>, result: *mut CompletionWords) -> i32 {
+    let completion = match outcome {
         Ok(completion) => completion,
         Err(error) => return external_status(error),
     };
@@ -553,19 +633,15 @@ pub unsafe extern "C" fn xm1_loading_deadline_after_ms(timeout_milliseconds: u32
 pub unsafe extern "C" fn xm1_loading_wait_channel(kind: u32, result: *mut CompletionWords) -> i32 {
     let Some(kind) = CommandKind::parse(kind) else { return -30; };
     if result.is_null() || (result as usize) & (core::mem::align_of::<CompletionWords>() - 1) != 0 { return -30; }
-    let _guard = match SenderGuard::acquire() { Ok(guard) => guard, Err(code) => return code };
-    let Some(sender) = sender_mut() else { return -1; };
+    let mut guard = match SenderGuard::acquire() { Ok(guard) => guard, Err(code) => return code };
+    let Some(sender) = guard.sender() else { return -1; };
     let Some(request) = sender.pending_for_kind(kind) else { return -30; };
-    let mut clock = NativeClock;
-    let mut kernel = NativeKernel::retained();
-    let completion = match sender.wait(request, &mut clock, &mut kernel) {
-        Ok(completion) => completion,
+    let ticket = match WaitTicket::reserve(request, &mut guard) {
+        Ok(ticket) => ticket,
         Err(error) => return external_status(error),
     };
-    match CompletionWords::from_completion(completion) {
-        Ok(words) => { unsafe { result.write(words); } 0 }
-        Err(error) => external_status(error),
-    }
+    drop(guard);
+    unsafe { write_receipt(ticket.wait(), result) }
 }
 
 fn receive_once() -> Result<(), ProtocolError> {
@@ -601,7 +677,9 @@ fn dispatch_received(kind: CommandKind, payload: &QueuePayload) -> Result<(), Pr
     let mut clock = NativeClock;
     let mut kernel = NativeKernel::retained();
     let result = receiver.receive(kind.operation(), bytes, &mut clock, producer, &mut kernel);
-    if result.is_err() { store(PUBLIC_BUSY, 1); }
+    if result.is_err() && COMPLETION_IDS[kind.index()].load(Ordering::Acquire).to_le_bytes() != payload[..4] {
+        store(PUBLIC_BUSY, 1);
+    }
     result.map(|_| ())
 }
 
@@ -615,6 +693,8 @@ pub unsafe extern "C" fn xm1_loading_receive_once() -> i32 {
 pub unsafe extern "C" fn xm1_loading_observe_completion(kind: u32, result: *mut CompletionWords) -> i32 {
     let Some(kind) = CommandKind::parse(kind) else { return -30; };
     if result.is_null() || (result as usize) & (core::mem::align_of::<CompletionWords>() - 1) != 0 { return -30; }
+    let _guard = match SenderGuard::acquire() { Ok(guard) => guard, Err(code) => return code };
+    if WAIT_OWNERS[kind.index()].load(Ordering::Acquire) == WaitOwner::Consumed as u32 { return -4; }
     let Some(id) = published_id(kind) else { return -4; };
     match CompletionWords::from_completion(read_completion(id, kind)) {
         Ok(words) => { unsafe { result.write(words); } 0 }

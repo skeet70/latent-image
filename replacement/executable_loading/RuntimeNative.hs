@@ -6,6 +6,7 @@ import Data.Aeson (object, (.=))
 import qualified Data.ByteString as B
 import Data.Bits ((.&.), (.|.), shiftL)
 import Data.Char (isSpace)
+import Data.Int (Int32)
 import Data.List (nubBy)
 import qualified Data.Map.Strict as M
 import Data.Maybe (mapMaybe)
@@ -290,10 +291,69 @@ prepareFixture role bodyPath symbolsPath = do
       }
       where earlyOverlayReady = if role' == FinalNoticeRefused || workerRole role' then 1 else 0
 
+residentWaitControls :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+residentWaitControls runner bodyPath symbolsPath output = do
+  body <- B.readFile bodyPath
+  symbols <- parseSymbols ["__resident_body_start", "__resident_body_end", "__resident_bss_start", "__resident_bss_end", "xm1_resident_wait_control"] symbolsPath
+  let word name = guestWord (symbolAddress symbols name)
+      start = word "__resident_body_start"
+      end = word "__resident_body_end"
+      bss = word "__resident_bss_start"
+      bssEnd = word "__resident_bss_end"
+      entry = word "xm1_resident_wait_control"
+  unless (end == start + fromIntegral (B.length body) && bss >= end && bssEnd > bss
+          && entry >= start && entry < end) (fail "resident wait control link bounds differ")
+  functions <- textFunctions symbolsPath start end
+  let cases =
+        [ ("interleaved", [(0,0),(1,0),(2,0),(4,-2),(5,0),(6,0),(7,0),(8,1),(9,0x13579),(10,0),
+              (11,0),(12,0),(13,0),(14,2),(15,3),(16,7),(17,1),(18,8),(19,-2),(22,0),(23,1)])
+        , ("wait-refused", [(0,0),(1,0),(2,-17),(3,0),(6,0),(8,1),(9,0x13579),(14,2),(15,1),(22,0),(23,1)])
+        , ("expires-after-copy", [(0,0),(1,-3),(3,0x12345678),(6,0),(14,1),(15,2),(16,7),(17,1),(19,-4),(20,0),(21,0),(22,0),(23,1)])
+        , ("signal-refused", [(0,0),(1,0),(2,0),(6,-17),(8,1),(9,0x13579),(10,0),(14,1),(15,1),(19,0),(20,0),(21,0),(22,0),(23,1)])
+        , ("producer-refused", [(0,0),(1,0),(2,0),(6,0),(8,1),(9,0x13579),(10,1),(14,1),(15,1),(19,0),(20,1),(21,-19),(22,0),(23,0)])
+        , ("not-preloaded", [(0,-30),(14,0),(15,0),(22,0),(23,0)])
+        ] :: [(String, [(Int, Int32)])]
+      fixture role name = CaseSpec
+        { caseId = "resident-task60-" ++ name
+        , caseProvenance = "Linked resident Task60 actor with synthetic queue delivery, semaphore, callback and clock ports."
+        , caseExclusion = "Controlled reentry at the wait boundary, not RTOS scheduling, physical timing or NAND evidence."
+        , caseEntry = address entry, caseExit = address 0x100000
+        , caseRegions = [region "return" 0x100000 4 ReadExecute (word32le 0xe320f000),
+            region "body" start (B.length body) ReadExecute body,
+            region "bss" bss (fromIntegral (bssEnd-bss)) ReadWrite B.empty,
+            region "result" resultAddress 96 ReadWrite B.empty,
+            region "stack" 0x300000 0x20000 ReadWrite B.empty,
+            region "semaphores" 0x817700 36 ReadWrite (wordsAt 36 [(28,0x53)]),
+            region "latches" 0x944440 36 ReadWrite B.empty,
+            region "busy" 0x957600 4 ReadWrite B.empty,
+            region "tick" 0x400c0800 4 ReadWrite B.empty,
+            region "counter" 0xfff91000 4 ReadWrite B.empty]
+        , caseFunctions = functions
+        , caseInitial = [(R0,role),(R1,resultAddress),(R2,0),(R3,0),(Sp,0x320000),(Lr,0x100000),(Cpsr,0x13)] ++ [(reg,0) | reg <- [R4 .. R12]]
+        , caseExpectedStatus = Returned, caseExpectedRegisters = [(R0,0)], caseExpectedMemory = [], caseIgnoredMemory = []
+        , caseCp14Identity = Nothing, caseKernel = Just (KernelCase (InstructionLimit 200000) Nothing Nothing Nothing Nothing [] [] Nothing Nothing)
+        }
+      specs = zipWith (\role (name,_) -> fixture role name) [0..] cases
+  work <- getEnv "XM1_RUN_WORK"
+  batch <- writeBatchWithProfile Resource8 (work ++ "/resident-waits.cases") specs
+  observed <- loadObservedBatch runner batch
+  let results = zipWith (\(name, expected) (_, observation) ->
+        let bytes = regionBytesOf observation (RegionId "result")
+            mismatches = [(index,want,actual) | (index,want) <- expected, let actual = readWordAt bytes (index*4), fromIntegral want /= actual]
+            ok = nativeStatus observation == Returned && null mismatches
+        in (ok, object ["case" .= name, "passed" .= ok, "status" .= runnerStatusLabel (nativeStatus observation),
+          "mismatches" .= mismatches, "words" .= map (readWordAt bytes) [0,4..92],
+          "engine_error" .= show (nativeEngineError observation)])) cases observed
+      passed = length observed == length cases && all fst results
+  B.writeFile output (encodeCanonical (object ["passed" .= passed, "body_sha256" .= sha256Hex (sha256 body), "results" .= map snd results]))
+  unless passed (fail "resident Task60 linked wait controls differ")
+
 main :: IO ()
 main = do
   args <- getArgs
   case args of
+    [runner, "--resident-waits", body, symbols, output, "--native-jobs", "1"] ->
+      residentWaitControls runner body symbols output
     [runner, successBody, successSymbols, retentionBody, retentionSymbols, output, "--native-jobs", "1"] -> do
       let roles = [Success, FinalNoticeRefused, PlainSkip, Retention, EarlyTiming, LateTiming, BssComplete, BssPartial, BssCacheLate,
                    DecoderUnavailable, DecoderResetPending, DecoderNoFinal, DecoderFalseWake]

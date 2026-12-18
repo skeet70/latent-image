@@ -1,6 +1,6 @@
 use super::{
     NativeClock, NativeKernel, PostQueue, QueuePayload, SenderGuard, clock, completion_slot,
-    dispatch_received, latched, legacy_deadline, load, published_id, ready, sender_mut, status, store,
+    dispatch_received, latched, legacy_deadline, load, published_id, ready, status, store,
     xm1_loading_receive_message, COMMAND_COUNT, COMPLETION_SEMAPHORES, PUBLIC_BUSY, PUBLIC_LOADER_TASK,
     QUEUE_ID, XM1_LOADING_PLAIN_FINAL_CYCLE,
 };
@@ -144,8 +144,8 @@ fn startup_issue() -> Result<(RequestId, Deadline), ProtocolError> {
     let kernel = Kernel::new(SlotTable);
     let Context::Task(task) = kernel.context() else { return Err(ProtocolError::Kernel(Error::Context.status().0)); };
     if task.id().get() != 59 { return Err(ProtocolError::Kernel(Error::Context.status().0)); }
-    let _guard = SenderGuard::acquire().map_err(ProtocolError::Kernel)?;
-    let sender = sender_mut().ok_or(ProtocolError::NotConfigured)?;
+    let mut guard = SenderGuard::acquire().map_err(ProtocolError::Kernel)?;
+    let sender = guard.sender().ok_or(ProtocolError::NotConfigured)?;
     let mut port = NativeKernel(StartupTaskQueue(task));
     let request = sender.send(kind, load_deadline, Callback::None, CallbackArgument(0), &mut NativeClock, &mut port)?;
     Ok((request.id, deadline))

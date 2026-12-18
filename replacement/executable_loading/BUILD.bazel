@@ -160,27 +160,35 @@ genrule(
     for variant in ["native", "retention"]
 ]
 
-xm1_rust_staticlib(
-    name = "resident-task60-rust",
-    src = "resident_runtime.rs",
-    crate_name = "xm1_resident_task60",
-    rlib_deps = {
-        "xm1_application_nand": "//replacement/application_nand:arm",
-        "xm1_executable_loading": ":arm-resident",
-        "xm1_loading_policy": ":policy-resident-resident",
-    },
-    testonly = True,
-)
+[
+    xm1_rust_staticlib(
+        name = "resident-task60" + suffix + "-rust",
+        src = "resident_runtime.rs",
+        crate_name = "xm1_resident_task60",
+        data = ["resident_wait_fixture.rs"] if suffix else [],
+        rustc_flags = ["--cfg", "loading_resident_controls"] if suffix else [],
+        rlib_deps = {
+            "xm1_application_nand": "//replacement/application_nand:arm",
+            "xm1_executable_loading": ":arm-resident",
+            "xm1_loading_policy": ":policy-resident-resident",
+        },
+        testonly = True,
+    )
+    for suffix in ["", "-controls"]
+]
 
-xm1_rust_elf(
-    name = "resident-task60",
-    rust_staticlib = ":resident-task60-rust",
-    entry = "xm1_loading_startup",
-    link_script = "resident.ld",
-    link_includes = ["//replacement/fixed_image:fixed-memory.ld"],
-    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
-    testonly = True,
-)
+[
+    xm1_rust_elf(
+        name = "resident-task60" + suffix,
+        rust_staticlib = ":resident-task60" + suffix + "-rust",
+        entry = "xm1_resident_wait_control" if suffix else "xm1_loading_startup",
+        link_script = "resident.ld",
+        link_includes = ["//replacement/fixed_image:fixed-memory.ld"],
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
+        testonly = True,
+    )
+    for suffix in ["", "-controls"]
+]
 
 haskell_library(
     name = "image4-classes",

@@ -425,6 +425,7 @@ stageResidentTask60 (App.LinkedImage (App.ImageBytes body) (App.SymbolBytes name
     && sha image4 == "f2e2acab892dafeed85171f6870a411f0a2d5eae10921b86a24630d401dcff16")
     "Task60 requires the exact qualified resident SD parent and canonical source"
   symbols <- checked (F.parseSymbols names)
+  H.ensure (isLeft (F.lookupSymbol symbols "xm1_resident_wait_control")) "Task60 synthetic wait controls cannot be staged"
   let symbol name = checked (F.lookupSymbol symbols name)
       address name = F.symbolAddress <$> symbol name
       entry name = do

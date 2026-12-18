@@ -80,6 +80,7 @@ impl Receiver {
         }
         self.busy = published.busy;
         self.completed.remember(request.kind, published.completion.outcome);
+        kernel.notify(request, published)?;
         Ok(published.completion)
     }
 }

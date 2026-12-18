@@ -89,9 +89,9 @@ pub struct Publication {
 }
 
 pub trait ReceiverKernel {
-    /// A successful publication commits the result before notifying the waiter and callback.
-    /// An error commits nothing. Loaded and delegated commits check the deadline atomically.
+    /// An error commits nothing. Successful outcomes check the deadline at commit.
     fn publish(&mut self, request: Request, publication: Publication) -> Result<(), ProtocolError>;
+    fn notify(&mut self, request: Request, publication: Publication) -> Result<(), ProtocolError>;
 }
 
 pub trait SenderKernel {
@@ -101,6 +101,7 @@ pub trait SenderKernel {
     fn post(&mut self, queue: u32, operation: u16, envelope: &[u8; protocol::ENVELOPE_BYTES], deadline: Deadline) -> Result<(), ProtocolError>;
     /// Inspect a committed completion without consuming its typed result.
     fn peek_completion(&mut self, id: RequestId, kind: CommandKind) -> Option<Completion>;
+    fn completion_reserved(&self, _kind: CommandKind) -> bool { false }
     /// The completion slot is consumed only for the supplied request and command.
     fn take_completion(&mut self, id: RequestId, kind: CommandKind) -> Option<Completion>;
     /// A wake is not a completion. This wait is bounded by the absolute deadline.

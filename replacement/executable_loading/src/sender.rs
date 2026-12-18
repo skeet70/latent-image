@@ -41,7 +41,9 @@ impl Sender {
             let Some(completion) = kernel.peek_completion(request.id, request.kind) else { continue; };
             self.retained |= matches!(completion.outcome,
                 CompletionOutcome::Failed { retention: crate::Retention::HeldQuiescent | crate::Retention::Unproved, .. });
-            *slot = None;
+            if !kernel.completion_reserved(request.kind) {
+                *slot = None;
+            }
         }
     }
 
@@ -56,8 +58,8 @@ impl Sender {
                 }
                 self.retained |= matches!(completion.outcome,
                     CompletionOutcome::Failed { retention: crate::Retention::HeldQuiescent | crate::Retention::Unproved, .. });
-                if !request.live(clock.now()) { return Err(ProtocolError::Expired); }
                 self.pending[slot] = None;
+                if !request.live(clock.now()) { return Err(ProtocolError::Expired); }
                 return Ok(completion);
             }
             kernel.wait(request.id, request.kind, request.deadline)?;
