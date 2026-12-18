@@ -1653,7 +1653,7 @@ fileServiceSites :: FS.ColdFileService -> [Site]
 fileServiceSites service =
   [Site (FS.entryTarget entry) (fileServiceLabel name) "linked cold file service"
   | entry <- FS.coldEntries service, let name = FS.entryName entry,
-    name `elem` ("open_worker" : "close_worker" : requiredFileEntries)] ++
+    name `elem` ("open_worker" : "close_worker" : "seek_worker" : requiredFileEntries)] ++
   [Site address label "bound owned call to retained filesystem"
   | FS.Boundary operation pc <- FS.coldBoundaries service,
     (address,label) <- [(pc,fileCallLabel operation), (pc+4,fileReturnLabel operation)]]
@@ -1662,8 +1662,14 @@ newtype CompletionTarget = CompletionTarget Word32
 
 data CompletionBody = LinkedInterceptor | StockCompletion Int Digest
 
+data CompletionOperation = Transfer FS.FileOperation | SeekCompletion
+
+completionName :: CompletionOperation -> T.Text
+completionName (Transfer operation) = fileOperationName operation
+completionName SeekCompletion = "seek"
+
 data FileCompletionLayout = FileCompletionLayout
-  { completionOperation :: FS.FileOperation
+  { completionOperation :: CompletionOperation
   , completionLabel :: T.Text
   , completionCode :: Word32
   , completionFlagOffset :: Int
@@ -1674,11 +1680,13 @@ data FileCompletionLayout = FileCompletionLayout
 
 fileCompletionLayouts :: [FileCompletionLayout]
 fileCompletionLayouts =
-  [ FileCompletionLayout FS.Open (fileServiceLabel "open_worker") 0x2c17 0x40 True (CompletionTarget 0x007217f0) LinkedInterceptor
-  , FileCompletionLayout FS.Read (fileServiceLabel "read_worker") 0x2c18 0x10 True (CompletionTarget 0x0121a8e4)
+  [ FileCompletionLayout (Transfer FS.Open) (fileServiceLabel "open_worker") 0x2c17 0x40 True (CompletionTarget 0x007217f0) LinkedInterceptor
+  , FileCompletionLayout (Transfer FS.Read) (fileServiceLabel "read_worker") 0x2c18 0x10 True (CompletionTarget 0x0121a8e4)
       (StockCompletion 56 (Digest "1f9ce6ac5ea38c4990b440506d5f8c50d2963ec0a6995f09d5e93dbe5b41bf49"))
-  , FileCompletionLayout FS.Close (fileServiceLabel "close_worker") 0x2c1a 0x20 False (CompletionTarget 0x0121a988)
+  , FileCompletionLayout (Transfer FS.Close) (fileServiceLabel "close_worker") 0x2c1a 0x20 False (CompletionTarget 0x0121a988)
       (StockCompletion 52 (Digest "350341ba20d340b856b8fcd87dc1ab1a811957dec9f967eedd589963949a7402"))
+  , FileCompletionLayout SeekCompletion (fileServiceLabel "seek_worker") 0x2c1c 0x14 False (CompletionTarget 0x0121a954)
+      (StockCompletion 52 (Digest "e0f83126a503f4226aa5f7861f93088e7d23d9d6eef41e6d34ee1571d1661f66"))
   ]
 
 checkFileCallbackGuest :: Bridge -> FS.ColdFileService -> IO ()
@@ -1714,7 +1722,7 @@ readMediaTask bridge = do
   pure task
 
 callbackLabel :: FileCompletionLayout -> T.Text
-callbackLabel layout = "file-completion-callback-" <> fileOperationName (completionOperation layout)
+callbackLabel layout = "file-completion-callback-" <> completionName (completionOperation layout)
 
 fileCallbackSites :: [Site]
 fileCallbackSites =
@@ -1823,7 +1831,12 @@ fileCompletionSamples task ledger hits = do
               value <- if completionReturnsValue layout
                 then Just <$> needed "callback return value" (hitR 1 callbackHit)
                 else Right Nothing
-              pure (object ["operation" .= fileOperationName (completionOperation layout),
+              let operation = completionOperation layout
+                  position = case operation of
+                    SeekCompletion -> Just (object ["handle" .= word payload 4, "low" .= word payload 8,
+                      "high" .= word payload 12, "origin" .= word payload 16])
+                    Transfer _ -> Nothing
+              pure (object ["operation" .= completionName operation, "position" .= position,
                 "instruction" .= instructions, "core" .= core, "sp" .= sp, "lr" .= link,
                 "cpsr" .= psr, "header" .= headerAddress, "payload" .= word header 8,
                 "callback" .= callback, "callback_instruction" .= invoked, "callback_lr" .= callbackLink,
