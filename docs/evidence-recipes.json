@@ -12482,5 +12482,36 @@
       {"name":"pending_stock_matches_settled","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T030121Z-root-date-pending-menu/result/verdict.json","pointer":["stock_matches_settled"],"expected":true},
       {"name":"pending_root_matches_settled","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T030121Z-root-date-pending-menu/result/verdict.json","pointer":["root_matches_settled"],"expected":true}
     ]
+  },
+  {
+    "id": "E-XM1-ROOT-ONLY-PRELOADED-150",
+    "claim": "A stock-loader SD RAM image with only the owned Root task replacing image-4 code ran continuously from native mode-1 ROM through detached shooting in FujiMod. Both stock and Root SD images reached vector zero at tick {{vector_tick}}, with both DRAM views matching their exact FFBOOT. Task{{root_task}} executed the linked Root entry at tick {{root_entry_tick}}, and both roles reached the same detached shooting PNG {{detached_png}} at tick {{detached_tick}} before one emulated USB enumeration each. Neither role mutated the modeled SD or NAND through the observation.",
+    "scope": "Official {{firmware_sha256}} in NAND with the established no-lens programmed fixture. Candidate DAT {{root_dat}} changes only the Root task in image 4. Its FFBOOT {{root_ffboot}} and stock FFBOOT {{stock_ffboot}} keep the official boot records and stock later-loader actor; the prepared regular files carry the same FFSYS. The trace binds the exact Root carrier at entry and same-session readback, the selected Root service order, stock Task60, and the preloaded image5 and plain producers. The {{tail_bytes}}-byte ROM DMA suffix has no observed application access. The earlier mode-4 handoff substitution on the same FFBOOT and a separate programmed no-card fixture also reaches matching shooting and observes the same explicit Root carrier change without a modeled NAND mutation.",
+    "notes": "The J5 composition is not this image: the stock-record SD builder does not carry J5's owned record-2 targets. These emulator observations do not verify physical charger or lens behavior, all retained ABI paths, interrupt stack margin, or in-guest telemetry. No Body B admission or change to the frozen phase-zero candidate.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T032657Z-root-only-stock-loader-preloaded/result/root-contract.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T032657Z-root-only-stock-loader-preloaded/result/root-sd-manifest.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T032657Z-root-only-stock-loader-preloaded/result/verdict.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T040226Z-root-only-stock-loader-native-sd/result/verdict.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T040226Z-root-only-stock-loader-native-sd/result/stock-native.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T040226Z-root-only-stock-loader-native-sd/result/root-native.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T040226Z-root-only-stock-loader-native-sd/result/root-detached.png"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T040226Z-root-only-stock-loader-native-sd/result/root-vector.json","pointer":["inputs","dat"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
+      {"name":"root_dat","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T032657Z-root-only-stock-loader-preloaded/result/staged.json","pointer":["root_dat"],"expected":"e45ec789a19dd66f6cfd3e6f6048968d1195c698f08012101ead2e794735c4ff"},
+      {"name":"root_ffboot","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T040226Z-root-only-stock-loader-native-sd/result/verdict.json","pointer":["root_ffboot"],"expected":"ef63687cd4e2691338cdd0ef031ef07a938dd502e3470ca60643f673f95d1007"},
+      {"name":"stock_ffboot","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T040226Z-root-only-stock-loader-native-sd/result/verdict.json","pointer":["stock_ffboot"],"expected":"ebf77d9e0117237ff5406a26373103d0c41072c7a53816099e069b9b53de31f7"},
+      {"name":"vector_tick","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T040226Z-root-only-stock-loader-native-sd/result/verdict.json","pointer":["vector_tick","root"],"expected":19408157},
+      {"name":"stock_vector_tick","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T040226Z-root-only-stock-loader-native-sd/result/verdict.json","pointer":["vector_tick","stock"],"expected":19408157},
+      {"name":"root_entry_tick","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T040226Z-root-only-stock-loader-native-sd/result/verdict.json","pointer":["root_entry_tick"],"expected":19654999},
+      {"name":"root_task","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T040226Z-root-only-stock-loader-native-sd/result/verdict.json","pointer":["root_task"],"expected":104},
+      {"name":"detached_png","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T040226Z-root-only-stock-loader-native-sd/result/verdict.json","pointer":["detached_png"],"expected":"21c58ac954bb7a536812e7a4a68fcaeb6973f77c809dfda82598c2582c7bed0e"},
+      {"name":"detached_tick","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T040226Z-root-only-stock-loader-native-sd/result/verdict.json","pointer":["root_detached_tick"],"expected":50608157},
+      {"name":"tail_bytes","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T040226Z-root-only-stock-loader-native-sd/result/root-application.json","pointer":["suffix","bytes"],"expected":448},
+      {"name":"native_pair_passed","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T040226Z-root-only-stock-loader-native-sd/result/verdict.json","pointer":["passed"],"expected":true},
+      {"name":"no_media_mutation","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T040226Z-root-only-stock-loader-native-sd/result/verdict.json","pointer":["no_nand_or_sd_mutation"],"expected":true}
+    ]
   }
 ]
