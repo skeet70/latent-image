@@ -138,7 +138,7 @@ bindColdFileService input = do
             ".bss.journal_writer" ->
               let kind = if any ((== "XM1_JOURNAL_STARTUP_RECEIPT") . E.symbolName) symbols then JournalStartupProbe else JournalWriteProbe
               in (kind, "XM1_JOURNAL_WRITER_PAGE",
-                if kind == JournalStartupProbe then "XM1_JOURNAL_STARTUP_RECEIPT" else "XM1_JOURNAL_WRITER_RECEIPT", 4100, 4120)
+                if kind == JournalStartupProbe then "XM1_JOURNAL_STARTUP_RECEIPT" else "XM1_JOURNAL_WRITER_RECEIPT", 0x1020, 0x1040)
             _ -> (JournalReadProbe, "XM1_JOURNAL_PROBE_PAGES", "XM1_JOURNAL_PROBE_RECEIPT", 8192, 8208)
       pages <- unique pagesName
       probeReceipt <- unique receiptName

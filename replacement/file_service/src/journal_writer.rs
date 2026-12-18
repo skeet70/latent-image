@@ -66,7 +66,8 @@ struct Page {
 // Only Task28 borrows the page, until the synchronous volume call returns.
 unsafe impl Sync for Page {}
 
-#[repr(C)]
+// The receipt must not share a cache line with the uncached PIO page.
+#[repr(C, align(32))]
 struct Receipt {
     offered_tag: AtomicU32,
     phase: AtomicU32,
