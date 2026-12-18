@@ -32,6 +32,7 @@ import qualified Emulation.MediaInspection as MI
 import qualified Emulation.PlaybackDecode as PD
 import qualified Emulation.PlaybackDevice as PJ
 import qualified Emulation.PlaybackOwned as PO
+import Emulation.PresentationSites (presentationSitesArguments)
 import qualified PlaybackContract as PC
 import GHC.Generics (Generic)
 import Numeric (readHex, showHex)
@@ -2483,9 +2484,10 @@ main = do
   let arguments =
         [ "--run", runDocument, "--boot-rom", rom, "--installed-dat", firmware
         , "--output", directory </> "bridge", "--ram-push-checkpoints", checkpoints, "--sd-card-image", copy ]
-        ++ case nativeGate of
+        ++ (case nativeGate of
           Nothing -> ["--adjustment-nand", nand]
-          Just path -> ["--committed-nand", nand, "--programmed-settings", "--fresh-boot", "--native-sd-gate", path]
+          Just path -> ["--committed-nand", nand, "--programmed-settings", "--fresh-boot", "--native-sd-gate", path])
+        ++ maybe [] (presentationSitesArguments . CU.composedPresentationSites) composed
   environment <- getEnvironment
   errors <- openBinaryFile (directory </> "bridge.stderr") WriteMode
   requests <- openBinaryFile (directory </> "bridge.stdin.jsonl") WriteMode
@@ -2497,6 +2499,7 @@ main = do
     , "run_document_selected" .= isJust (optRunDocument options)
     , "native_sd_gate_sha256" .= fmap digestText nativeGateSha
     , "expect_ramp12_width" .= fmap (\(RampRasterWidth w) -> w) (optRamp options)
+    , "composed" .= fmap CU.composedImageJson composed
     , "arguments" .= arguments, "card_original" .= card, "card_original_stat" .= statValue originalBefore
     , "card_original_sha256" .= digestText originalShaBefore
     , "card_copy_stat" .= statValue copyStat, "windows" .= optWindows options

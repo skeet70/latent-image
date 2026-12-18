@@ -4101,6 +4101,7 @@ haskell_binary(
         ":playback-decode-lib",
         ":playback-device-lib",
         ":playback-owned-lib",
+        ":presentation-sites",
         "//host/firmware:playback-contract",
         "//recovery:sd-boot-card",
         "//replacement/file_service:native-lib",

@@ -7283,11 +7283,12 @@
   },
   {
     "id": "E-XM1-STILL-MODE-ZERO-CONTRACT-150",
-    "claim": "In stock X-M1 1.50, still mode zero sends the source from row {{row}} and copies {{request_bytes}} bytes of the request to the runtime block at {{runtime}} plus 0x20. The request word at +0xc8 becomes the value at runtime+0xe8, sampled before the scheduler call, that supplies control bit 24. The mode registers subscriber {{subscriber}} through descriptor {{descriptor}} on IRQ{{line}}. The subscriber reads and writes back status {{status_word}} and dispatches the copied callback. The linked route's archived pre-filter-stop request carries a callback that sends event {{callback_event}} to the task waiting on mask {{wait_mask}}.",
-    "scope": "Source-inspected stock image 4 and 5 bytes checked against x70view {{decomp}}, with an archived stock scenario START write of {{start_value}} and an archived linked strict-filter request. The latter stops before START; the request corroborates the operand and callback, not a matched completed still job.",
-    "notes": "A nonzero request pointer explains the software flag, not the hardware meaning of bit 24. Descriptor-to-line mapping and event consumers are static. The evidence does not observe completion, actual raster ownership, filter behavior or physical timing and does not admit the unsupported command.",
+    "claim": "Stock and linked X-M1 1.50 capture call the {{request_bytes}}-byte geometry request copy with the same source and destination, successfully register subscriber {{subscriber}} through descriptor {{descriptor}} on IRQ{{line}}, and issue {{filter_count}} identical admitted filter write. The sampled request bytes match. For the mode zero row {{row}}, both sample the same nonzero request+0xc8 word at runtime {{runtime}} plus 0xe8 before it supplies control bit 24. The {{program_count}} sampled raster writes match in order: programmed RAW {{raw_extent}}, pitch word {{raw_pitch}}, and color {{color_extent}}, pitch word {{color_pitch}}. Both refuse START word {{start_value}}, before completion or any SD write command. Stock's subscriber reads and writes back status {{status_word}} and dispatches the copied callback. The archived linked strict-filter request's callback sends event {{callback_event}} to the task waiting on mask {{wait_mask}}.",
+    "scope": "Stock image 4 and 5 bytes checked against x70view {{decomp}}. The matched pair runs ordinary half/full shutter input in FujiMod under the unchanged second-filter-save-software-v1 profile. Observer stock and composed roles retain {{stock_events}} and {{linked_events}} events with no dropped or pending events at the stop. The request snapshot and selected operands are bound, not the copied runtime destination; other RAM contexts are incomplete. The sensor and capture timing are scenario inputs.",
+    "notes": "The software flag, selected programmed words and IRQ registration do not establish bit 24's hardware effect, actual raster ownership, physical timing, filter behavior, DMA or callback delivery. No new device command is admitted.",
     "artifacts": [
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T204632Z-still-mode-source-contract/result/image-digests.txt"
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T204632Z-still-mode-source-contract/result/image-digests.txt",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T210309Z-still-prefix-pair-verdict/result/inputs.txt"
     ],
     "facts": [
       {"name": "firmware_sha256", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/verdict.json", "pointer": ["firmware_sha256"]},
@@ -7301,7 +7302,18 @@
       {"name": "status_word", "path": "private-data/scratch/OwnedPlainProgress/runs/20261218T204632Z-still-mode-source-contract/result/verdict.json", "pointer": ["mode_zero", "status_word"]},
       {"name": "callback_event", "path": "private-data/scratch/OwnedPlainProgress/runs/20261218T204632Z-still-mode-source-contract/result/verdict.json", "pointer": ["mode_zero", "callback_event"]},
       {"name": "wait_mask", "path": "private-data/scratch/OwnedPlainProgress/runs/20261218T204632Z-still-mode-source-contract/result/verdict.json", "pointer": ["mode_zero", "wait_mask"]},
-      {"name": "decomp", "path": "private-data/scratch/OwnedPlainProgress/runs/20261218T204632Z-still-mode-source-contract/result/verdict.json", "pointer": ["decomp"]}
+      {"name": "decomp", "path": "private-data/scratch/OwnedPlainProgress/runs/20261218T204632Z-still-mode-source-contract/result/verdict.json", "pointer": ["decomp"]},
+      {"name": "prefix_equal", "path": "private-data/scratch/OwnedPlainProgress/runs/20261218T210309Z-still-prefix-pair-verdict/result/compared.json", "pointer": ["same_observed_software_prefix"], "expected": true},
+      {"name": "request_sample_equal", "path": "private-data/scratch/OwnedPlainProgress/runs/20261218T210511Z-still-prefix-descriptor-bytes/result/verdict.json", "pointer": ["equal"], "expected": true},
+      {"name": "filter_count", "path": "private-data/scratch/OwnedPlainProgress/runs/20261218T210309Z-still-prefix-pair-verdict/result/compared.json", "pointer": ["admitted_filter_writes"], "expected": 1},
+      {"name": "program_count", "path": "private-data/scratch/OwnedPlainProgress/runs/20261218T210309Z-still-prefix-pair-verdict/result/compared.json", "pointer": ["stock", "program"], "operation": "length", "expected": 7},
+      {"name": "raw_extent", "path": "private-data/scratch/OwnedPlainProgress/runs/20261218T210412Z-still-prefix-raster-projection/result/verdict.json", "pointer": ["raw_extent"]},
+      {"name": "raw_pitch", "path": "private-data/scratch/OwnedPlainProgress/runs/20261218T210412Z-still-prefix-raster-projection/result/verdict.json", "pointer": ["raw_pitch_word"]},
+      {"name": "color_extent", "path": "private-data/scratch/OwnedPlainProgress/runs/20261218T210412Z-still-prefix-raster-projection/result/verdict.json", "pointer": ["color_extent"]},
+      {"name": "color_pitch", "path": "private-data/scratch/OwnedPlainProgress/runs/20261218T210412Z-still-prefix-raster-projection/result/verdict.json", "pointer": ["color_pitch_word"]},
+      {"name": "card_write_commands", "path": "private-data/scratch/OwnedPlainProgress/runs/20261218T210412Z-still-prefix-raster-projection/result/verdict.json", "pointer": ["write_commands_seen"], "expected": 0},
+      {"name": "stock_events", "path": "private-data/scratch/OwnedPlainProgress/runs/20261218T210145Z-still-prefix-stock/result/route-summary.json", "pointer": ["coverage", "captured"]},
+      {"name": "linked_events", "path": "private-data/scratch/OwnedPlainProgress/runs/20261218T210145Z-still-prefix-linked/result/route-summary.json", "pointer": ["coverage", "captured"]}
     ]
   },
   {
