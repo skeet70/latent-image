@@ -13067,7 +13067,7 @@
   {
     "id": "E-XM1-OWNED-NATIVE-SD-FILE-SERVICE-150",
     "claim": "A cold SD image publishes all {{entries}} Rust file-service entries alongside the owned JPEG lifecycle while retaining the stock indexed NAND reader. Ordinary PLAY observes {{routes}} owned route entries and {{opens}} opens, {{reads}} reads and {{closes}} closes through the owned workers. The preview, full decode and rendered frame are byte-identical to stock.",
-    "scope": "FujiMod on exact FFBOOT {{ffboot}}. The stage binds {{retired}} retired bytes to stock image 4, and guest memory matches the linked bank and publications before and after PLAY. Both {{sectors}}-sector inspections match the card and the card image is unchanged. The firmware JPEG recorder still matches {{device}} independently observed register accesses without omission and pairs {{returns}} retained call returns. A separate cold boot reads {{usb_bytes}} bytes in {{usb_windows}} windows and returns the same {{startup_records}} Task60 boundaries as the retained-reader parent with ticks removed.",
+    "scope": "FujiMod on exact FFBOOT {{ffboot}}. The stage binds {{retired}} retired bytes to stock image 4, and guest memory matches the linked bank and publications before and after PLAY. Two reopened read-only filesystem lifetimes cover the full decode input with adjacent {{first_read}}- and {{second_read}}-byte handbacks. The preview uses a different copied source. Both {{sectors}}-sector inspections match the card and the card image is unchanged. The firmware JPEG recorder still matches {{device}} independently observed register accesses without omission and pairs {{returns}} retained call returns. A separate cold boot reads {{usb_bytes}} bytes in {{usb_windows}} windows and returns the same {{startup_records}} Task60 boundaries as the retained-reader parent with ticks removed.",
     "notes": "Ownership covers the linked file service above retained filesystem and SD services. The natural coverage is a read route, not file mutation, format or a whole-service timing acceptance. The JPEG trace does not record the file service's retained calls. Exact-link direct stack paths reach 488 JPEG and 464 file-service bytes; the strict census leaves 17 JPEG and 50 file-service roots unresolved without register-transfer bindings. These are not a whole-stack bound or physical admission. The preceding indexed-parent links and staging reports reproduce byte-for-byte. Bad entry and retired-word controls on the same file-service link refuse staging. No physical risk decision, PLAY go or further camera operation follows.",
     "camera_state_change": "none",
     "artifacts": [
@@ -13080,7 +13080,10 @@
       "private-data/scratch/OwnedPlainProgress/runs/20261218T165821Z-cold-file-service-link-controls/result/gap.log",
       "private-data/scratch/OwnedPlainProgress/runs/20261218T170803Z-cold-media-retained-trace/result/verdict.json",
       "private-data/scratch/OwnedPlainProgress/runs/20261218T170551Z-cold-media-retained-usb/result/verdict.json",
-      "private-data/scratch/OwnedPlainProgress/runs/20261218T170928Z-cold-media-retained-stack-edges/result/summary.json"
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T170928Z-cold-media-retained-stack-edges/result/summary.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T171722Z-cold-media-file-source-play/result/verdict.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T172022Z-cold-media-two-read-provenance/result/verdict.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T172022Z-cold-media-two-read-provenance/result/replay.sh"
     ],
     "facts": [
       {"name":"firmware_sha256","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T104532Z-resident-calibration-reviewed-stage/result/root-startup-task60-sd.json","pointer":["firmware_sha256"],"expected":"43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"},
@@ -13103,7 +13106,11 @@
       {"name":"usb_bytes","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T170551Z-cold-media-retained-usb/result/verdict.json","pointer":["bytes"],"expected":1724},
       {"name":"usb_windows","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T170551Z-cold-media-retained-usb/result/verdict.json","pointer":["windows"],"expected":11},
       {"name":"startup_records","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T170551Z-cold-media-retained-usb/result/verdict.json","pointer":["records"],"expected":27},
-      {"name":"boundaries_match","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T170551Z-cold-media-retained-usb/result/retained-calibration-same-boundaries.json","pointer":[],"expected":true}
+      {"name":"boundaries_match","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T170551Z-cold-media-retained-usb/result/retained-calibration-same-boundaries.json","pointer":[],"expected":true},
+      {"name":"read_image","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T172022Z-cold-media-two-read-provenance/result/verdict.json","pointer":["ffboot_sha256"],"expected":"db17128a36a0c8ff2071c982239b663e16313f72f26e562c5455a22c1f191fea"},
+      {"name":"first_read","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T172022Z-cold-media-two-read-provenance/result/verdict.json","pointer":["reads","0","bytes"],"expected":102400},
+      {"name":"second_read","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T172022Z-cold-media-two-read-provenance/result/verdict.json","pointer":["reads","1","bytes"],"expected":3412792},
+      {"name":"exact_source_coverage","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T172022Z-cold-media-two-read-provenance/result/verdict.json","pointer":["passed"],"expected":true}
     ]
   },
   {

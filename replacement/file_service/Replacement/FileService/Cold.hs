@@ -1,5 +1,5 @@
 module Replacement.FileService.Cold
-  ( ColdFileService (..), Span (..), Entry (..), bindColdFileService
+  ( ColdFileService (..), Span (..), Entry (..), FileOperation (..), Boundary (..), bindColdFileService
   ) where
 
 import qualified ArmElf as E
@@ -18,10 +18,15 @@ data Span = Span { spanAddress :: Word32, spanBytes :: B.ByteString }
 
 data Entry = Entry { entryName :: String, entryTarget :: Word32 }
 
+data FileOperation = Open | Read | Close deriving (Eq, Show)
+
+data Boundary = Boundary { boundaryOperation :: FileOperation, boundaryCall :: Word32 }
+
 data ColdFileService = ColdFileService
   { coldBody :: Span
   , coldRetired :: [Span]
   , coldEntries :: [Entry]
+  , coldBoundaries :: [Boundary]
   }
 
 bindColdFileService :: B.ByteString -> Either String ColdFileService
@@ -69,6 +74,20 @@ bindColdFileService input = do
     unless (Map.member address veneers) $ do
       word <- wordAt address
       unless (word == 0xe7f000f0) (Left "retired file service body is not filled with the expected traps")
+  relocations <- E.relocationRecords elf
+  boundaries <- forM [(Open, "file_service_fs_open", 0x701634),
+                      (Read, "file_service_fs_read", 0x6feeec),
+                      (Close, "file_service_fs_close", 0x6ffff4)] $ \(operation, name, expected) -> do
+    case [r | r <- relocations, E.symbolName (E.relocationSymbol r) == name] of
+      [r] -> do
+        let pc = E.relocationSite r
+            word = E.relocationContent r
+            delta = (fromIntegral (word `shiftL` 8) :: Int32) `shiftR` 6
+        unless (E.relocationType r == 28 && word .&. 0xff000000 == 0xeb000000
+          && executableStart pc && executableStart (pc+4) && pc + 8 + fromIntegral delta == expected)
+          (Left ("linked stock file operation is not a direct call: " ++ name))
+        pure (Boundary operation pc)
+      _ -> Left ("missing or duplicate cold file operation call: " ++ name)
   let previousEnds = start : map (fromInteger . end) body
       flat = B.concat [B.replicate (fromIntegral (low s-before)) 0 <> bytes s | (before,s) <- zip previousEnds body]
-  pure (ColdFileService (Span start flat) (map sectionSpan retired) entries)
+  pure (ColdFileService (Span start flat) (map sectionSpan retired) entries boundaries)

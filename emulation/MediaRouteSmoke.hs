@@ -1651,7 +1651,45 @@ fileServiceSites :: FS.ColdFileService -> [Site]
 fileServiceSites service =
   [Site (FS.entryTarget entry) (fileServiceLabel name) "linked cold file service"
   | entry <- FS.coldEntries service, let name = FS.entryName entry,
-    name `elem` ("open_worker" : "close_worker" : requiredFileEntries)]
+    name `elem` ("open_worker" : "close_worker" : requiredFileEntries)] ++
+  [Site address label "bound owned call to retained filesystem"
+  | FS.Boundary operation pc <- FS.coldBoundaries service,
+    (address,label) <- [(pc,fileCallLabel operation), (pc+4,fileReturnLabel operation)]]
+
+fileOperationName :: FS.FileOperation -> T.Text
+fileOperationName FS.Open = "open"
+fileOperationName FS.Read = "read"
+fileOperationName FS.Close = "close"
+
+fileCallLabel, fileReturnLabel :: FS.FileOperation -> T.Text
+fileCallLabel operation = "owned-file-call-" <> fileOperationName operation
+fileReturnLabel operation = "owned-file-return-" <> fileOperationName operation
+
+fileBoundaryCalls :: TraceLedger -> [Hit] -> FS.ColdFileService -> Either String [Value]
+fileBoundaryCalls ledger hits service = do
+  let operations = map FS.boundaryOperation (FS.coldBoundaries service)
+      labels = concatMap (\operation -> [fileCallLabel operation, fileReturnLabel operation]) operations
+      selected = filter ((`elem` labels) . hitLabel) hits
+      counts = Map.fromListWith (+) [(hitLabel hit, 1 :: Integer) | hit <- selected]
+      ensure ok problem = if ok then Right () else Left problem
+      value field = maybe (Left ("file boundary lacks " ++ field)) Right
+      pair [] = pure []
+      pair (callHit : returnHit : rest) = do
+        operation <- value "entry label" (find ((== hitLabel callHit) . fileCallLabel) operations)
+        entered <- value "call instruction count" (hitInstructions callHit)
+        returned <- value "return instruction count" (hitInstructions returnHit)
+        ensure (hitLabel returnHit == fileReturnLabel operation && returned > entered
+          && case rest of [] -> True; next : _ -> maybe False (> returned) (hitInstructions next))
+          "file boundary handback is unpaired or out of order"
+        args <- mapM (\i -> value "argument register" (hitR i callHit)) (case operation of FS.Open -> [1,2]; FS.Read -> [0,1,2]; FS.Close -> [0])
+        result <- value "return register" (hitR0 returnHit)
+        others <- pair rest
+        pure (object ["operation" .= fileOperationName operation, "arguments" .= args, "r0" .= result,
+          "entered_instruction" .= entered, "returned_instruction" .= returned] : others)
+      pair _ = Left "file boundary record ends with an unmatched call"
+  ensure (all (\label -> Map.findWithDefault 0 label counts == sincePress ledger label) labels)
+    "file boundary observation lost trace hits"
+  pair selected
 
 checkFileServiceGuest :: Bridge -> Journal -> FS.ColdFileService -> IO ()
 checkFileServiceGuest bridge journal service = do
@@ -2300,7 +2338,9 @@ main = do
   epochEvidence <- readIORef ownedWitness
   preparationWitness <- readIORef ownedPreparation
   ledger <- readIORef (obsLedger observed)
+  afterPress <- readIORef (obsHits observed)
   let pairWitness = PO.playWitness <$> epochEvidence
+      calls = fileBoundaryCalls ledger afterPress <$> fileService
       fileHits = Map.fromList [(siteLabel site,
         Map.findWithDefault 0 (siteLabel site) (ledgerCounts ledger) - Map.findWithDefault 0 (siteLabel site) (ledgerBeforePress ledger))
         | site <- maybe [] fileServiceSites fileService]
@@ -2381,8 +2421,12 @@ main = do
     , "media_inspection_reports" .= (["media-inspection-before.json", "media-inspection-after.json"] :: [T.Text]) ]
     ++ [ "second_filter_scenario" .= scenario | Just scenario <- [sessionField "second_filter_scenario"] ]
     ++ [ "owned_file_service" .= object
-        ["entry_count" .= length (FS.coldEntries service), "play_hits" .= fileHits,
-         "required_entries_observed" .= fileEntriesObserved] | service <- maybe [] pure fileService ]
+        (["entry_count" .= length (FS.coldEntries service), "play_hits" .= fileHits,
+          "required_entries_observed" .= fileEntriesObserved] ++
+         case calls of
+           Just (Right receipts) -> ["retained_filesystem_calls" .= receipts]
+           Just (Left problem) -> ["retained_filesystem_refusal" .= problem]
+           Nothing -> []) | service <- maybe [] pure fileService ]
     ++ [ "owned_playback" .= object
         (concat [["installed" .= PO.installedDirectory selected, "package" .= PO.packageDirectory selected]
          | (selected, _) <- maybe [] pure installed] ++
