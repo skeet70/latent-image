@@ -13404,5 +13404,51 @@
       {"name":"acks","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T063502Z-whole-root-startup-receipt-verdict/result/verdict.json","pointer":["render_acknowledgments"],"expected":18},
       {"name":"passed","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T063502Z-whole-root-startup-receipt-verdict/result/verdict.json","pointer":["passed"],"expected":true}
     ]
+  },
+  {
+    "id": "E-BODY-B-OWNED-PLAY-WORKERS-150",
+    "claim": "On body B, the cold ROM SD boot of FFBOOT {{ffboot}} (Task60 wait-safe lineage with the owned Rust file service publishing the PLAY open, read, seek and close workers over the retained storage driver) showed the PLAY preview of the fixture JPEG 963-3095 to the owner. The vendor USB read of the owned completion witness returned the whole {{source_bytes}}-byte source file in two owned reads, {{first_bytes}} bytes at offset {{first_offset}} and {{second_bytes}} bytes at offset {{second_offset}}, with close tag {{final_tag}}, {{requests}} USB requests, a {{usb_bytes}}-byte USB reply and no write.",
+    "scope": "Body B, Card A disposable prefix {{card_prefix}}, one cold boot, one PLAY input, stock precheck receipt {{precheck_receipt}}; the owner cut power and USB after the read. Cardless stock restoration passed after the run; its {{restoration_windows}}-window pre-baseline matched the accepted receipt and stock manifest {{restoration_manifest}}. The {{card_bytes}}-byte card readback matched the prefix, the read plan held {{plan_windows}} RAM windows, the archive journal is {{archive_journal}}, and the checker bound fixture key {{path_key}}.",
+    "notes": "One boot and one image only. The preview path and the full decode source are separate observations. Timing of the whole session is not measured beyond the host USB timestamps. The archive origin is unattested transport (`physical_session_attested` false).",
+    "camera_state_change": "temporary",
+    "artifacts": [
+      "private-data/scratch/CameraSession/runs/20261219T015121Z-play-candidate-validated/result/verified.json",
+      "private-data/scratch/CameraSession/runs/20261219T014926Z-play-candidate-read/result/read-time.txt",
+      "private-data/scratch/CameraSession/runs/20261219T014926Z-play-candidate-read/result/candidate-archive/journal.v1",
+      "private-data/scratch/CameraSession/runs/20261219T014926Z-play-candidate-read/result/candidate-archive/outgoing.v1",
+      "private-data/scratch/CameraSession/runs/20261219T014926Z-play-candidate-read/result/candidate-archive/config-000000.bin",
+      "private-data/scratch/CameraSession/runs/20261219T014847Z-play-stock-check/result/stock-pre-receipt.json",
+      "private-data/scratch/CameraSession/runs/20261219T014847Z-play-stock-check/result/accepted-receipt.sha256",
+      "private-data/scratch/CameraSession/runs/20261219T014739Z-play-card-reinsert/result/card-readback.txt",
+      "private-data/scratch/CameraSession/runs/20261219T015245Z-play-stock-restoration/result/restoration.json",
+      "private-data/scratch/CameraSession/runs/20261219T015245Z-play-stock-restoration/result/verdict.txt",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T201532Z-play-four-workers-transport-rehearsal/result/plan.json",
+      "private-data/scratch/OwnedPlainProgress/runs/20261218T201532Z-play-four-workers-transport-rehearsal/result/inputs.txt",
+      "private-data/scratch/OwnedPlainProgress/body-b-play-workers-packet.md",
+      "private-data/scratch/CameraSession/results.md"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/CameraSession/runs/20261219T015121Z-play-candidate-validated/result/verified.json","pointer":["ffboot_sha256"],"expected":"ebcf599a989033cfe3125b581597caaa0357ba39599fb16f48604ba10abe33e0"},
+      {"name":"ffboot","path":"private-data/scratch/CameraSession/runs/20261219T015121Z-play-candidate-validated/result/verified.json","pointer":["ffboot_sha256"],"expected":"ebcf599a989033cfe3125b581597caaa0357ba39599fb16f48604ba10abe33e0"},
+      {"name":"passed","path":"private-data/scratch/CameraSession/runs/20261219T015121Z-play-candidate-validated/result/verified.json","pointer":["passed"],"expected":true},
+      {"name":"precheck_receipt","path":"private-data/scratch/CameraSession/runs/20261219T015121Z-play-candidate-validated/result/verified.json","pointer":["precheck_receipt_sha256"],"expected":"d7fc5fa8cdbebb2d5b33caa83b0de831cb8abeadfbbcb64caaa5eeaa0604a4e6"},
+      {"name":"requests","path":"private-data/scratch/CameraSession/runs/20261219T015121Z-play-candidate-validated/result/verified.json","pointer":["requests"],"expected":4},
+      {"name":"final_tag","path":"private-data/scratch/CameraSession/runs/20261219T015121Z-play-candidate-validated/result/verified.json","pointer":["final_tag"],"expected":2},
+      {"name":"source_bytes","path":"private-data/scratch/CameraSession/runs/20261219T015121Z-play-candidate-validated/result/verified.json","pointer":["source_bytes"],"expected":3515192},
+      {"name":"archive_journal","path":"private-data/scratch/CameraSession/runs/20261219T015121Z-play-candidate-validated/result/verified.json","pointer":["archive","journal_sha256"],"expected":"0932d53213e52c28fb0c5f394563a8c42798988d8d666d4b3782f0fd4234bca6"},
+      {"name":"path_key","path":"private-data/scratch/CameraSession/runs/20261219T015121Z-play-candidate-validated/result/verified.json","pointer":["path_key"],"expected":"0x0feb5d6fdea4b7e8"},
+      {"name":"first_offset","path":"private-data/scratch/CameraSession/runs/20261219T015121Z-play-candidate-validated/result/verified.json","pointer":["read_offsets","0"],"expected":0},
+      {"name":"second_offset","path":"private-data/scratch/CameraSession/runs/20261219T015121Z-play-candidate-validated/result/verified.json","pointer":["read_offsets","1"],"expected":102400},
+      {"name":"first_bytes","path":"private-data/scratch/CameraSession/runs/20261219T015121Z-play-candidate-validated/result/verified.json","pointer":["returned_bytes","0"],"expected":102400},
+      {"name":"second_bytes","path":"private-data/scratch/CameraSession/runs/20261219T015121Z-play-candidate-validated/result/verified.json","pointer":["returned_bytes","1"],"expected":3412792},
+      {"name":"usb_bytes","path":"private-data/scratch/CameraSession/runs/20261219T015121Z-play-candidate-validated/result/verified.json","pointer":["usb_bytes"],"expected":300},
+      {"name":"archive_attested","path":"private-data/scratch/CameraSession/runs/20261219T015121Z-play-candidate-validated/result/verified.json","pointer":["archive","physical_session_attested"],"expected":false},
+      {"name":"archive_origin","path":"private-data/scratch/CameraSession/runs/20261219T015121Z-play-candidate-validated/result/verified.json","pointer":["archive","origin"],"expected":"unattested_transport"},
+      {"name":"card_prefix","path":"private-data/scratch/CameraSession/runs/20261219T014739Z-play-card-reinsert/run.json","pointer":["work_files","0","sha256"],"expected":"40bcca41f4039095c5743d4906e967311d902d069cf702da1901a75e310408d2"},
+      {"name":"card_bytes","path":"private-data/scratch/CameraSession/runs/20261219T014739Z-play-card-reinsert/result/card-readback.txt","operation":"decimal-between","prefix":"PASS independent PLAY reinsertion readback: /dev/sda, ","suffix":" bytes at offset 0"},
+      {"name":"restoration_windows","path":"private-data/scratch/CameraSession/runs/20261219T015245Z-play-stock-restoration/result/restoration.json","pointer":["stock","ram_windows"],"operation":"length","expected":20},
+      {"name":"restoration_manifest","path":"private-data/scratch/CameraSession/runs/20261219T015245Z-play-stock-restoration/result/restoration.json","pointer":["stock","stock_manifest_sha256"],"expected":"570a2b02fae0d2f1b7a4a4f8b64c6c63221c21ffb7c144b91063cff7a17f6716"},
+      {"name":"plan_windows","path":"private-data/scratch/OwnedPlainProgress/runs/20261218T201532Z-play-four-workers-transport-rehearsal/result/plan.json","pointer":["windows"],"operation":"length","expected":4}
+    ]
   }
 ]

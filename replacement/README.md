@@ -1311,13 +1311,13 @@ Scope: FujiMod on FFBOOT 5229264e8a94231c74c1ffee6e9aa2557624bf2625c6ee5106dec03
 
 <!-- /evidence-record E-XM1-NATIVE-SD-OWNED-FILES-STOCK-JPEG-150 -->
 
-<!-- evidence-record E-XM1-NATIVE-SD-READ-WORKERS-150 -->
+<!-- evidence-record E-BODY-B-OWNED-PLAY-WORKERS-150 -->
 
-E-XM1-NATIVE-SD-READ-WORKERS-150: A child of the reviewed transaction-only FFBOOT publishes exactly four Rust file-worker entry branches while leaving the media dispatcher, the other 59 file-service entries, WRITE's private callee, JPEG and IRQ stock. Native cold startup and ordinary PLAY render both archived stock JPEG outputs and the final frame. In the same boot, four guarded vendor reads return 300 bytes for two closed file lifetimes.
+E-BODY-B-OWNED-PLAY-WORKERS-150: On body B, the cold ROM SD boot of FFBOOT ebcf599a989033cfe3125b581597caaa0357ba39599fb16f48604ba10abe33e0 (Task60 wait-safe lineage with the owned Rust file service publishing the PLAY open, read, seek and close workers over the retained storage driver) showed the PLAY preview of the fixture JPEG 963-3095 to the owner. The vendor USB read of the owned completion witness returned the whole 3515192-byte source file in two owned reads, 102400 bytes at offset 0 and 3412792 bytes at offset 102400, with close tag 2, 4 USB requests, a 300-byte USB reply and no write.
 
-Scope: FujiMod FFBOOT ebcf599a989033cfe3125b581597caaa0357ba39599fb16f48604ba10abe33e0 from parent 6ec67750368f7f14c92f5e0b92d856bf507bda94d1ee7419514aba5d3be3698c. Only the header, owned bank, four branch words and reserved receipt carriers differ; the former BSS and receipt load at zero. The stock dispatcher sees six attachment and twelve PLAY commands, including two open, two read, two close and one seek routed through the selected workers on Task28. The readback records 102400 then 3412792 bytes with an absolute seek to 102400. From startup through the USB response the native SD watch records 358 commands, no accepted SD writes or NAND mutations, complete transaction coverage and unchanged SD/NAND images. The selected worker returning paths use at most 1872 bytes of synchronous stack; with the observed stock task wrapper, 88-byte task-side interrupt charge and 16-byte guard, the bound is 2096 of Task28's 3072 bytes. This is emulator evidence only; physical PLAY still requires an independent exact-byte review, the separate #190 residual-risk decision and a new owner go. It neither measures charger state nor establishes arbitrary live IRQ nesting.
+Scope: Body B, Card A disposable prefix 40bcca41f4039095c5743d4906e967311d902d069cf702da1901a75e310408d2, one cold boot, one PLAY input, stock precheck receipt d7fc5fa8cdbebb2d5b33caa83b0de831cb8abeadfbbcb64caaa5eeaa0604a4e6; the owner cut power and USB after the read. Cardless stock restoration passed after the run; its 20-window pre-baseline matched the accepted receipt and stock manifest 570a2b02fae0d2f1b7a4a4f8b64c6c63221c21ffb7c144b91063cff7a17f6716. The 43929600-byte card readback matched the prefix, the read plan held 4 RAM windows, the archive journal is 0932d53213e52c28fb0c5f394563a8c42798988d8d666d4b3782f0fd4234bca6, and the checker bound fixture key 0x0feb5d6fdea4b7e8.
 
-<!-- /evidence-record E-XM1-NATIVE-SD-READ-WORKERS-150 -->
+<!-- /evidence-record E-BODY-B-OWNED-PLAY-WORKERS-150 -->
 
 <!-- evidence-record E-XM1-NATIVE-SD-JOURNAL-READ-PROBE-150 -->
 
