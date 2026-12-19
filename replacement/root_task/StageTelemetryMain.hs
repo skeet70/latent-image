@@ -753,12 +753,12 @@ guardParents =
 -- | The S2b images the render stage accepts: owned and full stock twin.
 renderParents :: [String]
 renderParents =
-  [ "a1abbf6be6baacd8509022eb3801be8e9e3da142bb6a90b7c604db04711f1ec9"
-  , "1f0a16d139567d76964411f119e16ed75121aa97dd019f7a48ecd3c94d120e5e"
-  , "f0467ceec0f67af006de391bd3cbb31cce3c47b5b8051505bc4809fff3226308"
-  , "66b27feb18ca58bc5e73fddb5b01d215d78fed116c640b1938fc13074409697c"
-  , "fd81e382ea4d87fd7dce64f22d4569f26bb5f28f8ff357318e45be8699b9ae7c"
-  , "d4d6e96e6b2ca83656b000d8faff33755ab55a6b691f1c152d0dafdbc5fa0fb1" ]
+  [ "0df6146b80779a891198fd5c4116a5ade0bdb079cf70d6747ec524212a008a58"
+  , "8cfc968b0e9240068e0ad3109cc7b9a5e5bb2a8538b779d2764d2e5e2e1690c8"
+  , "f5f56e854cd1c75e41e0d79243a79015a0f876f2be2b62be62d37c146b46e4e4"
+  , "691433b13fa6733a2da4c76f87ca7f71aa92ce90a26823d129c42377d9d4e2d0"
+  , "e99e3e262a2394e1d48ccdd9119d72fb9513cb9b1b2cff06cd1dbf14deab1251"
+  , "37d1760d73ad1bc04438edafa866fa1cba1876c8f4ea042bc8cf59ea274346ba" ]
 
 writeColdStage :: B.ByteString -> B.ByteString -> [(FilePath, Value)] -> IO ()
 writeColdStage sys boot reports = do
