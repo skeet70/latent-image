@@ -225,15 +225,18 @@ pub unsafe extern "C" fn xm1_scanout_commit_one()->i32{
     result
 }
 
-/// One lamp step on the line-56 commit: from `lamp::ARM_TICK` until phase 2 is created and a presenter row has
-/// run, blinks `lamp::stall`'s code on the lamp line (masked writes to 0xfff893c0, bit 2 lit). The state lives in
-/// `display_progress::LAMP_*`; bit 31 of `LAMP_CODE` latches a healthy boot.
+/// One lamp step on the line-56 commit (engine One only): from `lamp::ARM_TICK` until phase 2 is created and a
+/// presenter row has run, shows `lamp::stall`'s code as dark pulses on a lit lamp. Pin 2 of 0xfff893c0 at 0
+/// (`ASSERTED`) lights the lamp, at 1 (`RELEASED`) puts it out. The first store asserts, so an odd store count
+/// leaves it asserted. A healthy latch (bit 31 of `display_progress::LAMP_CODE`) releases once if the code stored.
 #[cfg(xm1_display_lamp)]
 #[inline(never)]
 unsafe fn lamp_step() {
     use crate::lamp;
     use xm1_trace_wire::display_progress::*;
     const LAMP: *mut u32 = 0xfff8_93c0 as *mut u32;
+    const ASSERTED: u32 = 0x0004_0000;
+    const RELEASED: u32 = 0x0004_0004;
     const HEALTHY: u32 = 0x8000_0000;
     let cell = |offset: u32| (ALIAS | (BASE + offset)) as *mut u32;
     let tick = read_volatile(0x400c_0800 as *const u32);
@@ -247,7 +250,7 @@ unsafe fn lamp_step() {
     let stores = read_volatile(cell(LAMP_STORES));
     let Some(stall) = lamp::stall(inputs) else {
         write_volatile(cell(LAMP_CODE), code | HEALTHY);
-        if stores & 1 != 0 { write_volatile(LAMP, 0x0004_0000); write_volatile(cell(LAMP_STORES), stores + 1); }
+        if stores != 0 { write_volatile(LAMP, RELEASED); write_volatile(cell(LAMP_STORES), stores + 1); }
         return;
     };
     let (first, last) = xm1_trace_wire::journal::STARTUP_WRITTEN_PHASES;
@@ -256,9 +259,9 @@ unsafe fn lamp_step() {
     } else { lamp::Journal::NoGeneration };
     if code == 0 { write_volatile(cell(LAMP_START_TICK), tick); }
     write_volatile(cell(LAMP_CODE), lamp::code_word(stall, journal));
-    let lit = lamp::lit(stall, journal, tick.wrapping_sub(read_volatile(cell(LAMP_START_TICK))));
-    if lit != (stores & 1 != 0) {
-        write_volatile(LAMP, if lit { 0x0004_0004 } else { 0x0004_0000 });
+    let asserted = !lamp::dark(stall, journal, tick.wrapping_sub(read_volatile(cell(LAMP_START_TICK))));
+    if stores == 0 || asserted != (stores & 1 != 0) {
+        write_volatile(LAMP, if asserted { ASSERTED } else { RELEASED });
         write_volatile(cell(LAMP_STORES), stores + 1);
     }
 }
