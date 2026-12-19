@@ -1,0 +1,71 @@
+//! The Body B lamp code: which Task 59 input a stalled boot is missing, blinked from the line-56 handler.
+
+/// The first pulse group: the first missing gate input in Task 59's test order, or the presenter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stall {
+    /// Machine 5 still 1: no `0x4b04`.
+    Channel5 = 1,
+    /// Machine 2 at 1, 2, 3 or 4: steps 2a (output mode), 2b (first preset), 2c (display configuration), 2d (panel).
+    OutputMode = 2,
+    Preset = 3,
+    Configuration = 4,
+    Panel = 5,
+    /// Phase 2 created, no presenter row has carried `0x816`.
+    Presenter = 6,
+    Other = 7,
+}
+
+/// The second pulse group: whether journal generation 2 reached the card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Journal { NoGeneration = 1, Generation2 = 2 }
+
+/// The words the code is read from.
+#[derive(Clone, Copy, Debug)]
+pub struct Inputs {
+    /// Task 59's machine 2 and machine 5 states, `0x972e8c` and `0x972e92`.
+    pub machine2: u16,
+    pub machine5: u16,
+    /// A domain-A slot holds Task 1.
+    pub phase2_created: bool,
+    /// A presenter row has run.
+    pub presented: bool,
+}
+
+/// Kernel tick (10 ms) from which a boot that has not presented is stalled.
+pub const ARM_TICK: u32 = 2000;
+/// Ticks per code cycle, per pulse and lit per pulse, and between the groups.
+pub const CYCLE: u32 = 4000;
+pub const PULSE: u32 = 100;
+pub const LIT: u32 = 50;
+pub const GAP: u32 = 200;
+
+/// `None` once phase 2 is created and a presenter row has run.
+pub fn stall(inputs: Inputs) -> Option<Stall> {
+    if inputs.phase2_created && inputs.presented { return None; }
+    Some(if inputs.machine5 == 1 {
+        Stall::Channel5
+    } else {
+        match inputs.machine2 {
+            1 => Stall::OutputMode,
+            2 => Stall::Preset,
+            3 => Stall::Configuration,
+            4 => Stall::Panel,
+            _ if inputs.phase2_created => Stall::Presenter,
+            _ => Stall::Other,
+        }
+    })
+}
+
+/// The lamp level `elapsed` ticks into a code's cycles.
+pub fn lit(stall: Stall, journal: Journal, elapsed: u32) -> bool {
+    let at = elapsed % CYCLE;
+    let first = stall as u32 * PULSE;
+    if at < first { return at % PULSE < LIT; }
+    let at = at - first;
+    if at < GAP { return false; }
+    let at = at - GAP;
+    at < journal as u32 * PULSE && at % PULSE < LIT
+}
+
+/// The lamp's packed code word (`display_progress::LAMP_CODE`).
+pub fn code_word(stall: Stall, journal: Journal) -> u32 { (stall as u32) << 8 | journal as u32 }

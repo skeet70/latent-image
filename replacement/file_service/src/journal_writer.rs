@@ -99,6 +99,12 @@ enum Phase {
     Refused,
 }
 
+#[cfg(file_service_journal_startup_probe)]
+const _: () = assert!(
+    Phase::Returned as u32 == xm1_trace_wire::journal::STARTUP_WRITTEN_PHASES.0
+        && Phase::Last as u32 == xm1_trace_wire::journal::STARTUP_WRITTEN_PHASES.1
+);
+
 #[cfg(not(file_service_journal_startup_probe))]
 #[repr(u32)]
 enum Phase { Idle, ReadingSeed, ReadingNext, Writing, Returned, VerifyingB, WritingFinal, Final, Refused }
@@ -972,6 +978,9 @@ fn stack_readings() -> [u32; 4] {
 }
 
 #[cfg(file_service_journal_startup_probe)]
+const _: () = assert!(STATE_OFFSET + state::BYTES <= CRC_AT as u32);
+
+#[cfg(file_service_journal_startup_probe)]
 fn encode_state(bytes: &mut [u8]) {
     let mut put = |offset: u32, word: u32| bytes[offset as usize..offset as usize + 4].copy_from_slice(&word.to_le_bytes());
     put(0, state::MAGIC);
@@ -1017,6 +1026,9 @@ fn encode_state(bytes: &mut [u8]) {
     }
     for (index, word) in stack_readings().into_iter().enumerate() {
         put(state::STACKS + 4 * index as u32, word);
+    }
+    for (index, offset) in state::FRAME_RECORD_OFFSETS.into_iter().enumerate() {
+        put(state::FRAME_RECORD + 4 * index as u32, read_word((state::RENDER_FRAME_RECORD + offset) | DRAM_ALIAS));
     }
     let mut at = state::PROGRESS;
     for (low, high) in state::PROGRESS_RANGES {

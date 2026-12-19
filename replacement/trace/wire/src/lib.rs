@@ -163,8 +163,17 @@ pub mod journal {
         pub const PAINT: u32 = u32::from_le_bytes(*b"IRQP");
         pub const IRQ_PAINTED: (u32, u32) = (0x7000_1000, 0x7000_1ffc);
         pub const FIQ_SYS_SCANNED: (u32, u32) = (0x7000_0c00, 0x7000_1000);
-        pub const BYTES: u32 = 0x300;
+        /// Words of the render unit's `rb_render_frame_record` at `RENDER_FRAME_RECORD`: the low words of the last
+        /// and acknowledged sequences, owned frames, wait failures, drain.
+        pub const FRAME_RECORD: u32 = 0x300;
+        pub const RENDER_FRAME_RECORD: u32 = 0xb1_0000;
+        pub const FRAME_RECORD_OFFSETS: [u32; 5] = [0x10, 0x18, 0x3c, 0x40, 0x38];
+        pub const BYTES: u32 = 0x314;
     }
+    /// The BOOTJ003 file service's `XM1_JOURNAL_STARTUP_RECEIPT` (0xaee020) phase word, inside
+    /// `STARTUP_WRITTEN_PHASES` once generation 2 was written.
+    pub const STARTUP_RECEIPT_PHASE: u32 = 0xaee024;
+    pub const STARTUP_WRITTEN_PHASES: (u32, u32) = (4, 13);
     /// Tick cell `0x400c0800` times reload 30000 plus the up-counting kernel timer `0xfff91000`.
     pub const CLOCK_SOURCE: u32 = u32::from_le_bytes(*b"TICK");
     pub const CLOCK_HZ: u32 = 2_996_400;
@@ -245,8 +254,19 @@ pub mod display_progress {
     pub const BUFFERS_PUBLISHED_FIRST_TICK: u32 = BRING_UP + 0x34;
     /// Commits whose pending apply was skipped because a commit it preempted held the engine's slot.
     pub const PENDING_SKIPS: u32 = BRING_UP + 0x38;
-    /// Frame step words (S2c).
+    /// Render unit words (S2c).
     pub const FRAME: u32 = 0x180;
+    /// Owned modal dispatches (machine 75), and the last controller.
+    pub const MODAL_DISPATCHES: u32 = FRAME;
+    pub const MODAL_LAST_CONTROLLER: u32 = FRAME + 0x04;
+    /// Presenter row calls (event 0x816 at every row), the last event and the tick of the first.
+    pub const PRESENTER_CALLS: u32 = FRAME + 0x08;
+    pub const PRESENTER_LAST_EVENT: u32 = FRAME + 0x0c;
+    pub const PRESENTER_FIRST_TICK: u32 = FRAME + 0x10;
+    /// The lamp: first group << 8 | second group (0 while dark), the tick its cycle started, its stores.
+    pub const LAMP_CODE: u32 = FRAME + 0x14;
+    pub const LAMP_START_TICK: u32 = FRAME + 0x18;
+    pub const LAMP_STORES: u32 = FRAME + 0x1c;
     /// FIFO guard words (S2b).
     pub const GUARD: u32 = 0x1c0;
 }

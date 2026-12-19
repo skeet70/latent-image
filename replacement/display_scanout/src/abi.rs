@@ -217,7 +217,51 @@ unsafe fn apply_pending_in(engine: Engine, flag: usize, state: &mut stock::Pendi
 #[cfg_attr(not(feature = "library"), no_mangle)]
 pub unsafe extern "C" fn xm1_scanout_commit_zero()->i32{let _progress=progress::Scope::enter(progress::Entry::CommitZero);commit_engine(0)}
 #[cfg_attr(not(feature = "library"), no_mangle)]
-pub unsafe extern "C" fn xm1_scanout_commit_one()->i32{let _progress=progress::Scope::enter(progress::Entry::CommitOne);commit_engine(1)}
+pub unsafe extern "C" fn xm1_scanout_commit_one()->i32{
+    let _progress=progress::Scope::enter(progress::Entry::CommitOne);
+    let result=commit_engine(1);
+    #[cfg(xm1_display_lamp)]
+    lamp_step();
+    result
+}
+
+/// One lamp step on the line-56 commit: from `lamp::ARM_TICK` until phase 2 is created and a presenter row has
+/// run, blinks `lamp::stall`'s code on the lamp line (masked writes to 0xfff893c0, bit 2 lit). The state lives in
+/// `display_progress::LAMP_*`; bit 31 of `LAMP_CODE` latches a healthy boot.
+#[cfg(xm1_display_lamp)]
+#[inline(never)]
+unsafe fn lamp_step() {
+    use crate::lamp;
+    use xm1_trace_wire::display_progress::*;
+    const LAMP: *mut u32 = 0xfff8_93c0 as *mut u32;
+    const HEALTHY: u32 = 0x8000_0000;
+    let cell = |offset: u32| (ALIAS | (BASE + offset)) as *mut u32;
+    let tick = read_volatile(0x400c_0800 as *const u32);
+    let code = read_volatile(cell(LAMP_CODE));
+    if tick < lamp::ARM_TICK || code & HEALTHY != 0 { return; }
+    let phase2_created = (0..120u32).any(|slot| read_volatile((0x4006_22d4 + 4 * slot) as *const u32) == 1);
+    let inputs = lamp::Inputs {
+        machine2: read_volatile(0x0097_2e8c as *const u16), machine5: read_volatile(0x0097_2e92 as *const u16),
+        phase2_created, presented: read_volatile(cell(PRESENTER_CALLS)) != 0,
+    };
+    let stores = read_volatile(cell(LAMP_STORES));
+    let Some(stall) = lamp::stall(inputs) else {
+        write_volatile(cell(LAMP_CODE), code | HEALTHY);
+        if stores & 1 != 0 { write_volatile(LAMP, 0x0004_0000); write_volatile(cell(LAMP_STORES), stores + 1); }
+        return;
+    };
+    let (first, last) = xm1_trace_wire::journal::STARTUP_WRITTEN_PHASES;
+    let journal = if (first..=last).contains(&read_volatile(xm1_trace_wire::journal::STARTUP_RECEIPT_PHASE as *const u32)) {
+        lamp::Journal::Generation2
+    } else { lamp::Journal::NoGeneration };
+    if code == 0 { write_volatile(cell(LAMP_START_TICK), tick); }
+    write_volatile(cell(LAMP_CODE), lamp::code_word(stall, journal));
+    let lit = lamp::lit(stall, journal, tick.wrapping_sub(read_volatile(cell(LAMP_START_TICK))));
+    if lit != (stores & 1 != 0) {
+        write_volatile(LAMP, if lit { 0x0004_0004 } else { 0x0004_0000 });
+        write_volatile(cell(LAMP_STORES), stores + 1);
+    }
+}
 #[cfg_attr(not(feature = "library"), no_mangle)]
 pub unsafe extern "C" fn xm1_scanout_capture(e:u32,packet:*const u32)->i32{
     let _progress=progress::Scope::enter(progress::Entry::Capture);

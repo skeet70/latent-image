@@ -464,14 +464,32 @@ mod stock {
     }
 }
 
+/// With `rb_s2_progress`, counts a presenter row call in `xm1_trace_wire::display_progress`.
+#[cfg(target_arch = "arm")]
+#[inline(always)]
+fn presented(_event: u32) {
+    #[cfg(rb_s2_progress)]
+    unsafe {
+        use core::ptr::{read_volatile, write_volatile};
+        use xm1_trace_wire::display_progress::*;
+        let cell = |offset: u32| (ALIAS | (BASE + offset)) as *mut u32;
+        let calls = read_volatile(cell(PRESENTER_CALLS)).wrapping_add(1);
+        write_volatile(cell(PRESENTER_CALLS), calls);
+        write_volatile(cell(PRESENTER_LAST_EVENT), _event);
+        if calls == 1 { write_volatile(cell(PRESENTER_FIRST_TICK), read_volatile(0x400c_0800 as *const u32)); }
+    }
+}
+
 #[cfg(target_arch = "arm")]
 #[no_mangle]
 pub extern "C" fn rb_render_present(event: u32) {
+    presented(event);
     if let Err(halt) = present(&mut stock::StockServices, Event(event)) { crate::menu_engine::halt::halt(halt) }
 }
 
 #[cfg(target_arch = "arm")]
 #[no_mangle]
 pub extern "C" fn rb_render_present_d40094(event: u32) {
+    presented(event);
     if let Err(halt) = present_d40094(&mut stock::StockServices, Event(event)) { crate::menu_engine::halt::halt(halt) }
 }

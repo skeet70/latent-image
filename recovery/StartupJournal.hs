@@ -30,7 +30,7 @@ generationTag = "XM1JNL01BOOTJ003"
 
 -- | The startup-state block (`xm1_trace_wire::journal::state`), right after Task 28's stack field.
 stateBytes :: Int
-stateBytes = 0x300
+stateBytes = 0x314
 
 wordAt :: B.ByteString -> Int -> Word32
 wordAt bytes at = sum [fromIntegral (B.index bytes (at + i)) * 256 ^ i | i <- [0 .. 3 :: Int]]
@@ -285,6 +285,9 @@ stateJson block = object
       , "irq_lowest_touched_since_paint" .= hex (at 0x2f4)
       , "painted_tick" .= at 0x2f8
       , "fiq_sys_0x70000c00_lowest_nonzero" .= hex (at 0x2fc) ]
+  , "frame_record" .= object
+      [ "last_sequence" .= at 0x300, "acknowledged_sequence" .= at 0x304, "owned_frames" .= at 0x308
+      , "wait_failures" .= at 0x30c, "drain" .= at 0x310 ]
   , "progress" .= progressJson ]
   where
     at :: Int -> Word32
@@ -316,6 +319,12 @@ stateJson block = object
       , "isr_timing_status_first" .= hex (progressAt 0x128), "isr_timing_status_last" .= hex (progressAt 0x12c)
       , "buffers_published" .= progressAt 0x130, "buffers_published_first_tick" .= progressAt 0x134
       , "pending_skips" .= progressAt 0x138
+      , "render" .= object
+          [ "modal_dispatches" .= progressAt 0x180, "modal_last_controller" .= progressAt 0x184
+          , "presenter_calls" .= progressAt 0x188, "presenter_last_event" .= hex (progressAt 0x18c)
+          , "presenter_first_tick" .= progressAt 0x190 ]
+      , "lamp" .= object
+          [ "code" .= hex (progressAt 0x194), "start_tick" .= progressAt 0x198, "stores" .= progressAt 0x19c ]
       , "frame_words" .= [hex (progressAt (0x180 + 4 * i)) | i <- [0 .. 7]]
       , "guard_words" .= [hex (progressAt (0x1c0 + 4 * i)) | i <- [0 .. 7]] ]
     fromString' = K.fromString
