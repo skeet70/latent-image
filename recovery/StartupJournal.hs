@@ -134,11 +134,9 @@ decodeRing sites bytes = do
     case kindFromByte (recordKindByte record) of
       Nothing -> Left ("record " ++ show index ++ " has unknown kind " ++ show (recordKindByte record))
       Just _ -> pure (index, record)
-  let wrapStart = if wrapCapacity == 0 then 0 else wrapFirst `mod` wrapCapacity
-      wrapCount = fromIntegral (wrapWritten - wrapFirst) :: Int
+  let wrapCount = fromIntegral (wrapWritten - wrapFirst) :: Int
   wrapRecords <- forM [0 .. wrapCount - 1] $ \index -> do
-    let slot = (wrapStart + fromIntegral index) `mod` wrapCapacity
-        record = parseRecord (B.take recordBytes (B.drop (wrapOffset + 16 + fromIntegral slot * recordBytes) bytes))
+    let record = parseRecord (B.take recordBytes (B.drop (wrapOffset + 16 + index * recordBytes) bytes))
     case kindFromByte (recordKindByte record) of
       Nothing -> Left ("wrapping record " ++ show index ++ " has unknown kind " ++ show (recordKindByte record))
       Just _ -> pure (wrapFirst + fromIntegral index, record)
