@@ -104,15 +104,14 @@ unsafe fn drain_completions(engine: Engine) -> i32 {
 }
 struct Registration;
 impl commit::Registration for Registration {
-    fn register_commit(&mut self,engine:Engine,state:&mut EngineState)->i32{unsafe{
-        publish::captured(engine,state);
+    fn register_commit(&mut self,engine:Engine)->i32{unsafe{
         let output=(stock::runtime_base(engine)+0x14) as *mut u32;
         let result=match engine{
             Engine::Zero=>{let request=scheduler::RegistrationRequest{callback:scheduler::CallbackId::new(registered(xm1_scanout_commit_zero as *const (),0x6cb0c4)),retention:scheduler::Retention::PersistentActive,order:scheduler::Order(1),phase:scheduler::Phase::Zero};let mut handle=scheduler::Handle(0);let mut observer=RegistrationOutput{packet:core::ptr::null_mut(),output};scheduler::Scheduler::new(StockScheduler).register_source_observed(request,&mut handle,selected_handler,&mut Device::plain(),&mut observer).map_or_else(|error|error.stock_code(),|()|0)}
             Engine::One=>scanout_irq_configure(14,registered(xm1_scanout_commit_one as *const (),0x6cb0d8),output),
         };
         progress::commit_registered(result);
-        state.runtime=stock::load_runtime(engine);result
+        result
     }}
 }
 struct CalibrationInput;
@@ -272,12 +271,7 @@ unsafe fn lamp_step() {
 pub unsafe extern "C" fn xm1_scanout_capture(e:u32,packet:*const u32)->i32{
     let _progress=progress::Scope::enter(progress::Entry::Capture);
     let engine=match engine(e){Ok(engine)=>engine,Err(error)=>return error.stock()};let configuration=commit::CaptureConfiguration{mode:commit::CaptureMode(read_volatile(packet)),selector:commit::ConfigurationSelector(read_volatile(packet.add(1))),auxiliary:commit::ConfigurationAuxiliary(read_volatile(packet.add(2)))};
-    let state=&mut EngineState::zero();
-    state.runtime=stock::load_runtime(engine);let first=state.runtime.capture_count==0;
-    let same=!first&&state.runtime.mode==configuration.mode&&state.runtime.selector==configuration.selector&&state.runtime.auxiliary==configuration.auxiliary;
-    if first{publish::reset_runtime(engine,configuration);}
-    let result=commit::capture(engine,state,configuration,&mut Device{immediate:None,force_clear:None,waiting:Some(engine)},&mut Registration);
-    if !same{if !first{publish::runtime_configuration(engine,&state.runtime);}stock::put_byte(stock::runtime_base(engine)+0x54,state.runtime.capture_count);}result
+    commit::capture(engine,configuration,&mut stock::StockShadow(engine),&mut Device{immediate:None,force_clear:None,waiting:Some(engine)},&mut Registration)
 }
 #[cfg_attr(not(feature = "library"), no_mangle)]
 pub unsafe extern "C" fn xm1_scanout_scheduler_register(packet:*mut u32,output:*mut u32)->i32{

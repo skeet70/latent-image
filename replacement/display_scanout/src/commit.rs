@@ -1,3 +1,4 @@
+use crate::shadow::{Field, FieldBits, RuntimeIndex, SavedOffset, Storage, RUNTIME_WORDS};
 use crate::{Bank, Engine, Hardware, Register};
 
 macro_rules! word_type {
@@ -146,8 +147,25 @@ impl SavedRegisters { pub fn zero() -> Self { Self::default() } }
 impl PreparationInput { pub fn zero() -> Self { Self::default() } }
 pub trait Registration {
     /// Engine zero uses persistent scheduler order 1, phase 0; engine one registers a direct callback address on IRQ 14.
-    fn register_commit(&mut self, engine: Engine, state: &mut EngineState) -> i32;
+    fn register_commit(&mut self, engine: Engine) -> i32;
 }
+/// Each scanout register the first capture reads, in stock order, and the saved-image byte offset it is stored at.
+/// Register 0x18 exists on engine one only; the rectangle mask (register 0x108, saved 0xe8) is not read.
+pub const CAPTURE_WORDS: [(u16, u16); 104] = [
+    (0x0,0x0), (0x4,0x4), (0x8,0x8), (0xc,0xc), (0x10,0x10), (0x14,0x14), (0x18,0x18), (0x1c,0x1c),
+    (0x20,0x20), (0x38,0x24), (0x3c,0x28), (0x88,0x2c), (0x8c,0x30), (0x24,0x34), (0x28,0x38), (0x2c,0x3c),
+    (0x30,0x40), (0xd4,0x44), (0xd8,0x48), (0xdc,0x4c), (0x34,0x50), (0x40,0x54), (0xe0,0x58), (0x84,0x9c),
+    (0x90,0xa0), (0xe4,0xa4), (0x44,0x5c), (0x54,0x60), (0x64,0x64), (0x74,0x68), (0x94,0xa8), (0xa4,0xac),
+    (0xb4,0xb0), (0xc4,0xb4), (0x48,0x6c), (0x58,0x70), (0x68,0x74), (0x78,0x78), (0x98,0xb8), (0xa8,0xbc),
+    (0xb8,0xc0), (0xc8,0xc4), (0x4c,0x7c), (0x5c,0x80), (0x6c,0x84), (0x7c,0x88), (0x9c,0xc8), (0xac,0xcc),
+    (0xbc,0xd0), (0xcc,0xd4), (0x50,0x8c), (0x60,0x90), (0x70,0x94), (0x80,0x98), (0xa0,0xd8), (0xb0,0xdc),
+    (0xc0,0xe0), (0xd0,0xe4), (0x10c,0xec), (0x110,0xf0), (0x194,0x174), (0x114,0xf4), (0x118,0xf8), (0x198,0x178),
+    (0x11c,0xfc), (0x120,0x100), (0x124,0x104), (0x128,0x108), (0x12c,0x10c), (0x130,0x110), (0x134,0x114), (0x138,0x118),
+    (0x13c,0x11c), (0x140,0x120), (0x144,0x124), (0x148,0x128), (0x14c,0x12c), (0x150,0x130), (0x154,0x134), (0x158,0x138),
+    (0x15c,0x13c), (0x160,0x140), (0x164,0x144), (0x168,0x148), (0x16c,0x14c), (0x170,0x150), (0x174,0x154), (0x178,0x158),
+    (0x17c,0x15c), (0x180,0x160), (0x184,0x164), (0x188,0x168), (0x18c,0x16c), (0x190,0x170), (0xe8,0x17c), (0xec,0x180),
+    (0xf0,0x184), (0xf4,0x188), (0xf8,0x18c), (0xfc,0x190), (0x100,0x194), (0x1bc,0x198), (0x9d0,0x19c), (0x9d4,0x1a0),
+];
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RectangleGroup { Ten, Two }
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -439,9 +457,9 @@ pub(crate) fn adjust_origins(saved: &mut SavedRegisters, vertical: CoordinateOff
     }
 }
 fn register(engine: Engine, offset: u16) -> Register { Register { engine, bank: Bank::Scanout, offset } }
-fn visit_registers(engine: Engine, capture: bool, saved: &mut SavedRegisters, mut visit: impl FnMut(&mut RegisterWord, u16)) {
+pub(crate) fn visit_registers(engine: Engine, saved: &mut SavedRegisters, mut visit: impl FnMut(&mut RegisterWord, u16)) {
     macro_rules! fields { ($($field:ident => $offset:expr),+ $(,)?) => { $(visit(&mut saved.$field, $offset);)+ }; }
-    #[cfg(not(feature = "defect_register_order"))] fields!(control=>0, geometry_control=>4, format=>8, timing=>12, extent=>16, sync=>20); #[cfg(feature = "defect_register_order")] { if capture { fields!(control=>0, geometry_control=>4); } else { fields!(geometry_control=>4, control=>0); } fields!(format=>8, timing=>12, extent=>16, sync=>20); }
+    #[cfg(not(feature = "defect_register_order"))] fields!(control=>0, geometry_control=>4, format=>8, timing=>12, extent=>16, sync=>20); #[cfg(feature = "defect_register_order")] { fields!(geometry_control=>4, control=>0); fields!(format=>8, timing=>12, extent=>16, sync=>20); }
     if engine == Engine::One { visit(&mut saved.engine_one_control, 0x18); }
     fields!(window_start=>0x1c, window_end=>0x20, output_start=>0x38, output_end=>0x3c,
         horizontal_scale=>0x88, vertical_scale=>0x8c, origin=>0x24, crop_start=>0x28,
@@ -472,7 +490,7 @@ fn visit_registers(engine: Engine, capture: bool, saved: &mut SavedRegisters, mu
     visit(&mut saved.level_selectors, 0x174);
     for (item, word) in saved.default_colors.iter_mut().enumerate() { visit(word, 0x178 + item as u16 * 4); }
     fields!(color_selectors=>0x188, default_opacities=>0x18c, opacity_selectors=>0x190);
-    if !capture { visit(&mut saved.rectangle_mask, 0x108); }
+    visit(&mut saved.rectangle_mask, 0x108);
     fields!(overlay_start=>0xe8, overlay_end=>0xec, overlay_step=>0xf0, overlay_format=>0xf4,
         overlay_address=>0xf8, overlay_stride=>0xfc, overlay_enable=>0x100,
         interrupt_control=>0x1bc, interrupt_start=>0x9d0, interrupt_end=>0x9d4);
@@ -493,7 +511,7 @@ pub fn apply(engine: Engine, state: &mut EngineState, options: CommitOptions, ha
 
 #[cfg_attr(target_arch = "arm", inline(never))]
 pub(crate) fn write_saved(engine: Engine, saved: &mut SavedRegisters, hardware: &mut impl Hardware) {
-    visit_registers(engine, false, saved, |word, offset| hardware.write(register(engine, offset), word.0));
+    visit_registers(engine, saved, |word, offset| hardware.write(register(engine, offset), word.0));
 }
 /// Drains the first then the second completion list, clearing each set slot before its call.
 pub fn drain(engine: Engine, runtime: &mut RuntimeState, callbacks: &mut impl CompletionCallbacks) {
@@ -510,20 +528,30 @@ pub fn drain(engine: Engine, runtime: &mut RuntimeState, callbacks: &mut impl Co
 }
 pub fn commit_zero(state: &mut EngineState, options: CommitOptions, hardware: &mut impl Hardware, callbacks: &mut impl CompletionCallbacks) { commit(Engine::Zero, state, options, hardware, callbacks); }
 pub fn commit_one(state: &mut EngineState, options: CommitOptions, hardware: &mut impl Hardware, callbacks: &mut impl CompletionCallbacks) { commit(Engine::One, state, options, hardware, callbacks); }
-pub fn capture(engine: Engine, state: &mut EngineState, configuration: CaptureConfiguration, hardware: &mut impl Hardware, registration: &mut impl Registration) -> i32 {
-    let first = state.runtime.capture_count == 0;
-    if !first && state.runtime.mode == configuration.mode && state.runtime.selector == configuration.selector && state.runtime.auxiliary == configuration.auxiliary { return 0; }
-    if first { state.runtime = RuntimeState::default(); }
-    state.runtime.mode = if first && configuration.mode == CaptureMode(0) { CaptureMode(if engine == Engine::One { 1 } else { 3 }) } else { configuration.mode };
-    state.runtime.selector = configuration.selector;
-    state.runtime.auxiliary = configuration.auxiliary;
+/// Ports stock `display_capture` 0x6c926c in place: the runtime words and the saved image are read and written
+/// through `storage`. The first capture zeroes the runtime, resets the bank, reads `CAPTURE_WORDS` into the saved
+/// image and registers the engine's commit; a later one with a new configuration only stores it.
+pub fn capture(engine: Engine, configuration: CaptureConfiguration, storage: &mut impl Storage, hardware: &mut impl Hardware, registration: &mut impl Registration) -> i32 {
+    let count = storage.read(Field::Initialized).0 as u8;
+    let first = count == 0;
+    if !first && storage.read(Field::CaptureMode).0 == configuration.mode.0 && storage.read(Field::CaptureSelector).0 == configuration.selector.0
+        && storage.read(Field::CaptureAuxiliary).0 == configuration.auxiliary.0 { return 0; }
+    if first { for index in 0..RUNTIME_WORDS { storage.write(Field::RuntimeWord(RuntimeIndex(index)), FieldBits(0)); } }
+    let mode = if first && configuration.mode == CaptureMode(0) { if engine == Engine::One { 1 } else { 3 } } else { configuration.mode.0 };
+    storage.write(Field::CaptureMode, FieldBits(mode));
+    storage.write(Field::CaptureSelector, FieldBits(configuration.selector.0));
+    storage.write(Field::CaptureAuxiliary, FieldBits(configuration.auxiliary.0));
     let mut result = 0;
     if first {
         crate::timing::reset(engine, hardware);
-        visit_registers(engine, true, &mut state.saved, |word, offset| word.0 = hardware.read(register(engine, offset)));
-        state.saved.control.0 |= 6;
-        if state.runtime.registration == RegistrationId(0) { result = registration.register_commit(engine, state); }
+        for &(offset, saved) in &CAPTURE_WORDS {
+            if offset == 0x18 && engine == Engine::Zero { continue; }
+            storage.write(Field::SavedWord(SavedOffset(saved)), FieldBits(hardware.read(register(engine, offset))));
+        }
+        let control = Field::SavedWord(SavedOffset(0));
+        storage.write(control, FieldBits(storage.read(control).0 | 6));
+        result = registration.register_commit(engine);
     }
-    state.runtime.capture_count = state.runtime.capture_count.wrapping_add(1);
+    storage.write(Field::Initialized, FieldBits(u32::from(count.wrapping_add(1))));
     result
 }

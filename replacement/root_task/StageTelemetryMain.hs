@@ -684,11 +684,11 @@ composeColdDisplay parent image4 body symbols = do
   start <- address "__display_body_start"
   end <- address "__display_body_end"
   every <- either (H.failH . show) pure (Scanout.canonicalPublications image4 symbols)
-  let published = [at | Scanout.Entry name at <- Scanout.entries, name `elem` Scanout.s2Entries]
+  let published = [at | Scanout.Entry name at <- Scanout.entries, name `elem` Scanout.publishedEntries]
       publications = [row | row@(Scanout.Publication pc _ _) <- every, pc `elem` published]
   (low, high) <- either (H.failH . show) pure (Scanout.bodyBounds symbols)
   H.ensure (toInteger end == toInteger start + toInteger (B.length body) && start <= low && high <= end && end <= progressBase
-    && length publications == length Scanout.s2Entries) "display link leaves its range or lacks an entry"
+    && length publications == length Scanout.publishedEntries) "display link leaves its range or lacks an entry"
   appendUnit parent start body [(pc, U.putWord32 old, U.putWord32 new) | Scanout.Publication pc old new <- publications]
     [ "symbols_sha256" .= sha symbols, "progress" .= object ["base" .= progressBase, "bytes" .= progressBytes]
     , "contract" .= Scanout.contractValue publications (low, high) (sha symbols) ]

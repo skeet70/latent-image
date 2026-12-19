@@ -1,7 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 -- | Entry publications and the observer contract of the fixed-range scanout image.
 module Replacement.DisplayScanout.Artifact
-  ( Carrier (..), Entry (..), Publication (..), ArtifactError (..), carriers, entries, s2Entries
+  ( Carrier (..), Entry (..), Publication (..), ArtifactError (..), carriers, entries, publishedEntries
   , canonicalImage4Sha256, publicationsFor, canonicalPublications, bodyBounds, publicationsValue, contractValue
   ) where
 
@@ -47,13 +47,13 @@ entries =
   , Entry "xm1_scanout_range_enabled" 0x6c9e7c, Entry "xm1_scanout_group_options" 0x6c9f70, Entry "xm1_scanout_commit" 0x6ca3e0
   , Entry "xm1_scanout_commit_zero" 0x6cb0c4, Entry "xm1_scanout_commit_one" 0x6cb0d8, Entry "xm1_scanout_blank" 0x6cb8b4 ]
 
--- | The entries S2 publishes: those its qualified routes (PLAY, menu, forced engine 0) enter, without capture
--- (`0x6c926c` stays stock).
-s2Entries :: [String]
-s2Entries =
-  [ "xm1_scanout_isr_one", "xm1_scanout_isr_zero", "xm1_scanout_scheduler_register", "xm1_scanout_item_configuration"
-  , "xm1_scanout_range_packet", "xm1_scanout_range_enabled", "xm1_scanout_group_options", "xm1_scanout_commit_zero"
-  , "xm1_scanout_commit_one" ]
+-- | The entries the display unit publishes: those its qualified routes (PLAY, menu, forced engine 0) enter.
+-- `commit` and `blank` keep their stock words.
+publishedEntries :: [String]
+publishedEntries =
+  [ "xm1_scanout_isr_one", "xm1_scanout_isr_zero", "xm1_scanout_scheduler_register", "xm1_scanout_capture"
+  , "xm1_scanout_item_configuration", "xm1_scanout_range_packet", "xm1_scanout_range_enabled", "xm1_scanout_group_options"
+  , "xm1_scanout_commit_zero", "xm1_scanout_commit_one" ]
 
 canonicalImage4Sha256 :: String
 canonicalImage4Sha256 = "f2e2acab892dafeed85171f6870a411f0a2d5eae10921b86a24630d401dcff16"
