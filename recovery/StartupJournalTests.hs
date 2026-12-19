@@ -2,6 +2,8 @@
 module Main (main) where
 
 import Control.Monad (unless)
+import Data.Aeson (Value, withObject, (.:))
+import Data.Aeson.Types (parseMaybe)
 import qualified Data.ByteString as B
 import Data.Bits (complement)
 import Data.List (isInfixOf)
@@ -84,6 +86,9 @@ wrapOf a b = case recoverySample (startupSlots M.empty a b) of
   Just sample -> Just (generationWrap sample)
   Nothing -> Nothing
 
+clockOf :: Value -> Maybe Integer
+clockOf = parseMaybe (withObject "event" (.: "clock"))
+
 stateOf :: B.ByteString -> B.ByteString -> Maybe [Word32]
 stateOf a b = generationState <$> recoverySample (startupSlots M.empty a b)
 
@@ -132,11 +137,14 @@ main = do
   expect "an unknown kind after a known record names its index"
     (contains "record 1" (invalidReason unknownKindSecond two))
   expect "an empty A with B generation 2 is inconsistent" (status emptySlot two == "inconsistent")
-  let wrapRecords = [(index `mod` 52, (fromIntegral index, 0x0a01, 1, 0, 0)) | index <- [8 .. 59 :: Int]]
+  let wrapRecords = [(position, (fromIntegral (8 + position), 0x0a01, 1, 0, 0)) | position <- [0 .. 51 :: Int]]
       wrapped = slot 4 7 60 [] [] (8, 60, wrapRecords)
   expect "the wrapping ring keeps the latest records in order"
     (fmap (\w -> (wrapFirst w, wrapWritten w, wrapCapacity w, map fst (wrapEvents w))) (wrapOf three wrapped)
       == Just (8, 60, 52, [8 .. 59]))
+  expect "a wrapped tail labels each record with the sequence the writer stored there"
+    (fmap (\w -> [(number, clockOf event) | (number, event) <- wrapEvents w]) (wrapOf three wrapped)
+      == Just [(number, Just number) | number <- [8 .. 59]])
   expect "the wrapping ring's stored count leaves its capacity" (fmap (\w -> wrapWritten w - wrapFirst w) (wrapOf three wrapped) == Just 52)
   let traced = slot 4 7 60 [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0xdeadbeef, 0x52544d58, 1, 2] [] (0, 0, [])
   expect "the recorder digest is read from its own block"

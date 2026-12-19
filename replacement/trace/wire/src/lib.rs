@@ -86,10 +86,11 @@ pub mod journal {
     /// Keep-first; records past `CAPACITY` continue in the wrapping ring.
     pub const CAPACITY: u32 = 64;
     pub const RECORDS_BYTES: u32 = CAPACITY * super::RECORD_BYTES;
-    /// Record size, capacity, written, dropped.
+    /// Record size, capacity, first stored sequence, written.
     pub const WRAP_HEADER_BYTES: u32 = 16;
     pub const WRAP_OFFSET: u32 = RECORDS_OFFSET + RECORDS_BYTES;
     /// The latest records, overwritten oldest first; `written` counts every record past `CAPACITY`.
+    /// The card holds sequences `first..written` in order from the first record, not ring positions.
     pub const WRAP_CAPACITY: u32 = 52;
     pub const WRAP_BYTES: u32 = WRAP_CAPACITY * super::RECORD_BYTES;
     /// Summary: used request rows, used retained rows, then the rows.
