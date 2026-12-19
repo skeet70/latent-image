@@ -40,7 +40,7 @@ const SD: u64 = 0xfff5_0000;
 const PARTITION_BOOT: SectorAddress = SectorAddress(2048);
 const JOURNAL_SECTORS: u32 = 8;
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(try_from = "String")]
 struct Digest(String);
 
@@ -65,16 +65,18 @@ struct RawGate {
     observe_application_writes: bool,
     #[serde(default)]
     application_observation_end: ApplicationObservationEnd,
+    #[serde(default)]
+    startup_journal: Option<JournalPlan>,
     effects: Box<RawValue>,
 }
 
 pub struct Gate { input: RawGate, effects: Spec, role: Role }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 enum JournalExpectation { OneWrite, TwoWrites, Unchanged }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct JournalPlan {
     first_lba: SectorAddress,
@@ -82,7 +84,10 @@ pub(crate) struct JournalPlan {
     partition_boot_sha256: Digest,
     slot_a_sha256: Digest,
     slot_b_sha256: Digest,
-    expected: JournalExpectation,
+    #[serde(default)]
+    expected: Option<JournalExpectation>,
+    #[serde(default)]
+    writes: Vec<SectorAddress>,
 }
 
 impl JournalPlan {
@@ -94,7 +99,16 @@ impl JournalPlan {
             || plan.card_sectors > u64::from(u32::MAX) {
             return Err("native startup journal extents leave the prepared card".into());
         }
-        Ok(plan)
+        if plan.writes.len() > 64 {
+            return Err("native startup journal plan has more than 64 writes".into());
+        }
+        if plan.writes.iter().any(|lba| *lba != plan.first_lba && *lba != plan.next()) {
+            return Err("native startup journal write leaves the two slots".into());
+        }
+        match (plan.expected.is_some(), plan.writes.is_empty()) {
+            (true, true) | (false, false) => Ok(plan),
+            _ => Err("native startup journal plan needs exactly one of expected or writes".into()),
+        }
     }
 
     pub(crate) fn admit_geometry(&self, sectors: u64) -> Result<(), String> {
@@ -102,6 +116,25 @@ impl JournalPlan {
     }
 
     fn next(&self) -> SectorAddress { SectorAddress(self.first_lba.0 + JOURNAL_SECTORS) }
+
+    fn ordered(&self) -> Option<&[SectorAddress]> {
+        if self.writes.is_empty() { None } else { Some(&self.writes) }
+    }
+
+    fn planned_writes(&self) -> Vec<SectorAddress> {
+        match (self.ordered(), self.expected) {
+            (Some(writes), _) => writes.to_vec(),
+            (None, Some(JournalExpectation::OneWrite)) => vec![self.next()],
+            (None, Some(JournalExpectation::TwoWrites)) => vec![self.next(), self.first_lba],
+            (None, Some(JournalExpectation::Unchanged)) | (None, None) => Vec::new(),
+        }
+    }
+
+    /// Whether each slot's content differs from the plan's pristine digest.
+    fn slot_state_matches(&self, writes: &[SectorAddress], first: &[u8], second: &[u8]) -> bool {
+        (sha256(first) != self.slot_a_sha256.0) == writes.contains(&self.first_lba)
+            && (sha256(second) != self.slot_b_sha256.0) == writes.contains(&self.next())
+    }
 }
 
 impl Gate {
@@ -117,6 +150,11 @@ impl Gate {
         let input: RawGate = serde_json::from_slice(&read(path)?).map_err(|error| format!("native SD application gate: {error}"))?;
         let effects = Spec::parse(input.effects.get().as_bytes())?;
         if input.ffboot_bytes.get() > 32 << 20 { return Err("native FFBOOT exceeds 32 MiB".into()); }
+        if let Some(plan) = &input.startup_journal {
+            if role != Role::InstallerComparison || plan.ordered().is_none() {
+                return Err("native SD application gate startup journal needs ordered writes on the installer comparison path".into());
+            }
+        }
         if input.observe_application_writes {
             let mut ranges: Vec<_> = effects.write_watch_ranges().collect();
             ranges.sort_unstable_by_key(|range| range.start);
@@ -175,7 +213,8 @@ impl Gate {
         if connected(machine)? { return Err("native vector reached with USB already connected".into()); }
         self.effects.arm_trace(machine)?;
         let writes = self.effects.write_watch_ranges().filter(|_| self.input.observe_application_writes).collect();
-        AppWatch::begin(machine, vector, self.length(), self.role, writes, self.input.application_observation_end)
+        AppWatch::begin(machine, vector, self.length(), self.role, writes, self.input.application_observation_end,
+            self.input.startup_journal.clone())
     }
 
     fn observe_detached(&self, bridge: &mut Ff80, app: &AppWatch, output: &Path, before: &mut Value) -> Result<(), String> {
@@ -211,6 +250,11 @@ impl Gate {
         self.observe_detached(bridge, app, output, before)?;
         let machine = &bridge.machine;
         app.require_unchanged(machine)?;
+        if let Some(plan) = &app.journal {
+            before["startup_journal"] = json!({"sectors":JOURNAL_SECTORS,
+                "planned":plan.planned_writes().iter().map(|lba| lba.0).collect::<Vec<_>>(),
+                "observed":app.journal_prefix.iter().map(|lba| lba.0).collect::<Vec<_>>()});
+        }
         if self.role == Role::FrozenC1 {
             let facts = c1_milestones(machine, app);
             let ordered = facts["ordered_xmtr_task43_root"].as_bool() == Some(true);
@@ -248,11 +292,7 @@ impl Gate {
         self.observe_detached(bridge, &app, output, &mut detached)?;
         let after_a = journal_extent(&bridge.machine, plan.first_lba, JOURNAL_SECTORS)?;
         let after_b = journal_extent(&bridge.machine, plan.next(), JOURNAL_SECTORS)?;
-        let correct_slots = match plan.expected {
-            JournalExpectation::OneWrite => after_a == first && after_b != second,
-            JournalExpectation::TwoWrites => after_a != first && after_b != second,
-            JournalExpectation::Unchanged => after_a == first && after_b == second,
-        };
+        let correct_slots = plan.slot_state_matches(&plan.planned_writes(), &after_a, &after_b);
         write(&output.join("detached.json"), &serde_json::to_vec_pretty(&detached).map_err(|error| error.to_string())?)?;
         write(&output.join("slot-a.bin"), &after_a)?;
         write(&output.join("slot-b.bin"), &after_b)?;
@@ -395,6 +435,8 @@ pub struct AppWatch {
     role: Role,
     pre_attach_transactions: Option<TransactionBatch>,
     observation_end: ApplicationObservationEnd,
+    journal: Option<JournalPlan>,
+    journal_prefix: Vec<SectorAddress>,
 }
 
 fn snapshot_ranges(machine: &Machine, ranges: &[WatchRange]) -> Result<Vec<Value>, String> {
@@ -406,9 +448,21 @@ fn snapshot_ranges(machine: &Machine, ranges: &[WatchRange]) -> Result<Vec<Value
 
 impl AppWatch {
     fn begin(machine: &Machine, vector: ModeOneVector, length: NonZeroUsize, role: Role, writes: Vec<WatchRange>,
-        observation_end: ApplicationObservationEnd) -> Result<Self, String> {
+        observation_end: ApplicationObservationEnd, journal: Option<JournalPlan>) -> Result<Self, String> {
         let before = card_status(machine)?;
         let media_before = media_state(machine)?;
+        if let Some(plan) = &journal {
+            if before.accepted_writes != 0 || before.accepted_write_bytes != 0 || before.pending {
+                return Err("native startup journal is not at its pristine vector state".into());
+            }
+            let boot = journal_extent(machine, PARTITION_BOOT, 1)?;
+            let first = journal_extent(machine, plan.first_lba, JOURNAL_SECTORS)?;
+            let second = journal_extent(machine, plan.next(), JOURNAL_SECTORS)?;
+            if sha256(&boot) != plan.partition_boot_sha256.0 || sha256(&first) != plan.slot_a_sha256.0
+                || sha256(&second) != plan.slot_b_sha256.0 {
+                return Err("native startup journal card differs from its plan".into());
+            }
+        }
         let start = length.get();
         let end = start.next_multiple_of(512);
         let at_vector = snapshot_ranges(machine, &writes)?;
@@ -424,7 +478,7 @@ impl AppWatch {
         };
         machine.session.board.transaction_watch_begin(Self::transaction_ranges(role), 100_000)?;
         Ok(Self { vector, memory, writes, at_vector, suffix_start:start as u64, suffix_bytes:end-start, before, media_before, role,
-            pre_attach_transactions:None, observation_end })
+            pre_attach_transactions:None, observation_end, journal, journal_prefix:Vec::new() })
     }
 
     fn transaction_ranges(role: Role) -> Vec<(u64, u64)> {
@@ -443,11 +497,38 @@ impl AppWatch {
         if safe { Ok(()) } else { Err("frozen C1 detached transactions lack the expected latch write or clean medium evidence".into()) }
     }
 
-    fn require_unchanged(&self, machine: &Machine) -> Result<(), String> {
+    fn require_unchanged(&mut self, machine: &Machine) -> Result<(), String> {
         let current = card_status(machine)?;
-        if current.accepted_writes != self.before.accepted_writes || current.accepted_write_bytes != self.before.accepted_write_bytes
-            || media_state(machine)? != self.media_before {
-            return Err("native application changed SD or NAND before attachment".into());
+        let Some(plan) = self.journal.clone() else {
+            if current.accepted_writes != self.before.accepted_writes || current.accepted_write_bytes != self.before.accepted_write_bytes
+                || media_state(machine)? != self.media_before {
+                return Err("native application changed SD or NAND before attachment".into());
+            }
+            return Ok(());
+        };
+        let batch = machine.session.board.transaction_watch_end()?;
+        machine.session.board.transaction_watch_begin(Self::transaction_ranges(self.role), 100_000)?;
+        let prefix = journal_sequence(sd_register_writes(&batch.transactions), &plan, false)
+            .map_err(|reason| format!("native startup journal before attachment: {reason}"));
+        self.journal_prefix = match &prefix { Ok(addresses) => addresses.clone(), Err(_) => Vec::new() };
+        self.pre_attach_transactions = Some(batch);
+        prefix?;
+        if current.pending {
+            return Err("native startup journal write is still pending at attachment".into());
+        }
+        let sectors = self.journal_prefix.len() as u64 * u64::from(JOURNAL_SECTORS);
+        if current.accepted_writes.checked_sub(self.before.accepted_writes) != Some(sectors)
+            || current.accepted_write_bytes.checked_sub(self.before.accepted_write_bytes) != Some(sectors * 512) {
+            return Err("native startup journal sector counts differ from the planned prefix".into());
+        }
+        let media = media_state(machine)?;
+        if media.1 != self.media_before.1 {
+            return Err("native startup journal changed NAND before attachment".into());
+        }
+        let first = journal_extent(machine, plan.first_lba, JOURNAL_SECTORS)?;
+        let second = journal_extent(machine, plan.next(), JOURNAL_SECTORS)?;
+        if !plan.slot_state_matches(&self.journal_prefix, &first, &second) {
+            return Err("native startup journal slot contents differ from the planned prefix".into());
         }
         Ok(())
     }
@@ -481,26 +562,45 @@ impl AppWatch {
         let mutating = nand.iter().filter(|row| nand_mutating(row)).count();
         let suffix_now = machine.read(self.suffix_start, self.suffix_bytes).map(|bytes| sha256(&bytes));
         let unchanged = after == self.media_before && state.accepted_writes == self.before.accepted_writes && state.accepted_write_bytes == self.before.accepted_write_bytes;
-        let journal_verdict = journal.map(|(plan, slots_match)| slots_match && after.1 == self.media_before.1
-            && journal_commands(&batch.transactions, plan)
-            && match plan.expected {
-                JournalExpectation::OneWrite => state.accepted_writes == u64::from(JOURNAL_SECTORS)
-                    && state.accepted_write_bytes == u64::from(JOURNAL_SECTORS) * 512,
-                JournalExpectation::TwoWrites => state.accepted_writes == 2 * u64::from(JOURNAL_SECTORS)
-                    && state.accepted_write_bytes == 2 * u64::from(JOURNAL_SECTORS) * 512,
-                JournalExpectation::Unchanged => unchanged,
-            });
+        let plan_owned = self.journal.clone();
+        let plan = journal.map(|(plan, _)| plan).or(plan_owned.as_ref());
+        let journal_outcome = plan.map(|plan| {
+            let complete_required = journal.is_some();
+            let sequence = journal_sequence(sd_register_writes(&batch.transactions), plan, complete_required);
+            let (observed, refusal) = match &sequence {
+                Ok(addresses) => (addresses.clone(), None),
+                Err(reason) => (Vec::new(), Some(reason.clone())),
+            };
+            let slots_match = if complete_required {
+                journal.is_some_and(|(_, slots_match)| slots_match)
+            } else {
+                match (journal_extent(machine, plan.first_lba, JOURNAL_SECTORS), journal_extent(machine, plan.next(), JOURNAL_SECTORS)) {
+                    (Ok(first), Ok(second)) => plan.slot_state_matches(&observed, &first, &second),
+                    _ => false,
+                }
+            };
+            let sectors = observed.len() as u64 * u64::from(JOURNAL_SECTORS);
+            let counts_match = state.accepted_writes.checked_sub(self.before.accepted_writes) == Some(sectors)
+                && state.accepted_write_bytes.checked_sub(self.before.accepted_write_bytes) == Some(sectors * 512);
+            let passed = refusal.is_none() && slots_match && counts_match && after.1 == self.media_before.1;
+            let complete = complete_required || observed.len() == plan.planned_writes().len();
+            (plan.clone(), passed, observed, refusal, complete)
+        });
+        let journal_verdict = journal_outcome.as_ref().map(|(_, passed, ..)| *passed);
         let mut report = json!({"schema":1, "route_error":route_error, "guest_failure":machine.failure, "vector_tick":self.vector.tick,
             "application_observation_end":self.observation_end,
             "end_tick":machine.session.board.now(), "end_instructions":machine.instructions(), "usb_connected":connected(machine).ok(),
             "core0_pc":machine.session.board.read_register(0, fujimod_emulator_cpu::Register::Pc).ok(),
             "application_sd":sd, "application_sd_coverage_complete":coverage_complete, "sd_before":self.before, "sd_after":state,
-            "sd_unchanged":after.0==self.media_before.0, "nand_unchanged":after.1==self.media_before.1, "nand_commands":nand,
+            "sd_unchanged":journal_verdict.unwrap_or(after.0==self.media_before.0), "nand_unchanged":after.1==self.media_before.1, "nand_commands":nand,
             "nand_mutating_operations":mutating, "transaction_rows_omitted":batch.omitted,
             "suffix":{"start":self.suffix_start, "bytes":self.suffix_bytes,"before_sha256":self.vector.sector_suffix_sha256,
                 "after_sha256":suffix_now,"watch":suffix_watch}});
-        if let Some(((plan, _), verdict)) = journal.zip(journal_verdict) {
-            report["startup_journal"] = json!({"passed":verdict,"first_lba":plan.next(),"sectors":JOURNAL_SECTORS});
+        if let Some((plan, passed, observed, refusal, complete)) = &journal_outcome {
+            report["startup_journal"] = json!({"passed":passed,"first_lba":plan.next(),"sectors":JOURNAL_SECTORS,
+                "planned":plan.planned_writes().iter().map(|lba| lba.0).collect::<Vec<_>>(),
+                "observed":observed.iter().map(|lba| lba.0).collect::<Vec<_>>(),
+                "complete":complete,"reason":refusal});
         }
         if !self.writes.is_empty() {
             let mut rows = Vec::new();
@@ -534,10 +634,21 @@ impl AppWatch {
     }
 }
 
-fn journal_commands(rows: &[Transaction], plan: &JournalPlan) -> bool {
+#[derive(Clone, Copy)]
+struct SdRegisterWrite { address: u64, size: u8, value: u64, accepted: bool, cpu: usize }
+
+fn sd_register_writes(rows: &[Transaction]) -> impl Iterator<Item = SdRegisterWrite> + '_ {
+    rows.iter().filter(|row| row.operation == "write").map(|row| SdRegisterWrite {
+        address: row.address, size: row.size, value: row.value, accepted: row.accepted, cpu: row.cpu })
+}
+
+fn journal_sequence(writes: impl Iterator<Item = SdRegisterWrite>, plan: &JournalPlan, complete: bool)
+    -> Result<Vec<SectorAddress>, String> {
+    let planned = plan.planned_writes();
+    let ordered = plan.ordered().is_some();
     let (mut argument_lo, mut argument_hi, mut blocks, mut transfer) = (None, None, None, None);
     let mut addresses = Vec::new();
-    for row in rows.iter().filter(|row| row.operation == "write") {
+    for row in writes {
         let command = match (row.address.wrapping_sub(SD), row.size) {
             (6, 2) if row.accepted => { blocks = Some(row.value as u16); continue; }
             (8, 2) if row.accepted => { argument_lo = Some(row.value as u16); continue; }
@@ -556,22 +667,142 @@ fn journal_commands(rows: &[Transaction], plan: &JournalPlan) -> bool {
             _ => continue,
         };
         match (command >> 8) & 0x3f {
-            25 if row.accepted && row.cpu == 0 && command == 0x193a && transfer == Some(0x0026)
-                && blocks == Some(JOURNAL_SECTORS as u16) => {
-                if let Some(address) = argument_lo.zip(argument_hi).map(|(low, high)| u32::from(low) | u32::from(high) << 16) {
-                    addresses.push(address);
+            25 => {
+                let index = addresses.len() + 1;
+                if !(row.accepted && row.cpu == 0 && command == 0x193a && transfer == Some(0x0026)
+                    && blocks == Some(JOURNAL_SECTORS as u16)) {
+                    return Err(format!("journal plan: write {index} is not an eight-sector CMD25 from core 0"));
                 }
+                let address = argument_lo.zip(argument_hi)
+                    .map(|(low, high)| SectorAddress(u32::from(low) | u32::from(high) << 16))
+                    .ok_or_else(|| format!("journal plan: write {index} lacks its sector argument"))?;
+                if address != plan.first_lba && address != plan.next() {
+                    return Err(format!("journal plan: write {index} at LBA {} is outside the two slots", address.0));
+                }
+                if ordered {
+                    match planned.get(addresses.len()) {
+                        Some(expected) if *expected == address => {}
+                        Some(expected) => return Err(format!("journal plan: write {index} at LBA {} is out of order, expected LBA {}",
+                            address.0, expected.0)),
+                        None => return Err(format!("journal plan: write {index} at LBA {} is beyond the {} planned writes",
+                            address.0, planned.len())),
+                    }
+                }
+                addresses.push(address);
             }
-            24 | 25 | 38 => return false,
+            24 | 38 => return Err(format!("journal plan: command {:#x} is not a sector write", command)),
             _ => {}
         }
         (argument_lo, argument_hi, blocks, transfer) = (None, None, None, None);
     }
-    match plan.expected {
-        JournalExpectation::OneWrite => addresses == [plan.next().0],
-        JournalExpectation::TwoWrites => addresses.len() == 2
-            && addresses.contains(&plan.next().0) && addresses.contains(&plan.first_lba.0),
-        JournalExpectation::Unchanged => addresses.is_empty(),
+    if ordered {
+        if complete && addresses.len() != planned.len() {
+            return Err(format!("journal plan: {} of {} planned writes completed", addresses.len(), planned.len()));
+        }
+    } else {
+        match plan.expected {
+            Some(JournalExpectation::OneWrite) if addresses != [plan.next()] =>
+                return Err(format!("journal plan: one-write expects only LBA {}", plan.next().0)),
+            Some(JournalExpectation::TwoWrites) if addresses.len() != 2
+                || !addresses.contains(&plan.next()) || !addresses.contains(&plan.first_lba) =>
+                return Err("journal plan: two-writes expects one write to each slot".into()),
+            Some(JournalExpectation::Unchanged) if !addresses.is_empty() =>
+                return Err("journal plan: unchanged expects no journal write".into()),
+            None => return Err("journal plan: no expected writes".into()),
+            _ => {}
+        }
+    }
+    Ok(addresses)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FIRST: u32 = 78_912;
+    const NEXT: u32 = 78_920;
+
+    fn digest() -> Digest { Digest("0".repeat(64)) }
+
+    fn ordered_plan(writes: &[u32]) -> JournalPlan {
+        JournalPlan { first_lba: SectorAddress(FIRST), card_sectors: 8_388_608,
+            partition_boot_sha256: digest(), slot_a_sha256: digest(), slot_b_sha256: digest(),
+            expected: None, writes: writes.iter().map(|lba| SectorAddress(*lba)).collect() }
+    }
+
+    fn expected_plan(expected: JournalExpectation) -> JournalPlan {
+        JournalPlan { first_lba: SectorAddress(FIRST), card_sectors: 8_388_608,
+            partition_boot_sha256: digest(), slot_a_sha256: digest(), slot_b_sha256: digest(),
+            expected: Some(expected), writes: Vec::new() }
+    }
+
+    fn write(lba: u32) -> Vec<SdRegisterWrite> {
+        vec![
+            SdRegisterWrite { address: SD + 6, size: 2, value: u64::from(JOURNAL_SECTORS), accepted: true, cpu: 0 },
+            SdRegisterWrite { address: SD + 8, size: 2, value: u64::from(lba & 0xffff), accepted: true, cpu: 0 },
+            SdRegisterWrite { address: SD + 10, size: 2, value: u64::from(lba >> 16), accepted: true, cpu: 0 },
+            SdRegisterWrite { address: SD + 12, size: 2, value: 0x26, accepted: true, cpu: 0 },
+            SdRegisterWrite { address: SD + 14, size: 2, value: 0x193a, accepted: true, cpu: 0 },
+        ]
+    }
+
+    fn sequence(lbas: &[u32]) -> Vec<SdRegisterWrite> { lbas.iter().flat_map(|lba| write(*lba)).collect() }
+
+    #[test]
+    fn an_exact_plan_is_admitted() {
+        let plan = ordered_plan(&[NEXT, FIRST, NEXT, FIRST, NEXT, FIRST]);
+        let observed = journal_sequence(sequence(&[NEXT, FIRST, NEXT, FIRST, NEXT, FIRST]).into_iter(), &plan, true)
+            .expect("an exact ordered plan");
+        assert_eq!(observed, plan.planned_writes());
+    }
+
+    #[test]
+    fn an_extra_write_is_refused() {
+        let plan = ordered_plan(&[NEXT, FIRST]);
+        let refusal = journal_sequence(sequence(&[NEXT, FIRST, NEXT]).into_iter(), &plan, true).unwrap_err();
+        assert!(refusal.contains("beyond the 2 planned writes"), "{refusal}");
+    }
+
+    #[test]
+    fn a_write_at_another_lba_is_refused() {
+        let plan = ordered_plan(&[NEXT]);
+        let refusal = journal_sequence(sequence(&[12_345]).into_iter(), &plan, true).unwrap_err();
+        assert!(refusal.contains("outside the two slots"), "{refusal}");
+    }
+
+    #[test]
+    fn a_missing_write_is_refused() {
+        let plan = ordered_plan(&[NEXT, FIRST]);
+        let refusal = journal_sequence(sequence(&[NEXT]).into_iter(), &plan, true).unwrap_err();
+        assert!(refusal.contains("1 of 2 planned writes completed"), "{refusal}");
+    }
+
+    #[test]
+    fn an_out_of_order_write_is_refused() {
+        let plan = ordered_plan(&[NEXT, FIRST]);
+        let refusal = journal_sequence(sequence(&[FIRST, NEXT]).into_iter(), &plan, true).unwrap_err();
+        assert!(refusal.contains("out of order"), "{refusal}");
+    }
+
+    #[test]
+    fn a_planned_prefix_is_admitted_before_attachment() {
+        let plan = ordered_plan(&[NEXT, FIRST, NEXT, FIRST, NEXT, FIRST]);
+        let prefix = journal_sequence(sequence(&[NEXT, FIRST]).into_iter(), &plan, false).expect("a planned prefix");
+        assert_eq!(prefix, vec![SectorAddress(NEXT), SectorAddress(FIRST)]);
+        assert!(journal_sequence(sequence(&[FIRST]).into_iter(), &plan, false).is_err());
+    }
+
+    #[test]
+    fn expected_modes_keep_their_totals() {
+        let one = expected_plan(JournalExpectation::OneWrite);
+        assert!(journal_sequence(sequence(&[NEXT]).into_iter(), &one, true).is_ok());
+        assert!(journal_sequence(sequence(&[]).into_iter(), &one, true).is_err());
+        let two = expected_plan(JournalExpectation::TwoWrites);
+        assert!(journal_sequence(sequence(&[FIRST, NEXT]).into_iter(), &two, true).is_ok());
+        assert!(journal_sequence(sequence(&[NEXT]).into_iter(), &two, true).is_err());
+        let none = expected_plan(JournalExpectation::Unchanged);
+        assert!(journal_sequence(sequence(&[]).into_iter(), &none, true).is_ok());
+        assert!(journal_sequence(sequence(&[NEXT]).into_iter(), &none, true).is_err());
     }
 }
 
