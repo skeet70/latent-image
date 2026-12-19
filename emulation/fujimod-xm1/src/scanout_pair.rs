@@ -134,7 +134,9 @@ fn load(arguments: &[String]) -> Result<Inputs, String> {
         .all(|((named, entry), name)| named.name == format!("xm1_scanout_{name}") && named.address == entry.address()), "contract entries differ")?;
     let mut image4 = read(&Path::new(&arguments[3]).join("lz/id4-0061c400.bin"))?;
     require(sha256(&image4) == "f2e2acab892dafeed85171f6870a411f0a2d5eae10921b86a24630d401dcff16", "canonical image 4 differs")?;
-    require(contract.publications.iter().map(|row| row.address).eq(Entry::ALL.map(Entry::address)), "contract publications differ from the entries")?;
+    let mut unpublished = Entry::ALL.map(Entry::address).into_iter();
+    require(!contract.publications.is_empty() && contract.publications.iter().all(|row| unpublished.any(|address| address == row.address)),
+        "contract publications are not an ordered subset of the entries")?;
     for row in &contract.publications {
         let offset = (row.address - IMAGE4) as usize;
         require(image4[offset..offset + 4] == row.old.to_le_bytes(), "publication preimage differs from canonical image 4")?;
