@@ -707,6 +707,18 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
             |host| host.read_sectors(fujimod_xm1::sd_host::SectorAddress(first), count).map(|read| read.bytes))?;
         write(&output.join("card-sectors.bin"), &bytes)?;
     }
+    // `XM1_SCANOUT_DUMP_WINDOWS=ADDRESS:BYTES,…` (hex addresses) writes each RAM window as the route left it, to
+    // `windows/000-<address>.bin`, the names of a read-ram archive.
+    if let Some(spec) = std::env::var_os("XM1_SCANOUT_DUMP_WINDOWS").and_then(|value| value.into_string().ok()) {
+        let directory = output.join("windows");
+        std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+        for window in spec.split(',') {
+            let (address, length) = window.split_once(':')
+                .and_then(|(a, b)| Some((u32::from_str_radix(a.trim_start_matches("0x"), 16).ok()?, b.parse::<usize>().ok()?)))
+                .ok_or("XM1_SCANOUT_DUMP_WINDOWS is ADDRESS:BYTES,…")?;
+            write(&directory.join(format!("000-{address:08x}.bin")), &machine.read(u64::from(address), length)?)?;
+        }
+    }
     let mut carriers_match = true;
     for (low, high) in CARRIERS {
         let offset = (low - IMAGE4) as usize;
