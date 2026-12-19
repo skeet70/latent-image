@@ -30,12 +30,13 @@ data JournalProbePlacement = JournalProbePlacement
   , journalCut :: FileServiceCut, journalPlanAddress :: Maybe Word32 }
 
 data FileServiceCut = WholeFileService | ReadWorkersOnly | JournalReadProbe | JournalWriteProbe | JournalStartupProbe
-  | JournalStartupWorkers
+  | JournalStartupWorkers | JournalStartupCheckpoint
   deriving (Eq)
 
 -- | The journal probe a cut's ELF must carry.
 probeCut :: FileServiceCut -> Maybe FileServiceCut
 probeCut JournalStartupWorkers = Just JournalStartupProbe
+probeCut JournalStartupCheckpoint = Just JournalStartupCheckpoint
 probeCut cut
   | cut `elem` [JournalReadProbe, JournalWriteProbe, JournalStartupProbe] = Just cut
   | otherwise = Nothing
@@ -59,6 +60,9 @@ selectFileServiceCut JournalWriteProbe service = Right service
 selectFileServiceCut JournalStartupProbe service =
   selectWorkers [(0x7120d8, "volume_attach_worker")] service
 selectFileServiceCut JournalStartupWorkers service =
+  selectWorkers [(0x7120d8, "volume_attach_worker"), (0x71a8a0, "rebuild_catalog_worker"),
+    (0x71e3a4, "find_first_entry_worker"), (0x715a58, "capacity_worker")] service
+selectFileServiceCut JournalStartupCheckpoint service =
   selectWorkers [(0x7120d8, "volume_attach_worker"), (0x71a8a0, "rebuild_catalog_worker"),
     (0x71e3a4, "find_first_entry_worker"), (0x715a58, "capacity_worker")] service
 selectFileServiceCut ReadWorkersOnly service = do
@@ -147,9 +151,13 @@ bindColdFileService input = do
     [section] -> do
       let (cut, pagesName, receiptName, receiptOffset, extent) = case E.sectionName section of
             ".bss.journal_writer" ->
-              let kind = if any ((== "XM1_JOURNAL_STARTUP_RECEIPT") . E.symbolName) symbols then JournalStartupProbe else JournalWriteProbe
+              let kind = if any ((== "XM1_JOURNAL_STARTUP_RECEIPT") . E.symbolName) symbols
+                    then if any ((== "XM1_JOURNAL_STARTUP_CHECKPOINT_ONLY") . E.symbolName) symbols
+                      then JournalStartupCheckpoint else JournalStartupProbe
+                    else JournalWriteProbe
               in (kind, "XM1_JOURNAL_WRITER_PAGE",
-                if kind == JournalStartupProbe then "XM1_JOURNAL_STARTUP_RECEIPT" else "XM1_JOURNAL_WRITER_RECEIPT", 0x1020, 0x1040)
+                if kind == JournalStartupProbe || kind == JournalStartupCheckpoint then "XM1_JOURNAL_STARTUP_RECEIPT" else "XM1_JOURNAL_WRITER_RECEIPT", 0x1020,
+                if kind == JournalStartupProbe || kind == JournalStartupCheckpoint then 0x1cd0 else 0x1040)
             _ -> (JournalReadProbe, "XM1_JOURNAL_PROBE_PAGES", "XM1_JOURNAL_PROBE_RECEIPT", 8192, 8208)
       pages <- unique pagesName
       probeReceipt <- unique receiptName
@@ -157,7 +165,7 @@ bindColdFileService input = do
         && low section == pages && E.sectionSize section == extent
         && E.sectionType section == 8 && E.sectionWritable section && not (E.sectionExecutable section))
         (Left "cold journal probe differs from its reserved writable extent")
-      plan <- if cut == JournalStartupProbe then do
+      plan <- if cut == JournalStartupProbe || cut == JournalStartupCheckpoint then do
           address <- unique "XM1_JOURNAL_CARD_LAYOUT"
           unless (address `mod` 4 == 0 && any (\s -> not (E.sectionExecutable s)
             && low s <= address && toInteger address + 16 <= end s) body)
@@ -172,12 +180,12 @@ bindColdFileService input = do
   boundaries <- forM [(Open, "file_service_fs_open", 0x701634),
                       (Read, "file_service_fs_read", 0x6feeec),
                       (Close, "file_service_fs_close", 0x6ffff4)] $ \(operation, name, expected) -> do
-    case [r | r <- relocations, E.symbolName (E.relocationSymbol r) == name] of
+    case [r | r <- relocations, E.symbolName (E.relocationSymbol r) == name, E.relocationType r == 28] of
       [r] -> do
         let pc = E.relocationSite r
             word = E.relocationContent r
             delta = (fromIntegral (word `shiftL` 8) :: Int32) `shiftR` 6
-        unless (E.relocationType r == 28 && word .&. 0xff000000 == 0xeb000000
+        unless (word .&. 0xff000000 == 0xeb000000
           && executableStart pc && executableStart (pc+4) && pc + 8 + fromIntegral delta == expected)
           (Left ("linked stock file operation is not a direct call: " ++ name))
         pure (Boundary operation pc)

@@ -3,11 +3,13 @@
 
 use core::mem::MaybeUninit;
 
+use crate::boundary::Lane;
 use crate::completion::RawStatus;
 use crate::requests::Callback;
 use crate::search::{self, Entry, EntryOffset, Field, Port, Record, ENTRY_BYTES, TESTED, TESTED_BYTES};
 use crate::stock::{address, file_service_copy_memory, file_service_fill_memory, read_half, read_word, write_byte, write_word};
 use crate::workers::Offset;
+use xm1_trace_wire::journal::site;
 
 const CONTEXT: u32 = 0x910204;
 const CONTEXT_ROUNDING: u32 = 0x16bf8;
@@ -28,11 +30,12 @@ extern "C" {
 struct StockSearch {
     header: u32,
     payload: u32,
+    lane: Lane,
 }
 
 impl StockSearch {
-    fn new(header: u32) -> StockSearch {
-        StockSearch { header, payload: read_word(header + 8) }
+    fn new(header: u32, lane: Lane) -> StockSearch {
+        StockSearch { header, payload: read_word(header + 8), lane }
     }
 }
 
@@ -78,19 +81,24 @@ impl Port for StockSearch {
     }
 
     fn find_first(&mut self, path: u32, pattern: u32, entry: &mut Entry) -> RawStatus {
-        RawStatus(unsafe { file_service_find_first(path, pattern, entry.0.as_mut_ptr()) })
+        crate::retained!(self.lane, site::SEARCH, file_service_find_first,
+            RawStatus(unsafe { file_service_find_first(path, pattern, entry.0.as_mut_ptr()) }), |value: &RawStatus| value.0)
     }
 
     fn find_next(&mut self, entry: &mut Entry) -> RawStatus {
-        RawStatus(unsafe { file_service_find_next(entry.0.as_mut_ptr()) })
+        crate::retained!(self.lane, site::SEARCH, file_service_find_next,
+            RawStatus(unsafe { file_service_find_next(entry.0.as_mut_ptr()) }), |value: &RawStatus| value.0)
     }
 
     fn find_first_entry(&mut self, path: u32, pattern: u32, entry: &mut Entry, flag: u32) -> RawStatus {
-        RawStatus(unsafe { file_service_find_first_entry(path, pattern, entry.0.as_mut_ptr(), flag) })
+        crate::retained!(self.lane, site::SEARCH, file_service_find_first_entry,
+            RawStatus(unsafe { file_service_find_first_entry(path, pattern, entry.0.as_mut_ptr(), flag) }),
+            |value: &RawStatus| value.0)
     }
 
     fn find_next_entry(&mut self, entry: &mut Entry) -> RawStatus {
-        RawStatus(unsafe { file_service_find_next_entry(entry.0.as_mut_ptr()) })
+        crate::retained!(self.lane, site::SEARCH, file_service_find_next_entry,
+            RawStatus(unsafe { file_service_find_next_entry(entry.0.as_mut_ptr()) }), |value: &RawStatus| value.0)
     }
 
     fn rejected(&mut self, entry: &Entry) -> bool {
@@ -115,8 +123,10 @@ impl Port for StockSearch {
 
     fn complete_status(&mut self, callback: Callback, status: u32) {
         if callback.0 != 0 {
+            self.lane.retained_enter(site::SEARCH, callback.0);
             let function: extern "C" fn(u32) = unsafe { core::mem::transmute(callback.0 as usize) };
-            function(status)
+            function(status);
+            self.lane.retained_return(site::SEARCH, callback.0, status);
         }
     }
 }
@@ -124,23 +134,35 @@ impl Port for StockSearch {
 /// Entered at 0x712700 by the media task for code 0x2c08.
 #[no_mangle]
 pub extern "C" fn xm1_file_service_find_first_worker(header: u32) -> u32 {
-    search::find_first(&mut StockSearch::new(header))
+    let lane = Lane::enter(header);
+    let result = search::find_first(&mut StockSearch::new(header, lane));
+    lane.owned_return(result);
+    result
 }
 
 /// Entered at 0x7127e0 by the media task for code 0x2c09.
 #[no_mangle]
 pub extern "C" fn xm1_file_service_find_next_worker(header: u32) -> u32 {
-    search::find_next(&mut StockSearch::new(header))
+    let lane = Lane::enter(header);
+    let result = search::find_next(&mut StockSearch::new(header, lane));
+    lane.owned_return(result);
+    result
 }
 
 /// Entered at 0x71e3a4 by the media task for code 0x2c06.
 #[no_mangle]
 pub extern "C" fn xm1_file_service_find_first_entry_worker(header: u32) -> u32 {
-    search::find_first_entry(&mut StockSearch::new(header))
+    let lane = Lane::enter(header);
+    let result = search::find_first_entry(&mut StockSearch::new(header, lane));
+    lane.owned_return(result);
+    result
 }
 
 /// Entered at 0x71e550 by the media task for code 0x2c07.
 #[no_mangle]
 pub extern "C" fn xm1_file_service_find_next_entry_worker(header: u32) -> u32 {
-    search::find_next_entry(&mut StockSearch::new(header))
+    let lane = Lane::enter(header);
+    let result = search::find_next_entry(&mut StockSearch::new(header, lane));
+    lane.owned_return(result);
+    result
 }

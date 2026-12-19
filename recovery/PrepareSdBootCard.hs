@@ -8,11 +8,13 @@ import Data.Aeson (encode, object, (.=))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy.Char8 as BL
 import Data.List (isPrefixOf, nub, sort)
+import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe)
 import Data.Word (Word32, Word64)
 import qualified FujiAF.Host as H
 import PlaybackJournal (JournalRecovery (..), PlaybackSample (..), StartupLayout (..), StartupSample (..), bindStartupLayout, playbackSeed, recoverJournal, startupSeed)
 import Replacement.FixedImage.Record (BuildId (..))
+import StartupJournal (StartupGeneration (..), StartupRecovery (..), loadJournalSites, startupJournal, startupRecoveryJson)
 import SdBootCard
 import System.Directory (canonicalizePath, doesPathExist)
 import System.Environment (getArgs)
@@ -135,30 +137,59 @@ journalImage _ = H.failH usage
 journalLayout :: FilePath -> IO ()
 journalLayout path = H.readRegular prefixLimit path >>= either H.failH reportSlots . readJournalSlots
 
-journalRecover :: FilePath -> IO ()
-journalRecover path = H.readRegular prefixLimit path >>= either H.failH reportJournal . recoverJournal
+sitesArgument :: [String] -> IO (Maybe FilePath, [String])
+sitesArgument ("--sites" : path : rest) = pure (Just path, rest)
+sitesArgument args = pure (Nothing, args)
 
-journalCompare :: FilePath -> String -> String -> FilePath -> IO ()
-journalCompare preparedPath expectedDigest buildText readbackPath = do
-  build <- case reads buildText :: [(Integer, String)] of
-    [(value, "")] | value > 0 && value <= fromIntegral (maxBound :: Word32) -> pure (BuildId (fromIntegral value))
-    _ -> H.failH "not a startup build ID"
-  prepared <- H.readRegular prefixLimit preparedPath
-  digest <- H.sha256 prepared
-  unless (digest == expectedDigest) (H.failH "STOP prepared prefix SHA-256 differs from the reviewed one")
-  layout <- either H.failH pure (bindStartupLayout prepared)
-  readback <- H.readRegular prefixLimit readbackPath
-  let nextStart = (fromIntegral (startupFirstLba layout) + 8) * 512
-      nextEnd = nextStart + 8 * 512
-  unless (B.length readback == B.length prepared) (H.failH "STOP readback length differs from the prepared prefix")
-  unless (B.take nextStart readback == B.take nextStart prepared
-    && B.drop nextEnd readback == B.drop nextEnd prepared) (H.failH "STOP readback changed bytes outside the newer slot")
-  decoded <- either H.failH pure (recoverJournal readback)
-  case decoded of
-    StartupComplete sample ->
-      unless (BuildId (startupBuild sample) == build) (H.failH "STOP receipt is from a different firmware build")
-    _ -> pure ()
-  reportJournal decoded
+journalRecover :: [String] -> IO ()
+journalRecover args = do
+  (sitesPath, rest) <- sitesArgument args
+  case rest of
+    [path] -> do
+      bytes <- H.readRegular prefixLimit path
+      sites <- maybe (pure M.empty) loadJournalSites sitesPath
+      case startupJournal sites bytes of
+        Right decoded -> BL.putStrLn (encode (startupRecoveryJson decoded))
+        Left _ -> either H.failH reportJournal (recoverJournal bytes)
+    _ -> H.failH usage
+
+journalCompare :: [String] -> IO ()
+journalCompare args = do
+  (sitesPath, rest) <- sitesArgument args
+  case rest of
+    [preparedPath, expectedDigest, buildText, readbackPath] -> do
+      build <- case reads buildText :: [(Integer, String)] of
+        [(value, "")] | value > 0 && value <= fromIntegral (maxBound :: Word32) -> pure (BuildId (fromIntegral value))
+        _ -> H.failH "not a startup build ID"
+      prepared <- H.readRegular prefixLimit preparedPath
+      digest <- H.sha256 prepared
+      unless (digest == expectedDigest) (H.failH "STOP prepared prefix SHA-256 differs from the reviewed one")
+      layout <- either H.failH pure (bindStartupLayout prepared)
+      readback <- H.readRegular prefixLimit readbackPath
+      let slotStart = fromIntegral (startupFirstLba layout) * 512
+          slotEnd = slotStart + 16 * 512
+      unless (B.length readback == B.length prepared) (H.failH "STOP readback length differs from the prepared prefix")
+      unless (B.take slotStart readback == B.take slotStart prepared
+        && B.drop slotEnd readback == B.drop slotEnd prepared) (H.failH "STOP readback changed bytes outside the journal slots")
+      sites <- maybe (pure M.empty) loadJournalSites sitesPath
+      case startupJournal sites readback of
+        Right decoded
+          | recoveryStatus decoded == "inconsistent" ->
+              H.failH ("STOP journal slots are inconsistent: " ++ recoveryReason decoded)
+          | otherwise -> do
+              case recoverySample decoded of
+                Just generation ->
+                  unless (BuildId (generationBuild generation) == build) (H.failH "STOP receipt is from a different firmware build")
+                Nothing -> pure ()
+              BL.putStrLn (encode (startupRecoveryJson decoded))
+        Left _ -> do
+          decoded <- either H.failH pure (recoverJournal readback)
+          case decoded of
+            StartupComplete sample ->
+              unless (BuildId (startupBuild sample) == build) (H.failH "STOP receipt is from a different firmware build")
+            _ -> pure ()
+          reportJournal decoded
+    _ -> H.failH usage
 
 reportJournal :: JournalRecovery -> IO ()
 reportJournal decoded =
@@ -260,8 +291,8 @@ run ("journal-image" : rest) = journalImage rest
 run ["journal-layout", path] = journalLayout path
 run ["journal-seed", output] = writePrefix output playbackSeed
 run ["journal-seed", "startup", output] = writePrefix output startupSeed
-run ["journal-recover", path] = journalRecover path
-run ["journal-compare", prepared, digest, build, readback] = journalCompare prepared digest build readback
+run ("journal-recover" : rest) = journalRecover rest
+run ("journal-compare" : rest) = journalCompare rest
 run ("verify" : card : bootDigest : systemDigest : dcim) = do
   bytes <- withBinaryFile card ReadMode (`B.hGet` prefixLimit)
   verify bytes bootDigest systemDigest [] =<< dcimArguments dcim

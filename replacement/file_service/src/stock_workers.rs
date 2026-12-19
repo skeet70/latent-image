@@ -1,11 +1,13 @@
 //! The stock boundary of the handle workers: the media-state context, the request header
 //! the media task passes, and the retained path, filesystem and media-state services.
 
+use crate::boundary::Lane;
 use crate::completion::RawStatus;
 use crate::handles::FileIndex;
 use crate::requests::Callback;
 use crate::stock::{read_byte, read_word, write_word};
 use crate::workers::{self, Name, OpenMode, Offset, PathFrame, Port};
+use xm1_trace_wire::journal::site;
 
 const CONTEXT: u32 = 0x910204;
 const CONTEXT_DEVICE: u32 = 0x114;
@@ -41,11 +43,12 @@ extern "C" {
 struct StockWorker {
     header: u32,
     payload: u32,
+    lane: Lane,
 }
 
 impl StockWorker {
-    fn new(header: u32) -> StockWorker {
-        StockWorker { header, payload: read_word(header + 8) }
+    fn new(header: u32, lane: Lane) -> StockWorker {
+        StockWorker { header, payload: read_word(header + 8), lane }
     }
 
     fn context_word(&self) -> u32 {
@@ -111,19 +114,23 @@ impl Port for StockWorker {
     }
 
     fn release_tag(&mut self, tag: u32) {
-        crate::stock::xm1_file_service_tag_release(tag)
+        crate::retained!(self.lane, site::HANDLE, crate::stock::xm1_file_service_tag_release,
+            crate::stock::xm1_file_service_tag_release(tag), |_: &()| 0);
     }
 
     fn lookup(&mut self, tag: u32) -> FileIndex {
-        FileIndex(crate::stock::xm1_file_service_map_lookup(tag))
+        crate::retained!(self.lane, site::HANDLE, crate::stock::xm1_file_service_map_lookup,
+            FileIndex(crate::stock::xm1_file_service_map_lookup(tag)), |value: &FileIndex| value.0)
     }
 
     fn unbind(&mut self, tag: u32) {
-        crate::stock::xm1_file_service_map_unbind(tag)
+        crate::retained!(self.lane, site::HANDLE, crate::stock::xm1_file_service_map_unbind,
+            crate::stock::xm1_file_service_map_unbind(tag), |_: &()| 0);
     }
 
     fn bind(&mut self, tag: u32) -> FileIndex {
-        FileIndex(crate::stock::xm1_file_service_map_bind(tag))
+        crate::retained!(self.lane, site::HANDLE, crate::stock::xm1_file_service_map_bind,
+            FileIndex(crate::stock::xm1_file_service_map_bind(tag)), |value: &FileIndex| value.0)
     }
 
     fn translate(&mut self, raw: RawStatus) -> u32 {
@@ -132,15 +139,19 @@ impl Port for StockWorker {
 
     fn complete(&mut self, callback: Callback, status: u32, value: u32) {
         if callback.0 != 0 {
+            self.lane.retained_enter(site::HANDLE, callback.0);
             let function: extern "C" fn(u32, u32) = unsafe { core::mem::transmute(callback.0 as usize) };
-            function(status, value)
+            function(status, value);
+            self.lane.retained_return(site::HANDLE, callback.0, status);
         }
     }
 
     fn complete_status(&mut self, callback: Callback, status: u32) {
         if callback.0 != 0 {
+            self.lane.retained_enter(site::HANDLE, callback.0);
             let function: extern "C" fn(u32) = unsafe { core::mem::transmute(callback.0 as usize) };
-            function(status)
+            function(status);
+            self.lane.retained_return(site::HANDLE, callback.0, status);
         }
     }
 
@@ -149,113 +160,153 @@ impl Port for StockWorker {
     }
 
     fn parse_path(&mut self, frame: &mut PathFrame, path: u32) -> u32 {
-        unsafe { file_service_parse_path(&mut frame.parsed, path) }
+        crate::retained!(self.lane, site::HANDLE, file_service_parse_path,
+            unsafe { file_service_parse_path(&mut frame.parsed, path) }, |value: &u32| *value)
     }
 
     fn directory_slot(&mut self, parsed: u32) -> u32 {
-        unsafe { file_service_directory_slot(parsed) }
+        crate::retained!(self.lane, site::HANDLE, file_service_directory_slot,
+            unsafe { file_service_directory_slot(parsed) }, |value: &u32| *value)
     }
 
     fn split_path(&mut self, path: u32, frame: &mut PathFrame) {
-        unsafe {
-            file_service_split_path(path, frame.directory.as_mut_ptr(), frame.name.as_mut_ptr(), &mut frame.split_word, core::ptr::null_mut(), &mut frame.split_flag);
-        }
+        crate::retained!(self.lane, site::HANDLE, file_service_split_path, {
+            unsafe {
+                file_service_split_path(path, frame.directory.as_mut_ptr(), frame.name.as_mut_ptr(), &mut frame.split_word, core::ptr::null_mut(), &mut frame.split_flag);
+            }
+        }, |_: &()| 0);
     }
 
     fn directory_number(&mut self, frame: &PathFrame) -> u32 {
-        unsafe { file_service_directory_number(frame.directory.as_ptr(), frame.split_word) }
+        crate::retained!(self.lane, site::HANDLE, file_service_directory_number,
+            unsafe { file_service_directory_number(frame.directory.as_ptr(), frame.split_word) }, |value: &u32| *value)
     }
 
     fn make_directory(&mut self, directory: u16, slot: u32) {
         let record = self.context_word() + FILE_RECORD_BYTES * slot + CONTEXT_DIRECTORY_RECORDS;
-        unsafe { file_service_make_directory(u32::from(directory), record) }
+        crate::retained!(self.lane, site::HANDLE, file_service_make_directory,
+            unsafe { file_service_make_directory(u32::from(directory), record) }, |_: &()| 0);
     }
 
     fn fs_open(&mut self, name: &Name, mode: OpenMode, index: FileIndex, word: u32) -> RawStatus {
-        RawStatus(unsafe { file_service_fs_open(name.as_ptr(), u32::from(mode.0), index.0, word) })
+        crate::retained!(self.lane, site::HANDLE, file_service_fs_open,
+            RawStatus(unsafe { file_service_fs_open(name.as_ptr(), u32::from(mode.0), index.0, word) }),
+            |value: &RawStatus| value.0)
     }
 
     fn register_written(&mut self, index: FileIndex, name: &Name) {
-        unsafe { file_service_register_written(index.0, name.as_ptr()) }
+        crate::retained!(self.lane, site::HANDLE, file_service_register_written,
+            unsafe { file_service_register_written(index.0, name.as_ptr()) }, |_: &()| 0);
     }
 
     fn fs_write(&mut self, index: FileIndex, source: u32, length: u32) -> (u32, RawStatus) {
         let mut raw = 0;
-        let count = unsafe { file_service_fs_write(index.0, source, length, &mut raw) };
-        (count, RawStatus(raw))
+        crate::retained!(self.lane, site::HANDLE, file_service_fs_write, {
+            let count = unsafe { file_service_fs_write(index.0, source, length, &mut raw) };
+            (count, RawStatus(raw))
+        }, |value: &(u32, RawStatus)| value.1.0)
     }
 
     fn fs_seek(&mut self, index: FileIndex, pad: u32, low: u32, high: u32, whence: u32) -> RawStatus {
-        RawStatus(unsafe { file_service_fs_seek(index.0, pad, low, high, whence) })
+        crate::retained!(self.lane, site::HANDLE, file_service_fs_seek,
+            RawStatus(unsafe { file_service_fs_seek(index.0, pad, low, high, whence) }), |value: &RawStatus| value.0)
     }
 
     fn fs_close(&mut self, index: FileIndex) -> RawStatus {
-        RawStatus(unsafe { file_service_fs_close(index.0) })
+        crate::retained!(self.lane, site::HANDLE, file_service_fs_close,
+            RawStatus(unsafe { file_service_fs_close(index.0) }), |value: &RawStatus| value.0)
     }
 
     fn fs_close_named(&mut self, index: FileIndex, word: u32, name: u32) -> RawStatus {
-        RawStatus(unsafe { file_service_fs_close_named(index.0, word, name) })
+        crate::retained!(self.lane, site::HANDLE, file_service_fs_close_named,
+            RawStatus(unsafe { file_service_fs_close_named(index.0, word, name) }), |value: &RawStatus| value.0)
     }
 
     fn fs_close_entry(&mut self, index: FileIndex, attribute: u8, first: u32, second: u32) -> RawStatus {
-        RawStatus(unsafe { file_service_fs_close_entry(index.0, u32::from(attribute), first, second) })
+        crate::retained!(self.lane, site::HANDLE, file_service_fs_close_entry,
+            RawStatus(unsafe { file_service_fs_close_entry(index.0, u32::from(attribute), first, second) }),
+            |value: &RawStatus| value.0)
     }
 
     fn fs_release(&mut self, index: FileIndex) -> RawStatus {
-        RawStatus(unsafe { file_service_fs_release(index.0) })
+        crate::retained!(self.lane, site::HANDLE, file_service_fs_release,
+            RawStatus(unsafe { file_service_fs_release(index.0) }), |value: &RawStatus| value.0)
     }
 
     fn cache_release(&mut self, index: FileIndex) {
-        unsafe { file_service_cache_release(index.0) }
+        crate::retained!(self.lane, site::HANDLE, file_service_cache_release,
+            unsafe { file_service_cache_release(index.0) }, |_: &()| 0);
     }
 
     fn refresh_media(&mut self) {
-        unsafe { file_service_media_refresh(read_word(self.context_word() + CONTEXT_DEVICE), 0) }
+        crate::retained!(self.lane, site::HANDLE, file_service_media_refresh,
+            unsafe { file_service_media_refresh(read_word(self.context_word() + CONTEXT_DEVICE), 0) }, |_: &()| 0);
     }
 
     fn after_written_close(&mut self, index: FileIndex) {
-        #[cfg(not(xm1_c1))] unsafe { file_service_after_written_close(index.0) } #[cfg(xm1_c1)] refuse_after_written_close(index.0);
+        #[cfg(not(xm1_c1))] crate::retained!(self.lane, site::HANDLE, file_service_after_written_close,
+            unsafe { file_service_after_written_close(index.0) }, |_: &()| 0);
+        #[cfg(xm1_c1)] refuse_after_written_close(index.0);
     }
 
     fn rescan(&mut self) -> u32 {
-        unsafe { file_service_rescan() }
+        crate::retained!(self.lane, site::HANDLE, file_service_rescan,
+            unsafe { file_service_rescan() }, |value: &u32| *value)
     }
 }
 
 /// Entered at 0x7115a4 by the media task for code 0x2c17.
 #[no_mangle]
 pub extern "C" fn xm1_file_service_open_worker(header: u32) -> u32 {
-    workers::open(&mut StockWorker::new(header))
+    let lane = Lane::enter(header);
+    let result = workers::open(&mut StockWorker::new(header, lane));
+    lane.owned_return(result);
+    result
 }
 
 /// Entered at 0x7116e4 by the media task for code 0x2c19.
 #[no_mangle]
 pub extern "C" fn xm1_file_service_write_worker(header: u32) -> u32 {
-    workers::write(&mut StockWorker::new(header))
+    let lane = Lane::enter(header);
+    let result = workers::write(&mut StockWorker::new(header, lane));
+    lane.owned_return(result);
+    result
 }
 
 /// Entered at 0x711768 by the media task for code 0x2c1a.
 #[no_mangle]
 pub extern "C" fn xm1_file_service_close_worker(header: u32) -> u32 {
-    workers::close(&mut StockWorker::new(header))
+    let lane = Lane::enter(header);
+    let result = workers::close(&mut StockWorker::new(header, lane));
+    lane.owned_return(result);
+    result
 }
 
 /// Entered at 0x711840 by the media task for code 0x2c1b.
 #[no_mangle]
 pub extern "C" fn xm1_file_service_close_entry_worker(header: u32) -> u32 {
-    workers::close_entry(&mut StockWorker::new(header))
+    let lane = Lane::enter(header);
+    let result = workers::close_entry(&mut StockWorker::new(header, lane));
+    lane.owned_return(result);
+    result
 }
 
 /// Entered at 0x71eca4 by the media task for code 0x2c1c.
 #[no_mangle]
 pub extern "C" fn xm1_file_service_seek_worker(header: u32) -> u32 {
-    workers::seek(&mut StockWorker::new(header))
+    let lane = Lane::enter(header);
+    let result = workers::seek(&mut StockWorker::new(header, lane));
+    lane.owned_return(result);
+    result
 }
 
 /// Entered at 0x71f134 by the media task for code 0x2c1d.
 #[no_mangle]
 pub extern "C" fn xm1_file_service_release_worker(header: u32) -> u32 {
-    workers::release(&mut StockWorker::new(header))
+    let lane = Lane::enter(header);
+    let result = workers::release(&mut StockWorker::new(header, lane));
+    lane.owned_return(result);
+    result
 }
 
 /// Body-B candidate C1 (brief §4.7): the retained numbering update after a written file closes,

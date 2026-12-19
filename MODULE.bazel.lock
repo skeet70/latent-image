@@ -106,7 +106,7 @@
   "moduleExtensions": {
     "//build-support:repositories.bzl%lab_dependencies": {
       "general": {
-        "bzlTransitiveDigest": "zbZtxf0BtgYjjp58OJkGajiBkmgWbKz+/w/VHLEOusY=",
+        "bzlTransitiveDigest": "eEuLpvDy3t5GPhDysRKsIWyDntUDEOmadogRXeokknk=",
         "usagesDigest": "sSVILObhZPULwVuoQBqb/6f057l8rpC1qQ7SV+EjoRI=",
         "recordedFileInputs": {},
         "recordedDirentsInputs": {},
@@ -657,6 +657,7 @@
                 "@@//emulation:fujimod-xm1/src/device_stores_main.rs": "//emulation:fujimod-xm1/src/device_stores_main.rs",
                 "@@//emulation:fujimod-xm1/src/pc_profile.rs": "//emulation:fujimod-xm1/src/pc_profile.rs",
                 "@@//emulation:fujimod-xm1/src/loading_runtime_observer.rs": "//emulation:fujimod-xm1/src/loading_runtime_observer.rs",
+                "@@//emulation:fujimod-xm1/src/loading_runtime_observer/plain_entry.rs": "//emulation:fujimod-xm1/src/loading_runtime_observer/plain_entry.rs",
                 "@@//emulation:fujimod-xm1/src/loader_continuations_check.rs": "//emulation:fujimod-xm1/src/loader_continuations_check.rs",
                 "@@//emulation:fujimod-xm1/src/loader_orchestration_owned.rs": "//emulation:fujimod-xm1/src/loader_orchestration_owned.rs",
                 "@@//emulation:fujimod-xm1/src/loader_reset_check.rs": "//emulation:fujimod-xm1/src/loader_reset_check.rs",
@@ -898,6 +899,7 @@
                 "@@//emulation:fujimod-xm1/src/device_stores_main.rs": "//emulation:fujimod-xm1/src/device_stores_main.rs",
                 "@@//emulation:fujimod-xm1/src/pc_profile.rs": "//emulation:fujimod-xm1/src/pc_profile.rs",
                 "@@//emulation:fujimod-xm1/src/loading_runtime_observer.rs": "//emulation:fujimod-xm1/src/loading_runtime_observer.rs",
+                "@@//emulation:fujimod-xm1/src/loading_runtime_observer/plain_entry.rs": "//emulation:fujimod-xm1/src/loading_runtime_observer/plain_entry.rs",
                 "@@//emulation:fujimod-xm1/src/loader_continuations_check.rs": "//emulation:fujimod-xm1/src/loader_continuations_check.rs",
                 "@@//emulation:fujimod-xm1/src/loader_orchestration_owned.rs": "//emulation:fujimod-xm1/src/loader_orchestration_owned.rs",
                 "@@//emulation:fujimod-xm1/src/loader_reset_check.rs": "//emulation:fujimod-xm1/src/loader_reset_check.rs",
@@ -1139,6 +1141,7 @@
                 "@@//emulation:fujimod-xm1/src/device_stores_main.rs": "//emulation:fujimod-xm1/src/device_stores_main.rs",
                 "@@//emulation:fujimod-xm1/src/pc_profile.rs": "//emulation:fujimod-xm1/src/pc_profile.rs",
                 "@@//emulation:fujimod-xm1/src/loading_runtime_observer.rs": "//emulation:fujimod-xm1/src/loading_runtime_observer.rs",
+                "@@//emulation:fujimod-xm1/src/loading_runtime_observer/plain_entry.rs": "//emulation:fujimod-xm1/src/loading_runtime_observer/plain_entry.rs",
                 "@@//emulation:fujimod-xm1/src/loader_continuations_check.rs": "//emulation:fujimod-xm1/src/loader_continuations_check.rs",
                 "@@//emulation:fujimod-xm1/src/loader_orchestration_owned.rs": "//emulation:fujimod-xm1/src/loader_orchestration_owned.rs",
                 "@@//emulation:fujimod-xm1/src/loader_reset_check.rs": "//emulation:fujimod-xm1/src/loader_reset_check.rs",
@@ -1383,6 +1386,7 @@
                 "@@//emulation:fujimod-xm1/src/device_stores_main.rs": "//emulation:fujimod-xm1/src/device_stores_main.rs",
                 "@@//emulation:fujimod-xm1/src/pc_profile.rs": "//emulation:fujimod-xm1/src/pc_profile.rs",
                 "@@//emulation:fujimod-xm1/src/loading_runtime_observer.rs": "//emulation:fujimod-xm1/src/loading_runtime_observer.rs",
+                "@@//emulation:fujimod-xm1/src/loading_runtime_observer/plain_entry.rs": "//emulation:fujimod-xm1/src/loading_runtime_observer/plain_entry.rs",
                 "@@//emulation:fujimod-xm1/src/loader_continuations_check.rs": "//emulation:fujimod-xm1/src/loader_continuations_check.rs",
                 "@@//emulation:fujimod-xm1/src/loader_orchestration_owned.rs": "//emulation:fujimod-xm1/src/loader_orchestration_owned.rs",
                 "@@//emulation:fujimod-xm1/src/loader_reset_check.rs": "//emulation:fujimod-xm1/src/loader_reset_check.rs",
@@ -1627,6 +1631,7 @@
                 "@@//emulation:fujimod-xm1/src/device_stores_main.rs": "//emulation:fujimod-xm1/src/device_stores_main.rs",
                 "@@//emulation:fujimod-xm1/src/pc_profile.rs": "//emulation:fujimod-xm1/src/pc_profile.rs",
                 "@@//emulation:fujimod-xm1/src/loading_runtime_observer.rs": "//emulation:fujimod-xm1/src/loading_runtime_observer.rs",
+                "@@//emulation:fujimod-xm1/src/loading_runtime_observer/plain_entry.rs": "//emulation:fujimod-xm1/src/loading_runtime_observer/plain_entry.rs",
                 "@@//emulation:fujimod-xm1/src/loader_continuations_check.rs": "//emulation:fujimod-xm1/src/loader_continuations_check.rs",
                 "@@//emulation:fujimod-xm1/src/loader_orchestration_owned.rs": "//emulation:fujimod-xm1/src/loader_orchestration_owned.rs",
                 "@@//emulation:fujimod-xm1/src/loader_reset_check.rs": "//emulation:fujimod-xm1/src/loader_reset_check.rs",

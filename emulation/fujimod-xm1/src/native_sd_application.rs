@@ -72,7 +72,7 @@ pub struct Gate { input: RawGate, effects: Spec, role: Role }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
-enum JournalExpectation { OneWrite, Unchanged }
+enum JournalExpectation { OneWrite, TwoWrites, Unchanged }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -248,9 +248,10 @@ impl Gate {
         self.observe_detached(bridge, &app, output, &mut detached)?;
         let after_a = journal_extent(&bridge.machine, plan.first_lba, JOURNAL_SECTORS)?;
         let after_b = journal_extent(&bridge.machine, plan.next(), JOURNAL_SECTORS)?;
-        let correct_slots = after_a == first && match plan.expected {
-            JournalExpectation::OneWrite => after_b != second,
-            JournalExpectation::Unchanged => after_b == second,
+        let correct_slots = match plan.expected {
+            JournalExpectation::OneWrite => after_a == first && after_b != second,
+            JournalExpectation::TwoWrites => after_a != first && after_b != second,
+            JournalExpectation::Unchanged => after_a == first && after_b == second,
         };
         write(&output.join("detached.json"), &serde_json::to_vec_pretty(&detached).map_err(|error| error.to_string())?)?;
         write(&output.join("slot-a.bin"), &after_a)?;
@@ -485,6 +486,8 @@ impl AppWatch {
             && match plan.expected {
                 JournalExpectation::OneWrite => state.accepted_writes == u64::from(JOURNAL_SECTORS)
                     && state.accepted_write_bytes == u64::from(JOURNAL_SECTORS) * 512,
+                JournalExpectation::TwoWrites => state.accepted_writes == 2 * u64::from(JOURNAL_SECTORS)
+                    && state.accepted_write_bytes == 2 * u64::from(JOURNAL_SECTORS) * 512,
                 JournalExpectation::Unchanged => unchanged,
             });
         let mut report = json!({"schema":1, "route_error":route_error, "guest_failure":machine.failure, "vector_tick":self.vector.tick,
@@ -533,7 +536,7 @@ impl AppWatch {
 
 fn journal_commands(rows: &[Transaction], plan: &JournalPlan) -> bool {
     let (mut argument_lo, mut argument_hi, mut blocks, mut transfer) = (None, None, None, None);
-    let mut count = 0;
+    let mut addresses = Vec::new();
     for row in rows.iter().filter(|row| row.operation == "write") {
         let command = match (row.address.wrapping_sub(SD), row.size) {
             (6, 2) if row.accepted => { blocks = Some(row.value as u16); continue; }
@@ -554,14 +557,22 @@ fn journal_commands(rows: &[Transaction], plan: &JournalPlan) -> bool {
         };
         match (command >> 8) & 0x3f {
             25 if row.accepted && row.cpu == 0 && command == 0x193a && transfer == Some(0x0026)
-                && argument_lo.zip(argument_hi).map(|(low, high)| u32::from(low) | u32::from(high) << 16) == Some(plan.next().0)
-                && blocks == Some(JOURNAL_SECTORS as u16) => count += 1,
+                && blocks == Some(JOURNAL_SECTORS as u16) => {
+                if let Some(address) = argument_lo.zip(argument_hi).map(|(low, high)| u32::from(low) | u32::from(high) << 16) {
+                    addresses.push(address);
+                }
+            }
             24 | 25 | 38 => return false,
             _ => {}
         }
         (argument_lo, argument_hi, blocks, transfer) = (None, None, None, None);
     }
-    count == match plan.expected { JournalExpectation::OneWrite => 1, JournalExpectation::Unchanged => 0 }
+    match plan.expected {
+        JournalExpectation::OneWrite => addresses == [plan.next().0],
+        JournalExpectation::TwoWrites => addresses.len() == 2
+            && addresses.contains(&plan.next().0) && addresses.contains(&plan.first_lba.0),
+        JournalExpectation::Unchanged => addresses.is_empty(),
+    }
 }
 
 fn nand_mutating(row: &Transaction) -> bool {

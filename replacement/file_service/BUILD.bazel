@@ -14,6 +14,7 @@ _SOURCES = glob(["src/*.rs"], exclude = ["src/lib.rs", "src/cold.rs", "src/*test
     src = "src/lib.rs",
     crate_name = "xm1_file_service",
     data = _SOURCES,
+    rlib_deps = {"xm1_trace_wire": "//replacement/trace/wire:arm"},
     out = "arm%s/libxm1_file_service.rlib" % suffix,
     rustc_flags = flags,
 ) for suffix, flags in [
@@ -22,6 +23,7 @@ _SOURCES = glob(["src/*.rs"], exclude = ["src/lib.rs", "src/cold.rs", "src/*test
     ("-journal-read-probe", ["--cfg", "file_service_cold_receipt", "--cfg", "file_service_journal_read_probe"]),
     ("-journal-write-probe", ["--cfg", "file_service_cold_receipt", "--cfg", "file_service_journal_write_probe"]),
     ("-journal-startup-probe", ["--cfg", "file_service_cold_receipt", "--cfg", "file_service_journal_write_probe", "--cfg", "file_service_journal_startup_probe"]),
+    ("-journal-startup-checkpoint", ["--cfg", "file_service_cold_receipt", "--cfg", "file_service_journal_write_probe", "--cfg", "file_service_journal_startup_probe", "--cfg", "file_service_journal_startup_checkpoint"]),
 ] + [
     ("-control-" + control.replace("_", "-"), ["--cfg", "file_service_control_" + control])
     for control in FILE_SERVICE_CONTROLS
@@ -45,11 +47,11 @@ grep -o 'xm1_file_service_entry_[a-z0-9_]*' $(location retired.ld) | sort -u |
     xm1_rust_staticlib(
         name = "cold-file-service-rust" + suffix,
         src = "src/cold.rs",
-        rlib_deps = {"xm1_file_service": ":arm" + suffix},
+        rlib_deps = {"xm1_file_service": ":arm" + suffix, "xm1_trace_wire": "//replacement/trace/wire:arm"},
         rustc_flags = ["-C", "jump-tables=no", "-C", "lto=fat"],
         testonly = True,
     )
-    for suffix in ["", "-receipt", "-journal-read-probe", "-journal-write-probe", "-journal-startup-probe"]
+    for suffix in ["", "-receipt", "-journal-read-probe", "-journal-write-probe", "-journal-startup-probe", "-journal-startup-checkpoint"]
 ]
 
 [
@@ -66,14 +68,14 @@ grep -o 'xm1_file_service_entry_[a-z0-9_]*' $(location retired.ld) | sort -u |
         extra_ldflags = ["-Wl,--gc-sections,--emit-relocs"],
         testonly = True,
     )
-    for suffix in ["", "-receipt", "-journal-read-probe", "-journal-write-probe", "-journal-startup-probe"]
+    for suffix in ["", "-receipt", "-journal-read-probe", "-journal-write-probe", "-journal-startup-probe", "-journal-startup-checkpoint"]
 ]
 
 genrule(
     name = "host-tests",
-    srcs = ["src/lib.rs"] + glob(["src/*tests.rs"]) + _SOURCES,
+    srcs = ["src/lib.rs"] + glob(["src/*tests.rs"]) + _SOURCES + ["//replacement/trace/wire:host"],
     outs = ["host-tests.passed"],
-    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --test $(location src/lib.rs) -o $(@D)/host-tests && $(@D)/host-tests && touch $@",
+    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --test $(location src/lib.rs) --extern=xm1_trace_wire=$(location //replacement/trace/wire:host) -Ldependency=$$(dirname $(location //replacement/trace/wire:host)) -o $(@D)/host-tests && $(@D)/host-tests && touch $@",
     tools = ["@lab_xm1_rust//:bin/rustc"],
 )
 

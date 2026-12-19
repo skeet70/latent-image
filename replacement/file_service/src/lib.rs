@@ -1,6 +1,7 @@
 #![cfg_attr(not(test), no_std)]
 #![deny(unsafe_code)]
 
+mod boundary;
 pub mod catalog;
 #[cfg(file_service_cold_receipt)]
 #[allow(unsafe_code)]
