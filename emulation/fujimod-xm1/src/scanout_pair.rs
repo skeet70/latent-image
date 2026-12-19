@@ -742,12 +742,59 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     require(receipt.complete, "scanout role refused; receipt retained")
 }
 
+/// An owned callback standing for a stock one in the owned role's `equivalences.json`: the render frame step's
+/// scanout one-shot in place of stock `0x6d80f0`, and the display reads only the owned callback makes.
+#[derive(Deserialize)]
+struct Equivalence { owned: u32, stock: u32, reads: Vec<u32> }
+
+/// Rewrites each owned call as if stock had registered and invoked the equivalent callbacks: every recorded word
+/// holding an owned callback address holds the stock one, and a call that invoked one drops its owned-only reads.
+fn equivalent(calls: Vec<Call>, equivalences: &[Equivalence]) -> Result<Vec<Call>, String> {
+    fn replace(value: &mut serde_json::Value, equivalences: &[Equivalence]) {
+        match value {
+            serde_json::Value::Number(number) => if let Some(found) = number.as_u64()
+                .and_then(|word| equivalences.iter().find(|equivalence| u64::from(equivalence.owned) == word)) {
+                *value = serde_json::Value::from(found.stock);
+            },
+            serde_json::Value::Array(items) => items.iter_mut().for_each(|item| replace(item, equivalences)),
+            serde_json::Value::Object(fields) => fields.values_mut().for_each(|item| replace(item, equivalences)),
+            _ => {}
+        }
+    }
+    calls.into_iter().map(|mut call| {
+        for equivalence in equivalences {
+            if call.callbacks.iter().any(|callback| callback.target == equivalence.owned) {
+                call.bus.retain(|row| row.write || !equivalence.reads.contains(&row.address));
+            }
+        }
+        let mut value = serde_json::to_value(&call).map_err(|error| error.to_string())?;
+        replace(&mut value, equivalences);
+        serde_json::from_value(value).map_err(|error| error.to_string())
+    }).collect()
+}
+
 fn check(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value, String> {
     let receipt = |directory: &Path| -> Result<Receipt, String> { serde_json::from_slice(&read(&directory.join("receipt.json"))?).map_err(|error| error.to_string()) };
     let calls = |directory: &Path| -> Result<Vec<Call>, String> { serde_json::from_slice(&read(&directory.join("calls.json"))?).map_err(|error| error.to_string()) };
     let unattributed = |directory: &Path| -> Result<Vec<Bus>, String> { serde_json::from_slice(&read(&directory.join("unattributed.json"))?).map_err(|error| error.to_string()) };
     let (stock, owned) = (receipt(stock_dir)?, receipt(owned_dir)?);
-    let (stock_calls, owned_calls) = (calls(stock_dir)?, calls(owned_dir)?);
+    let equivalences: Vec<Equivalence> = match std::fs::read(owned_dir.join("equivalences.json")) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| error.to_string())?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(error.to_string()),
+    };
+    let (stock_calls, owned_calls) = (calls(stock_dir)?, equivalent(calls(owned_dir)?, &equivalences)?);
+    // With equivalences the owned render unit is the caller of some entries, on a deeper stack: an argument
+    // pointing into the caller's frame above the entry sp is compared as its offset from that sp.
+    let relative = |calls: Vec<Call>| -> Vec<Call> {
+        if equivalences.is_empty() { return calls; }
+        calls.into_iter().map(|mut call| {
+            let sp = call.stack;
+            for argument in &mut call.arguments { if (sp..sp.saturating_add(0x800)).contains(argument) { *argument -= sp; } }
+            call
+        }).collect()
+    };
+    let (stock_calls, owned_calls) = (relative(stock_calls), relative(owned_calls));
     let mut reasons = Vec::new();
     if stock.role != Role::Stock || owned.role != Role::Owned { reasons.push("roles are not stock and owned".to_owned()); }
     if stock.schema != RECEIPT_SCHEMA || owned.schema != RECEIPT_SCHEMA { reasons.push("a receipt predates entry-word and read sampling".to_owned()); }
