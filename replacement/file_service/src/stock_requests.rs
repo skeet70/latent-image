@@ -360,7 +360,7 @@ pub extern "C" fn xm1_file_service_write_wait(handle: u32, second: u32, third: u
 /// 0x71c7bc.
 #[no_mangle]
 pub extern "C" fn xm1_file_service_close_async(callback: u32, handle: u32, word: u32, name: u32) -> u32 {
-    #[cfg(all(file_service_journal_write_probe, not(file_service_journal_startup_probe)))]
+    #[cfg(file_service_journal_write_probe)]
     if callback == crate::journal_writer::PLAY_CLOSE_CALLBACK && name == 0 && unsafe { file_service_current_task() } == 4 {
         crate::journal_writer::offer(handle);
     }

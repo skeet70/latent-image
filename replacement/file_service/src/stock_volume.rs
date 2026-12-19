@@ -40,15 +40,11 @@ struct StockVolume {
     header: u32,
     payload: u32,
     lane: Lane,
-    #[cfg(file_service_journal_startup_probe)]
-    startup_checkpoint: Option<crate::journal_writer::Completion>,
 }
 
 impl StockVolume {
     fn new(header: u32, lane: Lane) -> StockVolume {
-        StockVolume { header, payload: read_word(header + 8), lane,
-            #[cfg(file_service_journal_startup_probe)]
-            startup_checkpoint: None }
+        StockVolume { header, payload: read_word(header + 8), lane }
     }
 }
 
@@ -98,10 +94,6 @@ impl Port for StockVolume {
     }
 
     fn complete(&mut self, callback: Callback, value: u32) {
-        #[cfg(file_service_journal_startup_probe)]
-        if callback.0 == crate::journal_writer::STARTUP_ATTACH_CALLBACK && value == 0 {
-            self.startup_checkpoint = crate::journal_writer::startup_checkpoint();
-        }
         if callback.0 != 0 {
             self.lane.retained_enter(site::VOLUME, callback.0);
             let function: extern "C" fn(u32) = unsafe { core::mem::transmute(callback.0 as usize) };
@@ -233,13 +225,10 @@ impl Port for StockVolume {
 #[no_mangle]
 pub extern "C" fn xm1_file_service_volume_attach_worker(header: u32) -> u32 {
     let lane = Lane::enter(header);
-    let mut port = StockVolume::new(header, lane);
-    let result = volume::attach(&mut port);
-    #[cfg(file_service_journal_startup_probe)]
-    if let Some(checkpoint) = port.startup_checkpoint {
-        crate::journal_writer::after_notification(checkpoint, &lane);
-    }
+    let result = volume::attach(&mut StockVolume::new(header, lane));
     lane.owned_return(result);
+    #[cfg(file_service_journal_startup_probe)]
+    crate::journal_writer::after_worker_return(&lane);
     result
 }
 
