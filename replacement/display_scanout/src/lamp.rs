@@ -10,8 +10,8 @@ pub enum Stall {
     Preset = 3,
     Configuration = 4,
     Panel = 5,
-    /// Phase 2 created, no presenter row has carried `0x816`.
-    Presenter = 6,
+    /// The gate passed (mask 0x3f), Task 1 not started.
+    Task1 = 6,
     Other = 7,
 }
 
@@ -25,13 +25,13 @@ pub struct Inputs {
     /// Task 59's machine 2 and machine 5 states, `0x972e8c` and `0x972e92`.
     pub machine2: u16,
     pub machine5: u16,
-    /// A domain-A slot holds Task 1.
-    pub phase2_created: bool,
-    /// A presenter row has run.
-    pub presented: bool,
+    /// Task 59's completion mask `0x9570ac` is 0x3f.
+    pub gate_passed: bool,
+    /// Task 1's task-record state byte is nonzero.
+    pub task1_started: bool,
 }
 
-/// Kernel tick (10 ms) from which a boot that has not presented is stalled.
+/// Kernel tick (10 ms) from which a boot whose gate or Task 1 has not started is stalled.
 pub const ARM_TICK: u32 = 2000;
 /// Ticks per code cycle, per pulse and dark per pulse, and between the groups.
 pub const CYCLE: u32 = 4000;
@@ -39,9 +39,9 @@ pub const PULSE: u32 = 100;
 pub const DARK: u32 = 50;
 pub const GAP: u32 = 200;
 
-/// `None` once phase 2 is created and a presenter row has run.
+/// `None` once the gate has passed and Task 1 has started.
 pub fn stall(inputs: Inputs) -> Option<Stall> {
-    if inputs.phase2_created && inputs.presented { return None; }
+    if inputs.gate_passed && inputs.task1_started { return None; }
     Some(if inputs.machine5 == 1 {
         Stall::Channel5
     } else {
@@ -50,7 +50,7 @@ pub fn stall(inputs: Inputs) -> Option<Stall> {
             2 => Stall::Preset,
             3 => Stall::Configuration,
             4 => Stall::Panel,
-            _ if inputs.phase2_created => Stall::Presenter,
+            _ if inputs.gate_passed => Stall::Task1,
             _ => Stall::Other,
         }
     })

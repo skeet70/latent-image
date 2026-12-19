@@ -312,8 +312,7 @@ stateJson block = object
     progressJson = object
       [ "entries" .= object [ fromString' name .= object ["entered" .= progressAt (16 * i), "returned" .= progressAt (16 * i + 4)
           , "first_tick" .= progressAt (16 * i + 8), "last_tick" .= progressAt (16 * i + 12)] | (i, name) <- zip [0 ..] entryNames ]
-      , "capture_wait" .= object ["state" .= progressAt 0x100, "start_tick" .= progressAt 0x104, "end_tick" .= progressAt 0x108
-          , "last_control" .= hex (progressAt 0x10c), "reads" .= progressAt 0x110, "engine_plus_one" .= progressAt 0x114]
+      , "modal_last_event" .= hex (progressAt 0x100), "guard_last_residue" .= hex (progressAt 0x104)
       , "commit_registrations" .= progressAt 0x118, "commit_registration_result" .= hex (progressAt 0x11c)
       , "isr_registrations" .= progressAt 0x120, "isr_registration_result" .= hex (progressAt 0x124)
       , "isr_timing_status_first" .= hex (progressAt 0x128), "isr_timing_status_last" .= hex (progressAt 0x12c)

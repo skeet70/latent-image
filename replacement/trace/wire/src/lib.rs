@@ -231,15 +231,10 @@ pub mod display_progress {
     pub const FIFO_GUARD: u32 = 13;
     /// Bring-up words from here on.
     pub const BRING_UP: u32 = 0x100;
-    /// 0 never entered, 1 waiting, 2 control bit 16 set, 3 deadline expired and the stock path continued.
-    pub const CAPTURE_SPIN_STATE: u32 = BRING_UP;
-    pub const CAPTURE_SPIN_START_TICK: u32 = BRING_UP + 0x04;
-    pub const CAPTURE_SPIN_END_TICK: u32 = BRING_UP + 0x08;
-    /// The last scanout control word the capture wait read.
-    pub const CAPTURE_SPIN_CONTROL: u32 = BRING_UP + 0x0c;
-    pub const CAPTURE_SPIN_READS: u32 = BRING_UP + 0x10;
-    /// Engine plus one of the last capture that reset the scanout bank.
-    pub const CAPTURE_ENGINE: u32 = BRING_UP + 0x14;
+    /// The event of the last owned modal dispatch.
+    pub const MODAL_LAST_EVENT: u32 = BRING_UP;
+    /// The FIFO guard's last masked local (the contaminated FIFO-control upper half and the local).
+    pub const GUARD_LAST_RESIDUE: u32 = BRING_UP + 0x04;
     /// Count, then the last result, of the first-capture commit registration.
     pub const COMMIT_REGISTRATIONS: u32 = BRING_UP + 0x18;
     pub const COMMIT_REGISTRATION_RESULT: u32 = BRING_UP + 0x1c;

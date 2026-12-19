@@ -260,6 +260,11 @@ pub unsafe extern "C" fn xm1_c1_guard_refuse(index: u32, frame: *const u32) -> i
     // SAFETY: the trampoline's eight saved words.
     let word = |slot: usize| unsafe { core::ptr::read(frame.add(slot)) };
     let frame_words = Frame { args: [word(0), word(1), word(2), word(3)], lr: word(7), stack: word(5) + 8 };
+    #[cfg(guard_s2_progress)]
+    if crate::symbol_is(index as usize, "xm1_c1_guard_fifo_control") {
+        use xm1_trace_wire::display_progress::*;
+        unsafe { core::ptr::write_volatile((ALIAS | (BASE + GUARD_LAST_RESIDUE)) as *mut u32, word(1)); }
+    }
     refuse_at(index as usize, &frame_words, &mut Guest, &mut Trace)
 }
 

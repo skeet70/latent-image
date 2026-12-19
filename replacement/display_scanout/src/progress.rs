@@ -70,22 +70,8 @@ pub(crate) fn leave(_entry: Entry) {
     { live::add(live::row(_entry) + 4); }
 }
 
-pub(crate) fn wait(_engine: crate::Engine, _event: WaitEvent) {
-    #[cfg(xm1_display_progress)]
-    {
-        use live::layout::*;
-        match _event {
-            WaitEvent::Started => {
-                live::put(CAPTURE_ENGINE, _engine.index() as u32 + 1);
-                live::put(CAPTURE_SPIN_START_TICK, live::tick());
-                live::put(CAPTURE_SPIN_STATE, 1);
-            }
-            WaitEvent::Read(control) => { live::put(CAPTURE_SPIN_CONTROL, control); live::add(CAPTURE_SPIN_READS); }
-            WaitEvent::Ready => { live::put(CAPTURE_SPIN_END_TICK, live::tick()); live::put(CAPTURE_SPIN_STATE, 2); }
-            WaitEvent::Expired => { live::put(CAPTURE_SPIN_END_TICK, live::tick()); live::put(CAPTURE_SPIN_STATE, 3); }
-        }
-    }
-}
+/// Capture is stock in S2, so the owned reset wait records nothing.
+pub(crate) fn wait(_engine: crate::Engine, _event: WaitEvent) {}
 
 pub(crate) fn commit_registered(_result: i32) {
     #[cfg(xm1_display_progress)]

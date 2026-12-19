@@ -1,7 +1,7 @@
 use crate::lamp::*;
 
-fn inputs(machine2: u16, machine5: u16, phase2_created: bool, presented: bool) -> Inputs {
-    Inputs { machine2, machine5, phase2_created, presented }
+fn inputs(machine2: u16, machine5: u16, gate_passed: bool, task1_started: bool) -> Inputs {
+    Inputs { machine2, machine5, gate_passed, task1_started }
 }
 
 /// Dark pulses over one cycle, split at the first lit stretch longer than a pulse.
@@ -32,13 +32,13 @@ fn stall_names_the_first_missing_input_in_test_order() {
     assert_eq!(stall(inputs(2, 2, false, false)), Some(Stall::Preset));
     assert_eq!(stall(inputs(3, 2, false, false)), Some(Stall::Configuration));
     assert_eq!(stall(inputs(4, 2, false, false)), Some(Stall::Panel));
-    assert_eq!(stall(inputs(5, 2, true, false)), Some(Stall::Presenter));
+    assert_eq!(stall(inputs(5, 2, true, false)), Some(Stall::Task1));
     assert_eq!(stall(inputs(5, 2, false, true)), Some(Stall::Other));
 }
 
 #[test]
 fn each_code_blinks_its_two_groups_once_per_cycle() {
-    for stall in [Stall::Channel5, Stall::OutputMode, Stall::Preset, Stall::Configuration, Stall::Panel, Stall::Presenter, Stall::Other] {
+    for stall in [Stall::Channel5, Stall::OutputMode, Stall::Preset, Stall::Configuration, Stall::Panel, Stall::Task1, Stall::Other] {
         for journal in [Journal::NoGeneration, Journal::Generation2] {
             assert_eq!(groups(stall, journal), (stall as u32, journal as u32), "{stall:?} {journal:?}");
             assert_eq!(dark(stall, journal, 0), dark(stall, journal, CYCLE));

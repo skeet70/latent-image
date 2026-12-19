@@ -166,6 +166,19 @@ static mut SNAPSHOT: [VglibObject; GROUP_SNAPSHOT] = [VglibObject(DataAddress(0)
 static mut REGIONS: [DataRegion<'static>; 2] = [DataRegion { base: DataAddress(0), bytes: &[] }; 2];
 /// Accessed only through `with_latch`.
 static mut LATCH: ScanoutLatch = ScanoutLatch::new();
+/// The scene `decide` checks and the guest memory it borrows, kept off Task 73's stack. Only the frame step
+/// (0x6d7920, entered from Task 73's 0x5902 dispatch) uses them.
+static mut SCENE_MEMORY: core::mem::MaybeUninit<ResourceMemory<'static>> = core::mem::MaybeUninit::uninit();
+static mut SCENE_NODES: [u64; crate::render_commands::vglib_scene::NODE_COUNT / 64] =
+    [0; crate::render_commands::vglib_scene::NODE_COUNT / 64];
+
+/// Decodes and checks the scene, its node bitmap in `SCENE_NODES`.
+#[inline(never)]
+fn scene_checks(memory: ResourceMemory<'static>) -> bool {
+    let memory: &'static ResourceMemory<'static> = unsafe { (*(&raw mut SCENE_MEMORY)).write(memory) };
+    let nodes = unsafe { &mut *(&raw mut SCENE_NODES) };
+    Scene::decode_with(memory, nodes).is_ok_and(|scene| scene.check().is_ok())
+}
 
 unsafe extern "C" {
     fn rb_render_call_6d9494();
@@ -427,8 +440,17 @@ pub unsafe extern "C" fn rb_render_frame_scanout_delivered() {
     unsafe { xm1_kernel_critical_exit(token); }
 }
 
-#[inline(never)]
+/// The frame step's admission in order: `decide_surfaces`, the scene check, `decide_publication`. Each runs as its
+/// own call so their frames do not stack on Task 73.
 fn decide(state: &mut FrameState) -> Result<Prepared, FallbackReason> {
+    let addresses = decide_surfaces(state)?;
+    let memory = guest_memory().ok_or(FallbackReason::Scene)?;
+    if !scene_checks(memory) { return Err(FallbackReason::Scene); }
+    decide_publication(state, addresses)
+}
+
+#[inline(never)]
+fn decide_surfaces(state: &mut FrameState) -> Result<BufferAddresses, FallbackReason> {
     let current = word(CURRENT_MODE);
     if word(REQUESTED_MODE) != current { return Err(FallbackReason::ModeTransition); }
     if matches!(current, 8 | 10) { return Err(FallbackReason::DualOutput); }
@@ -440,10 +462,11 @@ fn decide(state: &mut FrameState) -> Result<Prepared, FallbackReason> {
     let addresses = BufferAddresses([word(images[0] + IMAGE_ADDRESS), word(images[1] + IMAGE_ADDRESS)]);
     if addresses.0 != [word(GEOMETRY + 4), word(GEOMETRY + 8)] || !disjoint(addresses) { return Err(FallbackReason::Geometry); }
     if state.buffers.is_some_and(|held| held != addresses) { return Err(FallbackReason::BufferMoved); }
+    Ok(addresses)
+}
 
-    let memory = guest_memory().ok_or(FallbackReason::Scene)?;
-    Scene::decode(&memory).and_then(|scene| scene.check()).map_err(|_| FallbackReason::Scene)?;
-
+#[inline(never)]
+fn decide_publication(state: &mut FrameState, addresses: BufferAddresses) -> Result<Prepared, FallbackReason> {
     apply_latch(state);
     let front = unsafe { read_volatile(FRONT as *const u8) };
     let back = render_next_buffer(front);

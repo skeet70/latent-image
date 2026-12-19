@@ -330,12 +330,17 @@ impl<'m, 'a> Scene<'m, 'a> {
     /// Walks every group list, requiring in-pool, in-use, non-repeated nodes, non-null objects, count bytes equal
     /// to the list lengths, and enough free nodes for the frame step's per-group copy.
     pub fn decode(memory: &'m ResourceMemory<'a>) -> Result<Self, SceneError> {
+        Self::decode_with(memory, &mut [0u64; NODE_COUNT / 64])
+    }
+
+    /// `decode` with the caller's node bitmap, which it clears first.
+    pub fn decode_with(memory: &'m ResourceMemory<'a>, seen: &mut [u64; NODE_COUNT / 64]) -> Result<Self, SceneError> {
+        seen.fill(0);
         let display = DisplayState::read(memory).map_err(SceneError::Memory)?;
         if matches!(display.frame_mode, 8 | 10) { return Err(SceneError::DualRender(display.frame_mode)); }
         let nodes = memory.bytes(NODE_POOL, NODE_POOL_BYTES).map_err(SceneError::Memory)?;
         let sentinels = memory.bytes(SENTINEL_BASE, GROUP_COUNT * 12).map_err(SceneError::Memory)?;
         let counts = memory.bytes(COUNT_BASE, GROUP_COUNT).map_err(SceneError::Memory)?;
-        let mut seen = [0u64; NODE_COUNT / 64];
         let mut lengths = [0u8; GROUP_COUNT];
         let mut longest = 0;
         for index in (0..GROUP_COUNT as u8).rev() {

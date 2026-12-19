@@ -856,13 +856,15 @@ fn check(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value, String
     }))
 }
 
-/// Per `EXTRA_BANKS` register and core: the ordered stores of each role up to its `final` checkpoint, their counts
-/// and the first position where they differ. Reads are counted but not compared.
+/// Per `EXTRA_BANKS` register and core: the ordered stores of each role up to the route's cut checkpoint
+/// (`play-5` on the PLAY route, `final` otherwise), their counts and the first position where they differ.
+/// Reads are counted but not compared.
 fn transactions(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value, String> {
     let rows = |directory: &Path| -> Result<Vec<ExtraRow>, String> {
         let receipt: Receipt = serde_json::from_slice(&read(&directory.join("receipt.json"))?).map_err(|error| error.to_string())?;
-        let cut = receipt.checkpoints.iter().find(|checkpoint| checkpoint.label == "final").and_then(|checkpoint| checkpoint.extra_rows)
-            .ok_or("receipt has no final checkpoint row count")?;
+        let label = if receipt.route == Route::SdPlay { "play-5" } else { "final" };
+        let cut = receipt.checkpoints.iter().find(|checkpoint| checkpoint.label == label).and_then(|checkpoint| checkpoint.extra_rows)
+            .ok_or("receipt has no cut checkpoint row count")?;
         let mut all: Vec<ExtraRow> = serde_json::from_slice(&read(&directory.join("extra-banks.json"))?).map_err(|error| error.to_string())?;
         require(cut <= all.len(), "final checkpoint row count exceeds the recorded rows")?;
         all.truncate(cut);

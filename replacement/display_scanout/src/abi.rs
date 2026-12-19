@@ -225,8 +225,8 @@ pub unsafe extern "C" fn xm1_scanout_commit_one()->i32{
     result
 }
 
-/// One lamp step on the line-56 commit (engine One only): from `lamp::ARM_TICK` until phase 2 is created and a
-/// presenter row has run, shows `lamp::stall`'s code as dark pulses on a lit lamp. Pin 2 of 0xfff893c0 at 0
+/// One lamp step on the line-56 commit (engine One only): from `lamp::ARM_TICK` until Task 59's gate has passed
+/// and Task 1 has started, shows `lamp::stall`'s code as dark pulses on a lit lamp. Pin 2 of 0xfff893c0 at 0
 /// (`ASSERTED`) lights the lamp, at 1 (`RELEASED`) puts it out. The first store asserts, so an odd store count
 /// leaves it asserted. A healthy latch (bit 31 of `display_progress::LAMP_CODE`) releases once if the code stored.
 #[cfg(xm1_display_lamp)]
@@ -242,10 +242,12 @@ unsafe fn lamp_step() {
     let tick = read_volatile(0x400c_0800 as *const u32);
     let code = read_volatile(cell(LAMP_CODE));
     if tick < lamp::ARM_TICK || code & HEALTHY != 0 { return; }
-    let phase2_created = (0..120u32).any(|slot| read_volatile((0x4006_22d4 + 4 * slot) as *const u32) == 1);
+    // Domain A's slot ids (0x400622d4) and task records (0x4005ff0c, 0x38 per slot, state byte at +0x0c).
+    let task1_started = (1..=120u32).find(|slot| read_volatile((0x4006_22d4 + 4 * (slot - 1)) as *const u32) == 1)
+        .is_some_and(|slot| read_volatile((0x4005_ff0c + 0x38 * (slot - 1) + 0x0c) as *const u8) != 0);
     let inputs = lamp::Inputs {
         machine2: read_volatile(0x0097_2e8c as *const u16), machine5: read_volatile(0x0097_2e92 as *const u16),
-        phase2_created, presented: read_volatile(cell(PRESENTER_CALLS)) != 0,
+        gate_passed: read_volatile(0x0095_70ac as *const u32) == 0x3f, task1_started,
     };
     let stores = read_volatile(cell(LAMP_STORES));
     let Some(stall) = lamp::stall(inputs) else {

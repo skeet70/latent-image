@@ -402,6 +402,11 @@ pub unsafe extern "C" fn rb_modal_dispatch(controller: u32) -> u32 {
     }
     let controller = ControllerId::new(controller);
     let captured = unsafe { Captured::capture(controller) };
+    #[cfg(rb_s2_progress)]
+    {
+        use xm1_trace_wire::display_progress::*;
+        unsafe { core::ptr::write_volatile((ALIAS | (BASE + MODAL_LAST_EVENT)) as *mut u32, u32::from(captured.event.0)); }
+    }
     let Some(cell_base) = captured.cell.present() else {
         return 0;
     };
