@@ -31,6 +31,7 @@ usage = unlines
   , "       prepare-sd-boot-card journal-compare PREPARED_PREFIX PREFIX_SHA256 BUILD_ID READBACK_PREFIX"
   , "       prepare-sd-boot-card verify CARD_OR_PREFIX FFBOOT_SHA256 FFSYS_SHA256 [FOLDER/NAME=SHA256 ...]"
   , "       prepare-sd-boot-card write BY_ID_DEVICE SECTORS FFBOOT FFBOOT_SHA256 FFSYS FFSYS_SHA256 [FOLDER/NAME=JPEG ...]"
+  , "       prepare-sd-boot-card journal-write BY_ID_DEVICE SECTORS FFBOOT FFBOOT_SHA256 FFSYS FFSYS_SHA256 SLOTS SLOTS_SHA256 PREFIX_SHA256 [FOLDER/NAME=JPEG ...]"
   , ""
   , "image writes the card's written prefix for a card of SECTORS 512-byte sectors to the new file OUTPUT."
   , "journal-image additionally reserves xm1trace.bin with exactly two allocation units from SLOTS in an image file."
@@ -42,7 +43,9 @@ usage = unlines
   , "and the listed DCIM files with theirs."
   , "write checks the device /dev/disk/by-id/... resolves to a removable whole /dev/sdX of exactly SECTORS sectors,"
   , "with 512-byte logical blocks and nothing mounted, writes the prefix and zeros its last 2048 sectors through"
-  , "sudo dd, then reads the prefix back and verifies it. Only write touches a device."
+  , "sudo dd, then reads the prefix back and verifies it. journal-write does the same for the journal-image prefix,"
+  , "which must have PREFIX_SHA256, and also requires xm1trace.bin with SLOTS_SHA256 and the two exclusive slots."
+  , "Only write and journal-write touch a device."
   , "Each FOLDER/NAME=JPEG puts the file JPEG on the card as DCIM/FOLDER/NAME, a DCF folder (NNNXXXXX) and file"
   , "(XXXXNNNN.JPG); folders and files keep the order given."
   ]
@@ -84,13 +87,13 @@ prefix sectors extra inputs = either H.failH pure $ do
 
 -- | The card holds exactly ffsys.bin, ffboot.bin and the DCIM files (FOLDER, [(NAME, SHA256)]) with the expected
 -- digests.
-verify :: B.ByteString -> String -> String -> [(String, [(String, String)])] -> IO ()
-verify bytes bootDigest systemDigest dcim = do
+verify :: B.ByteString -> String -> String -> [(String, String)] -> [(String, [(String, String)])] -> IO ()
+verify bytes bootDigest systemDigest extra dcim = do
   entries <- either (H.failH . ("STOP " ++)) pure (readCard bytes)
   let folders = ["DCIM/" ++ folder | (folder, _) <- dcim]
       directories = if null dcim then [] else "DCIM" : folders
-      expected = ("ffboot.bin", bootDigest) : ("ffsys.bin", systemDigest)
-        : [("DCIM/" ++ folder ++ "/" ++ name, digest) | (folder, files) <- dcim, (name, digest) <- files]
+      expected = ("ffboot.bin", bootDigest) : ("ffsys.bin", systemDigest) : extra
+        ++ [("DCIM/" ++ folder ++ "/" ++ name, digest) | (folder, files) <- dcim, (name, digest) <- files]
   unless (sort [entryName entry | entry <- entries, entryDirectory entry] == sort directories
           && sort [entryName entry | entry <- entries, not (entryDirectory entry)] == sort (map fst expected))
     (H.failH ("STOP card holds " ++ unwords (map entryName entries)))
@@ -204,15 +207,35 @@ dcimDigests :: Inputs -> IO [(String, [(String, String)])]
 dcimDigests inputs = mapM (\folder -> (,) (dcimFolderName folder) <$> mapM (\(name, bytes) -> (,) name <$> H.sha256 bytes) (dcimFolderFiles folder))
   (inputDcim inputs)
 
-write :: [String] -> IO ()
-write (byId : sectorsText : boot : bootDigest : system : systemDigest : dcim) = do
+-- | The prepared journal slots and the digests a journal card is written against.
+data JournalInput = JournalInput { journalSeed :: FilePath, journalSeedDigest :: String, journalPrefixDigest :: String }
+
+write :: Maybe JournalInput -> [String] -> IO ()
+write journal (byId : sectorsText : boot : bootDigest : system : systemDigest : dcim) = do
   sectors <- sectorsArgument sectorsText
   inputs <- readInputs boot system dcim
   bootActual <- H.sha256 (inputBoot inputs)
   systemActual <- H.sha256 (inputSystem inputs)
   unless (bootActual == bootDigest && systemActual == systemDigest) (H.failH "STOP input digests differ from the given ones")
   dcimExpected <- dcimDigests inputs
-  bytes <- prefix sectors [] inputs
+  extra <- case journal of
+    Nothing -> pure []
+    Just slots -> do
+      geometry <- either H.failH pure (cardGeometry sectors)
+      let size = fromIntegral (geometryClusterSectors geometry) * 1024
+      contents <- H.readRegular size (journalSeed slots)
+      seedActual <- H.sha256 contents
+      unless (B.length contents == size && seedActual == journalSeedDigest slots) (H.failH "STOP the journal seed differs from the given one")
+      file <- either H.failH pure (cardFile "xm1trace.bin" contents)
+      pure [(file, ("xm1trace.bin", seedActual))]
+  bytes <- prefix sectors (map fst extra) inputs
+  case journal of
+    Nothing -> pure ()
+    Just slots -> do
+      prefixActual <- H.sha256 bytes
+      unless (prefixActual == journalPrefixDigest slots) (H.failH "STOP the journal prefix differs from the reviewed one")
+      _ <- either H.failH pure (readJournalSlots bytes)
+      pure ()
   facts <- deviceFacts byId
   either H.failH pure (checkDevice sectors facts)
   let device = deviceResolved facts
@@ -227,9 +250,9 @@ write (byId : sectorsText : boot : bootDigest : system : systemDigest : dcim) = 
     callProcess "sudo" ["dd", "if=" ++ device, "of=" ++ readback, "bs=4M", "iflag=count_bytes", "count=" ++ show (B.length bytes), "status=none"]
     back <- H.readRegular prefixLimit readback
     unless (back == bytes) (H.failH "STOP the read-back prefix differs from the written one")
-    verify back bootDigest systemDigest dcimExpected
-  putStrLn "PASS card ready: ffsys.bin, ffboot.bin and the listed DCIM files only, digests match"
-write _ = H.failH usage
+    verify back bootDigest systemDigest (map snd extra) dcimExpected
+  putStrLn ("PASS card ready: ffsys.bin, ffboot.bin" ++ concatMap ((", " ++) . fst . snd) extra ++ " and the listed DCIM files only, digests match")
+write _ _ = H.failH usage
 
 run :: [String] -> IO ()
 run ("image" : rest) = image rest
@@ -241,9 +264,11 @@ run ["journal-recover", path] = journalRecover path
 run ["journal-compare", prepared, digest, build, readback] = journalCompare prepared digest build readback
 run ("verify" : card : bootDigest : systemDigest : dcim) = do
   bytes <- withBinaryFile card ReadMode (`B.hGet` prefixLimit)
-  verify bytes bootDigest systemDigest =<< dcimArguments dcim
+  verify bytes bootDigest systemDigest [] =<< dcimArguments dcim
   putStrLn "PASS card holds ffsys.bin, ffboot.bin and the listed DCIM files only, digests match"
-run ("write" : rest) = write rest
+run ("write" : rest) = write Nothing rest
+run ("journal-write" : byId : sectors : boot : bootDigest : system : systemDigest : seed : seedDigest : prefixDigest : dcim) =
+  write (Just (JournalInput seed seedDigest prefixDigest)) (byId : sectors : boot : bootDigest : system : systemDigest : dcim)
 run _ = H.failH usage
 
 main :: IO ()
