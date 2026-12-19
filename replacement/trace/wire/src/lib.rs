@@ -156,17 +156,19 @@ pub mod journal {
         pub const ENGINE_SELECTION: u32 = 0x2e4;
         pub const ENGINE_SELECTION_ADDRESSES: [u32; 2] = [0x955b08, 0x955b20];
         /// Stack readings, taken with interrupts masked: the encoding core; the lowest word of
-        /// `IRQ_PAINTED` not holding `IRQ_PAINT` (`IRQ_PAINTED.1` when none); the tick of the paint it
-        /// was read against (0 when this core had not painted); the lowest
-        /// nonzero word of `IRQ_SCANNED` (0 for none); the lowest nonzero word of `IDLE_SCANNED` (0 for
-        /// none). `IRQ_PAINTED` is repainted after the read.
+        /// `IRQ_PAINTED` not holding `PAINT` (`IRQ_PAINTED.1` when none); the tick of the paint both
+        /// marks were read against (0 when this core had not painted); the lowest nonzero word of
+        /// `FIQ_SYS_SCANNED` (0 for none); the lowest word of `IDLE_PAINTED` not holding `PAINT`
+        /// (`IDLE_PAINTED.1` when none, 0 on core 1); the lowest nonzero word of the display capture
+        /// stack (0 for none). Both painted ranges are repainted after the read; core 1 paints only
+        /// its own `IRQ_PAINTED`.
         pub const STACKS: u32 = 0x2ec;
+        pub const PAINT: u32 = u32::from_le_bytes(*b"IRQP");
         pub const IRQ_PAINTED: (u32, u32) = (0x7000_1000, 0x7000_1ffc);
-        pub const IRQ_PAINT: u32 = u32::from_le_bytes(*b"IRQP");
-        pub const IRQ_SCANNED: (u32, u32) = (0x7000_0c00, 0x7000_1000);
-        /// The 4 KiB below domain A's idle stack top 0xa0000.
-        pub const IDLE_SCANNED: (u32, u32) = (0x9_f000, 0xa_0000);
-        pub const BYTES: u32 = 0x300;
+        pub const FIQ_SYS_SCANNED: (u32, u32) = (0x7000_0c00, 0x7000_1000);
+        /// The top 8 KiB of core 0's idle stack, below 0xa0000.
+        pub const IDLE_PAINTED: (u32, u32) = (0x9_e000, 0xa_0000);
+        pub const BYTES: u32 = 0x304;
     }
     /// Tick cell `0x400c0800` times reload 30000 plus the up-counting kernel timer `0xfff91000`.
     pub const CLOCK_SOURCE: u32 = u32::from_le_bytes(*b"TICK");
@@ -192,6 +194,7 @@ pub mod journal {
 /// Per-engine storage of the S2 display unit's two large states, above the FIFO guard's stacks.
 /// `PENDING` serves the commit path, `CAPTURE` the capture entry; each is `[slot; 2]` by engine.
 /// `PENDING_BUSY` holds one word per engine, nonzero while that engine's pending slot is in use.
+/// Capture runs on `CAPTURE_STACK`, zero until first use.
 pub mod display_storage {
     pub const BASE: u32 = 0xaf1000;
     pub const PENDING: u32 = BASE;
@@ -199,7 +202,10 @@ pub mod display_storage {
     pub const CAPTURE: u32 = PENDING + 2 * PENDING_SLOT;
     pub const CAPTURE_SLOT: u32 = 0x480;
     pub const PENDING_BUSY: u32 = CAPTURE + 2 * CAPTURE_SLOT;
-    pub const END: u32 = PENDING_BUSY + 8;
+    pub const CAPTURE_STACK: u32 = 0xaf1e00;
+    pub const CAPTURE_STACK_TOP: u32 = CAPTURE_STACK + 0x800;
+    pub const END: u32 = CAPTURE_STACK_TOP;
+    const _: () = assert!(PENDING_BUSY + 8 <= CAPTURE_STACK);
 }
 
 /// The S2 display units' progress words, written through the uncached alias by the owned display

@@ -18,7 +18,7 @@ use xm1_trace_wire::journal::{
     SUMMARY_OFFSET, TRACE_BYTES, TRACE_OFFSET, WRAP_CAPACITY, WRAP_OFFSET,
 };
 #[cfg(file_service_journal_startup_probe)]
-use xm1_trace_wire::{display_progress, journal::state};
+use xm1_trace_wire::{display_progress, display_storage, journal::state};
 #[cfg(file_service_journal_startup_probe)]
 use xm1_trace_wire::{Kind, Record, RECORD_BYTES};
 
@@ -950,20 +950,27 @@ fn lowest_nonzero(low: u32, high: u32) -> u32 {
     (low..high).step_by(4).find(|&at| read_word(at) != 0).unwrap_or(0)
 }
 
+/// The lowest word of `[low, high)` not holding `state::PAINT` (`high` when none), then repaints it.
+#[cfg(file_service_journal_startup_probe)]
+fn paint_mark(low: u32, high: u32) -> u32 {
+    let mark = (low..high).step_by(4).find(|&at| read_word(at) != state::PAINT).unwrap_or(high);
+    for at in (low..high).step_by(4) { write_word(at, state::PAINT); }
+    mark
+}
+
 /// `state::STACKS`.
 #[cfg(file_service_journal_startup_probe)]
-fn stack_readings() -> [u32; 5] {
-    let mut words = [0; 5];
+fn stack_readings() -> [u32; 6] {
+    let mut words = [0; 6];
     masked(|| {
         let core = current_core();
-        let (low, high) = state::IRQ_PAINTED;
-        let floor = (low..high).step_by(4).find(|&at| read_word(at) != state::IRQ_PAINT).unwrap_or(high);
         let ticks = &XM1_JOURNAL_WRITER_RECEIPT.irq_paint_tick[core as usize];
         let painted = ticks.load(Relaxed);
-        for at in (low..high).step_by(4) { write_word(at, state::IRQ_PAINT); }
+        let irq = paint_mark(state::IRQ_PAINTED.0, state::IRQ_PAINTED.1);
+        let idle = if core == 0 { paint_mark(state::IDLE_PAINTED.0, state::IDLE_PAINTED.1) } else { 0 };
         ticks.store(read_word(TICK).max(1), Relaxed);
-        words = [core, floor, painted, lowest_nonzero(state::IRQ_SCANNED.0, state::IRQ_SCANNED.1),
-            lowest_nonzero(state::IDLE_SCANNED.0 | DRAM_ALIAS, state::IDLE_SCANNED.1 | DRAM_ALIAS) & !DRAM_ALIAS];
+        let capture = lowest_nonzero(display_storage::CAPTURE_STACK, display_storage::CAPTURE_STACK_TOP);
+        words = [core, irq, painted, lowest_nonzero(state::FIQ_SYS_SCANNED.0, state::FIQ_SYS_SCANNED.1), idle, capture];
     });
     words
 }

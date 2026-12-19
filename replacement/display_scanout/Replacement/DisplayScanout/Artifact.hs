@@ -10,7 +10,7 @@ import Data.Aeson (Value, object, toJSON, (.=))
 import Data.Bits ((.&.), (.|.))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
-import Data.List (isInfixOf)
+import Data.List (isInfixOf, isPrefixOf)
 import Data.Word (Word32)
 import qualified Emulation.Sha256 as SHA
 import Numeric (readHex)
@@ -82,20 +82,23 @@ canonicalPublications image4 symbolBytes = do
   unless (SHA.sha256Hex (SHA.sha256 image4) == canonicalImage4Sha256) (Left SourceMismatch)
   publicationsFor image4 symbolBytes
 
--- | The scanout unit's code in the fixed range: from its first text symbol to the end of its last. Only `core` and
--- `alloc` instantiations may lie between them; any other crate's code there is refused.
+-- | The scanout unit's code in the fixed range: from its first text symbol to the end of its last. The unit's
+-- symbols are its crate's and those named `xm1_scanout_*`. Only `core`, `alloc` and `compiler_builtins` code, the
+-- panic handler and the body-start label may lie between them; any other crate's code there is refused.
 bodyBounds :: B.ByteString -> Either ArtifactError (Word32, Word32)
 bodyBounds symbolBytes = do
   rows <- parseRows symbolBytes
   let text = [row | row@(Row address _ kind _) <- rows, kind `elem` ("Tt" :: String), imageBase + headerBytes <= address, address < imageLimit]
       named fragments (Row _ _ _ name) = any (`isInfixOf` name) fragments
-      unit row@(Row _ _ _ name) = named ["_19xm1_display_scanout"] row || any (\(Entry export _) -> export == name) entries
+      unit row@(Row _ _ _ name) = named ["_19xm1_display_scanout"] row || "xm1_scanout_" `isPrefixOf` name
       own = filter unit text
   unless (all (\(Entry export _) -> any (\(Row _ _ _ name) -> name == export) own) entries) (Left BodyBoundsRejected)
   let low = minimum [address | Row address _ _ _ <- own]
       high = maximum [address + size | Row address size _ _ <- own]
       between = [row | row@(Row address _ _ _) <- text, low <= address, address < high]
-  unless (high <= imageLimit && all (\row -> unit row || named ["_4core", "_5alloc"] row) between) (Left BodyBoundsRejected)
+  let runtime row@(Row _ _ _ name) = named ["_4core", "_5alloc", "_17compiler_builtins", "_7___rustc17rust_begin_unwind"] row
+        || "__aeabi_" `isPrefixOf` name || name == "__display_body_start"
+  unless (high <= imageLimit && all (\row -> unit row || runtime row) between) (Left BodyBoundsRejected)
   Right (low, high)
 
 -- | The `stage-fixed-image` publication manifest.

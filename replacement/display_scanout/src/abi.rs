@@ -222,8 +222,33 @@ unsafe fn apply_pending_in(engine: Engine, flag: usize, state: &mut stock::Pendi
 pub unsafe extern "C" fn xm1_scanout_commit_zero()->i32{let _progress=progress::Scope::enter(progress::Entry::CommitZero);commit_engine(0)}
 #[cfg_attr(not(feature = "library"), no_mangle)]
 pub unsafe extern "C" fn xm1_scanout_commit_one()->i32{let _progress=progress::Scope::enter(progress::Entry::CommitOne);commit_engine(1)}
+#[cfg(not(xm1_display_storage))]
 #[cfg_attr(not(feature = "library"), no_mangle)]
-pub unsafe extern "C" fn xm1_scanout_capture(e:u32,packet:*const u32)->i32{
+pub unsafe extern "C" fn xm1_scanout_capture(e:u32,packet:*const u32)->i32{capture_entry(e,packet)}
+/// With `xm1_display_storage`, the published capture entry saves r4 and lr on the caller's stack
+/// and runs the capture on `display_storage::CAPTURE_STACK`.
+#[cfg(xm1_display_storage)]
+#[no_mangle]
+unsafe extern "C" fn xm1_scanout_capture_body(e:u32,packet:*const u32)->i32{capture_entry(e,packet)}
+#[cfg(xm1_display_storage)]
+core::arch::global_asm!(
+    ".section .text.xm1_scanout_capture,\"ax\",%progbits",
+    ".arm",
+    ".global xm1_scanout_capture",
+    ".type xm1_scanout_capture,%function",
+    "xm1_scanout_capture:",
+    "push {{r4, lr}}",
+    "mov r4, sp",
+    "ldr sp, 1f",
+    "bl xm1_scanout_capture_body",
+    "mov sp, r4",
+    "pop {{r4, pc}}",
+    "1: .word {top}",
+    ".size xm1_scanout_capture, . - xm1_scanout_capture",
+    top = const xm1_trace_wire::display_storage::CAPTURE_STACK_TOP,
+);
+#[inline(always)]
+unsafe fn capture_entry(e:u32,packet:*const u32)->i32{
     let _progress=progress::Scope::enter(progress::Entry::Capture);
     let engine=match engine(e){Ok(engine)=>engine,Err(error)=>return error.stock()};let configuration=commit::CaptureConfiguration{mode:commit::CaptureMode(read_volatile(packet)),selector:commit::ConfigurationSelector(read_volatile(packet.add(1))),auxiliary:commit::ConfigurationAuxiliary(read_volatile(packet.add(2)))};
     #[cfg(xm1_display_storage)]
