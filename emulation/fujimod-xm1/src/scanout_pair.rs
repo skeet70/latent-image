@@ -651,7 +651,8 @@ impl Run<'_> {
             Some(Schedule { waits, .. }) => Some(*waits.get(self.checkpoints.len()).ok_or("the stock route has fewer checkpoints")?),
         };
         let (waits, frame_sha256) = bind_frame(self, binding, replay)?;
-        if let Some(png) = self.machine.frame()? { self.frames.push((label.clone(), png)); }
+        // An engine-zero route records a frame the model refuses to compose as text, so it has no PNG.
+        if let Ok(Some(png)) = self.machine.frame() { self.frames.push((label.clone(), png)); }
         self.drain(true)?;
         let extra_rows = Some(self.observer.extra.len());
         let machine = &self.machine;
