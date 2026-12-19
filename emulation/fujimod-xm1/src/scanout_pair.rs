@@ -858,28 +858,31 @@ fn check(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value, String
 
 /// Per `EXTRA_BANKS` register and core: the ordered stores of each role up to the route's cut checkpoint
 /// (`play-5` on the PLAY route, `final` otherwise), their counts and the first position where they differ.
-/// Reads are counted but not compared.
+/// Reads are counted but not compared. The command fails unless the SPI1 stores are equal.
 fn transactions(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value, String> {
-    let rows = |directory: &Path| -> Result<Vec<ExtraRow>, String> {
+    let rows = |directory: &Path| -> Result<(&'static str, Vec<ExtraRow>), String> {
         let receipt: Receipt = serde_json::from_slice(&read(&directory.join("receipt.json"))?).map_err(|error| error.to_string())?;
         let label = if receipt.route == Route::SdPlay { "play-5" } else { "final" };
         let cut = receipt.checkpoints.iter().find(|checkpoint| checkpoint.label == label).and_then(|checkpoint| checkpoint.extra_rows)
             .ok_or("receipt has no cut checkpoint row count")?;
         let mut all: Vec<ExtraRow> = serde_json::from_slice(&read(&directory.join("extra-banks.json"))?).map_err(|error| error.to_string())?;
-        require(cut <= all.len(), "final checkpoint row count exceeds the recorded rows")?;
+        require(cut <= all.len(), "cut checkpoint row count exceeds the recorded rows")?;
         all.truncate(cut);
-        Ok(all)
+        Ok((label, all))
     };
-    let (stock, owned) = (rows(stock_dir)?, rows(owned_dir)?);
+    let ((cut_label, stock), (owned_label, owned)) = (rows(stock_dir)?, rows(owned_dir)?);
+    require(cut_label == owned_label, "stock and owned roles ran different routes")?;
     let keys: BTreeSet<(u32, usize)> = stock.iter().chain(&owned).map(|row| (row.address, row.cpu)).collect();
     let mut registers = Vec::new();
-    let mut equal = true;
+    let (mut equal, mut spi1_equal) = (true, true);
+    let (spi1_low, spi1_high) = EXTRA_BANKS[0];
     for (address, cpu) in keys {
         let stores = |all: &[ExtraRow]| all.iter().filter(|row| row.write && row.address == address && row.cpu == cpu).map(|row| row.value).collect::<Vec<_>>();
         let reads = |all: &[ExtraRow]| all.iter().filter(|row| !row.write && row.address == address && row.cpu == cpu).count();
         let (a, b) = (stores(&stock), stores(&owned));
         let first = a.iter().zip(&b).position(|(x, y)| x != y).or((a.len() != b.len()).then(|| a.len().min(b.len())));
         equal &= first.is_none();
+        if (spi1_low..spi1_high).contains(&u64::from(address)) { spi1_equal &= first.is_none(); }
         registers.push(serde_json::json!({
             "address": format!("{address:#x}"), "core": cpu, "stock_stores": a.len(), "owned_stores": b.len(),
             "stock_reads": reads(&stock), "owned_reads": reads(&owned), "first_store_difference": first,
@@ -887,7 +890,7 @@ fn transactions(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value,
         }));
     }
     Ok(serde_json::json!({ "schema": 1, "banks": EXTRA_BANKS.iter().map(|(low, high)| [format!("{low:#x}"), format!("{high:#x}")]).collect::<Vec<_>>(),
-        "stores_equal": equal, "registers": registers }))
+        "cut": cut_label, "stores_equal": equal, "spi1_stores_equal": spi1_equal, "registers": registers }))
 }
 
 fn qualify(arguments: &[String]) -> Result<(), String> {
@@ -942,7 +945,8 @@ fn drive() -> Result<(), String> {
         Some("qualify") if arguments.len() == 6 => qualify(&arguments),
         Some("transactions") if arguments.len() == 4 => {
             let report = transactions(Path::new(&arguments[1]), Path::new(&arguments[2]))?;
-            write(Path::new(&arguments[3]), &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)
+            write(Path::new(&arguments[3]), &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
+            require(report["spi1_stores_equal"] == true, "stock and owned SPI1 stores differ before the cut")
         }
         _ => Err(USAGE.into()),
     }
