@@ -1,11 +1,11 @@
 {
   "sites": [
     {"site": "0x0a01", "name": "owned worker entry/return", "source": "replacement/file_service/src/stock_volume.rs"},
-    {"site": "0x0a02", "name": "volume retained calls and callbacks", "source": "replacement/file_service/src/stock_volume.rs"},
-    {"site": "0x0a03", "name": "catalog retained calls and callbacks", "source": "replacement/file_service/src/stock_catalog.rs"},
-    {"site": "0x0a04", "name": "search retained calls and callbacks", "source": "replacement/file_service/src/stock_search.rs"},
-    {"site": "0x0a05", "name": "storage retained calls and callbacks", "source": "replacement/file_service/src/stock_media_io.rs"},
-    {"site": "0x0a06", "name": "handle retained calls and callbacks", "source": "replacement/file_service/src/stock_workers.rs"},
+    {"site": "0x0a02", "name": "volume retained calls and callbacks; a callback return carries the status passed to it", "source": "replacement/file_service/src/stock_volume.rs"},
+    {"site": "0x0a03", "name": "catalog retained calls and callbacks; a callback return carries the status passed to it", "source": "replacement/file_service/src/stock_catalog.rs"},
+    {"site": "0x0a04", "name": "search retained calls and callbacks; a callback return carries the status passed to it", "source": "replacement/file_service/src/stock_search.rs"},
+    {"site": "0x0a05", "name": "storage retained calls and callbacks; a callback return carries the status passed to it", "source": "replacement/file_service/src/stock_media_io.rs"},
+    {"site": "0x0a06", "name": "handle retained calls and callbacks; a callback return carries the status passed to it", "source": "replacement/file_service/src/stock_workers.rs"},
     {"site": "0x0a07", "name": "request retained calls", "source": "replacement/file_service/src/stock_requests.rs"},
     {"site": "0x0a08", "name": "journal page reads and write", "source": "replacement/file_service/src/journal_writer.rs"},
     {"site": "0x0a09", "name": "journal final write", "source": "replacement/file_service/src/journal_writer.rs"}

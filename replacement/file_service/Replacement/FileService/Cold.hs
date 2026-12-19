@@ -30,13 +30,13 @@ data JournalProbePlacement = JournalProbePlacement
   , journalCut :: FileServiceCut, journalPlanAddress :: Maybe Word32 }
 
 data FileServiceCut = WholeFileService | ReadWorkersOnly | JournalReadProbe | JournalWriteProbe | JournalStartupProbe
-  | JournalStartupWorkers | JournalStartupCheckpoint
+  | JournalStartupWorkers | JournalStartupControl
   deriving (Eq)
 
 -- | The journal probe a cut's ELF must carry.
 probeCut :: FileServiceCut -> Maybe FileServiceCut
 probeCut JournalStartupWorkers = Just JournalStartupProbe
-probeCut JournalStartupCheckpoint = Just JournalStartupCheckpoint
+probeCut JournalStartupControl = Just JournalStartupControl
 probeCut cut
   | cut `elem` [JournalReadProbe, JournalWriteProbe, JournalStartupProbe] = Just cut
   | otherwise = Nothing
@@ -62,7 +62,7 @@ selectFileServiceCut JournalStartupProbe service =
 selectFileServiceCut JournalStartupWorkers service =
   selectWorkers [(0x7120d8, "volume_attach_worker"), (0x71a8a0, "rebuild_catalog_worker"),
     (0x71e3a4, "find_first_entry_worker"), (0x715a58, "capacity_worker")] service
-selectFileServiceCut JournalStartupCheckpoint service =
+selectFileServiceCut JournalStartupControl service =
   selectWorkers [(0x7120d8, "volume_attach_worker"), (0x71a8a0, "rebuild_catalog_worker"),
     (0x71e3a4, "find_first_entry_worker"), (0x715a58, "capacity_worker")] service
 selectFileServiceCut ReadWorkersOnly service = do
@@ -152,12 +152,12 @@ bindColdFileService input = do
       let (cut, pagesName, receiptName, receiptOffset, extent) = case E.sectionName section of
             ".bss.journal_writer" ->
               let kind = if any ((== "XM1_JOURNAL_STARTUP_RECEIPT") . E.symbolName) symbols
-                    then if any ((== "XM1_JOURNAL_STARTUP_CHECKPOINT_ONLY") . E.symbolName) symbols
-                      then JournalStartupCheckpoint else JournalStartupProbe
+                    then if any ((== "XM1_JOURNAL_STARTUP_CONTROL") . E.symbolName) symbols
+                      then JournalStartupControl else JournalStartupProbe
                     else JournalWriteProbe
               in (kind, "XM1_JOURNAL_WRITER_PAGE",
-                if kind == JournalStartupProbe || kind == JournalStartupCheckpoint then "XM1_JOURNAL_STARTUP_RECEIPT" else "XM1_JOURNAL_WRITER_RECEIPT", 0x1020,
-                if kind == JournalStartupProbe || kind == JournalStartupCheckpoint then 0x1cd0 else 0x1040)
+                if kind == JournalStartupProbe || kind == JournalStartupControl then "XM1_JOURNAL_STARTUP_RECEIPT" else "XM1_JOURNAL_WRITER_RECEIPT", 0x1020,
+                if kind == JournalStartupProbe || kind == JournalStartupControl then 0x1cd8 else 0x1040)
             _ -> (JournalReadProbe, "XM1_JOURNAL_PROBE_PAGES", "XM1_JOURNAL_PROBE_RECEIPT", 8192, 8208)
       pages <- unique pagesName
       probeReceipt <- unique receiptName
@@ -165,7 +165,7 @@ bindColdFileService input = do
         && low section == pages && E.sectionSize section == extent
         && E.sectionType section == 8 && E.sectionWritable section && not (E.sectionExecutable section))
         (Left "cold journal probe differs from its reserved writable extent")
-      plan <- if cut == JournalStartupProbe || cut == JournalStartupCheckpoint then do
+      plan <- if cut == JournalStartupProbe || cut == JournalStartupControl then do
           address <- unique "XM1_JOURNAL_CARD_LAYOUT"
           unless (address `mod` 4 == 0 && any (\s -> not (E.sectionExecutable s)
             && low s <= address && toInteger address + 16 <= end s) body)

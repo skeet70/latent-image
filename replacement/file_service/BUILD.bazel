@@ -24,6 +24,7 @@ _SOURCES = glob(["src/*.rs"], exclude = ["src/lib.rs", "src/cold.rs", "src/*test
     ("-journal-write-probe", ["--cfg", "file_service_cold_receipt", "--cfg", "file_service_journal_write_probe"]),
     ("-journal-startup-probe", ["--cfg", "file_service_cold_receipt", "--cfg", "file_service_journal_write_probe", "--cfg", "file_service_journal_startup_probe"]),
     ("-journal-startup-checkpoint", ["--cfg", "file_service_cold_receipt", "--cfg", "file_service_journal_write_probe", "--cfg", "file_service_journal_startup_probe", "--cfg", "file_service_journal_startup_checkpoint"]),
+    ("-journal-startup-verify-refusal", ["--cfg", "file_service_cold_receipt", "--cfg", "file_service_journal_write_probe", "--cfg", "file_service_journal_startup_probe", "--cfg", "file_service_journal_startup_verify_refusal"]),
 ] + [
     ("-control-" + control.replace("_", "-"), ["--cfg", "file_service_control_" + control])
     for control in FILE_SERVICE_CONTROLS
@@ -51,7 +52,7 @@ grep -o 'xm1_file_service_entry_[a-z0-9_]*' $(location retired.ld) | sort -u |
         rustc_flags = ["-C", "jump-tables=no", "-C", "lto=fat"],
         testonly = True,
     )
-    for suffix in ["", "-receipt", "-journal-read-probe", "-journal-write-probe", "-journal-startup-probe", "-journal-startup-checkpoint"]
+    for suffix in ["", "-receipt", "-journal-read-probe", "-journal-write-probe", "-journal-startup-probe", "-journal-startup-checkpoint", "-journal-startup-verify-refusal"]
 ]
 
 [
@@ -68,7 +69,7 @@ grep -o 'xm1_file_service_entry_[a-z0-9_]*' $(location retired.ld) | sort -u |
         extra_ldflags = ["-Wl,--gc-sections,--emit-relocs"],
         testonly = True,
     )
-    for suffix in ["", "-receipt", "-journal-read-probe", "-journal-write-probe", "-journal-startup-probe", "-journal-startup-checkpoint"]
+    for suffix in ["", "-receipt", "-journal-read-probe", "-journal-write-probe", "-journal-startup-probe", "-journal-startup-checkpoint", "-journal-startup-verify-refusal"]
 ]
 
 genrule(

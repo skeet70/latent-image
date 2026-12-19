@@ -51,11 +51,13 @@ struct Lba(u32);
 #[link_section = ".rodata.XM1_JOURNAL_CARD_LAYOUT"]
 static XM1_JOURNAL_CARD_LAYOUT: [u32; 4] = [u32::from_le_bytes(*b"SJP1"), 0, 0, 0];
 
-#[cfg(file_service_journal_startup_checkpoint)]
+/// Control builds: `JCK1` omits transaction 2, `JVR1` makes its B verification expect another build.
+#[cfg(any(file_service_journal_startup_checkpoint, file_service_journal_startup_verify_refusal))]
 #[no_mangle]
 #[used]
-#[link_section = ".rodata.XM1_JOURNAL_STARTUP_CHECKPOINT_ONLY"]
-static XM1_JOURNAL_STARTUP_CHECKPOINT_ONLY: [u8; 4] = *b"JCK1";
+#[link_section = ".rodata.XM1_JOURNAL_STARTUP_CONTROL"]
+static XM1_JOURNAL_STARTUP_CONTROL: [u8; 4] =
+    if cfg!(file_service_journal_startup_checkpoint) { *b"JCK1" } else { *b"JVR1" };
 
 #[cfg(file_service_journal_startup_probe)]
 struct PreparedLayout { first: Lba, boot_crc: u32 }
@@ -146,6 +148,8 @@ struct Ring {
     stored: AtomicU32,
     dropped: AtomicU32,
     foreign: AtomicU32,
+    /// Transaction 1's registration and capacity, stored when it returns.
+    first_volume: [AtomicU32; 2],
     bytes: UnsafeCell<[u8; RING_BYTES]>,
     requests: [RequestRow; REQUEST_ROWS as usize],
     retained: [RetainedRow; RETAINED_ROWS as usize],
@@ -158,6 +162,7 @@ unsafe impl Sync for Ring {}
 #[link_section = ".bss.XM1_JOURNAL_RING"]
 static XM1_JOURNAL_RING: Ring = Ring {
     written: AtomicU32::new(0), stored: AtomicU32::new(0), dropped: AtomicU32::new(0), foreign: AtomicU32::new(0),
+    first_volume: [AtomicU32::new(0), AtomicU32::new(0)],
     bytes: UnsafeCell::new([0; RING_BYTES]), requests: request_rows(), retained: retained_rows(),
 };
 
@@ -360,7 +365,7 @@ pub(crate) fn after_notification(completion: Completion) {
 
 #[cfg(file_service_journal_startup_probe)]
 pub(crate) fn after_worker_return(lane: &Lane) {
-    if lane.code() != CAPACITY_REQUEST { return; }
+    if !lane.valid || lane.code() != CAPACITY_REQUEST { return; }
     #[cfg(file_service_journal_startup_checkpoint)]
     return;
     let receipt = &XM1_JOURNAL_WRITER_RECEIPT;
@@ -414,6 +419,9 @@ fn transact_first(completion: Completion, receipt: &Receipt, lane: &Lane) -> boo
     receipt.write_next.store(raw, Relaxed);
     let passed = raw == 0 && volume() == Some(expected);
     if passed {
+        let first_volume = &XM1_JOURNAL_RING.first_volume;
+        first_volume[0].store(expected.registration, Relaxed);
+        first_volume[1].store(expected.capacity.0, Relaxed);
         let _ = receipt.phase.compare_exchange(Phase::Writing as u32, Phase::Returned as u32, Release, Relaxed);
     }
     passed
@@ -422,21 +430,33 @@ fn transact_first(completion: Completion, receipt: &Receipt, lane: &Lane) -> boo
 #[cfg(file_service_journal_startup_probe)]
 fn transact_final(receipt: &Receipt, lane: &Lane) -> bool {
     let Some(completion) = startup_checkpoint() else { return false; };
-    let Some(layout) = PreparedLayout::load(completion.volume.capacity) else { return false; };
+    let expected = completion.volume;
+    let first_volume = &XM1_JOURNAL_RING.first_volume;
+    if expected.registration != first_volume[0].load(Relaxed) || expected.capacity.0 != first_volume[1].load(Relaxed) {
+        return false;
+    }
+    let Some(layout) = PreparedLayout::load(expected.capacity) else { return false; };
     let ptr = XM1_JOURNAL_WRITER_PAGE.bytes.get();
     let page = address(ptr) + DRAM_ALIAS;
-    let expected = completion.volume;
+    if !read(PARTITION_BOOT, Sectors(1), page, None, expected, lane)
+        || crc32(&unsafe { &*(page as *const [u8; BYTES]) }[..512]) != layout.boot_crc {
+        return false;
+    }
     let first = layout.first;
     let next = Lba(first.0 + SECTORS.0);
     if !read(next, SECTORS, page, Some(&receipt.read_final), expected, lane) { return false; }
-    if !is_generation_two(unsafe { &*(page as *const [u8; BYTES]) }, completion.sample.build) { return false; }
+    #[cfg(not(file_service_journal_startup_verify_refusal))]
+    let build = completion.sample.build;
+    #[cfg(file_service_journal_startup_verify_refusal)]
+    let build = completion.sample.build ^ 1;
+    if !is_generation_two(unsafe { &*(page as *const [u8; BYTES]) }, build) { return false; }
     if receipt.phase.compare_exchange(Phase::VerifyingB as u32, Phase::WritingFinal as u32, Release, Relaxed).is_err() {
         return false;
     }
     {
         let bytes = unsafe { &mut *(page as *mut [u8; BYTES]) };
-        let reads = [receipt.read_seed.load(Relaxed), receipt.write_next.load(Relaxed)];
-        encode(&completion.sample, bytes, 3, reads, expected.capacity.0);
+        let statuses = [receipt.read_final.load(Relaxed), receipt.write_next.load(Relaxed)];
+        encode(&completion.sample, bytes, 3, statuses, expected.capacity.0);
     }
     if volume() != Some(expected) { return false; }
     write_word(ATTACH_STATE, u32::MAX);
@@ -541,14 +561,13 @@ fn encode_ring(bytes: &mut [u8; BYTES]) {
     encode_stack(&mut bytes[STACK_OFFSET as usize..(STACK_OFFSET + STACK_FIELD_BYTES) as usize]);
 }
 
-/// Task 28's stack; creation fills all of it with the task's id byte (`0x7221c8`).
+/// Task 28's stack base, size and fill; creation fills all of it with the task's id byte (`0x7221c8`).
 #[cfg(file_service_journal_startup_probe)]
-const TASK28_STACK: (u32, u32) = (0x00a19200, 3072);
+const TASK28_STACK: (u32, u32, u32) = (0x00a19200, 3072, 0x1c1c1c1c);
 
 #[cfg(file_service_journal_startup_probe)]
 fn encode_stack(bytes: &mut [u8]) {
-    let (base, size) = TASK28_STACK;
-    let fill = read_word(base);
+    let (base, size, fill) = TASK28_STACK;
     let mut untouched = 0;
     while untouched < size && read_word(base + untouched) == fill { untouched += 4; }
     for (word, out) in [base, size, fill, untouched].into_iter().zip(bytes.chunks_exact_mut(4)) {

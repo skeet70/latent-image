@@ -3,7 +3,7 @@ module StartupJournal
   (StartupRecovery (..), StartupSlot (..), StartupGeneration (..), StartupRing (..)
   , startupJournal, startupSlots, startupRecoveryJson, loadJournalSites) where
 
-import Control.Monad (forM, unless)
+import Control.Monad (forM, unless, when)
 import Data.Aeson (FromJSON (..), ToJSON (..), Value, eitherDecodeStrict', object, withObject, (.:), (.=))
 import Data.Aeson.Types (Pair)
 import qualified Data.ByteString as B
@@ -163,6 +163,8 @@ startupJournal sites card = do
   first <- readSlot card a
   second <- readSlot card b
   unless (B.take 16 first /= "XM1JNL01PLAYJ001") (Left "a playback journal")
+  let j001Record bytes = B.take 16 bytes == seedTag && wordAt bytes 16 /= 1
+  when (j001Record first || j001Record second) (Left "a J001 startup journal")
   pure (startupSlots sites first second)
 
 startupRecoveryJson :: StartupRecovery -> Value
@@ -187,7 +189,10 @@ generationJson generation =
   [ "build" .= generationBuild generation
   , "tick" .= generationTick generation
   , "capacity_sectors" .= generationCapacity generation
-  , "read_statuses" .= generationReads generation
+  , "statuses" .= case (generationNumber generation, generationReads generation) of
+      (3, [verify, firstWrite]) -> object ["slot_b_verify_read" .= verify, "transaction_1_write" .= firstWrite]
+      (_, [seedRead, slotBRead]) -> object ["slot_a_read" .= seedRead, "slot_b_read" .= slotBRead]
+      (_, other) -> toJSON other
   , "root_receipt_words" .= generationRoot generation
   , "application_receipt_words" .= generationApplication generation
   , "ring" .= ringJson (generationRing generation)
@@ -204,8 +209,8 @@ ringJson ring = object
                   | (code, entered, returned, residue) <- ringRequests ring]
   , "retained" .= [object ["target" .= hex target, "calls" .= calls, "nonzero" .= nonzero]
                   | (target, calls, nonzero, _) <- ringRetained ring]
-  , "task28_stack" .= let (base, size, baseWord, untouched) = ringStack ring in object
-      ["base" .= hex base, "bytes" .= size, "base_word" .= hex baseWord, "untouched_bytes" .= untouched
+  , "task28_stack" .= let (base, size, fill, untouched) = ringStack ring in object
+      ["base" .= hex base, "bytes" .= size, "fill" .= hex fill, "untouched_bytes" .= untouched
       , "high_water_bytes" .= (size - untouched)]]
 
 data SiteRow = SiteRow Word16 String
