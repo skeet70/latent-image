@@ -242,6 +242,9 @@ pub mod display_progress {
     /// started, and the last attach whose transaction refused before writing and returned the writer to Idle.
     pub const ATTACH_ORDINAL: u32 = BRING_UP + 0x08;
     pub const ATTACH_RELEASED: u32 = BRING_UP + 0x0c;
+    /// Capture's bank-reset waits: started (low half) and expired (high half); timer counts the last one waited.
+    pub const CAPTURE_RESETS: u32 = BRING_UP + 0x10;
+    pub const CAPTURE_RESET_ELAPSED: u32 = BRING_UP + 0x14;
     /// Count, then the last result, of the first-capture commit registration.
     pub const COMMIT_REGISTRATIONS: u32 = BRING_UP + 0x18;
     pub const COMMIT_REGISTRATION_RESULT: u32 = BRING_UP + 0x1c;

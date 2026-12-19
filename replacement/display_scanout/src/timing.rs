@@ -188,13 +188,13 @@ pub fn reset(engine: Engine, hardware: &mut impl Hardware) -> ResetOutcome {
             elapsed = elapsed.saturating_add(if now >= before { now - before } else { now + TIMER_RELOAD - before });
             last = Some(now);
             if elapsed >= RESET_DEADLINE {
-                hardware.observe_wait(WaitEvent::Expired);
+                hardware.observe_wait(WaitEvent::Expired(elapsed));
                 hardware.write(register, saved | 0x10000);
                 return ResetOutcome::Expired;
             }
         }
     }
-    hardware.observe_wait(WaitEvent::Ready);
+    hardware.observe_wait(WaitEvent::Ready(elapsed));
     hardware.write(register, saved | 0x10000);
     ResetOutcome::Ready
 }

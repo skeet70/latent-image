@@ -70,8 +70,22 @@ pub(crate) fn leave(_entry: Entry) {
     { live::add(live::row(_entry) + 4); }
 }
 
-/// Capture is stock in S2, so the owned reset wait records nothing.
-pub(crate) fn wait(_engine: crate::Engine, _event: WaitEvent) {}
+/// Counts capture's reset waits and expiries and keeps the last wait's elapsed timer counts.
+pub(crate) fn wait(_event: WaitEvent) {
+    #[cfg(xm1_display_progress)]
+    {
+        use live::layout::*;
+        match _event {
+            WaitEvent::Started => live::put(CAPTURE_RESETS, live::get(CAPTURE_RESETS).wrapping_add(1)),
+            WaitEvent::Read(_) => {}
+            WaitEvent::Ready(elapsed) => live::put(CAPTURE_RESET_ELAPSED, elapsed),
+            WaitEvent::Expired(elapsed) => {
+                live::put(CAPTURE_RESETS, live::get(CAPTURE_RESETS).wrapping_add(0x1_0000));
+                live::put(CAPTURE_RESET_ELAPSED, elapsed);
+            }
+        }
+    }
+}
 
 pub(crate) fn commit_registered(_result: i32) {
     #[cfg(xm1_display_progress)]

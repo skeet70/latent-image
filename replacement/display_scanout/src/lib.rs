@@ -56,7 +56,8 @@ pub trait Hardware {
     fn observe_wait(&mut self, _event: WaitEvent) {}
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WaitEvent { Started, Read(u32), Ready, Expired }
+/// The reset wait's events; `Ready` and `Expired` carry the timer counts it waited.
+pub enum WaitEvent { Started, Read(u32), Ready(u32), Expired(u32) }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error { Uninitialized, InvalidArgument, Capacity }
 impl Error { pub const fn stock(self) -> i32 { match self { Self::Uninitialized => -10, Self::InvalidArgument => -30, Self::Capacity => -20 } } }

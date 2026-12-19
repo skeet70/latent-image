@@ -37,9 +37,15 @@ fn stall_names_the_first_missing_input_in_test_order() {
 }
 
 #[test]
+fn a_reset_expiry_adds_two_pulses_to_the_journal_group() {
+    assert_eq!(Journal::new(false, false) as u32 + 2, Journal::new(false, true) as u32);
+    assert_eq!(Journal::new(true, false) as u32 + 2, Journal::new(true, true) as u32);
+}
+
+#[test]
 fn each_code_blinks_its_two_groups_once_per_cycle() {
     for stall in [Stall::Channel5, Stall::OutputMode, Stall::Preset, Stall::Configuration, Stall::Panel, Stall::Task1, Stall::Other] {
-        for journal in [Journal::NoGeneration, Journal::Generation2] {
+        for journal in [Journal::NoGeneration, Journal::Generation2, Journal::NoGenerationResetExpired, Journal::Generation2ResetExpired] {
             assert_eq!(groups(stall, journal), (stall as u32, journal as u32), "{stall:?} {journal:?}");
             assert_eq!(dark(stall, journal, 0), dark(stall, journal, CYCLE));
         }
