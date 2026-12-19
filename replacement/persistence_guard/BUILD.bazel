@@ -1,5 +1,5 @@
 load("//replacement/toolchain:c1.bzl", "C1_CFG", "C1_TRACE")
-load("//replacement/toolchain:rust.bzl", "xm1_rust_host_test", "xm1_rust_rlib")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_host_test", "xm1_rust_rlib", "xm1_rust_staticlib")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -24,6 +24,34 @@ _VARIANTS = {
     )
     for name, cfgs in _VARIANTS.items()
 ]
+
+# The FIFO-control mask alone for S2: the same guard source with the base trace crate, whose
+# `XM1_TRACE` the link places over playback's instance at 0xad9000.
+xm1_rust_rlib(
+    name = "arm-s2",
+    src = "src/lib.rs",
+    crate_name = "xm1_persistence_guard",
+    data = ["src/target.rs"],
+    out = "arm-s2/libxm1_persistence_guard.rlib",
+    rlib_deps = {"xm1_trace": "//replacement/trace:arm"},
+    rlib_search_deps = ["//replacement/trace/wire:arm"],
+)
+
+xm1_rust_staticlib(
+    name = "guard-s2-rust",
+    src = "s2/bank.rs",
+    rlib_deps = {"xm1_persistence_guard": ":arm-s2", "xm1_trace": "//replacement/trace:arm"},
+    rlib_search_deps = ["//replacement/trace/wire:arm"],
+    rustc_flags = ["-C", "jump-tables=no", "-C", "lto=fat"],
+)
+
+xm1_rust_elf(
+    name = "guard-s2",
+    rust_staticlib = ":guard-s2-rust",
+    link_script = "s2/guard-s2.ld",
+    link_includes = ["//replacement/fixed_image:fixed-memory.ld"],
+    extra_ldflags = ["-Wl,--gc-sections,--emit-relocs,--defsym=__guard_link_base=0xaef000"],
+)
 
 xm1_rust_host_test(
     name = "host-tests",
