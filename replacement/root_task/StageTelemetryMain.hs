@@ -762,7 +762,11 @@ renderParents =
   , "e99e3e262a2394e1d48ccdd9119d72fb9513cb9b1b2cff06cd1dbf14deab1251"
   , "37d1760d73ad1bc04438edafa866fa1cba1876c8f4ea042bc8cf59ea274346ba"
   , "7a3216f3d30d718c36caaa1980ad91dcedc69cf6de6d864fb7f44c95ec615aeb"
-  , "72c5ef7e210f34099f23199bd2650f3862e97cc46fb45801a302f17d379b938c" ]
+  , "72c5ef7e210f34099f23199bd2650f3862e97cc46fb45801a302f17d379b938c"
+  , "8accd1fdbebe7f4aba2d22fc72f335fcb0b6c9a920fa73d71ae22e28fdc73f95"
+  , "492197763d5aa4cad68902f491de9d949cedb4e1d642a5fdd2797c876471cac8"
+  , "579ff53e18e17cae78eeb9638d23a30fb449ca40cfd1a9d8dbf967d2719517ab"
+  , "bb9717765090ccf684a7eb6734534ebcea7c26d6a0ac6fb80e2b0851a839d2d7" ]
 
 writeColdStage :: B.ByteString -> B.ByteString -> [(FilePath, Value)] -> IO ()
 writeColdStage sys boot reports = do
