@@ -141,6 +141,25 @@ macro_rules! fifo_prelude { () => { concat!(
 macro_rules! fifo_prelude { () => { "9: b 9b\n" } }
 #[cfg(not(any(guard_late_panel, guard_spin_control)))]
 macro_rules! fifo_prelude { () => { "" } }
+// The clean path: the replayed `orr`, then the continuation. With `guard_s2_progress` it first counts itself in the
+// `FIFO_GUARD` progress row (entered and returned, the first and last kernel tick) using only the dead r1 and r12;
+// concurrent entries may lose a count.
+#[cfg(guard_s2_progress)]
+macro_rules! fifo_clean { () => { concat!(
+    "bne 5f\n orr r3, r3, r1\n",
+    "movw r12, #{fifo_low}\n movt r12, #{fifo_high}\n",
+    "ldr r1, [r12]\n add r1, r1, #1\n str r1, [r12]\n str r1, [r12, #4]\n cmp r1, #1\n",
+    "movw r1, #0x0800\n movt r1, #0x400c\n ldr r1, [r1]\n streq r1, [r12, #8]\n str r1, [r12, #12]\n",
+    "ldr pc, 3f\n5:\n") } }
+#[cfg(not(guard_s2_progress))]
+macro_rules! fifo_clean { () => { "orreq r3, r3, r1\n ldreq pc, 3f\n@ {fifo_low} {fifo_high}\n" } }
+#[cfg(guard_s2_progress)]
+const FIFO_ROW: u32 = {
+    use xm1_trace_wire::display_progress::*;
+    ALIAS | (BASE + ENTRY_ROW_BYTES * FIFO_GUARD)
+};
+#[cfg(not(guard_s2_progress))]
+const FIFO_ROW: u32 = 0;
 
 #[cfg(all(not(guard_issuers_only), not(guard_fifo_forced)))]
 const _: () = assert!(symbol_is(19, "xm1_c1_guard_fifo_control"));
@@ -154,8 +173,7 @@ core::arch::global_asm!(
     "xm1_c1_guard_fifo_control:",
     fifo_prelude!(),
     "lsrs r12, r1, #16",
-    "orreq r3, r3, r1",
-    "ldreq pc, 3f",
+    fifo_clean!(),
     "push {{r4, r5}}",
     "mrs r4, cpsr",
     "cpsid if",
@@ -185,6 +203,8 @@ core::arch::global_asm!(
     "3: .word 0x0064c5e4",
     ".size xm1_c1_guard_fifo_control, . - xm1_c1_guard_fifo_control",
     stack = const GUARD_STACK_BYTES,
+    fifo_low = const FIFO_ROW & 0xffff,
+    fifo_high = const FIFO_ROW >> 16,
 );
 
 trampolines!(

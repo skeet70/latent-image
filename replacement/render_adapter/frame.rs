@@ -303,6 +303,39 @@ fn count_fallback(reason: FallbackReason) {
 /// option and hand-off services are called from this frame.
 #[no_mangle]
 pub unsafe extern "C" fn rb_render_frame_commit() -> i32 {
+    frame_step_progress(Step::Entered);
+    let result = unsafe { commit() };
+    if result != 0 { frame_step_progress(Step::Returned); }
+    result
+}
+
+#[derive(Clone, Copy)]
+enum Step { Entered, Returned }
+
+/// With `rb_s2_progress`, the `FRAME_STEP` progress row: entries counted at the commit, returns at the step's last
+/// owned code (the commit's nonzero result, or the completion after the wait), the first and last entry tick.
+#[inline(always)]
+fn frame_step_progress(_step: Step) {
+    #[cfg(rb_s2_progress)]
+    unsafe {
+        use core::ptr::{read_volatile, write_volatile};
+        use xm1_trace_wire::display_progress::*;
+        let row = ALIAS | (BASE + ENTRY_ROW_BYTES * FRAME_STEP);
+        let cell = |offset: u32| (row + offset) as *mut u32;
+        match _step {
+            Step::Entered => {
+                let entered = read_volatile(cell(0)).wrapping_add(1);
+                write_volatile(cell(0), entered);
+                let now = read_volatile(0x400c_0800 as *const u32);
+                if entered == 1 { write_volatile(cell(8), now); }
+                write_volatile(cell(12), now);
+            }
+            Step::Returned => write_volatile(cell(4), read_volatile(cell(4)).wrapping_add(1)),
+        }
+    }
+}
+
+unsafe fn commit() -> i32 {
     // C1: the first frame the owned frame step submits.
     #[cfg(xm1_c1)]
     {
@@ -435,6 +468,7 @@ pub unsafe extern "C" fn rb_render_frame_complete(waited: i32) {
     set_word(STATUS, 0);
     publish_record(state);
     unsafe { rb_render_call_6d9494(); }
+    frame_step_progress(Step::Returned);
 }
 
 /// Queued at `R+0x130` in place of `0x6d80f0`; the engine-1 commit drain calls it. Registration and the latch update

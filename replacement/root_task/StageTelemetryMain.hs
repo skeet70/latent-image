@@ -620,12 +620,15 @@ composeColdFileService cut prepared playReceipt parent image4 elf = do
        | layout <- maybe [] pure prepared])))
 
 -- | The parents the S2 display stage accepts: S1, S1's cold media restaged with the BOOTJ003 file
--- service, and the same with its generation-2-only control.
+-- service, the same with its generation-2-only control, the S4 file service whose journal restores the attach
+-- state, and the whole-root parent of S1's cold media (stock file service; attach-arm control only).
 displayParents :: [String]
 displayParents =
   [ "d971113252041db117ff2bf1a680f2ee95eeccca4eb9020ca5491427e04e05cb"
   , "c3bbe8e85b6bcd82e8f9f77ce501a55dfcaba915ac98cb504e47e1ece7654ddf"
-  , "3339178d32f2e6b669a5dc2e3f36e4450661a4b10ec16021747d98074497ba18" ]
+  , "3339178d32f2e6b669a5dc2e3f36e4450661a4b10ec16021747d98074497ba18"
+  , "4842519d9400b39473cb59a80b08f66b60f5a17dd09fcb3a314f049b6379d69f"
+  , "e8541c52a64f1f14c888196abe515bce8f7196295ee8b1cfe52b7e97c8d37d1d" ]
 
 -- | The display progress words (`xm1_trace_wire::display_progress`), above the S2 display body.
 displayProgress :: (Word32, Word32)
@@ -751,14 +754,14 @@ stageAppend reportName parents limitBody compose bootPath sysPath bodyPath symbo
 -- | The S2 display images the guard stage accepts: owned and stock-role twin on the BOOTJ003 parent.
 guardParents :: [String]
 guardParents =
-  [ "1d3645d8931265089d6aaf0863040596984d1e6871ed69fe93d367c1b92406c6"
-  , "6ef1130ce829793213115e12926a4e62852d616afd9f9427ae79c4e299f385a6" ]
+  [ "630dd336f9a85ccd6ebb166220e7ac02c40636263ce335d4e1513de8fb776042"
+  , "0d968ce8c07c2fd3b0467d213ae9f2f01ac295c8e0c01415c5e68ef6f40bfe15" ]
 
 -- | The S2b images the render stage accepts: owned and full stock twin.
 renderParents :: [String]
 renderParents =
-  [ "e2995f0688872a6ac83f3064a7009fad25b9b51322435141c68b91bbbd2e4345"
-  , "bd147778506011e5ca874b35d7ae1bdaa091267214f69d4497a30268c9935672" ]
+  [ "7e11de3ebfad8e250c655ad8f72e239d62d499192da2a8529f0369b61d39f396"
+  , "d4a20ddc69e90f63164c56c4fa85c260eecf4fcc8bbaf11aea1353a85243318d" ]
 
 writeColdStage :: B.ByteString -> B.ByteString -> [(FilePath, Value)] -> IO ()
 writeColdStage sys boot reports = do
