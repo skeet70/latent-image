@@ -259,7 +259,7 @@ unsafe fn lamp_step() {
     } else { lamp::Journal::NoGeneration };
     if code == 0 { write_volatile(cell(LAMP_START_TICK), tick); }
     write_volatile(cell(LAMP_CODE), lamp::code_word(stall, journal));
-    let asserted = !lamp::dark(stall, journal, tick.wrapping_sub(read_volatile(cell(LAMP_START_TICK))));
+    let asserted = stores == 0 || !lamp::dark(stall, journal, tick.wrapping_sub(read_volatile(cell(LAMP_START_TICK))));
     if stores == 0 || asserted != (stores & 1 != 0) {
         write_volatile(LAMP, if asserted { ASSERTED } else { RELEASED });
         write_volatile(cell(LAMP_STORES), stores + 1);
