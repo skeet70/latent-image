@@ -747,8 +747,8 @@ stageAppend reportName parents limitBody compose bootPath sysPath bodyPath symbo
 -- | The S2 display images the guard stage accepts: owned and stock-role twin on the BOOTJ003 parent.
 guardParents :: [String]
 guardParents =
-  [ "5eb80bfef5713e0a86d29db07e150b1b6e7846ff6b06689bddca5ff1744f64a0"
-  , "94c580007686724390fe03db75d5fd115518cfe0099b5920e2a8fca56621bbed" ]
+  [ "3d1b2dc3f415e48fccf2a8f3b3eaa14cf1c9b2199c58b47a46ef6a24fef417f6"
+  , "99c8b83f11af2ac7c09be543011043decfe8895e0ce800023fdaaf0b01704547" ]
 
 -- | The S2b images the render stage accepts: owned and full stock twin.
 renderParents :: [String]
