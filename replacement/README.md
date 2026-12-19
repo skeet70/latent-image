@@ -1335,6 +1335,14 @@ Scope: Body B, Card A of 15126528 sectors carrying the disposable prefix 54b3040
 
 <!-- /evidence-record E-BODY-B-RESIDENT-TRANSACTIONS-150 -->
 
+<!-- evidence-record E-BODY-B-STARTUP-WORKERS-J002-150 -->
+
+E-BODY-B-STARTUP-WORKERS-J002-150: On body B, the cold ROM SD boot of FFBOOT e84af785c4681afaf108864be623ad44be0c4c3c75754014be850e1e3e87ad1e with all four startup media workers owned returned status complete at tick 180 for build 2882839372 with 15126528 capacity sectors: slot A holds generation 3 at tick 180 over slot B's generation 2 at tick 172, the transaction 1 write and slot B verify statuses are 0 and 0, and nothing changed outside slot A's 8 sectors at LBA 78912 and slot B's 8 sectors at LBA 78920. The ring stored 54 records with 0 dropped and 0 foreign; its 4 request summary rows are 0x2c00 2 entered and 2 returned with last residue 0x0, 0x2c02 1/1 residue 0x0, 0x2c06 2/2 residue 0x6, and 0x2c26 1/1 residue 0x0. Slot B's generation 2 holds 21 records, Task28's high-water is 1456 bytes, and the ring clock runs at 2996400 Hz. The first retained fresh attach at 0x0071f7dc spans elapsed clocks 320248 to 5169745 on the body and 45354 to 490127 in the model, elapsed time on Task28 with waits and preemption included. The body's catalog rebuild request 0x2c02 entered at 5272518 after the second attach 0x2c00 at 5170588; the model's catalog request 0x2c02 entered at 490239 before its second attach 0x2c00 at 1032740. Cardless restoration returned body-b-stock-restoration-byte-match over 20 RAM windows against manifest 570a2b02fae0d2f1b7a4a4f8b64c6c63221c21ffb7c144b91063cff7a17f6716.
+
+Scope: Body B, Card A disposable prefix 95a30c701212c0f0affbd4c6e6abd63963a3b29e525c675d286864d8897dae77 of 15126528 sectors and a full-prefix post-boot readback, one cold boot, USB detached, no key or PLAY input. The frozen bundle passed with preparer a82355d449c729a2527052009fa6f4dc83545787c7ad74b6421579acc7b95795, seed f99ccccc38abab0825944af3e3c1b50a3cccc434a4cf183bdc32b78b1e526c2c and build 2882839372, and its prepared prefix carried the seed; the seed check showed slot A seed at generation 1 and slot B empty. The stock precheck receipt is 2ad2b0f138fc3e4681b8c84b29d6f4a8c0510343bb66cb99d80d7ce75193ebc3. The model run reports slot A generation 3 at tick 35 over slot B generation 2 at tick 34, 27 records in slot B and 1456 bytes of Task28 high-water. Cardless restoration returned body-b-stock-restoration-byte-match over 20 RAM windows.
+
+<!-- /evidence-record E-BODY-B-STARTUP-WORKERS-J002-150 -->
+
 <!-- evidence-record E-XM1-NATIVE-SD-JOURNAL-READ-PROBE-150 -->
 
 E-XM1-NATIVE-SD-JOURNAL-READ-PROBE-150: A cold Rust image reads both reserved SD journal slots through the ordinary queued page service. Two successful handbacks match the complete seeded blocks. The independent SD observer records the actual two physical reads, with no SD or NAND change and no vendor read.
