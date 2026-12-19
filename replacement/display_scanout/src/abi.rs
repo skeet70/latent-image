@@ -109,7 +109,6 @@ impl commit::Registration for Registration {
         let output=(stock::runtime_base(engine)+0x14) as *mut u32;
         let result=match engine{
             Engine::Zero=>{let request=scheduler::RegistrationRequest{callback:scheduler::CallbackId::new(registered(xm1_scanout_commit_zero as *const (),0x6cb0c4)),retention:scheduler::Retention::PersistentActive,order:scheduler::Order(1),phase:scheduler::Phase::Zero};let mut handle=scheduler::Handle(0);let mut observer=RegistrationOutput{packet:core::ptr::null_mut(),output};scheduler::Scheduler::new(StockScheduler).register_source_observed(request,&mut handle,selected_handler,&mut Device::plain(),&mut observer).map_or_else(|error|error.stock_code(),|()|0)}
-            Engine::One if cfg!(feature="defect_withhold_line56")=>0,
             Engine::One=>scanout_irq_configure(14,registered(xm1_scanout_commit_one as *const (),0x6cb0d8),output),
         };
         progress::commit_registered(result);
@@ -219,6 +218,8 @@ pub unsafe extern "C" fn xm1_scanout_commit_zero()->i32{let _progress=progress::
 #[cfg_attr(not(feature = "library"), no_mangle)]
 pub unsafe extern "C" fn xm1_scanout_commit_one()->i32{
     let _progress=progress::Scope::enter(progress::Entry::CommitOne);
+    // The withhold-line56 control: every line-56 commit returns before applying or draining, for the whole boot.
+    if cfg!(feature="defect_withhold_line56") { return 0; }
     let result=commit_engine(1);
     #[cfg(xm1_display_lamp)]
     lamp_step();
