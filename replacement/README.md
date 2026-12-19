@@ -1319,6 +1319,14 @@ Scope: Body B, Card A disposable prefix 40bcca41f4039095c5743d4906e967311d902d06
 
 <!-- /evidence-record E-BODY-B-OWNED-PLAY-WORKERS-150 -->
 
+<!-- evidence-record E-BODY-B-STARTUP-JOURNAL-150 -->
+
+E-BODY-B-STARTUP-JOURNAL-150: On body B, the cold ROM SD boot of FFBOOT b37835b37dd3860c8b7a87a4a7625d709e9e73c40d288ef701581e669962a272 from Card A carrying the frozen journal prefix b8033125054b96ec13174423026a5cb57c7064c712e7e5af7feb5207ef47ecf0 with USB detached left a complete generation-2 startup journal record of build 2817171308 in slot B at LBA 78920 for 8 sectors. The record reports tick 172, root receipt phase word 11, entered tick 2, last phase tick 8, 97 resource returns, registration token 30001 and callback tick 11, application initializer stage 16 entering at tick 42, and 15126528 capacity sectors. The only changed sector outside slot B was the root directory at 31568, where 6 bytes in the last-access-date fields of 3 root files changed from 0x0021 to 0x5D92 (FAT date 2026-12-18); the boot sector, both FATs and DCIM were unchanged. Cardless restoration matched the accepted pre-baseline over 20 RAM windows against manifest 570a2b02fae0d2f1b7a4a4f8b64c6c63221c21ffb7c144b91063cff7a17f6716. The model run's record reports tick 34, root callback tick 3 and application init tick 29. The directory change is attributed to the host's udisks automount of the reinserted card [INFERENCE], not to the owned writer or the camera; on Body B the camera wrote only slot B, and the owned writer writes slot B by raw LBA.
+
+Scope: Body B, Card A disposable prefix b8033125054b96ec13174423026a5cb57c7064c712e7e5af7feb5207ef47ecf0 of 15126528 sectors and a 43937792-byte post-boot readback, one cold boot, USB detached, no key or PLAY input. The frozen bundle passed with preparer d01b0aa0ae9489b76a5d525d535beda31764f8f2295a1f0fdd6ae55fd58d52e1 and seed f99ccccc38abab0825944af3e3c1b50a3cccc434a4cf183bdc32b78b1e526c2c; the seed readback showed status seed at generation 1. The stock precheck receipt is 351901d894a7e4ae108bc4a6f2ef5aa61073c4eaf8ecfa2a738ac160a54087c9. The owned writer's modeled counterpart made 1 accepted SD write of 4096 bytes at LBA 78920 for 8 sectors, with complete recovery. Cardless restoration returned body-b-stock-restoration-byte-match over 20 RAM windows; 1 changed sector lies outside slot B.
+
+<!-- /evidence-record E-BODY-B-STARTUP-JOURNAL-150 -->
+
 <!-- evidence-record E-XM1-NATIVE-SD-JOURNAL-READ-PROBE-150 -->
 
 E-XM1-NATIVE-SD-JOURNAL-READ-PROBE-150: A cold Rust image reads both reserved SD journal slots through the ordinary queued page service. Two successful handbacks match the complete seeded blocks. The independent SD observer records the actual two physical reads, with no SD or NAND change and no vendor read.
