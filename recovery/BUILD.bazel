@@ -244,6 +244,7 @@ haskell_binary(
         "//host:aeson",
         "//host:base",
         "//host:bytestring",
+        "//host:containers",
         "//host:directory",
         "//host:filepath",
         "//host:host-support",
@@ -271,6 +272,21 @@ haskell_test(
         "//host:host-support",
         "//host:unix",
         "//host/firmware:boot-card",
+    ],
+)
+
+haskell_test(
+    name = "startup-journal-tests",
+    size = "small",
+    srcs = ["StartupJournalTests.hs"],
+    main_file = "StartupJournalTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":sd-telemetry-journal",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//replacement/fixed_image:contract",
     ],
 )
 

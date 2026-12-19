@@ -1,14 +1,13 @@
 {-# LANGUAGE OverloadedStrings #-}
 module StartupJournal
   (StartupRecovery (..), StartupSlot (..), StartupGeneration (..), StartupRing (..)
-  , startupJournal, startupRecoveryJson, loadJournalSites) where
+  , startupJournal, startupSlots, startupRecoveryJson, loadJournalSites) where
 
-import Control.Monad (unless)
+import Control.Monad (forM, unless)
 import Data.Aeson (FromJSON (..), ToJSON (..), Value, eitherDecodeStrict', object, withObject, (.:), (.=))
 import Data.Aeson.Types (Pair)
 import qualified Data.ByteString as B
 import qualified Data.Map.Strict as M
-import Data.Maybe (isJust)
 import Data.Word (Word16, Word32)
 import Numeric (showHex)
 import qualified Replacement.Trace.Decode as D
@@ -49,7 +48,7 @@ data StartupGeneration = StartupGeneration
 data StartupSlot = SlotSeed | SlotEmpty | SlotGeneration StartupGeneration | SlotInvalid String
 
 data StartupRecovery = StartupRecovery
-  { recoveryStatus :: String, recoveryGeneration :: Word32
+  { recoveryStatus :: String, recoveryReason :: String, recoveryGeneration :: Word32
   , recoverySlotA, recoverySlotB :: StartupSlot
   , recoverySample :: Maybe StartupGeneration
   }
@@ -77,14 +76,14 @@ decodeSlot sites bytes
       Right generation -> SlotGeneration generation
       Left reason -> SlotInvalid reason
   | emptyPattern bytes = SlotEmpty
-  | otherwise = SlotInvalid "the slot's tag is neither the seed nor BOOTJ002"
+  | otherwise = SlotInvalid ("the tag " ++ show (B.take 16 bytes) ++ " is neither the seed nor BOOTJ002")
 
 decodeGeneration :: M.Map Word16 String -> B.ByteString -> Either String StartupGeneration
 decodeGeneration sites bytes = do
   let generation = wordAt bytes 16
       build = wordAt bytes 20
   unless (validCrc bytes) (Left "the generation's CRC differs")
-  unless (generation == 2 || generation == 3) (Left "the generation is neither 2 nor 3")
+  unless (generation == 2 || generation == 3) (Left ("generation " ++ show generation ++ " is neither 2 nor 3"))
   ring <- decodeRing sites bytes
   let readStatuses = [wordAt bytes 28, wordAt bytes 32]
       root = map (wordAt bytes) [40, 44 .. 100]
@@ -104,14 +103,15 @@ decodeRing sites bytes = do
   let summary = recordsOffset + fromIntegral capacity * recordBytes
       summaryEnd = summary + 8 + 24 * 16 + 64 * 12
   unless (summaryEnd <= crcAt) (Left "the ring summary leaves the slot")
+  records <- forM [0 .. fromIntegral stored - 1 :: Int] $ \index -> do
+    let record = parseRecord (B.take recordBytes (B.drop (recordsOffset + index * recordBytes) bytes))
+    case kindFromByte (recordKindByte record) of
+      Nothing -> Left ("record " ++ show index ++ " has unknown kind " ++ show (recordKindByte record))
+      Just _ -> pure (index, record)
   let requestCount = fromIntegral (wordAt bytes summary)
       retainedCount = fromIntegral (wordAt bytes (summary + 4))
   unless (requestCount <= 24 && retainedCount <= 64) (Left "the ring summary counts leave their table")
   let resolution = D.emptyResolution { D.resolutionSites = sites }
-      records = [(index, record)
-                | index <- [0 .. fromIntegral stored - 1 :: Int]
-                , let record = parseRecord (B.take recordBytes (B.drop (recordsOffset + index * recordBytes) bytes))
-                , isJust (kindFromByte (recordKindByte record))]
       events = [toJSON (D.typedEvent resolution 0 "journal" (fromIntegral index) True record) | (index, record) <- records]
       requestAt = summary + 8
       retainedAt = requestAt + requestCount * 16
@@ -123,39 +123,49 @@ decodeRing sites bytes = do
   pure (StartupRing recordSize capacity stored dropped foreignCount (wordAt bytes (sampleEnd + 20))
     (wordAt bytes (sampleEnd + 24)) (wordAt bytes (sampleEnd + 28)) events requests retained)
 
+slotText :: String -> StartupSlot -> String
+slotText label slot = label ++ " " ++ case slot of
+  SlotSeed -> "is the seed"
+  SlotEmpty -> "is the empty pattern"
+  SlotGeneration generation -> "holds generation " ++ show (generationNumber generation)
+  SlotInvalid reason -> "is invalid: " ++ reason
+
+startupSlots :: M.Map Word16 String -> B.ByteString -> B.ByteString -> StartupRecovery
+startupSlots sites first second = result
+  where
+    slotA = decodeSlot sites first
+    slotB = decodeSlot sites second
+    result = case (slotA, slotB) of
+      (SlotSeed, SlotEmpty) -> known "seed" 1 Nothing
+      (SlotSeed, SlotGeneration generation) | generationNumber generation == 2 -> known "attach-checkpoint" 2 (Just generation)
+      (SlotGeneration generationA, SlotGeneration generationB) -> case (generationNumber generationA, generationNumber generationB) of
+        (3, 2)
+          | generationBuild generationA /= generationBuild generationB ->
+              inconsistent "the slots' builds differ"
+          | generationTick generationA < generationTick generationB ->
+              inconsistent "generation 3's tick precedes generation 2's"
+          | otherwise -> known "complete" 3 (Just generationA)
+        _ -> inconsistent ("unexpected generations A=" ++ show (generationNumber generationA)
+          ++ " B=" ++ show (generationNumber generationB))
+      (SlotInvalid _, SlotGeneration generation) | generationNumber generation == 2 -> known "torn-final" 2 (Just generation)
+      (SlotSeed, SlotInvalid _) -> known "newer-invalid" 1 Nothing
+      _ -> inconsistent (slotText "A" slotA ++ "; " ++ slotText "B" slotB)
+    known status generation sample = StartupRecovery status "" generation slotA slotB sample
+    inconsistent reason = StartupRecovery "inconsistent" reason 0 slotA slotB Nothing
+
 startupJournal :: M.Map Word16 String -> B.ByteString -> Either String StartupRecovery
 startupJournal sites card = do
   (a, b) <- readJournalSlots card
   first <- readSlot card a
   second <- readSlot card b
   unless (B.take 16 first /= "XM1JNL01PLAYJ001") (Left "a playback journal")
-  let slotA = decodeSlot sites first
-      slotB = decodeSlot sites second
-      candidates = [value | SlotGeneration value <- [slotA, slotB]]
-      newest = case candidates of
-        [] -> Nothing
-        firstCandidate : rest -> Just (foldl' newer firstCandidate rest)
-      newer left right = if generationNumber right > generationNumber left then right else left
-      status = case newest of
-        Just value -> case (slotA, slotB) of
-          (SlotSeed, SlotGeneration _) -> "attach-checkpoint"
-          (SlotGeneration _, SlotInvalid _) -> "complete"
-          (SlotInvalid _, SlotGeneration _) -> "torn-final"
-          _ | generationNumber value == 3 -> "complete"
-            | otherwise -> "attach-checkpoint"
-        Nothing -> case (slotA, slotB) of
-          (SlotSeed, SlotEmpty) -> "seed"
-          (SlotEmpty, SlotEmpty) -> "seed"
-          (SlotSeed, SlotInvalid _) -> "newer-invalid"
-          (SlotEmpty, SlotInvalid _) -> "newer-invalid"
-          _ -> "newer-invalid"
-      number = maybe 1 generationNumber newest
-  pure (StartupRecovery status number slotA slotB newest)
+  pure (startupSlots sites first second)
 
 startupRecoveryJson :: StartupRecovery -> Value
 startupRecoveryJson recovery = object
-  (["generation" .= recoveryGeneration recovery, "status" .= recoveryStatus recovery
-   , "slot_a" .= slotJson (recoverySlotA recovery), "slot_b" .= slotJson (recoverySlotB recovery)]
+  (["generation" .= recoveryGeneration recovery, "status" .= recoveryStatus recovery]
+   ++ ["reason" .= recoveryReason recovery | not (null (recoveryReason recovery))]
+   ++ ["slot_a" .= slotJson (recoverySlotA recovery), "slot_b" .= slotJson (recoverySlotB recovery)]
    ++ maybe [] generationJson (recoverySample recovery))
 
 slotJson :: StartupSlot -> Value
