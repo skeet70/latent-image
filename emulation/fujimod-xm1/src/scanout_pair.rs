@@ -292,6 +292,10 @@ struct Observer {
     extra: Vec<ExtraRow>,
     guard: Guard,
     armed: BTreeSet<u32>,
+    /// Set by `XM1_SCANOUT_STALL_READOUT`: omitted bus rows and overflowed guard batches are counted in
+    /// `bus_omitted` instead of ending the route, guard rows are not admitted, and the receipt is never complete.
+    stall_readout: bool,
+    bus_omitted: u64,
 }
 
 impl Observer {
@@ -300,7 +304,7 @@ impl Observer {
     }
 
     fn bus(&mut self, batch: TransactionBatch) -> Result<(), String> {
-        require(batch.omitted == 0, "display bus watch overflowed")?;
+        if self.stall_readout { self.bus_omitted += batch.omitted as u64; } else { require(batch.omitted == 0, "display bus watch overflowed")?; }
         for transaction in batch.transactions {
             let row = Bus { address: u32::try_from(transaction.address).map_err(|error| error.to_string())?, write: transaction.operation == "write",
                 value: u32::try_from(transaction.value).map_err(|error| error.to_string())? };
@@ -465,6 +469,7 @@ struct Receipt {
     guard_carrier_fetches: u64, guard_body_fetches: u64, guard_installation_writes: u64, guard_carriers_match: bool,
     calls: usize, compared_calls: usize, open_calls: usize, entry_counts: BTreeMap<String, u64>,
     calls_sha256: String, unattributed_writes: usize, unattributed_sha256: String,
+    #[serde(default)] bus_omitted: u64,
 }
 
 struct Run<'a> {
@@ -488,7 +493,11 @@ impl Run<'_> {
         let bytes = serde_json::to_vec(&active.records.borrow().state()).map_err(|error| error.to_string())?;
         board.memory_watch_end(&mut active)?;
         let records: AccessBatch = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-        self.observer.guard.batch(&records, self.inputs.role, &self.inputs.entries, self.inputs.body)?;
+        if self.observer.stall_readout {
+            self.observer.bus_omitted += u64::from(records.records.len() >= WATCH_LIMIT || !records.enabled);
+        } else {
+            self.observer.guard.batch(&records, self.inputs.role, &self.inputs.entries, self.inputs.body)?;
+        }
         self.observer.accesses(&records)?;
         if restart { self.begin()?; }
         Ok(())
@@ -669,7 +678,8 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     machine.traces.bound_full_registers(std::num::NonZeroUsize::new(HIT_LIMIT).ok_or("invalid hit limit")?);
     machine.traces.arm(&machine.session, armed.iter().map(|address| (*address, LABEL.into())).collect())?;
     machine.traces.stop_labels = [LABEL.into()].into_iter().collect();
-    let observer = Observer { body: inputs.body, calls: Vec::new(), open: [Vec::new(), Vec::new()], unattributed: Vec::new(), extra: Vec::new(), guard: Guard::default(), armed };
+    let observer = Observer { body: inputs.body, calls: Vec::new(), open: [Vec::new(), Vec::new()], unattributed: Vec::new(), extra: Vec::new(), guard: Guard::default(), armed,
+        stall_readout: std::env::var_os("XM1_SCANOUT_STALL_READOUT").is_some(), bus_omitted: 0 };
     let mut run = Run { inputs, machine, observer, watch: None, maps, points: Vec::new(), checkpoints: Vec::new() };
     run.begin()?;
     let result = match inputs.route { Route::NoCardMenu => run.route(), Route::SdPlay | Route::SdMenu => run.sd_route(vector_tick) };
@@ -703,7 +713,7 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
         .or_else(|| (!carriers_match).then(|| "retired body bytes differ from the role's image 4".into()))
         .or_else(|| (!executed).then(|| "the role did not execute the code its image publishes".into()));
     let receipt = Receipt {
-        schema: RECEIPT_SCHEMA, role: inputs.role, route: inputs.route, complete: error.is_none() && machine.failure.is_none(),
+        schema: RECEIPT_SCHEMA, role: inputs.role, route: inputs.route, complete: error.is_none() && machine.failure.is_none() && !observer.stall_readout,
         error, machine_failure: machine.failure.clone(), contract_sha256: inputs.contract_sha256.clone(), update_sha256: inputs.update_sha256.clone(),
         run_sha256: inputs.run_sha256.clone(), rom_sha256: inputs.rom_sha256.clone(),
         observer_sha256: sha256(&read(&std::env::current_exe().map_err(|error| error.to_string())?)?),
@@ -712,6 +722,7 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
         guard_installation_writes: guard.installation_writes, guard_carriers_match: carriers_match,
         calls: observer.calls.len(), compared_calls: observer.calls.iter().filter(|call| call.compared()).count(), open_calls,
         entry_counts, calls_sha256: sha256(&calls_bytes), unattributed_writes: observer.unattributed.len(), unattributed_sha256: sha256(&unattributed_bytes),
+        bus_omitted: observer.bus_omitted,
     };
     write(&output.join("receipt.json"), &serde_json::to_vec_pretty(&receipt).map_err(|error| error.to_string())?)?;
     require(receipt.complete, "scanout role refused; receipt retained")
