@@ -153,7 +153,20 @@ pub mod journal {
         /// Copies of `display_progress` [0, 0xe0), [0x100, 0x138), [0x180, 0x1a0), [0x1c0, 0x1e0).
         pub const PROGRESS: u32 = 0x18c;
         pub const PROGRESS_RANGES: [(u32, u32); 4] = [(0x000, 0x0e0), (0x100, 0x138), (0x180, 0x1a0), (0x1c0, 0x1e0)];
-        pub const BYTES: u32 = 0x2e4;
+        pub const ENGINE_SELECTION: u32 = 0x2e4;
+        pub const ENGINE_SELECTION_ADDRESSES: [u32; 2] = [0x955b08, 0x955b20];
+        /// Stack readings, taken with interrupts masked: the encoding core; the lowest word of
+        /// `IRQ_PAINTED` not holding `IRQ_PAINT` (`IRQ_PAINTED.1` when none); the tick of the paint it
+        /// was read against (0 when this core had not painted); the lowest
+        /// nonzero word of `IRQ_SCANNED` (0 for none); the lowest nonzero word of `IDLE_SCANNED` (0 for
+        /// none). `IRQ_PAINTED` is repainted after the read.
+        pub const STACKS: u32 = 0x2ec;
+        pub const IRQ_PAINTED: (u32, u32) = (0x7000_1000, 0x7000_1ffc);
+        pub const IRQ_PAINT: u32 = u32::from_le_bytes(*b"IRQP");
+        pub const IRQ_SCANNED: (u32, u32) = (0x7000_0c00, 0x7000_1000);
+        /// The 4 KiB below domain A's idle stack top 0xa0000.
+        pub const IDLE_SCANNED: (u32, u32) = (0x9_f000, 0xa_0000);
+        pub const BYTES: u32 = 0x300;
     }
     /// Tick cell `0x400c0800` times reload 30000 plus the up-counting kernel timer `0xfff91000`.
     pub const CLOCK_SOURCE: u32 = u32::from_le_bytes(*b"TICK");
@@ -176,11 +189,24 @@ pub mod journal {
     }
 }
 
+/// Per-engine storage of the S2 display unit's two large states, above the FIFO guard's stacks.
+/// `PENDING` serves the commit path, `CAPTURE` the capture entry; each is `[slot; 2]` by engine.
+/// `PENDING_BUSY` holds one word per engine, nonzero while that engine's pending slot is in use.
+pub mod display_storage {
+    pub const BASE: u32 = 0xaf1000;
+    pub const PENDING: u32 = BASE;
+    pub const PENDING_SLOT: u32 = 0x240;
+    pub const CAPTURE: u32 = PENDING + 2 * PENDING_SLOT;
+    pub const CAPTURE_SLOT: u32 = 0x480;
+    pub const PENDING_BUSY: u32 = CAPTURE + 2 * CAPTURE_SLOT;
+    pub const END: u32 = PENDING_BUSY + 8;
+}
+
 /// The S2 display units' progress words, written through the uncached alias by the owned display
 /// code and read by Task 28. Each entry row is entered, returned, first entry tick, last entry tick
 /// (tick cell `0x400c0800`).
 pub mod display_progress {
-    pub const BASE: u32 = 0xaecc00;
+    pub const BASE: u32 = 0xaece00;
     pub const BYTES: u32 = 0x200;
     pub const ALIAS: u32 = 0x4000_0000;
     pub const ENTRY_ROW_BYTES: u32 = 16;

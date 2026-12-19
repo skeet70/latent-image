@@ -30,7 +30,7 @@ generationTag = "XM1JNL01BOOTJ003"
 
 -- | The startup-state block (`xm1_trace_wire::journal::state`), right after Task 28's stack field.
 stateBytes :: Int
-stateBytes = 0x2e4
+stateBytes = 0x300
 
 wordAt :: B.ByteString -> Int -> Word32
 wordAt bytes at = sum [fromIntegral (B.index bytes (at + i)) * 256 ^ i | i <- [0 .. 3 :: Int]]
@@ -279,6 +279,13 @@ stateJson block = object
   , "options_0x916610" .= hex (at 0x17c)
   , "scanout_control_0xfff6e000" .= hex (at 0x180)
   , "fifo_guard_slow_path" .= object ["core0" .= at 0x184, "core1" .= at 0x188]
+  , "engine_selection" .= object ["0x955b08" .= hex (at 0x2e4), "0x955b20" .= hex (at 0x2e8)]
+  , "stacks" .= object
+      [ "core" .= at 0x2ec
+      , "irq_lowest_touched" .= (if at 0x2f4 == 0 then Nothing else Just (hex (at 0x2f0)))
+      , "irq_painted_tick" .= at 0x2f4
+      , "irq_0x70000c00_lowest_nonzero" .= hex (at 0x2f8)
+      , "idle_0x9f000_lowest_nonzero" .= hex (at 0x2fc) ]
   , "progress" .= progressJson ]
   where
     at :: Int -> Word32

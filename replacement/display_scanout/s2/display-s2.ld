@@ -30,4 +30,4 @@ SECTIONS {
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.ARM.attributes) *(.note*) *(.comment*) }
 }
 ASSERT(SIZEOF(.data) == 0 && SIZEOF(.bss) == 0, "S2 display link carries writable link state")
-ASSERT(__display_body_end <= 0xaecc00, "S2 display body reaches its progress words")
+ASSERT(__display_body_end <= 0xaece00, "S2 display body reaches its progress words")

@@ -141,6 +141,8 @@ struct Receipt {
     write_open: AtomicU32,
     read_last_close: AtomicU32,
     write_last_close: AtomicU32,
+    /// Per core, the tick of the last `state::IRQ_PAINTED` paint (0 before the first).
+    irq_paint_tick: [AtomicU32; 2],
 }
 
 #[no_mangle]
@@ -165,7 +167,7 @@ static XM1_JOURNAL_WRITER_RECEIPT: Receipt = Receipt {
     read_seed: AtomicU32::new(0), read_next: AtomicU32::new(0), write_next: AtomicU32::new(0), read_final: AtomicU32::new(0),
     write_final: AtomicU32::new(0), read_capacity: AtomicU32::new(0), write_capacity: AtomicU32::new(0),
     read_open: AtomicU32::new(0), write_open: AtomicU32::new(0), read_last_close: AtomicU32::new(0),
-    write_last_close: AtomicU32::new(0),
+    write_last_close: AtomicU32::new(0), irq_paint_tick: [AtomicU32::new(0), AtomicU32::new(0)],
 };
 
 #[cfg(file_service_journal_startup_probe)]
@@ -942,6 +944,30 @@ fn heap_high() -> u32 {
     0
 }
 
+/// The lowest nonzero word of `[low, high)`, or 0.
+#[cfg(file_service_journal_startup_probe)]
+fn lowest_nonzero(low: u32, high: u32) -> u32 {
+    (low..high).step_by(4).find(|&at| read_word(at) != 0).unwrap_or(0)
+}
+
+/// `state::STACKS`.
+#[cfg(file_service_journal_startup_probe)]
+fn stack_readings() -> [u32; 5] {
+    let mut words = [0; 5];
+    masked(|| {
+        let core = current_core();
+        let (low, high) = state::IRQ_PAINTED;
+        let floor = (low..high).step_by(4).find(|&at| read_word(at) != state::IRQ_PAINT).unwrap_or(high);
+        let ticks = &XM1_JOURNAL_WRITER_RECEIPT.irq_paint_tick[core as usize];
+        let painted = ticks.load(Relaxed);
+        for at in (low..high).step_by(4) { write_word(at, state::IRQ_PAINT); }
+        ticks.store(read_word(TICK).max(1), Relaxed);
+        words = [core, floor, painted, lowest_nonzero(state::IRQ_SCANNED.0, state::IRQ_SCANNED.1),
+            lowest_nonzero(state::IDLE_SCANNED.0 | DRAM_ALIAS, state::IDLE_SCANNED.1 | DRAM_ALIAS) & !DRAM_ALIAS];
+    });
+    words
+}
+
 #[cfg(file_service_journal_startup_probe)]
 fn encode_state(bytes: &mut [u8]) {
     let mut put = |offset: u32, word: u32| bytes[offset as usize..offset as usize + 4].copy_from_slice(&word.to_le_bytes());
@@ -982,6 +1008,12 @@ fn encode_state(bytes: &mut [u8]) {
     put(state::SCANOUT_CONTROL, read_word(state::SCANOUT_CONTROL_ADDRESS));
     for (index, address) in state::GUARD_COUNT_ADDRESSES.into_iter().enumerate() {
         put(state::GUARD_COUNTS + 4 * index as u32, read_word(address | DRAM_ALIAS));
+    }
+    for (index, address) in state::ENGINE_SELECTION_ADDRESSES.into_iter().enumerate() {
+        put(state::ENGINE_SELECTION + 4 * index as u32, read_word(address | DRAM_ALIAS));
+    }
+    for (index, word) in stack_readings().into_iter().enumerate() {
+        put(state::STACKS + 4 * index as u32, word);
     }
     let mut at = state::PROGRESS;
     for (low, high) in state::PROGRESS_RANGES {

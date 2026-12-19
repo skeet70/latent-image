@@ -33,3 +33,4 @@ SECTIONS {
 ASSERT(SIZEOF(.data) == 0 && SIZEOF(.bss) == 0, "S2 guard link carries writable link state outside its stacks")
 ASSERT(SIZEOF(.bss.playback_trace) == 0x6f00, "S2 guard trace instance differs from playback's")
 ASSERT(SIZEOF(.bss.guard) == 1024, "S2 guard stacks changed")
+ASSERT(ADDR(.bss.guard) + SIZEOF(.bss.guard) <= 0xaf1000, "S2 guard reaches the display storage (xm1_trace_wire::display_storage::BASE)")
