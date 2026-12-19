@@ -39,6 +39,8 @@ ASSERT(SIZEOF(.bss.journal_probe) == 0 ||
        (SIZEOF(.bss.journal_probe) == 8208 && __fixed_body_end <= ADDR(.bss.journal_probe)),
        "cold file service journal probe storage changed")
 ASSERT(SIZEOF(.bss.journal_writer) == 0 ||
-       (SIZEOF(.bss.journal_probe) == 0 && SIZEOF(.bss.journal_writer) == 0x1cd8 && __fixed_body_end <= ADDR(.bss.journal_writer)),
+       (SIZEOF(.bss.journal_probe) == 0
+        && (SIZEOF(.bss.journal_writer) == 0x1040 || SIZEOF(.bss.journal_writer) == 0x1f60)
+        && __fixed_body_end <= ADDR(.bss.journal_writer)),
        "cold file service journal writer storage changed")
 ASSERT(__fixed_body_end <= ORIGIN(OWNED_FIXED) + LENGTH(OWNED_FIXED), "cold file service leaves the bank")

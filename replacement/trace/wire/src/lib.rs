@@ -75,14 +75,24 @@ pub mod journal {
     pub const TAG: [u8; 16] = *b"XM1JNL01BOOTJ002";
     /// Bytes 16..168 hold the J001 sample fields.
     pub const SAMPLE_END: u32 = 168;
+    /// The shared recorder's digest: five words per core, then the JPEG pending word, its magic and the summary overflows.
+    pub const TRACE_OFFSET: u32 = SAMPLE_END;
+    pub const TRACE_WORDS: u32 = 14;
+    pub const TRACE_BYTES: u32 = TRACE_WORDS * 4;
     /// Record size, capacity, stored, dropped, foreign, clock source, rate, modulus.
     pub const RING_HEADER_BYTES: u32 = 32;
-    pub const RECORDS_OFFSET: u32 = SAMPLE_END + RING_HEADER_BYTES;
-    /// Keep-first; records past `CAPACITY` raise the drop counter.
-    pub const CAPACITY: u32 = 128;
+    pub const RECORDS_OFFSET: u32 = TRACE_OFFSET + TRACE_BYTES + RING_HEADER_BYTES;
+    /// Keep-first; records past `CAPACITY` continue in the wrapping ring.
+    pub const CAPACITY: u32 = 112;
     pub const RECORDS_BYTES: u32 = CAPACITY * super::RECORD_BYTES;
+    /// Record size, capacity, written, dropped.
+    pub const WRAP_HEADER_BYTES: u32 = 16;
+    pub const WRAP_OFFSET: u32 = RECORDS_OFFSET + RECORDS_BYTES;
+    /// The latest records, overwritten oldest first; `written` counts every record past `CAPACITY`.
+    pub const WRAP_CAPACITY: u32 = 52;
+    pub const WRAP_BYTES: u32 = WRAP_CAPACITY * super::RECORD_BYTES;
     /// Summary: used request rows, used retained rows, then the rows.
-    pub const SUMMARY_OFFSET: u32 = RECORDS_OFFSET + RECORDS_BYTES;
+    pub const SUMMARY_OFFSET: u32 = WRAP_OFFSET + WRAP_HEADER_BYTES + WRAP_BYTES;
     pub const REQUEST_ROWS: u32 = 24;
     pub const RETAINED_ROWS: u32 = 64;
     pub const REQUEST_ROW_BYTES: u32 = 16;
@@ -108,5 +118,6 @@ pub mod journal {
         pub const REQUEST: u16 = 0x0a07;
         pub const JOURNAL: u16 = 0x0a08;
         pub const JOURNAL_FINAL: u16 = 0x0a09;
+        pub const JOURNAL_PLAY: u16 = 0x0a0a;
     }
 }

@@ -1,7 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 module StartupJournal
-  (StartupRecovery (..), StartupSlot (..), StartupGeneration (..), StartupRing (..)
-  , startupJournal, startupSlots, startupRecoveryJson, loadJournalSites) where
+  (StartupRecovery (..), StartupSlot (..), StartupGeneration (..), StartupRing (..), StartupWrap (..)
+  , startupJournal, startupSlots, startupRecoveryJson, loadJournalSites, generationSlot, statusName) where
 
 import Control.Monad (forM, unless, when)
 import Data.Aeson (FromJSON (..), ToJSON (..), Value, eitherDecodeStrict', object, withObject, (.:), (.=))
@@ -15,11 +15,13 @@ import Replacement.Trace.Layout (kindFromByte, parseRecord, recordBytes, recordK
 import Replacement.FixedImage.Record (crc32)
 import SdBootCard (JournalSlot, readJournalSlots, slotFirstSector)
 
-slotBytes, crcAt, sampleEnd, recordsOffset :: Int
+slotBytes, crcAt, sampleEnd, traceOffset, traceWords, recordsOffset :: Int
 slotBytes = 4096
 crcAt = slotBytes - 4
 sampleEnd = 168
-recordsOffset = sampleEnd + 32
+traceOffset = sampleEnd
+traceWords = 14
+recordsOffset = traceOffset + traceWords * 4 + 32
 
 seedTag, generationTag :: B.ByteString
 seedTag = "XM1JNL01BOOTJ001"
@@ -39,11 +41,20 @@ data StartupRing = StartupRing
   , ringStack :: (Word32, Word32, Word32, Word32)
   }
 
+-- | The wrapping ring's header and records, oldest first; @wrapFirst@ is the sequence number of its
+-- first stored record, so the gap from the keep-first ring is explicit.
+data StartupWrap = StartupWrap
+  { wrapRecordBytes, wrapCapacity, wrapFirst, wrapWritten :: Word32
+  , wrapEvents :: [(Integer, Value)]
+  }
+
 data StartupGeneration = StartupGeneration
   { generationNumber, generationBuild, generationTick, generationCapacity :: Word32
   , generationReads :: [Word32]
   , generationRoot, generationApplication :: [Word32]
+  , generationTrace :: [Word32]
   , generationRing :: StartupRing
+  , generationWrap :: StartupWrap
   }
 
 data StartupSlot = SlotSeed | SlotEmpty | SlotGeneration StartupGeneration | SlotInvalid String
@@ -84,25 +95,36 @@ decodeGeneration sites bytes = do
   let generation = wordAt bytes 16
       build = wordAt bytes 20
   unless (validCrc bytes) (Left "the generation's CRC differs")
-  unless (generation == 2 || generation == 3) (Left ("generation " ++ show generation ++ " is neither 2 nor 3"))
-  ring <- decodeRing sites bytes
+  unless (generation >= 2 && generation <= 7) (Left ("generation " ++ show generation ++ " is not a journal generation"))
+  (ring, wrap) <- decodeRing sites bytes
   let readStatuses = [wordAt bytes 28, wordAt bytes 32]
       root = map (wordAt bytes) [40, 44 .. 100]
       application = map (wordAt bytes) [104, 108 .. 164]
-  pure (StartupGeneration generation build (wordAt bytes 24) (wordAt bytes 36) readStatuses root application ring)
+      trace = map (wordAt bytes) [traceOffset, traceOffset + 4 .. traceOffset + 4 * (traceWords - 1)]
+  pure (StartupGeneration generation build (wordAt bytes 24) (wordAt bytes 36) readStatuses root application trace ring wrap)
 
-decodeRing :: M.Map Word16 String -> B.ByteString -> Either String StartupRing
+decodeRing :: M.Map Word16 String -> B.ByteString -> Either String (StartupRing, StartupWrap)
 decodeRing sites bytes = do
-  let recordSize = wordAt bytes sampleEnd
-      capacity = wordAt bytes (sampleEnd + 4)
-      stored = wordAt bytes (sampleEnd + 8)
-      dropped = wordAt bytes (sampleEnd + 12)
-      foreignCount = wordAt bytes (sampleEnd + 16)
+  let ringHeader = traceOffset + traceWords * 4
+      recordSize = wordAt bytes ringHeader
+      capacity = wordAt bytes (ringHeader + 4)
+      stored = wordAt bytes (ringHeader + 8)
+      dropped = wordAt bytes (ringHeader + 12)
+      foreignCount = wordAt bytes (ringHeader + 16)
+      wrapOffset = recordsOffset + fromIntegral capacity * recordBytes
+      wrapRecordSize = wordAt bytes wrapOffset
+      wrapCapacity = wordAt bytes (wrapOffset + 4)
+      wrapFirst = wordAt bytes (wrapOffset + 8)
+      wrapWritten = wordAt bytes (wrapOffset + 12)
+      summary = wrapOffset + 16 + fromIntegral wrapCapacity * recordBytes
+      summaryEnd = summary + 8 + 24 * 16 + 64 * 12
   unless (recordSize == fromIntegral recordBytes) (Left "the ring record size differs")
   unless (capacity > 0 && capacity <= 512) (Left "the ring capacity leaves the slot")
   unless (stored <= capacity) (Left "the ring stores more records than its capacity")
-  let summary = recordsOffset + fromIntegral capacity * recordBytes
-      summaryEnd = summary + 8 + 24 * 16 + 64 * 12
+  unless (wrapRecordSize == fromIntegral recordBytes) (Left "the wrapping ring's record size differs")
+  unless (wrapCapacity > 0 && wrapCapacity <= 512) (Left "the wrapping ring's capacity leaves the slot")
+  unless (wrapFirst <= wrapWritten && wrapWritten - wrapFirst <= wrapCapacity)
+    (Left "the wrapping ring's first sequence or count leaves its capacity")
   unless (summaryEnd + 16 <= crcAt) (Left "the ring summary leaves the slot")
   let stack@(_, stackBytes, _, untouched) =
         (wordAt bytes summaryEnd, wordAt bytes (summaryEnd + 4), wordAt bytes (summaryEnd + 8), wordAt bytes (summaryEnd + 12))
@@ -112,11 +134,21 @@ decodeRing sites bytes = do
     case kindFromByte (recordKindByte record) of
       Nothing -> Left ("record " ++ show index ++ " has unknown kind " ++ show (recordKindByte record))
       Just _ -> pure (index, record)
+  let wrapStart = if wrapCapacity == 0 then 0 else wrapFirst `mod` wrapCapacity
+      wrapCount = fromIntegral (wrapWritten - wrapFirst) :: Int
+  wrapRecords <- forM [0 .. wrapCount - 1] $ \index -> do
+    let slot = (wrapStart + fromIntegral index) `mod` wrapCapacity
+        record = parseRecord (B.take recordBytes (B.drop (wrapOffset + 16 + fromIntegral slot * recordBytes) bytes))
+    case kindFromByte (recordKindByte record) of
+      Nothing -> Left ("wrapping record " ++ show index ++ " has unknown kind " ++ show (recordKindByte record))
+      Just _ -> pure (wrapFirst + fromIntegral index, record)
   let requestCount = fromIntegral (wordAt bytes summary)
       retainedCount = fromIntegral (wordAt bytes (summary + 4))
   unless (requestCount <= 24 && retainedCount <= 64) (Left "the ring summary counts leave their table")
   let resolution = D.emptyResolution { D.resolutionSites = sites }
       events = [toJSON (D.typedEvent resolution 0 "journal" (fromIntegral index) True record) | (index, record) <- records]
+      wrapEvents = [(fromIntegral index, toJSON (D.typedEvent resolution 0 "wrap" (fromIntegral index) True record))
+        | (index, record) <- wrapRecords]
       requestAt = summary + 8
       retainedAt = requestAt + requestCount * 16
       requests = [(wordAt bytes (requestAt + 16 * index), wordAt bytes (requestAt + 16 * index + 4),
@@ -124,8 +156,9 @@ decodeRing sites bytes = do
                  | index <- [0 .. requestCount - 1]]
       retained = [(wordAt bytes (retainedAt + 12 * index), wordAt bytes (retainedAt + 12 * index + 4),
                    wordAt bytes (retainedAt + 12 * index + 8), 0) | index <- [0 .. retainedCount - 1]]
-  pure (StartupRing recordSize capacity stored dropped foreignCount (wordAt bytes (sampleEnd + 20))
-    (wordAt bytes (sampleEnd + 24)) (wordAt bytes (sampleEnd + 28)) events requests retained stack)
+  pure (StartupRing recordSize capacity stored dropped foreignCount (wordAt bytes (ringHeader + 20))
+    (wordAt bytes (ringHeader + 24)) (wordAt bytes (ringHeader + 28)) events requests retained stack,
+    StartupWrap wrapRecordSize wrapCapacity wrapFirst wrapWritten wrapEvents)
 
 slotText :: String -> StartupSlot -> String
 slotText label slot = label ++ " " ++ case slot of
@@ -134,6 +167,22 @@ slotText label slot = label ++ " " ++ case slot of
   SlotGeneration generation -> "holds generation " ++ show (generationNumber generation)
   SlotInvalid reason -> "is invalid: " ++ reason
 
+-- | The slot generation @n@ is written to: even generations to B, odd to A.
+generationSlot :: Word32 -> Char
+generationSlot generation = if even generation then 'B' else 'A'
+
+-- | The milestone a generation records.
+statusName :: Word32 -> String
+statusName 2 = "attach-checkpoint"
+statusName 3 = "reattach-checkpoint"
+statusName 4 = "capacity-checkpoint"
+statusName 5 = "play-open-checkpoint"
+statusName 6 = "play-close-checkpoint"
+statusName 7 = "play-complete"
+statusName generation = "generation-" ++ show generation
+
+-- | The newest valid generation @n@ in its slot with @n-1@ valid in the other, or a torn newest
+-- slot, or inconsistent.
 startupSlots :: M.Map Word16 String -> B.ByteString -> B.ByteString -> StartupRecovery
 startupSlots sites first second = result
   where
@@ -141,19 +190,24 @@ startupSlots sites first second = result
     slotB = decodeSlot sites second
     result = case (slotA, slotB) of
       (SlotSeed, SlotEmpty) -> known "seed" 1 Nothing
-      (SlotSeed, SlotGeneration generation) | generationNumber generation == 2 -> known "attach-checkpoint" 2 (Just generation)
-      (SlotGeneration generationA, SlotGeneration generationB) -> case (generationNumber generationA, generationNumber generationB) of
-        (3, 2)
-          | generationBuild generationA /= generationBuild generationB ->
-              inconsistent "the slots' builds differ"
-          | generationTick generationA < generationTick generationB ->
-              inconsistent "generation 3's tick precedes generation 2's"
-          | otherwise -> known "complete" 3 (Just generationA)
-        _ -> inconsistent ("unexpected generations A=" ++ show (generationNumber generationA)
-          ++ " B=" ++ show (generationNumber generationB))
-      (SlotInvalid _, SlotGeneration generation) | generationNumber generation == 2 -> known "torn-final" 2 (Just generation)
+      (SlotSeed, SlotGeneration generation) | generationNumber generation == 2 ->
+        known (statusName 2) 2 (Just generation)
+      (SlotGeneration a, SlotGeneration b) -> pair a b
+      (SlotInvalid _, SlotGeneration generation) | generationSlot (generationNumber generation + 1) == 'A' ->
+        known "torn" (generationNumber generation) (Just generation)
+      (SlotGeneration generation, SlotInvalid _) | generationSlot (generationNumber generation + 1) == 'B' ->
+        known "torn" (generationNumber generation) (Just generation)
       (SlotSeed, SlotInvalid _) -> known "newer-invalid" 1 Nothing
       _ -> inconsistent (slotText "A" slotA ++ "; " ++ slotText "B" slotB)
+    pair a b
+      | generationNumber b == generationNumber a + 1 && generationSlot (generationNumber b) == 'B' = ordered b a
+      | generationNumber a == generationNumber b + 1 && generationSlot (generationNumber a) == 'A' = ordered a b
+      | otherwise = inconsistent ("unexpected generations A=" ++ show (generationNumber a)
+          ++ " B=" ++ show (generationNumber b))
+    ordered newer older
+      | generationBuild newer /= generationBuild older = inconsistent "the slots' builds differ"
+      | generationTick newer < generationTick older = inconsistent "the newer generation's tick precedes the older's"
+      | otherwise = known (statusName (generationNumber newer)) (generationNumber newer) (Just newer)
     known status generation sample = StartupRecovery status "" generation slotA slotB sample
     inconsistent reason = StartupRecovery "inconsistent" reason 0 slotA slotB Nothing
 
@@ -181,7 +235,9 @@ slotJson slot = case slot of
   SlotGeneration generation -> object
     ["status" .= ("generation" :: String), "generation" .= generationNumber generation
     , "build" .= generationBuild generation, "tick" .= generationTick generation
-    , "ring" .= ringJson (generationRing generation)]
+    , "ring" .= ringJson (generationRing generation)
+    , "wrap" .= wrapJson (generationWrap generation)
+    , "trace" .= traceJson (generationTrace generation)]
   SlotInvalid reason -> object ["status" .= ("invalid" :: String), "reason" .= reason]
 
 generationJson :: StartupGeneration -> [Pair]
@@ -189,13 +245,12 @@ generationJson generation =
   [ "build" .= generationBuild generation
   , "tick" .= generationTick generation
   , "capacity_sectors" .= generationCapacity generation
-  , "statuses" .= case (generationNumber generation, generationReads generation) of
-      (3, [verify, firstWrite]) -> object ["slot_b_verify_read" .= verify, "transaction_1_write" .= firstWrite]
-      (_, [seedRead, slotBRead]) -> object ["slot_a_read" .= seedRead, "slot_b_read" .= slotBRead]
-      (_, other) -> toJSON other
+  , "statuses" .= toJSON (generationReads generation)
   , "root_receipt_words" .= generationRoot generation
   , "application_receipt_words" .= generationApplication generation
   , "ring" .= ringJson (generationRing generation)
+  , "wrap" .= wrapJson (generationWrap generation)
+  , "trace" .= traceJson (generationTrace generation)
   ]
 
 ringJson :: StartupRing -> Value
@@ -212,6 +267,27 @@ ringJson ring = object
   , "task28_stack" .= let (base, size, fill, untouched) = ringStack ring in object
       ["base" .= hex base, "bytes" .= size, "fill" .= hex fill, "untouched_bytes" .= untouched
       , "high_water_bytes" .= (size - untouched)]]
+
+wrapJson :: StartupWrap -> Value
+wrapJson wrap = object
+  ["record_bytes" .= wrapRecordBytes wrap, "capacity" .= wrapCapacity wrap
+  , "first" .= wrapFirst wrap, "written" .= wrapWritten wrap
+  , "stored" .= (wrapWritten wrap - wrapFirst wrap), "events" .= map snd (wrapEvents wrap)]
+
+traceJson :: [Word32] -> Value
+traceJson words_ = case words_ of
+  [c0committed, c0dropped, c0wrapped, c0panics, c0exceptions,
+   c1committed, c1dropped, c1wrapped, c1panics, c1exceptions,
+   jpegPending, magic, requestOverflow, retainedOverflow] -> object
+    ["core0" .= coreJson c0committed c0dropped c0wrapped c0panics c0exceptions
+    , "core1" .= coreJson c1committed c1dropped c1wrapped c1panics c1exceptions
+    , "jpeg_pending" .= jpegPending, "magic" .= hex magic
+    , "request_overflow" .= requestOverflow, "retained_overflow" .= retainedOverflow]
+  _ -> object ["words" .= words_]
+  where
+    coreJson committed dropped wrapped panics exceptions = object
+      ["committed" .= committed, "dropped" .= dropped, "wrapped" .= wrapped
+      , "panics" .= panics, "exceptions" .= exceptions]
 
 data SiteRow = SiteRow Word16 String
 instance FromJSON SiteRow where

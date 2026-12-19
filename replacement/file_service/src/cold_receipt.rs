@@ -164,14 +164,32 @@ pub(crate) fn closed(tag: Tag, index: FileIndex, status: u32) {
     row.publish(Phase::Closed);
 }
 
-#[cfg(all(file_service_journal_write_probe, not(file_service_journal_startup_probe)))]
+#[cfg(file_service_journal_write_probe)]
 pub(crate) struct CompletedPlayback {
     pub(crate) build: u32,
     pub(crate) preview: u32,
     pub(crate) image: u32,
 }
 
-#[cfg(all(file_service_journal_write_probe, not(file_service_journal_startup_probe)))]
+/// The first PLAY close's request: one open row returned, the other not yet opened.
+#[cfg(file_service_journal_write_probe)]
+pub(crate) fn first_playback_close(tag: u32) -> bool {
+    let state = ledger();
+    state.count.load(Acquire) == 1 && state.active.load(Relaxed) == 1
+        && state.tag.load(Relaxed) == tag && state.rows[0].at(Phase::Returned)
+        && state.fault.load(Acquire) == 0
+}
+
+/// The first PLAY close returned: one closed row and no active row.
+#[cfg(file_service_journal_write_probe)]
+pub(crate) fn completed_first_close(tag: Tag) -> bool {
+    let state = ledger();
+    state.count.load(Acquire) == 1 && state.active.load(Relaxed) == 0
+        && state.tag.load(Relaxed) == tag.word() && state.rows[0].at(Phase::Closed)
+        && state.fault.load(Acquire) == 0
+}
+
+#[cfg(file_service_journal_write_probe)]
 pub(crate) fn second_playback_close(tag: u32) -> bool {
     let state = ledger();
     state.count.load(Acquire) == 2 && state.active.load(Relaxed) == 2
@@ -179,7 +197,7 @@ pub(crate) fn second_playback_close(tag: u32) -> bool {
         && state.rows[0].at(Phase::Closed) && state.fault.load(Acquire) == 0
 }
 
-#[cfg(all(file_service_journal_write_probe, not(file_service_journal_startup_probe)))]
+#[cfg(file_service_journal_write_probe)]
 pub(crate) fn completed_playback(tag: Tag) -> Option<CompletedPlayback> {
     let state = ledger();
     let [preview, image] = &state.rows;

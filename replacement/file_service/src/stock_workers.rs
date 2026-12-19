@@ -261,6 +261,8 @@ pub extern "C" fn xm1_file_service_open_worker(header: u32) -> u32 {
     let lane = Lane::enter(header);
     let result = workers::open(&mut StockWorker::new(header, lane));
     lane.owned_return(result);
+    #[cfg(file_service_journal_startup_probe)]
+    crate::journal_writer::after_worker_return(&lane);
     result
 }
 

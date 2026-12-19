@@ -16,6 +16,9 @@ le32 value = B.pack [fromIntegral (value `div` 256 ^ i) | i <- [0 .. 3 :: Int]]
 le16 :: Word16 -> B.ByteString
 le16 value = B.pack [fromIntegral (value `div` 256 ^ i) | i <- [0 .. 1 :: Int]]
 
+record :: (Word32, Word16, Word8, Word32, Word32) -> B.ByteString
+record (clock, site, kind, a, b) = le32 clock <> le16 site <> B.singleton kind <> B.singleton 0 <> le32 a <> le32 b
+
 seedSlot :: B.ByteString
 seedSlot = body <> le32 (crc32 body)
   where body = "XM1JNL01BOOTJ001" <> le32 1 <> B.replicate (4092 - 20) 0
@@ -23,21 +26,34 @@ seedSlot = body <> le32 (crc32 body)
 emptySlot :: B.ByteString
 emptySlot = B.concat [B.replicate 512 (fromIntegral (0xa0 + index)) | index <- [0 .. 7 :: Int]]
 
-generationSlot :: Word32 -> Word32 -> Word32 -> [(Word32, Word16, Word8, Word32, Word32)] -> B.ByteString
-generationSlot generation build tick records = body <> le32 (crc32 body)
+-- | A BOOTJ002 slot: the sample, the recorder digest, both rings' headers and records, the summary
+-- and the Task28 stack field, all at the wire offsets.
+slot :: Word32 -> Word32 -> Word32 -> [Word32] -> [(Word32, Word16, Word8, Word32, Word32)]
+  -> (Word32, Word32, [(Int, (Word32, Word16, Word8, Word32, Word32))]) -> B.ByteString
+slot generation build tick traceWords_ records (wrapFirst, wrapWritten, wrapRecords) = body <> le32 (crc32 body)
   where
     header = "XM1JNL01BOOTJ002" <> le32 generation <> le32 build <> le32 tick <> le32 0 <> le32 0 <> le32 15126528
-    ringHeader = B.concat (map le32 [16, 128, fromIntegral (length records), 0, 0, 0x4b434954, 2996400, 0])
-    recordBytes = B.concat [le32 clock <> le16 site <> B.singleton kind <> B.singleton 0 <> le32 a <> le32 b
-                           | (clock, site, kind, a, b) <- records]
-    padded = header <> B.replicate (168 - B.length header) 0 <> ringHeader <> recordBytes
+    trace = B.concat (map le32 (take 14 (traceWords_ ++ repeat 0)))
+    ringHeader = B.concat (map le32 [16, 112, fromIntegral (length records), 0, 0, 0x4b434954, 2996400, 0])
+    keep = B.concat (map record records) <> B.replicate ((112 - length records) * 16) 0
+    wrapHeader = B.concat (map le32 [16, 52, wrapFirst, wrapWritten])
+    wrapArea = B.concat [maybe (B.replicate 16 0) record (lookup index wrapRecords) | index <- [0 .. 51]]
+    summary = B.replicate (8 + 24 * 16 + 64 * 12) 0
+    stack = B.replicate 16 0
+    padded = header <> B.replicate (168 - B.length header) 0 <> trace <> ringHeader <> keep <> wrapHeader <> wrapArea <> summary <> stack
     body = padded <> B.replicate (4092 - B.length padded) 0
+
+genSlot :: Word32 -> Word32 -> Word32 -> [(Word32, Word16, Word8, Word32, Word32)] -> B.ByteString
+genSlot generation build tick records = slot generation build tick [] records (0, 0, [])
 
 flipAt :: Int -> B.ByteString -> B.ByteString
 flipAt at bytes = B.take at bytes <> B.singleton (complement (B.index bytes at)) <> B.drop (at + 1) bytes
 
 status :: B.ByteString -> B.ByteString -> String
 status a b = recoveryStatus (startupSlots M.empty a b)
+
+reached :: B.ByteString -> B.ByteString -> Word32
+reached a b = recoveryGeneration (startupSlots M.empty a b)
 
 reason :: B.ByteString -> B.ByteString -> String
 reason a b = recoveryReason (startupSlots M.empty a b)
@@ -58,35 +74,67 @@ expect name ok = unless ok (ioError (userError ("failed: " ++ name)))
 contains :: String -> String -> Bool
 contains = isInfixOf
 
+wrapOf :: B.ByteString -> B.ByteString -> Maybe StartupWrap
+wrapOf a b = case recoverySample (startupSlots M.empty a b) of
+  Just sample -> Just (generationWrap sample)
+  Nothing -> Nothing
+
+traceOf :: B.ByteString -> B.ByteString -> Maybe [Word32]
+traceOf a b = case recoverySample (startupSlots M.empty a b) of
+  Just sample -> Just (generationTrace sample)
+  Nothing -> Nothing
+
 main :: IO ()
 main = do
-  let two = generationSlot 2 7 10 []
-      three = generationSlot 3 7 20 []
-      otherBuild = generationSlot 2 8 10 []
+  let two = genSlot 2 7 10 []
+      three = genSlot 3 7 20 []
+      four = genSlot 4 7 30 []
+      five = genSlot 5 7 40 []
+      six = genSlot 6 7 50 []
+      seven = genSlot 7 7 60 []
+      otherBuild = genSlot 2 8 10 []
       corrupt = flipAt 100 three
-      unknownKind = generationSlot 3 7 20 [(1, 0x0a01, 0xff, 0, 0)]
-      unknownKindSecond = generationSlot 3 7 20 [(1, 0x0a01, 1, 0, 0), (2, 0x0a01, 0xff, 0, 0)]
+      unknownKind = genSlot 3 7 20 [(1, 0x0a01, 0xff, 0, 0)]
+      unknownKindSecond = genSlot 3 7 20 [(1, 0x0a01, 1, 0, 0), (2, 0x0a01, 0xff, 0, 0)]
   expect "A seed and B empty is seed" (status seedSlot emptySlot == "seed")
   expect "A seed and B generation 2 is attach-checkpoint" (status seedSlot two == "attach-checkpoint")
-  expect "A generation 3 and B generation 2 of one build is complete" (status three two == "complete")
-  expect "equal ticks are complete" (status (generationSlot 3 7 10 []) two == "complete")
-  expect "A invalid and B generation 2 is torn-final" (status corrupt two == "torn-final")
+  expect "A generation 3 and B generation 2 is reattach-checkpoint" (status three two == "reattach-checkpoint")
+  expect "A generation 3 and B generation 4 is capacity-checkpoint" (status three four == "capacity-checkpoint")
+  expect "A generation 5 and B generation 4 is play-open-checkpoint" (status five four == "play-open-checkpoint")
+  expect "A generation 5 and B generation 6 is play-close-checkpoint" (status five six == "play-close-checkpoint")
+  expect "A generation 7 and B generation 6 is play-complete" (status seven six == "play-complete")
+  expect "a newer generation in the older slot is inconsistent" (status four three == "inconsistent")
+  expect "the newest generation is reported" (reached three four == 4)
+  expect "equal ticks are ordered" (status (genSlot 3 7 10 []) two == "reattach-checkpoint")
+  expect "A invalid and B generation 2 is a torn generation 3" (status corrupt two == "torn" && reached corrupt two == 2)
+  expect "A invalid and B generation 4 is a torn generation 5" (status corrupt four == "torn" && reached corrupt four == 4)
+  expect "A generation 3 and B invalid is a torn generation 4" (status three corrupt == "torn" && reached three corrupt == 3)
+  expect "A generation 5 and B invalid is a torn generation 6" (status five corrupt == "torn" && reached five corrupt == 5)
   expect "A seed and B invalid is newer-invalid" (status seedSlot corrupt == "newer-invalid")
-  expect "a B corrupted before transaction 2 leaves A seed and reads newer-invalid"
+  expect "a B corrupted before its write leaves A seed and reads newer-invalid"
     (status seedSlot (flipAt 100 two) == "newer-invalid")
   expect "the corrupted B names its CRC" (contains "CRC" (invalidReasonB seedSlot (flipAt 100 two)))
   expect "A empty and B empty is inconsistent" (status emptySlot emptySlot == "inconsistent")
   expect "A generation 2 and B generation 2 is inconsistent" (status two two == "inconsistent")
   expect "A generation 3 and B generation 3 is inconsistent" (status three three == "inconsistent")
-  expect "A generation 3 and B invalid is inconsistent" (status three corrupt == "inconsistent")
+  expect "a skipped generation is inconsistent" (status (genSlot 4 7 30 []) two == "inconsistent")
   expect "a build mismatch is inconsistent" (status three otherBuild == "inconsistent")
   expect "the build mismatch reason names the builds" (contains "builds differ" (reason three otherBuild))
-  expect "a backward tick is inconsistent" (status three (generationSlot 2 7 30 []) == "inconsistent")
-  expect "the backward tick reason names the tick" (contains "tick" (reason three (generationSlot 2 7 30 [])))
-  expect "a later B generation is inconsistent" (status three (generationSlot 3 7 10 []) == "inconsistent")
-  expect "an unknown kind makes its generation invalid" (status unknownKind two == "torn-final")
+  expect "a backward tick is inconsistent" (status three (genSlot 2 7 30 []) == "inconsistent")
+  expect "the backward tick reason names the tick" (contains "tick" (reason three (genSlot 2 7 30 [])))
+  expect "a seed after a generation is inconsistent" (status three seedSlot == "inconsistent")
+  expect "an unknown kind makes its generation invalid" (status unknownKind two == "torn")
   expect "the unknown kind reason names the record index" (contains "record 0" (invalidReason unknownKind two))
   expect "an unknown kind after a known record names its index"
     (contains "record 1" (invalidReason unknownKindSecond two))
   expect "an empty A with B generation 2 is inconsistent" (status emptySlot two == "inconsistent")
+  let wrapRecords = [(index `mod` 52, (fromIntegral index, 0x0a01, 1, 0, 0)) | index <- [8 .. 59 :: Int]]
+      wrapped = slot 6 7 60 [] [] (8, 60, wrapRecords)
+  expect "the wrapping ring keeps the latest records in order"
+    (fmap (\w -> (wrapFirst w, wrapWritten w, wrapCapacity w, map fst (wrapEvents w))) (wrapOf five wrapped)
+      == Just (8, 60, 52, [8 .. 59]))
+  expect "the wrapping ring's stored count leaves its capacity" (fmap (\w -> wrapWritten w - wrapFirst w) (wrapOf five wrapped) == Just 52)
+  let traced = slot 6 7 60 [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0xdeadbeef, 0x52544d58, 1, 2] [] (0, 0, [])
+  expect "the recorder digest is read from its own block"
+    (traceOf five traced == Just [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0xdeadbeef, 0x52544d58, 1, 2])
   putStrLn "startup journal tests passed"

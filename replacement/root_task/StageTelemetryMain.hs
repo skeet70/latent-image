@@ -485,13 +485,22 @@ stageResidentTask60 (App.LinkedImage (App.ImageBytes body) (App.SymbolBytes name
      "task_entry" .= task, "bss_start" .= bssStart, "bss_end" .= bssEnd, "body_sha256" .= sha body,
      "carriers" .= map carrier (chunks ++ rows)]) <> "\n")
 
-data ColdCalibration = IndexedCalibration | RetainedCalibration
+data ColdCalibration = IndexedCalibration | RetainedCalibration | ResidentTransactions
 
 data ColdStage = ColdStage B.ByteString Value
 
 calibrationDigest :: ColdCalibration -> String
 calibrationDigest IndexedCalibration = "2e91c38c786c7a3c53c774e8cd186b11f2ccc885618c776c46c6be73e9ebeb32"
 calibrationDigest RetainedCalibration = "f01c276821c2134f93b885a03c28440498f4fe942ca4609ed432c369b63e324f"
+calibrationDigest ResidentTransactions = "6ec67750368f7f14c92f5e0b92d856bf507bda94d1ee7419514aba5d3be3698c"
+
+-- | The parent profile a cold media composition accepts, by FFBOOT digest.
+coldMediaParent :: B.ByteString -> IO ColdCalibration
+coldMediaParent parent
+  | digest `elem` [calibrationDigest RetainedCalibration, calibrationDigest ResidentTransactions] = pure
+    (if digest == calibrationDigest RetainedCalibration then RetainedCalibration else ResidentTransactions)
+  | otherwise = H.failH "cold media requires an admitted parent FFBOOT"
+  where digest = sha parent
 
 coldSysDigest :: String
 coldSysDigest = "c393cd3cabdedb7680a92855539d4a9bc9b7ec18dcb09b9b73ec4e6ad5c6c19e"
@@ -513,6 +522,7 @@ composeColdPlayback calibration parent sys body elf = do
   let receipt = Playback.coldPlayReceipt playback
   case calibration of
     RetainedCalibration -> H.ensure (isJust (Playback.coldTelemetry playback)) "retained cold media requires the linked JPEG trace"
+    ResidentTransactions -> H.ensure (isJust (Playback.coldTelemetry playback)) "resident cold media requires the linked JPEG trace"
     IndexedCalibration -> H.ensure (not (isJust receipt)) "the compact PLAY receipt requires a cold media composition"
   let start = Playback.coldStart playback
       end = Playback.coldEnd playback
@@ -568,7 +578,7 @@ composeColdFileService cut prepared playReceipt parent image4 elf = do
       pure (B.take offset linkedBody <> patch <> B.drop (offset + B.length patch) linkedBody)
     _ -> H.failH "the startup journal requires an independently prepared card prefix"
   let end = start + fromIntegral (B.length body)
-      publications = [(pc, atOffset image4 (pc-0x61c400) (B.length bytes), bytes) | FS.Span pc bytes <- FS.coldRetired service]
+      publications = [(pc, atOffset image4 (pc-0x61c400) 4, B.take 4 bytes) | FS.Span pc bytes <- FS.coldRetired service]
       build = R.crc32 (U.putWord32 priorId <> body <> B.concat [U.putWord32 pc <> bytes | (pc,_,bytes) <- publications])
       receiptFits = case (playReceipt, FS.coldFileReceipt service) of
         (Nothing, Nothing) -> True
@@ -634,6 +644,9 @@ stageColdFileService cut cardPrefix bootPath sysPath image4Path elfPath = do
         FS.WholeFileService ->
           (parentDigest `elem` [calibrationDigest RetainedCalibration, "d9e89e9fe7af674a57b36e79a97d9a7ac4d9b149572950aaf7788f5f87b63c66"],
            "cold-file-service-sd.json")
+        FS.WholeFileServiceJournal ->
+          (parentDigest `elem` [calibrationDigest RetainedCalibration, calibrationDigest ResidentTransactions],
+           "cold-file-service-sd.json")
         FS.ReadWorkersOnly ->
           (parentDigest == "6ec67750368f7f14c92f5e0b92d856bf507bda94d1ee7419514aba5d3be3698c",
            "cold-file-read-workers-sd.json")
@@ -653,22 +666,27 @@ stageColdFileService cut cardPrefix bootPath sysPath image4Path elfPath = do
   ColdStage boot report <- composeColdFileService cut layout Nothing parent image4 elf
   writeColdStage sys boot [(reportName, report)]
 
-stageColdMedia :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
-stageColdMedia bootPath sysPath image4Path jpegBodyPath jpegElfPath serviceElfPath = do
+stageColdMedia :: Maybe FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdMedia cardPrefix bootPath sysPath image4Path jpegBodyPath jpegElfPath serviceElfPath = do
   parent <- H.readRegular 0x2000000 bootPath
   sys <- H.readRegular 4096 sysPath
   image4 <- H.readRegular 0x300000 image4Path
   jpegBody <- H.readRegular 0x5000 jpegBodyPath
   jpegElf <- H.readRegular 0x50000 jpegElfPath
   serviceElf <- H.readRegular 0x800000 serviceElfPath
-  (ColdStage withPlayback playbackReport, receipt) <- composeColdPlayback RetainedCalibration parent sys jpegBody jpegElf
-  ColdStage boot serviceReport <- composeColdFileService FS.WholeFileService Nothing receipt withPlayback image4 serviceElf
+  profile <- coldMediaParent parent
+  (ColdStage withPlayback playbackReport, receipt) <- composeColdPlayback profile parent sys jpegBody jpegElf
+  layout <- traverse (\path -> H.readRegular (128 * 1024 * 1024) path >>= checked . Journal.bindStartupLayout) cardPrefix
+  let cut = maybe FS.WholeFileService (const FS.WholeFileServiceJournal) cardPrefix
+  ColdStage boot serviceReport <- composeColdFileService cut layout receipt withPlayback image4 serviceElf
   writeColdStage sys boot [("cold-playback-sd.json", playbackReport), ("cold-file-service-sd.json", serviceReport)]
 
 main :: IO ()
 main = getArgs >>= \args -> case args of
   ["cold-media", parentBoot, parentSys, image4, jpegBody, jpegElf, serviceElf] ->
-    stageColdMedia parentBoot parentSys image4 jpegBody jpegElf serviceElf
+    stageColdMedia Nothing parentBoot parentSys image4 jpegBody jpegElf serviceElf
+  ["cold-media", parentBoot, parentSys, image4, jpegBody, jpegElf, serviceElf, cardPrefix] ->
+    stageColdMedia (Just cardPrefix) parentBoot parentSys image4 jpegBody jpegElf serviceElf
   ["cold-file-service", parentBoot, parentSys, image4, elf] -> stageColdFileService FS.WholeFileService Nothing parentBoot parentSys image4 elf
   ["cold-file-read-workers", parentBoot, parentSys, image4, elf] -> stageColdFileService FS.ReadWorkersOnly Nothing parentBoot parentSys image4 elf
   ["cold-journal-read-probe", parentBoot, parentSys, image4, elf] -> stageColdFileService FS.JournalReadProbe Nothing parentBoot parentSys image4 elf
@@ -724,4 +742,4 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-journal-startup-probe PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
       ,"       stage-root-telemetry cold-journal-startup-workers PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
       ,"       stage-root-telemetry cold-journal-startup-control PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
-      ,"       stage-root-telemetry cold-media RETAINED_FFBOOT RETAINED_FFSYS CANONICAL_IMAGE4 JPEG_BIN JPEG_ELF FILE_SERVICE_ELF"])
+      ,"       stage-root-telemetry cold-media PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 JPEG_BIN JPEG_ELF FILE_SERVICE_ELF [PREPARED_CARD_PREFIX]"])

@@ -30,6 +30,7 @@ usage = unlines
   , "       prepare-sd-boot-card journal-layout CARD_PREFIX"
   , "       prepare-sd-boot-card journal-seed [startup] OUTPUT"
   , "       prepare-sd-boot-card journal-recover CARD_PREFIX"
+  , "       prepare-sd-boot-card journal-plan CARD_PREFIX [WRITES]"
   , "       prepare-sd-boot-card journal-compare PREPARED_PREFIX PREFIX_SHA256 BUILD_ID READBACK_PREFIX"
   , "       prepare-sd-boot-card verify CARD_OR_PREFIX FFBOOT_SHA256 FFSYS_SHA256 [FOLDER/NAME=SHA256 ...]"
   , "       prepare-sd-boot-card write BY_ID_DEVICE SECTORS FFBOOT FFBOOT_SHA256 FFSYS FFSYS_SHA256 [FOLDER/NAME=JPEG ...]"
@@ -40,6 +41,7 @@ usage = unlines
   , "journal-layout independently reads the prefix and reports the two exclusive sector extents as JSON."
   , "journal-seed creates the playback or startup experiment's two-slot seed."
   , "journal-recover selects the latest complete telemetry record from a regular card prefix file."
+  , "journal-plan writes the startup journal's gate plan: the slots, their seed digests and the ordered write LBAs."
   , "journal-compare checks a startup readback against the reviewed prefix and permits changes only in its newer slot."
   , "verify reads a card image, prefix or read-back and requires exactly ffsys.bin and ffboot.bin with the digests,"
   , "and the listed DCIM files with theirs."
@@ -136,6 +138,30 @@ journalImage _ = H.failH usage
 
 journalLayout :: FilePath -> IO ()
 journalLayout path = H.readRegular prefixLimit path >>= either H.failH reportSlots . readJournalSlots
+
+-- | The prepared card's two slots and the generations' write order: generation @n@ to the slot
+-- holding @n-2@, so B, A, B, A and so on from generation 2.
+journalPlan :: [String] -> IO ()
+journalPlan (path : rest) = do
+  writes <- case rest of
+    [] -> pure 6
+    [text] -> case reads text of
+      [(value, "")] | value >= 1 && value <= 6 -> pure value
+      _ -> H.failH "not a write count between 1 and 6"
+    _ -> H.failH usage
+  bytes <- H.readRegular prefixLimit path
+  layout <- either H.failH pure (bindStartupLayout bytes)
+  let first = startupFirstLba layout
+      next = first + 8
+  bootDigest <- H.sha256 (startupBootSector layout)
+  slotA <- H.sha256 (B.take 4096 (B.drop (fromIntegral first * 512) bytes))
+  slotB <- H.sha256 (B.take 4096 (B.drop (fromIntegral next * 512) bytes))
+  BL.putStrLn (encode (object ["startup_journal" .= object
+    [ "first_lba" .= first, "card_sectors" .= startupCardSectors layout
+    , "partition_boot_sha256" .= bootDigest
+    , "slot_a_sha256" .= slotA, "slot_b_sha256" .= slotB
+    , "writes" .= take writes (cycle [next, first])]]))
+journalPlan _ = H.failH usage
 
 sitesArgument :: [String] -> IO (Maybe FilePath, [String])
 sitesArgument ("--sites" : path : rest) = pure (Just path, rest)
@@ -289,6 +315,7 @@ run :: [String] -> IO ()
 run ("image" : rest) = image rest
 run ("journal-image" : rest) = journalImage rest
 run ["journal-layout", path] = journalLayout path
+run ("journal-plan" : rest) = journalPlan rest
 run ["journal-seed", output] = writePrefix output playbackSeed
 run ["journal-seed", "startup", output] = writePrefix output startupSeed
 run ("journal-recover" : rest) = journalRecover rest
