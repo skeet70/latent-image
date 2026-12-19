@@ -19,6 +19,7 @@ _VARIANTS = {
         data = ["src/target.rs"],
         out = name + "/libxm1_persistence_guard.rlib",
         rlib_deps = {"xm1_trace": C1_TRACE},
+        rlib_search_deps = ["//replacement/trace/wire:arm"],
         rustc_flags = ["--cfg", C1_CFG] + [flag for cfg in cfgs for flag in ["--cfg", cfg]],
         tags = ["manual"],
     )
