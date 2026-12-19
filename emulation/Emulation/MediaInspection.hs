@@ -13,10 +13,10 @@ import Numeric (showHex)
 -- | One bounded read of the declared 4 GiB fixture.
 data SectorExtent = SectorExtent Word32 Word32 deriving (Eq, Show)
 
-sectorExtent :: Word32 -> Word32 -> Either String SectorExtent
-sectorExtent first count
+sectorExtent :: Word32 -> Word32 -> Word32 -> Either String SectorExtent
+sectorExtent card first count
   | count == 0 || count > 512 = Left "sector inspection requires 1..512 sectors"
-  | toInteger first + toInteger count > 8388608 = Left "sector inspection exceeds the 4 GiB fixture"
+  | toInteger first + toInteger count > toInteger card = Left "sector inspection exceeds the card capacity"
   | otherwise = Right (SectorExtent first count)
 
 extentFirst :: SectorExtent -> Word32

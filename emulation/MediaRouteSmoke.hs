@@ -212,10 +212,6 @@ fixtureBytes = 3515192
 fixtureSha :: Digest
 fixtureSha = Digest "40bc1f32a0091307e1d2e18b5855ce110373afa60d81878296ee62f7e2f05969"
 
--- | The run document's sd node declares 8388608 sectors.
-cardBytes :: Integer
-cardBytes = 4294967296
-
 -- | Re-holding P stores the same ADC3 sample that is already held; FujiMod's setter only replaces
 -- the converter's external sample (emulator/src/session/inputs.rs:25-35, emulator-exr2-io/src/adc/
 -- controller.rs:54-56). The bridge then advances its fixed MODE_DIAL_SETTLE of 40,000,000 instructions.
@@ -253,7 +249,8 @@ parseHex32 text = case T.unpack text of
   _ -> Nothing
 
 data StartupJournalPlan = StartupJournalPlan
-  { journalSlotA :: MI.SectorExtent
+  { journalCardSectors :: Word32
+  , journalSlotA :: MI.SectorExtent
   , journalSlotB :: MI.SectorExtent
   , journalSlotASha :: T.Text
   , journalSlotBSha :: T.Text
@@ -310,6 +307,7 @@ parseNativeGate _ = Left "native gate is not an object"
 
 parseStartupJournal :: Fields -> Either String StartupJournalPlan
 parseStartupJournal plan = do
+  card <- maybe (Left "startup journal lacks card_sectors") Right (num "card_sectors" plan)
   first <- maybe (Left "startup journal lacks first_lba") Right (num "first_lba" plan)
   firstSha <- maybe (Left "startup journal lacks slot_a_sha256") Right (textAt "slot_a_sha256" plan)
   secondSha <- maybe (Left "startup journal lacks slot_b_sha256") Right (textAt "slot_b_sha256" plan)
@@ -318,9 +316,9 @@ parseStartupJournal plan = do
     _ -> Left "startup journal lacks its ordered writes"
   unless (not (null writes) && all (\lba -> lba == first || lba == first + 8) writes)
     (Left "startup journal writes leave the two slots")
-  slotA <- either Left Right (MI.sectorExtent first 8)
-  slotB <- either Left Right (MI.sectorExtent (first + 8) 8)
-  Right (StartupJournalPlan slotA slotB firstSha secondSha writes)
+  slotA <- either Left Right (MI.sectorExtent card first 8)
+  slotB <- either Left Right (MI.sectorExtent card (first + 8) 8)
+  Right (StartupJournalPlan card slotA slotB firstSha secondSha writes)
   where
     address value = case fromJSON value of
       Success lba -> Right lba
@@ -374,16 +372,13 @@ clusterSector v (Cluster c) = Sector (dataStart v + (c - 2) * volClusterSectors 
 sectorSignature :: B.ByteString -> Bool
 sectorSignature bytes = B.length bytes == 512 && B.drop 510 bytes == "\x55\xaa"
 
-cardSectors :: Word64
-cardSectors = fromIntegral (cardBytes `div` 512)
-
-parseBootPartition :: B.ByteString -> Either String (Sector, Word64)
-parseBootPartition mbr
+parseBootPartition :: Word64 -> B.ByteString -> Either String (Sector, Word64)
+parseBootPartition capacity mbr
   | not (sectorSignature mbr) = Left "invalid MBR signature"
   | B.index mbr 446 `notElem` [0,0x80] || B.index mbr 450 /= 0x0c = Left "expected a primary FAT32 LBA partition"
   | B.any (/=0) (B.take (3*16) (B.drop 462 mbr)) = Left "expected only one MBR partition"
   | otherwise = do
-      geometry <- SD.cardGeometry cardSectors
+      geometry <- SD.cardGeometry capacity
       if first == SD.partitionStart && size == SD.geometryPartitionSectors geometry
         then Right (Sector (fromIntegral first), SD.geometryFilesystemSectors geometry)
         else Left "MBR partition differs from the SD boot geometry"
@@ -519,13 +514,13 @@ data Folder = Folder { folderName :: B.ByteString, folderExtents :: [Extent], fo
 
 data CardView = CardView { viewVolume :: Volume, viewCard :: Card, viewDcimExtents :: [Extent], viewFolders :: [Folder] }
 
-walkCard :: SectorReader -> IO CardView
-walkCard reader = do
+walkCard :: Word64 -> SectorReader -> IO CardView
+walkCard sectors reader = do
   first <- reader (Sector 0) 1
-  (origin, capacity, boot) <- if fat32BootMarker first then pure (Sector 0, cardSectors, first) else do
-    (origin, capacity) <- either (harness . ("card partition: " ++)) pure (parseBootPartition first)
+  (origin, capacity, boot) <- if fat32BootMarker first then pure (Sector 0, sectors, first) else do
+    (origin, filesystem) <- either (harness . ("card partition: " ++)) pure (parseBootPartition sectors first)
     boot <- reader origin 1
-    pure (origin, capacity, boot)
+    pure (origin, filesystem, boot)
   volume <- either (harness . ("card boot sector: " ++)) pure (parseVolume origin capacity boot)
   cache <- newIORef Map.empty
   let card = Card reader volume cache
@@ -565,8 +560,8 @@ inspectionLabel :: InspectionPhase -> T.Text
 inspectionLabel BeforeRoute = "media-inspection-before"
 inspectionLabel _ = "media-inspection-after"
 
-inspectCard :: Maybe StartupJournalPlan -> FilePath -> FilePath -> InspectionPhase -> Bridge -> Journal -> (CardView -> IO a) -> IO a
-inspectCard plan original directory phase bridge journal consume = withBinaryFile original ReadMode $ \input -> do
+inspectCard :: Word64 -> Maybe StartupJournalPlan -> FilePath -> FilePath -> InspectionPhase -> Bridge -> Journal -> (CardView -> IO a) -> IO a
+inspectCard card plan original directory phase bridge journal consume = withBinaryFile original ReadMode $ \input -> do
   (before, _) <- mediaState bridge
   total <- newIORef (0 :: Word64)
   reports <- newIORef []
@@ -580,7 +575,7 @@ inspectCard plan original directory phase bridge journal consume = withBinaryFil
           let n = min maxMediaRead (count - offset)
               at = toInteger first + toInteger offset
           require (at <= toInteger (maxBound :: Word32)) "card inspection sector address wraps"
-          extent <- either harness pure (MI.sectorExtent (fromInteger at) n)
+          extent <- either harness pure (MI.sectorExtent (fromIntegral card) (fromInteger at) n)
           actual <- readSectors bridge (Sector (fromInteger at)) n
           forM_ (MI.extentOutside excluded extent) $ \piece -> do
             let skip = fromIntegral (MI.extentFirst piece - fromInteger at) * 512
@@ -592,7 +587,7 @@ inspectCard plan original directory phase bridge journal consume = withBinaryFil
             report <- evaluate (force (MI.inspectionValue comparison))
             modifyIORef' reports (report :)
           pure actual)
-  result <- walkCard reader >>= consume
+  result <- walkCard card reader >>= consume
   (after, _) <- mediaState bridge
   comparisons <- reverse <$> readIORef reports
   allMatch <- readIORef matches
@@ -620,6 +615,7 @@ data SdState = SdState
   { sdCompleted :: Word64
   , sdAccepted :: Word64
   , sdDirty :: Word64
+  , sdSectors :: Word64
   , sdProtected :: Maybe Bool
   , sdPresent :: Maybe Bool
   , sdHistory :: [SdCommand]
@@ -630,10 +626,11 @@ parseSd fields = do
   completed <- need "completed"
   accepted <- need "accepted_writes"
   dirty <- need "dirty_sectors"
+  sectors <- need "sectors"
   history <- case KM.lookup "history" fields of
     Just (Array items) -> mapM entry (toList items)
     _ -> Left "media-state lacks history"
-  Right (SdState completed accepted dirty (num "write_protected" fields) (num "present" fields) history)
+  Right (SdState completed accepted dirty sectors (num "write_protected" fields) (num "present" fields) history)
   where
     need field = maybe (Left ("media-state lacks " ++ K.toString field)) Right (num field fields)
     entry (Object o) = maybe (Left "media-state history entry") Right
@@ -2012,17 +2009,33 @@ fileBoundaryCalls ledger hits service = do
     "file boundary observation lost trace hits"
   pair selected
 
-checkFileServiceGuest :: Bridge -> Journal -> FS.ColdFileService -> IO ()
-checkFileServiceGuest bridge journal service = do
+checkFileServiceGuest :: Bridge -> Journal -> Maybe StartupJournalPlan -> FS.ColdFileService -> IO ()
+checkFileServiceGuest bridge journal plan service = do
   let spans = FS.coldBody service : FS.coldRetired service
+      layout = FS.journalPlanAddress =<< FS.coldJournalProbe service
   forM_ spans $ \(FS.Span address expected) -> do
     actual <- readGuest bridge address (B.length expected)
-    require (actual == expected) ("cold file service differs from its link at " ++ hex32 address)
+    case [ at - address | Just at <- [layout], at >= address
+         , toInteger at + 16 <= toInteger address + toInteger (B.length expected) ] of
+      [] -> require (actual == expected) ("cold file service differs from its link at " ++ hex32 address)
+      offset : _ -> do
+        let (before, rest) = B.splitAt (fromIntegral offset) actual
+            (bound, after) = B.splitAt 16 rest
+            (expectedBefore, expectedRest) = B.splitAt (fromIntegral offset) expected
+        require (before == expectedBefore && after == B.drop 16 expectedRest)
+          ("cold file service differs from its link at " ++ hex32 address)
+        require (B.take 4 bound == "\x53\x4a\x50\x31") "journal card layout magic differs"
+        forM_ plan $ \p -> require
+          (le bound 4 4 == fromIntegral (MI.extentFirst (journalSlotA p))
+            && le bound 8 4 == fromIntegral (journalCardSectors p))
+          ("journal card layout binds " ++ show (le bound 4 4) ++ "/" ++ show (le bound 8 4)
+            ++ ", the gate plan binds " ++ show (MI.extentFirst (journalSlotA p)) ++ "/" ++ show (journalCardSectors p))
   note journal "cold-file-service-guest-bytes" (object
-    ["spans" .= length spans, "bytes" .= sum (map (B.length . FS.spanBytes) spans)])
+    ["spans" .= length spans, "bytes" .= sum (map (B.length . FS.spanBytes) spans)
+    , "journal_layout_excluded" .= fmap (\at -> object ["address" .= at, "bytes" .= (16 :: Int)]) layout])
 
-runRoute :: Options -> Maybe NativeGateSpec -> Maybe PO.Package -> Maybe FS.ColdFileService -> Maybe (TraceBoundary -> IO ()) -> IORef (Maybe PO.Witness) -> IORef (Maybe PO.QualificationEvidence) -> FilePath -> FilePath -> Bridge -> Journal -> Observed -> IO ()
-runRoute options gate owned fileService telemetry ownedPreparation ownedWitness directory original bridge journal observed = do
+runRoute :: Options -> Maybe NativeGateSpec -> Maybe PO.Package -> Maybe FS.ColdFileService -> Maybe (TraceBoundary -> IO ()) -> IORef (Maybe PO.Witness) -> IORef (Maybe PO.QualificationEvidence) -> Word64 -> FilePath -> FilePath -> Bridge -> Journal -> Observed -> IO ()
+runRoute options gate owned fileService telemetry ownedPreparation ownedWitness cardCapacity directory original bridge journal observed = do
   let route = optRoute options
       journalPlan = gate >>= gateStartupJournal
       fileCut = fromMaybe FS.WholeFileService (selectedFileCut options)
@@ -2032,7 +2045,11 @@ runRoute options gate owned fileService telemetry ownedPreparation ownedWitness 
       sites = routeSites route ++ (if route == PlayRoute then decodeObservationSites owned else [])
         ++ maybe [] (fileServiceSites fileCut) fileService ++ [site | isJust receipt, site <- fileCallbackSites]
       completionReads = ["reads" .= fileCompletionReads sites | isJust receipt]
-  forM_ fileService (checkFileServiceGuest bridge journal)
+  forM_ fileService (checkFileServiceGuest bridge journal journalPlan)
+  forM_ journalPlan $ \plan -> do
+    (_, sd) <- mediaState bridge
+    require (sdSectors sd == fromIntegral (journalCardSectors plan))
+      ("card model reports " ++ show (sdSectors sd) ++ " sectors, the gate plan binds " ++ show (journalCardSectors plan))
   mediaTaskAtReady <- forM receipt $ \placed -> do
     bytes <- readGuest bridge (FS.receiptBase placed) (fromIntegral (FS.receiptLength placed))
     require (B.all (== 0) bytes) "cold file receipt was already active before PLAY"
@@ -2051,7 +2068,7 @@ runRoute options gate owned fileService telemetry ownedPreparation ownedWitness 
     either harness pure (PJ.parseBegin (Object begun))
     writeIORef (obsJpegActive observed) True
     note journal "jpeg-observation-begin" (Object begun)
-  (before, target, fixture) <- inspectCard journalPlan original directory BeforeRoute bridge journal $ \view -> do
+  (before, target, fixture) <- inspectCard cardCapacity journalPlan original directory BeforeRoute bridge journal $ \view -> do
     (target, fixture) <- verifyFixture view
     pure (view, target, fixture)
   note journal "card-before" (viewValue before)
@@ -2209,7 +2226,7 @@ runRoute options gate owned fileService telemetry ownedPreparation ownedWitness 
               , "sd_commands" .= map (sdCommandValue index) seen, "sd_commands_outside_history" .= lost ])
             window (index + 1) (if active || index == 0 then 0 else quiet + 1 :: Int) sd count
   final <- window (0 :: Int) (0 :: Int) sd0 startHits
-  forM_ fileService (checkFileServiceGuest bridge journal)
+  forM_ fileService (checkFileServiceGuest bridge journal journalPlan)
   forM_ ((,) <$> receipt <*> mediaTaskAtReady) $ \(placed, task) -> do
     settledTask <- readMediaTask bridge
     require (settledTask == task) "PLAY media task allocation changed"
@@ -2263,7 +2280,7 @@ runRoute options gate owned fileService telemetry ownedPreparation ownedWitness 
              , "programmed_jobs" .= programmed, "endpoint_loads" .= endpoints, "released_jobs" .= released, "all_jobs_sampled" .= covered]))
   decode <- readIORef (obsDecode observed)
   note journal "decode-binding" (maybe Null snd decode)
-  (after, intact, added) <- inspectCard journalPlan original directory (if route == PlayRoute then AfterPlayback else AfterCapture) bridge journal $ \view -> do
+  (after, intact, added) <- inspectCard cardCapacity journalPlan original directory (if route == PlayRoute then AfterPlayback else AfterCapture) bridge journal $ \view -> do
     intact <- try (verifyFixture view)
     added <- newFiles directory before view
     pure (view, intact, added)
@@ -2635,13 +2652,16 @@ main = do
     either (harness . ("composed image: " ++)) pure (CU.bindComposedImage elfBytes publicationBytes)
   originalBefore <- cardStat card
   let CardStat originalSize _ _ = originalBefore
-  require (originalSize == cardBytes) "card image is not the declared 4 GiB capacity"
+      cardCapacity = maybe (fromIntegral originalSize `div` 512)
+        (fromIntegral . journalCardSectors) (gateSpec >>= gateStartupJournal)
+  require (originalSize == toInteger cardCapacity * 512) "card image size differs from the planned card capacity"
   originalShaBefore <- fileDigest card
   createDirectory (directory </> "card")
   let copy = directory </> "card" </> "card.img"
   callProcess "cp" ["--reflink=auto", "--", card, copy]
   copyStat <- cardStat copy
-  require (copyStat /= originalBefore && (let CardStat s _ _ = copyStat in s) == cardBytes) "card copy is not a distinct 4 GiB file"
+  require (copyStat /= originalBefore && (let CardStat s _ _ = copyStat in s) == originalSize)
+    "card copy is not a distinct file of the card's size"
   checkpoints <- makeAbsolute (maybe "private-data/emulator-checkpoints/xm1-ram-push-fujimod" id (optCheckpoints options))
   createDirectoryIfMissing True checkpoints
   let arguments =
@@ -2707,7 +2727,7 @@ main = do
       forM_ mismatch (harness . ("booted composed image: " ++) . show)
       note journal "composed-image-verified" (CU.composedImageJson image)
     snapshot TraceReady
-    stopped <- try (runRoute options gateSpec owned fileService snapshotTrace ownedPreparation ownedWitness directory card bridge journal observed)
+    stopped <- try (runRoute options gateSpec owned fileService snapshotTrace ownedPreparation ownedWitness cardCapacity directory card bridge journal observed)
     case stopped of
       Left (BridgeStopped message) -> do
         writeIORef (obsStop observed) (Just message)
