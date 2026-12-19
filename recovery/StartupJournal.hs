@@ -5,6 +5,7 @@ module StartupJournal
 
 import Control.Monad (forM, unless, when)
 import Data.Aeson (FromJSON (..), ToJSON (..), Value, eitherDecodeStrict', object, withObject, (.:), (.=))
+import qualified Data.Aeson.Key as K
 import Data.Aeson.Types (Pair)
 import qualified Data.ByteString as B
 import qualified Data.Map.Strict as M
@@ -25,7 +26,11 @@ recordsOffset = traceOffset + traceWords * 4 + 32
 
 seedTag, generationTag :: B.ByteString
 seedTag = "XM1JNL01BOOTJ001"
-generationTag = "XM1JNL01BOOTJ002"
+generationTag = "XM1JNL01BOOTJ003"
+
+-- | The startup-state block (`xm1_trace_wire::journal::state`), right after Task 28's stack field.
+stateBytes :: Int
+stateBytes = 0x2d0
 
 wordAt :: B.ByteString -> Int -> Word32
 wordAt bytes at = sum [fromIntegral (B.index bytes (at + i)) * 256 ^ i | i <- [0 .. 3 :: Int]]
@@ -55,6 +60,7 @@ data StartupGeneration = StartupGeneration
   , generationTrace :: [Word32]
   , generationRing :: StartupRing
   , generationWrap :: StartupWrap
+  , generationState :: [Word32]
   }
 
 data StartupSlot = SlotSeed | SlotEmpty | SlotGeneration StartupGeneration | SlotInvalid String
@@ -88,22 +94,24 @@ decodeSlot sites bytes
       Right generation -> SlotGeneration generation
       Left reason -> SlotInvalid reason
   | emptyPattern bytes = SlotEmpty
-  | otherwise = SlotInvalid ("the tag " ++ show (B.take 16 bytes) ++ " is neither the seed nor BOOTJ002")
+  | otherwise = SlotInvalid ("the tag " ++ show (B.take 16 bytes) ++ " is neither the seed nor BOOTJ003")
 
 decodeGeneration :: M.Map Word16 String -> B.ByteString -> Either String StartupGeneration
 decodeGeneration sites bytes = do
   let generation = wordAt bytes 16
       build = wordAt bytes 20
   unless (validCrc bytes) (Left "the generation's CRC differs")
-  unless (generation >= 2 && generation <= 6) (Left ("generation " ++ show generation ++ " is not a journal generation"))
-  (ring, wrap) <- decodeRing sites bytes
+  unless (generation >= 2 && generation <= 5) (Left ("generation " ++ show generation ++ " is not a journal generation"))
+  (ring, wrap, stateAt) <- decodeRing sites bytes
+  unless (stateAt + stateBytes <= crcAt && wordAt bytes stateAt == 0x31425453) (Left "the startup-state block is absent or leaves the slot")
   let readStatuses = [wordAt bytes 28, wordAt bytes 32]
       root = map (wordAt bytes) [40, 44 .. 100]
       application = map (wordAt bytes) [104, 108 .. 164]
       trace = map (wordAt bytes) [traceOffset, traceOffset + 4 .. traceOffset + 4 * (traceWords - 1)]
-  pure (StartupGeneration generation build (wordAt bytes 24) (wordAt bytes 36) readStatuses root application trace ring wrap)
+  pure (StartupGeneration generation build (wordAt bytes 24) (wordAt bytes 36) readStatuses root application trace ring wrap
+    (map (wordAt bytes) [stateAt, stateAt + 4 .. stateAt + stateBytes - 4]))
 
-decodeRing :: M.Map Word16 String -> B.ByteString -> Either String (StartupRing, StartupWrap)
+decodeRing :: M.Map Word16 String -> B.ByteString -> Either String (StartupRing, StartupWrap, Int)
 decodeRing sites bytes = do
   let ringHeader = traceOffset + traceWords * 4
       recordSize = wordAt bytes ringHeader
@@ -158,7 +166,7 @@ decodeRing sites bytes = do
                    wordAt bytes (retainedAt + 12 * index + 8), 0) | index <- [0 .. retainedCount - 1]]
   pure (StartupRing recordSize capacity stored dropped foreignCount (wordAt bytes (ringHeader + 20))
     (wordAt bytes (ringHeader + 24)) (wordAt bytes (ringHeader + 28)) events requests retained stack,
-    StartupWrap wrapRecordSize wrapCapacity wrapFirst wrapWritten wrapEvents)
+    StartupWrap wrapRecordSize wrapCapacity wrapFirst wrapWritten wrapEvents, summaryEnd + 16)
 
 slotText :: String -> StartupSlot -> String
 slotText label slot = label ++ " " ++ case slot of
@@ -176,8 +184,7 @@ statusName :: Word32 -> String
 statusName 2 = "attach-checkpoint"
 statusName 3 = "capacity-checkpoint"
 statusName 4 = "play-open-checkpoint"
-statusName 5 = "play-close-checkpoint"
-statusName 6 = "play-complete"
+statusName 5 = "play-complete"
 statusName generation = "generation-" ++ show generation
 
 -- | The newest valid generation @n@ in its slot with @n-1@ valid in the other, or a torn newest
@@ -236,7 +243,8 @@ slotJson slot = case slot of
     , "build" .= generationBuild generation, "tick" .= generationTick generation
     , "ring" .= ringJson (generationRing generation)
     , "wrap" .= wrapJson (generationWrap generation)
-    , "trace" .= traceJson (generationTrace generation)]
+    , "trace" .= traceJson (generationTrace generation)
+    , "state" .= stateJson (generationState generation)]
   SlotInvalid reason -> object ["status" .= ("invalid" :: String), "reason" .= reason]
 
 generationJson :: StartupGeneration -> [Pair]
@@ -250,7 +258,57 @@ generationJson generation =
   , "ring" .= ringJson (generationRing generation)
   , "wrap" .= wrapJson (generationWrap generation)
   , "trace" .= traceJson (generationTrace generation)
+  , "state" .= stateJson (generationState generation)
   ]
+
+-- | The startup-state block's fields by their `journal::state` offsets.
+stateJson :: [Word32] -> Value
+stateJson block = object
+  [ "tick" .= at 0x004
+  , "gate" .= object
+      [ "channel_states" .= [half (0x008 + 2 * m) | m <- [0 .. 5]]
+      , "completion_mask" .= hex (at 0x014), "channel_three_result" .= hex (at 0x018), "startup_mode" .= hex (at 0x01c) ]
+  , "tasks" .= [taskJson (0x020 + 24 * row) | row <- [0 .. 5]]
+  , "heap" .= object ["arena_base" .= hex (at 0x0b0), "arena_end" .= hex (at 0x0b4), "highest_written" .= hex (at 0x0b8)]
+  , "panel_actor" .= object (zip ["+0x14", "+0x18", "+0x1c", "+0x28", "+0x48", "+0x1cc", "+0x1d0"] [toJSON (hex (at (0x0bc + 4 * i))) | i <- [0 .. 6]])
+  , "panel_state_0x96bd74" .= range 0x0d8 11
+  , "scanout_runtime" .= [object (zip ["+0x00", "+0x04", "+0x08", "+0x0c", "+0x14", "+0x54"] [toJSON (hex (at (0x104 + 24 * e + 4 * i))) | i <- [0 .. 5]]) | e <- [0, 1]]
+  , "timing" .= object (zip ["0x942a04", "0x942a08", "0x942a10", "0x942a14", "0x942a4c"] [toJSON (hex (at (0x134 + 4 * i))) | i <- [0 .. 4]])
+  , "irq_cells_0x917ed0" .= range 0x148 5
+  , "options_0x916610" .= hex (at 0x15c)
+  , "scanout_registers" .= object (zip ["0xfff6b000", "0xfff6b034", "0xfff6b040", "0xfff6e000", "0xfff6e034", "0xfff6e040"] [toJSON (hex (at (0x160 + 4 * i))) | i <- [0 .. 5]])
+  , "progress" .= progressJson ]
+  where
+    at :: Int -> Word32
+    at offset = if offset `div` 4 < length block then block !! (offset `div` 4) else 0
+    half offset = let word = at (offset - offset `mod` 4) in if offset `mod` 4 == 0 then word `mod` 0x10000 else word `div` 0x10000
+    range offset count = [hex (at (offset + 4 * i)) | i <- [0 .. count - 1]]
+    taskJson offset = object
+      [ "id" .= at offset, "present" .= (at (offset + 4) /= 0), "domain" .= (at (offset + 4) `div` 0x10000)
+      , "slot" .= (at (offset + 4) `mod` 0x10000), "state" .= (at (offset + 8) `mod` 0x100)
+      , "priority" .= ((at (offset + 8) `div` 0x100) `mod` 0x100), "flags" .= ((at (offset + 8) `div` 0x10000) `mod` 0x100)
+      , "stack_base" .= hex (at (offset + 12)), "stack_bytes" .= at (offset + 16), "untouched_bytes" .= at (offset + 20)
+      , "high_water_bytes" .= (at (offset + 16) - min (at (offset + 16)) (at (offset + 20))) ]
+    progressAt offset
+      | offset < 0x0e0 = at (0x178 + offset)
+      | offset >= 0x100 && offset < 0x138 = at (0x178 + 0x0e0 + offset - 0x100)
+      | offset >= 0x180 && offset < 0x1a0 = at (0x178 + 0x118 + offset - 0x180)
+      | offset >= 0x1c0 && offset < 0x1e0 = at (0x178 + 0x138 + offset - 0x1c0)
+      | otherwise = 0
+    entryNames = ["isr_one", "isr_zero", "scheduler_register", "capture", "item_configuration", "range_packet", "range_enabled"
+      , "group_options", "commit", "commit_zero", "commit_one", "blank", "frame_step", "fifo_guard"] :: [String]
+    progressJson = object
+      [ "entries" .= object [ fromString' name .= object ["entered" .= progressAt (16 * i), "returned" .= progressAt (16 * i + 4)
+          , "first_tick" .= progressAt (16 * i + 8), "last_tick" .= progressAt (16 * i + 12)] | (i, name) <- zip [0 ..] entryNames ]
+      , "capture_wait" .= object ["state" .= progressAt 0x100, "start_tick" .= progressAt 0x104, "end_tick" .= progressAt 0x108
+          , "last_control" .= hex (progressAt 0x10c), "reads" .= progressAt 0x110, "engine_plus_one" .= progressAt 0x114]
+      , "commit_registrations" .= progressAt 0x118, "commit_registration_result" .= hex (progressAt 0x11c)
+      , "isr_registrations" .= progressAt 0x120, "isr_registration_result" .= hex (progressAt 0x124)
+      , "isr_timing_status_first" .= hex (progressAt 0x128), "isr_timing_status_last" .= hex (progressAt 0x12c)
+      , "buffers_published" .= progressAt 0x130, "buffers_published_first_tick" .= progressAt 0x134
+      , "frame_words" .= [hex (progressAt (0x180 + 4 * i)) | i <- [0 .. 7]]
+      , "guard_words" .= [hex (progressAt (0x1c0 + 4 * i)) | i <- [0 .. 7]] ]
+    fromString' = K.fromString
 
 ringJson :: StartupRing -> Value
 ringJson ring = object

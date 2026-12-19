@@ -55,25 +55,155 @@ pub unsafe fn load_runtime(engine:Engine)->RuntimeState {
     for index in 0..6 {let first=word(r+0x24+index*4);let second=word(r+0x3c+index*4);state.completion_callbacks[index]=if first==0{None}else{Some(CallbackId(first))};state.secondary_callbacks[index]=if second==0{None}else{Some(CallbackId(second))};}
     state
 }
-/// Loads the stock runtime, saved and input records into a zeroed `state` in place.
-pub unsafe fn load_engine(engine:Engine,state:&mut EngineState) {
-    let s=saved_base(engine);let i=input_base(engine);state.runtime=load_runtime(engine);
-    let saved=&mut state.saved;
-    saved.control=RegisterWord(word(s));saved.geometry_control=RegisterWord(word(s+4));saved.format=RegisterWord(word(s+8));saved.timing=RegisterWord(word(s+0xc));saved.extent=RegisterWord(word(s+0x10));saved.sync=RegisterWord(word(s+0x14));saved.engine_one_control=RegisterWord(word(s+0x18));
-    saved.window_start=RegisterWord(word(s+0x1c));saved.window_end=RegisterWord(word(s+0x20));saved.output_start=RegisterWord(word(s+0x24));saved.output_end=RegisterWord(word(s+0x28));saved.horizontal_scale=RegisterWord(word(s+0x2c));saved.vertical_scale=RegisterWord(word(s+0x30));saved.origin=RegisterWord(word(s+0x34));saved.crop_start=RegisterWord(word(s+0x38));saved.crop_end=RegisterWord(word(s+0x3c));saved.crop_step=RegisterWord(word(s+0x40));saved.auxiliary_start=RegisterWord(word(s+0x44));saved.auxiliary_end=RegisterWord(word(s+0x48));saved.auxiliary_step=RegisterWord(word(s+0x4c));saved.output_control=RegisterWord(word(s+0x50));saved.plane_control=RegisterWord(word(s+0x54));saved.auxiliary_control=RegisterWord(word(s+0x58));
-    for index in 0..4 {for (base,plane) in [(s+0x5c,&mut saved.primary_planes[index]),(s+0xa8,&mut saved.secondary_planes[index])]{let base=base+index*16;plane.origin=RegisterWord(word(base));plane.layout=RegisterWord(word(base+4));plane.stride=RegisterWord(word(base+8));plane.address=RegisterWord(word(base+12));}}
+#[derive(Default)]
+pub(crate) struct PendingCommit {
+    // Saved rectangle coordinates remain unreversed through input publication.
+    pub saved: SavedRegisters,
+    pub two_sources: [RectangleSource; 2],
+    pub ten_sources: [RectangleSource; 10],
+    vertical_offset: CoordinateOffset,
+    horizontal_offset: CoordinateOffset,
+    alternate_mask: RegisterWord,
+}
+
+#[derive(Clone, Copy, Default)]
+struct InputRectangleNibbles(u16);
+
+impl InputRectangleNibbles {
+    fn new(h: u32, v: u32) -> Self {
+        Self((((h >> 12) & 0xf) | ((h >> 24) & 0xf0)
+            | ((v >> 4) & 0xf00) | ((v >> 16) & 0xf000)) as u16)
+    }
+
+    fn restore(self, coordinates: &RectangleRegisters) -> RectangleRegisters {
+        let bits = u32::from(self.0);
+        RectangleRegisters {
+            horizontal: RegisterWord((coordinates.horizontal.0 & 0x0fff0fff) | ((bits & 0xf) << 12) | ((bits & 0xf0) << 24)),
+            vertical: RegisterWord((coordinates.vertical.0 & 0x0fff0fff) | ((bits & 0xf00) << 4) | ((bits & 0xf000) << 16)),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct RectangleSource {
+    level: FloatBits,
+    color: ColorWord,
+    opacity: Opacity,
+    pub reverse: u8,
+    input_nibbles: InputRectangleNibbles,
+}
+
+impl RectangleSource {
+    fn appearance(&self) -> RectangleAppearance {
+        RectangleAppearance { level: self.level, color: self.color, opacity: self.opacity }
+    }
+
+    pub(crate) fn input_rectangle(&self, unreversed: &RectangleRegisters) -> RectangleRegisters {
+        self.input_nibbles.restore(unreversed)
+    }
+}
+
+#[inline(never)]
+pub(crate) unsafe fn sample_pending(engine: Engine, state: &mut PendingCommit) -> CommitPending {
+    let r = runtime_base(engine);
+    let mode = CaptureMode(word(r + 4));
+    let auxiliary = ConfigurationAuxiliary(word(r + 8));
+    let pending = CommitPending(word(r + 12));
+    let s = saved_base(engine);
+    let i = input_base(engine);
+    let saved = &mut state.saved;
+    saved.control=RegisterWord(word(s));saved.format=RegisterWord(word(s+8));saved.timing=RegisterWord(word(s+0xc));saved.extent=RegisterWord(word(s+0x10));saved.sync=RegisterWord(word(s+0x14));saved.engine_one_control=RegisterWord(word(s+0x18));
+    saved.window_start=RegisterWord(word(s+0x1c));saved.window_end=RegisterWord(word(s+0x20));saved.output_start=RegisterWord(word(s+0x24));saved.output_end=RegisterWord(word(s+0x28));saved.horizontal_scale=RegisterWord(word(s+0x2c));saved.vertical_scale=RegisterWord(word(s+0x30));saved.crop_start=RegisterWord(word(s+0x38));saved.crop_end=RegisterWord(word(s+0x3c));saved.crop_step=RegisterWord(word(s+0x40));saved.auxiliary_start=RegisterWord(word(s+0x44));saved.auxiliary_end=RegisterWord(word(s+0x48));saved.auxiliary_step=RegisterWord(word(s+0x4c));saved.output_control=RegisterWord(word(s+0x50));saved.plane_control=RegisterWord(word(s+0x54));saved.auxiliary_control=RegisterWord(word(s+0x58));
+    for index in 0..4 {for (base,plane) in [(s+0x5c,&mut saved.primary_planes[index]),(s+0xa8,&mut saved.secondary_planes[index])]{let base=base+index*16;plane.layout=RegisterWord(word(base+4));plane.stride=RegisterWord(word(base+8));plane.address=RegisterWord(word(base+12));}}
     saved.primary_control=RegisterWord(word(s+0x9c));saved.secondary_control=RegisterWord(word(s+0xa0));saved.overlay_control=RegisterWord(word(s+0xa4));saved.rectangle_mask=RegisterWord(word(s+0xe8));
     for index in 0..2 {saved.two_rectangles[index].horizontal=RegisterWord(word(s+0xec+index*8));saved.two_rectangles[index].vertical=RegisterWord(word(s+0xf0+index*8));saved.two_extents[index]=RegisterWord(word(s+0x174+index*4));saved.default_levels[index]=RegisterWord(word(s+0x14c+index*4));}
     for index in 0..10 {saved.ten_rectangles[index].horizontal=RegisterWord(word(s+0xfc+index*8));saved.ten_rectangles[index].vertical=RegisterWord(word(s+0x100+index*8));}
-    saved.level_selectors=RegisterWord(word(s+0x154));for index in 0..4 {saved.default_colors[index]=RegisterWord(word(s+0x158+index*4));}saved.color_selectors=RegisterWord(word(s+0x168));saved.default_opacities=RegisterWord(word(s+0x16c));saved.opacity_selectors=RegisterWord(word(s+0x170));
+    saved.level_selectors=RegisterWord(word(s+0x154));saved.color_selectors=RegisterWord(word(s+0x168));saved.default_opacities=RegisterWord(word(s+0x16c));saved.opacity_selectors=RegisterWord(word(s+0x170));
     saved.overlay_start=RegisterWord(word(s+0x17c));saved.overlay_end=RegisterWord(word(s+0x180));saved.overlay_step=RegisterWord(word(s+0x184));saved.overlay_format=RegisterWord(word(s+0x188));saved.overlay_address=RegisterWord(word(s+0x18c));saved.overlay_stride=RegisterWord(word(s+0x190));saved.overlay_enable=RegisterWord(word(s+0x194));saved.interrupt_control=RegisterWord(word(s+0x198));saved.interrupt_start=RegisterWord(word(s+0x19c));saved.interrupt_end=RegisterWord(word(s+0x1a0));
-    let input=&mut state.input;
-    input.origin=RegisterWord(word(i+0xc));for index in 0..4 {input.primary_origins[index]=RegisterWord(word(i+0x14+index*4));input.secondary_origins[index]=RegisterWord(word(i+0x24+index*4));}
-    input.vertical_offset=CoordinateOffset(word(i+0x34));input.horizontal_offset=CoordinateOffset(word(i+0x38));input.geometry_control=RegisterWord(word(i+0x3c));input.rectangle_mask=RegisterWord(word(i+0x40));
-    for index in 0..2 {input.two_rectangles[index].horizontal=RegisterWord(word(i+0x44+index*8));input.two_rectangles[index].vertical=RegisterWord(word(i+0x48+index*8));input.two_reverse[index]=byte(i+0x54+index);load_record(i+0xb4+index*0x20,&mut input.two_records[index]);}
-    for index in 0..10 {input.ten_rectangles[index].horizontal=RegisterWord(word(i+0x58+index*8));input.ten_rectangles[index].vertical=RegisterWord(word(i+0x5c+index*8));input.ten_reverse[index]=byte(i+0xa8+index);load_record(i+0xf4+index*0x20,&mut input.ten_records[index]);}
+    saved.origin = RegisterWord(word(i + 0xc));
+    for index in 0..4 {
+        saved.primary_planes[index].origin = RegisterWord(word(i + 0x14 + index * 4));
+        saved.secondary_planes[index].origin = RegisterWord(word(i + 0x24 + index * 4));
+    }
+    state.vertical_offset = CoordinateOffset(word(i + 0x34));
+    state.horizontal_offset = CoordinateOffset(word(i + 0x38));
+    saved.geometry_control = RegisterWord(word(i + 0x3c));
+    state.alternate_mask = RegisterWord(word(i + 0x40));
+    for (index, ((rectangle, source), extent_word)) in saved.two_rectangles.iter_mut()
+        .zip(&mut state.two_sources).zip(&mut saved.two_extents).enumerate()
+    {
+        let base = i + 0xb4 + index * 0x20;
+        source.input_nibbles = sample_rectangle(i + 0x44 + index * 8, base, rectangle);
+        let extent = RectangleExtent { width: half(base + 0x10) as i16, height: half(base + 0x12) as i16 };
+        extent.scaled(mode, auxiliary).pack_into(extent_word);
+        sample_style(base, source);
+    }
+    for (index, (rectangle, source)) in saved.ten_rectangles.iter_mut().zip(&mut state.ten_sources).enumerate() {
+        let base = i + 0xf4 + index * 0x20;
+        source.input_nibbles = sample_rectangle(i + 0x58 + index * 8, base, rectangle);
+        sample_style(base, source);
+    }
+    pending
 }
-unsafe fn load_record(base:usize,record:&mut RectangleInput) {for index in 0..4 {record.coordinates[index]=FloatBits(word(base+index*4));}record.extent.width=half(base+0x10) as i16;record.extent.height=half(base+0x12) as i16;record.level=FloatBits(word(base+0x14));record.color=ColorWord(word(base+0x18));record.opacity=Opacity(byte(base+0x1c));record.reverse=byte(base+0x1d);}
+
+unsafe fn sample_rectangle(words: usize, record: usize, saved: &mut RectangleRegisters) -> InputRectangleNibbles {
+    let input = InputRectangleNibbles::new(word(words), word(words + 4));
+    let coordinate = |offset| float_to_signed(FloatBits(word(record + offset))) as u16;
+    saved.horizontal = coordinate_halves(saved.horizontal, coordinate(0), coordinate(4));
+    saved.vertical = coordinate_halves(saved.vertical, coordinate(8), coordinate(12));
+    input
+}
+
+unsafe fn sample_style(record: usize, source: &mut RectangleSource) {
+    source.level = FloatBits(word(record + 0x14));
+    source.color = ColorWord(word(record + 0x18));
+    source.opacity = Opacity(byte(record + 0x1c));
+    source.reverse = byte(record + 0x1d);
+}
+
+impl PendingCommit {
+    #[inline(never)]
+    pub(crate) fn prepare_defaults(&mut self, alternate_masks: bool) {
+        let mask = if alternate_masks { self.alternate_mask } else { self.saved.rectangle_mask };
+        let mut defaults = DefaultsCollection::default();
+        self.collect_defaults(mask, &mut defaults);
+        self.pack_selectors(&defaults);
+        defaults.pack_into(&mut self.saved);
+    }
+
+    #[inline(never)]
+    pub(crate) fn prepare_saved_geometry(&mut self, reverse_vertical: bool) {
+        if reverse_vertical {
+            let limit = self.saved.reversal_limit();
+            reverse_rectangles(&mut self.saved.ten_rectangles, &self.ten_sources, limit);
+            reverse_rectangles(&mut self.saved.two_rectangles, &self.two_sources, limit);
+        }
+        adjust_origins(&mut self.saved, self.vertical_offset, self.horizontal_offset, reverse_vertical);
+    }
+
+    #[inline(never)]
+    fn collect_defaults(&self, mask: RegisterWord, defaults: &mut DefaultsCollection) {
+        let _ = collect_appearances(mask, self.ten_sources.iter().map(RectangleSource::appearance), self.two_sources.iter().map(RectangleSource::appearance), defaults);
+    }
+
+    #[inline(never)]
+    fn pack_selectors(&mut self, defaults: &DefaultsCollection) {
+        for (index, source) in self.ten_sources.iter().enumerate() {
+            self.saved.pack_selectors(RectangleGroup::Ten, index, defaults.selectors(source.appearance()));
+        }
+        for (index, source) in self.two_sources.iter().enumerate() {
+            self.saved.pack_selectors(RectangleGroup::Two, index, defaults.selectors(source.appearance()));
+        }
+    }
+}
+
+fn reverse_rectangles(saved: &mut [RectangleRegisters], sources: &[RectangleSource], limit: u16) {
+    for (rectangle, source) in saved.iter_mut().zip(sources) {
+        if source.reverse != 0 {
+            rectangle.reverse_vertical(limit);
+        }
+    }
+}
 
 pub unsafe fn load_timing(engine:Engine)->timing::TimingState {
     let base=timing_base(engine);let mut state=timing::TimingState::zero();

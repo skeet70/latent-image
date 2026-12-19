@@ -123,6 +123,36 @@ fn reset_polls_set_and_restores_saved_control() {
     }
 }
 
+/// A scanout bank whose control bit 16 never sets, under a kernel timer advancing `step` counts per read.
+struct HeldClock { control: u32, clock: u32, step: u32, writes: Vec<u32>, events: Vec<crate::WaitEvent> }
+impl Hardware for HeldClock {
+    fn read(&mut self, _: Register) -> u32 { self.control }
+    fn write(&mut self, _: Register, value: u32) { self.writes.push(value); }
+    fn enter_critical(&mut self) -> u32 { 0 }
+    fn leave_critical(&mut self, _: u32) {}
+    fn yield_zero(&mut self) {}
+    fn timer_count(&mut self) -> Option<u32> { self.clock = (self.clock + self.step) % TIMER_RELOAD; Some(self.clock) }
+    fn observe_wait(&mut self, event: crate::WaitEvent) { self.events.push(event); }
+}
+
+#[test]
+fn reset_expires_after_its_deadline_across_timer_reloads_and_restores_control() {
+    let mut device = HeldClock { control: 0x44, clock: 29_990, step: 1_000, writes: Vec::new(), events: Vec::new() };
+    assert_eq!(reset(Engine::Zero, &mut device), ResetOutcome::Expired);
+    let reads = device.events.iter().filter(|event| matches!(event, crate::WaitEvent::Read(_))).count() as u32;
+    assert_eq!(reads, RESET_DEADLINE.div_ceil(1_000));
+    assert_eq!(device.events.last(), Some(&crate::WaitEvent::Expired));
+    assert_eq!(device.writes, vec![0x10000, 0x44 & !0x10000, 0x44 | 0x10000]);
+}
+
+#[test]
+fn reset_with_a_clock_restores_control_once_bit_sixteen_sets() {
+    let mut device = HeldClock { control: 0x10044, clock: 0, step: 1, writes: Vec::new(), events: Vec::new() };
+    assert_eq!(reset(Engine::One, &mut device), ResetOutcome::Ready);
+    assert_eq!(device.events, vec![crate::WaitEvent::Started, crate::WaitEvent::Read(0x10044), crate::WaitEvent::Ready]);
+    assert_eq!(device.writes, vec![0x10000, 0x44, 0x10044 | 0x10000]);
+}
+
 #[test]
 fn wait_yields_after_each_failed_status_read() {
     let mut device = Device::new(Engine::One,&[0x12345678,0,1,2]);
@@ -170,7 +200,7 @@ fn held_handshakes_do_not_return_or_restore_early() {
     for operation in 0..3 {
         let mut device = Device::new(Engine::Zero,match operation { 0 => &[0x44,0,0,0][..], 1 => &[0,0,0,0][..], _ => &[0,0x10000000,0x10000000,0x10000000][..] });
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match operation {
-            0 => reset(Engine::Zero,&mut device),
+            0 => { reset(Engine::Zero,&mut device); }
             1 => wait_input_ready(Engine::Zero,&mut device),
             _ => formatter_strobe(Engine::Zero,&mut device),
         }));

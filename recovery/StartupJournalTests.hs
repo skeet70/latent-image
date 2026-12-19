@@ -26,21 +26,26 @@ seedSlot = body <> le32 (crc32 body)
 emptySlot :: B.ByteString
 emptySlot = B.concat [B.replicate 512 (fromIntegral (0xa0 + index)) | index <- [0 .. 7 :: Int]]
 
--- | A BOOTJ002 slot: the sample, the recorder digest, both rings' headers and records, the summary
--- and the Task28 stack field, all at the wire offsets.
+-- | A BOOTJ003 slot: the sample, the recorder digest, both rings' headers and records, the summary,
+-- the Task28 stack field and the startup-state block, all at the wire offsets.
 slot :: Word32 -> Word32 -> Word32 -> [Word32] -> [(Word32, Word16, Word8, Word32, Word32)]
   -> (Word32, Word32, [(Int, (Word32, Word16, Word8, Word32, Word32))]) -> B.ByteString
-slot generation build tick traceWords_ records (wrapFirst, wrapWritten, wrapRecords) = body <> le32 (crc32 body)
+slot generation build tick traceWords_ records wrap = stateSlot generation build tick traceWords_ records wrap [0x31425453]
+
+stateSlot :: Word32 -> Word32 -> Word32 -> [Word32] -> [(Word32, Word16, Word8, Word32, Word32)]
+  -> (Word32, Word32, [(Int, (Word32, Word16, Word8, Word32, Word32))]) -> [Word32] -> B.ByteString
+stateSlot generation build tick traceWords_ records (wrapFirst, wrapWritten, wrapRecords) state = body <> le32 (crc32 body)
   where
-    header = "XM1JNL01BOOTJ002" <> le32 generation <> le32 build <> le32 tick <> le32 0 <> le32 0 <> le32 15126528
+    header = "XM1JNL01BOOTJ003" <> le32 generation <> le32 build <> le32 tick <> le32 0 <> le32 0 <> le32 15126528
     trace = B.concat (map le32 (take 14 (traceWords_ ++ repeat 0)))
-    ringHeader = B.concat (map le32 [16, 112, fromIntegral (length records), 0, 0, 0x4b434954, 2996400, 0])
-    keep = B.concat (map record records) <> B.replicate ((112 - length records) * 16) 0
+    ringHeader = B.concat (map le32 [16, 64, fromIntegral (length records), 0, 0, 0x4b434954, 2996400, 0])
+    keep = B.concat (map record records) <> B.replicate ((64 - length records) * 16) 0
     wrapHeader = B.concat (map le32 [16, 52, wrapFirst, wrapWritten])
     wrapArea = B.concat [maybe (B.replicate 16 0) record (lookup index wrapRecords) | index <- [0 .. 51]]
     summary = B.replicate (8 + 24 * 16 + 64 * 12) 0
     stack = B.replicate 16 0
-    padded = header <> B.replicate (168 - B.length header) 0 <> trace <> ringHeader <> keep <> wrapHeader <> wrapArea <> summary <> stack
+    stateBlock = B.concat (map le32 state) <> B.replicate (0x2d0 - 4 * length state) 0
+    padded = header <> B.replicate (168 - B.length header) 0 <> trace <> ringHeader <> keep <> wrapHeader <> wrapArea <> summary <> stack <> stateBlock
     body = padded <> B.replicate (4092 - B.length padded) 0
 
 genSlot :: Word32 -> Word32 -> Word32 -> [(Word32, Word16, Word8, Word32, Word32)] -> B.ByteString
@@ -79,6 +84,9 @@ wrapOf a b = case recoverySample (startupSlots M.empty a b) of
   Just sample -> Just (generationWrap sample)
   Nothing -> Nothing
 
+stateOf :: B.ByteString -> B.ByteString -> Maybe [Word32]
+stateOf a b = generationState <$> recoverySample (startupSlots M.empty a b)
+
 traceOf :: B.ByteString -> B.ByteString -> Maybe [Word32]
 traceOf a b = case recoverySample (startupSlots M.empty a b) of
   Just sample -> Just (generationTrace sample)
@@ -90,7 +98,6 @@ main = do
       three = genSlot 3 7 20 []
       four = genSlot 4 7 30 []
       five = genSlot 5 7 40 []
-      six = genSlot 6 7 50 []
       otherBuild = genSlot 2 8 10 []
       corrupt = flipAt 100 three
       unknownKind = genSlot 3 7 20 [(1, 0x0a01, 0xff, 0, 0)]
@@ -99,15 +106,14 @@ main = do
   expect "A seed and B generation 2 is attach-checkpoint" (status seedSlot two == "attach-checkpoint")
   expect "A generation 3 and B generation 2 is capacity-checkpoint" (status three two == "capacity-checkpoint")
   expect "A generation 3 and B generation 4 is play-open-checkpoint" (status three four == "play-open-checkpoint")
-  expect "A generation 5 and B generation 4 is play-close-checkpoint" (status five four == "play-close-checkpoint")
-  expect "A generation 5 and B generation 6 is play-complete" (status five six == "play-complete")
+  expect "A generation 5 and B generation 4 is play-complete" (status five four == "play-complete")
+  expect "a generation past 5 is not a journal generation" (status five (genSlot 6 7 50 []) == "torn")
   expect "a newer generation in the older slot is inconsistent" (status four three == "inconsistent")
   expect "the newest generation is reported" (reached three four == 4)
   expect "equal ticks are ordered" (status (genSlot 3 7 10 []) two == "capacity-checkpoint")
   expect "A invalid and B generation 2 is a torn generation 3" (status corrupt two == "torn" && reached corrupt two == 2)
   expect "A invalid and B generation 4 is a torn generation 5" (status corrupt four == "torn" && reached corrupt four == 4)
   expect "A generation 3 and B invalid is a torn generation 4" (status three corrupt == "torn" && reached three corrupt == 3)
-  expect "A generation 5 and B invalid is a torn generation 6" (status five corrupt == "torn" && reached five corrupt == 5)
   expect "A seed and B invalid is newer-invalid" (status seedSlot corrupt == "newer-invalid")
   expect "a B corrupted before its write leaves A seed and reads newer-invalid"
     (status seedSlot (flipAt 100 two) == "newer-invalid")
@@ -127,12 +133,17 @@ main = do
     (contains "record 1" (invalidReason unknownKindSecond two))
   expect "an empty A with B generation 2 is inconsistent" (status emptySlot two == "inconsistent")
   let wrapRecords = [(index `mod` 52, (fromIntegral index, 0x0a01, 1, 0, 0)) | index <- [8 .. 59 :: Int]]
-      wrapped = slot 6 7 60 [] [] (8, 60, wrapRecords)
+      wrapped = slot 4 7 60 [] [] (8, 60, wrapRecords)
   expect "the wrapping ring keeps the latest records in order"
-    (fmap (\w -> (wrapFirst w, wrapWritten w, wrapCapacity w, map fst (wrapEvents w))) (wrapOf five wrapped)
+    (fmap (\w -> (wrapFirst w, wrapWritten w, wrapCapacity w, map fst (wrapEvents w))) (wrapOf three wrapped)
       == Just (8, 60, 52, [8 .. 59]))
-  expect "the wrapping ring's stored count leaves its capacity" (fmap (\w -> wrapWritten w - wrapFirst w) (wrapOf five wrapped) == Just 52)
-  let traced = slot 6 7 60 [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0xdeadbeef, 0x52544d58, 1, 2] [] (0, 0, [])
+  expect "the wrapping ring's stored count leaves its capacity" (fmap (\w -> wrapWritten w - wrapFirst w) (wrapOf three wrapped) == Just 52)
+  let traced = slot 4 7 60 [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0xdeadbeef, 0x52544d58, 1, 2] [] (0, 0, [])
   expect "the recorder digest is read from its own block"
-    (traceOf five traced == Just [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0xdeadbeef, 0x52544d58, 1, 2])
+    (traceOf three traced == Just [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0xdeadbeef, 0x52544d58, 1, 2])
+  let gated = stateSlot 2 7 10 [] [] (0, 0, []) [0x31425453, 1234, 0x00040003, 0x00020001, 0x00060005, 0x1f]
+  expect "the startup-state block is read after the stack field"
+    (fmap (take 6) (stateOf seedSlot gated) == Just [0x31425453, 1234, 0x00040003, 0x00020001, 0x00060005, 0x1f])
+  expect "a generation without the startup-state magic is invalid"
+    (status seedSlot (stateSlot 2 7 10 [] [] (0, 0, []) [0]) == "newer-invalid")
   putStrLn "startup journal tests passed"

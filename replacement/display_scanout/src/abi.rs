@@ -1,7 +1,7 @@
 use core::ptr::{read_volatile,write_volatile};
 use calibration_liveview::{CalibrationByte,CalibrationOffset,InitializedCalibrationBase};
 use crate::{Bank,Engine,EngineState,Error,Hardware,Register,commit,scheduler,shadow,timing};
-use crate::{layout as stock,publication_edge as publish};
+use crate::{layout as stock,progress,publication_edge as publish};
 
 #[cfg(not(feature = "library"))]
 extern "C" {
@@ -33,24 +33,27 @@ mod owned_primitives {
 }
 #[cfg(feature = "library")]
 use owned_primitives::*;
-struct Device { immediate:Option<Engine>,force_clear:Option<Engine> }
-impl Device {fn plain()->Self{Self{immediate:None,force_clear:None}}}
+/// `waiting` is the engine whose capture wait the device reports to the progress words.
+struct Device { immediate:Option<Engine>,force_clear:Option<Engine>,waiting:Option<Engine> }
+impl Device {fn plain()->Self{Self{immediate:None,force_clear:None,waiting:None}}}
 #[inline(always)]
 fn register_address(register:Register)->usize{let base=match register.bank{Bank::Scanout=>0xfff6b000,Bank::Timing=>0xfff6a000,Bank::Formatter=>0xfff69000};base+register.engine.index()*0x3000+usize::from(register.offset)}
 impl Hardware for Device {
     #[inline(always)]
-    fn read(&mut self,register:Register)->u32{unsafe{stock::word(register_address(register))}}
+    fn read(&mut self,register:Register)->u32{let value=unsafe{stock::word(register_address(register))};if register.bank==Bank::Timing&&register.offset==0x30{progress::timing_status(value);}value}
     #[inline(always)]
     fn write(&mut self,register:Register,value:u32){unsafe{if register.bank==Bank::Timing{if self.immediate==Some(register.engine)&&register.offset==0x34{stock::put_word(stock::timing_base(register.engine)+0x50,value);}if self.force_clear==Some(register.engine)&&register.offset==0{stock::put_word(stock::timing_base(register.engine)+0x14,0);}}stock::put_word(register_address(register),value);}}
     fn enter_critical(&mut self)->u32{unsafe{scanout_enter_critical()}}
     fn leave_critical(&mut self,token:u32){unsafe{scanout_leave_critical(token);}}
     fn yield_zero(&mut self){unsafe{scanout_yield(0);}}
+    fn timer_count(&mut self)->Option<u32>{if self.waiting.is_some(){Some(unsafe{read_volatile(0xfff91000 as *const u32)})}else{None}}
+    fn observe_wait(&mut self,event:crate::WaitEvent){if let Some(engine)=self.waiting{progress::wait(engine,event);}}
 }
 /// The fixed-bank image publishes a branch to each export at its stock entry; its registrations name those entries.
 fn registered(export:*const (),stock:u32)->u32{if cfg!(feature="fixed_bank"){stock}else{export as u32}}
 fn handler_address(handler:scheduler::Handler)->u32{match handler{scheduler::Handler::TimingZero=>registered(xm1_scanout_isr_zero as *const (),0x6c70e4),scheduler::Handler::TimingOne=>registered(xm1_scanout_isr_one as *const (),0x6c6eb0)}}
 impl scheduler::Irq for Device {
-    fn configure(&mut self,source:scheduler::IrqSource,handler:scheduler::Handler)->Result<scheduler::Handle,scheduler::IrqError>{let mut handle=0;let result=unsafe{scanout_irq_configure(source as u32,handler_address(handler),&mut handle)};if result==0{Ok(scheduler::Handle(handle))}else{Err(scheduler::IrqError(result))}}
+    fn configure(&mut self,source:scheduler::IrqSource,handler:scheduler::Handler)->Result<scheduler::Handle,scheduler::IrqError>{let mut handle=0;let result=unsafe{scanout_irq_configure(source as u32,handler_address(handler),&mut handle)};progress::isr_registered(result);if result==0{Ok(scheduler::Handle(handle))}else{Err(scheduler::IrqError(result))}}
     fn release(&mut self,handle:scheduler::Handle)->Result<(),scheduler::IrqError>{let result=unsafe{scanout_irq_release(handle.0)};if result==0{Ok(())}else{Err(scheduler::IrqError(result))}}
 }
 struct StockScheduler;
@@ -83,13 +86,21 @@ impl scheduler::RegistrationObserver for RegistrationOutput {
     fn output(&mut self,handle:scheduler::Handle){unsafe{write_volatile(self.output,handle.0);}}
     fn phase(&mut self,phase:scheduler::Phase){if !self.packet.is_null(){unsafe{write_volatile(self.packet.add(3),phase.word());}}}
 }
-struct Completion;
-impl commit::CompletionCallbacks for Completion {
-    fn prepared(&mut self,engine:Engine,state:&EngineState){unsafe{publish::prepared(engine,state);}}
-    fn call(&mut self,callback:commit::CallbackId,slot:commit::CompletionSlot,engine:Engine,runtime:&mut commit::RuntimeState){
-        if cfg!(feature="defect_skipped_drain")&&slot.list==commit::CompletionList::Second{return;}
-        unsafe{publish::clear_completion(engine,slot);let call:unsafe extern "C" fn()=core::mem::transmute(callback.0 as usize);call();*runtime=stock::load_runtime(engine);}
+#[inline(never)]
+unsafe fn drain_completions(engine: Engine) -> i32 {
+    let base = stock::runtime_base(engine);
+    let end = base + if cfg!(feature = "defect_skipped_drain") { 0x3c } else { 0x54 };
+    let mut slot = base + 0x24;
+    while slot != end {
+        let callback = stock::word(slot);
+        if callback != 0 {
+            stock::put_word(slot, 0);
+            let call: unsafe extern "C" fn() = core::mem::transmute(callback as usize);
+            call();
+        }
+        slot += 4;
     }
+    0
 }
 struct Registration;
 impl commit::Registration for Registration {
@@ -100,6 +111,7 @@ impl commit::Registration for Registration {
             Engine::Zero=>{let request=scheduler::RegistrationRequest{callback:scheduler::CallbackId::new(registered(xm1_scanout_commit_zero as *const (),0x6cb0c4)),retention:scheduler::Retention::PersistentActive,order:scheduler::Order(1),phase:scheduler::Phase::Zero};let mut handle=scheduler::Handle(0);let mut observer=RegistrationOutput{packet:core::ptr::null_mut(),output};scheduler::Scheduler::new(StockScheduler).register_source_observed(request,&mut handle,selected_handler,&mut Device::plain(),&mut observer).map_or_else(|error|error.stock_code(),|()|0)}
             Engine::One=>scanout_irq_configure(14,registered(xm1_scanout_commit_one as *const (),0x6cb0d8),output),
         };
+        progress::commit_registered(result);
         state.runtime=stock::load_runtime(engine);result
     }}
 }
@@ -116,59 +128,88 @@ fn request(callback:u32,retention:u32,order:u32,phase:u32)->scheduler::Registrat
 // fixed-bank build exports the twelve entries published at stock addresses, the library build
 // the rest, so each symbol has one definition.
 #[cfg_attr(not(feature = "library"), no_mangle)]
-pub unsafe extern "C" fn xm1_scanout_item_configuration(e:u32,g:u32,item:u32,value:u32)->i32{status((||{let mut state=stock::StockShadow(engine(e)?);let group=group(g)?;let item=shadow::Item::parse(item).ok_or(Error::InvalidArgument)?;shadow::item_configuration(&mut state,group,item,shadow::ItemConfiguration(value));Ok(())})())}
+pub unsafe extern "C" fn xm1_scanout_item_configuration(e:u32,g:u32,item:u32,value:u32)->i32{let _progress=progress::Scope::enter(progress::Entry::ItemConfiguration);status((||{let mut state=stock::StockShadow(engine(e)?);let group=group(g)?;let item=shadow::Item::parse(item).ok_or(Error::InvalidArgument)?;shadow::item_configuration(&mut state,group,item,shadow::ItemConfiguration(value));Ok(())})())}
 #[cfg_attr(not(feature = "library"), no_mangle)]
-pub unsafe extern "C" fn xm1_scanout_range_packet(e:u32,g:u32,item:u32,packet:*const u8)->i32{status((||{let mut state=stock::StockShadow(engine(e)?);let group=group(g)?;let item=shadow::Item::parse(item).ok_or(Error::InvalidArgument)?;let half=|offset|u16::from_le_bytes([read_volatile(packet.add(offset)),read_volatile(packet.add(offset+1))]);let parsed=shadow::RangePacket{first:half(0),second:half(2),first_dimension:half(4),padding_limit:half(6),second_dimension:half(8),opacity:read_volatile(packet.add(10))};shadow::range_packet(&mut state,group,item,parsed);Ok(())})())}
+pub unsafe extern "C" fn xm1_scanout_range_packet(e:u32,g:u32,item:u32,packet:*const u8)->i32{let _progress=progress::Scope::enter(progress::Entry::RangePacket);status((||{let mut state=stock::StockShadow(engine(e)?);let group=group(g)?;let item=shadow::Item::parse(item).ok_or(Error::InvalidArgument)?;let half=|offset|u16::from_le_bytes([read_volatile(packet.add(offset)),read_volatile(packet.add(offset+1))]);let parsed=shadow::RangePacket{first:half(0),second:half(2),first_dimension:half(4),padding_limit:half(6),second_dimension:half(8),opacity:read_volatile(packet.add(10))};shadow::range_packet(&mut state,group,item,parsed);Ok(())})())}
 #[cfg_attr(not(feature = "library"), no_mangle)]
-pub unsafe extern "C" fn xm1_scanout_range_enabled(e:u32,g:u32,item:u32,value:u32)->i32{status((||{let engine=engine(e)?;if stock::byte(stock::runtime_base(engine)+0x54)==0{return Err(Error::Uninitialized);}let group=group(g)?;let item=shadow::ItemSelection::parse(item).ok_or(Error::InvalidArgument)?;let storage=if stock::byte(0x916610)==0{shadow::MaskStorage::Saved}else{shadow::MaskStorage::Alternate};shadow::range_enabled(&mut stock::StockShadow(engine),group,item,storage,value==1)})())}
+pub unsafe extern "C" fn xm1_scanout_range_enabled(e:u32,g:u32,item:u32,value:u32)->i32{let _progress=progress::Scope::enter(progress::Entry::RangeEnabled);status((||{let engine=engine(e)?;if stock::byte(stock::runtime_base(engine)+0x54)==0{return Err(Error::Uninitialized);}let group=group(g)?;let item=shadow::ItemSelection::parse(item).ok_or(Error::InvalidArgument)?;let storage=if stock::byte(0x916610)==0{shadow::MaskStorage::Saved}else{shadow::MaskStorage::Alternate};shadow::range_enabled(&mut stock::StockShadow(engine),group,item,storage,value==1)})())}
 #[cfg_attr(not(feature = "library"), no_mangle)]
-pub unsafe extern "C" fn xm1_scanout_group_options(e:u32,g:u32,packet:*const u32)->i32{status((||{let mut state=stock::StockShadow(engine(e)?);let group=group(g)?;let options=shadow::GroupOptions{control:read_volatile(packet),format:if group==shadow::Group::Second{read_volatile(packet.add(1))}else{0},origin:read_volatile(packet.add(2)),first_selector:read_volatile(packet.add(3)),second_selector:read_volatile(packet.add(4))};shadow::group_options(&mut state,group,options);Ok(())})())}
+pub unsafe extern "C" fn xm1_scanout_group_options(e:u32,g:u32,packet:*const u32)->i32{let _progress=progress::Scope::enter(progress::Entry::GroupOptions);status((||{let mut state=stock::StockShadow(engine(e)?);let group=group(g)?;let options=shadow::GroupOptions{control:read_volatile(packet),format:if group==shadow::Group::Second{read_volatile(packet.add(1))}else{0},origin:read_volatile(packet.add(2)),first_selector:read_volatile(packet.add(3)),second_selector:read_volatile(packet.add(4))};shadow::group_options(&mut state,group,options);Ok(())})())}
 #[cfg_attr(not(feature = "library"), no_mangle)]
-pub unsafe extern "C" fn xm1_scanout_blank(e:u32,packet:*const u8)->i32{status((||{let engine=engine(e)?;if stock::byte(stock::runtime_base(engine)+0x54)==0{return Err(Error::Uninitialized);}shadow::blank(&mut stock::StockShadow(engine),shadow::Blanking{selector:read_volatile(packet),color:[read_volatile(packet.add(1)),read_volatile(packet.add(2)),read_volatile(packet.add(3))]})})())}
+pub unsafe extern "C" fn xm1_scanout_blank(e:u32,packet:*const u8)->i32{let _progress=progress::Scope::enter(progress::Entry::Blank);status((||{let engine=engine(e)?;if stock::byte(stock::runtime_base(engine)+0x54)==0{return Err(Error::Uninitialized);}shadow::blank(&mut stock::StockShadow(engine),shadow::Blanking{selector:read_volatile(packet),color:[read_volatile(packet.add(1)),read_volatile(packet.add(2)),read_volatile(packet.add(3))]})})())}
 /// The handler-panic control (`-c1-panic-handler`, never shipped): the first commit at or after the
 /// terminal-event kernel tick (`saclac` `c1::TERMINAL_EVENT_TICK`; the core-0 tick word read through
 /// its uncached alias) panics in the scanout interrupt, through the bank's panic handler.
 #[cfg(xm1_c1_panic_handler)]
 const TERMINAL_EVENT_TICK: u32 = 880;
 #[cfg_attr(not(feature = "library"), no_mangle)]
-pub unsafe extern "C" fn xm1_scanout_commit(e:u32)->i32{#[cfg(xm1_c1_panic_handler)] if read_volatile(0x400c_0800 as *const u32)>=TERMINAL_EVENT_TICK{panic!("C1 terminal-event control: handler panic")}let engine=match engine(e){Ok(engine)=>engine,Err(error)=>return error.stock()};let mut runtime=if stock::word(stock::runtime_base(engine)+12)==1{apply_pending(engine)}else{stock::load_runtime(engine)};commit::drain(engine,&mut runtime,&mut Completion);0}
-/// The pending branch in its own frame, so completion callbacks run without the saved and input images on the stack.
+pub unsafe extern "C" fn xm1_scanout_commit(e:u32)->i32 {
+    let _progress = progress::Scope::enter(progress::Entry::Commit);
+    commit_engine(e)
+}
+
+unsafe fn commit_engine(e:u32)->i32 {
+    #[cfg(xm1_c1_panic_handler)]
+    if read_volatile(0x400c_0800 as *const u32) >= TERMINAL_EVENT_TICK {
+        panic!("C1 terminal-event control: handler panic");
+    }
+    let engine = match engine(e) { Ok(engine) => engine, Err(error) => return error.stock() };
+    let flag = stock::runtime_base(engine) + 12;
+    if stock::word(flag) == 1 { apply_pending(engine, flag); }
+    drain_completions(engine)
+}
+
 #[inline(never)]
-unsafe fn apply_pending(engine:Engine)->commit::RuntimeState{let mut state=EngineState::zero();stock::load_engine(engine,&mut state);let options=commit::CommitOptions{alternate_masks:stock::byte(0x916610)!=0,reverse_vertical:stock::byte(0x916611)!=0};stock::put_word(stock::runtime_base(engine)+12,0);commit::apply(engine,&mut state,options,&mut CommitDevice::new(),&mut Completion);state.runtime}
-/// The pending commit's device. The `defect_register_order` control swaps the first two writes of each commit in
-/// `commit::visit_registers` instead of wrapping it, so its commit inlines the same constant-address writes.
-type CommitDevice=Device;
-impl Device{fn new()->Self{Self::plain()}}
+unsafe fn apply_pending(engine: Engine, flag: usize) {
+    let mut state = stock::PendingCommit::default();
+    let sampled = stock::sample_pending(engine, &mut state);
+    let options = commit::CommitOptions {
+        alternate_masks: stock::byte(0x916610) != 0,
+        reverse_vertical: stock::byte(0x916611) != 0,
+    };
+    stock::put_word(flag, 0);
+    if sampled == commit::CommitPending(1) {
+        progress::buffer_published();
+        state.prepare_defaults(options.alternate_masks);
+        publish::prepared_inputs(engine, &state);
+        state.prepare_saved_geometry(options.reverse_vertical);
+        publish::prepared_saved(engine, &state.saved);
+        commit::write_saved(engine, &mut state.saved, &mut Device::plain());
+    }
+}
+
 #[cfg_attr(not(feature = "library"), no_mangle)]
-pub unsafe extern "C" fn xm1_scanout_commit_zero()->i32{xm1_scanout_commit(0)}
+pub unsafe extern "C" fn xm1_scanout_commit_zero()->i32{let _progress=progress::Scope::enter(progress::Entry::CommitZero);commit_engine(0)}
 #[cfg_attr(not(feature = "library"), no_mangle)]
-pub unsafe extern "C" fn xm1_scanout_commit_one()->i32{xm1_scanout_commit(1)}
+pub unsafe extern "C" fn xm1_scanout_commit_one()->i32{let _progress=progress::Scope::enter(progress::Entry::CommitOne);commit_engine(1)}
 #[cfg_attr(not(feature = "library"), no_mangle)]
 pub unsafe extern "C" fn xm1_scanout_capture(e:u32,packet:*const u32)->i32{
+    let _progress=progress::Scope::enter(progress::Entry::Capture);
     let engine=match engine(e){Ok(engine)=>engine,Err(error)=>return error.stock()};let configuration=commit::CaptureConfiguration{mode:commit::CaptureMode(read_volatile(packet)),selector:commit::ConfigurationSelector(read_volatile(packet.add(1))),auxiliary:commit::ConfigurationAuxiliary(read_volatile(packet.add(2)))};let mut state=EngineState::zero();state.runtime=stock::load_runtime(engine);let first=state.runtime.capture_count==0;
     let same=!first&&state.runtime.mode==configuration.mode&&state.runtime.selector==configuration.selector&&state.runtime.auxiliary==configuration.auxiliary;
     if first{publish::reset_runtime(engine,configuration);}
-    let result=commit::capture(engine,&mut state,configuration,&mut Device::plain(),&mut Registration);
+    let result=commit::capture(engine,&mut state,configuration,&mut Device{immediate:None,force_clear:None,waiting:Some(engine)},&mut Registration);
     if !same{if !first{publish::runtime_configuration(engine,&state.runtime);}stock::put_byte(stock::runtime_base(engine)+0x54,state.runtime.capture_count);}result
 }
 #[cfg_attr(not(feature = "library"), no_mangle)]
 pub unsafe extern "C" fn xm1_scanout_scheduler_register(packet:*mut u32,output:*mut u32)->i32{
+    let _progress=progress::Scope::enter(progress::Entry::SchedulerRegister);
     let request=request(read_volatile(packet),read_volatile(packet.add(1)),read_volatile(packet.add(2)),read_volatile(packet.add(3)));let mut handle=scheduler::Handle(0);let mut observer=RegistrationOutput{packet,output};scheduler::Scheduler::new(StockScheduler).register_source_observed(request,&mut handle,selected_handler,&mut Device::plain(),&mut observer).map_or_else(|error|error.stock_code(),|()|0)
 }
 #[cfg_attr(not(feature = "library"), no_mangle)]
-pub extern "C" fn xm1_scanout_isr_zero(){scheduler::Scheduler::new(StockScheduler).dispatch(scheduler::Handler::TimingZero,&mut Device::plain(),&mut Invoke);}
+pub extern "C" fn xm1_scanout_isr_zero(){let _progress=progress::Scope::enter(progress::Entry::IsrZero);scheduler::Scheduler::new(StockScheduler).dispatch(scheduler::Handler::TimingZero,&mut Device::plain(),&mut Invoke);}
 #[cfg_attr(not(feature = "library"), no_mangle)]
-pub extern "C" fn xm1_scanout_isr_one(){scheduler::Scheduler::new(StockScheduler).dispatch(scheduler::Handler::TimingOne,&mut Device::plain(),&mut Invoke);}
+pub extern "C" fn xm1_scanout_isr_one(){let _progress=progress::Scope::enter(progress::Entry::IsrOne);scheduler::Scheduler::new(StockScheduler).dispatch(scheduler::Handler::TimingOne,&mut Device::plain(),&mut Invoke);}
 #[cfg_attr(not(feature = "fixed_bank"), no_mangle)]
 pub unsafe extern "C" fn xm1_scanout_reset(e:u32)->i32{match engine(e){Ok(engine)=>{timing::reset(engine,&mut Device::plain());0},Err(error)=>error.stock()}}
 #[cfg_attr(not(feature = "fixed_bank"), no_mangle)]
 pub unsafe extern "C" fn xm1_scanout_wait(e:u32)->i32{match engine(e){Ok(engine)=>{timing::wait_input_ready(engine,&mut Device::plain());0},Err(error)=>error.stock()}}
 #[cfg_attr(not(feature = "fixed_bank"), no_mangle)]
-pub unsafe extern "C" fn xm1_scanout_timing_flush(e:u32)->i32{let engine=match engine(e){Ok(engine)=>engine,Err(error)=>return error.stock()};let mut state=stock::load_timing(engine);if state.pending.0!=0{stock::put_word(stock::timing_base(engine)+0x10,0);}timing::flush(engine,&mut state,&mut Device{immediate:None,force_clear:Some(engine)}) as i32}
+pub unsafe extern "C" fn xm1_scanout_timing_flush(e:u32)->i32{let engine=match engine(e){Ok(engine)=>engine,Err(error)=>return error.stock()};let mut state=stock::load_timing(engine);if state.pending.0!=0{stock::put_word(stock::timing_base(engine)+0x10,0);}timing::flush(engine,&mut state,&mut Device{immediate:None,force_clear:Some(engine),waiting:None}) as i32}
 #[cfg_attr(not(feature = "fixed_bank"), no_mangle)]
 pub unsafe extern "C" fn xm1_scanout_timing_defaults(e:u32,output:*mut u32)->i32{let engine=match engine(e){Ok(engine)=>engine,Err(error)=>return error.stock()};let mut value=read_volatile(output);timing::acquire_defaults(timing::DefaultSelection(stock::byte(stock::timing_base(engine)+0x1c)),&mut value,&mut CalibrationInput);write_volatile(output,value);0}
 #[cfg_attr(not(feature = "fixed_bank"), no_mangle)]
-pub unsafe extern "C" fn xm1_scanout_timing_immediate(e:u32,packet:*const u8)->i32{let engine=match engine(e){Ok(engine)=>engine,Err(error)=>return error.stock()};let mut state=stock::load_timing(engine);let selection=timing::DefaultSelection(read_volatile(packet.add(4)));stock::put_byte(stock::timing_base(engine)+0x1c,selection.0);let packet=timing::ImmediatePacket{interval:u16::from_le_bytes([read_volatile(packet),read_volatile(packet.add(1))]),selector:read_volatile(packet.add(2)),flag:read_volatile(packet.add(3)),selection};timing::immediate(engine,&mut state,packet,&mut CalibrationInput,&mut Device{immediate:Some(engine),force_clear:None}) as i32}
+pub unsafe extern "C" fn xm1_scanout_timing_immediate(e:u32,packet:*const u8)->i32{let engine=match engine(e){Ok(engine)=>engine,Err(error)=>return error.stock()};let mut state=stock::load_timing(engine);let selection=timing::DefaultSelection(read_volatile(packet.add(4)));stock::put_byte(stock::timing_base(engine)+0x1c,selection.0);let packet=timing::ImmediatePacket{interval:u16::from_le_bytes([read_volatile(packet),read_volatile(packet.add(1))]),selector:read_volatile(packet.add(2)),flag:read_volatile(packet.add(3)),selection};timing::immediate(engine,&mut state,packet,&mut CalibrationInput,&mut Device{immediate:Some(engine),force_clear:None,waiting:None}) as i32}
 #[cfg_attr(not(feature = "fixed_bank"), no_mangle)]
 pub unsafe extern "C" fn xm1_scanout_timing_stage(e:u32,packet:*mut u32)->i32{let engine=match engine(e){Ok(engine)=>engine,Err(error)=>return error.stock()};let(Some(mode),Some(route),Some(rate))=(timing::TimingMode::parse(read_volatile(packet)),timing::TimingRoute::parse(read_volatile(packet.add(1))),timing::TimingRate::parse(read_volatile(packet.add(2))))else{return -30;};let mut configuration=timing::TimingConfiguration{mode,route,rate};let mut states=[timing::TimingState::zero(),timing::TimingState::zero()];states[engine.index()]=stock::load_timing(engine);stock::put_word(stock::timing_base(Engine::Zero),engine.index() as u32);stock::put_word(stock::timing_base(Engine::One),engine.index() as u32);stock::put_word(stock::timing_base(engine)+0x10,0);stock::put_word(stock::timing_base(engine)+4,mode.raw());stock::put_word(stock::timing_base(engine)+8,route.raw());stock::put_word(stock::timing_base(engine)+12,rate.raw());if matches!(rate.raw(),0|3){write_volatile(packet.add(2),2);}timing::stage(engine,&mut states,&mut configuration,&mut CalibrationInput);stock::store_staged_timing(engine,&states[engine.index()]);0}
 #[cfg_attr(not(feature = "fixed_bank"), no_mangle)]

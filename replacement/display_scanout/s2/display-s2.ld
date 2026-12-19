@@ -1,0 +1,33 @@
+ENTRY(xm1_scanout_commit)
+EXTERN(xm1_scanout_isr_one xm1_scanout_isr_zero xm1_scanout_scheduler_register xm1_scanout_capture
+       xm1_scanout_item_configuration xm1_scanout_range_packet xm1_scanout_range_enabled
+       xm1_scanout_group_options xm1_scanout_commit xm1_scanout_commit_zero xm1_scanout_commit_one
+       xm1_scanout_blank)
+PROVIDE(scanout_enter_critical = 0x007235d8);
+PROVIDE(scanout_leave_critical = 0x007236b0);
+PROVIDE(scanout_yield = 0x00723ce8);
+PROVIDE(scanout_irq_configure = 0x0064e918);
+PROVIDE(scanout_irq_release = 0x0064eb20);
+MEMORY {
+  INCLUDE fixed-memory.ld
+}
+PHDRS {
+  code PT_LOAD FLAGS(5);
+  ro PT_LOAD FLAGS(4);
+}
+SECTIONS {
+  .text 0xae8960 : {
+    __display_body_start = .;
+    *(.text .text.*)
+  } > OWNED_FIXED :code
+  .rodata ALIGN(4) : {
+    *(.rodata .rodata.* .data.rel.ro .data.rel.ro.*)
+    . = ALIGN(4);
+    __display_body_end = .;
+  } > OWNED_FIXED :ro
+  .data : { *(.data .data.*) } > OWNED_FIXED
+  .bss (NOLOAD) : { *(.bss .bss.*) *(COMMON) } > OWNED_FIXED
+  /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.ARM.attributes) *(.note*) *(.comment*) }
+}
+ASSERT(SIZEOF(.data) == 0 && SIZEOF(.bss) == 0, "S2 display link carries writable link state")
+ASSERT(__display_body_end <= 0xaecc00, "S2 display body reaches its progress words")

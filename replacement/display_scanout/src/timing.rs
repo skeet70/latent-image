@@ -1,4 +1,4 @@
-use crate::{Bank, Engine, Hardware, Register};
+use crate::{Bank, Engine, Hardware, Register, WaitEvent};
 use calibration_liveview::{Calibration, CalibrationByte, CalibrationOffset, Width};
 use crate::timing_keys as keys;
 
@@ -159,15 +159,44 @@ pub fn flush(engine: Engine, state: &mut TimingState, hardware: &mut impl Hardwa
     1
 }
 
+/// Kernel timer counts per second, and per kernel tick.
+pub const TIMER_HZ: u32 = 2_996_400;
+pub const TIMER_RELOAD: u32 = 30_000;
+/// Half a second for scanout control bit 16 to set after the bank reset.
+pub const RESET_DEADLINE: u32 = TIMER_HZ / 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResetOutcome { Ready, Expired }
+
+/// Ports stock `display_reset_register_bank` 0x6c9160. The wait is bounded by elapsed timer counts,
+/// which advance with interrupts masked; on expiry the stock path continues.
 #[inline(never)]
-pub fn reset(engine: Engine, hardware: &mut impl Hardware) {
+pub fn reset(engine: Engine, hardware: &mut impl Hardware) -> ResetOutcome {
     let register = reg(engine, Bank::Scanout, 0);
     let saved = hardware.read(register);
     hardware.write(register, 0x10000);
     let value = hardware.read(register);
     hardware.write(register, value & !0x10000);
-    while hardware.read(register) & 0x10000 == 0 {}
+    hardware.observe_wait(WaitEvent::Started);
+    let mut last = hardware.timer_count();
+    let mut elapsed = 0u32;
+    loop {
+        let control = hardware.read(register);
+        hardware.observe_wait(WaitEvent::Read(control));
+        if control & 0x10000 != 0 { break; }
+        if let (Some(before), Some(now)) = (last, hardware.timer_count()) {
+            elapsed = elapsed.saturating_add(if now >= before { now - before } else { now + TIMER_RELOAD - before });
+            last = Some(now);
+            if elapsed >= RESET_DEADLINE {
+                hardware.observe_wait(WaitEvent::Expired);
+                hardware.write(register, saved | 0x10000);
+                return ResetOutcome::Expired;
+            }
+        }
+    }
+    hardware.observe_wait(WaitEvent::Ready);
     hardware.write(register, saved | 0x10000);
+    ResetOutcome::Ready
 }
 
 pub fn wait_input_ready(engine: Engine, hardware: &mut impl Hardware) {

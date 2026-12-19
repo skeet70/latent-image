@@ -176,7 +176,7 @@ bindColdFileService input = do
                     else JournalWriteProbe
               in (kind, "XM1_JOURNAL_WRITER_PAGE",
                 if kind == JournalStartupProbe || kind == JournalStartupControl then "XM1_JOURNAL_STARTUP_RECEIPT" else "XM1_JOURNAL_WRITER_RECEIPT", 0x1020,
-                if kind == JournalStartupProbe || kind == JournalStartupControl then 0x1f60 else 0x1040)
+                if kind == JournalStartupProbe || kind == JournalStartupControl then 0x1c40 else 0x1040)
             _ -> (JournalReadProbe, "XM1_JOURNAL_PROBE_PAGES", "XM1_JOURNAL_PROBE_RECEIPT", 8192, 8208)
       pages <- unique pagesName
       probeReceipt <- unique receiptName

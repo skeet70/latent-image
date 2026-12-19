@@ -121,6 +121,7 @@ haskell_binary(
         "//host:host-support",
         "//host:update-container",
         "//recovery:sd-telemetry-journal",
+        "//replacement/display_scanout:display-scanout-artifact",
         "//replacement/file_service:native-lib",
         "//replacement/fixed_image:charger-refusal",
         "//replacement/fixed_image:contract",

@@ -29,6 +29,8 @@ mod abi;
 mod layout;
 #[cfg(target_arch = "arm")]
 mod publication_edge;
+#[cfg(target_arch = "arm")]
+mod progress;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Engine { Zero, One }
@@ -46,7 +48,12 @@ pub trait Hardware {
     fn enter_critical(&mut self) -> u32;
     fn leave_critical(&mut self, token: u32);
     fn yield_zero(&mut self);
+    /// The kernel timer count (`0xfff91000`, 0..`timing::TIMER_RELOAD`), or `None` for no deadline.
+    fn timer_count(&mut self) -> Option<u32> { None }
+    fn observe_wait(&mut self, _event: WaitEvent) {}
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaitEvent { Started, Read(u32), Ready, Expired }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error { Uninitialized, InvalidArgument, Capacity }
 impl Error { pub const fn stock(self) -> i32 { match self { Self::Uninitialized => -10, Self::InvalidArgument => -30, Self::Capacity => -20 } } }

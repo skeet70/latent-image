@@ -14,9 +14,11 @@ use crate::stock::{address, read_byte, read_half, read_word, write_word, ATTACH_
 #[cfg(file_service_journal_startup_probe)]
 use xm1_trace_wire::journal::{
     self, site, CAPACITY, CLOCK_HZ, CLOCK_MODULUS, CLOCK_SOURCE, RECORDS_OFFSET, RETAINED_ROW_BYTES, RETAINED_ROWS,
-    REQUEST_ROW_BYTES, REQUEST_ROWS, RING_HEADER_BYTES, STACK_FIELD_BYTES, STACK_OFFSET, SUMMARY_BYTES,
+    REQUEST_ROW_BYTES, REQUEST_ROWS, RING_HEADER_BYTES, STACK_FIELD_BYTES, STACK_OFFSET, STATE_OFFSET, SUMMARY_BYTES,
     SUMMARY_OFFSET, TRACE_BYTES, TRACE_OFFSET, WRAP_CAPACITY, WRAP_OFFSET,
 };
+#[cfg(file_service_journal_startup_probe)]
+use xm1_trace_wire::{display_progress, journal::state};
 #[cfg(file_service_journal_startup_probe)]
 use xm1_trace_wire::{Kind, Record, RECORD_BYTES};
 
@@ -91,9 +93,6 @@ enum Phase {
     VerifyingOpen,
     WritingOpen,
     Open,
-    VerifyingFirstClose,
-    WritingFirstClose,
-    FirstClose,
     VerifyingLastClose,
     WritingLastClose,
     Last,
@@ -129,7 +128,6 @@ struct Receipt {
 #[cfg(file_service_journal_startup_probe)]
 struct Receipt {
     offered_tag: AtomicU32,
-    close_kind: AtomicU32,
     phase: AtomicU32,
     attach_returns: AtomicU32,
     read_seed: AtomicU32,
@@ -141,8 +139,6 @@ struct Receipt {
     write_capacity: AtomicU32,
     read_open: AtomicU32,
     write_open: AtomicU32,
-    read_first_close: AtomicU32,
-    write_first_close: AtomicU32,
     read_last_close: AtomicU32,
     write_last_close: AtomicU32,
 }
@@ -165,11 +161,11 @@ static XM1_JOURNAL_WRITER_RECEIPT: Receipt = Receipt {
 #[link_section = ".bss.XM1_JOURNAL_WRITER_RECEIPT"]
 #[cfg(file_service_journal_startup_probe)]
 static XM1_JOURNAL_WRITER_RECEIPT: Receipt = Receipt {
-    offered_tag: AtomicU32::new(0), close_kind: AtomicU32::new(0), phase: AtomicU32::new(0), attach_returns: AtomicU32::new(0),
+    offered_tag: AtomicU32::new(0), phase: AtomicU32::new(0), attach_returns: AtomicU32::new(0),
     read_seed: AtomicU32::new(0), read_next: AtomicU32::new(0), write_next: AtomicU32::new(0), read_final: AtomicU32::new(0),
     write_final: AtomicU32::new(0), read_capacity: AtomicU32::new(0), write_capacity: AtomicU32::new(0),
-    read_open: AtomicU32::new(0), write_open: AtomicU32::new(0), read_first_close: AtomicU32::new(0),
-    write_first_close: AtomicU32::new(0), read_last_close: AtomicU32::new(0), write_last_close: AtomicU32::new(0),
+    read_open: AtomicU32::new(0), write_open: AtomicU32::new(0), read_last_close: AtomicU32::new(0),
+    write_last_close: AtomicU32::new(0),
 };
 
 #[cfg(file_service_journal_startup_probe)]
@@ -476,17 +472,8 @@ fn volume() -> Option<Volume> {
 }
 
 pub(crate) fn offer(tag: u32) {
-    if tag == 0 { return; }
-    #[cfg(file_service_journal_startup_probe)]
-    let kind = if cold_receipt::first_playback_close(tag) { 1 }
-        else if cold_receipt::second_playback_close(tag) { 2 } else { 0 };
-    #[cfg(not(file_service_journal_startup_probe))]
-    let kind = if cold_receipt::second_playback_close(tag) { 2 } else { 0 };
-    if kind == 0 { return; }
-    let receipt = &XM1_JOURNAL_WRITER_RECEIPT;
-    receipt.offered_tag.store(tag, Release);
-    #[cfg(file_service_journal_startup_probe)]
-    receipt.close_kind.store(kind, Release);
+    if tag == 0 || !cold_receipt::second_playback_close(tag) { return; }
+    XM1_JOURNAL_WRITER_RECEIPT.offered_tag.store(tag, Release);
 }
 
 pub(crate) struct Completion { sample: Sample, volume: Volume, #[cfg(file_service_journal_startup_probe)] generation: u32 }
@@ -504,19 +491,12 @@ pub(crate) fn closing(tag: Tag, status: u32) -> Option<Completion> {
 #[cfg(file_service_journal_startup_probe)]
 pub(crate) fn closing(tag: Tag, status: u32) -> Option<Completion> {
     let receipt = &XM1_JOURNAL_WRITER_RECEIPT;
-    let kind = receipt.close_kind.load(Acquire);
-    if status != 0 || kind == 0 || receipt.offered_tag.load(Acquire) != tag.word()
+    if status != 0 || receipt.offered_tag.load(Acquire) != tag.word()
         || unsafe { file_service_current_task() } != u32::from(crate::routing::MEDIA_TASK) {
         return None;
     }
-    let generation = if kind == 1 {
-        if !cold_receipt::completed_first_close(tag) { return None; }
-        5
-    } else {
-        cold_receipt::completed_playback(tag)?;
-        6
-    };
-    Some(Completion { sample: sample(read_word(BUILD_WORD)), volume: volume()?, generation })
+    cold_receipt::completed_playback(tag)?;
+    Some(Completion { sample: sample(read_word(BUILD_WORD)), volume: volume()?, generation: 5 })
 }
 
 #[cfg(file_service_journal_startup_probe)]
@@ -571,8 +551,7 @@ pub(crate) fn playback_close(completion: Completion) {
     let receipt = &XM1_JOURNAL_WRITER_RECEIPT;
     let generation = completion.generation;
     let (previous, verifying, writing, done) = match generation {
-        5 => (Phase::Open, Phase::VerifyingFirstClose, Phase::WritingFirstClose, Phase::FirstClose),
-        6 => (Phase::FirstClose, Phase::VerifyingLastClose, Phase::WritingLastClose, Phase::Last),
+        5 => (Phase::Open, Phase::VerifyingLastClose, Phase::WritingLastClose, Phase::Last),
         _ => return,
     };
     if receipt.phase.compare_exchange(previous as u32, verifying as u32, Release, Relaxed).is_err() { return; }
@@ -590,7 +569,7 @@ pub(crate) fn after_worker_return(lane: &Lane) {
     match lane.code() {
         ATTACH_REQUEST => {
             let ordinal = receipt.attach_returns.fetch_add(1, Relaxed);
-            if ordinal != 1 { return; }
+            if ordinal != 0 { return; }
             #[cfg(file_service_journal_startup_checkpoint)]
             return;
             if receipt.phase.compare_exchange(Phase::Idle as u32, Phase::ReadingSeed as u32, Release, Relaxed).is_err() {
@@ -653,12 +632,9 @@ fn step(generation: u32) -> Step {
         4 => Step { verifying: Phase::VerifyingOpen, writing: Phase::WritingOpen, generation: 4, previous: 3,
             read: Slot::First, write: Slot::Next, site: site::JOURNAL_PLAY,
             read_status: &receipt.read_open, write_status: &receipt.write_open, prior_status: &receipt.write_capacity },
-        5 => Step { verifying: Phase::VerifyingFirstClose, writing: Phase::WritingFirstClose, generation: 5, previous: 4,
+        5 => Step { verifying: Phase::VerifyingLastClose, writing: Phase::WritingLastClose, generation: 5, previous: 4,
             read: Slot::Next, write: Slot::First, site: site::JOURNAL_PLAY,
-            read_status: &receipt.read_first_close, write_status: &receipt.write_first_close, prior_status: &receipt.write_open },
-        6 => Step { verifying: Phase::VerifyingLastClose, writing: Phase::WritingLastClose, generation: 6, previous: 5,
-            read: Slot::First, write: Slot::Next, site: site::JOURNAL_PLAY,
-            read_status: &receipt.read_last_close, write_status: &receipt.write_last_close, prior_status: &receipt.write_first_close },
+            read_status: &receipt.read_last_close, write_status: &receipt.write_last_close, prior_status: &receipt.write_open },
         _ => Step { verifying: Phase::Refused, writing: Phase::Refused, generation, previous: 0,
             read: Slot::First, write: Slot::First, site: site::JOURNAL,
             read_status: &receipt.read_seed, write_status: &receipt.write_next, prior_status: &receipt.read_seed },
@@ -844,6 +820,7 @@ fn encode(sample: &Sample, bytes: &mut [u8; BYTES], generation: u32, reads: [u32
     }
     encode_trace(&mut bytes[TRACE_OFFSET as usize..(TRACE_OFFSET + TRACE_BYTES) as usize]);
     encode_ring(bytes);
+    encode_state(&mut bytes[STATE_OFFSET as usize..(STATE_OFFSET + state::BYTES) as usize]);
     let crc = crc32(&bytes[..CRC_AT]);
     bytes[CRC_AT..].copy_from_slice(&crc.to_le_bytes());
 }
@@ -919,6 +896,92 @@ fn encode_stack(bytes: &mut [u8]) {
     while untouched < size && read_word(base + untouched) == fill { untouched += 4; }
     for (word, out) in [base, size, fill, untouched].into_iter().zip(bytes.chunks_exact_mut(4)) {
         out.copy_from_slice(&word.to_le_bytes());
+    }
+}
+
+/// Each domain's task records, task definitions and slot creation ids (`rtos_layout` `Domain::A`, `Domain::B`).
+#[cfg(file_service_journal_startup_probe)]
+const DOMAINS: [(u32, u32, u32); 2] = [(0x4005_ff0c, 0x4005_beac, 0x4006_22d4), (0x400e_fecc, 0x400e_be6c, 0x400f_2294)];
+#[cfg(file_service_journal_startup_probe)]
+const TASK_SLOTS: u32 = 120;
+
+/// Words of an id's task row (`journal::state::TASKS`); the stock creator fills a new stack with the id byte.
+#[cfg(file_service_journal_startup_probe)]
+fn task_row(id: u32) -> [u32; 6] {
+    for (domain, (tasks, definitions, ids)) in DOMAINS.into_iter().enumerate() {
+        for slot in 1..=TASK_SLOTS {
+            if read_word(ids + 4 * (slot - 1)) != id { continue; }
+            let task = tasks + 0x38 * (slot - 1);
+            let definition = definitions + 0x28 * (slot - 1);
+            let (size, base) = (read_word(definition + 0x10), read_word(definition + 0x14) | DRAM_ALIAS);
+            let fill = (id & 0xff) * 0x0101_0101;
+            let mut untouched = 0;
+            while untouched < size.min(0x10000) && read_word(base + untouched) == fill { untouched += 4; }
+            let bytes = read_word(task + 0x0c) & 0x00ff_ffff;
+            return [id, (domain as u32 + 1) << 16 | slot, bytes, base & !DRAM_ALIAS, size, untouched];
+        }
+    }
+    [id, 0, 0, 0, 0, 0]
+}
+
+/// The highest nonzero word of the owned heap arena below its pool's 32-byte guard and end sentinel.
+#[cfg(file_service_journal_startup_probe)]
+fn heap_high() -> u32 {
+    let (base, end) = state::HEAP_ARENA;
+    let mut at = end - 64;
+    while at > base {
+        at -= 4;
+        if read_word(at | DRAM_ALIAS) != 0 { return at; }
+    }
+    0
+}
+
+#[cfg(file_service_journal_startup_probe)]
+fn encode_state(bytes: &mut [u8]) {
+    let mut put = |offset: u32, word: u32| bytes[offset as usize..offset as usize + 4].copy_from_slice(&word.to_le_bytes());
+    put(0, state::MAGIC);
+    put(state::TICK, read_word(TICK));
+    for (index, address) in state::GATE_ADDRESSES.into_iter().enumerate() {
+        put(state::GATE + 4 * index as u32, read_word(address | DRAM_ALIAS));
+    }
+    for (row, id) in state::TASK_IDS.into_iter().enumerate() {
+        for (index, word) in task_row(id).into_iter().enumerate() {
+            put(state::TASKS + state::TASK_ROW_BYTES * row as u32 + 4 * index as u32, word);
+        }
+    }
+    put(state::HEAP, state::HEAP_ARENA.0);
+    put(state::HEAP + 4, state::HEAP_ARENA.1);
+    put(state::HEAP + 8, heap_high());
+    for (index, offset) in state::PANEL_ACTOR_OFFSETS.into_iter().enumerate() {
+        put(state::PANEL_ACTOR + 4 * index as u32, read_word((state::PANEL_ACTOR_BASE + offset) | DRAM_ALIAS));
+    }
+    let (low, high) = state::PANEL_STATE_RANGE;
+    for (index, address) in (low..high).step_by(4).enumerate() {
+        put(state::PANEL_STATE + 4 * index as u32, read_word(address | DRAM_ALIAS));
+    }
+    for engine in 0..2u32 {
+        for (index, offset) in state::SCANOUT_RUNTIME_OFFSETS.into_iter().enumerate() {
+            let at = state::SCANOUT_RUNTIME + 4 * (engine * state::SCANOUT_RUNTIME_OFFSETS.len() as u32 + index as u32);
+            put(at, read_word((0x9553cc + 0x58 * engine + offset) | DRAM_ALIAS));
+        }
+    }
+    for (index, address) in state::TIMING_ADDRESSES.into_iter().enumerate() {
+        put(state::TIMING + 4 * index as u32, read_word(address | DRAM_ALIAS));
+    }
+    let (low, high) = state::IRQ_CELLS_RANGE;
+    for (index, address) in (low..high).step_by(4).enumerate() {
+        put(state::IRQ_CELLS + 4 * index as u32, read_word(address | DRAM_ALIAS));
+    }
+    put(state::OPTIONS, read_word(state::OPTIONS_ADDRESS | DRAM_ALIAS));
+    for (index, address) in state::SCANOUT_REGISTER_ADDRESSES.into_iter().enumerate() {
+        put(state::SCANOUT_REGISTERS + 4 * index as u32, read_word(address));
+    }
+    let mut at = state::PROGRESS;
+    for (low, high) in state::PROGRESS_RANGES {
+        for offset in (low..high).step_by(4) {
+            put(at, read_word(display_progress::ALIAS | (display_progress::BASE + offset)));
+            at += 4;
+        }
     }
 }
 

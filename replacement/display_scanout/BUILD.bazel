@@ -68,6 +68,49 @@ xm1_rust_elf(
     for variant, feature in [("owned", None), ("register-order", "defect_register_order"), ("skipped-drain", "defect_skipped_drain")]
 ]
 
+# The S2 fixed-address link at 0xae8960 on the cold SD lineage: the base fixed-bank build with the
+# progress words, and its two defect controls.
+[
+    xm1_rust_rlib(
+        name = "fixed-bank-s2-" + variant,
+        src = "src/lib.rs",
+        crate_name = "xm1_display_scanout",
+        data = core_sources,
+        rustc_flags = ["--cfg", "'feature=\"fixed_bank\"'", "--cfg", "xm1_display_progress"] + (["--cfg", "'feature=\"%s\"'" % feature] if feature else []),
+        rlib_deps = {
+            "calibration_liveview": "//replacement/calibration_liveview:libcalibration_liveview",
+            "xm1_trace_wire": "//replacement/trace/wire:arm",
+        },
+        out = "s2-" + variant + "/libxm1_display_scanout.rlib",
+    )
+    for variant, feature in [("owned", None), ("register-order", "defect_register_order"), ("skipped-drain", "defect_skipped_drain")]
+]
+
+[
+    xm1_rust_staticlib(
+        name = "display-s2-rust-" + variant,
+        src = "s2/bank.rs",
+        rlib_deps = {"xm1_display_scanout": ":fixed-bank-s2-" + variant},
+        rlib_search_deps = [
+            "//replacement/calibration_liveview:libcalibration_liveview",
+            "//replacement/trace/wire:arm",
+        ],
+        rustc_flags = ["-C", "jump-tables=no", "-C", "lto=fat"],
+    )
+    for variant in ["owned", "register-order", "skipped-drain"]
+]
+
+[
+    xm1_rust_elf(
+        name = "display-s2-" + variant,
+        rust_staticlib = ":display-s2-rust-" + variant,
+        link_script = "s2/display-s2.ld",
+        link_includes = ["//replacement/fixed_image:fixed-memory.ld"],
+        extra_ldflags = ["-Wl,--gc-sections,--emit-relocs"],
+    )
+    for variant in ["owned", "register-order", "skipped-drain"]
+]
+
 haskell_library(
     name = "display-scanout-artifact",
     srcs = ["Replacement/DisplayScanout/Artifact.hs"],

@@ -171,24 +171,6 @@ pub(crate) struct CompletedPlayback {
     pub(crate) image: u32,
 }
 
-/// The first PLAY close's request: one open row returned, the other not yet opened.
-#[cfg(file_service_journal_write_probe)]
-pub(crate) fn first_playback_close(tag: u32) -> bool {
-    let state = ledger();
-    state.count.load(Acquire) == 1 && state.active.load(Relaxed) == 1
-        && state.tag.load(Relaxed) == tag && state.rows[0].at(Phase::Returned)
-        && state.fault.load(Acquire) == 0
-}
-
-/// The first PLAY close returned: one closed row and no active row.
-#[cfg(file_service_journal_write_probe)]
-pub(crate) fn completed_first_close(tag: Tag) -> bool {
-    let state = ledger();
-    state.count.load(Acquire) == 1 && state.active.load(Relaxed) == 0
-        && state.tag.load(Relaxed) == tag.word() && state.rows[0].at(Phase::Closed)
-        && state.fault.load(Acquire) == 0
-}
-
 #[cfg(file_service_journal_write_probe)]
 pub(crate) fn second_playback_close(tag: u32) -> bool {
     let state = ledger();

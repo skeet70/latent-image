@@ -8,19 +8,24 @@ mod scanout_pair_route;
 use fujimod_emulator::board::factory::MemoryMap;
 use fujimod_emulator::board::observation::{MemoryWatch, ViewPolicy, WatchKinds, WatchRange};
 use fujimod_emulator_cpu::{Register, arm};
-use fujimod_xm1::bridge::{read, sha256, write};
+use fujimod_xm1::bridge::{Inputs as SdInputs, read, sha256, write};
 use fujimod_xm1::guest::RouteKey;
-use fujimod_xm1::machine::{Machine, RunOutcome};
+use fujimod_xm1::machine::{Machine, RunOutcome, TICKS_PER_MS};
 use fujimod_xm1::run::{self, RunDocument, ValidatedUpdate};
+use fujimod_xm1::sd_rom_observe::{RomInputs, load_inputs, observe_vector};
 use scanout_pair_laws::*;
 use scanout_pair_route::{Binding, Presenting, bind_frame};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::process::ExitCode;
 
 const USAGE: &str = "scanout-pair stock CONTRACT DAT ANALYSIS RUN ROM OUTPUT\n\
     scanout-pair owned CONTRACT DAT ANALYSIS RUN ROM STOCK_DIR OUTPUT\n\
+    scanout-pair stock-sd (play|menu) CONTRACT ANALYSIS RUN ROM DAT COMMITTED_NAND CARD FFBOOT_BYTES OUTPUT\n\
+    scanout-pair owned-sd (play|menu) CONTRACT ANALYSIS RUN ROM DAT COMMITTED_NAND CARD FFBOOT_BYTES STOCK_DIR OUTPUT\n\
     scanout-pair check STOCK_DIR OWNED_DIR REPORT_JSON\n\
     scanout-pair qualify STOCK_DIR OWNED_DIR REGISTER_ORDER_DIR SKIPPED_DRAIN_DIR REPORT_JSON";
 const ALIAS: u32 = 0x4000_0000;
@@ -34,12 +39,29 @@ const KEY_HOLD: u64 = 8_000_000;
 const FRAME_WAIT: u64 = 1_000_000;
 /// Receipts whose checkpoints carry the wait steps they took before their frame.
 const RECEIPT_SCHEMA: u32 = 3;
+/// The native gate's detached scanout deadline after the mode-1 vector.
+const DETACHED_TICKS: u64 = 2_600 * TICKS_PER_MS;
+const GPIO_HOLD_TICKS: u64 = 100 * TICKS_PER_MS;
 
 fn require(condition: bool, reason: &str) -> Result<(), String> { if condition { Ok(()) } else { Err(reason.into()) } }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 enum Role { Stock, Owned }
+
+/// The no-card boot to the shooting menu, or a native SD cold boot through the detached scanout deadline
+/// followed by PLAY, or by MENU, down, BACK and PLAY.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum Route { #[default] NoCardMenu, SdPlay, SdMenu }
+
+enum Boot {
+    NoCard { run: Vec<u8>, rom: Vec<u8>, dat: ValidatedUpdate },
+    Sd { inputs: SdInputs, identities: RomInputs, length: NonZeroUsize },
+}
+
+#[derive(Clone, Copy)]
+enum Input { Key(RouteKey), Play }
 
 #[derive(Deserialize)]
 struct Range { low: u32, high: u32 }
@@ -51,7 +73,7 @@ struct Published { address: u32, old: u32, new: u32 }
 struct Contract { schema: u32, subsystem: String, carriers: Vec<Range>, entries: Vec<Named>, publications: Vec<Published>, body: Range }
 
 struct Inputs {
-    role: Role, contract_sha256: String, run: Vec<u8>, rom: Vec<u8>, dat: ValidatedUpdate,
+    role: Role, route: Route, contract_sha256: String, run_sha256: String, rom_sha256: String, update_sha256: String, boot: Boot,
     /// Image 4 as the role runs it: canonical for stock, canonical with the entry branches for owned.
     image4: Vec<u8>, entries: Vec<u32>, body: (u32, u32),
     /// The owned role's route: the board tick each stock route point ended at, the stock checkpoints' wait steps
@@ -61,8 +83,23 @@ struct Inputs {
 
 struct Schedule { ticks: Vec<u64>, waits: Vec<u32>, digest: String }
 
+/// The SD forms carry a route word and three more boot inputs; both forms share the contract, analysis, run and
+/// ROM positions after it.
 fn load(arguments: &[String]) -> Result<Inputs, String> {
-    let role = if arguments[0] == "stock" { Role::Stock } else { Role::Owned };
+    let (role, route, arguments) = match arguments[0].as_str() {
+        "stock" => (Role::Stock, Route::NoCardMenu, arguments.to_vec()),
+        "owned" => (Role::Owned, Route::NoCardMenu, arguments.to_vec()),
+        command => {
+            let role = if command == "stock-sd" { Role::Stock } else { Role::Owned };
+            let route = match arguments[1].as_str() { "play" => Route::SdPlay, "menu" => Route::SdMenu, _ => return Err(USAGE.into()) };
+            // Rearranged to the no-card positions: CONTRACT DAT ANALYSIS RUN ROM [STOCK_DIR] OUTPUT, then NAND CARD LENGTH.
+            let a = &arguments[2..];
+            let mut shaped = vec![command.to_owned(), a[0].clone(), a[4].clone(), a[1].clone(), a[2].clone(), a[3].clone()];
+            shaped.extend(a[8..].iter().cloned());
+            shaped.extend([a[5].clone(), a[6].clone(), a[7].clone()]);
+            (role, route, shaped)
+        }
+    };
     let contract_bytes = read(Path::new(&arguments[1]))?;
     let contract: Contract = serde_json::from_slice(&contract_bytes).map_err(|error| error.to_string())?;
     require(contract.schema == 2 && contract.subsystem == "display_scanout", "contract is not a display scanout fixed-bank contract")?;
@@ -81,14 +118,17 @@ fn load(arguments: &[String]) -> Result<Inputs, String> {
     }
     let run = read(Path::new(&arguments[4]))?;
     let rom = read(Path::new(&arguments[5]))?;
-    require(sha256(&run) == "efa32ff8d2a378ba9e098ac28015faf82856765c866d5db5b97cb1c38342deef"
-        && sha256(&rom) == "4ecedfbfc1910bde488d36abe4380621f8845e6afcfc6cf54a49a33ec0abf9be", "the pair requires the canonical no-card run and boot ROM")?;
+    require(sha256(&rom) == "4ecedfbfc1910bde488d36abe4380621f8845e6afcfc6cf54a49a33ec0abf9be", "the pair requires the canonical boot ROM")?;
+    require(route != Route::NoCardMenu || sha256(&run) == "efa32ff8d2a378ba9e098ac28015faf82856765c866d5db5b97cb1c38342deef",
+        "the no-card pair requires the canonical no-card run")?;
+    let tail = if route == Route::NoCardMenu { 0 } else { 3 };
     let schedule = match role {
         Role::Stock => None,
         Role::Owned => {
             let bytes = read(&Path::new(&arguments[6]).join("receipt.json"))?;
             let stock: Receipt = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-            require(stock.role == Role::Stock && stock.complete && !stock.points.is_empty(), "the owned route needs a complete stock receipt")?;
+            require(stock.role == Role::Stock && stock.complete && !stock.points.is_empty() && stock.route == route,
+                "the owned route needs a complete stock receipt of the same route")?;
             Some(Schedule {
                 ticks: stock.points.iter().map(|point| point.tick).collect(),
                 waits: stock.checkpoints.iter().map(|checkpoint| checkpoint.waits).collect(),
@@ -96,8 +136,21 @@ fn load(arguments: &[String]) -> Result<Inputs, String> {
             })
         }
     };
+    let dat = read(Path::new(&arguments[2]))?;
+    let (run_sha256, rom_sha256) = (sha256(&run), sha256(&rom));
+    let (boot, update_sha256) = if route == Route::NoCardMenu {
+        let update_sha256 = sha256(&dat);
+        (Boot::NoCard { run, rom, dat: ValidatedUpdate(dat) }, update_sha256)
+    } else {
+        let at = arguments.len() - tail;
+        let length = arguments[at + 2].parse::<NonZeroUsize>().ok().filter(|n| n.get() <= 32 << 20).ok_or(USAGE)?;
+        let (inputs, identities) = load_inputs([OsStr::new(&arguments[4]), OsStr::new(&arguments[5]), OsStr::new(&arguments[2]),
+            OsStr::new(&arguments[at]), OsStr::new(&arguments[at + 1])])?;
+        let card = inputs.card.as_ref().ok_or("the SD pair requires a card")?.image.sha256.clone();
+        (Boot::Sd { inputs, identities, length }, card)
+    };
     Ok(Inputs {
-        role, contract_sha256: sha256(&contract_bytes), run, rom, dat: ValidatedUpdate(read(Path::new(&arguments[2]))?), image4,
+        role, route, contract_sha256: sha256(&contract_bytes), run_sha256, rom_sha256, update_sha256, boot, image4,
         entries: contract.publications.iter().map(|row| row.address).collect(), body: (contract.body.low, contract.body.high), schedule,
     })
 }
@@ -392,7 +445,7 @@ struct RoutePoint { tick: u64, instructions: u64 }
 
 #[derive(Deserialize, Serialize)]
 struct Receipt {
-    schema: u32, role: Role, complete: bool, error: Option<String>, machine_failure: Option<String>,
+    schema: u32, role: Role, #[serde(default)] route: Route, complete: bool, error: Option<String>, machine_failure: Option<String>,
     contract_sha256: String, update_sha256: String, run_sha256: String, rom_sha256: String, observer_sha256: String,
     /// The stock receipt whose route ticks an owned role replayed.
     schedule_sha256: Option<String>,
@@ -438,9 +491,17 @@ impl Run<'_> {
 
     /// One route step: `budget` instructions in the stock role; in an owned role, until the board tick the stock
     /// role's step ended at, so both roles reach each route point at the same guest time.
-    fn advance(&mut self, budget: u64) -> Result<(), String> {
+    fn advance(&mut self, budget: u64) -> Result<(), String> { self.step(budget, None) }
+
+    /// A stock step that ends at board tick `tick`.
+    fn advance_to_tick(&mut self, tick: u64) -> Result<(), String> {
+        let bound = self.machine.hold_bound(tick.saturating_sub(self.machine.session.board.now()) + 1);
+        self.step(bound, Some(tick))
+    }
+
+    fn step(&mut self, budget: u64, stock_until: Option<u64>) -> Result<(), String> {
         let (target, until) = match &self.inputs.schedule {
-            None => (self.machine.instructions().checked_add(budget).ok_or("route budget overflow")?, None),
+            None => (self.machine.instructions().checked_add(budget).ok_or("route budget overflow")?, stock_until),
             Some(Schedule { ticks, .. }) => {
                 let tick = *ticks.get(self.points.len()).ok_or("the stock route has fewer points")?;
                 let bound = self.machine.hold_bound(tick.saturating_sub(self.machine.session.board.now()) + 1);
@@ -480,6 +541,49 @@ impl Run<'_> {
         self.advance(KEY_HOLD)?;
         self.machine.release_key(key)?;
         self.advance(KEY_HOLD)
+    }
+
+    fn set(&mut self, input: Input, pressed: bool) -> Result<(), String> {
+        match input {
+            Input::Key(key) if pressed => self.machine.press(key).map(|_| ()),
+            Input::Key(key) => self.machine.release_key(key),
+            Input::Play => {
+                let pad = self.machine.document.firmware.play(&self.machine.session)?;
+                let gpio = self.machine.document.gpio.0.clone();
+                self.machine.session.gpio(&gpio, pad.port, pad.pin, if pressed { pad.pressed_high } else { !pad.pressed_high })
+            }
+        }
+    }
+
+    /// Presses and releases `input`; the GPIO PLAY key holds for board ticks, the ADC keys for instructions.
+    fn input(&mut self, input: Input) -> Result<(), String> {
+        self.set(input, true)?;
+        match input {
+            Input::Play => { let tick = self.machine.session.board.now() + GPIO_HOLD_TICKS; self.advance_to_tick(tick)?; }
+            Input::Key(_) => self.advance(KEY_HOLD)?,
+        }
+        self.set(input, false)?;
+        self.advance(KEY_HOLD)
+    }
+
+    /// The SD cold route: the detached scanout deadline, then PLAY or the menu sequence, then the playback windows.
+    fn sd_route(&mut self, vector_tick: u64) -> Result<(), String> {
+        self.advance_to_tick(vector_tick + DETACHED_TICKS)?;
+        self.checkpoint("detached".into(), Binding::Frame)?;
+        if self.inputs.route == Route::SdMenu {
+            for (label, key) in [("menu", RouteKey::Ok), ("down", RouteKey::Down), ("back", RouteKey::Back)] {
+                self.input(Input::Key(key))?;
+                self.advance(40_000_000)?;
+                self.checkpoint(label.into(), Binding::Frame)?;
+            }
+        }
+        self.input(Input::Play)?;
+        for window in 0..6 {
+            self.advance(80_000_000)?;
+            self.checkpoint(format!("play-{window}"), Binding::Frame)?;
+        }
+        self.advance(40_000_000)?;
+        self.checkpoint("final".into(), Binding::FrameBetweenCalls)
     }
 
     fn checkpoint(&mut self, label: String, binding: Binding) -> Result<(), String> {
@@ -522,19 +626,33 @@ impl Presenting for Run<'_> {
     fn wait(&mut self) -> Result<(), String> { self.advance(FRAME_WAIT) }
 }
 
-fn execute(inputs: &Inputs, output: &Path) -> Result<(), String> {
+fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     std::fs::create_dir(output).map_err(|error| error.to_string())?;
-    let document = RunDocument::parse(&inputs.run)?;
-    let maps = run::memory_maps(&document)?;
-    let mut session = run::open(&document, &inputs.dat, &inputs.rom)?;
-    session.board.set_execution_policy(document.execution_policy.into())?;
-    let mut machine = Machine::new(document, session)?;
-    machine.disarm()?;
-    let checkpoint = machine.session.checkpoint(None)?.export()?;
-    let reset = machine.session.import_snapshot(&checkpoint)?;
-    machine.session.restore(&reset)?;
-    machine.rearm()?;
-    require(machine.instructions() == 0, "scanout pair checkpoint is not reset")?;
+    let Inputs { role, route, contract_sha256, run_sha256, rom_sha256, update_sha256, boot, image4, entries, body, schedule } = inputs;
+    let (machine, vector_tick) = match boot {
+        Boot::NoCard { run, rom, dat } => {
+            let document = RunDocument::parse(&run)?;
+            let mut session = run::open(&document, &dat, &rom)?;
+            session.board.set_execution_policy(document.execution_policy.into())?;
+            let mut machine = Machine::new(document, session)?;
+            machine.disarm()?;
+            let checkpoint = machine.session.checkpoint(None)?.export()?;
+            let reset = machine.session.import_snapshot(&checkpoint)?;
+            machine.session.restore(&reset)?;
+            machine.rearm()?;
+            require(machine.instructions() == 0, "scanout pair checkpoint is not reset")?;
+            (machine, 0)
+        }
+        Boot::Sd { inputs: sd, identities, length } => {
+            let (mut machine, _) = sd.into_machine()?;
+            let vector = observe_vector(&mut machine, length, &identities, &output.join("rom-to-vector.json"))?;
+            (machine, vector.tick)
+        }
+    };
+    let inputs = &Inputs { role, route, contract_sha256, run_sha256, rom_sha256, update_sha256,
+        boot: Boot::NoCard { run: Vec::new(), rom: Vec::new(), dat: ValidatedUpdate(Vec::new()) }, image4, entries, body, schedule };
+    let mut machine = machine;
+    let maps = run::memory_maps(&machine.document)?;
     let armed: BTreeSet<u32> = Entry::ALL.into_iter().flat_map(|entry| [entry.address(), entry.address() | ALIAS]).collect();
     machine.traces.bound_full_registers(std::num::NonZeroUsize::new(HIT_LIMIT).ok_or("invalid hit limit")?);
     machine.traces.arm(&machine.session, armed.iter().map(|address| (*address, LABEL.into())).collect())?;
@@ -542,7 +660,7 @@ fn execute(inputs: &Inputs, output: &Path) -> Result<(), String> {
     let observer = Observer { body: inputs.body, calls: Vec::new(), open: [Vec::new(), Vec::new()], unattributed: Vec::new(), guard: Guard::default(), armed };
     let mut run = Run { inputs, machine, observer, watch: None, maps, points: Vec::new(), checkpoints: Vec::new() };
     run.begin()?;
-    let result = run.route();
+    let result = match inputs.route { Route::NoCardMenu => run.route(), Route::SdPlay | Route::SdMenu => run.sd_route(vector_tick) };
     let drained = run.drain(false);
     let Run { machine, observer, points, checkpoints, .. } = run;
     let mut carriers_match = true;
@@ -564,9 +682,9 @@ fn execute(inputs: &Inputs, output: &Path) -> Result<(), String> {
         .or_else(|| (!carriers_match).then(|| "retired body bytes differ from the role's image 4".into()))
         .or_else(|| (!executed).then(|| "the role did not execute the code its image publishes".into()));
     let receipt = Receipt {
-        schema: RECEIPT_SCHEMA, role: inputs.role, complete: error.is_none() && machine.failure.is_none(),
-        error, machine_failure: machine.failure.clone(), contract_sha256: inputs.contract_sha256.clone(), update_sha256: sha256(&inputs.dat.0),
-        run_sha256: sha256(&inputs.run), rom_sha256: sha256(&inputs.rom),
+        schema: RECEIPT_SCHEMA, role: inputs.role, route: inputs.route, complete: error.is_none() && machine.failure.is_none(),
+        error, machine_failure: machine.failure.clone(), contract_sha256: inputs.contract_sha256.clone(), update_sha256: inputs.update_sha256.clone(),
+        run_sha256: inputs.run_sha256.clone(), rom_sha256: inputs.rom_sha256.clone(),
         observer_sha256: sha256(&read(&std::env::current_exe().map_err(|error| error.to_string())?)?),
         schedule_sha256: inputs.schedule.as_ref().map(|schedule| schedule.digest.clone()),
         instructions: machine.instructions(), points, checkpoints, guard_carrier_fetches: guard.carrier_fetches, guard_body_fetches: guard.body_fetches,
@@ -593,15 +711,29 @@ fn check(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value, String
     let stock_receipt_sha256 = sha256(&read(&stock_dir.join("receipt.json"))?);
     let replayed = owned.schedule_sha256.as_deref() == Some(stock_receipt_sha256.as_str()) && owned.points.len() == stock.points.len()
         && owned.points.iter().zip(&stock.points).all(|(owned, stock)| owned.tick >= stock.tick);
-    if (stock.run_sha256.as_str(), stock.rom_sha256.as_str()) != (owned.run_sha256.as_str(), owned.rom_sha256.as_str()) || !replayed {
+    if (stock.run_sha256.as_str(), stock.rom_sha256.as_str()) != (owned.run_sha256.as_str(), owned.rom_sha256.as_str())
+        || stock.route != owned.route || !replayed {
         reasons.push("roles ran different inputs, or the owned role did not replay this stock role's route ticks".into());
     }
     let (stock_laws, owned_laws) = (laws(&stock_calls), laws(&owned_calls));
     if !stock_laws.is_empty() { reasons.push(format!("stock role breaks {} scanout laws", stock_laws.len())); }
     if !owned_laws.is_empty() { reasons.push(format!("owned role breaks {} scanout laws", owned_laws.len())); }
-    let menu_at = |label: &str| stock.checkpoints.iter().find(|checkpoint| checkpoint.label == label).and_then(|checkpoint| checkpoint.menu);
-    if menu_at("setup") != Some([69, 52, 12]) || menu_at("shooting-menu") != Some([1, 5, 2]) {
-        reasons.push("stock role did not reach the setup and shooting-menu endpoints".into());
+    let at = |label: &str| stock.checkpoints.iter().find(|checkpoint| checkpoint.label == label);
+    let menu_at = |label: &str| at(label).and_then(|checkpoint| checkpoint.menu);
+    match stock.route {
+        Route::NoCardMenu => if menu_at("setup") != Some([69, 52, 12]) || menu_at("shooting-menu") != Some([1, 5, 2]) {
+            reasons.push("stock role did not reach the setup and shooting-menu endpoints".into());
+        },
+        Route::SdPlay | Route::SdMenu => {
+            let detached = at("detached").and_then(|checkpoint| checkpoint.frame_sha256.clone());
+            let last = at("final").and_then(|checkpoint| checkpoint.frame_sha256.clone());
+            if menu_at("detached").is_some() || detached.is_none() || detached == last {
+                reasons.push("stock role did not reach the detached shooting display and leave it for playback".into());
+            }
+            if stock.route == Route::SdMenu && menu_at("menu").is_none() {
+                reasons.push("stock role did not open the menu".into());
+            }
+        }
     }
     if stock.checkpoints.iter().any(|checkpoint| checkpoint.frame_sha256.is_none()) { reasons.push("a stock checkpoint has no rendered frame".into()); }
     let checkpoints_equal = stock.checkpoints == owned.checkpoints;
@@ -651,16 +783,28 @@ fn drive() -> Result<(), String> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     match arguments.first().map(String::as_str) {
         Some("stock") if arguments.len() == 7 => {
-            let inputs = load(&arguments)?;
             fujimod_emulator_exr2_board::register_board_builder();
             fujimod_emulator_models::register();
-            execute(&inputs, Path::new(&arguments[6]))
+            let inputs = load(&arguments)?;
+            execute(inputs, Path::new(&arguments[6]))
         }
         Some("owned") if arguments.len() == 8 => {
-            let inputs = load(&arguments)?;
             fujimod_emulator_exr2_board::register_board_builder();
             fujimod_emulator_models::register();
-            execute(&inputs, Path::new(&arguments[7]))
+            let inputs = load(&arguments)?;
+            execute(inputs, Path::new(&arguments[7]))
+        }
+        Some("stock-sd") if arguments.len() == 11 => {
+            fujimod_emulator_exr2_board::register_board_builder();
+            fujimod_emulator_models::register();
+            let inputs = load(&arguments)?;
+            execute(inputs, Path::new(&arguments[10]))
+        }
+        Some("owned-sd") if arguments.len() == 12 => {
+            fujimod_emulator_exr2_board::register_board_builder();
+            fujimod_emulator_models::register();
+            let inputs = load(&arguments)?;
+            execute(inputs, Path::new(&arguments[11]))
         }
         Some("check") if arguments.len() == 4 => {
             let report = check(Path::new(&arguments[1]), Path::new(&arguments[2]))?;

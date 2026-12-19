@@ -197,29 +197,119 @@ fn float_equal(a: FloatBits, b: FloatBits) -> bool {
     let b_abs = b.0 & 0x7fffffff;
     a_abs <= 0x7f800000 && b_abs <= 0x7f800000 && (a == b || (a_abs == 0 && b_abs == 0))
 }
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct RectangleAppearance {
+    pub level: FloatBits,
+    pub color: ColorWord,
+    pub opacity: Opacity,
+}
+
+impl RectangleInput {
+    fn appearance(&self) -> RectangleAppearance {
+        RectangleAppearance { level: self.level, color: self.color, opacity: self.opacity }
+    }
+}
+
+impl RectangleRegisters {
+    pub(crate) fn pack_coordinates(&mut self, [left, right, top, bottom]: [u16; 4]) {
+        self.horizontal = coordinate_halves(self.horizontal, left, right);
+        self.vertical = coordinate_halves(self.vertical, top, bottom);
+    }
+
+    pub(crate) fn copy_coordinates(&mut self, input: &Self, reversal_limit: Option<u16>) {
+        self.pack_coordinates([half(input.horizontal, true), half(input.horizontal, false),
+            half(input.vertical, true), half(input.vertical, false)]);
+        if let Some(limit) = reversal_limit { self.reverse_vertical(limit); }
+    }
+
+    pub(crate) fn reverse_vertical(&mut self, limit: u16) {
+        let left = half(self.horizontal, true) & 0xfff;
+        let top = half(self.vertical, true) & 0xfff;
+        replace_half(&mut self.horizontal, true, 0xfff, limit.wrapping_sub(top));
+        replace_half(&mut self.vertical, true, 0xfff, limit.wrapping_sub(left));
+    }
+}
+
+pub(crate) fn coordinate_halves(word: RegisterWord, high: u16, low: u16) -> RegisterWord {
+    RegisterWord((word.0 & 0xf000f000) | (u32::from(high & 0xfff) << 16) | u32::from(low & 0xfff))
+}
+
+impl RectangleExtent {
+    pub(crate) fn scaled(self, mode: CaptureMode, auxiliary: ConfigurationAuxiliary) -> Self {
+        if mode == CaptureMode(2) && auxiliary != ConfigurationAuxiliary(0) {
+            Self { width: self.width.wrapping_mul(100), height: self.height.wrapping_mul(100) }
+        } else {
+            self
+        }
+    }
+
+    pub(crate) fn pack_into(self, word: &mut RegisterWord) {
+        replace_half(word, true, 0x7ff, self.width as u16);
+        replace_half(word, false, 0x7ff, self.height as u16);
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct RectangleSelectors {
+    level: DefaultSelector,
+    color: DefaultSelector,
+    opacity: DefaultSelector,
+}
+
+impl DefaultsCollection {
+    pub(crate) fn selectors(&self, appearance: RectangleAppearance) -> RectangleSelectors {
+        RectangleSelectors {
+            level: DefaultSelector(self.levels.iter().position(|&value| float_equal(appearance.level, value)).unwrap_or(4) as u8),
+            color: DefaultSelector(self.colors.iter().position(|&value| value == appearance.color).unwrap_or(4) as u8),
+            opacity: DefaultSelector(self.opacities.iter().position(|&value| value == appearance.opacity).unwrap_or(2) as u8),
+        }
+    }
+
+    #[cfg_attr(target_arch = "arm", inline(never))]
+    pub(crate) fn pack_into(&self, saved: &mut SavedRegisters) {
+        pack_saved_defaults(saved, &PackedDefaults {
+            levels: self.levels.map(|value| RegisterWord(float_to_unsigned(value))),
+            colors: self.colors,
+            opacities: self.opacities,
+        });
+    }
+}
+
 /// Returns -30 on capacity exhaustion, preserving values collected before the failure.
 pub fn collect_defaults(state: &EngineState, alternate_masks: bool, packet: &mut DefaultsCollection) -> i32 {
-    let mask = if alternate_masks { state.input.rectangle_mask.0 } else { state.saved.rectangle_mask.0 };
+    let mask = if alternate_masks { state.input.rectangle_mask } else { state.saved.rectangle_mask };
+    collect_appearances(
+        mask,
+        state.input.ten_records.iter().map(RectangleInput::appearance),
+        state.input.two_records.iter().map(RectangleInput::appearance),
+        packet,
+    )
+}
+
+pub(crate) fn collect_appearances(
+    mask: RegisterWord,
+    ten: impl Iterator<Item = RectangleAppearance>,
+    two: impl Iterator<Item = RectangleAppearance>,
+    packet: &mut DefaultsCollection,
+) -> i32 {
     let (mut levels, mut colors, mut opacities) = (0, 0, 0);
-    for list in 0..2 {
-        let (records, shift) = if list == 0 { (&state.input.ten_records[..], 0) } else { (&state.input.two_records[..], 16) };
-        for (item, record) in records.iter().enumerate() {
-            if mask & (1 << (shift + item)) == 0 { continue; }
-            if !packet.levels[..levels].iter().any(|&value| float_equal(value, record.level)) {
-                if levels == packet.levels.len() { return -30; }
-                packet.levels[levels] = record.level;
-                levels += 1;
-            }
-            if !packet.colors[..colors].contains(&record.color) {
-                if colors == packet.colors.len() { return -30; }
-                packet.colors[colors] = record.color;
-                colors += 1;
-            }
-            if !packet.opacities[..opacities].contains(&record.opacity) {
-                if opacities == packet.opacities.len() { return -30; }
-                packet.opacities[opacities] = record.opacity;
-                opacities += 1;
-            }
+    for (bit, record) in (0..10).zip(ten).chain((16..18).zip(two)) {
+        if mask.0 & (1 << bit) == 0 { continue; }
+        if !packet.levels.iter().take(levels).any(|&value| float_equal(value, record.level)) {
+            let Some(slot) = packet.levels.get_mut(levels) else { return -30; };
+            *slot = record.level;
+            levels += 1;
+        }
+        if !packet.colors.iter().take(colors).any(|&value| value == record.color) {
+            let Some(slot) = packet.colors.get_mut(colors) else { return -30; };
+            *slot = record.color;
+            colors += 1;
+        }
+        if !packet.opacities.iter().take(opacities).any(|&value| value == record.opacity) {
+            let Some(slot) = packet.opacities.get_mut(opacities) else { return -30; };
+            *slot = record.opacity;
+            opacities += 1;
         }
     }
     0
@@ -231,64 +321,76 @@ fn replace_half(word: &mut RegisterWord, high: bool, mask: u16, value: u16) {
 }
 fn half(word: RegisterWord, high: bool) -> u16 { (word.0 >> if high { 16 } else { 0 }) as u16 }
 pub fn pack_defaults(state: &mut EngineState, packet: &PackedDefaults) {
-    state.saved.default_opacities.0 = (state.saved.default_opacities.0 & 0xffff0000)
+    pack_saved_defaults(&mut state.saved, packet);
+}
+
+fn pack_saved_defaults(saved: &mut SavedRegisters, packet: &PackedDefaults) {
+    saved.default_opacities.0 = (saved.default_opacities.0 & 0xffff0000)
         | packet.opacities[0].0.min(128) as u32 | ((packet.opacities[1].0.min(128) as u32) << 8);
     for item in 0..4 {
-        replace_half(&mut state.saved.default_levels[item / 2], item % 2 != 0, 0x7ff, packet.levels[item].0 as u16);
-        state.saved.default_colors[item] = RegisterWord(packet.colors[item].0);
+        replace_half(&mut saved.default_levels[item / 2], item % 2 != 0, 0x7ff, packet.levels[item].0 as u16);
+        saved.default_colors[item] = RegisterWord(packet.colors[item].0);
     }
 }
 pub fn pack_rectangle(state: &mut EngineState, group: RectangleGroup, item: usize, packet: &RectanglePacket) -> i32 {
-    let (rectangle, reverse, bit, selector) = match group {
-        RectangleGroup::Ten if item < 10 => (&mut state.input.ten_rectangles[item], &mut state.input.ten_reverse[item], item, item * 2),
-        RectangleGroup::Two if item < 2 => (&mut state.input.two_rectangles[item], &mut state.input.two_reverse[item], 16 + item, 24 + item * 2),
+    let (rectangle, reverse) = match group {
+        RectangleGroup::Ten if item < 10 => (&mut state.input.ten_rectangles[item], &mut state.input.ten_reverse[item]),
+        RectangleGroup::Two if item < 2 => (&mut state.input.two_rectangles[item], &mut state.input.two_reverse[item]),
         _ => return -30,
     };
-    replace_half(&mut rectangle.horizontal, false, 0xfff, packet.coordinates[1]);
-    replace_half(&mut rectangle.horizontal, true, 0xfff, packet.coordinates[0]);
-    replace_half(&mut rectangle.vertical, false, 0xfff, packet.coordinates[3]);
-    replace_half(&mut rectangle.vertical, true, 0xfff, packet.coordinates[2]);
+    rectangle.pack_coordinates(packet.coordinates);
     *reverse = packet.reverse;
-    state.saved.opacity_selectors.0 = (state.saved.opacity_selectors.0 & !(1 << bit)) | ((packet.opacity.0 as u32) << bit);
-    state.saved.color_selectors.0 = (state.saved.color_selectors.0 & !(3 << selector)) | ((packet.color.0 as u32) << selector);
-    state.saved.level_selectors.0 = (state.saved.level_selectors.0 & !(3 << selector)) | ((packet.level.0 as u32) << selector);
+    state.saved.pack_selectors(group, item, RectangleSelectors {
+        level: packet.level,
+        color: packet.color,
+        opacity: packet.opacity,
+    });
     if group == RectangleGroup::Two {
-        replace_half(&mut state.saved.two_extents[item], true, 0x7ff, packet.extent.width as u16);
-        replace_half(&mut state.saved.two_extents[item], false, 0x7ff, packet.extent.height as u16);
+        state.saved.pack_extent(item, packet.extent);
     }
     0
 }
+
+impl SavedRegisters {
+    pub(crate) fn pack_selectors(&mut self, group: RectangleGroup, item: usize, selectors: RectangleSelectors) {
+        let (bit, shift) = match group {
+            RectangleGroup::Ten => (item, item * 2),
+            RectangleGroup::Two => (16 + item, 24 + item * 2),
+        };
+        self.opacity_selectors.0 = (self.opacity_selectors.0 & !(1 << bit)) | ((selectors.opacity.0 as u32) << bit);
+        self.color_selectors.0 = (self.color_selectors.0 & !(3 << shift)) | ((selectors.color.0 as u32) << shift);
+        self.level_selectors.0 = (self.level_selectors.0 & !(3 << shift)) | ((selectors.level.0 as u32) << shift);
+    }
+
+    pub(crate) fn pack_extent(&mut self, item: usize, extent: RectangleExtent) {
+        extent.pack_into(&mut self.two_extents[item]);
+    }
+
+    pub(crate) fn reversal_limit(&self) -> u16 { (half(self.extent, true) & 0xfff) + 1 }
+}
+
 fn prepare(state: &mut EngineState, options: CommitOptions) {
     let mut defaults = DefaultsCollection::default();
     let _ = collect_defaults(state, options.alternate_masks, &mut defaults);
-    let unsigned = |value| RegisterWord(float_to_unsigned(value));
-    let [first, second, third, fourth] = defaults.levels;
-    pack_defaults(state, &PackedDefaults {
-        levels: [unsigned(first), unsigned(second), unsigned(third), unsigned(fourth)],
-        colors: defaults.colors,
-        opacities: defaults.opacities,
-    });
-    let scale = if state.runtime.mode == CaptureMode(2) && state.runtime.auxiliary != ConfigurationAuxiliary(0) { 1000 } else { 10 };
+    defaults.pack_into(&mut state.saved);
     for list in 0..2 {
         let (group, count) = if list == 0 { (RectangleGroup::Ten, 10) } else { (RectangleGroup::Two, 2) };
         for item in 0..count {
             let record = if group == RectangleGroup::Ten { state.input.ten_records[item] } else { state.input.two_records[item] };
+            let selectors = defaults.selectors(record.appearance());
             let packet = RectanglePacket {
-                coordinates: { let [a, b, c, d] = record.coordinates; [float_to_signed(a) as u16, float_to_signed(b) as u16, float_to_signed(c) as u16, float_to_signed(d) as u16] },
-                extent: RectangleExtent {
-                    width: ((record.extent.width as i32 * scale) / 10) as i16,
-                    height: ((record.extent.height as i32 * scale) / 10) as i16,
-                },
-                level: DefaultSelector(defaults.levels.iter().position(|&value| float_equal(record.level, value)).unwrap_or(4) as u8),
-                color: DefaultSelector(defaults.colors.iter().position(|&value| value == record.color).unwrap_or(4) as u8),
-                opacity: DefaultSelector(defaults.opacities.iter().position(|&value| value == record.opacity).unwrap_or(2) as u8),
+                coordinates: record.coordinates.map(|value| float_to_signed(value) as u16),
+                extent: record.extent.scaled(state.runtime.mode, state.runtime.auxiliary),
+                level: selectors.level,
+                color: selectors.color,
+                opacity: selectors.opacity,
                 reverse: record.reverse,
             };
             let _ = pack_rectangle(state, group, item, &packet);
         }
     }
     state.saved.geometry_control = state.input.geometry_control;
-    let limit = (half(state.saved.extent, true) & 0xfff) + 1;
+    let limit = state.saved.reversal_limit();
     for list in 0..2 {
         let (inputs, saved, reverses) = if list == 0 {
             (&state.input.ten_rectangles[..], &mut state.saved.ten_rectangles[..], &state.input.ten_reverse[..])
@@ -296,45 +398,42 @@ fn prepare(state: &mut EngineState, options: CommitOptions) {
             (&state.input.two_rectangles[..], &mut state.saved.two_rectangles[..], &state.input.two_reverse[..])
         };
         for ((input, saved), &reverse) in inputs.iter().zip(saved).zip(reverses) {
-            replace_half(&mut saved.horizontal, false, 0xfff, half(input.horizontal, false));
-            replace_half(&mut saved.horizontal, true, 0xfff, half(input.horizontal, true));
-            replace_half(&mut saved.vertical, false, 0xfff, half(input.vertical, false));
-            replace_half(&mut saved.vertical, true, 0xfff, half(input.vertical, true));
-            if options.reverse_vertical && reverse != 0 {
-                replace_half(&mut saved.horizontal, true, 0xfff, limit.wrapping_sub(half(input.vertical, true) & 0xfff));
-                replace_half(&mut saved.vertical, true, 0xfff, limit.wrapping_sub(half(input.horizontal, true) & 0xfff));
-            }
+            saved.copy_coordinates(input, (options.reverse_vertical && reverse != 0).then_some(limit));
         }
     }
-    if options.reverse_vertical { state.saved.geometry_control.0 ^= 1; }
     state.saved.origin = state.input.origin;
-    let flags = state.saved.geometry_control.0 as u8;
+    for (plane, &origin) in state.saved.primary_planes.iter_mut().zip(&state.input.primary_origins) {
+        plane.origin = origin;
+    }
+    for (plane, &origin) in state.saved.secondary_planes.iter_mut().zip(&state.input.secondary_origins) {
+        plane.origin = origin;
+    }
+    adjust_origins(&mut state.saved, state.input.vertical_offset, state.input.horizontal_offset, options.reverse_vertical);
+}
+
+pub(crate) fn adjust_origins(saved: &mut SavedRegisters, vertical: CoordinateOffset, horizontal: CoordinateOffset, reverse_vertical: bool) {
+    if reverse_vertical { saved.geometry_control.0 ^= 1; }
+    let flags = saved.geometry_control.0 as u8;
     if flags & 1 != 0 {
-        let value = half(state.saved.origin, true).wrapping_add(state.input.vertical_offset.0 as u16);
-        replace_half(&mut state.saved.origin, true, 0x3fff, value);
+        let value = half(saved.origin, true).wrapping_add(vertical.0 as u16);
+        replace_half(&mut saved.origin, true, 0x3fff, value);
     }
     if flags & 2 != 0 {
-        let value = half(state.saved.origin, false).wrapping_add(state.input.horizontal_offset.0 as u16);
-        replace_half(&mut state.saved.origin, false, 0x3fff, value);
+        let value = half(saved.origin, false).wrapping_add(horizontal.0 as u16);
+        replace_half(&mut saved.origin, false, 0x3fff, value);
     }
+    if vertical.0 == 0 && horizontal.0 == 0 { return; }
     for group in 0..2 {
-        let (planes, origins) = if group == 0 {
-            (&mut state.saved.primary_planes, &state.input.primary_origins)
-        } else {
-            (&mut state.saved.secondary_planes, &state.input.secondary_origins)
-        };
-        let shift = if group == 0 { (state.saved.format.0 >> 4) & 3 } else { (state.saved.format.0 >> 8) & 3 };
-        for (plane, &origin) in planes.iter_mut().zip(origins) {
-            plane.origin = origin;
-            if state.input.vertical_offset.0 != 0 || state.input.horizontal_offset.0 != 0 {
-                if flags & (1 << (2 + group * 2)) != 0 {
-                    let value = half(plane.origin, true).wrapping_add(state.input.vertical_offset.0 as u16);
-                    replace_half(&mut plane.origin, true, 0x3fff, value);
-                }
-                if flags & (1 << (3 + group * 2)) != 0 {
-                    let value = half(plane.origin, false).wrapping_add((state.input.horizontal_offset.0 >> shift) as u16);
-                    replace_half(&mut plane.origin, false, 0x3fff, value);
-                }
+        let planes = if group == 0 { &mut saved.primary_planes } else { &mut saved.secondary_planes };
+        let shift = if group == 0 { (saved.format.0 >> 4) & 3 } else { (saved.format.0 >> 8) & 3 };
+        for plane in planes {
+            if flags & (1 << (2 + group * 2)) != 0 {
+                let value = half(plane.origin, true).wrapping_add(vertical.0 as u16);
+                replace_half(&mut plane.origin, true, 0x3fff, value);
+            }
+            if flags & (1 << (3 + group * 2)) != 0 {
+                let value = half(plane.origin, false).wrapping_add((horizontal.0 >> shift) as u16);
+                replace_half(&mut plane.origin, false, 0x3fff, value);
             }
         }
     }
@@ -388,8 +487,13 @@ pub fn apply(engine: Engine, state: &mut EngineState, options: CommitOptions, ha
         state.runtime.pending = CommitPending(0);
         prepare(state, options);
         callbacks.prepared(engine, state);
-        visit_registers(engine, false, &mut state.saved, |word, offset| hardware.write(register(engine, offset), word.0));
+        write_saved(engine, &mut state.saved, hardware);
     }
+}
+
+#[cfg_attr(target_arch = "arm", inline(never))]
+pub(crate) fn write_saved(engine: Engine, saved: &mut SavedRegisters, hardware: &mut impl Hardware) {
+    visit_registers(engine, false, saved, |word, offset| hardware.write(register(engine, offset), word.0));
 }
 /// Drains the first then the second completion list, clearing each set slot before its call.
 pub fn drain(engine: Engine, runtime: &mut RuntimeState, callbacks: &mut impl CompletionCallbacks) {

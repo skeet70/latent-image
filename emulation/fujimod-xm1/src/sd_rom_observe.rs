@@ -232,7 +232,7 @@ pub fn run_substituted_vector(args: &[OsString]) -> Result<(), String> {
     }
 }
 
-fn load_inputs([scenario, rom, dat, nand, card]: [&OsStr; 5]) -> Result<(Inputs, RomInputs), String> {
+pub fn load_inputs([scenario, rom, dat, nand, card]: [&OsStr; 5]) -> Result<(Inputs, RomInputs), String> {
     let document_bytes = read(Path::new(scenario))?;
     let retained = load_card(&document_bytes, Path::new(card), Backing::Sparse)?;
     let boot_rom = read(Path::new(rom))?;
