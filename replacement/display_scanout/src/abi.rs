@@ -162,21 +162,21 @@ unsafe fn commit_engine(e:u32)->i32 {
     drain_completions(engine)
 }
 
-/// The large states in `xm1_trace_wire::display_storage`, zeroed on each use.
+/// The commit path's pending state in `xm1_trace_wire::display_storage`, zeroed on each use.
 #[cfg(xm1_display_storage)]
 mod storage {
     use core::sync::atomic::{AtomicU32, Ordering};
     use xm1_trace_wire::display_storage as layout;
-    use crate::{Engine, EngineState, layout::PendingCommit};
+    use crate::{Engine, layout::PendingCommit};
     const _: () = assert!(core::mem::size_of::<PendingCommit>() <= layout::PENDING_SLOT as usize);
-    const _: () = assert!(core::mem::size_of::<EngineState>() <= layout::CAPTURE_SLOT as usize);
-    const _: () = assert!(core::mem::align_of::<PendingCommit>() <= 8 && core::mem::align_of::<EngineState>() <= 8);
+    const _: () = assert!(core::mem::align_of::<PendingCommit>() <= 8);
     unsafe fn zeroed<T>(address: u32) -> &'static mut T {
         let slot = address as usize as *mut T;
         core::ptr::write_bytes(slot, 0, 1);
         &mut *slot
     }
     /// Runs `f` on `engine`'s pending slot, or returns `None` when a commit it preempted holds it.
+    /// The busy word's exchange is ldrex/strex, as stock loader A's lock helper 0x427d4.
     pub(super) unsafe fn with_pending<R>(engine: Engine, f: impl FnOnce(&mut PendingCommit) -> R) -> Option<R> {
         let busy = &*((layout::PENDING_BUSY + 4 * engine.index() as u32) as usize as *const AtomicU32);
         if busy.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).is_err() { return None; }
@@ -184,18 +184,14 @@ mod storage {
         busy.store(0, Ordering::Release);
         Some(result)
     }
-    /// Capture runs only on Task 73, so this slot has no busy word.
-    pub(super) unsafe fn capture(engine: Engine) -> &'static mut EngineState {
-        zeroed(layout::CAPTURE + layout::CAPTURE_SLOT * engine.index() as u32)
-    }
 }
 
 /// With `xm1_display_storage`, a commit that preempts another on the same engine leaves the
-/// pending flag set for the next commit.
+/// pending flag set for the next commit and counts the skip (`display_progress::PENDING_SKIPS`).
 #[inline(never)]
 unsafe fn apply_pending(engine: Engine, flag: usize) {
     #[cfg(xm1_display_storage)]
-    let _ = storage::with_pending(engine, |state| apply_pending_in(engine, flag, state));
+    if storage::with_pending(engine, |state| apply_pending_in(engine, flag, state)).is_none() { progress::pending_skipped(); }
     #[cfg(not(xm1_display_storage))]
     apply_pending_in(engine, flag, &mut stock::PendingCommit::default());
 }
@@ -222,38 +218,10 @@ unsafe fn apply_pending_in(engine: Engine, flag: usize, state: &mut stock::Pendi
 pub unsafe extern "C" fn xm1_scanout_commit_zero()->i32{let _progress=progress::Scope::enter(progress::Entry::CommitZero);commit_engine(0)}
 #[cfg_attr(not(feature = "library"), no_mangle)]
 pub unsafe extern "C" fn xm1_scanout_commit_one()->i32{let _progress=progress::Scope::enter(progress::Entry::CommitOne);commit_engine(1)}
-#[cfg(not(xm1_display_storage))]
 #[cfg_attr(not(feature = "library"), no_mangle)]
-pub unsafe extern "C" fn xm1_scanout_capture(e:u32,packet:*const u32)->i32{capture_entry(e,packet)}
-/// With `xm1_display_storage`, the published capture entry saves r4 and lr on the caller's stack
-/// and runs the capture on `display_storage::CAPTURE_STACK`.
-#[cfg(xm1_display_storage)]
-#[no_mangle]
-unsafe extern "C" fn xm1_scanout_capture_body(e:u32,packet:*const u32)->i32{capture_entry(e,packet)}
-#[cfg(xm1_display_storage)]
-core::arch::global_asm!(
-    ".section .text.xm1_scanout_capture,\"ax\",%progbits",
-    ".arm",
-    ".global xm1_scanout_capture",
-    ".type xm1_scanout_capture,%function",
-    "xm1_scanout_capture:",
-    "push {{r4, lr}}",
-    "mov r4, sp",
-    "ldr sp, 1f",
-    "bl xm1_scanout_capture_body",
-    "mov sp, r4",
-    "pop {{r4, pc}}",
-    "1: .word {top}",
-    ".size xm1_scanout_capture, . - xm1_scanout_capture",
-    top = const xm1_trace_wire::display_storage::CAPTURE_STACK_TOP,
-);
-#[inline(always)]
-unsafe fn capture_entry(e:u32,packet:*const u32)->i32{
+pub unsafe extern "C" fn xm1_scanout_capture(e:u32,packet:*const u32)->i32{
     let _progress=progress::Scope::enter(progress::Entry::Capture);
     let engine=match engine(e){Ok(engine)=>engine,Err(error)=>return error.stock()};let configuration=commit::CaptureConfiguration{mode:commit::CaptureMode(read_volatile(packet)),selector:commit::ConfigurationSelector(read_volatile(packet.add(1))),auxiliary:commit::ConfigurationAuxiliary(read_volatile(packet.add(2)))};
-    #[cfg(xm1_display_storage)]
-    let state=storage::capture(engine);
-    #[cfg(not(xm1_display_storage))]
     let state=&mut EngineState::zero();
     state.runtime=stock::load_runtime(engine);let first=state.runtime.capture_count==0;
     let same=!first&&state.runtime.mode==configuration.mode&&state.runtime.selector==configuration.selector&&state.runtime.auxiliary==configuration.auxiliary;

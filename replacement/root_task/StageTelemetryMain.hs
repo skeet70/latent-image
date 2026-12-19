@@ -27,6 +27,7 @@ import qualified Replacement.Image5Load.Artifact as Image5
 import qualified Replacement.PlainLoad.Artifact as Plain
 import qualified Replacement.Record5Staging as Record5
 import qualified Replacement.RootTask.Artifact as Root
+import qualified Replacement.Saclac.RenderUnit as RenderUnit
 import qualified Replacement.StartupArtifact.Adapters as App
 import qualified Replacement.StartupArtifact.Application as App
 import qualified Replacement.StartupArtifact.Compose as App
@@ -623,8 +624,8 @@ composeColdFileService cut prepared playReceipt parent image4 elf = do
 displayParents :: [String]
 displayParents =
   [ "d971113252041db117ff2bf1a680f2ee95eeccca4eb9020ca5491427e04e05cb"
-  , "491de4c41ffb42f8f2d0aa8b42864f3f2887394eed5e2c5fd03dad409249d916"
-  , "3a40550ee9e8c20e9cd667519bba632a4c9670dfc877db56e335a0000483cf55" ]
+  , "ca2e4c5c33e438431f99192ecc483cdcfec3a063c99bb632ec01a64e3c66b08e"
+  , "c0edee62cd3e73a50ab5775950eaadbbc312cfad5a0bd4d634c59d366c548177" ]
 
 -- | The display progress words (`xm1_trace_wire::display_progress`), above the S2 display body.
 displayProgress :: (Word32, Word32)
@@ -682,10 +683,12 @@ composeColdDisplay parent image4 body symbols = do
       (progressBase, progressBytes) = displayProgress
   start <- address "__display_body_start"
   end <- address "__display_body_end"
-  publications <- either (H.failH . show) pure (Scanout.canonicalPublications image4 symbols)
+  every <- either (H.failH . show) pure (Scanout.canonicalPublications image4 symbols)
+  let published = [at | Scanout.Entry name at <- Scanout.entries, name `elem` Scanout.s2Entries]
+      publications = [row | row@(Scanout.Publication pc _ _) <- every, pc `elem` published]
   (low, high) <- either (H.failH . show) pure (Scanout.bodyBounds symbols)
   H.ensure (toInteger end == toInteger start + toInteger (B.length body) && start <= low && high <= end && end <= progressBase
-    && length publications == length Scanout.entries) "display link leaves its range or lacks an entry"
+    && length publications == length Scanout.s2Entries) "display link leaves its range or lacks an entry"
   appendUnit parent start body [(pc, U.putWord32 old, U.putWord32 new) | Scanout.Publication pc old new <- publications]
     [ "symbols_sha256" .= sha symbols, "progress" .= object ["base" .= progressBase, "bytes" .= progressBytes]
     , "contract" .= Scanout.contractValue publications (low, high) (sha symbols) ]
@@ -707,6 +710,27 @@ composeColdGuard parent code symbols = do
   appendUnit parent start body [(0x64c5e0, U.putWord32 0xe1833001, U.putWord32 word)]
     ["symbols_sha256" .= sha symbols, "guard_entry" .= entry, "trace_instance" .= trace]
 
+-- | The render unit: the frame step, menu engine, modal dispatcher and presenters, above the display storage,
+-- and its 23 rows. Its BSS stays zero-backed above the body.
+composeColdRender :: B.ByteString -> B.ByteString -> B.ByteString -> IO AppendStage
+composeColdRender parent body symbols = do
+  table <- checked (F.parseSymbols symbols)
+  let address name = F.symbolAddress <$> checked (F.lookupSymbol table name)
+      symbol name = either (Left . show) (Right . F.symbolAddress) (F.lookupSymbol table name)
+  start <- address "__render_body_start"
+  end <- address "__render_body_end"
+  bssEnd <- address "__render_bss_end"
+  H.ensure (start >= renderBase && toInteger end == toInteger start + toInteger (B.length body) && end <= bssEnd
+    && bssEnd <= Layout.imageLimit && B.all (== 0) (atOffset parent end (fromIntegral (bssEnd - end))))
+    "render link leaves its range or its BSS is not zero-backed"
+  publications <- either H.failH pure (RenderUnit.unitPublications (Just . U.word32At parent . fromIntegral) symbol)
+  appendUnit parent start body [(pc, U.putWord32 old, U.putWord32 new) | R.Publication _ pc old new <- publications]
+    ["symbols_sha256" .= sha symbols, "render_bss" .= [end, bssEnd], "rows" .= length publications]
+
+-- | The render link base, above `xm1_trace_wire::display_storage`.
+renderBase :: Word32
+renderBase = 0xaf2600
+
 stageAppend :: String -> [String] -> Int -> (B.ByteString -> B.ByteString -> B.ByteString -> IO AppendStage)
   -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
 stageAppend reportName parents limitBody compose bootPath sysPath bodyPath symbolsPath = do
@@ -723,8 +747,14 @@ stageAppend reportName parents limitBody compose bootPath sysPath bodyPath symbo
 -- | The S2 display images the guard stage accepts: owned and stock-role twin on the BOOTJ003 parent.
 guardParents :: [String]
 guardParents =
-  [ "476c395ebfec46fdb0e3d3e6633bcd5afa15048e184647e560464f56c9cec539"
-  , "85cefaaf86ae2c972c75442dc3c8f0c9ee2402c60f1d828292f4602f02135f8b" ]
+  [ "518308227de2735e96d19c1f01fa635831e3d748403a2e1d35e2eb0e74003a7c"
+  , "475cf89961b7d42c10a902ca09e0d52665a383d1102bc3027ca4d371065d0ee1" ]
+
+-- | The S2b images the render stage accepts: owned and full stock twin.
+renderParents :: [String]
+renderParents =
+  [ "701ceeabb8386301782743ba90bacb4122561347df85b1ef91e9ffc7166437ec"
+  , "66b0562f6f142413b1b358c8ed76e9bf089f6d2be42ba1968f2db4ee5f3727c0" ]
 
 writeColdStage :: B.ByteString -> B.ByteString -> [(FilePath, Value)] -> IO ()
 writeColdStage sys boot reports = do
@@ -813,6 +843,8 @@ main = getArgs >>= \args -> case args of
     stageAppend "cold-display-sd.json" displayParents 0x4300 (\parent -> composeColdDisplay parent canonical) parentBoot parentSys body symbols
   ["cold-guard", parentBoot, parentSys, body, symbols] ->
     stageAppend "cold-guard-sd.json" guardParents 0x2000 composeColdGuard parentBoot parentSys body symbols
+  ["cold-render", parentBoot, parentSys, body, symbols] ->
+    stageAppend "cold-render-sd.json" renderParents 0x40000 composeColdRender parentBoot parentSys body symbols
   ["root-startup-resident", image5, image5Symbols, plain, plainSymbols, parentBoot, parentSys, dat, image4] -> do
     image5Artifact <- linked 388 image5 image5Symbols
     plainArtifact <- linked 244 plain plainSymbols
@@ -855,6 +887,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-playback PARENT_FFBOOT PARENT_FFSYS PLAYBACK_BIN PLAYBACK_ELF"
       ,"       stage-root-telemetry cold-display PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 DISPLAY_BIN DISPLAY_SYMBOLS"
       ,"       stage-root-telemetry cold-guard PARENT_FFBOOT PARENT_FFSYS GUARD_BIN GUARD_SYMBOLS"
+      ,"       stage-root-telemetry cold-render PARENT_FFBOOT PARENT_FFSYS RENDER_BIN RENDER_SYMBOLS"
       ,"       stage-root-telemetry (cold-file-service | cold-journal-read-probe | cold-journal-write-probe) PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF"
       ,"       stage-root-telemetry cold-journal-startup-probe PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
       ,"       stage-root-telemetry cold-journal-startup-workers PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"

@@ -18,7 +18,7 @@ use xm1_trace_wire::journal::{
     SUMMARY_OFFSET, TRACE_BYTES, TRACE_OFFSET, WRAP_CAPACITY, WRAP_OFFSET,
 };
 #[cfg(file_service_journal_startup_probe)]
-use xm1_trace_wire::{display_progress, display_storage, journal::state};
+use xm1_trace_wire::{display_progress, journal::state};
 #[cfg(file_service_journal_startup_probe)]
 use xm1_trace_wire::{Kind, Record, RECORD_BYTES};
 
@@ -950,27 +950,23 @@ fn lowest_nonzero(low: u32, high: u32) -> u32 {
     (low..high).step_by(4).find(|&at| read_word(at) != 0).unwrap_or(0)
 }
 
-/// The lowest word of `[low, high)` not holding `state::PAINT` (`high` when none), then repaints it.
+/// `state::STACKS`. The first generation encoded on a core paints its `state::IRQ_PAINTED`; later ones read it.
 #[cfg(file_service_journal_startup_probe)]
-fn paint_mark(low: u32, high: u32) -> u32 {
-    let mark = (low..high).step_by(4).find(|&at| read_word(at) != state::PAINT).unwrap_or(high);
-    for at in (low..high).step_by(4) { write_word(at, state::PAINT); }
-    mark
-}
-
-/// `state::STACKS`.
-#[cfg(file_service_journal_startup_probe)]
-fn stack_readings() -> [u32; 6] {
-    let mut words = [0; 6];
+fn stack_readings() -> [u32; 4] {
+    let mut words = [0; 4];
     masked(|| {
         let core = current_core();
         let ticks = &XM1_JOURNAL_WRITER_RECEIPT.irq_paint_tick[core as usize];
+        let (low, high) = state::IRQ_PAINTED;
         let painted = ticks.load(Relaxed);
-        let irq = paint_mark(state::IRQ_PAINTED.0, state::IRQ_PAINTED.1);
-        let idle = if core == 0 { paint_mark(state::IDLE_PAINTED.0, state::IDLE_PAINTED.1) } else { 0 };
-        ticks.store(read_word(TICK).max(1), Relaxed);
-        let capture = lowest_nonzero(display_storage::CAPTURE_STACK, display_storage::CAPTURE_STACK_TOP);
-        words = [core, irq, painted, lowest_nonzero(state::FIQ_SYS_SCANNED.0, state::FIQ_SYS_SCANNED.1), idle, capture];
+        let mark = if painted == 0 {
+            for at in (low..high).step_by(4) { write_word(at, state::PAINT); }
+            ticks.store(read_word(TICK).max(1), Relaxed);
+            high
+        } else {
+            (low..high).step_by(4).find(|&at| read_word(at) != state::PAINT).unwrap_or(high)
+        };
+        words = [core, mark, ticks.load(Relaxed), lowest_nonzero(state::FIQ_SYS_SCANNED.0, state::FIQ_SYS_SCANNED.1)];
     });
     words
 }

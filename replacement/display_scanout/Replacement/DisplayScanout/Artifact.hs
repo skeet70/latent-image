@@ -1,7 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 -- | Entry publications and the observer contract of the fixed-range scanout image.
 module Replacement.DisplayScanout.Artifact
-  ( Carrier (..), Entry (..), Publication (..), ArtifactError (..), carriers, entries
+  ( Carrier (..), Entry (..), Publication (..), ArtifactError (..), carriers, entries, s2Entries
   , canonicalImage4Sha256, publicationsFor, canonicalPublications, bodyBounds, publicationsValue, contractValue
   ) where
 
@@ -46,6 +46,14 @@ entries =
   , Entry "xm1_scanout_capture" 0x6c926c, Entry "xm1_scanout_item_configuration" 0x6c9cf4, Entry "xm1_scanout_range_packet" 0x6c9d44
   , Entry "xm1_scanout_range_enabled" 0x6c9e7c, Entry "xm1_scanout_group_options" 0x6c9f70, Entry "xm1_scanout_commit" 0x6ca3e0
   , Entry "xm1_scanout_commit_zero" 0x6cb0c4, Entry "xm1_scanout_commit_one" 0x6cb0d8, Entry "xm1_scanout_blank" 0x6cb8b4 ]
+
+-- | The entries S2 publishes: those its qualified routes (PLAY, menu, forced engine 0) enter, without capture
+-- (`0x6c926c` stays stock).
+s2Entries :: [String]
+s2Entries =
+  [ "xm1_scanout_isr_one", "xm1_scanout_isr_zero", "xm1_scanout_scheduler_register", "xm1_scanout_item_configuration"
+  , "xm1_scanout_range_packet", "xm1_scanout_range_enabled", "xm1_scanout_group_options", "xm1_scanout_commit_zero"
+  , "xm1_scanout_commit_one" ]
 
 canonicalImage4Sha256 :: String
 canonicalImage4Sha256 = "f2e2acab892dafeed85171f6870a411f0a2d5eae10921b86a24630d401dcff16"
@@ -105,11 +113,13 @@ bodyBounds symbolBytes = do
 publicationsValue :: [Publication] -> Value
 publicationsValue rows = toJSON [object ["address" .= address, "old" .= old, "new" .= new] | Publication address old new <- rows]
 
--- | The scanout pair's contract: retired extents, entries, published words and the owned body range.
+-- | The scanout pair's contract: the retired extents holding a published word, entries, published words and the
+-- owned body range.
 contractValue :: [Publication] -> (Word32, Word32) -> String -> Value
 contractValue rows (low, high) symbolsSha256 = object
   [ "schema" .= (2 :: Int), "subsystem" .= ("display_scanout" :: String), "symbols_sha256" .= symbolsSha256
-  , "carriers" .= [object ["low" .= start, "high" .= end] | Carrier start end <- carriers]
+  , "carriers" .= [object ["low" .= start, "high" .= end] | Carrier start end <- carriers
+                  , any (\(Publication address _ _) -> start <= address && address < end) rows]
   , "entries" .= [object ["name" .= name, "address" .= address] | Entry name address <- entries]
   , "publications" .= [object ["address" .= address, "old" .= old, "new" .= new] | Publication address old new <- rows]
   , "body" .= object ["low" .= low, "high" .= high]

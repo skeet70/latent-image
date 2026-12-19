@@ -1402,3 +1402,35 @@ filegroup(
     ],
     visibility = ["//replacement/shim_check:__pkg__"],
 )
+
+# S2's render unit at a fixed address on the stock-kernel lineage: the fixed bank's render adapter with
+# the frame step, the modal dispatcher and the menu engine adapter, linked alone above the display storage.
+xm1_rust_staticlib(
+    name = "render-s2-rust",
+    src = "render_s2/bank.rs",
+    rlib_deps = {
+        "modal_runtime": "//replacement/modal_runtime:arm-modal75-fixed-bank",
+        "render_adapter": "//replacement/render_adapter:arm-frame-fixed-bank",
+    },
+    rlib_search_deps = [
+        "//replacement/menu_engine:arm",
+        "//replacement/menu_engine:adapter-fixed-bank",
+        "//replacement/menu_widgets:arm",
+        "//replacement/owned_menu:arm",
+        "//replacement/render_commands:runtime-arm",
+        "//replacement/render_commands:libm-arm",
+        "//replacement/kernel:arm",
+        "//replacement/property_service:property-service-fixed-bank",
+        "//replacement/settings_storage:property-core",
+    ],
+    rustc_flags = ["-C", "jump-tables=no", "-C", "lto=fat"],
+)
+
+xm1_rust_elf(
+    name = "render-s2",
+    rust_staticlib = ":render-s2-rust",
+    link_script = "render_s2/render-s2.ld",
+    asm_srcs = ["render-unit.S", "//replacement/property_service:storage-boundary.S"],
+    link_includes = ["//replacement/fixed_image:fixed-memory.ld"],
+    extra_ldflags = ["-Wl,--gc-sections,--emit-relocs,--defsym=__render_link_base=0xaf2600"],
+)

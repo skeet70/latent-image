@@ -79,6 +79,8 @@ struct Inputs {
     role: Role, route: Route, contract_sha256: String, run_sha256: String, rom_sha256: String, update_sha256: String, boot: Boot,
     /// Image 4 as the role runs it: canonical for stock, canonical with the entry branches for owned.
     image4: Vec<u8>, entries: Vec<u32>, body: (u32, u32),
+    /// The retired stock bodies the contract names, a subset of `CARRIERS`; the others run stock code in both roles.
+    carriers: Vec<(u32, u32)>,
     /// The owned role's route: the board tick each stock route point ended at, the stock checkpoints' wait steps
     /// and the stock receipt's digest.
     schedule: Option<Schedule>,
@@ -106,7 +108,10 @@ fn load(arguments: &[String]) -> Result<Inputs, String> {
     let contract_bytes = read(Path::new(&arguments[1]))?;
     let contract: Contract = serde_json::from_slice(&contract_bytes).map_err(|error| error.to_string())?;
     require(contract.schema == 2 && contract.subsystem == "display_scanout", "contract is not a display scanout fixed-bank contract")?;
-    require(contract.carriers.iter().map(|range| (range.low, range.high)).eq(CARRIERS), "contract carriers differ from the retired bodies")?;
+    let carriers: Vec<(u32, u32)> = contract.carriers.iter().map(|range| (range.low, range.high)).collect();
+    require(!carriers.is_empty() && carriers.iter().all(|carrier| CARRIERS.contains(carrier)), "contract carriers are not retired bodies")?;
+    require(contract.publications.iter().all(|row| carriers.iter().any(|(low, high)| *low <= row.address && row.address < *high)),
+        "a published entry lies outside the contract's retired bodies")?;
     let names = ["isr_one", "isr_zero", "scheduler_register", "capture", "item_configuration", "range_packet", "range_enabled",
         "group_options", "commit", "commit_zero", "commit_one", "blank"];
     require(contract.entries.len() == Entry::ALL.len() && contract.entries.iter().zip(Entry::ALL).zip(names)
@@ -154,7 +159,7 @@ fn load(arguments: &[String]) -> Result<Inputs, String> {
     };
     Ok(Inputs {
         role, route, contract_sha256: sha256(&contract_bytes), run_sha256, rom_sha256, update_sha256, boot, image4,
-        entries: contract.publications.iter().map(|row| row.address).collect(), body: (contract.body.low, contract.body.high), schedule,
+        entries: contract.publications.iter().map(|row| row.address).collect(), body: (contract.body.low, contract.body.high), schedule, carriers,
     })
 }
 
@@ -221,8 +226,8 @@ struct AccessRecord { source: Access, physical: u64, size: u64, core: Option<usi
 struct AccessBatch { enabled: bool, violation: Option<String>, records: Vec<AccessRecord> }
 
 /// The guard's fetch/write classes, and CPU reads and writes of the compared record words.
-fn guard_ranges(body: (u32, u32)) -> Vec<WatchRange> {
-    CARRIERS.iter().map(|(low, high)| WatchRange { start: u64::from(*low), end: u64::from(*high), kinds: WatchKinds::CPU_FETCH.union(WatchKinds::WRITES) })
+fn guard_ranges(carriers: &[(u32, u32)], body: (u32, u32)) -> Vec<WatchRange> {
+    carriers.iter().map(|(low, high)| WatchRange { start: u64::from(*low), end: u64::from(*high), kinds: WatchKinds::CPU_FETCH.union(WatchKinds::WRITES) })
         .chain([WatchRange { start: u64::from(body.0), end: u64::from(body.1), kinds: WatchKinds::CPU_FETCH }])
         .chain(REGIONS.iter().map(|(start, length)| WatchRange {
             start: u64::from(*start), end: u64::from(start + length), kinds: WatchKinds::CPU_READ.union(WatchKinds::CPU_WRITE),
@@ -237,7 +242,7 @@ struct Guard { carrier_fetches: u64, body_fetches: u64, installation_writes: u64
 impl Guard {
     /// Retired bodies change only through the image-4 load before their first fetch. In the owned role the only
     /// retired words fetched are the published entry branches.
-    fn batch(&mut self, batch: &AccessBatch, role: Role, entries: &[u32], body: (u32, u32)) -> Result<(), String> {
+    fn batch(&mut self, batch: &AccessBatch, role: Role, entries: &[u32], body: (u32, u32), carriers: &[(u32, u32)]) -> Result<(), String> {
         require(batch.enabled && batch.violation.is_none() && batch.records.len() < WATCH_LIMIT, "guard watch overflowed or refused")?;
         for row in &batch.records {
             let low = u32::try_from(row.physical).map_err(|error| error.to_string())?;
@@ -247,7 +252,7 @@ impl Guard {
                 *self.fetches.entry(low).or_insert(0) += 1;
                 continue;
             }
-            if !CARRIERS.iter().any(|(start, end)| low < *end && *start < high) { continue; }
+            if !carriers.iter().any(|(start, end)| low < *end && *start < high) { continue; }
             match row.source {
                 Access::CpuFetch => {
                     require(role == Role::Stock || (row.size == 4 && entries.contains(&low)), "owned role fetched a retired stock body word")?;
@@ -453,7 +458,11 @@ impl Observer {
 }
 
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
-struct Checkpoint { label: String, waits: u32, menu: Option<[u32; 3]>, frame_sha256: Option<String>, front: FrontState }
+struct Checkpoint {
+    label: String, waits: u32, menu: Option<[u32; 3]>, frame_sha256: Option<String>, front: FrontState,
+    /// `extra-banks.json` rows recorded when the checkpoint's frame was bound.
+    #[serde(default)] extra_rows: Option<usize>,
+}
 
 /// Where one route step ended.
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -496,7 +505,7 @@ impl Run<'_> {
         if self.observer.stall_readout {
             self.observer.bus_omitted += u64::from(records.records.len() >= WATCH_LIMIT || !records.enabled);
         } else {
-            self.observer.guard.batch(&records, self.inputs.role, &self.inputs.entries, self.inputs.body)?;
+            self.observer.guard.batch(&records, self.inputs.role, &self.inputs.entries, self.inputs.body, &self.inputs.carriers)?;
         }
         self.observer.accesses(&records)?;
         if restart { self.begin()?; }
@@ -506,7 +515,7 @@ impl Run<'_> {
     fn begin(&mut self) -> Result<(), String> {
         let board = &self.machine.session.board;
         board.transaction_watch_begin([DISPLAY_BANKS].into_iter().chain(EXTRA_BANKS).collect(), BUS_LIMIT)?;
-        self.watch = Some(board.memory_watch_begin_classified(guard_ranges(self.inputs.body), WATCH_LIMIT, self.maps.clone(), ViewPolicy::Observe)?);
+        self.watch = Some(board.memory_watch_begin_classified(guard_ranges(&self.inputs.carriers, self.inputs.body), WATCH_LIMIT, self.maps.clone(), ViewPolicy::Observe)?);
         Ok(())
     }
 
@@ -613,9 +622,11 @@ impl Run<'_> {
             Some(Schedule { waits, .. }) => Some(*waits.get(self.checkpoints.len()).ok_or("the stock route has fewer checkpoints")?),
         };
         let (waits, frame_sha256) = bind_frame(self, binding, replay)?;
+        self.drain(true)?;
+        let extra_rows = Some(self.observer.extra.len());
         let machine = &self.machine;
         let engine = selected_engine([machine.word(u64::from(SELECTION + 0x10))?, machine.word(u64::from(SELECTION + 0x28))?]);
-        let checkpoint = Checkpoint { label, waits, menu: menu(machine)?, frame_sha256, front: front_state(machine, engine)? };
+        let checkpoint = Checkpoint { label, waits, menu: menu(machine)?, frame_sha256, front: front_state(machine, engine)?, extra_rows };
         self.checkpoints.push(checkpoint);
         Ok(())
     }
@@ -649,7 +660,7 @@ impl Presenting for Run<'_> {
 
 fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     std::fs::create_dir(output).map_err(|error| error.to_string())?;
-    let Inputs { role, route, contract_sha256, run_sha256, rom_sha256, update_sha256, boot, image4, entries, body, schedule } = inputs;
+    let Inputs { role, route, contract_sha256, run_sha256, rom_sha256, update_sha256, boot, image4, entries, body, schedule, carriers } = inputs;
     let (machine, vector_tick) = match boot {
         Boot::NoCard { run, rom, dat } => {
             let document = RunDocument::parse(&run)?;
@@ -671,7 +682,7 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
         }
     };
     let inputs = &Inputs { role, route, contract_sha256, run_sha256, rom_sha256, update_sha256,
-        boot: Boot::NoCard { run: Vec::new(), rom: Vec::new(), dat: ValidatedUpdate(Vec::new()) }, image4, entries, body, schedule };
+        boot: Boot::NoCard { run: Vec::new(), rom: Vec::new(), dat: ValidatedUpdate(Vec::new()) }, image4, entries, body, schedule, carriers };
     let mut machine = machine;
     let maps = run::memory_maps(&machine.document)?;
     let armed: BTreeSet<u32> = Entry::ALL.into_iter().flat_map(|entry| [entry.address(), entry.address() | ALIAS]).collect();
@@ -768,7 +779,8 @@ fn check(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value, String
         }
     }
     if stock.checkpoints.iter().any(|checkpoint| checkpoint.frame_sha256.is_none()) { reasons.push("a stock checkpoint has no rendered frame".into()); }
-    let checkpoints_equal = stock.checkpoints == owned.checkpoints;
+    let unrowed = |checkpoints: &[Checkpoint]| checkpoints.iter().cloned().map(|checkpoint| Checkpoint { extra_rows: None, ..checkpoint }).collect::<Vec<_>>();
+    let checkpoints_equal = unrowed(&stock.checkpoints) == unrowed(&owned.checkpoints);
     if !checkpoints_equal { reasons.push("menus, rendered frames or front-buffer state differ at a route checkpoint".into()); }
     let unattributed_equal = unattributed(stock_dir)? == unattributed(owned_dir)?;
     if !unattributed_equal { reasons.push("retained display-bank writes differ".into()); }
@@ -794,10 +806,18 @@ fn check(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value, String
     }))
 }
 
-/// Per `EXTRA_BANKS` register and core: the ordered stores of each role, their counts and the first
-/// position where they differ. Reads are counted but not compared.
+/// Per `EXTRA_BANKS` register and core: the ordered stores of each role up to its `final` checkpoint, their counts
+/// and the first position where they differ. Reads are counted but not compared.
 fn transactions(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value, String> {
-    let rows = |directory: &Path| -> Result<Vec<ExtraRow>, String> { serde_json::from_slice(&read(&directory.join("extra-banks.json"))?).map_err(|error| error.to_string()) };
+    let rows = |directory: &Path| -> Result<Vec<ExtraRow>, String> {
+        let receipt: Receipt = serde_json::from_slice(&read(&directory.join("receipt.json"))?).map_err(|error| error.to_string())?;
+        let cut = receipt.checkpoints.iter().find(|checkpoint| checkpoint.label == "final").and_then(|checkpoint| checkpoint.extra_rows)
+            .ok_or("receipt has no final checkpoint row count")?;
+        let mut all: Vec<ExtraRow> = serde_json::from_slice(&read(&directory.join("extra-banks.json"))?).map_err(|error| error.to_string())?;
+        require(cut <= all.len(), "final checkpoint row count exceeds the recorded rows")?;
+        all.truncate(cut);
+        Ok(all)
+    };
     let (stock, owned) = (rows(stock_dir)?, rows(owned_dir)?);
     let keys: BTreeSet<(u32, usize)> = stock.iter().chain(&owned).map(|row| (row.address, row.cpu)).collect();
     let mut registers = Vec::new();

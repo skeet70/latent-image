@@ -30,7 +30,7 @@ generationTag = "XM1JNL01BOOTJ003"
 
 -- | The startup-state block (`xm1_trace_wire::journal::state`), right after Task 28's stack field.
 stateBytes :: Int
-stateBytes = 0x304
+stateBytes = 0x300
 
 wordAt :: B.ByteString -> Int -> Word32
 wordAt bytes at = sum [fromIntegral (B.index bytes (at + i)) * 256 ^ i | i <- [0 .. 3 :: Int]]
@@ -279,14 +279,12 @@ stateJson block = object
   , "options_0x916610" .= hex (at 0x17c)
   , "scanout_control_0xfff6e000" .= hex (at 0x180)
   , "fifo_guard_slow_path" .= object ["core0" .= at 0x184, "core1" .= at 0x188]
-  , "engine_selection" .= object ["0x955b08" .= hex (at 0x2e4), "0x955b20" .= hex (at 0x2e8)]
+  , "engine_selection" .= object ["0x955b08" .= hex (at 0x2e8), "0x955b20" .= hex (at 0x2ec)]
   , "stacks" .= object
-      [ "core" .= at 0x2ec
-      , "irq_lowest_touched" .= (if at 0x2f4 == 0 then Nothing else Just (hex (at 0x2f0)))
-      , "painted_tick" .= at 0x2f4
-      , "fiq_sys_0x70000c00_lowest_nonzero" .= hex (at 0x2f8)
-      , "idle_lowest_touched" .= (if at 0x2f4 == 0 || at 0x2ec /= 0 then Nothing else Just (hex (at 0x2fc)))
-      , "capture_stack_lowest_nonzero" .= hex (at 0x300) ]
+      [ "core" .= at 0x2f0
+      , "irq_lowest_touched_since_paint" .= hex (at 0x2f4)
+      , "painted_tick" .= at 0x2f8
+      , "fiq_sys_0x70000c00_lowest_nonzero" .= hex (at 0x2fc) ]
   , "progress" .= progressJson ]
   where
     at :: Int -> Word32
@@ -302,9 +300,9 @@ stateJson block = object
       , "high_water_bytes" .= (at (offset + 16) - min (at (offset + 16)) (at (offset + 20))) ]
     progressAt offset
       | offset < 0x0e0 = at (0x18c + offset)
-      | offset >= 0x100 && offset < 0x138 = at (0x18c + 0x0e0 + offset - 0x100)
-      | offset >= 0x180 && offset < 0x1a0 = at (0x18c + 0x118 + offset - 0x180)
-      | offset >= 0x1c0 && offset < 0x1e0 = at (0x18c + 0x138 + offset - 0x1c0)
+      | offset >= 0x100 && offset < 0x13c = at (0x18c + 0x0e0 + offset - 0x100)
+      | offset >= 0x180 && offset < 0x1a0 = at (0x18c + 0x11c + offset - 0x180)
+      | offset >= 0x1c0 && offset < 0x1e0 = at (0x18c + 0x13c + offset - 0x1c0)
       | otherwise = 0
     entryNames = ["isr_one", "isr_zero", "scheduler_register", "capture", "item_configuration", "range_packet", "range_enabled"
       , "group_options", "commit", "commit_zero", "commit_one", "blank", "frame_step", "fifo_guard"] :: [String]
@@ -317,6 +315,7 @@ stateJson block = object
       , "isr_registrations" .= progressAt 0x120, "isr_registration_result" .= hex (progressAt 0x124)
       , "isr_timing_status_first" .= hex (progressAt 0x128), "isr_timing_status_last" .= hex (progressAt 0x12c)
       , "buffers_published" .= progressAt 0x130, "buffers_published_first_tick" .= progressAt 0x134
+      , "pending_skips" .= progressAt 0x138
       , "frame_words" .= [hex (progressAt (0x180 + 4 * i)) | i <- [0 .. 7]]
       , "guard_words" .= [hex (progressAt (0x1c0 + 4 * i)) | i <- [0 .. 7]] ]
     fromString' = K.fromString
