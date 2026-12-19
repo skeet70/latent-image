@@ -88,6 +88,9 @@ pub mod journal {
     pub const REQUEST_ROW_BYTES: u32 = 16;
     pub const RETAINED_ROW_BYTES: u32 = 12;
     pub const SUMMARY_BYTES: u32 = 8 + REQUEST_ROWS * REQUEST_ROW_BYTES + RETAINED_ROWS * RETAINED_ROW_BYTES;
+    /// Task 28's stack: base, size, the word at the base, and the bytes from the base still equal to it.
+    pub const STACK_OFFSET: u32 = SUMMARY_OFFSET + SUMMARY_BYTES;
+    pub const STACK_FIELD_BYTES: u32 = 16;
     /// Tick cell `0x400c0800` times reload 30000 plus the up-counting kernel timer `0xfff91000`.
     pub const CLOCK_SOURCE: u32 = u32::from_le_bytes(*b"TICK");
     pub const CLOCK_HZ: u32 = 2_996_400;

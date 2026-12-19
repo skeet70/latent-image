@@ -13,7 +13,8 @@ use crate::stock::{address, read_byte, read_half, read_word, write_word, ATTACH_
 #[cfg(file_service_journal_startup_probe)]
 use xm1_trace_wire::journal::{
     self, site, CAPACITY, CLOCK_HZ, CLOCK_MODULUS, CLOCK_SOURCE, RECORDS_OFFSET, RETAINED_ROW_BYTES, RETAINED_ROWS,
-    REQUEST_ROW_BYTES, REQUEST_ROWS, RING_HEADER_BYTES, SAMPLE_END, SUMMARY_BYTES, SUMMARY_OFFSET,
+    REQUEST_ROW_BYTES, REQUEST_ROWS, RING_HEADER_BYTES, SAMPLE_END, STACK_FIELD_BYTES, STACK_OFFSET, SUMMARY_BYTES,
+    SUMMARY_OFFSET,
 };
 #[cfg(file_service_journal_startup_probe)]
 use xm1_trace_wire::{Kind, Record, RECORD_BYTES};
@@ -179,7 +180,7 @@ impl Lane {
             return Lane { code, source, valid: false };
         }
         let lane = Lane { code, source, valid: true };
-        lane.push(site::WORKER, Kind::OwnedEnter, header, packed(code, source));
+        lane.push(site::WORKER, Kind::OwnedEnter, packed(code, source), header);
         lane.summary_request(code, true, 0);
         lane
     }
@@ -187,7 +188,7 @@ impl Lane {
     pub(crate) fn code(&self) -> u16 { self.code }
 
     pub(crate) fn owned_return(&self, residue: u32) {
-        self.push(site::WORKER, Kind::OwnedReturn, residue, packed(self.code, self.source));
+        self.push(site::WORKER, Kind::OwnedReturn, packed(self.code, self.source), residue);
         self.summary_request(self.code, false, residue);
     }
 
@@ -221,6 +222,7 @@ impl Lane {
     }
 
     fn summary_request(&self, code: u16, entered: bool, residue: u32) {
+        if !self.valid { return; }
         let rows = &XM1_JOURNAL_RING.requests;
         let code = u32::from(code);
         let row = rows.iter().find(|row| row.code.load(Relaxed) == code)
@@ -232,6 +234,7 @@ impl Lane {
     }
 
     fn summary_retained(&self, target: u32, call: bool, result: u32) {
+        if !self.valid { return; }
         let rows = &XM1_JOURNAL_RING.retained;
         let row = rows.iter().find(|row| row.target.load(Relaxed) == target)
             .or_else(|| rows.iter().find(|row| row.target.load(Relaxed) == 0));
@@ -535,6 +538,22 @@ fn encode_ring(bytes: &mut [u8; BYTES]) {
     let length = stored as usize * RECORD_BYTES as usize;
     bytes[RECORDS_OFFSET as usize..RECORDS_OFFSET as usize + length].copy_from_slice(&records[..length]);
     encode_summary(&mut bytes[SUMMARY_OFFSET as usize..SUMMARY_OFFSET as usize + SUMMARY_BYTES as usize]);
+    encode_stack(&mut bytes[STACK_OFFSET as usize..(STACK_OFFSET + STACK_FIELD_BYTES) as usize]);
+}
+
+/// Task 28's stack; creation fills all of it with the task's id byte (`0x7221c8`).
+#[cfg(file_service_journal_startup_probe)]
+const TASK28_STACK: (u32, u32) = (0x00a19200, 3072);
+
+#[cfg(file_service_journal_startup_probe)]
+fn encode_stack(bytes: &mut [u8]) {
+    let (base, size) = TASK28_STACK;
+    let fill = read_word(base);
+    let mut untouched = 0;
+    while untouched < size && read_word(base + untouched) == fill { untouched += 4; }
+    for (word, out) in [base, size, fill, untouched].into_iter().zip(bytes.chunks_exact_mut(4)) {
+        out.copy_from_slice(&word.to_le_bytes());
+    }
 }
 
 #[cfg(file_service_journal_startup_probe)]

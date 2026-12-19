@@ -36,6 +36,7 @@ data StartupRing = StartupRing
   , ringClockSource, ringClockHz, ringClockModulus :: Word32
   , ringEvents :: [Value]
   , ringRequests, ringRetained :: [(Word32, Word32, Word32, Word32)]
+  , ringStack :: (Word32, Word32, Word32, Word32)
   }
 
 data StartupGeneration = StartupGeneration
@@ -102,7 +103,10 @@ decodeRing sites bytes = do
   unless (stored <= capacity) (Left "the ring stores more records than its capacity")
   let summary = recordsOffset + fromIntegral capacity * recordBytes
       summaryEnd = summary + 8 + 24 * 16 + 64 * 12
-  unless (summaryEnd <= crcAt) (Left "the ring summary leaves the slot")
+  unless (summaryEnd + 16 <= crcAt) (Left "the ring summary leaves the slot")
+  let stack@(_, stackBytes, _, untouched) =
+        (wordAt bytes summaryEnd, wordAt bytes (summaryEnd + 4), wordAt bytes (summaryEnd + 8), wordAt bytes (summaryEnd + 12))
+  unless (untouched <= stackBytes) (Left "the stack's untouched bytes exceed its size")
   records <- forM [0 .. fromIntegral stored - 1 :: Int] $ \index -> do
     let record = parseRecord (B.take recordBytes (B.drop (recordsOffset + index * recordBytes) bytes))
     case kindFromByte (recordKindByte record) of
@@ -121,7 +125,7 @@ decodeRing sites bytes = do
       retained = [(wordAt bytes (retainedAt + 12 * index), wordAt bytes (retainedAt + 12 * index + 4),
                    wordAt bytes (retainedAt + 12 * index + 8), 0) | index <- [0 .. retainedCount - 1]]
   pure (StartupRing recordSize capacity stored dropped foreignCount (wordAt bytes (sampleEnd + 20))
-    (wordAt bytes (sampleEnd + 24)) (wordAt bytes (sampleEnd + 28)) events requests retained)
+    (wordAt bytes (sampleEnd + 24)) (wordAt bytes (sampleEnd + 28)) events requests retained stack)
 
 slotText :: String -> StartupSlot -> String
 slotText label slot = label ++ " " ++ case slot of
@@ -199,7 +203,10 @@ ringJson ring = object
   , "requests" .= [object ["code" .= hex code, "entered" .= entered, "returned" .= returned, "last_residue" .= hex residue]
                   | (code, entered, returned, residue) <- ringRequests ring]
   , "retained" .= [object ["target" .= hex target, "calls" .= calls, "nonzero" .= nonzero]
-                  | (target, calls, nonzero, _) <- ringRetained ring]]
+                  | (target, calls, nonzero, _) <- ringRetained ring]
+  , "task28_stack" .= let (base, size, baseWord, untouched) = ringStack ring in object
+      ["base" .= hex base, "bytes" .= size, "base_word" .= hex baseWord, "untouched_bytes" .= untouched
+      , "high_water_bytes" .= (size - untouched)]]
 
 data SiteRow = SiteRow Word16 String
 instance FromJSON SiteRow where
