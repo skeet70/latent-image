@@ -22,9 +22,23 @@ impl ItemSelection {
 pub enum MaskStorage { Saved, Alternate }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ColorComponent { Red, Green, Blue }
+/// A word of an engine's capture runtime (`0x9553cc + 0x58 * engine`), counted from 0 below `RUNTIME_WORDS`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RuntimeIndex(pub u8);
+pub const RUNTIME_WORDS: u8 = 0x58 / 4;
+/// A byte offset into an engine's saved register image (`0x96b9bc + 0x1a4 * engine`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SavedOffset(pub u16);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Field {
+    /// The capture count byte (runtime +0x54); nonzero once the engine has captured.
     Initialized,
+    /// Runtime +0, +4, +8.
+    CaptureSelector,
+    CaptureMode,
+    CaptureAuxiliary,
+    RuntimeWord(RuntimeIndex),
+    SavedWord(SavedOffset),
     ItemConfiguration(Group,Item),
     RangeOrigin(Group,Item),
     FirstDimension(Group,Item),

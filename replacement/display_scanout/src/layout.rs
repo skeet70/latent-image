@@ -23,6 +23,11 @@ impl StockShadow {
         let saved=saved_base(self.0);let input=input_base(self.0);
         match field {
             Initialized=>(runtime_base(self.0)+0x54,Width::Byte),
+            CaptureSelector=>(runtime_base(self.0),Width::Word),
+            CaptureMode=>(runtime_base(self.0)+4,Width::Word),
+            CaptureAuxiliary=>(runtime_base(self.0)+8,Width::Word),
+            RuntimeWord(index)=>(runtime_base(self.0)+usize::from(index.0)*4,Width::Word),
+            SavedWord(offset)=>(saved+usize::from(offset.0),Width::Word),
             ItemConfiguration(group,item)=>(saved+0x64+group.index()*0x4c+item.index()*16,Width::Word),
             RangeOrigin(group,item)=>(input+0x14+group.index()*16+item.index()*4,Width::Word),
             FirstDimension(group,item)=>(saved+0x62+group.index()*0x4c+item.index()*16,Width::Half),

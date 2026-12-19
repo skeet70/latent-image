@@ -684,11 +684,11 @@ composeColdDisplay parent image4 body symbols = do
   start <- address "__display_body_start"
   end <- address "__display_body_end"
   every <- either (H.failH . show) pure (Scanout.canonicalPublications image4 symbols)
-  let published = [at | Scanout.Entry name at <- Scanout.entries, name `elem` Scanout.s2Entries]
+  let published = [at | Scanout.Entry name at <- Scanout.entries, name `elem` Scanout.publishedEntries]
       publications = [row | row@(Scanout.Publication pc _ _) <- every, pc `elem` published]
   (low, high) <- either (H.failH . show) pure (Scanout.bodyBounds symbols)
   H.ensure (toInteger end == toInteger start + toInteger (B.length body) && start <= low && high <= end && end <= progressBase
-    && length publications == length Scanout.s2Entries) "display link leaves its range or lacks an entry"
+    && length publications == length Scanout.publishedEntries) "display link leaves its range or lacks an entry"
   appendUnit parent start body [(pc, U.putWord32 old, U.putWord32 new) | Scanout.Publication pc old new <- publications]
     [ "symbols_sha256" .= sha symbols, "progress" .= object ["base" .= progressBase, "bytes" .= progressBytes]
     , "contract" .= Scanout.contractValue publications (low, high) (sha symbols) ]
@@ -747,8 +747,8 @@ stageAppend reportName parents limitBody compose bootPath sysPath bodyPath symbo
 -- | The S2 display images the guard stage accepts: owned and stock-role twin on the BOOTJ003 parent.
 guardParents :: [String]
 guardParents =
-  [ "5eb80bfef5713e0a86d29db07e150b1b6e7846ff6b06689bddca5ff1744f64a0"
-  , "94c580007686724390fe03db75d5fd115518cfe0099b5920e2a8fca56621bbed" ]
+  [ "3d1b2dc3f415e48fccf2a8f3b3eaa14cf1c9b2199c58b47a46ef6a24fef417f6"
+  , "99c8b83f11af2ac7c09be543011043decfe8895e0ce800023fdaaf0b01704547" ]
 
 -- | The S2b images the render stage accepts: owned and full stock twin.
 renderParents :: [String]
@@ -758,7 +758,9 @@ renderParents =
   , "f5f56e854cd1c75e41e0d79243a79015a0f876f2be2b62be62d37c146b46e4e4"
   , "691433b13fa6733a2da4c76f87ca7f71aa92ce90a26823d129c42377d9d4e2d0"
   , "e99e3e262a2394e1d48ccdd9119d72fb9513cb9b1b2cff06cd1dbf14deab1251"
-  , "37d1760d73ad1bc04438edafa866fa1cba1876c8f4ea042bc8cf59ea274346ba" ]
+  , "37d1760d73ad1bc04438edafa866fa1cba1876c8f4ea042bc8cf59ea274346ba"
+  , "7a3216f3d30d718c36caaa1980ad91dcedc69cf6de6d864fb7f44c95ec615aeb"
+  , "72c5ef7e210f34099f23199bd2650f3862e97cc46fb45801a302f17d379b938c" ]
 
 writeColdStage :: B.ByteString -> B.ByteString -> [(FilePath, Value)] -> IO ()
 writeColdStage sys boot reports = do

@@ -510,6 +510,8 @@ struct Run<'a> {
     maps: Vec<MemoryMap>,
     points: Vec<RoutePoint>,
     checkpoints: Vec<Checkpoint>,
+    /// Each checkpoint's presented frame as PNG, written to `frames/<label>.png`.
+    frames: Vec<(String, Vec<u8>)>,
     forced_selections: u64,
 }
 
@@ -649,6 +651,8 @@ impl Run<'_> {
             Some(Schedule { waits, .. }) => Some(*waits.get(self.checkpoints.len()).ok_or("the stock route has fewer checkpoints")?),
         };
         let (waits, frame_sha256) = bind_frame(self, binding, replay)?;
+        // An engine-zero route records a frame the model refuses to compose as text, so it has no PNG.
+        if let Ok(Some(png)) = self.machine.frame() { self.frames.push((label.clone(), png)); }
         self.drain(true)?;
         let extra_rows = Some(self.observer.extra.len());
         let machine = &self.machine;
@@ -727,11 +731,16 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     machine.traces.stop_labels = [LABEL.into()].into_iter().collect();
     let observer = Observer { body: inputs.body, calls: Vec::new(), open: [Vec::new(), Vec::new()], unattributed: Vec::new(), extra: Vec::new(), guard: Guard::default(), armed,
         stall_readout: std::env::var_os("XM1_SCANOUT_STALL_READOUT").is_some(), bus_omitted: 0 };
-    let mut run = Run { inputs, machine, observer, watch: None, maps, points: Vec::new(), checkpoints: Vec::new(), forced_selections: 0 };
+    let mut run = Run { inputs, machine, observer, watch: None, maps, points: Vec::new(), checkpoints: Vec::new(), frames: Vec::new(), forced_selections: 0 };
     run.begin()?;
     let result = if inputs.route.sd() { run.sd_route(vector_tick) } else { run.route() };
     let drained = run.drain(false);
-    let Run { machine, observer, points, checkpoints, forced_selections, .. } = run;
+    let Run { machine, observer, points, checkpoints, frames, forced_selections, .. } = run;
+    if !frames.is_empty() {
+        let directory = output.join("frames");
+        std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+        for (label, png) in &frames { write(&directory.join(format!("{label}.png")), png)?; }
+    }
     // `XM1_SCANOUT_DUMP_SECTORS=FIRST:COUNT` writes those card sectors as the route left them.
     if let Some(spec) = std::env::var_os("XM1_SCANOUT_DUMP_SECTORS").and_then(|value| value.into_string().ok()) {
         let (first, count) = spec.split_once(':').and_then(|(a, b)| Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?))).ok_or("XM1_SCANOUT_DUMP_SECTORS is FIRST:COUNT")?;
