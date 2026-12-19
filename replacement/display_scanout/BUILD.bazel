@@ -100,15 +100,17 @@ xm1_rust_elf(
     for variant in ["owned", "register-order", "skipped-drain"]
 ]
 
+# Each link starts at its parent record's body end: S1 d9711132 (0xae8960) and the BOOTJ003 parent (0xae90a8).
 [
     xm1_rust_elf(
-        name = "display-s2-" + variant,
+        name = prefix + variant,
         rust_staticlib = ":display-s2-rust-" + variant,
         link_script = "s2/display-s2.ld",
         link_includes = ["//replacement/fixed_image:fixed-memory.ld"],
-        extra_ldflags = ["-Wl,--gc-sections,--emit-relocs"],
+        extra_ldflags = ["-Wl,--gc-sections,--emit-relocs,--defsym=__display_link_base=" + base],
     )
     for variant in ["owned", "register-order", "skipped-drain"]
+    for prefix, base in [("display-s2-", "0xae8960"), ("display-s2t-", "0xae90a8")]
 ]
 
 haskell_library(

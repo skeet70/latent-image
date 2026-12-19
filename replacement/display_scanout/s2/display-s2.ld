@@ -16,7 +16,7 @@ PHDRS {
   ro PT_LOAD FLAGS(4);
 }
 SECTIONS {
-  .text 0xae8960 : {
+  .text __display_link_base : {
     __display_body_start = .;
     *(.text .text.*)
   } > OWNED_FIXED :code

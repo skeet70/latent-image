@@ -617,9 +617,11 @@ composeColdFileService cut prepared playReceipt parent image4 elf = do
         "card_sectors" .= Journal.startupCardSectors layout, "partition_boot_sha256" .= sha (Journal.startupBootSector layout)]
        | layout <- maybe [] pure prepared])))
 
--- | The S1 FFBOOT the S2 display stage accepts.
-s1Digest :: String
-s1Digest = "d971113252041db117ff2bf1a680f2ee95eeccca4eb9020ca5491427e04e05cb"
+-- | The parents the S2 display stage accepts: S1 and S1's cold media restaged with the BOOTJ003 file service.
+displayParents :: [String]
+displayParents =
+  [ "d971113252041db117ff2bf1a680f2ee95eeccca4eb9020ca5491427e04e05cb"
+  , "9a0f4f9ac88559377989099303c70d4536ed44e2813fcf454304d792a5458f1a" ]
 
 -- | The display progress words (`xm1_trace_wire::display_progress`), above the S2 display body.
 displayProgress :: (Word32, Word32)
@@ -683,7 +685,7 @@ stageColdDisplay bootPath sysPath image4Path bodyPath symbolsPath = do
   image4 <- H.readRegular 0x300000 image4Path
   body <- H.readRegular 0x4300 bodyPath
   symbols <- H.readRegular 0x400000 symbolsPath
-  H.ensure (sha parent == s1Digest && sha sys == coldSysDigest) "the S2 display stage requires the S1 FFBOOT and FFSYS"
+  H.ensure (sha parent `elem` displayParents && sha sys == coldSysDigest) "the S2 display stage requires an admitted parent FFBOOT and FFSYS"
   DisplayStage owned stockRole report <- composeColdDisplay parent image4 body symbols
   work <- getEnv "XM1_RUN_WORK"
   B.writeFile (work </> "stock-role-ffboot.bin") stockRole
@@ -812,7 +814,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry root-startup-resident IMAGE5_BIN IMAGE5_SYMBOLS PLAIN_BIN PLAIN_SYMBOLS PARENT_FFBOOT PARENT_FFSYS CANONICAL_DAT CANONICAL_IMAGE4"
       ,"       stage-root-telemetry root-startup-task60 TASK60_BIN TASK60_SYMBOLS PARENT_FFBOOT PARENT_FFSYS CANONICAL_DAT CANONICAL_IMAGE4"
       ,"       stage-root-telemetry cold-playback PARENT_FFBOOT PARENT_FFSYS PLAYBACK_BIN PLAYBACK_ELF"
-      ,"       stage-root-telemetry cold-display S1_FFBOOT S1_FFSYS CANONICAL_IMAGE4 DISPLAY_BIN DISPLAY_SYMBOLS"
+      ,"       stage-root-telemetry cold-display PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 DISPLAY_BIN DISPLAY_SYMBOLS"
       ,"       stage-root-telemetry (cold-file-service | cold-journal-read-probe | cold-journal-write-probe) PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF"
       ,"       stage-root-telemetry cold-journal-startup-probe PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
       ,"       stage-root-telemetry cold-journal-startup-workers PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
