@@ -564,6 +564,10 @@ impl AppWatch {
         let unchanged = after == self.media_before && state.accepted_writes == self.before.accepted_writes && state.accepted_write_bytes == self.before.accepted_write_bytes;
         let plan_owned = self.journal.clone();
         let plan = journal.map(|(plan, _)| plan).or(plan_owned.as_ref());
+        if let Some(plan) = plan {
+            write(&output.join("slot-a.bin"), &journal_extent(machine, plan.first_lba, JOURNAL_SECTORS)?)?;
+            write(&output.join("slot-b.bin"), &journal_extent(machine, plan.next(), JOURNAL_SECTORS)?)?;
+        }
         let journal_outcome = plan.map(|plan| {
             let complete_required = journal.is_some();
             let sequence = journal_sequence(sd_register_writes(&batch.transactions), plan, complete_required);

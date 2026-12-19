@@ -2295,6 +2295,8 @@ runRoute options gate owned fileService telemetry ownedPreparation ownedWitness 
     let readSlot extent = readSectors bridge (Sector (MI.extentFirst extent)) (MI.extentSectors extent)
     first <- readSlot (journalSlotA plan)
     second <- readSlot (journalSlotB plan)
+    B.writeFile (directory </> "startup-slot-a.bin") first
+    B.writeFile (directory </> "startup-slot-b.bin") second
     writeIORef (obsJournalSlots observed) (Just (digest first, digest second))
     note journal "startup-journal-slots" (object ["slot_a_sha256" .= digestText (digest first), "slot_b_sha256" .= digestText (digest second)])
 

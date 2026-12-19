@@ -42,7 +42,7 @@ pub const REGISTERS: [u32; 29] = {
     }
     registers
 };
-const HISTORY: usize = 32;
+const HISTORY: usize = 1024;
 
 fn halfword(offset: u64) -> bool {
     matches!(offset, 4 | 6 | 8 | 10 | 12 | 14 | 0x28 | 0x2e | 0x30 | 0x32 | 0x34 | 0x36 | 0x38 | 0x3a | 0x3e | 0x100 | 0x104)
