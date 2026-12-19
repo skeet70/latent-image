@@ -7,6 +7,7 @@ import Control.Monad (forM, unless, when)
 import Data.Aeson (FromJSON (..), ToJSON (..), Value, eitherDecodeStrict', object, withObject, (.:), (.=))
 import qualified Data.Aeson.Key as K
 import Data.Aeson.Types (Pair)
+import Data.Bits ((.&.))
 import qualified Data.ByteString as B
 import qualified Data.Map.Strict as M
 import Data.Word (Word16, Word32)
@@ -30,7 +31,7 @@ generationTag = "XM1JNL01BOOTJ003"
 
 -- | The startup-state block (`xm1_trace_wire::journal::state`), right after Task 28's stack field.
 stateBytes :: Int
-stateBytes = 0x300
+stateBytes = 0x314
 
 wordAt :: B.ByteString -> Int -> Word32
 wordAt bytes at = sum [fromIntegral (B.index bytes (at + i)) * 256 ^ i | i <- [0 .. 3 :: Int]]
@@ -277,7 +278,7 @@ stateJson block = object
   , "timing" .= object (zip ["0x942a04", "0x942a08", "0x942a10", "0x942a14", "0x942a4c"] [toJSON (hex (at (0x154 + 4 * i))) | i <- [0 .. 4]])
   , "irq_cells_0x917ed0" .= range 0x168 5
   , "options_0x916610" .= hex (at 0x17c)
-  , "scanout_control_0xfff6e000" .= hex (at 0x180)
+  , "scanout_control_0xfff6e000" .= if at 0x150 .&. 0xff /= 0 then toJSON (hex (at 0x180)) else toJSON ("not sampled" :: String)
   , "fifo_guard_slow_path" .= object ["core0" .= at 0x184, "core1" .= at 0x188]
   , "engine_selection" .= object ["0x955b08" .= hex (at 0x2e8), "0x955b20" .= hex (at 0x2ec)]
   , "stacks" .= object
@@ -285,6 +286,9 @@ stateJson block = object
       , "irq_lowest_touched_since_paint" .= hex (at 0x2f4)
       , "painted_tick" .= at 0x2f8
       , "fiq_sys_0x70000c00_lowest_nonzero" .= hex (at 0x2fc) ]
+  , "frame_record" .= object
+      [ "last_sequence" .= at 0x300, "acknowledged_sequence" .= at 0x304, "owned_frames" .= at 0x308
+      , "wait_failures" .= at 0x30c, "drain" .= at 0x310 ]
   , "progress" .= progressJson ]
   where
     at :: Int -> Word32
@@ -309,13 +313,19 @@ stateJson block = object
     progressJson = object
       [ "entries" .= object [ fromString' name .= object ["entered" .= progressAt (16 * i), "returned" .= progressAt (16 * i + 4)
           , "first_tick" .= progressAt (16 * i + 8), "last_tick" .= progressAt (16 * i + 12)] | (i, name) <- zip [0 ..] entryNames ]
-      , "capture_wait" .= object ["state" .= progressAt 0x100, "start_tick" .= progressAt 0x104, "end_tick" .= progressAt 0x108
-          , "last_control" .= hex (progressAt 0x10c), "reads" .= progressAt 0x110, "engine_plus_one" .= progressAt 0x114]
+      , "modal_last_event" .= hex (progressAt 0x100), "guard_last_residue" .= hex (progressAt 0x104)
+      , "attach_ordinal" .= progressAt 0x108, "attach_released" .= progressAt 0x10c
       , "commit_registrations" .= progressAt 0x118, "commit_registration_result" .= hex (progressAt 0x11c)
       , "isr_registrations" .= progressAt 0x120, "isr_registration_result" .= hex (progressAt 0x124)
       , "isr_timing_status_first" .= hex (progressAt 0x128), "isr_timing_status_last" .= hex (progressAt 0x12c)
       , "buffers_published" .= progressAt 0x130, "buffers_published_first_tick" .= progressAt 0x134
       , "pending_skips" .= progressAt 0x138
+      , "render" .= object
+          [ "modal_dispatches" .= progressAt 0x180, "modal_last_controller" .= progressAt 0x184
+          , "presenter_calls" .= progressAt 0x188, "presenter_last_event" .= hex (progressAt 0x18c)
+          , "presenter_first_tick" .= progressAt 0x190 ]
+      , "lamp" .= object
+          [ "code" .= hex (progressAt 0x194), "start_tick" .= progressAt 0x198, "stores" .= progressAt 0x19c ]
       , "frame_words" .= [hex (progressAt (0x180 + 4 * i)) | i <- [0 .. 7]]
       , "guard_words" .= [hex (progressAt (0x1c0 + 4 * i)) | i <- [0 .. 7]] ]
     fromString' = K.fromString

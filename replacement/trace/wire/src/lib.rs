@@ -144,9 +144,12 @@ pub mod journal {
         pub const OPTIONS: u32 = 0x17c;
         pub const OPTIONS_ADDRESS: u32 = 0x916610;
         /// Engine one's scanout control, which stock `display_reset_register_bank` 0x6c9160 reads on
-        /// Task 73 during the first capture.
+        /// Task 73 during the first capture. Read only when the witness byte, engine one's capture count
+        /// (runtime +0x54) in this block's `SCANOUT_RUNTIME` sample, is nonzero; 0 and not sampled otherwise.
         pub const SCANOUT_CONTROL: u32 = 0x180;
         pub const SCANOUT_CONTROL_ADDRESS: u32 = 0xfff6e000;
+        pub const SCANOUT_CONTROL_WITNESS: u32 = SCANOUT_RUNTIME + 4 * (SCANOUT_RUNTIME_OFFSETS.len() as u32 + 5);
+        const _: () = assert!(SCANOUT_RUNTIME_OFFSETS[5] == 0x54);
         /// The FIFO guard's slow-path count per core: owned `XM1_TRACE` counter 384 + 51 at 0xad9000.
         pub const GUARD_COUNTS: u32 = 0x184;
         pub const GUARD_COUNT_ADDRESSES: [u32; 2] = [0xadc00c, 0xadf00c];
@@ -163,8 +166,17 @@ pub mod journal {
         pub const PAINT: u32 = u32::from_le_bytes(*b"IRQP");
         pub const IRQ_PAINTED: (u32, u32) = (0x7000_1000, 0x7000_1ffc);
         pub const FIQ_SYS_SCANNED: (u32, u32) = (0x7000_0c00, 0x7000_1000);
-        pub const BYTES: u32 = 0x300;
+        /// Words of the render unit's `rb_render_frame_record` at `RENDER_FRAME_RECORD`: the low words of the last
+        /// and acknowledged sequences, owned frames, wait failures, drain.
+        pub const FRAME_RECORD: u32 = 0x300;
+        pub const RENDER_FRAME_RECORD: u32 = 0xb1_0000;
+        pub const FRAME_RECORD_OFFSETS: [u32; 5] = [0x10, 0x18, 0x3c, 0x40, 0x38];
+        pub const BYTES: u32 = 0x314;
     }
+    /// The BOOTJ003 file service's `XM1_JOURNAL_STARTUP_RECEIPT` (0xaee020) phase word, inside
+    /// `STARTUP_WRITTEN_PHASES` once generation 2 was written.
+    pub const STARTUP_RECEIPT_PHASE: u32 = 0xaee024;
+    pub const STARTUP_WRITTEN_PHASES: (u32, u32) = (4, 13);
     /// Tick cell `0x400c0800` times reload 30000 plus the up-counting kernel timer `0xfff91000`.
     pub const CLOCK_SOURCE: u32 = u32::from_le_bytes(*b"TICK");
     pub const CLOCK_HZ: u32 = 2_996_400;
@@ -222,15 +234,14 @@ pub mod display_progress {
     pub const FIFO_GUARD: u32 = 13;
     /// Bring-up words from here on.
     pub const BRING_UP: u32 = 0x100;
-    /// 0 never entered, 1 waiting, 2 control bit 16 set, 3 deadline expired and the stock path continued.
-    pub const CAPTURE_SPIN_STATE: u32 = BRING_UP;
-    pub const CAPTURE_SPIN_START_TICK: u32 = BRING_UP + 0x04;
-    pub const CAPTURE_SPIN_END_TICK: u32 = BRING_UP + 0x08;
-    /// The last scanout control word the capture wait read.
-    pub const CAPTURE_SPIN_CONTROL: u32 = BRING_UP + 0x0c;
-    pub const CAPTURE_SPIN_READS: u32 = BRING_UP + 0x10;
-    /// Engine plus one of the last capture that reset the scanout bank.
-    pub const CAPTURE_ENGINE: u32 = BRING_UP + 0x14;
+    /// The event of the last owned modal dispatch.
+    pub const MODAL_LAST_EVENT: u32 = BRING_UP;
+    /// The FIFO guard's last masked local (the contaminated FIFO-control upper half and the local).
+    pub const GUARD_LAST_RESIDUE: u32 = BRING_UP + 0x04;
+    /// Written by the file service, attaches counted from 1: the attach whose generation-2 transaction last
+    /// started, and the last attach whose transaction refused before writing and returned the writer to Idle.
+    pub const ATTACH_ORDINAL: u32 = BRING_UP + 0x08;
+    pub const ATTACH_RELEASED: u32 = BRING_UP + 0x0c;
     /// Count, then the last result, of the first-capture commit registration.
     pub const COMMIT_REGISTRATIONS: u32 = BRING_UP + 0x18;
     pub const COMMIT_REGISTRATION_RESULT: u32 = BRING_UP + 0x1c;
@@ -245,8 +256,19 @@ pub mod display_progress {
     pub const BUFFERS_PUBLISHED_FIRST_TICK: u32 = BRING_UP + 0x34;
     /// Commits whose pending apply was skipped because a commit it preempted held the engine's slot.
     pub const PENDING_SKIPS: u32 = BRING_UP + 0x38;
-    /// Frame step words (S2c).
+    /// Render unit words (S2c).
     pub const FRAME: u32 = 0x180;
+    /// Owned modal dispatches (machine 75), and the last controller.
+    pub const MODAL_DISPATCHES: u32 = FRAME;
+    pub const MODAL_LAST_CONTROLLER: u32 = FRAME + 0x04;
+    /// Presenter row calls (event 0x816 at every row), the last event and the tick of the first.
+    pub const PRESENTER_CALLS: u32 = FRAME + 0x08;
+    pub const PRESENTER_LAST_EVENT: u32 = FRAME + 0x0c;
+    pub const PRESENTER_FIRST_TICK: u32 = FRAME + 0x10;
+    /// The lamp: first group << 8 | second group (0 while dark), the tick its cycle started, its stores.
+    pub const LAMP_CODE: u32 = FRAME + 0x14;
+    pub const LAMP_START_TICK: u32 = FRAME + 0x18;
+    pub const LAMP_STORES: u32 = FRAME + 0x1c;
     /// FIFO guard words (S2b).
     pub const GUARD: u32 = 0x1c0;
 }

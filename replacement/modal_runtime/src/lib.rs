@@ -384,6 +384,14 @@ fn owned_plan(controller: ControllerId, captured: &Captured, cell: CellAddress, 
 /// an admitted target of the `//replacement/modal_runtime:modal-closure` proof.
 #[no_mangle]
 pub unsafe extern "C" fn rb_modal_dispatch(controller: u32) -> u32 {
+    #[cfg(rb_s2_progress)]
+    {
+        use core::ptr::{read_volatile, write_volatile};
+        use xm1_trace_wire::display_progress::*;
+        let cell = |offset: u32| (ALIAS | (BASE + offset)) as *mut u32;
+        write_volatile(cell(MODAL_DISPATCHES), read_volatile(cell(MODAL_DISPATCHES)).wrapping_add(1));
+        write_volatile(cell(MODAL_LAST_CONTROLLER), controller);
+    }
     #[cfg(all(target_arch = "arm", rb_modal75_owned))]
     if controller >= MACHINES {
         menu_engine::halt::halt(menu_engine::halt::Halt {
@@ -394,6 +402,11 @@ pub unsafe extern "C" fn rb_modal_dispatch(controller: u32) -> u32 {
     }
     let controller = ControllerId::new(controller);
     let captured = unsafe { Captured::capture(controller) };
+    #[cfg(rb_s2_progress)]
+    {
+        use xm1_trace_wire::display_progress::*;
+        unsafe { core::ptr::write_volatile((ALIAS | (BASE + MODAL_LAST_EVENT)) as *mut u32, u32::from(captured.event.0)); }
+    }
     let Some(cell_base) = captured.cell.present() else {
         return 0;
     };

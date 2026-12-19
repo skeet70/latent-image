@@ -33,8 +33,9 @@ const ALIAS: u32 = 0x4000_0000;
 const IMAGE4: u32 = 0x61c400;
 const LABEL: &str = "scanout";
 const DISPLAY_BANKS: (u64, u64) = (0xfff69000, 0xfff6f000);
-/// Banks whose ordered accesses a role records whole, outside call attribution: SPI1.
-const EXTRA_BANKS: [(u64, u64); 1] = [(0xfff84040, 0xfff84080)];
+/// Banks whose ordered accesses a role records whole, outside call attribution: SPI1, the graphics registers,
+/// the display clock words and the lamp line.
+const EXTRA_BANKS: [(u64, u64); 4] = [(0xfff84040, 0xfff84080), (0xfff78000, 0xfff7c000), (0xfff88000, 0xfff88040), (0xfff893c0, 0xfff893c4)];
 const BUS_LIMIT: usize = 1 << 20;
 const WATCH_LIMIT: usize = 1 << 20;
 const HIT_LIMIT: usize = 1 << 16;
@@ -775,12 +776,59 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     require(receipt.complete, "scanout role refused; receipt retained")
 }
 
+/// An owned callback standing for a stock one in the owned role's `equivalences.json`: the render frame step's
+/// scanout one-shot in place of stock `0x6d80f0`, and the display reads only the owned callback makes.
+#[derive(Deserialize)]
+struct Equivalence { owned: u32, stock: u32, reads: Vec<u32> }
+
+/// Rewrites each owned call as if stock had registered and invoked the equivalent callbacks: every recorded word
+/// holding an owned callback address holds the stock one, and a call that invoked one drops its owned-only reads.
+fn equivalent(calls: Vec<Call>, equivalences: &[Equivalence]) -> Result<Vec<Call>, String> {
+    fn replace(value: &mut serde_json::Value, equivalences: &[Equivalence]) {
+        match value {
+            serde_json::Value::Number(number) => if let Some(found) = number.as_u64()
+                .and_then(|word| equivalences.iter().find(|equivalence| u64::from(equivalence.owned) == word)) {
+                *value = serde_json::Value::from(found.stock);
+            },
+            serde_json::Value::Array(items) => items.iter_mut().for_each(|item| replace(item, equivalences)),
+            serde_json::Value::Object(fields) => fields.values_mut().for_each(|item| replace(item, equivalences)),
+            _ => {}
+        }
+    }
+    calls.into_iter().map(|mut call| {
+        for equivalence in equivalences {
+            if call.callbacks.iter().any(|callback| callback.target == equivalence.owned) {
+                call.bus.retain(|row| row.write || !equivalence.reads.contains(&row.address));
+            }
+        }
+        let mut value = serde_json::to_value(&call).map_err(|error| error.to_string())?;
+        replace(&mut value, equivalences);
+        serde_json::from_value(value).map_err(|error| error.to_string())
+    }).collect()
+}
+
 fn check(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value, String> {
     let receipt = |directory: &Path| -> Result<Receipt, String> { serde_json::from_slice(&read(&directory.join("receipt.json"))?).map_err(|error| error.to_string()) };
     let calls = |directory: &Path| -> Result<Vec<Call>, String> { serde_json::from_slice(&read(&directory.join("calls.json"))?).map_err(|error| error.to_string()) };
     let unattributed = |directory: &Path| -> Result<Vec<Bus>, String> { serde_json::from_slice(&read(&directory.join("unattributed.json"))?).map_err(|error| error.to_string()) };
     let (stock, owned) = (receipt(stock_dir)?, receipt(owned_dir)?);
-    let (stock_calls, owned_calls) = (calls(stock_dir)?, calls(owned_dir)?);
+    let equivalences: Vec<Equivalence> = match std::fs::read(owned_dir.join("equivalences.json")) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| error.to_string())?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(error.to_string()),
+    };
+    let (stock_calls, owned_calls) = (calls(stock_dir)?, equivalent(calls(owned_dir)?, &equivalences)?);
+    // With equivalences the owned render unit is the caller of some entries, on a deeper stack: an argument
+    // pointing into the caller's frame above the entry sp is compared as its offset from that sp.
+    let relative = |calls: Vec<Call>| -> Vec<Call> {
+        if equivalences.is_empty() { return calls; }
+        calls.into_iter().map(|mut call| {
+            let sp = call.stack;
+            for argument in &mut call.arguments { if (sp..sp.saturating_add(0x800)).contains(argument) { *argument -= sp; } }
+            call
+        }).collect()
+    };
+    let (stock_calls, owned_calls) = (relative(stock_calls), relative(owned_calls));
     let mut reasons = Vec::new();
     if stock.role != Role::Stock || owned.role != Role::Owned { reasons.push("roles are not stock and owned".to_owned()); }
     if stock.schema != RECEIPT_SCHEMA || owned.schema != RECEIPT_SCHEMA { reasons.push("a receipt predates entry-word and read sampling".to_owned()); }
@@ -842,28 +890,33 @@ fn check(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value, String
     }))
 }
 
-/// Per `EXTRA_BANKS` register and core: the ordered stores of each role up to its `final` checkpoint, their counts
-/// and the first position where they differ. Reads are counted but not compared.
+/// Per `EXTRA_BANKS` register and core: the ordered stores of each role up to the route's cut checkpoint
+/// (`play-5` on the PLAY route, `final` otherwise), their counts and the first position where they differ.
+/// Reads are counted but not compared. The command fails unless the SPI1 stores are equal.
 fn transactions(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value, String> {
-    let rows = |directory: &Path| -> Result<Vec<ExtraRow>, String> {
+    let rows = |directory: &Path| -> Result<(&'static str, Vec<ExtraRow>), String> {
         let receipt: Receipt = serde_json::from_slice(&read(&directory.join("receipt.json"))?).map_err(|error| error.to_string())?;
-        let cut = receipt.checkpoints.iter().find(|checkpoint| checkpoint.label == "final").and_then(|checkpoint| checkpoint.extra_rows)
-            .ok_or("receipt has no final checkpoint row count")?;
+        let label = if receipt.route == Route::SdPlay { "play-5" } else { "final" };
+        let cut = receipt.checkpoints.iter().find(|checkpoint| checkpoint.label == label).and_then(|checkpoint| checkpoint.extra_rows)
+            .ok_or("receipt has no cut checkpoint row count")?;
         let mut all: Vec<ExtraRow> = serde_json::from_slice(&read(&directory.join("extra-banks.json"))?).map_err(|error| error.to_string())?;
-        require(cut <= all.len(), "final checkpoint row count exceeds the recorded rows")?;
+        require(cut <= all.len(), "cut checkpoint row count exceeds the recorded rows")?;
         all.truncate(cut);
-        Ok(all)
+        Ok((label, all))
     };
-    let (stock, owned) = (rows(stock_dir)?, rows(owned_dir)?);
+    let ((cut_label, stock), (owned_label, owned)) = (rows(stock_dir)?, rows(owned_dir)?);
+    require(cut_label == owned_label, "stock and owned roles ran different routes")?;
     let keys: BTreeSet<(u32, usize)> = stock.iter().chain(&owned).map(|row| (row.address, row.cpu)).collect();
     let mut registers = Vec::new();
-    let mut equal = true;
+    let (mut equal, mut spi1_equal) = (true, true);
+    let (spi1_low, spi1_high) = EXTRA_BANKS[0];
     for (address, cpu) in keys {
         let stores = |all: &[ExtraRow]| all.iter().filter(|row| row.write && row.address == address && row.cpu == cpu).map(|row| row.value).collect::<Vec<_>>();
         let reads = |all: &[ExtraRow]| all.iter().filter(|row| !row.write && row.address == address && row.cpu == cpu).count();
         let (a, b) = (stores(&stock), stores(&owned));
         let first = a.iter().zip(&b).position(|(x, y)| x != y).or((a.len() != b.len()).then(|| a.len().min(b.len())));
         equal &= first.is_none();
+        if (spi1_low..spi1_high).contains(&u64::from(address)) { spi1_equal &= first.is_none(); }
         registers.push(serde_json::json!({
             "address": format!("{address:#x}"), "core": cpu, "stock_stores": a.len(), "owned_stores": b.len(),
             "stock_reads": reads(&stock), "owned_reads": reads(&owned), "first_store_difference": first,
@@ -871,7 +924,7 @@ fn transactions(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value,
         }));
     }
     Ok(serde_json::json!({ "schema": 1, "banks": EXTRA_BANKS.iter().map(|(low, high)| [format!("{low:#x}"), format!("{high:#x}")]).collect::<Vec<_>>(),
-        "stores_equal": equal, "registers": registers }))
+        "cut": cut_label, "stores_equal": equal, "spi1_stores_equal": spi1_equal, "registers": registers }))
 }
 
 fn qualify(arguments: &[String]) -> Result<(), String> {
@@ -926,7 +979,8 @@ fn drive() -> Result<(), String> {
         Some("qualify") if arguments.len() == 6 => qualify(&arguments),
         Some("transactions") if arguments.len() == 4 => {
             let report = transactions(Path::new(&arguments[1]), Path::new(&arguments[2]))?;
-            write(Path::new(&arguments[3]), &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)
+            write(Path::new(&arguments[3]), &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
+            require(report["spi1_stores_equal"] == true, "stock and owned SPI1 stores differ before the cut")
         }
         _ => Err(USAGE.into()),
     }

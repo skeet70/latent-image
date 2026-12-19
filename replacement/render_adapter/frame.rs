@@ -166,6 +166,19 @@ static mut SNAPSHOT: [VglibObject; GROUP_SNAPSHOT] = [VglibObject(DataAddress(0)
 static mut REGIONS: [DataRegion<'static>; 2] = [DataRegion { base: DataAddress(0), bytes: &[] }; 2];
 /// Accessed only through `with_latch`.
 static mut LATCH: ScanoutLatch = ScanoutLatch::new();
+/// The scene `decide` checks and the guest memory it borrows, kept off Task 73's stack. Only the frame step
+/// (0x6d7920, entered from Task 73's 0x5902 dispatch) uses them.
+static mut SCENE_MEMORY: core::mem::MaybeUninit<ResourceMemory<'static>> = core::mem::MaybeUninit::uninit();
+static mut SCENE_NODES: [u64; crate::render_commands::vglib_scene::NODE_COUNT / 64] =
+    [0; crate::render_commands::vglib_scene::NODE_COUNT / 64];
+
+/// Decodes and checks the scene, its node bitmap in `SCENE_NODES`.
+#[inline(never)]
+fn scene_checks(memory: ResourceMemory<'static>) -> bool {
+    let memory: &'static ResourceMemory<'static> = unsafe { (*(&raw mut SCENE_MEMORY)).write(memory) };
+    let nodes = unsafe { &mut *(&raw mut SCENE_NODES) };
+    Scene::decode_with(memory, nodes).is_ok_and(|scene| scene.check().is_ok())
+}
 
 unsafe extern "C" {
     fn rb_render_call_6d9494();
@@ -284,7 +297,10 @@ fn count_fallback(reason: FallbackReason) {
 }
 
 /// Called by `frame.S` from the 48-byte stock frame, so the stock services run above that frame only. Returns 0, or
-/// the frame step's return value when it ends before the wait.
+/// the frame step's return value when it ends before the wait. On an admitted frame, runs the stock stage-0 sequence
+/// from the lock to the wait (`I4:6d7938-6d7da0`): option, surface selection and render, hand-off as the publisher's
+/// submit transport, front advance, option restore, and the scanout bridge queued in place of `0x6d80f0`. The
+/// option and hand-off services are called from this frame.
 #[no_mangle]
 pub unsafe extern "C" fn rb_render_frame_commit() -> i32 {
     // C1: the first frame the owned frame step submits.
@@ -297,15 +313,28 @@ pub unsafe extern "C" fn rb_render_frame_commit() -> i32 {
         }
     }
     let state = unsafe { &mut *(&raw mut STATE) };
-    match decide(state) {
-        Ok(prepared) => commit(state, prepared),
-        Err(reason) => {
-            state.stock_since = true;
-            count_fallback(reason);
-            publish_record(state);
-            stock_sequence()
-        }
+    let Prepared { frame, back, address, buffer } = match decide(state) {
+        Ok(prepared) => prepared,
+        Err(reason) => return fall_back(state, reason),
+    };
+    unsafe { rb_render_call_6499d0(OPTION_GROUP, OPTION_INDEX, OPTION_RENDER); }
+    let Some(render_result) = render_back(back) else { return refuse_surface(state, frame) };
+    if let Some(pixels) = submit(state, frame, address) {
+        unsafe { rb_render_call_6d76ec(GEOMETRY, pixels, 0, render_result & 0xff); }
     }
+    let front = unsafe { rb_render_frame_advance_front() };
+    state.owned_front = Some(front);
+    unsafe { rb_render_call_6499d0(OPTION_GROUP, OPTION_INDEX, word(OPTION_RESTORE)); }
+    queue_bridge(frame, buffer);
+    0
+}
+
+#[inline(never)]
+fn fall_back(state: &mut FrameState, reason: FallbackReason) -> i32 {
+    state.stock_since = true;
+    count_fallback(reason);
+    publish_record(state);
+    stock_sequence()
 }
 
 /// `render_manage_surface`'s "no stage" argument.
@@ -427,8 +456,18 @@ pub unsafe extern "C" fn rb_render_frame_scanout_delivered() {
     unsafe { xm1_kernel_critical_exit(token); }
 }
 
+/// The frame step's admission in order: `decide_surfaces`, the scene check, `decide_publication`. Each runs as its
+/// own call so their frames do not stack on Task 73.
 #[inline(never)]
 fn decide(state: &mut FrameState) -> Result<Prepared, FallbackReason> {
+    let addresses = decide_surfaces(state)?;
+    let memory = guest_memory().ok_or(FallbackReason::Scene)?;
+    if !scene_checks(memory) { return Err(FallbackReason::Scene); }
+    decide_publication(state, addresses)
+}
+
+#[inline(never)]
+fn decide_surfaces(state: &mut FrameState) -> Result<BufferAddresses, FallbackReason> {
     let current = word(CURRENT_MODE);
     if word(REQUESTED_MODE) != current { return Err(FallbackReason::ModeTransition); }
     if matches!(current, 8 | 10) { return Err(FallbackReason::DualOutput); }
@@ -440,10 +479,11 @@ fn decide(state: &mut FrameState) -> Result<Prepared, FallbackReason> {
     let addresses = BufferAddresses([word(images[0] + IMAGE_ADDRESS), word(images[1] + IMAGE_ADDRESS)]);
     if addresses.0 != [word(GEOMETRY + 4), word(GEOMETRY + 8)] || !disjoint(addresses) { return Err(FallbackReason::Geometry); }
     if state.buffers.is_some_and(|held| held != addresses) { return Err(FallbackReason::BufferMoved); }
+    Ok(addresses)
+}
 
-    let memory = guest_memory().ok_or(FallbackReason::Scene)?;
-    Scene::decode(&memory).and_then(|scene| scene.check()).map_err(|_| FallbackReason::Scene)?;
-
+#[inline(never)]
+fn decide_publication(state: &mut FrameState, addresses: BufferAddresses) -> Result<Prepared, FallbackReason> {
     apply_latch(state);
     let front = unsafe { read_volatile(FRONT as *const u8) };
     let back = render_next_buffer(front);
@@ -512,43 +552,31 @@ fn publisher(state: &mut FrameState, addresses: BufferAddresses) -> Result<&mut 
     state.publisher.as_mut().ok_or(FallbackReason::Publisher)
 }
 
-/// The stock stage-0 sequence from the lock to the wait (`I4:6d7938-6d7da0`): option, surface selection and render,
-/// hand-off as the publisher's submit transport, front advance, option restore, and the scanout bridge queued in place
-/// of `0x6d80f0`.
 #[inline(never)]
-fn commit(state: &mut FrameState, prepared: Prepared) -> i32 {
-    let Prepared { frame, back, address, buffer } = prepared;
-    unsafe { rb_render_call_6499d0(OPTION_GROUP, OPTION_INDEX, OPTION_RENDER); }
-    let index = 4 * slot(back) as u32;
-    let mut stage = StockStage { surface: word(SURFACES + index), object: word(IMAGES + index) };
-    let snapshot: &'static mut [VglibObject; GROUP_SNAPSHOT] = unsafe { &mut *(&raw mut SNAPSHOT) };
-    let floor = ResultFloor(word(RESULT_FLOOR));
-    let outcome = guest_memory().map(|memory| {
-        render_stage(i32::from(half(GEOMETRY)), i32::from(half(GEOMETRY + 2)), floor, &memory, snapshot, &mut stage)
+fn refuse_surface(state: &mut FrameState, frame: FrameId) -> i32 {
+    if let Some(publisher) = state.publisher.as_mut() { let _ = publisher.cancel(frame); }
+    count_fallback(FallbackReason::SurfaceRefused);
+    publish_record(state);
+    SURFACE_REFUSED
+}
+
+/// The address the stock hand-off takes for `frame`: the submitted buffer's pixels, or `address` when no publisher
+/// published it. `None` when the publisher refused the submission.
+#[inline(never)]
+fn submit(state: &mut FrameState, frame: FrameId, address: u32) -> Option<u32> {
+    let Some(publisher) = state.publisher.as_mut() else { return Some(address) };
+    if publisher.publish(frame).is_err() { return Some(address); }
+    let mut handed = None;
+    let _ = publisher.submit(frame, |_, _, pixels| {
+        handed = Some(pixels.as_ptr() as u32);
+        Ok::<(), SubmissionError<core::convert::Infallible>>(())
     });
-    let render_result = match outcome {
-        Some(RenderOutcome::Rendered(result)) => result,
-        _ => {
-            if let Some(publisher) = state.publisher.as_mut() { let _ = publisher.cancel(frame); }
-            count_fallback(FallbackReason::SurfaceRefused);
-            publish_record(state);
-            return SURFACE_REFUSED;
-        }
-    };
-    let hand_off = |address: u32| unsafe { rb_render_call_6d76ec(GEOMETRY, address, 0, render_result & 0xff); };
-    let published = state.publisher.as_mut().and_then(|publisher| if publisher.publish(frame).is_ok() { Some(publisher) } else { None });
-    match published {
-        Some(publisher) => {
-            let _ = publisher.submit(frame, |_, _, pixels| {
-                hand_off(pixels.as_ptr() as u32);
-                Ok::<(), SubmissionError<core::convert::Infallible>>(())
-            });
-        }
-        None => hand_off(address),
-    }
-    let front = unsafe { rb_render_frame_advance_front() };
-    state.owned_front = Some(front);
-    unsafe { rb_render_call_6499d0(OPTION_GROUP, OPTION_INDEX, word(OPTION_RESTORE)); }
+    handed
+}
+
+/// Queues the scanout bridge in place of `0x6d80f0` and counts the owned frame.
+#[inline(never)]
+fn queue_bridge(frame: FrameId, buffer: ScanoutAddress) {
     set_word(CALLBACK_VECTOR, rb_render_frame_scanout_bridge as usize as u32);
     with_latch(|latch| {
         latch.arm(frame, buffer, ScanoutAddress::new(word(OSD_SCANOUT_REGISTER)));
@@ -557,7 +585,19 @@ fn commit(state: &mut FrameState, prepared: Prepared) -> i32 {
     let record = unsafe { &mut *(&raw mut rb_render_frame_record) };
     record.owned_frames = record.owned_frames.wrapping_add(1);
     record.last_sequence = frame.sequence();
-    0
+}
+
+/// Renders stage 0 into `back`'s surface; `None` when the surface was refused.
+#[inline(never)]
+fn render_back(back: BufferIndex) -> Option<u32> {
+    let index = 4 * slot(back) as u32;
+    let mut stage = StockStage { surface: word(SURFACES + index), object: word(IMAGES + index) };
+    let snapshot: &'static mut [VglibObject; GROUP_SNAPSHOT] = unsafe { &mut *(&raw mut SNAPSHOT) };
+    let floor = ResultFloor(word(RESULT_FLOOR));
+    let outcome = guest_memory().map(|memory| {
+        render_stage(i32::from(half(GEOMETRY)), i32::from(half(GEOMETRY + 2)), floor, &memory, snapshot, &mut stage)
+    });
+    match outcome { Some(RenderOutcome::Rendered(result)) => Some(result), _ => None }
 }
 
 /// Acknowledges the latest latched frame (`scanout_latch`). The publisher ignores a frame of another context and a

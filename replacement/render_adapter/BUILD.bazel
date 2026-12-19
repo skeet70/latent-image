@@ -99,6 +99,42 @@ xm1_rust_rlib(
     for suffix in ["", "-shared"]
 ]
 
+# arm-frame-fixed-bank for S2's render link, counting presenter row calls in the display progress words.
+xm1_rust_rlib(
+    name = "arm-frame-fixed-bank-s2",
+    src = "mod.rs",
+    crate_name = "render_adapter",
+    out = "fixed-bank-s2/librender_adapter_frame.rlib",
+    data = [":module"],
+    rlib_deps = {
+        "libm": "//replacement/render_commands:libm-arm",
+        "menu_engine": "//replacement/menu_engine:arm",
+        "menu_engine_adapter": "//replacement/menu_engine:adapter-fixed-bank",
+        "menu_widgets": "//replacement/menu_widgets:arm",
+        "owned_menu": "//replacement/owned_menu:arm",
+        "render_commands": "//replacement/render_commands:runtime-arm",
+        "xm1_kernel": "//replacement/kernel:arm",
+        "xm1_property_service": "//replacement/property_service:property-service-fixed-bank",
+        "xm1_settings_storage_core": "//replacement/settings_storage:property-core",
+        "xm1_trace_wire": "//replacement/trace/wire:arm",
+    },
+    rustc_flags = [
+        "-C",
+        "target-feature=+strict-align",
+        "--cfg",
+        "rb_render_owned",
+        "--cfg",
+        "rb_render_frame_owned",
+        "--cfg",
+        "rb_fixed_bank",
+        "--cfg",
+        "rb_s2_progress",
+        "-C",
+        "llvm-args=-min-jump-table-entries=4096",
+    ],
+    visibility = ["//replacement/saclac:__pkg__"],
+)
+
 # arm-frame-fixed-bank over each `-park-control-NAME` bank's engine adapter. Controls; never ship.
 [
     xm1_rust_rlib(

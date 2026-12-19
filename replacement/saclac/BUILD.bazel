@@ -1409,10 +1409,11 @@ xm1_rust_staticlib(
     name = "render-s2-rust",
     src = "render_s2/bank.rs",
     rlib_deps = {
-        "modal_runtime": "//replacement/modal_runtime:arm-modal75-fixed-bank",
-        "render_adapter": "//replacement/render_adapter:arm-frame-fixed-bank",
+        "modal_runtime": "//replacement/modal_runtime:arm-modal75-fixed-bank-s2",
+        "render_adapter": "//replacement/render_adapter:arm-frame-fixed-bank-s2",
     },
     rlib_search_deps = [
+        "//replacement/trace/wire:arm",
         "//replacement/menu_engine:arm",
         "//replacement/menu_engine:adapter-fixed-bank",
         "//replacement/menu_widgets:arm",

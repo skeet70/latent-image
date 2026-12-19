@@ -43,6 +43,7 @@ SECTIONS {
   } > OWNED_FIXED :code
   .rodata ALIGN(4) : {
     *(.rodata .rodata.* .data.rel.ro .data.rel.ro.*)
+    *(.menu_engine.rodata*)
     . = ALIGN(4);
   } > OWNED_FIXED :ro
   .menu_engine_stack ALIGN(8) : {
@@ -54,7 +55,8 @@ SECTIONS {
     . += 0x980;
     __rb_menu_engine_stack_top = .;
   } > OWNED_FIXED :data =0xa5c3c3a5
-  .data ALIGN(8) : {
+  .data 0xb10000 : {
+    KEEP(*(.data.rb_render_frame_record))
     *(.data .data.*) *(.sdata*) *(.got*)
     . = ALIGN(8);
     __render_body_end = .;
@@ -67,3 +69,4 @@ SECTIONS {
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.ARM.attributes) *(.note*) *(.comment*) }
 }
 ASSERT(__render_bss_end <= 0xbf1a00, "S2 render unit reaches the image limit")
+ASSERT(rb_render_frame_record == 0xb10000, "render frame record left xm1_trace_wire::journal::state::RENDER_FRAME_RECORD")

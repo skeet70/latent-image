@@ -624,8 +624,8 @@ composeColdFileService cut prepared playReceipt parent image4 elf = do
 displayParents :: [String]
 displayParents =
   [ "d971113252041db117ff2bf1a680f2ee95eeccca4eb9020ca5491427e04e05cb"
-  , "ca2e4c5c33e438431f99192ecc483cdcfec3a063c99bb632ec01a64e3c66b08e"
-  , "c0edee62cd3e73a50ab5775950eaadbbc312cfad5a0bd4d634c59d366c548177" ]
+  , "c3bbe8e85b6bcd82e8f9f77ce501a55dfcaba915ac98cb504e47e1ece7654ddf"
+  , "3339178d32f2e6b669a5dc2e3f36e4450661a4b10ec16021747d98074497ba18" ]
 
 -- | The display progress words (`xm1_trace_wire::display_progress`), above the S2 display body.
 displayProgress :: (Word32, Word32)
@@ -747,14 +747,18 @@ stageAppend reportName parents limitBody compose bootPath sysPath bodyPath symbo
 -- | The S2 display images the guard stage accepts: owned and stock-role twin on the BOOTJ003 parent.
 guardParents :: [String]
 guardParents =
-  [ "518308227de2735e96d19c1f01fa635831e3d748403a2e1d35e2eb0e74003a7c"
-  , "475cf89961b7d42c10a902ca09e0d52665a383d1102bc3027ca4d371065d0ee1" ]
+  [ "5eb80bfef5713e0a86d29db07e150b1b6e7846ff6b06689bddca5ff1744f64a0"
+  , "94c580007686724390fe03db75d5fd115518cfe0099b5920e2a8fca56621bbed" ]
 
 -- | The S2b images the render stage accepts: owned and full stock twin.
 renderParents :: [String]
 renderParents =
-  [ "701ceeabb8386301782743ba90bacb4122561347df85b1ef91e9ffc7166437ec"
-  , "66b0562f6f142413b1b358c8ed76e9bf089f6d2be42ba1968f2db4ee5f3727c0" ]
+  [ "0df6146b80779a891198fd5c4116a5ade0bdb079cf70d6747ec524212a008a58"
+  , "8cfc968b0e9240068e0ad3109cc7b9a5e5bb2a8538b779d2764d2e5e2e1690c8"
+  , "f5f56e854cd1c75e41e0d79243a79015a0f876f2be2b62be62d37c146b46e4e4"
+  , "691433b13fa6733a2da4c76f87ca7f71aa92ce90a26823d129c42377d9d4e2d0"
+  , "e99e3e262a2394e1d48ccdd9119d72fb9513cb9b1b2cff06cd1dbf14deab1251"
+  , "37d1760d73ad1bc04438edafa866fa1cba1876c8f4ea042bc8cf59ea274346ba" ]
 
 writeColdStage :: B.ByteString -> B.ByteString -> [(FilePath, Value)] -> IO ()
 writeColdStage sys boot reports = do
