@@ -14,7 +14,7 @@ use crate::stock::{address, read_byte, read_half, read_word, write_word, ATTACH_
 #[cfg(file_service_journal_startup_probe)]
 use xm1_trace_wire::journal::{
     self, site, CAPACITY, CLOCK_HZ, CLOCK_MODULUS, CLOCK_SOURCE, RECORDS_OFFSET, RETAINED_ROW_BYTES, RETAINED_ROWS,
-    REQUEST_ROW_BYTES, REQUEST_ROWS, RING_HEADER_BYTES, SAMPLE_END, STACK_FIELD_BYTES, STACK_OFFSET, SUMMARY_BYTES,
+    REQUEST_ROW_BYTES, REQUEST_ROWS, RING_HEADER_BYTES, STACK_FIELD_BYTES, STACK_OFFSET, SUMMARY_BYTES,
     SUMMARY_OFFSET, TRACE_BYTES, TRACE_OFFSET, WRAP_CAPACITY, WRAP_OFFSET,
 };
 #[cfg(file_service_journal_startup_probe)]
@@ -85,9 +85,6 @@ enum Phase {
     ReadingNext,
     Writing,
     Returned,
-    VerifyingFinal,
-    WritingFinal,
-    Final,
     VerifyingCapacity,
     WritingCapacity,
     Capacity,
@@ -514,10 +511,10 @@ pub(crate) fn closing(tag: Tag, status: u32) -> Option<Completion> {
     }
     let generation = if kind == 1 {
         if !cold_receipt::completed_first_close(tag) { return None; }
-        6
+        5
     } else {
         cold_receipt::completed_playback(tag)?;
-        7
+        6
     };
     Some(Completion { sample: sample(read_word(BUILD_WORD)), volume: volume()?, generation })
 }
@@ -574,8 +571,8 @@ pub(crate) fn playback_close(completion: Completion) {
     let receipt = &XM1_JOURNAL_WRITER_RECEIPT;
     let generation = completion.generation;
     let (previous, verifying, writing, done) = match generation {
-        6 => (Phase::Open, Phase::VerifyingFirstClose, Phase::WritingFirstClose, Phase::FirstClose),
-        7 => (Phase::FirstClose, Phase::VerifyingLastClose, Phase::WritingLastClose, Phase::Last),
+        5 => (Phase::Open, Phase::VerifyingFirstClose, Phase::WritingFirstClose, Phase::FirstClose),
+        6 => (Phase::FirstClose, Phase::VerifyingLastClose, Phase::WritingLastClose, Phase::Last),
         _ => return,
     };
     if receipt.phase.compare_exchange(previous as u32, verifying as u32, Release, Relaxed).is_err() { return; }
@@ -593,23 +590,20 @@ pub(crate) fn after_worker_return(lane: &Lane) {
     match lane.code() {
         ATTACH_REQUEST => {
             let ordinal = receipt.attach_returns.fetch_add(1, Relaxed);
+            if ordinal != 1 { return; }
             #[cfg(file_service_journal_startup_checkpoint)]
-            if ordinal == 1 { return; }
-            if ordinal == 0 {
-                if receipt.phase.compare_exchange(Phase::Idle as u32, Phase::ReadingSeed as u32, Release, Relaxed).is_err() {
-                    return;
-                }
-                if transact_first(receipt, lane) {
-                    let _ = receipt.phase.compare_exchange(Phase::Writing as u32, Phase::Returned as u32, Release, Relaxed);
-                } else {
-                    refuse(&receipt.phase, Phase::ReadingSeed, Phase::Writing);
-                }
-            } else if ordinal == 1 {
-                advance(receipt, lane, 3, Phase::Returned, Phase::VerifyingFinal, Phase::WritingFinal, Phase::Final);
+            return;
+            if receipt.phase.compare_exchange(Phase::Idle as u32, Phase::ReadingSeed as u32, Release, Relaxed).is_err() {
+                return;
+            }
+            if transact_first(receipt, lane) {
+                let _ = receipt.phase.compare_exchange(Phase::Writing as u32, Phase::Returned as u32, Release, Relaxed);
+            } else {
+                refuse(&receipt.phase, Phase::ReadingSeed, Phase::Writing);
             }
         }
-        CAPACITY_REQUEST => advance(receipt, lane, 4, Phase::Final, Phase::VerifyingCapacity, Phase::WritingCapacity, Phase::Capacity),
-        OPEN_REQUEST => advance(receipt, lane, 5, Phase::Capacity, Phase::VerifyingOpen, Phase::WritingOpen, Phase::Open),
+        CAPACITY_REQUEST => advance(receipt, lane, 3, Phase::Returned, Phase::VerifyingCapacity, Phase::WritingCapacity, Phase::Capacity),
+        OPEN_REQUEST => advance(receipt, lane, 4, Phase::Capacity, Phase::VerifyingOpen, Phase::WritingOpen, Phase::Open),
         _ => {}
     }
 }
@@ -653,20 +647,17 @@ struct Step {
 fn step(generation: u32) -> Step {
     let receipt = &XM1_JOURNAL_WRITER_RECEIPT;
     match generation {
-        3 => Step { verifying: Phase::VerifyingFinal, writing: Phase::WritingFinal, generation: 3, previous: 2,
+        3 => Step { verifying: Phase::VerifyingCapacity, writing: Phase::WritingCapacity, generation: 3, previous: 2,
             read: Slot::Next, write: Slot::First, site: site::JOURNAL_FINAL,
-            read_status: &receipt.read_final, write_status: &receipt.write_final, prior_status: &receipt.write_next },
-        4 => Step { verifying: Phase::VerifyingCapacity, writing: Phase::WritingCapacity, generation: 4, previous: 3,
+            read_status: &receipt.read_capacity, write_status: &receipt.write_capacity, prior_status: &receipt.write_next },
+        4 => Step { verifying: Phase::VerifyingOpen, writing: Phase::WritingOpen, generation: 4, previous: 3,
             read: Slot::First, write: Slot::Next, site: site::JOURNAL_PLAY,
-            read_status: &receipt.read_capacity, write_status: &receipt.write_capacity, prior_status: &receipt.write_final },
-        5 => Step { verifying: Phase::VerifyingOpen, writing: Phase::WritingOpen, generation: 5, previous: 4,
-            read: Slot::Next, write: Slot::First, site: site::JOURNAL_PLAY,
             read_status: &receipt.read_open, write_status: &receipt.write_open, prior_status: &receipt.write_capacity },
-        6 => Step { verifying: Phase::VerifyingFirstClose, writing: Phase::WritingFirstClose, generation: 6, previous: 5,
-            read: Slot::First, write: Slot::Next, site: site::JOURNAL_PLAY,
-            read_status: &receipt.read_first_close, write_status: &receipt.write_first_close, prior_status: &receipt.write_open },
-        7 => Step { verifying: Phase::VerifyingLastClose, writing: Phase::WritingLastClose, generation: 7, previous: 6,
+        5 => Step { verifying: Phase::VerifyingFirstClose, writing: Phase::WritingFirstClose, generation: 5, previous: 4,
             read: Slot::Next, write: Slot::First, site: site::JOURNAL_PLAY,
+            read_status: &receipt.read_first_close, write_status: &receipt.write_first_close, prior_status: &receipt.write_open },
+        6 => Step { verifying: Phase::VerifyingLastClose, writing: Phase::WritingLastClose, generation: 6, previous: 5,
+            read: Slot::First, write: Slot::Next, site: site::JOURNAL_PLAY,
             read_status: &receipt.read_last_close, write_status: &receipt.write_last_close, prior_status: &receipt.write_first_close },
         _ => Step { verifying: Phase::Refused, writing: Phase::Refused, generation, previous: 0,
             read: Slot::First, write: Slot::First, site: site::JOURNAL,
@@ -889,7 +880,7 @@ fn encode_ring(bytes: &mut [u8; BYTES]) {
     let dropped = written.saturating_sub(CAPACITY);
     let words = [RECORD_BYTES, CAPACITY, stored, dropped, ring.foreign.load(Relaxed),
         CLOCK_SOURCE, CLOCK_HZ, CLOCK_MODULUS];
-    let header = &mut bytes[SAMPLE_END as usize..RECORDS_OFFSET as usize];
+    let header = &mut bytes[(RECORDS_OFFSET - RING_HEADER_BYTES) as usize..RECORDS_OFFSET as usize];
     for (word, out) in words.into_iter().zip(header.chunks_exact_mut(4)) {
         out.copy_from_slice(&word.to_le_bytes());
     }
@@ -959,9 +950,10 @@ fn encode_summary(bytes: &mut [u8]) {
 #[cfg(file_service_journal_startup_probe)]
 fn is_generation(bytes: &[u8; BYTES], generation: u32, build: u32) -> bool {
     let word = |at: usize| u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
+    let ringHeader = (RECORDS_OFFSET - RING_HEADER_BYTES) as usize;
     &bytes[..16] == HEADER && word(16) == generation && word(20) == build
-        && word(SAMPLE_END as usize) == RECORD_BYTES && word(SAMPLE_END as usize + 4) == CAPACITY
-        && word(SAMPLE_END as usize + 8) <= CAPACITY
+        && word(ringHeader) == RECORD_BYTES && word(ringHeader + 4) == CAPACITY
+        && word(ringHeader + 8) <= CAPACITY
         && word(WRAP_OFFSET as usize) == RECORD_BYTES && word(WRAP_OFFSET as usize + 4) == WRAP_CAPACITY
         && word(WRAP_OFFSET as usize + 8) <= word(WRAP_OFFSET as usize + 12)
         && bytes[CRC_AT..] == crc32(&bytes[..CRC_AT]).to_le_bytes()

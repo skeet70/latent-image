@@ -95,7 +95,7 @@ decodeGeneration sites bytes = do
   let generation = wordAt bytes 16
       build = wordAt bytes 20
   unless (validCrc bytes) (Left "the generation's CRC differs")
-  unless (generation >= 2 && generation <= 7) (Left ("generation " ++ show generation ++ " is not a journal generation"))
+  unless (generation >= 2 && generation <= 6) (Left ("generation " ++ show generation ++ " is not a journal generation"))
   (ring, wrap) <- decodeRing sites bytes
   let readStatuses = [wordAt bytes 28, wordAt bytes 32]
       root = map (wordAt bytes) [40, 44 .. 100]
@@ -174,11 +174,10 @@ generationSlot generation = if even generation then 'B' else 'A'
 -- | The milestone a generation records.
 statusName :: Word32 -> String
 statusName 2 = "attach-checkpoint"
-statusName 3 = "reattach-checkpoint"
-statusName 4 = "capacity-checkpoint"
-statusName 5 = "play-open-checkpoint"
-statusName 6 = "play-close-checkpoint"
-statusName 7 = "play-complete"
+statusName 3 = "capacity-checkpoint"
+statusName 4 = "play-open-checkpoint"
+statusName 5 = "play-close-checkpoint"
+statusName 6 = "play-complete"
 statusName generation = "generation-" ++ show generation
 
 -- | The newest valid generation @n@ in its slot with @n-1@ valid in the other, or a torn newest

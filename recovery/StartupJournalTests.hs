@@ -91,21 +91,19 @@ main = do
       four = genSlot 4 7 30 []
       five = genSlot 5 7 40 []
       six = genSlot 6 7 50 []
-      seven = genSlot 7 7 60 []
       otherBuild = genSlot 2 8 10 []
       corrupt = flipAt 100 three
       unknownKind = genSlot 3 7 20 [(1, 0x0a01, 0xff, 0, 0)]
       unknownKindSecond = genSlot 3 7 20 [(1, 0x0a01, 1, 0, 0), (2, 0x0a01, 0xff, 0, 0)]
   expect "A seed and B empty is seed" (status seedSlot emptySlot == "seed")
   expect "A seed and B generation 2 is attach-checkpoint" (status seedSlot two == "attach-checkpoint")
-  expect "A generation 3 and B generation 2 is reattach-checkpoint" (status three two == "reattach-checkpoint")
-  expect "A generation 3 and B generation 4 is capacity-checkpoint" (status three four == "capacity-checkpoint")
-  expect "A generation 5 and B generation 4 is play-open-checkpoint" (status five four == "play-open-checkpoint")
-  expect "A generation 5 and B generation 6 is play-close-checkpoint" (status five six == "play-close-checkpoint")
-  expect "A generation 7 and B generation 6 is play-complete" (status seven six == "play-complete")
+  expect "A generation 3 and B generation 2 is capacity-checkpoint" (status three two == "capacity-checkpoint")
+  expect "A generation 3 and B generation 4 is play-open-checkpoint" (status three four == "play-open-checkpoint")
+  expect "A generation 5 and B generation 4 is play-close-checkpoint" (status five four == "play-close-checkpoint")
+  expect "A generation 5 and B generation 6 is play-complete" (status five six == "play-complete")
   expect "a newer generation in the older slot is inconsistent" (status four three == "inconsistent")
   expect "the newest generation is reported" (reached three four == 4)
-  expect "equal ticks are ordered" (status (genSlot 3 7 10 []) two == "reattach-checkpoint")
+  expect "equal ticks are ordered" (status (genSlot 3 7 10 []) two == "capacity-checkpoint")
   expect "A invalid and B generation 2 is a torn generation 3" (status corrupt two == "torn" && reached corrupt two == 2)
   expect "A invalid and B generation 4 is a torn generation 5" (status corrupt four == "torn" && reached corrupt four == 4)
   expect "A generation 3 and B invalid is a torn generation 4" (status three corrupt == "torn" && reached three corrupt == 3)
