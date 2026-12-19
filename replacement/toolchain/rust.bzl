@@ -23,6 +23,8 @@ _TARGET_FLAGS_HEAD = [
     "codegen-units=1",
 ]
 
+# The trace crate's own dependency, which every C1 twin links through `C1_TRACE`.
+_TRACE_WIRE = "//replacement/trace/wire:arm"
 _FIXED_BODY_CODEGEN = "//replacement/toolchain:fixed_body_codegen"
 _FIXED_BODY_WITHOUT_JUMP_TABLES = "//replacement/toolchain:fixed_body_without_jump_tables"
 _DEBUG_FIXED_BODY_WITHOUT_JUMP_TABLES = "//replacement/toolchain:debug_fixed_body_without_jump_tables"
@@ -119,10 +121,10 @@ def xm1_rust_rlib_genrule(name, srcs, outs, cmd, tools, debuginfo = False, testo
             if c1_label(label, package, flavour) != label:
                 twin = twin.replace("$(location %s)" % label, "$(location %s)" % c1_label(label, package, flavour))
         cfgs = "".join([" --cfg %s" % cfg for cfg in [C1_CFG] + C1_FLAVOURS[flavour].cfgs])
-        twin = twin[:-len(" -o $@")] + "%s --extern xm1_trace=$(location %s) -L dependency=$$(dirname $(location %s)) -o $@" % (cfgs, C1_TRACE, C1_TRACE)
+        twin = twin[:-len(" -o $@")] + "%s --extern xm1_trace=$(location %s) -L dependency=$$(dirname $(location %s)) -L dependency=$$(dirname $(location %s)) -o $@" % (cfgs, C1_TRACE, C1_TRACE, _TRACE_WIRE)
         native.genrule(
             name = name + flavour,
-            srcs = [c1_label(label, package, flavour) for label in srcs] + [C1_TRACE],
+            srcs = [c1_label(label, package, flavour) for label in srcs if label != _TRACE_WIRE] + [C1_TRACE, _TRACE_WIRE],
             outs = [c1_out(out, flavour) for out in outs],
             cmd = xm1_rust_debuginfo_cmd(twin) if debuginfo else twin,
             tools = tools,
@@ -463,7 +465,8 @@ def xm1_rust_rlib(
             testonly = testonly,
             tags = tags + ["manual"],
             visibility = visibility,
-            rlib_search_deps = [c1_label(label, package, flavour) for label in rlib_search_deps],
+            rlib_search_deps = [c1_label(label, package, flavour) for label in rlib_search_deps if label != _TRACE_WIRE] +
+                               ([] if _TRACE_WIRE in [c1_label(label, package, flavour) for label in (rlib_deps | c1_rlib_deps).values()] else [_TRACE_WIRE]),
             dependency_archives = dependency_archives,
             debuginfo_override = debuginfo_override,
         )

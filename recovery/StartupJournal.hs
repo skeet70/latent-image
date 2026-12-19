@@ -30,7 +30,7 @@ generationTag = "XM1JNL01BOOTJ003"
 
 -- | The startup-state block (`xm1_trace_wire::journal::state`), right after Task 28's stack field.
 stateBytes :: Int
-stateBytes = 0x2d0
+stateBytes = 0x300
 
 wordAt :: B.ByteString -> Int -> Word32
 wordAt bytes at = sum [fromIntegral (B.index bytes (at + i)) * 256 ^ i | i <- [0 .. 3 :: Int]]
@@ -267,16 +267,24 @@ stateJson block = object
   [ "tick" .= at 0x004
   , "gate" .= object
       [ "channel_states" .= [half (0x008 + 2 * m) | m <- [0 .. 5]]
-      , "completion_mask" .= hex (at 0x014), "channel_three_result" .= hex (at 0x018), "startup_mode" .= hex (at 0x01c) ]
-  , "tasks" .= [taskJson (0x020 + 24 * row) | row <- [0 .. 5]]
-  , "heap" .= object ["arena_base" .= hex (at 0x0b0), "arena_end" .= hex (at 0x0b4), "highest_written" .= hex (at 0x0b8)]
-  , "panel_actor" .= object (zip ["+0x14", "+0x18", "+0x1c", "+0x28", "+0x48", "+0x1cc", "+0x1d0"] [toJSON (hex (at (0x0bc + 4 * i))) | i <- [0 .. 6]])
-  , "panel_state_0x96bd74" .= range 0x0d8 11
-  , "scanout_runtime" .= [object (zip ["+0x00", "+0x04", "+0x08", "+0x0c", "+0x14", "+0x54"] [toJSON (hex (at (0x104 + 24 * e + 4 * i))) | i <- [0 .. 5]]) | e <- [0, 1]]
-  , "timing" .= object (zip ["0x942a04", "0x942a08", "0x942a10", "0x942a14", "0x942a4c"] [toJSON (hex (at (0x134 + 4 * i))) | i <- [0 .. 4]])
-  , "irq_cells_0x917ed0" .= range 0x148 5
-  , "options_0x916610" .= hex (at 0x15c)
-  , "scanout_registers" .= object (zip ["0xfff6b000", "0xfff6b034", "0xfff6b040", "0xfff6e000", "0xfff6e034", "0xfff6e040"] [toJSON (hex (at (0x160 + 4 * i))) | i <- [0 .. 5]])
+      , "completion_mask" .= hex (at 0x014), "channel_three_result" .= hex (at 0x018), "startup_mode" .= hex (at 0x01c)
+      , "last_message_type_0x957084" .= hex (at 0x020), "stage_word_0x95709c" .= hex (at 0x024) ]
+  , "tasks" .= [taskJson (0x028 + 24 * row) | row <- [0 .. 6]]
+  , "heap" .= object ["arena_base" .= hex (at 0x0d0), "arena_end" .= hex (at 0x0d4), "highest_written" .= hex (at 0x0d8)]
+  , "panel_actor" .= object (zip ["+0x14", "+0x18", "+0x1c", "+0x28", "+0x48", "+0x1cc", "+0x1d0"] [toJSON (hex (at (0x0dc + 4 * i))) | i <- [0 .. 6]])
+  , "panel_state_0x96bd74" .= range 0x0f8 11
+  , "scanout_runtime" .= [object (zip ["+0x00", "+0x04", "+0x08", "+0x0c", "+0x14", "+0x54"] [toJSON (hex (at (0x124 + 24 * e + 4 * i))) | i <- [0 .. 5]]) | e <- [0, 1]]
+  , "timing" .= object (zip ["0x942a04", "0x942a08", "0x942a10", "0x942a14", "0x942a4c"] [toJSON (hex (at (0x154 + 4 * i))) | i <- [0 .. 4]])
+  , "irq_cells_0x917ed0" .= range 0x168 5
+  , "options_0x916610" .= hex (at 0x17c)
+  , "scanout_control_0xfff6e000" .= hex (at 0x180)
+  , "fifo_guard_slow_path" .= object ["core0" .= at 0x184, "core1" .= at 0x188]
+  , "engine_selection" .= object ["0x955b08" .= hex (at 0x2e8), "0x955b20" .= hex (at 0x2ec)]
+  , "stacks" .= object
+      [ "core" .= at 0x2f0
+      , "irq_lowest_touched_since_paint" .= hex (at 0x2f4)
+      , "painted_tick" .= at 0x2f8
+      , "fiq_sys_0x70000c00_lowest_nonzero" .= hex (at 0x2fc) ]
   , "progress" .= progressJson ]
   where
     at :: Int -> Word32
@@ -284,16 +292,17 @@ stateJson block = object
     half offset = let word = at (offset - offset `mod` 4) in if offset `mod` 4 == 0 then word `mod` 0x10000 else word `div` 0x10000
     range offset count = [hex (at (offset + 4 * i)) | i <- [0 .. count - 1]]
     taskJson offset = object
-      [ "id" .= at offset, "present" .= (at (offset + 4) /= 0), "domain" .= (at (offset + 4) `div` 0x10000)
+      [ "id" .= at offset, "present" .= (at (offset + 4) /= 0), "stack_scanned" .= (at (offset + 4) < 0x80000000)
+      , "domain" .= ((at (offset + 4) `div` 0x10000) `mod` 0x8000)
       , "slot" .= (at (offset + 4) `mod` 0x10000), "state" .= (at (offset + 8) `mod` 0x100)
       , "priority" .= ((at (offset + 8) `div` 0x100) `mod` 0x100), "flags" .= ((at (offset + 8) `div` 0x10000) `mod` 0x100)
       , "stack_base" .= hex (at (offset + 12)), "stack_bytes" .= at (offset + 16), "untouched_bytes" .= at (offset + 20)
       , "high_water_bytes" .= (at (offset + 16) - min (at (offset + 16)) (at (offset + 20))) ]
     progressAt offset
-      | offset < 0x0e0 = at (0x178 + offset)
-      | offset >= 0x100 && offset < 0x138 = at (0x178 + 0x0e0 + offset - 0x100)
-      | offset >= 0x180 && offset < 0x1a0 = at (0x178 + 0x118 + offset - 0x180)
-      | offset >= 0x1c0 && offset < 0x1e0 = at (0x178 + 0x138 + offset - 0x1c0)
+      | offset < 0x0e0 = at (0x18c + offset)
+      | offset >= 0x100 && offset < 0x13c = at (0x18c + 0x0e0 + offset - 0x100)
+      | offset >= 0x180 && offset < 0x1a0 = at (0x18c + 0x11c + offset - 0x180)
+      | offset >= 0x1c0 && offset < 0x1e0 = at (0x18c + 0x13c + offset - 0x1c0)
       | otherwise = 0
     entryNames = ["isr_one", "isr_zero", "scheduler_register", "capture", "item_configuration", "range_packet", "range_enabled"
       , "group_options", "commit", "commit_zero", "commit_one", "blank", "frame_step", "fifo_guard"] :: [String]
@@ -306,6 +315,7 @@ stateJson block = object
       , "isr_registrations" .= progressAt 0x120, "isr_registration_result" .= hex (progressAt 0x124)
       , "isr_timing_status_first" .= hex (progressAt 0x128), "isr_timing_status_last" .= hex (progressAt 0x12c)
       , "buffers_published" .= progressAt 0x130, "buffers_published_first_tick" .= progressAt 0x134
+      , "pending_skips" .= progressAt 0x138
       , "frame_words" .= [hex (progressAt (0x180 + 4 * i)) | i <- [0 .. 7]]
       , "guard_words" .= [hex (progressAt (0x1c0 + 4 * i)) | i <- [0 .. 7]] ]
     fromString' = K.fromString

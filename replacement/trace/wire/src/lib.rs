@@ -110,42 +110,60 @@ pub mod journal {
         pub const MAGIC: u32 = u32::from_le_bytes(*b"STB1");
         pub const TICK: u32 = 0x004;
         /// Task 59's channel halfwords 0x972e88..0x972e93, its completion mask 0x9570ac, the
-        /// channel-three result 0x9570d8 and the startup-mode word 0x9570dc.
+        /// channel-three result 0x9570d8, the startup-mode word 0x9570dc, its last message type
+        /// 0x957084 and its stage word 0x95709c.
         pub const GATE: u32 = 0x008;
-        pub const GATE_ADDRESSES: [u32; 6] = [0x972e88, 0x972e8c, 0x972e90, 0x9570ac, 0x9570d8, 0x9570dc];
-        /// One row per id: id, domain << 16 | slot (0 when no slot holds the id), state | priority << 8 |
-        /// flags << 16, stack base, stack bytes, bytes from the base still holding the id fill.
-        pub const TASKS: u32 = 0x020;
-        pub const TASK_IDS: [u32; 6] = [1, 2, 7, 28, 34, 73];
+        pub const GATE_ADDRESSES: [u32; 8] = [0x972e88, 0x972e8c, 0x972e90, 0x9570ac, 0x9570d8, 0x9570dc, 0x957084, 0x95709c];
+        /// One row per id: id, domain << 16 | slot (0 when no slot holds the id; bit 31 when the
+        /// definition's stack leaves DRAM and was not scanned), state | priority << 8 | flags << 16,
+        /// stack base, stack bytes, bytes from the base still holding the id fill.
+        pub const TASKS: u32 = 0x028;
+        pub const TASK_IDS: [u32; 7] = [1, 2, 7, 28, 34, 59, 73];
         pub const TASK_ROW_BYTES: u32 = 24;
+        /// A definition's stack must lie below this physical address to be scanned.
+        pub const DRAM_END: u32 = 0x0200_0000;
         /// Arena base, arena end, highest nonzero word below the pool's end sentinel (0 for none).
-        pub const HEAP: u32 = 0x0b0;
+        pub const HEAP: u32 = 0x0d0;
         pub const HEAP_ARENA: (u32, u32) = (0xa71a00, 0xaca400);
         /// Words of Task 34's actor block 0x96bd58 at these offsets.
-        pub const PANEL_ACTOR: u32 = 0x0bc;
+        pub const PANEL_ACTOR: u32 = 0x0dc;
         pub const PANEL_ACTOR_BASE: u32 = 0x96bd58;
         pub const PANEL_ACTOR_OFFSETS: [u32; 7] = [0x14, 0x18, 0x1c, 0x28, 0x48, 0x1cc, 0x1d0];
         /// Panel state words 0x96bd74..=0x96bd9c.
-        pub const PANEL_STATE: u32 = 0x0d8;
+        pub const PANEL_STATE: u32 = 0x0f8;
         pub const PANEL_STATE_RANGE: (u32, u32) = (0x96bd74, 0x96bda0);
         /// Each engine's scanout runtime 0x9553cc + 0x58 * engine at these offsets.
-        pub const SCANOUT_RUNTIME: u32 = 0x104;
+        pub const SCANOUT_RUNTIME: u32 = 0x124;
         pub const SCANOUT_RUNTIME_OFFSETS: [u32; 6] = [0, 4, 8, 0x0c, 0x14, 0x54];
         /// Timing state 0x9429f4 at +0x10, +0x14, +0x1c, +0x20, then the selector 0x942a4c.
-        pub const TIMING: u32 = 0x134;
+        pub const TIMING: u32 = 0x154;
         pub const TIMING_ADDRESSES: [u32; 5] = [0x942a04, 0x942a08, 0x942a10, 0x942a14, 0x942a4c];
         /// Scheduler cells 0x917ed0..=0x917ee0.
-        pub const IRQ_CELLS: u32 = 0x148;
+        pub const IRQ_CELLS: u32 = 0x168;
         pub const IRQ_CELLS_RANGE: (u32, u32) = (0x917ed0, 0x917ee4);
-        pub const OPTIONS: u32 = 0x15c;
+        pub const OPTIONS: u32 = 0x17c;
         pub const OPTIONS_ADDRESS: u32 = 0x916610;
-        /// Scanout registers stock `display_save_context` 0x6c926c reads in task context.
-        pub const SCANOUT_REGISTERS: u32 = 0x160;
-        pub const SCANOUT_REGISTER_ADDRESSES: [u32; 6] = [0xfff6b000, 0xfff6b034, 0xfff6b040, 0xfff6e000, 0xfff6e034, 0xfff6e040];
-        /// Copies of `display_progress` [0, 0xe0), [0x100, 0x138), [0x180, 0x1a0), [0x1c0, 0x1e0).
-        pub const PROGRESS: u32 = 0x178;
-        pub const PROGRESS_RANGES: [(u32, u32); 4] = [(0x000, 0x0e0), (0x100, 0x138), (0x180, 0x1a0), (0x1c0, 0x1e0)];
-        pub const BYTES: u32 = 0x2d0;
+        /// Engine one's scanout control, which stock `display_reset_register_bank` 0x6c9160 reads on
+        /// Task 73 during the first capture.
+        pub const SCANOUT_CONTROL: u32 = 0x180;
+        pub const SCANOUT_CONTROL_ADDRESS: u32 = 0xfff6e000;
+        /// The FIFO guard's slow-path count per core: owned `XM1_TRACE` counter 384 + 51 at 0xad9000.
+        pub const GUARD_COUNTS: u32 = 0x184;
+        pub const GUARD_COUNT_ADDRESSES: [u32; 2] = [0xadc00c, 0xadf00c];
+        /// Copies of `display_progress` [0, 0xe0), [0x100, 0x13c), [0x180, 0x1a0), [0x1c0, 0x1e0).
+        pub const PROGRESS: u32 = 0x18c;
+        pub const PROGRESS_RANGES: [(u32, u32); 4] = [(0x000, 0x0e0), (0x100, 0x13c), (0x180, 0x1a0), (0x1c0, 0x1e0)];
+        pub const ENGINE_SELECTION: u32 = 0x2e8;
+        pub const ENGINE_SELECTION_ADDRESSES: [u32; 2] = [0x955b08, 0x955b20];
+        /// Stack readings, taken with interrupts masked: the encoding core; the lowest word of
+        /// `IRQ_PAINTED` not holding `PAINT` since that core's first generation painted it
+        /// (`IRQ_PAINTED.1` when none); the tick of that paint (0 before it); the lowest nonzero word
+        /// of `FIQ_SYS_SCANNED` (0 for none).
+        pub const STACKS: u32 = 0x2f0;
+        pub const PAINT: u32 = u32::from_le_bytes(*b"IRQP");
+        pub const IRQ_PAINTED: (u32, u32) = (0x7000_1000, 0x7000_1ffc);
+        pub const FIQ_SYS_SCANNED: (u32, u32) = (0x7000_0c00, 0x7000_1000);
+        pub const BYTES: u32 = 0x300;
     }
     /// Tick cell `0x400c0800` times reload 30000 plus the up-counting kernel timer `0xfff91000`.
     pub const CLOCK_SOURCE: u32 = u32::from_le_bytes(*b"TICK");
@@ -168,11 +186,21 @@ pub mod journal {
     }
 }
 
+/// Per-engine storage of the S2 display commit path's pending state (`[PENDING_SLOT; 2]`), above the
+/// FIFO guard's stacks. `PENDING_BUSY` holds one word per engine, nonzero while that engine's slot is in use.
+pub mod display_storage {
+    pub const BASE: u32 = 0xaf1000;
+    pub const PENDING: u32 = BASE;
+    pub const PENDING_SLOT: u32 = 0x240;
+    pub const PENDING_BUSY: u32 = PENDING + 2 * PENDING_SLOT;
+    pub const END: u32 = PENDING_BUSY + 8;
+}
+
 /// The S2 display units' progress words, written through the uncached alias by the owned display
 /// code and read by Task 28. Each entry row is entered, returned, first entry tick, last entry tick
 /// (tick cell `0x400c0800`).
 pub mod display_progress {
-    pub const BASE: u32 = 0xaecc00;
+    pub const BASE: u32 = 0xaece00;
     pub const BYTES: u32 = 0x200;
     pub const ALIAS: u32 = 0x4000_0000;
     pub const ENTRY_ROW_BYTES: u32 = 16;
@@ -194,7 +222,7 @@ pub mod display_progress {
     pub const FIFO_GUARD: u32 = 13;
     /// Bring-up words from here on.
     pub const BRING_UP: u32 = 0x100;
-    /// 0 never entered, 1 waiting, 2 control bit 16 set, 3 deadline expired and parked.
+    /// 0 never entered, 1 waiting, 2 control bit 16 set, 3 deadline expired and the stock path continued.
     pub const CAPTURE_SPIN_STATE: u32 = BRING_UP;
     pub const CAPTURE_SPIN_START_TICK: u32 = BRING_UP + 0x04;
     pub const CAPTURE_SPIN_END_TICK: u32 = BRING_UP + 0x08;
@@ -215,6 +243,8 @@ pub mod display_progress {
     /// Commits that applied a pending image, and the tick of the first.
     pub const BUFFERS_PUBLISHED: u32 = BRING_UP + 0x30;
     pub const BUFFERS_PUBLISHED_FIRST_TICK: u32 = BRING_UP + 0x34;
+    /// Commits whose pending apply was skipped because a commit it preempted held the engine's slot.
+    pub const PENDING_SKIPS: u32 = BRING_UP + 0x38;
     /// Frame step words (S2c).
     pub const FRAME: u32 = 0x180;
     /// FIFO guard words (S2b).

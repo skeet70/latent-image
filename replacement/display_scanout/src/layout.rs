@@ -17,6 +17,7 @@ pub struct StockShadow(pub Engine);
 #[derive(Clone,Copy)]
 enum Width {Byte,Half,Word}
 impl StockShadow {
+    #[inline(always)]
     fn location(&self,field:shadow::Field)->(usize,Width) {
         use shadow::{Field::*,MaskStorage,ColorComponent,Group};
         let saved=saved_base(self.0);let input=input_base(self.0);
@@ -45,7 +46,9 @@ impl StockShadow {
     }
 }
 impl shadow::Storage for StockShadow {
+    #[inline(always)]
     fn read(&self,field:shadow::Field)->shadow::FieldBits {let(address,width)=self.location(field);shadow::FieldBits(unsafe{match width{Width::Byte=>u32::from(byte(address)),Width::Half=>u32::from(half(address)),Width::Word=>word(address)}})}
+    #[inline(always)]
     fn write(&mut self,field:shadow::Field,value:shadow::FieldBits){let(address,width)=self.location(field);unsafe{match width{Width::Byte=>put_byte(address,value.0 as u8),Width::Half=>put_half(address,value.0 as u16),Width::Word=>put_word(address,value.0)}}}
 }
 

@@ -2911,8 +2911,8 @@ main = do
     ++ [ "startup_journal" .= object
         (["planned" .= journalWrites plan, "slot_a_sha256" .= journalSlotASha plan, "slot_b_sha256" .= journalSlotBSha plan] ++
          case journalEvidence of
-           Just evidence -> ["passed" .= evidencePassed evidence, "observed" .= evidenceObserved evidence,
-             "complete" .= evidenceComplete evidence, "reason" .= evidenceReason evidence]
+           Just evidence -> ["bridge_passed" .= evidencePassed evidence, "bridge_observed" .= evidenceObserved evidence,
+             "bridge_complete" .= evidenceComplete evidence, "bridge_reason" .= evidenceReason evidence]
            Nothing -> []) | plan <- maybe [] pure (gateSpec >>= gateStartupJournal) ]
     ++ [ "owned_file_service" .= object
         (["entry_count" .= length (FS.coldEntries service), "play_hits" .= fileHits, "startup_hits" .= startupHits,

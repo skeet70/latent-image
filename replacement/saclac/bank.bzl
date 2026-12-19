@@ -66,6 +66,7 @@ BANK_ARM_SEARCH_DEPS = [
     "//replacement/vendor_protocol:arm/libxm1_wireless_crypto.rlib",
     "//replacement/lens_transport:libxm1_lens_transport",
     "//replacement/rtos_own_first:libxm1_rtos_own_first",
+    "//replacement/trace/wire:arm",
 ]
 
 def _variant(cfgs = [], deps = {}, search = {}, entry = _DISPATCH, testonly = False, layout = "", wrapped = [], roots = []):

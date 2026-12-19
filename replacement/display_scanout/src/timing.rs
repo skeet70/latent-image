@@ -183,7 +183,7 @@ pub fn reset(engine: Engine, hardware: &mut impl Hardware) -> ResetOutcome {
     loop {
         let control = hardware.read(register);
         hardware.observe_wait(WaitEvent::Read(control));
-        if control & 0x10000 != 0 { break; }
+        if control & 0x10000 != 0 && !cfg!(feature = "defect_hold_capture") { break; }
         if let (Some(before), Some(now)) = (last, hardware.timer_count()) {
             elapsed = elapsed.saturating_add(if now >= before { now - before } else { now + TIMER_RELOAD - before });
             last = Some(now);

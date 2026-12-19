@@ -114,3 +114,9 @@ pub(crate) fn buffer_published() {
         if live::add(BUFFERS_PUBLISHED) == 1 { live::put(BUFFERS_PUBLISHED_FIRST_TICK, now); }
     }
 }
+
+#[cfg_attr(not(xm1_display_storage), allow(dead_code))]
+pub(crate) fn pending_skipped() {
+    #[cfg(xm1_display_progress)]
+    { live::add(live::layout::PENDING_SKIPS); }
+}

@@ -46,7 +46,7 @@ impl Hardware for Device {
     fn enter_critical(&mut self)->u32{unsafe{scanout_enter_critical()}}
     fn leave_critical(&mut self,token:u32){unsafe{scanout_leave_critical(token);}}
     fn yield_zero(&mut self){unsafe{scanout_yield(0);}}
-    fn timer_count(&mut self)->Option<u32>{if self.waiting.is_some(){Some(unsafe{read_volatile(0xfff91000 as *const u32)})}else{None}}
+    fn timer_count(&mut self)->Option<u32>{Some(unsafe{read_volatile(0xfff91000 as *const u32)})}
     fn observe_wait(&mut self,event:crate::WaitEvent){if let Some(engine)=self.waiting{progress::wait(engine,event);}}
 }
 /// The fixed-bank image publishes a branch to each export at its stock entry; its registrations name those entries.
@@ -109,6 +109,7 @@ impl commit::Registration for Registration {
         let output=(stock::runtime_base(engine)+0x14) as *mut u32;
         let result=match engine{
             Engine::Zero=>{let request=scheduler::RegistrationRequest{callback:scheduler::CallbackId::new(registered(xm1_scanout_commit_zero as *const (),0x6cb0c4)),retention:scheduler::Retention::PersistentActive,order:scheduler::Order(1),phase:scheduler::Phase::Zero};let mut handle=scheduler::Handle(0);let mut observer=RegistrationOutput{packet:core::ptr::null_mut(),output};scheduler::Scheduler::new(StockScheduler).register_source_observed(request,&mut handle,selected_handler,&mut Device::plain(),&mut observer).map_or_else(|error|error.stock_code(),|()|0)}
+            Engine::One if cfg!(feature="defect_withhold_line56")=>0,
             Engine::One=>scanout_irq_configure(14,registered(xm1_scanout_commit_one as *const (),0x6cb0d8),output),
         };
         progress::commit_registered(result);
@@ -120,7 +121,9 @@ impl timing::CalibrationRead for CalibrationInput {
     fn read_byte(&mut self,offset:CalibrationOffset)->CalibrationByte{unsafe{let pointer=read_volatile(0x96ca50 as *const *mut u8);let cache=InitializedCalibrationBase::from_initialized_base(core::ptr::NonNull::new_unchecked(pointer));cache.read_byte(offset)}}
 }
 fn selected_handler()->scheduler::Handler{scheduler::Handler::from_selector(unsafe{stock::word(0x942a4c)})}
+#[inline(always)]
 fn engine(value:u32)->Result<Engine,Error>{Engine::parse(value).ok_or(Error::InvalidArgument)}
+#[inline(always)]
 fn group(value:u32)->Result<shadow::Group,Error>{shadow::Group::parse(value).ok_or(Error::InvalidArgument)}
 fn status(value:Result<(),Error>)->i32{value.map_or_else(Error::stock,|()|0)}
 fn request(callback:u32,retention:u32,order:u32,phase:u32)->scheduler::RegistrationRequest{scheduler::RegistrationRequest{callback:scheduler::CallbackId::new(callback),retention:scheduler::Retention::from_stock(retention),order:scheduler::Order(order),phase:scheduler::Phase::from_stock(phase)}}
@@ -159,10 +162,43 @@ unsafe fn commit_engine(e:u32)->i32 {
     drain_completions(engine)
 }
 
+/// The commit path's pending state in `xm1_trace_wire::display_storage`, zeroed on each use.
+#[cfg(xm1_display_storage)]
+mod storage {
+    use core::sync::atomic::{AtomicU32, Ordering};
+    use xm1_trace_wire::display_storage as layout;
+    use crate::{Engine, layout::PendingCommit};
+    const _: () = assert!(core::mem::size_of::<PendingCommit>() <= layout::PENDING_SLOT as usize);
+    const _: () = assert!(core::mem::align_of::<PendingCommit>() <= 8);
+    unsafe fn zeroed<T>(address: u32) -> &'static mut T {
+        let slot = address as usize as *mut T;
+        core::ptr::write_bytes(slot, 0, 1);
+        &mut *slot
+    }
+    /// Runs `f` on `engine`'s pending slot, or returns `None` when a commit it preempted holds it.
+    /// The busy word's exchange is ldrex/strex, as stock loader A's lock helper 0x427d4.
+    pub(super) unsafe fn with_pending<R>(engine: Engine, f: impl FnOnce(&mut PendingCommit) -> R) -> Option<R> {
+        let busy = &*((layout::PENDING_BUSY + 4 * engine.index() as u32) as usize as *const AtomicU32);
+        if busy.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).is_err() { return None; }
+        let result = f(zeroed(layout::PENDING + layout::PENDING_SLOT * engine.index() as u32));
+        busy.store(0, Ordering::Release);
+        Some(result)
+    }
+}
+
+/// With `xm1_display_storage`, a commit that preempts another on the same engine leaves the
+/// pending flag set for the next commit and counts the skip (`display_progress::PENDING_SKIPS`).
 #[inline(never)]
 unsafe fn apply_pending(engine: Engine, flag: usize) {
-    let mut state = stock::PendingCommit::default();
-    let sampled = stock::sample_pending(engine, &mut state);
+    #[cfg(xm1_display_storage)]
+    if storage::with_pending(engine, |state| apply_pending_in(engine, flag, state)).is_none() { progress::pending_skipped(); }
+    #[cfg(not(xm1_display_storage))]
+    apply_pending_in(engine, flag, &mut stock::PendingCommit::default());
+}
+
+#[inline(always)]
+unsafe fn apply_pending_in(engine: Engine, flag: usize, state: &mut stock::PendingCommit) {
+    let sampled = stock::sample_pending(engine, state);
     let options = commit::CommitOptions {
         alternate_masks: stock::byte(0x916610) != 0,
         reverse_vertical: stock::byte(0x916611) != 0,
@@ -171,7 +207,7 @@ unsafe fn apply_pending(engine: Engine, flag: usize) {
     if sampled == commit::CommitPending(1) {
         progress::buffer_published();
         state.prepare_defaults(options.alternate_masks);
-        publish::prepared_inputs(engine, &state);
+        publish::prepared_inputs(engine, state);
         state.prepare_saved_geometry(options.reverse_vertical);
         publish::prepared_saved(engine, &state.saved);
         commit::write_saved(engine, &mut state.saved, &mut Device::plain());
@@ -185,10 +221,12 @@ pub unsafe extern "C" fn xm1_scanout_commit_one()->i32{let _progress=progress::S
 #[cfg_attr(not(feature = "library"), no_mangle)]
 pub unsafe extern "C" fn xm1_scanout_capture(e:u32,packet:*const u32)->i32{
     let _progress=progress::Scope::enter(progress::Entry::Capture);
-    let engine=match engine(e){Ok(engine)=>engine,Err(error)=>return error.stock()};let configuration=commit::CaptureConfiguration{mode:commit::CaptureMode(read_volatile(packet)),selector:commit::ConfigurationSelector(read_volatile(packet.add(1))),auxiliary:commit::ConfigurationAuxiliary(read_volatile(packet.add(2)))};let mut state=EngineState::zero();state.runtime=stock::load_runtime(engine);let first=state.runtime.capture_count==0;
+    let engine=match engine(e){Ok(engine)=>engine,Err(error)=>return error.stock()};let configuration=commit::CaptureConfiguration{mode:commit::CaptureMode(read_volatile(packet)),selector:commit::ConfigurationSelector(read_volatile(packet.add(1))),auxiliary:commit::ConfigurationAuxiliary(read_volatile(packet.add(2)))};
+    let state=&mut EngineState::zero();
+    state.runtime=stock::load_runtime(engine);let first=state.runtime.capture_count==0;
     let same=!first&&state.runtime.mode==configuration.mode&&state.runtime.selector==configuration.selector&&state.runtime.auxiliary==configuration.auxiliary;
     if first{publish::reset_runtime(engine,configuration);}
-    let result=commit::capture(engine,&mut state,configuration,&mut Device{immediate:None,force_clear:None,waiting:Some(engine)},&mut Registration);
+    let result=commit::capture(engine,state,configuration,&mut Device{immediate:None,force_clear:None,waiting:Some(engine)},&mut Registration);
     if !same{if !first{publish::runtime_configuration(engine,&state.runtime);}stock::put_byte(stock::runtime_base(engine)+0x54,state.runtime.capture_count);}result
 }
 #[cfg_attr(not(feature = "library"), no_mangle)]
