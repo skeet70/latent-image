@@ -24,8 +24,8 @@ use std::process::ExitCode;
 
 const USAGE: &str = "scanout-pair stock CONTRACT DAT ANALYSIS RUN ROM OUTPUT\n\
     scanout-pair owned CONTRACT DAT ANALYSIS RUN ROM STOCK_DIR OUTPUT\n\
-    scanout-pair stock-sd (play|menu) CONTRACT ANALYSIS RUN ROM DAT COMMITTED_NAND CARD FFBOOT_BYTES OUTPUT\n\
-    scanout-pair owned-sd (play|menu) CONTRACT ANALYSIS RUN ROM DAT COMMITTED_NAND CARD FFBOOT_BYTES STOCK_DIR OUTPUT\n\
+    scanout-pair stock-sd (play|menu|play-engine-zero|menu-engine-zero) CONTRACT ANALYSIS RUN ROM DAT COMMITTED_NAND CARD FFBOOT_BYTES OUTPUT\n\
+    scanout-pair owned-sd (play|menu|play-engine-zero|menu-engine-zero) CONTRACT ANALYSIS RUN ROM DAT COMMITTED_NAND CARD FFBOOT_BYTES STOCK_DIR OUTPUT\n\
     scanout-pair check STOCK_DIR OWNED_DIR REPORT_JSON\n\
     scanout-pair qualify STOCK_DIR OWNED_DIR REGISTER_ORDER_DIR SKIPPED_DRAIN_DIR REPORT_JSON";
 const ALIAS: u32 = 0x4000_0000;
@@ -42,6 +42,11 @@ const RECEIPT_SCHEMA: u32 = 3;
 /// The native gate's detached scanout deadline after the mode-1 vector.
 const DETACHED_TICKS: u64 = 2_600 * TICKS_PER_MS;
 const GPIO_HOLD_TICKS: u64 = 100 * TICKS_PER_MS;
+/// The display selection copy `0x6ce930(state 0x955af8, request)`: a nonzero request word 2 becomes the selection
+/// word `0x955b08` (0 becomes 1), and the selected engine is 1 only when `0x955b20` is 0 and `0x955b08` is 1.
+const SELECTION_COPY: u32 = 0x6ce930;
+/// The request word 2 an engine-zero route writes: nonzero and not 1.
+const ENGINE_ZERO_SELECTION: u32 = 2;
 
 fn require(condition: bool, reason: &str) -> Result<(), String> { if condition { Ok(()) } else { Err(reason.into()) } }
 
@@ -50,10 +55,17 @@ fn require(condition: bool, reason: &str) -> Result<(), String> { if condition {
 enum Role { Stock, Owned }
 
 /// The no-card boot to the shooting menu, or a native SD cold boot through the detached scanout deadline
-/// followed by PLAY, or by MENU, down, BACK and PLAY.
+/// followed by PLAY, or by MENU, down, BACK and PLAY. An engine-zero route writes `ENGINE_ZERO_SELECTION` to
+/// request word 2 at every entry to `SELECTION_COPY`, so every display selection takes the engine-0 arm.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
-enum Route { #[default] NoCardMenu, SdPlay, SdMenu }
+enum Route { #[default] NoCardMenu, SdPlay, SdMenu, SdPlayEngineZero, SdMenuEngineZero }
+
+impl Route {
+    fn sd(self) -> bool { self != Route::NoCardMenu }
+    fn menu_keys(self) -> bool { matches!(self, Route::SdMenu | Route::SdMenuEngineZero) }
+    fn engine_zero(self) -> bool { matches!(self, Route::SdPlayEngineZero | Route::SdMenuEngineZero) }
+}
 
 enum Boot {
     NoCard { run: Vec<u8>, rom: Vec<u8>, dat: ValidatedUpdate },
@@ -91,7 +103,11 @@ fn load(arguments: &[String]) -> Result<Inputs, String> {
         "owned" => (Role::Owned, Route::NoCardMenu, arguments.to_vec()),
         command => {
             let role = if command == "stock-sd" { Role::Stock } else { Role::Owned };
-            let route = match arguments[1].as_str() { "play" => Route::SdPlay, "menu" => Route::SdMenu, _ => return Err(USAGE.into()) };
+            let route = match arguments[1].as_str() {
+                "play" => Route::SdPlay, "menu" => Route::SdMenu,
+                "play-engine-zero" => Route::SdPlayEngineZero, "menu-engine-zero" => Route::SdMenuEngineZero,
+                _ => return Err(USAGE.into()),
+            };
             // Rearranged to the no-card positions: CONTRACT DAT ANALYSIS RUN ROM [STOCK_DIR] OUTPUT, then NAND CARD LENGTH.
             let a = &arguments[2..];
             let mut shaped = vec![command.to_owned(), a[0].clone(), a[4].clone(), a[1].clone(), a[2].clone(), a[3].clone()];
@@ -453,6 +469,8 @@ struct Receipt {
     guard_carrier_fetches: u64, guard_body_fetches: u64, guard_installation_writes: u64, guard_carriers_match: bool,
     calls: usize, compared_calls: usize, open_calls: usize, entry_counts: BTreeMap<String, u64>,
     calls_sha256: String, unattributed_writes: usize, unattributed_sha256: String,
+    /// Entries to `SELECTION_COPY` whose request word 2 an engine-zero route overwrote.
+    #[serde(default)] forced_selections: u64,
 }
 
 struct Run<'a> {
@@ -463,6 +481,7 @@ struct Run<'a> {
     maps: Vec<MemoryMap>,
     points: Vec<RoutePoint>,
     checkpoints: Vec<Checkpoint>,
+    forced_selections: u64,
 }
 
 impl Run<'_> {
@@ -518,8 +537,13 @@ impl Run<'_> {
             require(hits.len() == 1 && hits[0].core < 2, "scanout stop carries other than one hit")?;
             let core = hits[0].core;
             self.drain(true)?;
+            let pc = register(&self.machine, core, 15)?;
+            if self.inputs.route.engine_zero() && pc & !ALIAS == SELECTION_COPY {
+                let request = register(&self.machine, core, 1)?;
+                self.machine.session.board.write_physical(u64::from((request & !ALIAS) + 8), &ENGINE_ZERO_SELECTION.to_le_bytes())?;
+                self.forced_selections += 1;
+            }
             let machine = &self.machine;
-            let pc = register(machine, core, 15)?;
             let mut sites = self.observer.hit(machine, core, pc)?;
             for engine in 0..2 { sites.extend(words(machine, runtime(engine) + 0x24, 12)?); }
             sites.extend(scheduler_words(machine)?);
@@ -570,7 +594,7 @@ impl Run<'_> {
     fn sd_route(&mut self, vector_tick: u64) -> Result<(), String> {
         self.advance_to_tick(vector_tick + DETACHED_TICKS)?;
         self.checkpoint("detached".into(), Binding::Frame)?;
-        if self.inputs.route == Route::SdMenu {
+        if self.inputs.route.menu_keys() {
             for (label, key) in [("menu", RouteKey::Ok), ("down", RouteKey::Down), ("back", RouteKey::Back)] {
                 self.input(Input::Key(key))?;
                 self.advance(40_000_000)?;
@@ -621,7 +645,15 @@ impl Run<'_> {
 }
 
 impl Presenting for Run<'_> {
-    fn presented(&mut self) -> Result<Option<String>, String> { Ok(self.machine.frame()?.map(|bytes| sha256(&bytes))) }
+    /// On an engine-zero route the model's refusal to compose a frame is the checkpoint's frame, so both roles
+    /// compare it as text.
+    fn presented(&mut self) -> Result<Option<String>, String> {
+        match self.machine.frame() {
+            Ok(frame) => Ok(frame.map(|bytes| sha256(&bytes))),
+            Err(error) if self.inputs.route.engine_zero() => Ok(Some(format!("frame refused: {error}"))),
+            Err(error) => Err(error),
+        }
+    }
     fn open_calls(&self) -> usize { self.observer.open.iter().map(Vec::len).sum() }
     fn wait(&mut self) -> Result<(), String> { self.advance(FRAME_WAIT) }
 }
@@ -653,16 +685,17 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
         boot: Boot::NoCard { run: Vec::new(), rom: Vec::new(), dat: ValidatedUpdate(Vec::new()) }, image4, entries, body, schedule };
     let mut machine = machine;
     let maps = run::memory_maps(&machine.document)?;
-    let armed: BTreeSet<u32> = Entry::ALL.into_iter().flat_map(|entry| [entry.address(), entry.address() | ALIAS]).collect();
+    let forced = if inputs.route.engine_zero() { vec![SELECTION_COPY, SELECTION_COPY | ALIAS] } else { Vec::new() };
+    let armed: BTreeSet<u32> = Entry::ALL.into_iter().flat_map(|entry| [entry.address(), entry.address() | ALIAS]).chain(forced).collect();
     machine.traces.bound_full_registers(std::num::NonZeroUsize::new(HIT_LIMIT).ok_or("invalid hit limit")?);
     machine.traces.arm(&machine.session, armed.iter().map(|address| (*address, LABEL.into())).collect())?;
     machine.traces.stop_labels = [LABEL.into()].into_iter().collect();
     let observer = Observer { body: inputs.body, calls: Vec::new(), open: [Vec::new(), Vec::new()], unattributed: Vec::new(), guard: Guard::default(), armed };
-    let mut run = Run { inputs, machine, observer, watch: None, maps, points: Vec::new(), checkpoints: Vec::new() };
+    let mut run = Run { inputs, machine, observer, watch: None, maps, points: Vec::new(), checkpoints: Vec::new(), forced_selections: 0 };
     run.begin()?;
-    let result = match inputs.route { Route::NoCardMenu => run.route(), Route::SdPlay | Route::SdMenu => run.sd_route(vector_tick) };
+    let result = if inputs.route.sd() { run.sd_route(vector_tick) } else { run.route() };
     let drained = run.drain(false);
-    let Run { machine, observer, points, checkpoints, .. } = run;
+    let Run { machine, observer, points, checkpoints, forced_selections, .. } = run;
     let mut carriers_match = true;
     for (low, high) in CARRIERS {
         let offset = (low - IMAGE4) as usize;
@@ -691,6 +724,7 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
         guard_installation_writes: guard.installation_writes, guard_carriers_match: carriers_match,
         calls: observer.calls.len(), compared_calls: observer.calls.iter().filter(|call| call.compared()).count(), open_calls,
         entry_counts, calls_sha256: sha256(&calls_bytes), unattributed_writes: observer.unattributed.len(), unattributed_sha256: sha256(&unattributed_bytes),
+        forced_selections,
     };
     write(&output.join("receipt.json"), &serde_json::to_vec_pretty(&receipt).map_err(|error| error.to_string())?)?;
     require(receipt.complete, "scanout role refused; receipt retained")
@@ -724,13 +758,13 @@ fn check(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value, String
         Route::NoCardMenu => if menu_at("setup") != Some([69, 52, 12]) || menu_at("shooting-menu") != Some([1, 5, 2]) {
             reasons.push("stock role did not reach the setup and shooting-menu endpoints".into());
         },
-        Route::SdPlay | Route::SdMenu => {
+        _ => {
             let detached = at("detached").and_then(|checkpoint| checkpoint.frame_sha256.clone());
             let last = at("final").and_then(|checkpoint| checkpoint.frame_sha256.clone());
-            if menu_at("detached").is_some() || detached.is_none() || detached == last {
+            if menu_at("detached").is_some() || detached.is_none() || (detached == last && !stock.route.engine_zero()) {
                 reasons.push("stock role did not reach the detached shooting display and leave it for playback".into());
             }
-            if stock.route == Route::SdMenu && menu_at("menu").is_none() {
+            if stock.route.menu_keys() && menu_at("menu").is_none() {
                 reasons.push("stock role did not open the menu".into());
             }
         }
