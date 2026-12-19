@@ -44,7 +44,7 @@ stateSlot generation build tick traceWords_ records (wrapFirst, wrapWritten, wra
     wrapArea = B.concat [maybe (B.replicate 16 0) record (lookup index wrapRecords) | index <- [0 .. 51]]
     summary = B.replicate (8 + 24 * 16 + 64 * 12) 0
     stack = B.replicate 16 0
-    stateBlock = B.concat (map le32 state) <> B.replicate (0x2d0 - 4 * length state) 0
+    stateBlock = B.concat (map le32 state) <> B.replicate (0x2e4 - 4 * length state) 0
     padded = header <> B.replicate (168 - B.length header) 0 <> trace <> ringHeader <> keep <> wrapHeader <> wrapArea <> summary <> stack <> stateBlock
     body = padded <> B.replicate (4092 - B.length padded) 0
 

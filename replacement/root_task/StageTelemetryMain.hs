@@ -3,6 +3,7 @@ module Main (main) where
 
 import Control.Monad (foldM)
 import Data.Aeson (Value, encode, object, (.=))
+import Data.Aeson.Types (Pair)
 import Data.Bits ((.&.), (.|.))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy.Char8 as L
@@ -617,79 +618,113 @@ composeColdFileService cut prepared playReceipt parent image4 elf = do
         "card_sectors" .= Journal.startupCardSectors layout, "partition_boot_sha256" .= sha (Journal.startupBootSector layout)]
        | layout <- maybe [] pure prepared])))
 
--- | The parents the S2 display stage accepts: S1 and S1's cold media restaged with the BOOTJ003 file service.
+-- | The parents the S2 display stage accepts: S1, S1's cold media restaged with the BOOTJ003 file
+-- service, and the same with its generation-2-only control.
 displayParents :: [String]
 displayParents =
   [ "d971113252041db117ff2bf1a680f2ee95eeccca4eb9020ca5491427e04e05cb"
-  , "9a0f4f9ac88559377989099303c70d4536ed44e2813fcf454304d792a5458f1a" ]
+  , "9400ce5686c4a5d19ddf1bc2732d11a63d3be281ad2586f856fac2406cfb4c54"
+  , "686f3756fed83ce02c72c8272a17a3bd8d2fbc29bf1881f88d1f28fe6a84da2d" ]
 
 -- | The display progress words (`xm1_trace_wire::display_progress`), above the S2 display body.
 displayProgress :: (Word32, Word32)
 displayProgress = (0xaecc00, 0x200)
 
--- | The owned FFBOOT, the stock-role FFBOOT (the same record without the twelve entry words) and the report.
-data DisplayStage = DisplayStage B.ByteString B.ByteString Value
+-- | The owned FFBOOT, the stock-role twin (the same record without the unit's entry words) and the report.
+data AppendStage = AppendStage B.ByteString B.ByteString Value
 
--- | Appends the linked scanout body to the parent record and publishes the twelve scanout entries.
-composeColdDisplay :: B.ByteString -> B.ByteString -> B.ByteString -> B.ByteString -> IO DisplayStage
-composeColdDisplay parent image4 body symbols = do
+-- | Appends a linked unit's body at @start@ to the parent record, the gap from the parent body's end
+-- zero-filled, and publishes @rows@ (old words checked). The record keeps the parent's BSS while the
+-- body stays below it and otherwise carries an empty BSS at the body's end.
+appendUnit :: B.ByteString -> Word32 -> B.ByteString -> [(Word32, B.ByteString, B.ByteString)] -> [Pair] -> IO AppendStage
+appendUnit parent start body rows extra = do
   let header = atOffset parent Layout.imageBase (fromIntegral Layout.headerBytes)
       first = Layout.imageBase + Layout.headerBytes
       priorEnd = Layout.imageBase + U.word32At header 8
       priorBss = U.word32At header 20
       priorBssEnd = U.word32At header 24
       priorId = U.word32At header 16
-      (progressBase, progressBytes) = displayProgress
+      end = start + fromIntegral (B.length body)
+      bss = if end <= priorBss then R.Bss priorBss priorBssEnd else R.Bss end end
+      build = R.crc32 (U.putWord32 priorId <> body <> B.concat [U.putWord32 pc <> new | (pc,_,new) <- rows])
   prior <- checked (R.makeRecord (R.BuildId priorId) (R.BodyBounds first priorEnd) (R.Bss priorBss priorBssEnd)
     (atOffset parent first (fromIntegral (priorEnd-first))))
-  H.ensure (prior == atOffset parent Layout.imageBase (B.length prior)) "display parent record differs from its CRC or bounds"
+  H.ensure (prior == atOffset parent Layout.imageBase (B.length prior)) "parent record differs from its CRC or bounds"
+  H.ensure (start >= priorEnd && start `mod` 4 == 0 && end <= Layout.imageLimit && build /= priorId
+    && B.all (== 0) (atOffset parent priorEnd (fromIntegral (end - priorEnd))))
+    "unit does not fit the zero-backed space above the parent body"
+  H.ensure (not (null rows) && all (\(pc, old, new) -> atOffset parent pc 4 == old && B.length new == 4 && old /= new) rows)
+    "unit entries are not unpublished stock words of the parent"
+  record <- checked (R.makeRecord (R.BuildId build) (R.BodyBounds first end) bss
+    (atOffset parent first (fromIntegral (priorEnd-first)) <> B.replicate (fromIntegral (start - priorEnd)) 0 <> body))
+  let recordChange = (Layout.imageBase, atOffset parent Layout.imageBase (B.length record), record)
+      R.Bss bssStart bssEnd = bss
+  owned <- composeChanges parent (recordChange : rows)
+  twin <- composeChanges parent [recordChange]
+  ownedCalls <- checked (Charger.prove owned)
+  _ <- checked (Charger.prove twin)
+  let changed = [(Layout.imageBase, Layout.imageBase + Layout.headerBytes), (start, end)] ++ [(pc, pc + 4) | (pc,_,_) <- rows]
+      span' (a, b) = object ["start" .= a, "end" .= b, "parent_sha256" .= sha (atOffset parent a (fromIntegral (b-a))),
+        "owned_sha256" .= sha (atOffset owned a (fromIntegral (b-a)))]
+  pure (AppendStage owned twin (object (
+    [ "card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= sha parent
+    , "ffboot_sha256" .= sha owned, "stock_role_ffboot_sha256" .= sha twin, "ffsys_sha256" .= coldSysDigest
+    , "build_id" .= build, "parent_build_id" .= priorId, "unit_start" .= start, "unit_end" .= end
+    , "body_sha256" .= sha body, "bss" .= [bssStart, bssEnd], "charger_callers" .= ownedCalls
+    , "publications" .= [object ["address" .= pc, "old" .= U.word32At old 0, "new" .= U.word32At new 0] | (pc,old,new) <- rows]
+    , "changed_spans" .= map span' changed ] ++ extra)))
+
+-- | The twelve scanout entry words of a linked display unit, below its progress words.
+composeColdDisplay :: B.ByteString -> B.ByteString -> B.ByteString -> B.ByteString -> IO AppendStage
+composeColdDisplay parent image4 body symbols = do
   table <- checked (F.parseSymbols symbols)
   let address name = F.symbolAddress <$> checked (F.lookupSymbol table name)
+      (progressBase, progressBytes) = displayProgress
   start <- address "__display_body_start"
   end <- address "__display_body_end"
   publications <- either (H.failH . show) pure (Scanout.canonicalPublications image4 symbols)
   (low, high) <- either (H.failH . show) pure (Scanout.bodyBounds symbols)
-  let rows = [(pc, U.putWord32 old, U.putWord32 new) | Scanout.Publication pc old new <- publications]
-      build = R.crc32 (U.putWord32 priorId <> body <> B.concat [U.putWord32 pc <> new | (pc,_,new) <- rows])
-  H.ensure (start == priorEnd && toInteger end == toInteger start + toInteger (B.length body)
-    && start <= low && high <= end && end <= progressBase && progressBase + progressBytes <= priorBss
-    && B.all (== 0) (atOffset parent priorEnd (fromIntegral (progressBase + progressBytes - priorEnd))))
-    "display body does not fit the zero-backed space between the parent body and its BSS"
-  H.ensure (length rows == length Scanout.entries && all (\(pc, old, _) -> atOffset parent pc 4 == old) rows && build /= priorId)
-    "display entries are not the twelve stock words of the parent"
-  record <- checked (R.makeRecord (R.BuildId build) (R.BodyBounds first end) (R.Bss priorBss priorBssEnd)
-    (atOffset parent first (fromIntegral (start-first)) <> body))
-  let recordChange = (Layout.imageBase, atOffset parent Layout.imageBase (B.length record), record)
-  owned <- composeChanges parent (recordChange : rows)
-  stockRole <- composeChanges parent [recordChange]
-  ownedCalls <- checked (Charger.prove owned)
-  _ <- checked (Charger.prove stockRole)
-  let changed = [(Layout.imageBase, Layout.imageBase + Layout.headerBytes), (start, end)] ++ [(pc, pc + 4) | (pc,_,_) <- rows]
-      span' (a, b) = object ["start" .= a, "end" .= b, "parent_sha256" .= sha (atOffset parent a (fromIntegral (b-a))),
-        "owned_sha256" .= sha (atOffset owned a (fromIntegral (b-a)))]
-  pure (DisplayStage owned stockRole (object
-    [ "card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= sha parent
-    , "ffboot_sha256" .= sha owned, "stock_role_ffboot_sha256" .= sha stockRole, "ffsys_sha256" .= coldSysDigest
-    , "build_id" .= build, "parent_build_id" .= priorId, "display_start" .= start, "display_end" .= end
-    , "body_sha256" .= sha body, "symbols_sha256" .= sha symbols
-    , "progress" .= object ["base" .= progressBase, "bytes" .= progressBytes]
-    , "bss" .= [priorBss, priorBssEnd], "charger_callers" .= ownedCalls
-    , "publications" .= [object ["address" .= pc, "old" .= U.word32At old 0, "new" .= U.word32At new 0] | (pc,old,new) <- rows]
-    , "changed_spans" .= map span' changed
-    , "contract" .= Scanout.contractValue publications (low, high) (sha symbols) ]))
+  H.ensure (toInteger end == toInteger start + toInteger (B.length body) && start <= low && high <= end && end <= progressBase
+    && length publications == length Scanout.entries) "display link leaves its range or lacks an entry"
+  appendUnit parent start body [(pc, U.putWord32 old, U.putWord32 new) | Scanout.Publication pc old new <- publications]
+    [ "symbols_sha256" .= sha symbols, "progress" .= object ["base" .= progressBase, "bytes" .= progressBytes]
+    , "contract" .= Scanout.contractValue publications (low, high) (sha symbols) ]
 
-stageColdDisplay :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
-stageColdDisplay bootPath sysPath image4Path bodyPath symbolsPath = do
+-- | The FIFO-control guard over `orr r3, r3, r1` at 0x64c5e0, its zero-filled stacks inside the body.
+composeColdGuard :: B.ByteString -> B.ByteString -> B.ByteString -> IO AppendStage
+composeColdGuard parent code symbols = do
+  table <- checked (F.parseSymbols symbols)
+  let address name = F.symbolAddress <$> checked (F.lookupSymbol table name)
+      (progressBase, progressBytes) = displayProgress
+  start <- address "__guard_body_start"
+  end <- address "__guard_body_end"
+  entry <- address "xm1_c1_guard_fifo_control"
+  trace <- address "XM1_TRACE"
+  word <- checked (branch Jump 0x64c5e0 entry)
+  H.ensure (start >= progressBase + progressBytes && toInteger start + toInteger (B.length code) <= toInteger end
+    && entry >= start && entry < end && trace == 0xad9000) "guard link leaves its range or its trace instance"
+  let body = code <> B.replicate (fromIntegral end - fromIntegral start - B.length code) 0
+  appendUnit parent start body [(0x64c5e0, U.putWord32 0xe1833001, U.putWord32 word)]
+    ["symbols_sha256" .= sha symbols, "guard_entry" .= entry, "trace_instance" .= trace]
+
+stageAppend :: String -> [String] -> Int -> (B.ByteString -> B.ByteString -> B.ByteString -> IO AppendStage)
+  -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageAppend reportName parents limitBody compose bootPath sysPath bodyPath symbolsPath = do
   parent <- H.readRegular 0x2000000 bootPath
   sys <- H.readRegular 4096 sysPath
-  image4 <- H.readRegular 0x300000 image4Path
-  body <- H.readRegular 0x4300 bodyPath
+  body <- H.readRegular limitBody bodyPath
   symbols <- H.readRegular 0x400000 symbolsPath
-  H.ensure (sha parent `elem` displayParents && sha sys == coldSysDigest) "the S2 display stage requires an admitted parent FFBOOT and FFSYS"
-  DisplayStage owned stockRole report <- composeColdDisplay parent image4 body symbols
+  H.ensure (sha parent `elem` parents && sha sys == coldSysDigest) "the stage requires an admitted parent FFBOOT and FFSYS"
+  AppendStage owned twin report <- compose parent body symbols
   work <- getEnv "XM1_RUN_WORK"
-  B.writeFile (work </> "stock-role-ffboot.bin") stockRole
-  writeColdStage sys owned [("cold-display-sd.json", report)]
+  B.writeFile (work </> "stock-role-ffboot.bin") twin
+  writeColdStage sys owned [(reportName, report)]
+
+-- | The S2 display images the guard stage accepts: owned and stock-role twin on the BOOTJ003 parent.
+guardParents :: [String]
+guardParents =
+  [ "f48ad1bde92061a2b3131c912457900fe09aea8e1b5fba38a378cb54c1cb3126"
+  , "8f649c730db6809234f650a1d2693cc70e368977fdf43d654b9e87bc4130d18f" ]
 
 writeColdStage :: B.ByteString -> B.ByteString -> [(FilePath, Value)] -> IO ()
 writeColdStage sys boot reports = do
@@ -773,7 +808,11 @@ main = getArgs >>= \args -> case args of
   ["cold-journal-startup-control", parentBoot, parentSys, image4, elf, cardPrefix] ->
     stageColdFileService FS.JournalStartupControl (Just cardPrefix) parentBoot parentSys image4 elf
   ["cold-playback", parentBoot, parentSys, body, elf] -> stageColdPlayback parentBoot parentSys body elf
-  ["cold-display", parentBoot, parentSys, image4, body, symbols] -> stageColdDisplay parentBoot parentSys image4 body symbols
+  ["cold-display", parentBoot, parentSys, image4, body, symbols] -> do
+    canonical <- H.readRegular 0x300000 image4
+    stageAppend "cold-display-sd.json" displayParents 0x4300 (\parent -> composeColdDisplay parent canonical) parentBoot parentSys body symbols
+  ["cold-guard", parentBoot, parentSys, body, symbols] ->
+    stageAppend "cold-guard-sd.json" guardParents 0x2000 composeColdGuard parentBoot parentSys body symbols
   ["root-startup-resident", image5, image5Symbols, plain, plainSymbols, parentBoot, parentSys, dat, image4] -> do
     image5Artifact <- linked 388 image5 image5Symbols
     plainArtifact <- linked 244 plain plainSymbols
@@ -815,6 +854,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry root-startup-task60 TASK60_BIN TASK60_SYMBOLS PARENT_FFBOOT PARENT_FFSYS CANONICAL_DAT CANONICAL_IMAGE4"
       ,"       stage-root-telemetry cold-playback PARENT_FFBOOT PARENT_FFSYS PLAYBACK_BIN PLAYBACK_ELF"
       ,"       stage-root-telemetry cold-display PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 DISPLAY_BIN DISPLAY_SYMBOLS"
+      ,"       stage-root-telemetry cold-guard PARENT_FFBOOT PARENT_FFSYS GUARD_BIN GUARD_SYMBOLS"
       ,"       stage-root-telemetry (cold-file-service | cold-journal-read-probe | cold-journal-write-probe) PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF"
       ,"       stage-root-telemetry cold-journal-startup-probe PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
       ,"       stage-root-telemetry cold-journal-startup-workers PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"

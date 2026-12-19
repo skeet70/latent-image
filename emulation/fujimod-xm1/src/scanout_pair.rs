@@ -27,11 +27,14 @@ const USAGE: &str = "scanout-pair stock CONTRACT DAT ANALYSIS RUN ROM OUTPUT\n\
     scanout-pair stock-sd (play|menu) CONTRACT ANALYSIS RUN ROM DAT COMMITTED_NAND CARD FFBOOT_BYTES OUTPUT\n\
     scanout-pair owned-sd (play|menu) CONTRACT ANALYSIS RUN ROM DAT COMMITTED_NAND CARD FFBOOT_BYTES STOCK_DIR OUTPUT\n\
     scanout-pair check STOCK_DIR OWNED_DIR REPORT_JSON\n\
-    scanout-pair qualify STOCK_DIR OWNED_DIR REGISTER_ORDER_DIR SKIPPED_DRAIN_DIR REPORT_JSON";
+    scanout-pair qualify STOCK_DIR OWNED_DIR REGISTER_ORDER_DIR SKIPPED_DRAIN_DIR REPORT_JSON\n\
+    scanout-pair transactions STOCK_DIR OWNED_DIR REPORT_JSON";
 const ALIAS: u32 = 0x4000_0000;
 const IMAGE4: u32 = 0x61c400;
 const LABEL: &str = "scanout";
 const DISPLAY_BANKS: (u64, u64) = (0xfff69000, 0xfff6f000);
+/// Banks whose ordered accesses a role records whole, outside call attribution: SPI1.
+const EXTRA_BANKS: [(u64, u64); 1] = [(0xfff84040, 0xfff84080)];
 const BUS_LIMIT: usize = 1 << 20;
 const WATCH_LIMIT: usize = 1 << 20;
 const HIT_LIMIT: usize = 1 << 16;
@@ -262,7 +265,11 @@ impl Guard {
 }
 
 #[derive(Deserialize)]
-struct Transaction { cpu: usize, address: u64, operation: String, value: u64 }
+struct Transaction { cpu: usize, pc: u64, address: u64, operation: String, value: u64 }
+
+/// One access to an `EXTRA_BANKS` register, in bus order.
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+struct ExtraRow { cpu: usize, pc: u32, address: u32, write: bool, value: u32 }
 #[derive(Deserialize)]
 struct TransactionBatch { transactions: Vec<Transaction>, omitted: u64 }
 
@@ -282,6 +289,7 @@ struct Observer {
     calls: Vec<Call>,
     open: [Vec<Open>; 2],
     unattributed: Vec<Bus>,
+    extra: Vec<ExtraRow>,
     guard: Guard,
     armed: BTreeSet<u32>,
 }
@@ -296,6 +304,10 @@ impl Observer {
         for transaction in batch.transactions {
             let row = Bus { address: u32::try_from(transaction.address).map_err(|error| error.to_string())?, write: transaction.operation == "write",
                 value: u32::try_from(transaction.value).map_err(|error| error.to_string())? };
+            if !(DISPLAY_BANKS.0..DISPLAY_BANKS.1).contains(&transaction.address) {
+                self.extra.push(ExtraRow { cpu: transaction.cpu, pc: transaction.pc as u32, address: row.address, write: row.write, value: row.value });
+                continue;
+            }
             match self.innermost(transaction.cpu.min(1)) {
                 Some((_, scope)) => self.calls[scope].bus.push(row),
                 None if row.write => self.unattributed.push(row),
@@ -484,7 +496,7 @@ impl Run<'_> {
 
     fn begin(&mut self) -> Result<(), String> {
         let board = &self.machine.session.board;
-        board.transaction_watch_begin(vec![DISPLAY_BANKS], BUS_LIMIT)?;
+        board.transaction_watch_begin([DISPLAY_BANKS].into_iter().chain(EXTRA_BANKS).collect(), BUS_LIMIT)?;
         self.watch = Some(board.memory_watch_begin_classified(guard_ranges(self.inputs.body), WATCH_LIMIT, self.maps.clone(), ViewPolicy::Observe)?);
         Ok(())
     }
@@ -657,12 +669,20 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     machine.traces.bound_full_registers(std::num::NonZeroUsize::new(HIT_LIMIT).ok_or("invalid hit limit")?);
     machine.traces.arm(&machine.session, armed.iter().map(|address| (*address, LABEL.into())).collect())?;
     machine.traces.stop_labels = [LABEL.into()].into_iter().collect();
-    let observer = Observer { body: inputs.body, calls: Vec::new(), open: [Vec::new(), Vec::new()], unattributed: Vec::new(), guard: Guard::default(), armed };
+    let observer = Observer { body: inputs.body, calls: Vec::new(), open: [Vec::new(), Vec::new()], unattributed: Vec::new(), extra: Vec::new(), guard: Guard::default(), armed };
     let mut run = Run { inputs, machine, observer, watch: None, maps, points: Vec::new(), checkpoints: Vec::new() };
     run.begin()?;
     let result = match inputs.route { Route::NoCardMenu => run.route(), Route::SdPlay | Route::SdMenu => run.sd_route(vector_tick) };
     let drained = run.drain(false);
     let Run { machine, observer, points, checkpoints, .. } = run;
+    // `XM1_SCANOUT_DUMP_SECTORS=FIRST:COUNT` writes those card sectors as the route left them.
+    if let Some(spec) = std::env::var_os("XM1_SCANOUT_DUMP_SECTORS").and_then(|value| value.into_string().ok()) {
+        let (first, count) = spec.split_once(':').and_then(|(a, b)| Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?))).ok_or("XM1_SCANOUT_DUMP_SECTORS is FIRST:COUNT")?;
+        let count = fujimod_xm1::sd_host::SectorCount::try_from(count)?;
+        let bytes = machine.session.board.inspect_device::<fujimod_xm1::sd_host::SdHost, _>(machine.session.node(&machine.document.sd.0)?,
+            |host| host.read_sectors(fujimod_xm1::sd_host::SectorAddress(first), count).map(|read| read.bytes))?;
+        write(&output.join("card-sectors.bin"), &bytes)?;
+    }
     let mut carriers_match = true;
     for (low, high) in CARRIERS {
         let offset = (low - IMAGE4) as usize;
@@ -676,6 +696,7 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     write(&output.join("calls.json"), &calls_bytes)?;
     write(&output.join("unattributed.json"), &unattributed_bytes)?;
     write(&output.join("fetches.json"), &serde_json::to_vec(&observer.guard.fetches).map_err(|error| error.to_string())?)?;
+    write(&output.join("extra-banks.json"), &serde_json::to_vec(&observer.extra).map_err(|error| error.to_string())?)?;
     let mut entry_counts = BTreeMap::new();
     for call in &observer.calls { *entry_counts.entry(serde_json::to_value(call.entry).map_err(|error| error.to_string())?.as_str().unwrap_or("").to_owned()).or_insert(0) += 1; }
     let error = result.err().or(drained.err())
@@ -762,6 +783,30 @@ fn check(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value, String
     }))
 }
 
+/// Per `EXTRA_BANKS` register and core: the ordered stores of each role, their counts and the first
+/// position where they differ. Reads are counted but not compared.
+fn transactions(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value, String> {
+    let rows = |directory: &Path| -> Result<Vec<ExtraRow>, String> { serde_json::from_slice(&read(&directory.join("extra-banks.json"))?).map_err(|error| error.to_string()) };
+    let (stock, owned) = (rows(stock_dir)?, rows(owned_dir)?);
+    let keys: BTreeSet<(u32, usize)> = stock.iter().chain(&owned).map(|row| (row.address, row.cpu)).collect();
+    let mut registers = Vec::new();
+    let mut equal = true;
+    for (address, cpu) in keys {
+        let stores = |all: &[ExtraRow]| all.iter().filter(|row| row.write && row.address == address && row.cpu == cpu).map(|row| row.value).collect::<Vec<_>>();
+        let reads = |all: &[ExtraRow]| all.iter().filter(|row| !row.write && row.address == address && row.cpu == cpu).count();
+        let (a, b) = (stores(&stock), stores(&owned));
+        let first = a.iter().zip(&b).position(|(x, y)| x != y).or((a.len() != b.len()).then(|| a.len().min(b.len())));
+        equal &= first.is_none();
+        registers.push(serde_json::json!({
+            "address": format!("{address:#x}"), "core": cpu, "stock_stores": a.len(), "owned_stores": b.len(),
+            "stock_reads": reads(&stock), "owned_reads": reads(&owned), "first_store_difference": first,
+            "difference": first.map(|index| serde_json::json!({"stock": a.get(index), "owned": b.get(index)})),
+        }));
+    }
+    Ok(serde_json::json!({ "schema": 1, "banks": EXTRA_BANKS.iter().map(|(low, high)| [format!("{low:#x}"), format!("{high:#x}")]).collect::<Vec<_>>(),
+        "stores_equal": equal, "registers": registers }))
+}
+
 fn qualify(arguments: &[String]) -> Result<(), String> {
     let stock = Path::new(&arguments[1]);
     let positive = check(stock, Path::new(&arguments[2]))?;
@@ -812,6 +857,10 @@ fn drive() -> Result<(), String> {
             require(report["verdict"] == "equal", "stock and owned scanout roles differ")
         }
         Some("qualify") if arguments.len() == 6 => qualify(&arguments),
+        Some("transactions") if arguments.len() == 4 => {
+            let report = transactions(Path::new(&arguments[1]), Path::new(&arguments[2]))?;
+            write(Path::new(&arguments[3]), &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)
+        }
         _ => Err(USAGE.into()),
     }
 }

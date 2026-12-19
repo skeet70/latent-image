@@ -46,7 +46,7 @@ impl Hardware for Device {
     fn enter_critical(&mut self)->u32{unsafe{scanout_enter_critical()}}
     fn leave_critical(&mut self,token:u32){unsafe{scanout_leave_critical(token);}}
     fn yield_zero(&mut self){unsafe{scanout_yield(0);}}
-    fn timer_count(&mut self)->Option<u32>{if self.waiting.is_some(){Some(unsafe{read_volatile(0xfff91000 as *const u32)})}else{None}}
+    fn timer_count(&mut self)->Option<u32>{Some(unsafe{read_volatile(0xfff91000 as *const u32)})}
     fn observe_wait(&mut self,event:crate::WaitEvent){if let Some(engine)=self.waiting{progress::wait(engine,event);}}
 }
 /// The fixed-bank image publishes a branch to each export at its stock entry; its registrations name those entries.
@@ -109,6 +109,7 @@ impl commit::Registration for Registration {
         let output=(stock::runtime_base(engine)+0x14) as *mut u32;
         let result=match engine{
             Engine::Zero=>{let request=scheduler::RegistrationRequest{callback:scheduler::CallbackId::new(registered(xm1_scanout_commit_zero as *const (),0x6cb0c4)),retention:scheduler::Retention::PersistentActive,order:scheduler::Order(1),phase:scheduler::Phase::Zero};let mut handle=scheduler::Handle(0);let mut observer=RegistrationOutput{packet:core::ptr::null_mut(),output};scheduler::Scheduler::new(StockScheduler).register_source_observed(request,&mut handle,selected_handler,&mut Device::plain(),&mut observer).map_or_else(|error|error.stock_code(),|()|0)}
+            Engine::One if cfg!(feature="defect_withhold_line56")=>0,
             Engine::One=>scanout_irq_configure(14,registered(xm1_scanout_commit_one as *const (),0x6cb0d8),output),
         };
         progress::commit_registered(result);

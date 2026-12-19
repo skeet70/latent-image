@@ -548,6 +548,7 @@ pub(crate) fn playback_close(completion: Completion) {
 
 #[cfg(file_service_journal_startup_probe)]
 pub(crate) fn playback_close(completion: Completion) {
+    if cfg!(file_service_journal_startup_first_only) { return; }
     let receipt = &XM1_JOURNAL_WRITER_RECEIPT;
     let generation = completion.generation;
     let (previous, verifying, writing, done) = match generation {
@@ -589,6 +590,7 @@ pub(crate) fn after_worker_return(lane: &Lane) {
 
 #[cfg(file_service_journal_startup_probe)]
 fn advance(receipt: &'static Receipt, lane: &Lane, generation: u32, previous: Phase, verifying: Phase, writing: Phase, done: Phase) {
+    if cfg!(file_service_journal_startup_first_only) { return; }
     if receipt.phase.compare_exchange(previous as u32, verifying as u32, Release, Relaxed).is_err() { return; }
     let Some(completion) = checkpoint() else { refuse(&receipt.phase, verifying, writing); return; };
     if transact(receipt, completion, Some(lane), &step(generation)) {
@@ -913,12 +915,16 @@ fn task_row(id: u32) -> [u32; 6] {
             if read_word(ids + 4 * (slot - 1)) != id { continue; }
             let task = tasks + 0x38 * (slot - 1);
             let definition = definitions + 0x28 * (slot - 1);
-            let (size, base) = (read_word(definition + 0x10), read_word(definition + 0x14) | DRAM_ALIAS);
+            let (size, base) = (read_word(definition + 0x10), read_word(definition + 0x14) & !DRAM_ALIAS);
+            let location = (domain as u32 + 1) << 16 | slot;
+            let bytes = read_word(task + 0x0c) & 0x00ff_ffff;
+            if size > 0x10000 || base % 4 != 0 || base.checked_add(size).is_none_or(|end| end > state::DRAM_END) {
+                return [id, location | 0x8000_0000, bytes, base, size, 0];
+            }
             let fill = (id & 0xff) * 0x0101_0101;
             let mut untouched = 0;
-            while untouched < size.min(0x10000) && read_word(base + untouched) == fill { untouched += 4; }
-            let bytes = read_word(task + 0x0c) & 0x00ff_ffff;
-            return [id, (domain as u32 + 1) << 16 | slot, bytes, base & !DRAM_ALIAS, size, untouched];
+            while untouched < size && read_word((base + untouched) | DRAM_ALIAS) == fill { untouched += 4; }
+            return [id, location, bytes, base, size, untouched];
         }
     }
     [id, 0, 0, 0, 0, 0]
@@ -973,8 +979,9 @@ fn encode_state(bytes: &mut [u8]) {
         put(state::IRQ_CELLS + 4 * index as u32, read_word(address | DRAM_ALIAS));
     }
     put(state::OPTIONS, read_word(state::OPTIONS_ADDRESS | DRAM_ALIAS));
-    for (index, address) in state::SCANOUT_REGISTER_ADDRESSES.into_iter().enumerate() {
-        put(state::SCANOUT_REGISTERS + 4 * index as u32, read_word(address));
+    put(state::SCANOUT_CONTROL, read_word(state::SCANOUT_CONTROL_ADDRESS));
+    for (index, address) in state::GUARD_COUNT_ADDRESSES.into_iter().enumerate() {
+        put(state::GUARD_COUNTS + 4 * index as u32, read_word(address | DRAM_ALIAS));
     }
     let mut at = state::PROGRESS;
     for (low, high) in state::PROGRESS_RANGES {

@@ -83,7 +83,8 @@ xm1_rust_elf(
         },
         out = "s2-" + variant + "/libxm1_display_scanout.rlib",
     )
-    for variant, feature in [("owned", None), ("register-order", "defect_register_order"), ("skipped-drain", "defect_skipped_drain")]
+    for variant, feature in [("owned", None), ("register-order", "defect_register_order"), ("skipped-drain", "defect_skipped_drain"),
+        ("hold-capture", "defect_hold_capture"), ("withhold-line56", "defect_withhold_line56")]
 ]
 
 [
@@ -97,10 +98,10 @@ xm1_rust_elf(
         ],
         rustc_flags = ["-C", "jump-tables=no", "-C", "lto=fat"],
     )
-    for variant in ["owned", "register-order", "skipped-drain"]
+    for variant in ["owned", "register-order", "skipped-drain", "hold-capture", "withhold-line56"]
 ]
 
-# Each link starts at its parent record's body end: S1 d9711132 (0xae8960) and the BOOTJ003 parent (0xae90a8).
+# S1 d9711132's link starts at its body end (0xae8960); the BOOTJ003 lineage's at 0xae9200, above its file service.
 [
     xm1_rust_elf(
         name = prefix + variant,
@@ -109,8 +110,8 @@ xm1_rust_elf(
         link_includes = ["//replacement/fixed_image:fixed-memory.ld"],
         extra_ldflags = ["-Wl,--gc-sections,--emit-relocs,--defsym=__display_link_base=" + base],
     )
-    for variant in ["owned", "register-order", "skipped-drain"]
-    for prefix, base in [("display-s2-", "0xae8960"), ("display-s2t-", "0xae90a8")]
+    for variant in ["owned", "register-order", "skipped-drain", "hold-capture", "withhold-line56"]
+    for prefix, base in [("display-s2-", "0xae8960"), ("display-s2t-", "0xae9200")]
 ]
 
 haskell_library(
