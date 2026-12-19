@@ -17,7 +17,7 @@ import Replacement.FileService.StockRole (retiredRegions)
 
 data Span = Span { spanAddress :: Word32, spanBytes :: B.ByteString }
 
-data Entry = Entry { entryName :: String, entryTarget :: Word32 }
+data Entry = Entry { entryName :: String, entrySite :: Word32, entryTarget :: Word32 }
 
 data FileOperation = Open | Read | Close deriving (Eq, Show)
 
@@ -29,12 +29,13 @@ data JournalProbePlacement = JournalProbePlacement
   { journalProbeBase :: Word32, journalProbeBytes :: Word32, journalProbeReceipt :: Word32
   , journalCut :: FileServiceCut, journalPlanAddress :: Maybe Word32 }
 
-data FileServiceCut = WholeFileService | ReadWorkersOnly | JournalReadProbe | JournalWriteProbe | JournalStartupProbe
-  | JournalStartupWorkers | JournalStartupControl
+data FileServiceCut = WholeFileService | WholeFileServiceJournal | ReadWorkersOnly | JournalReadProbe
+  | JournalWriteProbe | JournalStartupProbe | JournalStartupWorkers | JournalStartupControl
   deriving (Eq)
 
 -- | The journal probe a cut's ELF must carry.
 probeCut :: FileServiceCut -> Maybe FileServiceCut
+probeCut WholeFileServiceJournal = Just JournalStartupProbe
 probeCut JournalStartupWorkers = Just JournalStartupProbe
 probeCut JournalStartupControl = Just JournalStartupControl
 probeCut cut
@@ -55,6 +56,8 @@ selectFileServiceCut cut service
   | probeCut cut /= (journalCut <$> coldJournalProbe service) =
       Left "the journal probe must use its own cold cut"
 selectFileServiceCut WholeFileService service = Right service
+selectFileServiceCut WholeFileServiceJournal service =
+  selectAllBut ["post", "route", "media_task"] service
 selectFileServiceCut JournalReadProbe service = Right service
 selectFileServiceCut JournalWriteProbe service = Right service
 selectFileServiceCut JournalStartupProbe service =
@@ -77,16 +80,32 @@ selectWorkers workers service = do
   selected <- mapM publication workers
   pure service { coldRetired = map fst selected, coldEntries = map snd selected }
   where
-    publication (site, name) = case ([entry | entry <- coldEntries service, entryName entry == name],
-      [B.take 4 (B.drop (fromIntegral (site - start)) bytes)
-      | Span start bytes <- coldRetired service, start <= site, toInteger site + 4 <= toInteger start + toInteger (B.length bytes)]) of
-      ([entry], [bytes]) -> do
-        let word = sum [fromIntegral (B.index bytes index) `shiftL` (8 * index) | index <- [0..3]] :: Word32
-            delta = (fromIntegral (word `shiftL` 8) :: Int32) `shiftR` 6
-        unless (word .&. 0xff000000 == 0xea000000 && site + 8 + fromIntegral delta == entryTarget entry)
-          (Left ("worker publication has the wrong target: " ++ name))
-        pure (Span site bytes, entry)
-      _ -> Left ("worker publication is missing or ambiguous: " ++ name)
+    publication (site, name) = do
+      entry <- case [entry | entry <- coldEntries service, entryName entry == name, entrySite entry == site] of
+        [entry] -> Right entry
+        _ -> Left ("worker publication is missing or ambiguous: " ++ name)
+      (,) <$> publicationSpan site service <*> pure entry
+
+-- | The cut that keeps every veneer but the named stock entries: the stage publishes those entries
+-- only, so the rest of each stock function stays as the parent has it.
+selectAllBut :: [String] -> ColdFileService -> Either String ColdFileService
+selectAllBut excluded service = do
+  selected <- mapM publication [entry | entry <- coldEntries service, entryName entry `notElem` excluded]
+  pure service { coldRetired = map fst selected, coldEntries = map snd selected }
+  where
+    publication entry = (,) <$> publicationSpan (entrySite entry) service <*> pure entry
+
+publicationSpan :: Word32 -> ColdFileService -> Either String Span
+publicationSpan site service = case ([B.take 4 (B.drop (fromIntegral (site - start)) bytes)
+  | Span start bytes <- coldRetired service, start <= site, toInteger site + 4 <= toInteger start + toInteger (B.length bytes)],
+  [entry | entry <- coldEntries service, entrySite entry == site]) of
+  ([bytes], [entry]) -> do
+    let word = sum [fromIntegral (B.index bytes index) `shiftL` (8 * index) | index <- [0..3]] :: Word32
+        delta = (fromIntegral (word `shiftL` 8) :: Int32) `shiftR` 6
+    unless (word .&. 0xff000000 == 0xea000000 && site + 8 + fromIntegral delta == entryTarget entry)
+      (Left ("worker publication has the wrong target: " ++ entryName entry))
+    pure (Span site bytes)
+  _ -> Left "worker publication is missing or ambiguous"
 
 bindColdFileService :: B.ByteString -> Either String ColdFileService
 bindColdFileService input = do
@@ -130,7 +149,7 @@ bindColdFileService input = do
         target = address + 8 + fromIntegral delta
     unless (size == 4 && address `mod` 4 == 0 && word .&. 0xff000000 == 0xea000000 && Set.member target functions)
       (Left ("file service veneer does not branch to a linked function: " ++ name))
-    pure (Entry name target)
+    pure (Entry name address target)
   forM_ retired $ \section -> forM_ [low section, low section+4 .. fromInteger (end section)-4] $ \address ->
     unless (Map.member address veneers) $ do
       word <- wordAt address
