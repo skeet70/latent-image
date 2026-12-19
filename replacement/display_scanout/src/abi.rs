@@ -33,9 +33,9 @@ mod owned_primitives {
 }
 #[cfg(feature = "library")]
 use owned_primitives::*;
-/// `waiting` is the engine whose capture wait the device reports to the progress words.
-struct Device { immediate:Option<Engine>,force_clear:Option<Engine>,waiting:Option<Engine> }
-impl Device {fn plain()->Self{Self{immediate:None,force_clear:None,waiting:None}}}
+/// `waiting` marks capture's device, whose reset wait reports to the progress words.
+struct Device { immediate:Option<Engine>,force_clear:Option<Engine>,waiting:bool }
+impl Device {fn plain()->Self{Self{immediate:None,force_clear:None,waiting:false}}}
 #[inline(always)]
 fn register_address(register:Register)->usize{let base=match register.bank{Bank::Scanout=>0xfff6b000,Bank::Timing=>0xfff6a000,Bank::Formatter=>0xfff69000};base+register.engine.index()*0x3000+usize::from(register.offset)}
 impl Hardware for Device {
@@ -47,7 +47,7 @@ impl Hardware for Device {
     fn leave_critical(&mut self,token:u32){unsafe{scanout_leave_critical(token);}}
     fn yield_zero(&mut self){unsafe{scanout_yield(0);}}
     fn timer_count(&mut self)->Option<u32>{Some(unsafe{read_volatile(0xfff91000 as *const u32)})}
-    fn observe_wait(&mut self,event:crate::WaitEvent){if let Some(engine)=self.waiting{progress::wait(engine,event);}}
+    fn observe_wait(&mut self,event:crate::WaitEvent){if self.waiting{progress::wait(event);}}
 }
 /// The fixed-bank image publishes a branch to each export at its stock entry; its registrations name those entries.
 fn registered(export:*const (),stock:u32)->u32{if cfg!(feature="fixed_bank"){stock}else{export as u32}}
@@ -256,9 +256,8 @@ unsafe fn lamp_step() {
         return;
     };
     let (first, last) = xm1_trace_wire::journal::STARTUP_WRITTEN_PHASES;
-    let journal = if (first..=last).contains(&read_volatile(xm1_trace_wire::journal::STARTUP_RECEIPT_PHASE as *const u32)) {
-        lamp::Journal::Generation2
-    } else { lamp::Journal::NoGeneration };
+    let journal = lamp::Journal::new((first..=last).contains(&read_volatile(xm1_trace_wire::journal::STARTUP_RECEIPT_PHASE as *const u32)),
+        read_volatile(cell(CAPTURE_RESETS)) >> 16 != 0);
     if code == 0 { write_volatile(cell(LAMP_START_TICK), tick); }
     write_volatile(cell(LAMP_CODE), lamp::code_word(stall, journal));
     let asserted = stores == 0 || !lamp::dark(stall, journal, tick.wrapping_sub(read_volatile(cell(LAMP_START_TICK))));
@@ -271,7 +270,7 @@ unsafe fn lamp_step() {
 pub unsafe extern "C" fn xm1_scanout_capture(e:u32,packet:*const u32)->i32{
     let _progress=progress::Scope::enter(progress::Entry::Capture);
     let engine=match engine(e){Ok(engine)=>engine,Err(error)=>return error.stock()};let configuration=commit::CaptureConfiguration{mode:commit::CaptureMode(read_volatile(packet)),selector:commit::ConfigurationSelector(read_volatile(packet.add(1))),auxiliary:commit::ConfigurationAuxiliary(read_volatile(packet.add(2)))};
-    commit::capture(engine,configuration,&mut stock::StockShadow(engine),&mut Device{immediate:None,force_clear:None,waiting:Some(engine)},&mut Registration)
+    commit::capture(engine,configuration,&mut stock::StockShadow(engine),&mut Device{immediate:None,force_clear:None,waiting:true},&mut Registration)
 }
 #[cfg_attr(not(feature = "library"), no_mangle)]
 pub unsafe extern "C" fn xm1_scanout_scheduler_register(packet:*mut u32,output:*mut u32)->i32{
@@ -287,11 +286,11 @@ pub unsafe extern "C" fn xm1_scanout_reset(e:u32)->i32{match engine(e){Ok(engine
 #[cfg_attr(not(feature = "fixed_bank"), no_mangle)]
 pub unsafe extern "C" fn xm1_scanout_wait(e:u32)->i32{match engine(e){Ok(engine)=>{timing::wait_input_ready(engine,&mut Device::plain());0},Err(error)=>error.stock()}}
 #[cfg_attr(not(feature = "fixed_bank"), no_mangle)]
-pub unsafe extern "C" fn xm1_scanout_timing_flush(e:u32)->i32{let engine=match engine(e){Ok(engine)=>engine,Err(error)=>return error.stock()};let mut state=stock::load_timing(engine);if state.pending.0!=0{stock::put_word(stock::timing_base(engine)+0x10,0);}timing::flush(engine,&mut state,&mut Device{immediate:None,force_clear:Some(engine),waiting:None}) as i32}
+pub unsafe extern "C" fn xm1_scanout_timing_flush(e:u32)->i32{let engine=match engine(e){Ok(engine)=>engine,Err(error)=>return error.stock()};let mut state=stock::load_timing(engine);if state.pending.0!=0{stock::put_word(stock::timing_base(engine)+0x10,0);}timing::flush(engine,&mut state,&mut Device{immediate:None,force_clear:Some(engine),waiting:false}) as i32}
 #[cfg_attr(not(feature = "fixed_bank"), no_mangle)]
 pub unsafe extern "C" fn xm1_scanout_timing_defaults(e:u32,output:*mut u32)->i32{let engine=match engine(e){Ok(engine)=>engine,Err(error)=>return error.stock()};let mut value=read_volatile(output);timing::acquire_defaults(timing::DefaultSelection(stock::byte(stock::timing_base(engine)+0x1c)),&mut value,&mut CalibrationInput);write_volatile(output,value);0}
 #[cfg_attr(not(feature = "fixed_bank"), no_mangle)]
-pub unsafe extern "C" fn xm1_scanout_timing_immediate(e:u32,packet:*const u8)->i32{let engine=match engine(e){Ok(engine)=>engine,Err(error)=>return error.stock()};let mut state=stock::load_timing(engine);let selection=timing::DefaultSelection(read_volatile(packet.add(4)));stock::put_byte(stock::timing_base(engine)+0x1c,selection.0);let packet=timing::ImmediatePacket{interval:u16::from_le_bytes([read_volatile(packet),read_volatile(packet.add(1))]),selector:read_volatile(packet.add(2)),flag:read_volatile(packet.add(3)),selection};timing::immediate(engine,&mut state,packet,&mut CalibrationInput,&mut Device{immediate:Some(engine),force_clear:None,waiting:None}) as i32}
+pub unsafe extern "C" fn xm1_scanout_timing_immediate(e:u32,packet:*const u8)->i32{let engine=match engine(e){Ok(engine)=>engine,Err(error)=>return error.stock()};let mut state=stock::load_timing(engine);let selection=timing::DefaultSelection(read_volatile(packet.add(4)));stock::put_byte(stock::timing_base(engine)+0x1c,selection.0);let packet=timing::ImmediatePacket{interval:u16::from_le_bytes([read_volatile(packet),read_volatile(packet.add(1))]),selector:read_volatile(packet.add(2)),flag:read_volatile(packet.add(3)),selection};timing::immediate(engine,&mut state,packet,&mut CalibrationInput,&mut Device{immediate:Some(engine),force_clear:None,waiting:false}) as i32}
 #[cfg_attr(not(feature = "fixed_bank"), no_mangle)]
 pub unsafe extern "C" fn xm1_scanout_timing_stage(e:u32,packet:*mut u32)->i32{let engine=match engine(e){Ok(engine)=>engine,Err(error)=>return error.stock()};let(Some(mode),Some(route),Some(rate))=(timing::TimingMode::parse(read_volatile(packet)),timing::TimingRoute::parse(read_volatile(packet.add(1))),timing::TimingRate::parse(read_volatile(packet.add(2))))else{return -30;};let mut configuration=timing::TimingConfiguration{mode,route,rate};let mut states=[timing::TimingState::zero(),timing::TimingState::zero()];states[engine.index()]=stock::load_timing(engine);stock::put_word(stock::timing_base(Engine::Zero),engine.index() as u32);stock::put_word(stock::timing_base(Engine::One),engine.index() as u32);stock::put_word(stock::timing_base(engine)+0x10,0);stock::put_word(stock::timing_base(engine)+4,mode.raw());stock::put_word(stock::timing_base(engine)+8,route.raw());stock::put_word(stock::timing_base(engine)+12,rate.raw());if matches!(rate.raw(),0|3){write_volatile(packet.add(2),2);}timing::stage(engine,&mut states,&mut configuration,&mut CalibrationInput);stock::store_staged_timing(engine,&states[engine.index()]);0}
 #[cfg_attr(not(feature = "fixed_bank"), no_mangle)]

@@ -299,9 +299,35 @@ struct TransactionBatch { transactions: Vec<Transaction>, omitted: u64 }
 
 enum Open {
     /// `scope` is the call that collects bus rows and callbacks while this frame is the innermost frame.
-    Frame { call: usize, scope: usize, lr: u32, sp: u32, before: Vec<(u32, u32)>, sampled: bool },
+    /// `painted` is the stack below a capture's entry `sp` that `PAINT` filled, with the bytes it held before.
+    Frame { call: usize, scope: usize, lr: u32, sp: u32, before: Vec<(u32, u32)>, sampled: bool, painted: Option<(u32, Vec<u8>)> },
     Callback { call: usize, callback: usize, lr: u32, sp: u32 },
 }
+/// One execution of the watched store: its registers, the task whose stack holds `sp` (domain, slot, id; from the
+/// stock task definitions) and the stack words from `sp` up, which hold the caller chain's saved `lr`s.
+#[derive(Serialize)]
+struct StoreHit { index: usize, core: usize, tick: u64, sp: u32, lr: u32, registers: [u32; 4], task: Option<[u32; 3]>, stack: Vec<u32> }
+const STORE_STACK_WORDS: u32 = 128;
+fn store_hit(machine: &Machine, core: usize, index: usize) -> Result<StoreHit, String> {
+    let sp = register(machine, core, 13)?;
+    let registers = [register(machine, core, 0)?, register(machine, core, 1)?, register(machine, core, 2)?, register(machine, core, 3)?];
+    let mut task = None;
+    for (domain, (ids, definitions)) in [(0x0006_22d4u32, 0x0005_beacu32), (0x000f_2294, 0x000e_be6c)].into_iter().enumerate() {
+        for slot in 1..=120u32 {
+            let words = words(machine, definitions + 0x28 * (slot - 1) + 0x10, 2)?;
+            let (size, base) = (words[0], words[1] & !ALIAS);
+            if size != 0 && size <= 0x10000 && (base..base + size).contains(&(sp & !ALIAS)) {
+                task = Some([domain as u32 + 1, slot, words_at(machine, ids + 4 * (slot - 1))?]);
+            }
+        }
+    }
+    Ok(StoreHit { index, core, tick: machine.session.board.now(), sp, lr: register(machine, core, 14)?, registers, task,
+        stack: core_words(machine, core, sp, STORE_STACK_WORDS as usize)? })
+}
+fn words_at(machine: &Machine, address: u32) -> Result<u32, String> { Ok(words(machine, address, 1)?[0]) }
+/// Bytes below a capture's entry `sp` that are painted, and the paint word.
+const PAINT_BYTES: u32 = 2048;
+const PAINT: u32 = 0x5ca9_ca9c;
 impl Open {
     fn returns_at(&self, pc: u32, stack: u32) -> bool {
         match self { Self::Frame { lr, sp, .. } | Self::Callback { lr, sp, .. } => *lr == pc && *sp == stack }
@@ -385,8 +411,15 @@ impl Observer {
 
     fn finish(&mut self, machine: &Machine, core: usize, open: Open) -> Result<(), String> {
         match open {
-            Open::Frame { call, before, .. } => {
+            Open::Frame { call, before, painted, .. } => {
                 let after = region_words(machine)?;
+                if let Some((base, original)) = painted {
+                    let words = core_words(machine, core, base, (PAINT_BYTES / 4) as usize)?;
+                    let low = words.iter().position(|word| *word != PAINT).map_or(base + PAINT_BYTES, |index| base + 4 * index as u32);
+                    self.calls[call].stack_low = Some(low);
+                    self.calls[call].stack_words = words[((low - base) / 4) as usize..].to_vec();
+                    machine.session.board.write_memory(core, u64::from(base), &original)?;
+                }
                 let record = &mut self.calls[call];
                 record.changes = before.iter().zip(&after).filter(|(old, new)| old.1 != new.1).map(|(old, new)| [old.0, old.1, new.1]).collect();
                 record.result = Some(register(machine, core, 0)?);
@@ -459,6 +492,7 @@ impl Observer {
                 saved: Vec::new(), before_drain: 0, bus: Vec::new(), callbacks: Vec::new(), changes: Vec::new(), item, returned: false,
                 request: None, output: None, stack: sp, entry_words: Vec::new(), reads: BTreeSet::new(), writes: BTreeSet::new(),
                 instructions: [machine.instructions(), 0], ticks: [machine.session.board.now(), 0], core_instructions: core_instructions(machine)?,
+                stack_low: None, stack_words: Vec::new(),
             };
             call.slots = drain_words(machine, &call)?;
             if let (Entry::SchedulerRegister, [request, _]) = (entry, call.arguments.as_slice()) {
@@ -468,8 +502,15 @@ impl Observer {
             let before = region_words(machine)?;
             call.entry_words = before.iter().map(|(_, value)| *value).collect();
             sites.extend(call.slots.iter().copied().filter(|word| *word != 0));
+            let painted = if entry == Entry::Capture {
+                let base = sp - PAINT_BYTES;
+                let mut original = vec![0; PAINT_BYTES as usize];
+                machine.session.board.read_memory(core, u64::from(base), &mut original)?;
+                machine.session.board.write_memory(core, u64::from(base), &PAINT.to_le_bytes().repeat((PAINT_BYTES / 4) as usize))?;
+                Some((base, original))
+            } else { None };
             self.calls.push(call);
-            self.open[core].push(Open::Frame { call: index, scope, lr, sp, before, sampled: false });
+            self.open[core].push(Open::Frame { call: index, scope, lr, sp, before, sampled: false, painted });
             sites.push(lr);
         }
         Ok(sites)
@@ -512,6 +553,9 @@ struct Run<'a> {
     checkpoints: Vec<Checkpoint>,
     /// Each checkpoint's presented frame as PNG, written to `frames/<label>.png`.
     frames: Vec<(String, Vec<u8>)>,
+    /// `XM1_SCANOUT_WATCH_STORE=PC` (hex): every execution of that store, written to `store-hits.json`.
+    watched_store: Option<u32>,
+    store_hits: Vec<StoreHit>,
     forced_selections: u64,
 }
 
@@ -573,6 +617,7 @@ impl Run<'_> {
             let core = hits[0].core;
             self.drain(true)?;
             let pc = register(&self.machine, core, 15)?;
+            if self.watched_store == Some(pc & !ALIAS) { self.store_hits.push(store_hit(&self.machine, core, self.store_hits.len())?); }
             if self.inputs.route.engine_zero() && pc & !ALIAS == SELECTION_COPY {
                 let request = register(&self.machine, core, 1)?;
                 self.machine.session.board.write_physical(u64::from((request & !ALIAS) + 8), &ENGINE_ZERO_SELECTION.to_le_bytes())?;
@@ -724,18 +769,22 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
         boot: Boot::NoCard { run: Vec::new(), rom: Vec::new(), dat: ValidatedUpdate(Vec::new()) }, image4, entries, body, schedule, carriers };
     let mut machine = machine;
     let maps = run::memory_maps(&machine.document)?;
+    let watched_store = std::env::var("XM1_SCANOUT_WATCH_STORE").ok().map(|value| u32::from_str_radix(value.trim_start_matches("0x"), 16))
+        .transpose().map_err(|error| error.to_string())?;
     let forced = if inputs.route.engine_zero() { vec![SELECTION_COPY, SELECTION_COPY | ALIAS] } else { Vec::new() };
+    let forced: Vec<u32> = forced.into_iter().chain(watched_store.into_iter().flat_map(|pc| [pc, pc | ALIAS])).collect();
     let armed: BTreeSet<u32> = Entry::ALL.into_iter().flat_map(|entry| [entry.address(), entry.address() | ALIAS]).chain(forced).collect();
     machine.traces.bound_full_registers(std::num::NonZeroUsize::new(HIT_LIMIT).ok_or("invalid hit limit")?);
     machine.traces.arm(&machine.session, armed.iter().map(|address| (*address, LABEL.into())).collect())?;
     machine.traces.stop_labels = [LABEL.into()].into_iter().collect();
     let observer = Observer { body: inputs.body, calls: Vec::new(), open: [Vec::new(), Vec::new()], unattributed: Vec::new(), extra: Vec::new(), guard: Guard::default(), armed,
         stall_readout: std::env::var_os("XM1_SCANOUT_STALL_READOUT").is_some(), bus_omitted: 0 };
-    let mut run = Run { inputs, machine, observer, watch: None, maps, points: Vec::new(), checkpoints: Vec::new(), frames: Vec::new(), forced_selections: 0 };
+    let mut run = Run { inputs, machine, observer, watch: None, maps, points: Vec::new(), checkpoints: Vec::new(), frames: Vec::new(), forced_selections: 0, watched_store, store_hits: Vec::new() };
     run.begin()?;
     let result = if inputs.route.sd() { run.sd_route(vector_tick) } else { run.route() };
     let drained = run.drain(false);
-    let Run { machine, observer, points, checkpoints, frames, forced_selections, .. } = run;
+    let Run { machine, observer, points, checkpoints, frames, forced_selections, store_hits, watched_store, .. } = run;
+    if watched_store.is_some() { write(&output.join("store-hits.json"), &serde_json::to_vec(&store_hits).map_err(|error| error.to_string())?)?; }
     if !frames.is_empty() {
         let directory = output.join("frames");
         std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;

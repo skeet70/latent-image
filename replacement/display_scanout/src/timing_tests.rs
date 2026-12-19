@@ -141,7 +141,7 @@ fn reset_expires_after_its_deadline_across_timer_reloads_and_restores_control() 
     assert_eq!(reset(Engine::Zero, &mut device), ResetOutcome::Expired);
     let reads = device.events.iter().filter(|event| matches!(event, crate::WaitEvent::Read(_))).count() as u32;
     assert_eq!(reads, RESET_DEADLINE.div_ceil(1_000));
-    assert_eq!(device.events.last(), Some(&crate::WaitEvent::Expired));
+    assert!(matches!(device.events.last(), Some(&crate::WaitEvent::Expired(elapsed)) if elapsed >= RESET_DEADLINE));
     assert_eq!(device.writes, vec![0x10000, 0x44 & !0x10000, 0x44 | 0x10000]);
 }
 
@@ -149,7 +149,7 @@ fn reset_expires_after_its_deadline_across_timer_reloads_and_restores_control() 
 fn reset_with_a_clock_restores_control_once_bit_sixteen_sets() {
     let mut device = HeldClock { control: 0x10044, clock: 0, step: 1, writes: Vec::new(), events: Vec::new() };
     assert_eq!(reset(Engine::One, &mut device), ResetOutcome::Ready);
-    assert_eq!(device.events, vec![crate::WaitEvent::Started, crate::WaitEvent::Read(0x10044), crate::WaitEvent::Ready]);
+    assert_eq!(device.events, vec![crate::WaitEvent::Started, crate::WaitEvent::Read(0x10044), crate::WaitEvent::Ready(0)]);
     assert_eq!(device.writes, vec![0x10000, 0x44, 0x10044 | 0x10000]);
 }
 

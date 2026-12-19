@@ -84,7 +84,7 @@ xm1_rust_elf(
         out = "s2-" + variant + "/libxm1_display_scanout.rlib",
     )
     for variant, feature in [("owned", None), ("register-order", "defect_register_order"), ("skipped-drain", "defect_skipped_drain"),
-        ("withhold-line56", "defect_withhold_line56")]
+        ("withhold-line56", "defect_withhold_line56"), ("hold-capture", "defect_hold_capture")]
 ]
 
 [
@@ -98,7 +98,7 @@ xm1_rust_elf(
         ],
         rustc_flags = ["-C", "jump-tables=no", "-C", "lto=fat"],
     )
-    for variant in ["owned", "register-order", "skipped-drain", "withhold-line56"]
+    for variant in ["owned", "register-order", "skipped-drain", "withhold-line56", "hold-capture"]
 ]
 
 # S1 d9711132's link starts at its body end (0xae8960); the BOOTJ003 lineage's at 0xae9580, above its file service.
@@ -110,7 +110,7 @@ xm1_rust_elf(
         link_includes = ["//replacement/fixed_image:fixed-memory.ld"],
         extra_ldflags = ["-Wl,--gc-sections,--emit-relocs,--defsym=__display_link_base=" + base],
     )
-    for variant in ["owned", "register-order", "skipped-drain", "withhold-line56"]
+    for variant in ["owned", "register-order", "skipped-drain", "withhold-line56", "hold-capture"]
     for prefix, base in [("display-s2-", "0xae8960"), ("display-s2t-", "0xae9580")]
 ]
 

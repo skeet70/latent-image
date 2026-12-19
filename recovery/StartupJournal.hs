@@ -7,7 +7,7 @@ import Control.Monad (forM, unless, when)
 import Data.Aeson (FromJSON (..), ToJSON (..), Value, eitherDecodeStrict', object, withObject, (.:), (.=))
 import qualified Data.Aeson.Key as K
 import Data.Aeson.Types (Pair)
-import Data.Bits ((.&.))
+import Data.Bits (shiftR, (.&.))
 import qualified Data.ByteString as B
 import qualified Data.Map.Strict as M
 import Data.Word (Word16, Word32)
@@ -315,6 +315,8 @@ stateJson block = object
           , "first_tick" .= progressAt (16 * i + 8), "last_tick" .= progressAt (16 * i + 12)] | (i, name) <- zip [0 ..] entryNames ]
       , "modal_last_event" .= hex (progressAt 0x100), "guard_last_residue" .= hex (progressAt 0x104)
       , "attach_ordinal" .= progressAt 0x108, "attach_released" .= progressAt 0x10c
+      , "capture_reset" .= object ["waits" .= (progressAt 0x110 .&. 0xffff), "expiries" .= (progressAt 0x110 `shiftR` 16)
+          , "last_elapsed_timer_counts" .= progressAt 0x114]
       , "commit_registrations" .= progressAt 0x118, "commit_registration_result" .= hex (progressAt 0x11c)
       , "isr_registrations" .= progressAt 0x120, "isr_registration_result" .= hex (progressAt 0x124)
       , "isr_timing_status_first" .= hex (progressAt 0x128), "isr_timing_status_last" .= hex (progressAt 0x12c)

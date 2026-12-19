@@ -15,9 +15,20 @@ pub enum Stall {
     Other = 7,
 }
 
-/// The second pulse group: whether journal generation 2 reached the card.
+/// The second pulse group: whether journal generation 2 reached the card, two more pulses when a capture's bank
+/// reset wait expired.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Journal { NoGeneration = 1, Generation2 = 2 }
+pub enum Journal { NoGeneration = 1, Generation2 = 2, NoGenerationResetExpired = 3, Generation2ResetExpired = 4 }
+impl Journal {
+    pub fn new(generation2: bool, reset_expired: bool) -> Self {
+        match (generation2, reset_expired) {
+            (false, false) => Self::NoGeneration,
+            (true, false) => Self::Generation2,
+            (false, true) => Self::NoGenerationResetExpired,
+            (true, true) => Self::Generation2ResetExpired,
+        }
+    }
+}
 
 /// The words the code is read from.
 #[derive(Clone, Copy, Debug)]
