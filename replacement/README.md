@@ -1327,6 +1327,14 @@ Scope: Body B, Card A disposable prefix b8033125054b96ec13174423026a5cb57c7064c7
 
 <!-- /evidence-record E-BODY-B-STARTUP-JOURNAL-150 -->
 
+<!-- evidence-record E-BODY-B-RESIDENT-TRANSACTIONS-150 -->
+
+E-BODY-B-RESIDENT-TRANSACTIONS-150: On body B, the cold ROM SD boot of FFBOOT 6ec67750368f7f14c92f5e0b92d856bf507bda94d1ee7419514aba5d3be3698c from Card A by the ROM gesture ran the resident Task60 successor that owns fixed-block dispatch, calibration slice selection and the Task100 release post over the retained storage and queue operations. The boot reached root cleanup-requested with 97 resource returns and application initializer stage 16 entering at tick 42. One vendor USB read of 11 windows and 1308 bytes passed the frozen driver's verdict with 4 alias pairs, 8 posted slots, 9 boundary records and template_selected false. ReadCurrentTask returned r0 60 entering and returning at tick 25; ReleasePost returned status 0 entering and returning at tick 25; ReleaseSleep returned status 0 entering at tick 25 and returning at tick 28. The request-7 adjustments, 6 in all, entered from tick 54 and returned by tick 61, matching the emulator admission's 9 boundary records and 6 adjustments.
+
+Scope: Body B, Card A of 15126528 sectors carrying the disposable prefix 54b3040bdbc1b5fb750b1d07b33c55f3625d47fd01657dfd68cf191bda06762d and a 40402944-byte readback, one cold boot and one vendor read. The stock precheck receipt is 6afc0a2c597608e678f57123fba0477778f787234191f6631c0f6570f1e4324b; the frozen preparer wrote the prefix and both boot files, and the reinserted card passed the independent readback. Cardless restoration returned body-b-stock-restoration-byte-match over 20 RAM windows with stock manifest 570a2b02fae0d2f1b7a4a4f8b64c6c63221c21ffb7c144b91063cff7a17f6716; the owner cut power and USB after the read. Read timing is the host uptime stamps in read-time.txt. The emulator admission recorded 9 boundary records and 6 adjustments.
+
+<!-- /evidence-record E-BODY-B-RESIDENT-TRANSACTIONS-150 -->
+
 <!-- evidence-record E-XM1-NATIVE-SD-JOURNAL-READ-PROBE-150 -->
 
 E-XM1-NATIVE-SD-JOURNAL-READ-PROBE-150: A cold Rust image reads both reserved SD journal slots through the ordinary queued page service. Two successful handbacks match the complete seeded blocks. The independent SD observer records the actual two physical reads, with no SD or NAND change and no vendor read.
