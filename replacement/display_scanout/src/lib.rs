@@ -34,6 +34,8 @@ mod layout;
 mod publication_edge;
 #[cfg(target_arch = "arm")]
 mod progress;
+#[cfg(all(target_arch = "arm", xm1_display_panel_link))]
+mod panel_link;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Engine { Zero, One }

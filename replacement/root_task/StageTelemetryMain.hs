@@ -675,7 +675,8 @@ appendUnit parent start body rows extra = do
     , "publications" .= [object ["address" .= pc, "old" .= U.word32At old 0, "new" .= U.word32At new 0] | (pc,old,new) <- rows]
     , "changed_spans" .= map span' changed ] ++ extra)))
 
--- | The twelve scanout entry words of a linked display unit, below its progress words.
+-- | The published scanout entry words and the LCD register write's word of a linked display unit, below its
+-- progress words.
 composeColdDisplay :: B.ByteString -> B.ByteString -> B.ByteString -> B.ByteString -> IO AppendStage
 composeColdDisplay parent image4 body symbols = do
   table <- checked (F.parseSymbols symbols)
@@ -684,12 +685,15 @@ composeColdDisplay parent image4 body symbols = do
   start <- address "__display_body_start"
   end <- address "__display_body_end"
   every <- either (H.failH . show) pure (Scanout.canonicalPublications image4 symbols)
+  Scanout.Publication panelPc panelOld panelNew <- either (H.failH . show) pure (Scanout.panelPublication image4 symbols)
   let published = [at | Scanout.Entry name at <- Scanout.entries, name `elem` Scanout.publishedEntries]
       publications = [row | row@(Scanout.Publication pc _ _) <- every, pc `elem` published]
   (low, high) <- either (H.failH . show) pure (Scanout.bodyBounds symbols)
   H.ensure (toInteger end == toInteger start + toInteger (B.length body) && start <= low && high <= end && end <= progressBase
     && length publications == length Scanout.publishedEntries) "display link leaves its range or lacks an entry"
-  appendUnit parent start body [(pc, U.putWord32 old, U.putWord32 new) | Scanout.Publication pc old new <- publications]
+  appendUnit parent start body
+    ([(pc, U.putWord32 old, U.putWord32 new) | Scanout.Publication pc old new <- publications]
+      ++ [(panelPc, U.putWord32 panelOld, U.putWord32 panelNew)])
     [ "symbols_sha256" .= sha symbols, "progress" .= object ["base" .= progressBase, "bytes" .= progressBytes]
     , "contract" .= Scanout.contractValue publications (low, high) (sha symbols) ]
 

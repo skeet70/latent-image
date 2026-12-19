@@ -272,6 +272,14 @@ pub mod display_progress {
     pub const LAMP_CODE: u32 = FRAME + 0x14;
     pub const LAMP_START_TICK: u32 = FRAME + 0x18;
     pub const LAMP_STORES: u32 = FRAME + 0x1c;
-    /// FIFO guard words (S2b).
-    pub const GUARD: u32 = 0x1c0;
+    /// The owned LCD register write (0x6d3e64, Task 34). `PANEL_LAST_WRITE` is register << 16 | value.
+    pub const PANEL_WRITE: u32 = 0x1c0;
+    pub const PANEL_WRITES_ENTERED: u32 = PANEL_WRITE;
+    pub const PANEL_WRITES_RETURNED: u32 = PANEL_WRITE + 0x04;
+    pub const PANEL_WRITE_FIRST_TICK: u32 = PANEL_WRITE + 0x08;
+    pub const PANEL_WRITE_LAST_TICK: u32 = PANEL_WRITE + 0x0c;
+    pub const PANEL_LAST_WRITE: u32 = PANEL_WRITE + 0x10;
+    pub const PANEL_LAST_RESIDUE: u32 = PANEL_WRITE + 0x14;
+    pub const PANEL_CONFIGURE_FAILURES: u32 = PANEL_WRITE + 0x18;
+    pub const PANEL_LAST_RESULT: u32 = PANEL_WRITE + 0x1c;
 }
