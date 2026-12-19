@@ -723,8 +723,8 @@ stageAppend reportName parents limitBody compose bootPath sysPath bodyPath symbo
 -- | The S2 display images the guard stage accepts: owned and stock-role twin on the BOOTJ003 parent.
 guardParents :: [String]
 guardParents =
-  [ "00af9a9dac4e678ca31d20343e4a7e78aed78f4059c106c63ae737c30f2dda79"
-  , "0103102b04d33e3287f8167aa467bbf869d0385090ebeeaeb5de1165391e3520" ]
+  [ "d6dab00350e978bb895942e539e2033db908189349e1e1a6758061d5dddc8ee9"
+  , "78be5354a2d53551f60a2e0eb84fa231d21f28084a27823095642d4aba36bedf" ]
 
 writeColdStage :: B.ByteString -> B.ByteString -> [(FilePath, Value)] -> IO ()
 writeColdStage sys boot reports = do

@@ -47,6 +47,7 @@ pub trait Storage {
     fn read(&self,field:Field)->FieldBits;
     fn write(&mut self,field:Field,value:FieldBits);
 }
+#[inline(always)]
 fn replace(state:&mut impl Storage,field:Field,mask:u32,value:u32) {
     let old=state.read(field).0;
     state.write(field,FieldBits((old & !mask)|(value & mask)));
@@ -102,6 +103,7 @@ pub fn group_options(state:&mut impl Storage,group:Group,options:GroupOptions) {
         }
     }
 }
+#[inline(always)]
 pub fn blank(state:&mut impl Storage,packet:Blanking)->Result<(),Error> {
     if state.read(Field::Initialized).0==0 { return Err(Error::Uninitialized); }
     state.write(Field::AlternateSelector,FieldBits(u32::from(packet.selector)));
@@ -115,10 +117,11 @@ pub fn blank(state:&mut impl Storage,packet:Blanking)->Result<(),Error> {
     state.write(Field::BackingMask(destination),backing);
     state.write(Field::PrimaryFlags(source),FieldBits(flags & !1));
     state.write(Field::BackingMask(source),FieldBits(0));
-    for group in [Group::First,Group::Second] {
-        let mask=state.read(Field::RangeMask(group,source));
-        state.write(Field::RangeMask(group,destination),mask);
-        state.write(Field::RangeMask(group,source),FieldBits(0));
-    }
+    let first=state.read(Field::RangeMask(Group::First,source));
+    state.write(Field::RangeMask(Group::First,destination),first);
+    state.write(Field::RangeMask(Group::First,source),FieldBits(0));
+    let second=state.read(Field::RangeMask(Group::Second,source));
+    state.write(Field::RangeMask(Group::Second,destination),second);
+    state.write(Field::RangeMask(Group::Second,source),FieldBits(0));
     Ok(())
 }

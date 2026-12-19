@@ -121,7 +121,9 @@ impl timing::CalibrationRead for CalibrationInput {
     fn read_byte(&mut self,offset:CalibrationOffset)->CalibrationByte{unsafe{let pointer=read_volatile(0x96ca50 as *const *mut u8);let cache=InitializedCalibrationBase::from_initialized_base(core::ptr::NonNull::new_unchecked(pointer));cache.read_byte(offset)}}
 }
 fn selected_handler()->scheduler::Handler{scheduler::Handler::from_selector(unsafe{stock::word(0x942a4c)})}
+#[inline(always)]
 fn engine(value:u32)->Result<Engine,Error>{Engine::parse(value).ok_or(Error::InvalidArgument)}
+#[inline(always)]
 fn group(value:u32)->Result<shadow::Group,Error>{shadow::Group::parse(value).ok_or(Error::InvalidArgument)}
 fn status(value:Result<(),Error>)->i32{value.map_or_else(Error::stock,|()|0)}
 fn request(callback:u32,retention:u32,order:u32,phase:u32)->scheduler::RegistrationRequest{scheduler::RegistrationRequest{callback:scheduler::CallbackId::new(callback),retention:scheduler::Retention::from_stock(retention),order:scheduler::Order(order),phase:scheduler::Phase::from_stock(phase)}}
