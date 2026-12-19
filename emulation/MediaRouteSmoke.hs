@@ -125,7 +125,7 @@ usage = unlines
   , "  [--cold-file-service FILE_SERVICE_ELF | --cold-file-read-workers FILE_SERVICE_ELF] (requires --native-sd-gate)"
   , "  [--capture-continuation-observation | --capture-second-filter-observation | --capture-second-filter-save-observation]"
   , "  (capture observation requires --route s1-s2 --windows 1)"
-  , "  [--composed-elf ELF --composed-publications JSON] (requires capture observation)"
+  , "  [--composed-elf ELF --composed-publications JSON] (requires capture observation or --native-sd-gate)"
   , "Without --checkpoints the bridge uses private-data/emulator-checkpoints/xm1-ram-push-fujimod."
   , "Without --native-sd-gate it restores a matching keyed attach checkpoint or cold-boots and saves one."
   , "Without --run-document the bridge runs the SDK's share/fujimod-xm1/xm1-150.json." ]
@@ -140,8 +140,8 @@ parseOptions = go Nothing Nothing Nothing Nothing defaults
     go (Just sdk) (Just sha) (Just output) (Just route) o []
       | captureObservationEnabled (optCaptureObservation o) && (route /= ShutterSequenceRoute || optWindows o /= 1) =
           usageError "capture observation requires --route s1-s2 --windows 1"
-      | isJust (optComposedCapture o) && not (captureObservationEnabled (optCaptureObservation o)) =
-          usageError "--composed-elf requires capture observation"
+      | isJust (optComposedCapture o) && not (captureObservationEnabled (optCaptureObservation o) || isJust (optNativeSdGate o)) =
+          usageError "--composed-elf requires capture observation or --native-sd-gate"
       | isJust (optColdFileService o) && not (isJust (optNativeSdGate o)) =
           usageError "--cold-file-service requires --native-sd-gate"
       | isJust (optColdPlayback o) && not (isJust (optNativeSdGate o)) =
