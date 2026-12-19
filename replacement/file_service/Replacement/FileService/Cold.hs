@@ -30,7 +30,15 @@ data JournalProbePlacement = JournalProbePlacement
   , journalCut :: FileServiceCut, journalPlanAddress :: Maybe Word32 }
 
 data FileServiceCut = WholeFileService | ReadWorkersOnly | JournalReadProbe | JournalWriteProbe | JournalStartupProbe
+  | JournalStartupWorkers
   deriving (Eq)
+
+-- | The journal probe a cut's ELF must carry.
+probeCut :: FileServiceCut -> Maybe FileServiceCut
+probeCut JournalStartupWorkers = Just JournalStartupProbe
+probeCut cut
+  | cut `elem` [JournalReadProbe, JournalWriteProbe, JournalStartupProbe] = Just cut
+  | otherwise = Nothing
 
 data ColdFileService = ColdFileService
   { coldBody :: Span
@@ -43,13 +51,16 @@ data ColdFileService = ColdFileService
 
 selectFileServiceCut :: FileServiceCut -> ColdFileService -> Either String ColdFileService
 selectFileServiceCut cut service
-  | (if cut `elem` [JournalReadProbe, JournalWriteProbe, JournalStartupProbe] then Just cut else Nothing) /= (journalCut <$> coldJournalProbe service) =
+  | probeCut cut /= (journalCut <$> coldJournalProbe service) =
       Left "the journal probe must use its own cold cut"
 selectFileServiceCut WholeFileService service = Right service
 selectFileServiceCut JournalReadProbe service = Right service
 selectFileServiceCut JournalWriteProbe service = Right service
 selectFileServiceCut JournalStartupProbe service =
   selectWorkers [(0x7120d8, "volume_attach_worker")] service
+selectFileServiceCut JournalStartupWorkers service =
+  selectWorkers [(0x7120d8, "volume_attach_worker"), (0x71a8a0, "rebuild_catalog_worker"),
+    (0x71e3a4, "find_first_entry_worker"), (0x715a58, "capacity_worker")] service
 selectFileServiceCut ReadWorkersOnly service = do
   case coldFileReceipt service of
     Nothing -> Left "the read-worker cut requires its file receipt"

@@ -644,6 +644,8 @@ stageColdFileService cut cardPrefix bootPath sysPath image4Path elfPath = do
         FS.JournalStartupProbe ->
           (parentDigest `elem` [calibrationDigest RetainedCalibration, "fc675426546cc3e3483d3b2b8e58c5a730e2627010a21bc5f79dae53144e9da8"],
            "cold-journal-startup-probe-sd.json")
+        FS.JournalStartupWorkers ->
+          (parentDigest == "fc675426546cc3e3483d3b2b8e58c5a730e2627010a21bc5f79dae53144e9da8", "cold-journal-startup-workers-sd.json")
   H.ensure (accepted && sha sys == coldSysDigest) "cold file service requires the admitted FFBOOT and FFSYS for this cut"
   layout <- traverse (\path -> H.readRegular (128 * 1024 * 1024) path >>= checked . Journal.bindStartupLayout) cardPrefix
   ColdStage boot report <- composeColdFileService cut layout Nothing parent image4 elf
@@ -671,6 +673,8 @@ main = getArgs >>= \args -> case args of
   ["cold-journal-write-probe", parentBoot, parentSys, image4, elf] -> stageColdFileService FS.JournalWriteProbe Nothing parentBoot parentSys image4 elf
   ["cold-journal-startup-probe", parentBoot, parentSys, image4, elf, cardPrefix] ->
     stageColdFileService FS.JournalStartupProbe (Just cardPrefix) parentBoot parentSys image4 elf
+  ["cold-journal-startup-workers", parentBoot, parentSys, image4, elf, cardPrefix] ->
+    stageColdFileService FS.JournalStartupWorkers (Just cardPrefix) parentBoot parentSys image4 elf
   ["cold-playback", parentBoot, parentSys, body, elf] -> stageColdPlayback parentBoot parentSys body elf
   ["root-startup-resident", image5, image5Symbols, plain, plainSymbols, parentBoot, parentSys, dat, image4] -> do
     image5Artifact <- linked 388 image5 image5Symbols
@@ -714,4 +718,5 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-playback PARENT_FFBOOT PARENT_FFSYS PLAYBACK_BIN PLAYBACK_ELF"
       ,"       stage-root-telemetry (cold-file-service | cold-journal-read-probe | cold-journal-write-probe) PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF"
       ,"       stage-root-telemetry cold-journal-startup-probe PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
+      ,"       stage-root-telemetry cold-journal-startup-workers PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
       ,"       stage-root-telemetry cold-media RETAINED_FFBOOT RETAINED_FFSYS CANONICAL_IMAGE4 JPEG_BIN JPEG_ELF FILE_SERVICE_ELF"])
