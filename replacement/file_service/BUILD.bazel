@@ -27,6 +27,8 @@ _SOURCES = glob(["src/*.rs"], exclude = ["src/lib.rs", "src/cold.rs", "src/*test
     ("-journal-startup-verify-refusal", ["--cfg", "file_service_cold_receipt", "--cfg", "file_service_journal_write_probe", "--cfg", "file_service_journal_startup_probe", "--cfg", "file_service_journal_startup_verify_refusal"]),
     # Generation 2 only: the S2 stall controls leave the attach-1 sample on the card.
     ("-journal-startup-first-only", ["--cfg", "file_service_cold_receipt", "--cfg", "file_service_journal_write_probe", "--cfg", "file_service_journal_startup_probe", "--cfg", "file_service_journal_startup_first_only"]),
+    # The attach-retry control: the first attach's transaction refuses after its seed read.
+    ("-journal-startup-retry", ["--cfg", "file_service_cold_receipt", "--cfg", "file_service_journal_write_probe", "--cfg", "file_service_journal_startup_probe", "--cfg", "file_service_journal_startup_refuse_first_attach"]),
 ] + [
     ("-control-" + control.replace("_", "-"), ["--cfg", "file_service_control_" + control])
     for control in FILE_SERVICE_CONTROLS
@@ -54,7 +56,7 @@ grep -o 'xm1_file_service_entry_[a-z0-9_]*' $(location retired.ld) | sort -u |
         rustc_flags = ["-C", "jump-tables=no", "-C", "lto=fat"],
         testonly = True,
     )
-    for suffix in ["", "-receipt", "-journal-read-probe", "-journal-write-probe", "-journal-startup-probe", "-journal-startup-checkpoint", "-journal-startup-verify-refusal", "-journal-startup-first-only"]
+    for suffix in ["", "-receipt", "-journal-read-probe", "-journal-write-probe", "-journal-startup-probe", "-journal-startup-checkpoint", "-journal-startup-verify-refusal", "-journal-startup-first-only", "-journal-startup-retry"]
 ]
 
 [
@@ -71,7 +73,7 @@ grep -o 'xm1_file_service_entry_[a-z0-9_]*' $(location retired.ld) | sort -u |
         extra_ldflags = ["-Wl,--gc-sections,--emit-relocs"],
         testonly = True,
     )
-    for suffix in ["", "-receipt", "-journal-read-probe", "-journal-write-probe", "-journal-startup-probe", "-journal-startup-checkpoint", "-journal-startup-verify-refusal", "-journal-startup-first-only"]
+    for suffix in ["", "-receipt", "-journal-read-probe", "-journal-write-probe", "-journal-startup-probe", "-journal-startup-checkpoint", "-journal-startup-verify-refusal", "-journal-startup-first-only", "-journal-startup-retry"]
 ]
 
 genrule(

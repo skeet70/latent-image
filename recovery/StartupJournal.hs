@@ -7,6 +7,7 @@ import Control.Monad (forM, unless, when)
 import Data.Aeson (FromJSON (..), ToJSON (..), Value, eitherDecodeStrict', object, withObject, (.:), (.=))
 import qualified Data.Aeson.Key as K
 import Data.Aeson.Types (Pair)
+import Data.Bits ((.&.))
 import qualified Data.ByteString as B
 import qualified Data.Map.Strict as M
 import Data.Word (Word16, Word32)
@@ -277,7 +278,7 @@ stateJson block = object
   , "timing" .= object (zip ["0x942a04", "0x942a08", "0x942a10", "0x942a14", "0x942a4c"] [toJSON (hex (at (0x154 + 4 * i))) | i <- [0 .. 4]])
   , "irq_cells_0x917ed0" .= range 0x168 5
   , "options_0x916610" .= hex (at 0x17c)
-  , "scanout_control_0xfff6e000" .= hex (at 0x180)
+  , "scanout_control_0xfff6e000" .= if at 0x150 .&. 0xff /= 0 then toJSON (hex (at 0x180)) else toJSON ("not sampled" :: String)
   , "fifo_guard_slow_path" .= object ["core0" .= at 0x184, "core1" .= at 0x188]
   , "engine_selection" .= object ["0x955b08" .= hex (at 0x2e8), "0x955b20" .= hex (at 0x2ec)]
   , "stacks" .= object
@@ -313,6 +314,7 @@ stateJson block = object
       [ "entries" .= object [ fromString' name .= object ["entered" .= progressAt (16 * i), "returned" .= progressAt (16 * i + 4)
           , "first_tick" .= progressAt (16 * i + 8), "last_tick" .= progressAt (16 * i + 12)] | (i, name) <- zip [0 ..] entryNames ]
       , "modal_last_event" .= hex (progressAt 0x100), "guard_last_residue" .= hex (progressAt 0x104)
+      , "attach_ordinal" .= progressAt 0x108, "attach_released" .= progressAt 0x10c
       , "commit_registrations" .= progressAt 0x118, "commit_registration_result" .= hex (progressAt 0x11c)
       , "isr_registrations" .= progressAt 0x120, "isr_registration_result" .= hex (progressAt 0x124)
       , "isr_timing_status_first" .= hex (progressAt 0x128), "isr_timing_status_last" .= hex (progressAt 0x12c)

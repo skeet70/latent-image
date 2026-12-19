@@ -578,16 +578,23 @@ pub(crate) fn after_worker_return(lane: &Lane) {
     match lane.code() {
         ATTACH_REQUEST => {
             let ordinal = receipt.attach_returns.fetch_add(1, Relaxed);
-            if ordinal != 0 { return; }
             #[cfg(file_service_journal_startup_checkpoint)]
             return;
             if receipt.phase.compare_exchange(Phase::Idle as u32, Phase::ReadingSeed as u32, Release, Relaxed).is_err() {
                 return;
             }
-            if transact_first(receipt, lane) {
-                let _ = receipt.phase.compare_exchange(Phase::Writing as u32, Phase::Returned as u32, Release, Relaxed);
-            } else {
-                refuse(&receipt.phase, Phase::ReadingSeed, Phase::Writing);
+            progress_put(display_progress::ATTACH_ORDINAL, ordinal + 1);
+            match transact_first(receipt, lane, ordinal) {
+                Attach::Written { passed: true } => {
+                    let _ = receipt.phase.compare_exchange(Phase::Writing as u32, Phase::Returned as u32, Release, Relaxed);
+                }
+                Attach::Written { passed: false } => refuse(&receipt.phase, Phase::ReadingSeed, Phase::Writing),
+                Attach::Unwritten => {
+                    let phase = &receipt.phase;
+                    let released = phase.compare_exchange(Phase::ReadingSeed as u32, Phase::Idle as u32, Release, Relaxed)
+                        .or_else(|_| phase.compare_exchange(Phase::ReadingNext as u32, Phase::Idle as u32, Release, Relaxed));
+                    if released.is_ok() { progress_put(display_progress::ATTACH_RELEASED, ordinal + 1); }
+                }
             }
         }
         CAPACITY_REQUEST => advance(receipt, lane, 3, Phase::Returned, Phase::VerifyingCapacity, Phase::WritingCapacity, Phase::Capacity),
@@ -676,30 +683,44 @@ fn card(expected: Volume, lane: Option<&Lane>) -> Option<Card> {
         .then_some(Card { first, next, page })
 }
 
+/// How an attach transaction ended: `Unwritten` when it refused before its write began, which returns the writer to
+/// Idle so the next attach retries.
 #[cfg(file_service_journal_startup_probe)]
-fn transact_first(receipt: &Receipt, lane: &Lane) -> bool {
-    let Some(completion) = checkpoint() else { return false; };
+enum Attach { Written { passed: bool }, Unwritten }
+
+#[cfg(file_service_journal_startup_probe)]
+fn progress_put(offset: u32, word: u32) {
+    use xm1_trace_wire::display_progress::{ALIAS, BASE};
+    unsafe { core::ptr::write_volatile((ALIAS | (BASE + offset)) as *mut u32, word) }
+}
+
+/// Generation 2 from the seed. `ordinal` counts attach returns from 0.
+#[cfg(file_service_journal_startup_probe)]
+fn transact_first(receipt: &Receipt, lane: &Lane, ordinal: u32) -> Attach {
+    let Some(completion) = checkpoint() else { return Attach::Unwritten; };
     let expected = completion.volume;
-    let Some(card) = card(expected, Some(lane)) else { return false; };
+    let Some(card) = card(expected, Some(lane)) else { return Attach::Unwritten; };
     if !read_pages(card.page, card.first, SECTORS, Some(&receipt.read_seed), expected, Some(lane))
         || !is_seed(unsafe { &*(card.page as *const [u8; BYTES]) }) {
-        return false;
+        return Attach::Unwritten;
     }
     if receipt.phase.compare_exchange(Phase::ReadingSeed as u32, Phase::ReadingNext as u32, Release, Relaxed).is_err() {
-        return false;
+        return Attach::Unwritten;
     }
-    if !read_pages(card.page, card.next, SECTORS, Some(&receipt.read_next), expected, Some(lane)) { return false; }
+    // The attach-retry control refuses the first attach here, after its seed read.
+    if cfg!(file_service_journal_startup_refuse_first_attach) && ordinal == 0 { return Attach::Unwritten; }
+    if !read_pages(card.page, card.next, SECTORS, Some(&receipt.read_next), expected, Some(lane)) { return Attach::Unwritten; }
     {
         let bytes = unsafe { &mut *(card.page as *mut [u8; BYTES]) };
         if !bytes.chunks_exact(512).zip(0xa0..=0xa7).all(|(sector, value)| sector.iter().all(|&b| b == value)) {
-            return false;
+            return Attach::Unwritten;
         }
         let reads = [receipt.read_seed.load(Relaxed), receipt.read_next.load(Relaxed)];
         encode(&completion.sample, bytes, 2, reads, expected.capacity.0);
     }
-    if volume() != Some(expected) { return false; }
+    if volume() != Some(expected) { return Attach::Unwritten; }
     if receipt.phase.compare_exchange(Phase::ReadingNext as u32, Phase::Writing as u32, Release, Relaxed).is_err() {
-        return false;
+        return Attach::Unwritten;
     }
     write_word(ATTACH_STATE, u32::MAX);
     lane.retained_enter(site::JOURNAL, file_service_write_pages as usize as u32);
@@ -712,7 +733,7 @@ fn transact_first(receipt: &Receipt, lane: &Lane) -> bool {
         first_volume[0].store(expected.registration, Relaxed);
         first_volume[1].store(expected.capacity.0, Relaxed);
     }
-    passed
+    Attach::Written { passed }
 }
 
 /// Generation n after the slot holding n-1 read back as that generation of this build on this card.
@@ -1017,7 +1038,9 @@ fn encode_state(bytes: &mut [u8]) {
         put(state::IRQ_CELLS + 4 * index as u32, read_word(address | DRAM_ALIAS));
     }
     put(state::OPTIONS, read_word(state::OPTIONS_ADDRESS | DRAM_ALIAS));
-    put(state::SCANOUT_CONTROL, read_word(state::SCANOUT_CONTROL_ADDRESS));
+    let captured = bytes[state::SCANOUT_CONTROL_WITNESS as usize] != 0;
+    let mut put = |offset: u32, word: u32| bytes[offset as usize..offset as usize + 4].copy_from_slice(&word.to_le_bytes());
+    put(state::SCANOUT_CONTROL, if captured { read_word(state::SCANOUT_CONTROL_ADDRESS) } else { 0 });
     for (index, address) in state::GUARD_COUNT_ADDRESSES.into_iter().enumerate() {
         put(state::GUARD_COUNTS + 4 * index as u32, read_word(address | DRAM_ALIAS));
     }

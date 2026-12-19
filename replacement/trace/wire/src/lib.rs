@@ -144,9 +144,12 @@ pub mod journal {
         pub const OPTIONS: u32 = 0x17c;
         pub const OPTIONS_ADDRESS: u32 = 0x916610;
         /// Engine one's scanout control, which stock `display_reset_register_bank` 0x6c9160 reads on
-        /// Task 73 during the first capture.
+        /// Task 73 during the first capture. Read only when the witness byte, engine one's capture count
+        /// (runtime +0x54) in this block's `SCANOUT_RUNTIME` sample, is nonzero; 0 and not sampled otherwise.
         pub const SCANOUT_CONTROL: u32 = 0x180;
         pub const SCANOUT_CONTROL_ADDRESS: u32 = 0xfff6e000;
+        pub const SCANOUT_CONTROL_WITNESS: u32 = SCANOUT_RUNTIME + 4 * (SCANOUT_RUNTIME_OFFSETS.len() as u32 + 5);
+        const _: () = assert!(SCANOUT_RUNTIME_OFFSETS[5] == 0x54);
         /// The FIFO guard's slow-path count per core: owned `XM1_TRACE` counter 384 + 51 at 0xad9000.
         pub const GUARD_COUNTS: u32 = 0x184;
         pub const GUARD_COUNT_ADDRESSES: [u32; 2] = [0xadc00c, 0xadf00c];
@@ -235,6 +238,10 @@ pub mod display_progress {
     pub const MODAL_LAST_EVENT: u32 = BRING_UP;
     /// The FIFO guard's last masked local (the contaminated FIFO-control upper half and the local).
     pub const GUARD_LAST_RESIDUE: u32 = BRING_UP + 0x04;
+    /// Written by the file service, attaches counted from 1: the attach whose generation-2 transaction last
+    /// started, and the last attach whose transaction refused before writing and returned the writer to Idle.
+    pub const ATTACH_ORDINAL: u32 = BRING_UP + 0x08;
+    pub const ATTACH_RELEASED: u32 = BRING_UP + 0x0c;
     /// Count, then the last result, of the first-capture commit registration.
     pub const COMMIT_REGISTRATIONS: u32 = BRING_UP + 0x18;
     pub const COMMIT_REGISTRATION_RESULT: u32 = BRING_UP + 0x1c;
