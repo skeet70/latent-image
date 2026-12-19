@@ -8,6 +8,7 @@ import Data.Aeson (FromJSON (..), ToJSON (..), Value, eitherDecodeStrict', objec
 import qualified Data.Aeson.Key as K
 import Data.Aeson.Types (Pair)
 import Data.Bits (shiftR, (.&.))
+import Data.Int (Int32)
 import qualified Data.ByteString as B
 import qualified Data.Map.Strict as M
 import Data.Word (Word16, Word32)
@@ -29,9 +30,11 @@ seedTag, generationTag :: B.ByteString
 seedTag = "XM1JNL01BOOTJ001"
 generationTag = "XM1JNL01BOOTJ003"
 
--- | The startup-state block (`xm1_trace_wire::journal::state`), right after Task 28's stack field.
-stateBytes :: Int
-stateBytes = 0x314
+-- | The startup-state block (`xm1_trace_wire::journal::state`), right after Task 28's stack field, runs to the
+-- CRC. The S3 layout holds 0x314 bytes of it; K1's adds the timer fields at 0x314..0x370.
+stateMinimumBytes, timerStateBytes :: Int
+stateMinimumBytes = 0x314
+timerStateBytes = 0x370
 
 wordAt :: B.ByteString -> Int -> Word32
 wordAt bytes at = sum [fromIntegral (B.index bytes (at + i)) * 256 ^ i | i <- [0 .. 3 :: Int]]
@@ -104,13 +107,13 @@ decodeGeneration sites bytes = do
   unless (validCrc bytes) (Left "the generation's CRC differs")
   unless (generation >= 2 && generation <= 5) (Left ("generation " ++ show generation ++ " is not a journal generation"))
   (ring, wrap, stateAt) <- decodeRing sites bytes
-  unless (stateAt + stateBytes <= crcAt && wordAt bytes stateAt == 0x31425453) (Left "the startup-state block is absent or leaves the slot")
+  unless (stateAt + stateMinimumBytes <= crcAt && wordAt bytes stateAt == 0x31425453) (Left "the startup-state block is absent or leaves the slot")
   let readStatuses = [wordAt bytes 28, wordAt bytes 32]
       root = map (wordAt bytes) [40, 44 .. 100]
       application = map (wordAt bytes) [104, 108 .. 164]
       trace = map (wordAt bytes) [traceOffset, traceOffset + 4 .. traceOffset + 4 * (traceWords - 1)]
   pure (StartupGeneration generation build (wordAt bytes 24) (wordAt bytes 36) readStatuses root application trace ring wrap
-    (map (wordAt bytes) [stateAt, stateAt + 4 .. stateAt + stateBytes - 4]))
+    (map (wordAt bytes) [stateAt, stateAt + 4 .. crcAt - 4]))
 
 decodeRing :: M.Map Word16 String -> B.ByteString -> Either String (StartupRing, StartupWrap, Int)
 decodeRing sites bytes = do
@@ -264,7 +267,7 @@ generationJson generation =
 
 -- | The startup-state block's fields by their `journal::state` offsets.
 stateJson :: [Word32] -> Value
-stateJson block = object
+stateJson block = object (
   [ "tick" .= at 0x004
   , "gate" .= object
       [ "channel_states" .= [half (0x008 + 2 * m) | m <- [0 .. 5]]
@@ -290,6 +293,7 @@ stateJson block = object
       [ "last_sequence" .= at 0x300, "acknowledged_sequence" .= at 0x304, "owned_frames" .= at 0x308
       , "wait_failures" .= at 0x30c, "drain" .= at 0x310 ]
   , "progress" .= progressJson ]
+  ++ ["timer" .= timerJson | length block >= timerStateBytes `div` 4])
   where
     at :: Int -> Word32
     at offset = if offset `div` 4 < length block then block !! (offset `div` 4) else 0
@@ -331,6 +335,34 @@ stateJson block = object
       , "frame_words" .= [hex (progressAt (0x180 + 4 * i)) | i <- [0 .. 7]]
       , "guard_words" .= [hex (progressAt (0x1c0 + 4 * i)) | i <- [0 .. 7]] ]
     fromString' = K.fromString
+    timerRow domain = let row offset = at (0x314 + 0x10 * domain + offset) in (row 0x00, row 0x04, row 0x08)
+    timerKernel domain = let word index = at (0x334 + 28 * domain + 4 * index) in
+      (word 0, word 1, word 2, word 3, word 4, word 5, word 6)
+    cursor = at 0x36c
+    -- Signed clock units from the tick word to node 1's expiry.
+    dueIn domain = let (tick, _, _, expiry, _, _, _) = timerKernel domain
+      in fromIntegral (fromIntegral (expiry - tick) :: Int32) :: Integer
+    causes = concat
+      [ [ name ++ "-" ++ label
+        | let (linked, exhausted, _) = timerRow domain
+        , (name, count) <- [("linked-entry-refused", linked), ("arena-exhausted", exhausted)], count /= 0 ]
+        ++ [ "heap-count-corrupt-" ++ label | let (_, _, count, _, _, _, _) = timerKernel domain, count > 184 ]
+        ++ [ "head-overdue-" ++ label | let (_, _, count, _, _, _, _) = timerKernel domain, count /= 0, dueIn domain < -10 ]
+      | (domain, label) <- zip [0, 1] ["a", "b"] ]
+      ++ [ "task-pool-in-timer-arena" | cursor .&. 0xbfffffff > 0xa5a200 ]
+    domainJson domain =
+      let (linked, exhausted, lastEntry) = timerRow domain
+          (tick, base, count, expiry, entry, callback, highest) = timerKernel domain
+      in object
+        [ "owned" .= object
+            [ "linked_refusals" .= linked, "exhausted_refusals" .= exhausted, "last_refused_entry" .= hex lastEntry ]
+        , "kernel" .= object
+            [ "tick" .= tick, "ticks" .= (if tick == 0 then 0 else tick `div` 10 - 1), "base" .= base, "count" .= count
+            , "high_water" .= highest, "head_expiry" .= expiry, "head_entry" .= hex entry, "head_callback" .= hex callback
+            , "head_due_in" .= (if count == 0 then Nothing else Just (dueIn domain)) ] ]
+    timerJson = object
+      [ "a" .= domainJson 0, "b" .= domainJson 1, "task_pool_cursor" .= hex cursor
+      , "causes" .= (causes :: [String]) ]
 
 ringJson :: StartupRing -> Value
 ringJson ring = object

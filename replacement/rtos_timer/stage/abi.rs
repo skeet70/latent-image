@@ -10,9 +10,9 @@ mod timer;
 
 use core::arch::asm;
 use timer::layout::{Domain, GuestAddress, KernelContext, LockRecord, TimerArena};
-use timer::{
-    insert, remove, tick, Capacity, Expiry, Machine, Scheduler, TimerEntry, TimerError, TimerHeap,
-};
+use timer::{insert, remove, tick, Capacity, Expiry, Machine, Scheduler, TimerEntry, TimerHeap};
+#[cfg(feature = "progress")]
+use timer::TimerError;
 
 #[cfg(feature = "domain-a")]
 const ENTRY: Domain = Domain::A;
@@ -28,7 +28,13 @@ const CONFIGURATION_WORD: GuestAddress = GuestAddress(0x400e_4694);
 const ARENA: TimerArena = ENTRY.timer_arena();
 
 /// The owned arena's logical node bound; 184 nodes fit its 0x800 bytes.
+#[cfg(not(feature = "capacity-control"))]
 const TIMER_CAPACITY: Capacity = Capacity::from_static(ARENA.capacity);
+/// The refusal control's bound, below the node count the K1 routes reach.
+#[cfg(feature = "capacity-control")]
+const TIMER_CAPACITY: Capacity = Capacity::from_static(CONTROL_CAPACITY);
+#[cfg(feature = "capacity-control")]
+const CONTROL_CAPACITY: u32 = 8;
 
 const _: () = assert!(ARENA.fits());
 
@@ -57,6 +63,43 @@ impl Machine for Cpu {
 #[inline(always)]
 fn current_context() -> KernelContext {
     KernelContext(GuestAddress(read(ENTRY.words().current_context)))
+}
+
+/// This domain's code's row of `xm1_trace_wire::display_progress` timer words.
+#[cfg(feature = "progress")]
+mod progress {
+    use super::{read, write, GuestAddress, TimerError};
+    use xm1_trace_wire::display_progress as row;
+
+    #[cfg(feature = "domain-a")]
+    const ROW: u32 = row::TIMER;
+    #[cfg(feature = "domain-b")]
+    const ROW: u32 = row::TIMER + row::TIMER_ROW_BYTES;
+
+    #[derive(Clone, Copy)]
+    #[repr(u32)]
+    enum Refusal {
+        Linked = row::TIMER_LINKED,
+        Exhausted = row::TIMER_EXHAUSTED,
+    }
+
+    #[inline(always)]
+    fn word(offset: u32) -> GuestAddress {
+        GuestAddress(row::ALIAS | (row::BASE + ROW + offset))
+    }
+
+    #[inline(never)]
+    #[link_section = ".text.timer_progress_refuse"]
+    fn refuse(refusal: Refusal, entry: u32) {
+        let at = word(refusal as u32);
+        write(at, read(at).wrapping_add(1));
+        write(word(row::TIMER_LAST_ENTRY), entry);
+    }
+
+    #[inline(always)]
+    pub fn insert_refused(error: TimerError, entry: u32) {
+        refuse(if let TimerError::Exhausted = error { Refusal::Exhausted } else { Refusal::Linked }, entry);
+    }
 }
 
 #[inline(always)]
@@ -161,7 +204,9 @@ fn heap(context: KernelContext) -> TimerHeap {
     TimerHeap::from_context(&Cpu, context, TIMER_CAPACITY)
 }
 
-#[cfg_attr(not(feature = "bank"), no_mangle)]
+// Under `progress` the initialize, remove and tick bodies start at their entries; only insert keeps a veneer.
+#[cfg_attr(not(any(feature = "bank", feature = "progress")), no_mangle)]
+#[cfg_attr(feature = "progress", export_name = "xm1_rtos_timer_initialize")]
 #[cfg_attr(all(feature = "bank", feature = "domain-a"), export_name = "xm1_rtos_timer_initialize_a")]
 #[cfg_attr(all(feature = "bank", feature = "domain-b"), export_name = "xm1_rtos_timer_initialize_b")]
 #[inline(never)]
@@ -176,10 +221,17 @@ pub extern "C" fn xm1_rtos_timer_initialize_body() {
 #[inline(never)]
 #[link_section = ".text.timer_body_insert"]
 pub extern "C" fn xm1_rtos_timer_insert_body(context: KernelContext, entry: TimerEntry, expiry: u32) {
-    let _ = insert(&Cpu, heap(context), entry, Expiry(expiry));
+    let result = insert(&Cpu, heap(context), entry, Expiry(expiry));
+    #[cfg(feature = "progress")]
+    if let Err(error) = result {
+        progress::insert_refused(error, entry.address().0);
+    }
+    #[cfg(not(feature = "progress"))]
+    let _ = result;
 }
 
-#[cfg_attr(not(feature = "bank"), no_mangle)]
+#[cfg_attr(not(any(feature = "bank", feature = "progress")), no_mangle)]
+#[cfg_attr(feature = "progress", export_name = "xm1_rtos_timer_remove")]
 #[cfg_attr(all(feature = "bank", feature = "domain-a"), export_name = "xm1_rtos_timer_remove_a")]
 #[cfg_attr(all(feature = "bank", feature = "domain-b"), export_name = "xm1_rtos_timer_remove_b")]
 #[inline(never)]
@@ -188,7 +240,8 @@ pub extern "C" fn xm1_rtos_timer_remove_body(context: KernelContext, entry: Time
     let _ = remove(&Cpu, heap(context), entry);
 }
 
-#[cfg_attr(not(feature = "bank"), no_mangle)]
+#[cfg_attr(not(any(feature = "bank", feature = "progress")), no_mangle)]
+#[cfg_attr(feature = "progress", export_name = "xm1_rtos_timer_tick")]
 #[cfg_attr(all(feature = "bank", feature = "domain-a"), export_name = "xm1_rtos_timer_tick_a")]
 #[cfg_attr(all(feature = "bank", feature = "domain-b"), export_name = "xm1_rtos_timer_tick_b")]
 #[inline(never)]
@@ -204,12 +257,23 @@ pub extern "C" fn xm1_rtos_timer_tick_body() -> i32 {
         },
     ) {
         Ok(()) => 0,
-        Err(TimerError::Context) | Err(TimerError::InterruptMasked) => -25,
         Err(_) => -25,
     }
 }
 
 #[cfg(not(feature = "bank"))]
+core::arch::global_asm!(
+    ".pushsection .text.timer_insert, \"ax\", %progbits",
+    ".arm",
+    ".global xm1_rtos_timer_insert",
+    ".type xm1_rtos_timer_insert, %function",
+    "xm1_rtos_timer_insert:",
+    "b xm1_rtos_timer_insert_body",
+    ".size xm1_rtos_timer_insert, . - xm1_rtos_timer_insert",
+    ".popsection",
+);
+
+#[cfg(not(any(feature = "bank", feature = "progress")))]
 core::arch::global_asm!(
     ".pushsection .text.timer_initialize, \"ax\", %progbits",
     ".arm",
@@ -218,14 +282,6 @@ core::arch::global_asm!(
     "xm1_rtos_timer_initialize:",
     "b xm1_rtos_timer_initialize_body",
     ".size xm1_rtos_timer_initialize, . - xm1_rtos_timer_initialize",
-    ".popsection",
-    ".pushsection .text.timer_insert, \"ax\", %progbits",
-    ".arm",
-    ".global xm1_rtos_timer_insert",
-    ".type xm1_rtos_timer_insert, %function",
-    "xm1_rtos_timer_insert:",
-    "b xm1_rtos_timer_insert_body",
-    ".size xm1_rtos_timer_insert, . - xm1_rtos_timer_insert",
     ".popsection",
     ".pushsection .text.timer_remove, \"ax\", %progbits",
     ".arm",

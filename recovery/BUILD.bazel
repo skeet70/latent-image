@@ -283,6 +283,7 @@ haskell_test(
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
         ":sd-telemetry-journal",
+        "//host:aeson",
         "//host:base",
         "//host:bytestring",
         "//host:containers",

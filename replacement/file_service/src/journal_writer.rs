@@ -1060,6 +1060,38 @@ fn encode_state(bytes: &mut [u8]) {
             at += 4;
         }
     }
+    let rows = display_progress::BASE + display_progress::TIMER;
+    for (index, address) in (rows..rows + 2 * display_progress::TIMER_ROW_BYTES).step_by(4).enumerate() {
+        put(state::TIMER_PROGRESS + 4 * index as u32, read_word(display_progress::ALIAS | address));
+    }
+    for (domain, configuration) in state::TIMER_CONFIGURATIONS.into_iter().enumerate() {
+        for (index, word) in timer_kernel(configuration).into_iter().enumerate() {
+            put(state::TIMER_KERNEL + 4 * (domain as u32 * state::TIMER_KERNEL_WORDS + index as u32), word);
+        }
+    }
+    put(state::TASK_POOL_CURSOR, read_word(state::TASK_POOL_CURSOR_ADDRESS | DRAM_ALIAS));
+}
+
+/// The word at `at`, or 0 when `at` leaves DRAM.
+#[cfg(file_service_journal_startup_probe)]
+fn dram_word(at: u32) -> u32 {
+    if at & !DRAM_ALIAS < state::DRAM_END { read_word(at | DRAM_ALIAS) } else { 0 }
+}
+
+/// `state::TIMER_KERNEL` for one domain's configuration word.
+#[cfg(file_service_journal_startup_probe)]
+fn timer_kernel(configuration: u32) -> [u32; state::TIMER_KERNEL_WORDS as usize] {
+    let base = dram_word(configuration);
+    let words = if base == 0 { [0; 4] } else { [0x20, 0x24, 0x28, 0x2c].map(|offset| dram_word(base + offset)) };
+    let nodes = words[0];
+    if nodes == 0 {
+        return [0; state::TIMER_KERNEL_WORDS as usize];
+    }
+    let count = dram_word(words[1]);
+    let (expiry, entry) = if count == 0 { (0, 0) } else { (dram_word(nodes), dram_word(nodes + 4)) };
+    let callback = if entry == 0 { 0 } else { dram_word(entry + 4) };
+    let highest = (1..=state::TIMER_SCANNED_NODES).rev().find(|&node| dram_word(nodes + 8 * node - 4) != 0).unwrap_or(0);
+    [dram_word(words[3]), dram_word(words[2]), count, expiry, entry, callback, highest]
 }
 
 #[cfg(file_service_journal_startup_probe)]

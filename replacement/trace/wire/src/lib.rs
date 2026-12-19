@@ -90,7 +90,7 @@ pub mod journal {
     pub const WRAP_HEADER_BYTES: u32 = 16;
     pub const WRAP_OFFSET: u32 = RECORDS_OFFSET + RECORDS_BYTES;
     /// The latest records, overwritten oldest first; `written` counts every record past `CAPACITY`.
-    pub const WRAP_CAPACITY: u32 = 52;
+    pub const WRAP_CAPACITY: u32 = 46;
     pub const WRAP_BYTES: u32 = WRAP_CAPACITY * super::RECORD_BYTES;
     /// Summary: used request rows, used retained rows, then the rows.
     pub const SUMMARY_OFFSET: u32 = WRAP_OFFSET + WRAP_HEADER_BYTES + WRAP_BYTES;
@@ -171,7 +171,22 @@ pub mod journal {
         pub const FRAME_RECORD: u32 = 0x300;
         pub const RENDER_FRAME_RECORD: u32 = 0xb1_0000;
         pub const FRAME_RECORD_OFFSETS: [u32; 5] = [0x10, 0x18, 0x3c, 0x40, 0x38];
-        pub const BYTES: u32 = 0x314;
+        /// A copy of `display_progress` [`TIMER`, `TIMER` + 2 * `TIMER_ROW_BYTES`).
+        pub const TIMER_PROGRESS: u32 = 0x314;
+        /// Per domain, A then B, through the configuration's timer words (+0x20..+0x2c): tick, base, count,
+        /// node 1's expiry and entry, that entry's callback word, then the highest node of the first
+        /// `TIMER_SCANNED_NODES` whose entry word is nonzero (0 for none). Node words are 0 for an empty heap
+        /// and every word read through a pointer outside DRAM is 0.
+        pub const TIMER_KERNEL: u32 = 0x334;
+        pub const TIMER_KERNEL_WORDS: u32 = 7;
+        pub const TIMER_CONFIGURATIONS: [u32; 2] = [0x4005_46d4, 0x400e_4694];
+        pub const TIMER_SCANNED_NODES: u32 = 184;
+        /// The image-4 task-pool cursor.
+        pub const TASK_POOL_CURSOR: u32 = 0x36c;
+        pub const TASK_POOL_CURSOR_ADDRESS: u32 = 0x89_ea98;
+        pub const BYTES: u32 = 0x370;
+        const _: () = assert!(TIMER_PROGRESS + 2 * super::super::display_progress::TIMER_ROW_BYTES == TIMER_KERNEL);
+        const _: () = assert!(TIMER_KERNEL + 2 * 4 * TIMER_KERNEL_WORDS == TASK_POOL_CURSOR);
     }
     /// The BOOTJ003 file service's `XM1_JOURNAL_STARTUP_RECEIPT` (0xaee020) phase word, inside
     /// `STARTUP_WRITTEN_PHASES` once generation 2 was written.
@@ -272,6 +287,15 @@ pub mod display_progress {
     pub const LAMP_CODE: u32 = FRAME + 0x14;
     pub const LAMP_START_TICK: u32 = FRAME + 0x18;
     pub const LAMP_STORES: u32 = FRAME + 0x1c;
+    /// Owned timer words (K1), one row per domain's code, A at `TIMER` and B at `TIMER + TIMER_ROW_BYTES`:
+    /// inserts refused on a linked entry (index word nonzero), inserts refused on a full arena, and the last
+    /// refused entry.
+    pub const TIMER: u32 = 0x140;
+    pub const TIMER_ROW_BYTES: u32 = 0x10;
+    pub const TIMER_LINKED: u32 = 0x00;
+    pub const TIMER_EXHAUSTED: u32 = 0x04;
+    pub const TIMER_LAST_ENTRY: u32 = 0x08;
+    const _: () = assert!(TIMER >= BRING_UP + 0x3c && TIMER + 2 * TIMER_ROW_BYTES <= FRAME);
     /// FIFO guard words (S2b).
     pub const GUARD: u32 = 0x1c0;
 }

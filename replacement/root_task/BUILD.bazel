@@ -130,6 +130,7 @@ haskell_binary(
         "//replacement/record5_staging:record5-staging",
         "//replacement/saclac:saclac-render-unit",
         "//replacement/startup_artifact:startup-artifact",
+        "//replacement/task_storage:task-storage-artifact",
     ],
 )
 
