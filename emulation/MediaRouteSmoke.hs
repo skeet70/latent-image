@@ -8,7 +8,7 @@ import Control.DeepSeq (NFData (..), force)
 import Control.Exception (IOException, SomeException, displayException, evaluate, try)
 import Control.Monad (forM, forM_, unless, when)
 import qualified Crypto.Hash.SHA256 as SHA256
-import Data.Aeson (FromJSON (..), Value (..), encode, fromJSON, object, toJSON, (.=))
+import Data.Aeson (FromJSON (..), Result (..), Value (..), encode, fromJSON, object, toJSON, (.=))
 import qualified Data.Aeson as A
 import qualified Data.Aeson.Key as K
 import qualified Data.Aeson.KeyMap as KM
@@ -252,6 +252,80 @@ parseHex32 text = case T.unpack text of
   '0' : 'x' : digits | [(value, "")] <- readHex digits -> Just value
   _ -> Nothing
 
+data StartupJournalPlan = StartupJournalPlan
+  { journalSlotA :: MI.SectorExtent
+  , journalSlotB :: MI.SectorExtent
+  , journalSlotASha :: T.Text
+  , journalSlotBSha :: T.Text
+  , journalWrites :: [Word32]
+  }
+
+data NativeGateSpec = NativeGateSpec
+  { gateStartupJournal :: Maybe StartupJournalPlan
+  , gateSites :: Map.Map Word32 T.Text
+  }
+
+data JournalEvidence = JournalEvidence
+  { evidencePassed :: Bool
+  , evidenceObserved :: [Word32]
+  , evidenceComplete :: Bool
+  , evidenceReason :: Maybe T.Text
+  }
+
+parseJournalEvidence :: Value -> Maybe JournalEvidence
+parseJournalEvidence (Object fields) = do
+  journal <- objectAt "startup_journal" fields
+  passed <- num "passed" journal
+  complete <- num "complete" journal
+  observed <- case KM.lookup "observed" journal of
+    Just (Array items) -> mapM word32 (toList items)
+    _ -> Nothing
+  let reason = case KM.lookup "reason" journal of
+        Just (String text) -> Just text
+        _ -> Nothing
+  pure (JournalEvidence passed observed complete reason)
+  where
+    word32 value = case fromJSON value of
+      Success lba -> Just lba
+      Error _ -> Nothing
+parseJournalEvidence _ = Nothing
+
+parseNativeGate :: Value -> Either String NativeGateSpec
+parseNativeGate (Object fields) = do
+  journal <- case KM.lookup "startup_journal" fields of
+    Nothing -> Right Nothing
+    Just Null -> Right Nothing
+    Just (Object plan) -> Just <$> parseStartupJournal plan
+    Just _ -> Left "native gate startup_journal is not an object"
+  sites <- case objectAt "effects" fields >>= KM.lookup "sites" of
+    Nothing -> Right Map.empty
+    Just (Object table) -> Map.fromList <$> mapM site (KM.toList table)
+    Just _ -> Left "native gate effects.sites is not an object"
+  Right (NativeGateSpec journal sites)
+  where
+    site (name, String label) = maybe (Left ("native gate site " ++ T.unpack (K.toText name) ++ " is not a hex address"))
+      (\address -> Right (address, label)) (parseHex32 (K.toText name))
+    site _ = Left "native gate effects.sites has a non-text label"
+parseNativeGate _ = Left "native gate is not an object"
+
+parseStartupJournal :: Fields -> Either String StartupJournalPlan
+parseStartupJournal plan = do
+  first <- maybe (Left "startup journal lacks first_lba") Right (num "first_lba" plan)
+  firstSha <- maybe (Left "startup journal lacks slot_a_sha256") Right (textAt "slot_a_sha256" plan)
+  secondSha <- maybe (Left "startup journal lacks slot_b_sha256") Right (textAt "slot_b_sha256" plan)
+  writes <- case KM.lookup "writes" plan of
+    Just (Array items) -> mapM address (toList items)
+    _ -> Left "startup journal lacks its ordered writes"
+  unless (not (null writes) && all (\lba -> lba == first || lba == first + 8) writes)
+    (Left "startup journal writes leave the two slots")
+  slotA <- either Left Right (MI.sectorExtent first 8)
+  slotB <- either Left Right (MI.sectorExtent (first + 8) 8)
+  Right (StartupJournalPlan slotA slotB firstSha secondSha writes)
+  where
+    address value = case fromJSON value of
+      Success lba -> Right lba
+      Error _ -> Left "startup journal write is not a sector address"
+
 
 -- Journal -------------------------------------------------------------------------------------
 
@@ -491,13 +565,14 @@ inspectionLabel :: InspectionPhase -> T.Text
 inspectionLabel BeforeRoute = "media-inspection-before"
 inspectionLabel _ = "media-inspection-after"
 
-inspectCard :: FilePath -> FilePath -> InspectionPhase -> Bridge -> Journal -> (CardView -> IO a) -> IO a
-inspectCard original directory phase bridge journal consume = withBinaryFile original ReadMode $ \input -> do
+inspectCard :: Maybe StartupJournalPlan -> FilePath -> FilePath -> InspectionPhase -> Bridge -> Journal -> (CardView -> IO a) -> IO a
+inspectCard plan original directory phase bridge journal consume = withBinaryFile original ReadMode $ \input -> do
   (before, _) <- mediaState bridge
   total <- newIORef (0 :: Word64)
   reports <- newIORef []
   matches <- newIORef True
-  let reader (Sector first) count = do
+  let excluded = maybe [] (\journalPlan -> [journalSlotA journalPlan, journalSlotB journalPlan]) plan
+      reader (Sector first) count = do
         used <- readIORef total
         require (used + fromIntegral count <= 262144) "card inspection exceeds its 128 MiB read budget"
         writeIORef total (used + fromIntegral count)
@@ -507,12 +582,15 @@ inspectCard original directory phase bridge journal consume = withBinaryFile ori
           require (at <= toInteger (maxBound :: Word32)) "card inspection sector address wraps"
           extent <- either harness pure (MI.sectorExtent (fromInteger at) n)
           actual <- readSectors bridge (Sector (fromInteger at)) n
-          hSeek input AbsoluteSeek (MI.extentByteOffset extent)
-          expected <- B.hGet input (MI.extentByteCount extent)
-          comparison <- either harness pure (MI.inspect extent expected actual)
-          modifyIORef' matches (&& MI.inspectionMatches comparison)
-          report <- evaluate (force (MI.inspectionValue comparison))
-          modifyIORef' reports (report :)
+          forM_ (MI.extentOutside excluded extent) $ \piece -> do
+            let skip = fromIntegral (MI.extentFirst piece - fromInteger at) * 512
+                bytes = MI.extentByteCount piece
+            hSeek input AbsoluteSeek (MI.extentByteOffset piece)
+            expected <- B.hGet input bytes
+            comparison <- either harness pure (MI.inspect piece expected (B.take bytes (B.drop skip actual)))
+            modifyIORef' matches (&& MI.inspectionMatches comparison)
+            report <- evaluate (force (MI.inspectionValue comparison))
+            modifyIORef' reports (report :)
           pure actual)
   result <- walkCard reader >>= consume
   (after, _) <- mediaState bridge
@@ -523,6 +601,7 @@ inspectCard original directory phase bridge journal consume = withBinaryFile ori
       report = object
         [ "scope" .= ("actual inserted-card sectors versus immutable original file, including allocation slack" :: T.Text)
         , "sectors_read" .= sectors, "read_budget_sectors" .= (262144 :: Int)
+        , "journal_extents_excluded" .= [object ["first" .= MI.extentFirst e, "sectors" .= MI.extentSectors e] | e <- excluded]
         , "all_sectors_match_original" .= allMatch, "media_state_unchanged" .= unchanged
         , "media_state_before" .= Object before, "media_state_after" .= Object after
         , "reads" .= comparisons ]
@@ -1274,6 +1353,7 @@ data Observed = Observed
   , obsJpegCursor :: IORef PJ.Cursor
   , obsJpegBatch :: IORef Int
   , obsHitFloor :: IORef TraceHitFloor
+  , obsJournalSlots :: IORef (Maybe (Digest, Digest))
   }
 
 data NewFile = NewFile { newJpeg :: Bool, newValue :: Value }
@@ -1288,7 +1368,7 @@ newObserved = Observed <$> newIORef Nothing <*> newIORef [] <*> newIORef 0 <*> n
   <*> newIORef Nothing
   <*> newIORef []
   <*> newIORef False <*> newIORef PJ.initialCursor <*> newIORef 0
-  <*> newIORef (TraceHitFloor 0)
+  <*> newIORef (TraceHitFloor 0) <*> newIORef Nothing
 
 -- | Folds hits into the ledger and returns their journal record; after the press, kept hits also feed the verdict.
 foldHits :: Observed -> TracePhase -> [Hit] -> IO Value
@@ -1684,17 +1764,26 @@ newFiles directory before after = fmap concat . forM (viewFolders after) $ \fold
 fileServiceLabel :: String -> T.Text
 fileServiceLabel name = T.pack ("owned-file-service-" ++ name)
 
-requiredFileEntries :: FS.ColdFileService -> [String]
-requiredFileEntries service
-  | "route" `elem` names = ["route", "read_worker"]
-  | otherwise = names
+selectedFileCut :: Options -> Maybe FS.FileServiceCut
+selectedFileCut options = case optColdFileService options of
+  Just (ColdFileServicePath cut _) -> Just cut
+  Nothing -> Nothing
+
+startupFileEntries :: [String]
+startupFileEntries = ["volume_attach_worker", "rebuild_catalog_worker", "find_first_entry_worker", "capacity_worker"]
+
+requiredFileEntries :: FS.FileServiceCut -> FS.ColdFileService -> [String]
+requiredFileEntries cut service
+  | cut `elem` [FS.WholeFileService, FS.WholeFileServiceJournal] = filter (`elem` names) ["route", "read_worker"]
+  | "route" `elem` names = filter (`elem` names) ["route", "read_worker"]
+  | otherwise = [name | name <- names, name `notElem` startupFileEntries]
   where names = map FS.entryName (FS.coldEntries service)
 
-fileServiceSites :: FS.ColdFileService -> [Site]
-fileServiceSites service =
+fileServiceSites :: FS.FileServiceCut -> FS.ColdFileService -> [Site]
+fileServiceSites cut service =
   [Site (FS.entryTarget entry) (fileServiceLabel name) "linked cold file service"
   | entry <- FS.coldEntries service, let name = FS.entryName entry,
-    name `elem` ("open_worker" : "close_worker" : "seek_worker" : requiredFileEntries service)] ++
+    name `elem` ("open_worker" : "close_worker" : "seek_worker" : requiredFileEntries cut service)] ++
   [Site address label "bound owned call to retained filesystem"
   | FS.Boundary operation pc <- FS.coldBoundaries service,
     (address,label) <- [(pc,fileCallLabel operation), (pc+4,fileReturnLabel operation)]]
@@ -1932,14 +2021,16 @@ checkFileServiceGuest bridge journal service = do
   note journal "cold-file-service-guest-bytes" (object
     ["spans" .= length spans, "bytes" .= sum (map (B.length . FS.spanBytes) spans)])
 
-runRoute :: Options -> Maybe PO.Package -> Maybe FS.ColdFileService -> Maybe (TraceBoundary -> IO ()) -> IORef (Maybe PO.Witness) -> IORef (Maybe PO.QualificationEvidence) -> FilePath -> FilePath -> Bridge -> Journal -> Observed -> IO ()
-runRoute options owned fileService telemetry ownedPreparation ownedWitness directory original bridge journal observed = do
+runRoute :: Options -> Maybe NativeGateSpec -> Maybe PO.Package -> Maybe FS.ColdFileService -> Maybe (TraceBoundary -> IO ()) -> IORef (Maybe PO.Witness) -> IORef (Maybe PO.QualificationEvidence) -> FilePath -> FilePath -> Bridge -> Journal -> Observed -> IO ()
+runRoute options gate owned fileService telemetry ownedPreparation ownedWitness directory original bridge journal observed = do
   let route = optRoute options
+      journalPlan = gate >>= gateStartupJournal
+      fileCut = fromMaybe FS.WholeFileService (selectedFileCut options)
       resetPause = [Site start jpegResetPause "owned reset entry after pending status publication"
         | isJust telemetry, (PC.JpegReset, start, _) <- PO.deviceServices owned]
       receipt = fileService >>= FS.coldFileReceipt
       sites = routeSites route ++ (if route == PlayRoute then decodeObservationSites owned else [])
-        ++ maybe [] fileServiceSites fileService ++ [site | isJust receipt, site <- fileCallbackSites]
+        ++ maybe [] (fileServiceSites fileCut) fileService ++ [site | isJust receipt, site <- fileCallbackSites]
       completionReads = ["reads" .= fileCompletionReads sites | isJust receipt]
   forM_ fileService (checkFileServiceGuest bridge journal)
   mediaTaskAtReady <- forM receipt $ \placed -> do
@@ -1960,7 +2051,7 @@ runRoute options owned fileService telemetry ownedPreparation ownedWitness direc
     either harness pure (PJ.parseBegin (Object begun))
     writeIORef (obsJpegActive observed) True
     note journal "jpeg-observation-begin" (Object begun)
-  (before, target, fixture) <- inspectCard original directory BeforeRoute bridge journal $ \view -> do
+  (before, target, fixture) <- inspectCard journalPlan original directory BeforeRoute bridge journal $ \view -> do
     (target, fixture) <- verifyFixture view
     pure (view, target, fixture)
   note journal "card-before" (viewValue before)
@@ -2058,9 +2149,29 @@ runRoute options owned fileService telemetry ownedPreparation ownedWitness direc
   note journal "image-input-after-press" (Object fingerprint1)
   recorderServiceState bridge >>= note journal "recorder-service-after-press" . recorderServiceValue
   rawSamples bridge (optRamp options) input1 >>= note journal "raw-samples-after-press" . maybe Null snd
-  let window index quiet previous hitIndex
-        | index > optWindows options || quiet >= 2 = pure previous
-        | otherwise = do
+  journalRemaining <- forM journalPlan $ \plan -> do
+    let path = directory </> "bridge" </> "native-application.json"
+    present <- doesFileExist path
+    prefix <- if present then do
+        report <- either (harness . ("native application report: " ++)) pure . A.eitherDecodeStrict' =<< B.readFile path
+        case report of
+          Object fields -> case objectAt "startup_journal" fields >>= KM.lookup "observed" of
+            Just (Array items) -> mapM (\value -> case (fromJSON value :: Result Word32) of
+              Success lba -> pure lba
+              Error _ -> harness "startup journal observed entry is not a sector address") (toList items)
+            _ -> harness "native application report lacks its startup journal prefix"
+          _ -> harness "native application report is not an object"
+      else harness "native application report is missing before the route"
+    require (length prefix <= length (journalWrites plan)) "startup journal prefix exceeds its plan"
+    pure (drop (length prefix) (journalWrites plan))
+  let window index quiet previous hitIndex = do
+        commandsSoFar <- readIORef (obsCommands observed)
+        let journalSettled = case journalRemaining of
+              Nothing -> True
+              Just expected -> [sdArgument c | (_, c) <- commandsSoFar, isWrite c] == expected
+        if index > optWindows options || (quiet >= 2 && journalSettled)
+          then pure previous
+          else do
             (sdFields, sd) <- if index == 0 then mediaState bridge else do
               reply <- if captureObservationEnabled (optCaptureObservation options)
                 then captureAdvance bridge journal observed CS.Window (command "capture-observation-window" [])
@@ -2152,7 +2263,7 @@ runRoute options owned fileService telemetry ownedPreparation ownedWitness direc
              , "programmed_jobs" .= programmed, "endpoint_loads" .= endpoints, "released_jobs" .= released, "all_jobs_sampled" .= covered]))
   decode <- readIORef (obsDecode observed)
   note journal "decode-binding" (maybe Null snd decode)
-  (after, intact, added) <- inspectCard original directory (if route == PlayRoute then AfterPlayback else AfterCapture) bridge journal $ \view -> do
+  (after, intact, added) <- inspectCard journalPlan original directory (if route == PlayRoute then AfterPlayback else AfterCapture) bridge journal $ \view -> do
     intact <- try (verifyFixture view)
     added <- newFiles directory before view
     pure (view, intact, added)
@@ -2163,6 +2274,12 @@ runRoute options owned fileService telemetry ownedPreparation ownedWitness direc
   shot <- capture bridge "final"
   writeIORef (obsShotFinal observed) (Just shot)
   note journal "capture-final" (shotValue shot)
+  forM_ journalPlan $ \plan -> do
+    let readSlot extent = readSectors bridge (Sector (MI.extentFirst extent)) (MI.extentSectors extent)
+    first <- readSlot (journalSlotA plan)
+    second <- readSlot (journalSlotB plan)
+    writeIORef (obsJournalSlots observed) (Just (digest first, digest second))
+    note journal "startup-journal-slots" (object ["slot_a_sha256" .= digestText (digest first), "slot_b_sha256" .= digestText (digest second)])
 
 -- Verdict -------------------------------------------------------------------------------------
 
@@ -2205,8 +2322,8 @@ sessionStopBoundary (Object fields)
   | Just (String _) <- KM.lookup "bridge_error" fields = Just BridgeCommandFailure
 sessionStopBoundary _ = Nothing
 -- | Ordered findings; the first gate that does not hold, or is unknown, names where the route stopped.
-verdict :: Route -> Bool -> Observed -> IO ([Judged], Maybe GateName)
-verdict route lensOn observed = do
+verdict :: Maybe NativeGateSpec -> Maybe JournalEvidence -> Route -> Bool -> Observed -> IO ([Judged], Maybe GateName)
+verdict gate evidence route lensOn observed = do
   pressReply <- readIORef (obsPressReply observed)
   stop <- readIORef (obsStop observed)
   commands <- readIORef (obsCommands observed)
@@ -2229,6 +2346,7 @@ verdict route lensOn observed = do
   beforeHits <- readIORef (obsBeforeHits observed)
   recovered <- readIORef (obsRecovered observed)
   captureProgress <- readIORef (obsCapture observed)
+  slots <- readIORef (obsJournalSlots observed)
   let settle = pressReply >>= objectAt "settle" >>= textAt "status"
       r0s label = [r | hit <- hitsAt label hits, Just r <- [hitR0 hit]]
       count = sincePress ledger
@@ -2250,6 +2368,30 @@ verdict route lensOn observed = do
             (object ["ui_mode_current" .= cell cellsBefore "ui_mode_current", "shooting_mode" .= cell cellsBefore "shooting_mode"])
             "reports/service-shoot-feasibility.md:127; reports/autofocus-static-map.md:35"
         , Finding "pre-press-frames-identical" Context (prePressStable == Just True) (toJSON prePressStable) "screenshots pre-press-a.png and pre-press.png" ]
+      journalFindings =
+        [ Finding "startup-journal-writes-match-plan" Gate holds detail
+            "native gate startup_journal; bridge native-application.json; media-state window census"
+        | plan <- maybe [] pure (gate >>= gateStartupJournal), let (holds, detail) = journalVerdict plan ]
+      journalVerdict plan =
+        let planned = journalWrites plan
+            bridgeWrites = maybe [] evidenceObserved evidence
+            harnessWrites = map sdArgument writeCommands
+            remaining = drop (length bridgeWrites) planned
+            slotsMatch = case slots of
+              Just (Digest first, Digest second) ->
+                (first /= T.unpack (journalSlotASha plan)) == (MI.extentFirst (journalSlotA plan) `elem` planned)
+                  && (second /= T.unpack (journalSlotBSha plan)) == (MI.extentFirst (journalSlotB plan) `elem` planned)
+              Nothing -> False
+            holds = maybe False evidencePassed evidence && bridgeWrites == take (length bridgeWrites) planned
+              && harnessWrites == remaining && slotsMatch && lost == 0
+            detail = object
+              [ "planned" .= planned, "bridge_observed" .= bridgeWrites, "harness_observed" .= harnessWrites
+              , "bridge_passed" .= fmap evidencePassed evidence, "bridge_complete" .= fmap evidenceComplete evidence
+              , "bridge_reason" .= (evidence >>= evidenceReason)
+              , "slot_a_sha256" .= fmap (\(Digest first, _) -> first) slots
+              , "slot_b_sha256" .= fmap (\(_, Digest second) -> second) slots
+              , "commands_outside_history" .= lost ]
+        in (holds, detail)
       play =
         [ Finding "playback-ui-mode" Gate (cell cellsAfterPress "ui_mode_current" == Just 4 && cell cellsAfterPress "ui_mode_previous" == Just 3)
             (object [ "ui_mode_current_after_press" .= cell cellsAfterPress "ui_mode_current"
@@ -2338,13 +2480,15 @@ verdict route lensOn observed = do
                     , "modal_4a_state_final" .= cell cellsFinal "modal_4a_state"
                     , "reccont_class_final" .= cell cellsFinal "reccont_class" ])
             "af/functions/00e1dc9c.c, 00ddb5cc.c, 00dd68b8.c, 00c6ce48.c, 00e36208.c" ]
-      findings = common ++ (if route == PlayRoute then play else shutter)
+      findings = common ++ (if route == PlayRoute then play ++ journalFindings else shutter)
       routeEnded = isJust targetAfter
       traceComplete = isNothing stop || isJust recovered
       reasons =
         [ ("raw-dma-matches-ramp12", "no ramp comparison was made") | maybe True (isNothing . fst) raw ]
+        ++ [ ("startup-journal-writes-match-plan", "the bridge wrote no startup journal report")
+           | isJust (gate >>= gateStartupJournal), isNothing evidence ]
         ++ [ (name, "the route ended before its final card walk and capture") | not routeEnded
-           , name <- ["final-frame-differs-from-pre-press-frame", "decode-source-in-loaded-file", "completed-decode-source-layout-and-extent", "card-written", "new-jpeg-on-card", "fixture-unchanged-after"] ]
+           , name <- ["final-frame-differs-from-pre-press-frame", "decode-source-in-loaded-file", "completed-decode-source-layout-and-extent", "card-written", "new-jpeg-on-card", "fixture-unchanged-after", "startup-journal-writes-match-plan"] ]
         ++ [ (name, "trace hits after the last collected window were not recovered") | not traceComplete
            , name <- ["target-sectors-read", "admitted", "save-chain-entered", "raw-open-requested", "raw-open-returned-success", "raw-irq-handler-entered", "ui-816-posted-after-press"] ]
         ++ [ (name, "bounded capture observation has missing event detail or an uncollected interval")
@@ -2415,6 +2559,14 @@ observeConstructionState directory bridge journal = do
     ["interval" .= ("paused after natural preparation, before prefix guard end" :: T.Text)
     , "snapshots" .= snapshots])
 
+bindFileService :: FS.FileServiceCut -> B.ByteString -> Either String FS.ColdFileService
+bindFileService FS.WholeFileService bytes = do
+  service <- FS.bindColdFileService bytes
+  case FS.coldJournalProbe service of
+    Nothing -> FS.selectFileServiceCut FS.WholeFileService service
+    Just _ -> FS.selectFileServiceCut FS.WholeFileServiceJournal service
+bindFileService cut bytes = FS.bindColdFileService bytes >>= FS.selectFileServiceCut cut
+
 main :: IO ()
 main = do
   options <- getArgs >>= parseOptions
@@ -2428,7 +2580,7 @@ main = do
       elfBytes <- B.readFile elf
       Just <$> either harness pure (PO.bindColdPlayback parentBytes runtimeBytes elfBytes)
   fileService <- forM (optColdFileService options) $ \(ColdFileServicePath cut elf) ->
-    B.readFile elf >>= \bytes -> either harness pure (FS.bindColdFileService bytes >>= FS.selectFileServiceCut cut)
+    B.readFile elf >>= \bytes -> either harness pure (bindFileService cut bytes)
   let owned = case cold of
         Just playback -> Just (PO.coldPackage playback)
         Nothing -> snd <$> installed
@@ -2450,12 +2602,16 @@ main = do
   let bridgePath = optSdk options </> "bin/fujimod-xm1-ram-push"
   forM_ ([bridgePath, runDocument, firmware, nand, rom] ++ maybe [] pure nativeGate) $ \path ->
     doesFileExist path >>= \present -> require present (path ++ " is missing")
-  nativeGateSha <- forM nativeGate $ \path -> do
+  nativeGateSpec <- forM nativeGate $ \path -> do
     bytes <- B.readFile path
-    require (case A.eitherDecodeStrict' bytes of
-      Right (Object fields) -> KM.lookup "application_observation_end" fields == Just (String "ready")
+    value <- either (harness . ("native SD gate: " ++)) pure (A.eitherDecodeStrict' bytes)
+    require (case value of
+      Object fields -> KM.lookup "application_observation_end" fields == Just (String "ready")
       _ -> False) "media routes require the native SD application observation to end at ready"
-    pure (digest bytes)
+    spec <- either (harness . ("native SD gate: " ++)) pure (parseNativeGate value)
+    pure (digest bytes, spec)
+  let nativeGateSha = fst <$> nativeGateSpec
+      gateSpec = snd <$> nativeGateSpec
   bridgeSha <- fileDigest bridgePath
   require (bridgeSha == optBridgeSha options) ("bridge SHA-256 " ++ digestText bridgeSha ++ " differs from --bridge-sha256")
   runSha <- fileDigest runDocument
@@ -2544,7 +2700,7 @@ main = do
       forM_ mismatch (harness . ("booted composed image: " ++) . show)
       note journal "composed-image-verified" (CU.composedImageJson image)
     snapshot TraceReady
-    stopped <- try (runRoute options owned fileService snapshotTrace ownedPreparation ownedWitness directory card bridge journal observed)
+    stopped <- try (runRoute options gateSpec owned fileService snapshotTrace ownedPreparation ownedWitness directory card bridge journal observed)
     case stopped of
       Left (BridgeStopped message) -> do
         writeIORef (obsStop observed) (Just message)
@@ -2603,7 +2759,8 @@ main = do
       | Just (Array contexts) <- KM.lookup "contexts" o, from <= length contexts
       , not (captureObservationEnabled (optCaptureObservation options))
       , rest <- drop from (toList contexts), parsed <- mapMaybe parseHit rest, length parsed == length rest -> do
-          let sites = map siteLabel (routeSites (optRoute options) ++ maybe [] fileServiceSites fileService)
+          let sites = map siteLabel (routeSites (optRoute options)
+                ++ maybe [] (fileServiceSites (fromMaybe FS.WholeFileService (selectedFileCut options))) fileService)
           traced <- foldHits observed AfterPress (filter ((`elem` sites) . hitLabel) parsed)
           writeIORef (obsRecovered observed) (Just (length rest))
           note journal "trace-recovered-from-session" (object ["from" .= from, "session_hits" .= length contexts, "trace" .= traced])
@@ -2612,7 +2769,16 @@ main = do
     _ -> pure ()
   originalAfter <- cardStat card
   originalShaAfter <- fileDigest card
-  (routeFindings, routeStopped) <- verdict (optRoute options) (optShootWithoutLens options) observed
+  journalEvidence <- case gateSpec >>= gateStartupJournal of
+    Nothing -> pure Nothing
+    Just _ -> do
+      let path = directory </> "bridge" </> "native-application.json"
+      present <- doesFileExist path
+      if present then do
+          value <- A.eitherDecodeStrict' <$> B.readFile path
+          pure (either (const Nothing) parseJournalEvidence value)
+        else pure Nothing
+  (routeFindings, routeStopped) <- verdict gateSpec journalEvidence (optRoute options) (optShootWithoutLens options) observed
   epochEvidence <- readIORef ownedWitness
   preparationWitness <- readIORef ownedPreparation
   ledger <- readIORef (obsLedger observed)
@@ -2621,8 +2787,19 @@ main = do
       calls = fileBoundaryCalls ledger afterPress <$> fileService
       fileHits = Map.fromList [(siteLabel site,
         Map.findWithDefault 0 (siteLabel site) (ledgerCounts ledger) - Map.findWithDefault 0 (siteLabel site) (ledgerBeforePress ledger))
-        | site <- maybe [] fileServiceSites fileService]
-      fileEntriesObserved = maybe False (all (\name -> Map.findWithDefault 0 (fileServiceLabel name) fileHits > 0) . requiredFileEntries) fileService
+        | site <- maybe [] (fileServiceSites (fromMaybe FS.WholeFileService (selectedFileCut options))) fileService]
+      fileCut = fromMaybe FS.WholeFileService (selectedFileCut options)
+      startupEntries = maybe [] (filter (`elem` startupFileEntries) . map FS.entryName . FS.coldEntries) fileService
+      entryLabels name = nub (fileServiceLabel name :
+        [label | entry <- maybe [] FS.coldEntries fileService, FS.entryName entry == name,
+          Just label <- [Map.lookup (FS.entrySite entry) (maybe Map.empty gateSites gateSpec)]])
+      startupHits = Map.fromList [(fileServiceLabel name,
+        Map.findWithDefault 0 (fileServiceLabel name) (ledgerBeforePress ledger))
+        | name <- startupEntries]
+      startupObserved = and [any (\label -> Map.findWithDefault 0 label (ledgerBeforePress ledger) > 0) (entryLabels name)
+        | name <- startupEntries]
+      fileEntriesObserved = maybe False (\service -> startupObserved
+        && all (\name -> Map.findWithDefault 0 (fileServiceLabel name) fileHits > 0) (requiredFileEntries fileCut service)) fileService
   let ownedFindings = case owned of
         Nothing -> []
         Just package -> [Judged (Finding name Gate (maybe False predicate epochEvidence)
@@ -2635,7 +2812,8 @@ main = do
               then "owned entry unobserved in its required preparation or PLAY interval"
               else "owned entry unobserved in the bounded PLAY interval"))
           | (name, predicate) <- PO.requiredEpochObservations package]
-      fileFindings = [Judged (Finding "owned-file-service-read-path" Gate fileEntriesObserved (toJSON fileHits)
+      fileFindings = [Judged (Finding "owned-file-service-read-path" Gate fileEntriesObserved
+        (object ["play_hits" .= fileHits, "startup_hits" .= startupHits, "startup_entries" .= startupEntries])
         (if FS.ReadWorkersOnly == cut then "linked open, seek, read and close workers during PLAY"
           else "linked file-service router and read worker during PLAY")) Nothing
         | Just (ColdFileServicePath cut _) <- [optColdFileService options]]
@@ -2701,8 +2879,14 @@ main = do
     , "card_original_sha256_after" .= digestText originalShaAfter
     , "media_inspection_reports" .= (["media-inspection-before.json", "media-inspection-after.json"] :: [T.Text]) ]
     ++ [ "second_filter_scenario" .= scenario | Just scenario <- [sessionField "second_filter_scenario"] ]
+    ++ [ "startup_journal" .= object
+        (["planned" .= journalWrites plan, "slot_a_sha256" .= journalSlotASha plan, "slot_b_sha256" .= journalSlotBSha plan] ++
+         case journalEvidence of
+           Just evidence -> ["passed" .= evidencePassed evidence, "observed" .= evidenceObserved evidence,
+             "complete" .= evidenceComplete evidence, "reason" .= evidenceReason evidence]
+           Nothing -> []) | plan <- maybe [] pure (gateSpec >>= gateStartupJournal) ]
     ++ [ "owned_file_service" .= object
-        (["entry_count" .= length (FS.coldEntries service), "play_hits" .= fileHits,
+        (["entry_count" .= length (FS.coldEntries service), "play_hits" .= fileHits, "startup_hits" .= startupHits,
           "required_entries_observed" .= fileEntriesObserved] ++
          case calls of
            Just (Right receipts) -> ["retained_filesystem_calls" .= receipts]
