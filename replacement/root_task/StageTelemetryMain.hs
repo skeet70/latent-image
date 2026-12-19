@@ -624,8 +624,8 @@ composeColdFileService cut prepared playReceipt parent image4 elf = do
 displayParents :: [String]
 displayParents =
   [ "d971113252041db117ff2bf1a680f2ee95eeccca4eb9020ca5491427e04e05cb"
-  , "a6df741f05680d22544403eb84f4a60f5b2bc67aa60ab2b688774eb0200ae0cd"
-  , "0e57a39d6e8279c687b0c82afb61b8254b85f0eae82902d7d514bd3d171e95a7" ]
+  , "c3bbe8e85b6bcd82e8f9f77ce501a55dfcaba915ac98cb504e47e1ece7654ddf"
+  , "3339178d32f2e6b669a5dc2e3f36e4450661a4b10ec16021747d98074497ba18" ]
 
 -- | The display progress words (`xm1_trace_wire::display_progress`), above the S2 display body.
 displayProgress :: (Word32, Word32)
