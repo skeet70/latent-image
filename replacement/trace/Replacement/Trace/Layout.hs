@@ -209,6 +209,7 @@ parseRecord bytes = Record (word32At bytes 0) (word16At bytes 4) (B.index bytes 
 data Kind
   = RetainedEnter | RetainedReturn | PeerPost | PeerRefused | PersistRefused | Halt | HeapRefusal | Panic
   | CompletionTimeout | Milestone | KernelPost | StorageUntrusted | Exception | MmioRead | MmioWrite
+  | OwnedEnter | OwnedReturn
   deriving (Eq, Ord, Show, Enum, Bounded)
 
 kindFromByte :: Word8 -> Maybe Kind
@@ -233,6 +234,8 @@ kindName kind = case kind of
   Exception -> "exception"
   MmioRead -> "mmio-read"
   MmioWrite -> "mmio-write"
+  OwnedEnter -> "owned-enter"
+  OwnedReturn -> "owned-return"
 
 lapOf :: Integer -> Word8
 lapOf index = fromIntegral ((index `div` fromIntegral wrapCapacity) .&. 1)

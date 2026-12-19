@@ -211,15 +211,18 @@ haskell_library(
 
 haskell_library(
     name = "sd-telemetry-journal",
-    srcs = ["PlaybackJournal.hs"],
+    srcs = ["PlaybackJournal.hs", "StartupJournal.hs"],
     src_strip_prefix = ".",
-    visibility = ["//replacement/root_task:__pkg__"],
+    visibility = ["//replacement/root_task:__pkg__", "//recovery:__pkg__"],
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
         ":sd-boot-card",
+        "//host:aeson",
         "//host:base",
         "//host:bytestring",
+        "//host:containers",
         "//replacement/fixed_image:contract",
+        "//replacement/trace:trace-lib",
     ],
 )
 

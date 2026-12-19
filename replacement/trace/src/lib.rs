@@ -29,6 +29,8 @@
 
 use core::sync::atomic::{fence, AtomicU16, AtomicU32, AtomicU8, Ordering};
 
+pub use xm1_trace_wire::{Kind, Record, RECORD_BYTES};
+
 #[cfg(test)]
 mod tests;
 
@@ -38,7 +40,6 @@ pub const PANIC_MAGIC: u32 = u32::from_le_bytes(*b"XMPN");
 /// Written last, after the exception record's other words.
 pub const EXCEPTION_MAGIC: u32 = u32::from_le_bytes(*b"XMEX");
 pub const SCHEMA: u32 = 1;
-pub const RECORD_BYTES: u32 = 16;
 pub const CORES: usize = 2;
 pub const KEEP_FIRST: usize = 384;
 pub const WRAPPING: usize = 256;
@@ -190,53 +191,6 @@ pub fn painted_use(bottom: u32, end: u32, top: u32, paint: u32, read: impl Fn(u3
     top - at
 }
 
-#[repr(u8)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Kind {
-    RetainedEnter = 1,
-    RetainedReturn = 2,
-    PeerPost = 3,
-    PeerRefused = 4,
-    PersistRefused = 5,
-    Halt = 6,
-    HeapRefusal = 7,
-    Panic = 8,
-    CompletionTimeout = 9,
-    Milestone = 10,
-    KernelPost = 11,
-    /// A NAND command issuer refused a request the request layer did not stop: (command, detail).
-    StorageUntrusted = 12,
-    /// A CPU exception reached stock's dispatcher: (pc, type << 24 | fault status bits 0..23).
-    Exception = 13,
-    /// Words are the device address and the observed value.
-    MmioRead = 14,
-    /// Words are the device address and the issued value.
-    MmioWrite = 15,
-}
-
-impl Kind {
-    pub const fn from_byte(byte: u8) -> Option<Kind> {
-        Some(match byte {
-            1 => Kind::RetainedEnter,
-            2 => Kind::RetainedReturn,
-            3 => Kind::PeerPost,
-            4 => Kind::PeerRefused,
-            5 => Kind::PersistRefused,
-            6 => Kind::Halt,
-            7 => Kind::HeapRefusal,
-            8 => Kind::Panic,
-            9 => Kind::CompletionTimeout,
-            10 => Kind::Milestone,
-            11 => Kind::KernelPost,
-            12 => Kind::StorageUntrusted,
-            13 => Kind::Exception,
-            14 => Kind::MmioRead,
-            15 => Kind::MmioWrite,
-            _ => return None,
-        })
-    }
-}
-
 /// Kinds whose records also go to the refusal area ([`Trace::keep_refusals`]); every record of a
 /// [`Budgeted`] site does too, whatever its kind.
 pub const fn refusal_class(kind: u8) -> bool {
@@ -358,16 +312,6 @@ pub const fn file_id(path: &str) -> u32 {
         index += 1;
     }
     hash
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Record {
-    pub clock: u32,
-    pub site: u16,
-    /// The kind byte without the wrapping ring's lap bit.
-    pub kind: u8,
-    pub context: u8,
-    pub words: [u32; 2],
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

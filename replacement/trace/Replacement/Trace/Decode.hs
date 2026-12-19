@@ -7,7 +7,7 @@ module Replacement.Trace.Decode
   ( Capture (..), Source (..), readSource, captureName
   , PlanMatch (..), matchPlan
   , Resolution (..), loadResolution, emptyResolution
-  , Event (..), CounterValue (..), Gap (..), Decoded (..), CensusEntry (..)
+  , Event (..), CounterValue (..), Gap (..), Decoded (..), CensusEntry (..), typedEvent
   , BootStamp (..), bootStamps, bootStages, bootSteps
   , decodeSources, decodeStopped, decodedJson, hex8, censusReadNote, censusDuringReads, fifoControlSite, fifoControlCounter, liveViewPasses
   ) where
@@ -1223,3 +1223,7 @@ typedEvent resolution core ring index trusted record =
                    , ["pc" .= code resolution a, "fault_status_bits" .= hex8 (b .&. 0x00ffffff)] )
       MmioRead -> mmio
       MmioWrite -> mmio
+      OwnedEnter -> ( "owned-enter request=" ++ hex4 (fromIntegral (a .&. 0xffff)) ++ " task=" ++ show (a `shiftR` 16)
+                    , Nothing, ["request" .= hex4 (fromIntegral (a .&. 0xffff)), "source_task" .= (a `shiftR` 16), "header" .= hex8 b] )
+      OwnedReturn -> ( "owned-return request=" ++ hex4 (fromIntegral (a .&. 0xffff)) ++ " task=" ++ show (a `shiftR` 16)
+                     , Just (hex8 b), ["request" .= hex4 (fromIntegral (a .&. 0xffff)), "source_task" .= (a `shiftR` 16), "residue" .= hex8 b] )
