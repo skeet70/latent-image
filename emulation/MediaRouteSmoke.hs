@@ -2382,14 +2382,21 @@ verdict gate evidence route lensOn observed = do
                 (first /= T.unpack (journalSlotASha plan)) == (MI.extentFirst (journalSlotA plan) `elem` planned)
                   && (second /= T.unpack (journalSlotBSha plan)) == (MI.extentFirst (journalSlotB plan) `elem` planned)
               Nothing -> False
+            counterMatch = case (sdBefore, sdFinal) of
+              (Just start, Just end) -> sdAccepted end >= sdAccepted start
+                && sdAccepted end - sdAccepted start == 8 * fromIntegral (length harnessWrites)
+              _ -> False
             holds = maybe False evidencePassed evidence && bridgeWrites == take (length bridgeWrites) planned
-              && harnessWrites == remaining && slotsMatch && lost == 0
+              && harnessWrites == remaining && all ((== 8) . commandSectors) writeCommands
+              && counterMatch && slotsMatch && lost == 0
             detail = object
               [ "planned" .= planned, "bridge_observed" .= bridgeWrites, "harness_observed" .= harnessWrites
               , "bridge_passed" .= fmap evidencePassed evidence, "bridge_complete" .= fmap evidenceComplete evidence
               , "bridge_reason" .= (evidence >>= evidenceReason)
               , "slot_a_sha256" .= fmap (\(Digest first, _) -> first) slots
               , "slot_b_sha256" .= fmap (\(_, Digest second) -> second) slots
+              , "accepted_writes_before" .= fmap sdAccepted sdBefore
+              , "accepted_writes_final" .= fmap sdAccepted sdFinal
               , "commands_outside_history" .= lost ]
         in (holds, detail)
       play =
