@@ -747,18 +747,14 @@ stageAppend reportName parents limitBody compose bootPath sysPath bodyPath symbo
 -- | The S2 display images the guard stage accepts: owned and stock-role twin on the BOOTJ003 parent.
 guardParents :: [String]
 guardParents =
-  [ "f328779967a7d857a14576b62811b09abdab44f7421efaba68c1e4225388a3b4"
-  , "3017e1d463c8287a60b8fe7ec49109d2228e33dd70dfd768baffe587183ac434" ]
+  [ "f1395f03448533153db1bce383962a49a11768f0bc6eb01dae9f811547dfb020"
+  , "95f5a8c7bc093ca8fe0d556b72348bf44d5ba5d094680b1152034ab4734c12ce" ]
 
 -- | The S2b images the render stage accepts: owned and full stock twin.
 renderParents :: [String]
 renderParents =
-  [ "18bf516fc2c33734876d1a1f6df2f0d402c9dc5524dd63cc57ed14e0d3f3ed27"
-  , "b9772e2bb515fce40cff9f7d4df19d1569071cbbae0a5862691a383eba88faae"
-  , "e7773a8c9f930bea1a333855d8aabacc457a0b26acae1a85aaca65f2be19e00f"
-  , "356cffe1faab554f0e1b5a43bec96b7a9dda1e94d106d79f7d0eeb7e2797a857"
-  , "2a58a86433a5386cb9d589c8c192425bb4f247230f006ff4e98ff5efe70eb8c4"
-  , "3250fbfabe8ebeb0383db6a04a7064699d3d0920b2334c36dfbbf96be12d61e7" ]
+  [ "3b8b25a31ae4b3ea98084d7978743458e55f83ef1f9fb27562d0bab4fafa44fb"
+  , "eccc3895c28c9f729cabfebf68c9f108e70d0318444b52388ae3f77a5509fcb1" ]
 
 writeColdStage :: B.ByteString -> B.ByteString -> [(FilePath, Value)] -> IO ()
 writeColdStage sys boot reports = do
