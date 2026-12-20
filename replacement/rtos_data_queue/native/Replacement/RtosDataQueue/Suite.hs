@@ -45,7 +45,7 @@ stagedHelpers domain =
 
 -- | `xm1_trace_wire::queue_progress`, through the uncached alias the K2 bodies write it by.
 queueProgressBase, queueProgressBytes :: Word32
-queueProgressBase = 0x40b14000
+queueProgressBase = 0x40b18000
 queueProgressBytes = 0x810
 
 data Call = Create | Delete | Send | SendPoll | SendPollHandler | SendTimeout

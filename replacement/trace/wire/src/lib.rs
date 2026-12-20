@@ -319,7 +319,7 @@ pub mod display_progress {
 /// Owned data-queue and fixed-pool counters (K2) in the fixed bank, one block per object domain, written
 /// through the uncached alias under that domain's object lock.
 pub mod queue_progress {
-    pub const BASE: u32 = 0xb1_4000;
+    pub const BASE: u32 = 0xb1_8000;
     pub const ALIAS: u32 = 0x4000_0000;
     /// Staged with the owned queues; an image without them reads 0 here.
     pub const MAGIC: u32 = u32::from_le_bytes(*b"QPG1");

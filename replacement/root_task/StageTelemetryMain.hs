@@ -879,7 +879,7 @@ queueRuns =
 -- page with its staged magic.
 queueBankStart, queuePage, queuePageMagic, queuePageBytes :: Word32
 queueBankStart = 0xb10c00
-queuePage = 0xb14000
+queuePage = 0xb18000
 queuePageMagic = 0x31475051
 queuePageBytes = 0x810
 

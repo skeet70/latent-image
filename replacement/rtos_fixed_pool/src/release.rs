@@ -47,7 +47,8 @@ pub fn release<M: Wake + DivMod>(m: &M, id: PoolId, block: BlockAddress) -> Resu
     result.map(|_| ())
 }
 
-#[inline(never)]
+#[cfg_attr(not(feature = "k2"), inline(never))]
+#[cfg_attr(feature = "k2", inline(always))]
 #[cfg_attr(target_os = "none", link_section = ".text.fp_body_release_locked")]
 fn release_locked<M: Wake + DivMod>(
     m: &M,

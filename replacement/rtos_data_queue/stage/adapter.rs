@@ -89,6 +89,15 @@ extern "C" {
     fn xm1_rtos_data_queue_stock_remove_timer(record: KernelContext, entry: GuestAddress);
 }
 
+/// Stock's CPSR mask pairs: each mask returns the old I/F bits it set, each restore puts back only those.
+#[cfg(feature = "k2")]
+extern "C" {
+    fn xm1_rtos_data_queue_stock_mask_if() -> u32;
+    fn xm1_rtos_data_queue_stock_restore_if(saved: u32);
+    fn xm1_rtos_data_queue_stock_mask_i() -> u32;
+    fn xm1_rtos_data_queue_stock_restore_i(saved: u32);
+}
+
 struct Cpu;
 
 #[inline(always)]
@@ -136,6 +145,7 @@ impl Env for Cpu {
         unsafe { asm!("dsb sy", options(nostack, preserves_flags)) };
     }
 
+    #[cfg(not(feature = "k2"))]
     fn mask_if(&self) -> SavedInterrupts {
         let saved: u32;
         unsafe {
@@ -144,10 +154,12 @@ impl Env for Cpu {
         SavedInterrupts(saved)
     }
 
+    #[cfg(not(feature = "k2"))]
     fn restore_if(&self, saved: SavedInterrupts) {
         unsafe { asm!("msr cpsr_fc, {saved}", saved = in(reg) saved.0, options(nostack)) };
     }
 
+    #[cfg(not(feature = "k2"))]
     fn mask_i(&self) -> SavedMask {
         let saved: u32;
         unsafe {
@@ -156,8 +168,33 @@ impl Env for Cpu {
         SavedMask(saved)
     }
 
+    #[cfg(not(feature = "k2"))]
     fn restore_i(&self, saved: SavedMask) {
         unsafe { asm!("msr cpsr_fc, {saved}", saved = in(reg) saved.0, options(nostack)) };
+    }
+
+    #[cfg(feature = "k2")]
+    #[inline(always)]
+    fn mask_if(&self) -> SavedInterrupts {
+        SavedInterrupts(unsafe { xm1_rtos_data_queue_stock_mask_if() })
+    }
+
+    #[cfg(feature = "k2")]
+    #[inline(always)]
+    fn restore_if(&self, saved: SavedInterrupts) {
+        unsafe { xm1_rtos_data_queue_stock_restore_if(saved.0) };
+    }
+
+    #[cfg(feature = "k2")]
+    #[inline(always)]
+    fn mask_i(&self) -> SavedMask {
+        SavedMask(unsafe { xm1_rtos_data_queue_stock_mask_i() })
+    }
+
+    #[cfg(feature = "k2")]
+    #[inline(always)]
+    fn restore_i(&self, saved: SavedMask) {
+        unsafe { xm1_rtos_data_queue_stock_restore_i(saved.0) };
     }
 
     #[inline(always)]
@@ -354,6 +391,7 @@ fn facts(config: DataQueueConfig) -> Facts {
     }
 }
 
+#[cfg_attr(not(feature = "compact"), inline(always))]
 fn service(service: Service, id: EncodedId, timeout: TimeoutWord, operand: ServiceOperand) -> i32 {
     let timeout = match service {
         Service::SendTimeout | Service::ReceiveTimeout => Some(timeout.0),
@@ -560,28 +598,28 @@ macro_rules! entry {
 entry!("dq_create", "create", "create");
 #[cfg(not(feature = "no-delete"))]
 entry!("dq_delete", "delete", "delete");
-#[cfg(not(feature = "k2"))]
-entry!("dq_send", "send", "send");
-#[cfg(not(feature = "k2"))]
+#[cfg(not(feature = "compact"))]
 entry!("dq_send_poll", "send_poll", "send_poll");
-#[cfg(not(feature = "k2"))]
-entry!("dq_send_poll_handler", "send_poll_handler", "send_poll_handler");
-#[cfg(not(feature = "k2"))]
-entry!("dq_send_timeout", "send_timeout", "send_timeout");
-#[cfg(not(feature = "k2"))]
-entry!("dq_force_send", "force_send", "force_send");
-#[cfg(not(feature = "k2"))]
-entry!("dq_force_send_handler", "force_send_handler", "force_send_handler");
-#[cfg(not(feature = "k2"))]
-entry!("dq_receive", "receive", "receive");
-#[cfg(not(feature = "k2"))]
-entry!("dq_receive_poll", "receive_poll", "receive_poll");
-#[cfg(not(feature = "k2"))]
+#[cfg(not(feature = "compact"))]
 entry!("dq_receive_timeout", "receive_timeout", "receive_timeout");
+#[cfg(not(feature = "compact"))]
+entry!("dq_send", "send", "send");
+#[cfg(not(feature = "compact"))]
+entry!("dq_send_poll_handler", "send_poll_handler", "send_poll_handler");
+#[cfg(not(feature = "compact"))]
+entry!("dq_send_timeout", "send_timeout", "send_timeout");
+#[cfg(not(feature = "compact"))]
+entry!("dq_force_send", "force_send", "force_send");
+#[cfg(not(feature = "compact"))]
+entry!("dq_force_send_handler", "force_send_handler", "force_send_handler");
+#[cfg(not(feature = "compact"))]
+entry!("dq_receive", "receive", "receive");
+#[cfg(not(feature = "compact"))]
+entry!("dq_receive_poll", "receive_poll", "receive_poll");
 
-/// K2: each service entry passes its `Service` discriminant in r3 and branches to one body, leaving the
+/// Each shared entry passes its `Service` discriminant in r3 and branches to one body, leaving the
 /// caller's id, operand and timeout in r0..r2.
-#[cfg(feature = "k2")]
+#[cfg(feature = "compact")]
 macro_rules! service_entry {
     ($section:literal, $name:literal, $code:literal) => {
         global_asm!(concat!(
@@ -598,26 +636,26 @@ macro_rules! service_entry {
     };
 }
 
-#[cfg(feature = "k2")]
-service_entry!("dq_send", "send", "0");
-#[cfg(feature = "k2")]
+#[cfg(feature = "compact")]
 service_entry!("dq_send_poll", "send_poll", "1");
-#[cfg(feature = "k2")]
-service_entry!("dq_send_poll_handler", "send_poll_handler", "2");
-#[cfg(feature = "k2")]
-service_entry!("dq_send_timeout", "send_timeout", "3");
-#[cfg(feature = "k2")]
-service_entry!("dq_force_send", "force_send", "4");
-#[cfg(feature = "k2")]
-service_entry!("dq_force_send_handler", "force_send_handler", "5");
-#[cfg(feature = "k2")]
-service_entry!("dq_receive", "receive", "6");
-#[cfg(feature = "k2")]
-service_entry!("dq_receive_poll", "receive_poll", "7");
-#[cfg(feature = "k2")]
+#[cfg(feature = "compact")]
 service_entry!("dq_receive_timeout", "receive_timeout", "8");
+#[cfg(feature = "compact")]
+service_entry!("dq_send", "send", "0");
+#[cfg(feature = "compact")]
+service_entry!("dq_send_poll_handler", "send_poll_handler", "2");
+#[cfg(feature = "compact")]
+service_entry!("dq_send_timeout", "send_timeout", "3");
+#[cfg(feature = "compact")]
+service_entry!("dq_force_send", "force_send", "4");
+#[cfg(feature = "compact")]
+service_entry!("dq_force_send_handler", "force_send_handler", "5");
+#[cfg(feature = "compact")]
+service_entry!("dq_receive", "receive", "6");
+#[cfg(feature = "compact")]
+service_entry!("dq_receive_poll", "receive_poll", "7");
 
-#[cfg(feature = "k2")]
+#[cfg(feature = "compact")]
 #[no_mangle]
 #[inline(never)]
 pub extern "C" fn xm1_rtos_data_queue_service(id: i32, operand: u32, timeout: i32, code: u32) -> i32 {

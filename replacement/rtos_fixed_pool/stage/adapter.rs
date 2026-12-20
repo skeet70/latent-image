@@ -341,9 +341,9 @@ pub extern "C" fn xm1_rtos_fixed_pool_create_body(id: u32, request: u32) -> i32 
     }
 }
 
-/// K2: the entry stubs in `entries.S` pass the service in r3 and leave the caller's id, argument and
+/// The shared entry stubs in `entries.S` pass the service in r3 and leave the caller's id, argument and
 /// timeout in r0..r2; the timeout is read only for `+0xf4`.
-#[cfg(feature = "k2")]
+#[cfg(feature = "compact")]
 #[no_mangle]
 #[inline(never)]
 pub extern "C" fn xm1_rtos_fixed_pool_service(id: i32, argument: u32, timeout: i32, code: u32) -> i32 {
@@ -353,8 +353,7 @@ pub extern "C" fn xm1_rtos_fixed_pool_service(id: i32, argument: u32, timeout: i
         2 => Service::Get,
         3 => Service::Poll,
         4 => Service::TimedGet,
-        5 => Service::Release,
-        _ => Service::PollUnchecked,
+        _ => Service::Release,
     };
     let admitted = match admitted(id, service, if service == Service::TimedGet { timeout } else { 0 }) {
         Ok(admitted) => admitted,

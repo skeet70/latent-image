@@ -8,7 +8,7 @@ MEMORY {
   fp_unchecked (rx) : ORIGIN = 0x411cc, LENGTH = 0xf0
   fp_blocks (rx) : ORIGIN = 0x4b41c, LENGTH = 0x930
   fp_objects (rx) : ORIGIN = 0x4d6c4, LENGTH = 0x154
-  bank (rx) : ORIGIN = 0xb10c00, LENGTH = 0x3400
+  bank (rx) : ORIGIN = 0xb10c00, LENGTH = 0x7400
 }
 
 INCLUDE k2-a-seams.ld

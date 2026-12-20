@@ -102,7 +102,7 @@ _K2_RUNS = {
         rlib_deps = {"xm1_trace_wire": "//replacement/trace/wire:arm"},
         rustc_flags = [
             flag
-            for feature in ["domain-" + domain, "stage", "component", "k2", "stock-parity"] + features + (["no-delete"] if domain == "b" else [])
+            for feature in ["domain-" + domain, "stage", "component", "k2", "stock-parity"] + features + (["no-delete", "compact"] if domain == "b" else [])
             for flag in ["--cfg", "'feature=\"%s\"'" % feature]
         ],
     )
@@ -134,7 +134,7 @@ _K2_RUNS = {
         name = "k2%s-%s" % (variant, domain),
         rust_staticlib = ":k2%s-%s-rust" % (variant, domain),
         asm_srcs = ["//replacement/rtos_fixed_pool:stage/entries.S"],
-        asm_defines = ["FP_K2"] + (["FP_NO_DELETE"] if domain == "b" else []),
+        asm_defines = ["FP_NO_DELETE", "FP_COMPACT"] if domain == "b" else [],
         link_script = "k2-%s.ld" % domain,
         link_includes = ["k2-%s-seams.ld" % domain],
         extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
