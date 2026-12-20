@@ -32,12 +32,13 @@ generationTag = "XM1JNL01BOOTJ003"
 
 -- | The startup-state block (`xm1_trace_wire::journal::state`), right after Task 28's stack field, runs to the
 -- CRC. The S3 layout holds 0x314 bytes of it; K1's adds the timer fields at 0x314..0x370, K2's the queue
--- fields at 0x370..0x3c0, K3's the semaphore fields at 0x3c0..0x474.
-stateMinimumBytes, timerStateBytes, queueStateBytes, semaphoreStateBytes :: Int
+-- fields at 0x370..0x3c0, K3's the semaphore fields at 0x3c0..0x474, K4's the flag fields at 0x474..0x4e0.
+stateMinimumBytes, timerStateBytes, queueStateBytes, semaphoreStateBytes, flagStateBytes :: Int
 stateMinimumBytes = 0x314
 timerStateBytes = 0x370
 queueStateBytes = 0x3c0
 semaphoreStateBytes = 0x474
+flagStateBytes = 0x4e0
 
 wordAt :: B.ByteString -> Int -> Word32
 wordAt bytes at = sum [fromIntegral (B.index bytes (at + i)) * 256 ^ i | i <- [0 .. 3 :: Int]]
@@ -296,7 +297,8 @@ stateJson block = object (
   , "progress" .= progressJson ]
   ++ ["timer" .= timerJson | length block >= timerStateBytes `div` 4]
   ++ ["queue" .= queueJson | length block >= queueStateBytes `div` 4]
-  ++ ["semaphore" .= semaphoreJson | length block >= semaphoreStateBytes `div` 4])
+  ++ ["semaphore" .= semaphoreJson | length block >= semaphoreStateBytes `div` 4]
+  ++ ["flag" .= flagJson | length block >= flagStateBytes `div` 4])
   where
     at :: Int -> Word32
     at offset = if offset `div` 4 < length block then block !! (offset `div` 4) else 0
@@ -421,6 +423,13 @@ stateJson block = object (
     -- A gate task in WAIT on an A semaphore's queue at the sample; ordinary contention shows here too.
     gateWaiting index = let (state, _, queue, _) = gateTask index
       in if state .&. 0x02 /= 0 then semaphoreOf queue else Nothing
+    -- Domain A's flag number for a waited queue address inside its control table (A 0x400624b4, 16 B each).
+    flagOf queue
+      | queue >= 0x400624b4 && queue < 0x400624b4 + 16 * 120 && (queue - 0x400624b4) `mod` 16 == 0 =
+          Just ((queue - 0x400624b4) `div` 16 + 1)
+      | otherwise = Nothing
+    gateFlagWaiting index = let (state, _, queue, _) = gateTask index
+      in if state .&. 0x02 /= 0 then flagOf queue else Nothing
     -- `semaphore-timeout` counts every -50 a timed wait returned, ordinary finite expiries and timeout 0 included.
     semaphoreCauses = concat
       [ [ cause ++ "-" ++ label ++ ":" ++ show (high w)
@@ -442,13 +451,44 @@ stateJson block = object (
     gateTaskJson index = let (state, record, queue, first) = gateTask index in object
       [ "id" .= (gateIds !! index), "state" .= (state .&. 0xff), "priority" .= ((state `shiftR` 8) .&. 0xff)
       , "last_waited_semaphore" .= (state `shiftR` 24), "wait_record" .= hex record, "waited_queue" .= hex queue
-      , "waited_semaphore" .= semaphoreOf queue, "blocked_on_semaphore" .= gateWaiting index, "wait_word0" .= hex first ]
+      , "waited_semaphore" .= semaphoreOf queue, "blocked_on_semaphore" .= gateWaiting index
+      , "waited_flag" .= flagOf queue, "blocked_on_flag" .= gateFlagWaiting index, "wait_word0" .= hex first ]
     semaphoreJson = object
       [ "page" .= semaphorePage
       , "a" .= semaphoreDomainJson 0, "b" .= semaphoreDomainJson 1
       , "named" .= [namedJson index | index <- [0 .. length namedIds - 1]]
       , "gate_tasks" .= [gateTaskJson index | index <- [0 .. length gateIds - 1]]
       , "causes" .= (semaphoreCauses :: [String]) ]
+    -- `flag_progress` is present when its staged magic "FPG1" reads back. Domain A's summary is 10 words from
+    -- 0x474, domain B's first four from 0x49c, the named rows 16 B each from 0x4ac.
+    flagPage = at 0x4dc == 0x31475046
+    flagWord domain index = at (if domain == (0 :: Int) then 0x474 + 4 * index else 0x49c + 4 * index)
+    flagIds = [28, 72, 73] :: [Word32]
+    flagNamed index = let word i = at (0x4ac + 16 * index + 4 * i) in (word 0, word 1, word 2, word 3)
+    -- `flag-timeout` counts every -50 a timed wait returned, ordinary finite expiries and timeout 0 included.
+    flagCauses =
+      [ cause ++ "-a:" ++ show (high w)
+      | flagPage, (cause, index) <- [("flag-timeout", 1), ("flag-second-waiter", 4), ("flag-delete-with-waiter", 5)]
+      , let w = flagWord 0 index, low w /= 0 ]
+    flagTally domain index name idKey = let w = flagWord domain index in
+      [fromString' name .= low w, fromString' idKey .= high w]
+    flagNamedJson index = let (pattern, wanted, row0, row1) = flagNamed index in object
+      [ "flag" .= (flagIds !! index), "pattern" .= hex pattern, "waiting_wanted" .= hex wanted
+      , "waits" .= low row0, "sets" .= high row0, "blocked" .= low row1, "timeouts" .= ((row1 `shiftR` 16) .&. 0xff)
+      , "handler_wakes" .= (row1 `shiftR` 24) ]
+    flagJson = object
+      [ "page" .= flagPage
+      , "a" .= object (flagTally 0 0 "blocked" "last_blocked" ++ flagTally 0 1 "timeouts" "last_timeout"
+          ++ [ "task_wakes" .= low (flagWord 0 2), "handler_wakes" .= high (flagWord 0 2)
+             , "task_sets" .= low (flagWord 0 3), "handler_sets" .= high (flagWord 0 3) ]
+          ++ flagTally 0 4 "second_waiters" "last_second_waiter" ++ flagTally 0 5 "deletes_with_waiter" "last_delete_with_waiter"
+          ++ flagTally 0 6 "finite_waits" "last_finite_wait" ++ flagTally 0 7 "handler_domain_differs" "last_handler_domain_differs"
+          ++ [ "last_timeout_task_slot" .= low (flagWord 0 8), "control_count" .= flagWord 0 9 ])
+      , "b_class2_from_a" .= object (flagTally 1 0 "blocked" "last_blocked" ++ flagTally 1 1 "timeouts" "last_timeout"
+          ++ [ "task_wakes" .= low (flagWord 1 2), "handler_wakes" .= high (flagWord 1 2)
+             , "task_sets" .= low (flagWord 1 3), "handler_sets" .= high (flagWord 1 3) ])
+      , "named" .= [flagNamedJson index | index <- [0 .. length flagIds - 1]]
+      , "causes" .= (flagCauses :: [String]) ]
 
 ringJson :: StartupRing -> Value
 ringJson ring = object

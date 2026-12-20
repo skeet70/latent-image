@@ -91,7 +91,7 @@ pub mod journal {
     pub const WRAP_OFFSET: u32 = RECORDS_OFFSET + RECORDS_BYTES;
     /// The latest records, overwritten oldest first; `written` counts every record past `CAPACITY`.
     /// The card holds sequences `first..written` in order from the first record, not ring positions.
-    pub const WRAP_CAPACITY: u32 = 30;
+    pub const WRAP_CAPACITY: u32 = 23;
     pub const WRAP_BYTES: u32 = WRAP_CAPACITY * super::RECORD_BYTES;
     /// Summary: used request rows, used retained rows, then the rows.
     pub const SUMMARY_OFFSET: u32 = WRAP_OFFSET + WRAP_HEADER_BYTES + WRAP_BYTES;
@@ -218,7 +218,18 @@ pub mod journal {
         pub const GATE_TASK_IDS: [u32; 5] = [1, 28, 34, 59, 73];
         /// `semaphore_progress::MAGIC_WORD` as read.
         pub const SEMAPHORE_MAGIC: u32 = 0x470;
-        pub const BYTES: u32 = 0x474;
+        /// Copies of `flag_progress` `FLAG_RANGES`, 0 when the page magic is absent: domain A's summary, domain B's
+        /// first `FLAG_B_WORDS` summary words (owned A entries on class-2 flags), then the named rows.
+        pub const FLAG: u32 = 0x474;
+        pub const FLAG_B_WORDS: u32 = 4;
+        pub const FLAG_RANGES: [(u32, u32); 2] = [
+            (super::super::flag_progress::SUMMARY, super::super::flag_progress::SUMMARY + super::super::flag_progress::SUMMARY_BYTES + 4 * FLAG_B_WORDS),
+            (super::super::flag_progress::NAMED, super::super::flag_progress::WINDOW_BYTES),
+        ];
+        pub const FLAG_NAMED: u32 = 0x4ac;
+        /// `flag_progress::MAGIC_WORD` as read.
+        pub const FLAG_MAGIC: u32 = 0x4dc;
+        pub const BYTES: u32 = 0x4e0;
         const _: () = assert!(TIMER_PROGRESS + 2 * super::super::display_progress::TIMER_ROW_BYTES == TIMER_KERNEL);
         const _: () = assert!(TIMER_KERNEL + 2 * 4 * TIMER_KERNEL_WORDS == TASK_POOL_CURSOR);
         const _: () = assert!(QUEUE + 2 * 4 * QUEUE_WORDS == GATE_CHANNEL_SAMPLES);
@@ -226,6 +237,8 @@ pub mod journal {
         const _: () = assert!(SEMAPHORE + 2 * 4 * SEMAPHORE_WORDS == SEMAPHORE_NAMED);
         const _: () = assert!(SEMAPHORE_NAMED + 16 * NAMED_SEMAPHORES.len() as u32 == GATE_TASK_WAITS);
         const _: () = assert!(GATE_TASK_WAITS + 16 * GATE_TASK_IDS.len() as u32 == SEMAPHORE_MAGIC);
+        const _: () = assert!(FLAG + FLAG_RANGES[0].1 - FLAG_RANGES[0].0 == FLAG_NAMED);
+        const _: () = assert!(FLAG_NAMED + FLAG_RANGES[1].1 - FLAG_RANGES[1].0 == FLAG_MAGIC);
     }
     /// The BOOTJ003 file service's `XM1_JOURNAL_STARTUP_RECEIPT` (0xaee020) phase word, inside
     /// `STARTUP_WRITTEN_PHASES` once generation 2 was written.
@@ -434,4 +447,59 @@ pub mod semaphore_progress {
     const _: () = assert!(LAST_WAITED + TASK_SLOTS <= DOMAIN && SUMMARY + 4 * SUMMARY_WORDS <= DOMAIN_BYTES);
     const _: () = assert!(CONTROL == SUMMARY + 4 * (SUMMARY_WORDS - 1));
     const _: () = assert!(BASE >= super::queue_progress::BASE + super::queue_progress::BYTES);
+}
+
+/// Owned event-flag counters (K4) in the fixed bank, one block per object domain written under that domain's
+/// object lock through the uncached alias. `[BASE, BASE + WINDOW_BYTES)` is the USB witness window.
+pub mod flag_progress {
+    pub const BASE: u32 = 0xb1_e000;
+    pub const ALIAS: u32 = 0x4000_0000;
+    /// Staged with the owned flags, followed by the image's build id; an image without them reads 0 here.
+    pub const MAGIC: u32 = u32::from_le_bytes(*b"FPG1");
+    pub const MAGIC_WORD: u32 = BASE;
+    pub const BUILD: u32 = 0x04;
+    /// Per object domain, A then B. A tally word is a saturating count in its low half and the flag it last
+    /// counted in its high half.
+    pub const SUMMARY: u32 = 0x08;
+    pub const SUMMARY_WORDS: u32 = 10;
+    pub const SUMMARY_BYTES: u32 = 4 * SUMMARY_WORDS;
+    /// Waits that blocked.
+    pub const BLOCKED: u32 = 0x00;
+    /// Timed waits that ended with -50, the timeout-0 refusal included.
+    pub const TIMEOUTS: u32 = 0x04;
+    /// Task sets that released a waiter in the low half, handler sets that released one in the high half.
+    pub const WAKES: u32 = 0x08;
+    /// Task sets admitted in the low half, handler sets admitted in the high half.
+    pub const SETS: u32 = 0x0c;
+    /// Waits and polls refused with -28 because the flag already had a waiter.
+    pub const SECOND_WAITERS: u32 = 0x10;
+    /// Deletes that found a waiter, which stays linked as stock leaves it.
+    pub const DELETES_WITH_WAITER: u32 = 0x14;
+    /// Timed waits with a finite timeout.
+    pub const FINITE_WAITS: u32 = 0x18;
+    /// Handler sets that released a waiter whose domain differs from the flag's.
+    pub const HANDLER_DOMAIN: u32 = 0x1c;
+    /// The entry-domain task slot of the last timed wait that ended with -50 | its flag << 16.
+    pub const LAST_TIMEOUT: u32 = 0x20;
+    /// The control variants' count of examined operations.
+    pub const CONTROL: u32 = 0x24;
+    /// Domain A flags with a row here: Task 28's SD completions, Task 72's flag (set by Task 71) and Task 73's.
+    pub const NAMED: u32 = SUMMARY + 2 * SUMMARY_BYTES;
+    pub const NAMED_FLAGS: [u32; 3] = [28, 72, 73];
+    /// The pattern after the last owned operation, the wanted mask of the waiter it left blocked (0 for none), and
+    /// copies of the flag's row words.
+    pub const NAMED_ROW_BYTES: u32 = 16;
+    pub const WINDOW_BYTES: u32 = NAMED + NAMED_ROW_BYTES * NAMED_FLAGS.len() as u32;
+    /// Per object domain, one row of two words per flag 1..=`FLAG_COUNT`: word 0 holds waits and polls in bits
+    /// 0..16 and sets in bits 16..32; word 1 holds waits that blocked in bits 0..16, timed waits that ended with -50
+    /// in bits 16..24 and handler sets that released a waiter in bits 24..32 (each saturating).
+    pub const ROWS: u32 = 0x100;
+    pub const FLAG_COUNT: u32 = 120;
+    pub const ROW_BYTES: u32 = 8;
+    pub const SETS_SHIFT: u32 = 16;
+    pub const TIMEOUT_SHIFT: u32 = 16;
+    pub const HANDLER_WAKE_SHIFT: u32 = 24;
+    pub const BYTES: u32 = ROWS + 2 * FLAG_COUNT * ROW_BYTES;
+    const _: () = assert!(CONTROL == 4 * (SUMMARY_WORDS - 1) && WINDOW_BYTES <= 248 && WINDOW_BYTES <= ROWS);
+    const _: () = assert!(BASE >= super::semaphore_progress::BASE + super::semaphore_progress::BYTES);
 }

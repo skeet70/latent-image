@@ -214,4 +214,20 @@ main = do
     (fmap (\text -> contains "\"blocked_on_semaphore\":53" text && contains "\"causes\":[]" text) (semaphoreField (k3 waiting)) == Just True)
   expect "a -50 from a timed wait names the semaphore timeout counter"
     (fmap (contains "\"causes\":[\"semaphore-timeout-a:22\"]") (semaphoreField (k3 timedOut)) == Just True)
+  let k4 semaphore flag = layoutSlot 23 0x4e0 2 7 10 [] [] (0, 0, [])
+        (0x31425453 : replicate (0x3c0 `div` 4 - 1) 0 ++ semaphore ++ flag)
+      -- Task 28 (the second gate row) in WAIT|OBJECT_QUEUED on flag 28's queue, A 0x400624b4 + 16 * 27.
+      onFlag = replicate 24 0 ++ replicate 4 0 ++ [0x12, 0x40056264, 0x400624b4 + 16 * 27, 0] ++ replicate 12 0 ++ [0]
+      -- One timed wait on flag 28 returned -50; the named row of 28 shows it.
+      flagTimedOut = [0, 1 .|. 28 `shiftL` 16] ++ replicate 12 0 ++ [0x4, 0, 1, 1 .|. 1 `shiftL` 16] ++ replicate 8 0 ++ [0x31475046]
+      flagless = replicate 26 0 ++ [0]
+      flagField = fmap (L.unpack . encode) . stateFieldOf "flag" seedSlot
+  expect "a gate task waiting on a flag is a decoded field, not a cause"
+    (fmap (\text -> contains "\"blocked_on_flag\":28" text && contains "\"causes\":[]" text)
+      (semaphoreField (k4 onFlag flagless)) == Just True)
+  expect "a -50 from a timed flag wait names the flag timeout counter"
+    (fmap (\text -> contains "\"causes\":[\"flag-timeout-a:28\"]" text && contains "\"timeouts\":1" text)
+      (flagField (k4 (replicate 45 0) flagTimedOut)) == Just True)
+  expect "without the flag page magic the flag counters name no cause"
+    (fmap (contains "\"causes\":[]") (flagField (k4 (replicate 45 0) (init flagTimedOut ++ [0]))) == Just True)
   putStrLn "startup journal tests passed"

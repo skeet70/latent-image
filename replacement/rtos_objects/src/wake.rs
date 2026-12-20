@@ -84,6 +84,19 @@ pub trait Wake: ObjectLock + Release {
     fn dispatch(&self, code: i32);
     /// The entry domain's reschedule word, consumed at the outermost IRQ exit.
     fn request_delayed_dispatch(&self);
+
+    /// A set of `id` was admitted and applied; `released` is the waiter's domain when it released a waiter.
+    /// Called under the object lock.
+    #[inline(always)]
+    fn note_set(&self, _id: FlagId, _wake: WakeMode, _released: Option<Domain>) {}
+    /// A delete of `id` found a waiter; called under the object lock.
+    #[inline(always)]
+    fn note_delete_waiter(&self, _id: FlagId) {}
+    /// The lost-set control drops this set of `id`; called under the object lock.
+    #[inline(always)]
+    fn control_drop_set(&self, _id: FlagId) -> bool {
+        false
+    }
 }
 
 pub(crate) fn unlink<M: Machine>(m: &M, task: Task) {
@@ -211,15 +224,24 @@ fn set_flag_mode<M: Wake>(m: &M, id: FlagId, bits: Pattern, wake: WakeMode) {
     let lock = words.context(id.domain).object_lock();
     let mut object = m.lock_object(lock);
     let dispatch = (|| {
+        if m.control_drop_set(id) {
+            return false;
+        }
         let waiter = m.load_word(control.queue().next());
         if waiter == control.0 .0 {
             let pattern = m.load_word(control.pattern()) | bits.0;
             m.store_word(control.pattern(), pattern);
+            m.note_set(id, wake, None);
             return false;
         }
         let task = Task(GuestAddress(waiter));
         let owner_domain = m.waiter_domain(task);
         let owner = m.context(owner_domain);
+        // Stock `+0x8c` releases through the flag's domain record (`handler-set-waiter-domain`).
+        let release_owner = match wake {
+            WakeMode::Handler if cfg!(feature = "handler-flag-domain") => m.context(id.domain),
+            _ => owner,
+        };
         let mut scheduler = m.lock_scheduler(owner_domain);
         let result = (|| {
             let pattern = m.load_word(control.pattern()) | bits.0;
@@ -237,9 +259,13 @@ fn set_flag_mode<M: Wake>(m: &M, id: FlagId, bits: Pattern, wake: WakeMode) {
                         m.store_word(control.pattern(), 0);
                     }
                     unlink(m, task);
-                    dispatch_after(m, owner, m.release(owner, task))
+                    m.note_set(id, wake, Some(owner_domain));
+                    dispatch_after(m, owner, m.release(release_owner, task))
                 }
-                None => false,
+                None => {
+                    m.note_set(id, wake, None);
+                    false
+                }
             }
         })();
         scheduler.release();

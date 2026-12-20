@@ -300,6 +300,91 @@ haskell_binary(
     ],
 )
 
+# K4: loader A's flag entries as veneers over the retired stock runs, the bodies in the bank above K3's semaphore
+# page, over the stock scheduler, wait helpers and K1's timer. Loader B and the mailboxes stay stock. Each control
+# drops one stock-parity feature or adds its control.
+_K4_PARITY = ["handler-flag-domain", "delete-leaves-waiters"]
+
+_K4_BUILDS = [
+    ("", _K4_PARITY),
+    ("-spurious-timeout-control", _K4_PARITY + ["spurious-timeout-control"]),
+    ("-lost-set-control", _K4_PARITY + ["lost-set-control"]),
+    ("-handler-domain-control", ["delete-leaves-waiters"]),
+    ("-c1-delete-control", ["handler-flag-domain"]),
+]
+
+# The stock runs a K4 link replaces, as the output section that tiles each.
+_K4_RUNS = {
+    "service": ".flag_service",
+    "config": ".flag_config",
+    "bank": ".bank",
+}
+
+[
+    xm1_rust_staticlib(
+        name = "k4%s-a-rust" % variant,
+        src = "stage/k4.rs",
+        crate_name = "xm1_rtos_k4_flags",
+        data = [
+            "stage/flag_progress.rs",
+            "src/admission.rs",
+            "src/block.rs",
+            "src/create.rs",
+            "src/id.rs",
+            "src/lib.rs",
+            "src/locked.rs",
+            "src/matching.rs",
+            "src/message.rs",
+            "src/order.rs",
+            "src/status.rs",
+            "src/teardown.rs",
+            "src/timeout.rs",
+            "src/wake.rs",
+            "//replacement/rtos_layout:src/lib.rs",
+            "//replacement/rtos_reservation:src/lib.rs",
+        ],
+        rlib_deps = {"xm1_trace_wire": "//replacement/trace/wire:arm"},
+        # The stock stack walker refuses `ldr pc` jump tables; each entry body inlines its whole operation.
+        rustc_flags = [
+            flag
+            for feature in ["domain-a", "stage"] + features
+            for flag in ["--cfg", "'feature=\"%s\"'" % feature]
+        ] + ["-C", "lto=fat", "-C", "llvm-args=-min-jump-table-entries=1000", "-C", "llvm-args=-inline-threshold=4000"],
+    )
+    for variant, features in _K4_BUILDS
+]
+
+[
+    xm1_rust_elf(
+        name = "k4%s-a" % variant,
+        rust_staticlib = ":k4%s-a-rust" % variant,
+        link_script = "k4-a.ld",
+        link_includes = ["k4-a-seams.ld"],
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
+        entry = "xm1_rtos_flag_set",
+    )
+    for variant, _ in _K4_BUILDS
+]
+
+[
+    genrule(
+        name = "k4%s-a-runs" % variant,
+        srcs = [":k4%s-a.elf" % variant],
+        outs = ["k4%s-a-%s.bin" % (variant, run) for run in _K4_RUNS],
+        cmd = " && ".join([
+            "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j %s $(location :k4%s-a.elf) $(location k4%s-a-%s.bin)" % (
+                section,
+                variant,
+                variant,
+                run,
+            )
+            for run, section in _K4_RUNS.items()
+        ]),
+        tools = ["@lab_llvm//:bin/llvm-objcopy"],
+    )
+    for variant, _ in _K4_BUILDS
+]
+
 filegroup(
     name = "shim-catalog-data",
     srcs = glob(["shims.json", "**/*.json", "**/*.ld"]) + ["BUILD.bazel"],

@@ -102,7 +102,7 @@ xm1_rust_elf(
     for variant in ["owned", "register-order", "skipped-drain", "withhold-line56", "hold-capture", "configure-fail"]
 ]
 
-# S1 d9711132's link starts at its body end (0xae8960); the BOOTJ003 lineage's at 0xae9f00, above its file service.
+# S1 d9711132's link starts at its body end (0xae8960); the BOOTJ003 lineage's at 0xaea000, above its file service.
 [
     xm1_rust_elf(
         name = prefix + variant,
@@ -112,7 +112,7 @@ xm1_rust_elf(
         extra_ldflags = ["-Wl,--gc-sections,--emit-relocs,--defsym=__display_link_base=" + base],
     )
     for variant in ["owned", "register-order", "skipped-drain", "withhold-line56", "hold-capture", "configure-fail"]
-    for prefix, base in [("display-s2-", "0xae8960"), ("display-s2t-", "0xae9f00")]
+    for prefix, base in [("display-s2-", "0xae8960"), ("display-s2t-", "0xaea000")]
 ]
 
 haskell_library(

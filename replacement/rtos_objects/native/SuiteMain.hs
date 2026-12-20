@@ -16,12 +16,12 @@ import FujiAF.Host (failH)
 import FujiAF.StorageBudget (checkStorageBudget)
 import FujiModNativePaths (fujimodNativeCase)
 import System.Directory (createDirectoryIfMissing, makeAbsolute)
-import Numeric (showHex)
+import Numeric (readHex, showHex)
 import System.Environment (getArgs, getExecutablePath)
 import System.Exit (exitFailure)
 import System.FilePath ((</>), takeDirectory)
 import Replacement.RtosObjects.Layout (parseFacts)
-import Replacement.RtosObjects.Suite (AggregatePayload (..), FamilyRun (..), Image (..), Payload (..), extents, retainedStock, runFamily)
+import Replacement.RtosObjects.Suite (AggregatePayload (..), FamilyRun (..), Image (..), Payload (..), StagedPayload (..), extents, retainedStock, runFamily)
 import Replacement.RtosOwnFirst.Regions (Domain (..), GuestAddress (..), Extent (..), hexText)
 import qualified Replacement.RtosPlatform.Aggregate as Agg
 import qualified Replacement.RtosPlatform.Union as Union
@@ -50,9 +50,18 @@ main = do
   facts <- either fail pure . parseFacts =<< B.readFile layoutPath
   loaderABytes <- B.readFile loaderA
   loaderBBytes <- B.readFile loaderB
-  (ownedAImage, ownedBImage) <- case aggregate of
-    Just images -> pure images
-    Nothing -> do
+  -- K4: the owned role boots the staged FFBOOT's loader A with its bank body, named by the K4 link symbols.
+  -- Loader B is stock in K4 and is not run.
+  stagedFfboot <- optional "--staged-ffboot"
+  stagedSymbols <- optional "--staged-symbols"
+  stagedA <- case (stagedFfboot, stagedSymbols) of
+    (Just ffboot, Just symbols) -> Just <$> (stagedPayload <$> B.readFile ffboot <*> readFile symbols)
+    (Just _, Nothing) -> failH "--staged-ffboot needs --staged-symbols"
+    _ -> pure Nothing
+  (ownedAImage, ownedBImage) <- case (stagedA, aggregate) of
+    (Just staged, _) -> either failH (\payload -> pure (payload, payload)) staged
+    (_, Just images) -> pure images
+    _ -> do
       ownedA <- required "--owned-a-bin"
       ownedB <- required "--owned-b-bin"
       a <- B.readFile ownedA
@@ -63,12 +72,13 @@ main = do
   runnerDigest <- sha256Hex <$> sha256File runner
   loaderDigestA <- sha256Hex <$> sha256File loaderA
   loaderDigestB <- sha256Hex <$> sha256File loaderB
-  (imageDigestA, imageDigestB) <- case aggregate of
-    Just _ -> do
+  (imageDigestA, imageDigestB) <- case (stagedFfboot, aggregate) of
+    (Just ffboot, _) -> (\digest -> (digest, digest)) . sha256Hex <$> sha256File ffboot
+    (_, Just _) -> do
       a <- required "--aggregate-a-bin"
       b <- required "--aggregate-b-bin"
       (,) <$> (sha256Hex <$> sha256File a) <*> (sha256Hex <$> sha256File b)
-    Nothing -> do
+    _ -> do
       a <- required "--owned-a-bin"
       b <- required "--owned-b-bin"
       (,) <$> (sha256Hex <$> sha256File a) <*> (sha256Hex <$> sha256File b)
@@ -77,14 +87,16 @@ main = do
   let stockA = Image 0x40000 loaderABytes
       stockB = Image 0xd0000 loaderBBytes
   runA <- runFamily runner cacheRoot (takeDirectory resultsPath </> "domain-a") facts DomainA stockA ownedAImage
-  runB <- runFamily runner cacheRoot (takeDirectory resultsPath </> "domain-b") facts DomainB stockB ownedBImage
+  runB <- case stagedA of
+    Just _ -> pure Nothing
+    Nothing -> Just <$> runFamily runner cacheRoot (takeDirectory resultsPath </> "domain-b") facts DomainB stockB ownedBImage
   wrongRuns <- case wrong of
     Nothing -> pure []
     Just (wrongA, wrongB) -> do
       wrongRunA <- runFamily runner cacheRoot (takeDirectory resultsPath </> "wrong-domain-a") facts DomainA stockA wrongA
       wrongRunB <- runFamily runner cacheRoot (takeDirectory resultsPath </> "wrong-domain-b") facts DomainB stockB wrongB
       pure [(DomainA, wrongRunA), (DomainB, wrongRunB)]
-  let runs = [runA, runB]
+  let runs = runA : maybe [] pure runB
       requiredVariantCases = ["helper-release-queued"]
       variantDiffers (Left _) = True
       variantDiffers (Right differences) = not (null differences)
@@ -158,7 +170,7 @@ main = do
             , "bytes" .= size
             , "role" .= ("retained-stock" :: String)
             ]
-        | (domain, payload) <- [(DomainA, ownedAImage), (DomainB, ownedBImage)]
+        | (domain, payload) <- (DomainA, ownedAImage) : [(DomainB, ownedBImage) | Just _ <- [runB]]
         , (address, size) <- retainedStock domain payload
         ]
       inputs =
@@ -215,7 +227,8 @@ main = do
         Nothing -> "rtos-objects-" ++ domainLabel
       reportDirectory = takeDirectory resultsPath
   BL.writeFile (reportDirectory </> "judge-report-a.json") (encode (judgeReport (suiteName "a") DomainA runA loaderDigestA imageDigestA))
-  BL.writeFile (reportDirectory </> "judge-report-b.json") (encode (judgeReport (suiteName "b") DomainB runB loaderDigestB imageDigestB))
+  forM_ runB $ \run ->
+    BL.writeFile (reportDirectory </> "judge-report-b.json") (encode (judgeReport (suiteName "b") DomainB run loaderDigestB imageDigestB))
   forM_ (zip wrongRuns (maybe [] (\(a, b) -> [a, b]) wrongDigests)) $ \((domain, run), digest) -> do
     let (label, loaderDigest) = if domain == DomainA then ("a", loaderDigestA) else ("b", loaderDigestB)
     BL.writeFile (reportDirectory </> ("wrong-judge-report-" ++ label ++ ".json"))
@@ -225,6 +238,25 @@ main = do
     putStrLn (show (familyDomain run) ++ " " ++ name ++ ": " ++ outcomeText result)
   forM_ failures $ \(name, message) -> putStrLn (name ++ ": " ++ message)
   unless (null failures) exitFailure
+
+-- | The staged loader A's code below its data window at 0x4da80, its entry veneers and its bank body between
+-- `__k4_bank_start` and `__k4_bank_end`.
+stagedPayload :: B.ByteString -> String -> Either String Payload
+stagedPayload ffboot table = do
+  let base = 0x40000
+      slice :: Word32 -> Word32 -> B.ByteString
+      slice address size = B.take (fromIntegral size) (B.drop (fromIntegral address) ffboot)
+      rows = [(address, size, symbol) | row <- lines table, [a, s, _, symbol] <- [words row]
+             , [(address, "")] <- [readHex a], [(size, "")] <- [readHex s]] :: [(Word32, Word32, String)]
+      at name = [address | (address, _, symbol) <- rows, symbol == name]
+      veneers = [(address, size) | (address, size, _) <- rows, size > 0, address < 0xb00000]
+      runs = [(0x480cc, 0xd6c), (0x4d39c, 0x100)]
+  bank <- case (at "__k4_bank_start", at "__k4_bank_end") of
+    ([low], [high]) -> Right (Agg.BankImage low (slice low (high - low)))
+    _ -> Left "the K4 symbols do not bound one bank body"
+  unless (length veneers == 8 && all (\(address, size) -> size == 4 && any (\(lo, width) -> address >= lo && address < lo + width) runs) veneers)
+    (Left "the K4 symbols do not name eight entry veneers inside the flag runs")
+  pure (Staged (StagedPayload (Image base (slice base (0x4da80 - base))) bank veneers runs))
 
 hex32 :: Word32 -> String
 hex32 value = "0x" ++ replicate (8 - length text) '0' ++ text

@@ -31,14 +31,14 @@ data ReceiptScope = FilesOnly | FilesAndDecode
 readReceipt :: Bridge -> FilePath -> ReceiptPlacement -> ReceiptScope -> IO Value
 readReceipt bridge directory file scope = do
   let base = receiptBase file
-      (bytes, guardEnd, qualify) = case scope of
-        FilesOnly -> (96, 96, qualifyPlayFiles)
-        FilesAndDecode -> (224, 164, qualifyCompactPlay)
+      (bytes, guardEnd, qualify, extra) = case scope of
+        FilesOnly -> (96, 96, qualifyPlayFiles, [RouteWindow 4 flagWindowAddress flagWindowBytes "owned flag counters"])
+        FilesAndDecode -> (224, 164, qualifyCompactPlay, [])
       alias = fromIntegral base + 0x40000000
       windows = [ RouteWindow 0 0x40aca400 32 "fixed boot header"
                 , RouteWindow 1 (alias + 12) (guardEnd - 12) "PLAY terminal generations before snapshot"
                 , RouteWindow 2 alias bytes "owned PLAY snapshot"
-                , RouteWindow 3 (alias + 8) (guardEnd - 8) "PLAY terminal generations after snapshot" ]
+                , RouteWindow 3 (alias + 8) (guardEnd - 8) "PLAY terminal generations after snapshot" ] ++ extra
       hex address = let digits = showHex address "" in "0x" ++ replicate (8-length digits) '0' ++ digits
   require (receiptLength file == 96) "PLAY file receipt extent is not 96 bytes"
   watch <- either harness pure (mkRamWatch windows singlePass)
@@ -52,11 +52,16 @@ readReceipt bridge directory file scope = do
   requests <- runReadRam watch clock (bridgeUsbApi (exchangeLine bridge)) directory
   captured <- traverse (\w -> B.readFile (directory </> "ram" </> (ramCaptureName 0 (routeWindowAddress w) ++ ".bin"))) windows
   case captured of
-    [header, before, snapshot, after] -> do
+    header : before : snapshot : after : _ -> do
       require (requests == length windows && header == boot && snapshot == stopped) "PLAY USB receipt differs from the stopped image"
       result <- either harness pure (qualify (word32 boot 16) before snapshot after)
       pure (object ["requests" .= requests, "bytes" .= sum (map routeWindowBytes windows), "receipt" .= result])
     _ -> harness "PLAY USB read returned an unexpected window set"
+
+-- | `xm1_trace_wire::flag_progress` `[BASE, BASE + WINDOW_BYTES)` through the uncached alias.
+flagWindowAddress, flagWindowBytes :: Int
+flagWindowAddress = 0x40b1e000
+flagWindowBytes = 0x88
 
 word32 :: B.ByteString -> Int -> Word32
 word32 bytes offset = sum [fromIntegral (B.index bytes (offset + i)) * 256 ^ i | i <- [0 .. 3]]
