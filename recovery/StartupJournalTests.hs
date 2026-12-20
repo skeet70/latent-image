@@ -203,4 +203,15 @@ main = do
   expect "the dispatch last error decodes signed" (fmap (contains "\"dispatch_last_error\":-62") (queueCauses exhausted) == Just True)
   expect "without the page magic the counters name no cause"
     (fmap (contains "\"causes\":[]") (queueCauses pageless) == Just True)
+  let k3 semaphore = layoutSlot 30 0x474 2 7 10 [] [] (0, 0, [])
+        (0x31425453 : replicate (0x3c0 `div` 4 - 1) 0 ++ semaphore)
+      -- Task 73 (the fifth gate row) in WAIT|OBJECT_QUEUED on semaphore 53's queue, A 0x4005af0c + 16 * 52.
+      waiting = replicate 16 0 ++ replicate 8 0 ++ replicate 16 0 ++ [0x12, 0x4005669c, 0x4005af0c + 16 * 52, 0, 0x31475053]
+      -- One timed wait on 22 returned -50.
+      timedOut = [0, 1 .|. 22 `shiftL` 16] ++ replicate 42 0 ++ [0x31475053]
+      semaphoreField = fmap (L.unpack . encode) . stateFieldOf "semaphore" seedSlot
+  expect "a gate task waiting on a semaphore is a decoded field, not a cause"
+    (fmap (\text -> contains "\"blocked_on_semaphore\":53" text && contains "\"causes\":[]" text) (semaphoreField (k3 waiting)) == Just True)
+  expect "a -50 from a timed wait names the semaphore timeout counter"
+    (fmap (contains "\"causes\":[\"semaphore-timeout-a:22\"]") (semaphoreField (k3 timedOut)) == Just True)
   putStrLn "startup journal tests passed"

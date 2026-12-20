@@ -418,14 +418,15 @@ stateJson block = object (
       | queue >= 0x4005af0c && queue < 0x4005af0c + 16 * 250 && (queue - 0x4005af0c) `mod` 16 == 0 =
           Just ((queue - 0x4005af0c) `div` 16 + 1)
       | otherwise = Nothing
+    -- A gate task in WAIT on an A semaphore's queue at the sample; ordinary contention shows here too.
     gateWaiting index = let (state, _, queue, _) = gateTask index
       in if state .&. 0x02 /= 0 then semaphoreOf queue else Nothing
+    -- `semaphore-timeout` counts every -50 a timed wait returned, ordinary finite expiries and timeout 0 included.
     semaphoreCauses = concat
       [ [ cause ++ "-" ++ label ++ ":" ++ show (high w)
         | (cause, index) <- [("semaphore-timeout", 1), ("semaphore-delete-with-waiters", 3)]
         , let w = semaphoreWord domain index, low w /= 0 ]
       | semaphorePage, (domain, label) <- zip [0, 1] ["a", "b"] ]
-      ++ [ "semaphore-blocked-a:" ++ show n | index <- [0 .. length gateIds - 1], Just n <- [gateWaiting index] ]
     semaphoreDomainJson domain = object (
       [ "blocked" .= low (semaphoreWord domain 0), "last_blocked" .= high (semaphoreWord domain 0)
       , "timeouts" .= low (semaphoreWord domain 1), "last_timeout" .= high (semaphoreWord domain 1)
@@ -441,7 +442,7 @@ stateJson block = object (
     gateTaskJson index = let (state, record, queue, first) = gateTask index in object
       [ "id" .= (gateIds !! index), "state" .= (state .&. 0xff), "priority" .= ((state `shiftR` 8) .&. 0xff)
       , "last_waited_semaphore" .= (state `shiftR` 24), "wait_record" .= hex record, "waited_queue" .= hex queue
-      , "waited_semaphore" .= semaphoreOf queue, "wait_word0" .= hex first ]
+      , "waited_semaphore" .= semaphoreOf queue, "blocked_on_semaphore" .= gateWaiting index, "wait_word0" .= hex first ]
     semaphoreJson = object
       [ "page" .= semaphorePage
       , "a" .= semaphoreDomainJson 0, "b" .= semaphoreDomainJson 1
