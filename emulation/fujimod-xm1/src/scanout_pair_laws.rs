@@ -2,7 +2,7 @@
 //! and the stock/owned comparison. Laws come from reports/display-render-contracts/scanout.md (image-4 bytes).
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Retired stock bodies of image 4, half-open, at x70view 55436fc8 `function-ranges.json` extents.
 pub const CARRIERS: [(u32, u32); 5] = [(0x6c6eb0, 0x6c75f0), (0x6c926c, 0x6c994c), (0x6c9cf4, 0x6ca04c), (0x6ca3e0, 0x6cb0ec), (0x6cb8b4, 0x6cb9cc)];
@@ -318,7 +318,7 @@ pub const HANDLE_CELLS: [u32; 4] = [SCHEDULER, SCHEDULER + 4, runtime(0) + 0x14,
 
 /// One role's handle values numbered in order of first appearance; two roles compare equal exactly when one
 /// consistent bijection maps one role's handles onto the other's.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct HandleNames(std::collections::BTreeMap<u32, u32>);
 impl HandleNames {
     fn name(&mut self, value: u32) -> u32 {
@@ -402,25 +402,141 @@ pub struct Difference {
 /// progress and is not compared. One handle renaming per role spans the interrupt calls, then the task calls.
 pub fn first_difference(stock: &[Call], owned: &[Call]) -> Option<Difference> {
     let mut names = (HandleNames::default(), HandleNames::default());
-    for context in [Context::Interrupt, Context::Task] {
-        let (left, right) = (in_context(stock, context), in_context(owned, context));
-        for index in 0..left.len().max(right.len()) {
-            let (stock_call, owned_call) = (left.get(index).copied(), right.get(index).copied());
-            let (stock_projection, owned_projection) = (stock_call.map(projection), owned_call.map(projection));
-            let words = match (stock_call, owned_call) {
-                (Some(stock), Some(owned)) if stock_projection == owned_projection => word_difference(stock, owned, &mut names),
-                _ => None,
-            };
-            if stock_projection != owned_projection || words.is_some() {
-                return Some(Difference {
-                    context, boundary_call: index, words,
-                    stock: stock_projection.and_then(|value| serde_json::to_value(value).ok()),
-                    owned: owned_projection.and_then(|value| serde_json::to_value(value).ok()),
-                });
-            }
+    [Context::Interrupt, Context::Task].into_iter().find_map(|context| {
+        context_difference(&in_context(stock, context), &in_context(owned, context), context, 0, &mut names)
+    })
+}
+
+/// The first pair of `left` and `right`, in order, whose projections or record words differ; `offset` is the pair's
+/// position in its context ahead of `left[0]`.
+fn context_difference(left: &[&Call], right: &[&Call], context: Context, offset: usize, names: &mut (HandleNames, HandleNames)) -> Option<Difference> {
+    (0..left.len().max(right.len())).find_map(|index| {
+        let (stock_call, owned_call) = (left.get(index).copied(), right.get(index).copied());
+        let (stock_projection, owned_projection) = (stock_call.map(projection), owned_call.map(projection));
+        let words = match (stock_call, owned_call) {
+            (Some(stock), Some(owned)) if stock_projection == owned_projection => word_difference(stock, owned, names),
+            _ => None,
+        };
+        (stock_projection != owned_projection || words.is_some()).then(|| Difference {
+            context, boundary_call: offset + index, words,
+            stock: stock_projection.and_then(|value| serde_json::to_value(value).ok()),
+            owned: owned_projection.and_then(|value| serde_json::to_value(value).ok()),
+        })
+    })
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Leader { Stock, Owned }
+
+/// A frame at which the role whose line-56 timing is later presented what the other role presents one frame later.
+#[derive(Debug, Serialize)]
+pub struct Lead {
+    pub frame: i64,
+    pub leader: Leader,
+    /// Display registers the two roles wrote different values to at `frame`.
+    pub registers: Vec<u32>,
+    /// Projection fields other than `bus` that differ at `frame`.
+    pub fields: Vec<String>,
+}
+
+/// The interrupt calls compared frame by frame, the task calls in order.
+#[derive(Debug, Serialize)]
+pub struct FrameMatch {
+    pub period: u64,
+    /// Owned commit phase minus stock commit phase, in (-period/2, period/2].
+    pub phase_difference: i64,
+    pub frames: usize,
+    pub leads: Vec<Lead>,
+    /// A frame that differs other than as one accepted lead: a lag, a lead of two or more frames, a lead in the frame
+    /// after a lead, or any other difference; else the first task-context difference.
+    pub difference: Option<Difference>,
+}
+
+/// Commit heads' period (the commonest gap between consecutive heads) and phase (the commonest head tick modulo it).
+fn commit_grid(calls: &[&Call]) -> Option<(u64, u64)> {
+    let heads: Vec<u64> = calls.iter().filter(|call| call.head).map(|call| call.ticks[0]).collect();
+    let commonest = |values: &mut dyn Iterator<Item = u64>| {
+        let mut counts = BTreeMap::new();
+        for value in values { *counts.entry(value).or_insert(0usize) += 1; }
+        counts.into_iter().max_by_key(|(value, count)| (*count, std::cmp::Reverse(*value))).map(|(value, _)| value)
+    };
+    let period = commonest(&mut heads.windows(2).map(|pair| pair[1].saturating_sub(pair[0])).filter(|gap| *gap > 0))?;
+    let phase = commonest(&mut heads.iter().map(|tick| tick % period))?;
+    Some((period, phase))
+}
+
+fn frames<'a>(calls: &[&'a Call], period: u64, phase: u64) -> BTreeMap<i64, Vec<&'a Call>> {
+    let mut frames: BTreeMap<i64, Vec<&Call>> = BTreeMap::new();
+    let (period, start) = (i128::from(period), i128::from(phase) - i128::from(period) / 8);
+    for call in calls {
+        let frame = (i128::from(call.ticks[0]) - start).div_euclid(period);
+        frames.entry(i64::try_from(frame).unwrap_or(i64::MAX)).or_default().push(call);
+    }
+    frames
+}
+
+fn frame_difference(left: &[&Call], right: &[&Call], offset: usize, names: &mut (HandleNames, HandleNames)) -> Option<Difference> {
+    if left.len() != right.len() {
+        return Some(Difference { context: Context::Interrupt, boundary_call: offset, words: None,
+            stock: serde_json::to_value(left.iter().map(|call| call.entry).collect::<Vec<_>>()).ok(),
+            owned: serde_json::to_value(right.iter().map(|call| call.entry).collect::<Vec<_>>()).ok() });
+    }
+    context_difference(left, right, Context::Interrupt, offset, names)
+}
+
+fn lead_detail(frame: i64, leader: Leader, left: &[&Call], right: &[&Call]) -> Lead {
+    let mut registers = BTreeSet::new();
+    let mut fields = BTreeSet::new();
+    for (stock, owned) in left.iter().zip(right) {
+        let written = |call: &Call| call.bus.iter().filter(|row| row.write).map(|row| (row.address, row.value)).collect::<BTreeSet<_>>();
+        let (a, b) = (written(stock), written(owned));
+        registers.extend(a.symmetric_difference(&b).map(|(address, _)| *address));
+        if let (Ok(serde_json::Value::Object(a)), Ok(serde_json::Value::Object(b))) = (serde_json::to_value(projection(stock)), serde_json::to_value(projection(owned))) {
+            fields.extend(a.iter().filter(|(key, value)| key.as_str() != "bus" && b.get(key.as_str()) != Some(value)).map(|(key, _)| key.clone()));
         }
     }
-    None
+    Lead { frame, leader, registers: registers.into_iter().collect(), fields: fields.into_iter().collect() }
+}
+
+/// Interrupt calls grouped into frames by each role's own commit grid and compared frame by frame. A frame whose
+/// calls differ is accepted once as a lead of the role with the later phase when that role's frame equals the other
+/// role's next frame; the next frame must then compare equal. The final common frame is not compared. Task calls
+/// compare in order as in `first_difference`.
+pub fn frame_match(stock: &[Call], owned: &[Call]) -> Option<FrameMatch> {
+    let (left, right) = (in_context(stock, Context::Interrupt), in_context(owned, Context::Interrupt));
+    let ((period, stock_phase), (owned_period, owned_phase)) = (commit_grid(&left)?, commit_grid(&right)?);
+    if period != owned_period { return None; }
+    let half = i64::try_from(period / 2).ok()?;
+    let raw = i64::try_from(owned_phase).ok()? - i64::try_from(stock_phase).ok()?;
+    let phase_difference = if raw > half { raw - 2 * half } else if raw <= -half { raw + 2 * half } else { raw };
+    let leader = match phase_difference.signum() { 1 => Some(Leader::Owned), -1 => Some(Leader::Stock), _ => None };
+    let (stock_frames, owned_frames) = (frames(&left, period, stock_phase), frames(&right, period, owned_phase));
+    let first = stock_frames.keys().chain(owned_frames.keys()).copied().min()?;
+    let end = (*stock_frames.keys().last()?).min(*owned_frames.keys().last()?);
+    fn at<'a>(frames: &BTreeMap<i64, Vec<&'a Call>>, frame: i64) -> Vec<&'a Call> { frames.get(&frame).cloned().unwrap_or_default() }
+    let mut names = (HandleNames::default(), HandleNames::default());
+    let (mut leads, mut difference, mut offset, mut led) = (Vec::new(), None, 0usize, false);
+    for frame in first..end {
+        let (a, b) = (at(&stock_frames, frame), at(&owned_frames, frame));
+        let mut trial = names.clone();
+        let Some(found) = frame_difference(&a, &b, offset, &mut trial) else {
+            names = trial; offset += a.len(); led = false; continue;
+        };
+        let mut lead = names.clone();
+        let accepted = !led && frame + 1 < end && match leader {
+            Some(Leader::Owned) => frame_difference(&at(&stock_frames, frame + 1), &b, offset, &mut lead).is_none(),
+            Some(Leader::Stock) => frame_difference(&a, &at(&owned_frames, frame + 1), offset, &mut lead).is_none(),
+            None => false,
+        };
+        if !accepted { difference = Some(found); break; }
+        leads.push(lead_detail(frame, leader?, &a, &b));
+        names = lead; offset += a.len(); led = true;
+    }
+    if difference.is_none() {
+        difference = context_difference(&in_context(stock, Context::Task), &in_context(owned, Context::Task), Context::Task, 0, &mut names);
+    }
+    Some(FrameMatch { period, phase_difference, frames: usize::try_from(end - first).unwrap_or(0), leads, difference })
 }
 
 /// The first position where the two roles' compared calls, in entry order across both contexts, name different entries.
