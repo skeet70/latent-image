@@ -122,7 +122,8 @@ usage = unlines
   , "  [--installed DIR --owned-playback PACKAGE_DIR] (requires --route play)"
   , "  [--native-sd-gate JSON] (fresh programmed NAND and SD boot, requires --route play)"
   , "  [--cold-playback PARENT_FFBOOT PLAYBACK_BIN PLAYBACK_ELF] (requires --native-sd-gate)"
-  , "  [--cold-file-service FILE_SERVICE_ELF | --cold-file-read-workers FILE_SERVICE_ELF] (requires --native-sd-gate)"
+  , "  [--cold-file-service FILE_SERVICE_ELF | --cold-file-service-tail FILE_SERVICE_ELF | --cold-file-read-workers FILE_SERVICE_ELF]"
+  , "  (requires --native-sd-gate; --cold-file-service-tail checks every journal-build entry but mediamsg routing)"
   , "  [--capture-continuation-observation | --capture-second-filter-observation | --capture-second-filter-save-observation]"
   , "  (capture observation requires --route s1-s2 --windows 1)"
   , "  [--composed-elf ELF --composed-publications JSON] (requires capture observation or --native-sd-gate)"
@@ -182,6 +183,8 @@ parseOptions = go Nothing Nothing Nothing Nothing defaults
       | not (isJust (optColdPlayback o)) = go s h out r o { optColdPlayback = Just (ColdPlaybackPaths parent runtime elf) } rest
     go s h out r o ("--cold-file-service" : elf : rest)
       | not (isJust (optColdFileService o)) = go s h out r o { optColdFileService = Just (ColdFileServicePath FS.WholeFileService elf) } rest
+    go s h out r o ("--cold-file-service-tail" : elf : rest)
+      | not (isJust (optColdFileService o)) = go s h out r o { optColdFileService = Just (ColdFileServicePath FS.WholeFileServiceJournalTail elf) } rest
     go s h out r o ("--cold-file-read-workers" : elf : rest)
       | not (isJust (optColdFileService o)) = go s h out r o { optColdFileService = Just (ColdFileServicePath FS.ReadWorkersOnly elf) } rest
     go s h out r o ("--installed" : v : rest) = go s h out r o { optInstalled = Just v } rest
@@ -1772,6 +1775,7 @@ startupFileEntries = ["volume_attach_worker", "rebuild_catalog_worker", "find_fi
 requiredFileEntries :: FS.FileServiceCut -> FS.ColdFileService -> [String]
 requiredFileEntries cut service
   | cut `elem` [FS.WholeFileService, FS.WholeFileServiceJournal] = filter (`elem` names) ["route", "read_worker"]
+  | cut == FS.WholeFileServiceJournalTail = ["post", "read_worker"]
   | "route" `elem` names = filter (`elem` names) ["route", "read_worker"]
   | otherwise = [name | name <- names, name `notElem` startupFileEntries]
   where names = map FS.entryName (FS.coldEntries service)

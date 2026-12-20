@@ -6,7 +6,7 @@
 -- INPUTS/PAIR-owned, each holding receipt.json, extra-banks.json and store-hits.json.
 --
 -- A transfer starts at the SPI1 store at pc 0x64a7f8 (driver_open_output_descriptor); the store-hits.json entries
--- whose r2 (the store's address) lies in the SPI1 bank are those stores in order, giving each transfer's task and
+-- at that pc whose r2 (the store's address) lies in the SPI1 bank are those stores in order, giving each transfer's task and
 -- stack. The endpoint is the first chip-select store after the start: port 11 (0xfff892c0) is the LCD; port 12
 -- (0xfff89300) is the codec when the transfer's first clock store has low half 4, otherwise backup. Each transfer's
 -- sequence is its ordered SPI1 and chip-select stores, address and value. A chip-select store is a store to either
@@ -102,9 +102,10 @@ spi1Hits :: FilePath -> IO [Hit]
 spi1Hits directory = do
   hits <- decodeFile (directory ++ "/store-hits.json") $ listParser $ withObject "store hit" $ \o -> do
     registers <- o .: "registers"
+    pc <- o .: "pc"
     hit <- Hit <$> o .: "task" <*> o .: "tick" <*> o .: "stack"
-    pure (registers !! 2 :: Integer, hit)
-  pure [hit | (address, hit) <- hits, spi1Low <= address, address < spi1High]
+    pure (pc :: Integer, registers !! 2 :: Integer, hit)
+  pure [hit | (pc, address, hit) <- hits, pc == start, spi1Low <= address, address < spi1High]
 
 -- | A stack word is a return address when the id4 word before it is an A32 BL.
 isReturn :: B.ByteString -> Integer -> Bool
