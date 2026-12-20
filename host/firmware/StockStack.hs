@@ -493,13 +493,13 @@ stockDepths code (Supplied supplied) indirect switches entries = go M.empty entr
                                     | otherwise -> formed (back + 1)
               table <- formed 1
               let near value = value + 0x1000 >= table && value < table + 0x1000 && value .&. 3 == 0
-                  entries at end
+                  tableEntries at end
                     | at >= end = Just []
                     | otherwise = do
                         value <- codeWord code at
                         if not (near value) then Nothing
-                          else (value :) <$> entries (at + 4) (if value > table then min end value else end)
-              targets <- entries table (table + 0x1000)
+                          else (value :) <$> tableEntries (at + 4) (if value > table then min end value else end)
+              targets <- tableEntries table (table + 0x1000)
               if null targets then Nothing else Just targets
             -- The bound of an @ldrls pc, [pc, rN, lsl #2]@ table: the nearest earlier flag-setting
             -- instruction or write of rN, within four and with no branch between, is @cmp rN, #k@, or
