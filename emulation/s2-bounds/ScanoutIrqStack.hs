@@ -154,8 +154,9 @@ main = do
   -- 0x6c7318) takes the owned entry's first-pass depth there; the old bodies are owned ranges.
   let firstPass = M.fromList [(root, ES.pathBytes (ES.closurePath closure)) | root <- ownedRoots, Right closure <- [ES.stackClosure elf inRuntime stackTable root]]
       published = M.fromList [(entry, SS.StackDepth bytes) | (name, entry) <- stockEntries, Just bytes <- [M.lookup ("xm1_scanout_" ++ name) firstPass]]
-      -- [0xb10c00, 0xb18000) holds K2's loader-A queue and pool bodies; earlier stages leave it zero and unreached.
-      ownedSegments = [Segment (fromIntegral base) (extent base bytes owned) | (base, bytes) <- [(0x40000, 0x20000), (0xd0000, 0x20000), (0x61c000, 0x400), (0x61c400, 0x282800), (0xb10c00, 0x7400), (0xbf1a00, 0x4f1e60), (0x1100000, 0x360000)]]
+      -- The bank [0xaca400, 0xbf1a00) is walked as composed bytes: owned units a retained path reaches there (K2's queue
+      -- bodies behind the loader-A stubs) count at their own depth.
+      ownedSegments = [Segment (fromIntegral base) (extent base bytes owned) | (base, bytes) <- [(0x40000, 0x20000), (0xd0000, 0x20000), (0x61c000, 0x400), (0x61c400, 0x282800), (0xaca400, 0x127600), (0xbf1a00, 0x4f1e60), (0x1100000, 0x360000)]]
       ownedCode = stockCodeOf ownedSegments (carriers ++ displayCarriers)
       composedWalk entry = SS.stockDepth ownedCode (SS.Supplied (M.union published (let SS.Supplied m = supplied in m))) returning switchModel entry
       composedBounds = [(address, bytes) | address <- retained, Right report <- [composedWalk address], let SS.StackDepth bytes = SS.reportDepth report]
