@@ -26,6 +26,7 @@ core::arch::global_asm!(
     "xm1_scanout_panel_serial_write:",
     "str r2, [sp, #-20]",
     "b panel_serial_write",
+    ".size xm1_scanout_panel_serial_write, . - xm1_scanout_panel_serial_write",
 );
 
 struct StockSerial;
