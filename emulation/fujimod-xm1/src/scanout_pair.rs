@@ -307,10 +307,11 @@ enum Open {
     Frame { call: usize, scope: usize, lr: u32, sp: u32, before: Vec<(u32, u32)>, sampled: bool, painted: Option<(u32, Vec<u8>)> },
     Callback { call: usize, callback: usize, lr: u32, sp: u32 },
 }
-/// One execution of a watched instruction: its registers, the task whose stack holds `sp` (domain, slot, id; from the
-/// stock task definitions) and the stack words from `sp` up, which hold the caller chain's saved `lr`s.
+/// One execution of a watched instruction: its clocks, its registers, the task whose stack holds `sp` (domain, slot,
+/// id; from the stock task definitions) and the stack words from `sp` up, which hold the caller chain's saved `lr`s.
 #[derive(Serialize)]
-struct StoreHit { index: usize, pc: u32, core: usize, tick: u64, sp: u32, lr: u32, registers: [u32; 4], task: Option<[u32; 3]>, stack: Vec<u32> }
+struct StoreHit { index: usize, pc: u32, core: usize, tick: u64, instructions: u64, core_instructions: [u64; 2], sp: u32, lr: u32,
+    registers: [u32; 4], task: Option<[u32; 3]>, stack: Vec<u32> }
 const STORE_STACK_WORDS: u32 = 128;
 fn store_hit(machine: &Machine, core: usize, pc: u32, index: usize) -> Result<StoreHit, String> {
     let sp = register(machine, core, 13)?;
@@ -327,7 +328,8 @@ fn store_hit(machine: &Machine, core: usize, pc: u32, index: usize) -> Result<St
     }
     // Core 0's ATCM ends at the IRQ stack top.
     let count = if (IRQ_STACK.0..IRQ_STACK.1).contains(&sp) { ((IRQ_STACK.1 - sp) / 4).min(STORE_STACK_WORDS) } else { STORE_STACK_WORDS };
-    Ok(StoreHit { index, pc, core, tick: machine.session.board.now(), sp, lr: register(machine, core, 14)?, registers, task,
+    Ok(StoreHit { index, pc, core, tick: machine.session.board.now(), instructions: machine.instructions(),
+        core_instructions: core_instructions(machine)?, sp, lr: register(machine, core, 14)?, registers, task,
         stack: core_words(machine, core, sp, count as usize)? })
 }
 fn words_at(machine: &Machine, address: u32) -> Result<u32, String> { Ok(words(machine, address, 1)?[0]) }
