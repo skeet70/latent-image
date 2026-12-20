@@ -18,7 +18,7 @@ use xm1_trace_wire::journal::{
     SUMMARY_OFFSET, TRACE_BYTES, TRACE_OFFSET, WRAP_CAPACITY, WRAP_OFFSET,
 };
 #[cfg(file_service_journal_startup_probe)]
-use xm1_trace_wire::{display_progress, journal::state};
+use xm1_trace_wire::{display_progress, journal::state, queue_progress};
 #[cfg(file_service_journal_startup_probe)]
 use xm1_trace_wire::{Kind, Record, RECORD_BYTES};
 
@@ -1070,6 +1070,24 @@ fn encode_state(bytes: &mut [u8]) {
         }
     }
     put(state::TASK_POOL_CURSOR, read_word(state::TASK_POOL_CURSOR_ADDRESS | DRAM_ALIAS));
+    let magic = read_word(queue_progress::ALIAS | queue_progress::MAGIC_WORD);
+    put(state::QUEUE_MAGIC, magic);
+    if magic == queue_progress::MAGIC {
+        for domain in 0..2 {
+            let summary = queue_progress::ALIAS
+                | (queue_progress::BASE + queue_progress::DOMAIN + domain * queue_progress::DOMAIN_BYTES + queue_progress::SUMMARY);
+            for index in 0..state::QUEUE_WORDS {
+                put(state::QUEUE + 4 * (domain * state::QUEUE_WORDS + index), read_word(summary + 4 * index));
+            }
+        }
+        for (index, slot) in state::GATE_CHANNELS.into_iter().enumerate() {
+            let record = state::DATA_QUEUE_CONTROLS_A + 32 * (slot - 1);
+            let row = read_word(queue_progress::ALIAS | (queue_progress::BASE + queue_progress::DOMAIN + 4 * (slot - 1)));
+            put(state::GATE_CHANNEL_SAMPLES + 4 * index as u32,
+                read_word(record + 0x14) & 0xff | (read_word(record + 0x1c) & 0xff) << 8 | (row & 0xff) << 16 | (row >> 16).min(0xff) << 24);
+        }
+    }
+    put(state::LAST_ERROR, read_word(state::LAST_ERROR_ADDRESS));
 }
 
 /// The word at `at`, or 0 when `at` leaves DRAM.

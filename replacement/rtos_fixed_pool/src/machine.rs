@@ -1,6 +1,20 @@
+use crate::id::PoolId;
 use crate::layout::{
     Domain, FixedPoolWait, GuestAddress, KernelContext, LockRecord, Task, WaitQueue,
 };
+
+/// What the K2 telemetry counts per pool.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PoolEvent {
+    /// `+0x170` on a pool whose exists word is 0, where the C1 body returns -42.
+    Placeholder,
+    /// `+0x170` found no free block.
+    Exhausted,
+    /// A release the C1 body refuses: above the bump frontier or already free.
+    DivergentRelease,
+    /// A create whose stock end word differs from the C1 body's.
+    DivergentCreate,
+}
 
 /// The I/F bits the stock mask pair returned.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -17,6 +31,13 @@ pub trait Machine {
     /// Restore the saved F bit with I forced masked.
     fn prepare_dispatch(&self, saved: SavedInterrupts);
     fn dmb(&self);
+
+    /// Counts `event` for `id`; called under the pool's object lock or with interrupts masked.
+    fn note(&self, _event: PoolEvent, _id: PoolId) {}
+    /// The pool-refusal control refuses this `+0x170` allocation from `id` as exhausted.
+    fn control_exhausted(&self, _id: PoolId) -> bool {
+        false
+    }
 }
 
 pub trait Locks {

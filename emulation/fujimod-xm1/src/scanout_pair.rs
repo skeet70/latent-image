@@ -325,8 +325,10 @@ fn store_hit(machine: &Machine, core: usize, index: usize) -> Result<StoreHit, S
             }
         }
     }
+    // Core 0's ATCM ends at the IRQ stack top.
+    let count = if (IRQ_STACK.0..IRQ_STACK.1).contains(&sp) { ((IRQ_STACK.1 - sp) / 4).min(STORE_STACK_WORDS) } else { STORE_STACK_WORDS };
     Ok(StoreHit { index, core, tick: machine.session.board.now(), sp, lr: register(machine, core, 14)?, registers, task,
-        stack: core_words(machine, core, sp, STORE_STACK_WORDS as usize)? })
+        stack: core_words(machine, core, sp, count as usize)? })
 }
 fn words_at(machine: &Machine, address: u32) -> Result<u32, String> { Ok(words(machine, address, 1)?[0]) }
 /// Bytes below a capture's entry `sp` that are painted, and the paint word.
@@ -691,7 +693,13 @@ impl Run<'_> {
             self.checkpoint(format!("play-{window}"), Binding::Frame)?;
         }
         self.advance(40_000_000)?;
-        self.checkpoint("final".into(), Binding::FrameBetweenCalls)
+        self.checkpoint("final".into(), Binding::FrameBetweenCalls)?;
+        // `XM1_SCANOUT_TAIL_INSTRUCTIONS=N`: one more step of N instructions past `final`, recorded as `tail`.
+        if let Some(budget) = std::env::var("XM1_SCANOUT_TAIL_INSTRUCTIONS").ok().map(|value| value.parse::<u64>()).transpose().map_err(|error| error.to_string())? {
+            self.advance(budget)?;
+            self.checkpoint("tail".into(), Binding::FrameBetweenCalls)?;
+        }
+        Ok(())
     }
 
     fn checkpoint(&mut self, label: String, binding: Binding) -> Result<(), String> {
@@ -959,7 +967,8 @@ fn check(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value, String
         "schema": 2, "verdict": if reasons.is_empty() { "equal" } else { "refused" }, "reasons": reasons,
         "stock": summary(&stock, &stock_calls, &stock_laws), "owned": summary(&owned, &owned_calls, &owned_laws),
         "checkpoints": stock.checkpoints.len(), "checkpoints_equal": checkpoints_equal, "unattributed_writes_equal": unattributed_equal,
-        "stack_excess_bytes": stack_excess(&stock_calls, &owned_calls), "difference": difference,
+        "stack_excess_bytes": stack_excess(&stock_calls, &owned_calls), "stack_excess_pair": stack_excess_pair(&stock_calls, &owned_calls),
+        "difference": difference,
         "cross_context_order_difference": cross_context_order(&stock_calls, &owned_calls),
     }))
 }

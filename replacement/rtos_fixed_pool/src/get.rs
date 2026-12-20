@@ -1,6 +1,6 @@
 use crate::id::{EntryDomain, PoolId};
 use crate::layout::{GuestAddress, Task, TaskSlot, TaskState};
-use crate::machine::{Block, Enqueue, Irq, Locks, Machine, SaveIrq};
+use crate::machine::{Block, Enqueue, Irq, Locks, Machine, PoolEvent, SaveIrq};
 use crate::status::{PoolStatus, WaitOutcome};
 use crate::take::{take, BlockAddress};
 use crate::timeout::Timeout;
@@ -31,7 +31,8 @@ pub enum PoolResume {
 }
 
 /// Slot `+0xf0`.
-#[inline(never)]
+#[cfg_attr(not(feature = "k2"), inline(never))]
+#[cfg_attr(feature = "k2", inline(always))]
 #[cfg_attr(target_os = "none", link_section = ".text.fp_body_poll")]
 pub fn poll<M: Machine + Locks + Irq>(
     m: &M,
@@ -52,7 +53,8 @@ pub fn poll<M: Machine + Locks + Irq>(
 }
 
 /// Slots `+0xec` and `+0xf4`. The output word is written only on success.
-#[inline(never)]
+#[cfg_attr(not(feature = "k2"), inline(never))]
+#[cfg_attr(feature = "k2", inline(always))]
 #[cfg_attr(target_os = "none", link_section = ".text.fp_body_get")]
 pub fn get<M: Block>(
     m: &M,
@@ -121,7 +123,8 @@ fn dispatch_code(timeout: Timeout) -> i32 {
 }
 
 /// Slot `+0x170`. The owned body reads the exists word, which stock omits.
-#[inline(never)]
+#[cfg_attr(not(feature = "k2"), inline(never))]
+#[cfg_attr(feature = "k2", inline(always))]
 #[cfg_attr(target_os = "none", link_section = ".text.fp_body_poll_unchecked")]
 pub fn poll_unchecked<M: Machine + Locks + SaveIrq>(
     m: &M,
@@ -133,12 +136,20 @@ pub fn poll_unchecked<M: Machine + Locks + SaveIrq>(
     let lock = words.context(id.domain).object_lock();
     let saved = m.save_irq();
     m.lock(lock);
-    let result = if m.load_word(config.exists()) == 0 {
+    let exists = m.load_word(config.exists()) != 0;
+    let result = if !exists && !cfg!(feature = "stock-parity") {
         Err(PoolStatus::NotCreated)
     } else {
-        Ok(match take(m, id, out.0) {
+        if !exists {
+            m.note(PoolEvent::Placeholder, id);
+        }
+        let block = if m.control_exhausted(id) { None } else { take(m, id, out.0) };
+        Ok(match block {
             Some(block) => WaitOutcome::Satisfied(block),
-            None => WaitOutcome::TimedOut,
+            None => {
+                m.note(PoolEvent::Exhausted, id);
+                WaitOutcome::TimedOut
+            }
         })
     };
     m.unlock(lock);
@@ -147,7 +158,8 @@ pub fn poll_unchecked<M: Machine + Locks + SaveIrq>(
 }
 
 /// The resumed caller stores the delivered block, then restores the I bit the dispatcher masked.
-#[inline(never)]
+#[cfg_attr(not(feature = "k2"), inline(never))]
+#[cfg_attr(feature = "k2", inline(always))]
 #[cfg_attr(target_os = "none", link_section = ".text.fp_body_resume")]
 pub fn resume<M: Machine + Irq>(m: &M, pending: Pending) -> PoolResume {
     if m.load_byte(pending.task.state()) & TaskState::WAIT.bits() != 0 {

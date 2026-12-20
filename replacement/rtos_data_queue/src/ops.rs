@@ -59,7 +59,8 @@ pub enum ReceiveResume {
     Corrupt(ReceivePending),
 }
 
-#[inline(never)]
+#[cfg_attr(not(feature = "k2"), inline(never))]
+#[cfg_attr(feature = "k2", inline(always))]
 fn block<M: Env>(
     m: &M,
     entry: Domain,
@@ -100,7 +101,8 @@ fn block<M: Env>(
 }
 
 /// `Some(local)` when a receiver took the word, where `local` means the caller dispatches.
-#[inline(never)]
+#[cfg_attr(not(feature = "k2"), inline(never))]
+#[cfg_attr(feature = "k2", inline(always))]
 fn handoff_receiver<M: Env>(m: &M, control: DataQueueControl, payload: Payload) -> Option<bool> {
     let first = m.load_word(control.receivers().next());
     if first == control.receivers().0 .0 {
@@ -119,7 +121,8 @@ fn handoff_receiver<M: Env>(m: &M, control: DataQueueControl, payload: Payload) 
 }
 
 /// `Some((received, local))` when a sender delivered its word.
-#[inline(never)]
+#[cfg_attr(not(feature = "k2"), inline(never))]
+#[cfg_attr(feature = "k2", inline(always))]
 fn take_sender<M: Env>(
     m: &M,
     control: DataQueueControl,
@@ -151,7 +154,8 @@ fn take_sender<M: Env>(
     Some((received, local))
 }
 
-#[inline(never)]
+#[cfg_attr(not(feature = "k2"), inline(never))]
+#[cfg_attr(feature = "k2", inline(always))]
 fn timer_for<M: Env>(
     m: &M,
     entry: Domain,
@@ -167,7 +171,8 @@ fn timer_for<M: Env>(
     }
 }
 
-#[inline(never)]
+#[cfg_attr(not(feature = "k2"), inline(never))]
+#[cfg_attr(feature = "k2", inline(always))]
 fn task_wait<M: Env>(
     m: &M,
     entry: EntryDomain,
@@ -206,12 +211,18 @@ pub fn send_poll<M: Env>(
     let result = m.with_object_lock_after(
         lock,
         || {
+            if m.control_full(id) {
+                m.note_full(id);
+                return Ok((WaitOutcome::TimedOut, false));
+            }
             if let Some(local) = handoff_receiver(m, control, payload) {
                 return Ok((WaitOutcome::Satisfied(()), local));
             }
             if ring.append(m, payload) {
+                m.note_depth(id, ring.count(m).0);
                 Ok((WaitOutcome::Satisfied(()), false))
             } else {
+                m.note_full(id);
                 Ok((WaitOutcome::TimedOut, false))
             }
         },
@@ -245,7 +256,8 @@ pub fn send_timeout<M: Env>(
     send_blocking(m, entry, id, payload, timeout, SendCall::Timed)
 }
 
-#[inline(never)]
+#[cfg_attr(not(feature = "k2"), inline(never))]
+#[cfg_attr(feature = "k2", inline(always))]
 fn send_blocking<M: Env>(
     m: &M,
     entry: EntryDomain,
@@ -266,6 +278,7 @@ fn send_blocking<M: Env>(
                 return Ok((SendBlocking::Ready(WaitOutcome::Satisfied(())), local, false));
             }
             if ring.append(m, payload) {
+                m.note_depth(id, ring.count(m).0);
                 return Ok((SendBlocking::Ready(WaitOutcome::Satisfied(())), false, false));
             }
             if timeout == Timeout::Poll {
@@ -326,6 +339,7 @@ pub fn force_send<M: Env>(
                 return local;
             }
             ring.force_append(m, payload);
+            m.note_depth(id, ring.count(m).0);
             false
         },
         |dispatch| {
@@ -342,7 +356,8 @@ pub fn force_send<M: Env>(
 }
 
 /// Slots `+0xc0`, `+0xc4` and `+0xc8`.
-#[inline(never)]
+#[cfg_attr(not(feature = "k2"), inline(never))]
+#[cfg_attr(feature = "k2", inline(always))]
 pub fn receive<M: Env>(
     m: &M,
     entry: EntryDomain,

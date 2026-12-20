@@ -1,6 +1,6 @@
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("@rules_haskell//haskell:defs.bzl", "haskell_binary", "haskell_library")
-load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_staticlib")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_rlib", "xm1_rust_staticlib")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -54,6 +54,103 @@ xm1_rust_staticlib(
         entry = "xm1_rtos_data_queue_create",
     )
     for domain in ["a", "b"]
+]
+
+_FIXED_POOL_DATA = [
+    "//replacement/rtos_fixed_pool:src/%s.rs" % module
+    for module in ["admission", "create", "get", "id", "lib", "machine", "release", "status", "take", "teardown", "timeout"]
+] + ["//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs"]
+
+# K2: loader A's data queues and fixed pools in one link over the stock scheduler, the K1 timer and the stock
+# wait helpers, the bodies in the bank behind veneers. Loader B stays stock. The controls refuse Task 59's
+# channel after four sends or allocations.
+_K2_BUILDS = [
+    ("", "a", []),
+    ("-queue-full-control", "a", ["queue-full-control"]),
+    ("-pool-refusal-control", "a", ["pool-refusal-control"]),
+]
+
+# Each stock run a K2 link replaces, as the output sections that tile it; A adds its bank body.
+_K2_RUNS = {
+    "a": {
+        "ring": [".dq_ring"],
+        "dq-objects": [".dq_objects"],
+        "unchecked": [".fp_unchecked"],
+        "blocks": [".fp_blocks"],
+        "fp-objects": [".fp_objects"],
+        "bank": [".bank"],
+    },
+}
+
+[
+    xm1_rust_rlib(
+        name = "k2%s-%s-%s" % (variant, family, domain),
+        src = src,
+        crate_name = crate,
+        out = "k2%s-%s/lib%s.rlib" % (variant, domain, crate),
+        data = data + ["stage/queue_progress.rs"],
+        rlib_deps = {"xm1_trace_wire": "//replacement/trace/wire:arm"},
+        rustc_flags = [
+            flag
+            for feature in ["domain-" + domain, "stage", "component", "k2", "stock-parity"] + features
+            for flag in ["--cfg", "'feature=\"%s\"'" % feature]
+        ],
+    )
+    for variant, domain, features in _K2_BUILDS
+    for family, src, crate, data in [
+        ("data-queue", "stage/adapter.rs", "xm1_k2_data_queue", _DATA + ["src/lib.rs"]),
+        ("fixed-pool", "//replacement/rtos_fixed_pool:stage/adapter.rs", "xm1_k2_fixed_pool", _FIXED_POOL_DATA),
+    ]
+]
+
+[
+    xm1_rust_staticlib(
+        name = "k2%s-%s-rust" % (variant, domain),
+        src = "stage/k2_family.rs",
+        crate_name = "xm1_rtos_k2_family",
+        rlib_deps = {
+            "xm1_k2_data_queue": ":k2%s-data-queue-%s" % (variant, domain),
+            "xm1_k2_fixed_pool": ":k2%s-fixed-pool-%s" % (variant, domain),
+        },
+        rlib_search_deps = ["//replacement/trace/wire:arm"],
+        # The stock stack walker refuses `ldr pc` jump tables; each entry body inlines its whole operation.
+        rustc_flags = ["-C", "lto=fat", "-C", "llvm-args=-min-jump-table-entries=1000", "-C", "llvm-args=-inline-threshold=4000"],
+    )
+    for variant, domain, _ in _K2_BUILDS
+]
+
+[
+    xm1_rust_elf(
+        name = "k2%s-%s" % (variant, domain),
+        rust_staticlib = ":k2%s-%s-rust" % (variant, domain),
+        asm_srcs = ["//replacement/rtos_fixed_pool:stage/entries.S"],
+        link_script = "k2-%s.ld" % domain,
+        link_includes = ["k2-%s-seams.ld" % domain],
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
+        entry = "xm1_rtos_data_queue_create",
+    )
+    for variant, domain, _ in _K2_BUILDS
+]
+
+[
+    genrule(
+        name = "k2%s-%s-runs" % (variant, domain),
+        srcs = [":k2%s-%s.elf" % (variant, domain)],
+        outs = ["k2%s-%s-%s.bin" % (variant, domain, run) for run in _K2_RUNS[domain]],
+        cmd = " && ".join([
+            "$(location @lab_llvm//:bin/llvm-objcopy) -O binary %s $(location :k2%s-%s.elf) $(location k2%s-%s-%s.bin)" % (
+                " ".join(["-j " + section for section in sections]),
+                variant,
+                domain,
+                variant,
+                domain,
+                run,
+            )
+            for run, sections in _K2_RUNS[domain].items()
+        ]),
+        tools = ["@lab_llvm//:bin/llvm-objcopy"],
+    )
+    for variant, domain, _ in _K2_BUILDS
 ]
 
 genrule(
