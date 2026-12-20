@@ -2,7 +2,7 @@
 
 -- | Per-endpoint SPI1 comparison of scanout-pair roles recorded with the chip-select ports and a watch at 0x64a7f8.
 --
--- Usage: spi1-endpoints ID4_IMAGE OUT.json INPUTS PAIR..., where each PAIR names INPUTS/PAIR-stock and
+-- Usage: spi1-endpoints ID4_IMAGE OUT.json INPUTS [--cut LABEL] PAIR..., where each PAIR names INPUTS/PAIR-stock and
 -- INPUTS/PAIR-owned, each holding receipt.json, extra-banks.json and store-hits.json.
 --
 -- A transfer starts at the SPI1 store at pc 0x64a7f8 (driver_open_output_descriptor); the store-hits.json entries
@@ -11,7 +11,7 @@
 -- (0xfff89300) is the codec when the transfer's first clock store has low half 4, otherwise backup. Each transfer's
 -- sequence is its ordered SPI1 and chip-select stores, address and value. A chip-select store is a store to either
 -- port whose write mask holds bit 3 (0x80000); port 11 bit 2 is the SPI0 charge endpoint's select. Rows stop at the
--- route's cut checkpoint (`play-5` on PLAY, `final` otherwise), as in `scanout-pair transactions`.
+-- route's cut checkpoint (`play-5` on PLAY, `final` otherwise), as in `scanout-pair transactions`, or at `--cut LABEL`.
 module Main (main) where
 
 import Control.Monad (when)
@@ -90,11 +90,11 @@ decodeFile path parser = do
   value <- either (die . ((path ++ ": ") ++)) pure (J.eitherDecode bytes)
   either (die . ((path ++ ": ") ++)) pure (parseEither parser value)
 
-cutRows :: FilePath -> IO Int
-cutRows directory = decodeFile (directory ++ "/receipt.json") $ withObject "receipt" $ \o -> do
+cutRows :: Maybe T.Text -> FilePath -> IO Int
+cutRows chosen directory = decodeFile (directory ++ "/receipt.json") $ withObject "receipt" $ \o -> do
   route <- o .: "route"
   checkpoints <- o .: "checkpoints"
-  let label = if route == ("sd-play" :: T.Text) then "play-5" else "final" :: T.Text
+  let label = fromMaybe (if route == ("sd-play" :: T.Text) then "play-5" else "final") chosen
   rows <- mapM (withObject "checkpoint" (\c -> (,) <$> c .: "label" <*> c .: "extra_rows")) checkpoints
   maybe (fail ("no " ++ T.unpack label ++ " checkpoint")) pure (lookup label rows)
 
@@ -117,9 +117,9 @@ isReturn image word =
     at k = fromIntegral (B.index image (fromIntegral offset + k)) :: Integer
     instruction = at 0 .|. at 1 `shiftL` 8 .|. at 2 `shiftL` 16 .|. at 3 `shiftL` 24
 
-transfers :: B.ByteString -> FilePath -> IO [Transfer]
-transfers image directory = do
-  cut <- cutRows directory
+transfers :: B.ByteString -> Maybe T.Text -> FilePath -> IO [Transfer]
+transfers image chosen directory = do
+  cut <- cutRows chosen directory
   bytes <- B.readFile (directory ++ "/extra-banks.json")
   rows <- either die pure (mapM parseRow (take cut (flatObjects bytes)))
   hits <- spi1Hits directory
@@ -186,10 +186,10 @@ taskValue :: Value -> Value
 taskValue task@(Array items) | not (V.null items) = task
 taskValue _ = Null
 
-summary :: B.ByteString -> FilePath -> String -> IO Value
-summary image inputs pair = do
-  stock <- transfers image (inputs ++ "/" ++ pair ++ "-stock")
-  owned <- transfers image (inputs ++ "/" ++ pair ++ "-owned")
+summary :: B.ByteString -> Maybe T.Text -> FilePath -> String -> IO Value
+summary image chosen inputs pair = do
+  stock <- transfers image chosen (inputs ++ "/" ++ pair ++ "-stock")
+  owned <- transfers image chosen (inputs ++ "/" ++ pair ++ "-owned")
   let endpoints = S.toAscList (S.fromList (map transferEndpoint (stock ++ owned)))
       perEndpoint endpoint =
         let pick = filter ((== endpoint) . transferEndpoint)
@@ -238,12 +238,16 @@ main :: IO ()
 main = do
   arguments <- getArgs
   case arguments of
-    imagePath : out : inputs : pairs@(_ : _) -> do
+    imagePath : out : inputs : rest -> do
+      let (chosen, pairs) = case rest of
+            "--cut" : label : more -> (Just (T.pack label), more)
+            _ -> (Nothing, rest)
+      when (null pairs) $ die "usage: spi1-endpoints ID4_IMAGE OUT.json INPUTS [--cut LABEL] PAIR..."
       image <- B.readFile imagePath
-      results <- mapM (summary image inputs) pairs
-      L.writeFile out (J.encode (object ["schema" .= (1 :: Int), "pairs" .= results]))
+      results <- mapM (summary image chosen inputs) pairs
+      L.writeFile out (J.encode (object (["schema" .= (1 :: Int), "pairs" .= results] ++ ["cut" .= label | Just label <- [chosen]])))
       mapM_ (\result -> L.putStr (J.encode (verdict result)) >> putStrLn "") results
-    _ -> die "usage: spi1-endpoints ID4_IMAGE OUT.json INPUTS PAIR..."
+    _ -> die "usage: spi1-endpoints ID4_IMAGE OUT.json INPUTS [--cut LABEL] PAIR..."
   where
     verdict (Object o) = Object (KM.filterWithKey (\k _ -> k `elem` ["pair", "interleave_equal"]) o)
     verdict other = other

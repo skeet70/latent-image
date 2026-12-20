@@ -429,7 +429,7 @@ fn context_difference(left: &[&Call], right: &[&Call], context: Context, offset:
 #[serde(rename_all = "kebab-case")]
 pub enum Leader { Stock, Owned }
 
-/// A frame at which the role whose line-56 timing is later presented what the other role presents one frame later.
+/// A frame at which one role presented what the other role presents one frame later.
 #[derive(Debug, Serialize)]
 pub struct Lead {
     pub frame: i64,
@@ -448,8 +448,8 @@ pub struct FrameMatch {
     pub phase_difference: i64,
     pub frames: usize,
     pub leads: Vec<Lead>,
-    /// A frame that differs other than as one accepted lead: a lag, a lead of two or more frames, a lead in the frame
-    /// after a lead, or any other difference; else the first task-context difference.
+    /// A frame that differs other than as one accepted lead: a lead of two or more frames, a lead in the frame after a
+    /// lead, or any other difference; else the first task-context difference.
     pub difference: Option<Difference>,
 }
 
@@ -500,9 +500,9 @@ fn lead_detail(frame: i64, leader: Leader, left: &[&Call], right: &[&Call]) -> L
 }
 
 /// Interrupt calls grouped into frames by each role's own commit grid and compared frame by frame. A frame whose
-/// calls differ is accepted once as a lead of the role with the later phase when that role's frame equals the other
-/// role's next frame; the next frame must then compare equal. The final common frame is not compared. Task calls
-/// compare in order as in `first_difference`.
+/// calls differ is accepted once as a lead of either role when that role's frame equals the other role's next frame;
+/// the next frame must then compare equal. The final common frame is not compared. Task calls compare in order as in
+/// `first_difference`.
 pub fn frame_match(stock: &[Call], owned: &[Call]) -> Option<FrameMatch> {
     let (left, right) = (in_context(stock, Context::Interrupt), in_context(owned, Context::Interrupt));
     let ((period, stock_phase), (owned_period, owned_phase)) = (commit_grid(&left)?, commit_grid(&right)?);
@@ -510,7 +510,6 @@ pub fn frame_match(stock: &[Call], owned: &[Call]) -> Option<FrameMatch> {
     let half = i64::try_from(period / 2).ok()?;
     let raw = i64::try_from(owned_phase).ok()? - i64::try_from(stock_phase).ok()?;
     let phase_difference = if raw > half { raw - 2 * half } else if raw <= -half { raw + 2 * half } else { raw };
-    let leader = match phase_difference.signum() { 1 => Some(Leader::Owned), -1 => Some(Leader::Stock), _ => None };
     let (stock_frames, owned_frames) = (frames(&left, period, stock_phase), frames(&right, period, owned_phase));
     let first = stock_frames.keys().chain(owned_frames.keys()).copied().min()?;
     let end = (*stock_frames.keys().last()?).min(*owned_frames.keys().last()?);
@@ -523,14 +522,15 @@ pub fn frame_match(stock: &[Call], owned: &[Call]) -> Option<FrameMatch> {
         let Some(found) = frame_difference(&a, &b, offset, &mut trial) else {
             names = trial; offset += a.len(); led = false; continue;
         };
-        let mut lead = names.clone();
-        let accepted = !led && frame + 1 < end && match leader {
-            Some(Leader::Owned) => frame_difference(&at(&stock_frames, frame + 1), &b, offset, &mut lead).is_none(),
-            Some(Leader::Stock) => frame_difference(&a, &at(&owned_frames, frame + 1), offset, &mut lead).is_none(),
-            None => false,
+        let accepted = if led || frame + 1 >= end { None } else {
+            [Leader::Owned, Leader::Stock].into_iter().find_map(|leader| {
+                let mut lead = names.clone();
+                let (left, right) = match leader { Leader::Owned => (at(&stock_frames, frame + 1), b.clone()), Leader::Stock => (a.clone(), at(&owned_frames, frame + 1)) };
+                frame_difference(&left, &right, offset, &mut lead).is_none().then_some((leader, lead))
+            })
         };
-        if !accepted { difference = Some(found); break; }
-        leads.push(lead_detail(frame, leader?, &a, &b));
+        let Some((leader, lead)) = accepted else { difference = Some(found); break };
+        leads.push(lead_detail(frame, leader, &a, &b));
         names = lead; offset += a.len(); led = true;
     }
     if difference.is_none() {

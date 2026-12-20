@@ -334,7 +334,7 @@ fn layer_frames(phase: u64, values: &[u32]) -> Vec<Call> {
 }
 
 #[test]
-fn the_later_role_presenting_a_change_one_frame_early_is_one_lead() {
+fn a_role_presenting_a_change_one_frame_early_is_one_lead() {
     let matched = frame_match(&layer_frames(319_981, &[2, 2, 2, 0, 0, 0]), &layer_frames(320_162, &[2, 2, 0, 0, 0, 0])).unwrap();
     assert_eq!(matched.difference, None);
     assert_eq!(matched.phase_difference, 181);
@@ -342,10 +342,16 @@ fn the_later_role_presenting_a_change_one_frame_early_is_one_lead() {
 }
 
 #[test]
-fn the_earlier_role_presenting_a_change_first_is_refused() {
+fn the_earlier_role_presenting_a_change_first_is_one_lead() {
     let matched = frame_match(&layer_frames(319_981, &[2, 2, 0, 0, 0, 0]), &layer_frames(320_162, &[2, 2, 2, 0, 0, 0])).unwrap();
+    assert_eq!(matched.difference, None);
+    assert_eq!(matched.leads.iter().map(|lead| (lead.frame, lead.leader)).collect::<Vec<_>>(), [(2, Leader::Stock)]);
+}
+
+#[test]
+fn a_frame_that_matches_neither_role_s_next_frame_is_refused() {
+    let matched = frame_match(&layer_frames(319_981, &[2, 2, 1, 0, 0, 0]), &layer_frames(320_162, &[2, 2, 3, 0, 0, 0])).unwrap();
     assert!(matched.difference.is_some());
-    assert!(matched.leads.is_empty());
 }
 
 #[test]

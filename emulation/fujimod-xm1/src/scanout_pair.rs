@@ -1159,7 +1159,7 @@ fn check(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value, String
 }
 
 /// How `check` pairs the roles' interrupt calls: `CallOrder` by position (`first_difference`), `FrameMatched` by
-/// frame with one-frame leads (`frame_match`). Set by `XM1_SCANOUT_COMPARE=call-order|frame-matched`.
+/// frame with one-frame leads of either role (`frame_match`). Set by `XM1_SCANOUT_COMPARE=call-order|frame-matched`.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 enum Comparison { #[default] CallOrder, FrameMatched }
@@ -1174,8 +1174,9 @@ impl Comparison {
     }
 }
 
-/// The display registers and projection fields a lead may differ in: sets seen to race.
-const RACING: [(&[u32], &[&str]); 0] = [];
+/// The display registers and projection fields a lead may differ in: sets seen to race. The layer set the menu route
+/// turns off and on, one commit apart between the roles of T1's menu pair at `0c66c9712`.
+const RACING: [(&[u32], &[&str]); 1] = [(&[0xfff6e108, 0xfff6e16c, 0xfff6e174, 0xfff6e178, 0xfff6e188, 0xfff6e18c, 0xfff6e190], &[])];
 
 /// An owned role's points replay the stock role's: each at or after the stock tick plus the offset the latest
 /// frame-aligned press set, and each frame-aligned press in both roles at least `delta` after its line-56 request,
