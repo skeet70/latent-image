@@ -621,13 +621,15 @@ composeColdFileService cut prepared playReceipt parent image4 elf = do
 
 -- | The parents the S2 display stage accepts: S1, S1's cold media restaged with the BOOTJ003 file
 -- service, the same with its generation-2-only control, the S4 file service whose journal restores the attach
--- state, and the whole-root parent of S1's cold media (stock file service; attach-arm control only).
+-- state, its `media_task_worker_row` control, and the whole-root parent of S1's cold media (stock file service;
+-- attach-arm control only).
 displayParents :: [String]
 displayParents =
   [ "d971113252041db117ff2bf1a680f2ee95eeccca4eb9020ca5491427e04e05cb"
   , "c3bbe8e85b6bcd82e8f9f77ce501a55dfcaba915ac98cb504e47e1ece7654ddf"
   , "3339178d32f2e6b669a5dc2e3f36e4450661a4b10ec16021747d98074497ba18"
   , "4842519d9400b39473cb59a80b08f66b60f5a17dd09fcb3a314f049b6379d69f"
+  , "028dc888aab691047f4f08120d92cb61d843cbacdf0d80e3ed9579edf0bebf47"
   , "e8541c52a64f1f14c888196abe515bce8f7196295ee8b1cfe52b7e97c8d37d1d" ]
 
 -- | The display progress words (`xm1_trace_wire::display_progress`), above the S2 display body.
@@ -751,17 +753,23 @@ stageAppend reportName parents limitBody compose bootPath sysPath bodyPath symbo
   B.writeFile (work </> "stock-role-ffboot.bin") twin
   writeColdStage sys owned [(reportName, report)]
 
--- | The S2 display images the guard stage accepts: owned and stock-role twin on the BOOTJ003 parent.
+-- | The S2 display images the guard stage accepts: owned and stock-role twin on the BOOTJ003 parent, and the same
+-- on its `media_task_worker_row` control.
 guardParents :: [String]
 guardParents =
   [ "630dd336f9a85ccd6ebb166220e7ac02c40636263ce335d4e1513de8fb776042"
-  , "0d968ce8c07c2fd3b0467d213ae9f2f01ac295c8e0c01415c5e68ef6f40bfe15" ]
+  , "0d968ce8c07c2fd3b0467d213ae9f2f01ac295c8e0c01415c5e68ef6f40bfe15"
+  , "0f71a33488103dc6ad3cbd283ee91ed01f61f2ea27143da208c40a3e8c831804"
+  , "cfd825b17fa6c486c9131727d11c759ea54a3f74b34d8719d71e544e2352363b" ]
 
--- | The S2b images the render stage accepts: owned and full stock twin.
+-- | The S2b images the render stage accepts: owned and full stock twin, and the same on the `media_task_worker_row`
+-- control.
 renderParents :: [String]
 renderParents =
   [ "7e11de3ebfad8e250c655ad8f72e239d62d499192da2a8529f0369b61d39f396"
-  , "d4a20ddc69e90f63164c56c4fa85c260eecf4fcc8bbaf11aea1353a85243318d" ]
+  , "d4a20ddc69e90f63164c56c4fa85c260eecf4fcc8bbaf11aea1353a85243318d"
+  , "aa686847a485d8715a3238635d89b2e016249fdaafd8224839833c1703616518"
+  , "b7d6dce23110c692e4b52130e7ac20ab28a7a6e9196c5ff0889b78f28441fc5c" ]
 
 writeColdStage :: B.ByteString -> B.ByteString -> [(FilePath, Value)] -> IO ()
 writeColdStage sys boot reports = do
@@ -794,6 +802,8 @@ stageColdFileService cut cardPrefix bootPath sysPath image4Path elfPath = do
         FS.WholeFileServiceJournal ->
           (parentDigest `elem` [calibrationDigest RetainedCalibration, calibrationDigest ResidentTransactions],
            "cold-file-service-sd.json")
+        FS.WholeFileServiceJournalTail -> (False, "cold-file-service-sd.json")
+        FS.JournalTailEntries -> (False, "cold-file-service-sd.json")
         FS.ReadWorkersOnly ->
           (parentDigest == "6ec67750368f7f14c92f5e0b92d856bf507bda94d1ee7419514aba5d3be3698c",
            "cold-file-read-workers-sd.json")
@@ -812,6 +822,73 @@ stageColdFileService cut cardPrefix bootPath sysPath image4Path elfPath = do
   layout <- traverse (\path -> H.readRegular (128 * 1024 * 1024) path >>= checked . Journal.bindStartupLayout) cardPrefix
   ColdStage boot report <- composeColdFileService cut layout Nothing parent image4 elf
   writeColdStage sys boot [(reportName, report)]
+
+-- | The images the tail stage accepts: S4 and its stock-role twin, and the same on the `media_task_worker_row` control.
+tailParents :: [String]
+tailParents =
+  [ "4deed273ced5b21c941fe1221b5e4a8556678ccf806b45a09a9fc7743ea6edf5"
+  , "0df97301ebac5043cac0946e3c8094b505e125eb2096caf8063f595a2c5164db"
+  , "1e301a9fc19c1b7f66203d717dbfc891d87f60be101140facb707f28cd82343f"
+  , "49ac33a27f08eaddcd1cd6246ec97c2ca7788494a45e0a6348349c8b452c0a31" ]
+
+-- | Publishes the post and media-task entry words of the file service already linked in the parent's bank. The
+-- parent's record keeps its body and BSS and takes a new build id; the twin is the same record without the words.
+composeColdTail :: B.ByteString -> B.ByteString -> B.ByteString -> IO AppendStage
+composeColdTail parent image4 elf = do
+  H.ensure (sha image4 == "f2e2acab892dafeed85171f6870a411f0a2d5eae10921b86a24630d401dcff16")
+    "the tail stage requires canonical stock image 4"
+  let header = atOffset parent Layout.imageBase (fromIntegral Layout.headerBytes)
+      first = Layout.imageBase + Layout.headerBytes
+      priorEnd = Layout.imageBase + U.word32At header 8
+      priorBss = R.Bss (U.word32At header 20) (U.word32At header 24)
+      priorId = U.word32At header 16
+      priorBody = atOffset parent first (fromIntegral (priorEnd - first))
+  prior <- checked (R.makeRecord (R.BuildId priorId) (R.BodyBounds first priorEnd) priorBss priorBody)
+  H.ensure (prior == atOffset parent Layout.imageBase (B.length prior)) "tail parent record differs from its CRC or bounds"
+  whole <- checked (FS.bindColdFileService elf >>= FS.selectFileServiceCut FS.WholeFileServiceJournal)
+  tailCut <- checked (FS.bindColdFileService elf >>= FS.selectFileServiceCut FS.JournalTailEntries)
+  let FS.Span bodyStart linked = FS.coldBody whole
+      layout = FS.journalPlanAddress =<< FS.coldJournalProbe whole
+      bound = [(at + 4 - bodyStart, 12) | Just at <- [layout]]
+      unbound bytes = foldl (\acc (offset, count) -> B.take (fromIntegral offset) acc <> B.replicate count 0
+        <> B.drop (fromIntegral offset + count) acc) bytes bound
+      rows = [(pc, atOffset parent pc 4, B.take 4 bytes) | FS.Span pc bytes <- FS.coldRetired tailCut]
+      build = R.crc32 (U.putWord32 priorId <> B.concat [U.putWord32 pc <> new | (pc,_,new) <- rows])
+  H.ensure (unbound (atOffset parent bodyStart (B.length linked)) == unbound linked)
+    "the parent bank does not hold this file service link"
+  H.ensure (and [atOffset parent pc 4 == bytes | FS.Span pc bytes <- FS.coldRetired whole])
+    "the parent does not publish the journal cut's entries"
+  H.ensure (length rows == 2 && all (\(pc, old, new) -> old == atOffset image4 (pc - 0x61c400) 4 && old /= new) rows && build /= priorId)
+    "tail entries are not unpublished stock words of the parent"
+  record <- checked (R.makeRecord (R.BuildId build) (R.BodyBounds first priorEnd) priorBss priorBody)
+  let recordChange = (Layout.imageBase, atOffset parent Layout.imageBase (B.length record), record)
+  owned <- composeChanges parent (recordChange : rows)
+  twin <- composeChanges parent [recordChange]
+  ownedCalls <- checked (Charger.prove owned)
+  _ <- checked (Charger.prove twin)
+  let changed = (Layout.imageBase, Layout.imageBase + Layout.headerBytes) : [(pc, pc + 4) | (pc,_,_) <- rows]
+      span' (a, b) = object ["start" .= a, "end" .= b, "parent_sha256" .= sha (atOffset parent a (fromIntegral (b-a))),
+        "owned_sha256" .= sha (atOffset owned a (fromIntegral (b-a)))]
+  pure (AppendStage owned twin (object
+    [ "card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= sha parent
+    , "ffboot_sha256" .= sha owned, "stock_role_ffboot_sha256" .= sha twin, "ffsys_sha256" .= coldSysDigest
+    , "build_id" .= build, "parent_build_id" .= priorId, "elf_sha256" .= sha elf, "charger_callers" .= ownedCalls
+    , "entries" .= [object ["name" .= FS.entryName entry, "site" .= FS.entrySite entry, "target" .= FS.entryTarget entry]
+        | entry <- FS.coldEntries tailCut]
+    , "publications" .= [object ["address" .= pc, "old" .= U.word32At old 0, "new" .= U.word32At new 0] | (pc,old,new) <- rows]
+    , "changed_spans" .= map span' changed ]))
+
+stageColdTail :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdTail bootPath sysPath image4Path elfPath = do
+  parent <- H.readRegular 0x2000000 bootPath
+  sys <- H.readRegular 4096 sysPath
+  image4 <- H.readRegular 0x300000 image4Path
+  elf <- H.readRegular 0x800000 elfPath
+  H.ensure (sha parent `elem` tailParents && sha sys == coldSysDigest) "the tail stage requires an admitted parent FFBOOT and FFSYS"
+  AppendStage owned twin report <- composeColdTail parent image4 elf
+  work <- getEnv "XM1_RUN_WORK"
+  B.writeFile (work </> "stock-role-ffboot.bin") twin
+  writeColdStage sys owned [("cold-tail-sd.json", report)]
 
 stageColdMedia :: Maybe FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
 stageColdMedia cardPrefix bootPath sysPath image4Path jpegBodyPath jpegElfPath serviceElfPath = do
@@ -845,6 +922,7 @@ main = getArgs >>= \args -> case args of
   ["cold-journal-startup-control", parentBoot, parentSys, image4, elf, cardPrefix] ->
     stageColdFileService FS.JournalStartupControl (Just cardPrefix) parentBoot parentSys image4 elf
   ["cold-playback", parentBoot, parentSys, body, elf] -> stageColdPlayback parentBoot parentSys body elf
+  ["cold-tail", parentBoot, parentSys, image4, elf] -> stageColdTail parentBoot parentSys image4 elf
   ["cold-display", parentBoot, parentSys, image4, body, symbols] -> do
     canonical <- H.readRegular 0x300000 image4
     stageAppend "cold-display-sd.json" displayParents 0x4300 (\parent -> composeColdDisplay parent canonical) parentBoot parentSys body symbols

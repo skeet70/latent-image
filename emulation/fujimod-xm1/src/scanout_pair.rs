@@ -249,18 +249,41 @@ struct AccessRecord { source: Access, physical: u64, size: u64, core: Option<usi
 struct AccessBatch { enabled: bool, violation: Option<String>, records: Vec<AccessRecord> }
 
 /// The guard's fetch/write classes, and CPU reads and writes of the compared record words.
-fn guard_ranges(carriers: &[(u32, u32)], body: (u32, u32)) -> Vec<WatchRange> {
+fn guard_ranges(carriers: &[(u32, u32)], body: (u32, u32), watched: &[RangeWatch]) -> Vec<WatchRange> {
     carriers.iter().map(|(low, high)| WatchRange { start: u64::from(*low), end: u64::from(*high), kinds: WatchKinds::CPU_FETCH.union(WatchKinds::WRITES) })
         .chain([WatchRange { start: u64::from(body.0), end: u64::from(body.1), kinds: WatchKinds::CPU_FETCH }])
+        .chain(watched.iter().map(|range| WatchRange { start: u64::from(range.low), end: u64::from(range.high), kinds: WatchKinds::CPU_FETCH.union(WatchKinds::WRITES) }))
         .chain(REGIONS.iter().map(|(start, length)| WatchRange {
             start: u64::from(*start), end: u64::from(start + length), kinds: WatchKinds::CPU_READ.union(WatchKinds::CPU_WRITE),
         }))
         .collect()
 }
 
+/// One `XM1_SCANOUT_WATCH_RANGES` range: instruction fetches per address, and writes per access class, split at the
+/// first fetch from any watched range.
+#[derive(Serialize)]
+struct RangeWatch { low: u32, high: u32, fetches: BTreeMap<u32, u64>, writes_before_fetch: BTreeMap<&'static str, u64>, writes_after_fetch: BTreeMap<&'static str, u64> }
+
+/// `XM1_SCANOUT_WATCH_RANGES=LOW:HIGH[,LOW:HIGH...]` (hex, high exclusive), disjoint from each other, the carriers and the body.
+fn watched_ranges(carriers: &[(u32, u32)], body: (u32, u32)) -> Result<Vec<RangeWatch>, String> {
+    let Ok(spec) = std::env::var("XM1_SCANOUT_WATCH_RANGES") else { return Ok(Vec::new()) };
+    let hex = |text: &str| u32::from_str_radix(text.trim_start_matches("0x"), 16).map_err(|error| error.to_string());
+    let mut ranges: Vec<RangeWatch> = Vec::new();
+    for item in spec.split(',') {
+        let (low, high) = item.split_once(':').ok_or("XM1_SCANOUT_WATCH_RANGES is LOW:HIGH,…")?;
+        let (low, high) = (hex(low)?, hex(high)?);
+        let overlaps = |(start, end): (u32, u32)| low < end && start < high;
+        require(low < high && !carriers.iter().any(|carrier| overlaps(*carrier)) && !overlaps(body)
+            && !ranges.iter().any(|range| overlaps((range.low, range.high))), "watched ranges overlap each other, a carrier or the body")?;
+        ranges.push(RangeWatch { low, high, fetches: BTreeMap::new(), writes_before_fetch: BTreeMap::new(), writes_after_fetch: BTreeMap::new() });
+    }
+    Ok(ranges)
+}
+
 /// `fetches` counts instruction fetches per address in the retired bodies and the owned range.
 #[derive(Default)]
-struct Guard { carrier_fetches: u64, body_fetches: u64, installation_writes: u64, first_fetch: bool, fetches: BTreeMap<u32, u64> }
+struct Guard { carrier_fetches: u64, body_fetches: u64, installation_writes: u64, first_fetch: bool, fetches: BTreeMap<u32, u64>,
+    ranges: Vec<RangeWatch>, range_fetched: bool }
 
 impl Guard {
     /// Retired bodies change only through the image-4 load before their first fetch. In the owned role the only
@@ -270,6 +293,22 @@ impl Guard {
         for row in &batch.records {
             let low = u32::try_from(row.physical).map_err(|error| error.to_string())?;
             let high = low.checked_add(u32::try_from(row.size).map_err(|error| error.to_string())?).ok_or("guard row overflows")?;
+            if let Some(range) = self.ranges.iter_mut().find(|range| low < range.high && range.low < high) {
+                let class = match row.source {
+                    Access::CpuFetch => {
+                        *range.fetches.entry(low).or_insert(0) += 1;
+                        self.range_fetched = true;
+                        continue;
+                    }
+                    Access::CpuWrite => "cpu",
+                    Access::HostWrite => "host",
+                    Access::ModelBusWrite => "model-bus",
+                    Access::CpuRead | Access::HostRead | Access::ModelBusRead => continue,
+                };
+                let writes = if self.range_fetched { &mut range.writes_after_fetch } else { &mut range.writes_before_fetch };
+                *writes.entry(class).or_insert(0) += 1;
+                continue;
+            }
             if matches!(row.source, Access::CpuFetch) && body.0 <= low && high <= body.1 {
                 self.body_fetches += 1;
                 *self.fetches.entry(low).or_insert(0) += 1;
@@ -588,7 +627,7 @@ impl Run<'_> {
     fn begin(&mut self) -> Result<(), String> {
         let board = &self.machine.session.board;
         board.transaction_watch_begin([DISPLAY_BANKS].into_iter().chain(EXTRA_BANKS).collect(), BUS_LIMIT)?;
-        self.watch = Some(board.memory_watch_begin_classified(guard_ranges(&self.inputs.carriers, self.inputs.body), WATCH_LIMIT, self.maps.clone(), ViewPolicy::Observe)?);
+        self.watch = Some(board.memory_watch_begin_classified(guard_ranges(&self.inputs.carriers, self.inputs.body, &self.observer.guard.ranges), WATCH_LIMIT, self.maps.clone(), ViewPolicy::Observe)?);
         Ok(())
     }
 
@@ -783,7 +822,8 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     machine.traces.bound_full_registers(std::num::NonZeroUsize::new(HIT_LIMIT).ok_or("invalid hit limit")?);
     machine.traces.arm(&machine.session, armed.iter().map(|address| (*address, LABEL.into())).collect())?;
     machine.traces.stop_labels = [LABEL.into()].into_iter().collect();
-    let observer = Observer { body: inputs.body, calls: Vec::new(), open: [Vec::new(), Vec::new()], unattributed: Vec::new(), extra: Vec::new(), guard: Guard::default(), armed,
+    let guard = Guard { ranges: watched_ranges(&inputs.carriers, inputs.body)?, ..Guard::default() };
+    let observer = Observer { body: inputs.body, calls: Vec::new(), open: [Vec::new(), Vec::new()], unattributed: Vec::new(), extra: Vec::new(), guard, armed,
         stall_readout: std::env::var_os("XM1_SCANOUT_STALL_READOUT").is_some(), bus_omitted: 0 };
     let mut run = Run { inputs, machine, observer, watch: None, maps, points: Vec::new(), checkpoints: Vec::new(), frames: Vec::new(), forced_selections: 0, watched, store_hits: Vec::new() };
     run.begin()?;
@@ -829,6 +869,9 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     write(&output.join("calls.json"), &calls_bytes)?;
     write(&output.join("unattributed.json"), &unattributed_bytes)?;
     write(&output.join("fetches.json"), &serde_json::to_vec(&observer.guard.fetches).map_err(|error| error.to_string())?)?;
+    if !observer.guard.ranges.is_empty() {
+        write(&output.join("range-accesses.json"), &serde_json::to_vec(&observer.guard.ranges).map_err(|error| error.to_string())?)?;
+    }
     write(&output.join("extra-banks.json"), &serde_json::to_vec(&observer.extra).map_err(|error| error.to_string())?)?;
     let mut entry_counts = BTreeMap::new();
     for call in &observer.calls { *entry_counts.entry(serde_json::to_value(call.entry).map_err(|error| error.to_string())?.as_str().unwrap_or("").to_owned()).or_insert(0) += 1; }
