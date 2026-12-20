@@ -313,8 +313,17 @@ pub mod display_progress {
     pub const TIMER_EXHAUSTED: u32 = 0x04;
     pub const TIMER_LAST_ENTRY: u32 = 0x08;
     const _: () = assert!(TIMER >= BRING_UP + 0x3c && TIMER + 2 * TIMER_ROW_BYTES <= FRAME);
-    /// FIFO guard words (S2b).
-    pub const GUARD: u32 = 0x1c0;
+    /// The owned LCD register write (0x6d3e64, Task 34). `PANEL_LAST_WRITE` is register << 16 | value.
+    pub const PANEL_WRITE: u32 = 0x1c0;
+    pub const PANEL_WRITES_ENTERED: u32 = PANEL_WRITE;
+    pub const PANEL_WRITES_RETURNED: u32 = PANEL_WRITE + 0x04;
+    pub const PANEL_WRITE_FIRST_TICK: u32 = PANEL_WRITE + 0x08;
+    pub const PANEL_WRITE_LAST_TICK: u32 = PANEL_WRITE + 0x0c;
+    pub const PANEL_LAST_WRITE: u32 = PANEL_WRITE + 0x10;
+    pub const PANEL_LAST_RESIDUE: u32 = PANEL_WRITE + 0x14;
+    pub const PANEL_CONFIGURE_FAILURES: u32 = PANEL_WRITE + 0x18;
+    pub const PANEL_LAST_RESULT: u32 = PANEL_WRITE + 0x1c;
+    const _: () = assert!(PANEL_WRITE >= LAMP_STORES + 4 && PANEL_LAST_RESULT + 4 <= BYTES);
 }
 
 /// Owned data-queue and fixed-pool counters (K2) in the fixed bank, one block per object domain, written

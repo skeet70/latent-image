@@ -245,6 +245,83 @@ unsafe extern "C" fn refused_start(_: u32, _: u32, _: u32, _: *mut u32) -> i32 {
     0
 }
 
+/// A stock-shaped serial channel: the FIFO-control value and word each write transmits, the current task's priority,
+/// the open handle and the diagnostics raised.
+struct SerialChannel {
+    priority: u32, read_status: i32, raise_status: i32, open_status: i32, configure_status: i32,
+    busy_polls: u32, close_status: i32, open: Option<SerialHandle>,
+    transmitted: Vec<(u32, u16)>, diagnostics: Vec<(u32, u32)>, priority_during_write: Option<u32>,
+}
+impl SerialChannel {
+    fn new() -> Self {
+        Self { priority: 9, read_status: 0, raise_status: 0, open_status: 0, configure_status: 0, busy_polls: 3, close_status: 0,
+            open: None, transmitted: Vec::new(), diagnostics: Vec::new(), priority_during_write: None }
+    }
+}
+impl SerialLink for SerialChannel {
+    fn task_priority(&mut self) -> Result<u32, i32> { if self.read_status == 0 { Ok(self.priority) } else { Err(self.read_status) } }
+    fn set_task_priority(&mut self, priority: u32) -> i32 { if self.raise_status == 0 { self.priority = priority; } self.raise_status }
+    fn open(&mut self) -> Result<SerialHandle, i32> {
+        if self.open_status != 0 { return Err(self.open_status); }
+        self.open = Some(SerialHandle(0x51));
+        Ok(SerialHandle(0x51))
+    }
+    fn configure(&mut self, handle: SerialHandle) -> i32 { assert_eq!(self.open, Some(handle)); self.configure_status }
+    fn write(&mut self, handle: SerialHandle, word: u16, residue: SerialResidue) {
+        assert_eq!(self.open, Some(handle));
+        self.priority_during_write = Some(self.priority);
+        self.transmitted.push((residue.0 | 0x3311, word));
+    }
+    fn status(&mut self, _: SerialHandle) -> SerialStatus {
+        let transferred = self.busy_polls == 0;
+        self.busy_polls = self.busy_polls.saturating_sub(1);
+        SerialStatus { transferred, failed: false }
+    }
+    fn stop(&mut self, handle: SerialHandle) { assert_eq!(self.open, Some(handle)); }
+    fn close(&mut self, handle: SerialHandle) -> i32 { assert_eq!(self.open.take(), Some(handle)); self.close_status }
+    fn open_failed(&mut self) { self.diagnostics.push((2, 0x33)); }
+}
+
+#[test]
+fn register_write_transmits_the_packed_word_with_the_clean_fifo_control() {
+    let mut channel = SerialChannel::new();
+    channel.close_status = 7;
+    assert_eq!(register_write(PanelRegister(0x12), 0x1ab, &mut channel), 7);
+    assert_eq!(channel.transmitted, vec![(0x3311, 0x25ab)]);
+    assert_eq!(channel.priority_during_write, Some(5));
+    assert_eq!(channel.priority, 9);
+    assert_eq!(channel.open, None);
+    assert_eq!(channel.busy_polls, 0);
+}
+
+#[test]
+fn register_write_after_a_refused_configure_carries_the_open_semaphore_into_fifo_control() {
+    let mut channel = SerialChannel::new();
+    channel.configure_status = -12;
+    assert_eq!(register_write(PanelRegister(1), 0x40, &mut channel), 0);
+    assert_eq!(channel.transmitted, vec![(0x3317, 0x240)]);
+    assert_eq!(channel.open, None);
+}
+
+#[test]
+fn register_write_without_a_handle_raises_the_diagnostic_and_transmits_nothing() {
+    let mut channel = SerialChannel::new();
+    channel.open_status = -20;
+    assert_eq!(register_write(PanelRegister(1), 0x40, &mut channel), -30);
+    assert_eq!(channel.transmitted, vec![]);
+    assert_eq!(channel.diagnostics, vec![(2, 0x33)]);
+    assert_eq!(channel.priority, 9);
+}
+
+#[test]
+fn register_write_keeps_the_priority_it_could_not_read() {
+    let mut channel = SerialChannel::new();
+    channel.read_status = -1;
+    assert_eq!(register_write(PanelRegister(1), 0x40, &mut channel), 0);
+    assert_eq!(channel.priority_during_write, Some(9));
+    assert_eq!(channel.priority, 9);
+}
+
 #[test]
 fn refused_registration_keeps_the_timer_entry_from_running() {
     REFUSED_STARTS.store(0, Ordering::SeqCst);

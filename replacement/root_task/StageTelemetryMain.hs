@@ -622,7 +622,9 @@ composeColdFileService cut prepared playReceipt parent image4 elf = do
 
 -- | The parents the S2 display stage accepts: S1, S1's cold media restaged with the BOOTJ003 file
 -- service, and the same with its generation-2-only control; then both with K1's timer journal fields, then with K2's
--- queue journal fields.
+-- queue journal fields; the S4 file service whose journal restores the attach state, and the whole-root parent of
+-- S1's cold media (stock file service; attach-arm control only); the restoring file service with K2's queue journal
+-- fields, and its generation-2-only control.
 displayParents :: [String]
 displayParents =
   [ "d971113252041db117ff2bf1a680f2ee95eeccca4eb9020ca5491427e04e05cb"
@@ -631,7 +633,11 @@ displayParents =
   , "772a417a8783b546752a1b47d24c2186fce62210bf66b3a6bb95f1886f69af2a"
   , "83ad40698840d34757fa2624dc3990468acc14d74f47760b18282ef9031d7756"
   , "20b5bf1acb7021c94e727cfe65d25a5a52501f7b9d83a18dbbf1fa34bb6991e9"
-  , "eb74bc4532a6927a7a9a828b7819a003af3a687dcbed658d4ade8f5eb2fd537f" ]
+  , "eb74bc4532a6927a7a9a828b7819a003af3a687dcbed658d4ade8f5eb2fd537f"
+  , "4842519d9400b39473cb59a80b08f66b60f5a17dd09fcb3a314f049b6379d69f"
+  , "e8541c52a64f1f14c888196abe515bce8f7196295ee8b1cfe52b7e97c8d37d1d"
+  , "e90a795970d2fd79624aafe977be435abfae010680144387c982002820b78afc"
+  , "a5e3825afe7aeb64bd42c9536953b40da2280af3a7de7eef522f124584ae844d" ]
 
 -- | The display progress words (`xm1_trace_wire::display_progress`), above the S2 display body.
 displayProgress :: (Word32, Word32)
@@ -681,7 +687,8 @@ appendUnit parent start body rows extra = do
     , "publications" .= [object ["address" .= pc, "old" .= U.word32At old 0, "new" .= U.word32At new 0] | (pc,old,new) <- rows]
     , "changed_spans" .= map span' changed ] ++ extra)))
 
--- | The twelve scanout entry words of a linked display unit, below its progress words.
+-- | The published scanout entry words and the LCD register write's word of a linked display unit, below its
+-- progress words.
 composeColdDisplay :: B.ByteString -> B.ByteString -> B.ByteString -> B.ByteString -> IO AppendStage
 composeColdDisplay parent image4 body symbols = do
   table <- checked (F.parseSymbols symbols)
@@ -690,12 +697,15 @@ composeColdDisplay parent image4 body symbols = do
   start <- address "__display_body_start"
   end <- address "__display_body_end"
   every <- either (H.failH . show) pure (Scanout.canonicalPublications image4 symbols)
+  Scanout.Publication panelPc panelOld panelNew <- either (H.failH . show) pure (Scanout.panelPublication image4 symbols)
   let published = [at | Scanout.Entry name at <- Scanout.entries, name `elem` Scanout.publishedEntries]
       publications = [row | row@(Scanout.Publication pc _ _) <- every, pc `elem` published]
   (low, high) <- either (H.failH . show) pure (Scanout.bodyBounds symbols)
   H.ensure (toInteger end == toInteger start + toInteger (B.length body) && start <= low && high <= end && end <= progressBase
     && length publications == length Scanout.publishedEntries) "display link leaves its range or lacks an entry"
-  appendUnit parent start body [(pc, U.putWord32 old, U.putWord32 new) | Scanout.Publication pc old new <- publications]
+  appendUnit parent start body
+    ([(pc, U.putWord32 old, U.putWord32 new) | Scanout.Publication pc old new <- publications]
+      ++ [(panelPc, U.putWord32 panelOld, U.putWord32 panelNew)])
     [ "symbols_sha256" .= sha symbols, "progress" .= object ["base" .= progressBase, "bytes" .= progressBytes]
     , "contract" .= Scanout.contractValue publications (low, high) (sha symbols) ]
 
@@ -760,7 +770,11 @@ guardParents =
   , "72ba9338333a48855902cb521758763d5208e7edc05d799fe2bdaa4bac1cca14"
   , "a53cae132ccb703c8126c584f34c77a7f187b4a11bed8a641b39d9c4c8e0005b"
   , "03c696ce6afd623a7337c5d274806e7120d6ab1c17d1c45033c94e300f4436a5"
-  , "b0f6f89ff60a7c315bb1fc64a42a4ad4c64b2d51808a0753d93bc4a2e23a9690" ]
+  , "b0f6f89ff60a7c315bb1fc64a42a4ad4c64b2d51808a0753d93bc4a2e23a9690"
+  , "630dd336f9a85ccd6ebb166220e7ac02c40636263ce335d4e1513de8fb776042"
+  , "0d968ce8c07c2fd3b0467d213ae9f2f01ac295c8e0c01415c5e68ef6f40bfe15"
+  , "344d2e7e1af45e2ec87803bac7a6e8b265c794ad435ab381a8c7e64b59052228"
+  , "c265c8237bd6ae738abe3a9d32ac124b656f21f0af3df5e3fc4b245242efa04e" ]
 
 -- | The S2b images the render stage accepts: owned and full stock twin.
 renderParents :: [String]
@@ -780,15 +794,21 @@ renderParents =
   , "e3d9b2a2aedddb1f3208dd87913b94d249c47645b9fbe5a54455c9e941b30b8a"
   , "98ecb992ed9a83ce85d2913df70257c4e1df97c3a84978d291421959864b3ef3"
   , "1332f98ba46a388a16857262eb36a754d2cc3d7e2245d598e703c561a3af557c"
-  , "93b7bab44ba69efb3e771657b9b1011c6cecdc4d8466f87b8845df89e3e59f31" ]
+  , "93b7bab44ba69efb3e771657b9b1011c6cecdc4d8466f87b8845df89e3e59f31"
+  , "7e11de3ebfad8e250c655ad8f72e239d62d499192da2a8529f0369b61d39f396"
+  , "d4a20ddc69e90f63164c56c4fa85c260eecf4fcc8bbaf11aea1353a85243318d"
+  , "e84d381aa0fc81ce8ac0c110cbe6638de0b4afd08f14f837eda664290da5001b"
+  , "36a05a5510221142c40867667570fe64e19efd55c8b55f8bf192287bfce0086b" ]
 
--- | The S3 images the timer stage accepts: owned and full stock twin.
+-- | The S3 and S4 render images the timer stage accepts: owned and full stock twin.
 timerParents :: [String]
 timerParents =
   [ "cfc87c14125a0f9a04cb641b34db2957aad5ba3aa9faf4d5fa993c53d04067f7"
   , "888ad59fa2932aad936421bcabd3f79815d0ae44e9d6a5480d3c29d32a0bc7b0"
   , "c1904cba3f794f4f3beddaf993f7bc62402422d1fd6b9e46aba7c01be7ffb5a4"
-  , "dc286ac68a9c3f86623168c2049baaef8f9e5447abd3ca6b639cdb9a7ffaec34" ]
+  , "dc286ac68a9c3f86623168c2049baaef8f9e5447abd3ca6b639cdb9a7ffaec34"
+  , "d124fe6542bd355f9843f4f51e7e4bea1d74a6780b175c9424aeca9b3eca3cb5"
+  , "fd1ff111f1b1af36150482dae0217260d071d3dfa69cbc5e5f057bd35d76b3c9" ]
 
 -- | The stock timer extents, A then B, with the digest of their bytes in the pinned 1.50 loaders.
 timerExtents :: [(Word32, Int, String)]
@@ -854,11 +874,15 @@ stageColdTimer bootPath sysPath image4Path timerAPath timerBPath guardPath guard
   B.writeFile (work </> "stock-role-ffboot.bin") twin
   writeColdStage sys owned [("cold-timer-sd.json", report)]
 
--- | The K1 images the queue stage accepts: owned and full stock twin.
+-- | The K1 images the queue stage accepts: owned and full stock twin, then the same over S4 with K1's capacity
+-- control.
 queueParents :: [String]
 queueParents =
   [ "f5d5f5a9e058a44774318d8bf432f873c5758440c40a087c72b501b86a76ce9d"
-  , "a769a5bd20c8febd12a4b1ec36d6180422502e591b3f8290f9003ee67e61d87b" ]
+  , "a769a5bd20c8febd12a4b1ec36d6180422502e591b3f8290f9003ee67e61d87b"
+  , "a399931c524ff9004bef4f2c977f8f5ce3803ba3fe2a06fc777a167492104c52"
+  , "0907d1ab2cc4031a7387184898419c4ec590336afcd77e1f8e85ebe433fdc3ad"
+  , "5c9e170d122591e2d30a950ef013481fecde2c99e9a43eaf3af2ebf13d94b285" ]
 
 -- | The loader-A stock runs K2 replaces, with the digest of their bytes in the pinned 1.50 loader. Loader B
 -- stays stock.

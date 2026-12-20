@@ -334,7 +334,11 @@ stateJson block = object (
       , "lamp" .= object
           [ "code" .= hex (progressAt 0x194), "start_tick" .= progressAt 0x198, "stores" .= progressAt 0x19c ]
       , "frame_words" .= [hex (progressAt (0x180 + 4 * i)) | i <- [0 .. 7]]
-      , "guard_words" .= [hex (progressAt (0x1c0 + 4 * i)) | i <- [0 .. 7]] ]
+      , "panel_write" .= object
+          [ "entered" .= progressAt 0x1c0, "returned" .= progressAt 0x1c4, "first_tick" .= progressAt 0x1c8
+          , "last_tick" .= progressAt 0x1cc, "last_register" .= hex (progressAt 0x1d0 `shiftR` 16)
+          , "last_value" .= hex (progressAt 0x1d0 .&. 0xffff), "last_residue" .= hex (progressAt 0x1d4)
+          , "configure_failures" .= progressAt 0x1d8, "last_result" .= (fromIntegral (progressAt 0x1dc) :: Int32) ] ]
     fromString' = K.fromString
     timerRow domain = let row offset = at (0x314 + 0x10 * domain + offset) in (row 0x00, row 0x04, row 0x08)
     timerKernel domain = let word index = at (0x334 + 28 * domain + 4 * index) in

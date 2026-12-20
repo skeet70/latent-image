@@ -48,10 +48,12 @@ commitSites, isrSites :: [Word32]
 commitSites = [0x6caebc, 0x6caee4]
 isrSites = [0x6c7044, 0x6c709c, 0x6c7274, 0x6c72cc]
 
+-- | The scanout handler entries, then the LCD register write (Task 34, task context).
 stockEntries :: [(String, Word32)]
 stockEntries =
   [ ("commit_one", 0x6cb0d8), ("commit_zero", 0x6cb0c4), ("commit", 0x6ca3e0), ("isr_one", 0x6c6eb0)
-  , ("isr_zero", 0x6c70e4), ("blank", 0x6cb8b4), ("scheduler_register", 0x6c7318), ("capture", 0x6c926c) ]
+  , ("isr_zero", 0x6c70e4), ("blank", 0x6cb8b4), ("scheduler_register", 0x6c7318), ("capture", 0x6c926c)
+  , ("panel_register_write", 0x6d3e64) ]
 
 -- | Loader services the IRQ vector (0x40204) calls on the IRQ stack around the handler call at 0x402d8.
 vectorServices :: [Word32]
@@ -130,7 +132,7 @@ main = do
       ownedRoots = filter (not . null . symbolValue)
                    [ "xm1_scanout_commit_one", "xm1_scanout_commit_zero", "xm1_scanout_commit", "xm1_scanout_isr_one"
                    , "xm1_scanout_isr_zero", "xm1_scanout_blank", "xm1_scanout_scheduler_register", "xm1_scanout_capture"
-                   , "xm1_scanout_capture_body" ]
+                   , "xm1_scanout_capture_body", "xm1_scanout_panel_register_write" ]
   inventories <- forM ownedRoots $ \root -> either (fail . ((root ++ ": ") ++) . show) (pure . (,) root) (ES.stackEdges elf inRuntime Nothing root)
   let registerSites = nub (concat [ES.inventoryRegisters inventory | (_, inventory) <- inventories])
       directRetained = sort (nub [ES.directTarget site | (_, inventory) <- inventories, site <- ES.inventoryDirect inventory])

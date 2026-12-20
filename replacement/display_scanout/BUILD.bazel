@@ -76,7 +76,7 @@ xm1_rust_elf(
         src = "src/lib.rs",
         crate_name = "xm1_display_scanout",
         data = core_sources,
-        rustc_flags = ["--cfg", "'feature=\"fixed_bank\"'", "--cfg", "xm1_display_progress", "--cfg", "xm1_display_storage", "--cfg", "xm1_display_lamp"] + (["--cfg", "'feature=\"%s\"'" % feature] if feature else []),
+        rustc_flags = ["--cfg", "'feature=\"fixed_bank\"'", "--cfg", "xm1_display_progress", "--cfg", "xm1_display_storage", "--cfg", "xm1_display_lamp", "--cfg", "xm1_display_panel_link"] + (["--cfg", "'feature=\"%s\"'" % feature] if feature else []),
         rlib_deps = {
             "calibration_liveview": "//replacement/calibration_liveview:libcalibration_liveview",
             "xm1_trace_wire": "//replacement/trace/wire:arm",
@@ -84,7 +84,8 @@ xm1_rust_elf(
         out = "s2-" + variant + "/libxm1_display_scanout.rlib",
     )
     for variant, feature in [("owned", None), ("register-order", "defect_register_order"), ("skipped-drain", "defect_skipped_drain"),
-        ("withhold-line56", "defect_withhold_line56"), ("hold-capture", "defect_hold_capture")]
+        ("withhold-line56", "defect_withhold_line56"), ("hold-capture", "defect_hold_capture"),
+        ("configure-fail", "defect_configure_fail")]
 ]
 
 [
@@ -98,10 +99,10 @@ xm1_rust_elf(
         ],
         rustc_flags = ["-C", "jump-tables=no", "-C", "lto=fat"],
     )
-    for variant in ["owned", "register-order", "skipped-drain", "withhold-line56", "hold-capture"]
+    for variant in ["owned", "register-order", "skipped-drain", "withhold-line56", "hold-capture", "configure-fail"]
 ]
 
-# S1 d9711132's link starts at its body end (0xae8960); the BOOTJ003 lineage's at 0xae9a00, above its file service.
+# S1 d9711132's link starts at its body end (0xae8960); the BOOTJ003 lineage's at 0xae9c00, above its file service.
 [
     xm1_rust_elf(
         name = prefix + variant,
@@ -110,8 +111,8 @@ xm1_rust_elf(
         link_includes = ["//replacement/fixed_image:fixed-memory.ld"],
         extra_ldflags = ["-Wl,--gc-sections,--emit-relocs,--defsym=__display_link_base=" + base],
     )
-    for variant in ["owned", "register-order", "skipped-drain", "withhold-line56", "hold-capture"]
-    for prefix, base in [("display-s2-", "0xae8960"), ("display-s2t-", "0xae9a00")]
+    for variant in ["owned", "register-order", "skipped-drain", "withhold-line56", "hold-capture", "configure-fail"]
+    for prefix, base in [("display-s2-", "0xae8960"), ("display-s2t-", "0xae9c00")]
 ]
 
 haskell_library(

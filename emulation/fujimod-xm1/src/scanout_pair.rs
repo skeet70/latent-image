@@ -307,12 +307,12 @@ enum Open {
     Frame { call: usize, scope: usize, lr: u32, sp: u32, before: Vec<(u32, u32)>, sampled: bool, painted: Option<(u32, Vec<u8>)> },
     Callback { call: usize, callback: usize, lr: u32, sp: u32 },
 }
-/// One execution of the watched store: its registers, the task whose stack holds `sp` (domain, slot, id; from the
+/// One execution of a watched instruction: its registers, the task whose stack holds `sp` (domain, slot, id; from the
 /// stock task definitions) and the stack words from `sp` up, which hold the caller chain's saved `lr`s.
 #[derive(Serialize)]
-struct StoreHit { index: usize, core: usize, tick: u64, sp: u32, lr: u32, registers: [u32; 4], task: Option<[u32; 3]>, stack: Vec<u32> }
+struct StoreHit { index: usize, pc: u32, core: usize, tick: u64, sp: u32, lr: u32, registers: [u32; 4], task: Option<[u32; 3]>, stack: Vec<u32> }
 const STORE_STACK_WORDS: u32 = 128;
-fn store_hit(machine: &Machine, core: usize, index: usize) -> Result<StoreHit, String> {
+fn store_hit(machine: &Machine, core: usize, pc: u32, index: usize) -> Result<StoreHit, String> {
     let sp = register(machine, core, 13)?;
     let registers = [register(machine, core, 0)?, register(machine, core, 1)?, register(machine, core, 2)?, register(machine, core, 3)?];
     let mut task = None;
@@ -327,7 +327,7 @@ fn store_hit(machine: &Machine, core: usize, index: usize) -> Result<StoreHit, S
     }
     // Core 0's ATCM ends at the IRQ stack top.
     let count = if (IRQ_STACK.0..IRQ_STACK.1).contains(&sp) { ((IRQ_STACK.1 - sp) / 4).min(STORE_STACK_WORDS) } else { STORE_STACK_WORDS };
-    Ok(StoreHit { index, core, tick: machine.session.board.now(), sp, lr: register(machine, core, 14)?, registers, task,
+    Ok(StoreHit { index, pc, core, tick: machine.session.board.now(), sp, lr: register(machine, core, 14)?, registers, task,
         stack: core_words(machine, core, sp, count as usize)? })
 }
 fn words_at(machine: &Machine, address: u32) -> Result<u32, String> { Ok(words(machine, address, 1)?[0]) }
@@ -559,8 +559,9 @@ struct Run<'a> {
     checkpoints: Vec<Checkpoint>,
     /// Each checkpoint's presented frame as PNG, written to `frames/<label>.png`.
     frames: Vec<(String, Vec<u8>)>,
-    /// `XM1_SCANOUT_WATCH_STORE=PC` (hex): every execution of that store, written to `store-hits.json`.
-    watched_store: Option<u32>,
+    /// `XM1_SCANOUT_WATCH_STORE=PC[,PC...]` (hex): every execution of the instruction at each PC, in order, written to
+    /// `store-hits.json`.
+    watched: Vec<u32>,
     store_hits: Vec<StoreHit>,
     forced_selections: u64,
 }
@@ -623,7 +624,7 @@ impl Run<'_> {
             let core = hits[0].core;
             self.drain(true)?;
             let pc = register(&self.machine, core, 15)?;
-            if self.watched_store == Some(pc & !ALIAS) { self.store_hits.push(store_hit(&self.machine, core, self.store_hits.len())?); }
+            if self.watched.contains(&(pc & !ALIAS)) { self.store_hits.push(store_hit(&self.machine, core, pc & !ALIAS, self.store_hits.len())?); }
             if self.inputs.route.engine_zero() && pc & !ALIAS == SELECTION_COPY {
                 let request = register(&self.machine, core, 1)?;
                 self.machine.session.board.write_physical(u64::from((request & !ALIAS) + 8), &ENGINE_ZERO_SELECTION.to_le_bytes())?;
@@ -781,22 +782,23 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
         boot: Boot::NoCard { run: Vec::new(), rom: Vec::new(), dat: ValidatedUpdate(Vec::new()) }, image4, entries, body, schedule, carriers };
     let mut machine = machine;
     let maps = run::memory_maps(&machine.document)?;
-    let watched_store = std::env::var("XM1_SCANOUT_WATCH_STORE").ok().map(|value| u32::from_str_radix(value.trim_start_matches("0x"), 16))
-        .transpose().map_err(|error| error.to_string())?;
+    let watched: Vec<u32> = std::env::var("XM1_SCANOUT_WATCH_STORE").ok().map(|value| value.split(',')
+        .map(|pc| u32::from_str_radix(pc.trim_start_matches("0x"), 16)).collect::<Result<Vec<_>, _>>())
+        .transpose().map_err(|error| error.to_string())?.unwrap_or_default();
     let forced = if inputs.route.engine_zero() { vec![SELECTION_COPY, SELECTION_COPY | ALIAS] } else { Vec::new() };
-    let forced: Vec<u32> = forced.into_iter().chain(watched_store.into_iter().flat_map(|pc| [pc, pc | ALIAS])).collect();
+    let forced: Vec<u32> = forced.into_iter().chain(watched.iter().flat_map(|pc| [*pc, *pc | ALIAS])).collect();
     let armed: BTreeSet<u32> = Entry::ALL.into_iter().flat_map(|entry| [entry.address(), entry.address() | ALIAS]).chain(forced).collect();
     machine.traces.bound_full_registers(std::num::NonZeroUsize::new(HIT_LIMIT).ok_or("invalid hit limit")?);
     machine.traces.arm(&machine.session, armed.iter().map(|address| (*address, LABEL.into())).collect())?;
     machine.traces.stop_labels = [LABEL.into()].into_iter().collect();
     let observer = Observer { body: inputs.body, calls: Vec::new(), open: [Vec::new(), Vec::new()], unattributed: Vec::new(), extra: Vec::new(), guard: Guard::default(), armed,
         stall_readout: std::env::var_os("XM1_SCANOUT_STALL_READOUT").is_some(), bus_omitted: 0 };
-    let mut run = Run { inputs, machine, observer, watch: None, maps, points: Vec::new(), checkpoints: Vec::new(), frames: Vec::new(), forced_selections: 0, watched_store, store_hits: Vec::new() };
+    let mut run = Run { inputs, machine, observer, watch: None, maps, points: Vec::new(), checkpoints: Vec::new(), frames: Vec::new(), forced_selections: 0, watched, store_hits: Vec::new() };
     run.begin()?;
     let result = if inputs.route.sd() { run.sd_route(vector_tick) } else { run.route() };
     let drained = run.drain(false);
-    let Run { machine, observer, points, checkpoints, frames, forced_selections, store_hits, watched_store, .. } = run;
-    if watched_store.is_some() { write(&output.join("store-hits.json"), &serde_json::to_vec(&store_hits).map_err(|error| error.to_string())?)?; }
+    let Run { machine, observer, points, checkpoints, frames, forced_selections, store_hits, watched, .. } = run;
+    if !watched.is_empty() { write(&output.join("store-hits.json"), &serde_json::to_vec(&store_hits).map_err(|error| error.to_string())?)?; }
     if !frames.is_empty() {
         let directory = output.join("frames");
         std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;

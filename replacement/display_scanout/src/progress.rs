@@ -120,3 +120,33 @@ pub(crate) fn pending_skipped() {
     #[cfg(xm1_display_progress)]
     { live::add(live::layout::PENDING_SKIPS); }
 }
+
+#[cfg_attr(not(xm1_display_panel_link), allow(dead_code))]
+pub(crate) fn panel_write_enter(_register: u8, _value: u16) {
+    #[cfg(xm1_display_progress)]
+    {
+        use live::layout::*;
+        let now = live::tick();
+        if live::add(PANEL_WRITES_ENTERED) == 1 { live::put(PANEL_WRITE_FIRST_TICK, now); }
+        live::put(PANEL_WRITE_LAST_TICK, now);
+        live::put(PANEL_LAST_WRITE, u32::from(_register) << 16 | u32::from(_value));
+    }
+}
+
+#[cfg_attr(not(xm1_display_panel_link), allow(dead_code))]
+pub(crate) fn panel_configure_failed() {
+    #[cfg(xm1_display_progress)]
+    { live::add(live::layout::PANEL_CONFIGURE_FAILURES); }
+}
+
+#[cfg_attr(not(xm1_display_panel_link), allow(dead_code))]
+pub(crate) fn panel_residue(_residue: u32) {
+    #[cfg(xm1_display_progress)]
+    { live::put(live::layout::PANEL_LAST_RESIDUE, _residue); }
+}
+
+#[cfg_attr(not(xm1_display_panel_link), allow(dead_code))]
+pub(crate) fn panel_write_leave(_result: i32) {
+    #[cfg(xm1_display_progress)]
+    { live::add(live::layout::PANEL_WRITES_RETURNED); live::put(live::layout::PANEL_LAST_RESULT, _result as u32); }
+}

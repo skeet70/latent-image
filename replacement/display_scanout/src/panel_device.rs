@@ -276,6 +276,50 @@ pub const fn pack_serial(register: PanelRegister, value: u16) -> u16 { value | (
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SerialStatus { pub transferred: bool, pub failed: bool }
 impl SerialStatus { pub const fn stopped(self) -> bool { self.transferred || self.failed } }
+/// The word the serial write ORs with 0x3311 into the channel's FIFO control.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SerialResidue(pub u32);
+impl SerialResidue {
+    /// Stock's open leaves semaphore 0x16 in the write's local and a successful configure replaces it with 0.
+    pub const fn after_configure(result: i32) -> Self { Self(if result == 0 { 0 } else { 0x16 }) }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SerialHandle(pub u32);
+/// The serial services of the LCD register write: endpoint 1 on the shared channel, the current task's priority
+/// and the open-failure diagnostic.
+pub trait SerialLink {
+    fn task_priority(&mut self) -> Result<u32, i32>;
+    fn set_task_priority(&mut self, priority: u32) -> i32;
+    fn open(&mut self) -> Result<SerialHandle, i32>;
+    fn configure(&mut self, handle: SerialHandle) -> i32;
+    fn write(&mut self, handle: SerialHandle, word: u16, residue: SerialResidue);
+    fn status(&mut self, handle: SerialHandle) -> SerialStatus;
+    fn stop(&mut self, handle: SerialHandle);
+    fn close(&mut self, handle: SerialHandle) -> i32;
+    fn open_failed(&mut self);
+}
+/// Stock 0x6d3e64.
+pub fn register_write(register: PanelRegister, value: u16, link: &mut impl SerialLink) -> i32 {
+    let restore = match link.task_priority() {
+        Ok(saved) if link.set_task_priority(5) == 0 => Some(saved),
+        _ => None,
+    };
+    let result = match link.open() {
+        Ok(handle) => {
+            let configured = link.configure(handle);
+            // The `configure-fail` control (never ships): a second configure, refused for the open's phase.
+            #[cfg(feature = "defect_configure_fail")]
+            let configured = configured.min(link.configure(handle));
+            link.write(handle, pack_serial(register, value), SerialResidue::after_configure(configured));
+            while !link.status(handle).stopped() {}
+            link.stop(handle);
+            link.close(handle)
+        }
+        Err(_) => { link.open_failed(); -30 }
+    };
+    if let Some(saved) = restore { let _ = link.set_task_priority(saved); }
+    result
+}
 
 /// `OwnedShape::Completion` in the Power Services leaf: `extern "C" fn()`.
 #[cfg(any(target_arch = "arm", test))]
@@ -322,6 +366,31 @@ pub(crate) mod native {
         fn xm1_power_software_timer_cancel(token: u32) -> i32;
     }
     pub struct NativeDeviceRuntime;
+    /// The Power Services leaf's serial driver.
+    struct PowerSerial;
+    impl SerialLink for PowerSerial {
+        fn task_priority(&mut self) -> Result<u32, i32> {
+            let mut saved = 0;
+            match unsafe { xm1_power_get_task_phase(0, &mut saved) } { 0 => Ok(saved), status => Err(status) }
+        }
+        fn set_task_priority(&mut self, priority: u32) -> i32 { unsafe { xm1_power_set_task_phase(0, priority) } }
+        fn open(&mut self) -> Result<SerialHandle, i32> {
+            let mut handle = 0;
+            match unsafe { xm1_power_serial_open(1, 0, &mut handle) } { 0 => Ok(SerialHandle(handle)), status => Err(status) }
+        }
+        fn configure(&mut self, handle: SerialHandle) -> i32 { unsafe { xm1_power_serial_configure(handle.0, 1) } }
+        fn write(&mut self, handle: SerialHandle, word: u16, residue: SerialResidue) {
+            unsafe { let _ = xm1_power_serial_write_with_residue(handle.0, u32::from(word), residue.0); }
+        }
+        fn status(&mut self, handle: SerialHandle) -> SerialStatus {
+            let mut status = [0; 7];
+            unsafe { let _ = xm1_power_serial_status(handle.0, status.as_mut_ptr()); }
+            SerialStatus { transferred: status[0] == 1, failed: status[1] == 1 }
+        }
+        fn stop(&mut self, handle: SerialHandle) { unsafe { let _ = xm1_power_serial_stop(handle.0); } }
+        fn close(&mut self, handle: SerialHandle) -> i32 { unsafe { xm1_power_serial_close(handle.0) } }
+        fn open_failed(&mut self) { unsafe { let _ = xm1_power_command_diagnostic(2, 0x33); } }
+    }
     unsafe fn selected_engine() -> usize {
         usize::from(read_volatile(0x955b20 as *const u32) == 0 && read_volatile(0x955b08 as *const u32) == 1)
     }
@@ -336,28 +405,7 @@ pub(crate) mod native {
         fn alternate_serial_value(&mut self) -> bool { unsafe { read_volatile(0x96bfa4 as *const u32) != 0 } }
         fn active_target(&mut self) -> ActiveTarget { unsafe { if read_volatile(0x96bd74 as *const u32) == 3 { ActiveTarget::Panel } else { ActiveTarget::Other } } }
         fn delay(&mut self, ticks: DelayTicks) { unsafe { let _ = xm1_power_software_delay_start(ticks.0); } }
-        fn serial_write(&mut self, register: PanelRegister, value: u16) -> i32 {
-            unsafe {
-                let mut saved = 0;
-                let mut priority_result = xm1_power_get_task_phase(0, &mut saved);
-                if priority_result == 0 { priority_result = xm1_power_set_task_phase(0, 5); }
-                let mut handle = 0;
-                let result = if xm1_power_serial_open(1, 0, &mut handle) == 0 {
-                    // 0x64a6cc leaves semaphore 0x16 at caller SP-20; successful 0x64c0c0 replaces it with GPIO select zero.
-                    let residue = if xm1_power_serial_configure(handle, 1) == 0 { 0 } else { 0x16 };
-                    let _ = xm1_power_serial_write_with_residue(handle, u32::from(pack_serial(register, value)), residue);
-                    loop {
-                        let mut status = [0; 7];
-                        let _ = xm1_power_serial_status(handle, status.as_mut_ptr());
-                        if (SerialStatus { transferred: status[0] == 1, failed: status[1] == 1 }).stopped() { break; }
-                    }
-                    let _ = xm1_power_serial_stop(handle);
-                    xm1_power_serial_close(handle)
-                } else { let _ = xm1_power_command_diagnostic(2, 0x33); -30 };
-                if priority_result == 0 { let _ = xm1_power_set_task_phase(0, saved); }
-                result
-            }
-        }
+        fn serial_write(&mut self, register: PanelRegister, value: u16) -> i32 { register_write(register, value, &mut PowerSerial) }
         fn level_write(&mut self, value: u32) { unsafe { write_volatile(0x96bf48 as *mut u16, (value >> 2) as u16); if read_volatile(0x9743e8 as *const u32) == 1 { write_volatile(0xfff86008 as *mut u32, value & 0x3ff); } } }
         fn panel_control_write(&mut self, value: u32) { unsafe { write_volatile(0xfff890c0 as *mut u32, value); } }
         fn read_colour(&mut self) {
