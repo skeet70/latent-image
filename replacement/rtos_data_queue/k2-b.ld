@@ -46,7 +46,7 @@ SECTIONS {
   .dq_g0 : {
     *(.text._RNvCs6Ejl1fLoMTX_17xm1_k2_data_queue20attempt_receive_poll)
     *(.text.fp_body_poll)
-    *(.rodata..Lswitch.table.xm1_rtos_fixed_pool_service.30)
+    *(.rodata..Lswitch.table.xm1_rtos_fixed_pool_service.29)
     . = ORIGIN(dq_g0) + LENGTH(dq_g0);
   } > dq_g0 =0xf000f0e7
   .dq_send : { KEEP(*(.text.dq_send)) } > dq_send
@@ -68,7 +68,7 @@ SECTIONS {
   .dq_g3 : {
     *(.text._RNvCs6Ejl1fLoMTX_17xm1_k2_data_queue15attempt_receive)
     *(.text._RNvCs6Ejl1fLoMTX_17xm1_k2_data_queue23attempt_receive_timeout)
-    *(.text.queue_progress_raise)
+    *(.text._RNvXCslITSRXgYQI1_17xm1_k2_fixed_poolNtB2_3CpuNtNtNtB2_10fixed_pool7machine7Machine4note)
     *(.rodata..Lswitch.table.xm1_rtos_fixed_pool_service.34)
     . = ORIGIN(dq_g3) + LENGTH(dq_g3);
   } > dq_g3 =0xf000f0e7
@@ -76,13 +76,14 @@ SECTIONS {
   .dq_g4 : {
     *(.text.xm1_rtos_fixed_pool_service)
     *(.text.queue_progress_count)
+    *(.rodata.str4.4)
     . = ORIGIN(dq_g4) + LENGTH(dq_g4);
   } > dq_g4 =0xf000f0e7
   .dq_force_send : { KEEP(*(.text.dq_force_send)) } > dq_force_send
   .dq_g5 : {
-    *(.text._RNvCs6Ejl1fLoMTX_17xm1_k2_data_queue12attempt_send)
+    *(.text._RNCNvCs6Ejl1fLoMTX_17xm1_k2_data_queue7service0B3_)
     *(.text.fp_body_create_pool)
-    *(.text._RNvXCslITSRXgYQI1_17xm1_k2_fixed_poolNtB2_3CpuNtNtNtB2_10fixed_pool7machine7Machine4note)
+    *(.text._RINvNtNtCs6Ejl1fLoMTX_17xm1_k2_data_queue10data_queue3env14dispatch_afterNtB6_3CpuEB6_)
     . = ORIGIN(dq_g5) + LENGTH(dq_g5);
   } > dq_g5 =0xf000f0e7
   .dq_force_send_handler : { KEEP(*(.text.dq_force_send_handler)) } > dq_force_send_handler
@@ -108,15 +109,14 @@ SECTIONS {
   .dq_receive_timeout : { KEEP(*(.text.dq_receive_timeout)) } > dq_receive_timeout
   .dq_g9 : {
     *(.text._RNvCs6Ejl1fLoMTX_17xm1_k2_data_queue7service)
-    *(.text._RNCNvCs6Ejl1fLoMTX_17xm1_k2_data_queue7service0B3_)
+    *(.text._RNvCs6Ejl1fLoMTX_17xm1_k2_data_queue12attempt_send)
     . = ORIGIN(dq_g9) + LENGTH(dq_g9);
   } > dq_g9 =0xf000f0e7
   .fp_unchecked : { KEEP(*(.text.fp_entry_unchecked)) } > fp_unchecked
   .fp_g0 : {
+    *(.text.queue_progress_raise)
     *(.text._RINvMNtNtCs6Ejl1fLoMTX_17xm1_k2_data_queue10data_queue4ringNtB3_4Ring6appendNtB7_3CpuEB7_)
-    *(.text._RINvNtNtCs6Ejl1fLoMTX_17xm1_k2_data_queue10data_queue3ops9timer_forNtB6_3CpuEB6_)
     *(.text._RNvXs_Cs6Ejl1fLoMTX_17xm1_k2_data_queueNtB4_3CpuNtNtNtB4_10data_queue3env3Env13waiter_domain)
-    *(.rodata..Lswitch.table.xm1_rtos_fixed_pool_service.31)
     . = ORIGIN(fp_g0) + LENGTH(fp_g0);
   } > fp_g0 =0xf000f0e7
   .fp_g1 : {
@@ -150,18 +150,18 @@ SECTIONS {
   } > fp_g5 =0xf000f0e7
   .dq_create : { KEEP(*(.text.dq_create)) } > dq_create
   .dq_g10 : {
-    *(.rodata..Lswitch.table.xm1_rtos_fixed_pool_service.29)
-    *(.rodata.str4.4)
-    . = ORIGIN(dq_g10) + LENGTH(dq_g10);
-  } > dq_g10 =0xf000f0e7
-  .fp_create : { KEEP(*(.text.fp_entry_create)) } > fp_create
-  .fp_g6 : {
-    *(.text._RINvNtNtCs6Ejl1fLoMTX_17xm1_k2_data_queue10data_queue3env14dispatch_afterNtB6_3CpuEB6_)
-    *(.text.xm1_rtos_data_queue_service)
     *(.rodata..Lswitch.table.xm1_rtos_fixed_pool_service.32)
     *(.rodata..Lswitch.table.xm1_rtos_fixed_pool_service.35)
     *(.text._RINvNtNtCs6Ejl1fLoMTX_17xm1_k2_data_queue10data_queue3env6unlinkNtB6_3CpuEB6_)
     *(.text._RNvXs_Cs6Ejl1fLoMTX_17xm1_k2_data_queueNtB4_3CpuNtNtNtB4_10data_queue3env3Env10note_depth)
+    . = ORIGIN(dq_g10) + LENGTH(dq_g10);
+  } > dq_g10 =0xf000f0e7
+  .fp_create : { KEEP(*(.text.fp_entry_create)) } > fp_create
+  .fp_g6 : {
+    *(.text._RINvNtNtCs6Ejl1fLoMTX_17xm1_k2_data_queue10data_queue3ops9timer_forNtB6_3CpuEB6_)
+    *(.text.xm1_rtos_data_queue_service)
+    *(.rodata..Lswitch.table.xm1_rtos_fixed_pool_service.30)
+    *(.rodata..Lswitch.table.xm1_rtos_fixed_pool_service.31)
     . = ORIGIN(fp_g6) + LENGTH(fp_g6);
   } > fp_g6 =0xf000f0e7
   .ARM.attributes 0 : { *(.ARM.attributes) }

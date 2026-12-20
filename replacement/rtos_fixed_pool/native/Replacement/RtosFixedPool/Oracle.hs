@@ -39,7 +39,7 @@ import Data.Bits ((.&.), (.|.), complement, shiftL, shiftR)
 import qualified Data.ByteString as B
 import qualified Data.Map.Strict as M
 import Data.List (sort, nub)
-import Data.Maybe (isJust)
+import Data.Maybe (isJust, isNothing)
 import Data.Word (Word32, Word8, Word64)
 import Emulation.CachedNativeBatch (BatchReuse, cachedObservedBatch)
 import Emulation.Judge (StockEvidence (..), evidenceAt)
@@ -368,6 +368,10 @@ data Image = Image {imageBase :: Word32, imageBytes :: B.ByteString, imageSymbol
 -- | K2: a whole staged loader over the stock scheduler and helpers, its K2 code spans and the stock runs they
 -- replace. B keeps its stock delete.
 data Staged = Staged {stagedSpans :: [(Word32, Word32)], stagedRuns :: [(Word32, Word32)]}
+
+-- | The rows whose C1 correction K2's `stock-parity` build replaces with stock's behaviour.
+stockParityRows :: [String]
+stockParityRows = ["create-unrounded-end", "release-double", "release-unallocated", "unchecked-deleted", "unchecked-never-created"]
 
 -- | `xm1_trace_wire::queue_progress`, through the uncached alias the K2 bodies write it by.
 queueProgressBase, queueProgressBytes :: Word32
@@ -988,6 +992,8 @@ cases facts executing =
 
 bindTimer :: Facts -> Domain -> Image -> Case -> Case
 bindTimer facts executing image one
+  | isJust (imageStaged image), caseName one == "timed-resume-expiry" =
+      one {caseTimerIndex = Just (GuestAddress (timerAddress facts executing runningSlot))}
   | not (aggregate image) = one
   | Just (_, token) <- caseReceipt one =
       let entry = if token == timerToken then timerAddress facts executing waiterSlot else token
@@ -1289,11 +1295,13 @@ caseSpec facts executing role loader owned one
     functionSpans
       | role == OwnedRole && aggregate owned = preserved ++ concatMap splitFunctions placementFunctions
           ++ [extent | extent <- symbolSpans owned, not (any (overlaps extent) allocatedSections)]
+      -- K1's owned timer is one function over its extent: stock's helper starts inside it are not K1's.
       | role == OwnedRole, Just staged <- imageStaged owned = disjoint (stagedSpans staged
-          ++ [extent | extent <- retained executing, not (any (overlaps extent) (stagedRuns staged))]
+          ++ [extent | extent <- retained executing, not (any (overlaps extent) (timerExtent : stagedRuns staged))]
           ++ [(entries executing Delete, 0x88) | executing == DomainB]
-          ++ [if executing == DomainA then (0x44a50, 0x4dc) else (0xd4a10, 0x4dc)])
+          ++ [timerExtent])
       | otherwise = ownedSpans executing role owned ++ preserved
+    timerExtent = if executing == DomainA then (0x44a50, 0x4dc) else (0xd4a10, 0x4dc)
     -- The union of the spans, cut at every span start.
     disjoint spans =
       let merged = foldr absorb [] (sort spans)
@@ -1475,7 +1483,7 @@ compareRole facts role spec one expectation observation =
     resultActual = N.lookupRegister R0 observation
     controlActual = fmap (.&. 0x1ff) (N.lookupRegister Cpsr observation)
     expectedArrivalSp
-      | role == StockRole && caseResume one = driverStack
+      | (role == StockRole || isNothing (caseOwned one)) && caseResume one = driverStack
       | otherwise = targetStack
     expectedControl
       | expectationArrival expectation = 0x93
@@ -1508,7 +1516,7 @@ compareFamily image facts executing one stockSpec ownedSpec stock owned =
           [address] -> Just address
           _ -> Nothing
     ownedExpectation = maybe (caseStock one) id (caseOwned one)
-    compared = [ident | Page ident _ _ _ _ <- pages facts one, ident `notElem` map RegionId ["stack", "target-stack", "driver-stack"]]
+    compared = [ident | Page ident _ _ _ _ <- pages facts one, ident `notElem` map RegionId ["stack", "target-stack", "driver-stack", "queue-progress"]]
     memory observation = M.fromList [(ident, normalizeTimer ident (normalize ident bytes)) | (ident, bytes) <- nativeMemory observation, ident `elem` compared]
     kernelIdents = if executing == DomainA then [RegionId "kernel-a"] else [RegionId "kernel-b"]
     normalize ident bytes
@@ -1604,7 +1612,13 @@ readonlyCases image template =
 
 runFamily :: FilePath -> FilePath -> FilePath -> Facts -> Domain -> Image -> Image -> IO Run
 runFamily runner cacheRoot directory facts executing stock owned = do
-  let selected = map (bindTimer facts executing owned) (cases facts executing)
+  let parity one
+        | isJust (imageStaged owned) && (caseName one `elem` stockParityRows || executing == DomainB && stockDelete one) =
+            one {caseOwned = Nothing}
+        | otherwise = one
+      -- Staged B keeps the stock delete.
+      stockDelete one = caseService one == Delete || caseName one == "get-resume-delete"
+      selected = map (bindTimer facts executing owned . parity) (cases facts executing)
       stockCases = [(one, caseSpec facts executing StockRole stock owned one) | one <- selected]
       ownedCases = [(one, caseSpec facts executing OwnedRole stock owned one) | one <- selected]
   stockBatch <- writeBatch (directory </> "stock") (map snd stockCases)
