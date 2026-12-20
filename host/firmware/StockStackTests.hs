@@ -138,6 +138,11 @@ main = do
         , ("a jump table bounded by its cmp is followed",
             -- cmp r0, #1; ldrls pc, [pc, r0, lsl #2]; b 6; .word 5; .word 7; target 5: push {r4-r7,lr}...; 7: bx lr
             bytesOf (depth [0xe3500001, 0x979ff100, branch always 2 7, at 5, at 7, push47Lr, pop47Pc, bxLr] none noTargets noSwitches) == Just 20)
+        , ("an inline table addressed by add rB, pc is followed to every entry",
+            -- add r2, pc, #4; add r1, r0, #1; ldr pc, [r2, r1, lsl #2]; .word 5; .word 7; 5: push {r4-r7,lr}; pop; 7: bx lr
+            bytesOf (depth [0xe28f2004, 0xe2801001, 0xe792f101, at 5, at 7, push47Lr, pop47Pc, bxLr] none noTargets noSwitches) == Just 20)
+        , ("an inline-table branch without an add rB, pc base refuses",
+            depth [0xe2801001, 0xe792f101, at 4, at 4, bxLr] none noTargets noSwitches == Left (Refusal (at 1) W.LoadedBranch))
         , ("a switch end ends the path at its depth",
             bytesOf (depth [pushR4Lr, 0xe591d018, 0xe3a0d000] none noTargets (SwitchModel (S.singleton (at 1)) M.empty S.empty)) == Just 8)
         , ("a resume edge continues at the saved offset",

@@ -43,7 +43,7 @@ import qualified Data.Map.Strict as M
 import Data.Maybe (isJust)
 import qualified Data.Set as S
 import Data.Word (Word32)
-import StackWalk (Effect (..), Refused (SupervisorCall, UnaccountedSpWrite), Strictness (Strict), classify, framePointer, writes)
+import StackWalk (Effect (..), Refused (LoadedBranch, SupervisorCall, UnaccountedSpWrite), Strictness (Strict), classify, framePointer, writes)
 
 -- | Code segments at their guest bases, and the owned ranges the walk must not enter.
 data StockCode = StockCode [(Word32, B.ByteString)] [(Word32, Word32)]
@@ -422,6 +422,11 @@ stockDepths code (Supplied supplied) indirect switches entries = go M.empty entr
                           Escaped -> False
                      in if any fst (outcomes cond) && (offset /= 4 * length regs || not restored) then (Left (UnbalancedReturn address), memo)
                         else continueWith memo (if any fst (outcomes cond) then returned best' else best') [(next + 4, offset, frame, m) | (False, m) <- outcomes cond]
+              Refuse LoadedBranch
+                | A32.Load cond A32.Word False rt base (A32.OffsetRegister True _ A32.LSL 2) A32.OffsetOnly <- instruction word
+                , rt == A32.pc, Just targets <- inlineTable base ->
+                    continueWith memo best'
+                      ([(target, offset, frame, m) | (True, m) <- outcomes cond, target <- targets] ++ [(next, offset, frame, m) | (False, m) <- outcomes cond])
               Refuse reason -> (Left (Refusal address reason), memo)
               Stop -> continueWith memo best' []
               where
@@ -473,6 +478,29 @@ stockDepths code (Supplied supplied) indirect switches entries = go M.empty entr
                 Just (Const value) -> Just (value .&. 0x1f)
                 Just (ModeBits mode) -> Just mode
                 _ -> Nothing
+            -- An @add rB, pc, #k@ within the four instructions before @ldr pc, [rB, rI, lsl #2]@, with no write of rB or
+            -- branch between, addresses an inline table of absolute targets at its pc + 8 + k. The table ends at the
+            -- lowest entry that points past its start; every entry lies within 4 KiB of the table.
+            inlineTable base = do
+              let formed back
+                    | back > 4 = Nothing
+                    | otherwise = do
+                        let at = address - 4 * back
+                        w <- codeWord code at
+                        case A32.decode at w of
+                          A32.DataProcessing (A32.Cond 14) A32.ADD False rd rn (A32.Immediate k) | rd == base && rn == A32.pc -> Just (at + 8 + k)
+                          candidate | base `elem` writes at w || isBranch candidate -> Nothing
+                                    | otherwise -> formed (back + 1)
+              table <- formed 1
+              let near value = value + 0x1000 >= table && value < table + 0x1000 && value .&. 3 == 0
+                  tableEntries at end
+                    | at >= end = Just []
+                    | otherwise = do
+                        value <- codeWord code at
+                        if not (near value) then Nothing
+                          else (value :) <$> tableEntries (at + 4) (if value > table then min end value else end)
+              targets <- tableEntries table (table + 0x1000)
+              if null targets then Nothing else Just targets
             -- The bound of an @ldrls pc, [pc, rN, lsl #2]@ table: the nearest earlier flag-setting
             -- instruction or write of rN, within four and with no branch between, is @cmp rN, #k@, or
             -- @cmp rN, rM@ with the nearest earlier write of rM within four more @mov@/@movw rM, #k@.
