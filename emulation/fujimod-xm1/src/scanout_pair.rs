@@ -564,6 +564,8 @@ struct Run<'a> {
     /// `XM1_SCANOUT_WATCH_STORE=PC[,PC...]` (hex): every execution of the instruction at each PC, in order, written to
     /// `store-hits.json`.
     watched: Vec<u32>,
+    /// `XM1_SCANOUT_WATCH_TICKS=LOW:HIGH` (decimal board ticks, high exclusive): watched pcs are recorded only in this window.
+    watch_ticks: Option<(u64, u64)>,
     store_hits: Vec<StoreHit>,
     forced_selections: u64,
 }
@@ -626,7 +628,10 @@ impl Run<'_> {
             let core = hits[0].core;
             self.drain(true)?;
             let pc = register(&self.machine, core, 15)?;
-            if self.watched.contains(&(pc & !ALIAS)) { self.store_hits.push(store_hit(&self.machine, core, pc & !ALIAS, self.store_hits.len())?); }
+            let now = self.machine.session.board.now();
+            if self.watched.contains(&(pc & !ALIAS)) && self.watch_ticks.is_none_or(|(low, high)| low <= now && now < high) {
+                self.store_hits.push(store_hit(&self.machine, core, pc & !ALIAS, self.store_hits.len())?);
+            }
             if self.inputs.route.engine_zero() && pc & !ALIAS == SELECTION_COPY {
                 let request = register(&self.machine, core, 1)?;
                 self.machine.session.board.write_physical(u64::from((request & !ALIAS) + 8), &ENGINE_ZERO_SELECTION.to_le_bytes())?;
@@ -795,7 +800,10 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     machine.traces.stop_labels = [LABEL.into()].into_iter().collect();
     let observer = Observer { body: inputs.body, calls: Vec::new(), open: [Vec::new(), Vec::new()], unattributed: Vec::new(), extra: Vec::new(), guard: Guard::default(), armed,
         stall_readout: std::env::var_os("XM1_SCANOUT_STALL_READOUT").is_some(), bus_omitted: 0 };
-    let mut run = Run { inputs, machine, observer, watch: None, maps, points: Vec::new(), checkpoints: Vec::new(), frames: Vec::new(), forced_selections: 0, watched, store_hits: Vec::new() };
+    let watch_ticks = std::env::var("XM1_SCANOUT_WATCH_TICKS").ok().map(|value| value.split_once(':')
+        .and_then(|(low, high)| Some((low.parse::<u64>().ok()?, high.parse::<u64>().ok()?))).filter(|(low, high)| low < high)
+        .ok_or("XM1_SCANOUT_WATCH_TICKS is LOW:HIGH")).transpose()?;
+    let mut run = Run { inputs, machine, observer, watch: None, maps, points: Vec::new(), checkpoints: Vec::new(), frames: Vec::new(), forced_selections: 0, watched, watch_ticks, store_hits: Vec::new() };
     run.begin()?;
     let result = if inputs.route.sd() { run.sd_route(vector_tick) } else { run.route() };
     let drained = run.drain(false);
