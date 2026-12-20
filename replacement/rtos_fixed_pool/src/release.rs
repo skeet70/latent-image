@@ -15,7 +15,8 @@ fn unlink<M: Machine>(m: &M, task: Task) {
 /// Slot `+0xf8`. Range and stride are checked before the lock as stock does; the owned body also
 /// refuses a block that is above the bump frontier or already on the free list, which under
 /// `stock-parity` is counted and the block released as stock does.
-#[inline(never)]
+#[cfg_attr(not(feature = "k2"), inline(never))]
+#[cfg_attr(feature = "k2", inline(always))]
 #[cfg_attr(target_os = "none", link_section = ".text.fp_body_release")]
 pub fn release<M: Wake + DivMod>(m: &M, id: PoolId, block: BlockAddress) -> Result<(), PoolStatus> {
     let words = id.domain.words();

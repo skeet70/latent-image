@@ -61,12 +61,11 @@ _FIXED_POOL_DATA = [
     for module in ["admission", "create", "get", "id", "lib", "machine", "release", "status", "take", "teardown", "timeout"]
 ] + ["//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs"]
 
-# K2: both families of one domain in one link over the stock scheduler, the K1 timer and the stock wait
-# helpers. A's bodies sit in the fixed bank behind veneers; B's fill the retired stock runs and B keeps the
-# stock deletes. The controls, domain A only, refuse Task 59's channel after four sends or allocations.
+# K2: loader A's data queues and fixed pools in one link over the stock scheduler, the K1 timer and the stock
+# wait helpers, the bodies in the bank behind veneers. Loader B stays stock. The controls refuse Task 59's
+# channel after four sends or allocations.
 _K2_BUILDS = [
     ("", "a", []),
-    ("", "b", []),
     ("-queue-full-control", "a", ["queue-full-control"]),
     ("-pool-refusal-control", "a", ["pool-refusal-control"]),
 ]
@@ -81,15 +80,6 @@ _K2_RUNS = {
         "fp-objects": [".fp_objects"],
         "bank": [".bank"],
     },
-    "b": {
-        "ring": [".dq_g0", ".dq_send", ".dq_g1", ".dq_send_poll", ".dq_g2", ".dq_send_poll_handler", ".dq_g3",
-                 ".dq_send_timeout", ".dq_g4", ".dq_force_send", ".dq_g5", ".dq_force_send_handler", ".dq_g6",
-                 ".dq_receive", ".dq_g7", ".dq_receive_poll", ".dq_g8", ".dq_receive_timeout", ".dq_g9"],
-        "dq-objects": [".dq_create", ".dq_g10"],
-        "unchecked": [".fp_unchecked", ".fp_g0"],
-        "blocks": [".fp_g1", ".fp_get", ".fp_g2", ".fp_poll", ".fp_g3", ".fp_timed", ".fp_g4", ".fp_release", ".fp_g5"],
-        "fp-objects": [".fp_create", ".fp_g6"],
-    },
 }
 
 [
@@ -102,7 +92,7 @@ _K2_RUNS = {
         rlib_deps = {"xm1_trace_wire": "//replacement/trace/wire:arm"},
         rustc_flags = [
             flag
-            for feature in ["domain-" + domain, "stage", "component", "k2", "stock-parity"] + features + (["no-delete", "compact"] if domain == "b" else [])
+            for feature in ["domain-" + domain, "stage", "component", "k2", "stock-parity"] + features
             for flag in ["--cfg", "'feature=\"%s\"'" % feature]
         ],
     )
@@ -134,7 +124,6 @@ _K2_RUNS = {
         name = "k2%s-%s" % (variant, domain),
         rust_staticlib = ":k2%s-%s-rust" % (variant, domain),
         asm_srcs = ["//replacement/rtos_fixed_pool:stage/entries.S"],
-        asm_defines = ["FP_NO_DELETE", "FP_COMPACT"] if domain == "b" else [],
         link_script = "k2-%s.ld" % domain,
         link_includes = ["k2-%s-seams.ld" % domain],
         extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],

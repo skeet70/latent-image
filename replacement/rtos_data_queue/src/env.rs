@@ -132,6 +132,10 @@ pub trait Env {
     fn control_full(&self, _id: DataQueueId) -> bool {
         false
     }
+    /// Releases `task` with `WaitCompletion::Satisfied` through the stock wait release, when the image calls it.
+    fn stock_release(&self, _owner: KernelContext, _task: Task) -> Option<Selection> {
+        None
+    }
 }
 
 /// One masked blocking attempt: retry after reopening the caller's I mask, or finish.
@@ -142,6 +146,7 @@ pub enum Attempt<T> {
 
 /// Runs a blocking attempt with the caller's I mask held across enqueue and save. A retry
 /// reopens the caller's mask after the attempt released its locks, then masks again.
+#[cfg_attr(feature = "k2", inline(always))]
 pub fn retry_masked<M: Env, T>(
     m: &M,
     mut attempt: impl FnMut() -> Result<Attempt<T>, crate::status::ObjectStatus>,
@@ -165,7 +170,8 @@ pub fn retry_masked<M: Env, T>(
     }
 }
 
-#[inline(never)]
+#[cfg_attr(not(feature = "k2"), inline(never))]
+#[cfg_attr(feature = "k2", inline(always))]
 pub(crate) fn unlink<M: Env>(m: &M, task: Task) {
     let prev = m.load_word(task.prev());
     let next = m.load_word(task.next());
@@ -174,8 +180,14 @@ pub(crate) fn unlink<M: Env>(m: &M, task: Task) {
 }
 
 /// The stock wait release, A `0x44568` / B `0xd4528`.
-#[inline(never)]
+#[cfg_attr(not(feature = "k2"), inline(never))]
+#[cfg_attr(feature = "k2", inline(always))]
 pub fn release<M: Env>(m: &M, owner: KernelContext, task: Task, completion: WaitCompletion) -> Selection {
+    if completion == WaitCompletion::Satisfied {
+        if let Some(selection) = m.stock_release(owner, task) {
+            return selection;
+        }
+    }
     let wait = GuestAddress(m.load_word(task.wait()));
     let entry = m.load_word(wait);
     if entry != 0 {
@@ -204,7 +216,8 @@ pub fn release<M: Env>(m: &M, owner: KernelContext, task: Task, completion: Wait
     m.insert(owner, task)
 }
 
-#[inline(never)]
+#[cfg_attr(not(feature = "k2"), inline(never))]
+#[cfg_attr(feature = "k2", inline(always))]
 pub(crate) fn dispatch_after<M: Env>(m: &M, owner: KernelContext, released: Selection) -> bool {
     match released {
         Selection::Unchanged => false,

@@ -860,20 +860,15 @@ queueParents =
   [ "ab190fa0347783614a1e88a6d3292a75f71b7417a2ec0136c65ca073e7aa7de7"
   , "0ceb3de47b8828543a6ebfb6db0c0cc8e03f0071a3394662e3c77325922807ef" ]
 
--- | The stock runs K2 replaces, loader A then B, with the digest of their bytes in the pinned 1.50 loaders. B
--- keeps its stock deletes, so its object runs end at them.
+-- | The loader-A stock runs K2 replaces, with the digest of their bytes in the pinned 1.50 loader. Loader B
+-- stays stock.
 queueRuns :: [(String, Word32, Int, String)]
 queueRuns =
-  [ ("a-ring", 0x48edc, 0x1ae0, "65e7d982346664d0de74ab8171ebea93db216d81bc626c632b7f0a354d05fc1f")
-  , ("a-dq-objects", 0x4d49c, 0x120, "585d21e66ef1e35b0dd18b45156e063202de9f737b3ed9ede5d76ab21011187c")
-  , ("a-unchecked", 0x411cc, 0xf0, "36e17eae8351a054bde8828ba27c07dfea8979a4f51548f4d6b553cc6dfa6adc")
-  , ("a-blocks", 0x4b41c, 0x930, "f367facc81815e1d74dc86e95b66ed1475ff8c6e8b2b657bd4f95424e9d1cd6b")
-  , ("a-fp-objects", 0x4d6c4, 0x154, "6dca7d85a13f09133e04f0383f7ec293a00e3f2e0e2c0b70ffb4d06d98ce3022")
-  , ("b-ring", 0xd8e9c, 0x1ae0, "5fadbdab770811b6801eb39ebc653989a370b6a5dcabb43202c30ba28b75e6f5")
-  , ("b-dq-objects", 0xdd460, 0xa4, "836baf4def2547dbe0f4b37860214627c45b59fb73f8ac9f0ac06573af86f889")
-  , ("b-unchecked", 0xd11cc, 0xf0, "aa6a7b552319444b15e6309cbefa949d4271ffecbd22094cff81abe9069faeed")
-  , ("b-blocks", 0xdb3dc, 0x930, "08bb1f77280b8144dbfddd944fef0fc130245eda09da50c8e0ab3788935fa116")
-  , ("b-fp-objects", 0xdd688, 0xcc, "0135d6d0b918775b6e0d6e46d9832d98f1a1e3bff594706dc08740b021e7496d") ]
+  [ ("ring", 0x48edc, 0x1ae0, "65e7d982346664d0de74ab8171ebea93db216d81bc626c632b7f0a354d05fc1f")
+  , ("dq-objects", 0x4d49c, 0x120, "585d21e66ef1e35b0dd18b45156e063202de9f737b3ed9ede5d76ab21011187c")
+  , ("unchecked", 0x411cc, 0xf0, "36e17eae8351a054bde8828ba27c07dfea8979a4f51548f4d6b553cc6dfa6adc")
+  , ("blocks", 0x4b41c, 0x930, "f367facc81815e1d74dc86e95b66ed1475ff8c6e8b2b657bd4f95424e9d1cd6b")
+  , ("fp-objects", 0x4d6c4, 0x154, "6dca7d85a13f09133e04f0383f7ec293a00e3f2e0e2c0b70ffb4d06d98ce3022") ]
 
 -- | The K2 domain-A bank body's link base, above the render unit's BSS, and the `xm1_trace_wire::queue_progress`
 -- page with its staged magic.
@@ -883,8 +878,8 @@ queuePage = 0xb18000
 queuePageMagic = 0x31475051
 queuePageBytes = 0x810
 
--- | K2: the owned data queues and fixed pools over their stock runs in both loaders, domain A's bodies appended to
--- the record at `queueBankStart`, and the counter page's magic. The twin carries the record change alone.
+-- | K2: loader A's owned data queues and fixed pools over its stock runs, their bodies appended to the record at
+-- `queueBankStart`, and the counter page's magic. The twin carries the record change alone.
 composeColdQueues :: B.ByteString -> [B.ByteString] -> B.ByteString -> IO AppendStage
 composeColdQueues parent runs bank = do
   let header = atOffset parent Layout.imageBase (fromIntegral Layout.headerBytes)
@@ -932,23 +927,18 @@ composeColdQueues parent runs bank = do
                 | ((name, at, bytes, _), owned') <- extents]
     , "changed_spans" .= map span' changed ]))
 
--- | Reads `PREFIX-<run>.bin` for each `queueRuns` entry of the domain prefixes and A's bank body.
-stageColdQueues :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
-stageColdQueues bootPath sysPath prefixA prefixB = do
+-- | Reads `PREFIX-<run>.bin` for each `queueRuns` entry and `PREFIX-bank.bin`.
+stageColdQueues :: FilePath -> FilePath -> FilePath -> IO ()
+stageColdQueues bootPath sysPath prefix = do
   parent <- H.readRegular 0x2000000 bootPath
   sys <- H.readRegular 4096 sysPath
-  runs <- mapM (\(name, _, bytes, _) -> H.readRegular bytes (runPath name)) queueRuns
-  bank <- H.readRegular (fromIntegral (queuePage - queueBankStart)) (prefixA ++ "-bank.bin")
+  runs <- mapM (\(name, _, bytes, _) -> H.readRegular bytes (prefix ++ "-" ++ name ++ ".bin")) queueRuns
+  bank <- H.readRegular (fromIntegral (queuePage - queueBankStart)) (prefix ++ "-bank.bin")
   H.ensure (sha parent `elem` queueParents && sha sys == coldSysDigest) "the stage requires an admitted parent FFBOOT and FFSYS"
   AppendStage owned twin report <- composeColdQueues parent runs bank
   work <- getEnv "XM1_RUN_WORK"
   B.writeFile (work </> "stock-role-ffboot.bin") twin
   writeColdStage sys owned [("cold-queues-sd.json", report)]
-  where
-    runPath name = case break (== '-') name of
-      ("a", '-' : piece) -> prefixA ++ "-" ++ piece ++ ".bin"
-      (_, '-' : piece) -> prefixB ++ "-" ++ piece ++ ".bin"
-      _ -> name
 
 writeColdStage :: B.ByteString -> B.ByteString -> [(FilePath, Value)] -> IO ()
 writeColdStage sys boot reports = do
@@ -1041,7 +1031,7 @@ main = getArgs >>= \args -> case args of
     stageAppend "cold-render-sd.json" renderParents 0x40000 composeColdRender parentBoot parentSys body symbols
   ["cold-timer", parentBoot, parentSys, image4, timerA, timerB, guard, guardSymbols] ->
     stageColdTimer parentBoot parentSys image4 timerA timerB guard guardSymbols
-  ["cold-queues", parentBoot, parentSys, prefixA, prefixB] -> stageColdQueues parentBoot parentSys prefixA prefixB
+  ["cold-queues", parentBoot, parentSys, prefix] -> stageColdQueues parentBoot parentSys prefix
   ["root-startup-resident", image5, image5Symbols, plain, plainSymbols, parentBoot, parentSys, dat, image4] -> do
     image5Artifact <- linked 388 image5 image5Symbols
     plainArtifact <- linked 244 plain plainSymbols
@@ -1086,7 +1076,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-guard PARENT_FFBOOT PARENT_FFSYS GUARD_BIN GUARD_SYMBOLS"
       ,"       stage-root-telemetry cold-render PARENT_FFBOOT PARENT_FFSYS RENDER_BIN RENDER_SYMBOLS"
       ,"       stage-root-telemetry cold-timer PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 TIMER_A_BIN TIMER_B_BIN TASK_STORAGE_BIN TASK_STORAGE_SYMBOLS"
-      ,"       stage-root-telemetry cold-queues PARENT_FFBOOT PARENT_FFSYS K2_A_PREFIX K2_B_PREFIX"
+      ,"       stage-root-telemetry cold-queues PARENT_FFBOOT PARENT_FFSYS K2_A_PREFIX"
       ,"       stage-root-telemetry (cold-file-service | cold-journal-read-probe | cold-journal-write-probe) PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF"
       ,"       stage-root-telemetry cold-journal-startup-probe PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
       ,"       stage-root-telemetry cold-journal-startup-workers PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"

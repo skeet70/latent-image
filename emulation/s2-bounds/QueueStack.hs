@@ -1,7 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 -- | Static stack depths of the data-queue and fixed-pool entries, the line-32 tick callback and the IRQ
 -- preemption peak on the K2 stock-role twin (stock timer, queues and pools) and the K2 image (K1's owned timer,
--- K2's owned queues and pools), both walked by the stock walker.
+-- loader A's owned queues and pools, loader B's stock ones), both walked by the stock walker.
 -- Arguments: image4, twin FFBOOT, owned FFBOOT, carriers.json (code carriers {start, bytes}).
 module Main (main) where
 
@@ -47,7 +47,7 @@ domains =
       , ("data_queue_receive_timeout", 0x4a56c), ("fixed_pool_get", 0x4b480), ("fixed_pool_poll", 0x4b6d0)
       , ("fixed_pool_timed_get", 0x4b814), ("fixed_pool_release", 0x4bab8), ("data_queue_create", 0x4d49c)
       , ("data_queue_delete", 0x4d540), ("fixed_pool_create", 0x4d6c4), ("fixed_pool_delete", 0x4d790) ]
-      [(0x44a50, 0x44f2c), (0xb10c00, 0xb134a8), (0x48edc, 0x4a9bc), (0x4d49c, 0x4d5bc), (0x411cc, 0x412bc), (0x4b41c, 0x4bd4c), (0x4d6c4, 0x4d818)]
+      [(0x44a50, 0x44f2c), (0xb10c00, 0xb18000), (0x48edc, 0x4a9bc), (0x4d49c, 0x4d5bc), (0x411cc, 0x412bc), (0x4b41c, 0x4bd4c), (0x4d6c4, 0x4d818)]
       (0x40b24, 0x40b38) 0x44e58 [0x439d8, 0x43a14] [0x44318, 0x44634, 0x4beb0] 0x4bf08 0x40000 0x44d8c
   , Domain "b"
       [ ("fixed_pool_poll_unchecked", 0xd11cc), ("data_queue_send", 0xd8fb8), ("data_queue_send_poll", 0xd92c8)
@@ -56,7 +56,7 @@ domains =
       , ("data_queue_receive_timeout", 0xda52c), ("fixed_pool_get", 0xdb440), ("fixed_pool_poll", 0xdb690)
       , ("fixed_pool_timed_get", 0xdb7d4), ("fixed_pool_release", 0xdba78), ("data_queue_create", 0xdd460)
       , ("data_queue_delete", 0xdd504), ("fixed_pool_create", 0xdd688), ("fixed_pool_delete", 0xdd754) ]
-      [(0xd4a10, 0xd4eec), (0xd8e9c, 0xda97c), (0xdd460, 0xdd504), (0xd11cc, 0xd12bc), (0xdb3dc, 0xdbd0c), (0xdd688, 0xdd754)]
+      [(0xd4a10, 0xd4eec)]
       (0xd0b24, 0xd0b38) 0xd4e18 [0xd398c, 0xd39c8] [0xd42d8, 0xd45f4, 0xdbe70] 0xdbec8 0xd0000 0xd4d4c ]
 
 data SiteKind = Acquire | Release | Callback deriving (Show)

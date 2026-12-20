@@ -14,7 +14,7 @@ fn at(block: Block, offset: u32) -> *mut u32 {
 }
 
 /// Raises the ring high water of channel `slot` to `count`, and the domain's highest-water channel with it.
-#[inline(never)]
+#[inline(always)]
 #[link_section = ".text.queue_progress_raise"]
 pub fn raise(block: Block, slot: u32, count: u32) {
     let count = count.min(page::HIGH_WATER_MASK);
@@ -33,7 +33,7 @@ pub fn raise(block: Block, slot: u32, count: u32) {
 
 /// Adds one to the saturating field `mask << shift` of the word at `row` and to the tally at `tally`, recording
 /// `id` as the tally's last id. True when the field was 0.
-#[inline(never)]
+#[inline(always)]
 #[link_section = ".text.queue_progress_count"]
 pub fn count(block: Block, row: u32, shift: u32, mask: u32, tally: u32, id: u32) -> bool {
     unsafe {
@@ -51,7 +51,7 @@ pub fn count(block: Block, row: u32, shift: u32, mask: u32, tally: u32, id: u32)
 }
 
 /// Appends channel `slot` to the domain's first four dropping channels.
-#[inline(never)]
+#[inline(always)]
 #[link_section = ".text.queue_progress_count"]
 pub fn first_drop(block: Block, slot: u32) {
     unsafe {
@@ -66,7 +66,7 @@ pub fn first_drop(block: Block, slot: u32) {
 
 /// Counts one gate-object operation of a control variant and returns the count before it.
 #[cfg(any(feature = "queue-full-control", feature = "pool-refusal-control"))]
-#[inline(never)]
+#[inline(always)]
 pub fn control(block: Block) -> u32 {
     let word = at(block, page::CONTROL);
     unsafe {

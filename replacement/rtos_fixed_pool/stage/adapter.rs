@@ -322,7 +322,6 @@ fn create_body(pool: PoolId, request: u32) -> i32 {
     }
 }
 
-#[cfg(not(feature = "no-delete"))]
 #[inline(always)]
 fn delete_body(pool: PoolId, handler: bool) -> i32 {
     match delete_pool(&Cpu, pool, handler) {
@@ -341,58 +340,6 @@ pub extern "C" fn xm1_rtos_fixed_pool_create_body(id: u32, request: u32) -> i32 
     }
 }
 
-/// The shared entry stubs in `entries.S` pass the service in r3 and leave the caller's id, argument and
-/// timeout in r0..r2; the timeout is read only for `+0xf4`.
-#[cfg(feature = "compact")]
-#[no_mangle]
-#[inline(never)]
-pub extern "C" fn xm1_rtos_fixed_pool_service(id: i32, argument: u32, timeout: i32, code: u32) -> i32 {
-    let service = match code {
-        0 => Service::Create,
-        1 => Service::Delete,
-        2 => Service::Get,
-        3 => Service::Poll,
-        4 => Service::TimedGet,
-        _ => Service::Release,
-    };
-    let admitted = match admitted(id, service, if service == Service::TimedGet { timeout } else { 0 }) {
-        Ok(admitted) => admitted,
-        Err(status) => return status.code(),
-    };
-    let out = OutWord(GuestAddress(argument));
-    match service {
-        Service::Create => create_body(admitted.pool, argument),
-        #[cfg(not(feature = "no-delete"))]
-        Service::Delete => delete_body(admitted.pool, load(ENTRY.words().handler_context) != 0),
-        #[cfg(feature = "no-delete")]
-        Service::Delete => loop {},
-        Service::Get | Service::TimedGet => match get(
-            &Cpu,
-            EntryDomain::new(ENTRY),
-            admitted.pool,
-            out,
-            admitted.timeout.unwrap_or(Timeout::Forever),
-        ) {
-            Ok(PoolBlocking::Ready(outcome)) => outcome.code(),
-            Ok(PoolBlocking::Pending(pending)) => resumed(pending),
-            Err(status) => status.code(),
-        },
-        Service::Poll => match poll(&Cpu, admitted.pool, out) {
-            Ok(outcome) => outcome.code(),
-            Err(status) => status.code(),
-        },
-        Service::Release => match release(&Cpu, admitted.pool, BlockAddress(GuestAddress(argument))) {
-            Ok(()) => 0,
-            Err(status) => status.code(),
-        },
-        Service::PollUnchecked => match poll_unchecked(&Cpu, admitted.pool, out) {
-            Ok(outcome) => outcome.code(),
-            Err(status) => status.code(),
-        },
-    }
-}
-
-#[cfg(not(feature = "no-delete"))]
 #[no_mangle]
 #[inline(never)]
 #[link_section = ".text.fp_body_delete_entry"]

@@ -14,6 +14,7 @@ xm1_rtos_data_queue_stock_mask_if = 0x42560;
 xm1_rtos_data_queue_stock_restore_if = 0x42568;
 xm1_rtos_data_queue_stock_mask_i = 0x42574;
 xm1_rtos_data_queue_stock_restore_i = 0x4257c;
+xm1_rtos_data_queue_stock_wait_release = 0x44568;
 xm1_fixed_pool_stock_acquire = 0x439d8;
 xm1_fixed_pool_stock_release = 0x43a14;
 xm1_fixed_pool_stock_notify = 0x44018;

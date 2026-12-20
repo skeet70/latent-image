@@ -12,9 +12,7 @@ use core::arch::{asm, global_asm};
 use core::ptr::{read_volatile, write_volatile};
 use data_queue::*;
 use data_queue::admission::{admit_precheck, Entry, Facts, Params, Records, Service};
-use data_queue::create::{create_data_queue, DataQueueCreate, QueueAttributes};
-#[cfg(not(feature = "no-delete"))]
-use data_queue::create::delete_data_queue;
+use data_queue::create::{create_data_queue, delete_data_queue, DataQueueCreate, QueueAttributes};
 use data_queue::env::{
     retry_masked, Attempt, Deadline, DispatchTarget, Env, QueueOrder, SavedInterrupts, SavedMask,
     Selection, Tick, TimeoutCallback, TimerEntryAddress,
@@ -96,6 +94,7 @@ extern "C" {
     fn xm1_rtos_data_queue_stock_restore_if(saved: u32);
     fn xm1_rtos_data_queue_stock_mask_i() -> u32;
     fn xm1_rtos_data_queue_stock_restore_i(saved: u32);
+    fn xm1_rtos_data_queue_stock_wait_release(owner: KernelContext, task: Task) -> u32;
 }
 
 struct Cpu;
@@ -241,7 +240,8 @@ impl Env for Cpu {
         unsafe { xm1_rtos_scheduler_remove(owner, task) };
     }
 
-    #[inline(never)]
+    #[cfg_attr(not(feature = "k2"), inline(never))]
+    #[cfg_attr(feature = "k2", inline(always))]
     fn queue_wait(&self, _owner: KernelContext, task: Task, queue: data_queue::layout::WaitQueue, order: QueueOrder) {
         let head = queue.0;
         let (mut at, mut next) = (GuestAddress(load(queue.prev())), head);
@@ -332,6 +332,15 @@ impl Env for Cpu {
     }
 
     #[cfg(feature = "k2")]
+    #[inline(always)]
+    fn stock_release(&self, owner: KernelContext, task: Task) -> Option<Selection> {
+        Some(match unsafe { xm1_rtos_data_queue_stock_wait_release(owner, task) } {
+            0 => Selection::Unchanged,
+            _ => Selection::Changed,
+        })
+    }
+
+    #[cfg(feature = "k2")]
     fn note_depth(&self, id: DataQueueId, count: u32) {
         queue_progress::raise(block(id), id.slot.get(), count);
     }
@@ -391,7 +400,7 @@ fn facts(config: DataQueueConfig) -> Facts {
     }
 }
 
-#[cfg_attr(not(feature = "compact"), inline(always))]
+#[inline(always)]
 fn service(service: Service, id: EncodedId, timeout: TimeoutWord, operand: ServiceOperand) -> i32 {
     let timeout = match service {
         Service::SendTimeout | Service::ReceiveTimeout => Some(timeout.0),
@@ -421,30 +430,18 @@ fn service(service: Service, id: EncodedId, timeout: TimeoutWord, operand: Servi
     };
     let payload = Payload(operand.0);
     let out = OutWord(GuestAddress(operand.0));
-    let blocking = matches!(
-        service,
-        Service::Send | Service::SendTimeout | Service::Receive | Service::ReceiveTimeout
-    );
-    let mut attempt = || -> Result<Attempt<i32>, ObjectStatus> {
-        match service {
-            Service::Send => attempt_send(&cpu, admitted.object, payload, SendInvocation::Plain),
-            Service::SendPoll => attempt_send_poll(&cpu, admitted.object, payload, false),
-            Service::SendPollHandler => attempt_send_poll(&cpu, admitted.object, payload, true),
-            Service::SendTimeout => attempt_send(&cpu, admitted.object, payload, SendInvocation::Timed(admitted.timeout)),
-            Service::ForceSend => attempt_force_send(&cpu, admitted.object, payload, false),
-            Service::ForceSendHandler => attempt_force_send(&cpu, admitted.object, payload, true),
-            Service::Receive => attempt_receive(&cpu, admitted.object, out, admitted.timeout),
-            Service::ReceivePoll => attempt_receive_poll(&cpu, admitted.object, out),
-            Service::ReceiveTimeout => attempt_receive_timeout(&cpu, admitted.object, out, admitted.timeout),
-        }
-    };
-    let result = if blocking {
-        retry_masked(&cpu, &mut attempt)
-    } else {
-        attempt().map(|attempt| match attempt {
-            Attempt::Done(code) => code,
-            Attempt::Retry => -49,
-        })
+    let object = admitted.object;
+    // One closure per service, so each entry body instantiates only its own operation.
+    let result = match service {
+        Service::Send => retry_masked(&cpu, || attempt_send(&cpu, object, payload, SendInvocation::Plain)),
+        Service::SendTimeout => retry_masked(&cpu, || attempt_send(&cpu, object, payload, SendInvocation::Timed(admitted.timeout))),
+        Service::Receive => retry_masked(&cpu, || attempt_receive(&cpu, object, out, admitted.timeout)),
+        Service::ReceiveTimeout => retry_masked(&cpu, || attempt_receive_timeout(&cpu, object, out, admitted.timeout)),
+        Service::SendPoll => done(attempt_send_poll(&cpu, object, payload, false)),
+        Service::SendPollHandler => done(attempt_send_poll(&cpu, object, payload, true)),
+        Service::ForceSend => done(attempt_force_send(&cpu, object, payload, false)),
+        Service::ForceSendHandler => done(attempt_force_send(&cpu, object, payload, true)),
+        Service::ReceivePoll => done(attempt_receive_poll(&cpu, object, out)),
     };
     match result {
         Ok(code) => code,
@@ -453,7 +450,16 @@ fn service(service: Service, id: EncodedId, timeout: TimeoutWord, operand: Servi
 }
 
 
-#[inline(never)]
+#[inline(always)]
+fn done(attempt: Result<Attempt<i32>, ObjectStatus>) -> Result<i32, ObjectStatus> {
+    attempt.map(|attempt| match attempt {
+        Attempt::Done(code) => code,
+        Attempt::Retry => -49,
+    })
+}
+
+#[cfg_attr(not(feature = "k2"), inline(never))]
+#[cfg_attr(feature = "k2", inline(always))]
 fn attempt_send(cpu: &Cpu, object: DataQueueId, payload: Payload, invocation: SendInvocation) -> Result<Attempt<i32>, ObjectStatus> {
     let result = match invocation {
         SendInvocation::Plain => send(cpu, EntryDomain::new(ENTRY), object, payload),
@@ -476,7 +482,8 @@ fn attempt_send(cpu: &Cpu, object: DataQueueId, payload: Payload, invocation: Se
     }
 }
 
-#[inline(never)]
+#[cfg_attr(not(feature = "k2"), inline(never))]
+#[cfg_attr(feature = "k2", inline(always))]
 fn attempt_send_poll(cpu: &Cpu, object: DataQueueId, payload: Payload, handler: bool) -> Result<Attempt<i32>, ObjectStatus> {
     match send_poll(cpu, object, payload, handler) {
         Ok(outcome) => Ok(Attempt::Done(outcome.code())),
@@ -485,7 +492,8 @@ fn attempt_send_poll(cpu: &Cpu, object: DataQueueId, payload: Payload, handler: 
 }
 
 
-#[inline(never)]
+#[cfg_attr(not(feature = "k2"), inline(never))]
+#[cfg_attr(feature = "k2", inline(always))]
 fn attempt_force_send(cpu: &Cpu, object: DataQueueId, payload: Payload, handler: bool) -> Result<Attempt<i32>, ObjectStatus> {
     match force_send(cpu, object, payload, handler) {
         Ok(()) => Ok(Attempt::Done(0)),
@@ -493,7 +501,8 @@ fn attempt_force_send(cpu: &Cpu, object: DataQueueId, payload: Payload, handler:
     }
 }
 
-#[inline(never)]
+#[cfg_attr(not(feature = "k2"), inline(never))]
+#[cfg_attr(feature = "k2", inline(always))]
 fn attempt_receive(cpu: &Cpu, object: DataQueueId, out: OutWord, timeout: Timeout) -> Result<Attempt<i32>, ObjectStatus> {
     match receive(cpu, EntryDomain::new(ENTRY), object, out, timeout) {
         Ok(ReceiveBlocking::Ready(outcome)) => Ok(Attempt::Done(outcome.code())),
@@ -509,7 +518,8 @@ fn attempt_receive(cpu: &Cpu, object: DataQueueId, out: OutWord, timeout: Timeou
     }
 }
 
-#[inline(never)]
+#[cfg_attr(not(feature = "k2"), inline(never))]
+#[cfg_attr(feature = "k2", inline(always))]
 fn attempt_receive_poll(cpu: &Cpu, object: DataQueueId, out: OutWord) -> Result<Attempt<i32>, ObjectStatus> {
     match receive(cpu, EntryDomain::new(ENTRY), object, out, Timeout::Poll) {
         Ok(ReceiveBlocking::Ready(outcome)) => Ok(Attempt::Done(outcome.code())),
@@ -519,7 +529,8 @@ fn attempt_receive_poll(cpu: &Cpu, object: DataQueueId, out: OutWord) -> Result<
     }
 }
 
-#[inline(never)]
+#[cfg_attr(not(feature = "k2"), inline(never))]
+#[cfg_attr(feature = "k2", inline(always))]
 fn attempt_receive_timeout(cpu: &Cpu, object: DataQueueId, out: OutWord, timeout: Timeout) -> Result<Attempt<i32>, ObjectStatus> {
     match receive(cpu, EntryDomain::new(ENTRY), object, out, timeout) {
         Ok(ReceiveBlocking::Ready(outcome)) => Ok(Attempt::Done(outcome.code())),
@@ -559,7 +570,6 @@ pub extern "C" fn xm1_rtos_data_queue_create_body(id: i32, packet: u32) -> i32 {
     }
 }
 
-#[cfg(not(feature = "no-delete"))]
 #[no_mangle]
 #[inline(never)]
 #[link_section = ".text.dq_body_delete"]
@@ -596,82 +606,16 @@ macro_rules! entry {
 }
 
 entry!("dq_create", "create", "create");
-#[cfg(not(feature = "no-delete"))]
 entry!("dq_delete", "delete", "delete");
-#[cfg(not(feature = "compact"))]
-entry!("dq_send_poll", "send_poll", "send_poll");
-#[cfg(not(feature = "compact"))]
-entry!("dq_receive_timeout", "receive_timeout", "receive_timeout");
-#[cfg(not(feature = "compact"))]
 entry!("dq_send", "send", "send");
-#[cfg(not(feature = "compact"))]
+entry!("dq_send_poll", "send_poll", "send_poll");
 entry!("dq_send_poll_handler", "send_poll_handler", "send_poll_handler");
-#[cfg(not(feature = "compact"))]
 entry!("dq_send_timeout", "send_timeout", "send_timeout");
-#[cfg(not(feature = "compact"))]
 entry!("dq_force_send", "force_send", "force_send");
-#[cfg(not(feature = "compact"))]
 entry!("dq_force_send_handler", "force_send_handler", "force_send_handler");
-#[cfg(not(feature = "compact"))]
 entry!("dq_receive", "receive", "receive");
-#[cfg(not(feature = "compact"))]
 entry!("dq_receive_poll", "receive_poll", "receive_poll");
-
-/// Each shared entry passes its `Service` discriminant in r3 and branches to one body, leaving the
-/// caller's id, operand and timeout in r0..r2.
-#[cfg(feature = "compact")]
-macro_rules! service_entry {
-    ($section:literal, $name:literal, $code:literal) => {
-        global_asm!(concat!(
-            ".pushsection .text.", $section, ", \"ax\", %progbits\n",
-            ".arm\n",
-            ".global xm1_rtos_data_queue_", $name, "\n",
-            ".type xm1_rtos_data_queue_", $name, ", %function\n",
-            "xm1_rtos_data_queue_", $name, ":\n",
-            "mov r3, #", $code, "\n",
-            "b xm1_rtos_data_queue_service\n",
-            ".size xm1_rtos_data_queue_", $name, ", . - xm1_rtos_data_queue_", $name, "\n",
-            ".popsection\n",
-        ));
-    };
-}
-
-#[cfg(feature = "compact")]
-service_entry!("dq_send_poll", "send_poll", "1");
-#[cfg(feature = "compact")]
-service_entry!("dq_receive_timeout", "receive_timeout", "8");
-#[cfg(feature = "compact")]
-service_entry!("dq_send", "send", "0");
-#[cfg(feature = "compact")]
-service_entry!("dq_send_poll_handler", "send_poll_handler", "2");
-#[cfg(feature = "compact")]
-service_entry!("dq_send_timeout", "send_timeout", "3");
-#[cfg(feature = "compact")]
-service_entry!("dq_force_send", "force_send", "4");
-#[cfg(feature = "compact")]
-service_entry!("dq_force_send_handler", "force_send_handler", "5");
-#[cfg(feature = "compact")]
-service_entry!("dq_receive", "receive", "6");
-#[cfg(feature = "compact")]
-service_entry!("dq_receive_poll", "receive_poll", "7");
-
-#[cfg(feature = "compact")]
-#[no_mangle]
-#[inline(never)]
-pub extern "C" fn xm1_rtos_data_queue_service(id: i32, operand: u32, timeout: i32, code: u32) -> i32 {
-    let selected = match code {
-        0 => Service::Send,
-        1 => Service::SendPoll,
-        2 => Service::SendPollHandler,
-        3 => Service::SendTimeout,
-        4 => Service::ForceSend,
-        5 => Service::ForceSendHandler,
-        6 => Service::Receive,
-        7 => Service::ReceivePoll,
-        _ => Service::ReceiveTimeout,
-    };
-    service(selected, EncodedId(id), TimeoutWord(timeout), ServiceOperand(operand))
-}
+entry!("dq_receive_timeout", "receive_timeout", "receive_timeout");
 
 #[no_mangle]
 #[inline(never)]

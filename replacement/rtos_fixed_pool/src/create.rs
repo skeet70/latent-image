@@ -39,7 +39,8 @@ impl PoolCreate {
 /// Slot `+0xe4`. Stock publishes `exists` before resetting the control block; the owned create
 /// resets the control block and issues `dmb` before the marker. Under `stock-parity` the end word is
 /// stock's and a create where it differs from [`PoolCreate::end`] is counted.
-#[inline(never)]
+#[cfg_attr(not(feature = "k2"), inline(never))]
+#[cfg_attr(feature = "k2", inline(always))]
 #[cfg_attr(target_os = "none", link_section = ".text.fp_body_create_pool")]
 pub fn create_pool<M: Machine>(m: &M, id: PoolId, create: PoolCreate) -> Result<(), PoolStatus> {
     let words = id.domain.words();
