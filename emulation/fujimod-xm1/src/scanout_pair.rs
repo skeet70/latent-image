@@ -325,8 +325,10 @@ fn store_hit(machine: &Machine, core: usize, index: usize) -> Result<StoreHit, S
             }
         }
     }
+    // Core 0's ATCM ends at the IRQ stack top.
+    let count = if (IRQ_STACK.0..IRQ_STACK.1).contains(&sp) { ((IRQ_STACK.1 - sp) / 4).min(STORE_STACK_WORDS) } else { STORE_STACK_WORDS };
     Ok(StoreHit { index, core, tick: machine.session.board.now(), sp, lr: register(machine, core, 14)?, registers, task,
-        stack: core_words(machine, core, sp, STORE_STACK_WORDS as usize)? })
+        stack: core_words(machine, core, sp, count as usize)? })
 }
 fn words_at(machine: &Machine, address: u32) -> Result<u32, String> { Ok(words(machine, address, 1)?[0]) }
 /// Bytes below a capture's entry `sp` that are painted, and the paint word.
