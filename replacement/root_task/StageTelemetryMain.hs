@@ -630,8 +630,8 @@ displayParents =
   , "3339178d32f2e6b669a5dc2e3f36e4450661a4b10ec16021747d98074497ba18"
   , "772a417a8783b546752a1b47d24c2186fce62210bf66b3a6bb95f1886f69af2a"
   , "83ad40698840d34757fa2624dc3990468acc14d74f47760b18282ef9031d7756"
-  , "023315babaa29bda0d5122c4bcef4cbce6a44d80c7480e51548095928944894e"
-  , "5f355deac330e3c95e944eae2041130eadba2f8a4e8898644563e76d2ea48a28" ]
+  , "20b5bf1acb7021c94e727cfe65d25a5a52501f7b9d83a18dbbf1fa34bb6991e9"
+  , "eb74bc4532a6927a7a9a828b7819a003af3a687dcbed658d4ade8f5eb2fd537f" ]
 
 -- | The display progress words (`xm1_trace_wire::display_progress`), above the S2 display body.
 displayProgress :: (Word32, Word32)
@@ -759,8 +759,8 @@ guardParents =
   , "96a82a77bb0bcfd347ffd4af0e5037b7ad58733dc35ba641a1cbf55129624b74"
   , "72ba9338333a48855902cb521758763d5208e7edc05d799fe2bdaa4bac1cca14"
   , "a53cae132ccb703c8126c584f34c77a7f187b4a11bed8a641b39d9c4c8e0005b"
-  , "bd0229a8f1788faad21ff1bab7e099ac0f4acbd7334204170a97906101d2243d"
-  , "a57e4be9566e7259e50440787820d1df9f66326446385de7453df4fd824964fc" ]
+  , "03c696ce6afd623a7337c5d274806e7120d6ab1c17d1c45033c94e300f4436a5"
+  , "b0f6f89ff60a7c315bb1fc64a42a4ad4c64b2d51808a0753d93bc4a2e23a9690" ]
 
 -- | The S2b images the render stage accepts: owned and full stock twin.
 renderParents :: [String]
@@ -779,16 +779,16 @@ renderParents =
   , "bb9717765090ccf684a7eb6734534ebcea7c26d6a0ac6fb80e2b0851a839d2d7"
   , "e3d9b2a2aedddb1f3208dd87913b94d249c47645b9fbe5a54455c9e941b30b8a"
   , "98ecb992ed9a83ce85d2913df70257c4e1df97c3a84978d291421959864b3ef3"
-  , "bf8662668dafd23bd16ed43b909d76a6a6fcf17f378384153dd7da2fdf12854d"
-  , "89045989c76f770c6d8e4894da3dd7f67768a22c2ad48f3ebeacf019a77881aa" ]
+  , "1332f98ba46a388a16857262eb36a754d2cc3d7e2245d598e703c561a3af557c"
+  , "93b7bab44ba69efb3e771657b9b1011c6cecdc4d8466f87b8845df89e3e59f31" ]
 
 -- | The S3 images the timer stage accepts: owned and full stock twin.
 timerParents :: [String]
 timerParents =
   [ "cfc87c14125a0f9a04cb641b34db2957aad5ba3aa9faf4d5fa993c53d04067f7"
   , "888ad59fa2932aad936421bcabd3f79815d0ae44e9d6a5480d3c29d32a0bc7b0"
-  , "eb05f183b9d7e2311035c4af25efaef423b46485411abcf954193b8b14fe6d97"
-  , "569b605ee8fb854561252f1e5c7a23718865de5f6df917784afb093a14553ddc" ]
+  , "c1904cba3f794f4f3beddaf993f7bc62402422d1fd6b9e46aba7c01be7ffb5a4"
+  , "dc286ac68a9c3f86623168c2049baaef8f9e5447abd3ca6b639cdb9a7ffaec34" ]
 
 -- | The stock timer extents, A then B, with the digest of their bytes in the pinned 1.50 loaders.
 timerExtents :: [(Word32, Int, String)]
@@ -857,8 +857,8 @@ stageColdTimer bootPath sysPath image4Path timerAPath timerBPath guardPath guard
 -- | The K1 images the queue stage accepts: owned and full stock twin.
 queueParents :: [String]
 queueParents =
-  [ "ab190fa0347783614a1e88a6d3292a75f71b7417a2ec0136c65ca073e7aa7de7"
-  , "0ceb3de47b8828543a6ebfb6db0c0cc8e03f0071a3394662e3c77325922807ef" ]
+  [ "f5d5f5a9e058a44774318d8bf432f873c5758440c40a087c72b501b86a76ce9d"
+  , "a769a5bd20c8febd12a4b1ec36d6180422502e591b3f8290f9003ee67e61d87b" ]
 
 -- | The loader-A stock runs K2 replaces, with the digest of their bytes in the pinned 1.50 loader. Loader B
 -- stays stock.
