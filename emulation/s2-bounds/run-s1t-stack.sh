@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
-# private-data/scratch/S1Stack/run-s1-stack.sh on S1T (c3bbe8e8, file-service ELF e5273b5a): same walkers, roots and
-# premises; only the image and the local-read exclusion site differ.
+# private-data/scratch/S1Stack/run-s1-stack.sh on an S1T image: same walkers, roots and premises; only the image and
+# the local-read exclusion site differ.
+# Usage: run-s1t-stack.sh [IMAGE_DIR LOCAL_READ_SITE LOCAL_READ_WORD] (default S1T c3bbe8e8, 11432904, 3958312023)
 set -euo pipefail
 my=private-data/scratch/S1Stack
 p=private-data/scratch/OwnedPlainProgress
 s=private-data/scratch/S1Integrate
 r=$XM1_RUN_RESULT; w=$XM1_RUN_WORK
 base=$p/inputs/whole-root-startup-task60-transactions
-image=private-data/scratch/S2Bounds/inputs/c-s1t
+image=${1:-private-data/scratch/S2Bounds/inputs/c-s1t}
+exclusion_site=${2:-11432904}
+exclusion_word=${3:-3958312023}
 src=private-data/analysis/x-m1-1.50/lz/id4-0061c400.bin
 elf=$image/cold-file-service.elf
 owned=$image/ffboot.bin
@@ -156,7 +159,7 @@ jq -ce --slurpfile roots "$r/roots.json" --slurpfile sites "$r/stack-table.json"
 "$w/owned" "$elf" "$limit" "$closure_roots" "$r/final-table.json" > "$r/closure.json"
 
 ghc -i"$my/play-backend-ancestry" -j2 -O1 -ibazel-bin/host -XGHC2021 -ihost -ihost/firmware -outputdir "$w/excluded-objects" -o "$w/owned-excluded" "$my/J002StackExcluded.hs" > "$r/excluded-build.log" 2>&1 || { tail -n 45 "$r/excluded-build.log"; exit 1; }
-jq -cne '[[11432904,3958312023]]' > "$w/exclusions.json"
+jq -cne --argjson site "$exclusion_site" --argjson word "$exclusion_word" '[[$site,$word]]' > "$w/exclusions.json"
 "$w/owned-excluded" "$elf" "$limit" xm1_file_service_read_worker "$r/final-table.json" "$w/exclusions.json" > "$r/read-excluded.json"
 
 jq -ce --argjson entry "$entry" --argjson irq "$irq" --argjson guard "$guard" --argjson stack "$stack" '
