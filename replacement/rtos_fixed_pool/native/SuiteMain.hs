@@ -12,6 +12,7 @@ import qualified Data.Map.Strict as M
 import Data.List (intercalate)
 import Data.Maybe (isJust)
 import Data.Word (Word32)
+import Numeric (readHex)
 import Emulation.CachedNativeBatch (defaultNativeCacheRoot)
 import Emulation.Sha256 (sha256File, sha256Hex)
 import Emulation.SuiteAudit (word32Hex)
@@ -23,7 +24,7 @@ import System.Environment (getArgs, getExecutablePath)
 import System.Exit (exitFailure)
 import System.FilePath ((</>), takeDirectory)
 import qualified Replacement.RtosPlatform.Aggregate as Agg
-import Replacement.RtosFixedPool.Oracle (Domain (..), Image (..), Run (..), Service (..), bodyRegion, entries, extents, parseFacts, runFamily)
+import Replacement.RtosFixedPool.Oracle (Domain (..), Image (..), Run (..), Service (..), Staged (..), bodyRegion, entries, extents, parseFacts, runFamily)
 
 main :: IO ()
 main = do
@@ -74,8 +75,14 @@ main = do
     (Just _, Just _) -> Just <$> readBank "--wrong-bank-body" "--wrong-bank-symbols"
     (Nothing, Nothing) -> pure bank
     _ -> failH "the wrong bank requires both --wrong-bank-body and --wrong-bank-symbols"
-  ownedAImage <- ownedImage DomainA ownedABytes ownedASymbols placementsA carriers bank
-  ownedBImage <- ownedImage DomainB ownedBBytes ownedBSymbols placementsB carriers bank
+  -- K2: the owned roles boot the staged FFBOOT's loaders, with A's bank body, named by the K2 link symbols.
+  stagedFfboot <- optional "--staged-ffboot"
+  ownedAImage <- case stagedFfboot of
+    Just path -> B.readFile path >>= \ffboot -> readFile symbolsA >>= stagedImage DomainA ffboot loaderABytes ownedASymbols
+    Nothing -> ownedImage DomainA ownedABytes ownedASymbols placementsA carriers bank
+  ownedBImage <- case stagedFfboot of
+    Just path -> B.readFile path >>= \ffboot -> readFile symbolsB >>= stagedImage DomainB ffboot loaderBBytes ownedBSymbols
+    Nothing -> ownedImage DomainB ownedBBytes ownedBSymbols placementsB carriers bank
   wrongABytes <- traverse B.readFile wrongAPath
   wrongBBytes <- traverse B.readFile wrongBPath
   wrongSymbolsA <- traverse (fmap parseSymbols . B.readFile) wrongSymbolsAPath
@@ -105,8 +112,8 @@ main = do
   placementsDigestB <- traverse (fmap sha256Hex . sha256File) placementsBPath
   wrongDigestA <- traverse (fmap sha256Hex . sha256File) (if isJust wrongBankPath then wrongBankPath else wrongAPath)
   wrongDigestB <- traverse (fmap sha256Hex . sha256File) (if isJust wrongBankPath then wrongBankPath else wrongBPath)
-  let stockA = Image 0x40000 loaderABytes [] [] [] 0 Nothing
-      stockB = Image 0xd0000 loaderBBytes [] [] [] 0 Nothing
+  let stockA = Image 0x40000 loaderABytes [] [] [] 0 Nothing Nothing
+      stockB = Image 0xd0000 loaderBBytes [] [] [] 0 Nothing Nothing
   runA <- runFamily runner cacheRoot (takeDirectory resultsPath </> "domain-a") facts DomainA stockA ownedAImage
   runB <- runFamily runner cacheRoot (takeDirectory resultsPath </> "domain-b") facts DomainB stockB ownedBImage
   wrongRunA <- traverse (\image -> runFamily runner cacheRoot (takeDirectory resultsPath </> "wrong-domain-a") facts DomainA stockA image) wrongAImage
@@ -313,14 +320,32 @@ ownedImage domain bytes symbols placements carriers bank
             DomainA -> Agg.carrierExtentsA union
             DomainB -> Agg.carrierExtentsB union
           extents' = [(lo, hi - lo) | (lo, hi) <- declared]
-      pure (Image (Agg.imageBase image) (Agg.imageBytes image) symbols sections extents' (Agg.carrierFill union) (Just fixed))
+      pure (Image (Agg.imageBase image) (Agg.imageBytes image) symbols sections extents' (Agg.carrierFill union) (Just fixed) Nothing)
   | any (isAggregate . Agg.symbolName) symbols =
       failH "aggregate fixed-pool qualification requires --placements-a and --placements-b"
   | otherwise = do
       base <- origin domain (M.fromList [(Agg.symbolName symbol, Agg.symbolAddress symbol) | symbol <- symbols])
-      pure (Image base bytes [] [] [] 0 Nothing)
+      pure (Image base bytes [] [] [] 0 Nothing Nothing)
   where
     isAggregate name = take 20 name == "xm1_platform_veneer_"
+
+-- | The staged loader of @domain@ and, for A, the bank body between `__k2_bank_start` and `__k2_bank_end`.
+stagedImage :: Domain -> B.ByteString -> B.ByteString -> [Agg.AggregateSymbol] -> String -> IO Image
+stagedImage domain ffboot loader symbols table = do
+  let base = if domain == DomainA then 0x40000 else 0xd0000
+      slice :: Word32 -> Word32 -> B.ByteString
+      slice address size = B.take (fromIntegral size) (B.drop (fromIntegral address) ffboot)
+      at name = [address | row <- lines table, [a, _, _, symbol] <- [words row], symbol == name, [(address, "")] <- [readHex a]]
+      runs = if domain == DomainA
+        then [(0x48edc, 0x1ae0), (0x4d49c, 0x120), (0x411cc, 0xf0), (0x4b41c, 0x930), (0x4d6c4, 0x154)]
+        else [(0xd8e9c, 0x1ae0), (0xdd460, 0xa4), (0xd11cc, 0xf0), (0xdb3dc, 0x930), (0xdd688, 0xcc)]
+      spans = [(Agg.symbolAddress symbol, Agg.symbolSize symbol) | symbol <- symbols, Agg.symbolSize symbol > 0
+        , Agg.symbolAddress symbol < 0xb00000]
+  bank <- case (domain, at "__k2_bank_start", at "__k2_bank_end") of
+    (DomainA, [low], [high]) -> pure (Just (Agg.BankImage low (slice low (high - low))))
+    (DomainB, [], []) -> pure Nothing
+    _ -> failH (show domain ++ " K2 symbols do not bound one bank body")
+  pure (Image base (slice base (fromIntegral (B.length loader))) [] [] [] 0 bank (Just (Staged spans runs)))
 
 optional :: String -> IO (Maybe FilePath)
 optional flag = do

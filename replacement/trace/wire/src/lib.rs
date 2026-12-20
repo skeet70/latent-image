@@ -90,7 +90,7 @@ pub mod journal {
     pub const WRAP_HEADER_BYTES: u32 = 16;
     pub const WRAP_OFFSET: u32 = RECORDS_OFFSET + RECORDS_BYTES;
     /// The latest records, overwritten oldest first; `written` counts every record past `CAPACITY`.
-    pub const WRAP_CAPACITY: u32 = 46;
+    pub const WRAP_CAPACITY: u32 = 41;
     pub const WRAP_BYTES: u32 = WRAP_CAPACITY * super::RECORD_BYTES;
     /// Summary: used request rows, used retained rows, then the rows.
     pub const SUMMARY_OFFSET: u32 = WRAP_OFFSET + WRAP_HEADER_BYTES + WRAP_BYTES;
@@ -184,9 +184,25 @@ pub mod journal {
         /// The image-4 task-pool cursor.
         pub const TASK_POOL_CURSOR: u32 = 0x36c;
         pub const TASK_POOL_CURSOR_ADDRESS: u32 = 0x89_ea98;
-        pub const BYTES: u32 = 0x370;
+        /// Per object domain, A then B, a copy of its `queue_progress::SUMMARY` (0 when the page magic is absent).
+        pub const QUEUE: u32 = 0x370;
+        pub const QUEUE_WORDS: u32 = super::super::queue_progress::SUMMARY_WORDS;
+        /// Domain A's runtime record of each gate channel (`GATE_CHANNELS`), A `0x4005a00c + 32 * (n - 1)`, with its
+        /// `queue_progress` channel word: buffered count | write index << 8 | high water << 16 | drops << 24, each
+        /// a byte (drops saturating). 0 when the page magic is absent.
+        pub const GATE_CHANNEL_SAMPLES: u32 = 0x3b0;
+        pub const GATE_CHANNELS: [u32; 2] = [0x3b, 0x22];
+        pub const DATA_QUEUE_CONTROLS_A: u32 = 0x4005_a00c;
+        /// `dispatch_runtime.last_error`, image 4 `0x40a0f3d0 + 0x45c`.
+        pub const LAST_ERROR: u32 = 0x3b8;
+        pub const LAST_ERROR_ADDRESS: u32 = 0x40a0_f82c;
+        /// `queue_progress::MAGIC_WORD` as read.
+        pub const QUEUE_MAGIC: u32 = 0x3bc;
+        pub const BYTES: u32 = 0x3c0;
         const _: () = assert!(TIMER_PROGRESS + 2 * super::super::display_progress::TIMER_ROW_BYTES == TIMER_KERNEL);
         const _: () = assert!(TIMER_KERNEL + 2 * 4 * TIMER_KERNEL_WORDS == TASK_POOL_CURSOR);
+        const _: () = assert!(QUEUE + 2 * 4 * QUEUE_WORDS == GATE_CHANNEL_SAMPLES);
+        const _: () = assert!(GATE_CHANNEL_SAMPLES + 4 * GATE_CHANNELS.len() as u32 == LAST_ERROR);
     }
     /// The BOOTJ003 file service's `XM1_JOURNAL_STARTUP_RECEIPT` (0xaee020) phase word, inside
     /// `STARTUP_WRITTEN_PHASES` once generation 2 was written.
@@ -298,4 +314,49 @@ pub mod display_progress {
     const _: () = assert!(TIMER >= BRING_UP + 0x3c && TIMER + 2 * TIMER_ROW_BYTES <= FRAME);
     /// FIFO guard words (S2b).
     pub const GUARD: u32 = 0x1c0;
+}
+
+/// Owned data-queue and fixed-pool counters (K2) in the fixed bank, one block per object domain, written
+/// through the uncached alias under that domain's object lock.
+pub mod queue_progress {
+    pub const BASE: u32 = 0xb1_4000;
+    pub const ALIAS: u32 = 0x4000_0000;
+    /// Staged with the owned queues; an image without them reads 0 here.
+    pub const MAGIC: u32 = u32::from_le_bytes(*b"QPG1");
+    pub const MAGIC_WORD: u32 = BASE;
+    pub const DOMAIN: u32 = 0x10;
+    pub const DOMAIN_BYTES: u32 = 0x400;
+    /// One word per channel 1..=`CHANNEL_COUNT`: ring high water in bits 0..8, poll sends dropped on a full
+    /// ring in bits 16..32 (saturating).
+    pub const CHANNELS: u32 = 0;
+    pub const CHANNEL_COUNT: u32 = 120;
+    pub const HIGH_WATER_MASK: u32 = 0xff;
+    pub const DROP_SHIFT: u32 = 16;
+    /// One word per pool 1..=`POOL_COUNT`: `+0x170` takes from a pool whose exists word is 0 in bits 0..8,
+    /// releases the C1 body refuses in bits 8..16, `-50` exhaustions in bits 16..32 (each saturating).
+    pub const POOLS: u32 = CHANNELS + 4 * CHANNEL_COUNT;
+    pub const POOL_COUNT: u32 = 122;
+    pub const PLACEHOLDER_SHIFT: u32 = 0;
+    pub const DIVERGENT_RELEASE_SHIFT: u32 = 8;
+    pub const EXHAUSTION_SHIFT: u32 = 16;
+    /// The domain summary the journal copies. A tally word is a saturating count in its low half and the id it
+    /// last counted in its high half.
+    pub const SUMMARY: u32 = POOLS + 4 * POOL_COUNT;
+    pub const SUMMARY_WORDS: u32 = 8;
+    /// Tally of poll sends dropped on a full ring, by channel.
+    pub const DROPS: u32 = SUMMARY;
+    /// The highest-water channel | its high water << 16.
+    pub const HIGHEST_WATER: u32 = SUMMARY + 0x04;
+    /// The first four channels with drops, one byte each from the low byte.
+    pub const DROPPING: u32 = SUMMARY + 0x08;
+    /// Tallies by pool: placeholder takes, exhaustions, divergent releases, and creates whose stock end word
+    /// differs from the C1 body's.
+    pub const PLACEHOLDERS: u32 = SUMMARY + 0x0c;
+    pub const EXHAUSTIONS: u32 = SUMMARY + 0x10;
+    pub const DIVERGENT_RELEASES: u32 = SUMMARY + 0x14;
+    pub const DIVERGENT_CREATES: u32 = SUMMARY + 0x18;
+    /// The control variants' count of gate-channel sends or allocations.
+    pub const CONTROL: u32 = SUMMARY + 0x1c;
+    pub const BYTES: u32 = DOMAIN + 2 * DOMAIN_BYTES;
+    const _: () = assert!(SUMMARY + 4 * SUMMARY_WORDS <= DOMAIN_BYTES && CONTROL == SUMMARY + 4 * (SUMMARY_WORDS - 1));
 }

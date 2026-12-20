@@ -1,6 +1,6 @@
 use crate::id::PoolId;
 use crate::layout::{FixedPoolWait, GuestAddress, Task};
-use crate::machine::{DivMod, DispatchTarget, Machine, Selection, Wake};
+use crate::machine::{DivMod, DispatchTarget, Machine, PoolEvent, Selection, Wake};
 use crate::status::PoolStatus;
 use crate::take::BlockAddress;
 
@@ -13,7 +13,8 @@ fn unlink<M: Machine>(m: &M, task: Task) {
 }
 
 /// Slot `+0xf8`. Range and stride are checked before the lock as stock does; the owned body also
-/// refuses a block that is above the bump frontier or already on the free list.
+/// refuses a block that is above the bump frontier or already on the free list, which under
+/// `stock-parity` is counted and the block released as stock does.
 #[inline(never)]
 #[cfg_attr(target_os = "none", link_section = ".text.fp_body_release")]
 pub fn release<M: Wake + DivMod>(m: &M, id: PoolId, block: BlockAddress) -> Result<(), PoolStatus> {
@@ -35,7 +36,7 @@ pub fn release<M: Wake + DivMod>(m: &M, id: PoolId, block: BlockAddress) -> Resu
     let lock = words.context(id.domain).object_lock();
     m.disable_irq();
     m.lock(lock);
-    let result = release_locked(m, address, count, control);
+    let result = release_locked(m, id, address, count, control);
     m.unlock(lock);
     if let Ok(dispatch) = result {
         if dispatch {
@@ -50,21 +51,16 @@ pub fn release<M: Wake + DivMod>(m: &M, id: PoolId, block: BlockAddress) -> Resu
 #[cfg_attr(target_os = "none", link_section = ".text.fp_body_release_locked")]
 fn release_locked<M: Wake + DivMod>(
     m: &M,
+    id: PoolId,
     address: u32,
     count: u32,
     control: crate::layout::FixedPoolControl,
 ) -> Result<bool, PoolStatus> {
-    if address >= m.load_word(control.next_free()) {
-        return Err(PoolStatus::Param);
-    }
-    let mut cursor = m.load_word(control.recycled());
-    let mut steps = 0;
-    while cursor != 0 {
-        if cursor == address || steps >= count {
+    if refused(m, address, count, control) {
+        if !cfg!(feature = "stock-parity") {
             return Err(PoolStatus::Param);
         }
-        cursor = m.load_word(GuestAddress(cursor));
-        steps += 1;
+        m.note(PoolEvent::DivergentRelease, id);
     }
     let head = m.load_word(control.queue().next());
     if head == control.0 .0 {
@@ -83,4 +79,22 @@ fn release_locked<M: Wake + DivMod>(
     let dispatch = changed && m.notify(m.record_id(owner)) == DispatchTarget::Local;
     m.unlock(owner.scheduler_lock());
     Ok(dispatch)
+}
+
+/// The block lies at or above the bump frontier or is already on the free list.
+#[inline(always)]
+fn refused<M: Machine>(m: &M, address: u32, count: u32, control: crate::layout::FixedPoolControl) -> bool {
+    if address >= m.load_word(control.next_free()) {
+        return true;
+    }
+    let mut cursor = m.load_word(control.recycled());
+    let mut steps = 0;
+    while cursor != 0 {
+        if cursor == address || steps >= count {
+            return true;
+        }
+        cursor = m.load_word(GuestAddress(cursor));
+        steps += 1;
+    }
+    false
 }

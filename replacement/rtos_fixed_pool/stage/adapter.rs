@@ -4,6 +4,10 @@
 #[path = "../src/lib.rs"]
 mod fixed_pool;
 
+#[cfg(feature = "k2")]
+#[path = "../../rtos_data_queue/stage/queue_progress.rs"]
+mod queue_progress;
+
 use core::arch::asm;
 use fixed_pool::layout::*;
 use fixed_pool::*;
@@ -103,7 +107,38 @@ impl Machine for Cpu {
     fn dmb(&self) {
         unsafe { asm!("dmb", options(nostack)) };
     }
+
+    #[cfg(feature = "k2")]
+    fn note(&self, event: PoolEvent, id: PoolId) {
+        use xm1_trace_wire::queue_progress as page;
+        let (shift, mask, total) = match event {
+            PoolEvent::Placeholder => (page::PLACEHOLDER_SHIFT, 0xff, page::PLACEHOLDERS),
+            PoolEvent::DivergentRelease => (page::DIVERGENT_RELEASE_SHIFT, 0xff, page::DIVERGENT_RELEASES),
+            PoolEvent::Exhausted => (page::EXHAUSTION_SHIFT, 0xffff, page::EXHAUSTIONS),
+            PoolEvent::DivergentCreate => (page::EXHAUSTION_SHIFT, 0, page::DIVERGENT_CREATES),
+        };
+        let slot = id.slot.get();
+        let _ = queue_progress::count(block(id), page::POOLS + 4 * (slot - 1), shift, mask, total, slot);
+    }
+
+    #[cfg(feature = "pool-refusal-control")]
+    fn control_exhausted(&self, id: PoolId) -> bool {
+        id.domain == Domain::A && id.slot.get() == CONTROL_POOL && queue_progress::control(block(id)) >= CONTROL_TAKES
+    }
 }
+
+#[cfg(feature = "k2")]
+#[inline(always)]
+fn block(id: PoolId) -> queue_progress::Block {
+    queue_progress::Block(id.domain.id().word() - 1)
+}
+
+/// The pool-refusal control's pool: Task 59's channel pool, domain A.
+#[cfg(feature = "pool-refusal-control")]
+const CONTROL_POOL: u32 = 0x3b;
+/// `+0x170` allocations from `CONTROL_POOL` served before every later one is refused as exhausted.
+#[cfg(feature = "pool-refusal-control")]
+const CONTROL_TAKES: u32 = 4;
 
 impl Locks for Cpu {
     #[inline(always)]
@@ -287,6 +322,7 @@ fn create_body(pool: PoolId, request: u32) -> i32 {
     }
 }
 
+#[cfg(not(feature = "no-delete"))]
 #[inline(always)]
 fn delete_body(pool: PoolId, handler: bool) -> i32 {
     match delete_pool(&Cpu, pool, handler) {
@@ -305,6 +341,59 @@ pub extern "C" fn xm1_rtos_fixed_pool_create_body(id: u32, request: u32) -> i32 
     }
 }
 
+/// K2: the entry stubs in `entries.S` pass the service in r3 and leave the caller's id, argument and
+/// timeout in r0..r2; the timeout is read only for `+0xf4`.
+#[cfg(feature = "k2")]
+#[no_mangle]
+#[inline(never)]
+pub extern "C" fn xm1_rtos_fixed_pool_service(id: i32, argument: u32, timeout: i32, code: u32) -> i32 {
+    let service = match code {
+        0 => Service::Create,
+        1 => Service::Delete,
+        2 => Service::Get,
+        3 => Service::Poll,
+        4 => Service::TimedGet,
+        5 => Service::Release,
+        _ => Service::PollUnchecked,
+    };
+    let admitted = match admitted(id, service, if service == Service::TimedGet { timeout } else { 0 }) {
+        Ok(admitted) => admitted,
+        Err(status) => return status.code(),
+    };
+    let out = OutWord(GuestAddress(argument));
+    match service {
+        Service::Create => create_body(admitted.pool, argument),
+        #[cfg(not(feature = "no-delete"))]
+        Service::Delete => delete_body(admitted.pool, load(ENTRY.words().handler_context) != 0),
+        #[cfg(feature = "no-delete")]
+        Service::Delete => loop {},
+        Service::Get | Service::TimedGet => match get(
+            &Cpu,
+            EntryDomain::new(ENTRY),
+            admitted.pool,
+            out,
+            admitted.timeout.unwrap_or(Timeout::Forever),
+        ) {
+            Ok(PoolBlocking::Ready(outcome)) => outcome.code(),
+            Ok(PoolBlocking::Pending(pending)) => resumed(pending),
+            Err(status) => status.code(),
+        },
+        Service::Poll => match poll(&Cpu, admitted.pool, out) {
+            Ok(outcome) => outcome.code(),
+            Err(status) => status.code(),
+        },
+        Service::Release => match release(&Cpu, admitted.pool, BlockAddress(GuestAddress(argument))) {
+            Ok(()) => 0,
+            Err(status) => status.code(),
+        },
+        Service::PollUnchecked => match poll_unchecked(&Cpu, admitted.pool, out) {
+            Ok(outcome) => outcome.code(),
+            Err(status) => status.code(),
+        },
+    }
+}
+
+#[cfg(not(feature = "no-delete"))]
 #[no_mangle]
 #[inline(never)]
 #[link_section = ".text.fp_body_delete_entry"]

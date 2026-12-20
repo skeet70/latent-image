@@ -1,3 +1,4 @@
+use crate::id::DataQueueId;
 use crate::layout::{
     Domain, GuestAddress, KernelContext, LockRecord, Task, TaskFlags, TaskState, WaitQueue,
 };
@@ -122,6 +123,15 @@ pub trait Env {
     fn notify(&self, id: u32) -> DispatchTarget;
     fn dispatch(&self, code: i32);
     fn request_delayed_dispatch(&self);
+
+    /// A send left `count` words in the ring of `id`; called under its object lock.
+    fn note_depth(&self, _id: DataQueueId, _count: u32) {}
+    /// A poll send to `id` was refused as a full ring; called under its object lock.
+    fn note_full(&self, _id: DataQueueId) {}
+    /// The queue-full control refuses this poll send to `id` as if its ring were full.
+    fn control_full(&self, _id: DataQueueId) -> bool {
+        false
+    }
 }
 
 /// One masked blocking attempt: retry after reopening the caller's I mask, or finish.

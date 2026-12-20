@@ -1,6 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Replacement.RtosDataQueue.Suite
-  ( Image (..), Aggregate (..), CaseRun (..), ControlRun (..), extents, runDomain ) where
+  ( Image (..), Aggregate (..), Staged (..), CaseRun (..), ControlRun (..), extents, runDomain ) where
 
 import Control.Monad (forM, unless)
 import Data.Aeson (FromJSON (..), eitherDecodeStrict', withObject, (.:), (.:?))
@@ -24,6 +24,29 @@ import System.FilePath ((</>))
 data Image = Image { imageBase :: Word32, imageBytes :: B.ByteString }
 
 data Aggregate = Aggregate { aggregateImage :: Agg.AggregateImage, aggregateSymbols :: [Agg.AggregateSymbol], aggregatePlacements :: [Agg.SectionPlacement], aggregateCarriers :: [Regions.Extent] }
+
+-- | K2: the owned image is a staged loader, over the stock scheduler and helpers, with A's bodies in a bank
+-- image. B keeps its stock delete.
+newtype Staged = Staged { stagedBank :: Maybe Image }
+
+-- | The stock bodies a staged K2 loader retains and its bodies call.
+stagedHelpers :: Domain -> [(Word32, Word32)]
+stagedHelpers domain =
+  [helper | helper@(address, _) <- helperFunctions domain, address < ringLow || address >= ringHigh]
+    ++ [(entryAddress domain Delete, entrySize Delete) | domain == DomainB]
+    ++ divider
+  where
+    divider = case domain of
+      DomainA -> [(0x4d978, 244), (0x4da6c, 32)]
+      DomainB -> [(0xdd93c, 244), (0xdda30, 32)]
+    (ringLow, ringHigh) = case domain of
+      DomainA -> (0x48edc, 0x4a9bc)
+      DomainB -> (0xd8e9c, 0xda97c)
+
+-- | `xm1_trace_wire::queue_progress`, through the uncached alias the K2 bodies write it by.
+queueProgressBase, queueProgressBytes :: Word32
+queueProgressBase = 0x40b14000
+queueProgressBytes = 0x810
 
 data Call = Create | Delete | Send | SendPoll | SendPollHandler | SendTimeout
           | ForceSend | ForceSendHandler | Receive | ReceivePoll | ReceiveTimeout
@@ -834,6 +857,7 @@ pages facts domain one =
   , page "stack" (stackPointer - 0x400) 0x400 ReadWrite
   , page "actor-stack" actorStackLow (fromIntegral (actorStackHigh - actorStackLow)) ReadWrite
   , page "exit" exitAddress 0x10 ReadExecute
+  , page "queue-progress" queueProgressBase (fromIntegral queueProgressBytes) ReadWrite
   , Page (RegionId "bank-a") (GuestAddress (fromIntegral (bank DomainA))) 4 Device (B.replicate 4 0)
   , Page (RegionId "bank-b") (GuestAddress (fromIntegral (bank DomainB))) 4 Device (B.replicate 4 0)
   , Page (RegionId "caller-frame") (GuestAddress (fromIntegral stackPointer)) (B.length callerBytes) ReadWrite callerBytes
@@ -851,8 +875,8 @@ initialRegisters facts _ one =
   where
     value register = maybe (seedRegister register) id (lookup register (caseArgs one))
 
-caseFor :: Facts -> Domain -> Bool -> Maybe Aggregate -> Image -> [(Word32, Word32)] -> Image -> Image -> Case -> CaseSpec
-caseFor facts domain owned aggregate timerImage ownedSymbols image stockImage one =
+caseFor :: Facts -> Domain -> Bool -> Maybe Aggregate -> Maybe Staged -> Image -> [(Word32, Word32)] -> Image -> Image -> Case -> CaseSpec
+caseFor facts domain owned aggregate staged timerImage ownedSymbols image stockImage one =
   CaseSpec
     { caseId = caseIdText (caseName one) ++ "-" ++ domainLabel domain
     , caseProvenance = "X-M1 1.50 data-queue stock ABI, x70view 55436fc85c0560dd252b0410af6f2427fe198cd3; synthetic queue, task, actor and timer-heap state"
@@ -860,6 +884,8 @@ caseFor facts domain owned aggregate timerImage ownedSymbols image stockImage on
     , caseEntry = N.GuestAddress (fromIntegral (entryAddress domain (caseCall one)))
     , caseExit = N.GuestAddress (fromIntegral exitAddress)
     , caseRegions = codeRegions
+        ++ [ mkRegion (RegionId "bank") (N.GuestAddress (fromIntegral (imageBase body))) (B.length (imageBytes body)) ReadExecute (imageBytes body)
+           | owned, Just (Staged (Just body)) <- [staged] ]
         ++ [mkRegion ident (N.GuestAddress (fromIntegral address)) size permission (overlay address background (wordsFor owned ident)) | Page ident (GuestAddress address) size permission background <- dataPages]
     , caseFunctions = [(N.GuestAddress (fromIntegral address), size) | (address, size) <- functions]
     , caseInitial = initialRegisters facts domain one
@@ -886,9 +912,10 @@ caseFor facts domain owned aggregate timerImage ownedSymbols image stockImage on
       toInteger address + toInteger size <= toInteger low || high <= address) . aggregateCarriers) aggregate
     functions = splitEntries (mergeSpans $
       actorFunction ++ wrapperFunction ++
-        if owned then case aggregate of
-          Just _ -> aggregateFunctions ++ filter retained (helperFunctions domain)
-          Nothing -> ownedSymbols ++ [(timerModuleStart domain, timerModuleSpan domain), (timeoutCallback domain, fromIntegral timeoutCallbackSize)]
+        if owned then case (aggregate, staged) of
+          (Just _, _) -> aggregateFunctions ++ filter retained (helperFunctions domain)
+          (Nothing, Just _) -> ownedSymbols ++ [(timerModuleStart domain, timerModuleSpan domain)] ++ stagedHelpers domain
+          (Nothing, Nothing) -> ownedSymbols ++ [(timerModuleStart domain, timerModuleSpan domain), (timeoutCallback domain, fromIntegral timeoutCallbackSize)]
         else extents domain)
     entryBoundaries = sortOn id $ entryAddress domain (caseCall one) :
       [Agg.symbolAddress symbol | joined <- maybe [] pure aggregate, symbol <- aggregateSymbols joined, "xm1_platform_veneer_" `isPrefixOf` Agg.symbolName symbol]
@@ -1206,11 +1233,13 @@ readonlyCases aggregate template =
         program = assemble [movw 0 (address .&. 0xffff), movt 0 (address `shiftR` 16), instruction, 0xe12fff1e]
   ]
 
-runDomain :: FilePath -> FilePath -> FilePath -> Facts -> Domain -> Maybe Aggregate -> Image -> Image -> Image -> [(Word32, Word32)] -> IO ([CaseRun], [ControlRun])
-runDomain runner cacheRoot directory facts domain aggregate stockImage ownedImage timerImage ownedSymbols = do
-  let selected = cases facts domain
-      stockSpecs = [(one, caseFor facts domain False Nothing timerImage [] stockImage stockImage one) | one <- selected]
-      ownedSpecs = [(one, caseFor facts domain True aggregate timerImage ownedSymbols ownedImage stockImage one) | one <- selected]
+runDomain :: FilePath -> FilePath -> FilePath -> Facts -> Domain -> Maybe Aggregate -> Maybe Staged -> Image -> Image -> Image -> [(Word32, Word32)] -> IO ([CaseRun], [ControlRun])
+runDomain runner cacheRoot directory facts domain aggregate staged stockImage ownedImage timerImage ownedSymbols = do
+  let stockDelete one = one {caseOwnedExpect = caseStockExpect one}
+      selected = [ if domain == DomainB && caseCall one == Delete && maybe False (const True) staged then stockDelete one else one
+                 | one <- cases facts domain ]
+      stockSpecs = [(one, caseFor facts domain False Nothing Nothing timerImage [] stockImage stockImage one) | one <- selected]
+      ownedSpecs = [(one, caseFor facts domain True aggregate staged timerImage ownedSymbols ownedImage stockImage one) | one <- selected]
   stockBatch <- writeBatch (directory </> "stock") (map snd stockSpecs)
   ownedBatch <- writeBatch (directory </> "owned") (map snd ownedSpecs)
   (stockReuse, stockRaw) <- cachedObservedBatchWith WriteAllResults cacheRoot runner stockBatch

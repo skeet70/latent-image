@@ -6,7 +6,8 @@ import Data.Aeson (Value (..), encode)
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy.Char8 as L
-import Data.Bits (complement)
+import Data.Bits (complement, shiftL, (.|.))
+import Data.String (fromString)
 import Data.List (isInfixOf)
 import qualified Data.Map.Strict as M
 import Data.Word (Word8, Word16, Word32)
@@ -94,9 +95,12 @@ wrapOf a b = case recoverySample (startupSlots M.empty a b) of
 
 -- | The decoded `timer` object of the newest generation's state, when the block holds one.
 timerOf :: B.ByteString -> B.ByteString -> Maybe Value
-timerOf a b = case startupRecoveryJson (startupSlots M.empty a b) of
+timerOf = stateFieldOf "timer"
+
+stateFieldOf :: String -> B.ByteString -> B.ByteString -> Maybe Value
+stateFieldOf name a b = case startupRecoveryJson (startupSlots M.empty a b) of
   Object top -> case KM.lookup "state" top of
-    Just (Object state) -> KM.lookup "timer" state
+    Just (Object state) -> KM.lookup (fromString name) state
     _ -> Nothing
   _ -> Nothing
 
@@ -175,4 +179,21 @@ main = do
     (fmap (contains "\"causes\":[]") (causes quiet) == Just True)
   expect "a task-pool cursor above the allocatable end names the arena"
     (fmap (contains "task-pool-in-timer-arena") (causes overrun) == Just True)
+  expect "a K1 startup-state block has no queue fields" (stateFieldOf "queue" seedSlot refused == Nothing)
+  let k2 queue = layoutSlot 41 0x3c0 2 7 10 [] [] (0, 0, [])
+        (0x31425453 : replicate (0x370 `div` 4 - 1) 0 ++ queue)
+      magic = 0x31475051
+      -- Domain A: three drops, the last on 0x3b; the 0x3b sample with high water 20 and 3 drops; last error -50.
+      dropped = k2 ([3 .|. 0x3b `shiftL` 16, 0x3b .|. 20 `shiftL` 16, 0x3b] ++ replicate 13 0
+        ++ [20 .|. 20 `shiftL` 16 .|. 3 `shiftL` 24, 0, 0xffffffce, magic])
+      exhausted = k2 (replicate 4 0 ++ [7 .|. 0x3b `shiftL` 16] ++ replicate 13 0 ++ [0xffffffc2, magic])
+      pageless = k2 ([3 .|. 0x3b `shiftL` 16] ++ replicate 17 0 ++ [0, 0])
+      queueCauses = fmap (L.unpack . encode) . stateFieldOf "queue" seedSlot
+  expect "a full-ring drop on Task 59's channel names the channel and the full gate channel"
+    (fmap (contains "\"causes\":[\"queue-full-drop-a:0x3b\",\"gate-channel-full\"]") (queueCauses dropped) == Just True)
+  expect "an exhausted pool names the pool"
+    (fmap (contains "\"causes\":[\"pool-exhausted-a:0x3b\"]") (queueCauses exhausted) == Just True)
+  expect "the dispatch last error decodes signed" (fmap (contains "\"dispatch_last_error\":-62") (queueCauses exhausted) == Just True)
+  expect "without the page magic the counters name no cause"
+    (fmap (contains "\"causes\":[]") (queueCauses pageless) == Just True)
   putStrLn "startup journal tests passed"

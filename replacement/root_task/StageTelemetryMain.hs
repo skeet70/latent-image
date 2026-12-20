@@ -621,14 +621,17 @@ composeColdFileService cut prepared playReceipt parent image4 elf = do
        | layout <- maybe [] pure prepared])))
 
 -- | The parents the S2 display stage accepts: S1, S1's cold media restaged with the BOOTJ003 file
--- service, and the same with its generation-2-only control; then both with K1's timer journal fields.
+-- service, and the same with its generation-2-only control; then both with K1's timer journal fields, then with K2's
+-- queue journal fields.
 displayParents :: [String]
 displayParents =
   [ "d971113252041db117ff2bf1a680f2ee95eeccca4eb9020ca5491427e04e05cb"
   , "c3bbe8e85b6bcd82e8f9f77ce501a55dfcaba915ac98cb504e47e1ece7654ddf"
   , "3339178d32f2e6b669a5dc2e3f36e4450661a4b10ec16021747d98074497ba18"
   , "772a417a8783b546752a1b47d24c2186fce62210bf66b3a6bb95f1886f69af2a"
-  , "83ad40698840d34757fa2624dc3990468acc14d74f47760b18282ef9031d7756" ]
+  , "83ad40698840d34757fa2624dc3990468acc14d74f47760b18282ef9031d7756"
+  , "023315babaa29bda0d5122c4bcef4cbce6a44d80c7480e51548095928944894e"
+  , "5f355deac330e3c95e944eae2041130eadba2f8a4e8898644563e76d2ea48a28" ]
 
 -- | The display progress words (`xm1_trace_wire::display_progress`), above the S2 display body.
 displayProgress :: (Word32, Word32)
@@ -755,7 +758,9 @@ guardParents =
   , "7932090d0a1a06f807a9bd1a95d03f976cc61223259b0e7f1f1df14a7f5328bd"
   , "96a82a77bb0bcfd347ffd4af0e5037b7ad58733dc35ba641a1cbf55129624b74"
   , "72ba9338333a48855902cb521758763d5208e7edc05d799fe2bdaa4bac1cca14"
-  , "a53cae132ccb703c8126c584f34c77a7f187b4a11bed8a641b39d9c4c8e0005b" ]
+  , "a53cae132ccb703c8126c584f34c77a7f187b4a11bed8a641b39d9c4c8e0005b"
+  , "bd0229a8f1788faad21ff1bab7e099ac0f4acbd7334204170a97906101d2243d"
+  , "a57e4be9566e7259e50440787820d1df9f66326446385de7453df4fd824964fc" ]
 
 -- | The S2b images the render stage accepts: owned and full stock twin.
 renderParents :: [String]
@@ -773,13 +778,17 @@ renderParents =
   , "579ff53e18e17cae78eeb9638d23a30fb449ca40cfd1a9d8dbf967d2719517ab"
   , "bb9717765090ccf684a7eb6734534ebcea7c26d6a0ac6fb80e2b0851a839d2d7"
   , "e3d9b2a2aedddb1f3208dd87913b94d249c47645b9fbe5a54455c9e941b30b8a"
-  , "98ecb992ed9a83ce85d2913df70257c4e1df97c3a84978d291421959864b3ef3" ]
+  , "98ecb992ed9a83ce85d2913df70257c4e1df97c3a84978d291421959864b3ef3"
+  , "bf8662668dafd23bd16ed43b909d76a6a6fcf17f378384153dd7da2fdf12854d"
+  , "89045989c76f770c6d8e4894da3dd7f67768a22c2ad48f3ebeacf019a77881aa" ]
 
 -- | The S3 images the timer stage accepts: owned and full stock twin.
 timerParents :: [String]
 timerParents =
   [ "cfc87c14125a0f9a04cb641b34db2957aad5ba3aa9faf4d5fa993c53d04067f7"
-  , "888ad59fa2932aad936421bcabd3f79815d0ae44e9d6a5480d3c29d32a0bc7b0" ]
+  , "888ad59fa2932aad936421bcabd3f79815d0ae44e9d6a5480d3c29d32a0bc7b0"
+  , "eb05f183b9d7e2311035c4af25efaef423b46485411abcf954193b8b14fe6d97"
+  , "569b605ee8fb854561252f1e5c7a23718865de5f6df917784afb093a14553ddc" ]
 
 -- | The stock timer extents, A then B, with the digest of their bytes in the pinned 1.50 loaders.
 timerExtents :: [(Word32, Int, String)]
@@ -844,6 +853,102 @@ stageColdTimer bootPath sysPath image4Path timerAPath timerBPath guardPath guard
   work <- getEnv "XM1_RUN_WORK"
   B.writeFile (work </> "stock-role-ffboot.bin") twin
   writeColdStage sys owned [("cold-timer-sd.json", report)]
+
+-- | The K1 images the queue stage accepts: owned and full stock twin.
+queueParents :: [String]
+queueParents =
+  [ "ab190fa0347783614a1e88a6d3292a75f71b7417a2ec0136c65ca073e7aa7de7"
+  , "0ceb3de47b8828543a6ebfb6db0c0cc8e03f0071a3394662e3c77325922807ef" ]
+
+-- | The stock runs K2 replaces, loader A then B, with the digest of their bytes in the pinned 1.50 loaders. B
+-- keeps its stock deletes, so its object runs end at them.
+queueRuns :: [(String, Word32, Int, String)]
+queueRuns =
+  [ ("a-ring", 0x48edc, 0x1ae0, "65e7d982346664d0de74ab8171ebea93db216d81bc626c632b7f0a354d05fc1f")
+  , ("a-dq-objects", 0x4d49c, 0x120, "585d21e66ef1e35b0dd18b45156e063202de9f737b3ed9ede5d76ab21011187c")
+  , ("a-unchecked", 0x411cc, 0xf0, "36e17eae8351a054bde8828ba27c07dfea8979a4f51548f4d6b553cc6dfa6adc")
+  , ("a-blocks", 0x4b41c, 0x930, "f367facc81815e1d74dc86e95b66ed1475ff8c6e8b2b657bd4f95424e9d1cd6b")
+  , ("a-fp-objects", 0x4d6c4, 0x154, "6dca7d85a13f09133e04f0383f7ec293a00e3f2e0e2c0b70ffb4d06d98ce3022")
+  , ("b-ring", 0xd8e9c, 0x1ae0, "5fadbdab770811b6801eb39ebc653989a370b6a5dcabb43202c30ba28b75e6f5")
+  , ("b-dq-objects", 0xdd460, 0xa4, "836baf4def2547dbe0f4b37860214627c45b59fb73f8ac9f0ac06573af86f889")
+  , ("b-unchecked", 0xd11cc, 0xf0, "aa6a7b552319444b15e6309cbefa949d4271ffecbd22094cff81abe9069faeed")
+  , ("b-blocks", 0xdb3dc, 0x930, "08bb1f77280b8144dbfddd944fef0fc130245eda09da50c8e0ab3788935fa116")
+  , ("b-fp-objects", 0xdd688, 0xcc, "0135d6d0b918775b6e0d6e46d9832d98f1a1e3bff594706dc08740b021e7496d") ]
+
+-- | The K2 domain-A bank body's link base, above the render unit's BSS, and the `xm1_trace_wire::queue_progress`
+-- page with its staged magic.
+queueBankStart, queuePage, queuePageMagic, queuePageBytes :: Word32
+queueBankStart = 0xb10c00
+queuePage = 0xb14000
+queuePageMagic = 0x31475051
+queuePageBytes = 0x810
+
+-- | K2: the owned data queues and fixed pools over their stock runs in both loaders, domain A's bodies appended to
+-- the record at `queueBankStart`, and the counter page's magic. The twin carries the record change alone.
+composeColdQueues :: B.ByteString -> [B.ByteString] -> B.ByteString -> IO AppendStage
+composeColdQueues parent runs bank = do
+  let header = atOffset parent Layout.imageBase (fromIntegral Layout.headerBytes)
+      first = Layout.imageBase + Layout.headerBytes
+      priorEnd = Layout.imageBase + U.word32At header 8
+      priorBss = U.word32At header 20
+      priorBssEnd = U.word32At header 24
+      priorId = U.word32At header 16
+      start = queueBankStart
+      end = start + fromIntegral (B.length bank)
+      extents = zip queueRuns runs
+      rows = [(at, atOffset parent at bytes, owned) | ((_, at, bytes, _), owned) <- extents]
+      bss = if end <= priorBss then R.Bss priorBss priorBssEnd else R.Bss end end
+      build = R.crc32 (U.putWord32 priorId <> bank <> B.concat [U.putWord32 pc <> new | (pc,_,new) <- rows])
+  H.ensure (length runs == length queueRuns && all (\((_, at, bytes, digest), owned) ->
+      B.length owned == bytes && sha (atOffset parent at bytes) == digest && owned /= atOffset parent at bytes) extents)
+    "a queue run is not the stock loader's or its linked image differs in length"
+  prior <- checked (R.makeRecord (R.BuildId priorId) (R.BodyBounds first priorEnd) (R.Bss priorBss priorBssEnd)
+    (atOffset parent first (fromIntegral (priorEnd-first))))
+  H.ensure (prior == atOffset parent Layout.imageBase (B.length prior)) "parent record differs from its CRC or bounds"
+  H.ensure (start >= priorEnd && end <= queuePage && build /= priorId && not (B.null bank)
+    && B.all (== 0) (atOffset parent priorEnd (fromIntegral (end - priorEnd)))
+    && B.all (== 0) (atOffset parent queuePage (fromIntegral queuePageBytes)))
+    "the queue bank body or its counter page is not zero-backed above the parent body"
+  record <- checked (R.makeRecord (R.BuildId build) (R.BodyBounds first end) bss
+    (atOffset parent first (fromIntegral (priorEnd-first)) <> B.replicate (fromIntegral (start - priorEnd)) 0 <> bank))
+  let recordChange = (Layout.imageBase, atOffset parent Layout.imageBase (B.length record), record)
+      pageChange = (queuePage, atOffset parent queuePage 4, U.putWord32 queuePageMagic)
+      R.Bss bssStart bssEnd = bss
+  owned <- composeChanges parent (recordChange : pageChange : rows)
+  twin <- composeChanges parent [recordChange]
+  ownedCalls <- checked (Charger.prove owned)
+  _ <- checked (Charger.prove twin)
+  let changed = [(Layout.imageBase, Layout.imageBase + Layout.headerBytes), (start, end), (queuePage, queuePage + 4)]
+        ++ [(pc, pc + fromIntegral (B.length new)) | (pc,_,new) <- rows]
+      span' (a, b) = object ["start" .= a, "end" .= b, "parent_sha256" .= sha (atOffset parent a (fromIntegral (b-a))),
+        "owned_sha256" .= sha (atOffset owned a (fromIntegral (b-a)))]
+  pure (AppendStage owned twin (object
+    [ "card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= sha parent
+    , "ffboot_sha256" .= sha owned, "stock_role_ffboot_sha256" .= sha twin, "ffsys_sha256" .= coldSysDigest
+    , "build_id" .= build, "parent_build_id" .= priorId, "charger_callers" .= ownedCalls
+    , "unit_start" .= start, "unit_end" .= end, "body_sha256" .= sha bank, "bss" .= [bssStart, bssEnd]
+    , "page" .= object ["start" .= queuePage, "bytes" .= queuePageBytes, "magic" .= queuePageMagic]
+    , "runs" .= [object ["name" .= name, "start" .= at, "end" .= (at + fromIntegral bytes), "owned_sha256" .= sha owned']
+                | ((name, at, bytes, _), owned') <- extents]
+    , "changed_spans" .= map span' changed ]))
+
+-- | Reads `PREFIX-<run>.bin` for each `queueRuns` entry of the domain prefixes and A's bank body.
+stageColdQueues :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdQueues bootPath sysPath prefixA prefixB = do
+  parent <- H.readRegular 0x2000000 bootPath
+  sys <- H.readRegular 4096 sysPath
+  runs <- mapM (\(name, _, bytes, _) -> H.readRegular bytes (runPath name)) queueRuns
+  bank <- H.readRegular (fromIntegral (queuePage - queueBankStart)) (prefixA ++ "-bank.bin")
+  H.ensure (sha parent `elem` queueParents && sha sys == coldSysDigest) "the stage requires an admitted parent FFBOOT and FFSYS"
+  AppendStage owned twin report <- composeColdQueues parent runs bank
+  work <- getEnv "XM1_RUN_WORK"
+  B.writeFile (work </> "stock-role-ffboot.bin") twin
+  writeColdStage sys owned [("cold-queues-sd.json", report)]
+  where
+    runPath name = case break (== '-') name of
+      ("a", '-' : piece) -> prefixA ++ "-" ++ piece ++ ".bin"
+      (_, '-' : piece) -> prefixB ++ "-" ++ piece ++ ".bin"
+      _ -> name
 
 writeColdStage :: B.ByteString -> B.ByteString -> [(FilePath, Value)] -> IO ()
 writeColdStage sys boot reports = do
@@ -936,6 +1041,7 @@ main = getArgs >>= \args -> case args of
     stageAppend "cold-render-sd.json" renderParents 0x40000 composeColdRender parentBoot parentSys body symbols
   ["cold-timer", parentBoot, parentSys, image4, timerA, timerB, guard, guardSymbols] ->
     stageColdTimer parentBoot parentSys image4 timerA timerB guard guardSymbols
+  ["cold-queues", parentBoot, parentSys, prefixA, prefixB] -> stageColdQueues parentBoot parentSys prefixA prefixB
   ["root-startup-resident", image5, image5Symbols, plain, plainSymbols, parentBoot, parentSys, dat, image4] -> do
     image5Artifact <- linked 388 image5 image5Symbols
     plainArtifact <- linked 244 plain plainSymbols
@@ -980,6 +1086,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-guard PARENT_FFBOOT PARENT_FFSYS GUARD_BIN GUARD_SYMBOLS"
       ,"       stage-root-telemetry cold-render PARENT_FFBOOT PARENT_FFSYS RENDER_BIN RENDER_SYMBOLS"
       ,"       stage-root-telemetry cold-timer PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 TIMER_A_BIN TIMER_B_BIN TASK_STORAGE_BIN TASK_STORAGE_SYMBOLS"
+      ,"       stage-root-telemetry cold-queues PARENT_FFBOOT PARENT_FFSYS K2_A_PREFIX K2_B_PREFIX"
       ,"       stage-root-telemetry (cold-file-service | cold-journal-read-probe | cold-journal-write-probe) PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF"
       ,"       stage-root-telemetry cold-journal-startup-probe PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
       ,"       stage-root-telemetry cold-journal-startup-workers PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"

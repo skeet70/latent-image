@@ -31,10 +31,12 @@ seedTag = "XM1JNL01BOOTJ001"
 generationTag = "XM1JNL01BOOTJ003"
 
 -- | The startup-state block (`xm1_trace_wire::journal::state`), right after Task 28's stack field, runs to the
--- CRC. The S3 layout holds 0x314 bytes of it; K1's adds the timer fields at 0x314..0x370.
-stateMinimumBytes, timerStateBytes :: Int
+-- CRC. The S3 layout holds 0x314 bytes of it; K1's adds the timer fields at 0x314..0x370, K2's the queue
+-- fields at 0x370..0x3c0.
+stateMinimumBytes, timerStateBytes, queueStateBytes :: Int
 stateMinimumBytes = 0x314
 timerStateBytes = 0x370
+queueStateBytes = 0x3c0
 
 wordAt :: B.ByteString -> Int -> Word32
 wordAt bytes at = sum [fromIntegral (B.index bytes (at + i)) * 256 ^ i | i <- [0 .. 3 :: Int]]
@@ -293,7 +295,8 @@ stateJson block = object (
       [ "last_sequence" .= at 0x300, "acknowledged_sequence" .= at 0x304, "owned_frames" .= at 0x308
       , "wait_failures" .= at 0x30c, "drain" .= at 0x310 ]
   , "progress" .= progressJson ]
-  ++ ["timer" .= timerJson | length block >= timerStateBytes `div` 4])
+  ++ ["timer" .= timerJson | length block >= timerStateBytes `div` 4]
+  ++ ["queue" .= queueJson | length block >= queueStateBytes `div` 4])
   where
     at :: Int -> Word32
     at offset = if offset `div` 4 < length block then block !! (offset `div` 4) else 0
@@ -363,6 +366,42 @@ stateJson block = object (
     timerJson = object
       [ "a" .= domainJson 0, "b" .= domainJson 1, "task_pool_cursor" .= hex cursor
       , "causes" .= (causes :: [String]) ]
+    -- `queue_progress` is present when its staged magic "QPG1" reads back.
+    queuePage = at 0x3bc == 0x31475051
+    queueWord domain index = at (0x370 + 32 * domain + 4 * index)
+    low word = word .&. 0xffff
+    high word = word `shiftR` 16
+    idName :: Word32 -> String
+    idName value = "0x" ++ showHex value ""
+    dropping domain = [b | i <- [0 .. 3], let b = (queueWord domain 2 `shiftR` (8 * i)) .&. 0xff, b /= 0]
+    -- A tally: a count in the low half, the id it last counted in the high half.
+    tally domain index name idKey = let word = queueWord domain index in
+      [fromString' name .= low word, fromString' idKey .= idName (high word)]
+    gateSample index = let word = at (0x3b0 + 4 * index) in
+      (word .&. 0xff, (word `shiftR` 8) .&. 0xff, (word `shiftR` 16) .&. 0xff, word `shiftR` 24)
+    queueCauses = concat
+      [ [ cause ++ "-" ++ label ++ ":" ++ idName (high w)
+        | (cause, index) <- [("queue-full-drop", 0), ("pool-placeholder", 3), ("pool-exhausted", 4), ("release-divergent", 5), ("create-divergent", 6)]
+        , let w = queueWord domain index, low w /= 0 ]
+      | queuePage, (domain, label) <- zip [0, 1] ["a", "b"] ]
+      ++ [ "gate-channel-full" | let (_, _, highWater, _) = gateSample 0, highWater >= 20 ]
+    queueDomainJson domain = object (
+      tally domain 0 "drops" "last_dropped_channel"
+      ++ [ "highest_water_channel" .= idName (low (queueWord domain 1)), "highest_water" .= high (queueWord domain 1)
+         , "dropping_channels" .= map idName (dropping domain) ]
+      ++ tally domain 3 "placeholder_takes" "last_placeholder_pool"
+      ++ tally domain 4 "exhaustions" "last_exhausted_pool"
+      ++ tally domain 5 "divergent_releases" "last_divergent_release_pool"
+      ++ tally domain 6 "divergent_creates" "last_divergent_create_pool"
+      ++ [ "control_count" .= queueWord domain 7 ])
+    gateJson index = let (count, write, highWater, drops) = gateSample index in
+      object ["count" .= count, "write_index" .= write, "high_water" .= highWater, "drops" .= drops]
+    queueJson = object
+      [ "page" .= queuePage
+      , "a" .= queueDomainJson 0, "b" .= queueDomainJson 1
+      , "channel_0x3b" .= gateJson 0, "channel_0x22" .= gateJson 1
+      , "dispatch_last_error" .= (fromIntegral (at 0x3b8) :: Int32)
+      , "causes" .= (queueCauses :: [String]) ]
 
 ringJson :: StartupRing -> Value
 ringJson ring = object

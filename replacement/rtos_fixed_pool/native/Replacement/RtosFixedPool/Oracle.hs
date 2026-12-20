@@ -24,6 +24,7 @@ module Replacement.RtosFixedPool.Oracle
   , Expectation (..)
   , Service (..)
   , Image (..)
+  , Staged (..)
   , Run (..)
   , extents
   , entries
@@ -38,6 +39,7 @@ import Data.Bits ((.&.), (.|.), complement, shiftL, shiftR)
 import qualified Data.ByteString as B
 import qualified Data.Map.Strict as M
 import Data.List (sort, nub)
+import Data.Maybe (isJust)
 import Data.Word (Word32, Word8, Word64)
 import Emulation.CachedNativeBatch (BatchReuse, cachedObservedBatch)
 import Emulation.Judge (StockEvidence (..), evidenceAt)
@@ -361,7 +363,16 @@ data Case = Case
   , caseResume :: Bool
   }
 
-data Image = Image {imageBase :: Word32, imageBytes :: B.ByteString, imageSymbols :: [Agg.AggregateSymbol], imagePlacements :: [Agg.SectionPlacement], imageCarriers :: [(Word32, Word32)], imageFill :: Word32, imageBank :: Maybe Agg.BankImage}
+data Image = Image {imageBase :: Word32, imageBytes :: B.ByteString, imageSymbols :: [Agg.AggregateSymbol], imagePlacements :: [Agg.SectionPlacement], imageCarriers :: [(Word32, Word32)], imageFill :: Word32, imageBank :: Maybe Agg.BankImage, imageStaged :: Maybe Staged}
+
+-- | K2: a whole staged loader over the stock scheduler and helpers, its K2 code spans and the stock runs they
+-- replace. B keeps its stock delete.
+data Staged = Staged {stagedSpans :: [(Word32, Word32)], stagedRuns :: [(Word32, Word32)]}
+
+-- | `xm1_trace_wire::queue_progress`, through the uncached alias the K2 bodies write it by.
+queueProgressBase, queueProgressBytes :: Word32
+queueProgressBase = 0x40b14000
+queueProgressBytes = 0x810
 
 data Run = Run
   { runDomain :: Domain
@@ -1160,6 +1171,8 @@ pages facts one =
        , Page (RegionId "driver-stack") (GuestAddress (driverStack - 0x100)) 0x100 ReadWrite (B.replicate 0x100 0)
        , Page (RegionId "bank-a") (bank DomainA) 4 Device (B.replicate 4 0)
        , Page (RegionId "bank-b") (bank DomainB) 4 Device (B.replicate 4 0)
+       , Page (RegionId "queue-progress") (GuestAddress queueProgressBase) (fromIntegral queueProgressBytes) ReadWrite
+           (B.replicate (fromIntegral queueProgressBytes) 0)
        ]
 
 contains :: GuestAddress -> Int -> Page -> Bool
@@ -1191,6 +1204,7 @@ symbolSpans image = [(Agg.symbolAddress symbol, Agg.symbolSize symbol) | symbol 
 ownedSpans :: Domain -> Role -> Image -> [(Word32, Word32)]
 ownedSpans domain role owned
   | role == OwnedRole, aggregate owned = symbolSpans owned
+  | role == OwnedRole, Just _ <- imageStaged owned = [storageSpan owned]
   | role == StockRole = extents domain
   | otherwise = extents domain ++ [(bodyRegion, bodyLength)]
 
@@ -1200,7 +1214,7 @@ storageSpan image = (imageBase image, fromIntegral (B.length (imageBytes image))
 codeBounds :: Domain -> Role -> Image -> (Word32, Word32)
 codeBounds domain role owned =
   let spans = extents domain ++ retained domain ++ [(lowestBitAddress domain, 16)]
-        ++ if role == StockRole then [] else if aggregate owned then [storageSpan owned] else [(bodyRegion, bodyLength)]
+        ++ if role == StockRole then [] else if aggregate owned || isJust (imageStaged owned) then [storageSpan owned] else [(bodyRegion, bodyLength)]
    in (minimum (map fst spans), maximum [address + size | (address, size) <- spans])
 
 codeBytes :: Domain -> Role -> Image -> Image -> B.ByteString
@@ -1275,7 +1289,22 @@ caseSpec facts executing role loader owned one
     functionSpans
       | role == OwnedRole && aggregate owned = preserved ++ concatMap splitFunctions placementFunctions
           ++ [extent | extent <- symbolSpans owned, not (any (overlaps extent) allocatedSections)]
+      | role == OwnedRole, Just staged <- imageStaged owned = disjoint (stagedSpans staged
+          ++ [extent | extent <- retained executing, not (any (overlaps extent) (stagedRuns staged))]
+          ++ [(entries executing Delete, 0x88) | executing == DomainB]
+          ++ [if executing == DomainA then (0x44a50, 0x4dc) else (0xd4a10, 0x4dc)])
       | otherwise = ownedSpans executing role owned ++ preserved
+    -- The union of the spans, cut at every span start.
+    disjoint spans =
+      let merged = foldr absorb [] (sort spans)
+          absorb (address, size) ((next, width) : rest)
+            | address + size >= next = (address, max (address + size) (next + width) - address) : rest
+          absorb piece rest = piece : rest
+          starts = nub (map fst spans)
+       in [ (lo, hi - lo)
+          | (address, size) <- merged
+          , let bounds = sort (nub (address : address + size : [start | start <- starts, start > address, start < address + size]))
+          , (lo, hi) <- zip bounds (drop 1 bounds) ]
     splitFunctions (address, size) =
       let starts = sort (nub (address : address + size :
             [at | (at, _) <- symbolSpans owned, at > address, at < address + size]))

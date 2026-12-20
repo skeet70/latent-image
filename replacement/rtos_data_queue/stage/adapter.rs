@@ -4,11 +4,17 @@
 #[path = "../src/lib.rs"]
 mod data_queue;
 
+#[cfg(feature = "k2")]
+#[path = "queue_progress.rs"]
+mod queue_progress;
+
 use core::arch::{asm, global_asm};
 use core::ptr::{read_volatile, write_volatile};
 use data_queue::*;
 use data_queue::admission::{admit_precheck, Entry, Facts, Params, Records, Service};
-use data_queue::create::{create_data_queue, delete_data_queue, DataQueueCreate, QueueAttributes};
+use data_queue::create::{create_data_queue, DataQueueCreate, QueueAttributes};
+#[cfg(not(feature = "no-delete"))]
+use data_queue::create::delete_data_queue;
 use data_queue::env::{
     retry_masked, Attempt, Deadline, DispatchTarget, Env, QueueOrder, SavedInterrupts, SavedMask,
     Selection, Tick, TimeoutCallback, TimerEntryAddress,
@@ -154,6 +160,7 @@ impl Env for Cpu {
         unsafe { asm!("msr cpsr_fc, {saved}", saved = in(reg) saved.0, options(nostack)) };
     }
 
+    #[inline(always)]
     fn with_object_lock_after<R>(
         &self,
         lock: LockRecord,
@@ -169,10 +176,12 @@ impl Env for Cpu {
         result
     }
 
+    #[inline(always)]
     fn with_object_lock<R>(&self, lock: LockRecord, body: impl FnOnce() -> R) -> R {
         self.with_object_lock_after(lock, body, |_| {})
     }
 
+    #[inline(always)]
     fn with_scheduler_lock<R>(&self, owner: Domain, body: impl FnOnce() -> R) -> R {
         let saved = self.mask_i();
         let lock = ENTRY.words().context(owner).scheduler_lock();
@@ -259,7 +268,10 @@ impl Env for Cpu {
         match DomainId::from_word(load(task.domain())) {
             Some(DomainId::A) => Domain::A,
             Some(DomainId::B) => Domain::B,
+            #[cfg(not(feature = "k2"))]
             _ => panic!("waiting task has no domain tag"),
+            #[cfg(feature = "k2")]
+            _ => loop {},
         }
     }
 
@@ -281,7 +293,41 @@ impl Env for Cpu {
     fn request_delayed_dispatch(&self) {
         store(ENTRY.words().reschedule, 1);
     }
+
+    #[cfg(feature = "k2")]
+    fn note_depth(&self, id: DataQueueId, count: u32) {
+        queue_progress::raise(block(id), id.slot.get(), count);
+    }
+
+    #[cfg(feature = "k2")]
+    fn note_full(&self, id: DataQueueId) {
+        use xm1_trace_wire::queue_progress as page;
+        let slot = id.slot.get();
+        if queue_progress::count(block(id), page::CHANNELS + 4 * (slot - 1), page::DROP_SHIFT, 0xffff, page::DROPS, slot) {
+            queue_progress::first_drop(block(id), slot);
+        }
+    }
+
+    #[cfg(feature = "queue-full-control")]
+    fn control_full(&self, id: DataQueueId) -> bool {
+        id.domain == Domain::A
+            && id.slot.get() == CONTROL_CHANNEL
+            && queue_progress::control(block(id)) >= CONTROL_ACCEPTED
+    }
 }
+
+#[cfg(feature = "k2")]
+#[inline(always)]
+fn block(id: DataQueueId) -> queue_progress::Block {
+    queue_progress::Block(id.domain.id().word() - 1)
+}
+
+/// The queue-full control's channel: Task 59's, domain A.
+#[cfg(feature = "queue-full-control")]
+const CONTROL_CHANNEL: u32 = 0x3b;
+/// Poll sends to `CONTROL_CHANNEL` accepted before every later one is refused as full.
+#[cfg(feature = "queue-full-control")]
+const CONTROL_ACCEPTED: u32 = 4;
 
 #[inline(always)]
 fn entry() -> Entry {
@@ -475,6 +521,7 @@ pub extern "C" fn xm1_rtos_data_queue_create_body(id: i32, packet: u32) -> i32 {
     }
 }
 
+#[cfg(not(feature = "no-delete"))]
 #[no_mangle]
 #[inline(never)]
 #[link_section = ".text.dq_body_delete"]
@@ -511,16 +558,82 @@ macro_rules! entry {
 }
 
 entry!("dq_create", "create", "create");
+#[cfg(not(feature = "no-delete"))]
 entry!("dq_delete", "delete", "delete");
+#[cfg(not(feature = "k2"))]
 entry!("dq_send", "send", "send");
+#[cfg(not(feature = "k2"))]
 entry!("dq_send_poll", "send_poll", "send_poll");
+#[cfg(not(feature = "k2"))]
 entry!("dq_send_poll_handler", "send_poll_handler", "send_poll_handler");
+#[cfg(not(feature = "k2"))]
 entry!("dq_send_timeout", "send_timeout", "send_timeout");
+#[cfg(not(feature = "k2"))]
 entry!("dq_force_send", "force_send", "force_send");
+#[cfg(not(feature = "k2"))]
 entry!("dq_force_send_handler", "force_send_handler", "force_send_handler");
+#[cfg(not(feature = "k2"))]
 entry!("dq_receive", "receive", "receive");
+#[cfg(not(feature = "k2"))]
 entry!("dq_receive_poll", "receive_poll", "receive_poll");
+#[cfg(not(feature = "k2"))]
 entry!("dq_receive_timeout", "receive_timeout", "receive_timeout");
+
+/// K2: each service entry passes its `Service` discriminant in r3 and branches to one body, leaving the
+/// caller's id, operand and timeout in r0..r2.
+#[cfg(feature = "k2")]
+macro_rules! service_entry {
+    ($section:literal, $name:literal, $code:literal) => {
+        global_asm!(concat!(
+            ".pushsection .text.", $section, ", \"ax\", %progbits\n",
+            ".arm\n",
+            ".global xm1_rtos_data_queue_", $name, "\n",
+            ".type xm1_rtos_data_queue_", $name, ", %function\n",
+            "xm1_rtos_data_queue_", $name, ":\n",
+            "mov r3, #", $code, "\n",
+            "b xm1_rtos_data_queue_service\n",
+            ".size xm1_rtos_data_queue_", $name, ", . - xm1_rtos_data_queue_", $name, "\n",
+            ".popsection\n",
+        ));
+    };
+}
+
+#[cfg(feature = "k2")]
+service_entry!("dq_send", "send", "0");
+#[cfg(feature = "k2")]
+service_entry!("dq_send_poll", "send_poll", "1");
+#[cfg(feature = "k2")]
+service_entry!("dq_send_poll_handler", "send_poll_handler", "2");
+#[cfg(feature = "k2")]
+service_entry!("dq_send_timeout", "send_timeout", "3");
+#[cfg(feature = "k2")]
+service_entry!("dq_force_send", "force_send", "4");
+#[cfg(feature = "k2")]
+service_entry!("dq_force_send_handler", "force_send_handler", "5");
+#[cfg(feature = "k2")]
+service_entry!("dq_receive", "receive", "6");
+#[cfg(feature = "k2")]
+service_entry!("dq_receive_poll", "receive_poll", "7");
+#[cfg(feature = "k2")]
+service_entry!("dq_receive_timeout", "receive_timeout", "8");
+
+#[cfg(feature = "k2")]
+#[no_mangle]
+#[inline(never)]
+pub extern "C" fn xm1_rtos_data_queue_service(id: i32, operand: u32, timeout: i32, code: u32) -> i32 {
+    let selected = match code {
+        0 => Service::Send,
+        1 => Service::SendPoll,
+        2 => Service::SendPollHandler,
+        3 => Service::SendTimeout,
+        4 => Service::ForceSend,
+        5 => Service::ForceSendHandler,
+        6 => Service::Receive,
+        7 => Service::ReceivePoll,
+        _ => Service::ReceiveTimeout,
+    };
+    service(selected, EncodedId(id), TimeoutWord(timeout), ServiceOperand(operand))
+}
 
 #[no_mangle]
 #[inline(never)]

@@ -206,12 +206,18 @@ pub fn send_poll<M: Env>(
     let result = m.with_object_lock_after(
         lock,
         || {
+            if m.control_full(id) {
+                m.note_full(id);
+                return Ok((WaitOutcome::TimedOut, false));
+            }
             if let Some(local) = handoff_receiver(m, control, payload) {
                 return Ok((WaitOutcome::Satisfied(()), local));
             }
             if ring.append(m, payload) {
+                m.note_depth(id, ring.count(m).0);
                 Ok((WaitOutcome::Satisfied(()), false))
             } else {
+                m.note_full(id);
                 Ok((WaitOutcome::TimedOut, false))
             }
         },
@@ -266,6 +272,7 @@ fn send_blocking<M: Env>(
                 return Ok((SendBlocking::Ready(WaitOutcome::Satisfied(())), local, false));
             }
             if ring.append(m, payload) {
+                m.note_depth(id, ring.count(m).0);
                 return Ok((SendBlocking::Ready(WaitOutcome::Satisfied(())), false, false));
             }
             if timeout == Timeout::Poll {
@@ -326,6 +333,7 @@ pub fn force_send<M: Env>(
                 return local;
             }
             ring.force_append(m, payload);
+            m.note_depth(id, ring.count(m).0);
             false
         },
         |dispatch| {
