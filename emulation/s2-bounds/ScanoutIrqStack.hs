@@ -2,6 +2,8 @@
 -- | IRQ-stack depths of the stock and owned scanout handlers on the S2 images: the stock walker over
 -- the stock-role FFBOOT with the drained and dispatched callback sets declared, and the owned closure of
 -- the S2 display ELF with those callbacks and every retained callee bounded by the stock walk.
+-- An optional seventh argument names a JSON array of words the composed walk reads from the stock-role
+-- FFBOOT instead of the owned one (S2b's guard carrier 0x64c5e0, walked at its stock depth).
 module Main (main) where
 
 import Control.Monad (forM, unless)
@@ -61,10 +63,15 @@ vectorServices = [0x42828, 0x427b8, 0x427d4, 0x40d50, 0x40d60, 0x427fc, 0x40b00,
 
 main :: IO ()
 main = do
-  [image4Path, stockPath, ownedPath, carriersPath, elfPath, manifestPath] <- getArgs
+  arguments <- getArgs
+  (image4Path, stockPath, ownedPath, carriersPath, elfPath, manifestPath, stockSitesPath) <- case arguments of
+    [a, b, c, d, e, f] -> pure (a, b, c, d, e, f, Nothing)
+    [a, b, c, d, e, f, g] -> pure (a, b, c, d, e, f, Just g)
+    _ -> fail "usage: IMAGE4 STOCK OWNED CARRIERS ELF MANIFEST [STOCK_DEPTH_SITES]"
   image4 <- B.readFile image4Path
   stock <- B.readFile stockPath
   owned <- B.readFile ownedPath
+  stockSites <- maybe (pure []) (\path -> J.eitherDecodeFileStrict' path >>= either fail pure) stockSitesPath :: IO [Word32]
   carriers <- loadCarriers carriersPath
   elf <- B.readFile elfPath >>= either fail pure . ELF.parseElf
   manifest <- J.eitherDecodeFileStrict' manifestPath >>= either fail pure
@@ -158,7 +165,9 @@ main = do
       published = M.fromList [(entry, SS.StackDepth bytes) | (name, entry) <- stockEntries, Just bytes <- [M.lookup ("xm1_scanout_" ++ name) firstPass]]
       -- The bank [0xaca400, 0xbf1a00) is walked as composed bytes: owned units a retained path reaches there (K2's queue
       -- bodies behind the loader-A stubs) count at their own depth.
-      ownedSegments = [Segment (fromIntegral base) (extent base bytes owned) | (base, bytes) <- [(0x40000, 0x20000), (0xd0000, 0x20000), (0x61c000, 0x400), (0x61c400, 0x282800), (0xaca400, 0x127600), (0xbf1a00, 0x4f1e60), (0x1100000, 0x360000)]]
+      stockWord file site = let at = fromIntegral site in B.take at file <> B.take 4 (B.drop at stock) <> B.drop (at + 4) file
+      composed = foldl stockWord owned stockSites
+      ownedSegments = [Segment (fromIntegral base) (extent base bytes composed) | (base, bytes) <- [(0x40000, 0x20000), (0xd0000, 0x20000), (0x61c000, 0x400), (0x61c400, 0x282800), (0xaca400, 0x127600), (0xbf1a00, 0x4f1e60), (0x1100000, 0x360000)]]
       ownedCode = stockCodeOf ownedSegments (carriers ++ displayCarriers)
       composedWalk entry = SS.stockDepth ownedCode (SS.Supplied (M.union published (let SS.Supplied m = supplied in m))) returning switchModel entry
       composedBounds = [(address, bytes) | address <- retained, Right report <- [composedWalk address], let SS.StackDepth bytes = SS.reportDepth report]
