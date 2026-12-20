@@ -91,7 +91,7 @@ pub mod journal {
     pub const WRAP_OFFSET: u32 = RECORDS_OFFSET + RECORDS_BYTES;
     /// The latest records, overwritten oldest first; `written` counts every record past `CAPACITY`.
     /// The card holds sequences `first..written` in order from the first record, not ring positions.
-    pub const WRAP_CAPACITY: u32 = 41;
+    pub const WRAP_CAPACITY: u32 = 30;
     pub const WRAP_BYTES: u32 = WRAP_CAPACITY * super::RECORD_BYTES;
     /// Summary: used request rows, used retained rows, then the rows.
     pub const SUMMARY_OFFSET: u32 = WRAP_OFFSET + WRAP_HEADER_BYTES + WRAP_BYTES;
@@ -199,11 +199,33 @@ pub mod journal {
         pub const LAST_ERROR_ADDRESS: u32 = 0x40a0_f82c;
         /// `queue_progress::MAGIC_WORD` as read.
         pub const QUEUE_MAGIC: u32 = 0x3bc;
-        pub const BYTES: u32 = 0x3c0;
+        /// Per object domain, A then B, a copy of its `semaphore_progress::SUMMARY` (0 when the page magic is absent).
+        pub const SEMAPHORE: u32 = 0x3c0;
+        pub const SEMAPHORE_WORDS: u32 = super::super::semaphore_progress::SUMMARY_WORDS;
+        /// One row per `NAMED_SEMAPHORES` entry, domain A: count, maximum, the first waiting task (0 when the queue
+        /// is empty), and its `semaphore_progress` row word (0 when the page magic is absent).
+        pub const SEMAPHORE_NAMED: u32 = 0x400;
+        /// Semaphore 53 is the VGLIB lock (Task 73); 22 is Task 34's SPI-bus lock, the semaphore Task 34 last
+        /// waited on in K3's first PLAY journal.
+        pub const NAMED_SEMAPHORES: [u32; 2] = [53, 22];
+        pub const SEMAPHORE_CONFIGS_A: u32 = 0x4005_dfd8;
+        pub const SEMAPHORE_CONTROLS_A: u32 = 0x4005_af0c;
+        /// One row per `GATE_TASK_IDS` entry, found as `TASKS` finds its id: T+0x0c with bits 24..32 replaced by the
+        /// task's `semaphore_progress::LAST_WAITED` byte (0 when the page magic is absent), T+0x14 (the wait record),
+        /// and that record's words +0x04 (the object queue it waits on) and +0x00 (armed timer entry or result).
+        /// A row is 0 when no slot holds the id, and record words are 0 when T+0x14 leaves DRAM.
+        pub const GATE_TASK_WAITS: u32 = 0x420;
+        pub const GATE_TASK_IDS: [u32; 5] = [1, 28, 34, 59, 73];
+        /// `semaphore_progress::MAGIC_WORD` as read.
+        pub const SEMAPHORE_MAGIC: u32 = 0x470;
+        pub const BYTES: u32 = 0x474;
         const _: () = assert!(TIMER_PROGRESS + 2 * super::super::display_progress::TIMER_ROW_BYTES == TIMER_KERNEL);
         const _: () = assert!(TIMER_KERNEL + 2 * 4 * TIMER_KERNEL_WORDS == TASK_POOL_CURSOR);
         const _: () = assert!(QUEUE + 2 * 4 * QUEUE_WORDS == GATE_CHANNEL_SAMPLES);
         const _: () = assert!(GATE_CHANNEL_SAMPLES + 4 * GATE_CHANNELS.len() as u32 == LAST_ERROR);
+        const _: () = assert!(SEMAPHORE + 2 * 4 * SEMAPHORE_WORDS == SEMAPHORE_NAMED);
+        const _: () = assert!(SEMAPHORE_NAMED + 16 * NAMED_SEMAPHORES.len() as u32 == GATE_TASK_WAITS);
+        const _: () = assert!(GATE_TASK_WAITS + 16 * GATE_TASK_IDS.len() as u32 == SEMAPHORE_MAGIC);
     }
     /// The BOOTJ003 file service's `XM1_JOURNAL_STARTUP_RECEIPT` (0xaee020) phase word, inside
     /// `STARTUP_WRITTEN_PHASES` once generation 2 was written.
@@ -369,4 +391,47 @@ pub mod queue_progress {
     pub const CONTROL: u32 = SUMMARY + 0x1c;
     pub const BYTES: u32 = DOMAIN + 2 * DOMAIN_BYTES;
     const _: () = assert!(SUMMARY + 4 * SUMMARY_WORDS <= DOMAIN_BYTES && CONTROL == SUMMARY + 4 * (SUMMARY_WORDS - 1));
+}
+
+/// Owned semaphore counters (K3) in the fixed bank, one block per object domain written under that domain's
+/// object lock, and the entry domain A's last-waited table, written through the uncached alias.
+pub mod semaphore_progress {
+    pub const BASE: u32 = 0xb1_a000;
+    pub const ALIAS: u32 = 0x4000_0000;
+    /// Staged with the owned semaphores; an image without them reads 0 here.
+    pub const MAGIC: u32 = u32::from_le_bytes(*b"SPG1");
+    pub const MAGIC_WORD: u32 = BASE;
+    /// One byte per entry-domain task slot 1..=`TASK_SLOTS`: the semaphore its last wait, timed wait or poll named.
+    pub const LAST_WAITED: u32 = 0x10;
+    pub const TASK_SLOTS: u32 = 120;
+    pub const DOMAIN: u32 = 0x100;
+    pub const DOMAIN_BYTES: u32 = 0x410;
+    /// One word per semaphore 1..=`SEMAPHORE_COUNT`: waits that blocked in bits 0..16, timed waits that ended
+    /// with -50 in bits 16..24, signals refused at the maximum in bits 24..32 (each saturating).
+    pub const ROWS: u32 = 0;
+    pub const SEMAPHORE_COUNT: u32 = 250;
+    pub const BLOCKED_MASK: u32 = 0xffff;
+    pub const TIMEOUT_SHIFT: u32 = 16;
+    pub const OVERFLOW_SHIFT: u32 = 24;
+    /// The domain summary the journal copies. A tally word is a saturating count in its low half and the
+    /// semaphore it last counted in its high half.
+    pub const SUMMARY: u32 = ROWS + 4 * SEMAPHORE_COUNT;
+    pub const SUMMARY_WORDS: u32 = 8;
+    pub const BLOCKED: u32 = SUMMARY;
+    pub const TIMEOUTS: u32 = SUMMARY + 0x04;
+    /// Task-form signals that readied a waiter in the low half, handler signals admitted in the high half.
+    pub const WAKES: u32 = SUMMARY + 0x08;
+    /// Tally of deletes that found waiters, which stay linked as stock leaves them.
+    pub const DELETES_WITH_WAITERS: u32 = SUMMARY + 0x0c;
+    /// The longest waiter queue a blocking wait left | its semaphore << 16.
+    pub const DEEPEST: u32 = SUMMARY + 0x10;
+    /// The entry-domain task slot of the last timed wait that ended with -50 | its semaphore << 16.
+    pub const LAST_TIMEOUT: u32 = SUMMARY + 0x14;
+    pub const OVERFLOWS: u32 = SUMMARY + 0x18;
+    /// The control variants' count of altered operations.
+    pub const CONTROL: u32 = SUMMARY + 0x1c;
+    pub const BYTES: u32 = DOMAIN + 2 * DOMAIN_BYTES;
+    const _: () = assert!(LAST_WAITED + TASK_SLOTS <= DOMAIN && SUMMARY + 4 * SUMMARY_WORDS <= DOMAIN_BYTES);
+    const _: () = assert!(CONTROL == SUMMARY + 4 * (SUMMARY_WORDS - 1));
+    const _: () = assert!(BASE >= super::queue_progress::BASE + super::queue_progress::BYTES);
 }

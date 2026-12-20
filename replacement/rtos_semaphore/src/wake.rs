@@ -1,4 +1,5 @@
 use crate::create::Machine;
+use crate::id::SemaphoreId;
 use crate::layout::{
     Domain, GuestAddress, KernelContext, Task, TaskFlags, TaskState,
 };
@@ -120,6 +121,21 @@ pub trait Wake: Release + Locks {
         } else {
             self.dispatch(code);
         }
+    }
+
+    /// A signal of `id` was admitted; `woke` when it readied a waiter. Called under its object lock.
+    #[inline(always)]
+    fn note_signal(&self, _id: SemaphoreId, _mode: WakeMode, _woke: bool) {}
+    /// `id` refused a signal at its maximum; called under its object lock.
+    #[inline(always)]
+    fn note_overflow(&self, _id: SemaphoreId) {}
+    /// A delete of `id` found waiters; called under its object lock.
+    #[inline(always)]
+    fn note_delete_waiters(&self, _id: SemaphoreId) {}
+    /// The signal-loss control drops this signal of `id`; called under its object lock.
+    #[inline(always)]
+    fn control_lose(&self, _id: SemaphoreId) -> bool {
+        false
     }
 }
 

@@ -18,7 +18,7 @@ use xm1_trace_wire::journal::{
     SUMMARY_OFFSET, TRACE_BYTES, TRACE_OFFSET, WRAP_CAPACITY, WRAP_OFFSET,
 };
 #[cfg(file_service_journal_startup_probe)]
-use xm1_trace_wire::{display_progress, journal::state, queue_progress};
+use xm1_trace_wire::{display_progress, journal::state, queue_progress, semaphore_progress};
 #[cfg(file_service_journal_startup_probe)]
 use xm1_trace_wire::{Kind, Record, RECORD_BYTES};
 
@@ -1106,6 +1106,59 @@ fn encode_state(bytes: &mut [u8]) {
         }
     }
     put(state::LAST_ERROR, read_word(state::LAST_ERROR_ADDRESS));
+    encode_semaphores(&mut bytes[state::SEMAPHORE as usize..state::BYTES as usize]);
+}
+
+/// `state::SEMAPHORE` through `state::SEMAPHORE_MAGIC`, into `bytes` from `state::SEMAPHORE`.
+#[cfg(file_service_journal_startup_probe)]
+#[inline(never)]
+fn encode_semaphores(bytes: &mut [u8]) {
+    let magic = read_word(semaphore_progress::ALIAS | semaphore_progress::MAGIC_WORD);
+    let paged = magic == semaphore_progress::MAGIC;
+    let page = |offset: u32| if paged { read_word(semaphore_progress::ALIAS | (semaphore_progress::BASE + offset)) } else { 0 };
+    let block = |domain: u32, offset: u32| page(semaphore_progress::DOMAIN + domain * semaphore_progress::DOMAIN_BYTES + offset);
+    let mut out = bytes.chunks_exact_mut(4);
+    let mut put = |word: u32| {
+        if let Some(chunk) = out.next() {
+            chunk.copy_from_slice(&word.to_le_bytes());
+        }
+    };
+    for domain in 0..2 {
+        for index in 0..state::SEMAPHORE_WORDS {
+            put(block(domain, semaphore_progress::SUMMARY + 4 * index));
+        }
+    }
+    for slot in state::NAMED_SEMAPHORES {
+        let control = state::SEMAPHORE_CONTROLS_A + 16 * (slot - 1);
+        let head = read_word(control);
+        put(read_word(control + 0x0c));
+        put(read_word(state::SEMAPHORE_CONFIGS_A + 16 * (slot - 1) + 8));
+        put(if head == control { 0 } else { head });
+        put(block(0, semaphore_progress::ROWS + 4 * (slot - 1)));
+    }
+    for id in state::GATE_TASK_IDS {
+        let (state, record, waited) = match task_slot(id) {
+            Some((domain, task, slot)) => (read_word(task + 0x0c) & 0x00ff_ffff, read_word(task + 0x14),
+                if domain == 0 { page(semaphore_progress::LAST_WAITED + (slot - 1) / 4 * 4) >> (8 * ((slot - 1) % 4)) & 0xff } else { 0 }),
+            None => (0, 0, 0),
+        };
+        put(state | waited << 24);
+        put(record);
+        put(if record == 0 { 0 } else { dram_word(record + 4) });
+        put(if record == 0 { 0 } else { dram_word(record) });
+    }
+    put(magic);
+}
+
+/// The domain index, task record and slot of task `id`.
+#[cfg(file_service_journal_startup_probe)]
+fn task_slot(id: u32) -> Option<(usize, u32, u32)> {
+    for (domain, (tasks, _, ids)) in DOMAINS.into_iter().enumerate() {
+        for slot in 1..=TASK_SLOTS {
+            if read_word(ids + 4 * (slot - 1)) == id { return Some((domain, tasks + 0x38 * (slot - 1), slot)); }
+        }
+    }
+    None
 }
 
 /// The word at `at`, or 0 when `at` leaves DRAM.

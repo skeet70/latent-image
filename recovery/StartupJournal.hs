@@ -32,11 +32,12 @@ generationTag = "XM1JNL01BOOTJ003"
 
 -- | The startup-state block (`xm1_trace_wire::journal::state`), right after Task 28's stack field, runs to the
 -- CRC. The S3 layout holds 0x314 bytes of it; K1's adds the timer fields at 0x314..0x370, K2's the queue
--- fields at 0x370..0x3c0.
-stateMinimumBytes, timerStateBytes, queueStateBytes :: Int
+-- fields at 0x370..0x3c0, K3's the semaphore fields at 0x3c0..0x474.
+stateMinimumBytes, timerStateBytes, queueStateBytes, semaphoreStateBytes :: Int
 stateMinimumBytes = 0x314
 timerStateBytes = 0x370
 queueStateBytes = 0x3c0
+semaphoreStateBytes = 0x474
 
 wordAt :: B.ByteString -> Int -> Word32
 wordAt bytes at = sum [fromIntegral (B.index bytes (at + i)) * 256 ^ i | i <- [0 .. 3 :: Int]]
@@ -294,7 +295,8 @@ stateJson block = object (
       , "wait_failures" .= at 0x30c, "drain" .= at 0x310 ]
   , "progress" .= progressJson ]
   ++ ["timer" .= timerJson | length block >= timerStateBytes `div` 4]
-  ++ ["queue" .= queueJson | length block >= queueStateBytes `div` 4])
+  ++ ["queue" .= queueJson | length block >= queueStateBytes `div` 4]
+  ++ ["semaphore" .= semaphoreJson | length block >= semaphoreStateBytes `div` 4])
   where
     at :: Int -> Word32
     at offset = if offset `div` 4 < length block then block !! (offset `div` 4) else 0
@@ -404,6 +406,48 @@ stateJson block = object (
       , "channel_0x3b" .= gateJson 0, "channel_0x22" .= gateJson 1
       , "dispatch_last_error" .= (fromIntegral (at 0x3b8) :: Int32)
       , "causes" .= (queueCauses :: [String]) ]
+    -- `semaphore_progress` is present when its staged magic "SPG1" reads back.
+    semaphorePage = at 0x470 == 0x31475053
+    semaphoreWord domain index = at (0x3c0 + 32 * domain + 4 * index)
+    namedIds = [53, 22] :: [Word32]
+    named index = let word i = at (0x400 + 16 * index + 4 * i) in (word 0, word 1, word 2, word 3)
+    gateIds = [1, 28, 34, 59, 73] :: [Word32]
+    gateTask index = let word i = at (0x420 + 16 * index + 4 * i) in (word 0, word 1, word 2, word 3)
+    -- Domain A's semaphore number for a waited queue address inside its control table (A 0x4005af0c, 16 B each).
+    semaphoreOf queue
+      | queue >= 0x4005af0c && queue < 0x4005af0c + 16 * 250 && (queue - 0x4005af0c) `mod` 16 == 0 =
+          Just ((queue - 0x4005af0c) `div` 16 + 1)
+      | otherwise = Nothing
+    gateWaiting index = let (state, _, queue, _) = gateTask index
+      in if state .&. 0x02 /= 0 then semaphoreOf queue else Nothing
+    semaphoreCauses = concat
+      [ [ cause ++ "-" ++ label ++ ":" ++ show (high w)
+        | (cause, index) <- [("semaphore-timeout", 1), ("semaphore-delete-with-waiters", 3)]
+        , let w = semaphoreWord domain index, low w /= 0 ]
+      | semaphorePage, (domain, label) <- zip [0, 1] ["a", "b"] ]
+      ++ [ "semaphore-blocked-a:" ++ show n | index <- [0 .. length gateIds - 1], Just n <- [gateWaiting index] ]
+    semaphoreDomainJson domain = object (
+      [ "blocked" .= low (semaphoreWord domain 0), "last_blocked" .= high (semaphoreWord domain 0)
+      , "timeouts" .= low (semaphoreWord domain 1), "last_timeout" .= high (semaphoreWord domain 1)
+      , "task_wakes" .= low (semaphoreWord domain 2), "handler_signals" .= high (semaphoreWord domain 2)
+      , "deletes_with_waiters" .= low (semaphoreWord domain 3), "last_delete_with_waiters" .= high (semaphoreWord domain 3)
+      , "deepest_queue" .= low (semaphoreWord domain 4), "deepest_semaphore" .= high (semaphoreWord domain 4)
+      , "last_timeout_task_slot" .= low (semaphoreWord domain 5)
+      , "overflows" .= low (semaphoreWord domain 6), "last_overflow" .= high (semaphoreWord domain 6)
+      , "control_count" .= semaphoreWord domain 7 ])
+    namedJson index = let (count, maximum', head', row) = named index in object
+      [ "semaphore" .= (namedIds !! index), "count" .= count, "maximum" .= maximum', "first_waiter" .= hex head'
+      , "blocked" .= (row .&. 0xffff), "timeouts" .= ((row `shiftR` 16) .&. 0xff), "overflows" .= (row `shiftR` 24) ]
+    gateTaskJson index = let (state, record, queue, first) = gateTask index in object
+      [ "id" .= (gateIds !! index), "state" .= (state .&. 0xff), "priority" .= ((state `shiftR` 8) .&. 0xff)
+      , "last_waited_semaphore" .= (state `shiftR` 24), "wait_record" .= hex record, "waited_queue" .= hex queue
+      , "waited_semaphore" .= semaphoreOf queue, "wait_word0" .= hex first ]
+    semaphoreJson = object
+      [ "page" .= semaphorePage
+      , "a" .= semaphoreDomainJson 0, "b" .= semaphoreDomainJson 1
+      , "named" .= [namedJson index | index <- [0 .. length namedIds - 1]]
+      , "gate_tasks" .= [gateTaskJson index | index <- [0 .. length gateIds - 1]]
+      , "causes" .= (semaphoreCauses :: [String]) ]
 
 ringJson :: StartupRing -> Value
 ringJson ring = object

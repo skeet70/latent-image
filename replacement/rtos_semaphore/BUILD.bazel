@@ -56,6 +56,78 @@ xm1_rust_staticlib(
     for domain in ["a", "b"]
 ]
 
+# K3: loader A's semaphore entries as veneers over the retired stock runs, the bodies in the bank above K2's
+# queue page, over the stock scheduler, helpers and K1's timer. Loader B stays stock. The C1 delete control
+# builds without `stock-parity`.
+_K3_BUILDS = [
+    ("", ["stock-parity"]),
+    ("-signal-loss-control", ["stock-parity", "signal-loss-control"]),
+    ("-bus-lock-timeout-control", ["stock-parity", "bus-lock-timeout-control"]),
+    ("-handler-signal-control", ["stock-parity", "handler-signal-control"]),
+    ("-c1-delete-control", []),
+]
+
+# The stock runs a K3 link replaces, as the output section that tiles each.
+_K3_RUNS = {
+    "service": ".sem_service",
+    "config": ".sem_config",
+    "bank": ".bank",
+}
+
+[
+    xm1_rust_staticlib(
+        name = "k3%s-a-rust" % variant,
+        src = "stage/adapter.rs",
+        crate_name = "xm1_rtos_k3_semaphore",
+        data = _MODULES + [
+            "src/lib.rs",
+            "stage/k3.rs",
+            "stage/semaphore_progress.rs",
+            "//replacement/rtos_layout:src/lib.rs",
+            "//replacement/rtos_reservation:src/lib.rs",
+        ],
+        rlib_deps = {"xm1_trace_wire": "//replacement/trace/wire:arm"},
+        # The stock stack walker refuses `ldr pc` jump tables; each entry body inlines its whole operation.
+        rustc_flags = [
+            flag
+            for feature in ["domain-a", "stage", "k3"] + features
+            for flag in ["--cfg", "'feature=\"%s\"'" % feature]
+        ] + ["-C", "lto=fat", "-C", "llvm-args=-min-jump-table-entries=1000", "-C", "llvm-args=-inline-threshold=4000"],
+    )
+    for variant, features in _K3_BUILDS
+]
+
+[
+    xm1_rust_elf(
+        name = "k3%s-a" % variant,
+        rust_staticlib = ":k3%s-a-rust" % variant,
+        link_script = "k3-a.ld",
+        link_includes = ["k3-a-seams.ld"],
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
+        entry = "xm1_rtos_semaphore_signal",
+    )
+    for variant, _ in _K3_BUILDS
+]
+
+[
+    genrule(
+        name = "k3%s-a-runs" % variant,
+        srcs = [":k3%s-a.elf" % variant],
+        outs = ["k3%s-a-%s.bin" % (variant, run) for run in _K3_RUNS],
+        cmd = " && ".join([
+            "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j %s $(location :k3%s-a.elf) $(location k3%s-a-%s.bin)" % (
+                section,
+                variant,
+                variant,
+                run,
+            )
+            for run, section in _K3_RUNS.items()
+        ]),
+        tools = ["@lab_llvm//:bin/llvm-objcopy"],
+    )
+    for variant, _ in _K3_BUILDS
+]
+
 genrule(
     name = "semaphore-host-tests-build",
     srcs = _MODULES + [
