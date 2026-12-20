@@ -67,7 +67,7 @@ fn note_timeout(id: SemaphoreId) {
 
 /// Semaphore 53's signals that take effect before the signal-loss control drops every later one.
 #[cfg(feature = "signal-loss-control")]
-const LOSS_KEPT: u32 = 8;
+const LOSS_KEPT: u32 = 1;
 
 #[cfg(feature = "signal-loss-control")]
 #[inline(always)]
