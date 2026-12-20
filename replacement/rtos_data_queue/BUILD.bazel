@@ -113,8 +113,8 @@ _K2_RUNS = {
             "xm1_k2_fixed_pool": ":k2%s-fixed-pool-%s" % (variant, domain),
         },
         rlib_search_deps = ["//replacement/trace/wire:arm"],
-        # The stock stack walker refuses `ldr pc` jump tables.
-        rustc_flags = ["-C", "lto=fat", "-C", "llvm-args=-min-jump-table-entries=1000"],
+        # The stock stack walker refuses `ldr pc` jump tables; each entry body inlines its whole operation.
+        rustc_flags = ["-C", "lto=fat", "-C", "llvm-args=-min-jump-table-entries=1000", "-C", "llvm-args=-inline-threshold=4000"],
     )
     for variant, domain, _ in _K2_BUILDS
 ]

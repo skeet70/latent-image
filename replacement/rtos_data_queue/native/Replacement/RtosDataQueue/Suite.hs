@@ -25,23 +25,17 @@ data Image = Image { imageBase :: Word32, imageBytes :: B.ByteString }
 
 data Aggregate = Aggregate { aggregateImage :: Agg.AggregateImage, aggregateSymbols :: [Agg.AggregateSymbol], aggregatePlacements :: [Agg.SectionPlacement], aggregateCarriers :: [Regions.Extent] }
 
--- | K2: the owned image is a staged loader, over the stock scheduler and helpers, with A's bodies in a bank
--- image. B keeps its stock delete.
+-- | K2: the owned image is staged loader A, over the stock scheduler and helpers, with its bodies in a bank
+-- image.
 newtype Staged = Staged { stagedBank :: Maybe Image }
 
--- | The stock bodies a staged K2 loader retains and its bodies call.
-stagedHelpers :: Domain -> [(Word32, Word32)]
-stagedHelpers domain =
-  [helper | helper@(address, _) <- helperFunctions domain, address < ringLow || address >= ringHigh]
-    ++ [(entryAddress domain Delete, entrySize Delete) | domain == DomainB]
-    ++ divider
-  where
-    divider = case domain of
-      DomainA -> [(0x4d978, 244), (0x4da6c, 32)]
-      DomainB -> [(0xdd93c, 244), (0xdda30, 32)]
-    (ringLow, ringHigh) = case domain of
-      DomainA -> (0x48edc, 0x4a9bc)
-      DomainB -> (0xd8e9c, 0xda97c)
+-- | The stock loader-A bodies a staged K2 image retains and its bodies call: the helpers outside the retired
+-- ring run, each CPSR mask entry and its two tails, and the divider.
+stagedHelpers :: [(Word32, Word32)]
+stagedHelpers =
+  [helper | helper@(address, _) <- helperFunctions DomainA, address /= 0x42560, address < 0x48edc || address >= 0x4a9bc]
+    ++ [(0x42560, 8), (0x42568, 12), (0x42574, 8), (0x4257c, 12), (0x4259c, 0x14), (0x425b0, 0x18)]
+    ++ [(0x4d978, 244), (0x4da6c, 32)]
 
 -- | `xm1_trace_wire::queue_progress`, through the uncached alias the K2 bodies write it by.
 queueProgressBase, queueProgressBytes :: Word32
@@ -914,7 +908,7 @@ caseFor facts domain owned aggregate staged timerImage ownedSymbols image stockI
       actorFunction ++ wrapperFunction ++
         if owned then case (aggregate, staged) of
           (Just _, _) -> aggregateFunctions ++ filter retained (helperFunctions domain)
-          (Nothing, Just _) -> ownedSymbols ++ [(timerModuleStart domain, timerModuleSpan domain)] ++ stagedHelpers domain
+          (Nothing, Just _) -> ownedSymbols ++ [(timerModuleStart domain, timerModuleSpan domain)] ++ stagedHelpers
           (Nothing, Nothing) -> ownedSymbols ++ [(timerModuleStart domain, timerModuleSpan domain), (timeoutCallback domain, fromIntegral timeoutCallbackSize)]
         else extents domain)
     entryBoundaries = sortOn id $ entryAddress domain (caseCall one) :
@@ -1235,9 +1229,7 @@ readonlyCases aggregate template =
 
 runDomain :: FilePath -> FilePath -> FilePath -> Facts -> Domain -> Maybe Aggregate -> Maybe Staged -> Image -> Image -> Image -> [(Word32, Word32)] -> IO ([CaseRun], [ControlRun])
 runDomain runner cacheRoot directory facts domain aggregate staged stockImage ownedImage timerImage ownedSymbols = do
-  let stockDelete one = one {caseOwnedExpect = caseStockExpect one}
-      selected = [ if domain == DomainB && caseCall one == Delete && maybe False (const True) staged then stockDelete one else one
-                 | one <- cases facts domain ]
+  let selected = cases facts domain
       stockSpecs = [(one, caseFor facts domain False Nothing Nothing timerImage [] stockImage stockImage one) | one <- selected]
       ownedSpecs = [(one, caseFor facts domain True aggregate staged timerImage ownedSymbols ownedImage stockImage one) | one <- selected]
   stockBatch <- writeBatch (directory </> "stock") (map snd stockSpecs)

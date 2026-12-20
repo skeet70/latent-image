@@ -1298,7 +1298,6 @@ caseSpec facts executing role loader owned one
       -- K1's owned timer is one function over its extent: stock's helper starts inside it are not K1's.
       | role == OwnedRole, Just staged <- imageStaged owned = disjoint (stagedSpans staged
           ++ [extent | extent <- retained executing, not (any (overlaps extent) (timerExtent : stagedRuns staged))]
-          ++ [(entries executing Delete, 0x88) | executing == DomainB]
           ++ [timerExtent])
       | otherwise = ownedSpans executing role owned ++ preserved
     timerExtent = if executing == DomainA then (0x44a50, 0x4dc) else (0xd4a10, 0x4dc)
@@ -1613,11 +1612,8 @@ readonlyCases image template =
 runFamily :: FilePath -> FilePath -> FilePath -> Facts -> Domain -> Image -> Image -> IO Run
 runFamily runner cacheRoot directory facts executing stock owned = do
   let parity one
-        | isJust (imageStaged owned) && (caseName one `elem` stockParityRows || executing == DomainB && stockDelete one) =
-            one {caseOwned = Nothing}
+        | isJust (imageStaged owned) && caseName one `elem` stockParityRows = one {caseOwned = Nothing}
         | otherwise = one
-      -- Staged B keeps the stock delete.
-      stockDelete one = caseService one == Delete || caseName one == "get-resume-delete"
       selected = map (bindTimer facts executing owned . parity) (cases facts executing)
       stockCases = [(one, caseSpec facts executing StockRole stock owned one) | one <- selected]
       ownedCases = [(one, caseSpec facts executing OwnedRole stock owned one) | one <- selected]

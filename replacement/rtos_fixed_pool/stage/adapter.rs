@@ -95,6 +95,13 @@ impl Machine for Cpu {
         unsafe { xm1_fixed_pool_stock_restore(saved.0) };
     }
 
+    #[cfg(feature = "k2")]
+    #[inline(always)]
+    fn prepare_dispatch(&self, saved: SavedInterrupts) {
+        unsafe { xm1_fixed_pool_stock_restore((saved.0 & 0x40) | 0x80) };
+    }
+
+    #[cfg(not(feature = "k2"))]
     #[inline(always)]
     fn prepare_dispatch(&self, saved: SavedInterrupts) {
         let cpsr: u32;
@@ -152,6 +159,20 @@ impl Locks for Cpu {
     }
 }
 
+#[cfg(feature = "k2")]
+impl Irq for Cpu {
+    #[inline(always)]
+    fn disable_irq(&self) {
+        unsafe { xm1_fixed_pool_stock_save_irq() };
+    }
+
+    #[inline(always)]
+    fn enable_irq(&self) {
+        unsafe { xm1_fixed_pool_stock_restore_irq(0) };
+    }
+}
+
+#[cfg(not(feature = "k2"))]
 impl Irq for Cpu {
     #[inline(always)]
     fn disable_irq(&self) {
