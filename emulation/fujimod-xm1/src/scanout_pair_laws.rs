@@ -344,10 +344,36 @@ pub fn in_context(calls: &[Call], context: Context) -> Vec<&Call> {
 
 /// The deepest owned entry below the stock entry of the same kind at the same position of its context, in bytes.
 pub fn stack_excess(stock: &[Call], owned: &[Call]) -> i64 {
+    stack_excess_pair(stock, owned).map_or(0, |pair| pair.bytes)
+}
+
+/// The pair `stack_excess` measures: indices are positions in each role's whole call list.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct ExcessPair {
+    pub bytes: i64,
+    pub context: Context,
+    pub entry: Entry,
+    pub stock_index: usize,
+    pub owned_index: usize,
+    pub stock_stack: u32,
+    pub owned_stack: u32,
+    pub stock_ticks: [u64; 2],
+    pub owned_ticks: [u64; 2],
+}
+
+pub fn stack_excess_pair(stock: &[Call], owned: &[Call]) -> Option<ExcessPair> {
+    let indexed = |calls: &[Call], context: Context| -> Vec<usize> {
+        (0..calls.len()).filter(|&index| calls[index].compared() && calls[index].context() == context).collect()
+    };
     [Context::Interrupt, Context::Task].into_iter().flat_map(|context| {
-        in_context(stock, context).into_iter().zip(in_context(owned, context)).filter(|(stock, owned)| stock.entry == owned.entry)
-            .map(|(stock, owned)| i64::from(stock.stack) - i64::from(owned.stack))
-    }).max().unwrap_or(0)
+        indexed(stock, context).into_iter().zip(indexed(owned, context)).filter(|&(s, o)| stock[s].entry == owned[o].entry)
+            .map(move |(s, o)| ExcessPair {
+                bytes: i64::from(stock[s].stack) - i64::from(owned[o].stack), context, entry: stock[s].entry,
+                stock_index: s, owned_index: o, stock_stack: stock[s].stack, owned_stack: owned[o].stack,
+                stock_ticks: stock[s].ticks, owned_ticks: owned[o].ticks,
+            })
+            .collect::<Vec<_>>()
+    }).max_by_key(|pair| pair.bytes)
 }
 
 /// How two paired calls' record words differ. Words are `[address, stock, owned]`; handle cells compare as names.

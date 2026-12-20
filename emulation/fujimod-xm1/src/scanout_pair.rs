@@ -691,7 +691,13 @@ impl Run<'_> {
             self.checkpoint(format!("play-{window}"), Binding::Frame)?;
         }
         self.advance(40_000_000)?;
-        self.checkpoint("final".into(), Binding::FrameBetweenCalls)
+        self.checkpoint("final".into(), Binding::FrameBetweenCalls)?;
+        // `XM1_SCANOUT_TAIL_INSTRUCTIONS=N`: one more step of N instructions past `final`, recorded as `tail`.
+        if let Some(budget) = std::env::var("XM1_SCANOUT_TAIL_INSTRUCTIONS").ok().map(|value| value.parse::<u64>()).transpose().map_err(|error| error.to_string())? {
+            self.advance(budget)?;
+            self.checkpoint("tail".into(), Binding::FrameBetweenCalls)?;
+        }
+        Ok(())
     }
 
     fn checkpoint(&mut self, label: String, binding: Binding) -> Result<(), String> {
@@ -959,7 +965,8 @@ fn check(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value, String
         "schema": 2, "verdict": if reasons.is_empty() { "equal" } else { "refused" }, "reasons": reasons,
         "stock": summary(&stock, &stock_calls, &stock_laws), "owned": summary(&owned, &owned_calls, &owned_laws),
         "checkpoints": stock.checkpoints.len(), "checkpoints_equal": checkpoints_equal, "unattributed_writes_equal": unattributed_equal,
-        "stack_excess_bytes": stack_excess(&stock_calls, &owned_calls), "difference": difference,
+        "stack_excess_bytes": stack_excess(&stock_calls, &owned_calls), "stack_excess_pair": stack_excess_pair(&stock_calls, &owned_calls),
+        "difference": difference,
         "cross_context_order_difference": cross_context_order(&stock_calls, &owned_calls),
     }))
 }
