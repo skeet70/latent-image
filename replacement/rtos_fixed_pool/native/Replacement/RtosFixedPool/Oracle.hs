@@ -497,10 +497,12 @@ lowestBitAddress :: Domain -> Word32
 lowestBitAddress DomainA = 0x0004_daa0
 lowestBitAddress DomainB = 0x000d_da64
 
-driverEntry, expiryEntry, deleteEntry, driverStack, driverSize, expirySize, deleteSize :: Word32
+driverEntry, expiryEntry, deleteEntry, releaseWaitEntry, driverStack, driverSize, expirySize, deleteSize, releaseWaitSize :: Word32
 driverEntry = exitAddress + 0x40
 expiryEntry = exitAddress + 0x80
 deleteEntry = exitAddress + 0x100
+releaseWaitEntry = exitAddress + 0x120
+releaseWaitSize = 24
 driverStack = 0x0095_9e00
 driverSize = 32
 expirySize = 84
@@ -560,6 +562,22 @@ expiryBytes domain = assemble
     (interrupt, tick, tickBody, dispatcher) = case domain of
       DomainA -> (0x4005_45a4, 0x4005_4770, 0x44d8c, 0x43640)
       DomainB -> (0x400e_4564, 0x400e_4730, 0xd4d4c, 0xd3640)
+
+-- | Stock `+0x38` on task slot 1, the suspended caller, with I cleared as the release driver clears it.
+releaseWaitBytes :: Domain -> B.ByteString
+releaseWaitBytes domain = assemble
+  [ 0xe3a0_0001
+  , 0xe10f_2000
+  , 0xe3c2_2080
+  , 0xe121_f002
+  , branchLink (releaseWaitEntry + 16) (fst (releaseWait domain))
+  , 0xeaff_fffe
+  ]
+
+-- | Stock `+0x38` (release-wait), A then B.
+releaseWait :: Domain -> (Word32, Word32)
+releaseWait DomainA = (0x46534, 0x280)
+releaseWait DomainB = (0xd64f4, 0x280)
 
 deleteBytes :: Domain -> B.ByteString
 deleteBytes domain = assemble
@@ -985,6 +1003,10 @@ cases facts executing =
       (resumeWordsWith facts executing expiryEntry) 30 (fromIntegral (-50 :: Int)) False
       [noWrite outAddress, eq (dfTimerCount (domainFacts facts executing)) 0])
       { caseResume = True }
+  , (plain "get-resume-release" Get executing 1
+      (resumeWordsWith facts executing releaseWaitEntry ++ [poke (definitionAddress facts executing runningSlot + 0x24) 1])
+      0 (fromIntegral (-49 :: Int)) False [noWrite outAddress])
+      { caseResume = True }
   , (plain "get-resume-delete" Get executing 1
       (resumeWordsWith facts executing deleteEntry) 0 0 False [])
       { caseResume = True
@@ -1254,7 +1276,7 @@ codeBytes domain role loader owned
 
 continuationBytes :: Domain -> B.ByteString
 continuationBytes domain = foldl install zero
-  [(driverEntry, driverBytes domain), (expiryEntry, expiryBytes domain), (deleteEntry, deleteBytes domain)]
+  [(driverEntry, driverBytes domain), (expiryEntry, expiryBytes domain), (deleteEntry, deleteBytes domain), (releaseWaitEntry, releaseWaitBytes domain)]
   where
     zero = B.replicate (fromIntegral (stopAddress - exitAddress + 4)) 0
     install current (address, bytes) =
@@ -1280,7 +1302,7 @@ caseSpec facts executing role loader owned one
             ++ [mkRegion (RegionId "bank-1") (wire bankAt) (B.length bankContent) ReadExecute bankContent | role == OwnedRole, Just (Agg.BankImage bankAt bankContent) <- [stagedHelperBank =<< imageStaged owned]]
             ++ [mkRegion ident (wire (guestWord address)) size permission (overlay address background words') | Page ident address size permission background <- dataPages]
             ++ [mkRegion (RegionId "continuations") (wire exitAddress) (fromIntegral (stopAddress - exitAddress + 4)) ReadExecute (continuationBytes executing)]
-      , caseFunctions = [(wire address, size) | (address, size) <- functionSpans ++ bankSpans ++ [(driverEntry, driverSize), (expiryEntry, expirySize), (deleteEntry, deleteSize)]]
+      , caseFunctions = [(wire address, size) | (address, size) <- functionSpans ++ bankSpans ++ [(driverEntry, driverSize), (expiryEntry, expirySize), (deleteEntry, deleteSize), (releaseWaitEntry, releaseWaitSize), releaseWait executing]]
       , caseInitial = initialRegisters executing one
       , caseExpectedStatus = if arrival then StopAddress else Returned
       , caseExpectedRegisters = if arrival

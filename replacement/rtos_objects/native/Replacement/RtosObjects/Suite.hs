@@ -115,7 +115,8 @@ helperRows :: [String]
 helperRows =
   [ "sleep-wake-return", "sleep-interrupt-wake-return", "timed-sleep-wake-return", "timed-sleep-expiry-return"
   , "sleep-release-return", "timed-sleep-handler-release-return", "wait-handler-release-return", "timed-wait-release-return"
-  , "release-cancel-pending", "terminate-flag-waiter", "terminate-owner-lock-waiter" ]
+  , "release-cancel-pending", "mailbox-priority-enqueue", "terminate-flag-waiter"
+  , "terminate-owner-lock-waiter" ]
 
 -- | The rows a K5 run drops: the flag pattern check `0x480cc` is K4's and retired, and the C1 delete correction is
 -- replaced by stock parity (`delete-waiter`).
@@ -550,6 +551,19 @@ cases facts executing =
       { caseWords = [poke patternCell 0, poke (runningDefinition + 0x24) 1] }
   , release "release-cancel-pending" executing TaskInvocation [poke (localTask + factsTaskCancelPending facts) 1]
       [Result 1, ready executing, eq (localTask + factsTaskCancelPending facts) 0]
+  , helper "mailbox-priority-enqueue" (DirectEntry (Receive executing)) TaskArrival [(R1, outputCell)]
+      ([ poke (runningDefinition + 0x20) 1, poke (mailbox + factsMailboxConfigAttributes facts) 1
+       , poke mailControl secondTask, poke (mailControl + factsWaitQueuePrev facts) secondTask
+       , poke (secondTask + factsTaskNext facts) mailControl, poke (secondTask + factsTaskPrev facts) mailControl
+       , poke (secondTask + factsTaskState facts) (packedState (queued .|. factsStateOwnerLockQueued facts) 12)
+       , poke (secondTask + factsTaskWait facts) secondWait
+       , poke (secondWait + factsWaitBlockQueue facts) mailControl, poke (secondWait + factsWaitBlockOwner facts) ownerWord ])
+      [ eq (mailWait1 + factsWaitBlockResult facts) 0, eq (mailWait1 + factsWaitBlockQueue facts) mailControl
+      , eq (mailWait1 + factsWaitBlockOwner facts) ownerWord, eq (runningTask + factsTaskWait facts) mailWait1
+      , byte (runningTask + factsTaskState facts) (factsStateWait facts .|. factsStateObjectQueued facts .|. factsStateOwnerLockQueued facts)
+      , eq mailControl runningTask, eq (runningTask + factsTaskPrev facts) mailControl
+      , eq (runningTask + factsTaskNext facts) secondTask, eq (secondTask + factsTaskPrev facts) runningTask
+      , eq (secondTask + factsTaskNext facts) mailControl, eq (mailControl + factsWaitQueuePrev facts) secondTask ]
   , helper "terminate-flag-waiter" (DirectEntry (Terminate executing)) CallerReturn [(R0, waiterHandle)]
       (flagWaiter executing executing 1 ++ [poke (waiterDefinition + 0x24) 1])
       [Result 0, state executing (factsStateDormant facts), eq controlQueue controlQueue, eq (controlQueue + factsWaitQueuePrev facts) controlQueue]
@@ -565,6 +579,8 @@ cases facts executing =
     waiterDefinition = definitionAddress facts executing waiterSlot
     -- Task slot 1's sleep result word, A 0x4005477c / B 0x400e473c (`rtos_slot_contracts.json` `+0x24`).
     sleepSlot = case executing of DomainA -> 0x4005477c; DomainB -> 0x400e473c
+    secondTask = taskAt facts executing (Slot 4)
+    secondWait = mailboxWait facts executing 4
     sleeper name direct timeout waker checks =
       Case (CaseId name) (DirectEntry direct) TaskInvocation NoWaiter [(R0, timeout)] [poke (runningDefinition + 0x24) 1]
         CallerReturn checks Nothing Nothing [] (Just waker) [] Nothing False

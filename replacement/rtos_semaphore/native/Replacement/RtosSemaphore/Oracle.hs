@@ -328,8 +328,9 @@ data Expectation = Expectation
 
 data Boundary = TaskArrival | CallerReturn deriving (Eq, Show)
 
--- | `WakerRequeue` calls stock `+0x1c` on task slot 1 with priority 3, then the signal.
-data WakerTarget = WakerSignal | WakerDelete | WakerTick Int | WakerRequeue deriving (Eq, Show)
+-- | `WakerRequeue` calls stock `+0x1c` on task slot 1 with priority 3, then the signal. `WakerRelease` calls stock
+-- `+0x38` on the waker's arguments.
+data WakerTarget = WakerSignal | WakerDelete | WakerTick Int | WakerRequeue | WakerRelease deriving (Eq, Show)
 
 data Waker = Waker
   { wakerTarget :: WakerTarget
@@ -380,6 +381,11 @@ semaphoreProgressBase = 0x40b1a000
 semaphoreProgressBytes = 0x920
 
 -- | Stock `+0x1c` and the wait-queue requeue it calls on a queued waiter, A then B.
+-- | Stock `+0x38` (release-wait), A then B.
+releaseWait :: Domain -> (Word32, Word32)
+releaseWait DomainA = (0x46534, 0x280)
+releaseWait DomainB = (0xd64f4, 0x280)
+
 priorityChange, waitRequeue :: Domain -> (Word32, Word32)
 priorityChange DomainA = (0x4582c, 0x314)
 priorityChange DomainB = (0xd57ec, 0x314)
@@ -790,6 +796,9 @@ cases facts executing =
       { caseWords = created facts executing 1 (cfgPriorityOrder (factsConfig facts)) 0 1
           ++ waiterAt facts executing 1 executing 4 5
           ++ [poke (definitionAddress facts executing runningSlot + 0x24) 1] }
+  , (resumed "wait-release-return" Wait 0 (Waker WakerRelease [(R0, 1)]) released 0x93 Nothing
+      (Expectation released False 0 (returnChecks released False) Nothing Nothing Nothing) Nothing Nothing)
+      { caseWords = created facts executing 1 0 0 1 ++ [poke (definitionAddress facts executing runningSlot + 0x24) 1] }
   ]
   where
     timedOut = fromIntegral (-50 :: Int)
@@ -810,6 +819,7 @@ cases facts executing =
         stockDriver = case wakerTarget waker of
           WakerSignal -> Nothing
           WakerRequeue -> Nothing
+          WakerRelease -> Nothing
           _ -> Just mask
         ownedDriver = case wakerTarget waker of
           WakerTick _ -> Just mask
@@ -1149,6 +1159,7 @@ wakerCodeExtents :: Domain -> Case -> [(Word32, Word32)]
 wakerCodeExtents domain one = case caseWaker one of
   Just (Waker (WakerTick _) _) -> timeoutExtents domain
   Just (Waker WakerRequeue _) -> [priorityChange domain, waitRequeue domain]
+  Just (Waker WakerRelease _) -> [releaseWait domain]
   _ -> []
 
 data StubInstruction = StubWord Word32 | StubBranchLink Word32
@@ -1179,6 +1190,7 @@ stubWords facts domain waker = assembleStub wakerStubBase (stubProgram facts dom
       WakerTick count -> tickCalls facts' domain' count
       WakerSignal -> tailCalls domain' (entries domain' Signal)
       WakerDelete -> tailCalls domain' (entries domain' Delete)
+      WakerRelease -> tailCalls domain' (fst (releaseWait domain'))
       WakerRequeue ->
         [ StubBranchLink (fst (priorityChange domain'))
         , StubWord (movw 0 1)

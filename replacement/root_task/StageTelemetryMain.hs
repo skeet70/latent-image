@@ -625,7 +625,7 @@ composeColdFileService cut prepared playReceipt parent image4 elf = do
 -- queue journal fields; the S4 file service whose journal restores the attach state, and the whole-root parent of
 -- S1's cold media (stock file service; attach-arm control only); the restoring file service with K2's queue journal
 -- fields, and its generation-2-only control; both again with K3's semaphore journal fields, then with K4's flag
--- journal fields.
+-- journal fields, then with K5's helper journal fields.
 displayParents :: [String]
 displayParents =
   [ "d971113252041db117ff2bf1a680f2ee95eeccca4eb9020ca5491427e04e05cb"
@@ -999,8 +999,8 @@ stageColdQueues bootPath sysPath prefix = do
   B.writeFile (work </> "stock-role-ffboot.bin") twin
   writeColdStage sys owned [("cold-queues-sd.json", report)]
 
--- | The KS images (file service with K3's semaphore journal fields) the semaphore stage accepts: owned and full
--- stock twin, then the queue-full, pool-refusal and K1 capacity controls.
+-- | The KS images the semaphore stage accepts, each lineage with K3's, K4's and then K5's journal fields: owned and
+-- full stock twin, then the queue-full, pool-refusal and K1 capacity controls.
 semaphoreParents :: [String]
 semaphoreParents =
   [ "01eab3188f24035d27b301f48f278615c60507836b0d1870462735a8e4cb2836"
@@ -1100,9 +1100,8 @@ stageColdSemaphores bootPath sysPath prefix = do
   B.writeFile (work </> "stock-role-ffboot.bin") twin
   writeColdStage sys owned [("cold-semaphores-sd.json", report)]
 
--- | The K3 images (file service with K4's flag journal fields) the flag stage accepts: owned and full stock twin,
--- then K3's queue-full, pool-refusal, K1 capacity, signal-loss, bus-lock timeout, handler-signal and C1 delete
--- controls.
+-- | The K3 images the flag stage accepts, with K4's and then K5's journal fields: owned and full stock twin, then
+-- K3's queue-full, pool-refusal, K1 capacity, signal-loss, bus-lock timeout, handler-signal and C1 delete controls.
 flagParents :: [String]
 flagParents =
   [ "a0f84f54181f110385638af0b0e14f06778a6847fdceff6aed17a9affdcfcae3"
