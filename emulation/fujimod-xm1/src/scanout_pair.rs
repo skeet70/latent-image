@@ -244,7 +244,9 @@ fn menu(machine: &Machine) -> Result<Option<[u32; 3]>, String> {
 #[serde(rename_all = "kebab-case")]
 enum Access { CpuFetch, CpuWrite, CpuRead, HostRead, HostWrite, ModelBusRead, ModelBusWrite }
 #[derive(Deserialize)]
-struct AccessRecord { source: Access, physical: u64, size: u64, core: Option<usize> }
+struct AccessRecord { source: Access, physical: u64, size: u64, core: Option<usize>, pc: Option<u64>, tick: Option<u64> }
+/// The physical code range `XM1_SCANOUT_FETCH_PROFILE` records fetches in: the loaders, the images and the bank.
+const FETCH_PROFILE: (u64, u64) = (0x40000, 0x150_0000);
 #[derive(Deserialize)]
 struct AccessBatch { enabled: bool, violation: Option<String>, records: Vec<AccessRecord> }
 
@@ -566,6 +568,10 @@ struct Run<'a> {
     watched: Vec<u32>,
     /// `XM1_SCANOUT_WATCH_TICKS=LOW:HIGH` (decimal board ticks, high exclusive): watched pcs are recorded only in this window.
     watch_ticks: Option<(u64, u64)>,
+    /// `XM1_SCANOUT_FETCH_PROFILE` (with `XM1_SCANOUT_WATCH_TICKS`): every instruction fetch in `FETCH_PROFILE` inside
+    /// the tick window as `[core, pc, tick]`, written to `fetch-profile.json`. Fetches are recorded in watch intervals
+    /// that begin at a stop inside the window.
+    fetch_profile: Option<Vec<[u64; 3]>>,
     store_hits: Vec<StoreHit>,
     forced_selections: u64,
 }
@@ -587,6 +593,13 @@ impl Run<'_> {
             self.observer.guard.batch(&records, self.inputs.role, &self.inputs.entries, self.inputs.body, &self.inputs.carriers)?;
         }
         self.observer.accesses(&records)?;
+        if let (Some(rows), Some((low, high))) = (&mut self.fetch_profile, self.watch_ticks) {
+            for row in records.records.iter().filter(|row| matches!(row.source, Access::CpuFetch)
+                && (FETCH_PROFILE.0..FETCH_PROFILE.1).contains(&row.physical)) {
+                let (Some(core), Some(pc), Some(tick)) = (row.core, row.pc, row.tick) else { return Err("fetch row without core, pc or tick".into()) };
+                if (low..high).contains(&tick) { rows.push([core as u64, pc, tick]); }
+            }
+        }
         if restart { self.begin()?; }
         Ok(())
     }
@@ -594,7 +607,12 @@ impl Run<'_> {
     fn begin(&mut self) -> Result<(), String> {
         let board = &self.machine.session.board;
         board.transaction_watch_begin([DISPLAY_BANKS].into_iter().chain(EXTRA_BANKS).collect(), BUS_LIMIT)?;
-        self.watch = Some(board.memory_watch_begin_classified(guard_ranges(&self.inputs.carriers, self.inputs.body), WATCH_LIMIT, self.maps.clone(), ViewPolicy::Observe)?);
+        let mut ranges = guard_ranges(&self.inputs.carriers, self.inputs.body);
+        let now = board.now();
+        if self.fetch_profile.is_some() && self.watch_ticks.is_some_and(|(low, high)| low <= now && now < high) {
+            ranges.push(WatchRange { start: FETCH_PROFILE.0, end: FETCH_PROFILE.1, kinds: WatchKinds::CPU_FETCH });
+        }
+        self.watch = Some(board.memory_watch_begin_classified(ranges, WATCH_LIMIT, self.maps.clone(), ViewPolicy::Observe)?);
         Ok(())
     }
 
@@ -803,12 +821,15 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     let watch_ticks = std::env::var("XM1_SCANOUT_WATCH_TICKS").ok().map(|value| value.split_once(':')
         .and_then(|(low, high)| Some((low.parse::<u64>().ok()?, high.parse::<u64>().ok()?))).filter(|(low, high)| low < high)
         .ok_or("XM1_SCANOUT_WATCH_TICKS is LOW:HIGH")).transpose()?;
-    let mut run = Run { inputs, machine, observer, watch: None, maps, points: Vec::new(), checkpoints: Vec::new(), frames: Vec::new(), forced_selections: 0, watched, watch_ticks, store_hits: Vec::new() };
+    let fetch_profile = std::env::var_os("XM1_SCANOUT_FETCH_PROFILE").map(|_| Vec::new());
+    require(fetch_profile.is_none() || watch_ticks.is_some(), "XM1_SCANOUT_FETCH_PROFILE needs XM1_SCANOUT_WATCH_TICKS")?;
+    let mut run = Run { inputs, machine, observer, watch: None, maps, points: Vec::new(), checkpoints: Vec::new(), frames: Vec::new(), forced_selections: 0, watched, watch_ticks, fetch_profile, store_hits: Vec::new() };
     run.begin()?;
     let result = if inputs.route.sd() { run.sd_route(vector_tick) } else { run.route() };
     let drained = run.drain(false);
-    let Run { machine, observer, points, checkpoints, frames, forced_selections, store_hits, watched, .. } = run;
+    let Run { machine, observer, points, checkpoints, frames, forced_selections, store_hits, watched, fetch_profile, .. } = run;
     if !watched.is_empty() { write(&output.join("store-hits.json"), &serde_json::to_vec(&store_hits).map_err(|error| error.to_string())?)?; }
+    if let Some(rows) = fetch_profile { write(&output.join("fetch-profile.json"), &serde_json::to_vec(&rows).map_err(|error| error.to_string())?)?; }
     if !frames.is_empty() {
         let directory = output.join("frames");
         std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
