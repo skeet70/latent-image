@@ -41,6 +41,8 @@ const EXTRA_BANKS: [(u64, u64); 7] = [
     (0xfff890c0, 0xfff89100), (0xfff892c0, 0xfff89340), (0xfff86008, 0xfff8600c),
 ];
 const BUS_LIMIT: usize = 1 << 20;
+/// The display timing generator's two register banks (FujiMod `emulator-exr2-display` `timing::BASES`).
+const TIMING_BANKS: [(u64, u64); 2] = [(0xfff6a000, 0xfff6a040), (0xfff6d000, 0xfff6d040)];
 const WATCH_LIMIT: usize = 1 << 20;
 const HIT_LIMIT: usize = 1 << 16;
 const KEY_HOLD: u64 = 8_000_000;
@@ -347,9 +349,10 @@ enum Open {
     Callback { call: usize, callback: usize, lr: u32, sp: u32 },
 }
 /// One execution of a watched instruction: its registers, the task whose stack holds `sp` (domain, slot, id; from the
-/// stock task definitions) and the stack words from `sp` up, which hold the caller chain's saved `lr`s.
+/// stock task definitions) and the stack words from `sp` up, which hold the caller chain's saved `lr`s (none when `sp`,
+/// as in IRQ mode at the vector, is not mapped).
 #[derive(Serialize)]
-struct StoreHit { index: usize, pc: u32, core: usize, tick: u64, sp: u32, lr: u32, registers: [u32; 4], task: Option<[u32; 3]>, stack: Vec<u32> }
+struct StoreHit { index: usize, pc: u32, core: usize, tick: u64, instructions: Vec<u64>, sp: u32, lr: u32, cpsr: u32, spsr: u32, registers: [u32; 4], task: Option<[u32; 3]>, stack: Vec<u32> }
 const STORE_STACK_WORDS: u32 = 128;
 fn store_hit(machine: &Machine, core: usize, pc: u32, index: usize) -> Result<StoreHit, String> {
     let sp = register(machine, core, 13)?;
@@ -364,8 +367,11 @@ fn store_hit(machine: &Machine, core: usize, pc: u32, index: usize) -> Result<St
             }
         }
     }
-    Ok(StoreHit { index, pc, core, tick: machine.session.board.now(), sp, lr: register(machine, core, 14)?, registers, task,
-        stack: core_words(machine, core, sp, STORE_STACK_WORDS as usize)? })
+    let status = |register: arm::Register| u32::try_from(machine.session.board.read_register(core, Register::Arm32(register))?)
+        .map_err(|error| error.to_string());
+    Ok(StoreHit { index, pc, core, tick: machine.session.board.now(), instructions: machine.session.board.instruction_counts(), sp, lr: register(machine, core, 14)?,
+        cpsr: status(arm::Register::Cpsr)?, spsr: status(arm::Register::Spsr)?, registers, task,
+        stack: core_words(machine, core, sp, STORE_STACK_WORDS as usize).unwrap_or_default() })
 }
 fn words_at(machine: &Machine, address: u32) -> Result<u32, String> { Ok(words(machine, address, 1)?[0]) }
 /// Bytes below a capture's entry `sp` that are painted, and the paint word.
@@ -599,6 +605,13 @@ struct Run<'a> {
     /// `XM1_SCANOUT_WATCH_STORE=PC[,PC...]` (hex): every execution of the instruction at each PC, in order, written to
     /// `store-hits.json`.
     watched: Vec<u32>,
+    /// `XM1_SCANOUT_WATCH_TICKS=LOW:HIGH` (decimal board ticks, high exclusive): watched pcs are recorded only in this window.
+    watch_ticks: Option<(u64, u64)>,
+    /// `XM1_SCANOUT_IRQ_EVENTS=LIMIT`: the board records peripheral IRQ requests and levels instead of the display bus
+    /// watch, so the role's calls carry no bus rows; `irq-events.json` keeps those inside `watch_ticks`.
+    irq_events: Option<usize>,
+    /// Writes to the display timing banks, with the tick of the drain that delivered them; `timing-writes.json`.
+    timing_writes: Vec<serde_json::Value>,
     store_hits: Vec<StoreHit>,
     forced_selections: u64,
 }
@@ -607,9 +620,15 @@ impl Run<'_> {
     /// Attributes the bus and record-access rows and admits the guard rows since the previous stop.
     fn drain(&mut self, restart: bool) -> Result<(), String> {
         let board = &self.machine.session.board;
-        let batch = board.transaction_watch_end()?;
-        let batch: TransactionBatch = serde_json::from_value(serde_json::to_value(&batch).map_err(|error| error.to_string())?).map_err(|error| error.to_string())?;
-        self.observer.bus(batch)?;
+        if self.irq_events.is_none() {
+            let batch = board.transaction_watch_end()?;
+            let batch: TransactionBatch = serde_json::from_value(serde_json::to_value(&batch).map_err(|error| error.to_string())?).map_err(|error| error.to_string())?;
+            let now = board.now();
+            self.timing_writes.extend(batch.transactions.iter()
+                .filter(|row| row.operation == "write" && TIMING_BANKS.iter().any(|(low, high)| (*low..*high).contains(&row.address)))
+                .map(|row| serde_json::json!({"cpu": row.cpu, "pc": row.pc, "address": row.address, "value": row.value, "drained_at_tick": now})));
+            self.observer.bus(batch)?;
+        }
         let mut active = self.watch.take().ok_or("guard watch interval absent")?;
         let bytes = serde_json::to_vec(&active.records.borrow().state()).map_err(|error| error.to_string())?;
         board.memory_watch_end(&mut active)?;
@@ -626,7 +645,9 @@ impl Run<'_> {
 
     fn begin(&mut self) -> Result<(), String> {
         let board = &self.machine.session.board;
-        board.transaction_watch_begin([DISPLAY_BANKS].into_iter().chain(EXTRA_BANKS).collect(), BUS_LIMIT)?;
+        if self.irq_events.is_none() {
+            board.transaction_watch_begin([DISPLAY_BANKS].into_iter().chain(EXTRA_BANKS).collect(), BUS_LIMIT)?;
+        }
         self.watch = Some(board.memory_watch_begin_classified(guard_ranges(&self.inputs.carriers, self.inputs.body, &self.observer.guard.ranges), WATCH_LIMIT, self.maps.clone(), ViewPolicy::Observe)?);
         Ok(())
     }
@@ -661,7 +682,10 @@ impl Run<'_> {
             let core = hits[0].core;
             self.drain(true)?;
             let pc = register(&self.machine, core, 15)?;
-            if self.watched.contains(&(pc & !ALIAS)) { self.store_hits.push(store_hit(&self.machine, core, pc & !ALIAS, self.store_hits.len())?); }
+            let now = self.machine.session.board.now();
+            if self.watched.contains(&(pc & !ALIAS)) && self.watch_ticks.is_none_or(|(low, high)| low <= now && now < high) {
+                self.store_hits.push(store_hit(&self.machine, core, pc & !ALIAS, self.store_hits.len())?);
+            }
             if self.inputs.route.engine_zero() && pc & !ALIAS == SELECTION_COPY {
                 let request = register(&self.machine, core, 1)?;
                 self.machine.session.board.write_physical(u64::from((request & !ALIAS) + 8), &ENGINE_ZERO_SELECTION.to_le_bytes())?;
@@ -825,12 +849,24 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     let guard = Guard { ranges: watched_ranges(&inputs.carriers, inputs.body)?, ..Guard::default() };
     let observer = Observer { body: inputs.body, calls: Vec::new(), open: [Vec::new(), Vec::new()], unattributed: Vec::new(), extra: Vec::new(), guard, armed,
         stall_readout: std::env::var_os("XM1_SCANOUT_STALL_READOUT").is_some(), bus_omitted: 0 };
-    let mut run = Run { inputs, machine, observer, watch: None, maps, points: Vec::new(), checkpoints: Vec::new(), frames: Vec::new(), forced_selections: 0, watched, store_hits: Vec::new() };
+    let watch_ticks = std::env::var("XM1_SCANOUT_WATCH_TICKS").ok().map(|value| value.split_once(':')
+        .and_then(|(low, high)| Some((low.parse::<u64>().ok()?, high.parse::<u64>().ok()?))).filter(|(low, high)| low < high)
+        .ok_or("XM1_SCANOUT_WATCH_TICKS is LOW:HIGH")).transpose()?;
+    let irq_events = std::env::var("XM1_SCANOUT_IRQ_EVENTS").ok().map(|value| value.parse::<usize>().map_err(|error| error.to_string())).transpose()?;
+    if irq_events.is_some() { machine.session.board.observe_transactions(irq_events); }
+    let mut run = Run { inputs, machine, observer, watch: None, maps, points: Vec::new(), checkpoints: Vec::new(), frames: Vec::new(), forced_selections: 0, watched, watch_ticks, irq_events, timing_writes: Vec::new(), store_hits: Vec::new() };
     run.begin()?;
     let result = if inputs.route.sd() { run.sd_route(vector_tick) } else { run.route() };
     let drained = run.drain(false);
-    let Run { machine, observer, points, checkpoints, frames, forced_selections, store_hits, watched, .. } = run;
+    let Run { machine, observer, points, checkpoints, frames, forced_selections, store_hits, watched, watch_ticks, irq_events, timing_writes, .. } = run;
+    write(&output.join("timing-writes.json"), &serde_json::to_vec(&timing_writes).map_err(|error| error.to_string())?)?;
     if !watched.is_empty() { write(&output.join("store-hits.json"), &serde_json::to_vec(&store_hits).map_err(|error| error.to_string())?)?; }
+    if irq_events.is_some() {
+        let (low, high) = watch_ticks.unwrap_or((0, u64::MAX));
+        let events: Vec<serde_json::Value> = machine.session.board.transactions()["irq_events"].as_array().into_iter().flatten()
+            .filter(|event| event["tick"].as_u64().is_some_and(|tick| low <= tick && tick < high)).cloned().collect();
+        write(&output.join("irq-events.json"), &serde_json::to_vec(&events).map_err(|error| error.to_string())?)?;
+    }
     if !frames.is_empty() {
         let directory = output.join("frames");
         std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
