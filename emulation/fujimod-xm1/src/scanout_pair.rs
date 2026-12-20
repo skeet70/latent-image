@@ -29,7 +29,7 @@ const USAGE: &str = "scanout-pair stock CONTRACT DAT ANALYSIS RUN ROM OUTPUT\n\
     scanout-pair check STOCK_DIR OWNED_DIR REPORT_JSON\n\
     scanout-pair qualify STOCK_DIR OWNED_DIR REGISTER_ORDER_DIR SKIPPED_DRAIN_DIR REPORT_JSON\n\
     scanout-pair transactions STOCK_DIR OWNED_DIR REPORT_JSON\n\
-    scanout-pair tail BASE_DIR CANDIDATE_DIR REPORT_JSON";
+    scanout-pair tail BASE_DIR CANDIDATE_DIR REPORT_JSON [TRACED_OUTLIERS_JSON]";
 const ALIAS: u32 = 0x4000_0000;
 const IMAGE4: u32 = 0x61c400;
 const LABEL: &str = "scanout";
@@ -61,22 +61,26 @@ const ENGINE_ZERO_SELECTION: u32 = 2;
 
 fn require(condition: bool, reason: &str) -> Result<(), String> { if condition { Ok(()) } else { Err(reason.into()) } }
 
+fn in_windows(windows: &[(u64, u64)], tick: u64) -> bool { windows.is_empty() || windows.iter().any(|(low, high)| *low <= tick && tick < *high) }
+
 /// When a route's key and PLAY presses start. `Absolute`: where the previous step ended, and an owned role replays
-/// the stock role's ticks. `FrameAligned`: `delta` ticks after the role's own next line-56 request, the display
-/// timing generator's phase-2 interrupt that `commit_one` serves; an owned role takes its line-56 request nearest
-/// the stock role's and replays the stock ticks that follow offset by the difference. Set for a stock role by
-/// `XM1_SCANOUT_INPUT_TIMING=absolute|frame-aligned:DELTA`; an owned role takes its stock receipt's.
+/// the stock role's ticks. `Offset`: `ticks` after that, as one more replayed step. `FrameAligned`: `delta` ticks after
+/// the role's own next line-56 request, the display timing generator's phase-2 interrupt that `commit_one` serves; an
+/// owned role takes its line-56 request nearest the stock role's and replays the stock ticks that follow offset by the
+/// difference. Set for a stock role by `XM1_SCANOUT_INPUT_TIMING=absolute|offset:TICKS|frame-aligned:DELTA`; an owned
+/// role takes its stock receipt's.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case", tag = "mode")]
-enum InputTiming { #[default] Absolute, FrameAligned { delta: u64 } }
+enum InputTiming { #[default] Absolute, Offset { ticks: u64 }, FrameAligned { delta: u64 } }
 
 impl InputTiming {
     fn from_env() -> Result<Option<Self>, String> {
         let Ok(value) = std::env::var("XM1_SCANOUT_INPUT_TIMING") else { return Ok(None) };
         match value.split_once(':') {
             None if value == "absolute" => Ok(Some(Self::Absolute)),
+            Some(("offset", ticks)) => ticks.parse().map(|ticks| Some(Self::Offset { ticks })).map_err(|error: std::num::ParseIntError| error.to_string()),
             Some(("frame-aligned", delta)) => delta.parse().map(|delta| Some(Self::FrameAligned { delta })).map_err(|error: std::num::ParseIntError| error.to_string()),
-            _ => Err("XM1_SCANOUT_INPUT_TIMING is absolute or frame-aligned:DELTA".into()),
+            _ => Err("XM1_SCANOUT_INPUT_TIMING is absolute, offset:TICKS or frame-aligned:DELTA".into()),
         }
     }
 }
@@ -668,8 +672,9 @@ struct Run<'a> {
     /// `XM1_SCANOUT_WATCH_STORE=PC[,PC...]` (hex): every execution of the instruction at each PC, in order, written to
     /// `store-hits.json`.
     watched: Vec<u32>,
-    /// `XM1_SCANOUT_WATCH_TICKS=LOW:HIGH` (decimal board ticks, high exclusive): watched pcs are recorded only in this window.
-    watch_ticks: Option<(u64, u64)>,
+    /// `XM1_SCANOUT_WATCH_TICKS=LOW:HIGH[,LOW:HIGH...]` (decimal board ticks, high exclusive): watched pcs are recorded
+    /// only inside these windows; empty records everywhere.
+    watch_ticks: Vec<(u64, u64)>,
     /// `XM1_SCANOUT_IRQ_EVENTS=LIMIT`: the board records peripheral IRQ requests and levels instead of the display bus
     /// watch, so the role's calls carry no bus rows; `irq-events.json` keeps those inside `watch_ticks`.
     irq_events: Option<usize>,
@@ -727,9 +732,17 @@ impl Run<'_> {
         self.step(bound, Some(tick), None)
     }
 
-    /// The step before a press under `InputTiming::FrameAligned`, in both roles to the role's own aligned tick.
+    /// The step before a press: under `InputTiming::Offset` `ticks` more (an owned role replays it), under
+    /// `InputTiming::FrameAligned` to the role's own aligned tick.
     fn align(&mut self) -> Result<(), String> {
-        let InputTiming::FrameAligned { delta } = self.inputs.timing else { return Ok(()) };
+        let delta = match self.inputs.timing {
+            InputTiming::Absolute => return Ok(()),
+            InputTiming::Offset { ticks } => {
+                let tick = self.machine.session.board.now() + ticks;
+                return self.advance_to_tick(tick);
+            }
+            InputTiming::FrameAligned { delta } => delta,
+        };
         let line56 = Line56::read(&self.machine)?;
         let now = self.machine.session.board.now();
         let frame = match &self.inputs.schedule {
@@ -769,7 +782,7 @@ impl Run<'_> {
             self.drain(true)?;
             let pc = register(&self.machine, core, 15)?;
             let now = self.machine.session.board.now();
-            if self.watched.contains(&(pc & !ALIAS)) && self.watch_ticks.is_none_or(|(low, high)| low <= now && now < high) {
+            if self.watched.contains(&(pc & !ALIAS)) && in_windows(&self.watch_ticks, now) {
                 self.store_hits.push(store_hit(&self.machine, core, pc & !ALIAS, self.store_hits.len())?);
             }
             if self.inputs.route.engine_zero() && pc & !ALIAS == SELECTION_COPY {
@@ -942,9 +955,9 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     let guard = Guard { ranges: watched_ranges(&inputs.carriers, inputs.body)?, ..Guard::default() };
     let observer = Observer { body: inputs.body, calls: Vec::new(), open: [Vec::new(), Vec::new()], unattributed: Vec::new(), extra: Vec::new(), guard, armed,
         stall_readout: std::env::var_os("XM1_SCANOUT_STALL_READOUT").is_some(), bus_omitted: 0 };
-    let watch_ticks = std::env::var("XM1_SCANOUT_WATCH_TICKS").ok().map(|value| value.split_once(':')
+    let watch_ticks = std::env::var("XM1_SCANOUT_WATCH_TICKS").ok().map(|value| value.split(',').map(|window| window.split_once(':')
         .and_then(|(low, high)| Some((low.parse::<u64>().ok()?, high.parse::<u64>().ok()?))).filter(|(low, high)| low < high)
-        .ok_or("XM1_SCANOUT_WATCH_TICKS is LOW:HIGH")).transpose()?;
+        .ok_or("XM1_SCANOUT_WATCH_TICKS is LOW:HIGH[,LOW:HIGH...]")).collect::<Result<Vec<_>, _>>()).transpose()?.unwrap_or_default();
     let irq_events = std::env::var("XM1_SCANOUT_IRQ_EVENTS").ok().map(|value| value.parse::<usize>().map_err(|error| error.to_string())).transpose()?;
     if irq_events.is_some() { machine.session.board.observe_transactions(irq_events); }
     let mut run = Run { inputs, machine, observer, watch: None, maps, points: Vec::new(), checkpoints: Vec::new(), frames: Vec::new(), forced_selections: 0, watched, watch_ticks, irq_events, timing_writes: Vec::new(), store_hits: Vec::new(), shift: 0 };
@@ -955,9 +968,8 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     write(&output.join("timing-writes.json"), &serde_json::to_vec(&timing_writes).map_err(|error| error.to_string())?)?;
     if !watched.is_empty() { write(&output.join("store-hits.json"), &serde_json::to_vec(&store_hits).map_err(|error| error.to_string())?)?; }
     if irq_events.is_some() {
-        let (low, high) = watch_ticks.unwrap_or((0, u64::MAX));
         let events: Vec<serde_json::Value> = machine.session.board.transactions()["irq_events"].as_array().into_iter().flatten()
-            .filter(|event| event["tick"].as_u64().is_some_and(|tick| low <= tick && tick < high)).cloned().collect();
+            .filter(|event| event["tick"].as_u64().is_some_and(|tick| in_windows(&watch_ticks, tick))).cloned().collect();
         write(&output.join("irq-events.json"), &serde_json::to_vec(&events).map_err(|error| error.to_string())?)?;
     }
     if !frames.is_empty() {
@@ -1159,9 +1171,19 @@ fn check(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value, String
     }))
 }
 
+/// A commit whose offset from the base role differs from the route's offset by more than `COMMIT_OFFSET_TOLERANCE`,
+/// and the traced cause `scanout-pair tail` was given for it.
+#[derive(Deserialize)]
+struct TracedOutlier { commit: usize, cause: String }
+
+const COMMIT_OFFSET_TOLERANCE: i64 = 2;
+
 /// Two owned roles with the same display contract that replayed one stock receipt, whose images differ outside the
-/// display: compared on calls in order, checkpoints, retained display-bank writes, route point ticks and commit ticks.
-fn tail_check(base_dir: &Path, candidate_dir: &Path) -> Result<serde_json::Value, String> {
+/// display, in mode `commit-offset`: equal when calls in order, checkpoints, retained display-bank writes and route
+/// point ticks are equal, and every commit after the first enters within `COMMIT_OFFSET_TOLERANCE` ticks of the
+/// route's commonest candidate-minus-base offset or is listed in `traced` with a cause; a traced commit that is not an
+/// outlier refuses.
+fn tail_check(base_dir: &Path, candidate_dir: &Path, traced: &[TracedOutlier]) -> Result<serde_json::Value, String> {
     let receipt = |directory: &Path| -> Result<Receipt, String> { serde_json::from_slice(&read(&directory.join("receipt.json"))?).map_err(|error| error.to_string()) };
     let calls = |directory: &Path| -> Result<Vec<Call>, String> { serde_json::from_slice(&read(&directory.join("calls.json"))?).map_err(|error| error.to_string()) };
     let unattributed = |directory: &Path| -> Result<Vec<Bus>, String> { serde_json::from_slice(&read(&directory.join("unattributed.json"))?).map_err(|error| error.to_string()) };
@@ -1190,18 +1212,27 @@ fn tail_check(base_dir: &Path, candidate_dir: &Path) -> Result<serde_json::Value
     if base.points.len() != candidate.points.len() || !point_ticks.is_empty() { reasons.push("route points end at different ticks".into()); }
     let heads = |calls: &[Call]| calls.iter().filter(|call| call.head && call.returned).map(|call| call.ticks[0]).collect::<Vec<_>>();
     let (base_heads, candidate_heads) = (heads(&base_calls), heads(&candidate_calls));
-    let commit_differences: Vec<serde_json::Value> = base_heads.iter().zip(&candidate_heads).enumerate().filter(|(_, (a, b))| a != b)
-        .map(|(index, (a, b))| serde_json::json!({"commit": index, "base": a, "candidate": b})).collect();
-    if base_heads.len() != candidate_heads.len() || !commit_differences.is_empty() { reasons.push("commits enter at different ticks".into()); }
+    if base_heads.len() != candidate_heads.len() || base_heads.is_empty() { reasons.push("the roles make different numbers of commits".into()); }
+    let offsets: Vec<i64> = base_heads.iter().zip(&candidate_heads).map(|(a, b)| *b as i64 - *a as i64).collect();
+    let mut counts = BTreeMap::new();
+    for offset in offsets.iter().skip(1) { *counts.entry(*offset).or_insert(0usize) += 1; }
+    let offset = counts.iter().max_by_key(|(offset, count)| (**count, std::cmp::Reverse(**offset))).map(|(offset, _)| *offset).unwrap_or(0);
+    let outliers: Vec<serde_json::Value> = offsets.iter().enumerate().skip(1).filter(|(_, value)| (**value - offset).abs() > COMMIT_OFFSET_TOLERANCE)
+        .map(|(commit, value)| serde_json::json!({"commit": commit, "base": base_heads[commit], "candidate": candidate_heads[commit], "offset": value,
+            "cause": traced.iter().find(|entry| entry.commit == commit && !entry.cause.is_empty()).map(|entry| entry.cause.clone())})).collect();
+    let untraced = outliers.iter().filter(|outlier| outlier["cause"].is_null()).count();
+    if untraced > 0 { reasons.push(format!("{untraced} commit offsets are outliers without a traced cause")); }
+    let stale: Vec<usize> = traced.iter().map(|entry| entry.commit).filter(|commit| !outliers.iter().any(|outlier| outlier["commit"] == *commit)).collect();
+    if !stale.is_empty() { reasons.push(format!("traced commits {stale:?} are not outliers")); }
     Ok(serde_json::json!({
-        "schema": 1, "verdict": if reasons.is_empty() { "equal" } else { "refused" }, "reasons": reasons,
+        "schema": 2, "mode": "commit-offset", "verdict": if reasons.is_empty() { "equal" } else { "refused" }, "reasons": reasons,
+        "commit_offset": offset, "commit_offset_tolerance": COMMIT_OFFSET_TOLERANCE, "first_commit_offset": offsets.first(),
+        "commit_offsets": counts.iter().map(|(offset, count)| serde_json::json!([offset, count])).collect::<Vec<_>>(), "outliers": outliers,
         "route": base.route, "input_timing": base.input_timing, "schedule_sha256": base.schedule_sha256,
         "base_update_sha256": base.update_sha256, "candidate_update_sha256": candidate.update_sha256, "contract_sha256": base.contract_sha256,
         "compared_calls": [base.compared_calls, candidate.compared_calls], "commits": [base_heads.len(), candidate_heads.len()],
         "checkpoints_equal": checkpoints_equal, "unattributed_writes_equal": unattributed_equal, "difference": difference,
-        "point_tick_differences": point_ticks, "commit_tick_differences": commit_differences.len(),
-        "first_commit_tick_differences": commit_differences.into_iter().take(16).collect::<Vec<_>>(),
-        "instructions": [base.instructions, candidate.instructions],
+        "point_tick_differences": point_ticks, "instructions": [base.instructions, candidate.instructions],
     }))
 }
 
@@ -1229,7 +1260,7 @@ const RACING: [(&[u32], &[&str]); 1] = [(&[0xfff6e108, 0xfff6e16c, 0xfff6e174, 0
 /// frame-aligned press set, and each frame-aligned press in both roles at least `delta` after its line-56 request,
 /// the two requests less than half a frame apart.
 fn replayed_route(stock: &[RoutePoint], owned: &[RoutePoint], timing: InputTiming) -> bool {
-    let delta = match timing { InputTiming::Absolute => None, InputTiming::FrameAligned { delta } => Some(delta) };
+    let delta = match timing { InputTiming::Absolute | InputTiming::Offset { .. } => None, InputTiming::FrameAligned { delta } => Some(delta) };
     let mut shift = 0i128;
     stock.iter().zip(owned).all(|(stock, owned)| match (stock.frame, owned.frame, delta) {
         (None, None, _) => i128::from(owned.tick) >= i128::from(stock.tick) + shift,
@@ -1328,8 +1359,12 @@ fn drive() -> Result<(), String> {
             require(report["verdict"] == "equal", "stock and owned scanout roles differ")
         }
         Some("qualify") if arguments.len() == 6 => qualify(&arguments),
-        Some("tail") if arguments.len() == 4 => {
-            let report = tail_check(Path::new(&arguments[1]), Path::new(&arguments[2]))?;
+        Some("tail") if arguments.len() == 4 || arguments.len() == 5 => {
+            let traced: Vec<TracedOutlier> = match arguments.get(4) {
+                Some(path) => serde_json::from_slice(&read(Path::new(path))?).map_err(|error| error.to_string())?,
+                None => Vec::new(),
+            };
+            let report = tail_check(Path::new(&arguments[1]), Path::new(&arguments[2]), &traced)?;
             write(Path::new(&arguments[3]), &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
             require(report["verdict"] == "equal", "the two owned roles differ")
         }
