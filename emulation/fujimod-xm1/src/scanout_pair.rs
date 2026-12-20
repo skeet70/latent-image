@@ -34,8 +34,12 @@ const IMAGE4: u32 = 0x61c400;
 const LABEL: &str = "scanout";
 const DISPLAY_BANKS: (u64, u64) = (0xfff69000, 0xfff6f000);
 /// Banks whose ordered accesses a role records whole, outside call attribution: SPI1, the graphics registers,
-/// the display clock words and the lamp line.
-const EXTRA_BANKS: [(u64, u64); 4] = [(0xfff84040, 0xfff84080), (0xfff78000, 0xfff7c000), (0xfff88000, 0xfff88040), (0xfff893c0, 0xfff893c4)];
+/// the display clock words, the lamp line, the panel control port (3), the serial chip-select ports (11: LCD;
+/// 12: backup and codec) and the panel level word.
+const EXTRA_BANKS: [(u64, u64); 7] = [
+    (0xfff84040, 0xfff84080), (0xfff78000, 0xfff7c000), (0xfff88000, 0xfff88040), (0xfff893c0, 0xfff893c4),
+    (0xfff890c0, 0xfff89100), (0xfff892c0, 0xfff89340), (0xfff86008, 0xfff8600c),
+];
 const BUS_LIMIT: usize = 1 << 20;
 const WATCH_LIMIT: usize = 1 << 20;
 const HIT_LIMIT: usize = 1 << 16;

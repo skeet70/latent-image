@@ -2,9 +2,11 @@
 module Main (main) where
 
 import Control.Monad (unless)
-import Data.Aeson (Value, withObject, (.:))
+import Data.Aeson (Value (..), encode, withObject, (.:))
+import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (parseMaybe)
 import qualified Data.ByteString as B
+import qualified Data.ByteString.Lazy.Char8 as L
 import Data.Bits (complement)
 import Data.List (isInfixOf)
 import qualified Data.Map.Strict as M
@@ -36,17 +38,22 @@ slot generation build tick traceWords_ records wrap = stateSlot generation build
 
 stateSlot :: Word32 -> Word32 -> Word32 -> [Word32] -> [(Word32, Word16, Word8, Word32, Word32)]
   -> (Word32, Word32, [(Int, (Word32, Word16, Word8, Word32, Word32))]) -> [Word32] -> B.ByteString
-stateSlot generation build tick traceWords_ records (wrapFirst, wrapWritten, wrapRecords) state = body <> le32 (crc32 body)
+stateSlot = layoutSlot 52 0x314
+
+-- | A slot with the given wrapping-ring capacity and startup-state bytes: S3's 52 and 0x314, K1's 46 and 0x370.
+layoutSlot :: Int -> Int -> Word32 -> Word32 -> Word32 -> [Word32] -> [(Word32, Word16, Word8, Word32, Word32)]
+  -> (Word32, Word32, [(Int, (Word32, Word16, Word8, Word32, Word32))]) -> [Word32] -> B.ByteString
+layoutSlot wrapCapacity_ stateBytes generation build tick traceWords_ records (wrapFirst, wrapWritten, wrapRecords) state = body <> le32 (crc32 body)
   where
     header = "XM1JNL01BOOTJ003" <> le32 generation <> le32 build <> le32 tick <> le32 0 <> le32 0 <> le32 15126528
     trace = B.concat (map le32 (take 14 (traceWords_ ++ repeat 0)))
     ringHeader = B.concat (map le32 [16, 64, fromIntegral (length records), 0, 0, 0x4b434954, 2996400, 0])
     keep = B.concat (map record records) <> B.replicate ((64 - length records) * 16) 0
-    wrapHeader = B.concat (map le32 [16, 52, wrapFirst, wrapWritten])
-    wrapArea = B.concat [maybe (B.replicate 16 0) record (lookup index wrapRecords) | index <- [0 .. 51]]
+    wrapHeader = B.concat (map le32 [16, fromIntegral wrapCapacity_, wrapFirst, wrapWritten])
+    wrapArea = B.concat [maybe (B.replicate 16 0) record (lookup index wrapRecords) | index <- [0 .. wrapCapacity_ - 1]]
     summary = B.replicate (8 + 24 * 16 + 64 * 12) 0
     stack = B.replicate 16 0
-    stateBlock = B.concat (map le32 state) <> B.replicate (0x314 - 4 * length state) 0
+    stateBlock = B.concat (map le32 state) <> B.replicate (stateBytes - 4 * length state) 0
     padded = header <> B.replicate (168 - B.length header) 0 <> trace <> ringHeader <> keep <> wrapHeader <> wrapArea <> summary <> stack <> stateBlock
     body = padded <> B.replicate (4092 - B.length padded) 0
 
@@ -88,6 +95,14 @@ wrapOf a b = case recoverySample (startupSlots M.empty a b) of
 
 clockOf :: Value -> Maybe Integer
 clockOf = parseMaybe (withObject "event" (.: "clock"))
+
+-- | The decoded `timer` object of the newest generation's state, when the block holds one.
+timerOf :: B.ByteString -> B.ByteString -> Maybe Value
+timerOf a b = case startupRecoveryJson (startupSlots M.empty a b) of
+  Object top -> case KM.lookup "state" top of
+    Just (Object state) -> KM.lookup "timer" state
+    _ -> Nothing
+  _ -> Nothing
 
 stateOf :: B.ByteString -> B.ByteString -> Maybe [Word32]
 stateOf a b = generationState <$> recoverySample (startupSlots M.empty a b)
@@ -154,4 +169,17 @@ main = do
     (fmap (take 6) (stateOf seedSlot gated) == Just [0x31425453, 1234, 0x00040003, 0x00020001, 0x00060005, 0x1f])
   expect "a generation without the startup-state magic is invalid"
     (status seedSlot (stateSlot 2 7 10 [] [] (0, 0, []) [0]) == "newer-invalid")
+  expect "an S3 startup-state block has no timer fields" (timerOf seedSlot gated == Nothing)
+  let k1 timer = layoutSlot 46 0x370 2 7 10 [] [] (0, 0, [])
+        (0x31425453 : replicate (0x314 `div` 4 - 1) 0 ++ timer)
+      refused = k1 [1, 0, 0x40058cdc]
+      quiet = k1 (replicate 8 0 ++ [1000, 990, 2, 1010, 0x40058cdc, 0x44318, 5] ++ replicate 7 0 ++ [0x40a4ce00])
+      overrun = k1 (replicate 22 0 ++ [0x40a5a400])
+      causes = fmap (L.unpack . encode) . timerOf seedSlot
+  expect "a linked-entry refusal in domain A is named a cause"
+    (fmap (contains "\"causes\":[\"linked-entry-refused-a\"]") (causes refused) == Just True)
+  expect "a pending head that is not overdue names no cause"
+    (fmap (contains "\"causes\":[]") (causes quiet) == Just True)
+  expect "a task-pool cursor above the allocatable end names the arena"
+    (fmap (contains "task-pool-in-timer-arena") (causes overrun) == Just True)
   putStrLn "startup journal tests passed"

@@ -40,6 +40,42 @@ xm1_rust_staticlib(
     for domain in ["a", "b"]
 ]
 
+# K1: the in-place form with this domain's `xm1_trace_wire::display_progress` timer row, and the
+# refusal control with a reduced capacity. The .bin is the whole stock timer extent.
+[
+    xm1_rust_staticlib(
+        name = "timer-k1%s-abi-%s-rust" % (variant, domain),
+        src = "stage/abi.rs",
+        crate_name = "xm1_rtos_timer_abi",
+        data = [
+            "src/lib.rs",
+            "src/tests.rs",
+            "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs",
+        ],
+        rlib_deps = {"xm1_trace_wire": "//replacement/trace/wire:arm"},
+        rustc_flags = [
+            "--cfg", "'feature=\"domain-%s\"'" % domain,
+            "--cfg", "'feature=\"stage\"'",
+            "--cfg", "'feature=\"progress\"'",
+        ] + flags,
+    )
+    for domain in ["a", "b"]
+    for variant, flags in [("", []), ("-capacity-control", ["--cfg", "'feature=\"capacity-control\"'"])]
+]
+
+[
+    xm1_rust_elf(
+        name = "timer-k1%s-%s" % (variant, domain),
+        rust_staticlib = ":timer-k1%s-abi-%s-rust" % (variant, domain),
+        entry = "xm1_rtos_timer_insert",
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
+        link_includes = ["timer-k1-sections.ld"],
+        link_script = "timer-k1-%s.ld" % domain,
+    )
+    for domain in ["a", "b"]
+    for variant in ["", "-capacity-control"]
+]
+
 # The fixed-bank bodies under domain-qualified symbols, with the aggregate's codegen.
 [
     xm1_rust_rlib(

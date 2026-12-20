@@ -413,7 +413,7 @@ fn full_capacity_refuses_the_next_insert_without_a_write() {
     insert(&mock, heap, first, Expiry(10)).unwrap();
     let count = mock.count();
     let node = mock.word(NODES);
-    assert_eq!(insert(&mock, heap, second, Expiry(20)), Err(TimerError::CorruptCount));
+    assert_eq!(insert(&mock, heap, second, Expiry(20)), Err(TimerError::Exhausted));
     assert_eq!(mock.count(), count);
     assert_eq!(mock.word(NODES), node);
     assert_eq!(mock.index(second), 0);

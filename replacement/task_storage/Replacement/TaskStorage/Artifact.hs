@@ -6,7 +6,7 @@ module Replacement.TaskStorage.Artifact
   , artifactAdmission, Admission (..), Scratch (..), ByteCount (..), FrameOffset (..)
   , InstructionAddress (..), DataOffset (..), DataRoot (..), Location (..)
   , Direction (..), Access (..), Premise (..), ReturnPaths (..)
-  , linkedBytes, rustExtent
+  , linkedBytes, rustExtent, windowBytes
   , executionPcs, guestStorePcs, sizeStorePcs, privateStorePcs
   ) where
 
@@ -152,12 +152,18 @@ privateStorePcs :: LinkedArtifact -> [InstructionAddress]
 privateStorePcs artifact = nub [accessInstruction access | access <- admissionAccesses (artifactAdmission artifact)
   , accessDirection access == WriteWord, FrameWord _ <- [accessLocation access]]
 
-stageImage4 :: CanonicalSource -> LinkedArtifact -> StagedImage4
-stageImage4 source@(CanonicalSource _ original _ _ _ _) artifact@(LinkedArtifact linked _ _ _ _ _) =
-  let offset = fromIntegral (transitionStart - imageBase)
-      extent = fromIntegral (transitionEnd - transitionStart)
+-- | The guest address of the retained helper window and its staged bytes: the linked image, then `nop` to the resume.
+windowBytes :: LinkedArtifact -> (Word32, B.ByteString)
+windowBytes (LinkedArtifact linked _ _ _ _ _) =
+  let extent = fromIntegral (transitionEnd - transitionStart)
       padding = B.concat (replicate ((extent - B.length linked) `div` 4) (U.putWord32 0xe320f000))
-      staged = B.take offset original <> linked <> padding <> B.drop (offset + extent) original
+  in (transitionStart, linked <> padding)
+
+stageImage4 :: CanonicalSource -> LinkedArtifact -> StagedImage4
+stageImage4 source@(CanonicalSource _ original _ _ _ _) artifact =
+  let (start, window) = windowBytes artifact
+      offset = fromIntegral (start - imageBase)
+      staged = B.take offset original <> window <> B.drop (offset + B.length window) original
   in StagedImage4 source artifact staged
 
 stagedBytes :: StagedImage4 -> B.ByteString

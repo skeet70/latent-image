@@ -36,6 +36,7 @@ import qualified Replacement.StartupArtifact.Joins as App
 import qualified Replacement.StartupArtifact.Stage as App
 import qualified Replacement.StartupArtifact.Targets as App
 import qualified Replacement.StartupArtifact.Types as App
+import qualified Replacement.TaskStorage.Artifact as TaskStorage
 import System.Directory (canonicalizePath)
 import System.Environment (getArgs, getEnv)
 import System.Exit (ExitCode (ExitSuccess))
@@ -620,12 +621,14 @@ composeColdFileService cut prepared playReceipt parent image4 elf = do
        | layout <- maybe [] pure prepared])))
 
 -- | The parents the S2 display stage accepts: S1, S1's cold media restaged with the BOOTJ003 file
--- service, and the same with its generation-2-only control.
+-- service, and the same with its generation-2-only control; then both with K1's timer journal fields.
 displayParents :: [String]
 displayParents =
   [ "d971113252041db117ff2bf1a680f2ee95eeccca4eb9020ca5491427e04e05cb"
   , "c3bbe8e85b6bcd82e8f9f77ce501a55dfcaba915ac98cb504e47e1ece7654ddf"
-  , "3339178d32f2e6b669a5dc2e3f36e4450661a4b10ec16021747d98074497ba18" ]
+  , "3339178d32f2e6b669a5dc2e3f36e4450661a4b10ec16021747d98074497ba18"
+  , "772a417a8783b546752a1b47d24c2186fce62210bf66b3a6bb95f1886f69af2a"
+  , "83ad40698840d34757fa2624dc3990468acc14d74f47760b18282ef9031d7756" ]
 
 -- | The display progress words (`xm1_trace_wire::display_progress`), above the S2 display body.
 displayProgress :: (Word32, Word32)
@@ -750,7 +753,9 @@ guardParents =
   [ "c4cf4b6d60df174f520aa6c54bc48ee85df826dc00282855101152d3b85968a9"
   , "45830502607c8d26b6d3837d2688a302aa137b0dae0fef39d3344f765322aabb"
   , "7932090d0a1a06f807a9bd1a95d03f976cc61223259b0e7f1f1df14a7f5328bd"
-  , "96a82a77bb0bcfd347ffd4af0e5037b7ad58733dc35ba641a1cbf55129624b74" ]
+  , "96a82a77bb0bcfd347ffd4af0e5037b7ad58733dc35ba641a1cbf55129624b74"
+  , "72ba9338333a48855902cb521758763d5208e7edc05d799fe2bdaa4bac1cca14"
+  , "a53cae132ccb703c8126c584f34c77a7f187b4a11bed8a641b39d9c4c8e0005b" ]
 
 -- | The S2b images the render stage accepts: owned and full stock twin.
 renderParents :: [String]
@@ -766,7 +771,79 @@ renderParents =
   , "8accd1fdbebe7f4aba2d22fc72f335fcb0b6c9a920fa73d71ae22e28fdc73f95"
   , "492197763d5aa4cad68902f491de9d949cedb4e1d642a5fdd2797c876471cac8"
   , "579ff53e18e17cae78eeb9638d23a30fb449ca40cfd1a9d8dbf967d2719517ab"
-  , "bb9717765090ccf684a7eb6734534ebcea7c26d6a0ac6fb80e2b0851a839d2d7" ]
+  , "bb9717765090ccf684a7eb6734534ebcea7c26d6a0ac6fb80e2b0851a839d2d7"
+  , "e3d9b2a2aedddb1f3208dd87913b94d249c47645b9fbe5a54455c9e941b30b8a"
+  , "98ecb992ed9a83ce85d2913df70257c4e1df97c3a84978d291421959864b3ef3" ]
+
+-- | The S3 images the timer stage accepts: owned and full stock twin.
+timerParents :: [String]
+timerParents =
+  [ "cfc87c14125a0f9a04cb641b34db2957aad5ba3aa9faf4d5fa993c53d04067f7"
+  , "888ad59fa2932aad936421bcabd3f79815d0ae44e9d6a5480d3c29d32a0bc7b0" ]
+
+-- | The stock timer extents, A then B, with the digest of their bytes in the pinned 1.50 loaders.
+timerExtents :: [(Word32, Int, String)]
+timerExtents =
+  [ (0x44a50, 0x4dc, "38c8a073a92f098b5addbd6588da422ce8ab77ed09817e721e20854129d3cf6c")
+  , (0xd4a10, 0x4dc, "f501ed7fd108fce78fc318d52aeab67f93f05e84fedce95d4db832bb39364644") ]
+
+-- | K1: the owned timer over both stock timer extents and the task-storage guard over its image-4 window, with a
+-- new build id in the record header. The twin carries the record change alone.
+composeColdTimer :: B.ByteString -> B.ByteString -> [B.ByteString] -> B.ByteString -> B.ByteString -> IO AppendStage
+composeColdTimer parent image4 timers guard guardSymbols = do
+  H.ensure (sha image4 == "f2e2acab892dafeed85171f6870a411f0a2d5eae10921b86a24630d401dcff16") "the timer stage requires canonical stock image 4"
+  artifact <- checked (TaskStorage.deriveArtifact guard guardSymbols)
+  let (guardStart, window) = TaskStorage.windowBytes artifact
+      guardStock = B.take (B.length window) (B.drop (fromIntegral (guardStart - 0x61c400)) image4)
+      extents = zip timerExtents timers
+  H.ensure (length timers == length timerExtents && all (\((start, bytes, digest), owned) ->
+      B.length owned == bytes && sha (atOffset parent start bytes) == digest && owned /= atOffset parent start bytes) extents)
+    "a timer extent is not the stock loader's or its linked image differs in length"
+  H.ensure (atOffset parent guardStart (B.length window) == guardStock && window /= guardStock)
+    "the task-storage window differs from canonical image 4"
+  let header = atOffset parent Layout.imageBase (fromIntegral Layout.headerBytes)
+      first = Layout.imageBase + Layout.headerBytes
+      priorEnd = Layout.imageBase + U.word32At header 8
+      priorBss = U.word32At header 20
+      priorBssEnd = U.word32At header 24
+      priorId = U.word32At header 16
+      rows = [(start, atOffset parent start bytes, owned) | ((start, bytes, _), owned) <- extents] ++ [(guardStart, guardStock, window)]
+      build = R.crc32 (U.putWord32 priorId <> B.concat [U.putWord32 pc <> new | (pc,_,new) <- rows])
+      body = atOffset parent first (fromIntegral (priorEnd - first))
+  prior <- checked (R.makeRecord (R.BuildId priorId) (R.BodyBounds first priorEnd) (R.Bss priorBss priorBssEnd) body)
+  H.ensure (prior == atOffset parent Layout.imageBase (B.length prior) && build /= priorId) "parent record differs from its CRC or bounds"
+  record <- checked (R.makeRecord (R.BuildId build) (R.BodyBounds first priorEnd) (R.Bss priorBss priorBssEnd) body)
+  let recordChange = (Layout.imageBase, prior, record)
+  owned <- composeChanges parent (recordChange : rows)
+  twin <- composeChanges parent [recordChange]
+  ownedCalls <- checked (Charger.prove owned)
+  _ <- checked (Charger.prove twin)
+  let changed = (Layout.imageBase, Layout.imageBase + Layout.headerBytes) : [(pc, pc + fromIntegral (B.length new)) | (pc,_,new) <- rows]
+      span' (a, b) = object ["start" .= a, "end" .= b, "parent_sha256" .= sha (atOffset parent a (fromIntegral (b-a))),
+        "owned_sha256" .= sha (atOffset owned a (fromIntegral (b-a)))]
+  pure (AppendStage owned twin (object
+    [ "card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= sha parent
+    , "ffboot_sha256" .= sha owned, "stock_role_ffboot_sha256" .= sha twin, "ffsys_sha256" .= coldSysDigest
+    , "build_id" .= build, "parent_build_id" .= priorId, "charger_callers" .= ownedCalls
+    , "timer" .= [object ["start" .= start, "end" .= (start + fromIntegral bytes), "owned_sha256" .= sha owned']
+                 | ((start, bytes, _), owned') <- extents]
+    , "task_storage" .= object ["start" .= guardStart, "end" .= (guardStart + fromIntegral (B.length window))
+        , "linked_sha256" .= sha guard, "symbols_sha256" .= sha guardSymbols]
+    , "changed_spans" .= map span' changed ]))
+
+stageColdTimer :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdTimer bootPath sysPath image4Path timerAPath timerBPath guardPath guardSymbolsPath = do
+  parent <- H.readRegular 0x2000000 bootPath
+  sys <- H.readRegular 4096 sysPath
+  image4 <- H.readRegular 0x300000 image4Path
+  timers <- mapM (H.readRegular 0x4dc) [timerAPath, timerBPath]
+  guard <- H.readRegular 0xe4 guardPath
+  guardSymbols <- H.readRegular 0x10000 guardSymbolsPath
+  H.ensure (sha parent `elem` timerParents && sha sys == coldSysDigest) "the stage requires an admitted parent FFBOOT and FFSYS"
+  AppendStage owned twin report <- composeColdTimer parent image4 timers guard guardSymbols
+  work <- getEnv "XM1_RUN_WORK"
+  B.writeFile (work </> "stock-role-ffboot.bin") twin
+  writeColdStage sys owned [("cold-timer-sd.json", report)]
 
 writeColdStage :: B.ByteString -> B.ByteString -> [(FilePath, Value)] -> IO ()
 writeColdStage sys boot reports = do
@@ -857,6 +934,8 @@ main = getArgs >>= \args -> case args of
     stageAppend "cold-guard-sd.json" guardParents 0x2000 composeColdGuard parentBoot parentSys body symbols
   ["cold-render", parentBoot, parentSys, body, symbols] ->
     stageAppend "cold-render-sd.json" renderParents 0x40000 composeColdRender parentBoot parentSys body symbols
+  ["cold-timer", parentBoot, parentSys, image4, timerA, timerB, guard, guardSymbols] ->
+    stageColdTimer parentBoot parentSys image4 timerA timerB guard guardSymbols
   ["root-startup-resident", image5, image5Symbols, plain, plainSymbols, parentBoot, parentSys, dat, image4] -> do
     image5Artifact <- linked 388 image5 image5Symbols
     plainArtifact <- linked 244 plain plainSymbols
@@ -900,6 +979,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-display PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 DISPLAY_BIN DISPLAY_SYMBOLS"
       ,"       stage-root-telemetry cold-guard PARENT_FFBOOT PARENT_FFSYS GUARD_BIN GUARD_SYMBOLS"
       ,"       stage-root-telemetry cold-render PARENT_FFBOOT PARENT_FFSYS RENDER_BIN RENDER_SYMBOLS"
+      ,"       stage-root-telemetry cold-timer PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 TIMER_A_BIN TIMER_B_BIN TASK_STORAGE_BIN TASK_STORAGE_SYMBOLS"
       ,"       stage-root-telemetry (cold-file-service | cold-journal-read-probe | cold-journal-write-probe) PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF"
       ,"       stage-root-telemetry cold-journal-startup-probe PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
       ,"       stage-root-telemetry cold-journal-startup-workers PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
