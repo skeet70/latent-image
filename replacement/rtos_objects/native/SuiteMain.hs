@@ -4,11 +4,11 @@
 -- stage bins, through the cached native batch, and writes a terminal JSON.
 module Main (main) where
 
-import Control.Monad (forM_, unless)
+import Control.Monad (forM, forM_, unless)
 import Data.Aeson (object, (.=), encode)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as BL
-import Data.List (intercalate, isPrefixOf)
+import Data.List (intercalate, isPrefixOf, sort)
 import Data.Word (Word32)
 import Emulation.CachedNativeBatch (defaultNativeCacheRoot)
 import Emulation.Sha256 (sha256File, sha256Hex)
@@ -52,12 +52,23 @@ main = do
   loaderBBytes <- B.readFile loaderB
   -- K4: the owned role boots the staged FFBOOT's loader A with its bank body, named by the K4 link symbols.
   -- Loader B is stock in K4 and is not run.
+  -- K5: `--staged-helper-symbols` adds the wait helpers' entry stubs and bank body named by the K5 link symbols.
+  -- Each `--mutant NAME:FFBOOT:K5_SYMBOLS:CASE,...` boots a K5 fault variant that must differ on the named cases.
   stagedFfboot <- optional "--staged-ffboot"
   stagedSymbols <- optional "--staged-symbols"
+  helperSymbols <- optional "--staged-helper-symbols"
+  helperTable <- traverse readFile helperSymbols
   stagedA <- case (stagedFfboot, stagedSymbols) of
-    (Just ffboot, Just symbols) -> Just <$> (stagedPayload <$> B.readFile ffboot <*> readFile symbols)
+    (Just ffboot, Just symbols) -> Just <$> (stagedPayload <$> B.readFile ffboot <*> readFile symbols <*> pure helperTable)
     (Just _, Nothing) -> failH "--staged-ffboot needs --staged-symbols"
     _ -> pure Nothing
+  mutants <- forM (repeated "--mutant" arguments) $ \spec -> case splitOn ':' spec of
+    [name, ffboot, symbols, expected] -> do
+      k4 <- maybe (failH "--mutant needs --staged-symbols") readFile stagedSymbols
+      payload <- either failH pure =<< (stagedPayload <$> B.readFile ffboot <*> pure k4 <*> (Just <$> readFile symbols))
+      digest <- sha256Hex <$> sha256File ffboot
+      pure (name, digest, payload, splitOn ',' expected)
+    _ -> failH "--mutant takes NAME:FFBOOT:K5_SYMBOLS:CASE,..." 
   (ownedAImage, ownedBImage) <- case (stagedA, aggregate) of
     (Just staged, _) -> either failH (\payload -> pure (payload, payload)) staged
     (_, Just images) -> pure images
@@ -96,6 +107,9 @@ main = do
       wrongRunA <- runFamily runner cacheRoot (takeDirectory resultsPath </> "wrong-domain-a") facts DomainA stockA wrongA
       wrongRunB <- runFamily runner cacheRoot (takeDirectory resultsPath </> "wrong-domain-b") facts DomainB stockB wrongB
       pure [(DomainA, wrongRunA), (DomainB, wrongRunB)]
+  mutantRuns <- forM mutants $ \(name, digest, payload, expected) -> do
+    run <- runFamily runner cacheRoot (takeDirectory resultsPath </> ("mutant-" ++ name)) facts DomainA stockA payload
+    pure (name, digest, expected, run)
   let runs = runA : maybe [] pure runB
       requiredVariantCases = ["helper-release-queued"]
       variantDiffers (Left _) = True
@@ -129,6 +143,18 @@ main = do
           ++ [(name, "control did not reject its mutation") | run <- runs, (name, False) <- familyControls run]
           ++ [(show domain, "the pre-correction wrong variant was not detected")
              | (domain, run) <- wrongRuns, not (variantDetected run)]
+          ++ [(name, "the mutant was not detected on " ++ intercalate ", " [c | c <- expected, c `notElem` variantDiffering run])
+             | (name, _, expected, run) <- mutantRuns, not (all (`elem` variantDiffering run) expected)]
+      mutantRow (name, digest, expected, run) =
+        object
+          [ "name" .= ("mutant-" ++ name)
+          , "domain" .= show DomainA
+          , "image_sha256" .= (digest :: String)
+          , "expected" .= ("the mutant is reported different: " ++ intercalate ", " expected)
+          , "reported" .= all (`elem` variantDiffering run) expected
+          , "differences" .= variantDiffering run
+          , "diagnostic_differences" .= ([] :: [String])
+          ]
       rows run =
         [ object
             [ "id" .= (name ++ "-" ++ show (familyDomain run))
@@ -182,7 +208,7 @@ main = do
           , "runner_sha256" .= runnerDigest
           , "suite_sha256" .= executableDigest
           ]
-      controls = variantRows
+      controls = variantRows ++ map mutantRow mutantRuns
       observationControls = concatMap (\run -> map (observationRow run) (familyControls run)) runs
       guards =
         [ object
@@ -240,9 +266,10 @@ main = do
   unless (null failures) exitFailure
 
 -- | The staged loader A's code below its data window at 0x4da80, its entry veneers and its bank body between
--- `__k4_bank_start` and `__k4_bank_end`.
-stagedPayload :: B.ByteString -> String -> Either String Payload
-stagedPayload ffboot table = do
+-- `__k4_bank_start` and `__k4_bank_end`; with K5's symbols also the five helper entry stubs and the bank body between
+-- `__k5_bank_start` and `__k5_bank_end`.
+stagedPayload :: B.ByteString -> String -> Maybe String -> Either String Payload
+stagedPayload ffboot table helperTable = do
   let base = 0x40000
       slice :: Word32 -> Word32 -> B.ByteString
       slice address size = B.take (fromIntegral size) (B.drop (fromIntegral address) ffboot)
@@ -256,7 +283,29 @@ stagedPayload ffboot table = do
     _ -> Left "the K4 symbols do not bound one bank body"
   unless (length veneers == 8 && all (\(address, size) -> size == 4 && any (\(lo, width) -> address >= lo && address < lo + width) runs) veneers)
     (Left "the K4 symbols do not name eight entry veneers inside the flag runs")
-  pure (Staged (StagedPayload (Image base (slice base (0x4da80 - base))) bank veneers runs))
+  (helperBanks, stubs, helperRuns) <- case helperTable of
+    Nothing -> Right ([], [], [])
+    Just text -> do
+      let helperRows' = [(address, size, symbol) | row <- lines text, [a, s, _, symbol] <- [words row]
+                        , [(address, "")] <- [readHex a], [(size, "")] <- [readHex s]] :: [(Word32, Word32, String)]
+          helperAt name = [address | (address, _, symbol) <- helperRows', symbol == name]
+          stubs' = [(address, size) | (address, size, _) <- helperRows', size > 0, address < 0xb00000]
+          runs' = [(0x444e4, 0x150), (0x44744, 0x27c)]
+      helperBank <- case (helperAt "__k5_bank_start", helperAt "__k5_bank_end") of
+        ([low], [high]) -> Right (Agg.BankImage low (slice low (high - low)))
+        _ -> Left "the K5 symbols do not bound one bank body"
+      unless (sort (map fst stubs') == [0x444e4, 0x44568, 0x44744, 0x44800, 0x448e4] && all ((== 16) . snd) stubs')
+        (Left "the K5 symbols do not name five 16-byte entry stubs at the helper entries")
+      Right ([helperBank], stubs', runs')
+  pure (Staged (StagedPayload (Image base (slice base (0x4da80 - base))) (bank : helperBanks) (veneers ++ stubs) (runs ++ helperRuns) (not (null stubs))))
+
+repeated :: String -> [String] -> [String]
+repeated flag arguments = [value | (key, value) <- zip arguments (drop 1 arguments), key == flag]
+
+splitOn :: Char -> String -> [String]
+splitOn separator text = case break (== separator) text of
+  (piece, []) -> [piece]
+  (piece, _ : rest) -> piece : splitOn separator rest
 
 hex32 :: Word32 -> String
 hex32 value = "0x" ++ replicate (8 - length text) '0' ++ text

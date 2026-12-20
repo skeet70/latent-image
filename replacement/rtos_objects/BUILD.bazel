@@ -385,6 +385,75 @@ _K4_RUNS = {
     for variant, _ in _K4_BUILDS
 ]
 
+# K5: loader A's five wait helpers as entry stubs over their retired stock extents, the bodies in the bank above
+# K4's flag page, over the stock scheduler, K1's timer and the stock forced-release core 0x446fc. Each control
+# adds one fault on the route; each mutant one fault on every call, for the native oracle to detect.
+_K5_BUILDS = [
+    ("", []),
+    ("-release-without-insert-control", ["release-without-insert-control"]),
+    ("-short-arm-control", ["short-arm-control"]),
+    ("-fifo-only-control", ["fifo-only-control"]),
+    ("-mutant-skip-insert", ["mutant-skip-insert"]),
+    ("-mutant-zero-deadline", ["mutant-zero-deadline"]),
+]
+
+_K5_RUNS = {
+    "low": ".helper_low",
+    "high": ".helper_high",
+    "bank": ".bank",
+}
+
+[
+    xm1_rust_staticlib(
+        name = "k5%s-a-rust" % variant,
+        src = "stage/k5.rs",
+        crate_name = "xm1_rtos_k5_helpers",
+        data = [
+            "stage/helper_progress.rs",
+            "//replacement/rtos_layout:src/lib.rs",
+            "//replacement/rtos_reservation:src/lib.rs",
+        ],
+        rlib_deps = {"xm1_trace_wire": "//replacement/trace/wire:arm"},
+        rustc_flags = [
+            flag
+            for feature in features
+            for flag in ["--cfg", "'feature=\"%s\"'" % feature]
+        ] + ["-C", "lto=fat", "-C", "llvm-args=-min-jump-table-entries=1000", "-C", "llvm-args=-inline-threshold=4000"],
+    )
+    for variant, features in _K5_BUILDS
+]
+
+[
+    xm1_rust_elf(
+        name = "k5%s-a" % variant,
+        rust_staticlib = ":k5%s-a-rust" % variant,
+        link_script = "k5-a.ld",
+        link_includes = ["k5-a-seams.ld"],
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
+        entry = "xm1_helper_release",
+    )
+    for variant, _ in _K5_BUILDS
+]
+
+[
+    genrule(
+        name = "k5%s-a-runs" % variant,
+        srcs = [":k5%s-a.elf" % variant],
+        outs = ["k5%s-a-%s.bin" % (variant, run) for run in _K5_RUNS],
+        cmd = " && ".join([
+            "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j %s $(location :k5%s-a.elf) $(location k5%s-a-%s.bin)" % (
+                section,
+                variant,
+                variant,
+                run,
+            )
+            for run, section in _K5_RUNS.items()
+        ]),
+        tools = ["@lab_llvm//:bin/llvm-objcopy"],
+    )
+    for variant, _ in _K5_BUILDS
+]
+
 filegroup(
     name = "shim-catalog-data",
     srcs = glob(["shims.json", "**/*.json", "**/*.ld"]) + ["BUILD.bazel"],

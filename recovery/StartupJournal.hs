@@ -32,13 +32,15 @@ generationTag = "XM1JNL01BOOTJ003"
 
 -- | The startup-state block (`xm1_trace_wire::journal::state`), right after Task 28's stack field, runs to the
 -- CRC. The S3 layout holds 0x314 bytes of it; K1's adds the timer fields at 0x314..0x370, K2's the queue
--- fields at 0x370..0x3c0, K3's the semaphore fields at 0x3c0..0x474, K4's the flag fields at 0x474..0x4e0.
-stateMinimumBytes, timerStateBytes, queueStateBytes, semaphoreStateBytes, flagStateBytes :: Int
+-- fields at 0x370..0x3c0, K3's the semaphore fields at 0x3c0..0x474, K4's the flag fields at 0x474..0x4e0, K5's
+-- the helper fields at 0x4e0..0x540.
+stateMinimumBytes, timerStateBytes, queueStateBytes, semaphoreStateBytes, flagStateBytes, helperStateBytes :: Int
 stateMinimumBytes = 0x314
 timerStateBytes = 0x370
 queueStateBytes = 0x3c0
 semaphoreStateBytes = 0x474
 flagStateBytes = 0x4e0
+helperStateBytes = 0x540
 
 wordAt :: B.ByteString -> Int -> Word32
 wordAt bytes at = sum [fromIntegral (B.index bytes (at + i)) * 256 ^ i | i <- [0 .. 3 :: Int]]
@@ -298,7 +300,8 @@ stateJson block = object (
   ++ ["timer" .= timerJson | length block >= timerStateBytes `div` 4]
   ++ ["queue" .= queueJson | length block >= queueStateBytes `div` 4]
   ++ ["semaphore" .= semaphoreJson | length block >= semaphoreStateBytes `div` 4]
-  ++ ["flag" .= flagJson | length block >= flagStateBytes `div` 4])
+  ++ ["flag" .= flagJson | length block >= flagStateBytes `div` 4]
+  ++ ["helper" .= helperJson | length block >= helperStateBytes `div` 4])
   where
     at :: Int -> Word32
     at offset = if offset `div` 4 < length block then block !! (offset `div` 4) else 0
@@ -489,6 +492,36 @@ stateJson block = object (
              , "task_sets" .= low (flagWord 1 3), "handler_sets" .= high (flagWord 1 3) ])
       , "named" .= [flagNamedJson index | index <- [0 .. length flagIds - 1]]
       , "causes" .= (flagCauses :: [String]) ]
+    -- `helper_progress` is present when its staged magic "HPG1" reads back. Its first 13 summary words are copied
+    -- from 0x4e0, the gate-task rows 8 B each from 0x514.
+    helperPage = at 0x53c == 0x31475048
+    helperWord index = at (0x4e0 + 4 * index)
+    helperName :: Word32 -> String
+    helperName code = case code of
+      1 -> "release"
+      2 -> "forced-release"
+      3 -> "enqueue"
+      4 -> "timed-enqueue"
+      5 -> "arm"
+      _ -> "none"
+    helperGateJson index = let row = at (0x514 + 8 * index) in object
+      [ "id" .= (gateIds !! index), "helper" .= helperName (row `shiftR` 24)
+      , "caller_return" .= hex (row .&. 0xffffff), "tick" .= at (0x518 + 8 * index) ]
+    -- Release anomalies stock does not check.
+    helperCauses =
+      [ cause ++ "-a:" ++ show count
+      | helperPage, (cause, count) <- [("helper-wait-block-null", low (helperWord 11)), ("helper-release-not-waiting", high (helperWord 11))]
+      , count /= 0 ]
+    helperJson = object
+      [ "page" .= helperPage
+      , "releases" .= helperWord 0, "release_timers" .= helperWord 1, "release_terminates" .= helperWord 2
+      , "release_priorities" .= helperWord 3, "release_suspended" .= helperWord 4, "release_changed" .= helperWord 5
+      , "forced_releases" .= helperWord 6, "enqueues" .= low (helperWord 7), "timed_enqueues" .= high (helperWord 7)
+      , "arms" .= helperWord 8, "last_arm_ticks" .= helperWord 9
+      , "nonempty_fifo_enqueues" .= low (helperWord 10), "nonempty_priority_enqueues" .= high (helperWord 10)
+      , "wait_block_null" .= low (helperWord 11), "not_waiting" .= high (helperWord 11), "control_count" .= helperWord 12
+      , "gate_tasks" .= [helperGateJson index | index <- [0 .. length gateIds - 1]]
+      , "causes" .= (helperCauses :: [String]) ]
 
 ringJson :: StartupRing -> Value
 ringJson ring = object

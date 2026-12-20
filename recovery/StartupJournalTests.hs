@@ -230,4 +230,19 @@ main = do
       (flagField (k4 (replicate 45 0) flagTimedOut)) == Just True)
   expect "without the flag page magic the flag counters name no cause"
     (fmap (contains "\"causes\":[]") (flagField (k4 (replicate 45 0) (init flagTimedOut ++ [0]))) == Just True)
+  let k5 helper = layoutSlot 17 0x540 2 7 10 [] [] (0, 0, [])
+        (0x31425453 : replicate (0x3c0 `div` 4 - 1) 0 ++ replicate 45 0 ++ replicate 27 0 ++ helper)
+      -- Task 73 (the fifth gate row) was last released (helper 1) from return address 0xb19234 at tick 900.
+      released = [5, 0, 0, 0, 0, 5] ++ replicate 7 0 ++ replicate 8 0 ++ [0xb19234 .|. 1 `shiftL` 24, 900, 0x31475048]
+      -- One release found a null wait-block pointer.
+      nullWait = replicate 11 0 ++ [1, 0] ++ replicate 10 0 ++ [0x31475048]
+      helperField = fmap (L.unpack . encode) . stateFieldOf "helper" seedSlot
+  expect "a gate task's last helper operation is a decoded field, not a cause"
+    (fmap (\text -> contains "\"helper\":\"release\"" text && contains "\"tick\":900" text && contains "\"causes\":[]" text)
+      (helperField (k5 released)) == Just True)
+  expect "a null wait block at release names the helper anomaly"
+    (fmap (contains "\"causes\":[\"helper-wait-block-null-a:1\"]") (helperField (k5 nullWait)) == Just True)
+  expect "without the helper page magic the helper counters name no cause"
+    (fmap (contains "\"causes\":[]") (helperField (k5 (init nullWait ++ [0]))) == Just True)
+  expect "a K4 startup-state block has no helper fields" (stateFieldOf "helper" seedSlot (k4 (replicate 45 0) flagless) == Nothing)
   putStrLn "startup journal tests passed"

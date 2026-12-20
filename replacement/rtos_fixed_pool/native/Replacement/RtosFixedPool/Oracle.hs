@@ -367,16 +367,20 @@ data Image = Image {imageBase :: Word32, imageBytes :: B.ByteString, imageSymbol
 
 -- | K2: a whole staged loader over the stock scheduler and helpers, its K2 code spans and the stock runs they
 -- replace. B keeps its stock delete.
-data Staged = Staged {stagedSpans :: [(Word32, Word32)], stagedRuns :: [(Word32, Word32)]}
+data Staged = Staged {stagedSpans :: [(Word32, Word32)], stagedRuns :: [(Word32, Word32)], stagedHelperBank :: Maybe Agg.BankImage}
 
 -- | The rows whose C1 correction K2's `stock-parity` build replaces with stock's behaviour.
 stockParityRows :: [String]
 stockParityRows = ["create-unrounded-end", "release-double", "release-unallocated", "unchecked-deleted", "unchecked-never-created"]
 
 -- | `xm1_trace_wire::queue_progress`, through the uncached alias the K2 bodies write it by.
-queueProgressBase, queueProgressBytes :: Word32
+queueProgressBase, queueProgressBytes, helperProgressBase, helperProgressBytes :: Word32
 queueProgressBase = 0x40b18000
 queueProgressBytes = 0x810
+-- | `xm1_trace_wire::helper_progress`, which the K5 helper bodies write through the same alias; `stagedHelperBank`
+-- is their bank body.
+helperProgressBase = 0x40b20000
+helperProgressBytes = 0x100
 
 data Run = Run
   { runDomain :: Domain
@@ -1179,6 +1183,8 @@ pages facts one =
        , Page (RegionId "bank-b") (bank DomainB) 4 Device (B.replicate 4 0)
        , Page (RegionId "queue-progress") (GuestAddress queueProgressBase) (fromIntegral queueProgressBytes) ReadWrite
            (B.replicate (fromIntegral queueProgressBytes) 0)
+       , Page (RegionId "helper-progress") (GuestAddress helperProgressBase) (fromIntegral helperProgressBytes) ReadWrite
+           (B.replicate (fromIntegral helperProgressBytes) 0)
        ]
 
 contains :: GuestAddress -> Int -> Page -> Bool
@@ -1271,6 +1277,7 @@ caseSpec facts executing role loader owned one
       , caseRegions =
           codeRegions
             ++ [mkRegion (RegionId "bank") (wire bankAt) (B.length bankContent) ReadExecute bankContent | role == OwnedRole, Just (Agg.BankImage bankAt bankContent) <- [imageBank owned]]
+            ++ [mkRegion (RegionId "bank-1") (wire bankAt) (B.length bankContent) ReadExecute bankContent | role == OwnedRole, Just (Agg.BankImage bankAt bankContent) <- [stagedHelperBank =<< imageStaged owned]]
             ++ [mkRegion ident (wire (guestWord address)) size permission (overlay address background words') | Page ident address size permission background <- dataPages]
             ++ [mkRegion (RegionId "continuations") (wire exitAddress) (fromIntegral (stopAddress - exitAddress + 4)) ReadExecute (continuationBytes executing)]
       , caseFunctions = [(wire address, size) | (address, size) <- functionSpans ++ bankSpans ++ [(driverEntry, driverSize), (expiryEntry, expirySize), (deleteEntry, deleteSize)]]
@@ -1316,7 +1323,7 @@ caseSpec facts executing role loader owned one
       let starts = sort (nub (address : address + size :
             [at | (at, _) <- symbolSpans owned, at > address, at < address + size]))
        in [(lo, hi - lo) | (lo, hi) <- zip starts (drop 1 starts)]
-    bankSpans = [(Agg.bankBase fixed, fromIntegral (B.length (Agg.bankBytes fixed))) | role == OwnedRole, Just fixed <- [imageBank owned]]
+    bankSpans = [(Agg.bankBase fixed, fromIntegral (B.length (Agg.bankBytes fixed))) | role == OwnedRole, Just fixed <- imageBank owned : [stagedHelperBank =<< imageStaged owned]]
     (codeBase, codeTop) = codeBounds executing role owned
     readonly = [(Agg.placementAddress p, Agg.placementAddress p + Agg.placementBytes p)
       | role == OwnedRole, p <- imagePlacements owned, Agg.placementBytes p > 0
@@ -1515,7 +1522,7 @@ compareFamily image facts executing one stockSpec ownedSpec stock owned =
           [address] -> Just address
           _ -> Nothing
     ownedExpectation = maybe (caseStock one) id (caseOwned one)
-    compared = [ident | Page ident _ _ _ _ <- pages facts one, ident `notElem` map RegionId ["stack", "target-stack", "driver-stack", "queue-progress"]]
+    compared = [ident | Page ident _ _ _ _ <- pages facts one, ident `notElem` map RegionId ["stack", "target-stack", "driver-stack", "queue-progress", "helper-progress"]]
     memory observation = M.fromList [(ident, normalizeTimer ident (normalize ident bytes)) | (ident, bytes) <- nativeMemory observation, ident `elem` compared]
     kernelIdents = if executing == DomainA then [RegionId "kernel-a"] else [RegionId "kernel-b"]
     normalize ident bytes

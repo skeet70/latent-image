@@ -91,7 +91,7 @@ pub mod journal {
     pub const WRAP_OFFSET: u32 = RECORDS_OFFSET + RECORDS_BYTES;
     /// The latest records, overwritten oldest first; `written` counts every record past `CAPACITY`.
     /// The card holds sequences `first..written` in order from the first record, not ring positions.
-    pub const WRAP_CAPACITY: u32 = 23;
+    pub const WRAP_CAPACITY: u32 = 17;
     pub const WRAP_BYTES: u32 = WRAP_CAPACITY * super::RECORD_BYTES;
     /// Summary: used request rows, used retained rows, then the rows.
     pub const SUMMARY_OFFSET: u32 = WRAP_OFFSET + WRAP_HEADER_BYTES + WRAP_BYTES;
@@ -229,7 +229,18 @@ pub mod journal {
         pub const FLAG_NAMED: u32 = 0x4ac;
         /// `flag_progress::MAGIC_WORD` as read.
         pub const FLAG_MAGIC: u32 = 0x4dc;
-        pub const BYTES: u32 = 0x4e0;
+        /// Copies of `helper_progress` `HELPER_RANGES`, 0 when the page magic is absent: the first `HELPER_WORDS`
+        /// summary words, then the gate-task rows.
+        pub const HELPER: u32 = 0x4e0;
+        pub const HELPER_WORDS: u32 = 13;
+        pub const HELPER_RANGES: [(u32, u32); 2] = [
+            (super::super::helper_progress::SUMMARY, super::super::helper_progress::SUMMARY + 4 * HELPER_WORDS),
+            (super::super::helper_progress::GATE, super::super::helper_progress::SITES),
+        ];
+        pub const HELPER_GATE: u32 = 0x514;
+        /// `helper_progress::MAGIC_WORD` as read.
+        pub const HELPER_MAGIC: u32 = 0x53c;
+        pub const BYTES: u32 = 0x540;
         const _: () = assert!(TIMER_PROGRESS + 2 * super::super::display_progress::TIMER_ROW_BYTES == TIMER_KERNEL);
         const _: () = assert!(TIMER_KERNEL + 2 * 4 * TIMER_KERNEL_WORDS == TASK_POOL_CURSOR);
         const _: () = assert!(QUEUE + 2 * 4 * QUEUE_WORDS == GATE_CHANNEL_SAMPLES);
@@ -239,6 +250,9 @@ pub mod journal {
         const _: () = assert!(GATE_TASK_WAITS + 16 * GATE_TASK_IDS.len() as u32 == SEMAPHORE_MAGIC);
         const _: () = assert!(FLAG + FLAG_RANGES[0].1 - FLAG_RANGES[0].0 == FLAG_NAMED);
         const _: () = assert!(FLAG_NAMED + FLAG_RANGES[1].1 - FLAG_RANGES[1].0 == FLAG_MAGIC);
+        const _: () = assert!(HELPER + HELPER_RANGES[0].1 - HELPER_RANGES[0].0 == HELPER_GATE);
+        const _: () = assert!(HELPER_GATE + HELPER_RANGES[1].1 - HELPER_RANGES[1].0 == HELPER_MAGIC);
+        const _: () = assert!(GATE_TASK_IDS.len() as u32 == super::super::helper_progress::GATE_TASKS.len() as u32);
     }
     /// The BOOTJ003 file service's `XM1_JOURNAL_STARTUP_RECEIPT` (0xaee020) phase word, inside
     /// `STARTUP_WRITTEN_PHASES` once generation 2 was written.
@@ -502,4 +516,67 @@ pub mod flag_progress {
     pub const BYTES: u32 = ROWS + 2 * FLAG_COUNT * ROW_BYTES;
     const _: () = assert!(CONTROL == 4 * (SUMMARY_WORDS - 1) && WINDOW_BYTES <= 248 && WINDOW_BYTES <= ROWS);
     const _: () = assert!(BASE >= super::semaphore_progress::BASE + super::semaphore_progress::BYTES);
+}
+
+/// Owned domain-A wait-helper counters (K5) in the fixed bank, written through the uncached alias with interrupts
+/// masked on core 0. `[BASE, BASE + WINDOW_BYTES)` is the USB witness window.
+pub mod helper_progress {
+    pub const BASE: u32 = 0xb2_0000;
+    pub const ALIAS: u32 = 0x4000_0000;
+    /// Staged with the owned helpers, followed by the image's build id; an image without them reads 0 here.
+    pub const MAGIC: u32 = u32::from_le_bytes(*b"HPG1");
+    pub const MAGIC_WORD: u32 = BASE;
+    pub const BUILD: u32 = 0x04;
+    /// The return address of the latest helper call, stored by the entry stub at the helper's stock address.
+    pub const CALLER: u32 = 0x08;
+    pub const SUMMARY: u32 = 0x0c;
+    pub const SUMMARY_WORDS: u32 = 14;
+    /// `0x44568` calls.
+    pub const RELEASES: u32 = 0x00;
+    /// Releases that removed an armed timer.
+    pub const RELEASE_TIMERS: u32 = 0x04;
+    /// Releases that took the terminate-pending path (`T+0x24`).
+    pub const RELEASE_TERMINATES: u32 = 0x08;
+    /// Releases that applied a pending priority (`T+0x28`).
+    pub const RELEASE_PRIORITIES: u32 = 0x0c;
+    /// Releases that left the task suspended (state 4).
+    pub const RELEASE_SUSPENDED: u32 = 0x10;
+    /// Releases that returned nonzero ("ready changed").
+    pub const RELEASE_CHANGED: u32 = 0x14;
+    /// `0x44744` calls.
+    pub const FORCED: u32 = 0x18;
+    /// `0x44800` calls in the low half, `0x448e4` calls in the high half, each saturating.
+    pub const ENQUEUES: u32 = 0x1c;
+    /// Arms that armed a timer (timeout > 0), through `0x448e4` or `0x444e4`.
+    pub const ARMS: u32 = 0x20;
+    /// The latest armed deadline minus the tick it was armed at.
+    pub const LAST_ARM: u32 = 0x24;
+    /// Enqueues into a non-empty queue: FIFO in the low half, priority-ordered in the high half, each saturating.
+    pub const NONEMPTY: u32 = 0x28;
+    /// Releases (both kinds) whose wait-block pointer was 0 in the low half, whose task state lacked WAIT in the
+    /// high half, each saturating. The release proceeds as stock's does.
+    pub const ANOMALIES: u32 = 0x2c;
+    /// The control variants' count of examined operations.
+    pub const CONTROL: u32 = 0x30;
+    /// Helper calls whose return address found no free `SITES` row.
+    pub const OTHER_SITES: u32 = 0x34;
+    /// One row per `GATE_TASKS` entry (domain A task slots): the task's last helper operation as caller return
+    /// address (bits 0..24) | helper id << 24, then the A tick it ran at.
+    pub const GATE: u32 = SUMMARY + 4 * SUMMARY_WORDS;
+    pub const GATE_TASKS: [u32; 5] = [1, 28, 34, 59, 73];
+    pub const GATE_ROW_BYTES: u32 = 8;
+    /// Helper ids in `GATE` rows.
+    pub const HELPER_RELEASE: u32 = 1;
+    pub const HELPER_FORCED: u32 = 2;
+    pub const HELPER_ENQUEUE: u32 = 3;
+    pub const HELPER_TIMED_ENQUEUE: u32 = 4;
+    pub const HELPER_ARM: u32 = 5;
+    /// `SITE_ROWS` rows of caller return address and calls, claimed in first-call order.
+    pub const SITES: u32 = GATE + GATE_ROW_BYTES * GATE_TASKS.len() as u32;
+    pub const SITE_ROWS: u32 = 16;
+    pub const SITE_ROW_BYTES: u32 = 8;
+    pub const WINDOW_BYTES: u32 = SITES + SITE_ROWS * SITE_ROW_BYTES;
+    pub const BYTES: u32 = WINDOW_BYTES;
+    const _: () = assert!(OTHER_SITES == 4 * (SUMMARY_WORDS - 1) && WINDOW_BYTES <= 248);
+    const _: () = assert!(BASE >= super::flag_progress::BASE + super::flag_progress::BYTES);
 }

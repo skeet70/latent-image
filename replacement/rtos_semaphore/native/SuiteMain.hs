@@ -9,7 +9,7 @@ import Data.Aeson (object, (.=), encode)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as BL
 import Data.Maybe (isJust)
-import Data.List (intercalate)
+import Data.List (intercalate, sort)
 import Data.Word (Word32)
 import Numeric (readHex)
 import Emulation.CachedNativeBatch (defaultNativeCacheRoot)
@@ -40,6 +40,7 @@ main = do
   -- Loader B is stock in K3 and is not run.
   stagedFfboot <- optional "--staged-ffboot"
   stagedSymbols <- optional "--staged-symbols"
+  helperSymbols <- optional "--staged-helper-symbols"
   let staged = isJust stagedFfboot
   ownedA <- maybe (required "--owned-a-bin") pure stagedFfboot
   ownedB <- if staged then pure loaderB else required "--owned-b-bin"
@@ -103,8 +104,9 @@ main = do
   checkStorageBudget (takeDirectory resultsPath)
   createDirectoryIfMissing True cacheRoot
   stagedTable <- traverse readFile stagedSymbols
+  helperTable <- traverse readFile helperSymbols
   stagedA <- case (stagedFfboot, stagedTable) of
-    (Just _, Just table) -> Just <$> stagedImage ownedABytes loaderABytes table
+    (Just _, Just table) -> Just <$> stagedImage ownedABytes table helperTable
     (Just _, Nothing) -> failH "--staged-ffboot needs --staged-symbols"
     _ -> pure Nothing
   let stockA = Image 0x40000 loaderABytes [] [] [] 0 Nothing Nothing
@@ -246,9 +248,10 @@ familyOf :: String -> String
 familyOf = takeWhile (/= '-')
 
 -- | The staged loader A's code below its data window at 0x4da80, its entry veneers and its bank body between
--- `__k3_bank_start` and `__k3_bank_end`.
-stagedImage :: B.ByteString -> B.ByteString -> String -> IO Image
-stagedImage ffboot _ table = do
+-- `__k3_bank_start` and `__k3_bank_end`; with K5's symbols also the five helper entry stubs and their bank body
+-- between `__k5_bank_start` and `__k5_bank_end`.
+stagedImage :: B.ByteString -> String -> Maybe String -> IO Image
+stagedImage ffboot table helperTable = do
   let base = 0x40000
       slice :: Word32 -> Word32 -> B.ByteString
       slice address size = B.take (fromIntegral size) (B.drop (fromIntegral address) ffboot)
@@ -262,7 +265,20 @@ stagedImage ffboot _ table = do
     _ -> failH "the K3 symbols do not bound one bank body"
   unless (length veneers == 7 && all (\(address, size) -> size == 4 && any (\(lo, width) -> address >= lo && address < lo + width) runs) veneers)
     (failH "the K3 symbols do not name seven entry veneers inside the semaphore runs")
-  pure (Image base (slice base (0x4da80 - base)) [] [] [] 0 (Just bank) (Just (Staged veneers runs)))
+  (stubs, helperRuns, helperBank) <- case helperTable of
+    Nothing -> pure ([], [], Nothing)
+    Just text -> do
+      let helperRows = [(address, size, symbol) | row <- lines text, [a, s, _, symbol] <- [words row]
+                       , [(address, "")] <- [readHex a], [(size, "")] <- [readHex s]] :: [(Word32, Word32, String)]
+          helperAt name = [address | (address, _, symbol) <- helperRows, symbol == name]
+          stubs' = [(address, size) | (address, size, _) <- helperRows, size > 0, address < 0xb00000]
+      helperBody <- case (helperAt "__k5_bank_start", helperAt "__k5_bank_end") of
+        ([low], [high]) -> pure (Agg.BankImage low (slice low (high - low)))
+        _ -> failH "the K5 symbols do not bound one bank body"
+      unless (sort (map fst stubs') == [0x444e4, 0x44568, 0x44744, 0x44800, 0x448e4] && all ((== 16) . snd) stubs')
+        (failH "the K5 symbols do not name five 16-byte entry stubs at the helper entries")
+      pure (stubs', [(0x444e4, 0x150), (0x44744, 0x27c)], Just helperBody)
+  pure (Image base (slice base (0x4da80 - base)) [] [] [] 0 (Just bank) (Just (Staged (veneers ++ stubs) (runs ++ helperRuns) helperBank)))
 
 ownedImage :: Domain -> B.ByteString -> Maybe [Agg.AggregateSymbol] -> Maybe [Agg.SectionPlacement] -> Maybe Agg.CarrierUnion -> Maybe Agg.BankImage -> Image
 ownedImage domain bytes Nothing _ _ _ = Image (minimum (map fst (extents domain))) bytes [] [] [] 0 Nothing Nothing
