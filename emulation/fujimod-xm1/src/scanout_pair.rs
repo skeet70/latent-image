@@ -28,7 +28,8 @@ const USAGE: &str = "scanout-pair stock CONTRACT DAT ANALYSIS RUN ROM OUTPUT\n\
     scanout-pair owned-sd (play|menu|play-engine-zero|menu-engine-zero) CONTRACT ANALYSIS RUN ROM DAT COMMITTED_NAND CARD FFBOOT_BYTES STOCK_DIR OUTPUT\n\
     scanout-pair check STOCK_DIR OWNED_DIR REPORT_JSON\n\
     scanout-pair qualify STOCK_DIR OWNED_DIR REGISTER_ORDER_DIR SKIPPED_DRAIN_DIR REPORT_JSON\n\
-    scanout-pair transactions STOCK_DIR OWNED_DIR REPORT_JSON";
+    scanout-pair transactions STOCK_DIR OWNED_DIR REPORT_JSON\n\
+    scanout-pair tail BASE_DIR CANDIDATE_DIR REPORT_JSON";
 const ALIAS: u32 = 0x4000_0000;
 const IMAGE4: u32 = 0x61c400;
 const LABEL: &str = "scanout";
@@ -1158,6 +1159,52 @@ fn check(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value, String
     }))
 }
 
+/// Two owned roles with the same display contract that replayed one stock receipt, whose images differ outside the
+/// display: compared on calls in order, checkpoints, retained display-bank writes, route point ticks and commit ticks.
+fn tail_check(base_dir: &Path, candidate_dir: &Path) -> Result<serde_json::Value, String> {
+    let receipt = |directory: &Path| -> Result<Receipt, String> { serde_json::from_slice(&read(&directory.join("receipt.json"))?).map_err(|error| error.to_string()) };
+    let calls = |directory: &Path| -> Result<Vec<Call>, String> { serde_json::from_slice(&read(&directory.join("calls.json"))?).map_err(|error| error.to_string()) };
+    let unattributed = |directory: &Path| -> Result<Vec<Bus>, String> { serde_json::from_slice(&read(&directory.join("unattributed.json"))?).map_err(|error| error.to_string()) };
+    let (base, candidate) = (receipt(base_dir)?, receipt(candidate_dir)?);
+    let (base_calls, candidate_calls) = (calls(base_dir)?, calls(candidate_dir)?);
+    let mut reasons = Vec::new();
+    if base.role != Role::Owned || candidate.role != Role::Owned { reasons.push("roles are not both owned".to_owned()); }
+    for (name, role) in [("base", &base), ("candidate", &candidate)] {
+        if !role.complete { reasons.push(format!("{name} role is incomplete: {:?}", role.error)); }
+    }
+    if base.schedule_sha256.is_none() || base.schedule_sha256 != candidate.schedule_sha256 || base.input_timing != candidate.input_timing
+        || base.route != candidate.route || (base.run_sha256.as_str(), base.rom_sha256.as_str()) != (candidate.run_sha256.as_str(), candidate.rom_sha256.as_str()) {
+        reasons.push("roles did not replay one stock receipt on one route".into());
+    }
+    if base.contract_sha256 != candidate.contract_sha256 { reasons.push("roles publish different display contracts".into()); }
+    let (base_laws, candidate_laws) = (laws(&base_calls), laws(&candidate_calls));
+    if !base_laws.is_empty() || !candidate_laws.is_empty() { reasons.push("a role breaks scanout laws".into()); }
+    let unrowed = |checkpoints: &[Checkpoint]| checkpoints.iter().cloned().map(|checkpoint| Checkpoint { extra_rows: None, ..checkpoint }).collect::<Vec<_>>();
+    let checkpoints_equal = unrowed(&base.checkpoints) == unrowed(&candidate.checkpoints);
+    if !checkpoints_equal { reasons.push("menus, rendered frames or front-buffer state differ at a route checkpoint".into()); }
+    let unattributed_equal = unattributed(base_dir)? == unattributed(candidate_dir)?;
+    if !unattributed_equal { reasons.push("retained display-bank writes differ".into()); }
+    let difference = first_difference(&base_calls, &candidate_calls);
+    if difference.is_some() { reasons.push("compared calls differ".into()); }
+    let point_ticks: Vec<[u64; 2]> = base.points.iter().zip(&candidate.points).filter(|(a, b)| a.tick != b.tick).map(|(a, b)| [a.tick, b.tick]).collect();
+    if base.points.len() != candidate.points.len() || !point_ticks.is_empty() { reasons.push("route points end at different ticks".into()); }
+    let heads = |calls: &[Call]| calls.iter().filter(|call| call.head && call.returned).map(|call| call.ticks[0]).collect::<Vec<_>>();
+    let (base_heads, candidate_heads) = (heads(&base_calls), heads(&candidate_calls));
+    let commit_differences: Vec<serde_json::Value> = base_heads.iter().zip(&candidate_heads).enumerate().filter(|(_, (a, b))| a != b)
+        .map(|(index, (a, b))| serde_json::json!({"commit": index, "base": a, "candidate": b})).collect();
+    if base_heads.len() != candidate_heads.len() || !commit_differences.is_empty() { reasons.push("commits enter at different ticks".into()); }
+    Ok(serde_json::json!({
+        "schema": 1, "verdict": if reasons.is_empty() { "equal" } else { "refused" }, "reasons": reasons,
+        "route": base.route, "input_timing": base.input_timing, "schedule_sha256": base.schedule_sha256,
+        "base_update_sha256": base.update_sha256, "candidate_update_sha256": candidate.update_sha256, "contract_sha256": base.contract_sha256,
+        "compared_calls": [base.compared_calls, candidate.compared_calls], "commits": [base_heads.len(), candidate_heads.len()],
+        "checkpoints_equal": checkpoints_equal, "unattributed_writes_equal": unattributed_equal, "difference": difference,
+        "point_tick_differences": point_ticks, "commit_tick_differences": commit_differences.len(),
+        "first_commit_tick_differences": commit_differences.into_iter().take(16).collect::<Vec<_>>(),
+        "instructions": [base.instructions, candidate.instructions],
+    }))
+}
+
 /// How `check` pairs the roles' interrupt calls: `CallOrder` by position (`first_difference`), `FrameMatched` by
 /// frame with one-frame leads of either role (`frame_match`). Set by `XM1_SCANOUT_COMPARE=call-order|frame-matched`.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
@@ -1281,6 +1328,11 @@ fn drive() -> Result<(), String> {
             require(report["verdict"] == "equal", "stock and owned scanout roles differ")
         }
         Some("qualify") if arguments.len() == 6 => qualify(&arguments),
+        Some("tail") if arguments.len() == 4 => {
+            let report = tail_check(Path::new(&arguments[1]), Path::new(&arguments[2]))?;
+            write(Path::new(&arguments[3]), &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
+            require(report["verdict"] == "equal", "the two owned roles differ")
+        }
         Some("transactions") if arguments.len() == 4 => {
             let report = transactions(Path::new(&arguments[1]), Path::new(&arguments[2]))?;
             write(Path::new(&arguments[3]), &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
