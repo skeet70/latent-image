@@ -181,6 +181,25 @@ pub fn core1_fault() -> Scenario {
     finish("core1-fault", &machine, frames, Vec::new())
 }
 
+/// KD1's form: `0xd0cf4` stays stock, so only domain B's dispatcher writes its record; core 0's leaf sees the class
+/// word and streams the fault frame with count 0.
+pub fn core1_record_only() -> Scenario {
+    let form = &forms::k::FORM;
+    let mut machine = Machine::new();
+    machine.stage(form, 10, flag::LATCH, 0, 0);
+    pending_gate(&mut machine, form);
+    let mut frames = Vec::new();
+    run_core0(&mut machine, form, 20, &mut frames);
+    let record = form.record_b;
+    machine.put(record, 4);
+    machine.put(record + 4, 0x11);
+    machine.put(record + 8, 0x22);
+    machine.put(record + 4 + 0x3c, 0x000d_b000);
+    run_core0(&mut machine, form, frame_ticks(form, 10) + 2 * 10 * channel::slots(fault::FRAME_WORDS) + 10, &mut frames);
+    assert_eq!(machine.get(form.core0 + core0::FAULT_B), 0);
+    finish("core1-record-only", &machine, frames, Vec::new())
+}
+
 /// The tick cell stops; core 1's failover leaf (core-1 lamp build) claims the lamp after `STALL_TICKS` of its
 /// ticks and sends the frame, and core 0's leaf stores nothing after the claim.
 pub fn tick_stopped() -> Scenario {
@@ -219,5 +238,5 @@ pub fn c1_cut() -> Scenario {
 }
 
 pub fn all() -> Vec<Scenario> {
-    vec![healthy(), panic_held_lock(), fatal_svc(), data_abort(), nested_fault(), core1_fault(), tick_stopped(), c1_cut()]
+    vec![healthy(), panic_held_lock(), fatal_svc(), data_abort(), nested_fault(), core1_fault(), core1_record_only(), tick_stopped(), c1_cut()]
 }

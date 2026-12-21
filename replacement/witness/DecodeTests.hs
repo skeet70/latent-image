@@ -17,7 +17,7 @@ import qualified Data.ByteString.Char8 as C
 
 -- | Scenarios whose half-bit (10 ticks, 100 ms) a 30 frame-per-second video resolves; `c1-cut` runs at 5 ticks.
 videoScenarios, storeScenarios :: [String]
-videoScenarios = ["healthy", "panic-held-lock", "fatal-svc", "data-abort", "nested-fault", "core1-fault", "tick-stopped"]
+videoScenarios = ["healthy", "panic-held-lock", "fatal-svc", "data-abort", "nested-fault", "core1-fault", "core1-record-only", "tick-stopped"]
 storeScenarios = videoScenarios ++ ["c1-cut"]
 
 data Scenario = Scenario {samples :: [Sample], stores :: [(Double, Word32)], expected :: [[Word32]], calibration :: [Int]}
@@ -119,6 +119,7 @@ semantic name frames = case name of
   "panic-held-lock" -> expect Fault [0xfa000102, 0x00b20a10, 0x0f, 1]
   "nested-fault" -> expect Nested [0xfb000204, 0x0004cbe0]
   "core1-fault" -> expect Fault [0xfa010103, 0x000da600, 0x0d, 77]
+  "core1-record-only" -> expect Fault [0xfa010004, 0x000db000, 0x11, 0x22]
   _ -> []
   where
     expect kind prefix =
