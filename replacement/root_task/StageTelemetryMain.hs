@@ -2068,10 +2068,12 @@ stageColdCyclic bootPath sysPath prefix = do
   B.writeFile (work </> "stock-role-ffboot.bin") twin
   writeColdStage sys owned [("cold-cyclic-sd.json", report)]
 
--- | The images the witness controls accept: WitnessQual's debug test-terminal image (`witness-k-debug` over K7a and
--- K5 usb-rows).
+-- | The images the witness controls accept: the debug test-terminal image (`witness-k-debug` over K7a and K5
+-- usb-rows), before and after W2's three-word repack.
 witnessControlParents :: [String]
-witnessControlParents = ["c4c34fd4397365d5092bc1bf1bbd57a2763c68e19e57fa64aaf923c3e00f7468"]
+witnessControlParents =
+  [ "c4c34fd4397365d5092bc1bf1bbd57a2763c68e19e57fa64aaf923c3e00f7468"
+  , "c1a5cf50e054e6d089e830f98883a9baacab5c1175eb199bf8237520a4da4b66" ]
 
 -- | A witness control over the panel call on gate input 2d's path (`panelCall`), which runs in task context on core 0.
 -- `Withhold2d` returns 0 there without calling the driver. The fault controls put the shared panic's sequence there
