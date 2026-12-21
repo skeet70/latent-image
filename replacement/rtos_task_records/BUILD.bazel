@@ -44,6 +44,71 @@ xm1_rust_rlib(
     for domain in ["a", "b"]
 ]
 
+# K7c: loader A's entries as branches into bank bodies with the stock record policy, its controls and mutants.
+_K7C_BUILDS = [
+    ("", []),
+    ("-c1-refusals-control", ["c1-refusals-control"]),
+    ("-publish-stock-control", ["publish-stock-control"]),
+    ("-mutant-keep-state", ["mutant-keep-state"]),
+    ("-mutant-uncounted", ["mutant-uncounted"]),
+]
+
+_K7C_RUNS = {
+    "records": ".records",
+    "bank": ".bank",
+}
+
+[
+    xm1_rust_staticlib(
+        name = "k7c%s-a-rust" % variant,
+        src = "stage/k7c.rs",
+        crate_name = "xm1_rtos_task_records_k7c",
+        data = [
+            "src/lib.rs",
+            "src/tests.rs",
+            "//replacement/rtos_layout:src/lib.rs",
+            "//replacement/rtos_reservation:src/lib.rs",
+        ],
+        rlib_deps = {"xm1_trace_wire": "//replacement/trace/wire:arm"},
+        rustc_flags = [
+            flag
+            for feature in ["domain-a", "stage"] + features
+            for flag in ["--cfg", "'feature=\"%s\"'" % feature]
+        ],
+    )
+    for variant, features in _K7C_BUILDS
+]
+
+[
+    xm1_rust_elf(
+        name = "k7c%s-a" % variant,
+        rust_staticlib = ":k7c%s-a-rust" % variant,
+        entry = "xm1_k7c_task_create",
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
+        link_script = "k7c-a.ld",
+    )
+    for variant, _ in _K7C_BUILDS
+]
+
+[
+    genrule(
+        name = "k7c%s-a-runs" % variant,
+        srcs = [":k7c%s-a.elf" % variant],
+        outs = ["k7c%s-a-%s.bin" % (variant, run) for run in _K7C_RUNS],
+        cmd = " && ".join([
+            "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j %s $(location :k7c%s-a.elf) $(location k7c%s-a-%s.bin)" % (
+                section,
+                variant,
+                variant,
+                run,
+            )
+            for run, section in _K7C_RUNS.items()
+        ]),
+        tools = ["@lab_llvm//:bin/llvm-objcopy"],
+    )
+    for variant, _ in _K7C_BUILDS
+]
+
 genrule(
     name = "task-records-host-tests-build",
     srcs = [

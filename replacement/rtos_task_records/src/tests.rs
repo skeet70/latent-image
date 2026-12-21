@@ -612,3 +612,241 @@ fn invalid_request_fields_refuse_before_reading_unavailable_payload_or_writing_r
         }
     }
 }
+
+/// Stock record policy with every noted difference kept in order; `STOCK_PUBLICATION` selects [`Publication`].
+struct Parity<const STOCK_PUBLICATION: bool> {
+    memory: Mock,
+    notes: RefCell<Vec<Difference>>,
+}
+
+impl<const STOCK_PUBLICATION: bool> Parity<STOCK_PUBLICATION> {
+    fn over(memory: Mock) -> Self {
+        Self { memory, notes: RefCell::new(vec![]) }
+    }
+}
+
+impl<const STOCK_PUBLICATION: bool> Machine for Parity<STOCK_PUBLICATION> {
+    const RECORDS: RecordPolicy = RecordPolicy::Stock;
+    const PUBLICATION: Publication = if STOCK_PUBLICATION { Publication::Stock } else { Publication::Last };
+
+    fn load_word(&self, at: GuestAddress) -> u32 {
+        self.memory.word(at)
+    }
+
+    fn store_word(&self, at: GuestAddress, value: u32) {
+        self.memory.set_word(at, value);
+    }
+
+    fn load_byte(&self, at: GuestAddress) -> u8 {
+        self.memory.byte(at)
+    }
+
+    fn store_byte(&self, at: GuestAddress, value: u8) {
+        self.memory.set_byte(at, value);
+    }
+
+    fn mask_interrupts(&self) -> SavedInterrupts {
+        self.memory.mask_interrupts()
+    }
+
+    fn restore_interrupts(&self, saved: SavedInterrupts) {
+        self.memory.restore_interrupts(saved);
+    }
+
+    fn dmb(&self) {
+        self.memory.dmb();
+    }
+
+    fn note(&self, difference: Difference) {
+        self.notes.borrow_mut().push(difference);
+    }
+}
+
+/// The C/T/map bytes stock `0x4d094` leaves for a create of `slot` over `memory`, from x70view `kernel_create_task`.
+fn stock_create(memory: &Mock, domain: Domain, slot: TaskSlot, request: TaskRequest) -> Memory {
+    let words = domain.words();
+    let definition = words.task_definition(slot);
+    let task = words.task(slot);
+    let mut expected = memory.snapshot();
+    expected.set_word(definition.attributes(), request.attributes());
+    expected.set_word(definition.argument(), request.argument());
+    expected.set_word(definition.entry(), request.entry().0);
+    expected.set_word(definition.priority(), request.priority() - 1);
+    expected.set_word(definition.stack_size(), (request.stack_bytes() + 3) & !3);
+    expected.set_word(definition.stack(), request.stack_base().0);
+    expected.set_word(definition.exception_attributes(), 0);
+    expected.set_word(definition.exception_handler(), 0);
+    expected.set_word(definition.slot(), slot.get());
+    expected.set_word(definition.exists(), 1);
+    expected.set_word(words.task_creation_id(slot).word(), slot.get());
+    let flags = expected.byte(task.flags());
+    expected.set_byte(task.flags(), flags & !0x07);
+    expected.set_word(task.domain(), domain.id().word());
+    expected.set_word(task.terminate_pending(), 0);
+    expected.set_word(task.priority_change_pending(), 0);
+    expected.set_word(task.cancel_pending(), 0);
+    expected.set_word(task.context_discarded(), 0);
+    let bound = TaskDefinition(GuestAddress(expected.word(task.definition())));
+    let priority = expected.word(bound.priority()) as u8;
+    expected.set_byte(task.priority(), priority);
+    expected.set_byte(task.state(), 0);
+    expected.set_word(task.exception_pattern(), 0);
+    expected
+}
+
+#[test]
+fn stock_policy_rewrites_a_live_record_as_stock_and_notes_it() {
+    for domain in DOMAINS {
+        for state in [TaskState::READY, TaskState::WAIT, TaskState::SUSPENDED, TaskState::WAIT.union(TaskState::OBJECT_QUEUED)] {
+            let (memory, slot) = fixture(domain, 5);
+            memory.set_byte(domain.words().task(slot).state(), state.bits());
+            let expected = stock_create(&memory, domain, slot, request());
+            let parity = Parity::<false>::over(memory);
+            assert_eq!(create(&parity, domain, slot, request()), Ok(slot));
+            assert_eq!(parity.memory.snapshot().0, expected.0);
+            assert_eq!(*parity.notes.borrow(), [Difference::CreateLiveRecord]);
+        }
+    }
+}
+
+#[test]
+fn stock_policy_takes_a_stale_binding_priority_through_t8_and_notes_it() {
+    for domain in DOMAINS {
+        let (memory, slot) = fixture(domain, 9);
+        let words = domain.words();
+        let stale = words.task_definition(TaskSlot::new(10).unwrap());
+        memory.set_word(words.task(slot).definition(), stale.0 .0);
+        memory.set_word(stale.priority(), 0x0302_0107);
+        let expected = stock_create(&memory, domain, slot, request());
+        let parity = Parity::<false>::over(memory);
+        assert_eq!(create(&parity, domain, slot, request()), Ok(slot));
+        assert_eq!(parity.memory.byte(words.task(slot).priority()), 7);
+        assert_eq!(parity.memory.snapshot().0, expected.0);
+        assert_eq!(*parity.notes.borrow(), [Difference::CreateStaleBinding]);
+    }
+}
+
+#[test]
+fn stock_policy_keeps_the_range_refusals_without_noting_the_record() {
+    for domain in DOMAINS {
+        for (priority, bytes, error, difference) in [
+            (0, 0x101, TaskRecordError::InvalidPriority, Difference::PriorityOutOfRange),
+            (17, 0x101, TaskRecordError::InvalidPriority, Difference::PriorityOutOfRange),
+            (1, 0xffff_fffd, TaskRecordError::InvalidStackSize, Difference::StackBytesWrap),
+        ] {
+            let (memory, slot) = fixture(domain, 120);
+            memory.set_byte(domain.words().task(slot).state(), TaskState::READY.bits());
+            let request_at = GuestAddress(0x8000_0000);
+            memory.set_word(request_at.offset(12), priority);
+            memory.set_word(request_at.offset(16), bytes);
+            let before = memory.snapshot();
+            let parity = Parity::<false>::over(memory);
+            assert_eq!(create_masked_at(&parity, domain, slot, request_at), Err(error));
+            assert_eq!(parity.memory.snapshot().0, before.0);
+            assert_eq!(*parity.notes.borrow(), [difference]);
+        }
+    }
+}
+
+#[test]
+fn stock_policy_still_refuses_a_duplicate_without_a_note() {
+    for domain in DOMAINS {
+        let (memory, slot) = fixture(domain, 3);
+        memory.set_word(domain.words().task_definition(slot).exists(), 1);
+        let before = memory.snapshot();
+        let parity = Parity::<false>::over(memory);
+        assert_eq!(create(&parity, domain, slot, request()), Err(TaskRecordError::AlreadyExists));
+        assert_eq!(parity.memory.snapshot().0, before.0);
+        assert!(parity.notes.borrow().is_empty());
+    }
+}
+
+#[test]
+fn stock_policy_resets_a_live_or_stale_record_and_clears_a_missing_definition() {
+    for domain in DOMAINS {
+        let words = domain.words();
+        let (memory, slot) = fixture(domain, 15);
+        create_default(&memory, domain, slot).unwrap();
+        memory.set_byte(words.task(slot).state(), TaskState::WAIT.bits());
+        let stale = words.task_definition(TaskSlot::new(16).unwrap());
+        memory.set_word(words.task(slot).definition(), stale.0 .0);
+        memory.set_word(stale.priority(), 3);
+        let parity = Parity::<false>::over(memory);
+        assert_eq!(delete(&parity, domain, slot, DeleteMode::Reset), Ok(()));
+        assert_eq!(parity.memory.byte(words.task(slot).state()), 0);
+        assert_eq!(parity.memory.byte(words.task(slot).priority()), 3);
+        assert_eq!(parity.memory.word(words.task_definition(slot).priority()), 15);
+        assert_eq!(parity.memory.word(words.task_definition(slot).exists()), 0);
+        assert_eq!(*parity.notes.borrow(), [Difference::DeleteLiveRecord, Difference::DeleteStaleBinding]);
+
+        let (memory, slot) = fixture(domain, 17);
+        let parity = Parity::<false>::over(memory);
+        assert_eq!(delete(&parity, domain, slot, DeleteMode::Clear), Ok(()));
+        assert_eq!(parity.memory.word(words.task_definition(slot).exists()), 0);
+        assert_eq!(*parity.notes.borrow(), [Difference::DeleteMissingDefinition]);
+    }
+}
+
+#[test]
+fn refuse_policy_notes_each_refused_record_difference() {
+    let (memory, slot) = fixture(Domain::A, 5);
+    memory.set_byte(Domain::A.words().task(slot).state(), TaskState::READY.bits());
+    let notes = Notes { memory, notes: RefCell::new(vec![]) };
+    assert_eq!(create(&notes, Domain::A, slot, request()), Err(TaskRecordError::TargetLive));
+    assert_eq!(delete(&notes, Domain::A, slot, DeleteMode::Clear), Err(TaskRecordError::NotCreated));
+    assert_eq!(*notes.notes.borrow(), [Difference::CreateLiveRecord, Difference::DeleteMissingDefinition]);
+}
+
+#[test]
+fn stock_publication_leaves_the_same_bytes_without_a_barrier() {
+    for domain in DOMAINS {
+        let (memory, slot) = fixture(domain, 21);
+        let expected = stock_create(&memory, domain, slot, request());
+        let parity = Parity::<true>::over(memory);
+        assert_eq!(create(&parity, domain, slot, request()), Ok(slot));
+        assert_eq!(parity.memory.snapshot().0, expected.0);
+        assert_eq!(delete(&parity, domain, slot, DeleteMode::Reset), Ok(()));
+        assert_eq!(parity.memory.word(domain.words().task_definition(slot).exists()), 0);
+        assert_eq!(parity.memory.barriers.get(), 0);
+    }
+}
+
+/// The default (refusing) policy with every noted difference kept.
+struct Notes {
+    memory: Mock,
+    notes: RefCell<Vec<Difference>>,
+}
+
+impl Machine for Notes {
+    fn load_word(&self, at: GuestAddress) -> u32 {
+        self.memory.word(at)
+    }
+
+    fn store_word(&self, at: GuestAddress, value: u32) {
+        self.memory.set_word(at, value);
+    }
+
+    fn load_byte(&self, at: GuestAddress) -> u8 {
+        self.memory.byte(at)
+    }
+
+    fn store_byte(&self, at: GuestAddress, value: u8) {
+        self.memory.set_byte(at, value);
+    }
+
+    fn mask_interrupts(&self) -> SavedInterrupts {
+        self.memory.mask_interrupts()
+    }
+
+    fn restore_interrupts(&self, saved: SavedInterrupts) {
+        self.memory.restore_interrupts(saved);
+    }
+
+    fn dmb(&self) {
+        self.memory.dmb();
+    }
+
+    fn note(&self, difference: Difference) {
+        self.notes.borrow_mut().push(difference);
+    }
+}

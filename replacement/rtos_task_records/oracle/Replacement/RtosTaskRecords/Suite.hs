@@ -5,15 +5,21 @@ module Replacement.RtosTaskRecords.Suite
   ( Image (..)
   , CaseRun (..)
   , ControlRun (..)
+  , Mode (..)
+  , Policy (..)
+  , PublicationOrder (..)
+  , Staged (..)
+  , c1Mode
   , runDomain
   , parseOwnedSymbols
   ) where
 
 import Control.Monad (forM, forM_, unless)
-import Data.Bits ((.|.), shiftL, xor)
+import Data.Bits ((.&.), (.|.), shiftL, shiftR, xor)
 import qualified Data.ByteString as B
 import Data.List (isPrefixOf, nub, sort, sortOn)
 import qualified Data.Map.Strict as M
+import Data.Maybe (isJust)
 import Data.Word (Word32, Word8)
 import Emulation.CachedNativeBatch (BatchReuse, cachedObservedBatch)
 import Emulation.NativeObservation
@@ -27,7 +33,32 @@ data Image = Image { imageBase :: Word32, imageBytes :: B.ByteString, imagePlace
 
 data Role = Stock | Owned deriving (Eq, Show)
 
-data Op = Create | DeleteReset | DeleteClear deriving (Eq, Show)
+-- | How the owned entries treat a live record, a stale `T+0x8` binding and a clear of a missing definition.
+data Policy = RefusePolicy | StockPolicy deriving (Eq, Show)
+
+-- | Where the owned entries write `C+0x24`: after every C/T write behind a DMB, or where stock does.
+data PublicationOrder = PublishLast | PublishStock deriving (Eq, Show)
+
+-- | A staged FFBOOT's whole loader A as the owned role: the entries branch into `stagedBank`, whose bodies count into
+-- the progress pages.
+data Staged = Staged
+  { stagedLoader :: B.ByteString
+  , stagedBank :: (Word32, B.ByteString)
+  }
+
+data Mode = Mode { modePolicy :: Policy, modePublication :: PublicationOrder, modeStaged :: Maybe Staged }
+
+-- | The C1 form against the standalone native entries.
+c1Mode :: Mode
+c1Mode = Mode RefusePolicy PublishLast Nothing
+
+-- | The last three are call sequences from a driver: a create, stock S1 prepare and the stock first-entry trampoline
+-- up to the task's entry; a reset delete then `+0xc` activate; a reset delete, a create, then activate.
+data Op = Create | DeleteReset | DeleteClear | CreatePrepareEntry | ResetActivate | ResetCreateActivate
+  deriving (Eq, Show)
+
+sequenceOp :: Op -> Bool
+sequenceOp op = op `elem` [CreatePrepareEntry, ResetActivate, ResetCreateActivate]
 
 data Kind = Equal | Repair String deriving (Eq, Show)
 
@@ -38,6 +69,11 @@ data Check
   | CpsrControlIs Word32
   | RegionsUnchanged [String]
   | DmbBeforeWrite Word32
+  | -- | `C+0x24` at this address is written before any write to the task table.
+    ExistsBeforeTasks Word32
+  | -- | The progress word at this page offset.
+    PageWordIs Word32 Word32
+  | PageBytesAre Word32 [Word8]
   deriving (Eq, Show)
 
 data Row = Row
@@ -282,47 +318,60 @@ slice base bytes address size
   | address < base || address + size > base + fromIntegral (B.length bytes) = error "task-record code slice is outside its image"
   | otherwise = B.take (fromIntegral size) (B.drop (fromIntegral (address - base)) bytes)
 
-expectedResult :: Facts -> Role -> Op -> Row -> Word32
-expectedResult _facts Stock op row = case op of
+expectedResult :: Facts -> Mode -> Role -> Op -> Row -> Word32
+expectedResult _facts _mode Stock op row = case op of
   Create -> if rowExists row /= 0 then statusAlreadyExists else 0
+  CreatePrepareEntry -> rowArgument row
+  ResetActivate -> statusNotCreated
   _ -> 0
-expectedResult facts Owned op row = case op of
+expectedResult facts mode Owned op row = case op of
   Create
     | invalidSlot -> statusInvalid
     | rowExists row /= 0 -> statusAlreadyExists
-    | rowState row /= 0 -> statusAlreadyExists
-    | not (rowBound row) -> statusInvalid
+    | refusing && rowState row /= 0 -> statusAlreadyExists
+    | refusing && not (rowBound row) -> statusInvalid
     | rowPriority row < 1 || rowPriority row > 16 -> statusInvalid
     | rowStack row > 0xffff_fffc -> statusInvalid
     | otherwise -> 0
   DeleteClear
     | invalidSlot -> statusInvalid
-    | rowExists row == 0 -> statusAlreadyExists
+    | refusing && rowExists row == 0 -> statusAlreadyExists
     | otherwise -> 0
   DeleteReset
     | invalidSlot -> statusInvalid
-    | rowState row /= 0 -> statusAlreadyExists
-    | not (rowBound row) -> statusInvalid
+    | refusing && rowState row /= 0 -> statusAlreadyExists
+    | refusing && not (rowBound row) -> statusInvalid
     | otherwise -> 0
+  _ -> expectedResult facts mode Stock op row
   where
     invalidSlot = rowSlot row == 0 || rowSlot row > factsTaskSlots facts
+    refusing = modePolicy mode == RefusePolicy
+
+-- | `+0xc` on a task whose definition is withdrawn.
+statusNotCreated :: Word32
+statusNotCreated = 0xffff_ffd6
 
 statusAlreadyExists, statusInvalid :: Word32
 statusAlreadyExists = 0xffff_ffd7
 statusInvalid = 0xffff_ffee
 
-standardChecks :: Row -> [Check]
-standardChecks row =
+standardChecks :: Op -> Row -> [Check]
+standardChecks op row =
   [ RegisterIs register (seedRegister register)
   | register <- [R4 .. R11]
   ]
     ++ [ RegisterIs Sp stackPointer
-       , CpsrControlIs (cpsrControl (rowCpsr row))
+       , CpsrControlIs (exitCpsr op row)
        ]
+
+-- | The trampoline leaves SVC mode with I clear and F set (`0x43728`); every other case restores the caller's.
+exitCpsr :: Op -> Row -> Word32
+exitCpsr CreatePrepareEntry _ = 0x53
+exitCpsr _ row = cpsrControl (rowCpsr row)
 
 checksFor :: Facts -> Domain -> Role -> Case -> [Check]
 checksFor facts domain role one =
-  standardChecks (caseRow one)
+  standardChecks (caseOp one) (caseRow one)
     ++ case role of
       Stock -> case caseKind one of
         Equal -> caseEqualChecks one
@@ -368,6 +417,21 @@ check facts domain one observation check' = case check' of
                 then Right ()
                 else Left ("no DMB before " ++ showHexWord address)
     Nothing -> Left "no ordered log"
+  ExistsBeforeTasks address -> case nativeKernel observation >>= observedOrder of
+    Just order ->
+      let writes = [(index, at) | (index, OrderedWrite (Write (GuestAddress at) _) _) <- zip [0 :: Int ..] order]
+          low = taskBase facts domain
+          high = low + taskRegionSize facts
+       in case ([index | (index, at) <- writes, at == fromIntegral address], [index | (index, at) <- writes, at >= fromIntegral low, at < fromIntegral high]) of
+            ([], _) -> Left ("no write to " ++ showHexWord address)
+            (first : _, tasks) -> unless (all (> first) tasks) (Left ("a task-table write precedes " ++ showHexWord address))
+    Nothing -> Left "no ordered log"
+  PageWordIs offset value -> expectWord pageRegionName (pageBase + recordPageOffset + offset) value
+  PageBytesAre offset values -> do
+    bytes <- readRegion pageRegionName
+    let at = fromIntegral (recordPageOffset + offset)
+        actual = B.unpack (B.take (length values) (B.drop at bytes))
+    unless (actual == values) (Left ("page bytes at " ++ showHexWord offset ++ " are " ++ show actual ++ ", expected " ++ show values))
   where
     d = factsDefinition facts
     t = factsTask facts
@@ -392,6 +456,7 @@ check facts domain one observation check' = case check' of
     regionBase "definitions" = definitionBase facts domain
     regionBase "tasks" = taskBase facts domain
     regionBase "map" = creationIdBase facts domain
+    regionBase "progress-pages" = pageBase
     regionBase _ = 0
     _unused = (d, t)
 
@@ -411,6 +476,9 @@ describe check' = case check' of
   CpsrControlIs value -> "cpsr control = " ++ showHexWord (cpsrControl value)
   RegionsUnchanged regions -> "unchanged " ++ unwords regions
   DmbBeforeWrite address -> "dmb before " ++ showHexWord address
+  ExistsBeforeTasks address -> showHexWord address ++ " written before the task table"
+  PageWordIs offset value -> "page " ++ showHexWord offset ++ " = " ++ showHexWord value
+  PageBytesAre offset values -> "page bytes " ++ showHexWord offset ++ " = " ++ show values
 
 regionDifferences :: [String] -> NativeObservation -> NativeObservation -> [String]
 regionDifferences regions stock owned =
@@ -425,6 +493,7 @@ cohortOf one = case caseName one of
   "smoke-delete" -> "smoke"
   _ -> "core"
 
+-- | The C1-form cases.
 cases :: Facts -> Domain -> [Case]
 cases facts domain =
   [ Case "create-new" Create (baseRow 7 Create) Equal [RegisterIs R0 0] [] [] [dmb 7]
@@ -657,8 +726,254 @@ cases facts domain =
     exists slot = existsField facts domain slot
     dmb slot = DmbBeforeWrite (exists slot)
 
-caseFor :: Facts -> Domain -> Role -> Image -> Image -> [(String, Word32, Word32)] -> Case -> CaseSpec
-caseFor facts domain role stockImage ownedImage symbols one =
+-- | `helper_progress` through `task_record_progress`, through the uncached alias; staged bodies write into it.
+pageBase, pageBytes, recordPageOffset :: Word32
+pageBase = 0x40b2_0000
+pageBytes = 0x500
+recordPageOffset = 0x400
+
+pageRegionName :: String
+pageRegionName = "progress-pages"
+
+-- | `xm1_trace_wire::task_record_progress` words.
+pageCalls, pageCreated, pageEntered, pageReturned, pageDifferences :: Word32
+pageCalls = 0x08
+pageCreated = 0x0c
+pageEntered = 0x10
+pageReturned = 0x14
+pageDifferences = 0x18
+
+-- | The `task_record_progress` difference byte a case meets, and whether every policy refuses it.
+named :: String -> Maybe (Int, Bool)
+named name = lookup name
+  [ ("create-slot-0", (0, True)), ("create-slot-121", (0, True))
+  , ("delete-reset-slot-0", (0, True)), ("delete-reset-slot-121", (0, True))
+  , ("create-priority-0", (1, True)), ("create-priority-17", (1, True))
+  , ("create-stack-wrap", (2, True))
+  , ("create-live-ready", (3, False)), ("create-live-wait", (3, False)), ("create-live-queued", (3, False))
+  , ("create-unbound", (4, False))
+  , ("delete-reset-live-ready", (5, False)), ("delete-reset-live-wait", (5, False)), ("delete-reset-live-queued", (5, False))
+  , ("delete-reset-live-suspended", (5, False)), ("delete-reset-unpublished-live", (5, False))
+  , ("delete-reset-unbound", (6, False)), ("delete-reset-unpublished-unbound", (6, False))
+  , ("delete-clear-nonexistent", (7, False)) ]
+
+-- | The cases under `mode`. Under `StockPolicy` the live, stale and missing-definition cases compare equal to stock;
+-- a staged owned role also checks the progress page, and runs the call sequences.
+modeCases :: Mode -> Facts -> Domain -> [Case]
+modeCases mode facts domain = map (staged . publication . policy) (cases facts domain) ++ concat [sequences facts domain | isJust (modeStaged mode)]
+  where
+    policy one = case named (caseName one) of
+      Just (_, False) | modePolicy mode == StockPolicy ->
+        one { caseKind = Equal, caseEqualChecks = caseStockChecks one, caseStockChecks = [], caseOwnedChecks = []
+            , caseOwnedOnlyChecks = [DmbBeforeWrite (existsField facts domain (rowSlot (caseRow one))) | caseOp one /= DeleteClear] }
+      _ -> one
+    publication one = case modePublication mode of
+      PublishStock -> one {caseOwnedOnlyChecks = map stockOrder (caseOwnedOnlyChecks one)}
+      PublishLast -> one
+    stockOrder (DmbBeforeWrite address) = ExistsBeforeTasks address
+    stockOrder other = other
+    staged one = case modeStaged mode of
+      Just _ -> one {caseOwnedOnlyChecks = caseOwnedOnlyChecks one ++ pageChecks one}
+      Nothing -> one
+    pageChecks one =
+      let row = caseRow one
+          op = caseOp one
+          status = expectedResult facts mode Owned op row
+          code = case op of
+            Create -> 1
+            DeleteReset -> 2
+            _ -> 3
+          slot = rowSlot row
+          difference = fmap fst (named (caseName one))
+       in [ PageWordIs pageCalls (if op == Create then 1 else 0x10000)
+          , PageWordIs pageEntered ((code `shiftL` 24) .|. (((rowClass row `shiftL` 16) .|. slot) .&. 0xff_ffff))
+          , PageWordIs pageReturned ((code `shiftL` 24) .|. ((status .&. 0xff) `shiftL` 16) .|. (slot .&. 0xffff))
+          , PageWordIs pageCreated (if op == Create && status == 0 then 0x1_0000 .|. slot else 0)
+          , PageBytesAre pageDifferences [if difference == Just index then 1 else 0 | index <- [0 .. 7]]
+          ]
+
+-- | Stock S1 prepare and the stock first-entry trampoline on a created task, and `+0xc` after a reset delete. In the
+-- staged role `+0xc` is K7a's.
+sequences :: Facts -> Domain -> [Case]
+sequences facts domain =
+  [ Case "create-prepare-entry" CreatePrepareEntry (baseRow 30 Create) {rowEntry = taskEntry} Equal
+      [ RegisterIs R0 0x2222_2222, ByteIs "tasks" (tfield 30 (taskState t)) 1
+      , WordIs "tasks" (tfield 30 (taskSavedSp t)) (0x0080_0000 + 0x104), WordIs "tasks" (tfield 30 (taskResumePc t)) 0x0004_3728 ]
+      [] [] []
+  , Case "reset-activate" ResetActivate (baseRow 31 DeleteReset) Equal [RegisterIs R0 statusNotCreated, ByteIs "tasks" (tfield 31 (taskState t)) 0] [] [] []
+  , Case "reset-create-activate" ResetCreateActivate (baseRow 32 DeleteReset) Equal [RegisterIs R0 0, ByteIs "tasks" (tfield 32 (taskState t)) 1] [] [] []
+  ]
+  where
+    t = factsTask facts
+    tfield slot offset = taskField facts domain slot offset
+
+-- | The sequence driver's region: the lock-method stubs `+0xc`/`+0x10` call, the task entry (the sequence's stop
+-- address), then the driver.
+driverBase, acquireStub, releaseStub, taskEntry, driverEntry :: Word32
+driverBase = 0x0100_0400
+acquireStub = driverBase
+releaseStub = driverBase + 0x08
+taskEntry = driverBase + 0x0c
+driverEntry = driverBase + 0x20
+
+-- | Domain A's scheduler words the sequences read: the handler-context word `0x400545a4`, the running domain's
+-- configuration pointer `0x400545c8` and that configuration, the running task `0x40054760` and the tick at
+-- `0x40054770`. The configuration's queue words point into `queuesBase`.
+kernelBase, kernelBytes, configuration, runningTask, queuesBase, queuesBytes :: Word32
+kernelBase = 0x4005_45a0
+kernelBytes = 0x1e0
+configuration = 0x4005_45cc
+runningTask = 0x4005_4760
+queuesBase = 0x0100_1000
+queuesBytes = 0x100
+
+-- | Sixteen empty ready queues, the ready bitmap, the selected-task word (a priority-0 record, so no insert asks for a
+-- dispatch), the dispatch word and that record.
+kernelWords :: Facts -> Domain -> [(Word32, Word32)]
+kernelWords facts domain =
+  [ (0x4005_45a4, 0), (0x4005_45c8, configuration)
+  , (configuration, 1), (configuration + 0x0c, acquireStub), (configuration + 0x10, releaseStub)
+  , (configuration + 0x20, queuesBase), (configuration + 0x24, queuesBase + 0x80), (configuration + 0x2c, queuesBase + 0x84)
+  , (configuration + 0x30, queuesBase + 0x88), (configuration + 0x44, taskAddress facts domain 1)
+  , (configuration + 0x48, factsTaskSlots facts), (configuration + 0x7c, 0x0004_3728)
+  , (runningTask + 0x10, 0x1234) ]
+
+queueWords :: [(Word32, Word32)]
+queueWords =
+  concat [[(head', head'), (head' + 4, head')] | index <- [0 .. 15], let head' = queuesBase + 8 * index]
+    ++ [(queuesBase + 0x84, queuesBase + 0x90)]
+
+-- | The driver for `op` on `row`'s slot, at `driverEntry`.
+driverWords :: Facts -> Domain -> Op -> Row -> [Word32]
+driverWords facts domain op row = encodeDriver driverEntry $ case op of
+  CreatePrepareEntry ->
+    load 0 slot ++ load 1 requestBase ++ [Call (createAddress domain)]
+      ++ load 0 configuration ++ load 1 task ++ [Call 0x0004_3f70]
+      ++ load 3 runningTask ++ load 1 task ++ [Word 0xe5831000, Jump 0x0004_3728]
+  ResetActivate -> [Word 0xe92d4010] ++ reset ++ activate ++ [Word 0xe8bd8010]
+  ResetCreateActivate -> [Word 0xe92d4010] ++ reset ++ load 0 slot ++ load 1 requestBase ++ [Call (createAddress domain)] ++ activate ++ [Word 0xe8bd8010]
+  _ -> []
+  where
+    slot = rowSlot row
+    task = taskAddress facts domain slot
+    reset = load 0 slot ++ [Word 0xe3a01001, Call (deleteAddress domain)]
+    activate = load 0 slot ++ [Call 0x0004_4f2c]
+    load register value = [Word (movw register (value .&. 0xffff)), Word (movt register (value `shiftR` 16))]
+
+data Instruction = Word Word32 | Call Word32 | Jump Word32
+
+encodeDriver :: Word32 -> [Instruction] -> [Word32]
+encodeDriver _ [] = []
+encodeDriver address (instruction : rest) = encoded : encodeDriver (address + 4) rest
+  where
+    offset target = ((target - address - 8) `shiftR` 2) .&. 0xff_ffff
+    encoded = case instruction of
+      Word word -> word
+      Call target -> 0xeb00_0000 .|. offset target
+      Jump target -> 0xea00_0000 .|. offset target
+
+movw, movt :: Word32 -> Word32 -> Word32
+movw register immediate = 0xe300_0000 .|. ((immediate .&. 0xf000) `shiftL` 4) .|. (register `shiftL` 12) .|. (immediate .&. 0xfff)
+movt register immediate = 0xe340_0000 .|. ((immediate .&. 0xf000) `shiftL` 4) .|. (register `shiftL` 12) .|. (immediate .&. 0xfff)
+
+-- | Regions both roles' states are compared over.
+comparedRegions :: Case -> [String]
+comparedRegions one = dataRegions ++ concat [["kernel", "queues"] | sequenceOp (caseOp one)]
+
+-- | The extents a sequence executes beyond the entries: stock S1 prepare and insert, the trampoline, notify, `+0xc`
+-- (K7a's in the owned role, with its count routines) and the driver's functions.
+sequenceFunctions :: Role -> Int -> [(Word32, Word32)]
+sequenceFunctions role driverBytes =
+  [(0x0004_3f70, 0x2c), (0x0004_3ca4, 0x7c), (0x0004_3728, 0x34), (0x0004_4018, 0x2c)]
+    ++ (case role of
+          Stock -> [(0x0004_4f2c, 0x1c4)]
+          Owned -> [(0x0004_4f2c, 0x18c), (0x0004_4810, 0x94), (0x0004_48f4, 0xa4)])
+    ++ [(acquireStub, 8), (releaseStub, 4), (taskEntry, 4), (driverEntry, fromIntegral driverBytes)]
+
+-- | A case on a staged FFBOOT's loader A. The stock role runs the pinned loader A whole; the owned role runs the
+-- staged loader A, its bank body and the progress pages. `symbols` are the K7c link's.
+stagedCaseFor :: Facts -> Mode -> Domain -> Role -> Image -> Staged -> [(String, Word32, Word32)] -> Case -> CaseSpec
+stagedCaseFor facts mode domain role stockImage staged symbols one =
+  CaseSpec
+    { caseId = caseName one ++ "-" ++ domainLabel domain
+    , caseProvenance = "X-M1 1.50 task-record stock ABI, x70view 55436fc85c0560dd252b0410af6f2427fe198cd3; synthetic C/T/map and scheduler state"
+    , caseExclusion = "Synthetic task tables, request record and one-domain scheduler configuration; no object queue or stack-check consumer."
+    , caseEntry = GuestAddress (fromIntegral entry)
+    , caseExit = GuestAddress (fromIntegral exitAddress)
+    , caseRegions = codeRegions ++ dataRegions' ++ sequenceRegions
+    , caseFunctions = [(GuestAddress (fromIntegral address), size) | (address, size) <- functions]
+    , caseInitial =
+        (if sequence' then [(R0, seedRegister R0), (R1, seedRegister R1)]
+         else [(R0, (rowClass row `shiftL` 16) .|. rowSlot row), (R1, if caseOp one == Create then requestBase else rowMode row)])
+          ++ [(R2, seedRegister R2), (R3, seedRegister R3)]
+          ++ [(register, seedRegister register) | register <- [R4 .. R12]]
+          ++ [(Sp, stackPointer), (Lr, exitAddress), (Cpsr, rowCpsr row)]
+    , caseExpectedStatus = if caseOp one == CreatePrepareEntry then StopAddress else Returned
+    , caseExpectedRegisters =
+        (R0, expectedResult facts mode role (caseOp one) row)
+          : [(register, seedRegister register) | register <- [R4 .. R11]]
+          ++ [(Sp, stackPointer)]
+    , caseExpectedMemory = []
+    , caseIgnoredMemory = []
+    , caseCp14Identity = Nothing
+    , caseKernel = Just (KernelCase plainLimit stop (Just 0x8000_1234) (Just 0) (Just 0) [R1, R2, R3, R12, Lr, Cpsr] [] Nothing Nothing)
+    }
+  where
+    row = caseRow one
+    sequence' = sequenceOp (caseOp one)
+    stop = if caseOp one == CreatePrepareEntry then Just (GuestAddress (fromIntegral taskEntry)) else Nothing
+    entry
+      | sequence' = driverEntry
+      | caseOp one == Create = createAddress domain
+      | otherwise = deleteAddress domain
+    (bankBase, bankBytes) = stagedBank staged
+    loader = case role of
+      Stock -> imageBytes stockImage
+      Owned -> stagedLoader staged
+    codeRegions =
+      mkRegion (RegionId "code") (GuestAddress (fromIntegral (imageBase stockImage))) (B.length loader) ReadExecute loader
+        : case role of
+          Stock -> []
+          Owned ->
+            [ mkRegion (RegionId "bank") (GuestAddress (fromIntegral bankBase)) (B.length bankBytes) ReadExecute bankBytes
+            , mkRegion (RegionId pageRegionName) (GuestAddress (fromIntegral pageBase)) (fromIntegral pageBytes) ReadWrite (B.replicate (fromIntegral pageBytes) 0)
+            ]
+    initial = initialWords facts domain row
+    region name base size = mkRegion (RegionId name) (GuestAddress (fromIntegral base)) (fromIntegral size) ReadWrite (overlay base size initial)
+    dataRegions' =
+      [ region "definitions" (definitionBase facts domain) (definitionRegionSize facts)
+      , region "tasks" (taskBase facts domain) (taskRegionSize facts)
+      , region "map" (creationIdBase facts domain) (creationIdRegionSize facts)
+      , region "request" requestBase 0x18
+      , mkRegion (RegionId "stack") (GuestAddress (fromIntegral stackBase)) (fromIntegral stackSize) ReadWrite (B.replicate (fromIntegral stackSize) 0)
+      , mkRegion (RegionId "exit") (GuestAddress (fromIntegral exitAddress)) 0x10 ReadExecute (B.replicate 0x10 0)
+      ]
+    driver = driverWords facts domain (caseOp one) row
+    driverRegion =
+      overlay driverBase 0x100 ([(acquireStub, 0xe3a00000), (acquireStub + 4, 0xe12fff1e), (releaseStub, 0xe12fff1e), (taskEntry, 0xe12fff1e)]
+        ++ zip [driverEntry, driverEntry + 4 ..] driver)
+    sequenceRegions =
+      [ region' | sequence'
+      , region' <-
+          [ mkRegion (RegionId "driver") (GuestAddress (fromIntegral driverBase)) 0x100 ReadExecute driverRegion
+          , mkRegion (RegionId "kernel") (GuestAddress (fromIntegral kernelBase)) (fromIntegral kernelBytes) ReadWrite (overlay kernelBase kernelBytes (kernelWords facts domain))
+          , mkRegion (RegionId "queues") (GuestAddress (fromIntegral queuesBase)) (fromIntegral queuesBytes) ReadWrite (overlay queuesBase queuesBytes queueWords)
+          ]
+      ]
+    maskSave = dfMaskSave (domainFacts facts domain)
+    entries = case role of
+      Stock -> [(createAddress domain, createExtent domain), (deleteAddress domain, deleteExtent domain)]
+      Owned -> [(createAddress domain, 4), (deleteAddress domain, 4)]
+          ++ [(address, size) | (_, address, size) <- symbols, address >= bankBase, address < bankBase + fromIntegral (B.length bankBytes)]
+    functions = sortOn fst (entries ++ [(maskSave, 0x68)] ++ concat [sequenceFunctions role (4 * length driver) | sequence'])
+
+caseFor :: Facts -> Mode -> Domain -> Role -> Image -> Image -> [(String, Word32, Word32)] -> Case -> CaseSpec
+caseFor facts mode domain role stockImage ownedImage symbols one = case modeStaged mode of
+  Just staged -> stagedCaseFor facts mode domain role stockImage staged symbols one
+  Nothing -> nativeCaseFor facts mode domain role stockImage ownedImage symbols one
+
+nativeCaseFor :: Facts -> Mode -> Domain -> Role -> Image -> Image -> [(String, Word32, Word32)] -> Case -> CaseSpec
+nativeCaseFor facts mode domain role stockImage ownedImage symbols one =
   CaseSpec
     { caseId = caseName one ++ "-" ++ domainLabel domain
     , caseProvenance = "X-M1 1.50 task-record stock ABI, x70view 55436fc85c0560dd252b0410af6f2427fe198cd3; synthetic C/T/map state"
@@ -686,7 +1001,7 @@ caseFor facts domain role stockImage ownedImage symbols one =
           ++ [(Sp, stackPointer), (Lr, exitAddress), (Cpsr, rowCpsr row)]
     , caseExpectedStatus = Returned
     , caseExpectedRegisters =
-        (R0, expectedResult facts role (caseOp one) row)
+        (R0, expectedResult facts mode role (caseOp one) row)
           : [(register, seedRegister register) | register <- [R4 .. R11]]
           ++ [(Sp, stackPointer)]
     , caseExpectedMemory = []
@@ -788,20 +1103,21 @@ runDomain
   -> FilePath
   -> FilePath
   -> Facts
+  -> Mode
   -> Domain
   -> Image
   -> Image
   -> [(String, Word32, Word32)]
   -> IO ([CaseRun], [ControlRun])
-runDomain runner cacheRoot directory facts domain stockImage ownedImage symbols = do
+runDomain runner cacheRoot directory facts mode domain stockImage ownedImage symbols = do
   (coreRuns, coreControls) <- runCohort "core" (filter ((== "core") . cohortOf) selected) directory
   (smokeRuns, smokeControls) <- runCohort "smoke" (filter ((== "smoke") . cohortOf) selected) (directory </> "smoke")
   pure (coreRuns ++ smokeRuns, coreControls ++ smokeControls)
   where
-    selected = cases facts domain
+    selected = modeCases mode facts domain
     runCohort cohort chosen base = do
-      let stockSpecs = map (caseFor facts domain Stock stockImage ownedImage symbols) chosen
-          ownedSpecs = map (caseFor facts domain Owned stockImage ownedImage symbols) chosen
+      let stockSpecs = map (caseFor facts mode domain Stock stockImage ownedImage symbols) chosen
+          ownedSpecs = map (caseFor facts mode domain Owned stockImage ownedImage symbols) chosen
       stockBatch <- writeBatch (base </> "stock") stockSpecs
       ownedBatch <- writeBatch (base </> "owned") ownedSpecs
       (stockReuse, stockRaw) <- cachedObservedBatch cacheRoot runner stockBatch
@@ -813,12 +1129,13 @@ runDomain runner cacheRoot directory facts domain stockImage ownedImage symbols 
             stock = M.lookup ident reference
             owned = M.lookup ident subject
             checks role observation = map (check facts domain one observation) (checksFor facts domain role one)
-            statusCheck observation = case nativeStatus observation of
-              Returned -> Right ()
-              status -> Left ("status " ++ runnerStatusLabel status)
+            expectedStatus = if caseOp one == CreatePrepareEntry then StopAddress else Returned
+            statusCheck observation
+              | nativeStatus observation == expectedStatus = Right ()
+              | otherwise = Left ("status " ++ runnerStatusLabel (nativeStatus observation))
             errors role observation = statusCheck observation : checks role observation
             equalDifferences stock' owned' = case caseKind one of
-              Equal -> regionDifferences dataRegions stock' owned'
+              Equal -> regionDifferences (comparedRegions one) stock' owned'
               Repair _ -> []
             run =
               CaseRun
@@ -845,7 +1162,7 @@ runDomain runner cacheRoot directory facts domain stockImage ownedImage symbols 
                 , runReuse = (stockReuse, ownedReuse)
                 }
             controls = case (stock, owned) of
-              (Just stock', Just owned') -> controlRuns facts domain cohort one stock' owned'
+              (Just stock', Just owned') -> controlRuns facts mode domain cohort one stock' owned'
               _ -> []
         pure (run, controls)
       pure (map fst results, concatMap snd results)
@@ -853,13 +1170,13 @@ runDomain runner cacheRoot directory facts domain stockImage ownedImage symbols 
 lefts :: [Either a b] -> [a]
 lefts values = [value | Left value <- values]
 
-controlRuns :: Facts -> Domain -> String -> Case -> NativeObservation -> NativeObservation -> [ControlRun]
-controlRuns facts domain cohort one stock owned =
+controlRuns :: Facts -> Mode -> Domain -> String -> Case -> NativeObservation -> NativeObservation -> [ControlRun]
+controlRuns facts mode domain cohort one stock owned =
   [ ControlRun cohort "cpsr-i" (caseName one) (refused (CpsrControlIs expected) (mutateCpsr (`xor` 0x80) owned))
   , ControlRun cohort "cpsr-f" (caseName one) (refused (CpsrControlIs expected) (mutateCpsr (`xor` 0x40) owned))
   , ControlRun cohort "caller-sp" (caseName one) (refused (RegisterIs Sp stackPointer) (mutateRegister Sp (+ 1) owned))
   , ControlRun cohort "caller-r4" (caseName one) (refused (RegisterIs R4 (seedRegister R4)) (mutateRegister R4 (+ 1) owned))
-  , ControlRun cohort "status" (caseName one) (refused (RegisterIs R0 (expectedResult facts Owned (caseOp one) (caseRow one))) (mutateRegister R0 (+ 1) owned))
+  , ControlRun cohort "status" (caseName one) (refused (RegisterIs R0 (expectedResult facts mode Owned (caseOp one) (caseRow one))) (mutateRegister R0 (+ 1) owned))
   ]
     ++ [ ControlRun cohort ("unchanged-" ++ region) (caseName one) (refused (RegionsUnchanged [region]) (mutateRegion region owned))
        | region <- declaredRegions
@@ -871,7 +1188,7 @@ controlRuns facts domain cohort one stock owned =
        | DmbBeforeWrite address <- caseOwnedOnlyChecks one
        ]
   where
-    expected = cpsrControl (rowCpsr (caseRow one))
+    expected = exitCpsr (caseOp one) (caseRow one)
     refused check' mutated = case check facts domain one mutated check' of
       Left _ -> True
       Right () -> False

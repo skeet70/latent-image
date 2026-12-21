@@ -32,6 +32,14 @@ The bodies mask I and F through the stock pair A `0x42560`/`0x42568` (B `0xd2560
 
 `Reset` accepts a withdrawn definition when the task is dormant and bound to that slot. It restores stock defaults without changing saved SP, resume words or pending priority. Live-state and stale-binding refusals still apply.
 
+## Record policy and publication
+
+`Machine::RECORDS` and `Machine::PUBLICATION` select the form. The default (`Refuse`, `Last`) is the C1 form above, and its code is unchanged: `platform-a` and `platform-b` link byte-equal to the previous build. `RecordPolicy::Stock` applies only the three range refusals; a live record, a stale `T+0x8` binding and a `Clear` of a missing definition are written as stock writes them, with `T+0xd` read through `T+0x8` after the definition writes. `Publication::Stock` writes `C+0x24` after `C+0x20` with no barrier, as stock does. `Machine::note` reports each named difference where it takes effect.
+
+The K7c stage adapter (`stage/k7c.rs`, `k7c-a.ld`) uses `Stock` and `Last`. Loader A's `+0x0` and `+0x4` become branches at their stock entries, the rest of `[0x4d094,0x4d2a8)` is `udf`, and the bodies sit in the fixed bank at `0xb23000`. They count calls, the call in progress, the last call returned, published creates and one saturating byte per named difference into `xm1_trace_wire::task_record_progress` (`0xb20400`, 0x20 B), which the startup journal copies whole. The `c1-refusals-control` variant uses `Refuse` and `publish-stock-control` uses `Publication::Stock`; `mutant-keep-state` and `mutant-uncounted` are seeded mutants.
+
+`task-records-oracle --staged-ffboot` runs domain A against a staged FFBOOT's whole loader A and K7c bank. `--policy` and `--publication` name the form the cases expect, and three call-sequence rows are added: create, stock S1 prepare and the stock first-entry trampoline up to the task entry; reset delete then `+0xc`; reset delete, create, then `+0xc`.
+
 ## Carrier
 
 The standalone emitted demand includes each four-byte entry and the shared reset helper in the create group.
