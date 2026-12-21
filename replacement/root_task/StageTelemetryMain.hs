@@ -2270,6 +2270,73 @@ stageColdJournalTable control bootPath sysPath elfPath manifestPaths = do
   B.writeFile (work </> "stock-role-ffboot.bin") twin
   writeColdStage sys owned [("cold-journal-table-sd.json", report)]
 
+-- | The K7a images the Core1Regions stage accepts: owned, and the control whose one-shot never runs is staged over
+-- the same parent.
+core1RegionsParents :: [String]
+core1RegionsParents = []
+
+-- | The loader-A runs the Core1Regions passenger replaces, with the bytes they hold in a K7a parent: K6's
+-- `xm1_k6_core_index` first word `movne r0, #1`, and K2's retired `udf` fill after the data-queue send veneer.
+core1RegionsRuns :: [(String, Word32, B.ByteString)]
+core1RegionsRuns =
+  [ ("hook", 0x411d0, U.putWord32 0x13a00001)
+  , ("passenger", 0x48ffc, B.concat (replicate (0x30c `div` 4) (U.putWord32 0xe7f000f0))) ]
+
+-- | `xm1_trace_wire::core1_regions` `[BASE, BASE + BYTES)`, which core 1 writes in the owned role.
+core1RegionsPage, core1RegionsPageBytes :: Word32
+core1RegionsPage = 0xa5afc0
+core1RegionsPageBytes = 0x120
+
+-- | Core1Regions: the hook word and the passenger over their K7a runs and the record's build id. The record body is
+-- the parent's. The twin carries the record change alone.
+composeColdCore1Regions :: B.ByteString -> [B.ByteString] -> IO AppendStage
+composeColdCore1Regions parent runs = do
+  let header = atOffset parent Layout.imageBase (fromIntegral Layout.headerBytes)
+      first = Layout.imageBase + Layout.headerBytes
+      priorEnd = Layout.imageBase + U.word32At header 8
+      priorBss = U.word32At header 20
+      priorBssEnd = U.word32At header 24
+      priorId = U.word32At header 16
+      extents = zip core1RegionsRuns runs
+      rows = [(at, atOffset parent at (B.length stock), owned) | ((_, at, stock), owned) <- extents]
+      build = R.crc32 (U.putWord32 priorId <> B.concat [U.putWord32 pc <> new | (pc,_,new) <- rows])
+  H.ensure (length runs == length core1RegionsRuns && all (\((_, at, stock), owned) ->
+      B.length owned == B.length stock && atOffset parent at (B.length stock) == stock && owned /= stock) extents)
+    "a Core1Regions run is not the K7a parent's or its linked image differs in length"
+  prior <- checked (R.makeRecord (R.BuildId priorId) (R.BodyBounds first priorEnd) (R.Bss priorBss priorBssEnd)
+    (atOffset parent first (fromIntegral (priorEnd-first))))
+  H.ensure (prior == atOffset parent Layout.imageBase (B.length prior) && build /= priorId) "parent record differs from its CRC or bounds"
+  record <- checked (R.makeRecord (R.BuildId build) (R.BodyBounds first priorEnd) (R.Bss priorBss priorBssEnd)
+    (atOffset parent first (fromIntegral (priorEnd-first))))
+  let recordChange = (Layout.imageBase, atOffset parent Layout.imageBase (B.length record), record)
+  owned <- composeChanges parent (recordChange : rows)
+  twin <- composeChanges parent [recordChange]
+  ownedCalls <- checked (Charger.prove owned)
+  _ <- checked (Charger.prove twin)
+  let changed = (Layout.imageBase, Layout.imageBase + Layout.headerBytes) : [(pc, pc + fromIntegral (B.length new)) | (pc,_,new) <- rows]
+      span' (a, b) = object ["start" .= a, "end" .= b, "parent_sha256" .= sha (atOffset parent a (fromIntegral (b-a))),
+        "owned_sha256" .= sha (atOffset owned a (fromIntegral (b-a)))]
+  pure (AppendStage owned twin (object
+    [ "card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= sha parent
+    , "ffboot_sha256" .= sha owned, "stock_role_ffboot_sha256" .= sha twin, "ffsys_sha256" .= coldSysDigest
+    , "build_id" .= build, "parent_build_id" .= priorId, "charger_callers" .= ownedCalls
+    , "page" .= object ["start" .= core1RegionsPage, "bytes" .= core1RegionsPageBytes]
+    , "runs" .= [object ["name" .= name, "start" .= at, "end" .= (at + fromIntegral (B.length stock)), "owned_sha256" .= sha owned']
+                | ((name, at, stock), owned') <- extents]
+    , "changed_spans" .= map span' changed ]))
+
+-- | Reads `PREFIX-<run>.bin` for each `core1RegionsRuns` entry.
+stageColdCore1Regions :: FilePath -> FilePath -> FilePath -> IO ()
+stageColdCore1Regions bootPath sysPath prefix = do
+  parent <- H.readRegular 0x2000000 bootPath
+  sys <- H.readRegular 4096 sysPath
+  runs <- mapM (\(name, _, stock) -> H.readRegular (B.length stock) (prefix ++ "-" ++ name ++ ".bin")) core1RegionsRuns
+  H.ensure (sha parent `elem` core1RegionsParents && sha sys == coldSysDigest) "the stage requires an admitted parent FFBOOT and FFSYS"
+  AppendStage owned twin report <- composeColdCore1Regions parent runs
+  work <- getEnv "XM1_RUN_WORK"
+  B.writeFile (work </> "stock-role-ffboot.bin") twin
+  writeColdStage sys owned [("cold-core1-regions-sd.json", report)]
+
 writeColdStage :: B.ByteString -> B.ByteString -> [(FilePath, Value)] -> IO ()
 writeColdStage sys boot reports = do
   work <- getEnv "XM1_RUN_WORK"
@@ -2483,6 +2550,7 @@ main = getArgs >>= \args -> case args of
     stageColdJournalTable OutsideRowControl parentBoot parentSys elf manifests
   "cold-journal-table-over-budget-control" : parentBoot : parentSys : elf : manifests@(_ : _) ->
     stageColdJournalTable OverBudgetControl parentBoot parentSys elf manifests
+  ["cold-core1-regions", parentBoot, parentSys, prefix] -> stageColdCore1Regions parentBoot parentSys prefix
   ["root-startup-resident", image5, image5Symbols, plain, plainSymbols, parentBoot, parentSys, dat, image4] -> do
     image5Artifact <- linked 388 image5 image5Symbols
     plainArtifact <- linked 244 plain plainSymbols
@@ -2539,6 +2607,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-cyclic PARENT_FFBOOT PARENT_FFSYS K8_A_PREFIX"
       ,"       stage-root-telemetry cold-witness-control (withhold-2d | held-lock | nested-fault | timer-stopped) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry (cold-journal-table | cold-journal-table-exception-words | cold-journal-table-outside-control | cold-journal-table-over-budget-control | cold-journal-table-exception-words-control) PARENT_FFBOOT PARENT_FFSYS FILE_SERVICE_ELF STAGE_MANIFEST..."
+      ,"       stage-root-telemetry cold-core1-regions PARENT_FFBOOT PARENT_FFSYS CORE1_REGIONS_A_PREFIX"
       ,"       stage-root-telemetry (cold-file-service | cold-journal-read-probe | cold-journal-write-probe) PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF"
       ,"       stage-root-telemetry cold-journal-startup-probe PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
       ,"       stage-root-telemetry cold-journal-startup-workers PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"

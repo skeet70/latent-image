@@ -9,6 +9,7 @@ import qualified Data.Aeson.Key as K
 import Data.Aeson.Types (Pair)
 import Data.Bits (shiftR, (.&.))
 import Data.Int (Int32)
+import Data.Maybe (fromMaybe, isJust)
 import qualified Data.ByteString as B
 import qualified Data.Map.Strict as M
 import Data.Word (Word16, Word32)
@@ -52,6 +53,26 @@ flagStateBytes = 0x4e0
 helperStateBytes = 0x540
 ownFirstStateBytes = 0x568
 taskStateBytes = 0x5d4
+core1StateBytes = 0x5e4
+
+-- | The settled record's done word for settled sample n (1, 2, 3): "C1R2", "C1R3", "C1R4"
+-- (`xm1_trace_wire::core1_regions`), or Nothing.
+core1SettledSample :: Word32 -> Maybe Word32
+core1SettledSample done = lookup done [(0x32523143, 1), (0x33523143, 2), (0x34523143, 3)]
+
+-- | The settled core-1 record's 27 sampled words as reports/core1-mpu-regions.md predicts them for the body, after its
+-- done word: RGNR 7 (the last select, image 4's region-7 clear), the MPUIR word 0 (the passenger does not read it),
+-- then DRBAR, DRSR and DRACR of regions 0-4 from boot record 2's setter 0x119e4 and regions 5-7 cleared by image 4's
+-- 0x61c724.
+core1PredictedWords :: [Word32]
+core1PredictedWords =
+  [ 7, 0
+  , 0x00000000, 0x3b, 0x303, 0x40000000, 0x3b, 0x30c, 0x80000000, 0x3d, 0x305, 0xfff00000, 0x17, 0x30c
+  , 0xffff0000, 0x1f, 0x303, 0, 0, 0, 0, 0, 0, 0, 0, 0 ]
+
+-- | CRC32 of a done word followed by 'core1PredictedWords', as little-endian bytes.
+core1PredictedCrc :: Word32 -> Word32
+core1PredictedCrc done = crc32 (B.pack [fromIntegral (word `shiftR` (8 * i)) | word <- done : core1PredictedWords, i <- [0 .. 3]])
 
 wordAt :: B.ByteString -> Int -> Word32
 wordAt bytes at = sum [fromIntegral (B.index bytes (at + i)) * 256 ^ i | i <- [0 .. 3 :: Int]]
@@ -317,7 +338,8 @@ stateJson block = object (
   ++ ["own_first" .= ownFirstJson | holds ownFirstStateBytes]
   ++ ["task_services" .= taskServicesJson | holds taskStateBytes]
   ++ ["journal_rows" .= rowsJson | table]
-  ++ ["exception_words" .= exceptionJson words_ | (name, True, words_) <- tableGroups, name == "exception_words"])
+  ++ ["exception_words" .= exceptionJson words_ | (name, True, words_) <- tableGroups, name == "exception_words"]
+  ++ ["core1_regions" .= core1Json | (name, True, _) <- tableGroups, name == "core1_regions"])
   where
     at :: Int -> Word32
     at offset = if offset `div` 4 < length block then block !! (offset `div` 4) else 0
@@ -621,6 +643,14 @@ stateJson block = object (
       _ -> "done"
     taskGateJson index = let op = taskWord (1 + 3 * index) in object
       [ "slot" .= (taskGateIds !! index), "last_service" .= serviceName (op .&. 0xfff), "outcome" .= outcomeName ((op `shiftR` 16) .&. 7) ]
+    -- `core1_regions`' settled record: done word, tick, CP14 identity, CRC32 of its 27 sampled words.
+    core1Words = pageOf "core1_regions" (words' 0x5d4 4)
+    core1Sample = core1SettledSample (nth core1Words 0)
+    core1Json = object
+      [ "settled" .= isJust core1Sample, "sample" .= fromMaybe 0 core1Sample, "done" .= hex (nth core1Words 0)
+      , "tick" .= nth core1Words 1, "identity" .= hex (nth core1Words 2), "crc32" .= hex (nth core1Words 3)
+      , "predicted_crc32" .= hex (core1PredictedCrc (nth core1Words 0))
+      , "matches_body_prediction" .= (isJust core1Sample && nth core1Words 3 == core1PredictedCrc (nth core1Words 0)) ]
     taskServicesJson = object
       [ "page" .= taskPage
       , "build" .= taskWord 0, "wakes_readied" .= taskWord counts, "wakes_queued" .= taskWord (counts + 1)

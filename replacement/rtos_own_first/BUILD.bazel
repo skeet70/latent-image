@@ -153,6 +153,61 @@ _K6_RUNS = {
     for variant, _, _ in _K6_BUILDS
 ]
 
+# Core1Regions: core 1's MPU region sample over K6 loader A, and its control that keeps the hook and samples nothing.
+# Each build yields the hook word at 0x411d0 and the passenger run [0x48ffc,0x49308) for the `cold-core1-regions` stage.
+_CORE1_REGIONS_BUILDS = [
+    ("", []),
+    ("-no-sample-control", ["no-sample-control"]),
+]
+
+[
+    xm1_rust_staticlib(
+        name = "core1-regions%s-a-rust" % variant,
+        src = "src/core1_regions.rs",
+        crate_name = "xm1_core1_regions",
+        rlib_deps = {"xm1_trace_wire": "//replacement/trace/wire:arm"},
+        rustc_flags = [
+            flag
+            for feature in features
+            for flag in ["--cfg", "'feature=\"%s\"'" % feature]
+        ],
+    )
+    for variant, features in _CORE1_REGIONS_BUILDS
+]
+
+[
+    xm1_rust_elf(
+        name = "core1-regions%s-a" % variant,
+        rust_staticlib = ":core1-regions%s-a-rust" % variant,
+        entry = "xm1_core1_regions",
+        extra_ldflags = [
+            "-Wl,--gc-sections",
+            "-Wl,--orphan-handling=error",
+        ],
+        link_script = "core1-regions-a.ld",
+    )
+    for variant, _ in _CORE1_REGIONS_BUILDS
+]
+
+[
+    genrule(
+        name = "core1-regions%s-a-runs" % variant,
+        srcs = [":core1-regions%s-a.elf" % variant],
+        outs = ["core1-regions%s-a-%s.bin" % (variant, run) for run in ["hook", "passenger"]],
+        cmd = " && ".join([
+            "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j .%s $(location :core1-regions%s-a.elf) $(location core1-regions%s-a-%s.bin)" % (
+                run,
+                variant,
+                variant,
+                run,
+            )
+            for run in ["hook", "passenger"]
+        ]),
+        tools = ["@lab_llvm//:bin/llvm-objcopy"],
+    )
+    for variant, _ in _CORE1_REGIONS_BUILDS
+]
+
 genrule(
     name = "own-first-host-tests-build",
     srcs = [
