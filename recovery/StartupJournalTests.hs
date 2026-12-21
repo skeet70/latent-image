@@ -269,4 +269,18 @@ main = do
   expect "without the task page magic the counters read 0 and the state bytes are still decoded"
     (fmap (\text -> contains "\"wakes_readied\":0" text && contains "\"last_service\":\"none\"" text) (tasksField (k7a (0 : drop 1 asleep))) == Just True)
   expect "a K6 startup-state block has no task-service fields" (stateFieldOf "task_services" seedSlot (k6 held) == Nothing)
+  let k8 cyclics = layoutSlot 7 0x5e4 2 7 10 [] [] (0, 0, [])
+        (0x31425453 : replicate (0x3c0 `div` 4 - 1) 0 ++ replicate 45 0 ++ replicate 27 0 ++ replicate 24 0 ++ replicate 10 0
+          ++ replicate 27 0 ++ cyclics)
+      -- 8 creates, 2 deletes, 8 starts, 2 stops; slots 59..64 active, 59 never expired, one refusal; slot 64's last
+      -- expiry at tick 3020 is the oldest.
+      stalled = [0x31505943, 8 .|. 2 `shiftL` 8 .|. 8 `shiftL` 16 .|. 2 `shiftL` 24, 0xfc .|. 0x04 `shiftL` 8 .|. 1 `shiftL` 24, 8 `shiftL` 28 .|. 3020]
+      cyclicsField = fmap (L.unpack . encode) . stateFieldOf "cyclics" seedSlot
+  expect "the cyclic words name the active slot whose last expiry is oldest and the never-expired slots"
+    (fmap (\text -> contains "\"oldest_slot\":64" text && contains "\"oldest_expiry_tick\":3020" text
+      && contains "\"silent_slots\":[59]" text && contains "\"refusals\":1" text && contains "\"stops\":2" text)
+      (cyclicsField (k8 stalled)) == Just True)
+  expect "with no active row expired the oldest slot is null" (fmap (contains "\"oldest_slot\":null") (cyclicsField (k8 (take 3 stalled ++ [0]))) == Just True)
+  expect "a K7a startup-state block has no cyclic fields" (stateFieldOf "cyclics" seedSlot (k7a asleep) == Nothing)
+  expect "without the cyclic page magic the cyclic fields are absent" (stateFieldOf "cyclics" seedSlot (k8 (0 : drop 1 stalled)) == Nothing)
   putStrLn "startup journal tests passed"

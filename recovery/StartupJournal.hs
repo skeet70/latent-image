@@ -34,8 +34,8 @@ generationTag = "XM1JNL01BOOTJ003"
 -- CRC. The S3 layout holds 0x314 bytes of it; K1's adds the timer fields at 0x314..0x370, K2's the queue
 -- fields at 0x370..0x3c0, K3's the semaphore fields at 0x3c0..0x474, K4's the flag fields at 0x474..0x4e0, K5's
 -- the helper fields at 0x4e0..0x540, K6's the own-first fields at 0x540..0x568, K7a's the task-service fields at
--- 0x568..0x5d4.
-stateMinimumBytes, timerStateBytes, queueStateBytes, semaphoreStateBytes, flagStateBytes, helperStateBytes, ownFirstStateBytes, taskStateBytes :: Int
+-- 0x568..0x5d4, K8's the cyclic fields at 0x5d4..0x5e4.
+stateMinimumBytes, timerStateBytes, queueStateBytes, semaphoreStateBytes, flagStateBytes, helperStateBytes, ownFirstStateBytes, taskStateBytes, cyclicStateBytes :: Int
 stateMinimumBytes = 0x314
 timerStateBytes = 0x370
 queueStateBytes = 0x3c0
@@ -44,6 +44,7 @@ flagStateBytes = 0x4e0
 helperStateBytes = 0x540
 ownFirstStateBytes = 0x568
 taskStateBytes = 0x5d4
+cyclicStateBytes = 0x5e4
 
 wordAt :: B.ByteString -> Int -> Word32
 wordAt bytes at = sum [fromIntegral (B.index bytes (at + i)) * 256 ^ i | i <- [0 .. 3 :: Int]]
@@ -306,7 +307,8 @@ stateJson block = object (
   ++ ["flag" .= flagJson | length block >= flagStateBytes `div` 4]
   ++ ["helper" .= helperJson | length block >= helperStateBytes `div` 4]
   ++ ["own_first" .= ownFirstJson | length block >= ownFirstStateBytes `div` 4]
-  ++ ["task_services" .= taskServicesJson | length block >= taskStateBytes `div` 4])
+  ++ ["task_services" .= taskServicesJson | length block >= taskStateBytes `div` 4]
+  ++ ["cyclics" .= cyclicsJson | length block >= cyclicStateBytes `div` 4, at 0x5d4 == 0x31505943])
   where
     at :: Int -> Word32
     at offset = if offset `div` 4 < length block then block !! (offset `div` 4) else 0
@@ -589,6 +591,20 @@ stateJson block = object (
       [ "slot" .= (taskGateIds !! index), "last_service" .= serviceName (op .&. 0xfff), "outcome" .= outcomeName ((op `shiftR` 16) .&. 7)
       , "state" .= (state .&. 0xff), "priority" .= ((state `shiftR` 8) .&. 0xff)
       , "flags" .= ((state `shiftR` 16) .&. 0xff), "queued_wakeup" .= testBit state 17, "tick" .= taskWord (3 + 3 * index) ]
+    -- K8's cyclic words, present when the `cyclic_progress` magic "CYP1" reads back at 0x5d4: the page's calls
+    -- (create, delete, start, stop bytes), the summary (active and never-expired row slots 57..64, active-delete and
+    -- range hazards, refusals) and the active row whose last expiry is oldest.
+    cyclicRowSlots bits = [57 + row | row <- [0 .. 7 :: Word32], testBit bits (fromIntegral row)]
+    cyclicSummary = at 0x5dc
+    cyclicOldest = at 0x5e0
+    cyclicsJson = object
+      [ "creates" .= (at 0x5d8 .&. 0xff), "deletes" .= ((at 0x5d8 `shiftR` 8) .&. 0xff)
+      , "starts" .= ((at 0x5d8 `shiftR` 16) .&. 0xff), "stops" .= (at 0x5d8 `shiftR` 24)
+      , "active_slots" .= cyclicRowSlots (cyclicSummary .&. 0xff), "silent_slots" .= cyclicRowSlots ((cyclicSummary `shiftR` 8) .&. 0xff)
+      , "active_deletes" .= ((cyclicSummary `shiftR` 16) .&. 0xf), "range_refusals" .= ((cyclicSummary `shiftR` 20) .&. 0xf)
+      , "refusals" .= (cyclicSummary `shiftR` 24)
+      , "oldest_slot" .= (if cyclicOldest == 0 then Nothing else Just (56 + (cyclicOldest `shiftR` 28)))
+      , "oldest_expiry_tick" .= (cyclicOldest .&. 0x0fffffff) ]
     taskServicesJson = object
       [ "page" .= taskPage
       , "build" .= taskWord 0, "wakes_readied" .= taskWord counts, "wakes_queued" .= taskWord (counts + 1)

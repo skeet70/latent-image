@@ -21,6 +21,10 @@ pub mod stage;
 #[path = "../stage/app_abi.rs"]
 pub mod stage_app;
 
+#[cfg(feature = "k8")]
+#[path = "../stage/k8.rs"]
+pub mod k8;
+
 #[cfg(test)]
 mod app_tests;
 
@@ -49,7 +53,8 @@ pub use types::{
     target_arch = "arm",
     not(test),
     not(feature = "stage"),
-    not(feature = "stage-app")
+    not(feature = "stage-app"),
+    not(feature = "k8")
 ))]
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo<'_>) -> ! {

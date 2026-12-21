@@ -1608,6 +1608,98 @@ stageColdTasks bootPath sysPath prefix = do
   B.writeFile (work </> "stock-role-ffboot.bin") twin
   writeColdStage sys owned [("cold-tasks-sd.json", report)]
 
+-- | The K7a images (owned and full stock twin) the cyclic stage accepts.
+cyclicParents :: [String]
+cyclicParents =
+  [ "094e4203196ac217327c45aabb6abff9827d3f73cbfe4a45d2a53d500c7011a8"
+  , "ece4713397577f31b7a7528c53f28f39870c38a6a9701689500dafa59239dbb9" ]
+
+-- | The loader-A stock runs K8 replaces, with the digest of their bytes in the pinned 1.50 loader: configure through
+-- stop, then create and delete.
+cyclicRuns :: [(String, Word32, Int, String)]
+cyclicRuns =
+  [ ("cyclic", 0x4be3c, 0x450, "16611bebdb34e2634443a12ad709d5b6402827faaf0f7192dd85c64a87472561")
+  , ("records", 0x4d818, 0xe4, "b260051020e91acf597b16c8863542518da6a3ec6442ef0d194ab3c0a7d207b4") ]
+
+-- | The K8 bank body's link base, after K7b's [0xb21000,0xb23000) and K7c's [0xb23000,0xb24000), and the
+-- `xm1_trace_wire::cyclic_progress` page with its staged magic, which the build id follows.
+cyclicBankStart, cyclicPage, cyclicPageMagic, cyclicPageBytes :: Word32
+cyclicBankStart = 0xb24000
+cyclicPage = 0xb20500
+cyclicPageMagic = 0x31505943
+cyclicPageBytes = 0x88
+
+-- | K8: loader A's cyclic entries over their stock runs, their bodies appended to the record at `cyclicBankStart`,
+-- and the counter page's magic and build id. The record body takes the parent's bytes up to the bank: K5's, K6's and
+-- K7a's page heads in the owned parent, zero elsewhere. The counter page lies inside the extended body, so the owned
+-- body carries its head and the twin's body, otherwise the same, does not.
+composeColdCyclic :: B.ByteString -> [B.ByteString] -> B.ByteString -> IO AppendStage
+composeColdCyclic parent runs bank = do
+  let header = atOffset parent Layout.imageBase (fromIntegral Layout.headerBytes)
+      first = Layout.imageBase + Layout.headerBytes
+      priorEnd = Layout.imageBase + U.word32At header 8
+      priorBss = U.word32At header 20
+      priorBssEnd = U.word32At header 24
+      priorId = U.word32At header 16
+      start = cyclicBankStart
+      end = start + fromIntegral (B.length bank)
+      extents = zip cyclicRuns runs
+      rows = [(at, atOffset parent at bytes, owned) | ((_, at, bytes, _), owned) <- extents]
+      bss = if end <= priorBss then R.Bss priorBss priorBssEnd else R.Bss end end
+      build = R.crc32 (U.putWord32 priorId <> bank <> B.concat [U.putWord32 pc <> new | (pc,_,new) <- rows])
+      heads = [helperPage, ownFirstPage, taskPage]
+      outsideHeads address = all (\page -> address < page || address >= page + 8) heads
+      gapClear = and [ B.index parent (fromIntegral address) == 0
+                     | address <- [priorEnd .. start - 1], outsideHeads address ]
+  H.ensure (length runs == length cyclicRuns && all (\((_, at, bytes, digest), owned) ->
+      B.length owned == bytes && sha (atOffset parent at bytes) == digest && owned /= atOffset parent at bytes) extents)
+    "a cyclic run is not the stock loader's or its linked image differs in length"
+  prior <- checked (R.makeRecord (R.BuildId priorId) (R.BodyBounds first priorEnd) (R.Bss priorBss priorBssEnd)
+    (atOffset parent first (fromIntegral (priorEnd-first))))
+  H.ensure (prior == atOffset parent Layout.imageBase (B.length prior)) "parent record differs from its CRC or bounds"
+  H.ensure (priorEnd <= helperPage && build /= priorId && not (B.null bank) && end <= start + 0x1000 && gapClear
+    && B.all (== 0) (atOffset parent start (fromIntegral (end - start))))
+    "the cyclic bank body or its counter page is not zero-backed above the parent body and K7a's pages"
+  let below = atOffset parent first (fromIntegral (start-first))
+      pageAt = fromIntegral (cyclicPage - first)
+      pageHead = U.putWord32 cyclicPageMagic <> U.putWord32 build
+  record <- checked (R.makeRecord (R.BuildId build) (R.BodyBounds first end) bss
+    (B.take pageAt below <> pageHead <> B.drop (pageAt + 8) below <> bank))
+  twinRecord <- checked (R.makeRecord (R.BuildId build) (R.BodyBounds first end) bss (below <> bank))
+  let recordChange = (Layout.imageBase, atOffset parent Layout.imageBase (B.length record), record)
+      twinChange = (Layout.imageBase, atOffset parent Layout.imageBase (B.length twinRecord), twinRecord)
+      R.Bss bssStart bssEnd = bss
+  owned <- composeChanges parent (recordChange : rows)
+  twin <- composeChanges parent [twinChange]
+  ownedCalls <- checked (Charger.prove owned)
+  _ <- checked (Charger.prove twin)
+  let changed = [(Layout.imageBase, Layout.imageBase + Layout.headerBytes), (start, end), (cyclicPage, cyclicPage + 8)]
+        ++ [(pc, pc + fromIntegral (B.length new)) | (pc,_,new) <- rows]
+      span' (a, b) = object ["start" .= a, "end" .= b, "parent_sha256" .= sha (atOffset parent a (fromIntegral (b-a))),
+        "owned_sha256" .= sha (atOffset owned a (fromIntegral (b-a)))]
+  pure (AppendStage owned twin (object
+    [ "card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= sha parent
+    , "ffboot_sha256" .= sha owned, "stock_role_ffboot_sha256" .= sha twin, "ffsys_sha256" .= coldSysDigest
+    , "build_id" .= build, "parent_build_id" .= priorId, "charger_callers" .= ownedCalls
+    , "unit_start" .= start, "unit_end" .= end, "body_sha256" .= sha bank, "bss" .= [bssStart, bssEnd]
+    , "page" .= object ["start" .= cyclicPage, "bytes" .= cyclicPageBytes, "magic" .= cyclicPageMagic, "build_id" .= build]
+    , "runs" .= [object ["name" .= name, "start" .= at, "end" .= (at + fromIntegral bytes), "owned_sha256" .= sha owned']
+                | ((name, at, bytes, _), owned') <- extents]
+    , "changed_spans" .= map span' changed ]))
+
+-- | Reads `PREFIX-<run>.bin` for each `cyclicRuns` entry and `PREFIX-bank.bin`.
+stageColdCyclic :: FilePath -> FilePath -> FilePath -> IO ()
+stageColdCyclic bootPath sysPath prefix = do
+  parent <- H.readRegular 0x2000000 bootPath
+  sys <- H.readRegular 4096 sysPath
+  runs <- mapM (\(name, _, bytes, _) -> H.readRegular bytes (prefix ++ "-" ++ name ++ ".bin")) cyclicRuns
+  bank <- H.readRegular 0x1000 (prefix ++ "-bank.bin")
+  H.ensure (sha parent `elem` cyclicParents && sha sys == coldSysDigest) "the stage requires an admitted parent FFBOOT and FFSYS"
+  AppendStage owned twin report <- composeColdCyclic parent runs bank
+  work <- getEnv "XM1_RUN_WORK"
+  B.writeFile (work </> "stock-role-ffboot.bin") twin
+  writeColdStage sys owned [("cold-cyclic-sd.json", report)]
+
 writeColdStage :: B.ByteString -> B.ByteString -> [(FilePath, Value)] -> IO ()
 writeColdStage sys boot reports = do
   work <- getEnv "XM1_RUN_WORK"
@@ -1798,6 +1890,7 @@ main = getArgs >>= \args -> case args of
   ["cold-helpers", parentBoot, parentSys, prefix] -> stageColdHelpers parentBoot parentSys prefix
   ["cold-own-first", parentBoot, parentSys, prefix] -> stageColdOwnFirst parentBoot parentSys prefix
   ["cold-tasks", parentBoot, parentSys, prefix] -> stageColdTasks parentBoot parentSys prefix
+  ["cold-cyclic", parentBoot, parentSys, prefix] -> stageColdCyclic parentBoot parentSys prefix
   ["root-startup-resident", image5, image5Symbols, plain, plainSymbols, parentBoot, parentSys, dat, image4] -> do
     image5Artifact <- linked 388 image5 image5Symbols
     plainArtifact <- linked 244 plain plainSymbols
