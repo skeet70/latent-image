@@ -9,7 +9,7 @@ import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy.Char8 as L
 import Data.Either (isLeft)
 import Data.List (find, sortOn)
-import Data.Maybe (isJust)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Word (Word32)
 import qualified Emulation.Image4Staging as I
 import qualified Emulation.PlaybackOwned as Playback
@@ -1714,6 +1714,19 @@ stageColdTasks bootPath sysPath prefix = do
   B.writeFile (work </> "stock-role-ffboot.bin") twin
   writeColdStage sys owned [("cold-tasks-sd.json", report)]
 
+-- | Whether the parent bytes a bank slice at @start@ needs are zero. A parent body that ends below the counter pages
+-- leaves `[priorEnd, start)` zero outside K5's, K6's and K7a's page heads. A parent body that runs through earlier
+-- bank slices ends at or below @start@, leaves `[priorEnd, start)` zero, and leaves zero the slice's own state spans
+-- @own@.
+bankSliceClear :: B.ByteString -> Word32 -> Word32 -> [(Word32, Word32)] -> Bool
+bankSliceClear parent priorEnd start own
+  | priorEnd <= helperPage = and [zero at | at <- [priorEnd .. start - 1], outsideHeads at]
+  | otherwise = priorEnd <= start && and [zero at | at <- [priorEnd .. start - 1]]
+      && and [zero at | (low, high) <- own, at <- [low .. high - 1]]
+  where
+    zero at = B.index parent (fromIntegral at) == 0
+    outsideHeads at = all (\page -> at < page || at >= page + 8) [helperPage, ownFirstPage, taskPage]
+
 -- | The K7a images (owned and full stock twin) the witness stage accepts.
 witnessParents :: [String]
 witnessParents =
@@ -1743,10 +1756,10 @@ witnessTickB = 0xd0b58
 witnessFaultB = 0xd0cf4
 popReturn = 0xe8bd8800
 
--- | The witness over K7a: the tick and fault patch words, the K-form bank appended to the record at `witnessBank`,
--- and core 0's block head (magic, build id, configuration). The record body takes the parent's bytes up to the bank
--- (K5's, K6's and K7a's page heads in the owned parent, zero elsewhere), so the block head is part of the owned body;
--- the twin's body, otherwise the same, carries neither the head nor the patch words.
+-- | The witness: the tick and fault patch words, the K-form bank appended to the record at `witnessBank`, and core
+-- 0's block head (magic, build id, configuration). The record body takes the parent's bytes up to the bank (its page
+-- heads and earlier bank slices, zero elsewhere), so the block head is part of the owned body; the twin's body,
+-- otherwise the same, carries neither the head nor the patch words.
 composeColdWitness :: B.ByteString -> B.ByteString -> [F.Symbol] -> IO AppendStage
 composeColdWitness parent bank symbols = do
   let header = atOffset parent Layout.imageBase (fromIntegral Layout.headerBytes)
@@ -1776,17 +1789,14 @@ composeColdWitness parent bank symbols = do
       build = R.crc32 (U.putWord32 priorId <> bank <> B.concat (map U.putWord32 witnessConfiguration)
         <> B.concat [U.putWord32 pc <> new | (pc,_,new) <- rows])
       bss = if end <= priorBss then R.Bss priorBss priorBssEnd else R.Bss end end
-      heads = [helperPage, ownFirstPage, taskPage]
-      outsideHeads at = all (\page -> at < page || at >= page + 8) heads
-      gapClear = and [B.index parent (fromIntegral at) == 0 | at <- [priorEnd .. start - 1], outsideHeads at]
   H.ensure (all (\(at, stock) -> word at == stock) stockWords)
     "a witness patch site or its domain-B twin differs from the stock loader word"
   prior <- checked (R.makeRecord (R.BuildId priorId) (R.BodyBounds first priorEnd) (R.Bss priorBss priorBssEnd)
     (atOffset parent first (fromIntegral (priorEnd-first))))
   H.ensure (prior == atOffset parent Layout.imageBase (B.length prior)) "parent record differs from its CRC or bounds"
-  H.ensure (priorEnd <= helperPage && build /= priorId && not (B.null bank) && gapClear
+  H.ensure (build /= priorId && not (B.null bank) && bankSliceClear parent priorEnd start [(witnessBlock, witnessCore1Block + 0x100)]
     && B.all (== 0) (atOffset parent start (fromIntegral (end - start))))
-    "the witness bank or its state blocks are not zero-backed above the parent body and K7a's pages"
+    "the witness bank or its state blocks are not zero-backed above the parent body and its pages"
   let below = atOffset parent first (fromIntegral (start-first))
       blockAt = fromIntegral (witnessBlock - first)
       blockHead = B.concat (map U.putWord32 (witnessMagic : build : witnessConfiguration))
@@ -1817,6 +1827,7 @@ composeColdWitness parent bank symbols = do
     , "entries" .= object ["tick" .= tickEntry, "fault" .= faultEntry]
     , "block" .= object ["core0" .= witnessBlock, "core1" .= witnessCore1Block, "magic" .= witnessMagic,
         "build_id" .= build, "configuration" .= witnessConfiguration]
+    , "page" .= object ["start" .= witnessBlock, "bytes" .= (0x100 :: Word32), "magic" .= witnessMagic, "build_id" .= build]
     , "patches" .= map site rows
     , "stock_sites" .= [object ["pc" .= at, "word" .= U.word32At owned (fromIntegral at)] | at <- [witnessTickB, witnessFaultB]]
     , "changed_spans" .= map span' changed ]))
@@ -1990,9 +2001,9 @@ cyclicPageMagic = 0x31505943
 cyclicPageBytes = 0x88
 
 -- | K8: loader A's cyclic entries over their stock runs, their bodies appended to the record at `cyclicBankStart`,
--- and the counter page's magic and build id. The record body takes the parent's bytes up to the bank: K5's, K6's and
--- K7a's page heads in the owned parent, zero elsewhere. The counter page lies inside the extended body, so the owned
--- body carries its head and the twin's body, otherwise the same, does not.
+-- and the counter page's magic and build id. The record body takes the parent's bytes up to the bank: its page heads
+-- and earlier bank slices, zero elsewhere. The counter page lies inside the extended body, so the owned body carries
+-- its head and the twin's body, otherwise the same, does not.
 composeColdCyclic :: B.ByteString -> [B.ByteString] -> B.ByteString -> IO AppendStage
 composeColdCyclic parent runs bank = do
   let header = atOffset parent Layout.imageBase (fromIntegral Layout.headerBytes)
@@ -2007,19 +2018,16 @@ composeColdCyclic parent runs bank = do
       rows = [(at, atOffset parent at bytes, owned) | ((_, at, bytes, _), owned) <- extents]
       bss = if end <= priorBss then R.Bss priorBss priorBssEnd else R.Bss end end
       build = R.crc32 (U.putWord32 priorId <> bank <> B.concat [U.putWord32 pc <> new | (pc,_,new) <- rows])
-      heads = [helperPage, ownFirstPage, taskPage]
-      outsideHeads address = all (\page -> address < page || address >= page + 8) heads
-      gapClear = and [ B.index parent (fromIntegral address) == 0
-                     | address <- [priorEnd .. start - 1], outsideHeads address ]
   H.ensure (length runs == length cyclicRuns && all (\((_, at, bytes, digest), owned) ->
       B.length owned == bytes && sha (atOffset parent at bytes) == digest && owned /= atOffset parent at bytes) extents)
     "a cyclic run is not the stock loader's or its linked image differs in length"
   prior <- checked (R.makeRecord (R.BuildId priorId) (R.BodyBounds first priorEnd) (R.Bss priorBss priorBssEnd)
     (atOffset parent first (fromIntegral (priorEnd-first))))
   H.ensure (prior == atOffset parent Layout.imageBase (B.length prior)) "parent record differs from its CRC or bounds"
-  H.ensure (priorEnd <= helperPage && build /= priorId && not (B.null bank) && end <= start + 0x1000 && gapClear
+  H.ensure (build /= priorId && not (B.null bank) && end <= start + 0x1000
+    && bankSliceClear parent priorEnd start [(cyclicPage, cyclicPage + cyclicPageBytes)]
     && B.all (== 0) (atOffset parent start (fromIntegral (end - start))))
-    "the cyclic bank body or its counter page is not zero-backed above the parent body and K7a's pages"
+    "the cyclic bank body or its counter page is not zero-backed above the parent body and its pages"
   let below = atOffset parent first (fromIntegral (start-first))
       pageAt = fromIntegral (cyclicPage - first)
       pageHead = U.putWord32 cyclicPageMagic <> U.putWord32 build
@@ -2158,14 +2166,14 @@ stageWitnessControl name bootPath sysPath = do
     , "patches" .= [object ["pc" .= at, "stock" .= old, "owned" .= new] | (at, old, new) <- patches] ])]
 
 -- | A stage manifest as the journal table stage reads it: its FFBOOT, parent and stock-role digests, its counter page
--- (start, bytes, magic) and the file service ELF it names.
+-- (start, bytes, magic, 0 for a page with no staged magic) and the file service ELF it names.
 data StageManifest = StageManifest
   { manifestFfboot, manifestParent :: String, manifestStockRole :: Maybe String
   , manifestPage :: Maybe (Word32, Word32, Word32), manifestElf :: Maybe String }
 
 instance FromJSON StageManifest where
   parseJSON = withObject "stage manifest" $ \o -> do
-    page <- o .:? "page" >>= traverse (withObject "page" (\p -> (,,) <$> p .: "start" <*> p .: "bytes" <*> p .: "magic"))
+    page <- o .:? "page" >>= traverse (withObject "page" (\p -> (,,) <$> p .: "start" <*> p .: "bytes" <*> (fromMaybe 0 <$> p .:? "magic")))
     StageManifest <$> o .: "ffboot_sha256" <*> o .: "parent_ffboot_sha256" <*> o .:? "stock_role_ffboot_sha256"
       <*> pure page <*> o .:? "elf_sha256"
 
@@ -2192,10 +2200,10 @@ composeColdJournalTable control parent elf named = do
   H.ensure (holdsFileService parent whole) "the parent bank does not hold this file service link"
   declared <- checked (FS.bindJournalRows elf)
   pages <- forM [page | Just page <- map manifestPage manifests] $ \(start, bytes, magic) -> do
-    page <- case [p | p <- Table.stagedPages, Table.pageStart p == start, Table.pageBytes p == bytes, Table.pageMagic p == magic] of
+    page <- case [p | p <- Table.catalog, Table.pageBytes p /= 0, Table.pageStart p == start, Table.pageBytes p == bytes, Table.pageMagic p == magic] of
       [p] -> pure p
       _ -> H.failH "a manifest's counter page is not in the journal table catalog"
-    H.ensure (atOffset parent start 4 == U.putWord32 (if owned' then magic else 0))
+    H.ensure (magic == 0 || atOffset parent start 4 == U.putWord32 (if owned' then magic else 0))
       "a manifest's counter page magic does not read back in the parent"
     pure page
   let layout = Table.RowLayout (FS.rowsTable declared) (FS.rowsFirstRow declared) (FS.rowsTableEnd declared)

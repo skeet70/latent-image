@@ -7,7 +7,7 @@ import Control.Monad (forM, unless, when)
 import Data.Aeson (FromJSON (..), ToJSON (..), Value, eitherDecodeStrict', object, withObject, (.:), (.=))
 import qualified Data.Aeson.Key as K
 import Data.Aeson.Types (Pair)
-import Data.Bits (shiftR, (.&.))
+import Data.Bits (shiftR, testBit, (.&.))
 import Data.Int (Int32)
 import Data.Maybe (fromMaybe, isJust)
 import qualified Data.ByteString as B
@@ -53,7 +53,6 @@ flagStateBytes = 0x4e0
 helperStateBytes = 0x540
 ownFirstStateBytes = 0x568
 taskStateBytes = 0x5d4
-core1StateBytes = 0x5e4
 
 -- | The settled record's done word for settled sample n (1, 2, 3): "C1R2", "C1R3", "C1R4"
 -- (`xm1_trace_wire::core1_regions`), or Nothing.
@@ -73,6 +72,17 @@ core1PredictedWords =
 -- | CRC32 of a done word followed by 'core1PredictedWords', as little-endian bytes.
 core1PredictedCrc :: Word32 -> Word32
 core1PredictedCrc done = crc32 (B.pack [fromIntegral (word `shiftR` (8 * i)) | word <- done : core1PredictedWords, i <- [0 .. 3]])
+
+-- | `xm1_trace_wire::lifecycle_progress::COUNTERS`.
+lifecycleCounters :: [String]
+lifecycleCounters =
+  [ "terminate-refused", "terminate-terminated", "terminate-abandoned"
+  , "priority-refused", "priority-lost", "priority-running", "priority-ready", "priority-waiting", "priority-fifo"
+  , "priority-ordered", "priority-deferred"
+  , "timed-sleep-consumed", "timed-sleep-expired", "timed-sleep-armed"
+  , "release-refused", "release-released", "release-abandoned"
+  , "handler-release-refused", "handler-release-released", "handler-release-abandoned"
+  , "delay-armed", "timeout-object", "timeout-sleep", "timeout-abandoned", "delay-elapsed" ]
 
 wordAt :: B.ByteString -> Int -> Word32
 wordAt bytes at = sum [fromIntegral (B.index bytes (at + i)) * 256 ^ i | i <- [0 .. 3 :: Int]]
@@ -339,7 +349,10 @@ stateJson block = object (
   ++ ["task_services" .= taskServicesJson | holds taskStateBytes]
   ++ ["journal_rows" .= rowsJson | table]
   ++ ["exception_words" .= exceptionJson words_ | (name, True, words_) <- tableGroups, name == "exception_words"]
-  ++ ["core1_regions" .= core1Json | (name, True, _) <- tableGroups, name == "core1_regions"])
+  ++ ["core1_regions" .= core1Json | (name, True, _) <- tableGroups, name == "core1_regions"]
+  ++ ["lifecycle" .= lifecycleJson words_ | (name, True, words_) <- tableGroups, name == "lifecycle"]
+  ++ ["cyclic" .= cyclicJson words_ | (name, True, words_) <- tableGroups, name == "cyclic"]
+  ++ ["witness" .= witnessJson words_ | (name, True, words_) <- tableGroups, name == "witness"])
   where
     at :: Int -> Word32
     at offset = if offset `div` 4 < length block then block !! (offset `div` 4) else 0
@@ -363,6 +376,24 @@ stateJson block = object (
     exceptionJson words_ = object
       [ "vfp_owner_a" .= hex (nth words_ 0), "vfp_never_trapped_a" .= (nth words_ 0 == 0xffffffff)
       , "exception_class_a" .= hex (nth words_ 1), "exception_class_b" .= hex (nth words_ 2) ]
+    -- K7b's magic, build, `LAST` (counter index, task slot, low 14 bits of the value), then its 25 counts and `OTHER`.
+    lifecycleJson words_ = let last' = nth words_ 2 in object
+      [ "page" .= (nth words_ 0 == 0x3150434c), "build" .= nth words_ 1
+      , "last_counter" .= lifecycleName (last' .&. 0x1f), "last_slot" .= (((last' `shiftR` 5) .&. 0x1fff) `div` 56 + 1)
+      , "last_value" .= (last' `shiftR` 18)
+      , "counts" .= object [K.fromString name .= nth words_ (3 + i) | (i, name) <- zip [0 ..] (lifecycleCounters ++ ["other"])] ]
+    lifecycleName index = if fromIntegral index < length lifecycleCounters then lifecycleCounters !! fromIntegral index else "other"
+    -- K8's magic, call bytes (create, delete, start, stop), expiries and control count.
+    cyclicJson words_ = let calls = nth words_ 1 in object
+      [ "page" .= (nth words_ 0 == 0x31505943), "creates" .= (calls .&. 0xff), "deletes" .= ((calls `shiftR` 8) .&. 0xff)
+      , "starts" .= ((calls `shiftR` 16) .&. 0xff), "stops" .= (calls `shiftR` 24), "expiries" .= nth words_ 2
+      , "control" .= nth words_ 3 ]
+    -- Witness core 0's magic, lamp store count, trigger bits (played, armed, due, fired) and the diagnostic stream word
+    -- read at the arm.
+    witnessJson words_ = let trigger = nth words_ 2 in object
+      [ "block" .= (nth words_ 0 == 0x314e5457), "lamp_stores" .= nth words_ 1, "trigger" .= hex trigger
+      , "played" .= testBit trigger 0, "armed" .= testBit trigger 1, "due" .= testBit trigger 2, "fired" .= testBit trigger 3
+      , "diagnostic_at_arm" .= hex (nth words_ 3) ]
     rowsJson = object
       [ "group_word" .= hex groups, "pages" .= [pageName (rowsPage p) | p <- pageRows, rowsInTable p]
       , "skipped" .= at 0x400 ]

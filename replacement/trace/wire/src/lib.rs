@@ -84,7 +84,7 @@ pub mod journal {
     pub const RING_HEADER_BYTES: u32 = 32;
     pub const RECORDS_OFFSET: u32 = TRACE_OFFSET + TRACE_BYTES + RING_HEADER_BYTES;
     /// Keep-first; records past `CAPACITY` continue in the wrapping ring.
-    pub const CAPACITY: u32 = 64;
+    pub const CAPACITY: u32 = 53;
     pub const RECORDS_BYTES: u32 = CAPACITY * super::RECORD_BYTES;
     /// Record size, capacity, first stored sequence, written.
     pub const WRAP_HEADER_BYTES: u32 = 16;
@@ -272,9 +272,12 @@ pub mod journal_rows {
     pub const VFP_OWNER_A: u32 = 0x0004_dad4;
     /// The exception-record class words of domains A and B, written through the uncached alias.
     pub const EXCEPTION_CLASS: [u32; 2] = [0x4004_f118, 0x400d_f0d8];
+    /// `core1_regions`' settled record `[DONE, SAMPLED)`, written by core 1 through the uncached alias.
+    pub const CORE1_SETTLED: u32 =
+        ALIAS | (super::core1_regions::BASE + super::core1_regions::SETTLED + super::core1_regions::DONE);
     /// Through the uncached alias: the K2 to K4 counter pages and the run from K5's page through the table. Then the
-    /// three single words.
-    pub const WINDOWS: [[u32; 2]; 7] = [
+    /// three single words and the core-1 settled record's head.
+    pub const WINDOWS: [[u32; 2]; 8] = [
         [ALIAS | super::queue_progress::BASE, ALIAS | (super::queue_progress::BASE + super::queue_progress::BYTES)],
         [ALIAS | super::semaphore_progress::BASE, ALIAS | (super::semaphore_progress::BASE + super::semaphore_progress::BYTES)],
         [ALIAS | super::flag_progress::BASE, ALIAS | (super::flag_progress::BASE + super::flag_progress::BYTES)],
@@ -282,6 +285,7 @@ pub mod journal_rows {
         [VFP_OWNER_A, VFP_OWNER_A + 4],
         [EXCEPTION_CLASS[0], EXCEPTION_CLASS[0] + 4],
         [EXCEPTION_CLASS[1], EXCEPTION_CLASS[1] + 4],
+        [CORE1_SETTLED, CORE1_SETTLED + super::core1_regions::SAMPLED - super::core1_regions::DONE],
     ];
     /// The slot bytes rows fill.
     pub const ROWS: u32 = super::journal::STATE_OFFSET + super::journal::state::ROWS;

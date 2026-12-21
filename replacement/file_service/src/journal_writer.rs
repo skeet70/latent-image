@@ -61,7 +61,7 @@ static XM1_JOURNAL_CARD_LAYOUT: [u32; 4] = [u32::from_le_bytes(*b"SJP1"), 0, 0, 
 #[cfg(file_service_journal_startup_probe)]
 #[no_mangle]
 #[used]
-static XM1_JOURNAL_WINDOWS: [[u32; 2]; 7] = journal_rows::WINDOWS;
+static XM1_JOURNAL_WINDOWS: [[u32; 2]; journal_rows::WINDOWS.len()] = journal_rows::WINDOWS;
 
 // The row table's bounds and the slot bytes rows fill, for the stager.
 #[cfg(file_service_journal_startup_probe)]
