@@ -1,0 +1,52 @@
+-- | witness-decode [--exposure SECONDS] [--raw-times] SAMPLES | witness-decode --stores STORES.jsonl
+--
+-- SAMPLES holds lines "SECONDS LEVEL", one per video frame, LEVEL the lamp's lit share of the frame's exposure from 0
+-- to 1. Without `--exposure` the exposure is estimated; `--raw-times` keeps the timestamps as given instead of
+-- refitting them to a steady frame clock. STORES is FujiMod's raw device-store log for 0xfff893c0.
+--
+-- Prints each frame (sync time, half-bit length, half-bit in ticks once W0 gave the tick, kind, whether cut, whether
+-- off the stream's half-bit length, each word with "!" after a parity failure), then W0's frames, the stream's
+-- half-bit length and the tick length.
+{-# LANGUAGE LambdaCase #-}
+
+module Main (main) where
+
+import Numeric (showHex)
+import Replacement.Witness.Decode
+import Replacement.Witness.Scenario (readStores)
+import System.Environment (getArgs)
+import System.Exit (die)
+import Text.Printf (printf)
+
+main :: IO ()
+main = do
+  args <- getArgs
+  frames <- case args of
+    ["--stores", path] -> framesOf . storeRuns <$> readStores path
+    _ -> do
+      (reading, path) <- either die pure (options defaultReading args)
+      samples <- either die pure . parseSamples =<< readFile path
+      pure (framesOf (videoRuns reading samples))
+  let unit = streamUnit frames
+      tick = tickOf frames
+      kept = maybe frames (`onStream` frames) unit
+  mapM_ (frame tick kept) frames
+  mapM_ (\(u, ok) -> printf "calibration %.1f ms %s\n" (1000 * u) (if ok then "ok" else "parity")) (calibrationOf frames)
+  putStrLn (maybe "unit none" (printf "unit %.2f ms" . (* 1000)) unit)
+  putStrLn (maybe "tick unresolved" (printf "tick %.3f ms" . (* 1000)) tick)
+  where
+    options reading = \case
+      "--exposure" : seconds : rest | [(e, "")] <- reads seconds -> options reading {readingExposure = Just e} rest
+      "--raw-times" : rest -> options reading {readingRefit = False} rest
+      [path] -> Right (reading, path)
+      _ -> Left "usage: witness-decode [--exposure SECONDS] [--raw-times] SAMPLES | witness-decode --stores STORES.jsonl"
+    frame tick kept f =
+      putStrLn
+        ( printf "frame %.3f %.1fms" (frameTime f) (1000 * frameUnit f)
+            ++ maybe "" (\t -> printf " %dt" (round (frameUnit f / t) :: Int)) tick
+            ++ ' ' : show (frameKind f)
+            ++ (if frameCut f then " cut" else "")
+            ++ (if f `elem` kept then "" else " off")
+            ++ concatMap (\d -> ' ' : hex8 (decodedValue d) ++ (if decodedParity d then "" else "!")) (frameWords f)
+        )
+    hex8 w = let h = showHex w "" in replicate (8 - length h) '0' ++ h

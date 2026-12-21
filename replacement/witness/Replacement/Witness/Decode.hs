@@ -1,0 +1,282 @@
+-- | Decodes the witness lamp channel (`replacement/witness/src/channel.rs`) from timed lamp levels: video frames or
+-- the store times of a device-store log. Each frame is clocked on its own, from its sync and data runs, so frames at
+-- different half-bit lengths (W0) decode in one pass; a frame cut short yields the words that arrived whole. The
+-- tick length comes from W0's frames, so no tick length is assumed.
+module Replacement.Witness.Decode
+  ( Sample (..)
+  , Run (..)
+  , Decoded (..)
+  , Frame (..)
+  , Kind (..)
+  , Reading (..)
+  , defaultReading
+  , videoRuns
+  , decodeVideo
+  , storeRuns
+  , framesOf
+  , calibrationWord
+  , calibrationHalfBits
+  , calibrationOf
+  , streamUnit
+  , onStream
+  , tickOf
+  , storeLevel
+  , levelsOfStores
+  , parseSamples
+  ) where
+
+import Data.Bits (popCount, shiftL, shiftR, testBit, (.|.))
+import Data.Function (on)
+import Data.List (minimumBy, sort, sortOn)
+import qualified Data.List.NonEmpty as NE
+import Data.Maybe (fromMaybe, listToMaybe)
+import Data.Ord (comparing)
+import Data.Word (Word32)
+
+-- | One video frame: its timestamp in seconds (the start of its exposure, up to a constant) and the fraction of its
+-- exposure the lamp was lit, 0 to 1.
+data Sample = Sample {sampleTime :: !Double, sampleLevel :: !Double} deriving (Eq, Show)
+
+-- | A run of one level: start and length in seconds. `runOpen` marks the first and last run, whose true extent the
+-- samples do not bound.
+data Run = Run {runLit :: !Bool, runStart :: !Double, runLength :: !Double, runOpen :: !Bool} deriving (Eq, Show)
+
+-- | A word and whether its parity bit matched.
+data Decoded = Decoded {decodedValue :: !Word32, decodedParity :: !Bool} deriving (Eq, Show)
+
+data Kind = Status | Fault | Nested | Calibration deriving (Eq, Show)
+
+-- | A frame's sync time, half-bit length in seconds, whole words, and whether it ended before a sync.
+data Frame = Frame {frameTime :: !Double, frameUnit :: !Double, frameWords :: ![Decoded], frameCut :: !Bool, frameKind :: !Kind}
+  deriving (Eq, Show)
+
+-- | How video is read: the exposure in seconds (`Nothing`: estimated from the share of transitions that land in a
+-- partly lit frame), and whether timestamps are refit to a steady frame clock (a camera with dynamic framerate off).
+data Reading = Reading {readingExposure :: !(Maybe Double), readingRefit :: !Bool} deriving (Eq, Show)
+
+defaultReading :: Reading
+defaultReading = Reading Nothing True
+
+calibrationWord :: Word32
+calibrationWord = 0xa55ac33c
+
+-- | `CALIBRATION_HALF_BITS`: W0 sends its frames back to back at these half-bit lengths in ticks, in this order.
+calibrationHalfBits :: [Int]
+calibrationHalfBits = [5, 6, 8, 10]
+
+-- | Half-bits in a one-word frame (`channel::slots(1)`) and in its lit and dark sync.
+oneWordSlots, syncLit :: Int
+oneWordSlots = 72
+syncLit = 3
+
+-- | Levels below this share of the exposure, or above one minus it, count as wholly dark or lit.
+partial :: Double
+partial = 0.02
+
+lit :: Sample -> Bool
+lit s = sampleLevel s >= 0.5
+
+-- | Runs of equal level in video. Each edge is placed from a partly lit frame on either side, the share of its
+-- exposure in the new level giving the edge's time within it, or midway between the exposures around it.
+videoRuns :: Reading -> [Sample] -> [Run]
+videoRuns reading samples = case NE.nonEmpty (NE.groupBy ((==) `on` lit) timed) of
+  Nothing -> []
+  Just groups ->
+    let gs = NE.toList groups
+        starts = sampleTime (NE.head (NE.head groups)) : zipWith (\a b -> edgeTime exposure (NE.last a) (NE.head b)) gs (drop 1 gs)
+        end = sampleTime (NE.last (NE.last groups)) + exposure
+     in runsFrom (zip (map (lit . NE.head) gs) starts) end
+  where
+    timed = if readingRefit reading then refit samples else samples
+    exposure = fromMaybe (estimateExposure timed) (readingExposure reading)
+
+-- | The time of the edge between frame `a` and the next frame `b` of the other level.
+edgeTime :: Double -> Sample -> Sample -> Double
+edgeTime exposure a b = case [sampleTime f + exposure * (1 - toward f) | (f, inside) <- [(a, toward a > partial), (b, toward b < 1 - partial)], inside] of
+  [] -> (sampleTime a + exposure + sampleTime b) / 2
+  ts -> sum ts / fromIntegral (length ts)
+  where
+    toward f = if lit b then sampleLevel f else 1 - sampleLevel f
+
+-- | The frame period times the share of transitions with a partly lit frame beside them.
+estimateExposure :: [Sample] -> Double
+estimateExposure samples = if null pairs then period else period * fromIntegral (length (filter inside pairs)) / fromIntegral (length pairs)
+  where
+    period = framePeriod (map sampleTime samples)
+    pairs = [(a, b) | (a, b) <- zip samples (drop 1 samples), lit a /= lit b]
+    inside (a, b) = any (\l -> l > partial && l < 1 - partial) [sampleLevel a, sampleLevel b]
+
+framePeriod :: [Double] -> Double
+framePeriod ts = case sort (zipWith (-) (drop 1 ts) ts) of
+  [] -> 0
+  ds -> ds !! (length ds `div` 2)
+
+-- | Timestamps replaced by a least-squares line over frame indices; a gap of about n periods advances the index by n,
+-- so dropped frames keep their place.
+refit :: [Sample] -> [Sample]
+refit samples
+  | length ts < 3 || period <= 0 = samples
+  | otherwise = zipWith (\s n -> s {sampleTime = intercept + slope * n}) samples ns
+  where
+    ts = map sampleTime samples
+    period = framePeriod ts
+    ns = map fromIntegral (scanl (\n d -> n + max 1 (round (d / period))) (0 :: Int) (zipWith (-) (drop 1 ts) ts)) :: [Double]
+    count = fromIntegral (length ts)
+    meanN = sum ns / count
+    meanT = sum ts / count
+    slope = sum (zipWith (\n t -> (n - meanN) * (t - meanT)) ns ts) / sum [(n - meanN) ^ (2 :: Int) | n <- ns]
+    intercept = meanT - slope * meanN
+
+-- | Runs of a store log: each level holds from the store that set it until the next store that changed it.
+storeRuns :: [(Double, Word32)] -> [Run]
+storeRuns stores = case reverse levels of
+  [] -> []
+  (end, _) : _ -> runsFrom changes end
+  where
+    levels = levelsOfStores stores
+    changes = [(l, t) | ((t, l), before) <- zip levels (Nothing : map (Just . snd) levels), Just l /= before]
+
+-- | Runs from each run's level and start, and the end of the last; the first and last are open.
+runsFrom :: [(Bool, Double)] -> Double -> [Run]
+runsFrom starts end = zipWith3 run [0 :: Int ..] starts (drop 1 (map snd starts) ++ [end])
+  where
+    final = length starts - 1
+    run index (l, start) stop = Run l start (stop - start) (index == 0 || index == final)
+
+-- | Whether a run of `x` half-bits is data: Manchester only has to tell one half-bit from two, so a data run is any
+-- run from 0.4 up to 2.5 half-bits, one below 1.5 and two above.
+onGrid :: Double -> Bool
+onGrid x = x >= 0.4 && x < 2.5
+
+halfBits :: Double -> Int
+halfBits x = if x < 1.5 then 1 else 2
+
+-- | Every frame: a lit run of at least three half-bits and a dark one of three or four, then data runs of one or
+-- two half-bits until a run that fits neither.
+framesOf :: [Run] -> [Frame]
+framesOf (lit' : dark : rest)
+  | runLit lit' && not (runLit dark) && not (runOpen dark), Just (frame, remaining) <- frameAt lit' dark rest = frame : framesOf remaining
+framesOf (_ : rest) = framesOf rest
+framesOf [] = []
+
+frameAt :: Run -> Run -> [Run] -> Maybe (Frame, [Run])
+frameAt litRun dark rest = do
+  let probe = map runLength (take 24 (takeWhile (not . runOpen) rest))
+      fromSync = [runLength dark / 3, runLength dark / 4] ++ [(runLength litRun + runLength dark) / k | not (runOpen litRun), k <- [6, 7, 8]]
+      -- The probe's median run is one or two half-bits.
+      median = sort probe !! (length probe `div` 2)
+      fromProbe = [median, median / 2]
+      misfit u = sum [min 1 (distance (x / u)) ^ (2 :: Int) | x <- probe] / fromIntegral (max 1 (length probe))
+      distance x = min (abs (x - 1)) (abs (x - 2))
+  guard' (length probe >= 4)
+  let first = minimumBy (comparing misfit) (fromSync ++ fromProbe)
+  guard' (misfit first < 0.05)
+  let (body, after) = span (\r -> not (runOpen r) && onGrid (runLength r / first)) rest
+      counts = [halfBits (runLength r / first) | r <- body]
+      unit = sum (map runLength body) / fromIntegral (max 1 (sum counts))
+      darkUnits = round (runLength dark / unit) :: Int
+      litOk = runOpen litRun || runLength litRun / unit >= 2.5
+  guard' (litOk && darkUnits >= 3 && darkUnits <= 4)
+  let slots = replicate (darkUnits - 3) False ++ concat (zipWith replicate counts (map runLit body))
+      (closing, endsInSync) = case after of
+        next : _ | not (runOpen next) && runLength next / unit >= 2.5 -> ([runLit next], runLit next)
+        next : _ | runOpen next -> ([runLit next], False)
+        _ -> ([], False)
+      choose = listToMaybe [s | extra <- [closing, []], let s = slots ++ extra, length s `mod` 66 == 0]
+      chosen = fromMaybe slots choose
+      (bits, broken) = pairs chosen
+      decoded = map decodeWord (chunks bits)
+      cut = broken || not endsInSync || length bits `mod` 33 /= 0
+  guard' (not (null decoded))
+  pure (Frame (runStart dark) unit decoded cut (kindOf decoded), after)
+  where
+    guard' ok = if ok then Just () else Nothing
+    pairs (True : False : more) = let (bs, broken) = pairs more in (True : bs, broken)
+    pairs (False : True : more) = let (bs, broken) = pairs more in (False : bs, broken)
+    pairs [] = ([], False)
+    pairs [_] = ([], False)
+    pairs _ = ([], True)
+    chunks bs = if length bs < 33 then [] else take 33 bs : chunks (drop 33 bs)
+    decodeWord bs =
+      let value = foldl (\acc bit -> acc `shiftL` 1 .|. (if bit then 1 else 0)) 0 (take 32 bs) :: Word32
+          parity = drop 32 bs == [odd (popCount value)]
+       in Decoded value parity
+
+kindOf :: [Decoded] -> Kind
+kindOf [Decoded w _] | w == calibrationWord = Calibration
+kindOf ws@(Decoded first _ : _)
+  | length ws == 5 && first `shiftR` 24 == 0xfa = Fault
+  | length ws == 5 && first `shiftR` 24 == 0xfb = Nested
+kindOf _ = Status
+
+-- | W0's frames: each one's half-bit length in seconds and whether its word arrived with parity.
+calibrationOf :: [Frame] -> [(Double, Bool)]
+calibrationOf frames = [(frameUnit f, all decodedParity (frameWords f)) | f <- frames, frameKind f == Calibration]
+
+-- | The half-bit length the stream runs at: the median unit of the status and fault frames whose words all passed
+-- parity.
+streamUnit :: [Frame] -> Maybe Double
+streamUnit frames = case sort [frameUnit f | f <- frames, frameKind f /= Calibration, all decodedParity (frameWords f)] of
+  [] -> Nothing
+  units -> Just (units !! (length units `div` 2))
+
+-- | W0's frames and the frames clocked within 15 % of `unit`.
+onStream :: Double -> [Frame] -> [Frame]
+onStream unit = filter (\f -> frameKind f == Calibration || abs (frameUnit f / unit - 1) < 0.15)
+
+-- | Video decoded and kept to the stream's own half-bit length and W0.
+decodeVideo :: Reading -> [Sample] -> [Frame]
+decodeVideo reading samples = maybe id onStream (streamUnit frames) frames
+  where
+    frames = framesOf (videoRuns reading samples)
+
+-- | The tick length in seconds from W0's first frames that passed parity, at least two: the assignment of those
+-- frames to `calibrationHalfBits` in order whose half-bit lengths and sync times best fit one tick length, which a
+-- least-squares line of sync time against tick position then gives.
+tickOf :: [Frame] -> Maybe Double
+tickOf frames
+  | length seen < 2 = Nothing
+  | otherwise = fmap snd (listToMaybe (sortOn fst [fit chosen | chosen <- choose (length seen) segments]))
+  where
+    seen = take 4 [(frameTime f, frameUnit f) | f <- frames, frameKind f == Calibration, all decodedParity (frameWords f)]
+    -- Each segment's half-bit length and the tick, from W0's start, at which its sync's dark half starts.
+    segments = zip calibrationHalfBits (zipWith (\h start -> fromIntegral (start + syncLit * h)) calibrationHalfBits (scanl (+) 0 (map (* oneWordSlots) calibrationHalfBits))) :: [(Int, Double)]
+    choose 0 _ = [[]]
+    choose _ [] = []
+    choose k (x : xs) = map (x :) (choose (k - 1) xs) ++ choose k xs
+    fit chosen =
+      let hs = map (fromIntegral . fst) chosen
+          ps = map snd chosen
+          ts = map fst seen
+          us = map snd seen
+          byUnits = sum us / sum hs
+          unitCost = sum [((u - h * byUnits) / (h * byUnits)) ^ (2 :: Int) | (u, h) <- zip us hs]
+          meanP = sum ps / fromIntegral (length ps)
+          meanT = sum ts / fromIntegral (length ts)
+          tick = sum (zipWith (\p t -> (p - meanP) * (t - meanT)) ps ts) / sum [(p - meanP) ^ (2 :: Int) | p <- ps]
+          offsets = [t - byUnits * p | (t, p) <- zip ts ps]
+          meanO = sum offsets / fromIntegral (length offsets)
+          timeCost = sum [((o - meanO) / (10 * byUnits)) ^ (2 :: Int) | o <- offsets]
+       in (unitCost + timeCost, tick)
+
+-- | The lamp level a mask-write store to `0xfff893c0` leaves, given the level before it: pin 2 is driven when mask
+-- bit 18 is set and is lit at data bit 2 clear.
+storeLevel :: Bool -> Word32 -> Bool
+storeLevel before value
+  | testBit value 18 = not (testBit value 2)
+  | otherwise = before
+
+-- | The level after each store (seconds), starting dark.
+levelsOfStores :: [(Double, Word32)] -> [(Double, Bool)]
+levelsOfStores = go False
+  where
+    go _ [] = []
+    go before ((t, v) : rest) = let l = storeLevel before v in (t, l) : go l rest
+
+-- | Lines "SECONDS LEVEL", LEVEL the lit share of the frame's exposure from 0 to 1.
+parseSamples :: String -> Either String [Sample]
+parseSamples = traverse line . filter (not . null . words) . lines
+  where
+    line l = case words l of
+      [t, v] | [(time, "")] <- reads t, [(level, "")] <- reads v, level >= 0, level <= 1 -> Right (Sample time level)
+      _ -> Left ("bad sample line: " ++ l)

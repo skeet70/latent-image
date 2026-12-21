@@ -387,9 +387,11 @@ _K4_RUNS = {
 
 # K5: loader A's five wait helpers as entry stubs over their retired stock extents, the bodies in the bank above
 # K4's flag page, over the stock scheduler, K1's timer and the stock forced-release core 0x446fc. Each control
-# adds one fault on the route; each mutant one fault on every call, for the native oracle to detect.
+# adds one fault on the route; each mutant one fault on every call, for the native oracle to detect. `usb-rows` also
+# records the USB tasks' last helper operations, for the witness's test-terminal trigger.
 _K5_BUILDS = [
     ("", []),
+    ("-usb-rows", ["usb-rows"]),
     ("-release-without-insert-control", ["release-without-insert-control"]),
     ("-short-arm-control", ["short-arm-control"]),
     ("-fifo-only-control", ["fifo-only-control"]),

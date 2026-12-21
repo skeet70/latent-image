@@ -1,0 +1,122 @@
+load("@rules_haskell//haskell:defs.bzl", "haskell_binary", "haskell_library", "haskell_test")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_host_rlib", "xm1_rust_host_test", "xm1_rust_rlib", "xm1_rust_staticlib")
+
+package(default_visibility = ["//visibility:public"])
+
+_SOURCES = glob(["src/**/*.rs"], exclude = ["src/lib.rs"])
+
+# The shared owned panic, for every owned unit's `#[panic_handler]`.
+xm1_rust_rlib(
+    name = "panic",
+    src = "panic/lib.rs",
+    crate_name = "xm1_witness_panic",
+    out = "panic/libxm1_witness_panic.rlib",
+)
+
+# (name, form, core-1 lamp stores, link script). The core-1 lamp is off for KD1.
+_IMAGES = [
+    ("witness-k", "k", False, "witness-k.ld"),
+    ("witness-k-core1-lamp", "k", True, "witness-k.ld"),
+    ("witness-c1-a", "c1", False, "witness-c1-a.ld"),
+    ("witness-c1-b", "c1", False, "witness-c1-b.ld"),
+    ("witness-c1-b-core1-lamp", "c1", True, "witness-c1-b.ld"),
+]
+
+[
+    xm1_rust_staticlib(
+        name = name + "-rust",
+        src = "src/lib.rs",
+        crate_name = "xm1_witness",
+        data = _SOURCES,
+        rlib_deps = {
+            "xm1_trace_wire": "//replacement/trace/wire:arm",
+            "xm1_witness_panic": ":panic",
+        },
+        rustc_flags = ["--cfg", "'xm1_witness_form=\"%s\"'" % form] + (["--cfg", "xm1_witness_core1_lamp"] if lamp else []) +
+                      ["-C", "lto=fat", "-C", "llvm-args=-min-jump-table-entries=1000"],
+    )
+    for name, form, lamp, _ in _IMAGES
+]
+
+[
+    xm1_rust_elf(
+        name = name,
+        rust_staticlib = ":%s-rust" % name,
+        link_script = script,
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
+    )
+    for name, _, _, script in _IMAGES
+]
+
+xm1_rust_host_test(
+    name = "host-tests",
+    src = "src/lib.rs",
+    crate_name = "xm1_witness",
+    data = _SOURCES,
+    rlib_deps = {"xm1_trace_wire": "//replacement/trace/wire:host"},
+    rustc_flags = ["-O"],
+)
+
+xm1_rust_host_rlib(
+    name = "host",
+    src = "src/lib.rs",
+    crate_name = "xm1_witness",
+    data = _SOURCES,
+    rlib_deps = {"xm1_trace_wire": "//replacement/trace/wire:host"},
+    rustc_flags = ["--cfg", "xm1_witness_host", "-O"],
+)
+
+genrule(
+    name = "witness-scenarios",
+    srcs = ["scenarios_main.rs", ":host", "//replacement/trace/wire:host"],
+    outs = ["witness-scenarios.bin"],
+    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 -O --crate-name=witness_scenarios " +
+          "--extern=xm1_witness=$(location :host) -Ldependency=$$(dirname $(location :host)) " +
+          "-Ldependency=$$(dirname $(location //replacement/trace/wire:host)) $(location scenarios_main.rs) -o $@",
+    executable = True,
+    tools = ["@lab_xm1_rust//:bin/rustc"],
+)
+
+haskell_library(
+    name = "decode",
+    srcs = ["Replacement/Witness/Decode.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = ["//host:base"],
+)
+
+# The camera model, the scenario loader and store-log reader, and frame checks against the encoder.
+haskell_library(
+    name = "qualify",
+    srcs = ["Replacement/Witness/Camera.hs", "Replacement/Witness/Scenario.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":decode", "//host:aeson", "//host:base", "//host:bytestring", "//host:filepath"],
+)
+
+haskell_binary(
+    name = "witness-decode",
+    srcs = ["DecodeMain.hs"],
+    main_file = "DecodeMain.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":decode", ":qualify", "//host:base"],
+)
+
+haskell_test(
+    name = "witness-decode-tests",
+    srcs = ["DecodeTests.hs"],
+    main_file = "DecodeTests.hs",
+    args = ["$(rootpath :witness-scenarios)"],
+    data = [":witness-scenarios"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":decode", ":qualify", "//host:base", "//host:directory", "//host:filepath", "//host:process"],
+)
+
+# witness-rate-table SCENARIOS WORK RESULT; SCENARIOS is `:witness-scenarios`.
+haskell_binary(
+    name = "witness-rate-table",
+    srcs = ["RateTable.hs"],
+    main_file = "RateTable.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2", "-rtsopts"],
+    deps = [":decode", ":qualify", "//host:base", "//host:directory", "//host:filepath", "//host:process"],
+)

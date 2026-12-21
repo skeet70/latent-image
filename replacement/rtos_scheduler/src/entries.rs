@@ -1,5 +1,4 @@
 use core::arch::{asm, global_asm};
-use core::panic::PanicInfo;
 use core::ptr::{read_volatile, write_volatile};
 
 use crate::*;
@@ -154,8 +153,8 @@ pub extern "C" fn xm1_rtos_scheduler_rotate(record: KernelContext, p: u32) -> Re
     rotate(&Cpu, record, unsafe { stored_priority(p) })
 }
 
-#[cfg(not(feature = "component"))]
+#[cfg(not(any(feature = "component", feature = "k7a")))]
 #[panic_handler]
-fn panic(_: &PanicInfo<'_>) -> ! {
+fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
     loop {}
 }
