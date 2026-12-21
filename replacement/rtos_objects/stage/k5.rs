@@ -88,7 +88,7 @@ fn a_slot(task: Task) -> u32 {
 }
 
 /// The semaphore control queue of domain A semaphore `slot`.
-#[cfg(any(feature = "release-without-insert-control", feature = "short-arm-control"))]
+#[cfg(feature = "release-without-insert-control")]
 #[inline(always)]
 const fn semaphore_queue(slot: u32) -> u32 {
     Domain::A.words().semaphore_controls.0 + (slot - 1) * layout::SemaphoreControl::SIZE
@@ -101,11 +101,14 @@ const SKIPPED_SEMAPHORE: u32 = 53;
 #[cfg(feature = "release-without-insert-control")]
 const SKIPPED_AT: u32 = 1;
 
-/// The short-arm control's semaphore (the SPI-bus lock) and waiter slot (Task 34).
+/// Whether `queue` is a domain A semaphore's control queue.
 #[cfg(feature = "short-arm-control")]
-const SHORT_SEMAPHORE: u32 = 22;
-#[cfg(feature = "short-arm-control")]
-const SHORT_TASK: u32 = 34;
+#[inline(always)]
+fn semaphore_queue_of_a(queue: WaitQueue) -> bool {
+    let offset = queue.0 .0.wrapping_sub(Domain::A.words().semaphore_controls.0);
+    let count = load(Domain::A.words().context(Domain::A).semaphore_count());
+    offset % layout::SemaphoreControl::SIZE == 0 && offset / layout::SemaphoreControl::SIZE < count
+}
 
 /// Counts the release's entry: the gate-task row and the anomalies stock does not check.
 #[inline(always)]
@@ -224,9 +227,7 @@ fn enqueue(owner: u32, queue: WaitQueue, wait: WaitBlock, timed: Option<(GuestAd
     match timed {
         Some((timer, timeout)) => {
             #[cfg(feature = "short-arm-control")]
-            let short = queue.0 .0 == semaphore_queue(SHORT_SEMAPHORE)
-                && a_slot(running()) == SHORT_TASK
-                && progress::control() == 0;
+            let short = timeout > 0 && semaphore_queue_of_a(queue) && progress::control() == 0;
             #[cfg(not(feature = "short-arm-control"))]
             let short = false;
             arm(wait, timer, timeout, short);
