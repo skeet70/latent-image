@@ -32,7 +32,8 @@ readReceipt :: Bridge -> FilePath -> ReceiptPlacement -> ReceiptScope -> IO Valu
 readReceipt bridge directory file scope = do
   let base = receiptBase file
       (bytes, guardEnd, qualify, extra) = case scope of
-        FilesOnly -> (96, 96, qualifyPlayFiles, [RouteWindow 4 flagWindowAddress flagWindowBytes "owned flag counters"])
+        FilesOnly -> (96, 96, qualifyPlayFiles, [ RouteWindow 4 flagWindowAddress flagWindowBytes "owned flag counters"
+                                                , RouteWindow 5 helperWindowAddress helperWindowBytes "owned helper counters" ])
         FilesAndDecode -> (224, 164, qualifyCompactPlay, [])
       alias = fromIntegral base + 0x40000000
       windows = [ RouteWindow 0 0x40aca400 32 "fixed boot header"
@@ -62,6 +63,11 @@ readReceipt bridge directory file scope = do
 flagWindowAddress, flagWindowBytes :: Int
 flagWindowAddress = 0x40b1e000
 flagWindowBytes = 0x88
+
+-- | `xm1_trace_wire::helper_progress` `[BASE, BASE + WINDOW_BYTES)` through the uncached alias.
+helperWindowAddress, helperWindowBytes :: Int
+helperWindowAddress = 0x40b20000
+helperWindowBytes = 0xec
 
 word32 :: B.ByteString -> Int -> Word32
 word32 bytes offset = sum [fromIntegral (B.index bytes (offset + i)) * 256 ^ i | i <- [0 .. 3]]

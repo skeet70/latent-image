@@ -18,7 +18,7 @@ use xm1_trace_wire::journal::{
     SUMMARY_OFFSET, TRACE_BYTES, TRACE_OFFSET, WRAP_CAPACITY, WRAP_OFFSET,
 };
 #[cfg(file_service_journal_startup_probe)]
-use xm1_trace_wire::{display_progress, flag_progress, journal::state, queue_progress, semaphore_progress};
+use xm1_trace_wire::{display_progress, flag_progress, helper_progress, journal::state, queue_progress, semaphore_progress};
 #[cfg(file_service_journal_startup_probe)]
 use xm1_trace_wire::{Kind, Record, RECORD_BYTES};
 
@@ -1106,18 +1106,28 @@ fn encode_state(bytes: &mut [u8]) {
         }
     }
     put(state::LAST_ERROR, read_word(state::LAST_ERROR_ADDRESS));
-    let magic = read_word(flag_progress::ALIAS | flag_progress::MAGIC_WORD);
-    put(state::FLAG_MAGIC, magic);
-    if magic == flag_progress::MAGIC {
-        let mut at = state::FLAG;
-        for (start, end) in state::FLAG_RANGES {
-            for offset in (start..end).step_by(4) {
-                put(at, read_word(flag_progress::ALIAS | (flag_progress::BASE + offset)));
-                at += 4;
-            }
+    copy_page(&mut put, flag_progress::ALIAS | flag_progress::BASE, flag_progress::MAGIC, state::FLAG_MAGIC, &state::FLAG_RANGES, state::FLAG);
+    copy_page(&mut put, helper_progress::ALIAS | helper_progress::BASE, helper_progress::MAGIC, state::HELPER_MAGIC, &state::HELPER_RANGES, state::HELPER);
+    encode_semaphores(&mut bytes[state::SEMAPHORE as usize..state::FLAG as usize]);
+}
+
+/// Puts the page's magic word at `magic_at` and, when it is `magic`, the page's `ranges` in order from `at`.
+#[cfg(file_service_journal_startup_probe)]
+#[inline(never)]
+fn copy_page(put: &mut impl FnMut(u32, u32), page: u32, magic: u32, magic_at: u32, ranges: &[(u32, u32)], mut at: u32) {
+    let read = read_word(page);
+    put(magic_at, read);
+    if read != magic {
+        return;
+    }
+    for &(start, end) in ranges {
+        let mut offset = start;
+        while offset < end {
+            put(at, read_word(page + offset));
+            at += 4;
+            offset += 4;
         }
     }
-    encode_semaphores(&mut bytes[state::SEMAPHORE as usize..state::FLAG as usize]);
 }
 
 /// `state::SEMAPHORE` through `state::SEMAPHORE_MAGIC`, into `bytes` from `state::SEMAPHORE`.

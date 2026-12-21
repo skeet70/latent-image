@@ -328,8 +328,9 @@ data Expectation = Expectation
 
 data Boundary = TaskArrival | CallerReturn deriving (Eq, Show)
 
--- | `WakerRequeue` calls stock `+0x1c` on task slot 1 with priority 3, then the signal.
-data WakerTarget = WakerSignal | WakerDelete | WakerTick Int | WakerRequeue deriving (Eq, Show)
+-- | `WakerRequeue` calls stock `+0x1c` on task slot 1 with priority 3, then the signal. `WakerRelease` calls stock
+-- `+0x38` on the waker's arguments.
+data WakerTarget = WakerSignal | WakerDelete | WakerTick Int | WakerRequeue | WakerRelease deriving (Eq, Show)
 
 data Waker = Waker
   { wakerTarget :: WakerTarget
@@ -363,19 +364,28 @@ data Case = Case
 data Image = Image {imageBase :: Word32, imageBytes :: B.ByteString, imageSymbols :: [Agg.AggregateSymbol], imagePlacements :: [Agg.SectionPlacement], imageCarriers :: [(Word32, Word32)], imageFill :: Word32, imageBank :: Maybe Agg.BankImage, imageStaged :: Maybe Staged}
 
 -- | K3: a whole staged loader A over the stock scheduler and helpers and K1's timer, its K3 entry veneers and
--- the stock runs they replace.
-data Staged = Staged {stagedSpans :: [(Word32, Word32)], stagedRuns :: [(Word32, Word32)]}
+-- the stock runs they replace. On K5 the spans and runs include the wait helpers' entry stubs and runs, and
+-- `stagedHelperBank` is their bank body.
+data Staged = Staged {stagedSpans :: [(Word32, Word32)], stagedRuns :: [(Word32, Word32)], stagedHelperBank :: Maybe Agg.BankImage}
 
 -- | The rows whose C1 correction K3's `stock-parity` build replaces with stock's behaviour.
 stockParityRows :: [String]
 stockParityRows = ["delete-waiter", "delete-two-waiters", "delete-handler-defers", "wait-delete-return"]
 
 -- | `xm1_trace_wire::semaphore_progress`, through the uncached alias the K3 bodies write it by.
-semaphoreProgressBase, semaphoreProgressBytes :: Word32
+semaphoreProgressBase, semaphoreProgressBytes, helperProgressBase, helperProgressBytes :: Word32
+-- | `xm1_trace_wire::helper_progress`, which the K5 helper bodies write the same way.
+helperProgressBase = 0x40b20000
+helperProgressBytes = 0x100
 semaphoreProgressBase = 0x40b1a000
 semaphoreProgressBytes = 0x920
 
 -- | Stock `+0x1c` and the wait-queue requeue it calls on a queued waiter, A then B.
+-- | Stock `+0x38` (release-wait), A then B.
+releaseWait :: Domain -> (Word32, Word32)
+releaseWait DomainA = (0x46534, 0x280)
+releaseWait DomainB = (0xd64f4, 0x280)
+
 priorityChange, waitRequeue :: Domain -> (Word32, Word32)
 priorityChange DomainA = (0x4582c, 0x314)
 priorityChange DomainB = (0xd57ec, 0x314)
@@ -786,6 +796,9 @@ cases facts executing =
       { caseWords = created facts executing 1 (cfgPriorityOrder (factsConfig facts)) 0 1
           ++ waiterAt facts executing 1 executing 4 5
           ++ [poke (definitionAddress facts executing runningSlot + 0x24) 1] }
+  , (resumed "wait-release-return" Wait 0 (Waker WakerRelease [(R0, 1)]) released 0x93 Nothing
+      (Expectation released False 0 (returnChecks released False) Nothing Nothing Nothing) Nothing Nothing)
+      { caseWords = created facts executing 1 0 0 1 ++ [poke (definitionAddress facts executing runningSlot + 0x24) 1] }
   ]
   where
     timedOut = fromIntegral (-50 :: Int)
@@ -806,6 +819,7 @@ cases facts executing =
         stockDriver = case wakerTarget waker of
           WakerSignal -> Nothing
           WakerRequeue -> Nothing
+          WakerRelease -> Nothing
           _ -> Just mask
         ownedDriver = case wakerTarget waker of
           WakerTick _ -> Just mask
@@ -1047,7 +1061,9 @@ pages facts loaderImage one =
        | isJust (caseWaker one)
        ]
     ++ [ Page (RegionId "semaphore-progress") (GuestAddress semaphoreProgressBase) (fromIntegral semaphoreProgressBytes)
-           ReadWrite (B.replicate (fromIntegral semaphoreProgressBytes) 0) ]
+           ReadWrite (B.replicate (fromIntegral semaphoreProgressBytes) 0)
+       , Page (RegionId "helper-progress") (GuestAddress helperProgressBase) (fromIntegral helperProgressBytes)
+           ReadWrite (B.replicate (fromIntegral helperProgressBytes) 0) ]
 
 contains :: GuestAddress -> Int -> Page -> Bool
 contains (GuestAddress address) width (Page _ (GuestAddress base) size _ _) =
@@ -1086,7 +1102,7 @@ storageSpan image = (imageBase image, fromIntegral (B.length (imageBytes image))
 
 -- | The fixed bank an owned aggregate maps beside its loader code.
 bankSpans :: Role -> Image -> [(Word32, Word32)]
-bankSpans role owned = [(Agg.bankBase fixed, fromIntegral (B.length (Agg.bankBytes fixed))) | role == OwnedRole, Just fixed <- [imageBank owned]]
+bankSpans role owned = [(Agg.bankBase fixed, fromIntegral (B.length (Agg.bankBytes fixed))) | role == OwnedRole, Just fixed <- imageBank owned : [stagedHelperBank =<< imageStaged owned]]
 
 codeBounds :: Domain -> Role -> Image -> [(Word32, Word32)] -> (Word32, Word32)
 codeBounds domain role owned extra =
@@ -1143,6 +1159,7 @@ wakerCodeExtents :: Domain -> Case -> [(Word32, Word32)]
 wakerCodeExtents domain one = case caseWaker one of
   Just (Waker (WakerTick _) _) -> timeoutExtents domain
   Just (Waker WakerRequeue _) -> [priorityChange domain, waitRequeue domain]
+  Just (Waker WakerRelease _) -> [releaseWait domain]
   _ -> []
 
 data StubInstruction = StubWord Word32 | StubBranchLink Word32
@@ -1173,6 +1190,7 @@ stubWords facts domain waker = assembleStub wakerStubBase (stubProgram facts dom
       WakerTick count -> tickCalls facts' domain' count
       WakerSignal -> tailCalls domain' (entries domain' Signal)
       WakerDelete -> tailCalls domain' (entries domain' Delete)
+      WakerRelease -> tailCalls domain' (fst (releaseWait domain'))
       WakerRequeue ->
         [ StubBranchLink (fst (priorityChange domain'))
         , StubWord (movw 0 1)
@@ -1257,6 +1275,7 @@ caseSpec contract facts executing role loader owned one
       , caseRegions =
           [mkRegion (RegionId "code") (wire codeBase) (fromIntegral (codeTop - codeBase)) ReadExecute (codeBytes contract executing role loader owned extra)]
             ++ [mkRegion (RegionId "bank") (wire bankAt) (B.length bankContent) ReadExecute bankContent | role == OwnedRole, Just (Agg.BankImage bankAt bankContent) <- [imageBank owned]]
+            ++ [mkRegion (RegionId "bank-1") (wire bankAt) (B.length bankContent) ReadExecute bankContent | role == OwnedRole, Just (Agg.BankImage bankAt bankContent) <- [stagedHelperBank =<< imageStaged owned]]
             ++ [mkRegion ident (wire (guestWord address)) size permission (overlay address background words') | Page ident address size permission background <- dataPages]
             ++ [mkRegion (RegionId "continuations") (wire exitAddress) (fromIntegral (stopAddress - exitAddress + 4)) ReadExecute (continuationBytes facts executing one)]
       , caseFunctions =
@@ -1499,7 +1518,7 @@ compareFamily facts executing loader one stockSpec ownedSpec stock owned =
        )
   where
     ownedExpectation = maybe (caseStock one) id (caseOwned one)
-    compared = [ident | Page ident _ _ _ _ <- pages facts loader one, ident `notElem` map RegionId ["stack", "target-stack", "waker-stack", "semaphore-progress"]]
+    compared = [ident | Page ident _ _ _ _ <- pages facts loader one, ident `notElem` map RegionId ["stack", "target-stack", "waker-stack", "semaphore-progress", "helper-progress"]]
     memory observation = M.fromList [(ident, normalize ident bytes) | (ident, bytes) <- nativeMemory observation, ident `elem` compared]
     normalize ident = normalizeMasks ident . normalizeTimer ident . normalizeFrame ident
     -- The recorded CPSR words keep their I/F/mode bits; the flags are excluded.

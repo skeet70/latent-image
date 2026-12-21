@@ -9,7 +9,7 @@ import Data.Aeson (object, (.=), encode)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as BL
 import qualified Data.Map.Strict as M
-import Data.List (intercalate)
+import Data.List (intercalate, sort)
 import Data.Maybe (isJust)
 import Data.Word (Word32)
 import Numeric (readHex)
@@ -82,7 +82,10 @@ main = do
     (Nothing, Nothing) -> pure bank
     _ -> failH "the wrong bank requires both --wrong-bank-body and --wrong-bank-symbols"
   ownedAImage <- if staged
-    then readFile symbolsA >>= stagedImage ownedABytes loaderABytes ownedASymbols
+    then do
+      helperTable <- traverse readFile =<< optional "--staged-helper-symbols"
+      table <- readFile symbolsA
+      stagedImage ownedABytes loaderABytes ownedASymbols table helperTable
     else ownedImage DomainA ownedABytes ownedASymbols placementsA carriers bank
   ownedBImage <- case (ownedBBytes, ownedBSymbols) of
     (Just bytes, Just symbols) -> Just <$> ownedImage DomainB bytes symbols placementsB carriers bank
@@ -334,9 +337,10 @@ ownedImage domain bytes symbols placements carriers bank
   where
     isAggregate name = take 20 name == "xm1_platform_veneer_"
 
--- | The staged loader A and its bank body between `__k2_bank_start` and `__k2_bank_end`.
-stagedImage :: B.ByteString -> B.ByteString -> [Agg.AggregateSymbol] -> String -> IO Image
-stagedImage ffboot loader symbols table = do
+-- | The staged loader A and its bank body between `__k2_bank_start` and `__k2_bank_end`; with K5's symbols also the
+-- five helper entry stubs and their bank body between `__k5_bank_start` and `__k5_bank_end`.
+stagedImage :: B.ByteString -> B.ByteString -> [Agg.AggregateSymbol] -> String -> Maybe String -> IO Image
+stagedImage ffboot loader symbols table helperTable = do
   let base = 0x40000
       slice :: Word32 -> Word32 -> B.ByteString
       slice address size = B.take (fromIntegral size) (B.drop (fromIntegral address) ffboot)
@@ -347,7 +351,20 @@ stagedImage ffboot loader symbols table = do
   bank <- case (at "__k2_bank_start", at "__k2_bank_end") of
     ([low], [high]) -> pure (Just (Agg.BankImage low (slice low (high - low))))
     _ -> failH "the K2 symbols do not bound one bank body"
-  pure (Image base (slice base (fromIntegral (B.length loader))) [] [] [] 0 bank (Just (Staged spans runs)))
+  (stubs, helperRuns, helperBank) <- case helperTable of
+    Nothing -> pure ([], [], Nothing)
+    Just text -> do
+      let helperRows = [(address, size, symbol) | row <- lines text, [a, s, _, symbol] <- [words row]
+                       , [(address, "")] <- [readHex a], [(size, "")] <- [readHex s]] :: [(Word32, Word32, String)]
+          helperAt name = [address | (address, _, symbol) <- helperRows, symbol == name]
+          stubs' = [(address, size) | (address, size, _) <- helperRows, size > 0, address < 0xb00000]
+      helperBody <- case (helperAt "__k5_bank_start", helperAt "__k5_bank_end") of
+        ([low], [high]) -> pure (Agg.BankImage low (slice low (high - low)))
+        _ -> failH "the K5 symbols do not bound one bank body"
+      unless (sort (map fst stubs') == [0x444e4, 0x44568, 0x44744, 0x44800, 0x448e4] && all ((== 16) . snd) stubs')
+        (failH "the K5 symbols do not name five 16-byte entry stubs at the helper entries")
+      pure (stubs', [(0x444e4, 0x150), (0x44744, 0x27c)], Just helperBody)
+  pure (Image base (slice base (fromIntegral (B.length loader))) [] [] [] 0 bank (Just (Staged (spans ++ stubs) (runs ++ helperRuns) helperBank)))
 
 optional :: String -> IO (Maybe FilePath)
 optional flag = do
