@@ -166,7 +166,7 @@ pub(crate) fn control() -> u32 {
 #[cfg(feature = "lost-wake-control")]
 const LOST_WAKE_FIRST: u32 = TASKS + 70 * TASK_BYTES;
 #[cfg(feature = "lost-wake-control")]
-const LOST_WAKE_AT: u32 = 100;
+const LOST_WAKE_AT: u32 = 40;
 
 /// Whether the lost-wake control skips this `+0x2c` release of the task record at `task`, a sleeper.
 #[cfg(feature = "lost-wake-control")]
