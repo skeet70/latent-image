@@ -107,6 +107,8 @@ classify lifecycle code site = go (24 :: Int) (site - 4)
       word <- maybe (Left ("no code at " ++ hex at)) Right (SS.codeWord code at)
       case A32.decode at word of
         A32.DataProcessing (A32.Cond 14) op False rd _ (A32.Immediate value) | rd == register, op `elem` [A32.ADD, A32.ORR] -> Right value
+        -- An epilogue's pop ends another path; the scanned block is reached by a branch past it.
+        A32.LoadMultiple (A32.Cond 14) base _ True _ | base == A32.sp -> baseOffset (budget - 1) (at - 4) register
         _ | register `elem` writes at word -> Left ("unclassified base definition before " ++ hex site)
           | otherwise -> baseOffset (budget - 1) (at - 4) register
 

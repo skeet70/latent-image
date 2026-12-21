@@ -1612,8 +1612,8 @@ stageColdTasks bootPath sysPath prefix = do
 -- short-arm (zero-deadline) control rebased under K6T.
 lifecycleParents :: [(String, LifecycleRole)]
 lifecycleParents =
-  [ ("094e4203196ac217327c45aabb6abff9827d3f73cbfe4a45d2a53d500c7011a8", LifecycleOwned)
-  , ("ece4713397577f31b7a7528c53f28f39870c38a6a9701689500dafa59239dbb9", LifecycleTwin)
+  [ ("9a636f9139c90e49b40f6461ee248f7713935239782e5c6a47ff47c06d733235", LifecycleOwned)
+  , ("cf5e460634f6bd36d81f66ab99a5d072d78066609312f97d98b21cc7ee83796e", LifecycleTwin)
   , ("a12ac1dceb58ff3249f46acb638c9a5050288007345f4ae5bc750d707e603fc4", LifecycleOwned) ]
 
 -- | A twin parent keeps its stock loader: the stage changes only its record body.
