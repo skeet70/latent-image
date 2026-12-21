@@ -105,7 +105,14 @@ main = do
       timerBImage = if staged then Image 0xd4a10 (slice timerBBytes 0xd4a10 0x4dc) else Image 0xd4a10 timerBBytes
   aggregateA <- aggregateOf DomainA carriers aggregateABin aggregateASymbols aggregateAPlacements
   aggregateB <- aggregateOf DomainB carriers aggregateBBin aggregateBSymbols aggregateBPlacements
-  let stagedOf bankImage = if staged then Just (Staged bankImage) else Nothing
+  helperSymbols <- optional "--staged-helper-symbols"
+  helperBankA <- case (stagedFfboot, helperSymbols) of
+    (Just _, Just path) -> do
+      low <- symbolAt path "__k5_bank_start"
+      high <- symbolAt path "__k5_bank_end"
+      pure (Just (Image low (slice ownedABytes low (high - low))))
+    _ -> pure Nothing
+  let stagedOf bankImage = if staged then Just (Staged bankImage helperBankA) else Nothing
   (runA, controlsA) <- runDomain runner cacheRoot (takeDirectory resultsPath </> "domain-a") facts DomainA aggregateA (stagedOf stagedBankA) stockA ownedAImage timerAImage symbolsA
   (runB, controlsB) <- if staged then pure ([], [])
     else runDomain runner cacheRoot (takeDirectory resultsPath </> "domain-b") facts DomainB aggregateB Nothing stockB ownedBImage timerBImage symbolsB
