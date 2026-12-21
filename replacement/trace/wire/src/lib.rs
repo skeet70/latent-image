@@ -737,8 +737,8 @@ pub mod task_record_progress {
 /// written through the uncached alias. The stager writes the magic, build id and configuration words; the rest is
 /// zero-backed. `[BASE, BASE + WINDOW_BYTES)` is the USB witness window.
 pub mod witness_progress {
-    pub const BASE: u32 = 0xb2_4000;
-    pub const CORE1: u32 = 0xb2_4100;
+    pub const BASE: u32 = 0xb2_0600;
+    pub const CORE1: u32 = 0xb2_0700;
     pub const ALIAS: u32 = 0x4000_0000;
     pub const MAGIC: u32 = u32::from_le_bytes(*b"WTN1");
     pub const MAGIC_WORD: u32 = BASE;
@@ -746,8 +746,8 @@ pub mod witness_progress {
     pub const BYTES: u32 = WINDOW_BYTES;
     pub const CORE1_BYTES: u32 = 0x100;
     /// Where the witness code is linked, above both blocks.
-    pub const BANK: u32 = 0xb2_4200;
-    pub const BANK_END: u32 = 0xb2_5400;
+    pub const BANK: u32 = 0xb2_5000;
+    pub const BANK_END: u32 = 0xb2_6000;
     const _: () = assert!(BASE >= super::task_progress::BASE + super::task_progress::BYTES);
     const _: () = assert!(CORE1 >= BASE + BYTES && BANK >= CORE1 + CORE1_BYTES);
     const _: () = assert!(BASE >= super::task_record_progress::BASE + super::task_record_progress::BYTES);
