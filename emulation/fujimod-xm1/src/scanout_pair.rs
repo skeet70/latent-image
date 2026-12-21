@@ -1214,6 +1214,13 @@ const COMMIT_OFFSET_TOLERANCE: i64 = 2;
 /// point ticks are equal, and every commit after the first enters within `COMMIT_OFFSET_TOLERANCE` ticks of the
 /// route's commonest candidate-minus-base offset or is listed in `traced` with a cause; a traced commit that is not an
 /// outlier refuses.
+///
+/// Review accepts a class of traced outliers, with no cap on their number, when:
+/// - each instance is classified from its own data: the frame line's request, the vector that served it, the
+///   interrupted pc and the owner of the holding section by LR;
+/// - each outlier's offset agrees with the class's arithmetic;
+/// - the section owner is the same code in both roles;
+/// - calls, checkpoints, stores at the route's cut and SPI1 per endpoint are equal.
 fn tail_check(base_dir: &Path, candidate_dir: &Path, traced: &[TracedOutlier]) -> Result<serde_json::Value, String> {
     let receipt = |directory: &Path| -> Result<Receipt, String> { serde_json::from_slice(&read(&directory.join("receipt.json"))?).map_err(|error| error.to_string()) };
     let calls = |directory: &Path| -> Result<Vec<Call>, String> { serde_json::from_slice(&read(&directory.join("calls.json"))?).map_err(|error| error.to_string()) };
