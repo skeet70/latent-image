@@ -24,7 +24,7 @@ import System.FilePath ((</>))
 
 data Variant = LampOff | Core1Lamp deriving (Eq)
 
-data Control = NoControl | TimeScaled | Line56Withheld | PanelWithheld | Core0Hang | ForcedThunk | ForcedBankSvc | ForcedUdf
+data Control = NoControl | TimeScaled | Line56Withheld | PanelWithheld | Core0Hang | Core0HandlerHang | ForcedThunk | ForcedBankSvc | ForcedUdf
   deriving (Eq, Enum, Bounded)
 
 controlName :: Control -> String
@@ -33,6 +33,7 @@ controlName TimeScaled = "time-scaled"
 controlName Line56Withheld = "line56-withheld"
 controlName PanelWithheld = "2d-withheld"
 controlName Core0Hang = "core0-hang"
+controlName Core0HandlerHang = "core0-handler-hang"
 controlName ForcedThunk = "thunk"
 controlName ForcedBankSvc = "bank-svc"
 controlName ForcedUdf = "udf"
@@ -175,6 +176,7 @@ controlPatches bank control = case control of
   Line56Withheld -> Right [single ControlPatch 0x73c484 0xe92d4800 0xe12fff1e]
   PanelWithheld -> Right [single ControlPatch 0x6d3114 blxR3 0xe3a00000]
   Core0Hang -> Right [single ControlPatch 0x6d3114 blxR3 0xf10c00c0, single ControlPatch 0x6d3118 0xe30b3d58 selfLoop]
+  Core0HandlerHang -> Right [single ControlPatch 0x73c484 0xe92d4800 selfLoop]
   ForcedThunk -> jump <$> branchTo False 0x6d3114 0x44308
   ForcedBankSvc -> case [bankSite r | r <- bank, bankPatched r, bankReach r == "panic-branch"] of
     site : _ -> jump <$> branchTo False 0x6d3114 site

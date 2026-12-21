@@ -241,6 +241,9 @@ struct NativeRunPlan {
     watches: Vec<Watch>,
     #[serde(default)]
     sites: Vec<Site>,
+    /// Device address spans whose bus reads and writes are logged from the vector, with pc and value.
+    #[serde(default)]
+    transactions: Vec<SampleRange>,
 }
 
 impl NativeRunPlan {
@@ -291,6 +294,10 @@ pub fn run_native(args: &[OsString]) -> Result<(), String> {
             .map(|site| (site.pc, site.ranges.iter().map(|range| SiteRead::Absolute([range.0, range.1])).collect())).collect();
         machine.traces.arm_primary(&machine.session, plan.sites.iter().map(|site| (site.pc, site.label.clone())).collect())?;
     }
+    if !plan.transactions.is_empty() {
+        machine.session.board.transaction_watch_begin(
+            plan.transactions.iter().map(|range| (range.0, range.0 + range.1)).collect(), NATIVE_RUN_WATCH_ROWS)?;
+    }
     let mut bridge = Ff80::new(machine, RendezvousInputs::DialPushAndWriteProtect);
     let advance = |bridge: &mut Ff80, until: u64| -> Result<(), String> {
         while bridge.machine.session.board.now() < until {
@@ -322,6 +329,11 @@ pub fn run_native(args: &[OsString]) -> Result<(), String> {
         let rows = records.rows_since(0)?;
         let report = json!({"rows": rows, "row_limit": NATIVE_RUN_WATCH_ROWS, "violation": records.violation()});
         write(&output.join("watch.json"), &serde_json::to_vec(&report).map_err(|error| error.to_string())?)?;
+    }
+    if !plan.transactions.is_empty() {
+        let batch = bridge.machine.session.board.transaction_watch_end()?;
+        let report = json!({"transactions": batch.transactions, "omitted": batch.omitted});
+        write(&output.join("transactions.json"), &serde_json::to_vec(&report).map_err(|error| error.to_string())?)?;
     }
     if !plan.sites.is_empty() {
         let report = json!({"hits": bridge.machine.traces.hits, "hit_limit": NATIVE_RUN_HITS});
