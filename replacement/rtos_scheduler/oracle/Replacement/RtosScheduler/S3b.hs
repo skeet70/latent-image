@@ -288,8 +288,11 @@ qualify arguments = do
               (_, Nothing) -> Nothing
               (_, Just _) -> bank
             bankSpans = [(Agg.bankBase fixed, fromIntegral (B.length (Agg.bankBytes fixed))) | Just fixed <- [ownedBank]]
+            -- The whole staged loader, cut at each service entry so that every entry starts a function.
+            stagedCuts = sortOn id (fst stagedSpan : uncurry (+) stagedSpan : [entry service + delta | service <- [minBound .. maxBound]])
+            stagedFunctions = [(lo, hi - lo) | (lo, hi) <- zip stagedCuts (drop 1 stagedCuts)]
             ownedFunctionSpans s = case (staged, symbols) of
-              (Just _, _) -> stagedSpan : bankSpans
+              (Just _, _) -> stagedFunctions ++ bankSpans
               (_, Nothing) -> stockFunctionSpans s
               (_, Just _) -> mergeSpans (symbolSpans ++ retainedHelpers ++ placementFunctions) ++ bankSpans
             ownedExtra = [pageRegion | isJust staged]

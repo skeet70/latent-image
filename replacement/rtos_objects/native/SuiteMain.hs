@@ -54,8 +54,8 @@ main = do
   -- Loader B is stock in K4 and is not run.
   -- K5: `--staged-helper-symbols` adds the wait helpers' entry stubs and bank body named by the K5 link symbols.
   -- Each `--mutant NAME:FFBOOT:K5_SYMBOLS:CASE,...` boots a K5 fault variant that must differ on the named cases.
-  -- K7a: `--staged-task-symbols` adds the in-place S3a, S3b and S3c bodies and the count routines named by the K7a
-  -- link symbols to the owned role's code.
+  -- K7a: `--staged-task-symbols` adds the count routines named by the K7a link symbols to the owned role's code; the
+  -- in-place S3a, S3b and S3c bodies sit in the stock extents the suite already runs.
   stagedFfboot <- optional "--staged-ffboot"
   stagedSymbols <- optional "--staged-symbols"
   helperSymbols <- optional "--staged-helper-symbols"
@@ -268,12 +268,12 @@ main = do
   forM_ failures $ \(name, message) -> putStrLn (name ++ ": " ++ message)
   unless (null failures) exitFailure
 
--- | The staged payload with each sized K7a link symbol below the bank as owned code.
+-- | The staged payload with K7a's count routines as owned code.
 withTaskSpans :: Maybe String -> Payload -> Payload
 withTaskSpans (Just table) (Staged staged) = Staged staged {stagedVeneers = stagedVeneers staged ++ spans}
   where
-    spans = [ (address, size) | row <- lines table, [a, s, _, symbol] <- [words row], take 2 symbol /= "__"
-            , [(address, "")] <- [readHex a], [(size, "")] <- [readHex s], size > 0, address < 0xb00000 ] :: [(Word32, Word32)]
+    spans = [ (address, size) | row <- lines table, [a, s, _, symbol] <- [words row], symbol `elem` ["xm1_k7a_note", "xm1_k7a_gate"]
+            , [(address, "")] <- [readHex a], [(size, "")] <- [readHex s] ] :: [(Word32, Word32)]
 withTaskSpans _ payload = payload
 
 -- | The staged loader A's code below its data window at 0x4da80, its entry veneers and its bank body between
