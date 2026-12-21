@@ -653,7 +653,7 @@ displayParents =
   , "5476cdf4e5fde2e47ca76b36105e17f9d837b1f60212fc6167aa56d14f78ced7"
   , "f090f06bc5122830d01612ebe86df5bda986d937c6d7112e1961273c082fe07e"
   -- S1T with the row-table file service.
-  , "7e506b7879f81e0374683c4dcd272c9a7534591334085378149e598ce3036a4d" ]
+  , "6c4ede8aedc8f16d83016b3801464555048e0a55295697d9d1960f83bb72ea1e" ]
 
 -- | The display progress words (`xm1_trace_wire::display_progress`), above the S2 display body.
 displayProgress :: (Word32, Word32)
@@ -805,8 +805,8 @@ guardParents =
   , "2ffbe161b51843f3a5e9404a44c7864975a4b4b55e7757c95d6bc01eea27bff2"
   , "e7cfa9064683214e52a8fff61ee45d88facc49b077ed8716e30ee91b73e13212"
   -- Owned and stock-role twin over the row-table file service.
-  , "d8982db31c966d7e7bfb3423fd1ba3491a992a94caa034bce0235a14c1148089"
-  , "f468f7b8a4399dc16ca2cf0d14afae0f04c9a466b60bd61ea93fc8698dafd008" ]
+  , "4177f5eb5707451ae0d8ddb1ffc77918dcffe6ac9b8a65b483ce7f6854516e1b"
+  , "34d93ee4ed06f781a92a3ad9b42a4978cfcb72b8e8a29decc48652f5b0874835" ]
 
 -- | The S2b images the render stage accepts: owned and full stock twin, and the same on the `media_task_worker_row`
 -- control.
@@ -845,8 +845,8 @@ renderParents =
   , "aafd67e71a5c88eaf1ff79f0631919d3451a5c54cc0e8e1777cb364d6212e874"
   , "b74d08ef6293e045d916247013a7c7bd87146e672ac959a563c6b14b1ff546dd"
   -- Owned and full stock twin over the row-table file service.
-  , "80eac7c97fefc56ab62776b5a2c0f0a98dfa5155cd680eb827f88bf8aee072a3"
-  , "f341db474a58d7569aa682159d15701b79ccc2f1b3cf8d16b4af722bf8336101" ]
+  , "f8b74b5f5d199211e59f4023e8fcd0ab9e18e6d8ab9422942c4081bd02c47038"
+  , "fa1a6a7d86298a10fda80a48d7083cb31fcad7b8d2cd9308183fd5e48aef1b18" ]
 
 -- | The S3 and S4 render images the timer stage accepts: owned and full stock twin.
 timerParents :: [String]
@@ -868,8 +868,8 @@ timerParents =
   , "060967cc12e8419889879c90d7524665d3b35ed32dd05ee0c5fde469550c777d"
   , "f7fd295ef97f0dcff38841408862a5d07067283909f239db9c3cedc2d638f965"
   -- Owned and full stock twin over the row-table file service.
-  , "14b7c976ed9694b142b6d8c9016aa7cf75053c2c0b5dedcd978261284b6e0955"
-  , "e8c55723e0005797dda53ba9775002c2f7fef08335aca3e9494f72014099bc72" ]
+  , "7d540aa1c3ca0d8fe03c5815cbc7f062ce3fbdcc08b869045e822926252ed97c"
+  , "85a8162bf3eafb7abd14cf5c912c9978b6448ee694de752a38a19dd93734d8a5" ]
 
 -- | The stock timer extents, A then B, with the digest of their bytes in the pinned 1.50 loaders.
 timerExtents :: [(Word32, Int, String)]
@@ -961,8 +961,8 @@ queueParents =
   , "dd67a506287d2fbc14b8baa459258680b8eb9db7f2a29e39b21f59b5f4e2f2d9"
   , "e17f27c098a14131da7d25eb9e7c2e83a29463dc5eacb119c6cbf2169e88982f"
   -- Owned and full stock twin over the row-table file service.
-  , "4de3c4855692b06e640b131e63593cc519773f177ee74856557e880807ea0379"
-  , "89103ec35e158599c59d1f53e461e41ed6fcda7e234b4515123c46deec46bb68" ]
+  , "ef8be0562d7190a0796cd8abcc27d43832332c497dd57a6bcebaa06c7024504d"
+  , "a598744352915dae5e061df9b0208b129a01c6891ad85707dea7682d5c46bce6" ]
 
 -- | The loader-A stock runs K2 replaces, with the digest of their bytes in the pinned 1.50 loader. Loader B
 -- stays stock.
@@ -1074,8 +1074,8 @@ semaphoreParents =
   , "c66611244278b0aaa4b902af4eb590c2d668b4bc8e50b0f671db0791eefe584a"
   , "e806f235593abb32b04c1ebfe4c6cb3a8ec044e95a560dc2e83e92996a02d930"
   -- Owned and full stock twin over the row-table file service.
-  , "99cffef1bc40193a17e383ba0c28ada49a6de8c8c4aa56b8ed7d84127bcb7ce0"
-  , "805fc7cc32d65622635bce1a0d2c78f4e888198c4a6ee26cbb9d3e6fd991cf7a" ]
+  , "e2fcfad1c5bc2dae5593e3bb588059d8a417dd806ce6a6656136ba154768b01b"
+  , "b1e1061016512f7cf8e5b18a1dc591a1c2bf15ecf2d67700348ed8a85babdfea" ]
 
 -- | The loader-A stock runs K3 replaces, with the digest of their bytes in the pinned 1.50 loader. Loader B
 -- stays stock.
@@ -1199,8 +1199,8 @@ flagParents =
   , "e9fcdca784c2c09083042e03f1f3429178018cc97cec5b657f173906968202cb"
   , "fa5c8fe8a22b580a626501ca4eaae1032a85c3722c3fe4eaba058ffe0914241b"
   -- Owned and full stock twin over the row-table file service.
-  , "df630fb33a3d97578f310c296cafe7e4dc69c0effa837353f073569de9a28602"
-  , "6ec9b755cea7933787ff18003de8fab28b6f62b7f04eafcb047ec8bab5bb9b5f" ]
+  , "b5ca4fba799b07c760160a14e370906ce557210a7bd6eb5b4570155bcf8cfec5"
+  , "1aa13a1055e683ca0c8cd0614246c0d8e648e44d0ac17738c1146c0754c915ce" ]
 
 -- | The loader-A stock runs K4 replaces, with the digest of their bytes in the pinned 1.50 loader: the service run
 -- from the pattern check `0x480cc` through timed wait, and create and delete. Loader B stays stock.
@@ -1328,8 +1328,8 @@ helperParents =
   , "aadf8c5c7388477a0ecbfc15463bc87d7d11acaeb78bcc97ae865daef36ca6e3"
   , "b21311a8ad0425817a63f816b147af6aac145c8c9b68ef8760ceb70c9f916e76"
   -- Owned and full stock twin over the row-table file service.
-  , "97591c6f4a11ae0a3d79e051ae82825e78bc5eaeb314bc9af4223b1e82e78903"
-  , "19a351a10720c8a35e26602559855e4d61fa74ca0b5557518ba26f65c4cf9c63" ]
+  , "d533d15f4ca25e777207b0ef0f4251db660cbfef992b466fffae0c4c41eaa2b1"
+  , "899c210b1af2541af146c7d8133c84b336f2c8b85f7fd2d476615ba5d6d81060" ]
 
 -- | The loader-A stock runs K5 replaces, with the digest of their bytes in the pinned 1.50 loader: arm and release,
 -- then forced release and both enqueues. The delay callback `0x44634` and forced-release core `0x446fc` between
@@ -1451,8 +1451,8 @@ ownFirstParents =
   , "e41325f554c77ef56e64189d4443866a2dabaebebd09f65d8db9308b27d92769"
   , "ff98fd9c90a7b2196697da4aedb4be9838ae8b363960a0953fb08900e215a5b8"
   -- Owned and full stock twin over the row-table file service.
-  , "7f116385877f3de502b3de16f449fa7359f709b423847b12edb487b7d85f7e55"
-  , "4b4e63ad5c4aa2b65ca9c762f9dca9341c3038973b94ad75f3274c60e284ab91" ]
+  , "a0270d7495da32c8814f9b9422842880bf87d27cfdd32cf8ece0e5db1d9c5bba"
+  , "1aa852638580564c4c642ec8687b5a2848dc39a9b146ed885493eb5dffe34256" ]
 
 -- | The loader-A runs K6 replaces, with the digests their bytes may hold in a K5 parent: the own-first slots and
 -- global-lock entries are stock in both roles; `[0x411d0,0x412bc)` of the wrapper run is K2's retired `udf` fill in
@@ -1554,8 +1554,8 @@ taskParents =
   , "be7ae23a017ec462b61499ace00874e601e2398de3bad186076bd68d5b9dc1f4"
   , "ebf62ca5a30f6c3339166d91a7d8996c2458e75580e0e06436d9c903d9a362da"
   -- Owned and full stock twin over the row-table file service.
-  , "27190ee0e7ca4c7d0c043a82577f33751c128cfbe434395c351f183d932e30a0"
-  , "405b8ae7c63792e8bd7c9bde77b236f82c58950fe869f4047bce6862377e0209" ]
+  , "4ec077d1c515479b42768911be18425840273ad810be6ea4f9e43a6ff10582d2"
+  , "269e64d2b0968cf8e73c4f7855defb3e371c7b38717029222530204b5c0c2094" ]
 
 -- | The loader-A runs K7a replaces, with the digests their bytes may hold in a K6 parent: the S3a, S3b and S3c
 -- extents are stock in both roles; the count routines' runs in K5's retired run `[0x44744,0x449c0)` are K5's `udf`
@@ -1833,8 +1833,8 @@ tailParents =
   , "e58a9d724f3436f77ac289cafa11d3e3f8a0060bd866f3e2c5e8aa8bff3fb5fa"
   , "f3f6e86be5ac992bab0b3667913f79960a57446da7356ca3c53a58bcab5506af"
   -- K6 and its full stock twin over the row-table file service.
-  , "19b38673fa37a9c32697a51b269ab4c136c3bf9b6a316d5b07c44104d54608a9"
-  , "02c75e474559678d8c37128f07618a888d1c4eb97bc9265f2e8c76591b9a139a" ]
+  , "d3303d276b692495918401713a1db39897079472e7ffc143c9c54cf2a62ab767"
+  , "b2752ce403132f56e0721e967c6f0761ce9fcac7378d57c19e783e52e64ffbdf" ]
 
 -- | Publishes the post and media-task entry words of the file service already linked in the parent's bank. The
 -- parent's record keeps its body and BSS and takes a new build id; the twin is the same record without the words.
