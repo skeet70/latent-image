@@ -57,7 +57,7 @@ pub fn status<B: Bus>(bus: &mut B, form: &Form) -> (u32, u32) {
     if code != 0 {
         word |= status::PENDING;
     }
-    if bus.load32(base + core0::FAULT_B) != 0 {
+    if core1_faulted(bus, form) {
         word |= status::CORE1_FAULT;
     }
     if bus.load32(base + core0::FAULT_A) != 0 {
@@ -77,6 +77,13 @@ pub fn status<B: Bus>(bus: &mut B, form: &Form) -> (u32, u32) {
         word |= status::DUE;
     }
     (word, code)
+}
+
+/// Whether domain B's stock dispatcher recorded an exception: its class word is nonzero. A RAM read from core 0, so it
+/// needs no code on core 1.
+#[inline(never)]
+pub fn core1_faulted<B: Bus>(bus: &mut B, form: &Form) -> bool {
+    bus.load32(form.record_b) != 0
 }
 
 /// Counts a change of the gate states or mask at `tick`.
@@ -139,7 +146,7 @@ pub fn stream_step<B: Bus>(bus: &mut B, form: &Form, stream: Stream, extra: u32)
     let mut shape = bus.load32(stream.frame);
     let mut cycle = cycle;
     if cycle == 0 || slot >= channel::slots(shape & 0xffff) {
-        shape = if bus.load32(form.core0 + core0::FAULT_B) != 0 {
+        shape = if core1_faulted(bus, form) {
             frame::FAULT_B << 16 | fault::FRAME_WORDS
         } else {
             frame::STATUS << 16 | form.words.len() as u32
@@ -275,7 +282,7 @@ pub fn core0_tick<B: Bus>(bus: &mut B, form: &Form) {
     if bus.load32(base + core0::OWNER) != owner::CORE0 {
         return;
     }
-    let fault_b = bus.load32(base + core0::FAULT_B) != 0;
+    let fault_b = core1_faulted(bus, form);
     match bus.load32(base + core0::PHASE) {
         phase::STREAM => {
             if flags & flag::LATCH != 0 && code == 0 && !fault_b {
