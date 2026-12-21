@@ -88,10 +88,11 @@ fn the_status_word_carries_the_mask_and_the_pending_gate_input() {
 }
 
 #[test]
-fn the_progress_word_counts_gate_changes_and_the_ticks_since_the_last() {
+fn the_progress_word_packs_the_syslog_index_gate_changes_and_the_time_since_the_last() {
     let form = &forms::c1::FORM;
     let mut machine = Machine::new();
     machine.stage(form, 5, 0, 0, 0);
+    machine.put_half(form.syslog_index.unwrap(), 424);
     for step in 0..3u16 {
         machine.put_half(form.gate.machine2, step + 1);
         for _ in 0..10 {
@@ -100,13 +101,15 @@ fn the_progress_word_counts_gate_changes_and_the_ticks_since_the_last() {
         }
     }
     machine.put(form.gate.mask, 0x07);
-    for _ in 0..25 {
+    for _ in 0..25 + 3 * page::PROGRESS_TICKS {
         machine.advance_tick(false);
         leaf::core0_tick(&mut machine, form);
     }
-    assert_eq!(machine.get(form.core0 + core0::CHANGES), 4);
-    let since = machine.get(TICK_CELL) - machine.get(form.core0 + core0::CHANGE_TICK);
-    assert_eq!(since, 24);
+    assert_eq!(leaf::progress(&mut machine, form), 424 | 4 << 16 | 3 << 24);
+    for _ in 0..300 * page::PROGRESS_TICKS {
+        machine.advance_tick(false);
+    }
+    assert_eq!(leaf::progress(&mut machine, form) >> 24, 0xff, "the time since the last change saturates");
 }
 
 fn trigger_run(machine: &mut Machine, form: &Form, ticks: u32) -> u32 {
