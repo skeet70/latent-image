@@ -257,4 +257,16 @@ main = do
     (fmap (\text -> contains "\"core_index_calls\":0" text && contains "\"global_lock\":\"0x22\"" text)
       (ownFirstField (k6 (init held ++ [0]))) == Just True)
   expect "a K5 startup-state block has no own-first fields" (stateFieldOf "own_first" seedSlot (k5 released) == Nothing)
+  let k7a tasks = layoutSlot 9 0x5b4 2 7 10 [] [] (0, 0, [])
+        (0x31425453 : replicate (0x3c0 `div` 4 - 1) 0 ++ replicate 45 0 ++ replicate 27 0 ++ replicate 24 0 ++ replicate 10 0 ++ tasks)
+      -- Task 72 (the sixth row) asleep (state 0x0a, priority 4, queued-wakeup bit set), last named by a +0x2c wake at
+      -- tick 812; 40 wakes readied a sleeper and 3 set the bit.
+      asleep = replicate 10 0 ++ [0x0a .|. 4 `shiftL` 8 .|. 2 `shiftL` 16 .|. (0x2c `div` 4) `shiftL` 24, 812, 0, 0, 40, 3, 0, 0, 0x31504b54]
+      tasksField = fmap (L.unpack . encode) . stateFieldOf "task_services" seedSlot
+  expect "a gate task's state bytes and last K7a service decode"
+    (fmap (\text -> contains "\"last_service\":\"wake\"" text && contains "\"queued_wakeup\":true" text
+      && contains "\"tick\":812" text && contains "\"wakes_readied\":40" text) (tasksField (k7a asleep)) == Just True)
+  expect "without the task page magic the counters read 0 and the state bytes are still decoded"
+    (fmap (\text -> contains "\"wakes_readied\":0" text && contains "\"state\":10" text) (tasksField (k7a (init asleep ++ [0]))) == Just True)
+  expect "a K6 startup-state block has no task-service fields" (stateFieldOf "task_services" seedSlot (k6 held) == Nothing)
   putStrLn "startup journal tests passed"

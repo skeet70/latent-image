@@ -91,7 +91,7 @@ pub mod journal {
     pub const WRAP_OFFSET: u32 = RECORDS_OFFSET + RECORDS_BYTES;
     /// The latest records, overwritten oldest first; `written` counts every record past `CAPACITY`.
     /// The card holds sequences `first..written` in order from the first record, not ring positions.
-    pub const WRAP_CAPACITY: u32 = 14;
+    pub const WRAP_CAPACITY: u32 = 9;
     pub const WRAP_BYTES: u32 = WRAP_CAPACITY * super::RECORD_BYTES;
     /// Summary: used request rows, used retained rows, then the rows.
     pub const SUMMARY_OFFSET: u32 = WRAP_OFFSET + WRAP_HEADER_BYTES + WRAP_BYTES;
@@ -252,7 +252,18 @@ pub mod journal {
         pub const CRITICAL_ADDRESSES: [u32; 5] = [0x400c_0804, 0x40a0_f824, 0x4005_45a4, 0x400e_4564, 0x4005_4764];
         /// `own_first_progress::MAGIC_WORD` as read.
         pub const OWN_FIRST_MAGIC: u32 = 0x564;
-        pub const BYTES: u32 = 0x568;
+        /// One row per `TASK_GATE_IDS` entry, found as `TASKS` finds its id: T+0x0c with bits 24..32 replaced by its
+        /// `task_progress` gate row's slot offset / 4, then that row's tick. The row words are 0 when the page magic
+        /// is absent, and both words are 0 when no slot holds the id.
+        pub const TASK_GATE: u32 = 0x568;
+        pub const TASK_GATE_IDS: [u32; 7] = [1, 28, 34, 59, 71, 72, 73];
+        /// A copy of `task_progress` `TASK_RANGES`, 0 when the page magic is absent.
+        pub const TASK: u32 = 0x5a0;
+        pub const TASK_RANGES: [(u32, u32); 1] =
+            [(super::super::task_progress::READIED, super::super::task_progress::RESUMED)];
+        /// `task_progress::MAGIC_WORD` as read.
+        pub const TASK_MAGIC: u32 = 0x5b0;
+        pub const BYTES: u32 = 0x5b4;
         const _: () = assert!(TIMER_PROGRESS + 2 * super::super::display_progress::TIMER_ROW_BYTES == TIMER_KERNEL);
         const _: () = assert!(TIMER_KERNEL + 2 * 4 * TIMER_KERNEL_WORDS == TASK_POOL_CURSOR);
         const _: () = assert!(QUEUE + 2 * 4 * QUEUE_WORDS == GATE_CHANNEL_SAMPLES);
@@ -267,6 +278,10 @@ pub mod journal {
         const _: () = assert!(GATE_TASK_IDS.len() as u32 == super::super::helper_progress::GATE_TASKS.len() as u32);
         const _: () = assert!(OWN_FIRST + OWN_FIRST_RANGES[0].1 - OWN_FIRST_RANGES[0].0 == CRITICAL);
         const _: () = assert!(CRITICAL + 4 * CRITICAL_ADDRESSES.len() as u32 == OWN_FIRST_MAGIC);
+        const _: () = assert!(OWN_FIRST_MAGIC + 4 == TASK_GATE);
+        const _: () = assert!(TASK_GATE + 8 * TASK_GATE_IDS.len() as u32 == TASK);
+        const _: () = assert!(TASK + TASK_RANGES[0].1 - TASK_RANGES[0].0 == TASK_MAGIC);
+        const _: () = assert!(TASK_GATE_IDS.len() == super::super::task_progress::GATE_TASKS.len());
     }
     /// The BOOTJ003 file service's `XM1_JOURNAL_STARTUP_RECEIPT` (0xaee020) phase word, inside
     /// `STARTUP_WRITTEN_PHASES` once generation 2 was written.
@@ -613,4 +628,65 @@ pub mod own_first_progress {
     pub const WINDOW_BYTES: u32 = 0x18;
     pub const BYTES: u32 = WINDOW_BYTES;
     const _: () = assert!(BASE >= super::helper_progress::BASE + super::helper_progress::BYTES);
+}
+
+/// Owned domain-A task-service counters (K7a) in the fixed bank, written through the uncached alias by the S3a, S3b
+/// and S3c bodies with interrupts masked and the scheduler lock held. Every domain A task service runs on core 0.
+/// `[BASE, BASE + WINDOW_BYTES)` is the USB witness window.
+pub mod task_progress {
+    pub const BASE: u32 = 0xb2_0200;
+    pub const ALIAS: u32 = 0x4000_0000;
+    /// Staged with the owned services, followed by the image's build id; an image without them reads 0 here.
+    pub const MAGIC: u32 = u32::from_le_bytes(*b"TKP1");
+    pub const MAGIC_WORD: u32 = BASE;
+    pub const BUILD: u32 = 0x04;
+    /// The counts from here to `PEER_LAST` and from `CALLS` to `GATE` are words, each wrapping.
+    /// Wakes (`+0x2c`, `+0x30`) that readied a sleeper.
+    pub const READIED: u32 = 0x08;
+    /// Wakes that set the queued-wakeup bit (T+0x0e bit 1).
+    pub const QUEUED: u32 = 0x0c;
+    /// Sleeps (`+0x24`) that consumed a queued wakeup.
+    pub const CONSUMED: u32 = 0x10;
+    pub const BLOCKED: u32 = 0x14;
+    /// Blocked sleeps that resumed with 0; with another result (-49 forced release).
+    pub const RESUMED: u32 = 0x18;
+    pub const RELEASED: u32 = 0x1c;
+    /// `+0x30` delayed-dispatch requests (A 0x400546d8 stored 1).
+    pub const DISPATCH_REQUESTS: u32 = 0x20;
+    /// Rotations (`+0x11c`, `+0x120`, `+0x124`; `+0x118` has no room for the count) whose stock rotate result was
+    /// nonzero: the selected task changed with dispatch enabled.
+    pub const ROTATIONS: u32 = 0x24;
+    /// Wakes refused with -41 or -43 under the lock.
+    pub const WAKE_REFUSALS: u32 = 0x28;
+    /// `+0x140` calls that found dispatch already disabled.
+    pub const NESTED_DISABLES: u32 = 0x2c;
+    /// Calls under the lock that name a domain B task or select domain B.
+    pub const PEER_CALLS: u32 = 0x30;
+    /// The last one's slot offset.
+    pub const PEER_LAST: u32 = 0x34;
+    /// The control variants' count of examined calls.
+    pub const CONTROL: u32 = 0x38;
+    /// Calls that reached the scheduler lock, one word per `ENTRIES` slot, then one for the 15 other K7a entries.
+    pub const CALLS: u32 = 0x3c;
+    pub const ENTRIES: [u32; 9] = [0x14, 0x11c, 0x140, 0x144, 0x0c, 0x2c, 0x30, 0x20, 0x24];
+    /// One row per `GATE_TASKS` entry (domain A task slots): the last K7a operation on the task as slot offset
+    /// (bits 0..16) | outcome << 16, then the A tick it ran at. The task is the one the service names or, for
+    /// sleep, exit, rotation and dispatch disable and enable, the running task.
+    pub const GATE: u32 = 0x64;
+    pub const GATE_TASKS: [u32; 7] = [1, 28, 34, 59, 71, 72, 73];
+    pub const GATE_ROW_BYTES: u32 = 8;
+    pub const WINDOW_BYTES: u32 = GATE + GATE_ROW_BYTES * GATE_TASKS.len() as u32;
+    pub const BYTES: u32 = WINDOW_BYTES;
+    /// `GATE` row outcomes.
+    pub const OUTCOME_DONE: u32 = 0;
+    pub const OUTCOME_READIED: u32 = 1;
+    pub const OUTCOME_QUEUED: u32 = 2;
+    pub const OUTCOME_CONSUMED: u32 = 3;
+    pub const OUTCOME_BLOCKED: u32 = 4;
+    pub const OUTCOME_REFUSED: u32 = 5;
+    /// A blocked sleep resumed with 0; with another result.
+    pub const OUTCOME_RESUMED: u32 = 6;
+    pub const OUTCOME_RELEASED: u32 = 7;
+    const _: () = assert!(CALLS + 4 * (ENTRIES.len() as u32 + 1) == GATE && WINDOW_BYTES <= 248);
+    const _: () = assert!(BASE >= super::own_first_progress::BASE + super::own_first_progress::BYTES);
 }

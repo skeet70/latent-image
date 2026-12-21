@@ -1443,6 +1443,92 @@ stageColdOwnFirst bootPath sysPath prefix = do
   B.writeFile (work </> "stock-role-ffboot.bin") twin
   writeColdStage sys owned [("cold-own-first-sd.json", report)]
 
+-- | The K6 images the task-service stage accepts: owned and full stock twin, then K6's lock-leak control and the K3,
+-- K4, K5 and K6 controls rebased under K6.
+taskParents :: [String]
+taskParents = []
+
+-- | The loader-A runs K7a replaces, with the digests their bytes may hold in a K6 parent: the S3a, S3b and S3c
+-- extents are stock in both roles; the count routines' runs in K5's retired run `[0x44744,0x449c0)` are K5's `udf`
+-- fill in an owned parent and stock enqueue code in a stock-role twin.
+taskRuns :: [(String, Word32, Int, [String])]
+taskRuns =
+  [ ("exception", 0x441b4, 0x164, ["0314168bbdaa1df8da9ee29637d14f2093f5679b8bc49c4ae8abb9a375fa3387"])
+  , ("note", 0x44810, 0xd4, [ "74400a09d6c9e746cf824923df8ef1f30df37a8f784fcbc4a070dab8886ce0bf"
+                            , "2134d50fa0870de18d9a17fa360bf5c4d98848152e56cb22964cd52b0f7adc6d" ])
+  , ("gate", 0x448f4, 0xcc, [ "6fbbd24028cafef38d15a8fb829cb00c4d343efbbea46413c35c6af567ad4169"
+                            , "42bd9c110afb8ce4b727006b5969b014cc3d98a83b59f0330ccb3fdb3ddf0ab6" ])
+  , ("activation", 0x44f2c, 0x5c4, ["0d324bd93b720213c81d1e8f8b50c9bbcac3b46eca87ffa68fbdf45ac365eeaa"])
+  , ("priority-sleep", 0x45b40, 0x314, ["4d269ae5e3ce19a3d4e3be737f2d76e69102d42781ff796db0ccc83fd19b86c3"])
+  , ("wake", 0x46004, 0x530, ["3a2f3b31555677cf473a8d3079c63c05c8fa49ce3e04cf7ccc1d91f667102b0c"])
+  , ("suspension", 0x46a00, 0x448, ["03be3728a3e999264aca9529c49819832c37a14a824bd2c1c785c612c98a3560"])
+  , ("exception-services", 0x46fcc, 0x574, ["6f0b18aebbbe418f16cf695d42aed5d583ebc99354ee914af7e57887682ebf8f"])
+  , ("rotation", 0x4c28c, 0x394, ["70e25b8d909bed4405b7531e0f8faf1571ad598f965703567369894818b2bc24"])
+  , ("dispatch", 0x4c9dc, 0x1fc, ["aa4789fbb4d97dad46d1bf82c19193e8628a67c0cb06740b768617acd93a20db"]) ]
+
+-- | The `xm1_trace_wire::task_progress` page with its staged magic, which the build id follows.
+taskPage, taskPageMagic, taskPageBytes :: Word32
+taskPage = 0xb20200
+taskPageMagic = 0x31504b54
+taskPageBytes = 0xa0
+
+-- | K7a: loader A's S3a, S3b and S3c services over their stock runs, the record's build id and the counter page's
+-- magic and build id. The record body is the parent's, K6's own-first page magic among it. The twin carries the
+-- record change alone.
+composeColdTasks :: B.ByteString -> [B.ByteString] -> IO AppendStage
+composeColdTasks parent runs = do
+  let header = atOffset parent Layout.imageBase (fromIntegral Layout.headerBytes)
+      first = Layout.imageBase + Layout.headerBytes
+      priorEnd = Layout.imageBase + U.word32At header 8
+      priorBss = U.word32At header 20
+      priorBssEnd = U.word32At header 24
+      priorId = U.word32At header 16
+      extents = zip taskRuns runs
+      rows = [(at, atOffset parent at bytes, owned) | ((_, at, bytes, _), owned) <- extents]
+      build = R.crc32 (U.putWord32 priorId <> B.concat [U.putWord32 pc <> new | (pc,_,new) <- rows])
+  H.ensure (length runs == length taskRuns && all (\((_, at, bytes, digests), owned) ->
+      B.length owned == bytes && sha (atOffset parent at bytes) `elem` digests && owned /= atOffset parent at bytes) extents)
+    "a task-service run is not the K6 parent's or its linked image differs in length"
+  prior <- checked (R.makeRecord (R.BuildId priorId) (R.BodyBounds first priorEnd) (R.Bss priorBss priorBssEnd)
+    (atOffset parent first (fromIntegral (priorEnd-first))))
+  H.ensure (prior == atOffset parent Layout.imageBase (B.length prior)) "parent record differs from its CRC or bounds"
+  H.ensure (priorEnd <= helperPage && build /= priorId
+    && B.take 8 (atOffset parent ownFirstPage 8) `elem` [U.putWord32 ownFirstPageMagic <> U.putWord32 priorId, B.replicate 8 0]
+    && B.all (== 0) (atOffset parent (ownFirstPage + ownFirstPageBytes) (fromIntegral (taskPage + taskPageBytes - ownFirstPage - ownFirstPageBytes))))
+    "the task counter page is not zero-backed above K6's own-first page"
+  record <- checked (R.makeRecord (R.BuildId build) (R.BodyBounds first priorEnd) (R.Bss priorBss priorBssEnd)
+    (atOffset parent first (fromIntegral (priorEnd-first))))
+  let recordChange = (Layout.imageBase, atOffset parent Layout.imageBase (B.length record), record)
+      pageChange = (taskPage, atOffset parent taskPage 8, U.putWord32 taskPageMagic <> U.putWord32 build)
+  owned <- composeChanges parent (recordChange : pageChange : rows)
+  twin <- composeChanges parent [recordChange]
+  ownedCalls <- checked (Charger.prove owned)
+  _ <- checked (Charger.prove twin)
+  let changed = [(Layout.imageBase, Layout.imageBase + Layout.headerBytes), (taskPage, taskPage + 8)]
+        ++ [(pc, pc + fromIntegral (B.length new)) | (pc,_,new) <- rows]
+      span' (a, b) = object ["start" .= a, "end" .= b, "parent_sha256" .= sha (atOffset parent a (fromIntegral (b-a))),
+        "owned_sha256" .= sha (atOffset owned a (fromIntegral (b-a)))]
+  pure (AppendStage owned twin (object
+    [ "card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= sha parent
+    , "ffboot_sha256" .= sha owned, "stock_role_ffboot_sha256" .= sha twin, "ffsys_sha256" .= coldSysDigest
+    , "build_id" .= build, "parent_build_id" .= priorId, "charger_callers" .= ownedCalls
+    , "page" .= object ["start" .= taskPage, "bytes" .= taskPageBytes, "magic" .= taskPageMagic]
+    , "runs" .= [object ["name" .= name, "start" .= at, "end" .= (at + fromIntegral bytes), "owned_sha256" .= sha owned']
+                | ((name, at, bytes, _), owned') <- extents]
+    , "changed_spans" .= map span' changed ]))
+
+-- | Reads `PREFIX-<run>.bin` for each `taskRuns` entry.
+stageColdTasks :: FilePath -> FilePath -> FilePath -> IO ()
+stageColdTasks bootPath sysPath prefix = do
+  parent <- H.readRegular 0x2000000 bootPath
+  sys <- H.readRegular 4096 sysPath
+  runs <- mapM (\(name, _, bytes, _) -> H.readRegular bytes (prefix ++ "-" ++ name ++ ".bin")) taskRuns
+  H.ensure (sha parent `elem` taskParents && sha sys == coldSysDigest) "the stage requires an admitted parent FFBOOT and FFSYS"
+  AppendStage owned twin report <- composeColdTasks parent runs
+  work <- getEnv "XM1_RUN_WORK"
+  B.writeFile (work </> "stock-role-ffboot.bin") twin
+  writeColdStage sys owned [("cold-tasks-sd.json", report)]
+
 writeColdStage :: B.ByteString -> B.ByteString -> [(FilePath, Value)] -> IO ()
 writeColdStage sys boot reports = do
   work <- getEnv "XM1_RUN_WORK"
@@ -1539,6 +1625,7 @@ main = getArgs >>= \args -> case args of
   ["cold-flags", parentBoot, parentSys, prefix] -> stageColdFlags parentBoot parentSys prefix
   ["cold-helpers", parentBoot, parentSys, prefix] -> stageColdHelpers parentBoot parentSys prefix
   ["cold-own-first", parentBoot, parentSys, prefix] -> stageColdOwnFirst parentBoot parentSys prefix
+  ["cold-tasks", parentBoot, parentSys, prefix] -> stageColdTasks parentBoot parentSys prefix
   ["root-startup-resident", image5, image5Symbols, plain, plainSymbols, parentBoot, parentSys, dat, image4] -> do
     image5Artifact <- linked 388 image5 image5Symbols
     plainArtifact <- linked 244 plain plainSymbols
@@ -1588,6 +1675,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-flags PARENT_FFBOOT PARENT_FFSYS K4_A_PREFIX"
       ,"       stage-root-telemetry cold-helpers PARENT_FFBOOT PARENT_FFSYS K5_A_PREFIX"
       ,"       stage-root-telemetry cold-own-first PARENT_FFBOOT PARENT_FFSYS K6_A_PREFIX"
+      ,"       stage-root-telemetry cold-tasks PARENT_FFBOOT PARENT_FFSYS K7A_A_PREFIX"
       ,"       stage-root-telemetry (cold-file-service | cold-journal-read-probe | cold-journal-write-probe) PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF"
       ,"       stage-root-telemetry cold-journal-startup-probe PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
       ,"       stage-root-telemetry cold-journal-startup-workers PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
