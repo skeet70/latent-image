@@ -38,7 +38,9 @@ readReceipt bridge directory file scope = do
                                                 , RouteWindow 7 taskWindowAddress taskWindowBytes "owned task-service counters"
                                                 , RouteWindow 8 core1FirstAddress core1RecordBytes "core-1 MPU regions, first record"
                                                 , RouteWindow 9 (core1FirstAddress + core1RecordBytes) core1RecordBytes
-                                                    "core-1 MPU regions, settled record" ])
+                                                    "core-1 MPU regions, settled record"
+                                                , RouteWindow 10 (core1FirstAddress + 2 * core1RecordBytes) core1TailBytes
+                                                    "core-1 MPU regions, settled sample log" ])
         FilesAndDecode -> (224, 164, qualifyCompactPlay, [])
       alias = fromIntegral base + 0x40000000
       windows = [ RouteWindow 0 0x40aca400 32 "fixed boot header"
@@ -85,10 +87,11 @@ taskWindowAddress = 0x40b20200
 taskWindowBytes = 0xb8
 
 -- | `xm1_trace_wire::core1_regions` `BASE + FIRST` through the uncached alias, and `RECORD_BYTES`; the settled record
--- follows.
-core1FirstAddress, core1RecordBytes :: Int
+-- follows, then `[SEEN, BYTES)`.
+core1FirstAddress, core1RecordBytes, core1TailBytes :: Int
 core1FirstAddress = 0x40a5afc0
 core1RecordBytes = 0x80
+core1TailBytes = 0x20
 
 word32 :: B.ByteString -> Int -> Word32
 word32 bytes offset = sum [fromIntegral (B.index bytes (offset + i)) * 256 ^ i | i <- [0 .. 3]]

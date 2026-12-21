@@ -696,8 +696,9 @@ pub mod task_progress {
 
 /// Core 1's MPU region samples (the Core1Regions passenger on loader A's `+0x1618` core-1 path), in domain B's timer
 /// arena `[0x40a5aa00,0x40a5b200)` above its 184 eight-byte nodes, written by core 1 alone through the uncached alias
-/// with IRQ masked. Two records: the first core-1 call's, and the settled one taken once image 4's saved plain window
-/// length has read 0 for `SETTLE_TICKS` ticks. Each record's done word is written last.
+/// with IRQ masked. Two records: the first core-1 call's, and the settled one, taken once image 4's saved plain window
+/// length has read 0 for `SETTLE_TICKS` ticks and again `REPEAT_TICKS` after that, each time overwriting the record.
+/// A record's done word is 0 while it is written and is written last.
 pub mod core1_regions {
     pub const BASE: u32 = 0xa5_afc0;
     pub const ALIAS: u32 = 0x4000_0000;
@@ -723,21 +724,26 @@ pub mod core1_regions {
     pub const CPSR: u32 = 0x78;
     pub const RGNR_RESTORED: u32 = 0x7c;
     pub const FIRST_MAGIC: u32 = u32::from_le_bytes(*b"C1R1");
+    /// The settled record's done word for its first sample; "C1R3" and "C1R4" for the two repeats.
     pub const SETTLED_MAGIC: u32 = u32::from_le_bytes(*b"C1R2");
+    pub const SETTLED_SAMPLES: u32 = 3;
     /// One more than the tick at which core 1 first read the saved window as settled; 0 before.
     pub const SEEN: u32 = 0x100;
-    pub const BYTES: u32 = 0x104;
+    /// The tick of the first settled sample, from which `REPEAT_TICKS` count.
+    pub const ANCHOR: u32 = 0x104;
+    /// One row per settled sample: its tick and CRC.
+    pub const LOG: u32 = 0x108;
+    pub const LOG_ROW_BYTES: u32 = 8;
+    pub const BYTES: u32 = LOG + LOG_ROW_BYTES * SETTLED_SAMPLES;
     pub const SETTLE_TICKS: u32 = 2;
+    pub const REPEAT_TICKS: [u32; 2] = [256, 1024];
     /// Image 4's saved plain window (base, length), written by the flashloader worker 0x73bc54 at 0x73bddc..
     pub const SAVED_WINDOW: u32 = 0x40a6_c7e0;
     /// Domain B's handler-context word; 0 in task context.
     pub const HANDLER_CONTEXT_B: u32 = 0x400e_4564;
     pub const TICK_CELL: u32 = 0x400c_0800;
-    /// The USB witness window: the settled record.
-    pub const WINDOW: u32 = SETTLED;
-    pub const WINDOW_BYTES: u32 = RECORD_BYTES;
     const _: () = assert!(REGIONS + REGION_COUNT * REGION_BYTES == CPSR && 4 + (CPSR - SAMPLED) == 4 * SAMPLED_WORDS);
     const _: () = assert!(FIRST_MAGIC + 0x0100_0000 == SETTLED_MAGIC && SETTLED == FIRST + RECORD_BYTES);
-    const _: () = assert!(SEEN >= SETTLED + RECORD_BYTES && RGNR_RESTORED < RECORD_BYTES && WINDOW_BYTES <= 248);
+    const _: () = assert!(SEEN >= SETTLED + RECORD_BYTES && RGNR_RESTORED < RECORD_BYTES && ANCHOR == SEEN + 4 && LOG == ANCHOR + 4);
     const _: () = assert!(BASE >= 0xa5_aa00 + 184 * 8 && BASE + BYTES <= 0xa5_b200);
 }

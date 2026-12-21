@@ -9,6 +9,7 @@ import qualified Data.Aeson.Key as K
 import Data.Aeson.Types (Pair)
 import Data.Bits (shiftR, testBit, (.&.))
 import Data.Int (Int32)
+import Data.Maybe (fromMaybe, isJust)
 import qualified Data.ByteString as B
 import qualified Data.Map.Strict as M
 import Data.Word (Word16, Word32)
@@ -46,23 +47,24 @@ ownFirstStateBytes = 0x568
 taskStateBytes = 0x5d4
 core1StateBytes = 0x5e4
 
--- | `xm1_trace_wire::core1_regions::SETTLED_MAGIC`, "C1R2".
-core1SettledMagic :: Word32
-core1SettledMagic = 0x32523143
+-- | The settled record's done word for settled sample n (1, 2, 3): "C1R2", "C1R3", "C1R4"
+-- (`xm1_trace_wire::core1_regions`), or Nothing.
+core1SettledSample :: Word32 -> Maybe Word32
+core1SettledSample done = lookup done [(0x32523143, 1), (0x33523143, 2), (0x34523143, 3)]
 
--- | The settled core-1 record's 27 sampled words as reports/core1-mpu-regions.md predicts them for the body: the done
--- word, RGNR 7 (the last select, image 4's region-7 clear), the MPUIR word 0 (the passenger does not read it), then
--- DRBAR, DRSR and DRACR of regions 0-4 from boot record 2's setter 0x119e4 and regions 5-7 cleared by image 4's
+-- | The settled core-1 record's 27 sampled words as reports/core1-mpu-regions.md predicts them for the body, after its
+-- done word: RGNR 7 (the last select, image 4's region-7 clear), the MPUIR word 0 (the passenger does not read it),
+-- then DRBAR, DRSR and DRACR of regions 0-4 from boot record 2's setter 0x119e4 and regions 5-7 cleared by image 4's
 -- 0x61c724.
 core1PredictedWords :: [Word32]
 core1PredictedWords =
-  [ core1SettledMagic, 7, 0
+  [ 7, 0
   , 0x00000000, 0x3b, 0x303, 0x40000000, 0x3b, 0x30c, 0x80000000, 0x3d, 0x305, 0xfff00000, 0x17, 0x30c
   , 0xffff0000, 0x1f, 0x303, 0, 0, 0, 0, 0, 0, 0, 0, 0 ]
 
--- | CRC32 of 'core1PredictedWords' as little-endian bytes, the journal field's comparand.
-core1PredictedCrc :: Word32
-core1PredictedCrc = crc32 (B.pack [fromIntegral (word `shiftR` (8 * i)) | word <- core1PredictedWords, i <- [0 .. 3]])
+-- | CRC32 of a done word followed by 'core1PredictedWords', as little-endian bytes.
+core1PredictedCrc :: Word32 -> Word32
+core1PredictedCrc done = crc32 (B.pack [fromIntegral (word `shiftR` (8 * i)) | word <- done : core1PredictedWords, i <- [0 .. 3]])
 
 wordAt :: B.ByteString -> Int -> Word32
 wordAt bytes at = sum [fromIntegral (B.index bytes (at + i)) * 256 ^ i | i <- [0 .. 3 :: Int]]
@@ -610,11 +612,11 @@ stateJson block = object (
       , "state" .= (state .&. 0xff), "priority" .= ((state `shiftR` 8) .&. 0xff)
       , "flags" .= ((state `shiftR` 16) .&. 0xff), "queued_wakeup" .= testBit state 17, "tick" .= taskWord (3 + 3 * index) ]
     -- `core1_regions`' settled record from 0x5d4: done word, tick, CP14 identity, CRC32 of its 27 sampled words.
-    core1Settled = at 0x5d4 == core1SettledMagic
+    core1Sample = core1SettledSample (at 0x5d4)
     core1Json = object
-      [ "settled" .= core1Settled, "done" .= hex (at 0x5d4), "tick" .= at 0x5d8, "identity" .= hex (at 0x5dc)
-      , "crc32" .= hex (at 0x5e0), "predicted_crc32" .= hex core1PredictedCrc
-      , "matches_body_prediction" .= (core1Settled && at 0x5e0 == core1PredictedCrc) ]
+      [ "settled" .= isJust core1Sample, "sample" .= fromMaybe 0 core1Sample, "done" .= hex (at 0x5d4), "tick" .= at 0x5d8
+      , "identity" .= hex (at 0x5dc), "crc32" .= hex (at 0x5e0), "predicted_crc32" .= hex (core1PredictedCrc (at 0x5d4))
+      , "matches_body_prediction" .= (isJust core1Sample && at 0x5e0 == core1PredictedCrc (at 0x5d4)) ]
     taskServicesJson = object
       [ "page" .= taskPage
       , "build" .= taskWord 0, "wakes_readied" .= taskWord counts, "wakes_queued" .= taskWord (counts + 1)
