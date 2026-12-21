@@ -29,13 +29,18 @@ data JournalProbePlacement = JournalProbePlacement
   { journalProbeBase :: Word32, journalProbeBytes :: Word32, journalProbeReceipt :: Word32
   , journalCut :: FileServiceCut, journalPlanAddress :: Maybe Word32 }
 
-data FileServiceCut = WholeFileService | WholeFileServiceJournal | ReadWorkersOnly | JournalReadProbe
-  | JournalWriteProbe | JournalStartupProbe | JournalStartupWorkers | JournalStartupControl
+-- | `WholeFileServiceJournalTail` is every entry but mediamsg routing; `JournalTailEntries` is the two entries the
+-- tail stage publishes over a `WholeFileServiceJournal` image, post and the media task.
+data FileServiceCut = WholeFileService | WholeFileServiceJournal | WholeFileServiceJournalTail | JournalTailEntries
+  | ReadWorkersOnly | JournalReadProbe | JournalWriteProbe | JournalStartupProbe | JournalStartupWorkers
+  | JournalStartupControl
   deriving (Eq)
 
 -- | The journal probe a cut's ELF must carry.
 probeCut :: FileServiceCut -> Maybe FileServiceCut
 probeCut WholeFileServiceJournal = Just JournalStartupProbe
+probeCut WholeFileServiceJournalTail = Just JournalStartupProbe
+probeCut JournalTailEntries = Just JournalStartupProbe
 probeCut JournalStartupWorkers = Just JournalStartupProbe
 probeCut JournalStartupControl = Just JournalStartupControl
 probeCut cut
@@ -58,6 +63,10 @@ selectFileServiceCut cut service
 selectFileServiceCut WholeFileService service = Right service
 selectFileServiceCut WholeFileServiceJournal service =
   selectAllBut ["post", "route", "media_task"] service
+selectFileServiceCut WholeFileServiceJournalTail service =
+  selectAllBut ["route"] service
+selectFileServiceCut JournalTailEntries service =
+  selectWorkers [(0x71fde4, "post"), (0x71fe7c, "media_task")] service
 selectFileServiceCut JournalReadProbe service = Right service
 selectFileServiceCut JournalWriteProbe service = Right service
 selectFileServiceCut JournalStartupProbe service =
