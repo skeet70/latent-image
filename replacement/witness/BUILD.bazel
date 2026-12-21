@@ -16,6 +16,7 @@ xm1_rust_rlib(
 # (name, form, core-1 lamp stores, link script). The core-1 lamp is off for KD1.
 _IMAGES = [
     ("witness-k", "k", False, "witness-k.ld"),
+    ("witness-k-debug", "k", False, "witness-k.ld"),
     ("witness-k-core1-lamp", "k", True, "witness-k.ld"),
     ("witness-c1-a", "c1", False, "witness-c1-a.ld"),
     ("witness-c1-b", "c1", False, "witness-c1-b.ld"),
@@ -33,6 +34,7 @@ _IMAGES = [
             "xm1_witness_panic": ":panic",
         },
         rustc_flags = ["--cfg", "'xm1_witness_form=\"%s\"'" % form] + (["--cfg", "xm1_witness_core1_lamp"] if lamp else []) +
+                      (["--cfg", "xm1_witness_debug"] if name.endswith("-debug") else []) +
                       ["-C", "lto=fat", "-C", "llvm-args=-min-jump-table-entries=1000"],
     )
     for name, form, lamp, _ in _IMAGES

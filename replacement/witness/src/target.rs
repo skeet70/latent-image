@@ -36,7 +36,9 @@ impl Bus for Hardware {
         xm1_witness_panic::halt(xm1_witness_panic::Unit::Witness, xm1_witness_panic::witness_line::TEST_TERMINAL)
     }
     #[inline(always)]
-    fn outermost_tick(&mut self) -> bool { self.entry_sp == crate::bus::OUTERMOST_TICK_SP }
+    fn outermost_tick(&mut self) -> bool {
+        self.entry_sp > crate::bus::NESTED_TICK_SP && self.entry_sp <= crate::bus::OUTERMOST_TICK_SP
+    }
 }
 
 /// The CP14 debug identity, 0x4003 on core 0 (as K6's `+0x1618` reads it).

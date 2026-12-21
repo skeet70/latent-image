@@ -3,7 +3,7 @@
 //! core 1's W2 counted an entry. Core 1's (the failover) claims the lamp once the tick cell has not moved for
 //! `STALL_TICKS` of its own ticks, and core 0's leaf stops storing from then on.
 
-use crate::bus::{drive_lamp, Bus, GLOBAL_LOCK, TICK_CELL};
+use crate::bus::{drive_lamp, Bus, GLOBAL_LOCK, GLOBAL_LOCK_CORE0_IRQ, TICK_CELL};
 use crate::channel;
 use crate::fault;
 use crate::form::{read_word, Form, Load, Trigger};
@@ -208,7 +208,7 @@ fn or_default(value: u32, default: u32) -> u32 {
 /// The test terminal (`page::trigger`). After the receipt shows play-complete, the first change of the USB rows'
 /// tick words arms it with the diagnostic stream word recorded, and `QUIET` ticks without a further change make it
 /// due; with no change for `DEADLINE` ticks after play-complete it is due unarmed. Once due, the first outermost tick
-/// that reads the global lock free takes it. Nothing happens while K5's helper page is absent.
+/// that reads the global lock as `GLOBAL_LOCK_CORE0_IRQ` takes it. Nothing happens while K5's helper page is absent.
 #[inline(never)]
 fn trigger_step<B: Bus>(bus: &mut B, form: &Form, tick: u32) {
     let Some(t) = form.trigger else { return };
@@ -226,7 +226,15 @@ fn trigger_step<B: Bus>(bus: &mut B, form: &Form, tick: u32) {
     if state & trigger::DUE == 0 {
         state = arm_step(bus, form, t, tick, state, diagnostic);
     }
-    if state & trigger::DUE != 0 && bus.load32(GLOBAL_LOCK) == 0 && bus.outermost_tick() {
+    if state & trigger::DUE == 0 {
+        return;
+    }
+    let lock = bus.load32(GLOBAL_LOCK);
+    let outermost = bus.outermost_tick();
+    // The `witness-k-debug` control: the lock word read and whether the tick is outermost (bit 31), each due tick.
+    #[cfg(xm1_witness_debug)]
+    bus.store32(form.core1 + 0xf0, lock & 0x7fff_ffff | (outermost as u32) << 31);
+    if lock == GLOBAL_LOCK_CORE0_IRQ && outermost {
         bus.store32(base + core0::TRIGGER, state | trigger::FIRED);
         bus.test_terminal();
     }
