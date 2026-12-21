@@ -28,6 +28,10 @@ impl Bus for Hardware {
     fn load8(&mut self, address: u32) -> u8 { unsafe { read_volatile(address as *const u8) } }
     #[inline(always)]
     fn store32(&mut self, address: u32, value: u32) { unsafe { write_volatile(address as *mut u32, value) } }
+    #[inline(always)]
+    fn test_terminal(&mut self) {
+        xm1_witness_panic::halt(xm1_witness_panic::Unit::Witness, xm1_witness_panic::witness_line::TEST_TERMINAL)
+    }
 }
 
 /// The CP14 debug identity, 0x4003 on core 0 (as K6's `+0x1618` reads it).

@@ -2,6 +2,8 @@ use core::arch::asm;
 use core::ptr::{read_volatile, write_volatile};
 use super::s3d::layout::{Domain, GuestAddress, KernelContext, LockRecord, Task};
 use super::s3d::{InterruptState, Machine, SwitchReason, TimerEntry};
+#[cfg(feature = "k7b")]
+use super::s3d::{Entry, Outcome};
 #[cfg(not(feature = "timer-entry"))]
 use super::s3d::timer_heap_active;
 extern "C" {
@@ -30,7 +32,9 @@ pub struct Cpu {
 
 impl Cpu {
     /// # Safety
-    /// The executing core uses `domain`'s published root and owned scheduler, timer, and context-switch bindings.
+    /// The executing core runs `domain`'s published root, and the link binds the `s3d_*` seams to that domain's
+    /// S1 remove, insert, reset, prepare and notify, its S2 dispatcher entry and its timer insert and remove, stock
+    /// or owned with the stock ABI. K7b binds loader A's stock S1/S2 and K1's timer.
     pub const unsafe fn claim(domain: Domain) -> Self { Self { domain } }
 
     pub const fn domain(&self) -> Domain { self.domain }
@@ -92,22 +96,19 @@ impl Machine for Cpu {
         store_byte(at, value)
     }
 
+    /// Stock's form: `CPSR.I` read, then set with a constant `orr`; F is untouched.
     #[inline(always)]
     fn save_and_mask(&self) -> InterruptState {
-        let state = InterruptState(cpsr() & (InterruptState::IRQ_MASKED | InterruptState::FIQ_MASKED));
-        unsafe { asm!("cpsid if", options(nostack, preserves_flags)) };
+        let state = InterruptState(cpsr() & InterruptState::IRQ_MASKED);
+        self.irq_disable();
         state
     }
 
+    /// Stock's form: `CPSR.I` cleared with a constant `bic` when it was clear at the save.
     #[inline(always)]
     fn restore(&self, state: InterruptState) {
-        let bits = state.0;
-        let mut current: u32;
-        unsafe {
-            asm!("mrs {}, cpsr", out(reg) current, options(nostack));
-            asm!("bic {0}, {0}, #0xc0", inout(reg) current, options(nostack));
-            asm!("orr {0}, {0}, {1}", inout(reg) current, in(reg) bits, options(nostack));
-            asm!("msr cpsr_fc, {0}", in(reg) current, options(nostack));
+        if !state.masked() {
+            self.irq_enable();
         }
     }
 
@@ -203,6 +204,18 @@ impl Machine for Cpu {
     #[inline(always)]
     fn timer_remove(&self, context: KernelContext, entry: TimerEntry) {
         unsafe { s3d_timer_remove(context.0 .0, entry.0 .0) };
+    }
+
+    #[cfg(feature = "k7b")]
+    #[inline(always)]
+    fn note(&self, entry: Entry, outcome: Outcome, task: Task, value: u32) {
+        super::k7b::note(entry, outcome, task, value)
+    }
+
+    #[cfg(feature = "lost-boost-control")]
+    #[inline(always)]
+    fn lose_boost(&self, task: Task, priority: u8) -> bool {
+        super::k7b::lose_boost(task, priority)
     }
 
     #[inline(always)]

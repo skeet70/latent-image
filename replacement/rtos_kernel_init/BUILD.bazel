@@ -9,7 +9,7 @@ _MODULES = [
     "src/lib.rs",
     "src/tests.rs",
     "//replacement/primary_initializer:src.rs",
-    "//replacement/rtos_layout:src/lib.rs",
+    "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs",
     "//replacement/rtos_reservation:src/lib.rs",
 ]
 

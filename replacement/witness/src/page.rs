@@ -25,7 +25,7 @@ pub mod core0 {
     pub const OWNER: u32 = 0x34;
     /// `super::trigger` bits.
     pub const TRIGGER: u32 = 0x38;
-    /// The tick of the last USB-task release seen after play-complete, and the USB rows' tick words summed.
+    /// The tick of play-complete or of the last USB-task release seen after it, and the USB rows' tick words summed.
     pub const ACTIVITY_TICK: u32 = 0x3c;
     pub const ACTIVITY_STAMP: u32 = 0x40;
     /// The form's diagnostic stream word at the arm.
@@ -41,7 +41,13 @@ pub mod core0 {
     pub const SIGNATURE: u32 = 0x58;
     pub const CHANGES: u32 = 0x5c;
     pub const CHANGE_TICK: u32 = 0x60;
-    pub const BYTES: u32 = 0x64;
+    /// Core 0's W2 frame (`fault::FRAME_WORDS` words), written on entry and sent from here, then its `super::step`
+    /// word.
+    pub const FAULT_FRAME: u32 = 0x64;
+    pub const FAULT_STEP: u32 = 0x78;
+    /// Configuration: ticks after play-complete without a USB-task release before the test terminal is due.
+    pub const DEADLINE: u32 = 0x7c;
+    pub const BYTES: u32 = 0x80;
 }
 
 pub mod core1 {
@@ -53,7 +59,10 @@ pub mod core1 {
     /// The tick cell as core 1 last read it, and core 1's ticks since it last moved.
     pub const SEEN_TICK: u32 = 0x14;
     pub const STALL: u32 = 0x18;
-    pub const BYTES: u32 = 0x1c;
+    /// Core 1's W2 frame and step word, as core 0's `FAULT_FRAME` and `FAULT_STEP`.
+    pub const FAULT_FRAME: u32 = 0x1c;
+    pub const FAULT_STEP: u32 = 0x30;
+    pub const BYTES: u32 = 0x34;
 }
 
 pub mod frame {
@@ -63,6 +72,14 @@ pub mod frame {
     pub const FAULT_B: u32 = 1;
     /// The fault frame W2 sends.
     pub const FAULT: u32 = 2;
+}
+
+/// W2's step word: the half-bit slot within the frame, the cycle, the cycles to send and the lamp's level on entry.
+pub mod step {
+    pub const SLOT_MASK: u32 = 0xffff;
+    pub const CYCLE_SHIFT: u32 = 16;
+    pub const CYCLES_SHIFT: u32 = 24;
+    pub const ENTRY_LIT_SHIFT: u32 = 31;
 }
 
 pub mod flag {
@@ -91,16 +108,21 @@ pub mod owner {
 pub mod trigger {
     pub const PLAYED: u32 = 1;
     pub const ARMED: u32 = 2;
-    /// The test terminal is due; Task 28 takes it.
+    /// The test terminal is due; the leaf takes it on a tick with the global lock free.
     pub const DUE: u32 = 4;
+    /// Set just before the leaf takes the test terminal.
+    pub const FIRED: u32 = 8;
 }
 
 /// Defaults for configuration words left 0.
 pub const DEFAULT_HALF_BIT: u32 = 10;
 pub const DEFAULT_CALIBRATION_DELAY: u32 = 300;
 pub const DEFAULT_QUIET: u32 = 1000;
+pub const DEFAULT_DEADLINE: u32 = 18_000;
 /// Core-1 ticks with the tick cell unmoved before core 1 claims the lamp.
 pub const STALL_TICKS: u32 = 200;
+/// Ticks per unit of the progress word's time since the last gate change.
+pub const PROGRESS_TICKS: u32 = 64;
 
 /// Status word bits (word 0 of every stream frame).
 pub mod status {
@@ -116,6 +138,10 @@ pub mod status {
     pub const DUE: u32 = 1 << 26;
     pub const SENT_BY_CORE1: u32 = 1 << 27;
     pub const CORE0_TICK_STOPPED: u32 = 1 << 28;
+    /// The gate inputs still pending besides the mask: machine 5 at 1, machine 2 at 1..4, Task 1 not started.
+    pub const MACHINE5_PENDING: u32 = 1 << 29;
+    pub const MACHINE2_PENDING: u32 = 1 << 30;
+    pub const TASK1_PENDING: u32 = 1 << 31;
 }
 
 /// Word 0 of a fault frame: `FAULT_TAG << 24 | core << 16 | count << 8 | class`; `NESTED_TAG` for a nested entry.

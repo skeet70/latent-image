@@ -125,13 +125,13 @@ helperDropped one = case caseCall one of
   HelperEntry (Check _) -> True
   _ -> caseName one == CaseId "wait-resume-delete"
 
--- | `xm1_trace_wire::flag_progress`, and `helper_progress` through `task_progress`, through the uncached alias the K4
--- to K7a bodies write them by.
+-- | `xm1_trace_wire::flag_progress`, and `helper_progress` through `lifecycle_progress`, through the uncached alias the
+-- K4 to K7b bodies write them by.
 flagProgressBase, flagProgressBytes, helperProgressBase, helperProgressBytes :: Word32
 flagProgressBase = 0x40b1e000
 flagProgressBytes = 0x880
 helperProgressBase = 0x40b20000
-helperProgressBytes = 0x300
+helperProgressBytes = 0x400
 
 -- | Stock `+0x38`, `+0x1c` and the wait-queue requeue `+0x1c` calls, A then B.
 releaseWait, priorityChange, waitRequeue :: Domain -> (Word32, Word32)

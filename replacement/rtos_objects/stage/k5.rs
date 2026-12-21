@@ -1,10 +1,13 @@
-//! K5: loader A's five wait helpers, each a body over the stock S1 primitives, K1's timer entries and the stock
-//! forced-release core, with the K5 counters. No body reads or writes CPSR.
+//! K5: loader A's five wait helpers, each a body over the stock S1 primitives and K1's timer entries, with the K5
+//! counters. The release and forced release are `rtos_wait`'s. No body reads or writes CPSR.
 #![no_std]
 
 #[path = "../../rtos_layout/src/lib.rs"]
 #[allow(dead_code)]
 mod layout;
+
+#[path = "../../rtos_wait/src/lib.rs"]
+mod wait;
 
 #[path = "helper_progress.rs"]
 mod helper_progress;
@@ -28,7 +31,6 @@ extern "C" {
     fn xm1_helper_stock_prepare(owner: KernelContext, task: Task) -> u32;
     fn xm1_helper_stock_timer_insert(context: KernelContext, entry: GuestAddress, deadline: u32) -> u32;
     fn xm1_helper_stock_timer_remove(owner: KernelContext, entry: GuestAddress) -> u32;
-    fn xm1_helper_stock_forced_core(owner: KernelContext, task: Task) -> u32;
 }
 
 /// The stock timeout callback `0x44318` an armed entry carries.
@@ -37,9 +39,6 @@ const TIMEOUT_CALLBACK: u32 = 0x44318;
 /// T+0x0c while a task waits on an object queue: WAIT | OBJECT_QUEUED | OWNER_LOCK_QUEUED (stock's 0x32).
 const OBJECT_WAIT: u8 = TaskState::WAIT.bits() | TaskState::OBJECT_QUEUED.bits() | TaskState::OWNER_LOCK_QUEUED.bits();
 const _: () = assert!(OBJECT_WAIT == 0x32);
-
-/// The forced release's wait-block code.
-const RELEASED: i32 = -49;
 
 const _: () = assert!(page::ALIAS | (page::BASE + page::CALLER) == 0x40b2_0008);
 
@@ -131,43 +130,76 @@ fn note_release(task: Task, helper: u32, site: u32) {
     progress::gate(a_slot(task), helper, site, tick());
 }
 
-/// The shared tail of `0x44568` and `0x44744` after the wait-block code is stored: the terminate-pending and
-/// priority-pending handshakes, the suspended test and the ready insert.
+/// The release seams over loader A's stock S1 and K1's timer remove, counting into the helper page. `forced` is the
+/// `0x44744` body, whose timer removals `RELEASE_TIMERS` does not count.
+struct Helpers {
+    forced: bool,
+}
+
 #[inline(always)]
-fn release_tail(owner: KernelContext, task: Task) -> u32 {
-    if load(task.terminate_pending()) != 0 {
+fn readied(word: u32) -> wait::Readied {
+    if word == 0 { wait::Readied::Unchanged } else { wait::Readied::Changed }
+}
+
+impl wait::WaitMachine for Helpers {
+    #[inline(always)]
+    fn load_word(&self, at: GuestAddress) -> u32 {
+        load(at)
+    }
+    #[inline(always)]
+    fn store_word(&self, at: GuestAddress, value: u32) {
+        store(at, value)
+    }
+    #[inline(always)]
+    fn load_byte(&self, at: GuestAddress) -> u8 {
+        load_byte(at)
+    }
+    #[inline(always)]
+    fn store_byte(&self, at: GuestAddress, value: u8) {
+        store_byte(at, value)
+    }
+    #[inline(always)]
+    fn remove_timer(&self, owner: KernelContext, entry: GuestAddress) {
+        unsafe { xm1_helper_stock_timer_remove(owner, entry) };
+    }
+    #[inline(always)]
+    fn reset_task(&self, task: Task) {
         unsafe { xm1_helper_stock_reset(task) };
-        store(task.context_discarded(), 1);
-        progress::add(page::RELEASE_TERMINATES);
-        if load_byte(task.flags()) & TaskFlags::QUEUED_ACTIVATION.0 == 0 {
-            return 0;
+    }
+    #[inline(always)]
+    fn prepare(&self, owner: KernelContext, task: Task) -> wait::Readied {
+        readied(unsafe { xm1_helper_stock_prepare(owner, task) })
+    }
+    #[inline(always)]
+    fn insert(&self, owner: KernelContext, task: Task) -> wait::Readied {
+        if cfg!(feature = "mutant-skip-insert") {
+            return wait::Readied::Unchanged;
         }
-        store_byte(task.flags(), load_byte(task.flags()) & !TaskFlags::QUEUED_ACTIVATION.0);
-        let changed = (unsafe { xm1_helper_stock_prepare(owner, task) } != 0) as u32;
-        if changed != 0 {
-            progress::add(page::RELEASE_CHANGED);
+        readied(unsafe { xm1_helper_stock_insert(owner, task) })
+    }
+    #[inline(always)]
+    fn note(&self, step: wait::Step) {
+        match step {
+            wait::Step::TimerRemoved if !self.forced => progress::add(page::RELEASE_TIMERS),
+            wait::Step::TimerRemoved => {}
+            wait::Step::Terminated => progress::add(page::RELEASE_TERMINATES),
+            wait::Step::PriorityApplied => progress::add(page::RELEASE_PRIORITIES),
+            wait::Step::Suspended => progress::add(page::RELEASE_SUSPENDED),
+            wait::Step::Changed => progress::add(page::RELEASE_CHANGED),
         }
-        return changed;
     }
-    if load(task.priority_change_pending()) != 0 {
-        store_byte(task.priority(), load(task.pending_priority()) as u8);
-        store(task.priority_change_pending(), 0);
-        progress::add(page::RELEASE_PRIORITIES);
+    #[cfg(feature = "release-without-insert-control")]
+    #[inline(always)]
+    fn withhold(&self, task: Task, result: wait::WaitResult) -> bool {
+        result == wait::WaitResult::Satisfied
+            && load(WaitBlock(GuestAddress(load(task.wait()))).queue()) == semaphore_queue(SKIPPED_SEMAPHORE)
+            && progress::control() == SKIPPED_AT
     }
-    store(task.cancel_pending(), 0);
-    if load_byte(task.state()) & TaskState::SUSPENDED.bits() != 0 {
-        store_byte(task.state(), TaskState::SUSPENDED.bits());
-        progress::add(page::RELEASE_SUSPENDED);
-        return 0;
-    }
-    if cfg!(feature = "mutant-skip-insert") {
-        return 0;
-    }
-    let inserted = unsafe { xm1_helper_stock_insert(owner, task) };
-    if inserted != 0 {
-        progress::add(page::RELEASE_CHANGED);
-    }
-    inserted
+}
+
+#[inline(always)]
+fn word(readied: wait::Readied) -> u32 {
+    (readied == wait::Readied::Changed) as u32
 }
 
 /// `0x444e4` with `running` already marked waiting: ready removal, `T+0x14 := wait`, and for a positive timeout
@@ -297,24 +329,10 @@ pub extern "C" fn xm1_helper_release_body(owner: KernelContext, task: Task) -> u
     progress::site(site);
     progress::add(page::RELEASES);
     note_release(task, page::HELPER_RELEASE, site);
-    let entry = load(GuestAddress(load(task.wait())));
-    if entry != 0 {
-        unsafe { xm1_helper_stock_timer_remove(owner, GuestAddress(entry)) };
-        progress::add(page::RELEASE_TIMERS);
-    }
-    #[cfg(feature = "release-without-insert-control")]
-    {
-        let wait = WaitBlock(GuestAddress(load(task.wait())));
-        if load(wait.queue()) == semaphore_queue(SKIPPED_SEMAPHORE) && progress::control() == SKIPPED_AT {
-            store(wait.result(), 0);
-            return 0;
-        }
-    }
-    store(GuestAddress(load(task.wait())), 0);
-    release_tail(owner, task)
+    word(wait::release(&Helpers { forced: false }, owner, task))
 }
 
-/// `0x44744`: the forced release of `task` with -49, through the stock core `0x446fc`.
+/// `0x44744`: the forced release of `task` with -49.
 #[no_mangle]
 #[inline(never)]
 pub extern "C" fn xm1_helper_forced_body(owner: KernelContext, task: Task) -> u32 {
@@ -322,9 +340,7 @@ pub extern "C" fn xm1_helper_forced_body(owner: KernelContext, task: Task) -> u3
     progress::site(site);
     progress::add(page::FORCED);
     note_release(task, page::HELPER_FORCED, site);
-    unsafe { xm1_helper_stock_forced_core(owner, task) };
-    store(GuestAddress(load(task.wait())), RELEASED as u32);
-    release_tail(owner, task)
+    word(wait::forced_release(&Helpers { forced: true }, owner, task))
 }
 
 /// `0x44800`.

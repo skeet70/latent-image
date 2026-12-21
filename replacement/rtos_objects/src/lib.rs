@@ -16,6 +16,8 @@ pub mod status;
 pub mod teardown;
 pub mod timeout;
 pub mod wake;
+#[path = "../../rtos_wait/src/lib.rs"]
+pub mod wait;
 
 #[cfg(any(test, feature = "sim"))]
 pub mod sim;

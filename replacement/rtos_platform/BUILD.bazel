@@ -44,7 +44,7 @@ xm1_rust_staticlib(
             "//replacement/rtos_scheduler:src/entries.rs",
             "//replacement/rtos_scheduler:src/s3a.rs",
             "//replacement/rtos_scheduler:src/s3b.rs",
-            "//replacement/rtos_layout:src/lib.rs",
+            "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs",
             "//replacement/rtos_reservation:src/lib.rs",
         ],
         rustc_flags = _CARRIER_CODEGEN + [
@@ -80,7 +80,7 @@ xm1_rust_staticlib(
         src = "//replacement/rtos_scheduler:src/s3c.rs",
         crate_name = "xm1_rtos_scheduler_s3c",
         data = [
-            "//replacement/rtos_layout:src/lib.rs",
+            "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs",
             "//replacement/rtos_reservation:src/lib.rs",
         ],
         rustc_flags = _CARRIER_CODEGEN + [
@@ -102,7 +102,7 @@ xm1_rust_staticlib(
             "//replacement/rtos_scheduler:src/s3d.rs",
             "//replacement/rtos_scheduler:src/s3d_cpu.rs",
             "//replacement/rtos_scheduler:src/timeout.rs",
-            "//replacement/rtos_layout:src/lib.rs",
+            "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs",
             "//replacement/rtos_reservation:src/lib.rs",
         ],
         rustc_flags = _CARRIER_CODEGEN + [
@@ -127,7 +127,7 @@ xm1_rust_staticlib(
         crate_name = "xm1_rtos_own_first",
         data = [
             "//replacement/rtos_own_first:src/entries.rs",
-            "//replacement/rtos_layout:src/lib.rs",
+            "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs",
             "//replacement/rtos_reservation:src/lib.rs",
         ],
         rustc_flags = _CARRIER_CODEGEN + [
@@ -146,7 +146,7 @@ xm1_rust_staticlib(
         src = "//replacement/rtos_semaphore:stage/adapter.rs",
         crate_name = "xm1_rtos_semaphore_stage",
         data = [
-            "//replacement/rtos_layout:src/lib.rs",
+            "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs",
             "//replacement/rtos_reservation:src/lib.rs",
             "//replacement/rtos_semaphore:src/admission.rs",
             "//replacement/rtos_semaphore:src/block.rs",
@@ -191,7 +191,7 @@ xm1_rust_staticlib(
             "//replacement/rtos_fixed_pool:src/take.rs",
             "//replacement/rtos_fixed_pool:src/teardown.rs",
             "//replacement/rtos_fixed_pool:src/timeout.rs",
-            "//replacement/rtos_layout:src/lib.rs",
+            "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs",
             "//replacement/rtos_reservation:src/lib.rs",
         ],
         rustc_flags = _CARRIER_CODEGEN + [
@@ -212,7 +212,7 @@ xm1_rust_staticlib(
         src = "//replacement/rtos_task_records:stage/abi.rs",
         crate_name = "xm1_rtos_task_records_abi",
         data = [
-            "//replacement/rtos_layout:src/lib.rs",
+            "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs",
             "//replacement/rtos_reservation:src/lib.rs",
             "//replacement/rtos_task_records:src/lib.rs",
         ],
@@ -243,7 +243,7 @@ xm1_rust_staticlib(
             "//replacement/rtos_data_queue:src/ring.rs",
             "//replacement/rtos_data_queue:src/status.rs",
             "//replacement/rtos_data_queue:src/timeout.rs",
-            "//replacement/rtos_layout:src/lib.rs",
+            "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs",
             "//replacement/rtos_reservation:src/lib.rs",
         ],
         rustc_flags = _CARRIER_CODEGEN + [
@@ -271,7 +271,7 @@ xm1_rust_staticlib(
             "//replacement/rtos_cyclic:src/status.rs",
             "//replacement/rtos_cyclic:src/types.rs",
             "//replacement/rtos_cyclic:stage/abi.rs",
-            "//replacement/rtos_layout:src/lib.rs",
+            "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs",
             "//replacement/rtos_reservation:src/lib.rs",
         ],
         rustc_flags = _CARRIER_CODEGEN + [
@@ -293,7 +293,7 @@ xm1_rust_staticlib(
         crate_name = "xm1_rtos_timer_abi",
         data = [
             "//replacement/rtos_timer:src/lib.rs",
-            "//replacement/rtos_layout:src/lib.rs",
+            "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs",
             "//replacement/rtos_reservation:src/lib.rs",
         ],
         rustc_flags = _CARRIER_CODEGEN + [
@@ -314,7 +314,7 @@ xm1_rust_rlib(
     crate_name = "xm1_rtos_global_lock_abi",
     data = [
         "//replacement/rtos_global_lock:src/lib.rs",
-        "//replacement/rtos_layout:src/lib.rs",
+        "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs",
         "//replacement/rtos_reservation:src/lib.rs",
     ],
     rustc_flags = _CARRIER_CODEGEN + [

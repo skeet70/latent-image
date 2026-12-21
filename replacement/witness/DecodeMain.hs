@@ -1,20 +1,19 @@
--- | witness-decode SAMPLES | witness-decode --stores STORES.jsonl
+-- | witness-decode [--exposure SECONDS] [--raw-times] SAMPLES | witness-decode --stores STORES.jsonl
 --
--- SAMPLES holds lines "SECONDS LEVEL" (1 lit). STORES is FujiMod's raw device-store log for 0xfff893c0 (one JSON
--- object per line with hex "value" and "window" [instr_lo, instr_hi, tick_lo, tick_hi], board ticks at 12 MHz).
--- Prints each frame (sync time, half-bit length, kind, whether cut, each word with "!" after a parity failure), then
--- W0's frames and the fastest half-bit whose word arrived with parity.
+-- SAMPLES holds lines "SECONDS LEVEL", one per video frame, LEVEL the lamp's lit share of the frame's exposure from 0
+-- to 1. Without `--exposure` the exposure is estimated; `--raw-times` keeps the timestamps as given instead of
+-- refitting them to a steady frame clock. STORES is FujiMod's raw device-store log for 0xfff893c0.
+--
+-- Prints each frame (sync time, half-bit length, half-bit in ticks once W0 gave the tick, kind, whether cut, whether
+-- off the stream's half-bit length, each word with "!" after a parity failure), then W0's frames, the stream's
+-- half-bit length and the tick length.
+{-# LANGUAGE LambdaCase #-}
+
 module Main (main) where
 
-import Data.Aeson ((.:))
-import qualified Data.Aeson as J
-import qualified Data.Aeson.Key as K
-import qualified Data.Aeson.Types as J
-import qualified Data.ByteString.Char8 as C
-import qualified Data.ByteString.Lazy as L
-import Data.Word (Word32)
-import Numeric (readHex, showHex)
+import Numeric (showHex)
 import Replacement.Witness.Decode
+import Replacement.Witness.Scenario (readStores)
 import System.Environment (getArgs)
 import System.Exit (die)
 import Text.Printf (printf)
@@ -22,37 +21,32 @@ import Text.Printf (printf)
 main :: IO ()
 main = do
   args <- getArgs
-  runs <- case args of
-    ["--stores", path] -> storeRuns <$> readStores path
-    [path] -> runsOf <$> (either die pure . parseSamples =<< readFile path)
-    _ -> die "usage: witness-decode SAMPLES | witness-decode --stores STORES.jsonl"
-  let frames = framesOf runs
-  mapM_ frame frames
-  let calibration = calibrationOf frames
-  mapM_ (\(unit, ok) -> printf "calibration %.1f ms %s\n" (1000 * unit) (if ok then "ok" else "parity")) calibration
-  case [unit | (unit, True) <- calibration] of
-    [] -> putStrLn "calibration none"
-    units -> printf "fastest %.1f ms\n" (1000 * minimum units)
+  frames <- case args of
+    ["--stores", path] -> framesOf . storeRuns <$> readStores path
+    _ -> do
+      (reading, path) <- either die pure (options defaultReading args)
+      samples <- either die pure . parseSamples =<< readFile path
+      pure (framesOf (videoRuns reading samples))
+  let unit = streamUnit frames
+      tick = tickOf frames
+      kept = maybe frames (`onStream` frames) unit
+  mapM_ (frame tick kept) frames
+  mapM_ (\(u, ok) -> printf "calibration %.1f ms %s\n" (1000 * u) (if ok then "ok" else "parity")) (calibrationOf frames)
+  putStrLn (maybe "unit none" (printf "unit %.2f ms" . (* 1000)) unit)
+  putStrLn (maybe "tick unresolved" (printf "tick %.3f ms" . (* 1000)) tick)
   where
-    frame f =
+    options reading = \case
+      "--exposure" : seconds : rest | [(e, "")] <- reads seconds -> options reading {readingExposure = Just e} rest
+      "--raw-times" : rest -> options reading {readingRefit = False} rest
+      [path] -> Right (reading, path)
+      _ -> Left "usage: witness-decode [--exposure SECONDS] [--raw-times] SAMPLES | witness-decode --stores STORES.jsonl"
+    frame tick kept f =
       putStrLn
-        ( printf "frame %.3f %.1fms %s%s" (frameTime f) (1000 * frameUnit f) (show (frameKind f)) (if frameCut f then " cut" else "")
+        ( printf "frame %.3f %.1fms" (frameTime f) (1000 * frameUnit f)
+            ++ maybe "" (\t -> printf " %dt" (round (frameUnit f / t) :: Int)) tick
+            ++ ' ' : show (frameKind f)
+            ++ (if frameCut f then " cut" else "")
+            ++ (if f `elem` kept then "" else " off")
             ++ concatMap (\d -> ' ' : hex8 (decodedValue d) ++ (if decodedParity d then "" else "!")) (frameWords f)
         )
     hex8 w = let h = showHex w "" in replicate (8 - length h) '0' ++ h
-
-readStores :: FilePath -> IO [(Double, Word32)]
-readStores path = do
-  text <- C.readFile path
-  traverse row (filter (not . C.null) (C.lines text))
-  where
-    row line = either die pure (J.eitherDecode (L.fromStrict line) >>= J.parseEither store)
-    store = J.withObject "store" $ \o -> do
-      value <- hexWord =<< o .: K.fromString "value"
-      window <- o .: K.fromString "window" :: J.Parser [Integer]
-      case window of
-        [_, _, tickLo, _] -> pure (fromIntegral tickLo / 12.0e6, value)
-        _ -> fail "window is not four counts"
-    hexWord :: String -> J.Parser Word32
-    hexWord ('0' : 'x' : digits) | [(v, "")] <- readHex digits = pure v
-    hexWord other = fail ("not a hex word: " ++ other)

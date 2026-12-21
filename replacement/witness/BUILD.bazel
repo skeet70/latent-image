@@ -85,12 +85,21 @@ haskell_library(
     deps = ["//host:base"],
 )
 
+# The camera model, the scenario loader and store-log reader, and frame checks against the encoder.
+haskell_library(
+    name = "qualify",
+    srcs = ["Replacement/Witness/Camera.hs", "Replacement/Witness/Scenario.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":decode", "//host:aeson", "//host:base", "//host:bytestring", "//host:filepath"],
+)
+
 haskell_binary(
     name = "witness-decode",
     srcs = ["DecodeMain.hs"],
     main_file = "DecodeMain.hs",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
-    deps = [":decode", "//host:aeson", "//host:base", "//host:bytestring"],
+    deps = [":decode", ":qualify", "//host:base"],
 )
 
 haskell_test(
@@ -100,5 +109,14 @@ haskell_test(
     args = ["$(rootpath :witness-scenarios)"],
     data = [":witness-scenarios"],
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
-    deps = [":decode", "//host:base", "//host:bytestring", "//host:directory", "//host:filepath", "//host:process"],
+    deps = [":decode", ":qualify", "//host:base", "//host:directory", "//host:filepath", "//host:process"],
+)
+
+# witness-rate-table SCENARIOS WORK RESULT; SCENARIOS is `:witness-scenarios`.
+haskell_binary(
+    name = "witness-rate-table",
+    srcs = ["RateTable.hs"],
+    main_file = "RateTable.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2", "-rtsopts"],
+    deps = [":decode", ":qualify", "//host:base", "//host:directory", "//host:filepath", "//host:process"],
 )

@@ -15,7 +15,7 @@ xm1_rust_staticlib(
         "src/status.rs",
         "src/tests.rs",
         "src/types.rs",
-        "//replacement/rtos_layout:src/lib.rs",
+        "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs",
         "//replacement/rtos_reservation:src/lib.rs",
     ],
 )
@@ -33,7 +33,7 @@ xm1_rust_staticlib(
             "src/status.rs",
             "src/types.rs",
             "stage/abi.rs",
-            "//replacement/rtos_layout:src/lib.rs",
+            "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs",
             "//replacement/rtos_reservation:src/lib.rs",
         ],
         rustc_flags = [
@@ -68,7 +68,7 @@ _APP_CALLBACK_SOURCES = [
     "src/status.rs",
     "src/types.rs",
     "stage/app_abi.rs",
-    "//replacement/rtos_layout:src/lib.rs",
+    "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs",
     "//replacement/rtos_reservation:src/lib.rs",
 ]
 
@@ -105,7 +105,7 @@ xm1_rust_elf(
 genrule(
     name = "timer-host-rlib",
     srcs = [
-        "//replacement/rtos_layout:src/lib.rs",
+        "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs",
         "//replacement/rtos_reservation:src/lib.rs",
         "//replacement/rtos_timer:src/lib.rs",
     ],
@@ -129,7 +129,7 @@ genrule(
         "src/status.rs",
         "src/tests.rs",
         "src/types.rs",
-        "//replacement/rtos_layout:src/lib.rs",
+        "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs",
         "//replacement/rtos_reservation:src/lib.rs",
         ":timer-host-rlib",
     ],

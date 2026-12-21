@@ -1,4 +1,5 @@
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load(":k7b.bzl", "K7B_BUILDS")
 load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_staticlib")
 
 package(default_visibility = ["//visibility:public"])
@@ -19,7 +20,7 @@ exports_files([
         data = [
             "src/entries.rs",
             "src/s3b.rs",
-            "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs",
+            "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs",
         ],
         rustc_flags = ["--cfg", "'feature=\"domain-%s\"'" % domain],
     )
@@ -46,7 +47,7 @@ genrule(
     srcs = [
         "src/lib.rs",
         "src/tests.rs",
-        "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs",
+        "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs",
     ],
     outs = ["scheduler-host-tests-bin"],
     cmd = "$(location @lab_rustc//:bin/rustc) --edition=2021 --test -C linker=$(location @lab_clang//:bin/clang) $(location src/lib.rs) -o $@",
@@ -134,7 +135,7 @@ exports_files(["regions-s2.json", "regions-s3a.json"])
         name = "s3a-%s-rust" % domain,
         src = "src/lib.rs",
         crate_name = "xm1_rtos_scheduler_s3a",
-        data = ["src/entries.rs", "src/s3a.rs", "src/s3b.rs", "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs"],
+        data = ["src/entries.rs", "src/s3a.rs", "src/s3b.rs", "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs"],
         rustc_flags = ["--cfg", "'feature=\"domain-%s\"'" % domain, "--cfg", "'feature=\"s3a\"'"],
     )
     for domain in ["a", "b"]
@@ -171,7 +172,7 @@ exports_files(["regions-s3c.json"])
         name = "s3c-%s-rust" % domain,
         src = "src/s3c.rs",
         crate_name = "xm1_rtos_scheduler_s3c",
-        data = ["//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs"],
+        data = ["//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs"],
         rustc_flags = ["--cfg", "'feature=\"domain-%s\"'" % domain],
     )
     for domain in ["a", "b"]
@@ -224,7 +225,7 @@ _K7A_RUNS = {
             "src/s3a.rs",
             "src/s3b.rs",
             "src/s3c.rs",
-            "//replacement/rtos_layout:src/lib.rs",
+            "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs",
             "//replacement/rtos_reservation:src/lib.rs",
         ],
         rlib_deps = {
@@ -274,14 +275,55 @@ genrule(
     name = "scheduler-host-rlib",
     srcs = [
         "src/lib.rs",
-        "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs",
+        "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs",
     ],
     outs = ["libxm1_rtos_scheduler.rlib"],
     cmd = "$(location @lab_rustc//:bin/rustc) --edition=2021 --crate-name=xm1_rtos_scheduler --crate-type=rlib -o $@ $(location src/lib.rs)",
     tools = ["@lab_rustc//:bin/rustc"],
 )
 
-exports_files(["regions-s3d.json", "s3d-a.ld", "s3d-b.ld", "src/s3d_cpu.rs"])
+exports_files(["regions-s3d.json", "s3d-a.ld", "s3d-b.ld", "src/k7b.rs", "src/s3d.rs", "src/s3d_cpu.rs", "src/timeout.rs"])
+
+_K7B_RUNS = {
+    "timeout": ".timeout",
+    "delay-callback": ".delay_callback",
+    "requeue": ".requeue",
+    "terminate-priority": ".terminate_priority",
+    "timed-sleep": ".timed_sleep",
+    "release": ".release",
+    "delay": ".delay",
+    "bank": ".bank",
+}
+
+[
+    xm1_rust_elf(
+        name = "k7b%s-a" % variant,
+        rust_staticlib = "//replacement/rtos_scheduler/stage:k7b%s-a-rust" % variant,
+        entry = "s3d_terminate",
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
+        link_script = "k7b-a.ld",
+    )
+    for variant, _ in K7B_BUILDS
+]
+
+[
+    genrule(
+        name = "k7b%s-a-runs" % variant,
+        srcs = [":k7b%s-a.elf" % variant],
+        outs = ["k7b%s-a-%s.bin" % (variant, run) for run in _K7B_RUNS],
+        cmd = " && ".join([
+            "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j %s $(location :k7b%s-a.elf) $(location k7b%s-a-%s.bin)" % (
+                section,
+                variant,
+                variant,
+                run,
+            )
+            for run, section in _K7B_RUNS.items()
+        ]),
+        tools = ["@lab_llvm//:bin/llvm-objcopy"],
+    )
+    for variant, _ in K7B_BUILDS
+]
 
 [
     xm1_rust_elf(
@@ -303,7 +345,7 @@ genrule(
         "src/s3d.rs",
         "src/s3d_tests.rs",
         "src/timeout.rs",
-        "//replacement/rtos_layout:src/lib.rs",
+        "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs",
         "//replacement/rtos_reservation:src/lib.rs",
     ],
     outs = ["s3d-host-tests-bin"],

@@ -1,12 +1,21 @@
-use crate::bus::{TICK_CELL, TIMER_RELOAD};
+use crate::bus::{GLOBAL_LOCK, TICK_CELL, TIMER_RELOAD};
 use crate::channel;
 use crate::fault::{self, Outcome};
 use crate::form::Form;
 use crate::forms;
 use crate::leaf::{self, Stream};
 use crate::model::Machine;
-use crate::page::{self, core0, core1, flag, owner, trigger};
+use crate::page::{self, core0, core1, flag, frame, owner, phase, trigger};
 use crate::scenarios;
+
+#[test]
+fn position_divides_every_slot_below_its_limit() {
+    for slot in channel::SYNC..channel::POSITION_LIMIT {
+        let bit = (slot - channel::SYNC) / 2;
+        let (word, at, second) = channel::position(slot).unwrap();
+        assert_eq!((word, at, second), (bit / channel::WORD_BITS, bit % channel::WORD_BITS, (slot - channel::SYNC) % 2 == 1), "{slot}");
+    }
+}
 
 #[test]
 fn a_word_is_33_manchester_bits_with_even_parity() {
@@ -74,16 +83,25 @@ fn the_status_word_carries_the_mask_and_the_pending_gate_input() {
     assert_eq!(word & 0xff, 0x2b);
     assert_eq!(word >> page::status::CODE_SHIFT & 0xf, 1);
     assert_ne!(word & page::status::PENDING, 0);
+    assert_eq!(word >> 29, 0b101, "machine 5 and Task 1 pending, machine 2 not");
+    machine.put_half(form.gate.machine5, 0);
+    machine.put_half(form.gate.machine2, 3);
+    machine.put_byte(form.gate.task1_state, 4);
+    let (word, code) = leaf::status(&mut machine, form);
+    assert_eq!(code, 4);
+    assert_eq!(word >> 29, 0b010, "machine 2 pending alone");
+    assert_eq!(word & 0xff, 0x2b);
     assert_eq!(leaf::stall_code(3, 0, false, false), 4);
     assert_eq!(leaf::stall_code(7, 0, true, false), 6);
     assert_eq!(leaf::stall_code(7, 0, true, true), 0);
 }
 
 #[test]
-fn the_progress_word_counts_gate_changes_and_the_ticks_since_the_last() {
+fn the_progress_word_packs_the_syslog_index_gate_changes_and_the_time_since_the_last() {
     let form = &forms::c1::FORM;
     let mut machine = Machine::new();
     machine.stage(form, 5, 0, 0, 0);
+    machine.put_half(form.syslog_index.unwrap(), 424);
     for step in 0..3u16 {
         machine.put_half(form.gate.machine2, step + 1);
         for _ in 0..10 {
@@ -92,13 +110,15 @@ fn the_progress_word_counts_gate_changes_and_the_ticks_since_the_last() {
         }
     }
     machine.put(form.gate.mask, 0x07);
-    for _ in 0..25 {
+    for _ in 0..25 + 3 * page::PROGRESS_TICKS {
         machine.advance_tick(false);
         leaf::core0_tick(&mut machine, form);
     }
-    assert_eq!(machine.get(form.core0 + core0::CHANGES), 4);
-    let since = machine.get(TICK_CELL) - machine.get(form.core0 + core0::CHANGE_TICK);
-    assert_eq!(since, 24);
+    assert_eq!(leaf::progress(&mut machine, form), 424 | 4 << 16 | 3 << 24);
+    for _ in 0..300 * page::PROGRESS_TICKS {
+        machine.advance_tick(false);
+    }
+    assert_eq!(leaf::progress(&mut machine, form) >> 24, 0xff, "the time since the last change saturates");
 }
 
 fn trigger_run(machine: &mut Machine, form: &Form, ticks: u32) -> u32 {
@@ -128,7 +148,63 @@ fn the_test_terminal_is_due_only_after_play_complete_a_usb_release_and_the_quiet
     assert_eq!(machine.get(form.core0 + core0::DIAGNOSTIC_STREAM), 0x00a0_1234);
     machine.put(t.rows + 8 + 4, 2);
     assert_eq!(trigger_run(&mut machine, form, 99), trigger::PLAYED | trigger::ARMED, "due before the quiet time");
-    assert_eq!(trigger_run(&mut machine, form, 2), trigger::PLAYED | trigger::ARMED | trigger::DUE);
+    assert!(machine.terminals.is_empty());
+    let due = machine.get(TICK_CELL) + 2;
+    assert_eq!(trigger_run(&mut machine, form, 50), trigger::PLAYED | trigger::ARMED | trigger::DUE | trigger::FIRED);
+    assert_eq!(machine.terminals, vec![due], "the terminal is taken once, on the tick it fell due");
+}
+
+/// A staged K form with the helper page present, run to play-complete.
+fn played(quiet: u32, deadline: u32) -> Machine {
+    let form = &forms::k::FORM;
+    let t = form.trigger.unwrap();
+    let mut machine = Machine::new();
+    machine.stage(form, 10, flag::TRIGGER, 0, quiet);
+    machine.put(form.core0 + core0::DEADLINE, deadline);
+    machine.put(t.helper_magic, t.helper_magic_value);
+    machine.put(t.phase, t.played);
+    assert_eq!(trigger_run(&mut machine, form, 1), trigger::PLAYED);
+    machine
+}
+
+#[test]
+fn the_due_test_terminal_waits_for_the_global_lock() {
+    let form = &forms::k::FORM;
+    let t = form.trigger.unwrap();
+    let mut machine = played(100, 0);
+    machine.put(t.rows + 4, 1);
+    machine.put(GLOBAL_LOCK, 0x11);
+    assert_eq!(trigger_run(&mut machine, form, 300), trigger::PLAYED | trigger::ARMED | trigger::DUE);
+    assert!(machine.terminals.is_empty(), "taken with the global lock held");
+    machine.put(GLOBAL_LOCK, 0);
+    let free = machine.get(TICK_CELL) + 1;
+    trigger_run(&mut machine, form, 10);
+    assert_eq!(machine.terminals, vec![free]);
+}
+
+#[test]
+fn without_a_usb_release_the_test_terminal_falls_due_at_the_deadline() {
+    let form = &forms::k::FORM;
+    let mut machine = played(100, 2000);
+    let played_at = machine.get(TICK_CELL);
+    trigger_run(&mut machine, form, 1999);
+    assert!(machine.terminals.is_empty());
+    trigger_run(&mut machine, form, 10);
+    assert_eq!(machine.terminals, vec![played_at + 2000]);
+    assert_eq!(machine.get(form.core0 + core0::TRIGGER) & trigger::ARMED, 0);
+}
+
+#[test]
+fn usb_activity_that_never_pauses_for_the_quiet_time_never_takes_the_test_terminal() {
+    let form = &forms::k::FORM;
+    let t = form.trigger.unwrap();
+    let mut machine = played(100, 500);
+    for release in 1..100 {
+        machine.put(t.rows + 4, release);
+        trigger_run(&mut machine, form, 90);
+    }
+    assert_eq!(machine.get(form.core0 + core0::TRIGGER), trigger::PLAYED | trigger::ARMED);
+    assert!(machine.terminals.is_empty());
 }
 
 #[test]
@@ -142,7 +218,56 @@ fn the_test_terminal_never_arms_without_the_helper_page() {
         machine.put(t.rows + 4, row);
         trigger_run(&mut machine, form, 10);
     }
-    assert_eq!(trigger_run(&mut machine, form, 1000), 0);
+    assert_eq!(trigger_run(&mut machine, form, 20_000), 0);
+    assert!(machine.terminals.is_empty());
+}
+
+fn run(machine: &mut Machine, form: &Form, ticks: u32) {
+    for _ in 0..ticks {
+        machine.advance_tick(false);
+        leaf::core0_tick(machine, form);
+    }
+}
+
+#[test]
+fn a_core1_fault_after_the_latch_returns_every_phase_to_the_fault_frame() {
+    let form = &forms::k::FORM;
+    let half_bit = 10;
+    // Ticks after the latch at which core 1 faults: in the calibration wait, in W0's first and last segments, and
+    // in the quiet phase after W0.
+    let segments: u32 = channel::CALIBRATION_HALF_BITS.iter().map(|half| half * channel::slots(1)).sum();
+    for (after, expected) in [(10, phase::CALIBRATION_WAIT), (40, phase::CALIBRATION), (30 + segments - 5, phase::CALIBRATION),
+                              (30 + segments + 20, phase::QUIET)] {
+        let mut machine = Machine::new();
+        machine.stage(form, half_bit, flag::LATCH | flag::CALIBRATE, 30, 0);
+        machine.put(form.gate.mask, 0x3f);
+        machine.put_byte(form.gate.task1_state, 4);
+        run(&mut machine, form, 1);
+        assert_eq!(machine.get(form.core0 + core0::PHASE), phase::CALIBRATION_WAIT);
+        run(&mut machine, form, after);
+        assert_eq!(machine.get(form.core0 + core0::PHASE), expected, "{after} ticks after the latch");
+        machine.put(form.record_b, 2);
+        let stores = machine.lamp.len();
+        run(&mut machine, form, (channel::SYNC + 1) * half_bit);
+        assert_eq!(machine.get(form.core0 + core0::PHASE), phase::STREAM, "{after} ticks after the latch");
+        assert_eq!(machine.get(Stream::core0(form).frame) >> 16, frame::FAULT_B);
+        assert_eq!(machine.get(Stream::core0(form).word) >> 24, page::FAULT_TAG);
+        assert!(machine.lamp.len() > stores + 1);
+    }
+}
+
+#[test]
+fn a_core1_fault_stops_the_test_terminal_arming() {
+    let form = &forms::k::FORM;
+    let t = form.trigger.unwrap();
+    let mut machine = Machine::new();
+    machine.stage(form, 10, flag::TRIGGER, 0, 100);
+    machine.put(t.helper_magic, t.helper_magic_value);
+    machine.put(t.phase, t.played);
+    assert_eq!(trigger_run(&mut machine, form, 5), trigger::PLAYED);
+    machine.put(form.record_b, 2);
+    machine.put(t.rows + 4, 1);
+    assert_eq!(trigger_run(&mut machine, form, 500), trigger::PLAYED, "it armed after a core-1 fault");
 }
 
 #[test]
@@ -205,8 +330,10 @@ fn every_form_fits_its_blocks_and_leads_with_the_status_word() {
 
 #[test]
 fn every_scenario_sends_frames() {
-    for scenario in scenarios::all() {
-        assert!(!scenario.frames.is_empty(), "{}", scenario.name);
-        assert!(!scenario.samples.is_empty(), "{}", scenario.name);
+    for half in [5, 10] {
+        for scenario in scenarios::at(half) {
+            assert!(!scenario.frames.is_empty(), "{} at {half}", scenario.name);
+        }
     }
+    assert!(!scenarios::c1_cut().frames.is_empty());
 }

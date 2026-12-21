@@ -5,7 +5,13 @@ pub trait Bus {
     fn load16(&mut self, address: u32) -> u16;
     fn load8(&mut self, address: u32) -> u8;
     fn store32(&mut self, address: u32, value: u32);
+    /// The test terminal: `xm1_witness_panic::halt(Unit::Witness, witness_line::TEST_TERMINAL)` on the target, which
+    /// does not return.
+    fn test_terminal(&mut self);
 }
+
+/// The global lock word; 0 when free.
+pub const GLOBAL_LOCK: u32 = 0x400c_0804;
 
 /// The kernel tick cell, incremented by `0x40b50` on core index 0.
 pub const TICK_CELL: u32 = 0x400c_0800;
