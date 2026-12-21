@@ -99,7 +99,7 @@ main = do
                 , "kind" J..= refKind ref, "site" J..= hex (refSite ref), "word" J..= hex (refWord ref)
                 , "site_in_code" J..= refLive ref, "target" J..= hex target, "offset" J..= (target - rowLow row)
                 , "class" J..= (cls :: String), "hazard" J..= hazard, "disposition" J..= fmap dispositionText disposition
-                , "citation_holds" J..= fmap holds disposition
+                , "citation_holds" J..= (disposition >>= \d -> holds d <$ dispositionCitation d)
                 , "site_ascii" J..= all (\byte -> byte == 0 || (byte >= 0x20 && byte < 0x7f)) [fromIntegral ((refWord ref `div` (256 ^ k)) `mod` 256) :: Int | k <- [0 .. 3 :: Int]]
                 , "target_word" J..= fmap hex (wordAt target)
                 , "site_function" J..= fmap (\(start, size) -> [hex start, hex (start + size)]) (functionOf (refSite ref))
