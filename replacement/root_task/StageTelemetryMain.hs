@@ -1651,8 +1651,8 @@ instance FromJSON StageManifest where
       <*> pure page <*> o .:? "elf_sha256"
 
 -- | The table alone, the table with the stock exception words after the pages, and the control tables: a row outside
--- every window, or a row that takes the rows 4 bytes past the state block.
-data TableControl = TableOnly | WithExceptionWords | OutsideRowControl | OverBudgetControl
+-- every window, a row that takes the rows 4 bytes past the state block, or the exception words in place of K6's page.
+data TableControl = TableOnly | WithExceptionWords | OutsideRowControl | OverBudgetControl | ExceptionWordsControl
 
 -- | Writes the startup journal's row table for the counter pages @manifests@ name. The manifests chain by parent
 -- digest from the one naming @parent@ as its FFBOOT or stock-role FFBOOT; one names @elf@, the file service the parent
@@ -1686,6 +1686,7 @@ composeColdJournalTable control parent elf named = do
   let (plainUsed, space) = Table.rowsBudget layout (Table.tableRows plain)
       groups = case control of
         WithExceptionWords -> pages ++ [Table.exceptionWords]
+        ExceptionWordsControl -> [p | p <- pages, Table.pageName p /= "own_first"] ++ [Table.exceptionWords]
         _ -> pages
       controls = case control of
         OutsideRowControl -> [Table.Row (FS.spanAddress (FS.coldBody whole)) 4]
@@ -1950,6 +1951,8 @@ main = getArgs >>= \args -> case args of
     stageColdJournalTable TableOnly parentBoot parentSys elf manifests
   "cold-journal-table-exception-words" : parentBoot : parentSys : elf : manifests@(_ : _) ->
     stageColdJournalTable WithExceptionWords parentBoot parentSys elf manifests
+  "cold-journal-table-exception-words-control" : parentBoot : parentSys : elf : manifests@(_ : _) ->
+    stageColdJournalTable ExceptionWordsControl parentBoot parentSys elf manifests
   "cold-journal-table-outside-control" : parentBoot : parentSys : elf : manifests@(_ : _) ->
     stageColdJournalTable OutsideRowControl parentBoot parentSys elf manifests
   "cold-journal-table-over-budget-control" : parentBoot : parentSys : elf : manifests@(_ : _) ->
@@ -2004,7 +2007,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-helpers PARENT_FFBOOT PARENT_FFSYS K5_A_PREFIX"
       ,"       stage-root-telemetry cold-own-first PARENT_FFBOOT PARENT_FFSYS K6_A_PREFIX"
       ,"       stage-root-telemetry cold-tasks PARENT_FFBOOT PARENT_FFSYS K7A_A_PREFIX"
-      ,"       stage-root-telemetry (cold-journal-table | cold-journal-table-exception-words | cold-journal-table-outside-control | cold-journal-table-over-budget-control) PARENT_FFBOOT PARENT_FFSYS FILE_SERVICE_ELF STAGE_MANIFEST..."
+      ,"       stage-root-telemetry (cold-journal-table | cold-journal-table-exception-words | cold-journal-table-outside-control | cold-journal-table-over-budget-control | cold-journal-table-exception-words-control) PARENT_FFBOOT PARENT_FFSYS FILE_SERVICE_ELF STAGE_MANIFEST..."
       ,"       stage-root-telemetry (cold-file-service | cold-journal-read-probe | cold-journal-write-probe) PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF"
       ,"       stage-root-telemetry cold-journal-startup-probe PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
       ,"       stage-root-telemetry cold-journal-startup-workers PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
