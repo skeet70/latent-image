@@ -7,7 +7,7 @@ import Control.Monad (forM, unless, when)
 import Data.Aeson (FromJSON (..), ToJSON (..), Value, eitherDecodeStrict', object, withObject, (.:), (.=))
 import qualified Data.Aeson.Key as K
 import Data.Aeson.Types (Pair)
-import Data.Bits (shiftR, testBit, (.&.))
+import Data.Bits (shiftR, (.&.))
 import Data.Int (Int32)
 import qualified Data.ByteString as B
 import qualified Data.Map.Strict as M
@@ -585,10 +585,8 @@ stateJson block = object (
       6 -> "resumed"
       7 -> "released"
       _ -> "done"
-    taskGateJson index = let op = taskWord (1 + 3 * index); state = taskWord (2 + 3 * index) in object
-      [ "slot" .= (taskGateIds !! index), "last_service" .= serviceName (op .&. 0xfff), "outcome" .= outcomeName ((op `shiftR` 16) .&. 7)
-      , "state" .= (state .&. 0xff), "priority" .= ((state `shiftR` 8) .&. 0xff)
-      , "flags" .= ((state `shiftR` 16) .&. 0xff), "queued_wakeup" .= testBit state 17, "tick" .= taskWord (3 + 3 * index) ]
+    taskGateJson index = let op = taskWord (1 + 3 * index) in object
+      [ "slot" .= (taskGateIds !! index), "last_service" .= serviceName (op .&. 0xfff), "outcome" .= outcomeName ((op `shiftR` 16) .&. 7) ]
     taskServicesJson = object
       [ "page" .= taskPage
       , "build" .= taskWord 0, "wakes_readied" .= taskWord counts, "wakes_queued" .= taskWord (counts + 1)

@@ -642,13 +642,15 @@ pub mod task_progress {
     pub const MAGIC_WORD: u32 = BASE;
     pub const BUILD: u32 = 0x04;
     /// One row per `GATE_TASKS` entry (domain A task slots): the last K7a operation on the task as slot offset
-    /// (bits 0..16) | outcome << 16, the task's T+0x0c word after it, and the A tick it ran at. The task is the one
-    /// the service names or, for sleep, exit, rotation and dispatch disable and enable, the running task.
+    /// (bits 0..16) | outcome << 16, then two words that stay zero. The task is the one the service names or, for
+    /// sleep, exit, rotation and dispatch disable and enable, the running task.
     pub const GATE: u32 = 0x08;
     pub const GATE_TASKS: [u32; 7] = [1, 28, 34, 59, 71, 72, 73];
     pub const GATE_ROW_BYTES: u32 = 12;
-    /// The counts from here to `PEER_LAST` and from `CALLS` to the window's end are words, each wrapping.
-    /// Wakes (`+0x2c`, `+0x30`) that readied a sleeper.
+    /// The counts from here to `PEER_LAST` and from `CALLS` to the window's end are words, each wrapping. Each call
+    /// adds to one: `PEER_CALLS`; else `DISPATCH_REQUESTS`, `ROTATIONS` or `NESTED_DISABLES`; else its outcome's
+    /// count; else its `CALLS` word.
+    /// Wakes (`+0x2c`, `+0x30`) that readied a sleeper without a delayed-dispatch request.
     pub const READIED: u32 = GATE + GATE_ROW_BYTES * GATE_TASKS.len() as u32;
     /// Wakes that set the queued-wakeup bit (T+0x0e bit 1).
     pub const QUEUED: u32 = READIED + 0x04;
@@ -658,7 +660,7 @@ pub mod task_progress {
     /// Blocked sleeps that resumed with 0; with another result (-49 forced release).
     pub const RESUMED: u32 = READIED + 0x10;
     pub const RELEASED: u32 = READIED + 0x14;
-    /// `+0x30` delayed-dispatch requests (A 0x400546d8 stored 1).
+    /// `+0x30` wakes that readied a sleeper and requested delayed dispatch (A 0x400546d8 stored 1).
     pub const DISPATCH_REQUESTS: u32 = READIED + 0x18;
     /// Rotations (`+0x11c`, `+0x120`, `+0x124`; `+0x118` has no room for the count) whose stock rotate result was
     /// nonzero: the selected task changed with dispatch enabled.
@@ -673,7 +675,8 @@ pub mod task_progress {
     pub const PEER_LAST: u32 = READIED + 0x2c;
     /// The control variants' count of examined calls.
     pub const CONTROL: u32 = READIED + 0x30;
-    /// Calls that reached the scheduler lock, one word per `ENTRIES` slot, then one for the 15 other K7a entries.
+    /// Calls that reached the scheduler lock and added to no outcome or flag count, one word per `ENTRIES` slot, then
+    /// one for the 15 other K7a entries.
     pub const CALLS: u32 = READIED + 0x34;
     pub const ENTRIES: [u32; 9] = [0x14, 0x11c, 0x140, 0x144, 0x0c, 0x2c, 0x30, 0x20, 0x24];
     pub const WINDOW_BYTES: u32 = CALLS + 4 * (ENTRIES.len() as u32 + 1);

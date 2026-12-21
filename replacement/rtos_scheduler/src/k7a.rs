@@ -1,5 +1,6 @@
 //! K7a: loader A's S3a, S3b and S3c services count into `xm1_trace_wire::task_progress`. Each service calls `note`
-//! once with interrupts masked and the scheduler lock held, and a blocked sleep once more after it resumes.
+//! once with interrupts masked and the scheduler lock held, and a blocked sleep once more after it resumes. A note
+//! increments one counter and makes at most one last-operation store: the gate task's row word, or `PEER_LAST`.
 
 use core::ptr::{read_volatile, write_volatile};
 
@@ -140,29 +141,26 @@ pub extern "C" fn xm1_k7a_gate(_task: u32, _op: u32) {}
 #[inline(never)]
 #[link_section = ".text.k7a_note"]
 pub extern "C" fn xm1_k7a_note(task: u32, op: u32) {
-    let outcome = (op >> OUTCOME_SHIFT) & 7;
-    let outcome_counter = (OUTCOME_COUNTERS >> (4 * outcome)) & 0xf;
-    if outcome_counter != NO_COUNTER {
-        bump(page::READIED + 4 * outcome_counter);
+    if op & PEER != 0 {
+        bump(page::PEER_CALLS);
+        write(page::PEER_LAST, op & 0xfff);
+        return;
     }
-    if outcome < OUTCOME_RESUMED {
-        bump(page::CALLS + 4 * ((op >> CALLS_SHIFT) & 0xf));
-    }
-    if op & FLAGS != 0 {
-        if op & DISPATCH != 0 {
-            bump(page::DISPATCH_REQUESTS);
+    let counter = if op & DISPATCH != 0 {
+        page::DISPATCH_REQUESTS
+    } else if op & CHANGED != 0 {
+        page::ROTATIONS
+    } else if op & NESTED != 0 {
+        page::NESTED_DISABLES
+    } else {
+        let outcome_counter = (OUTCOME_COUNTERS >> (4 * ((op >> OUTCOME_SHIFT) & 7))) & 0xf;
+        if outcome_counter != NO_COUNTER {
+            page::READIED + 4 * outcome_counter
+        } else {
+            page::CALLS + 4 * ((op >> CALLS_SHIFT) & 0xf)
         }
-        if op & CHANGED != 0 {
-            bump(page::ROTATIONS);
-        }
-        if op & NESTED != 0 {
-            bump(page::NESTED_DISABLES);
-        }
-        if op & PEER != 0 {
-            bump(page::PEER_CALLS);
-            write(page::PEER_LAST, op & 0xfff);
-        }
-    }
+    };
+    bump(counter);
     xm1_k7a_gate(task, op)
 }
 
@@ -195,8 +193,6 @@ pub extern "C" fn xm1_k7a_gate(task: u32, op: u32) {
         row += page::GATE_ROW_BYTES;
     }
     write(row, op & GATE_WORD);
-    write(row + 4, unsafe { read_volatile((task + 0x0c) as *const u32) });
-    write(row + 8, unsafe { read_volatile(DOMAIN.words().tick_now.0 as *const u32) });
 }
 
 /// Counts one examined call of a control variant and returns the count before it.
