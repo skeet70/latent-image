@@ -2454,6 +2454,9 @@ fn drive() -> Result<(), String> {
     if command_args.first().is_some_and(|command| command == "observe-startup-journal") {
         return fujimod_xm1::sd_rom_observe::run_startup_journal(&command_args[1..]);
     }
+    if command_args.first().is_some_and(|command| command == "observe-native-run") {
+        return fujimod_xm1::sd_rom_observe::run_native(&command_args[1..]);
+    }
     if command_args.first().is_some_and(|command| command == "observe-substituted-vector") {
         return fujimod_xm1::sd_rom_observe::run_substituted_vector(&command_args[1..]);
     }

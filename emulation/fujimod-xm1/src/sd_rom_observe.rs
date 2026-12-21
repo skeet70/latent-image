@@ -11,7 +11,7 @@ use crate::trace::{Hit, RegisterCapture, SiteRead};
 use fujimod_emulator::board::bus::Transaction;
 use fujimod_emulator::board::observation::{ViewPolicy, WatchKinds, WatchRange};
 use fujimod_emulator_cpu::Register;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{ffi::{OsStr, OsString}, num::NonZeroUsize, path::Path};
 
@@ -203,6 +203,91 @@ pub fn run_startup_journal(args: &[OsString]) -> Result<(), String> {
     let vector = observe_vector(&mut machine, gate.length(), &identities, &output.join("rom-to-vector.json"))?;
     let mut bridge = Ff80::new(machine, RendezvousInputs::DialPushAndWriteProtect);
     gate.observe_startup_journal(&mut bridge, vector, &plan, output)
+}
+
+const NATIVE_RUN_USAGE: &str = "observe-native-run RUN ROM DAT COMMITTED_NAND CARD FFBOOT_BYTES SAMPLES OUTPUT";
+/// Ticks after the vector one native run may last, 30 s of board time.
+const NATIVE_RUN_LIMIT: u64 = 30_000 * TICKS_PER_MS;
+const NATIVE_RUN_READ_LIMIT: u64 = 1 << 20;
+
+/// One physical read: address and byte count.
+#[derive(Deserialize)]
+struct SampleRange(u64, u64);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Sample { label: String, after_vector_ticks: u64, ranges: Vec<SampleRange> }
+
+/// The run's end and the reads taken on the way, in ascending tick order.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NativeRunPlan { until_after_vector_ticks: u64, samples: Vec<Sample> }
+
+impl NativeRunPlan {
+    fn read(path: &Path) -> Result<Self, String> {
+        let plan: Self = serde_json::from_slice(&read(path)?).map_err(|error| format!("native run samples: {error}"))?;
+        let total: u64 = plan.samples.iter().flat_map(|sample| sample.ranges.iter().map(|range| range.1)).sum();
+        if plan.until_after_vector_ticks == 0 || plan.until_after_vector_ticks > NATIVE_RUN_LIMIT
+            || plan.samples.windows(2).any(|pair| pair[0].after_vector_ticks > pair[1].after_vector_ticks)
+            || plan.samples.last().is_some_and(|sample| sample.after_vector_ticks > plan.until_after_vector_ticks)
+            || plan.samples.iter().flat_map(|sample| &sample.ranges).any(|range| range.1 == 0 || range.0.checked_add(range.1).is_none())
+            || total > NATIVE_RUN_READ_LIMIT {
+            return Err("native run samples are unordered, empty, past the run or over the read limit".into());
+        }
+        Ok(plan)
+    }
+}
+
+/// Boots the card from ROM to the mode-1 vector, then runs to `until_after_vector_ticks`, reading each sample's physical
+/// ranges at its tick. A run error ends the run and is reported in `native-run.json`.
+pub fn run_native(args: &[OsString]) -> Result<(), String> {
+    let [scenario, rom, dat, nand, card, length, samples, output] = args else { return Err(NATIVE_RUN_USAGE.into()); };
+    let length = length.to_str().and_then(|s| s.parse::<NonZeroUsize>().ok()).filter(|n| n.get() <= 32 << 20).ok_or(NATIVE_RUN_USAGE)?;
+    if std::env::var_os(crate::r4f::SUBSTITUTION_FLAG).is_some() {
+        return Err("native run requires a native reset".into());
+    }
+    let plan = NativeRunPlan::read(Path::new(samples))?;
+    let (inputs, identities) = load_inputs([scenario, rom, dat, nand, card])?;
+    let (mut machine, _) = inputs.into_machine()?;
+    let output = Path::new(output);
+    std::fs::create_dir_all(output).map_err(|error| format!("{}: {error}", output.display()))?;
+    let vector = observe_vector(&mut machine, length, &identities, &output.join("rom-to-vector.json"))?;
+    let mut bridge = Ff80::new(machine, RendezvousInputs::DialPushAndWriteProtect);
+    let advance = |bridge: &mut Ff80, until: u64| -> Result<(), String> {
+        while bridge.machine.session.board.now() < until {
+            bridge.advance_to_tick(until)?;
+        }
+        Ok(())
+    };
+    let mut taken = Vec::new();
+    let mut failure = None;
+    for sample in &plan.samples {
+        if let Err(error) = advance(&mut bridge, vector.tick + sample.after_vector_ticks) {
+            failure = Some(error);
+            break;
+        }
+        let mut reads = Vec::new();
+        for range in &sample.ranges {
+            let mut bytes = vec![0; range.1 as usize];
+            bridge.machine.session.board.read_physical(range.0, &mut bytes)?;
+            reads.push(json!({"address": format!("{:#010x}", range.0), "bytes": crate::ff80::encode_hex(&bytes)}));
+        }
+        taken.push(json!({"label": sample.label, "tick": bridge.machine.session.board.now(), "reads": reads}));
+    }
+    if failure.is_none() {
+        failure = advance(&mut bridge, vector.tick + plan.until_after_vector_ticks).err();
+    }
+    let machine = &bridge.machine;
+    let pcs: Vec<_> = (0..2).map(|core| machine.session.board.read_register(core, Register::Pc).ok()).collect();
+    let usb_connected = machine.session.usb_status(&machine.document.usb.0).ok().and_then(|status| status["connected"].as_bool());
+    let report = json!({"schema": 1, "inputs": identities, "vector_tick": vector.tick, "end_tick": machine.session.board.now(),
+        "instructions": machine.instructions(), "reached_end": failure.is_none(), "run_error": failure,
+        "guest_failure": machine.failure, "core_pcs": pcs, "usb_connected": usb_connected, "samples": taken});
+    write(&output.join("native-run.json"), &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
+    match failure {
+        None => Ok(()),
+        Some(error) => Err(error),
+    }
 }
 
 pub fn run_substituted_vector(args: &[OsString]) -> Result<(), String> {
