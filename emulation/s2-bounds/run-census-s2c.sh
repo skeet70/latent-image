@@ -57,10 +57,10 @@ IMAGES
   awk '$5=="entry" {print $2}' "$w/rows.txt"
   awk '$5=="word" {print $3}' "$w/rows.txt"
 } | while read -r a; do printf '%d\n' "$((a))"; done | sort -un > "$w/published.txt"
-cp "$w/rows.txt" "$w/images.txt" "$w/code.txt" "$w/published.txt" emulation/s2-bounds/run-census-s2c.sh emulation/s2-bounds/RowCensus.hs "$r/"
+cp "$w/rows.txt" "$w/images.txt" "$w/code.txt" "$w/published.txt" emulation/s2-bounds/run-census-s2c.sh emulation/s2-bounds/RowCensus.hs emulation/s2-bounds/RowCensusRules.hs "$r/"
 ghc -XGHC2021 -Wall -Werror -O1 -ihost/firmware -outputdir "$w/build" -o "$w/g2scan" replacement/shim_check/G2Scan.hs > "$r/build.log" 2>&1 || { tail -n 30 "$r/build.log"; exit 1; }
 "$w/g2scan" "$w/extents.txt" "$w/code.txt" "$w/images.txt" "$r/refs.tsv" | tee "$r/counts.txt"
-ghc -XGHC2021 -O1 -i/var/home/murph/Code/latent-image/bazel-bin/host -ihost -ihost/firmware -iemulation -ireplacement/startup_artifact \
+ghc -XGHC2021 -O1 -i/var/home/murph/Code/latent-image/bazel-bin/host -ihost -ihost/firmware -iemulation -iemulation/s2-bounds -ireplacement/startup_artifact \
   -outputdir "$w/build2" -o "$w/row-census" emulation/s2-bounds/RowCensus.hs >> "$r/build.log" 2>&1 || { tail -n 30 "$r/build.log"; exit 1; }
 "$w/row-census" "$w/rows.txt" "$r/refs.tsv" "$w/images.txt" "$w/code.txt" "$s/inputs/x70view/function-ranges.json" "$w/published.txt" > "$r/census.json"
 jq -c '{g2scan_rows, formations, total:(.references|length), hazards:([.references[]|select(.hazard)]|length),

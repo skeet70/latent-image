@@ -18,6 +18,7 @@ import qualified Data.Set as S
 import Data.Word (Word32)
 import Numeric (readHex, showHex)
 import Replacement.StartupArtifact.StackBounds (Segment (..), addressFormations)
+import RowCensusRules (Disposition (..), citationHolds, hazardOf, parseDisposition)
 import System.Environment (getArgs)
 
 data Row = Row {rowName :: String, rowEntry :: Word32, rowLow :: Word32, rowHigh :: Word32, rowKind :: String}
@@ -38,7 +39,7 @@ word32 bytes at = foldr (\i acc -> acc `shiftL` 8 .|. fromIntegral (B.index byte
 main :: IO ()
 main = do
   rowsPath : refsPath : imagesPath : codePath : rangesPath : publishedPath : rest <- getArgs
-  -- Optional DISPOSITIONS file: "SITE TARGET NAME" per disposed reference into a retired row.
+  -- Optional DISPOSITIONS file, in RowCensusRules's form.
   dispositions <- case rest of
     [path] -> M.fromList . mapMaybe parseDisposition . lines <$> readFile path
     _ -> pure M.empty
@@ -90,15 +91,15 @@ main = do
           let target = refTarget ref
               cls = classify target
               disposition = M.lookup (refSite ref, target) dispositions
-              -- A retired run holds udf: an aligned non-entry target inside it is a hazard unless disposed by name.
-              retiredInterior = rowKind row == "retired" && target `mod` 4 == 0 && cls /= "published-entry"
-              hazard = (cls == "same-function-block" && rowKind row == "entry") || (retiredInterior && disposition == Nothing)
               loads = M.findWithDefault [] (refSite ref) literalLoads
+              holds = maybe False (citationHolds wordAt (`M.member` literalLoads) (refKind ref) (refSite ref)) . dispositionCitation
+              hazard = hazardOf (rowKind row) cls target (fmap (\d -> (d, holds d)) disposition)
            in Just (J.object
                 [ "row" J..= rowName row, "row_entry" J..= hex (rowEntry row), "row_kind" J..= rowKind row
                 , "kind" J..= refKind ref, "site" J..= hex (refSite ref), "word" J..= hex (refWord ref)
                 , "site_in_code" J..= refLive ref, "target" J..= hex target, "offset" J..= (target - rowLow row)
-                , "class" J..= (cls :: String), "hazard" J..= hazard, "disposition" J..= disposition
+                , "class" J..= (cls :: String), "hazard" J..= hazard, "disposition" J..= fmap dispositionText disposition
+                , "citation_holds" J..= fmap holds disposition
                 , "site_ascii" J..= all (\byte -> byte == 0 || (byte >= 0x20 && byte < 0x7f)) [fromIntegral ((refWord ref `div` (256 ^ k)) `mod` 256) :: Int | k <- [0 .. 3 :: Int]]
                 , "target_word" J..= fmap hex (wordAt target)
                 , "site_function" J..= fmap (\(start, size) -> [hex start, hex (start + size)]) (functionOf (refSite ref))
@@ -124,9 +125,6 @@ main = do
       _ -> Nothing
     parseRef line = case splitTabs line of
       (kind : _ : site : word : _ : target : _ : _ : live : _) -> Just (Ref kind (readAddress site) (readAddress word) (readAddress target) (live == "live"))
-      _ -> Nothing
-    parseDisposition line = case words line of
-      site : target : name -> Just ((readAddress site, readAddress target), unwords name)
       _ -> Nothing
     parseImage line = case words line of
       [base, path] -> Just (readAddress base, path)
