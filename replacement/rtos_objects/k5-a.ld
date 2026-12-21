@@ -1,6 +1,6 @@
 /* K5 loader A: each wait helper an entry stub at its stock address over the retired runs, filled with udf, and the
    bodies in the fixed bank. One output section per run: arm and release, then forced release and both enqueues.
-   The delay callback 0x44634 and forced-release core 0x446fc between them stay stock. */
+   The delay callback 0x44634 and forced-release core 0x446fc between them are K7b's. */
 ENTRY(xm1_helper_release)
 
 MEMORY {

@@ -7,7 +7,7 @@ mod objects;
 
 // The object modules name each other through the crate root.
 #[allow(unused_imports)]
-use objects::{admission, block, create, id, layout, locked, matching, message, order, status, teardown, timeout, wake};
+use objects::{admission, block, create, id, layout, locked, matching, message, order, status, teardown, timeout, wait, wake};
 
 #[path = "flag_progress.rs"]
 mod flag_progress;

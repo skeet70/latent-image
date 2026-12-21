@@ -8,12 +8,9 @@ use crate::locked::ObjectLock;
 use crate::matching::{check, MatchMode, Pattern};
 use crate::order::QueueOrder;
 use crate::message::MessagePriority;
+use crate::wait::{self, WaitMachine};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Selection {
-    Unchanged,
-    Changed,
-}
+pub use crate::wait::Readied as Selection;
 
 /// `Local` is this kernel; `Remote` rang the peer's IRQ 120.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -121,13 +118,60 @@ impl WaitCompletion {
     }
 }
 
+/// [`Release`] as the shared release's machine.
+struct Waits<'a, M>(&'a M);
+
+impl<M: Release> WaitMachine for Waits<'_, M> {
+    #[inline(always)]
+    fn complete(&self, owner: KernelContext, task: Task) -> Selection {
+        release_ready(self.0, owner, task)
+    }
+    #[inline(always)]
+    fn load_word(&self, at: GuestAddress) -> u32 {
+        self.0.load_word(at)
+    }
+    #[inline(always)]
+    fn store_word(&self, at: GuestAddress, value: u32) {
+        self.0.store_word(at, value)
+    }
+    #[inline(always)]
+    fn load_byte(&self, at: GuestAddress) -> u8 {
+        self.0.load_byte(at)
+    }
+    #[inline(always)]
+    fn store_byte(&self, at: GuestAddress, value: u8) {
+        self.0.store_byte(at, value)
+    }
+    #[inline(always)]
+    fn remove_timer(&self, owner: KernelContext, entry: GuestAddress) {
+        self.0.remove_timer(owner, entry)
+    }
+    #[inline(always)]
+    fn reset_task(&self, task: Task) {
+        self.0.reset_task(task)
+    }
+    #[inline(always)]
+    fn prepare(&self, owner: KernelContext, task: Task) -> Selection {
+        self.0.prepare(owner, task)
+    }
+    #[inline(always)]
+    fn insert(&self, owner: KernelContext, task: Task) -> Selection {
+        self.0.insert(owner, task)
+    }
+}
+
+/// [`wait::complete`], out of line in the family carriers.
+#[cfg_attr(feature = "family", inline(never))]
+fn release_ready<M: Release>(m: &M, owner: KernelContext, task: Task) -> Selection {
+    wait::complete(&Waits(m), owner, task)
+}
+
 /// The stock wait release, A `0x44568` / B `0xd4528`, over the S1 primitives.
 pub fn release<M: Release>(m: &M, owner: KernelContext, task: Task) -> Selection {
     release_with(m, owner, task, WaitCompletion::Satisfied)
 }
 
-/// The forced release's unlink is A `0x446fc` / B `0xd46bc`, which `0x44744` / `0xd4704` calls;
-/// the satisfied release at `0x44568` / `0xd4528` inlines the timer removal and never unlinks.
+/// [`wait::release`] or [`wait::forced_release`] by `completion`, as their detach step then [`wait::finish`].
 #[cfg_attr(feature = "family", inline(never))]
 pub fn release_with<M: Release>(
     m: &M,
@@ -135,43 +179,19 @@ pub fn release_with<M: Release>(
     task: Task,
     completion: WaitCompletion,
 ) -> Selection {
-    let wait = GuestAddress(m.load_word(task.wait()));
-    let entry = m.load_word(wait);
-    if entry != 0 {
-        m.remove_timer(owner, GuestAddress(entry));
-    }
-    #[cfg(not(rtos_objects_no_unlink))]
-    if completion == WaitCompletion::Released
-        && m.load_byte(task.state()) & TaskState::OBJECT_QUEUED.bits() != 0
-    {
-        unlink(m, task);
-    }
-    m.store_word(wait, completion.code() as u32);
-    release_ready(m, owner, task)
-}
-
-#[cfg_attr(feature = "family", inline(never))]
-fn release_ready<M: Release>(m: &M, owner: KernelContext, task: Task) -> Selection {
-    if m.load_word(task.terminate_pending()) != 0 {
-        m.reset_task(task);
-        m.store_word(task.context_discarded(), 1);
-        let flags = m.load_byte(task.flags());
-        if flags & TaskFlags::QUEUED_ACTIVATION.0 == 0 {
-            return Selection::Unchanged;
+    let waits = &Waits(m);
+    let wait = wait::detach_timer(waits, owner, task);
+    let result = match completion {
+        WaitCompletion::Satisfied => wait::WaitResult::Satisfied,
+        WaitCompletion::Released => {
+            // The seeded mutant forces the release without the object-queue unlink.
+            if !cfg!(rtos_objects_no_unlink) {
+                wait::unlink_queued(waits, task);
+            }
+            wait::WaitResult::Released
         }
-        m.store_byte(task.flags(), flags & !TaskFlags::QUEUED_ACTIVATION.0);
-        return m.prepare(owner, task);
-    }
-    if m.load_word(task.priority_change_pending()) != 0 {
-        m.store_byte(task.priority(), m.load_word(task.pending_priority()) as u8);
-        m.store_word(task.priority_change_pending(), 0);
-    }
-    m.store_word(task.cancel_pending(), 0);
-    if m.load_byte(task.state()) & TaskState::SUSPENDED.bits() != 0 {
-        m.store_byte(task.state(), TaskState::SUSPENDED.bits());
-        return Selection::Unchanged;
-    }
-    m.insert(owner, task)
+    };
+    wait::finish(waits, owner, task, wait, result)
 }
 
 /// Inserts the waiter at the tail (FIFO) or before the first strictly greater priority, so equal

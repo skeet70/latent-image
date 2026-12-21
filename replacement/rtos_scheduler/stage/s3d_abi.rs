@@ -8,6 +8,10 @@ mod s3d;
 mod cpu;
 use cpu::Cpu;
 
+#[cfg(feature = "k7b")]
+#[path = "../src/k7b.rs"]
+mod k7b;
+
 
 use s3d::layout::{Domain, GuestAddress, KernelContext, Task};
 use s3d::{
@@ -75,23 +79,17 @@ pub extern "C" fn s3d_timed_sleep_body(timeout: i32) -> i32 {
 
 #[no_mangle]
 #[inline(never)]
-#[link_section = ".text.s3d_release_core"]
-pub extern "C" fn s3d_release_core(id: i32, handler: u32) -> i32 {
-    status(s3d::release(&CPU, EXECUTING, EncodedId(id), handler != 0))
-}
-
-#[no_mangle]
-#[inline(never)]
 #[link_section = ".text.s3d_release_wait_body"]
 pub extern "C" fn s3d_release_wait_body(id: i32) -> i32 {
-    s3d_release_core(id, 0)
+    status(release_wait(&CPU, EXECUTING, EncodedId(id)))
 }
 
+/// `+0x3c` makes no call before it masks IRQ, so its open depth is its own frame.
 #[no_mangle]
 #[inline(never)]
 #[link_section = ".text.s3d_interrupt_release_wait_body"]
 pub extern "C" fn s3d_interrupt_release_wait_body(id: i32) -> i32 {
-    s3d_release_core(id, 1)
+    status(interrupt_release_wait(&CPU, EXECUTING, EncodedId(id)))
 }
 
 #[no_mangle]

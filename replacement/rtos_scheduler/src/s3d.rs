@@ -11,6 +11,9 @@ pub mod layout;
 #[path = "timeout.rs"]
 pub mod timeout;
 
+#[path = "../../rtos_wait/src/lib.rs"]
+pub mod wait;
+
 use layout::{
     Domain, DomainId, GuestAddress, KernelContext, LockRecord, Priority, ReadyHead,
     Task, TaskDefinition, TaskFlags, TaskState, WaitBlock, WaitQueue,
@@ -132,6 +135,59 @@ impl ServiceError {
     }
 }
 
+/// The S3d entry a [`Machine::note`] reports.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Entry {
+    Terminate,
+    ChangePriority,
+    TimedSleep,
+    ReleaseWait,
+    HandlerRelease,
+    Delay,
+    /// The timeout callback A `0x44318`.
+    Timeout,
+    /// The delay callback A `0x44634`.
+    DelayCallback,
+}
+
+/// What one call did, reported once per call that took the scheduler lock.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Outcome {
+    /// Priority change on the running task, requeued in its ready list.
+    PriorityRunning,
+    /// Priority change on a ready task other than the running one.
+    PriorityReady,
+    /// Priority change on a waiter outside an owner-locked queue: `T+0x0d` only.
+    PriorityWaiting,
+    /// Priority change on a waiter in a FIFO object queue.
+    PriorityFifo,
+    /// Priority change on a waiter in a priority-ordered object queue, reinserted by priority.
+    PriorityOrdered,
+    /// The pending priority (`T+0x28`) was applied by a release while the locks were dropped.
+    PriorityDeferred,
+    /// The lost-boost control left the priority unchanged.
+    PriorityLost,
+    /// A sleep or delay armed its timer entry.
+    Armed,
+    /// A timed sleep consumed the queued wakeup.
+    Consumed,
+    /// A timed sleep with timeout 0 found no queued wakeup.
+    Expired,
+    Terminated,
+    Released,
+    /// The handshake partner finished first (`T+0x24`, `T+0x2c` cleared while the locks were dropped).
+    Abandoned,
+    /// Dormant, or not waiting.
+    Refused,
+    /// Timeout of an object-queue wait, detached from its queue.
+    TimeoutObject,
+    /// Timeout of a wait outside an object queue.
+    TimeoutSleep,
+    /// A competing release dequeued the task while the timeout dropped the locks.
+    TimeoutAbandoned,
+    DelayElapsed,
+}
+
 /// The timer entry a sleep or delay arms.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(transparent)]
@@ -193,6 +249,63 @@ pub trait Machine {
     fn handshake_window(&self, _task: Task) {}
     /// A test seam after the scheduler lock is dropped before a dispatcher entry.
     fn switch_window(&self, _task: Task) {}
+
+    /// Reports `outcome` of `entry` on `task` with the scheduler lock held and IRQ masked. `value` is the new
+    /// priority for a priority change, the expiry for an armed delay, the timeout for a timed sleep, the encoded
+    /// id for terminate and release, and the stored result for a callback.
+    #[inline(always)]
+    fn note(&self, _entry: Entry, _outcome: Outcome, _task: Task, _value: u32) {}
+    /// Whether this priority change of `task` to `priority` is the one the lost-boost control drops.
+    #[inline(always)]
+    fn lose_boost(&self, _task: Task, _priority: u8) -> bool {
+        false
+    }
+}
+
+/// A [`Machine`] as the shared release's machine. Timer removal checks heap membership first.
+pub(crate) struct Waits<'a, M>(pub(crate) &'a M);
+
+impl<M: Machine> wait::WaitMachine for Waits<'_, M> {
+    #[inline(always)]
+    fn load_word(&self, at: GuestAddress) -> u32 {
+        self.0.load_word(at)
+    }
+    #[inline(always)]
+    fn store_word(&self, at: GuestAddress, value: u32) {
+        self.0.store_word(at, value)
+    }
+    #[inline(always)]
+    fn load_byte(&self, at: GuestAddress) -> u8 {
+        self.0.load_byte(at)
+    }
+    #[inline(always)]
+    fn store_byte(&self, at: GuestAddress, value: u8) {
+        self.0.store_byte(at, value)
+    }
+    #[inline(always)]
+    fn remove_timer(&self, owner: KernelContext, entry: GuestAddress) {
+        let entry = TimerEntry(entry);
+        if self.0.timer_active(owner, entry) {
+            self.0.timer_remove(owner, entry);
+        }
+    }
+    #[inline(always)]
+    fn reset_task(&self, task: Task) {
+        self.0.reset_task(task)
+    }
+    #[inline(always)]
+    fn prepare(&self, owner: KernelContext, task: Task) -> wait::Readied {
+        readied(self.0.restart_task(owner, task))
+    }
+    #[inline(always)]
+    fn insert(&self, owner: KernelContext, task: Task) -> wait::Readied {
+        readied(self.0.insert_ready(owner, task))
+    }
+}
+
+#[inline(always)]
+fn readied(changed: bool) -> wait::Readied {
+    if changed { wait::Readied::Changed } else { wait::Readied::Unchanged }
 }
 
 #[inline(always)]
@@ -267,8 +380,8 @@ fn exists<M: Machine>(m: &M, task: Task) -> bool {
 }
 
 /// Masks IRQ and spins until `lock` is held. A failed attempt restores the entry state
-/// before retrying, as the stock loops do.
-#[inline(never)]
+/// before retrying, as the stock loops do. Inlined, so a handler entry masks before its first call.
+#[inline(always)]
 fn lock<M: Machine>(m: &M, lock_record: LockRecord) -> InterruptState {
     let saved = m.save_and_mask();
     while !m.lock_acquire(lock_record) {
@@ -304,52 +417,16 @@ fn owner_context<M: Machine>(
     }
 }
 
-/// The `wait.result` receipt can name a node a timeout already popped.
+/// `0x446fc`. The `wait.result` receipt can name a node a timeout already popped.
 #[inline(never)]
 fn detach_waiter<M: Machine>(m: &M, record: KernelContext, task: Task) {
-    let wait = WaitBlock(GuestAddress(word(m, task.wait())));
-    let receipt = word(m, wait.result());
-    if receipt != 0 {
-        let entry = TimerEntry(GuestAddress(receipt));
-        if m.timer_active(record, entry) {
-            m.timer_remove(record, entry);
-        }
-    }
-    let state = byte(m, task.state());
-    if state & TaskState::OBJECT_QUEUED.bits() != 0 {
-        let next = word(m, task.next());
-        let previous = word(m, task.prev());
-        put(m, Task(GuestAddress(previous)).next(), next);
-        put(m, Task(GuestAddress(next)).prev(), previous);
-    }
+    wait::detach(&Waits(m), record, task);
 }
 
-/// The `FUN_0004482c` release state machine over [`detach_waiter`].
+/// `0x44744`: true when the release changed the selected task.
 #[inline(never)]
 fn release_locked<M: Machine>(m: &M, record: KernelContext, task: Task) -> bool {
-    detach_waiter(m, record, task);
-    let wait = WaitBlock(GuestAddress(word(m, task.wait())));
-    put(m, wait.result(), (-49i32) as u32);
-    if word(m, task.terminate_pending()) != 0 {
-        m.reset_task(task);
-        put(m, task.context_discarded(), 1);
-        let flags = byte(m, task.flags());
-        if flags & TaskFlags::QUEUED_ACTIVATION.0 == 0 {
-            return false;
-        }
-        put_byte(m, task.flags(), flags & !TaskFlags::QUEUED_ACTIVATION.0);
-        return m.restart_task(record, task);
-    }
-    if word(m, task.priority_change_pending()) != 0 {
-        put_byte(m, task.priority(), word(m, task.pending_priority()) as u8);
-        put(m, task.priority_change_pending(), 0);
-    }
-    put(m, task.cancel_pending(), 0);
-    if byte(m, task.state()) & TaskState::SUSPENDED.bits() != 0 {
-        put_byte(m, task.state(), TaskState::SUSPENDED.bits());
-        return false;
-    }
-    m.insert_ready(record, task)
+    wait::forced_release(&Waits(m), record, task) == wait::Readied::Changed
 }
 
 #[inline(never)]
@@ -389,6 +466,9 @@ fn requeue_priority<M: Machine>(
 ) -> bool {
     let from = byte(m, task.priority());
     put_byte(m, task.priority(), to);
+    if cfg!(feature = "mutant-skip-requeue") {
+        return false;
+    }
     let next = word(m, task.next());
     let previous = word(m, task.prev());
     put(m, Task(GuestAddress(previous)).next(), next);
@@ -430,11 +510,17 @@ fn requeue_priority<M: Machine>(
     false
 }
 
-/// `FUN_00044aa8`: reinsert a waiter into its priority-ordered object queue.
+/// Whether `queue`'s configuration attribute bit 0 orders it by priority.
+#[inline(always)]
+fn priority_ordered<M: Machine>(m: &M, queue: WaitQueue) -> bool {
+    word(m, GuestAddress(word(m, queue.config()))) & 1 != 0
+}
+
+/// A `0x449c0`: reinsert a waiter into its priority-ordered object queue. The FIFO-only control leaves every queue
+/// in arrival order.
 #[inline(never)]
 fn reorder_wait_queue<M: Machine>(m: &M, queue: WaitQueue, task: Task) {
-    let config = word(m, queue.config());
-    if word(m, GuestAddress(config)) & 1 == 0 {
+    if !priority_ordered(m, queue) || cfg!(feature = "fifo-only-control") {
         return;
     }
     let next = word(m, task.next());
@@ -550,6 +636,7 @@ pub fn terminate<M: Machine>(m: &M, domain: Domain, id: EncodedId) -> Result<(),
     let saved = lock(m, record.scheduler_lock());
     let state = byte(m, task.state());
     if state == 0 {
+        m.note(Entry::Terminate, Outcome::Refused, task, id.raw() as u32);
         unlock(m, record.scheduler_lock(), saved);
         return Err(ServiceError::Dormant);
     }
@@ -566,8 +653,10 @@ pub fn terminate<M: Machine>(m: &M, domain: Domain, id: EncodedId) -> Result<(),
             let flags = byte(m, task.flags());
             let result = if flags & TaskFlags::QUEUED_ACTIVATION.0 != 0 {
                 put_byte(m, task.flags(), flags & !TaskFlags::QUEUED_ACTIVATION.0);
+                m.note(Entry::Terminate, Outcome::Terminated, task, id.raw() as u32);
                 Ok(())
             } else {
+                m.note(Entry::Terminate, Outcome::Refused, task, id.raw() as u32);
                 Err(ServiceError::Dormant)
             };
             // Stock returns here with IRQ still masked; every other path restores it.
@@ -581,6 +670,7 @@ pub fn terminate<M: Machine>(m: &M, domain: Domain, id: EncodedId) -> Result<(),
         lock_masked(m, owner.object_lock());
         lock_masked(m, record.scheduler_lock());
         if word(m, task.terminate_pending()) == 0 {
+            m.note(Entry::Terminate, Outcome::Abandoned, task, id.raw() as u32);
             m.lock_release(record.scheduler_lock());
             m.lock_release(owner.object_lock());
             m.restore(saved);
@@ -599,6 +689,7 @@ pub fn terminate<M: Machine>(m: &M, domain: Domain, id: EncodedId) -> Result<(),
             dispatch = true;
         }
     }
+    m.note(Entry::Terminate, Outcome::Terminated, task, id.raw() as u32);
     if dispatch {
         notify_then_switch(m, record, record.scheduler_lock(), saved, SwitchReason::Terminate);
     } else {
@@ -642,12 +733,22 @@ pub fn change_priority<M: Machine>(
     let effective = priority.effective(word(m, definition(m, task).priority()));
     let saved = lock(m, record.scheduler_lock());
     let state = byte(m, task.state());
+    let value = effective as u32;
     if state == 0 || (task == running(m, &words) && word(m, task.context_discarded()) != 0) {
+        m.note(Entry::ChangePriority, Outcome::Refused, task, value);
         unlock(m, record.scheduler_lock(), saved);
         return Err(ServiceError::Dormant);
     }
+    if m.lose_boost(task, effective) {
+        m.note(Entry::ChangePriority, Outcome::PriorityLost, task, value);
+        unlock(m, record.scheduler_lock(), saved);
+        return Ok(());
+    }
     if state & TaskState::READY.bits() != 0 {
-        if !requeue_priority(m, record, task, effective) {
+        let outcome = if task == running(m, &words) { Outcome::PriorityRunning } else { Outcome::PriorityReady };
+        let dispatch = requeue_priority(m, record, task, effective);
+        m.note(Entry::ChangePriority, outcome, task, value);
+        if !dispatch {
             unlock(m, record.scheduler_lock(), saved);
         } else {
             notify_then_switch(m, record, record.scheduler_lock(), saved, SwitchReason::Priority);
@@ -656,6 +757,7 @@ pub fn change_priority<M: Machine>(
     }
     if state & TaskState::OWNER_LOCK_QUEUED.bits() == 0 {
         put_byte(m, task.priority(), effective);
+        m.note(Entry::ChangePriority, Outcome::PriorityWaiting, task, value);
         unlock(m, record.scheduler_lock(), saved);
         return Ok(());
     }
@@ -667,6 +769,7 @@ pub fn change_priority<M: Machine>(
     lock_masked(m, owner.object_lock());
     lock_masked(m, record.scheduler_lock());
     if word(m, task.priority_change_pending()) == 0 {
+        m.note(Entry::ChangePriority, Outcome::PriorityDeferred, task, value);
         m.lock_release(record.scheduler_lock());
         m.lock_release(owner.object_lock());
         m.restore(saved);
@@ -675,7 +778,10 @@ pub fn change_priority<M: Machine>(
     put_byte(m, task.priority(), word(m, task.pending_priority()) as u8);
     put(m, task.priority_change_pending(), 0);
     let wait = WaitBlock(GuestAddress(word(m, task.wait())));
-    reorder_wait_queue(m, WaitQueue(GuestAddress(word(m, wait.queue()))), task);
+    let queue = WaitQueue(GuestAddress(word(m, wait.queue())));
+    let outcome = if priority_ordered(m, queue) { Outcome::PriorityOrdered } else { Outcome::PriorityFifo };
+    m.note(Entry::ChangePriority, outcome, task, value);
+    reorder_wait_queue(m, queue, task);
     m.lock_release(owner.object_lock());
     unlock(m, record.scheduler_lock(), saved);
     Ok(())
@@ -711,10 +817,12 @@ pub fn timed_sleep<M: Machine>(m: &M, domain: Domain, timeout: Ticks) -> i32 {
     let flags = byte(m, task.flags());
     if flags & TaskFlags::QUEUED_WAKEUP.0 != 0 {
         put_byte(m, task.flags(), flags & !TaskFlags::QUEUED_WAKEUP.0);
+        m.note(Entry::TimedSleep, Outcome::Consumed, task, timeout.0 as u32);
         unlock(m, record.scheduler_lock(), saved);
         return 0;
     }
     if timeout.0 == 0 {
+        m.note(Entry::TimedSleep, Outcome::Expired, task, 0);
         unlock(m, record.scheduler_lock(), saved);
         return -50;
     }
@@ -731,6 +839,7 @@ pub fn timed_sleep<M: Machine>(m: &M, domain: Domain, timeout: Ticks) -> i32 {
     } else {
         put(m, wait.result(), 0);
     }
+    m.note(Entry::TimedSleep, Outcome::Armed, task, timeout.0 as u32);
     m.lock_release(record.scheduler_lock());
     m.switch_window(task);
     m.switch(SwitchReason::Sleep);
@@ -758,15 +867,17 @@ pub(crate) fn release<M: Machine>(m: &M, domain: Domain, id: EncodedId, handler:
     }
     let saved = lock(m, record.scheduler_lock());
     let state = byte(m, task.state());
+    let entry = if handler { Entry::HandlerRelease } else { Entry::ReleaseWait };
     if state & TaskState::WAIT.bits() == 0 {
+        m.note(entry, Outcome::Refused, task, id.raw() as u32);
         unlock(m, record.scheduler_lock(), saved);
         return Err(ServiceError::NotWaiting);
     }
     if state & TaskState::OBJECT_QUEUED.bits() == 0 {
-        release_waiting(m, domain, record, task, saved, handler);
+        release_waiting(m, domain, record, task, saved, handler, id);
         return Ok(());
     }
-    release_queued(m, domain, record, task, saved, handler)
+    release_queued(m, domain, record, task, saved, handler, id)
 }
 
 #[inline(never)]
@@ -777,8 +888,10 @@ fn release_waiting<M: Machine>(
     task: Task,
     saved: InterruptState,
     handler: bool,
+    id: EncodedId,
 ) {
     let dispatch = release_locked(m, record, task);
+    m.note(if handler { Entry::HandlerRelease } else { Entry::ReleaseWait }, Outcome::Released, task, id.raw() as u32);
     if dispatch {
         if handler {
             put(m, domain.words().reschedule, 1);
@@ -799,8 +912,10 @@ fn release_queued<M: Machine>(
     task: Task,
     saved: InterruptState,
     handler: bool,
+    id: EncodedId,
 ) -> Result<(), ServiceError> {
     let words = domain.words();
+    let entry = if handler { Entry::HandlerRelease } else { Entry::ReleaseWait };
     let owner = owner_context(m, &words, task).ok_or(ServiceError::InvalidId)?;
     put(m, task.cancel_pending(), 1);
     m.lock_release(record.scheduler_lock());
@@ -808,6 +923,7 @@ fn release_queued<M: Machine>(
     lock_masked(m, owner.object_lock());
     lock_masked(m, record.scheduler_lock());
     if word(m, task.cancel_pending()) == 0 {
+        m.note(entry, Outcome::Abandoned, task, id.raw() as u32);
         m.lock_release(record.scheduler_lock());
         m.lock_release(owner.object_lock());
         m.restore(saved);
@@ -815,6 +931,7 @@ fn release_queued<M: Machine>(
     }
     put(m, task.cancel_pending(), 0);
     let dispatch = release_locked(m, record, task);
+    m.note(entry, Outcome::Released, task, id.raw() as u32);
     m.lock_release(owner.object_lock());
     if dispatch {
         if handler {
@@ -880,7 +997,9 @@ pub fn delay<M: Machine>(m: &M, domain: Domain, delay_ticks: Ticks) -> i32 {
     put(m, wait.result(), timer.0 .0);
     put(m, timer.callback(), delay_callback(domain));
     put(m, timer.argument(), task.0 .0);
-    arm_timer(m, record, timer, clock(m, record).wrapping_add(delay_ticks.0 as u32));
+    let expiry = clock(m, record).wrapping_add(delay_ticks.0 as u32);
+    arm_timer(m, record, timer, expiry);
+    m.note(Entry::Delay, Outcome::Armed, task, expiry);
     m.lock_release(record.scheduler_lock());
     m.switch_window(task);
     m.switch(SwitchReason::Delay);

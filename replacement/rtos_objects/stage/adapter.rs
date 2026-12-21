@@ -7,7 +7,7 @@ mod objects;
 #[allow(unused_imports)]
 pub use objects::{
     admission, block, create, id, layout, locked, matching, message, order, status, teardown,
-    timeout, wake,
+    timeout, wait, wake,
 };
 
 mod abi;

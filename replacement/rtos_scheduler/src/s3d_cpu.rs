@@ -2,6 +2,8 @@ use core::arch::asm;
 use core::ptr::{read_volatile, write_volatile};
 use super::s3d::layout::{Domain, GuestAddress, KernelContext, LockRecord, Task};
 use super::s3d::{InterruptState, Machine, SwitchReason, TimerEntry};
+#[cfg(feature = "k7b")]
+use super::s3d::{Entry, Outcome};
 #[cfg(not(feature = "timer-entry"))]
 use super::s3d::timer_heap_active;
 extern "C" {
@@ -30,7 +32,9 @@ pub struct Cpu {
 
 impl Cpu {
     /// # Safety
-    /// The executing core uses `domain`'s published root and owned scheduler, timer, and context-switch bindings.
+    /// The executing core runs `domain`'s published root, and the link binds the `s3d_*` seams to that domain's
+    /// S1 remove, insert, reset, prepare and notify, its S2 dispatcher entry and its timer insert and remove, stock
+    /// or owned with the stock ABI. K7b binds loader A's stock S1/S2 and K1's timer.
     pub const unsafe fn claim(domain: Domain) -> Self { Self { domain } }
 
     pub const fn domain(&self) -> Domain { self.domain }
@@ -203,6 +207,18 @@ impl Machine for Cpu {
     #[inline(always)]
     fn timer_remove(&self, context: KernelContext, entry: TimerEntry) {
         unsafe { s3d_timer_remove(context.0 .0, entry.0 .0) };
+    }
+
+    #[cfg(feature = "k7b")]
+    #[inline(always)]
+    fn note(&self, entry: Entry, outcome: Outcome, task: Task, value: u32) {
+        super::k7b::note(entry, outcome, task, value)
+    }
+
+    #[cfg(feature = "lost-boost-control")]
+    #[inline(always)]
+    fn lose_boost(&self, task: Task, priority: u8) -> bool {
+        super::k7b::lose_boost(task, priority)
     }
 
     #[inline(always)]

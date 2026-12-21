@@ -23,7 +23,7 @@ xm1_rust_staticlib(
     name = "semaphore-rust",
     src = "src/lib.rs",
     crate_name = "xm1_rtos_semaphore",
-    data = _MODULES + ["//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs"],
+    data = _MODULES + ["//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs"],
 )
 
 [
@@ -31,7 +31,7 @@ xm1_rust_staticlib(
         name = "semaphore-stage-%s" % domain,
         src = "stage/adapter.rs",
         crate_name = "xm1_rtos_semaphore_stage",
-        data = _MODULES + ["src/lib.rs", "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs"],
+        data = _MODULES + ["src/lib.rs", "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs"],
         rustc_flags = [
             "--cfg",
             "'feature=\"domain-%s\"'" % domain,
@@ -83,7 +83,7 @@ _K3_RUNS = {
             "src/lib.rs",
             "stage/k3.rs",
             "stage/semaphore_progress.rs",
-            "//replacement/rtos_layout:src/lib.rs",
+            "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs",
             "//replacement/rtos_reservation:src/lib.rs",
         ],
         rlib_deps = {"xm1_trace_wire": "//replacement/trace/wire:arm"},
@@ -134,7 +134,7 @@ genrule(
         "src/lib.rs",
         "src/sim.rs",
         "src/tests.rs",
-        "//replacement/rtos_layout:src/lib.rs",
+        "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs",
         "//replacement/rtos_reservation:src/lib.rs",
         "//replacement/rtos_scheduler:scheduler-host-rlib",
     ],
@@ -159,7 +159,7 @@ genrule(
     name = "layout-facts-build",
     srcs = [
         "native/layout-facts.rs",
-        "//replacement/rtos_layout:src/lib.rs",
+        "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs",
         "//replacement/rtos_reservation:src/lib.rs",
     ],
     outs = ["layout-facts-bin"],

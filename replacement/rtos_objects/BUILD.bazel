@@ -24,7 +24,7 @@ xm1_rust_staticlib(
         "src/teardown.rs",
         "src/timeout.rs",
         "src/wake.rs",
-        "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs",
+        "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs",
     ],
 )
 
@@ -38,7 +38,7 @@ xm1_rust_staticlib(
             "//replacement/rtos_scheduler:src/s3a.rs",
             "//replacement/rtos_scheduler:src/s3b.rs",
             "//replacement/rtos_scheduler:src/tests.rs",
-            "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs",
+            "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs",
         ],
         rustc_flags = ["-C", "jump-tables=yes", "--cfg", "'feature=\"domain-%s\"'" % domain, "--cfg", "'feature=\"component\"'"],
     )
@@ -50,7 +50,7 @@ xm1_rust_staticlib(
         name = "scheduler-s2-%s-component" % domain,
         src = "//replacement/rtos_scheduler:src/s2.rs",
         crate_name = "xm1_rtos_scheduler_s2",
-        data = ["//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs"],
+        data = ["//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs"],
         rustc_flags = ["-C", "jump-tables=yes", "--cfg", "'feature=\"domain-%s\"'" % domain, "--cfg", "'feature=\"component\"'"],
     )
     for domain in ["a", "b"]
@@ -78,7 +78,7 @@ xm1_rust_staticlib(
             "src/teardown.rs",
             "src/timeout.rs",
             "src/wake.rs",
-            "//replacement/rtos_layout:src/lib.rs",
+            "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs",
             "//replacement/rtos_reservation:src/lib.rs",
         ],
         rustc_flags = [
@@ -123,7 +123,7 @@ xm1_rust_staticlib(
             "src/teardown.rs",
             "src/timeout.rs",
             "src/wake.rs",
-            "//replacement/rtos_layout:src/lib.rs",
+            "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs",
             "//replacement/rtos_reservation:src/lib.rs",
         ],
         rustc_flags = [
@@ -188,7 +188,7 @@ genrule(
         "src/teardown.rs",
         "src/timeout.rs",
         "src/wake.rs",
-        "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs",
+        "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs",
         "//replacement/rtos_scheduler:scheduler-host-rlib",
     ],
     outs = ["objects-smoke-bin"],
@@ -215,7 +215,7 @@ genrule(
         "src/tests.rs",
         "src/timeout.rs",
         "src/wake.rs",
-        "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs",
+        "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs",
         "//replacement/rtos_scheduler:scheduler-host-rlib",
     ],
     outs = ["objects-host-tests-bin"],
@@ -340,7 +340,7 @@ _K4_RUNS = {
             "src/teardown.rs",
             "src/timeout.rs",
             "src/wake.rs",
-            "//replacement/rtos_layout:src/lib.rs",
+            "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs",
             "//replacement/rtos_reservation:src/lib.rs",
         ],
         rlib_deps = {"xm1_trace_wire": "//replacement/trace/wire:arm"},
@@ -410,7 +410,7 @@ _K5_RUNS = {
         crate_name = "xm1_rtos_k5_helpers",
         data = [
             "stage/helper_progress.rs",
-            "//replacement/rtos_layout:src/lib.rs",
+            "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs",
             "//replacement/rtos_reservation:src/lib.rs",
         ],
         rlib_deps = {"xm1_trace_wire": "//replacement/trace/wire:arm"},

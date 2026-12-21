@@ -685,3 +685,47 @@ pub mod task_progress {
     const _: () = assert!(READIED == 0x5c && WINDOW_BYTES == 0xb8 && WINDOW_BYTES <= 248);
     const _: () = assert!(BASE >= super::own_first_progress::BASE + super::own_first_progress::BYTES);
 }
+
+/// Owned domain-A task lifecycle counters (K7b) in the fixed bank, written through the uncached alias by the S3d
+/// bodies and the timeout and delay callbacks with interrupts masked and the scheduler lock held, on core 0.
+/// `[BASE, BASE + WINDOW_BYTES)` is the USB witness window.
+pub mod lifecycle_progress {
+    pub const BASE: u32 = 0xb2_0300;
+    pub const ALIAS: u32 = 0x4000_0000;
+    /// Staged with the owned services, followed by the image's build id; an image without them reads 0 here.
+    pub const MAGIC: u32 = u32::from_le_bytes(*b"LCP1");
+    pub const MAGIC_WORD: u32 = BASE;
+    pub const BUILD: u32 = 0x04;
+    /// One row per `GATE_TASKS` entry (domain A task slots): the last K7b operation on the task as entry code
+    /// (bits 0..16) | outcome << 16, the task's T+0x0c word after it, the A tick it ran at, and its value: the new
+    /// priority for `+0x1c`, the expiry for `+0x4c`, the timeout for `+0x28`, the encoded id for `+0x18`, `+0x38`
+    /// and `+0x3c`, the stored result for the timeout callback. The delay callback keeps the expiry.
+    pub const GATE: u32 = 0x08;
+    /// Task 34 makes 12,526 of the route's 15,298 `+0x1c` calls, Tasks 9 and 36 1,380 each; Tasks 33, 10 and 35 make
+    /// its 17 `+0x4c` calls.
+    pub const GATE_TASKS: [u32; 6] = [34, 9, 36, 33, 10, 35];
+    pub const GATE_ROW_BYTES: u32 = 16;
+    /// One word per outcome, in `OUTCOMES` order, each wrapping.
+    pub const OUTCOME_COUNTS: u32 = GATE + GATE_ROW_BYTES * GATE_TASKS.len() as u32;
+    pub const OUTCOMES: [&str; 18] = [
+        "priority-running", "priority-ready", "priority-waiting", "priority-fifo", "priority-ordered",
+        "priority-deferred", "priority-lost", "armed", "consumed", "expired", "terminated", "released", "abandoned",
+        "refused", "timeout-object", "timeout-sleep", "timeout-abandoned", "delay-elapsed",
+    ];
+    /// Delay callbacks of a gate task that ran 10 or more ticks after the expiry its row holds.
+    pub const DELAY_LATE: u32 = OUTCOME_COUNTS + 4 * OUTCOMES.len() as u32;
+    /// The task record of the last terminate, release or lost-boost control call, and that call's op.
+    pub const LAST_TARGET: u32 = DELAY_LATE + 0x04;
+    pub const LAST_OP: u32 = DELAY_LATE + 0x08;
+    /// The control variants' count of examined calls.
+    pub const CONTROL: u32 = DELAY_LATE + 0x0c;
+    /// Calls that took the scheduler lock, one word per `ENTRIES` code, each wrapping.
+    pub const CALLS: u32 = DELAY_LATE + 0x10;
+    /// Root-table slot offsets, then the timeout and delay callbacks by their entry's low 12 bits (A `0x44318`,
+    /// `0x44634`).
+    pub const ENTRIES: [u32; 8] = [0x18, 0x1c, 0x28, 0x38, 0x3c, 0x4c, 0x318, 0x634];
+    pub const WINDOW_BYTES: u32 = CALLS + 4 * ENTRIES.len() as u32;
+    pub const BYTES: u32 = WINDOW_BYTES;
+    const _: () = assert!(OUTCOME_COUNTS == 0x68 && DELAY_LATE == 0xb0 && WINDOW_BYTES == 0xe0 && WINDOW_BYTES <= 248);
+    const _: () = assert!(BASE >= super::task_progress::BASE + super::task_progress::BYTES);
+}
