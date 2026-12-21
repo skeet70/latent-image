@@ -1,0 +1,335 @@
+//! The tick leaves. Core 0's runs every tick from the first; it streams the form's frame, each word read as its
+//! first bit starts, until the healthy latch, then sends W0's calibration, and streams core 1's fault frame once
+//! core 1's W2 counted an entry. Core 1's (the failover) claims the lamp once the tick cell has not moved for
+//! `STALL_TICKS` of its own ticks, and core 0's leaf stops storing from then on.
+
+use crate::bus::{drive_lamp, Bus, TICK_CELL};
+use crate::channel;
+use crate::fault;
+use crate::form::{read_word, Form, Load};
+use crate::page::{self, core0, core1, flag, frame, owner, phase, status, trigger};
+
+/// Where a stream's state lives: core 0's or core 1's block.
+#[derive(Clone, Copy)]
+pub struct Stream {
+    pub slot: u32,
+    pub countdown: u32,
+    pub cycle: u32,
+    pub word: u32,
+    pub frame: u32,
+}
+
+impl Stream {
+    pub const fn core0(form: &Form) -> Self {
+        let base = form.core0;
+        Self { slot: base + core0::SLOT, countdown: base + core0::COUNTDOWN, cycle: base + core0::CYCLE, word: base + core0::WORD, frame: base + core0::FRAME }
+    }
+
+    pub const fn core1(form: &Form) -> Self {
+        let base = form.core1;
+        Self { slot: base + core1::SLOT, countdown: base + core1::COUNTDOWN, cycle: base + core1::CYCLE, word: base + core1::WORD, frame: base + core1::FRAME }
+    }
+}
+
+/// S2c's lamp code: 0 healthy (mask 0x3f and Task 1 started), 1 machine 5 at 1, 2..5 machine 2 at 1..4, 6 gate
+/// passed with Task 1 not started, 7 other.
+pub fn stall_code(machine2: u16, machine5: u16, gate_passed: bool, task1_started: bool) -> u32 {
+    if gate_passed && task1_started {
+        0
+    } else if machine5 == 1 {
+        1
+    } else if (1..=4).contains(&machine2) {
+        machine2 as u32 + 1
+    } else if gate_passed {
+        6
+    } else {
+        7
+    }
+}
+
+/// The status word without its cycle and sender bits, and the lamp code.
+#[inline(never)]
+pub fn status<B: Bus>(bus: &mut B, form: &Form) -> (u32, u32) {
+    let base = form.core0;
+    let mask = bus.load32(form.gate.mask);
+    let code = stall_code(bus.load16(form.gate.machine2), bus.load16(form.gate.machine5), mask == 0x3f, bus.load8(form.gate.task1_state) != 0);
+    let mut word = (mask & 0xff) << status::MASK_SHIFT | code << status::CODE_SHIFT;
+    if code != 0 {
+        word |= status::PENDING;
+    }
+    if bus.load32(base + core0::FAULT_B) != 0 {
+        word |= status::CORE1_FAULT;
+    }
+    if bus.load32(base + core0::FAULT_A) != 0 {
+        word |= status::CORE0_FAULT;
+    }
+    if bus.load32(base + core0::PHASE) != phase::STREAM {
+        word |= status::LATCHED;
+    }
+    let armed = bus.load32(base + core0::TRIGGER);
+    if armed & trigger::PLAYED != 0 {
+        word |= status::PLAYED;
+    }
+    if armed & trigger::ARMED != 0 {
+        word |= status::ARMED;
+    }
+    if armed & trigger::DUE != 0 {
+        word |= status::DUE;
+    }
+    (word, code)
+}
+
+/// Counts a change of the gate states or mask at `tick`.
+#[inline(never)]
+fn track_gate<B: Bus>(bus: &mut B, form: &Form, tick: u32) {
+    let base = form.core0;
+    let signature = read_word(bus, form.gate_states, 0, 0) ^ bus.load32(form.gate.mask).rotate_left(13);
+    if signature != bus.load32(base + core0::SIGNATURE) {
+        bus.store32(base + core0::SIGNATURE, signature);
+        let changes = bus.load32(base + core0::CHANGES);
+        bus.store32(base + core0::CHANGES, changes.saturating_add(1));
+        bus.store32(base + core0::CHANGE_TICK, tick);
+    }
+}
+
+#[inline(never)]
+fn progress<B: Bus>(bus: &mut B, form: &Form) -> u32 {
+    let base = form.core0;
+    let since = bus.load32(TICK_CELL).wrapping_sub(bus.load32(base + core0::CHANGE_TICK));
+    bus.load32(base + core0::CHANGES).min(0xffff) | since.min(0xffff) << 16
+}
+
+/// Stores the lamp when `lit` differs from its level or nothing stored yet.
+#[inline(never)]
+pub fn drive<B: Bus>(bus: &mut B, form: &Form, lit: bool) {
+    let level = form.core0 + core0::LEVEL;
+    let stores = form.core0 + core0::STORES;
+    let count = bus.load32(stores);
+    if count == 0 || (bus.load32(level) != 0) != lit {
+        drive_lamp(bus, lit);
+        bus.store32(level, lit as u32);
+        bus.store32(stores, count.wrapping_add(1));
+    }
+}
+
+/// Word `index` of a frame of `kind`; `extra` is OR-ed into the status word.
+#[inline(never)]
+fn frame_word<B: Bus>(bus: &mut B, form: &Form, kind: u32, index: u32, extra: u32) -> u32 {
+    if kind == frame::FAULT_B {
+        let class = bus.load32(form.record_b);
+        let count = bus.load32(form.core0 + core0::FAULT_B) & 0xffff;
+        return fault::fault_word(bus, index, page::FAULT_TAG, class, form.record_b + 4, 1, count, form.running[1]);
+    }
+    let (status_word, _) = status(bus, form);
+    let progress_word = progress(bus, form);
+    read_word(bus, form.words[index as usize], status_word | extra, progress_word)
+}
+
+/// One tick of `stream`: the next half-bit when the countdown ran out, the next frame after the last half-bit.
+/// `extra` is OR-ed into the status word with the frame's cycle.
+#[inline(never)]
+pub fn stream_step<B: Bus>(bus: &mut B, form: &Form, stream: Stream, extra: u32) {
+    let cycle = bus.load32(stream.cycle);
+    let countdown = bus.load32(stream.countdown);
+    if cycle != 0 && countdown != 0 {
+        bus.store32(stream.countdown, countdown - 1);
+        return;
+    }
+    let mut slot = bus.load32(stream.slot).wrapping_add(1);
+    let mut shape = bus.load32(stream.frame);
+    let mut cycle = cycle;
+    if cycle == 0 || slot >= channel::slots(shape & 0xffff) {
+        shape = if bus.load32(form.core0 + core0::FAULT_B) != 0 {
+            frame::FAULT_B << 16 | fault::FRAME_WORDS
+        } else {
+            frame::STATUS << 16 | form.words.len() as u32
+        };
+        bus.store32(stream.frame, shape);
+        cycle = cycle.wrapping_add(1);
+        bus.store32(stream.cycle, cycle);
+        slot = 0;
+    }
+    bus.store32(stream.slot, slot);
+    let half = half_bit(bus, form);
+    bus.store32(stream.countdown, half - 1);
+    let lit = match channel::position(slot) {
+        None => slot < channel::SYNC_LIT,
+        Some((index, bit, second)) => {
+            let word = if bit == 0 && !second {
+                let word = frame_word(bus, form, shape >> 16, index, extra | (cycle & 0xff) << status::CYCLE_SHIFT);
+                bus.store32(stream.word, word);
+                word
+            } else {
+                bus.load32(stream.word)
+            };
+            channel::lit(word, slot)
+        }
+    };
+    drive(bus, form, lit);
+}
+
+#[inline(never)]
+pub fn half_bit<B: Bus>(bus: &mut B, form: &Form) -> u32 {
+    or_default(bus.load32(form.core0 + core0::HALF_BIT), page::DEFAULT_HALF_BIT)
+}
+
+#[inline(never)]
+fn or_default(value: u32, default: u32) -> u32 {
+    if value == 0 { default } else { value }
+}
+
+/// The test terminal's arm (`page::trigger`): after the receipt shows play-complete, the first change of the USB
+/// rows' tick words arms it with the diagnostic stream word recorded, and `QUIET` ticks without a further change
+/// make it due. It is never due without the arm.
+#[inline(never)]
+fn trigger_step<B: Bus>(bus: &mut B, form: &Form, tick: u32) {
+    let Some(t) = form.trigger else { return };
+    let base = form.core0;
+    let state = bus.load32(base + core0::TRIGGER);
+    let diagnostic = bus.load32(t.diagnostic_stream);
+    if state & trigger::ARMED == 0 {
+        if let Some(cells) = form.journal {
+            bus.store32(cells[1], diagnostic);
+        }
+    }
+    if state & trigger::DUE != 0 || bus.load32(t.helper_magic) != t.helper_magic_value {
+        return;
+    }
+    let mut stamp = 0u32;
+    for row in 0..t.row_count {
+        stamp = stamp.wrapping_add(bus.load32(t.rows + row * t.row_bytes + 4));
+    }
+    if state & trigger::PLAYED == 0 {
+        if bus.load32(t.phase) == t.played {
+            bus.store32(base + core0::ACTIVITY_STAMP, stamp);
+            bus.store32(base + core0::TRIGGER, trigger::PLAYED);
+        }
+        return;
+    }
+    if stamp != bus.load32(base + core0::ACTIVITY_STAMP) {
+        bus.store32(base + core0::ACTIVITY_STAMP, stamp);
+        bus.store32(base + core0::ACTIVITY_TICK, tick);
+        if state & trigger::ARMED == 0 {
+            bus.store32(base + core0::DIAGNOSTIC_STREAM, diagnostic);
+            bus.store32(base + core0::TRIGGER, state | trigger::ARMED);
+        }
+        return;
+    }
+    let quiet = or_default(bus.load32(base + core0::QUIET), page::DEFAULT_QUIET);
+    if state & trigger::ARMED != 0 && tick.wrapping_sub(bus.load32(base + core0::ACTIVITY_TICK)) >= quiet {
+        bus.store32(base + core0::TRIGGER, state | trigger::DUE);
+    }
+}
+
+/// W0 after the latch: `CALIBRATION_WORD` framed once at each of `CALIBRATION_HALF_BITS`. `SLOT` holds the segment
+/// in bits 16..32 and the half-bit in bits 0..16.
+#[inline(never)]
+fn calibration_step<B: Bus>(bus: &mut B, form: &Form) {
+    let base = form.core0;
+    let countdown = base + core0::COUNTDOWN;
+    let left = bus.load32(countdown);
+    if left > 1 {
+        bus.store32(countdown, left - 1);
+        return;
+    }
+    let (mut segment, mut slot) = if bus.load32(base + core0::PHASE) == phase::CALIBRATION {
+        let at = bus.load32(base + core0::SLOT);
+        (at >> 16, (at & 0xffff) + 1)
+    } else {
+        (0, 0)
+    };
+    if slot >= channel::slots(1) {
+        segment += 1;
+        slot = 0;
+    }
+    if segment as usize >= channel::CALIBRATION_HALF_BITS.len() {
+        bus.store32(base + core0::PHASE, phase::QUIET);
+        drive(bus, form, false);
+        return;
+    }
+    bus.store32(base + core0::PHASE, phase::CALIBRATION);
+    bus.store32(base + core0::SLOT, segment << 16 | slot);
+    bus.store32(countdown, channel::CALIBRATION_HALF_BITS[segment as usize]);
+    drive(bus, form, channel::lit(channel::CALIBRATION_WORD, slot));
+}
+
+/// Core 0's leaf, called from `0x40b58` on core index 0.
+#[inline(never)]
+pub fn core0_tick<B: Bus>(bus: &mut B, form: &Form) {
+    let base = form.core0;
+    if bus.load32(base + core0::MAGIC) != page::MAGIC_VALUE {
+        return;
+    }
+    let tick = bus.load32(TICK_CELL);
+    let flags = bus.load32(base + core0::FLAGS);
+    if flags & flag::TRIGGER != 0 {
+        trigger_step(bus, form, tick);
+    }
+    track_gate(bus, form, tick);
+    let (status_word, code) = status(bus, form);
+    if let Some(cells) = form.journal {
+        bus.store32(cells[0], status_word);
+        let stores = bus.load32(base + core0::STORES);
+        bus.store32(cells[2], stores);
+    }
+    if bus.load32(base + core0::OWNER) != owner::CORE0 {
+        return;
+    }
+    let fault_b = bus.load32(base + core0::FAULT_B) != 0;
+    match bus.load32(base + core0::PHASE) {
+        phase::STREAM => {
+            if flags & flag::LATCH != 0 && code == 0 && !fault_b {
+                bus.store32(base + core0::LATCH_TICK, tick);
+                let next = if flags & flag::CALIBRATE != 0 { phase::CALIBRATION_WAIT } else { phase::QUIET };
+                bus.store32(base + core0::PHASE, next);
+                let delay = or_default(bus.load32(base + core0::CALIBRATION_DELAY), page::DEFAULT_CALIBRATION_DELAY);
+                bus.store32(base + core0::COUNTDOWN, delay);
+                drive(bus, form, false);
+                return;
+            }
+            stream_step(bus, form, Stream::core0(form), 0);
+        }
+        phase::CALIBRATION_WAIT | phase::CALIBRATION => calibration_step(bus, form),
+        phase::QUIET => {
+            if fault_b {
+                bus.store32(base + core0::PHASE, phase::STREAM);
+                bus.store32(base + core0::CYCLE, 0);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Core 1's failover leaf, called from `0xd0b58` on core index 1.
+#[inline(never)]
+pub fn core1_tick<B: Bus>(bus: &mut B, form: &Form) {
+    let base = form.core0;
+    if bus.load32(base + core0::MAGIC) != page::MAGIC_VALUE {
+        return;
+    }
+    let seen_at = form.core1 + core1::SEEN_TICK;
+    let stall_at = form.core1 + core1::STALL;
+    let cell = bus.load32(TICK_CELL);
+    let stopped = cell == bus.load32(seen_at);
+    let stall = if stopped { bus.load32(stall_at).saturating_add(1) } else { 0 };
+    bus.store32(seen_at, cell);
+    bus.store32(stall_at, stall);
+    if bus.load32(base + core0::OWNER) != owner::CORE1 {
+        if stall < page::STALL_TICKS || bus.load32(base + core0::PHASE) == phase::FAULT {
+            return;
+        }
+        bus.store32(base + core0::OWNER, owner::CORE1);
+    }
+    let extra = status::SENT_BY_CORE1 | if stopped { status::CORE0_TICK_STOPPED } else { 0 };
+    stream_step(bus, form, Stream::core1(form), extra);
+}
+
+/// The longest frame a form sends, in words.
+pub fn longest_frame(form: &Form) -> u32 {
+    (form.words.len() as u32).max(fault::FRAME_WORDS)
+}
+
+/// Whether the status word is word 0 and no other word carries it.
+pub fn status_first(form: &Form) -> bool {
+    form.words.iter().enumerate().all(|(index, word)| word.iter().any(|field| field.load == Load::Status) == (index == 0))
+}

@@ -433,7 +433,4 @@ entry!("create", "mov r2, #1", "b xm1_k8_records");
 entry!("delete", "mov r2, #0", "b xm1_k8_records");
 
 #[cfg(all(target_arch = "arm", not(test)))]
-#[panic_handler]
-fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
-    loop {}
-}
+xm1_witness_panic::panic_handler!(xm1_witness_panic::Unit::K8Cyclic);

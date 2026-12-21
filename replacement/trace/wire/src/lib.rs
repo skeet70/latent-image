@@ -387,7 +387,8 @@ pub mod display_progress {
     pub const PRESENTER_CALLS: u32 = FRAME + 0x08;
     pub const PRESENTER_LAST_EVENT: u32 = FRAME + 0x0c;
     pub const PRESENTER_FIRST_TICK: u32 = FRAME + 0x10;
-    /// The lamp: first group << 8 | second group (0 while dark), the tick its cycle started, its stores.
+    /// Written by the witness leaf (`replacement/witness`) on core 0: its status word, the diagnostic stream word
+    /// `0x40a5b5ec` as last sampled (frozen once the test terminal arms), and its lamp stores.
     pub const LAMP_CODE: u32 = FRAME + 0x14;
     pub const LAMP_START_TICK: u32 = FRAME + 0x18;
     pub const LAMP_STORES: u32 = FRAME + 0x1c;
@@ -615,7 +616,12 @@ pub mod helper_progress {
     pub const SITE_ROW_BYTES: u32 = 8;
     pub const WINDOW_BYTES: u32 = SITES + SITE_ROWS * SITE_ROW_BYTES;
     pub const BYTES: u32 = WINDOW_BYTES;
+    /// With K5's `usb-rows` build, `GATE` rows for the USB tasks' slots, after the USB witness window.
+    pub const USB_GATE: u32 = WINDOW_BYTES;
+    pub const USB_TASKS: [u32; 2] = [2, 7];
+    pub const USB_END: u32 = USB_GATE + GATE_ROW_BYTES * USB_TASKS.len() as u32;
     const _: () = assert!(OTHER_SITES == 4 * (SUMMARY_WORDS - 1) && WINDOW_BYTES <= 248);
+    const _: () = assert!(BASE + USB_END <= super::own_first_progress::BASE);
     const _: () = assert!(BASE >= super::flag_progress::BASE + super::flag_progress::BYTES);
 }
 
@@ -764,4 +770,23 @@ pub mod cyclic_progress {
     const _: () = assert!(OP_STOP == OP_START + 1 && CALL_STOP == CALL_START + 8 && CALL_DELETE == CALL_CREATE + 8);
     const _: () = assert!(OTHER_EXPIRIES == 0x74 && WINDOW_BYTES == 0x88 && WINDOW_BYTES <= 248);
     const _: () = assert!(BASE >= super::task_progress::BASE + super::task_progress::BYTES);
+}
+
+/// The witness state (`replacement/witness`) in the K form: core 0's block at `BASE` and core 1's at `CORE1`, both
+/// written through the uncached alias. The stager writes the magic, build id and configuration words; the rest is
+/// zero-backed. `[BASE, BASE + WINDOW_BYTES)` is the USB witness window.
+pub mod witness_progress {
+    pub const BASE: u32 = 0xb2_0300;
+    pub const CORE1: u32 = 0xb2_0400;
+    pub const ALIAS: u32 = 0x4000_0000;
+    pub const MAGIC: u32 = u32::from_le_bytes(*b"WTN1");
+    pub const MAGIC_WORD: u32 = BASE;
+    pub const WINDOW_BYTES: u32 = 0x100;
+    pub const BYTES: u32 = WINDOW_BYTES;
+    pub const CORE1_BYTES: u32 = 0x100;
+    /// Where the witness code is linked, above both blocks.
+    pub const BANK: u32 = 0xb2_0500;
+    pub const BANK_END: u32 = 0xb2_1000;
+    const _: () = assert!(BASE >= super::task_progress::BASE + super::task_progress::BYTES);
+    const _: () = assert!(CORE1 >= BASE + BYTES && BANK >= CORE1 + CORE1_BYTES);
 }

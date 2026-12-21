@@ -92,7 +92,10 @@ _K8_RUNS = {
             "//replacement/rtos_layout:src/lib.rs",
             "//replacement/rtos_reservation:src/lib.rs",
         ],
-        rlib_deps = {"xm1_trace_wire": "//replacement/trace/wire:arm"},
+        rlib_deps = {
+            "xm1_trace_wire": "//replacement/trace/wire:arm",
+            "xm1_witness_panic": "//replacement/witness:panic",
+        },
         rustc_flags = [
             flag
             for feature in ["k8"] + features
