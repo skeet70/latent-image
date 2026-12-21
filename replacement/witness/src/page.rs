@@ -41,6 +41,10 @@ pub mod core0 {
     pub const SIGNATURE: u32 = 0x58;
     pub const CHANGES: u32 = 0x5c;
     pub const CHANGE_TICK: u32 = 0x60;
+    /// Core 0's W2 frame (`fault::FRAME_WORDS` words), written on entry and sent from here, then its `super::step`
+    /// word.
+    pub const FAULT_FRAME: u32 = 0x64;
+    pub const FAULT_STEP: u32 = 0x78;
     /// Configuration: ticks after play-complete without a USB-task release before the test terminal is due.
     pub const DEADLINE: u32 = 0x7c;
     pub const BYTES: u32 = 0x80;
@@ -55,7 +59,10 @@ pub mod core1 {
     /// The tick cell as core 1 last read it, and core 1's ticks since it last moved.
     pub const SEEN_TICK: u32 = 0x14;
     pub const STALL: u32 = 0x18;
-    pub const BYTES: u32 = 0x1c;
+    /// Core 1's W2 frame and step word, as core 0's `FAULT_FRAME` and `FAULT_STEP`.
+    pub const FAULT_FRAME: u32 = 0x1c;
+    pub const FAULT_STEP: u32 = 0x30;
+    pub const BYTES: u32 = 0x34;
 }
 
 pub mod frame {
@@ -65,6 +72,14 @@ pub mod frame {
     pub const FAULT_B: u32 = 1;
     /// The fault frame W2 sends.
     pub const FAULT: u32 = 2;
+}
+
+/// W2's step word: the half-bit slot within the frame, the cycle, the cycles to send and the lamp's level on entry.
+pub mod step {
+    pub const SLOT_MASK: u32 = 0xffff;
+    pub const CYCLE_SHIFT: u32 = 16;
+    pub const CYCLES_SHIFT: u32 = 24;
+    pub const ENTRY_LIT_SHIFT: u32 = 31;
 }
 
 pub mod flag {

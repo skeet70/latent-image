@@ -121,9 +121,14 @@ pub fn progress<B: Bus>(bus: &mut B, form: &Form) -> u32 {
     index | bus.load32(base + core0::CHANGES).min(0xff) << 16 | since.min(0xff) << 24
 }
 
-/// Stores the lamp when `lit` differs from its level or nothing stored yet.
 #[inline(never)]
 pub fn drive<B: Bus>(bus: &mut B, form: &Form, lit: bool) {
+    drive_inline(bus, form, lit)
+}
+
+/// Stores the lamp when `lit` differs from its level or nothing stored yet.
+#[inline(always)]
+pub fn drive_inline<B: Bus>(bus: &mut B, form: &Form, lit: bool) {
     let level = form.core0 + core0::LEVEL;
     let stores = form.core0 + core0::STORES;
     let count = bus.load32(stores);
