@@ -25,7 +25,7 @@ pub mod core0 {
     pub const OWNER: u32 = 0x34;
     /// `super::trigger` bits.
     pub const TRIGGER: u32 = 0x38;
-    /// The tick of the last USB-task release seen after play-complete, and the USB rows' tick words summed.
+    /// The tick of play-complete or of the last USB-task release seen after it, and the USB rows' tick words summed.
     pub const ACTIVITY_TICK: u32 = 0x3c;
     pub const ACTIVITY_STAMP: u32 = 0x40;
     /// The form's diagnostic stream word at the arm.
@@ -41,7 +41,9 @@ pub mod core0 {
     pub const SIGNATURE: u32 = 0x58;
     pub const CHANGES: u32 = 0x5c;
     pub const CHANGE_TICK: u32 = 0x60;
-    pub const BYTES: u32 = 0x64;
+    /// Configuration: ticks after play-complete without a USB-task release before the test terminal is due.
+    pub const DEADLINE: u32 = 0x64;
+    pub const BYTES: u32 = 0x68;
 }
 
 pub mod core1 {
@@ -91,14 +93,17 @@ pub mod owner {
 pub mod trigger {
     pub const PLAYED: u32 = 1;
     pub const ARMED: u32 = 2;
-    /// The test terminal is due; Task 28 takes it.
+    /// The test terminal is due; the leaf takes it on a tick with the global lock free.
     pub const DUE: u32 = 4;
+    /// Set just before the leaf takes the test terminal.
+    pub const FIRED: u32 = 8;
 }
 
 /// Defaults for configuration words left 0.
 pub const DEFAULT_HALF_BIT: u32 = 10;
 pub const DEFAULT_CALIBRATION_DELAY: u32 = 300;
 pub const DEFAULT_QUIET: u32 = 1000;
+pub const DEFAULT_DEADLINE: u32 = 18_000;
 /// Core-1 ticks with the tick cell unmoved before core 1 claims the lamp.
 pub const STALL_TICKS: u32 = 200;
 

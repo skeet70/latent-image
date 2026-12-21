@@ -20,11 +20,13 @@ pub struct Machine {
     pub timer_stopped: bool,
     /// Lamp stores: (counts, lit).
     pub lamp: Vec<(u64, bool)>,
+    /// The tick cell at each test terminal.
+    pub terminals: Vec<u32>,
 }
 
 impl Machine {
     pub fn new() -> Self {
-        Self { words: HashMap::new(), counts: 0, read_step: 30, timer_stopped: false, lamp: Vec::new() }
+        Self { words: HashMap::new(), counts: 0, read_step: 30, timer_stopped: false, lamp: Vec::new(), terminals: Vec::new() }
     }
 
     pub fn put(&mut self, address: u32, value: u32) {
@@ -98,5 +100,9 @@ impl Bus for Machine {
             return;
         }
         self.put(address, value);
+    }
+
+    fn test_terminal(&mut self) {
+        self.terminals.push(self.get(TICK_CELL));
     }
 }

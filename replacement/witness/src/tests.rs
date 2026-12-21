@@ -1,4 +1,4 @@
-use crate::bus::{TICK_CELL, TIMER_RELOAD};
+use crate::bus::{GLOBAL_LOCK, TICK_CELL, TIMER_RELOAD};
 use crate::channel;
 use crate::fault::{self, Outcome};
 use crate::form::Form;
@@ -136,7 +136,63 @@ fn the_test_terminal_is_due_only_after_play_complete_a_usb_release_and_the_quiet
     assert_eq!(machine.get(form.core0 + core0::DIAGNOSTIC_STREAM), 0x00a0_1234);
     machine.put(t.rows + 8 + 4, 2);
     assert_eq!(trigger_run(&mut machine, form, 99), trigger::PLAYED | trigger::ARMED, "due before the quiet time");
-    assert_eq!(trigger_run(&mut machine, form, 2), trigger::PLAYED | trigger::ARMED | trigger::DUE);
+    assert!(machine.terminals.is_empty());
+    let due = machine.get(TICK_CELL) + 2;
+    assert_eq!(trigger_run(&mut machine, form, 50), trigger::PLAYED | trigger::ARMED | trigger::DUE | trigger::FIRED);
+    assert_eq!(machine.terminals, vec![due], "the terminal is taken once, on the tick it fell due");
+}
+
+/// A staged K form with the helper page present, run to play-complete.
+fn played(quiet: u32, deadline: u32) -> Machine {
+    let form = &forms::k::FORM;
+    let t = form.trigger.unwrap();
+    let mut machine = Machine::new();
+    machine.stage(form, 10, flag::TRIGGER, 0, quiet);
+    machine.put(form.core0 + core0::DEADLINE, deadline);
+    machine.put(t.helper_magic, t.helper_magic_value);
+    machine.put(t.phase, t.played);
+    assert_eq!(trigger_run(&mut machine, form, 1), trigger::PLAYED);
+    machine
+}
+
+#[test]
+fn the_due_test_terminal_waits_for_the_global_lock() {
+    let form = &forms::k::FORM;
+    let t = form.trigger.unwrap();
+    let mut machine = played(100, 0);
+    machine.put(t.rows + 4, 1);
+    machine.put(GLOBAL_LOCK, 0x11);
+    assert_eq!(trigger_run(&mut machine, form, 300), trigger::PLAYED | trigger::ARMED | trigger::DUE);
+    assert!(machine.terminals.is_empty(), "taken with the global lock held");
+    machine.put(GLOBAL_LOCK, 0);
+    let free = machine.get(TICK_CELL) + 1;
+    trigger_run(&mut machine, form, 10);
+    assert_eq!(machine.terminals, vec![free]);
+}
+
+#[test]
+fn without_a_usb_release_the_test_terminal_falls_due_at_the_deadline() {
+    let form = &forms::k::FORM;
+    let mut machine = played(100, 2000);
+    let played_at = machine.get(TICK_CELL);
+    trigger_run(&mut machine, form, 1999);
+    assert!(machine.terminals.is_empty());
+    trigger_run(&mut machine, form, 10);
+    assert_eq!(machine.terminals, vec![played_at + 2000]);
+    assert_eq!(machine.get(form.core0 + core0::TRIGGER) & trigger::ARMED, 0);
+}
+
+#[test]
+fn usb_activity_that_never_pauses_for_the_quiet_time_never_takes_the_test_terminal() {
+    let form = &forms::k::FORM;
+    let t = form.trigger.unwrap();
+    let mut machine = played(100, 500);
+    for release in 1..100 {
+        machine.put(t.rows + 4, release);
+        trigger_run(&mut machine, form, 90);
+    }
+    assert_eq!(machine.get(form.core0 + core0::TRIGGER), trigger::PLAYED | trigger::ARMED);
+    assert!(machine.terminals.is_empty());
 }
 
 #[test]
@@ -150,7 +206,8 @@ fn the_test_terminal_never_arms_without_the_helper_page() {
         machine.put(t.rows + 4, row);
         trigger_run(&mut machine, form, 10);
     }
-    assert_eq!(trigger_run(&mut machine, form, 1000), 0);
+    assert_eq!(trigger_run(&mut machine, form, 20_000), 0);
+    assert!(machine.terminals.is_empty());
 }
 
 fn run(machine: &mut Machine, form: &Form, ticks: u32) {
