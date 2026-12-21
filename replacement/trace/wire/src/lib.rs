@@ -751,6 +751,12 @@ pub mod lifecycle_progress {
     pub const ENTRIES: [u32; 8] = [0x18, 0x1c, 0x28, 0x38, 0x3c, 0x4c, 0x318, 0x634];
     pub const WINDOW_BYTES: u32 = CALLS + 4 * ENTRIES.len() as u32;
     pub const BYTES: u32 = WINDOW_BYTES;
+    /// The journal table's spans (page offset, bytes), in copy order: the magic and build id, the gate rows, then the
+    /// outcome counts and `DELAY_LATE`. `STALL_SPAN` is the gate rows: a task stalled before the gate keeps its last
+    /// K7b operation, waiting `T+0x0c` and tick there, Task 34's first.
+    pub const JOURNAL_SPANS: [(u32, u32); 3] = [(0, GATE), (GATE, OUTCOME_COUNTS - GATE), (OUTCOME_COUNTS, LAST_TARGET - OUTCOME_COUNTS)];
+    pub const STALL_SPAN: usize = 1;
+    const _: () = assert!(JOURNAL_SPANS[1].0 == 0x08 && JOURNAL_SPANS[1].1 == 0x60 && JOURNAL_SPANS[2].1 == 0x4c);
     const _: () = assert!(OUTCOME_COUNTS == 0x68 && DELAY_LATE == 0xb0 && WINDOW_BYTES == 0xe0 && WINDOW_BYTES <= 248);
     const _: () = assert!(BASE >= super::task_progress::BASE + super::task_progress::BYTES);
 }
