@@ -1,0 +1,212 @@
+use crate::bus::{TICK_CELL, TIMER_RELOAD};
+use crate::channel;
+use crate::fault::{self, Outcome};
+use crate::form::Form;
+use crate::forms;
+use crate::leaf::{self, Stream};
+use crate::model::Machine;
+use crate::page::{self, core0, core1, flag, owner, trigger};
+use crate::scenarios;
+
+#[test]
+fn a_word_is_33_manchester_bits_with_even_parity() {
+    let word = 0x8000_0001u32;
+    let levels: Vec<bool> = (channel::SYNC..channel::slots(1)).map(|slot| channel::lit(word, slot)).collect();
+    assert_eq!(levels.len(), 66);
+    assert_eq!(&levels[..4], &[true, false, false, true]);
+    assert_eq!(&levels[62..], &[true, false, false, true], "bit 0 then parity 0");
+    let odd = 0x0000_0007u32;
+    assert_eq!((channel::lit(odd, channel::slots(1) - 2), channel::lit(odd, channel::slots(1) - 1)), (true, false), "parity 1");
+}
+
+#[test]
+fn only_the_sync_holds_a_level_for_three_half_bits() {
+    let words = [0xffff_0000u32, 0x0000_ffff, 0xaaaa_5555];
+    let total = channel::slots(3);
+    let level = |slot: u32| channel::position(slot).map_or(slot < channel::SYNC_LIT, |(index, _, _)| channel::lit(words[index as usize], slot));
+    let levels: Vec<bool> = (0..2 * total).map(|slot| level(slot % total)).collect();
+    let mut start = 0;
+    for index in 1..=levels.len() {
+        if index == levels.len() || levels[index] != levels[start] {
+            let at = start as u32 % total;
+            assert!(index - start < 3 || at <= channel::SYNC || at >= total - 1, "a long run at {at}");
+            start = index;
+        }
+    }
+}
+
+#[test]
+fn the_latch_ends_the_stream_and_w0_sends_the_word_at_four_half_bits() {
+    let form = &forms::k::FORM;
+    let mut machine = Machine::new();
+    machine.stage(form, 10, flag::LATCH | flag::CALIBRATE, 30, 0);
+    machine.put(form.gate.mask, 0x3f);
+    for _ in 0..200 {
+        machine.advance_tick(false);
+        leaf::core0_tick(&mut machine, form);
+    }
+    let latch = machine.lamp.len();
+    machine.put_byte(form.gate.task1_state, 4);
+    let segments: u32 = channel::CALIBRATION_HALF_BITS.iter().map(|half| half * channel::slots(1)).sum();
+    for _ in 0..30 + segments + 20 {
+        machine.advance_tick(false);
+        leaf::core0_tick(&mut machine, form);
+    }
+    let stores = &machine.lamp[latch..];
+    let first_lit = stores.iter().position(|&(_, lit)| lit).unwrap();
+    let span = (stores.last().unwrap().0 - stores[first_lit].0) / TIMER_RELOAD as u64;
+    assert_eq!(span as u32, segments, "W0 lasts the four segments");
+    assert_eq!(machine.lamp.last().map(|&(_, lit)| lit), Some(false));
+    assert_eq!(machine.get(form.core0 + core0::PHASE), page::phase::QUIET);
+    let cells = form.journal.expect("K form journal cells");
+    assert_eq!(machine.get(cells[2]), machine.lamp.len() as u32);
+}
+
+#[test]
+fn the_status_word_carries_the_mask_and_the_pending_gate_input() {
+    let form = &forms::k::FORM;
+    let mut machine = Machine::new();
+    machine.stage(form, 10, 0, 0, 0);
+    machine.put(form.gate.mask, 0x2b);
+    machine.put_half(form.gate.machine5, 1);
+    let (word, code) = leaf::status(&mut machine, form);
+    assert_eq!(code, 1);
+    assert_eq!(word & 0xff, 0x2b);
+    assert_eq!(word >> page::status::CODE_SHIFT & 0xf, 1);
+    assert_ne!(word & page::status::PENDING, 0);
+    assert_eq!(leaf::stall_code(3, 0, false, false), 4);
+    assert_eq!(leaf::stall_code(7, 0, true, false), 6);
+    assert_eq!(leaf::stall_code(7, 0, true, true), 0);
+}
+
+#[test]
+fn the_progress_word_counts_gate_changes_and_the_ticks_since_the_last() {
+    let form = &forms::c1::FORM;
+    let mut machine = Machine::new();
+    machine.stage(form, 5, 0, 0, 0);
+    for step in 0..3u16 {
+        machine.put_half(form.gate.machine2, step + 1);
+        for _ in 0..10 {
+            machine.advance_tick(false);
+            leaf::core0_tick(&mut machine, form);
+        }
+    }
+    machine.put(form.gate.mask, 0x07);
+    for _ in 0..25 {
+        machine.advance_tick(false);
+        leaf::core0_tick(&mut machine, form);
+    }
+    assert_eq!(machine.get(form.core0 + core0::CHANGES), 4);
+    let since = machine.get(TICK_CELL) - machine.get(form.core0 + core0::CHANGE_TICK);
+    assert_eq!(since, 24);
+}
+
+fn trigger_run(machine: &mut Machine, form: &Form, ticks: u32) -> u32 {
+    for _ in 0..ticks {
+        machine.advance_tick(false);
+        leaf::core0_tick(machine, form);
+    }
+    machine.get(form.core0 + core0::TRIGGER)
+}
+
+#[test]
+fn the_test_terminal_is_due_only_after_play_complete_a_usb_release_and_the_quiet_time() {
+    let form = &forms::k::FORM;
+    let t = form.trigger.unwrap();
+    let mut machine = Machine::new();
+    machine.stage(form, 10, flag::TRIGGER, 0, 100);
+    machine.put(t.helper_magic, t.helper_magic_value);
+    machine.put(t.diagnostic_stream, 0x00a0_1234);
+    machine.put(t.rows + 4, 7);
+    assert_eq!(trigger_run(&mut machine, form, 50), 0);
+    machine.put(t.rows + 4, 8);
+    assert_eq!(trigger_run(&mut machine, form, 50), 0, "a release before play-complete armed it");
+    machine.put(t.phase, t.played);
+    assert_eq!(trigger_run(&mut machine, form, 500), trigger::PLAYED, "it armed without a release");
+    machine.put(t.rows + 8 + 4, 1);
+    assert_eq!(trigger_run(&mut machine, form, 2), trigger::PLAYED | trigger::ARMED);
+    assert_eq!(machine.get(form.core0 + core0::DIAGNOSTIC_STREAM), 0x00a0_1234);
+    machine.put(t.rows + 8 + 4, 2);
+    assert_eq!(trigger_run(&mut machine, form, 99), trigger::PLAYED | trigger::ARMED, "due before the quiet time");
+    assert_eq!(trigger_run(&mut machine, form, 2), trigger::PLAYED | trigger::ARMED | trigger::DUE);
+}
+
+#[test]
+fn the_test_terminal_never_arms_without_the_helper_page() {
+    let form = &forms::k::FORM;
+    let t = form.trigger.unwrap();
+    let mut machine = Machine::new();
+    machine.stage(form, 10, flag::TRIGGER, 0, 100);
+    machine.put(t.phase, t.played);
+    for row in 0..20 {
+        machine.put(t.rows + 4, row);
+        trigger_run(&mut machine, form, 10);
+    }
+    assert_eq!(trigger_run(&mut machine, form, 1000), 0);
+}
+
+#[test]
+fn w2_blinks_with_the_tick_timer_stopped() {
+    let form = &forms::k::FORM;
+    let mut machine = Machine::new();
+    machine.stage(form, 1, flag::LATCH, 0, 0);
+    machine.timer_stopped = true;
+    let record = 0x4004_f118;
+    machine.put(record + 4 + 0x3c, 0x43610);
+    assert_eq!(fault::fault(&mut machine, form, 2, record + 4, false, false), Outcome::Continue);
+    assert!(machine.lamp.len() > 3 * 40, "{} stores", machine.lamp.len());
+    assert_eq!(machine.lamp.last().map(|&(_, lit)| lit), Some(true));
+}
+
+#[test]
+fn core1_w2_without_the_lamp_option_only_counts() {
+    let form = &forms::k::FORM;
+    let mut machine = Machine::new();
+    machine.stage(form, 10, flag::LATCH, 0, 0);
+    assert_eq!(fault::fault(&mut machine, form, 3, form.record_b + 4, true, false), Outcome::Continue);
+    assert!(machine.lamp.is_empty());
+    assert_eq!(machine.get(form.core0 + core0::FAULT_B), 1 | 3 << 16);
+    assert_eq!(machine.get(form.core0 + core0::OWNER), owner::CORE0);
+    assert_eq!(fault::fault(&mut machine, form, 4, form.record_b + 4, true, false), Outcome::Park);
+}
+
+#[test]
+fn core1_claims_only_after_the_tick_cell_stalls() {
+    let form = &forms::k::FORM;
+    let mut machine = Machine::new();
+    machine.stage(form, 10, 0, 0, 0);
+    for _ in 0..1000 {
+        machine.advance_tick(false);
+        leaf::core1_tick(&mut machine, form);
+    }
+    assert_eq!(machine.get(form.core0 + core0::OWNER), owner::CORE0);
+    assert!(machine.lamp.is_empty());
+    for _ in 0..page::STALL_TICKS + 3 * 2 * 10 {
+        machine.advance_tick(true);
+        leaf::core1_tick(&mut machine, form);
+    }
+    assert_eq!(machine.get(form.core0 + core0::OWNER), owner::CORE1);
+    let status = machine.get(Stream::core1(form).word);
+    assert_ne!(status & page::status::SENT_BY_CORE1, 0);
+    assert_ne!(status & page::status::CORE0_TICK_STOPPED, 0);
+    assert!(machine.get(form.core1 + core1::STALL) >= page::STALL_TICKS);
+    assert_eq!(machine.get(TICK_CELL), 1000);
+}
+
+#[test]
+fn every_form_fits_its_blocks_and_leads_with_the_status_word() {
+    for form in [&forms::k::FORM, &forms::c1::FORM] {
+        assert!(core0::BYTES <= form.core0_bytes);
+        assert!(core1::BYTES <= form.core1_bytes);
+        assert!(leaf::status_first(form));
+    }
+    assert_eq!(forms::c1::FORM.words.len(), 15);
+}
+
+#[test]
+fn every_scenario_sends_frames() {
+    for scenario in scenarios::all() {
+        assert!(!scenario.frames.is_empty(), "{}", scenario.name);
+        assert!(!scenario.samples.is_empty(), "{}", scenario.name);
+    }
+}
