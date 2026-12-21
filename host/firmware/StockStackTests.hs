@@ -131,7 +131,10 @@ main = do
         , ("a supplied entry inside owned code is taken at its depth",
             stockDepth (stockCode [(base, B.pack (concatMap (\w -> [fromIntegral (w `shiftR` s) | s <- [0, 8, 16, 24]]) [pushR4Lr, branch always 1 3, bxLr]))] [(at 3, at 4)])
               (Supplied (M.fromList [(at 3, StackDepth 100)])) noTargets noSwitches base
-              == Right (StackReport (StackDepth 108) [at 3] [base, at 3] S.empty [base]))
+              == Right (StackReport (StackDepth 108) [at 3] [base, at 3] S.empty [base] (S.fromList [base, at 1])))
+        , ("the walked set holds the caller's and the callee's words and no supplied entry",
+            fmap reportVisited (depth [pushR4Lr, bl 1 4, bl 2 6, popR4Pc, bxLr, 0xffffffff, 0xffffffff] (Supplied (M.fromList [(at 6, StackDepth 8)])) noTargets noSwitches)
+              == Right (S.fromList [base, at 1, at 2, at 3, at 4]))
         , ("entering owned code refuses",
             stockDepth (stockCode [(base, B.pack (concatMap (\w -> [fromIntegral (w `shiftR` s) | s <- [0, 8, 16, 24]]) [pushR4Lr, bl 1 3, popR4Pc, bxLr]))] [(at 3, at 4)])
               none noTargets noSwitches base == Left (OwnedCode (at 3)))
