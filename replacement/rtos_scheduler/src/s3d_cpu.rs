@@ -96,22 +96,19 @@ impl Machine for Cpu {
         store_byte(at, value)
     }
 
+    /// Stock's form: `CPSR.I` read, then set with a constant `orr`; F is untouched.
     #[inline(always)]
     fn save_and_mask(&self) -> InterruptState {
-        let state = InterruptState(cpsr() & (InterruptState::IRQ_MASKED | InterruptState::FIQ_MASKED));
-        unsafe { asm!("cpsid if", options(nostack, preserves_flags)) };
+        let state = InterruptState(cpsr() & InterruptState::IRQ_MASKED);
+        self.irq_disable();
         state
     }
 
+    /// Stock's form: `CPSR.I` cleared with a constant `bic` when it was clear at the save.
     #[inline(always)]
     fn restore(&self, state: InterruptState) {
-        let bits = state.0;
-        let mut current: u32;
-        unsafe {
-            asm!("mrs {}, cpsr", out(reg) current, options(nostack));
-            asm!("bic {0}, {0}, #0xc0", inout(reg) current, options(nostack));
-            asm!("orr {0}, {0}, {1}", inout(reg) current, in(reg) bits, options(nostack));
-            asm!("msr cpsr_fc, {0}", in(reg) current, options(nostack));
+        if !state.masked() {
+            self.irq_enable();
         }
     }
 
