@@ -1732,9 +1732,9 @@ stageColdWitness bootPath sysPath prefix = do
 -- short-arm (zero-deadline) control rebased under K6T.
 lifecycleParents :: [(String, LifecycleRole)]
 lifecycleParents =
-  [ ("9a636f9139c90e49b40f6461ee248f7713935239782e5c6a47ff47c06d733235", LifecycleOwned)
-  , ("cf5e460634f6bd36d81f66ab99a5d072d78066609312f97d98b21cc7ee83796e", LifecycleTwin)
-  , ("a12ac1dceb58ff3249f46acb638c9a5050288007345f4ae5bc750d707e603fc4", LifecycleOwned) ]
+  [ ("f5295cafc72164c5c4cc9e22055cd667affded8b768cb415f4b59a616dfb3365", LifecycleOwned)
+  , ("f91503a2a3a2d675cf7a6316982afa90c7334dd1fac850b2ea0980b641b9b522", LifecycleTwin)
+  , ("c96f52e29af48dcebd29f802f7cac7d76f974d02ce31ad5322e9c734bbfd957c", LifecycleOwned) ]
 
 -- | A twin parent keeps its stock loader: the stage changes only its record body.
 data LifecycleRole = LifecycleOwned | LifecycleTwin deriving (Eq)
