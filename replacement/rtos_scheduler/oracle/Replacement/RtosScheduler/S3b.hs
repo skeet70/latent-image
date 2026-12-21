@@ -11,7 +11,7 @@ import Data.IORef (modifyIORef', newIORef, readIORef)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import Data.Word (Word32, Word8)
-import Data.Maybe (catMaybes, fromMaybe, isJust)
+import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing)
 import Emulation.NativeObservation
 import Emulation.Judge (StockEvidence (..), evidenceAt)
 import qualified Emulation.NativeCase as C
@@ -23,6 +23,7 @@ import qualified Replacement.RtosPlatform.Aggregate as Agg
 import Replacement.RtosScheduler.S3bDispatch (dispatchStop)
 import Replacement.RtosScheduler.S3bService (Service (..), allServices, boundSymbols, checkPartition, parseServiceSelection, selects)
 import Replacement.RtosScheduler.S3bTally
+import Replacement.RtosScheduler.Staged (StagedLoader (..), pageRegion, readStagedLoader)
 import System.Directory (createDirectoryIfMissing, doesFileExist)
 import System.Environment (getArgs, getExecutablePath)
 import System.FilePath ((</>))
@@ -85,11 +86,11 @@ poke = foldl (\bytes (offset,value) -> B.take (fromIntegral offset) bytes <> val
 w :: Word32 -> B.ByteString
 w = word32le
 
-spec :: Bool -> Service -> Row -> String -> Word32 -> [(Word32, Word32)] -> [(Word32, Word32)] -> Maybe Agg.BankImage -> B.ByteString -> CaseSpec
-spec domainB service (Row handle context cpsr state flags exists discarded self dispatch) label stop codeSpans functionSpans fixedBank code = CaseSpec
+spec :: Bool -> Service -> Row -> String -> Word32 -> [(Word32, Word32)] -> [(Word32, Word32)] -> Maybe Agg.BankImage -> [CaseRegion] -> B.ByteString -> CaseSpec
+spec domainB service (Row handle context cpsr state flags exists discarded self dispatch) label stop codeSpans functionSpans fixedBank extra code = CaseSpec
   { caseId=label, caseProvenance="X-M1 1.50 exact task_services.c 55436fc85c, S3b", caseExclusion="Stack scratch and live dispatcher frame excluded; retained helpers execute stock", caseEntry=ga (entry service + delta), caseExit=ga 0x958f00
   , caseRegions=codeRegions ++ bankRegions ++ [mkRegion (RegionId "config") (ga 0x96c000) 0x1000 ReadWrite config, mkRegion (RegionId "stack") (ga 0x959700) 0x110 ReadWrite (B.replicate 0x110 0)] ++ concatMap ram [False,True] ++ [mkRegion (RegionId name) (ga at) 4 Device (w 0) | (name,at) <- [("bank0",0xfffb30cc),("bank1",0xfffb40cc)]]
-      ++ [mkRegion (RegionId "code-exit") (ga 0x958f00) 4 ReadExecute (w 0xe7f000f0)]
+      ++ [mkRegion (RegionId "code-exit") (ga 0x958f00) 4 ReadExecute (w 0xe7f000f0)] ++ extra
   , caseFunctions=[(ga at,size) | (at,size) <- functionSpans]
   , caseInitial=[(r,if r==R0 then handle else 0xa5a50000 + fromIntegral (fromEnum r)) | r <- [R0 .. R12]] ++ [(Sp,0x959800),(Lr,0x958f00),(Cpsr,cpsr)]
   , caseExpectedStatus=fst expectation, caseExpectedRegisters=[(R0,snd expectation)], caseExpectedMemory=[], caseIgnoredMemory=[], caseCp14Identity=Nothing
@@ -224,12 +225,19 @@ qualify arguments = do
   case positional of
     [runner,loaderA,loaderB,binA,binB,work] -> do
       createDirectoryIfMissing True work
+      -- K7a: `--staged-ffboot` with `--staged-helper-symbols` runs domain A only, with the staged FFBOOT's whole
+      -- loader A, K5's bank body and the counter pages as the owned role.
+      stockLength <- B.length <$> B.readFile loaderA
+      staged <- case (flagValue "--staged-ffboot" arguments, flagValue "--staged-helper-symbols" arguments) of
+        (Just ffboot, Just helperSymbols) -> Just <$> readStagedLoader ffboot stockLength helperSymbols
+        (Nothing, Nothing) -> pure Nothing
+        _ -> fail "--staged-ffboot and --staged-helper-symbols go together"
       executableDigest <- sha256Hex <$> (sha256File =<< getExecutablePath)
       bank <- if isJust symbolsA || isJust symbolsB
         then Just <$> readBank (flagValue "--bank-body" arguments) (flagValue "--bank-symbols" arguments)
         else pure Nothing
       bankDigests <- traverse (fmap sha256Hex . sha256File) (catMaybes [flagValue "--bank-body" arguments, flagValue "--bank-symbols" arguments])
-      reports <- forM [(False,loaderA,binA,symbolsA,placementsA),(True,loaderB,binB,symbolsB,placementsB)] $ \(b,loaderPath,binPath,symbolsPath,placementsPath) -> do
+      reports <- forM ([(False,loaderA,binA,symbolsA,placementsA)] ++ [(True,loaderB,binB,symbolsB,placementsB) | isNothing staged]) $ \(b,loaderPath,binPath,symbolsPath,placementsPath) -> do
         stock <- B.readFile loaderPath
         owned <- B.readFile binPath
         symbols <- traverse readSymbols symbolsPath
@@ -250,9 +258,10 @@ qualify arguments = do
         let delta=if b then 0x8ffc0 else 0; base=if b then 0xd0000 else 0x40000
             selected = fromMaybe [] symbols
             patch s bytes = poke bytes [(entry s+delta-base,B.take (extent s) (B.drop (fromIntegral (entry s-entry Activate)) owned))]
-            candidate = case aggregateImage of
-              Nothing -> foldr patch stock [minBound..maxBound]
-              Just image ->
+            candidate = case (staged, aggregateImage) of
+              (Just loader, _) -> stagedLoaderBytes loader
+              (_, Nothing) -> foldr patch stock [minBound..maxBound]
+              (_, Just image) ->
                 let union = fromMaybe (error "carrier extents are missing for the S3b aggregate") carrierUnion
                     extents' = [(lo, hi - lo) | (lo, hi) <- if b then Agg.carrierExtentsB union else Agg.carrierExtentsA union]
                  in either error id (Agg.installCarriers base stock (Agg.carrierFill union) selected (fromMaybe [] placements) image extents')
@@ -266,29 +275,37 @@ qualify arguments = do
             stockFunctionSpans s = (entry s+delta, fromIntegral (extent s)) : helperSpans
             aggregateLo = minimum (map fst (symbolSpans ++ helperSpans ++ placementSpans ++ payloadSpans))
             aggregateHi = maximum [address + size | (address, size) <- symbolSpans ++ helperSpans ++ placementSpans ++ payloadSpans]
-            ownedCodeSpans s = case symbols of
-              Nothing -> stockCodeSpans s
-              Just _ -> [(aggregateLo, aggregateHi-aggregateLo)]
+            stagedSpan = (base, fromIntegral (B.length stock))
+            ownedCodeSpans s = case (staged, symbols) of
+              (Just _, _) -> [stagedSpan]
+              (_, Nothing) -> stockCodeSpans s
+              (_, Just _) -> [(aggregateLo, aggregateHi-aggregateLo)]
             placementFunctions = maybe [] (map (\placement -> (Agg.placementAddress placement, Agg.placementBytes placement)) . filter Agg.placementExecutable) placements
             overlaps (left, size) (right, bytes) = left < right + bytes && right < left + size
             retainedHelpers = [extent' | extent' <- helperSpans, not (any (overlaps extent') (symbolSpans ++ placementSpans))]
-            ownedBank = case symbols of
-              Nothing -> Nothing
-              Just _ -> bank
+            ownedBank = case (staged, symbols) of
+              (Just loader, _) -> Just (stagedHelperBank loader)
+              (_, Nothing) -> Nothing
+              (_, Just _) -> bank
             bankSpans = [(Agg.bankBase fixed, fromIntegral (B.length (Agg.bankBytes fixed))) | Just fixed <- [ownedBank]]
-            ownedFunctionSpans s = case symbols of
-              Nothing -> stockFunctionSpans s
-              Just _ -> mergeSpans (symbolSpans ++ retainedHelpers ++ placementFunctions) ++ bankSpans
+            -- The whole staged loader, cut at each service entry so that every entry starts a function.
+            stagedCuts = sortOn id (fst stagedSpan : uncurry (+) stagedSpan : [entry service + delta | service <- [minBound .. maxBound]])
+            stagedFunctions = [(lo, hi - lo) | (lo, hi) <- zip stagedCuts (drop 1 stagedCuts)]
+            ownedFunctionSpans s = case (staged, symbols) of
+              (Just _, _) -> stagedFunctions ++ bankSpans
+              (_, Nothing) -> stockFunctionSpans s
+              (_, Just _) -> mergeSpans (symbolSpans ++ retainedHelpers ++ placementFunctions) ++ bankSpans
+            ownedExtra = [pageRegion | isJust staged]
         stockStop <- either fail pure (dispatchStop b symbols Stock)
         ownedStop <- either fail pure (dispatchStop b symbols Owned)
         let stopOf role = if role == Stock then stockStop else ownedStop
         forM (filter (selects selection b) [minBound..maxBound]) $ \s -> do
           let cases=rows s
               scratchInputs specification = specification {caseInitial = [(register, if register `elem` [R1, R2, R3, R12] then value `xor` 0xffffffff else value) | (register, value) <- caseInitial specification]}
-              roles=[(Stock,stock,stockCodeSpans s,stockFunctionSpans s,Nothing,id),(Owned,candidate,ownedCodeSpans s,ownedFunctionSpans s,ownedBank,id),(Equivalent,candidate,ownedCodeSpans s,ownedFunctionSpans s,ownedBank,scratchInputs),(Mutant,poke candidate [(entry s+delta-base,w 0xe3e00010<>w 0xe12fff1e)],ownedCodeSpans s,ownedFunctionSpans s,ownedBank,id)]
-              labelled=[((i,role),alter (spec b s row (caseLabel (i,role)) (stopOf role) codeSpans functionSpans roleBank bytes)) | (i,row)<-zip [0::Int ..] cases,(role,bytes,codeSpans,functionSpans,roleBank,alter)<-roles]
+              roles=[(Stock,stock,stockCodeSpans s,stockFunctionSpans s,Nothing,[],id),(Owned,candidate,ownedCodeSpans s,ownedFunctionSpans s,ownedBank,ownedExtra,id),(Equivalent,candidate,ownedCodeSpans s,ownedFunctionSpans s,ownedBank,ownedExtra,scratchInputs),(Mutant,poke candidate [(entry s+delta-base,w 0xe3e00010<>w 0xe12fff1e)],ownedCodeSpans s,ownedFunctionSpans s,ownedBank,ownedExtra,id)]
+              labelled=[((i,role),alter (spec b s row (caseLabel (i,role)) (stopOf role) codeSpans functionSpans roleBank extra bytes)) | (i,row)<-zip [0::Int ..] cases,(role,bytes,codeSpans,functionSpans,roleBank,extra,alter)<-roles]
               dir=work </> (show b++show s)
-              stockSpec i=spec b s (cases!!i) ("stock"++show i) (stopOf Stock) (stockCodeSpans s) (stockFunctionSpans s) Nothing stock
+              stockSpec i=spec b s (cases!!i) ("stock"++show i) (stopOf Stock) (stockCodeSpans s) (stockFunctionSpans s) Nothing [] stock
           (tally, reused) <- runCases runner (fmap (</> (show b ++ show s)) reuseRoot) dir (emptyTally stockSpec) labelled
           evidence <- forM [0 .. length cases - 1] $ \i -> do
             let label = "stock" ++ show i
@@ -363,6 +380,6 @@ flagValue flag arguments = case dropWhile (/= flag) arguments of
   _ : value : _ -> Just value
 
 stripSymbolFlags :: [String] -> [String]
-stripSymbolFlags (flag : _ : rest) | flag `elem` ["--symbols-a", "--symbols-b", "--placements-a", "--placements-b", "--carriers", "--bank-body", "--bank-symbols", "--reuse-root", "--services"] = stripSymbolFlags rest
+stripSymbolFlags (flag : _ : rest) | flag `elem` ["--symbols-a", "--symbols-b", "--placements-a", "--placements-b", "--carriers", "--bank-body", "--bank-symbols", "--reuse-root", "--services", "--staged-ffboot", "--staged-helper-symbols"] = stripSymbolFlags rest
 stripSymbolFlags (value : rest) = value : stripSymbolFlags rest
 stripSymbolFlags [] = []

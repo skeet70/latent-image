@@ -16,6 +16,7 @@ import qualified Replacement.RtosPlatform.Union as Union
 import Replacement.RtosOwnFirst.Artifact (loaderSha256)
 import qualified Replacement.RtosOwnFirst.Regions as R
 import FujiAF.JSON (encodeCanonical)
+import Replacement.RtosScheduler.Staged (countRoutines, pageRegion, withoutPages)
 import System.Directory (canonicalizePath, createDirectoryIfMissing, removeDirectoryRecursive)
 import System.Environment (getArgs, lookupEnv)
 import System.FilePath ((</>))
@@ -295,29 +296,34 @@ main = do
       b <- required args "--owned-b" >>= canonicalizePath
       loadAggregates carriers a sa pa b sb pb
     _ -> fail "supply all seven --aggregate-* inputs, or both legacy owned/symbol/placement triples with --aggregate-carriers"
-  standalonePaths <- case aggregates of
-    Nothing -> do
+  -- K7a: `--staged-ffboot` runs domain A only, with the staged FFBOOT's whole loader A as every owned role's code.
+  stagedPath <- optional args "--staged-ffboot"
+  standalonePaths <- case (aggregates, stagedPath) of
+    (_, Just _) -> pure Nothing
+    (Nothing, _) -> do
       a <- required args "--owned-a" >>= canonicalizePath
       b <- required args "--owned-b" >>= canonicalizePath
       pure (Just (a,b))
-    Just _ -> pure Nothing
+    (Just _, _) -> pure Nothing
   aLoader <- required args "--loader-a" >>= canonicalizePath
   bLoader <- required args "--loader-b" >>= canonicalizePath
   work <- required args "--work" >>= canonicalizePath
   lookupEnv "BUILD_WORKSPACE_DIRECTORY" >>= mapM_ setCurrentDirectory
   createDirectoryIfMissing True work
   runnerBytes <- B.readFile runner
-  results <- forM [(A,aLoader),(B,bLoader)] $ \(domain,loaderPath) -> do
+  results <- forM ([(A,aLoader)] ++ [(B,bLoader) | stagedPath == Nothing]) $ \(domain,loaderPath) -> do
     loader <- B.readFile loaderPath
     let aggregateForDomain = fmap (\(a,b) -> if domain == A then a else b) aggregates
-    owned <- case (aggregateForDomain,standalonePaths) of
-      (Just (Aggregate image _ _ _ _),_) -> pure (Agg.imageBytes image)
-      (_,Just (a,b)) -> B.readFile (if domain == A then a else b)
+    owned <- case (aggregateForDomain,standalonePaths,stagedPath) of
+      (_,_,Just path) -> B.take (B.length loader) . B.drop 0x40000 <$> B.readFile path
+      (Just (Aggregate image _ _ _ _),_,_) -> pure (Agg.imageBytes image)
+      (_,Just (a,b),_) -> B.readFile (if domain == A then a else b)
       _ -> fail "missing owned image"
     let digest = sha256Hex . sha256
         aggregate = case aggregateForDomain of Just _ -> True; Nothing -> False
+        staged = stagedPath /= Nothing
     unless (digest loader == loaderSha256 (if domain == A then R.DomainA else R.DomainB)) (fail "loader is not the pinned X-M1 1.50 image")
-    unless (aggregate || B.length owned == fromIntegral(entryAt domain Enable - entryAt domain DeliveryLoop) + extent Enable) (fail "owned binary extent differs")
+    unless (aggregate || staged || B.length owned == fromIntegral(entryAt domain Enable - entryAt domain DeliveryLoop) + extent Enable) (fail "owned binary extent differs")
     B.writeFile (work </> ("inputs-" ++ show domain ++ ".json")) (encodeCanonical(object ["loader_sha256" .= digest loader,"owned_sha256" .= digest owned,"runner_sha256" .= digest runnerBytes]))
     let ownedBase = entryAt domain DeliveryLoop
         selected = case aggregateForDomain of Just (Aggregate _ symbols _ _ _) -> symbols; Nothing -> []
@@ -325,12 +331,15 @@ main = do
         carriers = case aggregateForDomain of Just (Aggregate _ _ _ spans _) -> spans; Nothing -> []
         fixedEntries = case aggregateForDomain of Just (Aggregate _ _ _ _ entries) -> entries; Nothing -> []
         standaloneLoader = foldl (\bytes entry -> let address=entryAt domain entry in poke bytes (address-loaderBase domain) (B.take (extent entry) (B.drop (fromIntegral(address-ownedBase)) owned))) loader [minBound..maxBound]
-        ownedLoader = maybe standaloneLoader (installAggregate domain loader) aggregateForDomain
+        ownedLoader = if staged then owned else maybe standaloneLoader (installAggregate domain loader) aggregateForDomain
         symbolSpans = [(Agg.symbolAddress symbol, Agg.symbolSize symbol) | symbol <- selected]
         stockFunctions = [(stockEntry domain at,size) | (at,size) <- [(0x439d8,60),(0x43a14,40),(0x43c48,92),(0x43ca4,124),(0x43d20,176),(0x44018,if domain == A then 44 else 48),(0x433e4,96),(0x43640,4)]] ++ [(entryAt domain e,fromIntegral(extent e)) | e <- [minBound .. maxBound]]
         placementFunctions = [(Agg.placementAddress p,Agg.placementBytes p) | p <- placements, Agg.placementBytes p > 0, textPlacement p]
         retained (at,size) = all (\(lo,count) -> at+size <= lo || lo+count <= at) carriers
-        ownedFunctions = if aggregate then splitEntries fixedEntries (symbolSpans ++ filter retained stockFunctions ++ placementFunctions) else stockFunctions
+        ownedFunctions
+          | aggregate = splitEntries fixedEntries (symbolSpans ++ filter retained stockFunctions ++ placementFunctions)
+          | staged = stockFunctions ++ [countRoutines]
+          | otherwise = stockFunctions
         readonlySpans = mergeSpans ([(Agg.placementAddress p,Agg.placementBytes p) | p <- placements, Agg.placementBytes p > 0, not (textPlacement p)] ++ [(if domain == A then 0x4daa0 else 0xdda64,16)])
         stockBounds = (stockEntry domain 0x433e4, entryAt domain Enable + fromIntegral(extent Enable))
         ownedBounds = if aggregate then (min (fst stockBounds) (minimum (map fst carriers)),max (snd stockBounds) (maximum [at+size | (at,size) <- carriers])) else stockBounds
@@ -343,13 +352,14 @@ main = do
             bounds = if role `elem` [Stock,StockRepeat] then stockBounds else ownedBounds
             functionSpans = if role `elem` [Stock,StockRepeat] then stockFunctions else ownedFunctions
             roleReadonly = if role `elem` [Stock,StockRepeat] then [] else readonlySpans
-            specs = [roleSpec bounds functionSpans roleReadonly role domain entry row code (map toLower (show role) ++ "-" ++ show index) | (index,row) <- zip [0::Int ..] grid]
+            withPages specification = if staged && role `notElem` [Stock,StockRepeat] then specification {caseRegions = caseRegions specification ++ [pageRegion]} else specification
+            specs = [withPages (roleSpec bounds functionSpans roleReadonly role domain entry row code (map toLower (show role) ++ "-" ++ show index)) | (index,row) <- zip [0::Int ..] grid]
         batch <- writeBatch (directory </> show role) specs
         outcomes <- map snd <$> loadObservedBatch runner batch
         pure (specs,outcomes)
       case observed of
         [(stockSpecs,stock),(_,ownedObs),(_,equivalents),(_,mutants),(_,stockRepeat),(_,callerWrites),(readonlyWriteSpecs,readonlyWrites),(readonlyFetchSpecs,readonlyFetches)] -> do
-          let compareOne reference left right = compareKernelCase adjusted (normalize left) (normalize right)
+          let compareOne reference left right = compareKernelCase adjusted (normalize (withoutPages left)) (normalize (withoutPages right))
                 where adjusted = case caseOutcome reference left of
                         OutcomeReturned -> reference
                         _ -> reference {caseKernel = fmap (\kernel -> kernel {kernelUncompared = kernelUncompared kernel ++ [R0,R4,R5,R6,R7,R8,R9,R10,R11,Sp]}) (caseKernel reference)}

@@ -91,7 +91,7 @@ pub mod journal {
     pub const WRAP_OFFSET: u32 = RECORDS_OFFSET + RECORDS_BYTES;
     /// The latest records, overwritten oldest first; `written` counts every record past `CAPACITY`.
     /// The card holds sequences `first..written` in order from the first record, not ring positions.
-    pub const WRAP_CAPACITY: u32 = 14;
+    pub const WRAP_CAPACITY: u32 = 7;
     pub const WRAP_BYTES: u32 = WRAP_CAPACITY * super::RECORD_BYTES;
     /// Summary: used request rows, used retained rows, then the rows.
     pub const SUMMARY_OFFSET: u32 = WRAP_OFFSET + WRAP_HEADER_BYTES + WRAP_BYTES;
@@ -252,7 +252,13 @@ pub mod journal {
         pub const CRITICAL_ADDRESSES: [u32; 5] = [0x400c_0804, 0x40a0_f824, 0x4005_45a4, 0x400e_4564, 0x4005_4764];
         /// `own_first_progress::MAGIC_WORD` as read.
         pub const OWN_FIRST_MAGIC: u32 = 0x564;
-        pub const BYTES: u32 = 0x568;
+        /// A copy of `task_progress` `TASK_RANGES`: the magic word, the build id, the gate-task rows, then the wake
+        /// and sleep counts. Only an image with the page holds the magic; the rest is meaningful only beside it.
+        pub const TASK_MAGIC: u32 = 0x568;
+        pub const TASK_RANGES: [(u32, u32); 1] = [(0, super::super::task_progress::RESUMED)];
+        pub const TASK_GATE: u32 = 0x570;
+        pub const TASK: u32 = 0x5c4;
+        pub const BYTES: u32 = 0x5d4;
         const _: () = assert!(TIMER_PROGRESS + 2 * super::super::display_progress::TIMER_ROW_BYTES == TIMER_KERNEL);
         const _: () = assert!(TIMER_KERNEL + 2 * 4 * TIMER_KERNEL_WORDS == TASK_POOL_CURSOR);
         const _: () = assert!(QUEUE + 2 * 4 * QUEUE_WORDS == GATE_CHANNEL_SAMPLES);
@@ -267,6 +273,10 @@ pub mod journal {
         const _: () = assert!(GATE_TASK_IDS.len() as u32 == super::super::helper_progress::GATE_TASKS.len() as u32);
         const _: () = assert!(OWN_FIRST + OWN_FIRST_RANGES[0].1 - OWN_FIRST_RANGES[0].0 == CRITICAL);
         const _: () = assert!(CRITICAL + 4 * CRITICAL_ADDRESSES.len() as u32 == OWN_FIRST_MAGIC);
+        const _: () = assert!(OWN_FIRST_MAGIC + 4 == TASK_MAGIC && TASK_MAGIC + TASK_RANGES[0].1 == BYTES);
+        const _: () = assert!(super::super::task_progress::MAGIC_WORD == super::super::task_progress::BASE);
+        const _: () = assert!(TASK_GATE == TASK_MAGIC + super::super::task_progress::GATE);
+        const _: () = assert!(TASK == TASK_MAGIC + super::super::task_progress::READIED);
     }
     /// The BOOTJ003 file service's `XM1_JOURNAL_STARTUP_RECEIPT` (0xaee020) phase word, inside
     /// `STARTUP_WRITTEN_PHASES` once generation 2 was written.
@@ -363,7 +373,8 @@ pub mod display_progress {
     pub const PRESENTER_CALLS: u32 = FRAME + 0x08;
     pub const PRESENTER_LAST_EVENT: u32 = FRAME + 0x0c;
     pub const PRESENTER_FIRST_TICK: u32 = FRAME + 0x10;
-    /// The lamp: first group << 8 | second group (0 while dark), the tick its cycle started, its stores.
+    /// Written by the witness leaf (`replacement/witness`) on core 0: its status word, the diagnostic stream word
+    /// `0x40a5b5ec` as last sampled (frozen once the test terminal arms), and its lamp stores.
     pub const LAMP_CODE: u32 = FRAME + 0x14;
     pub const LAMP_START_TICK: u32 = FRAME + 0x18;
     pub const LAMP_STORES: u32 = FRAME + 0x1c;
@@ -591,7 +602,12 @@ pub mod helper_progress {
     pub const SITE_ROW_BYTES: u32 = 8;
     pub const WINDOW_BYTES: u32 = SITES + SITE_ROWS * SITE_ROW_BYTES;
     pub const BYTES: u32 = WINDOW_BYTES;
+    /// With K5's `usb-rows` build, `GATE` rows for the USB tasks' slots, after the USB witness window.
+    pub const USB_GATE: u32 = WINDOW_BYTES;
+    pub const USB_TASKS: [u32; 2] = [2, 7];
+    pub const USB_END: u32 = USB_GATE + GATE_ROW_BYTES * USB_TASKS.len() as u32;
     const _: () = assert!(OTHER_SITES == 4 * (SUMMARY_WORDS - 1) && WINDOW_BYTES <= 248);
+    const _: () = assert!(BASE + USB_END <= super::own_first_progress::BASE);
     const _: () = assert!(BASE >= super::flag_progress::BASE + super::flag_progress::BYTES);
 }
 
@@ -613,4 +629,87 @@ pub mod own_first_progress {
     pub const WINDOW_BYTES: u32 = 0x18;
     pub const BYTES: u32 = WINDOW_BYTES;
     const _: () = assert!(BASE >= super::helper_progress::BASE + super::helper_progress::BYTES);
+}
+
+/// Owned domain-A task-service counters (K7a) in the fixed bank, written through the uncached alias by the S3a, S3b
+/// and S3c bodies with interrupts masked and the scheduler lock held. Every domain A task service runs on core 0.
+/// `[BASE, BASE + WINDOW_BYTES)` is the USB witness window.
+pub mod task_progress {
+    pub const BASE: u32 = 0xb2_0200;
+    pub const ALIAS: u32 = 0x4000_0000;
+    /// Staged with the owned services, followed by the image's build id; an image without them reads 0 here.
+    pub const MAGIC: u32 = u32::from_le_bytes(*b"TKP1");
+    pub const MAGIC_WORD: u32 = BASE;
+    pub const BUILD: u32 = 0x04;
+    /// One row per `GATE_TASKS` entry (domain A task slots): the last K7a operation on the task as slot offset
+    /// (bits 0..16) | outcome << 16, then two words that stay zero. The task is the one the service names or, for
+    /// sleep, exit, rotation and dispatch disable and enable, the running task.
+    pub const GATE: u32 = 0x08;
+    pub const GATE_TASKS: [u32; 7] = [1, 28, 34, 59, 71, 72, 73];
+    pub const GATE_ROW_BYTES: u32 = 12;
+    /// The counts from here to `PEER_LAST` and from `CALLS` to the window's end are words, each wrapping. Each call
+    /// adds to one: `PEER_CALLS`; else `DISPATCH_REQUESTS`, `ROTATIONS` or `NESTED_DISABLES`; else its outcome's
+    /// count; else its `CALLS` word.
+    /// Wakes (`+0x2c`, `+0x30`) that readied a sleeper without a delayed-dispatch request.
+    pub const READIED: u32 = GATE + GATE_ROW_BYTES * GATE_TASKS.len() as u32;
+    /// Wakes that set the queued-wakeup bit (T+0x0e bit 1).
+    pub const QUEUED: u32 = READIED + 0x04;
+    /// Sleeps (`+0x24`) that consumed a queued wakeup.
+    pub const CONSUMED: u32 = READIED + 0x08;
+    pub const BLOCKED: u32 = READIED + 0x0c;
+    /// Blocked sleeps that resumed with 0; with another result (-49 forced release).
+    pub const RESUMED: u32 = READIED + 0x10;
+    pub const RELEASED: u32 = READIED + 0x14;
+    /// `+0x30` wakes that readied a sleeper and requested delayed dispatch (A 0x400546d8 stored 1).
+    pub const DISPATCH_REQUESTS: u32 = READIED + 0x18;
+    /// Rotations (`+0x11c`, `+0x120`, `+0x124`; `+0x118` has no room for the count) whose stock rotate result was
+    /// nonzero: the selected task changed with dispatch enabled.
+    pub const ROTATIONS: u32 = READIED + 0x1c;
+    /// Wakes refused with -41 or -43 under the lock.
+    pub const WAKE_REFUSALS: u32 = READIED + 0x20;
+    /// `+0x140` calls that found dispatch already disabled.
+    pub const NESTED_DISABLES: u32 = READIED + 0x24;
+    /// Calls under the lock that name a domain B task or select domain B.
+    pub const PEER_CALLS: u32 = READIED + 0x28;
+    /// The last one's slot offset.
+    pub const PEER_LAST: u32 = READIED + 0x2c;
+    /// The control variants' count of examined calls.
+    pub const CONTROL: u32 = READIED + 0x30;
+    /// Calls that reached the scheduler lock and added to no outcome or flag count, one word per `ENTRIES` slot, then
+    /// one for the 15 other K7a entries.
+    pub const CALLS: u32 = READIED + 0x34;
+    pub const ENTRIES: [u32; 9] = [0x14, 0x11c, 0x140, 0x144, 0x0c, 0x2c, 0x30, 0x20, 0x24];
+    pub const WINDOW_BYTES: u32 = CALLS + 4 * (ENTRIES.len() as u32 + 1);
+    pub const BYTES: u32 = WINDOW_BYTES;
+    /// `GATE` row outcomes.
+    pub const OUTCOME_DONE: u32 = 0;
+    pub const OUTCOME_READIED: u32 = 1;
+    pub const OUTCOME_QUEUED: u32 = 2;
+    pub const OUTCOME_CONSUMED: u32 = 3;
+    pub const OUTCOME_BLOCKED: u32 = 4;
+    pub const OUTCOME_REFUSED: u32 = 5;
+    /// A blocked sleep resumed with 0; with another result.
+    pub const OUTCOME_RESUMED: u32 = 6;
+    pub const OUTCOME_RELEASED: u32 = 7;
+    const _: () = assert!(READIED == 0x5c && WINDOW_BYTES == 0xb8 && WINDOW_BYTES <= 248);
+    const _: () = assert!(BASE >= super::own_first_progress::BASE + super::own_first_progress::BYTES);
+}
+
+/// The witness state (`replacement/witness`) in the K form: core 0's block at `BASE` and core 1's at `CORE1`, both
+/// written through the uncached alias. The stager writes the magic, build id and configuration words; the rest is
+/// zero-backed. `[BASE, BASE + WINDOW_BYTES)` is the USB witness window.
+pub mod witness_progress {
+    pub const BASE: u32 = 0xb2_0300;
+    pub const CORE1: u32 = 0xb2_0400;
+    pub const ALIAS: u32 = 0x4000_0000;
+    pub const MAGIC: u32 = u32::from_le_bytes(*b"WTN1");
+    pub const MAGIC_WORD: u32 = BASE;
+    pub const WINDOW_BYTES: u32 = 0x100;
+    pub const BYTES: u32 = WINDOW_BYTES;
+    pub const CORE1_BYTES: u32 = 0x100;
+    /// Where the witness code is linked, above both blocks.
+    pub const BANK: u32 = 0xb2_0500;
+    pub const BANK_END: u32 = 0xb2_1000;
+    const _: () = assert!(BASE >= super::task_progress::BASE + super::task_progress::BYTES);
+    const _: () = assert!(CORE1 >= BASE + BYTES && BANK >= CORE1 + CORE1_BYTES);
 }

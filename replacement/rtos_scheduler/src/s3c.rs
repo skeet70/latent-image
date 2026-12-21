@@ -7,6 +7,12 @@ use core::ptr::{read_volatile, write_volatile};
 pub mod layout;
 use layout::{Domain, GuestAddress, KernelContext, Task};
 
+// The K7a build includes this file in `xm1_rtos_scheduler`, whose `note!` counts into `task_progress`.
+#[cfg(not(feature = "k7a"))]
+macro_rules! note {
+    ($($argument:expr),*) => {};
+}
+
 #[cfg(feature = "domain-a")]
 const DOMAIN: Domain = Domain::A;
 #[cfg(feature = "domain-b")]
@@ -114,6 +120,7 @@ pub extern "C" fn s3c_get_priority(id: TaskId, output: GuestAddress) -> ServiceR
     let (record, task) = match resolve(id, true, false) { Ok(pair) => pair, Err(error) => return error };
     if word(config(task).offset(0x24)) == 0 { return ServiceResult(-42); }
     let guard = lock(record);
+    note!(task.0.0, 0x20, crate::k7a::OUTCOME_DONE, peer(id));
     let result = if byte(task.0.offset(12)) == 0 || (task == running() && word(task.0.offset(48)) != 0) { -41 } else {
         put(output, byte(task.0.offset(13)) as u32 + 1); 0
     };
@@ -127,15 +134,21 @@ pub extern "C" fn s3c_sleep() -> ServiceResult {
     let slot = word(config(running()).offset(0x20));
     let guard = lock_running();
     let task = running();
-    if byte(task.0.offset(14)) & 2 != 0 { flags(task, 2, 0); return finish(guard, 0); }
+    if byte(task.0.offset(14)) & 2 != 0 && !cfg!(feature = "mutant-ignore-queued") {
+        note!(task.0.0, 0x24, crate::k7a::OUTCOME_CONSUMED);
+        flags(task, 2, 0);
+        return finish(guard, 0);
+    }
     let wait = DOMAIN.words().dispatch_enabled.offset(24 + slot.wrapping_sub(1) * 4);
     put_byte(task.0.offset(12), 10);
     unsafe { s3c_remove(current(), task); }
     put(running().0.offset(20), wait.0);
     put(wait, 0);
+    note!(task.0.0, 0x24, crate::k7a::OUTCOME_BLOCKED);
     guard.release();
     unsafe { s3c_switch(SwitchReason::Sleep); }
     let result = word(wait) as i32;
+    if result == 0 { note!(task.0.0, 0x24, crate::k7a::OUTCOME_RESUMED); } else { note!(task.0.0, 0x24, crate::k7a::OUTCOME_RELEASED); }
     unmask(); ServiceResult(result)
 }
 
@@ -157,6 +170,7 @@ pub extern "C" fn s3c_suspend(id: TaskId) -> ServiceResult {
     }
     // Stock releases the id-selected record even when the self path acquired the current record.
     let guard = SchedulerGuard(record);
+    note!(task.0.0, 0x40, crate::k7a::OUTCOME_DONE, peer(id));
     if task == running() && word(DOMAIN.words().dispatch_enabled) == 0 { return finish(guard, -25); }
     let state = byte(task.0.offset(12));
     if state == 0 { return finish(guard, -41); }
@@ -179,6 +193,7 @@ pub extern "C" fn s3c_resume(id: TaskId) -> ServiceResult {
     let (record, task) = match resolve(id, false, false) { Ok(pair) => pair, Err(error) => return error };
     if word(config(task).offset(0x24)) == 0 { return ServiceResult(-42); }
     let guard = lock(record);
+    note!(task.0.0, 0x44, crate::k7a::OUTCOME_DONE, peer(id));
     let state = byte(task.0.offset(12));
     if state & 4 == 0 || (task == running() && word(task.0.offset(48)) != 0) { return finish(guard, -41); }
     if state & 2 != 0 { put_byte(task.0.offset(12), state & !4); return finish(guard, 0); }
@@ -200,6 +215,7 @@ fn raise(id: TaskId, pattern: ExceptionPattern, interrupt: bool) -> ServiceResul
     let guard = if interrupt {
         loop { mask(); if let Some(guard) = SchedulerGuard::acquire(record) { break guard; } }
     } else { lock(record) };
+    note!(task.0.0, if interrupt { 0x54 } else { 0x50 }, crate::k7a::OUTCOME_DONE, peer(id));
     if byte(task.0.offset(12)) == 0 || word(config(task).offset(0x1c)) == 0 || (!interrupt && task == running() && word(task.0.offset(48)) != 0) {
         return finish(guard, -41);
     }
@@ -222,6 +238,7 @@ pub extern "C" fn s3c_disable_exception() -> ServiceResult {
     if invalid_context(false) { return ServiceResult(-25); }
     let guard = lock(current());
     let task = running();
+    note!(task.0.0, 0x58, crate::k7a::OUTCOME_DONE);
     if word(config(task).offset(0x1c)) == 0 || word(task.0.offset(48)) != 0 { return finish(guard, -41); }
     flags(task, 4, 0); finish(guard, 0)
 }
@@ -231,6 +248,7 @@ pub extern "C" fn s3c_enable_exception() -> ServiceResult {
     if invalid_context(false) { return ServiceResult(-25); }
     let guard = lock_running();
     let task = running();
+    note!(task.0.0, 0x5c, crate::k7a::OUTCOME_DONE);
     if word(config(task).offset(0x1c)) == 0 || word(task.0.offset(48)) != 0 { return finish(guard, -41); }
     flags(task, 0, 4);
     if word(task.0.offset(16)) != 0 { s3c_exception_loop(); }
@@ -266,6 +284,13 @@ pub extern "C" fn s3c_exception_delivery() {
     guard.release();
 }
 
-#[cfg(not(feature = "component"))]
+/// `k7a::PEER` when `id` names a domain B task.
+#[cfg(feature = "k7a")]
+#[inline(always)]
+fn peer(id: TaskId) -> u32 {
+    if id.0 >> 16 == 2 { crate::k7a::PEER } else { 0 }
+}
+
+#[cfg(not(any(feature = "component", feature = "k7a")))]
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo<'_>) -> ! { loop {} }

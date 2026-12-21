@@ -43,6 +43,7 @@ haskell_library(
         "Replacement/RtosScheduler/Oracle.hs",
         "Replacement/RtosScheduler/Regions.hs",
         "Replacement/RtosScheduler/S3bTally.hs",
+        "Replacement/RtosScheduler/Staged.hs",
         "Replacement/RtosScheduler/Suite.hs",
         "Replacement/RtosScheduler/Verdict.hs",
     ],
@@ -327,6 +328,7 @@ haskell_binary(
     data = ["//emulation:native-runner", "//replacement/rtos_scheduler:s3c-a.bin", "//replacement/rtos_scheduler:s3c-b.bin"],
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
+        ":scheduler-oracle-lib",
         "//emulation:native-observation",
         "//emulation:owned-case",
         "//emulation:case-sha256",

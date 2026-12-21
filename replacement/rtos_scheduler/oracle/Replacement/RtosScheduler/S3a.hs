@@ -14,6 +14,7 @@ import Replacement.RtosScheduler.Layout
 import Replacement.RtosScheduler.Oracle (Env (..), Row (..), Locality (..), Body (..), caseGrid, caseSpec, taskAddress, recordAddress)
 import qualified Replacement.RtosPlatform.Aggregate as Agg
 import Replacement.RtosScheduler.Regions (Helper (Rotate))
+import Replacement.RtosScheduler.Staged (countRoutines, pageRegion, withoutPages)
 
 data Service = Disable | Enable | Exit | RotateTask | RotateInterrupt | RotateCore | RotateInterruptCore deriving (Eq, Show, Enum, Bounded)
 services :: [Service]
@@ -77,7 +78,8 @@ poke at value region@(CaseRegion raw permission)
     offset = fromIntegral (at-base)
     bytes = C.regionBytes raw
 
-data Linked = Standalone B.ByteString | Aggregate B.ByteString [Agg.AggregateSymbol] [Agg.SectionPlacement]
+-- | `Staged` is a whole staged loader A whose services count into the progress pages.
+data Linked = Standalone B.ByteString | Aggregate B.ByteString [Agg.AggregateSymbol] [Agg.SectionPlacement] | Staged B.ByteString
 
 makeSpec :: Env -> Domain -> B.ByteString -> Maybe Linked -> Service -> Scenario -> String -> CaseSpec
 makeSpec env domain loader owned service scenario label = spec
@@ -106,8 +108,12 @@ makeSpec env domain loader owned service scenario label = spec
     aggregateImage = case owned of
       Just (Aggregate bin symbols _) -> Just (Agg.AggregateImage (minimum (map Agg.symbolAddress symbols)) bin)
       _ -> Nothing
+    staged = case owned of
+      Just (Staged _) -> True
+      _ -> False
     bytes=case owned of
       Nothing -> loader
+      Just (Staged whole) -> whole
       Just (Standalone bin) -> foldl' replace loader services
         where
           ownBase=fst (serviceExtent domain Exit)
@@ -129,7 +135,8 @@ makeSpec env domain loader owned service scenario label = spec
     aggregateTop = maximum [at+size | (at,size)<-symbolSpans ++ helpers ++ placementSpans ++ payloadSpans]
     body = case owned of
       Just (Aggregate _ _ _) -> Body entry [(aggregateBase, slice aggregateBase (aggregateTop-aggregateBase))] [] [] [(tableAt,slice tableAt 16)]
-      _ -> Body entry [(entry,slice entry (snd (serviceExtent domain service))),(helperBase,slice helperBase (helperEnd-helperBase))] [] [] [(tableAt,slice tableAt 16)]
+      _ -> Body entry ([(entry,slice entry (snd (serviceExtent domain service))),(helperBase,slice helperBase (helperEnd-helperBase))]
+             ++ [(fst countRoutines, slice (fst countRoutines) (snd countRoutines)) | staged]) [] [] [(tableAt,slice tableAt 16)]
     spec=caseSpec env domain body label Rotate row
     rawRegions=map extendContext (caseRegions spec)
     extendContext region@(CaseRegion raw permission)
@@ -155,14 +162,14 @@ makeSpec env domain loader owned service scenario label = spec
         ++ [w (wordsRunning targetWords) targetTask | target==domain]
         ++ [w (recordAddress layout domain target+0xc) 0x00101000 | retryAcquire scenario]
         ++ [w (recordAddress layout domain target+0x10) 0x00102000 | not (ready scenario)]
-    regions=foldl' (\rs (at,value)->map (poke at value) rs) (rawRegions++fixtureRegions) patches
+    regions=foldl' (\rs (at,value)->map (poke at value) rs) (rawRegions++fixtureRegions++[pageRegion | staged]) patches
     helpers=if domain==DomainA then [(0x439d8,0x3c),(0x43a14,0x28),(0x43c48,0x5c),(0x43ca4,0x7c),(0x43d20,0xb0),(0x43dd0,0x48),(0x43f70,0x2c),(0x44018,0x2c),(0x44134,0x80),(0x433e4,0x60)] else [(0xd398c,0x3c),(0xd39c8,0x28),(0xd3c04,0x5c),(0xd3c60,0x7c),(0xd3cdc,0xb0),(0xd3d8c,0x48),(0xd3f2c,0x2c),(0xd3fd4,0x30),(0xd40f4,0x80),(0xd33e4,0x60)]
     overlaps (left, size) (right, count) = left < right + count && right < left + size
     retainedHelpers = [extent | extent <- helpers, not (any (overlaps extent) (symbolSpans ++ placementSpans))]
     placementFunctions = [(Agg.placementAddress placement, Agg.placementBytes placement) | placement <- placements, ".text." `isPrefixOf` Agg.placementSection placement]
     functions=(case owned of
       Just (Aggregate _ _ _) -> [(address at,size) | (at,size)<-mergeSpans (symbolSpans ++ retainedHelpers ++ placementFunctions)]
-      _ -> [(address at,size) | (at,size)<-serviceExtent domain service:helpers]) ++ fixtureFunctions
+      _ -> [(address at,size) | (at,size)<-serviceExtent domain service:helpers ++ [countRoutines | staged]]) ++ fixtureFunctions
     (endStatus,stop)=expected env domain service scenario
     excluded=Cpsr : (if endStatus==InstructionBudget then [R0,R1,R2,R3,R4,R5,R6,R7,R8,R9,R10,R11,R12,Sp,Lr,Pc] else if stop/=Nothing then [R1,R2,R3,R4,R5,R6,R7,R8,R9,R10,R11,R12,Sp,Lr] else [R1,R2,R3,R12,Lr])
     initial=map (\(reg,value)->(reg,case reg of R0 -> if coreService service then selector scenario else priority scenario; R1 -> priority scenario; Cpsr -> entryControl scenario .|. (if irqMasked scenario then 0x80 else 0); _ -> value)) (caseInitial spec)
@@ -206,7 +213,7 @@ expected _ domain s c
     local=not (coreService s) || selector c==0 || selector c==(if domain==DomainA then 1 else 2)
 
 difference :: CaseSpec -> NativeObservation -> NativeObservation -> [KernelDifference]
-difference spec a b=compareKernelCase spec {caseRegions=filter compared (caseRegions spec)} a b
+difference spec a b=compareKernelCase spec {caseRegions=filter compared (caseRegions spec)} (withoutPages a) (withoutPages b)
   where
     compared (CaseRegion r _) = regionName (regionIdOf r) /= "stack" && take 5 (regionName (regionIdOf r))/="code-"
 

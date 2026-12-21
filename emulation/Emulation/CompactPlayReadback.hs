@@ -34,7 +34,8 @@ readReceipt bridge directory file scope = do
       (bytes, guardEnd, qualify, extra) = case scope of
         FilesOnly -> (96, 96, qualifyPlayFiles, [ RouteWindow 4 flagWindowAddress flagWindowBytes "owned flag counters"
                                                 , RouteWindow 5 helperWindowAddress helperWindowBytes "owned helper counters"
-                                                , RouteWindow 6 ownFirstWindowAddress ownFirstWindowBytes "owned own-first counters" ])
+                                                , RouteWindow 6 ownFirstWindowAddress ownFirstWindowBytes "owned own-first counters"
+                                                , RouteWindow 7 taskWindowAddress taskWindowBytes "owned task-service counters" ])
         FilesAndDecode -> (224, 164, qualifyCompactPlay, [])
       alias = fromIntegral base + 0x40000000
       windows = [ RouteWindow 0 0x40aca400 32 "fixed boot header"
@@ -74,6 +75,11 @@ helperWindowBytes = 0xec
 ownFirstWindowAddress, ownFirstWindowBytes :: Int
 ownFirstWindowAddress = 0x40b20100
 ownFirstWindowBytes = 0x18
+
+-- | `xm1_trace_wire::task_progress` `[BASE, BASE + WINDOW_BYTES)` through the uncached alias.
+taskWindowAddress, taskWindowBytes :: Int
+taskWindowAddress = 0x40b20200
+taskWindowBytes = 0xb8
 
 word32 :: B.ByteString -> Int -> Word32
 word32 bytes offset = sum [fromIntegral (B.index bytes (offset + i)) * 256 ^ i | i <- [0 .. 3]]

@@ -33,8 +33,9 @@ generationTag = "XM1JNL01BOOTJ003"
 -- | The startup-state block (`xm1_trace_wire::journal::state`), right after Task 28's stack field, runs to the
 -- CRC. The S3 layout holds 0x314 bytes of it; K1's adds the timer fields at 0x314..0x370, K2's the queue
 -- fields at 0x370..0x3c0, K3's the semaphore fields at 0x3c0..0x474, K4's the flag fields at 0x474..0x4e0, K5's
--- the helper fields at 0x4e0..0x540, K6's the own-first fields at 0x540..0x568.
-stateMinimumBytes, timerStateBytes, queueStateBytes, semaphoreStateBytes, flagStateBytes, helperStateBytes, ownFirstStateBytes :: Int
+-- the helper fields at 0x4e0..0x540, K6's the own-first fields at 0x540..0x568, K7a's the task-service fields at
+-- 0x568..0x5d4.
+stateMinimumBytes, timerStateBytes, queueStateBytes, semaphoreStateBytes, flagStateBytes, helperStateBytes, ownFirstStateBytes, taskStateBytes :: Int
 stateMinimumBytes = 0x314
 timerStateBytes = 0x370
 queueStateBytes = 0x3c0
@@ -42,6 +43,7 @@ semaphoreStateBytes = 0x474
 flagStateBytes = 0x4e0
 helperStateBytes = 0x540
 ownFirstStateBytes = 0x568
+taskStateBytes = 0x5d4
 
 wordAt :: B.ByteString -> Int -> Word32
 wordAt bytes at = sum [fromIntegral (B.index bytes (at + i)) * 256 ^ i | i <- [0 .. 3 :: Int]]
@@ -303,7 +305,8 @@ stateJson block = object (
   ++ ["semaphore" .= semaphoreJson | length block >= semaphoreStateBytes `div` 4]
   ++ ["flag" .= flagJson | length block >= flagStateBytes `div` 4]
   ++ ["helper" .= helperJson | length block >= helperStateBytes `div` 4]
-  ++ ["own_first" .= ownFirstJson | length block >= ownFirstStateBytes `div` 4])
+  ++ ["own_first" .= ownFirstJson | length block >= ownFirstStateBytes `div` 4]
+  ++ ["task_services" .= taskServicesJson | length block >= taskStateBytes `div` 4])
   where
     at :: Int -> Word32
     at offset = if offset `div` 4 < length block then block !! (offset `div` 4) else 0
@@ -542,6 +545,53 @@ stateJson block = object (
       , "global_lock" .= hex (at 0x550), "global_lock_holder" .= lockHolder (at 0x550)
       , "nested_critical" .= at 0x554, "context_a" .= hex (at 0x558), "context_b" .= hex (at 0x55c)
       , "dispatch_enabled_a" .= hex (at 0x560) ]
+    -- `task_progress` is present when its staged magic "TKP1" reads back at 0x568. Its build id follows, then its gate
+    -- rows (slot offset | outcome << 16, T+0x0c, tick) from 0x570 and its four wake and sleep counts from 0x5c4.
+    taskPage = at 0x568 == 0x31504b54
+    taskGateIds = [1, 28, 34, 59, 71, 72, 73] :: [Word32]
+    serviceName :: Word32 -> String
+    serviceName slot = case slot of
+      0x08 -> "activate-handler"
+      0x0c -> "activate"
+      0x10 -> "cancel-activation"
+      0x14 -> "exit"
+      0x20 -> "get-priority"
+      0x24 -> "sleep"
+      0x2c -> "wake"
+      0x30 -> "wake-handler"
+      0x34 -> "cancel-wake"
+      0x40 -> "suspend"
+      0x44 -> "resume"
+      0x50 -> "raise"
+      0x54 -> "raise-handler"
+      0x58 -> "disable-exception"
+      0x5c -> "enable-exception"
+      0x118 -> "rotate-domain"
+      0x11c -> "rotate"
+      0x120 -> "rotate-domain-handler"
+      0x124 -> "rotate-handler"
+      0x140 -> "disable-dispatch"
+      0x144 -> "enable-dispatch"
+      _ -> "none"
+    taskWord index = if taskPage then at (0x56c + 4 * index) else 0
+    counts = 1 + 3 * length taskGateIds
+    outcomeName :: Word32 -> String
+    outcomeName code = case code of
+      1 -> "readied"
+      2 -> "queued"
+      3 -> "consumed"
+      4 -> "blocked"
+      5 -> "refused"
+      6 -> "resumed"
+      7 -> "released"
+      _ -> "done"
+    taskGateJson index = let op = taskWord (1 + 3 * index) in object
+      [ "slot" .= (taskGateIds !! index), "last_service" .= serviceName (op .&. 0xfff), "outcome" .= outcomeName ((op `shiftR` 16) .&. 7) ]
+    taskServicesJson = object
+      [ "page" .= taskPage
+      , "build" .= taskWord 0, "wakes_readied" .= taskWord counts, "wakes_queued" .= taskWord (counts + 1)
+      , "sleeps_consumed" .= taskWord (counts + 2), "sleeps_blocked" .= taskWord (counts + 3)
+      , "gate_tasks" .= [taskGateJson index | index <- [0 .. length taskGateIds - 1]] ]
 
 ringJson :: StartupRing -> Value
 ringJson ring = object
