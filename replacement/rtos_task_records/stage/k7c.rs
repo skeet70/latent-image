@@ -169,7 +169,4 @@ global_asm!(
 );
 
 #[cfg(all(target_arch = "arm", not(test)))]
-#[panic_handler]
-fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
-    loop {}
-}
+xm1_witness_panic::panic_handler!(xm1_witness_panic::Unit::K7cRecords);

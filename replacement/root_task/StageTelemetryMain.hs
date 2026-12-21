@@ -1608,11 +1608,14 @@ stageColdTasks bootPath sysPath prefix = do
   B.writeFile (work </> "stock-role-ffboot.bin") twin
   writeColdStage sys owned [("cold-tasks-sd.json", report)]
 
--- | The K7a images the task-record stage accepts: owned and full stock twin.
+-- | The K7a images the task-record stage accepts: owned and full stock twin of the frozen `094e4203` bundle, then of
+-- K7a with the shared owned panic (`a2e33ab69`).
 recordParents :: [String]
 recordParents =
   [ "094e4203196ac217327c45aabb6abff9827d3f73cbfe4a45d2a53d500c7011a8"
-  , "ece4713397577f31b7a7528c53f28f39870c38a6a9701689500dafa59239dbb9" ]
+  , "ece4713397577f31b7a7528c53f28f39870c38a6a9701689500dafa59239dbb9"
+  , "9a636f9139c90e49b40f6461ee248f7713935239782e5c6a47ff47c06d733235"
+  , "cf5e460634f6bd36d81f66ab99a5d072d78066609312f97d98b21cc7ee83796e" ]
 
 -- | The loader-A run K7c replaces, stock create `+0x0` through delete `+0x4`, with its digest in the pinned 1.50 loader.
 recordRuns :: [(String, Word32, Int, String)]

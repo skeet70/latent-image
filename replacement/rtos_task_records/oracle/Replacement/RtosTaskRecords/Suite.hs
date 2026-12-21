@@ -44,6 +44,8 @@ data PublicationOrder = PublishLast | PublishStock deriving (Eq, Show)
 data Staged = Staged
   { stagedLoader :: B.ByteString
   , stagedBank :: (Word32, B.ByteString)
+  , -- | `+0xc` and its count routines in the staged loader (K7a's link symbols).
+    stagedActivate :: [(Word32, Word32)]
   }
 
 data Mode = Mode { modePolicy :: Policy, modePublication :: PublicationOrder, modeStaged :: Maybe Staged }
@@ -882,12 +884,12 @@ comparedRegions one = dataRegions ++ concat [["kernel", "queues"] | sequenceOp (
 
 -- | The extents a sequence executes beyond the entries: stock S1 prepare and insert, the trampoline, notify, `+0xc`
 -- (K7a's in the owned role, with its count routines) and the driver's functions.
-sequenceFunctions :: Role -> Int -> [(Word32, Word32)]
-sequenceFunctions role driverBytes =
+sequenceFunctions :: Role -> Staged -> Int -> [(Word32, Word32)]
+sequenceFunctions role staged driverBytes =
   [(0x0004_3f70, 0x2c), (0x0004_3ca4, 0x7c), (0x0004_3728, 0x34), (0x0004_4018, 0x2c)]
     ++ (case role of
           Stock -> [(0x0004_4f2c, 0x1c4)]
-          Owned -> [(0x0004_4f2c, 0x18c), (0x0004_4810, 0x94), (0x0004_48f4, 0xa4)])
+          Owned -> stagedActivate staged)
     ++ [(acquireStub, 8), (releaseStub, 4), (taskEntry, 4), (driverEntry, fromIntegral driverBytes)]
 
 -- | A case on a staged FFBOOT's loader A. The stock role runs the pinned loader A whole; the owned role runs the
@@ -965,7 +967,7 @@ stagedCaseFor facts mode domain role stockImage staged symbols one =
       Stock -> [(createAddress domain, createExtent domain), (deleteAddress domain, deleteExtent domain)]
       Owned -> [(createAddress domain, 4), (deleteAddress domain, 4)]
           ++ [(address, size) | (_, address, size) <- symbols, address >= bankBase, address < bankBase + fromIntegral (B.length bankBytes)]
-    functions = sortOn fst (entries ++ [(maskSave, 0x68)] ++ concat [sequenceFunctions role (4 * length driver) | sequence'])
+    functions = sortOn fst (entries ++ [(maskSave, 0x68)] ++ concat [sequenceFunctions role staged (4 * length driver) | sequence'])
 
 caseFor :: Facts -> Mode -> Domain -> Role -> Image -> Image -> [(String, Word32, Word32)] -> Case -> CaseSpec
 caseFor facts mode domain role stockImage ownedImage symbols one = case modeStaged mode of

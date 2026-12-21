@@ -3,7 +3,7 @@
 -- | Runs the task-record cases in both domains against the stock loaders and the owned native
 -- entries through the cached native batch, and writes a terminal JSON.
 --
--- K7c: `--staged-ffboot FFBOOT --staged-symbols K7C_SYMBOLS` runs domain A only, with the staged FFBOOT's whole
+-- K7c: `--staged-ffboot FFBOOT --staged-symbols K7C_SYMBOLS --staged-task-symbols K7A_SYMBOLS` runs domain A only, with the staged FFBOOT's whole
 -- loader A and K7c bank body as the owned role, plus the call-sequence rows. `--policy stock|refuse` (default stock
 -- when staged) and `--publication last|stock` (default last) name the owned form the cases expect.
 module Main (main) where
@@ -41,6 +41,7 @@ stagedMain ffbootPath = do
   layoutPath <- required "--layout"
   loaderA <- required "--loader-a"
   symbolsPath <- required "--staged-symbols"
+  taskSymbols <- parseOwnedSymbols =<< required "--staged-task-symbols"
   cacheRoot <- maybe defaultNativeCacheRoot id <$> optional "--cache-root"
   resultsPath <- required "--results"
   policy <- optional "--policy" >>= \value -> case value of
@@ -71,7 +72,8 @@ stagedMain ffbootPath = do
   createDirectoryIfMissing True cacheRoot
   createDirectoryIfMissing True (takeDirectory resultsPath)
   let stockA = Image 0x40000 loaderABytes []
-      staged = Staged (slice 0x40000 (fromIntegral (B.length loaderABytes))) bank
+      activate = [(address, size) | (name, address, size) <- taskSymbols, name `elem` ["xm1_s3b_activate", "xm1_k7a_note", "xm1_k7a_gate"]]
+      staged = Staged (slice 0x40000 (fromIntegral (B.length loaderABytes))) bank activate
       mode = Mode policy publication (Just staged)
   (runs, controls) <- runDomain runner cacheRoot (takeDirectory resultsPath </> "domain-a") facts mode DomainA stockA stockA symbols
   report resultsPath runs controls
