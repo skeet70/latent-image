@@ -56,6 +56,9 @@ module Replacement.RtosOwnFirst.Assembly
   , push
   , pop
   , bxLr
+  , ldrex
+  , strex
+  , rawWord
   ) where
 
 import Data.Bits (rotateL, shiftL, shiftR, (.&.), (.|.))
@@ -266,3 +269,17 @@ pop registers = instruction (0x08bd0000 .|. registerMask registers)
 
 bxLr :: Item
 bxLr = instruction 0x012fff1e
+
+-- | @ldrex rt, [rn]@.
+ldrex :: Reg -> Reg -> Item
+ldrex rt rn = instruction (0x01900f9f .|. (reg rn `shiftL` 16) .|. (reg rt `shiftL` 12))
+
+-- | @strex rd, rt, [rn]@.
+strex :: Reg -> Reg -> Reg -> Item
+strex rd rt rn = instruction (0x01800f90 .|. (reg rn `shiftL` 16) .|. (reg rd `shiftL` 12) .|. reg rt)
+
+-- | An unconditional word copied from an image.
+rawWord :: Word32 -> Item
+rawWord word
+  | word `shiftR` 28 == 0xe = instruction (word .&. 0x0fffffff)
+  | otherwise = Instruction CondAl (Left ("0x" ++ showHex word " is not unconditional"))

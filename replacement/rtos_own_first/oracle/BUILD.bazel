@@ -18,6 +18,7 @@ haskell_library(
         "Replacement/RtosOwnFirst/Controls.hs",
         "Replacement/RtosOwnFirst/Generate.hs",
         "Replacement/RtosOwnFirst/Generated.hs",
+        "Replacement/RtosOwnFirst/Interleave.hs",
         "Replacement/RtosOwnFirst/Oracle.hs",
         "Replacement/RtosOwnFirst/Replay.hs",
         "Replacement/RtosOwnFirst/Shrink.hs",

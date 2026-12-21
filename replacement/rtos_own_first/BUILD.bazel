@@ -72,6 +72,87 @@ xm1_rust_rlib(
     for domain in ["a", "b"]
 ]
 
+# K6: loader A's own-first slots and global lock over K5, with counting wrappers in K2's retired run. Each variant is
+# (suffix, K6 features, global-lock component suffix): the build, the core-1 stock-entry control, the lock-leak
+# control, four native mutants and the lossy-count control of the interleaving rows.
+_K6_BUILDS = [
+    ("", [], ""),
+    ("-no-core1", ["no-core1"], ""),
+    ("-lock-leak-control", ["lock-leak-control"], "-lock-leak-control"),
+    ("-mutant-core1-primary", ["mutant-core1-primary"], ""),
+    ("-mutant-restore-keeps-mask", ["mutant-restore-keeps-mask"], ""),
+    ("-mutant-context-inverted", ["mutant-context-inverted"], ""),
+    ("-mutant-release-keeps-word", [], "-mutant-release-keeps-word"),
+    ("-mutant-plain-count", ["mutant-plain-count"], ""),
+]
+
+_K6_RUNS = {
+    "masks": ".masks",
+    "wrappers": ".wrappers",
+    "lock-helpers": ".lock_helpers",
+    "slot-60": ".slot_60",
+    "time": ".time",
+    "task-ids": ".task_ids",
+    "cpu-lock": ".cpu_lock",
+    "senses": ".senses",
+}
+
+[
+    xm1_rust_staticlib(
+        name = "k6%s-a-rust" % variant,
+        src = "src/k6.rs",
+        crate_name = "xm1_rtos_k6_own_first",
+        data = [
+            "src/lib.rs",
+            "//replacement/rtos_layout:src/lib.rs",
+            "//replacement/rtos_reservation:src/lib.rs",
+        ],
+        rlib_deps = {
+            "xm1_trace_wire": "//replacement/trace/wire:arm",
+            "xm1_rtos_global_lock_component": "//replacement/rtos_global_lock:global-lock-component" + lock,
+        },
+        rustc_flags = [
+            flag
+            for feature in ["library", "domain-a"] + features
+            for flag in ["--cfg", "'feature=\"%s\"'" % feature]
+        ],
+    )
+    for variant, features, lock in _K6_BUILDS
+]
+
+[
+    xm1_rust_elf(
+        name = "k6%s-a" % variant,
+        rust_staticlib = ":k6%s-a-rust" % variant,
+        entry = "xm1_rtos_own_first_slot_60",
+        extra_ldflags = [
+            "-Wl,--gc-sections",
+            "-Wl,--orphan-handling=error",
+        ],
+        link_script = "k6-a.ld",
+    )
+    for variant, _, _ in _K6_BUILDS
+]
+
+[
+    genrule(
+        name = "k6%s-a-runs" % variant,
+        srcs = [":k6%s-a.elf" % variant],
+        outs = ["k6%s-a-%s.bin" % (variant, run) for run in _K6_RUNS],
+        cmd = " && ".join([
+            "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j %s $(location :k6%s-a.elf) $(location k6%s-a-%s.bin)" % (
+                section,
+                variant,
+                variant,
+                run,
+            )
+            for run, section in _K6_RUNS.items()
+        ]),
+        tools = ["@lab_llvm//:bin/llvm-objcopy"],
+    )
+    for variant, _, _ in _K6_BUILDS
+]
+
 genrule(
     name = "own-first-host-tests-build",
     srcs = [

@@ -91,7 +91,7 @@ pub mod journal {
     pub const WRAP_OFFSET: u32 = RECORDS_OFFSET + RECORDS_BYTES;
     /// The latest records, overwritten oldest first; `written` counts every record past `CAPACITY`.
     /// The card holds sequences `first..written` in order from the first record, not ring positions.
-    pub const WRAP_CAPACITY: u32 = 17;
+    pub const WRAP_CAPACITY: u32 = 14;
     pub const WRAP_BYTES: u32 = WRAP_CAPACITY * super::RECORD_BYTES;
     /// Summary: used request rows, used retained rows, then the rows.
     pub const SUMMARY_OFFSET: u32 = WRAP_OFFSET + WRAP_HEADER_BYTES + WRAP_BYTES;
@@ -240,7 +240,19 @@ pub mod journal {
         pub const HELPER_GATE: u32 = 0x514;
         /// `helper_progress::MAGIC_WORD` as read.
         pub const HELPER_MAGIC: u32 = 0x53c;
-        pub const BYTES: u32 = 0x540;
+        /// A copy of `own_first_progress` `OWN_FIRST_RANGES`, 0 when the page magic is absent: the build id, then the
+        /// core-0 call counts.
+        pub const OWN_FIRST: u32 = 0x540;
+        pub const OWN_FIRST_RANGES: [(u32, u32); 1] =
+            [(super::super::own_first_progress::BUILD, super::super::own_first_progress::CONTROL)];
+        /// The words at `CRITICAL_ADDRESSES`: the global lock word, image 4's nested-critical count
+        /// (`dispatch_native_state` 0x40a0f3d0 + 0x454), the A and B handler-context words and A's dispatch-enabled
+        /// word.
+        pub const CRITICAL: u32 = 0x550;
+        pub const CRITICAL_ADDRESSES: [u32; 5] = [0x400c_0804, 0x40a0_f824, 0x4005_45a4, 0x400e_4564, 0x4005_4764];
+        /// `own_first_progress::MAGIC_WORD` as read.
+        pub const OWN_FIRST_MAGIC: u32 = 0x564;
+        pub const BYTES: u32 = 0x568;
         const _: () = assert!(TIMER_PROGRESS + 2 * super::super::display_progress::TIMER_ROW_BYTES == TIMER_KERNEL);
         const _: () = assert!(TIMER_KERNEL + 2 * 4 * TIMER_KERNEL_WORDS == TASK_POOL_CURSOR);
         const _: () = assert!(QUEUE + 2 * 4 * QUEUE_WORDS == GATE_CHANNEL_SAMPLES);
@@ -253,6 +265,8 @@ pub mod journal {
         const _: () = assert!(HELPER + HELPER_RANGES[0].1 - HELPER_RANGES[0].0 == HELPER_GATE);
         const _: () = assert!(HELPER_GATE + HELPER_RANGES[1].1 - HELPER_RANGES[1].0 == HELPER_MAGIC);
         const _: () = assert!(GATE_TASK_IDS.len() as u32 == super::super::helper_progress::GATE_TASKS.len() as u32);
+        const _: () = assert!(OWN_FIRST + OWN_FIRST_RANGES[0].1 - OWN_FIRST_RANGES[0].0 == CRITICAL);
+        const _: () = assert!(CRITICAL + 4 * CRITICAL_ADDRESSES.len() as u32 == OWN_FIRST_MAGIC);
     }
     /// The BOOTJ003 file service's `XM1_JOURNAL_STARTUP_RECEIPT` (0xaee020) phase word, inside
     /// `STARTUP_WRITTEN_PHASES` once generation 2 was written.
@@ -579,4 +593,24 @@ pub mod helper_progress {
     pub const BYTES: u32 = WINDOW_BYTES;
     const _: () = assert!(OTHER_SITES == 4 * (SUMMARY_WORDS - 1) && WINDOW_BYTES <= 248);
     const _: () = assert!(BASE >= super::flag_progress::BASE + super::flag_progress::BYTES);
+}
+
+/// Owned own-first counters (K6) in the fixed bank, written through the uncached alias by exclusive pairs, and only
+/// when the CP14 core identity reads 0x4003 (core 0). `[BASE, BASE + WINDOW_BYTES)` is the USB witness window.
+pub mod own_first_progress {
+    pub const BASE: u32 = 0xb2_0100;
+    pub const ALIAS: u32 = 0x4000_0000;
+    /// Staged with the owned slots, followed by the image's build id; an image without them reads 0 here.
+    pub const MAGIC: u32 = u32::from_le_bytes(*b"OFP1");
+    pub const MAGIC_WORD: u32 = BASE;
+    pub const BUILD: u32 = 0x04;
+    /// Core-0 calls of A `+0x1618`, `+0x148` and `+0x16c`, in that order, each wrapping.
+    pub const CORE_INDEX: u32 = 0x08;
+    pub const CONTEXT: u32 = 0x0c;
+    pub const TASK_ID: u32 = 0x10;
+    /// The control variants' count of examined calls.
+    pub const CONTROL: u32 = 0x14;
+    pub const WINDOW_BYTES: u32 = 0x18;
+    pub const BYTES: u32 = WINDOW_BYTES;
+    const _: () = assert!(BASE >= super::helper_progress::BASE + super::helper_progress::BYTES);
 }

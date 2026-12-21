@@ -37,6 +37,8 @@ data SlotReport = SlotReport
   , reportStock :: M.Map CaseKey Run
   , reportOwned :: Outcome
   , reportControls :: [ControlResult]
+  , -- | Staged K6 rows whose counter page differs from 'Replacement.RtosOwnFirst.Oracle.counterCheck'.
+    reportCounters :: [(CaseKey, String)]
   }
 
 -- | The stock body returned on every case.
@@ -44,7 +46,7 @@ stockHolds :: SlotReport -> Bool
 stockHolds = allReturned . reportStock
 
 ownedMatches :: SlotReport -> Bool
-ownedMatches report = outcomeMatches (reportOwned report) == outcomeCases (reportOwned report)
+ownedMatches report = outcomeMatches (reportOwned report) == outcomeCases (reportOwned report) && null (reportCounters report)
 
 -- | 1 when a stock run stopped or a control misbehaves, else 2 when an owned body differs from stock.
 verdictExit :: [SlotReport] -> ExitCode

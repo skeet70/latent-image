@@ -35,10 +35,17 @@ module Replacement.RtosOwnFirst.Oracle
   , ownedDomain
   , stockBody
   , aggregateDomain
+  , stagedDomain
+  , counterPageBase
+  , counterDeltas
+  , counterCheck
   , ownedBody
   , replaceEntry
   , slotEntry
   , caseSpec
+  , callerAddress
+  , traceAddress
+  , counterPageId
   , WriteEvent (..)
   , Run (..)
   , Difference (..)
@@ -70,11 +77,11 @@ import Data.Bits (shiftL, shiftR, testBit, xor, (.&.), (.|.))
 import qualified Data.ByteString as B
 import Data.List (find, isPrefixOf, nub, sortOn)
 import qualified Data.Map.Strict as M
-import Data.Maybe (isNothing, mapMaybe)
+import Data.Maybe (fromMaybe, isNothing, mapMaybe)
 import Data.Word (Word32, Word64, Word8)
 import qualified Emulation.NativeObservation as N
 import Emulation.NativeObservation (Register (..), RegionId (..), RunnerStatus (..))
-import Emulation.OwnedCase (CaseId (..), CaseRegion, CaseSpec (..), Permission (..), loadObservedBatch, mkRegion, word32le, writeBatch)
+import Emulation.OwnedCase (CaseId (..), CaseRegion, CaseSpec (..), KernelCase (..), Permission (..), loadObservedBatch, mkRegion, plainLimit, withUncachedAlias, word32le, writeBatch)
 import FujiAF.Host (get, list, num, str)
 import qualified FujiAF.FirstStage as F
 import Numeric (readHex, showHex)
@@ -441,6 +448,9 @@ data Body = Body
   { bodyEntry :: Word32
   , bodyCode :: [(Word32, B.ByteString)]
   , bodyFunctions :: [(Word32, Word32)]
+  , -- | A staged K6 comparison: the counter page is mapped zeroed with its uncached alias, every case is a kernel
+    -- case, and a row naming no CP14 identity reads 0x4003.
+    bodyCounterPage :: Maybe Word32
   }
   deriving (Eq, Show)
 
@@ -540,8 +550,54 @@ aggregateDomain fill domain table stock binary symbolBytes placementBytes carrie
       merge (address, size) ((next, nextSize) : rest)
         | address + size > next = merge (address, max (address + size) (next + nextSize) - address) rest
       merge span' rest = span' : rest
-      body = Body loaderBase [(loaderBase, installed)] functions
+      body = Body loaderBase [(loaderBase, installed)] functions Nothing
   pure (OwnedDomain domain table fill [] Nothing Nothing (Just body))
+
+-- | The 4 KiB page holding `own_first_progress` (0xb20100), mapped at its plain and uncached-alias views.
+counterPageBase :: Word32
+counterPageBase = 0x00b20000
+
+counterPageId :: RegionId
+counterPageId = RegionId "own-first-page"
+
+-- | A staged K6 loader A (from 0x40000) as one executable region. Its functions are the own-first extents, the stock
+-- core-identity leaf, the global-lock roots and helpers and K2's retired run holding the counting wrappers.
+stagedDomain :: Word32 -> DomainTable -> B.ByteString -> Either String OwnedDomain
+stagedDomain fill table loader = do
+  unless (B.length loader == domainLoaderSize DomainA) (Left "staged loader A size")
+  let own = map (extentBounds . regionExtent) (domainExtents table)
+      fixed = [(0x411d0, 0x412bc), extentBounds (helperExtent DomainA), (0x412cc, 0x412e8), (0x412e8, 0x41304), (0x41304, 0x41320)
+              , (0x427d4, 0x427fc), (0x427fc, 0x42828), (0x42828, 0x42830)]
+      functions = [(start, end - start) | (start, end) <- sortOn fst (own ++ fixed)]
+  pure (OwnedDomain DomainA table fill [] Nothing Nothing (Just (Body 0x40000 [(0x40000, loader)] functions (Just counterPageBase))))
+
+-- | Page offsets, from 'counterPageBase', and the counts a K6 body adds there on core 0 for one row: `+0x1618`
+-- 0x108, `+0x148` 0x10c (also each `+0x16c` call's own `+0x148` call) and `+0x16c` 0x110.
+counterDeltas :: Slot -> CallSequence -> [(Int, Word32)]
+counterDeltas slot _ = case slot of
+  S1618 -> [(0x108, 1)]
+  S148 -> [(0x10c, 1)]
+  S16c -> [(0x10c, 1), (0x110, 1)]
+  _ -> []
+
+-- | Why a returned staged run's counter page differs from 'counterDeltas' on identity 0x4003, or why another
+-- identity's run wrote the page at all.
+counterCheck :: Slot -> Row -> Run -> Maybe String
+counterCheck slot row run
+  | runStatus run /= Returned = Nothing
+  | otherwise = case runCounterPage run of
+      Nothing -> Just "counter page not observed"
+      Just page
+        | primary && page /= expected -> Just ("counter page " ++ show (words' page) ++ ", expected " ++ show (words' expected))
+        | not primary && runCounterWrites run /= 0 -> Just (show (runCounterWrites run) ++ " counter page writes on identity " ++ N.hexWord32 identity)
+        | not primary && B.any (/= 0) page -> Just "counter page changed on another identity"
+        | otherwise -> Nothing
+  where
+    identity = fromMaybe 0x4003 (rowIdentity row)
+    primary = identity == 0x4003
+    expected = B.concat [word32le (fromMaybe 0 (lookup offset (counterDeltas slot (rowCalls row)))) | offset <- [0, 4 .. 0xffc]]
+    words' bytes = [(offset, value) | offset <- [0x108, 0x10c, 0x110 :: Int], let value = word32At bytes offset, value /= 0]
+    word32At bytes offset = sum [fromIntegral (B.index bytes (offset + i)) `shiftL` (8 * i) | i <- [0 .. 3]] :: Word32
 
 regionOf :: DomainTable -> Slot -> Either String Region
 regionOf table slot = maybe (Left ("no region for " ++ slotTag slot)) Right (find ((== slotOffset slot) . regionSlot) (domainExtents table))
@@ -574,7 +630,7 @@ stockBody domain table loader slot = do
       slice (start, end) = B.take (fromIntegral (end - start)) (B.drop (fromIntegral (start - base)) loader)
       bounds = map extentBounds extents
   unless (B.length loader == domainLoaderSize domain) (Left "loader size")
-  pure (Body (fst (extentBounds (regionExtent own))) [(start, slice (start, end)) | (start, end) <- bounds] [(start, end - start) | (start, end) <- bounds])
+  pure (Body (fst (extentBounds (regionExtent own))) [(start, slice (start, end)) | (start, end) <- bounds] [(start, end - start) | (start, end) <- bounds] Nothing)
 
 ownedBody :: OwnedDomain -> Slot -> Either String Body
 ownedBody owned slot | Just body <- ownedAggregate owned = do
@@ -603,7 +659,7 @@ ownedBody owned slot = do
       extraFunctions = case ownedPlacement owned of
         Just (_, (address, size)) | slot == S1618 -> [(address, size)]
         _ -> []
-  pure (Body entry (map (\(region, bytes) -> (fst (placementOfRegion region), bytes)) mapped ++ bodyExtras) (concatMap functions mapped ++ extraFunctions ++ [(entry, 4) | ownedImage owned /= Nothing]))
+  pure (Body entry (map (\(region, bytes) -> (fst (placementOfRegion region), bytes)) mapped ++ bodyExtras) (concatMap functions mapped ++ extraFunctions ++ [(entry, 4) | ownedImage owned /= Nothing]) Nothing)
 
 -- | The body with the function at its entry rewritten as @code@ followed by fill words.
 replaceEntry :: Word32 -> [Word32] -> Body -> Either String Body
@@ -663,6 +719,7 @@ caseSpec domain body label slot row =
              , placeRegion exitId exitAddress 4 ReadExecute (word32le 0xe12fff1e)
              ]
           ++ [placeRegion (RegionId "caller") callerAddress (B.length stub) ReadExecute stub | rowCalls row /= SingleCall]
+          ++ [withUncachedAlias (placeRegion counterPageId page 0x1000 ReadWrite (B.replicate 0x1000 0)) | Just page <- [bodyCounterPage body]]
     , caseFunctions = [(N.GuestAddress (fromIntegral start), size) | (start, size) <- bodyFunctions body]
         ++ [(N.GuestAddress (fromIntegral callerAddress), fromIntegral (B.length stub)) | rowCalls row /= SingleCall]
     , caseInitial =
@@ -673,8 +730,10 @@ caseSpec domain body label slot row =
     , caseExpectedRegisters = [(R4, sentinel R4)]
     , caseExpectedMemory = []
     , caseIgnoredMemory = []
-    , caseCp14Identity = rowIdentity row
-    , caseKernel = Nothing
+    , caseCp14Identity = case bodyCounterPage body of
+        Just _ -> Just (fromMaybe 0x4003 (rowIdentity row))
+        Nothing -> rowIdentity row
+    , caseKernel = (\_ -> KernelCase plainLimit Nothing Nothing Nothing Nothing [] [] Nothing Nothing) <$> bodyCounterPage body
     }
   where
     words' = dataWords domain
@@ -696,6 +755,9 @@ data Run = Run
   , runMemory :: ![(RegionId, B.ByteString)]
   , runWrites :: !(Maybe [WriteEvent])
   , runInstructions :: !Word64
+  , -- | The counter page's final bytes and the logged writes into either of its views, when the case mapped it.
+    runCounterPage :: !(Maybe B.ByteString)
+  , runCounterWrites :: !Int
   }
   deriving (Eq, Show)
 
@@ -800,7 +862,10 @@ runOfAt domain incomingSp observation writes = do
         (Left "report writes differ from the parsed provenance")
       Right (Just [event | event <- writes, compared (eventAddress event)])
   let N.InstructionCount instructions = N.nativeInstructions observation
-  pure (Run (N.nativeStatus observation) registers (cpsr .&. controlMask) memory retained (fromIntegral instructions))
+      page = B.copy <$> lookup counterPageId (N.nativeMemory observation)
+      inPage address = address .&. 0xbfff_ffff >= counterPageBase && address .&. 0xbfff_ffff < counterPageBase + 0x1000
+      pageWrites = length [() | event <- writes, inPage (eventAddress event)]
+  pure (Run (N.nativeStatus observation) registers (cpsr .&. controlMask) memory retained (fromIntegral instructions) page pageWrites)
   where
     regions = comparedRegionsAt domain incomingSp
     compared address = or [base <= address && address < base + fromIntegral size | (_, base, size) <- regions]

@@ -618,6 +618,9 @@ stockDepths code (Supplied supplied) indirect switches entries = go M.empty entr
             set rt (loaded (M.lookup base registers) (M.lookup index registers) False)
           A32.Load (A32.Cond 14) A32.Word False rt base (A32.OffsetRegister True _ A32.LSL 2) A32.OffsetOnly ->
             set rt (loaded (M.lookup base registers) Nothing True)
+          -- A BFI or BFC at bit 5 or above leaves bits 4:0 as they were.
+          _ | Just (A32.BitFieldInsert (A32.Cond 14) rd _ lsb _) <- A32.bitFieldInsert word, lsb >= 5
+            , Just (ModeBits _) <- M.lookup rd registers -> registers
           _ -> foldr M.delete registers (writes address word ++ writeback decoded)
           where
             set rd value = maybe (M.delete rd registers) (\v -> M.insert rd v registers) value

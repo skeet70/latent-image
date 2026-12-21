@@ -245,4 +245,16 @@ main = do
   expect "without the helper page magic the helper counters name no cause"
     (fmap (contains "\"causes\":[]") (helperField (k5 (init nullWait ++ [0]))) == Just True)
   expect "a K4 startup-state block has no helper fields" (stateFieldOf "helper" seedSlot (k4 (replicate 45 0) flagless) == Nothing)
+  let k6 ownFirst = layoutSlot 14 0x568 2 7 10 [] [] (0, 0, [])
+        (0x31425453 : replicate (0x3c0 `div` 4 - 1) 0 ++ replicate 45 0 ++ replicate 27 0 ++ replicate 24 0 ++ ownFirst)
+      -- Build 7, 300 core-0 +0x1618 calls, the lock held by core 1's image-4 critical pair at nesting 1.
+      held = [7, 300, 150, 70, 0x22, 1, 0, 0, 1, 0x3150464f]
+      ownFirstField = fmap (L.unpack . encode) . stateFieldOf "own_first" seedSlot
+  expect "the own-first counts and the lock holder decode"
+    (fmap (\text -> contains "\"core_index_calls\":300" text && contains "\"global_lock_holder\":\"critical-core1\"" text
+      && contains "\"nested_critical\":1" text) (ownFirstField (k6 held)) == Just True)
+  expect "without the own-first page magic the counts read 0 and the lock is still sampled"
+    (fmap (\text -> contains "\"core_index_calls\":0" text && contains "\"global_lock\":\"0x22\"" text)
+      (ownFirstField (k6 (init held ++ [0]))) == Just True)
+  expect "a K5 startup-state block has no own-first fields" (stateFieldOf "own_first" seedSlot (k5 released) == Nothing)
   putStrLn "startup journal tests passed"
