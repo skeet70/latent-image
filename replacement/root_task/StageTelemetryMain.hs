@@ -2,7 +2,8 @@
 module Main (main) where
 
 import Control.Monad (foldM, forM)
-import Data.Aeson (FromJSON (..), Value, eitherDecodeStrict', encode, object, withObject, (.:), (.:?), (.=))
+import Data.Aeson (FromJSON (..), Value (Object), eitherDecodeStrict', encode, object, withObject, (.:), (.:?), (.=))
+import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (Pair)
 import Data.Bits ((.&.), (.|.))
 import qualified Data.ByteString as B
@@ -1472,8 +1473,8 @@ composeHelperRows parent plainRuns runs bank = do
 
 -- | Reads `PREFIX-<run>.bin` for each `helperRuns` entry of the plain and usb-rows builds, and the usb-rows
 -- `PREFIX-bank.bin`.
-stageHelperRows :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
-stageHelperRows bootPath sysPath plainPrefix prefix = do
+stageHelperRows :: FilePath -> FilePath -> FilePath -> FilePath -> Maybe FilePath -> IO ()
+stageHelperRows bootPath sysPath plainPrefix prefix twinPath = do
   parent <- H.readRegular 0x2000000 bootPath
   sys <- H.readRegular 4096 sysPath
   let readRuns p = mapM (\(name, _, bytes, _) -> H.readRegular bytes (p ++ "-" ++ name ++ ".bin")) helperRuns
@@ -1482,7 +1483,11 @@ stageHelperRows bootPath sysPath plainPrefix prefix = do
   bank <- H.readRegular (fromIntegral (helperPage - helperBankStart)) (prefix ++ "-bank.bin")
   H.ensure (sha sys == coldSysDigest) "the stage requires the admitted FFSYS"
   owned <- composeHelperRows parent plainRuns runs bank
-  writeColdStage sys owned [("cold-helper-rows-sd.json", object
+  let imageId image = U.word32At image (fromIntegral Layout.imageBase + 16)
+  twinFields <- case twinPath of
+    Nothing -> pure []
+    Just _ -> writeStageTwin parent twinPath (imageId parent) (imageId owned) owned
+  writeColdStage sys owned [("cold-helper-rows-sd.json", flip withFields twinFields $ object
     [ "card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= sha parent, "ffboot_sha256" .= sha owned
     , "ffsys_sha256" .= coldSysDigest, "build_id" .= U.word32At owned (fromIntegral Layout.imageBase + 16)
     , "bank_sha256" .= sha bank
@@ -2336,17 +2341,55 @@ composeColdCore1Regions parent runs = do
                 | ((name, at, stock), owned') <- extents]
     , "changed_spans" .= map span' changed ]))
 
+-- | A full stock twin's record with the build id an owned-only stage gave its owned parent. The twin's record must
+-- carry the owned parent's prior build id; its body and bounds stay.
+retagTwin :: Word32 -> Word32 -> B.ByteString -> IO B.ByteString
+retagTwin priorId build twin = do
+  let header = atOffset twin Layout.imageBase (fromIntegral Layout.headerBytes)
+      first = Layout.imageBase + Layout.headerBytes
+      end = Layout.imageBase + U.word32At header 8
+      bss = R.Bss (U.word32At header 20) (U.word32At header 24)
+      body = atOffset twin first (fromIntegral (end - first))
+  prior <- checked (R.makeRecord (R.BuildId priorId) (R.BodyBounds first end) bss body)
+  H.ensure (prior == atOffset twin Layout.imageBase (B.length prior)) "the twin's record differs from its CRC, bounds or prior build id"
+  record <- checked (R.makeRecord (R.BuildId build) (R.BodyBounds first end) bss body)
+  composeChanges twin [(Layout.imageBase, atOffset twin Layout.imageBase (B.length record), record)]
+
+-- | Writes `stock-role-ffboot.bin`: with a full stock twin of the parent, that twin retagged with the owned build id;
+-- without one, @recordOnly@. Returns the report fields naming it.
+writeStageTwin :: B.ByteString -> Maybe FilePath -> Word32 -> Word32 -> B.ByteString -> IO [Pair]
+writeStageTwin parent twinPath priorId build recordOnly = do
+  work <- getEnv "XM1_RUN_WORK"
+  case twinPath of
+    Nothing -> do
+      B.writeFile (work </> "stock-role-ffboot.bin") recordOnly
+      pure []
+    Just path -> do
+      twin <- H.readRegular 0x2000000 path
+      H.ensure (B.length twin == B.length parent) "the twin and the parent differ in length"
+      retagged <- retagTwin priorId build twin
+      _ <- checked (Charger.prove retagged)
+      B.writeFile (work </> "stock-role-ffboot.bin") retagged
+      B.writeFile (work </> "record-only-ffboot.bin") recordOnly
+      pure [ "twin_parent_ffboot_sha256" .= sha twin, "stock_role_ffboot_sha256" .= sha retagged
+           , "record_only_ffboot_sha256" .= sha recordOnly ]
+
 -- | Reads `PREFIX-<run>.bin` for each `core1RegionsRuns` entry.
-stageColdCore1Regions :: FilePath -> FilePath -> FilePath -> IO ()
-stageColdCore1Regions bootPath sysPath prefix = do
+stageColdCore1Regions :: FilePath -> FilePath -> FilePath -> Maybe FilePath -> IO ()
+stageColdCore1Regions bootPath sysPath prefix twinPath = do
   parent <- H.readRegular 0x2000000 bootPath
   sys <- H.readRegular 4096 sysPath
   runs <- mapM (\(name, _, stock) -> H.readRegular (B.length stock) (prefix ++ "-" ++ name ++ ".bin")) core1RegionsRuns
   H.ensure (sha parent `elem` core1RegionsParents && sha sys == coldSysDigest) "the stage requires an admitted parent FFBOOT and FFSYS"
   AppendStage owned twin report <- composeColdCore1Regions parent runs
-  work <- getEnv "XM1_RUN_WORK"
-  B.writeFile (work </> "stock-role-ffboot.bin") twin
-  writeColdStage sys owned [("cold-core1-regions-sd.json", report)]
+  twinFields <- writeStageTwin parent twinPath (U.word32At parent (fromIntegral Layout.imageBase + 16))
+    (U.word32At owned (fromIntegral Layout.imageBase + 16)) twin
+  writeColdStage sys owned [("cold-core1-regions-sd.json", withFields report twinFields)]
+
+-- | @report@ with @fields@ added or replaced.
+withFields :: Value -> [Pair] -> Value
+withFields (Object o) fields = Object (KM.fromList fields <> o)
+withFields value _ = value
 
 writeColdStage :: B.ByteString -> B.ByteString -> [(FilePath, Value)] -> IO ()
 writeColdStage sys boot reports = do
@@ -2544,7 +2587,9 @@ main = getArgs >>= \args -> case args of
   ["cold-semaphores", parentBoot, parentSys, prefix] -> stageColdSemaphores parentBoot parentSys prefix
   ["cold-flags", parentBoot, parentSys, prefix] -> stageColdFlags parentBoot parentSys prefix
   ["cold-helpers", parentBoot, parentSys, prefix] -> stageColdHelpers parentBoot parentSys prefix
-  ["cold-helper-rows", parentBoot, parentSys, plainPrefix, prefix] -> stageHelperRows parentBoot parentSys plainPrefix prefix
+  ["cold-helper-rows", parentBoot, parentSys, plainPrefix, prefix] -> stageHelperRows parentBoot parentSys plainPrefix prefix Nothing
+  ["cold-helper-rows", parentBoot, parentSys, plainPrefix, prefix, twin] ->
+    stageHelperRows parentBoot parentSys plainPrefix prefix (Just twin)
   ["cold-own-first", parentBoot, parentSys, prefix] -> stageColdOwnFirst parentBoot parentSys prefix
   ["cold-tasks", parentBoot, parentSys, prefix] -> stageColdTasks parentBoot parentSys prefix
   "cold-lifecycle" : parentBoot : parentSys : prefix : refreshes -> stageColdLifecycle parentBoot parentSys prefix refreshes
@@ -2561,7 +2606,8 @@ main = getArgs >>= \args -> case args of
     stageColdJournalTable OutsideRowControl parentBoot parentSys elf manifests
   "cold-journal-table-over-budget-control" : parentBoot : parentSys : elf : manifests@(_ : _) ->
     stageColdJournalTable OverBudgetControl parentBoot parentSys elf manifests
-  ["cold-core1-regions", parentBoot, parentSys, prefix] -> stageColdCore1Regions parentBoot parentSys prefix
+  ["cold-core1-regions", parentBoot, parentSys, prefix] -> stageColdCore1Regions parentBoot parentSys prefix Nothing
+  ["cold-core1-regions", parentBoot, parentSys, prefix, twin] -> stageColdCore1Regions parentBoot parentSys prefix (Just twin)
   ["root-startup-resident", image5, image5Symbols, plain, plainSymbols, parentBoot, parentSys, dat, image4] -> do
     image5Artifact <- linked 388 image5 image5Symbols
     plainArtifact <- linked 244 plain plainSymbols
@@ -2610,7 +2656,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-semaphores PARENT_FFBOOT PARENT_FFSYS K3_A_PREFIX"
       ,"       stage-root-telemetry cold-flags PARENT_FFBOOT PARENT_FFSYS K4_A_PREFIX"
       ,"       stage-root-telemetry cold-helpers PARENT_FFBOOT PARENT_FFSYS K5_A_PREFIX"
-      ,"       stage-root-telemetry cold-helper-rows PARENT_FFBOOT PARENT_FFSYS K5_A_PREFIX K5_USB_ROWS_A_PREFIX"
+      ,"       stage-root-telemetry cold-helper-rows PARENT_FFBOOT PARENT_FFSYS K5_A_PREFIX K5_USB_ROWS_A_PREFIX [TWIN_FFBOOT]"
       ,"       stage-root-telemetry cold-own-first PARENT_FFBOOT PARENT_FFSYS K6_A_PREFIX"
       ,"       stage-root-telemetry cold-tasks PARENT_FFBOOT PARENT_FFSYS K7A_A_PREFIX"
       ,"       stage-root-telemetry cold-lifecycle PARENT_FFBOOT PARENT_FFSYS K7B_A_PREFIX [ADDRESS=OLD_BIN,NEW_BIN]..."
@@ -2618,7 +2664,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-cyclic PARENT_FFBOOT PARENT_FFSYS K8_A_PREFIX"
       ,"       stage-root-telemetry cold-witness-control (withhold-2d | held-lock | nested-fault | timer-stopped) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry (cold-journal-table | cold-journal-table-exception-words | cold-journal-table-outside-control | cold-journal-table-over-budget-control | cold-journal-table-exception-words-control) PARENT_FFBOOT PARENT_FFSYS FILE_SERVICE_ELF STAGE_MANIFEST..."
-      ,"       stage-root-telemetry cold-core1-regions PARENT_FFBOOT PARENT_FFSYS CORE1_REGIONS_A_PREFIX"
+      ,"       stage-root-telemetry cold-core1-regions PARENT_FFBOOT PARENT_FFSYS CORE1_REGIONS_A_PREFIX [TWIN_FFBOOT]"
       ,"       stage-root-telemetry (cold-file-service | cold-journal-read-probe | cold-journal-write-probe) PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF"
       ,"       stage-root-telemetry cold-journal-startup-probe PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
       ,"       stage-root-telemetry cold-journal-startup-workers PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
