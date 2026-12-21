@@ -17,19 +17,29 @@ xm1_rust_staticlib(
     rustc_flags = ["--cfg", "'feature=\"stage\"'"],
 )
 
-xm1_rust_rlib(
-    name = "global-lock-component",
-    src = "stage/abi.rs",
-    crate_name = "xm1_rtos_global_lock_component",
-    out = "arm/libxm1_rtos_global_lock_component.rlib",
-    data = [
-        "src/lib.rs",
-        "src/tests.rs",
-        "//replacement/rtos_layout:src/lib.rs",
-        "//replacement/rtos_reservation:src/lib.rs",
-    ],
-    rustc_flags = ["--cfg", "'feature=\"stage\"'", "--cfg", "'feature=\"component\"'"],
-)
+# The plain component, then K6's lock-leak control (its +0x1620 root branches to K6's control routine) and the
+# native mutant whose release helper leaves a held word set.
+[
+    xm1_rust_rlib(
+        name = "global-lock-component" + variant,
+        src = "stage/abi.rs",
+        crate_name = "xm1_rtos_global_lock_component",
+        out = "arm%s/libxm1_rtos_global_lock_component.rlib" % variant,
+        data = [
+            "src/lib.rs",
+            "src/tests.rs",
+            "//replacement/rtos_layout:src/lib.rs",
+            "//replacement/rtos_reservation:src/lib.rs",
+        ],
+        rustc_flags = ["--cfg", "'feature=\"stage\"'", "--cfg", "'feature=\"component\"'"] +
+                      [flag for feature in features for flag in ["--cfg", "'feature=\"%s\"'" % feature]],
+    )
+    for variant, features in [
+        ("", []),
+        ("-lock-leak-control", ["lock-leak-control"]),
+        ("-mutant-release-keeps-word", ["mutant-release-keeps-word"]),
+    ]
+]
 
 [
     xm1_rust_elf(

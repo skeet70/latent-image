@@ -151,6 +151,12 @@ main = do
               (SwitchModel (S.singleton (at 2)) (M.singleton (at 1) (at 3)) S.empty)) == Just 20)
         , ("an IRQ mask through mrs/orr/msr keeps the mode",
             bytesOf (depth [pushR4Lr, 0xe10f0000, 0xe3800080, 0xe121f000, popR4Pc] none noTargets noSwitches) == Just 8)
+        , ("an IRQ mask inserted by bfi at bit 7 keeps the mode",
+            -- push {r4, lr}; mrs r0, apsr; bfi r0, r1, #7, #1; msr cpsr_c, r0; pop {r4, pc}
+            bytesOf (depth [pushR4Lr, 0xe10f0000, 0xe7c70391, 0xe121f000, popR4Pc] none noTargets noSwitches) == Just 8)
+        , ("a bfi into the mode field refuses the msr",
+            -- push {r4, lr}; mrs r0, apsr; bfi r0, r1, #0, #5; msr cpsr_c, r0; pop {r4, pc}
+            depth [pushR4Lr, 0xe10f0000, 0xe7c40011, 0xe121f000, popR4Pc] none noTargets noSwitches == Left (ModeChange (at 3)))
         , ("an msr to another mode refuses",
             depth [pushR4Lr, 0xe3a00012, 0xe121f000, popR4Pc] none noTargets noSwitches == Left (ModeChange (at 2)))
         , ("stack-neutral system instructions continue",

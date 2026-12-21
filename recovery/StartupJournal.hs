@@ -33,14 +33,15 @@ generationTag = "XM1JNL01BOOTJ003"
 -- | The startup-state block (`xm1_trace_wire::journal::state`), right after Task 28's stack field, runs to the
 -- CRC. The S3 layout holds 0x314 bytes of it; K1's adds the timer fields at 0x314..0x370, K2's the queue
 -- fields at 0x370..0x3c0, K3's the semaphore fields at 0x3c0..0x474, K4's the flag fields at 0x474..0x4e0, K5's
--- the helper fields at 0x4e0..0x540.
-stateMinimumBytes, timerStateBytes, queueStateBytes, semaphoreStateBytes, flagStateBytes, helperStateBytes :: Int
+-- the helper fields at 0x4e0..0x540, K6's the own-first fields at 0x540..0x568.
+stateMinimumBytes, timerStateBytes, queueStateBytes, semaphoreStateBytes, flagStateBytes, helperStateBytes, ownFirstStateBytes :: Int
 stateMinimumBytes = 0x314
 timerStateBytes = 0x370
 queueStateBytes = 0x3c0
 semaphoreStateBytes = 0x474
 flagStateBytes = 0x4e0
 helperStateBytes = 0x540
+ownFirstStateBytes = 0x568
 
 wordAt :: B.ByteString -> Int -> Word32
 wordAt bytes at = sum [fromIntegral (B.index bytes (at + i)) * 256 ^ i | i <- [0 .. 3 :: Int]]
@@ -301,7 +302,8 @@ stateJson block = object (
   ++ ["queue" .= queueJson | length block >= queueStateBytes `div` 4]
   ++ ["semaphore" .= semaphoreJson | length block >= semaphoreStateBytes `div` 4]
   ++ ["flag" .= flagJson | length block >= flagStateBytes `div` 4]
-  ++ ["helper" .= helperJson | length block >= helperStateBytes `div` 4])
+  ++ ["helper" .= helperJson | length block >= helperStateBytes `div` 4]
+  ++ ["own_first" .= ownFirstJson | length block >= ownFirstStateBytes `div` 4])
   where
     at :: Int -> Word32
     at offset = if offset `div` 4 < length block then block !! (offset `div` 4) else 0
@@ -522,6 +524,24 @@ stateJson block = object (
       , "wait_block_null" .= low (helperWord 11), "not_waiting" .= high (helperWord 11), "control_count" .= helperWord 12
       , "gate_tasks" .= [helperGateJson index | index <- [0 .. length gateIds - 1]]
       , "causes" .= (helperCauses :: [String]) ]
+    -- `own_first_progress` is present when its staged magic "OFP1" reads back at 0x564. Its build id and three
+    -- core-0 call counts are copied from 0x540; the five sampled words from 0x550 are read whether or not it is.
+    ownFirstPage = at 0x564 == 0x3150464f
+    ownFirstWord index = if ownFirstPage then at (0x540 + 4 * index) else 0
+    lockHolder :: Word32 -> String
+    lockHolder word = case word of
+      0 -> "free"
+      0x11 -> "irq-core0"
+      0x12 -> "irq-core1"
+      0x21 -> "critical-core0"
+      0x22 -> "critical-core1"
+      _ -> "other"
+    ownFirstJson = object
+      [ "page" .= ownFirstPage, "build" .= ownFirstWord 0
+      , "core_index_calls" .= ownFirstWord 1, "context_calls" .= ownFirstWord 2, "task_id_calls" .= ownFirstWord 3
+      , "global_lock" .= hex (at 0x550), "global_lock_holder" .= lockHolder (at 0x550)
+      , "nested_critical" .= at 0x554, "context_a" .= hex (at 0x558), "context_b" .= hex (at 0x55c)
+      , "dispatch_enabled_a" .= hex (at 0x560) ]
 
 ringJson :: StartupRing -> Value
 ringJson ring = object

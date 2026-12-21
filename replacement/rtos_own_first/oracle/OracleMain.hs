@@ -24,6 +24,7 @@ import Replacement.RtosOwnFirst.Command
 import Replacement.RtosOwnFirst.Controls
 import Replacement.RtosOwnFirst.Generate
 import Replacement.RtosOwnFirst.Generated
+import Replacement.RtosOwnFirst.Interleave
 import Replacement.RtosOwnFirst.Oracle
 import Replacement.RtosOwnFirst.Regions
 import Replacement.RtosOwnFirst.Replay
@@ -87,6 +88,8 @@ slotValue report =
     , "cases" .= outcomeCases owned
     , "matches" .= outcomeMatches owned
     , "first_mismatch" .= fmap differenceValue (outcomeFirst owned)
+    , "counter_rows_failing" .= length (reportCounters report)
+    , "first_counter_failure" .= fmap (\(CaseKey index, problem) -> object ["row" .= index, "problem" .= problem]) (listToMaybe (reportCounters report))
     ]
   where
     owned = reportOwned report
@@ -387,9 +390,11 @@ main = do
   runner <- input "--runner"
   regionsPath <- input "--regions"
   let aggregateMode = "--aggregate-a-bin" `elem` arguments
-      ownedFlags = if aggregateMode
-        then ["--aggregate-a-bin", "--aggregate-a-symbols", "--aggregate-b-bin", "--aggregate-b-symbols"]
-        else ["--owned-a-bin", "--owned-a-symbols", "--owned-b-bin", "--owned-b-symbols"]
+      stagedMode = "--staged-a-loader" `elem` arguments
+      ownedFlags
+        | stagedMode = ["--staged-a-loader", "--staged-a-symbols"]
+        | aggregateMode = ["--aggregate-a-bin", "--aggregate-a-symbols", "--aggregate-b-bin", "--aggregate-b-symbols"]
+        | otherwise = ["--owned-a-bin", "--owned-a-symbols", "--owned-b-bin", "--owned-b-symbols"]
   ownedPaths <- mapM input ownedFlags
   placementPaths <- if aggregateMode then mapM input ["--placements-a", "--placements-b"] else pure []
   carrierPath <- if aggregateMode then Just <$> input "--carriers" else pure Nothing
@@ -423,6 +428,8 @@ main = do
     ensure (digest loader == loaderSha256 domain) ("--loader-" ++ domainLabel domain ++ " is not the pinned X-M1 1.50 loader")
   table <- orFailText "regions.json" (parseRegionTable regionsBytes)
   owned <- case (ownedBytes, placementBytes) of
+    ([stagedLoader, _], []) | stagedMode ->
+      (: []) <$> orFailText "staged A" (stagedDomain (tableFill table) (domainTable table DomainA) stagedLoader)
     ([binA, symbolsA, binB, symbolsB], [placementsA, placementsB]) ->
       forM (zip3 domains loaders [(binA, symbolsA, placementsA), (binB, symbolsB, placementsB)]) $ \(domain, loader, (binary, symbols, placements)) ->
         orFailText ("aggregate " ++ domainLabel domain)
@@ -436,7 +443,11 @@ main = do
   canonicalWork <- canonicalizePath work
   createDirectoryIfMissing True (takeDirectory summaryPath)
   canonicalSummary <- canonicalizePath summaryPath
-  inputs <- case (loaders, ownedBytes) of
+  let ownedInputs = case ownedBytes of
+        [stagedLoader, stagedSymbols] -> [stagedLoader, stagedSymbols, B.empty, B.empty]
+        _ -> ownedBytes
+      runDomains = if stagedMode then [DomainA] else domains
+  inputs <- case (loaders, ownedInputs) of
     ([loaderA, loaderB], [binA, symbolsA, binB, symbolsB]) ->
       pure
         InputIdentities
@@ -454,6 +465,26 @@ main = do
           }
     _ -> failH "unreachable input shape"
   case command of
+    InterleaveCommand -> do
+      (stagedOwned, symbolBytes) <- case (owned, ownedBytes) of
+        ([domainA], [_, symbols]) -> pure (domainA, symbols)
+        _ -> failH "--interleave needs the staged loader A"
+      body <- orFailText "staged body" (ownedBody stagedOwned S148)
+      cases <- orFailText "interleaving cases" (interleaveCases (domainTable table DomainA) body symbolBytes)
+      ensure (not (null cases)) "the staged image links no counting wrapper"
+      results <- runInterleave runner (canonicalWork </> "interleave") cases
+      let holdsAll = all resultHolds results
+      B.writeFile canonicalSummary $ encodeCanonical $ object
+        [ "schema" .= (1 :: Int)
+        , "mode" .= ("interleave" :: String)
+        , "inputs" .= inputs
+        , "cases" .= [object ["case" .= resultName result, "holds" .= resultHolds result, "problems" .= resultDetail result] | result <- results]
+        , "holds" .= holdsAll
+        ]
+      putStrLn ("own-first interleave: " ++ show (length (filter resultHolds results)) ++ " of " ++ show (length results) ++ " cases hold; summary " ++ canonicalSummary)
+      forM_ [result | result <- results, not (resultHolds result)] $ \result ->
+        putStrLn (resultName result ++ ": " ++ resultDetail result)
+      exitWith (if holdsAll then ExitSuccess else ExitFailure 2)
     GenerateCommand options -> do
       let control = optionControl options
       results <- forM (zip3 domains loaders owned) $ \(domain, loader, ownedRows) -> do
@@ -489,11 +520,12 @@ main = do
       replayTerminal canonicalSummary results
       exitWith (replayExit results)
     GridCommand -> do
-      reports <- fmap concat . forM (zip3 domains loaders owned) $ \(domain, loader, ownedRows) -> do
+      reports <- fmap concat . forM (zip3 runDomains loaders owned) $ \(domain, loader, ownedRows) -> do
         let rowsTable = domainTable table domain
         forM selectedSlots $ \slot -> do
-          stock <- orFailText (slotTag slot ++ " stock") (stockBody domain rowsTable loader slot)
+          linkedStock <- orFailText (slotTag slot ++ " stock") (stockBody domain rowsTable loader slot)
           ownedSlot <- orFailText (slotTag slot ++ " owned") (ownedBody ownedRows slot)
+          let stock = linkedStock {bodyCounterPage = bodyCounterPage ownedSlot}
           entry <- orFailText (slotTag slot ++ " entry") (slotEntry rowsTable slot)
           let directory role = canonicalWork </> role ++ "-" ++ domainLabel domain ++ "-" ++ slotTag slot
               timingKeys = [CaseKey index | (index, row) <- zip [0 ..] (take (length (caseGrid slot) - 64) (caseGrid slot)), rowCalls row == SingleCall]
@@ -538,12 +570,22 @@ main = do
                     ]
                 ]
           repeatOutcome <- if timingOnly then pure (outcomeOf stockRuns stockRuns) else outcomeOf stockRuns <$> run "stock-repeat" stock
-          controlResults <- forM [control | not timingOnly, control <- equivalents ++ mutants, controlSlot control == slot] $ \control -> do
+          controlResults <- forM [control | not timingOnly, not stagedMode, control <- equivalents ++ mutants, controlSlot control == slot] $ \control -> do
             body <- orFailText (controlName control) (buildControlBody (tableFill table) domain rowsTable control ownedSlot)
             ControlResult (controlName control) (controlExpectation control) (controlNote control) . outcomeOf stockRuns
               <$> run (controlName control) body
           let controls = if timingOnly then [] else ControlResult "stock-repeat" MustPass "the stock body against itself" repeatOutcome : controlResults
-              report = SlotReport domain slot entry stockRuns ownedOutcome controls
+              counterFailures =
+                [ (key, problem)
+                | stagedMode
+                , (key, row) <- zip (map CaseKey [0 ..]) (caseGrid slot)
+                , Just observed <- [M.lookup key ownedRuns]
+                , Just problem <- [counterCheck slot row observed]
+                ]
+              report = SlotReport domain slot entry stockRuns ownedOutcome controls counterFailures
+          unlessNull counterFailures $
+            B.writeFile (canonicalWork </> "counters-" ++ domainLabel domain ++ "-" ++ slotTag slot ++ ".json")
+              (encodeCanonical (object ["rows" .= [object ["row" .= index, "problem" .= problem] | (CaseKey index, problem) <- counterFailures]]))
           when (not timingOnly && verdictExit [report] == ExitSuccess) $
             forM_ ("stock" : "owned" : map resultControl (reportControls report)) $ \role -> do
               present <- doesPathExist (directory role)
@@ -551,13 +593,15 @@ main = do
           pure report
       let exit = verdictExit reports
           domainValue domain = object ["domain" .= domainLabel domain, "slots" .= [slotValue report | report <- reports, reportDomain report == domain]]
+          staged = object ["staged" .= stagedMode, "counter_rows_failing" .= sum (map (length . reportCounters) reports)]
       B.writeFile canonicalSummary $
         encodeCanonical $
           object
             [ "schema" .= (1 :: Int)
             , "inputs" .= inputs
             , "timing_only" .= timingOnly
-            , "domains" .= map domainValue domains
+            , "counters" .= staged
+            , "domains" .= map domainValue runDomains
             , "controls" .= [controlValue report result | report <- reports, result <- reportControls report]
             , "stock_returned" .= all stockHolds reports
             , "controls_hold" .= all (all holds . reportControls) reports

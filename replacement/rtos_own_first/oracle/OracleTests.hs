@@ -355,7 +355,7 @@ nativeChecks scope runner temporary fill domain table owned slot = do
             report (controlName control) (ControlResult (controlName control) (controlExpectation control) (controlNote control) outcome) outcome
       let results = [result | Right result <- repeated ++ controls]
           failures = baseline ++ [problem | Left problem <- controls] ++ [name ++ " " ++ resultControl result ++ " does not hold" | result <- results, not (holds result)]
-      pure (failures, Just (SlotReport domain slot entry reference (outcomeOf reference reference) results))
+      pure (failures, Just (SlotReport domain slot entry reference (outcomeOf reference reference) results []))
 
 runOnce :: Scope -> FilePath -> FilePath -> Domain -> Slot -> String -> Body -> IO (M.Map CaseKey Run)
 runOnce scope runner temporary domain slot role body = do
@@ -373,7 +373,7 @@ stoppingChecks scope runner temporary fill table owned =
       ownedRuns <- runOnce scope runner temporary DomainA S14c "owned-reference" body
       stoppingRuns <- runOnce scope runner temporary DomainA S14c "stopping" stopping
       let asMutant = ControlResult "stopping" MustFail "fill words only" (outcomeOf ownedRuns stoppingRuns)
-          asStock = SlotReport DomainA S14c entry stoppingRuns (outcomeOf stoppingRuns ownedRuns) []
+          asStock = SlotReport DomainA S14c entry stoppingRuns (outcomeOf stoppingRuns ownedRuns) [] []
       sequence
         [ check "a fill-word body stops on every case" (not (M.null stoppingRuns) && all ((/= Returned) . runStatus) (M.elems stoppingRuns))
         , check "a stock body that stops exits 1" (verdictExit [asStock] == ExitFailure 1)

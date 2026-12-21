@@ -625,7 +625,7 @@ composeColdFileService cut prepared playReceipt parent image4 elf = do
 -- queue journal fields; the S4 file service whose journal restores the attach state, and the whole-root parent of
 -- S1's cold media (stock file service; attach-arm control only); the restoring file service with K2's queue journal
 -- fields, and its generation-2-only control; both again with K3's semaphore journal fields, then with K4's flag
--- journal fields, then with K5's helper journal fields.
+-- journal fields, then with K5's helper journal fields, then with K6's own-first journal fields.
 displayParents :: [String]
 displayParents =
   [ "d971113252041db117ff2bf1a680f2ee95eeccca4eb9020ca5491427e04e05cb"
@@ -644,7 +644,9 @@ displayParents =
   , "ef3d384506e9133efad7deb50b5ebef7abba87eca2e8887f6378ffd6bda3ea7d"
   , "e511060b27b51581da32ca328acd6a86372fbfc9b410032b1b6226932f8aa48b"
   , "69433df34f894708a718ebe69dd08ebb7ecc0585d200ee93b4c53fce2b68c425"
-  , "610866dc157cf41dbac147ac4201f4a4996ded672892c9d9dca882dd839ae214" ]
+  , "610866dc157cf41dbac147ac4201f4a4996ded672892c9d9dca882dd839ae214"
+  , "9659854a3024b16459c5307250bbf490c64cd205db95719aa38436e7e9f85479"
+  , "dfbc31866b8983864200ac20db40779dbebf646087b3928898c4667df3928d98" ]
 
 -- | The display progress words (`xm1_trace_wire::display_progress`), above the S2 display body.
 displayProgress :: (Word32, Word32)
@@ -787,7 +789,9 @@ guardParents =
   , "2cbfe90007558b2d44adc0d2cf41c97c285263acced11597dd4a56336c488aba"
   , "3711df90e4cbc2c59f49ce7441311053a8ced036ceabe25d88715de0df4be2a5"
   , "d3fd4757b27eca6ecf7c02ae2b07124a34d91e89cae630c111c6d55db9811e3f"
-  , "cc5eff532f13b29552e0a32f734e3369dfd9284beb0516199c8cc8dc9416b5f6" ]
+  , "cc5eff532f13b29552e0a32f734e3369dfd9284beb0516199c8cc8dc9416b5f6"
+  , "087f78c3fae8575ea98bb5a85b74e531526eccad548d34a8f9da7f281a36e8a5"
+  , "58a5d6c0a86f39760e018e09b522675c2f99afcf37c9c72170c28891e63e9346" ]
 
 -- | The S2b images the render stage accepts: owned and full stock twin.
 renderParents :: [String]
@@ -817,7 +821,9 @@ renderParents =
   , "169bd0fb906ac8d5d68f0a92b2f96215c2561c9b84ff321e67f9c93ea761e353"
   , "d84480fd66ffbd9d180e4b8873e4ca9dc05a5f456dd22ec0852cd6fa7dbfc05c"
   , "f0c934912b0c528cfcf60bfa34eea6144cb4592005b1ed3d61901e50d2ce147e"
-  , "c30c78a4a19b42bd97499246d7063a96eb5d24ee4a89fb7d365570fc1a6ab6cd" ]
+  , "c30c78a4a19b42bd97499246d7063a96eb5d24ee4a89fb7d365570fc1a6ab6cd"
+  , "29864c515eba5ce1c1b38c5d8ca6a9bb26af9e997785a586fcf260cee819787e"
+  , "8fb2d91ab9ae3e39ae318ccc8ecc52afa609de516f44664bdfa1582b4ee58758" ]
 
 -- | The S3 and S4 render images the timer stage accepts: owned and full stock twin.
 timerParents :: [String]
@@ -833,7 +839,9 @@ timerParents =
   , "925e9be57a1b12c78fbf8006bf3832a81230b6e08b2f528f2ab71202870ea3e3"
   , "e7c7462fb095e10685067f6b0c4a2a48147321e562e02e887507f489e9de464d"
   , "9f048227301f144c0d2971f1f5bbfd602e67309e26abb0fddbc24be2939f050a"
-  , "8ddcbffbc6766f12e003ed179ca7f01407583cc66dc35e7a798898896e0d89bc" ]
+  , "8ddcbffbc6766f12e003ed179ca7f01407583cc66dc35e7a798898896e0d89bc"
+  , "2e9260710cac1c9a65d02e79f45d0827590168185df820b89bdc7dc501e20240"
+  , "4e1cdaca3f0d6bcdf5db375f9850edf639f2a87e54fc08139288e4880b7d1fe1" ]
 
 -- | The stock timer extents, A then B, with the digest of their bytes in the pinned 1.50 loaders.
 timerExtents :: [(Word32, Int, String)]
@@ -917,7 +925,10 @@ queueParents =
   , "2cc61d70831272f680390ec08e27767e9615a9c1daa4dca290437547c3091701"
   , "c078eb71b65ecffd0d3f042059f23537d3d5de0d0612ba29e6ef75fbfc003fdf"
   , "86a275daf8bf8ee08236ee6260f23d7a89cf7a36bc6bf483944ee336d259fabc"
-  , "d29c8d64847c278c2d6b3e44879569a9bd47561a4517bde476323ec9b366e099" ]
+  , "d29c8d64847c278c2d6b3e44879569a9bd47561a4517bde476323ec9b366e099"
+  , "439bde989fe8ac2a9a086ec53c007af8715407fa75837fa0697802520f07bfdb"
+  , "652a64edb768399f69a8f9dde07266428689971cd157bce10db229234a56ed03"
+  , "c97f36ff912f215404aade51eb3dca060eae08d5e105417e92fec7e1d14fa818" ]
 
 -- | The loader-A stock runs K2 replaces, with the digest of their bytes in the pinned 1.50 loader. Loader B
 -- stays stock.
@@ -999,7 +1010,7 @@ stageColdQueues bootPath sysPath prefix = do
   B.writeFile (work </> "stock-role-ffboot.bin") twin
   writeColdStage sys owned [("cold-queues-sd.json", report)]
 
--- | The KS images the semaphore stage accepts, each lineage with K3's, K4's and then K5's journal fields: owned and
+-- | The KS images the semaphore stage accepts, each lineage with K3's, K4's, K5's and then K6's journal fields: owned and
 -- full stock twin, then the queue-full, pool-refusal and K1 capacity controls.
 semaphoreParents :: [String]
 semaphoreParents =
@@ -1017,7 +1028,12 @@ semaphoreParents =
   , "69dcf506262f9df34841d1fcd5cef77a9ae7bd7f0c541533ffd97ac48059ec43"
   , "741329dacd9d823795fd68c6d391aada077913ccbc79e6c54f5783280b001e6f"
   , "b89ac40272f8a5bdf954edde2e179d2446dcf294f0468423d2561bf4f9daf898"
-  , "cac0feec84f5765aaa6ea99508fceaa261321778ee7e77c829d827d32b78c619" ]
+  , "cac0feec84f5765aaa6ea99508fceaa261321778ee7e77c829d827d32b78c619"
+  , "104dfe773cb3132ac51479f5f805267ef8c6b1a266a07de4dc7b5ee675aa1076"
+  , "2d21864d46b07acd87179987774445b45f7eed41ab1820236ec47294fcc70465"
+  , "30d4b340171ee5630332445ebf19ac4431c027b19d9bd7baadac01fb4bbe3628"
+  , "38f79dd7d0f12a799015de5da9532e96d82decbb25c0c1e5bd262edc27928f0d"
+  , "5bc7e1b0e103302c800337a5a4bceedbf7840df2343c137e7c62d60f1baf1d78" ]
 
 -- | The loader-A stock runs K3 replaces, with the digest of their bytes in the pinned 1.50 loader. Loader B
 -- stays stock.
@@ -1100,7 +1116,7 @@ stageColdSemaphores bootPath sysPath prefix = do
   B.writeFile (work </> "stock-role-ffboot.bin") twin
   writeColdStage sys owned [("cold-semaphores-sd.json", report)]
 
--- | The K3 images the flag stage accepts, with K4's and then K5's journal fields: owned and full stock twin, then
+-- | The K3 images the flag stage accepts, with K4's, K5's and then K6's journal fields: owned and full stock twin, then
 -- K3's queue-full, pool-refusal, K1 capacity, signal-loss, bus-lock timeout, handler-signal and C1 delete controls.
 flagParents :: [String]
 flagParents =
@@ -1121,7 +1137,16 @@ flagParents =
   , "d41950f1b71ce9b2cc4ae7f960c71cfe9a4de67dad575e7490e367c64dbeda06"
   , "f1afeb252f61ad30c546198ad69337881b29623e62deeba35f7c57676f37a0b3"
   , "1b1dbb98c1b342ac312516efa32d982e0ca04420a036ca3862f86ec40fb00205"
-  , "b447720a51344bb7c1e7bea5d157d6ef55ea7f360dccc6670b8248d9af38f992" ]
+  , "b447720a51344bb7c1e7bea5d157d6ef55ea7f360dccc6670b8248d9af38f992"
+  , "030d07698221690f06031a8da1b1f9f53050a644a8fa7ec92b101ac8d31f5bfc"
+  , "2e69bb5ebe00ae16f5295eb03b8c2341ec7269bea42c25078e5f7a5518a83e48"
+  , "4393a79e441831bd95f61068b91b5b9653d37899f12dfc50b2eb6b4f233ae5ea"
+  , "57ec6f9b677c63c439cada9039ccd9752dcc8e6fcb15c73cac90bfb556700e56"
+  , "649c79cc95ea0274e0b86bea447d6ec37d3a4444bcee8d797171986466926dfe"
+  , "a8c163b6f0213b6976f53d2780d2460416ba89bf4daeba742a4114eb20b24a3c"
+  , "c30a28c1a67ce6facb525a4c97a2939bb65f1610b363da285635359cd9ee77e4"
+  , "c7ee2f5814cdd3a482981f9d94c1425ac5087f7948b9fff23a91532e2d6d5f3e"
+  , "d73eedbffc1dfd53618ac3727fc1864a51aa04fc96c6756ce43559bea60a96d6" ]
 
 -- | The loader-A stock runs K4 replaces, with the digest of their bytes in the pinned 1.50 loader: the service run
 -- from the pattern check `0x480cc` through timed wait, and create and delete. Loader B stays stock.
@@ -1204,7 +1229,7 @@ stageColdFlags bootPath sysPath prefix = do
   B.writeFile (work </> "stock-role-ffboot.bin") twin
   writeColdStage sys owned [("cold-flags-sd.json", report)]
 
--- | The K4 images (file service with K5's helper journal fields) the helper stage accepts: owned and full stock
+-- | The K4 images (file service with K5's helper and then K6's own-first journal fields) the helper stage accepts: owned and full stock
 -- twin, then K4's spurious-timeout, lost-set, handler-domain and C1 delete controls, then K3's queue-full,
 -- pool-refusal, K1 capacity, signal-loss, bus-lock timeout, handler-signal and C1 delete controls under K4.
 helperParents :: [String]
@@ -1221,7 +1246,20 @@ helperParents =
   , "6ac2918b3af2519255d551db22ddda0e07ce6a14003b3c104cf02870afb8d376"
   , "ac21a8a790a35d161362b9e9aec7a61c608700a67cfe54375b8a505e1e070bce"
   , "eb7c024a3503138b80bed98bb675a1807d151a55d4856bef80200db0adcd381f"
-  , "9a10d1af6e0edc17afb3790da31912c94760c7a7b72caceae4162368c5fd50f6" ]
+  , "9a10d1af6e0edc17afb3790da31912c94760c7a7b72caceae4162368c5fd50f6"
+  , "0ddf0ee20a17d3c82f239f365e5548cf0afe8de6345f6a9814f25ee9872fc40f"
+  , "0f88c183e7422cbf876d874e8dc9c6c7832b582ae387549c6334436b5a520786"
+  , "14ef3e427e033af86e511b2e990bb57ee7ef01a0492c2e7c7fea041f3a2e0271"
+  , "4ef68ac1f6f7e359af3fc164410c529d41f614ade427524ce877da377b943a56"
+  , "7bcaa07344df748df1a6dd14899ed365969cdcb763646a5a96809402d0655704"
+  , "8bc45660875a7f1374646fcb12834a4e6fb3d7e909546ef3b00d5f1eddcc0eaa"
+  , "8ddf07d74fce386eb14204ee62edf7162100da43819a055194f625e07a842cba"
+  , "92359c18c617760536a1ee93e54552e31f6a5c94da8738a95a698f1ac1a33d65"
+  , "969b83544d9d2aa6e8b1f93290a5e5391d53a25409b80523c33462a009eb51f9"
+  , "97698150a4bdd78cce01f6a363489a5ed10db8c307351175b86136603b1137e6"
+  , "b2311342c720141dd4c4b000bb24997b86be662d1c80809c7ac080d24058c318"
+  , "c335dadb55cd98c13b0e30d2c9f568494487e25dc21485e1ba3c3ed4eeb7378f"
+  , "e14674e2e1d0ce10c02cedb0e7f37a4df545a528cd7844633e91434b2e1e308b" ]
 
 -- | The loader-A stock runs K5 replaces, with the digest of their bytes in the pinned 1.50 loader: arm and release,
 -- then forced release and both enqueues. The delay callback `0x44634` and forced-release core `0x446fc` between
@@ -1305,6 +1343,105 @@ stageColdHelpers bootPath sysPath prefix = do
   work <- getEnv "XM1_RUN_WORK"
   B.writeFile (work </> "stock-role-ffboot.bin") twin
   writeColdStage sys owned [("cold-helpers-sd.json", report)]
+
+-- | The K5 images the own-first stage accepts: owned and full stock twin, then K5's controls and the K3, K4 and K5
+-- controls rebased under K5.
+ownFirstParents :: [String]
+ownFirstParents =
+  [ "78d05dc031f38c2b297ceb044295f826fff41708b8e6b5f95031ed4c47aba69d"
+  , "052f43537e4c5439ba51e1a69c94036eda2d18e90f8c25da18ad45021d5e8e57"
+  , "f50a7255e62a309467a31d32de63fd627cd0fce829be38e590ef2553aa693b4f"
+  , "bc2c58534f7e30452326854acd09779d882c299e8c6a0380892e81e811884446"
+  , "77df994ba882bbc32feed854216e45ad1c03a7f092101f91f7805d3e1dd47b91"
+  , "3944819079991331107892a6bbe0eb5a4cc3f6c3ffcb4bf3374a3d5c373764bf"
+  , "ed50ae8f5f119f8a3e6dfb552ad58bf5185f49a19bbef79c16d36f85095a6a7c"
+  , "92867ca1e1391f65465a3d80685136471fc6b465348d4058b7f80bb683fabf40"
+  , "e24ae67bff375374996109a9e1de369f469569427ec6c7d2c0cf1f30cd4a7299"
+  , "f82a443cbf3f3bb5bc67f0ad77128faa659a5ee07690121d6ca16743bb5c24b8"
+  , "1a8e0e18781f7af88b66be24e4c1702a622f61ac0742bfa977279304e243df6e"
+  , "6cd1347eb5fe992583b6f237cad0395a247b7acc6d2dfe9569b58d9e6697890a"
+  , "809f17f38e0c694725702543d8f7472c81bebdeb301873c04fa83165f459b5af"
+  , "94cc3d52bf02992a17788c07bd13a97f167693fe313130fc43a52419ebd2aa40"
+  , "6906a3578f9ec77219df79c48c17139e46fc7bfc6ee0d04253d956f2f902d2d6"
+  , "102414cbd552bc2886f2e4c69bde1dc36a939ae88a9f9e0b21dd4b61e7016657" ]
+
+-- | The loader-A runs K6 replaces, with the digests their bytes may hold in a K5 parent: the own-first slots and
+-- global-lock entries are stock in both roles; `[0x411d0,0x412bc)` of the wrapper run is K2's retired `udf` fill in
+-- an owned parent and stock pool-allocate code in a stock-role twin.
+ownFirstRuns :: [(String, Word32, Int, [String])]
+ownFirstRuns =
+  [ ("masks", 0x41140, 0x8c, ["68b91a1c2d37ceb7046d341690e331b90f1f3297ec575640b006eeb1e4f685e2"])
+  , ("wrappers", 0x411d0, 0x150, [ "b3437de601244dad0b974989383807990b4e0635d5fdd6afb2f5ba8b39e18712"
+                                 , "6ec27614caaca95fdf6890115267557f23730e000182155b6ad8cda313ad7ce9" ])
+  , ("lock-helpers", 0x427d4, 0x5c, ["44667646d1e10f7c4855b5d61ec40209bdb20e9588a90f4003596dccefc464ec"])
+  , ("slot-60", 0x47540, 0x40, ["ea26c469ad2a226e0c24d7b3540c2c714996ddfc1101e616ba831f0e287fe76b"])
+  , ("time", 0x4bd4c, 0xf0, ["12a928075aa76eb53f14ebcd28ff8249622ff47b548ab8631a8f9c63f6f73fd9"])
+  , ("task-ids", 0x4c620, 0x11c, ["692a5c9922d770b0923790ed9a346dc7f784c0be2f9ffd853bfb7a31a3f011d3"])
+  , ("cpu-lock", 0x4c8ac, 0x130, ["770fbff36260b4553fac7db4857d41214f98c51e73fd548110204a9971bf5541"])
+  , ("senses", 0x4cbd8, 0xbc, ["8134157b0b3577a0221f9ca0de3fe1e6cd9f060efb79eca29fa126258fb65537"]) ]
+
+-- | The `xm1_trace_wire::own_first_progress` page with its staged magic, which the build id follows.
+ownFirstPage, ownFirstPageMagic, ownFirstPageBytes :: Word32
+ownFirstPage = 0xb20100
+ownFirstPageMagic = 0x3150464f
+ownFirstPageBytes = 0x20
+
+-- | K6: loader A's own-first slots and global lock over their stock runs, the record's build id and the counter
+-- page's magic and build id. The record body is the parent's, K5's helper page magic among it. The twin carries the
+-- record change alone.
+composeColdOwnFirst :: B.ByteString -> [B.ByteString] -> IO AppendStage
+composeColdOwnFirst parent runs = do
+  let header = atOffset parent Layout.imageBase (fromIntegral Layout.headerBytes)
+      first = Layout.imageBase + Layout.headerBytes
+      priorEnd = Layout.imageBase + U.word32At header 8
+      priorBss = U.word32At header 20
+      priorBssEnd = U.word32At header 24
+      priorId = U.word32At header 16
+      extents = zip ownFirstRuns runs
+      rows = [(at, atOffset parent at bytes, owned) | ((_, at, bytes, _), owned) <- extents]
+      build = R.crc32 (U.putWord32 priorId <> B.concat [U.putWord32 pc <> new | (pc,_,new) <- rows])
+  H.ensure (length runs == length ownFirstRuns && all (\((_, at, bytes, digests), owned) ->
+      B.length owned == bytes && sha (atOffset parent at bytes) `elem` digests && owned /= atOffset parent at bytes) extents)
+    "an own-first run is not the K5 parent's or its linked image differs in length"
+  prior <- checked (R.makeRecord (R.BuildId priorId) (R.BodyBounds first priorEnd) (R.Bss priorBss priorBssEnd)
+    (atOffset parent first (fromIntegral (priorEnd-first))))
+  H.ensure (prior == atOffset parent Layout.imageBase (B.length prior)) "parent record differs from its CRC or bounds"
+  H.ensure (priorEnd <= helperPage && build /= priorId
+    && B.take 8 (atOffset parent helperPage 8) `elem` [U.putWord32 helperPageMagic <> U.putWord32 priorId, B.replicate 8 0]
+    && B.all (== 0) (atOffset parent (helperPage + helperPageBytes) (fromIntegral (ownFirstPage + ownFirstPageBytes - helperPage - helperPageBytes))))
+    "the own-first counter page is not zero-backed above K5's helper page"
+  record <- checked (R.makeRecord (R.BuildId build) (R.BodyBounds first priorEnd) (R.Bss priorBss priorBssEnd)
+    (atOffset parent first (fromIntegral (priorEnd-first))))
+  let recordChange = (Layout.imageBase, atOffset parent Layout.imageBase (B.length record), record)
+      pageChange = (ownFirstPage, atOffset parent ownFirstPage 8, U.putWord32 ownFirstPageMagic <> U.putWord32 build)
+  owned <- composeChanges parent (recordChange : pageChange : rows)
+  twin <- composeChanges parent [recordChange]
+  ownedCalls <- checked (Charger.prove owned)
+  _ <- checked (Charger.prove twin)
+  let changed = [(Layout.imageBase, Layout.imageBase + Layout.headerBytes), (ownFirstPage, ownFirstPage + 8)]
+        ++ [(pc, pc + fromIntegral (B.length new)) | (pc,_,new) <- rows]
+      span' (a, b) = object ["start" .= a, "end" .= b, "parent_sha256" .= sha (atOffset parent a (fromIntegral (b-a))),
+        "owned_sha256" .= sha (atOffset owned a (fromIntegral (b-a)))]
+  pure (AppendStage owned twin (object
+    [ "card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= sha parent
+    , "ffboot_sha256" .= sha owned, "stock_role_ffboot_sha256" .= sha twin, "ffsys_sha256" .= coldSysDigest
+    , "build_id" .= build, "parent_build_id" .= priorId, "charger_callers" .= ownedCalls
+    , "page" .= object ["start" .= ownFirstPage, "bytes" .= ownFirstPageBytes, "magic" .= ownFirstPageMagic]
+    , "runs" .= [object ["name" .= name, "start" .= at, "end" .= (at + fromIntegral bytes), "owned_sha256" .= sha owned']
+                | ((name, at, bytes, _), owned') <- extents]
+    , "changed_spans" .= map span' changed ]))
+
+-- | Reads `PREFIX-<run>.bin` for each `ownFirstRuns` entry.
+stageColdOwnFirst :: FilePath -> FilePath -> FilePath -> IO ()
+stageColdOwnFirst bootPath sysPath prefix = do
+  parent <- H.readRegular 0x2000000 bootPath
+  sys <- H.readRegular 4096 sysPath
+  runs <- mapM (\(name, _, bytes, _) -> H.readRegular bytes (prefix ++ "-" ++ name ++ ".bin")) ownFirstRuns
+  H.ensure (sha parent `elem` ownFirstParents && sha sys == coldSysDigest) "the stage requires an admitted parent FFBOOT and FFSYS"
+  AppendStage owned twin report <- composeColdOwnFirst parent runs
+  work <- getEnv "XM1_RUN_WORK"
+  B.writeFile (work </> "stock-role-ffboot.bin") twin
+  writeColdStage sys owned [("cold-own-first-sd.json", report)]
 
 writeColdStage :: B.ByteString -> B.ByteString -> [(FilePath, Value)] -> IO ()
 writeColdStage sys boot reports = do
@@ -1401,6 +1538,7 @@ main = getArgs >>= \args -> case args of
   ["cold-semaphores", parentBoot, parentSys, prefix] -> stageColdSemaphores parentBoot parentSys prefix
   ["cold-flags", parentBoot, parentSys, prefix] -> stageColdFlags parentBoot parentSys prefix
   ["cold-helpers", parentBoot, parentSys, prefix] -> stageColdHelpers parentBoot parentSys prefix
+  ["cold-own-first", parentBoot, parentSys, prefix] -> stageColdOwnFirst parentBoot parentSys prefix
   ["root-startup-resident", image5, image5Symbols, plain, plainSymbols, parentBoot, parentSys, dat, image4] -> do
     image5Artifact <- linked 388 image5 image5Symbols
     plainArtifact <- linked 244 plain plainSymbols
@@ -1449,6 +1587,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-semaphores PARENT_FFBOOT PARENT_FFSYS K3_A_PREFIX"
       ,"       stage-root-telemetry cold-flags PARENT_FFBOOT PARENT_FFSYS K4_A_PREFIX"
       ,"       stage-root-telemetry cold-helpers PARENT_FFBOOT PARENT_FFSYS K5_A_PREFIX"
+      ,"       stage-root-telemetry cold-own-first PARENT_FFBOOT PARENT_FFSYS K6_A_PREFIX"
       ,"       stage-root-telemetry (cold-file-service | cold-journal-read-probe | cold-journal-write-probe) PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF"
       ,"       stage-root-telemetry cold-journal-startup-probe PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
       ,"       stage-root-telemetry cold-journal-startup-workers PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"

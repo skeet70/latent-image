@@ -18,7 +18,7 @@ use xm1_trace_wire::journal::{
     SUMMARY_OFFSET, TRACE_BYTES, TRACE_OFFSET, WRAP_CAPACITY, WRAP_OFFSET,
 };
 #[cfg(file_service_journal_startup_probe)]
-use xm1_trace_wire::{display_progress, flag_progress, helper_progress, journal::state, queue_progress, semaphore_progress};
+use xm1_trace_wire::{display_progress, flag_progress, helper_progress, journal::state, own_first_progress, queue_progress, semaphore_progress};
 #[cfg(file_service_journal_startup_probe)]
 use xm1_trace_wire::{Kind, Record, RECORD_BYTES};
 
@@ -1059,29 +1059,17 @@ fn encode_state(bytes: &mut [u8]) {
     let captured = bytes[state::SCANOUT_CONTROL_WITNESS as usize] != 0;
     let mut put = |offset: u32, word: u32| bytes[offset as usize..offset as usize + 4].copy_from_slice(&word.to_le_bytes());
     put(state::SCANOUT_CONTROL, if captured { read_word(state::SCANOUT_CONTROL_ADDRESS) } else { 0 });
-    for (index, address) in state::GUARD_COUNT_ADDRESSES.into_iter().enumerate() {
-        put(state::GUARD_COUNTS + 4 * index as u32, read_word(address | DRAM_ALIAS));
-    }
-    for (index, address) in state::ENGINE_SELECTION_ADDRESSES.into_iter().enumerate() {
-        put(state::ENGINE_SELECTION + 4 * index as u32, read_word(address | DRAM_ALIAS));
-    }
+    put_words(&mut put, &state::GUARD_COUNT_ADDRESSES, state::GUARD_COUNTS);
+    put_words(&mut put, &state::ENGINE_SELECTION_ADDRESSES, state::ENGINE_SELECTION);
     for (index, word) in stack_readings().into_iter().enumerate() {
         put(state::STACKS + 4 * index as u32, word);
     }
     for (index, offset) in state::FRAME_RECORD_OFFSETS.into_iter().enumerate() {
         put(state::FRAME_RECORD + 4 * index as u32, read_word((state::RENDER_FRAME_RECORD + offset) | DRAM_ALIAS));
     }
-    let mut at = state::PROGRESS;
-    for (low, high) in state::PROGRESS_RANGES {
-        for offset in (low..high).step_by(4) {
-            put(at, read_word(display_progress::ALIAS | (display_progress::BASE + offset)));
-            at += 4;
-        }
-    }
-    let rows = display_progress::BASE + display_progress::TIMER;
-    for (index, address) in (rows..rows + 2 * display_progress::TIMER_ROW_BYTES).step_by(4).enumerate() {
-        put(state::TIMER_PROGRESS + 4 * index as u32, read_word(display_progress::ALIAS | address));
-    }
+    const TIMER_ROWS: [(u32, u32); 1] = [(display_progress::TIMER, display_progress::TIMER + 2 * display_progress::TIMER_ROW_BYTES)];
+    copy_ranges(&mut put, display_progress::ALIAS | display_progress::BASE, &state::PROGRESS_RANGES, state::PROGRESS);
+    copy_ranges(&mut put, display_progress::ALIAS | display_progress::BASE, &TIMER_ROWS, state::TIMER_PROGRESS);
     for (domain, configuration) in state::TIMER_CONFIGURATIONS.into_iter().enumerate() {
         for (index, word) in timer_kernel(configuration).into_iter().enumerate() {
             put(state::TIMER_KERNEL + 4 * (domain as u32 * state::TIMER_KERNEL_WORDS + index as u32), word);
@@ -1108,18 +1096,36 @@ fn encode_state(bytes: &mut [u8]) {
     put(state::LAST_ERROR, read_word(state::LAST_ERROR_ADDRESS));
     copy_page(&mut put, flag_progress::ALIAS | flag_progress::BASE, flag_progress::MAGIC, state::FLAG_MAGIC, &state::FLAG_RANGES, state::FLAG);
     copy_page(&mut put, helper_progress::ALIAS | helper_progress::BASE, helper_progress::MAGIC, state::HELPER_MAGIC, &state::HELPER_RANGES, state::HELPER);
+    copy_page(&mut put, own_first_progress::ALIAS | own_first_progress::BASE, own_first_progress::MAGIC, state::OWN_FIRST_MAGIC, &state::OWN_FIRST_RANGES, state::OWN_FIRST);
+    put_words(&mut put, &state::CRITICAL_ADDRESSES, state::CRITICAL);
     encode_semaphores(&mut bytes[state::SEMAPHORE as usize..state::FLAG as usize]);
+}
+
+/// Puts the word at each of `addresses`, through the DRAM alias, in order from `at`.
+#[cfg(file_service_journal_startup_probe)]
+#[inline(never)]
+fn put_words(put: &mut impl FnMut(u32, u32), addresses: &[u32], mut at: u32) {
+    for &address in addresses {
+        put(at, read_word(address | DRAM_ALIAS));
+        at += 4;
+    }
 }
 
 /// Puts the page's magic word at `magic_at` and, when it is `magic`, the page's `ranges` in order from `at`.
 #[cfg(file_service_journal_startup_probe)]
 #[inline(never)]
-fn copy_page(put: &mut impl FnMut(u32, u32), page: u32, magic: u32, magic_at: u32, ranges: &[(u32, u32)], mut at: u32) {
+fn copy_page(put: &mut impl FnMut(u32, u32), page: u32, magic: u32, magic_at: u32, ranges: &[(u32, u32)], at: u32) {
     let read = read_word(page);
     put(magic_at, read);
-    if read != magic {
-        return;
+    if read == magic {
+        copy_ranges(put, page, ranges, at);
     }
+}
+
+/// Puts the words of `page`'s `ranges` in order from `at`.
+#[cfg(file_service_journal_startup_probe)]
+#[inline(never)]
+fn copy_ranges(put: &mut impl FnMut(u32, u32), page: u32, ranges: &[(u32, u32)], mut at: u32) {
     for &(start, end) in ranges {
         let mut offset = start;
         while offset < end {
