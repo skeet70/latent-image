@@ -292,7 +292,7 @@ pub fn run_native(args: &[OsString]) -> Result<(), String> {
         machine.traces.bound_registers(NonZeroUsize::new(NATIVE_RUN_HITS).unwrap(), RegisterCapture::General);
         machine.traces.site_reads = plan.sites.iter()
             .map(|site| (site.pc, site.ranges.iter().map(|range| SiteRead::Absolute([range.0, range.1])).collect())).collect();
-        machine.traces.arm_primary(&machine.session, plan.sites.iter().map(|site| (site.pc, site.label.clone())).collect())?;
+        machine.traces.arm(&machine.session, plan.sites.iter().map(|site| (site.pc, site.label.clone())).collect())?;
     }
     if !plan.transactions.is_empty() {
         machine.session.board.transaction_watch_begin(
