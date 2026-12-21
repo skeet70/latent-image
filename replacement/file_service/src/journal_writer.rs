@@ -1100,32 +1100,8 @@ fn encode_state(bytes: &mut [u8]) {
     copy_page(&mut put, helper_progress::ALIAS | helper_progress::BASE, helper_progress::MAGIC, state::HELPER_MAGIC, &state::HELPER_RANGES, state::HELPER);
     copy_page(&mut put, own_first_progress::ALIAS | own_first_progress::BASE, own_first_progress::MAGIC, state::OWN_FIRST_MAGIC, &state::OWN_FIRST_RANGES, state::OWN_FIRST);
     put_words(&mut put, &state::CRITICAL_ADDRESSES, state::CRITICAL);
-    encode_tasks(&mut put);
+    copy_ranges(&mut put, task_progress::ALIAS | task_progress::BASE, &state::TASK_RANGES, state::TASK_MAGIC);
     encode_semaphores(&mut bytes[state::SEMAPHORE as usize..state::FLAG as usize]);
-}
-
-/// `state::TASK_GATE` through `state::TASK_MAGIC`.
-#[cfg(file_service_journal_startup_probe)]
-#[inline(never)]
-fn encode_tasks(put: &mut impl FnMut(u32, u32)) {
-    let page = task_progress::ALIAS | task_progress::BASE;
-    let paged = read_word(page) == task_progress::MAGIC;
-    for (row, id) in state::TASK_GATE_IDS.into_iter().enumerate() {
-        let (word, tick) = match task_slot(id) {
-            Some((domain, task, slot)) => {
-                let gate = task_progress::GATE_TASKS.iter().position(|&gate| paged && domain == 0 && gate == slot);
-                let (op, tick) = gate.map_or((0, 0), |index| {
-                    let at = page + task_progress::GATE + task_progress::GATE_ROW_BYTES * index as u32;
-                    (read_word(at), read_word(at + 4))
-                });
-                (read_word(task + 0x0c) & 0x00ff_ffff | (op & 0xffff) / 4 << 24, tick)
-            }
-            None => (0, 0),
-        };
-        put(state::TASK_GATE + 8 * row as u32, word);
-        put(state::TASK_GATE + 8 * row as u32 + 4, tick);
-    }
-    copy_page(put, page, task_progress::MAGIC, state::TASK_MAGIC, &state::TASK_RANGES, state::TASK);
 }
 
 /// Puts the word at each of `addresses`, through the DRAM alias, in order from `at`.

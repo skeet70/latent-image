@@ -1480,7 +1480,7 @@ taskRuns =
 taskPage, taskPageMagic, taskPageBytes :: Word32
 taskPage = 0xb20200
 taskPageMagic = 0x31504b54
-taskPageBytes = 0xa0
+taskPageBytes = 0xc0
 
 -- | K7a: loader A's S3a, S3b and S3c services over their stock runs, the record's build id and the counter page's
 -- magic and build id. The record body is the parent's, K6's own-first page magic among it. The twin carries the

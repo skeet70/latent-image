@@ -142,7 +142,8 @@ pub extern "C" fn xm1_k7a_gate(task: u32, op: u32) {
     while indices != 0xff {
         if indices & 0xff == index {
             write(row, op & GATE_WORD);
-            write(row + 4, unsafe { read_volatile(DOMAIN.words().tick_now.0 as *const u32) });
+            write(row + 4, unsafe { read_volatile((task + 0x0c) as *const u32) });
+            write(row + 8, unsafe { read_volatile(DOMAIN.words().tick_now.0 as *const u32) });
             return;
         }
         indices = indices >> 8 | rest << 24;

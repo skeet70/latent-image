@@ -34,7 +34,7 @@ generationTag = "XM1JNL01BOOTJ003"
 -- CRC. The S3 layout holds 0x314 bytes of it; K1's adds the timer fields at 0x314..0x370, K2's the queue
 -- fields at 0x370..0x3c0, K3's the semaphore fields at 0x3c0..0x474, K4's the flag fields at 0x474..0x4e0, K5's
 -- the helper fields at 0x4e0..0x540, K6's the own-first fields at 0x540..0x568, K7a's the task-service fields at
--- 0x568..0x5b4.
+-- 0x568..0x5d4.
 stateMinimumBytes, timerStateBytes, queueStateBytes, semaphoreStateBytes, flagStateBytes, helperStateBytes, ownFirstStateBytes, taskStateBytes :: Int
 stateMinimumBytes = 0x314
 timerStateBytes = 0x370
@@ -43,7 +43,7 @@ semaphoreStateBytes = 0x474
 flagStateBytes = 0x4e0
 helperStateBytes = 0x540
 ownFirstStateBytes = 0x568
-taskStateBytes = 0x5b4
+taskStateBytes = 0x5d4
 
 wordAt :: B.ByteString -> Int -> Word32
 wordAt bytes at = sum [fromIntegral (B.index bytes (at + i)) * 256 ^ i | i <- [0 .. 3 :: Int]]
@@ -545,9 +545,9 @@ stateJson block = object (
       , "global_lock" .= hex (at 0x550), "global_lock_holder" .= lockHolder (at 0x550)
       , "nested_critical" .= at 0x554, "context_a" .= hex (at 0x558), "context_b" .= hex (at 0x55c)
       , "dispatch_enabled_a" .= hex (at 0x560) ]
-    -- `task_progress` is present when its staged magic "TKP1" reads back at 0x5b0. The gate rows at 0x568 hold each
-    -- task's T+0x0c bytes and, from the page, its last K7a operation's slot offset / 4 in bits 24..32 and its tick.
-    taskPage = at 0x5b0 == 0x31504b54
+    -- `task_progress` is present when its staged magic "TKP1" reads back at 0x568. Its build id follows, then its gate
+    -- rows (slot offset | outcome << 16, T+0x0c, tick) from 0x570 and its four wake and sleep counts from 0x5c4.
+    taskPage = at 0x568 == 0x31504b54
     taskGateIds = [1, 28, 34, 59, 71, 72, 73] :: [Word32]
     serviceName :: Word32 -> String
     serviceName slot = case slot of
@@ -573,14 +573,26 @@ stateJson block = object (
       0x140 -> "disable-dispatch"
       0x144 -> "enable-dispatch"
       _ -> "none"
-    taskGateJson index = let row = at (0x568 + 8 * index) in object
-      [ "id" .= (taskGateIds !! index), "state" .= (row .&. 0xff), "priority" .= ((row `shiftR` 8) .&. 0xff)
-      , "flags" .= ((row `shiftR` 16) .&. 0xff), "queued_wakeup" .= testBit row 17
-      , "last_service" .= serviceName (4 * (row `shiftR` 24)), "tick" .= at (0x56c + 8 * index) ]
-    taskWord index = if taskPage then at (0x5a0 + 4 * index) else 0
+    taskWord index = if taskPage then at (0x56c + 4 * index) else 0
+    counts = 1 + 3 * length taskGateIds
+    outcomeName :: Word32 -> String
+    outcomeName code = case code of
+      1 -> "readied"
+      2 -> "queued"
+      3 -> "consumed"
+      4 -> "blocked"
+      5 -> "refused"
+      6 -> "resumed"
+      7 -> "released"
+      _ -> "done"
+    taskGateJson index = let op = taskWord (1 + 3 * index); state = taskWord (2 + 3 * index) in object
+      [ "slot" .= (taskGateIds !! index), "last_service" .= serviceName (op .&. 0xfff), "outcome" .= outcomeName ((op `shiftR` 16) .&. 7)
+      , "state" .= (state .&. 0xff), "priority" .= ((state `shiftR` 8) .&. 0xff)
+      , "flags" .= ((state `shiftR` 16) .&. 0xff), "queued_wakeup" .= testBit state 17, "tick" .= taskWord (3 + 3 * index) ]
     taskServicesJson = object
       [ "page" .= taskPage
-      , "wakes_readied" .= taskWord 0, "wakes_queued" .= taskWord 1, "sleeps_consumed" .= taskWord 2, "sleeps_blocked" .= taskWord 3
+      , "build" .= taskWord 0, "wakes_readied" .= taskWord counts, "wakes_queued" .= taskWord (counts + 1)
+      , "sleeps_consumed" .= taskWord (counts + 2), "sleeps_blocked" .= taskWord (counts + 3)
       , "gate_tasks" .= [taskGateJson index | index <- [0 .. length taskGateIds - 1]] ]
 
 ringJson :: StartupRing -> Value

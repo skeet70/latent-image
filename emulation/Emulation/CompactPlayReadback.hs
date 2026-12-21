@@ -79,7 +79,7 @@ ownFirstWindowBytes = 0x18
 -- | `xm1_trace_wire::task_progress` `[BASE, BASE + WINDOW_BYTES)` through the uncached alias.
 taskWindowAddress, taskWindowBytes :: Int
 taskWindowAddress = 0x40b20200
-taskWindowBytes = 0x9c
+taskWindowBytes = 0xb8
 
 word32 :: B.ByteString -> Int -> Word32
 word32 bytes offset = sum [fromIntegral (B.index bytes (offset + i)) * 256 ^ i | i <- [0 .. 3]]
