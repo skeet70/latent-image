@@ -31,7 +31,10 @@ package(default_visibility = ["//visibility:public"])
             "//replacement/rtos_wait:src/lib.rs",
             "//replacement/rtos_reservation:src/lib.rs",
         ],
-        rlib_deps = {"xm1_trace_wire": "//replacement/trace/wire:arm"},
+        rlib_deps = {
+            "xm1_trace_wire": "//replacement/trace/wire:arm",
+            "xm1_witness_panic": "//replacement/witness:panic",
+        },
         rustc_flags = [
             flag
             for feature in ["domain-a", "stage", "timer-entry", "k7b"] + features

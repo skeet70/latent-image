@@ -148,7 +148,10 @@ core::arch::global_asm!(
     "xm1_rtos_scheduler_delay_completion: b xm1_rtos_scheduler_delay_completion_body",
 );
 
-#[cfg(all(target_arch = "arm", not(test), not(feature = "component")))]
+#[cfg(all(target_arch = "arm", not(test), not(feature = "component"), feature = "k7b"))]
+xm1_witness_panic::panic_handler!(xm1_witness_panic::Unit::K7bS3d);
+
+#[cfg(all(target_arch = "arm", not(test), not(feature = "component"), not(feature = "k7b")))]
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
     loop {}
