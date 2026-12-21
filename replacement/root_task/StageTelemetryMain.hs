@@ -1414,12 +1414,13 @@ stageColdHelpers bootPath sysPath prefix = do
   B.writeFile (work </> "stock-role-ffboot.bin") twin
   writeColdStage sys owned [("cold-helpers-sd.json", report)]
 
--- | The digests of the plain K5 build's (`//replacement/rtos_objects:k5-a-runs`) low and high runs and bank.
+-- | The digests of the plain K5 build's (`//replacement/rtos_objects:k5-a-runs`) low and high runs and bank, as KD1
+-- links it over the shared wait release.
 plainHelperDigests :: [String]
 plainHelperDigests =
-  [ "db946229f6db9c094ecb19f0d03808efcecc3950d4ca6e83315a3618568a0547"
-  , "5c5c3736981703d9c079665d9cee5cbbcbad4152adf0356ae8644e04aeb066cb"
-  , "31fc766bba00ca3c78b4785447b46e008e0b5214524e9cebf4c67b3d94573a38" ]
+  [ "4861e32c5b1ee99a29474524c47c03343cdb81893c8036fd2a5eb8b7562b7f9e"
+  , "656482a8f848464b5a23e389f545b8ad6c0e3b04353209a755c469f2b5a70a08"
+  , "4d366425a1e1922bcec961d8abfe8082e824110918ed8f7874111085b650a58c" ]
 
 -- | K5's `usb-rows` build in place of the plain build. The parent's helper runs must hold the plain build's words
 -- wherever those are not the `udf` fill (later stages use the fill), and its bank the plain bank with zeros above it up
@@ -1435,7 +1436,7 @@ composeHelperRows parent plainRuns runs bank = do
       priorBssEnd = U.word32At header 24
       priorId = U.word32At header 16
       -- The length of the bank `plainHelperDigests` names.
-      plainBankBytes = 3164
+      plainBankBytes = 3176
       region = fromIntegral (helperPage - helperBankStart)
       parentBank = atOffset parent helperBankStart region
       -- `udf #0`, the link scripts' `=0xf000f0e7` fill.
