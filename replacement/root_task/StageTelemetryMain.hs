@@ -1725,7 +1725,7 @@ composeColdJournalTable control parent elf named = do
     , "file_service_elf_sha256" .= sha elf
     , "journal_table" .= object
         [ "start" .= tableAt, "bytes" .= B.length bytes, "group_word" .= Table.tableGroups table
-        , "pages" .= map Table.pageName pages
+        , "pages" .= [Table.pageName p | p <- Table.catalog, Table.pageName p `elem` map Table.pageName pages]
         , "rows" .= [object ["address" .= address, "length" .= len] | Table.Row address len <- Table.tableRows table]
         , "control_rows" .= length controls, "row_bytes" .= used, "row_space" .= space
         , "windows" .= [[low, high] | (low, high) <- FS.rowsWindows declared] ]
