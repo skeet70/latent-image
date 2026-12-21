@@ -189,9 +189,10 @@ exports_files(["regions-s3c.json"])
 ]
 
 # K7a: loader A's S3a, S3b and S3c in place over K6, counting into `task_progress`. Each variant is (suffix,
-# features): the build, the three body-run controls and two native mutants.
+# features): the build, the three body-run controls, two native mutants and the build without the note and gate calls.
 _K7A_BUILDS = [
     ("", []),
+    ("-no-telemetry", ["no-telemetry"]),
     ("-lost-wake-control", ["lost-wake-control"]),
     ("-lost-queued-control", ["lost-queued-control"]),
     ("-no-dispatch-request-control", ["no-dispatch-request-control"]),
