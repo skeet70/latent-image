@@ -330,8 +330,8 @@ required flag = do
     [_] -> failH (flag ++ " needs a value")
     _ : value : _ -> pure value
 
--- | K7b's bank body between `__k7b_bank_start` and `__k7b_bank_end`, and its code spans: the sized symbols, and each
--- unsized global entry veneer in loader A as 4 bytes.
+-- | K7b's bank body between `__k7b_bank_start` and `__k7b_bank_end`. The suites list a bank body as one function span,
+-- and K7b's entry veneers lie in stock extents they already list.
 lifecycleCode :: B.ByteString -> String -> Either String (Agg.BankImage, [(Word32, Word32)])
 lifecycleCode ffboot table = do
   let rows = [(address, size, kind, symbol) | row <- lines table, [a, s, kind, symbol] <- [words row]
@@ -341,5 +341,4 @@ lifecycleCode ffboot table = do
     ([l], [h]) | l < h -> Right (l, h)
     _ -> Left "the K7b symbols do not bound one bank body"
   Right ( Agg.BankImage low (B.take (fromIntegral (high - low)) (B.drop (fromIntegral low) ffboot))
-        , [ (address, if size == 0 then 4 else size) | (address, size, kind, symbol) <- rows, kind `elem` ["T", "t"]
-          , take 2 symbol /= "__", size > 0 || address < 0xb00000 ] )
+        , [] )
