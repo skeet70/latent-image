@@ -282,7 +282,16 @@ genrule(
     tools = ["@lab_rustc//:bin/rustc"],
 )
 
-exports_files(["regions-s3d.json", "s3d-a.ld", "s3d-b.ld", "src/k7b.rs", "src/s3d.rs", "src/s3d_cpu.rs", "src/timeout.rs"])
+exports_files(["regions-s3d.json", "s3d-a.ld", "s3d-b.ld", "src/k7b.rs", "src/s3d.rs", "src/s3d_cpu.rs", "src/timeout.rs", "k7b-a-sites.txt"])
+
+# The declared targets of k7b-a's register calls, for stack and census walkers.
+sh_test(
+    name = "k7b-sites-tests",
+    size = "small",
+    srcs = ["check-k7b-sites.sh"],
+    args = ["$(location k7b-a-sites.txt)", "$(location :k7b-a.disasm)"],
+    data = ["k7b-a-sites.txt", ":k7b-a.disasm"],
+)
 
 _K7B_RUNS = {
     "timeout": ".timeout",
