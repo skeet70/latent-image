@@ -7,7 +7,7 @@ import Control.Monad (forM, forM_, unless)
 import Data.Aeson (encode, object, (.=))
 import qualified Data.Aeson.Key as K
 import Data.Aeson.Types (Pair)
-import Data.Bits (shiftL, shiftR, (.&.), (.|.))
+import Data.Bits (complement, shiftL, shiftR, (.&.), (.|.))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import qualified Data.ByteString.Lazy as L
@@ -80,6 +80,12 @@ thunkRunB = (0xd96dc, 0xd9aac)
 panicSitesA, panicSitesB :: [Word32]
 panicSitesA = [0x42da8, 0x44308, 0x45fac, 0x46100, 0x472ac, 0x4bfa4, 0x4d180, 0x42e30, 0x43a54]
 panicSitesB = [0xd3ee8, 0xd4c0c, 0xd53ac, 0xd5bf4, 0xd7164, 0xd726c, 0xdc068, 0xdd140, 0xd3a08]
+
+-- | W2's private stacks: the top 256 B of each thunk run, named through the loader window's uncached alias.
+stackTopA, stackTopB, stackBytes :: Word32
+stackTopA = 0x40049ae8
+stackTopB = 0x400d9aa8
+stackBytes = 0x100
 
 -- | `Unit::C1Telemetry` of `replacement/witness/panic`.
 thunkUnit :: Word32
@@ -192,6 +198,9 @@ patchList inputs = do
   faultB <- symbolIn b "xm1_witness_fault_b"
   logB <- symbolIn b "xm1_witness_log_b"
   unless (logA == 0x41668 && logB == 0xd1668) (Left "witness log entries differ from stock 0x41668 / 0xd1668")
+  stackA <- symbolIn a "xm1_witness_stack_a"
+  stackB <- symbolIn b "xm1_witness_stack_b"
+  unless (stackA == stackTopA && stackB == stackTopB) (Left "witness W2 stacks differ from the declared thunk-run tops")
   codeA <- witnessSections fillRunsA a
   codeB <- witnessSections fillRunsB b
   w1 <- branchTo False 0x40b58 tickA
@@ -199,7 +208,8 @@ patchList inputs = do
   w2a <- branchTo True 0x40cf4 faultA
   w2b <- branchTo True 0xd0cf4 faultB
   let thunks (runStart, runEnd) sites = do
-        unless (runStart + 16 * fromIntegral (length sites) <= runEnd) (Left "panic thunks overrun their fill run")
+        unless (runStart + 16 * fromIntegral (length sites) <= (runEnd .&. complement 7) - stackBytes)
+          (Left "panic thunks reach W2's stack")
         fmap concat . forM (zip [0 ..] sites) $ \(index, site) -> do
           let at = runStart + 16 * index
           jump <- branchTo False site at
@@ -226,6 +236,7 @@ patchList inputs = do
         , "control" .= controlName (inputControl inputs)
         , "entries" .= object ["xm1_witness_tick_a" .= hex tickA, "xm1_witness_fault_a" .= hex faultA
             , "xm1_witness_tick_b" .= hex tickB, "xm1_witness_fault_b" .= hex faultB]
+        , "w2_stacks" .= [object ["top" .= hex top, "bytes" .= stackBytes] | top <- [stackTopA, stackTopB]]
         , "thunk_unit" .= thunkUnit
         , "thunks" .= [object ["site" .= hex site, "thunk" .= hex (fst run + 16 * index), "line" .= hex (thunkLine site)]
             | (run, sites) <- [(thunkRunA, panicSitesA), (thunkRunB, panicSitesB)], (index, site) <- zip [0 ..] sites]
@@ -326,7 +337,7 @@ censusC1T (bootPath : elfPaths) | not (null elfPaths) = do
       reg w = (w `shiftR` 12) .&. 15
       pairHits =
         [ (pcOf i, "movw-movt", value) | i <- [0 .. count - 1], let w = at i, movw w, not (inside (pcOf i))
-        , j <- [i + 1 .. min (count - 1) (i + 8)], let t = at j, movt t, reg t == reg w
+        , t : _ <- [[t | j <- [i + 1 .. min (count - 1) (i + 8)], let t = at j, movt t, reg t == reg w]]
         , let value = (imm t `shiftL` 16) .|. imm w, protected value ]
       hits = branchHits ++ literalHits ++ pairHits
   forM_ hits $ \(pc, kind, value) -> putStrLn (unwords ["reference", hex pc, kind, hex value])
@@ -334,7 +345,7 @@ censusC1T (bootPath : elfPaths) | not (null elfPaths) = do
   forM_ elfPaths $ \path -> do
     elf <- H.readRegular 0x100000 path >>= checked . E.parseElf
     let names = [n | n <- ["xm1_witness_tick", "xm1_witness_tick_core1", "xm1_witness_fault"], any ((== n) . E.symbolName) (E.elfSymbols elf)]
-    forM_ names $ \name -> case S.stackPath elf (const False) name of
+    forM_ names $ \name -> case S.stackPath elf (const True) name of
       Right path' -> putStrLn (unwords ["depth", path, name, show (S.pathBytes path'), unwords [S.frameSymbol f ++ ":" ++ show (S.frameBytes f) | f <- S.pathFrames path']])
       Left refusal -> putStrLn (unwords ["depth", path, name, "refused", show refusal])
 censusC1T _ = H.failH "usage: stage-root-telemetry c1t-census FFBOOT WITNESS_ELF..."

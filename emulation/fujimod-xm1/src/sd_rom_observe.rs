@@ -209,6 +209,8 @@ const NATIVE_RUN_USAGE: &str = "observe-native-run RUN ROM DAT COMMITTED_NAND CA
 /// Ticks after the vector one native run may last, 30 s of board time.
 const NATIVE_RUN_LIMIT: u64 = 30_000 * TICKS_PER_MS;
 const NATIVE_RUN_READ_LIMIT: u64 = 1 << 20;
+const NATIVE_RUN_WATCH_ROWS: usize = 400_000;
+const NATIVE_RUN_HITS: usize = 100_000;
 
 /// One physical read: address and byte count.
 #[derive(Deserialize)]
@@ -218,10 +220,28 @@ struct SampleRange(u64, u64);
 #[serde(deny_unknown_fields)]
 struct Sample { label: String, after_vector_ticks: u64, ranges: Vec<SampleRange> }
 
+/// A physical span watched from the vector to the run's end: CPU writes, and CPU fetches when `fetches` is set.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Watch { start: u64, end: u64, #[serde(default)] fetches: bool }
+
+/// An instruction point on either core; each entry records the registers and the physical ranges read before the
+/// instruction executes.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Site { label: String, pc: u32, ranges: Vec<SampleRange> }
+
 /// The run's end and the reads taken on the way, in ascending tick order.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct NativeRunPlan { until_after_vector_ticks: u64, samples: Vec<Sample> }
+struct NativeRunPlan {
+    until_after_vector_ticks: u64,
+    samples: Vec<Sample>,
+    #[serde(default)]
+    watches: Vec<Watch>,
+    #[serde(default)]
+    sites: Vec<Site>,
+}
 
 impl NativeRunPlan {
     fn read(path: &Path) -> Result<Self, String> {
@@ -233,6 +253,13 @@ impl NativeRunPlan {
             || plan.samples.iter().flat_map(|sample| &sample.ranges).any(|range| range.1 == 0 || range.0.checked_add(range.1).is_none())
             || total > NATIVE_RUN_READ_LIMIT {
             return Err("native run samples are unordered, empty, past the run or over the read limit".into());
+        }
+        let site_bytes: u64 = plan.sites.iter().flat_map(|site| site.ranges.iter().map(|range| range.1)).sum();
+        if plan.watches.iter().any(|watch| watch.start >= watch.end)
+            || plan.sites.iter().flat_map(|site| &site.ranges).any(|range| range.1 == 0 || range.0.checked_add(range.1).is_none())
+            || site_bytes > 4096
+            || plan.sites.iter().enumerate().any(|(index, site)| plan.sites[..index].iter().any(|other| other.pc == site.pc)) {
+            return Err("native run watches are empty, or sites repeat a pc or read over 4 KiB per entry".into());
         }
         Ok(plan)
     }
@@ -252,6 +279,18 @@ pub fn run_native(args: &[OsString]) -> Result<(), String> {
     let output = Path::new(output);
     std::fs::create_dir_all(output).map_err(|error| format!("{}: {error}", output.display()))?;
     let vector = observe_vector(&mut machine, length, &identities, &output.join("rom-to-vector.json"))?;
+    let mut watch = if plan.watches.is_empty() { None } else {
+        let ranges = plan.watches.iter().map(|watch| WatchRange { start: watch.start, end: watch.end,
+            kinds: if watch.fetches { WatchKinds::CPU_WRITE.union(WatchKinds::CPU_FETCH) } else { WatchKinds::CPU_WRITE } }).collect();
+        Some(machine.session.board.memory_watch_begin_classified(ranges, NATIVE_RUN_WATCH_ROWS,
+            crate::run::memory_maps(&machine.document)?, ViewPolicy::Observe)?)
+    };
+    if !plan.sites.is_empty() {
+        machine.traces.bound_registers(NonZeroUsize::new(NATIVE_RUN_HITS).unwrap(), RegisterCapture::General);
+        machine.traces.site_reads = plan.sites.iter()
+            .map(|site| (site.pc, site.ranges.iter().map(|range| SiteRead::Absolute([range.0, range.1])).collect())).collect();
+        machine.traces.arm_primary(&machine.session, plan.sites.iter().map(|site| (site.pc, site.label.clone())).collect())?;
+    }
     let mut bridge = Ff80::new(machine, RendezvousInputs::DialPushAndWriteProtect);
     let advance = |bridge: &mut Ff80, until: u64| -> Result<(), String> {
         while bridge.machine.session.board.now() < until {
@@ -276,6 +315,17 @@ pub fn run_native(args: &[OsString]) -> Result<(), String> {
     }
     if failure.is_none() {
         failure = advance(&mut bridge, vector.tick + plan.until_after_vector_ticks).err();
+    }
+    if let Some(watch) = watch.as_mut() {
+        bridge.machine.session.board.memory_watch_end(watch)?;
+        let records = watch.records.borrow();
+        let rows = records.rows_since(0)?;
+        let report = json!({"rows": rows, "row_limit": NATIVE_RUN_WATCH_ROWS, "violation": records.violation()});
+        write(&output.join("watch.json"), &serde_json::to_vec(&report).map_err(|error| error.to_string())?)?;
+    }
+    if !plan.sites.is_empty() {
+        let report = json!({"hits": bridge.machine.traces.hits, "hit_limit": NATIVE_RUN_HITS});
+        write(&output.join("hits.json"), &serde_json::to_vec(&report).map_err(|error| error.to_string())?)?;
     }
     let machine = &bridge.machine;
     let pcs: Vec<_> = (0..2).map(|core| machine.session.board.read_register(core, Register::Pc).ok()).collect();

@@ -82,6 +82,56 @@ global_asm!(
     "pop {{r11, pc}}",
     ".size xm1_witness_tick_b, . - xm1_witness_tick_b",
     ".popsection",
+);
+
+// The C1 form's fault entries leave 16 B on the exception mode's stack (512 B ABT and UND stacks) and run W2 on
+// a private stack whose top the link script names (`xm1_witness_stack_a`, `_b`).
+#[cfg(xm1_witness_form = "c1")]
+global_asm!(
+    ".pushsection .text.xm1_witness_fault_a, \"ax\", %progbits",
+    ".arm",
+    ".global xm1_witness_fault_a",
+    ".type xm1_witness_fault_a, %function",
+    "xm1_witness_fault_a:",
+    "push {{r0, r1, r12, lr}}",
+    "mov r12, sp",
+    "movw lr, #:lower16:xm1_witness_stack_a",
+    "movt lr, #:upper16:xm1_witness_stack_a",
+    "mov sp, lr",
+    "push {{r4, r12}}",
+    "mov r0, r5",
+    "mov r1, r4",
+    "bl xm1_witness_fault",
+    "pop {{r4, r12}}",
+    "mov sp, r12",
+    "pop {{r0, r1, r12, lr}}",
+    "b xm1_witness_log_a",
+    ".size xm1_witness_fault_a, . - xm1_witness_fault_a",
+    ".popsection",
+    ".pushsection .text.xm1_witness_fault_b, \"ax\", %progbits",
+    ".arm",
+    ".global xm1_witness_fault_b",
+    ".type xm1_witness_fault_b, %function",
+    "xm1_witness_fault_b:",
+    "push {{r0, r1, r12, lr}}",
+    "mov r12, sp",
+    "movw lr, #:lower16:xm1_witness_stack_b",
+    "movt lr, #:upper16:xm1_witness_stack_b",
+    "mov sp, lr",
+    "push {{r4, r12}}",
+    "mov r0, r5",
+    "mov r1, r4",
+    "bl xm1_witness_fault",
+    "pop {{r4, r12}}",
+    "mov sp, r12",
+    "pop {{r0, r1, r12, lr}}",
+    "b xm1_witness_log_b",
+    ".size xm1_witness_fault_b, . - xm1_witness_fault_b",
+    ".popsection",
+);
+
+#[cfg(not(xm1_witness_form = "c1"))]
+global_asm!(
     ".pushsection .text.xm1_witness_fault_a, \"ax\", %progbits",
     ".arm",
     ".global xm1_witness_fault_a",
