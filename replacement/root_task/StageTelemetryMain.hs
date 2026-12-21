@@ -653,8 +653,8 @@ displayParents =
   , "f28487d95b4ef35a0926a6ef70574b92d2507e1ead3e0447c6095956d686dcbd"
   , "5476cdf4e5fde2e47ca76b36105e17f9d837b1f60212fc6167aa56d14f78ced7"
   , "f090f06bc5122830d01612ebe86df5bda986d937c6d7112e1961273c082fe07e"
-  -- S1T with the row-table file service.
-  , "6c4ede8aedc8f16d83016b3801464555048e0a55295697d9d1960f83bb72ea1e" ]
+  -- KD1's S1T: the row-table file service with a 53-record keep-first ring.
+  , "c0e7d7301da65c3028b5e472e71f3d3b3956c3ce12f3ea9c8573c53551538483" ]
 
 -- | The display progress words (`xm1_trace_wire::display_progress`), above the S2 display body.
 displayProgress :: (Word32, Word32)
@@ -805,9 +805,9 @@ guardParents =
   , "d467f3323d2e9ae9acd5ea73bd101278d3b07e700f09bcc87aa3d1c60d5f8112"
   , "2ffbe161b51843f3a5e9404a44c7864975a4b4b55e7757c95d6bc01eea27bff2"
   , "e7cfa9064683214e52a8fff61ee45d88facc49b077ed8716e30ee91b73e13212"
-  -- Owned and stock-role twin over the row-table file service.
-  , "4177f5eb5707451ae0d8ddb1ffc77918dcffe6ac9b8a65b483ce7f6854516e1b"
-  , "34d93ee4ed06f781a92a3ad9b42a4978cfcb72b8e8a29decc48652f5b0874835" ]
+  -- KD1: owned and stock-role twin.
+  , "1ace7e706c39945042b63e8f1be835b9651c032c20d021427874b56f9ad80598"
+  , "ceee20f58dda7fa0cc3e46209ef959e679086f13a881a5db988e0df39ec9fa50" ]
 
 -- | The S2b images the render stage accepts: owned and full stock twin, and the same on the `media_task_worker_row`
 -- control.
@@ -845,9 +845,9 @@ renderParents =
   , "d1047abbf57a4a8357ac689efa71e506f439e7f58f53c4e7254a672eddbc0ab8"
   , "aafd67e71a5c88eaf1ff79f0631919d3451a5c54cc0e8e1777cb364d6212e874"
   , "b74d08ef6293e045d916247013a7c7bd87146e672ac959a563c6b14b1ff546dd"
-  -- Owned and full stock twin over the row-table file service.
-  , "f8b74b5f5d199211e59f4023e8fcd0ab9e18e6d8ab9422942c4081bd02c47038"
-  , "fa1a6a7d86298a10fda80a48d7083cb31fcad7b8d2cd9308183fd5e48aef1b18" ]
+  -- KD1: owned and full stock twin.
+  , "15a0d019fc10026a99cbc65af165f07517b69b8f8b9994ffa9ae8bd90a385f5a"
+  , "4b3421a7982a22ab5015e0707e3d3eba436a15dec8c38923251b7f81f15e9796" ]
 
 -- | The S3 and S4 render images the timer stage accepts: owned and full stock twin.
 timerParents :: [String]
@@ -868,9 +868,9 @@ timerParents =
   , "6fccc56d8ad7f5e7ee43e04f6a8c4a924e7ad5ab9b266a0356f24e5da4a0705d"
   , "060967cc12e8419889879c90d7524665d3b35ed32dd05ee0c5fde469550c777d"
   , "f7fd295ef97f0dcff38841408862a5d07067283909f239db9c3cedc2d638f965"
-  -- Owned and full stock twin over the row-table file service.
-  , "7d540aa1c3ca0d8fe03c5815cbc7f062ce3fbdcc08b869045e822926252ed97c"
-  , "85a8162bf3eafb7abd14cf5c912c9978b6448ee694de752a38a19dd93734d8a5" ]
+  -- KD1: owned and full stock twin.
+  , "55b81bf5422fa07180899ee2482fc281b23e333e1d7408377a7a7f6bc5433c10"
+  , "84520d1805722cc41e3841a7083cad077fbb9188a847fa67f42caa5093705d54" ]
 
 -- | The stock timer extents, A then B, with the digest of their bytes in the pinned 1.50 loaders.
 timerExtents :: [(Word32, Int, String)]
@@ -961,9 +961,9 @@ queueParents =
   , "38ee7dd489d2550114d47b1cd91af80cacca87857fa99f831fd20af0076c6f87"
   , "dd67a506287d2fbc14b8baa459258680b8eb9db7f2a29e39b21f59b5f4e2f2d9"
   , "e17f27c098a14131da7d25eb9e7c2e83a29463dc5eacb119c6cbf2169e88982f"
-  -- Owned and full stock twin over the row-table file service.
-  , "ef8be0562d7190a0796cd8abcc27d43832332c497dd57a6bcebaa06c7024504d"
-  , "a598744352915dae5e061df9b0208b129a01c6891ad85707dea7682d5c46bce6" ]
+  -- KD1: owned and full stock twin.
+  , "1190092c3dd97dee075ad45c18019051ce54fb8ee93b23fcdee02b0b629426b9"
+  , "cb851f46e9a135e8530122aef4a1d1320544a6d61222a32277215e5f7468738c" ]
 
 -- | The loader-A stock runs K2 replaces, with the digest of their bytes in the pinned 1.50 loader. Loader B
 -- stays stock.
@@ -1074,9 +1074,9 @@ semaphoreParents =
   , "5db29305045ab1ef905aa79fb6c9f8a57fd04499f842adbcdd5306a1800f5916"
   , "c66611244278b0aaa4b902af4eb590c2d668b4bc8e50b0f671db0791eefe584a"
   , "e806f235593abb32b04c1ebfe4c6cb3a8ec044e95a560dc2e83e92996a02d930"
-  -- Owned and full stock twin over the row-table file service.
-  , "e2fcfad1c5bc2dae5593e3bb588059d8a417dd806ce6a6656136ba154768b01b"
-  , "b1e1061016512f7cf8e5b18a1dc591a1c2bf15ecf2d67700348ed8a85babdfea" ]
+  -- KD1: owned and full stock twin.
+  , "dbf0f088485016fc6b097a47e34242e1f5086ecf911e939d3a2c5173a89647de"
+  , "1bb3b5ea1d357d2d93707be76f928175f9865d31fa21070a3c8f1fe803aa9778" ]
 
 -- | The loader-A stock runs K3 replaces, with the digest of their bytes in the pinned 1.50 loader. Loader B
 -- stays stock.
@@ -1199,9 +1199,9 @@ flagParents =
   , "7d871931b9e7ae5cdb354740081fdbc0c7f4b9aac9b99bec5b153811b9d852ad"
   , "e9fcdca784c2c09083042e03f1f3429178018cc97cec5b657f173906968202cb"
   , "fa5c8fe8a22b580a626501ca4eaae1032a85c3722c3fe4eaba058ffe0914241b"
-  -- Owned and full stock twin over the row-table file service.
-  , "b5ca4fba799b07c760160a14e370906ce557210a7bd6eb5b4570155bcf8cfec5"
-  , "1aa13a1055e683ca0c8cd0614246c0d8e648e44d0ac17738c1146c0754c915ce" ]
+  -- KD1: owned and full stock twin.
+  , "70eae9b9f336f268dd21b35dc12c4546603096f7b1fc1d09c6f1c0ad4509cf12"
+  , "338884cc50a5ccb04a0616d1e00b8c66ff974bbd954452fa31f215626e6e44fe" ]
 
 -- | The loader-A stock runs K4 replaces, with the digest of their bytes in the pinned 1.50 loader: the service run
 -- from the pattern check `0x480cc` through timed wait, and create and delete. Loader B stays stock.
@@ -1328,9 +1328,9 @@ helperParents =
   , "aabed702b5be5adc4b28e057766dee5f5230f1ab10a32487515ba4860728889d"
   , "aadf8c5c7388477a0ecbfc15463bc87d7d11acaeb78bcc97ae865daef36ca6e3"
   , "b21311a8ad0425817a63f816b147af6aac145c8c9b68ef8760ceb70c9f916e76"
-  -- Owned and full stock twin over the row-table file service.
-  , "d533d15f4ca25e777207b0ef0f4251db660cbfef992b466fffae0c4c41eaa2b1"
-  , "899c210b1af2541af146c7d8133c84b336f2c8b85f7fd2d476615ba5d6d81060" ]
+  -- KD1: owned and full stock twin, also the parents of K5's short-arm control.
+  , "7cb2f5407cf69c33e0f48b36a9e3ffc6e2ab2830830c4f8c947fe23b42ade8b8"
+  , "50b3ace3b24bf1273eda214070cfcb1ffaa689507aa73482bfd418d2904ab90b" ]
 
 -- | The loader-A stock runs K5 replaces, with the digest of their bytes in the pinned 1.50 loader: arm and release,
 -- then forced release and both enqueues. The delay callback `0x44634` and forced-release core `0x446fc` between
@@ -1426,8 +1426,7 @@ plainHelperDigests =
 -- | K5's `usb-rows` build in place of the plain build. The parent's helper runs must hold the plain build's words
 -- wherever those are not the `udf` fill (later stages use the fill), and its bank the plain bank with zeros above it up
 -- to the helper page. The run words where the two builds differ, all outside the fill, and the bank body are
--- replaced, and the record takes a new build id. The pages and the rest of the body are the parent's. There is no
--- stock-role twin.
+-- replaced, and the record takes a new build id. The pages and the rest of the body are the parent's.
 composeHelperRows :: B.ByteString -> [B.ByteString] -> [B.ByteString] -> B.ByteString -> IO B.ByteString
 composeHelperRows parent plainRuns runs bank = do
   let header = atOffset parent Layout.imageBase (fromIntegral Layout.headerBytes)
@@ -1532,9 +1531,10 @@ ownFirstParents =
   , "ba5398eab64cf278754a09610e8dcdd0a9d731bd19ba18c4a1edad7c41ba8fcf"
   , "e41325f554c77ef56e64189d4443866a2dabaebebd09f65d8db9308b27d92769"
   , "ff98fd9c90a7b2196697da4aedb4be9838ae8b363960a0953fb08900e215a5b8"
-  -- Owned and full stock twin over the row-table file service.
-  , "a0270d7495da32c8814f9b9422842880bf87d27cfdd32cf8ece0e5db1d9c5bba"
-  , "1aa852638580564c4c642ec8687b5a2848dc39a9b146ed885493eb5dffe34256" ]
+  -- KD1: owned and full stock twin, then K5's short-arm control.
+  , "11bcb6bbcf67b95b78d8ab463a3d787aaae3d85e2fc52f33e95a5b1f7a385a08"
+  , "abf684a7e5becede064230f81d0da3a82005313b1986f923266d7e1056c1ff4e"
+  , "04cc42c4045ca395378fb7cf05bc5b402e71994d4f185b4143790f2c5e16e404" ]
 
 -- | The loader-A runs K6 replaces, with the digests their bytes may hold in a K5 parent: the own-first slots and
 -- global-lock entries are stock in both roles; `[0x411d0,0x412bc)` of the wrapper run is K2's retired `udf` fill in
@@ -1635,9 +1635,10 @@ taskParents =
   , "abfcedca4ce5813a5cb8f5e370b12ecab226b06eacb83daf8de9814fe9fe3481"
   , "be7ae23a017ec462b61499ace00874e601e2398de3bad186076bd68d5b9dc1f4"
   , "ebf62ca5a30f6c3339166d91a7d8996c2458e75580e0e06436d9c903d9a362da"
-  -- Owned and full stock twin over the row-table file service.
-  , "4ec077d1c515479b42768911be18425840273ad810be6ea4f9e43a6ff10582d2"
-  , "269e64d2b0968cf8e73c4f7855defb3e371c7b38717029222530204b5c0c2094" ]
+  -- KD1's K6T: owned and full stock twin, then K5's short-arm control under K6T.
+  , "d57b2b95c824356cae2c12889eee26238ff92551d433f0f71948476ccbd7904b"
+  , "eedc57562679dc3b309e5cfd48833eca6d1e0d0f8d8f618e57371e12f2d6e4fc"
+  , "c2f8897f5a9763dc7f1627541d4a551357b9c140096f5877d984debfdee6c126" ]
 
 -- | The loader-A runs K7a replaces, with the digests their bytes may hold in a K6 parent: the S3a, S3b and S3c
 -- extents are stock in both roles; the count routines' runs in K5's retired run `[0x44744,0x449c0)` are K5's `udf`
@@ -1733,11 +1734,26 @@ bankSliceClear parent priorEnd start own
     zero at = B.index parent (fromIntegral at) == 0
     outsideHeads at = all (\page -> at < page || at >= page + 8) [helperPage, ownFirstPage, taskPage]
 
--- | The K7a images (owned and full stock twin) the witness stage accepts.
+-- | The KD1 images the witness stage accepts: K5 usb-rows over Core1Regions, owned and full stock twin; then the same
+-- over the K7a controls (owned), the K7b controls (owned), K8's lost-expiry and left-stopped controls (owned and
+-- twin) and the Core1Regions no-sample control (owned and twin); and Core1Regions over K5's short-arm control
+-- (owned, no usb-rows).
 witnessParents :: [String]
 witnessParents =
-  [ "9a636f9139c90e49b40f6461ee248f7713935239782e5c6a47ff47c06d733235"
-  , "cf5e460634f6bd36d81f66ab99a5d072d78066609312f97d98b21cc7ee83796e" ]
+  [ "05e21f8dffad379826ab6f5f20d9e2d5f5e3db398ec9aceabac5c425e830614e"
+  , "d2f2d903e406744c8eb42487d9577644e2be5298feb1126961cd1d18eb8642c6"
+  , "424ae62d3be145d30a2b37bb5f5e3f42bca3c93d5a964944500b9eed84fe045e"
+  , "ab2a0a8d2e4bbf28075a85758eccf2de2440d9e11cec4ccca8d446d7d55591d0"
+  , "11547a5630db562434329fa5a36ba284af6bc9d680ca907d5f47ff2087b4fb89"
+  , "5dd81241ec4f3f3f2059d15c11df80378da26928ae003116ea6af7912a8b007c"
+  , "a3b30781c830da085f4b378c3c84cf3a26238c0cf6d798195fb4c47e895688ab"
+  , "560f5267fa2292d5ad85812f3b35bd25bb57024011f39410e8827dd0fedf6955"
+  , "33f8a2965ad8a417bfa6243d8327da033a3dcc7c774c5334a8c339bd2af67d94"
+  , "7e2c38bf203477dd9830d858b2edfc114bb8b4bd154b5d624123f3dbfbf0bc27"
+  , "f4d9e58bd9abb26e0ee7847233cf8055b6e10e33aae5799954349ca6b5bc7b4d"
+  , "ffbe8865e893335cb6f7b54c30d99ea486ad37a1e49d3bb78eecbe4c4a095e2c"
+  , "bb469e11d84a6391f91530f65ce9ffeb42bf48adb06773e2d3083e016d9a7ed7"
+  , "d9b2a46d1c75c4740635078208ae7439f9ceb126add0c6f0893488e9a63c1424" ]
 
 -- | `xm1_trace_wire::witness_progress`: core 0's block, core 1's block and the code bank.
 witnessBlock, witnessCore1Block, witnessBank, witnessBankEnd, witnessMagic :: Word32
@@ -1851,13 +1867,17 @@ stageColdWitness bootPath sysPath prefix = do
   B.writeFile (work </> "stock-role-ffboot.bin") twin
   writeColdStage sys owned [("cold-witness-sd.json", report)]
 
--- | The K7a images the lifecycle stage accepts, with their role: K7a owned and full stock twin, then K7a over K5's
--- short-arm (zero-deadline) control rebased under K6T.
+-- | The K7a images the lifecycle stage accepts, with their role: KD1's K7a owned and full stock twin, its
+-- lost-wake, lost-queued and no-dispatch-request controls, then K7a over K5's short-arm (zero-deadline) control
+-- rebased under K6T.
 lifecycleParents :: [(String, LifecycleRole)]
 lifecycleParents =
-  [ ("f5295cafc72164c5c4cc9e22055cd667affded8b768cb415f4b59a616dfb3365", LifecycleOwned)
-  , ("f91503a2a3a2d675cf7a6316982afa90c7334dd1fac850b2ea0980b641b9b522", LifecycleTwin)
-  , ("c96f52e29af48dcebd29f802f7cac7d76f974d02ce31ad5322e9c734bbfd957c", LifecycleOwned) ]
+  [ ("f236ef2899e93a09c9150697fcaea504ce51ddabbef8f22ff2b9c30a5cd01c4e", LifecycleOwned)
+  , ("a531d6239686b4fc1d03086927a7e9d9d7f1d541f1a700cc3885a9d4447765b8", LifecycleTwin)
+  , ("4880ebbe251b9864d77240bde677ebec20fe03cc78d0ea13ee1951fe2051b20b", LifecycleOwned)
+  , ("4fc63ab75269ac15da4de20157ee4fcd5bc3958047eb4b8c2a2ca933d34ff8ac", LifecycleOwned)
+  , ("5245b8cb2161be51290be03bba51ed5971e0084dd0ca51a2d13241bc8042f545", LifecycleOwned)
+  , ("1452affb8e9141527e32875cc7f45146b92352325fcda0e29d54899b6e90622f", LifecycleOwned) ]
 
 -- | A twin parent keeps its stock loader: the stage changes only its record body.
 data LifecycleRole = LifecycleOwned | LifecycleTwin deriving (Eq)
@@ -1985,11 +2005,18 @@ stageColdLifecycle bootPath sysPath prefix refreshArgs = do
         Refresh at <$> H.readRegular 0x10000 old <*> H.readRegular 0x10000 new
       _ -> H.failH ("a refresh is ADDRESS=OLD,NEW: " ++ arg)
 
--- | The K7a images (owned and full stock twin) the cyclic stage accepts.
+-- | The K7b images the cyclic stage accepts: KD1's K7b owned and full stock twin, then (owned) K7b over the three K7a
+-- controls, the K7b lost-boost and FIFO-only controls, and K7b over K5's short-arm control.
 cyclicParents :: [String]
 cyclicParents =
-  [ "094e4203196ac217327c45aabb6abff9827d3f73cbfe4a45d2a53d500c7011a8"
-  , "ece4713397577f31b7a7528c53f28f39870c38a6a9701689500dafa59239dbb9" ]
+  [ "b0c99f6a6a57915f05bd709f698041f1afe35df187b5c8dc47a18a698676bf95"
+  , "02ba38d61005972b903b82c4eefe3f68b546f1d33674d0828b192bed4ac02e08"
+  , "fddd3885c44f213ed0d39981e0433f6b231e9d82c0c85902fc1a77cd8ad3044c"
+  , "0ac642e46c0f0f6a3f0d23e5bbf1f147605765c6e117dfe38b90edc2ed9c338c"
+  , "dc273fe53496c2b83b9a9a4450b681aa092c5ad0747c332da9d05b7d8470530f"
+  , "8af85738f6f5a58698465f8415a5ce39e7359ed2e9bbaa5797a36d9139018af6"
+  , "8c586a3e1ab7f0fb5c708fdae2e40af1b23f7aebbece49fafb55c00e728a5a1c"
+  , "f40a7c06972e611e73d10af819a54dc9ae553a446a2575ea51f01af8c6278f12" ]
 
 -- | The loader-A stock runs K8 replaces, with the digest of their bytes in the pinned 1.50 loader: configure through
 -- stop, then create and delete.
@@ -2074,12 +2101,11 @@ stageColdCyclic bootPath sysPath prefix = do
   B.writeFile (work </> "stock-role-ffboot.bin") twin
   writeColdStage sys owned [("cold-cyclic-sd.json", report)]
 
--- | The images the witness controls accept: the debug test-terminal image (`witness-k-debug` over K7a and K5
--- usb-rows), before and after W2's three-word repack.
+-- | The images the witness controls accept: KD1's test-terminal image (`witness-k-debug` over K5 usb-rows, then the
+-- journal table).
 witnessControlParents :: [String]
 witnessControlParents =
-  [ "c4c34fd4397365d5092bc1bf1bbd57a2763c68e19e57fa64aaf923c3e00f7468"
-  , "c1a5cf50e054e6d089e830f98883a9baacab5c1175eb199bf8237520a4da4b66" ]
+  [ "355a066256b0e43508f6ada5cca1379e8fd4235a73e4ac1fa20a895e15adc8ce" ]
 
 -- | A witness control over the panel call on gate input 2d's path (`panelCall`), which runs in task context on core 0.
 -- `Withhold2d` returns 0 there without calling the driver. The fault controls put the shared panic's sequence there
@@ -2286,10 +2312,20 @@ stageColdJournalTable control bootPath sysPath elfPath manifestPaths = do
   B.writeFile (work </> "stock-role-ffboot.bin") twin
   writeColdStage sys owned [("cold-journal-table-sd.json", report)]
 
--- | The K7a images the Core1Regions stage accepts: owned, and the control whose one-shot never runs is staged over
--- the same parent.
+-- | The K8 images the Core1Regions stage accepts (owned): KD1's K8, which the no-sample control also takes, then K8
+-- over the three K7a controls, the K7b lost-boost and FIFO-only controls and K5's short-arm control, then K8's
+-- lost-expiry and left-stopped controls.
 core1RegionsParents :: [String]
-core1RegionsParents = []
+core1RegionsParents =
+  [ "a2a26a849409c93f0c5cbf4d583677a8ed9da2e812b2aea84edf40f25913f6bc"
+  , "942a2b19ca151d8690f569f2b0a21eca6829c88de0d52972624d3735f714189e"
+  , "fb1123c3299b2150407afbb2df24ac447ea5dfaed7a5396809954014d6d6ede5"
+  , "899efdc68feb181f8173196ded3ea72c2e689a188fcfec250ac8abda11278088"
+  , "f961ae2dae177fb3473706f886062a3009b488b2a2b7f80f8ff8a266f94a6aff"
+  , "450f45f87754c8130fc7ed64fa55c940934947bae2b210b6ad62ab5d29d360d2"
+  , "5d06290c3a34e8dab093d258958c7177d6c66ddc39ba3d8c1a871bda25584472"
+  , "e67c4351efaba9139347bf9fe9a7e07dd78e072b71a6d72d4ae12f22f58155d6"
+  , "cc9412ba8a64750090457790760e790ed06a61e9f4265dc832809dc70639cd67" ]
 
 -- | The loader-A runs the Core1Regions passenger replaces, with the bytes they hold in a K7a parent: K6's
 -- `xm1_k6_core_index` first word `movne r0, #1`, and K2's retired `udf` fill after the data-queue send veneer.
@@ -2475,9 +2511,10 @@ tailParents =
   , "d0e8bee331bef5f10354b32bbd63bbfb7c765ed868050552dd4e29b4c5eb49c2"
   , "e58a9d724f3436f77ac289cafa11d3e3f8a0060bd866f3e2c5e8aa8bff3fb5fa"
   , "f3f6e86be5ac992bab0b3667913f79960a57446da7356ca3c53a58bcab5506af"
-  -- K6 and its full stock twin over the row-table file service.
-  , "d3303d276b692495918401713a1db39897079472e7ffc143c9c54cf2a62ab767"
-  , "b2752ce403132f56e0721e967c6f0761ce9fcac7378d57c19e783e52e64ffbdf" ]
+  -- KD1's K6 and its full stock twin, then K6 over K5's short-arm control.
+  , "63474690754d3d43b83410131db52cdc9195dee81bc7e8238e059bebd61fc8c5"
+  , "a5bc4c6cb092fd39fb640d7d800acdc9515396b2342ac7aa817f994914fe4f3a"
+  , "efc4969318f74f0bcbfdc382bf16f452ed66fedc4f9daa2105273151e20f2ecc" ]
 
 -- | Publishes the post and media-task entry words of the file service already linked in the parent's bank. The
 -- parent's record keeps its body and BSS and takes a new build id; the twin is the same record without the words.
