@@ -91,7 +91,7 @@ pub mod journal {
     pub const WRAP_OFFSET: u32 = RECORDS_OFFSET + RECORDS_BYTES;
     /// The latest records, overwritten oldest first; `written` counts every record past `CAPACITY`.
     /// The card holds sequences `first..written` in order from the first record, not ring positions.
-    pub const WRAP_CAPACITY: u32 = 7;
+    pub const WRAP_CAPACITY: u32 = 6;
     pub const WRAP_BYTES: u32 = WRAP_CAPACITY * super::RECORD_BYTES;
     /// Summary: used request rows, used retained rows, then the rows.
     pub const SUMMARY_OFFSET: u32 = WRAP_OFFSET + WRAP_HEADER_BYTES + WRAP_BYTES;
@@ -258,7 +258,12 @@ pub mod journal {
         pub const TASK_RANGES: [(u32, u32); 1] = [(0, super::super::task_progress::RESUMED)];
         pub const TASK_GATE: u32 = 0x570;
         pub const TASK: u32 = 0x5c4;
-        pub const BYTES: u32 = 0x5d4;
+        /// A copy of all of `task_record_progress`: the magic word, the build id, the call counts, the last created
+        /// slot, the call in progress, the last call returned and the difference bytes. Only an image with the page
+        /// holds the magic.
+        pub const RECORD_MAGIC: u32 = 0x5d4;
+        pub const RECORD_RANGES: [(u32, u32); 1] = [(0, super::super::task_record_progress::WINDOW_BYTES)];
+        pub const BYTES: u32 = 0x5f4;
         const _: () = assert!(TIMER_PROGRESS + 2 * super::super::display_progress::TIMER_ROW_BYTES == TIMER_KERNEL);
         const _: () = assert!(TIMER_KERNEL + 2 * 4 * TIMER_KERNEL_WORDS == TASK_POOL_CURSOR);
         const _: () = assert!(QUEUE + 2 * 4 * QUEUE_WORDS == GATE_CHANNEL_SAMPLES);
@@ -273,7 +278,9 @@ pub mod journal {
         const _: () = assert!(GATE_TASK_IDS.len() as u32 == super::super::helper_progress::GATE_TASKS.len() as u32);
         const _: () = assert!(OWN_FIRST + OWN_FIRST_RANGES[0].1 - OWN_FIRST_RANGES[0].0 == CRITICAL);
         const _: () = assert!(CRITICAL + 4 * CRITICAL_ADDRESSES.len() as u32 == OWN_FIRST_MAGIC);
-        const _: () = assert!(OWN_FIRST_MAGIC + 4 == TASK_MAGIC && TASK_MAGIC + TASK_RANGES[0].1 == BYTES);
+        const _: () = assert!(OWN_FIRST_MAGIC + 4 == TASK_MAGIC && TASK_MAGIC + TASK_RANGES[0].1 == RECORD_MAGIC);
+        const _: () = assert!(RECORD_MAGIC + RECORD_RANGES[0].1 == BYTES);
+        const _: () = assert!(super::super::task_record_progress::MAGIC_WORD == super::super::task_record_progress::BASE);
         const _: () = assert!(super::super::task_progress::MAGIC_WORD == super::super::task_progress::BASE);
         const _: () = assert!(TASK_GATE == TASK_MAGIC + super::super::task_progress::GATE);
         const _: () = assert!(TASK == TASK_MAGIC + super::super::task_progress::READIED);

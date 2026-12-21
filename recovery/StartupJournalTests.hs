@@ -269,4 +269,18 @@ main = do
   expect "without the task page magic the counters read 0 and the state bytes are still decoded"
     (fmap (\text -> contains "\"wakes_readied\":0" text && contains "\"last_service\":\"none\"" text) (tasksField (k7a (0 : drop 1 asleep))) == Just True)
   expect "a K6 startup-state block has no task-service fields" (stateFieldOf "task_services" seedSlot (k6 held) == Nothing)
+  let k7c records = layoutSlot 6 0x5f4 2 7 10 [] [] (0, 0, [])
+        (0x31425453 : replicate (0x3c0 `div` 4 - 1) 0 ++ replicate 45 0 ++ replicate 27 0 ++ replicate 24 0 ++ replicate 10 0 ++ asleep ++ records)
+      -- 31 creates entered and 30 published, the last of them slot 58; the create of slot 59 entered and never
+      -- returned; one create met a live record.
+      stalled = [0x31505254, 9, 31, 30 `shiftL` 16 .|. 58, 1 `shiftL` 24 .|. 59, 1 `shiftL` 24 .|. 58, 1 `shiftL` 24, 0]
+      recordsField = fmap (L.unpack . encode) . stateFieldOf "task_records" seedSlot
+  expect "a create that entered and never returned is named in progress, with the counts and differences"
+    (fmap (\text -> contains "\"in_progress\":true" text && contains "\"creates\":31" text && contains "\"last_created_slot\":58" text
+      && contains "\"create_live_record\":1" text && contains "\"slot\":59" text) (recordsField (k7c stalled)) == Just True)
+  expect "a returned create is not in progress"
+    (fmap (contains "\"in_progress\":false") (recordsField (k7c (take 4 stalled ++ [1 `shiftL` 24 .|. 58] ++ drop 5 stalled))) == Just True)
+  expect "without the task-record page magic the counts read 0"
+    (fmap (\text -> contains "\"page\":false" text && contains "\"creates\":0" text) (recordsField (k7c (0 : drop 1 stalled))) == Just True)
+  expect "a K7a startup-state block has no task-record fields" (stateFieldOf "task_records" seedSlot (k7a asleep) == Nothing)
   putStrLn "startup journal tests passed"

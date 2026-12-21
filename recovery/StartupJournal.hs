@@ -8,7 +8,7 @@ import Data.Aeson (FromJSON (..), ToJSON (..), Value, eitherDecodeStrict', objec
 import qualified Data.Aeson.Key as K
 import Data.Aeson.Types (Pair)
 import Data.Bits (shiftR, testBit, (.&.))
-import Data.Int (Int32)
+import Data.Int (Int32, Int8)
 import qualified Data.ByteString as B
 import qualified Data.Map.Strict as M
 import Data.Word (Word16, Word32)
@@ -34,8 +34,8 @@ generationTag = "XM1JNL01BOOTJ003"
 -- CRC. The S3 layout holds 0x314 bytes of it; K1's adds the timer fields at 0x314..0x370, K2's the queue
 -- fields at 0x370..0x3c0, K3's the semaphore fields at 0x3c0..0x474, K4's the flag fields at 0x474..0x4e0, K5's
 -- the helper fields at 0x4e0..0x540, K6's the own-first fields at 0x540..0x568, K7a's the task-service fields at
--- 0x568..0x5d4.
-stateMinimumBytes, timerStateBytes, queueStateBytes, semaphoreStateBytes, flagStateBytes, helperStateBytes, ownFirstStateBytes, taskStateBytes :: Int
+-- 0x568..0x5d4, K7c's the task-record fields at 0x5d4..0x5f4.
+stateMinimumBytes, timerStateBytes, queueStateBytes, semaphoreStateBytes, flagStateBytes, helperStateBytes, ownFirstStateBytes, taskStateBytes, recordStateBytes :: Int
 stateMinimumBytes = 0x314
 timerStateBytes = 0x370
 queueStateBytes = 0x3c0
@@ -44,6 +44,7 @@ flagStateBytes = 0x4e0
 helperStateBytes = 0x540
 ownFirstStateBytes = 0x568
 taskStateBytes = 0x5d4
+recordStateBytes = 0x5f4
 
 wordAt :: B.ByteString -> Int -> Word32
 wordAt bytes at = sum [fromIntegral (B.index bytes (at + i)) * 256 ^ i | i <- [0 .. 3 :: Int]]
@@ -306,7 +307,8 @@ stateJson block = object (
   ++ ["flag" .= flagJson | length block >= flagStateBytes `div` 4]
   ++ ["helper" .= helperJson | length block >= helperStateBytes `div` 4]
   ++ ["own_first" .= ownFirstJson | length block >= ownFirstStateBytes `div` 4]
-  ++ ["task_services" .= taskServicesJson | length block >= taskStateBytes `div` 4])
+  ++ ["task_services" .= taskServicesJson | length block >= taskStateBytes `div` 4]
+  ++ ["task_records" .= taskRecordsJson | length block >= recordStateBytes `div` 4])
   where
     at :: Int -> Word32
     at offset = if offset `div` 4 < length block then block !! (offset `div` 4) else 0
@@ -594,6 +596,34 @@ stateJson block = object (
       , "build" .= taskWord 0, "wakes_readied" .= taskWord counts, "wakes_queued" .= taskWord (counts + 1)
       , "sleeps_consumed" .= taskWord (counts + 2), "sleeps_blocked" .= taskWord (counts + 3)
       , "gate_tasks" .= [taskGateJson index | index <- [0 .. length taskGateIds - 1]] ]
+    -- `task_record_progress` is present when its staged magic "TRP1" reads back at 0x5d4. A call word is op << 24
+    -- (1 create, 2 reset delete, 3 clear delete) over r0 bits 0..24 when entered, over status byte << 16 | slot when
+    -- returned; an entered call that differs from the returned one stopped inside the body.
+    recordPage = at 0x5d4 == 0x31505254
+    recordWord index = if recordPage then at (0x5d4 + 4 * index) else 0
+    opName :: Word32 -> String
+    opName op = case op of
+      1 -> "create"
+      2 -> "reset-delete"
+      3 -> "clear-delete"
+      _ -> "none"
+    callJson word status = object
+      ( [ "op" .= opName (word `shiftR` 24), "slot" .= (word .&. 0xffff) ]
+        ++ if status then ["status" .= (fromIntegral (fromIntegral ((word `shiftR` 16) .&. 0xff) :: Int8) :: Int)]
+           else ["class" .= ((word `shiftR` 16) .&. 0xff)] )
+    differenceNames =
+      [ "id_out_of_range", "priority_out_of_range", "stack_bytes_wrap", "create_live_record"
+      , "create_stale_binding", "delete_live_record", "delete_stale_binding", "delete_missing_definition" ]
+    differenceCount index = (recordWord (6 + index `div` 4) `shiftR` (8 * (index `mod` 4))) .&. 0xff
+    entered = recordWord 4
+    returned = recordWord 5
+    taskRecordsJson = object
+      [ "page" .= recordPage, "build" .= recordWord 1
+      , "creates" .= (recordWord 2 .&. 0xffff), "deletes" .= (recordWord 2 `shiftR` 16)
+      , "created" .= (recordWord 3 `shiftR` 16), "last_created_slot" .= (recordWord 3 .&. 0xffff)
+      , "entered" .= callJson entered False, "returned" .= callJson returned True
+      , "in_progress" .= (recordPage && (entered `shiftR` 24 /= returned `shiftR` 24 || entered .&. 0xffff /= returned .&. 0xffff))
+      , "differences" .= object [K.fromString name .= differenceCount index | (index, name) <- zip [0 :: Int ..] differenceNames] ]
 
 ringJson :: StartupRing -> Value
 ringJson ring = object

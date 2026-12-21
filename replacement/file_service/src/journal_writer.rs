@@ -20,6 +20,7 @@ use xm1_trace_wire::journal::{
 #[cfg(file_service_journal_startup_probe)]
 use xm1_trace_wire::{
     display_progress, flag_progress, helper_progress, journal::state, own_first_progress, queue_progress, semaphore_progress, task_progress,
+    task_record_progress,
 };
 #[cfg(file_service_journal_startup_probe)]
 use xm1_trace_wire::{Kind, Record, RECORD_BYTES};
@@ -1101,6 +1102,7 @@ fn encode_state(bytes: &mut [u8]) {
     copy_page(&mut put, own_first_progress::ALIAS | own_first_progress::BASE, own_first_progress::MAGIC, state::OWN_FIRST_MAGIC, &state::OWN_FIRST_RANGES, state::OWN_FIRST);
     put_words(&mut put, &state::CRITICAL_ADDRESSES, state::CRITICAL);
     copy_ranges(&mut put, task_progress::ALIAS | task_progress::BASE, &state::TASK_RANGES, state::TASK_MAGIC);
+    copy_ranges(&mut put, task_record_progress::ALIAS | task_record_progress::BASE, &state::RECORD_RANGES, state::RECORD_MAGIC);
     encode_semaphores(&mut bytes[state::SEMAPHORE as usize..state::FLAG as usize]);
 }
 
