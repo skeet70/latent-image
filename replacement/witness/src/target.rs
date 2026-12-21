@@ -39,6 +39,30 @@ impl Bus for Hardware {
     fn outermost_tick(&mut self) -> bool {
         self.entry_sp > crate::bus::NESTED_TICK_SP && self.entry_sp <= crate::bus::OUTERMOST_TICK_SP
     }
+    /// Switches to the saved mode (System for User, which shares its bank and is the only mode with a zero low
+    /// nibble), copies lr and switches back, with the current I, F and T bits kept.
+    #[inline(always)]
+    fn interrupted_lr(&mut self, spsr: u32) -> u32 {
+        let cpsr: u32;
+        unsafe { asm!("mrs {}, cpsr", out(reg) cpsr, options(nomem, nostack, preserves_flags)) };
+        let mode = if spsr & 0xf == 0 { 0x1f } else { spsr & 0x1f };
+        if mode == cpsr & 0x1f {
+            return 0;
+        }
+        let lr: u32;
+        unsafe {
+            asm!(
+                "msr cpsr_c, r1",
+                "mov r3, lr",
+                "msr cpsr_c, r2",
+                in("r1") cpsr & !0x1f | mode,
+                in("r2") cpsr,
+                out("r3") lr,
+                options(nomem, nostack, preserves_flags),
+            )
+        };
+        lr
+    }
 }
 
 /// The CP14 debug identity, 0x4003 on core 0 (as K6's `+0x1618` reads it).

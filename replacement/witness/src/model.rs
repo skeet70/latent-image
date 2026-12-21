@@ -24,11 +24,22 @@ pub struct Machine {
     pub terminals: Vec<u32>,
     /// Whether the leaf runs in the outermost interrupt.
     pub outermost: bool,
+    /// What `interrupted_lr` returns for any SPSR.
+    pub interrupted_lr: u32,
 }
 
 impl Machine {
     pub fn new() -> Self {
-        Self { words: HashMap::new(), counts: 0, read_step: 30, timer_stopped: false, lamp: Vec::new(), terminals: Vec::new(), outermost: true }
+        Self {
+            words: HashMap::new(),
+            counts: 0,
+            read_step: 30,
+            timer_stopped: false,
+            lamp: Vec::new(),
+            terminals: Vec::new(),
+            outermost: true,
+            interrupted_lr: 0,
+        }
     }
 
     pub fn put(&mut self, address: u32, value: u32) {
@@ -110,5 +121,9 @@ impl Bus for Machine {
 
     fn outermost_tick(&mut self) -> bool {
         self.outermost
+    }
+
+    fn interrupted_lr(&mut self, _spsr: u32) -> u32 {
+        self.interrupted_lr
     }
 }

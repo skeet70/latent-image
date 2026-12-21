@@ -8,6 +8,8 @@ module Replacement.Witness.Decode
   , Decoded (..)
   , Frame (..)
   , Kind (..)
+  , FaultCode (..)
+  , faultCode
   , Reading (..)
   , defaultReading
   , videoRuns
@@ -25,7 +27,7 @@ module Replacement.Witness.Decode
   , parseSamples
   ) where
 
-import Data.Bits (popCount, shiftL, shiftR, testBit, (.|.))
+import Data.Bits (popCount, shiftL, shiftR, testBit, (.&.), (.|.))
 import Data.Function (on)
 import Data.List (minimumBy, sort, sortOn)
 import qualified Data.List.NonEmpty as NE
@@ -202,11 +204,21 @@ frameAt litRun dark rest = do
           parity = drop 32 bs == [odd (popCount value)]
        in Decoded value parity
 
+-- | A fault frame's code word (`page::code`): task id (0 for none), exception type, core, nested, and for an owned
+-- panic its unit and line (0 and 0 otherwise).
+data FaultCode = FaultCode {codeTask :: !Word32, codeClass :: !Word32, codeCore :: !Word32, codeNested :: !Bool, codeUnit :: !Word32, codeLine :: !Word32}
+  deriving (Eq, Show)
+
+faultCode :: Word32 -> FaultCode
+faultCode w =
+  FaultCode (w .&. 0xff) (w `shiftR` 8 .&. 7) (if testBit w 12 then 1 else 0) (testBit w 13) (w `shiftR` 14 .&. 0x1f) (w `shiftR` 19)
+
+-- | A fault frame's code word has bit 11 set (`page::code::MARKER`), bit 13 for a nested entry; a status word's
+-- lamp code leaves bit 11 clear.
 kindOf :: [Decoded] -> Kind
 kindOf [Decoded w _] | w == calibrationWord = Calibration
-kindOf ws@(Decoded first _ : _)
-  | length ws == 5 && first `shiftR` 24 == 0xfa = Fault
-  | length ws == 5 && first `shiftR` 24 == 0xfb = Nested
+kindOf (Decoded first _ : _)
+  | testBit first 11 = if testBit first 13 then Nested else Fault
 kindOf _ = Status
 
 -- | W0's frames: each one's half-bit length in seconds and whether its word arrived with parity.
