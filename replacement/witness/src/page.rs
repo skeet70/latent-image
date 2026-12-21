@@ -106,6 +106,8 @@ pub const DEFAULT_QUIET: u32 = 1000;
 pub const DEFAULT_DEADLINE: u32 = 18_000;
 /// Core-1 ticks with the tick cell unmoved before core 1 claims the lamp.
 pub const STALL_TICKS: u32 = 200;
+/// Ticks per unit of the progress word's time since the last gate change.
+pub const PROGRESS_TICKS: u32 = 64;
 
 /// Status word bits (word 0 of every stream frame).
 pub mod status {
