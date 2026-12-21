@@ -3,7 +3,7 @@
 -- release and forced release, the K7b count routine and the tick callback path on the K7b stock-role twin, on K7a
 -- (stock S3d) and on K7b, each walked by the stock walker.
 -- Arguments: image4, twin FFBOOT, K7a FFBOOT, K7b FFBOOT, carriers.json (code carriers {start, bytes}), and the K7b
--- count routine's address in hex.
+-- count routine's address in hex, or `-` when the counts are inline.
 module Main (main) where
 
 import Control.Monad (unless)
@@ -115,9 +115,10 @@ classify lifecycle code site = go (24 :: Int) (site - 4)
 main :: IO ()
 main = do
   [image4Path, stockPath, k7aPath, ownedPath, carriersPath, noteHex] <- getArgs
-  note <- case readHex noteHex of
-    [(address, "")] -> pure address
-    _ -> fail "the count routine address is hex"
+  notes <- case (noteHex, readHex noteHex) of
+    ("-", _) -> pure []
+    (_, [(address, "")]) -> pure [("k7b_note", address)]
+    _ -> fail "the count routine address is hex or -"
   image4 <- B.readFile image4Path
   stock <- B.readFile stockPath
   k7a <- B.readFile k7aPath
@@ -126,7 +127,7 @@ main = do
   unless (B.length image4 == 0x282800 && all ((== 0x171be40) . B.length) [stock, k7a, owned]) (fail "unexpected image geometry")
   stockRole <- role [] "stock" stock carriers False
   k7aRole <- role [] "k7a" k7a carriers True
-  ownedRole <- role [("k7b_note", note)] "owned" owned carriers True
+  ownedRole <- role notes "owned" owned carriers True
   L.putStr (J.encode (J.object ["stock" J..= stockRole, "k7a" J..= k7aRole, "owned" J..= ownedRole]) <> "\n")
 
 role :: [(String, Word32)] -> String -> B.ByteString -> [Span] -> Bool -> IO J.Value

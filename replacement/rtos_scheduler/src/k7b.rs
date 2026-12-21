@@ -1,5 +1,6 @@
 //! K7b: loader A's S3d services and tick callbacks count into `xm1_trace_wire::lifecycle_progress`. Each call that
-//! takes the scheduler lock calls `note` once, with the lock held and IRQ masked.
+//! takes the scheduler lock makes one counter increment and one store of `LAST`, inline, with the lock held and IRQ
+//! masked.
 
 use core::ptr::{read_volatile, write_volatile};
 
@@ -7,91 +8,59 @@ use crate::s3d::layout::{Domain, Task};
 use crate::s3d::{Entry, Outcome};
 use xm1_trace_wire::lifecycle_progress as page;
 
-const _: () = assert!(Outcome::DelayElapsed as usize + 1 == page::OUTCOMES.len());
-const _: () = assert!(Entry::DelayCallback as usize + 1 == page::ENTRIES.len());
-
 const PAGE: u32 = page::ALIAS | page::BASE;
-
-#[inline(always)]
-fn read(offset: u32) -> u32 {
-    unsafe { read_volatile((PAGE + offset) as *const u32) }
-}
-
-#[inline(always)]
-fn write(offset: u32, value: u32) {
-    unsafe { write_volatile((PAGE + offset) as *mut u32, value) }
-}
-
-#[inline(always)]
-fn bump(offset: u32) {
-    write(offset, read(offset).wrapping_add(1));
-}
-
-#[inline(always)]
-fn word(at: u32) -> u32 {
-    unsafe { read_volatile(at as *const u32) }
-}
-
 const TASKS: u32 = Domain::A.words().task_table.0;
-const fn record(slot: u32) -> u32 {
-    TASKS + (slot - 1) * Task::SIZE
+
+/// The `COUNTS` index of an (entry, outcome) pair, `page::OTHER` for a pair no entry reports.
+const fn counter(entry: Entry, outcome: Outcome) -> u32 {
+    use Entry::*;
+    use Outcome::*;
+    match (entry, outcome) {
+        (Terminate, Refused) => 0,
+        (Terminate, Terminated) => 1,
+        (Terminate, Abandoned) => 2,
+        (ChangePriority, Refused) => 3,
+        (ChangePriority, PriorityLost) => 4,
+        (ChangePriority, PriorityRunning) => 5,
+        (ChangePriority, PriorityReady) => 6,
+        (ChangePriority, PriorityWaiting) => 7,
+        (ChangePriority, PriorityFifo) => 8,
+        (ChangePriority, PriorityOrdered) => 9,
+        (ChangePriority, PriorityDeferred) => 10,
+        (TimedSleep, Consumed) => 11,
+        (TimedSleep, Expired) => 12,
+        (TimedSleep, Armed) => 13,
+        (ReleaseWait, Refused) => 14,
+        (ReleaseWait, Released) => 15,
+        (ReleaseWait, Abandoned) => 16,
+        (HandlerRelease, Refused) => 17,
+        (HandlerRelease, Released) => 18,
+        (HandlerRelease, Abandoned) => 19,
+        (Delay, Armed) => 20,
+        (Timeout, TimeoutObject) => 21,
+        (Timeout, TimeoutSleep) => 22,
+        (Timeout, TimeoutAbandoned) => 23,
+        (DelayCallback, DelayElapsed) => 24,
+        _ => page::OTHER,
+    }
 }
-
-const GATE_RECORDS: [u32; 6] = {
-    let g = page::GATE_TASKS;
-    [record(g[0]), record(g[1]), record(g[2]), record(g[3]), record(g[4]), record(g[5])]
-};
-
-/// A delay callback this many ticks after its expiry or later is late: the tick period.
-const LATE_TICKS: i32 = 10;
-
-// A `note` code: the entry index in bits 0..4, the outcome index in bits 4..9, the entry code in bits 16..28.
-const OUTCOME_SHIFT: u32 = 4;
-const CODE_SHIFT: u32 = 16;
 
 #[inline(always)]
 pub(crate) fn note(entry: Entry, outcome: Outcome, task: Task, value: u32) {
-    let code = entry as u32 | (outcome as u32) << OUTCOME_SHIFT | page::ENTRIES[entry as usize] << CODE_SHIFT;
-    xm1_k7b_note(code, task.0 .0, value)
-}
-
-#[no_mangle]
-#[inline(never)]
-#[link_section = ".text.k7b_note"]
-pub extern "C" fn xm1_k7b_note(code: u32, task: u32, value: u32) {
-    let entry = code & 0xf;
-    let outcome = (code >> OUTCOME_SHIFT) & 0x1f;
-    let op = code >> CODE_SHIFT | outcome << 16;
-    bump(page::CALLS + 4 * entry);
-    bump(page::OUTCOME_COUNTS + 4 * outcome);
-    if outcome == Outcome::Terminated as u32 || outcome == Outcome::Released as u32 || outcome == Outcome::PriorityLost as u32 {
-        write(page::LAST_TARGET, task);
-        write(page::LAST_OP, op);
-    }
-    let mut index = 0;
-    while index < GATE_RECORDS.len() {
-        let row = page::GATE + page::GATE_ROW_BYTES * index as u32;
-        if GATE_RECORDS[index] == task {
-            let tick = word(Domain::A.words().tick_now.0);
-            write(row, op);
-            write(row + 4, word(task + 0x0c));
-            write(row + 8, tick);
-            if entry == Entry::DelayCallback as u32 {
-                if tick.wrapping_sub(read(row + 12)) as i32 >= LATE_TICKS {
-                    bump(page::DELAY_LATE);
-                }
-            } else {
-                write(row + 12, value);
-            }
-            return;
-        }
-        index += 1;
+    let index = counter(entry, outcome);
+    let at = (PAGE + page::COUNTS + 4 * index) as *mut u32;
+    unsafe {
+        write_volatile(at, read_volatile(at).wrapping_add(1));
+        write_volatile(
+            (PAGE + page::LAST) as *mut u32,
+            index | task.0 .0.wrapping_sub(TASKS) << page::LAST_TASK_SHIFT | value << page::LAST_VALUE_SHIFT,
+        );
     }
 }
 
 /// The lost-boost control's caller, Task 34, and how many of its boosts take effect before the one it drops.
 #[cfg(feature = "lost-boost-control")]
-const BOOSTER: u32 = record(34);
+const BOOSTER: u32 = TASKS + 33 * Task::SIZE;
 #[cfg(feature = "lost-boost-control")]
 const LOST_BOOST_AT: u32 = 50;
 
@@ -100,12 +69,13 @@ const LOST_BOOST_AT: u32 = 50;
 #[cfg(feature = "lost-boost-control")]
 #[inline(always)]
 pub(crate) fn lose_boost(task: Task, priority: u8) -> bool {
-    if word(Domain::A.words().running.0) != BOOSTER
+    if unsafe { read_volatile(Domain::A.words().running.0 as *const u32) } != BOOSTER
         || priority >= unsafe { read_volatile(task.priority().0 as *const u8) }
     {
         return false;
     }
-    let count = read(page::CONTROL).wrapping_add(1);
-    write(page::CONTROL, count);
+    let at = (PAGE + page::CONTROL) as *mut u32;
+    let count = unsafe { read_volatile(at) }.wrapping_add(1);
+    unsafe { write_volatile(at, count) };
     count == LOST_BOOST_AT
 }
