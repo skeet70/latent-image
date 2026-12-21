@@ -5,7 +5,7 @@ use crate::form::Form;
 use crate::forms;
 use crate::leaf::{self, Stream};
 use crate::model::Machine;
-use crate::page::{self, core0, core1, flag, owner, trigger};
+use crate::page::{self, core0, core1, flag, frame, owner, phase, trigger};
 use crate::scenarios;
 
 #[test]
@@ -151,6 +151,54 @@ fn the_test_terminal_never_arms_without_the_helper_page() {
         trigger_run(&mut machine, form, 10);
     }
     assert_eq!(trigger_run(&mut machine, form, 1000), 0);
+}
+
+fn run(machine: &mut Machine, form: &Form, ticks: u32) {
+    for _ in 0..ticks {
+        machine.advance_tick(false);
+        leaf::core0_tick(machine, form);
+    }
+}
+
+#[test]
+fn a_core1_fault_after_the_latch_returns_every_phase_to_the_fault_frame() {
+    let form = &forms::k::FORM;
+    let half_bit = 10;
+    // Ticks after the latch at which core 1 faults: in the calibration wait, in W0's first and last segments, and
+    // in the quiet phase after W0.
+    let segments: u32 = channel::CALIBRATION_HALF_BITS.iter().map(|half| half * channel::slots(1)).sum();
+    for (after, expected) in [(10, phase::CALIBRATION_WAIT), (40, phase::CALIBRATION), (30 + segments - 5, phase::CALIBRATION),
+                              (30 + segments + 20, phase::QUIET)] {
+        let mut machine = Machine::new();
+        machine.stage(form, half_bit, flag::LATCH | flag::CALIBRATE, 30, 0);
+        machine.put(form.gate.mask, 0x3f);
+        machine.put_byte(form.gate.task1_state, 4);
+        run(&mut machine, form, 1);
+        assert_eq!(machine.get(form.core0 + core0::PHASE), phase::CALIBRATION_WAIT);
+        run(&mut machine, form, after);
+        assert_eq!(machine.get(form.core0 + core0::PHASE), expected, "{after} ticks after the latch");
+        machine.put(form.record_b, 2);
+        let stores = machine.lamp.len();
+        run(&mut machine, form, (channel::SYNC + 1) * half_bit);
+        assert_eq!(machine.get(form.core0 + core0::PHASE), phase::STREAM, "{after} ticks after the latch");
+        assert_eq!(machine.get(Stream::core0(form).frame) >> 16, frame::FAULT_B);
+        assert_eq!(machine.get(Stream::core0(form).word) >> 24, page::FAULT_TAG);
+        assert!(machine.lamp.len() > stores + 1);
+    }
+}
+
+#[test]
+fn a_core1_fault_stops_the_test_terminal_arming() {
+    let form = &forms::k::FORM;
+    let t = form.trigger.unwrap();
+    let mut machine = Machine::new();
+    machine.stage(form, 10, flag::TRIGGER, 0, 100);
+    machine.put(t.helper_magic, t.helper_magic_value);
+    machine.put(t.phase, t.played);
+    assert_eq!(trigger_run(&mut machine, form, 5), trigger::PLAYED);
+    machine.put(form.record_b, 2);
+    machine.put(t.rows + 4, 1);
+    assert_eq!(trigger_run(&mut machine, form, 500), trigger::PLAYED, "it armed after a core-1 fault");
 }
 
 #[test]
