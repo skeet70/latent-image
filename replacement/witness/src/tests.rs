@@ -1,4 +1,4 @@
-use crate::bus::{GLOBAL_LOCK, TICK_CELL, TIMER_RELOAD};
+use crate::bus::{GLOBAL_LOCK, GLOBAL_LOCK_CORE0_IRQ, TICK_CELL, TIMER_RELOAD};
 use crate::channel;
 use crate::fault::{self, Outcome};
 use crate::form::Form;
@@ -135,6 +135,7 @@ fn the_test_terminal_is_due_only_after_play_complete_a_usb_release_and_the_quiet
     let t = form.trigger.unwrap();
     let mut machine = Machine::new();
     machine.stage(form, 10, flag::TRIGGER, 0, 100);
+    machine.put(GLOBAL_LOCK, GLOBAL_LOCK_CORE0_IRQ);
     machine.put(t.helper_magic, t.helper_magic_value);
     machine.put(t.diagnostic_stream, 0x00a0_1234);
     machine.put(t.rows + 4, 7);
@@ -161,6 +162,7 @@ fn played(quiet: u32, deadline: u32) -> Machine {
     let mut machine = Machine::new();
     machine.stage(form, 10, flag::TRIGGER, 0, quiet);
     machine.put(form.core0 + core0::DEADLINE, deadline);
+    machine.put(GLOBAL_LOCK, GLOBAL_LOCK_CORE0_IRQ);
     machine.put(t.helper_magic, t.helper_magic_value);
     machine.put(t.phase, t.played);
     assert_eq!(trigger_run(&mut machine, form, 1), trigger::PLAYED);
@@ -168,18 +170,35 @@ fn played(quiet: u32, deadline: u32) -> Machine {
 }
 
 #[test]
-fn the_due_test_terminal_waits_for_the_global_lock() {
+fn the_due_test_terminal_waits_for_the_global_lock_held_by_core0s_irq_entry() {
     let form = &forms::k::FORM;
     let t = form.trigger.unwrap();
     let mut machine = played(100, 0);
     machine.put(t.rows + 4, 1);
-    machine.put(GLOBAL_LOCK, 0x11);
-    assert_eq!(trigger_run(&mut machine, form, 300), trigger::PLAYED | trigger::ARMED | trigger::DUE);
-    assert!(machine.terminals.is_empty(), "taken with the global lock held");
-    machine.put(GLOBAL_LOCK, 0);
+    for other in [0, 0x12] {
+        machine.put(GLOBAL_LOCK, other);
+        assert_eq!(trigger_run(&mut machine, form, 300), trigger::PLAYED | trigger::ARMED | trigger::DUE);
+        assert!(machine.terminals.is_empty(), "taken with the lock word {other:#x}");
+    }
+    machine.put(GLOBAL_LOCK, GLOBAL_LOCK_CORE0_IRQ);
     let free = machine.get(TICK_CELL) + 1;
     trigger_run(&mut machine, form, 10);
     assert_eq!(machine.terminals, vec![free]);
+}
+
+#[test]
+fn the_due_test_terminal_waits_for_an_outermost_tick() {
+    let form = &forms::k::FORM;
+    let t = form.trigger.unwrap();
+    let mut machine = played(100, 0);
+    machine.put(t.rows + 4, 1);
+    machine.outermost = false;
+    assert_eq!(trigger_run(&mut machine, form, 300), trigger::PLAYED | trigger::ARMED | trigger::DUE);
+    assert!(machine.terminals.is_empty(), "taken on a nested tick");
+    machine.outermost = true;
+    let outermost = machine.get(TICK_CELL) + 1;
+    trigger_run(&mut machine, form, 10);
+    assert_eq!(machine.terminals, vec![outermost]);
 }
 
 #[test]

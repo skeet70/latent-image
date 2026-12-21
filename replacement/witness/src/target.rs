@@ -17,7 +17,10 @@ static FORM: &Form = &crate::forms::c1::FORM;
 
 const CORE1_LAMP: bool = cfg!(xm1_witness_core1_lamp);
 
-struct Hardware;
+/// `entry_sp` is sp at `xm1_witness_tick_a`, 0 outside the tick.
+struct Hardware {
+    entry_sp: u32,
+}
 
 impl Bus for Hardware {
     #[inline(always)]
@@ -32,6 +35,10 @@ impl Bus for Hardware {
     fn test_terminal(&mut self) {
         xm1_witness_panic::halt(xm1_witness_panic::Unit::Witness, xm1_witness_panic::witness_line::TEST_TERMINAL)
     }
+    #[inline(always)]
+    fn outermost_tick(&mut self) -> bool {
+        self.entry_sp > crate::bus::NESTED_TICK_SP && self.entry_sp <= crate::bus::OUTERMOST_TICK_SP
+    }
 }
 
 /// The CP14 debug identity, 0x4003 on core 0 (as K6's `+0x1618` reads it).
@@ -43,27 +50,28 @@ fn core1() -> bool {
 }
 
 #[no_mangle]
-extern "C" fn xm1_witness_tick() {
-    leaf::core0_tick(&mut Hardware, FORM);
+extern "C" fn xm1_witness_tick(entry_sp: u32) {
+    leaf::core0_tick(&mut Hardware { entry_sp }, FORM);
 }
 
 #[no_mangle]
 extern "C" fn xm1_witness_tick_core1() {
     if CORE1_LAMP {
-        leaf::core1_tick(&mut Hardware, FORM);
+        leaf::core1_tick(&mut Hardware { entry_sp: 0 }, FORM);
     }
 }
 
 #[no_mangle]
 extern "C" fn xm1_witness_fault(class: u32, frame: u32) {
-    if fault::fault(&mut Hardware, FORM, class, frame, core1(), CORE1_LAMP) == fault::Outcome::Park {
+    if fault::fault(&mut Hardware { entry_sp: 0 }, FORM, class, frame, core1(), CORE1_LAMP) == fault::Outcome::Park {
         loop {
             unsafe { asm!("", options(nomem, nostack, preserves_flags)) };
         }
     }
 }
 
-// At `0x40b58` r0 holds `0x427b8`'s core index (from `0x40b3c`); the callback's frame {r11, lr} is still pushed.
+// At `0x40b58` r0 holds `0x427b8`'s core index (from `0x40b3c`); the callback's frame {r11, lr} is still pushed. Core 0's
+// leaf takes sp at entry as its argument.
 // At `0x40cf4` r5 holds the class and r4 the frame, and r0 = r5, r1 = frame+0x3c are the log routine's arguments.
 global_asm!(
     ".pushsection .text.xm1_witness_tick_a, \"ax\", %progbits",
@@ -72,6 +80,7 @@ global_asm!(
     ".type xm1_witness_tick_a, %function",
     "xm1_witness_tick_a:",
     "cmp r0, #0",
+    "moveq r0, sp",
     "bleq xm1_witness_tick",
     "pop {{r11, pc}}",
     ".size xm1_witness_tick_a, . - xm1_witness_tick_a",

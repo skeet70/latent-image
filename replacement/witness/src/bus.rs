@@ -8,10 +8,21 @@ pub trait Bus {
     /// The test terminal: `xm1_witness_panic::halt(Unit::Witness, witness_line::TEST_TERMINAL)` on the target, which
     /// does not return.
     fn test_terminal(&mut self);
+    /// Whether this tick's leaf runs in the outermost interrupt: its entry sp is above `NESTED_TICK_SP`.
+    fn outermost_tick(&mut self) -> bool;
 }
 
-/// The global lock word; 0 when free.
+/// sp at `xm1_witness_tick_a` in an outermost IRQ: the IRQ entry (`0x40204`) pushes its frame on the interrupted SVC
+/// stack, loads sp from `0x40370` (`0x70002000`) and pushes the interrupted sp, and the line-32 callback (`0x40b24`)
+/// pushes {r11, lr}.
+pub const OUTERMOST_TICK_SP: u32 = 0x7000_1ff4;
+/// Entry sps at or below this are nested: a nested IRQ adds at least its 32 B entry frame, and the one nested tick
+/// measured on the PLAY route entered at `0x70001f54`.
+pub const NESTED_TICK_SP: u32 = 0x7000_1f80;
+
+/// The global lock word, and its value while core 0's IRQ entry (`0x402a0`) holds it, as it does in every core-0 tick.
 pub const GLOBAL_LOCK: u32 = 0x400c_0804;
+pub const GLOBAL_LOCK_CORE0_IRQ: u32 = 0x11;
 
 /// The kernel tick cell, incremented by `0x40b50` on core index 0.
 pub const TICK_CELL: u32 = 0x400c_0800;

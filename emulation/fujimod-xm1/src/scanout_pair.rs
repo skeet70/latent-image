@@ -876,9 +876,22 @@ impl Run<'_> {
                 self.checkpoint(label.into(), Binding::Frame)?;
             }
         }
+        // `XM1_SCANOUT_CABLE_AFTER_PLAY=N`: the USB cable attaches N instructions after PLAY, inside the first window,
+        // and no host traffic follows.
+        let cable_after = std::env::var("XM1_SCANOUT_CABLE_AFTER_PLAY").ok().map(|value| value.parse::<u64>()).transpose().map_err(|error| error.to_string())?;
         self.input(Input::Play)?;
         for window in 0..6 {
-            self.advance(80_000_000)?;
+            match cable_after.filter(|&after| window == 0 && after < 80_000_000) {
+                Some(after) => {
+                    self.advance(after)?;
+                    let cable = self.machine.document.usb_cable.0.clone();
+                    self.machine.session.logic_input(&cable, true)?;
+                    let connected = self.machine.session.usb_status(&self.machine.document.usb.0)?["connected"].as_bool();
+                    eprintln!("cable attached: tick {} instructions {} usb_connected {connected:?}", self.machine.session.board.now(), self.machine.instructions());
+                    self.advance(80_000_000 - after)?;
+                }
+                None => self.advance(80_000_000)?,
+            }
             self.checkpoint(format!("play-{window}"), Binding::Frame)?;
         }
         self.advance(40_000_000)?;
