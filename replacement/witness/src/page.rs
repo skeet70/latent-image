@@ -1,0 +1,123 @@
+//! Offsets in the two state blocks. Core 0's block holds the configuration, the lamp's level and owner, and the
+//! words both cores share; core 1's block holds only its own stream.
+
+pub const MAGIC_VALUE: u32 = u32::from_le_bytes(*b"WTN1");
+
+pub mod core0 {
+    pub const MAGIC: u32 = 0x00;
+    pub const BUILD: u32 = 0x04;
+    /// Configuration, written by the stager: ticks per half-bit, `super::flag` bits, ticks from the latch to the
+    /// calibration, and ticks without a USB-task release after the arm before the test terminal is due.
+    pub const HALF_BIT: u32 = 0x08;
+    pub const FLAGS: u32 = 0x0c;
+    pub const CALIBRATION_DELAY: u32 = 0x10;
+    pub const QUIET: u32 = 0x14;
+    /// 1 lit, 0 dark; shared by every writer of the lamp.
+    pub const LEVEL: u32 = 0x18;
+    pub const STORES: u32 = 0x1c;
+    /// `super::phase`.
+    pub const PHASE: u32 = 0x20;
+    pub const SLOT: u32 = 0x24;
+    pub const COUNTDOWN: u32 = 0x28;
+    pub const CYCLE: u32 = 0x2c;
+    pub const LATCH_TICK: u32 = 0x30;
+    /// `super::owner`.
+    pub const OWNER: u32 = 0x34;
+    /// `super::trigger` bits.
+    pub const TRIGGER: u32 = 0x38;
+    /// The tick of the last USB-task release seen after play-complete, and the USB rows' tick words summed.
+    pub const ACTIVITY_TICK: u32 = 0x3c;
+    pub const ACTIVITY_STAMP: u32 = 0x40;
+    /// The form's diagnostic stream word at the arm.
+    pub const DIAGNOSTIC_STREAM: u32 = 0x44;
+    /// W2 entries per core: count in bits 0..16, the last class in bits 16..24.
+    pub const FAULT_A: u32 = 0x48;
+    pub const FAULT_B: u32 = 0x4c;
+    /// The word being sent, read when its first bit starts.
+    pub const WORD: u32 = 0x50;
+    /// `super::frame` kind in bits 16..24, word count in bits 0..16.
+    pub const FRAME: u32 = 0x54;
+    /// The gate states and mask as last read, their changes since the leaf's first tick, and the tick of the last.
+    pub const SIGNATURE: u32 = 0x58;
+    pub const CHANGES: u32 = 0x5c;
+    pub const CHANGE_TICK: u32 = 0x60;
+    pub const BYTES: u32 = 0x64;
+}
+
+pub mod core1 {
+    pub const SLOT: u32 = 0x00;
+    pub const COUNTDOWN: u32 = 0x04;
+    pub const CYCLE: u32 = 0x08;
+    pub const WORD: u32 = 0x0c;
+    pub const FRAME: u32 = 0x10;
+    /// The tick cell as core 1 last read it, and core 1's ticks since it last moved.
+    pub const SEEN_TICK: u32 = 0x14;
+    pub const STALL: u32 = 0x18;
+    pub const BYTES: u32 = 0x1c;
+}
+
+pub mod frame {
+    /// The form's table.
+    pub const STATUS: u32 = 0;
+    /// Core 1's fault frame from domain B's stock record.
+    pub const FAULT_B: u32 = 1;
+    /// The fault frame W2 sends.
+    pub const FAULT: u32 = 2;
+}
+
+pub mod flag {
+    /// Stop the stream at the healthy latch.
+    pub const LATCH: u32 = 1;
+    /// Send W0's calibration after the latch.
+    pub const CALIBRATE: u32 = 2;
+    /// Arm the test terminal after play-complete.
+    pub const TRIGGER: u32 = 4;
+}
+
+pub mod phase {
+    pub const STREAM: u32 = 0;
+    pub const CALIBRATION_WAIT: u32 = 1;
+    pub const CALIBRATION: u32 = 2;
+    pub const QUIET: u32 = 3;
+    /// W2 on core 0 owns the lamp.
+    pub const FAULT: u32 = 4;
+}
+
+pub mod owner {
+    pub const CORE0: u32 = 0;
+    pub const CORE1: u32 = 1;
+}
+
+pub mod trigger {
+    pub const PLAYED: u32 = 1;
+    pub const ARMED: u32 = 2;
+    /// The test terminal is due; Task 28 takes it.
+    pub const DUE: u32 = 4;
+}
+
+/// Defaults for configuration words left 0.
+pub const DEFAULT_HALF_BIT: u32 = 10;
+pub const DEFAULT_CALIBRATION_DELAY: u32 = 300;
+pub const DEFAULT_QUIET: u32 = 1000;
+/// Core-1 ticks with the tick cell unmoved before core 1 claims the lamp.
+pub const STALL_TICKS: u32 = 200;
+
+/// Status word bits (word 0 of every stream frame).
+pub mod status {
+    pub const MASK_SHIFT: u32 = 0;
+    pub const CODE_SHIFT: u32 = 8;
+    pub const PENDING: u32 = 1 << 12;
+    pub const CORE1_FAULT: u32 = 1 << 13;
+    pub const CORE0_FAULT: u32 = 1 << 14;
+    pub const LATCHED: u32 = 1 << 15;
+    pub const CYCLE_SHIFT: u32 = 16;
+    pub const PLAYED: u32 = 1 << 24;
+    pub const ARMED: u32 = 1 << 25;
+    pub const DUE: u32 = 1 << 26;
+    pub const SENT_BY_CORE1: u32 = 1 << 27;
+    pub const CORE0_TICK_STOPPED: u32 = 1 << 28;
+}
+
+/// Word 0 of a fault frame: `FAULT_TAG << 24 | core << 16 | count << 8 | class`; `NESTED_TAG` for a nested entry.
+pub const FAULT_TAG: u32 = 0xfa;
+pub const NESTED_TAG: u32 = 0xfb;
