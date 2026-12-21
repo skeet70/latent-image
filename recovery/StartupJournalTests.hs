@@ -7,7 +7,7 @@ import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (parseMaybe)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy.Char8 as L
-import Data.Bits (complement, shiftL, (.|.))
+import Data.Bits (complement, shiftL, (.&.), (.|.))
 import Data.String (fromString)
 import Data.List (isInfixOf)
 import qualified Data.Map.Strict as M
@@ -271,15 +271,21 @@ main = do
   expect "without the task page magic the counters read 0 and the state bytes are still decoded"
     (fmap (\text -> contains "\"wakes_readied\":0" text && contains "\"last_service\":\"none\"" text) (tasksField (k7a (0 : drop 1 asleep))) == Just True)
   expect "a K6 startup-state block has no task-service fields" (stateFieldOf "task_services" seedSlot (k6 held) == Nothing)
-  -- K7a's counter pages in memory: each word reads as its own address and each page's magic sits at its start.
+  -- K7a's counter pages in memory: each word reads as its physical address through either alias and each page's magic
+  -- sits at its start; the VFP owner word and the two exception class words hold their own values.
   let magics = [(0xb18000, 0x31475051), (0xb1a000, 0x31475053), (0xb1e000, 0x31475046), (0xb20000, 0x31475048),
         (0xb20100, 0x3150464f), (0xb20200, 0x31504b54)]
+      stockWords = [(0x4dad4, 0xffffffff), (0x4004f118, 0x11), (0x400df0d8, 0x22)]
       layout = RowLayout 0xb20800 0xb20804 0xb20a00 0xe1c 0xffc
-        [(0xb18000, 0xb18810), (0xb1a000, 0xb1a920), (0xb1e000, 0xb1e880), (0xb20000, 0xb20a00)]
+        [(0x40b18000, 0x40b18810), (0x40b1a000, 0x40b1a920), (0x40b1e000, 0x40b1e880), (0x40b20000, 0x40b20a00),
+         (0x4dad4, 0x4dad8), (0x4004f118, 0x4004f11c), (0x400df0d8, 0x400df0dc)]
       tableOf pages controls = either error id (buildTable layout pages controls)
-      memoryWith table address = if address == layoutTable layout then tableGroups table else fromMaybe address (lookup address magics)
+      memoryWith table address
+        | address == uncached .|. layoutTable layout = tableGroups table
+        | Just word <- lookup address stockWords = word
+        | otherwise = let physical = address .&. 0x3fffffff in fromMaybe physical (lookup physical magics)
       span' read' start bytes = [read' (start + 4 * i) | i <- [0 .. bytes `div` 4 - 1]]
-      memory = memoryWith (tableOf catalog [])
+      memory = memoryWith (tableOf stagedPages [])
       -- The gate-channel samples, last error, named semaphores, gate-task waits and critical words.
       sampled = [0x5000 + i | i <- [0 .. 35]]
       -- The STB1 block K7a's encoder writes from the same memory and samples.
@@ -297,22 +303,34 @@ main = do
       tableSlot pages skipped = layoutSlot 7 0x5e4 2 7 10 [] [] (0, 0, []) (rowsBlock pages skipped)
       pageFields = ["queue", "semaphore", "flag", "helper", "own_first", "task_services"]
       field name slot' = stateFieldOf name seedSlot slot'
+      withWords = [page | page <- stagedPages, pageName page /= "own_first"] ++ [exceptionWords]
+      text = fmap (L.unpack . encode)
   expect "the K7a table's rows fill 472 of the state block's 480 bytes"
-    (rowsBudget layout (tableRows (tableOf catalog [])) == (472, 480))
+    (rowsBudget layout (tableRows (tableOf stagedPages [])) == (472, 480))
   expect "an STB2 block decodes every counter page's fields as the STB1 block from the same memory"
-    (all (\name -> field name (tableSlot catalog 0) == field name legacySlot && field name legacySlot /= Nothing) pageFields)
+    (all (\name -> field name (tableSlot stagedPages 0) == field name legacySlot && field name legacySlot /= Nothing) pageFields)
   expect "the decoded pages are present"
-    (fmap (\value -> contains "\"page\":true" (L.unpack (encode value))) (field "task_services" (tableSlot catalog 0)) == Just True)
+    (fmap (contains "\"page\":true") (text (field "task_services" (tableSlot stagedPages 0))) == Just True)
   expect "a page the table omits reads absent and the later pages still decode"
-    (fmap (contains "\"page\":false") (fmap (L.unpack . encode) (field "queue" (tableSlot (drop 1 catalog) 0))) == Just True
-      && all (\name -> field name (tableSlot (drop 1 catalog) 0) == field name legacySlot) (drop 1 pageFields))
+    (fmap (contains "\"page\":false") (text (field "queue" (tableSlot (drop 1 stagedPages) 0))) == Just True
+      && all (\name -> field name (tableSlot (drop 1 stagedPages) 0) == field name legacySlot) (drop 1 pageFields))
+  expect "the exception words decode in table order after the counter pages"
+    (fmap (\value -> contains "\"vfp_owner_a\":\"0xffffffff\"" value && contains "\"vfp_never_trapped_a\":true" value
+      && contains "\"exception_class_a\":\"0x11\"" value && contains "\"exception_class_b\":\"0x22\"" value)
+      (text (field "exception_words" (tableSlot withWords 0))) == Just True
+      && all (\name -> field name (tableSlot withWords 0) == field name legacySlot) (filter (/= "own_first") pageFields))
+  expect "a table without the exception words has no exception-word fields" (field "exception_words" (tableSlot stagedPages 0) == Nothing)
   expect "the skipped-row count decodes"
-    (fmap (contains "\"skipped\":1") (fmap (L.unpack . encode) (field "journal_rows" (tableSlot catalog 1))) == Just True)
+    (fmap (contains "\"skipped\":1") (text (field "journal_rows" (tableSlot stagedPages 1))) == Just True)
   expect "an STB1 block has no table fields" (field "journal_rows" legacySlot == Nothing)
   let refusal pages controls = either id (const "") (buildTable layout pages controls)
   expect "a table past the state block's space is refused"
-    (contains "the state block holds 480" (refusal catalog [Row 0xb20200 12]))
+    (contains "the state block holds 480" (refusal stagedPages [Row 0x40b20200 12]))
+  expect "K7a's pages with the exception words exceed K7a's state block"
+    (contains "fill 484 bytes" (refusal (stagedPages ++ [exceptionWords]) []))
   expect "a page row outside the file service's windows is refused"
-    (contains "windows" (refusal [page { pageStart = 0xae0000 } | page <- take 1 catalog] []))
-  expect "a control row outside the windows is kept" (refusal catalog [Row 0xae0000 4] == "")
+    (contains "windows" (refusal [page { pageStart = 0xae0000 } | page <- take 1 stagedPages] []))
+  expect "a page row at its cached address is refused"
+    (contains "windows" (refusal [page { pageRead = 0 } | page <- take 1 stagedPages] []))
+  expect "a control row outside the windows is kept" (refusal stagedPages [Row 0xae0000 4] == "")
   putStrLn "startup journal tests passed"

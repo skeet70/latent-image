@@ -1650,8 +1650,9 @@ instance FromJSON StageManifest where
     StageManifest <$> o .: "ffboot_sha256" <*> o .: "parent_ffboot_sha256" <*> o .:? "stock_role_ffboot_sha256"
       <*> pure page <*> o .:? "elf_sha256"
 
--- | The control tables: a row outside every window, or a row that takes the rows 4 bytes past the state block.
-data TableControl = TableOnly | OutsideRowControl | OverBudgetControl
+-- | The table alone, the table with the stock exception words after the pages, and the control tables: a row outside
+-- every window, or a row that takes the rows 4 bytes past the state block.
+data TableControl = TableOnly | WithExceptionWords | OutsideRowControl | OverBudgetControl
 
 -- | Writes the startup journal's row table for the counter pages @manifests@ name. The manifests chain by parent
 -- digest from the one naming @parent@ as its FFBOOT or stock-role FFBOOT; one names @elf@, the file service the parent
@@ -1672,7 +1673,7 @@ composeColdJournalTable control parent elf named = do
   H.ensure (holdsFileService parent whole) "the parent bank does not hold this file service link"
   declared <- checked (FS.bindJournalRows elf)
   pages <- forM [page | Just page <- map manifestPage manifests] $ \(start, bytes, magic) -> do
-    page <- case [p | p <- Table.catalog, Table.pageStart p == start, Table.pageBytes p == bytes, Table.pageMagic p == magic] of
+    page <- case [p | p <- Table.stagedPages, Table.pageStart p == start, Table.pageBytes p == bytes, Table.pageMagic p == magic] of
       [p] -> pure p
       _ -> H.failH "a manifest's counter page is not in the journal table catalog"
     H.ensure (atOffset parent start 4 == U.putWord32 (if owned' then magic else 0))
@@ -1683,11 +1684,14 @@ composeColdJournalTable control parent elf named = do
       tableAt = FS.rowsTable declared
   plain <- checked (Table.buildTable layout pages [])
   let (plainUsed, space) = Table.rowsBudget layout (Table.tableRows plain)
-  controls <- case control of
-    TableOnly -> pure []
-    OutsideRowControl -> pure [Table.Row (FS.spanAddress (FS.coldBody whole)) 4]
-    OverBudgetControl -> pure [Table.Row tableAt (space - plainUsed + 4)]
-  table <- checked (Table.buildTable layout pages controls)
+      groups = case control of
+        WithExceptionWords -> pages ++ [Table.exceptionWords]
+        _ -> pages
+      controls = case control of
+        OutsideRowControl -> [Table.Row (FS.spanAddress (FS.coldBody whole)) 4]
+        OverBudgetControl -> [Table.Row (Table.uncached .|. tableAt) (space - plainUsed + 4)]
+        _ -> []
+  table <- checked (Table.buildTable layout groups controls)
   let bytes = Table.tableBytes table
       tableEnd = tableAt + fromIntegral (B.length bytes)
       header = atOffset parent Layout.imageBase (fromIntegral Layout.headerBytes)
@@ -1725,7 +1729,7 @@ composeColdJournalTable control parent elf named = do
     , "file_service_elf_sha256" .= sha elf
     , "journal_table" .= object
         [ "start" .= tableAt, "bytes" .= B.length bytes, "group_word" .= Table.tableGroups table
-        , "pages" .= [Table.pageName p | p <- Table.catalog, Table.pageName p `elem` map Table.pageName pages]
+        , "pages" .= [Table.pageName p | p <- Table.catalog, Table.pageName p `elem` map Table.pageName groups]
         , "rows" .= [object ["address" .= address, "length" .= len] | Table.Row address len <- Table.tableRows table]
         , "control_rows" .= length controls, "row_bytes" .= used, "row_space" .= space
         , "windows" .= [[low, high] | (low, high) <- FS.rowsWindows declared] ]
@@ -1944,6 +1948,8 @@ main = getArgs >>= \args -> case args of
   ["cold-tasks", parentBoot, parentSys, prefix] -> stageColdTasks parentBoot parentSys prefix
   "cold-journal-table" : parentBoot : parentSys : elf : manifests@(_ : _) ->
     stageColdJournalTable TableOnly parentBoot parentSys elf manifests
+  "cold-journal-table-exception-words" : parentBoot : parentSys : elf : manifests@(_ : _) ->
+    stageColdJournalTable WithExceptionWords parentBoot parentSys elf manifests
   "cold-journal-table-outside-control" : parentBoot : parentSys : elf : manifests@(_ : _) ->
     stageColdJournalTable OutsideRowControl parentBoot parentSys elf manifests
   "cold-journal-table-over-budget-control" : parentBoot : parentSys : elf : manifests@(_ : _) ->
@@ -1998,7 +2004,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-helpers PARENT_FFBOOT PARENT_FFSYS K5_A_PREFIX"
       ,"       stage-root-telemetry cold-own-first PARENT_FFBOOT PARENT_FFSYS K6_A_PREFIX"
       ,"       stage-root-telemetry cold-tasks PARENT_FFBOOT PARENT_FFSYS K7A_A_PREFIX"
-      ,"       stage-root-telemetry (cold-journal-table | cold-journal-table-outside-control | cold-journal-table-over-budget-control) PARENT_FFBOOT PARENT_FFSYS FILE_SERVICE_ELF STAGE_MANIFEST..."
+      ,"       stage-root-telemetry (cold-journal-table | cold-journal-table-exception-words | cold-journal-table-outside-control | cold-journal-table-over-budget-control) PARENT_FFBOOT PARENT_FFSYS FILE_SERVICE_ELF STAGE_MANIFEST..."
       ,"       stage-root-telemetry (cold-file-service | cold-journal-read-probe | cold-journal-write-probe) PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF"
       ,"       stage-root-telemetry cold-journal-startup-probe PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
       ,"       stage-root-telemetry cold-journal-startup-workers PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"

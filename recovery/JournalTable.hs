@@ -1,8 +1,8 @@
 -- | The startup journal's row table (`xm1_trace_wire::journal_rows`). The stager writes it for the counter pages an
--- image's stage manifests name; the decoder splits an STB2 block's rows back into each page's words with the same
--- catalog.
+-- image's stage manifests name and, on request, the stock exception words; the decoder splits an STB2 block's rows
+-- back into each group's words with the same catalog.
 module JournalTable
-  ( Page (..), catalog, pageWordCount
+  ( Page (..), catalog, stagedPages, exceptionWords, pageWordCount, uncached
   , RowLayout (..), Row (..), Table (..), buildTable, rowsBudget
   , PageRows (..), splitRows
   ) where
@@ -15,25 +15,41 @@ import qualified Data.ByteString.Lazy as BL
 import Data.List (nub, sortOn)
 import Data.Word (Word32)
 
--- | A counter page: its start, extent and staged magic, and the spans (page offset, bytes) the table copies, in copy
--- order.
-data Page = Page { pageName :: String, pageStart, pageBytes, pageMagic :: Word32, pageSpans :: [(Word32, Word32)] }
+-- | A group of rows: a counter page a stage manifest names (its start, extent and staged magic) or a fixed set of
+-- stock words (start, extent and magic 0), the spans (offset from the start, bytes) the table copies in copy order,
+-- and the mask that turns a span's address into the address the file service reads.
+data Page = Page
+  { pageName :: String, pageStart, pageBytes, pageMagic :: Word32, pageSpans :: [(Word32, Word32)], pageRead :: Word32 }
 
--- | Pages in table order; a page's index is its bit in the table's group word. New pages go at the end.
+-- | `xm1_trace_wire::journal_rows::ALIAS`.
+uncached :: Word32
+uncached = 0x40000000
+
+-- | Groups in table order; a group's index is its bit in the table's group word. New groups go at the end.
 catalog :: [Page]
 catalog =
   -- K2 `queue_progress`: the magic, then domain A's and domain B's eight summary words.
-  [ Page "queue" 0xb18000 0x810 0x31475051 [(0x000, 4), (0x3d8, 32), (0x7d8, 32)]
+  [ Page "queue" 0xb18000 0x810 0x31475051 [(0x000, 4), (0x3d8, 32), (0x7d8, 32)] uncached
   -- K3 `semaphore_progress`: the magic, then domain A's and domain B's eight summary words.
-  , Page "semaphore" 0xb1a000 0x920 0x31475053 [(0x000, 4), (0x4e8, 32), (0x8f8, 32)]
+  , Page "semaphore" 0xb1a000 0x920 0x31475053 [(0x000, 4), (0x4e8, 32), (0x8f8, 32)] uncached
   -- K4 `flag_progress`: the magic, domain A's ten summary words and domain B's first four, then the named rows.
-  , Page "flag" 0xb1e000 0x880 0x31475046 [(0x000, 4), (0x008, 56), (0x058, 48)]
+  , Page "flag" 0xb1e000 0x880 0x31475046 [(0x000, 4), (0x008, 56), (0x058, 48)] uncached
   -- K5 `helper_progress`: the magic, the first thirteen summary words, then the gate-task rows.
-  , Page "helper" 0xb20000 0xec 0x31475048 [(0x000, 4), (0x00c, 52), (0x044, 40)]
+  , Page "helper" 0xb20000 0xec 0x31475048 [(0x000, 4), (0x00c, 52), (0x044, 40)] uncached
   -- K6 `own_first_progress`: the magic, then the build id and the three core-0 call counts.
-  , Page "own_first" 0xb20100 0x20 0x3150464f [(0x000, 4), (0x004, 16)]
+  , Page "own_first" 0xb20100 0x20 0x3150464f [(0x000, 4), (0x004, 16)] uncached
   -- K7a `task_progress`: the magic, the build id, the gate-task rows and the four wake and sleep counts.
-  , Page "task_services" 0xb20200 0xc0 0x31504b54 [(0x000, 0x6c)] ]
+  , Page "task_services" 0xb20200 0xc0 0x31504b54 [(0x000, 0x6c)] uncached
+  , exceptionWords ]
+
+-- | Domain A's VFP owner word through its cached address (core 0 writes it through the write-back cache), then the
+-- exception-record class words of domains A and B through the uncached alias.
+exceptionWords :: Page
+exceptionWords = Page "exception_words" 0 0 0 [(0x0004dad4, 4), (0x4004f118, 4), (0x400df0d8, 4)] 0
+
+-- | The catalog's counter pages, which stage manifests name.
+stagedPages :: [Page]
+stagedPages = filter ((/= 0) . pageMagic) catalog
 
 pageWordCount :: Page -> Int
 pageWordCount page = fromIntegral (sum (map snd (pageSpans page))) `div` 4
@@ -63,8 +79,8 @@ buildTable layout pages controls = do
     _ -> Left ("the table's page " ++ pageName page ++ " is not in the catalog")) pages
   let ordered = map snd (sortOn fst indexed)
       groups = foldl setBit 0 (map fst indexed)
-      groupRow = Row (layoutTable layout) 4
-      pageRows = groupRow : [Row (pageStart page + offset) bytes | page <- ordered, (offset, bytes) <- pageSpans page]
+      groupRow = Row (uncached .|. layoutTable layout) 4
+      pageRows = groupRow : [Row (pageRead page .|. (pageStart page + offset)) bytes | page <- ordered, (offset, bytes) <- pageSpans page]
       rows = pageRows ++ controls
       (used, space) = rowsBudget layout rows
       inside (Row address bytes) = (address .|. bytes) .&. 3 == 0 && any

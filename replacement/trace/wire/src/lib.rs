@@ -259,21 +259,29 @@ pub mod journal {
 }
 
 /// The startup journal's row table in the fixed bank, written by the stager (`recovery/JournalTable.hs`). From
-/// `FIRST_ROW`, each row is a physical address and a byte length; a row whose address is 0 ends the table. The file
-/// service copies each row through the uncached alias into `journal::state::ROWS` in order when the row is
-/// word-aligned and lies inside one of `WINDOWS`, and counts it in `journal::state::ROWS_SKIPPED` otherwise.
+/// `FIRST_ROW`, each row is the address the file service reads and a byte length; a row whose address is 0 ends the
+/// table. The file service copies each row into `journal::state::ROWS` in order when the row is word-aligned and lies
+/// inside one of `WINDOWS`, and counts it in `journal::state::ROWS_SKIPPED` otherwise.
 pub mod journal_rows {
     pub const TABLE: u32 = 0xb2_0800;
     pub const FIRST_ROW: u32 = TABLE + 4;
     pub const TABLE_END: u32 = 0xb2_0a00;
     pub const ROW_BYTES: u32 = 8;
     pub const ALIAS: u32 = 0x4000_0000;
-    /// The K2 to K4 counter pages, then the run from K5's page through the table.
-    pub const WINDOWS: [[u32; 2]; 4] = [
-        [super::queue_progress::BASE, super::queue_progress::BASE + super::queue_progress::BYTES],
-        [super::semaphore_progress::BASE, super::semaphore_progress::BASE + super::semaphore_progress::BYTES],
-        [super::flag_progress::BASE, super::flag_progress::BASE + super::flag_progress::BYTES],
-        [super::helper_progress::BASE, TABLE_END],
+    /// Domain A's VFP owner word, written through the write-back cache on core 0 and read there.
+    pub const VFP_OWNER_A: u32 = 0x0004_dad4;
+    /// The exception-record class words of domains A and B, written through the uncached alias.
+    pub const EXCEPTION_CLASS: [u32; 2] = [0x4004_f118, 0x400d_f0d8];
+    /// Through the uncached alias: the K2 to K4 counter pages and the run from K5's page through the table. Then the
+    /// three single words.
+    pub const WINDOWS: [[u32; 2]; 7] = [
+        [ALIAS | super::queue_progress::BASE, ALIAS | (super::queue_progress::BASE + super::queue_progress::BYTES)],
+        [ALIAS | super::semaphore_progress::BASE, ALIAS | (super::semaphore_progress::BASE + super::semaphore_progress::BYTES)],
+        [ALIAS | super::flag_progress::BASE, ALIAS | (super::flag_progress::BASE + super::flag_progress::BYTES)],
+        [ALIAS | super::helper_progress::BASE, ALIAS | TABLE_END],
+        [VFP_OWNER_A, VFP_OWNER_A + 4],
+        [EXCEPTION_CLASS[0], EXCEPTION_CLASS[0] + 4],
+        [EXCEPTION_CLASS[1], EXCEPTION_CLASS[1] + 4],
     ];
     /// The slot bytes rows fill.
     pub const ROWS: u32 = super::journal::STATE_OFFSET + super::journal::state::ROWS;

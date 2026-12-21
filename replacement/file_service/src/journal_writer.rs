@@ -61,7 +61,7 @@ static XM1_JOURNAL_CARD_LAYOUT: [u32; 4] = [u32::from_le_bytes(*b"SJP1"), 0, 0, 
 #[cfg(file_service_journal_startup_probe)]
 #[no_mangle]
 #[used]
-static XM1_JOURNAL_WINDOWS: [[u32; 2]; 4] = journal_rows::WINDOWS;
+static XM1_JOURNAL_WINDOWS: [[u32; 2]; 7] = journal_rows::WINDOWS;
 
 // The row table's bounds and the slot bytes rows fill, for the stager.
 #[cfg(file_service_journal_startup_probe)]
@@ -1118,7 +1118,7 @@ fn encode_state(bytes: &mut [u8]) {
     put(state::LAST_ERROR, read_word(state::LAST_ERROR_ADDRESS));
     put_words(&mut put, &state::CRITICAL_ADDRESSES, state::CRITICAL);
     encode_semaphores(&mut bytes[state::SEMAPHORE_NAMED as usize..state::CRITICAL as usize]);
-    let skipped = copy_rows(&mut bytes[state::ROWS as usize..], &XM1_JOURNAL_WINDOWS, |at| read_word(journal_rows::ALIAS | at));
+    let skipped = copy_rows(&mut bytes[state::ROWS as usize..], &XM1_JOURNAL_WINDOWS, read_word);
     bytes[state::ROWS_SKIPPED as usize..state::ROWS as usize].copy_from_slice(&skipped.to_le_bytes());
 }
 

@@ -316,7 +316,8 @@ stateJson block = object (
   ++ ["helper" .= helperJson | holds helperStateBytes]
   ++ ["own_first" .= ownFirstJson | holds ownFirstStateBytes]
   ++ ["task_services" .= taskServicesJson | holds taskStateBytes]
-  ++ ["journal_rows" .= rowsJson | table])
+  ++ ["journal_rows" .= rowsJson | table]
+  ++ ["exception_words" .= exceptionJson words_ | (name, True, words_) <- tableGroups, name == "exception_words"])
   where
     at :: Int -> Word32
     at offset = if offset `div` 4 < length block then block !! (offset `div` 4) else 0
@@ -335,6 +336,11 @@ stateJson block = object (
     helperWords = pageOf "helper" (at 0x53c : words' 0x4e0 13 ++ words' 0x514 10)
     ownFirstWords = pageOf "own_first" (at 0x564 : words' 0x540 4)
     taskWords = pageOf "task_services" (words' 0x568 27)
+    tableGroups = [(pageName (rowsPage p), rowsInTable p, rowsWords p) | table, p <- pageRows]
+    -- Domain A's VFP owner (all ones while no task has trapped), then the A and B exception-record class words.
+    exceptionJson words_ = object
+      [ "vfp_owner_a" .= hex (nth words_ 0), "vfp_never_trapped_a" .= (nth words_ 0 == 0xffffffff)
+      , "exception_class_a" .= hex (nth words_ 1), "exception_class_b" .= hex (nth words_ 2) ]
     rowsJson = object
       [ "group_word" .= hex groups, "pages" .= [pageName (rowsPage p) | p <- pageRows, rowsInTable p]
       , "skipped" .= at 0x400 ]
