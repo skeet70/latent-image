@@ -648,7 +648,9 @@ displayParents =
   , "69433df34f894708a718ebe69dd08ebb7ecc0585d200ee93b4c53fce2b68c425"
   , "610866dc157cf41dbac147ac4201f4a4996ded672892c9d9dca882dd839ae214"
   , "5b011518d434b0397bf8b5f3635df997e2a98e77a2ce942a5fe4553eefb46243"
-  , "f28487d95b4ef35a0926a6ef70574b92d2507e1ead3e0447c6095956d686dcbd" ]
+  , "f28487d95b4ef35a0926a6ef70574b92d2507e1ead3e0447c6095956d686dcbd"
+  , "5476cdf4e5fde2e47ca76b36105e17f9d837b1f60212fc6167aa56d14f78ced7"
+  , "f090f06bc5122830d01612ebe86df5bda986d937c6d7112e1961273c082fe07e" ]
 
 -- | The display progress words (`xm1_trace_wire::display_progress`), above the S2 display body.
 displayProgress :: (Word32, Word32)
@@ -796,7 +798,9 @@ guardParents =
   , "d3fd4757b27eca6ecf7c02ae2b07124a34d91e89cae630c111c6d55db9811e3f"
   , "cc5eff532f13b29552e0a32f734e3369dfd9284beb0516199c8cc8dc9416b5f6"
   , "cad609ea9a22c32ff38d7074e0e66f4e8454ea317cfec6eb9e03916c2fe157d9"
-  , "d467f3323d2e9ae9acd5ea73bd101278d3b07e700f09bcc87aa3d1c60d5f8112" ]
+  , "d467f3323d2e9ae9acd5ea73bd101278d3b07e700f09bcc87aa3d1c60d5f8112"
+  , "2ffbe161b51843f3a5e9404a44c7864975a4b4b55e7757c95d6bc01eea27bff2"
+  , "e7cfa9064683214e52a8fff61ee45d88facc49b077ed8716e30ee91b73e13212" ]
 
 -- | The S2b images the render stage accepts: owned and full stock twin, and the same on the `media_task_worker_row`
 -- control.
@@ -831,7 +835,9 @@ renderParents =
   , "f0c934912b0c528cfcf60bfa34eea6144cb4592005b1ed3d61901e50d2ce147e"
   , "c30c78a4a19b42bd97499246d7063a96eb5d24ee4a89fb7d365570fc1a6ab6cd"
   , "41b951feb15f1cec338acc0f8c80461c0fec40f3d7a22dfa83f03bc700b114a7"
-  , "d1047abbf57a4a8357ac689efa71e506f439e7f58f53c4e7254a672eddbc0ab8" ]
+  , "d1047abbf57a4a8357ac689efa71e506f439e7f58f53c4e7254a672eddbc0ab8"
+  , "aafd67e71a5c88eaf1ff79f0631919d3451a5c54cc0e8e1777cb364d6212e874"
+  , "b74d08ef6293e045d916247013a7c7bd87146e672ac959a563c6b14b1ff546dd" ]
 
 -- | The S3 and S4 render images the timer stage accepts: owned and full stock twin.
 timerParents :: [String]
@@ -849,7 +855,9 @@ timerParents =
   , "9f048227301f144c0d2971f1f5bbfd602e67309e26abb0fddbc24be2939f050a"
   , "8ddcbffbc6766f12e003ed179ca7f01407583cc66dc35e7a798898896e0d89bc"
   , "13534b9a72f8f06a83aaff680b5a5290c68bb767cab34a4bda273f414517bc5d"
-  , "6fccc56d8ad7f5e7ee43e04f6a8c4a924e7ad5ab9b266a0356f24e5da4a0705d" ]
+  , "6fccc56d8ad7f5e7ee43e04f6a8c4a924e7ad5ab9b266a0356f24e5da4a0705d"
+  , "060967cc12e8419889879c90d7524665d3b35ed32dd05ee0c5fde469550c777d"
+  , "f7fd295ef97f0dcff38841408862a5d07067283909f239db9c3cedc2d638f965" ]
 
 -- | The stock timer extents, A then B, with the digest of their bytes in the pinned 1.50 loaders.
 timerExtents :: [(Word32, Int, String)]
@@ -936,7 +944,10 @@ queueParents =
   , "d29c8d64847c278c2d6b3e44879569a9bd47561a4517bde476323ec9b366e099"
   , "f0588490158f2ffc3cd189cc470ebc95c313ea688f257ec8b5f1b08fdbae552b"
   , "40fc0e8efa46ef29ff55a3bdc6244cdd398a83e10619c065c14a8b420e65d8a3"
-  , "539df7815fcd63440c3cd9e94c875c3d14f31910c78f67ba5b8b3233ebb18810" ]
+  , "539df7815fcd63440c3cd9e94c875c3d14f31910c78f67ba5b8b3233ebb18810"
+  , "38ee7dd489d2550114d47b1cd91af80cacca87857fa99f831fd20af0076c6f87"
+  , "dd67a506287d2fbc14b8baa459258680b8eb9db7f2a29e39b21f59b5f4e2f2d9"
+  , "e17f27c098a14131da7d25eb9e7c2e83a29463dc5eacb119c6cbf2169e88982f" ]
 
 -- | The loader-A stock runs K2 replaces, with the digest of their bytes in the pinned 1.50 loader. Loader B
 -- stays stock.
@@ -1041,7 +1052,12 @@ semaphoreParents =
   , "94ba6b39cb84f4351d2cce20d93e0f15aeaaa79245af334d5031e2c9105ba15e"
   , "09bdcc09ec478d4a9616eee8ba2c9174153fb51e3c7aac20f8f051cd38be477b"
   , "6e5b4505f11e53b663e266f187e99a95235f4733addcae293b89743d03d2a09e"
-  , "c871eefb7165e92672ec60b8ae390dc67c7fc0a44f7ba950f6464601861b8beb" ]
+  , "c871eefb7165e92672ec60b8ae390dc67c7fc0a44f7ba950f6464601861b8beb"
+  , "129b0a4f0b0ea7016d917d189a3576d0340514af3b9afadb2cea1f2997eb8da0"
+  , "3cd8539930c85448c5df8b57156a509b1324c5f94bb3138d559e704bbb841d5a"
+  , "5db29305045ab1ef905aa79fb6c9f8a57fd04499f842adbcdd5306a1800f5916"
+  , "c66611244278b0aaa4b902af4eb590c2d668b4bc8e50b0f671db0791eefe584a"
+  , "e806f235593abb32b04c1ebfe4c6cb3a8ec044e95a560dc2e83e92996a02d930" ]
 
 -- | The loader-A stock runs K3 replaces, with the digest of their bytes in the pinned 1.50 loader. Loader B
 -- stays stock.
@@ -1154,7 +1170,16 @@ flagParents =
   , "33eafa46508115f50036abadd28f4ff7188e2cae67ba91c3ac7f3669b1004f2b"
   , "acaf08dba4f2fdf2f971ce637b104b0090999650e3b064af391ac85a7d2c0c8c"
   , "641535b97dcdf5bc7ebc21e56b8a420a6a5222be7736583aa601ca7a9b2e16db"
-  , "312a04595a976cfe24c7ebf4a043cd108f017dabebda6f980abd13cbb58bce61" ]
+  , "312a04595a976cfe24c7ebf4a043cd108f017dabebda6f980abd13cbb58bce61"
+  , "01165f699fa0510f98972bc55377cb1d423d5c627c26976e6bfeaefacdb3a472"
+  , "18c63ed602bde74f9f212125f6acc5fcd2a5bf56a7ed170011ede1131f3ccb6d"
+  , "19450a17fb203065b98ae4501adc0a94015536be77a1bde1c62cbeeb88e887a0"
+  , "2684cd9fb5b4ba3a50472ff32c06d93779eeb45d497dc1bcfa450871ae91aef9"
+  , "721b0f548a239353e7a72bb1dc36ae506103e200f3137dde2b86efcd0cc2e0e1"
+  , "74f5e0297c9a7e977daf096db7b9cbef1dbf90f73a7588cf7ff48402b82a1939"
+  , "7d871931b9e7ae5cdb354740081fdbc0c7f4b9aac9b99bec5b153811b9d852ad"
+  , "e9fcdca784c2c09083042e03f1f3429178018cc97cec5b657f173906968202cb"
+  , "fa5c8fe8a22b580a626501ca4eaae1032a85c3722c3fe4eaba058ffe0914241b" ]
 
 -- | The loader-A stock runs K4 replaces, with the digest of their bytes in the pinned 1.50 loader: the service run
 -- from the pattern check `0x480cc` through timed wait, and create and delete. Loader B stays stock.
@@ -1267,7 +1292,20 @@ helperParents =
   , "76833182ba9b10909226403ca239c2e17b20dccf84059a37c28a8e7021ffbe2c"
   , "5cc52656546658d206117f37756c58df303f1b64fb422475149a25bbae62cc1a"
   , "59d80a25d1147bab3c03daa562ae2ee7be67370a28bb6e759df48726b4fbf6fd"
-  , "84eb4941099262683a873e71021934c1cff222efee14ef2a4c86d92c201ca44f" ]
+  , "84eb4941099262683a873e71021934c1cff222efee14ef2a4c86d92c201ca44f"
+  , "1166c28deb36ccfdd08225e74cdd35c5f28239170aaaff06f6e17037ab6c9a0d"
+  , "17f843128c623642fc6a557858d125a2bfcdf5e5ee9a0877cfcd8cc2d1183d83"
+  , "2f4f4b56366ecbbeecf6c3c93f9e955cb0ae87fe33b92d45e1656bf50f3ab0c3"
+  , "4a7c02b3c29714093c0063b2c34d16e69095b6bd6f08088f415e15d493a7ba43"
+  , "4fba35a4590a9faa0ee550ae05e5bd457a5fcf426d8775d051cb92f04f5b0dbc"
+  , "73ec6add212b9fc4149e30728b80cd86e5a6f661741acd986d66bbf80e2af3c3"
+  , "789578e8188e7973f8b8ab354199b33500a33deb2fc50b04c29eaec30796cbc4"
+  , "7982c9598e5963f3f64d30d3277ee030cd290346fed535a4bc5afd6a14fb6ea2"
+  , "7a0efff8ce8fb148d1e7acaaa91cc89948000056acf8b57a941424d646fd874c"
+  , "81b64477a7ed33d11d56d3825d74fd1fc765ed8d676cad952dac77d54109a40b"
+  , "aabed702b5be5adc4b28e057766dee5f5230f1ab10a32487515ba4860728889d"
+  , "aadf8c5c7388477a0ecbfc15463bc87d7d11acaeb78bcc97ae865daef36ca6e3"
+  , "b21311a8ad0425817a63f816b147af6aac145c8c9b68ef8760ceb70c9f916e76" ]
 
 -- | The loader-A stock runs K5 replaces, with the digest of their bytes in the pinned 1.50 loader: arm and release,
 -- then forced release and both enqueues. The delay callback `0x44634` and forced-release core `0x446fc` between
@@ -1371,7 +1409,23 @@ ownFirstParents =
   , "94380886b6cae69af82bae2872c3b027a45b823496447b5f5a47661890cfcad6"
   , "caa4f620e541871e52198d8584cb5ba955636bc13cc548ad6b4e865ca17b7333"
   , "daa618a690130d5a38db949827b4065b710ea91fbcbc6c9443abb6e46621fda2"
-  , "058f8d13f6a774b7f617294d23da902e32c7f235a7e8357918343cc7264bcbeb" ]
+  , "058f8d13f6a774b7f617294d23da902e32c7f235a7e8357918343cc7264bcbeb"
+  , "0b3198385240cd8a97dc5cc945777480d26a8b3f636a37c04093485937e8a531"
+  , "0c01e4913af6f9520168571529bbd64ec3da8eb5ac5e13e92bab957468c64da5"
+  , "319e4a2b2513854b5751c66f31d541fcb453d3ab56506de15a4d4091fa4aa6ca"
+  , "36205c737c66cdaaa18024af38287afda6c4a6e2325c5d4b169797eb90ca2088"
+  , "4d611868208cc99e9d2ebbcd75136095b34e2c13a95a3d17e0065fbda8caadfb"
+  , "58ad0a68133ac50c357ceb80da1758d0c0c7ccb29dee44426708bb13ef0f0e7e"
+  , "6324034d0b4e2129a3904787c5b6dabc543d561137d54f6fcc909a3714a69bba"
+  , "6b433b5f722289c438eec6418262c063c2f97128ba54940a639a567a58f87233"
+  , "6eb67a7fb4ff5a748cca6baafff446e0475aa8eb63fe1e823b1605a94319fbc5"
+  , "71284b38ecc2d188f63dfa40779dd8c2028ab0c5a2ebb5d0ad212065daf7b517"
+  , "71603edd29f366de00d0f27c8444a186412735828b7225e2e0634c38e6f7c578"
+  , "7e8f1f203e61cf1ac75084fe6fc88b4c37d7adf625b1a8faace33287d8ceb0bc"
+  , "946f1107e88344fcb85a91d00d6f594c1a09ebc29b643a821fb69183e50b4946"
+  , "ba5398eab64cf278754a09610e8dcdd0a9d731bd19ba18c4a1edad7c41ba8fcf"
+  , "e41325f554c77ef56e64189d4443866a2dabaebebd09f65d8db9308b27d92769"
+  , "ff98fd9c90a7b2196697da4aedb4be9838ae8b363960a0953fb08900e215a5b8" ]
 
 -- | The loader-A runs K6 replaces, with the digests their bytes may hold in a K5 parent: the own-first slots and
 -- global-lock entries are stock in both roles; `[0x411d0,0x412bc)` of the wrapper run is K2's retired `udf` fill in
@@ -1451,12 +1505,27 @@ stageColdOwnFirst bootPath sysPath prefix = do
   B.writeFile (work </> "stock-role-ffboot.bin") twin
   writeColdStage sys owned [("cold-own-first-sd.json", report)]
 
--- | The K6 images the task-service stage accepts: owned and full stock twin, then K6's lock-leak control and the K3,
--- K4, K5 and K6 controls rebased under K6.
+-- | The K6T images (K6 with K7a's task journal fields, then the file-service tail) the task-service stage accepts:
+-- owned and full stock twin, then K6's lock-leak control and the K3, K4 and K5 controls rebased under K6T.
 taskParents :: [String]
 taskParents =
-  [ "962f606d589e5c3ddbf9ae816b642b3704c2a6c444f3e276b25be20b37107296"
-  , "e617c5d883e8441e993833a2aa164c483a5271045eab856e871d5a760a23dda5" ]
+  [ "0c311a0d5290c0c1df1172b7f8217613cd2c5cb4b40c8a9cf33aa5a677ff77b8"
+  , "0dca2521494e8a15b7057a1c9d19aa36f8daf48a008665dc53084f7037f4f074"
+  , "27a2d389d97ea3632cf6dfa3917f0be9ef787cd80c7e2f3e6ad0b932de6cde8d"
+  , "3761c8d3dddce295bdcdcb2fcb3177e600e9784d14a7dc89d85b5072b05a7a54"
+  , "40087b1af9644f00c9d1045d3a826f4a41029a475f1bb2515abe23c37200b531"
+  , "46d6294e8965c915b45bfccf15fe5150f3606bd140586dd03c8537d0b1e93f4b"
+  , "5084610ade821e465b2028102905e6cf02dad11f31c44752908f1e49cf1e2d69"
+  , "667590386e69ab6494d5b5717c77738be7fb902525d61900ef5e0c25eea3cf2a"
+  , "9060acfb1b33131c17ea1cc748ba8cdb1ce187be50bd4347563b12b7a2c05c2f"
+  , "97d61252b5ce07bfa6b7b4f8b9c04ebd0af0d6386f0d3ffa7639eb3eb8a91d89"
+  , "999b892d453dab3038871ebdbb0baa5b364a9527ced952d899c580643a666c4d"
+  , "9ad3c6713db030d4584394259f6bbd6ad9582991f7a6e727a6ef36f2442f559b"
+  , "a7fe84cebe97e489f6ef6dec0c0649050fb4859863c84760bc9a1476d6b8cb47"
+  , "a9d6b90bc3f4856c66a56b540b5eed11c097fe3edf27b6c744982a2b2c2f917e"
+  , "abfcedca4ce5813a5cb8f5e370b12ecab226b06eacb83daf8de9814fe9fe3481"
+  , "be7ae23a017ec462b61499ace00874e601e2398de3bad186076bd68d5b9dc1f4"
+  , "ebf62ca5a30f6c3339166d91a7d8996c2458e75580e0e06436d9c903d9a362da" ]
 
 -- | The loader-A runs K7a replaces, with the digests their bytes may hold in a K6 parent: the S3a, S3b and S3c
 -- extents are stock in both roles; the count routines' runs in K5's retired run `[0x44744,0x449c0)` are K5's `udf`
@@ -1592,7 +1661,8 @@ stageColdFileService cut cardPrefix bootPath sysPath image4Path elfPath = do
   writeColdStage sys boot [(reportName, report)]
 
 -- | The images the tail stage accepts: S4 and its stock-role twin, the same on the `media_task_worker_row` control,
--- K4 and its stock-role twin, and K5 and its stock-role twin.
+-- K4 and its stock-role twin, K5 and its stock-role twin, then K6 with K7a's task journal fields, its twin, K6's
+-- lock-leak control and the K3, K4 and K5 controls rebased under that K6.
 tailParents :: [String]
 tailParents =
   [ "4deed273ced5b21c941fe1221b5e4a8556678ccf806b45a09a9fc7743ea6edf5"
@@ -1602,7 +1672,24 @@ tailParents =
   , "760261a3ae54cadbe186a097a74e88cec7f486689436412b96aa21456af2939c"
   , "533b8af6cc0f66d2c7b13772674873002a7e6671240c8260339831f8daf81295"
   , "8ea119e143e4c28c9a288e7833b7644c050054d92b356306574280edc580a9ae"
-  , "96f5baff488a23037c8a4a7a3d6cb3647cf202f3244bb631af310029d39251a8" ]
+  , "96f5baff488a23037c8a4a7a3d6cb3647cf202f3244bb631af310029d39251a8"
+  , "066de63f3b06492e0ffd6e52388a7e58324bb81a2199a2285f335f9cf66cf275"
+  , "1270e3e88cb90bc460f00ca792fbd375b7429f805a08a6022a93d45572225d26"
+  , "127e055af7f51f51082bbc8528c1c374516524e0f6e28641262fe2b2a488c308"
+  , "1dfb043ec4cdf9c646167bcdb83ad9192b0ac0837c58e3a97f8b2ccd7c5f21d5"
+  , "30d14271d29e3b2975a04544eed7a7e20cb7cd586c3c6cfa09f74f78460e9e6e"
+  , "54228c5e2970bec2bdc46e853ed2a3d6eb17ff38de0a22f53d5a16d2db4045d5"
+  , "67f07a6428db7fcb04bc456a5e46b3adf2950b5908b26f18e37ad2739c269632"
+  , "697d49392da7c4ec8c844ae4ee0110996022486a2d4e884cf835dd9181e60de2"
+  , "70be09c87c8e59eee46ed8d7822f389e83603c04b349b11b84454f0dfec59ed4"
+  , "75b01f5a3e04294e773faae58052f7a2402cb974efb218c1fd0279a190fb880b"
+  , "88f53795a0bb0aa3f834322963009c32b2ea6a9b6d304535c596fbe114a74d8a"
+  , "97ab18d251957e8f6ed2d170389a457dba00b03060f5976bca361b1aab884ab7"
+  , "9f71d812cf03aae4ac73d2705b0ffcc6b07319cda458e9bd67410036b5919f45"
+  , "c5f9904dca1d3869de8670679182b43e456a55446457b18007f83c72c2706650"
+  , "d0e8bee331bef5f10354b32bbd63bbfb7c765ed868050552dd4e29b4c5eb49c2"
+  , "e58a9d724f3436f77ac289cafa11d3e3f8a0060bd866f3e2c5e8aa8bff3fb5fa"
+  , "f3f6e86be5ac992bab0b3667913f79960a57446da7356ca3c53a58bcab5506af" ]
 
 -- | Publishes the post and media-task entry words of the file service already linked in the parent's bank. The
 -- parent's record keeps its body and BSS and takes a new build id; the twin is the same record without the words.
