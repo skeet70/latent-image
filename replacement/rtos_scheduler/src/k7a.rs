@@ -105,20 +105,19 @@ const _: () = assert!(TASK_BYTES == 7 * 8 && SEVENTH.wrapping_mul(7) == 1);
 /// `GATE_TASKS` less one, a byte each, the first four in the low word.
 const GATE_INDICES: (u32, u32) = {
     let g = page::GATE_TASKS;
-    ((g[0] - 1) | (g[1] - 1) << 8 | (g[2] - 1) << 16 | (g[3] - 1) << 24, (g[4] - 1) | (g[5] - 1) << 8 | (g[6] - 1) << 16 | 0xff << 24)
+    ((g[0] - 1) | (g[1] - 1) << 8 | (g[2] - 1) << 16 | (g[3] - 1) << 24, (g[4] - 1) | (g[5] - 1) << 8 | (g[6] - 1) << 16)
 };
 
-/// The largest gate task's index (task id less one).
-const GATE_LAST: u32 = {
-    let mut last = 0;
+/// Bit `i % 32` of word `i / 32` is set for each gate task's index `i` (task id less one).
+const GATE_BITS: [u32; 3] = {
+    let mut bits = [0; 3];
     let mut k = 0;
     while k < page::GATE_TASKS.len() {
-        if page::GATE_TASKS[k] - 1 > last {
-            last = page::GATE_TASKS[k] - 1;
-        }
+        let index = page::GATE_TASKS[k] - 1;
+        bits[(index / 32) as usize] |= 1 << (index % 32);
         k += 1;
     }
-    last
+    bits
 };
 
 #[inline(always)]
@@ -176,22 +175,28 @@ pub extern "C" fn xm1_k7a_gate(task: u32, op: u32) {
     let task = if task == 0 { unsafe { read_volatile(DOMAIN.words().running.0 as *const u32) } } else { task };
     let offset = task.wrapping_sub(TASKS);
     let index = (offset >> 3).wrapping_mul(SEVENTH);
-    if offset & 7 != 0 || index > GATE_LAST {
+    let bits = if index < 32 {
+        GATE_BITS[0]
+    } else if index < 64 {
+        GATE_BITS[1]
+    } else if index < 96 {
+        GATE_BITS[2]
+    } else {
+        return;
+    };
+    if offset & 7 != 0 || bits >> (index % 32) & 1 == 0 {
         return;
     }
     let mut row = page::GATE;
     let (mut indices, mut rest) = GATE_INDICES;
-    while indices != 0xff {
-        if indices & 0xff == index {
-            write(row, op & GATE_WORD);
-            write(row + 4, unsafe { read_volatile((task + 0x0c) as *const u32) });
-            write(row + 8, unsafe { read_volatile(DOMAIN.words().tick_now.0 as *const u32) });
-            return;
-        }
+    while indices & 0xff != index {
         indices = indices >> 8 | rest << 24;
         rest >>= 8;
         row += page::GATE_ROW_BYTES;
     }
+    write(row, op & GATE_WORD);
+    write(row + 4, unsafe { read_volatile((task + 0x0c) as *const u32) });
+    write(row + 8, unsafe { read_volatile(DOMAIN.words().tick_now.0 as *const u32) });
 }
 
 /// Counts one examined call of a control variant and returns the count before it.
