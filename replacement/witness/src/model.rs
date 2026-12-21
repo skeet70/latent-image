@@ -66,26 +66,6 @@ impl Machine {
             self.put(TICK_CELL, tick.wrapping_add(1));
         }
     }
-
-    /// The lamp's level at each of `rate` samples per second from the first store to `end` counts.
-    pub fn samples(&self, rate: f64, end: u64) -> Vec<(f64, bool)> {
-        let mut out = Vec::new();
-        let Some(&(first, _)) = self.lamp.first() else { return out };
-        let mut at = first as f64 / COUNTS_PER_SECOND;
-        let stop = end as f64 / COUNTS_PER_SECOND;
-        let mut index = 0;
-        let mut lit = false;
-        while at < stop {
-            let counts = (at * COUNTS_PER_SECOND) as u64;
-            while index < self.lamp.len() && self.lamp[index].0 <= counts {
-                lit = self.lamp[index].1;
-                index += 1;
-            }
-            out.push((at, lit));
-            at += 1.0 / rate;
-        }
-        out
-    }
 }
 
 impl Default for Machine {

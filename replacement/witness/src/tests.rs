@@ -205,8 +205,10 @@ fn every_form_fits_its_blocks_and_leads_with_the_status_word() {
 
 #[test]
 fn every_scenario_sends_frames() {
-    for scenario in scenarios::all() {
-        assert!(!scenario.frames.is_empty(), "{}", scenario.name);
-        assert!(!scenario.samples.is_empty(), "{}", scenario.name);
+    for half in [5, 10] {
+        for scenario in scenarios::at(half) {
+            assert!(!scenario.frames.is_empty(), "{} at {half}", scenario.name);
+        }
     }
+    assert!(!scenarios::c1_cut().frames.is_empty());
 }

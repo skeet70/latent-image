@@ -1,8 +1,8 @@
-//! Routes run on the host model: each yields the lamp as a 30 frame-per-second sample sequence and as a store log,
-//! and the frames the encoder sent (each word as read when its first bit started), so a decoder can be checked
-//! against the encoder's own output.
+//! Routes run on the host model: each yields the lamp's store log and the frames the encoder sent (each word as read
+//! when its first bit started), so a decoder can be checked against the encoder's own output. Every route but
+//! `c1_cut` streams at a given half-bit length in ticks.
 
-use crate::bus::{LAMP_DARK, LAMP_LIT, TICK_CELL, TIMER_RELOAD};
+use crate::bus::{LAMP_DARK, LAMP_LIT, TICK_CELL};
 use crate::channel;
 use crate::fault;
 use crate::form::Form;
@@ -11,11 +11,8 @@ use crate::leaf::{self, Stream};
 use crate::model::{Machine, COUNTS_PER_SECOND};
 use crate::page::{self, core0, flag};
 
-pub const SAMPLE_RATE: f64 = 30.0;
-
 pub struct Scenario {
     pub name: &'static str,
-    pub samples: Vec<(f64, bool)>,
     /// The lamp stores: seconds and the word stored.
     pub stores: Vec<(f64, u32)>,
     /// Frames in send order, each the words sent whole; the last may be cut short.
@@ -67,14 +64,13 @@ fn healthy_gate(machine: &mut Machine, form: &Form) {
 }
 
 fn finish(name: &'static str, machine: &Machine, frames: Vec<Vec<u32>>, calibration: Vec<u32>) -> Scenario {
-    let end = machine.counts + 2 * TIMER_RELOAD as u64 * 100;
     let stores = machine
         .lamp
         .iter()
         .map(|&(counts, lit)| (counts as f64 / COUNTS_PER_SECOND, if lit { LAMP_LIT } else { LAMP_DARK }))
         .collect();
     let frames = frames.into_iter().filter(|frame| !frame.is_empty()).collect();
-    Scenario { name, samples: machine.samples(SAMPLE_RATE, end), stores, frames, calibration }
+    Scenario { name, stores, frames, calibration }
 }
 
 fn frame_ticks(form: &Form, half: u32) -> u32 {
@@ -83,13 +79,13 @@ fn frame_ticks(form: &Form, half: u32) -> u32 {
 
 /// K form: the gate pending at machine 2 step 2c for one frame and part of the next, then healthy: the latch and
 /// W0's calibration.
-pub fn healthy() -> Scenario {
+pub fn healthy(half: u32) -> Scenario {
     let form = &forms::k::FORM;
     let mut machine = Machine::new();
-    machine.stage(form, 10, flag::LATCH | flag::CALIBRATE, 300, 0);
+    machine.stage(form, half, flag::LATCH | flag::CALIBRATE, 300, 0);
     pending_gate(&mut machine, form);
     let mut frames = Vec::new();
-    run_core0(&mut machine, form, frame_ticks(form, 10) + 3000, &mut frames);
+    run_core0(&mut machine, form, frame_ticks(form, half) + 300 * half, &mut frames);
     healthy_gate(&mut machine, form);
     let segments: u32 = channel::CALIBRATION_HALF_BITS.iter().map(|half| half * channel::slots(1)).sum();
     run_core0(&mut machine, form, 300 + segments + 100, &mut frames);
@@ -99,11 +95,11 @@ pub fn healthy() -> Scenario {
 
 /// K form, core 0: W2 for `class` with a frame holding `r0`, `r1` and saved pc `pc`, while the stream runs and the
 /// global lock word holds `lock`.
-fn core0_fault(name: &'static str, class: u32, r0: u32, r1: u32, pc: u32, lock: u32) -> Scenario {
+fn core0_fault(name: &'static str, half: u32, class: u32, r0: u32, r1: u32, pc: u32, lock: u32) -> Scenario {
     let form = &forms::k::FORM;
     let mut machine = Machine::new();
     machine.read_step = 300;
-    machine.stage(form, 10, flag::LATCH, 0, 0);
+    machine.stage(form, half, flag::LATCH, 0, 0);
     pending_gate(&mut machine, form);
     machine.put(0x400c_0804, lock);
     let mut ignored = Vec::new();
@@ -128,26 +124,26 @@ fn core0_fault(name: &'static str, class: u32, r0: u32, r1: u32, pc: u32, lock: 
 
 /// An owned panic (`xm1_witness_panic::halt`, class 2) of unit 0x0f line 1 taken with the global lock held; stock's
 /// report hook would then wait on the lock after W2.
-pub fn panic_held_lock() -> Scenario {
-    core0_fault("panic-held-lock", 2, 0x0f, 1, 0x00b2_0a10, 0x11)
+pub fn panic_held_lock(half: u32) -> Scenario {
+    core0_fault("panic-held-lock", half, 2, 0x0f, 1, 0x00b2_0a10, 0x11)
 }
 
 /// Stock `kernel_supervisor_trap`'s `svc #0x1010` at `0x4360c` (class 2, saved pc `0x43610`).
-pub fn fatal_svc() -> Scenario {
-    core0_fault("fatal-svc", 2, 0, 0, 0x0004_3610, 0)
+pub fn fatal_svc(half: u32) -> Scenario {
+    core0_fault("fatal-svc", half, 2, 0, 0, 0x0004_3610, 0)
 }
 
 /// A data abort (class 4).
-pub fn data_abort() -> Scenario {
-    core0_fault("data-abort", 4, 0x1234_5678, 0x9abc_def0, 0x0072_1b10, 0)
+pub fn data_abort(half: u32) -> Scenario {
+    core0_fault("data-abort", half, 4, 0x1234_5678, 0x9abc_def0, 0x0072_1b10, 0)
 }
 
 /// A data abort, then a second fault inside stock's sequence after W2: the nested frame once, then park.
-pub fn nested_fault() -> Scenario {
+pub fn nested_fault(half: u32) -> Scenario {
     let form = &forms::k::FORM;
     let mut machine = Machine::new();
     machine.read_step = 300;
-    machine.stage(form, 10, flag::LATCH, 0, 0);
+    machine.stage(form, half, flag::LATCH, 0, 0);
     pending_gate(&mut machine, form);
     let frame_at = 0x4004_f118 + 4;
     machine.put(frame_at + 0x3c, 0x0072_1b10);
@@ -162,10 +158,10 @@ pub fn nested_fault() -> Scenario {
 
 /// Core 1's W2 in a build without the core-1 lamp: core 1 counts the entry, and core 0's leaf streams core 1's
 /// fault frame from domain B's stock record once its status frame in flight ends.
-pub fn core1_fault() -> Scenario {
+pub fn core1_fault(half: u32) -> Scenario {
     let form = &forms::k::FORM;
     let mut machine = Machine::new();
-    machine.stage(form, 10, flag::LATCH, 0, 0);
+    machine.stage(form, half, flag::LATCH, 0, 0);
     pending_gate(&mut machine, form);
     let mut frames = Vec::new();
     run_core0(&mut machine, form, 20, &mut frames);
@@ -177,16 +173,16 @@ pub fn core1_fault() -> Scenario {
     let stores = machine.lamp.len();
     assert_eq!(fault::fault(&mut machine, form, 3, record + 4, true, false), fault::Outcome::Continue);
     assert_eq!(machine.lamp.len(), stores, "core 1 stored to the lamp without the core-1 lamp option");
-    run_core0(&mut machine, form, frame_ticks(form, 10) + 2 * 10 * channel::slots(fault::FRAME_WORDS) + 10, &mut frames);
+    run_core0(&mut machine, form, frame_ticks(form, half) + 2 * half * channel::slots(fault::FRAME_WORDS) + half, &mut frames);
     finish("core1-fault", &machine, frames, Vec::new())
 }
 
 /// KD1's form: `0xd0cf4` stays stock, so only domain B's dispatcher writes its record; core 0's leaf sees the class
 /// word and streams the fault frame with count 0.
-pub fn core1_record_only() -> Scenario {
+pub fn core1_record_only(half: u32) -> Scenario {
     let form = &forms::k::FORM;
     let mut machine = Machine::new();
-    machine.stage(form, 10, flag::LATCH, 0, 0);
+    machine.stage(form, half, flag::LATCH, 0, 0);
     pending_gate(&mut machine, form);
     let mut frames = Vec::new();
     run_core0(&mut machine, form, 20, &mut frames);
@@ -195,27 +191,27 @@ pub fn core1_record_only() -> Scenario {
     machine.put(record + 4, 0x11);
     machine.put(record + 8, 0x22);
     machine.put(record + 4 + 0x3c, 0x000d_b000);
-    run_core0(&mut machine, form, frame_ticks(form, 10) + 2 * 10 * channel::slots(fault::FRAME_WORDS) + 10, &mut frames);
+    run_core0(&mut machine, form, frame_ticks(form, half) + 2 * half * channel::slots(fault::FRAME_WORDS) + half, &mut frames);
     assert_eq!(machine.get(form.core0 + core0::FAULT_B), 0);
     finish("core1-record-only", &machine, frames, Vec::new())
 }
 
 /// The tick cell stops; core 1's failover leaf (core-1 lamp build) claims the lamp after `STALL_TICKS` of its
 /// ticks and sends the frame, and core 0's leaf stores nothing after the claim.
-pub fn tick_stopped() -> Scenario {
+pub fn tick_stopped(half: u32) -> Scenario {
     let form = &forms::k::FORM;
     let mut machine = Machine::new();
-    machine.stage(form, 10, flag::LATCH, 0, 0);
+    machine.stage(form, half, flag::LATCH, 0, 0);
     pending_gate(&mut machine, form);
     let mut ignored = Vec::new();
     run_core0(&mut machine, form, 20, &mut ignored);
     let stream = Stream::core1(form);
     let mut frames = Vec::new();
-    for _ in 0..page::STALL_TICKS + frame_ticks(form, 10) + 10 {
+    for _ in 0..page::STALL_TICKS + frame_ticks(form, half) + half {
         machine.advance_tick(true);
         leaf::core1_tick(&mut machine, form);
         if machine.get(form.core0 + core0::OWNER) != 0 {
-            note_word(&mut machine, stream, 10, &mut frames);
+            note_word(&mut machine, stream, half, &mut frames);
         }
         let stores = machine.lamp.len();
         leaf::core0_tick(&mut machine, form);
@@ -237,6 +233,16 @@ pub fn c1_cut() -> Scenario {
     finish("c1-cut", &machine, frames, Vec::new())
 }
 
-pub fn all() -> Vec<Scenario> {
-    vec![healthy(), panic_held_lock(), fatal_svc(), data_abort(), nested_fault(), core1_fault(), core1_record_only(), tick_stopped(), c1_cut()]
+/// The routes that stream at `half` ticks a half-bit.
+pub fn at(half: u32) -> Vec<Scenario> {
+    vec![
+        healthy(half),
+        panic_held_lock(half),
+        fatal_svc(half),
+        data_abort(half),
+        nested_fault(half),
+        core1_fault(half),
+        core1_record_only(half),
+        tick_stopped(half),
+    ]
 }
