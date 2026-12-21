@@ -258,7 +258,13 @@ pub mod journal {
         pub const TASK_RANGES: [(u32, u32); 1] = [(0, super::super::task_progress::RESUMED)];
         pub const TASK_GATE: u32 = 0x570;
         pub const TASK: u32 = 0x5c4;
-        pub const BYTES: u32 = 0x5d4;
+        /// A copy of `core1_regions`' settled record `[DONE, SAMPLED)`; the words other than the done word are
+        /// meaningful only when it is `SETTLED_MAGIC`.
+        pub const CORE1_REGIONS: u32 = 0x5d4;
+        pub const CORE1_REGIONS_BYTES: u32 = 16;
+        pub const CORE1_REGIONS_RANGES: [(u32, u32); 1] =
+            [(super::super::core1_regions::DONE, super::super::core1_regions::SAMPLED)];
+        pub const BYTES: u32 = 0x5e4;
         const _: () = assert!(TIMER_PROGRESS + 2 * super::super::display_progress::TIMER_ROW_BYTES == TIMER_KERNEL);
         const _: () = assert!(TIMER_KERNEL + 2 * 4 * TIMER_KERNEL_WORDS == TASK_POOL_CURSOR);
         const _: () = assert!(QUEUE + 2 * 4 * QUEUE_WORDS == GATE_CHANNEL_SAMPLES);
@@ -273,7 +279,9 @@ pub mod journal {
         const _: () = assert!(GATE_TASK_IDS.len() as u32 == super::super::helper_progress::GATE_TASKS.len() as u32);
         const _: () = assert!(OWN_FIRST + OWN_FIRST_RANGES[0].1 - OWN_FIRST_RANGES[0].0 == CRITICAL);
         const _: () = assert!(CRITICAL + 4 * CRITICAL_ADDRESSES.len() as u32 == OWN_FIRST_MAGIC);
-        const _: () = assert!(OWN_FIRST_MAGIC + 4 == TASK_MAGIC && TASK_MAGIC + TASK_RANGES[0].1 == BYTES);
+        const _: () = assert!(OWN_FIRST_MAGIC + 4 == TASK_MAGIC && TASK_MAGIC + TASK_RANGES[0].1 == CORE1_REGIONS);
+        const _: () = assert!(CORE1_REGIONS + CORE1_REGIONS_BYTES == BYTES);
+        const _: () = assert!(CORE1_REGIONS_RANGES[0].1 - CORE1_REGIONS_RANGES[0].0 == CORE1_REGIONS_BYTES);
         const _: () = assert!(super::super::task_progress::MAGIC_WORD == super::super::task_progress::BASE);
         const _: () = assert!(TASK_GATE == TASK_MAGIC + super::super::task_progress::GATE);
         const _: () = assert!(TASK == TASK_MAGIC + super::super::task_progress::READIED);
@@ -684,4 +692,52 @@ pub mod task_progress {
     pub const OUTCOME_RELEASED: u32 = 7;
     const _: () = assert!(READIED == 0x5c && WINDOW_BYTES == 0xb8 && WINDOW_BYTES <= 248);
     const _: () = assert!(BASE >= super::own_first_progress::BASE + super::own_first_progress::BYTES);
+}
+
+/// Core 1's MPU region samples (the Core1Regions passenger on loader A's `+0x1618` core-1 path), in domain B's timer
+/// arena `[0x40a5aa00,0x40a5b200)` above its 184 eight-byte nodes, written by core 1 alone through the uncached alias
+/// with IRQ masked. Two records: the first core-1 call's, and the settled one taken once image 4's saved plain window
+/// length has read 0 for `SETTLE_TICKS` ticks. Each record's done word is written last.
+pub mod core1_regions {
+    pub const BASE: u32 = 0xa5_afc0;
+    pub const ALIAS: u32 = 0x4000_0000;
+    pub const FIRST: u32 = 0x00;
+    pub const SETTLED: u32 = 0x80;
+    pub const RECORD_BYTES: u32 = 0x80;
+    /// Record offsets. `[DONE, SAMPLED)` is what the journal copies: the done word, tick cell `TICK_CELL` at the
+    /// sample, the CP14 c2 identity, and the CRC32 of the 27 sampled words as little-endian bytes: the done word, then
+    /// `[SAMPLED, CPSR)`.
+    pub const DONE: u32 = 0x00;
+    pub const TICK: u32 = 0x04;
+    pub const IDENTITY: u32 = 0x08;
+    pub const CRC: u32 = 0x0c;
+    /// RGNR at the sample, the MPUIR word (written 0), then DRBAR, DRSR and DRACR of regions 0 to 7.
+    pub const SAMPLED: u32 = 0x10;
+    pub const RGNR: u32 = SAMPLED;
+    pub const MPUIR: u32 = 0x14;
+    pub const REGIONS: u32 = 0x18;
+    pub const REGION_COUNT: u32 = 8;
+    pub const REGION_BYTES: u32 = 12;
+    pub const SAMPLED_WORDS: u32 = 27;
+    /// CPSR at the passenger's entry, and RGNR read back after its restore.
+    pub const CPSR: u32 = 0x78;
+    pub const RGNR_RESTORED: u32 = 0x7c;
+    pub const FIRST_MAGIC: u32 = u32::from_le_bytes(*b"C1R1");
+    pub const SETTLED_MAGIC: u32 = u32::from_le_bytes(*b"C1R2");
+    /// One more than the tick at which core 1 first read the saved window as settled; 0 before.
+    pub const SEEN: u32 = 0x100;
+    pub const BYTES: u32 = 0x104;
+    pub const SETTLE_TICKS: u32 = 2;
+    /// Image 4's saved plain window (base, length), written by the flashloader worker 0x73bc54 at 0x73bddc..
+    pub const SAVED_WINDOW: u32 = 0x40a6_c7e0;
+    /// Domain B's handler-context word; 0 in task context.
+    pub const HANDLER_CONTEXT_B: u32 = 0x400e_4564;
+    pub const TICK_CELL: u32 = 0x400c_0800;
+    /// The USB witness window: the settled record.
+    pub const WINDOW: u32 = SETTLED;
+    pub const WINDOW_BYTES: u32 = RECORD_BYTES;
+    const _: () = assert!(REGIONS + REGION_COUNT * REGION_BYTES == CPSR && 4 + (CPSR - SAMPLED) == 4 * SAMPLED_WORDS);
+    const _: () = assert!(FIRST_MAGIC + 0x0100_0000 == SETTLED_MAGIC && SETTLED == FIRST + RECORD_BYTES);
+    const _: () = assert!(SEEN >= SETTLED + RECORD_BYTES && RGNR_RESTORED < RECORD_BYTES && WINDOW_BYTES <= 248);
+    const _: () = assert!(BASE >= 0xa5_aa00 + 184 * 8 && BASE + BYTES <= 0xa5_b200);
 }

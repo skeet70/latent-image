@@ -19,7 +19,8 @@ use xm1_trace_wire::journal::{
 };
 #[cfg(file_service_journal_startup_probe)]
 use xm1_trace_wire::{
-    display_progress, flag_progress, helper_progress, journal::state, own_first_progress, queue_progress, semaphore_progress, task_progress,
+    core1_regions, display_progress, flag_progress, helper_progress, journal::state, own_first_progress, queue_progress, semaphore_progress,
+    task_progress,
 };
 #[cfg(file_service_journal_startup_probe)]
 use xm1_trace_wire::{Kind, Record, RECORD_BYTES};
@@ -1044,10 +1045,15 @@ fn encode_state(bytes: &mut [u8]) {
     for (index, address) in (low..high).step_by(4).enumerate() {
         put(state::PANEL_STATE + 4 * index as u32, read_word(address | DRAM_ALIAS));
     }
+    let mut captured = false;
     for engine in 0..2u32 {
         for (index, offset) in state::SCANOUT_RUNTIME_OFFSETS.into_iter().enumerate() {
             let at = state::SCANOUT_RUNTIME + 4 * (engine * state::SCANOUT_RUNTIME_OFFSETS.len() as u32 + index as u32);
-            put(at, read_word((0x9553cc + 0x58 * engine + offset) | DRAM_ALIAS));
+            let word = read_word((0x9553cc + 0x58 * engine + offset) | DRAM_ALIAS);
+            if at == state::SCANOUT_CONTROL_WITNESS {
+                captured = word & 0xff != 0;
+            }
+            put(at, word);
         }
     }
     for (index, address) in state::TIMING_ADDRESSES.into_iter().enumerate() {
@@ -1058,8 +1064,6 @@ fn encode_state(bytes: &mut [u8]) {
         put(state::IRQ_CELLS + 4 * index as u32, read_word(address | DRAM_ALIAS));
     }
     put(state::OPTIONS, read_word(state::OPTIONS_ADDRESS | DRAM_ALIAS));
-    let captured = bytes[state::SCANOUT_CONTROL_WITNESS as usize] != 0;
-    let mut put = |offset: u32, word: u32| bytes[offset as usize..offset as usize + 4].copy_from_slice(&word.to_le_bytes());
     put(state::SCANOUT_CONTROL, if captured { read_word(state::SCANOUT_CONTROL_ADDRESS) } else { 0 });
     put_words(&mut put, &state::GUARD_COUNT_ADDRESSES, state::GUARD_COUNTS);
     put_words(&mut put, &state::ENGINE_SELECTION_ADDRESSES, state::ENGINE_SELECTION);
@@ -1101,6 +1105,7 @@ fn encode_state(bytes: &mut [u8]) {
     copy_page(&mut put, own_first_progress::ALIAS | own_first_progress::BASE, own_first_progress::MAGIC, state::OWN_FIRST_MAGIC, &state::OWN_FIRST_RANGES, state::OWN_FIRST);
     put_words(&mut put, &state::CRITICAL_ADDRESSES, state::CRITICAL);
     copy_ranges(&mut put, task_progress::ALIAS | task_progress::BASE, &state::TASK_RANGES, state::TASK_MAGIC);
+    copy_ranges(&mut put, core1_regions::ALIAS | (core1_regions::BASE + core1_regions::SETTLED), &state::CORE1_REGIONS_RANGES, state::CORE1_REGIONS);
     encode_semaphores(&mut bytes[state::SEMAPHORE as usize..state::FLAG as usize]);
 }
 

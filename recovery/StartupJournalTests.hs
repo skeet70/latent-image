@@ -269,4 +269,15 @@ main = do
   expect "without the task page magic the counters read 0 and the state bytes are still decoded"
     (fmap (\text -> contains "\"wakes_readied\":0" text && contains "\"last_service\":\"none\"" text) (tasksField (k7a (0 : drop 1 asleep))) == Just True)
   expect "a K6 startup-state block has no task-service fields" (stateFieldOf "task_services" seedSlot (k6 held) == Nothing)
+  let core1 field = k7a (asleep ++ field)
+      core1Field = fmap (L.unpack . encode) . stateFieldOf "core1_regions" seedSlot
+  -- 0xfa6c641c is zlib's CRC32 of the 27 predicted words, computed outside this module.
+  expect "a settled record whose CRC is the body prediction's matches it"
+    (fmap (\text -> contains "\"settled\":true" text && contains "\"tick\":1200" text && contains "\"identity\":\"0x8003\"" text
+      && contains "\"matches_body_prediction\":true" text) (core1Field (core1 [0x32523143, 1200, 0x8003, 0xfa6c641c])) == Just True)
+  expect "a settled record with another CRC does not match"
+    (fmap (contains "\"matches_body_prediction\":false") (core1Field (core1 [0x32523143, 1200, 0x8003, 0x3c807308])) == Just True)
+  expect "an unsettled record does not match even with the predicted CRC"
+    (fmap (\text -> contains "\"settled\":false" text && contains "\"matches_body_prediction\":false" text)
+      (core1Field (core1 [0x31523143, 1200, 0x8003, 0xfa6c641c])) == Just True)
   putStrLn "startup journal tests passed"

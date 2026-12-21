@@ -34,8 +34,8 @@ generationTag = "XM1JNL01BOOTJ003"
 -- CRC. The S3 layout holds 0x314 bytes of it; K1's adds the timer fields at 0x314..0x370, K2's the queue
 -- fields at 0x370..0x3c0, K3's the semaphore fields at 0x3c0..0x474, K4's the flag fields at 0x474..0x4e0, K5's
 -- the helper fields at 0x4e0..0x540, K6's the own-first fields at 0x540..0x568, K7a's the task-service fields at
--- 0x568..0x5d4.
-stateMinimumBytes, timerStateBytes, queueStateBytes, semaphoreStateBytes, flagStateBytes, helperStateBytes, ownFirstStateBytes, taskStateBytes :: Int
+-- 0x568..0x5d4, the core-1 region field at 0x5d4..0x5e4.
+stateMinimumBytes, timerStateBytes, queueStateBytes, semaphoreStateBytes, flagStateBytes, helperStateBytes, ownFirstStateBytes, taskStateBytes, core1StateBytes :: Int
 stateMinimumBytes = 0x314
 timerStateBytes = 0x370
 queueStateBytes = 0x3c0
@@ -44,6 +44,25 @@ flagStateBytes = 0x4e0
 helperStateBytes = 0x540
 ownFirstStateBytes = 0x568
 taskStateBytes = 0x5d4
+core1StateBytes = 0x5e4
+
+-- | `xm1_trace_wire::core1_regions::SETTLED_MAGIC`, "C1R2".
+core1SettledMagic :: Word32
+core1SettledMagic = 0x32523143
+
+-- | The settled core-1 record's 27 sampled words as reports/core1-mpu-regions.md predicts them for the body: the done
+-- word, RGNR 7 (the last select, image 4's region-7 clear), the MPUIR word 0 (the passenger does not read it), then
+-- DRBAR, DRSR and DRACR of regions 0-4 from boot record 2's setter 0x119e4 and regions 5-7 cleared by image 4's
+-- 0x61c724.
+core1PredictedWords :: [Word32]
+core1PredictedWords =
+  [ core1SettledMagic, 7, 0
+  , 0x00000000, 0x3b, 0x303, 0x40000000, 0x3b, 0x30c, 0x80000000, 0x3d, 0x305, 0xfff00000, 0x17, 0x30c
+  , 0xffff0000, 0x1f, 0x303, 0, 0, 0, 0, 0, 0, 0, 0, 0 ]
+
+-- | CRC32 of 'core1PredictedWords' as little-endian bytes, the journal field's comparand.
+core1PredictedCrc :: Word32
+core1PredictedCrc = crc32 (B.pack [fromIntegral (word `shiftR` (8 * i)) | word <- core1PredictedWords, i <- [0 .. 3]])
 
 wordAt :: B.ByteString -> Int -> Word32
 wordAt bytes at = sum [fromIntegral (B.index bytes (at + i)) * 256 ^ i | i <- [0 .. 3 :: Int]]
@@ -306,7 +325,8 @@ stateJson block = object (
   ++ ["flag" .= flagJson | length block >= flagStateBytes `div` 4]
   ++ ["helper" .= helperJson | length block >= helperStateBytes `div` 4]
   ++ ["own_first" .= ownFirstJson | length block >= ownFirstStateBytes `div` 4]
-  ++ ["task_services" .= taskServicesJson | length block >= taskStateBytes `div` 4])
+  ++ ["task_services" .= taskServicesJson | length block >= taskStateBytes `div` 4]
+  ++ ["core1_regions" .= core1Json | length block >= core1StateBytes `div` 4])
   where
     at :: Int -> Word32
     at offset = if offset `div` 4 < length block then block !! (offset `div` 4) else 0
@@ -589,6 +609,12 @@ stateJson block = object (
       [ "slot" .= (taskGateIds !! index), "last_service" .= serviceName (op .&. 0xfff), "outcome" .= outcomeName ((op `shiftR` 16) .&. 7)
       , "state" .= (state .&. 0xff), "priority" .= ((state `shiftR` 8) .&. 0xff)
       , "flags" .= ((state `shiftR` 16) .&. 0xff), "queued_wakeup" .= testBit state 17, "tick" .= taskWord (3 + 3 * index) ]
+    -- `core1_regions`' settled record from 0x5d4: done word, tick, CP14 identity, CRC32 of its 27 sampled words.
+    core1Settled = at 0x5d4 == core1SettledMagic
+    core1Json = object
+      [ "settled" .= core1Settled, "done" .= hex (at 0x5d4), "tick" .= at 0x5d8, "identity" .= hex (at 0x5dc)
+      , "crc32" .= hex (at 0x5e0), "predicted_crc32" .= hex core1PredictedCrc
+      , "matches_body_prediction" .= (core1Settled && at 0x5e0 == core1PredictedCrc) ]
     taskServicesJson = object
       [ "page" .= taskPage
       , "build" .= taskWord 0, "wakes_readied" .= taskWord counts, "wakes_queued" .= taskWord (counts + 1)
