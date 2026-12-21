@@ -417,15 +417,20 @@ enum Open {
     Callback { call: usize, callback: usize, lr: u32, sp: u32 },
 }
 /// One execution of a watched instruction: its clocks (global and per core), its registers and status words, the task
-/// whose stack holds `sp` (domain, slot, id; from the stock task definitions) and the stack words from `sp` up, which
-/// hold the caller chain's saved `lr`s (none when `sp`, as in IRQ mode at the vector, is not mapped).
+/// whose stack holds `sp` (domain, slot, id; from the stock task definitions) and up to `stack_words` stack words from
+/// `sp` up, which hold the caller chain's saved `lr`s (none when `sp`, as in IRQ mode at the vector, is not mapped).
+/// `registers` is r0-r3 and `upper_registers` r4-r12.
 #[derive(Serialize)]
 struct StoreHit { index: usize, pc: u32, core: usize, tick: u64, instructions: u64, core_instructions: [u64; 2], sp: u32, lr: u32,
-    cpsr: u32, spsr: u32, registers: [u32; 4], task: Option<[u32; 3]>, stack: Vec<u32> }
+    cpsr: u32, spsr: u32, registers: [u32; 4], upper_registers: [u32; 9], fpexc: u32, fpscr: u32, cpacr: u32, tpidrurw: u32,
+    task: Option<[u32; 3]>, stack: Vec<u32> }
+/// Stack words per hit unless `XM1_SCANOUT_WATCH_STACK_WORDS` sets another count.
 const STORE_STACK_WORDS: u32 = 128;
-fn store_hit(machine: &Machine, core: usize, pc: u32, index: usize) -> Result<StoreHit, String> {
+fn store_hit(machine: &Machine, core: usize, pc: u32, index: usize, stack_words: u32) -> Result<StoreHit, String> {
     let sp = register(machine, core, 13)?;
     let registers = [register(machine, core, 0)?, register(machine, core, 1)?, register(machine, core, 2)?, register(machine, core, 3)?];
+    let mut upper_registers = [0; 9];
+    for (number, value) in (4u8..).zip(upper_registers.iter_mut()) { *value = register(machine, core, number)?; }
     let mut task = None;
     for (domain, (ids, definitions)) in [(0x0006_22d4u32, 0x0005_beacu32), (0x000f_2294, 0x000e_be6c)].into_iter().enumerate() {
         for slot in 1..=120u32 {
@@ -437,12 +442,16 @@ fn store_hit(machine: &Machine, core: usize, pc: u32, index: usize) -> Result<St
         }
     }
     // Core 0's ATCM ends at the IRQ stack top.
-    let count = if (IRQ_STACK.0..IRQ_STACK.1).contains(&sp) { ((IRQ_STACK.1 - sp) / 4).min(STORE_STACK_WORDS) } else { STORE_STACK_WORDS };
+    let count = if (IRQ_STACK.0..IRQ_STACK.1).contains(&sp) { ((IRQ_STACK.1 - sp) / 4).min(stack_words) } else { stack_words };
     let status = |register: arm::Register| u32::try_from(machine.session.board.read_register(core, Register::Arm32(register))?)
         .map_err(|error| error.to_string());
+    let tpidrurw = u32::try_from(machine.session.board.cpu(core)?.coprocessor(arm::Coprocessor {
+        cp: 15, opc1: 0, crn: 13, crm: 0, opc2: 2, secure: 0, wide: false,
+    }, None)?).map_err(|_| "TPIDRURW exceeds 32 bits")?;
     Ok(StoreHit { index, pc, core, tick: machine.session.board.now(), instructions: machine.instructions(),
         core_instructions: core_instructions(machine)?, sp, lr: register(machine, core, 14)?,
-        cpsr: status(arm::Register::Cpsr)?, spsr: status(arm::Register::Spsr)?, registers, task,
+        cpsr: status(arm::Register::Cpsr)?, spsr: status(arm::Register::Spsr)?, registers, upper_registers,
+        fpexc: status(arm::Register::Fpexc)?, fpscr: status(arm::Register::Fpscr)?, cpacr: status(arm::Register::Cpacr)?, tpidrurw, task,
         stack: core_words(machine, core, sp, count as usize).unwrap_or_default() })
 }
 fn words_at(machine: &Machine, address: u32) -> Result<u32, String> { Ok(words(machine, address, 1)?[0]) }
@@ -678,6 +687,7 @@ struct Run<'a> {
     /// `XM1_SCANOUT_WATCH_STORE=PC[,PC...]` (hex): every execution of the instruction at each PC, in order, written to
     /// `store-hits.json`.
     watched: Vec<u32>,
+    stack_words: u32,
     /// `XM1_SCANOUT_WATCH_TICKS=LOW:HIGH[,LOW:HIGH...]` (decimal board ticks, high exclusive): watched pcs are recorded
     /// only inside these windows; empty records everywhere.
     watch_ticks: Vec<(u64, u64)>,
@@ -804,7 +814,7 @@ impl Run<'_> {
             let pc = register(&self.machine, core, 15)?;
             let now = self.machine.session.board.now();
             if self.watched.contains(&(pc & !ALIAS)) && in_windows(&self.watch_ticks, now) {
-                self.store_hits.push(store_hit(&self.machine, core, pc & !ALIAS, self.store_hits.len())?);
+                self.store_hits.push(store_hit(&self.machine, core, pc & !ALIAS, self.store_hits.len(), self.stack_words)?);
             }
             if self.inputs.route.engine_zero() && pc & !ALIAS == SELECTION_COPY {
                 let request = register(&self.machine, core, 1)?;
@@ -998,11 +1008,13 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     let watch_ticks = std::env::var("XM1_SCANOUT_WATCH_TICKS").ok().map(|value| value.split(',').map(|window| window.split_once(':')
         .and_then(|(low, high)| Some((low.parse::<u64>().ok()?, high.parse::<u64>().ok()?))).filter(|(low, high)| low < high)
         .ok_or("XM1_SCANOUT_WATCH_TICKS is LOW:HIGH[,LOW:HIGH...]")).collect::<Result<Vec<_>, _>>()).transpose()?.unwrap_or_default();
+    let stack_words = std::env::var("XM1_SCANOUT_WATCH_STACK_WORDS").ok().map(|value| value.parse::<u32>().map_err(|error| error.to_string()))
+        .transpose()?.unwrap_or(STORE_STACK_WORDS);
     let fetch_profile = std::env::var_os("XM1_SCANOUT_FETCH_PROFILE").map(|_| Vec::new());
     require(fetch_profile.is_none() || !watch_ticks.is_empty(), "XM1_SCANOUT_FETCH_PROFILE needs XM1_SCANOUT_WATCH_TICKS")?;
     let irq_events = std::env::var("XM1_SCANOUT_IRQ_EVENTS").ok().map(|value| value.parse::<usize>().map_err(|error| error.to_string())).transpose()?;
     if irq_events.is_some() { machine.session.board.observe_transactions(irq_events); }
-    let mut run = Run { inputs, machine, observer, watch: None, maps, points: Vec::new(), checkpoints: Vec::new(), frames: Vec::new(), forced_selections: 0, watched, watch_ticks, fetch_profile, irq_events, timing_writes: Vec::new(), store_hits: Vec::new(), shift: 0 };
+    let mut run = Run { inputs, machine, observer, watch: None, maps, points: Vec::new(), checkpoints: Vec::new(), frames: Vec::new(), forced_selections: 0, watched, stack_words, watch_ticks, fetch_profile, irq_events, timing_writes: Vec::new(), store_hits: Vec::new(), shift: 0 };
     run.begin()?;
     let result = if inputs.route.sd() { run.sd_route(vector_tick) } else { run.route() };
     let drained = run.drain(false);
