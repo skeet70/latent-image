@@ -74,6 +74,14 @@ fn the_status_word_carries_the_mask_and_the_pending_gate_input() {
     assert_eq!(word & 0xff, 0x2b);
     assert_eq!(word >> page::status::CODE_SHIFT & 0xf, 1);
     assert_ne!(word & page::status::PENDING, 0);
+    assert_eq!(word >> 29, 0b101, "machine 5 and Task 1 pending, machine 2 not");
+    machine.put_half(form.gate.machine5, 0);
+    machine.put_half(form.gate.machine2, 3);
+    machine.put_byte(form.gate.task1_state, 4);
+    let (word, code) = leaf::status(&mut machine, form);
+    assert_eq!(code, 4);
+    assert_eq!(word >> 29, 0b010, "machine 2 pending alone");
+    assert_eq!(word & 0xff, 0x2b);
     assert_eq!(leaf::stall_code(3, 0, false, false), 4);
     assert_eq!(leaf::stall_code(7, 0, true, false), 6);
     assert_eq!(leaf::stall_code(7, 0, true, true), 0);

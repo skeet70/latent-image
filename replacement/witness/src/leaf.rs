@@ -52,10 +52,22 @@ pub fn stall_code(machine2: u16, machine5: u16, gate_passed: bool, task1_started
 pub fn status<B: Bus>(bus: &mut B, form: &Form) -> (u32, u32) {
     let base = form.core0;
     let mask = bus.load32(form.gate.mask);
-    let code = stall_code(bus.load16(form.gate.machine2), bus.load16(form.gate.machine5), mask == 0x3f, bus.load8(form.gate.task1_state) != 0);
+    let machine2 = bus.load16(form.gate.machine2);
+    let machine5 = bus.load16(form.gate.machine5);
+    let task1_started = bus.load8(form.gate.task1_state) != 0;
+    let code = stall_code(machine2, machine5, mask == 0x3f, task1_started);
     let mut word = (mask & 0xff) << status::MASK_SHIFT | code << status::CODE_SHIFT;
     if code != 0 {
         word |= status::PENDING;
+    }
+    if machine5 == 1 {
+        word |= status::MACHINE5_PENDING;
+    }
+    if (1..=4).contains(&machine2) {
+        word |= status::MACHINE2_PENDING;
+    }
+    if !task1_started {
+        word |= status::TASK1_PENDING;
     }
     if core1_faulted(bus, form) {
         word |= status::CORE1_FAULT;
