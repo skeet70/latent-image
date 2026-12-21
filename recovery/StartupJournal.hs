@@ -12,6 +12,7 @@ import Data.Int (Int32)
 import qualified Data.ByteString as B
 import qualified Data.Map.Strict as M
 import Data.Word (Word16, Word32)
+import JournalTable (Page (..), PageRows (..), splitRows)
 import Numeric (showHex)
 import qualified Replacement.Trace.Decode as D
 import Replacement.Trace.Layout (kindFromByte, parseRecord, recordBytes, recordKindByte)
@@ -31,11 +32,18 @@ seedTag = "XM1JNL01BOOTJ001"
 generationTag = "XM1JNL01BOOTJ003"
 
 -- | The startup-state block (`xm1_trace_wire::journal::state`), right after Task 28's stack field, runs to the
--- CRC. The S3 layout holds 0x314 bytes of it; K1's adds the timer fields at 0x314..0x370, K2's the queue
--- fields at 0x370..0x3c0, K3's the semaphore fields at 0x3c0..0x474, K4's the flag fields at 0x474..0x4e0, K5's
+-- CRC. In an STB1 block the S3 layout holds 0x314 bytes of it; K1's adds the timer fields at 0x314..0x370, K2's the
+-- queue fields at 0x370..0x3c0, K3's the semaphore fields at 0x3c0..0x474, K4's the flag fields at 0x474..0x4e0, K5's
 -- the helper fields at 0x4e0..0x540, K6's the own-first fields at 0x540..0x568, K7a's the task-service fields at
--- 0x568..0x5d4, K8's the cyclic fields at 0x5d4..0x5e4.
-stateMinimumBytes, timerStateBytes, queueStateBytes, semaphoreStateBytes, flagStateBytes, helperStateBytes, ownFirstStateBytes, taskStateBytes, cyclicStateBytes :: Int
+-- 0x568..0x5d4. An STB2 block keeps the fields below 0x370, holds the sampled queue, semaphore and critical words at
+-- 0x370..0x400 and the skipped-row count at 0x400, and copies the counter pages' words in table rows from 0x404.
+stateRowsAt :: Int
+stateRowsAt = 0x404
+
+stateTableMagic :: Word32
+stateTableMagic = 0x32425453
+
+stateMinimumBytes, timerStateBytes, queueStateBytes, semaphoreStateBytes, flagStateBytes, helperStateBytes, ownFirstStateBytes, taskStateBytes :: Int
 stateMinimumBytes = 0x314
 timerStateBytes = 0x370
 queueStateBytes = 0x3c0
@@ -44,7 +52,6 @@ flagStateBytes = 0x4e0
 helperStateBytes = 0x540
 ownFirstStateBytes = 0x568
 taskStateBytes = 0x5d4
-cyclicStateBytes = 0x5e4
 
 wordAt :: B.ByteString -> Int -> Word32
 wordAt bytes at = sum [fromIntegral (B.index bytes (at + i)) * 256 ^ i | i <- [0 .. 3 :: Int]]
@@ -117,7 +124,8 @@ decodeGeneration sites bytes = do
   unless (validCrc bytes) (Left "the generation's CRC differs")
   unless (generation >= 2 && generation <= 5) (Left ("generation " ++ show generation ++ " is not a journal generation"))
   (ring, wrap, stateAt) <- decodeRing sites bytes
-  unless (stateAt + stateMinimumBytes <= crcAt && wordAt bytes stateAt == 0x31425453) (Left "the startup-state block is absent or leaves the slot")
+  unless (stateAt + stateMinimumBytes <= crcAt && wordAt bytes stateAt `elem` [0x31425453, stateTableMagic])
+    (Left "the startup-state block is absent or leaves the slot")
   let readStatuses = [wordAt bytes 28, wordAt bytes 32]
       root = map (wordAt bytes) [40, 44 .. 100]
       application = map (wordAt bytes) [104, 108 .. 164]
@@ -302,16 +310,40 @@ stateJson block = object (
       , "wait_failures" .= at 0x30c, "drain" .= at 0x310 ]
   , "progress" .= progressJson ]
   ++ ["timer" .= timerJson | length block >= timerStateBytes `div` 4]
-  ++ ["queue" .= queueJson | length block >= queueStateBytes `div` 4]
-  ++ ["semaphore" .= semaphoreJson | length block >= semaphoreStateBytes `div` 4]
-  ++ ["flag" .= flagJson | length block >= flagStateBytes `div` 4]
-  ++ ["helper" .= helperJson | length block >= helperStateBytes `div` 4]
-  ++ ["own_first" .= ownFirstJson | length block >= ownFirstStateBytes `div` 4]
-  ++ ["task_services" .= taskServicesJson | length block >= taskStateBytes `div` 4]
-  ++ ["cyclics" .= cyclicsJson | length block >= cyclicStateBytes `div` 4, at 0x5d4 == 0x31505943])
+  ++ ["queue" .= queueJson | holds queueStateBytes]
+  ++ ["semaphore" .= semaphoreJson | holds semaphoreStateBytes]
+  ++ ["flag" .= flagJson | holds flagStateBytes]
+  ++ ["helper" .= helperJson | holds helperStateBytes]
+  ++ ["own_first" .= ownFirstJson | holds ownFirstStateBytes]
+  ++ ["task_services" .= taskServicesJson | holds taskStateBytes]
+  ++ ["journal_rows" .= rowsJson | table]
+  ++ ["exception_words" .= exceptionJson words_ | (name, True, words_) <- tableGroups, name == "exception_words"])
   where
     at :: Int -> Word32
     at offset = if offset `div` 4 < length block then block !! (offset `div` 4) else 0
+    table = at 0 == stateTableMagic
+    holds bytes = table || length block >= bytes `div` 4
+    (gateChannelsAt, lastErrorAt, namedAt, gateWaitsAt, criticalAt) =
+      if table then (0x370, 0x378, 0x37c, 0x39c, 0x3ec) else (0x3b0, 0x3b8, 0x400, 0x420, 0x550)
+    (groups, pageRows) = splitRows (drop (stateRowsAt `div` 4) block)
+    -- A page's words in its `JournalTable` span order, from the table rows or from their STB1 offsets.
+    pageOf name legacy = if table then concat [rowsWords p | p <- pageRows, pageName (rowsPage p) == name] else legacy
+    words' offset count = [at (offset + 4 * i) | i <- [0 .. count - 1]]
+    nth list index = if index < length list then list !! index else 0
+    queueWords = pageOf "queue" (at 0x3bc : words' 0x370 16)
+    semaphoreWords = pageOf "semaphore" (at 0x470 : words' 0x3c0 16)
+    flagWords = pageOf "flag" (at 0x4dc : words' 0x474 14 ++ words' 0x4ac 12)
+    helperWords = pageOf "helper" (at 0x53c : words' 0x4e0 13 ++ words' 0x514 10)
+    ownFirstWords = pageOf "own_first" (at 0x564 : words' 0x540 4)
+    taskWords = pageOf "task_services" (words' 0x568 27)
+    tableGroups = [(pageName (rowsPage p), rowsInTable p, rowsWords p) | table, p <- pageRows]
+    -- Domain A's VFP owner (all ones while no task has trapped), then the A and B exception-record class words.
+    exceptionJson words_ = object
+      [ "vfp_owner_a" .= hex (nth words_ 0), "vfp_never_trapped_a" .= (nth words_ 0 == 0xffffffff)
+      , "exception_class_a" .= hex (nth words_ 1), "exception_class_b" .= hex (nth words_ 2) ]
+    rowsJson = object
+      [ "group_word" .= hex groups, "pages" .= [pageName (rowsPage p) | p <- pageRows, rowsInTable p]
+      , "skipped" .= at 0x400 ]
     half offset = let word = at (offset - offset `mod` 4) in if offset `mod` 4 == 0 then word `mod` 0x10000 else word `div` 0x10000
     range offset count = [hex (at (offset + 4 * i)) | i <- [0 .. count - 1]]
     taskJson offset = object
@@ -383,8 +415,8 @@ stateJson block = object (
       [ "a" .= domainJson 0, "b" .= domainJson 1, "task_pool_cursor" .= hex cursor
       , "causes" .= (causes :: [String]) ]
     -- `queue_progress` is present when its staged magic "QPG1" reads back.
-    queuePage = at 0x3bc == 0x31475051
-    queueWord domain index = at (0x370 + 32 * domain + 4 * index)
+    queuePage = nth queueWords 0 == 0x31475051
+    queueWord domain index = nth queueWords (1 + 8 * domain + index)
     low word = word .&. 0xffff
     high word = word `shiftR` 16
     idName :: Word32 -> String
@@ -393,8 +425,8 @@ stateJson block = object (
     -- A tally: a count in the low half, the id it last counted in the high half.
     tally domain index name idKey = let word = queueWord domain index in
       [fromString' name .= low word, fromString' idKey .= idName (high word)]
-    gateSample index = let word = at (0x3b0 + 4 * index) in
-      (word .&. 0xff, (word `shiftR` 8) .&. 0xff, (word `shiftR` 16) .&. 0xff, word `shiftR` 24)
+    gateSample index = let sample = at (gateChannelsAt + 4 * index) in
+      (sample .&. 0xff, (sample `shiftR` 8) .&. 0xff, (sample `shiftR` 16) .&. 0xff, sample `shiftR` 24)
     queueCauses = concat
       [ [ cause ++ "-" ++ label ++ ":" ++ idName (high w)
         | (cause, index) <- [("queue-full-drop", 0), ("pool-placeholder", 3), ("pool-exhausted", 4), ("release-divergent", 5), ("create-divergent", 6)]
@@ -416,15 +448,15 @@ stateJson block = object (
       [ "page" .= queuePage
       , "a" .= queueDomainJson 0, "b" .= queueDomainJson 1
       , "channel_0x3b" .= gateJson 0, "channel_0x22" .= gateJson 1
-      , "dispatch_last_error" .= (fromIntegral (at 0x3b8) :: Int32)
+      , "dispatch_last_error" .= (fromIntegral (at lastErrorAt) :: Int32)
       , "causes" .= (queueCauses :: [String]) ]
     -- `semaphore_progress` is present when its staged magic "SPG1" reads back.
-    semaphorePage = at 0x470 == 0x31475053
-    semaphoreWord domain index = at (0x3c0 + 32 * domain + 4 * index)
+    semaphorePage = nth semaphoreWords 0 == 0x31475053
+    semaphoreWord domain index = nth semaphoreWords (1 + 8 * domain + index)
     namedIds = [53, 22] :: [Word32]
-    named index = let word i = at (0x400 + 16 * index + 4 * i) in (word 0, word 1, word 2, word 3)
+    named index = let field i = at (namedAt + 16 * index + 4 * i) in (field 0, field 1, field 2, field 3)
     gateIds = [1, 28, 34, 59, 73] :: [Word32]
-    gateTask index = let word i = at (0x420 + 16 * index + 4 * i) in (word 0, word 1, word 2, word 3)
+    gateTask index = let field i = at (gateWaitsAt + 16 * index + 4 * i) in (field 0, field 1, field 2, field 3)
     -- Domain A's semaphore number for a waited queue address inside its control table (A 0x4005af0c, 16 B each).
     semaphoreOf queue
       | queue >= 0x4005af0c && queue < 0x4005af0c + 16 * 250 && (queue - 0x4005af0c) `mod` 16 == 0 =
@@ -469,12 +501,12 @@ stateJson block = object (
       , "named" .= [namedJson index | index <- [0 .. length namedIds - 1]]
       , "gate_tasks" .= [gateTaskJson index | index <- [0 .. length gateIds - 1]]
       , "causes" .= (semaphoreCauses :: [String]) ]
-    -- `flag_progress` is present when its staged magic "FPG1" reads back. Domain A's summary is 10 words from
-    -- 0x474, domain B's first four from 0x49c, the named rows 16 B each from 0x4ac.
-    flagPage = at 0x4dc == 0x31475046
-    flagWord domain index = at (if domain == (0 :: Int) then 0x474 + 4 * index else 0x49c + 4 * index)
+    -- `flag_progress` is present when its staged magic "FPG1" reads back. Domain A's summary is 10 words after the
+    -- magic, domain B's first four follow, then the named rows of four words each.
+    flagPage = nth flagWords 0 == 0x31475046
+    flagWord domain index = nth flagWords (if domain == (0 :: Int) then 1 + index else 11 + index)
     flagIds = [28, 72, 73] :: [Word32]
-    flagNamed index = let word i = at (0x4ac + 16 * index + 4 * i) in (word 0, word 1, word 2, word 3)
+    flagNamed index = let field i = nth flagWords (15 + 4 * index + i) in (field 0, field 1, field 2, field 3)
     -- `flag-timeout` counts every -50 a timed wait returned, ordinary finite expiries and timeout 0 included.
     flagCauses =
       [ cause ++ "-a:" ++ show (high w)
@@ -499,10 +531,10 @@ stateJson block = object (
              , "task_sets" .= low (flagWord 1 3), "handler_sets" .= high (flagWord 1 3) ])
       , "named" .= [flagNamedJson index | index <- [0 .. length flagIds - 1]]
       , "causes" .= (flagCauses :: [String]) ]
-    -- `helper_progress` is present when its staged magic "HPG1" reads back. Its first 13 summary words are copied
-    -- from 0x4e0, the gate-task rows 8 B each from 0x514.
-    helperPage = at 0x53c == 0x31475048
-    helperWord index = at (0x4e0 + 4 * index)
+    -- `helper_progress` is present when its staged magic "HPG1" reads back. Its first 13 summary words follow the
+    -- magic, then the gate-task rows of two words each.
+    helperPage = nth helperWords 0 == 0x31475048
+    helperWord index = nth helperWords (1 + index)
     helperName :: Word32 -> String
     helperName code = case code of
       1 -> "release"
@@ -511,9 +543,9 @@ stateJson block = object (
       4 -> "timed-enqueue"
       5 -> "arm"
       _ -> "none"
-    helperGateJson index = let row = at (0x514 + 8 * index) in object
+    helperGateJson index = let row = nth helperWords (14 + 2 * index) in object
       [ "id" .= (gateIds !! index), "helper" .= helperName (row `shiftR` 24)
-      , "caller_return" .= hex (row .&. 0xffffff), "tick" .= at (0x518 + 8 * index) ]
+      , "caller_return" .= hex (row .&. 0xffffff), "tick" .= nth helperWords (15 + 2 * index) ]
     -- Release anomalies stock does not check.
     helperCauses =
       [ cause ++ "-a:" ++ show count
@@ -529,10 +561,10 @@ stateJson block = object (
       , "wait_block_null" .= low (helperWord 11), "not_waiting" .= high (helperWord 11), "control_count" .= helperWord 12
       , "gate_tasks" .= [helperGateJson index | index <- [0 .. length gateIds - 1]]
       , "causes" .= (helperCauses :: [String]) ]
-    -- `own_first_progress` is present when its staged magic "OFP1" reads back at 0x564. Its build id and three
-    -- core-0 call counts are copied from 0x540; the five sampled words from 0x550 are read whether or not it is.
-    ownFirstPage = at 0x564 == 0x3150464f
-    ownFirstWord index = if ownFirstPage then at (0x540 + 4 * index) else 0
+    -- `own_first_progress` is present when its staged magic "OFP1" reads back. Its build id and three core-0 call
+    -- counts follow the magic; the five critical words are sampled whether or not it is.
+    ownFirstPage = nth ownFirstWords 0 == 0x3150464f
+    ownFirstWord index = if ownFirstPage then nth ownFirstWords (1 + index) else 0
     lockHolder :: Word32 -> String
     lockHolder word = case word of
       0 -> "free"
@@ -544,12 +576,12 @@ stateJson block = object (
     ownFirstJson = object
       [ "page" .= ownFirstPage, "build" .= ownFirstWord 0
       , "core_index_calls" .= ownFirstWord 1, "context_calls" .= ownFirstWord 2, "task_id_calls" .= ownFirstWord 3
-      , "global_lock" .= hex (at 0x550), "global_lock_holder" .= lockHolder (at 0x550)
-      , "nested_critical" .= at 0x554, "context_a" .= hex (at 0x558), "context_b" .= hex (at 0x55c)
-      , "dispatch_enabled_a" .= hex (at 0x560) ]
-    -- `task_progress` is present when its staged magic "TKP1" reads back at 0x568. Its build id follows, then its gate
-    -- rows (slot offset | outcome << 16, T+0x0c, tick) from 0x570 and its four wake and sleep counts from 0x5c4.
-    taskPage = at 0x568 == 0x31504b54
+      , "global_lock" .= hex (at criticalAt), "global_lock_holder" .= lockHolder (at criticalAt)
+      , "nested_critical" .= at (criticalAt + 4), "context_a" .= hex (at (criticalAt + 8)), "context_b" .= hex (at (criticalAt + 12))
+      , "dispatch_enabled_a" .= hex (at (criticalAt + 16)) ]
+    -- `task_progress` is present when its staged magic "TKP1" reads back. Its build id follows, then its gate rows
+    -- (slot offset | outcome << 16, T+0x0c, tick) and its four wake and sleep counts.
+    taskPage = nth taskWords 0 == 0x31504b54
     taskGateIds = [1, 28, 34, 59, 71, 72, 73] :: [Word32]
     serviceName :: Word32 -> String
     serviceName slot = case slot of
@@ -575,7 +607,7 @@ stateJson block = object (
       0x140 -> "disable-dispatch"
       0x144 -> "enable-dispatch"
       _ -> "none"
-    taskWord index = if taskPage then at (0x56c + 4 * index) else 0
+    taskWord index = if taskPage then nth taskWords (1 + index) else 0
     counts = 1 + 3 * length taskGateIds
     outcomeName :: Word32 -> String
     outcomeName code = case code of
@@ -589,20 +621,6 @@ stateJson block = object (
       _ -> "done"
     taskGateJson index = let op = taskWord (1 + 3 * index) in object
       [ "slot" .= (taskGateIds !! index), "last_service" .= serviceName (op .&. 0xfff), "outcome" .= outcomeName ((op `shiftR` 16) .&. 7) ]
-    -- K8's cyclic words, present when the `cyclic_progress` magic "CYP1" reads back at 0x5d4: the page's calls
-    -- (create, delete, start, stop bytes), the summary (active and never-expired row slots 57..64, active-delete and
-    -- range hazards, refusals) and the active row whose last expiry is oldest.
-    cyclicRowSlots bits = [57 + row | row <- [0 .. 7 :: Word32], testBit bits (fromIntegral row)]
-    cyclicSummary = at 0x5dc
-    cyclicOldest = at 0x5e0
-    cyclicsJson = object
-      [ "creates" .= (at 0x5d8 .&. 0xff), "deletes" .= ((at 0x5d8 `shiftR` 8) .&. 0xff)
-      , "starts" .= ((at 0x5d8 `shiftR` 16) .&. 0xff), "stops" .= (at 0x5d8 `shiftR` 24)
-      , "active_slots" .= cyclicRowSlots (cyclicSummary .&. 0xff), "silent_slots" .= cyclicRowSlots ((cyclicSummary `shiftR` 8) .&. 0xff)
-      , "active_deletes" .= ((cyclicSummary `shiftR` 16) .&. 0xf), "range_refusals" .= ((cyclicSummary `shiftR` 20) .&. 0xf)
-      , "refusals" .= (cyclicSummary `shiftR` 24)
-      , "oldest_slot" .= (if cyclicOldest == 0 then Nothing else Just (56 + (cyclicOldest `shiftR` 28)))
-      , "oldest_expiry_tick" .= (cyclicOldest .&. 0x0fffffff) ]
     taskServicesJson = object
       [ "page" .= taskPage
       , "build" .= taskWord 0, "wakes_readied" .= taskWord counts, "wakes_queued" .= taskWord (counts + 1)

@@ -7,6 +7,8 @@ use crate::cold_receipt::{self, CompletedPlayback as Sample};
 use crate::cold_receipt;
 use crate::completion::{self, ClientStatus, Media, ReadinessMode};
 use crate::handles::Tag;
+#[cfg(file_service_journal_startup_probe)]
+use crate::journal_rows::copy_rows;
 use crate::media_io::{Device, Sectors};
 #[cfg(file_service_journal_startup_probe)]
 use crate::stock::{write_byte, write_half};
@@ -18,10 +20,7 @@ use xm1_trace_wire::journal::{
     SUMMARY_OFFSET, TRACE_BYTES, TRACE_OFFSET, WRAP_CAPACITY, WRAP_OFFSET,
 };
 #[cfg(file_service_journal_startup_probe)]
-use xm1_trace_wire::{
-    cyclic_progress, display_progress, flag_progress, helper_progress, journal::state, own_first_progress, queue_progress, semaphore_progress,
-    task_progress,
-};
+use xm1_trace_wire::{display_progress, journal::state, journal_rows, queue_progress, semaphore_progress};
 #[cfg(file_service_journal_startup_probe)]
 use xm1_trace_wire::{Kind, Record, RECORD_BYTES};
 
@@ -57,6 +56,32 @@ struct Lba(u32);
 #[used]
 #[link_section = ".rodata.XM1_JOURNAL_CARD_LAYOUT"]
 static XM1_JOURNAL_CARD_LAYOUT: [u32; 4] = [u32::from_le_bytes(*b"SJP1"), 0, 0, 0];
+
+/// The row copier's windows, which the stager reads to admit table rows.
+#[cfg(file_service_journal_startup_probe)]
+#[no_mangle]
+#[used]
+static XM1_JOURNAL_WINDOWS: [[u32; 2]; 7] = journal_rows::WINDOWS;
+
+// The row table's bounds and the slot bytes rows fill, for the stager.
+#[cfg(file_service_journal_startup_probe)]
+core::arch::global_asm!(
+    ".globl XM1_JOURNAL_TABLE",
+    ".set XM1_JOURNAL_TABLE, {table}",
+    ".globl XM1_JOURNAL_FIRST_ROW",
+    ".set XM1_JOURNAL_FIRST_ROW, {first}",
+    ".globl XM1_JOURNAL_TABLE_END",
+    ".set XM1_JOURNAL_TABLE_END, {end}",
+    ".globl XM1_JOURNAL_ROWS",
+    ".set XM1_JOURNAL_ROWS, {rows}",
+    ".globl XM1_JOURNAL_ROWS_END",
+    ".set XM1_JOURNAL_ROWS_END, {rows_end}",
+    table = const journal_rows::TABLE,
+    first = const journal_rows::FIRST_ROW,
+    end = const journal_rows::TABLE_END,
+    rows = const journal_rows::ROWS,
+    rows_end = const journal_rows::ROWS_END,
+);
 
 /// Control builds: `JCK1` omits the second attach's transaction, `JVR1` makes its verification expect another build.
 #[cfg(any(file_service_journal_startup_checkpoint, file_service_journal_startup_verify_refusal))]
@@ -1020,7 +1045,7 @@ fn stack_readings() -> [u32; 4] {
 }
 
 #[cfg(file_service_journal_startup_probe)]
-const _: () = assert!(STATE_OFFSET + state::BYTES <= CRC_AT as u32);
+const _: () = assert!(STATE_OFFSET + state::BYTES == CRC_AT as u32 && journal_rows::ROWS_END == CRC_AT as u32);
 
 #[cfg(file_service_journal_startup_probe)]
 fn encode_state(bytes: &mut [u8]) {
@@ -1045,10 +1070,15 @@ fn encode_state(bytes: &mut [u8]) {
     for (index, address) in (low..high).step_by(4).enumerate() {
         put(state::PANEL_STATE + 4 * index as u32, read_word(address | DRAM_ALIAS));
     }
+    let mut captured = false;
     for engine in 0..2u32 {
         for (index, offset) in state::SCANOUT_RUNTIME_OFFSETS.into_iter().enumerate() {
             let at = state::SCANOUT_RUNTIME + 4 * (engine * state::SCANOUT_RUNTIME_OFFSETS.len() as u32 + index as u32);
-            put(at, read_word((0x9553cc + 0x58 * engine + offset) | DRAM_ALIAS));
+            let word = read_word((0x9553cc + 0x58 * engine + offset) | DRAM_ALIAS);
+            if at == state::SCANOUT_CONTROL_WITNESS {
+                captured = word & 0xff != 0;
+            }
+            put(at, word);
         }
     }
     for (index, address) in state::TIMING_ADDRESSES.into_iter().enumerate() {
@@ -1059,8 +1089,6 @@ fn encode_state(bytes: &mut [u8]) {
         put(state::IRQ_CELLS + 4 * index as u32, read_word(address | DRAM_ALIAS));
     }
     put(state::OPTIONS, read_word(state::OPTIONS_ADDRESS | DRAM_ALIAS));
-    let captured = bytes[state::SCANOUT_CONTROL_WITNESS as usize] != 0;
-    let mut put = |offset: u32, word: u32| bytes[offset as usize..offset as usize + 4].copy_from_slice(&word.to_le_bytes());
     put(state::SCANOUT_CONTROL, if captured { read_word(state::SCANOUT_CONTROL_ADDRESS) } else { 0 });
     put_words(&mut put, &state::GUARD_COUNT_ADDRESSES, state::GUARD_COUNTS);
     put_words(&mut put, &state::ENGINE_SELECTION_ADDRESSES, state::ENGINE_SELECTION);
@@ -1079,16 +1107,7 @@ fn encode_state(bytes: &mut [u8]) {
         }
     }
     put(state::TASK_POOL_CURSOR, read_word(state::TASK_POOL_CURSOR_ADDRESS | DRAM_ALIAS));
-    let magic = read_word(queue_progress::ALIAS | queue_progress::MAGIC_WORD);
-    put(state::QUEUE_MAGIC, magic);
-    if magic == queue_progress::MAGIC {
-        for domain in 0..2 {
-            let summary = queue_progress::ALIAS
-                | (queue_progress::BASE + queue_progress::DOMAIN + domain * queue_progress::DOMAIN_BYTES + queue_progress::SUMMARY);
-            for index in 0..state::QUEUE_WORDS {
-                put(state::QUEUE + 4 * (domain * state::QUEUE_WORDS + index), read_word(summary + 4 * index));
-            }
-        }
+    if read_word(queue_progress::ALIAS | queue_progress::MAGIC_WORD) == queue_progress::MAGIC {
         for (index, slot) in state::GATE_CHANNELS.into_iter().enumerate() {
             let record = state::DATA_QUEUE_CONTROLS_A + 32 * (slot - 1);
             let row = read_word(queue_progress::ALIAS | (queue_progress::BASE + queue_progress::DOMAIN + 4 * (slot - 1)));
@@ -1097,51 +1116,10 @@ fn encode_state(bytes: &mut [u8]) {
         }
     }
     put(state::LAST_ERROR, read_word(state::LAST_ERROR_ADDRESS));
-    copy_page(&mut put, flag_progress::ALIAS | flag_progress::BASE, flag_progress::MAGIC, state::FLAG_MAGIC, &state::FLAG_RANGES, state::FLAG);
-    copy_page(&mut put, helper_progress::ALIAS | helper_progress::BASE, helper_progress::MAGIC, state::HELPER_MAGIC, &state::HELPER_RANGES, state::HELPER);
-    copy_page(&mut put, own_first_progress::ALIAS | own_first_progress::BASE, own_first_progress::MAGIC, state::OWN_FIRST_MAGIC, &state::OWN_FIRST_RANGES, state::OWN_FIRST);
     put_words(&mut put, &state::CRITICAL_ADDRESSES, state::CRITICAL);
-    copy_ranges(&mut put, task_progress::ALIAS | task_progress::BASE, &state::TASK_RANGES, state::TASK_MAGIC);
-    encode_cyclics(&mut put);
-    encode_semaphores(&mut bytes[state::SEMAPHORE as usize..state::FLAG as usize]);
-}
-
-/// Domain A's A-tick word, the time base of `cyclic_progress` rows.
-#[cfg(file_service_journal_startup_probe)]
-const TICK_A: u32 = 0x4005_4770;
-
-/// `state::CYCLIC` through `state::CYCLIC_OLDEST`.
-#[cfg(file_service_journal_startup_probe)]
-#[inline(never)]
-fn encode_cyclics(put: &mut impl FnMut(u32, u32)) {
-    use cyclic_progress as page;
-    let base = page::ALIAS | page::BASE;
-    let paged = read_word(base) == page::MAGIC;
-    let field = |offset: u32| if paged { read_word(base + offset) } else { 0 };
-    let saturated = |value: u32, limit: u32| value.min(limit);
-    let byte = |word: u32, shift: u32| (word >> shift) & 0xff;
-    let now = read_word(TICK_A);
-    let (mut active, mut silent, mut oldest, mut oldest_age) = (0, 0, 0, 0);
-    for row in 0..page::ROW_COUNT {
-        let control = state::CYCLIC_CONTROLS_A + 0x18 * (page::FIRST_ROW_SLOT - 1 + row);
-        let expiries = field(page::ROWS + page::ROW_BYTES * row);
-        let last = field(page::ROWS + page::ROW_BYTES * row + page::ROW_EXPIRY_TICK);
-        if read_word(control + 4) == 0 { continue; }
-        active |= 1 << row;
-        if paged && expiries == 0 { silent |= 1 << row; }
-        if expiries != 0 && (oldest == 0 || now.wrapping_sub(last) > oldest_age) {
-            oldest = (row + 1) << 28 | last & 0x0fff_ffff;
-            oldest_age = now.wrapping_sub(last);
-        }
-    }
-    let hazards = field(page::HAZARDS);
-    let refusals = field(page::REFUSALS);
-    let refused = (0..4).map(|call| byte(refusals, 8 * call)).sum::<u32>();
-    put(state::CYCLIC, read_word(base));
-    put(state::CYCLIC + 4, field(page::CALLS));
-    put(state::CYCLIC_SUMMARY, active | silent << 8 | saturated(byte(hazards, page::HAZARD_ACTIVE_DELETE), 15) << 16
-        | saturated(byte(hazards, page::HAZARD_RANGE), 15) << 20 | saturated(refused, 255) << 24);
-    put(state::CYCLIC_OLDEST, oldest);
+    encode_semaphores(&mut bytes[state::SEMAPHORE_NAMED as usize..state::CRITICAL as usize]);
+    let skipped = copy_rows(&mut bytes[state::ROWS as usize..], &XM1_JOURNAL_WINDOWS, read_word);
+    bytes[state::ROWS_SKIPPED as usize..state::ROWS as usize].copy_from_slice(&skipped.to_le_bytes());
 }
 
 /// Puts the word at each of `addresses`, through the DRAM alias, in order from `at`.
@@ -1151,17 +1129,6 @@ fn put_words(put: &mut impl FnMut(u32, u32), addresses: &[u32], mut at: u32) {
     for &address in addresses {
         put(at, read_word(address | DRAM_ALIAS));
         at += 4;
-    }
-}
-
-/// Puts the page's magic word at `magic_at` and, when it is `magic`, the page's `ranges` in order from `at`.
-#[cfg(file_service_journal_startup_probe)]
-#[inline(never)]
-fn copy_page(put: &mut impl FnMut(u32, u32), page: u32, magic: u32, magic_at: u32, ranges: &[(u32, u32)], at: u32) {
-    let read = read_word(page);
-    put(magic_at, read);
-    if read == magic {
-        copy_ranges(put, page, ranges, at);
     }
 }
 
@@ -1179,32 +1146,25 @@ fn copy_ranges(put: &mut impl FnMut(u32, u32), page: u32, ranges: &[(u32, u32)],
     }
 }
 
-/// `state::SEMAPHORE` through `state::SEMAPHORE_MAGIC`, into `bytes` from `state::SEMAPHORE`.
+/// `state::SEMAPHORE_NAMED` and `state::GATE_TASK_WAITS`, into `bytes` from `state::SEMAPHORE_NAMED`.
 #[cfg(file_service_journal_startup_probe)]
 #[inline(never)]
 fn encode_semaphores(bytes: &mut [u8]) {
-    let magic = read_word(semaphore_progress::ALIAS | semaphore_progress::MAGIC_WORD);
-    let paged = magic == semaphore_progress::MAGIC;
+    let paged = read_word(semaphore_progress::ALIAS | semaphore_progress::MAGIC_WORD) == semaphore_progress::MAGIC;
     let page = |offset: u32| if paged { read_word(semaphore_progress::ALIAS | (semaphore_progress::BASE + offset)) } else { 0 };
-    let block = |domain: u32, offset: u32| page(semaphore_progress::DOMAIN + domain * semaphore_progress::DOMAIN_BYTES + offset);
     let mut out = bytes.chunks_exact_mut(4);
     let mut put = |word: u32| {
         if let Some(chunk) = out.next() {
             chunk.copy_from_slice(&word.to_le_bytes());
         }
     };
-    for domain in 0..2 {
-        for index in 0..state::SEMAPHORE_WORDS {
-            put(block(domain, semaphore_progress::SUMMARY + 4 * index));
-        }
-    }
     for slot in state::NAMED_SEMAPHORES {
         let control = state::SEMAPHORE_CONTROLS_A + 16 * (slot - 1);
         let head = read_word(control);
         put(read_word(control + 0x0c));
         put(read_word(state::SEMAPHORE_CONFIGS_A + 16 * (slot - 1) + 8));
         put(if head == control { 0 } else { head });
-        put(block(0, semaphore_progress::ROWS + 4 * (slot - 1)));
+        put(page(semaphore_progress::DOMAIN + semaphore_progress::ROWS + 4 * (slot - 1)));
     }
     for id in state::GATE_TASK_IDS {
         let (state, record, waited) = match task_slot(id) {
@@ -1217,7 +1177,6 @@ fn encode_semaphores(bytes: &mut [u8]) {
         put(if record == 0 { 0 } else { dram_word(record + 4) });
         put(if record == 0 { 0 } else { dram_word(record) });
     }
-    put(magic);
 }
 
 /// The domain index, task record and slot of task `id`.
