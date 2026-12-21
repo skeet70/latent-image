@@ -1608,6 +1608,126 @@ stageColdTasks bootPath sysPath prefix = do
   B.writeFile (work </> "stock-role-ffboot.bin") twin
   writeColdStage sys owned [("cold-tasks-sd.json", report)]
 
+-- | The K7a images (owned and full stock twin) the witness stage accepts.
+witnessParents :: [String]
+witnessParents =
+  [ "9a636f9139c90e49b40f6461ee248f7713935239782e5c6a47ff47c06d733235"
+  , "cf5e460634f6bd36d81f66ab99a5d072d78066609312f97d98b21cc7ee83796e" ]
+
+-- | `xm1_trace_wire::witness_progress`: core 0's block, core 1's block and the code bank.
+witnessBlock, witnessCore1Block, witnessBank, witnessBankEnd, witnessMagic :: Word32
+witnessBlock = 0xb20600
+witnessCore1Block = 0xb20700
+witnessBank = 0xb25000
+witnessBankEnd = 0xb26000
+witnessMagic = 0x314e5457
+
+-- | Core 0's configuration words after the magic and build id (`page::core0` `HALF_BIT`, `FLAGS`,
+-- `CALIBRATION_DELAY`, `QUIET`): 10-tick half-bits, the latch, W0 and the test-terminal arm, W0 300 ticks after the
+-- latch, and the terminal due after 1000 quiet ticks.
+witnessConfiguration :: [Word32]
+witnessConfiguration = [10, 7, 300, 1000]
+
+-- | The loader words the witness patches in domain A, and their domain-B twins it leaves stock: the line-32
+-- callback's `pop {r11, pc}` and the exception dispatcher's `bl` to the log routine.
+witnessTick, witnessFault, witnessTickB, witnessFaultB, popReturn :: Word32
+witnessTick = 0x40b58
+witnessFault = 0x40cf4
+witnessTickB = 0xd0b58
+witnessFaultB = 0xd0cf4
+popReturn = 0xe8bd8800
+
+-- | The witness over K7a: the tick and fault patch words, the K-form bank appended to the record at `witnessBank`,
+-- and core 0's block head (magic, build id, configuration). The record body takes the parent's bytes up to the bank
+-- (K5's, K6's and K7a's page heads in the owned parent, zero elsewhere), so the block head is part of the owned body;
+-- the twin's body, otherwise the same, carries neither the head nor the patch words.
+composeColdWitness :: B.ByteString -> B.ByteString -> [F.Symbol] -> IO AppendStage
+composeColdWitness parent bank symbols = do
+  let header = atOffset parent Layout.imageBase (fromIntegral Layout.headerBytes)
+      first = Layout.imageBase + Layout.headerBytes
+      priorEnd = Layout.imageBase + U.word32At header 8
+      priorBss = U.word32At header 20
+      priorBssEnd = U.word32At header 24
+      priorId = U.word32At header 16
+      start = witnessBank
+      end = start + fromIntegral (B.length bank)
+      address name = F.symbolAddress <$> checked (F.lookupSymbol symbols name)
+  linkedStart <- address "__witness_start"
+  linkedEnd <- address "__witness_end"
+  tickEntry <- address "xm1_witness_tick_a"
+  faultEntry <- address "xm1_witness_fault_a"
+  logRoutine <- address "xm1_witness_log_a"
+  H.ensure (linkedStart == start && linkedEnd == end && end <= witnessBankEnd && logRoutine == 0x41668
+    && all (\entry -> entry >= start && entry < end) [tickEntry, faultEntry])
+    "the witness image is not the K form linked at its bank"
+  stockFault <- checked (branch Call witnessFault 0x41668)
+  stockFaultB <- checked (branch Call witnessFaultB 0xd1668)
+  tickWord <- checked (branch Jump witnessTick tickEntry)
+  faultWord <- checked (branch Call witnessFault faultEntry)
+  let word at = U.word32At parent (fromIntegral at)
+      stockWords = [(witnessTick, popReturn), (witnessFault, stockFault), (witnessTickB, popReturn), (witnessFaultB, stockFaultB)]
+      rows = [(witnessTick, U.putWord32 popReturn, U.putWord32 tickWord), (witnessFault, U.putWord32 stockFault, U.putWord32 faultWord)]
+      build = R.crc32 (U.putWord32 priorId <> bank <> B.concat (map U.putWord32 witnessConfiguration)
+        <> B.concat [U.putWord32 pc <> new | (pc,_,new) <- rows])
+      bss = if end <= priorBss then R.Bss priorBss priorBssEnd else R.Bss end end
+      heads = [helperPage, ownFirstPage, taskPage]
+      outsideHeads at = all (\page -> at < page || at >= page + 8) heads
+      gapClear = and [B.index parent (fromIntegral at) == 0 | at <- [priorEnd .. start - 1], outsideHeads at]
+  H.ensure (all (\(at, stock) -> word at == stock) stockWords)
+    "a witness patch site or its domain-B twin differs from the stock loader word"
+  prior <- checked (R.makeRecord (R.BuildId priorId) (R.BodyBounds first priorEnd) (R.Bss priorBss priorBssEnd)
+    (atOffset parent first (fromIntegral (priorEnd-first))))
+  H.ensure (prior == atOffset parent Layout.imageBase (B.length prior)) "parent record differs from its CRC or bounds"
+  H.ensure (priorEnd <= helperPage && build /= priorId && not (B.null bank) && gapClear
+    && B.all (== 0) (atOffset parent start (fromIntegral (end - start))))
+    "the witness bank or its state blocks are not zero-backed above the parent body and K7a's pages"
+  let below = atOffset parent first (fromIntegral (start-first))
+      blockAt = fromIntegral (witnessBlock - first)
+      blockHead = B.concat (map U.putWord32 (witnessMagic : build : witnessConfiguration))
+  record <- checked (R.makeRecord (R.BuildId build) (R.BodyBounds first end) bss
+    (B.take blockAt below <> blockHead <> B.drop (blockAt + B.length blockHead) below <> bank))
+  twinRecord <- checked (R.makeRecord (R.BuildId build) (R.BodyBounds first end) bss (below <> bank))
+  let recordChange = (Layout.imageBase, atOffset parent Layout.imageBase (B.length record), record)
+      twinChange = (Layout.imageBase, atOffset parent Layout.imageBase (B.length twinRecord), twinRecord)
+      R.Bss bssStart bssEnd = bss
+  owned <- composeChanges parent (recordChange : rows)
+  twin <- composeChanges parent [twinChange]
+  H.ensure (all (\(at, stock) -> U.word32At owned (fromIntegral at) == stock && U.word32At twin (fromIntegral at) == stock)
+      [(witnessTickB, popReturn), (witnessFaultB, stockFaultB)])
+    "the staged image changed a domain-B witness site"
+  ownedCalls <- checked (Charger.prove owned)
+  _ <- checked (Charger.prove twin)
+  let changed = [(Layout.imageBase, Layout.imageBase + Layout.headerBytes), (start, end),
+                 (witnessBlock, witnessBlock + fromIntegral (B.length blockHead))]
+        ++ [(pc, pc + 4) | (pc,_,_) <- rows]
+      span' (a, b) = object ["start" .= a, "end" .= b, "parent_sha256" .= sha (atOffset parent a (fromIntegral (b-a))),
+        "owned_sha256" .= sha (atOffset owned a (fromIntegral (b-a)))]
+      site (pc, old, new) = object ["pc" .= pc, "stock" .= U.word32At old 0, "owned" .= U.word32At new 0]
+  pure (AppendStage owned twin (object
+    [ "card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= sha parent
+    , "ffboot_sha256" .= sha owned, "stock_role_ffboot_sha256" .= sha twin, "ffsys_sha256" .= coldSysDigest
+    , "build_id" .= build, "parent_build_id" .= priorId, "charger_callers" .= ownedCalls
+    , "unit_start" .= start, "unit_end" .= end, "body_sha256" .= sha bank, "bss" .= [bssStart, bssEnd]
+    , "entries" .= object ["tick" .= tickEntry, "fault" .= faultEntry]
+    , "block" .= object ["core0" .= witnessBlock, "core1" .= witnessCore1Block, "magic" .= witnessMagic,
+        "build_id" .= build, "configuration" .= witnessConfiguration]
+    , "patches" .= map site rows
+    , "stock_sites" .= [object ["pc" .= at, "word" .= U.word32At owned (fromIntegral at)] | at <- [witnessTickB, witnessFaultB]]
+    , "changed_spans" .= map span' changed ]))
+
+-- | Reads `PREFIX.bin` and `PREFIX.symbols` (`//replacement/witness:witness-k`).
+stageColdWitness :: FilePath -> FilePath -> FilePath -> IO ()
+stageColdWitness bootPath sysPath prefix = do
+  parent <- H.readRegular 0x2000000 bootPath
+  sys <- H.readRegular 4096 sysPath
+  bank <- H.readRegular (fromIntegral (witnessBankEnd - witnessBank)) (prefix ++ ".bin")
+  symbols <- H.readRegular 0x10000 (prefix ++ ".symbols") >>= checked . F.parseSymbols
+  H.ensure (sha parent `elem` witnessParents && sha sys == coldSysDigest) "the stage requires an admitted parent FFBOOT and FFSYS"
+  AppendStage owned twin report <- composeColdWitness parent bank symbols
+  work <- getEnv "XM1_RUN_WORK"
+  B.writeFile (work </> "stock-role-ffboot.bin") twin
+  writeColdStage sys owned [("cold-witness-sd.json", report)]
+
 writeColdStage :: B.ByteString -> B.ByteString -> [(FilePath, Value)] -> IO ()
 writeColdStage sys boot reports = do
   work <- getEnv "XM1_RUN_WORK"
@@ -1798,6 +1918,7 @@ main = getArgs >>= \args -> case args of
   ["cold-helpers", parentBoot, parentSys, prefix] -> stageColdHelpers parentBoot parentSys prefix
   ["cold-own-first", parentBoot, parentSys, prefix] -> stageColdOwnFirst parentBoot parentSys prefix
   ["cold-tasks", parentBoot, parentSys, prefix] -> stageColdTasks parentBoot parentSys prefix
+  ["cold-witness", parentBoot, parentSys, prefix] -> stageColdWitness parentBoot parentSys prefix
   ["root-startup-resident", image5, image5Symbols, plain, plainSymbols, parentBoot, parentSys, dat, image4] -> do
     image5Artifact <- linked 388 image5 image5Symbols
     plainArtifact <- linked 244 plain plainSymbols
@@ -1848,6 +1969,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-helpers PARENT_FFBOOT PARENT_FFSYS K5_A_PREFIX"
       ,"       stage-root-telemetry cold-own-first PARENT_FFBOOT PARENT_FFSYS K6_A_PREFIX"
       ,"       stage-root-telemetry cold-tasks PARENT_FFBOOT PARENT_FFSYS K7A_A_PREFIX"
+      ,"       stage-root-telemetry cold-witness PARENT_FFBOOT PARENT_FFSYS WITNESS_K_PREFIX"
       ,"       stage-root-telemetry (cold-file-service | cold-journal-read-probe | cold-journal-write-probe) PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF"
       ,"       stage-root-telemetry cold-journal-startup-probe PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
       ,"       stage-root-telemetry cold-journal-startup-workers PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"

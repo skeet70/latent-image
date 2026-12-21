@@ -163,10 +163,13 @@ frameAt :: Run -> Run -> [Run] -> Maybe (Frame, [Run])
 frameAt litRun dark rest = do
   let probe = map runLength (take 24 (takeWhile (not . runOpen) rest))
       fromSync = [runLength dark / 3, runLength dark / 4] ++ [(runLength litRun + runLength dark) / k | not (runOpen litRun), k <- [6, 7, 8]]
+      -- The probe's median run is one or two half-bits.
+      median = sort probe !! (length probe `div` 2)
+      fromProbe = [median, median / 2]
       misfit u = sum [min 1 (distance (x / u)) ^ (2 :: Int) | x <- probe] / fromIntegral (max 1 (length probe))
       distance x = min (abs (x - 1)) (abs (x - 2))
   guard' (length probe >= 4)
-  let first = minimumBy (comparing misfit) fromSync
+  let first = minimumBy (comparing misfit) (fromSync ++ fromProbe)
   guard' (misfit first < 0.05)
   let (body, after) = span (\r -> not (runOpen r) && onGrid (runLength r / first)) rest
       counts = [halfBits (runLength r / first) | r <- body]

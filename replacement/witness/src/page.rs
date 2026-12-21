@@ -116,6 +116,10 @@ pub mod status {
     pub const DUE: u32 = 1 << 26;
     pub const SENT_BY_CORE1: u32 = 1 << 27;
     pub const CORE0_TICK_STOPPED: u32 = 1 << 28;
+    /// The gate inputs still pending besides the mask: machine 5 at 1, machine 2 at 1..4, Task 1 not started.
+    pub const MACHINE5_PENDING: u32 = 1 << 29;
+    pub const MACHINE2_PENDING: u32 = 1 << 30;
+    pub const TASK1_PENDING: u32 = 1 << 31;
 }
 
 /// Word 0 of a fault frame: `FAULT_TAG << 24 | core << 16 | count << 8 | class`; `NESTED_TAG` for a nested entry.

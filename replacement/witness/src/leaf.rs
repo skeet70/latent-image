@@ -52,10 +52,22 @@ pub fn stall_code(machine2: u16, machine5: u16, gate_passed: bool, task1_started
 pub fn status<B: Bus>(bus: &mut B, form: &Form) -> (u32, u32) {
     let base = form.core0;
     let mask = bus.load32(form.gate.mask);
-    let code = stall_code(bus.load16(form.gate.machine2), bus.load16(form.gate.machine5), mask == 0x3f, bus.load8(form.gate.task1_state) != 0);
+    let machine2 = bus.load16(form.gate.machine2);
+    let machine5 = bus.load16(form.gate.machine5);
+    let task1_started = bus.load8(form.gate.task1_state) != 0;
+    let code = stall_code(machine2, machine5, mask == 0x3f, task1_started);
     let mut word = (mask & 0xff) << status::MASK_SHIFT | code << status::CODE_SHIFT;
     if code != 0 {
         word |= status::PENDING;
+    }
+    if machine5 == 1 {
+        word |= status::MACHINE5_PENDING;
+    }
+    if (1..=4).contains(&machine2) {
+        word |= status::MACHINE2_PENDING;
+    }
+    if !task1_started {
+        word |= status::TASK1_PENDING;
     }
     if core1_faulted(bus, form) {
         word |= status::CORE1_FAULT;
@@ -260,7 +272,15 @@ fn calibration_step<B: Bus>(bus: &mut B, form: &Form) {
     drive(bus, form, channel::lit(channel::CALIBRATION_WORD, slot));
 }
 
-/// Core 0's leaf, called from `0x40b58` on core index 0.
+/// Returns core 0's stream to its first frame, which is core 1's fault frame while domain B's class word is set.
+#[inline(never)]
+fn restream<B: Bus>(bus: &mut B, form: &Form) {
+    bus.store32(form.core0 + core0::PHASE, phase::STREAM);
+    bus.store32(form.core0 + core0::CYCLE, 0);
+}
+
+/// Core 0's leaf, called from `0x40b58` on core index 0. A core-1 fault stops the test terminal's trigger step and
+/// returns every phase after the latch to the stream.
 #[inline(never)]
 pub fn core0_tick<B: Bus>(bus: &mut B, form: &Form) {
     let base = form.core0;
@@ -269,7 +289,8 @@ pub fn core0_tick<B: Bus>(bus: &mut B, form: &Form) {
     }
     let tick = bus.load32(TICK_CELL);
     let flags = bus.load32(base + core0::FLAGS);
-    if flags & flag::TRIGGER != 0 {
+    let fault_b = core1_faulted(bus, form);
+    if flags & flag::TRIGGER != 0 && !fault_b {
         trigger_step(bus, form, tick);
     }
     track_gate(bus, form, tick);
@@ -282,7 +303,6 @@ pub fn core0_tick<B: Bus>(bus: &mut B, form: &Form) {
     if bus.load32(base + core0::OWNER) != owner::CORE0 {
         return;
     }
-    let fault_b = core1_faulted(bus, form);
     match bus.load32(base + core0::PHASE) {
         phase::STREAM => {
             if flags & flag::LATCH != 0 && code == 0 && !fault_b {
@@ -296,13 +316,8 @@ pub fn core0_tick<B: Bus>(bus: &mut B, form: &Form) {
             }
             stream_step(bus, form, Stream::core0(form), 0);
         }
+        phase::CALIBRATION_WAIT | phase::CALIBRATION | phase::QUIET if fault_b => restream(bus, form),
         phase::CALIBRATION_WAIT | phase::CALIBRATION => calibration_step(bus, form),
-        phase::QUIET => {
-            if fault_b {
-                bus.store32(base + core0::PHASE, phase::STREAM);
-                bus.store32(base + core0::CYCLE, 0);
-            }
-        }
         _ => {}
     }
 }

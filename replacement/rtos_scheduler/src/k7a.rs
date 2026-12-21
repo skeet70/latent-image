@@ -13,6 +13,8 @@ use crate::DOMAIN;
 
 const _: () = assert!(matches!(DOMAIN, crate::Domain::A), "K7a is loader A's");
 
+xm1_witness_panic::panic_handler!(xm1_witness_panic::Unit::K7aTasks);
+
 /// The page's counter words from `READIED` up, by index.
 const fn counter(word: u32) -> u32 {
     (word - page::READIED) / 4
@@ -74,9 +76,13 @@ pub(crate) const fn op(slot: u32, outcome: u32) -> u32 {
 }
 
 /// Counts `op` and, when `task` is a gate task's record, records it in that task's row; `task` 0 is the running task.
+/// The `no-telemetry` build calls neither routine.
 #[inline(always)]
 pub(crate) fn note(task: u32, op: u32) {
-    xm1_k7a_note(task, op)
+    #[cfg(not(feature = "no-telemetry"))]
+    xm1_k7a_note(task, op);
+    #[cfg(feature = "no-telemetry")]
+    let _ = (task, op);
 }
 
 const PAGE: u32 = page::ALIAS | page::BASE;
@@ -102,31 +108,67 @@ const GATE_INDICES: (u32, u32) = {
     ((g[0] - 1) | (g[1] - 1) << 8 | (g[2] - 1) << 16 | (g[3] - 1) << 24, (g[4] - 1) | (g[5] - 1) << 8 | (g[6] - 1) << 16 | 0xff << 24)
 };
 
+/// The largest gate task's index (task id less one).
+const GATE_LAST: u32 = {
+    let mut last = 0;
+    let mut k = 0;
+    while k < page::GATE_TASKS.len() {
+        if page::GATE_TASKS[k] - 1 > last {
+            last = page::GATE_TASKS[k] - 1;
+        }
+        k += 1;
+    }
+    last
+};
+
+#[inline(always)]
+fn bump(offset: u32) {
+    write(offset, read(offset).wrapping_add(1));
+}
+
+#[cfg(feature = "no-telemetry")]
+#[no_mangle]
+#[link_section = ".text.k7a_note"]
+pub extern "C" fn xm1_k7a_note(_task: u32, _op: u32) {}
+
+#[cfg(feature = "no-telemetry")]
+#[no_mangle]
+#[link_section = ".text.k7a_gate"]
+pub extern "C" fn xm1_k7a_gate(_task: u32, _op: u32) {}
+
+#[cfg(not(feature = "no-telemetry"))]
 #[no_mangle]
 #[inline(never)]
 #[link_section = ".text.k7a_note"]
 pub extern "C" fn xm1_k7a_note(task: u32, op: u32) {
     let outcome = (op >> OUTCOME_SHIFT) & 7;
-    let mut counters = (op & FLAGS) >> FLAG_SHIFT | 1 << ((OUTCOME_COUNTERS >> (4 * outcome)) & 0xf);
+    let outcome_counter = (OUTCOME_COUNTERS >> (4 * outcome)) & 0xf;
+    if outcome_counter != NO_COUNTER {
+        bump(page::READIED + 4 * outcome_counter);
+    }
     if outcome < OUTCOME_RESUMED {
-        counters |= 1 << (counter(page::CALLS) + ((op >> CALLS_SHIFT) & 0xf));
+        bump(page::CALLS + 4 * ((op >> CALLS_SHIFT) & 0xf));
     }
-    counters &= !(1 << NO_COUNTER);
-    let mut at = page::READIED;
-    while counters != 0 {
-        if counters & 1 != 0 {
-            write(at, read(at).wrapping_add(1));
+    if op & FLAGS != 0 {
+        if op & DISPATCH != 0 {
+            bump(page::DISPATCH_REQUESTS);
         }
-        counters >>= 1;
-        at += 4;
-    }
-    if op & PEER != 0 {
-        write(page::PEER_LAST, op & 0xfff);
+        if op & CHANGED != 0 {
+            bump(page::ROTATIONS);
+        }
+        if op & NESTED != 0 {
+            bump(page::NESTED_DISABLES);
+        }
+        if op & PEER != 0 {
+            bump(page::PEER_CALLS);
+            write(page::PEER_LAST, op & 0xfff);
+        }
     }
     xm1_k7a_gate(task, op)
 }
 
 /// Records `op` in the `GATE` row of `task` (0: the running task) when it is a gate task's record.
+#[cfg(not(feature = "no-telemetry"))]
 #[no_mangle]
 #[inline(never)]
 #[link_section = ".text.k7a_gate"]
@@ -134,7 +176,7 @@ pub extern "C" fn xm1_k7a_gate(task: u32, op: u32) {
     let task = if task == 0 { unsafe { read_volatile(DOMAIN.words().running.0 as *const u32) } } else { task };
     let offset = task.wrapping_sub(TASKS);
     let index = (offset >> 3).wrapping_mul(SEVENTH);
-    if offset & 7 != 0 || index >= 0xff {
+    if offset & 7 != 0 || index > GATE_LAST {
         return;
     }
     let mut row = page::GATE;
