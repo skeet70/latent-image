@@ -1804,6 +1804,32 @@ stageColdWitness bootPath sysPath prefix = do
   B.writeFile (work </> "stock-role-ffboot.bin") twin
   writeColdStage sys owned [("cold-witness-sd.json", report)]
 
+-- | The images the withheld-2d control accepts: WitnessQual's debug test-terminal image (`witness-k-debug` over K7a
+-- and K5 usb-rows).
+withheld2dParents :: [String]
+withheld2dParents = ["c4c34fd4397365d5092bc1bf1bbd57a2763c68e19e57fa64aaf923c3e00f7468"]
+
+-- | The panel call on gate input 2d's path, `blx r3`, and the `mov r0, #0` that withholds it.
+panelCall, panelBlx, panelWithheld :: Word32
+panelCall = 0x6d3114
+panelBlx = 0xe12fff33
+panelWithheld = 0xe3a00000
+
+-- | The withheld-2d control: the admitted owned image with `panelCall` returning 0 without calling the driver. There
+-- is no stock-role twin.
+stageWithhold2d :: FilePath -> FilePath -> IO ()
+stageWithhold2d bootPath sysPath = do
+  parent <- H.readRegular 0x2000000 bootPath
+  sys <- H.readRegular 4096 sysPath
+  H.ensure (sha parent `elem` withheld2dParents && sha sys == coldSysDigest) "the stage requires an admitted parent FFBOOT and FFSYS"
+  H.ensure (U.word32At parent (fromIntegral panelCall) == panelBlx) "the panel call differs from the stock blx r3"
+  owned <- composeChanges parent [(panelCall, U.putWord32 panelBlx, U.putWord32 panelWithheld)]
+  _ <- checked (Charger.prove owned)
+  writeColdStage sys owned [("cold-withhold-2d-sd.json", object
+    [ "card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= sha parent, "ffboot_sha256" .= sha owned
+    , "ffsys_sha256" .= coldSysDigest
+    , "patch" .= object ["pc" .= panelCall, "stock" .= panelBlx, "owned" .= U.word32At owned (fromIntegral panelCall)] ])]
+
 writeColdStage :: B.ByteString -> B.ByteString -> [(FilePath, Value)] -> IO ()
 writeColdStage sys boot reports = do
   work <- getEnv "XM1_RUN_WORK"
@@ -1996,6 +2022,7 @@ main = getArgs >>= \args -> case args of
   ["cold-own-first", parentBoot, parentSys, prefix] -> stageColdOwnFirst parentBoot parentSys prefix
   ["cold-tasks", parentBoot, parentSys, prefix] -> stageColdTasks parentBoot parentSys prefix
   ["cold-witness", parentBoot, parentSys, prefix] -> stageColdWitness parentBoot parentSys prefix
+  ["cold-withhold-2d", parentBoot, parentSys] -> stageWithhold2d parentBoot parentSys
   ["root-startup-resident", image5, image5Symbols, plain, plainSymbols, parentBoot, parentSys, dat, image4] -> do
     image5Artifact <- linked 388 image5 image5Symbols
     plainArtifact <- linked 244 plain plainSymbols
@@ -2048,6 +2075,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-own-first PARENT_FFBOOT PARENT_FFSYS K6_A_PREFIX"
       ,"       stage-root-telemetry cold-tasks PARENT_FFBOOT PARENT_FFSYS K7A_A_PREFIX"
       ,"       stage-root-telemetry cold-witness PARENT_FFBOOT PARENT_FFSYS WITNESS_K_PREFIX"
+      ,"       stage-root-telemetry cold-withhold-2d PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry (cold-file-service | cold-journal-read-probe | cold-journal-write-probe) PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF"
       ,"       stage-root-telemetry cold-journal-startup-probe PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
       ,"       stage-root-telemetry cold-journal-startup-workers PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
