@@ -9,6 +9,15 @@ use crate::page::{self, core0, core1, flag, frame, owner, phase, trigger};
 use crate::scenarios;
 
 #[test]
+fn position_divides_every_slot_below_its_limit() {
+    for slot in channel::SYNC..channel::POSITION_LIMIT {
+        let bit = (slot - channel::SYNC) / 2;
+        let (word, at, second) = channel::position(slot).unwrap();
+        assert_eq!((word, at, second), (bit / channel::WORD_BITS, bit % channel::WORD_BITS, (slot - channel::SYNC) % 2 == 1), "{slot}");
+    }
+}
+
+#[test]
 fn a_word_is_33_manchester_bits_with_even_parity() {
     let word = 0x8000_0001u32;
     let levels: Vec<bool> = (channel::SYNC..channel::slots(1)).map(|slot| channel::lit(word, slot)).collect();
