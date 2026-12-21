@@ -10,6 +10,9 @@ pub trait Bus {
     fn test_terminal(&mut self);
     /// Whether this tick's leaf runs in the outermost interrupt: its entry sp is above `NESTED_TICK_SP`.
     fn outermost_tick(&mut self) -> bool;
+    /// The banked lr of the mode the saved `spsr` names; 0 when that mode is the current one, whose lr the
+    /// exception entry replaced.
+    fn interrupted_lr(&mut self, spsr: u32) -> u32;
 }
 
 /// sp at `xm1_witness_tick_a` in an outermost IRQ: the IRQ entry (`0x40204`) pushes its frame on the interrupted SVC

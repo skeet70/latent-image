@@ -143,9 +143,11 @@ pub fn drive_inline<B: Bus>(bus: &mut B, form: &Form, lit: bool) {
 #[inline(never)]
 fn frame_word<B: Bus>(bus: &mut B, form: &Form, kind: u32, index: u32, extra: u32) -> u32 {
     if kind == frame::FAULT_B {
+        // Domain B's record holds no interrupted lr.
         let class = bus.load32(form.record_b);
-        let count = bus.load32(form.core0 + core0::FAULT_B) & 0xffff;
-        return fault::fault_word(bus, index, page::FAULT_TAG, class, form.record_b + 4, 1, count, form.running[1]);
+        let nested = bus.load32(form.core0 + core0::FAULT_B) & 0xffff > 1;
+        let code = fault::code_word(bus, class, form.record_b + 4, true, nested, form.running[1], form.tasks[1]);
+        return fault::fault_word(bus, index, code, form.record_b + 4, 0);
     }
     let (status_word, _) = status(bus, form);
     let progress_word = progress(bus, form);
