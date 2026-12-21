@@ -13,6 +13,8 @@ use crate::DOMAIN;
 
 const _: () = assert!(matches!(DOMAIN, crate::Domain::A), "K7a is loader A's");
 
+xm1_witness_panic::panic_handler!(xm1_witness_panic::Unit::K7aTasks);
+
 /// The page's counter words from `READIED` up, by index.
 const fn counter(word: u32) -> u32 {
     (word - page::READIED) / 4
