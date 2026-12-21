@@ -8,7 +8,15 @@ pub trait Bus {
     /// The test terminal: `xm1_witness_panic::halt(Unit::Witness, witness_line::TEST_TERMINAL)` on the target, which
     /// does not return.
     fn test_terminal(&mut self);
+    /// Whether this tick's leaf runs in the outermost interrupt: its entry sp is `OUTERMOST_TICK_SP`.
+    fn outermost_tick(&mut self) -> bool;
 }
+
+/// sp at `xm1_witness_tick_a` in an outermost IRQ. The IRQ entry (`0x40204`) pushes its frame on the interrupted
+/// SVC stack, then loads sp from `0x40370` (`0x70002000`) and pushes the interrupted sp (`0x70001ffc`); the handler
+/// is called without a frame and the line-32 callback (`0x40b24`) pushes {r11, lr}. A nested IRQ pushes its 32 B entry
+/// frame on the interrupt stack, so a nested tick enters at `0x70001fd4` or below.
+pub const OUTERMOST_TICK_SP: u32 = 0x7000_1ff4;
 
 /// The global lock word; 0 when free.
 pub const GLOBAL_LOCK: u32 = 0x400c_0804;

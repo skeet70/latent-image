@@ -1390,6 +1390,64 @@ stageColdHelpers bootPath sysPath prefix = do
   B.writeFile (work </> "stock-role-ffboot.bin") twin
   writeColdStage sys owned [("cold-helpers-sd.json", report)]
 
+-- | The digests of the plain K5 build's (`//replacement/rtos_objects:k5-a-runs`) low and high runs and bank.
+plainHelperDigests :: [String]
+plainHelperDigests =
+  [ "db946229f6db9c094ecb19f0d03808efcecc3950d4ca6e83315a3618568a0547"
+  , "5c5c3736981703d9c079665d9cee5cbbcbad4152adf0356ae8644e04aeb066cb"
+  , "31fc766bba00ca3c78b4785447b46e008e0b5214524e9cebf4c67b3d94573a38" ]
+
+-- | K5's `usb-rows` build in place of the plain build, on any parent whose two helper runs and bank hold the plain
+-- build's bytes with zeros above the bank up to the helper page: both runs and the bank body are replaced and the
+-- record takes a new build id. The pages and the rest of the body are the parent's. There is no stock-role twin.
+composeHelperRows :: B.ByteString -> [B.ByteString] -> B.ByteString -> IO B.ByteString
+composeHelperRows parent runs bank = do
+  let header = atOffset parent Layout.imageBase (fromIntegral Layout.headerBytes)
+      first = Layout.imageBase + Layout.headerBytes
+      priorEnd = Layout.imageBase + U.word32At header 8
+      priorBss = U.word32At header 20
+      priorBssEnd = U.word32At header 24
+      priorId = U.word32At header 16
+      -- The length of the bank `plainHelperDigests` names.
+      plainBankBytes = 3164
+      region = fromIntegral (helperPage - helperBankStart)
+      parentBank = atOffset parent helperBankStart region
+      rows = [(at, atOffset parent at bytes, owned) | ((_, at, bytes, _), owned) <- zip helperRuns runs]
+      build = R.crc32 (U.putWord32 priorId <> bank <> B.concat [U.putWord32 pc <> new | (pc,_,new) <- rows])
+  H.ensure (length runs == length helperRuns && and (zipWith3 (\(_, at, bytes, _) owned digest ->
+      B.length owned == bytes && sha (atOffset parent at bytes) == digest) helperRuns runs plainHelperDigests))
+    "a helper run is not the plain K5 build's or the usb-rows run differs in length"
+  H.ensure (sha (B.take plainBankBytes parentBank) == plainHelperDigests !! 2 && B.all (== 0) (B.drop plainBankBytes parentBank)
+      && B.length bank <= region && priorEnd >= helperPage)
+    "the parent's K5 bank is not the plain build's with zeros up to the helper page inside the record body"
+  prior <- checked (R.makeRecord (R.BuildId priorId) (R.BodyBounds first priorEnd) (R.Bss priorBss priorBssEnd)
+    (atOffset parent first (fromIntegral (priorEnd-first))))
+  H.ensure (prior == atOffset parent Layout.imageBase (B.length prior) && build /= priorId)
+    "parent record differs from its CRC or bounds"
+  let below = atOffset parent first (fromIntegral (helperBankStart-first))
+      above = atOffset parent helperPage (fromIntegral (priorEnd-helperPage))
+      padded = bank <> B.replicate (region - B.length bank) 0
+  record <- checked (R.makeRecord (R.BuildId build) (R.BodyBounds first priorEnd) (R.Bss priorBss priorBssEnd)
+    (below <> padded <> above))
+  owned <- composeChanges parent ((Layout.imageBase, atOffset parent Layout.imageBase (B.length record), record) : rows)
+  _ <- checked (Charger.prove owned)
+  pure owned
+
+-- | Reads `PREFIX-<run>.bin` for each `helperRuns` entry and `PREFIX-bank.bin` of the usb-rows build.
+stageHelperRows :: FilePath -> FilePath -> FilePath -> IO ()
+stageHelperRows bootPath sysPath prefix = do
+  parent <- H.readRegular 0x2000000 bootPath
+  sys <- H.readRegular 4096 sysPath
+  runs <- mapM (\(name, _, bytes, _) -> H.readRegular bytes (prefix ++ "-" ++ name ++ ".bin")) helperRuns
+  bank <- H.readRegular (fromIntegral (helperPage - helperBankStart)) (prefix ++ "-bank.bin")
+  H.ensure (sha sys == coldSysDigest) "the stage requires the admitted FFSYS"
+  owned <- composeHelperRows parent runs bank
+  writeColdStage sys owned [("cold-helper-rows-sd.json", object
+    [ "card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= sha parent, "ffboot_sha256" .= sha owned
+    , "ffsys_sha256" .= coldSysDigest, "build_id" .= U.word32At owned (fromIntegral Layout.imageBase + 16)
+    , "bank_sha256" .= sha bank, "runs" .= [object ["name" .= name, "start" .= at, "owned_sha256" .= sha bytes]
+                                            | ((name, at, _, _), bytes) <- zip helperRuns runs] ])]
+
 -- | The K5 images the own-first stage accepts: owned and full stock twin, then K5's controls and the K3, K4 and K5
 -- controls rebased under K5.
 ownFirstParents :: [String]
@@ -1916,6 +1974,7 @@ main = getArgs >>= \args -> case args of
   ["cold-semaphores", parentBoot, parentSys, prefix] -> stageColdSemaphores parentBoot parentSys prefix
   ["cold-flags", parentBoot, parentSys, prefix] -> stageColdFlags parentBoot parentSys prefix
   ["cold-helpers", parentBoot, parentSys, prefix] -> stageColdHelpers parentBoot parentSys prefix
+  ["cold-helper-rows", parentBoot, parentSys, prefix] -> stageHelperRows parentBoot parentSys prefix
   ["cold-own-first", parentBoot, parentSys, prefix] -> stageColdOwnFirst parentBoot parentSys prefix
   ["cold-tasks", parentBoot, parentSys, prefix] -> stageColdTasks parentBoot parentSys prefix
   ["cold-witness", parentBoot, parentSys, prefix] -> stageColdWitness parentBoot parentSys prefix
@@ -1967,6 +2026,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-semaphores PARENT_FFBOOT PARENT_FFSYS K3_A_PREFIX"
       ,"       stage-root-telemetry cold-flags PARENT_FFBOOT PARENT_FFSYS K4_A_PREFIX"
       ,"       stage-root-telemetry cold-helpers PARENT_FFBOOT PARENT_FFSYS K5_A_PREFIX"
+      ,"       stage-root-telemetry cold-helper-rows PARENT_FFBOOT PARENT_FFSYS K5_USB_ROWS_A_PREFIX"
       ,"       stage-root-telemetry cold-own-first PARENT_FFBOOT PARENT_FFSYS K6_A_PREFIX"
       ,"       stage-root-telemetry cold-tasks PARENT_FFBOOT PARENT_FFSYS K7A_A_PREFIX"
       ,"       stage-root-telemetry cold-witness PARENT_FFBOOT PARENT_FFSYS WITNESS_K_PREFIX"

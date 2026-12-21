@@ -183,6 +183,21 @@ fn the_due_test_terminal_waits_for_the_global_lock() {
 }
 
 #[test]
+fn the_due_test_terminal_waits_for_an_outermost_tick() {
+    let form = &forms::k::FORM;
+    let t = form.trigger.unwrap();
+    let mut machine = played(100, 0);
+    machine.put(t.rows + 4, 1);
+    machine.outermost = false;
+    assert_eq!(trigger_run(&mut machine, form, 300), trigger::PLAYED | trigger::ARMED | trigger::DUE);
+    assert!(machine.terminals.is_empty(), "taken on a nested tick");
+    machine.outermost = true;
+    let outermost = machine.get(TICK_CELL) + 1;
+    trigger_run(&mut machine, form, 10);
+    assert_eq!(machine.terminals, vec![outermost]);
+}
+
+#[test]
 fn without_a_usb_release_the_test_terminal_falls_due_at_the_deadline() {
     let form = &forms::k::FORM;
     let mut machine = played(100, 2000);

@@ -22,11 +22,13 @@ pub struct Machine {
     pub lamp: Vec<(u64, bool)>,
     /// The tick cell at each test terminal.
     pub terminals: Vec<u32>,
+    /// Whether the leaf runs in the outermost interrupt.
+    pub outermost: bool,
 }
 
 impl Machine {
     pub fn new() -> Self {
-        Self { words: HashMap::new(), counts: 0, read_step: 30, timer_stopped: false, lamp: Vec::new(), terminals: Vec::new() }
+        Self { words: HashMap::new(), counts: 0, read_step: 30, timer_stopped: false, lamp: Vec::new(), terminals: Vec::new(), outermost: true }
     }
 
     pub fn put(&mut self, address: u32, value: u32) {
@@ -104,5 +106,9 @@ impl Bus for Machine {
 
     fn test_terminal(&mut self) {
         self.terminals.push(self.get(TICK_CELL));
+    }
+
+    fn outermost_tick(&mut self) -> bool {
+        self.outermost
     }
 }

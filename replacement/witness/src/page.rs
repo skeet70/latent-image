@@ -108,7 +108,7 @@ pub mod owner {
 pub mod trigger {
     pub const PLAYED: u32 = 1;
     pub const ARMED: u32 = 2;
-    /// The test terminal is due; the leaf takes it on a tick with the global lock free.
+    /// The test terminal is due; the leaf takes it on an outermost tick with the global lock free.
     pub const DUE: u32 = 4;
     /// Set just before the leaf takes the test terminal.
     pub const FIRED: u32 = 8;
