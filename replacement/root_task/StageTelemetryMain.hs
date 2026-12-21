@@ -1503,7 +1503,7 @@ composeColdTasks parent runs = do
     (atOffset parent first (fromIntegral (priorEnd-first))))
   H.ensure (prior == atOffset parent Layout.imageBase (B.length prior)) "parent record differs from its CRC or bounds"
   H.ensure (priorEnd <= helperPage && build /= priorId
-    && B.take 8 (atOffset parent ownFirstPage 8) `elem` [U.putWord32 ownFirstPageMagic <> U.putWord32 priorId, B.replicate 8 0]
+    && B.take 4 (atOffset parent ownFirstPage 4) `elem` [U.putWord32 ownFirstPageMagic, B.replicate 4 0]
     && B.all (== 0) (atOffset parent (ownFirstPage + ownFirstPageBytes) (fromIntegral (taskPage + taskPageBytes - ownFirstPage - ownFirstPageBytes))))
     "the task counter page is not zero-backed above K6's own-first page"
   record <- checked (R.makeRecord (R.BuildId build) (R.BodyBounds first priorEnd) (R.Bss priorBss priorBssEnd)
