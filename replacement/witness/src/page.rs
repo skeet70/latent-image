@@ -42,8 +42,8 @@ pub mod core0 {
     pub const CHANGES: u32 = 0x5c;
     pub const CHANGE_TICK: u32 = 0x60;
     /// Configuration: ticks after play-complete without a USB-task release before the test terminal is due.
-    pub const DEADLINE: u32 = 0x64;
-    pub const BYTES: u32 = 0x68;
+    pub const DEADLINE: u32 = 0x7c;
+    pub const BYTES: u32 = 0x80;
 }
 
 pub mod core1 {
