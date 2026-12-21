@@ -328,6 +328,9 @@ pub fn core0_tick<B: Bus>(bus: &mut B, form: &Form) {
     }
     let tick = bus.load32(TICK_CELL);
     let flags = bus.load32(base + core0::FLAGS);
+    // The `witness-k-stream` control: the stream never latches, as if a gate input were withheld.
+    #[cfg(xm1_witness_stream)]
+    let flags = flags & !flag::LATCH;
     let fault_b = core1_faulted(bus, form);
     if flags & flag::TRIGGER != 0 && !fault_b {
         trigger_step(bus, form, tick);
