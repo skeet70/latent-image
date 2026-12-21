@@ -94,20 +94,29 @@ const fn semaphore_queue(slot: u32) -> u32 {
     Domain::A.words().semaphore_controls.0 + (slot - 1) * layout::SemaphoreControl::SIZE
 }
 
-/// The release control's semaphore (the VGLIB lock, Task 73's), and how many of its releases take effect before
-/// the one whose ready insert is skipped.
+/// The release control's semaphore, and how many of its releases take effect before the one whose ready insert is
+/// skipped.
 #[cfg(feature = "release-without-insert-control")]
 const SKIPPED_SEMAPHORE: u32 = 53;
 #[cfg(feature = "release-without-insert-control")]
 const SKIPPED_AT: u32 = 1;
 
-/// Whether `queue` is a domain A semaphore's control queue.
+/// Task 28's SD completion flag, whose early expiry stops the machine (K4's spurious-timeout control).
+#[cfg(feature = "short-arm-control")]
+const UNARMED_FLAG: u32 = 28;
+
+/// The slot of the domain A event flag whose control queue is `queue`, else 0.
 #[cfg(feature = "short-arm-control")]
 #[inline(always)]
-fn semaphore_queue_of_a(queue: WaitQueue) -> bool {
-    let offset = queue.0 .0.wrapping_sub(Domain::A.words().semaphore_controls.0);
-    let count = load(Domain::A.words().context(Domain::A).semaphore_count());
-    offset % layout::SemaphoreControl::SIZE == 0 && offset / layout::SemaphoreControl::SIZE < count
+fn flag_slot_of_a(queue: WaitQueue) -> u32 {
+    let offset = queue.0 .0.wrapping_sub(Domain::A.words().flag_controls.0);
+    let slot = offset / layout::FlagControl::SIZE + 1;
+    let count = load(Domain::A.words().context(Domain::A).event_flag_count());
+    if offset % layout::FlagControl::SIZE == 0 && slot <= count {
+        slot
+    } else {
+        0
+    }
 }
 
 /// Counts the release's entry: the gate-task row and the anomalies stock does not check.
@@ -227,7 +236,9 @@ fn enqueue(owner: u32, queue: WaitQueue, wait: WaitBlock, timed: Option<(GuestAd
     match timed {
         Some((timer, timeout)) => {
             #[cfg(feature = "short-arm-control")]
-            let short = timeout > 0 && semaphore_queue_of_a(queue) && progress::control() == 0;
+            let short = timeout > 0
+                && !matches!(flag_slot_of_a(queue), 0 | UNARMED_FLAG)
+                && progress::control() == 0;
             #[cfg(not(feature = "short-arm-control"))]
             let short = false;
             arm(wait, timer, timeout, short);
