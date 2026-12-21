@@ -54,12 +54,15 @@ main = do
   -- Loader B is stock in K4 and is not run.
   -- K5: `--staged-helper-symbols` adds the wait helpers' entry stubs and bank body named by the K5 link symbols.
   -- Each `--mutant NAME:FFBOOT:K5_SYMBOLS:CASE,...` boots a K5 fault variant that must differ on the named cases.
+  -- K7a: `--staged-task-symbols` adds the in-place S3a, S3b and S3c bodies and the count routines named by the K7a
+  -- link symbols to the owned role's code.
   stagedFfboot <- optional "--staged-ffboot"
   stagedSymbols <- optional "--staged-symbols"
   helperSymbols <- optional "--staged-helper-symbols"
   helperTable <- traverse readFile helperSymbols
+  taskTable <- traverse readFile =<< optional "--staged-task-symbols"
   stagedA <- case (stagedFfboot, stagedSymbols) of
-    (Just ffboot, Just symbols) -> Just <$> (stagedPayload <$> B.readFile ffboot <*> readFile symbols <*> pure helperTable)
+    (Just ffboot, Just symbols) -> Just . fmap (withTaskSpans taskTable) <$> (stagedPayload <$> B.readFile ffboot <*> readFile symbols <*> pure helperTable)
     (Just _, Nothing) -> failH "--staged-ffboot needs --staged-symbols"
     _ -> pure Nothing
   mutants <- forM (repeated "--mutant" arguments) $ \spec -> case splitOn ':' spec of
@@ -264,6 +267,14 @@ main = do
     putStrLn (show (familyDomain run) ++ " " ++ name ++ ": " ++ outcomeText result)
   forM_ failures $ \(name, message) -> putStrLn (name ++ ": " ++ message)
   unless (null failures) exitFailure
+
+-- | The staged payload with each sized K7a link symbol below the bank as owned code.
+withTaskSpans :: Maybe String -> Payload -> Payload
+withTaskSpans (Just table) (Staged staged) = Staged staged {stagedVeneers = stagedVeneers staged ++ spans}
+  where
+    spans = [ (address, size) | row <- lines table, [a, s, _, symbol] <- [words row], take 2 symbol /= "__"
+            , [(address, "")] <- [readHex a], [(size, "")] <- [readHex s], size > 0, address < 0xb00000 ] :: [(Word32, Word32)]
+withTaskSpans _ payload = payload
 
 -- | The staged loader A's code below its data window at 0x4da80, its entry veneers and its bank body between
 -- `__k4_bank_start` and `__k4_bank_end`; with K5's symbols also the five helper entry stubs and the bank body between

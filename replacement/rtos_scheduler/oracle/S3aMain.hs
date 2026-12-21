@@ -36,12 +36,18 @@ main=do
   runner<-input "--runner"
   regionsPath<-input "--regions"
   layoutPath<-input "--layout"
-  ownedPaths<-mapM input ["--owned-a","--owned-b"]
+  -- K7a: `--staged-ffboot` runs domain A only, with the staged FFBOOT's whole loader A as the owned role.
+  stagedPath<-optional args "--staged-ffboot"
+  ownedPaths<-maybe (mapM input ["--owned-a","--owned-b"]) (const (pure [])) stagedPath
   symbolsPaths<-mapM (optional args) ["--symbols-a","--symbols-b"]
   placementPaths<-mapM (optional args) ["--placements-a","--placements-b"]
   lookupEnv "BUILD_WORKSPACE_DIRECTORY" >>= mapM_ setCurrentDirectory
   loaders<-mapM (\name->input name >>= B.readFile) ["--loader-a","--loader-b"]
-  owned<-mapM B.readFile ownedPaths
+  owned<-case (stagedPath, loaders) of
+    (Just path, loaderA : _) -> do
+      ffboot<-B.readFile path
+      pure [B.take (B.length loaderA) (B.drop 0x40000 ffboot)]
+    _ -> mapM B.readFile ownedPaths
   parsedSymbols<-mapM (traverse (\path->either fail pure . Agg.parseAggregateSymbols =<< B.readFile path)) symbolsPaths
   placements<-mapM (traverse (\path->either fail pure . Agg.parsePlacements =<< B.readFile path)) placementPaths
   work<-required args "--work" >>= makeAbsolute
@@ -57,9 +63,10 @@ main=do
     forM services $ \service->do
       let rows=zip [0::Int ..] (scenarios service)
           label role index=role++"-"++show index
-          linked = case (symbolRows, placementRows) of
-            (Just parsed, Just plans) -> Just (Aggregate bin parsed plans)
-            (Just parsed, Nothing) -> Just (Aggregate bin parsed [])
+          linked = case (stagedPath, symbolRows, placementRows) of
+            (Just _, _, _) -> Just (Staged bin)
+            (_, Just parsed, Just plans) -> Just (Aggregate bin parsed plans)
+            (_, Just parsed, Nothing) -> Just (Aggregate bin parsed [])
             _ -> Just (Standalone bin)
           spec role index row=makeSpec env domain loader (if role `elem` ["owned","mutant"] then linked else Nothing) service row (label role index)
           build role index row=let raw=spec role index row in case role of "equivalent"->controlSpec True raw; "mutant"->controlSpec False raw; _->raw

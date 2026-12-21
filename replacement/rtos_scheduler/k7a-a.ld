@@ -22,6 +22,7 @@ s3a_stock_rotate = 0x44134;
 s3a_stock_notify = 0x44018;
 s3a_stock_save = 0x43640;
 s3a_stock_discard = 0x43688;
+s3a_stock_discard_returning = 0x43688;
 s3b_prepare = 0x43f70;
 s3b_release_wait = 0x44568;
 s3b_notify = 0x44018;

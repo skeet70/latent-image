@@ -15,6 +15,21 @@ extern "C" {
     fn s3a_stock_notify(id: RecordId) -> Notified;
     fn s3a_stock_save(reason: DispatchReason);
     fn s3a_stock_discard(reason: DispatchReason) -> !;
+    #[cfg(feature = "k7a")]
+    fn s3a_stock_discard_returning(reason: DispatchReason);
+}
+
+/// Stock's switch that discards the running context; it does not return.
+#[inline(always)]
+fn discard(reason: DispatchReason) -> ! {
+    #[cfg(not(feature = "k7a"))]
+    unsafe { s3a_stock_discard(reason) }
+    // The static depth walk continues past this call, as past stock's `bl 0x43688`, and needs admitted code there.
+    #[cfg(feature = "k7a")]
+    {
+        unsafe { s3a_stock_discard_returning(reason) };
+        loop {}
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -112,7 +127,7 @@ pub extern "C" fn xm1_s3a_enable_dispatch() -> Status {
     if load(running().context_discarded()) != 0 {
         guard.release();
         unmask();
-        unsafe { s3a_stock_discard(DispatchReason::Enable) }
+        discard(DispatchReason::Enable)
     }
     let needs_dispatch = load(WORDS.running) != load(WORDS.selected);
     guard.release();
@@ -141,7 +156,7 @@ pub extern "C" fn xm1_s3a_exit_task() -> ! {
         }
     }
     guard.release();
-    unsafe { s3a_stock_discard(DispatchReason::Exit) }
+    discard(DispatchReason::Exit)
 }
 
 #[no_mangle]

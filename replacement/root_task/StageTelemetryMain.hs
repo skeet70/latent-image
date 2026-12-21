@@ -1446,7 +1446,9 @@ stageColdOwnFirst bootPath sysPath prefix = do
 -- | The K6 images the task-service stage accepts: owned and full stock twin, then K6's lock-leak control and the K3,
 -- K4, K5 and K6 controls rebased under K6.
 taskParents :: [String]
-taskParents = []
+taskParents =
+  [ "962f606d589e5c3ddbf9ae816b642b3704c2a6c444f3e276b25be20b37107296"
+  , "e617c5d883e8441e993833a2aa164c483a5271045eab856e871d5a760a23dda5" ]
 
 -- | The loader-A runs K7a replaces, with the digests their bytes may hold in a K6 parent: the S3a, S3b and S3c
 -- extents are stock in both roles; the count routines' runs in K5's retired run `[0x44744,0x449c0)` are K5's `udf`
