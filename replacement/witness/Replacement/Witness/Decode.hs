@@ -68,12 +68,13 @@ groupLevels (s : rest) =
   let (same, other) = span ((== sampleLit s) . sampleLit) rest
    in (sampleLit s, sampleTime s, sampleTime (last (s : same))) : groupLevels other
 
--- | Whether `x` half-bits sit within `tolerance` of 1 or 2.
+-- | Whether a run of `x` half-bits is data: Manchester only has to tell one half-bit from two, so a data run is any
+-- run from 0.4 up to 2.5 half-bits, one below 1.5 and two above.
 onGrid :: Double -> Bool
-onGrid x = abs (x - 1) <= tolerance || abs (x - 2) <= tolerance
+onGrid x = x >= 0.4 && x < 2.5
 
-tolerance :: Double
-tolerance = 0.35
+halfBits :: Double -> Int
+halfBits x = if x < 1.5 then 1 else 2
 
 -- | Every frame: a lit run of at least three half-bits and a dark one of three or four, then data runs of one or
 -- two half-bits until a run that fits neither.
@@ -93,7 +94,7 @@ frameAt lit dark rest = do
   let first = minimumBy (comparing misfit) fromSync
   guard' (misfit first < 0.05)
   let (body, after) = span (\r -> not (runOpen r) && onGrid (runLength r / first)) rest
-      counts = [round (runLength r / first) :: Int | r <- body]
+      counts = [halfBits (runLength r / first) | r <- body]
       unit = sum (map runLength body) / fromIntegral (max 1 (sum counts))
       darkUnits = round (runLength dark / unit) :: Int
       litOk = runOpen lit || runLength lit / unit >= 2.5

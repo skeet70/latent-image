@@ -75,6 +75,17 @@ allFrames encoded decoded = and (zipWith found [1 :: Int ..] encoded)
   where
     found index e = any (\f -> values f `isPrefixOf` e && length (values f) >= length e - (if index == length encoded then 1 else 0)) decoded
 
+-- | The lamp as a 30 frame-per-second camera with jittered frame timestamps sees it: frame k at
+-- t0 + k/30 + 8 ms * sin(2.3 k), each holding the level the store log gives at that time.
+jitteredVideo :: [(Double, Word32)] -> [Sample]
+jitteredVideo stores = case (stores, reverse stores) of
+  ((t0, _) : _, (t1, _) : _) ->
+    let levels = samplesOfStores stores
+        at t = foldl (\lit s -> if sampleTime s <= t then sampleLit s else lit) False (takeWhile ((<= t) . sampleTime) levels)
+        times = takeWhile (< t1 + 2) [t0 + fromIntegral k / 30 + 0.008 * sin (2.3 * fromIntegral k) | k <- [0 :: Int ..]]
+     in [Sample t (at t) | t <- times]
+  _ -> []
+
 -- | Stretched by 8 % with a deterministic jitter of up to 3 % of the half-bit on each store.
 warp :: Double -> [(Double, Word32)] -> [(Double, Word32)]
 warp unit = zipWith (\i (t, v) -> (1.08 * t + 0.03 * unit * sin (1.7 * fromIntegral i), v)) [0 :: Int ..]
@@ -88,11 +99,15 @@ checks name s =
     ++ [name ++ ": cut store frames" | null cut || not (noFalseWords (expected s) cut)]
     ++ [name ++ ": calibration " ++ show (calibrationOf exact) | not (null (calibration s)), map snd (calibrationOf exact) /= map (const True) (calibration s)]
     ++ [name ++ ": video calibration at 10 ticks " ++ show (calibrationOf video) | not (null (calibration s)), not (any (\(u, ok) -> ok && abs (u - 0.1) < 0.01) (calibrationOf video))]
+    ++ [name ++ ": jittered video frames" | name `elem` videoScenarios, not (allFrames (expected s) jittered && noFalseWords (expected s) jittered)]
+    ++ [name ++ ": jittered video calibration at 8 ticks " ++ show (calibrationOf jitteredAll) | not (null (calibration s)), not (any (\(u, ok) -> ok && abs (u - 0.08) < 0.008) (calibrationOf jitteredAll))]
     ++ semantic name exact
   where
     -- A 30 frame-per-second video resolves the 100 ms half-bit; W0's faster segments may fail there by design.
     video = [f | f <- framesOf (runsOf (samples s)), frameKind f == Calibration || abs (frameUnit f - 0.1) < 0.015]
     exact = framesOf (storeRuns (stores s))
+    jitteredAll = framesOf (runsOf (jitteredVideo (stores s)))
+    jittered = [f | f <- jitteredAll, frameKind f == Calibration || abs (frameUnit f - 0.1) < 0.015]
     unit = case exact of f : _ -> frameUnit f; [] -> 0.1
     warped = framesOf (storeRuns (warp unit (stores s)))
     stop = case (stores s, reverse (stores s)) of ((t0, _) : _, (t1, _) : _) -> t0 + 0.6 * (t1 - t0); _ -> 0
