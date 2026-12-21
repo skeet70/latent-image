@@ -50,6 +50,7 @@ pub static FORM: Form = Form {
     words: &WORDS,
     gate: Gate { mask: DRAM | 0x0095_70ac, machine2: DRAM | 0x0097_2e8c, machine5: DRAM | 0x0097_2e92, task1_state: task(1) + 0x0c },
     gate_states: c1::GATE_STATES,
+    syslog_index: None,
     trigger: Some(Trigger {
         phase: journal::STARTUP_RECEIPT_PHASE,
         played: journal::STARTUP_WRITTEN_PHASES.1,

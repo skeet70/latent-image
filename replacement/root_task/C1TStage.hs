@@ -1,0 +1,340 @@
+{-# LANGUAGE OverloadedStrings #-}
+-- | C1T: C1's Body B FFBOOT (`4c327e30…bd0b`) plus the declared witness patch list of
+-- `private-data/scratch/C1Telemetry/map.md`. FFBOOT offsets equal guest addresses.
+module C1TStage (stageC1T, censusC1T) where
+
+import Control.Monad (forM, forM_, unless)
+import Data.Aeson (encode, object, (.=))
+import qualified Data.Aeson.Key as K
+import Data.Aeson.Types (Pair)
+import Data.Bits (shiftL, shiftR, (.&.), (.|.))
+import qualified Data.ByteString as B
+import qualified Data.ByteString.Char8 as C
+import qualified Data.ByteString.Lazy as L
+import Data.List (sortOn)
+import Data.Word (Word32)
+import qualified ArmElf as E
+import qualified EngineStack as S
+import qualified Emulation.Sha256 as SHA
+import qualified FujiAF.Host as H
+import qualified FujiAF.UpdateContainer as U
+import qualified Replacement.FixedImage.Record as R
+import Numeric (readHex, showHex)
+import System.FilePath ((</>))
+
+data Variant = LampOff | Core1Lamp deriving (Eq)
+
+data Control = NoControl | TimeScaled | Line56Withheld | PanelWithheld | Core0Hang | ForcedThunk | ForcedBankSvc | ForcedUdf
+  deriving (Eq, Enum, Bounded)
+
+controlName :: Control -> String
+controlName NoControl = "none"
+controlName TimeScaled = "time-scaled"
+controlName Line56Withheld = "line56-withheld"
+controlName PanelWithheld = "2d-withheld"
+controlName Core0Hang = "core0-hang"
+controlName ForcedThunk = "thunk"
+controlName ForcedBankSvc = "bank-svc"
+controlName ForcedUdf = "udf"
+
+data Kind = W1 | W3 | W2 | WitnessCode | StateBlock | Thunk | ThunkBranch | BankSvc | ControlPatch deriving (Eq, Show)
+
+kindName :: Kind -> String
+kindName W1 = "w1-branch"
+kindName W3 = "w3-branch"
+kindName W2 = "w2-call"
+kindName WitnessCode = "witness-section"
+kindName StateBlock = "state-block"
+kindName Thunk = "panic-thunk"
+kindName ThunkBranch = "thunk-branch"
+kindName BankSvc = "bank-svc"
+kindName ControlPatch = "control"
+
+data Patch = Patch {patchKind :: Kind, patchAddress :: Word32, patchBefore :: B.ByteString, patchAfter :: B.ByteString}
+
+specimenDigest :: String
+specimenDigest = "4c327e308b25656c9cd6dc803abb545d8a2547e16f001bea78a82555e237bd0b"
+
+udfFill, selfLoop, callbackReturn, logCall, svcPanic :: Word32
+udfFill = 0xe7f000f0
+selfLoop = 0xeafffffe
+callbackReturn = 0xe8bd8800
+logCall = 0xeb00025b
+svcPanic = 0xef001010
+
+-- | The retired udf fill runs each loader's witness links into (`replacement/witness/witness-c1-{a,b}.ld`).
+fillRunsA, fillRunsB :: [(Word32, Word32)]
+fillRunsA = [(0x4a570,0x4a9c0),(0x49f30,0x4a2f0),(0x48b34,0x48edc),(0x48ffc,0x49308),(0x4aa48,0x4ad48),(0x454f4,0x4582c),(0x45830,0x45b40)]
+fillRunsB = [(0xda530,0xda980),(0xd9ef0,0xda2b0),(0xd8af4,0xd8e9c),(0xd8fbc,0xd92c8),(0xd2bd8,0xd3008),(0xd54b4,0xd57ec),(0xd57f0,0xd5b00)]
+
+-- | State blocks: core 0's in loader A, core 1's in loader B (`forms::c1::FORM`).
+blockA, blockB :: (Word32, Int)
+blockA = (0x4a9c0, 0x80)
+blockB = (0xda980, 0x40)
+
+-- | Thunk runs and the owned and stock panic loops that branch to them, one 16 B thunk each in this order.
+thunkRunA, thunkRunB :: (Word32, Word32)
+thunkRunA = (0x4971c, 0x49aec)
+thunkRunB = (0xd96dc, 0xd9aac)
+
+panicSitesA, panicSitesB :: [Word32]
+panicSitesA = [0x42da8, 0x44308, 0x45fac, 0x46100, 0x472ac, 0x4bfa4, 0x4d180, 0x42e30, 0x43a54]
+panicSitesB = [0xd3ee8, 0xd4c0c, 0xd53ac, 0xd5bf4, 0xd7164, 0xd726c, 0xdc068, 0xdd140, 0xd3a08]
+
+-- | `Unit::C1Telemetry` of `replacement/witness/panic`.
+thunkUnit :: Word32
+thunkUnit = 0x0e
+
+-- | The line a thunk loads: the low half of the patched site's address.
+thunkLine :: Word32 -> Word32
+thunkLine site = site .&. 0xffff
+
+thunkWords :: Word32 -> [Word32]
+thunkWords site =
+  [0xe3a00000 .|. thunkUnit, 0xe3001000 .|. ((thunkLine site .&. 0xf000) `shiftL` 4) .|. (thunkLine site .&. 0xfff), svcPanic, selfLoop]
+
+-- | `page::MAGIC_VALUE` and `page::flag::LATCH`.
+magicValue, latchFlag :: Word32
+magicValue = 0x314e5457
+latchFlag = 1
+
+words32 :: [Word32] -> B.ByteString
+words32 = B.concat . map U.putWord32
+
+branchTo :: Bool -> Word32 -> Word32 -> Either String Word32
+branchTo link pc target =
+  let delta = toInteger target - toInteger pc - 8
+  in if delta `mod` 4 == 0 && delta >= -0x2000000 && delta < 0x2000000
+    then Right ((if link then 0xeb000000 else 0xea000000) .|. (fromInteger (delta `div` 4) .&. 0xffffff))
+    else Left ("no A32 branch from " ++ hex pc ++ " to " ++ hex target)
+
+hex :: Word32 -> String
+hex value = "0x" ++ showHex value ""
+
+hexBytes :: B.ByteString -> String
+hexBytes = concatMap (\b -> let s = showHex b "" in if length s == 1 then '0' : s else s) . B.unpack
+
+sha :: B.ByteString -> String
+sha = SHA.sha256Hex . SHA.sha256
+
+checked :: Either String a -> IO a
+checked = either H.failH pure
+
+single :: Kind -> Word32 -> Word32 -> Word32 -> Patch
+single kind address before after = Patch kind address (U.putWord32 before) (U.putWord32 after)
+
+symbolIn :: E.Elf -> String -> Either String Word32
+symbolIn elf name = case [E.symbolValue s | s <- E.elfSymbols elf, E.symbolName s == name, E.symbolSection s /= E.Undefined] of
+  [value] -> Right value
+  _ -> Left ("witness ELF lacks one symbol " ++ name)
+
+-- | The witness's allocated sections, each inside one fill run of its loader.
+witnessSections :: [(Word32, Word32)] -> E.Elf -> Either String [Patch]
+witnessSections runs elf = do
+  let allocated = [s | s <- E.elfSections elf, E.sectionAllocated s, E.sectionSize s > 0]
+  unless (all (\s -> E.sectionType s == 1 && not (E.sectionWritable s)) allocated)
+    (Left "witness ELF has writable or NOBITS allocated sections")
+  forM allocated $ \s -> do
+    let start = E.sectionAddress s
+        end = start + E.sectionSize s
+        bytes = B.take (fromIntegral (E.sectionSize s)) (B.drop (fromIntegral (E.sectionOffset s)) (E.elfBytes elf))
+    unless (start .&. 3 == 0 && end .&. 3 == 0 && any (\(low, high) -> start >= low && end <= high) runs)
+      (Left ("witness section " ++ E.sectionName s ++ " leaves the fill runs"))
+    pure (Patch WitnessCode start (words32 (replicate (fromIntegral (E.sectionSize s) `div` 4) udfFill)) bytes)
+
+data BankRow = BankRow {bankSite :: Word32, bankFunction :: String, bankReach :: String, bankPatched :: Bool}
+
+parseBankLoops :: B.ByteString -> Either String [BankRow]
+parseBankLoops text = mapM row [l | l <- C.lines text, not (C.null l), C.head l /= '#']
+  where
+    row line = case C.split '\t' line of
+      (address : function : reach : disposition : _)
+        | [(site, "")] <- readHex (C.unpack address), disposition `elem` ["patch", "keep"] ->
+            Right (BankRow site (C.unpack function) (C.unpack reach) (disposition == "patch"))
+      _ -> Left ("bad bank loop row: " ++ C.unpack line)
+
+data Inputs = Inputs
+  { inputVariant :: Variant
+  , inputHalfBit :: Word32
+  , inputControl :: Control
+  , inputA :: B.ByteString
+  , inputB :: B.ByteString
+  , inputBank :: B.ByteString
+  }
+
+controlPatches :: [BankRow] -> Control -> Either String [Patch]
+controlPatches bank control = case control of
+  NoControl -> Right []
+  TimeScaled -> Right []
+  Line56Withheld -> Right [single ControlPatch 0x73c484 0xe92d4800 0xe12fff1e]
+  PanelWithheld -> Right [single ControlPatch 0x6d3114 blxR3 0xe3a00000]
+  Core0Hang -> Right [single ControlPatch 0x6d3114 blxR3 0xf10c00c0, single ControlPatch 0x6d3118 0xe30b3d58 selfLoop]
+  ForcedThunk -> jump <$> branchTo False 0x6d3114 0x44308
+  ForcedBankSvc -> case [bankSite r | r <- bank, bankPatched r, bankReach r == "panic-branch"] of
+    site : _ -> jump <$> branchTo False 0x6d3114 site
+    [] -> Left "no patched bank panic site"
+  ForcedUdf -> Right [single ControlPatch 0x6d3114 blxR3 udfFill]
+  where
+    blxR3 = 0xe12fff33
+    jump branch = [single ControlPatch 0x6d3114 blxR3 branch]
+
+-- | The patch list and the configuration words it stages.
+patchList :: Inputs -> Either String ([Patch], [Pair])
+patchList inputs = do
+  a <- E.parseElf (inputA inputs)
+  b <- E.parseElf (inputB inputs)
+  bank <- parseBankLoops (inputBank inputs)
+  unless (length bank == 217) (Left "the bank loop list is not the 217 sites of bank ELF 4ff9f990")
+  tickA <- symbolIn a "xm1_witness_tick_a"
+  faultA <- symbolIn a "xm1_witness_fault_a"
+  logA <- symbolIn a "xm1_witness_log_a"
+  tickB <- symbolIn b "xm1_witness_tick_b"
+  faultB <- symbolIn b "xm1_witness_fault_b"
+  logB <- symbolIn b "xm1_witness_log_b"
+  unless (logA == 0x41668 && logB == 0xd1668) (Left "witness log entries differ from stock 0x41668 / 0xd1668")
+  codeA <- witnessSections fillRunsA a
+  codeB <- witnessSections fillRunsB b
+  w1 <- branchTo False 0x40b58 tickA
+  w3 <- branchTo False 0xd0b58 tickB
+  w2a <- branchTo True 0x40cf4 faultA
+  w2b <- branchTo True 0xd0cf4 faultB
+  let thunks (runStart, runEnd) sites = do
+        unless (runStart + 16 * fromIntegral (length sites) <= runEnd) (Left "panic thunks overrun their fill run")
+        fmap concat . forM (zip [0 ..] sites) $ \(index, site) -> do
+          let at = runStart + 16 * index
+          jump <- branchTo False site at
+          pure [Patch Thunk at (words32 (replicate 4 udfFill)) (words32 (thunkWords site)), single ThunkBranch site selfLoop jump]
+  thunkA <- thunks thunkRunA panicSitesA
+  thunkB <- thunks thunkRunB panicSitesB
+  control <- controlPatches bank (inputControl inputs)
+  let flags = if inputControl inputs == TimeScaled then 0 else latchFlag
+      build = R.crc32 (B.concat (map patchAfter (codeA ++ codeB)))
+      block (address, bytes) contents = Patch StateBlock address (words32 (replicate (bytes `div` 4) udfFill))
+        (contents <> B.replicate (bytes - B.length contents) 0)
+      patches =
+        single W1 0x40b58 callbackReturn w1
+          : [single W3 0xd0b58 callbackReturn w3 | inputVariant inputs == Core1Lamp]
+          ++ [single W2 0x40cf4 logCall w2a, single W2 0xd0cf4 logCall w2b]
+          ++ codeA ++ codeB
+          ++ [block blockA (words32 [magicValue, build, inputHalfBit inputs, flags]), block blockB B.empty]
+          ++ thunkA ++ thunkB
+          ++ [single BankSvc (bankSite r) selfLoop svcPanic | r <- bank, bankPatched r]
+          ++ control
+      config =
+        [ "variant" .= (if inputVariant inputs == Core1Lamp then "core1-lamp" else "lamp-off" :: String)
+        , "half_bit_ticks" .= inputHalfBit inputs, "flags" .= flags, "build" .= hex build
+        , "control" .= controlName (inputControl inputs)
+        , "entries" .= object ["xm1_witness_tick_a" .= hex tickA, "xm1_witness_fault_a" .= hex faultA
+            , "xm1_witness_tick_b" .= hex tickB, "xm1_witness_fault_b" .= hex faultB]
+        , "thunk_unit" .= thunkUnit
+        , "thunks" .= [object ["site" .= hex site, "thunk" .= hex (fst run + 16 * index), "line" .= hex (thunkLine site)]
+            | (run, sites) <- [(thunkRunA, panicSitesA), (thunkRunB, panicSitesB)], (index, site) <- zip [0 ..] sites]
+        , "bank_sites_kept" .= [object ["site" .= hex (bankSite r), "function" .= bankFunction r] | r <- bank, not (bankPatched r)]
+        ]
+  pure (patches, config)
+
+-- | Applies sorted, disjoint patches, each over its declared preimage.
+compose :: B.ByteString -> [Patch] -> Either String B.ByteString
+compose parent patches = go 0 (sortOn patchAddress patches)
+  where
+    go cursor [] = Right (B.drop cursor parent)
+    go cursor (p : rest) = do
+      let start = fromIntegral (patchAddress p)
+          len = B.length (patchBefore p)
+      unless (start >= cursor && len == B.length (patchAfter p) && start + len <= B.length parent)
+        (Left ("patch at " ++ hex (patchAddress p) ++ " overlaps another or leaves FFBOOT"))
+      unless (B.take len (B.drop start parent) == patchBefore p)
+        (Left ("preimage differs at " ++ hex (patchAddress p)))
+      tailBytes <- go (start + len) rest
+      Right (B.take (start - cursor) (B.drop cursor parent) <> patchAfter p <> tailBytes)
+
+-- | Every byte that differs lies in a declared patch.
+confined :: B.ByteString -> B.ByteString -> [Patch] -> Bool
+confined parent staged patches =
+  B.length parent == B.length staged
+    && and [inside offset | (offset, (x, y)) <- zip [0 :: Int ..] (B.zip parent staged), x /= y]
+  where
+    spans = [(fromIntegral (patchAddress p), fromIntegral (patchAddress p) + B.length (patchAfter p)) | p <- patches]
+    inside offset = any (\(low, high) -> offset >= low && offset < high) spans
+
+parseControl :: String -> Either String Control
+parseControl name = case [c | c <- [minBound .. maxBound], controlName c == name] of
+  [c] -> Right c
+  _ -> Left ("unknown control " ++ name)
+
+-- | `c1t VARIANT HALF_BIT CONTROL SPECIMEN WITNESS_A WITNESS_B BANK_LOOPS OUTPUT_DIR`
+stageC1T :: [String] -> IO ()
+stageC1T [variantName, halfBit, controlArg, specimenPath, aPath, bPath, bankPath, output] = do
+  variant <- case variantName of
+    "lamp-off" -> pure LampOff
+    "core1-lamp" -> pure Core1Lamp
+    _ -> H.failH "variant is lamp-off or core1-lamp"
+  half <- case reads halfBit of
+    [(n, "")] | n >= 1 && n <= 0xffff -> pure (fromInteger n)
+    _ -> H.failH "half-bit is a tick count from 1 to 65535"
+  control <- checked (parseControl controlArg)
+  specimen <- H.readRegular 0x2000000 specimenPath
+  H.ensure (sha specimen == specimenDigest) "the specimen is not C1's Body B FFBOOT 4c327e30"
+  a <- H.readRegular 0x100000 aPath
+  b <- H.readRegular 0x100000 bPath
+  bank <- H.readRegular 0x100000 bankPath
+  (patches, config) <- checked (patchList (Inputs variant half control a b bank))
+  staged <- checked (compose specimen patches)
+  H.ensure (confined specimen staged patches) "a byte outside the declared patches differs"
+  let row p = object (["kind" .= kindName (patchKind p), "address" .= hex (patchAddress p), "bytes" .= B.length (patchAfter p)]
+        ++ if B.length (patchAfter p) <= 16
+          then ["before" .= hexBytes (patchBefore p), "after" .= hexBytes (patchAfter p)]
+          else ["before_sha256" .= sha (patchBefore p), "after_sha256" .= sha (patchAfter p)])
+      counts = [K.fromString (kindName k) .= length (filter ((== k) . patchKind) patches) | k <- [W1, W3, W2, WitnessCode, StateBlock, Thunk, ThunkBranch, BankSvc, ControlPatch]]
+      manifest = object $
+        [ "schema" .= (1 :: Int), "specimen_ffboot_sha256" .= specimenDigest, "ffboot_sha256" .= sha staged
+        , "ffboot_bytes" .= B.length staged
+        , "witness_a_elf_sha256" .= sha a, "witness_b_elf_sha256" .= sha b, "bank_loops_sha256" .= sha bank
+        , "changed_bytes" .= length [() | (x, y) <- B.zip specimen staged, x /= y]
+        , "counts" .= object counts, "patches" .= map row (sortOn patchAddress patches) ] ++ config
+  B.writeFile (output </> "ffboot.bin") staged
+  L.writeFile (output </> "manifest.json") (encode manifest)
+  putStrLn (sha staged)
+stageC1T _ = H.failH "usage: stage-root-telemetry c1t (lamp-off | core1-lamp) HALF_BIT CONTROL SPECIMEN_FFBOOT WITNESS_A_ELF WITNESS_B_ELF BANK_LOOPS OUTPUT_DIR"
+
+-- | Protected spans: every fill run the witness or the thunks may occupy and both state blocks.
+protectedSpans :: [(Word32, Word32)]
+protectedSpans = fillRunsA ++ fillRunsB ++ [thunkRunA, thunkRunB]
+  ++ [(fst blockA, fst blockA + fromIntegral (snd blockA)), (fst blockB, fst blockB + fromIntegral (snd blockB))]
+
+protected :: Word32 -> Bool
+protected address = let a = address .&. 0xbfffffff in any (\(low, high) -> a >= low && a < high) protectedSpans
+
+-- | `c1t-census FFBOOT WITNESS_A_ELF WITNESS_B_ELF [WITNESS_B_LAMP_ELF]`: every A32 branch, literal word and movw/movt
+-- pair that reaches a protected span from outside it, then each witness root's stack depth.
+censusC1T :: [String] -> IO ()
+censusC1T (bootPath : elfPaths) | not (null elfPaths) = do
+  boot <- H.readRegular 0x2000000 bootPath
+  let count = B.length boot `div` 4
+      at i = U.word32At boot (4 * i)
+      pcOf i = fromIntegral (4 * i) :: Word32
+      inside = protected
+      branchHits =
+        [ (pcOf i, "branch", target) | i <- [0 .. count - 1], let w = at i, not (inside (pcOf i))
+        , Just target <- [E.directBranchTarget (pcOf i) w], protected target ]
+      literalHits =
+        [ (pcOf i, "literal", w) | i <- [0 .. count - 1], let w = at i, not (inside (pcOf i))
+        , w .&. 0xbff00000 == 0, w >= 0x40000, protected w ]
+      movw w = w .&. 0x0ff00000 == 0x03000000
+      movt w = w .&. 0x0ff00000 == 0x03400000
+      imm w = ((w `shiftR` 4) .&. 0xf000) .|. (w .&. 0xfff)
+      reg w = (w `shiftR` 12) .&. 15
+      pairHits =
+        [ (pcOf i, "movw-movt", value) | i <- [0 .. count - 1], let w = at i, movw w, not (inside (pcOf i))
+        , j <- [i + 1 .. min (count - 1) (i + 8)], let t = at j, movt t, reg t == reg w
+        , let value = (imm t `shiftL` 16) .|. imm w, protected value ]
+      hits = branchHits ++ literalHits ++ pairHits
+  forM_ hits $ \(pc, kind, value) -> putStrLn (unwords ["reference", hex pc, kind, hex value])
+  putStrLn ("references " ++ show (length hits))
+  forM_ elfPaths $ \path -> do
+    elf <- H.readRegular 0x100000 path >>= checked . E.parseElf
+    let names = [n | n <- ["xm1_witness_tick", "xm1_witness_tick_core1", "xm1_witness_fault"], any ((== n) . E.symbolName) (E.elfSymbols elf)]
+    forM_ names $ \name -> case S.stackPath elf (const False) name of
+      Right path' -> putStrLn (unwords ["depth", path, name, show (S.pathBytes path'), unwords [S.frameSymbol f ++ ":" ++ show (S.frameBytes f) | f <- S.pathFrames path']])
+      Left refusal -> putStrLn (unwords ["depth", path, name, "refused", show refusal])
+censusC1T _ = H.failH "usage: stage-root-telemetry c1t-census FFBOOT WITNESS_ELF..."

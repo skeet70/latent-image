@@ -99,11 +99,14 @@ fn track_gate<B: Bus>(bus: &mut B, form: &Form, tick: u32) {
     }
 }
 
+/// The progress word: the syslog ring's write index in bits 0..16, gate changes in bits 16..24, and ticks since the
+/// last change in units of `page::PROGRESS_TICKS` in bits 24..32, both saturating.
 #[inline(never)]
-fn progress<B: Bus>(bus: &mut B, form: &Form) -> u32 {
+pub fn progress<B: Bus>(bus: &mut B, form: &Form) -> u32 {
     let base = form.core0;
-    let since = bus.load32(TICK_CELL).wrapping_sub(bus.load32(base + core0::CHANGE_TICK));
-    bus.load32(base + core0::CHANGES).min(0xffff) | since.min(0xffff) << 16
+    let index = form.syslog_index.map_or(0, |address| bus.load16(address) as u32);
+    let since = bus.load32(TICK_CELL).wrapping_sub(bus.load32(base + core0::CHANGE_TICK)) / page::PROGRESS_TICKS;
+    index | bus.load32(base + core0::CHANGES).min(0xff) << 16 | since.min(0xff) << 24
 }
 
 /// Stores the lamp when `lit` differs from its level or nothing stored yet.

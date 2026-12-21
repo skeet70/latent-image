@@ -59,6 +59,8 @@ pub static FORM: Form = Form {
     words: &WORDS,
     gate: Gate { mask: DRAM | 0x0095_70ac, machine2: DRAM | 0x0097_2e8c, machine5: DRAM | 0x0097_2e92, task1_state: task(1) + 0x0c },
     gate_states: GATE_STATES,
+    // The shared ring `0x400a0800`'s write index halfword (+0x1e).
+    syslog_index: Some(0x400a_081e),
     trigger: None,
     journal: None,
     record_b: 0x400d_f0d8,

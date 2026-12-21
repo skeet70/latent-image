@@ -9,8 +9,7 @@ pub enum Load {
     Byte,
     /// The status word the leaf makes (`page::status`); the address is unused.
     Status,
-    /// The progress word the leaf makes: gate changes in bits 0..16, ticks since the last in bits 16..32, each
-    /// saturating; the address is unused.
+    /// The progress word the leaf makes (`leaf::progress`); the address is unused.
     Progress,
 }
 
@@ -90,6 +89,8 @@ pub struct Form {
     pub gate: Gate,
     /// The gate states the progress word watches, with the mask.
     pub gate_states: StreamWord,
+    /// The halfword write index of the shared syslog ring, sent in the progress word's low half.
+    pub syslog_index: Option<u32>,
     pub trigger: Option<Trigger>,
     /// The journal cells the leaf writes each tick: status word, diagnostic stream word, lamp stores.
     pub journal: Option<[u32; 3]>,

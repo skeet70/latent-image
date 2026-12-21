@@ -104,7 +104,7 @@ xm1_rust_elf(
 haskell_binary(
     name = "stage-root-telemetry",
     testonly = True,
-    srcs = ["StageTelemetryMain.hs"],
+    srcs = ["C1TStage.hs", "StageTelemetryMain.hs"],
     main_file = "StageTelemetryMain.hs",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
@@ -112,6 +112,7 @@ haskell_binary(
         "//emulation:case-sha256",
         "//emulation:image4-staging-lib",
         "//emulation:playback-owned-lib",
+        "//host/firmware:bank-allowlist",
         "//host:aeson",
         "//host:base",
         "//host:bytestring",

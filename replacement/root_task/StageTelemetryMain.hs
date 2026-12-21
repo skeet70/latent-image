@@ -1,6 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Main (main) where
 
+import qualified C1TStage
 import Control.Monad (foldM)
 import Data.Aeson (Value, encode, object, (.=))
 import Data.Aeson.Types (Pair)
@@ -1594,6 +1595,8 @@ stageColdMedia cardPrefix bootPath sysPath image4Path jpegBodyPath jpegElfPath s
 
 main :: IO ()
 main = getArgs >>= \args -> case args of
+  "c1t" : rest -> C1TStage.stageC1T rest
+  "c1t-census" : rest -> C1TStage.censusC1T rest
   ["cold-media", parentBoot, parentSys, image4, jpegBody, jpegElf, serviceElf] ->
     stageColdMedia Nothing parentBoot parentSys image4 jpegBody jpegElf serviceElf
   ["cold-media", parentBoot, parentSys, image4, jpegBody, jpegElf, serviceElf, cardPrefix] ->
