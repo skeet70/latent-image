@@ -60,6 +60,81 @@ xm1_rust_staticlib(
     for domain in ["a", "b"]
 ]
 
+# K8: loader A's cyclic entries over K7a, branches at the stock addresses to bodies in the bank, counting into
+# `cyclic_progress`. Each variant is (suffix, features): the build, the two body-run controls and two native mutants.
+_K8_BUILDS = [
+    ("", []),
+    ("-lost-expiry-control", ["lost-expiry-control"]),
+    ("-left-stopped-control", ["left-stopped-control"]),
+    ("-mutant-skip-rearm", ["mutant-skip-rearm"]),
+    ("-mutant-stop-keeps-timer", ["mutant-stop-keeps-timer"]),
+]
+
+_K8_RUNS = {
+    "cyclic": ".cyclic",
+    "records": ".records",
+    "bank": ".bank",
+}
+
+[
+    xm1_rust_staticlib(
+        name = "k8%s-a-rust" % variant,
+        src = "src/lib.rs",
+        crate_name = "xm1_rtos_cyclic_k8",
+        data = [
+            "src/app.rs",
+            "src/id.rs",
+            "src/machine.rs",
+            "src/ops.rs",
+            "src/status.rs",
+            "src/types.rs",
+            "stage/k8.rs",
+            "//replacement/rtos_layout:src/lib.rs",
+            "//replacement/rtos_reservation:src/lib.rs",
+        ],
+        rlib_deps = {
+            "xm1_trace_wire": "//replacement/trace/wire:arm",
+            "xm1_witness_panic": "//replacement/witness:panic",
+        },
+        rustc_flags = [
+            flag
+            for feature in ["k8"] + features
+            for flag in ["--cfg", "'feature=\"%s\"'" % feature]
+        ],
+    )
+    for variant, features in _K8_BUILDS
+]
+
+[
+    xm1_rust_elf(
+        name = "k8%s-a" % variant,
+        rust_staticlib = ":k8%s-a-rust" % variant,
+        entry = "xm1_k8_expire",
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
+        link_script = "k8-a.ld",
+    )
+    for variant, _ in _K8_BUILDS
+]
+
+[
+    genrule(
+        name = "k8%s-a-runs" % variant,
+        srcs = [":k8%s-a.elf" % variant],
+        outs = ["k8%s-a-%s.bin" % (variant, run) for run in _K8_RUNS],
+        cmd = " && ".join([
+            "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j %s $(location :k8%s-a.elf) $(location k8%s-a-%s.bin)" % (
+                section,
+                variant,
+                variant,
+                run,
+            )
+            for run, section in _K8_RUNS.items()
+        ]),
+        tools = ["@lab_llvm//:bin/llvm-objcopy"],
+    )
+    for variant, _ in _K8_BUILDS
+]
+
 _APP_CALLBACK_SOURCES = [
     "src/app.rs",
     "src/id.rs",

@@ -28,9 +28,13 @@ import System.FilePath ((</>))
 
 data Image = Image { imageBase :: Word32, imageBytes :: B.ByteString }
 
+-- | `Staged` is a staged K8 FFBOOT's loader A below the count word, its K8 bank body and the declared K8 and K1
+-- functions: the owned role runs the whole loader (K1's timer, K7a and the K8 entries in place) and keeps stock
+-- behaviour except where `stagedCases` names a difference.
 data OwnedInput
   = Standalone Image Image [(Word32, Word32)] [(Word32, Word32)]
   | Aggregate [(Image, Bool, [(Word32, Word32)])]
+  | Staged Image Image [(Word32, Word32)]
 
 data Scope = FullScope | CallbackSmoke deriving (Eq, Show)
 
@@ -41,7 +45,8 @@ data Call = Configure | Schedule | Expire | Initialize | Start | Stop | Create |
 
 data Callback = Receipt | Sink | HandlerDelete | HandlerDeleteRecreate deriving (Eq, Show)
 
-data Kind = Equal | Repair String deriving (Eq, Show)
+-- | `StatusOnly` compares the run status alone: both roles exhaust the instruction budget.
+data Kind = Equal | Repair String | StatusOnly String deriving (Eq, Show)
 
 data Config = Config
   { cfgAttributes :: Word32
@@ -349,6 +354,63 @@ configAddress facts domain slot = configBase facts domain + fromIntegral (slot -
 cases :: Facts -> Domain -> [Case]
 cases facts domain = coreCases facts domain
 
+-- | The core cases against K8 over K1: K8 keeps stock behaviour, so each C1 repair holds stock's checks in both
+-- roles, except K1's detaching removal and the zero-period expiry, which loops in both roles. Then K8's own cases.
+stagedCases :: Facts -> Domain -> [Case]
+stagedCases facts domain = map staged (coreCases facts domain) ++ k8Cases
+  where
+    staged one = case (caseName one, caseKind one) of
+      ("stop-active", _) -> one {caseKind = Repair "K1's removal detaches the entry"}
+      ("expire-zero-period", _) ->
+        one {caseKind = StatusOnly "a zero-period expiry re-arms at its own deadline in both roles", caseCallback = Sink, caseOwnedStatus = caseStockStatus one}
+      (_, Repair _) -> one {caseKind = Equal, caseChecks = caseStockChecks one, caseOwnedStatus = caseStockStatus one}
+      _ -> one
+
+-- | K8's route forms (class-1 ids, as image 4's callback registry passes), cross-domain class-2 calls, refusals and
+-- its one difference from stock, the create and delete range refusal.
+k8Cases :: [Case]
+k8Cases =
+  [ Case "start-class-own" Start Equal [(1, created)] [(1, idle)] [] 4 100 0 0x13 0x00010001 Nothing Receipt
+      armed [] [] Returned Returned
+  , Case "start-class-peer" Start Equal [(1, created)] [(1, idle)] [] 4 100 0 0x13 0x00020001 Nothing Receipt
+      armed [] [] Returned Returned
+  , Case "stop-class-peer" Stop (Repair "K1's removal detaches the entry") [(1, created)] [(1, running)] [] 4 10 0 0x13 0x00020001
+      Nothing Receipt []
+      [ RegisterIs R0 0, ControlWord 1 0x04 0, ControlWord 1 0x0c 1, CountIs 0 ]
+      [ RegisterIs R0 0, ControlWord 1 0x04 0, ControlWord 1 0x0c 0, CountIs 0 ]
+      Returned Returned
+  , Case "start-index-zero" Start Equal [(1, created)] [(1, idle)] [] 4 0 0 0x13 0x00010000 Nothing Receipt
+      [ RegisterIs R0 0xffffffee, ControlWord 1 0x04 0, CountIs 0 ] [] [] Returned Returned
+  , Case "start-index-over-count" Start Equal [(1, created)] [(1, idle)] [] 4 0 0 0x13 0x00010005 Nothing Receipt
+      [ RegisterIs R0 0xffffffee, ControlWord 1 0x04 0, CountIs 0 ] [] [] Returned Returned
+  , Case "stop-not-created" Stop Equal [(1, Config 0 0 0 0 0 0)] [(1, running)] [] 4 10 0 0x13 1 Nothing Receipt
+      [ RegisterIs R0 0xffffffd6, ControlWord 1 0x04 1, CountIs 1 ] [] [] Returned Returned
+  , Case "stop-masked" Stop Equal [(1, created)] [(1, running)] [] 4 10 0 0x93 1 Nothing Receipt
+      [ RegisterIs R0 0xffffffe7, ControlWord 1 0x04 1, CountIs 1 ] [] [] Returned Returned
+  , Case "create-masked" Create Equal [(1, Config 0 0 0 0 0 0)] [] [] 4 0 0 0x93 0x00010001
+      (Just (0, 0x40, 0x72337c, 200, 200)) Receipt
+      [ RegisterIs R0 0, ConfigWord 1 0x00 0, ConfigWord 1 0x04 0x40, ConfigWord 1 0x08 0x72337c, ConfigWord 1 0x0c 200
+      , ConfigWord 1 0x10 200, ConfigWord 1 0x14 1, RegionsUnchanged ["words", "controls", "count", "heap", "entries"] ]
+      [] [] Returned Returned
+  , Case "create-index-range" Create (Repair "K8 refuses a low half outside 1..=64 without a write") [(1, Config 0 0 0 0 0 0)] [] [] 4 0 0 0x13 0x41
+      (Just (0x2, 0x11111111, 0x22222222, 30, 0)) Receipt []
+      []
+      [ RegisterIs R0 0xffffffee, RegionsUnchanged ["words", "configs", "controls", "count", "heap", "entries"] ]
+      MemoryGuard Returned
+  , Case "delete-index-range" Delete (Repair "K8 refuses a low half outside 1..=64 without a write") [(1, created)] [] [] 4 0 0 0x13 0x00010000
+      Nothing Receipt []
+      []
+      [ RegisterIs R0 0, RegionsUnchanged ["words", "configs", "controls", "count", "heap", "entries"] ]
+      MemoryGuard Returned
+  ]
+  where
+    created = Config 0x2 0x11111111 0x22222222 30 0 1
+    idle = Control 0 0 0 0 0
+    running = Control 1 10 1 0 0
+    armed =
+      [ RegisterIs R0 0, ControlWord 1 0x04 1, ControlWord 1 0x08 130, ControlWord 1 0x0c 1
+      , ControlArgumentIs 1, HeapWord 1 0x00 130, HeapEntryIs 1, CountIs 1 ]
+
 coreCases :: Facts -> Domain -> [Case]
 coreCases _facts domain =
   [ Case "create-empty" Create Equal [(1, emptyConfig)] [] [] 4 0 0 0x13 1
@@ -518,8 +580,8 @@ checksFor role one
       , CpsrControlIs (expectedCpsrControl one)
       ]
         ++ case caseKind one of
-          Equal -> caseChecks one
           Repair _ -> if role == Stock then caseStockChecks one else caseOwnedChecks one
+          _ -> caseChecks one
   where
     expectedStatus = if role == Stock then caseStockStatus one else caseOwnedStatus one
 
@@ -817,6 +879,11 @@ caseFor facts domain role stockImage ownedInput one =
       (Owned, Aggregate images) ->
         [mkRegion (RegionId ("aggregate-" ++ show index)) (GuestAddress (fromIntegral base)) (fromIntegral (B.length bytes)) (if executable then ReadExecute else ReadOnly) bytes
         | (index, (Image base bytes, executable, _)) <- zip [0 :: Int ..] images]
+      (Owned, Staged (Image loaderBase loader) (Image bankBase bank) _) ->
+        [ mkRegion (RegionId "staged-loader") (GuestAddress (fromIntegral loaderBase)) (fromIntegral (B.length loader)) ReadExecute loader
+        , mkRegion (RegionId "staged-bank") (GuestAddress (fromIntegral bankBase)) (fromIntegral (B.length bank)) ReadExecute bank
+        , mkRegion (RegionId "progress-pages") (GuestAddress (fromIntegral pageBase)) (fromIntegral pageBytes) ReadWrite
+            (B.replicate (fromIntegral pageBytes) 0) ]
       _ ->
         [ mkRegion (RegionId "code") (GuestAddress (fromIntegral codeBase)) (fromIntegral (B.length codeBytes)) ReadExecute codeBytes
         , mkRegion (RegionId "timer") (GuestAddress (fromIntegral timerBase)) (fromIntegral (B.length timerBytes)) ReadExecute timerBytes
@@ -829,6 +896,12 @@ caseFor facts domain role stockImage ownedInput one =
       (Stock, _) -> stockFunctions domain
       (Owned, Standalone _ _ ownedSymbols timerSymbols) -> ownedSymbols ++ timerSymbols
       (Owned, Aggregate images) -> concat [spans | (_, _, spans) <- images]
+      (Owned, Staged _ _ staged) -> staged
+
+-- | The counter pages through the uncached alias, `helper_progress` through `cyclic_progress`.
+pageBase, pageBytes :: Word32
+pageBase = 0x40b20000
+pageBytes = 0x600
 
 stockFunctions :: Domain -> [(Word32, Word32)]
 stockFunctions domain =
@@ -893,9 +966,10 @@ runDomain
   -> OwnedInput
   -> IO ([CaseRun], [ControlRun])
 runDomain runner scope cacheRoot directory facts domain stockImage ownedInput = do
-  let chosen = case scope of
-        FullScope -> cases facts domain
-        CallbackSmoke -> [one | one <- cases facts domain, caseCall one == Tick, caseKind one == Equal, caseCallback one == Receipt]
+  let chosen = case (ownedInput, scope) of
+        (Staged _ _ _, _) -> stagedCases facts domain
+        (_, FullScope) -> cases facts domain
+        (_, CallbackSmoke) -> [one | one <- cases facts domain, caseCall one == Tick, caseKind one == Equal, caseCallback one == Receipt]
       stockSpecs = map (caseFor facts domain Stock stockImage ownedInput) chosen
       ownedSpecs = map (caseFor facts domain Owned stockImage ownedInput) chosen
   stockBatch <- writeBatch (directory </> "stock") stockSpecs
@@ -951,8 +1025,8 @@ runDomain runner scope cacheRoot directory facts domain stockImage ownedInput = 
 
 controlRuns :: Facts -> Domain -> Case -> NativeObservation -> [ControlRun]
 controlRuns facts domain one observation =
-  [ ControlRun "core" "cpsr-i" (caseName one) (refused (CpsrControlIs expected) (mutateCpsr (`xor` 0x80) observation))
-  , ControlRun "core" "cpsr-f" (caseName one) (refused (CpsrControlIs expected) (mutateCpsr (`xor` 0x40) observation))
+  [ ControlRun "core" name (caseName one) (refused (CpsrControlIs expected) (mutateCpsr (`xor` bit) observation))
+  | CpsrControlIs _ <- checksFor Owned one, (name, bit) <- [("cpsr-i", 0x80), ("cpsr-f", 0x40)]
   ]
     ++ [ ControlRun "core" ("unchanged-" ++ region) (caseName one) (refused (RegionsUnchanged [region]) (mutateRegion region observation))
        | region <- declaredRegions

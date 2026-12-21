@@ -258,7 +258,19 @@ pub mod journal {
         pub const TASK_RANGES: [(u32, u32); 1] = [(0, super::super::task_progress::RESUMED)];
         pub const TASK_GATE: u32 = 0x570;
         pub const TASK: u32 = 0x5c4;
-        pub const BYTES: u32 = 0x5d4;
+        /// Domain A's cyclics: `cyclic_progress::MAGIC_WORD` as read, its `CALLS` (0 when the magic is absent), then
+        /// `CYCLIC_SUMMARY` and `CYCLIC_OLDEST`.
+        pub const CYCLIC: u32 = 0x5d4;
+        /// Bits 0..8: the row slots (`cyclic_progress::FIRST_ROW_SLOT` up) whose control's active word is nonzero,
+        /// read from the control table; bits 8..16: the rows with no expiry; bits 16..20 and 20..24: the active-delete
+        /// and range hazard counts; bits 24..32: the refusals; each count saturating. Every field but the active bits
+        /// is 0 when the page magic is absent.
+        pub const CYCLIC_SUMMARY: u32 = 0x5dc;
+        /// Of the active rows with an expiry, the one whose last expiry is the longest before `TICK`: its row index
+        /// plus 1 in bits 28..32 and its last expiry tick's low 28 bits; 0 for none.
+        pub const CYCLIC_OLDEST: u32 = 0x5e0;
+        pub const CYCLIC_CONTROLS_A: u32 = 0x4005_928c;
+        pub const BYTES: u32 = 0x5e4;
         const _: () = assert!(TIMER_PROGRESS + 2 * super::super::display_progress::TIMER_ROW_BYTES == TIMER_KERNEL);
         const _: () = assert!(TIMER_KERNEL + 2 * 4 * TIMER_KERNEL_WORDS == TASK_POOL_CURSOR);
         const _: () = assert!(QUEUE + 2 * 4 * QUEUE_WORDS == GATE_CHANNEL_SAMPLES);
@@ -273,10 +285,12 @@ pub mod journal {
         const _: () = assert!(GATE_TASK_IDS.len() as u32 == super::super::helper_progress::GATE_TASKS.len() as u32);
         const _: () = assert!(OWN_FIRST + OWN_FIRST_RANGES[0].1 - OWN_FIRST_RANGES[0].0 == CRITICAL);
         const _: () = assert!(CRITICAL + 4 * CRITICAL_ADDRESSES.len() as u32 == OWN_FIRST_MAGIC);
-        const _: () = assert!(OWN_FIRST_MAGIC + 4 == TASK_MAGIC && TASK_MAGIC + TASK_RANGES[0].1 == BYTES);
+        const _: () = assert!(OWN_FIRST_MAGIC + 4 == TASK_MAGIC);
         const _: () = assert!(super::super::task_progress::MAGIC_WORD == super::super::task_progress::BASE);
         const _: () = assert!(TASK_GATE == TASK_MAGIC + super::super::task_progress::GATE);
         const _: () = assert!(TASK == TASK_MAGIC + super::super::task_progress::READIED);
+        const _: () = assert!(CYCLIC == TASK_MAGIC + TASK_RANGES[0].1 && CYCLIC + 16 == BYTES);
+        const _: () = assert!(super::super::cyclic_progress::ROW_COUNT <= 8);
     }
     /// The BOOTJ003 file service's `XM1_JOURNAL_STARTUP_RECEIPT` (0xaee020) phase word, inside
     /// `STARTUP_WRITTEN_PHASES` once generation 2 was written.
@@ -693,6 +707,72 @@ pub mod task_progress {
     pub const OUTCOME_RELEASED: u32 = 7;
     const _: () = assert!(READIED == 0x5c && WINDOW_BYTES == 0xb8 && WINDOW_BYTES <= 248);
     const _: () = assert!(BASE >= super::own_first_progress::BASE + super::own_first_progress::BYTES);
+}
+
+/// Owned domain-A cyclic counters (K8) in the fixed bank, written through the uncached alias on core 0: create and
+/// delete inside their mask, admitted start and stop under the scheduler lock, expiry inside K1's tick before the lock
+/// is released, and start and stop refusals with I as the caller left it. `[BASE, BASE + WINDOW_BYTES)` is the USB
+/// witness window. K7b's page is at 0xb20300 and K7c's at 0xb20400.
+pub mod cyclic_progress {
+    pub const BASE: u32 = 0xb2_0500;
+    pub const ALIAS: u32 = 0x4000_0000;
+    /// Staged with the owned entries, followed by the image's build id; an image without them reads 0 here.
+    pub const MAGIC: u32 = u32::from_le_bytes(*b"CYP1");
+    pub const MAGIC_WORD: u32 = BASE;
+    pub const BUILD: u32 = 0x04;
+    /// Calls, a wrapping byte each: create, delete, start and stop from bit 0 up.
+    pub const CALLS: u32 = 0x08;
+    pub const CALL_CREATE: u32 = 0;
+    pub const CALL_DELETE: u32 = 8;
+    pub const CALL_START: u32 = 16;
+    pub const CALL_STOP: u32 = 24;
+    /// Expiries of every domain-A cyclic, wrapping.
+    pub const EXPIRIES: u32 = 0x0c;
+    /// Stock behaviours the owned entries keep, a wrapping byte each: deletes of a cyclic whose control was active
+    /// (stock leaves its timer armed), creates with a zero period (each expiry of the cyclic re-arms at its own
+    /// deadline), create and delete ids whose low half is outside 1..=64 (refused, the one difference from stock,
+    /// which indexes outside the table), and start and stop calls naming domain B.
+    pub const HAZARDS: u32 = 0x10;
+    pub const HAZARD_ACTIVE_DELETE: u32 = 0;
+    pub const HAZARD_ZERO_PERIOD: u32 = 8;
+    pub const HAZARD_RANGE: u32 = 16;
+    pub const HAZARD_PEER: u32 = 24;
+    /// One row per slot `FIRST_ROW_SLOT..FIRST_ROW_SLOT + ROW_COUNT` of domain A: expiries (wrapping), the A tick of
+    /// the last expiry, then the last create, delete, start or stop as `OP_*` (bits 0..3) | the control's active word
+    /// nonzero after it (bit 3) | that call refused (bit 4) | the A tick it ran at << 8. Image 4's callback registry
+    /// takes cyclic slots from 64 down.
+    pub const ROWS: u32 = 0x14;
+    pub const FIRST_ROW_SLOT: u32 = 57;
+    pub const ROW_COUNT: u32 = 8;
+    pub const ROW_BYTES: u32 = 12;
+    pub const ROW_EXPIRY_TICK: u32 = 4;
+    pub const ROW_OP: u32 = 8;
+    pub const ROW_ACTIVE: u32 = 1 << 3;
+    pub const ROW_REFUSED: u32 = 1 << 4;
+    pub const ROW_TICK_SHIFT: u32 = 8;
+    pub const OP_CREATE: u32 = 1;
+    pub const OP_DELETE: u32 = 2;
+    pub const OP_START: u32 = 3;
+    pub const OP_STOP: u32 = 4;
+    /// Expiries of domain-A slots without a row, wrapping.
+    pub const OTHER_EXPIRIES: u32 = ROWS + ROW_COUNT * ROW_BYTES;
+    /// Calls that returned a refusal (start and stop -25, -18 or -42; create -41), a wrapping byte each in `CALLS`'
+    /// order.
+    pub const REFUSALS: u32 = OTHER_EXPIRIES + 0x04;
+    /// The last refusal's code.
+    pub const LAST_REFUSAL: u32 = REFUSALS + 0x04;
+    /// Boot calls, a wrapping byte each: configure, initialize, and the cyclics initialize armed.
+    pub const BOOT: u32 = LAST_REFUSAL + 0x04;
+    pub const BOOT_CONFIGURE: u32 = 0;
+    pub const BOOT_INITIALIZE: u32 = 8;
+    pub const BOOT_ARMED: u32 = 16;
+    /// The control variants' count of examined calls.
+    pub const CONTROL: u32 = BOOT + 0x04;
+    pub const WINDOW_BYTES: u32 = CONTROL + 0x04;
+    pub const BYTES: u32 = WINDOW_BYTES;
+    const _: () = assert!(OP_STOP == OP_START + 1 && CALL_STOP == CALL_START + 8 && CALL_DELETE == CALL_CREATE + 8);
+    const _: () = assert!(OTHER_EXPIRIES == 0x74 && WINDOW_BYTES == 0x88 && WINDOW_BYTES <= 248);
+    const _: () = assert!(BASE >= super::task_progress::BASE + super::task_progress::BYTES);
 }
 
 /// The witness state (`replacement/witness`) in the K form: core 0's block at `BASE` and core 1's at `CORE1`, both

@@ -19,7 +19,8 @@ use xm1_trace_wire::journal::{
 };
 #[cfg(file_service_journal_startup_probe)]
 use xm1_trace_wire::{
-    display_progress, flag_progress, helper_progress, journal::state, own_first_progress, queue_progress, semaphore_progress, task_progress,
+    cyclic_progress, display_progress, flag_progress, helper_progress, journal::state, own_first_progress, queue_progress, semaphore_progress,
+    task_progress,
 };
 #[cfg(file_service_journal_startup_probe)]
 use xm1_trace_wire::{Kind, Record, RECORD_BYTES};
@@ -1101,7 +1102,46 @@ fn encode_state(bytes: &mut [u8]) {
     copy_page(&mut put, own_first_progress::ALIAS | own_first_progress::BASE, own_first_progress::MAGIC, state::OWN_FIRST_MAGIC, &state::OWN_FIRST_RANGES, state::OWN_FIRST);
     put_words(&mut put, &state::CRITICAL_ADDRESSES, state::CRITICAL);
     copy_ranges(&mut put, task_progress::ALIAS | task_progress::BASE, &state::TASK_RANGES, state::TASK_MAGIC);
+    encode_cyclics(&mut put);
     encode_semaphores(&mut bytes[state::SEMAPHORE as usize..state::FLAG as usize]);
+}
+
+/// Domain A's A-tick word, the time base of `cyclic_progress` rows.
+#[cfg(file_service_journal_startup_probe)]
+const TICK_A: u32 = 0x4005_4770;
+
+/// `state::CYCLIC` through `state::CYCLIC_OLDEST`.
+#[cfg(file_service_journal_startup_probe)]
+#[inline(never)]
+fn encode_cyclics(put: &mut impl FnMut(u32, u32)) {
+    use cyclic_progress as page;
+    let base = page::ALIAS | page::BASE;
+    let paged = read_word(base) == page::MAGIC;
+    let field = |offset: u32| if paged { read_word(base + offset) } else { 0 };
+    let saturated = |value: u32, limit: u32| value.min(limit);
+    let byte = |word: u32, shift: u32| (word >> shift) & 0xff;
+    let now = read_word(TICK_A);
+    let (mut active, mut silent, mut oldest, mut oldest_age) = (0, 0, 0, 0);
+    for row in 0..page::ROW_COUNT {
+        let control = state::CYCLIC_CONTROLS_A + 0x18 * (page::FIRST_ROW_SLOT - 1 + row);
+        let expiries = field(page::ROWS + page::ROW_BYTES * row);
+        let last = field(page::ROWS + page::ROW_BYTES * row + page::ROW_EXPIRY_TICK);
+        if read_word(control + 4) == 0 { continue; }
+        active |= 1 << row;
+        if paged && expiries == 0 { silent |= 1 << row; }
+        if expiries != 0 && (oldest == 0 || now.wrapping_sub(last) > oldest_age) {
+            oldest = (row + 1) << 28 | last & 0x0fff_ffff;
+            oldest_age = now.wrapping_sub(last);
+        }
+    }
+    let hazards = field(page::HAZARDS);
+    let refusals = field(page::REFUSALS);
+    let refused = (0..4).map(|call| byte(refusals, 8 * call)).sum::<u32>();
+    put(state::CYCLIC, read_word(base));
+    put(state::CYCLIC + 4, field(page::CALLS));
+    put(state::CYCLIC_SUMMARY, active | silent << 8 | saturated(byte(hazards, page::HAZARD_ACTIVE_DELETE), 15) << 16
+        | saturated(byte(hazards, page::HAZARD_RANGE), 15) << 20 | saturated(refused, 255) << 24);
+    put(state::CYCLIC_OLDEST, oldest);
 }
 
 /// Puts the word at each of `addresses`, through the DRAM alias, in order from `at`.
