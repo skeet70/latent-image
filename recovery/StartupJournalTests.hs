@@ -11,7 +11,9 @@ import Data.Bits (complement, shiftL, (.|.))
 import Data.String (fromString)
 import Data.List (isInfixOf)
 import qualified Data.Map.Strict as M
+import Data.Maybe (fromMaybe)
 import Data.Word (Word8, Word16, Word32)
+import JournalTable
 import Replacement.FixedImage.Record (crc32)
 import StartupJournal
 
@@ -269,4 +271,48 @@ main = do
   expect "without the task page magic the counters read 0 and the state bytes are still decoded"
     (fmap (\text -> contains "\"wakes_readied\":0" text && contains "\"last_service\":\"none\"" text) (tasksField (k7a (0 : drop 1 asleep))) == Just True)
   expect "a K6 startup-state block has no task-service fields" (stateFieldOf "task_services" seedSlot (k6 held) == Nothing)
+  -- K7a's counter pages in memory: each word reads as its own address and each page's magic sits at its start.
+  let magics = [(0xb18000, 0x31475051), (0xb1a000, 0x31475053), (0xb1e000, 0x31475046), (0xb20000, 0x31475048),
+        (0xb20100, 0x3150464f), (0xb20200, 0x31504b54)]
+      layout = RowLayout 0xb20800 0xb20804 0xb20a00 0xe1c 0xffc
+        [(0xb18000, 0xb18810), (0xb1a000, 0xb1a920), (0xb1e000, 0xb1e880), (0xb20000, 0xb20a00)]
+      tableOf pages controls = either error id (buildTable layout pages controls)
+      memoryWith table address = if address == layoutTable layout then tableGroups table else fromMaybe address (lookup address magics)
+      span' read' start bytes = [read' (start + 4 * i) | i <- [0 .. bytes `div` 4 - 1]]
+      memory = memoryWith (tableOf catalog [])
+      -- The gate-channel samples, last error, named semaphores, gate-task waits and critical words.
+      sampled = [0x5000 + i | i <- [0 .. 35]]
+      -- The STB1 block K7a's encoder writes from the same memory and samples.
+      legacy = 0x31425453 : replicate (0x370 `div` 4 - 1) 0
+        ++ span' memory 0xb183d8 32 ++ span' memory 0xb187d8 32 ++ take 3 sampled ++ [memory 0xb18000]
+        ++ span' memory 0xb1a4e8 32 ++ span' memory 0xb1a8f8 32 ++ take 28 (drop 3 sampled) ++ [memory 0xb1a000]
+        ++ span' memory 0xb1e008 56 ++ span' memory 0xb1e058 48 ++ [memory 0xb1e000]
+        ++ span' memory 0xb2000c 52 ++ span' memory 0xb20044 40 ++ [memory 0xb20000]
+        ++ span' memory 0xb20104 16 ++ drop 31 sampled ++ [memory 0xb20100]
+        ++ span' memory 0xb20200 0x6c
+      -- The STB2 block: the same samples at their STB2 offsets, @skipped@, then the table's rows as the copier fills them.
+      rowsBlock pages skipped = let table = tableOf pages [] in 0x32425453 : replicate (0x370 `div` 4 - 1) 0
+        ++ sampled ++ [skipped] ++ concat [span' (memoryWith table) address bytes | Row address bytes <- tableRows table]
+      legacySlot = layoutSlot 7 0x5d4 2 7 10 [] [] (0, 0, []) legacy
+      tableSlot pages skipped = layoutSlot 7 0x5e4 2 7 10 [] [] (0, 0, []) (rowsBlock pages skipped)
+      pageFields = ["queue", "semaphore", "flag", "helper", "own_first", "task_services"]
+      field name slot' = stateFieldOf name seedSlot slot'
+  expect "the K7a table's rows fill 472 of the state block's 480 bytes"
+    (rowsBudget layout (tableRows (tableOf catalog [])) == (472, 480))
+  expect "an STB2 block decodes every counter page's fields as the STB1 block from the same memory"
+    (all (\name -> field name (tableSlot catalog 0) == field name legacySlot && field name legacySlot /= Nothing) pageFields)
+  expect "the decoded pages are present"
+    (fmap (\value -> contains "\"page\":true" (L.unpack (encode value))) (field "task_services" (tableSlot catalog 0)) == Just True)
+  expect "a page the table omits reads absent and the later pages still decode"
+    (fmap (contains "\"page\":false") (fmap (L.unpack . encode) (field "queue" (tableSlot (drop 1 catalog) 0))) == Just True
+      && all (\name -> field name (tableSlot (drop 1 catalog) 0) == field name legacySlot) (drop 1 pageFields))
+  expect "the skipped-row count decodes"
+    (fmap (contains "\"skipped\":1") (fmap (L.unpack . encode) (field "journal_rows" (tableSlot catalog 1))) == Just True)
+  expect "an STB1 block has no table fields" (field "journal_rows" legacySlot == Nothing)
+  let refusal pages controls = either id (const "") (buildTable layout pages controls)
+  expect "a table past the state block's space is refused"
+    (contains "the state block holds 480" (refusal catalog [Row 0xb20200 12]))
+  expect "a page row outside the file service's windows is refused"
+    (contains "windows" (refusal [page { pageStart = 0xae0000 } | page <- take 1 catalog] []))
+  expect "a control row outside the windows is kept" (refusal catalog [Row 0xae0000 4] == "")
   putStrLn "startup journal tests passed"

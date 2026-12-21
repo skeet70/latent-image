@@ -1,14 +1,14 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Main (main) where
 
-import Control.Monad (foldM)
-import Data.Aeson (Value, encode, object, (.=))
+import Control.Monad (foldM, forM)
+import Data.Aeson (FromJSON (..), Value, eitherDecodeStrict', encode, object, withObject, (.:), (.:?), (.=))
 import Data.Aeson.Types (Pair)
 import Data.Bits ((.&.), (.|.))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy.Char8 as L
 import Data.Either (isLeft)
-import Data.List (sortOn)
+import Data.List (find, sortOn)
 import Data.Maybe (isJust)
 import Data.Word (Word32)
 import qualified Emulation.Image4Staging as I
@@ -17,6 +17,7 @@ import qualified Emulation.Sha256 as SHA
 import qualified FujiAF.FirstStage as F
 import qualified FujiAF.Host as H
 import qualified FujiAF.UpdateContainer as U
+import qualified JournalTable as Table
 import qualified PlaybackJournal as Journal
 import qualified Replacement.DisplayScanout.Artifact as Scanout
 import qualified Replacement.FileService.Cold as FS
@@ -1608,6 +1609,114 @@ stageColdTasks bootPath sysPath prefix = do
   B.writeFile (work </> "stock-role-ffboot.bin") twin
   writeColdStage sys owned [("cold-tasks-sd.json", report)]
 
+-- | A stage manifest as the journal table stage reads it: its FFBOOT, parent and stock-role digests, its counter page
+-- (start, bytes, magic) and the file service ELF it names.
+data StageManifest = StageManifest
+  { manifestFfboot, manifestParent :: String, manifestStockRole :: Maybe String
+  , manifestPage :: Maybe (Word32, Word32, Word32), manifestElf :: Maybe String }
+
+instance FromJSON StageManifest where
+  parseJSON = withObject "stage manifest" $ \o -> do
+    page <- o .:? "page" >>= traverse (withObject "page" (\p -> (,,) <$> p .: "start" <*> p .: "bytes" <*> p .: "magic"))
+    StageManifest <$> o .: "ffboot_sha256" <*> o .: "parent_ffboot_sha256" <*> o .:? "stock_role_ffboot_sha256"
+      <*> pure page <*> o .:? "elf_sha256"
+
+-- | The control tables: a row outside every window, or a row that takes the rows 4 bytes past the state block.
+data TableControl = TableOnly | OutsideRowControl | OverBudgetControl
+
+-- | Writes the startup journal's row table for the counter pages @manifests@ name. The manifests chain by parent
+-- digest from the one naming @parent@ as its FFBOOT or stock-role FFBOOT; one names @elf@, the file service the parent
+-- holds, whose symbols give the table's place, the copier's windows and the rows' space. An owned parent holds each
+-- page's magic and a stock-role parent none. The record takes a new build id; owned and twin carry the same table.
+composeColdJournalTable :: TableControl -> B.ByteString -> B.ByteString -> [(String, StageManifest)] -> IO AppendStage
+composeColdJournalTable control parent elf named = do
+  let manifests = map snd named
+      digest = sha parent
+  first' <- case [m | m <- manifests, manifestFfboot m == digest || manifestStockRole m == Just digest] of
+    [m] -> pure m
+    _ -> H.failH "no one manifest names the parent FFBOOT"
+  let chain m = m : maybe [] chain (find ((== manifestParent m) . manifestFfboot) manifests)
+      owned' = manifestFfboot first' == digest
+  H.ensure (length (chain first') == length manifests) "the manifests do not chain from the parent"
+  H.ensure (any ((== Just (sha elf)) . manifestElf) manifests) "no manifest names the file service ELF"
+  whole <- checked (FS.bindColdFileService elf >>= FS.selectFileServiceCut FS.WholeFileServiceJournal)
+  H.ensure (holdsFileService parent whole) "the parent bank does not hold this file service link"
+  declared <- checked (FS.bindJournalRows elf)
+  pages <- forM [page | Just page <- map manifestPage manifests] $ \(start, bytes, magic) -> do
+    page <- case [p | p <- Table.catalog, Table.pageStart p == start, Table.pageBytes p == bytes, Table.pageMagic p == magic] of
+      [p] -> pure p
+      _ -> H.failH "a manifest's counter page is not in the journal table catalog"
+    H.ensure (atOffset parent start 4 == U.putWord32 (if owned' then magic else 0))
+      "a manifest's counter page magic does not read back in the parent"
+    pure page
+  let layout = Table.RowLayout (FS.rowsTable declared) (FS.rowsFirstRow declared) (FS.rowsTableEnd declared)
+        (FS.rowsSlotStart declared) (FS.rowsSlotEnd declared) (FS.rowsWindows declared)
+      tableAt = FS.rowsTable declared
+  plain <- checked (Table.buildTable layout pages [])
+  let (plainUsed, space) = Table.rowsBudget layout (Table.tableRows plain)
+  controls <- case control of
+    TableOnly -> pure []
+    OutsideRowControl -> pure [Table.Row (FS.spanAddress (FS.coldBody whole)) 4]
+    OverBudgetControl -> pure [Table.Row tableAt (space - plainUsed + 4)]
+  table <- checked (Table.buildTable layout pages controls)
+  let bytes = Table.tableBytes table
+      tableEnd = tableAt + fromIntegral (B.length bytes)
+      header = atOffset parent Layout.imageBase (fromIntegral Layout.headerBytes)
+      first = Layout.imageBase + Layout.headerBytes
+      priorEnd = Layout.imageBase + U.word32At header 8
+      priorBss = U.word32At header 20
+      priorBssEnd = U.word32At header 24
+      priorId = U.word32At header 16
+      inBody = tableAt < priorEnd
+      priorBody = atOffset parent first (fromIntegral (priorEnd - first))
+      body = if inBody
+        then B.take (fromIntegral (tableAt - first)) priorBody <> bytes <> B.drop (fromIntegral (tableEnd - first)) priorBody
+        else priorBody
+      build = R.crc32 (U.putWord32 priorId <> U.putWord32 tableAt <> bytes)
+      (used, _) = Table.rowsBudget layout (Table.tableRows table)
+  prior <- checked (R.makeRecord (R.BuildId priorId) (R.BodyBounds first priorEnd) (R.Bss priorBss priorBssEnd) priorBody)
+  H.ensure (prior == atOffset parent Layout.imageBase (B.length prior)) "parent record differs from its CRC or bounds"
+  H.ensure (tableAt > first && (not inBody || tableEnd <= priorEnd) && (tableEnd <= priorBss || priorBssEnd <= tableAt)
+    && B.all (== 0) (atOffset parent tableAt (fromIntegral (FS.rowsTableEnd declared - tableAt))) && build /= priorId)
+    "the journal table page is not zero-backed outside the record's BSS"
+  record <- checked (R.makeRecord (R.BuildId build) (R.BodyBounds first priorEnd) (R.Bss priorBss priorBssEnd) body)
+  let recordChange = (Layout.imageBase, atOffset parent Layout.imageBase (B.length record), record)
+      tableChange = (tableAt, atOffset parent tableAt (B.length bytes), bytes)
+  staged <- composeChanges parent (recordChange : [tableChange | not inBody])
+  calls <- checked (Charger.prove staged)
+  let changed = [(Layout.imageBase, Layout.imageBase + Layout.headerBytes), (tableAt, tableEnd)]
+      span' (a, b) = object ["start" .= a, "end" .= b, "parent_sha256" .= sha (atOffset parent a (fromIntegral (b-a))),
+        "owned_sha256" .= sha (atOffset staged a (fromIntegral (b-a)))]
+  pure (AppendStage staged staged (object
+    [ "card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= digest
+    , "ffboot_sha256" .= sha staged, "stock_role_ffboot_sha256" .= sha staged, "ffsys_sha256" .= coldSysDigest
+    , "build_id" .= build, "parent_build_id" .= priorId, "charger_callers" .= calls
+    , "parent_role" .= (if owned' then "owned" else "stock-role" :: String)
+    , "manifests" .= [object ["sha256" .= file, "ffboot_sha256" .= manifestFfboot m] | (file, m) <- named]
+    , "file_service_elf_sha256" .= sha elf
+    , "journal_table" .= object
+        [ "start" .= tableAt, "bytes" .= B.length bytes, "group_word" .= Table.tableGroups table
+        , "pages" .= map Table.pageName pages
+        , "rows" .= [object ["address" .= address, "length" .= len] | Table.Row address len <- Table.tableRows table]
+        , "control_rows" .= length controls, "row_bytes" .= used, "row_space" .= space
+        , "windows" .= [[low, high] | (low, high) <- FS.rowsWindows declared] ]
+    , "changed_spans" .= map span' changed ]))
+
+stageColdJournalTable :: TableControl -> FilePath -> FilePath -> FilePath -> [FilePath] -> IO ()
+stageColdJournalTable control bootPath sysPath elfPath manifestPaths = do
+  parent <- H.readRegular 0x2000000 bootPath
+  sys <- H.readRegular 4096 sysPath
+  elf <- H.readRegular 0x800000 elfPath
+  named <- forM manifestPaths $ \path -> do
+    bytes <- H.readRegular 0x100000 path
+    manifest <- either H.failH pure (eitherDecodeStrict' bytes)
+    pure (sha bytes, manifest)
+  H.ensure (sha sys == coldSysDigest) "the stage requires the admitted FFSYS"
+  AppendStage owned twin report <- composeColdJournalTable control parent elf named
+  work <- getEnv "XM1_RUN_WORK"
+  B.writeFile (work </> "stock-role-ffboot.bin") twin
+  writeColdStage sys owned [("cold-journal-table-sd.json", report)]
+
 writeColdStage :: B.ByteString -> B.ByteString -> [(FilePath, Value)] -> IO ()
 writeColdStage sys boot reports = do
   work <- getEnv "XM1_RUN_WORK"
@@ -1707,15 +1816,9 @@ composeColdTail parent image4 elf = do
   H.ensure (prior == atOffset parent Layout.imageBase (B.length prior)) "tail parent record differs from its CRC or bounds"
   whole <- checked (FS.bindColdFileService elf >>= FS.selectFileServiceCut FS.WholeFileServiceJournal)
   tailCut <- checked (FS.bindColdFileService elf >>= FS.selectFileServiceCut FS.JournalTailEntries)
-  let FS.Span bodyStart linked = FS.coldBody whole
-      layout = FS.journalPlanAddress =<< FS.coldJournalProbe whole
-      bound = [(at + 4 - bodyStart, 12) | Just at <- [layout]]
-      unbound bytes = foldl (\acc (offset, count) -> B.take (fromIntegral offset) acc <> B.replicate count 0
-        <> B.drop (fromIntegral offset + count) acc) bytes bound
-      rows = [(pc, atOffset parent pc 4, B.take 4 bytes) | FS.Span pc bytes <- FS.coldRetired tailCut]
+  let rows = [(pc, atOffset parent pc 4, B.take 4 bytes) | FS.Span pc bytes <- FS.coldRetired tailCut]
       build = R.crc32 (U.putWord32 priorId <> B.concat [U.putWord32 pc <> new | (pc,_,new) <- rows])
-  H.ensure (unbound (atOffset parent bodyStart (B.length linked)) == unbound linked)
-    "the parent bank does not hold this file service link"
+  H.ensure (holdsFileService parent whole) "the parent bank does not hold this file service link"
   H.ensure (and [atOffset parent pc 4 == bytes | FS.Span pc bytes <- FS.coldRetired whole])
     "the parent does not publish the journal cut's entries"
   H.ensure (length rows == 2 && all (\(pc, old, new) -> old == atOffset image4 (pc - 0x61c400) 4 && old /= new) rows && build /= priorId)
@@ -1737,6 +1840,15 @@ composeColdTail parent image4 elf = do
         | entry <- FS.coldEntries tailCut]
     , "publications" .= [object ["address" .= pc, "old" .= U.word32At old 0, "new" .= U.word32At new 0] | (pc,old,new) <- rows]
     , "changed_spans" .= map span' changed ]))
+
+-- | Whether @parent@'s bank holds @whole@'s linked body, the card layout words the journal stage binds aside.
+holdsFileService :: B.ByteString -> FS.ColdFileService -> Bool
+holdsFileService parent whole =
+  let FS.Span bodyStart linked = FS.coldBody whole
+      bound = [(at + 4 - bodyStart, 12) | Just at <- [FS.journalPlanAddress =<< FS.coldJournalProbe whole]]
+      unbound bytes = foldl (\acc (offset, count) -> B.take (fromIntegral offset) acc <> B.replicate count 0
+        <> B.drop (fromIntegral offset + count) acc) bytes bound
+  in unbound (atOffset parent bodyStart (B.length linked)) == unbound linked
 
 stageColdTail :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
 stageColdTail bootPath sysPath image4Path elfPath = do
@@ -1798,6 +1910,12 @@ main = getArgs >>= \args -> case args of
   ["cold-helpers", parentBoot, parentSys, prefix] -> stageColdHelpers parentBoot parentSys prefix
   ["cold-own-first", parentBoot, parentSys, prefix] -> stageColdOwnFirst parentBoot parentSys prefix
   ["cold-tasks", parentBoot, parentSys, prefix] -> stageColdTasks parentBoot parentSys prefix
+  "cold-journal-table" : parentBoot : parentSys : elf : manifests@(_ : _) ->
+    stageColdJournalTable TableOnly parentBoot parentSys elf manifests
+  "cold-journal-table-outside-control" : parentBoot : parentSys : elf : manifests@(_ : _) ->
+    stageColdJournalTable OutsideRowControl parentBoot parentSys elf manifests
+  "cold-journal-table-over-budget-control" : parentBoot : parentSys : elf : manifests@(_ : _) ->
+    stageColdJournalTable OverBudgetControl parentBoot parentSys elf manifests
   ["root-startup-resident", image5, image5Symbols, plain, plainSymbols, parentBoot, parentSys, dat, image4] -> do
     image5Artifact <- linked 388 image5 image5Symbols
     plainArtifact <- linked 244 plain plainSymbols
@@ -1848,6 +1966,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-helpers PARENT_FFBOOT PARENT_FFSYS K5_A_PREFIX"
       ,"       stage-root-telemetry cold-own-first PARENT_FFBOOT PARENT_FFSYS K6_A_PREFIX"
       ,"       stage-root-telemetry cold-tasks PARENT_FFBOOT PARENT_FFSYS K7A_A_PREFIX"
+      ,"       stage-root-telemetry (cold-journal-table | cold-journal-table-outside-control | cold-journal-table-over-budget-control) PARENT_FFBOOT PARENT_FFSYS FILE_SERVICE_ELF STAGE_MANIFEST..."
       ,"       stage-root-telemetry (cold-file-service | cold-journal-read-probe | cold-journal-write-probe) PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF"
       ,"       stage-root-telemetry cold-journal-startup-probe PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
       ,"       stage-root-telemetry cold-journal-startup-workers PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"

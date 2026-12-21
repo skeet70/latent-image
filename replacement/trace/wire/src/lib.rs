@@ -104,11 +104,15 @@ pub mod journal {
     pub const STACK_OFFSET: u32 = SUMMARY_OFFSET + SUMMARY_BYTES;
     pub const STACK_FIELD_BYTES: u32 = 16;
     pub const STATE_OFFSET: u32 = STACK_OFFSET + STACK_FIELD_BYTES;
+    pub const SLOT_BYTES: u32 = 4096;
+    /// The slot's CRC32 of every byte before it.
+    pub const CRC_OFFSET: u32 = SLOT_BYTES - 4;
 
-    /// The startup-state block, read-only samples taken as each generation is encoded. Offsets
-    /// are from `STATE_OFFSET`; every field is a little-endian word.
+    /// The startup-state block, read-only samples taken as each generation is encoded, from `STATE_OFFSET` to the
+    /// CRC. Offsets are from `STATE_OFFSET`; every field is a little-endian word.
     pub mod state {
-        pub const MAGIC: u32 = u32::from_le_bytes(*b"STB1");
+        /// `STB1` blocks hold each counter page's words at fixed offsets; `STB2` blocks hold them in `ROWS`.
+        pub const MAGIC: u32 = u32::from_le_bytes(*b"STB2");
         pub const TICK: u32 = 0x004;
         /// Task 59's channel halfwords 0x972e88..0x972e93, its completion mask 0x9570ac, the
         /// channel-three result 0x9570d8, the startup-mode word 0x9570dc, its last message type
@@ -185,26 +189,18 @@ pub mod journal {
         /// The image-4 task-pool cursor.
         pub const TASK_POOL_CURSOR: u32 = 0x36c;
         pub const TASK_POOL_CURSOR_ADDRESS: u32 = 0x89_ea98;
-        /// Per object domain, A then B, a copy of its `queue_progress::SUMMARY` (0 when the page magic is absent).
-        pub const QUEUE: u32 = 0x370;
-        pub const QUEUE_WORDS: u32 = super::super::queue_progress::SUMMARY_WORDS;
         /// Domain A's runtime record of each gate channel (`GATE_CHANNELS`), A `0x4005a00c + 32 * (n - 1)`, with its
         /// `queue_progress` channel word: buffered count | write index << 8 | high water << 16 | drops << 24, each
         /// a byte (drops saturating). 0 when the page magic is absent.
-        pub const GATE_CHANNEL_SAMPLES: u32 = 0x3b0;
+        pub const GATE_CHANNEL_SAMPLES: u32 = 0x370;
         pub const GATE_CHANNELS: [u32; 2] = [0x3b, 0x22];
         pub const DATA_QUEUE_CONTROLS_A: u32 = 0x4005_a00c;
         /// `dispatch_runtime.last_error`, image 4 `0x40a0f3d0 + 0x45c`.
-        pub const LAST_ERROR: u32 = 0x3b8;
+        pub const LAST_ERROR: u32 = 0x378;
         pub const LAST_ERROR_ADDRESS: u32 = 0x40a0_f82c;
-        /// `queue_progress::MAGIC_WORD` as read.
-        pub const QUEUE_MAGIC: u32 = 0x3bc;
-        /// Per object domain, A then B, a copy of its `semaphore_progress::SUMMARY` (0 when the page magic is absent).
-        pub const SEMAPHORE: u32 = 0x3c0;
-        pub const SEMAPHORE_WORDS: u32 = super::super::semaphore_progress::SUMMARY_WORDS;
         /// One row per `NAMED_SEMAPHORES` entry, domain A: count, maximum, the first waiting task (0 when the queue
         /// is empty), and its `semaphore_progress` row word (0 when the page magic is absent).
-        pub const SEMAPHORE_NAMED: u32 = 0x400;
+        pub const SEMAPHORE_NAMED: u32 = 0x37c;
         /// Semaphore 53 is the VGLIB lock (Task 73); 22 is Task 34's SPI-bus lock, the semaphore Task 34 last
         /// waited on in K3's first PLAY journal.
         pub const NAMED_SEMAPHORES: [u32; 2] = [53, 22];
@@ -214,69 +210,28 @@ pub mod journal {
         /// task's `semaphore_progress::LAST_WAITED` byte (0 when the page magic is absent), T+0x14 (the wait record),
         /// and that record's words +0x04 (the object queue it waits on) and +0x00 (armed timer entry or result).
         /// A row is 0 when no slot holds the id, and record words are 0 when T+0x14 leaves DRAM.
-        pub const GATE_TASK_WAITS: u32 = 0x420;
+        pub const GATE_TASK_WAITS: u32 = 0x39c;
         pub const GATE_TASK_IDS: [u32; 5] = [1, 28, 34, 59, 73];
-        /// `semaphore_progress::MAGIC_WORD` as read.
-        pub const SEMAPHORE_MAGIC: u32 = 0x470;
-        /// Copies of `flag_progress` `FLAG_RANGES`, 0 when the page magic is absent: domain A's summary, domain B's
-        /// first `FLAG_B_WORDS` summary words (owned A entries on class-2 flags), then the named rows.
-        pub const FLAG: u32 = 0x474;
-        pub const FLAG_B_WORDS: u32 = 4;
-        pub const FLAG_RANGES: [(u32, u32); 2] = [
-            (super::super::flag_progress::SUMMARY, super::super::flag_progress::SUMMARY + super::super::flag_progress::SUMMARY_BYTES + 4 * FLAG_B_WORDS),
-            (super::super::flag_progress::NAMED, super::super::flag_progress::WINDOW_BYTES),
-        ];
-        pub const FLAG_NAMED: u32 = 0x4ac;
-        /// `flag_progress::MAGIC_WORD` as read.
-        pub const FLAG_MAGIC: u32 = 0x4dc;
-        /// Copies of `helper_progress` `HELPER_RANGES`, 0 when the page magic is absent: the first `HELPER_WORDS`
-        /// summary words, then the gate-task rows.
-        pub const HELPER: u32 = 0x4e0;
-        pub const HELPER_WORDS: u32 = 13;
-        pub const HELPER_RANGES: [(u32, u32); 2] = [
-            (super::super::helper_progress::SUMMARY, super::super::helper_progress::SUMMARY + 4 * HELPER_WORDS),
-            (super::super::helper_progress::GATE, super::super::helper_progress::SITES),
-        ];
-        pub const HELPER_GATE: u32 = 0x514;
-        /// `helper_progress::MAGIC_WORD` as read.
-        pub const HELPER_MAGIC: u32 = 0x53c;
-        /// A copy of `own_first_progress` `OWN_FIRST_RANGES`, 0 when the page magic is absent: the build id, then the
-        /// core-0 call counts.
-        pub const OWN_FIRST: u32 = 0x540;
-        pub const OWN_FIRST_RANGES: [(u32, u32); 1] =
-            [(super::super::own_first_progress::BUILD, super::super::own_first_progress::CONTROL)];
         /// The words at `CRITICAL_ADDRESSES`: the global lock word, image 4's nested-critical count
         /// (`dispatch_native_state` 0x40a0f3d0 + 0x454), the A and B handler-context words and A's dispatch-enabled
         /// word.
-        pub const CRITICAL: u32 = 0x550;
+        pub const CRITICAL: u32 = 0x3ec;
         pub const CRITICAL_ADDRESSES: [u32; 5] = [0x400c_0804, 0x40a0_f824, 0x4005_45a4, 0x400e_4564, 0x4005_4764];
-        /// `own_first_progress::MAGIC_WORD` as read.
-        pub const OWN_FIRST_MAGIC: u32 = 0x564;
-        /// A copy of `task_progress` `TASK_RANGES`: the magic word, the build id, the gate-task rows, then the wake
-        /// and sleep counts. Only an image with the page holds the magic; the rest is meaningful only beside it.
-        pub const TASK_MAGIC: u32 = 0x568;
-        pub const TASK_RANGES: [(u32, u32); 1] = [(0, super::super::task_progress::RESUMED)];
-        pub const TASK_GATE: u32 = 0x570;
-        pub const TASK: u32 = 0x5c4;
-        pub const BYTES: u32 = 0x5d4;
+        /// The `journal_rows` table rows the copier skipped.
+        pub const ROWS_SKIPPED: u32 = 0x400;
+        /// The table's rows, copied in table order. A skipped row's bytes stay 0.
+        pub const ROWS: u32 = 0x404;
+        pub const BYTES: u32 = super::CRC_OFFSET - super::STATE_OFFSET;
         const _: () = assert!(TIMER_PROGRESS + 2 * super::super::display_progress::TIMER_ROW_BYTES == TIMER_KERNEL);
         const _: () = assert!(TIMER_KERNEL + 2 * 4 * TIMER_KERNEL_WORDS == TASK_POOL_CURSOR);
-        const _: () = assert!(QUEUE + 2 * 4 * QUEUE_WORDS == GATE_CHANNEL_SAMPLES);
+        const _: () = assert!(TASK_POOL_CURSOR + 4 == GATE_CHANNEL_SAMPLES);
         const _: () = assert!(GATE_CHANNEL_SAMPLES + 4 * GATE_CHANNELS.len() as u32 == LAST_ERROR);
-        const _: () = assert!(SEMAPHORE + 2 * 4 * SEMAPHORE_WORDS == SEMAPHORE_NAMED);
+        const _: () = assert!(LAST_ERROR + 4 == SEMAPHORE_NAMED);
         const _: () = assert!(SEMAPHORE_NAMED + 16 * NAMED_SEMAPHORES.len() as u32 == GATE_TASK_WAITS);
-        const _: () = assert!(GATE_TASK_WAITS + 16 * GATE_TASK_IDS.len() as u32 == SEMAPHORE_MAGIC);
-        const _: () = assert!(FLAG + FLAG_RANGES[0].1 - FLAG_RANGES[0].0 == FLAG_NAMED);
-        const _: () = assert!(FLAG_NAMED + FLAG_RANGES[1].1 - FLAG_RANGES[1].0 == FLAG_MAGIC);
-        const _: () = assert!(HELPER + HELPER_RANGES[0].1 - HELPER_RANGES[0].0 == HELPER_GATE);
-        const _: () = assert!(HELPER_GATE + HELPER_RANGES[1].1 - HELPER_RANGES[1].0 == HELPER_MAGIC);
+        const _: () = assert!(GATE_TASK_WAITS + 16 * GATE_TASK_IDS.len() as u32 == CRITICAL);
         const _: () = assert!(GATE_TASK_IDS.len() as u32 == super::super::helper_progress::GATE_TASKS.len() as u32);
-        const _: () = assert!(OWN_FIRST + OWN_FIRST_RANGES[0].1 - OWN_FIRST_RANGES[0].0 == CRITICAL);
-        const _: () = assert!(CRITICAL + 4 * CRITICAL_ADDRESSES.len() as u32 == OWN_FIRST_MAGIC);
-        const _: () = assert!(OWN_FIRST_MAGIC + 4 == TASK_MAGIC && TASK_MAGIC + TASK_RANGES[0].1 == BYTES);
-        const _: () = assert!(super::super::task_progress::MAGIC_WORD == super::super::task_progress::BASE);
-        const _: () = assert!(TASK_GATE == TASK_MAGIC + super::super::task_progress::GATE);
-        const _: () = assert!(TASK == TASK_MAGIC + super::super::task_progress::READIED);
+        const _: () = assert!(CRITICAL + 4 * CRITICAL_ADDRESSES.len() as u32 == ROWS_SKIPPED && ROWS_SKIPPED + 4 == ROWS);
+        const _: () = assert!(ROWS < BYTES);
     }
     /// The BOOTJ003 file service's `XM1_JOURNAL_STARTUP_RECEIPT` (0xaee020) phase word, inside
     /// `STARTUP_WRITTEN_PHASES` once generation 2 was written.
@@ -301,6 +256,29 @@ pub mod journal {
         pub const JOURNAL_FINAL: u16 = 0x0a09;
         pub const JOURNAL_PLAY: u16 = 0x0a0a;
     }
+}
+
+/// The startup journal's row table in the fixed bank, written by the stager (`recovery/JournalTable.hs`). From
+/// `FIRST_ROW`, each row is a physical address and a byte length; a row whose address is 0 ends the table. The file
+/// service copies each row through the uncached alias into `journal::state::ROWS` in order when the row is
+/// word-aligned and lies inside one of `WINDOWS`, and counts it in `journal::state::ROWS_SKIPPED` otherwise.
+pub mod journal_rows {
+    pub const TABLE: u32 = 0xb2_0800;
+    pub const FIRST_ROW: u32 = TABLE + 4;
+    pub const TABLE_END: u32 = 0xb2_0a00;
+    pub const ROW_BYTES: u32 = 8;
+    pub const ALIAS: u32 = 0x4000_0000;
+    /// The K2 to K4 counter pages, then the run from K5's page through the table.
+    pub const WINDOWS: [[u32; 2]; 4] = [
+        [super::queue_progress::BASE, super::queue_progress::BASE + super::queue_progress::BYTES],
+        [super::semaphore_progress::BASE, super::semaphore_progress::BASE + super::semaphore_progress::BYTES],
+        [super::flag_progress::BASE, super::flag_progress::BASE + super::flag_progress::BYTES],
+        [super::helper_progress::BASE, TABLE_END],
+    ];
+    /// The slot bytes rows fill.
+    pub const ROWS: u32 = super::journal::STATE_OFFSET + super::journal::state::ROWS;
+    pub const ROWS_END: u32 = super::journal::CRC_OFFSET;
+    const _: () = assert!(TABLE >= super::task_progress::BASE + super::task_progress::BYTES);
 }
 
 /// Per-engine storage of the S2 display commit path's pending state (`[PENDING_SLOT; 2]`), above the
