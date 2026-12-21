@@ -61,8 +61,13 @@ main = do
   helperSymbols <- optional "--staged-helper-symbols"
   helperTable <- traverse readFile helperSymbols
   taskTable <- traverse readFile =<< optional "--staged-task-symbols"
+  -- K7b: `--staged-lifecycle-symbols` adds K7b's entry veneers and bank body.
+  lifecycleTable <- traverse readFile =<< optional "--staged-lifecycle-symbols"
   stagedA <- case (stagedFfboot, stagedSymbols) of
-    (Just ffboot, Just symbols) -> Just . fmap (withTaskSpans taskTable) <$> (stagedPayload <$> B.readFile ffboot <*> readFile symbols <*> pure helperTable)
+    (Just ffboot, Just symbols) -> do
+      bytes <- B.readFile ffboot
+      payload <- stagedPayload bytes <$> readFile symbols <*> pure helperTable
+      pure (Just (fmap (withTaskSpans taskTable) payload >>= withLifecycle bytes lifecycleTable))
     (Just _, Nothing) -> failH "--staged-ffboot needs --staged-symbols"
     _ -> pure Nothing
   mutants <- forM (repeated "--mutant" arguments) $ \spec -> case splitOn ':' spec of
@@ -267,6 +272,27 @@ main = do
     putStrLn (show (familyDomain run) ++ " " ++ name ++ ": " ++ outcomeText result)
   forM_ failures $ \(name, message) -> putStrLn (name ++ ": " ++ message)
   unless (null failures) exitFailure
+
+-- | The staged payload with K7b's bank body and code spans.
+withLifecycle :: B.ByteString -> Maybe String -> Payload -> Either String Payload
+withLifecycle ffboot (Just table) (Staged staged) = do
+  (bank, spans) <- lifecycleCode ffboot table
+  Right (Staged staged {stagedBanks = stagedBanks staged ++ [bank], stagedVeneers = stagedVeneers staged ++ spans})
+withLifecycle _ _ payload = Right payload
+
+-- | K7b's bank body between `__k7b_bank_start` and `__k7b_bank_end`, and its code spans: the sized symbols, and each
+-- unsized global entry veneer in loader A as 4 bytes.
+lifecycleCode :: B.ByteString -> String -> Either String (Agg.BankImage, [(Word32, Word32)])
+lifecycleCode ffboot table = do
+  let rows = [(address, size, kind, symbol) | row <- lines table, [a, s, kind, symbol] <- [words row]
+             , [(address, "")] <- [readHex a], [(size, "")] <- [readHex s]] :: [(Word32, Word32, String, String)]
+      at name = [address | (address, _, _, symbol) <- rows, symbol == name]
+  (low, high) <- case (at "__k7b_bank_start", at "__k7b_bank_end") of
+    ([l], [h]) | l < h -> Right (l, h)
+    _ -> Left "the K7b symbols do not bound one bank body"
+  Right ( Agg.BankImage low (B.take (fromIntegral (high - low)) (B.drop (fromIntegral low) ffboot))
+        , [ (address, if size == 0 then 4 else size) | (address, size, kind, symbol) <- rows, kind `elem` ["T", "t"]
+          , take 2 symbol /= "__", size > 0 || address < 0xb00000 ] )
 
 -- | The staged payload with K7a's count routines as owned code.
 withTaskSpans :: Maybe String -> Payload -> Payload
