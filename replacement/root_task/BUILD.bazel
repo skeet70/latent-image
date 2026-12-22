@@ -129,10 +129,27 @@ haskell_binary(
         "//replacement/plain_load:plain-load-artifact",
         "//replacement/record5_staging:record5-staging",
         "//replacement/saclac:saclac-render-unit",
-        "//replacement/shim_check:reference-census",
+        ":witness-placement",
         "//replacement/startup_artifact:startup-artifact",
         "//replacement/task_storage:task-storage-artifact",
     ],
+)
+
+# Where the witness stages may place code, and the `occupied` spans their reports carry.
+haskell_library(
+    name = "witness-placement",
+    srcs = ["Replacement/RootTask/WitnessPlacement.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = ["//host:base", "//host:bytestring", "//replacement/shim_check:reference-census"],
+)
+
+haskell_test(
+    name = "witness-placement-tests",
+    srcs = ["WitnessPlacementTests.hs"],
+    main_file = "WitnessPlacementTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":witness-placement", "//host:base", "//host:bytestring"],
 )
 
 haskell_binary(
