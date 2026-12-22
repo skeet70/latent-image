@@ -525,7 +525,7 @@ main = do
         _ <- evaluate (B.length (encodeCanonical (object ["cases" .= [object ["id" .= ident,"holds" .= ok] | (ident,ok) <- judged]])))
         pure (show role,reuse,judged,notes)
     let observations = M.fromList [result | (_,_,judged,_) <- outcomes, result <- judged]
-        observedNotes = M.fromList [note | (_,_,_,notes) <- outcomes, note <- notes]
+        observedNotes = M.fromList [entryNote | (_,_,_,notes) <- outcomes, entryNote <- notes]
         note role key row = M.findWithDefault "missing" (caseId (spec image role key row)) observedNotes
         matches role key row = M.findWithDefault False (caseId (spec image role key row)) observations
         stockHolds=and [matches Stock key row | (key,row)<-indexed]
