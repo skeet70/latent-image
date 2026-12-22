@@ -810,6 +810,7 @@ stagedBody table ffboot symbols helper = do
       slice start end = B.take (fromIntegral (end - start)) (B.drop (fromIntegral start) ffboot)
       raise = domainRaiseIrq table
       spans = [(0x439d8, 0x441b4), (raise, raise + stockRaiseIrqBytes)]
+      cuts = nub (sort (0x439d8 : 0x441b4 : map regionEntry (domainRegions table)))
   Symbol bankStart _ <- at "__k9_bank_start"
   Symbol bankEnd _ <- at "__k9_bank_end"
   Symbol body size <- at (regionSymbol own)
@@ -817,7 +818,7 @@ stagedBody table ffboot symbols helper = do
   pure Body
     { bodyEntry = regionEntry own
     , bodyCode = [(start, slice start end) | (start, end) <- (bankStart, bankEnd) : spans]
-    , bodyFunctions = [(start, end - start) | (start, end) <- (bankStart, bankEnd) : spans]
+    , bodyFunctions = [(start, end - start) | (start, end) <- (bankStart, bankEnd) : (raise, raise + stockRaiseIrqBytes) : zip cuts (drop 1 cuts)]
     , bodyOwn = [Extent body (body + max 4 size)]
     , bodyData = []
     , bodyPages = [progressPage]
