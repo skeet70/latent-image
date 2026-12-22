@@ -1705,6 +1705,23 @@ witnessTickB = 0xd0b58
 witnessFaultB = 0xd0cf4
 popReturn = 0xe8bd8800
 
+-- | Stock `cpu_stack_guard_tick` (`0x69cc18`) parks in `b .` at `stackGuardPark` after a failed check, in tick
+-- context inside `dispatch_enter_nested_critical`, with the failing task id in `stackGuardTask`. The witness branches
+-- there to `stackGuardThunk` in loader A's retained-literal slack (zero, past the word retained startup zeroes):
+-- `xm1_witness_panic::halt(Unit::StackGuard, [stackGuardTask])`.
+stackGuardPark, stackGuardTask, stackGuardThunk, stackGuardUnit :: Word32
+stackGuardPark = 0x69cc3c
+stackGuardTask = 0x828094
+stackGuardThunk = 0x403a4
+stackGuardUnit = 0x10
+
+-- | `movw/movt r1, stackGuardTask`, `ldr r1, [r1]`, `mov r0, stackGuardUnit`, `svc #0x57544e`, `b .`.
+stackGuardThunkWords :: [Word32]
+stackGuardThunkWords =
+  [ 0xe3001000 .|. (stackGuardTask .&. 0xf000) `shiftL` 4 .|. stackGuardTask .&. 0xfff
+  , 0xe3401000 .|. (stackGuardTask `shiftR` 12 .&. 0xf0000) .|. stackGuardTask `shiftR` 16 .&. 0xfff
+  , 0xe5911000, 0xe3a00000 .|. stackGuardUnit, 0xef57544e, 0xeafffffe ]
+
 -- | The witness over K7a: the tick and fault patch words, the K-form bank appended to the record at `witnessBank`,
 -- and core 0's block head (magic, build id, configuration). The record body takes the parent's bytes up to the bank
 -- (K5's, K6's and K7a's page heads in the owned parent, zero elsewhere), so the block head is part of the owned body;
@@ -1732,9 +1749,13 @@ composeColdWitness parent bank symbols = do
   stockFaultB <- checked (branch Call witnessFaultB 0xd1668)
   tickWord <- checked (branch Jump witnessTick tickEntry)
   faultWord <- checked (branch Call witnessFault faultEntry)
+  guardWord <- checked (branch Jump stackGuardPark stackGuardThunk)
   let word at = U.word32At parent (fromIntegral at)
-      stockWords = [(witnessTick, popReturn), (witnessFault, stockFault), (witnessTickB, popReturn), (witnessFaultB, stockFaultB)]
-      rows = [(witnessTick, U.putWord32 popReturn, U.putWord32 tickWord), (witnessFault, U.putWord32 stockFault, U.putWord32 faultWord)]
+      thunkBytes = B.concat (map U.putWord32 stackGuardThunkWords)
+      stockWords = [(witnessTick, popReturn), (witnessFault, stockFault), (witnessTickB, popReturn), (witnessFaultB, stockFaultB),
+        (stackGuardPark, 0xeafffffe)] ++ [(stackGuardThunk + 4 * i, 0) | i <- [0 .. fromIntegral (length stackGuardThunkWords) - 1]]
+      rows = [(witnessTick, U.putWord32 popReturn, U.putWord32 tickWord), (witnessFault, U.putWord32 stockFault, U.putWord32 faultWord),
+        (stackGuardPark, U.putWord32 0xeafffffe, U.putWord32 guardWord), (stackGuardThunk, B.replicate (B.length thunkBytes) 0, thunkBytes)]
       build = R.crc32 (U.putWord32 priorId <> bank <> B.concat (map U.putWord32 witnessConfiguration)
         <> B.concat [U.putWord32 pc <> new | (pc,_,new) <- rows])
       bss = if end <= priorBss then R.Bss priorBss priorBssEnd else R.Bss end end
@@ -1767,7 +1788,7 @@ composeColdWitness parent bank symbols = do
   _ <- checked (Charger.prove twin)
   let changed = [(Layout.imageBase, Layout.imageBase + Layout.headerBytes), (start, end),
                  (witnessBlock, witnessBlock + fromIntegral (B.length blockHead))]
-        ++ [(pc, pc + 4) | (pc,_,_) <- rows]
+        ++ [(pc, pc + fromIntegral (B.length new)) | (pc,_,new) <- rows]
       span' (a, b) = object ["start" .= a, "end" .= b, "parent_sha256" .= sha (atOffset parent a (fromIntegral (b-a))),
         "owned_sha256" .= sha (atOffset owned a (fromIntegral (b-a)))]
       site (pc, old, new) = object ["pc" .= pc, "stock" .= U.word32At old 0, "owned" .= U.word32At new 0]
@@ -1797,14 +1818,15 @@ stageColdWitness bootPath sysPath prefix = do
   writeColdStage bootPath sys owned [("cold-witness-sd.json", report)]
 
 -- | The images the witness controls accept: the debug test-terminal image (`witness-k-debug` over K7a and K5
--- usb-rows): five-word W2, the three-word repack, the repack with the owned-panic svc immediate, and that with
--- `STALL_POLLS` at 2^17.
+-- usb-rows): five-word W2, the three-word repack, the repack with the owned-panic svc immediate, that with
+-- `STALL_POLLS` at 2^17, and that with the interrupted-pc word and the stack-guard thunk.
 witnessControlParents :: [String]
 witnessControlParents =
   [ "c4c34fd4397365d5092bc1bf1bbd57a2763c68e19e57fa64aaf923c3e00f7468"
   , "c1a5cf50e054e6d089e830f98883a9baacab5c1175eb199bf8237520a4da4b66"
   , "fb5af8bf334a899c5441633b9861701092cec754f1984372d0be04b57d2d8517"
-  , "c3e9b868723cd78aa3de14eefc6cee90c6cc9842a0ad54ead45968151e7f6755" ]
+  , "c3e9b868723cd78aa3de14eefc6cee90c6cc9842a0ad54ead45968151e7f6755"
+  , "790b4c33de43287a9fc5ed91c7e0e70bdd2520b1eaee944ea773239be9f4b389" ]
 
 -- | A witness control over the panel call on gate input 2d's path (`panelCall`), which runs in task context on core 0.
 -- `Withhold2d` returns 0 there without calling the driver. The fault controls put the shared panic's sequence there
@@ -1815,8 +1837,11 @@ witnessControlParents =
 -- no-access plain-window guard. `Core1Fault` calls `core1Stub`, which makes the panel call and then submits
 -- `core1Site`, the shared panic in loader B, to core 1 through stock's `cpu_submit_call` `0x6b0aa8`, and replaces
 -- B's companion-poll call `bl 0xd0df8` at `companionPoll` with `b .`. Premise: the poll never completes (the body's
--- companion bit stays 1), so core 1 parks after B's report; FujiMod has no SPI route for the poll.
+-- companion bit stays 1), so core 1 parks after B's report; FujiMod has no SPI route for the poll. `ParkLoop` parks
+-- the panel call's task in `b .` there. `StackGuardTrip` replaces `cpu_stack_guard_tick`'s healthy-path `bne` at
+-- `stackGuardBranch` with a `nop`, so its first run falls into the park the witness stage's thunk replaces.
 data WitnessControl = Withhold2d | HeldLock | NestedFault | TimerStopped | RetiredUdf | GuardFetch | Core1Fault
+  | ParkLoop | StackGuardTrip
   deriving (Eq, Enum, Bounded)
 
 witnessControlName :: WitnessControl -> String
@@ -1827,6 +1852,8 @@ witnessControlName TimerStopped = "timer-stopped"
 witnessControlName RetiredUdf = "udf"
 witnessControlName GuardFetch = "prefetch-abort"
 witnessControlName Core1Fault = "core1-fault"
+witnessControlName ParkLoop = "park-loop"
+witnessControlName StackGuardTrip = "stack-guard"
 
 -- | Panic lines of `Unit::Witness` after `witness_line::TEST_TERMINAL`.
 controlLine :: WitnessControl -> Word32
@@ -1837,6 +1864,8 @@ controlLine TimerStopped = 4
 controlLine RetiredUdf = 5
 controlLine GuardFetch = 6
 controlLine Core1Fault = 7
+controlLine ParkLoop = 0
+controlLine StackGuardTrip = 0
 
 -- | Core 0's `HALF_BIT` the control sets: 1 tick for the timer-driven fault controls, so W2's three cycles fit
 -- observe-native-run's 30 s. `TimerStopped` keeps the parent's: with the timer stopped a half-bit is `HALF_BIT`
@@ -1869,16 +1898,21 @@ guardDescriptor, guardedFetch :: Word32
 guardDescriptor = 0x61c1a4
 guardedFetch = 0x1450000
 
--- | Zero words in the loaders' retained-literal slack (A `[0x403a0,0x40410)`, B `[0xd03a0,0xd0410)`), past the first
--- word, which retained startup zeroes through the vector-slot setter.
+-- | Zero words in the loaders' retained-literal slack (A `[0x403a0,0x40410)` after `stackGuardThunk`, B
+-- `[0xd03a0,0xd0410)`), past the first word, which retained startup zeroes through the vector-slot setter.
 core1Stub, core1Site :: Word32
-core1Stub = 0x403b0
+core1Stub = 0x403c0
 core1Site = 0xd03b0
 
 -- | B's dispatcher's `bl 0xd0df8` (the companion poll), entered after the exception hook when the resume gate is 0.
 companionPoll, companionPollCall :: Word32
 companionPoll = 0xd0d3c
 companionPollCall = 0xeb00002d
+
+-- | `cpu_stack_guard_tick`'s `bne 0x69cc40` after `cmn r0, #64`, taken on the healthy path.
+stackGuardBranch, stackGuardBne :: Word32
+stackGuardBranch = 0x69cc34
+stackGuardBne = 0x1a000001
 
 controlPatches :: WitnessControl -> Either String [(Word32, [Word32], [Word32])]
 controlPatches control = case control of
@@ -1902,6 +1936,8 @@ controlPatches control = case control of
           0xe3a03008, submit, 0xe1a00004, 0xe8bd8010]
     Right [ panel [call], (core1Stub, map (const 0) stub, stub), (core1Site, map (const 0) panic, panic)
           , (companionPoll, [companionPollCall], [0xeafffffe]) ]
+  ParkLoop -> Right [panel [0xeafffffe]]
+  StackGuardTrip -> Right [(stackGuardBranch, [stackGuardBne], [0xe320f000])]
   where
     -- `Unit::Witness`, and `svc #xm1_witness_panic::SVC_IMMEDIATE`.
     panic = [0xe3a0000f, 0xe3a01000 .|. controlLine control, 0xef57544e, 0xeafffffe]
@@ -2223,7 +2259,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-own-first PARENT_FFBOOT PARENT_FFSYS K6_A_PREFIX"
       ,"       stage-root-telemetry cold-tasks PARENT_FFBOOT PARENT_FFSYS K7A_A_PREFIX"
       ,"       stage-root-telemetry cold-witness PARENT_FFBOOT PARENT_FFSYS WITNESS_K_PREFIX"
-      ,"       stage-root-telemetry cold-witness-control (withhold-2d | held-lock | nested-fault | timer-stopped | udf | prefetch-abort | core1-fault) PARENT_FFBOOT PARENT_FFSYS"
+      ,"       stage-root-telemetry cold-witness-control (withhold-2d | held-lock | nested-fault | timer-stopped | udf | prefetch-abort | core1-fault | park-loop | stack-guard) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry (cold-file-service | cold-journal-read-probe | cold-journal-write-probe) PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF"
       ,"       stage-root-telemetry cold-journal-startup-probe PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
       ,"       stage-root-telemetry cold-journal-startup-workers PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
