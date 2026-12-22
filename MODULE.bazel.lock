@@ -106,7 +106,7 @@
   "moduleExtensions": {
     "//build-support:repositories.bzl%lab_dependencies": {
       "general": {
-        "bzlTransitiveDigest": "2Ru4KwEqzBokYieQ7vi8MuJutSte8A19lI5Jto1V4fQ=",
+        "bzlTransitiveDigest": "wfLcBxgxB/qXvS5DwDoKlhMbARQd6zPY8v/Cx78IV80=",
         "usagesDigest": "sSVILObhZPULwVuoQBqb/6f057l8rpC1qQ7SV+EjoRI=",
         "recordedFileInputs": {},
         "recordedDirentsInputs": {},
@@ -726,6 +726,7 @@
                 "@@//emulation:fujimod-xm1/src/render_stack_transitions.rs": "//emulation:fujimod-xm1/src/render_stack_transitions.rs",
                 "@@//emulation:fujimod-xm1/src/run.rs": "//emulation:fujimod-xm1/src/run.rs",
                 "@@//emulation:fujimod-xm1/src/reset_observation.rs": "//emulation:fujimod-xm1/src/reset_observation.rs",
+                "@@//emulation:fujimod-xm1/src/retired.rs": "//emulation:fujimod-xm1/src/retired.rs",
                 "@@//emulation:fujimod-xm1/src/root_compact.rs": "//emulation:fujimod-xm1/src/root_compact.rs",
                 "@@//emulation:fujimod-xm1/src/rtos_census.rs": "//emulation:fujimod-xm1/src/rtos_census.rs",
                 "@@//emulation:fujimod-xm1/src/saclac_census.rs": "//emulation:fujimod-xm1/src/saclac_census.rs",
@@ -970,6 +971,7 @@
                 "@@//emulation:fujimod-xm1/src/render_stack_transitions.rs": "//emulation:fujimod-xm1/src/render_stack_transitions.rs",
                 "@@//emulation:fujimod-xm1/src/run.rs": "//emulation:fujimod-xm1/src/run.rs",
                 "@@//emulation:fujimod-xm1/src/reset_observation.rs": "//emulation:fujimod-xm1/src/reset_observation.rs",
+                "@@//emulation:fujimod-xm1/src/retired.rs": "//emulation:fujimod-xm1/src/retired.rs",
                 "@@//emulation:fujimod-xm1/src/root_compact.rs": "//emulation:fujimod-xm1/src/root_compact.rs",
                 "@@//emulation:fujimod-xm1/src/rtos_census.rs": "//emulation:fujimod-xm1/src/rtos_census.rs",
                 "@@//emulation:fujimod-xm1/src/saclac_census.rs": "//emulation:fujimod-xm1/src/saclac_census.rs",
@@ -1214,6 +1216,7 @@
                 "@@//emulation:fujimod-xm1/src/render_stack_transitions.rs": "//emulation:fujimod-xm1/src/render_stack_transitions.rs",
                 "@@//emulation:fujimod-xm1/src/run.rs": "//emulation:fujimod-xm1/src/run.rs",
                 "@@//emulation:fujimod-xm1/src/reset_observation.rs": "//emulation:fujimod-xm1/src/reset_observation.rs",
+                "@@//emulation:fujimod-xm1/src/retired.rs": "//emulation:fujimod-xm1/src/retired.rs",
                 "@@//emulation:fujimod-xm1/src/root_compact.rs": "//emulation:fujimod-xm1/src/root_compact.rs",
                 "@@//emulation:fujimod-xm1/src/rtos_census.rs": "//emulation:fujimod-xm1/src/rtos_census.rs",
                 "@@//emulation:fujimod-xm1/src/saclac_census.rs": "//emulation:fujimod-xm1/src/saclac_census.rs",
@@ -1461,6 +1464,7 @@
                 "@@//emulation:fujimod-xm1/src/render_stack_transitions.rs": "//emulation:fujimod-xm1/src/render_stack_transitions.rs",
                 "@@//emulation:fujimod-xm1/src/run.rs": "//emulation:fujimod-xm1/src/run.rs",
                 "@@//emulation:fujimod-xm1/src/reset_observation.rs": "//emulation:fujimod-xm1/src/reset_observation.rs",
+                "@@//emulation:fujimod-xm1/src/retired.rs": "//emulation:fujimod-xm1/src/retired.rs",
                 "@@//emulation:fujimod-xm1/src/root_compact.rs": "//emulation:fujimod-xm1/src/root_compact.rs",
                 "@@//emulation:fujimod-xm1/src/rtos_census.rs": "//emulation:fujimod-xm1/src/rtos_census.rs",
                 "@@//emulation:fujimod-xm1/src/saclac_census.rs": "//emulation:fujimod-xm1/src/saclac_census.rs",
@@ -1708,6 +1712,7 @@
                 "@@//emulation:fujimod-xm1/src/render_stack_transitions.rs": "//emulation:fujimod-xm1/src/render_stack_transitions.rs",
                 "@@//emulation:fujimod-xm1/src/run.rs": "//emulation:fujimod-xm1/src/run.rs",
                 "@@//emulation:fujimod-xm1/src/reset_observation.rs": "//emulation:fujimod-xm1/src/reset_observation.rs",
+                "@@//emulation:fujimod-xm1/src/retired.rs": "//emulation:fujimod-xm1/src/retired.rs",
                 "@@//emulation:fujimod-xm1/src/root_compact.rs": "//emulation:fujimod-xm1/src/root_compact.rs",
                 "@@//emulation:fujimod-xm1/src/rtos_census.rs": "//emulation:fujimod-xm1/src/rtos_census.rs",
                 "@@//emulation:fujimod-xm1/src/saclac_census.rs": "//emulation:fujimod-xm1/src/saclac_census.rs",
