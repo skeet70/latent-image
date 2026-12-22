@@ -282,7 +282,8 @@ pub fn run_native(args: &[OsString]) -> Result<(), String> {
     let usb_connected = machine.session.usb_status(&machine.document.usb.0).ok().and_then(|status| status["connected"].as_bool());
     let report = json!({"schema": 1, "inputs": identities, "vector_tick": vector.tick, "end_tick": machine.session.board.now(),
         "instructions": machine.instructions(), "reached_end": failure.is_none(), "run_error": failure,
-        "guest_failure": machine.failure, "core_pcs": pcs, "usb_connected": usb_connected, "samples": taken});
+        "guest_failure": machine.failure, "core_pcs": pcs, "usb_connected": usb_connected, "samples": taken,
+        "retired": machine.retired.receipt()});
     write(&output.join("native-run.json"), &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
     match failure {
         None => Ok(()),

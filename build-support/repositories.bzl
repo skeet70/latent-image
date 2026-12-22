@@ -214,6 +214,7 @@ _FUJIMOD_XM1_CRATE = [
     "//emulation:fujimod-xm1/src/render_stack_transitions.rs",
     "//emulation:fujimod-xm1/src/run.rs",
     "//emulation:fujimod-xm1/src/reset_observation.rs",
+    "//emulation:fujimod-xm1/src/retired.rs",
     "//emulation:fujimod-xm1/src/root_compact.rs",
     "//emulation:fujimod-xm1/src/rtos_census.rs",
     "//emulation:fujimod-xm1/src/saclac_census.rs",

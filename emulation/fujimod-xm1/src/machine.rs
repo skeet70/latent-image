@@ -237,6 +237,7 @@ pub struct Machine {
     pc_profile: Option<crate::pc_profile::Collector>,
     pub stack_observation: Option<crate::stack_observation::Collector>,
     pub guard: Guard,
+    pub retired: crate::retired::Stop,
     pub key_release_observations: Vec<KeyReleaseObservation>,
     release_context: ReleaseContext,
     release_log: Option<PathBuf>,
@@ -252,15 +253,22 @@ pub fn instructions(session: &Session) -> u64 {
 }
 
 impl Machine {
-    /// A machine with the R4F guard armed.
+    /// A machine with the R4F guard and the retired-span stop armed.
     pub fn new(document: RunDocument, session: Session) -> Result<Self, String> {
+        Self::declared(document, session, &[])
+    }
+
+    /// As [`Machine::new`], with `declarations` added to the retired-span stop's sources.
+    pub fn declared(document: RunDocument, session: Session, declarations: &[PathBuf]) -> Result<Self, String> {
         let mut guard = Guard::for_staged_run()?;
         guard.arm(&session.board)?;
+        let mut retired = crate::retired::Stop::for_staged_run(declarations)?;
+        retired.arm(&session.board)?;
         let heap_log = crate::heap_log::Collector::from_environment(&session)?;
         let device_stores = crate::device_stores::Collector::from_environment(&session, document.devices.get())?;
         let pc_profile = crate::pc_profile::Collector::from_environment(&session)?;
         Ok(Self {
-            document, session, failure: None, traces: TraceSites::default(), guard,
+            document, session, failure: None, traces: TraceSites::default(), guard, retired,
             render_provenance: None,
             render_stack_diagnostic: None,
             heap_log,
@@ -368,11 +376,13 @@ impl Machine {
         if let Some(collector) = &mut self.device_stores { collector.disarm(&self.session)?; }
         if let Some(collector) = &mut self.stack_observation { collector.disarm(&self.session)?; }
         self.traces.teardown(&self.session)?;
+        self.retired.disarm(&self.session.board)?;
         self.guard.disarm(&self.session.board)
     }
 
     pub fn rearm(&mut self) -> Result<(), String> {
         self.guard.arm(&self.session.board)?;
+        self.retired.arm(&self.session.board)?;
         if let Some(collector) = &mut self.render_provenance { collector.rearm(&self.session)?; }
         if let Some(collector) = &mut self.heap_log { collector.rearm(&self.session)?; }
         if let Some(collector) = &mut self.device_stores { collector.rearm(&self.session)?; }
@@ -490,7 +500,7 @@ impl Machine {
             CollectionOutcome::Continue
         };
         if let Some(cause) = entry_native_refusal {
-            if let Err(error) = self.guard.scan(&self.session.board) {
+            if let Err(error) = self.retired.scan().and_then(|()| self.guard.scan(&self.session.board)) {
                 self.failure = Some(error);
                 return RunOutcome::Failed;
             }
@@ -536,7 +546,7 @@ impl Machine {
             };
             let stack_result = self.render_stack_diagnostic.as_mut()
                 .map(|collector| collector.after_advance(&self.session)).unwrap_or(Ok(()));
-            let refused = self.guard.scan(&self.session.board);
+            let refused = self.retired.scan().and_then(|()| self.guard.scan(&self.session.board));
             let stores = self.device_stores.as_mut().map(|collector| collector.collect(&self.session)).unwrap_or(Ok(()));
             if let Err(error) = refused.and(result).and(stack_result).and(stores) {
                 self.failure = Some(error);

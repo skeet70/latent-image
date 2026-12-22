@@ -124,7 +124,7 @@ impl Board<'_> {
         let board = &self.machine.session.board;
         let raw = serde_json::to_vec(&active.state()).map_err(|error| error.to_string())?;
         let end_result = board.harness_end(&mut active);
-        let scan_result = self.guard.scan(board);
+        let scan_result = self.machine.retired.scan().and_then(|()| self.guard.scan(board));
         let after = self.frame()?;
         run_result?;
         end_result?;
