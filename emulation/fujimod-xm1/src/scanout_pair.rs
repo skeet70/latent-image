@@ -2,6 +2,7 @@
 //! its bus traffic on the display banks, the callbacks it drains and the record words it changes, with a
 //! continuous fetch/write guard over the retired bodies and the owned fixed range.
 
+mod scanout_pair_clock;
 mod scanout_pair_laws;
 mod scanout_pair_registrations;
 mod scanout_pair_route;
@@ -15,6 +16,7 @@ use fujimod_xm1::machine::{Machine, RunOutcome, TICKS_PER_MS};
 use fujimod_xm1::retired::Receipt as RetiredReceipt;
 use fujimod_xm1::run::{self, RunDocument, ValidatedUpdate};
 use fujimod_xm1::sd_rom_observe::{RomInputs, load_inputs, observe_vector};
+use scanout_pair_clock::{Clock, INSTRUCTIONS_PER_TICK, Span, attribute, commit_clocks, windows};
 use scanout_pair_laws::*;
 use scanout_pair_route::{Binding, Presenting, bind_frame};
 use serde::{Deserialize, Serialize};
@@ -705,11 +707,42 @@ struct Checkpoint {
     label: String, waits: u32, menu: Option<[u32; 3]>, frame_sha256: Option<String>, front: FrontState,
     /// `extra-banks.json` rows recorded when the checkpoint's frame was bound.
     #[serde(default)] extra_rows: Option<usize>,
+    /// The clock when `extra_rows` was taken.
+    #[serde(default)] clock: Option<Clock>,
+}
+
+impl Checkpoint {
+    /// The fields both roles of a pair must agree on.
+    fn compared(&self) -> Checkpoint { Checkpoint { extra_rows: None, clock: None, ..self.clone() } }
 }
 
 /// Where one route step ended; a frame-aligned press step also names the line-56 request it waited for.
 #[derive(Clone, Copy, Deserialize, Serialize)]
-struct RoutePoint { tick: u64, instructions: u64, #[serde(default, skip_serializing_if = "Option::is_none")] frame: Option<FrameRef> }
+struct RoutePoint {
+    tick: u64, instructions: u64, #[serde(default, skip_serializing_if = "Option::is_none")] frame: Option<FrameRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] core_instructions: Option<[u64; 2]>,
+}
+
+impl RoutePoint {
+    fn clock(&self) -> Option<Clock> { self.core_instructions.map(|core_instructions| Clock { tick: self.tick, core_instructions }) }
+}
+
+fn point_clocks(points: &[RoutePoint]) -> Vec<Option<Clock>> { points.iter().map(RoutePoint::clock).collect() }
+
+/// Each commit's offset, the second role's entry clock minus the first's, paired in order; `None` where a call
+/// lacks per-core counters.
+fn commit_offsets(first: &[Call], second: &[Call]) -> Vec<Option<Span>> {
+    commit_clocks(first).into_iter().zip(commit_clocks(second)).map(|(a, b)| Some(Span::between(a?, b?))).collect()
+}
+
+/// `commit_offsets` as `Span::row`s, and the first commit's offset attributed from the roles' start.
+fn commit_offset_report(offsets: &[Option<Span>]) -> serde_json::Value {
+    serde_json::json!({
+        "instructions_per_tick": INSTRUCTIONS_PER_TICK, "columns": ["ticks", "core0_instructions", "core1_instructions", "idle_slots"],
+        "rows": offsets.iter().map(|offset| offset.map(Span::row)).collect::<Vec<_>>(),
+        "first_commit": offsets.first().copied().flatten().map(|offset| attribute(offset, COMMIT_OFFSET_TOLERANCE)),
+    })
+}
 
 #[derive(Deserialize, Serialize)]
 struct Receipt {
@@ -905,7 +938,7 @@ impl Run<'_> {
             let stock = *ticks.get(self.points.len()).ok_or("the stock route has fewer points")?;
             self.shift = i64::try_from(tick).map_err(|error| error.to_string())? - i64::try_from(stock).map_err(|error| error.to_string())?;
         }
-        self.points.push(RoutePoint { tick, instructions: self.machine.instructions(), frame });
+        self.points.push(RoutePoint { tick, instructions: self.machine.instructions(), frame, core_instructions: Some(core_instructions(&self.machine)?) });
         Ok(())
     }
 
@@ -991,8 +1024,9 @@ impl Run<'_> {
         self.drain(true)?;
         let extra_rows = Some(self.observer.extra.len());
         let machine = &self.machine;
+        let clock = Some(Clock { tick: machine.session.board.now(), core_instructions: core_instructions(machine)? });
         let engine = selected_engine([machine.word(u64::from(SELECTION + 0x10))?, machine.word(u64::from(SELECTION + 0x28))?]);
-        let checkpoint = Checkpoint { label, waits, menu: menu(machine)?, frame_sha256, front: front_state(machine, engine)?, extra_rows };
+        let checkpoint = Checkpoint { label, waits, menu: menu(machine)?, frame_sha256, front: front_state(machine, engine)?, extra_rows, clock };
         self.checkpoints.push(checkpoint);
         Ok(())
     }
@@ -1059,6 +1093,10 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     let inputs = &Inputs { role, route, contract_sha256, run_sha256, rom_sha256, update_sha256,
         boot: Boot::NoCard { run: Vec::new(), rom: Vec::new(), dat: ValidatedUpdate(Vec::new()) }, declarations, timing, image4, entries, body, schedule, carriers };
     let mut machine = machine;
+    let rate = &machine.document.execution.instructions_per_tick;
+    require(machine.session.board.execution_policy() == fujimod_emulator_cpu::ExecutionPolicy::Exact
+        && rate.numerator == INSTRUCTIONS_PER_TICK as u64 && rate.denominator == 1,
+        "per-core accounting needs the exact policy at INSTRUCTIONS_PER_TICK instructions a tick")?;
     let maps = run::memory_maps(&machine.document)?;
     let watched: Vec<u32> = std::env::var("XM1_SCANOUT_WATCH_STORE").ok().map(|value| value.split(',')
         .map(|pc| u32::from_str_radix(pc.trim_start_matches("0x"), 16)).collect::<Result<Vec<_>, _>>())
@@ -1257,8 +1295,8 @@ fn check(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value, String
         }
     }
     if stock.checkpoints.iter().any(|checkpoint| checkpoint.frame_sha256.is_none()) { reasons.push("a stock checkpoint has no rendered frame".into()); }
-    let unrowed = |checkpoints: &[Checkpoint]| checkpoints.iter().cloned().map(|checkpoint| Checkpoint { extra_rows: None, ..checkpoint }).collect::<Vec<_>>();
-    let checkpoints_equal = unrowed(&stock.checkpoints) == unrowed(&owned.checkpoints);
+    let compared = |checkpoints: &[Checkpoint]| checkpoints.iter().map(Checkpoint::compared).collect::<Vec<_>>();
+    let checkpoints_equal = compared(&stock.checkpoints) == compared(&owned.checkpoints);
     if !checkpoints_equal { reasons.push("menus, rendered frames or front-buffer state differ at a route checkpoint".into()); }
     let unattributed_equal = unattributed(stock_dir)? == unattributed(owned_dir)?;
     if !unattributed_equal { reasons.push("retained display-bank writes differ".into()); }
@@ -1300,6 +1338,8 @@ fn check(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value, String
         "stack_excess_bytes": stack_excess(&stock_calls, &owned_calls), "stack_excess_pair": stack_excess_pair(&stock_calls, &owned_calls),
         "difference": difference,
         "cross_context_order_difference": cross_context_order(&stock_calls, &owned_calls),
+        "route_windows": windows(&point_clocks(&stock.points), &point_clocks(&owned.points)),
+        "commit_offsets_by_core": (heads(&stock_calls) == heads(&owned_calls)).then(|| commit_offset_report(&commit_offsets(&stock_calls, &owned_calls))),
     }))
 }
 
@@ -1341,8 +1381,8 @@ fn tail_check(base_dir: &Path, candidate_dir: &Path, traced: &[TracedOutlier]) -
     if base.contract_sha256 != candidate.contract_sha256 { reasons.push("roles publish different display contracts".into()); }
     let (base_laws, candidate_laws) = (laws(&base_calls), laws(&candidate_calls));
     if !base_laws.is_empty() || !candidate_laws.is_empty() { reasons.push("a role breaks scanout laws".into()); }
-    let unrowed = |checkpoints: &[Checkpoint]| checkpoints.iter().cloned().map(|checkpoint| Checkpoint { extra_rows: None, ..checkpoint }).collect::<Vec<_>>();
-    let checkpoints_equal = unrowed(&base.checkpoints) == unrowed(&candidate.checkpoints);
+    let compared = |checkpoints: &[Checkpoint]| checkpoints.iter().map(Checkpoint::compared).collect::<Vec<_>>();
+    let checkpoints_equal = compared(&base.checkpoints) == compared(&candidate.checkpoints);
     if !checkpoints_equal { reasons.push("menus, rendered frames or front-buffer state differ at a route checkpoint".into()); }
     let unattributed_equal = unattributed(base_dir)? == unattributed(candidate_dir)?;
     if !unattributed_equal { reasons.push("retained display-bank writes differ".into()); }
@@ -1357,9 +1397,20 @@ fn tail_check(base_dir: &Path, candidate_dir: &Path, traced: &[TracedOutlier]) -
     let mut counts = BTreeMap::new();
     for offset in offsets.iter().skip(1) { *counts.entry(*offset).or_insert(0usize) += 1; }
     let offset = counts.iter().max_by_key(|(offset, count)| (**count, std::cmp::Reverse(**offset))).map(|(offset, _)| *offset).unwrap_or(0);
-    let outliers: Vec<serde_json::Value> = offsets.iter().enumerate().skip(1).filter(|(_, value)| (**value - offset).abs() > COMMIT_OFFSET_TOLERANCE)
+    let by_core = commit_offsets(&base_calls, &candidate_calls);
+    let in_mode = |commit: usize| (offsets[commit] - offset).abs() <= COMMIT_OFFSET_TOLERANCE;
+    // An outlier's change is measured from the latest earlier commit at the route's offset, else from the roles' start.
+    let clock = |commit: usize| -> Option<serde_json::Value> {
+        let reference = (0..commit).rev().find(|earlier| in_mode(*earlier));
+        let from = match reference { Some(earlier) => by_core[earlier]?, None => Span::ZERO };
+        Some(serde_json::json!({"reference_commit": reference, "attribution": attribute(by_core[commit]? - from, COMMIT_OFFSET_TOLERANCE)}))
+    };
+    let outliers: Vec<serde_json::Value> = offsets.iter().enumerate().skip(1).filter(|(commit, _)| !in_mode(*commit))
         .map(|(commit, value)| serde_json::json!({"commit": commit, "base": base_heads[commit], "candidate": candidate_heads[commit], "offset": value,
-            "cause": traced.iter().find(|entry| entry.commit == commit && !entry.cause.is_empty()).map(|entry| entry.cause.clone())})).collect();
+            "cause": traced.iter().find(|entry| entry.commit == commit && !entry.cause.is_empty()).map(|entry| entry.cause.clone()),
+            "clock": clock(commit)})).collect();
+    let route_offset = (1..by_core.len()).find(|commit| in_mode(*commit)).and_then(|commit| Some(serde_json::json!({
+        "commit": commit, "attribution": attribute(by_core[commit]? - by_core[0]?, COMMIT_OFFSET_TOLERANCE)})));
     let untraced = outliers.iter().filter(|outlier| outlier["cause"].is_null()).count();
     if untraced > 0 { reasons.push(format!("{untraced} commit offsets are outliers without a traced cause")); }
     let stale: Vec<usize> = traced.iter().map(|entry| entry.commit).filter(|commit| !outliers.iter().any(|outlier| outlier["commit"] == *commit)).collect();
@@ -1373,6 +1424,8 @@ fn tail_check(base_dir: &Path, candidate_dir: &Path, traced: &[TracedOutlier]) -
         "compared_calls": [base.compared_calls, candidate.compared_calls], "commits": [base_heads.len(), candidate_heads.len()],
         "checkpoints_equal": checkpoints_equal, "unattributed_writes_equal": unattributed_equal, "difference": difference,
         "point_tick_differences": point_ticks, "instructions": [base.instructions, candidate.instructions],
+        "route_windows": windows(&point_clocks(&base.points), &point_clocks(&candidate.points)),
+        "commit_offsets_by_core": commit_offset_report(&by_core), "route_offset_from_first_commit": route_offset,
     }))
 }
 
@@ -1416,20 +1469,21 @@ fn replayed_route(stock: &[RoutePoint], owned: &[RoutePoint], timing: InputTimin
 /// (`play-5` on the PLAY route, `final` otherwise), their counts and the first position where they differ.
 /// Reads are counted but not compared. The command fails unless the SPI1 stores are equal.
 fn transactions(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value, String> {
-    let rows = |directory: &Path| -> Result<(&'static str, Vec<ExtraRow>), String> {
+    let rows = |directory: &Path| -> Result<(&'static str, Vec<ExtraRow>, Option<Clock>), String> {
         let receipt: Receipt = serde_json::from_slice(&read(&directory.join("receipt.json"))?).map_err(|error| error.to_string())?;
         if let Some(refusal) = RetiredReceipt::refusal(receipt.retired.as_ref()) {
             return Err(format!("{}: {refusal}", directory.display()));
         }
         let label = if receipt.route == Route::SdPlay { "play-5" } else { "final" };
-        let cut = receipt.checkpoints.iter().find(|checkpoint| checkpoint.label == label).and_then(|checkpoint| checkpoint.extra_rows)
-            .ok_or("receipt has no cut checkpoint row count")?;
+        let checkpoint = receipt.checkpoints.iter().find(|checkpoint| checkpoint.label == label);
+        let cut = checkpoint.and_then(|checkpoint| checkpoint.extra_rows).ok_or("receipt has no cut checkpoint row count")?;
         let mut all: Vec<ExtraRow> = serde_json::from_slice(&read(&directory.join("extra-banks.json"))?).map_err(|error| error.to_string())?;
         require(cut <= all.len(), "cut checkpoint row count exceeds the recorded rows")?;
         all.truncate(cut);
-        Ok((label, all))
+        Ok((label, all, checkpoint.and_then(|checkpoint| checkpoint.clock)))
     };
-    let ((cut_label, stock), (owned_label, owned)) = (rows(stock_dir)?, rows(owned_dir)?);
+    let ((cut_label, stock, stock_clock), (owned_label, owned, owned_clock)) = (rows(stock_dir)?, rows(owned_dir)?);
+    let cut_offset = stock_clock.zip(owned_clock).map(|(stock, owned)| attribute(Span::between(stock, owned), COMMIT_OFFSET_TOLERANCE));
     require(cut_label == owned_label, "stock and owned roles ran different routes")?;
     let keys: BTreeSet<(u32, usize)> = stock.iter().chain(&owned).map(|row| (row.address, row.cpu)).collect();
     let mut registers = Vec::new();
@@ -1449,7 +1503,8 @@ fn transactions(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value,
         }));
     }
     Ok(serde_json::json!({ "schema": 1, "banks": EXTRA_BANKS.iter().map(|(low, high)| [format!("{low:#x}"), format!("{high:#x}")]).collect::<Vec<_>>(),
-        "cut": cut_label, "stores_equal": equal, "spi1_stores_equal": spi1_equal, "registers": registers }))
+        "cut": cut_label, "stores_equal": equal, "spi1_stores_equal": spi1_equal, "registers": registers,
+        "instructions_per_tick": INSTRUCTIONS_PER_TICK, "cut_clocks": [stock_clock, owned_clock], "cut_offset": cut_offset }))
 }
 
 fn qualify(arguments: &[String]) -> Result<(), String> {
