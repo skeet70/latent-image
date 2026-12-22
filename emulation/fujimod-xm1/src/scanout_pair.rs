@@ -325,6 +325,42 @@ enum Access { CpuFetch, CpuWrite, CpuRead, HostRead, HostWrite, ModelBusRead, Mo
 struct AccessRecord { source: Access, physical: u64, size: u64, core: Option<usize>, pc: Option<u64>, tick: Option<u64> }
 /// The physical code range `XM1_SCANOUT_FETCH_PROFILE` records fetches in: the loaders, the images and the bank.
 const FETCH_PROFILE: (u64, u64) = (0x40000, 0x150_0000);
+/// The longest run between drains while a fetch profile records, so no watch interval reaches `WATCH_LIMIT` rows.
+const FETCH_DRAIN_INSTRUCTIONS: u64 = 400_000;
+
+/// What `XM1_SCANOUT_FETCH_PROFILE` keeps of each fetch in `FETCH_PROFILE` inside the tick windows.
+enum FetchProfile {
+    /// Every fetch as `[core, pc, tick]`, written to `fetch-profile.json`.
+    Rows(Vec<[u64; 3]>),
+    /// `XM1_SCANOUT_FETCH_PROFILE=counts`: fetches per window index, core and pc, written to `fetch-counts.json` as
+    /// `[window, core, pc, count]` rows.
+    Counts(BTreeMap<[u64; 3], u64>),
+}
+
+impl FetchProfile {
+    fn from_env() -> Option<Self> {
+        std::env::var_os("XM1_SCANOUT_FETCH_PROFILE").map(|value| if value == "counts" { Self::Counts(BTreeMap::new()) } else { Self::Rows(Vec::new()) })
+    }
+
+    fn record(&mut self, windows: &[(u64, u64)], core: u64, pc: u64, tick: u64) {
+        let Some(window) = windows.iter().position(|(low, high)| *low <= tick && tick < *high) else { return };
+        match self {
+            Self::Rows(rows) => rows.push([core, pc, tick]),
+            Self::Counts(counts) => *counts.entry([window as u64, core, pc]).or_insert(0) += 1,
+        }
+    }
+
+    fn write(&self, output: &Path) -> Result<(), String> {
+        match self {
+            Self::Rows(rows) => write(&output.join("fetch-profile.json"), &serde_json::to_vec(rows).map_err(|error| error.to_string())?),
+            Self::Counts(counts) => {
+                let rows: Vec<[u64; 4]> = counts.iter().map(|([window, core, pc], count)| [*window, *core, *pc, *count]).collect();
+                write(&output.join("fetch-counts.json"), &serde_json::to_vec(&rows).map_err(|error| error.to_string())?)
+            }
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct AccessBatch { enabled: bool, violation: Option<String>, records: Vec<AccessRecord> }
 
@@ -709,10 +745,10 @@ struct Run<'a> {
     /// `XM1_SCANOUT_WATCH_TICKS=LOW:HIGH[,LOW:HIGH...]` (decimal board ticks, high exclusive): watched pcs are recorded
     /// only inside these windows; empty records everywhere.
     watch_ticks: Vec<(u64, u64)>,
-    /// `XM1_SCANOUT_FETCH_PROFILE` (with `XM1_SCANOUT_WATCH_TICKS`): every instruction fetch in `FETCH_PROFILE` inside
-    /// the tick windows as `[core, pc, tick]`, written to `fetch-profile.json`. Fetches are recorded in watch intervals
-    /// that begin at a stop inside a window.
-    fetch_profile: Option<Vec<[u64; 3]>>,
+    /// `XM1_SCANOUT_FETCH_PROFILE` (with `XM1_SCANOUT_WATCH_TICKS`): the instruction fetches in `FETCH_PROFILE` inside the
+    /// tick windows. Fetches are recorded in watch intervals that begin at a stop or a drain inside a window; while it
+    /// is set, a route step drains at least every `FETCH_DRAIN_INSTRUCTIONS`.
+    fetch_profile: Option<FetchProfile>,
     /// `XM1_SCANOUT_IRQ_EVENTS=LIMIT`: the board records peripheral IRQ requests and levels instead of the display bus
     /// watch, so the role's calls carry no bus rows; `irq-events.json` keeps those inside `watch_ticks`.
     irq_events: Option<usize>,
@@ -750,11 +786,11 @@ impl Run<'_> {
             self.observer.guard.batch(&records, self.inputs.role, &self.inputs.entries, self.inputs.body, &self.inputs.carriers)?;
         }
         self.observer.accesses(&records)?;
-        if let Some(rows) = &mut self.fetch_profile {
+        if let Some(profile) = &mut self.fetch_profile {
             for row in records.records.iter().filter(|row| matches!(row.source, Access::CpuFetch)
                 && (FETCH_PROFILE.0..FETCH_PROFILE.1).contains(&row.physical)) {
                 let (Some(core), Some(pc), Some(tick)) = (row.core, row.pc, row.tick) else { return Err("fetch row without core, pc or tick".into()) };
-                if in_windows(&self.watch_ticks, tick) { rows.push([core as u64, pc, tick]); }
+                profile.record(&self.watch_ticks, core as u64, pc, tick);
             }
         }
         if restart { self.begin()?; }
@@ -824,9 +860,14 @@ impl Run<'_> {
         };
         let reached = |machine: &Machine| machine.instructions() >= target || until.is_some_and(|tick| machine.session.board.now() >= tick);
         while !reached(&self.machine) {
-            let outcome = self.machine.run_until(target - self.machine.instructions(), until);
+            let left = target - self.machine.instructions();
+            let chunked = self.fetch_profile.is_some() && left > FETCH_DRAIN_INSTRUCTIONS;
+            let outcome = self.machine.run_until(if chunked { FETCH_DRAIN_INSTRUCTIONS } else { left }, until);
             self.machine.require_running()?;
-            if outcome == RunOutcome::Completed { continue; }
+            if outcome == RunOutcome::Completed {
+                if chunked { self.drain(true)?; }
+                continue;
+            }
             require(outcome == RunOutcome::Stopped, "unexpected scanout route run outcome")?;
             let hits: Vec<_> = self.machine.traces.hits.drain(..).collect();
             require(hits.len() == 1 && hits[0].core < 2, "scanout stop carries other than one hit")?;
@@ -1042,7 +1083,7 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
         .ok_or("XM1_SCANOUT_WATCH_TICKS is LOW:HIGH[,LOW:HIGH...]")).collect::<Result<Vec<_>, _>>()).transpose()?.unwrap_or_default();
     let stack_words = std::env::var("XM1_SCANOUT_WATCH_STACK_WORDS").ok().map(|value| value.parse::<u32>().map_err(|error| error.to_string()))
         .transpose()?.unwrap_or(STORE_STACK_WORDS);
-    let fetch_profile = std::env::var_os("XM1_SCANOUT_FETCH_PROFILE").map(|_| Vec::new());
+    let fetch_profile = FetchProfile::from_env();
     require(fetch_profile.is_none() || !watch_ticks.is_empty(), "XM1_SCANOUT_FETCH_PROFILE needs XM1_SCANOUT_WATCH_TICKS")?;
     let irq_events = std::env::var("XM1_SCANOUT_IRQ_EVENTS").ok().map(|value| value.parse::<usize>().map_err(|error| error.to_string())).transpose()?;
     if irq_events.is_some() { machine.session.board.observe_transactions(irq_events); }
@@ -1054,7 +1095,7 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     write(&output.join("timing-writes.json"), &serde_json::to_vec(&timing_writes).map_err(|error| error.to_string())?)?;
     if let Some(registrations) = &registrations { write(&output.join("registrations.json"), &registrations.json()?)?; }
     if !watched.is_empty() { write(&output.join("store-hits.json"), &serde_json::to_vec(&store_hits).map_err(|error| error.to_string())?)?; }
-    if let Some(rows) = fetch_profile { write(&output.join("fetch-profile.json"), &serde_json::to_vec(&rows).map_err(|error| error.to_string())?)?; }
+    if let Some(profile) = &fetch_profile { profile.write(output)?; }
     if irq_events.is_some() {
         let events: Vec<serde_json::Value> = machine.session.board.transactions()["irq_events"].as_array().into_iter().flatten()
             .filter(|event| event["tick"].as_u64().is_some_and(|tick| in_windows(&watch_ticks, tick))).cloned().collect();
