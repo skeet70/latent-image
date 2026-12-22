@@ -130,6 +130,72 @@ exports_files(["regions-s2.json", "regions-s3a.json"])
     for domain in ["a", "b"]
 ]
 
+# K10: loader A's S2 in place, its route stubs in the bank counting into `dispatch_progress`. Each variant is (suffix,
+# features): the build, the two body-run controls and the native mutant.
+_K10_BUILDS = [
+    ("", []),
+    ("-skip-dispatch-request-control", ["skip-dispatch-request-control"]),
+    ("-no-fpexc-clear-control", ["no-fpexc-clear-control"]),
+    ("-mutant-skip-dispatch-request", ["mutant-skip-dispatch-request"]),
+]
+
+_K10_RUNS = {
+    "doorbell": [".s2_doorbell"],
+    "dispatcher": [".s2_save", ".s2_resume", ".s2_select", ".s2_first_entry", ".s2_irq_return", ".s2_irq_resume"],
+    "pool": [".s2_pool"],
+    "bank": [".bank"],
+}
+
+[
+    xm1_rust_staticlib(
+        name = "k10%s-a-rust" % variant,
+        src = "src/s2.rs",
+        crate_name = "xm1_rtos_scheduler_s2",
+        data = ["//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs"],
+        rlib_deps = {
+            "xm1_trace_wire": "//replacement/trace/wire:arm",
+            "xm1_witness_panic": "//replacement/witness:panic",
+        },
+        rustc_flags = [
+            flag
+            for feature in ["domain-a", "k10"] + features
+            for flag in ["--cfg", "'feature=\"%s\"'" % feature]
+        ],
+    )
+    for variant, features in _K10_BUILDS
+]
+
+[
+    xm1_rust_elf(
+        name = "k10%s-a" % variant,
+        rust_staticlib = ":k10%s-a-rust" % variant,
+        entry = "xm1_rtos_scheduler_save",
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
+        link_script = "k10-a.ld",
+        link_includes = ["scheduler-s2-a-placement.ld"],
+    )
+    for variant, _ in _K10_BUILDS
+]
+
+[
+    genrule(
+        name = "k10%s-a-runs" % variant,
+        srcs = [":k10%s-a.elf" % variant],
+        outs = ["k10%s-a-%s.bin" % (variant, run) for run in _K10_RUNS],
+        cmd = " && ".join([
+            "$(location @lab_llvm//:bin/llvm-objcopy) -O binary %s $(location :k10%s-a.elf) $(location k10%s-a-%s.bin)" % (
+                " ".join(["-j " + section for section in sections]),
+                variant,
+                variant,
+                run,
+            )
+            for run, sections in _K10_RUNS.items()
+        ]),
+        tools = ["@lab_llvm//:bin/llvm-objcopy"],
+    )
+    for variant, _ in _K10_BUILDS
+]
+
 [
     xm1_rust_staticlib(
         name = "s3a-%s-rust" % domain,

@@ -1,0 +1,2 @@
+# KIND API TARGET REGISTRANT CONTEXT; checked by //host/firmware:registration-check (emulation/s2-bounds/run-registrations.sh).
+# The doorbell keeps stock's line-120 registration of 0x40b00; K10 registers nothing.

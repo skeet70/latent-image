@@ -811,6 +811,42 @@ pub mod lifecycle_progress {
     const _: () = assert!(BASE >= super::task_progress::BASE + super::task_progress::BYTES);
 }
 
+/// Owned domain-A dispatcher counters (K10) in the fixed bank, written through the uncached alias by the dispatch
+/// route stubs on core 0 with IRQ masked. Each save, IRQ return, first entry, doorbell and null-selection route adds
+/// one to its `COUNTS` word; the four switch routes also store `LAST`. `[BASE, BASE + WINDOW_BYTES)` is the USB
+/// witness window.
+pub mod dispatch_progress {
+    pub const BASE: u32 = 0xb2_0a00;
+    pub const ALIAS: u32 = 0x4000_0000;
+    /// Staged with the owned dispatcher, followed by the image's build id; an image without it reads 0 here.
+    pub const MAGIC: u32 = u32::from_le_bytes(*b"DSP1");
+    pub const MAGIC_WORD: u32 = BASE;
+    pub const BUILD: u32 = 0x04;
+    /// The last switch: the left task's record address with bits 24..32 replaced by `LAST_*`.
+    pub const LAST: u32 = 0x08;
+    pub const LAST_SAVE: u32 = 1;
+    pub const LAST_SAVE_DISCARD: u32 = 2;
+    pub const LAST_IRQ: u32 = 3;
+    pub const LAST_IRQ_DISCARD: u32 = 4;
+    pub const LAST_REASON_SHIFT: u32 = 24;
+    /// The control variants' count of examined calls.
+    pub const CONTROL: u32 = 0x0c;
+    /// One wrapping word per route, in `COUNTERS` order.
+    pub const COUNTS: u32 = 0x10;
+    pub const COUNTERS: [&str; 10] = [
+        "save-switch", "save-discard", "irq-switch", "irq-discard", "irq-same", "irq-disabled", "doorbell",
+        "first-entry", "null-selection", "null-lock-repair",
+    ];
+    pub const WINDOW_BYTES: u32 = COUNTS + 4 * COUNTERS.len() as u32;
+    pub const BYTES: u32 = 0x100;
+    /// The journal table's spans (page offset, bytes), in copy order: the magic and build id, `LAST` and `CONTROL`,
+    /// the counts. `STALL_SPAN` is `LAST`.
+    pub const JOURNAL_SPANS: [(u32, u32); 3] = [(0, LAST), (LAST, 8), (COUNTS, 4 * COUNTERS.len() as u32)];
+    pub const STALL_SPAN: usize = 1;
+    const _: () = assert!(WINDOW_BYTES == 0x38 && WINDOW_BYTES <= BYTES);
+    const _: () = assert!(BASE >= super::journal_rows::TABLE_END);
+}
+
 /// Core 1's MPU region samples (the Core1Regions passenger on loader A's `+0x1618` core-1 path), in domain B's timer
 /// arena `[0x40a5aa00,0x40a5b200)` above its 184 eight-byte nodes, written by core 1 alone through the uncached alias
 /// with IRQ masked. Two records: the first core-1 call's, and the settled one, taken once image 4's saved plain window
