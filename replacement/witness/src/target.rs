@@ -16,6 +16,7 @@ static FORM: &Form = &crate::forms::k::FORM;
 static FORM: &Form = &crate::forms::c1::FORM;
 
 const CORE1_LAMP: bool = cfg!(xm1_witness_core1_lamp);
+const _: () = assert!(xm1_witness_panic::SVC_IMMEDIATE == crate::page::code::PANIC_SVC_IMMEDIATE);
 
 /// `entry_sp` is sp at `xm1_witness_tick_a`, 0 outside the tick.
 struct Hardware {

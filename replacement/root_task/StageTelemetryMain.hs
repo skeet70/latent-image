@@ -2109,9 +2109,9 @@ witnessControlParents =
 
 -- | A witness control over the panel call on gate input 2d's path (`panelCall`), which runs in task context on core 0.
 -- `Withhold2d` returns 0 there without calling the driver. The fault controls put the shared panic's sequence there
--- (`Unit::Witness` in r0, `controlLine` in r1, `svc #0x1010`, `b .`). `HeldLock` first enters the image4 critical
--- pair `0x7235d8`; `TimerStopped` first stores 0 to the tick timer's control word `0xfff91008`, as stock does at
--- `0x40c08`; `NestedFault` also puts `svc #0x1010` at `0x41670` in the stock log routine W2 branches to.
+-- (`Unit::Witness` in r0, `controlLine` in r1, `svc #SVC_IMMEDIATE`, `b .`). `HeldLock` first enters the image4
+-- critical pair `0x7235d8`; `TimerStopped` first stores 0 to the tick timer's control word `0xfff91008`, as stock does
+-- at `0x40c08`; `NestedFault` also puts a stock-form `svc #0x1010` at `0x41670` in the stock log routine W2 branches to.
 data WitnessControl = Withhold2d | HeldLock | NestedFault | TimerStopped deriving (Eq, Enum, Bounded)
 
 witnessControlName :: WitnessControl -> String
@@ -2150,12 +2150,11 @@ controlPatches control = case control of
   HeldLock -> do
     enter <- branch Call panelCall 0x7235d8
     Right [panel (enter : panic)]
-  NestedFault -> Right [panel panic, (logFaultSite, [logFaultStock], [svcPanic])]
+  NestedFault -> Right [panel panic, (logFaultSite, [logFaultStock], [0xef001010])]
   TimerStopped -> Right [panel ([0xe3012008, 0xe34f2ff9, 0xe3a03000, 0xe5823000] ++ panic)]
   where
-    svcPanic = 0xef001010
-    -- `Unit::Witness`.
-    panic = [0xe3a0000f, 0xe3a01000 .|. controlLine control, svcPanic, 0xeafffffe]
+    -- `Unit::Witness`, and `svc #xm1_witness_panic::SVC_IMMEDIATE`.
+    panic = [0xe3a0000f, 0xe3a01000 .|. controlLine control, 0xef57544e, 0xeafffffe]
     panel new = (panelCall, take (length new) panelWords, new)
 
 -- | The parent's record with core 0's `HALF_BIT` word set to `half` and a new build id.

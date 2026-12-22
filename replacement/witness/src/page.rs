@@ -76,6 +76,9 @@ pub mod frame {
 
 /// W2's step word: the half-bit slot within the frame, the cycle, the cycles to send and the lamp's level on entry.
 pub mod step {
+    /// The frame's word count, `fault::frame_words`.
+    pub const WORDS_SHIFT: u32 = 28;
+    pub const WORDS_MASK: u32 = 0x3;
     pub const SLOT_MASK: u32 = 0xffff;
     pub const CYCLE_SHIFT: u32 = 16;
     pub const CYCLES_SHIFT: u32 = 24;
@@ -155,11 +158,13 @@ pub mod code {
     pub const CORE1: u32 = 1 << 12;
     /// An entry that found its core's W2 count already set.
     pub const NESTED: u32 = 1 << 13;
-    /// For class `SVC` with r0 an owned unit (1..=`UNIT_MASK`): the unit (r0) and the line (r1, saturated).
+    /// For an owned panic (`fault::code_word`): the unit (r0) and the line (r1, saturated).
     pub const UNIT_SHIFT: u32 = 14;
     pub const UNIT_MASK: u32 = 0x1f;
     pub const LINE_SHIFT: u32 = 19;
     pub const LINE_MAX: u32 = 0x1fff;
     /// Stock's exception types: 2 SWI, 3 prefetch abort, 4 data abort, 5 reserved vector.
     pub const SVC: u32 = 2;
+    /// `xm1_witness_panic::SVC_IMMEDIATE`, checked equal in `target`.
+    pub const PANIC_SVC_IMMEDIATE: u32 = 0x57_544e;
 }
