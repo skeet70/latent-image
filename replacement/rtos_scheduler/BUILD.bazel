@@ -142,7 +142,6 @@ _K10_BUILDS = [
 _K10_RUNS = {
     "doorbell": [".s2_doorbell"],
     "dispatcher": [".s2_save", ".s2_resume", ".s2_select", ".s2_first_entry", ".s2_irq_return", ".s2_irq_resume"],
-    "pool": [".s2_pool"],
     "bank": [".bank"],
 }
 

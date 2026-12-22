@@ -2034,6 +2034,94 @@ stageColdLifecycle bootPath sysPath prefix refreshArgs = do
         Refresh at <$> H.readRegular 0x10000 old <*> H.readRegular 0x10000 new
       _ -> H.failH ("a refresh is ADDRESS=OLD,NEW: " ++ arg)
 
+-- | The images the dispatch stage accepts, with their role: KD1's owned image and its full stock twin.
+dispatchParents :: [(String, LifecycleRole)]
+dispatchParents =
+  [ ("cd1c65811f6799789f41dd1bd79837eae64a6fb8fbc28649e21ce9174bb03161", LifecycleOwned)
+  , ("b74aad0b012c925b1d0e0406fb2dd7a3fd2f07b64b74476f6cb4190e457cfcde", LifecycleTwin) ]
+
+-- | The loader-A runs K10 replaces, with the digest of their stock bytes: the line-120 doorbell and the dispatcher
+-- from save through the IRQ tail. The literal pool at 0x437fc links equal to stock's.
+dispatchRuns :: [(String, Word32, Int, String)]
+dispatchRuns =
+  [ ("doorbell", 0x40b00, 0x24, "8edd45c1e358c6f82c93268353de4c7fbbef0bdb1fb401dbd3b067e32057bf47")
+  , ("dispatcher", 0x43640, 0x19c, "562746765410c613f31dc10c578149d405dfd1ab002d4d8642f4bd82220769ab") ]
+
+-- | The K10 bank's link base and run end, and the `xm1_trace_wire::dispatch_progress` page with its staged magic,
+-- which the build id follows.
+dispatchBankStart, dispatchBankEnd, dispatchPage, dispatchPageMagic, dispatchPageBytes :: Word32
+dispatchBankStart = 0xb27000
+dispatchBankEnd = 0xb28000
+dispatchPage = 0xb20a00
+dispatchPageMagic = 0x31505344
+dispatchPageBytes = 0x100
+
+-- | K10: loader A's dispatcher runs, the route stubs at `dispatchBankStart` and the counter page's magic and build
+-- id. An owned parent takes every change; a twin parent keeps its stock loader and takes the record body. The record
+-- body runs to the bank's end.
+composeColdDispatch :: LifecycleRole -> B.ByteString -> [B.ByteString] -> B.ByteString -> IO AppendStage
+composeColdDispatch role parent runs bank = do
+  let header = atOffset parent Layout.imageBase (fromIntegral Layout.headerBytes)
+      first = Layout.imageBase + Layout.headerBytes
+      priorEnd = Layout.imageBase + U.word32At header 8
+      priorBss = U.word32At header 20
+      priorBssEnd = U.word32At header 24
+      priorId = U.word32At header 16
+      start = dispatchBankStart
+      end = start + fromIntegral (B.length bank)
+      extents = zip dispatchRuns runs
+      runRows = [(at, atOffset parent at bytes, owned) | ((_, at, bytes, _), owned) <- extents]
+      build = R.crc32 (U.putWord32 priorId <> bank <> B.concat [U.putWord32 at <> owned | (at, _, owned) <- runRows])
+      bss = if end <= priorBss then R.Bss priorBss priorBssEnd else R.Bss end end
+  H.ensure (length runs == length dispatchRuns && all (\((_, at, bytes, digest), owned) ->
+      B.length owned == bytes && sha (atOffset parent at bytes) == digest && owned /= atOffset parent at bytes) extents)
+    "a dispatch run is not the stock loader's or its linked image differs in length"
+  prior <- checked (R.makeRecord (R.BuildId priorId) (R.BodyBounds first priorEnd) (R.Bss priorBss priorBssEnd)
+    (atOffset parent first (fromIntegral (priorEnd-first))))
+  H.ensure (prior == atOffset parent Layout.imageBase (B.length prior)) "parent record differs from its CRC or bounds"
+  H.ensure (priorEnd <= start && end <= dispatchBankEnd && build /= priorId && not (B.null bank)
+    && B.all (== 0) (atOffset parent dispatchPage (fromIntegral dispatchPageBytes))
+    && B.all (== 0) (atOffset parent priorEnd (fromIntegral (dispatchBankEnd - priorEnd))))
+    "the dispatch page or bank is not zero-backed"
+  let pageChange = (dispatchPage, atOffset parent dispatchPage 8, U.putWord32 dispatchPageMagic <> U.putWord32 build)
+      bankChange = (start, atOffset parent start (B.length bank), bank)
+      inPlace = pageChange : [row | role == LifecycleOwned, row <- runRows]
+  body <- composeChanges parent (bankChange : inPlace)
+  record <- checked (R.makeRecord (R.BuildId build) (R.BodyBounds first end) bss (atOffset body first (fromIntegral (end-first))))
+  let recordChange = (Layout.imageBase, atOffset parent Layout.imageBase (B.length record), record)
+      outside = [row | row@(at, _, _) <- inPlace, at < first || at >= end]
+      R.Bss bssStart bssEnd = bss
+  owned <- composeChanges parent (recordChange : outside)
+  twin <- composeChanges parent [recordChange]
+  ownedCalls <- checked (Charger.prove owned)
+  _ <- checked (Charger.prove twin)
+  let changed = [(Layout.imageBase, end)] ++ [(pc, pc + fromIntegral (B.length new)) | (pc,_,new) <- outside]
+      span' (a, b) = object ["start" .= a, "end" .= b, "parent_sha256" .= sha (atOffset parent a (fromIntegral (b-a))),
+        "owned_sha256" .= sha (atOffset owned a (fromIntegral (b-a)))]
+  pure (AppendStage owned twin (object
+    [ "card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= sha parent
+    , "ffboot_sha256" .= sha owned, "stock_role_ffboot_sha256" .= sha twin, "ffsys_sha256" .= coldSysDigest
+    , "build_id" .= build, "parent_build_id" .= priorId, "charger_callers" .= ownedCalls
+    , "unit_start" .= start, "unit_end" .= end, "body_sha256" .= sha bank, "bss" .= [bssStart, bssEnd]
+    , "page" .= object ["start" .= dispatchPage, "bytes" .= dispatchPageBytes, "magic" .= dispatchPageMagic, "build_id" .= build]
+    , "runs" .= [object ["name" .= name, "start" .= at, "end" .= (at + fromIntegral bytes), "owned_sha256" .= sha owned']
+                | ((name, at, bytes, _), owned') <- extents]
+    , "changed_spans" .= map span' changed ]))
+
+-- | Reads `PREFIX-<run>.bin` for each `dispatchRuns` entry and `PREFIX-bank.bin`.
+stageColdDispatch :: FilePath -> FilePath -> FilePath -> IO ()
+stageColdDispatch bootPath sysPath prefix = do
+  parent <- H.readRegular 0x2000000 bootPath
+  sys <- H.readRegular 4096 sysPath
+  runs <- mapM (\(name, _, bytes, _) -> H.readRegular bytes (prefix ++ "-" ++ name ++ ".bin")) dispatchRuns
+  bank <- H.readRegular (fromIntegral (dispatchBankEnd - dispatchBankStart)) (prefix ++ "-bank.bin")
+  role <- maybe (H.failH "the stage requires an admitted parent FFBOOT") pure (lookup (sha parent) dispatchParents)
+  H.ensure (sha sys == coldSysDigest) "the stage requires the admitted FFSYS"
+  AppendStage owned twin report <- composeColdDispatch role parent runs bank
+  work <- getEnv "XM1_RUN_WORK"
+  B.writeFile (work </> "stock-role-ffboot.bin") twin
+  writeColdStage bootPath sys owned [("cold-dispatch-sd.json", report)]
+
 -- | The K7b images the cyclic stage accepts: KD1's K7b owned and full stock twin, then (owned) K7b over the three K7a
 -- controls, the K7b lost-boost and FIFO-only controls, and K7b over K5's short-arm control.
 cyclicParents :: [String]
@@ -2767,6 +2855,7 @@ main = getArgs >>= \args -> case args of
   "cold-lifecycle" : parentBoot : parentSys : prefix : refreshes -> stageColdLifecycle parentBoot parentSys prefix refreshes
   ["cold-witness", parentBoot, parentSys, prefix] -> stageColdWitness parentBoot parentSys prefix
   ["cold-cyclic", parentBoot, parentSys, prefix] -> stageColdCyclic parentBoot parentSys prefix
+  ["cold-dispatch", parentBoot, parentSys, prefix] -> stageColdDispatch parentBoot parentSys prefix
   ["cold-witness-control", control, parentBoot, parentSys] -> stageWitnessControl control parentBoot parentSys
   "cold-journal-table" : parentBoot : parentSys : elf : manifests@(_ : _) ->
     stageColdJournalTable TableOnly parentBoot parentSys elf manifests
@@ -2834,6 +2923,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-lifecycle PARENT_FFBOOT PARENT_FFSYS K7B_A_PREFIX [ADDRESS=OLD_BIN,NEW_BIN]..."
       ,"       stage-root-telemetry cold-witness PARENT_FFBOOT PARENT_FFSYS WITNESS_K_PREFIX"
       ,"       stage-root-telemetry cold-cyclic PARENT_FFBOOT PARENT_FFSYS K8_A_PREFIX"
+      ,"       stage-root-telemetry cold-dispatch PARENT_FFBOOT PARENT_FFSYS K10_A_PREFIX"
       ,"       stage-root-telemetry cold-witness-control (withhold-2d | held-lock | nested-fault | timer-stopped | udf | prefetch-abort | core1-fault | park-loop | stack-guard | handler-hang) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry (cold-journal-table | cold-journal-table-exception-words | cold-journal-table-outside-control | cold-journal-table-over-budget-control | cold-journal-table-exception-words-control) PARENT_FFBOOT PARENT_FFSYS FILE_SERVICE_ELF STAGE_MANIFEST..."
       ,"       stage-root-telemetry cold-core1-regions PARENT_FFBOOT PARENT_FFSYS CORE1_REGIONS_A_PREFIX [TWIN_FFBOOT]"
