@@ -5,7 +5,7 @@ import Control.Monad (foldM, forM, forM_)
 import Data.Aeson (FromJSON (..), Value (Object), eitherDecodeStrict', encode, object, withObject, (.:), (.:?), (.=))
 import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (Pair)
-import Data.Bits (shiftL, shiftR, (.&.), (.|.))
+import Data.Bits (complement, shiftL, shiftR, (.&.), (.|.))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy.Char8 as L
 import Data.Either (isLeft)
@@ -1896,6 +1896,7 @@ stageColdWitness bootPath sysPath prefix = do
   B.writeFile (work </> "stock-role-ffboot.bin") twin
   writeColdStage bootPath sys owned [("cold-witness-sd.json", report)]
 
+<<<<<<< HEAD
 -- | The K7a images the lifecycle stage accepts, with their role: KD1's K7a owned and full stock twin, its
 -- lost-wake, lost-queued and no-dispatch-request controls, then K7a over K5's short-arm (zero-deadline) control
 -- rebased under K6T.
@@ -2149,9 +2150,10 @@ witnessControlParents =
 -- the panel call's task in `b .` there. `StackGuardTrip` replaces `cpu_stack_guard_tick`'s healthy-path `bne` at
 -- `stackGuardBranch` with a `nop`, so its first run falls into the park the witness stage's thunk replaces.
 -- `HandlerHang` stops core 0 in the line-56 handler: its first word `push {r11, lr}` at `line56Handler` becomes `b .`,
--- as C1TBuild's `core0-handler-hang`, and ticks nest above it.
+-- as C1TBuild's `core0-handler-hang`, and ticks nest above it. `TerminalOff` clears the test terminal's flag in
+-- core 0's `FLAGS`, so the leaf enters its steady phase after W0.
 data WitnessControl = Withhold2d | HeldLock | NestedFault | TimerStopped | RetiredUdf | GuardFetch | Core1Fault
-  | ParkLoop | StackGuardTrip | HandlerHang
+  | ParkLoop | StackGuardTrip | HandlerHang | TerminalOff
   deriving (Eq, Enum, Bounded)
 
 witnessControlName :: WitnessControl -> String
@@ -2165,6 +2167,7 @@ witnessControlName Core1Fault = "core1-fault"
 witnessControlName ParkLoop = "park-loop"
 witnessControlName StackGuardTrip = "stack-guard"
 witnessControlName HandlerHang = "handler-hang"
+witnessControlName TerminalOff = "terminal-off"
 
 -- | Panic lines of `Unit::Witness` after `witness_line::TEST_TERMINAL`.
 controlLine :: WitnessControl -> Word32
@@ -2178,6 +2181,7 @@ controlLine Core1Fault = 7
 controlLine ParkLoop = 0
 controlLine StackGuardTrip = 0
 controlLine HandlerHang = 0
+controlLine TerminalOff = 0
 
 -- | Core 0's `HALF_BIT` the control sets: 1 tick for the timer-driven fault controls, so W2's three cycles fit
 -- observe-native-run's 30 s. `TimerStopped` keeps the parent's: with the timer stopped a half-bit is `HALF_BIT`
@@ -2185,7 +2189,14 @@ controlLine HandlerHang = 0
 controlHalfBit :: WitnessControl -> Maybe Word32
 controlHalfBit Withhold2d = Nothing
 controlHalfBit TimerStopped = Nothing
+controlHalfBit TerminalOff = Nothing
 controlHalfBit _ = Just 1
+
+-- | Core 0's block words `(offset, value)` the control sets in `parent`'s record: `HALF_BIT` (`+0x08`) from
+-- `controlHalfBit`, and for `TerminalOff` `FLAGS` (`+0x0c`) without `flag::TRIGGER` (4).
+controlBlockWords :: WitnessControl -> B.ByteString -> [(Word32, Word32)]
+controlBlockWords TerminalOff parent = [(0x0c, U.word32At parent (fromIntegral witnessBlock + 0x0c) .&. complement 4)]
+controlBlockWords control _ = [(0x08, half) | Just half <- [controlHalfBit control]]
 
 -- | `blx r3`, then the stock words after it up to `0x6d3134`.
 panelCall :: Word32
@@ -2255,6 +2266,7 @@ controlPatches control = case control of
   ParkLoop -> Right [panel [0xeafffffe]]
   StackGuardTrip -> Right [(stackGuardBranch, [stackGuardBne], [0xe320f000])]
   HandlerHang -> Right [(line56Handler, [line56Push], [0xeafffffe])]
+  TerminalOff -> Right []
   where
     -- `Unit::Witness`, and `svc #xm1_witness_panic::SVC_IMMEDIATE`.
     panic = [0xe3a0000f, 0xe3a01000 .|. controlLine control, 0xef57544e, 0xeafffffe]
@@ -2262,23 +2274,23 @@ controlPatches control = case control of
     movw rd value = 0xe3000000 .|. (value .&. 0xf000) `shiftL` 4 .|. rd `shiftL` 12 .|. value .&. 0xfff
     movt rd value = movw rd (value `shiftR` 16) .|. 0x400000
 
--- | The parent's record with core 0's `HALF_BIT` word set to `half` and a new build id.
-recordWithHalfBit :: B.ByteString -> Word32 -> IO (Word32, B.ByteString)
-recordWithHalfBit parent half = do
+-- | The parent's record with core 0's block word at `offset` set to `value` and a new build id.
+recordWithBlockWord :: B.ByteString -> (Word32, Word32) -> IO (Word32, B.ByteString)
+recordWithBlockWord parent (offset, value) = do
   let header = atOffset parent Layout.imageBase (fromIntegral Layout.headerBytes)
       first = Layout.imageBase + Layout.headerBytes
       end = Layout.imageBase + U.word32At header 8
       priorId = U.word32At header 16
       bss = R.Bss (U.word32At header 20) (U.word32At header 24)
       body = atOffset parent first (fromIntegral (end - first))
-      at = fromIntegral (witnessBlock + 8 - first)
-      build = R.crc32 (U.putWord32 priorId <> U.putWord32 half)
+      at = fromIntegral (witnessBlock + offset - first)
+      build = R.crc32 (U.putWord32 priorId <> U.putWord32 offset <> U.putWord32 value)
   prior <- checked (R.makeRecord (R.BuildId priorId) (R.BodyBounds first end) bss body)
-  H.ensure (prior == atOffset parent Layout.imageBase (B.length prior) && witnessBlock + 12 <= end
+  H.ensure (prior == atOffset parent Layout.imageBase (B.length prior) && witnessBlock + offset + 4 <= end
       && U.word32At parent (fromIntegral witnessBlock) == witnessMagic && build /= priorId)
     "parent record differs from its CRC or bounds, or lacks the witness block"
   record <- checked (R.makeRecord (R.BuildId build) (R.BodyBounds first end) bss
-    (B.take at body <> U.putWord32 half <> B.drop (at + 4) body))
+    (B.take at body <> U.putWord32 value <> B.drop (at + 4) body))
   pure (build, record)
 
 -- | Stages `control` over an admitted image. There is no stock-role twin.
@@ -2297,7 +2309,7 @@ stageWitnessControl name bootPath sysPath = do
   patches <- checked (controlPatches control)
   let words32 = B.concat . map U.putWord32
   occupied <- checked (witnessOccupied parent [(at, words32 new) | (at, _, new) <- patches])
-  half <- traverse (recordWithHalfBit parent) (controlHalfBit control)
+  half <- traverse (recordWithBlockWord parent) (case controlBlockWords control parent of [] -> Nothing; w : _ -> Just w)
   let
       codeChanges = [(at, words32 old, words32 new) | (at, old, new) <- patches]
       recordChanges = [(Layout.imageBase, atOffset parent Layout.imageBase (B.length record), record) | Just (_, record) <- [half]]
@@ -2308,6 +2320,7 @@ stageWitnessControl name bootPath sysPath = do
     , "ffboot_sha256" .= sha owned, "ffsys_sha256" .= coldSysDigest
     , "build_id" .= U.word32At owned (fromIntegral Layout.imageBase + 16)
     , "half_bit" .= U.word32At owned (fromIntegral witnessBlock + 8)
+    , "flags" .= U.word32At owned (fromIntegral witnessBlock + 0x0c)
     , "patches" .= [object ["pc" .= at, "stock" .= old, "owned" .= new] | (at, old, new) <- patches]
     , "occupied" .= occupied ])]
 
@@ -2834,7 +2847,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-lifecycle PARENT_FFBOOT PARENT_FFSYS K7B_A_PREFIX [ADDRESS=OLD_BIN,NEW_BIN]..."
       ,"       stage-root-telemetry cold-witness PARENT_FFBOOT PARENT_FFSYS WITNESS_K_PREFIX"
       ,"       stage-root-telemetry cold-cyclic PARENT_FFBOOT PARENT_FFSYS K8_A_PREFIX"
-      ,"       stage-root-telemetry cold-witness-control (withhold-2d | held-lock | nested-fault | timer-stopped | udf | prefetch-abort | core1-fault | park-loop | stack-guard | handler-hang) PARENT_FFBOOT PARENT_FFSYS"
+      ,"       stage-root-telemetry cold-witness-control (withhold-2d | held-lock | nested-fault | timer-stopped | udf | prefetch-abort | core1-fault | park-loop | stack-guard | handler-hang | terminal-off) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry (cold-journal-table | cold-journal-table-exception-words | cold-journal-table-outside-control | cold-journal-table-over-budget-control | cold-journal-table-exception-words-control) PARENT_FFBOOT PARENT_FFSYS FILE_SERVICE_ELF STAGE_MANIFEST..."
       ,"       stage-root-telemetry cold-core1-regions PARENT_FFBOOT PARENT_FFSYS CORE1_REGIONS_A_PREFIX [TWIN_FFBOOT]"
       ,"       stage-root-telemetry (cold-file-service | cold-journal-read-probe | cold-journal-write-probe) PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF"

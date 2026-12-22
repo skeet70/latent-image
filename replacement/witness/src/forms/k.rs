@@ -43,6 +43,18 @@ const WORDS: [StreamWord; 23] = [
     &[Field::word(CORE0 + core0::DIAGNOSTIC_STREAM), Field::byte(CORE0 + core0::TRIGGER, 0)],
 ];
 
+/// Word 1 (the tick word) of each `helper_progress::USB_TASKS` row.
+const USB_ROW_WORDS: [u32; helper_progress::USB_TASKS.len()] = {
+    let mut words = [0; helper_progress::USB_TASKS.len()];
+    let mut row = 0;
+    while row < words.len() {
+        words[row] = helper_progress::ALIAS
+            | (helper_progress::BASE + helper_progress::USB_GATE + row as u32 * helper_progress::GATE_ROW_BYTES + 4);
+        row += 1;
+    }
+    words
+};
+
 pub static FORM: Form = Form {
     core0: CORE0,
     core0_bytes: witness_progress::BYTES,
@@ -57,14 +69,11 @@ pub static FORM: Form = Form {
         played: journal::STARTUP_WRITTEN_PHASES.1,
         helper_magic: helper_progress::ALIAS | helper_progress::MAGIC_WORD,
         helper_magic_value: helper_progress::MAGIC,
-        rows: helper_progress::ALIAS | (helper_progress::BASE + helper_progress::USB_GATE),
-        row_bytes: helper_progress::GATE_ROW_BYTES,
-        row_count: helper_progress::USB_TASKS.len() as u32,
+        row_words: USB_ROW_WORDS,
         diagnostic_stream: 0x40a5_b5ec,
     }),
     journal: Some([
         display_progress::ALIAS | (display_progress::BASE + display_progress::LAMP_CODE),
-        display_progress::ALIAS | (display_progress::BASE + display_progress::LAMP_START_TICK),
         display_progress::ALIAS | (display_progress::BASE + display_progress::LAMP_STORES),
     ]),
     record_b: 0x400d_f0d8,
