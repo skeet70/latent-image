@@ -75,9 +75,8 @@ pub struct Trigger {
     pub played: u32,
     pub helper_magic: u32,
     pub helper_magic_value: u32,
-    pub rows: u32,
-    pub row_bytes: u32,
-    pub row_count: u32,
+    /// The USB rows' tick words (Tasks 2 and 7).
+    pub row_words: [u32; 2],
     pub diagnostic_stream: u32,
 }
 
@@ -96,8 +95,8 @@ pub struct Form {
     /// The halfword write index of the shared syslog ring, sent in the progress word's low half.
     pub syslog_index: Option<u32>,
     pub trigger: Option<Trigger>,
-    /// The journal cells the leaf writes each tick: status word, diagnostic stream word, lamp stores.
-    pub journal: Option<[u32; 3]>,
+    /// The journal cells the leaf writes each tick until the latch: status word, lamp stores.
+    pub journal: Option<[u32; 2]>,
     /// The stock exception record domain B's dispatcher writes (`0xd0cbc..0xd0ce8`): class, then the 16-word frame.
     pub record_b: u32,
     /// The running task words of domains A and B and their task tables (`TASK_RECORD_BYTES` a record, id 1 first),

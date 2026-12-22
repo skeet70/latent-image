@@ -25,8 +25,9 @@ pub mod core0 {
     pub const OWNER: u32 = 0x34;
     /// `super::trigger` bits.
     pub const TRIGGER: u32 = 0x38;
-    /// The tick of play-complete or of the last USB-task release seen after it, and the USB rows' tick words summed.
-    pub const ACTIVITY_TICK: u32 = 0x3c;
+    /// The tick the test terminal falls due at (play-complete plus `DEADLINE`, or the last USB-row change after it
+    /// plus `QUIET`), and the USB rows' tick words summed.
+    pub const DUE_TICK: u32 = 0x3c;
     pub const ACTIVITY_STAMP: u32 = 0x40;
     /// The form's diagnostic stream word at the arm.
     pub const DIAGNOSTIC_STREAM: u32 = 0x44;
@@ -101,12 +102,13 @@ pub mod phase {
     pub const STREAM: u32 = 0;
     pub const CALIBRATION_WAIT: u32 = 1;
     pub const CALIBRATION: u32 = 2;
+    /// After W0 with `flag::TRIGGER` set: each tick samples word 4, checks domain B's class word and runs the trigger
+    /// step.
     pub const QUIET: u32 = 3;
     /// W2 on core 0 owns the lamp.
     pub const FAULT: u32 = 4;
-    /// After the latch and W0 with `flag::TRIGGER` clear, in place of `QUIET`: each tick samples word 4 and checks
-    /// domain B's class word, and nothing else; the gate signature and the journal cells keep their values from the
-    /// tick that entered it.
+    /// After W0 with `flag::TRIGGER` clear, or after the test terminal is taken: each tick samples word 4 and checks
+    /// domain B's class word, and nothing else.
     pub const STEADY: u32 = 5;
 }
 

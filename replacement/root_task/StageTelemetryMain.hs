@@ -1834,7 +1834,7 @@ stageColdWitness bootPath sysPath prefix = do
 -- | The images the witness controls accept: the debug test-terminal image (`witness-k-debug` over K7a and K5
 -- usb-rows): five-word W2, the three-word repack, the repack with the owned-panic svc immediate, that with
 -- `STALL_POLLS` at 2^17, that with word 4 for outermost and nested ticks and the stack-guard thunk in retired fill,
--- and that with the leaf's steady phase.
+-- that with the leaf's steady phase, and that with the slim armed tick.
 witnessControlParents :: [String]
 witnessControlParents =
   [ "c4c34fd4397365d5092bc1bf1bbd57a2763c68e19e57fa64aaf923c3e00f7468"
@@ -1842,7 +1842,8 @@ witnessControlParents =
   , "fb5af8bf334a899c5441633b9861701092cec754f1984372d0be04b57d2d8517"
   , "c3e9b868723cd78aa3de14eefc6cee90c6cc9842a0ad54ead45968151e7f6755"
   , "077d012fc1d94cba1e52cb485322d6237e19200e16555a901b1d1a7110e9cd2f"
-  , "df4bb5c3a110e68741fc57217be98aef47b35fada0a2c65d574e025d37907efa" ]
+  , "df4bb5c3a110e68741fc57217be98aef47b35fada0a2c65d574e025d37907efa"
+  , "ba279da1d8c5d287b4239948bb703e05609ecd2fb26b8feef31eb44f0274d2e5" ]
 
 -- | A witness control over the panel call on gate input 2d's path (`panelCall`), which runs in task context on core 0.
 -- `Withhold2d` returns 0 there without calling the driver. The fault controls put the shared panic's sequence there
