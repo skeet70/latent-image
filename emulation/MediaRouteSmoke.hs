@@ -2329,6 +2329,7 @@ data StopBoundary
   | HarnessFailure
   | BridgeExitFailure
   | OriginalCardChanged
+  | RetiredStopOff
   | DiagnosticGateNotHeld GateName
 
 stopBoundaryName :: StopBoundary -> T.Text
@@ -2337,6 +2338,7 @@ stopBoundaryName BridgeCommandFailure = "bridge-command-failure"
 stopBoundaryName HarnessFailure = "harness-error"
 stopBoundaryName BridgeExitFailure = "bridge-exit"
 stopBoundaryName OriginalCardChanged = "card-original-changed"
+stopBoundaryName RetiredStopOff = "retired-stop-off"
 stopBoundaryName (DiagnosticGateNotHeld (GateName name)) = name
 
 sessionStopBoundary :: Value -> Maybe StopBoundary
@@ -2344,6 +2346,12 @@ sessionStopBoundary (Object fields)
   | Just (String _) <- objectAt "boundary" fields >>= KM.lookup "failure" = Just MachineStop
   | Just (String _) <- KM.lookup "bridge_error" fields = Just BridgeCommandFailure
 sessionStopBoundary _ = Nothing
+
+-- | The bridge session's retired-span stop record (`emulation/fujimod-xm1/src/retired.rs`) says it was armed.
+retiredArmed :: Value -> Bool
+retiredArmed (Object fields) = (objectAt "retired" fields >>= KM.lookup "armed") == Just (Bool True)
+retiredArmed _ = False
+
 -- | Ordered findings; the first gate that does not hold, or is unknown, names where the route stopped.
 verdict :: Maybe NativeGateSpec -> Maybe JournalEvidence -> Route -> Bool -> Observed -> IO ([Judged], Maybe GateName)
 verdict gate evidence route lensOn observed = do
@@ -2871,6 +2879,7 @@ main = do
         <|> (HarnessFailure <$ harnessError)
         <|> (if bridgeSucceeded then Nothing else Just BridgeExitFailure)
         <|> (if unchanged then Nothing else Just OriginalCardChanged)
+        <|> (if retiredArmed session then Nothing else Just RetiredStopOff)
         <|> fmap DiagnosticGateNotHeld stopped
       reached = isNothing stoppedAt
       sessionField name = case session of
@@ -2905,6 +2914,7 @@ main = do
     , "bridge_exit_success" .= bridgeSucceeded
     , "bridge_boundary" .= sessionField "boundary"
     , "bridge_error" .= sessionField "bridge_error"
+    , "retired" .= sessionField "retired"
     , "capture_evidence_error" .= sessionField "capture_evidence_error"
     , "checkpoint" .= sessionField "checkpoint"
     , "card_original_unchanged" .= unchanged
