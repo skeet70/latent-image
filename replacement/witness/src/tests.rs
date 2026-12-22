@@ -307,17 +307,26 @@ fn the_fault_frame_leads_with_the_task_class_unit_and_line_then_pc_and_lr() {
     let form = &forms::k::FORM;
     let record = 0x4004_f118;
     let frame_of = |machine: &Machine| -> Vec<u32> { (0..3).map(|index| machine.get(form.core0 + core0::FAULT_FRAME + 4 * index)).collect() };
-    // An owned panic of unit 0x0f at line 300 on Task 28, then one at a line past the field.
-    for (line, packed) in [(300, 300), (20_000, 0x1fff)] {
+    let panic_svc = fault::PANIC_SVC;
+    // An owned panic of unit 0x0f at line 300 on Task 28, then one at a line past the field, then a stock svc with
+    // a small r0 and a Thumb svc: two words, no lr, and a unit and line only for the panic's svc.
+    for (spsr, instruction, line, unit_line) in [
+        (0x6000_0153, panic_svc, 300, 0x0f << 14 | 300 << 19),
+        (0x6000_0153, panic_svc, 20_000, 0x0f << 14 | 0x1fff << 19),
+        (0x6000_0153, 0xef00_1010, 300, 0),
+        (0x6000_0173, panic_svc, 300, 0),
+    ] {
         let mut machine = Machine::new();
         machine.stage(form, 1, flag::LATCH, 0, 0);
         machine.interrupted_lr = 0x0012_3456;
         machine.put(record + 4, 0x0f);
         machine.put(record + 8, line);
+        machine.put(record + 4 + 0x34, spsr);
         machine.put(record + 4 + 0x3c, 0x00b2_5624);
+        machine.put(0x00b2_5620, instruction);
         machine.put(form.running[0], forms::task(28));
         assert_eq!(fault::fault(&mut machine, form, 2, record + 4, false, false), Outcome::Continue);
-        assert_eq!(frame_of(&machine), vec![28 | 2 << 8 | 1 << 11 | 0x0f << 14 | packed << 19, 0x00b2_5624, 0x0012_3456]);
+        assert_eq!(frame_of(&machine), vec![28 | 2 << 8 | 1 << 11 | unit_line, 0x00b2_5624, 0]);
     }
     // A data abort carries no unit or line, whatever r0 holds; a running word past the table names no task; a second
     // entry is nested.
@@ -326,8 +335,9 @@ fn the_fault_frame_leads_with_the_task_class_unit_and_line_then_pc_and_lr() {
     machine.put(record + 4, 0x0f);
     machine.put(record + 4 + 0x3c, 0x0072_1b10);
     machine.put(form.running[0], forms::task(120) + 0x38);
+    machine.interrupted_lr = 0x0072_1a5c;
     assert_eq!(fault::fault(&mut machine, form, 4, record + 4, false, false), Outcome::Continue);
-    assert_eq!(frame_of(&machine)[0], 4 << 8 | 1 << 11);
+    assert_eq!(frame_of(&machine), vec![4 << 8 | 1 << 11, 0x0072_1b10, 0x0072_1a5c]);
     machine.put(form.running[0], forms::task(120));
     assert_eq!(fault::fault(&mut machine, form, 4, record + 4, false, false), Outcome::Park);
     assert_eq!(frame_of(&machine)[0], 120 | 4 << 8 | 1 << 11 | 1 << 13);

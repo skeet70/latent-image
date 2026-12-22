@@ -93,14 +93,14 @@ pub fn healthy(half: u32) -> Scenario {
     finish("healthy", &machine, frames, channel::CALIBRATION_HALF_BITS.to_vec())
 }
 
-/// The fault frame W2 left in core 0's block.
-fn sent_frame(machine: &Machine, form: &Form) -> Vec<u32> {
-    (0..fault::FRAME_WORDS).map(|index| machine.get(form.core0 + core0::FAULT_FRAME + 4 * index)).collect()
+/// The fault frame W2 left in core 0's block for exception `class`.
+fn sent_frame(machine: &Machine, form: &Form, class: u32) -> Vec<u32> {
+    (0..fault::frame_words(class)).map(|index| machine.get(form.core0 + core0::FAULT_FRAME + 4 * index)).collect()
 }
 
 /// K form, core 0: W2 for `class` with a frame holding `r0`, `r1` and saved pc `pc`, the interrupted mode's lr `lr`
 /// and Task 28 running, while the stream runs and the global lock word holds `lock`.
-fn core0_fault(name: &'static str, half: u32, class: u32, r0: u32, r1: u32, pc: u32, lr: u32, lock: u32) -> Scenario {
+fn core0_fault(name: &'static str, half: u32, class: u32, r0: u32, r1: u32, pc: u32, lr: u32, lock: u32, instruction: u32) -> Scenario {
     let form = &forms::k::FORM;
     let mut machine = Machine::new();
     machine.read_step = 300;
@@ -116,10 +116,11 @@ fn core0_fault(name: &'static str, half: u32, class: u32, r0: u32, r1: u32, pc: 
     machine.put(frame_at, r0);
     machine.put(frame_at + 4, r1);
     machine.put(frame_at + 0x3c, pc);
+    machine.put(pc - 4, instruction);
     machine.put(form.running[0], task(28));
     let lit_before = machine.get(form.core0 + core0::LEVEL) != 0;
     assert_eq!(fault::fault(&mut machine, form, class, frame_at, false, false), fault::Outcome::Continue);
-    let words = sent_frame(&machine, form);
+    let words = sent_frame(&machine, form, class);
     assert_eq!(machine.lamp.last().map(|&(_, lit)| lit), Some(!lit_before), "W2 did not leave the lamp inverted");
     let stores = machine.lamp.len();
     run_core0(&mut machine, form, 500, &mut ignored);
@@ -130,17 +131,17 @@ fn core0_fault(name: &'static str, half: u32, class: u32, r0: u32, r1: u32, pc: 
 /// An owned panic (`xm1_witness_panic::halt`, class 2) of unit 0x0f line 1 taken with the global lock held; stock's
 /// report hook would then wait on the lock after W2.
 pub fn panic_held_lock(half: u32) -> Scenario {
-    core0_fault("panic-held-lock", half, 2, 0x0f, 1, 0x00b2_0a10, 0, 0x11)
+    core0_fault("panic-held-lock", half, 2, 0x0f, 1, 0x00b2_0a10, 0, 0x11, fault::PANIC_SVC)
 }
 
-/// Stock `kernel_supervisor_trap`'s `svc #0x1010` at `0x4360c` (class 2, saved pc `0x43610`).
+/// Stock `kernel_supervisor_trap`'s `svc #0x1010` at `0x4360c` (class 2, saved pc `0x43610`) with a small r0.
 pub fn fatal_svc(half: u32) -> Scenario {
-    core0_fault("fatal-svc", half, 2, 0, 0, 0x0004_3610, 0, 0)
+    core0_fault("fatal-svc", half, 2, 6, 7, 0x0004_3610, 0, 0, 0xef00_1010)
 }
 
 /// A data abort (class 4) from a mode whose lr the abort mode leaves intact.
 pub fn data_abort(half: u32) -> Scenario {
-    core0_fault("data-abort", half, 4, 0x1234_5678, 0x9abc_def0, 0x0072_1b10, 0x0072_1a5c, 0)
+    core0_fault("data-abort", half, 4, 0x1234_5678, 0x9abc_def0, 0x0072_1b10, 0x0072_1a5c, 0, 0)
 }
 
 /// A data abort, then a second fault inside stock's sequence after W2: the nested frame once, then park.
@@ -153,10 +154,10 @@ pub fn nested_fault(half: u32) -> Scenario {
     let frame_at = 0x4004_f118 + 4;
     machine.put(frame_at + 0x3c, 0x0072_1b10);
     assert_eq!(fault::fault(&mut machine, form, 4, frame_at, false, false), fault::Outcome::Continue);
-    let first = sent_frame(&machine, form);
+    let first = sent_frame(&machine, form, 4);
     machine.put(frame_at + 0x3c, 0x0004_cbe0);
     assert_eq!(fault::fault(&mut machine, form, 4, frame_at, false, false), fault::Outcome::Park);
-    let nested = sent_frame(&machine, form);
+    let nested = sent_frame(&machine, form, 4);
     finish("nested-fault", &machine, vec![first.clone(), first.clone(), first, nested], Vec::new())
 }
 

@@ -25,6 +25,9 @@ const FRAME_R0: u32 = 0x00;
 const FRAME_R1: u32 = 0x04;
 const FRAME_SPSR: u32 = 0x34;
 const FRAME_PC: u32 = 0x3c;
+const SPSR_THUMB: u32 = 1 << 5;
+/// The shared panic's `svc`, condition always.
+pub const PANIC_SVC: u32 = 0xef00_0000 | code::PANIC_SVC_IMMEDIATE;
 /// Polls that read an unchanged count before one reload's worth of counts is taken as elapsed.
 pub const STALL_POLLS: u32 = 1 << 16;
 /// The reload word stock's `0x41668` / `0xd1668` reads beside the count (`0x416d0`, `0xd16d0`).
@@ -81,10 +84,19 @@ pub fn task_id(running: u32, table: u32) -> u32 {
     if offset >= TASK_RECORDS * TASK_RECORD_BYTES { 0 } else { ((offset >> 3) * 9363 >> 16) + 1 }
 }
 
-/// The code word of a fault of exception `class` with the vector's frame at `frame`, taken while the running word
-/// at `running` points into the task table at `table`.
+/// Words in the fault frame of exception `class`. An svc taken in SVC mode replaced lr_svc, so class 2 carries no
+/// caller lr and sends the code word and the saved pc only.
 #[inline(always)]
-pub fn code_word<B: Bus>(bus: &mut B, class: u32, frame: u32, core1: bool, nested: bool, running: u32, table: u32) -> u32 {
+pub fn frame_words(class: u32) -> u32 {
+    if class == code::SVC { 2 } else { FRAME_WORDS }
+}
+
+/// The code word of a fault of exception `class` with the vector's frame at `frame`, taken while the running word
+/// at `running` points into the task table at `table`. The entry is an owned panic when it is an ARM svc whose word
+/// before the saved pc is the shared panic's `svc` (`xm1_witness_panic::SVC_IMMEDIATE`); a Thumb svc's 8-bit
+/// immediate cannot match.
+#[inline(always)]
+pub fn code_word<B: Bus>(bus: &mut B, class: u32, frame: u32, core1: bool, nested: bool, running: u32, table: u32, panics: bool) -> u32 {
     let mut word = task_id(bus.load32(running), table) | (class & code::CLASS_MASK) << code::CLASS_SHIFT | code::MARKER;
     if core1 {
         word |= code::CORE1;
@@ -92,10 +104,12 @@ pub fn code_word<B: Bus>(bus: &mut B, class: u32, frame: u32, core1: bool, neste
     if nested {
         word |= code::NESTED;
     }
-    if class == code::SVC {
-        let unit = bus.load32(frame + FRAME_R0);
-        if unit != 0 && unit <= code::UNIT_MASK {
-            word |= unit << code::UNIT_SHIFT | bus.load32(frame + FRAME_R1).min(code::LINE_MAX) << code::LINE_SHIFT;
+    if panics && class == code::SVC && bus.load32(frame + FRAME_SPSR) & SPSR_THUMB == 0 {
+        let pc = bus.load32(frame + FRAME_PC);
+        if bus.load32(pc.wrapping_sub(4)) == PANIC_SVC {
+            let unit = bus.load32(frame + FRAME_R0) & code::UNIT_MASK;
+            let line = bus.load32(frame + FRAME_R1).min(code::LINE_MAX);
+            word |= unit << code::UNIT_SHIFT | line << code::LINE_SHIFT;
         }
     }
     word
@@ -128,7 +142,7 @@ pub fn fault<B: Bus>(bus: &mut B, form: &Form, class: u32, frame: u32, core1: bo
     let base = form.core0;
     let at = base + if core1 { core0::FAULT_B } else { core0::FAULT_A };
     let entered = bus.load32(at) & 0xffff;
-    let count = entered.saturating_add(1).min(0xffff);
+    let count = entered + 1;
     bus.store32(at, count | (class & 0xff) << 16);
     let nested = entered != 0;
     let outcome = if nested { Outcome::Park } else { Outcome::Continue };
@@ -144,18 +158,21 @@ pub fn fault<B: Bus>(bus: &mut B, form: &Form, class: u32, frame: u32, core1: bo
         bus.store32(base + core0::PHASE, phase::FAULT);
     }
     let words = if core1 { form.core1 + core1::FAULT_FRAME } else { base + core0::FAULT_FRAME };
-    let code = code_word(bus, class, frame, core1, nested, form.running[core1 as usize], form.tasks[core1 as usize]);
+    let code = code_word(bus, class, frame, core1, nested, form.running[core1 as usize], form.tasks[core1 as usize], true);
     bus.store32(words, code);
     let pc = bus.load32(frame + FRAME_PC);
     bus.store32(words + 4, pc);
-    let spsr = bus.load32(frame + FRAME_SPSR);
-    let lr = bus.interrupted_lr(spsr);
-    bus.store32(words + 8, lr);
+    let sent = frame_words(class);
+    if sent == FRAME_WORDS {
+        let spsr = bus.load32(frame + FRAME_SPSR);
+        let lr = bus.interrupted_lr(spsr);
+        bus.store32(words + 8, lr);
+    }
     // The step word (`page::step`) carries the loop's state through memory.
     let step = words + FRAME_TO_STEP;
     let cycles = if nested { 1 } else { CYCLES };
     let entry_lit = (bus.load32(base + core0::LEVEL) != 0) as u32;
-    bus.store32(step, cycles << page::step::CYCLES_SHIFT | entry_lit << page::step::ENTRY_LIT_SHIFT);
+    bus.store32(step, cycles << page::step::CYCLES_SHIFT | sent << page::step::WORDS_SHIFT | entry_lit << page::step::ENTRY_LIT_SHIFT);
     loop {
         let at = bus.load32(step);
         let slot = at & page::step::SLOT_MASK;
@@ -176,7 +193,8 @@ pub fn fault<B: Bus>(bus: &mut B, form: &Form, class: u32, frame: u32, core1: bo
                 }
             };
         half_bit(bus, form, lit);
-        let next = if slot + 1 == channel::slots(FRAME_WORDS) { (at & !page::step::SLOT_MASK) + (1 << page::step::CYCLE_SHIFT) } else { at + 1 };
+        let last = channel::slots(at >> page::step::WORDS_SHIFT & page::step::WORDS_MASK) - 1;
+        let next = if slot == last { (at & !page::step::SLOT_MASK) + (1 << page::step::CYCLE_SHIFT) } else { at + 1 };
         bus.store32(step, next);
     }
     let at = bus.load32(step);
