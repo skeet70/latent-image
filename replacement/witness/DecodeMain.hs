@@ -1,8 +1,11 @@
 -- | witness-decode [--exposure SECONDS] [--raw-times] SAMPLES | witness-decode --stores STORES.jsonl
+--   | witness-decode --camera SCALE STORES.jsonl
 --
 -- SAMPLES holds lines "SECONDS LEVEL", one per video frame, LEVEL the lamp's lit share of the frame's exposure from 0
 -- to 1. Without `--exposure` the exposure is estimated; `--raw-times` keeps the timestamps as given instead of
--- refitting them to a steady frame clock. STORES is FujiMod's raw device-store log for 0xfff893c0.
+-- refitting them to a steady frame clock. STORES is FujiMod's raw device-store log for 0xfff893c0. `--camera` films
+-- the stores' lamp, with their times multiplied by SCALE, through the camera model (30 fps, whole-frame exposure,
+-- timestamps jittered within 8 ms) and decodes the video.
 --
 -- Prints each frame (sync time, half-bit length, half-bit in ticks once W0 gave the tick, kind, whether cut, whether
 -- off the stream's half-bit length, each word with "!" after a parity failure, and for a fault frame its code word's
@@ -12,6 +15,7 @@
 module Main (main) where
 
 import Numeric (showHex)
+import Replacement.Witness.Camera (Camera (..), record)
 import Replacement.Witness.Decode
 import Replacement.Witness.Scenario (readStores)
 import System.Environment (getArgs)
@@ -23,6 +27,10 @@ main = do
   args <- getArgs
   frames <- case args of
     ["--stores", path] -> framesOf . storeRuns <$> readStores path
+    ["--camera", scale, path] | [(k, "")] <- reads scale, k > (0 :: Double) -> do
+      stores <- readStores path
+      let camera = Camera 30 0 (1 / 30) 0.008 1 1
+      pure (decodeVideo defaultReading (record camera (levelsOfStores [(k * t, v) | (t, v) <- stores])))
     _ -> do
       (reading, path) <- either die pure (options defaultReading args)
       samples <- either die pure . parseSamples =<< readFile path

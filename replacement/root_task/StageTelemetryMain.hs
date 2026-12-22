@@ -1797,12 +1797,14 @@ stageColdWitness bootPath sysPath prefix = do
   writeColdStage bootPath sys owned [("cold-witness-sd.json", report)]
 
 -- | The images the witness controls accept: the debug test-terminal image (`witness-k-debug` over K7a and K5
--- usb-rows): five-word W2, the three-word repack, and the repack with the owned-panic svc immediate.
+-- usb-rows): five-word W2, the three-word repack, the repack with the owned-panic svc immediate, and that with
+-- `STALL_POLLS` at 2^17.
 witnessControlParents :: [String]
 witnessControlParents =
   [ "c4c34fd4397365d5092bc1bf1bbd57a2763c68e19e57fa64aaf923c3e00f7468"
   , "c1a5cf50e054e6d089e830f98883a9baacab5c1175eb199bf8237520a4da4b66"
-  , "fb5af8bf334a899c5441633b9861701092cec754f1984372d0be04b57d2d8517" ]
+  , "fb5af8bf334a899c5441633b9861701092cec754f1984372d0be04b57d2d8517"
+  , "c3e9b868723cd78aa3de14eefc6cee90c6cc9842a0ad54ead45968151e7f6755" ]
 
 -- | A witness control over the panel call on gate input 2d's path (`panelCall`), which runs in task context on core 0.
 -- `Withhold2d` returns 0 there without calling the driver. The fault controls put the shared panic's sequence there
@@ -1838,7 +1840,7 @@ controlLine Core1Fault = 7
 
 -- | Core 0's `HALF_BIT` the control sets: 1 tick for the timer-driven fault controls, so W2's three cycles fit
 -- observe-native-run's 30 s. `TimerStopped` keeps the parent's: with the timer stopped a half-bit is `HALF_BIT`
--- times `STALL_POLLS` polls, about 0.8 M instructions a tick, under one store-log window at 1 tick.
+-- times `STALL_POLLS` polls, about 1.6 M instructions a tick, near one store-log window at 1 tick.
 controlHalfBit :: WitnessControl -> Maybe Word32
 controlHalfBit Withhold2d = Nothing
 controlHalfBit TimerStopped = Nothing
