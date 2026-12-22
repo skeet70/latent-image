@@ -89,7 +89,7 @@ pub fn healthy(half: u32) -> Scenario {
     healthy_gate(&mut machine, form);
     let segments: u32 = channel::CALIBRATION_HALF_BITS.iter().map(|half| half * channel::slots(1)).sum();
     run_core0(&mut machine, form, 300 + segments + 100, &mut frames);
-    assert_eq!(machine.get(form.core0 + core0::PHASE), page::phase::QUIET);
+    assert_eq!(machine.get(form.core0 + core0::PHASE), page::phase::STEADY);
     finish("healthy", &machine, frames, channel::CALIBRATION_HALF_BITS.to_vec())
 }
 

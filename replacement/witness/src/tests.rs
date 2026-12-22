@@ -66,7 +66,7 @@ fn the_latch_ends_the_stream_and_w0_sends_the_word_at_four_half_bits() {
     let span = (stores.last().unwrap().0 - stores[first_lit].0) / TIMER_RELOAD as u64;
     assert_eq!(span as u32, segments, "W0 lasts the four segments");
     assert_eq!(machine.lamp.last().map(|&(_, lit)| lit), Some(false));
-    assert_eq!(machine.get(form.core0 + core0::PHASE), page::phase::QUIET);
+    assert_eq!(machine.get(form.core0 + core0::PHASE), page::phase::STEADY);
     let cells = form.journal.expect("K form journal cells");
     assert_eq!(machine.get(cells[2]), machine.lamp.len() as u32);
 }
@@ -253,10 +253,10 @@ fn a_core1_fault_after_the_latch_returns_every_phase_to_the_fault_frame() {
     let form = &forms::k::FORM;
     let half_bit = 10;
     // Ticks after the latch at which core 1 faults: in the calibration wait, in W0's first and last segments, and
-    // in the quiet phase after W0.
+    // in the steady phase after W0.
     let segments: u32 = channel::CALIBRATION_HALF_BITS.iter().map(|half| half * channel::slots(1)).sum();
     for (after, expected) in [(10, phase::CALIBRATION_WAIT), (40, phase::CALIBRATION), (30 + segments - 5, phase::CALIBRATION),
-                              (30 + segments + 20, phase::QUIET)] {
+                              (30 + segments + 20, phase::STEADY)] {
         let mut machine = Machine::new();
         machine.stage(form, half_bit, flag::LATCH | flag::CALIBRATE, 30, 0);
         machine.put(form.gate.mask, 0x3f);
@@ -273,6 +273,44 @@ fn a_core1_fault_after_the_latch_returns_every_phase_to_the_fault_frame() {
         assert_ne!(machine.get(Stream::core0(form).word) & page::code::MARKER, 0);
         assert!(machine.lamp.len() > stores + 1);
     }
+}
+
+#[test]
+fn the_steady_phase_leaves_the_journal_gate_and_lamp_alone_and_follows_word_4() {
+    let form = &forms::k::FORM;
+    let cells = form.journal.unwrap();
+    let mut machine = Machine::new();
+    machine.stage(form, 10, flag::LATCH, 0, 0);
+    machine.put(form.gate.mask, 0x3f);
+    machine.put_byte(form.gate.task1_state, 4);
+    run(&mut machine, form, 3);
+    assert_eq!(machine.get(form.core0 + core0::PHASE), phase::STEADY);
+    let journal = cells.map(|cell| machine.get(cell));
+    let (stores, changes) = (machine.lamp.len(), machine.get(form.core0 + core0::CHANGES));
+    machine.put(form.gate.mask, 0x07);
+    machine.interrupted_pc = (0x0073_c484, true);
+    run(&mut machine, form, 50);
+    assert_eq!(cells.map(|cell| machine.get(cell)), journal);
+    assert_eq!((machine.lamp.len(), machine.get(form.core0 + core0::CHANGES)), (stores, changes));
+    assert_eq!(machine.get(form.core0 + core0::INTERRUPTED_PC), 0x0073_c484);
+    assert_eq!(machine.get(form.core0 + core0::INTERRUPTED_NESTED), 1);
+}
+
+#[test]
+fn an_armed_test_terminal_keeps_the_full_tick_after_w0_and_still_fires() {
+    let form = &forms::k::FORM;
+    let t = form.trigger.unwrap();
+    let mut machine = Machine::new();
+    machine.stage(form, 10, flag::LATCH | flag::TRIGGER, 0, 100);
+    machine.put(form.gate.mask, 0x3f);
+    machine.put_byte(form.gate.task1_state, 4);
+    machine.put(t.helper_magic, t.helper_magic_value);
+    run(&mut machine, form, 200);
+    assert_eq!(machine.get(form.core0 + core0::PHASE), phase::QUIET);
+    machine.put(t.phase, t.played);
+    machine.put(GLOBAL_LOCK, GLOBAL_LOCK_CORE0_IRQ);
+    run(&mut machine, form, 20_000);
+    assert_eq!(machine.terminals.len(), 1);
 }
 
 #[test]

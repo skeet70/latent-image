@@ -104,6 +104,10 @@ pub mod phase {
     pub const QUIET: u32 = 3;
     /// W2 on core 0 owns the lamp.
     pub const FAULT: u32 = 4;
+    /// After the latch and W0 with `flag::TRIGGER` clear, in place of `QUIET`: each tick samples word 4 and checks
+    /// domain B's class word, and nothing else; the gate signature and the journal cells keep their values from the
+    /// tick that entered it.
+    pub const STEADY: u32 = 5;
 }
 
 pub mod owner {
