@@ -257,7 +257,7 @@ fn directory_files(directory: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(files)
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ArmedFile {
     pub path: PathBuf,
     pub sha256: Sha256,
@@ -312,7 +312,7 @@ impl Declarations {
 }
 
 /// A UDF executed inside a declared span.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Hit {
     pub core: usize,
     pub address: u32,
@@ -384,12 +384,23 @@ unsafe fn exception(kind: arm::Exception, data: *mut c_void) {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Receipt {
     pub armed: bool,
     pub files: Vec<ArmedFile>,
     pub spans: usize,
     pub hit: Option<Hit>,
+}
+
+impl Receipt {
+    /// Why a gate refuses the result this record belongs to: the stop was off, or the result predates the record.
+    pub fn refusal(record: Option<&Self>) -> Option<&'static str> {
+        match record {
+            Some(record) if record.armed => None,
+            Some(_) => Some("the run's retired-span stop was off"),
+            None => Some("the run records no retired-span stop state"),
+        }
+    }
 }
 
 enum State {
