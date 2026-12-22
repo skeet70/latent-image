@@ -65,4 +65,5 @@ pub static FORM: Form = Form {
     journal: None,
     record_b: 0x400d_f0d8,
     running: [0x4005_4760, 0x400e_4720],
+    tasks: [super::TASK_TABLE_A, super::TASK_TABLE_B],
 };

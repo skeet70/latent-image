@@ -16,6 +16,7 @@ static FORM: &Form = &crate::forms::k::FORM;
 static FORM: &Form = &crate::forms::c1::FORM;
 
 const CORE1_LAMP: bool = cfg!(xm1_witness_core1_lamp);
+const _: () = assert!(xm1_witness_panic::SVC_IMMEDIATE == crate::page::code::PANIC_SVC_IMMEDIATE);
 
 /// `entry_sp` is sp at `xm1_witness_tick_a`, 0 outside the tick.
 struct Hardware {
@@ -38,6 +39,30 @@ impl Bus for Hardware {
     #[inline(always)]
     fn outermost_tick(&mut self) -> bool {
         self.entry_sp > crate::bus::NESTED_TICK_SP && self.entry_sp <= crate::bus::OUTERMOST_TICK_SP
+    }
+    /// Switches to the saved mode (System for User, which shares its bank and is the only mode with a zero low
+    /// nibble), copies lr and switches back, with the current I, F and T bits kept.
+    #[inline(always)]
+    fn interrupted_lr(&mut self, spsr: u32) -> u32 {
+        let cpsr: u32;
+        unsafe { asm!("mrs {}, cpsr", out(reg) cpsr, options(nomem, nostack, preserves_flags)) };
+        let mode = if spsr & 0xf == 0 { 0x1f } else { spsr & 0x1f };
+        if mode == cpsr & 0x1f {
+            return 0;
+        }
+        let lr: u32;
+        unsafe {
+            asm!(
+                "msr cpsr_c, r1",
+                "mov r3, lr",
+                "msr cpsr_c, r2",
+                in("r1") cpsr & !0x1f | mode,
+                in("r2") cpsr,
+                out("r3") lr,
+                options(nomem, nostack, preserves_flags),
+            )
+        };
+        lr
     }
 }
 

@@ -1796,6 +1796,105 @@ stageColdWitness bootPath sysPath prefix = do
   B.writeFile (work </> "stock-role-ffboot.bin") twin
   writeColdStage bootPath sys owned [("cold-witness-sd.json", report)]
 
+-- | The images the witness controls accept: the debug test-terminal image (`witness-k-debug` over K7a and K5
+-- usb-rows): five-word W2, the three-word repack, and the repack with the owned-panic svc immediate.
+witnessControlParents :: [String]
+witnessControlParents =
+  [ "c4c34fd4397365d5092bc1bf1bbd57a2763c68e19e57fa64aaf923c3e00f7468"
+  , "c1a5cf50e054e6d089e830f98883a9baacab5c1175eb199bf8237520a4da4b66"
+  , "fb5af8bf334a899c5441633b9861701092cec754f1984372d0be04b57d2d8517" ]
+
+-- | A witness control over the panel call on gate input 2d's path (`panelCall`), which runs in task context on core 0.
+-- `Withhold2d` returns 0 there without calling the driver. The fault controls put the shared panic's sequence there
+-- (`Unit::Witness` in r0, `controlLine` in r1, `svc #SVC_IMMEDIATE`, `b .`). `HeldLock` first enters the image4
+-- critical pair `0x7235d8`; `TimerStopped` first stores 0 to the tick timer's control word `0xfff91008`, as stock does
+-- at `0x40c08`; `NestedFault` also puts a stock-form `svc #0x1010` at `0x41670` in the stock log routine W2 branches to.
+data WitnessControl = Withhold2d | HeldLock | NestedFault | TimerStopped deriving (Eq, Enum, Bounded)
+
+witnessControlName :: WitnessControl -> String
+witnessControlName Withhold2d = "withhold-2d"
+witnessControlName HeldLock = "held-lock"
+witnessControlName NestedFault = "nested-fault"
+witnessControlName TimerStopped = "timer-stopped"
+
+-- | Panic lines of `Unit::Witness` after `witness_line::TEST_TERMINAL`.
+controlLine :: WitnessControl -> Word32
+controlLine Withhold2d = 0
+controlLine HeldLock = 2
+controlLine NestedFault = 3
+controlLine TimerStopped = 4
+
+-- | Core 0's `HALF_BIT` the control sets: 1 tick for the fault controls, so W2's three cycles fit observe-native-run's
+-- 30 s.
+controlHalfBit :: WitnessControl -> Maybe Word32
+controlHalfBit Withhold2d = Nothing
+controlHalfBit _ = Just 1
+
+-- | `blx r3`, then the stock words after it up to `0x6d3134`.
+panelCall :: Word32
+panelCall = 0x6d3114
+panelWords :: [Word32]
+panelWords = [0xe12fff33, 0xe30b3d58, 0xe3403096, 0xe5933008, 0xe3a02000, 0xe5832004, 0xe30b3d58, 0xe3403096]
+
+-- | The stock log routine's `mov r6, r1`, after its prologue.
+logFaultSite, logFaultStock :: Word32
+logFaultSite = 0x41670
+logFaultStock = 0xe1a06001
+
+controlPatches :: WitnessControl -> Either String [(Word32, [Word32], [Word32])]
+controlPatches control = case control of
+  Withhold2d -> Right [panel [0xe3a00000]]
+  HeldLock -> do
+    enter <- branch Call panelCall 0x7235d8
+    Right [panel (enter : panic)]
+  NestedFault -> Right [panel panic, (logFaultSite, [logFaultStock], [0xef001010])]
+  TimerStopped -> Right [panel ([0xe3012008, 0xe34f2ff9, 0xe3a03000, 0xe5823000] ++ panic)]
+  where
+    -- `Unit::Witness`, and `svc #xm1_witness_panic::SVC_IMMEDIATE`.
+    panic = [0xe3a0000f, 0xe3a01000 .|. controlLine control, 0xef57544e, 0xeafffffe]
+    panel new = (panelCall, take (length new) panelWords, new)
+
+-- | The parent's record with core 0's `HALF_BIT` word set to `half` and a new build id.
+recordWithHalfBit :: B.ByteString -> Word32 -> IO (Word32, B.ByteString)
+recordWithHalfBit parent half = do
+  let header = atOffset parent Layout.imageBase (fromIntegral Layout.headerBytes)
+      first = Layout.imageBase + Layout.headerBytes
+      end = Layout.imageBase + U.word32At header 8
+      priorId = U.word32At header 16
+      bss = R.Bss (U.word32At header 20) (U.word32At header 24)
+      body = atOffset parent first (fromIntegral (end - first))
+      at = fromIntegral (witnessBlock + 8 - first)
+      build = R.crc32 (U.putWord32 priorId <> U.putWord32 half)
+  prior <- checked (R.makeRecord (R.BuildId priorId) (R.BodyBounds first end) bss body)
+  H.ensure (prior == atOffset parent Layout.imageBase (B.length prior) && witnessBlock + 12 <= end
+      && U.word32At parent (fromIntegral witnessBlock) == witnessMagic && build /= priorId)
+    "parent record differs from its CRC or bounds, or lacks the witness block"
+  record <- checked (R.makeRecord (R.BuildId build) (R.BodyBounds first end) bss
+    (B.take at body <> U.putWord32 half <> B.drop (at + 4) body))
+  pure (build, record)
+
+-- | Stages `control` over an admitted image. There is no stock-role twin.
+stageWitnessControl :: String -> FilePath -> FilePath -> IO ()
+stageWitnessControl name bootPath sysPath = do
+  control <- maybe (H.failH ("unknown witness control " ++ name)) pure
+    (lookup name [(witnessControlName c, c) | c <- [minBound .. maxBound]])
+  parent <- H.readRegular 0x2000000 bootPath
+  sys <- H.readRegular 4096 sysPath
+  H.ensure (sha parent `elem` witnessControlParents && sha sys == coldSysDigest) "the stage requires an admitted parent FFBOOT and FFSYS"
+  patches <- checked (controlPatches control)
+  half <- traverse (recordWithHalfBit parent) (controlHalfBit control)
+  let words32 = B.concat . map U.putWord32
+      codeChanges = [(at, words32 old, words32 new) | (at, old, new) <- patches]
+      recordChanges = [(Layout.imageBase, atOffset parent Layout.imageBase (B.length record), record) | Just (_, record) <- [half]]
+  owned <- composeChanges parent (recordChanges ++ codeChanges)
+  _ <- checked (Charger.prove owned)
+  writeColdStage bootPath sys owned [("cold-witness-control-sd.json", object
+    [ "card_use" .= ("emulator-only" :: String), "control" .= name, "parent_ffboot_sha256" .= sha parent
+    , "ffboot_sha256" .= sha owned, "ffsys_sha256" .= coldSysDigest
+    , "build_id" .= U.word32At owned (fromIntegral Layout.imageBase + 16)
+    , "half_bit" .= U.word32At owned (fromIntegral witnessBlock + 8)
+    , "patches" .= [object ["pc" .= at, "stock" .= old, "owned" .= new] | (at, old, new) <- patches] ])]
+
 -- | Writes FFBOOT and FFSYS to the work directory and the reports to the work and result directories. Each of the two
 -- also gets `lineage/`: the parent FFBOOT's directory's `*-sd.json` reports other than the stock-role twin's
 -- (`stock-role-*`), named by their digest's first 16 hex digits and the report name, and the files of that
@@ -2011,6 +2110,7 @@ main = getArgs >>= \args -> case args of
   ["cold-own-first", parentBoot, parentSys, prefix] -> stageColdOwnFirst parentBoot parentSys prefix
   ["cold-tasks", parentBoot, parentSys, prefix] -> stageColdTasks parentBoot parentSys prefix
   ["cold-witness", parentBoot, parentSys, prefix] -> stageColdWitness parentBoot parentSys prefix
+  ["cold-witness-control", control, parentBoot, parentSys] -> stageWitnessControl control parentBoot parentSys
   ["root-startup-resident", image5, image5Symbols, plain, plainSymbols, parentBoot, parentSys, dat, image4] -> do
     image5Artifact <- linked 388 image5 image5Symbols
     plainArtifact <- linked 244 plain plainSymbols
@@ -2063,6 +2163,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-own-first PARENT_FFBOOT PARENT_FFSYS K6_A_PREFIX"
       ,"       stage-root-telemetry cold-tasks PARENT_FFBOOT PARENT_FFSYS K7A_A_PREFIX"
       ,"       stage-root-telemetry cold-witness PARENT_FFBOOT PARENT_FFSYS WITNESS_K_PREFIX"
+      ,"       stage-root-telemetry cold-witness-control (withhold-2d | held-lock | nested-fault | timer-stopped) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry (cold-file-service | cold-journal-read-probe | cold-journal-write-probe) PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF"
       ,"       stage-root-telemetry cold-journal-startup-probe PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
       ,"       stage-root-telemetry cold-journal-startup-workers PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"

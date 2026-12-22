@@ -1,6 +1,7 @@
-//! The shared owned panic: the unit id in r0, the source line in r1, then `svc #0x1010; b .` as stock
-//! `kernel_supervisor_trap` (`0x43604`). Stock's SVC vector sends it to `kernel_exception_dispatch` as class 2, whose
-//! record (`0x4004f118` / `0x400df0d8`) then holds r0 and r1 in frame words 0 and 1, and W2 blinks them.
+//! The shared owned panic: the unit id in r0, the source line in r1, then `svc #SVC_IMMEDIATE; b .`. Stock's SVC
+//! vector sends any nonzero immediate to `kernel_exception_dispatch` as class 2, whose record (`0x4004f118` /
+//! `0x400df0d8`) then holds r0 and r1 in frame words 0 and 1. W2 takes an entry as an owned panic only when the
+//! instruction before its saved pc is this `svc`, and then blinks the unit and line.
 #![no_std]
 
 use core::arch::asm;
@@ -32,9 +33,13 @@ pub mod witness_line {
     pub const TEST_TERMINAL: u32 = 1;
 }
 
+/// The panic's ARM svc immediate. No ARM svc in the boot ROM, the two boot records, the two loaders or images 4 to 6
+/// carries it, and a Thumb svc's 8-bit immediate cannot.
+pub const SVC_IMMEDIATE: u32 = 0x57_544e;
+
 #[inline(always)]
 pub fn halt(unit: Unit, line: u32) -> ! {
-    unsafe { asm!("svc #0x1010", "b .", in("r0") unit as u32, in("r1") line, options(noreturn, nostack)) }
+    unsafe { asm!("svc #{imm}", "b .", imm = const SVC_IMMEDIATE, in("r0") unit as u32, in("r1") line, options(noreturn, nostack)) }
 }
 
 /// Defines the crate's `#[panic_handler]` as `halt(unit, line of the panic)`.

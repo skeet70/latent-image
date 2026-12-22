@@ -41,8 +41,8 @@ pub mod core0 {
     pub const SIGNATURE: u32 = 0x58;
     pub const CHANGES: u32 = 0x5c;
     pub const CHANGE_TICK: u32 = 0x60;
-    /// Core 0's W2 frame (`fault::FRAME_WORDS` words), written on entry and sent from here, then its `super::step`
-    /// word.
+    /// Core 0's W2 frame (`fault::FRAME_WORDS` words, then 8 B unused), written on entry and sent from here, then
+    /// its `super::step` word.
     pub const FAULT_FRAME: u32 = 0x64;
     pub const FAULT_STEP: u32 = 0x78;
     /// Configuration: ticks after play-complete without a USB-task release before the test terminal is due.
@@ -76,6 +76,9 @@ pub mod frame {
 
 /// W2's step word: the half-bit slot within the frame, the cycle, the cycles to send and the lamp's level on entry.
 pub mod step {
+    /// The frame's word count, `fault::frame_words`.
+    pub const WORDS_SHIFT: u32 = 28;
+    pub const WORDS_MASK: u32 = 0x3;
     pub const SLOT_MASK: u32 = 0xffff;
     pub const CYCLE_SHIFT: u32 = 16;
     pub const CYCLES_SHIFT: u32 = 24;
@@ -144,6 +147,24 @@ pub mod status {
     pub const TASK1_PENDING: u32 = 1 << 31;
 }
 
-/// Word 0 of a fault frame: `FAULT_TAG << 24 | core << 16 | count << 8 | class`; `NESTED_TAG` for a nested entry.
-pub const FAULT_TAG: u32 = 0xfa;
-pub const NESTED_TAG: u32 = 0xfb;
+/// Word 0 of a fault frame. `MARKER` is set in every code word and clear in every status word, whose lamp code is
+/// at most 7.
+pub mod code {
+    /// The running task's id in its domain's table, 0 when the running word names no task.
+    pub const TASK_MASK: u32 = 0xff;
+    pub const CLASS_SHIFT: u32 = 8;
+    pub const CLASS_MASK: u32 = 0x7;
+    pub const MARKER: u32 = 1 << 11;
+    pub const CORE1: u32 = 1 << 12;
+    /// An entry that found its core's W2 count already set.
+    pub const NESTED: u32 = 1 << 13;
+    /// For an owned panic (`fault::code_word`): the unit (r0) and the line (r1, saturated).
+    pub const UNIT_SHIFT: u32 = 14;
+    pub const UNIT_MASK: u32 = 0x1f;
+    pub const LINE_SHIFT: u32 = 19;
+    pub const LINE_MAX: u32 = 0x1fff;
+    /// Stock's exception types: 2 SWI, 3 prefetch abort, 4 data abort, 5 reserved vector.
+    pub const SVC: u32 = 2;
+    /// `xm1_witness_panic::SVC_IMMEDIATE`, checked equal in `target`.
+    pub const PANIC_SVC_IMMEDIATE: u32 = 0x57_544e;
+}

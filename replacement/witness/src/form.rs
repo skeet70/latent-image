@@ -53,6 +53,10 @@ pub fn read_word<B: Bus>(bus: &mut B, word: StreamWord, status: u32, progress: u
 
 pub type StreamWord = &'static [Field];
 
+pub const TASK_RECORD_BYTES: u32 = 0x38;
+/// Records in each domain's task table.
+pub const TASK_RECORDS: u32 = 120;
+
 /// The healthy latch's inputs (S2c's lamp test): Task 59's completion mask, machine 2 and machine 5 halfwords,
 /// and Task 1's state byte.
 #[derive(Clone, Copy, Debug)]
@@ -96,6 +100,8 @@ pub struct Form {
     pub journal: Option<[u32; 3]>,
     /// The stock exception record domain B's dispatcher writes (`0xd0cbc..0xd0ce8`): class, then the 16-word frame.
     pub record_b: u32,
-    /// The running task words of domains A and B, sent in fault frames.
+    /// The running task words of domains A and B and their task tables (`TASK_RECORD_BYTES` a record, id 1 first),
+    /// whose id the fault frame's code word carries.
     pub running: [u32; 2],
+    pub tasks: [u32; 2],
 }

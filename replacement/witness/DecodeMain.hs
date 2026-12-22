@@ -5,8 +5,8 @@
 -- refitting them to a steady frame clock. STORES is FujiMod's raw device-store log for 0xfff893c0.
 --
 -- Prints each frame (sync time, half-bit length, half-bit in ticks once W0 gave the tick, kind, whether cut, whether
--- off the stream's half-bit length, each word with "!" after a parity failure), then W0's frames, the stream's
--- half-bit length and the tick length.
+-- off the stream's half-bit length, each word with "!" after a parity failure, and for a fault frame its code word's
+-- fields), then W0's frames, the stream's half-bit length and the tick length.
 {-# LANGUAGE LambdaCase #-}
 
 module Main (main) where
@@ -48,5 +48,11 @@ main = do
             ++ (if frameCut f then " cut" else "")
             ++ (if f `elem` kept then "" else " off")
             ++ concatMap (\d -> ' ' : hex8 (decodedValue d) ++ (if decodedParity d then "" else "!")) (frameWords f)
+            ++ code f
         )
+    code f = case frameWords f of
+      Decoded w True : _ | frameKind f `elem` [Fault, Nested] ->
+        let c = faultCode w
+         in printf " (task %d class %d core %d unit 0x%02x line %d)" (codeTask c) (codeClass c) (codeCore c) (codeUnit c) (codeLine c)
+      _ -> ""
     hex8 w = let h = showHex w "" in replicate (8 - length h) '0' ++ h

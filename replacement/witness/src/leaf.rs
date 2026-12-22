@@ -143,9 +143,12 @@ pub fn drive_inline<B: Bus>(bus: &mut B, form: &Form, lit: bool) {
 #[inline(never)]
 fn frame_word<B: Bus>(bus: &mut B, form: &Form, kind: u32, index: u32, extra: u32) -> u32 {
     if kind == frame::FAULT_B {
+        // Domain B's record holds no interrupted lr. The bank has no room for the panic test here, so a core-1 panic
+        // carries no unit or line and its saved pc names the panic site.
         let class = bus.load32(form.record_b);
-        let count = bus.load32(form.core0 + core0::FAULT_B) & 0xffff;
-        return fault::fault_word(bus, index, page::FAULT_TAG, class, form.record_b + 4, 1, count, form.running[1]);
+        let nested = bus.load32(form.core0 + core0::FAULT_B) & 0xffff > 1;
+        let code = fault::code_word(bus, class, form.record_b + 4, true, nested, form.running[1], form.tasks[1], false);
+        return fault::fault_word(bus, index, code, form.record_b + 4, 0);
     }
     let (status_word, _) = status(bus, form);
     let progress_word = progress(bus, form);
@@ -167,7 +170,7 @@ pub fn stream_step<B: Bus>(bus: &mut B, form: &Form, stream: Stream, extra: u32)
     let mut cycle = cycle;
     if cycle == 0 || slot >= channel::slots(shape & 0xffff) {
         shape = if core1_faulted(bus, form) {
-            frame::FAULT_B << 16 | fault::FRAME_WORDS
+            frame::FAULT_B << 16 | fault::frame_words(bus.load32(form.record_b))
         } else {
             frame::STATUS << 16 | form.words.len() as u32
         };
@@ -328,6 +331,9 @@ pub fn core0_tick<B: Bus>(bus: &mut B, form: &Form) {
     }
     let tick = bus.load32(TICK_CELL);
     let flags = bus.load32(base + core0::FLAGS);
+    // The `witness-k-stream` control: the stream never latches, as if a gate input were withheld.
+    #[cfg(xm1_witness_stream)]
+    let flags = flags & !flag::LATCH;
     let fault_b = core1_faulted(bus, form);
     if flags & flag::TRIGGER != 0 && !fault_b {
         trigger_step(bus, form, tick);

@@ -84,14 +84,20 @@ videoChecks name s = concatMap check cameras
 near :: Double -> Double -> Maybe Double -> Bool
 near tolerance want = maybe False (\got -> abs (got / want - 1) < tolerance)
 
--- | Fault-frame fields read back: tag, core, count and class, saved pc, r0, r1.
+-- | Fault frames read back: the code word's fields, the saved pc and the interrupted mode's lr.
 semantic :: String -> [Frame] -> [String]
 semantic name frames = case takeWhile (/= ' ') name of
-  "panic-held-lock" -> expect Fault [0xfa000102, 0x00b20a10, 0x0f, 1]
-  "nested-fault" -> expect Nested [0xfb000204, 0x0004cbe0]
-  "core1-fault" -> expect Fault [0xfa010103, 0x000da600, 0x0d, 77]
-  "core1-record-only" -> expect Fault [0xfa010004, 0x000db000, 0x11, 0x22]
+  "panic-held-lock" -> expect Fault (FaultCode 28 2 0 False 0x0f 1) [0x00b20a10]
+  "fatal-svc" -> expect Fault (FaultCode 28 2 0 False 0 0) [0x00043610]
+  "data-abort" -> expect Fault (FaultCode 28 4 0 False 0 0) [0x00721b10, 0x00721a5c]
+  "nested-fault" -> expect Nested (FaultCode 0 4 0 True 0 0) [0x0004cbe0]
+  "core1-fault" -> expect Fault (FaultCode 7 3 1 False 0 0) [0x000da600, 0]
+  "core1-record-only" -> expect Fault (FaultCode 0 4 1 False 0 0) [0x000db000, 0]
   _ -> []
   where
-    expect kind prefix =
-      [name ++ ": no " ++ show kind ++ " frame starting " ++ show prefix | not (any (\f -> frameKind f == kind && prefix `isPrefixOf` values f) frames)]
+    expect kind code rest =
+      [ name ++ ": no " ++ show kind ++ " frame " ++ show code ++ " " ++ show rest
+      | not (any (\f -> frameKind f == kind && matches code rest (values f)) frames)
+      ]
+    matches code rest (first : others) = faultCode first == code && rest `isPrefixOf` others
+    matches _ _ [] = False
