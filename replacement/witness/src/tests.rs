@@ -396,7 +396,16 @@ fn every_form_fits_its_blocks_and_leads_with_the_status_word() {
         assert!(core1::BYTES <= form.core1_bytes);
         assert!(leaf::status_first(form));
     }
-    assert_eq!(forms::c1::FORM.words.len(), 15);
+    assert_eq!(forms::c1::FORM.words.len(), 16);
+}
+
+#[test]
+fn word_3_is_the_pc_the_outermost_irq_interrupted() {
+    let scenario = scenarios::park_loop(5);
+    assert!(scenario.frames.len() >= 2);
+    for frame in &scenario.frames[..2] {
+        assert_eq!(frame[3], scenarios::PARK_LOOP);
+    }
 }
 
 #[test]

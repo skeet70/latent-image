@@ -28,8 +28,11 @@ const FRAME_PC: u32 = 0x3c;
 const SPSR_THUMB: u32 = 1 << 5;
 /// The shared panic's `svc`, condition always.
 pub const PANIC_SVC: u32 = 0xef00_0000 | code::PANIC_SVC_IMMEDIATE;
-/// Polls that read an unchanged count before one reload's worth of counts is taken as elapsed.
-pub const STALL_POLLS: u32 = 1 << 16;
+/// Polls that read an unchanged count before one reload's worth of counts is taken as elapsed. A stalled poll is one
+/// count read and 11 instructions; on body B a read takes about 150 ns at about 300 MHz
+/// (E-BODY-B-TIMER-CPU-RATE-150), so a poll takes 150 to 220 ns and these polls 20 to 29 ms, two to three 10 ms
+/// ticks: a 10-tick half-bit lasts about 200 to 290 ms with the timer stopped.
+pub const STALL_POLLS: u32 = 1 << 17;
 /// The reload word stock's `0x41668` / `0xd1668` reads beside the count (`0x416d0`, `0xd16d0`).
 pub const TIMER_RELOAD_WORD: u32 = 0xfff9_1004;
 

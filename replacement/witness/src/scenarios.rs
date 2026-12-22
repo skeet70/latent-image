@@ -93,6 +93,21 @@ pub fn healthy(half: u32) -> Scenario {
     finish("healthy", &machine, frames, channel::CALIBRATION_HALF_BITS.to_vec())
 }
 
+/// The pc a task's park loop holds, as the outermost tick sees it.
+pub const PARK_LOOP: u32 = 0x006d_3118;
+
+/// K form, the gate pending, for two frames: every tick's outermost IRQ interrupted a park loop at `PARK_LOOP`.
+pub fn park_loop(half: u32) -> Scenario {
+    let form = &forms::k::FORM;
+    let mut machine = Machine::new();
+    machine.stage(form, half, flag::LATCH, 0, 0);
+    pending_gate(&mut machine, form);
+    machine.interrupted_pc = PARK_LOOP;
+    let mut frames = Vec::new();
+    run_core0(&mut machine, form, 2 * frame_ticks(form, half), &mut frames);
+    finish("park-loop", &machine, frames, Vec::new())
+}
+
 /// The fault frame W2 left in core 0's block for exception `class`.
 fn sent_frame(machine: &Machine, form: &Form, class: u32) -> Vec<u32> {
     (0..fault::frame_words(class)).map(|index| machine.get(form.core0 + core0::FAULT_FRAME + 4 * index)).collect()
@@ -250,5 +265,6 @@ pub fn at(half: u32) -> Vec<Scenario> {
         core1_fault(half),
         core1_record_only(half),
         tick_stopped(half),
+        park_loop(half),
     ]
 }

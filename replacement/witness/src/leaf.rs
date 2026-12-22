@@ -236,7 +236,7 @@ fn trigger_step<B: Bus>(bus: &mut B, form: &Form, tick: u32) {
     let outermost = bus.outermost_tick();
     // The `witness-k-debug` control: the lock word read and whether the tick is outermost (bit 31), each due tick.
     #[cfg(xm1_witness_debug)]
-    bus.store32(form.core1 + 0xf0, lock & 0x7fff_ffff | (outermost as u32) << 31);
+    bus.store32(form.core1 + 0xf0, lock | (outermost as u32) << 31);
     if lock == GLOBAL_LOCK_CORE0_IRQ && outermost {
         bus.store32(base + core0::TRIGGER, state | trigger::FIRED);
         bus.test_terminal();
@@ -329,6 +329,8 @@ pub fn core0_tick<B: Bus>(bus: &mut B, form: &Form) {
     if bus.load32(base + core0::MAGIC) != page::MAGIC_VALUE {
         return;
     }
+    let pc = bus.interrupted_pc();
+    bus.store32(base + core0::INTERRUPTED_PC, pc);
     let tick = bus.load32(TICK_CELL);
     let flags = bus.load32(base + core0::FLAGS);
     // The `witness-k-stream` control: the stream never latches, as if a gate input were withheld.
