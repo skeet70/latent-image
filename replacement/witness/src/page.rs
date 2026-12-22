@@ -44,7 +44,7 @@ pub mod core0 {
     /// Core 0's W2 frame (`fault::FRAME_WORDS` words), written on entry and sent from here, then 4 B unused,
     /// `INTERRUPTED_PC` and its `super::step` word.
     pub const FAULT_FRAME: u32 = 0x64;
-    /// The pc the last outermost tick interrupted.
+    /// The pc the outermost IRQ around the last tick interrupted.
     pub const INTERRUPTED_PC: u32 = 0x74;
     pub const FAULT_STEP: u32 = 0x78;
     /// Configuration: ticks after play-complete without a USB-task release before the test terminal is due.

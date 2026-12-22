@@ -213,7 +213,7 @@ fn or_default(value: u32, default: u32) -> u32 {
 /// due; with no change for `DEADLINE` ticks after play-complete it is due unarmed. Once due, the first outermost tick
 /// that reads the global lock as `GLOBAL_LOCK_CORE0_IRQ` takes it. Nothing happens while K5's helper page is absent.
 #[inline(never)]
-fn trigger_step<B: Bus>(bus: &mut B, form: &Form, tick: u32, outermost: bool) {
+fn trigger_step<B: Bus>(bus: &mut B, form: &Form, tick: u32) {
     let Some(t) = form.trigger else { return };
     let base = form.core0;
     let mut state = bus.load32(base + core0::TRIGGER);
@@ -233,6 +233,7 @@ fn trigger_step<B: Bus>(bus: &mut B, form: &Form, tick: u32, outermost: bool) {
         return;
     }
     let lock = bus.load32(GLOBAL_LOCK);
+    let outermost = bus.outermost_tick();
     // The `witness-k-debug` control: the lock word read and whether the tick is outermost (bit 31), each due tick.
     #[cfg(xm1_witness_debug)]
     bus.store32(form.core1 + 0xf0, lock | (outermost as u32) << 31);
@@ -328,11 +329,8 @@ pub fn core0_tick<B: Bus>(bus: &mut B, form: &Form) {
     if bus.load32(base + core0::MAGIC) != page::MAGIC_VALUE {
         return;
     }
-    let outermost = bus.outermost_tick();
-    if outermost {
-        let pc = bus.interrupted_pc();
-        bus.store32(base + core0::INTERRUPTED_PC, pc);
-    }
+    let pc = bus.interrupted_pc();
+    bus.store32(base + core0::INTERRUPTED_PC, pc);
     let tick = bus.load32(TICK_CELL);
     let flags = bus.load32(base + core0::FLAGS);
     // The `witness-k-stream` control: the stream never latches, as if a gate input were withheld.
@@ -340,7 +338,7 @@ pub fn core0_tick<B: Bus>(bus: &mut B, form: &Form) {
     let flags = flags & !flag::LATCH;
     let fault_b = core1_faulted(bus, form);
     if flags & flag::TRIGGER != 0 && !fault_b {
-        trigger_step(bus, form, tick, outermost);
+        trigger_step(bus, form, tick);
     }
     track_gate(bus, form, tick);
     let (status_word, code) = status(bus, form);

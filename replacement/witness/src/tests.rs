@@ -400,7 +400,7 @@ fn every_form_fits_its_blocks_and_leads_with_the_status_word() {
 }
 
 #[test]
-fn word_3_is_the_pc_the_last_outermost_tick_interrupted() {
+fn word_3_is_the_pc_the_outermost_irq_interrupted() {
     let scenario = scenarios::park_loop(5);
     assert!(scenario.frames.len() >= 2);
     for frame in &scenario.frames[..2] {

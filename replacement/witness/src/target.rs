@@ -42,7 +42,7 @@ impl Bus for Hardware {
     }
     #[inline(always)]
     fn interrupted_pc(&mut self) -> u32 {
-        let frame = self.load32(self.entry_sp + (crate::bus::IRQ_FRAME_POINTER - crate::bus::OUTERMOST_TICK_SP));
+        let frame = self.load32(crate::bus::IRQ_FRAME_POINTER);
         self.load32(frame + crate::bus::IRQ_FRAME_PC)
     }
     /// Switches to the saved mode (System for User, which shares its bank and is the only mode with a zero low

@@ -96,8 +96,7 @@ pub fn healthy(half: u32) -> Scenario {
 /// The pc a task's park loop holds, as the outermost tick sees it.
 pub const PARK_LOOP: u32 = 0x006d_3118;
 
-/// K form, the gate pending: every outermost tick interrupts a park loop at `PARK_LOOP`; from the second frame on
-/// every other tick is nested and interrupts elsewhere.
+/// K form, the gate pending, for two frames: every tick's outermost IRQ interrupted a park loop at `PARK_LOOP`.
 pub fn park_loop(half: u32) -> Scenario {
     let form = &forms::k::FORM;
     let mut machine = Machine::new();
@@ -105,16 +104,7 @@ pub fn park_loop(half: u32) -> Scenario {
     pending_gate(&mut machine, form);
     machine.interrupted_pc = PARK_LOOP;
     let mut frames = Vec::new();
-    run_core0(&mut machine, form, frame_ticks(form, half), &mut frames);
-    let stream = Stream::core0(form);
-    for tick in 0..frame_ticks(form, half) {
-        let outermost = tick % 2 == 0;
-        machine.outermost = outermost;
-        machine.interrupted_pc = if outermost { PARK_LOOP } else { 0x0004_0300 };
-        machine.advance_tick(false);
-        leaf::core0_tick(&mut machine, form);
-        note_word(&mut machine, stream, half, &mut frames);
-    }
+    run_core0(&mut machine, form, 2 * frame_ticks(form, half), &mut frames);
     finish("park-loop", &machine, frames, Vec::new())
 }
 
