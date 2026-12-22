@@ -58,6 +58,18 @@ impl Machine for Cpu {
         unsafe { asm!("dsb sy", options(nostack, preserves_flags)) };
     }
 
+    #[cfg(feature = "k9")]
+    #[inline(always)]
+    fn note(&self, outcome: Outcome, task: Task, value: u32) {
+        crate::k9::note(outcome, task, value)
+    }
+
+    #[cfg(feature = "k9")]
+    #[inline(always)]
+    fn insert_control(&self, task: Task) -> InsertControl {
+        crate::k9::insert_control(task)
+    }
+
     #[inline(always)]
     fn raise_irq(&self, core: IrqCore, irq: Irq) {
         unsafe { xm1_rtos_scheduler_stock_raise_irq(core, irq) }
@@ -114,6 +126,9 @@ pub extern "C" fn xm1_rtos_scheduler_reset(task: Task) -> Task {
 #[inline(never)]
 #[link_section = ".text.prepare_body"]
 pub extern "C" fn xm1_rtos_scheduler_prepare_body(record: KernelContext, task: Task) -> Reschedule {
+    #[cfg(feature = "k9")]
+    return prepare(&Cpu, record, task, || insert_as(&Cpu, record, task, InsertKind::Prepare));
+    #[cfg(not(feature = "k9"))]
     prepare(&Cpu, record, task, || xm1_rtos_scheduler_insert(record, task))
 }
 
@@ -153,7 +168,7 @@ pub extern "C" fn xm1_rtos_scheduler_rotate(record: KernelContext, p: u32) -> Re
     rotate(&Cpu, record, unsafe { stored_priority(p) })
 }
 
-#[cfg(not(any(feature = "component", feature = "k7a")))]
+#[cfg(not(any(feature = "component", feature = "k7a", feature = "k9")))]
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
     loop {}

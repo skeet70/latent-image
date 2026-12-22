@@ -27,6 +27,7 @@ pub enum Unit {
     Witness = 0x0f,
     /// The witness stage's thunk at stock `cpu_stack_guard_tick`'s park; the line is the failing task id.
     StackGuard = 0x10,
+    K9Scheduler = 0x11,
 }
 
 /// Lines of `Unit::Witness` panics that are not source lines.

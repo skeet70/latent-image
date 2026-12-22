@@ -811,6 +811,46 @@ pub mod lifecycle_progress {
     const _: () = assert!(BASE >= super::task_progress::BASE + super::task_progress::BYTES);
 }
 
+/// Owned domain-A scheduler-core counters (K9) in the fixed bank, written through the uncached alias by the insert,
+/// remove, reset, prepare, requeue and rotate bodies, which run with IRQ masked and the scheduler lock held, on core 0.
+/// Each call increments one `COUNTS` word and stores `LAST`. `[BASE, BASE + WINDOW_BYTES)` is the USB witness window.
+pub mod scheduler_progress {
+    pub const BASE: u32 = 0xb2_0b00;
+    pub const ALIAS: u32 = 0x4000_0000;
+    /// Staged with the owned entries, followed by the image's build id; an image without them reads 0 here.
+    pub const MAGIC: u32 = u32::from_le_bytes(*b"SCP1");
+    pub const MAGIC_WORD: u32 = BASE;
+    pub const BUILD: u32 = 0x04;
+    /// The last call: its `COUNTS` index in bits 0..5, its task record's offset from the domain A task table in bits
+    /// 5..18 (the slot is offset / 56 + 1), and from bit 18 the task's priority after the call (rotate: its argument,
+    /// requeue: the new priority). A rotate of an empty list names the list head, whose offset is not a slot's and
+    /// can reach the value bits.
+    pub const LAST: u32 = 0x08;
+    pub const LAST_TASK_SHIFT: u32 = 5;
+    pub const LAST_VALUE_SHIFT: u32 = 18;
+    /// The control variants' count of examined calls.
+    pub const CONTROL: u32 = 0x0c;
+    /// One wrapping word per outcome, in `COUNTERS` order, then `OTHER`.
+    pub const COUNTS: u32 = 0x10;
+    pub const COUNTERS: [&str; 15] = [
+        "insert-kept", "insert-selected", "insert-lost", "insert-demoted",
+        "remove-kept", "remove-next", "remove-found", "remove-idle",
+        "reset", "prepare-kept", "prepare-selected", "requeue",
+        "rotate-short", "rotate-kept", "rotate-selected",
+    ];
+    /// The word after the named counters, for an outcome no entry reports.
+    pub const OTHER: u32 = COUNTERS.len() as u32;
+    pub const WINDOW_BYTES: u32 = COUNTS + 4 * (OTHER + 1);
+    pub const BYTES: u32 = 0x100;
+    /// The journal table's spans (page offset, bytes), in copy order: the magic and build id, `LAST`, the counts.
+    /// `STALL_SPAN` is `LAST`: the last list change before a stall, its task and priority.
+    pub const JOURNAL_SPANS: [(u32, u32); 3] = [(0, LAST), (LAST, 4), (COUNTS, 4 * (OTHER + 1))];
+    pub const STALL_SPAN: usize = 1;
+    const _: () = assert!(WINDOW_BYTES == 0x50 && OTHER < 1 << LAST_TASK_SHIFT && 120 * 56 <= 1 << (LAST_VALUE_SHIFT - LAST_TASK_SHIFT));
+    const _: () = assert!(WINDOW_BYTES <= 248 && WINDOW_BYTES <= BYTES);
+    const _: () = assert!(BASE >= super::witness_progress::CORE1 + super::witness_progress::CORE1_BYTES);
+}
+
 /// Core 1's MPU region samples (the Core1Regions passenger on loader A's `+0x1618` core-1 path), in domain B's timer
 /// arena `[0x40a5aa00,0x40a5b200)` above its 184 eight-byte nodes, written by core 1 alone through the uncached alias
 /// with IRQ masked. Two records: the first core-1 call's, and the settled one, taken once image 4's saved plain window

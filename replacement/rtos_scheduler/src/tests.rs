@@ -19,11 +19,24 @@ struct Model {
     held_for: Cell<u32>,
     claims: Cell<u32>,
     events: RefCell<Vec<Event>>,
+    notes: RefCell<Vec<(Outcome, Task, u32)>>,
+    control: Cell<InsertControl>,
 }
 
 impl Model {
     fn new() -> Self {
-        Self { memory: RefCell::new(BTreeMap::new()), held_for: Cell::new(0), claims: Cell::new(0), events: RefCell::new(Vec::new()) }
+        Self {
+            memory: RefCell::new(BTreeMap::new()),
+            held_for: Cell::new(0),
+            claims: Cell::new(0),
+            events: RefCell::new(Vec::new()),
+            notes: RefCell::new(Vec::new()),
+            control: Cell::new(InsertControl::Keep),
+        }
+    }
+
+    fn take_notes(&self) -> Vec<(Outcome, Task, u32)> {
+        self.notes.take()
     }
 
     fn map(&self, at: GuestAddress, value: u32) {
@@ -101,6 +114,14 @@ impl Machine for Model {
 
     fn raise_irq(&self, core: IrqCore, irq: Irq) {
         self.events.borrow_mut().push(Event::Ring(core, irq));
+    }
+
+    fn note(&self, outcome: Outcome, task: Task, value: u32) {
+        self.notes.borrow_mut().push((outcome, task, value));
+    }
+
+    fn insert_control(&self, _task: Task) -> InsertControl {
+        self.control.get()
     }
 }
 
@@ -681,6 +702,90 @@ fn sequences_keep_the_bitmap_and_selection_consistent() {
     assert_eq!(lists, owned(&[(1, &[4]), (4, &[3, 5]), (9, &[1])]));
     assert_eq!(world.bitmap(), lists.iter().map(|(n, _)| 1 << n).sum::<u32>());
     assert_eq!(world.selected(), Some(4));
+}
+
+#[test]
+fn each_list_entry_notes_one_outcome_with_its_task_and_priority() {
+    let world = World::new(Domain::A);
+    let m = &world.m;
+    let t = |slot| world.task(slot);
+
+    world.ready(&[(4, &[1])], Some(1), 1);
+    m.store_byte(t(2).priority(), 2);
+    world.insert(2);
+    m.store_byte(t(3).priority(), 4);
+    world.insert(3);
+    assert_eq!(m.take_notes(), [(Outcome::InsertSelected, t(2), 2), (Outcome::InsertKept, t(3), 4)]);
+
+    world.ready(&[(4, &[1, 2]), (6, &[3])], Some(1), 1);
+    world.remove(2);
+    world.remove(1);
+    world.remove(3);
+    assert_eq!(m.take_notes(), [(Outcome::RemoveKept, t(2), 4), (Outcome::RemoveFound, t(1), 4), (Outcome::RemoveIdle, t(3), 6)]);
+    world.ready(&[(4, &[1, 2])], Some(1), 1);
+    world.remove(1);
+    assert_eq!(m.take_notes(), [(Outcome::RemoveNext, t(1), 4)]);
+
+    world.ready(&[(5, &[1]), (7, &[2, 3])], Some(2), 1);
+    world.rotate(5);
+    world.rotate(7);
+    world.ready(&[(7, &[2, 3])], Some(1), 1);
+    world.rotate(7);
+    assert_eq!(m.take_notes(), [(Outcome::RotateShort, t(1), 5), (Outcome::RotateSelected, t(2), 7), (Outcome::RotateKept, t(2), 7)]);
+
+    world.ready(&[(3, &[1])], Some(1), 1);
+    world.requeue(1, 8);
+    reset(m, t(4));
+    assert_eq!(m.take_notes(), [(Outcome::Requeue, t(1), 8), (Outcome::Reset, t(4), 15)]);
+
+    world.ready(&[(3, &[1])], Some(1), 1);
+    m.store_byte(t(5).priority(), 1);
+    prepare(m, world.record, t(5), || insert_as(m, world.record, t(5), InsertKind::Prepare));
+    m.store_byte(t(6).priority(), 9);
+    prepare(m, world.record, t(6), || insert_as(m, world.record, t(6), InsertKind::Prepare));
+    assert_eq!(m.take_notes(), [(Outcome::PrepareSelected, t(5), 1), (Outcome::PrepareKept, t(6), 9)]);
+}
+
+#[test]
+fn a_lost_insert_changes_nothing_and_requests_no_dispatch() {
+    let world = World::new(Domain::A);
+    world.ready(&[(4, &[1])], None, 1);
+    world.m.store_byte(world.task(2).priority(), 2);
+    world.m.store_byte(world.task(2).state(), 0x06);
+    world.m.clear_events();
+    world.m.control.set(InsertControl::Lose);
+    assert_eq!(world.insert(2), Reschedule::NONE);
+    assert_eq!(world.m.events(), []);
+    assert_eq!(world.state(2), 0x06);
+    assert_eq!(world.lists(), owned(&[(4, &[1])]));
+    assert_eq!(world.m.take_notes(), [(Outcome::InsertLost, world.task(2), 2)]);
+}
+
+#[test]
+fn a_demoted_insert_queues_the_task_at_the_least_urgent_priority_it_now_holds() {
+    let world = World::new(Domain::A);
+    world.ready(&[(4, &[1])], Some(1), 1);
+    world.m.store_byte(world.task(2).priority(), 2);
+    world.m.control.set(InsertControl::Demote);
+    assert_eq!(world.insert(2), Reschedule::NONE);
+    assert_eq!(world.priority(2), 15);
+    assert_eq!(world.lists(), owned(&[(4, &[1]), (15, &[2])]));
+    assert_eq!(world.selected(), Some(1));
+    world.m.control.set(InsertControl::Keep);
+    world.remove(2);
+    assert_eq!(world.bitmap(), 1 << 4);
+    assert_eq!(world.m.take_notes(), [(Outcome::InsertDemoted, world.task(2), 15), (Outcome::RemoveKept, world.task(2), 15)]);
+}
+
+#[test]
+fn prepare_inserts_without_consulting_the_insert_control() {
+    let world = World::new(Domain::A);
+    world.ready(&[], None, 1);
+    world.m.store_byte(world.task(3).priority(), 6);
+    world.m.control.set(InsertControl::Lose);
+    prepare(&world.m, world.record, world.task(3), || insert_as(&world.m, world.record, world.task(3), InsertKind::Prepare));
+    assert_eq!(world.lists(), owned(&[(6, &[3])]));
+    assert_eq!(world.selected(), Some(3));
 }
 
 #[test]
