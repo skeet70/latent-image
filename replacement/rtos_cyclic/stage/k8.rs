@@ -141,8 +141,7 @@ fn row(control: u32) -> Option<u32> {
     }
 }
 
-/// Records a create, delete, start or stop (`op`, with `ROW_REFUSED` when refused) of the domain-A control at
-/// `control` in its row.
+/// Records a create, delete, start or stop (`op`) of the domain-A control at `control` in its row.
 #[inline(always)]
 fn note(control: u32, op: u32) {
     if let Some(at) = row(control) {
@@ -232,7 +231,6 @@ pub extern "C" fn xm1_k8_schedule_body(context: u32, control: u32, expiry: u32) 
 #[inline(never)]
 #[link_section = ".text.k8_note_expiry"]
 pub extern "C" fn xm1_k8_note_expiry(control: u32) {
-    add(page::EXPIRIES);
     match row(control) {
         Some(at) => {
             write(at, read(at).wrapping_add(1));
@@ -281,7 +279,6 @@ pub extern "C" fn xm1_k8_initialize_body() {
         } else {
             write(control + ACTIVE, 1);
             xm1_k8_schedule_body(read(CURRENT_CONTEXT), control, read(config + PHASE));
-            bump(page::BOOT, page::BOOT_ARMED);
         }
         index += 1;
     }
@@ -318,7 +315,6 @@ fn admit(id: i32) -> Result<(u32, u32), i32> {
 #[link_section = ".text.k8_switch"]
 pub extern "C" fn xm1_k8_switch(id: i32, start: u32) -> i32 {
     let call = page::CALL_STOP - (start << 3);
-    bump(page::CALLS, call);
     let (context, control) = match admit(id) {
         Ok(admitted) => admitted,
         Err(code) => {
@@ -352,6 +348,7 @@ pub extern "C" fn xm1_k8_switch(id: i32, start: u32) -> i32 {
         };
     }
     if context == CONTEXTS {
+        bump(page::CALLS, call);
         note(control, page::OP_STOP - start);
     } else {
         bump(page::HAZARDS, page::HAZARD_PEER);
@@ -368,7 +365,7 @@ pub extern "C" fn xm1_k8_switch(id: i32, start: u32) -> i32 {
 #[link_section = ".text.k8_records"]
 pub extern "C" fn xm1_k8_records(id: u32, request: u32, create: u32) -> i32 {
     let saved = mask();
-    bump(page::CALLS, page::CALL_DELETE - (create << 3));
+    let call = page::CALL_DELETE - (create << 3);
     let slot = id & 0xffff;
     let result = if slot.wrapping_sub(1) >= CyclicSlot::COUNT {
         bump(page::HAZARDS, page::HAZARD_RANGE);
@@ -384,10 +381,12 @@ pub extern "C" fn xm1_k8_records(id: u32, request: u32, create: u32) -> i32 {
             }
             if read(control + ACTIVE) != 0 {
                 bump(page::HAZARDS, page::HAZARD_ACTIVE_DELETE);
+            } else {
+                bump(page::CALLS, call);
             }
             0
         } else if read(config + EXISTS) != 0 {
-            refused(page::CALL_CREATE, EXISTS_ALREADY);
+            refused(call, EXISTS_ALREADY);
             EXISTS_ALREADY
         } else {
             let mut offset = 0;
@@ -398,10 +397,14 @@ pub extern "C" fn xm1_k8_records(id: u32, request: u32, create: u32) -> i32 {
             write(config + EXISTS, 1);
             if read(config + PERIOD) == 0 {
                 bump(page::HAZARDS, page::HAZARD_ZERO_PERIOD);
+            } else {
+                bump(page::CALLS, call);
             }
             0
         };
-        note(control, page::OP_DELETE - create | if result != 0 { page::ROW_REFUSED } else { 0 });
+        if result == 0 {
+            note(control, page::OP_DELETE - create);
+        }
         result
     };
     restore(saved);
