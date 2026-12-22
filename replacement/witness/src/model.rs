@@ -26,6 +26,8 @@ pub struct Machine {
     pub outermost: bool,
     /// What `interrupted_lr` returns for any SPSR.
     pub interrupted_lr: u32,
+    /// What `interrupted_pc` returns.
+    pub interrupted_pc: u32,
 }
 
 impl Machine {
@@ -39,6 +41,7 @@ impl Machine {
             terminals: Vec::new(),
             outermost: true,
             interrupted_lr: 0,
+            interrupted_pc: 0,
         }
     }
 
@@ -125,5 +128,9 @@ impl Bus for Machine {
 
     fn interrupted_lr(&mut self, _spsr: u32) -> u32 {
         self.interrupted_lr
+    }
+
+    fn interrupted_pc(&mut self) -> u32 {
+        self.interrupted_pc
     }
 }

@@ -1,4 +1,4 @@
-//! The K form over K7a's stage: C1T's fifteen words in the same order (the kernel words sit at the same addresses
+//! The K form over K7a's stage: C1T's sixteen words in the same order (the kernel words sit at the same addresses
 //! in K7a), then the K form's own: the tasks' `semaphore_progress::LAST_WAITED` bytes, the whole
 //! `dispatch_runtime.last_error`, both stock exception records' class words and the witness's fault, store,
 //! diagnostic-stream and trigger words. Blocks and code sit in the fixed bank above K7a's task page.
@@ -16,11 +16,11 @@ const fn waited(id: u32, shift: u8) -> Field {
     Field::byte(semaphore_progress::ALIAS | (semaphore_progress::BASE + semaphore_progress::LAST_WAITED + id - 1), shift)
 }
 
-const WORDS: [StreamWord; 22] = [
+const WORDS: [StreamWord; 23] = [
     c1::WORDS[0],
     c1::WORDS[1],
     c1::WORDS[2],
-    c1::WORDS[3],
+    &[Field::word(CORE0 + core0::INTERRUPTED_PC)],
     c1::WORDS[4],
     c1::WORDS[5],
     c1::WORDS[6],
@@ -32,6 +32,7 @@ const WORDS: [StreamWord; 22] = [
     c1::WORDS[12],
     c1::WORDS[13],
     c1::WORDS[14],
+    c1::WORDS[15],
     // Last-waited semaphore bytes of tasks 28, 34, 59 and 73.
     &[waited(28, 0), waited(34, 8), waited(59, 16), waited(73, 24)],
     &[Field::word(journal::state::LAST_ERROR_ADDRESS)],

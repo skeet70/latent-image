@@ -41,9 +41,11 @@ pub mod core0 {
     pub const SIGNATURE: u32 = 0x58;
     pub const CHANGES: u32 = 0x5c;
     pub const CHANGE_TICK: u32 = 0x60;
-    /// Core 0's W2 frame (`fault::FRAME_WORDS` words, then 8 B unused), written on entry and sent from here, then
-    /// its `super::step` word.
+    /// Core 0's W2 frame (`fault::FRAME_WORDS` words), written on entry and sent from here, then 4 B unused,
+    /// `INTERRUPTED_PC` and its `super::step` word.
     pub const FAULT_FRAME: u32 = 0x64;
+    /// The pc the last outermost tick interrupted.
+    pub const INTERRUPTED_PC: u32 = 0x74;
     pub const FAULT_STEP: u32 = 0x78;
     /// Configuration: ticks after play-complete without a USB-task release before the test terminal is due.
     pub const DEADLINE: u32 = 0x7c;

@@ -1,4 +1,4 @@
-//! The C1T form: C1Telemetry's word list and spans, one frame of fifteen words in the architect's priority order.
+//! The C1T form: C1Telemetry's word list and spans, one frame of sixteen words in the architect's priority order.
 //! Code sits in the loaders' retired fill (A `[0x4a570,0x4a9c0)`, B `[0xda530,0xda980)`), core 0's block at A
 //! `0x4a9c0`, core 1's at B `0xda980`, each read through the loader window's uncached alias.
 
@@ -6,6 +6,7 @@ use super::task;
 use crate::form::{Field, Form, Gate, StreamWord};
 
 const DRAM: u32 = 0x4000_0000;
+const CORE0: u32 = 0x4004_a9c0;
 
 /// S1: the low bytes of machines 1, 2, 3 and 5.
 pub const GATE_STATES: StreamWord =
@@ -32,10 +33,11 @@ pub const TICK_NOW: StreamWord = &[Field::half(0x4005_4770, 0), Field::half(0x40
 /// S8: the pool cursor's low half, Task 1's state byte, reschedule B.
 pub const POOL: StreamWord = &[Field::half(DRAM | 0x0089_ea98, 0), Field::byte(task(1) + 0x0c, 16), Field::byte(0x400e_4698, 24)];
 
-pub const WORDS: [StreamWord; 15] = [
+pub const WORDS: [StreamWord; 16] = [
     &[Field::STATUS],
     GATE_STATES,
     &[Field::PROGRESS],
+    &[Field::word(CORE0 + crate::page::core0::INTERRUPTED_PC)],
     // Queue links (T+0x00) of tasks 59, 73 and 34.
     &[Field::word(task(59))],
     &[Field::word(task(73))],
@@ -52,7 +54,7 @@ pub const WORDS: [StreamWord; 15] = [
 ];
 
 pub static FORM: Form = Form {
-    core0: 0x4004_a9c0,
+    core0: CORE0,
     core0_bytes: 0x80,
     core1: 0x400d_a980,
     core1_bytes: 0x40,
