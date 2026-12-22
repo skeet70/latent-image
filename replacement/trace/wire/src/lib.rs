@@ -687,8 +687,9 @@ pub mod task_progress {
 
 /// Owned domain-A cyclic counters (K8) in the fixed bank, written through the uncached alias on core 0: create and
 /// delete inside their mask, admitted start and stop under the scheduler lock, expiry inside K1's tick before the lock
-/// is released, and start and stop refusals with I as the caller left it. `[BASE, BASE + WINDOW_BYTES)` is the USB
-/// witness window. K7b's page is at 0xb20300 and K7c's at 0xb20400.
+/// is released, and start and stop refusals with I as the caller left it. Each entry call adds one to exactly one
+/// counter, chosen by its outcome, and stores at most one other word. `[BASE, BASE + WINDOW_BYTES)` is the USB witness
+/// window. K7b's page is at 0xb20300 and K7c's at 0xb20400.
 pub mod cyclic_progress {
     pub const BASE: u32 = 0xb2_0500;
     pub const ALIAS: u32 = 0x4000_0000;
@@ -696,15 +697,16 @@ pub mod cyclic_progress {
     pub const MAGIC: u32 = u32::from_le_bytes(*b"CYP1");
     pub const MAGIC_WORD: u32 = BASE;
     pub const BUILD: u32 = 0x04;
-    /// Calls, a wrapping byte each: create, delete, start and stop from bit 0 up.
+    /// Calls counted nowhere else (not a hazard or refusal), a wrapping byte each: create, delete, start and stop from
+    /// bit 0 up.
     pub const CALLS: u32 = 0x08;
     pub const CALL_CREATE: u32 = 0;
     pub const CALL_DELETE: u32 = 8;
     pub const CALL_START: u32 = 16;
     pub const CALL_STOP: u32 = 24;
-    /// Expiries of every domain-A cyclic, wrapping.
-    pub const EXPIRIES: u32 = 0x0c;
-    /// Stock behaviours the owned entries keep, a wrapping byte each: deletes of a cyclic whose control was active
+    /// Expiries of domain-A slots without a row, wrapping.
+    pub const OTHER_EXPIRIES: u32 = 0x0c;
+    /// Calls with a stock behaviour the owned entries keep, a wrapping byte each: deletes of a cyclic whose control was active
     /// (stock leaves its timer armed), creates with a zero period (each expiry of the cyclic re-arms at its own
     /// deadline), create and delete ids whose low half is outside 1..=64 (refused, the one difference from stock,
     /// which indexes outside the table), and start and stop calls naming domain B.
@@ -715,8 +717,8 @@ pub mod cyclic_progress {
     pub const HAZARD_PEER: u32 = 24;
     /// One row per slot `FIRST_ROW_SLOT..FIRST_ROW_SLOT + ROW_COUNT` of domain A: expiries (wrapping), the A tick of
     /// the last expiry, then the last create, delete, start or stop as `OP_*` (bits 0..3) | the control's active word
-    /// nonzero after it (bit 3) | that call refused (bit 4) | the A tick it ran at << 8. Image 4's callback registry
-    /// takes cyclic slots from 64 down.
+    /// nonzero after it (bit 3) | the A tick it ran at << 8. Image 4's callback registry takes cyclic slots from 64
+    /// down.
     pub const ROWS: u32 = 0x14;
     pub const FIRST_ROW_SLOT: u32 = 57;
     pub const ROW_COUNT: u32 = 8;
@@ -724,30 +726,26 @@ pub mod cyclic_progress {
     pub const ROW_EXPIRY_TICK: u32 = 4;
     pub const ROW_OP: u32 = 8;
     pub const ROW_ACTIVE: u32 = 1 << 3;
-    pub const ROW_REFUSED: u32 = 1 << 4;
     pub const ROW_TICK_SHIFT: u32 = 8;
     pub const OP_CREATE: u32 = 1;
     pub const OP_DELETE: u32 = 2;
     pub const OP_START: u32 = 3;
     pub const OP_STOP: u32 = 4;
-    /// Expiries of domain-A slots without a row, wrapping.
-    pub const OTHER_EXPIRIES: u32 = ROWS + ROW_COUNT * ROW_BYTES;
     /// Calls that returned a refusal (start and stop -25, -18 or -42; create -41), a wrapping byte each in `CALLS`'
     /// order.
-    pub const REFUSALS: u32 = OTHER_EXPIRIES + 0x04;
+    pub const REFUSALS: u32 = ROWS + ROW_COUNT * ROW_BYTES;
     /// The last refusal's code.
     pub const LAST_REFUSAL: u32 = REFUSALS + 0x04;
-    /// Boot calls, a wrapping byte each: configure, initialize, and the cyclics initialize armed.
+    /// Boot calls, a wrapping byte each: configure, then initialize.
     pub const BOOT: u32 = LAST_REFUSAL + 0x04;
     pub const BOOT_CONFIGURE: u32 = 0;
     pub const BOOT_INITIALIZE: u32 = 8;
-    pub const BOOT_ARMED: u32 = 16;
     /// The control variants' count of examined calls.
     pub const CONTROL: u32 = BOOT + 0x04;
     pub const WINDOW_BYTES: u32 = CONTROL + 0x04;
     pub const BYTES: u32 = WINDOW_BYTES;
     const _: () = assert!(OP_STOP == OP_START + 1 && CALL_STOP == CALL_START + 8 && CALL_DELETE == CALL_CREATE + 8);
-    const _: () = assert!(OTHER_EXPIRIES == 0x74 && WINDOW_BYTES == 0x88 && WINDOW_BYTES <= 248);
+    const _: () = assert!(REFUSALS == 0x74 && WINDOW_BYTES == 0x84 && WINDOW_BYTES <= 248);
     const _: () = assert!(BASE >= super::task_progress::BASE + super::task_progress::BYTES);
 }
 

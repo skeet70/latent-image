@@ -2031,7 +2031,7 @@ cyclicBankStart, cyclicPage, cyclicPageMagic, cyclicPageBytes :: Word32
 cyclicBankStart = 0xb24000
 cyclicPage = 0xb20500
 cyclicPageMagic = 0x31505943
-cyclicPageBytes = 0x88
+cyclicPageBytes = 0x84
 
 -- | K8: loader A's cyclic entries over their stock runs, their bodies appended to the record at `cyclicBankStart`,
 -- and the counter page's magic and build id. The record body takes the parent's bytes up to the bank: its page heads
