@@ -1740,20 +1740,20 @@ bankSliceClear parent priorEnd start own
 -- (owned, no usb-rows).
 witnessParents :: [String]
 witnessParents =
-  [ "05e21f8dffad379826ab6f5f20d9e2d5f5e3db398ec9aceabac5c425e830614e"
-  , "d2f2d903e406744c8eb42487d9577644e2be5298feb1126961cd1d18eb8642c6"
-  , "424ae62d3be145d30a2b37bb5f5e3f42bca3c93d5a964944500b9eed84fe045e"
-  , "ab2a0a8d2e4bbf28075a85758eccf2de2440d9e11cec4ccca8d446d7d55591d0"
-  , "11547a5630db562434329fa5a36ba284af6bc9d680ca907d5f47ff2087b4fb89"
-  , "5dd81241ec4f3f3f2059d15c11df80378da26928ae003116ea6af7912a8b007c"
-  , "a3b30781c830da085f4b378c3c84cf3a26238c0cf6d798195fb4c47e895688ab"
-  , "560f5267fa2292d5ad85812f3b35bd25bb57024011f39410e8827dd0fedf6955"
-  , "33f8a2965ad8a417bfa6243d8327da033a3dcc7c774c5334a8c339bd2af67d94"
-  , "7e2c38bf203477dd9830d858b2edfc114bb8b4bd154b5d624123f3dbfbf0bc27"
-  , "f4d9e58bd9abb26e0ee7847233cf8055b6e10e33aae5799954349ca6b5bc7b4d"
-  , "ffbe8865e893335cb6f7b54c30d99ea486ad37a1e49d3bb78eecbe4c4a095e2c"
-  , "bb469e11d84a6391f91530f65ce9ffeb42bf48adb06773e2d3083e016d9a7ed7"
-  , "d9b2a46d1c75c4740635078208ae7439f9ceb126add0c6f0893488e9a63c1424" ]
+  [ "bdd5e5788634c243e449bbb39a134707c309e2e680e8e8ed8e522a2ebe7dcc40"
+  , "19002906409079209e0745a05a6ce787a5f609e19f3e96326609d67dea9d653b"
+  , "f1440ef5994260b04b90970005d9bc21428179e8abb957e90cc64d16cb0895fd"
+  , "aff28cb82482ebf0328df10f822a090b656dad64a5e77360810a3148140c4dde"
+  , "8c4d2e713625658d6798ebd0e99d4505629bd4523960f23ae74ac3b1b163e8fc"
+  , "31967d6aadfc7d1fd9233fb67b901edce21b56da028321b1bc63c95342e89d2b"
+  , "24603603b473252b561bb6a06c2e608a22cb8caaae8ea74eeb4bc2d730d9bd03"
+  , "8b406e137fc471e485feac1b7b53c278f5a88738f323f1c7712fc89a6233abb1"
+  , "c59f85057eddffb8ed532609e27f5bb85287c76bc4a9f89a67d582104c529d68"
+  , "4e230dd3d3f9142b84912c0e93013f91923307e4117a4703cfe3c00afa0edccc"
+  , "6dd33f60c27152bdd996f0e3b2085d09ed9f4e9b8b3c8f17a30ffd9f825866af"
+  , "e132f637ca670f7f3945380df5c4e405b99f7ef84c3967e636ae03669e4cc961"
+  , "514ac593955a56ee7137554c124b141e51e8cdec8406bcf9135b68c58ce543dd"
+  , "2f8b9bf89dc3d01b4cafa0f7884092eb5dc4e1b5c1d0ea41b70e609c1e04688f" ]
 
 -- | `xm1_trace_wire::witness_progress`: core 0's block, core 1's block and the code bank.
 witnessBlock, witnessCore1Block, witnessBank, witnessBankEnd, witnessMagic :: Word32
@@ -2105,7 +2105,7 @@ stageColdCyclic bootPath sysPath prefix = do
 -- journal table).
 witnessControlParents :: [String]
 witnessControlParents =
-  [ "355a066256b0e43508f6ada5cca1379e8fd4235a73e4ac1fa20a895e15adc8ce" ]
+  [ "945ef8ea554fb98ba40d4be6d407f0744e852f91d850718cf4ea14fb58098f4d" ]
 
 -- | A witness control over the panel call on gate input 2d's path (`panelCall`), which runs in task context on core 0.
 -- `Withhold2d` returns 0 there without calling the driver. The fault controls put the shared panic's sequence there
@@ -2316,15 +2316,15 @@ stageColdJournalTable control bootPath sysPath elfPath manifestPaths = do
 -- lost-expiry and left-stopped controls.
 core1RegionsParents :: [String]
 core1RegionsParents =
-  [ "a2a26a849409c93f0c5cbf4d583677a8ed9da2e812b2aea84edf40f25913f6bc"
-  , "942a2b19ca151d8690f569f2b0a21eca6829c88de0d52972624d3735f714189e"
-  , "fb1123c3299b2150407afbb2df24ac447ea5dfaed7a5396809954014d6d6ede5"
-  , "899efdc68feb181f8173196ded3ea72c2e689a188fcfec250ac8abda11278088"
-  , "f961ae2dae177fb3473706f886062a3009b488b2a2b7f80f8ff8a266f94a6aff"
-  , "450f45f87754c8130fc7ed64fa55c940934947bae2b210b6ad62ab5d29d360d2"
-  , "5d06290c3a34e8dab093d258958c7177d6c66ddc39ba3d8c1a871bda25584472"
-  , "e67c4351efaba9139347bf9fe9a7e07dd78e072b71a6d72d4ae12f22f58155d6"
-  , "cc9412ba8a64750090457790760e790ed06a61e9f4265dc832809dc70639cd67" ]
+  [ "a577d321b8628bbb846dc5313a9c14496913a337d83c53f4d72e7e913aab8e8d"
+  , "7c6e4dc40399d8907fe6d7e6f17631cae35bfb17ae19b32c80634406b61980d0"
+  , "848406e2deed4ff6e46adc37c1342b8170d7ad287222f81b9db963131efb8231"
+  , "090dcfb32be8d2a018e0a553d570b5d534abb73bbd654c76be560dc998a2f87e"
+  , "18ff552f6e0e2bd0df594a01c0bbf774bc5ebb5a730a9df8affe6d759b1e5812"
+  , "6d9817f9311f1cb78faa6479326894a208002266902a43b43102c7b8c798a534"
+  , "16c2c70f8323fb750eebc4b0e1dd051b710dee51e5c4518e58af8091e3ec1481"
+  , "fddb793167619a3e94cea4fc175f33712e4d3e1cde5f28e85db29403369d5384"
+  , "7eeca43db66b7c5f422906bd2f7c23e11797095d0131f904facb343d5bc7791e" ]
 
 -- | The loader-A runs the Core1Regions passenger replaces, with the bytes they hold in a K7a parent: K6's
 -- `xm1_k6_core_index` first word `movne r0, #1`, and K2's retired `udf` fill after the data-queue send veneer.

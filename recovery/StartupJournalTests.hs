@@ -345,7 +345,7 @@ main = do
   let kd1Layout = layout { layoutRows = 0xe1c - 11 * 16, layoutWindows = layoutWindows layout ++ [(0x40a5b040, 0x40a5b050)] }
       kd1Groups = catalog
       kd1Words = [ (0x40b20300, 0x3150434c), (0x40b20308, 4 .|. (33 * 56) `shiftL` 5 .|. 9 `shiftL` 18), (0x40b20320, 1)
-                 , (0x40b20500, 0x31505943), (0x40b20584, 21)
+                 , (0x40b20500, 0x31505943), (0x40b20580, 21)
                  , (0x40a5b040, 0x34523143), (0x40a5b044, 1300), (0x40a5b048, 0x8003), (0x40a5b04c, 0x504daec1)
                  , (0x40b20600, 0x314e5457), (0x40b2061c, 196), (0x40b20638, 0xf), (0x40b20644, 0x00a01234) ]
       kd1Table = either error id (buildTable kd1Layout kd1Groups [])
