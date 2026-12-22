@@ -87,7 +87,6 @@ taskWindowAddress, taskWindowBytes :: Int
 taskWindowAddress = 0x40b20200
 taskWindowBytes = 0xb8
 
-<<<<<<< HEAD
 -- | `xm1_trace_wire::lifecycle_progress` `[BASE, BASE + WINDOW_BYTES)` through the uncached alias.
 lifecycleWindowAddress, lifecycleWindowBytes :: Int
 lifecycleWindowAddress = 0x40b20300
