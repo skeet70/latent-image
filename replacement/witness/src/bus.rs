@@ -10,9 +10,11 @@ pub trait Bus {
     fn test_terminal(&mut self);
     /// Whether this tick's leaf runs in the outermost interrupt: its entry sp is above `NESTED_TICK_SP`.
     fn outermost_tick(&mut self) -> bool;
-    /// The pc the outermost IRQ interrupted: word `IRQ_FRAME_PC` of its entry's frame, whose address the entry pushed
-    /// at `IRQ_FRAME_POINTER`.
-    fn interrupted_pc(&mut self) -> u32;
+    /// The pc this tick interrupted, and whether the tick is nested. An outermost tick (entry sp `OUTERMOST_TICK_SP`)
+    /// reads word `IRQ_FRAME_PC` of the frame whose address the IRQ entry pushed at `IRQ_FRAME_POINTER`; a nested
+    /// tick's entry pushed its frame on the current stack just above the callback's {r11, lr}, so the pc is at entry
+    /// sp + `NESTED_FRAME_PC`.
+    fn interrupted_pc(&mut self) -> (u32, bool);
     /// The banked lr of the mode the saved `spsr` names; 0 when that mode is the current one, whose lr the
     /// exception entry replaced.
     fn interrupted_lr(&mut self, spsr: u32) -> u32;
@@ -29,6 +31,7 @@ pub const NESTED_TICK_SP: u32 = 0x7000_1f80;
 /// interrupted SVC stack (`0x40204`..`0x40230`).
 pub const IRQ_FRAME_POINTER: u32 = 0x7000_1ffc;
 pub const IRQ_FRAME_PC: u32 = 0x1c;
+pub const NESTED_FRAME_PC: u32 = 8 + IRQ_FRAME_PC;
 
 /// The global lock word, and its value while core 0's IRQ entry (`0x402a0`) holds it, as it does in every core-0 tick.
 pub const GLOBAL_LOCK: u32 = 0x400c_0804;

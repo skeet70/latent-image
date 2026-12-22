@@ -75,6 +75,9 @@ pub fn status<B: Bus>(bus: &mut B, form: &Form) -> (u32, u32) {
     if bus.load32(base + core0::FAULT_A) != 0 {
         word |= status::CORE0_FAULT;
     }
+    if bus.load32(base + core0::INTERRUPTED_NESTED) != 0 {
+        word |= status::INTERRUPTED_NESTED;
+    }
     if bus.load32(base + core0::PHASE) != phase::STREAM {
         word |= status::LATCHED;
     }
@@ -152,7 +155,10 @@ fn frame_word<B: Bus>(bus: &mut B, form: &Form, kind: u32, index: u32, extra: u3
     }
     let (status_word, _) = status(bus, form);
     let progress_word = progress(bus, form);
-    read_word(bus, form.words[index as usize], status_word | extra, progress_word)
+    match form.words.get(index as usize) {
+        Some(&word) => read_word(bus, word, status_word | extra, progress_word),
+        None => 0,
+    }
 }
 
 /// One tick of `stream`: the next half-bit when the countdown ran out, the next frame after the last half-bit.
@@ -186,7 +192,7 @@ pub fn stream_step<B: Bus>(bus: &mut B, form: &Form, stream: Stream, extra: u32)
         None => slot < channel::SYNC_LIT,
         Some((index, bit, second)) => {
             let word = if bit == 0 && !second {
-                let word = frame_word(bus, form, shape >> 16, index, extra | (cycle & 0xff) << status::CYCLE_SHIFT);
+                let word = frame_word(bus, form, shape >> 16, index, extra | (cycle & status::CYCLE_MASK) << status::CYCLE_SHIFT);
                 bus.store32(stream.word, word);
                 word
             } else {
@@ -329,8 +335,9 @@ pub fn core0_tick<B: Bus>(bus: &mut B, form: &Form) {
     if bus.load32(base + core0::MAGIC) != page::MAGIC_VALUE {
         return;
     }
-    let pc = bus.interrupted_pc();
+    let (pc, nested) = bus.interrupted_pc();
     bus.store32(base + core0::INTERRUPTED_PC, pc);
+    bus.store32(base + core0::INTERRUPTED_NESTED, nested as u32);
     let tick = bus.load32(TICK_CELL);
     let flags = bus.load32(base + core0::FLAGS);
     // The `witness-k-stream` control: the stream never latches, as if a gate input were withheld.

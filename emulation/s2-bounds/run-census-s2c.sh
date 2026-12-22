@@ -9,7 +9,7 @@ printf '%s  %s\n' dbc31b5713b38a2085ef573c61929489b8204d2cca75425279a50484c12ac5
   9fed561b9b7c4250d57be1a21812a1ea255da78212fcd6d014c5ade5ff92868e "$i/c-s2c/owned/cold-render-sd.json" \
   c775d578707b866f25e0949621b4bbf1f1a807ed1a8219627db5c8badec7b1e1 "$i/c-s2t/owned/cold-display-sd.json" \
   0d15c94864838153ff8c88013ccec458feaf5865121b6e74c8a2c568f595e5e8 "$i/c-s2b/owned/cold-guard-sd.json" | sha256sum --strict -c > "$r/inputs.txt"
-sha256sum replacement/shim_check/G2Scan.hs "$s/inputs/x70view/function-ranges.json" >> "$r/inputs.txt"
+sha256sum replacement/shim_check/G2Scan.hs replacement/shim_check/Replacement/ShimCheck/ReferenceCensus.hs "$s/inputs/x70view/function-ranges.json" >> "$r/inputs.txt"
 # Rows: name entry low high kind. Entry extents are x70view function-ranges rows (55436fc85c); a word row
 # is the replaced word alone, with no entry excluded.
 cat > "$w/rows.txt" <<'ROWS'
@@ -58,7 +58,7 @@ IMAGES
   awk '$5=="word" {print $3}' "$w/rows.txt"
 } | while read -r a; do printf '%d\n' "$((a))"; done | sort -un > "$w/published.txt"
 cp "$w/rows.txt" "$w/images.txt" "$w/code.txt" "$w/published.txt" emulation/s2-bounds/run-census-s2c.sh emulation/s2-bounds/RowCensus.hs emulation/s2-bounds/RowCensusRules.hs "$r/"
-ghc -XGHC2021 -Wall -Werror -O1 -ihost/firmware -outputdir "$w/build" -o "$w/g2scan" replacement/shim_check/G2Scan.hs > "$r/build.log" 2>&1 || { tail -n 30 "$r/build.log"; exit 1; }
+ghc -XGHC2021 -Wall -Werror -O1 -ihost/firmware -ireplacement/shim_check -outputdir "$w/build" -o "$w/g2scan" replacement/shim_check/G2Scan.hs > "$r/build.log" 2>&1 || { tail -n 30 "$r/build.log"; exit 1; }
 "$w/g2scan" "$w/extents.txt" "$w/code.txt" "$w/images.txt" "$r/refs.tsv" | tee "$r/counts.txt"
 ghc -XGHC2021 -O1 -i/var/home/murph/Code/latent-image/bazel-bin/host -ihost -ihost/firmware -iemulation -iemulation/s2-bounds -ireplacement/startup_artifact \
   -outputdir "$w/build2" -o "$w/row-census" emulation/s2-bounds/RowCensus.hs >> "$r/build.log" 2>&1 || { tail -n 30 "$r/build.log"; exit 1; }
