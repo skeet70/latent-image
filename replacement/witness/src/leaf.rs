@@ -217,14 +217,14 @@ fn or_default(value: u32, default: u32) -> u32 {
 /// The test terminal (`page::trigger`). After the receipt shows play-complete, the first change of the USB rows'
 /// tick words arms it with the diagnostic stream word recorded, and `QUIET` ticks without a further change make it
 /// due; with no change for `DEADLINE` ticks after play-complete it is due unarmed. Once due, the first outermost tick
-/// that reads the global lock as `GLOBAL_LOCK_CORE0_IRQ` takes it. Nothing happens while K5's helper page is absent.
-/// Returns whether this tick took it.
+/// that reads the global lock as `GLOBAL_LOCK_CORE0_IRQ` takes it. Play-complete counts only while K5's helper page is
+/// present. Returns whether this tick took it.
 #[inline(never)]
 fn trigger_step<B: Bus>(bus: &mut B, form: &Form, tick: u32) -> bool {
     let Some(t) = form.trigger else { return false };
     let base = form.core0;
     let mut state = bus.load32(base + core0::TRIGGER);
-    if state & trigger::FIRED != 0 || bus.load32(t.helper_magic) != t.helper_magic_value {
+    if state & trigger::FIRED != 0 {
         return false;
     }
     if state & trigger::DUE == 0 {
@@ -250,11 +250,12 @@ fn trigger_step<B: Bus>(bus: &mut B, form: &Form, tick: u32) -> bool {
 #[inline(always)]
 fn arm_step<B: Bus>(bus: &mut B, form: &Form, t: Trigger, tick: u32, state: u32) -> u32 {
     let base = form.core0;
+    if state & trigger::PLAYED == 0 && (bus.load32(t.helper_magic) != t.helper_magic_value || bus.load32(t.phase) != t.played)
+    {
+        return state;
+    }
     let stamp = bus.load32(t.row_words[0]).wrapping_add(bus.load32(t.row_words[1]));
     if state & trigger::PLAYED == 0 {
-        if bus.load32(t.phase) != t.played {
-            return state;
-        }
         bus.store32(base + core0::ACTIVITY_STAMP, stamp);
         let deadline = or_default(bus.load32(base + core0::DEADLINE), page::DEFAULT_DEADLINE);
         bus.store32(base + core0::DUE_TICK, tick.wrapping_add(deadline));

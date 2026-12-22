@@ -1843,7 +1843,7 @@ witnessControlParents =
   , "c3e9b868723cd78aa3de14eefc6cee90c6cc9842a0ad54ead45968151e7f6755"
   , "077d012fc1d94cba1e52cb485322d6237e19200e16555a901b1d1a7110e9cd2f"
   , "df4bb5c3a110e68741fc57217be98aef47b35fada0a2c65d574e025d37907efa"
-  , "ba279da1d8c5d287b4239948bb703e05609ecd2fb26b8feef31eb44f0274d2e5" ]
+  , "a45e4a338a3cec289c6342c1873bcbb42a970dfdebeee4c62d4f7d4f4bb08e5b" ]
 
 -- | A witness control over the panel call on gate input 2d's path (`panelCall`), which runs in task context on core 0.
 -- `Withhold2d` returns 0 there without calling the driver. The fault controls put the shared panic's sequence there
