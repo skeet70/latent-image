@@ -1817,8 +1817,10 @@ witnessControlParents =
 -- (`Unit::Witness` in r0, `controlLine` in r1, `svc #SVC_IMMEDIATE`, `b .`). `HeldLock` first enters the image4
 -- critical pair `0x7235d8`; `TimerStopped` first stores 0 to the tick timer's control word `0xfff91008`, as stock does
 -- at `0x40c08`; `NestedFault` also puts a stock-form `svc #0x1010` at `0x41670` in the stock log routine W2 branches to.
--- `RetiredUdf` calls `retiredFill`, a `udf` in a retired fill.
-data WitnessControl = Withhold2d | HeldLock | NestedFault | TimerStopped | RetiredUdf deriving (Eq, Enum, Bounded)
+-- `RetiredUdf` calls `retiredFill`, a `udf` in a retired fill. `GuardFetch` calls `guardedFetch`, inside stock's
+-- no-access plain-window guard.
+data WitnessControl = Withhold2d | HeldLock | NestedFault | TimerStopped | RetiredUdf | GuardFetch
+  deriving (Eq, Enum, Bounded)
 
 witnessControlName :: WitnessControl -> String
 witnessControlName Withhold2d = "withhold-2d"
@@ -1826,6 +1828,7 @@ witnessControlName HeldLock = "held-lock"
 witnessControlName NestedFault = "nested-fault"
 witnessControlName TimerStopped = "timer-stopped"
 witnessControlName RetiredUdf = "udf"
+witnessControlName GuardFetch = "prefetch-abort"
 
 -- | Panic lines of `Unit::Witness` after `witness_line::TEST_TERMINAL`.
 controlLine :: WitnessControl -> Word32
@@ -1834,6 +1837,7 @@ controlLine HeldLock = 2
 controlLine NestedFault = 3
 controlLine TimerStopped = 4
 controlLine RetiredUdf = 5
+controlLine GuardFetch = 6
 
 -- | Core 0's `HALF_BIT` the control sets: 1 tick for the timer-driven fault controls, so W2's three cycles fit
 -- observe-native-run's 30 s. `TimerStopped` keeps the parent's: with the timer stopped a half-bit is `HALF_BIT`
@@ -1859,6 +1863,13 @@ retiredFill, trapFill :: Word32
 retiredFill = 0x48ee0
 trapFill = 0xe7f000f0
 
+-- | Image 4 guards the plain-image window of the table descriptor at `guardDescriptor` (`0x1100000`, `0x360000`) with
+-- no-access MPU regions 5-7 (`0x73bcdc`, `0x61c700`). `guardedFetch` lies in the window after its last extent, where
+-- the prefetch handler `0x61c73c` finds no extent row (`0x73bfec`) and enters the dispatcher with kind 3.
+guardDescriptor, guardedFetch :: Word32
+guardDescriptor = 0x61c1a4
+guardedFetch = 0x1450000
+
 controlPatches :: WitnessControl -> Either String [(Word32, [Word32], [Word32])]
 controlPatches control = case control of
   Withhold2d -> Right [panel [0xe3a00000]]
@@ -1869,6 +1880,9 @@ controlPatches control = case control of
   TimerStopped -> Right [panel ([0xe3012008, 0xe34f2ff9, 0xe3a03000, 0xe5823000] ++ panic)]
   RetiredUdf -> do
     call <- branch Call panelCall retiredFill
+    Right [panel [call]]
+  GuardFetch -> do
+    call <- branch Call panelCall guardedFetch
     Right [panel [call]]
   where
     -- `Unit::Witness`, and `svc #xm1_witness_panic::SVC_IMMEDIATE`.
@@ -1904,6 +1918,9 @@ stageWitnessControl name bootPath sysPath = do
   H.ensure (sha parent `elem` witnessControlParents && sha sys == coldSysDigest) "the stage requires an admitted parent FFBOOT and FFSYS"
   H.ensure (control /= RetiredUdf || U.word32At parent (fromIntegral retiredFill) == trapFill)
     "the parent's retired fill word is not the trap fill"
+  H.ensure (control /= GuardFetch
+      || map (U.word32At parent . fromIntegral) [guardDescriptor + 4, guardDescriptor + 8] == [0x1100000, 0x360000])
+    "the parent's guard descriptor is not the plain-image window"
   patches <- checked (controlPatches control)
   half <- traverse (recordWithHalfBit parent) (controlHalfBit control)
   let words32 = B.concat . map U.putWord32
@@ -2163,7 +2180,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-own-first PARENT_FFBOOT PARENT_FFSYS K6_A_PREFIX"
       ,"       stage-root-telemetry cold-tasks PARENT_FFBOOT PARENT_FFSYS K7A_A_PREFIX"
       ,"       stage-root-telemetry cold-witness PARENT_FFBOOT PARENT_FFSYS WITNESS_K_PREFIX"
-      ,"       stage-root-telemetry cold-witness-control (withhold-2d | held-lock | nested-fault | timer-stopped | udf) PARENT_FFBOOT PARENT_FFSYS"
+      ,"       stage-root-telemetry cold-witness-control (withhold-2d | held-lock | nested-fault | timer-stopped | udf | prefetch-abort) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry (cold-file-service | cold-journal-read-probe | cold-journal-write-probe) PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF"
       ,"       stage-root-telemetry cold-journal-startup-probe PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
       ,"       stage-root-telemetry cold-journal-startup-workers PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
