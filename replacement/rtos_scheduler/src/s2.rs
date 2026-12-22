@@ -108,7 +108,9 @@ global_asm!(
 "#
 );
 
-// The control's select leaves FPEXC as the previous task left it, at the same length.
+// The control's select leaves FPEXC as the previous task left it, at the same length. Expected on a full-system run:
+// a task inherits the previous task's enabled VFP, so each task's lazy-VFP trap count (`0x40100` hits by TPIDRURW)
+// falls below the twin's, and the owner word `0x4dad4` changes less often.
 #[cfg(feature = "no-fpexc-clear-control")]
 global_asm!(
     r#"
