@@ -2164,7 +2164,7 @@ stageColdCyclic bootPath sysPath prefix = do
 -- journal table).
 witnessControlParents :: [String]
 witnessControlParents =
-  [ "945ef8ea554fb98ba40d4be6d407f0744e852f91d850718cf4ea14fb58098f4d" ]
+  [ "36b46c953ec023d67bc9993f76168d3cc6c0ae7f8757c4ac8d399d6d034f9930" ]
 
 -- | A witness control over the panel call on gate input 2d's path (`panelCall`), which runs in task context on core 0.
 -- `Withhold2d` returns 0 there without calling the driver. The fault controls put the shared panic's sequence there
