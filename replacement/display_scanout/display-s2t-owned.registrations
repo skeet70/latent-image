@@ -1,0 +1,7 @@
+# KIND API TARGET REGISTRANT CONTEXT; checked by //host/firmware:registration-check (emulation/s2-bounds/run-registrations.sh).
+irq-handler interrupt-register 0x6c6eb0 self interrupt
+irq-handler interrupt-register 0x6c70e4 self interrupt
+irq-handler interrupt-register 0x6cb0d8 self interrupt
+irq-handler irq-define-a 0x6c6eb0 stock interrupt
+irq-handler irq-define-a 0x6c70e4 stock interrupt
+irq-handler irq-define-a 0x6cb0d8 stock interrupt

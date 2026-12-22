@@ -1,0 +1,3 @@
+# KIND API TARGET REGISTRANT CONTEXT; checked by //host/firmware:registration-check (emulation/s2-bounds/run-registrations.sh).
+timer-entry timer-insert-a xm1_rtos_scheduler_delay_completion self tick-masked
+# s3d_timed_sleep_body also arms xm1_rtos_scheduler_timeout; no KD1 route reaches it.

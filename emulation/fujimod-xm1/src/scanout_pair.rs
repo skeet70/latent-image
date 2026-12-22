@@ -3,6 +3,7 @@
 //! continuous fetch/write guard over the retired bodies and the owned fixed range.
 
 mod scanout_pair_laws;
+mod scanout_pair_registrations;
 mod scanout_pair_route;
 
 use fujimod_emulator::board::factory::MemoryMap;
@@ -702,6 +703,9 @@ struct Run<'a> {
     timing_writes: Vec<serde_json::Value>,
     store_hits: Vec<StoreHit>,
     forced_selections: u64,
+    registrations: Option<scanout_pair_registrations::Registrations>,
+    /// Registration entries no other observer arms: a stop there records the call and resumes without a drain.
+    registration_only: BTreeSet<u32>,
     /// An owned role's offset from the stock route's ticks, set at each frame-aligned press.
     shift: i64,
 }
@@ -810,8 +814,12 @@ impl Run<'_> {
             let hits: Vec<_> = self.machine.traces.hits.drain(..).collect();
             require(hits.len() == 1 && hits[0].core < 2, "scanout stop carries other than one hit")?;
             let core = hits[0].core;
-            self.drain(true)?;
             let pc = register(&self.machine, core, 15)?;
+            if let (Some(registrations), Some(api)) = (&mut self.registrations, scanout_pair_registrations::Api::at(pc)) {
+                registrations.record(&self.machine, core, api)?;
+                if self.registration_only.contains(&pc) { continue; }
+            }
+            self.drain(true)?;
             let now = self.machine.session.board.now();
             if self.watched.contains(&(pc & !ALIAS)) && in_windows(&self.watch_ticks, now) {
                 self.store_hits.push(store_hit(&self.machine, core, pc & !ALIAS, self.store_hits.len(), self.stack_words)?);
@@ -998,7 +1006,13 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
         .transpose().map_err(|error| error.to_string())?.unwrap_or_default();
     let forced = if inputs.route.engine_zero() { vec![SELECTION_COPY, SELECTION_COPY | ALIAS] } else { Vec::new() };
     let forced: Vec<u32> = forced.into_iter().chain(watched.iter().flat_map(|pc| [*pc, *pc | ALIAS])).collect();
-    let armed: BTreeSet<u32> = Entry::ALL.into_iter().flat_map(|entry| [entry.address(), entry.address() | ALIAS]).chain(forced).collect();
+    let mut armed: BTreeSet<u32> = Entry::ALL.into_iter().flat_map(|entry| [entry.address(), entry.address() | ALIAS]).chain(forced).collect();
+    let registrations = scanout_pair_registrations::Registrations::from_env();
+    let registration_only: BTreeSet<u32> = if registrations.is_some() {
+        scanout_pair_registrations::Api::ALL.into_iter().flat_map(|api| [api.entry(), api.entry() | ALIAS])
+            .filter(|address| !armed.contains(address)).collect()
+    } else { BTreeSet::new() };
+    armed.extend(registration_only.iter().copied());
     machine.traces.bound_full_registers(std::num::NonZeroUsize::new(HIT_LIMIT).ok_or("invalid hit limit")?);
     machine.traces.arm(&machine.session, armed.iter().map(|address| (*address, LABEL.into())).collect())?;
     machine.traces.stop_labels = [LABEL.into()].into_iter().collect();
@@ -1014,12 +1028,13 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     require(fetch_profile.is_none() || !watch_ticks.is_empty(), "XM1_SCANOUT_FETCH_PROFILE needs XM1_SCANOUT_WATCH_TICKS")?;
     let irq_events = std::env::var("XM1_SCANOUT_IRQ_EVENTS").ok().map(|value| value.parse::<usize>().map_err(|error| error.to_string())).transpose()?;
     if irq_events.is_some() { machine.session.board.observe_transactions(irq_events); }
-    let mut run = Run { inputs, machine, observer, watch: None, maps, points: Vec::new(), checkpoints: Vec::new(), frames: Vec::new(), forced_selections: 0, watched, stack_words, watch_ticks, fetch_profile, irq_events, timing_writes: Vec::new(), store_hits: Vec::new(), shift: 0 };
+    let mut run = Run { inputs, machine, observer, watch: None, maps, points: Vec::new(), checkpoints: Vec::new(), frames: Vec::new(), forced_selections: 0, watched, stack_words, watch_ticks, fetch_profile, irq_events, timing_writes: Vec::new(), store_hits: Vec::new(), registrations, registration_only, shift: 0 };
     run.begin()?;
     let result = if inputs.route.sd() { run.sd_route(vector_tick) } else { run.route() };
     let drained = run.drain(false);
-    let Run { machine, observer, points, checkpoints, frames, forced_selections, store_hits, watched, watch_ticks, fetch_profile, irq_events, timing_writes, .. } = run;
+    let Run { machine, observer, points, checkpoints, frames, forced_selections, store_hits, watched, watch_ticks, fetch_profile, irq_events, timing_writes, registrations, .. } = run;
     write(&output.join("timing-writes.json"), &serde_json::to_vec(&timing_writes).map_err(|error| error.to_string())?)?;
+    if let Some(registrations) = &registrations { write(&output.join("registrations.json"), &registrations.json()?)?; }
     if !watched.is_empty() { write(&output.join("store-hits.json"), &serde_json::to_vec(&store_hits).map_err(|error| error.to_string())?)?; }
     if let Some(rows) = fetch_profile { write(&output.join("fetch-profile.json"), &serde_json::to_vec(&rows).map_err(|error| error.to_string())?)?; }
     if irq_events.is_some() {
