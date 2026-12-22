@@ -38,12 +38,10 @@ readReceipt bridge directory file scope = do
                                                 , RouteWindow 7 taskWindowAddress taskWindowBytes "owned task-service counters"
                                                 , RouteWindow 8 lifecycleWindowAddress lifecycleWindowBytes "owned task lifecycle counters"
                                                 , RouteWindow 9 cyclicWindowAddress cyclicWindowBytes "owned cyclic handler counters"
-                                                , RouteWindow 10 core1FirstAddress core1RecordBytes "core-1 MPU regions, first record"
-                                                , RouteWindow 11 (core1FirstAddress + core1RecordBytes) core1RecordBytes
-                                                    "core-1 MPU regions, settled record"
-                                                , RouteWindow 12 (core1FirstAddress + 2 * core1RecordBytes) core1TailBytes
+                                                , RouteWindow 10 core1SettledAddress core1RecordBytes "core-1 MPU regions, settled record"
+                                                , RouteWindow 11 (core1SettledAddress + core1RecordBytes) core1TailBytes
                                                     "core-1 MPU regions, settled sample log"
-                                                , RouteWindow 13 witnessWindowAddress witnessWindowBytes "witness core-0 block" ])
+                                                , RouteWindow 12 witnessWindowAddress witnessWindowBytes "witness core-0 block" ])
         FilesAndDecode -> (224, 164, qualifyCompactPlay, [])
       alias = fromIntegral base + 0x40000000
       windows = [ RouteWindow 0 0x40aca400 32 "fixed boot header"
@@ -89,6 +87,7 @@ taskWindowAddress, taskWindowBytes :: Int
 taskWindowAddress = 0x40b20200
 taskWindowBytes = 0xb8
 
+<<<<<<< HEAD
 -- | `xm1_trace_wire::lifecycle_progress` `[BASE, BASE + WINDOW_BYTES)` through the uncached alias.
 lifecycleWindowAddress, lifecycleWindowBytes :: Int
 lifecycleWindowAddress = 0x40b20300
@@ -105,12 +104,12 @@ witnessWindowAddress, witnessWindowBytes :: Int
 witnessWindowAddress = 0x40b20600
 witnessWindowBytes = 0x80
 
--- | `xm1_trace_wire::core1_regions` `BASE + FIRST` through the uncached alias, and `RECORD_BYTES`; the settled record
--- follows, then `[SEEN, BYTES)`.
-core1FirstAddress, core1RecordBytes, core1TailBytes :: Int
-core1FirstAddress = 0x40a5afc0
+-- | `xm1_trace_wire::core1_regions` `BASE + SETTLED` through the uncached alias, and `RECORD_BYTES`; `[SEEN, BYTES)`
+-- follows.
+core1SettledAddress, core1RecordBytes, core1TailBytes :: Int
+core1SettledAddress = 0x40a5b040
 core1RecordBytes = 0x80
-core1TailBytes = 0x20
+core1TailBytes = 0x30
 
 word32 :: B.ByteString -> Int -> Word32
 word32 bytes offset = sum [fromIntegral (B.index bytes (offset + i)) * 256 ^ i | i <- [0 .. 3]]

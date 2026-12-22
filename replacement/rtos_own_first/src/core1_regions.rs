@@ -3,11 +3,19 @@
 //! its first word `movne r0, #1` becomes `bne xm1_core1_regions`, so core 0 runs K6's words unchanged. The passenger
 //! returns 1 with the CPSR it was entered with, flags included, uses r0-r3 and r12 only and takes no stack.
 //!
-//! The first record is taken on core 1's first call. The settled record is first taken on the first task-context call
+//! The page's first-record slot stays zero. The settled record is first sampled on the first task-context call
 //! at least `SETTLE_TICKS` ticks after core 1 first read image 4's saved plain window as (nonzero base, length 0): the
 //! flashloader worker 0x73bc54 then has cleared regions 5-7 on core 0 (0x73bdd8) and released core 1's wait job
-//! whose completion 0x73bc34 clears them on core 1. It is taken again on the first task-context calls at least
-//! `REPEAT_TICKS` after that first settled sample, each repeat overwriting the record.
+//! whose completion 0x73bc34 clears them on core 1. It is sampled again on the first task-context calls at least
+//! `REPEAT_TICKS` after that first sample, each repeat overwriting the record.
+//!
+//! A sampling pass zeroes the done word, reads the region registers with IRQ masked and stores them raw. Each later
+//! call then folds one word into the CRC, with IRQ masked; after the last word it stores the CRC, the `LOG` row and
+//! finally the done word.
+//!
+//! A call before the page's `DUE` tick reads the tick cell and `DUE`, compares and returns. A pass sets `DUE` to 0
+//! until the CRC completes, then to the next repeat's tick, or `DONE_TICKS` ahead after the last; a call that samples
+//! nothing sets it `POLL_TICKS` ahead.
 //!
 //! The record's MPUIR word is written 0: FujiMod's R4F guard refuses the MPUIR read outside the RAM-push bridge.
 //!
@@ -21,8 +29,7 @@ use xm1_trace_wire::core1_regions as page;
 const PAGE: u32 = page::ALIAS | page::BASE;
 const SAMPLE_STEP: u32 = 0x0100_0000;
 const _: () = assert!(page::FIRST == 0 && page::SETTLED_SAMPLES == 3 && page::REPEAT_TICKS.len() == 2);
-const _: () = assert!(page::SETTLED_MAGIC == page::FIRST_MAGIC + SAMPLE_STEP);
-const _: () = assert!(page::LOG - page::SETTLED == 0x88 && page::LOG_ROW_BYTES == 8);
+const _: () = assert!(page::LOG == 0x108 && page::LOG_ROW_BYTES == 8 && page::CRC + 4 == page::SAMPLED);
 
 global_asm!(
     ".pushsection .text.core1_regions_hook, \"ax\", %progbits",
@@ -35,7 +42,7 @@ global_asm!(
     ".popsection",
 );
 
-// Before label 2, r2 holds the record's next done value and r12 the record.
+// Past label 7, r3 holds the entry CPSR and r12 the page. Before label 2, r2 holds the record's next done value.
 #[cfg(not(feature = "no-sample-control"))]
 global_asm!(
     ".pushsection .text.core1_regions, \"ax\", %progbits",
@@ -46,18 +53,27 @@ global_asm!(
     "mrs r3, cpsr",
     "movw r12, #{page_low}",
     "movt r12, #{page_high}",
+    "movw r0, #{tick_low}",
+    "movt r0, #{tick_high}",
+    "ldr r0, [r0]",
+    "ldr r2, [r12, #{due}]",
+    "subs r0, r0, r2",
+    "bpl 7f",
+    "mov r0, #1",
+    "msr cpsr_fc, r3",
+    "bx lr",
+    "7:",
+    "ldr r0, [r12, #{crc_pos}]",
+    "cmp r0, #0",
+    "bne 3f",
     "movw r2, #{magic_low}",
     "movt r2, #{last_high}",
     "ldr r0, [r12, #{settled}]",
     "cmp r0, r2",
-    "beq 9f",
+    "beq 8f",
     "sub r2, r2, #{repeats_step}",
     "cmp r0, r2",
     "bhs 5f",
-    "sub r2, r2, #{step}",
-    "ldr r0, [r12, #{done}]",
-    "cmp r0, r2",
-    "bne 2f",
     "movw r0, #{window_low}",
     "movt r0, #{window_high}",
     "ldr r2, [r0, #4]",
@@ -86,9 +102,8 @@ global_asm!(
     "str r0, [r12, #{anchor}]",
     "movw r2, #{magic_low}",
     "movt r2, #{settled_high}",
-    "add r12, r12, #{settled}",
     "b 2f",
-    // Settled sample 1 or 2 taken: r0 its done value, r2 the first settled one.
+    // Settled sample 1 or 2 published: r0 its done value, r2 the first one's.
     "5:",
     "cmp r0, r2",
     "moveq r2, #{repeat_first}",
@@ -107,13 +122,14 @@ global_asm!(
     "bne 9f",
     "ldr r2, [r12, #{settled}]",
     "add r2, r2, #{step}",
-    "add r12, r12, #{settled}",
+    // The sampling pass. The record's CRC word holds the next done value as the CRC's first input word.
     "2:",
     "cpsid i",
+    "str r2, [r12, #{pending}]",
+    "add r12, r12, #{settled}",
     "mov r0, #0",
     "str r0, [r12, #{done}]",
     "dmb",
-    // The CRC word holds the next done value until the CRC replaces it.
     "str r2, [r12, #{crc}]",
     "str r1, [r12, #{identity}]",
     "str r3, [r12, #{cpsr}]",
@@ -144,42 +160,74 @@ global_asm!(
     "isb",
     "mrc p15, 0, r0, c6, c2, 0",
     "str r0, [r12, #{rgnr_restored}]",
-    // CRC-32 over the done value, then the words [SAMPLED, CPSR); the four EORs apply the reflected polynomial
+    "sub r12, r12, #{settled}",
+    "mvn r0, #0",
+    "str r0, [r12, #{crc_state}]",
+    "mov r0, #{crc}",
+    "str r0, [r12, #{crc_pos}]",
+    "mov r0, #0",
+    "str r0, [r12, #{due}]",
+    "b 0f",
+    // One CRC-32 word: the record word at CRC_POS into CRC_STATE; the four EORs apply the reflected polynomial
     // 0xedb88320.
-    "ldr r2, [r12, #{crc}]",
-    "mvn r1, r2",
-    "add r0, r12, #{sampled}",
     "3:",
-    "mov r2, #32",
+    "cpsid i",
+    "ldr r1, [r12, #{crc_state}]",
+    "add r2, r12, #{settled}",
+    "ldr r0, [r2, r0]",
+    "eor r1, r1, r0",
+    "mov r0, #32",
     "4:",
     "lsrs r1, r1, #1",
     "eorcs r1, r1, #0xed000000",
     "eorcs r1, r1, #0x00b80000",
     "eorcs r1, r1, #0x00008300",
     "eorcs r1, r1, #0x00000020",
-    "subs r2, r2, #1",
+    "subs r0, r0, #1",
     "bne 4b",
-    "sub r2, r0, r12",
-    "cmp r2, #{cpsr}",
-    "ldrlo r2, [r0], #4",
-    "eorlo r1, r1, r2",
-    "blo 3b",
+    "str r1, [r12, #{crc_state}]",
+    "ldr r0, [r12, #{crc_pos}]",
+    "add r0, r0, #4",
+    "cmp r0, #{cpsr}",
+    "strlo r0, [r12, #{crc_pos}]",
+    "blo 0f",
+    // The last word: the CRC, the LOG row, CRC_POS idle, then the done word and DUE.
     "mvn r1, r1",
-    "ldr r2, [r12, #{crc}]",
-    "str r1, [r12, #{crc}]",
-    // A settled sample's tick and CRC also go to its LOG row.
-    "lsr r0, r2, #24",
-    "subs r0, r0, #{settled_byte}",
-    "blo 6f",
+    "str r1, [r2, #{crc}]",
+    "ldr r0, [r12, #{pending}]",
+    "lsr r0, r0, #24",
+    "sub r0, r0, #{settled_byte}",
     "add r0, r12, r0, lsl #3",
-    "ldr r1, [r12, #{tick}]",
-    "str r1, [r0, #{log}]",
-    "ldr r1, [r12, #{crc}]",
     "str r1, [r0, #{log_crc}]",
-    "6:",
+    "ldr r1, [r2, #{tick}]",
+    "str r1, [r0, #{log}]",
+    "mov r0, #0",
+    "str r0, [r12, #{crc_pos}]",
+    "ldr r0, [r12, #{pending}]",
     "dmb",
-    "str r2, [r12, #{done}]",
+    "str r0, [r2, #{done}]",
+    "lsr r0, r0, #24",
+    "ldr r1, [r12, #{anchor}]",
+    "cmp r0, #{settled_byte}",
+    "addeq r1, r1, #{repeat_first}",
+    "cmp r0, #{second_byte}",
+    "addeq r1, r1, #{repeat_second}",
+    "cmp r0, #{last_byte}",
+    "addeq r1, r1, #{done_ticks}",
+    "str r1, [r12, #{due}]",
+    "b 0f",
     "9:",
+    "mov r1, #{poll}",
+    "b 6f",
+    "8:",
+    "mov r1, #{done_ticks}",
+    "6:",
+    "movw r0, #{tick_low}",
+    "movt r0, #{tick_high}",
+    "ldr r0, [r0]",
+    "add r0, r0, r1",
+    "str r0, [r12, #{due}]",
+    "0:",
     "mov r0, #1",
     "msr cpsr_fc, r3",
     "bx lr",
@@ -187,16 +235,23 @@ global_asm!(
     ".popsection",
     page_low = const PAGE & 0xffff,
     page_high = const PAGE >> 16,
-    magic_low = const page::FIRST_MAGIC & 0xffff,
+    magic_low = const page::SETTLED_MAGIC & 0xffff,
     settled_high = const page::SETTLED_MAGIC >> 16,
     last_high = const (page::SETTLED_MAGIC + (page::SETTLED_SAMPLES - 1) * SAMPLE_STEP) >> 16,
     step = const SAMPLE_STEP,
     repeats_step = const (page::SETTLED_SAMPLES - 1) * SAMPLE_STEP,
     settled_byte = const page::SETTLED_MAGIC >> 24,
+    second_byte = const (page::SETTLED_MAGIC + SAMPLE_STEP) >> 24,
+    last_byte = const (page::SETTLED_MAGIC + 2 * SAMPLE_STEP) >> 24,
+    due = const page::DUE,
+    pending = const page::PENDING,
+    crc_state = const page::CRC_STATE,
+    crc_pos = const page::CRC_POS,
+    poll = const page::POLL_TICKS,
+    done_ticks = const page::DONE_TICKS,
     settled = const page::SETTLED,
     done = const page::DONE,
     crc = const page::CRC,
-    sampled = const page::SAMPLED,
     window_low = const page::SAVED_WINDOW & 0xffff,
     window_high = const page::SAVED_WINDOW >> 16,
     context_low = const page::HANDLER_CONTEXT_B & 0xffff,
@@ -208,8 +263,8 @@ global_asm!(
     settle = const page::SETTLE_TICKS,
     repeat_first = const page::REPEAT_TICKS[0],
     repeat_second = const page::REPEAT_TICKS[1],
-    log = const page::LOG - page::SETTLED,
-    log_crc = const page::LOG - page::SETTLED + 4,
+    log = const page::LOG,
+    log_crc = const page::LOG + 4,
     identity = const page::IDENTITY,
     cpsr = const page::CPSR,
     rgnr = const page::RGNR,

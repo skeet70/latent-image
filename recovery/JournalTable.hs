@@ -47,7 +47,7 @@ catalog =
   , Page "cyclic" 0xb20500 0x84 0x31505943 [(0x000, 4), (0x008, 4), (0x00c, 4), (0x080, 4)] uncached
   -- The core-1 region passenger's settled record head: done word, tick, CP14 identity and CRC32. It has no staged
   -- magic; core 1 writes the done word.
-  , Page "core1_regions" 0xa5afc0 0x120 0 [(0x080, 16)] uncached
+  , Page "core1_regions" 0xa5afc0 0x130 0 [(0x080, 16)] uncached
   -- Witness core 0's block: the magic, the lamp store count, the trigger bits and the diagnostic stream word at the arm.
   , Page "witness" 0xb20600 0x100 0x314e5457 [(0x000, 4), (0x01c, 4), (0x038, 4), (0x044, 4)] uncached ]
 

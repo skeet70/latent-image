@@ -2462,7 +2462,7 @@ core1RegionsRuns =
 -- | `xm1_trace_wire::core1_regions` `[BASE, BASE + BYTES)`, which core 1 writes in the owned role.
 core1RegionsPage, core1RegionsPageBytes :: Word32
 core1RegionsPage = 0xa5afc0
-core1RegionsPageBytes = 0x120
+core1RegionsPageBytes = 0x130
 
 -- | Core1Regions: the hook word and the passenger over their K7a runs and the record's build id. The record body is
 -- the parent's. The twin carries the record change alone.
