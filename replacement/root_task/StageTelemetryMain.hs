@@ -1926,7 +1926,6 @@ stageColdWitness bootPath sysPath prefix = do
   B.writeFile (work </> "stock-role-ffboot.bin") twin
   writeColdStage bootPath sys owned [("cold-witness-sd.json", report)]
 
-<<<<<<< HEAD
 -- | The K7a images the lifecycle stage accepts, with their role: KD1's K7a owned and full stock twin, its
 -- lost-wake, lost-queued and no-dispatch-request controls, then K7a over K5's short-arm (zero-deadline) control
 -- rebased under K6T.
