@@ -12,7 +12,6 @@ import Data.Either (isLeft)
 import Data.List (find, isPrefixOf, isSuffixOf, sort, sortOn)
 import Data.Maybe (fromMaybe, isJust)
 import Data.Word (Word32)
-import Numeric (showHex)
 import qualified Emulation.Image4Staging as I
 import qualified Emulation.PlaybackOwned as Playback
 import qualified Emulation.Sha256 as SHA
@@ -31,7 +30,8 @@ import qualified Replacement.PlainLoad.Artifact as Plain
 import qualified Replacement.Record5Staging as Record5
 import qualified Replacement.RootTask.Artifact as Root
 import qualified Replacement.Saclac.RenderUnit as RenderUnit
-import qualified Replacement.ShimCheck.ReferenceCensus as Census
+import qualified Replacement.RootTask.WitnessPlacement as Placement
+import Replacement.RootTask.WitnessPlacement (trapFill)
 import qualified Replacement.StartupArtifact.Adapters as App
 import qualified Replacement.StartupArtifact.Application as App
 import qualified Replacement.StartupArtifact.Compose as App
@@ -1787,40 +1787,10 @@ stackGuardTask = 0x828094
 stackGuardThunk = 0x4b41c
 stackGuardUnit = 0x10
 
--- | The retired fill the witness stages place code in, as the lineage's manifests declare it: K2's run "blocks"
--- (`k2-cold-queues-sd.json`) and K1's domain-B timer extent (`k1-cold-timer-sd.json` `timer`). Placed words must hold
--- `trapFill` in the parent.
-witnessRetiredRuns :: [(Word32, Word32)]
-witnessRetiredRuns = [(0x4b41c, 0x4bd4c), (0xd4a10, 0xd4eec)]
-
--- | The images G2's census scans (`emulation/s2-bounds/run-census-k1.sh`): loaders A and B, image 4, the fixed bank,
--- image 5 and the plain image, as base and length in the FFBOOT.
-censusImages :: [(Word32, Word32)]
-censusImages = [(0x40000, 0xdae0), (0xd0000, 0xdaa0), (0x61c400, 0x282800), (0xaca400, 0x127600), (0xbf1a00, 0x4f1e60),
-  (0x1100000, 0x360000)]
-
--- | A code patch `(pc, bytes)` outside the bank and `witnessRetiredRuns` is refused when G2's reference census finds an
--- aligned word of `censusImages`, outside the patch, naming an address inside it other than `pc`: a stock pointer or
--- pointer table. As in G2's rows, a reference to the patch's first word is its entry; every patch there replaces stock
--- code in place. A patch inside a retired run is refused unless every word it replaces is `trapFill`.
-checkWitnessPatches :: B.ByteString -> [(Word32, B.ByteString)] -> Either String [Value]
-checkWitnessPatches parent patches = do
-  let within (low, high) (pc, bytes) = low <= pc && pc + fromIntegral (B.length bytes) <= high
-      inRetired patch = any (`within` patch) witnessRetiredRuns
-      inBank = within (witnessBank, witnessBankEnd)
-      checked' = [patch | patch <- patches, not (inBank patch), not (inRetired patch)]
-      extents = [Census.Extent pc pc (pc + fromIntegral (B.length bytes)) | (pc, bytes) <- checked']
-      images = [(base, atOffset parent base (fromIntegral (min size (fromIntegral (B.length parent) - base)))) | (base, size) <- censusImages]
-      hits = if null extents then [] else Census.references (const False) images extents
-      unfilled = [pc | patch@(pc, bytes) <- patches, inRetired patch
-                 , any (\at -> U.word32At parent (fromIntegral at) /= trapFill) [pc, pc + 4 .. pc + fromIntegral (B.length bytes) - 4]]
-      hex at = "0x" ++ showHex at ""
-  if not (null hits)
-    then Left ("stock words address witness patches: " ++ unwords
-      [hex (Census.referenceSite h) ++ "->" ++ hex (Census.referenceTarget h) | h <- take 16 hits])
-    else if not (null unfilled)
-      then Left ("witness code would replace retired words that are not the trap fill at " ++ unwords (map hex unfilled))
-      else Right [object ["start" .= pc, "end" .= (pc + fromIntegral (B.length bytes))] | patch@(pc, bytes) <- patches, inRetired patch]
+-- | `Placement.checkWitnessPatches` with its `occupied` spans as report objects.
+witnessOccupied :: B.ByteString -> [(Word32, B.ByteString)] -> Either String [Value]
+witnessOccupied parent patches =
+  map (\(start, end) -> object ["start" .= start, "end" .= end]) <$> Placement.checkWitnessPatches parent patches
 
 -- | `movw/movt r1, stackGuardTask`, `ldr r1, [r1]`, `mov r0, stackGuardUnit`, `svc #0x57544e`, `b .`.
 stackGuardThunkWords :: [Word32]
@@ -1870,7 +1840,7 @@ composeColdWitness parent bank symbols = do
       bss = if end <= priorBss then R.Bss priorBss priorBssEnd else R.Bss end end
   H.ensure (all (\(at, stock) -> word at == stock) stockWords)
     "a witness patch site or its domain-B twin differs from the stock loader word"
-  occupied <- checked (checkWitnessPatches parent [(pc, new) | (pc, _, new) <- rows])
+  occupied <- checked (witnessOccupied parent [(pc, new) | (pc, _, new) <- rows])
   prior <- checked (R.makeRecord (R.BuildId priorId) (R.BodyBounds first priorEnd) (R.Bss priorBss priorBssEnd)
     (atOffset parent first (fromIntegral (priorEnd-first))))
   H.ensure (prior == atOffset parent Layout.imageBase (B.length prior)) "parent record differs from its CRC or bounds"
@@ -2228,10 +2198,9 @@ logFaultSite, logFaultStock :: Word32
 logFaultSite = 0x41670
 logFaultStock = 0xe1a06001
 
--- | A word of K2's retired ring run `[0x48edc,0x4a9bc)` in loader A (`cold-queues-sd.json`), and the linker's trap fill.
-retiredFill, trapFill :: Word32
+-- | A word of K2's retired ring run `[0x48edc,0x4a9bc)` in loader A (`cold-queues-sd.json`).
+retiredFill :: Word32
 retiredFill = 0x48ee0
-trapFill = 0xe7f000f0
 
 -- | Image 4 guards the plain-image window of the table descriptor at `guardDescriptor` (`0x1100000`, `0x360000`) with
 -- no-access MPU regions 5-7 (`0x73bcdc`, `0x61c700`). `guardedFetch` lies in the window after its last extent, where
@@ -2327,7 +2296,7 @@ stageWitnessControl name bootPath sysPath = do
     "the parent's guard descriptor is not the plain-image window"
   patches <- checked (controlPatches control)
   let words32 = B.concat . map U.putWord32
-  occupied <- checked (checkWitnessPatches parent [(at, words32 new) | (at, _, new) <- patches])
+  occupied <- checked (witnessOccupied parent [(at, words32 new) | (at, _, new) <- patches])
   half <- traverse (recordWithHalfBit parent) (controlHalfBit control)
   let
       codeChanges = [(at, words32 old, words32 new) | (at, old, new) <- patches]

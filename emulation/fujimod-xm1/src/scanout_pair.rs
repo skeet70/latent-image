@@ -332,17 +332,19 @@ struct AccessBatch { enabled: bool, violation: Option<String>, records: Vec<Acce
 fn guard_ranges(carriers: &[(u32, u32)], body: (u32, u32), watched: &[RangeWatch]) -> Vec<WatchRange> {
     carriers.iter().map(|(low, high)| WatchRange { start: u64::from(*low), end: u64::from(*high), kinds: WatchKinds::CPU_FETCH.union(WatchKinds::WRITES) })
         .chain([WatchRange { start: u64::from(body.0), end: u64::from(body.1), kinds: WatchKinds::CPU_FETCH }])
-        .chain(watched.iter().map(|range| WatchRange { start: u64::from(range.low), end: u64::from(range.high), kinds: WatchKinds::CPU_FETCH.union(WatchKinds::WRITES) }))
+        .chain(watched.iter().map(|range| WatchRange { start: u64::from(range.low), end: u64::from(range.high),
+            kinds: WatchKinds::CPU_FETCH.union(WatchKinds::CPU_READ).union(WatchKinds::WRITES) }))
         .chain(REGIONS.iter().map(|(start, length)| WatchRange {
             start: u64::from(*start), end: u64::from(start + length), kinds: WatchKinds::CPU_READ.union(WatchKinds::CPU_WRITE),
         }))
         .collect()
 }
 
-/// One `XM1_SCANOUT_WATCH_RANGES` range: instruction fetches per address, and writes per access class, split at the
-/// first fetch from any watched range.
+/// One `XM1_SCANOUT_WATCH_RANGES` range: instruction fetches and CPU data reads per address, and writes per access
+/// class, split at the first fetch from any watched range.
 #[derive(Serialize)]
-struct RangeWatch { low: u32, high: u32, fetches: BTreeMap<u32, u64>, writes_before_fetch: BTreeMap<&'static str, u64>, writes_after_fetch: BTreeMap<&'static str, u64> }
+struct RangeWatch { low: u32, high: u32, fetches: BTreeMap<u32, u64>, reads: BTreeMap<u32, u64>,
+    writes_before_fetch: BTreeMap<&'static str, u64>, writes_after_fetch: BTreeMap<&'static str, u64> }
 
 /// `XM1_SCANOUT_WATCH_RANGES=LOW:HIGH[,LOW:HIGH...]` (hex, high exclusive), disjoint from each other, the carriers and the body.
 fn watched_ranges(carriers: &[(u32, u32)], body: (u32, u32)) -> Result<Vec<RangeWatch>, String> {
@@ -355,7 +357,8 @@ fn watched_ranges(carriers: &[(u32, u32)], body: (u32, u32)) -> Result<Vec<Range
         let overlaps = |(start, end): (u32, u32)| low < end && start < high;
         require(low < high && !carriers.iter().any(|carrier| overlaps(*carrier)) && !overlaps(body)
             && !ranges.iter().any(|range| overlaps((range.low, range.high))), "watched ranges overlap each other, a carrier or the body")?;
-        ranges.push(RangeWatch { low, high, fetches: BTreeMap::new(), writes_before_fetch: BTreeMap::new(), writes_after_fetch: BTreeMap::new() });
+        ranges.push(RangeWatch { low, high, fetches: BTreeMap::new(), reads: BTreeMap::new(), writes_before_fetch: BTreeMap::new(),
+            writes_after_fetch: BTreeMap::new() });
     }
     Ok(ranges)
 }
@@ -380,10 +383,14 @@ impl Guard {
                         self.range_fetched = true;
                         continue;
                     }
+                    Access::CpuRead => {
+                        *range.reads.entry(low).or_insert(0) += 1;
+                        continue;
+                    }
                     Access::CpuWrite => "cpu",
                     Access::HostWrite => "host",
                     Access::ModelBusWrite => "model-bus",
-                    Access::CpuRead | Access::HostRead | Access::ModelBusRead => continue,
+                    Access::HostRead | Access::ModelBusRead => continue,
                 };
                 let writes = if self.range_fetched { &mut range.writes_after_fetch } else { &mut range.writes_before_fetch };
                 *writes.entry(class).or_insert(0) += 1;
