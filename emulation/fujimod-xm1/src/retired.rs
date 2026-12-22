@@ -22,9 +22,11 @@ pub const SWITCH: &str = "XM1_RETIRED_STOP";
 /// Colon-separated declaration files and directories.
 pub const DECLARATIONS: &str = "XM1_RETIRED_DECLARATIONS";
 
-/// FFBOOT images a lineage may start from without a manifest, the bases of the two K6T lineages: the K1 image
-/// under cold-queues and the image under cold-render, for CombineK6T's K6T `8cf6711c` and K7aTasks' `9060acfb`.
-pub const ROOTS: [(&str, &str); 4] = [
+/// FFBOOT images a lineage may start from without a manifest: the bases of the two K6T lineages (the K1 image
+/// under cold-queues and the image under cold-render, for CombineK6T's K6T `8cf6711c` and K7aTasks' `9060acfb`), and
+/// the resident-transactions image under KD1's cold-playback (S1T).
+pub const ROOTS: [(&str, &str); 5] = [
+    ("6ec67750368f7f14c92f5e0b92d856bf507bda94d1ee7419514aba5d3be3698c", "parent of KD1's cold-playback (S1T)"),
     ("f0588490158f2ffc3cd189cc470ebc95c313ea688f257ec8b5f1b08fdbae552b", "K1 under CombineK6T's cold-queues"),
     ("41b951feb15f1cec338acc0f8c80461c0fec40f3d7a22dfa83f03bc700b114a7", "parent of CombineK6T's cold-render"),
     ("e17f27c098a14131da7d25eb9e7c2e83a29463dc5eacb119c6cbf2169e88982f", "K1 under K7aTasks' cold-queues"),
@@ -94,7 +96,8 @@ struct NamedRun { name: String, start: Address, end: Address }
 #[derive(Deserialize)]
 struct LowHigh { low: Address, high: Address }
 
-/// A `stage-root-telemetry` report: `runs` (K2 onward) and `timer` (K1) are the loader extents the stage retired.
+/// A `stage-root-telemetry` report: `runs` (K2 onward) and `timer` (K1) are the loader extents the stage retired;
+/// `occupied` are extents the stage placed code in, cut from every report's spans.
 #[derive(Deserialize)]
 struct StageManifest {
     ffboot_sha256: Option<Sha256>,
@@ -103,6 +106,8 @@ struct StageManifest {
     runs: Vec<NamedRun>,
     #[serde(default)]
     timer: Vec<StartEnd>,
+    #[serde(default)]
+    occupied: Vec<StartEnd>,
 }
 
 /// `display_scanout`'s contract: `carriers` are the retired stock display bodies.
@@ -186,6 +191,7 @@ struct Declaration {
     path: PathBuf,
     sha256: Sha256,
     spans: Vec<Span>,
+    occupied: Vec<Span>,
     /// `(ffboot, parent)` of a stage manifest.
     lineage: Option<(Option<Sha256>, Option<Sha256>)>,
 }
@@ -196,6 +202,7 @@ fn parse(path: &Path) -> Result<Declaration, String> {
     let refuse = |error: serde_json::Error| format!("retired declaration {}: {error}", path.display());
     let shape: Shape = serde_json::from_slice(&bytes).map_err(refuse)?;
     let mut lineage = None;
+    let mut occupied = Vec::new();
     let spans = if shape.subsystem.is_some() {
         let contract: ScanoutContract = serde_json::from_slice(&bytes).map_err(refuse)?;
         contract.carriers.into_iter().map(|c| span(c.low, c.high, format!("{name} carriers"))).collect::<Result<_, _>>()?
@@ -225,13 +232,15 @@ fn parse(path: &Path) -> Result<Declaration, String> {
     } else if shape.card_use.is_some() {
         let manifest: StageManifest = serde_json::from_slice(&bytes).map_err(refuse)?;
         lineage = Some((manifest.ffboot_sha256, manifest.parent_ffboot_sha256));
+        occupied = manifest.occupied.into_iter().map(|cut| span(cut.start, cut.end, format!("{name} occupied")))
+            .collect::<Result<_, _>>()?;
         manifest.runs.into_iter().map(|run| span(run.start, run.end, format!("{name} runs {:?}", run.name)))
             .chain(manifest.timer.into_iter().map(|run| span(run.start, run.end, format!("{name} timer"))))
             .collect::<Result<_, _>>()?
     } else {
         return Err(format!("retired declaration {}: not a recognized stager declaration", path.display()));
     };
-    Ok(Declaration { path: path.to_path_buf(), sha256: Sha256(crate::bridge::sha256(&bytes)), spans, lineage })
+    Ok(Declaration { path: path.to_path_buf(), sha256: Sha256(crate::bridge::sha256(&bytes)), spans, occupied, lineage })
 }
 
 /// The declaration files of one directory, sorted.
@@ -267,11 +276,12 @@ pub struct ArmedFile {
 pub struct Declarations {
     files: Vec<ArmedFile>,
     spans: Vec<Span>,
+    occupied: Vec<Span>,
 }
 
 impl Declarations {
-    /// Identical files count once. Refuses a stage manifest whose parent FFBOOT no manifest in the set produces
-    /// and no root names.
+    /// Identical files count once. Every report's `occupied` extents are cut from the spans. Refuses a stage manifest
+    /// whose parent FFBOOT no manifest in the set produces and no root names.
     pub fn load(sources: &[PathBuf]) -> Result<Self, String> {
         let mut paths = Vec::new();
         for source in sources {
@@ -292,13 +302,17 @@ impl Declarations {
                     declaration.path.display()));
             }
         }
-        let mut spans = BTreeMap::new();
+        let (mut spans, mut occupied) = (BTreeMap::new(), BTreeMap::new());
         let files = declarations.into_iter().map(|declaration| {
             let file = ArmedFile { path: declaration.path, sha256: declaration.sha256, spans: declaration.spans.len() };
             for span in declaration.spans { spans.entry((span.low, span.high)).or_insert(span); }
+            for cut in declaration.occupied { occupied.entry((cut.low, cut.high)).or_insert(cut); }
             file
         }).collect();
-        Ok(Self { files, spans: spans.into_values().collect() })
+        let cuts: Vec<(u32, u32)> = occupied.keys().copied().collect();
+        let mut spans = subtract(spans.into_values().collect(), &cuts);
+        spans.sort();
+        Ok(Self { files, spans, occupied: occupied.into_values().collect() })
     }
 
     pub fn spans(&self) -> &[Span] {
@@ -385,10 +399,19 @@ unsafe fn exception(kind: arm::Exception, data: *mut c_void) {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Cut {
+    pub low: u32,
+    pub high: u32,
+    pub origin: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Receipt {
     pub armed: bool,
     pub files: Vec<ArmedFile>,
     pub spans: usize,
+    #[serde(default)]
+    pub occupied: Vec<Cut>,
     pub hit: Option<Hit>,
 }
 
@@ -467,9 +490,10 @@ impl Stop {
 
     pub fn receipt(&self) -> Receipt {
         match &self.0 {
-            State::Off => Receipt { armed: false, files: Vec::new(), spans: 0, hit: None },
+            State::Off => Receipt { armed: false, files: Vec::new(), spans: 0, occupied: Vec::new(), hit: None },
             State::Armed { declarations, watches } => Receipt {
                 armed: true, files: declarations.files.clone(), spans: declarations.spans.len(),
+                occupied: declarations.occupied.iter().map(|cut| Cut { low: cut.low, high: cut.high, origin: cut.origin.clone() }).collect(),
                 hit: watches.iter().find_map(|(watch, _)| watch.hit.borrow().clone()),
             },
         }
@@ -540,10 +564,12 @@ mod tests {
                 "fill_runs": [{"start": "0x800", "end": "0x900"}],
                 "patches": [{"address": "0x840", "bytes": 16, "kind": "witness-section"},
                             {"address": "0x880", "bytes": 4, "kind": "w1-branch"}]})),
+            write(&directory, "witness.json", serde_json::json!({"card_use": "emulator-only",
+                "occupied": [{"start": 0x180, "end": 0x190}]})),
         ];
         let declarations = Declarations::load(&files).unwrap();
         let spans: Vec<(u32, u32)> = declarations.spans().iter().map(|span| (span.low, span.high)).collect();
-        assert_eq!(spans, [(0x100, 0x200), (0x300, 0x340), (0x400, 0x410), (0x700, 0x720), (0x800, 0x840), (0x850, 0x900)]);
+        assert_eq!(spans, [(0x100, 0x180), (0x190, 0x200), (0x300, 0x340), (0x400, 0x410), (0x700, 0x720), (0x800, 0x840), (0x850, 0x900)]);
         std::fs::remove_dir_all(directory).unwrap();
     }
 
@@ -588,7 +614,7 @@ mod tests {
     }
 
     fn declared(low: u32, high: u32) -> Declarations {
-        Declarations { files: Vec::new(), spans: vec![Span { low, high, origin: "test runs".into() }] }
+        Declarations { files: Vec::new(), spans: vec![Span { low, high, origin: "test runs".into() }], occupied: Vec::new() }
     }
 
     #[test]
