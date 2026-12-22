@@ -4,7 +4,7 @@ module Main (main) where
 import Control.Monad (foldM)
 import Data.Aeson (Value, encode, object, (.=))
 import Data.Aeson.Types (Pair)
-import Data.Bits ((.&.), (.|.))
+import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy.Char8 as L
 import Data.Either (isLeft)
@@ -1818,8 +1818,11 @@ witnessControlParents =
 -- critical pair `0x7235d8`; `TimerStopped` first stores 0 to the tick timer's control word `0xfff91008`, as stock does
 -- at `0x40c08`; `NestedFault` also puts a stock-form `svc #0x1010` at `0x41670` in the stock log routine W2 branches to.
 -- `RetiredUdf` calls `retiredFill`, a `udf` in a retired fill. `GuardFetch` calls `guardedFetch`, inside stock's
--- no-access plain-window guard.
-data WitnessControl = Withhold2d | HeldLock | NestedFault | TimerStopped | RetiredUdf | GuardFetch
+-- no-access plain-window guard. `Core1Fault` calls `core1Stub`, which makes the panel call and then submits
+-- `core1Site`, the shared panic in loader B, to core 1 through stock's `cpu_submit_call` `0x6b0aa8`, and replaces
+-- B's companion-poll call `bl 0xd0df8` at `companionPoll` with `b .`. Premise: the poll never completes (the body's
+-- companion bit stays 1), so core 1 parks after B's report; FujiMod has no SPI route for the poll.
+data WitnessControl = Withhold2d | HeldLock | NestedFault | TimerStopped | RetiredUdf | GuardFetch | Core1Fault
   deriving (Eq, Enum, Bounded)
 
 witnessControlName :: WitnessControl -> String
@@ -1829,6 +1832,7 @@ witnessControlName NestedFault = "nested-fault"
 witnessControlName TimerStopped = "timer-stopped"
 witnessControlName RetiredUdf = "udf"
 witnessControlName GuardFetch = "prefetch-abort"
+witnessControlName Core1Fault = "core1-fault"
 
 -- | Panic lines of `Unit::Witness` after `witness_line::TEST_TERMINAL`.
 controlLine :: WitnessControl -> Word32
@@ -1838,6 +1842,7 @@ controlLine NestedFault = 3
 controlLine TimerStopped = 4
 controlLine RetiredUdf = 5
 controlLine GuardFetch = 6
+controlLine Core1Fault = 7
 
 -- | Core 0's `HALF_BIT` the control sets: 1 tick for the timer-driven fault controls, so W2's three cycles fit
 -- observe-native-run's 30 s. `TimerStopped` keeps the parent's: with the timer stopped a half-bit is `HALF_BIT`
@@ -1870,6 +1875,17 @@ guardDescriptor, guardedFetch :: Word32
 guardDescriptor = 0x61c1a4
 guardedFetch = 0x1450000
 
+-- | Zero words in the loaders' retained-literal slack (A `[0x403a0,0x40410)`, B `[0xd03a0,0xd0410)`), past the first
+-- word, which retained startup zeroes through the vector-slot setter.
+core1Stub, core1Site :: Word32
+core1Stub = 0x403b0
+core1Site = 0xd03b0
+
+-- | B's dispatcher's `bl 0xd0df8` (the companion poll), entered after the exception hook when the resume gate is 0.
+companionPoll, companionPollCall :: Word32
+companionPoll = 0xd0d3c
+companionPollCall = 0xeb00002d
+
 controlPatches :: WitnessControl -> Either String [(Word32, [Word32], [Word32])]
 controlPatches control = case control of
   Withhold2d -> Right [panel [0xe3a00000]]
@@ -1884,10 +1900,20 @@ controlPatches control = case control of
   GuardFetch -> do
     call <- branch Call panelCall guardedFetch
     Right [panel [call]]
+  Core1Fault -> do
+    call <- branch Call panelCall core1Stub
+    submit <- branch Call (core1Stub + 32) 0x6b0aa8
+    -- push {r4, lr}; blx r3; mov r4, r0; cpu_submit_call(1, core1Site, sp, 8); mov r0, r4; pop {r4, pc}
+    let stub = [0xe92d4010, 0xe12fff33, 0xe1a04000, 0xe3a00001, movw 1 core1Site, movt 1 core1Site, 0xe1a0200d,
+          0xe3a03008, submit, 0xe1a00004, 0xe8bd8010]
+    Right [ panel [call], (core1Stub, map (const 0) stub, stub), (core1Site, map (const 0) panic, panic)
+          , (companionPoll, [companionPollCall], [0xeafffffe]) ]
   where
     -- `Unit::Witness`, and `svc #xm1_witness_panic::SVC_IMMEDIATE`.
     panic = [0xe3a0000f, 0xe3a01000 .|. controlLine control, 0xef57544e, 0xeafffffe]
     panel new = (panelCall, take (length new) panelWords, new)
+    movw rd value = 0xe3000000 .|. (value .&. 0xf000) `shiftL` 4 .|. rd `shiftL` 12 .|. value .&. 0xfff
+    movt rd value = movw rd (value `shiftR` 16) .|. 0x400000
 
 -- | The parent's record with core 0's `HALF_BIT` word set to `half` and a new build id.
 recordWithHalfBit :: B.ByteString -> Word32 -> IO (Word32, B.ByteString)
@@ -2180,7 +2206,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-own-first PARENT_FFBOOT PARENT_FFSYS K6_A_PREFIX"
       ,"       stage-root-telemetry cold-tasks PARENT_FFBOOT PARENT_FFSYS K7A_A_PREFIX"
       ,"       stage-root-telemetry cold-witness PARENT_FFBOOT PARENT_FFSYS WITNESS_K_PREFIX"
-      ,"       stage-root-telemetry cold-witness-control (withhold-2d | held-lock | nested-fault | timer-stopped | udf | prefetch-abort) PARENT_FFBOOT PARENT_FFSYS"
+      ,"       stage-root-telemetry cold-witness-control (withhold-2d | held-lock | nested-fault | timer-stopped | udf | prefetch-abort | core1-fault) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry (cold-file-service | cold-journal-read-probe | cold-journal-write-probe) PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF"
       ,"       stage-root-telemetry cold-journal-startup-probe PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
       ,"       stage-root-telemetry cold-journal-startup-workers PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
