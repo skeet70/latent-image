@@ -20,6 +20,12 @@ const GREEN_PORT: (u64, u64) = (0xfff8_93c0, 0xfff8_9400);
 const GUARD_SHA256: &str = "508e0dbd1ca742e89ad282978486d56d4c0b92cbfdd142b5c311cd326d749b35";
 const C1_RUN_SHA256: &str = "08ca51489a7e634baca898f66f3ff8762e3c67ce8b2ba74b0d3756741924e7d7";
 const C1_NAND_SHA256: &str = "8f41be151e631f9ea93f0a408b4eca6ba1f5285873dbe175d48b30eed473929e";
+/// (FFBOOT, card) pairs the frozen C1 gate admits: C1's own, and C1T lamp-off (C1 with declared lamp witnesses) on
+/// the same card recipe.
+const C1_IMAGES: [(&str, &str); 2] = [
+    ("4c327e308b25656c9cd6dc803abb545d8a2547e16f001bea78a82555e237bd0b", "c44c99715a9fec78c623abc777f88564d1b91d5a53bb97f1bd995bab7990d56d"),
+    ("0c0796534b306bc90ee4c0d8d11e966ca9ccb1d7352802ccb58461d1e99cf161", "81a0c4f4e60a723d3c6dec1df7a738c1480a4ff19a5dfea20b5b1a3b6a2a3d2b"),
+];
 const C1_SITES: [(u32, &str); 7] = [
     (0x2668, "first-port-output"), (0xbb6d48, "ready-cold"), (0xbb6e58, "xmtr-publication-store"),
     (0xac1848, "task43-entry"), (0xf01bc8, "task43-slot"), (0xf2f6ac, "root-cycle"),
@@ -172,9 +178,8 @@ impl Gate {
             let protected = std::env::var_os("XM1_PROTECTED_FETCH_WORDS").ok_or("frozen C1 needs its protected fetch words")?;
             if sha256(&read(Path::new(&protected))?) != GUARD_SHA256
                 || input.ffboot_bytes.get() != 24_231_488
-                || input.ffboot_sha256.0 != "4c327e308b25656c9cd6dc803abb545d8a2547e16f001bea78a82555e237bd0b"
+                || !C1_IMAGES.contains(&(input.ffboot_sha256.0.as_str(), input.card_sha256.0.as_str()))
                 || input.ffsys_sha256.0 != "c393cd3cabdedb7680a92855539d4a9bc9b7ec18dcb09b9b73ec4e6ad5c6c19e"
-                || input.card_sha256.0 != "c44c99715a9fec78c623abc777f88564d1b91d5a53bb97f1bd995bab7990d56d"
                 || input.detached_png_sha256.0 != "21c58ac954bb7a536812e7a4a68fcaeb6973f77c809dfda82598c2582c7bed0e"
                 || C1_SITES.iter().any(|(pc, label)| effects.sites().get(pc).map(String::as_str) != Some(*label)) {
                 return Err("frozen C1 gate inputs or trace sites differ".into());
