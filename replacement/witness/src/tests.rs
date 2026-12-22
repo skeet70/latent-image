@@ -400,12 +400,14 @@ fn every_form_fits_its_blocks_and_leads_with_the_status_word() {
 }
 
 #[test]
-fn word_3_is_the_pc_the_outermost_irq_interrupted() {
+fn word_3_is_the_pc_the_tick_interrupted_and_the_status_word_marks_a_nested_tick() {
     let scenario = scenarios::park_loop(5);
-    assert!(scenario.frames.len() >= 2);
-    for frame in &scenario.frames[..2] {
-        assert_eq!(frame[3], scenarios::PARK_LOOP);
-    }
+    let whole: Vec<&Vec<u32>> = scenario.frames.iter().filter(|frame| frame.len() == forms::k::FORM.words.len()).collect();
+    let outermost: Vec<_> = whole.iter().filter(|frame| frame[3] == scenarios::PARK_LOOP).collect();
+    let nested: Vec<_> = whole.iter().filter(|frame| frame[3] == scenarios::STOPPED_HANDLER).collect();
+    assert!(!outermost.is_empty() && !nested.is_empty());
+    assert!(outermost.iter().all(|frame| frame[0] & page::status::INTERRUPTED_NESTED == 0));
+    assert!(nested.iter().all(|frame| frame[0] & page::status::INTERRUPTED_NESTED != 0));
 }
 
 #[test]

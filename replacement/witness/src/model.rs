@@ -26,8 +26,8 @@ pub struct Machine {
     pub outermost: bool,
     /// What `interrupted_lr` returns for any SPSR.
     pub interrupted_lr: u32,
-    /// What `interrupted_pc` returns.
-    pub interrupted_pc: u32,
+    /// What `interrupted_pc` returns: the pc, and whether the tick is nested.
+    pub interrupted_pc: (u32, bool),
 }
 
 impl Machine {
@@ -41,7 +41,7 @@ impl Machine {
             terminals: Vec::new(),
             outermost: true,
             interrupted_lr: 0,
-            interrupted_pc: 0,
+            interrupted_pc: (0, false),
         }
     }
 
@@ -130,7 +130,7 @@ impl Bus for Machine {
         self.interrupted_lr
     }
 
-    fn interrupted_pc(&mut self) -> u32 {
+    fn interrupted_pc(&mut self) -> (u32, bool) {
         self.interrupted_pc
     }
 }

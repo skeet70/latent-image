@@ -93,17 +93,21 @@ pub fn healthy(half: u32) -> Scenario {
     finish("healthy", &machine, frames, channel::CALIBRATION_HALF_BITS.to_vec())
 }
 
-/// The pc a task's park loop holds, as the outermost tick sees it.
+/// The pc a task's park loop holds, as an outermost tick sees it, and the pc of a handler that ticks nest above.
 pub const PARK_LOOP: u32 = 0x006d_3118;
+pub const STOPPED_HANDLER: u32 = 0x0073_c484;
 
-/// K form, the gate pending, for two frames: every tick's outermost IRQ interrupted a park loop at `PARK_LOOP`.
+/// K form, the gate pending: two frames of outermost ticks over a park loop at `PARK_LOOP`, then two of ticks nested
+/// above a handler stopped at `STOPPED_HANDLER`.
 pub fn park_loop(half: u32) -> Scenario {
     let form = &forms::k::FORM;
     let mut machine = Machine::new();
     machine.stage(form, half, flag::LATCH, 0, 0);
     pending_gate(&mut machine, form);
-    machine.interrupted_pc = PARK_LOOP;
+    machine.interrupted_pc = (PARK_LOOP, false);
     let mut frames = Vec::new();
+    run_core0(&mut machine, form, 2 * frame_ticks(form, half), &mut frames);
+    machine.interrupted_pc = (STOPPED_HANDLER, true);
     run_core0(&mut machine, form, 2 * frame_ticks(form, half), &mut frames);
     finish("park-loop", &machine, frames, Vec::new())
 }

@@ -7,7 +7,7 @@ s=private-data/scratch/K1Timer; i=$s/inputs; x=private-data/scratch/S2Bounds/inp
 p=private-data/scratch/OwnedPlainProgress/inputs/whole-root-startup-task60-transactions
 ffboot=$i/k1/owned/ffboot.bin
 printf '%s  %s\n' "$1" "$ffboot" | sha256sum --strict -c > "$r/inputs.txt"
-sha256sum replacement/shim_check/G2Scan.hs "$x/function-ranges.json" "$i/k1/owned/cold-timer-sd.json" >> "$r/inputs.txt"
+sha256sum replacement/shim_check/G2Scan.hs replacement/shim_check/Replacement/ShimCheck/ReferenceCensus.hs "$x/function-ranges.json" "$i/k1/owned/cold-timer-sd.json" >> "$r/inputs.txt"
 cat > "$w/rows.txt" <<'ROWS'
 timer_a 0x0 0x44a50 0x44f2c word
 timer_b 0x0 0xd4a10 0xd4eec word
@@ -33,7 +33,7 @@ IMAGES
 } | while read -r st en; do printf '%d %d\n' "$((st))" "$((en))"; done > "$w/code.txt"
 printf '%d\n' 0x44a50 0x44c60 0x44ca8 0x44d8c 0xd4a10 0xd4c20 0xd4c68 0xd4d4c > "$w/published.txt"
 cp "$w/rows.txt" "$w/images.txt" "$w/code.txt" "$w/published.txt" "$0" emulation/s2-bounds/RowCensus.hs emulation/s2-bounds/RowCensusRules.hs "$r/"
-ghc -XGHC2021 -Wall -Werror -O1 -ihost/firmware -outputdir "$w/build" -o "$w/g2scan" replacement/shim_check/G2Scan.hs > "$r/build.log" 2>&1 || { tail -n 30 "$r/build.log"; exit 1; }
+ghc -XGHC2021 -Wall -Werror -O1 -ihost/firmware -ireplacement/shim_check -outputdir "$w/build" -o "$w/g2scan" replacement/shim_check/G2Scan.hs > "$r/build.log" 2>&1 || { tail -n 30 "$r/build.log"; exit 1; }
 "$w/g2scan" "$w/extents.txt" "$w/code.txt" "$w/images.txt" "$r/refs.tsv" | tee "$r/counts.txt"
 ghc -XGHC2021 -O1 -i/var/home/murph/Code/latent-image/bazel-bin/host -ihost -ihost/firmware -iemulation -iemulation/s2-bounds -ireplacement/startup_artifact \
   -outputdir "$w/build2" -o "$w/row-census" emulation/s2-bounds/RowCensus.hs >> "$r/build.log" 2>&1 || { tail -n 30 "$r/build.log"; exit 1; }

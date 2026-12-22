@@ -41,10 +41,11 @@ pub mod core0 {
     pub const SIGNATURE: u32 = 0x58;
     pub const CHANGES: u32 = 0x5c;
     pub const CHANGE_TICK: u32 = 0x60;
-    /// Core 0's W2 frame (`fault::FRAME_WORDS` words), written on entry and sent from here, then 4 B unused,
-    /// `INTERRUPTED_PC` and its `super::step` word.
+    /// Core 0's W2 frame (`fault::FRAME_WORDS` words), written on entry and sent from here, then
+    /// `INTERRUPTED_NESTED`, `INTERRUPTED_PC` and its `super::step` word.
     pub const FAULT_FRAME: u32 = 0x64;
-    /// The pc the outermost IRQ around the last tick interrupted.
+    /// The pc the last tick interrupted, and 1 when that tick was nested.
+    pub const INTERRUPTED_NESTED: u32 = 0x70;
     pub const INTERRUPTED_PC: u32 = 0x74;
     pub const FAULT_STEP: u32 = 0x78;
     /// Configuration: ticks after play-complete without a USB-task release before the test terminal is due.
@@ -137,7 +138,11 @@ pub mod status {
     pub const CORE1_FAULT: u32 = 1 << 13;
     pub const CORE0_FAULT: u32 = 1 << 14;
     pub const LATCHED: u32 = 1 << 15;
+    /// The frame's cycle, modulo 128.
     pub const CYCLE_SHIFT: u32 = 16;
+    pub const CYCLE_MASK: u32 = 0x7f;
+    /// Word 4 (`core0::INTERRUPTED_PC`) as last sampled came from a nested tick.
+    pub const INTERRUPTED_NESTED: u32 = 1 << 23;
     pub const PLAYED: u32 = 1 << 24;
     pub const ARMED: u32 = 1 << 25;
     pub const DUE: u32 = 1 << 26;

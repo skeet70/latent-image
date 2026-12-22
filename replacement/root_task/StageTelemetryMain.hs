@@ -11,6 +11,7 @@ import Data.Either (isLeft)
 import Data.List (isPrefixOf, isSuffixOf, sort, sortOn)
 import Data.Maybe (isJust)
 import Data.Word (Word32)
+import Numeric (showHex)
 import qualified Emulation.Image4Staging as I
 import qualified Emulation.PlaybackOwned as Playback
 import qualified Emulation.Sha256 as SHA
@@ -28,6 +29,7 @@ import qualified Replacement.PlainLoad.Artifact as Plain
 import qualified Replacement.Record5Staging as Record5
 import qualified Replacement.RootTask.Artifact as Root
 import qualified Replacement.Saclac.RenderUnit as RenderUnit
+import qualified Replacement.ShimCheck.ReferenceCensus as Census
 import qualified Replacement.StartupArtifact.Adapters as App
 import qualified Replacement.StartupArtifact.Application as App
 import qualified Replacement.StartupArtifact.Compose as App
@@ -1678,9 +1680,12 @@ stageColdTasks bootPath sysPath prefix = do
 
 -- | The K7a images (owned and full stock twin) the witness stage accepts.
 witnessParents :: [String]
-witnessParents =
-  [ "9a636f9139c90e49b40f6461ee248f7713935239782e5c6a47ff47c06d733235"
-  , "cf5e460634f6bd36d81f66ab99a5d072d78066609312f97d98b21cc7ee83796e" ]
+witnessParents = [witnessOwnedParent, "cf5e460634f6bd36d81f66ab99a5d072d78066609312f97d98b21cc7ee83796e"]
+
+-- | K7a's owned image, whose retired fill holds the stack-guard thunk; over the stock twin, which has no retired
+-- fill, the stage makes only the stock-role twin.
+witnessOwnedParent :: String
+witnessOwnedParent = "9a636f9139c90e49b40f6461ee248f7713935239782e5c6a47ff47c06d733235"
 
 -- | `xm1_trace_wire::witness_progress`: core 0's block, core 1's block and the code bank.
 witnessBlock, witnessCore1Block, witnessBank, witnessBankEnd, witnessMagic :: Word32
@@ -1707,13 +1712,48 @@ popReturn = 0xe8bd8800
 
 -- | Stock `cpu_stack_guard_tick` (`0x69cc18`) parks in `b .` at `stackGuardPark` after a failed check, in tick
 -- context inside `dispatch_enter_nested_critical`, with the failing task id in `stackGuardTask`. The witness branches
--- there to `stackGuardThunk` in loader A's retained-literal slack (zero, past the word retained startup zeroes):
--- `xm1_witness_panic::halt(Unit::StackGuard, [stackGuardTask])`.
+-- there to `stackGuardThunk`, in K2's retired run "blocks": `xm1_witness_panic::halt(Unit::StackGuard,
+-- [stackGuardTask])`.
 stackGuardPark, stackGuardTask, stackGuardThunk, stackGuardUnit :: Word32
 stackGuardPark = 0x69cc3c
 stackGuardTask = 0x828094
-stackGuardThunk = 0x403a4
+stackGuardThunk = 0x4b41c
 stackGuardUnit = 0x10
+
+-- | The retired fill the witness stages place code in, as the lineage's manifests declare it: K2's run "blocks"
+-- (`k2-cold-queues-sd.json`) and K1's domain-B timer extent (`k1-cold-timer-sd.json` `timer`). Placed words must hold
+-- `trapFill` in the parent.
+witnessRetiredRuns :: [(Word32, Word32)]
+witnessRetiredRuns = [(0x4b41c, 0x4bd4c), (0xd4a10, 0xd4eec)]
+
+-- | The images G2's census scans (`emulation/s2-bounds/run-census-k1.sh`): loaders A and B, image 4, the fixed bank,
+-- image 5 and the plain image, as base and length in the FFBOOT.
+censusImages :: [(Word32, Word32)]
+censusImages = [(0x40000, 0xdae0), (0xd0000, 0xdaa0), (0x61c400, 0x282800), (0xaca400, 0x127600), (0xbf1a00, 0x4f1e60),
+  (0x1100000, 0x360000)]
+
+-- | A code patch `(pc, bytes)` outside the bank and `witnessRetiredRuns` is refused when G2's reference census finds an
+-- aligned word of `censusImages`, outside the patch, naming an address inside it other than `pc`: a stock pointer or
+-- pointer table. As in G2's rows, a reference to the patch's first word is its entry; every patch there replaces stock
+-- code in place. A patch inside a retired run is refused unless every word it replaces is `trapFill`.
+checkWitnessPatches :: B.ByteString -> [(Word32, B.ByteString)] -> Either String [Value]
+checkWitnessPatches parent patches = do
+  let within (low, high) (pc, bytes) = low <= pc && pc + fromIntegral (B.length bytes) <= high
+      inRetired patch = any (`within` patch) witnessRetiredRuns
+      inBank = within (witnessBank, witnessBankEnd)
+      checked' = [patch | patch <- patches, not (inBank patch), not (inRetired patch)]
+      extents = [Census.Extent pc pc (pc + fromIntegral (B.length bytes)) | (pc, bytes) <- checked']
+      images = [(base, atOffset parent base (fromIntegral (min size (fromIntegral (B.length parent) - base)))) | (base, size) <- censusImages]
+      hits = if null extents then [] else Census.references (const False) images extents
+      unfilled = [pc | patch@(pc, bytes) <- patches, inRetired patch
+                 , any (\at -> U.word32At parent (fromIntegral at) /= trapFill) [pc, pc + 4 .. pc + fromIntegral (B.length bytes) - 4]]
+      hex at = "0x" ++ showHex at ""
+  if not (null hits)
+    then Left ("stock words address witness patches: " ++ unwords
+      [hex (Census.referenceSite h) ++ "->" ++ hex (Census.referenceTarget h) | h <- take 16 hits])
+    else if not (null unfilled)
+      then Left ("witness code would replace retired words that are not the trap fill at " ++ unwords (map hex unfilled))
+      else Right [object ["start" .= pc, "end" .= (pc + fromIntegral (B.length bytes))] | patch@(pc, bytes) <- patches, inRetired patch]
 
 -- | `movw/movt r1, stackGuardTask`, `ldr r1, [r1]`, `mov r0, stackGuardUnit`, `svc #0x57544e`, `b .`.
 stackGuardThunkWords :: [Word32]
@@ -1753,9 +1793,11 @@ composeColdWitness parent bank symbols = do
   let word at = U.word32At parent (fromIntegral at)
       thunkBytes = B.concat (map U.putWord32 stackGuardThunkWords)
       stockWords = [(witnessTick, popReturn), (witnessFault, stockFault), (witnessTickB, popReturn), (witnessFaultB, stockFaultB),
-        (stackGuardPark, 0xeafffffe)] ++ [(stackGuardThunk + 4 * i, 0) | i <- [0 .. fromIntegral (length stackGuardThunkWords) - 1]]
-      rows = [(witnessTick, U.putWord32 popReturn, U.putWord32 tickWord), (witnessFault, U.putWord32 stockFault, U.putWord32 faultWord),
-        (stackGuardPark, U.putWord32 0xeafffffe, U.putWord32 guardWord), (stackGuardThunk, B.replicate (B.length thunkBytes) 0, thunkBytes)]
+        (stackGuardPark, 0xeafffffe)]
+      guardRows = [(stackGuardPark, U.putWord32 0xeafffffe, U.putWord32 guardWord),
+        (stackGuardThunk, B.concat (replicate (length stackGuardThunkWords) (U.putWord32 trapFill)), thunkBytes)]
+      rows = [(witnessTick, U.putWord32 popReturn, U.putWord32 tickWord), (witnessFault, U.putWord32 stockFault, U.putWord32 faultWord)]
+        ++ (if sha parent == witnessOwnedParent then guardRows else [])
       build = R.crc32 (U.putWord32 priorId <> bank <> B.concat (map U.putWord32 witnessConfiguration)
         <> B.concat [U.putWord32 pc <> new | (pc,_,new) <- rows])
       bss = if end <= priorBss then R.Bss priorBss priorBssEnd else R.Bss end end
@@ -1764,6 +1806,7 @@ composeColdWitness parent bank symbols = do
       gapClear = and [B.index parent (fromIntegral at) == 0 | at <- [priorEnd .. start - 1], outsideHeads at]
   H.ensure (all (\(at, stock) -> word at == stock) stockWords)
     "a witness patch site or its domain-B twin differs from the stock loader word"
+  occupied <- checked (checkWitnessPatches parent [(pc, new) | (pc, _, new) <- rows])
   prior <- checked (R.makeRecord (R.BuildId priorId) (R.BodyBounds first priorEnd) (R.Bss priorBss priorBssEnd)
     (atOffset parent first (fromIntegral (priorEnd-first))))
   H.ensure (prior == atOffset parent Layout.imageBase (B.length prior)) "parent record differs from its CRC or bounds"
@@ -1801,6 +1844,7 @@ composeColdWitness parent bank symbols = do
     , "block" .= object ["core0" .= witnessBlock, "core1" .= witnessCore1Block, "magic" .= witnessMagic,
         "build_id" .= build, "configuration" .= witnessConfiguration]
     , "patches" .= map site rows
+    , "occupied" .= occupied
     , "stock_sites" .= [object ["pc" .= at, "word" .= U.word32At owned (fromIntegral at)] | at <- [witnessTickB, witnessFaultB]]
     , "changed_spans" .= map span' changed ]))
 
@@ -1819,14 +1863,15 @@ stageColdWitness bootPath sysPath prefix = do
 
 -- | The images the witness controls accept: the debug test-terminal image (`witness-k-debug` over K7a and K5
 -- usb-rows): five-word W2, the three-word repack, the repack with the owned-panic svc immediate, that with
--- `STALL_POLLS` at 2^17, and that with the interrupted-pc word and the stack-guard thunk.
+-- `STALL_POLLS` at 2^17, and that with word 4 for outermost and nested ticks and the stack-guard thunk in retired
+-- fill.
 witnessControlParents :: [String]
 witnessControlParents =
   [ "c4c34fd4397365d5092bc1bf1bbd57a2763c68e19e57fa64aaf923c3e00f7468"
   , "c1a5cf50e054e6d089e830f98883a9baacab5c1175eb199bf8237520a4da4b66"
   , "fb5af8bf334a899c5441633b9861701092cec754f1984372d0be04b57d2d8517"
   , "c3e9b868723cd78aa3de14eefc6cee90c6cc9842a0ad54ead45968151e7f6755"
-  , "dd407666d643b9d2568a1a64a84f30b7595352e163cd002a505a876f8ec8bd3e" ]
+  , "077d012fc1d94cba1e52cb485322d6237e19200e16555a901b1d1a7110e9cd2f" ]
 
 -- | A witness control over the panel call on gate input 2d's path (`panelCall`), which runs in task context on core 0.
 -- `Withhold2d` returns 0 there without calling the driver. The fault controls put the shared panic's sequence there
@@ -1840,8 +1885,10 @@ witnessControlParents =
 -- companion bit stays 1), so core 1 parks after B's report; FujiMod has no SPI route for the poll. `ParkLoop` parks
 -- the panel call's task in `b .` there. `StackGuardTrip` replaces `cpu_stack_guard_tick`'s healthy-path `bne` at
 -- `stackGuardBranch` with a `nop`, so its first run falls into the park the witness stage's thunk replaces.
+-- `HandlerHang` stops core 0 in the line-56 handler: its first word `push {r11, lr}` at `line56Handler` becomes `b .`,
+-- as C1TBuild's `core0-handler-hang`, and ticks nest above it.
 data WitnessControl = Withhold2d | HeldLock | NestedFault | TimerStopped | RetiredUdf | GuardFetch | Core1Fault
-  | ParkLoop | StackGuardTrip
+  | ParkLoop | StackGuardTrip | HandlerHang
   deriving (Eq, Enum, Bounded)
 
 witnessControlName :: WitnessControl -> String
@@ -1854,6 +1901,7 @@ witnessControlName GuardFetch = "prefetch-abort"
 witnessControlName Core1Fault = "core1-fault"
 witnessControlName ParkLoop = "park-loop"
 witnessControlName StackGuardTrip = "stack-guard"
+witnessControlName HandlerHang = "handler-hang"
 
 -- | Panic lines of `Unit::Witness` after `witness_line::TEST_TERMINAL`.
 controlLine :: WitnessControl -> Word32
@@ -1866,6 +1914,7 @@ controlLine GuardFetch = 6
 controlLine Core1Fault = 7
 controlLine ParkLoop = 0
 controlLine StackGuardTrip = 0
+controlLine HandlerHang = 0
 
 -- | Core 0's `HALF_BIT` the control sets: 1 tick for the timer-driven fault controls, so W2's three cycles fit
 -- observe-native-run's 30 s. `TimerStopped` keeps the parent's: with the timer stopped a half-bit is `HALF_BIT`
@@ -1898,11 +1947,11 @@ guardDescriptor, guardedFetch :: Word32
 guardDescriptor = 0x61c1a4
 guardedFetch = 0x1450000
 
--- | Zero words in the loaders' retained-literal slack (A `[0x403a0,0x40410)` after `stackGuardThunk`, B
--- `[0xd03a0,0xd0410)`), past the first word, which retained startup zeroes through the vector-slot setter.
+-- | Trap-fill words of `witnessRetiredRuns`: K2's "blocks" after `stackGuardThunk`'s run, and K1's domain-B timer
+-- extent.
 core1Stub, core1Site :: Word32
-core1Stub = 0x403c0
-core1Site = 0xd03b0
+core1Stub = 0x4b484
+core1Site = 0xd4c48
 
 -- | B's dispatcher's `bl 0xd0df8` (the companion poll), entered after the exception hook when the resume gate is 0.
 companionPoll, companionPollCall :: Word32
@@ -1913,6 +1962,11 @@ companionPollCall = 0xeb00002d
 stackGuardBranch, stackGuardBne :: Word32
 stackGuardBranch = 0x69cc34
 stackGuardBne = 0x1a000001
+
+-- | The line-56 handler and its first word.
+line56Handler, line56Push :: Word32
+line56Handler = 0x73c484
+line56Push = 0xe92d4800
 
 controlPatches :: WitnessControl -> Either String [(Word32, [Word32], [Word32])]
 controlPatches control = case control of
@@ -1934,10 +1988,11 @@ controlPatches control = case control of
     -- push {r4, lr}; blx r3; mov r4, r0; cpu_submit_call(1, core1Site, sp, 8); mov r0, r4; pop {r4, pc}
     let stub = [0xe92d4010, 0xe12fff33, 0xe1a04000, 0xe3a00001, movw 1 core1Site, movt 1 core1Site, 0xe1a0200d,
           0xe3a03008, submit, 0xe1a00004, 0xe8bd8010]
-    Right [ panel [call], (core1Stub, map (const 0) stub, stub), (core1Site, map (const 0) panic, panic)
+    Right [ panel [call], (core1Stub, map (const trapFill) stub, stub), (core1Site, map (const trapFill) panic, panic)
           , (companionPoll, [companionPollCall], [0xeafffffe]) ]
   ParkLoop -> Right [panel [0xeafffffe]]
   StackGuardTrip -> Right [(stackGuardBranch, [stackGuardBne], [0xe320f000])]
+  HandlerHang -> Right [(line56Handler, [line56Push], [0xeafffffe])]
   where
     -- `Unit::Witness`, and `svc #xm1_witness_panic::SVC_IMMEDIATE`.
     panic = [0xe3a0000f, 0xe3a01000 .|. controlLine control, 0xef57544e, 0xeafffffe]
@@ -1978,8 +2033,10 @@ stageWitnessControl name bootPath sysPath = do
       || map (U.word32At parent . fromIntegral) [guardDescriptor + 4, guardDescriptor + 8] == [0x1100000, 0x360000])
     "the parent's guard descriptor is not the plain-image window"
   patches <- checked (controlPatches control)
-  half <- traverse (recordWithHalfBit parent) (controlHalfBit control)
   let words32 = B.concat . map U.putWord32
+  occupied <- checked (checkWitnessPatches parent [(at, words32 new) | (at, _, new) <- patches])
+  half <- traverse (recordWithHalfBit parent) (controlHalfBit control)
+  let
       codeChanges = [(at, words32 old, words32 new) | (at, old, new) <- patches]
       recordChanges = [(Layout.imageBase, atOffset parent Layout.imageBase (B.length record), record) | Just (_, record) <- [half]]
   owned <- composeChanges parent (recordChanges ++ codeChanges)
@@ -1989,7 +2046,8 @@ stageWitnessControl name bootPath sysPath = do
     , "ffboot_sha256" .= sha owned, "ffsys_sha256" .= coldSysDigest
     , "build_id" .= U.word32At owned (fromIntegral Layout.imageBase + 16)
     , "half_bit" .= U.word32At owned (fromIntegral witnessBlock + 8)
-    , "patches" .= [object ["pc" .= at, "stock" .= old, "owned" .= new] | (at, old, new) <- patches] ])]
+    , "patches" .= [object ["pc" .= at, "stock" .= old, "owned" .= new] | (at, old, new) <- patches]
+    , "occupied" .= occupied ])]
 
 -- | Writes FFBOOT and FFSYS to the work directory and the reports to the work and result directories. Each of the two
 -- also gets `lineage/`: the parent FFBOOT's directory's `*-sd.json` reports other than the stock-role twin's
@@ -2259,7 +2317,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-own-first PARENT_FFBOOT PARENT_FFSYS K6_A_PREFIX"
       ,"       stage-root-telemetry cold-tasks PARENT_FFBOOT PARENT_FFSYS K7A_A_PREFIX"
       ,"       stage-root-telemetry cold-witness PARENT_FFBOOT PARENT_FFSYS WITNESS_K_PREFIX"
-      ,"       stage-root-telemetry cold-witness-control (withhold-2d | held-lock | nested-fault | timer-stopped | udf | prefetch-abort | core1-fault | park-loop | stack-guard) PARENT_FFBOOT PARENT_FFSYS"
+      ,"       stage-root-telemetry cold-witness-control (withhold-2d | held-lock | nested-fault | timer-stopped | udf | prefetch-abort | core1-fault | park-loop | stack-guard | handler-hang) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry (cold-file-service | cold-journal-read-probe | cold-journal-write-probe) PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF"
       ,"       stage-root-telemetry cold-journal-startup-probe PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
       ,"       stage-root-telemetry cold-journal-startup-workers PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"

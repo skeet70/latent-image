@@ -129,6 +129,7 @@ haskell_binary(
         "//replacement/plain_load:plain-load-artifact",
         "//replacement/record5_staging:record5-staging",
         "//replacement/saclac:saclac-render-unit",
+        "//replacement/shim_check:reference-census",
         "//replacement/startup_artifact:startup-artifact",
         "//replacement/task_storage:task-storage-artifact",
     ],
