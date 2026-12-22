@@ -36,11 +36,14 @@ readReceipt bridge directory file scope = do
                                                 , RouteWindow 5 helperWindowAddress helperWindowBytes "owned helper counters"
                                                 , RouteWindow 6 ownFirstWindowAddress ownFirstWindowBytes "owned own-first counters"
                                                 , RouteWindow 7 taskWindowAddress taskWindowBytes "owned task-service counters"
-                                                , RouteWindow 8 core1FirstAddress core1RecordBytes "core-1 MPU regions, first record"
-                                                , RouteWindow 9 (core1FirstAddress + core1RecordBytes) core1RecordBytes
+                                                , RouteWindow 8 lifecycleWindowAddress lifecycleWindowBytes "owned task lifecycle counters"
+                                                , RouteWindow 9 cyclicWindowAddress cyclicWindowBytes "owned cyclic handler counters"
+                                                , RouteWindow 10 core1FirstAddress core1RecordBytes "core-1 MPU regions, first record"
+                                                , RouteWindow 11 (core1FirstAddress + core1RecordBytes) core1RecordBytes
                                                     "core-1 MPU regions, settled record"
-                                                , RouteWindow 10 (core1FirstAddress + 2 * core1RecordBytes) core1TailBytes
-                                                    "core-1 MPU regions, settled sample log" ])
+                                                , RouteWindow 12 (core1FirstAddress + 2 * core1RecordBytes) core1TailBytes
+                                                    "core-1 MPU regions, settled sample log"
+                                                , RouteWindow 13 witnessWindowAddress witnessWindowBytes "witness core-0 block" ])
         FilesAndDecode -> (224, 164, qualifyCompactPlay, [])
       alias = fromIntegral base + 0x40000000
       windows = [ RouteWindow 0 0x40aca400 32 "fixed boot header"
@@ -85,6 +88,22 @@ ownFirstWindowBytes = 0x18
 taskWindowAddress, taskWindowBytes :: Int
 taskWindowAddress = 0x40b20200
 taskWindowBytes = 0xb8
+
+-- | `xm1_trace_wire::lifecycle_progress` `[BASE, BASE + WINDOW_BYTES)` through the uncached alias.
+lifecycleWindowAddress, lifecycleWindowBytes :: Int
+lifecycleWindowAddress = 0x40b20300
+lifecycleWindowBytes = 0x78
+
+-- | `xm1_trace_wire::cyclic_progress` `[BASE, BASE + WINDOW_BYTES)` through the uncached alias.
+cyclicWindowAddress, cyclicWindowBytes :: Int
+cyclicWindowAddress = 0x40b20500
+cyclicWindowBytes = 0x88
+
+-- | `xm1_trace_wire::witness_progress` `BASE` through the uncached alias and the words of core 0's block
+-- (`witness::page::core0::BYTES`); `WINDOW_BYTES` exceeds one read-ram request.
+witnessWindowAddress, witnessWindowBytes :: Int
+witnessWindowAddress = 0x40b20600
+witnessWindowBytes = 0x80
 
 -- | `xm1_trace_wire::core1_regions` `BASE + FIRST` through the uncached alias, and `RECORD_BYTES`; the settled record
 -- follows, then `[SEEN, BYTES)`.
