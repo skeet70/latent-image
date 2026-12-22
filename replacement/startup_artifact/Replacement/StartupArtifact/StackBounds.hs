@@ -1,7 +1,7 @@
 -- | Stock code views, register-branch targets and byte scans for the J7 stack and caller checks.
 module Replacement.StartupArtifact.StackBounds
   ( Segment (..), segmentsOf, stockCodeOf, ownedRanges
-  , rootTable, rootSlotTargets, indirectTargetsOf, switchModel
+  , rootTable, rootSlotTargets, indirectTargetsOf, switchModel, switchModelOf
   , irqEntryFrame, irqPreemptionPeak, irqPreemptionBytes
   , branchSites, addressFormations, storesReaching, fallsInto, segmentWordAt
   , Watched (..), Tracing (..), writersOf, closedValues, callerArguments
@@ -191,6 +191,18 @@ switchModel = SwitchModel
   (S.fromList [0x436e4, 0x436f4, 0xd36e4, 0xd36f4])
   (M.fromList [(0x4364c, 0x43668), (0xd364c, 0xd3668)])
   (S.fromList [0x44288, 0xd4248])
+
+-- | `switchModel`, with loader A's K10 dispatcher where the code holds it (rtos_scheduler/src/s2.rs in place): SP
+-- loads at 0x436d8 and 0x436ec, and 0x43658 saves the outgoing SP for the resume at 0x43668.
+switchModelOf :: StockCode -> SwitchModel
+switchModelOf code
+  | codeWord code 0x436d8 == Just 0xe591d018 && codeWord code 0x436ec == Just 0xe3a0d80a
+      && codeWord code 0x43658 == Just 0xe581d018 =
+      SwitchModel
+        (S.fromList [0x436d8, 0x436ec, 0xd36e4, 0xd36f4])
+        (M.fromList [(0x43658, 0x43668), (0xd364c, 0xd3668)])
+        (S.fromList [0x44288, 0xd4248])
+  | otherwise = switchModel
 
 -- | The peak an IRQ that preempts a task leaves on that task's stack (irq-entry-frame derives it).
 irqPreemptionBytes :: Word32

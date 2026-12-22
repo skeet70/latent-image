@@ -132,7 +132,7 @@ main = do
                                                (SS.CallbackSite (S.toList (S.fromList callbacks')) SS.DeclaredTargetsClosed) declared) registered
         indirect <- either fail pure (indirectTargetsOf segments carriers cleared slots withRegistered)
         let returning = indirect {SS.excludeFatalReports = True}
-        pure (\entry -> SS.stockDepth code supplied returning switchModel entry, code, registered)
+        pure (\entry -> SS.stockDepth code supplied returning (switchModelOf code) entry, code, registered)
       -- Walk every entry, adding each unresolved register call to the skipped set until none refuses on one.
       settle skipped = do
         (walk, code, registered) <- walkWith skipped
