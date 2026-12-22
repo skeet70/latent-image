@@ -1805,11 +1805,12 @@ stageColdWitness bootPath sysPath prefix = do
   writeColdStage sys owned [("cold-witness-sd.json", report)]
 
 -- | The images the witness controls accept: the debug test-terminal image (`witness-k-debug` over K7a and K5
--- usb-rows), before and after W2's three-word repack.
+-- usb-rows): five-word W2, the three-word repack, and the repack with the owned-panic svc immediate.
 witnessControlParents :: [String]
 witnessControlParents =
   [ "c4c34fd4397365d5092bc1bf1bbd57a2763c68e19e57fa64aaf923c3e00f7468"
-  , "c1a5cf50e054e6d089e830f98883a9baacab5c1175eb199bf8237520a4da4b66" ]
+  , "c1a5cf50e054e6d089e830f98883a9baacab5c1175eb199bf8237520a4da4b66"
+  , "fb5af8bf334a899c5441633b9861701092cec754f1984372d0be04b57d2d8517" ]
 
 -- | A witness control over the panel call on gate input 2d's path (`panelCall`), which runs in task context on core 0.
 -- `Withhold2d` returns 0 there without calling the driver. The fault controls put the shared panic's sequence there
