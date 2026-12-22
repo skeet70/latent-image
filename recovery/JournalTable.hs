@@ -43,8 +43,8 @@ catalog =
   , exceptionWords
   -- K7b `lifecycle_progress`: the magic and build id, `LAST` (the stall span), then the 25 outcome counts and `OTHER`.
   , Page "lifecycle" 0xb20300 0x100 0x3150434c [(0x000, 0x08), (0x008, 0x04), (0x010, 0x68)] uncached
-  -- K8 `cyclic_progress`: the magic, the call bytes, the expiries and the control count.
-  , Page "cyclic" 0xb20500 0x88 0x31505943 [(0x000, 4), (0x008, 4), (0x00c, 4), (0x084, 4)] uncached
+  -- K8 `cyclic_progress`: the magic, the call bytes, the expiries of slots without a row and the control count.
+  , Page "cyclic" 0xb20500 0x84 0x31505943 [(0x000, 4), (0x008, 4), (0x00c, 4), (0x080, 4)] uncached
   -- The core-1 region passenger's settled record head: done word, tick, CP14 identity and CRC32. It has no staged
   -- magic; core 1 writes the done word.
   , Page "core1_regions" 0xa5afc0 0x120 0 [(0x080, 16)] uncached

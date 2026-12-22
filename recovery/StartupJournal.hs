@@ -383,10 +383,10 @@ stateJson block = object (
       , "last_value" .= (last' `shiftR` 18)
       , "counts" .= object [K.fromString name .= nth words_ (3 + i) | (i, name) <- zip [0 ..] (lifecycleCounters ++ ["other"])] ]
     lifecycleName index = if fromIntegral index < length lifecycleCounters then lifecycleCounters !! fromIntegral index else "other"
-    -- K8's magic, call bytes (create, delete, start, stop), expiries and control count.
+    -- K8's magic, call bytes (create, delete, start, stop), expiries of slots without a row and control count.
     cyclicJson words_ = let calls = nth words_ 1 in object
       [ "page" .= (nth words_ 0 == 0x31505943), "creates" .= (calls .&. 0xff), "deletes" .= ((calls `shiftR` 8) .&. 0xff)
-      , "starts" .= ((calls `shiftR` 16) .&. 0xff), "stops" .= (calls `shiftR` 24), "expiries" .= nth words_ 2
+      , "starts" .= ((calls `shiftR` 16) .&. 0xff), "stops" .= (calls `shiftR` 24), "other_expiries" .= nth words_ 2
       , "control" .= nth words_ 3 ]
     -- Witness core 0's magic, lamp store count, trigger bits (played, armed, due, fired) and the diagnostic stream word
     -- read at the arm.

@@ -97,7 +97,7 @@ lifecycleWindowBytes = 0x78
 -- | `xm1_trace_wire::cyclic_progress` `[BASE, BASE + WINDOW_BYTES)` through the uncached alias.
 cyclicWindowAddress, cyclicWindowBytes :: Int
 cyclicWindowAddress = 0x40b20500
-cyclicWindowBytes = 0x88
+cyclicWindowBytes = 0x84
 
 -- | `xm1_trace_wire::witness_progress` `BASE` through the uncached alias and the words of core 0's block
 -- (`witness::page::core0::BYTES`); `WINDOW_BYTES` exceeds one read-ram request.
