@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::num::NonZeroUsize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const USAGE: &str = "scanout-pair stock CONTRACT DAT ANALYSIS RUN ROM OUTPUT\n\
@@ -150,6 +150,8 @@ struct Contract { schema: u32, subsystem: String, carriers: Vec<Range>, entries:
 
 struct Inputs {
     role: Role, route: Route, contract_sha256: String, run_sha256: String, rom_sha256: String, update_sha256: String, boot: Boot,
+    /// The image directory holding the contract, a retired-span declaration source of every role.
+    declarations: PathBuf,
     timing: InputTiming,
     /// Image 4 as the role runs it: canonical for stock, canonical with the entry branches for owned.
     image4: Vec<u8>, entries: Vec<u32>, body: (u32, u32),
@@ -183,6 +185,9 @@ fn load(arguments: &[String]) -> Result<Inputs, String> {
             (role, route, shaped)
         }
     };
+    let declarations = Path::new(&arguments[1]).parent().map(|directory|
+        if directory.as_os_str().is_empty() { PathBuf::from(".") } else { directory.to_path_buf() })
+        .ok_or("the contract path names no directory")?;
     let contract_bytes = read(Path::new(&arguments[1]))?;
     let contract: Contract = serde_json::from_slice(&contract_bytes).map_err(|error| error.to_string())?;
     require(contract.schema == 2 && contract.subsystem == "display_scanout", "contract is not a display scanout fixed-bank contract")?;
@@ -249,7 +254,7 @@ fn load(arguments: &[String]) -> Result<Inputs, String> {
         (Boot::Sd { inputs, identities, length }, card)
     };
     Ok(Inputs {
-        role, route, contract_sha256: sha256(&contract_bytes), run_sha256, rom_sha256, update_sha256, boot, timing, image4,
+        role, route, contract_sha256: sha256(&contract_bytes), run_sha256, rom_sha256, update_sha256, boot, declarations, timing, image4,
         entries: contract.publications.iter().map(|row| row.address).collect(), body: (contract.body.low, contract.body.high), schedule, carriers,
     })
 }
@@ -663,6 +668,7 @@ struct Receipt {
     #[serde(default)] bus_omitted: u64,
     /// Entries to `SELECTION_COPY` whose request word 2 an engine-zero route overwrote.
     #[serde(default)] forced_selections: u64,
+    #[serde(skip_deserializing)] retired: Option<fujimod_xm1::retired::Receipt>,
 }
 
 struct Run<'a> {
@@ -958,13 +964,14 @@ impl Presenting for Run<'_> {
 
 fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     std::fs::create_dir(output).map_err(|error| error.to_string())?;
-    let Inputs { role, route, contract_sha256, run_sha256, rom_sha256, update_sha256, boot, timing, image4, entries, body, schedule, carriers } = inputs;
+    let Inputs { role, route, contract_sha256, run_sha256, rom_sha256, update_sha256, boot, declarations, timing, image4, entries, body, schedule, carriers } = inputs;
+    let sources = std::slice::from_ref(&declarations);
     let (machine, vector_tick) = match boot {
         Boot::NoCard { run, rom, dat } => {
             let document = RunDocument::parse(&run)?;
             let mut session = run::open(&document, &dat, &rom)?;
             session.board.set_execution_policy(document.execution_policy.into())?;
-            let mut machine = Machine::new(document, session)?;
+            let mut machine = Machine::declared(document, session, sources)?;
             machine.disarm()?;
             let checkpoint = machine.session.checkpoint(None)?.export()?;
             let reset = machine.session.import_snapshot(&checkpoint)?;
@@ -974,13 +981,13 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
             (machine, 0)
         }
         Boot::Sd { inputs: sd, identities, length } => {
-            let (mut machine, _) = sd.into_machine()?;
+            let (mut machine, _) = sd.into_declared_machine(sources)?;
             let vector = observe_vector(&mut machine, length, &identities, &output.join("rom-to-vector.json"))?;
             (machine, vector.tick)
         }
     };
     let inputs = &Inputs { role, route, contract_sha256, run_sha256, rom_sha256, update_sha256,
-        boot: Boot::NoCard { run: Vec::new(), rom: Vec::new(), dat: ValidatedUpdate(Vec::new()) }, timing, image4, entries, body, schedule, carriers };
+        boot: Boot::NoCard { run: Vec::new(), rom: Vec::new(), dat: ValidatedUpdate(Vec::new()) }, declarations, timing, image4, entries, body, schedule, carriers };
     let mut machine = machine;
     let maps = run::memory_maps(&machine.document)?;
     let watched: Vec<u32> = std::env::var("XM1_SCANOUT_WATCH_STORE").ok().map(|value| value.split(',')
@@ -1074,6 +1081,7 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
         entry_counts, calls_sha256: sha256(&calls_bytes), unattributed_writes: observer.unattributed.len(), unattributed_sha256: sha256(&unattributed_bytes),
         bus_omitted: observer.bus_omitted,
         forced_selections,
+        retired: Some(machine.retired.receipt()),
     };
     write(&output.join("receipt.json"), &serde_json::to_vec_pretty(&receipt).map_err(|error| error.to_string())?)?;
     require(receipt.complete, "scanout role refused; receipt retained")
