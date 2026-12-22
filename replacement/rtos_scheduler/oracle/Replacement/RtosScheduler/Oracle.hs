@@ -34,6 +34,8 @@ module Replacement.RtosScheduler.Oracle
   , OwnedImage
   , ownedImage
   , aggregateBody
+  , stagedBody
+  , progressPage
   , stockBody
   , ownedBody
   , ownEntryFunction
@@ -631,6 +633,8 @@ data Body = Body
   , bodyOwn :: [Extent]
   , -- | Read-only loader data the body reads.
     bodyData :: [(Word32, B.ByteString)]
+  , -- | Zero-backed pages the body writes, which no comparison reads.
+    bodyPages :: [(Word32, Int)]
   }
   deriving (Eq, Show)
 
@@ -691,6 +695,7 @@ stockBody table code helper = do
       , bodyFunctions = [(start, end - start) | Extent start end <- extents]
       , bodyOwn = [regionExtent own]
       , bodyData = tableData
+      , bodyPages = []
       }
 
 -- | One loader's linked scheduler image: the flat bin from its lowest region start, with every
@@ -739,6 +744,7 @@ ownedBody table image (raiseAt, raiseBytes) helper = do
       , bodyFunctions = concatMap functions regions ++ [(a, fromIntegral (B.length bytes)) | (a, bytes) <- raise]
       , bodyOwn = entryFunction ++ map shimBody (shimsOf helper)
       , bodyData = []
+      , bodyPages = []
       }
 
 aggregateBody :: SchedulerDomain -> StockCode -> Agg.AggregateImage -> [Agg.AggregateSymbol] -> [Agg.SectionPlacement] -> [R.Extent] -> Helper -> Either String Body
@@ -787,6 +793,34 @@ aggregateBody table stock@(StockCode domain loader) image symbols placements car
     , bodyData = [(a,bytes) | (a,z,bytes) <- chunks, not (executable a z)]
     , bodyFunctions = functions
     , bodyOwn = [Extent (Agg.symbolAddress s) (Agg.symbolAddress s + Agg.symbolSize s) | s <- symbol : shimSymbols]
+    , bodyPages = []
+    }
+
+-- | K9's `scheduler_progress` page through the uncached alias.
+progressPage :: (Word32, Int)
+progressPage = (0x40b20b00, 0x100)
+
+-- | Loader A's S1 runs `[0x439d8, 0x441b4)`, with the stock startup code between them, and the K9 bank body between
+-- `__k9_bank_start` and `__k9_bank_end`, from a staged FFBOOT (load addresses equal FFBOOT offsets), with the stock
+-- raise-IRQ code and the progress page.
+stagedBody :: SchedulerDomain -> B.ByteString -> M.Map String Symbol -> Helper -> Either String Body
+stagedBody table ffboot symbols helper = do
+  own <- regionOf table helper
+  let at name = maybe (Left ("staged symbol missing: " ++ name)) Right (M.lookup name symbols)
+      slice start end = B.take (fromIntegral (end - start)) (B.drop (fromIntegral start) ffboot)
+      raise = domainRaiseIrq table
+      spans = [(0x439d8, 0x441b4), (raise, raise + stockRaiseIrqBytes)]
+  Symbol bankStart _ <- at "__k9_bank_start"
+  Symbol bankEnd _ <- at "__k9_bank_end"
+  Symbol body size <- at (regionSymbol own)
+  unless (bankStart < bankEnd && fromIntegral bankEnd <= B.length ffboot) (Left "the staged FFBOOT does not hold the K9 bank")
+  pure Body
+    { bodyEntry = regionEntry own
+    , bodyCode = [(start, slice start end) | (start, end) <- (bankStart, bankEnd) : spans]
+    , bodyFunctions = [(start, end - start) | (start, end) <- (bankStart, bankEnd) : spans]
+    , bodyOwn = [Extent body (body + max 4 size)]
+    , bodyData = []
+    , bodyPages = [progressPage]
     }
 
 -- | The helper body selected for replacement controls.
@@ -848,6 +882,7 @@ caseSpec env domain body label helper row =
     , caseRegions =
         [mkRegion (RegionId ("code-" ++ showHex base "")) (GuestAddress (fromIntegral base)) (B.length bytes) ReadExecute bytes | (base, bytes) <- bodyCode body]
           ++ [mkRegion (RegionId ("table-" ++ showHex base "")) (GuestAddress (fromIntegral base)) (B.length bytes) ReadOnly bytes | (base, bytes) <- bodyData body]
+          ++ [mkRegion (RegionId ("page-" ++ showHex base "")) (GuestAddress (fromIntegral base)) size ReadWrite (B.replicate size 0) | (base, size) <- bodyPages body]
           ++ dataImages env domain row
     , caseFunctions = [(GuestAddress (fromIntegral start), size) | (start, size) <- bodyFunctions body]
     , caseInitial =
@@ -891,17 +926,20 @@ endsAsExpected env domain helper row spec observation = case caseOutcome spec ob
 isScratch :: Word32 -> Bool
 isScratch address = stackBase <= address && address < stackPointer
 
--- | Drops the stack below entry sp and the code regions: its bytes, and its writes from the order.
+-- | Drops the stack below entry sp, the code regions and the progress page: their bytes, and the stack's and page's
+-- writes from the order.
 stripScratch :: NativeObservation -> NativeObservation
 stripScratch observation =
   observation
-    { nativeMemory = [(ident, B.copy bytes) | (ident, bytes) <- nativeMemory observation, ident /= stackId, take 5 (regionName ident) /= "code-", take 6 (regionName ident) /= "table-"]
+    { nativeMemory = [(ident, B.copy bytes) | (ident, bytes) <- nativeMemory observation, ident /= stackId, not (any (`isPrefixOf` regionName ident) ["code-", "table-", "page-"])]
     , nativeKernel = fmap dropScratch (nativeKernel observation)
     }
   where
     dropScratch kernel = kernel {observedOrder = filter (not . scratchWrite) <$> observedOrder kernel}
+    (pageBase, pageBytes) = progressPage
     scratchWrite item = case item of
-      OrderedWrite (Write (GuestAddress address) _) _ -> isScratch (fromIntegral address)
+      OrderedWrite (Write (GuestAddress address) _) _ ->
+        isScratch (fromIntegral address) || (fromIntegral address >= pageBase && fromIntegral address < pageBase + fromIntegral pageBytes)
       _ -> False
 
 data Difference

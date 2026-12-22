@@ -16,7 +16,7 @@ import qualified Replacement.RtosPlatform.Union as Union
 import Replacement.RtosOwnFirst.Artifact (loaderSha256)
 import qualified Replacement.RtosOwnFirst.Regions as R
 import FujiAF.JSON (encodeCanonical)
-import Replacement.RtosScheduler.Staged (countRoutines, pageRegion, withoutPages)
+import Replacement.RtosScheduler.Staged (bankRegion, countRoutines, pageRegion, readBanks, withoutPages)
 import System.Directory (canonicalizePath, createDirectoryIfMissing, removeDirectoryRecursive)
 import System.Environment (getArgs, lookupEnv)
 import System.FilePath ((</>))
@@ -298,6 +298,8 @@ main = do
     _ -> fail "supply all seven --aggregate-* inputs, or both legacy owned/symbol/placement triples with --aggregate-carriers"
   -- K7a: `--staged-ffboot` runs domain A only, with the staged FFBOOT's whole loader A as every owned role's code.
   stagedPath <- optional args "--staged-ffboot"
+  -- K9: `--staged-bank-symbols` (repeated) maps each bank body its link symbols bound.
+  banks <- maybe (pure []) (\path -> readBanks path [value | (flag, value) <- zip args (drop 1 args), flag == "--staged-bank-symbols"]) stagedPath
   standalonePaths <- case (aggregates, stagedPath) of
     (_, Just _) -> pure Nothing
     (Nothing, _) -> do
@@ -338,7 +340,7 @@ main = do
         retained (at,size) = all (\(lo,count) -> at+size <= lo || lo+count <= at) carriers
         ownedFunctions
           | aggregate = splitEntries fixedEntries (symbolSpans ++ filter retained stockFunctions ++ placementFunctions)
-          | staged = stockFunctions ++ [countRoutines]
+          | staged = stockFunctions ++ [countRoutines] ++ [(at, fromIntegral (B.length bytes)) | (at, bytes) <- banks]
           | otherwise = stockFunctions
         readonlySpans = mergeSpans ([(Agg.placementAddress p,Agg.placementBytes p) | p <- placements, Agg.placementBytes p > 0, not (textPlacement p)] ++ [(if domain == A then 0x4daa0 else 0xdda64,16)])
         stockBounds = (stockEntry domain 0x433e4, entryAt domain Enable + fromIntegral(extent Enable))
@@ -352,7 +354,7 @@ main = do
             bounds = if role `elem` [Stock,StockRepeat] then stockBounds else ownedBounds
             functionSpans = if role `elem` [Stock,StockRepeat] then stockFunctions else ownedFunctions
             roleReadonly = if role `elem` [Stock,StockRepeat] then [] else readonlySpans
-            withPages specification = if staged && role `notElem` [Stock,StockRepeat] then specification {caseRegions = caseRegions specification ++ [pageRegion]} else specification
+            withPages specification = if staged && role `notElem` [Stock,StockRepeat] then specification {caseRegions = caseRegions specification ++ [pageRegion] ++ map bankRegion banks} else specification
             specs = [withPages (roleSpec bounds functionSpans roleReadonly role domain entry row code (map toLower (show role) ++ "-" ++ show index)) | (index,row) <- zip [0::Int ..] grid]
         batch <- writeBatch (directory </> show role) specs
         outcomes <- map snd <$> loadObservedBatch runner batch

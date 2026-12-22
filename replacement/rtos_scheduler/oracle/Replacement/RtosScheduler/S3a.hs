@@ -78,8 +78,9 @@ poke at value region@(CaseRegion raw permission)
     offset = fromIntegral (at-base)
     bytes = C.regionBytes raw
 
--- | `Staged` is a whole staged loader A whose services count into the progress pages.
-data Linked = Standalone B.ByteString | Aggregate B.ByteString [Agg.AggregateSymbol] [Agg.SectionPlacement] | Staged B.ByteString
+-- | `Staged` is a whole staged loader A whose services count into the progress pages, with the bank bodies its entries
+-- reach.
+data Linked = Standalone B.ByteString | Aggregate B.ByteString [Agg.AggregateSymbol] [Agg.SectionPlacement] | Staged B.ByteString [(Word32, B.ByteString)]
 
 makeSpec :: Env -> Domain -> B.ByteString -> Maybe Linked -> Service -> Scenario -> String -> CaseSpec
 makeSpec env domain loader owned service scenario label = spec
@@ -109,11 +110,14 @@ makeSpec env domain loader owned service scenario label = spec
       Just (Aggregate bin symbols _) -> Just (Agg.AggregateImage (minimum (map Agg.symbolAddress symbols)) bin)
       _ -> Nothing
     staged = case owned of
-      Just (Staged _) -> True
+      Just (Staged _ _) -> True
       _ -> False
+    banks = case owned of
+      Just (Staged _ reached) -> reached
+      _ -> []
     bytes=case owned of
       Nothing -> loader
-      Just (Staged whole) -> whole
+      Just (Staged whole _) -> whole
       Just (Standalone bin) -> foldl' replace loader services
         where
           ownBase=fst (serviceExtent domain Exit)
@@ -134,9 +138,9 @@ makeSpec env domain loader owned service scenario label = spec
     aggregateBase = minimum (map fst (symbolSpans ++ helpers ++ placementSpans ++ payloadSpans))
     aggregateTop = maximum [at+size | (at,size)<-symbolSpans ++ helpers ++ placementSpans ++ payloadSpans]
     body = case owned of
-      Just (Aggregate _ _ _) -> Body entry [(aggregateBase, slice aggregateBase (aggregateTop-aggregateBase))] [] [] [(tableAt,slice tableAt 16)]
+      Just (Aggregate _ _ _) -> Body entry [(aggregateBase, slice aggregateBase (aggregateTop-aggregateBase))] [] [] [(tableAt,slice tableAt 16)] []
       _ -> Body entry ([(entry,slice entry (snd (serviceExtent domain service))),(helperBase,slice helperBase (helperEnd-helperBase))]
-             ++ [(fst countRoutines, slice (fst countRoutines) (snd countRoutines)) | staged]) [] [] [(tableAt,slice tableAt 16)]
+             ++ [(fst countRoutines, slice (fst countRoutines) (snd countRoutines)) | staged] ++ banks) [] [] [(tableAt,slice tableAt 16)] []
     spec=caseSpec env domain body label Rotate row
     rawRegions=map extendContext (caseRegions spec)
     extendContext region@(CaseRegion raw permission)
@@ -169,7 +173,7 @@ makeSpec env domain loader owned service scenario label = spec
     placementFunctions = [(Agg.placementAddress placement, Agg.placementBytes placement) | placement <- placements, ".text." `isPrefixOf` Agg.placementSection placement]
     functions=(case owned of
       Just (Aggregate _ _ _) -> [(address at,size) | (at,size)<-mergeSpans (symbolSpans ++ retainedHelpers ++ placementFunctions)]
-      _ -> [(address at,size) | (at,size)<-serviceExtent domain service:helpers ++ [countRoutines | staged]]) ++ fixtureFunctions
+      _ -> [(address at,size) | (at,size)<-serviceExtent domain service:helpers ++ [countRoutines | staged] ++ [(at, fromIntegral (B.length bank)) | (at, bank) <- banks]]) ++ fixtureFunctions
     (endStatus,stop)=expected env domain service scenario
     excluded=Cpsr : (if endStatus==InstructionBudget then [R0,R1,R2,R3,R4,R5,R6,R7,R8,R9,R10,R11,R12,Sp,Lr,Pc] else if stop/=Nothing then [R1,R2,R3,R4,R5,R6,R7,R8,R9,R10,R11,R12,Sp,Lr] else [R1,R2,R3,R12,Lr])
     initial=map (\(reg,value)->(reg,case reg of R0 -> if coreService service then selector scenario else priority scenario; R1 -> priority scenario; Cpsr -> entryControl scenario .|. (if irqMasked scenario then 0x80 else 0); _ -> value)) (caseInitial spec)

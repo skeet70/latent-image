@@ -36,7 +36,7 @@ import Data.Bits ((.&.), (.|.), complement, shiftL, shiftR)
 import qualified Data.ByteString as B
 import qualified Data.Map.Strict as M
 import Data.List (nub, sort, sortOn)
-import Data.Maybe (isJust)
+import Data.Maybe (catMaybes, isJust)
 import Data.Word (Word32, Word8, Word64)
 import Emulation.CachedNativeBatch (BatchReuse, cachedObservedBatch)
 import Emulation.Judge (StockEvidence (..), evidenceAt)
@@ -366,7 +366,8 @@ data Image = Image {imageBase :: Word32, imageBytes :: B.ByteString, imageSymbol
 -- | K3: a whole staged loader A over the stock scheduler and helpers and K1's timer, its K3 entry veneers and
 -- the stock runs they replace. On K5 the spans and runs include the wait helpers' entry stubs and runs, and
 -- `stagedHelperBank` is their bank body.
-data Staged = Staged {stagedSpans :: [(Word32, Word32)], stagedRuns :: [(Word32, Word32)], stagedHelperBank :: Maybe Agg.BankImage, stagedLifecycleBank :: Maybe Agg.BankImage}
+-- `stagedSliceBanks` are K7b's and K9's bank bodies, whose entry veneers lie in stock extents the suite already lists.
+data Staged = Staged {stagedSpans :: [(Word32, Word32)], stagedRuns :: [(Word32, Word32)], stagedHelperBank :: Maybe Agg.BankImage, stagedSliceBanks :: [Agg.BankImage]}
 
 -- | The rows whose C1 correction K3's `stock-parity` build replaces with stock's behaviour.
 stockParityRows :: [String]
@@ -376,7 +377,7 @@ stockParityRows = ["delete-waiter", "delete-two-waiters", "delete-handler-defers
 semaphoreProgressBase, semaphoreProgressBytes, helperProgressBase, helperProgressBytes :: Word32
 -- | `xm1_trace_wire::helper_progress`, which the K5 helper bodies write the same way.
 helperProgressBase = 0x40b20000
-helperProgressBytes = 0x400
+helperProgressBytes = 0xc00
 semaphoreProgressBase = 0x40b1a000
 semaphoreProgressBytes = 0x920
 
@@ -1102,7 +1103,8 @@ storageSpan image = (imageBase image, fromIntegral (B.length (imageBytes image))
 
 -- | The fixed bank an owned aggregate maps beside its loader code.
 bankSpans :: Role -> Image -> [(Word32, Word32)]
-bankSpans role owned = [(Agg.bankBase fixed, fromIntegral (B.length (Agg.bankBytes fixed))) | role == OwnedRole, Just fixed <- imageBank owned : [stagedHelperBank =<< imageStaged owned, stagedLifecycleBank =<< imageStaged owned]]
+bankSpans role owned = [(Agg.bankBase fixed, fromIntegral (B.length (Agg.bankBytes fixed))) | role == OwnedRole
+  , fixed <- catMaybes [imageBank owned, stagedHelperBank =<< imageStaged owned] ++ maybe [] stagedSliceBanks (imageStaged owned)]
 
 codeBounds :: Domain -> Role -> Image -> [(Word32, Word32)] -> (Word32, Word32)
 codeBounds domain role owned extra =
@@ -1276,7 +1278,8 @@ caseSpec contract facts executing role loader owned one
           [mkRegion (RegionId "code") (wire codeBase) (fromIntegral (codeTop - codeBase)) ReadExecute (codeBytes contract executing role loader owned extra)]
             ++ [mkRegion (RegionId "bank") (wire bankAt) (B.length bankContent) ReadExecute bankContent | role == OwnedRole, Just (Agg.BankImage bankAt bankContent) <- [imageBank owned]]
             ++ [mkRegion (RegionId "bank-1") (wire bankAt) (B.length bankContent) ReadExecute bankContent | role == OwnedRole, Just (Agg.BankImage bankAt bankContent) <- [stagedHelperBank =<< imageStaged owned]]
-            ++ [mkRegion (RegionId "bank-2") (wire bankAt) (B.length bankContent) ReadExecute bankContent | role == OwnedRole, Just (Agg.BankImage bankAt bankContent) <- [stagedLifecycleBank =<< imageStaged owned]]
+            ++ [mkRegion (RegionId ("bank-2-" ++ show index)) (wire bankAt) (B.length bankContent) ReadExecute bankContent
+               | role == OwnedRole, Just staged <- [imageStaged owned], (index, Agg.BankImage bankAt bankContent) <- zip [0 :: Int ..] (stagedSliceBanks staged)]
             ++ [mkRegion ident (wire (guestWord address)) size permission (overlay address background words') | Page ident address size permission background <- dataPages]
             ++ [mkRegion (RegionId "continuations") (wire exitAddress) (fromIntegral (stopAddress - exitAddress + 4)) ReadExecute (continuationBytes facts executing one)]
       , caseFunctions =

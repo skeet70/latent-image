@@ -39,7 +39,7 @@ import Data.Bits ((.&.), (.|.), complement, shiftL, shiftR)
 import qualified Data.ByteString as B
 import qualified Data.Map.Strict as M
 import Data.List (sort, nub)
-import Data.Maybe (isJust, isNothing)
+import Data.Maybe (catMaybes, isJust, isNothing)
 import Data.Word (Word32, Word8, Word64)
 import Emulation.CachedNativeBatch (BatchReuse, cachedObservedBatch)
 import Emulation.Judge (StockEvidence (..), evidenceAt)
@@ -367,7 +367,8 @@ data Image = Image {imageBase :: Word32, imageBytes :: B.ByteString, imageSymbol
 
 -- | K2: a whole staged loader over the stock scheduler and helpers, its K2 code spans and the stock runs they
 -- replace. B keeps its stock delete.
-data Staged = Staged {stagedSpans :: [(Word32, Word32)], stagedRuns :: [(Word32, Word32)], stagedHelperBank :: Maybe Agg.BankImage, stagedLifecycleBank :: Maybe Agg.BankImage}
+-- `stagedSliceBanks` are K7b's and K9's bank bodies, whose entry veneers lie in stock extents the suite already lists.
+data Staged = Staged {stagedSpans :: [(Word32, Word32)], stagedRuns :: [(Word32, Word32)], stagedHelperBank :: Maybe Agg.BankImage, stagedSliceBanks :: [Agg.BankImage]}
 
 -- | The rows whose C1 correction K2's `stock-parity` build replaces with stock's behaviour.
 stockParityRows :: [String]
@@ -380,7 +381,7 @@ queueProgressBytes = 0x810
 -- | `xm1_trace_wire::helper_progress`, which the K5 helper bodies write through the same alias; `stagedHelperBank`
 -- is their bank body.
 helperProgressBase = 0x40b20000
-helperProgressBytes = 0x400
+helperProgressBytes = 0xc00
 
 data Run = Run
   { runDomain :: Domain
@@ -1300,7 +1301,8 @@ caseSpec facts executing role loader owned one
           codeRegions
             ++ [mkRegion (RegionId "bank") (wire bankAt) (B.length bankContent) ReadExecute bankContent | role == OwnedRole, Just (Agg.BankImage bankAt bankContent) <- [imageBank owned]]
             ++ [mkRegion (RegionId "bank-1") (wire bankAt) (B.length bankContent) ReadExecute bankContent | role == OwnedRole, Just (Agg.BankImage bankAt bankContent) <- [stagedHelperBank =<< imageStaged owned]]
-            ++ [mkRegion (RegionId "bank-2") (wire bankAt) (B.length bankContent) ReadExecute bankContent | role == OwnedRole, Just (Agg.BankImage bankAt bankContent) <- [stagedLifecycleBank =<< imageStaged owned]]
+            ++ [mkRegion (RegionId ("bank-2-" ++ show index)) (wire bankAt) (B.length bankContent) ReadExecute bankContent
+               | role == OwnedRole, Just staged <- [imageStaged owned], (index, Agg.BankImage bankAt bankContent) <- zip [0 :: Int ..] (stagedSliceBanks staged)]
             ++ [mkRegion ident (wire (guestWord address)) size permission (overlay address background words') | Page ident address size permission background <- dataPages]
             ++ [mkRegion (RegionId "continuations") (wire exitAddress) (fromIntegral (stopAddress - exitAddress + 4)) ReadExecute (continuationBytes executing)]
       , caseFunctions = [(wire address, size) | (address, size) <- functionSpans ++ bankSpans ++ [(driverEntry, driverSize), (expiryEntry, expirySize), (deleteEntry, deleteSize), (releaseWaitEntry, releaseWaitSize), releaseWait executing]]
@@ -1346,7 +1348,8 @@ caseSpec facts executing role loader owned one
       let starts = sort (nub (address : address + size :
             [at | (at, _) <- symbolSpans owned, at > address, at < address + size]))
        in [(lo, hi - lo) | (lo, hi) <- zip starts (drop 1 starts)]
-    bankSpans = [(Agg.bankBase fixed, fromIntegral (B.length (Agg.bankBytes fixed))) | role == OwnedRole, Just fixed <- imageBank owned : [stagedHelperBank =<< imageStaged owned, stagedLifecycleBank =<< imageStaged owned]]
+    bankSpans = [(Agg.bankBase fixed, fromIntegral (B.length (Agg.bankBytes fixed))) | role == OwnedRole
+      , fixed <- catMaybes [imageBank owned, stagedHelperBank =<< imageStaged owned] ++ maybe [] stagedSliceBanks (imageStaged owned)]
     (codeBase, codeTop) = codeBounds executing role owned
     readonly = [(Agg.placementAddress p, Agg.placementAddress p + Agg.placementBytes p)
       | role == OwnedRole, p <- imagePlacements owned, Agg.placementBytes p > 0
