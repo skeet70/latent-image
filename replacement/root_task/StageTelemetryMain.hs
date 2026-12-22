@@ -1,14 +1,14 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Main (main) where
 
-import Control.Monad (foldM)
+import Control.Monad (foldM, forM, forM_)
 import Data.Aeson (Value, encode, object, (.=))
 import Data.Aeson.Types (Pair)
 import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy.Char8 as L
 import Data.Either (isLeft)
-import Data.List (sortOn)
+import Data.List (isPrefixOf, isSuffixOf, sort, sortOn)
 import Data.Maybe (isJust)
 import Data.Word (Word32)
 import qualified Emulation.Image4Staging as I
@@ -37,10 +37,10 @@ import qualified Replacement.StartupArtifact.Stage as App
 import qualified Replacement.StartupArtifact.Targets as App
 import qualified Replacement.StartupArtifact.Types as App
 import qualified Replacement.TaskStorage.Artifact as TaskStorage
-import System.Directory (canonicalizePath)
+import System.Directory (canonicalizePath, createDirectoryIfMissing, doesDirectoryExist, listDirectory)
 import System.Environment (getArgs, getEnv)
 import System.Exit (ExitCode (ExitSuccess))
-import System.FilePath ((</>))
+import System.FilePath (takeDirectory, (</>))
 
 data ChargerPolicy = StockCharger | RefuseCharger
 data RegistrationService = Retained | OwnedAtRoot | Owned ChargerPolicy Root.LinkedAppCallback
@@ -368,8 +368,6 @@ stage kind tools buildImage bodyPath symbolsPath datPath image4Path = do
 stageResidentLoaders :: App.LinkedImage -> App.LinkedImage -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
 stageResidentLoaders (App.LinkedImage (App.ImageBytes image5) (App.SymbolBytes image5Symbols))
   (App.LinkedImage (App.ImageBytes plain) (App.SymbolBytes plainSymbols)) bootPath sysPath datPath image4Path = do
-  work <- getEnv "XM1_RUN_WORK"
-  result <- getEnv "XM1_RUN_RESULT"
   parent <- H.readRegular 0x2000000 bootPath
   sys <- H.readRegular 4096 sysPath
   dat <- H.readRegular (64 * 1024 * 1024) datPath
@@ -402,20 +400,16 @@ stageResidentLoaders (App.LinkedImage (App.ImageBytes image5) (App.SymbolBytes i
     "preloaded marker or retained producer caller differs"
   candidate <- composeChanges parent changes
   _ <- checked (Charger.prove candidate)
-  B.writeFile (work </> "ffboot.bin") candidate
-  B.writeFile (work </> "ffsys.bin") sys
-  L.writeFile (result </> "root-startup-resident-sd.json") (encode (object
+  writeColdStage bootPath sys candidate [("root-startup-resident-sd.json", object
     ["card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= parentDigest,
      "firmware_sha256" .= sha dat, "ffboot_sha256" .= sha candidate, "ffsys_sha256" .= sysDigest, "build_id" .= build,
      "startup_receipt_address" .= (0xaca9c0 :: Word32), "startup_receipt_bytes" .= (64 :: Int),
      "image5_sha256" .= sha (atOffset candidate 0xbf1a00 0x4f1e60), "plain_sha256" .= sha (atOffset candidate 0x1100000 0x360000),
-     "producers" .= [producer image5Start parentImage5 this, producer plainStart parentPlain next]]) <> "\n")
+     "producers" .= [producer image5Start parentImage5 this, producer plainStart parentPlain next]])]
   where admitted value = either (H.failH . show) pure value
 
 stageResidentTask60 :: App.LinkedImage -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
 stageResidentTask60 (App.LinkedImage (App.ImageBytes body) (App.SymbolBytes names)) bootPath sysPath datPath image4Path = do
-  work <- getEnv "XM1_RUN_WORK"
-  result <- getEnv "XM1_RUN_RESULT"
   parent <- H.readRegular 0x2000000 bootPath
   sys <- H.readRegular 4096 sysPath
   dat <- H.readRegular (64 * 1024 * 1024) datPath
@@ -475,19 +469,17 @@ stageResidentTask60 (App.LinkedImage (App.ImageBytes body) (App.SymbolBytes name
     "Task60 transaction receipt leaves the aligned zero extent"
   candidate <- composeChanges parent ((Layout.imageBase,atOffset parent Layout.imageBase (B.length record),record):rows)
   _ <- checked (Charger.prove candidate)
-  B.writeFile (work </> "ffboot.bin") candidate
-  B.writeFile (work </> "ffsys.bin") sys
   let carrier (pc,old,new) = object ["start" .= pc, "bytes" .= B.length new, "stock_sha256" .= sha old, "owned_sha256" .= sha new]
       chunks = [(pc, atOffset parent pc (B.length bytes), bytes) | offset <- [0,4096 .. B.length body-1],
         let pc = start+fromIntegral offset, let bytes = B.take 4096 (B.drop offset body)]
-  L.writeFile (result </> "root-startup-task60-sd.json") (encode (object
+  writeColdStage bootPath sys candidate [("root-startup-task60-sd.json", object
     ["card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= parentDigest,
      "firmware_sha256" .= sha dat, "ffboot_sha256" .= sha candidate, "ffsys_sha256" .= sysDigest, "build_id" .= build,
      "startup_receipt_address" .= (0xaca9c0 :: Word32), "startup_receipt_bytes" .= (64 :: Int),
      "boundary_receipt_address" .= receiptAddress, "boundary_receipt_uncached" .= receiptUncached,
      "boundary_receipt_bytes" .= receiptBytes, "indexed_backend" .= indexed, "calibration_backend" .= calibration,
      "task_entry" .= task, "bss_start" .= bssStart, "bss_end" .= bssEnd, "body_sha256" .= sha body,
-     "carriers" .= map carrier (chunks ++ rows)]) <> "\n")
+     "carriers" .= map carrier (chunks ++ rows)])]
 
 data ColdCalibration = IndexedCalibration | RetainedCalibration | ResidentTransactions
 
@@ -771,7 +763,7 @@ stageAppend reportName parents limitBody compose bootPath sysPath bodyPath symbo
   AppendStage owned twin report <- compose parent body symbols
   work <- getEnv "XM1_RUN_WORK"
   B.writeFile (work </> "stock-role-ffboot.bin") twin
-  writeColdStage sys owned [(reportName, report)]
+  writeColdStage bootPath sys owned [(reportName, report)]
 
 -- | The S2 display images the guard stage accepts: owned and stock-role twin on the BOOTJ003 parent, and the same
 -- on its `media_task_worker_row` control.
@@ -921,7 +913,7 @@ stageColdTimer bootPath sysPath image4Path timerAPath timerBPath guardPath guard
   AppendStage owned twin report <- composeColdTimer parent image4 timers guard guardSymbols
   work <- getEnv "XM1_RUN_WORK"
   B.writeFile (work </> "stock-role-ffboot.bin") twin
-  writeColdStage sys owned [("cold-timer-sd.json", report)]
+  writeColdStage bootPath sys owned [("cold-timer-sd.json", report)]
 
 -- | The K1 images the queue stage accepts: owned and full stock twin, then the same over S4 with K1's capacity
 -- control.
@@ -1027,7 +1019,7 @@ stageColdQueues bootPath sysPath prefix = do
   AppendStage owned twin report <- composeColdQueues parent runs bank
   work <- getEnv "XM1_RUN_WORK"
   B.writeFile (work </> "stock-role-ffboot.bin") twin
-  writeColdStage sys owned [("cold-queues-sd.json", report)]
+  writeColdStage bootPath sys owned [("cold-queues-sd.json", report)]
 
 -- | The KS images the semaphore stage accepts, each lineage with K3's, K4's, K5's and then K6's journal fields: owned and
 -- full stock twin, then the queue-full, pool-refusal and K1 capacity controls.
@@ -1138,7 +1130,7 @@ stageColdSemaphores bootPath sysPath prefix = do
   AppendStage owned twin report <- composeColdSemaphores parent runs bank
   work <- getEnv "XM1_RUN_WORK"
   B.writeFile (work </> "stock-role-ffboot.bin") twin
-  writeColdStage sys owned [("cold-semaphores-sd.json", report)]
+  writeColdStage bootPath sys owned [("cold-semaphores-sd.json", report)]
 
 -- | The K3 images the flag stage accepts, with K4's, K5's and then K6's journal fields: owned and full stock twin, then
 -- K3's queue-full, pool-refusal, K1 capacity, signal-loss, bus-lock timeout, handler-signal and C1 delete controls.
@@ -1260,7 +1252,7 @@ stageColdFlags bootPath sysPath prefix = do
   AppendStage owned twin report <- composeColdFlags parent runs bank
   work <- getEnv "XM1_RUN_WORK"
   B.writeFile (work </> "stock-role-ffboot.bin") twin
-  writeColdStage sys owned [("cold-flags-sd.json", report)]
+  writeColdStage bootPath sys owned [("cold-flags-sd.json", report)]
 
 -- | The K4 images (file service with K5's helper and then K6's own-first journal fields) the helper stage accepts: owned and full stock
 -- twin, then K4's spurious-timeout, lost-set, handler-domain and C1 delete controls, then K3's queue-full,
@@ -1388,7 +1380,7 @@ stageColdHelpers bootPath sysPath prefix = do
   AppendStage owned twin report <- composeColdHelpers parent runs bank
   work <- getEnv "XM1_RUN_WORK"
   B.writeFile (work </> "stock-role-ffboot.bin") twin
-  writeColdStage sys owned [("cold-helpers-sd.json", report)]
+  writeColdStage bootPath sys owned [("cold-helpers-sd.json", report)]
 
 -- | The digests of the plain K5 build's (`//replacement/rtos_objects:k5-a-runs`) low and high runs and bank.
 plainHelperDigests :: [String]
@@ -1457,7 +1449,7 @@ stageHelperRows bootPath sysPath plainPrefix prefix = do
   bank <- H.readRegular (fromIntegral (helperPage - helperBankStart)) (prefix ++ "-bank.bin")
   H.ensure (sha sys == coldSysDigest) "the stage requires the admitted FFSYS"
   owned <- composeHelperRows parent plainRuns runs bank
-  writeColdStage sys owned [("cold-helper-rows-sd.json", object
+  writeColdStage bootPath sys owned [("cold-helper-rows-sd.json", object
     [ "card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= sha parent, "ffboot_sha256" .= sha owned
     , "ffsys_sha256" .= coldSysDigest, "build_id" .= U.word32At owned (fromIntegral Layout.imageBase + 16)
     , "bank_sha256" .= sha bank
@@ -1579,7 +1571,7 @@ stageColdOwnFirst bootPath sysPath prefix = do
   AppendStage owned twin report <- composeColdOwnFirst parent runs
   work <- getEnv "XM1_RUN_WORK"
   B.writeFile (work </> "stock-role-ffboot.bin") twin
-  writeColdStage sys owned [("cold-own-first-sd.json", report)]
+  writeColdStage bootPath sys owned [("cold-own-first-sd.json", report)]
 
 -- | The K6T images (K6 with K7a's task journal fields, then the file-service tail) the task-service stage accepts:
 -- owned and full stock twin, then K6's lock-leak control and the K3, K4 and K5 controls rebased under K6T.
@@ -1682,7 +1674,7 @@ stageColdTasks bootPath sysPath prefix = do
   AppendStage owned twin report <- composeColdTasks parent runs
   work <- getEnv "XM1_RUN_WORK"
   B.writeFile (work </> "stock-role-ffboot.bin") twin
-  writeColdStage sys owned [("cold-tasks-sd.json", report)]
+  writeColdStage bootPath sys owned [("cold-tasks-sd.json", report)]
 
 -- | The K7a images (owned and full stock twin) the witness stage accepts.
 witnessParents :: [String]
@@ -1802,7 +1794,7 @@ stageColdWitness bootPath sysPath prefix = do
   AppendStage owned twin report <- composeColdWitness parent bank symbols
   work <- getEnv "XM1_RUN_WORK"
   B.writeFile (work </> "stock-role-ffboot.bin") twin
-  writeColdStage sys owned [("cold-witness-sd.json", report)]
+  writeColdStage bootPath sys owned [("cold-witness-sd.json", report)]
 
 -- | The images the witness controls accept: the debug test-terminal image (`witness-k-debug` over K7a and K5
 -- usb-rows): five-word W2, the three-word repack, and the repack with the owned-panic svc immediate.
@@ -1954,20 +1946,43 @@ stageWitnessControl name bootPath sysPath = do
       recordChanges = [(Layout.imageBase, atOffset parent Layout.imageBase (B.length record), record) | Just (_, record) <- [half]]
   owned <- composeChanges parent (recordChanges ++ codeChanges)
   _ <- checked (Charger.prove owned)
-  writeColdStage sys owned [("cold-witness-control-sd.json", object
+  writeColdStage bootPath sys owned [("cold-witness-control-sd.json", object
     [ "card_use" .= ("emulator-only" :: String), "control" .= name, "parent_ffboot_sha256" .= sha parent
     , "ffboot_sha256" .= sha owned, "ffsys_sha256" .= coldSysDigest
     , "build_id" .= U.word32At owned (fromIntegral Layout.imageBase + 16)
     , "half_bit" .= U.word32At owned (fromIntegral witnessBlock + 8)
     , "patches" .= [object ["pc" .= at, "stock" .= old, "owned" .= new] | (at, old, new) <- patches] ])]
 
-writeColdStage :: B.ByteString -> B.ByteString -> [(FilePath, Value)] -> IO ()
-writeColdStage sys boot reports = do
+-- | Writes FFBOOT and FFSYS to the work directory and the reports to the work and result directories. Each of the two
+-- also gets `lineage/`: the parent FFBOOT's directory's `*-sd.json` reports other than the stock-role twin's
+-- (`stock-role-*`), named by their digest's first 16 hex digits and the report name, and the files of that
+-- directory's `lineage/`.
+writeColdStage :: FilePath -> B.ByteString -> B.ByteString -> [(FilePath, Value)] -> IO ()
+writeColdStage parentBoot sys boot reports = do
   work <- getEnv "XM1_RUN_WORK"
   result <- getEnv "XM1_RUN_RESULT"
+  lineage <- parentLineage (takeDirectory parentBoot)
   B.writeFile (work </> "ffboot.bin") boot
   B.writeFile (work </> "ffsys.bin") sys
-  mapM_ (\(name, value) -> L.writeFile (result </> name) (encode value <> "\n")) reports
+  forM_ [work, result] $ \directory -> do
+    mapM_ (\(name, value) -> L.writeFile (directory </> name) (encode value <> "\n")) reports
+    createDirectoryIfMissing False (directory </> "lineage")
+    mapM_ (\(name, bytes) -> B.writeFile (directory </> "lineage" </> name) bytes) lineage
+
+parentLineage :: FilePath -> IO [(FilePath, B.ByteString)]
+parentLineage directory = do
+  let limit = 0x1000000
+      carried = directory </> "lineage"
+  reports <- filter (\name -> "-sd.json" `isSuffixOf` name && not ("stock-role-" `isPrefixOf` name)) . sort
+    <$> listDirectory directory
+  own <- forM reports $ \name -> do
+    bytes <- H.readRegular limit (directory </> name)
+    pure (take 16 (sha bytes) ++ "-" ++ name, bytes)
+  hasCarried <- doesDirectoryExist carried
+  inherited <- if hasCarried
+    then listDirectory carried >>= mapM (\name -> (,) name <$> H.readRegular limit (carried </> name)) . sort
+    else pure []
+  pure (own ++ inherited)
 
 stageColdPlayback :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
 stageColdPlayback bootPath sysPath bodyPath elfPath = do
@@ -1976,7 +1991,7 @@ stageColdPlayback bootPath sysPath bodyPath elfPath = do
   body <- H.readRegular 0x5000 bodyPath
   elf <- H.readRegular 0x50000 elfPath
   (ColdStage boot report, _) <- composeColdPlayback IndexedCalibration parent sys body elf
-  writeColdStage sys boot [("cold-playback-sd.json", report)]
+  writeColdStage bootPath sys boot [("cold-playback-sd.json", report)]
 
 stageColdFileService :: FS.FileServiceCut -> Maybe FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
 stageColdFileService cut cardPrefix bootPath sysPath image4Path elfPath = do
@@ -2011,7 +2026,7 @@ stageColdFileService cut cardPrefix bootPath sysPath image4Path elfPath = do
   H.ensure (accepted && sha sys == coldSysDigest) "cold file service requires the admitted FFBOOT and FFSYS for this cut"
   layout <- traverse (\path -> H.readRegular (128 * 1024 * 1024) path >>= checked . Journal.bindStartupLayout) cardPrefix
   ColdStage boot report <- composeColdFileService cut layout Nothing parent image4 elf
-  writeColdStage sys boot [(reportName, report)]
+  writeColdStage bootPath sys boot [(reportName, report)]
 
 -- | The images the tail stage accepts: S4 and its stock-role twin, the same on the `media_task_worker_row` control,
 -- K4 and its stock-role twin, K5 and its stock-role twin, then K6 with K7a's task journal fields, its twin, K6's
@@ -2101,7 +2116,7 @@ stageColdTail bootPath sysPath image4Path elfPath = do
   AppendStage owned twin report <- composeColdTail parent image4 elf
   work <- getEnv "XM1_RUN_WORK"
   B.writeFile (work </> "stock-role-ffboot.bin") twin
-  writeColdStage sys owned [("cold-tail-sd.json", report)]
+  writeColdStage bootPath sys owned [("cold-tail-sd.json", report)]
 
 stageColdMedia :: Maybe FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
 stageColdMedia cardPrefix bootPath sysPath image4Path jpegBodyPath jpegElfPath serviceElfPath = do
@@ -2116,7 +2131,7 @@ stageColdMedia cardPrefix bootPath sysPath image4Path jpegBodyPath jpegElfPath s
   layout <- traverse (\path -> H.readRegular (128 * 1024 * 1024) path >>= checked . Journal.bindStartupLayout) cardPrefix
   let cut = maybe FS.WholeFileService (const FS.WholeFileServiceJournal) cardPrefix
   ColdStage boot serviceReport <- composeColdFileService cut layout receipt withPlayback image4 serviceElf
-  writeColdStage sys boot [("cold-playback-sd.json", playbackReport), ("cold-file-service-sd.json", serviceReport)]
+  writeColdStage bootPath sys boot [("cold-playback-sd.json", playbackReport), ("cold-file-service-sd.json", serviceReport)]
 
 main :: IO ()
 main = getArgs >>= \args -> case args of
