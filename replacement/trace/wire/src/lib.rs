@@ -696,9 +696,11 @@ pub mod task_progress {
 
 /// Core 1's MPU region samples (the Core1Regions passenger on loader A's `+0x1618` core-1 path), in domain B's timer
 /// arena `[0x40a5aa00,0x40a5b200)` above its 184 eight-byte nodes, written by core 1 alone through the uncached alias,
-/// the region registers read with IRQ masked. Two records: the first core-1 call's, and the settled one, taken once image 4's saved plain window
-/// length has read 0 for `SETTLE_TICKS` ticks and again `REPEAT_TICKS` after that, each time overwriting the record.
-/// A record's done word is 0 while it is written and is written last.
+/// the region registers read with IRQ masked. `[FIRST, SETTLED)` is reserved and stays zero. The settled record is
+/// taken once image 4's saved plain window length has read 0 for `SETTLE_TICKS` ticks and again `REPEAT_TICKS` after
+/// that, each time overwriting the record.
+/// A record's done word is 0 while it is written, and is written after its CRC, which core 1 folds one word per later
+/// call.
 pub mod core1_regions {
     pub const BASE: u32 = 0xa5_afc0;
     pub const ALIAS: u32 = 0x4000_0000;
@@ -723,7 +725,6 @@ pub mod core1_regions {
     /// CPSR at the passenger's entry, and RGNR read back after its restore.
     pub const CPSR: u32 = 0x78;
     pub const RGNR_RESTORED: u32 = 0x7c;
-    pub const FIRST_MAGIC: u32 = u32::from_le_bytes(*b"C1R1");
     /// The settled record's done word for its first sample; "C1R3" and "C1R4" for the two repeats.
     pub const SETTLED_MAGIC: u32 = u32::from_le_bytes(*b"C1R2");
     pub const SETTLED_SAMPLES: u32 = 3;
@@ -734,9 +735,15 @@ pub mod core1_regions {
     /// One row per settled sample: its tick and CRC.
     pub const LOG: u32 = 0x108;
     pub const LOG_ROW_BYTES: u32 = 8;
-    /// The tick from which a core-1 call runs the checks; earlier calls only compare it with the tick cell.
+    /// The tick from which a core-1 call runs the checks; earlier calls only compare it with the tick cell. 0 while a
+    /// CRC is in progress.
     pub const DUE: u32 = LOG + LOG_ROW_BYTES * SETTLED_SAMPLES;
-    pub const BYTES: u32 = DUE + 4;
+    /// While a CRC is in progress: the done value it will publish, the CRC register, and the record offset of the next
+    /// input word (0 when idle). The first input word is the done value, held in the record's `CRC` word.
+    pub const PENDING: u32 = DUE + 4;
+    pub const CRC_STATE: u32 = PENDING + 4;
+    pub const CRC_POS: u32 = CRC_STATE + 4;
+    pub const BYTES: u32 = CRC_POS + 4;
     pub const SETTLE_TICKS: u32 = 2;
     pub const REPEAT_TICKS: [u32; 2] = [256, 1024];
     /// `DUE` ahead of a call that sampled nothing.
@@ -749,7 +756,7 @@ pub mod core1_regions {
     pub const HANDLER_CONTEXT_B: u32 = 0x400e_4564;
     pub const TICK_CELL: u32 = 0x400c_0800;
     const _: () = assert!(REGIONS + REGION_COUNT * REGION_BYTES == CPSR && 4 + (CPSR - SAMPLED) == 4 * SAMPLED_WORDS);
-    const _: () = assert!(FIRST_MAGIC + 0x0100_0000 == SETTLED_MAGIC && SETTLED == FIRST + RECORD_BYTES);
+    const _: () = assert!(SETTLED == FIRST + RECORD_BYTES);
     const _: () = assert!(SEEN >= SETTLED + RECORD_BYTES && RGNR_RESTORED < RECORD_BYTES && ANCHOR == SEEN + 4 && LOG == ANCHOR + 4);
     const _: () = assert!(BASE >= 0xa5_aa00 + 184 * 8 && BASE + BYTES <= 0xa5_b200);
 }

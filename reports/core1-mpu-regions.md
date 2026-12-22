@@ -35,60 +35,75 @@ So, from bytes alone, the bank (from `0xaca400`) and the task pool lie in core 1
 - Code: `replacement/rtos_own_first/src/core1_regions.rs`, linked by `core1-regions-a.ld`. The hook word at `0x411d0` replaces K6's `xm1_k6_core_index` first word `movne r0, #1` with `bne xm1_core1_regions`, so core 0 runs K6's words unchanged. The passenger occupies K2's retired `udf` run `[0x48ffc,0x49308)` in loader A, in place. Core 1 already executes loader A's `+0x1618` path. There is no bank execution and no bank write from core 1.
 - Stage: `stage-root-telemetry cold-core1-regions PARENT FFSYS PREFIX` over a K7a image checks both runs' parent bytes and changes them plus the record's build id. The twin is the record change alone. `core1RegionsParents` is empty until the integration admits a K7a digest.
 - Contract: r0-r3 and r12 only, no stack, returns 1. It returns the CPSR it was entered with, flags included: r3 holds the entry `mrs` value and is not written again, and every exit goes through `msr cpsr_fc, r3`. The walker refuses any other `msr` source.
-- Page, `xm1_trace_wire::core1_regions`: domain B's timer arena tail `[0xa5afc0,0xa5b0c4)`, through alias `0x40a5afc0`. The arena is `[0x40a5aa00,0x40a5b200)`; K1's owned B timer uses only its 184 nodes `[0x40a5aa00,0x40a5afc0)`.
+- Page, `xm1_trace_wire::core1_regions`: domain B's timer arena tail `[0xa5afc0,0xa5b0f0)`, through alias `0x40a5afc0`. The arena is `[0x40a5aa00,0x40a5b200)`; K1's owned B timer uses only its 184 nodes `[0x40a5aa00,0x40a5afc0)`.
 
-| Offset in record | Word |
+| Page offset | Word |
 | --- | --- |
-| `+0x00` | done: `C1R1` (`0x31523143`) first, `C1R2` (`0x32523143`) settled; written last after a DMB |
-| `+0x04` | tick cell `0x400c0800` |
+| `+0x00`-`+0x7f` | reserved, zero (the dropped first record) |
+| `+0x80`-`+0xff` | settled record, below |
+| `+0x100` | SEEN: one more than the tick at which core 1 first read the saved window as settled |
+| `+0x104` | ANCHOR: the tick of the first settled sample |
+| `+0x108 + 8n` | LOG row n (n = 0..2): tick and CRC of settled sample n+1 |
+| `+0x120` | DUE: calls before this tick only compare; 0 while a CRC is in progress |
+| `+0x124`, `+0x128`, `+0x12c` | PENDING done value, CRC register, CRC_POS (record offset of the next input word, 0 when idle) |
+
+| Settled record offset | Word |
+| --- | --- |
+| `+0x00` | done: 0 while the sample and its CRC are in progress, then `C1R2`, `C1R3`, `C1R4` for samples 1-3 |
+| `+0x04` | tick cell `0x400c0800` at the sample |
 | `+0x08` | CP14 c2 identity |
-| `+0x0c` | CRC32 (zlib) of the done word followed by `[+0x10,+0x78)`, as little-endian bytes |
+| `+0x0c` | CRC32 (zlib) of the done value followed by `[+0x10,+0x78)`, as little-endian bytes; holds the done value until the CRC completes |
 | `+0x10` | RGNR at the sample |
 | `+0x14` | MPUIR word, written 0 |
 | `+0x18 + 12n` | region n: DRBAR, DRSR, DRACR (n = 0..7) |
 | `+0x78` | CPSR at entry |
 | `+0x7c` | RGNR read back after its restore |
 
-  The first record is at page `+0x00`, the settled record at `+0x80`, SEEN at `+0x100`, the first settled tick (ANCHOR) at `+0x104`, and a log of (tick, CRC) per settled sample at `+0x108`. The settled record is re-sampled on the first task-context call at least 256 and then 1,024 ticks after the first settled sample. Each repeat zeroes the done word, overwrites the record and writes its done word last; the done word counts samples: `C1R2`, `C1R3`, `C1R4`. After `C1R4` the passenger samples nothing more. The first record is taken on core 1's first `+0x1618` call. The settled record is taken on the first task-context call (domain B handler context `0x400e4564` = 0) at least 2 ticks after core 1 first read image 4's saved window `0x40a6c7e0` as nonzero base with length 0, meaning after the last extent load has cleared R5-R7. Each record is sampled with IRQ masked, and RGNR is restored.
-- Journal: `state::CORE1_REGIONS` (16 B, currently `0x5d4`) copies the settled record's `[+0x00,+0x10)`. `recovery/StartupJournal.hs` decodes it as `core1_regions` with `matches_body_prediction`.
-- USB: compact PLAY windows 8 and 9 read the first and the settled record, `0x80` bytes each.
+- When: settled sample 1 on the first task-context call (domain B handler context `0x400e4564` = 0) at least 2 ticks after core 1 first read image 4's saved window `0x40a6c7e0` as nonzero base with length 0, meaning after the last extent load has cleared R5-R7. Samples 2 and 3 on the first task-context calls at least 256 and 1,024 ticks after sample 1. A call that runs the checks and samples nothing sets DUE 16 ticks ahead.
+- Sampling pass: zero the done word (DMB), then with IRQ masked store the identity and entry CPSR, read RGNR, store the MPUIR word 0 and the tick, select and read regions 0-7, restore and read back RGNR. It then parks the done value in the CRC word, sets PENDING, CRC register `0xffffffff`, CRC_POS `+0x0c` and DUE 0, and returns.
+- CRC: each later call folds one record word (CRC_POS `+0x0c`, then `+0x10` to `+0x74`) into the CRC register with IRQ masked, 27 calls in all. After the last word it stores the CRC in the record and in the LOG row, sets CRC_POS idle, then after a DMB writes the done word. So the done word reaches `C1Rn` only after the CRC is complete, and a journal copy never shows a done tag beside a half-computed CRC. DUE then moves to the next repeat's tick, or 2^30 ticks ahead after sample 3.
+- Journal: `state::CORE1_REGIONS` (16 B, currently `0x5d4`) copies the settled record's `[+0x00,+0x10)` verbatim. `recovery/StartupJournal.hs` decodes it as `core1_regions` with the sample number and `matches_body_prediction`.
+- USB: compact PLAY windows 8 (settled record, `0x80` B) and 9 (`[+0x100,+0x130)`).
 
-Expected settled CRCs on the body: `0xfa6c641c` (`C1R2`), `0x24db4419` (`C1R3`), `0x504daec1` (`C1R4`). That is the CRC of `C1R2`, RGNR 7 (image 4's last select, region 7), MPUIR word 0, regions 0-4 as in §2, and regions 5-7 all zero. The prediction is `core1PredictedWords` in StartupJournal.hs; the test literal was computed independently with zlib.
+Expected settled CRCs on the body: `0xfa6c641c` (`C1R2`), `0x24db4419` (`C1R3`), `0x504daec1` (`C1R4`): each done value, then RGNR 7 (image 4's last select, region 7), MPUIR word 0, regions 0-4 as in §2 and regions 5-7 all zero. The prediction is `core1PredictedWords` in StartupJournal.hs; the test literals were computed independently with zlib.
+
+The MPUIR word is 0 because FujiMod's R4F guard refuses the MPUIR read outside the RAM-push bridge. Selecting regions 5-7 on core 1 needs no MPUIR read: stock programs them on core 1 itself, through `cpu_submit_call(1, 0x73bc14)` and `elfloader_restore_range`, and no writer selects a region above 7.
 
 ## 4. Emulated results
 
-All runs are FujiMod emulation, and the register values in them are FujiMod's stored values. FujiMod treats MPU writes as no-ops for protection but returns what stock wrote; this is not a silicon reading.
+All runs are FujiMod emulation on the K7a chain restaged from S1T on this branch, and the register values in them are FujiMod's stored values: FujiMod enforces no MPU protection but returns what stock wrote. This is not a silicon reading.
 
-- PLAY journal route (`run-s2t-play.sh`, the K7a chain restaged from S1T on this branch, passenger FFBOOT `23ae7ad1…`, build 3491154718). It passed, with generation 5 over 4. Both journal slots read `core1_regions` settled at tick 97, identity `0x8003`, CRC `0xfa6c641c`, `matches_body_prediction` true. The no-sample control (build 3432716193) also passed, and its journal field reads done 0, tick 0, identity 0 and CRC 0 in both slots.
-- Stock pair (`scanout-pair` PLAY): the stock role is K7a's stock-role twin, and the owned role is the passenger image replaying it. Both roles reached play-complete and the owned role's run passed. The stage's changed spans are the record header, the hook word and the passenger run only. The page dump at the end of the run shows:
-  - First record: tick 0, RGNR 4 (record 2's last select), regions 0-4 as §2, regions 5-7 zero, entry CPSR `0x200000d3`.
-  - Settled record: tick 97, RGNR 7, regions 0-4 as §2, regions 5-7 zero, entry CPSR `0x20000153`, restored RGNR 7, CRC `0xfa6c641c`.
-  - SEEN `0x58`: core 1 first read the saved window as settled at tick 87.
-- Repeat build (FFBOOT `e827fa5a…`, build 1080360369):
-  - The PLAY journal route passed. Both slots (ticks 926 and 918) hold settled sample 2: done `C1R3`, tick 357, identity `0x8003`, CRC `0x24db4419`, equal to its prediction. The `recovery.json` in that run reads `settled: false` because it was decoded by the reader built before the `C1R3`/`C1R4` change; the words are as stated.
-  - The watched `scanout-pair` PLAY run passed. Its page shows settled sample 1 only (`C1R2`, tick 97, CRC `0xfa6c641c`, log row 0 = (97, `0xfa6c641c`)): that route makes no task-context core-1 call at or after tick 353.
-  - Sample 3 (due at tick 1121 or later) is reached in neither route; both end before it. Showing it needs a route that runs past tick 1121.
-  - CPSR by run (`check-cpsr.sh` over `XM1_SCANOUT_WATCH_STORE=0x48ffc,0x491f8`, the passenger entry before its `mrs` and its `bx lr` after `msr cpsr_fc`): 2102 core-1 passes, 0 core-0 hits, every entry paired with its exit, 0 CPSR mismatches. The two sampling passes (6,348 and 6,383 core instructions) entered and left with `0x200000d3` and `0x20000153`. The entry is reached only through the hook's `bne` at `0x411d0`, which changes no CPSR bit.
-- Slim build (FFBOOT `8ac40205…`, build 4122464654). A call before the page's DUE tick (`+0x120`) only reads the tick cell and DUE, compares and returns. Calls that run the checks set DUE: 16 ticks ahead when nothing was sampled, the next repeat's tick after a settled sample, and 2^30 ticks ahead after the last. Region registers are read with IRQ masked; the CRC runs with IRQ at its entry state.
+Current build (FFBOOT `cf809d4a…`, build 398181668; no-sample control build 3432716193):
 
-  | Path | Instructions per call, entry `mrs` to exit `bx` | PLAY scanout run, whole run |
-  | --- | --- | --- |
-  | not due | 12 (the hook's `bne` adds 1; K6 runs `movne`, `bxne`) | 1,995 calls, 23,940 |
-  | checks, nothing sampled | 36-52 | 5 calls, 205 |
-  | sampling | 6,371 (first record), 6,406 (settled sample 1) | 2 calls, 12,777 |
-  | done | 12 | 100 calls, 1,200 |
+| Path | Instructions per call, entry `mrs` to exit `bx` | Calls and total, watched PLAY scanout run |
+| --- | --- | --- |
+| not due (also after sample 3) | 12 (the hook's `bne` adds 1; K6 runs `movne`, `bxne`) | 2,066, 24,792 |
+| checks, nothing sampled | 35-51 | 6, 238 |
+| sampling pass (checks, IRQ-masked reads and stores, CRC setup) | 172 | 1, 172 |
+| CRC word (IRQ masked for all but the entry compare) | 251-275 | 27, 6,801 |
 
-  - From the vector to board tick 20,830,000 (KD1's window): 1,013 calls, 18,515 instructions, against 32,453 for the earlier passenger in KD1's run.
-  - Core 1's `kernel_irq_vector_body` 0xd0258 entries from lr `0xd0294` in the same window, same schedule: passenger 290, K7a 206, the no-sample control 165. All of the passenger's excess is one burst of 208 at board ticks 19,581,247-19,581,662, about 2,500 ticks after the first-record sample at the first core-1 call (19,578,738). The other bursts in all three runs are 41 entries each. Moving the CRC out of the IRQ-masked span did not change the burst. Its mechanism is not traced.
-  - The journal PLAY route passed: settled sample 2 (`C1R3`) at tick 387 with CRC `0x24db4419`, matching its prediction. The no-sample control passed with the field 0.
-  - CPSR by run: 2,102 core-1 passes, 0 core-0 hits, every entry paired with its exit, 0 mismatches, both sampling passes included. The depth walk still gives `+0x1618` 0 bytes. The watched role run closed `result-too-large` because the store hits exceed the 16 MiB result cap; the emulation completed and the hits are in `inputs/c1rs2-watch-owned`.
-- Native own-first oracle on the passenger's loader A: the 178 core-0 `+0x1618` rows match stock. The 318 core-1 rows stop as `unknown_call`, because the oracle admits only the K6 extents in `regions.json`, not the passenger run. The flag claim therefore rests on the code shape and the walker, not on that oracle.
-- Depth (`OwnFirstStack.hs` on K7a's twin, K7a and the passenger image): `+0x1618` walks at 0 bytes with the passenger, the same as K7a. Every other own-first and lock entry is unchanged, and the IRQ preemption peak stays at 88 bytes. The passenger adds 0 bytes on core 1, so the deepest core-1 caller of `+0x1618` keeps its depth. An earlier build that reloaded CPSR from memory was refused by the walker with `ModeChange` at the passenger's `msr`, which shows the walk enters the passenger.
-- The file service with the new field ends at `0xae9f80`, below the display unit's `0xaea000`. Fitting it needed `encode_state`'s duplicate `put` closure removed. The witness byte is now taken from the word the loop samples, with the same value.
+- Body time [INFERENCE]: at E-BODY-B-TIMER-CPU-RATE-150's 152-330 million instructions per second for the tight, dependent and warm-load classes, the pass is about 0.5-1.1 µs and a CRC word about 0.8-1.8 µs. Coprocessor reads and ISBs are not in those classes.
+- Journal PLAY route: passed. Both slots hold settled sample 2 (`C1R3`, tick 387, CRC `0x24db4419`, matching its prediction, CRC computed one word per call). The no-sample control passed with the field 0. Sample 3 (due at tick 1,151 or later) is reached in no route; the PLAY route ends at tick 926.
+- Watched scanout PLAY run: page shows settled sample 1 (`C1R2`, tick 127, CRC `0xfa6c641c`), LOG row 0 = (127, `0xfa6c641c`), DUE 383, CRC_POS idle. No task-context core-1 call reached tick 383 in that route. The run closed `result-too-large` (store hits over the 16 MiB result cap); the emulation completed and its hits are in `inputs/c1rs3-watch-owned`.
+- CPSR by run: 2,100 core-1 passes, 0 core-0 hits, every entry paired with its exit, 0 mismatches, the sampling pass and all 27 CRC-word calls included.
+- Depth: `+0x1618` walks at 0 bytes with the passenger, the same as K7a; every other own-first and lock entry is unchanged and the IRQ preemption peak stays 88 bytes. The passenger adds 0 bytes on core 1.
+- Core 1's `0xd0258` entries from lr `0xd0294` over the whole PLAY scanout route, grouped into bursts (gaps over 20,000 board ticks):
+
+  | Image | Entries | Bursts | Bursts by size |
+  | --- | --- | --- | --- |
+  | passenger | 19,256 | 241 | 41 ×54, 83 ×155, 124 ×30, 166 ×1, 291 ×1 |
+  | no-sample control | 10,567 | 183 | 41 ×113, 83 ×68, 124 ×1, 166 ×1 |
+
+  The only settled pass in that run (board tick 34,816,395) is followed 312,023 ticks later by a 124-entry burst. Burst sizes are multiples of about 41 in both images, so bursts of two to four times 41 also occur without the passenger. The passenger shifts the whole route toward larger bursts, long after its passes, where its only work is the 12-instruction not-due path. Not every burst is 41, so the open entry does not close as time away from schedule.
+
+Earlier builds, kept for the comparison: the first build sampled a first record at core 1's first call with the whole CRC in one 6,400-instruction pass; KD1 measured it at 26-33 instructions per call and 32,453 instructions before the first commit. The DUE build cut the not-due path to 12 instructions (18,515 in KD1's window); its lr `0xd0294` count in KD1's window was 290 against the control's 165, all of the excess in one 208-entry burst about 2,500 board ticks after the first-record pass at 19,578,738.
+
+- Native own-first oracle on the passenger's loader A: the 178 core-0 `+0x1618` rows match stock. The core-1 rows stop as `unknown_call`, because the oracle admits only the K6 extents in `regions.json`, not the passenger run.
+- The file service with the journal field ends at `0xae9f80`, below the display unit's `0xaea000`. Fitting it needed `encode_state`'s duplicate `put` closure removed; the witness byte is taken from the word the loop samples, with the same value.
 
 ## 5. Open
 
 - Silicon: core 1's registers have never been read. The settled CRC on a card is the test.
 - The passenger is new mechanism bytes and needs independent review before its first live run.
 - Whether core 1 executes the boot ROM reset is not settled. It does not change the values, because record 2 rewrites regions 0-4.
-- If the settled record's 2-tick margin elapses before core 1's worker has run the restore completion, the record would show R5-R7 as last programmed. The CRC would then differ from the prediction, and the first record and the USB windows give the words.
+- IRQ re-entry bursts: a 6,400-instruction first-record pass at core 1's first call was followed about 2,500 board ticks later by a 208-entry `0xd0294` re-entry burst whose mechanism is not traced. With that pass gone and the CRC spread over 27 calls, the whole PLAY route still shows 19,256 re-entries in 241 bursts against the control's 10,567 in 183, with more bursts of 83 and 124; the one settled pass in that run was followed by a 124-entry burst. Mechanism not traced.
