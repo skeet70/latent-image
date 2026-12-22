@@ -9,6 +9,10 @@
 //! whose completion 0x73bc34 clears them on core 1. It is taken again on the first task-context calls at least
 //! `REPEAT_TICKS` after that first settled sample, each repeat overwriting the record.
 //!
+//! A call before the page's `DUE` tick reads the tick cell and `DUE`, compares and returns. Otherwise the checks run
+//! and set `DUE`: `POLL_TICKS` ahead when nothing was sampled, the next repeat's tick after a settled sample, and
+//! `DONE_TICKS` ahead after the last.
+//!
 //! The record's MPUIR word is written 0: FujiMod's R4F guard refuses the MPUIR read outside the RAM-push bridge.
 //!
 //! The `no-sample-control` feature keeps the hook and the CPSR save and restore and samples nothing.
@@ -35,7 +39,8 @@ global_asm!(
     ".popsection",
 );
 
-// Before label 2, r2 holds the record's next done value and r12 the record.
+// Past label 7, r3 holds the entry CPSR and r12 the page. Before label 2, r2 holds the record's next done value and
+// r12 the record.
 #[cfg(not(feature = "no-sample-control"))]
 global_asm!(
     ".pushsection .text.core1_regions, \"ax\", %progbits",
@@ -46,11 +51,21 @@ global_asm!(
     "mrs r3, cpsr",
     "movw r12, #{page_low}",
     "movt r12, #{page_high}",
+    "movw r0, #{tick_low}",
+    "movt r0, #{tick_high}",
+    "ldr r0, [r0]",
+    "ldr r2, [r12, #{due}]",
+    "subs r0, r0, r2",
+    "bpl 7f",
+    "mov r0, #1",
+    "msr cpsr_fc, r3",
+    "bx lr",
+    "7:",
     "movw r2, #{magic_low}",
     "movt r2, #{last_high}",
     "ldr r0, [r12, #{settled}]",
     "cmp r0, r2",
-    "beq 9f",
+    "beq 8f",
     "sub r2, r2, #{repeats_step}",
     "cmp r0, r2",
     "bhs 5f",
@@ -144,6 +159,8 @@ global_asm!(
     "isb",
     "mrc p15, 0, r0, c6, c2, 0",
     "str r0, [r12, #{rgnr_restored}]",
+    // IRQ returns to its entry state for the CRC; the done word is still 0.
+    "msr cpsr_c, r3",
     // CRC-32 over the done value, then the words [SAMPLED, CPSR); the four EORs apply the reflected polynomial
     // 0xedb88320.
     "ldr r2, [r12, #{crc}]",
@@ -179,7 +196,34 @@ global_asm!(
     "6:",
     "dmb",
     "str r2, [r12, #{done}]",
+    // DUE after a sample: the first record's tick plus POLL_TICKS, or ANCHOR plus the next repeat or DONE_TICKS.
+    "movw r1, #{page_low}",
+    "movt r1, #{page_high}",
+    "lsr r2, r2, #24",
+    "cmp r2, #{first_byte}",
+    "ldreq r0, [r12, #{tick}]",
+    "addeq r0, r0, #{poll}",
+    "ldrne r0, [r1, #{anchor}]",
+    "cmp r2, #{settled_byte}",
+    "addeq r0, r0, #{repeat_first}",
+    "cmp r2, #{second_byte}",
+    "addeq r0, r0, #{repeat_second}",
+    "cmp r2, #{last_byte}",
+    "addeq r0, r0, #{done_ticks}",
+    "str r0, [r1, #{due}]",
+    "b 0f",
     "9:",
+    "mov r1, #{poll}",
+    "b 1f",
+    "8:",
+    "mov r1, #{done_ticks}",
+    "1:",
+    "movw r0, #{tick_low}",
+    "movt r0, #{tick_high}",
+    "ldr r0, [r0]",
+    "add r0, r0, r1",
+    "str r0, [r12, #{due}]",
+    "0:",
     "mov r0, #1",
     "msr cpsr_fc, r3",
     "bx lr",
@@ -193,6 +237,12 @@ global_asm!(
     step = const SAMPLE_STEP,
     repeats_step = const (page::SETTLED_SAMPLES - 1) * SAMPLE_STEP,
     settled_byte = const page::SETTLED_MAGIC >> 24,
+    first_byte = const page::FIRST_MAGIC >> 24,
+    second_byte = const (page::SETTLED_MAGIC + SAMPLE_STEP) >> 24,
+    last_byte = const (page::SETTLED_MAGIC + 2 * SAMPLE_STEP) >> 24,
+    due = const page::DUE,
+    poll = const page::POLL_TICKS,
+    done_ticks = const page::DONE_TICKS,
     settled = const page::SETTLED,
     done = const page::DONE,
     crc = const page::CRC,

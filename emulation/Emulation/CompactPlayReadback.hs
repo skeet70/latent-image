@@ -91,7 +91,7 @@ taskWindowBytes = 0xb8
 core1FirstAddress, core1RecordBytes, core1TailBytes :: Int
 core1FirstAddress = 0x40a5afc0
 core1RecordBytes = 0x80
-core1TailBytes = 0x20
+core1TailBytes = 0x24
 
 word32 :: B.ByteString -> Int -> Word32
 word32 bytes offset = sum [fromIntegral (B.index bytes (offset + i)) * 256 ^ i | i <- [0 .. 3]]

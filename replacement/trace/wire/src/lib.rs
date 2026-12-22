@@ -695,8 +695,8 @@ pub mod task_progress {
 }
 
 /// Core 1's MPU region samples (the Core1Regions passenger on loader A's `+0x1618` core-1 path), in domain B's timer
-/// arena `[0x40a5aa00,0x40a5b200)` above its 184 eight-byte nodes, written by core 1 alone through the uncached alias
-/// with IRQ masked. Two records: the first core-1 call's, and the settled one, taken once image 4's saved plain window
+/// arena `[0x40a5aa00,0x40a5b200)` above its 184 eight-byte nodes, written by core 1 alone through the uncached alias,
+/// the region registers read with IRQ masked. Two records: the first core-1 call's, and the settled one, taken once image 4's saved plain window
 /// length has read 0 for `SETTLE_TICKS` ticks and again `REPEAT_TICKS` after that, each time overwriting the record.
 /// A record's done word is 0 while it is written and is written last.
 pub mod core1_regions {
@@ -734,9 +734,15 @@ pub mod core1_regions {
     /// One row per settled sample: its tick and CRC.
     pub const LOG: u32 = 0x108;
     pub const LOG_ROW_BYTES: u32 = 8;
-    pub const BYTES: u32 = LOG + LOG_ROW_BYTES * SETTLED_SAMPLES;
+    /// The tick from which a core-1 call runs the checks; earlier calls only compare it with the tick cell.
+    pub const DUE: u32 = LOG + LOG_ROW_BYTES * SETTLED_SAMPLES;
+    pub const BYTES: u32 = DUE + 4;
     pub const SETTLE_TICKS: u32 = 2;
     pub const REPEAT_TICKS: [u32; 2] = [256, 1024];
+    /// `DUE` ahead of a call that sampled nothing.
+    pub const POLL_TICKS: u32 = 16;
+    /// `DUE` ahead of the last settled sample.
+    pub const DONE_TICKS: u32 = 0x4000_0000;
     /// Image 4's saved plain window (base, length), written by the flashloader worker 0x73bc54 at 0x73bddc..
     pub const SAVED_WINDOW: u32 = 0x40a6_c7e0;
     /// Domain B's handler-context word; 0 in task context.

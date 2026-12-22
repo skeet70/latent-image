@@ -69,6 +69,19 @@ All runs are FujiMod emulation, and the register values in them are FujiMod's st
   - The watched `scanout-pair` PLAY run passed. Its page shows settled sample 1 only (`C1R2`, tick 97, CRC `0xfa6c641c`, log row 0 = (97, `0xfa6c641c`)): that route makes no task-context core-1 call at or after tick 353.
   - Sample 3 (due at tick 1121 or later) is reached in neither route; both end before it. Showing it needs a route that runs past tick 1121.
   - CPSR by run (`check-cpsr.sh` over `XM1_SCANOUT_WATCH_STORE=0x48ffc,0x491f8`, the passenger entry before its `mrs` and its `bx lr` after `msr cpsr_fc`): 2102 core-1 passes, 0 core-0 hits, every entry paired with its exit, 0 CPSR mismatches. The two sampling passes (6,348 and 6,383 core instructions) entered and left with `0x200000d3` and `0x20000153`. The entry is reached only through the hook's `bne` at `0x411d0`, which changes no CPSR bit.
+- Slim build (FFBOOT `8ac40205…`, build 4122464654). A call before the page's DUE tick (`+0x120`) only reads the tick cell and DUE, compares and returns. Calls that run the checks set DUE: 16 ticks ahead when nothing was sampled, the next repeat's tick after a settled sample, and 2^30 ticks ahead after the last. Region registers are read with IRQ masked; the CRC runs with IRQ at its entry state.
+
+  | Path | Instructions per call, entry `mrs` to exit `bx` | PLAY scanout run, whole run |
+  | --- | --- | --- |
+  | not due | 12 (the hook's `bne` adds 1; K6 runs `movne`, `bxne`) | 1,995 calls, 23,940 |
+  | checks, nothing sampled | 36-52 | 5 calls, 205 |
+  | sampling | 6,371 (first record), 6,406 (settled sample 1) | 2 calls, 12,777 |
+  | done | 12 | 100 calls, 1,200 |
+
+  - From the vector to board tick 20,830,000 (KD1's window): 1,013 calls, 18,515 instructions, against 32,453 for the earlier passenger in KD1's run.
+  - Core 1's `kernel_irq_vector_body` 0xd0258 entries from lr `0xd0294` in the same window, same schedule: passenger 290, K7a 206, the no-sample control 165. All of the passenger's excess is one burst of 208 at board ticks 19,581,247-19,581,662, about 2,500 ticks after the first-record sample at the first core-1 call (19,578,738). The other bursts in all three runs are 41 entries each. Moving the CRC out of the IRQ-masked span did not change the burst. Its mechanism is not traced.
+  - The journal PLAY route passed: settled sample 2 (`C1R3`) at tick 387 with CRC `0x24db4419`, matching its prediction. The no-sample control passed with the field 0.
+  - CPSR by run: 2,102 core-1 passes, 0 core-0 hits, every entry paired with its exit, 0 mismatches, both sampling passes included. The depth walk still gives `+0x1618` 0 bytes. The watched role run closed `result-too-large` because the store hits exceed the 16 MiB result cap; the emulation completed and the hits are in `inputs/c1rs2-watch-owned`.
 - Native own-first oracle on the passenger's loader A: the 178 core-0 `+0x1618` rows match stock. The 318 core-1 rows stop as `unknown_call`, because the oracle admits only the K6 extents in `regions.json`, not the passenger run. The flag claim therefore rests on the code shape and the walker, not on that oracle.
 - Depth (`OwnFirstStack.hs` on K7a's twin, K7a and the passenger image): `+0x1618` walks at 0 bytes with the passenger, the same as K7a. Every other own-first and lock entry is unchanged, and the IRQ preemption peak stays at 88 bytes. The passenger adds 0 bytes on core 1, so the deepest core-1 caller of `+0x1618` keeps its depth. An earlier build that reloaded CPSR from memory was refused by the walker with `ModeChange` at the passenger's `msr`, which shows the walk enters the passenger.
 - The file service with the new field ends at `0xae9f80`, below the display unit's `0xaea000`. Fitting it needed `encode_state`'s duplicate `put` closure removed. The witness byte is now taken from the word the loop samples, with the same value.
