@@ -1664,6 +1664,55 @@ haskell_test(
 )
 
 haskell_library(
+    name = "registrations",
+    srcs = ["Registrations.hs"],
+    ghcopts = [
+        "-Wall",
+        "-Werror",
+        "-O2",
+        "-XGHC2021",
+    ],
+    deps = [
+        "//host:base",
+        "//host:containers",
+    ],
+)
+
+haskell_binary(
+    name = "registration-check",
+    srcs = ["RegistrationCheckMain.hs"],
+    main_file = "RegistrationCheckMain.hs",
+    ghcopts = [
+        "-Wall",
+        "-Werror",
+        "-O2",
+        "-XGHC2021",
+    ],
+    deps = [
+        ":registrations",
+        "//host:aeson",
+        "//host:base",
+        "//host:containers",
+    ],
+)
+
+haskell_test(
+    name = "registrations-tests",
+    size = "small",
+    srcs = ["RegistrationsTests.hs"],
+    ghcopts = [
+        "-Wall",
+        "-Werror",
+        "-XGHC2021",
+    ],
+    deps = [
+        ":registrations",
+        "//host:base",
+        "//host:containers",
+    ],
+)
+
+haskell_library(
     name = "vfp-census",
     srcs = ["VfpCensus.hs"],
     ghcopts = [

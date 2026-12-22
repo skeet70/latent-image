@@ -1,0 +1,2 @@
+# KIND API TARGET REGISTRANT CONTEXT; checked by //host/firmware:registration-check (emulation/s2-bounds/run-registrations.sh).
+# The data-queue send and receive timeout bodies arm k7b-a:xm1_rtos_scheduler_timeout; no KD1 route reaches them.

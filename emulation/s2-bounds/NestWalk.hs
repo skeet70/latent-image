@@ -5,7 +5,8 @@
 -- walked as a no-op and listed (C1's walker skipped them the same way); a register jump left unresolved
 -- ends its path.
 -- Usage: nest-walk IMAGE4 FFBOOT CARRIERS OWNED_TIMER(yes|no) SITES ENTRIES [UNITS]
---   SITES: "PC TARGET..." declared targets; "ADDRESS supply BYTES" carried depths. ENTRIES: "NAME ADDRESS".
+--   SITES: "PC TARGET..." declared targets; "ADDRESS supply BYTES" carried depths; "timer-callbacks-a TARGET..." and
+--   "timer-callbacks-b TARGET..." add timer-entry callbacks to a domain's tick. ENTRIES: "NAME ADDRESS".
 --   UNITS: "NAME START END" owned code extents and "gate ADDRESS" lines; given, the floating-point census (VfpCensus)
 --   follows the depths.
 module Main (main) where
@@ -96,7 +97,10 @@ main = do
       slots = rootSlotTargets (rootWord 0x40000) [(address,value) | PS.Publication (PS.Guest address) value _ <- storesA]
                 (rootWord 0xd0000) [(address,value) | I.ExpectedStore (P.Guest address) value <- storesB]
       supplied = SS.Supplied (M.fromList [(parseHex pc, SS.StackDepth (read bytes)) | [pc, "supply", bytes] <- sites])
-      declaredFile = [(parseHex pc, map parseHex targets) | (pc : targets@(t : _)) <- sites, t /= "supply"]
+      listedCallbacks name = [parseHex t | (key : targets) <- sites, key == name, t <- targets]
+      domains' = [ domain {callbacks = callbacks domain ++ filter (`notElem` callbacks domain) (listedCallbacks key)}
+                 | (domain, key) <- zip domains ["timer-callbacks-a", "timer-callbacks-b"] ]
+      declaredFile = [(parseHex pc, map parseHex targets) | (pc : targets@(t : _)) <- sites, t /= "supply", take 2 pc == "0x"]
       cleared = [(0x89ec00,0xaca400), (0x1460000,0x171be40)]
       nop = B.pack [0x00, 0xf0, 0x20, 0xe3]
       patch bytes at = B.take (fromIntegral at) bytes <> nop <> B.drop (fromIntegral at + 4) bytes
@@ -113,13 +117,13 @@ main = do
               Release -> [snd (lockMethods domain)]
               Callback -> callbacks domain
         ownedSites <- if ownedTimer
-          then either fail pure (mapM (\domain -> mapM (\(site, register) -> (,) site <$> classify code site register) (blxSites domain)) domains)
-          else pure (map (const []) domains)
+          then either fail pure (mapM (\domain -> mapM (\(site, register) -> (,) site <$> classify code site register) (blxSites domain)) domains')
+          else pure (map (const []) domains')
         let declared = M.fromList (concat
               [ (lineCallSite domain, SS.CallbackSite [tickEntry domain] SS.DeclaredTargetsClosed)
                 : (if ownedTimer then [(site, SS.CallbackSite (targetsOf domain kind) SS.DeclaredTargetsClosed) | (site, kind) <- owned]
                    else [(stockCallbackSite domain, SS.CallbackSite (callbacks domain) SS.DeclaredTargetsClosed)])
-              | (domain, owned) <- zip domains ownedSites ]
+              | (domain, owned) <- zip domains' ownedSites ]
               ++ [(pc, SS.CallbackSite targets SS.DeclaredTargetsClosed) | (pc, targets) <- declaredFile])
             -- dispatch_event 0x72337c calls the callback dispatch_register_callback 0x725424 stored for the cyclic's index:
             -- the set is every constant third argument at that function's callers.
