@@ -1832,10 +1832,12 @@ controlLine HeldLock = 2
 controlLine NestedFault = 3
 controlLine TimerStopped = 4
 
--- | Core 0's `HALF_BIT` the control sets: 1 tick for the fault controls, so W2's three cycles fit observe-native-run's
--- 30 s.
+-- | Core 0's `HALF_BIT` the control sets: 1 tick for the timer-driven fault controls, so W2's three cycles fit
+-- observe-native-run's 30 s. `TimerStopped` keeps the parent's: with the timer stopped a half-bit is `HALF_BIT`
+-- times `STALL_POLLS` polls, about 0.8 M instructions a tick, under one store-log window at 1 tick.
 controlHalfBit :: WitnessControl -> Maybe Word32
 controlHalfBit Withhold2d = Nothing
+controlHalfBit TimerStopped = Nothing
 controlHalfBit _ = Just 1
 
 -- | `blx r3`, then the stock words after it up to `0x6d3134`.
