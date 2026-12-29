@@ -10,7 +10,7 @@ stage=$1; shift
 r=$XM1_RUN_RESULT; w=$XM1_RUN_WORK; s=emulation/s2-bounds; S=private-data/scratch
 src=private-data/analysis/x-m1-1.50/lz/id4-0061c400.bin
 p=$S/OwnedPlainProgress/inputs/whole-root-startup-task60-transactions; s1t=$S/KD1Compose/inputs/s1t
-display=$S/KD1Compose/inputs/s2t/owned/display-s2t-owned.elf
+s2t=${XM1_S2T_INPUTS:-$S/KD1Compose/inputs/s2t/owned}; display=$s2t/display-s2t-owned.elf
 check=bazel-bin/host/firmware/registration-check
 image=$stage/ffboot.bin
 # A stage with `cold-loader` holds its report and `resident-task60.symbols`.
@@ -56,7 +56,7 @@ carrier_unit() {
   applied "$w/playback-carriers.json" cold-playback:carrier
   jq '.carriers|map({start,bytes,owned_sha256})' "$s1t/cold-file-service-sd.json" > "$w/file-service-carriers.json"
   applied "$w/file-service-carriers.json" cold-file-service:carrier
-  jq -r '.publications[]|"display-s2t-owned:carrier \(.address) \(.address + 4)"' "$S/KD1Compose/inputs/s2t/owned/cold-display-sd.json" | awk '{ printf "%s 0x%x 0x%x\n", $1, $2, $3 }'
+  jq -r '.publications[]|"display-s2t-owned:carrier \(.address) \(.address + 4)"' "$s2t/cold-display-sd.json" | awk '{ printf "%s 0x%x 0x%x\n", $1, $2, $3 }'
 } | awk '!seen[$0]++' > "$r/kd1-ranges.txt"
 {
   for elf in "${units[@]}"; do llvm-nm "$elf" | awk -v unit="$(basename "$elf" .elf)" '$2 ~ /^[Tt]$/ { print $1, unit, $3 }'; done
@@ -72,6 +72,7 @@ awk '$1 != "listed" && $1 != "observed"' "$r/check.txt"
 cyclic=$(awk '$1 == "site" && $2 == "0x723390" { $1 = ""; $2 = ""; print }' "$r/roots.txt")
 { awk -v extra="$cyclic" '$1 == "0x723390" { $0 = $0 extra } 1' "$s/nest-sites.txt"
   awk 1 "$s/k8-nest-sites.txt" replacement/rtos_scheduler/k7b-a-sites.txt
+  [[ ! -f $stage/k10-a.elf ]] || awk 1 "$s/kd2-nest-sites.txt"
   awk '$1 ~ /^timer-callbacks-/' "$r/roots.txt"; } > "$r/sites.txt"
 awk 1 "$r/sites.txt" "$s/nest-sites-enabled.txt" > "$w/sites-enabled.txt"
 { awk 1 "$s/nest-entries.txt" "$s/vfp-census-entries.txt"; awk '$1 ~ /^root_/' "$r/roots.txt"; } | awk '!seen[$1]++' > "$r/entries.txt"

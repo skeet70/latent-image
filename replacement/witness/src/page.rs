@@ -25,8 +25,8 @@ pub mod core0 {
     pub const OWNER: u32 = 0x34;
     /// `super::trigger` bits.
     pub const TRIGGER: u32 = 0x38;
-    /// The tick the test terminal falls due at (play-complete plus `DEADLINE`, or the last USB-row change after it
-    /// plus `QUIET`), and the USB rows' tick words summed.
+    /// The tick the test terminal falls due at (play-complete plus `DEADLINE`, or the last reply change after it
+    /// plus `QUIET`), and the reply words summed.
     pub const DUE_TICK: u32 = 0x3c;
     pub const ACTIVITY_STAMP: u32 = 0x40;
     /// The form's diagnostic stream word at the arm.
