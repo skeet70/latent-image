@@ -107,7 +107,7 @@ unsafe fn service(raw: u32, request: Request, invocation: Invocation) -> i32 {
             }
         }
     }
-    note!(task, slot(request, invocation), outcome, requested | if matches!(handle.domain, DomainId::B) { crate::k7a::PEER } else { 0 });
+    note!(task, slot(request, invocation), outcome, requested | if handle.domain == crate::k7a::PEER_DOMAIN { crate::k7a::PEER } else { 0 });
     let release: unsafe extern "C" fn(u32) = core::mem::transmute(word(context + 0x10));
     release(lock);
     if dispatch { s3b_switch(if matches!(request, Request::Activate) { -7 } else { -19 }); }

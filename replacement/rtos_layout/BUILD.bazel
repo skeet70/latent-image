@@ -2,7 +2,7 @@ load("@rules_shell//shell:sh_test.bzl", "sh_test")
 
 package(default_visibility = ["//visibility:public"])
 
-exports_files(["src/lib.rs"])
+exports_files(["src/lib.rs", "src/executing_core.rs"])
 
 genrule(
     name = "rtos-layout-host-tests-build",

@@ -1,4 +1,4 @@
-//! K7c: loader A's `+0x0` and `+0x4` entries branch to bank bodies over the typed record core with the stock record
+//! K7c: the entry domain's `+0x0` and `+0x4` entries branch to bank bodies over the typed record core with the stock record
 //! policy, counting into `xm1_trace_wire::task_record_progress`.
 //!
 //! Variants: `c1-refusals-control` refuses live and stale records and a clear of a missing definition (C1 form);
@@ -8,6 +8,10 @@
 
 #[path = "../src/lib.rs"]
 mod records;
+
+#[cfg(feature = "domain-b")]
+#[path = "../../rtos_layout/src/executing_core.rs"]
+mod executing_core;
 
 use core::arch::global_asm;
 use core::ptr::{read_volatile, write_volatile};
@@ -25,7 +29,23 @@ extern "C" {
     fn xm1_task_mask_restore(saved: u32);
 }
 
-const PAGE: u32 = page::ALIAS | page::BASE;
+#[cfg(feature = "domain-a")]
+const ENTRY: Domain = Domain::A;
+#[cfg(feature = "domain-b")]
+const ENTRY: Domain = Domain::B;
+
+/// The counter page. Domain A's calls run on core 0 alone; domain B's run on both cores under no lock, so each core
+/// has its own.
+#[cfg(feature = "domain-a")]
+#[inline(always)]
+fn page() -> u32 {
+    page::ALIAS | page::BASE
+}
+#[cfg(feature = "domain-b")]
+#[inline(always)]
+fn page() -> u32 {
+    page::ALIAS | xm1_trace_wire::domain_b_harness::TASK_RECORD[executing_core::index()]
+}
 
 #[inline(always)]
 fn load(at: u32) -> u32 {
@@ -60,7 +80,7 @@ impl Machine for Cpu {
     fn store_byte(&self, at: GuestAddress, value: u8) {
         #[cfg(feature = "mutant-keep-state")]
         {
-            let table = Domain::A.words().task(TaskSlot::new(1).unwrap()).0 .0;
+            let table = ENTRY.words().task(TaskSlot::new(1).unwrap()).0 .0;
             let offset = at.0.wrapping_sub(table);
             if offset < Task::SIZE * TaskSlot::COUNT && offset % Task::SIZE == 0x0c {
                 return;
@@ -86,7 +106,7 @@ impl Machine for Cpu {
     fn note(&self, difference: Difference) {
         #[cfg(not(feature = "mutant-uncounted"))]
         unsafe {
-            let at = (PAGE + page::DIFFERENCES + difference as u32) as *mut u8;
+            let at = (page() + page::DIFFERENCES + difference as u32) as *mut u8;
             let count = read_volatile(at);
             write_volatile(at, count.saturating_add(1));
         }
@@ -96,13 +116,14 @@ impl Machine for Cpu {
 /// Counts the call and names it in `ENTERED`, interrupts masked.
 #[inline(always)]
 fn enter(op: u32, id: u32, call: u32) {
-    store(PAGE + page::CALLS, load(PAGE + page::CALLS).wrapping_add(call));
-    store(PAGE + page::ENTERED, op << 24 | id & 0x00ff_ffff);
+    let page = page();
+    store(page + page::CALLS, load(page + page::CALLS).wrapping_add(call));
+    store(page + page::ENTERED, op << 24 | id & 0x00ff_ffff);
 }
 
 #[inline(always)]
 fn returned(op: u32, id: u32, status: i32) {
-    store(PAGE + page::RETURNED, op << 24 | (status as u32 & 0xff) << 16 | id & 0xffff);
+    store(page() + page::RETURNED, op << 24 | (status as u32 & 0xff) << 16 | id & 0xffff);
 }
 
 #[no_mangle]
@@ -116,10 +137,11 @@ pub extern "C" fn xm1_k7c_task_create_body(id: u32, request_at: u32) -> i32 {
             Cpu.note(Difference::IdOutOfRange);
             TaskRecordError::InvalidSlot.status()
         }
-        Some(slot) => match create_masked_at(&Cpu, Domain::A, slot, GuestAddress(request_at)) {
+        Some(slot) => match create_masked_at(&Cpu, ENTRY, slot, GuestAddress(request_at)) {
             Ok(slot) => {
-                let created = load(PAGE + page::CREATED) & 0xffff_0000;
-                store(PAGE + page::CREATED, created.wrapping_add(1 << 16) | slot.get());
+                let page = page();
+                let created = load(page + page::CREATED) & 0xffff_0000;
+                store(page + page::CREATED, created.wrapping_add(1 << 16) | slot.get());
                 0
             }
             Err(error) => error.status(),
@@ -142,7 +164,7 @@ pub extern "C" fn xm1_k7c_task_delete_body(id: u32, mode: u32) -> i32 {
             Cpu.note(Difference::IdOutOfRange);
             TaskRecordError::InvalidSlot.status()
         }
-        Some(slot) => delete_masked(&Cpu, Domain::A, slot, mode).map_or_else(TaskRecordError::status, |_| 0),
+        Some(slot) => delete_masked(&Cpu, ENTRY, slot, mode).map_or_else(TaskRecordError::status, |_| 0),
     };
     returned(op, id, status);
     Cpu.restore_interrupts(saved);

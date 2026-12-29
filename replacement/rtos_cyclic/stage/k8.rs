@@ -1,15 +1,24 @@
-//! K8: loader A's eight cyclic entries over K1's timer and stock S1, each a branch at its stock address to a body in
-//! the fixed bank (`k8-a.ld`). Start and stop share one body, as do create and delete; their entries pass the
-//! selector in r1 or r2. Each entry keeps stock behaviour, including each entry's lock-retry form, except that create
-//! and delete refuse an id whose low half is outside 1..=64 (-18 and 0, without a write), where stock indexes outside
-//! the table. Every call counts into `xm1_trace_wire::cyclic_progress`.
+//! K8: the entry domain's cyclic entries over its timer and S1, each a branch at its stock address to a body outside
+//! the loader (`k8-a.ld`, `k8-b.ld`). Domain B's configure stays stock. Start and stop share one body, as do create
+//! and delete; their entries pass the selector in r1 or r2. Each entry keeps stock behaviour, including each entry's
+//! lock-retry form, except that create and delete refuse an id whose low half is outside 1..=64 (-18 and 0, without a
+//! write), where stock indexes outside the table. Every call counts into `xm1_trace_wire::cyclic_progress`.
 
 use core::arch::{asm, global_asm};
 use core::ptr::{read_volatile, write_volatile};
 use crate::layout::{CyclicConfig, CyclicControl, CyclicSlot, Domain, DomainWords, GuestAddress, KernelContext};
 use xm1_trace_wire::cyclic_progress as page;
 
-const WORDS: DomainWords = Domain::A.words();
+#[cfg(feature = "domain-b")]
+#[path = "../../rtos_layout/src/executing_core.rs"]
+mod executing_core;
+
+#[cfg(feature = "domain-a")]
+const ENTRY: Domain = Domain::A;
+#[cfg(feature = "domain-b")]
+const ENTRY: Domain = Domain::B;
+
+const WORDS: DomainWords = ENTRY.words();
 const HANDLER_CONTEXT: u32 = WORDS.handler_context.0;
 const CURRENT_CONTEXT: u32 = WORDS.current_context.0;
 const CONTEXTS: u32 = WORDS.contexts.0;
@@ -17,12 +26,18 @@ const TICK: u32 = WORDS.tick_now.0;
 const CONFIGS: u32 = WORDS.cyclic_configs.0;
 const CONTROLS: u32 = WORDS.cyclic_controls.0;
 /// The word holding the kernel configuration record's address.
+#[cfg(feature = "domain-a")]
 const CONFIGURATION_POINTER: u32 = 0x4005_46d4;
-/// Loader A's cyclic count.
-const COUNT_WORD: u32 = 0x0004_dacc;
+/// The loader's cyclic count.
+const COUNT_WORD: u32 = match ENTRY {
+    Domain::A => 0x0004_dacc,
+    Domain::B => 0x000d_da90,
+};
+#[cfg(feature = "domain-a")]
 const EXPIRE_ENTRY: u32 = 0x4beb0;
 
 const CONTEXT_BYTES: u32 = KernelContext::SIZE;
+const OWN_CONTEXT: u32 = CONTEXTS + (ENTRY.id().word() - 1) * CONTEXT_BYTES;
 const RECORD_BYTES: u32 = CyclicControl::SIZE;
 const _: () = assert!(CyclicConfig::SIZE == RECORD_BYTES && CyclicSlot::COUNT == 64);
 const _: () = assert!(RECORD_BYTES == 2 * page::ROW_BYTES);
@@ -116,32 +131,47 @@ fn release(context: u32) {
     let _ = method(context + LOCK);
 }
 
-const PAGE: u32 = page::ALIAS | page::BASE;
+/// The counter page. Domain A's entries run on core 0 alone. Domain B's creates and deletes can run on either core
+/// under no lock, so each core has its own page.
+#[cfg(feature = "domain-a")]
+#[inline(always)]
+fn page() -> u32 {
+    page::ALIAS | page::BASE
+}
+#[cfg(feature = "domain-b")]
+#[inline(always)]
+fn page() -> u32 {
+    page::ALIAS | xm1_trace_wire::domain_b_harness::CYCLIC[executing_core::index()]
+}
 
 /// Adds one to the byte at `shift` of the page word at `offset`.
 #[inline(always)]
 fn bump(offset: u32, shift: u32) {
-    let at = (PAGE + offset + shift / 8) as *mut u8;
+    let at = (page() + offset + shift / 8) as *mut u8;
     unsafe { write_volatile(at, read_volatile(at).wrapping_add(1)) };
 }
 
 #[inline(always)]
 fn add(offset: u32) {
-    write(PAGE + offset, read(PAGE + offset).wrapping_add(1));
+    let at = page() + offset;
+    write(at, read(at).wrapping_add(1));
 }
 
-/// The page address of the row of the domain-A control at `control`, if it has one.
+/// The page address of the row of the domain-A control at `control`, if it has one. Domain B's page has no rows.
 #[inline(always)]
 fn row(control: u32) -> Option<u32> {
+    if matches!(ENTRY, Domain::B) {
+        return None;
+    }
     let offset = control.wrapping_sub(CONTROLS + (page::FIRST_ROW_SLOT - 1) * RECORD_BYTES);
     if offset < page::ROW_COUNT * RECORD_BYTES {
-        Some(PAGE + page::ROWS + offset / (RECORD_BYTES / page::ROW_BYTES))
+        Some(page() + page::ROWS + offset / (RECORD_BYTES / page::ROW_BYTES))
     } else {
         None
     }
 }
 
-/// Records a create, delete, start or stop (`op`) of the domain-A control at `control` in its row.
+/// Records a create, delete, start or stop (`op`) of the control at `control` in its row.
 #[inline(always)]
 fn note(control: u32, op: u32) {
     if let Some(at) = row(control) {
@@ -154,15 +184,16 @@ fn note(control: u32, op: u32) {
 #[inline(always)]
 fn refused(call: u32, code: i32) {
     bump(page::REFUSALS, call);
-    write(PAGE + page::LAST_REFUSAL, code as u32);
+    write(page() + page::LAST_REFUSAL, code as u32);
 }
 
 /// Counts one examined call of a control variant and returns the count before it.
 #[cfg(any(feature = "lost-expiry-control", feature = "left-stopped-control"))]
 #[inline(always)]
 fn control() -> u32 {
-    let count = read(PAGE + page::CONTROL);
-    write(PAGE + page::CONTROL, count.wrapping_add(1));
+    let at = page() + page::CONTROL;
+    let count = read(at);
+    write(at, count.wrapping_add(1));
     count
 }
 
@@ -204,6 +235,7 @@ fn arms(_: u32) -> bool {
     true
 }
 
+#[cfg(feature = "domain-a")]
 #[no_mangle]
 #[inline(never)]
 #[link_section = ".text.k8_configure"]
@@ -226,7 +258,7 @@ pub extern "C" fn xm1_k8_schedule_body(context: u32, control: u32, expiry: u32) 
     write(control + EXPIRY, expiry);
 }
 
-/// Counts one expiry of the domain-A control at `control`.
+/// Counts one expiry of the control at `control`.
 #[no_mangle]
 #[inline(never)]
 #[link_section = ".text.k8_note_expiry"]
@@ -347,7 +379,7 @@ pub extern "C" fn xm1_k8_switch(id: i32, start: u32) -> i32 {
             k8_timer_remove(context, control + TIMER)
         };
     }
-    if context == CONTEXTS {
+    if context == OWN_CONTEXT {
         bump(page::CALLS, call);
         note(control, page::OP_STOP - start);
     } else {
@@ -426,6 +458,7 @@ macro_rules! entry {
     };
 }
 
+#[cfg(feature = "domain-a")]
 entry!("configure", "b xm1_k8_configure_body");
 entry!("schedule", "b xm1_k8_schedule_body");
 entry!("expire", "b xm1_k8_expire_body");

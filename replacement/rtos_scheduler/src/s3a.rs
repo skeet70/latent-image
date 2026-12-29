@@ -206,7 +206,7 @@ pub extern "C" fn xm1_s3a_core_rotate_ready(selector: u32, priority: u32) -> Sta
     let mut scheduler = Scheduler;
     let guard = scheduler.lock(selected_context(selector), false);
     let rotated = guard.rotate(priority);
-    note!(0, 0x118, crate::k7a::OUTCOME_DONE, if selector == DomainId::B { crate::k7a::PEER } else { 0 });
+    note!(0, 0x118, crate::k7a::OUTCOME_DONE, if selector == crate::k7a::PEER_DOMAIN { crate::k7a::PEER } else { 0 });
     let dispatch = rotated && guard.notify();
     guard.release();
     if dispatch { unsafe { s3a_stock_save(DispatchReason::CoreRotate) }; }
@@ -224,7 +224,7 @@ pub extern "C" fn xm1_s3a_interrupt_core_rotate_ready(selector: u32, priority: u
     let mut scheduler = Scheduler;
     let guard = scheduler.lock(selected_context(selector), true);
     let rotated = guard.rotate(priority);
-    note!(0, 0x120, crate::k7a::OUTCOME_DONE, if rotated { crate::k7a::CHANGED } else { 0 } | if selector == DomainId::B { crate::k7a::PEER } else { 0 });
+    note!(0, 0x120, crate::k7a::OUTCOME_DONE, if rotated { crate::k7a::CHANGED } else { 0 } | if selector == crate::k7a::PEER_DOMAIN { crate::k7a::PEER } else { 0 });
     if rotated {
         let reschedule = if guard.notify() { 1 } else { load(WORDS.reschedule) };
         store(WORDS.reschedule, reschedule);

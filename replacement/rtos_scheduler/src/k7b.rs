@@ -1,4 +1,4 @@
-//! K7b: loader A's S3d services and tick callbacks count into `xm1_trace_wire::lifecycle_progress`. Each call that
+//! K7b: the entry domain's S3d services and tick callbacks count into its `xm1_trace_wire::lifecycle_progress` page. Each call that
 //! takes the scheduler lock makes one counter increment and one store of `LAST`, inline, with the lock held and IRQ
 //! masked.
 
@@ -6,10 +6,15 @@ use core::ptr::{read_volatile, write_volatile};
 
 use crate::s3d::layout::{Domain, Task};
 use crate::s3d::{Entry, Outcome};
-use xm1_trace_wire::lifecycle_progress as page;
+use crate::EXECUTING;
+use xm1_trace_wire::{domain_b_harness, lifecycle_progress as page};
 
-const PAGE: u32 = page::ALIAS | page::BASE;
-const TASKS: u32 = Domain::A.words().task_table.0;
+const PAGE: u32 = page::ALIAS
+    | match EXECUTING {
+        Domain::A => page::BASE,
+        Domain::B => domain_b_harness::LIFECYCLE,
+    };
+const TASKS: u32 = EXECUTING.words().task_table.0;
 
 /// The `COUNTS` index of an (entry, outcome) pair, `page::OTHER` for a pair no entry reports.
 const fn counter(entry: Entry, outcome: Outcome) -> u32 {

@@ -972,6 +972,33 @@ pub mod scheduler_progress {
     const _: () = assert!(BASE >= super::dispatch_progress::BASE + super::dispatch_progress::BYTES);
 }
 
+/// Where the native harness maps domain B's counter pages, each laid out as domain A's page of the same name. Harness
+/// addresses only, not a placement: no stage, journal row, USB window or lamp word may name them.
+pub mod domain_b_harness {
+    pub const HELPER: u32 = 0xbb_0000;
+    /// `task_progress` with the last note in `GATE`'s first word (`LAST_*` below) and no gate-task rows.
+    pub const TASK: u32 = 0xbb_0200;
+    pub const LIFECYCLE: u32 = 0xbb_0300;
+    /// Per executing core: domain B's creates and deletes run on both cores under no lock.
+    pub const TASK_RECORD: [u32; 2] = [0xbb_0400, 0xbb_0440];
+    pub const CYCLIC: [u32; 2] = [0xbb_0500, 0xbb_0600];
+    /// Per executing core, `queue_progress::DIVERGENT_CREATES`' tally for domain B's pool creates.
+    pub const POOL_CREATE: [u32; 2] = [0xbb_0480, 0xbb_0484];
+    pub const END: u32 = 0xbb_0700;
+
+    /// `TASK`'s last note: its counter's page offset in words in bits 0..6, the task record's offset from the domain B
+    /// task table in bits 6..19, and its outcome from bit 19.
+    pub const LAST_TASK_SHIFT: u32 = 6;
+    pub const LAST_OUTCOME_SHIFT: u32 = 19;
+    const _: () = assert!(super::task_progress::WINDOW_BYTES / 4 <= 1 << LAST_TASK_SHIFT);
+    const _: () = assert!(120 * 56 < 1 << (LAST_OUTCOME_SHIFT - LAST_TASK_SHIFT));
+    const _: () = assert!(HELPER + super::helper_progress::BYTES <= TASK && TASK + super::task_progress::BYTES <= LIFECYCLE);
+    const _: () = assert!(LIFECYCLE + super::lifecycle_progress::BYTES <= TASK_RECORD[0]);
+    const _: () = assert!(TASK_RECORD[0] + super::task_record_progress::BYTES <= TASK_RECORD[1]);
+    const _: () = assert!(TASK_RECORD[1] + super::task_record_progress::BYTES <= POOL_CREATE[0]);
+    const _: () = assert!(CYCLIC[0] + super::cyclic_progress::BYTES <= CYCLIC[1] && CYCLIC[1] + super::cyclic_progress::BYTES <= END);
+}
+
 /// Core 1's MPU region samples (the Core1Regions passenger on loader A's `+0x1618` core-1 path), in domain B's timer
 /// arena `[0x40a5aa00,0x40a5b200)` above its 184 eight-byte nodes, written by core 1 alone through the uncached alias,
 /// the region registers read with IRQ masked. `[FIRST, SETTLED)` is reserved and stays zero. The settled record is

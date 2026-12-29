@@ -1,16 +1,31 @@
-//! K5 counters in `xm1_trace_wire::helper_progress`. Every helper runs with I set on core 0, so updates need no lock.
+//! K5 counters in `xm1_trace_wire::helper_progress`. Each domain's helpers run with I set on that domain's core and
+//! count into that domain's page, so updates need no lock.
 
 use core::arch::asm;
 use core::ptr::{read_volatile, write_volatile};
-use xm1_trace_wire::helper_progress as page;
+use xm1_trace_wire::{domain_b_harness, helper_progress as page};
 
-const _: () = assert!(page::ALIAS | page::BASE == 0x40b2_0000);
+use crate::layout::Domain;
+
+/// The entry domain's page.
+pub const PAGE: u32 = page::ALIAS
+    | match crate::ENTRY {
+        Domain::A => page::BASE,
+        Domain::B => domain_b_harness::HELPER,
+    };
+const _: () = assert!(PAGE & 0xffff < 0x1000);
+
+/// Only domain A's page has gate-task and call-site rows.
+pub const ROWS: bool = matches!(crate::ENTRY, Domain::A);
 
 /// The page's alias address, materialized at each use so that no register holds it across a call.
 #[inline(always)]
 fn word(offset: u32) -> *mut u32 {
     let base: u32;
-    unsafe { asm!("movw {0}, #0x0000", "movt {0}, #0x40b2", out(reg) base, options(nomem, nostack, preserves_flags)) };
+    unsafe {
+        asm!("movw {0}, #{low}", "movt {0}, #{high}", out(reg) base, low = const PAGE & 0xffff, high = const PAGE >> 16,
+            options(nomem, nostack, preserves_flags))
+    };
     (base + offset) as *mut u32
 }
 
@@ -56,6 +71,9 @@ pub fn set(offset: u32, value: u32) {
 /// Counts one call from `site` in its `SITES` row, claiming the first free row for a new site.
 #[inline(always)]
 pub fn site(site: u32) {
+    if !ROWS {
+        return;
+    }
     let mut row = page::SITES;
     while row < page::WINDOW_BYTES {
         let held = read(row);
