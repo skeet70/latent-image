@@ -29,6 +29,7 @@ import qualified Replacement.Image5Load.Artifact as Image5
 import qualified Replacement.PlainLoad.Artifact as Plain
 import qualified Replacement.Record5Staging as Record5
 import qualified Replacement.RootTask.Artifact as Root
+import qualified Replacement.RootTask.NandGuards as Guards
 import qualified Replacement.RootTask.OperationLog as OperationLog
 import qualified Replacement.Saclac.RenderUnit as RenderUnit
 import qualified Replacement.RootTask.WitnessPlacement as Placement
@@ -2799,6 +2800,75 @@ stageColdLogClosed bootPath sysPath twinPath = do
     , "patches" .= [object ["pc" .= pc, "stock" .= old, "owned" .= new]]
     , "changed_spans" .= map (span' owned) [(Layout.imageBase, Layout.imageBase + Layout.headerBytes), (pc, pc + 4)] ])]
 
+-- | An image with @changes@ made and a record of the new body, its build id drawn from the old one and the changes.
+applyGuardChanges :: B.ByteString -> [Guards.Change] -> IO B.ByteString
+applyGuardChanges image [] = pure image
+applyGuardChanges image changes = do
+  let prior = U.word32At image (fromIntegral Layout.imageBase + 16)
+      build = R.crc32 (B.concat (map U.putWord32 (prior : concat [[Guards.changeAddress c, Guards.changeNew c] | c <- changes])))
+      header = atOffset image Layout.imageBase (fromIntegral Layout.headerBytes)
+      first = Layout.imageBase + Layout.headerBytes
+      end = Layout.imageBase + U.word32At header 8
+      record body = R.makeRecord (R.BuildId body) (R.BodyBounds first end) (R.Bss (U.word32At header 20) (U.word32At header 24))
+      bodyOf boot = atOffset boot first (fromIntegral (end - first))
+  held <- checked (record prior (bodyOf image))
+  H.ensure (held == atOffset image Layout.imageBase (B.length held)) "the parent's record differs from its CRC, bounds or build id"
+  H.ensure (build /= prior) "the changes do not change the build id"
+  changed <- composeChanges image [(Guards.changeAddress c, U.putWord32 (Guards.changeOld c), U.putWord32 (Guards.changeNew c)) | c <- changes]
+  new <- checked (record build (bodyOf changed))
+  let headerBytes = fromIntegral Layout.headerBytes
+  final <- composeChanges changed [(Layout.imageBase, header, B.take headerBytes new)]
+  _ <- checked (Charger.prove final)
+  pure final
+
+guardChangeRows :: [Guards.Change] -> [Value]
+guardChangeRows changes = [object ["address" .= Guards.changeAddress c, "old" .= Guards.changeOld c, "new" .= Guards.changeNew c] | c <- changes]
+
+-- | Publishes `Guards.guardChanges` in an owned FFBOOT and its full stock twin. It follows `cold-log-closed` and, like
+-- it, precedes `cold-witness`.
+stageColdNandGuards :: Guards.RowSet -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdNandGuards rows bootPath sysPath twinPath = do
+  parent <- H.readRegular 0x2000000 bootPath
+  sys <- H.readRegular 4096 sysPath
+  twinParent <- H.readRegular 0x2000000 twinPath
+  H.ensure (sha sys == coldSysDigest && B.length parent == B.length twinParent) "the stage requires the admitted FFSYS and a twin of the parent's length"
+  changes <- checked (Guards.guardChanges rows parent)
+  twinChanges <- checked (Guards.guardChanges rows twinParent)
+  H.ensure (changes == twinChanges) "the owned image and its twin take different changes"
+  owned <- applyGuardChanges parent changes
+  twin <- applyGuardChanges twinParent changes
+  let imageId image = U.word32At image (fromIntegral Layout.imageBase + 16)
+      span' (a, b) = object ["start" .= a, "end" .= b, "parent_sha256" .= sha (atOffset parent a (fromIntegral (b-a))),
+        "owned_sha256" .= sha (atOffset owned a (fromIntegral (b-a)))]
+  work <- getEnv "XM1_RUN_WORK"
+  B.writeFile (work </> "stock-role-ffboot.bin") twin
+  writeColdStage bootPath sys owned [("cold-nand-guards-sd.json", object
+    [ "card_use" .= ("emulator-only" :: String), "rows" .= show rows, "parent_ffboot_sha256" .= sha parent, "twin_parent_ffboot_sha256" .= sha twinParent
+    , "ffboot_sha256" .= sha owned, "stock_role_ffboot_sha256" .= sha twin, "ffsys_sha256" .= coldSysDigest
+    , "build_id" .= imageId owned, "parent_build_id" .= imageId parent
+    , "stock_role_build_id" .= imageId twin, "stock_role_parent_build_id" .= imageId twinParent
+    , "patches" .= guardChangeRows changes
+    , "changed_spans" .= map span' ([(Layout.imageBase, Layout.imageBase + Layout.headerBytes) | not (null changes)]
+        ++ mergeWords (map Guards.changeAddress changes)) ])]
+  where
+    mergeWords (a : rest) = go a (a + 4) rest
+    mergeWords [] = []
+    go low high (a : rest) | a == high = go low (a + 4) rest
+                           | otherwise = (low, high) : go a (a + 4) rest
+    go low high [] = [(low, high)]
+
+-- | A guarded image that forces one refusal on every boot.
+stageColdNandGuardsControl :: Guards.Control -> FilePath -> FilePath -> IO ()
+stageColdNandGuardsControl control bootPath sysPath = do
+  parent <- H.readRegular 0x2000000 bootPath
+  sys <- H.readRegular 4096 sysPath
+  H.ensure (sha sys == coldSysDigest) "the stage requires the admitted FFSYS"
+  changes <- checked (Guards.controlChanges control parent)
+  boot <- applyGuardChanges parent changes
+  writeColdStage bootPath sys boot [("cold-nand-guards-control-sd.json", object
+    [ "card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= sha parent, "ffboot_sha256" .= sha boot
+    , "build_id" .= U.word32At boot (fromIntegral Layout.imageBase + 16), "patches" .= guardChangeRows changes ])]
+
 -- | @report@ with @fields@ added or replaced.
 withFields :: Value -> [Pair] -> Value
 withFields (Object o) fields = Object (KM.fromList fields <> o)
@@ -3049,6 +3119,8 @@ main = getArgs >>= \args -> case args of
   ["cold-core1-regions", parentBoot, parentSys, prefix] -> stageColdCore1Regions parentBoot parentSys prefix Nothing
   ["cold-core1-regions", parentBoot, parentSys, prefix, twin] -> stageColdCore1Regions parentBoot parentSys prefix (Just twin)
   ["cold-log-closed", parentBoot, parentSys, twin] -> stageColdLogClosed parentBoot parentSys twin
+  ["cold-nand-guards", rows, parentBoot, parentSys, twin] | Just set <- Guards.parseRowSet rows -> stageColdNandGuards set parentBoot parentSys twin
+  ["cold-nand-guards-control", name, parentBoot, parentSys] | Just control <- Guards.parseControl name -> stageColdNandGuardsControl control parentBoot parentSys
   ["root-startup-resident", image5, image5Symbols, plain, plainSymbols, parentBoot, parentSys, dat, image4] -> do
     image5Artifact <- linked 388 image5 image5Symbols
     plainArtifact <- linked 244 plain plainSymbols
@@ -3109,6 +3181,8 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-witness-control (withhold-2d | held-lock | nested-fault | timer-stopped | udf | prefetch-abort | core1-fault | core1-prefetch-abort | core1-prefetch-no-copy | core1-data-abort | park-loop | stack-guard | handler-hang | terminal-off) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry (cold-journal-table | cold-journal-table-exception-words | cold-journal-table-outside-control | cold-journal-table-over-budget-control | cold-journal-table-exception-words-control) PARENT_FFBOOT PARENT_FFSYS FILE_SERVICE_ELF STAGE_MANIFEST..."
       ,"       stage-root-telemetry cold-log-closed PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
+      ,"       stage-root-telemetry cold-nand-guards (none | nand | nand-backup) PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
+      ,"       stage-root-telemetry cold-nand-guards-control (write-pages | write-pages-dma | write-transfer | erase-block | erase-repeated | map-erase) GUARDED_FFBOOT GUARDED_FFSYS"
       ,"       stage-root-telemetry cold-core1-regions PARENT_FFBOOT PARENT_FFSYS CORE1_REGIONS_A_PREFIX [TWIN_FFBOOT]"
       ,"       stage-root-telemetry (cold-file-service | cold-journal-read-probe | cold-journal-write-probe) PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF"
       ,"       stage-root-telemetry cold-journal-startup-probe PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"

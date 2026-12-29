@@ -129,6 +129,7 @@ haskell_binary(
         "//replacement/plain_load:plain-load-artifact",
         "//replacement/record5_staging:record5-staging",
         "//replacement/saclac:saclac-render-unit",
+        ":nand-guards",
         ":operation-log",
         ":witness-placement",
         "//replacement/startup_artifact:startup-artifact",
@@ -202,6 +203,74 @@ haskell_binary(
         "//host:host-support",
         "//host:update-container",
     ],
+)
+
+# Stock's NAND write and erase paths and the backup write, run on a parent and a guarded FFBOOT.
+haskell_binary(
+    name = "nand-guard-cases",
+    testonly = True,
+    srcs = ["NandGuardCases.hs"],
+    main_file = "NandGuardCases.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":guard-windows-lib",
+        ":nand-guards",
+        "//emulation:native-observation",
+        "//emulation:owned-case",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host:filepath",
+        "//host:host-support",
+        "//host:update-container",
+        "//replacement/persistence_check:persistence-check-lib",
+    ],
+)
+
+haskell_library(
+    name = "nand-guards",
+    srcs = ["Replacement/RootTask/NandGuards.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":operation-log",
+        "//emulation:case-sha256",
+        "//host:base",
+        "//host:bytestring",
+        "//replacement/persistence_check:persistence-check-lib",
+    ],
+)
+
+haskell_library(
+    name = "guard-windows-lib",
+    srcs = ["Replacement/RootTask/GuardWindows.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":nand-guards", "//host:base", "//host:bytestring"],
+)
+
+haskell_binary(
+    name = "guard-windows",
+    srcs = ["GuardWindowsMain.hs"],
+    main_file = "GuardWindowsMain.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":guard-windows-lib",
+        ":nand-guards",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:directory",
+        "//host:filepath",
+    ],
+)
+
+haskell_test(
+    name = "guard-windows-tests",
+    srcs = ["GuardWindowsTests.hs"],
+    main_file = "GuardWindowsTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":guard-windows-lib", "//host:base", "//host:bytestring"],
 )
 
 haskell_library(
