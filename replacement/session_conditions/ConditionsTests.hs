@@ -32,15 +32,27 @@ main = do
   committed <- Aeson.decodeStrict <$> B.readFile planPath
   check "committed plan equals the table's plan" (committed == (Aeson.decode (planJson table) :: Maybe Aeson.Value))
   let windows = planWindows table
-  check "plan: selector word, one window per image, the three override cells, the three fault-log cells"
+  check "plan: selector word, one window per image, the three override cells, the three operation-log cells"
     (map windowLength windows == [4, 0x41, 0x41, 4, 4, 1, 4, 4, 4])
-  check "plan: override and fault-log cells" (map windowAddress (drop 3 windows) == [0x00956b8c, 0x009500ec, 0x0096b465, 0x0096ca50, 0x41acda64, 0x4167780c])
-  forM_ [ ((0x41acd800, 0x05000000, 0), Right False), ((0x41acd800, 0x05010000, 0), Right True)
-        , ((0x41acd800, 0x05010000, 1), Right False), ((0x41acd800, 0x050e0000, 0), Right False)
-        , ((0x41ace000, 0x05010000, 0), Left 0x41ace000) ] $ \(cells, expected) -> do
-    let outcome = decodePass confirmed (syntheticFull (0, 0, 0) cells confirmed 0 1 offValue onValue)
-    check ("fault log " ++ show cells ++ " -> " ++ show expected) (faultLogEnabled outcome == expected)
-    check ("fault log " ++ show cells ++ " leaves the verdict alone") (passMet outcome)
+  check "plan: override and operation-log cells" (map windowAddress (drop 3 windows) == [0x00956b8c, 0x009500ec, 0x0096b465, 0x0096ca50, 0x41acda64, 0x4167780c])
+  -- Item 0x266 under both latch states: the opened paths, the unnamed bits, and the verdict.
+  forM_ [ (0x00, [], 0x00), (0x01, [FaultAndErrorEvent], 0x00), (0x04, [SwitchOff], 0x00), (0x08, [KeyCombination], 0x00)
+        , (0x02, [], 0x02), (0x80, [], 0x80), (0xff, [FaultAndErrorEvent, SwitchOff, KeyCombination], 0xf2) ] $ \(byte, paths, unnamed) ->
+    forM_ [0, 1] $ \latch -> do
+      let outcome = decodePass confirmed (syntheticFull (0, 0, 0) (0x41acd800, itemDump byte, latch) confirmed 0 1 offValue onValue)
+          label = "item 0x266 = " ++ show byte ++ ", latch " ++ show latch ++ ": "
+      check (label ++ "paths and unnamed bits")
+        (fmap (\item -> (operationLogOpens item, operationLogUnnamedBits item)) (outcomeOperationLog outcome) == Right (paths, unnamed))
+      check (label ++ "met only at 0") (passMet outcome == (byte == 0))
+  let Pass complete = synthetic confirmed 0 1 offValue onValue
+      withDump dump = decodePass confirmed (Pass (take 7 complete ++ [dump] ++ drop 8 complete))
+      movedBase = decodePass confirmed (syntheticFull (0, 0, 0) (0x41ace000, itemDump 0, 0) confirmed 0 1 offValue onValue)
+      noLog = decodePass confirmed (Pass (take 6 complete))
+  forM_ [0, 2, 3, 5] $ \count -> do
+    let outcome = withDump (B.replicate count 0)
+    check ("a dump of " ++ show count ++ " bytes is refused") (outcomeOperationLog outcome == Left (ReadLength 0x41acda64 count) && not (passMet outcome))
+  check "a moved configuration base is refused" (outcomeOperationLog movedBase == Left (BaseMoved 0x41ace000) && not (passMet movedBase))
+  check "an absent operation-log read is refused" (outcomeOperationLog noLog == Left ReadMissing && not (passMet noLog))
   forM_ [((1, 3, 0), True), ((1, 3, 1), False), ((0, 3, 0), False), ((1, 2, 0), False), ((1, 3, 2), True)] $ \(cells, armed) -> do
     let outcome = decodePass confirmed (syntheticWith cells confirmed 0 1 offValue onValue)
     check ("override " ++ show cells ++ (if armed then " armed" else " disarmed")) (overrideArmed outcome == armed)
@@ -86,7 +98,19 @@ main = do
   check "check exits 0 on all-off captures" (code == ExitSuccess)
   check "check prints how the stock boot must end" (bootEndReminder `elem` lines out)
   check "check prints the override as disarmed" (any (isInfixOf "30 s auto power-off override disarmed") (lines out))
-  check "check prints the operation log on fault as disabled" (any (isInfixOf "operation log on fault: disabled") (lines out))
+  check "check prints the operation log as closed" (any (isInfixOf "operation log: closed, item 0x266 = 0x00") (lines out))
+  -- One refused pass of two refuses the session, and the refusal names the byte and what it opens.
+  forM_ [ (0x01, "item 0x266 = 0x01", "fatal exception and internal-error event"), (0x04, "item 0x266 = 0x04", "orderly switch-off")
+        , (0x08, "item 0x266 = 0x08", "S1 with DISP/BACK and UP held"), (0x10, "item 0x266 = 0x10", "unnamed bits 0x10") ] $ \(byte, named, opens) -> do
+    writePass root 1 (syntheticFull (0, 0, 0) (0x41acd800, itemDump byte, 0) confirmed 0 1 offValue onValue)
+    (refusedCode, refusedOut, _) <- readProcessWithExitCode binary ["check", tablePath, root] ""
+    check ("check refuses " ++ named) (refusedCode == ExitFailure 1 && any (\l -> named `isInfixOf` l && opens `isInfixOf` l) (lines refusedOut))
+  let dumpPath = root </> captureName 1 0x41acda64
+  forM_ [("short", B.writeFile dumpPath (B.replicate 3 0)), ("missing", removePathForcibly dumpPath)
+        , ("misplaced", B.writeFile (root </> captureName 1 0x41acde64) (B.replicate 4 0))] $ \(what, damage) -> do
+    damage
+    (damagedCode, damagedOut, _) <- readProcessWithExitCode binary ["check", tablePath, root] ""
+    check ("check stops on a " ++ what ++ " 0x41acda64 capture") (damagedCode /= ExitSuccess && not (any (isInfixOf "conditions: MET") (lines damagedOut)))
   forM_ [0, 1] $ \n -> writePass root n (syntheticWith (1, 3, 0) confirmed 0 1 offValue onValue)
   (armedCode, armedOut, _) <- readProcessWithExitCode binary ["check", tablePath, root] ""
   check "an armed override warns and leaves the exit status at 0" (armedCode == ExitSuccess && any (isInfixOf "30 s auto power-off override armed") (lines armedOut))
@@ -124,11 +148,15 @@ synthetic :: Table -> Word32 -> Int -> (Setting -> Int) -> (Setting -> Int) -> P
 synthetic table selector active activeValue otherValue =
   syntheticWith (0, 0, 0) table selector active activeValue otherValue
 
--- | As `synthetic`, with the three auto-power-off override cells (fault log as on v3: disabled).
+-- | The dump 0x264..0x267 holding item 0x266, with the other three bytes set.
+itemDump :: Word32 -> Word32
+itemDump byte = 0xff00ffff .|. byte `shiftL` 16
+
+-- | As `synthetic`, with the three auto-power-off override cells (item 0x266 as body B read it).
 syntheticWith :: (Word32, Word32, Word32) -> Table -> Word32 -> Int -> (Setting -> Int) -> (Setting -> Int) -> Pass
 syntheticWith override = syntheticFull override (0x41acd800, 0x05000000, 0)
 
--- | As `syntheticWith`, with the fault log cells (base pointer, bytes 0x264..0x267, latch).
+-- | As `syntheticWith`, with the operation-log cells (base pointer, bytes 0x264..0x267, latch).
 syntheticFull :: (Word32, Word32, Word32) -> (Word32, Word32, Word32) -> Table -> Word32 -> Int -> (Setting -> Int) -> (Setting -> Int) -> Pass
 syntheticFull (input, mode, skip) (base, bytes, latch) table selector active activeValue otherValue =
   Pass [le 4 selector, image 0, image 1, le 4 input, le 4 mode, le 1 skip, le 4 base, le 4 bytes, le 4 latch]
