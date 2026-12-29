@@ -12,6 +12,7 @@ import qualified Data.Set as Set
 import Data.Word (Word8, Word32)
 import Replacement.KernelInstall.Wire (Address (..), WordValue (..), Count (..), Digest (..))
 import qualified Replacement.KernelInstall.Wire as K
+import Replacement.RuntimeHelpers.CopyRoutine (CopyAccess (..), CopyRoutine (..))
 import Replacement.StartupConsumers.Evidence (address, bytesWord, clock, count, number, physical, probeClock, wordBytes)
 import Replacement.StartupConsumers.Wire
 import Replacement.StartupConsumers.Witness
@@ -36,7 +37,7 @@ checkRefusals inputs retained installer joined = do
     ,expectComparison (ControlName "missing joined role") (compareReceipts qualifiedRetained qualifiedInstaller qualifiedInstaller)]
   receipts <- mapM (either (const (Left "control receipt decode failed")) Right . J.eitherDecodeStrict' . observedReceipt) [retained,installer,joined]
   rows <- forM (zip receipts [qualifiedRetained,qualifiedInstaller,qualifiedJoined]) $ \(receipt,qualified) ->
-    checkReceiptControls compareSemanticProjections (validateReceipt inputs) mutations receipt (qualifiedProjection qualified)
+    checkReceiptControls (receiptCopy inputs) compareSemanticProjections (validateReceipt inputs) mutations receipt (qualifiedProjection qualified)
   forM_ [retained,installer,joined] $ \files ->
     case admitReceipt inputs (files {observedCheckpoint = observedCheckpoint files <> B.singleton 0}) of
       Left CheckpointRejected -> Right ()
@@ -56,8 +57,8 @@ checkLoaderPairRefusals retainedPolicy joinedPolicy inputs retained joined = do
   either (Left . show) Right (compareLoaderSemanticProjections before after)
   retainedExtra <- policyControls retainedPolicy retained
   joinedExtra <- policyControls joinedPolicy joined
-  let outcomes = [checkReceiptControls compareLoaderSemanticProjections (validateReceiptWithPolicy retainedPolicy inputs) (map sharedExpectation mutations ++ retainedExtra) retained before
-        ,checkReceiptControls compareLoaderSemanticProjections (validateReceiptWithPolicy joinedPolicy inputs) (map sharedExpectation mutations ++ joinedExtra) joined after]
+  let outcomes = [checkReceiptControls (receiptCopy inputs) compareLoaderSemanticProjections (validateReceiptWithPolicy retainedPolicy inputs) (map sharedExpectation mutations ++ retainedExtra) retained before
+        ,checkReceiptControls (receiptCopy inputs) compareLoaderSemanticProjections (validateReceiptWithPolicy joinedPolicy inputs) (map sharedExpectation mutations ++ joinedExtra) joined after]
   unless (null (lefts outcomes)) (Left (intercalate " | " (lefts outcomes)))
   pure (J.object ["schema" J..= (1::Int),"qualification" J..= ("exact-loader-joined-consumer-refusals"::String),"roles" J..= rights outcomes])
 
@@ -67,8 +68,9 @@ sharedExpectation (Control (ControlName "consumed startup mode differs") _ mutat
 sharedExpectation control = control
 
 -- Every control runs; all mismatches are reported together.
-checkReceiptControls :: (Projection -> Projection -> Either WitnessError ()) -> (Receipt -> Either WitnessError Projection) -> [Control] -> Receipt -> Projection -> Either String J.Value
-checkReceiptControls compareProjection validate selected receipt baseline = do
+checkReceiptControls :: (Receipt -> Either String CopyRoutine) -> (Projection -> Projection -> Either WitnessError ()) -> (Receipt -> Either WitnessError Projection) -> [Control] -> Receipt -> Projection -> Either String J.Value
+checkReceiptControls copyOf compareProjection validate selected receipt baseline = do
+  routine <- copyOf receipt
   let outcomes = [case validate (mutate receipt) of
         Left actual | actual == expected -> Right (J.object ["control" J..= name,"rejection" J..= show expected])
         Left actual -> Left (name ++ ": expected " ++ show expected ++ ", got " ++ show actual)
@@ -77,7 +79,7 @@ checkReceiptControls compareProjection validate selected receipt baseline = do
   unless (null (lefts outcomes)) (Left (intercalate "; " (lefts outcomes)))
   let controls = rights outcomes
   coherent <- forM [DescriptorTailCase,PayloadByteCase,CallerByteCase] $ \which -> do
-    changed <- prepareCoherent which receipt
+    changed <- prepareCoherent routine which receipt
     case changed of
       UnobservedPayload reason -> pure (J.object ["control" J..= show which,"observation" J..= ("not-observed"::String),"reason" J..= show reason])
       ChangedReceipt altered -> do
@@ -374,12 +376,15 @@ controlRegister probe index = case drop index (K.contextRegisters (contextMachin
   value:_ -> Right (number value)
   [] -> Left "coherent control register is missing"
 
-prepareCoherent :: CoherentCase -> Receipt -> Either String CoherentChange
-prepareCoherent which receipt = case which of
+receiptCopy :: Inputs -> Receipt -> Either String CopyRoutine
+receiptCopy inputs receipt = either (Left . show) Right (roleCopy inputs (receiptRole receipt))
+
+prepareCoherent :: CopyRoutine -> CoherentCase -> Receipt -> Either String CoherentChange
+prepareCoherent routine which receipt = case which of
   CallerByteCase -> do
     outer <- selectOne "outer entry" [probe | probe <- receiptProbes receipt,probeKind probe == OuterEntry]
     let caller = K.contextSp (contextMachine (probeContext outer))
-    ChangedReceipt <$> coherentPatch (InitialCell (Address (physical (address caller)+8))) receipt
+    ChangedReceipt <$> coherentPatch routine (InitialCell (Address (physical (address caller)+8))) receipt
   DescriptorTailCase -> do
     (invocation,entry) <- controlEntry receipt TaskWrapper
     descriptor <- controlRegister entry 0
@@ -396,7 +401,7 @@ prepareCoherent which receipt = case which of
           prior = [item | item <- events,K.eventSource (locatedEvent item) == K.CpuWrite,eventTouches cell (locatedEvent item)
             ,Just at <- [K.eventInstructions (locatedEvent item)],count at <= probeClock entry]
           start = case reverse prior of item:_ -> WrittenCell (locatedPosition item) cell; [] -> InitialCell cell
-      ChangedReceipt <$> coherentPatchWithEvents start receipt events
+      ChangedReceipt <$> coherentPatchWithEvents routine start receipt events
   PayloadByteCase -> do
     (invocation,_) <- controlEntry receipt MessageSend
     let copies = [probe | probe <- receiptProbes receipt,probeInvocation probe == Just (invocationId invocation)
@@ -416,10 +421,10 @@ prepareCoherent which receipt = case which of
           readEvent <- selectOne "selected payload read" [item | item <- events
             ,let event = locatedEvent item,K.eventSource event == K.CpuRead,eventTouches sourceCell event
             ,K.eventCore event == Just (invocationCore invocation),Just at <- [K.eventInstructions event]
-            ,count at > probeClock copied,count at <= probeClock ended,copyLoadFor event /= Nothing]
-          links <- copyDependencies events
-          start <- payloadOrigin receipt events links sourceCell (locatedPosition readEvent)
-          ChangedReceipt <$> coherentPatchWithEvents start receipt events
+            ,count at > probeClock copied,count at <= probeClock ended,copyLoadFor routine event /= Nothing]
+          links <- copyDependencies routine events
+          start <- payloadOrigin routine receipt events links sourceCell (locatedPosition readEvent)
+          ChangedReceipt <$> coherentPatchWithEvents routine start receipt events
       _ -> Left "coherent control has multiple selected copies"
 
 locatedCpuEvents :: Receipt -> Either String [LocatedEvent]
@@ -437,28 +442,27 @@ eventTouches cell event = case K.eventPhysical event of
   Just low -> low <= fromIntegral (address cell) && fromIntegral (address cell) < low+K.eventSize event
   Nothing -> False
 
-copyAccesses :: [S.CopyAccess]
-copyAccesses = map S.copyAccess [minBound..maxBound]
-
-copyLoadFor :: K.MemoryEvent -> Maybe Address
-copyLoadFor event = case [S.copyStore access | access <- copyAccesses,K.eventPc event == Just (S.copyLoad access)
-  ,let S.ByteCount width = S.copyWidth access,K.eventSize event == fromIntegral width] of
+-- | The store that follows the event when it is one of the routine's loads.
+copyLoadFor :: CopyRoutine -> K.MemoryEvent -> Maybe Address
+copyLoadFor routine event = case [Address (accessPc store) | (load,store) <- zip (copyLoads routine) (copyStores routine),isAccess event load] of
   [destination] -> Just destination
   _ -> Nothing
 
-isCopyStore :: K.MemoryEvent -> Bool
-isCopyStore event = any (\access -> K.eventPc event == Just (S.copyStore access)
-  && case S.copyWidth access of S.ByteCount width -> K.eventSize event == fromIntegral width) copyAccesses
+isCopyStore :: CopyRoutine -> K.MemoryEvent -> Bool
+isCopyStore routine event = any (isAccess event) (copyStores routine)
 
-copyDependencies :: [LocatedEvent] -> Either String (M.Map EventPosition CopyDependency)
-copyDependencies events = snd <$> foldM step (M.empty,M.empty) events
+isAccess :: K.MemoryEvent -> CopyAccess -> Bool
+isAccess event access = K.eventPc event == Just (Address (accessPc access)) && K.eventSize event == fromIntegral (accessWidth access)
+
+copyDependencies :: CopyRoutine -> [LocatedEvent] -> Either String (M.Map EventPosition CopyDependency)
+copyDependencies routine events = snd <$> foldM step (M.empty,M.empty) events
   where
     step (pending,links) item = do
       let event = locatedEvent item
       owner <- maybe (Left "coherent copy core is missing") Right (K.eventCore event)
-      case (K.eventSource event,copyLoadFor event) of
+      case (K.eventSource event,copyLoadFor routine event) of
         (K.CpuRead,Just destination) -> pure (M.insert owner (destination,item) pending,links)
-        (K.CpuWrite,_) | isCopyStore event -> case M.lookup owner pending of
+        (K.CpuWrite,_) | isCopyStore routine event -> case M.lookup owner pending of
           Just (destination,readItem)
             | K.eventPc event == Just destination && count (locatedOwn item) == count (locatedOwn readItem)+1
             && K.eventSize event == K.eventSize (locatedEvent readItem)
@@ -468,31 +472,31 @@ copyDependencies events = snd <$> foldM step (M.empty,M.empty) events
           _ -> pure (M.delete owner pending,links)
         _ -> pure (pending,links)
 
-payloadOrigin :: Receipt -> [LocatedEvent] -> M.Map EventPosition CopyDependency -> Address -> EventPosition -> Either String MutationStart
-payloadOrigin receipt events links cell before = do
+payloadOrigin :: CopyRoutine -> Receipt -> [LocatedEvent] -> M.Map EventPosition CopyDependency -> Address -> EventPosition -> Either String MutationStart
+payloadOrigin routine receipt events links cell before = do
   written <- case reverse [item | item <- takeWhile ((/=before) . locatedPosition) events,K.eventSource (locatedEvent item) == K.CpuWrite,eventTouches cell (locatedEvent item)] of
     item:_ -> Right item
     [] -> Left "selected payload has no observed writable origin"
   let event = locatedEvent written
-  if isCopyStore event then do
+  if isCopyStore routine event then do
     CopyDependency readPosition source <- maybe (Left "payload origin has no observed copy dependence") Right (M.lookup (locatedPosition written) links)
     low <- maybe (Left "payload copy destination is missing") Right (K.eventPhysical event)
-    payloadOrigin receipt events links (Address (address source+address cell-fromIntegral low)) readPosition
+    payloadOrigin routine receipt events links (Address (address source+address cell-fromIntegral low)) readPosition
   else do
     outer <- selectOne "outer return" [probe | probe <- receiptProbes receipt,probeKind probe == OuterReturn]
     at <- maybe (Left "payload origin clock is missing") Right (K.eventInstructions event)
     if count at <= probeClock outer then Left "payload origin precedes the finite outer boundary"
       else pure (WrittenCell (locatedPosition written) cell)
 
-coherentPatch :: MutationStart -> Receipt -> Either String Receipt
-coherentPatch start receipt = locatedCpuEvents receipt >>= coherentPatchWithEvents start receipt
+coherentPatch :: CopyRoutine -> MutationStart -> Receipt -> Either String Receipt
+coherentPatch routine start receipt = locatedCpuEvents receipt >>= coherentPatchWithEvents routine start receipt
 
-coherentPatchWithEvents :: MutationStart -> Receipt -> [LocatedEvent] -> Either String Receipt
-coherentPatchWithEvents start receipt events = do
+coherentPatchWithEvents :: CopyRoutine -> MutationStart -> Receipt -> [LocatedEvent] -> Either String Receipt
+coherentPatchWithEvents routine start receipt events = do
   let initial = case start of
         InitialCell cell -> PatchState (M.singleton cell 1) (M.singleton cell [(Count 0,1)]) M.empty M.empty
         WrittenCell _ _ -> PatchState M.empty M.empty M.empty M.empty
-  finished <- foldM (patchEvent start) initial events
+  finished <- foldM (patchEvent routine start) initial events
   if not (M.null (patchPending finished)) then Left "coherent payload copy has no observed store" else do
     resources <- mapM (patchResource (patchHistory finished)) (receiptResources receipt)
     pure receipt
@@ -503,8 +507,8 @@ coherentPatchWithEvents start receipt events = do
       ,receiptProbes = [probe {probeSnapshots = [snapshot {snapshotViews = map (patchView (patchHistory finished) (Count (probeClock probe))) (snapshotViews snapshot)}
         | snapshot <- probeSnapshots probe]} | probe <- receiptProbes receipt]}
 
-patchEvent :: MutationStart -> PatchState -> LocatedEvent -> Either String PatchState
-patchEvent start state item = do
+patchEvent :: CopyRoutine -> MutationStart -> PatchState -> LocatedEvent -> Either String PatchState
+patchEvent routine start state item = do
   let event = locatedEvent item
   low <- maybe (Left "coherent event physical address is missing") Right (K.eventPhysical event)
   owner <- maybe (Left "coherent event core is missing") Right (K.eventCore event)
@@ -524,7 +528,7 @@ patchEvent start state item = do
         remember current changed = if changed == event then current else current {patchRows = M.insert (locatedPosition item) changed (patchRows current)}
     case K.eventSource event of
       K.CpuRead -> do
-        pending <- case copyLoadFor event of
+        pending <- case copyLoadFor routine event of
           Nothing -> pure (patchPending state)
           Just destination
             | M.member owner (patchPending state) -> Left "coherent copy dependence is interrupted"
@@ -536,7 +540,7 @@ patchEvent start state item = do
         (pending,masks) <- case start of
           WrittenCell position cell | position == locatedPosition item ->
             pure (patchPending state,B.pack [if here == cell then 1 else 0 | here <- cells])
-          _ | isCopyStore event -> case M.lookup owner (patchPending state) of
+          _ | isCopyStore routine event -> case M.lookup owner (patchPending state) of
             Just (PendingCopy destination ordinal copied)
               | K.eventPc event == Just destination && count (locatedOwn item) == count ordinal+1
               && B.length copied == fromIntegral (K.eventSize event) -> pure (M.delete owner (patchPending state),copied)

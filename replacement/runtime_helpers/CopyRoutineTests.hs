@@ -5,6 +5,7 @@ import qualified Data.ByteString as B
 import Data.Either (isLeft)
 import Replacement.RuntimeHelpers.Contract (Extent (..), Run (..), runs)
 import Replacement.RuntimeHelpers.CopyRoutine
+import Replacement.RuntimeHelpers.LongDivide (LongDivide (..), installedDivide)
 import System.Environment (getArgs)
 import System.Exit (exitFailure)
 
@@ -12,6 +13,7 @@ main :: IO ()
 main = do
   arguments <- getArgs
   strings <- B.readFile (concat (take 1 arguments))
+  divide <- B.readFile (concat (take 1 (drop 1 arguments)))
   start <- case [extentStart (runExtent run) | run <- runs, runName run == "strings"] of
     [start] -> pure start
     _ -> fail "no strings run"
@@ -22,6 +24,8 @@ main = do
         , ("the owned declaration lists the linked copy's loads and stores", decodedAccesses linked == (copyLoads ownedCopy, copyStores ownedCopy))
         , ("a changed copy is refused", isLeft (installedCopy changed))
         , ("a truncated copy is refused", isLeft (installedCopy (B.drop 4 linked)))
+        , ("the linked 64-bit divide is the declared owned one", installedDivide divide == Right OwnedDivide)
+        , ("a changed 64-bit divide is refused", isLeft (installedDivide (B.map (+ 1) (B.take 1 divide) <> B.drop 1 divide)))
         ]
       failed = [name | (name, False) <- checks]
   mapM_ putStrLn failed

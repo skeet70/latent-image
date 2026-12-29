@@ -90,7 +90,10 @@ haskell_test(
 
 haskell_library(
     name = "copy-routine",
-    srcs = ["Replacement/RuntimeHelpers/CopyRoutine.hs"],
+    srcs = [
+        "Replacement/RuntimeHelpers/CopyRoutine.hs",
+        "Replacement/RuntimeHelpers/LongDivide.hs",
+    ],
     src_strip_prefix = ".",
     ghcopts = _GHCOPTS,
     deps = [
@@ -103,8 +106,14 @@ haskell_library(
 haskell_test(
     name = "copy-routine-tests",
     srcs = ["CopyRoutineTests.hs"],
-    args = ["$(rootpath :image4-integer-strings.bin)"],
-    data = [":image4-integer-strings.bin"],
+    args = [
+        "$(rootpath :image4-integer-strings.bin)",
+        "$(rootpath :image4-integer-divide64.bin)",
+    ],
+    data = [
+        ":image4-integer-divide64.bin",
+        ":image4-integer-strings.bin",
+    ],
     ghcopts = _GHCOPTS,
     deps = [
         ":copy-routine",
