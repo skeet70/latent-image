@@ -26,10 +26,10 @@
     { "symbol": "xm1_rt_string_find_first", "extents": [["0x00721f6c", "0x00721fc0"]] },
     { "symbol": "xm1_rt_string_find_last", "extents": [["0x00721fc0", "0x00722004"]] },
     { "symbol": "xm1_rt_string_find_string", "extents": [["0x00722004", "0x00722054"]], "registers": { "lr": "link-register-value" } },
-    { "symbol": "xm1_rt_copy_bytes", "extents": [["0x00722054", "0x00722178"]], "first_call": "before-first-tick", "stores": "cached-copy-by-words" },
+    { "symbol": "xm1_rt_copy_bytes", "extents": [["0x00722054", "0x00722178"]], "fallback": "stock", "stores": "cached-copy-by-words" },
     { "symbol": "xm1_rt_fill_u16", "extents": [["0x00722178", "0x007221a0"]] },
-    { "symbol": "xm1_rt_fill_u32", "extents": [["0x007221a0", "0x007221c8"]], "first_call": "before-first-tick" },
-    { "symbol": "xm1_rt_fill_bytes", "extents": [["0x007221c8", "0x00722218"]], "first_call": "before-first-tick", "registers": { "lr": "link-register-value" } },
+    { "symbol": "xm1_rt_fill_u32", "extents": [["0x007221a0", "0x007221c8"]], "fallback": "stock" },
+    { "symbol": "xm1_rt_fill_bytes", "extents": [["0x007221c8", "0x00722218"]], "fallback": "stock", "registers": { "lr": "link-register-value" } },
     {
       "symbol": "xm1_rt_format_decimal",
       "extents": [["0x00722218", "0x0072232c"]],
@@ -45,20 +45,25 @@
     {
       "symbol": "xm1_rt_idiv",
       "extents": [["0x0089aa90", "0x0089abb8"]],
-      "first_call": "before-first-tick",
+      "fallback": "stock",
       "registers": { "r1": "divide-scratch", "r2": "divide-scratch", "r3": "divide-scratch" }
     },
-    { "symbol": "xm1_rt_idivmod", "extents": [["0x0089abb8", "0x0089abd8"]], "first_call": "before-first-tick" },
+    { "symbol": "xm1_rt_idivmod", "extents": [["0x0089abb8", "0x0089abd8"]], "fallback": "stock" },
     {
       "symbol": "xm1_rt_ldivmod",
       "extents": [["0x0089be8c", "0x0089bed0"], ["0x0089bf94", "0x0089c484"]],
+      "fallback": "stock",
       "registers": { "r12": "divide-keeps-r12", "cpsr": "divide-flags" }
     },
     {
       "symbol": "xm1_rt_uldivmod",
       "extents": [["0x0089bed0", "0x0089bf94"], ["0x0089c484", "0x0089c950"]],
-      "first_call": "before-first-tick",
+      "fallback": "stock",
       "registers": { "r12": "divide-keeps-r12", "cpsr": "divide-flags" }
     }
+  ],
+  "together": [
+    { "helpers": ["xm1_rt_idiv", "xm1_rt_idivmod"], "reason": "idivmod enters idiv at 0x0089aa98 and 0x0089aba8." },
+    { "helpers": ["xm1_rt_ldivmod", "xm1_rt_uldivmod"], "reason": "Stock's ldivmod calls 0x0089bf0c inside uldivmod. The owned ldivmod over stock's uldivmod goes 8 bytes deeper than stock." }
   ]
 }

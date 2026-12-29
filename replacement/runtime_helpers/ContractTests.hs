@@ -2,6 +2,7 @@ module Main (main) where
 
 import Control.Monad (unless)
 import qualified Data.ByteString as B
+import qualified Data.ByteString.Char8 as C
 import Data.Either (isLeft, isRight)
 import Replacement.RuntimeHelpers.Contract
 import System.Environment (getArgs)
@@ -21,16 +22,30 @@ branches bytes = case parseContract Image4 bytes of
   Right contract ->
     let quiet = B.replicate 0x89d000 0
         placed at word = either error id (overlay 0 quiet [(at, B.pack [fromIntegral (word `div` 256 ^ index) | index <- [0 .. 3 :: Int]])])
-        found at word = map branchTarget (interiorBranches Image4 contract (placed at (word :: Integer)))
+        foundIn selection at word = map branchTarget (interiorBranches selection Image4 contract (placed at (word :: Integer)))
+        found = foundIn EveryHelper
      in [ name
         | (name, False) <-
             [ ("a call of an entry is no interior branch", null (found 0x722ff8 0xebfffc15))
             , ("a call past an entry is found", found 0x722ff8 0xebfffc16 == [0x722058])
             , ("a conditional forward branch into a body is found", found 0x721000 0x0a0002c0 == [0x721b08])
             , ("a state-changing call of an entry is found", found 0x722ff8 0xfafffc15 == [0x722054])
-            , ("a branch inside a run is not reported", null (found 0x722054 0xea000001))
+            , ("a branch between owned helpers is not reported", null (found 0x722054 0xea000001))
+            , ("in the fallback, an owned helper's branch into a kept one is found", foundIn WithoutEarlyHelpers 0x722178 0xeaffffb6 == [0x722058])
+            , ("in the fallback, a kept helper's branch into an owned one is found", foundIn WithoutEarlyHelpers 0x722054 0xea000048 == [0x72217c])
+            , ("in the fallback, a branch into a kept helper from outside is not reported", null (foundIn WithoutEarlyHelpers 0x722ff8 0xebfffc16))
+            , ("a fallback that divides ldivmod from uldivmod is refused", isLeft (parseContract Image4 (divided bytes)))
             ]
         ]
+
+-- | The contract with ldivmod owned in the fallback.
+divided :: B.ByteString -> B.ByteString
+divided contract = before <> B.drop (B.length mark) after
+  where
+    (_, ldivmod) = B.breakSubstring (C.pack "\"xm1_rt_ldivmod\"") contract
+    mark = C.pack "\"fallback\": \"stock\","
+    (upTo, after) = B.breakSubstring mark ldivmod
+    before = B.take (B.length contract - B.length ldivmod) contract <> upTo
 
 checked :: Image -> B.ByteString -> [String]
 checked image source = case parseContract image source of
@@ -52,7 +67,7 @@ checked image source = case parseContract image source of
       , ("a parent changed beside a run is taken", isRight (replace stock (flipped beside parent) linked))
       , ("a short run is refused", isLeft (replace stock parent (map (B.drop 4) linked)))
       , ("a missing run is refused", isLeft (replace stock parent (drop 1 linked)))
-      , ("without early helpers, exactly their extents keep stock", all (keepsOnlyEarly contract) (contractHelpers contract))
+      , ("the fallback keeps stock in exactly the extents it declares", all (keepsOnlyEarly contract) (contractHelpers contract))
       ]
       where
         replace = replaceRuns EveryHelper image contract
@@ -60,5 +75,5 @@ checked image source = case parseContract image source of
     keepsOnlyEarly contract helper = case stage WithoutEarlyHelpers contract of
       Left _ -> False
       Right staged -> and
-        [ slice staged == if helperFirstCall helper == BeforeFirstTick then slice parent else B.replicate (extentBytes extent) 0xe7
+        [ slice staged == if helperFallback helper == FallbackStock then slice parent else B.replicate (extentBytes extent) 0xe7
         | extent <- helperExtents helper, let slice = B.take (extentBytes extent) . B.drop (fromIntegral (extentStart extent)) ]

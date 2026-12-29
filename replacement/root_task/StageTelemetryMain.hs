@@ -2704,10 +2704,11 @@ runtimeHelperParents = ["6666a02117482a478b7dd23bf3bbc40aa4cefd6dd9ed797417fbe26
 -- | A stock image, its bytes, its contract and its linked runs.
 data HelperImage = HelperImage Helpers.Image B.ByteString Helpers.Contract [B.ByteString]
 
--- | Stock data words that decode as branches into a replaced helper.
-helperDataWords :: Helpers.Image -> [(Word32, Word32)]
-helperDataWords image = case image of
-  Helpers.Image4 -> [(0x4308cc, 0x9a11af10), (0x7ddc6c, 0x0afd108c), (0x7e7d30, 0xcb02d19c), (0x101f1cc, 0x0adc0adb)]
+-- | Stock words that decode as branches into a replaced helper and never run: four data words, and a call at 0x89bf20 in
+-- a routine only stock's ldivmod calls.
+helperIdleWords :: Helpers.Image -> [(Word32, Word32)]
+helperIdleWords image = case image of
+  Helpers.Image4 -> [(0x4308cc, 0x9a11af10), (0x7ddc6c, 0x0afd108c), (0x7e7d30, 0xcb02d19c), (0x101f1cc, 0x0adc0adb), (0x89bf20, 0xeb00001b)]
   Helpers.LoaderA -> []
   Helpers.LoaderB -> []
 
@@ -2717,9 +2718,6 @@ composeColdRuntimeHelpers selection parent images = do
   rows <- concat <$> forM images (\(HelperImage image stock contract linked) -> do
     H.ensure (sha stock == Helpers.contractStock contract && sha stock == helperImageDigest image)
       ("the runtime-helper stage requires the stock bytes of " ++ Helpers.imageName image)
-    let interior = [(Helpers.branchAt found, Helpers.branchTarget found) | found <- Helpers.interiorBranches image contract parent
-                     , (Helpers.branchAt found, Helpers.branchWord found) `notElem` helperDataWords image]
-    H.ensure (null interior) ("the parent branches into a replaced helper: " ++ unwords [showHex at "" ++ "->" ++ showHex target "" | (at, target) <- take 16 interior])
     checked (Helpers.replaceRuns selection image contract stock parent linked))
   let header = atOffset parent Layout.imageBase (fromIntegral Layout.headerBytes)
       first = Layout.imageBase + Layout.headerBytes
@@ -2733,6 +2731,10 @@ composeColdRuntimeHelpers selection parent images = do
   record <- checked (R.makeRecord (R.BuildId build) (R.BodyBounds first priorEnd) bss body)
   let recordChange = (Layout.imageBase, prior, record)
   owned <- composeChanges parent (recordChange : rows)
+  forM_ images $ \(HelperImage image _ contract _) -> do
+    let crossing = [(Helpers.branchAt found, Helpers.branchTarget found) | found <- Helpers.interiorBranches selection image contract owned
+                     , (Helpers.branchAt found, Helpers.branchWord found) `notElem` helperIdleWords image]
+    H.ensure (null crossing) ("a branch enters a helper past its entry: " ++ unwords [showHex at "" ++ "->" ++ showHex target "" | (at, target) <- take 16 crossing])
   twin <- composeChanges parent [recordChange]
   ownedCalls <- checked (Charger.prove owned)
   _ <- checked (Charger.prove twin)

@@ -7,7 +7,7 @@ module Replacement.RuntimeHelpers.Contract
   , imageBase
   , Contract (..)
   , Helper (..)
-  , FirstCall (..)
+  , Fallback (..)
   , Extent (..)
   , extentBytes
   , Run (..)
@@ -16,6 +16,7 @@ module Replacement.RuntimeHelpers.Contract
   , overlay
   , Selection (..)
   , keptStock
+  , takenRuns
   , replaceRuns
   , BranchWord (..)
   , interiorBranches
@@ -51,8 +52,9 @@ data Extent = Extent {extentStart :: Word32, extentEnd :: Word32}
 extentBytes :: Extent -> Int
 extentBytes (Extent start end) = fromIntegral (end - start)
 
--- | When core 0 first calls a helper on the PLAY route with every helper owned, against its first timer tick.
-data FirstCall = BeforeFirstTick | NotBeforeFirstTick
+-- | What the fallback image holds for a helper: stock's for the ones core 0 calls before its first timer tick on the PLAY
+-- route and the ones that must stay together with them.
+data Fallback = FallbackStock | FallbackOwned
   deriving (Eq, Show)
 
 data Helper = Helper
@@ -64,12 +66,14 @@ data Helper = Helper
     helperRegisters :: M.Map String String
   , -- | The difference that covers another store width or order.
     helperStores :: Maybe String
-  , helperFirstCall :: FirstCall
+  , helperFallback :: Fallback
   }
 
 data Contract = Contract
   { contractStock :: String
   , contractHelpers :: [Helper]
+  , -- | Helpers that are correct only all stock or all owned.
+    contractTogether :: [[String]]
   }
 
 -- | One linked run over whole stock extents.
@@ -86,7 +90,7 @@ runs image = case image of
   LoaderA -> [Run "memory" (Extent 0x43550 0x43604), Run "divide" (Extent 0x4d978 0x4da8c)]
   LoaderB -> [Run "memory" (Extent 0xd3550 0xd3604), Run "divide" (Extent 0xdd93c 0xdda50)]
 
--- | The helpers an image takes. A helper that enters another past its entry has that helper's 'FirstCall'.
+-- | The helpers an image takes.
 data Selection = EveryHelper | WithoutEarlyHelpers
   deriving (Eq, Show)
 
@@ -94,7 +98,12 @@ data Selection = EveryHelper | WithoutEarlyHelpers
 keptStock :: Selection -> Contract -> [Helper]
 keptStock selection contract = case selection of
   EveryHelper -> []
-  WithoutEarlyHelpers -> [helper | helper <- contractHelpers contract, helperFirstCall helper == BeforeFirstTick]
+  WithoutEarlyHelpers -> [helper | helper <- contractHelpers contract, helperFallback helper == FallbackStock]
+
+newtype Together = Together [String]
+
+instance FromJSON Together where
+  parseJSON = withObject "together" $ \o -> Together <$> o .: "helpers"
 
 newtype Address = Address Word32
 
@@ -111,9 +120,9 @@ instance FromJSON Extent where
     unless (start < end) (fail "extent is empty")
     pure (Extent start end)
 
-instance FromJSON FirstCall where
-  parseJSON = withText "first call" $ \text ->
-    if text == "before-first-tick" then pure BeforeFirstTick else fail "unknown first call"
+instance FromJSON Fallback where
+  parseJSON = withText "fallback" $ \text ->
+    if text == "stock" then pure FallbackStock else fail "unknown fallback"
 
 instance FromJSON Helper where
   parseJSON = withObject "helper" $ \o -> do
@@ -121,7 +130,7 @@ instance FromJSON Helper where
     case extents of
       [] -> fail "helper has no extent"
       Extent entry _ : _ -> Helper <$> o .: "symbol" <*> pure entry <*> pure extents <*> o .:? "registers" .!= M.empty <*> o .:? "stores"
-        <*> o .:? "first_call" .!= NotBeforeFirstTick
+        <*> o .:? "fallback" .!= FallbackOwned
 
 parseContract :: Image -> B.ByteString -> Either String Contract
 parseContract image bytes = do
@@ -130,45 +139,63 @@ parseContract image bytes = do
   unless (all (`M.member` names) used) (Left "a helper uses an unnamed difference")
   unless (all (`elem` used) (M.keys names)) (Left "a named difference has no helper")
   unless (all (\helper -> all inRun (helperExtents helper)) (contractHelpers contract)) (Left "a helper extent leaves the linked runs")
+  mapM_ (undivided contract) (contractTogether contract)
   pure contract
   where
+    undivided contract symbols = do
+      let members = [helper | helper <- contractHelpers contract, helperSymbol helper `elem` symbols]
+      unless (length members == length symbols) (Left ("unknown helper among " ++ unwords symbols))
+      unless (all ((== map helperFallback (take 1 members)) . pure . helperFallback) members) (Left ("the fallback divides " ++ unwords symbols))
     inRun (Extent start end) = any (\(Run _ (Extent low high)) -> low <= start && end <= high) (runs image)
 
 data Named = Named (M.Map String String) Contract
 
 instance FromJSON Named where
   parseJSON = withObject "contract" $ \o ->
-    Named <$> o .: "differences" <*> (Contract <$> o .: "stock_sha256" <*> o .: "helpers")
+    Named <$> o .: "differences" <*> (Contract <$> o .: "stock_sha256" <*> o .: "helpers" <*> (map (\(Together symbols) -> symbols) <$> o .: "together"))
+
+stockBytes :: Image -> B.ByteString -> Extent -> B.ByteString
+stockBytes image stockImage extent = B.take (extentBytes extent) (B.drop (fromIntegral (extentStart extent - imageBase image)) stockImage)
+
+-- | The linked runs with the stock bytes of the helpers the selection leaves stock.
+takenRuns :: Selection -> Image -> Contract -> B.ByteString -> [B.ByteString] -> Either String [B.ByteString]
+takenRuns selection image contract stockImage linked = do
+  unless (length linked == length (runs image)) (Left "the image lacks a linked run")
+  mapM take' (zip (runs image) linked)
+  where
+    take' (Run name extent@(Extent low high), bytes) = do
+      let stock = stockBytes image stockImage extent
+      unless (B.length stock == extentBytes extent) (Left ("the stock image ends inside run " ++ name))
+      unless (B.length bytes == extentBytes extent && bytes /= stock) (Left ("linked run " ++ name ++ " has another length or no change"))
+      overlay low bytes
+        [ (extentStart kept, stockBytes image stockImage kept)
+        | helper <- keptStock selection contract, kept <- helperExtents helper, low <= extentStart kept, extentEnd kept <= high ]
 
 -- | The address, stock bytes and new bytes of each run the selection changes, for a parent whose byte at offset @a@
 -- loads at address @a@. The parent must hold the image's stock bytes over every run.
 replaceRuns :: Selection -> Image -> Contract -> B.ByteString -> B.ByteString -> [B.ByteString] -> Either String [(Word32, B.ByteString, B.ByteString)]
-replaceRuns selection image contract stockImage parent owned = do
-  unless (length owned == length (runs image)) (Left "the image lacks a linked run")
-  rows <- mapM replace (zip (runs image) owned)
+replaceRuns selection image contract stockImage parent linked = do
+  taken <- takenRuns selection image contract stockImage linked
+  rows <- mapM replace (zip (runs image) taken)
   pure [row | row@(_, stock, new) <- rows, new /= stock]
   where
-    at offset count = B.take count . B.drop (fromIntegral offset)
-    stockAt extent = at (extentStart extent - imageBase image) (extentBytes extent) stockImage
-    kept (Extent low high) =
-      [ (extentStart extent, stockAt extent)
-      | helper <- keptStock selection contract, extent <- helperExtents helper, low <= extentStart extent, extentEnd extent <= high ]
-    replace (Run name extent@(Extent start _), linked) = do
-      let count = extentBytes extent
-          stock = stockAt extent
-      unless (B.length stock == count && at start count parent == stock) (Left ("the parent does not hold the stock bytes of " ++ imageName image ++ " in run " ++ name))
-      unless (B.length linked == count && linked /= stock) (Left ("linked run " ++ name ++ " has another length or no change"))
-      new <- overlay start linked (kept extent)
+    replace (Run name extent@(Extent start _), new) = do
+      let stock = stockBytes image stockImage extent
+      unless (B.take (extentBytes extent) (B.drop (fromIntegral start) parent) == stock) (Left ("the parent does not hold the stock bytes of " ++ imageName image ++ " in run " ++ name))
       pure (start, stock, new)
 
 -- | A word that decodes as an A32 branch: its address, itself and its target.
 data BranchWord = BranchWord {branchAt :: Word32, branchWord :: Word32, branchTarget :: Word32}
   deriving (Eq, Show)
 
--- | The words outside the runs that would branch into a run anywhere but in A32 state at a helper's entry, for an
--- image whose byte at offset @a@ loads at address @a@.
-interiorBranches :: Image -> Contract -> B.ByteString -> [BranchWord]
-interiorBranches helpers contract image =
+-- | The body an address belongs to in an image staged with a selection.
+data Body = Outside | Kept | Owned
+  deriving (Eq)
+
+-- | The words of a staged image, whose byte at offset @a@ loads at address @a@, that would branch into an owned helper
+-- from outside the owned ones, or from an owned helper into a kept one, anywhere but in A32 state at a helper's entry.
+interiorBranches :: Selection -> Image -> Contract -> B.ByteString -> [BranchWord]
+interiorBranches selection helpers contract image =
   [ BranchWord at word target
   | at <- [0, 4 .. fromIntegral (B.length image) - 4]
   , let top = B.index image (fromIntegral at + 3)
@@ -177,8 +204,13 @@ interiorBranches helpers contract image =
         exchanges = top >= 0xf0
         displacement = (word .&. 0xffffff) `shiftL` 2 .|. (if testBit word 23 then 0xfc000000 else 0)
         target = at + 8 + displacement + (if exchanges then (word `shiftR` 23) .&. 2 else 0)
-  , inRuns target, not (inRuns at), exchanges || target `notElem` entries ]
+  , inRuns target, crosses (bodyAt at) (bodyAt target), exchanges || target `notElem` entries ]
   where
+    crosses from to = (to == Owned && from /= Owned) || (from == Owned && to == Kept)
+    bodyAt address
+      | not (inRuns address) = Outside
+      | or [low <= address && address < high | helper <- keptStock selection contract, Extent low high <- helperExtents helper] = Kept
+      | otherwise = Owned
     entries = map helperEntry (contractHelpers contract)
     inRuns address = any (\(Run _ (Extent low high)) -> low <= address && address < high) (runs helpers)
     wordAt at = sum [fromIntegral (B.index image (fromIntegral at + index)) `shiftL` (8 * index) | index <- [0 .. 3]]
