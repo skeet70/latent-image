@@ -27,10 +27,10 @@ fn halt_stack_guard() -> ! {
 
 #[no_mangle]
 #[inline(never)]
-pub(super) extern "C" fn xm1_saclac_check_stack_guard() {
+pub(super) extern "C" fn xm1_saclac_check_stack_guard(span: crate::driver::GuardSpan) {
     let base = STACK.load(Ordering::Acquire);
     if base < STACK_SPAN.0 { halt_stack_guard(); }
-    crate::driver::check_stack_paint(|at| unsafe { read_volatile((base + at) as *const u32) }, halt_stack_guard);
+    crate::driver::check_stack_paint(span, |at| unsafe { read_volatile((base + at) as *const u32) }, halt_stack_guard);
 }
 
 extern "C" {
