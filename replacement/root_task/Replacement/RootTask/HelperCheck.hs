@@ -123,7 +123,7 @@ witnessUpdate boot old new = do
 data Control
   = LoaderACompare B.ByteString  -- ^ helper 34 wrong; the bytes are the seeded mutants' loader A memory run
   | ProbeWithoutIt  -- ^ the Thumb probe's `itttee` as a `nop`
-  | ProbeSvc  -- ^ the Thumb probe's `itttee` as an `svc`
+  | ProbeSvc  -- ^ the Thumb probe's `itttee` as `svc #1`; stock's vector branches to r0 on `svc #0`
 
 -- | The control's words over an image `checkRows` changed.
 controlChanges :: Control -> B.ByteString -> Either String [Change]
@@ -137,7 +137,7 @@ controlChanges control boot = do
         changes | any (\c -> changeOld c /= changeNew c) changes -> Right [c | c <- changes, changeOld c /= changeNew c]
         _ -> Left "loader A already holds the mutant"
     ProbeWithoutIt -> probe 0xbf002801
-    ProbeSvc -> probe 0xdf002801
+    ProbeSvc -> probe 0xdf012801
   where
     probe new = do
       unless (wordAt boot probeIt == 0xbf072801) (Left "the probe's IT instruction is not where the control expects it")
