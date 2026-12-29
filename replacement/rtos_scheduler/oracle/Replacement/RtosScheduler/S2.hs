@@ -32,7 +32,7 @@ import System.FilePath ((</>), takeDirectory)
 data Entry = Save | Resume | NoSave | Select | FirstEntry | IrqReturn | IrqResume | IrqTail | Doorbell deriving (Eq, Ord, Show, Enum, Bounded)
 data Redesign = NullOwnRegisters | NullUnlock | RemoteRestart deriving (Eq, Ord, Show)
 data Selection = Same | Other | Null deriving (Eq, Show)
-data Role = Stock | StockRepeat | Owned | Equivalent Entry | Mutant Entry | Revert Redesign | KeepAbort deriving (Eq, Show)
+data Role = Stock | StockRepeat | Owned | Equivalent Entry | Mutant Entry | Revert Redesign | KeepAbort | OneRead | NoBarrier deriving (Eq, Show)
 newtype CaseIndex = CaseIndex Int deriving (Eq, Ord, Show)
 chunks :: [a] -> [[a]]
 chunks [] = []
@@ -41,7 +41,8 @@ chunks values = let (batch, rest) = splitAt 64 values in batch : chunks rest
 newtype LockTag = LockTag Word32 deriving (Eq, Show)
 -- | `vfp`: the dispatched task's first word is a VFP move, which traps while FPEXC.EN is clear; the case has no stop
 -- address and ends at that word. `savedStatus`: the status word in the interrupt frame the return pops.
-data Row = Row { entry :: Entry, selection :: Selection, discarded :: Word32, enabled :: Word32, flags :: Word32, pending :: Word32, cpacr :: Word32, fpexc :: Word32, cpsr :: Word32, lockTag :: LockTag, vfp :: Bool, savedStatus :: Maybe Word32 } deriving (Show)
+-- `lateTerminate`: the IRQ return entered at its selected read, the other core's terminate having landed since the flag read.
+data Row = Row { entry :: Entry, selection :: Selection, discarded :: Word32, enabled :: Word32, flags :: Word32, pending :: Word32, cpacr :: Word32, fpexc :: Word32, cpsr :: Word32, lockTag :: LockTag, vfp :: Bool, savedStatus :: Maybe Word32, lateTerminate :: Bool } deriving (Show)
 data Image = Image { imageDomain :: Domain, stockBytes :: B.ByteString, ownedBytes :: B.ByteString, imageReloc :: Reloc, imageExtras :: [(Word32, Word32)], imageAggregate :: Maybe ([Agg.AggregateSymbol], [Agg.SectionPlacement], [R.Extent]), imageStaged :: Maybe StagedBank }
 
 -- | A staged FFBOOT's loader A in the owned role: its bank body, which the dispatcher branches into, and the counter
@@ -205,8 +206,8 @@ trigger d row =
 loops :: Row -> Bool
 loops row = selection row == Null && (entry row `elem` [Save, NoSave, Select] || (entry row == IrqReturn && enabled row /= 0))
 
-rows :: Bool -> Domain -> [Row]
-rows staged d =
+rows :: Bool -> Bool -> Domain -> [Row]
+rows staged aggregated d =
   [ standard {entry=e, selection=s, discarded=q, cpacr=c, fpexc=f, cpsr=p}
   | e <- [Save, NoSave, Select], s <- [Same, Other], q <- [0,1,2], c <- [0,0x500000,0xf00000], f <- [0,0x40000000], p <- [0x93,0xd3] ]
   ++ [ standard {entry=IrqReturn, selection=s, discarded=q, enabled=en, cpacr=c, fpexc=f, cpsr=p}
@@ -221,7 +222,8 @@ rows staged d =
   ++ [standard {entry=e, vfp=True, cpsr=p} | staged, e <- [Save, NoSave, Select, IrqReturn], p <- [0x93,0xd3]]
   ++ [ standard {entry=e, selection=Same, cpsr=p, savedStatus=Just w}
      | e <- [IrqResume,IrqTail,IrqReturn], w <- [0x60000013,0x60000113,0x80000153], p <- [0x93,0xd3] ]
-  where standard = Row Save Other 0 1 0 0 0xf00000 0x40000000 0xd3 (LockTag 0) False Nothing
+  ++ [ standard {entry=IrqReturn, discarded=1, cpsr=p, lateTerminate=True} | not aggregated, p <- [0x93,0xd3] ]
+  where standard = Row Save Other 0 1 0 0 0xf00000 0x40000000 0xd3 (LockTag 0) False Nothing False
 
 isStock :: Role -> Bool
 isStock Stock = True
@@ -250,14 +252,16 @@ control reloc d role bytes = case role of
     NoSave -> patch 0x369c 0xe2800093
     Select -> patch 0x36c8 0xe213360f
     FirstEntry -> patch 0x3734 0xe1821001
-    IrqReturn -> patch 0x376c 0xe1100000
+    IrqReturn -> patch 0x3764 0xe1130003
     IrqResume -> patch 0x37d0 0xe1820000
     IrqTail -> patch 0x37d0 0xe1820000
     Doorbell -> patch 0xb04 0xe24db004
   KeepAbort -> patch 0x37cc 0xe3c00040
+  OneRead -> patch 0x378c 0xe320f000
+  NoBarrier -> patch 0x36f4 0xe320f000
   Revert NullOwnRegisters -> patch 0x36e0 0xe1a06006
   Revert NullUnlock -> patch 0x3714 0xe1a00000
-  Revert RemoteRestart -> replace (at d 0xb00) (patch 0x3654 0xe1a00000) (at d (mapped 0x377c)) (word32le 0xe1a00000)
+  Revert RemoteRestart -> replace (at d 0xb00) (patch 0x3654 0xe1a00000) (at d (mapped 0x3774)) (word32le 0xe1a00000)
   _ -> bytes
   where
     mapped offset = relocOffset reloc offset
@@ -362,7 +366,7 @@ spec image role (CaseIndex index) row = CaseSpec
   { caseId = label role index
   , caseProvenance = "X-M1 1.50 S2 recovered dispatcher ABI and synthetic task/frame values"
   , caseExclusion = "No exception returns; stop before SPSR writes. Loop budgets end after one full null window."
-  , caseEntry = guest (at d (entryOffset (isStock role) (entry row)))
+  , caseEntry = guest (at d entryAt)
   , caseExit = guest 0x958e00
   , caseRegions = regions image role row
   , caseFunctions =
@@ -379,19 +383,22 @@ spec image role (CaseIndex index) row = CaseSpec
   }
   where
     d = imageDomain image
+    entryAt | lateTerminate row = if isStock role then 0x3774 else 0x3778
+            | otherwise = entryOffset (isStock role) (entry row)
     -- The dispatcher's `ldr pc` enters a declared function on the target's own stack, so the runner goes on into the task.
     taskFunction = [(guest (target d),8) | vfp row]
     taskStacks = either error id (sequence
       [mkStackContext (guest stackBase) (guest stackPointer), mkStackContext (guest (savedStack d-0x100)) (guest (savedStack d))])
     initial r = case r of
       R1 -> task d
+      R2 | lateTerminate row -> running d
       R4 -> if NullOwnRegisters `elem` trigger d row then 0x10 else 0x13
       R5 -> if NullOwnRegisters `elem` trigger d row then 0x10 else 0x93
       R6 -> if NullOwnRegisters `elem` trigger d row then scratch d else context d
       _ -> 0xa5a50000 + fromIntegral (fromEnum r)
     limit | not (loops row) = 500
           | not (null (trigger d row)) = 400
-          | otherwise = (if isStock role then 22 else 21) + case entry row of NoSave -> if isStock role then 9 else 7; Save -> 10; _ -> 0
+          | otherwise = (if isStock role then 22 else 21) + (case entry row of NoSave -> if isStock role then 9 else 7; Save -> 10; _ -> 0) + (if isStock role || null bankFunction then 0 else 20)
     ignored = [R1,R2,R3,R12,Lr,Cpsr] ++ [r | entry row `elem` [Save,NoSave,Select,IrqReturn] && not (loops row), r <- [R4,R5,R6]] ++ [Pc | loops row]
     bankFunction = [(bankStart staged - base d, bankStart staged - base d + fromIntegral (B.length (bankBytes staged))) | Just staged <- [imageStaged image]]
     ownedFunctions = case imageAggregate image of
@@ -405,7 +412,7 @@ spec image role (CaseIndex index) row = CaseSpec
         extend a z [] = (a, z, [])
         extend a z ((lo, hi) : rs) | lo < z = extend a (max z hi) rs
                                    | otherwise = (a, z, (lo, hi) : rs)
-    baseFunctions = [(0xb00,0xb24),(0x3640,0x3668),(0x3668,0x3688),(if entry row==Select then entryOffset (isStock role) Select else 0x3688,0x3728),(0x3728,0x375c),(0x375c,0x37a4),(if entry row==IrqTail then 0x37a8 else 0x37a4,0x37dc),(0x252c,0x2554),(0x27b8,0x27d4),(0x27fc,0x2828),(0x2854,0x286c),(0x3444,0x34a4)]
+    baseFunctions = [(0xb00,0xb24),(0x3640,0x3668),(0x3668,0x3688),(if entry row==Select then entryOffset (isStock role) Select else 0x3688,0x3728),(0x3728,0x375c),(if lateTerminate row then entryAt else 0x375c,0x37a4),(if entry row==IrqTail then 0x37a8 else 0x37a4,0x37dc),(0x252c,0x2554),(0x27b8,0x27d4),(0x27fc,0x2828),(0x2854,0x286c),(0x3444,0x34a4)]
     label r n = domainLabel d ++ "-" ++ map (\c -> if c==' ' then '-' else toLower c) (show r) ++ "-" ++ show n
 
 reg :: Register -> NativeObservation -> Word32
@@ -427,17 +434,19 @@ expected image role row o
   | vfp row = nativeStatus o==UnsupportedInstruction && reg Pc o==target d && reg Sp o==savedStack d && (nativeKernel o >>= observedTpidrurw)==Just 0x10002 && (nativeKernel o >>= observedFpexc)==Just 0
   | Just saved' <- savedStatus row = nativeStatus o==StopAddress && reg Pc o==stop image role d row
       && returnedStatus image role o == Just ((saved' .&. 0xf00000bf) .|. (cpsr row .&. 0x40))
-  | RemoteRestart `elem` tags = if stock then if entry row==Save then nativeStatus o==StopAddress && reg Pc o==stop image role d row && word "tasks" 0x1c o==at d 0x3668 else nativeStatus o==UnsupportedInstruction && reg Pc o==at d 0x37d4 else nativeStatus o==StopAddress && reg Pc o==target d && reg Sp o==savedStack d && word "tasks" 0x18 o==savedStack d && word "tasks" 0x1c o==target d
+  | lateTerminate row = nativeStatus o==StopAddress && restarts
+  | RemoteRestart `elem` tags = if stock then if entry row==Save then nativeStatus o==StopAddress && reg Pc o==stop image role d row && word "tasks" 0x1c o==at d 0x3668 else nativeStatus o==UnsupportedInstruction && reg Pc o==at d 0x37d4 else nativeStatus o==StopAddress && restarts
   | otherwise = ordinary
   where
     d=imageDomain image
     stock=isStock role
     tags=trigger d row
+    restarts=reg Pc o==target d && reg Sp o==savedStack d && word "tasks" 0x18 o==savedStack d && word "tasks" 0x1c o==target d
     barrierBeforeUnlock = case break isUnlock (order o) of (before,_:_) -> OrderedBarrier Dmb `elem` before && 1 `elem` writes (context d) o; _ -> False
     isUnlock (OrderedWrite (Write a _) (WriteValue 0)) = a==guest (globalLock d)
     isUnlock _ = False
     ordinary
-      | loops row = nativeStatus o==InstructionBudget && word "global" 0 o==let LockTag t=lockTag row in t
+      | loops row = nativeStatus o==InstructionBudget && (stock || OrderedBarrier Isb `elem` order o) && word "global" 0 o==let LockTag t=lockTag row in t
       | entry row==Doorbell = nativeStatus o==Returned && word "domain" (fromIntegral (reschedule d-context d)) o==1 && word (if d==DomainA then "bank-a" else "bank-b") 0 o==0x1000000
       | entry row==Resume = if flags row .&. 4 /=0 && pending row/=0 then nativeStatus o==StopAddress else nativeStatus o==Returned
       | otherwise = nativeStatus o==StopAddress && reg Pc o==stop image role d row && systemHolds && frameHolds
@@ -535,10 +544,10 @@ main = do
   createDirectoryIfMissing True work
   reports <- forM images $ \image -> do
     let d=imageDomain image
-        grid=zip (map CaseIndex [0..]) (rows (isJust (imageStaged image)) d)
+        grid=zip (map CaseIndex [0..]) (rows (isJust (imageStaged image)) (isJust (imageAggregate image)) d)
         indexed=if "--sample" `elem` args then concat [take 3 [pair | pair@(_,row)<-grid,entry row==e] | e<-[minBound..maxBound]] ++ concat [take 1 [pair | pair@(_,row)<-grid,r `elem` trigger d row] | r<-[NullOwnRegisters,NullUnlock,RemoteRestart]] else grid
-        roles=[Stock,Owned,StockRepeat] ++ map Equivalent [minBound..maxBound] ++ map Mutant [minBound..maxBound] ++ map Revert [NullOwnRegisters,NullUnlock,RemoteRestart] ++ [KeepAbort]
-        applicable role row = case role of Equivalent e -> entry row==e; Mutant e -> entry row==e; Revert r -> r `elem` trigger d row; KeepAbort -> isJust (savedStatus row); _ -> True
+        roles=[Stock,Owned,StockRepeat] ++ map Equivalent [minBound..maxBound] ++ map Mutant [minBound..maxBound] ++ map Revert [NullOwnRegisters,NullUnlock,RemoteRestart] ++ [KeepAbort,OneRead,NoBarrier]
+        applicable role row = case role of Equivalent e -> entry row==e; Mutant e -> entry row==e; Revert r -> r `elem` trigger d row; KeepAbort -> isJust (savedStatus row); OneRead -> lateTerminate row; NoBarrier -> loops row; _ -> True
         groups=[(role,[(key,row,s) | (key,row)<-indexed, applicable role row, let s=spec image role key row]) | role<-roles]
         directory=work </> domainLabel d
     outcomes <- fmap concat . forM groups $ \(role,descriptions) ->
@@ -556,7 +565,7 @@ main = do
         matches role key row = M.findWithDefault False (caseId (spec image role key row)) observations
         stockHolds=and [matches Stock key row | (key,row)<-indexed]
         checks=[(key,row,matches Owned key row) | (key,row)<-indexed]
-        controls=[(show role,case role of Mutant _ -> any (\(key,row)->not (matches role key row)) chosen; Revert _ -> any (\(key,row)->not (matches role key row)) chosen; KeepAbort -> any (\(key,row)->not (matches role key row)) chosen; _ -> all (\(key,row)->matches role key row) chosen) | role<-drop 2 roles, let chosen=filter (applicable role . snd) indexed]
+        controls=[(show role,case role of Mutant _ -> any (\(key,row)->not (matches role key row)) chosen; Revert _ -> any (\(key,row)->not (matches role key row)) chosen; control' | control' `elem` [KeepAbort,OneRead,NoBarrier] -> any (\(key,row)->not (matches role key row)) chosen; _ -> all (\(key,row)->matches role key row) chosen) | role<-drop 2 roles, let chosen=filter (applicable role . snd) indexed]
         failures=[object ["case" .= show key,"row" .= show row,"tags" .= map redesignId (trigger d row),"stock_expected" .= matches Stock key row,"owned_expected" .= ok,"stock_observed" .= note Stock key row,"owned_observed" .= note Owned key row] | (key,row,ok)<-checks, not ok || not (matches Stock key row)]
         holds=stockHolds && all (\(_,_,ok)->ok) checks && all snd controls
         report=object ["domain" .= domainLabel d,"cases" .= length indexed,"untagged" .= length [() | (_,r)<-indexed,null (trigger d r)],"expected_differences" .= [object ["id" .= redesignId r,"count" .= length [() | (_,row)<-indexed,r `elem` trigger d row]] | r<-[NullOwnRegisters,NullUnlock,RemoteRestart]],"stock_holds" .= stockHolds,"owned_holds" .= all (\(_,_,ok)->ok) checks,"controls" .= [object ["name" .= name,"holds" .= ok] | (name,ok)<-controls],"batch_reuse" .= [object ["role" .= label,"reuse" .= show reuse] | (label,reuse,_,_)<-outcomes],"failures" .= failures,"holds" .= holds]
