@@ -15,6 +15,7 @@ import FujiAF.Routes (RouteWindow (..))
 import FujiAF.Transport (ensurePrivateDirectory)
 import Numeric (showHex)
 import Replacement.FileService.Cold (ReceiptPlacement (..))
+import Replacement.RootTask.GuardWindows (Window (..), guardWindows)
 import System.FilePath ((</>))
 
 readCompactPlay :: Bridge -> FilePath -> ReceiptPlacement -> ColdPlayReceipt -> IO Value
@@ -44,7 +45,8 @@ readReceipt bridge directory file scope = do
                                                 , RouteWindow 12 witnessWindowAddress witnessWindowBytes "witness core-0 block"
                                                 , RouteWindow 13 recordWindowAddress recordWindowBytes "owned task-record counters"
                                                 , RouteWindow 14 dispatchWindowAddress dispatchWindowBytes "owned dispatcher counters"
-                                                , RouteWindow 15 schedulerWindowAddress schedulerWindowBytes "owned scheduler-core counters" ])
+                                                , RouteWindow 15 schedulerWindowAddress schedulerWindowBytes "owned scheduler-core counters" ]
+                                                ++ [ RouteWindow index (fromIntegral (windowAddress w)) (windowBytes w) (windowPurpose w) | (index, w) <- zip [16 ..] guardWindows ])
         FilesAndDecode -> (224, 164, qualifyCompactPlay, [])
       alias = fromIntegral base + 0x40000000
       windows = [ RouteWindow 0 0x40aca400 32 "fixed boot header"

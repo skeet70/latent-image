@@ -132,11 +132,13 @@ haskell_binary(
         "//replacement/saclac:saclac-render-unit",
         ":held-loops",
         ":helper-check",
+        ":lamp-frames",
         ":nand-guards",
         ":operation-log",
         ":witness-placement",
         "//replacement/startup_artifact:startup-artifact",
         "//replacement/task_storage:task-storage-artifact",
+        "//replacement/witness:held-loops",
     ],
 )
 
@@ -252,6 +254,31 @@ haskell_library(
     deps = [
         ":nand-guards",
         ":witness-placement",
+        "//host:base",
+        "//host:bytestring",
+    ],
+)
+
+haskell_library(
+    name = "lamp-frames",
+    srcs = ["Replacement/RootTask/LampFrames.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":helper-check",
+        ":nand-guards",
+        "//host:base",
+        "//host:bytestring",
+    ],
+)
+
+haskell_test(
+    name = "lamp-frames-tests",
+    srcs = ["LampFramesTests.hs"],
+    main_file = "LampFramesTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":lamp-frames",
         "//host:base",
         "//host:bytestring",
     ],

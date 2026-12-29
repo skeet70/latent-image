@@ -19,6 +19,7 @@ import qualified FujiAF.FirstStage as F
 import qualified FujiAF.Host as H
 import qualified FujiAF.UpdateContainer as U
 import qualified JournalTable as Table
+import Numeric (showHex)
 import qualified PlaybackJournal as Journal
 import qualified Replacement.DisplayScanout.Artifact as Scanout
 import qualified Replacement.FileService.Cold as FS
@@ -31,6 +32,7 @@ import qualified Replacement.Record5Staging as Record5
 import qualified Replacement.RootTask.Artifact as Root
 import qualified Replacement.RootTask.HeldLoops as Loops
 import qualified Replacement.RootTask.HelperCheck as Check
+import qualified Replacement.RootTask.LampFrames as Lamp
 import qualified Replacement.RootTask.NandGuards as Guards
 import qualified Replacement.RootTask.OperationLog as OperationLog
 import qualified Replacement.Saclac.RenderUnit as RenderUnit
@@ -46,7 +48,7 @@ import qualified Replacement.StartupArtifact.Stage as App
 import qualified Replacement.StartupArtifact.Targets as App
 import qualified Replacement.StartupArtifact.Types as App
 import qualified Replacement.TaskStorage.Artifact as TaskStorage
-import Numeric (showHex)
+import qualified Replacement.Witness.HeldLoops as HeldLoops
 import System.Directory (canonicalizePath, createDirectoryIfMissing, doesDirectoryExist, listDirectory)
 import System.Environment (getArgs, getEnv)
 import System.Exit (ExitCode (ExitSuccess))
@@ -2289,9 +2291,12 @@ witnessControlParents =
 -- `stackGuardBranch` with a `nop`, so its first run falls into the park the witness stage's thunk replaces.
 -- `HandlerHang` stops core 0 in the line-56 handler: its first word `push {r11, lr}` at `line56Handler` becomes `b .`,
 -- as C1TBuild's `core0-handler-hang`, and ticks nest above it. `TerminalOff` clears the test terminal's flag in
--- core 0's `FLAGS`, so the leaf enters its steady phase after W0.
+-- core 0's `FLAGS`, so the leaf enters its steady phase after W0. `Core1HoldsLock` has core 1 take the global lock,
+-- masked, for `lockHoldLoops` and free it; `Core1KeepsLock` never frees it. `StepNoFetch` puts a no-access MPU region of
+-- core 1 over the step's bank page before the armed step's branch into it.
 data WitnessControl = Withhold2d | HeldLock | NestedFault | TimerStopped | RetiredUdf | GuardFetch | Core1Fault
   | Core1Prefetch | Core1PrefetchNoCopy | Core1Data | ParkLoop | StackGuardTrip | HandlerHang | TerminalOff
+  | Core1HoldsLock | Core1KeepsLock | StepNoFetch
   deriving (Eq, Enum, Bounded)
 
 witnessControlName :: WitnessControl -> String
@@ -2309,6 +2314,9 @@ witnessControlName ParkLoop = "park-loop"
 witnessControlName StackGuardTrip = "stack-guard"
 witnessControlName HandlerHang = "handler-hang"
 witnessControlName TerminalOff = "terminal-off"
+witnessControlName Core1HoldsLock = "core1-holds-lock"
+witnessControlName Core1KeepsLock = "core1-keeps-lock"
+witnessControlName StepNoFetch = "step-no-fetch"
 
 -- | Panic lines of `Unit::Witness` after `witness_line::TEST_TERMINAL`.
 controlLine :: WitnessControl -> Word32
@@ -2326,6 +2334,9 @@ controlLine ParkLoop = 0
 controlLine StackGuardTrip = 0
 controlLine HandlerHang = 0
 controlLine TerminalOff = 0
+controlLine Core1HoldsLock = 0
+controlLine Core1KeepsLock = 0
+controlLine StepNoFetch = 0
 
 -- | Core 0's `HALF_BIT` the control sets: 1 tick for the timer-driven fault controls, so W2's three cycles fit
 -- observe-native-run's 30 s. `TimerStopped` keeps the parent's: with the timer stopped a half-bit is `HALF_BIT`
@@ -2372,6 +2383,17 @@ core1Stub, core1Site :: Word32
 core1Stub = 0x4b484
 core1Site = 0xd4c48
 
+-- | The lock controls' core-1 code, in the same run after the held-loop code. The loop runs 2 instructions, about 2.5 s
+-- at the emulator's 24 instructions a tick.
+lockSite, lockHoldLoops :: Word32
+lockSite = 0x4b5e0
+lockHoldLoops = 360000000
+
+-- | The step gate's branch into the bank, and its target (`replacement/witness/witness-spin.ld`).
+stepBranch, stepBank :: Word32
+stepBranch = 0x4b514
+stepBank = 0xb280f4
+
 -- | `cpu_stack_guard_tick`'s `bne 0x69cc40` after `cmn r0, #64`, taken on the healthy path.
 stackGuardBranch, stackGuardBne :: Word32
 stackGuardBranch = 0x69cc34
@@ -2405,9 +2427,25 @@ controlPatches control = case control of
   StackGuardTrip -> Right [(stackGuardBranch, [stackGuardBne], [0xe320f000])]
   HandlerHang -> Right [(line56Handler, [line56Push], [0xeafffffe])]
   TerminalOff -> Right []
+  Core1HoldsLock -> (placed lockSite (takeLock ++ [movw 1 lockHoldLoops, movt 1 lockHoldLoops, 0xe2511001, 0x1afffffd] ++ freeLock) :)
+    <$> submitted lockSite
+  Core1KeepsLock -> (placed lockSite (takeLock ++ [0xeafffffe]) :) <$> submitted lockSite
+  StepNoFetch -> do
+    into <- branch Jump stepBranch stepBank
+    away <- branch Jump stepBranch lockSite
+    let code = [0xe3a00005, 0xee060f12, movw 0 (stepBank .&. 0xfffff000), movt 0 stepBank, 0xee060f11  -- RGNR 5, DRBAR
+          , 0xe3a00017, 0xee060f51, 0xe3a00a01, 0xee060f91, 0xf57ff04f, 0xf57ff06f]  -- DRSR 4 KiB, DRACR XN, dsb, isb
+    back <- branch Jump (lockSite + 4 * fromIntegral (length code)) stepBank
+    Right [(stepBranch, [into], [away]), placed lockSite (code ++ [back])]
   where
     -- `Unit::Witness`, and `svc #xm1_witness_panic::SVC_IMMEDIATE`.
     panic = [0xe3a0000f, 0xe3a01000 .|. controlLine control, 0xef57544e, 0xeafffffe]
+    -- mrs r3, cpsr; cpsid i; r0 = 0x400c0804; 1: ldrex r1, [r0]; cmp r1, #0; bne 1b; mov r1, #0x12; strex r2, r1, [r0];
+    -- cmp r2, #0; bne 1b; dmb
+    takeLock = [0xe10f3000, 0xf10c0080, movw 0 0x400c0804, movt 0 0x400c0804, 0xe1901f9f, 0xe3510000, 0x1afffffc,
+      0xe3a01012, 0xe1802f91, 0xe3520000, 0x1afffff8, 0xf57ff05f]
+    -- dmb; mov r2, #0; str r2, [r0]; msr cpsr_c, r3; bx lr
+    freeLock = [0xf57ff05f, 0xe3a02000, 0xe5802000, 0xe121f003, 0xe12fff1e]
     panel new = (panelCall, take (length new) panelWords, new)
     placed at new = (at, map (const trapFill) new, new)
     submitted target = do
@@ -2444,7 +2482,9 @@ stageWitnessControl name bootPath sysPath = do
     (lookup name [(witnessControlName c, c) | c <- [minBound .. maxBound]])
   parent <- H.readRegular 0x2000000 bootPath
   sys <- H.readRegular 4096 sysPath
-  H.ensure (sha parent `elem` witnessControlParents && sha sys == coldSysDigest) "the stage requires an admitted parent FFBOOT and FFSYS"
+  H.ensure (sha sys == coldSysDigest) "the stage requires the admitted FFSYS"
+  role <- if sha parent `elem` witnessControlParents then pure LifecycleOwned else kd2Role bootPath parent
+  H.ensure (role == LifecycleOwned) "a witness control runs over an owned image"
   H.ensure (control /= RetiredUdf || U.word32At parent (fromIntegral retiredFill) == trapFill)
     "the parent's retired fill word is not the trap fill"
   H.ensure (control /= GuardFetch
@@ -2454,7 +2494,7 @@ stageWitnessControl name bootPath sysPath = do
     "the parent's W2 entry does not park at its linked address"
   patches <- checked (controlPatches control)
   let words32 = B.concat . map U.putWord32
-  occupied <- checked (witnessOccupied parent [(at, words32 new) | (at, _, new) <- patches, at /= coreGate + Placement.coreGateArm])
+  occupied <- checked (witnessOccupied parent [(at, words32 new) | (at, _, new) <- patches, at `notElem` [coreGate + Placement.coreGateArm, stepBranch]])
   records <- traverse (recordWithBlockWords parent) [block | block@(_ : _) <- [controlBlockWords control parent]]
   let
       codeChanges = [(at, words32 old, words32 new) | (at, old, new) <- patches]
@@ -2844,6 +2884,7 @@ stageColdChanges reportName twinTakes fields changesOf bootPath sysPath twinPath
   twinParent <- H.readRegular 0x2000000 twinPath
   H.ensure (sha sys == coldSysDigest && B.length parent == B.length twinParent) "the stage requires the admitted FFSYS and a twin of the parent's length"
   (occupied, changes) <- checked (changesOf parent)
+  H.ensure (not (null changes)) "the stage changes nothing"
   owned <- applyGuardChanges parent changes
   twin <- if twinTakes == TwinKeepsParent then pure twinParent else do
     twinChanges <- checked (changesOf twinParent)
@@ -2861,8 +2902,8 @@ stageColdChanges reportName twinTakes fields changesOf bootPath sysPath twinPath
     , "stock_role_build_id" .= imageId twin, "stock_role_parent_build_id" .= imageId twinParent
     , "patches" .= guardChangeRows changes
     , "occupied" .= [object ["start" .= low, "end" .= high] | (low, high) <- occupied]
-    , "changed_spans" .= map span' ([(Layout.imageBase, Layout.imageBase + Layout.headerBytes) | not (null changes)]
-        ++ mergeWords (sort (map Guards.changeAddress changes))) ] ++ fields))]
+    , "changed_spans" .= map span' ((Layout.imageBase, Layout.imageBase + Layout.headerBytes)
+        : mergeWords (sort (map Guards.changeAddress changes))) ] ++ fields))]
   where
     mergeWords (a : rest) = go a (a + 4) rest
     mergeWords [] = []
@@ -2881,7 +2922,7 @@ stageColdNandGuards rows = stageColdChanges "cold-nand-guards-sd.json" TwinTakes
 
 -- | `Loops.heldLoopChanges`, over an owned image that carries the witness's fault path.
 stageColdHeldLoops :: FilePath -> FilePath -> FilePath -> IO ()
-stageColdHeldLoops = stageColdChanges "cold-held-loops-sd.json" TwinKeepsParent [] $ \parent -> do
+stageColdHeldLoops = stageColdChanges "cold-held-loops-sd.json" TwinKeepsParent ["held_loop_table" .= ("0x" ++ showHex HeldLoops.heldLoopTable "")] $ \parent -> do
   stockFault <- branch Call witnessFault 0x41668
   if U.word32At parent (fromIntegral witnessFault) /= stockFault && U.word32At parent (fromIntegral witnessFaultB) == 0xeafffffe
     then Loops.heldLoopChanges parent
@@ -2951,6 +2992,17 @@ stageColdHelperCheck bootPath sysPath prefix = do
     pure (occupied, [Guards.Change (at + fromIntegral offset) (U.word32At old offset) (U.word32At new offset)
         | (at, old, new) <- rows, offset <- [0, 4 .. B.length new - 4]]
       ++ [Guards.Change at (word at) new | (at, new) <- table])) bootPath sysPath bootPath
+
+-- | The frames an image's witness sends besides the status stream, for `replacement/witness/lamp-frames-json.sh`.
+printLampFrames :: FilePath -> IO ()
+printLampFrames bootPath = do
+  boot <- H.readRegular 0x2000000 bootPath
+  frames <- checked (Lamp.lampFrames boot)
+  L.putStr (encode (object
+    [ "ffboot_sha256" .= sha boot, "build_id" .= U.word32At boot (fromIntegral Layout.imageBase + 16)
+    , "terminal" .= object ["code" .= Lamp.hex8 (Lamp.terminalCode frames), "pc" .= Lamp.hex8 (Lamp.terminalPc frames), "line" .= Lamp.terminalLine frames]
+    , "helper_check" .= Lamp.helperCheck frames ]))
+  putStrLn ""
 
 -- | What `xm1_trace_wire::journal` leaves the table's rows with a 52-record keep-first ring (`ROWS_END - ROWS`).
 journalRowSpace :: Word32
@@ -3235,6 +3287,7 @@ main = getArgs >>= \args -> case args of
   ["cold-core1-step", prefix, parentBoot, parentSys, twin] -> stageColdCore1Step prefix parentBoot parentSys twin
   ["cold-held-loops", parentBoot, parentSys, twin] -> stageColdHeldLoops parentBoot parentSys twin
   ["cold-helper-check", parentBoot, parentSys, prefix] -> stageColdHelperCheck parentBoot parentSys prefix
+  ["lamp-frames", boot] -> printLampFrames boot
   ["cold-helper-check-control", "loader-a-compare", mutants, parentBoot, parentSys] -> do
     mutantRun <- H.readRegular 4096 mutants
     stageColdHelperCheckControl (Check.LoaderACompare mutantRun) parentBoot parentSys
@@ -3303,9 +3356,10 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-log-closed PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-held-loops PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-helper-check PARENT_FFBOOT PARENT_FFSYS WITNESS_CHECK_PREFIX"
+      ,"       stage-root-telemetry lamp-frames FFBOOT"
       ,"       stage-root-telemetry cold-helper-check-control (loader-a-compare LOADER_A_MUTANTS_MEMORY_RUN | probe-without-it) CHECKED_FFBOOT CHECKED_FFSYS"
       ,"       stage-root-telemetry cold-nand-guards (none | nand | nand-backup) PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
-      ,"       stage-root-telemetry cold-nand-guards-control (write-pages | write-pages-dma | write-transfer | erase-block | erase-repeated | map-erase) GUARDED_FFBOOT GUARDED_FFSYS"
+      ,"       stage-root-telemetry cold-nand-guards-control (write-pages | write-pages-dma | write-transfer | erase-block | erase-repeated | map-erase | fifo-control) GUARDED_FFBOOT GUARDED_FFSYS"
       ,"       stage-root-telemetry cold-core1-regions PARENT_FFBOOT PARENT_FFSYS CORE1_REGIONS_A_PREFIX [TWIN_FFBOOT]"
       ,"       stage-root-telemetry cold-runtime-helpers (all | without-early) PARENT_FFBOOT PARENT_FFSYS IMAGE4 CONTRACT4 IMAGE4_INTEGER_PREFIX LOADER_A CONTRACT_A LOADER_A_PREFIX LOADER_B CONTRACT_B LOADER_B_PREFIX [TWIN_FFBOOT]"
       ,"       stage-root-telemetry (cold-file-service | cold-journal-read-probe | cold-journal-write-probe) PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF"
