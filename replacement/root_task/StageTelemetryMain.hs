@@ -3066,7 +3066,11 @@ stageColdMediaRoute image4Path elfPath bootPath sysPath twinPath = do
       loops = [at | s <- code, E.sectionAddress s >= bodyStart, at <- InPlace.spins (E.sectionAddress s) (bytesOf s)]
       changesOf parent = do
         if holdsFileService parent whole then Right () else Left "the parent bank does not hold this file service link"
-        if and [atOffset parent pc 4 == bytes | FS.Span pc bytes <- FS.coldRetired published] then Right () else Left "the parent does not publish the link's other entries"
+        -- RT1's helper check runs from the media task's entry and then enters the task.
+        let hooked pc = pc == Check.runAddress Check.MediaHook && Guards.jump pc (Check.runAddress Check.Check) == Right (U.word32At parent (fromIntegral pc))
+        case [pc | FS.Span pc bytes <- FS.coldRetired published, atOffset parent pc 4 /= bytes, not (hooked pc)] of
+          [] -> Right ()
+          missing -> Left ("the parent does not publish the link's entries at " ++ unwords [showHex pc "" | pc <- missing])
         InPlace.keepsStock [(routing, atOffset image4 (routing - 0x61c400) (fromIntegral (routingEnd - routing)))] parent
         stops <- concat <$> mapM (InPlace.serviceStops (routing + 4) parent) loops
         Right ([Guards.Change pc (U.word32At parent (fromIntegral pc)) (U.word32At bytes 0) | FS.Span pc bytes <- FS.coldRetired route] ++ stops)
