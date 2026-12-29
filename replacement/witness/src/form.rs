@@ -106,6 +106,14 @@ pub struct Trigger {
     pub diagnostic_stream: u32,
 }
 
+/// The persistence guard's words, packed as `xm1_trace_wire::guard_progress` states.
+#[derive(Clone, Copy, Debug)]
+pub struct GuardWords {
+    pub last: u32,
+    pub entry: u32,
+    pub backup_requests: u32,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Form {
     /// Alias addresses of core 0's and core 1's state blocks, and their sizes.
@@ -121,6 +129,7 @@ pub struct Form {
     /// The halfword write index of the shared syslog ring, sent in the progress word's low half.
     pub syslog_index: Option<u32>,
     pub trigger: Option<Trigger>,
+    pub guard: Option<GuardWords>,
     /// The journal cells the leaf writes each tick until the latch: status word, lamp stores.
     pub journal: Option<[u32; 2]>,
     /// The stock exception record domain A's dispatcher writes (`0x40cbc..0x40ce8`): class, then the 16-word frame.

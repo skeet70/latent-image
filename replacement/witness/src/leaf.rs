@@ -77,6 +77,11 @@ pub fn status<B: Bus>(bus: &mut B, form: &Form) -> (u32, u32) {
     if bus.load32(base + core0::FAULT_A) != 0 {
         word |= status::CORE0_FAULT;
     }
+    if let Some(guard) = form.guard {
+        if bus.load32(guard.last) != 0 {
+            word |= status::GUARD_REFUSED;
+        }
+    }
     if form.core0_bytes > core0::FOREIGN_TAG && bus.load32(base + core0::FOREIGN_TAG) != 0 {
         word |= status::FOREIGN_TAG;
     }

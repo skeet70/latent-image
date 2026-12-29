@@ -64,6 +64,7 @@ pub static FORM: Form = Form {
     // The shared ring `0x400a0800`'s write index halfword (+0x1e).
     syslog_index: Some(0x400a_081e),
     trigger: None,
+    guard: None,
     journal: None,
     record_a: 0x4004_f118,
     record_b: 0x400d_f0d8,

@@ -258,6 +258,35 @@ pub mod journal {
     }
 }
 
+/// The persistence guard's refusals, in the last two words of the journal copier's bank window; 0 until one happens. The
+/// guard's own per-entry counts (`XM1_C1_TRACE`) hold the requests.
+pub mod guard_progress {
+    pub const BASE: u32 = 0xb2_0bf8;
+    pub const ALIAS: u32 = 0x4000_0000;
+    /// The last refused call: its `ENTRIES` index plus 1 in bits 24..32, and below them its field, a backup write's key or
+    /// the low bits of a NAND request's offset.
+    pub const ENTRY: u32 = 0x00;
+    /// The refusals, saturating at 255, in bits 24..32; the core that made the last in bit 23; its caller's return
+    /// address over 4 below them.
+    pub const LAST: u32 = 0x04;
+    pub const BYTES: u32 = 8;
+    /// Core 0's calls of the backup-register guard, refused or not, and their count at a healthy boot's first record.
+    pub const BACKUP_REQUESTS: u32 = 0xad_c004;
+    pub const BACKUP_REQUESTS_EXPECTED: u32 = 3;
+
+    pub const fn entry(index: u32, field: u32) -> u32 {
+        (index + 1) << 24 | field & 0xff_ffff
+    }
+
+    /// `LAST` after one more refusal.
+    pub const fn last(before: u32, core: u32, caller: u32) -> u32 {
+        let count = before >> 24;
+        (count + (count != 0xff) as u32) << 24 | (core & 1) << 23 | caller >> 2 & 0x7f_ffff
+    }
+    const _: () = assert!(BASE + BYTES == super::scheduler_progress::BASE + super::scheduler_progress::BYTES);
+    const _: () = assert!(BASE >= super::scheduler_progress::BASE + super::scheduler_progress::WINDOW_BYTES);
+}
+
 /// The startup journal's row table in the fixed bank, written by the stager (`recovery/JournalTable.hs`). From
 /// `FIRST_ROW`, each row is the address the file service reads and a byte length; a row whose address is 0 ends the
 /// table. The file service copies each row into `journal::state::ROWS` in order when the row is word-aligned and lies

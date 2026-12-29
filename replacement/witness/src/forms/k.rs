@@ -89,6 +89,7 @@ pub static FORM: Form = Form {
         row_words: USB_ROW_WORDS,
         diagnostic_stream: 0x40a5_b5ec,
     }),
+    guard: None,
     journal: Some([
         display_progress::ALIAS | (display_progress::BASE + display_progress::LAMP_CODE),
         display_progress::ALIAS | (display_progress::BASE + display_progress::LAMP_STORES),
