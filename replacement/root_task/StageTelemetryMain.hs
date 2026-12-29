@@ -2548,9 +2548,11 @@ stageColdCore1Regions bootPath sysPath prefix twinPath = do
     (U.word32At owned (fromIntegral Layout.imageBase + 16)) twin
   writeColdStage bootPath sys owned [("cold-core1-regions-sd.json", withFields report twinFields)]
 
--- | The images the runtime-helper stages accept: KD1, owned, for the host rehearsal.
+-- | The images the runtime-helper stages accept: KD1, owned, for the host rehearsal, and provisional KD2, owned.
 runtimeHelperParents :: [String]
-runtimeHelperParents = ["21eb7abfb08cb43389499c8405a0e76a80d1f5be2b2b47338d8c973f3dcddf9a"]
+runtimeHelperParents =
+  [ "21eb7abfb08cb43389499c8405a0e76a80d1f5be2b2b47338d8c973f3dcddf9a"
+  , "fbd110c1058091770a305706187d66f65922d4d1215dba843717907e48d657d2" ]
 
 -- | A stock image, its bytes, its contract and its linked runs.
 data HelperImage = HelperImage Helpers.Image B.ByteString Helpers.Contract [B.ByteString]
