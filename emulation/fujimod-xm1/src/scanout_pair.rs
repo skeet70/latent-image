@@ -11,7 +11,8 @@ use fujimod_emulator::board::factory::MemoryMap;
 use fujimod_emulator::board::observation::{MemoryWatch, ViewPolicy, WatchKinds, WatchRange};
 use fujimod_emulator_cpu::{Register, arm};
 use fujimod_xm1::bridge::{Inputs as SdInputs, read, sha256, write};
-use fujimod_xm1::guest::RouteKey;
+use fujimod_xm1::guest::{RouteKey, ShutterStage};
+use fujimod_xm1::r4f::Thumb;
 use fujimod_xm1::machine::{Machine, RunOutcome, TICKS_PER_MS};
 use fujimod_xm1::retired::Receipt as RetiredReceipt;
 use fujimod_xm1::run::{self, RunDocument, ValidatedUpdate};
@@ -28,8 +29,8 @@ use std::process::ExitCode;
 
 const USAGE: &str = "scanout-pair stock CONTRACT DAT ANALYSIS RUN ROM OUTPUT\n\
     scanout-pair owned CONTRACT DAT ANALYSIS RUN ROM STOCK_DIR OUTPUT\n\
-    scanout-pair stock-sd (play|menu|play-engine-zero|menu-engine-zero) CONTRACT ANALYSIS RUN ROM DAT COMMITTED_NAND CARD FFBOOT_BYTES OUTPUT\n\
-    scanout-pair owned-sd (play|menu|play-engine-zero|menu-engine-zero) CONTRACT ANALYSIS RUN ROM DAT COMMITTED_NAND CARD FFBOOT_BYTES STOCK_DIR OUTPUT\n\
+    scanout-pair stock-sd (play|menu|half-press|play-engine-zero|menu-engine-zero) CONTRACT ANALYSIS RUN ROM DAT COMMITTED_NAND CARD FFBOOT_BYTES OUTPUT\n\
+    scanout-pair owned-sd (play|menu|half-press|play-engine-zero|menu-engine-zero) CONTRACT ANALYSIS RUN ROM DAT COMMITTED_NAND CARD FFBOOT_BYTES STOCK_DIR OUTPUT\n\
     scanout-pair check STOCK_DIR OWNED_DIR REPORT_JSON\n\
     scanout-pair qualify STOCK_DIR OWNED_DIR REGISTER_ORDER_DIR SKIPPED_DRAIN_DIR REPORT_JSON\n\
     scanout-pair transactions STOCK_DIR OWNED_DIR REPORT_JSON\n\
@@ -57,6 +58,7 @@ const RECEIPT_SCHEMA: u32 = 3;
 /// The native gate's detached scanout deadline after the mode-1 vector.
 const DETACHED_TICKS: u64 = 2_600 * TICKS_PER_MS;
 const GPIO_HOLD_TICKS: u64 = 100 * TICKS_PER_MS;
+const HALF_PRESS_HOLD_TICKS: u64 = 1_000 * TICKS_PER_MS;
 /// The display selection copy `0x6ce930(state 0x955af8, request)`: a nonzero request word 2 becomes the selection
 /// word `0x955b08` (0 becomes 1), and the selected engine is 1 only when `0x955b20` is 0 and `0x955b08` is 1.
 const SELECTION_COPY: u32 = 0x6ce930;
@@ -123,11 +125,11 @@ impl Line56 {
 enum Role { Stock, Owned }
 
 /// The no-card boot to the shooting menu, or a native SD cold boot through the detached scanout deadline
-/// followed by PLAY, or by MENU, down, BACK and PLAY. An engine-zero route writes `ENGINE_ZERO_SELECTION` to
+/// followed by PLAY, by MENU, down, BACK and PLAY, or by two half presses, Q, BACK and PLAY. An engine-zero route writes `ENGINE_ZERO_SELECTION` to
 /// request word 2 at every entry to `SELECTION_COPY`, so every display selection takes the engine-0 arm.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
-enum Route { #[default] NoCardMenu, SdPlay, SdMenu, SdPlayEngineZero, SdMenuEngineZero }
+enum Route { #[default] NoCardMenu, SdPlay, SdMenu, SdPlayEngineZero, SdMenuEngineZero, SdHalfPress }
 
 impl Route {
     fn sd(self) -> bool { self != Route::NoCardMenu }
@@ -141,7 +143,7 @@ enum Boot {
 }
 
 #[derive(Clone, Copy)]
-enum Input { Key(RouteKey), Play }
+enum Input { Key(RouteKey), Play, HalfPress }
 
 #[derive(Deserialize)]
 struct Range { low: u32, high: u32 }
@@ -177,7 +179,7 @@ fn load(arguments: &[String]) -> Result<Inputs, String> {
         command => {
             let role = if command == "stock-sd" { Role::Stock } else { Role::Owned };
             let route = match arguments[1].as_str() {
-                "play" => Route::SdPlay, "menu" => Route::SdMenu,
+                "play" => Route::SdPlay, "menu" => Route::SdMenu, "half-press" => Route::SdHalfPress,
                 "play-engine-zero" => Route::SdPlayEngineZero, "menu-engine-zero" => Route::SdMenuEngineZero,
                 _ => return Err(USAGE.into()),
             };
@@ -761,6 +763,8 @@ struct Receipt {
     /// Entries to `SELECTION_COPY` whose request word 2 an engine-zero route overwrote.
     #[serde(default)] forced_selections: u64,
     #[serde(default)] retired: Option<RetiredReceipt>,
+    /// Per core. Core 1's kernel and leaves assume ARM state, so a role with any Thumb there is refused.
+    #[serde(default)] thumb: Vec<Thumb>,
 }
 
 struct Run<'a> {
@@ -968,8 +972,12 @@ impl Run<'_> {
         match input {
             Input::Key(key) if pressed => self.machine.press(key).map(|_| ()),
             Input::Key(key) => self.machine.release_key(key),
-            Input::Play => {
-                let pad = self.machine.document.firmware.play(&self.machine.session)?;
+            Input::Play | Input::HalfPress => {
+                let firmware = &self.machine.document.firmware;
+                let pad = match input {
+                    Input::HalfPress => firmware.shutter(&self.machine.session, ShutterStage::Half)?,
+                    _ => firmware.play(&self.machine.session)?,
+                };
                 let gpio = self.machine.document.gpio.0.clone();
                 self.machine.session.gpio(&gpio, pad.port, pad.pin, if pressed { pad.pressed_high } else { !pad.pressed_high })
             }
@@ -982,6 +990,11 @@ impl Run<'_> {
         self.set(input, true)?;
         match input {
             Input::Play => { let tick = self.machine.session.board.now() + GPIO_HOLD_TICKS; self.advance_to_tick(tick)?; }
+            Input::HalfPress => {
+                let tick = self.machine.session.board.now() + HALF_PRESS_HOLD_TICKS;
+                self.advance_to_tick(tick)?;
+                self.checkpoint("held".into(), Binding::Frame)?;
+            }
             Input::Key(_) => self.advance(KEY_HOLD)?,
         }
         self.set(input, false)?;
@@ -994,6 +1007,18 @@ impl Run<'_> {
         self.checkpoint("detached".into(), Binding::Frame)?;
         if self.inputs.route.menu_keys() {
             for (label, key) in [("menu", RouteKey::Ok), ("down", RouteKey::Down), ("back", RouteKey::Back)] {
+                self.input(Input::Key(key))?;
+                self.advance(40_000_000)?;
+                self.checkpoint(label.into(), Binding::Frame)?;
+            }
+        }
+        if self.inputs.route == Route::SdHalfPress {
+            for _ in 0..2 {
+                self.input(Input::HalfPress)?;
+                self.advance(40_000_000)?;
+                self.checkpoint("released".into(), Binding::Frame)?;
+            }
+            for (label, key) in [("quick-menu", RouteKey::Q), ("quick-back", RouteKey::Back)] {
                 self.input(Input::Key(key))?;
                 self.advance(40_000_000)?;
                 self.checkpoint(label.into(), Binding::Frame)?;
@@ -1197,7 +1222,12 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     write(&output.join("extra-banks.json"), &serde_json::to_vec(&observer.extra).map_err(|error| error.to_string())?)?;
     let mut entry_counts = BTreeMap::new();
     for call in &observer.calls { *entry_counts.entry(serde_json::to_value(call.entry).map_err(|error| error.to_string())?.as_str().unwrap_or("").to_owned()).or_insert(0) += 1; }
+    let thumb = machine.guard.thumb();
+    for (core, seen) in thumb.iter().enumerate() {
+        eprintln!("thumb: core {core} {} instructions translated, first {}", seen.instructions, seen.first.map_or("none".into(), |at| format!("{at:#010x}")));
+    }
     let error = result.err().or(drained.err())
+        .or_else(|| thumb.get(1).and_then(|seen| seen.first).map(|at| format!("core 1 fetched Thumb code at {at:#010x}")))
         .or_else(|| (!carriers_match).then(|| "retired body bytes differ from the role's image 4".into()))
         .or_else(|| (!executed).then(|| "the role did not execute the code its image publishes".into()));
     let receipt = Receipt {
@@ -1213,6 +1243,7 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
         bus_omitted: observer.bus_omitted,
         forced_selections,
         retired: Some(machine.retired.receipt()),
+        thumb,
     };
     write(&output.join("receipt.json"), &serde_json::to_vec_pretty(&receipt).map_err(|error| error.to_string())?)?;
     require(receipt.complete, "scanout role refused; receipt retained")
