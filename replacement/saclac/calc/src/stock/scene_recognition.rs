@@ -19,6 +19,8 @@ pub const GRID_SOURCE: SharedAddress = SharedAddress(0x016c_b1fc);
 pub const GROUP_HINT: SharedAddress = SharedAddress(0x016c_b88c);
 pub const LEVEL_OFFSET: SharedAddress = SharedAddress(0x016c_ba90);
 pub const LENS_OFFSET: SharedAddress = SharedAddress(0x016c_ba92);
+/// The motion grid raised by a level step, 256 halfwords; calc writes it (0xf4e8cc).
+pub const SHIFTED_GRID: SharedAddress = SharedAddress(0x016c_bca6);
 pub const ADJUSTMENTS_CHANGED: SharedAddress = SharedAddress(0x016c_ba94);
 
 /// The byte of an empty history entry (0xf4dbcc, 0xf4d890).
