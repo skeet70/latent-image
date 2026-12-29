@@ -2,6 +2,8 @@
 #![deny(unsafe_code)]
 
 mod timers;
+#[allow(unsafe_code)]
+mod word;
 pub use timers::*;
 pub mod interrupts;
 pub mod driver;

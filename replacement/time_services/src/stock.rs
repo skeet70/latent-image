@@ -1,6 +1,6 @@
-use crate::{driver::{DelayWaiter, QueueDriver, QueuePorts, Service, ServiceTask}, interrupts, DelayMessage, DelayTask, Delays, Error, HandleWord, Milliseconds, Repeat, SlotIndex, TaskPorts, TimerHandle, TimerPorts, Timers};
-use core::{cell::{Cell, UnsafeCell}, num::NonZeroU32, ptr::{read_volatile, write_volatile}};
-use xm1_kernel::{Backend, Context, Header, IrqState, Kernel, PostError, QueueId, SlotTable, StackBytes, TaskArgument, TaskConfig, TaskContext, TaskFlagPolicy, TaskId, TaskPriority};
+use crate::{word::Word, CallbackWord, driver::{DelayWaiter, QueueDriver, QueuePorts, Service, ServiceTask}, interrupts, DelayMessage, DelayTask, Delays, Error, HandleWord, Milliseconds, Repeat, SlotIndex, TaskPorts, TimerHandle, TimerPorts, Timers};
+use core::{num::NonZeroU32, ptr::{read_volatile, write_volatile}};
+use xm1_kernel::{Backend, Context, Header, Kernel, PostError, QueueId, SlotTable, StackBytes, TaskArgument, TaskConfig, TaskContext, TaskFlagPolicy, TaskId, TaskPriority};
 
 const TIMER_HANDLES: u32 = 0x95aa9c;
 const IRQ_HANDLES: u32 = 0x940e9c;
@@ -32,9 +32,6 @@ enum Diagnostic { AttachRefused = 15, ServiceDown = 28, ShutdownFailed = 29, NoF
 const KIND_TIMER: u32 = 32;
 const KIND_INTERRUPT: u32 = 128;
 
-#[no_mangle]
-pub static XM1_REQUIRES_LENS_SAFETY_CONTRACT: u32 = 1;
-
 #[derive(Clone, Copy)]
 #[repr(transparent)]
 pub struct StockCode(NonZeroU32);
@@ -46,6 +43,10 @@ impl StockCode {
         let entry: unsafe extern "C" fn() = unsafe { core::mem::transmute(self.0.get() as usize) };
         unsafe { entry() };
     }
+}
+impl CallbackWord for StockCode {
+    fn word(self) -> NonZeroU32 { self.0 }
+    fn from_word(word: NonZeroU32) -> Self { Self(word) }
 }
 
 unsafe fn read(address: u32) -> u32 { unsafe { read_volatile(address as *const u32) } }
@@ -77,53 +78,34 @@ fn fault(service: Service, post: bool) {
 fn kernel() -> Kernel<SlotTable> { unsafe { Kernel::stock() } }
 
 fn locked<R>(operation: impl FnOnce() -> R) -> R {
-    let _lock = CoresLock::new();
-    operation()
+    let kernel = kernel();
+    let saved = kernel.backend().cores_lock();
+    let result = operation();
+    kernel.backend().cores_unlock(saved);
+    result
 }
 
-struct CoresLock { kernel: Kernel<SlotTable>, saved: Option<IrqState> }
-impl CoresLock {
-    fn new() -> Self {
-        let kernel = kernel();
-        let saved = kernel.backend().cores_lock();
-        Self { kernel, saved: Some(saved) }
-    }
-    fn invoke(&mut self, callback: StockCode) {
-        if let Some(saved) = self.saved.take() { self.kernel.backend().cores_unlock(saved); }
-        count(&telemetry().expired);
-        xm1_time_expiry_callback(callback);
-        self.saved = Some(self.kernel.backend().cores_lock());
-    }
-}
-impl Drop for CoresLock {
-    fn drop(&mut self) {
-        if let Some(saved) = self.saved.take() { self.kernel.backend().cores_unlock(saved); }
-    }
-}
-
-struct Shared<T>(UnsafeCell<T>);
-// Access is serialized by the retained reentrant cross-core lock.
-unsafe impl<T: Send> Sync for Shared<T> {}
-impl<T> Shared<T> {
-    const fn new(value: T) -> Self { Self(UnsafeCell::new(value)) }
-    fn get(&self) -> &T { unsafe { &*self.0.get() } }
-}
 /// Stock's `software_timer_state` from its initialized word on, in the same layout.
-static TIMERS: Shared<Timers<StockCode>> = Shared::new(Timers::new());
-static DELAYS: Shared<Delays> = Shared::new(Delays::new());
-static DELAY_TIMER: Shared<Cell<Option<TimerHandle>>> = Shared::new(Cell::new(None));
-static DELAY_WAITERS: Shared<[DelayWaiter; 104]> = Shared::new([const { DelayWaiter::new() }; 104]);
+static TIMERS: Timers = Timers::new();
+static DELAYS: Delays = Delays::new();
+/// The running delay timer's handle word, or 0.
+static DELAY_TIMER: Word = Word::new(0);
+static DELAY_WAITERS: [DelayWaiter; 104] = [const { DelayWaiter::new() }; 104];
 
-/// Read over USB. Only Task 9 writes it, except `lost`, which the two service interrupts write.
-#[repr(C)]
-struct Telemetry { served: Cell<u32>, expired: Cell<u32>, backlog: Cell<u32>, lost: Cell<u32> }
-static TELEMETRY: Shared<Telemetry> = Shared::new(Telemetry { served: Cell::new(0), expired: Cell::new(0), backlog: Cell::new(0), lost: Cell::new(0) });
-/// The words through the uncached alias.
-fn telemetry() -> &'static Telemetry { unsafe { &*((TELEMETRY.0.get() as u32 | 0x4000_0000) as *const Telemetry) } }
-fn count(word: &Cell<u32>) { unsafe { write_volatile(word.as_ptr(), read_volatile(word.as_ptr()).wrapping_add(1)) } }
+/// Read over USB. Only the uncached alias is used, so its cache line holds nothing else.
+#[repr(C, align(32))]
+struct Telemetry { served: Word, expired: Word, backlog: Word, lost: Word }
+static TELEMETRY: Telemetry = Telemetry { served: Word::new(0), expired: Word::new(0), backlog: Word::new(0), lost: Word::new(0) };
+fn telemetry() -> &'static Telemetry { unsafe { &*(((&raw const TELEMETRY) as u32 | 0x4000_0000) as *const Telemetry) } }
+/// For a word with one writer.
+fn count(word: &Word) -> u32 {
+    let next = word.get().wrapping_add(1);
+    word.set(next);
+    next
+}
 
-struct Handles<'a>(Option<&'a mut CoresLock>);
-impl TimerPorts<StockCode> for Handles<'_> {
+struct Handles;
+impl TimerPorts<StockCode> for Handles {
     fn allocate(&mut self, slot: SlotIndex) -> Result<TimerHandle, Error> {
         checked(unsafe { call(HANDLE_ALLOCATE, [u32::from(slot.get()), KIND_TIMER, TIMER_HANDLES, 0]) })?;
         TimerHandle::new(unsafe { read(TIMER_HANDLES + 4 * u32::from(slot.get())) }).ok_or(Error::Backend(-30))
@@ -135,7 +117,8 @@ impl TimerPorts<StockCode> for Handles<'_> {
     }
     fn release(&mut self, slot: SlotIndex) { unsafe { call(HANDLE_RELEASE, [u32::from(slot.get()), KIND_TIMER, TIMER_HANDLES, 0]) }; }
     fn invoke(&mut self, callback: StockCode) {
-        match &mut self.0 { Some(lock) => lock.invoke(callback), None => xm1_time_expiry_callback(callback) }
+        count(&telemetry().expired);
+        xm1_time_expiry_callback(callback);
     }
 }
 struct Interrupts;
@@ -259,7 +242,7 @@ fn disarm(service: Service) -> i32 {
 
 #[no_mangle]
 pub extern "C" fn xm1_time_initialize(fault_callback: u32) -> i32 {
-    if locked(|| TIMERS.get().initialize()).is_err() { return -255; }
+    if TIMERS.initialize().is_err() { return -255; }
     unsafe {
         write(TIMER_ARGUMENT, 2); write(TIMER_ARGUMENT + 4, 7); write(TIMER_ARGUMENT + 8, xm1_time_tick as *const () as u32); write(TIMER_ARGUMENT + 12, fault_callback);
     }
@@ -269,8 +252,8 @@ pub extern "C" fn xm1_time_initialize(fault_callback: u32) -> i32 {
 #[no_mangle]
 pub extern "C" fn xm1_time_shutdown() -> i32 {
     let initialized = locked(|| {
-        let initialized = TIMERS.get().initialized();
-        TIMERS.get().shutdown(&mut Handles(None));
+        let initialized = TIMERS.initialized();
+        TIMERS.shutdown(&mut Handles);
         initialized
     });
     let result = if initialized { xm1_time_delete_timer() } else { 0 };
@@ -278,30 +261,27 @@ pub extern "C" fn xm1_time_shutdown() -> i32 {
 }
 #[no_mangle]
 pub unsafe extern "C" fn xm1_time_start(period: u32, repeat: u32, callback: u32, output: *mut u32) -> i32 {
-    locked(|| {
-    match TIMERS.get().start(Milliseconds(period), if repeat == 1 { Repeat::Periodic } else { Repeat::Once }, StockCode::new(callback), &mut Handles(None)) {
+    let repeat = if repeat == 1 { Repeat::Periodic } else { Repeat::Once };
+    match locked(|| TIMERS.start(Milliseconds(period), repeat, StockCode::new(callback), &mut Handles)) {
         Ok(handle) => { unsafe { write_volatile(output, handle.word()) }; 0 }
         Err(error) => report(error).status(),
     }
-    })
 }
 #[no_mangle]
 pub extern "C" fn xm1_time_cancel(handle: u32) -> i32 {
-    locked(|| TIMERS.get().cancel(HandleWord(handle), &mut Handles(None)));
+    locked(|| TIMERS.cancel(HandleWord(handle), &mut Handles));
     0
 }
 #[no_mangle]
 pub extern "C" fn xm1_time_reload(handle: u32, period: u32) -> i32 {
-    locked(|| TIMERS.get().set_reload(HandleWord(handle), Milliseconds(period), &mut Handles(None)).map(|()| 0).unwrap_or_else(Error::status))
+    locked(|| TIMERS.set_reload(HandleWord(handle), Milliseconds(period), &mut Handles).map(|()| 0).unwrap_or_else(Error::status))
 }
 #[no_mangle]
 pub extern "C" fn xm1_time_tick() {
     let telemetry = telemetry();
-    count(&telemetry.served);
-    let backlog = unsafe { read(TICKS).wrapping_sub(read_volatile(telemetry.served.as_ptr())) };
-    if (backlog as i32) > telemetry.backlog.get() as i32 { telemetry.backlog.set(backlog); }
-    let mut lock = CoresLock::new();
-    TIMERS.get().tick(&mut Handles(Some(&mut lock)));
+    let backlog = xm1_time_ticks().wrapping_sub(count(&telemetry.served));
+    if backlog as i32 > telemetry.backlog.get() as i32 { telemetry.backlog.set(backlog); }
+    TIMERS.tick(&mut Handles);
 }
 #[no_mangle]
 pub extern "C" fn xm1_time_ticks() -> u32 { unsafe { read(TICKS) } }
@@ -372,33 +352,28 @@ pub extern "C" fn xm1_time_timer_task(_: u32) {
 
 #[no_mangle]
 extern "C" fn xm1_time_delay_tick() {
-    let mut complete = [0u32; 4];
-    locked(|| {
-        if !DELAYS.get().tick(|task| complete[usize::from((task.get() - 1) / 32)] |= 1 << ((task.get() - 1) % 32)) {
-            if let Some(handle) = DELAY_TIMER.get().take() { TIMERS.get().cancel(handle.into(), &mut Handles(None)); }
-        }
-    });
     let kernel = kernel();
     let Some(cx) = kernel.task() else { return; };
-    for (index, waiter) in DELAY_WAITERS.get().iter().enumerate() {
-        if complete[index / 32] & 1 << (index % 32) == 0 { continue; }
-        if let Some(semaphore) = waiter.semaphore() { let _ = semaphore.signal(&cx); }
+    let waiting = DELAYS.tick(|task| {
+        if let Some(semaphore) = DELAY_WAITERS[usize::from(task.get() - 1)].semaphore() { let _ = semaphore.signal(&cx); }
+    });
+    if !waiting {
+        xm1_time_cancel(DELAY_TIMER.get());
+        DELAY_TIMER.set(0);
     }
 }
 #[no_mangle]
 pub extern "C" fn xm1_time_delay(period: u32) -> i32 {
     let kernel = kernel();
-    let Some(mut cx) = kernel.task() else { return -255; };
+    let Some(cx) = kernel.task() else { return -255; };
     let Some(task) = DelayTask::new(cx.id().get()) else { return -255; };
-    DELAY_WAITERS.get()[usize::from(task.get() - 1)].wait(&mut cx, || {
-        locked(|| {
-            DELAYS.get().begin(task, Milliseconds(period), DELAY_TIMER.get().get().is_some());
-            if DELAY_TIMER.get().get().is_none() {
-                let handle = TIMERS.get().start(Milliseconds(u32::from(period != 0)), Repeat::Periodic, StockCode::new(xm1_time_delay_tick as *const () as u32), &mut Handles(None)).map_err(report)?;
-                DELAY_TIMER.get().set(Some(handle));
-            }
-            Ok::<(), Error>(())
-        })
+    DELAY_WAITERS[usize::from(task.get() - 1)].wait(&cx, || {
+        let running = DELAY_TIMER.get() != 0;
+        DELAYS.begin(task, Milliseconds(period), running);
+        if running { return Ok(()); }
+        let handle = locked(|| TIMERS.start(Milliseconds(u32::from(period != 0)), Repeat::Periodic, StockCode::new(xm1_time_delay_tick as *const () as u32), &mut Handles)).map_err(report)?;
+        DELAY_TIMER.set(handle.word());
+        Ok::<(), Error>(())
     }).map(|()| 0).unwrap_or(-255)
 }
 

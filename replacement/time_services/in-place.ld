@@ -57,20 +57,20 @@ SECTIONS
   .e11 : { KEEP(*(.entry.69c430)) } > E11
   .e12 : { KEEP(*(.entry.69c4a4)) } > E12
   .e13 : { KEEP(*(.entry.69c628)) } > E13
-  .r1 : { *(.text.*5stock5serve*) *(.text.xm1_time_create_delay) *(.text.xm1_time_ticks) } > R1
-  .r2 : { *(.text.*6Timers*6cancel*) } > R2
+  .r1 : { *(.text.*5stock5serve*) *(.text.*10slot_table5block*) } > R1
+  .r2 : { *(.text.xm1_time_disarm_delay) *(.text.*12current_task) } > R2
   .r3 : { *(.text.xm1_time_arm_delay) } > R3
-  .r4 : { *(.text.*5stock6create) } > R4
-  .r5 : { *(.text.xm1_time_delay) *(.text.xm1_time_tick) *(.text.xm1_time_initialize) } > R5
-  .r6 : { *(.text.xm1_time_delay_tick) *(.text.*12current_task) } > R6
-  .r7 : { *(.text.*12message_post) *(.text.xm1_time_attach) *(.text.xm1_time_shutdown) } > R7
+  .r4 : { *(.text.xm1_time_tick) } > R4
+  .r5 : { *(.text.xm1_time_delay) *(.text.*6Timers5start*) *(.text.xm1_time_shutdown) } > R5
+  .r6 : { *(.text.xm1_time_delay_tick) *(.text.xm1_time_initialize) } > R6
+  .r7 : { *(.text.*12message_post) *(.text.xm1_time_attach) *(.text.xm1_time_cancel) *(.text.xm1_time_create_delay) } > R7
   .r9 : { *(.text.*5stock6delete) } > R9
-  .r10 : { *(.text.xm1_time_cancel) } > R10
+  .r10 : { *(.text.xm1_kernel_enter_slot) } > R10
   .r11 : { *(.text.xm1_time_delete_timer) } > R11
-  .r12 : { *(.text .text.* .rodata .rodata.*) } > R12
-  .r13 : { *(.text .text.* .rodata .rodata.*) } > R13
+  .r12 : { *(.text.*5stock6notify) *(.text.*6Status5check) } > R12
+  .r13 : { *(.text.xm1_time_start) *(.text.xm1_time_delay_task) } > R13
   .r8 : { *(.text .text.* .rodata .rodata.*) } > R8
-  .delay (NOLOAD) : { *(.bss.*TELEMETRY*) *(.bss.*DELAY*) } > DELAY
+  .delay (NOLOAD) : { *(.bss.*DELAY*) *(.bss.*TELEMETRY*) } > DELAY
   .timer (NOLOAD) : { *(.bss.*TIMERS*) } > TIMER
   .forbidden : { *(.data .data.* .bss .bss.* COMMON) } > R8
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.ARM.attributes) *(.note*) *(.comment*) *(.debug*) *(.llvm_addrsig) }

@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 
-use crate::{delay_message, timer_message, DelayMessage, TaskPorts};
+use crate::{delay_message, timer_message, word::Word, DelayMessage, TaskPorts};
 use core::cell::Cell;
-use xm1_kernel::{Backend, Caller, Header, Lockable, MessageQueue, PostError, QueueConfig, QueueId, SemaphoreWord, Task, TaskBackend, TaskConfig, TaskContext, TaskId, Timeout};
+use xm1_kernel::{Backend, Caller, Header, MessageQueue, PostError, QueueConfig, QueueId, SemaphoreWord, Task, TaskBackend, TaskConfig, TaskContext, TaskId, Timeout};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Service { Delay, Timer }
@@ -64,24 +64,19 @@ impl ServiceTask {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DelayWaitError<E> { Creation(SemaphoreWord), Schedule(E), Wait(xm1_kernel::Error) }
 
-/// A task's delay semaphore; creation word 0 is none.
-pub struct DelayWaiter { semaphore: Cell<SemaphoreWord> }
+/// A task's delay semaphore as its creation word; 0 is none.
+pub struct DelayWaiter { semaphore: Word }
 impl DelayWaiter {
-    pub const fn new() -> Self { Self { semaphore: Cell::new(SemaphoreWord::from_creation_word(0)) } }
-    pub fn semaphore(&self) -> Option<SemaphoreWord> { Some(self.semaphore.get()).filter(|word| word.word() != 0) }
-    pub fn wait<B: Backend, E>(&self, cx: &mut TaskContext<'_, B>, schedule: impl FnOnce() -> Result<(), E>) -> Result<(), DelayWaitError<E>> {
-        let cached = {
-            let _lock = cx.lock_cores();
-            self.semaphore()
-        };
-        let (semaphore, creation_failed) = match cached {
+    pub const fn new() -> Self { Self { semaphore: Word::new(0) } }
+    pub fn semaphore(&self) -> Option<SemaphoreWord> {
+        match self.semaphore.get() { 0 => None, word => Some(SemaphoreWord::from_creation_word(word)) }
+    }
+    pub fn wait<B: Backend, E>(&self, cx: &TaskContext<'_, B>, schedule: impl FnOnce() -> Result<(), E>) -> Result<(), DelayWaitError<E>> {
+        let (semaphore, creation_failed) = match self.semaphore() {
             Some(word) => (word, false),
             None => {
                 let word = SemaphoreWord::create_binary(cx);
-                {
-                    let _lock = cx.lock_cores();
-                    self.semaphore.set(word);
-                }
+                self.semaphore.set(word.word());
                 (word, !word.created())
             }
         };
