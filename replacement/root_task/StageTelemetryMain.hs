@@ -3040,6 +3040,9 @@ stageColdRenderUpdate datPath analysis oldPrefix newPrefix bootPath sysPath twin
   new <- link newPrefix
   parent <- H.readRegular 0x2000000 bootPath
   unit <- checked (RenderUpdate.updateRender stock old new parent)
+  H.ensure ([sha (RenderUpdate.linkBody new), sha (RenderUpdate.linkSymbols new), sha newElf] ==
+    [ "3f9b4abf04f2e23244bad3a0a94739ad6d193cf6ab1cc7edfa3b7570aea2448d", "232978c4a1330a9994f7af60b1257221ec8460a3596ab2ea087a5c686c2624ff"
+    , "fa118c04cd15d54532cc9178faeec50782a9cf9ccb48c26487274e766372e496" ]) "the new render link is not the reviewed one"
   let (start, end) = RenderUpdate.updateExtent unit
   stageInPlace "cold-render-update-sd.json"
     [ "elf_sha256" .= sha newElf, "parent_elf_sha256" .= sha oldElf, "body_sha256" .= sha (RenderUpdate.linkBody new), "symbols_sha256" .= sha (RenderUpdate.linkSymbols new)
