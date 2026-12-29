@@ -9,6 +9,7 @@ import Control.Monad (filterM, foldM, forM_, unless, when)
 import Data.Bits ((.&.), (.|.), complement, shiftL, shiftR)
 import qualified Data.Map.Strict as M
 import Data.Word (Word32, Word64)
+import Emulation.SchedulerLockValue (AcquireSites, acquires)
 import Emulation.SchedulerPairCatalog (Address (..), Semantic (..), SemaphoreService (..))
 import Emulation.SchedulerPairFamily
   ( FamilyBoundary (..), FamilyBoundaryKind (..), FamilyCompletion (..), FamilyRefusal (..), FamilyTrace (..), Pending (..)
@@ -463,8 +464,8 @@ signedWord value = if value .&. 0x80000000 /= 0 then fromIntegral value - 0x1000
 
 -- | A semaphore wait still blocked at route end. Only the untimed wait and the negative
 -- timed wait are forever; a finite timeout still armed fails closed.
-checkPendingSemaphore :: [ReleaseWitness] -> Pending -> Either FamilyRefusal ()
-checkPendingSemaphore releases pending = case (pendingSemantic pending, pendingTerminal pending) of
+checkPendingSemaphore :: AcquireSites -> [ReleaseWitness] -> Pending -> Either FamilyRefusal ()
+checkPendingSemaphore sites releases pending = case (pendingSemantic pending, pendingTerminal pending) of
   (SemaphoreSemantic SemaphoreWait, Just terminal) -> foreverWait terminal False
   (SemaphoreSemantic SemaphoreTimedWait, Just terminal) -> foreverWait terminal True
   _ -> Left FamilyLifetime
@@ -506,8 +507,8 @@ checkPendingSemaphore releases pending = case (pendingSemantic pending, pendingT
             , releaseAt witness < saveOrder, releaseAddress witness == Address lock, releaseValue witness == 0]
           callerUnlockAt lock = maximum (0 : map releaseAt (unlocked lock))
           acquired lock = [witness | witness <- releases, releaseTask witness /= task
-            , releaseAt witness > callerUnlockAt lock, releaseAddress witness == Address lock, releaseValue witness == 1]
-          lockOk lock value = not (null (unlocked lock)) && (value == 0 || (value == 1 && not (null (acquired lock))))
+            , releaseAt witness > callerUnlockAt lock, releaseAddress witness == Address lock, acquires sites lock (releaseValue witness)]
+          lockOk lock value = not (null (unlocked lock)) && (value == 0 || any ((== value) . releaseValue) (acquired lock))
       expect FamilyLifetime (lockOk lockWord objectLock && lockOk schedulerLockAddress schedulerLock)
       savedSp <- wordAt (task + 0x18) terminal
       savedPc <- wordAt (task + 0x1c) terminal

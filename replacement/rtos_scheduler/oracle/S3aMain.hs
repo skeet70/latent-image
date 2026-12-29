@@ -15,7 +15,8 @@ import Replacement.RtosScheduler.Oracle (mkEnv,runCases)
 import Replacement.RtosScheduler.Regions (parseSchedulerRegions)
 import qualified Replacement.RtosPlatform.Aggregate as Agg
 import Replacement.RtosScheduler.S3a
-import Replacement.RtosScheduler.Staged (readBanks)
+import Emulation.SchedulerLockValue (loaderALocks,underStockValue)
+import Replacement.RtosScheduler.Staged (readBanks,stagedAcquires)
 import System.Directory (canonicalizePath,createDirectoryIfMissing,doesPathExist,makeAbsolute,removeDirectoryRecursive,setCurrentDirectory)
 import System.Environment (getArgs,lookupEnv)
 import System.Exit (exitFailure)
@@ -81,7 +82,9 @@ main=do
           directory=work </> domainLabel domain++"-"++serviceName service
       results<-runCases runner directory cases
       let reference index=results M.! label "stock" index
-          observation role index=results M.! label role index
+          -- K9's acquire stores its return address in the domain A lock words, stock's 1.
+          acquires=stagedAcquires bin banks
+          observation role index=(if stagedPath/=Nothing && role `elem` ["owned","mutant","equivalent"] then underStockValue acquires loaderALocks (spec "owned" index (scenarios service !! index)) else id) (results M.! label role index)
           diffs role index row=difference (spec "stock" index row) (reference index) (observation role index)
           badStock=[(index,show row,runnerStatusLabel (nativeStatus (reference index))) | (index,row)<-rows,not (contractHolds env domain service row (spec "stock" index row) (reference index))]
           mismatch role=[(index,show row,show (diffs role index row)) | (index,row)<-rows,not (null (diffs role index row))]

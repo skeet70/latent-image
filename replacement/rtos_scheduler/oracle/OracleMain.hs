@@ -4,7 +4,8 @@
 -- the owned body, compares them case by case and runs the controls. Exits 1 when a stock case ends
 -- otherwise than returning or spinning on its held word, or a control misbehaves, and 2 when an
 -- owned body differs from stock. With `--staged-ffboot` and `--staged-symbols` (a K9 link's symbols) the owned
--- body is domain A's staged S1 runs and K9 bank, and only the stock-repeat control runs.
+-- body is domain A's staged S1 runs and K9 bank with the witness's bounded waits, its acquire stores its return address
+-- where stock's stores 1, and only the stock-repeat control runs.
 module Main (main) where
 
 import Control.Exception (evaluate)
@@ -190,12 +191,12 @@ main = do
       let controls = [control | not stagedMode, control <- equivalents ++ mutants, controlHelper control == helper]
       controlRoles <- forM controls $ \control -> do
         body <- orFail (name ++ " " ++ controlName control) (controlBody fill layout control owned)
-        pure (Role (controlName control) body True)
+        pure (Role (controlName control) body True StoresOne)
       let directory = work </> domainLabel domain ++ "-" ++ helperName helper
           keys = map CaseKey [0 .. length (caseGrid layout helper) - 1]
       batches <- forM (zip [0 :: Int ..] (chunks keys)) $ \(index, batchKeys) -> do
         let batchDirectory = directory </> show index
-        run <- runHelper env runner batchDirectory domain helper batchKeys (Role "stock" stock False) (Role "owned" owned True : Role "stock-repeat" stock False : controlRoles)
+        run <- runHelper env runner batchDirectory domain helper batchKeys (Role "stock" stock False StoresOne) (Role "owned" owned True (if stagedMode then StoresReturnAddress else StoresOne) : Role "stock-repeat" stock False StoresOne : controlRoles)
         let outcomes = M.fromList (runSubjects run)
             result role expectation note = ControlResult role expectation note (outcomes M.! role)
             report =

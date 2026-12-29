@@ -145,7 +145,7 @@ nativeChecks scope runner temporary env domain table fill image helper = do
       Left problem -> pure [name ++ ": " ++ problem]
       Right built -> do
         let directory = temporary </> domainLabel domain ++ "-" ++ helperName helper
-        run <- runHelper env runner directory domain helper keys (Role "owned" owned True) (Role "owned-repeat" owned True : [Role (controlName control) body True | (control, body) <- built])
+        run <- runHelper env runner directory domain helper keys (Role "owned" owned True StoresOne) (Role "owned-repeat" owned True StoresOne : [Role (controlName control) body True StoresOne | (control, body) <- built])
         removeDirectoryRecursive directory
         let outcomes = M.fromList (runSubjects run)
             results = ControlResult "owned-repeat" MustPass "the owned body against itself" (outcomes M.! "owned-repeat") : [ControlResult (controlName control) (controlExpectation control) (controlNote control) (outcomes M.! controlName control) | (control, _) <- built]

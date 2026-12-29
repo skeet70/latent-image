@@ -76,6 +76,8 @@ impl Machine for Cpu {
     }
 }
 
+// K9's is `k9`'s, which stores its return address.
+#[cfg(not(feature = "k9"))]
 #[no_mangle]
 #[inline(never)]
 #[link_section = ".text.acquire"]

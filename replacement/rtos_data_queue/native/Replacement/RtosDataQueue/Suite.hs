@@ -8,9 +8,10 @@ import Data.Bits ((.&.), (.|.), complement, shiftL, shiftR)
 import qualified Data.ByteString as B
 import qualified Data.Map.Strict as M
 import Data.List (intercalate, isPrefixOf, isSuffixOf, sortOn)
-import Data.Maybe (fromMaybe)
+import Data.Maybe (catMaybes, fromMaybe)
 import Data.Word (Word32, Word8)
 import Emulation.CachedNativeBatch (BatchReuse (..), ResultPolicy (WriteAllResults), cachedObservedBatch, cachedObservedBatchWith)
+import Emulation.SchedulerLockValue (acquireSitesIn, loaderALocks, underStockValue)
 import Emulation.NativeCase (CaseId (..), caseIdText)
 import qualified Emulation.NativeObservation as N
 import Emulation.NativeObservation (Barrier (..), KernelObservation (..), NativeObservation (..), Ordered (..), RegionId (..), Register (..), RunnerStatus (..), Write (..), WriteValue (..), regionName, runnerStatusLabel)
@@ -1265,7 +1266,11 @@ runDomain runner cacheRoot directory facts domain aggregate staged stockImage ow
                in ControlRun domain (caseId spec) "aggregate-storage" True holds True holds
              | (status, spec) <- refusals]
   let reference = M.fromList [(caseIdText ident, observation) | (ident, observation) <- stockRaw]
-      subject = M.fromList [(caseIdText ident, observation) | (ident, observation) <- ownedRaw]
+      -- K9's acquire stores its return address in the domain A lock words and so in the callback's copy, stock's 1.
+      declared = case staged of
+        Just (Staged bank helperBank banks) -> underStockValue (acquireSitesIn [(imageBase code, imageBytes code) | code <- ownedImage : catMaybes [bank, helperBank] ++ banks]) (recordBase + cbLockOff : loaderALocks)
+        Nothing -> const id
+      subject = M.fromList [(caseIdText ident, declared spec observation) | ((_, spec), (ident, observation)) <- zip ownedSpecs ownedRaw]
   results <- forM selected $ \one -> do
     let ident = caseIdText (caseName one) ++ "-" ++ domainLabel domain
         blocking = case caseActor one of

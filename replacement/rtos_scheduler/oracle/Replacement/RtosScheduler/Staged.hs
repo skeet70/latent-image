@@ -9,12 +9,15 @@ module Replacement.RtosScheduler.Staged
   , withoutPages
   , readBanks
   , bankRegion
+  , tickTimer
+  , stagedAcquires
   ) where
 
 import qualified Data.ByteString as B
 import Data.Word (Word32)
 import Emulation.NativeObservation
-import Emulation.OwnedCase (CaseRegion, Permission (ReadExecute, ReadWrite), mkRegion)
+import Emulation.OwnedCase (CaseRegion, Permission (ReadExecute, ReadOnly, ReadWrite), mkRegion)
+import Emulation.SchedulerLockValue (AcquireSites, acquireSitesIn)
 import Numeric (readHex)
 import qualified Replacement.RtosPlatform.Aggregate as Agg
 
@@ -65,6 +68,14 @@ readBanks :: FilePath -> [FilePath] -> IO [(Word32, B.ByteString)]
 readBanks ffbootPath tables = do
   ffboot <- B.readFile ffbootPath
   mapM (\table -> B.readFile table >>= either fail (\(Agg.BankImage at bytes) -> pure (at, bytes)) . Agg.stagedBank ffboot) tables
+
+-- | The tick timer's count and reload words standing still, which K9's acquire reads while a word stays held.
+tickTimer :: CaseRegion
+tickTimer = mkRegion (RegionId "tick-timer") (GuestAddress 0xfff91000) 8 ReadOnly (B.replicate 8 0)
+
+-- | The acquire's call sites in a staged loader A and bank bodies.
+stagedAcquires :: B.ByteString -> [(Word32, B.ByteString)] -> AcquireSites
+stagedAcquires loader banks = acquireSitesIn ((0x40000, loader) : banks)
 
 bankRegion :: (Word32, B.ByteString) -> CaseRegion
 bankRegion (at, bytes) = mkRegion (RegionId ("bank-" ++ show at)) (GuestAddress (fromIntegral at)) (B.length bytes) ReadExecute bytes

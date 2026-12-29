@@ -67,6 +67,30 @@ pub(crate) fn insert_control(_task: Task) -> InsertControl {
     InsertControl::Keep
 }
 
+// The scheduler and object locks' acquire. The word it stores is its return address, so a wait names the holder's call
+// site; stock stores 1, as domain B still does. A held word or a failed store branches to the witness's bounded wait,
+// which returns to `xm1_k9_acquire_head` with r0 and lr as they were. r0 returns 0.
+global_asm!(
+    ".arm",
+    ".pushsection .text.acquire, \"ax\", %progbits",
+    ".global xm1_rtos_scheduler_acquire",
+    ".type xm1_rtos_scheduler_acquire, %function",
+    "xm1_rtos_scheduler_acquire:",
+    "ldr r0, [r0]",
+    ".global xm1_k9_acquire_head",
+    "xm1_k9_acquire_head:",
+    "ldrex r1, [r0]",
+    "cmp r1, #0",
+    "strexeq r1, lr, [r0]",
+    "cmp r1, #0",
+    "bne xm1_spin_acquire",
+    "mov r0, #0",
+    "dmb sy",
+    "bx lr",
+    ".size xm1_rtos_scheduler_acquire, . - xm1_rtos_scheduler_acquire",
+    ".popsection",
+);
+
 // The veneers at the stock entries. Prepare's is the crate's `.text.prepare` branch.
 global_asm!(
     ".arm",

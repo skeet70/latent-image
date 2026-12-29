@@ -23,7 +23,7 @@ import qualified Replacement.RtosPlatform.Aggregate as Agg
 import Replacement.RtosScheduler.S3bDispatch (dispatchStop)
 import Replacement.RtosScheduler.S3bService (Service (..), allServices, boundSymbols, checkPartition, parseServiceSelection, selects)
 import Replacement.RtosScheduler.S3bTally
-import Replacement.RtosScheduler.Staged (StagedLoader (..), bankRegion, pageRegion, readBanks, readStagedLoader)
+import Replacement.RtosScheduler.Staged (StagedLoader (..), bankRegion, pageRegion, readBanks, readStagedLoader, tickTimer)
 import System.Directory (createDirectoryIfMissing, doesFileExist)
 import System.Environment (getArgs, getExecutablePath)
 import System.FilePath ((</>))
@@ -298,7 +298,7 @@ qualify arguments = do
               (Just _, _) -> stagedFunctions ++ bankSpans ++ [(at, fromIntegral (B.length bytes)) | (at, bytes) <- banks]
               (_, Nothing) -> stockFunctionSpans s
               (_, Just _) -> mergeSpans (symbolSpans ++ retainedHelpers ++ placementFunctions) ++ bankSpans
-            ownedExtra = [pageRegion | isJust staged] ++ map bankRegion banks
+            ownedExtra = concat [[pageRegion, tickTimer] | isJust staged] ++ map bankRegion banks
         stockStop <- either fail pure (dispatchStop b symbols Stock)
         ownedStop <- either fail pure (dispatchStop b symbols Owned)
         let stopOf role = if role == Stock then stockStop else ownedStop

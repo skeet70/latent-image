@@ -12,6 +12,8 @@ MEMORY {
 }
 
 xm1_rtos_scheduler_stock_raise_irq = 0x433e4;
+/* The bounded wait's acquire entry, in the witness's second bank (witness-spin.ld). */
+xm1_spin_acquire = 0xb28018;
 
 SECTIONS {
   .lock : {
@@ -61,6 +63,7 @@ SECTIONS {
 }
 
 ASSERT(xm1_rtos_scheduler_acquire == 0x439d8, "acquire entry moved")
+ASSERT(xm1_k9_acquire_head == 0x439dc, "the loop head the bounded wait returns to moved")
 ASSERT(__acquire_body_end <= 0x43a14, "acquire body exceeds its stock extent")
 ASSERT(xm1_rtos_scheduler_release == 0x43a14, "release entry moved")
 ASSERT(__release_body_end <= 0x43a3c, "release body exceeds its stock extent")

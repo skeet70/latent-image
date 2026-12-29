@@ -14,7 +14,7 @@ import Replacement.RtosScheduler.Layout
 import Replacement.RtosScheduler.Oracle (Env (..), Row (..), Locality (..), Body (..), caseGrid, caseSpec, taskAddress, recordAddress)
 import qualified Replacement.RtosPlatform.Aggregate as Agg
 import Replacement.RtosScheduler.Regions (Helper (Rotate))
-import Replacement.RtosScheduler.Staged (countRoutines, pageRegion, withoutPages)
+import Replacement.RtosScheduler.Staged (countRoutines, pageRegion, tickTimer, withoutPages)
 
 data Service = Disable | Enable | Exit | RotateTask | RotateInterrupt | RotateCore | RotateInterruptCore deriving (Eq, Show, Enum, Bounded)
 services :: [Service]
@@ -166,7 +166,7 @@ makeSpec env domain loader owned service scenario label = spec
         ++ [w (wordsRunning targetWords) targetTask | target==domain]
         ++ [w (recordAddress layout domain target+0xc) 0x00101000 | retryAcquire scenario]
         ++ [w (recordAddress layout domain target+0x10) 0x00102000 | not (ready scenario)]
-    regions=foldl' (\rs (at,value)->map (poke at value) rs) (rawRegions++fixtureRegions++[pageRegion | staged]) patches
+    regions=foldl' (\rs (at,value)->map (poke at value) rs) (rawRegions++fixtureRegions++concat [[pageRegion,tickTimer] | staged]) patches
     helpers=if domain==DomainA then [(0x439d8,0x3c),(0x43a14,0x28),(0x43c48,0x5c),(0x43ca4,0x7c),(0x43d20,0xb0),(0x43dd0,0x48),(0x43f70,0x2c),(0x44018,0x2c),(0x44134,0x80),(0x433e4,0x60)] else [(0xd398c,0x3c),(0xd39c8,0x28),(0xd3c04,0x5c),(0xd3c60,0x7c),(0xd3cdc,0xb0),(0xd3d8c,0x48),(0xd3f2c,0x2c),(0xd3fd4,0x30),(0xd40f4,0x80),(0xd33e4,0x60)]
     overlaps (left, size) (right, count) = left < right + count && right < left + size
     retainedHelpers = [extent | extent <- helpers, not (any (overlaps extent) (symbolSpans ++ placementSpans))]

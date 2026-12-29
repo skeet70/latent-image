@@ -16,7 +16,8 @@ import qualified Replacement.RtosPlatform.Union as Union
 import Replacement.RtosOwnFirst.Artifact (loaderSha256)
 import qualified Replacement.RtosOwnFirst.Regions as R
 import FujiAF.JSON (encodeCanonical)
-import Replacement.RtosScheduler.Staged (bankRegion, countRoutines, pageRegion, readBanks, withoutPages)
+import Emulation.SchedulerLockValue (loaderALocks, underStockValue)
+import Replacement.RtosScheduler.Staged (bankRegion, countRoutines, pageRegion, readBanks, stagedAcquires, tickTimer, withoutPages)
 import System.Directory (canonicalizePath, createDirectoryIfMissing, removeDirectoryRecursive)
 import System.Environment (getArgs, lookupEnv)
 import System.FilePath ((</>))
@@ -324,6 +325,7 @@ main = do
     let digest = sha256Hex . sha256
         aggregate = case aggregateForDomain of Just _ -> True; Nothing -> False
         staged = stagedPath /= Nothing
+        acquires = stagedAcquires owned banks
     unless (digest loader == loaderSha256 (if domain == A then R.DomainA else R.DomainB)) (fail "loader is not the pinned X-M1 1.50 image")
     unless (aggregate || staged || B.length owned == fromIntegral(entryAt domain Enable - entryAt domain DeliveryLoop) + extent Enable) (fail "owned binary extent differs")
     B.writeFile (work </> ("inputs-" ++ show domain ++ ".json")) (encodeCanonical(object ["loader_sha256" .= digest loader,"owned_sha256" .= digest owned,"runner_sha256" .= digest runnerBytes]))
@@ -354,10 +356,12 @@ main = do
             bounds = if role `elem` [Stock,StockRepeat] then stockBounds else ownedBounds
             functionSpans = if role `elem` [Stock,StockRepeat] then stockFunctions else ownedFunctions
             roleReadonly = if role `elem` [Stock,StockRepeat] then [] else readonlySpans
-            withPages specification = if staged && role `notElem` [Stock,StockRepeat] then specification {caseRegions = caseRegions specification ++ [pageRegion] ++ map bankRegion banks} else specification
+            withPages specification = if staged && role `notElem` [Stock,StockRepeat] then specification {caseRegions = caseRegions specification ++ [pageRegion, tickTimer] ++ map bankRegion banks} else specification
             specs = [withPages (roleSpec bounds functionSpans roleReadonly role domain entry row code (map toLower (show role) ++ "-" ++ show index)) | (index,row) <- zip [0::Int ..] grid]
         batch <- writeBatch (directory </> show role) specs
-        outcomes <- map snd <$> loadObservedBatch runner batch
+        raw <- map snd <$> loadObservedBatch runner batch
+        -- K9's acquire stores its return address in the domain A lock words, stock's 1.
+        let outcomes = if staged && role `notElem` [Stock,StockRepeat] then zipWith (underStockValue acquires loaderALocks) specs raw else raw
         pure (specs,outcomes)
       case observed of
         [(stockSpecs,stock),(_,ownedObs),(_,equivalents),(_,mutants),(_,stockRepeat),(_,callerWrites),(readonlyWriteSpecs,readonlyWrites),(readonlyFetchSpecs,readonlyFetches)] -> do
