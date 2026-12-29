@@ -24,7 +24,7 @@ const _: () = assert!(core1::FAULT_STEP - core1::FAULT_FRAME == FRAME_TO_STEP &&
 const FRAME_R0: u32 = 0x00;
 const FRAME_R1: u32 = 0x04;
 const FRAME_SPSR: u32 = 0x34;
-pub(crate) const FRAME_PC: u32 = 0x3c;
+const FRAME_PC: u32 = 0x3c;
 const SPSR_THUMB: u32 = 1 << 5;
 /// The shared panic's `svc`, condition always.
 pub const PANIC_SVC: u32 = 0xef00_0000 | code::PANIC_SVC_IMMEDIATE;
@@ -135,12 +135,18 @@ pub fn state_pc(pc: u32, spsr: u32) -> u32 {
     pc | (spsr & SPSR_THUMB) / SPSR_THUMB
 }
 
+/// `state_pc` of the vector's frame at `frame`.
+#[inline(always)]
+pub(crate) fn saved_pc<B: Bus>(bus: &mut B, frame: u32) -> u32 {
+    state_pc(bus.load32(frame + FRAME_PC), bus.load32(frame + FRAME_SPSR))
+}
+
 /// Word `index` of a fault frame: `code`, the saved pc from the vector's frame at `frame`, and `lr`.
 #[inline(always)]
 pub fn fault_word<B: Bus>(bus: &mut B, index: u32, code: u32, frame: u32, lr: u32) -> u32 {
     match index {
         0 => code,
-        1 => state_pc(bus.load32(frame + FRAME_PC), bus.load32(frame + FRAME_SPSR)),
+        1 => saved_pc(bus, frame),
         _ => lr,
     }
 }

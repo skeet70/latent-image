@@ -109,7 +109,7 @@ semantic name frames = case takeWhile (/= ' ') name of
   "undefined" -> expect Fault (FaultCode 28 1 0 False 0 0) [0x00048ee0, 0x006d3118]
   "nested-fault" -> expect Nested (FaultCode 0 4 0 True 0 0) [0x0004cbe0]
   "core1-fault" -> expect Fault (FaultCode 7 3 1 False 0 0) [0x000da600, 0]
-  "wait-core1-abort" -> fields Waiting waitFields [("site", "IRQ vector"), ("running", "28"), ("holder", "core 1"), ("tag", "0x12"), ("core_1_exception", "3"), ("core_1_pc", "0xb28100"), ("scheduler_lock_b", "free")]
+  "wait-core1-abort" -> fields Waiting waitFields [("site", "IRQ vector"), ("running", "28"), ("holder", "core 1"), ("tag", "0x12"), ("core_1_exception", "3"), ("core_1_pc", "0xb28100 Thumb"), ("scheduler_lock_b", "free")]
   "wait-core1-lock" -> fields Waiting waitFields [("holder", "core 1"), ("core_1_exception", "0"), ("core_1_pc", "0x0"), ("scheduler_lock_b", "core 1"), ("object_lock_b", "free")]
   "wait-self" -> fields Waiting waitFields [("site", "critical pair"), ("holder", "core 0"), ("tag", "0x21")]
   "wait-scheduler" -> fields Waiting waitFields [("site", "scheduler acquire"), ("holder", "core 0"), ("holder_site", "core 0 at 0xb210d0 in K7b lifecycle"), ("waiter_site", "core 0 at 0xb19224 in K3 semaphores")]

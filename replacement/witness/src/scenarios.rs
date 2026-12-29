@@ -190,10 +190,11 @@ fn bounded_wait(name: &'static str, half: u32, site: Site, lock: u32, held: u32,
 pub const HOLDER: u32 = 0x00b2_10d0;
 pub const WAITER: u32 = 0x00b1_9224;
 
-/// The vector waits on the lock core 1 holds, core 1 having taken a prefetch abort, which loader A's dispatcher records.
+/// The vector waits on the lock core 1 holds, core 1 having taken a prefetch abort in Thumb state, which loader A's dispatcher records.
 pub fn wait_core1_abort(half: u32) -> Scenario {
     bounded_wait("wait-core1-abort", half, Site::IrqVector, GLOBAL_LOCK, 0x12, |machine| {
         machine.put(0x4004_f118, 3);
+        machine.put(0x4004_f118 + 4 + 0x34, 0x3f);
         machine.put(0x4004_f118 + 4 + 0x3c, 0x00b2_8100);
     })
 }

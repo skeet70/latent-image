@@ -76,7 +76,7 @@ pub fn frame<B: Bus>(bus: &mut B, form: &Form, wait: Wait, held: u32) -> ([u32; 
             word | code::CORE1,
             bus.load32(form.core0 + core0::FAULT_B),
             bus.load32(record),
-            bus.load32(record + 4 + fault::FRAME_PC),
+            fault::saved_pc(bus, record + 4),
             bus.load32(B_LOCKS[0]),
             bus.load32(B_LOCKS[1]),
         ];
