@@ -1,19 +1,29 @@
 -- | session-conditions plan TABLE OUT_PLAN
 --   session-conditions check TABLE READ_RAM_DIR
+--   session-conditions log-map plan OUT_PLAN
+--   session-conditions log-map show READ_RAM_DIR
+--   session-conditions log-map compare BEFORE_DIR AFTER_DIR
 --
 -- `plan` writes the stock pre-read's read-ram plan for the settings of TABLE (`conditions.json`).
 -- `check` decodes every pass of a `camera read-ram` output directory taken with that plan, names each
 -- refusal, and exits 0 only when no pass has one.
+--
+-- `log-map` reads the NAND block map of a one-pass capture taken with its own plan (`log-map-plan.json`). `compare`
+-- exits 0 only when it shows no completed operation-log write.
 module Main (main) where
 
 import Control.Monad (unless)
+import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as BL
-import Data.List (intercalate)
+import Data.List (intercalate, isSuffixOf)
 import Data.Word (Word32, Word8)
 import Numeric (showHex)
+import Replacement.LogMap
 import Replacement.SessionConditions
+import System.Directory (canonicalizePath, listDirectory)
 import System.Environment (getArgs)
 import System.Exit (exitFailure, exitWith, ExitCode (..))
+import System.FilePath ((</>))
 import System.IO (hPutStrLn, stderr)
 
 main :: IO ()
@@ -29,7 +39,58 @@ main = do
       putStrLn ("session conditions: " ++ (if met then "MET" else "NOT MET") ++ " (" ++ show (length outcomes) ++ " pass(es))")
       unless (any (updateScreen . snd) outcomes) (putStrLn bootEndReminder)
       unless met (exitWith (ExitFailure 1))
-    _ -> hPutStrLn stderr "usage: session-conditions plan TABLE OUT_PLAN | check TABLE READ_RAM_DIR" >> exitFailure
+    ["log-map", "plan", out] -> BL.writeFile out (windowsJson [mapWindow])
+    ["log-map", "show", dir] -> readLogMap dir >>= mapM_ putStrLn . logMapLines
+    ["log-map", "compare", beforeDir, afterDir] -> do
+      paths <- mapM canonicalizePath [beforeDir, afterDir]
+      case paths of
+        [one, other] | one == other -> refuse "BEFORE and AFTER are the same capture"
+        _ -> pure ()
+      before <- readLogMap beforeDir
+      after <- readLogMap afterDir
+      putStrLn "before:" >> mapM_ putStrLn (logMapLines before)
+      putStrLn "after:" >> mapM_ putStrLn (logMapLines after)
+      let verdict = compareMaps before after
+      putStrLn ("operation log: " ++ verdictText verdict)
+      case verdict of
+        NoCompletedWrite _ -> pure ()
+        _ -> exitFailure
+    _ -> refuse "usage: session-conditions plan TABLE OUT_PLAN | check TABLE READ_RAM_DIR | log-map (plan OUT_PLAN | show READ_RAM_DIR | compare BEFORE_DIR AFTER_DIR)"
+
+refuse :: String -> IO a
+refuse message = hPutStrLn stderr message >> exitFailure
+
+-- | The one block map in a read-ram output directory.
+readLogMap :: FilePath -> IO LogMap
+readLogMap dir = do
+  files <- listDirectory (dir </> "ram")
+  case filter (drop 7 (captureName 0 (windowAddress mapWindow)) `isSuffixOf`) files of
+    [file] -> B.readFile (dir </> "ram" </> file) >>= either (\problem -> refuse (dir ++ ": " ++ problem)) pure . parseLogMap
+    found -> refuse (dir ++ ": " ++ show (length found) ++ " block-map captures, expected 1")
+
+logMapLines :: LogMap -> [String]
+logMapLines logMap =
+  [ "  log blocks: " ++ intercalate ", " [blockName block ++ " " ++ maybe "unmapped" physicalText physical | (block, physical) <- logBlocks logMap]
+  , "  free blocks: " ++ show (length (freeBlocks logMap))
+  , "  a log write would land at: " ++ maybe "nowhere, fewer than four blocks are free"
+      (\landing -> intercalate ", " [blockName block ++ " " ++ physicalText physical | (block, physical) <- landing]) (landingBlocks logMap) ]
+  where
+    physicalText physical = "0x" ++ showHex (0x380 + toInteger physical) ""
+    blockName block = case block of
+      Block5a -> "0x5a"
+      Block5b -> "0x5b"
+      Block5c -> "0x5c"
+      Block5d -> "0x5d"
+
+verdictText :: Verdict -> String
+verdictText verdict = case verdict of
+  NoCompletedWrite StillUnmapped -> "no completed write: its blocks were empty and still are (a write cut off by a supply cut could read the same)"
+  NoCompletedWrite WouldHaveMoved -> "no completed write: its blocks are unchanged, and a write would have moved them"
+  Written -> "written: its blocks were empty and now hold data"
+  ErasedOrWritten -> "erased or written: its blocks changed"
+  CannotTell LandsInPlace -> "cannot tell: its blocks are unchanged, but a write would have landed in the same places"
+  CannotTell NoRoom -> "cannot tell: its blocks are unchanged, but fewer than four blocks were free"
+  CannotTell FreeBlocksChanged -> "cannot tell: its blocks are unchanged, but other NAND blocks were taken or freed in between"
 
 report :: (Int, Outcome) -> IO ()
 report (n, outcome) = do
