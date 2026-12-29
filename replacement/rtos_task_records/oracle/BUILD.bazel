@@ -84,6 +84,7 @@ haskell_binary(
         ":task-records-oracle-lib",
         "//emulation:cached-native-batch",
         "//emulation:case-sha256",
+        "//emulation:native-observation",
         "//host:aeson",
         "//host:base",
         "//host:bytestring",
@@ -175,6 +176,7 @@ haskell_test(
     main_file = "TaskRecordsSystemTests.hs",
     ghcopts = _GHCOPTS,
     deps = [
+        "//emulation:scheduler-lock-value",
         ":task-records-system-lib",
         "//emulation:scheduler-pair-lib",
         "//host:base",

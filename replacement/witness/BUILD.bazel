@@ -19,6 +19,7 @@ _IMAGES = [
     ("witness-k-debug", "k", False, "witness-k.ld"),
     ("witness-k-stream", "k", False, "witness-k.ld"),
     ("witness-k-core1-lamp", "k", True, "witness-k.ld"),
+    ("witness-spin", "k", False, "witness-spin.ld"),
     ("witness-c1-a", "c1", False, "witness-c1-a.ld"),
     ("witness-c1-b", "c1", False, "witness-c1-b.ld"),
     ("witness-c1-b-core1-lamp", "c1", True, "witness-c1-b.ld"),
@@ -37,6 +38,7 @@ _IMAGES = [
         rustc_flags = ["--cfg", "'xm1_witness_form=\"%s\"'" % form] + (["--cfg", "xm1_witness_core1_lamp"] if lamp else []) +
                       (["--cfg", "xm1_witness_debug"] if name.endswith("-debug") else []) +
                       (["--cfg", "xm1_witness_stream"] if name.endswith("-stream") else []) +
+                      (["--cfg", "xm1_witness_spin"] if name.endswith("-spin") else []) +
                       ["-C", "lto=fat", "-C", "llvm-args=-min-jump-table-entries=1000"],
     )
     for name, form, lamp, _ in _IMAGES
@@ -51,6 +53,45 @@ _IMAGES = [
     )
     for name, _, _, script in _IMAGES
 ]
+
+# The K images' two runs: code in the first bank, word tables in the second.
+[
+    genrule(
+        name = name + "-runs",
+        srcs = [":%s.elf" % name],
+        outs = ["%s-%s.bin" % (name, run) for run in ["bank", "tables"]],
+        cmd = " && ".join([
+            "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j .%s $(location :%s.elf) $(location %s-%s.bin)" % (run, name, name, run)
+            for run in ["bank", "tables"]
+        ]),
+        tools = ["@lab_llvm//:bin/llvm-objcopy"],
+    )
+    for name, _, _, script in _IMAGES
+    if script == "witness-k.ld"
+]
+
+# The bounded waits' code runs, each installed at its section's address (witness-spin.ld).
+_SPIN_RUNS = {
+    "bank": ".bank",
+    "critical": ".critical",
+    "gate": ".gate",
+    "step-gate": ".step_gate",
+    "step-hook": ".step_hook",
+    "vector": ".vector",
+    "vector-claim": ".vector_claim",
+    "vector-core0": ".vector_core0",
+}
+
+genrule(
+    name = "witness-spin-runs",
+    srcs = [":witness-spin.elf"],
+    outs = ["witness-spin-%s.bin" % run for run in _SPIN_RUNS],
+    cmd = " && ".join([
+        "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j %s $(location :witness-spin.elf) $(location witness-spin-%s.bin)" % (section, run)
+        for run, section in _SPIN_RUNS.items()
+    ]),
+    tools = ["@lab_llvm//:bin/llvm-objcopy"],
+)
 
 xm1_rust_host_test(
     name = "host-tests",
@@ -82,11 +123,27 @@ genrule(
 )
 
 haskell_library(
+    name = "lock-holder",
+    srcs = ["Replacement/Witness/LockHolder.hs", "Replacement/Witness/StartStatus.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = ["//host:base"],
+)
+
+haskell_library(
+    name = "held-loops",
+    srcs = ["Replacement/Witness/HeldLoops.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = ["//host:base"],
+)
+
+haskell_library(
     name = "decode",
     srcs = ["Replacement/Witness/Decode.hs"],
     src_strip_prefix = ".",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
-    deps = ["//host:base"],
+    deps = [":lock-holder", "//host:base"],
 )
 
 # The camera model, the scenario loader and store-log reader, and frame checks against the encoder.
@@ -103,7 +160,7 @@ haskell_binary(
     srcs = ["DecodeMain.hs"],
     main_file = "DecodeMain.hs",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
-    deps = [":decode", ":qualify", "//host:base"],
+    deps = [":decode", ":held-loops", ":qualify", "//host:base"],
 )
 
 haskell_test(
@@ -123,4 +180,25 @@ haskell_binary(
     main_file = "RateTable.hs",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2", "-rtsopts"],
     deps = [":decode", ":qualify", "//host:base", "//host:directory", "//host:filepath", "//host:process"],
+)
+
+# witness-spin-oracle RUNNER LOADER_A IMAGE_4 K9_LOCK_RUN SPIN_PREFIX WORK RESULT: the bounded waits at each site over the
+# stock bytes, with the lock freed at declared wraps of the tick timer.
+haskell_binary(
+    name = "witness-spin-oracle",
+    srcs = ["SpinMain.hs"],
+    main_file = "SpinMain.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":decode",
+        "//emulation:native-observation",
+        "//emulation:owned-case",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host:directory",
+        "//host:filepath",
+        "//host:json",
+    ],
 )

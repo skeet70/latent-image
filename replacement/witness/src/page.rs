@@ -51,7 +51,19 @@ pub mod core0 {
     pub const FAULT_STEP: u32 = 0x78;
     /// Configuration: ticks after play-complete without a USB-task release before the test terminal is due.
     pub const DEADLINE: u32 = 0x7c;
-    pub const BYTES: u32 = 0x80;
+    /// The longest wait each `spin::Site` has seen, a `super::wait` word per site in discriminant order.
+    pub const LONGEST_WAITS: u32 = 0x80;
+    /// Core-0 ticks that read the global lock as another tag than core 0's IRQ entry's: their count, saturating, in bits
+    /// 24..32 and the last such word's low bits below it.
+    pub const FOREIGN_TAG: u32 = 0x8c;
+    /// Core-0 ticks whose priority's active slot does not name line 32.
+    pub const SLOT_MISSES: u32 = 0x90;
+    /// On nested ticks: the active slots' occupied priorities, OR-ed, in bits 0..16, and the largest nesting count,
+    /// saturating, in bits 16..24.
+    pub const NESTING: u32 = 0x94;
+    /// The bounded wait's frame, `spin::FRAME_WORDS` words, written when each cycle of it starts.
+    pub const SPIN_FRAME: u32 = 0x98;
+    pub const BYTES: u32 = 0xb0;
 }
 
 pub mod core1 {
@@ -66,7 +78,21 @@ pub mod core1 {
     /// Core 1's W2 frame and step word, as core 0's `FAULT_FRAME` and `FAULT_STEP`.
     pub const FAULT_FRAME: u32 = 0x1c;
     pub const FAULT_STEP: u32 = 0x30;
-    pub const BYTES: u32 = 0x34;
+    /// The armed core-1 step: 1 lets core 1's ticks into the bank. Core 0's trigger step sets it.
+    pub const ENTER: u32 = 0x34;
+    /// `PROVEN_VALUE` once core 1 fetched and read the bank's step (`spin_stubs.rs`).
+    pub const PROVEN: u32 = 0x38;
+    pub const PROVEN_VALUE: u32 = 1;
+    pub const BYTES: u32 = 0x3c;
+}
+
+/// A `core0::LONGEST_WAITS` word: the lock word's low bits as last seen held, and the tick timer's wraps the wait lasted.
+/// Core 0 and core 1 share the `CriticalPair` word, so two waits that end together can leave the shorter one.
+pub mod wait {
+    pub const HOLDER_MASK: u32 = 0xff_ffff;
+    pub const WRAPS_SHIFT: u32 = 24;
+    /// The wait reached the lamp code, or this many wraps on core 1.
+    pub const EXPIRED: u32 = 0xff;
 }
 
 pub mod frame {
@@ -96,6 +122,8 @@ pub mod flag {
     pub const CALIBRATE: u32 = 2;
     /// Arm the test terminal after play-complete.
     pub const TRIGGER: u32 = 4;
+    /// Before the test terminal, let core 1's ticks into the bank for `STEP_TICKS`.
+    pub const CORE1_STEP: u32 = 8;
 }
 
 pub mod phase {
@@ -112,9 +140,15 @@ pub mod phase {
     pub const STEADY: u32 = 5;
 }
 
+/// Who stores to the lamp. A writer other than core 0's leaf claims the word from `LEAF` (`bus::Bus::claim`) and
+/// stores `LEAF` when it stops; one that finds it claimed records and leaves the lamp alone.
 pub mod owner {
-    pub const CORE0: u32 = 0;
+    /// Core 0's leaf, by default.
+    pub const LEAF: u32 = 0;
+    /// Core 1's failover leaf or W2.
     pub const CORE1: u32 = 1;
+    /// Core 0's W2 or bounded wait.
+    pub const CORE0: u32 = 2;
 }
 
 pub mod trigger {
@@ -124,6 +158,8 @@ pub mod trigger {
     pub const DUE: u32 = 4;
     /// Set just before the leaf takes the test terminal.
     pub const FIRED: u32 = 8;
+    /// Core 1's step is armed; only `DUE_TICK` ends the wait for the terminal now.
+    pub const STEPPED: u32 = 16;
 }
 
 /// Defaults for configuration words left 0.
@@ -131,6 +167,8 @@ pub const DEFAULT_HALF_BIT: u32 = 10;
 pub const DEFAULT_CALIBRATION_DELAY: u32 = 300;
 pub const DEFAULT_QUIET: u32 = 1000;
 pub const DEFAULT_DEADLINE: u32 = 18_000;
+/// Ticks between arming core 1's step and the test terminal.
+pub const STEP_TICKS: u32 = 3000;
 /// Core-1 ticks with the tick cell unmoved before core 1 claims the lamp.
 pub const STALL_TICKS: u32 = 200;
 /// Ticks per unit of the progress word's time since the last gate change.
@@ -144,9 +182,14 @@ pub mod status {
     pub const CORE1_FAULT: u32 = 1 << 13;
     pub const CORE0_FAULT: u32 = 1 << 14;
     pub const LATCHED: u32 = 1 << 15;
-    /// The frame's cycle, modulo 128.
+    /// The frame's cycle, modulo 32.
     pub const CYCLE_SHIFT: u32 = 16;
-    pub const CYCLE_MASK: u32 = 0x7f;
+    pub const CYCLE_MASK: u32 = 0x1f;
+    /// The persistence guard refused a call (`guard_progress::LAST` is nonzero). The status frame ends at the healthy
+    /// latch, so a frame with this bit was refused before the gate passed.
+    pub const GUARD_REFUSED: u32 = 1 << 21;
+    /// `core0::FOREIGN_TAG` is nonzero.
+    pub const FOREIGN_TAG: u32 = 1 << 22;
     /// Word 4 (`core0::INTERRUPTED_PC`) as last sampled came from a nested tick.
     pub const INTERRUPTED_NESTED: u32 = 1 << 23;
     pub const PLAYED: u32 = 1 << 24;
@@ -176,7 +219,10 @@ pub mod code {
     pub const UNIT_MASK: u32 = 0x1f;
     pub const LINE_SHIFT: u32 = 19;
     pub const LINE_MAX: u32 = 0x1fff;
-    /// Stock's exception types: 2 SWI, 3 prefetch abort, 4 data abort, 5 reserved vector.
+    /// The bounded wait's frame: `TASK_MASK`'s bits hold the global lock's tag (0 for a scheduler lock), `CORE1` says the
+    /// holder is core 1, the unit names the site and the line holds the waiting core's running task id.
+    pub const BOUNDED_WAIT: u32 = 6;
+    /// Stock's exception types: 1 undefined, 2 SWI, 3 prefetch abort, 4 data abort, 5 reserved vector, 7 FIQ.
     pub const SVC: u32 = 2;
     /// `xm1_witness_panic::SVC_IMMEDIATE`, checked equal in `target`.
     pub const PANIC_SVC_IMMEDIATE: u32 = 0x57_544e;

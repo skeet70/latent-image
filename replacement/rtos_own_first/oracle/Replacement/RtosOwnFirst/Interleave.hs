@@ -15,7 +15,7 @@ import Data.Maybe (fromMaybe)
 import Data.Word (Word32)
 import qualified Emulation.NativeObservation as N
 import Emulation.NativeObservation (RegionId (..), RunnerStatus (..))
-import Emulation.OwnedCase (CaseId (..), CaseSpec (..), Permission (..), loadObservedBatch, mkRegion, withUncachedAlias, word32le, writeBatch)
+import Emulation.OwnedCase (CaseId (..), CaseRegion (..), CaseSpec (..), Permission (..), loadObservedBatch, mkRegion, withUncachedAlias, word32le, writeBatch)
 import qualified FujiAF.FirstStage as F
 import qualified Replacement.RtosOwnFirst.Assembly as A
 import Replacement.RtosOwnFirst.Oracle
@@ -103,7 +103,8 @@ interleaveWith table body symbols = fmap concat . forM [row | row@(_, wrapper, _
         ( name
         , base
             { caseEntry = N.GuestAddress (fromIntegral callerAddress)
-            , caseRegions = caseRegions base
+            , -- The lock region's alias holds the tick cell.
+              caseRegions = filter (\(CaseRegion region _) -> N.regionIdOf region /= passengerTickId) (caseRegions base)
                 ++ [ mkRegion (RegionId "interleave-caller") (N.GuestAddress (fromIntegral callerAddress)) (B.length code) ReadExecute code
                    , withUncachedAlias (mkRegion lockRegionId (N.GuestAddress 0x000c0000) 0x1000 ReadWrite (B.replicate 0x1000 0))
                    ]

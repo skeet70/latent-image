@@ -490,8 +490,8 @@ qualifySuffix plan releases observation totals = do
     checkPendingEnvelope plan pending
     expect Incomplete (F.pendingEntered pending <= obsInstructions observation)
     case F.pendingSemantic pending of
-      FamilySemantic _ -> either (Left . familyRefusal) Right (F.checkPendingFamily releases pending)
-      SemaphoreSemantic _ -> either (Left . familyRefusal) Right (Sem.checkPendingSemaphore releases pending)
+      FamilySemantic _ -> either (Left . familyRefusal) Right (F.checkPendingFamily (planAcquireSites plan) releases pending)
+      SemaphoreSemantic _ -> either (Left . familyRefusal) Right (Sem.checkPendingSemaphore (planAcquireSites plan) releases pending)
       _ -> Left FamilyLifetime
   expect ObserverError (obsError observation == Nothing && obsMachineError observation == Nothing)
   let milestones = obsMilestones observation

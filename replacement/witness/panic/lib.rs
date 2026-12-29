@@ -27,12 +27,26 @@ pub enum Unit {
     Witness = 0x0f,
     /// The witness stage's thunk at stock `cpu_stack_guard_tick`'s park; the line is the failing task id.
     StackGuard = 0x10,
+    K9Scheduler = 0x11,
+    K10Dispatcher = 0x12,
+    /// The bounded waits' lamp codes, which halt nothing.
+    WaitIrqVector = 0x13,
+    WaitCriticalPair = 0x14,
+    WaitSchedulerAcquire = 0x15,
+    /// Stock's held one-word loops, by interrupt source; the line is the loop's place in `Replacement.Witness.HeldLoops`.
+    HeldSource54 = 0x16,
+    HeldSource57 = 0x17,
+    HeldSource36 = 0x18,
+    HeldSource102 = 0x19,
+    HeldTask = 0x1a,
 }
 
 /// Lines of `Unit::Witness` panics that are not source lines.
 pub mod witness_line {
     /// The scheduled test terminal Task 28 takes once the witness trigger is due.
     pub const TEST_TERMINAL: u32 = 1;
+    /// The same terminal after core 1's step ran in the bank.
+    pub const CORE1_PROVEN: u32 = 2;
 }
 
 /// The panic's ARM svc immediate. No ARM svc in the boot ROM, the two boot records, the two loaders or images 4 to 6

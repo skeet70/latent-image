@@ -11,6 +11,8 @@ module Emulation.OwnedCase
   , CaseRegion (..)
   , mkRegion
   , withUncachedAlias
+  , TimerStore (..)
+  , withCountingTimer
   , CaseSpec (..)
   , IgnoredMemory (..)
   , IgnoredReason (..)
@@ -51,7 +53,7 @@ module Emulation.OwnedCase
 
 import Control.Exception (IOException, evaluate, try)
 import Control.Monad (foldM, forM_, unless, when)
-import Data.Aeson (Value (Bool), object, (.=))
+import Data.Aeson (Value (Bool, Null), object, (.=))
 import qualified Data.ByteString as B
 import Data.Bits (shiftR, (.&.))
 import Data.IORef (modifyIORef', newIORef, readIORef)
@@ -198,6 +200,16 @@ mkRegion ident base size permission bytes =
 withUncachedAlias :: CaseRegion -> CaseRegion
 withUncachedAlias (CaseRegion region permission) =
   CaseRegion region {description = set "uncached_alias" (Bool True) (description region)} permission
+
+-- | A store another bus master makes at the timer's @wraps@-th wrap.
+data TimerStore = TimerStore {timerStoreWraps :: Int, timerStoreAddress :: GuestAddress, timerStoreValue :: Word32}
+
+-- | The region's first word counts up by a step at each guest read and reloads. Kernel cases only.
+withCountingTimer :: Int -> Int -> [TimerStore] -> CaseRegion -> CaseRegion
+withCountingTimer step reload stores (CaseRegion region permission) =
+  CaseRegion region {description = set "timer" timer (description region)} permission
+  where
+    timer = object ["step" .= step, "reload" .= reload, "stores" .= [object ["wraps" .= wraps, "address" .= hexAddress at, "value" .= hexWord32 value] | TimerStore wraps at value <- stores]]
 
 aliased :: CaseRegion -> Bool
 aliased (CaseRegion region _) = regionViewsOf region == UncachedAliasView
@@ -437,6 +449,7 @@ regionJson (Initializers _ slices) caseRegion'@(CaseRegion region permission) =
         )
     ]
     ++ ["uncached_alias" .= True | aliased caseRegion']
+    ++ ["timer" .= timer | let timer = get (description region) "timer", timer /= Null]
 
 artifactJson :: (InitialArtifact -> FilePath) -> InitialArtifact -> Value
 artifactJson file artifact@(InitialArtifact (InitializerId ident) bytes (DigestHex digest)) =

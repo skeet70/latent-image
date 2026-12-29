@@ -1727,6 +1727,7 @@ haskell_library(
         ":bank-allowlist",
         ":stock-stack",
         "//host:base",
+        "//host:bytestring",
         "//host:containers",
     ],
 )
@@ -1741,6 +1742,7 @@ haskell_test(
         "-XGHC2021",
     ],
     deps = [
+        ":bank-allowlist",
         ":stock-stack",
         ":vfp-census",
         "//host:base",

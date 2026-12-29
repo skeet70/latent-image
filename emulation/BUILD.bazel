@@ -2949,6 +2949,22 @@ sh_test(
 )
 
 haskell_library(
+    name = "scheduler-lock-value",
+    srcs = ["Emulation/SchedulerLockValue.hs"],
+    ghcopts = ["-Wall", "-Werror", "-O2"],
+    src_strip_prefix = ".",
+    visibility = ["//visibility:public"],
+    deps = [
+        ":native-adapter",
+        ":native-observation",
+        ":owned-case",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+    ],
+)
+
+haskell_library(
     name = "owned-case",
     srcs = ["Emulation/OwnedCase.hs"],
     ghcopts = [
@@ -4923,6 +4939,7 @@ haskell_library(
         "//replacement/rtos_timer:__pkg__",
     ],
     deps = [
+        ":scheduler-lock-value",
         ":case-sha256",
         ":own-first-pair-lib",
         "//host:aeson",
@@ -4942,6 +4959,7 @@ haskell_binary(
     data = ["//replacement/rtos_scheduler:regions.json"],
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2", "-rtsopts"],
     deps = [
+        ":scheduler-lock-value",
         ":scheduler-pair-lib",
         "//host:aeson",
         "//host:base",
@@ -4976,6 +4994,7 @@ haskell_test(
     srcs = ["SchedulerPairTests.hs"],
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
+        ":scheduler-lock-value",
         ":case-sha256",
         ":own-first-pair-lib",
         ":scheduler-pair-lib",
@@ -5018,6 +5037,7 @@ haskell_test(
     main_file = "SchedulerPairSemaphoreTests.hs",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
+        ":scheduler-lock-value",
         ":case-sha256",
         ":own-first-pair-lib",
         ":scheduler-pair-lib",
@@ -5037,6 +5057,7 @@ haskell_test(
     main_file = "SchedulerPairFamilyTests.hs",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
+        ":scheduler-lock-value",
         ":scheduler-pair-lib",
         "//host:base",
         "//host:bytestring",

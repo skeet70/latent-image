@@ -1,38 +1,58 @@
-//! The K form over K7a's stage: C1T's sixteen words in the same order (the kernel words sit at the same addresses
-//! in K7a), then the K form's own: the tasks' `semaphore_progress::LAST_WAITED` bytes, the whole
-//! `dispatch_runtime.last_error`, both stock exception records' class words and the witness's fault, store,
-//! diagnostic-stream and trigger words. Blocks and code sit in the fixed bank above K7a's task page.
+//! The K form: the words a lost wake and a lost switch are told apart by first, then the rest of C1T's words (the kernel
+//! words sit at the same addresses in the K images), then the K form's own: the tasks' `semaphore_progress::LAST_WAITED`
+//! bytes, the whole `dispatch_runtime.last_error`, both stock exception records' class words and the witness's fault,
+//! store, diagnostic-stream and trigger words. Blocks and code sit in the fixed bank above K7a's task page.
 
 use super::c1;
 use super::task;
-use crate::form::{Field, Form, Gate, StreamWord, Trigger};
+use crate::form::{Field, Form, Gate, GuardWords, StreamWord, Trigger};
 use crate::page::core0;
-use xm1_trace_wire::{display_progress, helper_progress, journal, semaphore_progress, witness_progress};
+use xm1_trace_wire::{dispatch_progress, display_progress, guard_progress, helper_progress, journal, scheduler_progress, semaphore_progress, witness_progress};
 
 const DRAM: u32 = 0x4000_0000;
-const CORE0: u32 = witness_progress::ALIAS | witness_progress::BASE;
+pub(crate) const CORE0: u32 = witness_progress::ALIAS | witness_progress::BASE;
 
 const fn waited(id: u32, shift: u8) -> Field {
     Field::byte(semaphore_progress::ALIAS | (semaphore_progress::BASE + semaphore_progress::LAST_WAITED + id - 1), shift)
 }
 
-const WORDS: [StreamWord; 23] = [
-    c1::WORDS[0],
-    c1::WORDS[1],
-    c1::WORDS[2],
+/// The low halves of running and selected A.
+const TASK_A: StreamWord = &[Field::half(0x4005_4760, 0), Field::half(0x4005_4768, 16)];
+/// K9's last list change and K10's last switch.
+const LASTS: StreamWord = &[
+    Field::list_change(scheduler_progress::ALIAS | (scheduler_progress::BASE + scheduler_progress::LAST), 0),
+    Field::switch(dispatch_progress::ALIAS | (dispatch_progress::BASE + dispatch_progress::LAST), 16),
+];
+/// The low halves of running and selected B.
+const TASK_B: StreamWord = &[Field::half(0x400e_4720, 0), Field::half(0x400e_4728, 16)];
+
+/// `Replacement.Witness.Decode.statusFields` names the first `NAMED_WORDS`.
+pub const NAMED_WORDS: usize = 14;
+
+const WORDS: [StreamWord; 28] = [
+    &[Field::STATUS],
+    c1::GATE_STATES,
+    &[Field::PROGRESS],
     &[Field::word(CORE0 + core0::INTERRUPTED_PC)],
-    c1::WORDS[4],
-    c1::WORDS[5],
-    c1::WORDS[6],
-    c1::WORDS[7],
-    c1::WORDS[8],
-    c1::WORDS[9],
-    c1::WORDS[10],
-    c1::WORDS[11],
-    c1::WORDS[12],
-    c1::WORDS[13],
-    c1::WORDS[14],
-    c1::WORDS[15],
+    TASK_A,
+    LASTS,
+    // Queue link (T+0x00) of task 59.
+    &[Field::word(task(59))],
+    c1::STATES,
+    c1::SCHEDULER,
+    c1::COUNTS,
+    TASK_B,
+    &[Field::word(GUARD.last)],
+    &[Field::word(GUARD.entry)],
+    &[Field::half(GUARD.backup_requests, 0), Field::byte(GUARD.start_status, 16)],
+    // Queue links of tasks 73 and 34.
+    &[Field::word(task(73))],
+    &[Field::word(task(34))],
+    &[Field::word(crate::bus::TICK_CELL)],
+    c1::TICK_NOW,
+    &[Field::word(task(1))],
+    &[Field::word(task(28))],
+    c1::POOL,
     // Last-waited semaphore bytes of tasks 28, 34, 59 and 73.
     &[waited(28, 0), waited(34, 8), waited(59, 16), waited(73, 24)],
     &[Field::word(journal::state::LAST_ERROR_ADDRESS)],
@@ -42,6 +62,13 @@ const WORDS: [StreamWord; 23] = [
     &[Field::word(CORE0 + core0::STORES)],
     &[Field::word(CORE0 + core0::DIAGNOSTIC_STREAM), Field::byte(CORE0 + core0::TRIGGER, 0)],
 ];
+
+const GUARD: GuardWords = GuardWords {
+    last: guard_progress::ALIAS | (guard_progress::BASE + guard_progress::LAST),
+    entry: guard_progress::ALIAS | (guard_progress::BASE + guard_progress::ENTRY),
+    backup_requests: guard_progress::ALIAS | guard_progress::BACKUP_REQUESTS,
+    start_status: guard_progress::ALIAS | guard_progress::START_STATUS,
+};
 
 /// Word 1 (the tick word) of each `helper_progress::USB_TASKS` row.
 const USB_ROW_WORDS: [u32; helper_progress::USB_TASKS.len()] = {
@@ -72,10 +99,12 @@ pub static FORM: Form = Form {
         row_words: USB_ROW_WORDS,
         diagnostic_stream: 0x40a5_b5ec,
     }),
+    guard: Some(GUARD),
     journal: Some([
         display_progress::ALIAS | (display_progress::BASE + display_progress::LAMP_CODE),
         display_progress::ALIAS | (display_progress::BASE + display_progress::LAMP_STORES),
     ]),
+    record_a: 0x4004_f118,
     record_b: 0x400d_f0d8,
     running: [0x4005_4760, 0x400e_4720],
     tasks: [super::TASK_TABLE_A, super::TASK_TABLE_B],

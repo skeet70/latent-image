@@ -42,8 +42,8 @@ symbolPin :: Group -> Domain -> Maybe Digest
 symbolPin group domain = fmap Digest $ case (group,domain) of
   (S1,DomainA) -> Just "b1d316ea80ba5bc7298c608c1e5501764fce8640fd2f8d64fc76572ef38acea0"
   (S1,DomainB) -> Just "7ff40d737fbbcf22c37b8aea5f157ab1d95fd8a1840499e60d8e9e9d26bae2f5"
-  (S2,DomainA) -> Just "8991919d06b1f9776457ef76e863cd1ab72148b16a5ce8be8099c3add46de7fe"
-  (S2,DomainB) -> Just "f2a5abf505d56d23bd918590d951b8301b9aa330d9fc28de92cf9fcac991d4d5"
+  (S2,DomainA) -> Just "178c10a4fb4ab995dbc7cc356908183408641550c15874cc5a16222bc747cead"
+  (S2,DomainB) -> Just "2a3eaadb9ea8fb93c1c28ff3aab7c9df5ed46ea2b7704a2bba94da0d35efe855"
   (S3a,DomainA) -> Just "151d419a020d026200b8649a49929148e41228f40e2534550a1ef5377fe80461"
   (S3a,DomainB) -> Just "09088c69ceb234e2c9d2f6f1781945df4c2c47fbc90613731844ef078b04bc3a"
   (S3b,DomainA) -> Just "b36055c6445b22bc98fd5574e6ac9024bc2e5b4efa7c4145b11c022c3640e1ab"

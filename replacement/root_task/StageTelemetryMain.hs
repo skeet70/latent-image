@@ -29,6 +29,9 @@ import qualified Replacement.Image5Load.Artifact as Image5
 import qualified Replacement.PlainLoad.Artifact as Plain
 import qualified Replacement.Record5Staging as Record5
 import qualified Replacement.RootTask.Artifact as Root
+import qualified Replacement.RootTask.HeldLoops as Loops
+import qualified Replacement.RootTask.NandGuards as Guards
+import qualified Replacement.RootTask.OperationLog as OperationLog
 import qualified Replacement.Saclac.RenderUnit as RenderUnit
 import qualified Replacement.RootTask.WitnessPlacement as Placement
 import Replacement.RootTask.WitnessPlacement (trapFill)
@@ -1715,6 +1718,98 @@ stageColdTasks bootPath sysPath prefix = do
   B.writeFile (work </> "stock-role-ffboot.bin") twin
   writeColdStage bootPath sys owned [("cold-tasks-sd.json", report)]
 
+-- | The K7a images the task-record stage accepts: owned and full stock twin of the frozen `094e4203` bundle, then of
+-- K7a with the shared owned panic (`a2e33ab69`).
+recordParents :: [String]
+recordParents =
+  [ "094e4203196ac217327c45aabb6abff9827d3f73cbfe4a45d2a53d500c7011a8"
+  , "ece4713397577f31b7a7528c53f28f39870c38a6a9701689500dafa59239dbb9"
+  , "9a636f9139c90e49b40f6461ee248f7713935239782e5c6a47ff47c06d733235"
+  , "cf5e460634f6bd36d81f66ab99a5d072d78066609312f97d98b21cc7ee83796e" ]
+
+-- | The loader-A run K7c replaces, stock create `+0x0` through delete `+0x4`, with its digest in the pinned 1.50 loader.
+recordRuns :: [(String, Word32, Int, String)]
+recordRuns = [("records", 0x4d094, 0x214, "89e3ed8985cf511c1b63354096e9a93da2eecf063e61aab274b95e41a148aa23")]
+
+-- | The K7c bank body's link base, after K7b's bank, and the `xm1_trace_wire::task_record_progress` page with its
+-- staged magic, which the build id follows.
+recordBankStart, recordBankEnd, recordPage, recordPageMagic, recordPageBytes :: Word32
+recordBankStart = 0xb23000
+recordBankEnd = 0xb24000
+recordPage = 0xb20400
+recordPageMagic = 0x31505254
+recordPageBytes = 0x20
+
+-- | K7c: loader A's task create and delete as branches over their stock run, the bodies appended to the record at
+-- `recordBankStart`, and the counter page's magic and build id. The record body grows over the counter pages above
+-- the parent's body, K7c's among them; outside their headers that span must be zero. The twin carries a record
+-- without K7c's page header and nothing else.
+composeColdRecords :: B.ByteString -> [B.ByteString] -> B.ByteString -> IO AppendStage
+composeColdRecords parent runs bank = do
+  let header = atOffset parent Layout.imageBase (fromIntegral Layout.headerBytes)
+      first = Layout.imageBase + Layout.headerBytes
+      priorEnd = Layout.imageBase + U.word32At header 8
+      priorBss = U.word32At header 20
+      priorBssEnd = U.word32At header 24
+      priorId = U.word32At header 16
+      start = recordBankStart
+      end = start + fromIntegral (B.length bank)
+      extents = zip recordRuns runs
+      rows = [(at, atOffset parent at bytes, owned) | ((_, at, bytes, _), owned) <- extents]
+      bss = if end <= priorBss then R.Bss priorBss priorBssEnd else R.Bss end end
+      build = R.crc32 (U.putWord32 priorId <> bank <> B.concat [U.putWord32 pc <> new | (pc,_,new) <- rows])
+      headers = [(helperPage, helperPageMagic), (ownFirstPage, ownFirstPageMagic), (taskPage, taskPageMagic)]
+      headerHolds (at, magic) = B.take 4 (atOffset parent at 4) `elem` [U.putWord32 magic, B.replicate 4 0]
+      zeroOutside = all (\at -> B.all (== 0) (atOffset parent at 4))
+        [at | at <- [priorEnd, priorEnd + 4 .. start - 4], not (any (\(page, _) -> at == page || at == page + 4) headers)]
+  H.ensure (length runs == length recordRuns && all (\((_, at, bytes, digest), owned) ->
+      B.length owned == bytes && sha (atOffset parent at bytes) == digest && owned /= atOffset parent at bytes) extents)
+    "the task-record run is not the stock loader's or its linked image differs in length"
+  prior <- checked (R.makeRecord (R.BuildId priorId) (R.BodyBounds first priorEnd) (R.Bss priorBss priorBssEnd)
+    (atOffset parent first (fromIntegral (priorEnd-first))))
+  H.ensure (prior == atOffset parent Layout.imageBase (B.length prior)) "parent record differs from its CRC or bounds"
+  H.ensure (priorEnd <= helperPage && priorEnd .&. 3 == 0 && end <= recordBankEnd && build /= priorId && not (B.null bank)
+    && all headerHolds headers && zeroOutside && B.all (== 0) (atOffset parent start (fromIntegral (recordBankEnd - start))))
+    "the task-record bank body or its counter page is not zero-backed above the parent body and the K5-K7a pages"
+  let body pageHeader = atOffset parent first (fromIntegral (recordPage - first)) <> pageHeader
+        <> atOffset parent (recordPage + 8) (fromIntegral (start - recordPage - 8)) <> bank
+  record <- checked (R.makeRecord (R.BuildId build) (R.BodyBounds first end) bss
+    (body (U.putWord32 recordPageMagic <> U.putWord32 build)))
+  twinRecord <- checked (R.makeRecord (R.BuildId build) (R.BodyBounds first end) bss (body (atOffset parent recordPage 8)))
+  let recordChange = (Layout.imageBase, atOffset parent Layout.imageBase (B.length record), record)
+      twinChange = (Layout.imageBase, atOffset parent Layout.imageBase (B.length twinRecord), twinRecord)
+      R.Bss bssStart bssEnd = bss
+  owned <- composeChanges parent (recordChange : rows)
+  twin <- composeChanges parent [twinChange]
+  ownedCalls <- checked (Charger.prove owned)
+  _ <- checked (Charger.prove twin)
+  let changed = [(Layout.imageBase, Layout.imageBase + Layout.headerBytes), (start, end), (recordPage, recordPage + 8)]
+        ++ [(pc, pc + fromIntegral (B.length new)) | (pc,_,new) <- rows]
+      span' (a, b) = object ["start" .= a, "end" .= b, "parent_sha256" .= sha (atOffset parent a (fromIntegral (b-a))),
+        "owned_sha256" .= sha (atOffset owned a (fromIntegral (b-a)))]
+  pure (AppendStage owned twin (object
+    [ "card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= sha parent
+    , "ffboot_sha256" .= sha owned, "stock_role_ffboot_sha256" .= sha twin, "ffsys_sha256" .= coldSysDigest
+    , "build_id" .= build, "parent_build_id" .= priorId, "charger_callers" .= ownedCalls
+    , "unit_start" .= start, "unit_end" .= end, "body_sha256" .= sha bank, "bss" .= [bssStart, bssEnd]
+    , "page" .= object ["start" .= recordPage, "bytes" .= recordPageBytes, "magic" .= recordPageMagic, "build_id" .= build]
+    , "runs" .= [object ["name" .= name, "start" .= at, "end" .= (at + fromIntegral bytes), "owned_sha256" .= sha owned']
+                | ((name, at, bytes, _), owned') <- extents]
+    , "changed_spans" .= map span' changed ]))
+
+-- | Reads `PREFIX-<run>.bin` for each `recordRuns` entry and `PREFIX-bank.bin`.
+stageColdRecords :: FilePath -> FilePath -> FilePath -> IO ()
+stageColdRecords bootPath sysPath prefix = do
+  parent <- H.readRegular 0x2000000 bootPath
+  sys <- H.readRegular 4096 sysPath
+  runs <- mapM (\(name, _, bytes, _) -> H.readRegular bytes (prefix ++ "-" ++ name ++ ".bin")) recordRuns
+  bank <- H.readRegular (fromIntegral (recordBankEnd - recordBankStart)) (prefix ++ "-bank.bin")
+  H.ensure (sha parent `elem` recordParents && sha sys == coldSysDigest) "the stage requires an admitted parent FFBOOT and FFSYS"
+  AppendStage owned twin report <- composeColdRecords parent runs bank
+  work <- getEnv "XM1_RUN_WORK"
+  B.writeFile (work </> "stock-role-ffboot.bin") twin
+  writeColdStage bootPath sys owned [("cold-records-sd.json", report)]
+
 -- | Whether the parent bytes a bank slice at @start@ needs are zero. A parent body that ends below the counter pages
 -- leaves `[priorEnd, start)` zero outside K5's, K6's and K7a's page heads. A parent body that runs through earlier
 -- bank slices ends at or below @start@, leaves `[priorEnd, start)` zero, and leaves zero the slice's own state spans
@@ -2041,6 +2136,94 @@ stageColdLifecycle bootPath sysPath prefix refreshArgs = do
         Refresh at <$> H.readRegular 0x10000 old <*> H.readRegular 0x10000 new
       _ -> H.failH ("a refresh is ADDRESS=OLD,NEW: " ++ arg)
 
+-- | The images the dispatch stage accepts, with their role: KD1's owned image and its full stock twin.
+dispatchParents :: [(String, LifecycleRole)]
+dispatchParents =
+  [ ("cd1c65811f6799789f41dd1bd79837eae64a6fb8fbc28649e21ce9174bb03161", LifecycleOwned)
+  , ("b74aad0b012c925b1d0e0406fb2dd7a3fd2f07b64b74476f6cb4190e457cfcde", LifecycleTwin) ]
+
+-- | The loader-A runs K10 replaces, with the digest of their stock bytes: the line-120 doorbell and the dispatcher
+-- from save through the IRQ tail. The literal pool at 0x437fc links equal to stock's.
+dispatchRuns :: [(String, Word32, Int, String)]
+dispatchRuns =
+  [ ("doorbell", 0x40b00, 0x24, "8edd45c1e358c6f82c93268353de4c7fbbef0bdb1fb401dbd3b067e32057bf47")
+  , ("dispatcher", 0x43640, 0x19c, "562746765410c613f31dc10c578149d405dfd1ab002d4d8642f4bd82220769ab") ]
+
+-- | The K10 bank's link base and run end, and the `xm1_trace_wire::dispatch_progress` page with its staged magic,
+-- which the build id follows.
+dispatchBankStart, dispatchBankEnd, dispatchPage, dispatchPageMagic, dispatchPageBytes :: Word32
+dispatchBankStart = 0xb27000
+dispatchBankEnd = 0xb28000
+dispatchPage = 0xb20a00
+dispatchPageMagic = 0x31505344
+dispatchPageBytes = 0x100
+
+-- | K10: loader A's dispatcher runs, the route stubs at `dispatchBankStart` and the counter page's magic and build
+-- id. An owned parent takes every change; a twin parent keeps its stock loader and takes the record body. The record
+-- body runs to the bank's end.
+composeColdDispatch :: LifecycleRole -> B.ByteString -> [B.ByteString] -> B.ByteString -> IO AppendStage
+composeColdDispatch role parent runs bank = do
+  let header = atOffset parent Layout.imageBase (fromIntegral Layout.headerBytes)
+      first = Layout.imageBase + Layout.headerBytes
+      priorEnd = Layout.imageBase + U.word32At header 8
+      priorBss = U.word32At header 20
+      priorBssEnd = U.word32At header 24
+      priorId = U.word32At header 16
+      start = dispatchBankStart
+      end = start + fromIntegral (B.length bank)
+      extents = zip dispatchRuns runs
+      runRows = [(at, atOffset parent at bytes, owned) | ((_, at, bytes, _), owned) <- extents]
+      build = R.crc32 (U.putWord32 priorId <> bank <> B.concat [U.putWord32 at <> owned | (at, _, owned) <- runRows])
+      bss = if end <= priorBss then R.Bss priorBss priorBssEnd else R.Bss end end
+  H.ensure (length runs == length dispatchRuns && all (\((_, at, bytes, digest), owned) ->
+      B.length owned == bytes && sha (atOffset parent at bytes) == digest && owned /= atOffset parent at bytes) extents)
+    "a dispatch run is not the stock loader's or its linked image differs in length"
+  prior <- checked (R.makeRecord (R.BuildId priorId) (R.BodyBounds first priorEnd) (R.Bss priorBss priorBssEnd)
+    (atOffset parent first (fromIntegral (priorEnd-first))))
+  H.ensure (prior == atOffset parent Layout.imageBase (B.length prior)) "parent record differs from its CRC or bounds"
+  H.ensure (priorEnd <= start && end <= dispatchBankEnd && build /= priorId && not (B.null bank)
+    && B.all (== 0) (atOffset parent dispatchPage (fromIntegral dispatchPageBytes))
+    && B.all (== 0) (atOffset parent priorEnd (fromIntegral (dispatchBankEnd - priorEnd))))
+    "the dispatch page or bank is not zero-backed"
+  let pageChange = (dispatchPage, atOffset parent dispatchPage 8, U.putWord32 dispatchPageMagic <> U.putWord32 build)
+      bankChange = (start, atOffset parent start (B.length bank), bank)
+      inPlace = pageChange : [row | role == LifecycleOwned, row <- runRows]
+  body <- composeChanges parent (bankChange : inPlace)
+  record <- checked (R.makeRecord (R.BuildId build) (R.BodyBounds first end) bss (atOffset body first (fromIntegral (end-first))))
+  let recordChange = (Layout.imageBase, atOffset parent Layout.imageBase (B.length record), record)
+      outside = [row | row@(at, _, _) <- inPlace, at < first || at >= end]
+      R.Bss bssStart bssEnd = bss
+  owned <- composeChanges parent (recordChange : outside)
+  twin <- composeChanges parent [recordChange]
+  ownedCalls <- checked (Charger.prove owned)
+  _ <- checked (Charger.prove twin)
+  let changed = [(Layout.imageBase, end)] ++ [(pc, pc + fromIntegral (B.length new)) | (pc,_,new) <- outside]
+      span' (a, b) = object ["start" .= a, "end" .= b, "parent_sha256" .= sha (atOffset parent a (fromIntegral (b-a))),
+        "owned_sha256" .= sha (atOffset owned a (fromIntegral (b-a)))]
+  pure (AppendStage owned twin (object
+    [ "card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= sha parent
+    , "ffboot_sha256" .= sha owned, "stock_role_ffboot_sha256" .= sha twin, "ffsys_sha256" .= coldSysDigest
+    , "build_id" .= build, "parent_build_id" .= priorId, "charger_callers" .= ownedCalls
+    , "unit_start" .= start, "unit_end" .= end, "body_sha256" .= sha bank, "bss" .= [bssStart, bssEnd]
+    , "page" .= object ["start" .= dispatchPage, "bytes" .= dispatchPageBytes, "magic" .= dispatchPageMagic, "build_id" .= build]
+    , "runs" .= [object ["name" .= name, "start" .= at, "end" .= (at + fromIntegral bytes), "owned_sha256" .= sha owned']
+                | ((name, at, bytes, _), owned') <- extents]
+    , "changed_spans" .= map span' changed ]))
+
+-- | Reads `PREFIX-<run>.bin` for each `dispatchRuns` entry and `PREFIX-bank.bin`.
+stageColdDispatch :: FilePath -> FilePath -> FilePath -> IO ()
+stageColdDispatch bootPath sysPath prefix = do
+  parent <- H.readRegular 0x2000000 bootPath
+  sys <- H.readRegular 4096 sysPath
+  runs <- mapM (\(name, _, bytes, _) -> H.readRegular bytes (prefix ++ "-" ++ name ++ ".bin")) dispatchRuns
+  bank <- H.readRegular (fromIntegral (dispatchBankEnd - dispatchBankStart)) (prefix ++ "-bank.bin")
+  role <- maybe (H.failH "the stage requires an admitted parent FFBOOT") pure (lookup (sha parent) dispatchParents)
+  H.ensure (sha sys == coldSysDigest) "the stage requires the admitted FFSYS"
+  AppendStage owned twin report <- composeColdDispatch role parent runs bank
+  work <- getEnv "XM1_RUN_WORK"
+  B.writeFile (work </> "stock-role-ffboot.bin") twin
+  writeColdStage bootPath sys owned [("cold-dispatch-sd.json", report)]
+
 -- | The K7b images the cyclic stage accepts: KD1's K7b owned and full stock twin, then (owned) K7b over the three K7a
 -- controls, the K7b lost-boost and FIFO-only controls, and K7b over K5's short-arm control.
 cyclicParents :: [String]
@@ -2061,45 +2244,71 @@ cyclicRuns =
   [ ("cyclic", 0x4be3c, 0x450, "16611bebdb34e2634443a12ad709d5b6402827faaf0f7192dd85c64a87472561")
   , ("records", 0x4d818, 0xe4, "b260051020e91acf597b16c8863542518da6a3ec6442ef0d194ab3c0a7d207b4") ]
 
--- | The K8 bank body's link base, after K7b's [0xb21000,0xb23000) and K7c's [0xb23000,0xb24000), and the
--- `xm1_trace_wire::cyclic_progress` page with its staged magic, which the build id follows.
-cyclicBankStart, cyclicPage, cyclicPageMagic, cyclicPageBytes :: Word32
-cyclicBankStart = 0xb24000
-cyclicPage = 0xb20500
-cyclicPageMagic = 0x31505943
-cyclicPageBytes = 0x84
+-- | A loader-A slice whose bodies are appended to the record at a bank base above the parent body: its stock runs,
+-- bank base, and `xm1_trace_wire` counter page with its staged magic, which the build id follows.
+data BankUnit = BankUnit
+  { unitName :: String
+  , unitRuns :: [(String, Word32, Int, String)]
+  , unitBankStart :: Word32
+  , unitPage :: Word32
+  , unitPageMagic :: Word32
+  , unitPageBytes :: Word32
+  }
 
--- | K8: loader A's cyclic entries over their stock runs, their bodies appended to the record at `cyclicBankStart`,
--- and the counter page's magic and build id. The record body takes the parent's bytes up to the bank: its page heads
--- and earlier bank slices, zero elsewhere. The counter page lies inside the extended body, so the owned body carries
--- its head and the twin's body, otherwise the same, does not.
-composeColdCyclic :: B.ByteString -> [B.ByteString] -> B.ByteString -> IO AppendStage
-composeColdCyclic parent runs bank = do
+-- | K8: the K8 bank body's link base, after K7b's [0xb21000,0xb23000) and K7c's [0xb23000,0xb24000), and
+-- `cyclic_progress`.
+cyclicUnit :: BankUnit
+cyclicUnit = BankUnit "cyclic" cyclicRuns 0xb24000 0xb20500 0x31505943 0x84
+
+-- | The images the scheduler stage accepts: KD1 owned and its full stock twin.
+schedulerParents :: [String]
+schedulerParents =
+  [ "cd1c65811f6799789f41dd1bd79837eae64a6fb8fbc28649e21ce9174bb03161"
+  , "b74aad0b012c925b1d0e0406fb2dd7a3fd2f07b64b74476f6cb4190e457cfcde" ]
+
+-- | K9: the loader-A stock runs it replaces, with the digest of their bytes in the pinned 1.50 loader (acquire and
+-- release; find, insert, remove and reset; prepare; notify, requeue and rotate), its bank above the witness code
+-- [0xb25000,0xb26000), and `scheduler_progress`.
+schedulerUnit :: BankUnit
+schedulerUnit = BankUnit "scheduler"
+  [ ("lock", 0x439d8, 0x64, "cb0ed04d03ce8bf104df507df3367ca871c9ae40144e4df4d3ad1f71cd5e5b2b")
+  , ("lists", 0x43c48, 0x1d0, "5653aaa2798a9448c6efe45ab8bee6cfb8cca92da677351c137bf913749a3c4b")
+  , ("prepare", 0x43f70, 0x2c, "a1896fa2e6f01f65416938a6af09f75ae96b91cfd39b1119aa272f7212c2b203")
+  , ("tail", 0x44018, 0x19c, "6d2a77dfa197d365954ce602ab5a5805d2b73f628dae2cd783cf4a7183b8f134") ]
+  0xb26000 0xb20b00 0x31504353 0x50
+
+-- | The unit's entries over their stock runs, its bodies appended to the record at its bank base, and the counter
+-- page's magic and build id. The record body takes the parent's bytes up to the bank: its page heads and earlier bank
+-- slices, zero elsewhere. The counter page lies inside the extended body, so the owned body carries its head and the
+-- twin's body, otherwise the same, does not.
+composeBankUnit :: BankUnit -> B.ByteString -> [B.ByteString] -> B.ByteString -> IO AppendStage
+composeBankUnit unit parent runs bank = do
   let header = atOffset parent Layout.imageBase (fromIntegral Layout.headerBytes)
       first = Layout.imageBase + Layout.headerBytes
       priorEnd = Layout.imageBase + U.word32At header 8
       priorBss = U.word32At header 20
       priorBssEnd = U.word32At header 24
       priorId = U.word32At header 16
-      start = cyclicBankStart
+      start = unitBankStart unit
       end = start + fromIntegral (B.length bank)
-      extents = zip cyclicRuns runs
+      extents = zip (unitRuns unit) runs
       rows = [(at, atOffset parent at bytes, owned) | ((_, at, bytes, _), owned) <- extents]
       bss = if end <= priorBss then R.Bss priorBss priorBssEnd else R.Bss end end
       build = R.crc32 (U.putWord32 priorId <> bank <> B.concat [U.putWord32 pc <> new | (pc,_,new) <- rows])
-  H.ensure (length runs == length cyclicRuns && all (\((_, at, bytes, digest), owned) ->
+      page = unitPage unit
+  H.ensure (length runs == length (unitRuns unit) && all (\((_, at, bytes, digest), owned) ->
       B.length owned == bytes && sha (atOffset parent at bytes) == digest && owned /= atOffset parent at bytes) extents)
-    "a cyclic run is not the stock loader's or its linked image differs in length"
+    ("a " ++ unitName unit ++ " run is not the stock loader's or its linked image differs in length")
   prior <- checked (R.makeRecord (R.BuildId priorId) (R.BodyBounds first priorEnd) (R.Bss priorBss priorBssEnd)
     (atOffset parent first (fromIntegral (priorEnd-first))))
   H.ensure (prior == atOffset parent Layout.imageBase (B.length prior)) "parent record differs from its CRC or bounds"
   H.ensure (build /= priorId && not (B.null bank) && end <= start + 0x1000
-    && bankSliceClear parent priorEnd start [(cyclicPage, cyclicPage + cyclicPageBytes)]
+    && bankSliceClear parent priorEnd start [(page, page + unitPageBytes unit)]
     && B.all (== 0) (atOffset parent start (fromIntegral (end - start))))
-    "the cyclic bank body or its counter page is not zero-backed above the parent body and its pages"
+    ("the " ++ unitName unit ++ " bank body or its counter page is not zero-backed above the parent body and its pages")
   let below = atOffset parent first (fromIntegral (start-first))
-      pageAt = fromIntegral (cyclicPage - first)
-      pageHead = U.putWord32 cyclicPageMagic <> U.putWord32 build
+      pageAt = fromIntegral (page - first)
+      pageHead = U.putWord32 (unitPageMagic unit) <> U.putWord32 build
   record <- checked (R.makeRecord (R.BuildId build) (R.BodyBounds first end) bss
     (B.take pageAt below <> pageHead <> B.drop (pageAt + 8) below <> bank))
   twinRecord <- checked (R.makeRecord (R.BuildId build) (R.BodyBounds first end) bss (below <> bank))
@@ -2110,7 +2319,7 @@ composeColdCyclic parent runs bank = do
   twin <- composeChanges parent [twinChange]
   ownedCalls <- checked (Charger.prove owned)
   _ <- checked (Charger.prove twin)
-  let changed = [(Layout.imageBase, Layout.imageBase + Layout.headerBytes), (start, end), (cyclicPage, cyclicPage + 8)]
+  let changed = [(Layout.imageBase, Layout.imageBase + Layout.headerBytes), (start, end), (page, page + 8)]
         ++ [(pc, pc + fromIntegral (B.length new)) | (pc,_,new) <- rows]
       span' (a, b) = object ["start" .= a, "end" .= b, "parent_sha256" .= sha (atOffset parent a (fromIntegral (b-a))),
         "owned_sha256" .= sha (atOffset owned a (fromIntegral (b-a)))]
@@ -2119,23 +2328,23 @@ composeColdCyclic parent runs bank = do
     , "ffboot_sha256" .= sha owned, "stock_role_ffboot_sha256" .= sha twin, "ffsys_sha256" .= coldSysDigest
     , "build_id" .= build, "parent_build_id" .= priorId, "charger_callers" .= ownedCalls
     , "unit_start" .= start, "unit_end" .= end, "body_sha256" .= sha bank, "bss" .= [bssStart, bssEnd]
-    , "page" .= object ["start" .= cyclicPage, "bytes" .= cyclicPageBytes, "magic" .= cyclicPageMagic, "build_id" .= build]
+    , "page" .= object ["start" .= page, "bytes" .= unitPageBytes unit, "magic" .= unitPageMagic unit, "build_id" .= build]
     , "runs" .= [object ["name" .= name, "start" .= at, "end" .= (at + fromIntegral bytes), "owned_sha256" .= sha owned']
                 | ((name, at, bytes, _), owned') <- extents]
     , "changed_spans" .= map span' changed ]))
 
--- | Reads `PREFIX-<run>.bin` for each `cyclicRuns` entry and `PREFIX-bank.bin`.
-stageColdCyclic :: FilePath -> FilePath -> FilePath -> IO ()
-stageColdCyclic bootPath sysPath prefix = do
+-- | Reads `PREFIX-<run>.bin` for each of the unit's runs and `PREFIX-bank.bin`, and writes `cold-<name>-sd.json`.
+stageBankUnit :: BankUnit -> [String] -> FilePath -> FilePath -> FilePath -> IO ()
+stageBankUnit unit parents bootPath sysPath prefix = do
   parent <- H.readRegular 0x2000000 bootPath
   sys <- H.readRegular 4096 sysPath
-  runs <- mapM (\(name, _, bytes, _) -> H.readRegular bytes (prefix ++ "-" ++ name ++ ".bin")) cyclicRuns
+  runs <- mapM (\(name, _, bytes, _) -> H.readRegular bytes (prefix ++ "-" ++ name ++ ".bin")) (unitRuns unit)
   bank <- H.readRegular 0x1000 (prefix ++ "-bank.bin")
-  H.ensure (sha parent `elem` cyclicParents && sha sys == coldSysDigest) "the stage requires an admitted parent FFBOOT and FFSYS"
-  AppendStage owned twin report <- composeColdCyclic parent runs bank
+  H.ensure (sha parent `elem` parents && sha sys == coldSysDigest) "the stage requires an admitted parent FFBOOT and FFSYS"
+  AppendStage owned twin report <- composeBankUnit unit parent runs bank
   work <- getEnv "XM1_RUN_WORK"
   B.writeFile (work </> "stock-role-ffboot.bin") twin
-  writeColdStage bootPath sys owned [("cold-cyclic-sd.json", report)]
+  writeColdStage bootPath sys owned [("cold-" ++ unitName unit ++ "-sd.json", report)]
 
 -- | The images the witness controls accept: KD1's test-terminal image (`witness-k-debug` over K5 usb-rows, then the
 -- journal table).
@@ -2373,7 +2582,7 @@ composeColdJournalTable control parent elf named = do
   H.ensure (holdsFileService parent whole) "the parent bank does not hold this file service link"
   declared <- checked (FS.bindJournalRows elf)
   pages <- forM [page | Just page <- map manifestPage manifests] $ \(start, bytes, magic) -> do
-    page <- case [p | p <- Table.catalog, Table.pageBytes p /= 0, Table.pageStart p == start, Table.pageBytes p == bytes, Table.pageMagic p == magic] of
+    page <- case [p | p <- Table.currentGroups, Table.pageBytes p /= 0, Table.pageStart p == start, Table.pageBytes p == bytes, Table.pageMagic p == magic] of
       [p] -> pure p
       _ -> H.failH "a manifest's counter page is not in the journal table catalog"
     H.ensure (magic == 0 || atOffset parent start 4 == U.putWord32 (if owned' then magic else 0))
@@ -2430,7 +2639,7 @@ composeColdJournalTable control parent elf named = do
     , "file_service_elf_sha256" .= sha elf
     , "journal_table" .= object
         [ "start" .= tableAt, "bytes" .= B.length bytes, "group_word" .= Table.tableGroups table
-        , "pages" .= [Table.pageName p | p <- Table.catalog, Table.pageName p `elem` map Table.pageName groups]
+        , "pages" .= [Table.pageName p | p <- Table.currentGroups, Table.pageName p `elem` map Table.pageName groups]
         , "rows" .= [object ["address" .= address, "length" .= len] | Table.Row address len <- Table.tableRows table]
         , "control_rows" .= length controls, "row_bytes" .= used, "row_space" .= space
         , "windows" .= [[low, high] | (low, high) <- FS.rowsWindows declared] ]
@@ -2562,6 +2771,132 @@ stageColdCore1Regions bootPath sysPath prefix twinPath = do
   twinFields <- writeStageTwin parent twinPath (U.word32At parent (fromIntegral Layout.imageBase + 16))
     (U.word32At owned (fromIntegral Layout.imageBase + 16)) twin
   writeColdStage bootPath sys owned [("cold-core1-regions-sd.json", withFields report twinFields)]
+
+-- | Closes stock's operation log in an owned FFBOOT and its full stock twin. `composeColdWitness` copies the record's
+-- build id into the witness block, so this stage precedes it.
+stageColdLogClosed :: FilePath -> FilePath -> FilePath -> IO ()
+stageColdLogClosed bootPath sysPath twinPath = do
+  parent <- H.readRegular 0x2000000 bootPath
+  sys <- H.readRegular 4096 sysPath
+  twinParent <- H.readRegular 0x2000000 twinPath
+  H.ensure (sha sys == coldSysDigest && B.length parent == B.length twinParent) "the stage requires the admitted FFSYS and a twin of the parent's length"
+  let imageId image = U.word32At image (fromIntegral Layout.imageBase + 16)
+      close image = do
+        row@(pc, old, new) <- checked (OperationLog.closeOperationLog image)
+        let build = R.crc32 (B.concat (map U.putWord32 [imageId image, pc, new]))
+        H.ensure (build /= imageId image) "the patch does not change the build id"
+        retagged <- retagTwin (imageId image) build image
+        closed <- composeChanges retagged [(pc, U.putWord32 old, U.putWord32 new)]
+        _ <- checked (Charger.prove closed)
+        pure (row, closed)
+      span' owned (a, b) = object ["start" .= a, "end" .= b, "parent_sha256" .= sha (atOffset parent a (fromIntegral (b-a))),
+        "owned_sha256" .= sha (atOffset owned a (fromIntegral (b-a)))]
+  ((pc, old, new), owned) <- close parent
+  (_, twin) <- close twinParent
+  work <- getEnv "XM1_RUN_WORK"
+  B.writeFile (work </> "stock-role-ffboot.bin") twin
+  writeColdStage bootPath sys owned [("cold-log-closed-sd.json", object
+    [ "card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= sha parent, "twin_parent_ffboot_sha256" .= sha twinParent
+    , "ffboot_sha256" .= sha owned, "stock_role_ffboot_sha256" .= sha twin, "ffsys_sha256" .= coldSysDigest
+    , "build_id" .= imageId owned, "parent_build_id" .= imageId parent
+    , "stock_role_build_id" .= imageId twin, "stock_role_parent_build_id" .= imageId twinParent
+    , "patches" .= [object ["pc" .= pc, "stock" .= old, "owned" .= new]]
+    , "changed_spans" .= map (span' owned) [(Layout.imageBase, Layout.imageBase + Layout.headerBytes), (pc, pc + 4)] ])]
+
+-- | An image with @changes@ made and a record of the new body, its build id drawn from the old one and the changes.
+applyGuardChanges :: B.ByteString -> [Guards.Change] -> IO B.ByteString
+applyGuardChanges image [] = pure image
+applyGuardChanges image changes = do
+  let prior = U.word32At image (fromIntegral Layout.imageBase + 16)
+      build = R.crc32 (B.concat (map U.putWord32 (prior : concat [[Guards.changeAddress c, Guards.changeNew c] | c <- changes])))
+      header = atOffset image Layout.imageBase (fromIntegral Layout.headerBytes)
+      first = Layout.imageBase + Layout.headerBytes
+      end = Layout.imageBase + U.word32At header 8
+      record body = R.makeRecord (R.BuildId body) (R.BodyBounds first end) (R.Bss (U.word32At header 20) (U.word32At header 24))
+      bodyOf boot = atOffset boot first (fromIntegral (end - first))
+  held <- checked (record prior (bodyOf image))
+  H.ensure (held == atOffset image Layout.imageBase (B.length held)) "the parent's record differs from its CRC, bounds or build id"
+  H.ensure (build /= prior) "the changes do not change the build id"
+  changed <- composeChanges image [(Guards.changeAddress c, U.putWord32 (Guards.changeOld c), U.putWord32 (Guards.changeNew c)) | c <- changes]
+  new <- checked (record build (bodyOf changed))
+  let headerBytes = fromIntegral Layout.headerBytes
+  final <- composeChanges changed [(Layout.imageBase, header, B.take headerBytes new)]
+  _ <- checked (Charger.prove final)
+  pure final
+
+guardChangeRows :: [Guards.Change] -> [Value]
+guardChangeRows changes = [object ["address" .= Guards.changeAddress c, "old" .= Guards.changeOld c, "new" .= Guards.changeNew c] | c <- changes]
+
+-- | Publishes `Guards.guardChanges` in an owned FFBOOT and its full stock twin. It follows `cold-log-closed` and, like
+-- it, precedes `cold-witness`.
+stageColdNandGuards :: Guards.RowSet -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdNandGuards rows bootPath sysPath twinPath = do
+  parent <- H.readRegular 0x2000000 bootPath
+  sys <- H.readRegular 4096 sysPath
+  twinParent <- H.readRegular 0x2000000 twinPath
+  H.ensure (sha sys == coldSysDigest && B.length parent == B.length twinParent) "the stage requires the admitted FFSYS and a twin of the parent's length"
+  changes <- checked (Guards.guardChanges rows parent)
+  twinChanges <- checked (Guards.guardChanges rows twinParent)
+  H.ensure (changes == twinChanges) "the owned image and its twin take different changes"
+  owned <- applyGuardChanges parent changes
+  twin <- applyGuardChanges twinParent changes
+  let imageId image = U.word32At image (fromIntegral Layout.imageBase + 16)
+      span' (a, b) = object ["start" .= a, "end" .= b, "parent_sha256" .= sha (atOffset parent a (fromIntegral (b-a))),
+        "owned_sha256" .= sha (atOffset owned a (fromIntegral (b-a)))]
+  work <- getEnv "XM1_RUN_WORK"
+  B.writeFile (work </> "stock-role-ffboot.bin") twin
+  writeColdStage bootPath sys owned [("cold-nand-guards-sd.json", object
+    [ "card_use" .= ("emulator-only" :: String), "rows" .= show rows, "parent_ffboot_sha256" .= sha parent, "twin_parent_ffboot_sha256" .= sha twinParent
+    , "ffboot_sha256" .= sha owned, "stock_role_ffboot_sha256" .= sha twin, "ffsys_sha256" .= coldSysDigest
+    , "build_id" .= imageId owned, "parent_build_id" .= imageId parent
+    , "stock_role_build_id" .= imageId twin, "stock_role_parent_build_id" .= imageId twinParent
+    , "patches" .= guardChangeRows changes
+    , "changed_spans" .= map span' ([(Layout.imageBase, Layout.imageBase + Layout.headerBytes) | not (null changes)]
+        ++ mergeWords (map Guards.changeAddress changes)) ])]
+  where
+    mergeWords (a : rest) = go a (a + 4) rest
+    mergeWords [] = []
+    go low high (a : rest) | a == high = go low (a + 4) rest
+                           | otherwise = (low, high) : go a (a + 4) rest
+    go low high [] = [(low, high)]
+
+-- | Publishes `Loops.heldLoopChanges` in an owned FFBOOT that carries the witness's fault path. The twin keeps stock's loops.
+stageColdHeldLoops :: FilePath -> FilePath -> FilePath -> IO ()
+stageColdHeldLoops bootPath sysPath twinPath = do
+  parent <- H.readRegular 0x2000000 bootPath
+  sys <- H.readRegular 4096 sysPath
+  twin <- H.readRegular 0x2000000 twinPath
+  H.ensure (sha sys == coldSysDigest && B.length parent == B.length twin) "the stage requires the admitted FFSYS and a twin of the parent's length"
+  stockFault <- checked (branch Call witnessFault 0x41668)
+  H.ensure (U.word32At parent (fromIntegral witnessFault) /= stockFault && U.word32At parent (fromIntegral witnessFaultB) == 0xeafffffe)
+    "the parent does not carry the witness's fault path"
+  (occupied, changes) <- checked (Loops.heldLoopChanges parent)
+  owned <- applyGuardChanges parent changes
+  let imageId image = U.word32At image (fromIntegral Layout.imageBase + 16)
+      span' (a, b) = object ["start" .= a, "end" .= b, "parent_sha256" .= sha (atOffset parent a (fromIntegral (b-a))),
+        "owned_sha256" .= sha (atOffset owned a (fromIntegral (b-a)))]
+      sites = [(at, at + 4) | at <- map Guards.changeAddress changes, not (any (\(low, high) -> low <= at && at < high) occupied)]
+  work <- getEnv "XM1_RUN_WORK"
+  B.writeFile (work </> "stock-role-ffboot.bin") twin
+  writeColdStage bootPath sys owned [("cold-held-loops-sd.json", object
+    [ "card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= sha parent, "ffboot_sha256" .= sha owned
+    , "stock_role_ffboot_sha256" .= sha twin, "ffsys_sha256" .= coldSysDigest
+    , "build_id" .= imageId owned, "parent_build_id" .= imageId parent, "stock_role_build_id" .= imageId twin
+    , "patches" .= guardChangeRows changes
+    , "occupied" .= [object ["start" .= low, "end" .= high] | (low, high) <- occupied]
+    , "changed_spans" .= map span' ((Layout.imageBase, Layout.imageBase + Layout.headerBytes) : occupied ++ sites) ])]
+
+-- | A guarded image that forces one refusal on every boot.
+stageColdNandGuardsControl :: Guards.Control -> FilePath -> FilePath -> IO ()
+stageColdNandGuardsControl control bootPath sysPath = do
+  parent <- H.readRegular 0x2000000 bootPath
+  sys <- H.readRegular 4096 sysPath
+  H.ensure (sha sys == coldSysDigest) "the stage requires the admitted FFSYS"
+  changes <- checked (Guards.controlChanges control parent)
+  boot <- applyGuardChanges parent changes
+  writeColdStage bootPath sys boot [("cold-nand-guards-control-sd.json", object
+    [ "card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= sha parent, "ffboot_sha256" .= sha boot
+    , "build_id" .= U.word32At boot (fromIntegral Layout.imageBase + 16), "patches" .= guardChangeRows changes ])]
 
 -- | @report@ with @fields@ added or replaced.
 withFields :: Value -> [Pair] -> Value
@@ -2794,8 +3129,11 @@ main = getArgs >>= \args -> case args of
   ["cold-own-first", parentBoot, parentSys, prefix] -> stageColdOwnFirst parentBoot parentSys prefix
   ["cold-tasks", parentBoot, parentSys, prefix] -> stageColdTasks parentBoot parentSys prefix
   "cold-lifecycle" : parentBoot : parentSys : prefix : refreshes -> stageColdLifecycle parentBoot parentSys prefix refreshes
+  ["cold-records", parentBoot, parentSys, prefix] -> stageColdRecords parentBoot parentSys prefix
   ["cold-witness", parentBoot, parentSys, prefix] -> stageColdWitness parentBoot parentSys prefix
-  ["cold-cyclic", parentBoot, parentSys, prefix] -> stageColdCyclic parentBoot parentSys prefix
+  ["cold-cyclic", parentBoot, parentSys, prefix] -> stageBankUnit cyclicUnit cyclicParents parentBoot parentSys prefix
+  ["cold-scheduler", parentBoot, parentSys, prefix] -> stageBankUnit schedulerUnit schedulerParents parentBoot parentSys prefix
+  ["cold-dispatch", parentBoot, parentSys, prefix] -> stageColdDispatch parentBoot parentSys prefix
   ["cold-witness-control", control, parentBoot, parentSys] -> stageWitnessControl control parentBoot parentSys
   "cold-journal-table" : parentBoot : parentSys : elf : manifests@(_ : _) ->
     stageColdJournalTable TableOnly parentBoot parentSys elf manifests
@@ -2809,6 +3147,10 @@ main = getArgs >>= \args -> case args of
     stageColdJournalTable OverBudgetControl parentBoot parentSys elf manifests
   ["cold-core1-regions", parentBoot, parentSys, prefix] -> stageColdCore1Regions parentBoot parentSys prefix Nothing
   ["cold-core1-regions", parentBoot, parentSys, prefix, twin] -> stageColdCore1Regions parentBoot parentSys prefix (Just twin)
+  ["cold-log-closed", parentBoot, parentSys, twin] -> stageColdLogClosed parentBoot parentSys twin
+  ["cold-held-loops", parentBoot, parentSys, twin] -> stageColdHeldLoops parentBoot parentSys twin
+  ["cold-nand-guards", rows, parentBoot, parentSys, twin] | Just set <- Guards.parseRowSet rows -> stageColdNandGuards set parentBoot parentSys twin
+  ["cold-nand-guards-control", name, parentBoot, parentSys] | Just control <- Guards.parseControl name -> stageColdNandGuardsControl control parentBoot parentSys
   ["root-startup-resident", image5, image5Symbols, plain, plainSymbols, parentBoot, parentSys, dat, image4] -> do
     image5Artifact <- linked 388 image5 image5Symbols
     plainArtifact <- linked 244 plain plainSymbols
@@ -2861,10 +3203,17 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-own-first PARENT_FFBOOT PARENT_FFSYS K6_A_PREFIX"
       ,"       stage-root-telemetry cold-tasks PARENT_FFBOOT PARENT_FFSYS K7A_A_PREFIX"
       ,"       stage-root-telemetry cold-lifecycle PARENT_FFBOOT PARENT_FFSYS K7B_A_PREFIX [ADDRESS=OLD_BIN,NEW_BIN]..."
+      ,"       stage-root-telemetry cold-records PARENT_FFBOOT PARENT_FFSYS K7C_A_PREFIX"
       ,"       stage-root-telemetry cold-witness PARENT_FFBOOT PARENT_FFSYS WITNESS_K_PREFIX"
       ,"       stage-root-telemetry cold-cyclic PARENT_FFBOOT PARENT_FFSYS K8_A_PREFIX"
+      ,"       stage-root-telemetry cold-scheduler PARENT_FFBOOT PARENT_FFSYS K9_A_PREFIX"
+      ,"       stage-root-telemetry cold-dispatch PARENT_FFBOOT PARENT_FFSYS K10_A_PREFIX"
       ,"       stage-root-telemetry cold-witness-control (withhold-2d | held-lock | nested-fault | timer-stopped | udf | prefetch-abort | core1-fault | core1-prefetch-abort | core1-prefetch-no-copy | core1-data-abort | park-loop | stack-guard | handler-hang | terminal-off) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry (cold-journal-table | cold-journal-table-exception-words | cold-journal-table-outside-control | cold-journal-table-over-budget-control | cold-journal-table-exception-words-control) PARENT_FFBOOT PARENT_FFSYS FILE_SERVICE_ELF STAGE_MANIFEST..."
+      ,"       stage-root-telemetry cold-log-closed PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
+      ,"       stage-root-telemetry cold-held-loops PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
+      ,"       stage-root-telemetry cold-nand-guards (none | nand | nand-backup) PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
+      ,"       stage-root-telemetry cold-nand-guards-control (write-pages | write-pages-dma | write-transfer | erase-block | erase-repeated | map-erase) GUARDED_FFBOOT GUARDED_FFSYS"
       ,"       stage-root-telemetry cold-core1-regions PARENT_FFBOOT PARENT_FFSYS CORE1_REGIONS_A_PREFIX [TWIN_FFBOOT]"
       ,"       stage-root-telemetry (cold-file-service | cold-journal-read-probe | cold-journal-write-probe) PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF"
       ,"       stage-root-telemetry cold-journal-startup-probe PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
