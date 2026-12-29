@@ -25,9 +25,11 @@ import System.FilePath ((</>))
 
 data Variant = LampOff | Core1Lamp deriving (Eq)
 
--- | `ParkLoop` and `StackGuardTrip` are KD1's `cold-witness-control` controls of the same names.
+-- | `ParkLoop` and `StackGuardTrip` are KD1's `cold-witness-control` controls of the same names. `NestedFault` is
+-- `ForcedUdf` with an `svc #0x1010` in the stock log routine that follows W2. `Core1Fault` makes the panel call, then
+-- submits loader B's first panic thunk to core 1.
 data Control = NoControl | TimeScaled | Line56Withheld | PanelWithheld | Core0Hang | Core0HandlerHang | ForcedThunk | ForcedBankSvc | ForcedUdf
-  | ParkLoop | StackGuardTrip
+  | ParkLoop | StackGuardTrip | NestedFault | Core1Fault
   deriving (Eq, Enum, Bounded)
 
 controlName :: Control -> String
@@ -42,6 +44,8 @@ controlName ForcedBankSvc = "bank-svc"
 controlName ForcedUdf = "udf"
 controlName ParkLoop = "park-loop"
 controlName StackGuardTrip = "stack-guard"
+controlName NestedFault = "nested-fault"
+controlName Core1Fault = "core1-fault"
 
 data Kind = W1 | W3 | W2 | WitnessCode | StateBlock | Thunk | ThunkBranch | GuardThunk | GuardBranch | BankSvc | ControlPatch
   deriving (Eq, Enum, Bounded, Show)
@@ -133,11 +137,15 @@ fillRuns boot = go 0
       | otherwise = go (i + 1)
     at i = fromIntegral (4 * i)
 
--- | The extents patches place over the retired fill, adjacent ones joined.
+-- | W2's private stacks at their loader addresses.
+stackSpans :: [(Word32, Word32)]
+stackSpans = [(top - stackBytes, top) | alias <- [stackTopA, stackTopB], let top = alias .&. 0xbfffffff]
+
+-- | W2's private stacks and the extents patches place over the retired fill, adjacent ones joined.
 occupiedSpans :: [Patch] -> [(Word32, Word32)]
-occupiedSpans patches = foldr join [] (sortOn fst
+occupiedSpans patches = foldr join [] (sortOn fst (stackSpans ++
   [ (patchAddress p, patchAddress p + fromIntegral (B.length (patchAfter p)))
-  | p <- patches, patchBefore p == fill (B.length (patchBefore p) `div` 4) ])
+  | p <- patches, patchBefore p == fill (B.length (patchBefore p) `div` 4) ]))
   where
     join (low, high) ((next, end) : rest) | high == next = (low, end) : rest
     join run rest = run : rest
@@ -218,7 +226,18 @@ controlPatches bank control = case control of
   ForcedUdf -> Right [single ControlPatch 0x6d3114 blxR3 trapFill]
   ParkLoop -> Right [single ControlPatch 0x6d3114 blxR3 selfLoop]
   StackGuardTrip -> Right [single ControlPatch 0x69cc34 0x1a000001 0xe320f000]
+  NestedFault -> Right [single ControlPatch 0x6d3114 blxR3 trapFill, single ControlPatch 0x41670 0xe1a06001 bankSvc]
+  Core1Fault -> do
+    call <- branchTo True 0x6d3114 core1Stub
+    submit <- branchTo True (core1Stub + 32) 0x6b0aa8
+    let site = fst thunkRunB
+        -- push {r4, lr}; blx r3; mov r4, r0; cpu_submit_call(1, site, sp, 8); mov r0, r4; pop {r4, pc}
+        stub = [ 0xe92d4010, blxR3, 0xe1a04000, 0xe3a00001, movr1 0xe3001000 site, movr1 0xe3401000 (site `shiftR` 16)
+               , 0xe1a0200d, 0xe3a03008, submit, 0xe1a00004, 0xe8bd8010 ]
+    Right [single ControlPatch 0x6d3114 blxR3 call, Patch ControlPatch core1Stub (fill (length stub)) (words32 stub)]
   where
+    core1Stub = thunksEnd (fst thunkRunA) panicSitesA + fromIntegral (4 * length stackGuardThunkWords)
+    movr1 opcode value = opcode .|. (value .&. 0xf000) `shiftL` 4 .|. value .&. 0xfff
     blxR3 = 0xe12fff33
     jump branch = [single ControlPatch 0x6d3114 blxR3 branch]
 
@@ -336,6 +355,8 @@ stageC1T [variantName, halfBit, controlArg, specimenPath, aPath, bPath, bankPath
   bank <- H.readRegular 0x100000 bankPath
   (patches, config) <- checked (patchList (Inputs variant half control a b bank))
   staged <- checked (compose specimen patches)
+  H.ensure (and [B.take (fromIntegral (high - low)) (B.drop (fromIntegral low) staged) == fill (fromIntegral (high - low) `div` 4)
+      | (low, high) <- stackSpans]) "a W2 stack leaves the retired fill or meets a patch"
   H.ensure (confined specimen staged patches) "a byte outside the declared patches differs"
   let row p = object (["kind" .= kindName (patchKind p), "address" .= hex (patchAddress p), "bytes" .= B.length (patchAfter p)]
         ++ if B.length (patchAfter p) <= 16
