@@ -4085,6 +4085,7 @@ haskell_library(
         "//host:bytestring",
         "//host:filepath",
         "//replacement/file_service:native-lib",
+        "//replacement/root_task:guard-windows-lib",
         "//transport:camera-core",
     ],
 )
