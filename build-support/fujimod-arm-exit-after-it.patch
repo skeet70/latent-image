@@ -1,0 +1,45 @@
+Subject: Give ARM instructions their exit check after a Thumb IT block
+
+Applies to pinned engine 3d90035d7d8d651e126f89f94f30765506e6f53f after every
+preceding patch in build-support/fujimod.nix.
+
+The Thumb translator sets uc->no_exit_request inside an IT block and the ARM
+translator never cleared it. ARM instructions translated after a Thumb block
+that ends inside one were built without the exit check behind their
+instruction hook. A hook that performs the instruction and advances PC, such
+as the CP14 identity read, then had its result overwritten by QEMU's own:
+core 0 read identity 0 and took the kernel's lock as core 1.
+
+--- a/crates/emulator-cpu-unicorn/src/rprofile/core/tests.rs
++++ b/crates/emulator-cpu-unicorn/src/rprofile/core/tests.rs
+@@ -2019,6 +2019,19 @@
+ }
+ 
+ #[test]
++fn an_arm_identity_read_translated_after_a_thumb_it_block_keeps_its_value() {
++    let memory = Memory::default();
++    let cpu = processor(&memory);
++    cpu.map_zeroed(0x1000, 0x2000, 7).unwrap();
++    // CMP r0, r0; IT EQ; BXEQ lr. The block ends inside the IT block.
++    cpu.write_memory(0x1000, &[0x80, 0x42, 0x08, 0xbf, 0x70, 0x47]).unwrap();
++    // MRC p14, 0, r1, c2, c0, 0; WFI
++    words(&cpu, 0x2000, &[0xee121e10, 0xe320f003]);
++    set(&cpu, arm::CORE[14], 0x2000);
++    run(&cpu, 0x1001, 10).unwrap();
++    assert_eq!(get(&cpu, arm::CORE[1]), 0x55aa);
++}
++#[test]
+ fn substitution_answers_privileged_identity_and_event_registers_only_while_enabled() {
+     let code = [
+         0xee100f10, // mrc p15,0,r0,c0,c0,0 (MIDR)
+--- a/crates/emulator-cpu-unicorn/vendor/unicorn/qemu/target/arm/translate.c
++++ b/crates/emulator-cpu-unicorn/vendor/unicorn/qemu/target/arm/translate.c
+@@ -11543,6 +11543,8 @@
+         dc->base.pc_next += 4;
+         dc->uc->embedder_insn_decision = dc->uc->embedder_insn_filter
+             ? dc->uc->embedder_insn_filter(dc->uc->embedder_filter_user, dc->pc_curr, insn) : 1;
++        // Translating a Thumb IT block leaves this set.
++        dc->uc->no_exit_request = false;
+         gen_execution_refusal(dc);
+         bool preservation = dc->uc->embedder_preservation &&
+                             (dc->uc->embedder_insn_decision & 8);
