@@ -308,10 +308,12 @@ ownedRoot boot = case branchTarget 0x69d160 (wordAt boot 0x69d160) of
 data Control
   = ForceIssuer Guard  -- ^ owned Root104 calls the issuer once before it opens the record service
   | ForceMapErase  -- ^ the first block-map build erases its last block
+  | ForceFifo  -- ^ every SPI0 FIFO-control store takes the masked path
 
 parseControl :: String -> Maybe Control
 parseControl name
   | name == "map-erase" = Just ForceMapErase
+  | name == "fifo-control" = Just ForceFifo
   | otherwise = case [guard' | guard' <- nandGuards, guardIndex guard' >= 12, guardName guard' == map dash name] of
       [guard'] -> Just (ForceIssuer guard')
       _ -> Nothing
@@ -331,6 +333,7 @@ controlChanges control boot = do
       (classify, classifyCode) <- forLastBlock 0x6feb60 0x6fbd2c controlCode 0xe3a00001  -- mov r0, #1
       (decode, decodeCode) <- forLastBlock 0x6feba8 0x6fe9b0 (controlCode + 24) 0xe30f0fff  -- movw r0, #0xffff
       place [classify, decode] (classifyCode ++ decodeCode)
+    ForceFifo -> place [Change 0xaef534 0xe1b0c821 0xe3b0c001] []  -- lsrs r12, r1, #16 to movs r12, #1
     ForceIssuer guard' -> do
       root <- ownedRoot boot
       site <- case [pc | pc <- [root, root + 4 .. root + 0x400], callsTo boot pc 0x6ac2b4] of

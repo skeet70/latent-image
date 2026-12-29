@@ -2801,6 +2801,7 @@ stageColdChanges reportName twinTakes fields changesOf bootPath sysPath twinPath
   twinParent <- H.readRegular 0x2000000 twinPath
   H.ensure (sha sys == coldSysDigest && B.length parent == B.length twinParent) "the stage requires the admitted FFSYS and a twin of the parent's length"
   (occupied, changes) <- checked (changesOf parent)
+  H.ensure (not (null changes)) "the stage changes nothing"
   owned <- applyGuardChanges parent changes
   twin <- if twinTakes == TwinKeepsParent then pure twinParent else do
     twinChanges <- checked (changesOf twinParent)
@@ -2818,8 +2819,8 @@ stageColdChanges reportName twinTakes fields changesOf bootPath sysPath twinPath
     , "stock_role_build_id" .= imageId twin, "stock_role_parent_build_id" .= imageId twinParent
     , "patches" .= guardChangeRows changes
     , "occupied" .= [object ["start" .= low, "end" .= high] | (low, high) <- occupied]
-    , "changed_spans" .= map span' ([(Layout.imageBase, Layout.imageBase + Layout.headerBytes) | not (null changes)]
-        ++ mergeWords (sort (map Guards.changeAddress changes))) ] ++ fields))]
+    , "changed_spans" .= map span' ((Layout.imageBase, Layout.imageBase + Layout.headerBytes)
+        : mergeWords (sort (map Guards.changeAddress changes))) ] ++ fields))]
   where
     mergeWords (a : rest) = go a (a + 4) rest
     mergeWords [] = []
@@ -3224,7 +3225,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-log-closed PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-held-loops PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-nand-guards (none | nand | nand-backup) PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
-      ,"       stage-root-telemetry cold-nand-guards-control (write-pages | write-pages-dma | write-transfer | erase-block | erase-repeated | map-erase) GUARDED_FFBOOT GUARDED_FFSYS"
+      ,"       stage-root-telemetry cold-nand-guards-control (write-pages | write-pages-dma | write-transfer | erase-block | erase-repeated | map-erase | fifo-control) GUARDED_FFBOOT GUARDED_FFSYS"
       ,"       stage-root-telemetry cold-core1-regions PARENT_FFBOOT PARENT_FFSYS CORE1_REGIONS_A_PREFIX [TWIN_FFBOOT]"
       ,"       stage-root-telemetry (cold-file-service | cold-journal-read-probe | cold-journal-write-probe) PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF"
       ,"       stage-root-telemetry cold-journal-startup-probe PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
