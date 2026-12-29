@@ -1,0 +1,76 @@
+{
+  "unit": "runtime_helpers",
+  "summary": "Image 4's string, memory, decimal and integer-divide helpers.",
+  "classification": "linked",
+  "rows": [
+    {
+      "id": "runtime_helpers-stock-entry",
+      "shim": "Naked bodies at the stock helper entries that keep each stock twin's scratch registers and flags",
+      "kind": "veneer or carrier at a stock address",
+      "other_side": "every stock caller in images 4, 5 and 6",
+      "owned": "no",
+      "removal": "every stock caller is owned, and owned callers use the compiler's own helpers",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/runtime_helpers:image4-integer",
+          "kind": "export",
+          "symbols": [
+            "xm1_rt_ascii_lower",
+            "xm1_rt_ascii_upper",
+            "xm1_rt_compare_bytes",
+            "xm1_rt_copy_bytes",
+            "xm1_rt_fill_bytes",
+            "xm1_rt_fill_u16",
+            "xm1_rt_fill_u32",
+            "xm1_rt_format_decimal",
+            "xm1_rt_idiv",
+            "xm1_rt_idiv_by_zero",
+            "xm1_rt_idiv_nonzero",
+            "xm1_rt_idivmod",
+            "xm1_rt_ldivmod",
+            "xm1_rt_ldivmod_nonzero",
+            "xm1_rt_string16_append",
+            "xm1_rt_string16_compare",
+            "xm1_rt_string16_copy_end",
+            "xm1_rt_string16_copy_padded",
+            "xm1_rt_string16_length",
+            "xm1_rt_string_append",
+            "xm1_rt_string_append_bounded",
+            "xm1_rt_string_compare",
+            "xm1_rt_string_compare_bounded",
+            "xm1_rt_string_compare_bounded_ignoring_case",
+            "xm1_rt_string_copy_end",
+            "xm1_rt_string_copy_padded",
+            "xm1_rt_string_equal",
+            "xm1_rt_string_equal_ignoring_case",
+            "xm1_rt_string_find_first",
+            "xm1_rt_string_find_last",
+            "xm1_rt_string_find_string",
+            "xm1_rt_string_length",
+            "xm1_rt_string_starts_with",
+            "xm1_rt_uldivmod",
+            "xm1_rt_uldivmod_by_zero",
+            "xm1_rt_uldivmod_long"
+          ],
+          "contract": "replacement/runtime_helpers/contract.json",
+          "requirement": "Each entry stays at its stock address with its stock register contract."
+        },
+        {
+          "image": "//replacement/runtime_helpers:image4-integer",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_stock_idiv0"
+          ],
+          "contract": "replacement/runtime_helpers/image4-integer.ld",
+          "requirement": "A 32-bit divide by zero branches to loader A's trap at 0x43614."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}

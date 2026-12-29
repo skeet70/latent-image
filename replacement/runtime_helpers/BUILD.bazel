@@ -1,0 +1,146 @@
+load("@rules_haskell//haskell:defs.bzl", "haskell_binary", "haskell_library", "haskell_test")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_staticlib")
+
+package(default_visibility = ["//visibility:public"])
+
+_SRCS = [
+    "src/decimal.rs",
+    "src/divide.rs",
+    "src/memory.rs",
+    "src/string.rs",
+    "src/string16.rs",
+]
+
+# Each run spans whole stock extents, unused words filled with `udf`.
+_RUNS = ["strings", "strings16", "divide32", "divide64"]
+
+[
+    xm1_rust_staticlib(
+        name = "image4-integer%s-rust" % variant,
+        src = "src/lib.rs",
+        crate_name = "xm1_runtime_helpers",
+        data = _SRCS,
+        opt_level = "2",
+        rustc_flags = flags,
+    )
+    for variant, flags in [
+        ("", []),
+        ("-mutants", ["--cfg", "'feature=\"mutants\"'"]),
+    ]
+]
+
+[
+    xm1_rust_elf(
+        name = "image4-integer%s" % variant,
+        rust_staticlib = ":image4-integer%s-rust" % variant,
+        entry = "xm1_rt_fill_u32",
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
+        link_script = "image4-integer.ld",
+    )
+    for variant in ["", "-mutants"]
+]
+
+[
+    genrule(
+        name = "image4-integer%s-runs" % variant,
+        srcs = [":image4-integer%s.elf" % variant],
+        outs = ["image4-integer%s-%s.bin" % (variant, run) for run in _RUNS],
+        cmd = " && ".join([
+            "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j .%s $(location :image4-integer%s.elf) $(location image4-integer%s-%s.bin)" % (run, variant, variant, run)
+            for run in _RUNS
+        ]),
+        tools = ["@lab_llvm//:bin/llvm-objcopy"],
+    )
+    for variant in ["", "-mutants"]
+]
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = glob(["*.json", "*.ld"]) + ["BUILD.bazel"],
+    visibility = ["//replacement/shim_check:__pkg__"],
+)
+
+_GHCOPTS = ["-XGHC2021", "-Wall", "-Werror", "-O2"]
+
+haskell_library(
+    name = "runtime-helpers-contract",
+    srcs = ["Replacement/RuntimeHelpers/Contract.hs"],
+    src_strip_prefix = ".",
+    ghcopts = _GHCOPTS,
+    deps = [
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+    ],
+)
+
+haskell_test(
+    name = "runtime-helpers-contract-tests",
+    srcs = ["ContractTests.hs"],
+    args = ["$(rootpath contract.json)"],
+    data = ["contract.json"],
+    ghcopts = _GHCOPTS,
+    deps = [
+        ":runtime-helpers-contract",
+        "//host:base",
+        "//host:bytestring",
+    ],
+)
+
+haskell_library(
+    name = "runtime-helpers-cases",
+    srcs = [
+        "oracle/Replacement/RuntimeHelpers/Cases.hs",
+        "oracle/Replacement/RuntimeHelpers/Cost.hs",
+    ],
+    src_strip_prefix = "oracle",
+    ghcopts = _GHCOPTS,
+    deps = ["//host:base", "//host:bytestring"],
+)
+
+haskell_binary(
+    name = "runtime-helpers-oracle",
+    srcs = ["oracle/Main.hs"],
+    main_file = "oracle/Main.hs",
+    args = [
+        "--runner",
+        "$(rootpath //emulation:native-runner)",
+        "--contract",
+        "$(rootpath contract.json)",
+        "--symbols",
+        "$(rootpath :image4-integer.symbols)",
+    ] + [
+        argument
+        for role, variant in [("owned", ""), ("mutant", "-mutants")]
+        for run in _RUNS
+        for argument in ["--%s-%s" % (role, run), "$(rootpath :image4-integer%s-%s.bin)" % (variant, run)]
+    ],
+    data = [
+        "contract.json",
+        ":image4-integer.symbols",
+        ":image4-integer-runs",
+        ":image4-integer-mutants-runs",
+        "//emulation:native-runner",
+    ] + [
+        ":image4-integer%s-%s.bin" % (variant, run)
+        for variant in ["", "-mutants"]
+        for run in _RUNS
+    ],
+    ghcopts = _GHCOPTS,
+    deps = [
+        ":runtime-helpers-cases",
+        ":runtime-helpers-contract",
+        "//emulation:cached-native-batch",
+        "//emulation:case-sha256",
+        "//emulation:native-observation",
+        "//emulation:owned-case",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host:directory",
+        "//host:filepath",
+        "//host:host-support",
+    ],
+)

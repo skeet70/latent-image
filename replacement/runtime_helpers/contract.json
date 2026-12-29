@@ -1,0 +1,62 @@
+{
+  "stock_image4_sha256": "f2e2acab892dafeed85171f6870a411f0a2d5eae10921b86a24630d401dcff16",
+  "differences": {
+    "link-register-value": "lr holds a different address inside the helper. Stock leaves its last internal return address.",
+    "cached-copy-by-words": "A word-aligned copy of 8 to 1,024 bytes with both addresses below 0x40000000 loads and stores words where stock uses halfwords.",
+    "divide-scratch": "Scratch registers hold the owned algorithm's values. No direct stock caller reads them after the call.",
+    "divide-flags": "The flags come from the owned algorithm. No direct stock caller reads them after the call.",
+    "divide-keeps-r12": "r12 keeps the caller's value where stock overwrites it for a divisor above 32 bits.",
+    "decimal-scratch": "r1, r2, r3, r12, lr and the flags hold the owned body's values.",
+    "decimal-store-order": "The digits and padding are stored once, from the end, where stock pads the whole width and then stores the digits over it."
+  },
+  "helpers": [
+    { "symbol": "xm1_rt_string_copy_end", "extents": [["0x00721b04", "0x00721b40"]] },
+    { "symbol": "xm1_rt_string_copy_padded", "extents": [["0x00721b40", "0x00721bac"]] },
+    { "symbol": "xm1_rt_string_append", "extents": [["0x00721bac", "0x00721bdc"]], "registers": { "lr": "link-register-value" } },
+    { "symbol": "xm1_rt_string_append_bounded", "extents": [["0x00721bdc", "0x00721c64"]] },
+    { "symbol": "xm1_rt_string_compare", "extents": [["0x00721c64", "0x00721cb8"]] },
+    { "symbol": "xm1_rt_string_equal", "extents": [["0x00721cb8", "0x00721cd0"]], "registers": { "lr": "link-register-value" } },
+    { "symbol": "xm1_rt_string_starts_with", "extents": [["0x00721cd0", "0x00721d58"]] },
+    { "symbol": "xm1_rt_ascii_upper", "extents": [["0x00721d58", "0x00721d78"]] },
+    { "symbol": "xm1_rt_string_equal_ignoring_case", "extents": [["0x00721d78", "0x00721dd4"]], "registers": { "lr": "link-register-value" } },
+    { "symbol": "xm1_rt_ascii_lower", "extents": [["0x00721dd4", "0x00721df4"]] },
+    { "symbol": "xm1_rt_string_compare_bounded", "extents": [["0x00721df4", "0x00721e8c"]] },
+    { "symbol": "xm1_rt_string_compare_bounded_ignoring_case", "extents": [["0x00721e8c", "0x00721f30"]], "registers": { "lr": "link-register-value" } },
+    { "symbol": "xm1_rt_string_length", "extents": [["0x00721f30", "0x00721f6c"]] },
+    { "symbol": "xm1_rt_string_find_first", "extents": [["0x00721f6c", "0x00721fc0"]] },
+    { "symbol": "xm1_rt_string_find_last", "extents": [["0x00721fc0", "0x00722004"]] },
+    { "symbol": "xm1_rt_string_find_string", "extents": [["0x00722004", "0x00722054"]], "registers": { "lr": "link-register-value" } },
+    { "symbol": "xm1_rt_copy_bytes", "extents": [["0x00722054", "0x00722178"]], "stores": "cached-copy-by-words" },
+    { "symbol": "xm1_rt_fill_u16", "extents": [["0x00722178", "0x007221a0"]] },
+    { "symbol": "xm1_rt_fill_u32", "extents": [["0x007221a0", "0x007221c8"]] },
+    { "symbol": "xm1_rt_fill_bytes", "extents": [["0x007221c8", "0x00722218"]], "registers": { "lr": "link-register-value" } },
+    {
+      "symbol": "xm1_rt_format_decimal",
+      "extents": [["0x00722218", "0x0072232c"]],
+      "registers": { "r1": "decimal-scratch", "r2": "decimal-scratch", "r3": "decimal-scratch", "r12": "decimal-scratch", "lr": "decimal-scratch", "cpsr": "decimal-scratch" },
+      "stores": "decimal-store-order"
+    },
+    { "symbol": "xm1_rt_compare_bytes", "extents": [["0x0072232c", "0x007223e4"]] },
+    { "symbol": "xm1_rt_string16_copy_end", "extents": [["0x00722954", "0x00722990"]] },
+    { "symbol": "xm1_rt_string16_append", "extents": [["0x00722990", "0x007229c0"]], "registers": { "lr": "link-register-value" } },
+    { "symbol": "xm1_rt_string16_compare", "extents": [["0x007229c0", "0x00722a14"]] },
+    { "symbol": "xm1_rt_string16_length", "extents": [["0x00722a14", "0x00722a50"]] },
+    { "symbol": "xm1_rt_string16_copy_padded", "extents": [["0x00722a50", "0x00722abc"]] },
+    {
+      "symbol": "xm1_rt_idiv",
+      "extents": [["0x0089aa90", "0x0089abb8"]],
+      "registers": { "r1": "divide-scratch", "r2": "divide-scratch", "r3": "divide-scratch" }
+    },
+    { "symbol": "xm1_rt_idivmod", "extents": [["0x0089abb8", "0x0089abd8"]] },
+    {
+      "symbol": "xm1_rt_ldivmod",
+      "extents": [["0x0089be8c", "0x0089bed0"], ["0x0089bf94", "0x0089c484"]],
+      "registers": { "r12": "divide-keeps-r12", "cpsr": "divide-flags" }
+    },
+    {
+      "symbol": "xm1_rt_uldivmod",
+      "extents": [["0x0089bed0", "0x0089bf94"], ["0x0089c484", "0x0089c950"]],
+      "registers": { "r12": "divide-keeps-r12", "cpsr": "divide-flags" }
+    }
+  ]
+}
