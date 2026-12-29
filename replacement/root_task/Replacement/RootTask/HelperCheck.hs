@@ -7,6 +7,8 @@ module Replacement.RootTask.HelperCheck
   , runSpace
   , checkBlock
   , checkRows
+  , witnessSpaces
+  , witnessUpdate
   , Control (..)
   , controlChanges
   ) where
@@ -90,6 +92,31 @@ checkRows boot runs = do
       | otherwise = bytes
     slice :: Word32 -> Word32 -> B.ByteString
     slice start bytes = B.take (fromIntegral bytes) (B.drop (fromIntegral start) boot)
+    check ok message = unless ok (Left message)
+
+-- | Each run of a checked image's witness, start and bytes, with the bounded waits' bank (`witness-spin.ld`) last.
+witnessSpaces :: [(Word32, Word32)]
+witnessSpaces = [(runAddress run, runSpace run) | run <- [minBound .. maxBound]] ++ [(0xb28000, 0x800)]
+
+-- | The words that take an image from the witness link it holds to a later one, the runs in `witnessSpaces`' order. Refused: an
+-- image that does not hold the old runs with zeros after them, and a link that changes a run outside the banks.
+witnessUpdate :: B.ByteString -> [B.ByteString] -> [B.ByteString] -> Either String [Change]
+witnessUpdate boot old new = do
+  check (length old == length witnessSpaces && length new == length witnessSpaces) "a run is missing"
+  concat <$> traverse update (zip3 witnessSpaces old new)
+  where
+    update ((start, space), was, is)
+      | was == is = [] <$ check (held start was == was) (at start " does not hold the old run")
+      | otherwise = do
+          let padded run = run <> B.replicate (fromIntegral space - B.length run) 0
+          check (start `elem` banks) (at start " is outside the banks and changes")
+          check (all (\run -> B.length run `mod` 4 == 0 && B.length run <= fromIntegral space) [was, is]) (at start " leaves its space")
+          check (held start (padded was) == padded was) (at start " does not hold the old run")
+          pure [Change (start + offset) before after | offset <- [0, 4 .. space - 4]
+            , let { before = wordAt (padded was) offset; after = wordAt (padded is) offset }, before /= after]
+    held start run = B.take (B.length run) (B.drop (fromIntegral start) boot)
+    banks = [runAddress Bank, runAddress Check, 0xb28000]
+    at start message = "0x" ++ showHex start message
     check ok message = unless ok (Left message)
 
 -- | A fault the check must report in the emulator.

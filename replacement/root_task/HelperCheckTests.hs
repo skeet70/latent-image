@@ -8,7 +8,7 @@ import Data.Either (isLeft)
 import Data.List (sortOn)
 import Data.Word (Word32)
 import Replacement.RootTask.HelperCheck
-import Replacement.RootTask.NandGuards (Guard (..), backupGuard, jump, nandGuards)
+import Replacement.RootTask.NandGuards (Change (..), Guard (..), backupGuard, jump, nandGuards)
 import Replacement.RootTask.WitnessPlacement (coreGateWords, trapFill, witnessRetiredRuns)
 import System.Exit (exitFailure)
 
@@ -41,12 +41,19 @@ main = do
       with part = image (part : parts')
       written = checkRows parent runs
       after = either (const parent) (foldl place parent . snd) written
+      place :: B.ByteString -> (Word32, B.ByteString, B.ByteString) -> B.ByteString
       place bytes (at, old, new)
         | B.take (B.length old) (B.drop (fromIntegral at) bytes) == old && B.length old == B.length new =
             B.take (fromIntegral at) bytes <> new <> B.drop (fromIntegral at + B.length new) bytes
         | otherwise = B.empty
       held address count = B.take count (B.drop (fromIntegral (address :: Word32)) after)
       refused name boot = (name, isLeft (checkRows boot runs))
+      waits = B.replicate 0x20 0x33
+      checked = place after (0xb28000, B.replicate 0x20 0, waits)
+      held' = runs ++ [waits]
+      replaced at run = [if start == at then run else was | ((start, _), was) <- zip witnessSpaces held']
+      shorter = B.replicate 0x10 0x44
+      updated = foldl (\bytes (Change at old new) -> place bytes (at, le old, le new)) checked <$> witnessUpdate checked held' (replaced 0xb25000 shorter)
       checks =
         [ ("each run is in its place", and [B.isPrefixOf bytes (held (runAddress run) (B.length bytes)) | (run, bytes) <- zip [minBound .. maxBound] runs])
         , ("nothing of the parent's witness is left behind the shorter runs", B.all (== 0) (held 0xb25040 0xfc0) && B.all (== 0) (held 0xb29840 0x3c0))
@@ -62,7 +69,13 @@ main = do
         , refused "bytes where the check goes" (with (0xb29000, B.singleton 1))
         , refused "bytes in core 0's result block" (with (0xb206d3, B.singleton 1))
         , refused "bytes in core 1's result block" (with (0xa5b0f0, B.singleton 1))
-        , ("a run past its space", isLeft (checkRows parent (B.replicate 0x1004 1 : drop 1 runs))) ]
+        , ("a run past its space", isLeft (checkRows parent (B.replicate 0x1004 1 : drop 1 runs)))
+        , ("an update puts the new run in place, zeros after it, and nothing else", updated == Right (place checked (0xb25000, B.replicate 0x40 1, shorter <> B.replicate 0x30 0)))
+        , ("an update to the same link changes nothing", (null <$> witnessUpdate checked held' held') == Right True)
+        , ("an update refuses an image with another witness", isLeft (witnessUpdate (place checked (0xb25004, le 0x01010101, le 0)) held' (replaced 0xb25000 shorter)))
+        , ("an update refuses bytes after the old run", isLeft (witnessUpdate (place checked (0xb25040, le 0, le 1)) held' (replaced 0xb25000 shorter)))
+        , ("an update refuses a changed run outside the banks", isLeft (witnessUpdate checked held' (replaced 0x4a570 shorter)))
+        , ("an update refuses a run past its space", isLeft (witnessUpdate checked held' (replaced 0xb28000 (B.replicate 0x804 1)))) ]
       failures = [name | (name, False) <- checks]
   mapM_ (putStrLn . ("FAIL " ++)) failures
   unless (null failures) exitFailure

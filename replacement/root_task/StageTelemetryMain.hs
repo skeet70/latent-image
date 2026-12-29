@@ -3344,6 +3344,18 @@ stageColdHelperCheck bootPath sysPath prefix = do
         | (at, old, new) <- rows, offset <- [0, 4 .. B.length new - 4]]
       ++ [Guards.Change at (word at) new | (at, new) <- table])) bootPath sysPath bootPath
 
+-- | Replaces a checked image's witness by a later link. Each prefix names the runs of `witness-check-runs`, each bank
+-- `witness-spin-bank.bin`.
+stageColdWitnessUpdate :: (FilePath, FilePath) -> (FilePath, FilePath) -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdWitnessUpdate oldPaths newPaths bootPath sysPath twinPath = do
+  let link (prefix, bank) = (++) <$> forM [minBound .. maxBound] (\part -> H.readRegular (fromIntegral (Check.runSpace part)) (prefix ++ "-" ++ Check.runName part ++ ".bin"))
+        <*> ((: []) <$> H.readRegular 0x800 bank)
+      digests runs = [object ["start" .= start, "bytes" .= B.length bytes, "sha256" .= sha bytes] | ((start, _), bytes) <- zip Check.witnessSpaces runs]
+  old <- link oldPaths
+  new <- link newPaths
+  stageColdChanges "cold-witness-update-sd.json" TwinKeepsParent ["old_runs" .= digests old, "runs" .= digests new]
+    (\parent -> (,) [] <$> Check.witnessUpdate parent old new) bootPath sysPath twinPath
+
 -- | The frames an image's witness sends besides the status stream, for `replacement/witness/lamp-frames-json.sh`.
 printLampFrames :: FilePath -> IO ()
 printLampFrames bootPath = do
@@ -3676,6 +3688,8 @@ main = getArgs >>= \args -> case args of
   ["cold-root-image", "owned", parentBoot, parentSys, prefix] -> stageColdRootImage RootImage.Owned RootImage.RestoringExit parentBoot parentSys prefix
   ["cold-helper-check", parentBoot, parentSys, prefix] -> stageColdHelperCheck parentBoot parentSys prefix
   ["lamp-frames", boot] -> printLampFrames boot
+  ["cold-witness-update", oldPrefix, oldBank, newPrefix, newBank, parentBoot, parentSys, twin] ->
+    stageColdWitnessUpdate (oldPrefix, oldBank) (newPrefix, newBank) parentBoot parentSys twin
   ["cold-helper-check-control", "loader-a-compare", mutants, parentBoot, parentSys] -> do
     mutantRun <- H.readRegular 4096 mutants
     stageColdHelperCheckControl (Check.LoaderACompare mutantRun) parentBoot parentSys
@@ -3745,6 +3759,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-held-loops PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-helper-check PARENT_FFBOOT PARENT_FFSYS WITNESS_CHECK_PREFIX"
       ,"       stage-root-telemetry lamp-frames FFBOOT"
+      ,"       stage-root-telemetry cold-witness-update OLD_CHECK_PREFIX OLD_SPIN_BANK NEW_CHECK_PREFIX NEW_SPIN_BANK CHECKED_FFBOOT CHECKED_FFSYS STOCK_ROLE_FFBOOT"
       ,"       stage-root-telemetry cold-helper-check-control (loader-a-compare LOADER_A_MUTANTS_MEMORY_RUN | probe-without-it) CHECKED_FFBOOT CHECKED_FFSYS"
       ,"       stage-root-telemetry cold-nand-guards (none | nand | nand-backup) PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-nand-guards-control (write-pages | write-pages-dma | write-transfer | erase-block | erase-repeated | map-erase | fifo-control) GUARDED_FFBOOT GUARDED_FFSYS"
