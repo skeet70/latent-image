@@ -66,7 +66,7 @@ fn masked_or_handler() -> bool {
 }
 
 /// The first panic of a task: what USB reads, and domain B's exception record, from which core 0's leaf repeats a lamp
-/// frame while the camera runs. Class 7 with a site whose bit 0 is clear is this panic
+/// frame while the camera runs. Class 5 with a site whose bit 0 is clear is this panic
 /// (`Replacement.Witness.Decode`). Returns when the kernel refuses the sleep.
 #[cfg(xm1_root_panic)]
 #[allow(unsafe_code)]
@@ -76,7 +76,7 @@ fn record_and_park(site: usize, line: u32) {
     struct Record { count: AtomicU32, site: AtomicU32, line: AtomicU32 }
     const EXCEPTION_CLASS: *mut u32 = 0x400d_f0d8 as *mut u32;
     const EXCEPTION_PC: usize = 0x40 / 4;
-    const SOFTWARE: u32 = 7;
+    const SOFTWARE: u32 = 5;
     const PARK_MS: u32 = 1000;
     unsafe extern "C" {
         static XM1_ROOT_PANIC: Record;

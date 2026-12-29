@@ -35,7 +35,7 @@ data Control
   | MaskedPanic -- ^ Task 42 panics with IRQ masked.
   | HandlerPanic -- ^ The interrupt exit panics.
   | GuardDamage -- ^ Task 42 clears the lowest word of Task 43's stack before each burst.
-  | ThumbAbort -- ^ Task 42 loads from an unaligned address in Thumb state.
+  | ThumbAbort -- ^ Task 42 loads from stock's no-access window at 0x1450000 in Thumb state.
   | ThumbService -- ^ Task 42 makes an svc in Thumb state.
   deriving (Eq, Show)
 
@@ -54,7 +54,7 @@ controlWords control symbol imageWord = do
         HandlerPanic -> panicking panics
         GuardDamage -> -- ldr r12, [pc, #4]; str r12, [r12]; ldr pc, [pc]
           [0xe59fc004, 0xe58cc000, 0xe59ff000, taskStack, burst .|. 1]
-        ThumbAbort -> inThumb 0xc8062001 -- movs r0, #1; ldmia r0!, {r1, r2}
+        ThumbAbort -> [0xe3a00000, 0xe3400145] ++ inThumb 0xbf006800 -- mov r0, #0; movt r0, #0x145; ldr r0, [r0]; nop
         ThumbService -> inThumb 0xbf00df4e -- svc #0x4e; nop
       start = core1Stub - 4 * fromIntegral (length code)
       stays = 0xfa000000 .|. ((burst - site - 8) `shiftR` 2 .&. 0xffffff)
@@ -77,7 +77,7 @@ imageStart = 0xb3e000
 -- | The admitted parent FFBOOT, and `root-image-fits-link.bin`.
 parentDigest, linkDigest :: String
 parentDigest = "6666a02117482a478b7dd23bf3bbc40aa4cefd6dd9ed797417fbe26571bfc2c8"
-linkDigest = "a69282c9108ca9542f797b1205d8ee17bd647f7e6ab310f4fdcfa71c9e9523ab"
+linkDigest = "4248326d73d57b65aa2dd3a776d0d5fe4e95af9b5a7d368b537df690e4a70daf"
 
 -- | In the retired run "blocks", at its end; the held loops fill it from `0x4b518` up.
 exitStub, core1Stub :: Word32
@@ -116,9 +116,9 @@ core1Words =
   , 0xe5821000 -- str r1, [r2]
   , 0 ] -- done: b to the word the hook replaced
 
--- | An exception class no vector has, in the three bits the witness sends.
+-- | The class of the vector at 0x14, which ARMv7-R does not take.
 thumbOnCore1 :: Word32
-thumbOnCore1 = 7
+thumbOnCore1 = 5
 
 -- | Tasks 42 and 43 and each task a callback of Root runs on (`root1-callbacks.tsv`). Task 45, on core 1, keeps its stock
 -- callback.

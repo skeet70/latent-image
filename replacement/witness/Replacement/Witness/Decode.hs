@@ -232,13 +232,13 @@ trappedAt exception word = (case exception of
     thumb = testBit word 0
     pc = clearBit word 0
 
--- | What domain B's exception record holds with class 7, which no vector writes: Root's core-1 tick stub, or Root's panic
+-- | What domain B's exception record holds with class 5, the vector at 0x14 that ARMv7-R does not take: Root's core-1 tick stub, or Root's panic
 -- handler in a task, which records the address after the call that panicked (`replacement/saclac/root_image`).
 data SoftwareFault = Core1Thumb Word32 | RootPanic Word32 deriving (Eq, Show)
 
 softwareFault :: FaultCode -> Word32 -> Maybe SoftwareFault
 softwareFault code word
-  | codeClass code /= 7 || codeCore code /= 1 = Nothing
+  | codeClass code /= 5 || codeCore code /= 1 = Nothing
   | testBit word 0 = Just (Core1Thumb (clearBit word 0))
   | otherwise = Just (RootPanic word)
 
