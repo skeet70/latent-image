@@ -78,6 +78,9 @@ impl LensAccess for EmulatorOnly {
 pub enum PeerError {
     /// Not posted: the policy refuses the request's lens effect.
     LensSafetyContract(LensEffect),
+    /// Not posted: the separate Root image takes no picture (`xm1_saclac_interface::still_sequence`).
+    #[cfg(xm1_root_placed)]
+    StillSequence,
     /// The kernel refused the post and reported it as 0x72503c does.
     Refused(PostError),
 }
@@ -91,6 +94,8 @@ impl<'c, P: Poster, L: LensAccess> PeerPorts<'c, P, L> {
     pub fn new(poster: &'c P, lens: L) -> Self { Self { poster, lens } }
 
     fn post(&self, operation: PeerOperation, parameters: Parameters<'_>) -> Result<(), PeerError> {
+        #[cfg(xm1_root_placed)]
+        if xm1_saclac_interface::still_sequence(operation) { return Err(PeerError::StillSequence); }
         let effect = lens_effect(operation);
         if !self.lens.admits(effect) {
             #[cfg(xm1_c1)]
