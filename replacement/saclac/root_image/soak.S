@@ -5,13 +5,14 @@
 @   +0x00 messages Task 43 staged           +0x10 wrong soak results
 @   +0x04 Task 43: 1 waiting, 2 running     +0x14 exits with IT set, to the task they interrupted
 @   +0x08 ticks Task 43 waited              +0x18 exits with IT set, after a switch
-@   +0x0c soak bursts of 2 * PAIRS results  +0x1c the last wrong result, or a refused start's status
+@   +0x0c soak bursts, short and long in turn  +0x1c the last wrong result, or a refused start's status
     .syntax unified
 
     .equ SOAK_TASK, 42              @ never created by stock; the class word 0x7cae40 puts it on core 0
     .equ SOAK_PRIORITY, 14          @ one above the idle tasks
     .equ SOAK_STACK_BYTES, 0x400
-    .equ PAIRS, 20480             @ about 2.8 ms, longer than the 2.5 ms between interrupts
+    .equ SHORT_PAIRS, 14336
+    .equ LONG_PAIRS, 26624        @ 3.6 ms: past the timer interrupt 2.8 ms after a burst's start, which returns to this task
     .equ TICK_MS, 10
 
     .macro arm_function name
@@ -47,7 +48,9 @@
 
     arm_function xm1_root_soak
     ldr r4, =XM1_ROOT_RECORD
-1:  mov r0, #PAIRS
+    mov r5, #SHORT_PAIRS
+1:  mov r0, r5
+    eor r5, r5, #(SHORT_PAIRS ^ LONG_PAIRS)
     blx xm1_root_soak_burst
     cmp r0, #0
     ldrne r2, [r4, #0x10]
