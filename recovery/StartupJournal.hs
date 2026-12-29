@@ -365,7 +365,8 @@ stateJson block = object (
   ++ ["task_records" .= taskRecordsJson p | p <- inTable "task_records"]
   ++ ["scheduler" .= schedulerJson p | p <- inTable "scheduler"]
   ++ ["dispatch" .= dispatchJson p | p <- inTable "dispatch"]
-  ++ ["nand_guard" .= nandGuardJson (pageWord p 0) | p <- inTable "nand_guard"])
+  ++ ["guard" .= guardJson (pageWord p 0) (pageWord p 4) | p <- inTable "guard"]
+  ++ ["guard_requests" .= object ["backup" .= pageWord p 0, "backup_expected" .= (3 :: Word32)] | p <- inTable "guard_requests"])
   where
     at :: Int -> Word32
     at offset = if offset `div` 4 < length block then block !! (offset `div` 4) else 0
@@ -428,9 +429,10 @@ stateJson block = object (
            , "nested_ticks" .= object ["priorities" .= [priority | priority <- [0 .. 15 :: Int], testBit (pageWord p 0x94) priority], "deepest" .= (pageWord p 0x94 `shiftR` 16)] ]])
     -- The two global-lock sites hold a tag, the scheduler site a lock value.
     waitHolder i word = if i == (2 :: Word32) then H.holderText (H.lockHolder word) else hex word
-    -- The refusals, saturating at 255, over the core and the return address of the last refused caller.
-    nandGuardJson word = object
-      [ "refusals" .= (word `shiftR` 24), "last_core" .= ((word `shiftR` 23) .&. 1), "last_caller" .= hex (4 * (word .&. 0x7fffff)) ]
+    -- `guard_progress`: the last refused entry and field, then the refusals, saturating at 255, over the core and the
+    -- return address of the last refused caller.
+    guardJson entry word = object
+      [ "last_entry" .= (if entry == 0 then Nothing else Just (entry `shiftR` 24 - 1)), "last_field" .= hex (entry .&. 0xffffff), "refusals" .= (word `shiftR` 24), "last_core" .= ((word `shiftR` 23) .&. 1), "last_caller" .= hex (4 * (word .&. 0x7fffff)) ]
     -- K7c's words. A call word is op << 24 (1 create, 2 reset delete, 3 clear delete) over r0 bits 0..24 when entered,
     -- over status byte << 16 | slot when returned; an entered call that differs from the returned one stopped inside the
     -- body.

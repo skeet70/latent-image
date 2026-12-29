@@ -68,8 +68,10 @@ catalog =
   -- K9 `scheduler_progress` and K10 `dispatch_progress`: `LAST`, the stall spans.
   , Page "scheduler" 0xb20b00 0x50 0x31504353 [(0x008, 0x04)] uncached
   , Page "dispatch" 0xb20a00 0x100 0x31505344 [(0x008, 0x04)] uncached
-  -- The NAND guards' last refusal, in the last word of the copier's bank window. It has no staged magic.
-  , Page "nand_guard" 0xb20bfc 4 0 [(0x000, 4)] uncached ]
+  -- `guard_progress`: the persistence guard's last refusal, then its count of backup-register writes asked for. Neither
+  -- has a staged magic.
+  , Page "guard" 0xb20bf8 8 0 [(0x000, 8)] uncached
+  , Page "guard_requests" 0xadc004 4 0 [(0x000, 4)] uncached ]
 
 -- | Domain A's VFP owner word through its cached address (core 0 writes it through the write-back cache), then the
 -- exception-record class words of domains A and B through the uncached alias.

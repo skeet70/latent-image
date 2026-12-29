@@ -84,7 +84,7 @@ pub mod journal {
     pub const RING_HEADER_BYTES: u32 = 32;
     pub const RECORDS_OFFSET: u32 = TRACE_OFFSET + TRACE_BYTES + RING_HEADER_BYTES;
     /// Keep-first; records past `CAPACITY` continue in the wrapping ring.
-    pub const CAPACITY: u32 = 53;
+    pub const CAPACITY: u32 = 52;
     pub const RECORDS_BYTES: u32 = CAPACITY * super::RECORD_BYTES;
     /// Record size, capacity, first stored sequence, written.
     pub const WRAP_HEADER_BYTES: u32 = 16;
@@ -305,8 +305,8 @@ pub mod journal_rows {
     pub const CORE1_SETTLED: u32 =
         ALIAS | (super::core1_regions::BASE + super::core1_regions::SETTLED + super::core1_regions::DONE);
     /// Through the uncached alias: the K2 to K4 counter pages and the run from K5's page through K9's. Then the
-    /// three single words and the core-1 settled record's head.
-    pub const WINDOWS: [[u32; 2]; 8] = [
+    /// three single words, the core-1 settled record's head and the backup guard's request count.
+    pub const WINDOWS: [[u32; 2]; 9] = [
         [ALIAS | super::queue_progress::BASE, ALIAS | (super::queue_progress::BASE + super::queue_progress::BYTES)],
         [ALIAS | super::semaphore_progress::BASE, ALIAS | (super::semaphore_progress::BASE + super::semaphore_progress::BYTES)],
         [ALIAS | super::flag_progress::BASE, ALIAS | (super::flag_progress::BASE + super::flag_progress::BYTES)],
@@ -315,6 +315,7 @@ pub mod journal_rows {
         [EXCEPTION_CLASS[0], EXCEPTION_CLASS[0] + 4],
         [EXCEPTION_CLASS[1], EXCEPTION_CLASS[1] + 4],
         [CORE1_SETTLED, CORE1_SETTLED + super::core1_regions::SAMPLED - super::core1_regions::DONE],
+        [ALIAS | super::guard_progress::BACKUP_REQUESTS, (ALIAS | super::guard_progress::BACKUP_REQUESTS) + 4],
     ];
     /// The slot bytes rows fill.
     pub const ROWS: u32 = super::journal::STATE_OFFSET + super::journal::state::ROWS;

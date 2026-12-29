@@ -115,7 +115,7 @@ spec images label row =
         , mkRegion (RegionId "bank") (ga 0xb28000) (B.length bank) ReadExecute bank
         , mkRegion (RegionId "try-lock") (ga tryLock) 12 ReadExecute tryLockCode
         , mkRegion (RegionId "waiter") (ga waiterSite) 4 ReadExecute (le [0xe12fff1e])
-        , withTimer timerStep timerReload releases (mkRegion (RegionId "tick-timer") (ga 0xfff91000) 8 ReadOnly (le [0, fromIntegral timerReload]))
+        , withCountingTimer timerStep timerReload releases (mkRegion (RegionId "tick-timer") (ga 0xfff91000) 8 ReadOnly (le [0, fromIntegral timerReload]))
         , mkRegion (RegionId "global-lock") (ga 0x400c0800) 0x10 ReadWrite (le [0, if lock == globalLock then held else 0, 0, 0])
         , mkRegion (RegionId "scheduler-locks") (ga 0x400545c0) 8 ReadWrite (le [if lock == schedulerLock then held else 0, 0])
         , mkRegion (RegionId "locks-b") (ga 0x400e4580) 8 ReadOnly (le [fromMaybe 0 (lookup 0x400e4580 (rowSpr row)), 0])
@@ -155,8 +155,8 @@ spec images label row =
     critical = install criticalBase [(0x723690, run "critical") | rowRole row /= Stock] (B.take 0xd8 (B.drop (fromIntegral (criticalBase - 0x61c400)) (image4 images)))
     bank = run "bank"
     functions = sortOn fst
-      [ (0x40204, 0x40368), (0x427b8, 0x427d4), (0x427d4, 0x427fc), (0x42828, 0x42830), (0x439d8, 0x43a14), (0x4b434, 0x4b448)
-      , (criticalBase, 0x7236b0), (0xb28000, 0xb28000 + fromIntegral (B.length bank)), (tryLock, tryLock + 12) ]
+      [ (0x40204, 0x40258), (0x40258, 0x402a0), (0x402a0, 0x40368), (0x427b8, 0x427d4), (0x427d4, 0x427fc), (0x42828, 0x42830), (0x439d8, 0x43a14), (0x4b434, 0x4b448)
+      , (criticalBase, 0x723678), (0x723678, 0x7236b0), (0xb28000, 0xb28010), (0xb28010, 0xb28000 + fromIntegral (B.length bank)), (tryLock, tryLock + 12) ]
     contexts = either error id (mapM (uncurry mkStackContext) ([(ga (stackTop - 0x100), ga stackTop)] ++ [(ga 0xb29c00, ga 0xb29e00) | rowRole row /= Stock]))
     initial = [(register, M.findWithDefault (0xa5a50000 + fromIntegral (fromEnum register)) register arguments) | register <- [R0 .. R12]]
       ++ [(Sp, stackTop), (Lr, waiterSite), (Cpsr, 0xd3)]

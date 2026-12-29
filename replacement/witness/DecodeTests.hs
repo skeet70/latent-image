@@ -17,7 +17,7 @@ import System.IO (hPutStrLn, stderr)
 import System.Process (callProcess)
 
 videoScenarios :: [String]
-videoScenarios = ["healthy", "panic-held-lock", "fatal-svc", "data-abort", "nested-fault", "core1-fault", "core1-record-only", "tick-stopped", "park-loop", "lost-insert", "lost-switch", "wait-core1-abort", "wait-core1-lock", "wait-self", "wait-scheduler"]
+videoScenarios = ["healthy", "panic-held-lock", "fatal-svc", "data-abort", "nested-fault", "core1-fault", "core1-record-only", "tick-stopped", "park-loop", "lost-insert", "lost-switch", "guard-refusal", "wait-core1-abort", "wait-core1-lock", "wait-self", "wait-scheduler"]
 
 half :: Int
 half = 10
@@ -97,8 +97,10 @@ semantic name frames = case takeWhile (/= ' ') name of
   "wait-self" -> fields Waiting waitFields [("site", "critical pair"), ("holder", "core 0"), ("tag", "0x21")]
   "wait-scheduler" -> fields Waiting waitFields [("site", "scheduler acquire"), ("holder", "core 0"), ("holder_site", "core 0 at 0xb210d0 in K7b lifecycle"), ("waiter_site", "core 0 at 0xb19224 in K3 semaphores")]
   -- The two lost-work controls, told apart by the task selected and the reschedule word.
-  "lost-insert" -> fields Status statusFields [("state_73", "0x1"), ("running_a", "27"), ("selected_a", "27"), ("last_list_change", "insert-lost task 73"), ("last_switch", "save task 73"), ("reschedule_a", "0x0")]
-  "lost-switch" -> fields Status statusFields [("state_73", "0x1"), ("running_a", "27"), ("selected_a", "73"), ("last_list_change", "insert-selected task 73"), ("last_switch", "save task 73"), ("reschedule_a", "0x1")]
+  "lost-insert" -> fields Status statusFields [("state_73", "0x1"), ("running_a", "27"), ("selected_a", "27"), ("last_list_change", "insert-lost task 73"), ("last_switch", "save task 73"), ("reschedule_a", "0x0"), ("guard_refused", "no")]
+  "lost-switch" -> fields Status statusFields [("state_73", "0x1"), ("running_a", "27"), ("selected_a", "73"), ("last_list_change", "insert-selected task 73"), ("last_switch", "save task 73"), ("reschedule_a", "0x1"), ("guard_refused", "no")]
+  "guard-refusal" -> fields Status statusFields [("guard_refused", "yes")]
+    ++ [name ++ ": the guard's words" | not (any (\f -> all (`elem` statusFields (values f)) [("guard_refusals", "1"), ("guard_core", "0"), ("guard_caller", "0x69d048"), ("guard_entry", "17"), ("guard_field", "0x2c"), ("backup_requests", "4 of 3")]) frames)]
   "core1-record-only" -> expect Fault (FaultCode 0 4 1 False 0 0) [0x000db000, 0]
   _ -> []
   where

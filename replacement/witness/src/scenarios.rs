@@ -13,7 +13,7 @@ use crate::leaf::{self, Stream};
 use crate::model::{Machine, COUNTS_PER_SECOND};
 use crate::page::{self, core0, flag};
 use crate::spin::{self, Site, Wait};
-use xm1_trace_wire::{dispatch_progress, scheduler_progress};
+use xm1_trace_wire::{dispatch_progress, guard_progress, scheduler_progress};
 
 pub struct Scenario {
     pub name: &'static str,
@@ -116,6 +116,19 @@ fn lost(name: &'static str, half: u32, lost: impl Fn(&mut Machine)) -> Scenario 
     let mut frames = Vec::new();
     run_core0(&mut machine, form, 2 * frame_ticks(form, half), &mut frames);
     finish(name, &machine, frames, Vec::new())
+}
+
+/// The backup-register guard's `ENTRIES` index.
+const BACKUP_ENTRY: u32 = 17;
+
+/// The backup guard refuses key 0x2c of a fourth write, from `0x69d048`, before the gate.
+pub fn guard_refusal(half: u32) -> Scenario {
+    let guard = forms::k::FORM.guard.unwrap();
+    lost("guard-refusal", half, |machine| {
+        machine.put(guard.last, guard_progress::last(0, 0, 0x0069_d048));
+        machine.put(guard.entry, guard_progress::entry(BACKUP_ENTRY, 0x2c));
+        machine.put(guard.backup_requests, 4);
+    })
 }
 
 const LIST_CHANGE: u32 = scheduler_progress::ALIAS | (scheduler_progress::BASE + scheduler_progress::LAST);
@@ -380,6 +393,7 @@ pub fn at(half: u32) -> Vec<Scenario> {
         park_loop(half),
         lost_insert(half),
         lost_switch(half),
+        guard_refusal(half),
         wait_core1_abort(half),
         wait_core1_lock(half),
         wait_self(half),

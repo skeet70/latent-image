@@ -253,12 +253,13 @@ waitFields (first : rest) =
       | otherwise = (["holder_site", "waiter_site", "scheduler_lock_b", "object_lock_b"], [lock, lock, lock, lock])
     entry word = "class " ++ show (word `shiftR` 16) ++ " count " ++ show (word .&. 0xffff)
 
--- | The words of a K-form status frame (`forms/k.rs`) that arrived, by name, up to the running and selected B word.
+-- | The words of a K-form status frame (`forms/k.rs`) that arrived, by name, up to the persistence guard's words
+-- (`xm1_trace_wire::guard_progress`).
 statusFields :: [Word32] -> [(String, String)]
 statusFields words' = concat (zipWith ($) readers words')
   where
     readers =
-      [ one "status" hex
+      [ \w -> [("status", hex w), ("guard_refused", if testBit w 21 then "yes" else "no")]
       , one "gate_states" hex
       , one "progress" hex
       , one "interrupted_pc" hex
@@ -269,6 +270,9 @@ statusFields words' = concat (zipWith ($) readers words')
       , bytes ["reschedule_a", "dispatch_enabled_a", "handler_context_a", "last_error"]
       , bytes ["timers_a", "timers_b", "global_lock", "channel_3b"]
       , \w -> [("running_b", task 0xfecc (w .&. 0xffff)), ("selected_b", task 0xfecc (w `shiftR` 16))]
+      , \w -> [("guard_refusals", show (w `shiftR` 24)), ("guard_core", show (w `shiftR` 23 .&. 1)), ("guard_caller", hex (4 * (w .&. 0x7fffff)))]
+      , \w -> [("guard_entry", if w == 0 then "none" else show (w `shiftR` 24 - 1)), ("guard_field", hex (w .&. 0xffffff))]
+      , one "backup_requests" (\w -> show w ++ " of 3")
       ]
     one name show' w = [(name, show' w)]
     bytes names w = [(name, hex (w `shiftR` (8 * index) .&. 0xff)) | (index, name) <- zip [0 ..] names]

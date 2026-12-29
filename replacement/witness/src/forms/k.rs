@@ -5,9 +5,9 @@
 
 use super::c1;
 use super::task;
-use crate::form::{Field, Form, Gate, StreamWord, Trigger};
+use crate::form::{Field, Form, Gate, GuardWords, StreamWord, Trigger};
 use crate::page::core0;
-use xm1_trace_wire::{dispatch_progress, display_progress, helper_progress, journal, scheduler_progress, semaphore_progress, witness_progress};
+use xm1_trace_wire::{dispatch_progress, display_progress, guard_progress, helper_progress, journal, scheduler_progress, semaphore_progress, witness_progress};
 
 const DRAM: u32 = 0x4000_0000;
 pub(crate) const CORE0: u32 = witness_progress::ALIAS | witness_progress::BASE;
@@ -27,9 +27,9 @@ const LASTS: StreamWord = &[
 const TASK_B: StreamWord = &[Field::half(0x400e_4720, 0), Field::half(0x400e_4728, 16)];
 
 /// `Replacement.Witness.Decode.statusFields` names the first `NAMED_WORDS`.
-pub const NAMED_WORDS: usize = 11;
+pub const NAMED_WORDS: usize = 14;
 
-const WORDS: [StreamWord; 25] = [
+const WORDS: [StreamWord; 28] = [
     &[Field::STATUS],
     c1::GATE_STATES,
     &[Field::PROGRESS],
@@ -42,6 +42,9 @@ const WORDS: [StreamWord; 25] = [
     c1::SCHEDULER,
     c1::COUNTS,
     TASK_B,
+    &[Field::word(GUARD.last)],
+    &[Field::word(GUARD.entry)],
+    &[Field::word(GUARD.backup_requests)],
     // Queue links of tasks 73 and 34.
     &[Field::word(task(73))],
     &[Field::word(task(34))],
@@ -59,6 +62,12 @@ const WORDS: [StreamWord; 25] = [
     &[Field::word(CORE0 + core0::STORES)],
     &[Field::word(CORE0 + core0::DIAGNOSTIC_STREAM), Field::byte(CORE0 + core0::TRIGGER, 0)],
 ];
+
+const GUARD: GuardWords = GuardWords {
+    last: guard_progress::ALIAS | (guard_progress::BASE + guard_progress::LAST),
+    entry: guard_progress::ALIAS | (guard_progress::BASE + guard_progress::ENTRY),
+    backup_requests: guard_progress::ALIAS | guard_progress::BACKUP_REQUESTS,
+};
 
 /// Word 1 (the tick word) of each `helper_progress::USB_TASKS` row.
 const USB_ROW_WORDS: [u32; helper_progress::USB_TASKS.len()] = {
@@ -89,7 +98,7 @@ pub static FORM: Form = Form {
         row_words: USB_ROW_WORDS,
         diagnostic_stream: 0x40a5_b5ec,
     }),
-    guard: None,
+    guard: Some(GUARD),
     journal: Some([
         display_progress::ALIAS | (display_progress::BASE + display_progress::LAMP_CODE),
         display_progress::ALIAS | (display_progress::BASE + display_progress::LAMP_STORES),
