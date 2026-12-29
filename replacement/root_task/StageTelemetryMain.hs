@@ -2289,8 +2289,8 @@ witnessControlParents =
 -- `HandlerHang` stops core 0 in the line-56 handler: its first word `push {r11, lr}` at `line56Handler` becomes `b .`,
 -- as C1TBuild's `core0-handler-hang`, and ticks nest above it. `TerminalOff` clears the test terminal's flag in
 -- core 0's `FLAGS`, so the leaf enters its steady phase after W0. `Core1HoldsLock` has core 1 take the global lock,
--- masked, for `lockHoldLoops` and free it; `Core1KeepsLock` never frees it. `StepNoFetch` sends the armed step's branch
--- into the bank to `guardedFetch`.
+-- masked, for `lockHoldLoops` and free it; `Core1KeepsLock` never frees it. `StepNoFetch` puts a no-access MPU region of
+-- core 1 over the step's bank page before the armed step's branch into it.
 data WitnessControl = Withhold2d | HeldLock | NestedFault | TimerStopped | RetiredUdf | GuardFetch | Core1Fault
   | Core1Prefetch | Core1PrefetchNoCopy | Core1Data | ParkLoop | StackGuardTrip | HandlerHang | TerminalOff
   | Core1HoldsLock | Core1KeepsLock | StepNoFetch
@@ -2429,8 +2429,11 @@ controlPatches control = case control of
   Core1KeepsLock -> (placed lockSite (takeLock ++ [0xeafffffe]) :) <$> submitted lockSite
   StepNoFetch -> do
     into <- branch Jump stepBranch stepBank
-    away <- branch Jump stepBranch guardedFetch
-    Right [(stepBranch, [into], [away])]
+    away <- branch Jump stepBranch lockSite
+    let code = [0xe3a00005, 0xee060f12, movw 0 (stepBank .&. 0xfffff000), movt 0 stepBank, 0xee060f11  -- RGNR 5, DRBAR
+          , 0xe3a00017, 0xee060f51, 0xe3a00a01, 0xee060f91, 0xf57ff04f, 0xf57ff06f]  -- DRSR 4 KiB, DRACR XN, dsb, isb
+    back <- branch Jump (lockSite + 4 * fromIntegral (length code)) stepBank
+    Right [(stepBranch, [into], [away]), placed lockSite (code ++ [back])]
   where
     -- `Unit::Witness`, and `svc #xm1_witness_panic::SVC_IMMEDIATE`.
     panic = [0xe3a0000f, 0xe3a01000 .|. controlLine control, 0xef57544e, 0xeafffffe]
