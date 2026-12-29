@@ -256,6 +256,32 @@ haskell_library(
     ],
 )
 
+haskell_library(
+    name = "shared-state",
+    srcs = ["Replacement/RootTask/SharedState.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = ["//host:base", "//host:bytestring", "//host:containers", "//host/firmware:bank-allowlist"],
+)
+
+haskell_test(
+    name = "shared-state-tests",
+    srcs = ["SharedStateTests.hs"],
+    main_file = "SharedStateTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":shared-state", "//host:base", "//host:bytestring"],
+)
+
+# Runs on Root's parent, `root-image-fits-link` and `replacement/saclac/root_image/shared-state-rulings.tsv` before an image
+# is staged; stock bytes are not build inputs.
+haskell_binary(
+    name = "check-shared-state",
+    srcs = ["SharedStateMain.hs"],
+    main_file = "SharedStateMain.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":shared-state", "//host:base", "//host:bytestring"],
+)
+
 haskell_test(
     name = "root-image-tests",
     srcs = ["RootImageTests.hs"],
