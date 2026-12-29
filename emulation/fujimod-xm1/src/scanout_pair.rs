@@ -955,6 +955,7 @@ impl Run<'_> {
                 self.checkpoint(label.into(), Binding::Frame)?;
             }
         }
+        self.extra_keys("XM1_SCANOUT_MENU_KEYS", "menu-key")?;
         // `XM1_SCANOUT_CABLE_AFTER_PLAY=N`: the USB cable attaches N instructions after PLAY, inside the first window,
         // and no host traffic follows.
         let cable_after = std::env::var("XM1_SCANOUT_CABLE_AFTER_PLAY").ok().map(|value| value.parse::<u64>()).transpose().map_err(|error| error.to_string())?;
@@ -973,23 +974,27 @@ impl Run<'_> {
             }
             self.checkpoint(format!("play-{window}"), Binding::Frame)?;
         }
-        // `XM1_SCANOUT_PLAY_KEYS=KEY:N,...`: each key in turn after the playback windows, then N instructions. A key
-        // with N above 0 ends in a checkpoint.
-        for (number, step) in std::env::var("XM1_SCANOUT_PLAY_KEYS").unwrap_or_default().split(',').filter(|step| !step.is_empty()).enumerate() {
-            let (key, after) = step.split_once(':').ok_or_else(|| format!("play key {step} is not KEY:N"))?;
-            let after = after.parse::<u64>().map_err(|error| error.to_string())?;
-            self.input(Input::Key(RouteKey::parse(key)?))?;
-            if after > 0 {
-                self.advance(after)?;
-                self.checkpoint(format!("key-{number}-{key}"), Binding::Frame)?;
-            }
-        }
+        self.extra_keys("XM1_SCANOUT_PLAY_KEYS", "key")?;
         self.advance(40_000_000)?;
         self.checkpoint("final".into(), Binding::FrameBetweenCalls)?;
         // `XM1_SCANOUT_TAIL_INSTRUCTIONS=N`: one more step of N instructions past `final`, recorded as `tail`.
         if let Some(budget) = std::env::var("XM1_SCANOUT_TAIL_INSTRUCTIONS").ok().map(|value| value.parse::<u64>()).transpose().map_err(|error| error.to_string())? {
             self.advance(budget)?;
             self.checkpoint("tail".into(), Binding::FrameBetweenCalls)?;
+        }
+        Ok(())
+    }
+
+    /// `VARIABLE=KEY:N,...`: each key in turn, then N instructions. A key with N above 0 ends in a checkpoint.
+    fn extra_keys(&mut self, variable: &str, label: &str) -> Result<(), String> {
+        for (number, step) in std::env::var(variable).unwrap_or_default().split(',').filter(|step| !step.is_empty()).enumerate() {
+            let (key, after) = step.split_once(':').ok_or_else(|| format!("{variable} step {step} is not KEY:N"))?;
+            let after = after.parse::<u64>().map_err(|error| error.to_string())?;
+            self.input(Input::Key(RouteKey::parse(key)?))?;
+            if after > 0 {
+                self.advance(after)?;
+                self.checkpoint(format!("{label}-{number}-{key}"), Binding::Frame)?;
+            }
         }
         Ok(())
     }
