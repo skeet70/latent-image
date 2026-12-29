@@ -37,7 +37,13 @@ applied() {
   done | jq -s . > "$2"
 }
 # An ELF as "elf PATH", which the census refuses if it holds Thumb code, and its executable sections as "ELF:SECTION START END".
+# The runtime-helper check's Thumb probe is declared as "thumb PATH START END", from its Thumb body to its section's end.
 sections() {
+  if [[ $(basename "$1") == thumb-probe.elf ]]; then
+    { llvm-nm "$1"; llvm-objdump -h "$1"; } | awk -v elf="$1" '$3 == "thumb_body" { start = strtonum("0x" $1); start -= start % 2 }
+      $2 == ".probe" { end = strtonum("0x" $4) + strtonum("0x" $3) } END { printf "thumb %s 0x%x 0x%x\n", elf, start, end }'
+    return
+  fi
   printf 'elf %s\n' "$1"
   llvm-objdump -h "$1" | awk -v elf="$(basename "$1" .elf)" '$1 ~ /^[0-9]+$/ && $NF == "TEXT" {
     size = strtonum("0x" $3); vma = strtonum("0x" $4); if (size > 0) printf "%s:%s 0x%x 0x%x\n", elf, $2, vma, vma + size }'

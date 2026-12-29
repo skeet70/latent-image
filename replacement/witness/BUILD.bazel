@@ -243,3 +243,25 @@ haskell_binary(
         "//host:json",
     ],
 )
+
+# witness-check-oracle RUNNER LOADER_A LOADER_B IMAGE_4 HELPER_DIR CHECK_PREFIX CHECK_SYMBOLS WORK RESULT: the runtime-helper
+# check on each core over stock's helpers, the owned ones and each seeded mutant.
+haskell_binary(
+    name = "witness-check-oracle",
+    srcs = ["CheckMain.hs"],
+    main_file = "CheckMain.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":helper-check",
+        "//emulation:native-observation",
+        "//emulation:owned-case",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host:directory",
+        "//host:filepath",
+        "//host:json",
+        "//replacement/runtime_helpers:runtime-helpers-contract",
+    ],
+)

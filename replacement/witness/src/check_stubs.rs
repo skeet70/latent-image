@@ -116,10 +116,10 @@ global_asm!(
     ldm r12, {{r4, r5, r6, r7, r8, r9, r12}}
     mov r11, sp
     mvn r10, r11
+    ldr lr, [sp, #152]
     msr APSR_nzcvq, #0
-    adr lr, 3f
-    ldr pc, [sp, #152]
-3:  mrs lr, cpsr
+    blx lr
+    mrs lr, cpsr
     cmp r11, sp
     mvnne r11, r10
     movne sp, r11
