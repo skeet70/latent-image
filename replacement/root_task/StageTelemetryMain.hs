@@ -2973,6 +2973,31 @@ loaderStart = 0xacaa00
 loaderParentEnd = 0xacf34c
 loaderLimit = 0xad3300
 
+-- | Stock's loader entries, where the replaced loader's branch at each leads, and the symbol of its successor.
+loaderEntries :: [(Word32, Word32, String)]
+loaderEntries = [(0x73ac74, 0xacd04c, "xm1_loading_startup"), (0x73ac94, 0xaccda4, "xm1_loading_legacy_request"), (0x73aca4, 0xaccb80, "xm1_loading_legacy_cancel")]
+
+stockLoaderEntry :: B.ByteString
+stockLoaderEntry = U.putWord32 0xe92d4800
+
+ensureStockLoader :: B.ByteString -> IO ()
+ensureStockLoader image = H.ensure (sha (atOffset image 0x73b028 0x738) == "7fbd8608f639ba0aa5e1bfcb1cf7972211684cf1ced85b46da36464dcd1b5054")
+  "stock's loader is not whole in the parent"
+
+-- | A composition's stock-role twin with stock's loader entries as well, written as `all-stock-ffboot.bin`.
+writeAllStock :: FilePath -> IO ()
+writeAllStock twinPath = do
+  twin <- H.readRegular 0x2000000 twinPath
+  ensureStockLoader twin
+  changes <- forM loaderEntries $ \(pc, old, _) -> do
+    word <- checked (branch Jump pc old)
+    pure (pc, U.putWord32 word, stockLoaderEntry)
+  allStock <- composeChanges twin changes
+  _ <- checked (Charger.prove allStock)
+  work <- getEnv "XM1_RUN_WORK"
+  B.writeFile (work </> "all-stock-ffboot.bin") allStock
+  putStrLn ("all_stock_ffboot_sha256 " ++ sha allStock)
+
 -- | The resident loader linked at @prefix@ in place of the one K6T, KD1 and KD2 carry. The stock-role twin has the same
 -- record with stock's constructor, request and wait at their entries.
 stageColdLoader :: FilePath -> FilePath -> FilePath -> IO ()
@@ -2989,8 +3014,6 @@ stageColdLoader bootPath sysPath prefix = do
       priorId = U.word32At header 16
       bss = R.Bss (U.word32At header 20) (U.word32At header 24)
       bytesOf boot from to = atOffset boot from (fromIntegral (to - from))
-      sites = [(0x73ac74, 0xacd04c, "xm1_loading_startup"), (0x73ac94, 0xaccda4, "xm1_loading_legacy_request"), (0x73aca4, 0xaccb80, "xm1_loading_legacy_cancel")]
-      stockEntry = U.putWord32 0xe92d4800
   linked <- address "__resident_body_start"
   end <- address "__resident_body_end"
   bssStart <- address "__resident_bss_start"
@@ -3005,9 +3028,8 @@ stageColdLoader bootPath sysPath prefix = do
   H.ensure (loaderLimit <= priorEnd && sha (bytesOf parent loaderStart loaderParentEnd) == "f53b1e5c9c3f6fce7e8f268f2a9bda30525c309ccbf5733c797102ef9d8632b7")
     "the parent does not carry the loader this replaces"
   H.ensure (B.all (== 0) (bytesOf parent loaderParentEnd loaderLimit)) "the loader's section is not clear above the parent's body"
-  H.ensure (sha (bytesOf parent 0x73b028 0x73b760) == "7fbd8608f639ba0aa5e1bfcb1cf7972211684cf1ced85b46da36464dcd1b5054")
-    "stock's loader is not whole in the parent"
-  rows <- forM sites $ \(pc, old, name) -> do
+  ensureStockLoader parent
+  rows <- forM loaderEntries $ \(pc, old, name) -> do
     word <- checked (branch Jump pc old)
     target <- address name
     H.ensure (atOffset parent pc 4 == U.putWord32 word) "a loader entry does not reach the parent's loader"
@@ -3021,7 +3043,7 @@ stageColdLoader bootPath sysPath prefix = do
     (B.concat [bytesOf parent first loaderStart, section, bytesOf parent loaderLimit priorEnd]))
   let recordChange = (Layout.imageBase, atOffset parent Layout.imageBase (B.length record), record)
   owned <- composeChanges parent (recordChange : rows)
-  twin <- composeChanges parent (recordChange : [(pc, old, stockEntry) | (pc, old, _) <- rows])
+  twin <- composeChanges parent (recordChange : [(pc, old, stockLoaderEntry) | (pc, old, _) <- rows])
   ownedCalls <- checked (Charger.prove owned)
   _ <- checked (Charger.prove twin)
   let span' (a, b) = object ["start" .= a, "end" .= b, "parent_sha256" .= sha (bytesOf parent a b), "owned_sha256" .= sha (bytesOf owned a b)]
@@ -3034,7 +3056,7 @@ stageColdLoader bootPath sysPath prefix = do
     , "unit_start" .= linked, "unit_end" .= end, "unit_bss" .= [bssStart, bssEnd]
     , "body_sha256" .= sha flat, "symbols_sha256" .= sha names, "charger_callers" .= ownedCalls
     , "boundary_receipt" .= window receipt
-    , "publications" .= [object ["address" .= pc, "old" .= U.word32At old 0, "new" .= U.word32At word 0, "stock_role" .= U.word32At stockEntry 0] | (pc, old, word) <- rows]
+    , "publications" .= [object ["address" .= pc, "old" .= U.word32At old 0, "new" .= U.word32At word 0, "stock_role" .= U.word32At stockLoaderEntry 0] | (pc, old, word) <- rows]
     , "changed_spans" .= map span' ((Layout.imageBase, first) : (loaderStart, end) : [(pc, pc + 4) | (pc, _, _) <- rows]) ])]
 
 -- | Puts the separate Root image (`//replacement/saclac/root_image:root-image-fits-link`) in an owned FFBOOT whose bank
@@ -3363,6 +3385,7 @@ main = getArgs >>= \args -> case args of
   ["cold-media-route", image4, elf, parentBoot, parentSys, twin] -> stageColdMediaRoute image4 elf parentBoot parentSys twin
   ["cold-numbering", image4, elf, symbols, parentBoot, parentSys, twin] -> stageColdNumbering image4 elf symbols parentBoot parentSys twin
   ["cold-machines", image4, plain, unit, elf, parentBoot, parentSys, twin] -> stageColdMachines image4 plain unit elf parentBoot parentSys twin
+  ["all-stock", twin] -> writeAllStock twin
   ["cold-loader", parentBoot, parentSys, prefix] -> stageColdLoader parentBoot parentSys prefix
   ["cold-root-image", "soak", parentBoot, parentSys, prefix] -> stageColdRootImage RootImage.Soak RootImage.RestoringExit parentBoot parentSys prefix
   ["cold-root-image", "soak-stock-exit-control", parentBoot, parentSys, prefix] -> stageColdRootImage RootImage.Soak RootImage.StockExit parentBoot parentSys prefix
