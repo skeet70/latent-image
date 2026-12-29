@@ -29,6 +29,7 @@ import qualified Replacement.Image5Load.Artifact as Image5
 import qualified Replacement.PlainLoad.Artifact as Plain
 import qualified Replacement.Record5Staging as Record5
 import qualified Replacement.RootTask.Artifact as Root
+import qualified Replacement.RootTask.OperationLog as OperationLog
 import qualified Replacement.Saclac.RenderUnit as RenderUnit
 import qualified Replacement.RootTask.WitnessPlacement as Placement
 import Replacement.RootTask.WitnessPlacement (trapFill)
@@ -2767,6 +2768,37 @@ stageColdCore1Regions bootPath sysPath prefix twinPath = do
     (U.word32At owned (fromIntegral Layout.imageBase + 16)) twin
   writeColdStage bootPath sys owned [("cold-core1-regions-sd.json", withFields report twinFields)]
 
+-- | Closes stock's operation log in an owned FFBOOT and its full stock twin. `composeColdWitness` copies the record's
+-- build id into the witness block, so this stage precedes it.
+stageColdLogClosed :: FilePath -> FilePath -> FilePath -> IO ()
+stageColdLogClosed bootPath sysPath twinPath = do
+  parent <- H.readRegular 0x2000000 bootPath
+  sys <- H.readRegular 4096 sysPath
+  twinParent <- H.readRegular 0x2000000 twinPath
+  H.ensure (sha sys == coldSysDigest && B.length parent == B.length twinParent) "the stage requires the admitted FFSYS and a twin of the parent's length"
+  let imageId image = U.word32At image (fromIntegral Layout.imageBase + 16)
+      close image = do
+        row@(pc, old, new) <- checked (OperationLog.closeOperationLog image)
+        let build = R.crc32 (B.concat (map U.putWord32 [imageId image, pc, new]))
+        H.ensure (build /= imageId image) "the patch does not change the build id"
+        retagged <- retagTwin (imageId image) build image
+        closed <- composeChanges retagged [(pc, U.putWord32 old, U.putWord32 new)]
+        _ <- checked (Charger.prove closed)
+        pure (row, closed)
+      span' owned (a, b) = object ["start" .= a, "end" .= b, "parent_sha256" .= sha (atOffset parent a (fromIntegral (b-a))),
+        "owned_sha256" .= sha (atOffset owned a (fromIntegral (b-a)))]
+  ((pc, old, new), owned) <- close parent
+  (_, twin) <- close twinParent
+  work <- getEnv "XM1_RUN_WORK"
+  B.writeFile (work </> "stock-role-ffboot.bin") twin
+  writeColdStage bootPath sys owned [("cold-log-closed-sd.json", object
+    [ "card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= sha parent, "twin_parent_ffboot_sha256" .= sha twinParent
+    , "ffboot_sha256" .= sha owned, "stock_role_ffboot_sha256" .= sha twin, "ffsys_sha256" .= coldSysDigest
+    , "build_id" .= imageId owned, "parent_build_id" .= imageId parent
+    , "stock_role_build_id" .= imageId twin, "stock_role_parent_build_id" .= imageId twinParent
+    , "patches" .= [object ["pc" .= pc, "stock" .= old, "owned" .= new]]
+    , "changed_spans" .= map (span' owned) [(Layout.imageBase, Layout.imageBase + Layout.headerBytes), (pc, pc + 4)] ])]
+
 -- | @report@ with @fields@ added or replaced.
 withFields :: Value -> [Pair] -> Value
 withFields (Object o) fields = Object (KM.fromList fields <> o)
@@ -3016,6 +3048,7 @@ main = getArgs >>= \args -> case args of
     stageColdJournalTable OverBudgetControl parentBoot parentSys elf manifests
   ["cold-core1-regions", parentBoot, parentSys, prefix] -> stageColdCore1Regions parentBoot parentSys prefix Nothing
   ["cold-core1-regions", parentBoot, parentSys, prefix, twin] -> stageColdCore1Regions parentBoot parentSys prefix (Just twin)
+  ["cold-log-closed", parentBoot, parentSys, twin] -> stageColdLogClosed parentBoot parentSys twin
   ["root-startup-resident", image5, image5Symbols, plain, plainSymbols, parentBoot, parentSys, dat, image4] -> do
     image5Artifact <- linked 388 image5 image5Symbols
     plainArtifact <- linked 244 plain plainSymbols
@@ -3075,6 +3108,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-dispatch PARENT_FFBOOT PARENT_FFSYS K10_A_PREFIX"
       ,"       stage-root-telemetry cold-witness-control (withhold-2d | held-lock | nested-fault | timer-stopped | udf | prefetch-abort | core1-fault | core1-prefetch-abort | core1-prefetch-no-copy | core1-data-abort | park-loop | stack-guard | handler-hang | terminal-off) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry (cold-journal-table | cold-journal-table-exception-words | cold-journal-table-outside-control | cold-journal-table-over-budget-control | cold-journal-table-exception-words-control) PARENT_FFBOOT PARENT_FFSYS FILE_SERVICE_ELF STAGE_MANIFEST..."
+      ,"       stage-root-telemetry cold-log-closed PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-core1-regions PARENT_FFBOOT PARENT_FFSYS CORE1_REGIONS_A_PREFIX [TWIN_FFBOOT]"
       ,"       stage-root-telemetry (cold-file-service | cold-journal-read-probe | cold-journal-write-probe) PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF"
       ,"       stage-root-telemetry cold-journal-startup-probe PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"

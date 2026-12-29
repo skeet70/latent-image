@@ -129,6 +129,7 @@ haskell_binary(
         "//replacement/plain_load:plain-load-artifact",
         "//replacement/record5_staging:record5-staging",
         "//replacement/saclac:saclac-render-unit",
+        ":operation-log",
         ":witness-placement",
         "//replacement/startup_artifact:startup-artifact",
         "//replacement/task_storage:task-storage-artifact",
@@ -182,6 +183,33 @@ haskell_binary(
         "//host:host-support",
         "//host:update-container",
     ],
+)
+
+# The stock operation-log paths, run on an unpatched and a patched FFBOOT.
+haskell_binary(
+    name = "log-closed-cases",
+    testonly = True,
+    srcs = ["LogClosedCases.hs"],
+    main_file = "LogClosedCases.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":operation-log",
+        "//emulation:native-observation",
+        "//emulation:owned-case",
+        "//host:base",
+        "//host:bytestring",
+        "//host:filepath",
+        "//host:host-support",
+        "//host:update-container",
+    ],
+)
+
+haskell_library(
+    name = "operation-log",
+    srcs = ["Replacement/RootTask/OperationLog.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = ["//emulation:case-sha256", "//host:base", "//host:bytestring"],
 )
 
 haskell_library(
