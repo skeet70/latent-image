@@ -40,7 +40,7 @@ readReceipt bridge directory file scope = do
                                                 , RouteWindow 9 cyclicWindowAddress cyclicWindowBytes "owned cyclic handler counters"
                                                 , RouteWindow 10 core1SettledAddress core1RecordBytes "core-1 MPU regions, settled record"
                                                 , RouteWindow 11 (core1SettledAddress + core1RecordBytes) core1TailBytes
-                                                    "core-1 MPU regions, settled sample log"
+                                                    "core-1 MPU regions, settled sample log, and helper check"
                                                 , RouteWindow 12 witnessWindowAddress witnessWindowBytes "witness core-0 block"
                                                 , RouteWindow 13 recordWindowAddress recordWindowBytes "owned task-record counters"
                                                 , RouteWindow 14 dispatchWindowAddress dispatchWindowBytes "owned dispatcher counters"
@@ -101,10 +101,10 @@ cyclicWindowAddress = 0x40b20500
 cyclicWindowBytes = 0x84
 
 -- | `xm1_trace_wire::witness_progress` `BASE` through the uncached alias and the words of core 0's block
--- (`witness::page::core0::BYTES`); `WINDOW_BYTES` exceeds one read-ram request.
+-- (`witness::page::core0::BYTES`, the runtime-helper check's block last); `WINDOW_BYTES` exceeds one read-ram request.
 witnessWindowAddress, witnessWindowBytes :: Int
 witnessWindowAddress = 0x40b20600
-witnessWindowBytes = 0xb0
+witnessWindowBytes = 0xd4
 
 -- | `xm1_trace_wire::task_record_progress` `[BASE, BASE + WINDOW_BYTES)` through the uncached alias.
 recordWindowAddress, recordWindowBytes :: Int
@@ -122,11 +122,11 @@ schedulerWindowAddress = 0x40b20b00
 schedulerWindowBytes = 0x50
 
 -- | `xm1_trace_wire::core1_regions` `BASE + SETTLED` through the uncached alias, and `RECORD_BYTES`; `[SEEN, BYTES)`
--- follows.
+-- follows, then core 1's runtime-helper check block (`witness::page::check::BYTES`).
 core1SettledAddress, core1RecordBytes, core1TailBytes :: Int
 core1SettledAddress = 0x40a5b040
 core1RecordBytes = 0x80
-core1TailBytes = 0x30
+core1TailBytes = 0x30 + 0x24
 
 word32 :: B.ByteString -> Int -> Word32
 word32 bytes offset = sum [fromIntegral (B.index bytes (offset + i)) * 256 ^ i | i <- [0 .. 3]]

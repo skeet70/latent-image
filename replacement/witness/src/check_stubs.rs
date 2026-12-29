@@ -59,7 +59,7 @@ const _: () = assert!(check::HELPER_MASK == 0x3f);
 
 // The frame: the scratch block, then the current row (128), the plan (132), the failed helpers (136, 140), the first
 // failure as `check::STATE` holds it (144), the failure count (148), the entry (152), the CPSR after the call (156), and
-// r0 to r10 and r12 after it (160).
+// r0 to r10 and r12 after it (160). `cmn r11, #1` clears NZCV for the call, a stack address being below 0x7fffffff.
 global_asm!(
     r#"
     .macro check_runner name
@@ -117,7 +117,7 @@ global_asm!(
     mov r11, sp
     mvn r10, r11
     ldr lr, [sp, #152]
-    msr APSR_nzcvq, #0
+    cmn r11, #1
     blx lr
     mrs lr, cpsr
     cmp r11, sp

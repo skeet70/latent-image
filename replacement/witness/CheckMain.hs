@@ -13,6 +13,7 @@ import Data.Aeson (object, (.=))
 import Data.Bits (shiftL, shiftR, testBit, (.&.), (.|.))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as L
+import Data.Char (toLower)
 import Data.Maybe (fromMaybe)
 import qualified Data.Set as S
 import Data.Word (Word32)
@@ -53,15 +54,21 @@ helpersOf :: Core -> [Word32]
 helpersOf Core0 = [1 .. 36]
 helpersOf Core1 = [32 .. 41]
 
+-- | Where `idiv` falls through and `idivmod` calls. The runner refuses a fall into a declared function and takes a call
+-- into the middle of one.
+signedCore :: Word32
+signedCore = 0x89aa98
+
 -- | Entries of stock's helpers besides the contracts', with the zero-divisor paths' trap.
 stockInternal :: [Word32]
 stockInternal =
-  [ 0x43604, 0x43614, 0x4da60, 0x89aa98, 0x89aba8, 0x89bf0c, 0x89bf50, 0x89bf90, 0x89bf94, 0x89c484, 0x89c918, 0xd3604, 0xd3614, 0xdda24 ]
+  [ 0x43604, 0x43614, 0x4da60, 0x89aba8, 0x89bf0c, 0x89bf50, 0x89bf90, 0x89bf94, 0x89c484, 0x89c918, 0xd3604, 0xd3614, 0xdda24 ]
 
 runFiles :: [(String, Word32)]
 runFiles = [("check", 0xb28800), ("core1", 0x4a570), ("core1-rows", 0x49f30), ("idle-hook", 0x69cbf0), ("media-hook", 0x71fe7c)]
 
-probeAt, block0, block1, tickCell, startTick, stackTop, stackBytes :: Word32
+probeAt, block0, block1, tickCell, startTick, stackTop, stackBytes, callerAt :: Word32
+callerAt = 0x00a90000
 probeAt = 0xb29780
 block0 = 0x40b206b0
 block1 = 0x40a5b0f0
@@ -91,21 +98,22 @@ standIn probe = le
 spec :: Inputs -> Row -> CaseSpec
 spec inputs (Row core role probe) =
   CaseSpec
-    { caseId = show core ++ "-" ++ map (\c -> if c == ' ' then '-' else c) (show role) ++ "-" ++ show probe
+    { caseId = map (\c -> if c == ' ' then '-' else toLower c) (show core ++ "-" ++ show role ++ "-" ++ show probe)
     , caseProvenance = "X-M1 1.50 runtime helpers, stock, owned and seeded, and the witness's check of them"
     , caseExclusion = "one core; the Thumb probe is an A32 stand-in"
     , caseEntry = ga entry
-    , caseExit = ga stop
+    , caseExit = ga callerAt
     , caseRegions =
         [ mkRegion (RegionId ("code-" ++ show index)) (ga low) (B.length bytes) ReadExecute bytes | (index, (low, bytes)) <- zip [0 :: Int ..] code ]
           ++ [ mkRegion (RegionId "stop") (ga stop) 4 ReadExecute (le [0xe7f000f0]) | core == Core0 ]
+          ++ [ mkRegion (RegionId "caller") (ga callerAt) 4 ReadExecute (le [0xe7f000f0]) ]
           ++ [ mkRegion (RegionId "stack") (ga (stackTop - stackBytes)) (fromIntegral stackBytes) ReadWrite (B.replicate (fromIntegral stackBytes) 0)
              , mkRegion (RegionId "tick") (ga tickCell) 4 ReadOnly (le [startTick])
              , mkRegion (RegionId "block") (ga (blockOf core)) 0x24 ReadWrite (B.replicate 0x24 0) ]
     , caseFunctions = concatMap functionsIn code
-    , caseInitial = [(register, 0x5a5a0000 + fromIntegral (fromEnum register)) | register <- [R0 .. R12]] ++ [(Sp, stackTop), (Lr, 0x00a90000), (Cpsr, 0x13)]
+    , caseInitial = [(register, 0x5a5a0000 + fromIntegral (fromEnum register)) | register <- [R0 .. R12]] ++ [(Sp, stackTop), (Lr, callerAt), (Cpsr, 0x13)]
     , caseExpectedStatus = StopAddress
-    , caseExpectedRegisters = []
+    , caseExpectedRegisters = [(R4, 0x5a5a0004)]
     , caseExpectedMemory = []
     , caseIgnoredMemory = []
     , caseCp14Identity = Just (if core == Core0 then 0x4003 else 0x4004)
@@ -161,7 +169,8 @@ verdict owned (Row core role probe) observation =
     ++ ["the start tick" | word 0x10 /= startTick]
     ++ ["the probe's outcome" | checkThumb journal /= (if core == Core0 then Just (probe == ProbePasses) else Nothing)]
   where
-    changed = [Sp, Cpsr] ++ [R12 | core == Core1]
+    -- `0x69cbf4` sets r11 from sp.
+    changed = [Sp, Cpsr] ++ [register | core == Core1, register <- [R11, R12]]
     word at = readWordAt (region "block" observation) at
     journal = checkWord (word 0)
     half = checkCore0 journal
@@ -205,7 +214,7 @@ main = do
         { stockCode = stocks
         , ownedCode = [Code base (foldl (install base) bytes pieces) | (Code base bytes, pieces) <- zip stocks owned]
         , mutantPieces = zip [1 ..] (map seeded helperSpans)
-        , ownedStarts = symbols ++ [0x43604, 0x43614, 0xd3604, 0xd3614]
+        , ownedStarts = filter (/= signedCore) symbols ++ [0x43604, 0x43614, 0xd3604, 0xd3614]
         , checkStarts = checked
         , checkPieces = checks }
       rows = [Row core role ProbePasses | core <- [minBound .. maxBound], role <- [Stock, Owned] ++ map Mutant (helpersOf core)] ++ [Row Core0 Owned ItIgnored]
