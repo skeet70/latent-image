@@ -1,6 +1,6 @@
 use crate::bridge::{BootSource, Inputs, load_card, read, sha256, write};
 use crate::ff80::{Ff80, RendezvousInputs};
-use crate::guest::RouteKey;
+use crate::guest::{PhysicalShutterPosition, RouteKey};
 use crate::machine::{KeyPulse, Machine, RunOutcome, TICKS_PER_MS};
 use crate::nand_image::CommittedImage;
 use crate::native_sd_application::{Gate, JournalPlan};
@@ -225,6 +225,8 @@ struct Sample { label: String, after_vector_ticks: u64, ranges: Vec<SampleRange>
 enum Action {
     Key(RouteKey),
     Play,
+    /// Moves the shutter button; a finger passes `half` on the way to `full`.
+    Shutter(PhysicalShutterPosition),
     /// Attaches the USB cable and enumerates.
     Attach,
     /// Reads RAM through the FF80 service.
@@ -238,6 +240,7 @@ impl Action {
         Ok(match self {
             Self::Key(key) => { bridge.key(*key, PULSE)?; json!("pressed") }
             Self::Play => { bridge.machine.play(PULSE)?; json!("pressed") }
+            Self::Shutter(position) => { bridge.machine.set_shutter_position(*position)?; json!("moved") }
             Self::Attach => {
                 let enumeration = bridge.enumerate().map_err(String::from)?;
                 json!({"device": crate::ff80::encode_hex(&enumeration.device), "attempts": enumeration.attempts})
