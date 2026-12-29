@@ -20,6 +20,8 @@ mod entries;
 mod s3b;
 #[cfg(all(target_arch = "arm", feature = "k7a", not(test)))]
 mod k7a;
+#[cfg(all(target_arch = "arm", feature = "k9", not(test)))]
+mod k9;
 #[cfg(all(target_arch = "arm", feature = "k7a", not(test)))]
 #[allow(unused_attributes)]
 #[path = "s3c.rs"]
@@ -79,6 +81,50 @@ impl RecordId {
     }
 }
 
+/// What a call of a list-changing entry did, for a body's counters.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Outcome {
+    /// The insert left the selected word as it was.
+    InsertKept,
+    /// The insert selected the task.
+    InsertSelected,
+    /// A control dropped the insert: no store.
+    InsertLost,
+    /// A control linked the task at [`LEAST_URGENT`] and stored that as its priority.
+    InsertDemoted,
+    /// The removed task was not the selected one.
+    RemoveKept,
+    /// The selected task was replaced by the next task of its list.
+    RemoveNext,
+    /// Its list emptied and `find` chose the selected task.
+    RemoveFound,
+    /// No ready list was left: the selected word is 0.
+    RemoveIdle,
+    Reset,
+    PrepareKept,
+    PrepareSelected,
+    Requeue,
+    /// The list held fewer than two tasks.
+    RotateShort,
+    RotateKept,
+    RotateSelected,
+}
+
+/// Which entry an insert serves: the insert entry, or prepare's insert.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum InsertKind {
+    Insert,
+    Prepare,
+}
+
+/// A control's decision for one call of the insert entry.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum InsertControl {
+    Keep,
+    Lose,
+    Demote,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u32)]
 pub enum Notified {
@@ -111,6 +157,15 @@ pub trait Machine {
     fn dsb(&self);
     /// The stock raise-IRQ function.
     fn raise_irq(&self, core: IrqCore, irq: Irq);
+    /// Called once per call of a list-changing entry, after its last store, with the task it names (rotate: the
+    /// list's first task before the call) and the task's priority (rotate: its argument).
+    #[inline(always)]
+    fn note(&self, _outcome: Outcome, _task: Task, _value: u32) {}
+    /// Called first in each call of the insert entry. Controls only.
+    #[inline(always)]
+    fn insert_control(&self, _task: Task) -> InsertControl {
+        InsertControl::Keep
+    }
 }
 
 /// The low four bits of `raw`.
@@ -130,6 +185,11 @@ pub unsafe fn stored_priority(raw: u32) -> Priority {
 }
 
 const MOST_URGENT: Priority = match Priority::new(0) {
+    Some(p) => p,
+    None => panic!(),
+};
+
+pub const LEAST_URGENT: Priority = match Priority::new(Priority::COUNT - 1) {
     Some(p) => p,
     None => panic!(),
 };
@@ -209,16 +269,37 @@ pub fn find<M: Machine>(m: &M, record: KernelContext) -> Task {
 /// or it is more urgent than the selected task.
 #[inline(always)]
 pub fn insert<M: Machine>(m: &M, record: KernelContext, task: Task) -> Reschedule {
+    insert_as(m, record, task, InsertKind::Insert)
+}
+
+/// [`insert`], noted as `kind`'s outcome; only [`InsertKind::Insert`] consults [`Machine::insert_control`].
+#[inline(always)]
+pub fn insert_as<M: Machine>(m: &M, record: KernelContext, task: Task, kind: InsertKind) -> Reschedule {
+    let control = if kind == InsertKind::Insert { m.insert_control(task) } else { InsertControl::Keep };
+    if control == InsertControl::Lose {
+        m.note(Outcome::InsertLost, task, task_priority(m, task).get());
+        return Reschedule::NONE;
+    }
+    if control == InsertControl::Demote {
+        m.store_byte(task.priority(), LEAST_URGENT.get() as u8);
+    }
     let p = task_priority(m, task);
+    let (kept, chosen) = match (kind, control) {
+        (_, InsertControl::Demote) => (Outcome::InsertDemoted, Outcome::InsertDemoted),
+        (InsertKind::Insert, _) => (Outcome::InsertKept, Outcome::InsertSelected),
+        (InsertKind::Prepare, _) => (Outcome::PrepareKept, Outcome::PrepareSelected),
+    };
     m.store_byte(task.state(), TaskState::READY.bits());
     link_tail(m, ready_head(m, record, p), task);
     set_bit(m, record, p);
     let selected = pointer(m, record.selected());
     let current = m.load_word(selected);
-    if current != 0 && p >= task_priority(m, Task(GuestAddress(current))) {
+    if cfg!(feature = "mutant-insert-no-select") || (current != 0 && p >= task_priority(m, Task(GuestAddress(current)))) {
+        m.note(kept, task, p.get());
         return Reschedule::NONE;
     }
     m.store_word(selected, task.0 .0);
+    m.note(chosen, task, p.get());
     dispatch_enabled(m, record)
 }
 
@@ -231,19 +312,26 @@ pub fn remove<M: Machine>(m: &M, record: KernelContext, task: Task, find: impl F
     unlink(m, task);
     let first = m.load_word(head.next());
     if first == head.0 .0 {
-        clear_bit(m, record, p);
+        if !cfg!(feature = "mutant-remove-keep-bit") {
+            clear_bit(m, record, p);
+        }
         let selected = pointer(m, record.selected());
         if m.load_word(selected) != task.0 .0 {
+            m.note(Outcome::RemoveKept, task, p.get());
             return Reschedule::NONE;
         }
-        let next = if m.load_word(pointer(m, record.ready_bitmap())) == 0 { 0 } else { find().0 .0 };
+        let (next, outcome) =
+            if m.load_word(pointer(m, record.ready_bitmap())) == 0 { (0, Outcome::RemoveIdle) } else { (find().0 .0, Outcome::RemoveFound) };
         m.store_word(selected, next);
+        m.note(outcome, task, p.get());
     } else {
         let selected = pointer(m, record.selected());
         if m.load_word(selected) != task.0 .0 {
+            m.note(Outcome::RemoveKept, task, p.get());
             return Reschedule::NONE;
         }
         m.store_word(selected, first);
+        m.note(Outcome::RemoveNext, task, p.get());
     }
     dispatch_enabled(m, record)
 }
@@ -252,7 +340,8 @@ pub fn remove<M: Machine>(m: &M, record: KernelContext, task: Task, find: impl F
 #[inline(always)]
 pub fn reset<M: Machine>(m: &M, task: Task) {
     let definition = TaskDefinition(pointer(m, task.definition()));
-    m.store_byte(task.priority(), m.load_word(definition.priority()) as u8);
+    let priority = m.load_word(definition.priority()) as u8;
+    m.store_byte(task.priority(), priority);
     m.store_byte(task.state(), TaskState::DORMANT.bits());
     let cleared = TaskFlags::QUEUED_WAKEUP.0 | TaskFlags::EXCEPTION_ENABLED.0;
     m.store_byte(task.flags(), m.load_byte(task.flags()) & !cleared);
@@ -260,6 +349,7 @@ pub fn reset<M: Machine>(m: &M, task: Task) {
     m.store_word(task.priority_change_pending(), 0);
     m.store_word(task.terminate_pending(), 0);
     m.store_word(task.cancel_pending(), 0);
+    m.note(Outcome::Reset, task, priority as u32);
 }
 
 /// Sets `task`'s initial SP and the record's first-entry PC, then `dmb`, then `insert`.
@@ -302,9 +392,11 @@ pub fn requeue<M: Machine>(m: &M, record: KernelContext, task: Task, to: Priorit
     let current = m.load_word(selected);
     if current == task.0 .0 {
         if from > to {
+            m.note(Outcome::Requeue, task, to.get());
             return Reschedule::NONE;
         }
         m.store_word(selected, find().0 .0);
+        m.note(Outcome::Requeue, task, to.get());
         if m.load_word(selected) == current {
             return Reschedule::NONE;
         }
@@ -312,8 +404,10 @@ pub fn requeue<M: Machine>(m: &M, record: KernelContext, task: Task, to: Priorit
     }
     if to < task_priority(m, Task(GuestAddress(current))) {
         m.store_word(selected, task.0 .0);
+        m.note(Outcome::Requeue, task, to.get());
         return dispatch_enabled(m, record);
     }
+    m.note(Outcome::Requeue, task, to.get());
     Reschedule::NONE
 }
 
@@ -323,11 +417,13 @@ pub fn rotate<M: Machine>(m: &M, record: KernelContext, p: Priority) -> Reschedu
     let head = ready_head(m, record, p);
     let first = m.load_word(head.next());
     if first == head.0 .0 {
+        m.note(Outcome::RotateShort, Task(GuestAddress(first)), p.get());
         return Reschedule::NONE;
     }
     let first = Task(GuestAddress(first));
     let second = m.load_word(first.next());
     if second == head.0 .0 {
+        m.note(Outcome::RotateShort, first, p.get());
         return Reschedule::NONE;
     }
     m.store_word(head.next(), second);
@@ -338,9 +434,11 @@ pub fn rotate<M: Machine>(m: &M, record: KernelContext, p: Priority) -> Reschedu
     m.store_word(head.prev(), first.0 .0);
     let selected = pointer(m, record.selected());
     if m.load_word(selected) != first.0 .0 {
+        m.note(Outcome::RotateKept, first, p.get());
         return Reschedule::NONE;
     }
     m.store_word(selected, m.load_word(head.next()));
+    m.note(Outcome::RotateSelected, first, p.get());
     dispatch_enabled(m, record)
 }
 

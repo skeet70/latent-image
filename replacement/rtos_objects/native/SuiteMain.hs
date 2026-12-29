@@ -9,6 +9,7 @@ import Data.Aeson (object, (.=), encode)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as BL
 import Data.List (intercalate, isPrefixOf, sort)
+import Data.Maybe (catMaybes)
 import Data.Word (Word32)
 import Emulation.CachedNativeBatch (defaultNativeCacheRoot)
 import Emulation.Sha256 (sha256File, sha256Hex)
@@ -61,13 +62,14 @@ main = do
   helperSymbols <- optional "--staged-helper-symbols"
   helperTable <- traverse readFile helperSymbols
   taskTable <- traverse readFile =<< optional "--staged-task-symbols"
-  -- K7b: `--staged-lifecycle-symbols` adds K7b's entry veneers and bank body.
-  lifecycleTable <- traverse readFile =<< optional "--staged-lifecycle-symbols"
+  -- K7b and K9: `--staged-lifecycle-symbols` and `--staged-scheduler-symbols` add each slice's bank body; their entry
+  -- veneers lie in stock extents the suite already lists.
+  sliceTables <- mapM B.readFile . catMaybes =<< mapM optional ["--staged-lifecycle-symbols", "--staged-scheduler-symbols"]
   stagedA <- case (stagedFfboot, stagedSymbols) of
     (Just ffboot, Just symbols) -> do
       bytes <- B.readFile ffboot
       payload <- stagedPayload bytes <$> readFile symbols <*> pure helperTable
-      pure (Just (fmap (withTaskSpans taskTable) payload >>= withLifecycle bytes lifecycleTable))
+      pure (Just (fmap (withTaskSpans taskTable) payload >>= withSliceBanks bytes sliceTables))
     (Just _, Nothing) -> failH "--staged-ffboot needs --staged-symbols"
     _ -> pure Nothing
   mutants <- forM (repeated "--mutant" arguments) $ \spec -> case splitOn ':' spec of
@@ -273,25 +275,12 @@ main = do
   forM_ failures $ \(name, message) -> putStrLn (name ++ ": " ++ message)
   unless (null failures) exitFailure
 
--- | The staged payload with K7b's bank body and code spans.
-withLifecycle :: B.ByteString -> Maybe String -> Payload -> Either String Payload
-withLifecycle ffboot (Just table) (Staged staged) = do
-  (bank, spans) <- lifecycleCode ffboot table
-  Right (Staged staged {stagedBanks = stagedBanks staged ++ [bank], stagedVeneers = stagedVeneers staged ++ spans})
-withLifecycle _ _ payload = Right payload
-
--- | K7b's bank body between `__k7b_bank_start` and `__k7b_bank_end`. The suites list a bank body as one function span,
--- and K7b's entry veneers lie in stock extents they already list.
-lifecycleCode :: B.ByteString -> String -> Either String (Agg.BankImage, [(Word32, Word32)])
-lifecycleCode ffboot table = do
-  let rows = [(address, size, kind, symbol) | row <- lines table, [a, s, kind, symbol] <- [words row]
-             , [(address, "")] <- [readHex a], [(size, "")] <- [readHex s]] :: [(Word32, Word32, String, String)]
-      at name = [address | (address, _, _, symbol) <- rows, symbol == name]
-  (low, high) <- case (at "__k7b_bank_start", at "__k7b_bank_end") of
-    ([l], [h]) | l < h -> Right (l, h)
-    _ -> Left "the K7b symbols do not bound one bank body"
-  Right ( Agg.BankImage low (B.take (fromIntegral (high - low)) (B.drop (fromIntegral low) ffboot))
-        , [] )
+-- | The staged payload with the bank body each slice symbol table bounds.
+withSliceBanks :: B.ByteString -> [B.ByteString] -> Payload -> Either String Payload
+withSliceBanks ffboot tables (Staged staged) = do
+  banks <- mapM (Agg.stagedBank ffboot) tables
+  Right (Staged staged {stagedBanks = stagedBanks staged ++ banks})
+withSliceBanks _ _ payload = Right payload
 
 -- | The staged payload with K7a's count routines as owned code.
 withTaskSpans :: Maybe String -> Payload -> Payload

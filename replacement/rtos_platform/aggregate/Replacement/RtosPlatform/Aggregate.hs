@@ -14,6 +14,7 @@ module Replacement.RtosPlatform.Aggregate
   , parseCarrierUnion
   , BankImage (..)
   , parseBankImage
+  , stagedBank
   , installPlacements
   , aggregateImage
   , symbolsWithPrefixes
@@ -30,7 +31,7 @@ import Data.Bits (shiftR)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import qualified Data.Text as T
-import Data.List (isPrefixOf, sortOn)
+import Data.List (isPrefixOf, sortOn, stripPrefix)
 import Data.Maybe (catMaybes)
 import qualified Data.Set as S
 import Data.Word (Word32)
@@ -160,6 +161,19 @@ parseBankImage symbols body = do
     lastName rest = case reverse rest of
       (name : _) -> Just (C.unpack name)
       [] -> Nothing
+
+-- | The bank body a staged slice's link bounds with its one @__<name>_bank_start@ / @__<name>_bank_end@ pair of
+-- @llvm-nm -S@ rows, cut from the FFBOOT, whose offsets are load addresses.
+stagedBank :: B.ByteString -> B.ByteString -> Either String BankImage
+stagedBank ffboot symbols =
+  case [ (low, high) | (start, low) <- named, Just stem <- [reverse <$> stripPrefix (reverse "_bank_start") (reverse start)]
+       , (end, high) <- named, end == stem ++ "_bank_end", low < high ] of
+    [(low, high)] | fromIntegral high <= B.length ffboot ->
+      Right (BankImage low (B.take (fromIntegral (high - low)) (B.drop (fromIntegral low) ffboot)))
+    _ -> Left "the staged symbols do not bound one bank body inside the FFBOOT"
+  where
+    named = [ (C.unpack name, fromInteger address :: Word32) | row <- C.lines symbols, [a, _, _, name] <- [C.words row]
+            , [(address, "")] <- [readHex (C.unpack a)], address <= toInteger (maxBound :: Word32) ]
 
 hexPlacement :: T.Text -> Either String Word32
 hexPlacement text =

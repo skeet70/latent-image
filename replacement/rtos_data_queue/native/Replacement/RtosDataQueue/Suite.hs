@@ -27,8 +27,9 @@ data Aggregate = Aggregate { aggregateImage :: Agg.AggregateImage, aggregateSymb
 
 -- | K2: the owned image is staged loader A, over the stock scheduler and helpers, with its bodies in a bank
 -- image.
--- | `stagedHelperBank` is K5's helper bank body when the image owns the five wait helpers behind entry stubs.
-data Staged = Staged { stagedBank :: Maybe Image, stagedHelperBank :: Maybe Image }
+-- | `stagedHelperBank` is K5's helper bank body when the image owns the five wait helpers behind entry stubs;
+-- `stagedSliceBanks` are later slices' bank bodies (K9), whose entry veneers lie in stock extents already listed.
+data Staged = Staged { stagedBank :: Maybe Image, stagedHelperBank :: Maybe Image, stagedSliceBanks :: [Image] }
 
 -- | The stock loader-A bodies a staged K2 image retains and its bodies call: the helpers outside the retired
 -- ring run, each CPSR mask entry and its two tails, and the divider.
@@ -857,7 +858,7 @@ pages facts domain one =
   , page "actor-stack" actorStackLow (fromIntegral (actorStackHigh - actorStackLow)) ReadWrite
   , page "exit" exitAddress 0x10 ReadExecute
   , page "queue-progress" queueProgressBase (fromIntegral queueProgressBytes) ReadWrite
-  , page "helper-progress" 0x40b20000 0x100 ReadWrite
+  , page "helper-progress" 0x40b20000 0xc00 ReadWrite
   , Page (RegionId "bank-a") (GuestAddress (fromIntegral (bank DomainA))) 4 Device (B.replicate 4 0)
   , Page (RegionId "bank-b") (GuestAddress (fromIntegral (bank DomainB))) 4 Device (B.replicate 4 0)
   , Page (RegionId "caller-frame") (GuestAddress (fromIntegral stackPointer)) (B.length callerBytes) ReadWrite callerBytes
@@ -885,9 +886,11 @@ caseFor facts domain owned aggregate staged timerImage ownedSymbols image stockI
     , caseExit = N.GuestAddress (fromIntegral exitAddress)
     , caseRegions = codeRegions
         ++ [ mkRegion (RegionId "bank") (N.GuestAddress (fromIntegral (imageBase body))) (B.length (imageBytes body)) ReadExecute (imageBytes body)
-           | owned, Just (Staged (Just body) _) <- [staged] ]
+           | owned, Just (Staged (Just body) _ _) <- [staged] ]
         ++ [ mkRegion (RegionId "bank-1") (N.GuestAddress (fromIntegral (imageBase body))) (B.length (imageBytes body)) ReadExecute (imageBytes body)
-           | owned, Just (Staged _ (Just body)) <- [staged] ]
+           | owned, Just (Staged _ (Just body) _) <- [staged] ]
+        ++ [ mkRegion (RegionId ("bank-2-" ++ show index)) (N.GuestAddress (fromIntegral (imageBase body))) (B.length (imageBytes body)) ReadExecute (imageBytes body)
+           | owned, Just (Staged _ _ banks) <- [staged], (index, body) <- zip [0 :: Int ..] banks ]
         ++ [mkRegion ident (N.GuestAddress (fromIntegral address)) size permission (overlay address background (wordsFor owned ident)) | Page ident (GuestAddress address) size permission background <- dataPages]
     , caseFunctions = [(N.GuestAddress (fromIntegral address), size) | (address, size) <- functions]
     , caseInitial = initialRegisters facts domain one
@@ -916,13 +919,15 @@ caseFor facts domain owned aggregate staged timerImage ownedSymbols image stockI
       actorFunction ++ wrapperFunction ++
         if owned then case (aggregate, staged) of
           (Just _, _) -> aggregateFunctions ++ filter retained (helperFunctions domain)
-          (Nothing, Just (Staged _ Nothing)) -> ownedSymbols ++ [(timerModuleStart domain, timerModuleSpan domain)] ++ stagedHelpers
-          (Nothing, Just (Staged _ (Just body))) -> ownedSymbols ++ [(timerModuleStart domain, timerModuleSpan domain)]
+          (Nothing, Just (Staged _ Nothing banks)) -> ownedSymbols ++ [(timerModuleStart domain, timerModuleSpan domain)] ++ stagedHelpers
+            ++ map span' banks
+          (Nothing, Just (Staged _ (Just body) banks)) -> ownedSymbols ++ [(timerModuleStart domain, timerModuleSpan domain)]
             ++ [helper | helper@(address, _) <- stagedHelpers, not (inHelperRuns address)]
             ++ [(stub, 16) | stub <- [0x444e4, 0x44568, 0x44744, 0x44800, 0x448e4]]
-            ++ [(imageBase body, fromIntegral (B.length (imageBytes body)))]
+            ++ map span' (body : banks)
           (Nothing, Nothing) -> ownedSymbols ++ [(timerModuleStart domain, timerModuleSpan domain), (timeoutCallback domain, fromIntegral timeoutCallbackSize)]
         else extents domain)
+    span' body = (imageBase body, fromIntegral (B.length (imageBytes body)))
     entryBoundaries = sortOn id $ entryAddress domain (caseCall one) :
       [Agg.symbolAddress symbol | joined <- maybe [] pure aggregate, symbol <- aggregateSymbols joined, "xm1_platform_veneer_" `isPrefixOf` Agg.symbolName symbol]
     splitEntries spans = [(low, high - low) | (address, size) <- spans, let points = address : filter (\point -> address < point && point < address + size) entryBoundaries ++ [address + size], (low, high) <- zip points (drop 1 points), high > low]

@@ -7,12 +7,14 @@ module Replacement.RtosScheduler.Staged
   , countRoutines
   , pageRegion
   , withoutPages
+  , readBanks
+  , bankRegion
   ) where
 
 import qualified Data.ByteString as B
 import Data.Word (Word32)
 import Emulation.NativeObservation
-import Emulation.OwnedCase (CaseRegion, Permission (ReadWrite), mkRegion)
+import Emulation.OwnedCase (CaseRegion, Permission (ReadExecute, ReadWrite), mkRegion)
 import Numeric (readHex)
 import qualified Replacement.RtosPlatform.Aggregate as Agg
 
@@ -39,10 +41,10 @@ readStagedLoader ffbootPath loaderBytes helperSymbolsPath = do
 countRoutines :: (Word32, Word32)
 countRoutines = (0x44810, 0x1b0)
 
--- | `helper_progress` through `task_progress` through the uncached alias.
+-- | `helper_progress` through `scheduler_progress` through the uncached alias.
 pageBase, pageBytes :: Word32
 pageBase = 0x40b20000
-pageBytes = 0x400
+pageBytes = 0xc00
 
 pageRegion :: CaseRegion
 pageRegion = mkRegion (RegionId "progress-pages") (GuestAddress (fromIntegral pageBase)) (fromIntegral pageBytes) ReadWrite
@@ -57,3 +59,12 @@ withoutPages observation = observation
   where
     outside (OrderedWrite (Write (GuestAddress address) _) _) = address < fromIntegral pageBase || address >= fromIntegral (pageBase + pageBytes)
     outside _ = True
+
+-- | The bank body each symbol table bounds ('Agg.stagedBank'), as (address, bytes) from the FFBOOT.
+readBanks :: FilePath -> [FilePath] -> IO [(Word32, B.ByteString)]
+readBanks ffbootPath tables = do
+  ffboot <- B.readFile ffbootPath
+  mapM (\table -> B.readFile table >>= either fail (\(Agg.BankImage at bytes) -> pure (at, bytes)) . Agg.stagedBank ffboot) tables
+
+bankRegion :: (Word32, B.ByteString) -> CaseRegion
+bankRegion (at, bytes) = mkRegion (RegionId ("bank-" ++ show at)) (GuestAddress (fromIntegral at)) (B.length bytes) ReadExecute bytes

@@ -23,7 +23,7 @@ import qualified Replacement.RtosPlatform.Aggregate as Agg
 import Replacement.RtosScheduler.S3bDispatch (dispatchStop)
 import Replacement.RtosScheduler.S3bService (Service (..), allServices, boundSymbols, checkPartition, parseServiceSelection, selects)
 import Replacement.RtosScheduler.S3bTally
-import Replacement.RtosScheduler.Staged (StagedLoader (..), pageRegion, readStagedLoader)
+import Replacement.RtosScheduler.Staged (StagedLoader (..), bankRegion, pageRegion, readBanks, readStagedLoader)
 import System.Directory (createDirectoryIfMissing, doesFileExist)
 import System.Environment (getArgs, getExecutablePath)
 import System.FilePath ((</>))
@@ -232,6 +232,9 @@ qualify arguments = do
         (Just ffboot, Just helperSymbols) -> Just <$> readStagedLoader ffboot stockLength helperSymbols
         (Nothing, Nothing) -> pure Nothing
         _ -> fail "--staged-ffboot and --staged-helper-symbols go together"
+      -- K9: `--staged-bank-symbols` (repeated) maps each bank body its link symbols bound.
+      banks <- maybe (pure []) (\ffboot -> readBanks ffboot [value | (flag, value) <- zip arguments (drop 1 arguments), flag == "--staged-bank-symbols"])
+        (flagValue "--staged-ffboot" arguments)
       executableDigest <- sha256Hex <$> (sha256File =<< getExecutablePath)
       bank <- if isJust symbolsA || isJust symbolsB
         then Just <$> readBank (flagValue "--bank-body" arguments) (flagValue "--bank-symbols" arguments)
@@ -292,10 +295,10 @@ qualify arguments = do
             stagedCuts = sortOn id (fst stagedSpan : uncurry (+) stagedSpan : [entry service + delta | service <- [minBound .. maxBound]])
             stagedFunctions = [(lo, hi - lo) | (lo, hi) <- zip stagedCuts (drop 1 stagedCuts)]
             ownedFunctionSpans s = case (staged, symbols) of
-              (Just _, _) -> stagedFunctions ++ bankSpans
+              (Just _, _) -> stagedFunctions ++ bankSpans ++ [(at, fromIntegral (B.length bytes)) | (at, bytes) <- banks]
               (_, Nothing) -> stockFunctionSpans s
               (_, Just _) -> mergeSpans (symbolSpans ++ retainedHelpers ++ placementFunctions) ++ bankSpans
-            ownedExtra = [pageRegion | isJust staged]
+            ownedExtra = [pageRegion | isJust staged] ++ map bankRegion banks
         stockStop <- either fail pure (dispatchStop b symbols Stock)
         ownedStop <- either fail pure (dispatchStop b symbols Owned)
         let stopOf role = if role == Stock then stockStop else ownedStop
@@ -380,6 +383,6 @@ flagValue flag arguments = case dropWhile (/= flag) arguments of
   _ : value : _ -> Just value
 
 stripSymbolFlags :: [String] -> [String]
-stripSymbolFlags (flag : _ : rest) | flag `elem` ["--symbols-a", "--symbols-b", "--placements-a", "--placements-b", "--carriers", "--bank-body", "--bank-symbols", "--reuse-root", "--services", "--staged-ffboot", "--staged-helper-symbols"] = stripSymbolFlags rest
+stripSymbolFlags (flag : _ : rest) | flag `elem` ["--symbols-a", "--symbols-b", "--placements-a", "--placements-b", "--carriers", "--bank-body", "--bank-symbols", "--reuse-root", "--services", "--staged-ffboot", "--staged-helper-symbols", "--staged-bank-symbols"] = stripSymbolFlags rest
 stripSymbolFlags (value : rest) = value : stripSymbolFlags rest
 stripSymbolFlags [] = []

@@ -3,7 +3,8 @@
 -- | Runs every S1 helper's case grid against the stock code cut from the pinned loaders and against
 -- the owned body, compares them case by case and runs the controls. Exits 1 when a stock case ends
 -- otherwise than returning or spinning on its held word, or a control misbehaves, and 2 when an
--- owned body differs from stock.
+-- owned body differs from stock. With `--staged-ffboot` and `--staged-symbols` (a K9 link's symbols) the owned
+-- body is domain A's staged S1 runs and K9 bank, and only the stock-repeat control runs.
 module Main (main) where
 
 import Control.Exception (evaluate)
@@ -12,13 +13,14 @@ import Data.Aeson (Value, object, (.=))
 import qualified Data.ByteString as B
 import qualified Data.Map.Strict as M
 import Data.String (fromString)
-import Emulation.OwnedCase (parseSymbols, required)
+import Emulation.OwnedCase (Symbol, parseSymbols, required)
 import Emulation.Sha256 (sha256, sha256Hex)
 import FujiAF.Host (ensure, failH, readRegular)
 import FujiAF.JSON (encodeCanonical)
 import Numeric (showHex)
 import Replacement.RtosOwnFirst.Artifact (loaderSha256)
-import Replacement.RtosOwnFirst.Regions (domainLabel, domains)
+import Replacement.RtosOwnFirst.Regions (Domain (..), domainLabel, domains)
+import qualified Replacement.RtosOwnFirst.Regions as R
 import qualified Replacement.RtosPlatform.Aggregate as Agg
 import qualified Replacement.RtosPlatform.Union as Union
 import Replacement.RtosScheduler.Controls
@@ -95,6 +97,11 @@ mergeOutcome left right = Outcome
   , outcomeStatuses = M.unionWith (+) (outcomeStatuses left) (outcomeStatuses right)
   }
 
+data OwnedSource
+  = Standalone OwnedImage
+  | AggregateSource Agg.AggregateImage [Agg.AggregateSymbol] [Agg.SectionPlacement] [R.Extent]
+  | StagedSource B.ByteString (M.Map String Symbol)
+
 mergeReports :: HelperReport -> HelperReport -> HelperReport
 mergeReports left right = left
   { reportStockStatuses = M.unionWith (+) (reportStockStatuses left) (reportStockStatuses right)
@@ -113,8 +120,16 @@ main = do
   layoutPath <- input "--layout"
   let aggregateFlags = ["--aggregate-" ++ domain ++ "-" ++ kind | domain <- ["a","b"], kind <- ["bin","symbols","placements"]] ++ ["--aggregate-carriers"]
       aggregateMode = any (`elem` arguments) aggregateFlags
+      stagedFlags = ["--staged-ffboot", "--staged-symbols"]
+      stagedMode = any (`elem` arguments) stagedFlags
+      ownedFlags
+        | aggregateMode = aggregateFlags
+        | stagedMode = stagedFlags
+        | otherwise = ["--owned-a-bin", "--owned-a-symbols", "--owned-b-bin", "--owned-b-symbols"]
+      active = if stagedMode then [DomainA] else domains
   when aggregateMode $ ensure (all (`elem` arguments) aggregateFlags) "aggregate inputs must be supplied together"
-  ownedPaths <- mapM input (if aggregateMode then aggregateFlags else ["--owned-a-bin", "--owned-a-symbols", "--owned-b-bin", "--owned-b-symbols"])
+  when stagedMode $ ensure (all (`elem` arguments) stagedFlags && not aggregateMode) "staged inputs must be supplied together and alone"
+  ownedPaths <- mapM input ownedFlags
   lookupEnv "BUILD_WORKSPACE_DIRECTORY" >>= mapM_ setCurrentDirectory
   loaderPaths <- mapM input ["--loader-a", "--loader-b"]
   work <- output "--work"
@@ -125,14 +140,20 @@ main = do
   runnerBytes <- readRegular 0x10000000 runner
   regionsBytes <- readRegular 0x100000 regionsPath
   layoutBytes <- readRegular 0x100000 layoutPath
-  ownedBytes <- mapM (readRegular 0x100000) ownedPaths
+  ownedBytes <- mapM (\(index, path) -> readRegular (if stagedMode && index == (0 :: Int) then 0x2000000 else 0x100000) path) (zip [0 ..] ownedPaths)
   loaders <- mapM (readRegular 0x20000) loaderPaths
   forM_ (zip domains loaders) $ \(domain, loader) ->
     ensure (digest loader == loaderSha256 domain) ("--loader-" ++ domainLabel domain ++ " is not the pinned X-M1 1.50 loader")
   regions <- orFail "regions.json" (parseSchedulerRegions regionsBytes)
   layout <- orFail "layout" (parseLayout layoutBytes)
   env <- orFail "layout" (mkEnv layout regions)
-  images <- if aggregateMode then case ownedBytes of
+  images <- if stagedMode then case (ownedBytes, ownedPaths) of
+    ([ffboot, _], [_, symbolsPath]) -> do
+      let table = schedulerDomain regions DomainA
+      symbols <- parseSymbols (["__k9_bank_start", "__k9_bank_end"] ++ map regionSymbol (domainRegions table)) symbolsPath
+      pure [StagedSource ffboot symbols]
+    _ -> failH "unreachable staged inputs"
+    else if aggregateMode then case ownedBytes of
     [binA,symbolsA,placementsA,binB,symbolsB,placementsB,carrierBytes] -> do
       union <- orFail "aggregate carriers" (either (Left . show) Right (Union.parseUnion carrierBytes))
       forM (zip domains [(binA,symbolsA,placementsA),(binB,symbolsB,placementsB)]) $ \(domain,(bin,symbolBytes,placementBytes)) -> do
@@ -143,18 +164,18 @@ main = do
         forM_ (Union.mapEntries carrierMap) $ \entry -> do
           _ <- orFail "aggregate entry binding" (Union.resolveEntryTarget image symbols placements entry)
           pure ()
-        pure (Right (image,symbols,placements,map Union.carrierExtent (Union.mapCarriers carrierMap)))
+        pure (AggregateSource image symbols placements (map Union.carrierExtent (Union.mapCarriers carrierMap)))
     _ -> failH "unreachable aggregate inputs"
     else case ownedPaths of
       [binA, symbolsA, binB, symbolsB] -> forM (zip domains [(binA, symbolsA), (binB, symbolsB)]) $ \(domain, (bin, symbolsPath)) -> do
         let table = schedulerDomain regions domain
         symbols <- parseSymbols (map regionSymbol (domainRegions table) ++ map shimBodySymbol (domainShims table)) symbolsPath
         bytes <- B.readFile bin
-        Left <$> orFail ("owned " ++ domainLabel domain) (ownedImage table bytes symbols)
+        Standalone <$> orFail ("owned " ++ domainLabel domain) (ownedImage table bytes symbols)
       _ -> failH "unreachable owned inputs"
   createDirectoryIfMissing True (takeDirectory work)
   createDirectory work
-  reports <- fmap concat . forM (zip3 domains loaders images) $ \(domain, loader, image) -> do
+  reports <- fmap concat . forM (zip3 active [loader | (domain, loader) <- zip domains loaders, domain `elem` active] images) $ \(domain, loader, image) -> do
     let table = schedulerDomain regions domain
         fill = regionsFill regions
     code <- orFail ("loader " ++ domainLabel domain) (stockCode domain loader)
@@ -163,9 +184,10 @@ main = do
       let name = domainLabel domain ++ " " ++ helperName helper
       stock <- orFail (name ++ " stock") (stockBody table code helper)
       owned <- orFail (name ++ " owned") $ case image of
-        Left standalone -> ownedBody table standalone raise helper
-        Right (aggregate,symbols,placements,carriers) -> aggregateBody table code aggregate symbols placements carriers helper
-      let controls = [control | control <- equivalents ++ mutants, controlHelper control == helper]
+        Standalone standalone -> ownedBody table standalone raise helper
+        AggregateSource aggregate symbols placements carriers -> aggregateBody table code aggregate symbols placements carriers helper
+        StagedSource ffboot symbols -> stagedBody table ffboot symbols helper
+      let controls = [control | not stagedMode, control <- equivalents ++ mutants, controlHelper control == helper]
       controlRoles <- forM controls $ \control -> do
         body <- orFail (name ++ " " ++ controlName control) (controlBody fill layout control owned)
         pure (Role (controlName control) body True)
@@ -203,7 +225,7 @@ main = do
             , "runner_sha256" .= digest runnerBytes
             ]
               ++ [fromString ("loader_" ++ domainLabel domain ++ "_sha256") .= digest loader | (domain, loader) <- zip domains loaders]
-              ++ [fromString name .= digest bytes | (name, bytes) <- zip (if aggregateMode then aggregateFlags else ["owned_a_bin_sha256", "owned_a_symbols_sha256", "owned_b_bin_sha256", "owned_b_symbols_sha256"]) ownedBytes]
+              ++ [fromString name .= digest bytes | (name, bytes) <- zip (if aggregateMode || stagedMode then ownedFlags else ["owned_a_bin_sha256", "owned_a_symbols_sha256", "owned_b_bin_sha256", "owned_b_symbols_sha256"]) ownedBytes]
           )
       domainValue domain = object ["domain" .= domainLabel domain, "helpers" .= [helperValue report | report <- reports, reportDomain report == domain]]
   createDirectoryIfMissing True (takeDirectory summaryPath)
@@ -214,7 +236,7 @@ main = do
         , "inputs" .= inputs
         , "uncompared" .= uncomparedReason
         , "expected_read_difference" .= findTableReason
-        , "domains" .= map domainValue domains
+        , "domains" .= map domainValue active
         , "controls" .= [controlValue report result | report <- reports, result <- reportControls report]
         , "stock_ends_as_expected" .= all reportStockHolds reports
         , "controls_hold" .= all (all holds . reportControls) reports

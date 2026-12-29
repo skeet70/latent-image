@@ -8,7 +8,7 @@ import Control.Monad (forM_, unless, when)
 import Data.Aeson (object, (.=), encode)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as BL
-import Data.Maybe (isJust)
+import Data.Maybe (catMaybes, isJust)
 import Data.List (intercalate, sort)
 import Data.Word (Word32)
 import Numeric (readHex)
@@ -107,9 +107,9 @@ main = do
   helperTable <- traverse readFile helperSymbols
   stagedA <- case (stagedFfboot, stagedTable) of
     (Just _, Just table) -> do
-      -- K7b: `--staged-lifecycle-symbols` adds K7b's entry veneers and bank body.
-      lifecycleTable <- traverse readFile =<< optional "--staged-lifecycle-symbols"
-      Just <$> stagedImage ownedABytes table helperTable lifecycleTable
+      -- K7b and K9: `--staged-lifecycle-symbols` and `--staged-scheduler-symbols` add each slice's bank body.
+      sliceTables <- mapM B.readFile . catMaybes =<< mapM optional ["--staged-lifecycle-symbols", "--staged-scheduler-symbols"]
+      Just <$> stagedImage ownedABytes table helperTable sliceTables
     (Just _, Nothing) -> failH "--staged-ffboot needs --staged-symbols"
     _ -> pure Nothing
   let stockA = Image 0x40000 loaderABytes [] [] [] 0 Nothing Nothing
@@ -253,8 +253,8 @@ familyOf = takeWhile (/= '-')
 -- | The staged loader A's code below its data window at 0x4da80, its entry veneers and its bank body between
 -- `__k3_bank_start` and `__k3_bank_end`; with K5's symbols also the five helper entry stubs and their bank body
 -- between `__k5_bank_start` and `__k5_bank_end`.
-stagedImage :: B.ByteString -> String -> Maybe String -> Maybe String -> IO Image
-stagedImage ffboot table helperTable lifecycleTable = do
+stagedImage :: B.ByteString -> String -> Maybe String -> [B.ByteString] -> IO Image
+stagedImage ffboot table helperTable sliceTables = do
   let base = 0x40000
       slice :: Word32 -> Word32 -> B.ByteString
       slice address size = B.take (fromIntegral size) (B.drop (fromIntegral address) ffboot)
@@ -268,9 +268,7 @@ stagedImage ffboot table helperTable lifecycleTable = do
     _ -> failH "the K3 symbols do not bound one bank body"
   unless (length veneers == 7 && all (\(address, size) -> size == 4 && any (\(lo, width) -> address >= lo && address < lo + width) runs) veneers)
     (failH "the K3 symbols do not name seven entry veneers inside the semaphore runs")
-  (lifecycleBank, lifecycleSpans) <- case lifecycleTable of
-    Nothing -> pure (Nothing, [])
-    Just text -> either failH (\(bank', spans') -> pure (Just bank', spans')) (lifecycleCode ffboot text)
+  sliceBanks <- either failH pure (mapM (Agg.stagedBank ffboot) sliceTables)
   (stubs, helperRuns, helperBank) <- case helperTable of
     Nothing -> pure ([], [], Nothing)
     Just text -> do
@@ -284,7 +282,7 @@ stagedImage ffboot table helperTable lifecycleTable = do
       unless (sort (map fst stubs') == [0x444e4, 0x44568, 0x44744, 0x44800, 0x448e4] && all ((== 16) . snd) stubs')
         (failH "the K5 symbols do not name five 16-byte entry stubs at the helper entries")
       pure (stubs', [(0x444e4, 0x150), (0x44744, 0x27c)], Just helperBody)
-  pure (Image base (slice base (0x4da80 - base)) [] [] [] 0 (Just bank) (Just (Staged (veneers ++ stubs ++ lifecycleSpans) (runs ++ helperRuns) helperBank lifecycleBank)))
+  pure (Image base (slice base (0x4da80 - base)) [] [] [] 0 (Just bank) (Just (Staged (veneers ++ stubs) (runs ++ helperRuns) helperBank sliceBanks)))
 
 ownedImage :: Domain -> B.ByteString -> Maybe [Agg.AggregateSymbol] -> Maybe [Agg.SectionPlacement] -> Maybe Agg.CarrierUnion -> Maybe Agg.BankImage -> Image
 ownedImage domain bytes Nothing _ _ _ = Image (minimum (map fst (extents domain))) bytes [] [] [] 0 Nothing Nothing
@@ -330,15 +328,3 @@ required flag = do
     [_] -> failH (flag ++ " needs a value")
     _ : value : _ -> pure value
 
--- | K7b's bank body between `__k7b_bank_start` and `__k7b_bank_end`. The suites list a bank body as one function span,
--- and K7b's entry veneers lie in stock extents they already list.
-lifecycleCode :: B.ByteString -> String -> Either String (Agg.BankImage, [(Word32, Word32)])
-lifecycleCode ffboot table = do
-  let rows = [(address, size, kind, symbol) | row <- lines table, [a, s, kind, symbol] <- [words row]
-             , [(address, "")] <- [readHex a], [(size, "")] <- [readHex s]] :: [(Word32, Word32, String, String)]
-      at name = [address | (address, _, _, symbol) <- rows, symbol == name]
-  (low, high) <- case (at "__k7b_bank_start", at "__k7b_bank_end") of
-    ([l], [h]) | l < h -> Right (l, h)
-    _ -> Left "the K7b symbols do not bound one bank body"
-  Right ( Agg.BankImage low (B.take (fromIntegral (high - low)) (B.drop (fromIntegral low) ffboot))
-        , [] )

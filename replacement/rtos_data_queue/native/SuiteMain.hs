@@ -112,7 +112,13 @@ main = do
       high <- symbolAt path "__k5_bank_end"
       pure (Just (Image low (slice ownedABytes low (high - low))))
     _ -> pure Nothing
-  let stagedOf bankImage = if staged then Just (Staged bankImage helperBankA) else Nothing
+  -- K9: `--staged-scheduler-symbols` adds K9's bank body.
+  sliceBanks <- case stagedFfboot of
+    Nothing -> pure []
+    Just _ -> do
+      tables <- mapM B.readFile . maybe [] pure =<< optional "--staged-scheduler-symbols"
+      either failH pure (mapM (fmap (\(Agg.BankImage at bytes) -> Image at bytes) . Agg.stagedBank ownedABytes) tables)
+  let stagedOf bankImage = if staged then Just (Staged bankImage helperBankA sliceBanks) else Nothing
   (runA, controlsA) <- runDomain runner cacheRoot (takeDirectory resultsPath </> "domain-a") facts DomainA aggregateA (stagedOf stagedBankA) stockA ownedAImage timerAImage symbolsA
   (runB, controlsB) <- if staged then pure ([], [])
     else runDomain runner cacheRoot (takeDirectory resultsPath </> "domain-b") facts DomainB aggregateB Nothing stockB ownedBImage timerBImage symbolsB

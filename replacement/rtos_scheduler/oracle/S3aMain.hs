@@ -15,6 +15,7 @@ import Replacement.RtosScheduler.Oracle (mkEnv,runCases)
 import Replacement.RtosScheduler.Regions (parseSchedulerRegions)
 import qualified Replacement.RtosPlatform.Aggregate as Agg
 import Replacement.RtosScheduler.S3a
+import Replacement.RtosScheduler.Staged (readBanks)
 import System.Directory (canonicalizePath,createDirectoryIfMissing,doesPathExist,makeAbsolute,removeDirectoryRecursive,setCurrentDirectory)
 import System.Environment (getArgs,lookupEnv)
 import System.Exit (exitFailure)
@@ -28,6 +29,9 @@ optional args flag = case dropWhile (/= flag) args of
   [] -> pure Nothing
   [_] -> fail (flag ++ " needs a value")
   _ : value : _ -> Just <$> canonicalizePath value
+
+flagValues :: String -> [String] -> [String]
+flagValues flag args = [value | (name, value) <- zip args (drop 1 args), name == flag]
 
 main :: IO ()
 main=do
@@ -48,6 +52,8 @@ main=do
       ffboot<-B.readFile path
       pure [B.take (B.length loaderA) (B.drop 0x40000 ffboot)]
     _ -> mapM B.readFile ownedPaths
+  -- K9: `--staged-bank-symbols` (repeated) maps each bank body its link symbols bound.
+  banks<-maybe (pure []) (\path -> readBanks path (flagValues "--staged-bank-symbols" args)) stagedPath
   parsedSymbols<-mapM (traverse (\path->either fail pure . Agg.parseAggregateSymbols =<< B.readFile path)) symbolsPaths
   placements<-mapM (traverse (\path->either fail pure . Agg.parsePlacements =<< B.readFile path)) placementPaths
   work<-required args "--work" >>= makeAbsolute
@@ -64,7 +70,7 @@ main=do
       let rows=zip [0::Int ..] (scenarios service)
           label role index=role++"-"++show index
           linked = case (stagedPath, symbolRows, placementRows) of
-            (Just _, _, _) -> Just (Staged bin)
+            (Just _, _, _) -> Just (Staged bin banks)
             (_, Just parsed, Just plans) -> Just (Aggregate bin parsed plans)
             (_, Just parsed, Nothing) -> Just (Aggregate bin parsed [])
             _ -> Just (Standalone bin)
