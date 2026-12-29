@@ -2700,7 +2700,8 @@ stageColdCore1Regions bootPath sysPath prefix twinPath = do
 runtimeHelperParents :: [String]
 runtimeHelperParents =
   [ "21eb7abfb08cb43389499c8405a0e76a80d1f5be2b2b47338d8c973f3dcddf9a"
-  , "6666a02117482a478b7dd23bf3bbc40aa4cefd6dd9ed797417fbe26571bfc2c8" ]
+  , "6666a02117482a478b7dd23bf3bbc40aa4cefd6dd9ed797417fbe26571bfc2c8"
+  , "dba418830cc63277878754f590ecf31867dcda7dcd36caec4036e1e427ad0632" ]
 
 -- | A stock image, its bytes, its contract and its linked runs.
 data HelperImage = HelperImage Helpers.Image B.ByteString Helpers.Contract [B.ByteString]
