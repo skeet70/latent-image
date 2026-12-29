@@ -9,11 +9,21 @@ mod native {
 
     const RUNTIME: usize = 0x0094_2ab0;
 
+    #[cfg(not(xm1_root_placed))]
     extern "C" {
         fn xm1_power_interrupt_lock() -> u32;
         fn xm1_power_interrupt_unlock(saved: u32);
     }
 
+    /// Task 50's own entry, whichever unit owns it.
+    #[cfg(xm1_root_placed)]
+    #[no_mangle]
+    pub unsafe extern "C" fn xm1_power_record_helper_76f438() -> u32 {
+        let take: unsafe extern "C" fn() -> u32 = unsafe { core::mem::transmute(0x0076_f438usize) };
+        unsafe { take() }
+    }
+
+    #[cfg(not(xm1_root_placed))]
     #[no_mangle]
     pub unsafe extern "C" fn xm1_power_record_helper_76f438() -> u32 {
         let saved = unsafe { xm1_power_interrupt_lock() };

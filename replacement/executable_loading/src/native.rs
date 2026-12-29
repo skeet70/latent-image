@@ -114,6 +114,7 @@ extern "C" {
     fn xm1_loading_current_task() -> u32;
     fn xm1_loading_wait_reserved(semaphore: u32, timeout: u32) -> i32;
     fn xm1_loading_signal_reserved(semaphore: u32) -> i32;
+    fn xm1_loading_delay(ticks: u32) -> i32;
     fn xm1_loading_configuration() -> *const LoadingConfiguration;
 }
 
@@ -211,6 +212,23 @@ impl SenderGuard {
             .map(|_| Self).map_err(|_| -2)
     }
 
+    /// Sleeps while another task holds the sender, for at most the stock callers' timeout.
+    fn wait() -> Result<Self, ProtocolError> {
+        let mut limit = None;
+        loop {
+            if let Ok(guard) = Self::acquire() { return Ok(guard); }
+            let limit = match limit {
+                Some(limit) => limit,
+                None => {
+                    let (timeout, _) = configured().ok_or(ProtocolError::NotConfigured)?;
+                    *limit.insert(timeout::deadline_after(clock().now(), timeout).ok_or(ProtocolError::NonFiniteDeadline)?)
+                }
+            };
+            if clock().now() >= limit.instant() { return Err(ProtocolError::Expired); }
+            status(unsafe { xm1_loading_delay(timeout::POLL_KERNEL_UNITS) })?;
+        }
+    }
+
     fn sender(&mut self) -> Option<&mut Sender> {
         if !SENDER_READY.load(Ordering::Acquire) { return None; }
         Some(unsafe { &mut *ptr::addr_of_mut!(SENDER).cast::<Sender>() })
@@ -227,6 +245,31 @@ static WAIT_OWNERS: [AtomicU32; COMMAND_COUNT] = [const { AtomicU32::new(WaitOwn
 
 struct WaitTicket { request: Request, unpin: bool }
 
+/// Stock callers waiting for each command. Any number may wait for one request; none consumes its receipt.
+static STOCK_WAITERS: [AtomicU32; COMMAND_COUNT] = [const { AtomicU32::new(0) }; COMMAND_COUNT];
+
+struct StockWaiter(Request);
+
+impl StockWaiter {
+    fn join(request: Request, _: &mut SenderGuard) -> Self {
+        STOCK_WAITERS[request.kind.index()].fetch_add(1, Ordering::AcqRel);
+        Self(request)
+    }
+}
+
+impl Drop for StockWaiter {
+    fn drop(&mut self) { STOCK_WAITERS[self.0.kind.index()].fetch_sub(1, Ordering::AcqRel); }
+}
+
+fn await_completion(request: Request) -> Result<Completion, ProtocolError> {
+    let mut kernel = NativeKernel::retained();
+    loop {
+        if !request.live(clock().now()) { return Err(ProtocolError::Expired); }
+        if let Some(completion) = kernel.peek_completion(request.id, request.kind) { return Ok(completion); }
+        kernel.wait(request.id, request.kind, request.deadline)?;
+    }
+}
+
 impl WaitTicket {
     fn reserve(request: Request, _: &mut SenderGuard) -> Result<Self, ProtocolError> {
         match WAIT_OWNERS[request.kind.index()].compare_exchange(
@@ -240,17 +283,11 @@ impl WaitTicket {
 
     fn wait(mut self) -> Result<Completion, ProtocolError> {
         let request = self.request;
-        let mut kernel = NativeKernel::retained();
-        loop {
-            if !request.live(clock().now()) { return Err(ProtocolError::Expired); }
-            if let Some(completion) = kernel.peek_completion(request.id, request.kind) {
-                // The reaper owns slot retirement after the typed receipt is consumed.
-                self.unpin = false;
-                WAIT_OWNERS[request.kind.index()].store(WaitOwner::Consumed as u32, Ordering::Release);
-                return request.live(clock().now()).then_some(completion).ok_or(ProtocolError::Expired);
-            }
-            kernel.wait(request.id, request.kind, request.deadline)?;
-        }
+        let completion = await_completion(request)?;
+        // The reaper owns slot retirement after the typed receipt is consumed.
+        self.unpin = false;
+        WAIT_OWNERS[request.kind.index()].store(WaitOwner::Consumed as u32, Ordering::Release);
+        request.live(clock().now()).then_some(completion).ok_or(ProtocolError::Expired)
     }
 }
 
@@ -412,6 +449,7 @@ impl<P: PostQueue> SenderKernel for NativeKernel<P> {
 
     fn completion_reserved(&self, kind: CommandKind) -> bool {
         WAIT_OWNERS[kind.index()].load(Ordering::Acquire) == WaitOwner::Waiting as u32
+            || STOCK_WAITERS[kind.index()].load(Ordering::Acquire) != 0
     }
 
     fn take_completion(&mut self, id: RequestId, kind: CommandKind) -> Option<Completion> {
@@ -490,14 +528,19 @@ pub unsafe extern "C" fn xm1_loading_legacy_request(kind: u32, callback: u32, ar
     if !ready() { return -1; }
     let Some(kind) = CommandKind::parse(kind) else { return -30; };
     let Some(callback) = Callback::parse(callback) else { return -30; };
-    let mut guard = match SenderGuard::acquire() { Ok(guard) => guard, Err(code) => return code };
-    if latched(kind) {
-        drop(guard);
+    let answer = || {
         if let Callback::Address(address) = callback {
             let callback: unsafe extern "C" fn(u32, u32) = unsafe { core::mem::transmute(address.word() as usize) };
             unsafe { callback(argument, 0); }
         }
-        return 0;
+        0
+    };
+    // A latch is only ever set.
+    if latched(kind) { return answer(); }
+    let mut guard = match SenderGuard::wait() { Ok(guard) => guard, Err(error) => return external_status(error) };
+    if latched(kind) {
+        drop(guard);
+        return answer();
     }
     let deadline = match legacy_deadline() {
         Ok(deadline) => deadline,
@@ -515,7 +558,8 @@ mod startup_publication;
 pub unsafe extern "C" fn xm1_loading_legacy_cancel(kind: u32) -> i32 {
     if !ready() { return -1; }
     let Some(kind) = CommandKind::parse(kind) else { return -30; };
-    let mut guard = match SenderGuard::acquire() { Ok(guard) => guard, Err(code) => return code };
+    if latched(kind) { return 0; }
+    let mut guard = match SenderGuard::wait() { Ok(guard) => guard, Err(error) => return external_status(error) };
     if latched(kind) { return 0; }
     let Some(sender) = guard.sender() else { return -1; };
     let request = match sender.pending_for_kind(kind) {
@@ -531,12 +575,9 @@ pub unsafe extern "C" fn xm1_loading_legacy_cancel(kind: u32) -> i32 {
             }
         }
     };
-    let ticket = match WaitTicket::reserve(request, &mut guard) {
-        Ok(ticket) => ticket,
-        Err(error) => return external_status(error),
-    };
+    let waiter = StockWaiter::join(request, &mut guard);
     drop(guard);
-    ticket.wait().map_or_else(external_status, |_| 0)
+    await_completion(waiter.0).map_or_else(external_status, |_| 0)
 }
 
 #[no_mangle]

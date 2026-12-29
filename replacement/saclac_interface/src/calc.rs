@@ -144,8 +144,6 @@ pub enum CalcPayload {
     CaptureSecond { request: CaptureSecondRequest, callback: StockCallbackWord },
     /// 0x3c11.
     Source { request: SourceRequest, callback: StockCallbackWord },
-    /// 0x3c12, with no payload and no callback.
-    Release,
 }
 
 /// The auxiliary statistics snapshot values a 0x3d02 request carries.

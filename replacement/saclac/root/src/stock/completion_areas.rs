@@ -137,7 +137,7 @@ mod native {
         }
     }
 
-    #[unsafe(naked)]
+    #[unsafe(naked)] #[cfg_attr(xm1_root_thumb, instruction_set(arm::a32))]
     unsafe extern "C" fn primary(_profile: u32, _mode: u32, _destination: u32) {
         naked_asm!(
             "push {{r4,r5,r11,lr}}", "add r11,sp,#12", "sub sp,sp,#24",
@@ -146,7 +146,7 @@ mod native {
         )
     }
 
-    #[unsafe(naked)]
+    #[unsafe(naked)] #[cfg_attr(xm1_root_thumb, instruction_set(arm::a32))]
     unsafe extern "C" fn secondary(_profile: u32, _mode: u32, _destination: u32) {
         naked_asm!(
             "push {{r4,r5,r6,r11,lr}}", "add r11,sp,#16", "sub sp,sp,#28",

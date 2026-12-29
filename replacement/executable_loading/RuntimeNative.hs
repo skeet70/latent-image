@@ -53,7 +53,7 @@ branch :: Word32 -> Word32 -> Word32
 branch site target = 0xea000000 .|. (fromIntegral ((toInteger target - toInteger site - 8) `div` 4) .&. 0xffffff)
 
 data Role = Success | FinalNoticeRefused | PlainSkip | Retention | EarlyTiming | LateTiming | BssComplete | BssPartial | BssCacheLate
-          | DecoderUnavailable | DecoderResetPending | DecoderNoFinal | DecoderFalseWake
+          | DecoderUnavailable | DecoderResetPending | DecoderNoFinal | DecoderFalseWake | DecoderWrongSize
           | WorkerFinal | WorkerOlder | WorkerCallback | WorkerBadLength deriving Eq
 
 roleName :: Role -> String
@@ -70,6 +70,7 @@ roleName DecoderUnavailable = "decoder-unavailable"
 roleName DecoderResetPending = "decoder-reset-pending"
 roleName DecoderNoFinal = "decoder-no-final"
 roleName DecoderFalseWake = "decoder-false-wake"
+roleName DecoderWrongSize = "decoder-wrong-size"
 roleName WorkerFinal = "worker-final-cycle"
 roleName WorkerOlder = "worker-older-prefix"
 roleName WorkerCallback = "worker-callback-only"
@@ -80,7 +81,7 @@ workerRole role = role `elem` [WorkerFinal, WorkerOlder, WorkerCallback, WorkerB
 
 skipImage5, decodeImage5, image5, shortPolicy, finishDecoder :: Role -> Bool
 skipImage5 role = role `elem` [BssComplete, BssPartial, BssCacheLate]
-decodeImage5 role = role == DecoderUnavailable || role == DecoderResetPending || finishDecoder role
+decodeImage5 role = role `elem` [DecoderUnavailable, DecoderResetPending, DecoderWrongSize] || finishDecoder role
 finishDecoder role = role == DecoderNoFinal || role == DecoderFalseWake
 image5 role = skipImage5 role || decodeImage5 role
 shortPolicy role = role == Retention || role == DecoderUnavailable
@@ -131,10 +132,10 @@ clockMask role = assemble $
          timing ++ decoderReadTime ++ wide 12 0xfff52004 ++ [0xe58c3000, 0xe12fff1e]
   where
     resetResponse
-      | finishDecoder role = wide 12 0xfff43000 ++ [0xe59c3000, 0xe3530000, 0x03a03001, 0x058c3000]
+      | finishDecoder role || role == DecoderWrongSize = wide 12 0xfff43000 ++ [0xe59c3000, 0xe3530000, 0x03a03001, 0x058c3000]
       | otherwise = []
     decoderReadTime
-      | finishDecoder role = wide 12 0x400c0800 ++ wide 3 1500 ++ [0xe58c3000, 0xe3a03000]
+      | finishDecoder role || role == DecoderWrongSize = wide 12 0x400c0800 ++ wide 3 1500 ++ [0xe58c3000, 0xe3a03000]
       | otherwise = []
     bssDeadline
       | role == BssPartial = wide 12 bssBase ++ [0xe59c3000, 0xe3530000, 0x1a000004]
@@ -268,7 +269,8 @@ prepareFixture role bodyPath symbolsPath = do
            region "sink" sink 0x1000 ReadWrite B.empty, region "result" resultAddress 0x1000 ReadWrite B.empty,
            region "stack" 0x300000 0x20000 ReadWrite B.empty,
            if image5 role' then region "destination" 0x43e40000 0x2e0000 ReadWrite
-             (if finishDecoder role' then wordsAt 28 [(4,28),(12,0x4000),(16,4)] else B.empty)
+             (if finishDecoder role' || role' == DecoderWrongSize
+               then wordsAt 28 [(0,if role' == DecoderWrongSize then 0x4f1e5f else 0x4f1e60),(4,28),(12,0x4000),(16,4)] else B.empty)
              else region "destination" 0x1100000 0x360000 ReadWrite B.empty,
            region "decoder" 0xfff43000 0x1000 ReadWrite (wordsAt 0x1000 [(0,1),(0x88,0x1234)]),
            region "service-semaphores" 0x817000 0x1000 ReadWrite B.empty, region "controller-tag" 0x812000 0x1000 ReadWrite B.empty,
@@ -388,8 +390,8 @@ residentWaitControls runner bodyPath symbolsPath output = do
     (fail "resident wait control link bounds differ")
   functions <- textFunctions symbolsPath start end
   let cases =
-        [ ("interleaved", [(0,0),(1,0),(2,0),(4,-2),(5,0),(6,0),(7,0),(8,1),(9,0x13579),(10,0),
-              (11,0),(12,0),(13,0),(14,2),(15,3),(16,7),(17,1),(18,8),(19,-2),(22,0),(23,1)], Just cold)
+        [ ("interleaved", [(0,0),(1,0),(2,0),(4,0),(5,0),(6,0),(7,0),(8,1),(9,0x13579),(10,0),
+              (11,0),(12,0),(13,0),(14,3),(15,3),(16,7),(17,1),(18,8),(19,-2),(20,1),(22,0),(23,1)], Just cold)
         , ("wait-refused", [(0,0),(1,0),(2,-17),(3,0),(6,0),(8,1),(9,0x13579),(14,2),(15,1),(22,0),(23,1)], Nothing)
         , ("expires-after-copy", [(0,0),(1,-3),(3,0x12345678),(6,0),(14,1),(15,2),(16,7),(17,1),(19,-4),(20,0),(21,0),(22,0),(23,1)], Nothing)
         , ("signal-refused", [(0,0),(1,0),(2,0),(6,-17),(8,1),(9,0x13579),(10,0),(14,1),(15,1),(19,0),(20,0),(21,0),(22,0),(23,1)], Nothing)
@@ -464,6 +466,8 @@ residentWaitControls runner bodyPath symbolsPath output = do
         , transactions "receipt-saturation" Returned (complete (-255))
             (transaction (Just 1) True (Just (1,True)) (adjustment ++ [template] ++ release 2 (-19) Nothing ++ release 3 (-19) Nothing)
               (adjustmentPorts ++ [8:templateArgs] ++ concat (replicate 3 packet)))
+        , (ResidentControl "contended" Returned
+            [(0,0),(1,0),(2,0),(3,0),(4,0),(5,-18),(8,2),(9,0x2468),(10,0),(14,3)] Nothing, Nothing)
         ]
       configurationRegions enabled =
         [ region "configuration-pointer" 0x96ca50 4 ReadWrite (word32le 0x240000)
@@ -554,7 +558,7 @@ main = do
       residentWaitControls runner body symbols output
     [runner, successBody, successSymbols, retentionBody, retentionSymbols, output, "--native-jobs", "1"] -> do
       let roles = [Success, FinalNoticeRefused, PlainSkip, Retention, EarlyTiming, LateTiming, BssComplete, BssPartial, BssCacheLate,
-                   DecoderUnavailable, DecoderResetPending, DecoderNoFinal, DecoderFalseWake]
+                   DecoderUnavailable, DecoderResetPending, DecoderNoFinal, DecoderFalseWake, DecoderWrongSize]
           workerRoles = [WorkerFinal, WorkerOlder, WorkerCallback, WorkerBadLength]
       prepared <- forM (roles ++ workerRoles) $ \role -> do
         let (body, symbols) = if shortPolicy role then (retentionBody, retentionSymbols) else (successBody, successSymbols)
@@ -588,6 +592,7 @@ main = do
               DecoderResetPending -> [3,1,0,0,0,0,0,0xc2]
               DecoderNoFinal -> [3,1,0,0,0,0x2e0000,0,0xc2]
               DecoderFalseWake -> [3,1,0,0,0,0x2e0000,0,3]
+              DecoderWrongSize -> [3,1,0,0,0,0x20000,0,0x53]
               _ -> [0,1,3,0,0,0x360000,0,0]
             expectedCallback = [1,0x12345678,if published then 0 else 1]
             state = readWordAt (memory "nand-state") 0x528
@@ -619,6 +624,7 @@ main = do
             expectedDone = if published then 1 else 0
             finalDestination
               | finishDecoder role || skipImage5 role = 0x44100000
+              | role == DecoderWrongSize = 0x43e40000
               | decodeImage5 role || role == PlainSkip = 0
               | otherwise = 0x41440000
             reset = readWordAt (memory "decoder") 0
@@ -630,6 +636,7 @@ main = do
             streamPoll = [streamTimeout, if streamSeen then 1 else 0]
             decoderControl = case role of
               DecoderUnavailable -> streamSeen && streamTimeout == 0 && reset == 1 && decoderStatus == 0x1234
+              DecoderWrongSize -> streamSeen && decoderStart == 0
               DecoderResetPending -> streamSeen && streamTimeout > 0 && streamTimeout <= 29990 && reset == 0 && decoderStatus == 0x1234
               _ | finishDecoder role -> decoderStart == 2 && decoderEnable == 1 && streamSeen
                     && streamTimeout > 0 && streamTimeout <= 14990

@@ -96,8 +96,10 @@ pub enum BoundedError {
 pub struct JobLength(u32);
 
 impl JobLength {
+    pub const MAX: u32 = 0x7_ffff;
+
     pub fn from_register_field(value: u32) -> Self {
-        Self(value & 0x7ffff)
+        Self(value & Self::MAX)
     }
 }
 
@@ -338,7 +340,7 @@ pub fn feed_end(available: u32, record_length: u32, page: u32) -> Result<u32, En
     Ok(end)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(image5_decoder)))]
 mod tests {
     use super::*;
     use crate::images::Method4;

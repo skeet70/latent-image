@@ -1,9 +1,9 @@
 #![deny(unsafe_code)]
 
 use xm1_kernel::{Backend, Context, FlagBits, TaskFlags, TaskId, Timeout};
-use xm1_saclac_interface::{lens_effect, Calc, Calc1, Calc1Request, CalcRequest, CalcSub, CalcSubRequest, Flash, FlashRequest, ImageProcessor, ImageProcessorRequest, ImgDc, ImgDcRequest, LensCom, LensComRequest, LensDc, LensDcOperation, LensDcRequest, PeerOperation, Statistics, StatisticsRequest, stock::{parameters, StockCallbackWord}};
+use xm1_saclac_interface::{lens_effect, Calc, Calc1, Calc1Request, CalcRequest, CalcSub, CalcSubRequest, Flash, FlashRequest, ImageProcessor, ImageProcessorRequest, ImgDc, ImgDcRequest, LensCom, LensComRequest, LensDc, LensDcOperation, LensDcRequest, LensEffect, PeerOperation, Statistics, StatisticsRequest, stock::{parameters, StockCallbackWord}};
 use xm1_saclac_peers::{LensAccess, PeerError, PeerPorts};
-use xm1_saclac_shared::stock::Machine;
+use xm1_saclac_shared::{lens_entries::LensEntry, stock::Machine};
 use crate::peer_context::Poster;
 
 /// The two rendezvous actually produced by the shot sequence.
@@ -76,7 +76,11 @@ impl<M: Machine, B: Backend, L: LensAccess + Copy> Peers<'_, M, B, L> {
         }
         self.machine.write_u32(crate::stock::RENDEZVOUS_WAITERS + kind.offset(), u32::from(context.id().get()));
         match kind {
-            Rendezvous::Adjustment => { self.machine.enter(crate::stock::REQUEST_ADJUSTMENT_SYNCHRONIZATION, &[self.callbacks.adjustment.0 as usize]); }
+            Rendezvous::Adjustment => {
+                if self.machine.enter_lens(LensEntry::SynchronizeAdjustment, &[self.callbacks.adjustment.0 as usize]).is_none() {
+                    return Err(Error::Peer(PeerError::LensSafetyContract(LensEffect::Unclassified)));
+                }
+            }
             Rendezvous::Lens => {
                 // 76f678..76f6b4 clears all eight bytes, stores the callback word and byte 0.
                 let mut bytes = [0; 8];

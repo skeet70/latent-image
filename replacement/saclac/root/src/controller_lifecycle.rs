@@ -63,8 +63,8 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P: ImageProcessor, I: Isp, 
         match request {
             Request::ReserveAccessor => { machine.enter(0xef_9b18, &[]); }
             Request::ResetImageBuffer => { machine.enter(0x75_e6c4, &[]); }
-            Request::Start(Service::Lens) => { machine.enter(0x76_d8f8, &[]); }
-            Request::Stop(Service::Lens) => { machine.enter(0x76_d950, &[]); }
+            Request::Start(Service::Lens) => { let _ = machine.enter_lens(xm1_saclac_shared::lens_entries::LensEntry::Start, &[]); }
+            Request::Stop(Service::Lens) => { let _ = machine.enter_lens(xm1_saclac_shared::lens_entries::LensEntry::Stop, &[]); }
             Request::Start(Service::RecordingBuffers) => self.geometry.borrow_mut().initialize(),
             Request::Stop(Service::RecordingBuffers) => { let _ = self.geometry.borrow_mut().terminate(); }
             Request::Start(Service::Calculation) => xm1_saclac_calc::library_state::start(&mut *self.services.borrow_mut()),

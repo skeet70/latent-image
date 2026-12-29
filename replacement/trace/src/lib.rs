@@ -25,7 +25,7 @@
 //! and FIQ around each write and use plain loads and stores, no exclusives (architect brief §5.2).
 //! A call whose masking may not have taken (User mode) still records and is counted in its core's
 //! `unmasked_calls`. [`Trace`]'s methods require that no other writer of the same core runs during
-//! the call.
+//! the call. `--cfg xm1_trace_null` compiles every record out, for a Root image without telemetry.
 
 use core::sync::atomic::{fence, AtomicU16, AtomicU32, AtomicU8, Ordering};
 
@@ -1234,7 +1234,7 @@ fn record_raw(site: u16, kind: u8, context: u8, a: u32, b: u32) {
 
 /// Runs `f` for the executing core with interrupts masked once the trace is ready, counting a call
 /// whose masking may not have taken.
-fn on_core(f: impl FnOnce(usize)) {
+fn on_core(f: impl FnOnce(usize)) { if cfg!(xm1_trace_null) { return; }
     masked(|unmasked| {
         let core = current_core();
         if ready(core) {
@@ -1336,7 +1336,7 @@ pub fn storage_untrusted(site: u16, command: u32, detail: u32) {
 /// It refreshes no stack mark: in handler context the scan's frame would set the handler stack's
 /// worst path, which a halting path must not.
 #[cfg_attr(target_arch = "arm", inline(never))]
-pub fn panic_record(pc: u32, lr: u32, task: u32, location: u32) {
+pub fn panic_record(pc: u32, lr: u32, task: u32, location: u32) { if cfg!(xm1_trace_null) { return; }
     let task = resolve(task as u8);
     masked(|_| {
         trace().panic(current_core(), clock(), task, pc, lr, location);

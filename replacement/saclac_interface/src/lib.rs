@@ -545,6 +545,16 @@ pub const fn lens_effect(operation: PeerOperation) -> LensEffect {
     }
 }
 
+/// The imgdc requests of a still, and stock's two record exports (0xefbe74). A recorded stock half press sends none
+/// (E-XM1-IRQ41-MASK-STOP-150's run).
+pub const fn still_sequence(operation: PeerOperation) -> bool {
+    use ImgDcOperation as Op;
+    matches!(operation, PeerOperation::ImgDc(
+        Op::Request1d | Op::Request1e | Op::Request1f | Op::Request20 | Op::Request21 | Op::Request22 | Op::Request23
+            | Op::Request46 | Op::Request47 | Op::Request49 | Op::Request4a | Op::Request4e | Op::Request4f
+            | Op::Request56 | Op::Request57))
+}
+
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
