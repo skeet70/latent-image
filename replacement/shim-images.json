@@ -664,7 +664,7 @@
         "xm1_stock_61d8a4",
         "xm1_stock_61df44"
       ],
-      "expected_sha256": "0b6e62d3701fe00e8eb777fa3debec5545c9232b1ce58ade1601020afa7530b7"
+      "expected_sha256": "c0d75debb1fb4dd99a02a937093f95573aea7c15fb0974e0df7ce615f67b36a3"
     },
     {
       "id": "//replacement/display_scanout:display-scanout",
