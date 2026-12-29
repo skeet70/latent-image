@@ -30,9 +30,10 @@ data Variant = LampOff | Core1Lamp deriving (Eq)
 -- submit a target to core 1: loader B's first panic thunk, for `Core1Prefetch` stock's no-access plain window, and for
 -- `Core1Data` a load from that window at `core1Load`. `Core1LockHeld` faults core 1 at `core1Load` while it holds the
 -- global lock. `BackupRefused` withholds the panel call and asks for a backup-register write the guard does not list.
--- `GuardHang` stops core 0 in the backup guard's first call, interrupts masked, before its first tick.
+-- `GuardHang` stops core 0 in the backup guard's first call, interrupts masked, before its first tick. `AngularRateCall`
+-- makes C1's angular-rate call at every live-view calculation.
 data Control = NoControl | TimeScaled | Line56Withheld | PanelWithheld | Core0Hang | Core0HandlerHang | ForcedThunk | ForcedBankSvc | ForcedUdf
-  | ParkLoop | StackGuardTrip | NestedFault | Core1Fault | Core1Prefetch | Core1Data | Core1LockHeld | BackupRefused | GuardHang
+  | ParkLoop | StackGuardTrip | NestedFault | Core1Fault | Core1Prefetch | Core1Data | Core1LockHeld | BackupRefused | GuardHang | AngularRateCall
   deriving (Eq, Enum, Bounded)
 
 controlName :: Control -> String
@@ -54,6 +55,7 @@ controlName Core1Data = "core1-data-abort"
 controlName Core1LockHeld = "core1-lock-held"
 controlName BackupRefused = "backup-refused"
 controlName GuardHang = "guard-hang"
+controlName AngularRateCall = "angular-rate"
 
 data Kind = W1 | W3 | W2 | WitnessCode | StateBlock | Thunk | ThunkBranch | GuardThunk | GuardBranch | CoreGate | BankSvc | StrayStore | ControlPatch
   deriving (Eq, Enum, Bounded, Show)
@@ -256,6 +258,14 @@ controlPatches bank control = case control of
   Core1Data -> (Patch ControlPatch core1Load (fill 4)
     (words32 [0xe3000000, 0xe3400000 .|. guardedWindow `shiftR` 16, 0xe5900000, selfLoop]) :) <$> submitted core1Load
   GuardHang -> Right [single ControlPatch 0xac0ca8 0xeb006c2b selfLoop]
+  AngularRateCall -> do
+    enter <- branchTo False rootCycle core1Stub
+    call <- branchTo True (core1Stub + 24) 0xb11998
+    back <- branchTo False (core1Stub + 36) (rootCycle + 4)
+    -- push {r0-r3, ip, lr}; C1's call routine with the target at angularRateLiteral and no arguments; pop; the replaced push
+    let stub = [ 0xe92d500f, 0xe3000000 .|. (angularRateLiteral .&. 0xf000) `shiftL` 4 .|. angularRateLiteral .&. 0xfff
+               , 0xe3400000 .|. angularRateLiteral `shiftR` 16, 0xe5900000, 0xe3a01004, 0xe3a02000, call, 0xe8bd500f, 0xe92d4800, back ]
+    Right [single ControlPatch rootCycle 0xe92d4800 enter, Patch ControlPatch core1Stub (fill (length stub)) (words32 stub)]
   Core1LockHeld -> do
     observe <- branchTo True (core1Load + 4) 0xd4210
     try <- branchTo True (core1Load + 24) 0xd4248
@@ -283,6 +293,7 @@ controlPatches bank control = case control of
     core1Stub = coreGate + 4 * coreGateLimit
     core1Load = thunksEnd (fst thunkRunB) panicSitesB
     guardedWindow = 0x1450000
+    rootCycle = 0xf2f6ac
     movr1 opcode value = opcode .|. (value .&. 0xf000) `shiftL` 4 .|. value .&. 0xfff
     blxR3 = 0xe12fff33
     jump branch = [single ControlPatch 0x6d3114 blxR3 branch]
