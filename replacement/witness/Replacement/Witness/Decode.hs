@@ -10,6 +10,9 @@ module Replacement.Witness.Decode
   , Kind (..)
   , FaultCode (..)
   , faultCode
+  , trappedAt
+  , SoftwareFault (..)
+  , softwareFault
   , waitFields
   , statusFields
   , Reading (..)
@@ -29,7 +32,7 @@ module Replacement.Witness.Decode
   , parseSamples
   ) where
 
-import Data.Bits (popCount, shiftL, shiftR, testBit, (.&.), (.|.))
+import Data.Bits (clearBit, popCount, shiftL, shiftR, testBit, (.&.), (.|.))
 import Data.Function (on)
 import Data.List (minimumBy, sort, sortOn)
 import qualified Data.List.NonEmpty as NE
@@ -218,6 +221,27 @@ faultCode :: Word32 -> FaultCode
 faultCode w =
   FaultCode (w .&. 0xff) (w `shiftR` 8 .&. 7) (if testBit w 12 then 1 else 0) (testBit w 13) (w `shiftR` 14 .&. 0x1f) (w `shiftR` 19)
 
+-- | A fault frame's second word for an exception class: the instruction that trapped, and whether it is Thumb. An svc
+-- saves the address after itself; the undefined entry takes 4 from the link register in either state.
+trappedAt :: Word32 -> Word32 -> (Word32, Bool)
+trappedAt exception word = (case exception of
+  1 | thumb -> pc + 2
+  2 -> pc - (if thumb then 2 else 4)
+  _ -> pc, thumb)
+  where
+    thumb = testBit word 0
+    pc = clearBit word 0
+
+-- | What domain B's exception record holds with class 7, which no vector writes: Root's core-1 tick stub, or Root's panic
+-- handler in a task, which records the address after the call that panicked (`replacement/saclac/root_image`).
+data SoftwareFault = Core1Thumb Word32 | RootPanic Word32 deriving (Eq, Show)
+
+softwareFault :: FaultCode -> Word32 -> Maybe SoftwareFault
+softwareFault code word
+  | codeClass code /= 7 || codeCore code /= 1 = Nothing
+  | testBit word 0 = Just (Core1Thumb (clearBit word 0))
+  | otherwise = Just (RootPanic word)
+
 -- | A fault frame's code word has bit 11 set (`page::code::MARKER`), bit 13 for a nested entry; a status word's
 -- lamp code leaves bit 11 clear. The bounded wait's code word and the runtime-helper check's have classes no exception has.
 kindOf :: [Decoded] -> Kind
@@ -267,7 +291,7 @@ statusFields words' = concat (zipWith ($) readers words')
       [ \w -> [("status", hex w), ("guard_refused", if testBit w 21 then "yes" else "no")]
       , one "gate_states" hex
       , one "progress" hex
-      , one "interrupted_pc" hex
+      , \w -> [("interrupted_pc", hex (clearBit w 0) ++ (if testBit w 0 then " Thumb" else ""))]
       , \w -> [("running_a", task 0xff0c (w .&. 0xffff)), ("selected_a", task 0xff0c (w `shiftR` 16))]
       , \w -> [("last_list_change", listChange (w .&. 0x7fff)), ("last_switch", switch (w `shiftR` 16))]
       , one "task_59_link" hex

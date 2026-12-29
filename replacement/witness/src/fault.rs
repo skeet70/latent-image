@@ -129,12 +129,18 @@ pub fn code_word<B: Bus>(bus: &mut B, class: u32, frame: u32, core1: bool, neste
     word
 }
 
+/// A saved pc with the interrupted instruction set in bit 0, set for Thumb.
+#[inline(always)]
+pub fn state_pc(pc: u32, spsr: u32) -> u32 {
+    pc | (spsr & SPSR_THUMB) / SPSR_THUMB
+}
+
 /// Word `index` of a fault frame: `code`, the saved pc from the vector's frame at `frame`, and `lr`.
 #[inline(always)]
 pub fn fault_word<B: Bus>(bus: &mut B, index: u32, code: u32, frame: u32, lr: u32) -> u32 {
     match index {
         0 => code,
-        1 => bus.load32(frame + FRAME_PC),
+        1 => state_pc(bus.load32(frame + FRAME_PC), bus.load32(frame + FRAME_SPSR)),
         _ => lr,
     }
 }
@@ -172,7 +178,7 @@ pub fn fault<B: Bus>(bus: &mut B, form: &Form, class: u32, frame: u32, core1: bo
     let words = if core1 { form.core1 + core1::FAULT_FRAME } else { base + core0::FAULT_FRAME };
     let code = code_word(bus, class, frame, core1, nested, form.running[core1 as usize], form.tasks[core1 as usize], true);
     bus.store32(words, code);
-    let pc = bus.load32(frame + FRAME_PC);
+    let pc = state_pc(bus.load32(frame + FRAME_PC), bus.load32(frame + FRAME_SPSR));
     bus.store32(words + 4, pc);
     let sent = frame_words(class);
     if sent == FRAME_WORDS {

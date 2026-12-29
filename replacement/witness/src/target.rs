@@ -110,12 +110,9 @@ impl Bus for Hardware {
     }
     #[inline(always)]
     fn interrupted_pc(&mut self) -> (u32, bool) {
-        if self.entry_sp == crate::bus::OUTERMOST_TICK_SP {
-            let frame = self.load32(crate::bus::IRQ_FRAME_POINTER);
-            (self.load32(frame + crate::bus::IRQ_FRAME_PC), false)
-        } else {
-            (self.load32(self.entry_sp + crate::bus::NESTED_FRAME_PC), true)
-        }
+        let nested = self.entry_sp != crate::bus::OUTERMOST_TICK_SP;
+        let frame = if nested { self.entry_sp + crate::bus::NESTED_FRAME } else { self.load32(crate::bus::IRQ_FRAME_POINTER) };
+        (crate::fault::state_pc(self.load32(frame + crate::bus::IRQ_FRAME_PC), self.load32(frame)), nested)
     }
     /// Switches to the saved mode (System for User, which shares its bank and is the only mode with a zero low
     /// nibble), copies lr and switches back, with the current I, F and T bits kept.

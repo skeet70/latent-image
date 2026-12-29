@@ -42,10 +42,22 @@ main = do
   let failures = concatMap (uncurry storeChecks) (streamed ++ [("c1-cut", cut)]) ++ concatMap (uncurry videoChecks) streamed
       -- A start that finds the clock chip without power asks for nine backup writes.
       powerLoss = lookup "backup_requests" (statusFields (replicate 13 0 ++ [0x00800009]))
-      failures' = failures ++ ["power-loss start: " ++ show powerLoss | powerLoss /= Just "9 of 9"]
+      failures' = failures ++ savedAddresses ++ ["power-loss start: " ++ show powerLoss | powerLoss /= Just "9 of 9"]
   mapM_ (hPutStrLn stderr) failures'
   unless (null failures') exitFailure
   putStrLn ("decoded " ++ show (length streamed + 1) ++ " scenarios")
+
+-- | The saved pc of each vector in both states, and the two classes 7.
+savedAddresses :: [String]
+savedAddresses =
+  ["class " ++ show exception ++ " pc " ++ show word ++ " reads " ++ show got | (exception, word, want) <- traps, let got = trappedAt exception word, got /= want]
+    ++ ["class 7 on core " ++ show core ++ " reads " ++ show got | (core, word, want) <- software, let got = softwareFault (FaultCode 0 7 core False 0 0) word, got /= want]
+  where
+    traps =
+      [ (1, 0x48ee0, (0x48ee0, False)), (1, 0xb4a00f, (0xb4a010, True)), (2, 0x43614, (0x43610, False)), (2, 0xb4a013, (0xb4a010, True))
+      , (3, 0xda600, (0xda600, False)), (4, 0xb4a011, (0xb4a010, True)) ]
+    software =
+      [ (1, 0xb4a011, Just (Core1Thumb 0xb4a010)), (1, 0xb4a010, Just (RootPanic 0xb4a010)), (0, 0xb4a011, Nothing) ]
 
 -- | Stretched by 8 % with a deterministic jitter of up to 3 % of the half-bit on each store.
 warp :: Double -> [(Double, Word32)] -> [(Double, Word32)]
