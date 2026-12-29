@@ -4,18 +4,27 @@ load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_rlib", "xm1_r
 
 package(default_visibility = ["//visibility:public"])
 
-xm1_rust_staticlib(
-    name = "global-lock-rust",
-    src = "stage/abi.rs",
-    crate_name = "xm1_rtos_global_lock_abi",
-    data = [
-        "src/lib.rs",
-        "src/tests.rs",
-        "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs",
-        "//replacement/rtos_reservation:src/lib.rs",
-    ],
-    rustc_flags = ["--cfg", "'feature=\"stage\"'"],
-)
+_BUILDS = [
+    ("", []),
+    ("-mutant-release-keeps-word", ["mutant-release-keeps-word"]),
+]
+
+# The in-place entries, and the native mutant whose release helper leaves a held word set.
+[
+    xm1_rust_staticlib(
+        name = "global-lock%s-rust" % variant,
+        src = "stage/abi.rs",
+        crate_name = "xm1_rtos_global_lock_abi",
+        data = [
+            "src/lib.rs",
+            "src/tests.rs",
+            "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs",
+            "//replacement/rtos_reservation:src/lib.rs",
+        ],
+        rustc_flags = ["--cfg", "'feature=\"stage\"'"] + [flag for feature in features for flag in ["--cfg", "'feature=\"%s\"'" % feature]],
+    )
+    for variant, features in _BUILDS
+]
 
 # The plain component, then K6's lock-leak control (its +0x1620 root branches to K6's control routine) and the
 # native mutant whose release helper leaves a held word set.
@@ -43,8 +52,8 @@ xm1_rust_staticlib(
 
 [
     xm1_rust_elf(
-        name = "global-lock-%s" % domain,
-        rust_staticlib = ":global-lock-rust",
+        name = "global-lock%s-%s" % (variant, domain),
+        rust_staticlib = ":global-lock%s-rust" % variant,
         entry = "xm1_rtos_global_lock_try",
         extra_ldflags = [
             "-Wl,--gc-sections",
@@ -52,6 +61,7 @@ xm1_rust_staticlib(
         ],
         link_script = "global-lock-%s.ld" % domain,
     )
+    for variant, _ in _BUILDS
     for domain in ["a", "b"]
 ]
 

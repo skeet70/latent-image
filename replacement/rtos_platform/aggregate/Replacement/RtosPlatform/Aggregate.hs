@@ -218,7 +218,7 @@ stagedHelpers side ffboot symbols = do
 
 -- | @xm1_trace_wire::domain_b_harness@'s pages through the uncached alias.
 domainBPages :: (Word32, Word32)
-domainBPages = (0x40bb0000, 0x700)
+domainBPages = (0x40bb0000, 0x900)
 
 hexPlacement :: T.Text -> Either String Word32
 hexPlacement text =

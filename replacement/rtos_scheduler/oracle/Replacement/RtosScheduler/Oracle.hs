@@ -798,9 +798,10 @@ aggregateBody table stock@(StockCode domain loader) image symbols placements car
     , bodyPages = []
     }
 
--- | K9's `scheduler_progress` page through the uncached alias.
-progressPage :: (Word32, Int)
-progressPage = (0x40b20b00, 0x100)
+-- | K9's `scheduler_progress` page through the uncached alias, domain B's at its harness address.
+progressPage :: Domain -> (Word32, Int)
+progressPage DomainA = (0x40b20b00, 0x100)
+progressPage DomainB = (0x40bb0700, 0x100)
 
 -- | The tick timer's count and reload words, standing still.
 tickTimer :: (Word32, Int)
@@ -826,34 +827,31 @@ acquiredAsOwned env domain row spec observation =
       | rowLockWord row == 0 && readWordAt bytes offset == 1 = B.take offset bytes <> word32le ownedLockValue <> B.drop (offset + 4) bytes
       | otherwise = bytes
 
--- | Loader A's S1 runs `[0x439d8, 0x441b4)`, with the stock startup code between them, and the K9 bank body between
--- `__k9_bank_start` and `__k9_bank_end`, from a staged FFBOOT (load addresses equal FFBOOT offsets), with the stock
--- raise-IRQ code and the progress page.
-stagedBody :: SchedulerDomain -> B.ByteString -> M.Map String Symbol -> Helper -> Either String Body
-stagedBody table ffboot symbols helper = do
+-- | The domain's S1 runs, with the stock code between them, and the K9 bank body, from a staged FFBOOT (load addresses
+-- equal FFBOOT offsets), with the stock raise-IRQ code and the progress page.
+stagedBody :: SchedulerDomain -> Domain -> B.ByteString -> M.Map String Symbol -> Agg.BankImage -> Helper -> Either String Body
+stagedBody table domain ffboot symbols (Agg.BankImage bankStart bank) helper = do
   own <- regionOf table helper
-  let at name = maybe (Left ("staged symbol missing: " ++ name)) Right (M.lookup name symbols)
-      slice start end = B.take (fromIntegral (end - start)) (B.drop (fromIntegral start) ffboot)
+  let slice start end = B.take (fromIntegral (end - start)) (B.drop (fromIntegral start) ffboot)
       raise = domainRaiseIrq table
-      spans = [(0x439d8, 0x441b4), (raise, raise + stockRaiseIrqBytes)]
-      cuts = nub (sort (0x439d8 : 0x441b4 : map regionEntry (domainRegions table)))
-  Symbol bankStart _ <- at "__k9_bank_start"
-  Symbol bankEnd _ <- at "__k9_bank_end"
-  Symbol body size <- at (regionSymbol own)
-  unless (bankStart < bankEnd && fromIntegral (waitBase + waitBytes) <= B.length ffboot) (Left "the staged FFBOOT does not hold the K9 bank and the bounded waits")
+      spans = [runs, (raise, raise + stockRaiseIrqBytes)]
+      cuts = nub (sort (fst runs : snd runs : map regionEntry (domainRegions table)))
+      banks = (bankStart, bankStart + fromIntegral (B.length bank)) : waits
+  Symbol body size <- maybe (Left ("staged symbol missing: " ++ regionSymbol own)) Right (M.lookup (regionSymbol own) symbols)
+  unless (all ((<= B.length ffboot) . fromIntegral . snd) banks) (Left "the staged FFBOOT does not hold the K9 bank and the bounded waits")
   pure Body
     { bodyEntry = regionEntry own
-    , bodyCode = [(start, slice start end) | (start, end) <- (bankStart, bankEnd) : wait : spans]
-    , bodyFunctions = [(start, end - start) | (start, end) <- (bankStart, bankEnd) : wait : (raise, raise + stockRaiseIrqBytes) : zip cuts (drop 1 cuts)]
+    , bodyCode = [(start, slice start end) | (start, end) <- banks ++ spans]
+    , bodyFunctions = [(start, end - start) | (start, end) <- banks ++ (raise, raise + stockRaiseIrqBytes) : zip cuts (drop 1 cuts)]
     , bodyOwn = [Extent body (body + max 4 size)]
     , bodyData = []
-    , bodyPages = [progressPage, tickTimer]
+    , bodyPages = [progressPage domain, tickTimer]
     }
   where
-    wait = (waitBase, waitBase + waitBytes)
-    -- The witness's bounded waits, which a held word sends the acquire to (witness-spin.ld).
-    waitBase = 0xb28000
-    waitBytes = 0x1c00
+    -- Domain A's held words go to the witness's bounded waits (witness-spin.ld); domain B's wait in place.
+    (runs, waits) = case domain of
+      DomainA -> ((0x439d8, 0x441b4), [(0xb28000, 0xb29c00)])
+      DomainB -> ((0xd398c, 0xd4174), [])
 
 -- | The helper body selected for replacement controls.
 ownEntryFunction :: Body -> Either String (Word32, Word32)
@@ -958,7 +956,7 @@ endsAsExpected env domain helper row spec observation = case caseOutcome spec ob
 isScratch :: Word32 -> Bool
 isScratch address = stackBase <= address && address < stackPointer
 
--- | Drops the stack below entry sp, the code regions and the progress page: their bytes, and the stack's and page's
+-- | Drops the stack below entry sp, the code regions and the progress pages: their bytes, and the stack's and pages'
 -- writes from the order.
 stripScratch :: NativeObservation -> NativeObservation
 stripScratch observation =
@@ -968,10 +966,10 @@ stripScratch observation =
     }
   where
     dropScratch kernel = kernel {observedOrder = filter (not . scratchWrite) <$> observedOrder kernel}
-    (pageBase, pageBytes) = progressPage
+    pages = map progressPage [DomainA, DomainB]
     scratchWrite item = case item of
       OrderedWrite (Write (GuestAddress address) _) _ ->
-        isScratch (fromIntegral address) || (fromIntegral address >= pageBase && fromIntegral address < pageBase + fromIntegral pageBytes)
+        isScratch (fromIntegral address) || any (\(base, size) -> fromIntegral address >= base && fromIntegral address < base + fromIntegral size) pages
       _ -> False
 
 data Difference

@@ -1,17 +1,20 @@
-//! K9: loader A's insert, remove, reset, prepare, requeue and rotate run in the bank behind a veneer at each stock
-//! entry, and count into `xm1_trace_wire::scheduler_progress`: one counter increment and one store of `LAST` per call,
+//! K9: insert, remove, prepare, requeue and rotate, and loader A's reset, run outside the loader behind a veneer at each
+//! stock entry, and count into `xm1_trace_wire::scheduler_progress`: one counter increment and one store of `LAST` per call,
 //! inline, with the lock held and IRQ masked.
 
 use core::arch::global_asm;
 use core::ptr::{read_volatile, write_volatile};
 
-use crate::{Domain, InsertControl, Outcome, Task};
+use crate::{InsertControl, Outcome, Task, DOMAIN};
 use xm1_trace_wire::scheduler_progress as page;
 
 xm1_witness_panic::panic_handler!(xm1_witness_panic::Unit::K9Scheduler);
 
+#[cfg(feature = "domain-a")]
 const PAGE: u32 = page::ALIAS | page::BASE;
-const TASKS: u32 = Domain::A.words().task_table.0;
+#[cfg(feature = "domain-b")]
+const PAGE: u32 = page::ALIAS | xm1_trace_wire::domain_b_harness::SCHEDULER;
+const TASKS: u32 = DOMAIN.words().task_table.0;
 
 const _: () = assert!(Outcome::RotateSelected as u32 + 1 == page::OTHER);
 
@@ -68,8 +71,8 @@ pub(crate) fn insert_control(_task: Task) -> InsertControl {
 }
 
 // The scheduler and object locks' acquire. The word it stores is its return address, so a wait names the holder's call
-// site; stock stores 1, as domain B still does. A held word or a failed store branches to the witness's bounded wait,
-// which returns to `xm1_k9_acquire_head` with r0 and lr as they were. r0 returns 0.
+// site; stock stores 1. A held word or a failed store branches to `xm1_spin_acquire`, which goes back to
+// `xm1_k9_acquire_head` with r0 and lr as they were: domain A's is the witness's bounded wait. r0 returns 0.
 global_asm!(
     ".arm",
     ".pushsection .text.acquire, \"ax\", %progbits",

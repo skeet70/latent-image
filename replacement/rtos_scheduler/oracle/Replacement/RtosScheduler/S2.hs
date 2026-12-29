@@ -45,12 +45,13 @@ newtype LockTag = LockTag Word32 deriving (Eq, Show)
 data Row = Row { entry :: Entry, selection :: Selection, discarded :: Word32, enabled :: Word32, flags :: Word32, pending :: Word32, cpacr :: Word32, fpexc :: Word32, cpsr :: Word32, lockTag :: LockTag, vfp :: Bool, savedStatus :: Maybe Word32, lateTerminate :: Bool } deriving (Show)
 data Image = Image { imageDomain :: Domain, stockBytes :: B.ByteString, ownedBytes :: B.ByteString, imageReloc :: Reloc, imageExtras :: [(Word32, Word32)], imageAggregate :: Maybe ([Agg.AggregateSymbol], [Agg.SectionPlacement], [R.Extent]), imageStaged :: Maybe StagedBank }
 
--- | A staged FFBOOT's loader A in the owned role: its bank body, which the dispatcher branches into, and the counter
+-- | A staged FFBOOT's loader in the owned role: its bank body, which the dispatcher branches into, and the counter
 -- page that body writes, which no comparison reads.
 data StagedBank = StagedBank { bankStart :: Word32, bankBytes :: B.ByteString }
 
-pageAlias :: Word32
-pageAlias = 0x40b20a00
+pageAlias :: Domain -> Word32
+pageAlias DomainA = 0x40b20a00
+pageAlias DomainB = 0x40bb0800
 
 isAggregate :: Image -> Bool
 isAggregate image = case imageAggregate image of
@@ -291,7 +292,7 @@ regions image role row = code ++ dat
     bank = case imageStaged image of
       Just staged | not (isStock role) ->
         [ mk "k10-bank" (bankStart staged) ReadExecute (bankBytes staged)
-        , mk "dispatch-page" pageAlias ReadWrite (B.replicate 0x100 0) ]
+        , mk "dispatch-page" (pageAlias d) ReadWrite (B.replicate 0x100 0) ]
       _ -> []
     install bytes (a,z) = replace b bytes (b+a) (slice imageBase imageEnd raw (b+a) (b+z))
     codeSpans = [(0xb00,0xb24),(if isStock role || not aggregate then 0x252c else 0x12b4, if isStock role || not aggregate then 0x3810 else maximum (0x403c : map snd (relocRegions (imageReloc image)) ++ map snd (imageExtras image)))]
@@ -492,18 +493,18 @@ main = do
       symbolsPath <- required args "--staged-a-symbols" >>= canonicalizePath
       ffboot <- canonicalizePath ffbootPath >>= B.readFile
       symbols <- parsePlatformSymbols symbolsPath
-      let slice' address size = B.take (fromIntegral size) (B.drop (fromIntegral address) ffboot)
-      bank <- case (M.lookup "__k10_bank_start" symbols, M.lookup "__k10_bank_end" symbols) of
-        (Just (low, _), Just (high, _)) | low < high -> pure (StagedBank low (slice' low (high - low)))
-        _ -> fail "the staged symbols do not bound one K10 bank body"
+      Agg.BankImage low body <- either fail pure . Agg.stagedBank ffboot =<< B.readFile symbolsPath
+      let bank = StagedBank low body
       pure (Just (ffboot, symbols, bank))
   images <- case staged of
    Just (ffboot, symbols, bank) -> case paths of
-    (la : _) -> do
-      loader <- B.readFile la
-      unless (sha256Hex (sha256 loader)==loaderSha256 DomainA) (fail "not pinned X-M1 1.50 loader")
-      let stagedLoader = B.take (B.length loader) (B.drop (fromIntegral (base DomainA)) ffboot)
-      pure [Image DomainA loader (B.drop 0xb00 stagedLoader) (relocation DomainA symbols) [] Nothing (Just bank)]
+    la : lb : _ -> do
+      side <- either fail pure (Agg.stagedSide args)
+      let (d, path) = if side == Agg.stagedSideB then (DomainB, lb) else (DomainA, la)
+      loader <- B.readFile path
+      unless (sha256Hex (sha256 loader)==loaderSha256 d) (fail "not pinned X-M1 1.50 loader")
+      let stagedLoader = B.take (B.length loader) (B.drop (fromIntegral (base d)) ffboot)
+      pure [Image d loader (B.drop 0xb00 stagedLoader) (relocation d symbols) [] Nothing (Just bank)]
     _ -> fail "input arity"
    Nothing -> if aggregateMode then case paths of
     [la,lb,oa,sa,pa,ob,sb,pb,carrierPath] -> do

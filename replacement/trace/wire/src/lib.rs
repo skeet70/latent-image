@@ -984,7 +984,9 @@ pub mod domain_b_harness {
     pub const CYCLIC: [u32; 2] = [0xbb_0500, 0xbb_0600];
     /// Per executing core, `queue_progress::DIVERGENT_CREATES`' tally for domain B's pool creates.
     pub const POOL_CREATE: [u32; 2] = [0xbb_0480, 0xbb_0484];
-    pub const END: u32 = 0xbb_0700;
+    pub const SCHEDULER: u32 = 0xbb_0700;
+    pub const DISPATCH: u32 = 0xbb_0800;
+    pub const END: u32 = 0xbb_0900;
 
     /// `TASK`'s last note: its counter's page offset in words in bits 0..6, the task record's offset from the domain B
     /// task table in bits 6..19, and its outcome from bit 19.
@@ -996,7 +998,8 @@ pub mod domain_b_harness {
     const _: () = assert!(LIFECYCLE + super::lifecycle_progress::BYTES <= TASK_RECORD[0]);
     const _: () = assert!(TASK_RECORD[0] + super::task_record_progress::BYTES <= TASK_RECORD[1]);
     const _: () = assert!(TASK_RECORD[1] + super::task_record_progress::BYTES <= POOL_CREATE[0]);
-    const _: () = assert!(CYCLIC[0] + super::cyclic_progress::BYTES <= CYCLIC[1] && CYCLIC[1] + super::cyclic_progress::BYTES <= END);
+    const _: () = assert!(CYCLIC[0] + super::cyclic_progress::BYTES <= CYCLIC[1] && CYCLIC[1] + super::cyclic_progress::BYTES <= SCHEDULER);
+    const _: () = assert!(SCHEDULER + super::scheduler_progress::BYTES <= DISPATCH && DISPATCH + super::dispatch_progress::BYTES <= END);
 }
 
 /// Core 1's MPU region samples (the Core1Regions passenger on loader A's `+0x1618` core-1 path), in domain B's timer

@@ -131,24 +131,31 @@ exports_files(["regions-s2.json", "regions-s3a.json"])
     for domain in ["a", "b"]
 ]
 
-# K10: loader A's S2 in place, its route stubs in the bank counting into `dispatch_progress`. Each variant is (suffix,
-# features): the build, the two body-run controls and the native mutant.
+# K10: each loader's S2 in place, its route stubs outside it counting into `dispatch_progress`. Each variant is (suffix,
+# domain, features): the build, the two body-run controls and the native mutant; domain B's are for the native oracles.
 _K10_BUILDS = [
-    ("", []),
-    ("-skip-dispatch-request-control", ["skip-dispatch-request-control"]),
-    ("-no-fpexc-clear-control", ["no-fpexc-clear-control"]),
-    ("-mutant-skip-dispatch-request", ["mutant-skip-dispatch-request"]),
+    ("", "a", []),
+    ("-skip-dispatch-request-control", "a", ["skip-dispatch-request-control"]),
+    ("-no-fpexc-clear-control", "a", ["no-fpexc-clear-control"]),
+    ("-mutant-skip-dispatch-request", "a", ["mutant-skip-dispatch-request"]),
+    ("", "b", []),
+    ("-no-fpexc-clear-control", "b", ["no-fpexc-clear-control"]),
+    ("-mutant-skip-dispatch-request", "b", ["mutant-skip-dispatch-request"]),
 ]
 
-_K10_RUNS = {
+_K10_IN_PLACE = {
     "doorbell": [".s2_doorbell"],
     "dispatcher": [".s2_save", ".s2_resume", ".s2_select", ".s2_first_entry", ".s2_irq_return", ".s2_irq_resume"],
-    "bank": [".bank"],
+}
+
+_K10_RUNS = {
+    "a": _K10_IN_PLACE | {"bank": [".bank"]},
+    "b": _K10_IN_PLACE | {"harness": [".harness"]},
 }
 
 [
     xm1_rust_staticlib(
-        name = "k10%s-a-rust" % variant,
+        name = "k10%s-%s-rust" % (variant, domain),
         src = "src/s2.rs",
         crate_name = "xm1_rtos_scheduler_s2",
         data = ["//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs"],
@@ -158,42 +165,44 @@ _K10_RUNS = {
         },
         rustc_flags = [
             flag
-            for feature in ["domain-a", "k10"] + features
+            for feature in ["domain-" + domain, "k10"] + features
             for flag in ["--cfg", "'feature=\"%s\"'" % feature]
         ],
     )
-    for variant, features in _K10_BUILDS
+    for variant, domain, features in _K10_BUILDS
 ]
 
 [
     xm1_rust_elf(
-        name = "k10%s-a" % variant,
-        rust_staticlib = ":k10%s-a-rust" % variant,
+        name = "k10%s-%s" % (variant, domain),
+        rust_staticlib = ":k10%s-%s-rust" % (variant, domain),
         entry = "xm1_rtos_scheduler_save",
         extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
-        link_script = "k10-a.ld",
-        link_includes = ["scheduler-s2-a-placement.ld"],
+        link_script = "k10-%s.ld" % domain,
+        link_includes = ["scheduler-s2-%s-placement.ld" % domain],
     )
-    for variant, _ in _K10_BUILDS
+    for variant, domain, _ in _K10_BUILDS
 ]
 
 [
     genrule(
-        name = "k10%s-a-runs" % variant,
-        srcs = [":k10%s-a.elf" % variant],
-        outs = ["k10%s-a-%s.bin" % (variant, run) for run in _K10_RUNS],
+        name = "k10%s-%s-runs" % (variant, domain),
+        srcs = [":k10%s-%s.elf" % (variant, domain)],
+        outs = ["k10%s-%s-%s.bin" % (variant, domain, run) for run in _K10_RUNS[domain]],
         cmd = " && ".join([
-            "$(location @lab_llvm//:bin/llvm-objcopy) -O binary %s $(location :k10%s-a.elf) $(location k10%s-a-%s.bin)" % (
+            "$(location @lab_llvm//:bin/llvm-objcopy) -O binary %s $(location :k10%s-%s.elf) $(location k10%s-%s-%s.bin)" % (
                 " ".join(["-j " + section for section in sections]),
                 variant,
+                domain,
                 variant,
+                domain,
                 run,
             )
-            for run, sections in _K10_RUNS.items()
+            for run, sections in _K10_RUNS[domain].items()
         ]),
         tools = ["@lab_llvm//:bin/llvm-objcopy"],
     )
-    for variant, _ in _K10_BUILDS
+    for variant, domain, _ in _K10_BUILDS
 ]
 
 [
@@ -477,18 +486,23 @@ sh_test(
     data = [":s3d-host-tests-build"],
 )
 
-# K9: loader A's scheduler core over KD1, the list entries in the bank counting into `scheduler_progress`.
-_K9_RUNS = {
+# K9: each loader's scheduler core, the list entries outside it counting into `scheduler_progress`. Domain B's builds are
+# for the native oracles.
+_K9_IN_PLACE = {
     "lock": ".lock",
     "lists": ".lists",
     "prepare": ".prepare",
     "tail": ".tail",
-    "bank": ".bank",
+}
+
+_K9_RUNS = {
+    "a": _K9_IN_PLACE | {"bank": ".bank"},
+    "b": _K9_IN_PLACE | {"harness": ".harness"},
 }
 
 [
     xm1_rust_staticlib(
-        name = "k9%s-a-rust" % variant,
+        name = "k9%s-%s-rust" % (variant, domain),
         src = "src/lib.rs",
         crate_name = "xm1_rtos_scheduler",
         data = [
@@ -505,41 +519,43 @@ _K9_RUNS = {
         },
         rustc_flags = [
             flag
-            for feature in ["domain-a", "k9"] + features
+            for feature in ["domain-" + domain, "k9"] + features
             for flag in ["--cfg", "'feature=\"%s\"'" % feature]
         ],
     )
-    for variant, features in K9_BUILDS
+    for variant, domain, features in K9_BUILDS
 ]
 
 [
     xm1_rust_elf(
-        name = "k9%s-a" % variant,
-        rust_staticlib = ":k9%s-a-rust" % variant,
+        name = "k9%s-%s" % (variant, domain),
+        rust_staticlib = ":k9%s-%s-rust" % (variant, domain),
         entry = "xm1_rtos_scheduler_acquire",
         extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
-        link_script = "k9-a.ld",
+        link_script = "k9-%s.ld" % domain,
     )
-    for variant, _ in K9_BUILDS
+    for variant, domain, _ in K9_BUILDS
 ]
 
 [
     genrule(
-        name = "k9%s-a-runs" % variant,
-        srcs = [":k9%s-a.elf" % variant],
-        outs = ["k9%s-a-%s.bin" % (variant, run) for run in _K9_RUNS],
+        name = "k9%s-%s-runs" % (variant, domain),
+        srcs = [":k9%s-%s.elf" % (variant, domain)],
+        outs = ["k9%s-%s-%s.bin" % (variant, domain, run) for run in _K9_RUNS[domain]],
         cmd = " && ".join([
-            "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j %s $(location :k9%s-a.elf) $(location k9%s-a-%s.bin)" % (
+            "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j %s $(location :k9%s-%s.elf) $(location k9%s-%s-%s.bin)" % (
                 section,
                 variant,
+                domain,
                 variant,
+                domain,
                 run,
             )
-            for run, section in _K9_RUNS.items()
+            for run, section in _K9_RUNS[domain].items()
         ]),
         tools = ["@lab_llvm//:bin/llvm-objcopy"],
     )
-    for variant, _ in K9_BUILDS
+    for variant, domain, _ in K9_BUILDS
 ]
 
 filegroup(

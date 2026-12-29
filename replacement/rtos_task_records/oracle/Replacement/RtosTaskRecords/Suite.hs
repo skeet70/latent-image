@@ -880,8 +880,8 @@ sequences staged facts domain =
         , PageWordIs (schedulerPage + 0x08) (index .|. ((slot - 1) * taskSize t) `shiftL` 5 .|. 4 `shiftL` 18) ]
       | isJust (stagedSchedulerBank staged) ]
     dispatcherCalls = [PageWordIs (dispatcherPage + 0x10 + 4 * firstEntries) 1 | isJust (stagedDispatcherBank staged)]
-    schedulerPage = 0xb00 - recordPageOffset domain
-    dispatcherPage = 0xa00 - recordPageOffset domain
+    schedulerPage = (if domain == DomainA then 0xb00 else 0x700) - recordPageOffset domain
+    dispatcherPage = (if domain == DomainA then 0xa00 else 0x800) - recordPageOffset domain
     -- `scheduler_progress` and `dispatch_progress` counter indices.
     (prepareKept, prepareSelected, firstEntries) = (9, 10, 7)
 

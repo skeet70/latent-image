@@ -422,11 +422,16 @@ stagedCases d =
   , Case "handler-release-object-waiter" HandlerRelease (idOf d 2) 0 (waiters 1) 0x53 True Nothing (ReturnedR0 0)
   , Case "terminate-object-waiter-activation" Terminate (idOf d 2) 0 (\e -> waiters 1 e >>> setB (taskField (taskAt d 2) 0x0e) 1) 0x53 False Nothing (ReturnedR0 0)
   , Case "forced-core-object-waiter" ForcedRelease (contexts d) (taskAt d 2) (waiters 1) 0x93 False Nothing (ReturnedR0 0)
+  , Case "terminate-peer-running" Terminate (idOf peer 2) 0 peerRunning 0x53 False Nothing (ReturnedR0 0)
+  , Case "terminate-peer-running-activation" Terminate (idOf peer 2) 0 (\e -> peerRunning e >>> setB (taskField (taskAt peer 2) 0x0e) 1) 0x53 False Nothing (ReturnedR0 0)
   , Case "tick-delay-elapsed" Tick 0 0 (tickArmed (delayCallback d) 0x02) 0x53 True Nothing (ReturnedR0 0)
   , Case "tick-timeout-sleeping" Tick 0 0 (tickArmed (timeoutCallback d) 0x0a) 0x53 True Nothing (ReturnedR0 0)
   , Case "tick-timeout-object" Tick 0 0 (\e -> tickArmed (timeoutCallback d) 0x32 e >>> queued 0) 0x53 True Nothing (ReturnedR0 0)
   ]
   where
+    -- The other core runs slot 2, with slot 3 ready behind it.
+    peerRunning e = setupRunning e >>> makeRunning peer 2 >>> makeReady peer 3 5 False >>> setW (dispatchCell peer) 1
+    peer = if d == DomainA then DomainB else DomainA
     queue = fixtureQueue d
     config = fixtureQueue d + 0x40
     timer = let TimerIndexCell _ (GuestAddress address) = armedTimerIndex in fromIntegral address
