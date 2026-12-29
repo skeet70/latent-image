@@ -104,6 +104,22 @@ impl Locks {
     pub fn finish(&mut self) { self.holds.extend(self.open.iter_mut().filter_map(Option::take)); }
 }
 
+/// Whether the current watch interval records a fetch profile. An interval keeps the ranges it began with until the
+/// next drain.
+#[derive(Default)]
+pub struct ProfileInterval { recording: bool }
+
+impl ProfileInterval {
+    /// A watch interval begins; returns whether it records.
+    pub fn begin(&mut self, inside_window: bool) -> bool {
+        self.recording = inside_window;
+        self.recording
+    }
+
+    /// Whether a lock stop must drain: inside a window, or at the first stop past one.
+    pub fn drains(&self, inside_window: bool) -> bool { self.recording || inside_window }
+}
+
 /// One owned unit's changed span in a role's image; a later entry wins where spans overlap.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Unit { pub unit: String, pub start: u32, pub end: u32 }

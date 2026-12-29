@@ -796,6 +796,7 @@ struct Run<'a> {
     /// tick windows. Fetches are recorded in watch intervals that begin at a stop or a drain inside a window; while it
     /// is set, a route step drains at least every `FETCH_DRAIN_INSTRUCTIONS`.
     fetch_profile: Option<FetchProfile>,
+    profiling: scanout_pair_lock::ProfileInterval,
     /// `XM1_SCANOUT_IRQ_EVENTS=LIMIT`: the board records peripheral IRQ requests and levels instead of the display bus
     /// watch, so the role's calls carry no bus rows; `irq-events.json` keeps those inside `watch_ticks`.
     irq_events: Option<usize>,
@@ -861,7 +862,7 @@ impl Run<'_> {
         let mut ranges = guard_ranges(&self.inputs.carriers, self.inputs.body, &self.observer.guard.ranges);
         ranges.extend(VECTOR_HEADS.into_iter().chain(VECTOR_ACQUIRED).map(|pc|
             WatchRange { start: u64::from(pc), end: u64::from(pc) + 4, kinds: WatchKinds::CPU_FETCH }));
-        if self.fetch_profile.is_some() && in_windows(&self.watch_ticks, board.now()) {
+        if self.profiling.begin(self.fetch_profile.is_some() && in_windows(&self.watch_ticks, board.now())) {
             ranges.push(WatchRange { start: FETCH_PROFILE.0, end: FETCH_PROFILE.1, kinds: WatchKinds::CPU_FETCH });
         }
         self.watch = Some(board.memory_watch_begin_classified(ranges, WATCH_LIMIT, self.maps.clone(), ViewPolicy::Observe)?);
@@ -934,8 +935,8 @@ impl Run<'_> {
             if scanout_pair_lock::sites().any(|site| site == pc & !ALIAS) {
                 self.locks.stop(&lock_stop(&self.machine, core, pc & !ALIAS)?);
                 if self.lock_only.contains(&pc) {
-                    // A fetch profile records from the first drain inside a window.
-                    if self.fetch_profile.is_some() && in_windows(&self.watch_ticks, self.machine.session.board.now()) { self.drain(true)?; }
+                    let inside = self.fetch_profile.is_some() && in_windows(&self.watch_ticks, self.machine.session.board.now());
+                    if self.profiling.drains(inside) { self.drain(true)?; }
                     continue;
                 }
             }
@@ -1165,7 +1166,7 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     let irq_events = std::env::var("XM1_SCANOUT_IRQ_EVENTS").ok().map(|value| value.parse::<usize>().map_err(|error| error.to_string())).transpose()?;
     if irq_events.is_some() { machine.session.board.observe_transactions(irq_events); }
     let mut run = Run { inputs, machine, observer, watch: None, maps, points: Vec::new(), checkpoints: Vec::new(), frames: Vec::new(), forced_selections: 0, watched, stack_words, watch_ticks, fetch_profile, irq_events, timing_writes: Vec::new(), store_hits: Vec::new(), registrations, registration_only, shift: 0, vector: VectorCounts::default(),
-        locks: scanout_pair_lock::Locks::default(), lock_only };
+        locks: scanout_pair_lock::Locks::default(), lock_only, profiling: scanout_pair_lock::ProfileInterval::default() };
     run.begin()?;
     let result = if inputs.route.sd() { run.sd_route(vector_tick) } else { run.route() };
     let drained = run.drain(false);

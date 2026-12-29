@@ -96,6 +96,20 @@ fn an_acquiring_site_is_the_critical_pairs_caller_through_either_try_slot() {
     assert_eq!(acquiring_site(0x402b8, 0, stack), Ok(0x402b8));
 }
 
+/// Lock stops every 10 ticks around the window `[100, 130)`.
+#[test]
+fn a_profile_records_from_the_first_stop_in_a_window_to_the_first_past_it() {
+    let inside = |tick: u64| (100..130).contains(&tick);
+    let mut interval = ProfileInterval::default();
+    let mut recording = interval.begin(inside(0));
+    let mut recorded = Vec::new();
+    for tick in (10..200).step_by(10) {
+        if recording { recorded.push(tick); }
+        if interval.drains(inside(tick)) { recording = interval.begin(inside(tick)); }
+    }
+    assert_eq!(recorded, [110, 120, 130]);
+}
+
 #[test]
 fn a_later_unit_wins_an_overlap() {
     let units = [Unit { unit: "tasks".into(), start: 0x100, end: 0x200 }, Unit { unit: "lifecycle".into(), start: 0x180, end: 0x190 }];
