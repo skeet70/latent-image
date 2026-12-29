@@ -123,6 +123,7 @@ witnessUpdate boot old new = do
 data Control
   = LoaderACompare B.ByteString  -- ^ helper 34 wrong; the bytes are the seeded mutants' loader A memory run
   | ProbeWithoutIt  -- ^ the Thumb probe's `itttee` as a `nop`
+  | ProbeSvc  -- ^ the Thumb probe's `itttee` as an `svc`
 
 -- | The control's words over an image `checkRows` changed.
 controlChanges :: Control -> B.ByteString -> Either String [Change]
@@ -135,10 +136,12 @@ controlChanges control boot = do
       case [change at (wordAt run (at - memoryStart)) | at <- [compareStart, compareStart + 4 .. compareEnd - 4]] of
         changes | any (\c -> changeOld c /= changeNew c) changes -> Right [c | c <- changes, changeOld c /= changeNew c]
         _ -> Left "loader A already holds the mutant"
-    ProbeWithoutIt -> do
-      unless (wordAt boot probeIt == 0xbf072801) (Left "the probe's IT instruction is not where the control expects it")
-      Right [change probeIt 0xbf002801]
+    ProbeWithoutIt -> probe 0xbf002801
+    ProbeSvc -> probe 0xdf002801
   where
+    probe new = do
+      unless (wordAt boot probeIt == 0xbf072801) (Left "the probe's IT instruction is not where the control expects it")
+      Right [change probeIt new]
     change at new = Change at (wordAt boot at) new
     probeIt = runAddress Probe + 0x50
     (memoryStart, compareStart, compareEnd, memoryEnd) = (0x43550, 0x435ac, 0x435e0, 0x43604) :: (Word32, Word32, Word32, Word32)
