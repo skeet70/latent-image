@@ -165,6 +165,33 @@ handLatched =
   , ((0x6ee120, 0x6ee178), [0x6f0588])
   , ((0x6ee178, 0x6ee1fc), []) ]
 
+-- | The identification reads, whose command byte their three callers set: each call and its @mov r0, #command@, two words
+-- before it.
+identification :: (Word32, Word32)
+identification = (0x6eef1c, 0x6eef80)
+
+identificationCalls :: [(Word32, Word32)]
+identificationCalls = [(0x6f6c90, 0xe3a00090), (0x6f6d60, 0xe3a00091), (0x6f6de8, 0xe3a0009a)]
+
+-- | The clock chip's register write: the backup-register reader's call and the writer's two.
+chipWrite :: (Word32, Word32)
+chipWrite = (0x6a57e4, 0x6a5920)
+
+chipWriteCalls :: [Word32]
+chipWriteCalls = [0x6a599c, 0x6a5a1c, 0x6a5a98]
+
+-- | The guard unit's own tables name the backup writer.
+backupWriterWords :: [(Word32, Word32)]
+backupWriterWords = [(0xaf0474, 0x6a59b8), (0xaf0994, 0x6a59b8)]
+
+-- | The serial channel of each row (channel, descriptor) that `peripheral_open_bus` 0x7422c0 opens. The clock chip is
+-- channel 9.
+channelTable :: Word32
+channelTable = 0x818520
+
+busChannels :: [Word32]
+busChannels = [3, 3, 3, 2, 2]
+
 -- | The start-up controller and its tables, whose stock state machine never reaches the configuration write at 0x73d3ec.
 startupController :: [(Word32, Word32, String)]
 startupController =
@@ -206,8 +233,12 @@ guardChanges rows boot = do
     (sortOn fst [branch | guard' <- nandGuards, branch@(_, target) <- outside (guardEntry guard', guardEnd guard'), target /= guardEntry guard'])
   expect "calls of boot record 1's program routine" [(0x3828, fst bootRecordProgram)] (into bootRecordProgram)
   expect "branches to that routine's caller" [] (into bootRecordCaller)
-  let pointed = [hex at ++ "=" ++ hex value | (at, value) <- pointers]
-  check (null pointed) ("a word names a NAND command helper: " ++ unwords pointed)
+  expect "calls of the identification read" [(pc, fst identification) | (pc, _) <- identificationCalls] (outside identification)
+  forM_ identificationCalls $ \(pc, load) -> check (word (pc - 8) == load) ("the identification read at " ++ hex pc ++ " takes another command")
+  expect "calls of the clock chip's register write" [(pc, fst chipWrite) | pc <- chipWriteCalls] (outside chipWrite)
+  check ([word (channelTable + 8 * row) | row <- [0 .. fromIntegral (length busChannels) - 1]] == busChannels)
+    "the serial bus table at 0x818520 opens other channels"
+  expect "words naming a command or register routine" backupWriterWords pointers
   published <- forM (guardsOf rows) $ \guard' -> Change (guardEntry guard') (guardStock guard') <$> jump (guardEntry guard') (guardRefuser guard')
   back <- jump progressBranch (refusalRecord + 4)
   hook <- jump refusalRecord progressCode
@@ -242,10 +273,10 @@ guardChanges rows boot = do
     holds guard' pc = guardEntry guard' <= pc && pc < guardEnd guard'
     -- @mov r0, #0x80@ or @mov r0, #0x60@, four words before the call at every packing site.
     packsWrite pc = word (pc - 16) `elem` [0xe3a00080, 0xe3a00060]
-    commandHelpers = commandStore : map fst handLatched
+    unnamed = [(low, low + 4) | (low, _) <- commandStore : map fst handLatched] ++ [identification, chipWrite, (guardEntry backupGuard, guardEntry backupGuard + 4)]
     branches = [branch | branch@(_, target) <- directBranches boot, target < 0x10000 || (target >= 0x69f000 && target < 0x700000)]
-    pointers = [(at, value) | at <- [0, 4 .. fromIntegral (B.length boot) - 4], let value = word at, value >= 0x6dde18 && value < 0x6ee1fc
-      , any (\(low, _) -> value == low) commandHelpers]
+    pointers = [(at, value) | at <- [0, 4 .. fromIntegral (B.length boot) - 4], let value = word at, value >= 0x6a57e4 && value < 0x6eef80
+      , any (\(low, high) -> value >= low && value < high) unnamed]
 
 guardsOf :: RowSet -> [Guard]
 guardsOf = \case
