@@ -1,5 +1,5 @@
--- | Stock's one-word loops entered with the critical section held (`private-data/scratch/SilentStops/report.md` §5), by
--- the interrupt source whose handler runs them. `0x69cc3c` is not here: the witness's stack-guard thunk replaces it.
+-- | Stock's one-word loops that every path enters with the critical section held, by the interrupt source whose handler
+-- runs them. `0x69cc3c` is not here: the witness's stack-guard thunk replaces it.
 module Replacement.Witness.HeldLoops (LoopContext (..), loopUnit, heldLoops, heldLoopAt) where
 
 import Data.List.NonEmpty (nonEmpty)
@@ -16,8 +16,7 @@ loopUnit context = 0x16 + fromIntegral (fromEnum context)
 heldLoops :: LoopContext -> [Word32]
 heldLoops context = case context of
   Source54 ->
-    [ 0x6742d4, 0x688e84, 0x68b67c, 0xda265c, 0xda26dc, 0xda271c, 0xda275c, 0xda2cb4, 0xda30c0, 0xda3208, 0xda343c, 0xda35ec
-    , 0xda36e8, 0xda3c20, 0xda4020, 0xda41a8, 0xda41e8, 0xda4228, 0xda468c, 0xda477c, 0xda47c0, 0xda4800, 0xda4840, 0xda4888 ]
+    [0xda265c, 0xda26dc, 0xda271c, 0xda275c, 0xda4020, 0xda41a8, 0xda41e8, 0xda4228, 0xda4888]
   Source57 -> [0x6df054]
   Source36 -> [0xda97dc]
   Source102 -> [0xda9e8c]
