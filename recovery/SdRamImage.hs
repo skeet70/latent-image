@@ -9,7 +9,7 @@ module SdRamImage
   , MarkerStub, readMarkerStub, Mechanism (..)
   , PatchPurpose (..), Patch (..), Source (..), PlacementName (..), Placement (..), BankRecord (..), bankRecord, SdRamImage (..)
   , composeSdRamImage, renderImage, powerHoldSystemConfig, byteDifferences
-  , FailureRoutine, failureRoutine, RecordFailure (..), failurePatches, forcedFailurePatch, addFailureCodes, admitStockRecord
+  , FailureRoutine, failureRoutine, RecordFailure (..), failurePatches, forcedFailurePatch, addFailureCodes, admitStockRecord, admitReviewedRoutine
   , CodeRange (..), RangeDifference (..), parseFunctionRanges, bankCodeRange, parseWritableSections, codeDifferences
   ) where
 
@@ -235,6 +235,15 @@ admitStockRecord :: B.ByteString -> IO ()
 admitStockRecord image = do
   digest <- H.sha256 =<< applyPatches 0 [patch { patchBefore = patchAfter patch, patchAfter = patchBefore patch } | patch <- recordPatches] (B.take 0x40000 image)
   H.ensure (digest == stockRecordSha256) "the parent's boot records differ from the stock records with the SD patches"
+
+-- | SHA-256 of the reviewed `//replacement/record_failure:record-failure.bin`.
+failureRoutineSha256 :: String
+failureRoutineSha256 = "ef9e25f412c3a1204066a78536f7b28806b82e10b2f93cb9b04fd0e3180fddfb"
+
+admitReviewedRoutine :: B.ByteString -> IO ()
+admitReviewedRoutine bytes = do
+  digest <- H.sha256 bytes
+  H.ensure (digest == failureRoutineSha256) "the failure routine is not the reviewed record-failure.bin"
 
 -- | Places the routine in erased record space and points the record's failure branches at it.
 addFailureCodes :: FailureRoutine -> Maybe RecordFailure -> B.ByteString -> IO B.ByteString

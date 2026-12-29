@@ -54,7 +54,7 @@ Refusals. The input is admitted only when it differs from the official DAT in no
 bazel-bin/recovery/build-sd-ram-image bazel-bin/lz/fflzd add-failure-codes PARENT_FFBOOT bazel-bin/replacement/record_failure/record-failure.bin [--force 1..5] PRIVATE_DATA_SUBDIRECTORY
 ```
 
-The option adds `//replacement/record_failure` to a staged `ffboot.bin`, at `0x6000`, and points the record's five failure branches at it. It refuses a parent whose `[0,0x40000)` is not the stock records with the SD patches above. `ffsys.bin` stays the parent's. `--force` also makes the record take one branch, for tests.
+The option adds `//replacement/record_failure` to a staged `ffboot.bin`, at `0x6000`, and points the record's five failure branches at it. It refuses a parent whose `[0,0x40000)` is not the stock records with the SD patches above, and any routine whose SHA-256 is not the one pinned in `recovery/SdRamImage.hs`. `ffsys.bin` stays the parent's. `--force` also makes the record take one branch, for tests.
 
 | Blinks | Address | Before | After | Fires when |
 | ---: | --- | --- | --- | --- |
@@ -65,21 +65,23 @@ The option adds `//replacement/record_failure` to a staged `ffboot.bin`, at `0x6
 | 5 | `0x2028` | `0x0afffff8` `beq 0x2010` | `0x0a000ff8` `beq 0x6010` | core 1 has not finished its record 2 s after core 0 starts waiting |
 
 - Stock's `0x1de8` drives all pads low, drops the power hold and leaves the core in a loop. The routine keeps the hold and blinks the green lamp: 0.25 s on, 0.25 s off, 1.75 s between groups.
-- It reads clock-chip register `0x60` every 100 ms with record 2's own register sequence. Bit 0 set is the POWER switch's off level (byte-read, image 4's callback `0x6a00a8`; not observed on a body at this stage of the boot). After 2 s off it turns the lamp off and drops the hold. A read that times out or returns `0xff` counts as no reading.
-- Core 1 uses the same serial link in record 2, so the routine leaves it alone until `0x40020004` clears or 2 s pass.
+- It reads clock-chip register `0x60` every 100 ms with record 2's own register sequence. Bit 0 set is the POWER switch's off level (byte-read, image 4's callback `0x6a00a8`; not observed on a body at this stage of the boot). After 2 s off it turns the lamp off and calls stock's `0x1de8`, which drives the pads low and then drops the hold. A read that times out or returns `0xff` counts as no reading.
+- Core 1 uses the same serial link in record 2, so the routine leaves it alone until `0x40020004` clears. If core 1 never finishes, the POWER switch has no effect and the battery has to come out.
 - An endless wait inside the stock NAND, serial or converter code still has no code: the lamp stays lit.
 
-**Emulated on KD1's image** (`21eb7abf…`, routine 1,784 B; verdicts in `private-data/scratch/BootRecords/results/`). It has not run on a body.
+**Emulated on KD1's image** (`acfd51da…`, routine 1,700 B, `ef9e25f4…`; verdicts in `private-data/scratch/BootRecords/results/lamp-codes/`). It has not run on a body.
 
 | Boot | Result |
 | --- | --- |
 | Forced codes 1 to 5, about 9.7 s each | every complete group has the right count; the hold stays set; the routine writes only the lamp pad, the serial link and its select pad |
-| Code 5 | the routine starts blinking 2.0 s after the wait begins, and first uses the serial link 2 s later |
-| Code 3 with the POWER switch off | lamp off and hold dropped at 2.1 s; the emulator's supply then cuts |
+| Code 5 | the routine starts blinking 2.0 s after the wait begins and never uses the serial link |
+| Code 3 with the POWER switch off | lamp off, pads released and hold dropped at 2.1 s; the emulator's supply then cuts |
+| Code 5 with the POWER switch off | still blinking when the run ends at 4.2 s; hold kept |
 | With and without the codes, to the shooting menu | same transcript, ticks, frames and device-store census |
-| With the codes, but `[0x6000,0x7000)` filled with undefined instructions | the same again, so a good boot never enters the routine |
+| With the codes, but `[0x6000,0x7000)` filled with undefined instructions | the same again, so these boots never enter the routine |
+| Core 1 delayed by 300 ms before it clears `0x40020004` | core 0 takes the branch at `0x2028`, waits in the routine and returns; the boot reaches the shooting menu with the same frame |
 
-In the last three boots core 1 was done before core 0 looked. If it is later on a body, core 0 runs the bounded wait and then returns to stock's code.
+In the other three menu boots core 1 was done before core 0 looked, so **the boot with undefined instructions does not cover the branch at `0x2028`**. Only the delayed boot does. It replaces one of core 1's log events with a 300 ms delay (`[0x11f2c,0x11f3c)`).
 
 ## 2. Self-check (byte-read, run `20261205T164710Z-sd-ram-image-self-check` at `ed01a077d`)
 

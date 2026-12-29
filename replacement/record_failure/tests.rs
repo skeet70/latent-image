@@ -6,8 +6,7 @@ const TICKS_PER_MS: u64 = 188;
 struct Camera {
     tick: u64,
     lamp: Vec<(u64, bool)>,
-    hold: bool,
-    hold_dropped: Option<u64>,
+    ended: Option<u64>,
     transfer: bool,
     first_transfer: Option<u64>,
     peer_done: Option<u64>,
@@ -29,8 +28,7 @@ impl Camera {
         Camera {
             tick: 0xff00,
             lamp: vec![],
-            hold: true,
-            hold_dropped: None,
+            ended: None,
             transfer: false,
             first_transfer: None,
             peer_done: Some(0),
@@ -50,7 +48,8 @@ impl Camera {
 
     /// Abandons a report that is still blinking after 40 s.
     fn blink_groups(&mut self, failure: Failure) -> Vec<usize> {
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| report(self, failure)));
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| report(self, failure))).is_ok();
+        self.ended = ended.then(|| self.tick / TICKS_PER_MS);
         let lit: Vec<u64> = self.lamp.iter().filter(|(_, lit)| *lit).map(|(tick, _)| *tick).collect();
         lit.iter().enumerate().fold(vec![], |mut groups, (index, tick)| {
             if index == 0 || tick - lit[index - 1] > 1000 * TICKS_PER_MS {
@@ -80,7 +79,6 @@ impl Registers for Camera {
                 Link::ReadsOnes => 0xffff,
                 _ => 0x12 | u32::from(self.switch_is_off()),
             },
-            0xfff8_8084 => u32::from(self.hold),
             _ => 0,
         }
     }
@@ -96,12 +94,6 @@ impl Registers for Camera {
                 assert_eq!(value, 0x6000);
                 self.transfer = true;
                 self.first_transfer.get_or_insert(self.tick);
-            }
-            0xfff8_8084 => {
-                self.hold = value & 1 != 0;
-                if !self.hold {
-                    self.hold_dropped = Some(self.tick / TICKS_PER_MS);
-                }
             }
             _ => {}
         }
@@ -124,44 +116,42 @@ fn each_failure_repeats_its_own_blink_count() {
 }
 
 #[test]
-fn power_hold_drops_after_two_seconds_off() {
+fn the_report_ends_dark_after_two_seconds_off() {
     let mut camera = Camera::new().off_between(6000, 40_000);
     camera.blink_groups(Failure::Trailer);
-    let dropped = camera.hold_dropped.unwrap();
-    assert!((7900..8300).contains(&dropped), "{dropped}");
+    let ended = camera.ended.unwrap();
+    assert!((7900..8300).contains(&ended), "{ended}");
     assert_eq!(camera.lamp.last().map(|(_, lit)| *lit), Some(false));
 }
 
 #[test]
-fn switch_toggling_during_the_entry_gesture_keeps_the_hold() {
+fn switch_toggling_during_the_entry_gesture_keeps_the_blink() {
     let mut camera = (0..8).fold(Camera::new(), |camera, step| camera.off_between(1500 * step, 1500 * step + 750));
     let groups = camera.blink_groups(Failure::Trailer);
-    assert_eq!(camera.hold_dropped, None);
+    assert_eq!(camera.ended, None);
     assert!(groups.len() >= 5);
 }
 
 #[test]
-fn a_dead_link_neither_stops_the_blink_nor_drops_the_hold() {
+fn a_dead_link_does_not_stop_the_blink() {
     for link in [Link::NeverCompletes, Link::ReadsOnes] {
         let mut camera = Camera { link, ..Camera::new() }.off_between(0, 40_000);
         let groups = camera.blink_groups(Failure::BlockScan);
-        assert_eq!(camera.hold_dropped, None);
+        assert_eq!(camera.ended, None);
         assert!(groups.len() >= 5 && groups[0] == 2);
     }
 }
 
 #[test]
-fn the_link_is_left_to_core_1_until_it_finishes_or_two_seconds_pass() {
+fn the_link_is_left_to_core_1_until_it_finishes() {
     let first = |peer_done: Option<u64>| {
         let mut camera = Camera { peer_done: peer_done.map(|ms| ms * TICKS_PER_MS), ..Camera::new() };
-        let start = camera.tick / TICKS_PER_MS;
-        camera.blink_groups(Failure::NandSetup);
-        (start, camera.first_transfer.unwrap() / TICKS_PER_MS)
+        camera.blink_groups(Failure::PeerMissing);
+        camera.first_transfer.map(|tick| tick / TICKS_PER_MS)
     };
-    let (_, after_finish) = first(Some(1200));
-    assert!((1200..1310).contains(&after_finish), "{after_finish}");
-    let (start, after_limit) = first(None);
-    assert!((1990..2110).contains(&(after_limit - start)), "{start} {after_limit}");
+    let after_finish = first(Some(5200)).unwrap();
+    assert!((5200..5310).contains(&after_finish), "{after_finish}");
+    assert_eq!(first(None), None);
 }
 
 #[test]

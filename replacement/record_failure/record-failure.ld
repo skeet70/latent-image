@@ -21,3 +21,4 @@ ASSERT(SIZEOF(.data) == 0 && SIZEOF(.bss) == 0, "the failure routine has writabl
 ASSERT(__record_failure_end <= 0x7000, "the failure routine exceeds its 4 KiB")
 
 xm1_record_wait_done = 0x202c;
+xm1_record_release_pads_and_power = 0x1de8;

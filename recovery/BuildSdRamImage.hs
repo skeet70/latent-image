@@ -173,6 +173,7 @@ failureCodes :: FilePath -> FilePath -> Maybe RecordFailure -> FilePath -> IO ()
 failureCodes parentPath routinePath forced outArg = do
   parent <- H.readRegular (32*1024*1024) =<< resolve parentPath
   routineBytes <- H.readRegular 4096 =<< resolve routinePath
+  admitReviewedRoutine routineBytes
   routine <- either H.failH pure (failureRoutine routineBytes)
   admitStockRecord parent
   image <- addFailureCodes routine forced parent

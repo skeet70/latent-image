@@ -1,5 +1,5 @@
 //! Failure reporting for the stock first boot record: blinks the green lamp with the failure's
-//! code and releases the power hold once the POWER switch stays off.
+//! code until the POWER switch stays off.
 
 #![cfg_attr(not(test), no_std)]
 
@@ -8,7 +8,6 @@ mod tests;
 
 const TIMER: u32 = 0xfff9_1000;
 const LAMP_PAD: u32 = 0xfff8_93c0;
-const POWER_HOLD: u32 = 0xfff8_8084;
 /// Holds `PEER_PENDING` until core 1 finishes its record, its last use of the serial link.
 const PEER_CELL: u32 = 0x4002_0004;
 const PEER_PENDING: u32 = 0x22b;
@@ -142,7 +141,6 @@ mod serial {
 }
 
 struct SwitchWatch {
-    link_free: bool,
     polled: u32,
     off_since: Option<u32>,
 }
@@ -150,10 +148,7 @@ struct SwitchWatch {
 impl SwitchWatch {
     fn stays_off(&mut self, registers: &mut impl Registers, clock: &mut Clock) -> bool {
         let now = clock.now(registers);
-        if !self.link_free {
-            self.link_free = now >= PEER_LIMIT || registers.read(PEER_CELL) != PEER_PENDING;
-        }
-        if !self.link_free || now.wrapping_sub(self.polled) < SWITCH_POLL {
+        if now.wrapping_sub(self.polled) < SWITCH_POLL || registers.read(PEER_CELL) == PEER_PENDING {
             return false;
         }
         self.polled = now;
@@ -177,7 +172,7 @@ impl SwitchWatch {
 
 pub fn report(registers: &mut impl Registers, failure: Failure) {
     let mut clock = Clock::start(registers);
-    let mut switch = SwitchWatch { link_free: false, polled: 0, off_since: None };
+    let mut switch = SwitchWatch { polled: 0, off_since: None };
     'reporting: loop {
         registers.write(LAMP_PAD, LAMP_DARK);
         if switch.off_within(registers, &mut clock, CODE_GAP) {
@@ -193,7 +188,6 @@ pub fn report(registers: &mut impl Registers, failure: Failure) {
         }
     }
     registers.write(LAMP_PAD, LAMP_DARK);
-    registers.modify(POWER_HOLD, 1, 0);
 }
 
 pub fn wait_for_peer(registers: &mut impl Registers) -> Result<(), Failure> {
@@ -210,6 +204,11 @@ pub fn wait_for_peer(registers: &mut impl Registers) -> Result<(), Failure> {
 mod target {
     use super::{report, wait_for_peer, Failure, Registers};
     use core::ptr::{read_volatile, write_volatile};
+
+    extern "C" {
+        /// Record 1's `0x1de8`: drives all 16 pad ports low, then clears the power hold.
+        fn xm1_record_release_pads_and_power();
+    }
 
     struct Device;
 
@@ -232,6 +231,7 @@ mod target {
     #[inline(never)]
     fn stop(failure: Failure) -> ! {
         report(&mut Device, failure);
+        unsafe { xm1_record_release_pads_and_power() }
         halt()
     }
 
