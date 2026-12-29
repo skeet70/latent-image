@@ -8,13 +8,15 @@ import Data.Aeson (FromJSON (..), ToJSON (..), Value, eitherDecodeStrict', objec
 import qualified Data.Aeson.Key as K
 import Data.Aeson.Types (Pair)
 import Data.Bits (shiftR, testBit, (.&.))
-import Data.Int (Int32)
-import Data.Maybe (fromMaybe, isJust)
+import Data.Int (Int32, Int8)
+import Data.Maybe (fromMaybe, isJust, listToMaybe)
 import qualified Data.ByteString as B
 import qualified Data.Map.Strict as M
 import Data.Word (Word16, Word32)
-import JournalTable (Page (..), PageRows (..), splitRows)
+import JournalTable (Page (..), PageRows (..), catalog, copies, pagePresent, pageWord, splitRows)
 import Numeric (showHex)
+import qualified Replacement.Witness.LockHolder as H
+import Replacement.Witness.StartStatus (startOf, startRequests)
 import qualified Replacement.Trace.Decode as D
 import Replacement.Trace.Layout (kindFromByte, parseRecord, recordBytes, recordKindByte)
 import Replacement.FixedImage.Record (crc32)
@@ -83,6 +85,14 @@ lifecycleCounters =
   , "release-refused", "release-released", "release-abandoned"
   , "handler-release-refused", "handler-release-released", "handler-release-abandoned"
   , "delay-armed", "timeout-object", "timeout-sleep", "timeout-abandoned", "delay-elapsed" ]
+
+-- | `xm1_trace_wire::scheduler_progress::COUNTERS`.
+schedulerCounters :: [String]
+schedulerCounters =
+  [ "insert-kept", "insert-selected", "insert-lost", "insert-demoted"
+  , "remove-kept", "remove-next", "remove-found", "remove-idle"
+  , "reset", "prepare-kept", "prepare-selected", "requeue"
+  , "rotate-short", "rotate-kept", "rotate-selected" ]
 
 wordAt :: B.ByteString -> Int -> Word32
 wordAt bytes at = sum [fromIntegral (B.index bytes (at + i)) * 256 ^ i | i <- [0 .. 3 :: Int]]
@@ -348,11 +358,17 @@ stateJson block = object (
   ++ ["own_first" .= ownFirstJson | holds ownFirstStateBytes]
   ++ ["task_services" .= taskServicesJson | holds taskStateBytes]
   ++ ["journal_rows" .= rowsJson | table]
-  ++ ["exception_words" .= exceptionJson words_ | (name, True, words_) <- tableGroups, name == "exception_words"]
-  ++ ["core1_regions" .= core1Json | (name, True, _) <- tableGroups, name == "core1_regions"]
-  ++ ["lifecycle" .= lifecycleJson words_ | (name, True, words_) <- tableGroups, name == "lifecycle"]
-  ++ ["cyclic" .= cyclicJson words_ | (name, True, words_) <- tableGroups, name == "cyclic"]
-  ++ ["witness" .= witnessJson words_ | (name, True, words_) <- tableGroups, name == "witness"])
+  ++ ["exception_words" .= exceptionJson (rowsWords p) | p <- inTable "exception_words"]
+  ++ ["core1_regions" .= core1Json | _ <- inTable "core1_regions"]
+  ++ ["lifecycle" .= lifecycleJson p | p <- inTable "lifecycle"]
+  ++ ["cyclic" .= cyclicJson p | p <- inTable "cyclic"]
+  ++ ["witness" .= witnessJson p | p <- inTable "witness"]
+  ++ ["task_records" .= taskRecordsJson p | p <- inTable "task_records"]
+  ++ ["scheduler" .= schedulerJson p | p <- inTable "scheduler"]
+  ++ ["dispatch" .= dispatchJson p | p <- inTable "dispatch"]
+  ++ ["guard" .= guardJson (pageWord p 0) (pageWord p 4) | p <- inTable "guard"]
+  ++ ["guard_requests" .= object (["backup" .= pageWord p 0] ++ ["backup_expected" .= startRequests (startOf (pageWord s 0)) | s <- inTable "start_status"]) | p <- inTable "guard_requests"]
+  ++ ["start_status" .= hex (pageWord p 0) | p <- inTable "start_status"])
   where
     at :: Int -> Word32
     at offset = if offset `div` 4 < length block then block !! (offset `div` 4) else 0
@@ -361,8 +377,17 @@ stateJson block = object (
     (gateChannelsAt, lastErrorAt, namedAt, gateWaitsAt, criticalAt) =
       if table then (0x370, 0x378, 0x37c, 0x39c, 0x3ec) else (0x3b0, 0x3b8, 0x400, 0x420, 0x550)
     (groups, pageRows) = splitRows (drop (stateRowsAt `div` 4) block)
-    -- A page's words in its `JournalTable` span order, from the table rows or from their STB1 offsets.
-    pageOf name legacy = if table then concat [rowsWords p | p <- pageRows, pageName (rowsPage p) == name] else legacy
+    -- A page's words in the span order of its first catalog group, from the table rows or from their STB1 offsets. The
+    -- magic's place holds the magic when the page is present, whether or not the group copies it.
+    pageOf name legacy = if table then map (firstWord (groupOf name)) (concat [[start, start + 4 .. start + bytes - 4] |
+        (start, bytes) <- concatMap pageSpans (take 1 [page | page <- catalog, pageName page == name])]) else legacy
+    firstWord rows offset
+      | offset == 0 && pageMagic (rowsPage rows) /= 0 = if pagePresent rows then pageMagic (rowsPage rows) else 0
+      | otherwise = pageWord rows offset
+    -- The page's group in the table, else its first group.
+    groupOf name = let mine = [p | p <- pageRows, pageName (rowsPage p) == name] in
+      fromMaybe (error ("no journal group " ++ name)) (listToMaybe ([p | p <- mine, rowsInTable p] ++ mine))
+    buildOf name build = ["build" .= build | not table || not (rowsInTable (groupOf name)) || copies (groupOf name) 4]
     words' offset count = [at (offset + 4 * i) | i <- [0 .. count - 1]]
     nth list index = if index < length list then list !! index else 0
     queueWords = pageOf "queue" (at 0x3bc : words' 0x370 16)
@@ -371,29 +396,84 @@ stateJson block = object (
     helperWords = pageOf "helper" (at 0x53c : words' 0x4e0 13 ++ words' 0x514 10)
     ownFirstWords = pageOf "own_first" (at 0x564 : words' 0x540 4)
     taskWords = pageOf "task_services" (words' 0x568 27)
-    tableGroups = [(pageName (rowsPage p), rowsInTable p, rowsWords p) | table, p <- pageRows]
+    inTable name = [p | table, p <- pageRows, rowsInTable p, pageName (rowsPage p) == name]
     -- Domain A's VFP owner (all ones while no task has trapped), then the A and B exception-record class words.
     exceptionJson words_ = object
       [ "vfp_owner_a" .= hex (nth words_ 0), "vfp_never_trapped_a" .= (nth words_ 0 == 0xffffffff)
       , "exception_class_a" .= hex (nth words_ 1), "exception_class_b" .= hex (nth words_ 2) ]
-    -- K7b's magic, build, `LAST` (counter index, task slot, low 14 bits of the value), then its 25 counts and `OTHER`.
-    lifecycleJson words_ = let last' = nth words_ 2 in object
-      [ "page" .= (nth words_ 0 == 0x3150434c), "build" .= nth words_ 1
-      , "last_counter" .= lifecycleName (last' .&. 0x1f), "last_slot" .= (((last' `shiftR` 5) .&. 0x1fff) `div` 56 + 1)
+    -- K7b's `LAST` (counter index, task slot, low 14 bits of the value), its 25 counts and `OTHER`.
+    lifecycleJson p = let last' = pageWord p 0x08 in object (
+      [ "page" .= pagePresent p
+      , "last_counter" .= nameOf lifecycleCounters (last' .&. 0x1f), "last_slot" .= (((last' `shiftR` 5) .&. 0x1fff) `div` 56 + 1)
       , "last_value" .= (last' `shiftR` 18)
-      , "counts" .= object [K.fromString name .= nth words_ (3 + i) | (i, name) <- zip [0 ..] (lifecycleCounters ++ ["other"])] ]
-    lifecycleName index = if fromIntegral index < length lifecycleCounters then lifecycleCounters !! fromIntegral index else "other"
-    -- K8's magic, call bytes (create, delete, start, stop), expiries of slots without a row and control count.
-    cyclicJson words_ = let calls = nth words_ 1 in object
-      [ "page" .= (nth words_ 0 == 0x31505943), "creates" .= (calls .&. 0xff), "deletes" .= ((calls `shiftR` 8) .&. 0xff)
-      , "starts" .= ((calls `shiftR` 16) .&. 0xff), "stops" .= (calls `shiftR` 24), "other_expiries" .= nth words_ 2
-      , "control" .= nth words_ 3 ]
-    -- Witness core 0's magic, lamp store count, trigger bits (played, armed, due, fired) and the diagnostic stream word
-    -- read at the arm.
-    witnessJson words_ = let trigger = nth words_ 2 in object
-      [ "block" .= (nth words_ 0 == 0x314e5457), "lamp_stores" .= nth words_ 1, "trigger" .= hex trigger
+      , "counts" .= object [K.fromString name .= pageWord p (0x10 + 4 * i) | (i, name) <- zip [0 ..] (lifecycleCounters ++ ["other"])] ]
+      ++ ["build" .= pageWord p 0x04 | copies p 0x04])
+    nameOf names index = if fromIntegral index < length names then names !! fromIntegral index else "other"
+    -- K8's call bytes (create, delete, start, stop), expiries of slots without a row and control count.
+    cyclicJson p = let calls = pageWord p 0x08 in object (
+      [ "page" .= pagePresent p, "creates" .= (calls .&. 0xff), "deletes" .= ((calls `shiftR` 8) .&. 0xff)
+      , "starts" .= ((calls `shiftR` 16) .&. 0xff), "stops" .= (calls `shiftR` 24), "other_expiries" .= pageWord p 0x0c ]
+      ++ ["control" .= pageWord p 0x80 | copies p 0x80])
+    -- Witness core 0's lamp store count, trigger bits (played, armed, due, fired), the diagnostic stream word read at
+    -- the arm, and per bounded-spin site its longest wait: the lock word's low 24 bits as last seen held, the wait in
+    -- tick-timer wraps above them, 255 once the wait reached the lamp code. Then the ticks that read another global-lock tag
+    -- than core 0's (saturating at 255) and the last such word, the ticks whose active slot named another line than 32,
+    -- and on nested ticks the priorities seen active and the deepest nesting.
+    witnessJson p = let trigger = pageWord p 0x38 in object (
+      [ "block" .= pagePresent p, "lamp_stores" .= pageWord p 0x1c, "trigger" .= hex trigger
       , "played" .= testBit trigger 0, "armed" .= testBit trigger 1, "due" .= testBit trigger 2, "fired" .= testBit trigger 3
-      , "diagnostic_at_arm" .= hex (nth words_ 3) ]
+      , "diagnostic_at_arm" .= hex (pageWord p 0x44) ]
+      ++ ["longest_waits" .= object [name .= object ["wraps" .= (row `shiftR` 24), "holder" .= waitHolder i (row .&. 0xffffff), "expired" .= (row `shiftR` 24 == 255)]
+           | (i, name) <- zip [0 ..] ["irq_vector", "critical_pair", "scheduler_acquire"], let row = pageWord p (0x80 + 4 * i)] | copies p 0x80]
+      ++ [field | copies p 0x8c, field <-
+           [ "foreign_tag" .= object ["ticks" .= (pageWord p 0x8c `shiftR` 24), "last" .= hex (pageWord p 0x8c .&. 0xffffff)]
+           , "misattributed_ticks" .= pageWord p 0x90
+           , "nested_ticks" .= object ["priorities" .= [priority | priority <- [0 .. 15 :: Int], testBit (pageWord p 0x94) priority], "deepest" .= (pageWord p 0x94 `shiftR` 16)] ]])
+    -- The two global-lock sites hold a tag, the scheduler site a lock value.
+    waitHolder i word = if i == (2 :: Word32) then H.holderText (H.lockHolder word) else hex word
+    -- `guard_progress`: the last refused entry and field, then the refusals, saturating at 255, over the core and the
+    -- return address of the last refused caller.
+    guardJson entry word = object
+      [ "last_entry" .= (if entry == 0 then Nothing else Just (entry `shiftR` 24 - 1)), "last_field" .= hex (entry .&. 0xffffff), "refusals" .= (word `shiftR` 24), "last_core" .= ((word `shiftR` 23) .&. 1), "last_caller" .= hex (4 * (word .&. 0x7fffff)) ]
+    -- K7c's words. A call word is op << 24 (1 create, 2 reset delete, 3 clear delete) over r0 bits 0..24 when entered,
+    -- over status byte << 16 | slot when returned; an entered call that differs from the returned one stopped inside the
+    -- body.
+    taskRecordsJson p =
+      let (calls, created, entered, returned) = (pageWord p 0x08, pageWord p 0x0c, pageWord p 0x10, pageWord p 0x14)
+          difference index = (pageWord p (0x18 + 4 * (index `div` 4)) `shiftR` fromIntegral (8 * (index `mod` 4))) .&. 0xff
+      in object
+        [ "page" .= pagePresent p, "creates" .= low calls, "deletes" .= high calls
+        , "created" .= high created, "last_created_slot" .= low created
+        , "entered" .= object ["op" .= recordOp entered, "slot" .= low entered, "class" .= ((entered `shiftR` 16) .&. 0xff)]
+        , "returned" .= object ["op" .= recordOp returned, "slot" .= low returned
+            , "status" .= (fromIntegral (fromIntegral ((returned `shiftR` 16) .&. 0xff) :: Int8) :: Int)]
+        , "in_progress" .= (entered `shiftR` 24 /= returned `shiftR` 24 || low entered /= low returned)
+        , "differences" .= object [K.fromString name .= difference index | (index, name) <- zip [0 ..] recordDifferences] ]
+    recordOp word = case word `shiftR` 24 of
+      1 -> "create" :: String
+      2 -> "reset-delete"
+      3 -> "clear-delete"
+      _ -> "none"
+    recordDifferences =
+      [ "id_out_of_range", "priority_out_of_range", "stack_bytes_wrap", "create_live_record"
+      , "create_stale_binding", "delete_live_record", "delete_stale_binding", "delete_missing_definition" ]
+    -- K9's `LAST`: counter index, task slot, priority after the call. 0 before the first call, and for an insert kept
+    -- for slot 1 at priority 0.
+    schedulerJson p = let last' = pageWord p 0x08 in object
+      [ "page" .= pagePresent p, "called" .= (last' /= 0)
+      , "last_counter" .= if last' == 0 then "none" else nameOf schedulerCounters (last' .&. 0x1f)
+      , "last_slot" .= if last' == 0 then 0 else ((last' `shiftR` 5) .&. 0x1fff) `div` 56 + 1
+      , "last_priority" .= (last' `shiftR` 18) ]
+    -- K10's `LAST`: the left task's record, its top byte the switch reason. 0 before the first switch.
+    dispatchJson p = let last' = pageWord p 0x08 in object
+      [ "page" .= pagePresent p, "last_switch" .= switchName (last' `shiftR` 24)
+      , "last_task" .= hex (if last' == 0 then 0 else 0x40000000 + (last' .&. 0xffffff)) ]
+    switchName reason = case reason of
+      1 -> "save" :: String
+      2 -> "save-discard"
+      3 -> "irq"
+      4 -> "irq-discard"
+      _ -> "none"
     rowsJson = object
       [ "group_word" .= hex groups, "pages" .= [pageName (rowsPage p) | p <- pageRows, rowsInTable p]
       , "skipped" .= at 0x400 ]
@@ -626,8 +706,8 @@ stateJson block = object (
       0x21 -> "critical-core0"
       0x22 -> "critical-core1"
       _ -> "other"
-    ownFirstJson = object
-      [ "page" .= ownFirstPage, "build" .= ownFirstWord 0
+    ownFirstJson = object $ buildOf "own_first" (ownFirstWord 0) ++
+      [ "page" .= ownFirstPage
       , "core_index_calls" .= ownFirstWord 1, "context_calls" .= ownFirstWord 2, "task_id_calls" .= ownFirstWord 3
       , "global_lock" .= hex (at criticalAt), "global_lock_holder" .= lockHolder (at criticalAt)
       , "nested_critical" .= at (criticalAt + 4), "context_a" .= hex (at (criticalAt + 8)), "context_b" .= hex (at (criticalAt + 12))
@@ -682,9 +762,9 @@ stateJson block = object (
       , "tick" .= nth core1Words 1, "identity" .= hex (nth core1Words 2), "crc32" .= hex (nth core1Words 3)
       , "predicted_crc32" .= hex (core1PredictedCrc (nth core1Words 0))
       , "matches_body_prediction" .= (isJust core1Sample && nth core1Words 3 == core1PredictedCrc (nth core1Words 0)) ]
-    taskServicesJson = object
+    taskServicesJson = object $ buildOf "task_services" (taskWord 0) ++
       [ "page" .= taskPage
-      , "build" .= taskWord 0, "wakes_readied" .= taskWord counts, "wakes_queued" .= taskWord (counts + 1)
+      , "wakes_readied" .= taskWord counts, "wakes_queued" .= taskWord (counts + 1)
       , "sleeps_consumed" .= taskWord (counts + 2), "sleeps_blocked" .= taskWord (counts + 3)
       , "gate_tasks" .= [taskGateJson index | index <- [0 .. length taskGateIds - 1]] ]
 

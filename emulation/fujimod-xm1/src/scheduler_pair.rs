@@ -212,6 +212,9 @@ struct Plan {
     transition_extents: Vec<TransitionExtent>,
     #[serde(default)]
     dispatch_targets: Vec<PlanEntry>,
+    /// For the checker: the call sites K9's acquire stores in a held lock word.
+    #[serde(default, rename = "acquire_sites")]
+    _acquire_sites: Vec<Hex>,
 }
 
 fn dispatch_target(plan: &Plan, domain: Domain, point: DispatchPoint) -> Result<Hex, String> {
@@ -3154,7 +3157,7 @@ mod tests {
 
     fn plan_with_stops(role: Role, stops: Vec<PlanStop>) -> Plan {
         Plan { schema: PLAN_SCHEMA, role, dat_sha256: String::new(), domains: Vec::new(), entries: Vec::new(),
-            probes: Vec::new(), guarded: Vec::new(), fills: Vec::new(), stops, dropped_stops: Vec::new(), transition_extents: stock_transitions(), dispatch_targets: Vec::new() }
+            probes: Vec::new(), guarded: Vec::new(), fills: Vec::new(), stops, dropped_stops: Vec::new(), transition_extents: stock_transitions(), dispatch_targets: Vec::new(), _acquire_sites: Vec::new() }
     }
 
     #[test]

@@ -20,7 +20,8 @@ import FujiAF.JSON (encodeCanonical)
 import qualified Replacement.RtosPlatform.Aggregate as Agg
 import qualified Replacement.RtosPlatform.Union as Union
 import qualified Replacement.RtosOwnFirst.Regions as Regions
-import Replacement.RtosScheduler.Staged (pageRegion, withoutPages)
+import Emulation.SchedulerLockValue (underStockValue)
+import Replacement.RtosScheduler.Staged (pageRegion, stagedAcquires, tickTimer, withoutPages)
 import Numeric (readHex)
 import System.Directory (createDirectoryIfMissing, makeAbsolute)
 import System.Environment (getArgs)
@@ -734,7 +735,7 @@ specFor d role one loaderA loaderB aggregates staging owned = CaseSpec
     otherCode = if role == Stock || isJust stagedRole then otherLoader else ownedCode other otherLoader
     bodyRegions = case (role, aggregates, stagedRole) of
       (_, _, Just s) ->
-        pageRegion : [mkRegion (RegionId ("bank-" ++ showHex' at)) (GuestAddress (fromIntegral at)) (fromIntegral (B.length bytes)) ReadExecute bytes
+        pageRegion : tickTimer : [mkRegion (RegionId ("bank-" ++ showHex' at)) (GuestAddress (fromIntegral at)) (fromIntegral (B.length bytes)) ReadExecute bytes
                      | (at, bytes) <- stagedBanks s]
       (Owned, Nothing, _) ->
         [mkRegion (RegionId "bodies") (GuestAddress (fromIntegral bodyBase)) 0x4000 ReadExecute
@@ -1197,7 +1198,11 @@ main = do
         pure [(caseName one, ControlRun (show role ++ "-readonly-scheduler-refused") (readonlyHolds observation))
              | (one, (_, observation)) <- zip grid readonlyOutcomes]
         else pure []
-      pure (specs, snd outcomes, readonlyControls)
+      -- K9's acquire stores its return address in the cases' lock words, stock's 1.
+      let declared = case staging of
+            Just s | role == Owned -> zipWith (\spec (ident, observation) -> (ident, underStockValue (stagedAcquires (stagedLoader s) (stagedBanks s)) [lockWord DomainA, objectWord DomainA, lockWord DomainB, objectWord DomainB] spec observation)) specs
+            _ -> id
+      pure (specs, declared (snd outcomes), readonlyControls)
     case observed of
       [(specs, stock, stockReadonly), (_, ownedObs, ownedReadonly)] -> do
         let stockObs = map snd stock

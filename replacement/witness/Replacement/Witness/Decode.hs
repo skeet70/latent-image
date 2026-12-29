@@ -10,6 +10,8 @@ module Replacement.Witness.Decode
   , Kind (..)
   , FaultCode (..)
   , faultCode
+  , waitFields
+  , statusFields
   , Reading (..)
   , defaultReading
   , videoRuns
@@ -34,6 +36,9 @@ import qualified Data.List.NonEmpty as NE
 import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Ord (comparing)
 import Data.Word (Word32)
+import Numeric (showHex)
+import Replacement.Witness.LockHolder (holderText, lockHolder)
+import Replacement.Witness.StartStatus (startOf, startRequests)
 
 -- | One video frame: its timestamp in seconds (the start of its exposure, up to a constant) and the fraction of its
 -- exposure the lamp was lit, 0 to 1.
@@ -46,7 +51,7 @@ data Run = Run {runLit :: !Bool, runStart :: !Double, runLength :: !Double, runO
 -- | A word and whether its parity bit matched.
 data Decoded = Decoded {decodedValue :: !Word32, decodedParity :: !Bool} deriving (Eq, Show)
 
-data Kind = Status | Fault | Nested | Calibration deriving (Eq, Show)
+data Kind = Status | Fault | Nested | Waiting | Calibration deriving (Eq, Show)
 
 -- | A frame's sync time, half-bit length in seconds, whole words, and whether it ended before a sync.
 data Frame = Frame {frameTime :: !Double, frameUnit :: !Double, frameWords :: ![Decoded], frameCut :: !Bool, frameKind :: !Kind}
@@ -214,12 +219,87 @@ faultCode w =
   FaultCode (w .&. 0xff) (w `shiftR` 8 .&. 7) (if testBit w 12 then 1 else 0) (testBit w 13) (w `shiftR` 14 .&. 0x1f) (w `shiftR` 19)
 
 -- | A fault frame's code word has bit 11 set (`page::code::MARKER`), bit 13 for a nested entry; a status word's
--- lamp code leaves bit 11 clear.
+-- lamp code leaves bit 11 clear. The bounded wait's code word has the class no exception has.
 kindOf :: [Decoded] -> Kind
 kindOf [Decoded w _] | w == calibrationWord = Calibration
 kindOf (Decoded first _ : _)
-  | testBit first 11 = if testBit first 13 then Nested else Fault
+  | testBit first 11 = if codeClass (faultCode first) == boundedWait then Waiting else if testBit first 13 then Nested else Fault
 kindOf _ = Status
+
+-- | `page::code::BOUNDED_WAIT`.
+boundedWait :: Word32
+boundedWait = 6
+
+-- | The words of a bounded wait's frame (`spin::frame`) that arrived, by name.
+waitFields :: [Word32] -> [(String, String)]
+waitFields [] = []
+waitFields (first : rest) =
+  [ ("site", site)
+  , ("running", show (codeLine code))
+  , ("holder", if codeCore code == 1 then "core 1" else "core 0")
+  ]
+    ++ [("tag", hex (codeTask code)) | codeUnit code /= schedulerAcquire]
+    ++ zip names (zipWith ($) shows' rest)
+  where
+    code = faultCode first
+    schedulerAcquire = 0x15
+    site = case codeUnit code of
+      0x13 -> "IRQ vector"
+      0x14 -> "critical pair"
+      0x15 -> "scheduler acquire"
+      other -> hex other
+    lock = holderText . lockHolder
+    (names, shows')
+      | codeCore code == 1 = (["core_1_w2", "core_1_exception", "core_1_pc", "scheduler_lock_b", "object_lock_b"], [entry, show, hex, lock, lock])
+      | otherwise = (["holder_site", "waiter_site", "scheduler_lock_b", "object_lock_b"], [lock, lock, lock, lock])
+    entry word = "class " ++ show (word `shiftR` 16) ++ " count " ++ show (word .&. 0xffff)
+
+-- | The words of a K-form status frame (`forms/k.rs`) that arrived, by name, up to the persistence guard's words
+-- (`xm1_trace_wire::guard_progress`).
+statusFields :: [Word32] -> [(String, String)]
+statusFields words' = concat (zipWith ($) readers words')
+  where
+    readers =
+      [ \w -> [("status", hex w), ("guard_refused", if testBit w 21 then "yes" else "no")]
+      , one "gate_states" hex
+      , one "progress" hex
+      , one "interrupted_pc" hex
+      , \w -> [("running_a", task 0xff0c (w .&. 0xffff)), ("selected_a", task 0xff0c (w `shiftR` 16))]
+      , \w -> [("last_list_change", listChange (w .&. 0x7fff)), ("last_switch", switch (w `shiftR` 16))]
+      , one "task_59_link" hex
+      , bytes ["state_28", "state_34", "state_59", "state_73"]
+      , bytes ["reschedule_a", "dispatch_enabled_a", "handler_context_a", "last_error"]
+      , bytes ["timers_a", "timers_b", "global_lock", "channel_3b"]
+      , \w -> [("running_b", task 0xfecc (w .&. 0xffff)), ("selected_b", task 0xfecc (w `shiftR` 16))]
+      , \w -> [("guard_refusals", show (w `shiftR` 24)), ("guard_core", show (w `shiftR` 23 .&. 1)), ("guard_caller", hex (4 * (w .&. 0x7fffff)))]
+      , \w -> [("guard_entry", if w == 0 then "none" else show (w `shiftR` 24 - 1)), ("guard_field", hex (w .&. 0xffffff))]
+      , \w -> let status = w `shiftR` 16 .&. 0xff
+               in [("backup_requests", show (w .&. 0xffff) ++ " of " ++ show (startRequests (startOf status))), ("start_status", hex status)]
+      ]
+    one name show' w = [(name, show' w)]
+    bytes names w = [(name, hex (w `shiftR` (8 * index) .&. 0xff)) | (index, name) <- zip [0 ..] names]
+    -- A record's low half against its table's; tables end within 64 KiB of their start.
+    task table low = case ((low - table) .&. 0xffff) `divMod` 56 of
+      (slot, 0) | low /= 0 && slot < 120 -> show (slot + 1)
+      _ -> if low == 0 then "none" else hex low
+    slotOf offset = case (8 * offset) `divMod` 56 of
+      (slot, 0) | slot < 120 -> "task " ++ show (slot + 1)
+      _ -> "offset " ++ hex (8 * offset)
+    -- Outcome 0 of Task 1 also reads before the first call.
+    listChange w = maybe ("outcome " ++ show (w .&. 0x1f)) id (listToMaybe (drop (fromIntegral (w .&. 0x1f)) listOutcomes)) ++ " " ++ slotOf (w `shiftR` 5)
+    switch w = case w `shiftR` 10 .&. 7 of
+      0 -> "none"
+      reason -> maybe ("reason " ++ show reason) id (lookup reason (zip [1 ..] ["save", "save-discard", "irq", "irq-discard"])) ++ " " ++ slotOf (w .&. 0x3ff)
+
+-- | `xm1_trace_wire::scheduler_progress::COUNTERS`.
+listOutcomes :: [String]
+listOutcomes =
+  [ "insert-kept", "insert-selected", "insert-lost", "insert-demoted", "remove-kept", "remove-next", "remove-found", "remove-idle"
+  , "reset", "prepare-kept", "prepare-selected", "requeue", "rotate-short", "rotate-kept", "rotate-selected"
+  ]
+
+hex :: Word32 -> String
+hex w = "0x" ++ showHex w ""
 
 -- | W0's frames: each one's half-bit length in seconds and whether its word arrived with parity.
 calibrationOf :: [Frame] -> [(Double, Bool)]

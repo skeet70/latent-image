@@ -2,9 +2,9 @@
 -- image's stage manifests name and, on request, the stock exception words; the decoder splits an STB2 block's rows
 -- back into each group's words with the same catalog.
 module JournalTable
-  ( Page (..), catalog, stagedPages, exceptionWords, pageWordCount, uncached
+  ( Page (..), catalog, currentGroups, exceptionWords, pageWordCount, uncached
   , RowLayout (..), Row (..), Table (..), buildTable, rowsBudget
-  , PageRows (..), splitRows
+  , PageRows (..), splitRows, pageWord, copies, pagePresent
   ) where
 
 import Control.Monad (unless)
@@ -49,16 +49,40 @@ catalog =
   -- magic; core 1 writes the done word.
   , Page "core1_regions" 0xa5afc0 0x130 0 [(0x080, 16)] uncached
   -- Witness core 0's block: the magic, the lamp store count, the trigger bits and the diagnostic stream word at the arm.
-  , Page "witness" 0xb20600 0x100 0x314e5457 [(0x000, 4), (0x01c, 4), (0x038, 4), (0x044, 4)] uncached ]
+  , Page "witness" 0xb20600 0x100 0x314e5457 [(0x000, 4), (0x01c, 4), (0x038, 4), (0x044, 4)] uncached
+  -- From KD2 on: the K2 to K8 and witness groups again without their magic, build id and control count, which replace
+  -- the groups above in new tables.
+  , Page "queue" 0xb18000 0x810 0x31475051 [(0x3d8, 32), (0x7d8, 32)] uncached
+  , Page "semaphore" 0xb1a000 0x920 0x31475053 [(0x4e8, 32), (0x8f8, 32)] uncached
+  , Page "flag" 0xb1e000 0x880 0x31475046 [(0x008, 56), (0x058, 48)] uncached
+  , Page "helper" 0xb20000 0xec 0x31475048 [(0x00c, 52), (0x044, 40)] uncached
+  , Page "own_first" 0xb20100 0x20 0x3150464f [(0x008, 12)] uncached
+  , Page "task_services" 0xb20200 0xc0 0x31504b54 [(0x008, 0x64)] uncached
+  , Page "lifecycle" 0xb20300 0x100 0x3150434c [(0x008, 0x04), (0x010, 0x68)] uncached
+  , Page "cyclic" 0xb20500 0x84 0x31505943 [(0x008, 8)] uncached
+  -- The lamp store count, the trigger bits, the word at the arm, then the longest wait of each bounded-spin site
+  -- and the leaf's three checks of the IRQ entry.
+  , Page "witness" 0xb20600 0x100 0x314e5457 [(0x01c, 4), (0x038, 4), (0x044, 4), (0x080, 24)] uncached
+  -- K7c `task_record_progress`: the call counts through the difference bytes.
+  , Page "task_records" 0xb20400 0x20 0x31505254 [(0x008, 0x18)] uncached
+  -- K9 `scheduler_progress` and K10 `dispatch_progress`: `LAST`, the stall spans.
+  , Page "scheduler" 0xb20b00 0x50 0x31504353 [(0x008, 0x04)] uncached
+  , Page "dispatch" 0xb20a00 0x100 0x31505344 [(0x008, 0x04)] uncached
+  -- `guard_progress`: the persistence guard's last refusal, then its count of backup-register writes asked for. Neither
+  -- has a staged magic.
+  , Page "guard" 0xb20bf8 8 0 [(0x000, 8)] uncached
+  , Page "guard_requests" 0xadc004 4 0 [(0x000, 4)] uncached
+  -- The start-up status `0x6a5aac` read.
+  , Page "start_status" 0x89f824 4 0 [(0x000, 4)] uncached ]
 
 -- | Domain A's VFP owner word through its cached address (core 0 writes it through the write-back cache), then the
 -- exception-record class words of domains A and B through the uncached alias.
 exceptionWords :: Page
 exceptionWords = Page "exception_words" 0 0 0 [(0x0004dad4, 4), (0x4004f118, 4), (0x400df0d8, 4)] 0
 
--- | The catalog's counter pages, which stage manifests name.
-stagedPages :: [Page]
-stagedPages = filter ((/= 0) . pageMagic) catalog
+-- | The groups new tables use: the last catalog entry of each name, in table order.
+currentGroups :: [Page]
+currentGroups = [page | (index, page) <- zip [0 :: Int ..] catalog, pageName page `notElem` map pageName (drop (index + 1) catalog)]
 
 pageWordCount :: Page -> Int
 pageWordCount page = fromIntegral (sum (map snd (pageSpans page))) `div` 4
@@ -83,7 +107,7 @@ rowsBudget layout rows = (sum (map rowLength rows), layoutRowsEnd layout - layou
 -- check.
 buildTable :: RowLayout -> [Page] -> [Row] -> Either String Table
 buildTable layout pages controls = do
-  indexed <- mapM (\page -> case [index | (index, known) <- zip [0 :: Int ..] catalog, pageName known == pageName page] of
+  indexed <- mapM (\page -> case [index | (index, known) <- zip [0 :: Int ..] catalog, pageName known == pageName page, pageSpans known == pageSpans page] of
     [index] -> Right (index, page)
     _ -> Left ("the table's page " ++ pageName page ++ " is not in the catalog")) pages
   let ordered = map snd (sortOn fst indexed)
@@ -118,3 +142,25 @@ splitRows (groups : rest) = (groups, go 0 catalog rest)
           let (mine, others) = splitAt (pageWordCount page) words_
           in PageRows page True (take (pageWordCount page) (mine ++ repeat 0)) : go (index + 1) pages others
       | otherwise = PageRows page False (replicate (pageWordCount page) 0) : go (index + 1) pages words_
+
+-- | Whether the group's rows copy the word at a page offset.
+copies :: PageRows -> Word32 -> Bool
+copies rows offset = any (\(start, bytes) -> offset >= start && offset < start + bytes) (pageSpans (rowsPage rows))
+
+-- | The word at a page offset, 0 when the group does not copy it.
+pageWord :: PageRows -> Word32 -> Word32
+pageWord rows offset = go (pageSpans (rowsPage rows)) (rowsWords rows)
+  where
+    go ((start, bytes) : spans) words_
+      | offset >= start && offset < start + bytes = case drop (fromIntegral (offset - start) `div` 4) words_ of
+          word : _ -> word
+          [] -> 0
+      | otherwise = go spans (drop (fromIntegral bytes `div` 4) words_)
+    go [] _ = 0
+
+-- | Whether the page's words are there: its magic reads back when the group copies it, else the group is in the table.
+-- A table without magic rows does not tell an owned image from its stock-role twin; the slot header's build id does.
+pagePresent :: PageRows -> Bool
+pagePresent rows
+  | copies rows 0 && pageMagic (rowsPage rows) /= 0 = pageWord rows 0 == pageMagic (rowsPage rows)
+  | otherwise = rowsInTable rows

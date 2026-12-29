@@ -9,6 +9,7 @@ import Data.List (nub, sort)
 import qualified Data.Map.Strict as M
 import Data.Word (Word32, Word8, Word64)
 import Emulation.CachedNativeBatch (BatchReuse, ResultPolicy (..), cachedObservedBatchWith)
+import Emulation.SchedulerLockValue (acquireSitesIn, schedulerLocks, underStockValue)
 import Emulation.Judge (StockEvidence (..), evidenceAt)
 import Emulation.NativeCase (CaseId (..), caseIdText)
 import qualified Emulation.NativeObservation as N
@@ -125,13 +126,13 @@ helperDropped one = case caseCall one of
   HelperEntry (Check _) -> True
   _ -> caseName one == CaseId "wait-resume-delete"
 
--- | `xm1_trace_wire::flag_progress`, and `helper_progress` through `lifecycle_progress`, through the uncached alias the
--- K4 to K7b bodies write them by.
+-- | `xm1_trace_wire::flag_progress`, and `helper_progress` through `scheduler_progress`, through the uncached alias the
+-- K4 to K9 bodies write them by.
 flagProgressBase, flagProgressBytes, helperProgressBase, helperProgressBytes :: Word32
 flagProgressBase = 0x40b1e000
 flagProgressBytes = 0x880
 helperProgressBase = 0x40b20000
-helperProgressBytes = 0x400
+helperProgressBytes = 0xc00
 
 -- | Stock `+0x38`, `+0x1c` and the wait-queue requeue `+0x1c` calls, A then B.
 releaseWait, priorityChange, waitRequeue :: Domain -> (Word32, Word32)
@@ -1366,7 +1367,11 @@ runFamily runner cacheRoot directory facts executing stock owned = do
   (stockReuse, stockRaw) <- cachedObservedBatchWith WriteAllResults cacheRoot runner stockBatch
   (ownedReuse, ownedRaw) <- cachedObservedBatchWith WriteAllResults cacheRoot runner ownedBatch
   let reference = M.fromList [(caseIdText ident,observation) | (ident,observation) <- stockRaw]
-      subject = M.fromList [(caseIdText ident,observation) | (ident,observation) <- ownedRaw]
+      -- K9's acquire stores its return address in the lock words, stock's 1.
+      declared = case owned of
+        Staged image -> underStockValue (acquireSitesIn ((imageBase (stagedLoader image),imageBytes (stagedLoader image)) : [(at,bytes) | Agg.BankImage at bytes <- stagedBanks image])) schedulerLocks
+        _ -> const id
+      subject = M.fromList [(caseIdText ident,declared description observation) | ((_,description),(ident,observation)) <- zip ownedCases ownedRaw]
   results <- forM stockCases $ \(one,description) -> do
     let ident = emittedId executing one
     pure (caseIdText (caseName one),case (M.lookup ident reference,M.lookup ident subject) of

@@ -7,12 +7,17 @@ module Replacement.RtosScheduler.Staged
   , countRoutines
   , pageRegion
   , withoutPages
+  , readBanks
+  , bankRegion
+  , tickTimer
+  , stagedAcquires
   ) where
 
 import qualified Data.ByteString as B
 import Data.Word (Word32)
 import Emulation.NativeObservation
-import Emulation.OwnedCase (CaseRegion, Permission (ReadWrite), mkRegion)
+import Emulation.OwnedCase (CaseRegion, Permission (ReadExecute, ReadOnly, ReadWrite), mkRegion)
+import Emulation.SchedulerLockValue (AcquireSites, acquireSitesIn)
 import Numeric (readHex)
 import qualified Replacement.RtosPlatform.Aggregate as Agg
 
@@ -39,10 +44,10 @@ readStagedLoader ffbootPath loaderBytes helperSymbolsPath = do
 countRoutines :: (Word32, Word32)
 countRoutines = (0x44810, 0x1b0)
 
--- | `helper_progress` through `task_progress` through the uncached alias.
+-- | `helper_progress` through `scheduler_progress` through the uncached alias.
 pageBase, pageBytes :: Word32
 pageBase = 0x40b20000
-pageBytes = 0x400
+pageBytes = 0xc00
 
 pageRegion :: CaseRegion
 pageRegion = mkRegion (RegionId "progress-pages") (GuestAddress (fromIntegral pageBase)) (fromIntegral pageBytes) ReadWrite
@@ -57,3 +62,20 @@ withoutPages observation = observation
   where
     outside (OrderedWrite (Write (GuestAddress address) _) _) = address < fromIntegral pageBase || address >= fromIntegral (pageBase + pageBytes)
     outside _ = True
+
+-- | The bank body each symbol table bounds ('Agg.stagedBank'), as (address, bytes) from the FFBOOT.
+readBanks :: FilePath -> [FilePath] -> IO [(Word32, B.ByteString)]
+readBanks ffbootPath tables = do
+  ffboot <- B.readFile ffbootPath
+  mapM (\table -> B.readFile table >>= either fail (\(Agg.BankImage at bytes) -> pure (at, bytes)) . Agg.stagedBank ffboot) tables
+
+-- | The tick timer's count and reload words standing still, which K9's acquire reads while a word stays held.
+tickTimer :: CaseRegion
+tickTimer = mkRegion (RegionId "tick-timer") (GuestAddress 0xfff91000) 8 ReadOnly (B.replicate 8 0)
+
+-- | The acquire's call sites in a staged loader A and bank bodies.
+stagedAcquires :: B.ByteString -> [(Word32, B.ByteString)] -> AcquireSites
+stagedAcquires loader banks = acquireSitesIn ((0x40000, loader) : banks)
+
+bankRegion :: (Word32, B.ByteString) -> CaseRegion
+bankRegion (at, bytes) = mkRegion (RegionId ("bank-" ++ show at)) (GuestAddress (fromIntegral at)) (B.length bytes) ReadExecute bytes

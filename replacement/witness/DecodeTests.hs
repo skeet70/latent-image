@@ -17,7 +17,7 @@ import System.IO (hPutStrLn, stderr)
 import System.Process (callProcess)
 
 videoScenarios :: [String]
-videoScenarios = ["healthy", "panic-held-lock", "fatal-svc", "data-abort", "nested-fault", "core1-fault", "core1-record-only", "tick-stopped", "park-loop"]
+videoScenarios = ["healthy", "panic-held-lock", "fatal-svc", "data-abort", "undefined", "nested-fault", "core1-fault", "core1-record-only", "tick-stopped", "park-loop", "lost-insert", "lost-switch", "guard-refusal", "wait-core1-abort", "wait-core1-lock", "wait-self", "wait-scheduler"]
 
 half :: Int
 half = 10
@@ -39,8 +39,11 @@ main = do
   streamed <- mapM (\name -> (name,) <$> load (dir </> show half) name) videoScenarios
   cut <- load dir "c1-cut"
   let failures = concatMap (uncurry storeChecks) (streamed ++ [("c1-cut", cut)]) ++ concatMap (uncurry videoChecks) streamed
-  mapM_ (hPutStrLn stderr) failures
-  unless (null failures) exitFailure
+      -- A start that finds the clock chip without power asks for nine backup writes.
+      powerLoss = lookup "backup_requests" (statusFields (replicate 13 0 ++ [0x00800009]))
+      failures' = failures ++ ["power-loss start: " ++ show powerLoss | powerLoss /= Just "9 of 9"]
+  mapM_ (hPutStrLn stderr) failures'
+  unless (null failures') exitFailure
   putStrLn ("decoded " ++ show (length streamed + 1) ++ " scenarios")
 
 -- | Stretched by 8 % with a deterministic jitter of up to 3 % of the half-bit on each store.
@@ -90,14 +93,28 @@ semantic name frames = case takeWhile (/= ' ') name of
   "panic-held-lock" -> expect Fault (FaultCode 28 2 0 False 0x0f 1) [0x00b20a10]
   "fatal-svc" -> expect Fault (FaultCode 28 2 0 False 0 0) [0x00043610]
   "data-abort" -> expect Fault (FaultCode 28 4 0 False 0 0) [0x00721b10, 0x00721a5c]
+  "undefined" -> expect Fault (FaultCode 28 1 0 False 0 0) [0x00048ee0, 0x006d3118]
   "nested-fault" -> expect Nested (FaultCode 0 4 0 True 0 0) [0x0004cbe0]
   "core1-fault" -> expect Fault (FaultCode 7 3 1 False 0 0) [0x000da600, 0]
+  "wait-core1-abort" -> fields Waiting waitFields [("site", "IRQ vector"), ("running", "28"), ("holder", "core 1"), ("tag", "0x12"), ("core_1_exception", "3"), ("core_1_pc", "0xb28100"), ("scheduler_lock_b", "free")]
+  "wait-core1-lock" -> fields Waiting waitFields [("holder", "core 1"), ("core_1_exception", "0"), ("core_1_pc", "0x0"), ("scheduler_lock_b", "core 1"), ("object_lock_b", "free")]
+  "wait-self" -> fields Waiting waitFields [("site", "critical pair"), ("holder", "core 0"), ("tag", "0x21")]
+  "wait-scheduler" -> fields Waiting waitFields [("site", "scheduler acquire"), ("holder", "core 0"), ("holder_site", "core 0 at 0xb210d0 in K7b lifecycle"), ("waiter_site", "core 0 at 0xb19224 in K3 semaphores")]
+  -- The two lost-work controls, told apart by the task selected and the reschedule word.
+  "lost-insert" -> fields Status statusFields [("state_73", "0x1"), ("running_a", "27"), ("selected_a", "27"), ("last_list_change", "insert-lost task 73"), ("last_switch", "save task 73"), ("reschedule_a", "0x0"), ("guard_refused", "no")]
+  "lost-switch" -> fields Status statusFields [("state_73", "0x1"), ("running_a", "27"), ("selected_a", "73"), ("last_list_change", "insert-selected task 73"), ("last_switch", "save task 73"), ("reschedule_a", "0x1"), ("guard_refused", "no")]
+  "guard-refusal" -> fields Status statusFields [("guard_refused", "yes")]
+    ++ [name ++ ": the guard's words" | not (any (\f -> all (`elem` statusFields (values f)) [("guard_refusals", "1"), ("guard_core", "0"), ("guard_caller", "0x69d048"), ("guard_entry", "17"), ("guard_field", "0x2c"), ("backup_requests", "4 of 3"), ("start_status", "0x40")]) frames)]
   "core1-record-only" -> expect Fault (FaultCode 0 4 1 False 0 0) [0x000db000, 0]
   _ -> []
   where
     expect kind code rest =
       [ name ++ ": no " ++ show kind ++ " frame " ++ show code ++ " " ++ show rest
       | not (any (\f -> frameKind f == kind && matches code rest (values f)) frames)
+      ]
+    fields kind decode want =
+      [ name ++ ": no " ++ show kind ++ " frame with " ++ show want
+      | not (any (\f -> frameKind f == kind && all (`elem` decode (take 10 (values f))) want) frames)
       ]
     matches code rest (first : others) = faultCode first == code && rest `isPrefixOf` others
     matches _ _ [] = False

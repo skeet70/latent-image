@@ -2,15 +2,25 @@
 
 -- | Runs the task-record cases in both domains against the stock loaders and the owned native
 -- entries through the cached native batch, and writes a terminal JSON.
+--
+-- K7c: `--staged-ffboot FFBOOT --staged-symbols K7C_SYMBOLS --staged-task-symbols K7A_SYMBOLS` runs domain A only, with the staged FFBOOT's whole
+-- loader A and K7c bank body as the owned role, plus the call-sequence rows. `--policy stock|refuse` (default stock
+-- when staged) and `--publication last|stock` (default last) name the owned form the cases expect. Each `--install
+-- ADDRESS=FILE` puts a linked run over the FFBOOT's bytes at that hexadecimal address first, so slices that are not yet
+-- staged together run composed. `--staged-scheduler-symbols K9_SYMBOLS` and `--staged-dispatcher-symbols K10_SYMBOLS` add
+-- those slices' bank bodies to the call-sequence rows.
 module Main (main) where
 
 import Control.Monad (forM_, unless, when)
 import Data.Aeson (object, (.=), encode)
+import Data.Aeson.Types (Pair)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as BL
 import Data.List (isPrefixOf)
 import Emulation.CachedNativeBatch (defaultNativeCacheRoot)
-import Emulation.Sha256 (sha256File, sha256Hex)
+import Data.Word (Word32)
+import Emulation.NativeObservation (parseWord32)
+import Emulation.Sha256 (sha256, sha256File, sha256Hex)
 import FujiAF.Host (failH)
 import FujiAF.StorageBudget (checkStorageBudget)
 import Replacement.RtosOwnFirst.Regions (Domain (..), domainLabel)
@@ -24,6 +34,61 @@ import System.FilePath ((</>), takeDirectory)
 
 main :: IO ()
 main = do
+  stagedPath <- optional "--staged-ffboot"
+  maybe nativeMain stagedMain stagedPath
+
+-- | Domain A on a staged FFBOOT.
+stagedMain :: FilePath -> IO ()
+stagedMain ffbootPath = do
+  runner <- required "--runner" >>= makeAbsolute
+  layoutPath <- required "--layout"
+  loaderA <- required "--loader-a"
+  symbolsPath <- required "--staged-symbols"
+  taskSymbols <- parseOwnedSymbols =<< required "--staged-task-symbols"
+  cacheRoot <- maybe defaultNativeCacheRoot id <$> optional "--cache-root"
+  resultsPath <- required "--results"
+  policy <- optional "--policy" >>= \value -> case value of
+    Nothing -> pure StockPolicy
+    Just "stock" -> pure StockPolicy
+    Just "refuse" -> pure RefusePolicy
+    Just other -> failH ("unknown --policy " ++ other)
+  publication <- optional "--publication" >>= \value -> case value of
+    Nothing -> pure PublishLast
+    Just "last" -> pure PublishLast
+    Just "stock" -> pure PublishStock
+    Just other -> failH ("unknown --publication " ++ other)
+  facts <- either failH pure . parseFacts =<< B.readFile layoutPath
+  loaderABytes <- B.readFile loaderA
+  installs <- mapM installed =<< repeated "--install"
+  ffboot <- foldl overlay <$> B.readFile ffbootPath <*> pure installs
+  symbols <- parseOwnedSymbols symbolsPath
+  loaderADigest <- sha256File loaderA
+  unless (sha256Hex loaderADigest == "21366ffff7cebc6176b8a8125bf3a9974835a51070a58ea325f7eed8aabd8882") (failH (loaderA ++ " is not the pinned X-M1 1.50 loader"))
+  let at table name = [address | row <- lines table, [a, _, _, symbol] <- [words row], symbol == name, Just address <- [parseWord32 a]]
+      slice :: Word32 -> Word32 -> B.ByteString
+      slice address size = B.take (fromIntegral size) (B.drop (fromIntegral address) ffboot)
+      bankOf slice' path = do
+        table <- readFile path
+        case (at table ("__" ++ slice' ++ "_bank_start"), at table ("__" ++ slice' ++ "_bank_end")) of
+          ([low], [high]) | low < high -> pure (low, slice low (high - low))
+          _ -> failH (path ++ " does not bound one " ++ slice' ++ " bank body")
+  bank <- bankOf "k7c" symbolsPath
+  schedulerBank <- traverse (bankOf "k9") =<< optional "--staged-scheduler-symbols"
+  dispatcherBank <- traverse (bankOf "k10") =<< optional "--staged-dispatcher-symbols"
+  checkStorageBudget (takeDirectory resultsPath)
+  createDirectoryIfMissing True cacheRoot
+  createDirectoryIfMissing True (takeDirectory resultsPath)
+  let stockA = Image 0x40000 loaderABytes []
+      activate = [(address, size) | (name, address, size) <- taskSymbols, name `elem` ["xm1_s3b_activate", "xm1_k7a_note", "xm1_k7a_gate"]]
+      staged = Staged (slice 0x40000 (fromIntegral (B.length loaderABytes))) bank activate schedulerBank dispatcherBank
+      mode = Mode policy publication (Just staged)
+  (runs, controls) <- runDomain runner cacheRoot (takeDirectory resultsPath </> "domain-a") facts mode DomainA stockA stockA symbols
+  report resultsPath runs controls
+    [ "loader_a_sha256" .= sha256Hex loaderADigest, "composed_ffboot_sha256" .= sha256Hex (sha256 ffboot)
+    , "policy" .= show policy, "publication" .= show publication ]
+
+nativeMain :: IO ()
+nativeMain = do
   runner <- required "--runner" >>= makeAbsolute
   layoutPath <- required "--layout"
   loaderA <- required "--loader-a"
@@ -66,11 +131,20 @@ main = do
       stockB = Image 0xd0000 loaderBBytes []
       ownedAImage = Image (minimum [address | (_, address, _) <- ownedASymbols]) ownedABytes placementsA
       ownedBImage = Image (minimum [address | (_, address, _) <- ownedBSymbols]) ownedBBytes placementsB
-  (runA, controlsA) <- runDomain runner cacheRoot (takeDirectory resultsPath </> "domain-a") facts DomainA stockA ownedAImage ownedASymbols
-  (runB, controlsB) <- runDomain runner cacheRoot (takeDirectory resultsPath </> "domain-b") facts DomainB stockB ownedBImage ownedBSymbols
-  let runs = runA ++ runB
-      controls = controlsA ++ controlsB
-      failures =
+  (runA, controlsA) <- runDomain runner cacheRoot (takeDirectory resultsPath </> "domain-a") facts c1Mode DomainA stockA ownedAImage ownedASymbols
+  (runB, controlsB) <- runDomain runner cacheRoot (takeDirectory resultsPath </> "domain-b") facts c1Mode DomainB stockB ownedBImage ownedBSymbols
+  report resultsPath (runA ++ runB) (controlsA ++ controlsB)
+    [ "layout_sha256" .= sha256Hex layoutDigest
+    , "loader_a_sha256" .= sha256Hex loaderADigest
+    , "loader_b_sha256" .= sha256Hex loaderBDigest
+    , "owned_a_bin_sha256" .= sha256Hex ownedADigest
+    , "owned_b_bin_sha256" .= sha256Hex ownedBDigest
+    ]
+
+-- | Writes the terminal JSON and the per-check lines; fails unless every check, control and smoke case holds.
+report :: FilePath -> [CaseRun] -> [ControlRun] -> [Pair] -> IO ()
+report resultsPath runs controls inputs = do
+  let failures =
         [ (domainLabel (caseDomain run), runName run, message)
         | run <- runs
         , message <- runDifferences run
@@ -105,14 +179,7 @@ main = do
       document =
         object
           [ "schema" .= (1 :: Int)
-          , "inputs" .=
-              object
-                [ "layout_sha256" .= sha256Hex layoutDigest
-                , "loader_a_sha256" .= sha256Hex loaderADigest
-                , "loader_b_sha256" .= sha256Hex loaderBDigest
-                , "owned_a_bin_sha256" .= sha256Hex ownedADigest
-                , "owned_b_bin_sha256" .= sha256Hex ownedBDigest
-                ]
+          , "inputs" .= object inputs
           , "cases" .= map caseValue runs
           , "controls" .= map controlValue controls
           , "failures" .= (length failures + length failedChecks + length failedControls)
@@ -136,6 +203,22 @@ required flag = do
   case [value | (key, value) <- zip arguments (drop 1 arguments), key == flag] of
     [] -> failH (flag ++ " is required")
     values -> pure (last values)
+
+-- | An `--install` argument: a hexadecimal address and the file's bytes.
+installed :: String -> IO (Word32, B.ByteString)
+installed argument = case break (== '=') argument of
+  (address, '=' : path) | Just at <- parseWord32 address -> (,) at <$> B.readFile path
+  _ -> failH ("--install is ADDRESS=FILE: " ++ argument)
+
+overlay :: B.ByteString -> (Word32, B.ByteString) -> B.ByteString
+overlay image (address, bytes)
+  | end > B.length image = error "an --install run ends past the FFBOOT"
+  | otherwise = B.concat [B.take (fromIntegral address) image, bytes, B.drop end image]
+  where
+    end = fromIntegral address + B.length bytes
+
+repeated :: String -> IO [String]
+repeated flag = (\arguments -> [value | (key, value) <- zip arguments (drop 1 arguments), key == flag]) <$> getArgs
 
 optional :: String -> IO (Maybe FilePath)
 optional flag = do

@@ -207,7 +207,8 @@ bindColdFileService input = do
   probe <- case probeStorage of
     [] -> pure Nothing
     [section] -> do
-      let (cut, pagesName, receiptName, receiptOffset, extent) = case E.sectionName section of
+      -- The startup ring of 52 records, or of KD1's 53.
+      let (cut, pagesName, receiptName, receiptOffset, extents) = case E.sectionName section of
             ".bss.journal_writer" ->
               let kind = if any ((== "XM1_JOURNAL_STARTUP_RECEIPT") . E.symbolName) symbols
                     then if any ((== "XM1_JOURNAL_STARTUP_CONTROL") . E.symbolName) symbols
@@ -215,12 +216,12 @@ bindColdFileService input = do
                     else JournalWriteProbe
               in (kind, "XM1_JOURNAL_WRITER_PAGE",
                 if kind == JournalStartupProbe || kind == JournalStartupControl then "XM1_JOURNAL_STARTUP_RECEIPT" else "XM1_JOURNAL_WRITER_RECEIPT", 0x1020,
-                if kind == JournalStartupProbe || kind == JournalStartupControl then 0x18c0 else 0x1040)
-            _ -> (JournalReadProbe, "XM1_JOURNAL_PROBE_PAGES", "XM1_JOURNAL_PROBE_RECEIPT", 8192, 8208)
+                if kind == JournalStartupProbe || kind == JournalStartupControl then [0x18b0, 0x18c0] else [0x1040])
+            _ -> (JournalReadProbe, "XM1_JOURNAL_PROBE_PAGES", "XM1_JOURNAL_PROBE_RECEIPT", 8192, [8208])
       pages <- unique pagesName
       probeReceipt <- unique receiptName
       unless (finish <= pages && pages == 0xaed000 && probeReceipt == pages + receiptOffset
-        && low section == pages && E.sectionSize section == extent
+        && low section == pages && E.sectionSize section `elem` extents
         && E.sectionType section == 8 && E.sectionWritable section && not (E.sectionExecutable section))
         (Left "cold journal probe differs from its reserved writable extent")
       plan <- if cut == JournalStartupProbe || cut == JournalStartupControl then do
@@ -232,7 +233,7 @@ bindColdFileService input = do
           unless (wordsAt == [0x31504a53, 0, 0, 0]) (Left "startup journal is already bound or its layout ABI changed")
           pure (Just address)
         else pure Nothing
-      pure (Just (JournalProbePlacement pages extent probeReceipt cut plan))
+      pure (Just (JournalProbePlacement pages (E.sectionSize section) probeReceipt cut plan))
     _ -> Left "cold journal probe extent is not unique"
   relocations <- E.relocationRecords elf
   boundaries <- forM [(Open, "file_service_fs_open", 0x701634),

@@ -254,6 +254,7 @@ haskell_library(
         "//emulation:native-adapter",
         "//emulation:native-observation",
         "//emulation:owned-case",
+        "//emulation:scheduler-lock-value",
         "//host:aeson",
         "//host:base",
         "//host:bytestring",

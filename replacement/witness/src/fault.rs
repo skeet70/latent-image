@@ -1,8 +1,8 @@
 //! W2, entered at the dispatcher's `bl 0x41668` (A `0x40cf4`, B `0xd0cf4`) once the exception record is complete:
 //! counts the entry, sends the fault frame `CYCLES` times by busy-waiting on the tick timer, and leaves the lamp at
 //! the inverse of its level on entry. The frame is the code word (`page::code`), the saved pc and the interrupted
-//! mode's lr. An entry that finds its core's count already set is nested (a fault in stock's log, report or
-//! companion poll): it sends the nested frame once and parks. Core 1 drives the lamp only in a core-1-lamp build;
+//! mode's lr. An entry that finds its core's count already set is nested (a fault in W2): it sends the nested frame
+//! once. Core 1 drives the lamp only in a core-1-lamp build;
 //! otherwise its count alone tells core 0's leaf to stream core 1's fault frame.
 //!
 //! W2's frame stays under 64 B of the dispatcher's 512 B stack, after the vector's 64 B and the dispatch's 16 B:
@@ -24,7 +24,7 @@ const _: () = assert!(core1::FAULT_STEP - core1::FAULT_FRAME == FRAME_TO_STEP &&
 const FRAME_R0: u32 = 0x00;
 const FRAME_R1: u32 = 0x04;
 const FRAME_SPSR: u32 = 0x34;
-const FRAME_PC: u32 = 0x3c;
+pub(crate) const FRAME_PC: u32 = 0x3c;
 const SPSR_THUMB: u32 = 1 << 5;
 /// The shared panic's `svc`, condition always.
 pub const PANIC_SVC: u32 = 0xef00_0000 | code::PANIC_SVC_IMMEDIATE;
@@ -38,9 +38,9 @@ pub const TIMER_RELOAD_WORD: u32 = 0xfff9_1004;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    /// Restore r0 and r1 and run stock's `0x41668`.
+    /// Return to the entry, which parks.
     Continue,
-    /// Stop here.
+    /// Stop in W2.
     Park,
 }
 
@@ -50,10 +50,17 @@ fn reduce(value: u32, reload: u32) -> u32 {
     if value >= reload { value - reload } else { value }
 }
 
-/// Waits `counts` counts of the tick timer. Each poll's step is the shorter way round the reload between the two
-/// reads, so either counting direction measures.
+/// Waits `counts` counts of the tick timer.
 #[inline(always)]
 pub fn wait<B: Bus>(bus: &mut B, counts: u32) {
+    wait_unless(bus, counts, |_| false);
+}
+
+/// Waits `counts` counts of the tick timer or until `ended`, which each poll asks first; returns whether it ended the
+/// wait. Each poll's step is the shorter way round the reload between the two reads, so either counting direction
+/// measures.
+#[inline(always)]
+pub fn wait_unless<B: Bus>(bus: &mut B, counts: u32, mut ended: impl FnMut(&mut B) -> bool) -> bool {
     let reload = match bus.load32(TIMER_RELOAD_WORD) {
         0 => TIMER_RELOAD,
         value => value,
@@ -62,6 +69,9 @@ pub fn wait<B: Bus>(bus: &mut B, counts: u32) {
     let mut elapsed = 0u32;
     let mut polls = 0u32;
     while elapsed < counts {
+        if ended(bus) {
+            return true;
+        }
         let now = bus.load32(TIMER_COUNT);
         if now == previous {
             polls += 1;
@@ -77,6 +87,7 @@ pub fn wait<B: Bus>(bus: &mut B, counts: u32) {
         previous = now;
         polls = 0;
     }
+    false
 }
 
 /// The id of the record `running` points into in the task table at `table`, 0 when it points outside the table.
@@ -152,12 +163,10 @@ pub fn fault<B: Bus>(bus: &mut B, form: &Form, class: u32, frame: u32, core1: bo
     if bus.load32(base + core0::MAGIC) != page::MAGIC_VALUE || (core1 && !core1_lamp) {
         return outcome;
     }
-    if core1 {
-        bus.store32(base + core0::OWNER, owner::CORE1);
-    } else {
-        if bus.load32(base + core0::OWNER) != owner::CORE0 {
-            return outcome;
-        }
+    if !bus.claim(base + core0::OWNER, if core1 { owner::CORE1 } else { owner::CORE0 }) {
+        return outcome;
+    }
+    if !core1 {
         bus.store32(base + core0::PHASE, phase::FAULT);
     }
     let words = if core1 { form.core1 + core1::FAULT_FRAME } else { base + core0::FAULT_FRAME };
@@ -205,5 +214,7 @@ pub fn fault<B: Bus>(bus: &mut B, form: &Form, class: u32, frame: u32, core1: bo
     if !nested {
         drive_inline(bus, form, at >> page::step::ENTRY_LIT_SHIFT & 1 == 0);
     }
+    bus.store32(form.core0 + core0::OWNER, owner::LEAF);
+    bus.dsb();
     if nested { Outcome::Park } else { Outcome::Continue }
 }

@@ -8,6 +8,7 @@ import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as L
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
+import Emulation.SchedulerLockValue (AcquireSites, acquireSitesIn, noAcquireSites)
 import Emulation.SchedulerPairPlan
 import qualified FujiAF.FirstStage as F
 import qualified FujiAF.Host as H
@@ -21,10 +22,12 @@ import System.Directory (doesPathExist)
 -- | The aggregate's carrier manifest rows this plan needs.
 data CarrierRow = CarrierRow Word32 String
 data DemandRow = DemandRow { demandRowSymbol :: String, demandRowBytes :: Word32 }
-data Options = Options { optionSymbolsA :: Maybe FilePath, optionSymbolsB :: Maybe FilePath, optionCarriers :: Maybe FilePath }
+data Options = Options { optionSymbolsA :: Maybe FilePath, optionSymbolsB :: Maybe FilePath, optionCarriers :: Maybe FilePath
+  , -- | A K9 image's FFBOOT, whose acquire stores its return address.
+    optionAcquires :: Maybe FilePath }
 
 emptyOptions :: Options
-emptyOptions = Options Nothing Nothing Nothing
+emptyOptions = Options Nothing Nothing Nothing Nothing
 
 -- | Flags may precede, follow or interleave the positional arguments.
 parseOptions :: Options -> [String] -> Either String (Options, [String])
@@ -34,6 +37,7 @@ parseOptions options = go options []
   go current positional ("--symbols-a":value:rest) = go current { optionSymbolsA=Just value } positional rest
   go current positional ("--symbols-b":value:rest) = go current { optionSymbolsB=Just value } positional rest
   go current positional ("--carriers":value:rest) = go current { optionCarriers=Just value } positional rest
+  go current positional ("--acquires":value:rest) = go current { optionAcquires=Just value } positional rest
   go _ _ (flag:_) | take 2 flag == "--" = Left ("unknown option " ++ flag)
   go current positional (value:rest) = go current (value:positional) rest
 
@@ -97,6 +101,11 @@ aggregateOption options=case (optionSymbolsA options,optionSymbolsB options,opti
   (Just symbolsA,Just symbolsB,Just carriers)->Just <$> (either H.failH pure =<< aggregateOf carriers symbolsA symbolsB)
   _->H.failH "the aggregate needs --symbols-a, --symbols-b and --carriers together"
 
+-- | The sites in an FFBOOT's loader A, as long as the given one, and its bank bodies.
+acquireSitesInImage :: B.ByteString -> B.ByteString -> AcquireSites
+acquireSitesInImage loaderA ffboot = acquireSitesIn [(0x40000, slice 0x40000 (B.length loaderA)), (0xb10000, slice 0xb10000 0x1a000)]
+ where slice at bytes = B.take bytes (B.drop at ffboot)
+
 main :: IO ()
 main = do
   args <- getArgs
@@ -122,5 +131,6 @@ main = do
       a <- B.readFile loaderAPath
       b <- B.readFile loaderBPath
       plan <- either H.failH pure (derivePlanWithAggregate aggregate role dat regions (M.fromList [(DomainA,a),(DomainB,b)]))
-      withBinaryFile output WriteMode (\handle -> L.hPut handle (J.encode (planValue plan) <> L.singleton 10))
-    _ -> H.failH "usage: scheduler-pair-plan REGIONS ROLE DAT EXPECTED_LOADER_A EXPECTED_LOADER_B NEW_PLAN_JSON [ADDITIONAL_REGIONS ...] [--symbols-a PATH --symbols-b PATH --carriers PATH]; or transition-map ORIGINAL_PLAN DAT LOADER_A LOADER_B NEW_MAP_JSON with the same aggregate flags"
+      sites <- maybe (pure noAcquireSites) (fmap (acquireSitesInImage a) . B.readFile) (optionAcquires options)
+      withBinaryFile output WriteMode (\handle -> L.hPut handle (J.encode (planValue plan { planAcquireSites=sites }) <> L.singleton 10))
+    _ -> H.failH "usage: scheduler-pair-plan REGIONS ROLE DAT EXPECTED_LOADER_A EXPECTED_LOADER_B NEW_PLAN_JSON [ADDITIONAL_REGIONS ...] [--symbols-a PATH --symbols-b PATH --carriers PATH] [--acquires FFBOOT]; or transition-map ORIGINAL_PLAN DAT LOADER_A LOADER_B NEW_MAP_JSON with the same aggregate flags"

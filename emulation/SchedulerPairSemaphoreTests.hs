@@ -8,6 +8,7 @@ import Data.List (isPrefixOf)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import Data.Word (Word32, Word64)
+import Emulation.SchedulerLockValue (noAcquireSites)
 import Emulation.SchedulerPairCheck
 import Emulation.SchedulerPairDecode (decodeCheckedObservation)
 import Emulation.SchedulerPairEvidence (qualifyEvidence, timerWitnessBudget)
@@ -24,7 +25,7 @@ planBytes :: B.ByteString
 planBytes = "semaphore-plan"
 
 semPlan :: Plan
-semPlan = Plan Owned "dat" entries guards [] [] retainedArmingEntries [] [] stockTransitions (fixedDispatchEntries Owned)
+semPlan = Plan Owned "dat" entries guards [] [] retainedArmingEntries [] [] stockTransitions (fixedDispatchEntries Owned) noAcquireSites
  where
   entries =
     [ Entry DomainA (HelperSemantic Acquire) (Address 0x439d8)

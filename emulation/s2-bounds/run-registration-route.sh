@@ -4,7 +4,7 @@
 # Usage: run-registration-route.sh ROUTE(play|menu|menu-engine-zero) STAGE_DIR STOCK_SCHEDULE_DIR
 set -euo pipefail
 route=$1 stage=$2 stock=$3
-s1=private-data/scratch/S1Integrate/inputs/s1-d9711132
+s1=${XM1_S1_INPUTS:-private-data/scratch/KD1Compose/inputs/s1t}
 r=$XM1_RUN_RESULT; w=$XM1_RUN_WORK; b=bazel-bin
 export TMPDIR=$w XM1_SCANOUT_REGISTRATIONS=1
 sectors=15126528
