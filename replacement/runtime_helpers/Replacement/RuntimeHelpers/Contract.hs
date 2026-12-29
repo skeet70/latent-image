@@ -12,12 +12,15 @@ module Replacement.RuntimeHelpers.Contract
   , overlay
   , image4Base
   , replaceRuns
+  , BranchWord (..)
+  , interiorBranches
   ) where
 
 import Control.Monad (foldM, unless)
 import Data.Aeson (FromJSON (..), eitherDecodeStrict', withObject, (.!=), (.:), (.:?))
 import qualified Data.ByteString as B
 import qualified Data.Map.Strict as M
+import Data.Bits (shiftL, shiftR, testBit, (.&.), (.|.))
 import Data.Word (Word32)
 import Numeric (readHex)
 
@@ -110,6 +113,28 @@ replaceRuns image4 parent owned = do
       unless (B.length stock == count && at start count parent == stock) (Left ("the parent does not hold stock image 4 in run " ++ name))
       unless (B.length new == count && new /= stock) (Left ("linked run " ++ name ++ " has another length or no change"))
       pure (start, stock, new)
+
+-- | A word that decodes as an A32 branch: its address, itself and its target.
+data BranchWord = BranchWord {branchAt :: Word32, branchWord :: Word32, branchTarget :: Word32}
+  deriving (Eq, Show)
+
+-- | The words outside the runs that would branch into a run anywhere but in A32 state at a helper's entry, for an
+-- image whose byte at offset @a@ loads at address @a@.
+interiorBranches :: Contract -> B.ByteString -> [BranchWord]
+interiorBranches contract image =
+  [ BranchWord at word target
+  | at <- [0, 4 .. fromIntegral (B.length image) - 4]
+  , let top = B.index image (fromIntegral at + 3)
+  , top .&. 0x0e == 0x0a
+  , let word = wordAt at
+        exchanges = top >= 0xf0
+        displacement = (word .&. 0xffffff) `shiftL` 2 .|. (if testBit word 23 then 0xfc000000 else 0)
+        target = at + 8 + displacement + (if exchanges then (word `shiftR` 23) .&. 2 else 0)
+  , inRuns target, not (inRuns at), exchanges || target `notElem` entries ]
+  where
+    entries = map helperEntry (contractHelpers contract)
+    inRuns address = any (\(Run _ (Extent low high)) -> low <= address && address < high) runs
+    wordAt at = sum [fromIntegral (B.index image (fromIntegral at + index)) `shiftL` (8 * index) | index <- [0 .. 3]]
 
 -- | An image at @base@ with each piece written at its address.
 overlay :: Word32 -> B.ByteString -> [(Word32, B.ByteString)] -> Either String B.ByteString

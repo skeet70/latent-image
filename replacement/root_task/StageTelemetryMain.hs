@@ -42,6 +42,7 @@ import qualified Replacement.StartupArtifact.Stage as App
 import qualified Replacement.StartupArtifact.Targets as App
 import qualified Replacement.StartupArtifact.Types as App
 import qualified Replacement.TaskStorage.Artifact as TaskStorage
+import Numeric (showHex)
 import System.Directory (canonicalizePath, createDirectoryIfMissing, doesDirectoryExist, listDirectory)
 import System.Environment (getArgs, getEnv)
 import System.Exit (ExitCode (ExitSuccess))
@@ -2551,11 +2552,18 @@ stageColdCore1Regions bootPath sysPath prefix twinPath = do
 runtimeHelperParents :: [String]
 runtimeHelperParents = ["21eb7abfb08cb43389499c8405a0e76a80d1f5be2b2b47338d8c973f3dcddf9a"]
 
+-- | Stock data words that decode as branches into a replaced helper.
+runtimeHelperDataWords :: [(Word32, Word32)]
+runtimeHelperDataWords = [(0x4308cc, 0x9a11af10), (0x7ddc6c, 0x0afd108c), (0x7e7d30, 0xcb02d19c), (0x101f1cc, 0x0adc0adb)]
+
 -- | RT1: image 4's integer runtime helpers over their stock extents, and the record's build id. The twin carries the
 -- record change alone.
-composeColdRuntimeHelpers :: B.ByteString -> B.ByteString -> [B.ByteString] -> IO AppendStage
-composeColdRuntimeHelpers image4 parent linked = do
+composeColdRuntimeHelpers :: Helpers.Contract -> B.ByteString -> B.ByteString -> [B.ByteString] -> IO AppendStage
+composeColdRuntimeHelpers contract image4 parent linked = do
   H.ensure (sha image4 == "f2e2acab892dafeed85171f6870a411f0a2d5eae10921b86a24630d401dcff16") "the runtime-helper stage requires canonical stock image 4"
+  let interior = [(Helpers.branchAt found, Helpers.branchTarget found) | found <- Helpers.interiorBranches contract parent
+                   , (Helpers.branchAt found, Helpers.branchWord found) `notElem` runtimeHelperDataWords]
+  H.ensure (null interior) ("the parent branches into a replaced helper: " ++ unwords [showHex at "" ++ "->" ++ showHex target "" | (at, target) <- take 16 interior])
   rows <- checked (Helpers.replaceRuns image4 parent linked)
   let header = atOffset parent Layout.imageBase (fromIntegral Layout.headerBytes)
       first = Layout.imageBase + Layout.headerBytes
@@ -2582,14 +2590,15 @@ composeColdRuntimeHelpers image4 parent linked = do
     , "changed_spans" .= map span' changed ]))
 
 -- | Reads `PREFIX-<run>.bin` for each linked run.
-stageColdRuntimeHelpers :: FilePath -> FilePath -> FilePath -> FilePath -> Maybe FilePath -> IO ()
-stageColdRuntimeHelpers bootPath sysPath image4Path prefix twinPath = do
+stageColdRuntimeHelpers :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> Maybe FilePath -> IO ()
+stageColdRuntimeHelpers bootPath sysPath image4Path contractPath prefix twinPath = do
   parent <- H.readRegular 0x2000000 bootPath
   sys <- H.readRegular 4096 sysPath
   image4 <- H.readRegular 0x300000 image4Path
   linked <- mapM (\(Helpers.Run name extent) -> H.readRegular (Helpers.extentBytes extent) (prefix ++ "-" ++ name ++ ".bin")) Helpers.runs
   H.ensure (sha parent `elem` runtimeHelperParents && sha sys == coldSysDigest) "the stage requires an admitted parent FFBOOT and FFSYS"
-  AppendStage owned twin report <- composeColdRuntimeHelpers image4 parent linked
+  contract <- H.readRegular 0x10000 contractPath >>= checked . Helpers.parseContract
+  AppendStage owned twin report <- composeColdRuntimeHelpers contract image4 parent linked
   twinFields <- writeStageTwin parent twinPath (U.word32At parent (fromIntegral Layout.imageBase + 16))
     (U.word32At owned (fromIntegral Layout.imageBase + 16)) twin
   writeColdStage bootPath sys owned [("cold-runtime-helpers-sd.json", withFields report twinFields)]
@@ -2840,8 +2849,8 @@ main = getArgs >>= \args -> case args of
     stageColdJournalTable OverBudgetControl parentBoot parentSys elf manifests
   ["cold-core1-regions", parentBoot, parentSys, prefix] -> stageColdCore1Regions parentBoot parentSys prefix Nothing
   ["cold-core1-regions", parentBoot, parentSys, prefix, twin] -> stageColdCore1Regions parentBoot parentSys prefix (Just twin)
-  ["cold-runtime-helpers", parentBoot, parentSys, image4, prefix] -> stageColdRuntimeHelpers parentBoot parentSys image4 prefix Nothing
-  ["cold-runtime-helpers", parentBoot, parentSys, image4, prefix, twin] -> stageColdRuntimeHelpers parentBoot parentSys image4 prefix (Just twin)
+  ["cold-runtime-helpers", parentBoot, parentSys, image4, contract, prefix] -> stageColdRuntimeHelpers parentBoot parentSys image4 contract prefix Nothing
+  ["cold-runtime-helpers", parentBoot, parentSys, image4, contract, prefix, twin] -> stageColdRuntimeHelpers parentBoot parentSys image4 contract prefix (Just twin)
   ["root-startup-resident", image5, image5Symbols, plain, plainSymbols, parentBoot, parentSys, dat, image4] -> do
     image5Artifact <- linked 388 image5 image5Symbols
     plainArtifact <- linked 244 plain plainSymbols
@@ -2899,7 +2908,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-witness-control (withhold-2d | held-lock | nested-fault | timer-stopped | udf | prefetch-abort | core1-fault | park-loop | stack-guard | handler-hang | terminal-off) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry (cold-journal-table | cold-journal-table-exception-words | cold-journal-table-outside-control | cold-journal-table-over-budget-control | cold-journal-table-exception-words-control) PARENT_FFBOOT PARENT_FFSYS FILE_SERVICE_ELF STAGE_MANIFEST..."
       ,"       stage-root-telemetry cold-core1-regions PARENT_FFBOOT PARENT_FFSYS CORE1_REGIONS_A_PREFIX [TWIN_FFBOOT]"
-      ,"       stage-root-telemetry cold-runtime-helpers PARENT_FFBOOT PARENT_FFSYS IMAGE4 IMAGE4_INTEGER_PREFIX [TWIN_FFBOOT]"
+      ,"       stage-root-telemetry cold-runtime-helpers PARENT_FFBOOT PARENT_FFSYS IMAGE4 CONTRACT IMAGE4_INTEGER_PREFIX [TWIN_FFBOOT]"
       ,"       stage-root-telemetry (cold-file-service | cold-journal-read-probe | cold-journal-write-probe) PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF"
       ,"       stage-root-telemetry cold-journal-startup-probe PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
       ,"       stage-root-telemetry cold-journal-startup-workers PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
