@@ -226,6 +226,7 @@ _FUJIMOD_XM1_CRATE = [
     "//emulation:fujimod-xm1/src/scanout_pair_clock_tests.rs",
     "//emulation:fujimod-xm1/src/scanout_pair_laws.rs",
     "//emulation:fujimod-xm1/src/scanout_pair_laws_tests.rs",
+    "//emulation:fujimod-xm1/src/scanout_pair_media.rs",
     "//emulation:fujimod-xm1/src/scanout_pair_ranges.rs",
     "//emulation:fujimod-xm1/src/scanout_pair_ranges_tests.rs",
     "//emulation:fujimod-xm1/src/scanout_pair_registrations.rs",

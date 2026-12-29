@@ -4,6 +4,7 @@
 
 mod scanout_pair_clock;
 mod scanout_pair_laws;
+mod scanout_pair_media;
 mod scanout_pair_ranges;
 mod scanout_pair_registrations;
 mod scanout_pair_route;
@@ -19,6 +20,7 @@ use fujimod_xm1::run::{self, RunDocument, ValidatedUpdate};
 use fujimod_xm1::sd_rom_observe::{RomInputs, load_inputs, observe_vector};
 use scanout_pair_clock::{Clock, INSTRUCTIONS_PER_TICK, Span, VECTOR_ACQUIRED, VECTOR_HEADS, VectorCounts, annotate, commit_clocks, windows};
 use scanout_pair_laws::*;
+use scanout_pair_media::Media;
 use scanout_pair_ranges::{Access, AccessBatch, Ranges};
 use scanout_pair_route::{Binding, Presenting, bind_frame};
 use serde::{Deserialize, Serialize};
@@ -1096,10 +1098,12 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     let irq_events = std::env::var("XM1_SCANOUT_IRQ_EVENTS").ok().map(|value| value.parse::<usize>().map_err(|error| error.to_string())).transpose()?;
     if irq_events.is_some() { machine.session.board.observe_transactions(irq_events); }
     let mut run = Run { inputs, machine, observer, watch: None, maps, points: Vec::new(), checkpoints: Vec::new(), frames: Vec::new(), forced_selections: 0, watched, stack_words, watch_ticks, fetch_profile, irq_events, timing_writes: Vec::new(), store_hits: Vec::new(), registrations, registration_only, shift: 0, vector: VectorCounts::default() };
+    let media = Media::read(&run.machine)?;
     run.begin()?;
     let result = if inputs.route.sd() { run.sd_route(vector_tick) } else { run.route() };
     let drained = run.drain(false);
     let Run { machine, observer, points, checkpoints, frames, forced_selections, store_hits, watched, watch_ticks, fetch_profile, irq_events, timing_writes, registrations, .. } = run;
+    write(&output.join("media-changes.json"), &serde_json::to_vec(&media.changed(&Media::read(&machine)?)).map_err(|error| error.to_string())?)?;
     write(&output.join("timing-writes.json"), &serde_json::to_vec(&timing_writes).map_err(|error| error.to_string())?)?;
     if let Some(registrations) = &registrations { write(&output.join("registrations.json"), &registrations.json()?)?; }
     if !watched.is_empty() { write(&output.join("store-hits.json"), &serde_json::to_vec(&store_hits).map_err(|error| error.to_string())?)?; }
