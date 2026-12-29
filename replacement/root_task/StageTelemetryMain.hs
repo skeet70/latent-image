@@ -29,6 +29,7 @@ import qualified Replacement.Image5Load.Artifact as Image5
 import qualified Replacement.PlainLoad.Artifact as Plain
 import qualified Replacement.Record5Staging as Record5
 import qualified Replacement.RootTask.Artifact as Root
+import qualified Replacement.RootTask.HeldLoops as Loops
 import qualified Replacement.RootTask.NandGuards as Guards
 import qualified Replacement.RootTask.OperationLog as OperationLog
 import qualified Replacement.Saclac.RenderUnit as RenderUnit
@@ -2857,6 +2858,32 @@ stageColdNandGuards rows bootPath sysPath twinPath = do
                            | otherwise = (low, high) : go a (a + 4) rest
     go low high [] = [(low, high)]
 
+-- | Publishes `Loops.heldLoopChanges` in an owned FFBOOT that carries the witness's fault path. The twin keeps stock's loops.
+stageColdHeldLoops :: FilePath -> FilePath -> FilePath -> IO ()
+stageColdHeldLoops bootPath sysPath twinPath = do
+  parent <- H.readRegular 0x2000000 bootPath
+  sys <- H.readRegular 4096 sysPath
+  twin <- H.readRegular 0x2000000 twinPath
+  H.ensure (sha sys == coldSysDigest && B.length parent == B.length twin) "the stage requires the admitted FFSYS and a twin of the parent's length"
+  stockFault <- checked (branch Call witnessFault 0x41668)
+  H.ensure (U.word32At parent (fromIntegral witnessFault) /= stockFault && U.word32At parent (fromIntegral witnessFaultB) == 0xeafffffe)
+    "the parent does not carry the witness's fault path"
+  (occupied, changes) <- checked (Loops.heldLoopChanges parent)
+  owned <- applyGuardChanges parent changes
+  let imageId image = U.word32At image (fromIntegral Layout.imageBase + 16)
+      span' (a, b) = object ["start" .= a, "end" .= b, "parent_sha256" .= sha (atOffset parent a (fromIntegral (b-a))),
+        "owned_sha256" .= sha (atOffset owned a (fromIntegral (b-a)))]
+      sites = [(at, at + 4) | at <- map Guards.changeAddress changes, not (any (\(low, high) -> low <= at && at < high) occupied)]
+  work <- getEnv "XM1_RUN_WORK"
+  B.writeFile (work </> "stock-role-ffboot.bin") twin
+  writeColdStage bootPath sys owned [("cold-held-loops-sd.json", object
+    [ "card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= sha parent, "ffboot_sha256" .= sha owned
+    , "stock_role_ffboot_sha256" .= sha twin, "ffsys_sha256" .= coldSysDigest
+    , "build_id" .= imageId owned, "parent_build_id" .= imageId parent, "stock_role_build_id" .= imageId twin
+    , "patches" .= guardChangeRows changes
+    , "occupied" .= [object ["start" .= low, "end" .= high] | (low, high) <- occupied]
+    , "changed_spans" .= map span' ((Layout.imageBase, Layout.imageBase + Layout.headerBytes) : occupied ++ sites) ])]
+
 -- | A guarded image that forces one refusal on every boot.
 stageColdNandGuardsControl :: Guards.Control -> FilePath -> FilePath -> IO ()
 stageColdNandGuardsControl control bootPath sysPath = do
@@ -3119,6 +3146,7 @@ main = getArgs >>= \args -> case args of
   ["cold-core1-regions", parentBoot, parentSys, prefix] -> stageColdCore1Regions parentBoot parentSys prefix Nothing
   ["cold-core1-regions", parentBoot, parentSys, prefix, twin] -> stageColdCore1Regions parentBoot parentSys prefix (Just twin)
   ["cold-log-closed", parentBoot, parentSys, twin] -> stageColdLogClosed parentBoot parentSys twin
+  ["cold-held-loops", parentBoot, parentSys, twin] -> stageColdHeldLoops parentBoot parentSys twin
   ["cold-nand-guards", rows, parentBoot, parentSys, twin] | Just set <- Guards.parseRowSet rows -> stageColdNandGuards set parentBoot parentSys twin
   ["cold-nand-guards-control", name, parentBoot, parentSys] | Just control <- Guards.parseControl name -> stageColdNandGuardsControl control parentBoot parentSys
   ["root-startup-resident", image5, image5Symbols, plain, plainSymbols, parentBoot, parentSys, dat, image4] -> do
@@ -3181,6 +3209,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-witness-control (withhold-2d | held-lock | nested-fault | timer-stopped | udf | prefetch-abort | core1-fault | core1-prefetch-abort | core1-prefetch-no-copy | core1-data-abort | park-loop | stack-guard | handler-hang | terminal-off) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry (cold-journal-table | cold-journal-table-exception-words | cold-journal-table-outside-control | cold-journal-table-over-budget-control | cold-journal-table-exception-words-control) PARENT_FFBOOT PARENT_FFSYS FILE_SERVICE_ELF STAGE_MANIFEST..."
       ,"       stage-root-telemetry cold-log-closed PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
+      ,"       stage-root-telemetry cold-held-loops PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-nand-guards (none | nand | nand-backup) PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-nand-guards-control (write-pages | write-pages-dma | write-transfer | erase-block | erase-repeated | map-erase) GUARDED_FFBOOT GUARDED_FFSYS"
       ,"       stage-root-telemetry cold-core1-regions PARENT_FFBOOT PARENT_FFSYS CORE1_REGIONS_A_PREFIX [TWIN_FFBOOT]"

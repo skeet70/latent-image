@@ -33,6 +33,12 @@ pub enum Unit {
     WaitIrqVector = 0x13,
     WaitCriticalPair = 0x14,
     WaitSchedulerAcquire = 0x15,
+    /// Stock's held one-word loops, by interrupt source; the line is the loop's place in `Replacement.Witness.HeldLoops`.
+    HeldSource54 = 0x16,
+    HeldSource57 = 0x17,
+    HeldSource36 = 0x18,
+    HeldSource102 = 0x19,
+    HeldTask = 0x1a,
 }
 
 /// Lines of `Unit::Witness` panics that are not source lines.

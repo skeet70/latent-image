@@ -277,6 +277,11 @@ pub fn fatal_svc(half: u32) -> Scenario {
     core0_fault("fatal-svc", half, 2, 6, 7, 0x0004_3610, 0, 0, 0xef00_1010)
 }
 
+/// The retired fill's trap word run in Task 28.
+pub fn undefined(half: u32) -> Scenario {
+    core0_fault("undefined", half, 1, 0, 0x330, 0x0004_8ee0, 0x006d_3118, 0, 0)
+}
+
 /// A data abort (class 4) from a mode whose lr the abort mode leaves intact.
 pub fn data_abort(half: u32) -> Scenario {
     core0_fault("data-abort", half, 4, 0x1234_5678, 0x9abc_def0, 0x0072_1b10, 0x0072_1a5c, 0, 0)
@@ -384,6 +389,7 @@ pub fn at(half: u32) -> Vec<Scenario> {
         panic_held_lock(half),
         fatal_svc(half),
         data_abort(half),
+        undefined(half),
         nested_fault(half),
         core1_fault(half),
         core1_record_only(half),

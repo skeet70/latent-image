@@ -17,7 +17,7 @@ import System.IO (hPutStrLn, stderr)
 import System.Process (callProcess)
 
 videoScenarios :: [String]
-videoScenarios = ["healthy", "panic-held-lock", "fatal-svc", "data-abort", "nested-fault", "core1-fault", "core1-record-only", "tick-stopped", "park-loop", "lost-insert", "lost-switch", "guard-refusal", "wait-core1-abort", "wait-core1-lock", "wait-self", "wait-scheduler"]
+videoScenarios = ["healthy", "panic-held-lock", "fatal-svc", "data-abort", "undefined", "nested-fault", "core1-fault", "core1-record-only", "tick-stopped", "park-loop", "lost-insert", "lost-switch", "guard-refusal", "wait-core1-abort", "wait-core1-lock", "wait-self", "wait-scheduler"]
 
 half :: Int
 half = 10
@@ -39,8 +39,11 @@ main = do
   streamed <- mapM (\name -> (name,) <$> load (dir </> show half) name) videoScenarios
   cut <- load dir "c1-cut"
   let failures = concatMap (uncurry storeChecks) (streamed ++ [("c1-cut", cut)]) ++ concatMap (uncurry videoChecks) streamed
-  mapM_ (hPutStrLn stderr) failures
-  unless (null failures) exitFailure
+      -- A start that finds the clock chip without power asks for nine backup writes.
+      powerLoss = lookup "backup_requests" (statusFields (replicate 13 0 ++ [0x00800009]))
+      failures' = failures ++ ["power-loss start: " ++ show powerLoss | powerLoss /= Just "9 of 9"]
+  mapM_ (hPutStrLn stderr) failures'
+  unless (null failures') exitFailure
   putStrLn ("decoded " ++ show (length streamed + 1) ++ " scenarios")
 
 -- | Stretched by 8 % with a deterministic jitter of up to 3 % of the half-bit on each store.
@@ -90,6 +93,7 @@ semantic name frames = case takeWhile (/= ' ') name of
   "panic-held-lock" -> expect Fault (FaultCode 28 2 0 False 0x0f 1) [0x00b20a10]
   "fatal-svc" -> expect Fault (FaultCode 28 2 0 False 0 0) [0x00043610]
   "data-abort" -> expect Fault (FaultCode 28 4 0 False 0 0) [0x00721b10, 0x00721a5c]
+  "undefined" -> expect Fault (FaultCode 28 1 0 False 0 0) [0x00048ee0, 0x006d3118]
   "nested-fault" -> expect Nested (FaultCode 0 4 0 True 0 0) [0x0004cbe0]
   "core1-fault" -> expect Fault (FaultCode 7 3 1 False 0 0) [0x000da600, 0]
   "wait-core1-abort" -> fields Waiting waitFields [("site", "IRQ vector"), ("running", "28"), ("holder", "core 1"), ("tag", "0x12"), ("core_1_exception", "3"), ("core_1_pc", "0xb28100"), ("scheduler_lock_b", "free")]

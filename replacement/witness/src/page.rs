@@ -185,7 +185,7 @@ pub mod status {
     /// The frame's cycle, modulo 32.
     pub const CYCLE_SHIFT: u32 = 16;
     pub const CYCLE_MASK: u32 = 0x1f;
-    /// The persistence guard refused a call (`xm1_trace_wire::guard_refusal::counts`). The status frame ends at the healthy
+    /// The persistence guard refused a call (`guard_progress::LAST` is nonzero). The status frame ends at the healthy
     /// latch, so a frame with this bit was refused before the gate passed.
     pub const GUARD_REFUSED: u32 = 1 << 21;
     /// `core0::FOREIGN_TAG` is nonzero.
@@ -221,8 +221,8 @@ pub mod code {
     pub const LINE_MAX: u32 = 0x1fff;
     /// The bounded wait's frame: `TASK_MASK`'s bits hold the global lock's tag (0 for a scheduler lock), `CORE1` says the
     /// holder is core 1, the unit names the site and the line holds the waiting core's running task id.
-    pub const BOUNDED_WAIT: u32 = 1;
-    /// Stock's exception types: 2 SWI, 3 prefetch abort, 4 data abort, 5 reserved vector.
+    pub const BOUNDED_WAIT: u32 = 6;
+    /// Stock's exception types: 1 undefined, 2 SWI, 3 prefetch abort, 4 data abort, 5 reserved vector, 7 FIQ.
     pub const SVC: u32 = 2;
     /// `xm1_witness_panic::SVC_IMMEDIATE`, checked equal in `target`.
     pub const PANIC_SVC_IMMEDIATE: u32 = 0x57_544e;

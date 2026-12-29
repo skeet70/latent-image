@@ -19,6 +19,8 @@ module Replacement.RootTask.NandGuards
   , controlChanges
   , entryWord
   , lastWord
+  , jump
+  , wordAt
   ) where
 
 import Control.Monad (forM, forM_, unless)

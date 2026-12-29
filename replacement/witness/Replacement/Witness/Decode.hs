@@ -38,6 +38,7 @@ import Data.Ord (comparing)
 import Data.Word (Word32)
 import Numeric (showHex)
 import Replacement.Witness.LockHolder (holderText, lockHolder)
+import Replacement.Witness.StartStatus (startOf, startRequests)
 
 -- | One video frame: its timestamp in seconds (the start of its exposure, up to a constant) and the fraction of its
 -- exposure the lamp was lit, 0 to 1.
@@ -227,7 +228,7 @@ kindOf _ = Status
 
 -- | `page::code::BOUNDED_WAIT`.
 boundedWait :: Word32
-boundedWait = 1
+boundedWait = 6
 
 -- | The words of a bounded wait's frame (`spin::frame`) that arrived, by name.
 waitFields :: [Word32] -> [(String, String)]
@@ -272,7 +273,8 @@ statusFields words' = concat (zipWith ($) readers words')
       , \w -> [("running_b", task 0xfecc (w .&. 0xffff)), ("selected_b", task 0xfecc (w `shiftR` 16))]
       , \w -> [("guard_refusals", show (w `shiftR` 24)), ("guard_core", show (w `shiftR` 23 .&. 1)), ("guard_caller", hex (4 * (w .&. 0x7fffff)))]
       , \w -> [("guard_entry", if w == 0 then "none" else show (w `shiftR` 24 - 1)), ("guard_field", hex (w .&. 0xffffff))]
-      , \w -> [("backup_requests", show (w .&. 0xffff) ++ " of 3"), ("start_status", hex (w `shiftR` 16 .&. 0xff))]
+      , \w -> let status = w `shiftR` 16 .&. 0xff
+               in [("backup_requests", show (w .&. 0xffff) ++ " of " ++ show (startRequests (startOf status))), ("start_status", hex status)]
       ]
     one name show' w = [(name, show' w)]
     bytes names w = [(name, hex (w `shiftR` (8 * index) .&. 0xff)) | (index, name) <- zip [0 ..] names]

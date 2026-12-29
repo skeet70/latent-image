@@ -124,7 +124,15 @@ genrule(
 
 haskell_library(
     name = "lock-holder",
-    srcs = ["Replacement/Witness/LockHolder.hs"],
+    srcs = ["Replacement/Witness/LockHolder.hs", "Replacement/Witness/StartStatus.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = ["//host:base"],
+)
+
+haskell_library(
+    name = "held-loops",
+    srcs = ["Replacement/Witness/HeldLoops.hs"],
     src_strip_prefix = ".",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = ["//host:base"],
@@ -152,7 +160,7 @@ haskell_binary(
     srcs = ["DecodeMain.hs"],
     main_file = "DecodeMain.hs",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
-    deps = [":decode", ":qualify", "//host:base"],
+    deps = [":decode", ":held-loops", ":qualify", "//host:base"],
 )
 
 haskell_test(

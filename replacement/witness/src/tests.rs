@@ -600,10 +600,10 @@ fn the_terminals_line_says_whether_core_1_ran_its_armed_step() {
 }
 
 #[test]
-fn the_guard_bit_marks_a_refusal_or_a_backup_write_beyond_the_healthy_three() {
+fn the_guard_bit_marks_a_refusal_and_no_count_of_admitted_backup_writes() {
     let form = &forms::k::FORM;
     let guard = form.guard.unwrap();
-    for (last, requests, refused) in [(0, 3, false), (0, 4, true), (1 << 24, 3, true)] {
+    for (last, requests, refused) in [(0, 3, false), (0, 9, false), (1 << 24, 3, true)] {
         let mut machine = Machine::new();
         machine.put(guard.last, last);
         machine.put(guard.backup_requests, requests);

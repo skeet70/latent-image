@@ -129,6 +129,7 @@ haskell_binary(
         "//replacement/plain_load:plain-load-artifact",
         "//replacement/record5_staging:record5-staging",
         "//replacement/saclac:saclac-render-unit",
+        ":held-loops",
         ":nand-guards",
         ":operation-log",
         ":witness-placement",
@@ -238,6 +239,36 @@ haskell_library(
         "//host:base",
         "//host:bytestring",
         "//replacement/persistence_check:persistence-check-lib",
+    ],
+)
+
+haskell_library(
+    name = "held-loops",
+    srcs = ["Replacement/RootTask/HeldLoops.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":nand-guards",
+        ":witness-placement",
+        "//host:base",
+        "//host:bytestring",
+        "//replacement/witness:held-loops",
+    ],
+)
+
+haskell_test(
+    name = "held-loops-tests",
+    srcs = ["HeldLoopsTests.hs"],
+    main_file = "HeldLoopsTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":held-loops",
+        ":nand-guards",
+        ":witness-placement",
+        "//host:base",
+        "//host:bytestring",
+        "//host/firmware:bank-allowlist",
+        "//replacement/witness:held-loops",
     ],
 )
 

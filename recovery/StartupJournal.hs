@@ -16,6 +16,7 @@ import Data.Word (Word16, Word32)
 import JournalTable (Page (..), PageRows (..), catalog, copies, pagePresent, pageWord, splitRows)
 import Numeric (showHex)
 import qualified Replacement.Witness.LockHolder as H
+import Replacement.Witness.StartStatus (startOf, startRequests)
 import qualified Replacement.Trace.Decode as D
 import Replacement.Trace.Layout (kindFromByte, parseRecord, recordBytes, recordKindByte)
 import Replacement.FixedImage.Record (crc32)
@@ -366,7 +367,7 @@ stateJson block = object (
   ++ ["scheduler" .= schedulerJson p | p <- inTable "scheduler"]
   ++ ["dispatch" .= dispatchJson p | p <- inTable "dispatch"]
   ++ ["guard" .= guardJson (pageWord p 0) (pageWord p 4) | p <- inTable "guard"]
-  ++ ["guard_requests" .= object ["backup" .= pageWord p 0, "backup_expected" .= (3 :: Word32)] | p <- inTable "guard_requests"]
+  ++ ["guard_requests" .= object (["backup" .= pageWord p 0] ++ ["backup_expected" .= startRequests (startOf (pageWord s 0)) | s <- inTable "start_status"]) | p <- inTable "guard_requests"]
   ++ ["start_status" .= hex (pageWord p 0) | p <- inTable "start_status"])
   where
     at :: Int -> Word32
