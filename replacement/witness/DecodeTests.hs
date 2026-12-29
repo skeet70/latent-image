@@ -52,7 +52,9 @@ savedAddresses :: [String]
 savedAddresses =
   ["class " ++ show exception ++ " pc " ++ show word ++ " reads " ++ show got | (exception, word, want) <- traps, let got = trappedAt exception word, got /= want]
     ++ ["class " ++ show fault ++ " on core " ++ show core ++ " reads " ++ show got | (fault, core, word, want) <- software, let got = softwareFault (FaultCode 0 fault core False 0 0) word, got /= want]
+    ++ ["wait record class " ++ show exception ++ " pc " ++ show word ++ " reads " ++ show got | (exception, word, want) <- waits, let got = lookup "record_pc" (waitFields [0x0004de00, 0, exception, word]), got /= Just want]
   where
+    waits = [(2, 0x43614, "0x43610"), (2, 0xb4a013, "0xb4a010 Thumb"), (1, 0xb4a00f, "0xb4a010 Thumb"), (5, 0xb4a011, "0xb4a010 Thumb")]
     traps =
       [ (1, 0x48ee0, (0x48ee0, False)), (1, 0xb4a00f, (0xb4a010, True)), (2, 0x43614, (0x43610, False)), (2, 0xb4a013, (0xb4a010, True))
       , (3, 0xda600, (0xda600, False)), (4, 0xb4a011, (0xb4a010, True)) ]
@@ -110,8 +112,8 @@ semantic name frames = case takeWhile (/= ' ') name of
   "undefined" -> expect Fault (FaultCode 28 1 0 False 0 0) [0x00048ee0, 0x006d3118]
   "nested-fault" -> expect Nested (FaultCode 0 4 0 True 0 0) [0x0004cbe0]
   "core1-fault" -> expect Fault (FaultCode 7 3 1 False 0 0) [0x000da600, 0]
-  "wait-core1-abort" -> fields Waiting waitFields [("site", "IRQ vector"), ("running", "28"), ("holder", "core 1"), ("tag", "0x12"), ("core_1_exception", "3"), ("core_1_pc", "0xb28100 Thumb"), ("scheduler_lock_b", "free")]
-  "wait-core1-lock" -> fields Waiting waitFields [("holder", "core 1"), ("core_1_exception", "0"), ("core_1_pc", "0x0"), ("scheduler_lock_b", "core 1"), ("object_lock_b", "free")]
+  "wait-core1-abort" -> fields Waiting waitFields [("site", "IRQ vector"), ("running", "28"), ("holder", "core 1"), ("tag", "0x12"), ("record_class", "3"), ("record_pc", "0xb28100 Thumb"), ("scheduler_lock_b", "free")]
+  "wait-core1-lock" -> fields Waiting waitFields [("holder", "core 1"), ("record_class", "0"), ("record_pc", "0x0"), ("scheduler_lock_b", "core 1"), ("object_lock_b", "free")]
   "wait-self" -> fields Waiting waitFields [("site", "critical pair"), ("holder", "core 0"), ("tag", "0x21")]
   "wait-scheduler" -> fields Waiting waitFields [("site", "scheduler acquire"), ("holder", "core 0"), ("holder_site", "core 0 at 0xb210d0 in K7b lifecycle"), ("waiter_site", "core 0 at 0xb19224 in K3 semaphores")]
   -- The two lost-work controls, told apart by the task selected and the reschedule word.

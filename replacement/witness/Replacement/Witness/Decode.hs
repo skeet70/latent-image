@@ -282,8 +282,10 @@ waitFields (first : rest) =
       other -> hex other
     lock = holderText . lockHolder
     (names, shows')
-      | codeCore code == 1 = (["core_1_w2", "core_1_exception", "core_1_pc", "scheduler_lock_b", "object_lock_b"], [entry, show, statePc, lock, lock])
+      | codeCore code == 1 = (["core_1_w2", "record_class", "record_pc", "scheduler_lock_b", "object_lock_b"], [entry, show, recordPc, lock, lock])
       | otherwise = (["holder_site", "waiter_site", "scheduler_lock_b", "object_lock_b"], [lock, lock, lock, lock])
+    recordPc word = case trappedAt (fromMaybe 0 (listToMaybe (drop 1 rest))) word of
+      (at, thumb) -> hex at ++ (if thumb then " Thumb" else "")
     entry word = "class " ++ show (word `shiftR` 16) ++ " count " ++ show (word .&. 0xffff)
 
 -- | The words of a K-form status frame (`forms/k.rs`) that arrived, by name, up to the persistence guard's words
