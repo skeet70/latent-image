@@ -1,24 +1,27 @@
 {-# LANGUAGE OverloadedStrings #-}
 
--- | ConditionsTests TABLE PLAN: synthetic read-ram captures through the session-1 decoder, both
--- polarities of every setting under both selector cases, and the committed plan against the table.
+-- | ConditionsTests TABLE PLAN CHECKER: read-ram captures shaped like body B's 2026-12-13 stock sessions, through the
+-- decoder and the binary, and the committed plan against the table.
 module Main (main) where
 
-import Control.Exception (SomeException, try)
 import Control.Monad (forM_, unless)
 import qualified Data.Aeson as Aeson
 import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import qualified Data.ByteString as B
 import Data.IORef (modifyIORef', newIORef, readIORef)
-import Data.List (isInfixOf)
+import Data.List (isInfixOf, isPrefixOf)
+import qualified Data.Map.Strict as M
+import Data.Maybe (isNothing)
 import Data.Word (Word32, Word8)
 import Replacement.SessionConditions
 import System.Directory (createDirectoryIfMissing, getTemporaryDirectory, removePathForcibly)
 import System.Environment (getArgs)
 import System.Exit (ExitCode (..), exitFailure)
 import System.Process (readProcessWithExitCode)
-import System.FilePath (takeDirectory, (</>))
+import System.FilePath ((</>))
 import System.Posix.Process (getProcessID)
+
+type Captures = M.Map Word32 B.ByteString
 
 main :: IO ()
 main = do
@@ -26,83 +29,116 @@ main = do
   table <- readTable tablePath
   failures <- newIORef (0 :: Int)
   let check name ok = unless ok (putStrLn ("FAIL " ++ name) >> modifyIORef' failures (+ 1))
-      confirmed = table {tableSettings = [s {settingConfirmed = True} | s <- tableSettings table]}
       settings = tableSettings table
+      decode = decodePass table . Pass
+      baseline = recorded table 0 1 offValue offValue
+      with address value = M.insert address value baseline
+      refused = refusals . decode
 
   committed <- Aeson.decodeStrict <$> B.readFile planPath
   check "committed plan equals the table's plan" (committed == (Aeson.decode (planJson table) :: Maybe Aeson.Value))
   let windows = planWindows table
-  check "plan: selector word, one window per image, the three override cells, the three fault-log cells"
-    (map windowLength windows == [4, 0x41, 0x41, 4, 4, 1, 4, 4, 4])
-  check "plan: override and fault-log cells" (map windowAddress (drop 3 windows) == [0x00956b8c, 0x009500ec, 0x0096b465, 0x0096ca50, 0x41acda64, 0x4167780c])
-  forM_ [ ((0x41acd800, 0x05000000, 0), Right False), ((0x41acd800, 0x05010000, 0), Right True)
-        , ((0x41acd800, 0x05010000, 1), Right False), ((0x41acd800, 0x050e0000, 0), Right False)
-        , ((0x41ace000, 0x05010000, 0), Left 0x41ace000) ] $ \(cells, expected) -> do
-    let outcome = decodePass confirmed (syntheticFull (0, 0, 0) cells confirmed 0 1 offValue onValue)
-    check ("fault log " ++ show cells ++ " -> " ++ show expected) (faultLogEnabled outcome == expected)
-    check ("fault log " ++ show cells ++ " leaves the verdict alone") (passMet outcome)
-  forM_ [((1, 3, 0), True), ((1, 3, 1), False), ((0, 3, 0), False), ((1, 2, 0), False), ((1, 3, 2), True)] $ \(cells, armed) -> do
-    let outcome = decodePass confirmed (syntheticWith cells confirmed 0 1 offValue onValue)
-    check ("override " ++ show cells ++ (if armed then " armed" else " disarmed")) (overrideArmed outcome == armed)
-    check ("override " ++ show cells ++ " leaves the verdict alone") (passMet outcome)
+  check "plan: the windows and lengths of the 2026-12-13 sessions" ([(windowAddress w, windowLength w) | w <- windows] ==
+    [ (0x00951564, 4), (0x0096ccc3, 0x41), (0x0096ce85, 0x41), (0x00956b8c, 4), (0x009500ec, 4), (0x0096b465, 1), (0x0096ca50, 4)
+    , (0x41acda64, 4), (0x4167780c, 4), (0x00973760, 16), (0x0091a548, 4), (0x009738b8, 12), (0x009500f8, 4) ])
   check "plan: every window fits one read-ram request" (all ((<= 248) . windowLength) windows)
-  check "plan: image windows at 0x96ccc3 and 0x96ce85" (map windowAddress (take 2 (drop 1 windows)) == [0x0096ccc3, 0x0096ce85])
+
+  check "the recorded captures have no refusal" (null (refused baseline))
+
+  forM_ [((1, 3, 0), True), ((1, 3, 1), False), ((0, 3, 0), False), ((1, 2, 0), False), ((1, 3, 2), True)] $ \(cells, armed) ->
+    check ("override " ++ show cells ++ (if armed then " armed" else " disarmed")) (overrideArmed cells == armed)
+
+  -- Item 0x266 under both latch states: the opened paths, the unnamed bits, and the verdict.
+  forM_ [ (0x00, [], 0x00), (0x01, [FaultAndErrorEvent], 0x00), (0x04, [SwitchOff], 0x00), (0x08, [KeyCombination], 0x00)
+        , (0x02, [], 0x02), (0x80, [], 0x80), (0xff, [FaultAndErrorEvent, SwitchOff, KeyCombination], 0xf2) ] $ \(byte, paths, unnamed) ->
+    forM_ [0, 1] $ \latch -> do
+      let outcome = decode (M.insert 0x4167780c (le32 latch) (with 0x41acda64 (itemDump byte)))
+          label = "item 0x266 = " ++ show byte ++ ", latch " ++ show latch ++ ": "
+      check (label ++ "paths and unnamed bits")
+        (fmap (\item -> (operationLogOpens item, operationLogUnnamedBits item)) (outcomeOperationLog outcome) == Right (paths, unnamed))
+      check (label ++ "met only at 0") (refusals outcome == [RefusedOperationLog | byte /= 0])
 
   -- Selector 0 and 7 select image 1, 3 selects image 0.
   forM_ [(0, 1), (3, 0), (7, 1)] $ \(selector, active) -> do
     let label = "selector " ++ show selector ++ ": "
-        run a o = decodePass confirmed (synthetic confirmed selector active a o)
-    let allOff = run offValue onValue
-    check (label ++ "image " ++ show active ++ " chosen") (outcomeImage allOff == active)
-    check (label ++ "all off in the active image is met, whatever the other image holds") (passMet allOff)
-    forM_ settings $ \s -> forM_ (onValues s) $ \on -> do
-      let outcome = run (\t -> if settingId t == settingId s then on else offValue t) offValue
-          rows = [(settingId t, ok) | (t, _, _, _, _, ok) <- outcomeRows outcome]
-      check (label ++ settingName s ++ " = " ++ show on ++ " is not met") (not (passMet outcome))
-      check (label ++ settingName s ++ " = " ++ show on ++ " fails only its own row")
-        (rows == [(settingId t, settingId t /= settingId s) | t <- settings])
+        run a o = decode (recorded table selector active a o)
+        allOff = run offValue onValue
+    check (label ++ "image " ++ show active ++ " chosen") (fmap profileImage (outcomeProfile allOff) == Just active)
+    check (label ++ "all off in the active image is met, whatever the other image holds") (null (refusals allOff))
+    forM_ settings $ \s -> forM_ (onValues s) $ \on ->
+      check (label ++ settingName s ++ " = " ++ show on ++ " refuses that setting alone")
+        (refusals (run (\t -> if settingId t == settingId s then on else offValue t) offValue) == [RefusedSetting s])
 
   let autoPowerOff = firstOf "AUTO POWER OFF row" [s | s <- settings, settingId s == 0x36]
-      outside = decodePass confirmed (synthetic confirmed 0 1 (\t -> if settingId t == 0x36 then 3 else offValue t) offValue)
-  check "AUTO POWER OFF value 3 is outside the mapping and not met" (not (passMet outside))
+      outside = recorded table 0 1 (\t -> if settingId t == 0x36 then 3 else offValue t) offValue
+  check "AUTO POWER OFF value 3 is outside the mapping and refused" (refused outside == [RefusedSetting autoPowerOff])
   check "AUTO POWER OFF reads bits 5..6 of byte 0x73" (settingByte autoPowerOff == 0x73 && settingShift autoPowerOff == 5 && settingWidth autoPowerOff == 2)
 
   let onePending = table {tableSettings = [s {settingConfirmed = settingId s /= 0xd1} | s <- settings]}
-      pending = decodePass onePending (synthetic onePending 0 1 offValue offValue)
   check "the committed table has every row confirmed" (all settingConfirmed settings)
-  check "a pending mapping is never met" (not (passMet pending))
-  check "pending rows fail, confirmed rows pass"
-    ([(settingId s, ok) | (s, _, _, _, _, ok) <- outcomeRows pending] == [(settingId s, settingId s /= 0xd1) | s <- settings])
+  check "a pending mapping is refused" ([settingId s | RefusedSetting s <- refusals (decodePass onePending (Pass baseline))] == [0xd1])
 
-  -- The read-ram directory: every pass is loaded at the plan's lengths; a short capture stops.
+  -- Each condition broken alone, in the second of two passes, through the binary.
   tmp <- getTemporaryDirectory
   pid <- getProcessID
   let root = tmp </> ("session-conditions-tests-" ++ show pid)
-  removePathForcibly root
-  forM_ [0, 1] $ \n -> writePass root n (synthetic confirmed 0 1 offValue onValue)
-  loaded <- loadPasses confirmed root
-  check "two passes load" (map fst loaded == [0, 1] && all (passMet . decodePass confirmed . snd) loaded)
-  (code, out, _) <- readProcessWithExitCode binary ["check", tablePath, root] ""
-  check "check exits 0 on all-off captures" (code == ExitSuccess)
+      runCheck = readProcessWithExitCode binary ["check", tablePath, root] ""
+      refusedLines out = [l | l <- lines out, "  REFUSED: " `isPrefixOf` l]
+      session second = do
+        removePathForcibly root
+        forM_ [(0, baseline), (1, second)] $ \(n, captures) -> writePass root n captures
+        runCheck
+      breaks =
+        [ ("setting " ++ settingName s, recorded table 0 1 (\t -> if settingId t == settingId s then onValue s else offValue t) offValue
+          , RefusedSetting s, settingName s) | s <- settings ]
+          ++ [ ("operation log item " ++ named, with 0x41acda64 (itemDump byte), RefusedOperationLog, named)
+             | (byte, named) <- [(0x01, "0x01, required 0x00; opens fatal exception and internal-error event"), (0x04, "0x04, required 0x00; opens orderly switch-off")
+                                , (0x08, "0x08, required 0x00; opens S1 with DISP/BACK and UP held"), (0x10, "unnamed bits 0x10")] ]
+          ++ [ ("configuration base", with 0x0096ca50 (le32 0x41ace000), RefusedOperationLog, "configuration base is 0x41ace000") ]
+          ++ [ ("lens " ++ show (states, queue), M.insert 0x009738b8 (words32 queue) (with 0x00973760 (words32 states)), RefusedLens, "lens communication")
+             | (states, queue) <- [ ([2, 1, 1, 0], [0, 0, 0]), ([0, 1, 1, 0], [0, 0, 0]), ([1, 2, 1, 0], [0, 0, 0]), ([1, 1, 2, 0], [0, 0, 0])
+                                  , ([1, 1, 1, 2], [0, 0, 0]), ([1, 1, 1, 0], [1, 0, 0]), ([1, 1, 1, 0], [0, 1, 0]), ([1, 1, 1, 0], [0, 0, 1]) ] ]
+          ++ [ ("update screen at " ++ show address, with address (le32 8), RefusedUpdateScreen, "STOP NOW") | address <- [0x009500ec, 0x009500f8] ]
+  (code, out, _) <- session baseline
+  check "check exits 0 on the recorded captures" (code == ExitSuccess && null (refusedLines out) && any ("session conditions: MET" `isPrefixOf`) (lines out))
   check "check prints how the stock boot must end" (bootEndReminder `elem` lines out)
-  check "check prints the override as disarmed" (any (isInfixOf "30 s auto power-off override disarmed") (lines out))
-  check "check prints the operation log on fault as disabled" (any (isInfixOf "operation log on fault: disabled") (lines out))
-  forM_ [0, 1] $ \n -> writePass root n (syntheticWith (1, 3, 0) confirmed 0 1 offValue onValue)
-  (armedCode, armedOut, _) <- readProcessWithExitCode binary ["check", tablePath, root] ""
+  forM_ breaks $ \(name, captures, refusal, text) -> do
+    check (name ++ " is the only refusal") (refused captures == [refusal])
+    (brokenCode, brokenOut, _) <- session captures
+    check (name ++ ": check exits 1 and names it alone") (brokenCode == ExitFailure 1 && case refusedLines brokenOut of
+      [line] -> text `isInfixOf` line
+      _ -> False)
+    check (name ++ ": the ending advice gives way only to STOP NOW") ((bootEndReminder `elem` lines brokenOut) == (refusal /= RefusedUpdateScreen))
+
+  -- Each window missing, then short.
+  forM_ windows $ \w -> do
+    let address = windowAddress w
+        short = B.take (windowLength w - 1) (baseline M.! address)
+    forM_ [("missing", M.delete address baseline, ReadMissing), ("short", with address short, ReadLength (windowLength w - 1))] $ \(what, captures, fault) -> do
+      let label = what ++ " " ++ captureName 1 address
+      check (label ++ " is the only refusal") (refused captures == [RefusedRead w fault])
+      (faultCode, faultOut, _) <- session captures
+      check (label ++ ": check exits 1 and names it") (faultCode == ExitFailure 1 && case refusedLines faultOut of
+        [line] -> windowPurpose w `isInfixOf` line
+        _ -> False)
+  check "a value from an incomplete read is absent" (isNothing (outcomeLens (decode (M.delete 0x009738b8 baseline))))
+
+  -- Refusals of several kinds in one pass are all named.
+  let several = M.delete 0x0091a548 (M.insert 0x009500f8 (le32 8) (M.insert 0x00973760 (words32 [2, 1, 1, 0]) (with 0x41acda64 (itemDump 4))))
+  (severalCode, severalOut, _) <- session several
+  check "every refusal of one pass is named" (severalCode == ExitFailure 1 && length (refusedLines severalOut) == 4)
+
+  -- The override warns without refusing.
+  (armedCode, armedOut, _) <- session (with 0x00956b8c (le32 1))
   check "an armed override warns and leaves the exit status at 0" (armedCode == ExitSuccess && any (isInfixOf "30 s auto power-off override armed") (lines armedOut))
-  B.writeFile (root </> captureName 1 (windowAddress (windows !! 1))) (B.replicate 3 0)
-  short <- try (loadPasses confirmed root) :: IO (Either SomeException [(Int, Pass)])
-  check "a capture shorter than its window stops" (either (const True) (const False) short)
   removePathForcibly root
 
   count <- readIORef failures
   if count == 0 then putStrLn "session-conditions tests: ok" else exitFailure
   where
-    writePass root n (Pass bytes) = forM_ (zip (planWindows' bytes) bytes) $ \(address, payload) -> do
-      let path = root </> captureName n address
-      createDirectoryIfMissing True (takeDirectory path)
-      B.writeFile path payload
-    planWindows' _ = [0x00951564, 0x0096ccc3, 0x0096ce85, 0x00956b8c, 0x009500ec, 0x0096b465, 0x0096ca50, 0x41acda64, 0x4167780c]
+    writePass root n captures = do
+      createDirectoryIfMissing True (root </> "ram")
+      forM_ (M.toList captures) $ \(address, payload) -> B.writeFile (root </> captureName n address) payload
 
 -- | The required (off) value and the on values of each setting, from its mapping.
 offValue :: Setting -> Int
@@ -118,22 +154,25 @@ firstOf what [] = error ("no " ++ what)
 onValues :: Setting -> [Int]
 onValues s = [valueNumber v | v <- settingValues s, valueState v == "on"]
 
--- | Captures for a selector word and the values the active and the other image hold; the other
--- bits of each byte are set, so a decoder that does not mask its field fails.
-synthetic :: Table -> Word32 -> Int -> (Setting -> Int) -> (Setting -> Int) -> Pass
-synthetic table selector active activeValue otherValue =
-  syntheticWith (0, 0, 0) table selector active activeValue otherValue
+le32 :: Word32 -> B.ByteString
+le32 value = B.pack [fromIntegral (value `shiftR` s) | s <- [0, 8, 16, 24]]
 
--- | As `synthetic`, with the three auto-power-off override cells (fault log as on v3: disabled).
-syntheticWith :: (Word32, Word32, Word32) -> Table -> Word32 -> Int -> (Setting -> Int) -> (Setting -> Int) -> Pass
-syntheticWith override = syntheticFull override (0x41acd800, 0x05000000, 0)
+words32 :: [Word32] -> B.ByteString
+words32 = B.concat . map le32
 
--- | As `syntheticWith`, with the fault log cells (base pointer, bytes 0x264..0x267, latch).
-syntheticFull :: (Word32, Word32, Word32) -> (Word32, Word32, Word32) -> Table -> Word32 -> Int -> (Setting -> Int) -> (Setting -> Int) -> Pass
-syntheticFull (input, mode, skip) (base, bytes, latch) table selector active activeValue otherValue =
-  Pass [le 4 selector, image 0, image 1, le 4 input, le 4 mode, le 1 skip, le 4 base, le 4 bytes, le 4 latch]
+-- | The dump 0x264..0x267 holding item 0x266, with the other three bytes set.
+itemDump :: Word8 -> B.ByteString
+itemDump byte = B.pack [0xff, 0xff, byte, 0xff]
+
+-- | The words body B's 2026-12-13 stock sessions recorded, with profile images built from the table for a selector
+-- word and the values the active and the other image hold. The other bits of each profile byte are set.
+recorded :: Table -> Word32 -> Int -> (Setting -> Int) -> (Setting -> Int) -> Captures
+recorded table selector active activeValue otherValue = M.fromList
+  [ (0x00951564, le32 selector), (0x0096ccc3, image 0), (0x0096ce85, image 1)
+  , (0x00956b8c, le32 0), (0x009500ec, le32 3), (0x0096b465, B.pack [0])
+  , (0x0096ca50, le32 0x41acd800), (0x41acda64, B.pack [0, 0, 0, 5]), (0x4167780c, le32 0)
+  , (0x00973760, words32 [1, 1, 1, 0]), (0x0091a548, le32 0x6201722c), (0x009738b8, words32 [0, 0, 0]), (0x009500f8, le32 0) ]
   where
-    le n value = B.pack [fromIntegral (value `shiftR` (8 * i)) | i <- [0 .. n - 1]]
     low = minimum (map settingByte (tableSettings table))
     image n = B.pack [byteAt (if n == active then activeValue else otherValue) offset | offset <- [low .. low + 0x40]]
     byteAt value offset = foldl (place value) 0xff [s | s <- tableSettings table, settingByte s == offset]
