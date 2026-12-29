@@ -15,6 +15,7 @@ import qualified Data.Map.Strict as M
 import Data.Word (Word16, Word32)
 import JournalTable (Page (..), PageRows (..), catalog, copies, pagePresent, pageWord, splitRows)
 import Numeric (showHex)
+import qualified Replacement.Witness.LockHolder as H
 import qualified Replacement.Trace.Decode as D
 import Replacement.Trace.Layout (kindFromByte, parseRecord, recordBytes, recordKindByte)
 import Replacement.FixedImage.Record (crc32)
@@ -363,7 +364,8 @@ stateJson block = object (
   ++ ["witness" .= witnessJson p | p <- inTable "witness"]
   ++ ["task_records" .= taskRecordsJson p | p <- inTable "task_records"]
   ++ ["scheduler" .= schedulerJson p | p <- inTable "scheduler"]
-  ++ ["dispatch" .= dispatchJson p | p <- inTable "dispatch"])
+  ++ ["dispatch" .= dispatchJson p | p <- inTable "dispatch"]
+  ++ ["nand_guard" .= nandGuardJson (pageWord p 0) | p <- inTable "nand_guard"])
   where
     at :: Int -> Word32
     at offset = if offset `div` 4 < length block then block !! (offset `div` 4) else 0
@@ -411,13 +413,24 @@ stateJson block = object (
       ++ ["control" .= pageWord p 0x80 | copies p 0x80])
     -- Witness core 0's lamp store count, trigger bits (played, armed, due, fired), the diagnostic stream word read at
     -- the arm, and per bounded-spin site its longest wait: the lock word's low 24 bits as last seen held, the wait in
-    -- tick-timer wraps above them, 255 once the wait reached the lamp code.
+    -- tick-timer wraps above them, 255 once the wait reached the lamp code. Then the ticks that read another global-lock tag
+    -- than core 0's (saturating at 255) and the last such word, the ticks whose active slot named another line than 32,
+    -- and on nested ticks the priorities seen active and the deepest nesting.
     witnessJson p = let trigger = pageWord p 0x38 in object (
       [ "block" .= pagePresent p, "lamp_stores" .= pageWord p 0x1c, "trigger" .= hex trigger
       , "played" .= testBit trigger 0, "armed" .= testBit trigger 1, "due" .= testBit trigger 2, "fired" .= testBit trigger 3
       , "diagnostic_at_arm" .= hex (pageWord p 0x44) ]
-      ++ ["longest_waits" .= object [name .= object ["wraps" .= (row `shiftR` 24), "holder" .= hex (row .&. 0xffffff), "expired" .= (row `shiftR` 24 == 255)]
-           | (i, name) <- zip [0 ..] ["irq_vector", "critical_pair", "scheduler_acquire"], let row = pageWord p (0x80 + 4 * i)] | copies p 0x80])
+      ++ ["longest_waits" .= object [name .= object ["wraps" .= (row `shiftR` 24), "holder" .= waitHolder i (row .&. 0xffffff), "expired" .= (row `shiftR` 24 == 255)]
+           | (i, name) <- zip [0 ..] ["irq_vector", "critical_pair", "scheduler_acquire"], let row = pageWord p (0x80 + 4 * i)] | copies p 0x80]
+      ++ [field | copies p 0x8c, field <-
+           [ "foreign_tag" .= object ["ticks" .= (pageWord p 0x8c `shiftR` 24), "last" .= hex (pageWord p 0x8c .&. 0xffffff)]
+           , "misattributed_ticks" .= pageWord p 0x90
+           , "nested_ticks" .= object ["priorities" .= [priority | priority <- [0 .. 15 :: Int], testBit (pageWord p 0x94) priority], "deepest" .= (pageWord p 0x94 `shiftR` 16)] ]])
+    -- The two global-lock sites hold a tag, the scheduler site a lock value.
+    waitHolder i word = if i == (2 :: Word32) then H.holderText (H.lockHolder word) else hex word
+    -- The refusals, saturating at 255, over the core and the return address of the last refused caller.
+    nandGuardJson word = object
+      [ "refusals" .= (word `shiftR` 24), "last_core" .= ((word `shiftR` 23) .&. 1), "last_caller" .= hex (4 * (word .&. 0x7fffff)) ]
     -- K7c's words. A call word is op << 24 (1 create, 2 reset delete, 3 clear delete) over r0 bits 0..24 when entered,
     -- over status byte << 16 | slot when returned; an entered call that differs from the returned one stopped inside the
     -- body.

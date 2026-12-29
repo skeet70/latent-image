@@ -1,12 +1,15 @@
-use crate::bus::{GLOBAL_LOCK, GLOBAL_LOCK_CORE0_IRQ, TICK_CELL, TIMER_RELOAD};
+use crate::bus::{
+    ACTIVE_LINES, ACTIVE_SLOT_BYTES, GLOBAL_LOCK, GLOBAL_LOCK_CORE0_IRQ, IRQ_NESTING, NO_LINE, PRIORITIES, TICK_CELL, TICK_LINE, TICK_PRIORITY, TIMER_RELOAD,
+};
 use crate::channel;
 use crate::fault::{self, Outcome};
 use crate::form::Form;
 use crate::forms;
 use crate::leaf::{self, Stream};
 use crate::model::Machine;
-use crate::page::{self, core0, core1, flag, frame, owner, phase, trigger};
+use crate::page::{self, core0, core1, flag, frame, owner, phase, status, trigger};
 use crate::scenarios;
+use crate::spin::{self, Site, Wait};
 
 #[test]
 fn position_divides_every_slot_below_its_limit() {
@@ -153,7 +156,7 @@ fn the_test_terminal_is_due_only_after_play_complete_a_usb_release_and_the_quiet
     assert!(machine.terminals.is_empty());
     let due = machine.get(TICK_CELL) + 2;
     assert_eq!(trigger_run(&mut machine, form, 50), trigger::PLAYED | trigger::ARMED | trigger::DUE | trigger::FIRED);
-    assert_eq!(machine.terminals, vec![due], "the terminal is taken once, on the tick it fell due");
+    assert_eq!(machine.terminals, vec![(due, leaf::TERMINAL_LINE)], "the terminal is taken once, on the tick it fell due");
 }
 
 /// A staged K form with the helper page present, run to play-complete.
@@ -184,7 +187,7 @@ fn the_due_test_terminal_waits_for_the_global_lock_held_by_core0s_irq_entry() {
     machine.put(GLOBAL_LOCK, GLOBAL_LOCK_CORE0_IRQ);
     let free = machine.get(TICK_CELL) + 1;
     trigger_run(&mut machine, form, 10);
-    assert_eq!(machine.terminals, vec![free]);
+    assert_eq!(machine.terminals, vec![(free, leaf::TERMINAL_LINE)]);
 }
 
 #[test]
@@ -199,7 +202,7 @@ fn the_due_test_terminal_waits_for_an_outermost_tick() {
     machine.outermost = true;
     let outermost = machine.get(TICK_CELL) + 1;
     trigger_run(&mut machine, form, 10);
-    assert_eq!(machine.terminals, vec![outermost]);
+    assert_eq!(machine.terminals, vec![(outermost, leaf::TERMINAL_LINE)]);
 }
 
 #[test]
@@ -210,7 +213,7 @@ fn without_a_usb_release_the_test_terminal_falls_due_at_the_deadline() {
     trigger_run(&mut machine, form, 1999);
     assert!(machine.terminals.is_empty());
     trigger_run(&mut machine, form, 10);
-    assert_eq!(machine.terminals, vec![played_at + 2000]);
+    assert_eq!(machine.terminals, vec![(played_at + 2000, leaf::TERMINAL_LINE)]);
     assert_eq!(machine.get(form.core0 + core0::TRIGGER) & trigger::ARMED, 0);
 }
 
@@ -408,7 +411,7 @@ fn core1_w2_without_the_lamp_option_only_counts() {
     assert_eq!(fault::fault(&mut machine, form, 3, form.record_b + 4, true, false), Outcome::Continue);
     assert!(machine.lamp.is_empty());
     assert_eq!(machine.get(form.core0 + core0::FAULT_B), 1 | 3 << 16);
-    assert_eq!(machine.get(form.core0 + core0::OWNER), owner::CORE0);
+    assert_eq!(machine.get(form.core0 + core0::OWNER), owner::LEAF);
     assert_eq!(fault::fault(&mut machine, form, 4, form.record_b + 4, true, false), Outcome::Park);
 }
 
@@ -421,7 +424,7 @@ fn core1_claims_only_after_the_tick_cell_stalls() {
         machine.advance_tick(false);
         leaf::core1_tick(&mut machine, form);
     }
-    assert_eq!(machine.get(form.core0 + core0::OWNER), owner::CORE0);
+    assert_eq!(machine.get(form.core0 + core0::OWNER), owner::LEAF);
     assert!(machine.lamp.is_empty());
     for _ in 0..page::STALL_TICKS + 3 * 2 * 10 {
         machine.advance_tick(true);
@@ -438,10 +441,11 @@ fn core1_claims_only_after_the_tick_cell_stalls() {
 #[test]
 fn every_form_fits_its_blocks_and_leads_with_the_status_word() {
     for form in [&forms::k::FORM, &forms::c1::FORM] {
-        assert!(core0::BYTES <= form.core0_bytes);
+        assert!(core0::LONGEST_WAITS <= form.core0_bytes);
         assert!(core1::BYTES <= form.core1_bytes);
         assert!(leaf::status_first(form));
     }
+    assert!(core0::BYTES <= forms::k::FORM.core0_bytes);
     assert_eq!(forms::c1::FORM.words.len(), 16);
 }
 
@@ -464,4 +468,133 @@ fn every_scenario_sends_frames() {
         }
     }
     assert!(!scenarios::c1_cut().frames.is_empty());
+}
+
+fn entered(form: &Form, priorities: &[(u32, u32)]) -> Machine {
+    let mut machine = Machine::new();
+    machine.stage(form, 10, flag::LATCH, 0, 0);
+    machine.put(GLOBAL_LOCK, GLOBAL_LOCK_CORE0_IRQ);
+    for priority in 0..PRIORITIES {
+        machine.put(ACTIVE_LINES + priority * ACTIVE_SLOT_BYTES, NO_LINE);
+    }
+    for &(priority, line) in priorities {
+        machine.put(ACTIVE_LINES + priority * ACTIVE_SLOT_BYTES, line);
+    }
+    machine.put(IRQ_NESTING, priorities.len() as u32);
+    machine
+}
+
+fn entry_words(machine: &Machine, form: &Form) -> [u32; 3] {
+    [core0::FOREIGN_TAG, core0::SLOT_MISSES, core0::NESTING].map(|at| machine.get(form.core0 + at))
+}
+
+#[test]
+fn a_tick_records_a_foreign_lock_tag_a_misattributed_line_and_what_it_nested_in() {
+    let form = &forms::k::FORM;
+    let mut machine = entered(form, &[(TICK_PRIORITY, TICK_LINE)]);
+    leaf::core0_tick(&mut machine, form);
+    assert_eq!(entry_words(&machine, form), [0, 0, 0]);
+    assert_eq!(leaf::status(&mut machine, form).0 & status::FOREIGN_TAG, 0);
+
+    let mut nested = entered(form, &[(TICK_PRIORITY, TICK_LINE), (7, 98)]);
+    leaf::core0_tick(&mut nested, form);
+    nested.put(ACTIVE_LINES + 7 * ACTIVE_SLOT_BYTES, NO_LINE);
+    nested.put(ACTIVE_LINES + 15 * ACTIVE_SLOT_BYTES, 0);
+    nested.put(IRQ_NESTING, 3);
+    leaf::core0_tick(&mut nested, form);
+    nested.put(IRQ_NESTING, 1);
+    leaf::core0_tick(&mut nested, form);
+    assert_eq!(entry_words(&nested, form), [0, 0, 3 << 16 | 1 << 1 | 1 << 7 | 1 << 15]);
+
+    let mut wrong = entered(form, &[(TICK_PRIORITY, 98)]);
+    wrong.put(GLOBAL_LOCK, 0x22);
+    for _ in 0..300 {
+        leaf::core0_tick(&mut wrong, form);
+    }
+    assert_eq!(entry_words(&wrong, form), [0xff << 24 | 0x22, 300, 0]);
+    assert_ne!(leaf::status(&mut wrong, form).0 & status::FOREIGN_TAG, 0);
+}
+
+/// Core 0's bounded wait on the global lock core 1 holds, released after 30 half-bits.
+fn wait_out(machine: &mut Machine, form: &Form) {
+    machine.read_step = 300;
+    machine.put(GLOBAL_LOCK, 0x12);
+    machine.release = Some((machine.counts + 30 * 10 * TIMER_RELOAD as u64, GLOBAL_LOCK));
+    spin::blink(machine, form, Wait { site: Site::IrqVector, lock: GLOBAL_LOCK, caller: 0 }, 0x12);
+}
+
+#[test]
+fn only_the_lamps_owner_stores_to_it_when_two_writers_are_due() {
+    let form = &forms::k::FORM;
+    // Core 1 claimed first: core 0's wait records its frame and stores nothing to the lamp.
+    let mut machine = entered(form, &[]);
+    machine.put(form.core0 + core0::OWNER, owner::CORE1);
+    wait_out(&mut machine, form);
+    assert!(machine.lamp.is_empty());
+    assert_ne!(machine.get(form.core0 + core0::SPIN_FRAME), 0);
+    assert_eq!(machine.get(form.core0 + core0::OWNER), owner::CORE1);
+    // Core 0's wait claimed first: core 1's W2 and failover leaf record and store nothing.
+    let mut machine = entered(form, &[]);
+    machine.put(form.core0 + core0::OWNER, owner::CORE0);
+    machine.put(form.record_b, 4);
+    fault::fault(&mut machine, form, 4, form.record_b + 4, true, true);
+    for _ in 0..2 * page::STALL_TICKS {
+        machine.advance_tick(true);
+        leaf::core1_tick(&mut machine, form);
+    }
+    assert!(machine.lamp.is_empty());
+    assert_eq!(machine.get(form.core0 + core0::FAULT_B) & 0xffff, 1);
+    assert_eq!(machine.get(form.core0 + core0::OWNER), owner::CORE0);
+    // Core 1 gives the lamp up mid-wait: the wait's frame starts within 2 s.
+    let mut machine = entered(form, &[]);
+    machine.read_step = 300;
+    machine.put(GLOBAL_LOCK, 0x12);
+    machine.put(form.core0 + core0::OWNER, owner::CORE1);
+    let freed = 500 * TIMER_RELOAD as u64;
+    machine.release = Some((freed, form.core0 + core0::OWNER));
+    machine.next_release = Some((freed + 400 * TIMER_RELOAD as u64, GLOBAL_LOCK));
+    spin::blink(&mut machine, form, Wait { site: Site::IrqVector, lock: GLOBAL_LOCK, caller: 0 }, 0x12);
+    let first = machine.lamp.first().unwrap().0;
+    assert!(first >= freed && first <= freed + 201 * TIMER_RELOAD as u64);
+    // Free: the wait takes it, sends, and gives it back at the level it found.
+    let mut machine = entered(form, &[]);
+    machine.put(form.core0 + core0::LEVEL, 1);
+    wait_out(&mut machine, form);
+    assert!(machine.lamp.iter().any(|&(_, lit)| !lit));
+    assert_eq!(machine.lamp.last().map(|&(_, lit)| lit), Some(true));
+    assert_eq!(machine.get(form.core0 + core0::OWNER), owner::LEAF);
+}
+
+/// The due test terminal with core 1's step configured, core 1 storing `proven`.
+fn stepped(proven: Option<u32>) -> (Machine, u32) {
+    let form = &forms::k::FORM;
+    let t = form.trigger.unwrap();
+    let mut machine = played(100, 2000);
+    machine.put(form.core0 + core0::FLAGS, flag::TRIGGER | flag::CORE1_STEP);
+    machine.put(t.row_words[0], 1);
+    trigger_run(&mut machine, form, 90);
+    assert_eq!(machine.get(form.core1 + core1::ENTER), 0, "core 1 let in before the quiet time");
+    while machine.get(form.core1 + core1::ENTER) == 0 {
+        trigger_run(&mut machine, form, 1);
+    }
+    let armed = machine.get(TICK_CELL);
+    if let Some(value) = proven {
+        machine.put(form.core1 + core1::PROVEN, value);
+    }
+    // USB reads after the arm move nothing.
+    for release in 2..30 {
+        machine.put(t.row_words[0], release);
+        trigger_run(&mut machine, form, 100);
+    }
+    assert!(machine.terminals.is_empty());
+    trigger_run(&mut machine, form, page::STEP_TICKS);
+    (machine, armed)
+}
+
+#[test]
+fn the_terminals_line_says_whether_core_1_ran_its_armed_step() {
+    for (proven, line) in [(None, 1), (Some(core1::PROVEN_VALUE), 2)] {
+        let (machine, armed) = stepped(proven);
+        assert_eq!(machine.terminals, vec![(armed + page::STEP_TICKS, line)]);
+    }
 }

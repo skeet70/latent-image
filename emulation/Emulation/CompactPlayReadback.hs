@@ -104,7 +104,7 @@ cyclicWindowBytes = 0x84
 -- (`witness::page::core0::BYTES`); `WINDOW_BYTES` exceeds one read-ram request.
 witnessWindowAddress, witnessWindowBytes :: Int
 witnessWindowAddress = 0x40b20600
-witnessWindowBytes = 0x80
+witnessWindowBytes = 0xb0
 
 -- | `xm1_trace_wire::task_record_progress` `[BASE, BASE + WINDOW_BYTES)` through the uncached alias.
 recordWindowAddress, recordWindowBytes :: Int

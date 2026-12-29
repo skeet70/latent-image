@@ -2,7 +2,9 @@
 //! when its first bit started), so a decoder can be checked against the encoder's own output. Every route but
 //! `c1_cut` streams at a given half-bit length in ticks.
 
-use crate::bus::{LAMP_DARK, LAMP_LIT, TICK_CELL};
+use crate::bus::{
+    ACTIVE_LINES, ACTIVE_SLOT_BYTES, GLOBAL_LOCK, GLOBAL_LOCK_CORE0_IRQ, LAMP_DARK, LAMP_LIT, TICK_CELL, TICK_LINE, TICK_PRIORITY, TIMER_RELOAD,
+};
 use crate::channel;
 use crate::fault;
 use crate::form::Form;
@@ -10,6 +12,8 @@ use crate::forms::{self, task};
 use crate::leaf::{self, Stream};
 use crate::model::{Machine, COUNTS_PER_SECOND};
 use crate::page::{self, core0, flag};
+use crate::spin::{self, Site, Wait};
+use xm1_trace_wire::{dispatch_progress, scheduler_progress};
 
 pub struct Scenario {
     pub name: &'static str,
@@ -50,6 +54,8 @@ fn run_core0(machine: &mut Machine, form: &Form, ticks: u32, frames: &mut Vec<Ve
 }
 
 fn pending_gate(machine: &mut Machine, form: &Form) {
+    machine.put(GLOBAL_LOCK, GLOBAL_LOCK_CORE0_IRQ);
+    machine.put(ACTIVE_LINES + TICK_PRIORITY * ACTIVE_SLOT_BYTES, TICK_LINE);
     machine.put(form.gate.mask, 0x07);
     machine.put_half(form.gate.machine2, 3);
     machine.put_half(form.gate.machine5, 0);
@@ -91,6 +97,109 @@ pub fn healthy(half: u32) -> Scenario {
     run_core0(&mut machine, form, 300 + segments + 100, &mut frames);
     assert_eq!(machine.get(form.core0 + core0::PHASE), page::phase::STEADY);
     finish("healthy", &machine, frames, channel::CALIBRATION_HALF_BITS.to_vec())
+}
+
+/// Idle, slot 27 of domain A's table.
+const IDLE: u32 = task(27);
+
+fn low_half(address: u32) -> u16 {
+    address as u16
+}
+
+/// K form, Task 59 waiting on Task 73, and `lost` applied to the kernel words and the K9 and K10 pages; two frames.
+fn lost(name: &'static str, half: u32, lost: impl Fn(&mut Machine)) -> Scenario {
+    let form = &forms::k::FORM;
+    let mut machine = Machine::new();
+    machine.stage(form, half, flag::LATCH, 0, 0);
+    pending_gate(&mut machine, form);
+    lost(&mut machine);
+    let mut frames = Vec::new();
+    run_core0(&mut machine, form, 2 * frame_ticks(form, half), &mut frames);
+    finish(name, &machine, frames, Vec::new())
+}
+
+const LIST_CHANGE: u32 = scheduler_progress::ALIAS | (scheduler_progress::BASE + scheduler_progress::LAST);
+const LAST_SWITCH: u32 = dispatch_progress::ALIAS | (dispatch_progress::BASE + dispatch_progress::LAST);
+
+fn list_change(outcome: &str, id: u32, priority: u32) -> u32 {
+    let index = scheduler_progress::COUNTERS.iter().position(|name| *name == outcome).unwrap() as u32;
+    index | (task(id) - forms::TASK_TABLE_A) << scheduler_progress::LAST_TASK_SHIFT | priority << scheduler_progress::LAST_VALUE_SHIFT
+}
+
+fn switched(reason: u32, id: u32) -> u32 {
+    task(id) & 0xff_ffff | reason << dispatch_progress::LAST_REASON_SHIFT
+}
+
+/// K9's lost-insert control: Task 73 reads ready, its insert is dropped, and idle stays running and selected.
+pub fn lost_insert(half: u32) -> Scenario {
+    lost("lost-insert", half, |machine| {
+        machine.put_byte(task(73) + 0x0c, 1);
+        machine.put_half(0x4005_4760, low_half(IDLE));
+        machine.put_half(0x4005_4768, low_half(IDLE));
+        machine.put(LIST_CHANGE, list_change("insert-lost", 73, 4));
+        machine.put(LAST_SWITCH, switched(dispatch_progress::LAST_SAVE, 73));
+    })
+}
+
+/// K10's lost-switch control: Task 73 is inserted and selected, and the skipped dispatch request leaves idle running
+/// with the reschedule word set.
+pub fn lost_switch(half: u32) -> Scenario {
+    lost("lost-switch", half, |machine| {
+        machine.put_byte(task(73) + 0x0c, 1);
+        machine.put_half(0x4005_4760, low_half(IDLE));
+        machine.put_half(0x4005_4768, low_half(task(73)));
+        machine.put_byte(0x4005_46d8, 1);
+        machine.put(LIST_CHANGE, list_change("insert-selected", 73, 4));
+        machine.put(LAST_SWITCH, switched(dispatch_progress::LAST_SAVE, 73));
+    })
+}
+
+/// A bounded wait at `site` on core 0 with Task 28 running, the lock word holding `held` until `cycles` whole frames
+/// were sent. `prepare` sets the words the frame reads.
+fn bounded_wait(name: &'static str, half: u32, site: Site, lock: u32, held: u32, prepare: impl Fn(&mut Machine)) -> Scenario {
+    let form = &forms::k::FORM;
+    let mut machine = Machine::new();
+    machine.read_step = 300;
+    machine.stage(form, half, flag::LATCH, 0, 0);
+    pending_gate(&mut machine, form);
+    machine.put(form.running[0], task(28));
+    prepare(&mut machine);
+    let (words, count) = spin::frame(&mut machine, form, Wait { site, lock, caller: WAITER }, held);
+    let words = words[..count as usize].to_vec();
+    machine.put(lock, held);
+    let cycles = 3;
+    let release = machine.counts + (cycles * channel::slots(count) * half + half / 2) as u64 * TIMER_RELOAD as u64;
+    machine.release = Some((release, lock));
+    assert_eq!(spin::blink(&mut machine, form, Wait { site, lock, caller: WAITER }, held), held);
+    assert_eq!(machine.lamp.last().map(|&(_, lit)| lit), Some(machine.get(form.core0 + core0::LEVEL) != 0), "the lamp was not restored");
+    finish(name, &machine, vec![words; cycles as usize], Vec::new())
+}
+
+/// Return addresses of two acquire calls, as a held lock word and as the waiter's.
+pub const HOLDER: u32 = 0x00b2_10d0;
+pub const WAITER: u32 = 0x00b1_9224;
+
+/// The vector waits on the lock core 1 holds, core 1 having taken a prefetch abort, which loader A's dispatcher records.
+pub fn wait_core1_abort(half: u32) -> Scenario {
+    bounded_wait("wait-core1-abort", half, Site::IrqVector, GLOBAL_LOCK, 0x12, |machine| {
+        machine.put(0x4004_f118, 3);
+        machine.put(0x4004_f118 + 4 + 0x3c, 0x00b2_8100);
+    })
+}
+
+/// The vector waits on the lock core 1 holds while core 1 waits at stock `0xd39b0` on its own scheduler lock.
+pub fn wait_core1_lock(half: u32) -> Scenario {
+    bounded_wait("wait-core1-lock", half, Site::IrqVector, GLOBAL_LOCK, 0x12, |machine| machine.put(0x400e_4580, 1))
+}
+
+/// The critical pair waits on a lock core 0 itself holds.
+pub fn wait_self(half: u32) -> Scenario {
+    bounded_wait("wait-self", half, Site::CriticalPair, GLOBAL_LOCK, 0x21, |_| {})
+}
+
+/// The acquire at `WAITER` waits on the lock the acquire at `HOLDER` took.
+pub fn wait_scheduler(half: u32) -> Scenario {
+    bounded_wait("wait-scheduler", half, Site::SchedulerAcquire, 0x4005_45c0, HOLDER, |_| {})
 }
 
 /// The pc a task's park loop holds, as an outermost tick sees it, and the pc of a handler that ticks nest above.
@@ -270,5 +379,11 @@ pub fn at(half: u32) -> Vec<Scenario> {
         core1_record_only(half),
         tick_stopped(half),
         park_loop(half),
+        lost_insert(half),
+        lost_switch(half),
+        wait_core1_abort(half),
+        wait_core1_lock(half),
+        wait_self(half),
+        wait_scheduler(half),
     ]
 }

@@ -223,6 +223,7 @@ haskell_library(
         "//host:containers",
         "//replacement/fixed_image:contract",
         "//replacement/trace:trace-lib",
+        "//replacement/witness:lock-holder",
     ],
 )
 

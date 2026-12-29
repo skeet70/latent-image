@@ -5,9 +5,11 @@ pub trait Bus {
     fn load16(&mut self, address: u32) -> u16;
     fn load8(&mut self, address: u32) -> u8;
     fn store32(&mut self, address: u32, value: u32);
-    /// The test terminal: `xm1_witness_panic::halt(Unit::Witness, witness_line::TEST_TERMINAL)` on the target, which
-    /// does not return.
-    fn test_terminal(&mut self);
+    /// Exclusively stores `value` in a word that reads 0, and returns whether the word holds `value` now.
+    fn claim(&mut self, address: u32, value: u32) -> bool;
+    fn dsb(&mut self);
+    /// The test terminal: `xm1_witness_panic::halt(Unit::Witness, line)` on the target, which does not return.
+    fn test_terminal(&mut self, line: u32);
     /// Whether this tick's leaf runs in the outermost interrupt: its entry sp is above `NESTED_TICK_SP`.
     fn outermost_tick(&mut self) -> bool;
     /// The pc this tick interrupted, and whether the tick is nested. An outermost tick (entry sp `OUTERMOST_TICK_SP`)
@@ -36,6 +38,17 @@ pub const NESTED_FRAME_PC: u32 = 8 + IRQ_FRAME_PC;
 /// The global lock word, and its value while core 0's IRQ entry (`0x402a0`) holds it, as it does in every core-0 tick.
 pub const GLOBAL_LOCK: u32 = 0x400c_0804;
 pub const GLOBAL_LOCK_CORE0_IRQ: u32 = 0x11;
+
+/// Domain A's count of IRQ entries not left (`0x40238`), 1 in an outermost handler.
+pub const IRQ_NESTING: u32 = 0x4005_45a4;
+/// Domain A's active-IRQ slots, one {priority register, line} pair per priority: the IRQ entry's `0x430a8` stores the
+/// line it found active at `0x431a8`, `0x431d8` stores -1 on leave (`0x432cc`), and so does the init loop at `0x428d8`.
+pub const ACTIVE_LINES: u32 = 0x4005_4504;
+pub const ACTIVE_SLOT_BYTES: u32 = 8;
+pub const PRIORITIES: u32 = 16;
+pub const NO_LINE: u32 = 0xffff_ffff;
+pub const TICK_LINE: u32 = 32;
+pub const TICK_PRIORITY: u32 = 1;
 
 /// The kernel tick cell, incremented by `0x40b50` on core index 0.
 pub const TICK_CELL: u32 = 0x400c_0800;

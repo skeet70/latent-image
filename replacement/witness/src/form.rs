@@ -1,6 +1,8 @@
 //! What a form reads: its state blocks, the stream's words and the latch and trigger inputs.
 
 use crate::bus::Bus;
+use crate::forms::TASK_TABLE_A;
+use xm1_trace_wire::{dispatch_progress, scheduler_progress};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Load {
@@ -11,6 +13,26 @@ pub enum Load {
     Status,
     /// The progress word the leaf makes (`leaf::progress`); the address is unused.
     Progress,
+    /// `scheduler_progress::LAST` in 15 bits: the outcome in bits 0..5 and the task record's offset over 8 in bits
+    /// 5..15, without the value.
+    ListChange,
+    /// `dispatch_progress::LAST` in 13 bits: the left task record's offset over 8 in bits 0..10 and the reason above it;
+    /// 0 before the first switch.
+    Switch,
+}
+
+/// A domain A task record's table offset over 8 needs 10 bits.
+const OFFSET_MASK: u32 = 0x3ff;
+const _: () = assert!(TASK_RECORDS * TASK_RECORD_BYTES >> 3 <= OFFSET_MASK && TASK_RECORD_BYTES % 8 == 0);
+const OUTCOME_BITS: u32 = scheduler_progress::LAST_TASK_SHIFT;
+
+const fn list_change(last: u32) -> u32 {
+    last & ((1 << OUTCOME_BITS) - 1) | (last >> (OUTCOME_BITS + 3) & OFFSET_MASK) << OUTCOME_BITS
+}
+
+const fn switch(last: u32) -> u32 {
+    let reason = last >> dispatch_progress::LAST_REASON_SHIFT & 7;
+    if reason == 0 { 0 } else { last.wrapping_sub(TASK_TABLE_A) >> 3 & OFFSET_MASK | reason << 10 }
 }
 
 /// One lane of a stream word: the value loaded at `address`, shifted left by `shift`. Lanes are OR-ed.
@@ -25,6 +47,8 @@ impl Field {
     pub const fn word(address: u32) -> Self { Self { address, load: Load::Word, shift: 0 } }
     pub const fn half(address: u32, shift: u8) -> Self { Self { address, load: Load::Half, shift } }
     pub const fn byte(address: u32, shift: u8) -> Self { Self { address, load: Load::Byte, shift } }
+    pub const fn list_change(address: u32, shift: u8) -> Self { Self { address, load: Load::ListChange, shift } }
+    pub const fn switch(address: u32, shift: u8) -> Self { Self { address, load: Load::Switch, shift } }
     pub const STATUS: Self = Self { address: 0, load: Load::Status, shift: 0 };
     pub const PROGRESS: Self = Self { address: 0, load: Load::Progress, shift: 0 };
 
@@ -36,6 +60,8 @@ impl Field {
             Load::Byte => bus.load8(self.address) as u32,
             Load::Status => status,
             Load::Progress => progress,
+            Load::ListChange => list_change(bus.load32(self.address)),
+            Load::Switch => switch(bus.load32(self.address)),
         };
         value << self.shift
     }
@@ -97,6 +123,8 @@ pub struct Form {
     pub trigger: Option<Trigger>,
     /// The journal cells the leaf writes each tick until the latch: status word, lamp stores.
     pub journal: Option<[u32; 2]>,
+    /// The stock exception record domain A's dispatcher writes (`0x40cbc..0x40ce8`): class, then the 16-word frame.
+    pub record_a: u32,
     /// The stock exception record domain B's dispatcher writes (`0xd0cbc..0xd0ce8`): class, then the 16-word frame.
     pub record_b: u32,
     /// The running task words of domains A and B and their task tables (`TASK_RECORD_BYTES` a record, id 1 first),

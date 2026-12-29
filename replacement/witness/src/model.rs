@@ -20,14 +20,18 @@ pub struct Machine {
     pub timer_stopped: bool,
     /// Lamp stores: (counts, lit).
     pub lamp: Vec<(u64, bool)>,
-    /// The tick cell at each test terminal.
-    pub terminals: Vec<u32>,
+    /// The tick cell and the panic line at each test terminal.
+    pub terminals: Vec<(u32, u32)>,
     /// Whether the leaf runs in the outermost interrupt.
     pub outermost: bool,
     /// What `interrupted_lr` returns for any SPSR.
     pub interrupted_lr: u32,
     /// What `interrupted_pc` returns: the pc, and whether the tick is nested.
     pub interrupted_pc: (u32, bool),
+    /// The count at which the other core stores 0, and where.
+    pub release: Option<(u64, u32)>,
+    /// The other core's next such store, after `release`'s.
+    pub next_release: Option<(u64, u32)>,
 }
 
 impl Machine {
@@ -42,6 +46,8 @@ impl Machine {
             outermost: true,
             interrupted_lr: 0,
             interrupted_pc: (0, false),
+            release: None,
+            next_release: None,
         }
     }
 
@@ -96,6 +102,10 @@ impl Bus for Machine {
             if !self.timer_stopped {
                 self.counts += self.read_step;
             }
+            if let Some((_, address)) = self.release.take_if(|(at, _)| *at <= self.counts) {
+                self.put(address, 0);
+                self.release = self.next_release.take();
+            }
             return (self.counts % TIMER_RELOAD as u64) as u32;
         }
         self.get(address)
@@ -118,8 +128,17 @@ impl Bus for Machine {
         self.put(address, value);
     }
 
-    fn test_terminal(&mut self) {
-        self.terminals.push(self.get(TICK_CELL));
+    fn claim(&mut self, address: u32, value: u32) -> bool {
+        if self.get(address) == 0 {
+            self.put(address, value);
+        }
+        self.get(address) == value
+    }
+
+    fn dsb(&mut self) {}
+
+    fn test_terminal(&mut self, line: u32) {
+        self.terminals.push((self.get(TICK_CELL), line));
     }
 
     fn outermost_tick(&mut self) -> bool {

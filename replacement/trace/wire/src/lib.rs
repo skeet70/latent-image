@@ -84,7 +84,7 @@ pub mod journal {
     pub const RING_HEADER_BYTES: u32 = 32;
     pub const RECORDS_OFFSET: u32 = TRACE_OFFSET + TRACE_BYTES + RING_HEADER_BYTES;
     /// Keep-first; records past `CAPACITY` continue in the wrapping ring.
-    pub const CAPACITY: u32 = 54;
+    pub const CAPACITY: u32 = 53;
     pub const RECORDS_BYTES: u32 = CAPACITY * super::RECORD_BYTES;
     /// Record size, capacity, first stored sequence, written.
     pub const WRAP_HEADER_BYTES: u32 = 16;

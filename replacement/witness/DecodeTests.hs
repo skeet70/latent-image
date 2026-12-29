@@ -17,7 +17,7 @@ import System.IO (hPutStrLn, stderr)
 import System.Process (callProcess)
 
 videoScenarios :: [String]
-videoScenarios = ["healthy", "panic-held-lock", "fatal-svc", "data-abort", "nested-fault", "core1-fault", "core1-record-only", "tick-stopped", "park-loop"]
+videoScenarios = ["healthy", "panic-held-lock", "fatal-svc", "data-abort", "nested-fault", "core1-fault", "core1-record-only", "tick-stopped", "park-loop", "lost-insert", "lost-switch", "wait-core1-abort", "wait-core1-lock", "wait-self", "wait-scheduler"]
 
 half :: Int
 half = 10
@@ -92,12 +92,23 @@ semantic name frames = case takeWhile (/= ' ') name of
   "data-abort" -> expect Fault (FaultCode 28 4 0 False 0 0) [0x00721b10, 0x00721a5c]
   "nested-fault" -> expect Nested (FaultCode 0 4 0 True 0 0) [0x0004cbe0]
   "core1-fault" -> expect Fault (FaultCode 7 3 1 False 0 0) [0x000da600, 0]
+  "wait-core1-abort" -> fields Waiting waitFields [("site", "IRQ vector"), ("running", "28"), ("holder", "core 1"), ("tag", "0x12"), ("core_1_exception", "3"), ("core_1_pc", "0xb28100"), ("scheduler_lock_b", "free")]
+  "wait-core1-lock" -> fields Waiting waitFields [("holder", "core 1"), ("core_1_exception", "0"), ("core_1_pc", "0x0"), ("scheduler_lock_b", "core 1"), ("object_lock_b", "free")]
+  "wait-self" -> fields Waiting waitFields [("site", "critical pair"), ("holder", "core 0"), ("tag", "0x21")]
+  "wait-scheduler" -> fields Waiting waitFields [("site", "scheduler acquire"), ("holder", "core 0"), ("holder_site", "core 0 at 0xb210d0 in K7b lifecycle"), ("waiter_site", "core 0 at 0xb19224 in K3 semaphores")]
+  -- The two lost-work controls, told apart by the task selected and the reschedule word.
+  "lost-insert" -> fields Status statusFields [("state_73", "0x1"), ("running_a", "27"), ("selected_a", "27"), ("last_list_change", "insert-lost task 73"), ("last_switch", "save task 73"), ("reschedule_a", "0x0")]
+  "lost-switch" -> fields Status statusFields [("state_73", "0x1"), ("running_a", "27"), ("selected_a", "73"), ("last_list_change", "insert-selected task 73"), ("last_switch", "save task 73"), ("reschedule_a", "0x1")]
   "core1-record-only" -> expect Fault (FaultCode 0 4 1 False 0 0) [0x000db000, 0]
   _ -> []
   where
     expect kind code rest =
       [ name ++ ": no " ++ show kind ++ " frame " ++ show code ++ " " ++ show rest
       | not (any (\f -> frameKind f == kind && matches code rest (values f)) frames)
+      ]
+    fields kind decode want =
+      [ name ++ ": no " ++ show kind ++ " frame with " ++ show want
+      | not (any (\f -> frameKind f == kind && all (`elem` decode (take 10 (values f))) want) frames)
       ]
     matches code rest (first : others) = faultCode first == code && rest `isPrefixOf` others
     matches _ _ [] = False

@@ -3,7 +3,9 @@
 //! core 1's W2 counted an entry. Core 1's (the failover) claims the lamp once the tick cell has not moved for
 //! `STALL_TICKS` of its own ticks, and core 0's leaf stops storing from then on.
 
-use crate::bus::{drive_lamp, Bus, GLOBAL_LOCK, GLOBAL_LOCK_CORE0_IRQ, TICK_CELL};
+use crate::bus::{
+    drive_lamp, Bus, ACTIVE_LINES, ACTIVE_SLOT_BYTES, GLOBAL_LOCK, GLOBAL_LOCK_CORE0_IRQ, IRQ_NESTING, NO_LINE, PRIORITIES, TICK_CELL, TICK_LINE, TICK_PRIORITY,
+};
 use crate::channel;
 use crate::fault;
 use crate::form::{read_word, Form, Load, Trigger};
@@ -75,6 +77,9 @@ pub fn status<B: Bus>(bus: &mut B, form: &Form) -> (u32, u32) {
     if bus.load32(base + core0::FAULT_A) != 0 {
         word |= status::CORE0_FAULT;
     }
+    if form.core0_bytes > core0::FOREIGN_TAG && bus.load32(base + core0::FOREIGN_TAG) != 0 {
+        word |= status::FOREIGN_TAG;
+    }
     if bus.load32(base + core0::INTERRUPTED_NESTED) != 0 {
         word |= status::INTERRUPTED_NESTED;
     }
@@ -99,6 +104,41 @@ pub fn status<B: Bus>(bus: &mut B, form: &Form) -> (u32, u32) {
 #[inline(never)]
 pub fn core1_faulted<B: Bus>(bus: &mut B, form: &Form) -> bool {
     bus.load32(form.record_b) != 0
+}
+
+/// `xm1_witness_panic::witness_line::TEST_TERMINAL`, whose next line is `CORE1_PROVEN`, checked in `target`.
+pub const TERMINAL_LINE: u32 = 1;
+
+/// Checks what the IRQ entry left for this tick: the global lock holds core 0's tag, and the tick priority's active slot
+/// names the tick's line. A nested tick also records which priorities were active and how deep.
+#[inline(always)]
+fn check_entry<B: Bus>(bus: &mut B, form: &Form) {
+    if form.core0_bytes <= core0::NESTING {
+        return;
+    }
+    let lock = bus.load32(GLOBAL_LOCK);
+    if lock != GLOBAL_LOCK_CORE0_IRQ {
+        let at = form.core0 + core0::FOREIGN_TAG;
+        let seen = bus.load32(at) >> 24;
+        bus.store32(at, (seen + (seen != 0xff) as u32) << 24 | lock & 0xff_ffff);
+    }
+    if bus.load32(ACTIVE_LINES + TICK_PRIORITY * ACTIVE_SLOT_BYTES) != TICK_LINE {
+        let at = form.core0 + core0::SLOT_MISSES;
+        let misses = bus.load32(at);
+        bus.store32(at, misses.wrapping_add(1));
+    }
+    let depth = bus.load32(IRQ_NESTING);
+    if depth > 1 {
+        let at = form.core0 + core0::NESTING;
+        let seen = bus.load32(at);
+        let mut occupied = seen & 0xffff;
+        for priority in 0..PRIORITIES {
+            if bus.load32(ACTIVE_LINES + priority * ACTIVE_SLOT_BYTES) != NO_LINE {
+                occupied |= 1 << priority;
+            }
+        }
+        bus.store32(at, occupied | (seen >> 16).max(depth.min(0xff)) << 16);
+    }
 }
 
 /// Counts a change of the gate states or mask at `tick`.
@@ -217,10 +257,11 @@ fn or_default(value: u32, default: u32) -> u32 {
 /// The test terminal (`page::trigger`). After the receipt shows play-complete, the first change of the USB rows'
 /// tick words arms it with the diagnostic stream word recorded, and `QUIET` ticks without a further change make it
 /// due; with no change for `DEADLINE` ticks after play-complete it is due unarmed. Once due, the first outermost tick
-/// that reads the global lock as `GLOBAL_LOCK_CORE0_IRQ` takes it. Play-complete counts only while K5's helper page is
+/// that reads the global lock as `GLOBAL_LOCK_CORE0_IRQ` takes it. With `step`, falling due the first time instead arms
+/// core 1's step and moves the due tick `page::STEP_TICKS` on, and the terminal's line says whether core 1 ran it. Play-complete counts only while K5's helper page is
 /// present. Returns whether this tick took it.
 #[inline(never)]
-fn trigger_step<B: Bus>(bus: &mut B, form: &Form, tick: u32) -> bool {
+fn trigger_step<B: Bus>(bus: &mut B, form: &Form, tick: u32, step: bool) -> bool {
     let Some(t) = form.trigger else { return false };
     let base = form.core0;
     let mut state = bus.load32(base + core0::TRIGGER);
@@ -228,7 +269,7 @@ fn trigger_step<B: Bus>(bus: &mut B, form: &Form, tick: u32) -> bool {
         return false;
     }
     if state & trigger::DUE == 0 {
-        state = arm_step(bus, form, t, tick, state);
+        state = arm_step(bus, form, t, tick, state, step);
         if state & trigger::DUE == 0 {
             return false;
         }
@@ -240,7 +281,8 @@ fn trigger_step<B: Bus>(bus: &mut B, form: &Form, tick: u32) -> bool {
     bus.store32(form.core1 + 0xf0, lock | (outermost as u32) << 31);
     if lock == GLOBAL_LOCK_CORE0_IRQ && outermost {
         bus.store32(base + core0::TRIGGER, state | trigger::FIRED);
-        bus.test_terminal();
+        let proven = state & trigger::STEPPED != 0 && bus.load32(form.core1 + core1::PROVEN) == core1::PROVEN_VALUE;
+        bus.test_terminal(TERMINAL_LINE + proven as u32);
         return true;
     }
     false
@@ -248,7 +290,7 @@ fn trigger_step<B: Bus>(bus: &mut B, form: &Form, tick: u32) -> bool {
 
 /// The trigger state after this tick's play-complete, USB-row and `DUE_TICK` checks.
 #[inline(always)]
-fn arm_step<B: Bus>(bus: &mut B, form: &Form, t: Trigger, tick: u32, state: u32) -> u32 {
+fn arm_step<B: Bus>(bus: &mut B, form: &Form, t: Trigger, tick: u32, state: u32, step: bool) -> u32 {
     let base = form.core0;
     if state & trigger::PLAYED == 0 && (bus.load32(t.helper_magic) != t.helper_magic_value || bus.load32(t.phase) != t.played)
     {
@@ -262,7 +304,7 @@ fn arm_step<B: Bus>(bus: &mut B, form: &Form, t: Trigger, tick: u32, state: u32)
         bus.store32(base + core0::TRIGGER, trigger::PLAYED);
         return trigger::PLAYED;
     }
-    if stamp != bus.load32(base + core0::ACTIVITY_STAMP) {
+    if state & trigger::STEPPED == 0 && stamp != bus.load32(base + core0::ACTIVITY_STAMP) {
         bus.store32(base + core0::ACTIVITY_STAMP, stamp);
         let quiet = or_default(bus.load32(base + core0::QUIET), page::DEFAULT_QUIET);
         bus.store32(base + core0::DUE_TICK, tick.wrapping_add(quiet));
@@ -276,6 +318,12 @@ fn arm_step<B: Bus>(bus: &mut B, form: &Form, t: Trigger, tick: u32, state: u32)
     }
     if (tick.wrapping_sub(bus.load32(base + core0::DUE_TICK)) as i32) < 0 {
         return state;
+    }
+    if step && state & trigger::STEPPED == 0 {
+        bus.store32(base + core0::DUE_TICK, tick.wrapping_add(page::STEP_TICKS));
+        bus.store32(base + core0::TRIGGER, state | trigger::STEPPED);
+        bus.store32(form.core1 + core1::ENTER, 1);
+        return state | trigger::STEPPED;
     }
     bus.store32(base + core0::TRIGGER, state | trigger::DUE);
     state | trigger::DUE
@@ -332,6 +380,7 @@ pub fn core0_tick<B: Bus>(bus: &mut B, form: &Form) {
     let (pc, nested) = bus.interrupted_pc();
     bus.store32(base + core0::INTERRUPTED_PC, pc);
     bus.store32(base + core0::INTERRUPTED_NESTED, nested as u32);
+    check_entry(bus, form);
     let phase_now = bus.load32(base + core0::PHASE);
     let fault_b = core1_faulted(bus, form);
     if phase_now == phase::STEADY && !fault_b {
@@ -341,16 +390,16 @@ pub fn core0_tick<B: Bus>(bus: &mut B, form: &Form) {
     let flags = bus.load32(base + core0::FLAGS);
     if phase_now != phase::STREAM {
         if fault_b {
-            if phase_now != phase::FAULT && bus.load32(base + core0::OWNER) == owner::CORE0 {
+            if phase_now != phase::FAULT && bus.load32(base + core0::OWNER) == owner::LEAF {
                 restream(bus, form);
             }
             return;
         }
-        if flags & flag::TRIGGER != 0 && trigger_step(bus, form, tick) && phase_now == phase::QUIET {
+        if flags & flag::TRIGGER != 0 && trigger_step(bus, form, tick, flags & flag::CORE1_STEP != 0) && phase_now == phase::QUIET {
             bus.store32(base + core0::PHASE, phase::STEADY);
         }
         if matches!(phase_now, phase::CALIBRATION_WAIT | phase::CALIBRATION)
-            && bus.load32(base + core0::OWNER) == owner::CORE0
+            && bus.load32(base + core0::OWNER) == owner::LEAF
         {
             calibration_step(bus, form, flags);
         }
@@ -360,11 +409,11 @@ pub fn core0_tick<B: Bus>(bus: &mut B, form: &Form) {
     #[cfg(xm1_witness_stream)]
     let flags = flags & !flag::LATCH;
     if flags & flag::TRIGGER != 0 && !fault_b {
-        trigger_step(bus, form, tick);
+        trigger_step(bus, form, tick, flags & flag::CORE1_STEP != 0);
     }
     track_gate(bus, form, tick);
     let (mut status_word, code) = status(bus, form);
-    let own = bus.load32(base + core0::OWNER) == owner::CORE0;
+    let own = bus.load32(base + core0::OWNER) == owner::LEAF;
     let latch = own && flags & flag::LATCH != 0 && code == 0 && !fault_b;
     if latch {
         status_word |= status::LATCHED;
@@ -411,10 +460,9 @@ pub fn core1_tick<B: Bus>(bus: &mut B, form: &Form) {
     bus.store32(seen_at, cell);
     bus.store32(stall_at, stall);
     if bus.load32(base + core0::OWNER) != owner::CORE1 {
-        if stall < page::STALL_TICKS || bus.load32(base + core0::PHASE) == phase::FAULT {
+        if stall < page::STALL_TICKS || !bus.claim(base + core0::OWNER, owner::CORE1) {
             return;
         }
-        bus.store32(base + core0::OWNER, owner::CORE1);
     }
     let extra = status::SENT_BY_CORE1 | if stopped { status::CORE0_TICK_STOPPED } else { 0 };
     stream_step(bus, form, Stream::core1(form), extra);

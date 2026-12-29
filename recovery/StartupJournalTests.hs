@@ -369,7 +369,7 @@ main = do
       && contains "\"diagnostic_at_arm\":\"0xa01234\"" value) (text (field "witness" kd1Slot)) == Just True)
   expect "K7a's pages still decode beside KD1's groups"
     (all (\name -> field name kd1Slot /= Nothing) pageFields)
-  -- KD2: every current group in a slot whose keep-first ring holds 54 records, memory as in KD1's slot. K7c entered 31
+  -- KD2: every current group in a slot whose keep-first ring holds 53 records, memory as in KD1's slot. K7c entered 31
   -- creates and published 30, the last of them slot 58; the create of slot 59 entered and never returned; one create
   -- met a live record. K9's last call inserted slot 72 at priority 6. K10's last switch left slot 59's record from an
   -- IRQ exit. The IRQ vector's longest wait was 3 wraps on core 1's critical pair; a scheduler acquire reached the lamp
@@ -378,18 +378,20 @@ main = do
         [ (0x40b20408, 31), (0x40b2040c, 30 `shiftL` 16 .|. 58)
         , (0x40b20410, 1 `shiftL` 24 .|. entered), (0x40b20414, 1 `shiftL` 24 .|. 58), (0x40b20418, 1 `shiftL` 24), (0x40b2041c, 0)
         , (0x40b20b08, 1 .|. (71 * 56) `shiftL` 5 .|. 6 `shiftL` 18), (0x40b20a08, 3 `shiftL` 24 .|. (0x05ff0c + 58 * 56))
-        , (0x40b20680, 3 `shiftL` 24 .|. 0x22), (0x40b20684, 0), (0x40b20688, 255 `shiftL` 24 .|. 0xb22124) ]
+        , (0x40b20680, 3 `shiftL` 24 .|. 0x22), (0x40b20684, 0), (0x40b20688, 255 `shiftL` 24 .|. 0xb22124)
+        , (0x40b2068c, 2 `shiftL` 24 .|. 0x22), (0x40b20690, 1), (0x40b20694, 3 `shiftL` 16 .|. 0x82)
+        , (0x40b20bfc, 2 `shiftL` 24 .|. 1 `shiftL` 23 .|. 0x69cc70 `div` 4) ]
       kd2Layout keepFirst = kd1Layout { layoutRows = 0xe1c - (64 - keepFirst) * 16 }
-      kd2Table = either error id (buildTable (kd2Layout 54) currentGroups [])
-      slotOf memory' table = capacitySlot 54 7 (0x404 + 640) 2 7 10 [] [] (0, 0, []) (0x32425453 : replicate (0x370 `div` 4 - 1) 0
+      kd2Table = either error id (buildTable (kd2Layout 53) currentGroups [])
+      slotOf memory' table = capacitySlot 53 7 (0x404 + 656) 2 7 10 [] [] (0, 0, []) (0x32425453 : replicate (0x370 `div` 4 - 1) 0
         ++ sampled ++ [0] ++ concat [span' memory' address bytes | Row address bytes <- tableRows table])
       kd2Memory entered address = fromMaybe (memoryWith kd2Table address) (lookup address (kd2Words entered ++ kd1Words))
       kd2Slot entered = slotOf (kd2Memory entered) kd2Table
       kd2Holds name fields = fmap (\value -> all (`contains` value) fields) (text (field name (kd2Slot 59))) == Just True
-  expect "KD2's table fills the 640 bytes a 54-record keep-first ring leaves"
-    (rowsBudget (kd2Layout 54) (tableRows kd2Table) == (640, 640))
-  expect "KD2's table is refused beside a 55-record keep-first ring"
-    (contains "fill 640 bytes" (either id (const "") (buildTable (kd2Layout 55) currentGroups [])))
+  expect "KD2's table fills the 656 bytes a 53-record keep-first ring leaves"
+    (rowsBudget (kd2Layout 53) (tableRows kd2Table) == (656, 656))
+  expect "KD2's table is refused beside a 54-record keep-first ring"
+    (contains "fill 656 bytes" (either id (const "") (buildTable (kd2Layout 54) currentGroups [])))
   expect "a create that entered and never returned is named in progress, with the counts and differences"
     (kd2Holds "task_records" ["\"in_progress\":true", "\"creates\":31", "\"last_created_slot\":58", "\"create_live_record\":1", "\"slot\":59"])
   expect "a returned create is not in progress"
@@ -400,9 +402,13 @@ main = do
     (kd2Holds "dispatch" ["\"last_switch\":\"irq\"", "\"last_task\":\"0x40060bbc\""])
   expect "the longest waits name each site's wraps, holder and expiry"
     (kd2Holds "witness" ["\"irq_vector\":{\"expired\":false,\"holder\":\"0x22\",\"wraps\":3}", "\"critical_pair\":{\"expired\":false,\"holder\":\"0x0\",\"wraps\":0}"
-      , "\"scheduler_acquire\":{\"expired\":true,\"holder\":\"0xb22124\",\"wraps\":255}"])
+      , "\"scheduler_acquire\":{\"expired\":true,\"holder\":\"core 0 at 0xb22124 in K7b lifecycle\",\"wraps\":255}"])
+  expect "the leaf's checks of the IRQ entry name the foreign tag, the misattributed ticks and what ticks nested in"
+    (kd2Holds "witness" ["\"foreign_tag\":{\"last\":\"0x22\",\"ticks\":2}", "\"misattributed_ticks\":1", "\"nested_ticks\":{\"deepest\":3,\"priorities\":[1,7]}"])
+  expect "a NAND guard's last refusal names its core and caller"
+    (kd2Holds "nand_guard" ["\"refusals\":2", "\"last_core\":1", "\"last_caller\":\"0x69cc70\""])
   let withoutBuild value = case value of
-        Object o -> Object (KM.delete "control" (KM.delete "longest_waits" (KM.delete "build" o)))
+        Object o -> Object (foldr KM.delete o ["control", "longest_waits", "build", "foreign_tag", "misattributed_ticks", "nested_ticks"])
         other -> other
   expect "KD1's pages decode to the same fields without their magic, build id and control count"
     (all (\name -> fmap withoutBuild (field name (kd2Slot 59)) == fmap withoutBuild (field name kd1Slot) && field name kd1Slot /= Nothing)
@@ -414,7 +420,7 @@ main = do
       in fmap (\value -> contains "\"page\":true" value && contains "\"called\":false" value && contains "\"last_counter\":\"none\"" value)
            (text (field "scheduler" (slotOf neverCalled kd2Table))) == Just True)
   expect "a table without K9's page has no scheduler fields"
-    (let table = either error id (buildTable (kd2Layout 54) [page | page <- currentGroups, pageName page /= "scheduler"] [])
+    (let table = either error id (buildTable (kd2Layout 53) [page | page <- currentGroups, pageName page /= "scheduler"] [])
       in field "scheduler" (slotOf (memoryWith table) table) == Nothing && field "dispatch" (slotOf (memoryWith table) table) /= Nothing)
   expect "KD1's table has none of the KD2 groups"
     (all (\name -> field name kd1Slot == Nothing) ["task_records", "scheduler", "dispatch"])

@@ -60,13 +60,16 @@ catalog =
   , Page "task_services" 0xb20200 0xc0 0x31504b54 [(0x008, 0x64)] uncached
   , Page "lifecycle" 0xb20300 0x100 0x3150434c [(0x008, 0x04), (0x010, 0x68)] uncached
   , Page "cyclic" 0xb20500 0x84 0x31505943 [(0x008, 8)] uncached
-  -- The lamp store count, the trigger bits, the word at the arm, then the longest wait of each bounded-spin site.
-  , Page "witness" 0xb20600 0x100 0x314e5457 [(0x01c, 4), (0x038, 4), (0x044, 4), (0x080, 12)] uncached
+  -- The lamp store count, the trigger bits, the word at the arm, then the longest wait of each bounded-spin site
+  -- and the leaf's three checks of the IRQ entry.
+  , Page "witness" 0xb20600 0x100 0x314e5457 [(0x01c, 4), (0x038, 4), (0x044, 4), (0x080, 24)] uncached
   -- K7c `task_record_progress`: the call counts through the difference bytes.
   , Page "task_records" 0xb20400 0x20 0x31505254 [(0x008, 0x18)] uncached
   -- K9 `scheduler_progress` and K10 `dispatch_progress`: `LAST`, the stall spans.
   , Page "scheduler" 0xb20b00 0x50 0x31504353 [(0x008, 0x04)] uncached
-  , Page "dispatch" 0xb20a00 0x100 0x31505344 [(0x008, 0x04)] uncached ]
+  , Page "dispatch" 0xb20a00 0x100 0x31505344 [(0x008, 0x04)] uncached
+  -- The NAND guards' last refusal, in the last word of the copier's bank window. It has no staged magic.
+  , Page "nand_guard" 0xb20bfc 4 0 [(0x000, 4)] uncached ]
 
 -- | Domain A's VFP owner word through its cached address (core 0 writes it through the write-back cache), then the
 -- exception-record class words of domains A and B through the uncached alias.

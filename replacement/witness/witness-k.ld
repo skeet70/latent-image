@@ -1,9 +1,11 @@
-/* The K form: every entry in the fixed bank above the two state blocks (xm1_trace_wire::witness_progress). */
+/* The K form: code in the fixed bank above the two state blocks (xm1_trace_wire::witness_progress), its word tables in
+   the second bank after the bounded waits (witness-spin.ld). */
 ENTRY(xm1_witness_tick_a)
 
 MEMORY
 {
   BANK (rx) : ORIGIN = 0xb25000, LENGTH = 0x1000
+  TABLES (r) : ORIGIN = 0xb29800, LENGTH = 0x400
 }
 
 SECTIONS
@@ -16,10 +18,15 @@ SECTIONS
     KEEP(*(.text.xm1_witness_fault_a))
     KEEP(*(.text.xm1_witness_fault_b))
     *(.text .text.*)
-    *(.rodata .rodata.*)
     . = ALIGN(4);
     __witness_end = .;
   } > BANK
+  .tables : ALIGN(4)
+  {
+    *(.rodata .rodata.*)
+    . = ALIGN(4);
+    __witness_tables_end = .;
+  } > TABLES
 
   .symtab 0 : { *(.symtab) }
   .shstrtab 0 : { *(.shstrtab) }

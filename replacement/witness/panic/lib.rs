@@ -29,12 +29,18 @@ pub enum Unit {
     StackGuard = 0x10,
     K9Scheduler = 0x11,
     K10Dispatcher = 0x12,
+    /// The bounded waits' lamp codes, which halt nothing.
+    WaitIrqVector = 0x13,
+    WaitCriticalPair = 0x14,
+    WaitSchedulerAcquire = 0x15,
 }
 
 /// Lines of `Unit::Witness` panics that are not source lines.
 pub mod witness_line {
     /// The scheduled test terminal Task 28 takes once the witness trigger is due.
     pub const TEST_TERMINAL: u32 = 1;
+    /// The same terminal after core 1's step ran in the bank.
+    pub const CORE1_PROVEN: u32 = 2;
 }
 
 /// The panic's ARM svc immediate. No ARM svc in the boot ROM, the two boot records, the two loaders or images 4 to 6
