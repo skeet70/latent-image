@@ -69,6 +69,18 @@ The option adds `//replacement/record_failure` to a staged `ffboot.bin`, at `0x6
 - Core 1 uses the same serial link in record 2, so the routine leaves it alone until `0x40020004` clears or 2 s pass.
 - An endless wait inside the stock NAND, serial or converter code still has no code: the lamp stays lit.
 
+**Emulated on KD1's image** (`21eb7abf…`, routine 1,784 B; verdicts in `private-data/scratch/BootRecords/results/`). It has not run on a body.
+
+| Boot | Result |
+| --- | --- |
+| Forced codes 1 to 5, about 9.7 s each | every complete group has the right count; the hold stays set; the routine writes only the lamp pad, the serial link and its select pad |
+| Code 5 | the routine starts blinking 2.0 s after the wait begins, and first uses the serial link 2 s later |
+| Code 3 with the POWER switch off | lamp off and hold dropped at 2.1 s; the emulator's supply then cuts |
+| With and without the codes, to the shooting menu | same transcript, ticks, frames and device-store census |
+| With the codes, but `[0x6000,0x7000)` filled with undefined instructions | the same again, so a good boot never enters the routine |
+
+In the last three boots core 1 was done before core 0 looked. If it is later on a body, core 0 runs the bounded wait and then returns to stock's code.
+
 ## 2. Self-check (byte-read, run `20261205T164710Z-sd-ram-image-self-check` at `ed01a077d`)
 
 `compare-fujimod` on the official DAT with FujiMod's files from `private-data/firmware/fujimod-recovery-x-m1-1.50-9d934523/`:
