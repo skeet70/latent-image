@@ -1,0 +1,222 @@
+{
+  "unit": "witness",
+  "summary": "The lamp witness: core 0's tick leaf, the fault blink W2, the core gate and the shared owned panic.",
+  "classification": "linked",
+  "rows": [
+    {
+      "id": "witness-01",
+      "shim": "Tick hook: the line-32 callback's `pop {r11, pc}` at `0x40b58` becomes `b xm1_witness_tick_a`; `xm1_witness_tick_b` serves its domain-B twin `0xd0b58` in the core-1-lamp builds",
+      "kind": "veneer or carrier at a stock address",
+      "other_side": "the stock line-32 tick callback (`0x40b24`, core index from `0x427b8` in r0)",
+      "owned": "no",
+      "removal": "the tick callback is owned and calls the leaf, or the witness is retired",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/witness:witness-k",
+          "kind": "publication",
+          "symbols": [
+            "__witness_end",
+            "__witness_start",
+            "xm1_witness_tick",
+            "xm1_witness_tick_a",
+            "xm1_witness_tick_b",
+            "xm1_witness_tick_core1"
+          ],
+          "contract": "replacement/witness/witness-k.ld",
+          "requirement": "The tick entries end in the callback's own `pop {r11, pc}`.",
+          "code_exceptions": [
+            {
+              "kind": "patch-site",
+              "address": "0x00040b58",
+              "old_word": "0xe8bd8800"
+            }
+          ]
+        },
+        {
+          "kind": "reference-only",
+          "contract": "replacement/root_task/StageTelemetryMain.hs",
+          "requirement": "`cold-witness` writes the `0x40b58` branch over its stock word and requires `0xd0b58` to stay stock."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "witness-02",
+      "shim": "Fault hook: the exception dispatchers' `bl` to the log routine, `0x40cf4` to the core gate at `0x4b448` and on core 0 to `xm1_witness_fault_a`, `0xd0cf4` to `b .`",
+      "kind": "veneer or carrier at a stock address",
+      "other_side": "the stock exception dispatchers `0x40cac` and `0xd0cac`; nothing returns to `0x40cf8` or `0xd0cf8`",
+      "owned": "no",
+      "removal": "both exception dispatchers are owned, or the witness is retired",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/witness:witness-k",
+          "kind": "publication",
+          "symbols": [
+            "xm1_witness_fault",
+            "xm1_witness_fault_a",
+            "xm1_witness_fault_b"
+          ],
+          "contract": "replacement/witness/witness-k.ld",
+          "requirement": "The fault entries take the class in r5 and the vector's frame in r4, send W2 and park with IRQs and FIQs masked.",
+          "code_exceptions": [
+            {
+              "kind": "patch-site",
+              "address": "0x00040cf4",
+              "old_word": "0xeb00025b"
+            },
+            {
+              "kind": "patch-site",
+              "address": "0x000d0cf4",
+              "old_word": "0xeb00025b"
+            }
+          ]
+        },
+        {
+          "kind": "reference-only",
+          "contract": "replacement/root_task/Replacement/RootTask/WitnessPlacement.hs",
+          "requirement": "`coreGateWords`: 13 words in K2's retired fill `[0x4b448,0x4b47c)`. Core 1 reads the frame at r4, writes the class and frame to domain B's stock record `[0x400df0d8,0x400df11c)` and stops."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "witness-03",
+      "shim": "Stack-guard thunk: `cpu_stack_guard_tick`'s `b .` at `0x69cc3c` becomes a branch to a six-word thunk at `0x4b41c`",
+      "kind": "veneer or carrier at a stock address",
+      "other_side": "stock `cpu_stack_guard_tick` (`0x69cc18`) after a failed check",
+      "owned": "no",
+      "removal": "the stack-guard check is owned",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/witness:witness-k",
+          "kind": "publication",
+          "symbols": [
+            "xm1_witness_fault_a"
+          ],
+          "contract": "replacement/witness/witness-k.ld",
+          "requirement": "The thunk's `svc` reaches `xm1_witness_fault_a` through the stock vector and the fault hook.",
+          "code_exceptions": [
+            {
+              "kind": "patch-site",
+              "address": "0x0069cc3c",
+              "old_word": "0xeafffffe"
+            }
+          ]
+        },
+        {
+          "kind": "reference-only",
+          "contract": "replacement/root_task/StageTelemetryMain.hs",
+          "requirement": "`stackGuardThunkWords`: six words in K2's retired fill `[0x4b41c,0x4b434)` that read the failing task id at `0x828094` and raise the owned panic as unit `0x10`."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "witness-04",
+      "shim": "Owned panic: `svc #0x57544e` in `panic/lib.rs`, raised by the leaf's test terminal and by every unit that links `xm1_witness_panic`",
+      "kind": "retained stock seam in assembly",
+      "other_side": "the stock SVC vectors (`0x401b4`, `0xd01b4`), which enter the exception dispatchers as class 2 for any nonzero immediate",
+      "owned": "no",
+      "removal": "the SVC vectors are owned",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/witness:witness-k",
+          "kind": "publication",
+          "symbols": [
+            "xm1_witness_tick"
+          ],
+          "contract": "replacement/witness/BUILD.bazel",
+          "requirement": "The panic crate is linked into the image: the unit id is in r0 and the line in r1 at the `svc`."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "witness-05",
+      "shim": "Stock state read by absolute address (`src/bus.rs`, `src/forms/k.rs`, `src/forms/c1.rs`)",
+      "kind": "guest-memory layout view",
+      "other_side": "the stock kernel cells, task tables, exception records, IRQ frame and startup-gate words",
+      "owned": "partly",
+      "removal": "each word is read from an owned structure",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/witness:witness-k",
+          "kind": "layout",
+          "symbols": [
+            "xm1_witness_fault",
+            "xm1_witness_tick"
+          ],
+          "contract": "replacement/witness/witness-k.ld",
+          "requirement": "Kernel: tick cell `0x400c0800`, global lock `0x400c0804`, running tasks `0x40054760`/`0x400e4720`, tick now `0x40054770`/`0x400e4730`, timer counts `0x40054778`/`0x400e4738`, dispatch enabled `0x40054764`, handler context `0x400545a4`, reschedule `0x400546d8`/`0x400e4698`, 56-byte task records at `0x4005ff0c`/`0x400efecc`, channel `0x3b` count `0x4005a760`, last error `0x40a0f82c`."
+        },
+        {
+          "image": "//replacement/witness:witness-k",
+          "kind": "layout",
+          "symbols": [
+            "xm1_witness_fault",
+            "xm1_witness_tick"
+          ],
+          "contract": "replacement/witness/witness-k.ld",
+          "requirement": "Exceptions and interrupts: records `0x4004f118`/`0x400df0d8`, the vector's 16-word frame and banked lr, and the IRQ entry's frame through `0x70001ffc` or the nested callback's stack. Startup gate: completion mask `0x409570ac`, machine halfwords `0x40972e8a`, `0x40972e8c`, `0x40972e8e`, `0x40972e92`, pool cursor `0x4089ea98`, diagnostic stream `0x40a5b5ec`."
+        },
+        {
+          "kind": "reference-only",
+          "contract": "replacement/witness/witness-c1-a.ld",
+          "requirement": "The C1 form also reads the shared syslog ring's write index `0x400a081e`. Its link is declared by the C1 composition."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "witness-06",
+      "shim": "Devices shared with stock (`src/bus.rs`, `src/fault.rs`): the lamp port `0xfff893c0`, written; the tick timer's count `0xfff91000` and reload `0xfff91004`, read",
+      "kind": "guest-memory layout view",
+      "other_side": "stock's GPIO15 writers (`0x6a486c`, `0x6a48c4`) and the stock tick timer (`0x40bb4..0x40c44`)",
+      "owned": "no",
+      "removal": "the lamp and the tick timer have owned drivers",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/witness:witness-k",
+          "kind": "layout",
+          "symbols": [
+            "xm1_witness_fault",
+            "xm1_witness_tick"
+          ],
+          "contract": "replacement/witness/witness-k.ld",
+          "requirement": "Lamp stores are the mask-write words `0x40000` (lit) and `0x40004` (dark) of pin 2."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}

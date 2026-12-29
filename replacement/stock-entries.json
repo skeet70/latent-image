@@ -3137,4 +3137,8 @@
   {"address":"0x012524a0","c":"exact","name":"playback_transfer_clear_display","sha256":"b92916fe8f53fca2bb00709c57556a16f2fa83a06e167cd696bd0e58ea67fd0e","size":"0x00000030","stack_words":4}
  ],
  "words": [
+  {"address":"0x00040b58","word":"0xe8bd8800"},
+  {"address":"0x00040cf4","word":"0xeb00025b"},
+  {"address":"0x000d0cf4","word":"0xeb00025b"},
+  {"address":"0x0069cc3c","word":"0xeafffffe"}
  ]}
