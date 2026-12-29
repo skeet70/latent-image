@@ -8,7 +8,7 @@ import Control.Monad (forM_, unless, when)
 import Data.Aeson (object, (.=), encode)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as BL
-import Data.Maybe (catMaybes, isJust)
+import Data.Maybe (isJust)
 import Data.List (intercalate, sort)
 import Data.Word (Word32)
 import Numeric (readHex)
@@ -107,8 +107,8 @@ main = do
   helperTable <- traverse readFile helperSymbols
   stagedA <- case (stagedFfboot, stagedTable) of
     (Just _, Just table) -> do
-      -- K7b and K9: `--staged-lifecycle-symbols` and `--staged-scheduler-symbols` add each slice's bank body.
-      sliceTables <- mapM B.readFile . catMaybes =<< mapM optional ["--staged-lifecycle-symbols", "--staged-scheduler-symbols"]
+      -- K7b and K9: `--staged-lifecycle-symbols` and `--staged-scheduler-symbols` (repeated) add each slice's bank body.
+      sliceTables <- mapM B.readFile =<< repeatedPaths ["--staged-lifecycle-symbols", "--staged-scheduler-symbols"]
       Just <$> stagedImage ownedABytes table helperTable sliceTables
     (Just _, Nothing) -> failH "--staged-ffboot needs --staged-symbols"
     _ -> pure Nothing
@@ -311,6 +311,12 @@ readPlacements path = either fail pure . Agg.parsePlacements =<< B.readFile path
 
 readCarriers :: FilePath -> IO Agg.CarrierUnion
 readCarriers path = either fail pure . Agg.parseCarrierUnion =<< B.readFile path
+
+-- | Every value of each flag, flag by flag.
+repeatedPaths :: [String] -> IO [FilePath]
+repeatedPaths flags = do
+  arguments <- getArgs
+  pure [value | flag <- flags, (key, value) <- zip arguments (drop 1 arguments), key == flag]
 
 optional :: String -> IO (Maybe FilePath)
 optional flag = do

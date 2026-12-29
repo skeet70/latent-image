@@ -36,7 +36,7 @@ fromAcquireSites :: AcquireSites -> [Word32]
 fromAcquireSites (AcquireSites sites) = S.toAscList sites
 
 -- | The sites in code images given as (load address, bytes): each `bl` to the acquire, and each `blx` of a register last
--- loaded from a context record's acquire slots, `+0xc` and `+0x18`.
+-- loaded from a context record's acquire slots, `+0xc` and `+0x18`, or from a lock record's, `+4`, with that record in r0.
 acquireSitesIn :: [(Word32, B.ByteString)] -> AcquireSites
 acquireSitesIn = AcquireSites . S.fromList . concatMap within
   where
@@ -49,9 +49,17 @@ acquireSitesIn = AcquireSites . S.fromList . concatMap within
           | otherwise = False
           where
             word = wordAt index
-        loadsAcquire register before = case filter (writes register) (map wordAt before) of
-          word : _ -> word .&. 0x0ff00000 == 0x05900000 && word .&. 0xfff `elem` [0xc, 0x18]
-          [] -> False
+        -- `before` runs back from the call.
+        loadsAcquire register before = case break (writes register) (map wordAt before) of
+          (between, load : _)
+            | load .&. 0x0ff00000 /= 0x05900000 -> False
+            | load .&. 0xfff `elem` [0xc, 0x18] -> True
+            | load .&. 0xfff == 4 -> passes ((load `shiftR` 16) .&. 0xf) between
+          _ -> False
+        -- Whether r0 at the call is the record the load read: moved from its base after the load, or the base itself.
+        passes record between = case filter (writes 0) between of
+          word : _ -> word .&. 0x0fffffff == 0x01a00000 .|. record
+          [] -> record == 0
     signed value = if value .&. 0x2000000 /= 0 then value .|. 0xfc000000 else value
     -- A word load or a data-processing result into the register.
     writes register word =

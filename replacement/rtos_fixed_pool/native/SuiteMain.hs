@@ -10,7 +10,7 @@ import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as BL
 import qualified Data.Map.Strict as M
 import Data.List (intercalate, sort)
-import Data.Maybe (catMaybes, isJust)
+import Data.Maybe (isJust)
 import Data.Word (Word32)
 import Numeric (readHex)
 import Emulation.CachedNativeBatch (defaultNativeCacheRoot)
@@ -85,8 +85,8 @@ main = do
     then do
       helperTable <- traverse readFile =<< optional "--staged-helper-symbols"
       table <- readFile symbolsA
-      -- K7b and K9: `--staged-lifecycle-symbols` and `--staged-scheduler-symbols` add each slice's bank body.
-      sliceTables <- mapM B.readFile . catMaybes =<< mapM optional ["--staged-lifecycle-symbols", "--staged-scheduler-symbols"]
+      -- K7b and K9: `--staged-lifecycle-symbols` and `--staged-scheduler-symbols` (repeated) add each slice's bank body.
+      sliceTables <- mapM B.readFile =<< repeatedPaths ["--staged-lifecycle-symbols", "--staged-scheduler-symbols"]
       stagedImage ownedABytes loaderABytes ownedASymbols table helperTable sliceTables
     else ownedImage DomainA ownedABytes ownedASymbols placementsA carriers bank
   ownedBImage <- case (ownedBBytes, ownedBSymbols) of
@@ -368,6 +368,12 @@ stagedImage ffboot loader symbols table helperTable sliceTables = do
         (failH "the K5 symbols do not name five 16-byte entry stubs at the helper entries")
       pure (stubs', [(0x444e4, 0x150), (0x44744, 0x27c)], Just helperBody)
   pure (Image base (slice base (fromIntegral (B.length loader))) [] [] [] 0 bank (Just (Staged (spans ++ stubs) (runs ++ helperRuns) helperBank sliceBanks)))
+
+-- | Every value of each flag, flag by flag.
+repeatedPaths :: [String] -> IO [FilePath]
+repeatedPaths flags = do
+  arguments <- getArgs
+  pure [value | flag <- flags, (key, value) <- zip arguments (drop 1 arguments), key == flag]
 
 optional :: String -> IO (Maybe FilePath)
 optional flag = do

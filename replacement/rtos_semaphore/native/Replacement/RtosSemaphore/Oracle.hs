@@ -1309,9 +1309,11 @@ caseSpec contract facts executing role loader owned one
     functionSpans
       -- K1's owned timer is one function over its extent: stock's helper starts inside it are not K1's.
       | role == OwnedRole, Just staged <- imageStaged owned = disjoint (stagedSpans staged
-          ++ [extent | extent <- retained executing ++ extra, not (any (overlaps extent) (timerExtent : stagedRuns staged))]
-          ++ [timerExtent])
+          ++ [extent | extent <- retained executing ++ extra, not (any (overlaps extent) (timerExtent : dispatcherExtent : stagedRuns staged))]
+          ++ [timerExtent, dispatcherExtent])
       | otherwise = ownedSpans executing role owned ++ preserved ++ placementFunctions
+    -- No-save and select, which K10 falls through where stock starts a helper at `0x436ac`.
+    dispatcherExtent = if executing == DomainA then (0x43688, 0xa0) else (0xd3688, 0xa0)
     timerExtent = if executing == DomainA then (0x44a50, 0x4dc) else (0xd4a10, 0x4dc)
     -- The union of the spans, cut at every span start.
     disjoint spans =

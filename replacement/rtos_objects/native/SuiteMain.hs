@@ -9,7 +9,6 @@ import Data.Aeson (object, (.=), encode)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as BL
 import Data.List (intercalate, isPrefixOf, sort)
-import Data.Maybe (catMaybes)
 import Data.Word (Word32)
 import Emulation.CachedNativeBatch (defaultNativeCacheRoot)
 import Emulation.Sha256 (sha256File, sha256Hex)
@@ -62,9 +61,9 @@ main = do
   helperSymbols <- optional "--staged-helper-symbols"
   helperTable <- traverse readFile helperSymbols
   taskTable <- traverse readFile =<< optional "--staged-task-symbols"
-  -- K7b and K9: `--staged-lifecycle-symbols` and `--staged-scheduler-symbols` add each slice's bank body; their entry
+  -- K7b and K9: `--staged-lifecycle-symbols` and `--staged-scheduler-symbols` (repeated) add each slice's bank body; their entry
   -- veneers lie in stock extents the suite already lists.
-  sliceTables <- mapM B.readFile . catMaybes =<< mapM optional ["--staged-lifecycle-symbols", "--staged-scheduler-symbols"]
+  sliceTables <- mapM B.readFile =<< repeatedPaths ["--staged-lifecycle-symbols", "--staged-scheduler-symbols"]
   stagedA <- case (stagedFfboot, stagedSymbols) of
     (Just ffboot, Just symbols) -> do
       bytes <- B.readFile ffboot
@@ -362,6 +361,12 @@ required flag = do
   case [value | (key,value) <- zip arguments (drop 1 arguments), key == flag] of
     [] -> failH (flag ++ " is required and needs a value")
     values -> pure (last values)
+
+-- | Every value of each flag, flag by flag.
+repeatedPaths :: [String] -> IO [FilePath]
+repeatedPaths flags = do
+  arguments <- getArgs
+  pure [value | flag <- flags, (key, value) <- zip arguments (drop 1 arguments), key == flag]
 
 optional :: String -> IO (Maybe FilePath)
 optional flag = do
