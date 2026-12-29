@@ -12317,7 +12317,7 @@
     "artifacts": [
       "private-data/scratch/OutputEdge/runs/20261211T082902Z-body-b-lw1r-facts/result/facts.json",
       "private-data/scratch/OutputEdge/runs/20261211T082902Z-body-b-lw1r-facts/result/inputs.sha256",
-      "private-data/scratch/CameraSession/results.md",
+      "private-data/scratch/OutputEdge/frozen/camera-session-results-420c6e1a.md",
       "private-data/read-plans/lens-words-4.json",
       "private-data/sessions/20261211T041536Z-body-b-lw1r-nolens/journal.v1",
       "private-data/sessions/20261211T041536Z-body-b-lw1r-soak/journal.v1",
@@ -13425,7 +13425,7 @@
       "private-data/scratch/OwnedPlainProgress/runs/20261218T201532Z-play-four-workers-transport-rehearsal/result/plan.json",
       "private-data/scratch/OwnedPlainProgress/runs/20261218T201532Z-play-four-workers-transport-rehearsal/result/inputs.txt",
       "private-data/scratch/OwnedPlainProgress/body-b-play-workers-packet.md",
-      "private-data/scratch/CameraSession/results.md"
+      "private-data/scratch/OutputEdge/frozen/camera-session-results-420c6e1a.md"
     ],
     "facts": [
       {"name":"firmware_sha256","path":"private-data/scratch/CameraSession/runs/20261219T015121Z-play-candidate-validated/result/verified.json","pointer":["ffboot_sha256"],"expected":"ebcf599a989033cfe3125b581597caaa0357ba39599fb16f48604ba10abe33e0"},
@@ -13480,7 +13480,7 @@
       "private-data/scratch/OwnedPlainProgress/runs/20261218T233900Z-aligned-startup-journal-complete/result/verdict.json",
       "private-data/scratch/OwnedPlainProgress/runs/20261218T233900Z-aligned-startup-journal-complete/result/native-application.json",
       "private-data/scratch/OwnedPlainProgress/runs/20261218T233900Z-aligned-startup-journal-complete/result/layout.json",
-      "private-data/scratch/CameraSession/results.md",
+      "private-data/scratch/OutputEdge/frozen/camera-session-results-420c6e1a.md",
       "private-data/scratch/OwnedPlainProgress/body-b-startup-journal-packet.md"
     ],
     "facts": [
@@ -13555,7 +13555,7 @@
       "private-data/scratch/CameraSession/frozen/prepare-sd-boot-card-48952c4c",
       "private-data/scratch/OwnedPlainProgress/runs/20261218T095350Z-resident-last-commands-admit/result/verdict.json",
       "private-data/scratch/OwnedPlainProgress/body-b-resident-transactions-packet.md",
-      "private-data/scratch/CameraSession/results.md"
+      "private-data/scratch/OutputEdge/frozen/camera-session-results-420c6e1a.md"
     ],
     "facts": [
       {"name":"firmware_sha256","path":"private-data/scratch/CameraSession/runs/20261219T022506Z-transactions-candidate-validated/result/verdict.json","pointer":["ffboot_sha256"],"expected":"6ec67750368f7f14c92f5e0b92d856bf507bda94d1ee7419514aba5d3be3698c"},
@@ -13620,7 +13620,7 @@
       "private-data/scratch/CameraSession/runs/20261219T030218Z-j002-stock-restoration/result/verdict.txt",
       "private-data/scratch/OwnedPlainProgress/runs/20261219T022037Z-j002-complete/result/recovery.json",
       "private-data/scratch/OwnedPlainProgress/inputs/startup-workers-j002-e84af785/layout.json",
-      "private-data/scratch/CameraSession/results.md",
+      "private-data/scratch/OutputEdge/frozen/camera-session-results-420c6e1a.md",
       "private-data/scratch/OwnedPlainProgress/body-b-startup-workers-j002-packet.md"
     ],
     "facts": [
@@ -13746,7 +13746,7 @@
       "private-data/scratch/S1Integrate/runs/20261219T035942Z-s1-play/result/startup-slot-b.bin",
       "private-data/scratch/CameraSession/runs/20261219T030059Z-j002-card-post/result/journal.json",
       "private-data/scratch/OwnedPlainProgress/body-b-s1-packet.md",
-      "private-data/scratch/CameraSession/results.md"
+      "private-data/scratch/OutputEdge/frozen/camera-session-results-420c6e1a.md"
     ],
     "facts": [
       {"name":"firmware_sha256","path":"private-data/scratch/CameraSession/runs/20261219T204802Z-s1-candidate-validated/result/verified.json","pointer":["ffboot_sha256"],"expected":"d971113252041db117ff2bf1a680f2ee95eeccca4eb9020ca5491427e04e05cb"},
