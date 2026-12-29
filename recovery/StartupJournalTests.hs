@@ -282,7 +282,7 @@ main = do
         (0xb20100, 0x3150464f), (0xb20200, 0x31504b54)]
       stockWords = [(0x4dad4, 0xffffffff), (0x4004f118, 0x11), (0x400df0d8, 0x22)]
       layout = RowLayout 0xb20800 0xb20804 0xb20a00 0xe1c 0xffc
-        [(0x40b18000, 0x40b18810), (0x40b1a000, 0x40b1a920), (0x40b1e000, 0x40b1e880), (0x40b20000, 0x40b20a00),
+        [(0x40b18000, 0x40b18810), (0x40b1a000, 0x40b1a920), (0x40b1e000, 0x40b1e880), (0x40b20000, 0x40b20c00),
          (0x4dad4, 0x4dad8), (0x4004f118, 0x4004f11c), (0x400df0d8, 0x400df0dc)]
       tableOf pages controls = either error id (buildTable layout pages controls)
       memoryWith table address
@@ -369,18 +369,34 @@ main = do
       && contains "\"diagnostic_at_arm\":\"0xa01234\"" value) (text (field "witness" kd1Slot)) == Just True)
   expect "K7a's pages still decode beside KD1's groups"
     (all (\name -> field name kd1Slot /= Nothing) pageFields)
-  -- K7c: 31 creates entered and 30 published, the last of them slot 58; the create of slot 59 entered and never
-  -- returned; one create met a live record.
-  let recordGroups = [page | page <- catalog, pageName page `elem` ["task_services", "task_records"]]
-      recordTable = either error id (buildTable layout recordGroups [])
-      recordSlot entered = layoutSlot 7 0x5e4 2 7 10 [] [] (0, 0, []) (0x32425453 : replicate (0x370 `div` 4 - 1) 0 ++ sampled ++ [0]
-        ++ concat [span' (read' entered) address bytes | Row address bytes <- tableRows recordTable])
-      read' entered address = fromMaybe (memoryWith recordTable address) (lookup address (zip [0x40b20400, 0x40b20404 ..]
-        [0x31505254, 9, 31, 30 `shiftL` 16 .|. 58, 1 `shiftL` 24 .|. entered, 1 `shiftL` 24 .|. 58, 1 `shiftL` 24, 0 :: Word32]))
-      recordsField = text . field "task_records"
+  -- KD2: KD1's groups, then K7c, K9 and K10, in a slot whose keep-first ring holds 43 records. K7c entered 31 creates
+  -- and published 30, the last of them slot 58; the create of slot 59 entered and never returned; one create met a live
+  -- record. K9's last call inserted slot 72 at priority 6. K10's last switch left slot 59's record from an IRQ exit.
+  let kd2Words entered =
+        [ (0x40b20400, 0x31505254), (0x40b20404, 9), (0x40b20408, 31), (0x40b2040c, 30 `shiftL` 16 .|. 58)
+        , (0x40b20410, 1 `shiftL` 24 .|. entered), (0x40b20414, 1 `shiftL` 24 .|. 58), (0x40b20418, 1 `shiftL` 24), (0x40b2041c, 0)
+        , (0x40b20b00, 0x31504353), (0x40b20b08, 1 .|. (71 * 56) `shiftL` 5 .|. 6 `shiftL` 18), (0x40b20b14, 40), (0x40b20b4c, 2)
+        , (0x40b20a00, 0x31505344), (0x40b20a08, 3 `shiftL` 24 .|. (0x05ff0c + 58 * 56)), (0x40b20a0c, 21), (0x40b20a18, 900), (0x40b20a34, 5) ]
+      kd2Layout keepFirst = kd1Layout { layoutRows = 0xe1c - (64 - keepFirst) * 16 }
+      kd2Table = either error id (buildTable (kd2Layout 43) catalog [])
+      kd2Memory entered address = fromMaybe (memoryWith kd2Table address) (lookup address (kd2Words entered ++ kd1Words))
+      kd2Slot entered = capacitySlot 43 7 (0x404 + 816) 2 7 10 [] [] (0, 0, []) (0x32425453 : replicate (0x370 `div` 4 - 1) 0
+        ++ sampled ++ [0] ++ concat [span' (kd2Memory entered) address bytes | Row address bytes <- tableRows kd2Table])
+      kd2Holds name fields = fmap (\value -> all (`contains` value) fields) (text (field name (kd2Slot 59))) == Just True
+  expect "KD2's table fills 812 of the 816 bytes a 43-record keep-first ring leaves"
+    (rowsBudget (kd2Layout 43) (tableRows kd2Table) == (812, 816))
+  expect "KD2's table is refused beside a 53-record and a 44-record keep-first ring"
+    (all (\keepFirst -> contains "fill 812 bytes" (either id (const "") (buildTable (kd2Layout keepFirst) catalog []))) [53, 44])
   expect "a create that entered and never returned is named in progress, with the counts and differences"
-    (fmap (\value -> contains "\"in_progress\":true" value && contains "\"creates\":31" value && contains "\"last_created_slot\":58" value
-      && contains "\"create_live_record\":1" value && contains "\"slot\":59" value) (recordsField (recordSlot 59)) == Just True)
-  expect "a returned create is not in progress" (fmap (contains "\"in_progress\":false") (recordsField (recordSlot 58)) == Just True)
-  expect "a table without the task-record page has no task-record fields" (field "task_records" kd1Slot == Nothing)
+    (kd2Holds "task_records" ["\"in_progress\":true", "\"creates\":31", "\"last_created_slot\":58", "\"create_live_record\":1", "\"slot\":59"])
+  expect "a returned create is not in progress"
+    (fmap (contains "\"in_progress\":false") (text (field "task_records" (kd2Slot 58))) == Just True)
+  expect "K9's stall span names the last list change, its task and priority"
+    (kd2Holds "scheduler" ["\"last_counter\":\"insert-selected\"", "\"last_slot\":72", "\"last_priority\":6", "\"insert-selected\":40", "\"other\":2"])
+  expect "K10's stall span names the last switch's reason and the task it left"
+    (kd2Holds "dispatch" ["\"last_switch\":\"irq\"", "\"last_task\":\"0x40060bbc\"", "\"control\":21", "\"irq-switch\":900", "\"null-lock-repair\":5"])
+  expect "KD1's groups still decode beside KD2's"
+    (all (\name -> field name (kd2Slot 59) /= Nothing) (pageFields ++ ["lifecycle", "cyclic", "core1_regions", "witness"]))
+  expect "a table without the KD2 pages has none of their fields"
+    (all (\name -> field name kd1Slot == Nothing) ["task_records", "scheduler", "dispatch"])
   putStrLn "startup journal tests passed"

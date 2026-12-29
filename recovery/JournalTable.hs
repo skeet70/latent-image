@@ -51,7 +51,12 @@ catalog =
   -- Witness core 0's block: the magic, the lamp store count, the trigger bits and the diagnostic stream word at the arm.
   , Page "witness" 0xb20600 0x100 0x314e5457 [(0x000, 4), (0x01c, 4), (0x038, 4), (0x044, 4)] uncached
   -- K7c `task_record_progress`: the whole page, from the magic and build id through the difference bytes.
-  , Page "task_records" 0xb20400 0x20 0x31505254 [(0x000, 0x20)] uncached ]
+  , Page "task_records" 0xb20400 0x20 0x31505254 [(0x000, 0x20)] uncached
+  -- K9 `scheduler_progress`: the magic and build id, `LAST` (the stall span), then the 15 outcome counts and `OTHER`.
+  , Page "scheduler" 0xb20b00 0x50 0x31504353 [(0x000, 0x08), (0x008, 0x04), (0x010, 0x40)] uncached
+  -- K10 `dispatch_progress`: the magic and build id, `LAST` (the stall span's first word) and `CONTROL`, then the ten
+  -- route counts.
+  , Page "dispatch" 0xb20a00 0x100 0x31505344 [(0x000, 0x08), (0x008, 0x08), (0x010, 0x28)] uncached ]
 
 -- | Domain A's VFP owner word through its cached address (core 0 writes it through the write-back cache), then the
 -- exception-record class words of domains A and B through the uncached alias.

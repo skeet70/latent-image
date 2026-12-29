@@ -275,13 +275,13 @@ pub mod journal_rows {
     /// `core1_regions`' settled record `[DONE, SAMPLED)`, written by core 1 through the uncached alias.
     pub const CORE1_SETTLED: u32 =
         ALIAS | (super::core1_regions::BASE + super::core1_regions::SETTLED + super::core1_regions::DONE);
-    /// Through the uncached alias: the K2 to K4 counter pages and the run from K5's page through the table. Then the
+    /// Through the uncached alias: the K2 to K4 counter pages and the run from K5's page through K9's. Then the
     /// three single words and the core-1 settled record's head.
     pub const WINDOWS: [[u32; 2]; 8] = [
         [ALIAS | super::queue_progress::BASE, ALIAS | (super::queue_progress::BASE + super::queue_progress::BYTES)],
         [ALIAS | super::semaphore_progress::BASE, ALIAS | (super::semaphore_progress::BASE + super::semaphore_progress::BYTES)],
         [ALIAS | super::flag_progress::BASE, ALIAS | (super::flag_progress::BASE + super::flag_progress::BYTES)],
-        [ALIAS | super::helper_progress::BASE, ALIAS | TABLE_END],
+        [ALIAS | super::helper_progress::BASE, ALIAS | (super::scheduler_progress::BASE + super::scheduler_progress::BYTES)],
         [VFP_OWNER_A, VFP_OWNER_A + 4],
         [EXCEPTION_CLASS[0], EXCEPTION_CLASS[0] + 4],
         [EXCEPTION_CLASS[1], EXCEPTION_CLASS[1] + 4],

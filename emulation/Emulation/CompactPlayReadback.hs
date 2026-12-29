@@ -42,7 +42,9 @@ readReceipt bridge directory file scope = do
                                                 , RouteWindow 11 (core1SettledAddress + core1RecordBytes) core1TailBytes
                                                     "core-1 MPU regions, settled sample log"
                                                 , RouteWindow 12 witnessWindowAddress witnessWindowBytes "witness core-0 block"
-                                                , RouteWindow 13 recordWindowAddress recordWindowBytes "owned task-record counters" ])
+                                                , RouteWindow 13 recordWindowAddress recordWindowBytes "owned task-record counters"
+                                                , RouteWindow 14 dispatchWindowAddress dispatchWindowBytes "owned dispatcher counters"
+                                                , RouteWindow 15 schedulerWindowAddress schedulerWindowBytes "owned scheduler-core counters" ])
         FilesAndDecode -> (224, 164, qualifyCompactPlay, [])
       alias = fromIntegral base + 0x40000000
       windows = [ RouteWindow 0 0x40aca400 32 "fixed boot header"
@@ -108,6 +110,16 @@ witnessWindowBytes = 0x80
 recordWindowAddress, recordWindowBytes :: Int
 recordWindowAddress = 0x40b20400
 recordWindowBytes = 0x20
+
+-- | `xm1_trace_wire::dispatch_progress` `[BASE, BASE + WINDOW_BYTES)` through the uncached alias.
+dispatchWindowAddress, dispatchWindowBytes :: Int
+dispatchWindowAddress = 0x40b20a00
+dispatchWindowBytes = 0x38
+
+-- | `xm1_trace_wire::scheduler_progress` `[BASE, BASE + WINDOW_BYTES)` through the uncached alias.
+schedulerWindowAddress, schedulerWindowBytes :: Int
+schedulerWindowAddress = 0x40b20b00
+schedulerWindowBytes = 0x50
 
 -- | `xm1_trace_wire::core1_regions` `BASE + SETTLED` through the uncached alias, and `RECORD_BYTES`; `[SEEN, BYTES)`
 -- follows.

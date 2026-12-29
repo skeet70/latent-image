@@ -84,6 +84,17 @@ lifecycleCounters =
   , "handler-release-refused", "handler-release-released", "handler-release-abandoned"
   , "delay-armed", "timeout-object", "timeout-sleep", "timeout-abandoned", "delay-elapsed" ]
 
+-- | `xm1_trace_wire::scheduler_progress` and `dispatch_progress` `COUNTERS`.
+schedulerCounters, dispatchCounters :: [String]
+schedulerCounters =
+  [ "insert-kept", "insert-selected", "insert-lost", "insert-demoted"
+  , "remove-kept", "remove-next", "remove-found", "remove-idle"
+  , "reset", "prepare-kept", "prepare-selected", "requeue"
+  , "rotate-short", "rotate-kept", "rotate-selected" ]
+dispatchCounters =
+  [ "save-switch", "save-discard", "irq-switch", "irq-discard", "irq-same", "irq-disabled", "doorbell"
+  , "first-entry", "null-selection", "null-lock-repair" ]
+
 wordAt :: B.ByteString -> Int -> Word32
 wordAt bytes at = sum [fromIntegral (B.index bytes (at + i)) * 256 ^ i | i <- [0 .. 3 :: Int]]
 
@@ -353,7 +364,9 @@ stateJson block = object (
   ++ ["lifecycle" .= lifecycleJson words_ | (name, True, words_) <- tableGroups, name == "lifecycle"]
   ++ ["cyclic" .= cyclicJson words_ | (name, True, words_) <- tableGroups, name == "cyclic"]
   ++ ["witness" .= witnessJson words_ | (name, True, words_) <- tableGroups, name == "witness"]
-  ++ ["task_records" .= taskRecordsJson words_ | (name, True, words_) <- tableGroups, name == "task_records"])
+  ++ ["task_records" .= taskRecordsJson words_ | (name, True, words_) <- tableGroups, name == "task_records"]
+  ++ ["scheduler" .= schedulerJson words_ | (name, True, words_) <- tableGroups, name == "scheduler"]
+  ++ ["dispatch" .= dispatchJson words_ | (name, True, words_) <- tableGroups, name == "dispatch"])
   where
     at :: Int -> Word32
     at offset = if offset `div` 4 < length block then block !! (offset `div` 4) else 0
@@ -383,7 +396,8 @@ stateJson block = object (
       , "last_counter" .= lifecycleName (last' .&. 0x1f), "last_slot" .= (((last' `shiftR` 5) .&. 0x1fff) `div` 56 + 1)
       , "last_value" .= (last' `shiftR` 18)
       , "counts" .= object [K.fromString name .= nth words_ (3 + i) | (i, name) <- zip [0 ..] (lifecycleCounters ++ ["other"])] ]
-    lifecycleName index = if fromIntegral index < length lifecycleCounters then lifecycleCounters !! fromIntegral index else "other"
+    lifecycleName index = nameOf lifecycleCounters index
+    nameOf names index = if fromIntegral index < length names then names !! fromIntegral index else "other"
     -- K8's magic, call bytes (create, delete, start, stop), expiries of slots without a row and control count.
     cyclicJson words_ = let calls = nth words_ 1 in object
       [ "page" .= (nth words_ 0 == 0x31505943), "creates" .= (calls .&. 0xff), "deletes" .= ((calls `shiftR` 8) .&. 0xff)
@@ -420,6 +434,24 @@ stateJson block = object (
     recordDifferences =
       [ "id_out_of_range", "priority_out_of_range", "stack_bytes_wrap", "create_live_record"
       , "create_stale_binding", "delete_live_record", "delete_stale_binding", "delete_missing_definition" ]
+    -- K9's magic, build, `LAST` (counter index, task slot, priority after the call), then its 15 counts and `OTHER`.
+    schedulerJson words_ = let last' = nth words_ 2 in object
+      [ "page" .= (nth words_ 0 == 0x31504353), "build" .= nth words_ 1
+      , "last_counter" .= nameOf schedulerCounters (last' .&. 0x1f), "last_slot" .= (((last' `shiftR` 5) .&. 0x1fff) `div` 56 + 1)
+      , "last_priority" .= (last' `shiftR` 18)
+      , "counts" .= object [K.fromString name .= nth words_ (3 + i) | (i, name) <- zip [0 ..] (schedulerCounters ++ ["other"])] ]
+    -- K10's magic, build, `LAST` (the left task's record, its top byte the switch reason), control count and ten counts.
+    dispatchJson words_ = let last' = nth words_ 2 in object
+      [ "page" .= (nth words_ 0 == 0x31505344), "build" .= nth words_ 1
+      , "last_switch" .= switchName (last' `shiftR` 24)
+      , "last_task" .= hex (if last' == 0 then 0 else 0x40000000 + (last' .&. 0xffffff)), "control" .= nth words_ 3
+      , "counts" .= object [K.fromString name .= nth words_ (4 + i) | (i, name) <- zip [0 ..] dispatchCounters] ]
+    switchName reason = case reason of
+      1 -> "save" :: String
+      2 -> "save-discard"
+      3 -> "irq"
+      4 -> "irq-discard"
+      _ -> "none"
     rowsJson = object
       [ "group_word" .= hex groups, "pages" .= [pageName (rowsPage p) | p <- pageRows, rowsInTable p]
       , "skipped" .= at 0x400 ]
