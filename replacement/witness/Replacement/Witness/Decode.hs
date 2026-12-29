@@ -258,6 +258,10 @@ kindOf _ = Status
 boundedWait :: Word32
 boundedWait = 6
 
+-- | A pc whose bit 0 marks Thumb state.
+statePc :: Word32 -> String
+statePc w = hex (clearBit w 0) ++ (if testBit w 0 then " Thumb" else "")
+
 -- | The words of a bounded wait's frame (`spin::frame`) that arrived, by name.
 waitFields :: [Word32] -> [(String, String)]
 waitFields [] = []
@@ -278,7 +282,7 @@ waitFields (first : rest) =
       other -> hex other
     lock = holderText . lockHolder
     (names, shows')
-      | codeCore code == 1 = (["core_1_w2", "core_1_exception", "core_1_pc", "scheduler_lock_b", "object_lock_b"], [entry, show, hex, lock, lock])
+      | codeCore code == 1 = (["core_1_w2", "core_1_exception", "core_1_pc", "scheduler_lock_b", "object_lock_b"], [entry, show, statePc, lock, lock])
       | otherwise = (["holder_site", "waiter_site", "scheduler_lock_b", "object_lock_b"], [lock, lock, lock, lock])
     entry word = "class " ++ show (word `shiftR` 16) ++ " count " ++ show (word .&. 0xffff)
 
@@ -291,7 +295,7 @@ statusFields words' = concat (zipWith ($) readers words')
       [ \w -> [("status", hex w), ("guard_refused", if testBit w 21 then "yes" else "no")]
       , one "gate_states" hex
       , one "progress" hex
-      , \w -> [("interrupted_pc", hex (clearBit w 0) ++ (if testBit w 0 then " Thumb" else ""))]
+      , one "interrupted_pc" statePc
       , \w -> [("running_a", task 0xff0c (w .&. 0xffff)), ("selected_a", task 0xff0c (w `shiftR` 16))]
       , \w -> [("last_list_change", listChange (w .&. 0x7fff)), ("last_switch", switch (w `shiftR` 16))]
       , one "task_59_link" hex
