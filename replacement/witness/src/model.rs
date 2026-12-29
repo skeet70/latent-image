@@ -118,6 +118,8 @@ impl Bus for Machine {
         self.put(address, value);
     }
 
+    fn anchor(&mut self, address: u32) -> u32 { address }
+    fn reply_function(&mut self) -> u32 { crate::bus::SERVICE_REPLY + crate::bus::REPLY_FUNCTION }
     fn test_terminal(&mut self) {
         self.terminals.push(self.get(TICK_CELL));
     }

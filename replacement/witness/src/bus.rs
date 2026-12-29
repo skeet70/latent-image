@@ -5,6 +5,10 @@ pub trait Bus {
     fn load16(&mut self, address: u32) -> u16;
     fn load8(&mut self, address: u32) -> u8;
     fn store32(&mut self, address: u32, value: u32);
+    /// `address`, which the target keeps in one register instead of folding it into each access.
+    fn anchor(&mut self, address: u32) -> u32;
+    /// `SERVICE_REPLY + REPLY_FUNCTION`, held as `anchor` holds an address.
+    fn reply_function(&mut self) -> u32;
     /// The test terminal: `xm1_witness_panic::halt(Unit::Witness, witness_line::TEST_TERMINAL)` on the target, which
     /// does not return.
     fn test_terminal(&mut self);
@@ -39,6 +43,13 @@ pub const GLOBAL_LOCK_CORE0_IRQ: u32 = 0x11;
 
 /// The kernel tick cell, incremented by `0x40b50` on core index 0.
 pub const TICK_CELL: u32 = 0x400c_0800;
+/// The uncached alias of image 5's service reply buffer (`0x0146989c`). `0xd80a80` zeroes it for each host request, and
+/// `0xd803cc` (read-ram, opcode `0x200001`) writes the request's function and address back at `REPLY_FUNCTION` and
+/// `REPLY_ADDRESS`. `0xd7bfc4` cleans the calling core's D-cache before each USB DMA.
+pub const SERVICE_REPLY: u32 = 0x4146_989c;
+pub const REPLY_FUNCTION: u32 = 0x10;
+pub const REPLY_ADDRESS: u32 = 0x1c;
+
 /// The tick timer's up-counting count register, which stock `kernel_start_tick_timer` reads at `0x40bb4` and
 /// `0x40be8`; it reloads at `TIMER_RELOAD` once per tick (`0x40c40..0x40c44` stores reload 30000 to `0xfff91004`).
 pub const TIMER_COUNT: u32 = 0xfff9_1000;
