@@ -3296,6 +3296,8 @@ main = getArgs >>= \args -> case args of
   ["cold-root-image", "soak", parentBoot, parentSys, prefix] -> stageColdRootImage RootImage.Soak RootImage.RestoringExit Nothing parentBoot parentSys prefix
   ["cold-root-image", "soak-stock-exit-control", parentBoot, parentSys, prefix] -> stageColdRootImage RootImage.Soak RootImage.StockExit Nothing parentBoot parentSys prefix
   ["cold-root-image", "soak-task-panic", parentBoot, parentSys, prefix] -> rootControl RootImage.Soak RootImage.TaskPanic parentBoot parentSys prefix
+  ["cold-root-image", "owned-root-panic", parentBoot, parentSys, prefix] -> rootControl RootImage.Owned RootImage.RootPanic parentBoot parentSys prefix
+  ["cold-root-image", "soak-guard-damage", parentBoot, parentSys, prefix] -> rootControl RootImage.Soak RootImage.GuardDamage parentBoot parentSys prefix
   ["cold-root-image", "owned-guard-damage", parentBoot, parentSys, prefix] -> rootControl RootImage.Owned RootImage.GuardDamage parentBoot parentSys prefix
   ["cold-root-image", "soak-masked-panic", parentBoot, parentSys, prefix] -> rootControl RootImage.Soak RootImage.MaskedPanic parentBoot parentSys prefix
   ["cold-root-image", "soak-handler-panic", parentBoot, parentSys, prefix] -> rootControl RootImage.Soak RootImage.HandlerPanic parentBoot parentSys prefix

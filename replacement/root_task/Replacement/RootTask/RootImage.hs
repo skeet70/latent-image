@@ -14,7 +14,7 @@ module Replacement.RootTask.RootImage
   ) where
 
 import Control.Monad (forM, unless)
-import Data.Bits (shiftR, testBit, (.&.), (.|.))
+import Data.Bits (complement, shiftR, testBit, (.&.), (.|.))
 import qualified Data.ByteString as B
 import Data.List (sortOn)
 import Data.Word (Word32)
@@ -34,6 +34,7 @@ data Control
   = TaskPanic -- ^ Task 42 panics after 600 bursts, when the boot's lamp stream has ended.
   | MaskedPanic -- ^ Task 42 panics with IRQ masked.
   | HandlerPanic -- ^ The interrupt exit panics.
+  | RootPanic -- ^ Task 43 panics at its first message after 400 bursts, in live view, in place of the stack check.
   | GuardDamage -- ^ Task 42 clears the lowest word of Task 43's stack before each burst.
   | ThumbAbort -- ^ Task 42 loads from stock's no-access window at 0x1450000 in Thumb state.
   | ThumbService -- ^ Task 42 makes an svc in Thumb state.
@@ -52,6 +53,8 @@ controlWords control symbol imageWord = do
           [0xe59fc00c, 0xe59cc000, 0xe35c0f96, 0x359ff004, 0xea000001, burstCount, burst .|. 1] ++ panicking panics
         MaskedPanic -> 0xf10c0080 : panicking panics -- cpsid i
         HandlerPanic -> panicking panics
+        RootPanic -> -- ldr r12, [pc, #12]; ldr r12, [r12]; cmp r12, #400; bxlo lr; b past the word
+          [0xe59fc00c, 0xe59cc000, 0xe35c0f64, 0x312fff1e, 0xea000000, burstCount] ++ panicking panics
         GuardDamage -> -- ldr r12, [pc, #4]; str r12, [r12]; ldr pc, [pc]
           [0xe59fc004, 0xe58cc000, 0xe59ff000, taskStack, burst .|. 1]
         ThumbAbort -> [0xe3a00000, 0xe3400145] ++ inThumb 0xbf006800 -- mov r0, #0; movt r0, #0x145; ldr r0, [r0]; nop
@@ -62,7 +65,12 @@ controlWords control symbol imageWord = do
   unless (imageWord site == stays) (Left "the soak does not call its burst where the control replaces it")
   entry <- (.|. 0x01000000) <$> jump site start
   handler <- jump (exitStub + 20) start
-  pure (fill, [Change site stays entry | control /= HandlerPanic] ++ [Change (exitStub + 20) 0 handler | control == HandlerPanic])
+  check <- (.&. complement 1) <$> symbol "xm1_saclac_check_stack_guard"
+  unless (check .&. 3 == 0) (Left "the stack check is not at a word")
+  pure (fill, case control of
+    HandlerPanic -> [Change (exitStub + 20) 0 handler]
+    RootPanic -> [Change check (imageWord check) 0xf000f8df, Change (check + 4) (imageWord (check + 4)) start] -- ldr.w pc, [pc]
+    _ -> [Change site stays entry])
   where
     here = 0xffffffff -- the location's own address, a file name of no bytes
     burstCount = 0xbf19cc
@@ -77,7 +85,7 @@ imageStart = 0xb3e000
 -- | The admitted parent FFBOOT, and `root-image-fits-link.bin`.
 parentDigest, linkDigest :: String
 parentDigest = "6666a02117482a478b7dd23bf3bbc40aa4cefd6dd9ed797417fbe26571bfc2c8"
-linkDigest = "4248326d73d57b65aa2dd3a776d0d5fe4e95af9b5a7d368b537df690e4a70daf"
+linkDigest = "a2bae252c6d84fec080a530f96e6fe32093bae340623342b569cee4b44ae6178"
 
 -- | In the retired run "blocks", at its end; the held loops fill it from `0x4b518` up.
 exitStub, core1Stub :: Word32
