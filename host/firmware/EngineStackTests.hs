@@ -11,6 +11,7 @@ import qualified Data.ByteString.Char8 as C
 import Data.Either (isLeft)
 import Data.List (mapAccumL)
 import Data.Word (Word32)
+import CallbackStacks (callbackDepths, fits, parseCallbackStacks)
 import EngineStack
 import qualified StackWalk as W
 import System.Exit (exitFailure)
@@ -154,6 +155,13 @@ main = do
       -- push {r4, lr}; sub sp, #16; bl callee; add sp, #16; pop {r4, pc} | callee: push {r4-r7, lr}; pop {r4-r7, pc}
       thumbCalls = [0xb510, 0xb084, 0xf000, 0xf802, 0xb004, 0xbd10, 0xb5f0, 0xbdf0]
       thumbFunctions = [("root", base + 1, 12), ("callee", base + 13, 4)]
+      -- A callback `cb_root` and its callee, 44 bytes deep, on a stack that leaves `room`.
+      callbackStacks declared stack room = do
+        declaration <- parseEither parseCallbackStacks (object
+          [ "schema" .= (1 :: Int), "exported_prefix" .= ("cb_" :: String)
+          , "stacks" .= [object ["name" .= ("peer" :: String), "bytes" .= (100 + room :: Word32), "reserve" .= (100 :: Word32), "evidence" .= ("fixture" :: String)]]
+          , "callbacks" .= [object [key .= (name :: String), "stacks" .= [stack :: String]] | (key, name) <- declared] ])
+        map fits <$> callbackDepths (thumbImage thumbCalls [("cb_root", base + 1, 12), ("module6callee", base + 13, 4)]) inRuntime declaration
       cases =
         [ ("a frame adds its pushes, its reservation and its deepest callee", depthOf (root ++ callee) functions "root" == Right 44)
         , ("the path reports the deeper sibling rather than summing sibling frames",
@@ -231,6 +239,12 @@ main = do
         , ("a Thumb register call is in the inventory",
             (map (\site -> (transferSymbol site, transferOffset site, transferLinks site))
               <$> stackInventory (thumbImage [0xb510, 0x4798, 0xbd10] [("root", base + 1, 6)]) inRuntime Nothing "root") == Right [("root", 2, True)])
+        , ("a callback is held to the room its stack leaves",
+            callbackStacks [("symbol", "cb_root"), ("path", "6callee")] "peer" 44 == Right [True, True]
+              && callbackStacks [("symbol", "cb_root")] "peer" 43 == Right [False])
+        , ("an exported callback with no declared stack refuses", isLeft (callbackStacks [("path", "6callee")] "peer" 44))
+        , ("a declared callback the link lacks refuses", isLeft (callbackStacks [("symbol", "cb_root"), ("symbol", "cb_absent")] "peer" 44))
+        , ("a callback on an undeclared stack refuses", isLeft (callbackStacks [("symbol", "cb_root")] "other" 44))
         , ("a linker thunk charges its target and is no register transfer",
             let -- root: push {r4, lr}; b.w thunk | thunk: movw r12, #17; movt r12, #0xc4; bx r12 | callee: push {r4-r7, lr}; pop {r4-r7, pc}
                 image = thumbImage [0xb510, 0xf000, 0xb800, 0xf240, 0x0c11, 0xf2c0, 0x0cc4, 0x4760, 0xb5f0, 0xbdf0]

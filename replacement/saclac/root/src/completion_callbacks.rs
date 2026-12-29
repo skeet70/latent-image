@@ -39,13 +39,12 @@ pub fn calculated<B: Backend>(poster: &Poster<B>, machine: &impl Machine, source
 pub fn pipeline_statistics_progress<B: Backend>(poster: &Poster<B>, gate: &crate::statistics_results::ReportingGate) -> Result<(), PostError> {
     if !gate.is_open() { return Ok(()); }
     let route = xm1_saclac_interface::stock::peers::CALC;
-    let (operation, payload) = xm1_saclac_interface::stock::calc_payload(&xm1_saclac_interface::calc::CalcPayload::Release);
     let queue = MessageQueue::stock(QueueId::new(route.queue.number()).expect("calc queue"));
     poster.post(queue, Header {
-        operation: xm1_saclac_interface::stock::calc_operation(operation),
+        operation: xm1_saclac_interface::stock::calc_operation(xm1_saclac_interface::stock::CALC_RELEASE),
         sender: route.sender.byte(poster.running_task()),
         destination: route.queue.number(),
-    }, payload.bytes())
+    }, &[])
 }
 
 /// The f2c9c4 boundary: status plus three supplied words, regardless of status.

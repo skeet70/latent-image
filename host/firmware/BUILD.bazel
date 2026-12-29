@@ -1572,6 +1572,7 @@ haskell_library(
         "A32.hs",
         "ArmElf.hs",
         "BankAllowlist.hs",
+        "CallbackStacks.hs",
         "EngineStack.hs",
         "RenderStack.hs",
         "RegisterWalk.hs",
