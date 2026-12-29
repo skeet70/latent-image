@@ -11,11 +11,12 @@ import Data.Word (Word32)
 import Replacement.RootTask.GuardWindows (guardWindows)
 import Replacement.RootTask.ReadRam (Window (..))
 
-data PlayPlan = Kd1 | Rt1 | App1a deriving (Eq, Show, Enum, Bounded)
+data PlayPlan = Kd1 | Kd2 | Rt1 | App1a deriving (Eq, Show, Enum, Bounded)
 
 parsePlan :: String -> Maybe PlayPlan
 parsePlan name = case name of
   "kd1" -> Just Kd1
+  "kd2" -> Just Kd2
   "rt1" -> Just Rt1
   "app1a" -> Just App1a
   _ -> Nothing
@@ -46,6 +47,7 @@ playWindows plan receipt =
   , Window 0x40a5b040 0x80 "core-1 MPU regions, settled record"
   ] ++ case plan of
     Kd1 -> [ Window 0x40a5b0c0 0x30 "core-1 MPU regions, settled sample log", Window 0x40b20600 0x80 "witness core-0 block" ]
+    Kd2 -> guardedWindows (Window 0x40a5b0c0 0x30 "core-1 MPU regions, settled sample log") 0xb0
     Rt1 -> checkedWindows
     App1a -> checkedWindows ++
       -- `__resident_boundary_receipt_start`, 384 bytes in two requests; the media task's routing session.
@@ -55,10 +57,14 @@ playWindows plan receipt =
 
 -- | The windows of KD2 with the runtime-helper check.
 checkedWindows :: [Window]
-checkedWindows =
-  [ Window 0x40a5b0c0 (0x30 + 0x24) "core-1 MPU regions, settled sample log, and helper check"
-  -- `witness::page::core0::BYTES`; the page's `WINDOW_BYTES` exceeds one request.
-  , Window 0x40b20600 0xd4 "witness core-0 block"
+checkedWindows = guardedWindows (Window 0x40a5b0c0 (0x30 + 0x24) "core-1 MPU regions, settled sample log, and helper check") 0xd4
+
+-- | KD2's windows from the settled sample log on; the witness page's `WINDOW_BYTES` exceeds one request, so its length is
+-- `witness::page::core0::BYTES`.
+guardedWindows :: Window -> Int -> [Window]
+guardedWindows sampleLog blockBytes =
+  [ sampleLog
+  , Window 0x40b20600 blockBytes "witness core-0 block"
   , Window 0x40b20400 0x20 "owned task-record counters"
   , Window 0x40b20a00 0x38 "owned dispatcher counters"
   , Window 0x40b20b00 0x50 "owned scheduler-core counters" ]
