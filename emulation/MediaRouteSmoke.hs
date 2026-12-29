@@ -117,7 +117,6 @@ data Options = Options
   , optToTerminal :: Bool
   , optRead :: Bool
   , optTickRecords :: Bool
-  , optTracePosts :: Bool
   , optAfterTerminal :: Int
   , optSetDial :: Bool
   , optMenuFirst :: Bool
@@ -136,7 +135,7 @@ usage = unlines
   , "  (requires --native-sd-gate; --cold-file-service-tail checks every journal-build entry but mediamsg routing)"
   , "  [--capture-continuation-observation | --capture-second-filter-observation | --capture-second-filter-save-observation]"
   , "  (capture observation requires --route s1-s2 --windows 1)"
-  , "  [--play-plan kd1|rt1|app1a] [--browse KEY,KEY...] [--no-read] [--to-terminal] [--after-terminal SECONDS] [--tick-records] [--trace-posts] (keys after the photo, then the USB read, then the witness's test terminal; tick-records.json holds the trigger and reply words at each kernel tick)"
+  , "  [--play-plan kd1|rt1|app1a] [--browse KEY,KEY...] [--no-read] [--to-terminal] [--after-terminal SECONDS] [--tick-records] (keys after the photo, then the USB read, then the witness's test terminal; tick-records.json holds the trigger and reply words at each kernel tick)"
   , "  [--composed-elf ELF --composed-publications JSON] (requires capture observation or --native-sd-gate)"
   , "Without --checkpoints the bridge uses private-data/emulator-checkpoints/xm1-ram-push-fujimod."
   , "Without --native-sd-gate it restores a matching keyed attach checkpoint or cold-boots and saves one."
@@ -147,7 +146,7 @@ parseOptions = go Nothing Nothing Nothing Nothing defaults
   where
     defaults = Options "" (Digest "") "private-data/scratch/issue117-camera-fixture/DSCF3095-DCIM.img"
       "private-data/firmware/x-m1-1.50/FWUP0002.DAT" "private-data/analysis/x-m1-1.50/stored-f7/emulation/inputs/f7-1.nand"
-      "private-data/analysis/x-m1-1.50/bootrom/bootrom-0x80000000-4000.bin" "" PlayRoute Nothing 12 False Nothing Nothing Nothing NoCaptureObservation Nothing Nothing Nothing Nothing Nothing Nothing Rt1 [] False True False False 0 True False
+      "private-data/analysis/x-m1-1.50/bootrom/bootrom-0x80000000-4000.bin" "" PlayRoute Nothing 12 False Nothing Nothing Nothing NoCaptureObservation Nothing Nothing Nothing Nothing Nothing Nothing Rt1 [] False True False 0 True False
     hex v = length v == 64 && all (`elem` ("0123456789abcdef" :: String)) v
     go (Just sdk) (Just sha) (Just output) (Just route) o []
       | captureObservationEnabled (optCaptureObservation o) && (route /= ShutterSequenceRoute || optWindows o /= 1) =
@@ -208,7 +207,6 @@ parseOptions = go Nothing Nothing Nothing Nothing defaults
       | names <- T.splitOn "," (T.pack v), all (`elem` ["left", "right", "wait"]) names = go s h out r o { optBrowse = names } rest
     go s h out r o ("--no-read" : rest) = go s h out r o { optRead = False } rest
     go s h out r o ("--tick-records" : rest) = go s h out r o { optTickRecords = True } rest
-    go s h out r o ("--trace-posts" : rest) = go s h out r o { optTracePosts = True } rest
     go s h out r o ("--after-terminal" : v : rest)
       | [(seconds, "")] <- reads v, seconds >= 0 = go s h out r o { optAfterTerminal = seconds } rest
     go s h out r o ("--no-dial" : rest) = go s h out r o { optSetDial = False } rest
@@ -2096,20 +2094,6 @@ idleSecond Unrecorded bridge = replicateM_ 4 (call bridge (command "idle-ticks" 
 quietTrace :: Bridge -> IO ()
 quietTrace bridge = () <$ call bridge (command "trace-sites" ["sites" .= object ["0x00bf1a00" .= ("unreached" :: T.Text)]])
 
--- | Traces the message post @0x72503c@ from here on and returns the hit index to read from.
-watchPosts :: Bridge -> Observed -> IO Int
-watchPosts bridge observed = do
-  _ <- call bridge (command "trace-sites" ["sites" .= object ["0x0072503c" .= ("post" :: T.Text)]])
-  fst <$> traceHitsAtFloor bridge observed
-
--- | The posts to Tasks 2 and 7.
-postsSince :: Bridge -> Int -> IO Value
-postsSince bridge from = do
-  reply <- call bridge (command "trace-hits" ["from" .= from])
-  pure (toJSON [hit | Just (Array hits) <- [KM.lookup "hits" reply], hit@(Object fields) <- toList hits
-    , Just (Object registers) <- [KM.lookup "registers" fields], Just (String task) <- [KM.lookup "r0" registers]
-    , task `elem` ["0x2", "0x7"]])
-
 -- | Idles a second at a time until core 0's witness block holds a fault code, for at most 300 s, then @after@ more.
 toTerminal :: Recorder -> Int -> Bridge -> IO [Value]
 toTerminal recorder after bridge = go (300 :: Int) where
@@ -2128,7 +2112,7 @@ toTerminal recorder after bridge = go (300 :: Int) where
 wakeRecord :: Bridge -> IO Value
 wakeRecord bridge = do
   let words' at count = (\bytes -> map (littleWord bytes) [0, 4 .. 4 * count - 4]) <$> readMemory bridge at (4 * fromIntegral count)
-  tick <- words' 0x400c0800 1
+  tick <- (`littleWord` 0) <$> readMemory bridge 0x400c0800 4
   rows <- words' 0xb200ec 4
   message <- words' 0x15c20c4 1
   trigger <- words' 0xb20638 3
@@ -2889,8 +2873,7 @@ main = do
         snapshot TraceDone
         records <- newIORef []
         let recorder = if optTickRecords options then EachTick records else Unrecorded
-        when (optToTerminal options && not (optTracePosts options)) $ quietTrace bridge
-        posts <- if optTracePosts options then Just <$> watchPosts bridge observed else pure Nothing
+        when (optToTerminal options) $ quietTrace bridge
         browseSteps <- browse recorder bridge (optBrowse options)
         when (optRead options) $ forM_ (fileService >>= FS.coldFileReceipt) $ \file -> do
           (label, result) <- case playReceipt of
@@ -2901,7 +2884,6 @@ main = do
           note journal (T.pack label) result
         terminal <- if optToTerminal options then toTerminal recorder (optAfterTerminal options) bridge else pure []
         when (optTickRecords options) $ readIORef records >>= writeJson (directory </> "tick-records.json") . toJSON . reverse
-        forM_ posts (\from -> postsSince bridge from >>= writeJson (directory </> "posts.json"))
         unless (null (browseSteps ++ terminal)) $ writeJson (directory </> "browse.json") (toJSON (browseSteps ++ terminal))
         finished <- call bridge (command "finish" [])
         note journal "finish" (Object finished)
