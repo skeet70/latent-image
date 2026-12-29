@@ -128,6 +128,8 @@ impl Bus for Machine {
         self.put(address, value);
     }
 
+    fn anchor(&mut self, address: u32) -> u32 { address }
+    fn reply_function(&mut self) -> u32 { crate::bus::SERVICE_REPLY + crate::bus::REPLY_FUNCTION }
     fn claim(&mut self, address: u32, value: u32) -> bool {
         if self.get(address) == 0 {
             self.put(address, value);
