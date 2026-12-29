@@ -30,8 +30,9 @@ data Variant = LampOff | Core1Lamp deriving (Eq)
 -- submit a target to core 1: loader B's first panic thunk, for `Core1Prefetch` stock's no-access plain window, and for
 -- `Core1Data` a load from that window at `core1Load`. `Core1LockHeld` faults core 1 at `core1Load` while it holds the
 -- global lock. `BackupRefused` withholds the panel call and asks for a backup-register write the guard does not list.
+-- `GuardHang` stops core 0 in the backup guard's first call, interrupts masked, before its first tick.
 data Control = NoControl | TimeScaled | Line56Withheld | PanelWithheld | Core0Hang | Core0HandlerHang | ForcedThunk | ForcedBankSvc | ForcedUdf
-  | ParkLoop | StackGuardTrip | NestedFault | Core1Fault | Core1Prefetch | Core1Data | Core1LockHeld | BackupRefused
+  | ParkLoop | StackGuardTrip | NestedFault | Core1Fault | Core1Prefetch | Core1Data | Core1LockHeld | BackupRefused | GuardHang
   deriving (Eq, Enum, Bounded)
 
 controlName :: Control -> String
@@ -52,6 +53,7 @@ controlName Core1Prefetch = "core1-prefetch-abort"
 controlName Core1Data = "core1-data-abort"
 controlName Core1LockHeld = "core1-lock-held"
 controlName BackupRefused = "backup-refused"
+controlName GuardHang = "guard-hang"
 
 data Kind = W1 | W3 | W2 | WitnessCode | StateBlock | Thunk | ThunkBranch | GuardThunk | GuardBranch | CoreGate | BankSvc | ControlPatch
   deriving (Eq, Enum, Bounded, Show)
@@ -239,6 +241,7 @@ controlPatches bank control = case control of
   -- movw/movt r0, guardedWindow; ldr r0, [r0]; b .
   Core1Data -> (Patch ControlPatch core1Load (fill 4)
     (words32 [0xe3000000, 0xe3400000 .|. guardedWindow `shiftR` 16, 0xe5900000, selfLoop]) :) <$> submitted core1Load
+  GuardHang -> Right [single ControlPatch 0xac0ca8 0xeb006c2b selfLoop]
   Core1LockHeld -> do
     observe <- branchTo True (core1Load + 4) 0xd4210
     try <- branchTo True (core1Load + 24) 0xd4248
