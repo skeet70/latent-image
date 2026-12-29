@@ -131,6 +131,7 @@ haskell_binary(
         "//replacement/plain_overlay:plain-overlay",
         "//replacement/record5_staging:record5-staging",
         "//replacement/saclac:saclac-render-unit",
+        ":app1-controls",
         ":held-loops",
         ":in-place",
         ":nand-guards",
@@ -273,6 +274,34 @@ haskell_test(
         "//host:base",
         "//host:bytestring",
         "//host/firmware:bank-allowlist",
+    ],
+)
+
+haskell_library(
+    name = "app1-controls",
+    srcs = ["Replacement/RootTask/App1Controls.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":nand-guards", "//host:base", "//host:bytestring"],
+)
+
+haskell_binary(
+    name = "app1-cases",
+    testonly = True,
+    srcs = ["App1Cases.hs"],
+    main_file = "App1Cases.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":app1-controls",
+        ":nand-guards",
+        "//emulation:native-observation",
+        "//emulation:owned-case",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host:filepath",
+        "//host:host-support",
+        "//host:update-container",
     ],
 )
 

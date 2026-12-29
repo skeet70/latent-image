@@ -7,9 +7,11 @@ module Replacement.RootTask.InPlace
   , applyChanges
   , spins
   , serviceStops
+  , routingBody
   , settingsExtents
   , settingsSpins
   , keepsStock
+  , stockSpans
   ) where
 
 import qualified ArmElf as E
@@ -106,6 +108,18 @@ serviceStops thunk boot at
     word = wordAt boot
     -- mov r1, #line; mov r0, #3; svc #xm1_witness_panic::SVC_IMMEDIATE
     panicAt start line = [Change pc (word pc) new | (pc, new) <- zip [start, start + 4 ..] [0xe3a01000 + line, 0xe3a00003, 0xef57544e]]
+
+-- | Every span APP1 places code over, with its stock bytes: the routing body, numbering, the settings extents, and the
+-- playback machines with their table rows.
+stockSpans :: B.ByteString -> B.ByteString -> Plain.Unit -> [(Word32, B.ByteString)]
+stockSpans image4 plain unit =
+  [from image4Base image4 span' | span' <- routingBody : settingsExtents ++ [(extentStart e, extentEnd e) | e <- Numbering.extents]]
+    ++ [from Plain.plainBase plain (Plain.spanStart s, Plain.spanEnd s) | s <- Plain.unitSpans unit]
+  where from base bytes (low, high) = (low, B.take (fromIntegral (high - low)) (B.drop (fromIntegral (low - base)) bytes))
+
+-- | Stock's mediamsg routing function, retired by its owned entry.
+routingBody :: (Word32, Word32)
+routingBody = (0x721578, 0x721744)
 
 -- | The property service's two extents and the record store's.
 settingsExtents :: [(Word32, Word32)]

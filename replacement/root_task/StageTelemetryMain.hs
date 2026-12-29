@@ -31,6 +31,7 @@ import qualified Replacement.Image5Load.Artifact as Image5
 import qualified Replacement.PlainLoad.Artifact as Plain
 import qualified Replacement.PlainOverlay.Unit as Overlay
 import qualified Replacement.Record5Staging as Record5
+import qualified Replacement.RootTask.App1Controls as App1
 import qualified Replacement.RootTask.Artifact as Root
 import qualified Replacement.RootTask.HeldLoops as Loops
 import qualified Replacement.RootTask.InPlace as InPlace
@@ -2891,6 +2892,11 @@ canonicalImage4 path = do
   image4 <- H.readRegular 0x300000 path
   image4 <$ H.ensure (sha image4 == "f2e2acab892dafeed85171f6870a411f0a2d5eae10921b86a24630d401dcff16") "the stage requires canonical stock image 4"
 
+canonicalPlain :: FilePath -> IO B.ByteString
+canonicalPlain path = do
+  plain <- H.readRegular 0x1000000 path
+  plain <$ H.ensure (sha plain == "ee211bdaad39005b4f72e3443a76ca194905381a967cab787d6a4ef14e2d889d") "the stage requires the canonical plain image"
+
 -- | Publishes mediamsg routing, already linked in the parent's file service, and turns that link's two spins into owned
 -- panics; one uses the stock routing body the entry retires. The changed ELF goes beside the image.
 stageColdMediaRoute :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
@@ -2905,7 +2911,7 @@ stageColdMediaRoute image4Path elfPath bootPath sysPath twinPath = do
   whole <- checked (cut FS.WholeFileServiceJournal)
   published <- checked (cut FS.WholeFileServiceJournalTail)
   route <- checked (cut FS.MediaRouteEntry)
-  let (routing, routingEnd) = (0x721578, 0x721744)
+  let (routing, routingEnd) = InPlace.routingBody
       FS.Span bodyStart _ = FS.coldBody whole
       loops = [at | s <- code, E.sectionAddress s >= bodyStart, at <- InPlace.spins (E.sectionAddress s) (bytesOf s)]
       changesOf parent = do
@@ -2935,8 +2941,7 @@ stageColdNumbering image4Path elfPath symbolsPath bootPath sysPath twinPath = do
 stageColdMachines :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
 stageColdMachines image4Path plainPath unitPath elfPath bootPath sysPath twinPath = do
   image4 <- canonicalImage4 image4Path
-  plain <- H.readRegular 0x1000000 plainPath
-  H.ensure (sha plain == "ee211bdaad39005b4f72e3443a76ca194905381a967cab787d6a4ef14e2d889d") "the stage requires the canonical plain image"
+  plain <- canonicalPlain plainPath
   unit <- H.readRegular 0x100000 unitPath >>= checked . Overlay.parseUnit
   input <- H.readRegular 0x100000 elfPath
   elf <- checked (E.parseElf input)
@@ -2984,22 +2989,34 @@ ensureStockLoader :: B.ByteString -> IO ()
 ensureStockLoader image = H.ensure (sha (atOffset image 0x73b028 0x738) == "7fbd8608f639ba0aa5e1bfcb1cf7972211684cf1ced85b46da36464dcd1b5054")
   "stock's loader is not whole in the parent"
 
--- | A composition's stock-role twin with stock's loader entries as well, written as `all-stock-ffboot.bin`.
-writeAllStock :: FilePath -> IO ()
-writeAllStock twinPath = do
+-- | The record's build id: a CRC over the parent's id and the entry words that tell the image from it.
+buildIdChange :: B.ByteString -> [(Word32, B.ByteString)] -> (Word32, B.ByteString, B.ByteString)
+buildIdChange parent rows = (at, prior, U.putWord32 (R.crc32 (B.concat (prior : concat [[U.putWord32 pc, word] | (pc, word) <- rows]))))
+  where
+    at = Layout.imageBase + 16
+    prior = atOffset parent at 4
+
+-- | A composition's stock role with stock's loader entries, written as `all-stock-ffboot.bin`: stock at every entry
+-- APP1a's stages or the loader they replace take. Whatever else that stock role owns stays owned.
+writeAllStock :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+writeAllStock image4Path plainPath unitPath twinPath = do
+  image4 <- canonicalImage4 image4Path
+  plain <- canonicalPlain plainPath
+  unit <- H.readRegular 0x100000 unitPath >>= checked . Overlay.parseUnit
   twin <- H.readRegular 0x2000000 twinPath
   ensureStockLoader twin
+  checked (InPlace.keepsStock (InPlace.stockSpans image4 plain unit) twin)
   changes <- forM loaderEntries $ \(pc, old, _) -> do
     word <- checked (branch Jump pc old)
     pure (pc, U.putWord32 word, stockLoaderEntry)
-  allStock <- composeChanges twin changes
+  allStock <- composeChanges twin (buildIdChange twin [(pc, word) | (pc, _, word) <- changes] : changes)
   _ <- checked (Charger.prove allStock)
   work <- getEnv "XM1_RUN_WORK"
   B.writeFile (work </> "all-stock-ffboot.bin") allStock
   putStrLn ("all_stock_ffboot_sha256 " ++ sha allStock)
 
 -- | The resident loader linked at @prefix@ in place of the one K6T, KD1 and KD2 carry. The stock-role twin has the same
--- record with stock's constructor, request and wait at their entries.
+-- body with stock's constructor, request and wait at their entries, and its own build id.
 stageColdLoader :: FilePath -> FilePath -> FilePath -> IO ()
 stageColdLoader bootPath sysPath prefix = do
   parent <- H.readRegular 0x2000000 bootPath
@@ -3043,7 +3060,10 @@ stageColdLoader bootPath sysPath prefix = do
     (B.concat [bytesOf parent first loaderStart, section, bytesOf parent loaderLimit priorEnd]))
   let recordChange = (Layout.imageBase, atOffset parent Layout.imageBase (B.length record), record)
   owned <- composeChanges parent (recordChange : rows)
-  twin <- composeChanges parent (recordChange : [(pc, old, stockLoaderEntry) | (pc, old, _) <- rows])
+  let stockRows = [(pc, old, stockLoaderEntry) | (pc, old, _) <- rows]
+      (_, _, twinBuild) = buildIdChange owned [(pc, word) | (pc, _, word) <- stockRows]
+      twinRecord = B.take 16 record <> twinBuild <> B.drop 20 record
+  twin <- composeChanges parent ((Layout.imageBase, atOffset parent Layout.imageBase (B.length record), twinRecord) : stockRows)
   ownedCalls <- checked (Charger.prove owned)
   _ <- checked (Charger.prove twin)
   let span' (a, b) = object ["start" .= a, "end" .= b, "parent_sha256" .= sha (bytesOf parent a b), "owned_sha256" .= sha (bytesOf owned a b)]
@@ -3053,7 +3073,7 @@ stageColdLoader bootPath sysPath prefix = do
   writeColdStage bootPath sys owned [("cold-loader-sd.json", object
     [ "card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= sha parent, "ffboot_sha256" .= sha owned
     , "stock_role_ffboot_sha256" .= sha twin, "ffsys_sha256" .= coldSysDigest, "build_id" .= build, "parent_build_id" .= priorId
-    , "unit_start" .= linked, "unit_end" .= end, "unit_bss" .= [bssStart, bssEnd]
+    , "stock_role_build_id" .= U.word32At twinBuild 0, "unit_start" .= linked, "unit_end" .= end, "unit_bss" .= [bssStart, bssEnd]
     , "body_sha256" .= sha flat, "symbols_sha256" .= sha names, "charger_callers" .= ownedCalls
     , "boundary_receipt" .= window receipt
     , "publications" .= [object ["address" .= pc, "old" .= U.word32At old 0, "new" .= U.word32At word 0, "stock_role" .= U.word32At stockLoaderEntry 0] | (pc, old, word) <- rows]
@@ -3115,15 +3135,24 @@ stageColdRootImage step form bootPath sysPath prefix = do
     , "usb_windows" .= [object ["name" .= name, "start" .= at, "bytes" .= bytes] | (name, at, bytes) <- RootImage.usbWindows]
     , "changed_spans" .= map span' ((Layout.imageBase, Layout.imageBase + Layout.headerBytes) : (start, end) : occupied ++ sites) ])]
 
+-- | An APP1 image that forces one of its rare paths. @symbolsPath@ is the staged loader's.
+stageApp1Control :: App1.Control -> FilePath -> FilePath -> FilePath -> IO ()
+stageApp1Control control symbolsPath bootPath sysPath = do
+  symbols <- H.readRegular 0x400000 symbolsPath
+  stageControl "cold-app1-control-sd.json" (App1.controlChanges control symbols) bootPath sysPath
+
 -- | A guarded image that forces one refusal on every boot.
 stageColdNandGuardsControl :: Guards.Control -> FilePath -> FilePath -> IO ()
-stageColdNandGuardsControl control bootPath sysPath = do
+stageColdNandGuardsControl = stageControl "cold-nand-guards-control-sd.json" . Guards.controlChanges
+
+stageControl :: FilePath -> (B.ByteString -> Either String [Guards.Change]) -> FilePath -> FilePath -> IO ()
+stageControl reportName changesOf bootPath sysPath = do
   parent <- H.readRegular 0x2000000 bootPath
   sys <- H.readRegular 4096 sysPath
   H.ensure (sha sys == coldSysDigest) "the stage requires the admitted FFSYS"
-  changes <- checked (Guards.controlChanges control parent)
+  changes <- checked (changesOf parent)
   boot <- applyGuardChanges parent changes
-  writeColdStage bootPath sys boot [("cold-nand-guards-control-sd.json", object
+  writeColdStage bootPath sys boot [(reportName, object
     [ "card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= sha parent, "ffboot_sha256" .= sha boot
     , "build_id" .= U.word32At boot (fromIntegral Layout.imageBase + 16), "patches" .= guardChangeRows changes ])]
 
@@ -3385,7 +3414,8 @@ main = getArgs >>= \args -> case args of
   ["cold-media-route", image4, elf, parentBoot, parentSys, twin] -> stageColdMediaRoute image4 elf parentBoot parentSys twin
   ["cold-numbering", image4, elf, symbols, parentBoot, parentSys, twin] -> stageColdNumbering image4 elf symbols parentBoot parentSys twin
   ["cold-machines", image4, plain, unit, elf, parentBoot, parentSys, twin] -> stageColdMachines image4 plain unit elf parentBoot parentSys twin
-  ["all-stock", twin] -> writeAllStock twin
+  ["cold-app1-control", name, symbols, parentBoot, parentSys] | Just control <- App1.parseControl name -> stageApp1Control control symbols parentBoot parentSys
+  ["all-stock", image4, plain, unit, twin] -> writeAllStock image4 plain unit twin
   ["cold-loader", parentBoot, parentSys, prefix] -> stageColdLoader parentBoot parentSys prefix
   ["cold-root-image", "soak", parentBoot, parentSys, prefix] -> stageColdRootImage RootImage.Soak RootImage.RestoringExit parentBoot parentSys prefix
   ["cold-root-image", "soak-stock-exit-control", parentBoot, parentSys, prefix] -> stageColdRootImage RootImage.Soak RootImage.StockExit parentBoot parentSys prefix

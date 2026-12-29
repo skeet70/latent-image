@@ -21,6 +21,10 @@ module Replacement.RootTask.NandGuards
   , entryWord
   , lastWord
   , jump
+  , call
+  , callsTo
+  , branchTarget
+  , sliceOf
   , wordAt
   ) where
 
