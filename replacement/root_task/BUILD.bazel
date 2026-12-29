@@ -135,6 +135,7 @@ haskell_binary(
         ":witness-placement",
         "//replacement/startup_artifact:startup-artifact",
         "//replacement/task_storage:task-storage-artifact",
+        "//replacement/witness:held-loops",
     ],
 )
 

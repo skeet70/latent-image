@@ -17,7 +17,7 @@ module Main (main) where
 import Numeric (showHex)
 import Replacement.Witness.Camera (Camera (..), record)
 import Replacement.Witness.Decode
-import Replacement.Witness.HeldLoops (heldLoopAt)
+import Replacement.Witness.HeldLoops (heldLoopAt, heldLoopTable)
 import Replacement.Witness.Scenario (readStores)
 import System.Environment (getArgs)
 import System.Exit (die)
@@ -64,7 +64,7 @@ main = do
       Decoded w True : _ | frameKind f `elem` [Fault, Nested] ->
         let c = faultCode w
          in printf " (task %d class %d core %d unit 0x%02x line %d)" (codeTask c) (codeClass c) (codeCore c) (codeUnit c) (codeLine c)
-              ++ maybe "" (\loop -> " held loop 0x" ++ showHex loop "") (heldLoopAt (codeUnit c) (codeLine c))
+              ++ maybe "" (\loop -> " held loop 0x" ++ showHex loop "" ++ " if the image's held_loop_table is 0x" ++ showHex heldLoopTable "") (heldLoopAt (codeUnit c) (codeLine c))
       _ -> ""
     named f = case frameKind f of
       Waiting -> fieldText waitFields f

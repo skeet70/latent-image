@@ -1,7 +1,8 @@
 -- | Stock's one-word loops that every path enters with the critical section held, by the interrupt source whose handler
 -- runs them. `0x69cc3c` is not here: the witness's stack-guard thunk replaces it.
-module Replacement.Witness.HeldLoops (LoopContext (..), loopUnit, heldLoops, heldLoopAt) where
+module Replacement.Witness.HeldLoops (LoopContext (..), loopUnit, heldLoops, heldLoopAt, heldLoopTable) where
 
+import Data.Bits (shiftR, xor, (.&.))
 import Data.List.NonEmpty (nonEmpty)
 import qualified Data.List.NonEmpty as NE
 import Data.Word (Word32)
@@ -26,3 +27,12 @@ heldLoops context = case context of
 heldLoopAt :: Word32 -> Word32 -> Maybe Word32
 heldLoopAt unit line = NE.head <$> nonEmpty
   [loop | context <- [minBound .. maxBound], loopUnit context == unit, (number, loop) <- zip [1 ..] (heldLoops context), number == line]
+
+-- | The table's identity, which the held-loop stage's manifest carries and `witness-decode` prints beside a loop: FNV-1a
+-- over each loop's unit, line and address.
+heldLoopTable :: Word32
+heldLoopTable = foldl mix 0x811c9dc5
+  [ value `shiftR` place .&. 0xff
+  | context <- [minBound .. maxBound], (line, loop) <- zip [1 ..] (heldLoops context)
+  , value <- [loopUnit context, line, loop], place <- [0, 8, 16, 24] ]
+  where mix hash byte = (hash `xor` byte) * 0x01000193
