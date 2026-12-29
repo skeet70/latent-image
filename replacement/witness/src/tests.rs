@@ -731,6 +731,27 @@ fn check_run(form: &Form, halves: [u32; 2], at: u32, ticks: u32) -> Machine {
 const PASSED: [u32; 2] = [page::check::HEALTHY & 0xffff, page::check::HEALTHY >> 16];
 
 #[test]
+fn a_failed_check_half_stops_the_core1_step_and_the_test_terminal() {
+    let form = &forms::k::CHECKED;
+    let t = form.trigger.unwrap();
+    let failed = page::check::STARTED | page::check::DONE | 1 << page::check::COUNT_SHIFT | 39;
+    for (halves, runs) in [(PASSED, true), ([failed, PASSED[1]], false), ([PASSED[0], failed], false)] {
+        let mut machine = Machine::new();
+        machine.stage(form, 10, flag::TRIGGER | flag::CORE1_STEP, 0, 100);
+        machine.put(GLOBAL_LOCK, GLOBAL_LOCK_CORE0_IRQ);
+        machine.put(form.core0 - t.helper_magic_below, t.helper_magic_value);
+        machine.put(t.phase, t.played);
+        trigger_run(&mut machine, form, 1);
+        for (block, half) in scenarios::CHECK.into_iter().zip(halves) {
+            machine.put(block + page::check::JOURNAL, half);
+        }
+        answer(&mut machine, 0x40b2_0000);
+        trigger_run(&mut machine, form, page::DEFAULT_DEADLINE + page::STEP_TICKS + 100);
+        assert_eq!((machine.get(form.core1 + core1::ENTER) != 0, machine.terminals.len()), (runs, runs as usize), "{halves:x?}");
+    }
+}
+
+#[test]
 fn a_boot_whose_checks_pass_or_never_start_drives_the_lamp_as_a_form_without_the_check() {
     let plain = check_run(&forms::k::FORM, [0; 2], 0, 4000).lamp;
     let probe_running = [page::check::STARTED | page::check::DONE, PASSED[1]];
