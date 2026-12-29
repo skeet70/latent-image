@@ -24,6 +24,7 @@ xm1_rust_staticlib(
     src = "src.rs",
     data = ["telemetry.rs", "telemetry-entry.S"],
     rlib_deps = {"xm1_trace": "//replacement/trace:arm"},
+    rlib_search_deps = ["//replacement/trace/wire:arm"],
     rustc_flags = ["--cfg", "xm1_root_telemetry"],
 )
 
