@@ -2,6 +2,8 @@
 module Replacement.RootTask.RootImage
   ( Step (..)
   , ExitForm (..)
+  , Control (..)
+  , controlWords
   , imageStart
   , parentDigest
   , linkDigest
@@ -26,6 +28,41 @@ data Step = Soak | Owned | OwnedAlone deriving (Eq, Show)
 
 -- | `StockExit` is the control: the interrupt exit keeps the last resumed task's IT bits.
 data ExitForm = RestoringExit | StockExit deriving (Eq, Show)
+
+-- | What a control image does in Task 42, whose first burst becomes the call, or on the first return into an IT block.
+data Control
+  = TaskPanic -- ^ Task 42 panics.
+  | HandlerPanic -- ^ The interrupt exit panics.
+  | ThumbAbort -- ^ Task 42 loads from an unaligned address in Thumb state.
+  | ThumbService -- ^ Task 42 makes an svc in Thumb state.
+  deriving (Eq, Show)
+
+-- | The control's words, below `core1Stub`, and the call of `xm1_root_soak_burst` it replaces, in the image. The panic
+-- enters core's `panic_bounds_check` with a location of its own, line 777.
+controlWords :: Control -> (String -> Either String Word32) -> (Word32 -> Word32) -> Either String ([(Word32, Word32)], [Change])
+controlWords control symbol imageWord = do
+  panics <- symbol "_RNvNtCsjw6Ar5Xz5I4_4core9panicking18panic_bounds_check"
+  soak <- symbol "xm1_root_soak"
+  burst <- symbol "xm1_root_soak_burst"
+  let site = soak + 0xc
+      code = case control of
+        TaskPanic -> panicking panics
+        HandlerPanic -> panicking panics
+        ThumbAbort -> inThumb 0xc8062001 -- movs r0, #1; ldmia r0!, {r1, r2}
+        ThumbService -> inThumb 0xbf00df4e -- svc #0x4e; nop
+      start = core1Stub - 4 * fromIntegral (length code)
+      stays = 0xfa000000 .|. ((burst - site - 8) `shiftR` 2 .&. 0xffffff)
+      fill = zip [start, start + 4 ..] (map (\word -> if word == here then start + 24 else word) code)
+  unless (imageWord site == stays) (Left "the soak does not call its burst where the control replaces it")
+  entry <- (.|. 0x01000000) <$> jump site start
+  handler <- jump (exitStub + 20) start
+  pure (fill, [Change site stays entry | control /= HandlerPanic] ++ [Change (exitStub + 20) 0 handler | control == HandlerPanic])
+  where
+    here = 0xffffffff -- the location's own address, a file name of no bytes
+    panicking target =
+      [ 0xe3a00005, 0xe3a01003, 0xe28f2008, 0xe59fc000, 0xe12fff3c -- mov r0, #5; mov r1, #3; add r2, pc, #8; ldr r12, [pc]; blx r12
+      , target .|. 1, here, 0, 777, 1 ]
+    inThumb word = [0xe28fc001, 0xe12fff1c, word, 0xe7fee7fe] -- add r12, pc, #1; bx r12; the case; b .
 
 imageStart :: Word32
 imageStart = 0xb3e000
