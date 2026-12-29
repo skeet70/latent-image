@@ -635,10 +635,14 @@ pub unsafe extern "C" fn xm1_loading_initialize(argument: u32) -> i32 {
         store(PUBLIC_BUSY, 0);
         ptr::addr_of_mut!(PRODUCER).cast::<NativeProducer>().write(NativeProducer::new(clock(), backing));
     }
-    let mut kernel = NativeKernel::retained();
-    match Sender::new(&mut kernel) {
-        Ok(sender) => {
-            unsafe { ptr::addr_of_mut!(SENDER).cast::<Sender>().write(sender); }
+    // Until SENDER_READY no other task reads the sender.
+    let sender = unsafe {
+        let sender = ptr::addr_of_mut!(SENDER).cast::<Sender>();
+        sender.write(const { Sender::new() });
+        &mut *sender
+    };
+    match sender.start(&mut NativeKernel::retained()) {
+        Ok(()) => {
             SENDER_READY.store(true, Ordering::Release);
             0
         }

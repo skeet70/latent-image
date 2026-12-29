@@ -10,11 +10,12 @@ pub struct Sender {
 }
 
 impl Sender {
-    pub fn new<K: SenderKernel>(kernel: &mut K) -> Result<Self, ProtocolError> {
+    pub const fn new() -> Self { Self { next_id: RequestId::new(1), pending: [None; COMMAND_COUNT], retained: false } }
+
+    /// Creates the queue, then the task that receives from it.
+    pub fn start<K: SenderKernel>(&mut self, kernel: &mut K) -> Result<(), ProtocolError> {
         kernel.initialize_queue(QUEUE_ID, QUEUE_MESSAGES, QUEUE_MESSAGE_BYTES)?;
-        let sender = Self { next_id: RequestId::new(1), pending: [None; COMMAND_COUNT], retained: false };
-        kernel.start_receiver()?;
-        Ok(sender)
+        kernel.start_receiver()
     }
 
     pub fn send<C: Clock, K: SenderKernel>(&mut self, kind: CommandKind, deadline: Deadline, callback: Callback, argument: CallbackArgument, clock: &mut C, kernel: &mut K) -> Result<Request, ProtocolError> {

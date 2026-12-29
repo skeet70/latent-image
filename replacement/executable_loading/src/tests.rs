@@ -122,7 +122,8 @@ fn sync_consumer_receives_loaded_proof_after_spurious_wake() {
     let mut transport = Transport::new(loaded());
     transport.spurious = true;
     let mut clock = transport.counter.clone();
-    let mut sender = Sender::new(&mut transport).unwrap();
+    let mut sender = Sender::new();
+    sender.start(&mut transport).unwrap();
     let completion = sender.request_sync(CommandKind::Plain, request_deadline(), &mut clock, &mut transport).unwrap();
     assert_eq!(CompletionWords::from_completion(completion).unwrap().parse(CommandKind::Plain),
         Ok(CommandCompletion::Loaded { request_id: completion.id, kind: CommandKind::Plain,
@@ -136,7 +137,8 @@ fn sync_consumer_receives_loaded_proof_after_spurious_wake() {
 fn wire_preserves_original_deadline_callback_and_argument() {
     let mut transport = Transport::new(loaded());
     let mut clock = transport.counter.clone();
-    let mut sender = Sender::new(&mut transport).unwrap();
+    let mut sender = Sender::new();
+    sender.start(&mut transport).unwrap();
     let callback = Callback::Address(CallbackAddress::new(0x8000).unwrap());
     let request = sender.send(CommandKind::Plain, request_deadline(), callback, CallbackArgument(0xabcdef01), &mut clock, &mut transport).unwrap();
     let (operation, bytes) = transport.queue.front().unwrap();
@@ -155,7 +157,8 @@ fn wire_preserves_original_deadline_callback_and_argument() {
 fn async_completion_is_reaped_before_the_next_legacy_request() {
     let mut transport = Transport::new(loaded());
     let mut clock = transport.counter.clone();
-    let mut sender = Sender::new(&mut transport).unwrap();
+    let mut sender = Sender::new();
+    sender.start(&mut transport).unwrap();
     sender.send(CommandKind::Plain, request_deadline(), Callback::None, CallbackArgument(0), &mut clock, &mut transport).unwrap();
     transport.deliver().unwrap();
     transport.engine.outcome = Some(ProducerCompletion::Delegated);
@@ -167,7 +170,8 @@ fn async_completion_is_reaped_before_the_next_legacy_request() {
 fn another_post_does_not_reap_an_owned_waiters_receipt() {
     let mut transport = Transport::new(loaded());
     let mut clock = transport.counter.clone();
-    let mut sender = Sender::new(&mut transport).unwrap();
+    let mut sender = Sender::new();
+    sender.start(&mut transport).unwrap();
     let plain = sender.send(CommandKind::Plain, request_deadline(), Callback::None, CallbackArgument(0), &mut clock, &mut transport).unwrap();
     transport.reserved = Some(CommandKind::Plain);
     transport.deliver().unwrap();
@@ -186,7 +190,8 @@ fn another_post_does_not_reap_an_owned_waiters_receipt() {
 fn notification_refusal_does_not_erase_a_committed_load() {
     let mut transport = Transport::new(loaded());
     let mut clock = transport.counter.clone();
-    let mut sender = Sender::new(&mut transport).unwrap();
+    let mut sender = Sender::new();
+    sender.start(&mut transport).unwrap();
     let first = sender.send(CommandKind::Plain, request_deadline(), Callback::None, CallbackArgument(0), &mut clock, &mut transport).unwrap();
     let refusal = ProtocolError::Kernel(-17);
     transport.sink.notification_failure = Some(refusal);
@@ -205,7 +210,8 @@ fn notification_refusal_does_not_erase_a_committed_load() {
 fn startup_batch_keeps_distinct_request_deadlines_and_completions() {
     let mut transport = Transport::new(ProducerCompletion::Delegated);
     let mut clock = transport.counter.clone();
-    let mut sender = Sender::new(&mut transport).unwrap();
+    let mut sender = Sender::new();
+    sender.start(&mut transport).unwrap();
     let kinds = [CommandKind::FixedBlock, CommandKind::Selected, CommandKind::Region, CommandKind::Section3,
         CommandKind::Initialize, CommandKind::RegisterCompletion, CommandKind::Auxiliary];
     let mut requests = Vec::new();
@@ -227,7 +233,8 @@ fn lower_failure_retains_primary_cleanup_and_quarantine() {
     for retention in [Retention::Released, Retention::HeldQuiescent, Retention::Unproved] {
         let mut transport = Transport::new(ProducerCompletion::Failed { failure: failure(), report: report(), retention });
         let mut clock = transport.counter.clone();
-        let mut sender = Sender::new(&mut transport).unwrap();
+        let mut sender = Sender::new();
+        sender.start(&mut transport).unwrap();
         let completion = sender.request_sync(CommandKind::Plain, request_deadline(), &mut clock, &mut transport).unwrap();
         assert_eq!(CompletionWords::from_completion(completion).unwrap().parse(CommandKind::Plain),
             Err(ClientError::Failure { request_id: completion.id, kind: CommandKind::Plain, failure: failure(), report: report(), retention }));
@@ -250,7 +257,8 @@ fn expiry_before_or_at_commit_never_publishes_success() {
         transport.engine.finish_at = if atomic_expiry { 11 } else { 30 };
         transport.sink.expire_on_commit = atomic_expiry;
         let mut clock = transport.counter.clone();
-        let mut sender = Sender::new(&mut transport).unwrap();
+        let mut sender = Sender::new();
+        sender.start(&mut transport).unwrap();
         sender.send(CommandKind::Plain, request_deadline(), Callback::None, CallbackArgument(0), &mut clock, &mut transport).unwrap();
         let completion = transport.deliver().unwrap();
         assert!(matches!(completion.outcome, CompletionOutcome::Failed { retention: Retention::Released, .. }));
@@ -272,7 +280,8 @@ fn legacy_and_out_of_bounds_envelopes_are_refused() {
 fn mismatched_completion_does_not_turn_a_wake_into_success() {
     let mut transport = Transport::new(loaded());
     let mut clock = transport.counter.clone();
-    let mut sender = Sender::new(&mut transport).unwrap();
+    let mut sender = Sender::new();
+    sender.start(&mut transport).unwrap();
     let request = sender.send(CommandKind::Plain, request_deadline(), Callback::None, CallbackArgument(0), &mut clock, &mut transport).unwrap();
     transport.queue.clear();
     transport.completions.push_back(Completion { id: request.id.next().unwrap(), kind: request.kind, outcome: CompletionOutcome::Loaded(report()) });
@@ -301,7 +310,8 @@ fn duplicate_requests_reuse_only_owned_published_residency() {
         let mut transport = Transport::new(if kind.owns_executable() { loaded() } else { ProducerCompletion::Delegated });
         let generation = transport.engine.resource_generation.clone();
         let mut clock = transport.counter.clone();
-        let mut sender = Sender::new(&mut transport).unwrap();
+        let mut sender = Sender::new();
+        sender.start(&mut transport).unwrap();
         let first = sender.request_sync(kind, request_deadline(), &mut clock, &mut transport).unwrap();
         assert_eq!(generation.get(), 1);
         let second = sender.request_sync(kind, request_deadline(), &mut clock, &mut transport).unwrap();
@@ -343,7 +353,8 @@ fn released_failure_does_not_cache_success_or_prevent_retry() {
     let mut transport = Transport::new(ProducerCompletion::Failed { failure: failure(), report: report(), retention: Retention::Released });
     let generation = transport.engine.resource_generation.clone();
     let mut clock = transport.counter.clone();
-    let mut sender = Sender::new(&mut transport).unwrap();
+    let mut sender = Sender::new();
+    sender.start(&mut transport).unwrap();
     let failed = sender.request_sync(CommandKind::Plain, request_deadline(), &mut clock, &mut transport).unwrap();
     assert!(CompletionWords::from_completion(failed).unwrap().parse(CommandKind::Plain).is_err());
     transport.engine.outcome = Some(loaded());
@@ -357,7 +368,8 @@ fn executed_skip_publishes_and_caches_command_completion_without_claiming_loaded
     let mut transport = Transport::new(ProducerCompletion::Skipped(report()));
     let generation = transport.engine.resource_generation.clone();
     let mut clock = transport.counter.clone();
-    let mut sender = Sender::new(&mut transport).unwrap();
+    let mut sender = Sender::new();
+    sender.start(&mut transport).unwrap();
     let first = sender.request_sync(CommandKind::Plain, request_deadline(), &mut clock, &mut transport).unwrap();
     assert_eq!(
         CompletionWords::from_completion(first).unwrap().parse(CommandKind::Plain),
@@ -428,7 +440,8 @@ fn actual_sender_receiver_dma_owner_skips_bad_block_before_publication() {
         sink: Sink { events: Vec::new(), counter: counter.clone(), expire_on_commit: false, notification_failure: None },
         counter: counter.clone(), capacity: None, spurious: false, reserved: None,
     };
-    let mut sender = Sender::new(&mut transport).unwrap();
+    let mut sender = Sender::new();
+    sender.start(&mut transport).unwrap();
     let completion = sender.request_sync(CommandKind::Plain, request_deadline(), &mut counter.clone(), &mut transport).unwrap();
     assert_eq!(
         CompletionWords::from_completion(completion).unwrap().parse(CommandKind::Plain),
