@@ -135,7 +135,7 @@ fn half(bytes: &[u8], at: usize) -> u16 { u16::from_le_bytes(bytes[at..at + 2].t
 #[cfg(target_arch = "arm")]
 static EMULATOR_ONLY_MARKER: u32 = 1;
 
-pub extern "C" fn frame_handler() {
+#[cfg_attr(xm1_root_thumb, instruction_set(arm::a32))] pub extern "C" fn frame_handler() {
     #[cfg(not(target_arch = "arm"))]
     panic!("the stock frame callback requires the ARM kernel backend");
     #[cfg(target_arch = "arm")]

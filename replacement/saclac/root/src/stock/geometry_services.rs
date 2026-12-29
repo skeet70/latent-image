@@ -138,5 +138,5 @@ impl<M: Machine, P, I> DumpFiles for GeometryBindings<M, P, I> {
     fn finish_file(&mut self, callback: FileCompletion, handle: u32) { self.stages.machine.enter(0x71_c938, &[completion(callback), handle as usize]); }
     fn read_file_numbers(&mut self, numbers: StockData) { self.stages.machine.enter(0x70_fb68, &[numbers.0 as usize, (numbers.0 + 2) as usize]); }
 }
-pub extern "C" fn file_opened(status: u32, handle: u32) { xm1_saclac_profile_geometry::services::file_opened(&mut Memory(xm1_saclac_shared::stock::Guest), status, handle); }
-pub extern "C" fn file_done(status: u32) { xm1_saclac_profile_geometry::services::file_done(&mut Memory(xm1_saclac_shared::stock::Guest), status); }
+#[cfg_attr(xm1_root_thumb, instruction_set(arm::a32))] pub extern "C" fn file_opened(status: u32, handle: u32) { xm1_saclac_profile_geometry::services::file_opened(&mut Memory(xm1_saclac_shared::stock::Guest), status, handle); }
+#[cfg_attr(xm1_root_thumb, instruction_set(arm::a32))] pub extern "C" fn file_done(status: u32) { xm1_saclac_profile_geometry::services::file_done(&mut Memory(xm1_saclac_shared::stock::Guest), status); }
