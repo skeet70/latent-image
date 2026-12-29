@@ -2,7 +2,8 @@
 # witness-decode's text on stdin to JSON: every frame with its named fields, W0's rates, and the whole-word parity-clean
 # counts of W0 words, test-terminal frames and runtime-helper check frames. LAMP_FRAMES is
 # `stage-root-telemetry lamp-frames FFBOOT` of the image that ran; it names the terminal, whose first word's low byte is
-# the task its tick interrupted, and whether the image has the check.
+# the task its tick interrupted, and whether the image has the check. Its held_loop_table is the table the image's held-loop
+# lines were numbered from; a held-loop frame decoded with another table is refused.
 # Usage: witness-decode ... | lamp-frames-json.sh LAMP_FRAMES > frames.json
 set -euo pipefail
 image=$(jq -ce 'select((.terminal.code | test("^[0-9a-f]{6}00$")) and (.terminal.pc | test("^[0-9a-f]{8}$")) and (.helper_check | type == "boolean"))' "$1")
@@ -18,11 +19,13 @@ awk '
   { print "unrecognised line: " $0 > "/dev/stderr"; bad = 1 }
   END { exit bad }' | jq -Rn --argjson image "$image" '
   def frame:
-    capture("^frame (?<seconds>[0-9.]+) (?<half>[0-9.]+)ms(?: (?<ticks>[0-9]+)t)? (?<kind>[A-Z][A-Za-z]*)(?<cut> cut)?(?<off> off)?(?<words>(?: [0-9a-f]{8}!?)*)(?: \\((?<detail>.*)\\))?$")
+    capture("^frame (?<seconds>[0-9.]+) (?<half>[0-9.]+)ms(?: (?<ticks>[0-9]+)t)? (?<kind>[A-Z][A-Za-z]*)(?<cut> cut)?(?<off> off)?(?<words>(?: [0-9a-f]{8}!?)*)(?: \\((?<detail>.*)\\)(?: held loop 0x(?<loop>[0-9a-f]+) if the image.s held_loop_table is 0x(?<table>[0-9a-f]+))?)?$")
     // error("unrecognised frame: " + .)
     | {seconds: (.seconds | tonumber), half_bit_ms: (.half | tonumber), ticks: (.ticks | if . then tonumber else null end), kind,
        cut: (.cut != null), off_stream: (.off != null),
-       words: [.words | scan("[0-9a-f]{8}!?") | {value: .[0:8], parity: (endswith("!") | not)}], detail};
+       words: [.words | scan("[0-9a-f]{8}!?") | {value: .[0:8], parity: (endswith("!") | not)}], detail,
+       held_loop: (if .loop == null then null elif .table == $image.held_loop_table then "0x" + .loop
+         else error("held-loop table 0x" + .table + " in the decoder, " + ($image.held_loop_table // "none") + " in the image") end)};
   def clean: (.words | length) > 0 and all(.words[]; .parity);
   def terminal: .kind == "Fault" and clean and (.words | length) == 2 and .words[0].value[0:6] == $image.terminal.code[0:6] and .words[1].value == $image.terminal.pc;
   [inputs | split("\t")] as $rows

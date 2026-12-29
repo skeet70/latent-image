@@ -3001,7 +3001,7 @@ printLampFrames bootPath = do
   L.putStr (encode (object
     [ "ffboot_sha256" .= sha boot, "build_id" .= U.word32At boot (fromIntegral Layout.imageBase + 16)
     , "terminal" .= object ["code" .= Lamp.hex8 (Lamp.terminalCode frames), "pc" .= Lamp.hex8 (Lamp.terminalPc frames), "line" .= Lamp.terminalLine frames]
-    , "helper_check" .= Lamp.helperCheck frames ]))
+    , "helper_check" .= Lamp.helperCheck frames, "held_loop_table" .= fmap Lamp.hex8 (Lamp.heldLoops frames) ]))
   putStrLn ""
 
 -- | What `xm1_trace_wire::journal` leaves the table's rows with a 52-record keep-first ring (`ROWS_END - ROWS`).

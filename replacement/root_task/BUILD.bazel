@@ -265,6 +265,7 @@ haskell_library(
     src_strip_prefix = ".",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
+        ":held-loops",
         ":helper-check",
         ":nand-guards",
         "//host:base",
@@ -281,6 +282,7 @@ haskell_test(
         ":lamp-frames",
         "//host:base",
         "//host:bytestring",
+        "//replacement/witness:held-loops",
     ],
 )
 
