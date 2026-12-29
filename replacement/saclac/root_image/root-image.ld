@@ -16,7 +16,13 @@ SECTIONS {
   .dispatch : { KEEP(*(.text.xm1_saclac_dispatch_entry)) } > DISPATCH
   .router : { KEEP(*(.text.xm1_saclac_router_entry)) } > ROUTER
   .driver : { KEEP(*(.text.xm1_saclac_driver_entry)) } > DRIVER
-  .text : { __root_start = .; *(.text .text.*) } > ROOT
+  .text : {
+    __root_start = .;
+    __core_text_start = .;
+    INCLUDE core-text.ld
+    __core_text_end = .;
+    *(.text .text.*)
+  } > ROOT
   .rodata : ALIGN(4) {
     KEEP(*(.rodata.XM1_KERNEL_BOUNDARY)) KEEP(*(.rodata.XM1_SACLAC_TASK_STACK)) KEEP(*(.rodata.XM1_SACLAC_CONSTRUCTOR_STACK))
     KEEP(*(.rodata.XM1_REQUIRES_LENS_SAFETY_CONTRACT)) KEEP(*(.rodata.XM1_LENS_ABSENT_ONLY))

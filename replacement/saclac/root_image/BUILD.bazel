@@ -47,11 +47,24 @@ _PROFILE_NAMES = {profile: "root-image" + ("-" + profile if profile else "") for
 ]
 
 [
+    genrule(
+        name = name + "-core-text",
+        srcs = [":%s-archive" % name],
+        outs = [name + "/core-text.ld"],
+        cmd = "$(location core-text.sh) $(location @lab_llvm//:bin/llvm-nm) $< > $@",
+        tools = ["core-text.sh", "@lab_llvm//:bin/llvm-nm"],
+        tags = ["manual"],
+    )
+    for name in _PROFILE_NAMES.values()
+]
+
+[
     xm1_rust_elf(
         name = name,
         rust_staticlib = ":%s-archive" % name,
         asm_srcs = ["entry.S", ":placed-units.S"],
         link_script = "root-image.ld",
+        link_includes = [":%s-core-text" % name],
         extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs", "-Wl,--error-limit=0", "-Wl,--defsym=__root_enforce=0"] + RUST_PROFILES[profile].link,
         link_map = True,
         tags = ["manual"],
@@ -78,6 +91,7 @@ xm1_rust_elf(
     rust_staticlib = ":root-image-thumb-size-archive",
     asm_srcs = ["entry.S", ":placed-units.S"],
     link_script = "root-image.ld",
+    link_includes = [":root-image-thumb-size-core-text"],
     extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs", "-Wl,--defsym=__root_enforce=1"] + RUST_PROFILES["thumb-size"].link,
     tags = ["manual"],
 )
