@@ -634,10 +634,14 @@ impl<M: Machine, R: Memory, E: StockEntries, P> Platform for Session<'_, '_, M, 
         stock::debug_text(&*self.bindings.borrow().machine, text, column, row);
     }
     fn angular_rate(&mut self) -> u32 {
-        self.stored_word(stock::ANGULAR_RATE, &[out(0)])
+        let mut bytes = [0; 4];
+        match self.bindings.borrow().machine.enter_lens(xm1_saclac_shared::lens_entries::LensEntry::ReadAngularRate, &[out(0)], &mut bytes) {
+            Some(_) => stock::word(&bytes, 0),
+            None => 0,
+        }
     }
     fn request_angular_rate(&mut self) {
-        self.enter(stock::REQUEST_ANGULAR_RATE, &[]);
+        let _ = self.bindings.borrow().machine.enter_lens(xm1_saclac_shared::lens_entries::LensEntry::RequestAngularRate, &[], &mut []);
     }
     fn stage(&mut self) -> StageRecord {
         stock::stage(&self.bytes(&group_15::AT_074C))

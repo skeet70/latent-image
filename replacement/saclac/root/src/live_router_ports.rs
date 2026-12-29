@@ -89,7 +89,7 @@ impl<M: CommandSource + Clone, R: Memory, E: StockEntries,
                 if changed {
                     let resource = machine.enter(0x76_d9b8, &[]);
                     let value = machine.enter(0x74_a740, &[resource as usize, 0]);
-                    machine.enter(0x76_f394, &[resource as usize, value as usize, 1]);
+                    let _ = machine.enter_lens(xm1_saclac_shared::lens_entries::LensEntry::SelectDrive, &[resource, value, 1].map(xm1_saclac_shared::stock::Argument::Word), &mut []);
                 }
             }
             Effect::ReportLensStatus(parameters) => live_replies::report_drive_progress(parameters, self.layers),
