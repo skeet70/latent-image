@@ -194,7 +194,7 @@ static mut CLOCK: MaybeUninit<ClockBinding> = MaybeUninit::uninit();
 static TASK_NAME: &[u8; 15] = b"flashloader-rs\0";
 static mut TASK_ARGUMENT: u32 = 0;
 static mut CONFIGURATION: MaybeUninit<(Milliseconds, ProducerBacking)> = MaybeUninit::uninit();
-/// Absolute deadlines formed for posted requests; one per request.
+/// Absolute deadlines formed, at most one per call.
 #[no_mangle]
 pub static XM1_LOADING_DEADLINE_CALLS: AtomicU32 = AtomicU32::new(0);
 static CONFIGURED: AtomicBool = AtomicBool::new(false);
@@ -212,20 +212,14 @@ impl SenderGuard {
             .map(|_| Self).map_err(|_| -2)
     }
 
-    /// Sleeps while another task holds the sender, for at most the stock callers' timeout.
-    fn wait() -> Result<Self, ProtocolError> {
-        let mut limit = None;
+    /// Sleeps while another task holds the sender. A caller that slept gets the limit it formed before sleeping.
+    fn wait() -> Result<(Self, Option<Deadline>), ProtocolError> {
+        if let Ok(guard) = Self::acquire() { return Ok((guard, None)); }
+        let limit = legacy_deadline()?;
         loop {
-            if let Ok(guard) = Self::acquire() { return Ok(guard); }
-            let limit = match limit {
-                Some(limit) => limit,
-                None => {
-                    let (timeout, _) = configured().ok_or(ProtocolError::NotConfigured)?;
-                    *limit.insert(timeout::deadline_after(clock().now(), timeout).ok_or(ProtocolError::NonFiniteDeadline)?)
-                }
-            };
             if clock().now() >= limit.instant() { return Err(ProtocolError::Expired); }
             status(unsafe { xm1_loading_delay(timeout::POLL_KERNEL_UNITS) })?;
+            if let Ok(guard) = Self::acquire() { return Ok((guard, Some(limit))); }
         }
     }
 
@@ -261,12 +255,12 @@ impl Drop for StockWaiter {
     fn drop(&mut self) { STOCK_WAITERS[self.0.kind.index()].fetch_sub(1, Ordering::AcqRel); }
 }
 
-fn await_completion(request: Request) -> Result<Completion, ProtocolError> {
+fn await_completion(request: Request, deadline: Deadline) -> Result<Completion, ProtocolError> {
     let mut kernel = NativeKernel::retained();
     loop {
-        if !request.live(clock().now()) { return Err(ProtocolError::Expired); }
+        if clock().now() >= deadline.instant() { return Err(ProtocolError::Expired); }
         if let Some(completion) = kernel.peek_completion(request.id, request.kind) { return Ok(completion); }
-        kernel.wait(request.id, request.kind, request.deadline)?;
+        kernel.wait(request.id, request.kind, deadline)?;
     }
 }
 
@@ -283,7 +277,7 @@ impl WaitTicket {
 
     fn wait(mut self) -> Result<Completion, ProtocolError> {
         let request = self.request;
-        let completion = await_completion(request)?;
+        let completion = await_completion(request, request.deadline)?;
         // The reaper owns slot retirement after the typed receipt is consumed.
         self.unpin = false;
         WAIT_OWNERS[request.kind.index()].store(WaitOwner::Consumed as u32, Ordering::Release);
@@ -458,14 +452,19 @@ impl<P: PostQueue> SenderKernel for NativeKernel<P> {
         Some(completion)
     }
 
-    fn wait(&mut self, _: RequestId, kind: CommandKind, deadline: Deadline) -> Result<(), ProtocolError> {
+    fn wait(&mut self, id: RequestId, kind: CommandKind, deadline: Deadline) -> Result<(), ProtocolError> {
         let remaining = deadline.instant().count().checked_sub(clock().now().count())
             .filter(|remaining| *remaining != 0).ok_or(ProtocolError::Expired)?;
         let semaphore = load(COMPLETION_SEMAPHORES + kind.index() as u32 * 4);
         if semaphore == 0 { return Err(ProtocolError::NotConfigured); }
         let timeout = if remaining >= timeout::COUNTS_PER_TICK { timeout::POLL_KERNEL_UNITS } else { 0 };
         match unsafe { xm1_loading_wait_reserved(semaphore, timeout) } {
-            0 => status(unsafe { xm1_loading_signal_reserved(semaphore) }),
+            0 => {
+                status(unsafe { xm1_loading_signal_reserved(semaphore) })?;
+                // An earlier failure of this command leaves its semaphore available.
+                if self.peek_completion(id, kind).is_some() { return Ok(()); }
+                status(unsafe { xm1_loading_delay(timeout::POLL_KERNEL_UNITS) })
+            }
             -50 => Ok(()),
             code => Err(ProtocolError::Kernel(code)),
         }
@@ -537,12 +536,12 @@ pub unsafe extern "C" fn xm1_loading_legacy_request(kind: u32, callback: u32, ar
     };
     // A latch is only ever set.
     if latched(kind) { return answer(); }
-    let mut guard = match SenderGuard::wait() { Ok(guard) => guard, Err(error) => return external_status(error) };
+    let (mut guard, limit) = match SenderGuard::wait() { Ok(held) => held, Err(error) => return external_status(error) };
     if latched(kind) {
         drop(guard);
         return answer();
     }
-    let deadline = match legacy_deadline() {
+    let deadline = match limit.map_or_else(legacy_deadline, Ok) {
         Ok(deadline) => deadline,
         Err(error) => return external_status(error),
     };
@@ -559,13 +558,13 @@ pub unsafe extern "C" fn xm1_loading_legacy_cancel(kind: u32) -> i32 {
     if !ready() { return -1; }
     let Some(kind) = CommandKind::parse(kind) else { return -30; };
     if latched(kind) { return 0; }
-    let mut guard = match SenderGuard::wait() { Ok(guard) => guard, Err(error) => return external_status(error) };
+    let (mut guard, limit) = match SenderGuard::wait() { Ok(held) => held, Err(error) => return external_status(error) };
     if latched(kind) { return 0; }
     let Some(sender) = guard.sender() else { return -1; };
     let request = match sender.pending_for_kind(kind) {
         Some(request) => request,
         None => {
-            let deadline = match legacy_deadline() {
+            let deadline = match limit.map_or_else(legacy_deadline, Ok) {
                 Ok(deadline) => deadline,
                 Err(error) => return external_status(error),
             };
@@ -577,7 +576,8 @@ pub unsafe extern "C" fn xm1_loading_legacy_cancel(kind: u32) -> i32 {
     };
     let waiter = StockWaiter::join(request, &mut guard);
     drop(guard);
-    await_completion(waiter.0).map_or_else(external_status, |_| 0)
+    let deadline = limit.filter(|limit| limit.instant() < waiter.0.deadline.instant()).unwrap_or(waiter.0.deadline);
+    await_completion(waiter.0, deadline).map_or_else(external_status, |_| 0)
 }
 
 #[no_mangle]

@@ -7,7 +7,7 @@ import qualified Data.ByteString as B
 import Data.Bits ((.&.), (.|.), shiftL)
 import Data.Char (isSpace)
 import Data.Int (Int32)
-import Data.List (nubBy)
+import Data.List (isSuffixOf, nubBy)
 import qualified Data.Map.Strict as M
 import Data.Maybe (mapMaybe)
 import Data.Word (Word32)
@@ -549,6 +549,82 @@ residentWaitControls runner bodyPath symbolsPath output = do
   B.writeFile output (encodeCanonical (object ["passed" .= passed, "body_sha256" .= sha256Hex (sha256 body), "results" .= map snd results]))
   unless passed (fail "resident Task60 linked controls differ")
 
+-- | The stock addresses the staged resident loader calls in the cases, and the fixture's services there.
+stagedServices :: [(Word32, String)]
+stagedServices =
+  [ (0x42560, "xm1_lower_read_clock_mask"), (0x42568, "xm1_lower_read_clock_restore"), (0x657184, "xm1_loading_mode")
+  , (0x723cb8, "xm1_loading_current_task"), (0x723ce8, "xm1_loading_delay"), (0x7240c8, "xm1_loading_sleep")
+  , (0x724b68, "xm1_loading_wait_reserved"), (0x724c00, "xm1_loading_signal_reserved"), (0x724cdc, "xm1_loading_create_channel")
+  , (0x72503c, "xm1_loading_send_message"), (0x725318, "xm1_loading_receive_message"), (0x725dd8, "xm1_loading_create_task") ]
+
+-- | The staged resident loader's own bytes: a sender another task holds, a command that failed and was posted again, and
+-- one time limit over both waits.
+stagedWaits :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stagedWaits runner bodyPath symbolsPath fixturePath fixtureSymbolsPath output = do
+  body <- B.readFile bodyPath
+  code <- B.readFile fixturePath
+  names <- map last . filter (not . null) . map words . lines <$> readFile symbolsPath
+  let bounds = ["__resident_body_start", "__resident_body_end", "__resident_bss_start", "__resident_bss_end", "xm1_resident_boundary_receipt_uncached"]
+      entries = ["xm1_loading_startup", "xm1_loading_legacy_request", "xm1_loading_legacy_cancel"]
+        ++ [name | suffix <- ["6native12receive_once", "15SENDER_BORROWED"], name <- names, suffix `isSuffixOf` name]
+      fixtureBounds = ["__staged_fixture_start", "__staged_fixture_end", "__staged_fixture_bss_start", "__staged_fixture_bss_end", "xm1_staged_wait"]
+  symbols <- parseSymbols (bounds ++ entries) symbolsPath
+  fixture <- parseSymbols (fixtureBounds ++ map snd stagedServices) fixtureSymbolsPath
+  let word table name = guestWord (symbolAddress table name)
+      start = word symbols "__resident_body_start"
+      end = word symbols "__resident_body_end"
+      bss = word symbols "__resident_bss_start"
+      bssEnd = word symbols "__resident_bss_end"
+      receipt = word symbols "xm1_resident_boundary_receipt_uncached"
+      codeStart = word fixture "__staged_fixture_start"
+      codeEnd = word fixture "__staged_fixture_end"
+      codeBss = word fixture "__staged_fixture_bss_start"
+      codeBssEnd = word fixture "__staged_fixture_bss_end"
+      entry = word fixture "xm1_staged_wait"
+  unless (length entries == 5 && end == start + fromIntegral (B.length body) && codeEnd == codeStart + fromIntegral (B.length code))
+    (fail "staged loader or fixture bounds differ")
+  bodyFunctions <- textFunctions symbolsPath start end
+  codeFunctions <- textFunctions fixtureSymbolsPath codeStart codeEnd
+  let services = [(at, word32le (branch at (word fixture name))) | (at, name) <- stagedServices]
+      cases =
+        [ ("contended", [(0,0),(1,0),(2,1),(3,3),(4,1),(5,1),(6,0x2468),(7,1),(9,0),(10,3)])
+        , ("posted-again", [(0,0),(1,0),(2,1),(3,1),(4,2),(5,0),(7,1),(10,1)])
+        , ("one-limit", [(0,0),(1,-3),(2,2),(3,2),(4,1),(5,0),(7,0),(8,3000),(10,2)])
+        ] :: [(String, [(Int, Int32)])]
+      spec role (name, _) = CaseSpec
+        { caseId = "staged-task60-" ++ name
+        , caseProvenance = "The staged resident Task60 body with synthetic queue delivery, semaphore, delay and clock at stock's addresses."
+        , caseExclusion = "One thread of control: the fixture stands in for the other task and for the scheduler."
+        , caseEntry = address entry, caseExit = address 0x100000
+        , caseRegions =
+            [ region "return" 0x100000 4 ReadExecute (word32le 0xe320f000), region "body" start (B.length body) ReadExecute body
+            , region "bss" bss (fromIntegral (bssEnd-bss)) ReadWrite B.empty, region "boundary-receipt" receipt 384 ReadWrite B.empty
+            , region "fixture" codeStart (B.length code) ReadExecute code
+            , region "fixture-bss" codeBss (fromIntegral (codeBssEnd-codeBss)) ReadWrite B.empty
+            , region "entries" 0x230000 20 ReadOnly (B.concat (map (word32le . word symbols) entries))
+            , region "result" resultAddress 64 ReadWrite B.empty, region "stack" 0x300000 0x20000 ReadWrite B.empty
+            , region "semaphores" 0x817700 36 ReadWrite (wordsAt 36 [(28,0x53)]), region "latches" 0x944440 36 ReadWrite B.empty
+            , region "busy" 0x957600 4 ReadWrite B.empty
+            , region "tick" 0x400c0800 4 ReadWrite B.empty, region "counter" 0xfff91000 4 ReadWrite B.empty ]
+            ++ [region ("service-" ++ show index) at 4 ReadExecute bytes | (index, (at, bytes)) <- zip [(0::Int)..] services]
+        , caseFunctions = bodyFunctions ++ codeFunctions ++ [(address at, 4) | (at, _) <- services]
+        , caseInitial = [(R0,role),(R1,0x230000),(R2,resultAddress),(R3,0),(Sp,0x320000),(Lr,0x100000),(Cpsr,0x13)] ++ [(reg,0) | reg <- [R4 .. R12]]
+        , caseExpectedStatus = Returned, caseExpectedRegisters = [(R0,0)], caseExpectedMemory = [], caseIgnoredMemory = []
+        , caseCp14Identity = Nothing, caseKernel = Just (KernelCase (InstructionLimit 200000) Nothing Nothing Nothing Nothing [] [] Nothing Nothing)
+        }
+  work <- getEnv "XM1_RUN_WORK"
+  batch <- writeBatchWithProfile Resource8 (work ++ "/staged-waits.cases") (zipWith spec [0..] cases)
+  observed <- loadObservedBatch runner batch
+  let results = zipWith (\(name, expected) (_, observation) ->
+        let bytes = regionBytesOf observation (RegionId "result")
+            mismatches = [(index,want,actual) | (index,want) <- expected, let actual = readWordAt bytes (index*4), fromIntegral want /= actual]
+            ok = nativeStatus observation == Returned && null mismatches
+        in (ok, object ["case" .= name, "passed" .= ok, "status" .= runnerStatusLabel (nativeStatus observation), "mismatches" .= mismatches,
+          "words" .= map (readWordAt bytes) [0,4..40], "engine_error" .= show (nativeEngineError observation)])) cases observed
+      passed = length observed == length cases && all fst results
+  B.writeFile output (encodeCanonical (object ["passed" .= passed, "body_sha256" .= sha256Hex (sha256 body), "results" .= map snd results]))
+  unless passed (fail "staged Task60 waits differ")
+
 main :: IO ()
 main = do
   args <- getArgs
@@ -556,6 +632,8 @@ main = do
     ["--resident-boundary-receipt", path] -> B.readFile path >>= either fail (B.putStr . receiptJSON) . decodeBoundaryReceipt
     [runner, "--resident-waits", body, symbols, output, "--native-jobs", "1"] ->
       residentWaitControls runner body symbols output
+    [runner, "--staged-waits", body, symbols, fixture, fixtureSymbols, output, "--native-jobs", "1"] ->
+      stagedWaits runner body symbols fixture fixtureSymbols output
     [runner, successBody, successSymbols, retentionBody, retentionSymbols, output, "--native-jobs", "1"] -> do
       let roles = [Success, FinalNoticeRefused, PlainSkip, Retention, EarlyTiming, LateTiming, BssComplete, BssPartial, BssCacheLate,
                    DecoderUnavailable, DecoderResetPending, DecoderNoFinal, DecoderFalseWake, DecoderWrongSize]
