@@ -3353,7 +3353,7 @@ stageColdWitnessUpdate oldPaths newPaths bootPath sysPath twinPath = do
       digests runs = [object ["start" .= start, "bytes" .= B.length bytes, "sha256" .= sha bytes] | ((start, _), bytes) <- zip Check.witnessSpaces runs]
   old <- link oldPaths
   new <- link newPaths
-  stageColdChanges "cold-witness-update-sd.json" TwinKeepsParent ["old_runs" .= digests old, "runs" .= digests new]
+  stageColdChanges "cold-witness-update-sd.json" TwinKeepsParent ["old_witness" .= digests old, "new_witness" .= digests new]
     (\parent -> (,) [] <$> Check.witnessUpdate parent old new) bootPath sysPath twinPath
 
 -- | The frames an image's witness sends besides the status stream, for `replacement/witness/lamp-frames-json.sh`.
