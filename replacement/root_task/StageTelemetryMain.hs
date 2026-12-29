@@ -2239,8 +2239,9 @@ guardedFetch = 0x1450000
 
 -- | Trap-fill words of `witnessRetiredRuns`: K2's "blocks" after `stackGuardThunk`'s run, and K1's domain-B timer
 -- extent.
-core1Stub, core1Site :: Word32
+core1Stub, core1LockSite, core1Site :: Word32
 core1Stub = 0x4b484
+core1LockSite = 0x4b4b0
 core1Site = 0xd4c48
 
 -- | `cpu_stack_guard_tick`'s `bne 0x69cc40` after `cmn r0, #64`, taken on the healthy path.
@@ -2272,10 +2273,10 @@ controlPatches control = case control of
   Core1PrefetchNoCopy -> ((coreGate + Placement.coreGateArm, [0xe30fc0dc], [0xeafffffe]) :) <$> submitted guardedFetch
   Core1Data -> (placed core1Site guardedLoad :) <$> submitted core1Site
   Core1LockAbort -> do
-    -- cpsid i; 1: movw/movt r0, 0x400c0804; mov r1, #0x12; bl 0xd27d4; cmp r0, #0; bne 1b
-    take' <- branch Call (core1Site + 16) 0xd27d4
+    -- cpsid i; 1: movw/movt r0, 0x400c0804; mov r1, #0x12; bl 0x427d4; cmp r0, #0; bne 1b
+    take' <- branch Call (core1LockSite + 16) 0x427d4
     let lock = [0xf10c0080, movw 0 0x400c0804, movt 0 0x400c0804, 0xe3a01012, take', 0xe3500000, 0x1afffff9]
-    (placed core1Site (lock ++ guardedLoad) :) <$> submitted core1Site
+    (placed core1LockSite (lock ++ guardedLoad) :) <$> submitted core1LockSite
   ParkLoop -> Right [panel [0xeafffffe]]
   StackGuardTrip -> Right [(stackGuardBranch, [stackGuardBne], [0xe320f000])]
   HandlerHang -> Right [(line56Handler, [line56Push], [0xeafffffe])]
