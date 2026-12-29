@@ -267,7 +267,8 @@ xm1_rtos_scheduler_irq_selected_read:
 4:  pop {{r0}}
     mrs r2, cpsr
     and r2, r2, #0x40
-    bic r0, r0, #0x40
+    @ A returns clear, as after a stock SPSR_fc write; F stays the core's own.
+    bic r0, r0, #0x140
     orr r0, r0, r2
     .global xm1_rtos_scheduler_exception_return_stop
 xm1_rtos_scheduler_exception_return_stop:
