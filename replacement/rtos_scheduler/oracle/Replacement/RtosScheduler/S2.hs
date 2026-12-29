@@ -269,6 +269,10 @@ control reloc d role bytes = case role of
     patch offset value = replace (at d 0xb00) bytes (at d (mapped offset)) (word32le value)
     patchRaw offset value = replace (at d 0xb00) bytes (at d offset) (word32le value)
 
+-- | The staged loader's clear-pending body, where KD4's entry branches to it.
+clearPendingBody :: Image -> [(Word32, Word32)]
+clearPendingBody image = [(a+0xb00, z+0xb00) | (a,z) <- Agg.branchedBody (ownedBytes image) (0x3444-0xb00)]
+
 regions :: Image -> Role -> Row -> [CaseRegion]
 regions image role row = code ++ dat
   where
@@ -292,7 +296,8 @@ regions image role row = code ++ dat
     bank = case imageStaged image of
       Just staged | not (isStock role) ->
         [ mk "k10-bank" (bankStart staged) ReadExecute (bankBytes staged)
-        , mk "dispatch-page" (pageAlias d) ReadWrite (B.replicate 0x100 0) ]
+        , mk "dispatch-page" (pageAlias d) ReadWrite (B.replicate (if d==DomainA then 0x600 else 0x200) 0) ]
+        ++ [mk "clear-pending" (b+a) ReadExecute (slice imageBase imageEnd raw (b+a) (b+z)) | (a,z) <- clearPendingBody image]
       _ -> []
     install bytes (a,z) = replace b bytes (b+a) (slice imageBase imageEnd raw (b+a) (b+z))
     codeSpans = [(0xb00,0xb24),(if isStock role || not aggregate then 0x252c else 0x12b4, if isStock role || not aggregate then 0x3810 else maximum (0x403c : map snd (relocRegions (imageReloc image)) ++ map snd (imageExtras image)))]
@@ -404,7 +409,7 @@ spec image role (CaseIndex index) row = CaseSpec
     bankFunction = [(bankStart staged - base d, bankStart staged - base d + fromIntegral (B.length (bankBytes staged))) | Just staged <- [imageStaged image]]
     ownedFunctions = case imageAggregate image of
       Just _ -> aggregateFunctions image baseFunctions
-      Nothing | not (null bankFunction) -> baseFunctions ++ bankFunction
+      Nothing | not (null bankFunction) -> baseFunctions ++ bankFunction ++ clearPendingBody image
       Nothing -> if isAggregate image then mergeSpans ([(entryOffset False e, entryOffset False e + 4) | e <- [minBound .. maxBound]] ++ [(relocOffset (imageReloc image) a, relocEnd (imageReloc image) z) | (a,z) <- baseFunctions] ++ imageExtras image) else baseFunctions
     mergeSpans spans = go (sortOn fst spans)
       where

@@ -41,10 +41,10 @@ stagedCode side = B.take (fromIntegral (Agg.sideLoaderBytes side)) . B.drop (fro
 countRoutines :: Agg.StagedSide -> [(Word32, Word32)]
 countRoutines side = [(0x44810, 0x1b0) | side == Agg.stagedSideA]
 
--- | `helper_progress` through `scheduler_progress` through the uncached alias.
+-- | `helper_progress` through `interrupt_progress` through the uncached alias.
 pageBase, pageBytes :: Word32
 pageBase = 0x40b20000
-pageBytes = 0xc00
+pageBytes = 0x1000
 
 -- | The counter pages of both domains.
 pageSpans :: [(RegionId, (Word32, Word32))]

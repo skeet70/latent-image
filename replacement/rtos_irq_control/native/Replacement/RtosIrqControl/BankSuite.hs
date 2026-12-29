@@ -1,8 +1,8 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | Stock against the fixed-bank IRQ, mask and cache bodies on the native runner. The owned role
--- runs the loader with the probe carrier patched in and the bank body mapped; every comparison and
--- every mutant uses 'compareCase'.
+-- runs the loader with the probe carrier patched in and the bank body mapped, or a loader holding the
+-- in-place bodies, whose counter page is judged as well.
 module Replacement.RtosIrqControl.BankSuite
   ( Image (..)
   , Owned (..)
@@ -14,7 +14,7 @@ module Replacement.RtosIrqControl.BankSuite
 
 import Control.Monad (forM, unless)
 import qualified Data.ByteString as B
-import Data.Bits (shiftL, (.|.))
+import Data.Bits (shiftL, (.&.), (.|.))
 import qualified Data.Map.Strict as M
 import Data.Word (Word32)
 import Emulation.CachedNativeBatch (BatchReuse, cachedObservedBatch)
@@ -26,11 +26,14 @@ import System.FilePath ((</>))
 
 data Image = Image {imageBase :: Word32, imageBytes :: B.ByteString}
 
-data Owned = BankProbe [Image] Image | StagedLoader Image [(Word32, Word32)]
+data Owned = BankProbe [Image] Image | StagedLoader Image [(Word32, Word32)] | InPlace Image [(Word32, Word32)]
+  -- ^ The second form's entries replace stock's; the third's replace them where a case calls one entry, and the boot
+  -- calls keep stock's.
 
 ownedImage :: Owned -> Image
 ownedImage (BankProbe _ bank) = bank
 ownedImage (StagedLoader loader _) = loader
+ownedImage (InPlace loader _) = loader
 
 -- | One instruction substituted in the bank body for one case; the comparison must fail.
 data Mutant = Mutant
@@ -62,7 +65,20 @@ data Case = Case
   , casePacketWords :: [Word32]
   , caseCache :: Maybe CacheRegisters
   , caseTpidrurw :: Maybe Word32
+  , caseThen :: Maybe Word32
+  -- ^ A second entry, called with the first one's R0 argument.
+  , caseNotes :: [Note]
   }
+
+-- | An in-place body's writes to its loader's `interrupt_progress` block: counters by offset, then `LAST` and or-ed active bits.
+data Note = Counted Word32 | Last Word32 | NestedActive Word32
+
+-- | Block offsets and `LAST` operations of `xm1_trace_wire::interrupt_progress`.
+enters, leaves, noHandler, raises, clears, defines, disables :: Word32
+(enters, leaves, noHandler, raises, clears, defines, disables) = (0x00, 0x04, 0x08, 0x10, 0x14, 0x18, 0x1c)
+
+called :: Word32 -> Word32 -> Word32 -> [Note]
+called counter operation line = [Counted counter, Last (operation `shiftL` 16 .|. (line .&. 0xff))]
 
 -- | Loader code addresses; define is the only entry above the controller extent.
 atDomain :: Domain -> Word32 -> Word32
@@ -113,7 +129,7 @@ svcMasked = 0xd3
 svcIrqMasked = 0x93
 
 base :: String -> Word32 -> Case
-base name entry = Case name entry primary svc [] [] [] [] Nothing Nothing
+base name entry = Case name entry primary svc [] [] [] [] Nothing Nothing Nothing []
 
 with :: [(Register, Word32)] -> Case -> Case
 with arguments one = one {caseArguments = arguments}
@@ -146,7 +162,7 @@ cacheCase name entry arguments registers = (base name entry) {caseArguments = ar
 
 cases :: Domain -> [Case]
 cases domain =
-  maskCases ++ cacheCases ++ coreCases ++ controllerCases domain ++ entryCases domain ++ slotCases domain
+  maskCases ++ cacheCases ++ coreCases ++ controllerCases domain ++ entryCases domain ++ slotCases domain ++ mixedCases
 
 maskCases :: [Case]
 maskCases =
@@ -242,16 +258,16 @@ controllerCases domain =
            , ("line-128", 128, [])
            ]
        ]
-    ++ [ onCore identity (with [(R0, irq)] (base ("disable-" ++ name ++ "-" ++ label) 0x42eb0))
+    ++ [ onCore identity (with [(R0, irq)] ((base ("disable-" ++ name ++ "-" ++ label) 0x42eb0) {caseNotes = called disables 6 irq}))
        | (label, identity) <- cores
        , (name, irq) <- [("line-5", 5), ("line-120", 120), ("line-128", 128)]
        ]
-    ++ [ with [(R0, core), (R1, irq)] (base (name ++ "-" ++ show core ++ "-" ++ show irq) entry)
-       | (name, entry) <- [("enable-set", 0x432f8), ("clear", 0x43358), ("raise", 0x433e4)]
+    ++ [ with [(R0, core), (R1, irq)] ((base (name ++ "-" ++ show core ++ "-" ++ show irq) entry) {caseNotes = notes irq})
+       | (name, entry, notes) <- [("enable-set", 0x432f8, const []), ("clear", 0x43358, const []), ("raise", 0x433e4, called raises 3)]
        , core <- [0, 1]
        , irq <- [5, 120]
        ]
-    ++ [ onCore identity (with [(R0, irq)] (base ("clear-pending-" ++ label ++ "-" ++ show irq) 0x43444))
+    ++ [ onCore identity (with [(R0, irq)] ((base ("clear-pending-" ++ label ++ "-" ++ show irq) 0x43444) {caseNotes = called clears 4 irq}))
        | (label, identity) <- cores
        , irq <- [5, 120]
        ]
@@ -278,17 +294,18 @@ activeBitmap bank irq = [(bank + 0x230 + 4 * group, groupWord group) | group <- 
 
 entryCases :: Domain -> [Case]
 entryCases domain =
-  [ onCore identity ((base ("enter-" ++ name ++ "-" ++ label) 0x430a8) {caseKernelWords = registered irq 0x1234_5678 6 0 1 ++ [(unhandled, 4)], caseDeviceWords = [(bankOf identity + 0x200, vector), (bankOf identity + 0x1c0, 0x77)] ++ activeBitmap (bankOf identity) line, caseTpidrurw = Just 0x0000_1234})
+  [ onCore identity ((base ("enter-" ++ name ++ "-" ++ label) 0x430a8) {caseKernelWords = registered irq 0x1234_5678 6 0 1 ++ [(unhandled, 4), (nesting, depth)], caseDeviceWords = [(bankOf identity + 0x200, vector), (bankOf identity + 0x1c0, 0x77)] ++ activeBitmap (bankOf identity) line, caseTpidrurw = Just 0x0000_1234, caseNotes = notes})
   | (label, identity) <- cores
-  , (name, irq, vector, line) <-
-      [ ("line-37", 37, 0x1234_5678, Just 37)
-      , ("line-0", 0, 0x1234_5678, Just 0)
-      , ("no-active", 37, 0x1234_5678, Nothing)
-      , ("zero-vector", 37, 0, Just 37)
-      , ("marker-vector", 37, marker domain, Just 37)
+  , (name, irq, vector, line, depth, notes) <-
+      [ ("line-37", 37, 0x1234_5678, Just 37, 1, [Counted enters, Last 0x1_1625])
+      , ("line-0", 0, 0x1234_5678, Just 0, 1, [Counted enters, Last 0x1_1600])
+      , ("nested-120", 120, 0x1234_5678, Just 120, 2, [Counted enters, Last 0x1_2678, NestedActive 0x0100_0001])
+      , ("no-active", 37, 0x1234_5678, Nothing, 1, [])
+      , ("zero-vector", 37, 0, Just 37, 1, [Counted noHandler])
+      , ("marker-vector", 37, marker domain, Just 37, 1, [Counted noHandler])
       ]
   ]
-    ++ [ onCore identity ((base ("leave-" ++ name ++ "-" ++ label) 0x431d8) {caseKernelWords = registered 99 0x1234_5678 6 0 1 ++ [(nesting, depth), (active + 8 * 6, 0x77), (active + 8 * 6 + 4, 99)], caseDeviceWords = activeBitmap (bankOf identity) line, caseTpidrurw = Just 0x8000_1234})
+    ++ [ onCore identity ((base ("leave-" ++ name ++ "-" ++ label) 0x431d8) {caseKernelWords = registered 99 0x1234_5678 6 0 1 ++ [(nesting, depth), (active + 8 * 6, 0x77), (active + 8 * 6 + 4, 99)], caseDeviceWords = activeBitmap (bankOf identity) line, caseTpidrurw = Just 0x8000_1234, caseNotes = [Counted leaves, Last (0x2_0000 .|. maybe 0xff id line)]})
        | (label, identity) <- cores
        , (name, depth, line) <- [("outer", 1, Just 99), ("nested", 2, Just 99), ("no-active", 1, Nothing)]
        ]
@@ -300,10 +317,10 @@ slotCases domain =
   [ with [(R0, irq)] ((base ("slot-enable-" ++ name) 0x41108) {caseKernelWords = words'})
   | (name, irq, words') <- [("valid", 5, registered 5 0x1234_5678 3 1 2), ("empty", 5, entryWords 5 [marker domain, 0, 15, 0, 1]), ("line-128", 128, [])]
   ]
-    ++ [ with [(R0, irq)] (base ("slot-disable-" ++ name) 0x41124)
+    ++ [ with [(R0, irq)] ((base ("slot-disable-" ++ name) 0x41124) {caseNotes = called disables 6 irq})
        | (name, irq) <- [("valid", 5), ("line-128", 128)]
        ]
-    ++ [ with [(R0, irq), (R1, packet)] ((base ("define-" ++ name) 0x4d8fc) {casePacketWords = words', caseKernelWords = registered 5 0x1234_5678 3 1 2})
+    ++ [ with [(R0, irq), (R1, packet)] ((base ("define-" ++ name) 0x4d8fc) {casePacketWords = words', caseKernelWords = registered 5 0x1234_5678 3 1 2, caseNotes = called defines 5 irq})
        | (name, irq, packet, words') <-
            [ ("handler", 5, packetAddress, [0xdead_beef, 0x1234_5678, 3, 1, 2])
            , ("null", 5, 0, [])
@@ -314,6 +331,15 @@ slotCases domain =
            , ("mode-4", 5, packetAddress, [0xdead_beef, 0x1234_5678, 3, 1, 4])
            ]
        ]
+
+-- | The boot calls' stock enable, then an owned slot on the same line.
+mixedCases :: [Case]
+mixedCases =
+  [ onCore identity (with [(R0, 120)] ((base ("mixed-boot-enable-then-" ++ name ++ "-" ++ label) 0x42b00)
+      {caseKernelWords = registered 120 0x1234_5678 0 1 1, caseThen = Just entry, caseNotes = notes}))
+  | (label, identity) <- [("primary", primary), ("secondary", secondary)]
+  , (name, entry, notes) <- [("disable", 0x41124, called disables 6 120), ("enable", 0x41108, [])]
+  ]
 
 word32Bytes :: [(Word32, Word32)] -> Word32 -> Int -> B.ByteString
 word32Bytes words' start size = foldl put (B.replicate size 0) [(address - start, value) | (address, value) <- words', address >= start, address - start + 4 <= fromIntegral size]
@@ -348,7 +374,7 @@ caseSpec domain role loader owned bank suffix one =
     { caseId = caseName one ++ suffix ++ "-" ++ domainLabel domain
     , caseProvenance = "X-M1 1.50 IRQ, mask and cache services, x70view 55436fc85c0560dd252b0410af6f2427fe198cd3 and loader disassembly; synthetic kernel, controller and cache-register state"
     , caseExclusion = "Stack bytes, R1-R3, R12, LR and NZCV are excluded. Controller banks are memory-backed and cache registers are case inputs; neither is a hardware model."
-    , caseEntry = wire entry
+    , caseEntry = wire (maybe entry (const driverAddress) (caseThen one))
     , caseExit = wire exitAddress
     , caseRegions =
         [ region "code" (imageBase code) (B.length (imageBytes code)) ReadExecute (imageBytes code)
@@ -359,11 +385,14 @@ caseSpec domain role loader owned bank suffix one =
         , region "exit" exitAddress exitSize ReadExecute (B.replicate exitSize 0)
         , region "controller" deviceBase deviceSize Device (word32Bytes (devicePattern ++ caseDeviceWords one) deviceBase deviceSize)
         ]
+          ++ [region "driver" driverAddress (B.length bytes) ReadExecute bytes | Just second <- [caseThen one], let bytes = driver entry (entryOf second)]
+          ++ [region "page" pageAddress pageSize ReadWrite (word32Bytes [(pageAddress + 4 * i, pageSeed) | i <- [0 .. fromIntegral pageSize `div` 4 - 1]] pageAddress pageSize) | inPlace]
           ++ [region "bank" (imageBase body) (B.length (imageBytes body)) ReadExecute (imageBytes body) | Just body <- [bankFor role]]
     , caseFunctions =
         [(wire (imageBase code), entry - imageBase code) | entry > imageBase code]
           ++ [(wire entry, imageBase code + fromIntegral (B.length (imageBytes code)) - entry)]
           ++ [(wire (imageBase body), fromIntegral (B.length (imageBytes body))) | Just body <- [bankFor role]]
+          ++ [(wire driverAddress, fromIntegral (B.length (driver 0 0))) | Just _ <- [caseThen one]]
     , caseInitial =
         [(Sp, stackPointer), (Lr, exitAddress), (Cpsr, caseCpsr one)]
           ++ [(register, M.findWithDefault (seed register) register (M.fromList (caseArguments one))) | register <- [R0 .. R12]]
@@ -375,20 +404,65 @@ caseSpec domain role loader owned bank suffix one =
     , caseKernel = Just (KernelCase (InstructionLimit 40000) Nothing (caseTpidrurw one) Nothing Nothing [R1, R2, R3, R12, Lr] [] (caseCache one) Nothing)
     }
   where
-    stockEntry = atDomain domain (caseEntryA one)
-    entry = case (role, owned) of
+    pageAddress = pageOf domain
+    entry = entryOf (caseEntryA one)
+    entryOf address = case (role, owned) of
       (OwnedRole, StagedLoader _ entries) -> maybe (error ("missing staged IRQ entry " ++ hexWord32 stockEntry)) id (lookup stockEntry entries)
+      (OwnedRole, InPlace _ entries) | Nothing <- caseThen one -> maybe stockEntry id (lookup stockEntry entries)
       _ -> stockEntry
+      where stockEntry = atDomain domain address
+    inPlace = case (role, owned) of
+      (OwnedRole, InPlace {}) -> True
+      _ -> False
     kernelAt = ramAt domain kernelBase
     code = case role of
       Stock -> loader
       OwnedRole -> case owned of
         BankProbe pieces _ -> foldl patchImage loader pieces
         StagedLoader staged _ -> maybe staged id bank
+        InPlace staged _ -> maybe staged id bank
     bankFor Stock = Nothing
     bankFor OwnedRole = case owned of
       BankProbe _ body -> Just (maybe body id bank)
-      StagedLoader {} -> Nothing
+      _ -> Nothing
+
+driverAddress, pageSeed :: Word32
+driverAddress = 0x0095_8000
+pageSeed = 0x10
+
+-- | Domain B's page is at its harness address, `domain_b_harness::INTERRUPT`.
+pageOf :: Domain -> Word32
+pageOf DomainA = 0x40b2_0f00
+pageOf DomainB = 0x40bb_0900
+
+pageSize :: Int
+pageSize = 0xc0
+
+-- | Calls both entries with the same R0 and returns the second one's result.
+driver :: Word32 -> Word32 -> B.ByteString
+driver first second = B.concat (map word32le
+  [ 0xe92d_4010 -- push {r4, lr}
+  , 0xe1a0_4000 -- mov r4, r0
+  , 0xe59f_c010 -- ldr r12, first
+  , 0xe12f_ff3c -- blx r12
+  , 0xe1a0_0004 -- mov r0, r4
+  , 0xe59f_c008 -- ldr r12, second
+  , 0xe12f_ff3c -- blx r12
+  , 0xe8bd_8010 -- pop {r4, pc}
+  , first
+  , second
+  ])
+
+-- | The page an in-place body leaves.
+expectedPage :: Domain -> Case -> B.ByteString
+expectedPage domain one = word32Bytes [(pageAddress + offset, M.findWithDefault pageSeed offset noted) | offset <- [0, 4 .. fromIntegral pageSize - 4]] pageAddress pageSize
+  where
+    pageAddress = pageOf domain
+    block = if domain == DomainA then 0x40 else 0x80
+    noted = M.fromList [note entry | entry <- caseNotes one]
+    note (Counted offset) = (block + offset, pageSeed + 1)
+    note (Last value) = (block + 0x0c, value)
+    note (NestedActive bits) = (block + 0x20, pageSeed .|. bits)
 
 seed :: Register -> Word32
 seed register = 0xa5a5_0000 + fromIntegral (fromEnum register)
@@ -406,8 +480,8 @@ kernelWrites domain observation = do
     , address < ramAt domain kernelBase + kernelSize
     ]
 
-compareCase :: Domain -> CaseSpec -> NativeObservation -> NativeObservation -> [String]
-compareCase domain spec stock owned =
+compareCase :: Domain -> Owned -> Case -> CaseSpec -> NativeObservation -> NativeObservation -> [String]
+compareCase domain form one spec stock owned =
   ["stock did not return: " ++ show (caseOutcome spec stock) | caseOutcome spec stock /= OutcomeReturned]
     ++ ["owned did not return: " ++ show (caseOutcome spec owned) | caseOutcome spec owned /= OutcomeReturned]
     ++ ["R0 differs" | N.lookupRegister R0 stock /= N.lookupRegister R0 owned]
@@ -419,6 +493,7 @@ compareCase domain spec stock owned =
     ++ ["ordered kernel writes truncated" | kernelWrites domain stock == Nothing]
     ++ ["ordered device and CP15 operations differ" | platformOrder spec stock /= platformOrder spec owned]
     ++ ["ordered device and CP15 operations truncated" | platformOrder spec stock == Nothing]
+    ++ ["counter page differs" | InPlace {} <- [form], lookup (RegionId "page") (nativeMemory owned) /= Just (expectedPage domain one)]
     ++ ["TPIDRURW differs" | fmap observedTpidrurw (nativeKernel stock) /= fmap observedTpidrurw (nativeKernel owned)]
 
 runBankSuite :: FilePath -> FilePath -> FilePath -> Domain -> Image -> Owned -> [Mutant] -> IO SuiteRun
@@ -444,19 +519,19 @@ runBankSuite runner cacheRoot batchRoot domain loader owned mutants = do
       else writeBatch (directory </> "mutants") mutantSpecs >>= cachedObservedBatch cacheRoot runner
   let reference = M.fromList [(caseIdText ident, observation) | (ident, observation) <- stockRaw]
       subject = M.fromList [(caseIdText ident, observation) | (ident, observation) <- ownedRaw ++ mutantRaw]
-      judge spec stockId = case (M.lookup stockId reference, M.lookup (caseId spec) subject) of
-        (Just stockObservation, Just ownedObservation) -> Right (compareCase domain spec stockObservation ownedObservation)
+      judge one spec stockId = case (M.lookup stockId reference, M.lookup (caseId spec) subject) of
+        (Just stockObservation, Just ownedObservation) -> Right (compareCase domain owned one spec stockObservation ownedObservation)
         (Nothing, _) -> Left "stock case did not run"
         (_, Nothing) -> Left "owned case did not run"
   results <- forM (zip selected stockSpecs) $ \(one, stockSpec) ->
-    pure (caseName one, judge (caseSpec domain OwnedRole loader owned Nothing "" one) (caseId stockSpec))
+    pure (caseName one, judge one (caseSpec domain OwnedRole loader owned Nothing "" one) (caseId stockSpec))
   let mutantResults =
         [ ( name
           , case plan of
               Left problem -> Left problem
               Right (one, spec)
                 | lookup (caseName one) results /= Just (Right []) -> Left "nominal case failed"
-                | otherwise -> case judge spec (caseId (caseSpec domain Stock loader owned Nothing "" one)) of
+                | otherwise -> case judge one spec (caseId (caseSpec domain Stock loader owned Nothing "" one)) of
                     Left problem -> Left problem
                     Right [] -> Left "mutant was not detected"
                     Right differences -> Right differences

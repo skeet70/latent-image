@@ -238,6 +238,14 @@ pub trait Machine {
     fn clear_tpidrurw_bit31(&self);
     fn log(&self, code: u32, value: u32);
     fn call(&self, address: u32, first: u32, second: u32);
+    /// An acknowledged line, with the active-line word it was found in.
+    #[inline(always)]
+    fn entered(&self, _line: IrqLine, _priority: Priority, _active: u32) {}
+    #[inline(always)]
+    fn unhandled(&self) {}
+    /// End of `line`; `None` when the active bitmap is empty.
+    #[inline(always)]
+    fn left(&self, _line: Option<IrqLine>) {}
 }
 
 /// Stock `0x40234..0x40254`. The carrier performs the IRQ-stack switch.
@@ -282,13 +290,13 @@ fn bank<M: Machine>(m: &M) -> Bank {
 
 /// The highest set bit of the first nonzero `+0x230` group.
 #[inline(always)]
-fn first_line<M: Machine>(m: &M, bank: Bank) -> Option<IrqLine> {
+fn first_line<M: Machine>(m: &M, bank: Bank) -> Option<(IrqLine, u32)> {
     let base = bank.address();
     let mut group = 0;
     while group < 4 {
         let bits = m.load_word(base.offset(0x230 + 4 * group));
         if bits != 0 {
-            return IrqLine::new(group * 32 + (31 - bits.leading_zeros()));
+            return IrqLine::new(group * 32 + (31 - bits.leading_zeros())).map(|line| (line, bits));
         }
         group += 1;
     }
@@ -311,13 +319,16 @@ pub fn acknowledge<M: Machine>(m: &M, domain: &ExceptionDomain) -> VectorWord {
         let count = m.load_word(domain.unhandled).wrapping_add(1);
         m.store_word(domain.unhandled, count);
         m.log(6, count);
+        m.unhandled();
         return VectorWord::NONE;
     }
-    if let Some(line) = first_line(m, bank) {
+    if let Some((line, active)) = first_line(m, bank) {
         m.set_tpidrurw_bit31();
-        let slot = domain.active_irqs.offset(8 * priority(m, domain, line).get());
+        let priority = priority(m, domain, line);
+        let slot = domain.active_irqs.offset(8 * priority.get());
         m.store_word(slot, m.load_word(base.offset(0x1c0)));
         m.store_word(slot.offset(4), line.get());
+        m.entered(line, priority, active);
     }
     vector
 }
@@ -328,7 +339,8 @@ pub fn acknowledge<M: Machine>(m: &M, domain: &ExceptionDomain) -> VectorWord {
 pub fn end_of_interrupt<M: Machine>(m: &M, domain: &ExceptionDomain) {
     let bank = bank(m);
     let base = bank.address();
-    if let Some(line) = first_line(m, bank) {
+    let line = first_line(m, bank).map(|(line, _)| line);
+    if let Some(line) = line {
         m.store_word(base.offset(0x120 + 4 * line.group()), line.bit());
         let slot = domain.active_irqs.offset(8 * priority(m, domain, line).get());
         if m.load_word(domain.words.handler_context) == 1 {
@@ -338,6 +350,7 @@ pub fn end_of_interrupt<M: Machine>(m: &M, domain: &ExceptionDomain) {
         m.store_word(slot.offset(4), u32::MAX);
     }
     m.store_word(base.offset(0x200), 0);
+    m.left(line);
 }
 
 /// Stock `0x402f8..0x40348`. The release precedes the decrement; only a zero

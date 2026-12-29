@@ -377,7 +377,7 @@ stockParityRows = ["delete-waiter", "delete-two-waiters", "delete-handler-defers
 semaphoreProgressBase, semaphoreProgressBytes, helperProgressBase, helperProgressBytes :: Word32
 -- | `xm1_trace_wire::helper_progress`, which the K5 helper bodies write the same way.
 helperProgressBase = 0x40b20000
-helperProgressBytes = 0xc00
+helperProgressBytes = 0x1000
 semaphoreProgressBase = 0x40b1a000
 semaphoreProgressBytes = 0x920
 

@@ -800,8 +800,8 @@ aggregateBody table stock@(StockCode domain loader) image symbols placements car
 
 -- | K9's `scheduler_progress` page through the uncached alias, domain B's at its harness address.
 progressPage :: Domain -> (Word32, Int)
-progressPage DomainA = (0x40b20b00, 0x100)
-progressPage DomainB = (0x40bb0700, 0x100)
+progressPage DomainA = (0x40b20b00, 0x500)
+progressPage DomainB = (0x40bb0700, 0x300)
 
 -- | The tick timer's count and reload words, standing still.
 tickTimer :: (Word32, Int)
@@ -836,7 +836,7 @@ stagedBody table domain ffboot symbols (Agg.BankImage bankStart bank) helper = d
       raise = domainRaiseIrq table
       spans = [runs, (raise, raise + stockRaiseIrqBytes)]
       cuts = nub (sort (fst runs : snd runs : map regionEntry (domainRegions table)))
-      banks = (bankStart, bankStart + fromIntegral (B.length bank)) : waits
+      banks = (bankStart, bankStart + fromIntegral (B.length bank)) : waits ++ Agg.branchedBody ffboot raise
   Symbol body size <- maybe (Left ("staged symbol missing: " ++ regionSymbol own)) Right (M.lookup (regionSymbol own) symbols)
   unless (all ((<= B.length ffboot) . fromIntegral . snd) banks) (Left "the staged FFBOOT does not hold the K9 bank and the bounded waits")
   pure Body

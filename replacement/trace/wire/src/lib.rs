@@ -934,6 +934,51 @@ pub mod dispatch_progress {
     const _: () = assert!(BASE >= super::journal_rows::TABLE_END);
 }
 
+/// Owned interrupt-control calls (KD4), written through the uncached alias with IRQ masked; a disable relies on its
+/// caller's mask.
+pub mod interrupt_progress {
+    pub const BASE: u32 = 0xb2_0f00;
+    pub const ALIAS: u32 = 0x4000_0000;
+    /// Staged with the owned entries; an image without them reads 0 here.
+    pub const MAGIC: u32 = u32::from_le_bytes(*b"ICB1");
+    pub const MAGIC_WORD: u32 = BASE;
+    /// One block per loader, A's first, written by its entries.
+    pub const BLOCKS: [u32; 2] = [BASE + 0x40, BASE + 0x80];
+    pub const BLOCK_BYTES: u32 = 0x40;
+    /// Block offsets.
+    pub const ENTERS: u32 = 0x00;
+    pub const LEAVES: u32 = 0x04;
+    /// Enters that returned no handler.
+    pub const UNHANDLED: u32 = 0x08;
+    /// The last operation: its line in bits 0..8, and for an enter its priority in bits 8..12 and the nesting count in
+    /// bits 12..16. The `Operation` starts at bit 16.
+    pub const LAST: u32 = 0x0c;
+    pub const LAST_PRIORITY_SHIFT: u32 = 8;
+    pub const LAST_NESTING_SHIFT: u32 = 12;
+    pub const LAST_OPERATION_SHIFT: u32 = 16;
+    pub const RAISES: u32 = 0x10;
+    pub const CLEARS: u32 = 0x14;
+    pub const DEFINES: u32 = 0x18;
+    pub const DISABLES: u32 = 0x1c;
+    /// Every active-line word a nested enter's scan read, or-ed.
+    pub const NESTED_ACTIVE: u32 = 0x20;
+    /// The control variants' count of examined calls.
+    pub const CONTROL: u32 = 0x24;
+    pub const BYTES: u32 = 0xc0;
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    #[repr(u32)]
+    pub enum Operation {
+        Enter = 1,
+        Leave = 2,
+        Raise = 3,
+        ClearPending = 4,
+        Define = 5,
+        Disable = 6,
+    }
+    const _: () = assert!(CONTROL < BLOCK_BYTES && BLOCKS[1] + BLOCK_BYTES == BASE + BYTES);
+}
+
 /// Owned domain-A scheduler-core counters (K9) in the fixed bank, written through the uncached alias by the insert,
 /// remove, reset, prepare, requeue and rotate bodies, which run with IRQ masked and the scheduler lock held, on core 0.
 /// Each call increments one `COUNTS` word and stores `LAST`. `[BASE, BASE + WINDOW_BYTES)` is the USB witness window.
@@ -986,7 +1031,8 @@ pub mod domain_b_harness {
     pub const POOL_CREATE: [u32; 2] = [0xbb_0480, 0xbb_0484];
     pub const SCHEDULER: u32 = 0xbb_0700;
     pub const DISPATCH: u32 = 0xbb_0800;
-    pub const END: u32 = 0xbb_0900;
+    pub const INTERRUPT: u32 = 0xbb_0900;
+    pub const END: u32 = 0xbb_0a00;
 
     /// The task part of a `LAST` word: bits 2..20 of the record's address, from bit `shift`. Bit 19 is set for a domain
     /// B task and clear for a domain A one.
@@ -1009,7 +1055,8 @@ pub mod domain_b_harness {
     const _: () = assert!(TASK_RECORD[0] + super::task_record_progress::BYTES <= TASK_RECORD[1]);
     const _: () = assert!(TASK_RECORD[1] + super::task_record_progress::BYTES <= POOL_CREATE[0]);
     const _: () = assert!(CYCLIC[0] + super::cyclic_progress::BYTES <= CYCLIC[1] && CYCLIC[1] + super::cyclic_progress::BYTES <= SCHEDULER);
-    const _: () = assert!(SCHEDULER + super::scheduler_progress::BYTES <= DISPATCH && DISPATCH + super::dispatch_progress::BYTES <= END);
+    const _: () = assert!(SCHEDULER + super::scheduler_progress::BYTES <= DISPATCH && DISPATCH + super::dispatch_progress::BYTES <= INTERRUPT);
+    const _: () = assert!(INTERRUPT + super::interrupt_progress::BYTES <= END);
 }
 
 /// Core 1's MPU region samples (the Core1Regions passenger on loader A's `+0x1618` core-1 path), in domain B's timer

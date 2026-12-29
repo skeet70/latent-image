@@ -860,7 +860,7 @@ pages facts domain one =
   , page "actor-stack" actorStackLow (fromIntegral (actorStackHigh - actorStackLow)) ReadWrite
   , page "exit" exitAddress 0x10 ReadExecute
   , page "queue-progress" queueProgressBase (fromIntegral queueProgressBytes) ReadWrite
-  , page "helper-progress" 0x40b20000 0xc00 ReadWrite
+  , page "helper-progress" 0x40b20000 0x1000 ReadWrite
   , page "domain-b-progress" (fst Agg.domainBPages) (fromIntegral (snd Agg.domainBPages)) ReadWrite
   , Page (RegionId "bank-a") (GuestAddress (fromIntegral (bank DomainA))) 4 Device (B.replicate 4 0)
   , Page (RegionId "bank-b") (GuestAddress (fromIntegral (bank DomainB))) 4 Device (B.replicate 4 0)

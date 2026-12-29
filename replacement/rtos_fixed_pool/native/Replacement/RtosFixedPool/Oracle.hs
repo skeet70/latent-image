@@ -381,7 +381,7 @@ queueProgressBytes = 0x810
 -- | `xm1_trace_wire::helper_progress`, which the K5 helper bodies write through the same alias; `stagedHelperBank`
 -- is their bank body.
 helperProgressBase = 0x40b20000
-helperProgressBytes = 0xc00
+helperProgressBytes = 0x1000
 
 data Run = Run
   { runDomain :: Domain

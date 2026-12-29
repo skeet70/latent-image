@@ -132,7 +132,7 @@ flagProgressBase, flagProgressBytes, helperProgressBase, helperProgressBytes :: 
 flagProgressBase = 0x40b1e000
 flagProgressBytes = 0x880
 helperProgressBase = 0x40b20000
-helperProgressBytes = 0xc00
+helperProgressBytes = 0x1000
 
 -- | Stock `+0x38`, `+0x1c` and the wait-queue requeue `+0x1c` calls, A then B.
 releaseWait, priorityChange, waitRequeue :: Domain -> (Word32, Word32)

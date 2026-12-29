@@ -21,6 +21,7 @@ module Replacement.RtosPlatform.Aggregate
   , stagedSide
   , stagedHelpers
   , domainBPages
+  , branchedBody
   , installPlacements
   , aggregateImage
   , symbolsWithPrefixes
@@ -33,7 +34,7 @@ module Replacement.RtosPlatform.Aggregate
 
 import Control.Monad (foldM)
 import Data.Aeson (FromJSON (..), eitherDecodeStrict', withObject, (.:), (.:?), (.!=))
-import Data.Bits (shiftR)
+import Data.Bits (shiftR, (.&.))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import qualified Data.Text as T
@@ -216,9 +217,20 @@ stagedHelpers side ffboot symbols = do
     then Right (stubs, body)
     else Left "the K5 symbols do not name five 16-byte entry stubs at the helper entries"
 
+-- | Where an entry holding a lone @b@ goes, up to the next trap word, as offsets in the image the entry is given in.
+branchedBody :: B.ByteString -> Word32 -> [(Word32, Word32)]
+branchedBody bytes entry
+  | word entry `shiftR` 24 == 0xea = [(target, until ((== 0xe7f0_00f0) . word) (+ 4) target)]
+  | otherwise = []
+  where
+    word :: Word32 -> Word32
+    word at = B.foldr' (\byte acc -> acc * 256 + fromIntegral byte) 0 (B.take 4 (B.drop (fromIntegral at) bytes))
+    offset = word entry .&. 0xff_ffff
+    target = entry + 8 + 4 * offset - (if offset >= 0x80_0000 then 0x400_0000 else 0)
+
 -- | @xm1_trace_wire::domain_b_harness@'s pages through the uncached alias.
 domainBPages :: (Word32, Word32)
-domainBPages = (0x40bb0000, 0x900)
+domainBPages = (0x40bb0000, 0xa00)
 
 hexPlacement :: T.Text -> Either String Word32
 hexPlacement text =
