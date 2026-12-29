@@ -232,6 +232,9 @@ pub trait Machine {
     fn store_word(&self, at: GuestAddress, value: u32);
     fn try_acquire(&self, word: GuestAddress, stamp: IrqTag) -> bool;
     fn release(&self, word: GuestAddress);
+    /// Called after a lost try and while another tag holds `word`. The caller reads the word again.
+    #[inline(always)]
+    fn contended(&self, _word: GuestAddress) {}
     /// `0x427b8`: true when the CP14 discriminator is `0x4003`.
     fn primary_identity(&self) -> bool;
     fn set_tpidrurw_bit31(&self);
@@ -276,10 +279,12 @@ pub fn lock_acquire<M: Machine>(m: &M, domain: &ExceptionDomain) {
                 if m.try_acquire(domain.lock_word, stamp) {
                     return;
                 }
+                m.contended(domain.lock_word);
             }
         } else if observed == stamp.word() {
             return;
         }
+        m.contended(domain.lock_word);
     }
 }
 

@@ -235,14 +235,18 @@ waitFields :: [Word32] -> [(String, String)]
 waitFields [] = []
 waitFields (first : rest) =
   [ ("site", site)
-  , ("running", show (codeLine code))
+  , ("running", show (codeLine code .&. 0x7f))
   , ("holder", if codeCore code == 1 then "core 1" else "core 0")
   ]
     ++ [("tag", hex (codeTask code)) | codeUnit code /= schedulerAcquire]
+    ++ [("core_1_interrupt", reached ++ ", depth " ++ show depth) | codeCore code == 1, Just reached <- [lookup (stage .&. 7) stages], let depth = stage `shiftR` 3]
     ++ zip names (zipWith ($) shows' rest)
   where
     code = faultCode first
     schedulerAcquire = 0x15
+    -- `page::code::STAGE_SHIFT`: the last `vector_progress::Stage` core 1's owned vector reached.
+    stage = codeLine code `shiftR` 7
+    stages = [(1, "entered"), (2, "lock claimed"), (3, "handler returned"), (4, "exit reached")]
     site = case codeUnit code of
       0x13 -> "IRQ vector"
       0x14 -> "critical pair"

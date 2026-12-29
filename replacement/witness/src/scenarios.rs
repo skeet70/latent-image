@@ -13,6 +13,7 @@ use crate::leaf::{self, Stream};
 use crate::model::{Machine, COUNTS_PER_SECOND};
 use crate::page::{self, core0, flag};
 use crate::spin::{self, Site, Wait};
+use xm1_trace_wire::vector_progress::{self, Stage};
 use xm1_trace_wire::{dispatch_progress, guard_progress, guard_refusal, scheduler_progress};
 
 pub struct Scenario {
@@ -201,6 +202,13 @@ pub fn wait_core1_abort(half: u32) -> Scenario {
 /// The vector waits on the lock core 1 holds while core 1 waits at stock `0xd39b0` on its own scheduler lock.
 pub fn wait_core1_lock(half: u32) -> Scenario {
     bounded_wait("wait-core1-lock", half, Site::IrqVector, GLOBAL_LOCK, 0x12, |machine| machine.put(0x400e_4580, 1))
+}
+
+/// The vector waits on the lock core 1 holds inside a nested handler of its owned vector.
+pub fn wait_core1_vector(half: u32) -> Scenario {
+    bounded_wait("wait-core1-vector", half, Site::IrqVector, GLOBAL_LOCK, 0x12, |machine| {
+        machine.put(vector_progress::ALIAS | vector_progress::STAGES[1], Stage::Claimed as u32 | 2 << vector_progress::DEPTH_SHIFT)
+    })
 }
 
 /// The critical pair waits on a lock core 0 itself holds.
@@ -400,6 +408,7 @@ pub fn at(half: u32) -> Vec<Scenario> {
         guard_refusal(half),
         wait_core1_abort(half),
         wait_core1_lock(half),
+        wait_core1_vector(half),
         wait_self(half),
         wait_scheduler(half),
     ]

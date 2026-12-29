@@ -1,6 +1,11 @@
 //! Offsets in the two state blocks. Core 0's block holds the configuration, the lamp's level and owner, and the
 //! words both cores share; core 1's block holds only its own stream.
 
+use xm1_trace_wire::witness_progress;
+
+const _: () = assert!(witness_progress::LAMP_LEVEL == witness_progress::BASE + core0::LEVEL);
+const _: () = assert!(witness_progress::LAMP_OWNER == witness_progress::BASE + core0::OWNER && owner::LEAF == 0);
+
 pub const MAGIC_VALUE: u32 = u32::from_le_bytes(*b"WTN1");
 
 pub mod core0 {
@@ -222,6 +227,12 @@ pub mod code {
     /// The bounded wait's frame: `TASK_MASK`'s bits hold the global lock's tag (0 for a scheduler lock), `CORE1` says the
     /// holder is core 1, the unit names the site and the line holds the waiting core's running task id.
     pub const BOUNDED_WAIT: u32 = 6;
+    /// In a bounded wait's frame that names core 1, above the task id: core 1's last `vector_progress` stage and its
+    /// nesting count, saturating. 0 before core 1's first owned interrupt.
+    pub const STAGE_SHIFT: u32 = 26;
+    pub const STAGE_MASK: u32 = 0x7;
+    pub const STAGE_DEPTH_SHIFT: u32 = 3;
+    pub const STAGE_DEPTH_MAX: u32 = 0x7;
     /// Stock's exception types: 1 undefined, 2 SWI, 3 prefetch abort, 4 data abort, 5 reserved vector, 7 FIQ.
     pub const SVC: u32 = 2;
     /// `xm1_witness_panic::SVC_IMMEDIATE`, checked equal in `target`.

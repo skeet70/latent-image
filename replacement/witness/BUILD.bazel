@@ -20,6 +20,8 @@ _IMAGES = [
     ("witness-k-stream", "k", False, "witness-k.ld"),
     ("witness-k-core1-lamp", "k", True, "witness-k.ld"),
     ("witness-spin", "k", False, "witness-spin.ld"),
+    # KD4c: with the wait the owned interrupt vector calls.
+    ("witness-spin-vectors", "k", False, "witness-spin.ld"),
     ("witness-c1-a", "c1", False, "witness-c1-a.ld"),
     ("witness-c1-b", "c1", False, "witness-c1-b.ld"),
     ("witness-c1-b-core1-lamp", "c1", True, "witness-c1-b.ld"),
@@ -38,10 +40,11 @@ _IMAGES = [
         rustc_flags = ["--cfg", "'xm1_witness_form=\"%s\"'" % form] + (["--cfg", "xm1_witness_core1_lamp"] if lamp else []) +
                       (["--cfg", "xm1_witness_debug"] if name.endswith("-debug") else []) +
                       (["--cfg", "xm1_witness_stream"] if name.endswith("-stream") else []) +
-                      (["--cfg", "xm1_witness_spin"] if name.endswith("-spin") else []) +
+                      (["--cfg", "xm1_witness_spin"] if script == "witness-spin.ld" else []) +
+                      (["--cfg", "xm1_witness_vectors"] if name.endswith("-vectors") else []) +
                       ["-C", "lto=fat", "-C", "llvm-args=-min-jump-table-entries=1000"],
     )
-    for name, form, lamp, _ in _IMAGES
+    for name, form, lamp, script in _IMAGES
 ]
 
 [
@@ -82,16 +85,19 @@ _SPIN_RUNS = {
     "vector-core0": ".vector_core0",
 }
 
-genrule(
-    name = "witness-spin-runs",
-    srcs = [":witness-spin.elf"],
-    outs = ["witness-spin-%s.bin" % run for run in _SPIN_RUNS],
-    cmd = " && ".join([
-        "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j %s $(location :witness-spin.elf) $(location witness-spin-%s.bin)" % (section, run)
-        for run, section in _SPIN_RUNS.items()
-    ]),
-    tools = ["@lab_llvm//:bin/llvm-objcopy"],
-)
+[
+    genrule(
+        name = name + "-runs",
+        srcs = [":%s.elf" % name],
+        outs = ["%s-%s.bin" % (name, run) for run in _SPIN_RUNS],
+        cmd = " && ".join([
+            "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j %s $(location :%s.elf) $(location %s-%s.bin)" % (section, name, name, run)
+            for run, section in _SPIN_RUNS.items()
+        ]),
+        tools = ["@lab_llvm//:bin/llvm-objcopy"],
+    )
+    for name in ["witness-spin", "witness-spin-vectors"]
+]
 
 xm1_rust_host_test(
     name = "host-tests",

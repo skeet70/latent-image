@@ -847,6 +847,9 @@ pub mod witness_progress {
     pub const ALIAS: u32 = 0x4000_0000;
     pub const MAGIC: u32 = u32::from_le_bytes(*b"WTN1");
     pub const MAGIC_WORD: u32 = BASE;
+    /// The lamp's level, 1 lit, and its owner, 0 the tick leaf, in core 0's block.
+    pub const LAMP_LEVEL: u32 = BASE + 0x18;
+    pub const LAMP_OWNER: u32 = BASE + 0x34;
     pub const WINDOW_BYTES: u32 = 0x100;
     pub const BYTES: u32 = WINDOW_BYTES;
     pub const CORE1_BYTES: u32 = 0x100;
@@ -932,6 +935,38 @@ pub mod dispatch_progress {
     pub const JOURNAL_SPANS: [(u32, u32); 1] = [(LAST, 4)];
     const _: () = assert!(WINDOW_BYTES == 0x38 && WINDOW_BYTES <= BYTES);
     const _: () = assert!(BASE >= super::journal_rows::TABLE_END);
+}
+
+/// The owned vectors (KD4c): the slot switches, and the last stage each loader's interrupt entry and exit reached,
+/// through the uncached alias. The words are in witness core 0's block, above the runtime-helper check's.
+pub mod vector_progress {
+    pub const ALIAS: u32 = 0x4000_0000;
+    /// The step the journal's writer took last: 1 B armed, 2 B switched and A armed, 3 A switched.
+    pub const STEP: u32 = 0xb2_06d4;
+    /// A's word, then B's. 0 until the loader's slots are switched.
+    pub const STAGES: [u32; 2] = [0xb2_06d8, 0xb2_06dc];
+    /// Core 0's interrupt returns into a Thumb IT block.
+    pub const IT_RETURNS: u32 = 0xb2_06e0;
+    pub const STAGE_MASK: u32 = 0xf;
+    /// The nesting count, saturating at `DEPTH_MAX`.
+    pub const DEPTH_SHIFT: u32 = 4;
+    pub const DEPTH_MAX: u32 = 0xf;
+    /// Set from the switch until the loader's first owned interrupt has ended.
+    pub const FIRST: u32 = 1 << 8;
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    #[repr(u32)]
+    pub enum Stage {
+        Entered = 1,
+        /// The global lock holds this core's tag; the controller's enter follows.
+        Claimed = 2,
+        /// The handler returned, or there was none; the controller's leave follows.
+        Returned = 3,
+        /// Leave is done; the lock release and the nesting count follow.
+        Exit = 4,
+    }
+    const _: () = assert!(STEP >= super::witness_progress::BASE + 0xd4 && STAGES[0] == STEP + 4 && STAGES[1] == STAGES[0] + 4);
+    const _: () = assert!(IT_RETURNS == STAGES[1] + 4 && IT_RETURNS + 4 <= super::witness_progress::BASE + super::witness_progress::WINDOW_BYTES);
 }
 
 /// Owned interrupt-control calls (KD4), written through the uncached alias with IRQ masked; a disable relies on its
