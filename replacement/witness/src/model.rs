@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use crate::bus::{Bus, LAMP, LAMP_DARK, LAMP_LIT, TICK_CELL, TIMER_COUNT, TIMER_RELOAD};
+use crate::fault::{BOOT_RELOAD, TIMER_RELOAD_WORD};
 use crate::form::Form;
 use crate::page::core0;
 
@@ -12,12 +13,14 @@ pub const COUNTS_PER_SECOND: f64 = 2_996_400.0;
 
 pub struct Machine {
     words: HashMap<u32, u32>,
-    /// Timer counts since the model started.
+    /// Tick timer counts since the model started. With the boot records' reload word the register shows a sixteenth.
     pub counts: u64,
     /// Counts each read of the count register advances.
     pub read_step: u64,
     /// The count register holds still.
     pub timer_stopped: bool,
+    /// The boot records' timer counts down.
+    pub counts_down: bool,
     /// Lamp stores: (counts, lit).
     pub lamp: Vec<(u64, bool)>,
     /// The tick cell and the panic line at each test terminal.
@@ -41,6 +44,7 @@ impl Machine {
             counts: 0,
             read_step: 30,
             timer_stopped: false,
+            counts_down: false,
             lamp: Vec::new(),
             terminals: Vec::new(),
             outermost: true,
@@ -105,6 +109,10 @@ impl Bus for Machine {
             if let Some((_, address)) = self.release.take_if(|(at, _)| *at <= self.counts) {
                 self.put(address, 0);
                 self.release = self.next_release.take();
+            }
+            if self.get(TIMER_RELOAD_WORD) == BOOT_RELOAD {
+                let count = (self.counts / 16) as u32;
+                return if self.counts_down { count.wrapping_neg() } else { count };
             }
             return (self.counts % TIMER_RELOAD as u64) as u32;
         }

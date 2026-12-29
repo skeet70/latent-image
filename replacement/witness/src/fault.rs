@@ -35,6 +35,11 @@ pub const PANIC_SVC: u32 = 0xef00_0000 | code::PANIC_SVC_IMMEDIATE;
 pub const STALL_POLLS: u32 = 1 << 17;
 /// The reload word stock's `0x41668` / `0xd1668` reads beside the count (`0x416d0`, `0xd16d0`).
 pub const TIMER_RELOAD_WORD: u32 = 0xfff9_1004;
+/// The reload word both boot records write. Until the tick starts, the timer counts all 32 bits at 1,875 counts a tick
+/// (stock's division at `0x40bb4` and `0x40be8`), each worth `1 << BOOT_COUNT_SHIFT` of `TIMER_RELOAD`'s.
+pub const BOOT_RELOAD: u32 = u32::MAX;
+pub const BOOT_COUNT_SHIFT: u32 = 4;
+const _: () = assert!(TIMER_RELOAD >> BOOT_COUNT_SHIFT == 1875);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -44,7 +49,7 @@ pub enum Outcome {
     Park,
 }
 
-/// `value` modulo `reload` for `value` below twice `reload`.
+/// `value` modulo `reload` for `value` below twice `reload`; `reload` 0 is a full 32-bit count.
 #[inline(always)]
 fn reduce(value: u32, reload: u32) -> u32 {
     if value >= reload { value - reload } else { value }
@@ -61,9 +66,10 @@ pub fn wait<B: Bus>(bus: &mut B, counts: u32) {
 /// measures.
 #[inline(always)]
 pub fn wait_unless<B: Bus>(bus: &mut B, counts: u32, mut ended: impl FnMut(&mut B) -> bool) -> bool {
-    let reload = match bus.load32(TIMER_RELOAD_WORD) {
-        0 => TIMER_RELOAD,
-        value => value,
+    let (reload, shift) = match bus.load32(TIMER_RELOAD_WORD) {
+        0 => (TIMER_RELOAD, 0),
+        BOOT_RELOAD => (0, BOOT_COUNT_SHIFT),
+        value => (value, 0),
     };
     let mut previous = bus.load32(TIMER_COUNT);
     let mut elapsed = 0u32;
@@ -76,14 +82,14 @@ pub fn wait_unless<B: Bus>(bus: &mut B, counts: u32, mut ended: impl FnMut(&mut 
         if now == previous {
             polls += 1;
             if polls >= STALL_POLLS {
-                elapsed = elapsed.saturating_add(reload);
+                elapsed = elapsed.saturating_add(TIMER_RELOAD);
                 polls = 0;
             }
             continue;
         }
         let up = reduce(now.wrapping_sub(previous).wrapping_add(reload), reload);
         let down = reduce(previous.wrapping_sub(now).wrapping_add(reload), reload);
-        elapsed = elapsed.saturating_add(up.min(down));
+        elapsed = elapsed.saturating_add(up.min(down) << shift);
         previous = now;
         polls = 0;
     }
