@@ -4,6 +4,7 @@ module Main (main) where
 
 import Control.Monad (forM)
 import qualified Data.ByteString as B
+import Data.List (isSuffixOf)
 import qualified Data.Map.Strict as M
 import Data.Word (Word32)
 import qualified Emulation.NativeObservation as N
@@ -12,6 +13,7 @@ import qualified FujiAF.Host as H
 import qualified FujiAF.UpdateContainer as U
 import Replacement.RootTask.App1Controls (controlState)
 import Replacement.RootTask.NandGuards (branchTarget, wordAt)
+import Numeric (readHex)
 import System.Environment (getArgs)
 import System.FilePath ((</>))
 
@@ -56,12 +58,16 @@ stopCases parent route = concat
      | (title, boot) <- [("parent", parent), ("route", route)]]
 
 -- | The stops of the property service and the record store, each reached from a caller in its own unit.
-settingsCases :: B.ByteString -> [Case]
-settingsCases boot =
-  [ Case "property-panic" boot 0x62e780 [] [] (StopsWith 0x62d108 0x1d 505)
-  , Case "settings-contract" boot 0x62e01c [] [] (StopsWith 0x62fbf8 0x1d 43)
-  , Case "record-range-past-end" boot 0x6ad734 [payload, 16, 12, 8] [] (StopsWith 0x6ad698 0x1e 409)
-  , Case "record-range-at-end" boot 0x6ad734 [payload, 16, 8, 8] [] (ReturnsWith []) ]
+settingsCases :: (String -> Either String Word32) -> B.ByteString -> Either String [Case]
+settingsCases address boot = do
+  panics <- address "rust_begin_unwind"
+  unwraps <- address "unwrap_failed"
+  contract <- address "xm1_settings_contract_violation"
+  pure
+   [ Case "property-panic" boot unwraps [] [] (StopsWith (panics + 8) 0x1d 505)
+   , Case "settings-contract" boot contract [] [] (StopsWith 0x62fbf8 0x1d 43)
+   , Case "record-range-past-end" boot 0x6ad734 [payload, 16, 12, 8] [] (StopsWith 0x6ad698 0x1e 409)
+   , Case "record-range-at-end" boot 0x6ad734 [payload, 16, 8, 8] [] (ReturnsWith []) ]
 
 -- | The hooks of the two sender controls. The loader's request and receive functions are replaced by returns.
 controlCases :: B.ByteString -> B.ByteString -> Either String [Case]
@@ -89,6 +95,12 @@ controlCases held two = do
     stubbed boot resume value = either (const boot) (\at -> put at [0xe3a00000 + value, 0xe12fff1e] boot) (target boot (0xad2000 + resume))
     receiveOf boot = branchTarget 0xad2088 (wordAt boot 0xad2088)
     stub at body boot = maybe boot (\pc -> put pc body boot) at
+
+-- | The one symbol of an @llvm-nm@ listing whose name ends so.
+symbolEnding :: String -> String -> Either String Word32
+symbolEnding listing suffix = case [address | row <- lines listing, name' : _ <- [reverse (words row)], suffix `isSuffixOf` name', (address, "") : _ <- [readHex (takeWhile (/= ' ') row)]] of
+  [address] -> Right address
+  _ -> Left ("no single symbol ends in " ++ suffix)
 
 put :: Word32 -> [Word32] -> B.ByteString -> B.ByteString
 put at body boot = B.concat [B.take start boot, new, B.drop (start + B.length new) boot]
@@ -145,14 +157,16 @@ holds c outcome = case ending c of
 
 main :: IO ()
 main = getArgs >>= \args -> case args of
-  [runner, parentBoot, routeBoot, heldBoot, twoBoot, settingsBoot, directory] -> do
+  [runner, parentBoot, routeBoot, heldBoot, twoBoot, settingsBoot, settingsSymbols, directory] -> do
     [parent, route, held, two, settings] <- mapM (H.readRegular 0x2000000) [parentBoot, routeBoot, heldBoot, twoBoot, settingsBoot]
     controls <- either H.failH pure (controlCases held two)
-    let cases = stopCases parent route ++ controls ++ settingsCases settings
+    listing <- readFile settingsSymbols
+    stops <- either H.failH pure (settingsCases (symbolEnding listing) settings)
+    let cases = stopCases parent route ++ controls ++ stops
     observed <- writeBatch (directory </> "cases") (map spec cases) >>= loadObservedBatch runner
     verdicts <- forM (zip cases observed) $ \(c, (_, outcome)) -> do
       putStrLn (name c ++ ": " ++ show (N.nativeStatus outcome) ++ (if holds c outcome then "" else "  FAIL " ++ show (N.lookupRegister N.Pc outcome, N.lookupRegister N.R0 outcome, N.lookupRegister N.R1 outcome)))
       pure (holds c outcome)
     H.ensure (and verdicts) "a stop or control case differs"
     putStrLn ("APP1 cases: " ++ show (length verdicts) ++ " pass")
-  _ -> H.failH "usage: app1-cases RUNNER PARENT_FFBOOT ROUTE_FFBOOT HELD_SENDER_FFBOOT TWO_CALLERS_FFBOOT SETTINGS_FFBOOT SCRATCH_DIR"
+  _ -> H.failH "usage: app1-cases RUNNER PARENT_FFBOOT ROUTE_FFBOOT HELD_SENDER_FFBOOT TWO_CALLERS_FFBOOT SETTINGS_FFBOOT SETTINGS_SYMBOLS SCRATCH_DIR"
