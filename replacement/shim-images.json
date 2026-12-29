@@ -684,7 +684,7 @@
         "scanout_leave_critical",
         "scanout_yield"
       ],
-      "expected_sha256": "b6612f410b4f74f1744840d5f52ae5b871e39ad26beaa70a2700503c34fff0a7"
+      "expected_sha256": "75ecf7c8c3a7d2eaf44d1cac4ff2964b20257fccea81ca68366d6687de5c88cf"
     },
     {
       "id": "//replacement/display_scanout:display-scanout-panel",
@@ -708,7 +708,7 @@
         "xm1_power_restore_irq",
         "xm1_power_save_irq"
       ],
-      "expected_sha256": "a1f689d7421026343995889a7fd0a12ce03964be78261ad9878b7f31d42b59e9"
+      "expected_sha256": "ab09292bad2e39d8a7d425166935ad67b24196fc65a080c10c500d9e559de47c"
     },
     {
       "id": "//replacement/exif_writer:exif-writer-image",
