@@ -138,7 +138,7 @@ appendGroup :: String -> Word32 -> Word32 -> Word32 -> (Word32 -> Word32) -> Eit
 appendGroup name start end space word = case reverse (zip [0 ..] catalog) of
   (index, page) : _ | pageName page == name, [(offset, bytes)] <- pageSpans page -> do
     let groups = word start
-        rows = takeWhile ((/= 0) . fst) [(word at, word (at + 4)) | at <- [start + 4, start + 12 .. end - 8]]
+        rows = takeWhile ((/= 0) . fst) [(word row, word (row + 4)) | row <- [start + 4, start + 12 .. end - 8]]
         at = start + 4 + 8 * fromIntegral (length rows)
         used = sum (map snd rows) + bytes
     unless (take 1 rows == [(uncached .|. start, 4)]) (Left "the image holds no journal table")

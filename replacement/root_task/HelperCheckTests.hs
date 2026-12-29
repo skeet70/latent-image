@@ -45,11 +45,11 @@ main = do
         | B.take (B.length old) (B.drop (fromIntegral at) bytes) == old && B.length old == B.length new =
             B.take (fromIntegral at) bytes <> new <> B.drop (fromIntegral at + B.length new) bytes
         | otherwise = B.empty
-      at address count = B.take count (B.drop (fromIntegral (address :: Word32)) after)
+      held address count = B.take count (B.drop (fromIntegral (address :: Word32)) after)
       refused name boot = (name, isLeft (checkRows boot runs))
       checks =
-        [ ("each run is in its place", and [B.isPrefixOf bytes (at (runAddress run) (B.length bytes)) | (run, bytes) <- zip [minBound .. maxBound] runs])
-        , ("nothing of the parent's witness is left behind the shorter runs", B.all (== 0) (at 0xb25040 0xfc0) && B.all (== 0) (at 0xb29840 0x3c0))
+        [ ("each run is in its place", and [B.isPrefixOf bytes (held (runAddress run) (B.length bytes)) | (run, bytes) <- zip [minBound .. maxBound] runs])
+        , ("nothing of the parent's witness is left behind the shorter runs", B.all (== 0) (held 0xb25040 0xfc0) && B.all (== 0) (held 0xb29840 0x3c0))
         , ("the occupied spans are the two retired runs", fmap (sortOn fst . fst) written == Right [(0x49f30, 0x49f70), (0x4a570, 0x4a5b0)])
         , refused "a parent with an open NAND entry" (without (guardEntry (last nandGuards)))
         , refused "a parent with an open backup writer" (without (guardEntry backupGuard))

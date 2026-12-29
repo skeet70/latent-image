@@ -2899,8 +2899,8 @@ stageColdHelperCheck bootPath sysPath prefix = do
   parent <- H.readRegular 0x2000000 bootPath
   sys <- H.readRegular 4096 sysPath
   H.ensure (sha sys == coldSysDigest) "the stage requires the admitted FFSYS"
-  runs <- forM [minBound .. maxBound] $ \run ->
-    H.readRegular (fromIntegral (Check.runSpace run)) (prefix ++ "-" ++ Check.runName run ++ ".bin")
+  runs <- forM [minBound .. maxBound] $ \part ->
+    H.readRegular (fromIntegral (Check.runSpace part)) (prefix ++ "-" ++ Check.runName part ++ ".bin")
   H.ensure (Layout.imageBase + U.word32At parent (fromIntegral Layout.imageBase + 8) >= Check.bankEnd) "the parent's body ends below the witness's word tables"
   (occupied, code) <- checked (Check.checkRows parent runs)
   table <- checked (Table.appendGroup "helper_check" 0xb20800 0xb20a00 journalRowSpace (U.word32At parent . fromIntegral))

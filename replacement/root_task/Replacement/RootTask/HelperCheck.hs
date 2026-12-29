@@ -91,5 +91,6 @@ checkRows boot runs = do
     padded run bytes
       | run `elem` [Bank, Tables] = bytes <> B.replicate (fromIntegral (runSpace run) - B.length bytes) 0
       | otherwise = bytes
+    slice :: Word32 -> Word32 -> B.ByteString
     slice start bytes = B.take (fromIntegral bytes) (B.drop (fromIntegral start) boot)
     check ok message = unless ok (Left message)

@@ -436,11 +436,11 @@ stateJson block = object (
     -- The two global-lock sites hold a tag, the scheduler site a lock value.
     waitHolder i word = if i == (2 :: Word32) then H.holderText (H.lockHolder word) else hex word
     -- One core's half of the runtime-helper check's word. Core 1's covers the loaders' helpers alone.
-    checkHalf half
-      | not (C.halfStarted half) = object ["outcome" .= ("not run" :: String)]
-      | not (C.halfEnded half) = object ["outcome" .= ("did not end" :: String), "stopped_in" .= C.helperName (C.halfHelper half)]
-      | C.halfFailures half == 0 = object ["outcome" .= ("passed" :: String)]
-      | otherwise = object ["outcome" .= ("failed" :: String), "first_failed" .= C.helperName (C.halfHelper half), "failed_helpers" .= C.halfFailures half]
+    checkHalf core
+      | not (C.halfStarted core) = object ["outcome" .= ("not run" :: String)]
+      | not (C.halfEnded core) = object ["outcome" .= ("did not end" :: String), "stopped_in" .= C.helperName (C.halfHelper core)]
+      | C.halfFailures core == 0 = object ["outcome" .= ("passed" :: String)]
+      | otherwise = object ["outcome" .= ("failed" :: String), "first_failed" .= C.helperName (C.halfHelper core), "failed_helpers" .= C.halfFailures core]
     -- `guard_progress`: the last refused entry and field, then the refusals, saturating at 255, over the core and the
     -- return address of the last refused caller.
     guardJson entry word = object
