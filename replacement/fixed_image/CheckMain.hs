@@ -57,8 +57,8 @@ inventory table elfPath root output = do
     ,"direct_retained_sites" .= [object ["address" .= S.directAddress site, "target" .= S.directTarget site]
                                 | site <- S.inventoryDirect sites]])))
 
-depth :: Maybe S.StackTable -> FilePath -> String -> String -> IO ()
-depth table elfPath root budgetText = do
+stackDepth :: Maybe S.StackTable -> FilePath -> String -> String -> IO ()
+stackDepth table elfPath root budgetText = do
   budget <- maybe (H.failH ("invalid stack budget for " ++ root)) pure (readMaybe budgetText :: Maybe Word32)
   elf <- H.readRegularWith (pure ()) False 0x2000000 elfPath >>= either H.failH pure . E.parseElf
   let inside = inCode (filter E.sectionExecutable (E.elfSections elf))
@@ -82,9 +82,9 @@ main :: IO ()
 main = do
   getArgs >>= \case
     ["--callback-stacks", declaration, elf] -> callbacks declaration elf
-    ["--stack-depth", elf, root, budget] -> depth Nothing elf root budget
+    ["--stack-depth", elf, root, budget] -> stackDepth Nothing elf root budget
     ["--stack-depth", "--stack-table", file, elf, root, budget] ->
-      readTable file >>= \table -> depth (Just table) elf root budget
+      readTable file >>= \table -> stackDepth (Just table) elf root budget
     ["--stack-inventory", elf, root, output] -> inventory Nothing elf root output
     ["--stack-inventory", "--stack-table", file, elf, root, output] ->
       readTable file >>= \table -> inventory (Just table) elf root output

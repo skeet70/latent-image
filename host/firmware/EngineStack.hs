@@ -284,7 +284,11 @@ analyzeStack images mode root = do
                     | otherwise ->
                         let (T32.Decoded bytes word instruction, next) = T32.decode state address first (maybe 0 id (half (address + 2)))
                         in Step address bytes word True instruction : steps readWord mapping next (address + bytes)
-            where half at = (\word -> (word `shiftR` (8 * fromIntegral (at .&. 2))) .&. 0xffff) <$> readWord (at .&. complement 3)
+            where
+              -- A section may end on a halfword; its last one is read through the word that ends there.
+              half at = case readWord (at .&. complement 3) of
+                Just word -> Just ((word `shiftR` (8 * fromIntegral (at .&. 2))) .&. 0xffff)
+                Nothing -> (`shiftR` 16) <$> readWord (at - 2)
       -- Every Thumb instruction of a walked function decodes, and its symbol and mapping symbols agree.
       decodes code function
         | mismatched = Left (InstructionSetMismatch (functionStart function))

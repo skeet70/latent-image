@@ -2067,7 +2067,7 @@
     },
     "//replacement/rtos_timer:synthetic.bzl%synthetic_source_inputs": {
       "general": {
-        "bzlTransitiveDigest": "DL1AgF8VVN+bt+2bwU3afl7dC9ukMr4p8mkrzdmB6C8=",
+        "bzlTransitiveDigest": "aXNzmVGDcc4EVneCxKsamBrj1kMwgJMZMYFKSn8tZw0=",
         "usagesDigest": "zrtiqr84oE8gQiOIVM79HfpfH5LurbKVi9Xi/MZcq9k=",
         "recordedFileInputs": {},
         "recordedDirentsInputs": {},

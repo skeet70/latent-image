@@ -61,7 +61,10 @@ pub mod settings_shutdown_native;
 #[cfg(target_arch = "arm")]
 #[path = "../../application_nand/src/lib.rs"]
 pub mod application_nand;
-#[cfg(target_arch = "arm")]
+#[cfg(all(target_arch = "arm", not(xm1_root_placed)))]
+core::arch::global_asm!(include_str!("standby_task.S"), include_str!("native.S"), options(raw));
+// Task 93's body is another unit's in a separate Root image.
+#[cfg(all(target_arch = "arm", xm1_root_placed))]
 core::arch::global_asm!(include_str!("native.S"), options(raw));
 #[cfg(power_native)]
 mod native_area2;
