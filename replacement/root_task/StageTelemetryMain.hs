@@ -2887,6 +2887,76 @@ stageColdHeldLoops bootPath sysPath twinPath = do
     , "occupied" .= [object ["start" .= low, "end" .= high] | (low, high) <- occupied]
     , "changed_spans" .= map span' ((Layout.imageBase, Layout.imageBase + Layout.headerBytes) : occupied ++ sites) ])]
 
+-- | The resident loader's section: its base, the end of the body it replaces, and the next unit's base.
+loaderStart, loaderParentEnd, loaderLimit :: Word32
+loaderStart = 0xacaa00
+loaderParentEnd = 0xacf34c
+loaderLimit = 0xad3300
+
+-- | The resident loader linked at @prefix@ in place of the one K6T, KD1 and KD2 carry. The stock-role twin has the same
+-- record with stock's constructor, request and wait at their entries.
+stageColdLoader :: FilePath -> FilePath -> FilePath -> IO ()
+stageColdLoader bootPath sysPath prefix = do
+  parent <- H.readRegular 0x2000000 bootPath
+  sys <- H.readRegular 4096 sysPath
+  flat <- H.readRegular 0x10000 (prefix ++ ".bin")
+  names <- H.readRegular 0x400000 (prefix ++ ".symbols")
+  symbols <- checked (F.parseSymbols names)
+  let address name = F.symbolAddress <$> checked (F.lookupSymbol symbols name)
+      header = atOffset parent Layout.imageBase (fromIntegral Layout.headerBytes)
+      first = Layout.imageBase + Layout.headerBytes
+      priorEnd = Layout.imageBase + U.word32At header 8
+      priorId = U.word32At header 16
+      bss = R.Bss (U.word32At header 20) (U.word32At header 24)
+      bytesOf boot from to = atOffset boot from (fromIntegral (to - from))
+      sites = [(0x73ac74, 0xacd04c, "xm1_loading_startup"), (0x73ac94, 0xaccda4, "xm1_loading_legacy_request"), (0x73aca4, 0xaccb80, "xm1_loading_legacy_cancel")]
+      stockEntry = U.putWord32 0xe92d4800
+  linked <- address "__resident_body_start"
+  end <- address "__resident_body_end"
+  bssStart <- address "__resident_bss_start"
+  bssEnd <- address "__resident_bss_end"
+  receipt <- (,) <$> address "__resident_boundary_receipt_start" <*> address "__resident_boundary_receipt_end"
+  H.ensure (sha sys == coldSysDigest) "the stage requires the admitted FFSYS"
+  H.ensure (isLeft (F.lookupSymbol symbols "xm1_resident_wait_control")) "the loader's wait controls cannot be staged"
+  H.ensure (linked == loaderStart && toInteger end == toInteger linked + toInteger (B.length flat) && end <= bssStart && bssStart < bssEnd
+    && loaderParentEnd <= end && bssEnd <= loaderLimit) "the loader is not linked at its section"
+  prior <- checked (R.makeRecord (R.BuildId priorId) (R.BodyBounds first priorEnd) bss (bytesOf parent first priorEnd))
+  H.ensure (prior == atOffset parent Layout.imageBase (B.length prior)) "the parent's record differs from its CRC or bounds"
+  H.ensure (loaderLimit <= priorEnd && sha (bytesOf parent loaderStart loaderParentEnd) == "f53b1e5c9c3f6fce7e8f268f2a9bda30525c309ccbf5733c797102ef9d8632b7")
+    "the parent does not carry the loader this replaces"
+  H.ensure (B.all (== 0) (bytesOf parent loaderParentEnd loaderLimit)) "the loader's section is not clear above the parent's body"
+  H.ensure (sha (bytesOf parent 0x73b028 0x73b760) == "7fbd8608f639ba0aa5e1bfcb1cf7972211684cf1ced85b46da36464dcd1b5054")
+    "stock's loader is not whole in the parent"
+  rows <- forM sites $ \(pc, old, name) -> do
+    word <- checked (branch Jump pc old)
+    target <- address name
+    H.ensure (atOffset parent pc 4 == U.putWord32 word) "a loader entry does not reach the parent's loader"
+    H.ensure (target >= linked && target < end) "a loader entry leaves the linked body"
+    entry <- checked (branch Jump pc target)
+    pure (pc, U.putWord32 word, U.putWord32 entry)
+  let section = flat <> B.replicate (fromIntegral (loaderLimit - end)) 0
+      build = R.crc32 (B.concat (U.putWord32 priorId : flat : concat [[U.putWord32 pc, word] | (pc, _, word) <- rows]))
+  H.ensure (build /= priorId) "the build id does not change"
+  record <- checked (R.makeRecord (R.BuildId build) (R.BodyBounds first priorEnd) bss
+    (B.concat [bytesOf parent first loaderStart, section, bytesOf parent loaderLimit priorEnd]))
+  let recordChange = (Layout.imageBase, atOffset parent Layout.imageBase (B.length record), record)
+  owned <- composeChanges parent (recordChange : rows)
+  twin <- composeChanges parent (recordChange : [(pc, old, stockEntry) | (pc, old, _) <- rows])
+  ownedCalls <- checked (Charger.prove owned)
+  _ <- checked (Charger.prove twin)
+  let span' (a, b) = object ["start" .= a, "end" .= b, "parent_sha256" .= sha (bytesOf parent a b), "owned_sha256" .= sha (bytesOf owned a b)]
+      window (low, high) = object ["start" .= low, "bytes" .= (high - low)]
+  work <- getEnv "XM1_RUN_WORK"
+  B.writeFile (work </> "stock-role-ffboot.bin") twin
+  writeColdStage bootPath sys owned [("cold-loader-sd.json", object
+    [ "card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= sha parent, "ffboot_sha256" .= sha owned
+    , "stock_role_ffboot_sha256" .= sha twin, "ffsys_sha256" .= coldSysDigest, "build_id" .= build, "parent_build_id" .= priorId
+    , "unit_start" .= linked, "unit_end" .= end, "unit_bss" .= [bssStart, bssEnd]
+    , "body_sha256" .= sha flat, "symbols_sha256" .= sha names, "charger_callers" .= ownedCalls
+    , "boundary_receipt" .= window receipt
+    , "publications" .= [object ["address" .= pc, "old" .= U.word32At old 0, "new" .= U.word32At word 0, "stock_role" .= U.word32At stockEntry 0] | (pc, old, word) <- rows]
+    , "changed_spans" .= map span' ((Layout.imageBase, first) : (loaderStart, end) : [(pc, pc + 4) | (pc, _, _) <- rows]) ])]
+
 -- | Puts the separate Root image (`//replacement/saclac/root_image:root-image-fits-link`) in an owned FFBOOT whose bank
 -- is clear above its body, and publishes a step's words. The bank's body then runs to its limit, so the loader copies
 -- zeros where the image has none. The twin holds the image and none of the words.
@@ -3206,6 +3276,7 @@ main = getArgs >>= \args -> case args of
   ["cold-core1-regions", parentBoot, parentSys, prefix, twin] -> stageColdCore1Regions parentBoot parentSys prefix (Just twin)
   ["cold-log-closed", parentBoot, parentSys, twin] -> stageColdLogClosed parentBoot parentSys twin
   ["cold-held-loops", parentBoot, parentSys, twin] -> stageColdHeldLoops parentBoot parentSys twin
+  ["cold-loader", parentBoot, parentSys, prefix] -> stageColdLoader parentBoot parentSys prefix
   ["cold-root-image", "soak", parentBoot, parentSys, prefix] -> stageColdRootImage RootImage.Soak RootImage.RestoringExit parentBoot parentSys prefix
   ["cold-root-image", "soak-stock-exit-control", parentBoot, parentSys, prefix] -> stageColdRootImage RootImage.Soak RootImage.StockExit parentBoot parentSys prefix
   ["cold-root-image", "owned", parentBoot, parentSys, prefix] -> stageColdRootImage RootImage.Owned RootImage.RestoringExit parentBoot parentSys prefix
