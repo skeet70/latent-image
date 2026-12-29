@@ -19,6 +19,7 @@ import qualified Emulation.Sha256 as SHA
 import qualified FujiAF.Host as H
 import qualified FujiAF.UpdateContainer as U
 import qualified Replacement.FixedImage.Record as R
+import Replacement.RootTask.WitnessPlacement (panicSvc, stackGuardPark, stackGuardThunkWords, trapFill)
 import Numeric (readHex, showHex)
 import System.FilePath ((</>))
 
@@ -38,7 +39,8 @@ controlName ForcedThunk = "thunk"
 controlName ForcedBankSvc = "bank-svc"
 controlName ForcedUdf = "udf"
 
-data Kind = W1 | W3 | W2 | WitnessCode | StateBlock | Thunk | ThunkBranch | BankSvc | ControlPatch deriving (Eq, Show)
+data Kind = W1 | W3 | W2 | WitnessCode | StateBlock | Thunk | ThunkBranch | GuardThunk | GuardBranch | BankSvc | ControlPatch
+  deriving (Eq, Enum, Bounded, Show)
 
 kindName :: Kind -> String
 kindName W1 = "w1-branch"
@@ -48,6 +50,8 @@ kindName WitnessCode = "witness-section"
 kindName StateBlock = "state-block"
 kindName Thunk = "panic-thunk"
 kindName ThunkBranch = "thunk-branch"
+kindName GuardThunk = "stack-guard-thunk"
+kindName GuardBranch = "stack-guard-branch"
 kindName BankSvc = "bank-svc"
 kindName ControlPatch = "control"
 
@@ -56,12 +60,12 @@ data Patch = Patch {patchKind :: Kind, patchAddress :: Word32, patchBefore :: B.
 specimenDigest :: String
 specimenDigest = "4c327e308b25656c9cd6dc803abb545d8a2547e16f001bea78a82555e237bd0b"
 
-udfFill, selfLoop, callbackReturn, logCall, svcPanic :: Word32
-udfFill = 0xe7f000f0
+selfLoop, callbackReturn, logCall, bankSvc :: Word32
 selfLoop = 0xeafffffe
 callbackReturn = 0xe8bd8800
 logCall = 0xeb00025b
-svcPanic = 0xef001010
+-- | The in-place bank word `svc #0x1010`: W2 decodes it as class 2 without a unit, its saved pc naming the site.
+bankSvc = 0xef001010
 
 -- | The retired udf fill runs each loader's witness links into (`replacement/witness/witness-c1-{a,b}.ld`).
 fillRunsA, fillRunsB :: [(Word32, Word32)]
@@ -73,7 +77,8 @@ blockA, blockB :: (Word32, Int)
 blockA = (0x4a9c0, 0x80)
 blockB = (0xda980, 0x40)
 
--- | Thunk runs and the owned and stock panic loops that branch to them, one 16 B thunk each in this order.
+-- | Thunk runs and the owned and stock panic loops that branch to them, one 16 B thunk each in this order. Loader A's
+-- run then holds the stack-guard thunk.
 thunkRunA, thunkRunB :: (Word32, Word32)
 thunkRunA = (0x4971c, 0x49aec)
 thunkRunB = (0xd96dc, 0xd9aac)
@@ -98,7 +103,7 @@ thunkLine site = site .&. 0xffff
 
 thunkWords :: Word32 -> [Word32]
 thunkWords site =
-  [0xe3a00000 .|. thunkUnit, 0xe3001000 .|. ((thunkLine site .&. 0xf000) `shiftL` 4) .|. (thunkLine site .&. 0xfff), svcPanic, selfLoop]
+  [0xe3a00000 .|. thunkUnit, 0xe3001000 .|. ((thunkLine site .&. 0xf000) `shiftL` 4) .|. (thunkLine site .&. 0xfff), panicSvc, selfLoop]
 
 -- | `page::MAGIC_VALUE` and `page::flag::LATCH`.
 magicValue, latchFlag :: Word32
@@ -107,6 +112,31 @@ latchFlag = 1
 
 words32 :: [Word32] -> B.ByteString
 words32 = B.concat . map U.putWord32
+
+-- | `count` words of the retired fill.
+fill :: Int -> B.ByteString
+fill count = words32 (replicate count trapFill)
+
+-- | Every maximal run of trap-fill words in an FFBOOT.
+fillRuns :: B.ByteString -> [(Word32, Word32)]
+fillRuns boot = go 0
+  where
+    count = B.length boot `div` 4
+    filled i = U.word32At boot (4 * i) == trapFill
+    go i
+      | i >= count = []
+      | filled i = let end = until (\j -> j >= count || not (filled j)) (+ 1) i in (at i, at end) : go end
+      | otherwise = go (i + 1)
+    at i = fromIntegral (4 * i)
+
+-- | The extents patches place over the retired fill, adjacent ones joined.
+occupiedSpans :: [Patch] -> [(Word32, Word32)]
+occupiedSpans patches = foldr join [] (sortOn fst
+  [ (patchAddress p, patchAddress p + fromIntegral (B.length (patchAfter p)))
+  | p <- patches, patchBefore p == fill (B.length (patchBefore p) `div` 4) ])
+  where
+    join (low, high) ((next, end) : rest) | high == next = (low, end) : rest
+    join run rest = run : rest
 
 branchTo :: Bool -> Word32 -> Word32 -> Either String Word32
 branchTo link pc target =
@@ -147,7 +177,7 @@ witnessSections runs elf = do
         bytes = B.take (fromIntegral (E.sectionSize s)) (B.drop (fromIntegral (E.sectionOffset s)) (E.elfBytes elf))
     unless (start .&. 3 == 0 && end .&. 3 == 0 && any (\(low, high) -> start >= low && end <= high) runs)
       (Left ("witness section " ++ E.sectionName s ++ " leaves the fill runs"))
-    pure (Patch WitnessCode start (words32 (replicate (fromIntegral (E.sectionSize s) `div` 4) udfFill)) bytes)
+    pure (Patch WitnessCode start (fill (fromIntegral (E.sectionSize s) `div` 4)) bytes)
 
 data BankRow = BankRow {bankSite :: Word32, bankFunction :: String, bankReach :: String, bankPatched :: Bool}
 
@@ -181,7 +211,7 @@ controlPatches bank control = case control of
   ForcedBankSvc -> case [bankSite r | r <- bank, bankPatched r, bankReach r == "panic-branch"] of
     site : _ -> jump <$> branchTo False 0x6d3114 site
     [] -> Left "no patched bank panic site"
-  ForcedUdf -> Right [single ControlPatch 0x6d3114 blxR3 udfFill]
+  ForcedUdf -> Right [single ControlPatch 0x6d3114 blxR3 trapFill]
   where
     blxR3 = 0xe12fff33
     jump branch = [single ControlPatch 0x6d3114 blxR3 branch]
@@ -210,18 +240,20 @@ patchList inputs = do
   w2a <- branchTo True 0x40cf4 faultA
   w2b <- branchTo True 0xd0cf4 faultB
   let thunks (runStart, runEnd) sites = do
-        unless (runStart + 16 * fromIntegral (length sites) <= (runEnd .&. complement 7) - stackBytes)
+        unless (thunksEnd runStart sites + fromIntegral (4 * length stackGuardThunkWords) <= (runEnd .&. complement 7) - stackBytes)
           (Left "panic thunks reach W2's stack")
         fmap concat . forM (zip [0 ..] sites) $ \(index, site) -> do
           let at = runStart + 16 * index
           jump <- branchTo False site at
-          pure [Patch Thunk at (words32 (replicate 4 udfFill)) (words32 (thunkWords site)), single ThunkBranch site selfLoop jump]
+          pure [Patch Thunk at (fill 4) (words32 (thunkWords site)), single ThunkBranch site selfLoop jump]
   thunkA <- thunks thunkRunA panicSitesA
   thunkB <- thunks thunkRunB panicSitesB
+  let guardThunk = thunksEnd (fst thunkRunA) panicSitesA
+  guardJump <- branchTo False stackGuardPark guardThunk
   control <- controlPatches bank (inputControl inputs)
   let flags = if inputControl inputs == TimeScaled then 0 else latchFlag
       build = R.crc32 (B.concat (map patchAfter (codeA ++ codeB)))
-      block (address, bytes) contents = Patch StateBlock address (words32 (replicate (bytes `div` 4) udfFill))
+      block (address, bytes) contents = Patch StateBlock address (fill (bytes `div` 4))
         (contents <> B.replicate (bytes - B.length contents) 0)
       patches =
         single W1 0x40b58 callbackReturn w1
@@ -230,7 +262,9 @@ patchList inputs = do
           ++ codeA ++ codeB
           ++ [block blockA (words32 [magicValue, build, inputHalfBit inputs, flags]), block blockB B.empty]
           ++ thunkA ++ thunkB
-          ++ [single BankSvc (bankSite r) selfLoop svcPanic | r <- bank, bankPatched r]
+          ++ [ Patch GuardThunk guardThunk (fill (length stackGuardThunkWords)) (words32 stackGuardThunkWords)
+             , single GuardBranch stackGuardPark selfLoop guardJump ]
+          ++ [single BankSvc (bankSite r) selfLoop bankSvc | r <- bank, bankPatched r]
           ++ control
       config =
         [ "variant" .= (if inputVariant inputs == Core1Lamp then "core1-lamp" else "lamp-off" :: String)
@@ -239,12 +273,15 @@ patchList inputs = do
         , "entries" .= object ["xm1_witness_tick_a" .= hex tickA, "xm1_witness_fault_a" .= hex faultA
             , "xm1_witness_tick_b" .= hex tickB, "xm1_witness_fault_b" .= hex faultB]
         , "w2_stacks" .= [object ["top" .= hex top, "bytes" .= stackBytes] | top <- [stackTopA, stackTopB]]
-        , "thunk_unit" .= thunkUnit
+        , "thunk_unit" .= thunkUnit, "stack_guard_thunk" .= hex guardThunk
         , "thunks" .= [object ["site" .= hex site, "thunk" .= hex (fst run + 16 * index), "line" .= hex (thunkLine site)]
             | (run, sites) <- [(thunkRunA, panicSitesA), (thunkRunB, panicSitesB)], (index, site) <- zip [0 ..] sites]
         , "bank_sites_kept" .= [object ["site" .= hex (bankSite r), "function" .= bankFunction r] | r <- bank, not (bankPatched r)]
         ]
   pure (patches, config)
+
+thunksEnd :: Word32 -> [Word32] -> Word32
+thunksEnd runStart sites = runStart + 16 * fromIntegral (length sites)
 
 -- | Applies sorted, disjoint patches, each over its declared preimage.
 compose :: B.ByteString -> [Patch] -> Either String B.ByteString
@@ -298,10 +335,12 @@ stageC1T [variantName, halfBit, controlArg, specimenPath, aPath, bPath, bankPath
         ++ if B.length (patchAfter p) <= 16
           then ["before" .= hexBytes (patchBefore p), "after" .= hexBytes (patchAfter p)]
           else ["before_sha256" .= sha (patchBefore p), "after_sha256" .= sha (patchAfter p)])
-      counts = [K.fromString (kindName k) .= length (filter ((== k) . patchKind) patches) | k <- [W1, W3, W2, WitnessCode, StateBlock, Thunk, ThunkBranch, BankSvc, ControlPatch]]
+      counts = [K.fromString (kindName k) .= length (filter ((== k) . patchKind) patches) | k <- [minBound .. maxBound]]
+      extents spans = [object ["start" .= hex low, "end" .= hex high] | (low, high) <- spans]
       manifest = object $
-        [ "schema" .= (1 :: Int), "specimen_ffboot_sha256" .= specimenDigest, "ffboot_sha256" .= sha staged
-        , "ffboot_bytes" .= B.length staged
+        [ "schema" .= (2 :: Int), "specimen_ffboot_sha256" .= specimenDigest, "parent_ffboot_sha256" .= specimenDigest
+        , "ffboot_sha256" .= sha staged, "ffboot_bytes" .= B.length staged
+        , "fill_runs" .= extents (fillRuns specimen), "occupied" .= extents (occupiedSpans patches)
         , "witness_a_elf_sha256" .= sha a, "witness_b_elf_sha256" .= sha b, "bank_loops_sha256" .= sha bank
         , "changed_bytes" .= length [() | (x, y) <- B.zip specimen staged, x /= y]
         , "counts" .= object counts, "patches" .= map row (sortOn patchAddress patches) ] ++ config

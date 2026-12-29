@@ -47,9 +47,10 @@ _IMAGES = [
         name = name,
         rust_staticlib = ":%s-rust" % name,
         link_script = script,
-        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"] +
+                        (["-Wl,--enable-non-contiguous-regions"] if form == "c1" else []),
     )
-    for name, _, _, script in _IMAGES
+    for name, form, _, script in _IMAGES
 ]
 
 xm1_rust_host_test(

@@ -1,7 +1,8 @@
 //! The A32 entries. A stage patches `0x40b58` (`pop {r11, pc}`) to `b xm1_witness_tick_a`, `0x40cf4` (`bl 0x41668`)
 //! to `bl xm1_witness_fault_a` and, in loader B, `0xd0b58` and `0xd0cf4` to the `_b` entries. The tick entries end in
 //! the callback's own `pop {r11, pc}`; the fault entries restore r0 and r1 and branch to the stock log routine with
-//! the patched `bl`'s return address. `xm1_witness_log_a` and `_b` are defined by the link script.
+//! the patched `bl`'s return address. `xm1_witness_log_a` and `_b` are defined by the link script, as are the C1 form's
+//! W2 stack tops `xm1_witness_stack_a` and `_b`.
 
 use core::arch::{asm, global_asm};
 use core::ptr::{read_volatile, write_volatile};
@@ -129,6 +130,56 @@ global_asm!(
     "pop {{r11, pc}}",
     ".size xm1_witness_tick_b, . - xm1_witness_tick_b",
     ".popsection",
+);
+
+// The C1 form leaves 16 B on the exception mode's 512 B stack and runs W2 on a private 256 B stack: C1's interrupt
+// nest can overflow into the ABT stack.
+#[cfg(xm1_witness_form = "c1")]
+global_asm!(
+    ".pushsection .text.xm1_witness_fault_a, \"ax\", %progbits",
+    ".arm",
+    ".global xm1_witness_fault_a",
+    ".type xm1_witness_fault_a, %function",
+    "xm1_witness_fault_a:",
+    "push {{r0, r1, r12, lr}}",
+    "mov r12, sp",
+    "movw lr, #:lower16:xm1_witness_stack_a",
+    "movt lr, #:upper16:xm1_witness_stack_a",
+    "mov sp, lr",
+    "push {{r4, r12}}",
+    "mov r0, r5",
+    "mov r1, r4",
+    "bl xm1_witness_fault",
+    "pop {{r4, r12}}",
+    "mov sp, r12",
+    "pop {{r0, r1, r12, lr}}",
+    "b xm1_witness_log_a",
+    ".size xm1_witness_fault_a, . - xm1_witness_fault_a",
+    ".popsection",
+    ".pushsection .text.xm1_witness_fault_b, \"ax\", %progbits",
+    ".arm",
+    ".global xm1_witness_fault_b",
+    ".type xm1_witness_fault_b, %function",
+    "xm1_witness_fault_b:",
+    "push {{r0, r1, r12, lr}}",
+    "mov r12, sp",
+    "movw lr, #:lower16:xm1_witness_stack_b",
+    "movt lr, #:upper16:xm1_witness_stack_b",
+    "mov sp, lr",
+    "push {{r4, r12}}",
+    "mov r0, r5",
+    "mov r1, r4",
+    "bl xm1_witness_fault",
+    "pop {{r4, r12}}",
+    "mov sp, r12",
+    "pop {{r0, r1, r12, lr}}",
+    "b xm1_witness_log_b",
+    ".size xm1_witness_fault_b, . - xm1_witness_fault_b",
+    ".popsection",
+);
+
+#[cfg(xm1_witness_form = "k")]
+global_asm!(
     ".pushsection .text.xm1_witness_fault_a, \"ax\", %progbits",
     ".arm",
     ".global xm1_witness_fault_a",

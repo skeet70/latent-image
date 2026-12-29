@@ -4,12 +4,15 @@
 module Replacement.RootTask.WitnessPlacement
   ( censusImages
   , checkWitnessPatches
+  , panicSvc
+  , stackGuardPark
+  , stackGuardThunkWords
   , trapFill
   , witnessBankSpan
   , witnessRetiredRuns
   ) where
 
-import Data.Bits (shiftL, (.|.))
+import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import qualified Data.ByteString as B
 import Data.Word (Word32)
 import Numeric (showHex)
@@ -18,6 +21,25 @@ import qualified Replacement.ShimCheck.ReferenceCensus as Census
 -- | The linker's trap fill, `udf #0xf00`.
 trapFill :: Word32
 trapFill = 0xe7f000f0
+
+-- | The shared owned panic's `svc #0x57544e` (`xm1_witness_panic::SVC_IMMEDIATE`).
+panicSvc :: Word32
+panicSvc = 0xef57544e
+
+-- | Stock `cpu_stack_guard_tick` (`0x69cc18`) parks in `b .` here after a failed check, in tick context inside
+-- `dispatch_enter_nested_critical`, with the failing task id in `stackGuardTask`.
+stackGuardPark, stackGuardTask, stackGuardUnit :: Word32
+stackGuardPark = 0x69cc3c
+stackGuardTask = 0x828094
+stackGuardUnit = 0x10
+
+-- | `xm1_witness_panic::halt(Unit::StackGuard, [stackGuardTask])`: `movw/movt r1`, `ldr r1, [r1]`, `mov r0`,
+-- `panicSvc`, `b .`.
+stackGuardThunkWords :: [Word32]
+stackGuardThunkWords =
+  [ 0xe3001000 .|. (stackGuardTask .&. 0xf000) `shiftL` 4 .|. stackGuardTask .&. 0xfff
+  , 0xe3401000 .|. (stackGuardTask `shiftR` 12 .&. 0xf0000) .|. stackGuardTask `shiftR` 16 .&. 0xfff
+  , 0xe5911000, 0xe3a00000 .|. stackGuardUnit, panicSvc, 0xeafffffe ]
 
 -- | `xm1_trace_wire::witness_progress`'s code bank.
 witnessBankSpan :: (Word32, Word32)

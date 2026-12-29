@@ -23,14 +23,15 @@ pub const SWITCH: &str = "XM1_RETIRED_STOP";
 pub const DECLARATIONS: &str = "XM1_RETIRED_DECLARATIONS";
 
 /// FFBOOT images a lineage may start from without a manifest: the bases of the two K6T lineages (the K1 image
-/// under cold-queues and the image under cold-render, for CombineK6T's K6T `8cf6711c` and K7aTasks' `9060acfb`), and
-/// the resident-transactions image under KD1's cold-playback (S1T).
-pub const ROOTS: [(&str, &str); 5] = [
+/// under cold-queues and the image under cold-render, for CombineK6T's K6T `8cf6711c` and K7aTasks' `9060acfb`),
+/// the resident-transactions image under KD1's cold-playback (S1T), and C1's Body B image under C1T.
+pub const ROOTS: [(&str, &str); 6] = [
     ("6ec67750368f7f14c92f5e0b92d856bf507bda94d1ee7419514aba5d3be3698c", "parent of KD1's cold-playback (S1T)"),
     ("f0588490158f2ffc3cd189cc470ebc95c313ea688f257ec8b5f1b08fdbae552b", "K1 under CombineK6T's cold-queues"),
     ("41b951feb15f1cec338acc0f8c80461c0fec40f3d7a22dfa83f03bc700b114a7", "parent of CombineK6T's cold-render"),
     ("e17f27c098a14131da7d25eb9e7c2e83a29463dc5eacb119c6cbf2169e88982f", "K1 under K7aTasks' cold-queues"),
     ("b74d08ef6293e045d916247013a7c7bd87146e672ac959a563c6b14b1ff546dd", "parent of K7aTasks' cold-render"),
+    ("4c327e308b25656c9cd6dc803abb545d8a2547e16f001bea78a82555e237bd0b", "C1's Body B image, C1T's specimen"),
 ];
 
 /// Lowercase hex SHA-256.
@@ -136,18 +137,14 @@ struct DecoderArtifact { retired: Vec<(Address, Address)> }
 #[derive(Deserialize)]
 struct SettingsPublication { retired_regions: Vec<StartEnd> }
 
-#[derive(Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-enum C1tPatchKind {
-    WitnessSection,
-    #[serde(other)]
-    Other,
+/// `stage-root-telemetry c1t`'s manifest: the specimen's fill runs, and `occupied` as in [`StageManifest`].
+#[derive(Deserialize)]
+struct C1tManifest {
+    ffboot_sha256: Sha256,
+    parent_ffboot_sha256: Sha256,
+    fill_runs: Option<Vec<StartEnd>>,
+    occupied: Vec<StartEnd>,
 }
-#[derive(Deserialize)]
-struct C1tPatch { address: Address, bytes: u32, kind: C1tPatchKind }
-/// `stage-root-telemetry c1t`'s manifest: the fill runs, less the witness sections placed in them.
-#[derive(Deserialize)]
-struct C1tManifest { fill_runs: Option<Vec<StartEnd>>, patches: Vec<C1tPatch> }
 
 #[derive(Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
@@ -192,7 +189,7 @@ struct Declaration {
     sha256: Sha256,
     spans: Vec<Span>,
     occupied: Vec<Span>,
-    /// `(ffboot, parent)` of a stage manifest.
+    /// `(ffboot, parent)` of a stage or C1T manifest.
     lineage: Option<(Option<Sha256>, Option<Sha256>)>,
 }
 
@@ -225,10 +222,10 @@ fn parse(path: &Path) -> Result<Declaration, String> {
     } else if shape.specimen_ffboot_sha256.is_some() {
         let manifest: C1tManifest = serde_json::from_slice(&bytes).map_err(refuse)?;
         let fills = manifest.fill_runs.ok_or_else(|| format!("retired declaration {}: C1T manifest has no fill_runs", path.display()))?;
-        let fills = fills.into_iter().map(|r| span(r.start, r.end, format!("{name} fill_runs"))).collect::<Result<Vec<_>, _>>()?;
-        let witness: Vec<(u32, u32)> = manifest.patches.iter().filter(|patch| patch.kind == C1tPatchKind::WitnessSection)
-            .map(|patch| (patch.address.0, patch.address.0.saturating_add(patch.bytes))).collect();
-        subtract(fills, &witness)
+        lineage = Some((Some(manifest.ffboot_sha256), Some(manifest.parent_ffboot_sha256)));
+        occupied = manifest.occupied.into_iter().map(|cut| span(cut.start, cut.end, format!("{name} occupied")))
+            .collect::<Result<_, _>>()?;
+        fills.into_iter().map(|r| span(r.start, r.end, format!("{name} fill_runs"))).collect::<Result<_, _>>()?
     } else if shape.card_use.is_some() {
         let manifest: StageManifest = serde_json::from_slice(&bytes).map_err(refuse)?;
         lineage = Some((manifest.ffboot_sha256, manifest.parent_ffboot_sha256));
@@ -560,16 +557,31 @@ mod tests {
                 "retired": [[0x400, 0x410]]})),
             write(&directory, "settings.json", serde_json::json!({"carriers": [{"start": 0x500, "end": 0x600}],
                 "retired_regions": [{"start": 0x700, "end": 0x720}]})),
-            write(&directory, "c1t.json", serde_json::json!({"specimen_ffboot_sha256": digest('e'),
-                "fill_runs": [{"start": "0x800", "end": "0x900"}],
-                "patches": [{"address": "0x840", "bytes": 16, "kind": "witness-section"},
-                            {"address": "0x880", "bytes": 4, "kind": "w1-branch"}]})),
+            write(&directory, "c1t.json", serde_json::json!({"specimen_ffboot_sha256": ROOTS[5].0,
+                "ffboot_sha256": digest('e'), "parent_ffboot_sha256": ROOTS[5].0,
+                "fill_runs": [{"start": "0x800", "end": "0x900"}], "occupied": [{"start": "0x840", "end": "0x850"}]})),
             write(&directory, "witness.json", serde_json::json!({"card_use": "emulator-only",
                 "occupied": [{"start": 0x180, "end": 0x190}]})),
         ];
         let declarations = Declarations::load(&files).unwrap();
         let spans: Vec<(u32, u32)> = declarations.spans().iter().map(|span| (span.low, span.high)).collect();
         assert_eq!(spans, [(0x100, 0x180), (0x190, 0x200), (0x300, 0x340), (0x400, 0x410), (0x700, 0x720), (0x800, 0x840), (0x850, 0x900)]);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn a_c1t_manifest_without_fill_runs_or_with_an_unknown_parent_refuses() {
+        let directory = scratch("c1t");
+        let manifest = |parent: &str, fills: Option<serde_json::Value>| {
+            let mut value = serde_json::json!({"specimen_ffboot_sha256": ROOTS[5].0, "ffboot_sha256": digest('e'),
+                "parent_ffboot_sha256": parent, "occupied": []});
+            if let Some(fills) = fills { value["fill_runs"] = fills; }
+            write(&directory, "c1t.json", value)
+        };
+        let fills = serde_json::json!([{"start": "0x800", "end": "0x900"}]);
+        assert!(Declarations::load(&[manifest(ROOTS[5].0, None)]).is_err());
+        assert!(Declarations::load(&[manifest(&digest('a'), Some(fills.clone()))]).is_err());
+        assert!(Declarations::load(&[manifest(ROOTS[5].0, Some(fills))]).is_ok());
         std::fs::remove_dir_all(directory).unwrap();
     }
 

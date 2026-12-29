@@ -32,7 +32,7 @@ import qualified Replacement.Record5Staging as Record5
 import qualified Replacement.RootTask.Artifact as Root
 import qualified Replacement.Saclac.RenderUnit as RenderUnit
 import qualified Replacement.RootTask.WitnessPlacement as Placement
-import Replacement.RootTask.WitnessPlacement (trapFill)
+import Replacement.RootTask.WitnessPlacement (panicSvc, stackGuardPark, stackGuardThunkWords, trapFill)
 import qualified Replacement.StartupArtifact.Adapters as App
 import qualified Replacement.StartupArtifact.Application as App
 import qualified Replacement.StartupArtifact.Compose as App
@@ -1778,27 +1778,14 @@ witnessTickB = 0xd0b58
 witnessFaultB = 0xd0cf4
 popReturn = 0xe8bd8800
 
--- | Stock `cpu_stack_guard_tick` (`0x69cc18`) parks in `b .` at `stackGuardPark` after a failed check, in tick
--- context inside `dispatch_enter_nested_critical`, with the failing task id in `stackGuardTask`. The witness branches
--- there to `stackGuardThunk`, in K2's retired run "blocks": `xm1_witness_panic::halt(Unit::StackGuard,
--- [stackGuardTask])`.
-stackGuardPark, stackGuardTask, stackGuardThunk, stackGuardUnit :: Word32
-stackGuardPark = 0x69cc3c
-stackGuardTask = 0x828094
+-- | Where the K form places `stackGuardThunkWords`: K2's retired run "blocks".
+stackGuardThunk :: Word32
 stackGuardThunk = 0x4b41c
-stackGuardUnit = 0x10
 
 -- | `Placement.checkWitnessPatches` with its `occupied` spans as report objects.
 witnessOccupied :: B.ByteString -> [(Word32, B.ByteString)] -> Either String [Value]
 witnessOccupied parent patches =
   map (\(start, end) -> object ["start" .= start, "end" .= end]) <$> Placement.checkWitnessPatches parent patches
-
--- | `movw/movt r1, stackGuardTask`, `ldr r1, [r1]`, `mov r0, stackGuardUnit`, `svc #0x57544e`, `b .`.
-stackGuardThunkWords :: [Word32]
-stackGuardThunkWords =
-  [ 0xe3001000 .|. (stackGuardTask .&. 0xf000) `shiftL` 4 .|. stackGuardTask .&. 0xfff
-  , 0xe3401000 .|. (stackGuardTask `shiftR` 12 .&. 0xf0000) .|. stackGuardTask `shiftR` 16 .&. 0xfff
-  , 0xe5911000, 0xe3a00000 .|. stackGuardUnit, 0xef57544e, 0xeafffffe ]
 
 -- | The witness: the tick and fault patch words, the K-form bank appended to the record at `witnessBank`, and core
 -- 0's block head (magic, build id, configuration). The record body takes the parent's bytes up to the bank (its page
@@ -2269,7 +2256,7 @@ controlPatches control = case control of
   TerminalOff -> Right []
   where
     -- `Unit::Witness`, and `svc #xm1_witness_panic::SVC_IMMEDIATE`.
-    panic = [0xe3a0000f, 0xe3a01000 .|. controlLine control, 0xef57544e, 0xeafffffe]
+    panic = [0xe3a0000f, 0xe3a01000 .|. controlLine control, panicSvc, 0xeafffffe]
     panel new = (panelCall, take (length new) panelWords, new)
     movw rd value = 0xe3000000 .|. (value .&. 0xf000) `shiftL` 4 .|. rd `shiftL` 12 .|. value .&. 0xfff
     movt rd value = movw rd (value `shiftR` 16) .|. 0x400000
