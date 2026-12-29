@@ -5,12 +5,13 @@
 -- the profile image selector and each image's span over the settings' bytes. `check` decodes every
 -- pass of a `camera read-ram` output directory taken with that plan, prints each setting's byte,
 -- value, name and on/off in the active image (the other image's value alongside), and exits 0 only
--- when every pass shows every setting at its required state under a confirmed mapping.
+-- when every pass shows every setting at its required state under a confirmed mapping and
+-- configuration item 0x266 as 0x00.
 module Main (main) where
 
 import qualified Data.ByteString.Lazy as BL
+import Data.List (intercalate)
 import Data.Word (Word8)
-import Data.Bits (shiftR, (.&.))
 import Numeric (showHex)
 import Replacement.SessionConditions
 import System.Environment (getArgs)
@@ -38,7 +39,7 @@ report table (n, pass) = do
   putStrLn ("pass " ++ show n ++ ": selector 0x" ++ showHex (outcomeSelector outcome) "" ++ " -> image " ++ show (outcomeImage outcome))
   mapM_ row (outcomeRows outcome)
   putStrLn (overrideLine outcome)
-  putStrLn (faultLogLine outcome)
+  putStrLn (operationLogLine outcome)
   pure (passMet outcome)
   where
     row (s, b, value, other, named, ok) =
@@ -52,7 +53,7 @@ report table (n, pass) = do
 byteHex :: Word8 -> String
 byteHex b = "0x" ++ (if b < 16 then "0" else "") ++ showHex b ""
 
--- | A warning only: the exit status follows the four settings.
+-- | A warning only.
 overrideLine :: Outcome -> String
 overrideLine outcome =
   let (input, mode, skip) = outcomeOverride outcome
@@ -60,13 +61,23 @@ overrideLine outcome =
        ++ " ([0x956b8c] = " ++ show input ++ ", [0x9500ec] = " ++ show mode ++ ", [0x96b465] = " ++ show skip
        ++ "; armed when 1, 3 and not 1; FUN_00d0bf78, x70view c44204c8c1 tu_00d0b9d0.c:206)"
 
--- | Information only: the exit status follows the four settings.
-faultLogLine :: Outcome -> String
-faultLogLine outcome =
-  let (base, bytes, latch) = outcomeFaultLog outcome
-      raw = " ([0x96ca50] = 0x" ++ showHex base "" ++ ", item 0x266 = 0x" ++ showHex ((bytes `shiftR` 16) .&. 0xff) ""
-        ++ ", latch [0x4167780c] = " ++ show latch ++ "; enabled when item bit 0 is set and the latch is 0)"
-  in case faultLogEnabled outcome of
-       Right enabled -> "  operation log on fault: " ++ (if enabled then "enabled" else "disabled") ++ raw
-       Left moved -> "  operation log on fault: UNKNOWN, configuration base is 0x" ++ showHex moved "" ++ "; re-read 4 B at 0x"
-         ++ showHex (moved + 0x264) "" ++ raw
+operationLogLine :: Outcome -> String
+operationLogLine outcome = "  operation log: " ++ verdict ++ latch
+  where
+    verdict = case outcomeOperationLog outcome of
+      Right item
+        | operationLogClosed item -> "closed, item 0x266 = " ++ byteHex (operationLogItemByte item)
+        | otherwise -> "REFUSED, item 0x266 = " ++ byteHex (operationLogItemByte item) ++ ", required 0x00; opens " ++ opened item
+      Left ReadMissing -> "REFUSED, item 0x266 was not read"
+      Left (ReadLength address count) -> "REFUSED, item 0x266 unknown: " ++ show count ++ " bytes read at 0x" ++ showHex address ""
+      Left (BaseMoved base) -> "REFUSED, item 0x266 unknown: configuration base is 0x" ++ showHex base "" ++ ", expected 0x41acd800"
+    latch = maybe "" (\value -> " (latch [0x4167780c] = " ++ show value ++ ")") (outcomeOperationLogLatch outcome)
+    opened item = intercalate "; " (map pathText (operationLogOpens item) ++ unnamed (operationLogUnnamedBits item))
+    unnamed 0 = []
+    unnamed bits = ["no known path (unnamed bits " ++ byteHex bits ++ ")"]
+
+pathText :: OperationLogPath -> String
+pathText path = case path of
+  FaultAndErrorEvent -> "fatal exception and internal-error event (bit 0)"
+  SwitchOff -> "orderly switch-off (bit 2)"
+  KeyCombination -> "S1 with DISP/BACK and UP held (bit 3)"
