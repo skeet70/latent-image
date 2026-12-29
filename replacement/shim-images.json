@@ -2704,6 +2704,20 @@
       "required_exports": [],
       "allowed_imports": [],
       "expected_sha256": "2b17ed6e977a1bb01c84db7749e37320f49f130827d3e36689eae93552095d6a"
+    },
+    {
+      "id": "//replacement/witness:witness-k",
+      "elf": "replacement/witness/witness-k.elf",
+      "units": [
+        "witness"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/witness/witness-k.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [],
+      "expected_sha256": "32da6ac737e7feaf8ec9cd123565f05722f038b6283b887be514dc580fd3f398"
     }
   ],
   "references": [
@@ -3066,6 +3080,54 @@
       ],
       "contract": "replacement/save/BUILD.bazel",
       "reason": "Synthetic native comparison fixture, not a current production composition."
+    },
+    {
+      "id": "//replacement/witness:witness-k-debug",
+      "units": [
+        "witness"
+      ],
+      "contract": "replacement/witness/BUILD.bazel",
+      "reason": "Another build of the same sources; witness-k is the declared composition."
+    },
+    {
+      "id": "//replacement/witness:witness-k-stream",
+      "units": [
+        "witness"
+      ],
+      "contract": "replacement/witness/BUILD.bazel",
+      "reason": "Another build of the same sources; witness-k is the declared composition."
+    },
+    {
+      "id": "//replacement/witness:witness-k-core1-lamp",
+      "units": [
+        "witness"
+      ],
+      "contract": "replacement/witness/BUILD.bazel",
+      "reason": "Another build of the same sources; witness-k is the declared composition."
+    },
+    {
+      "id": "//replacement/witness:witness-c1-a",
+      "units": [
+        "witness"
+      ],
+      "contract": "replacement/witness/BUILD.bazel",
+      "reason": "Another build of the same sources; witness-k is the declared composition."
+    },
+    {
+      "id": "//replacement/witness:witness-c1-b",
+      "units": [
+        "witness"
+      ],
+      "contract": "replacement/witness/BUILD.bazel",
+      "reason": "Another build of the same sources; witness-k is the declared composition."
+    },
+    {
+      "id": "//replacement/witness:witness-c1-b-core1-lamp",
+      "units": [
+        "witness"
+      ],
+      "contract": "replacement/witness/BUILD.bazel",
+      "reason": "Another build of the same sources; witness-k is the declared composition."
     }
   ]
 }

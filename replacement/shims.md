@@ -77,6 +77,7 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/time_services:image` | Production | kernel, time_services | 14 | reported |
 | `//replacement/validator:area3-arm` | Production | validator | 1 | reported |
 | `//replacement/vendor_protocol:session-native` | Qualification | vendor_protocol | 1 | reported |
+| `//replacement/witness:witness-k` | Production | witness | 6 | reported |
 
 ## Nonlinked and frozen references
 
@@ -127,6 +128,12 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/save:save-model-storage` | save | Synthetic native comparison fixture, not a current production composition. |
 | `//replacement/save:save-model-wait` | save | Synthetic native comparison fixture, not a current production composition. |
 | `//replacement/save:save-model-stage` | save | Synthetic native comparison fixture, not a current production composition. |
+| `//replacement/witness:witness-k-debug` | witness | Another build of the same sources; witness-k is the declared composition. |
+| `//replacement/witness:witness-k-stream` | witness | Another build of the same sources; witness-k is the declared composition. |
+| `//replacement/witness:witness-k-core1-lamp` | witness | Another build of the same sources; witness-k is the declared composition. |
+| `//replacement/witness:witness-c1-a` | witness | Another build of the same sources; witness-k is the declared composition. |
+| `//replacement/witness:witness-c1-b` | witness | Another build of the same sources; witness-k is the declared composition. |
+| `//replacement/witness:witness-c1-b-core1-lamp` | witness | Another build of the same sources; witness-k is the declared composition. |
 
 ## Owned on both sides
 
@@ -382,9 +389,9 @@ Classification: `linked`. [Declarations](executable_loading/shims.json).
 
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| xm1_loading_configuration, xm1_loading_startup, xm1_loading_ready, xm1_loading_legacy_request, xm1_loading_legacy_cancel, xm1_loading_configure, xm1_loading_deadline_after_ms, xm1_loading_initialize, xm1_loading_request, xm1_loading_request_sync, xm1_loading_cancel, xm1_loading_wait_channel and xm1_loading_observe_completion | stock-ABI export | startup construction, stock task60 wrapper callers and Develop loading callers | yes | all callers use the Rust API in one final composition | required | unestablished | `//replacement/saclac:saclac-image` (Export, 8 symbols, 0 definite references); reference-only: No linked caller reaches these Rust-API entries, so the bank link drops them. |
-| task60 queue, task, wait, signal and current-task leaves | trampoline into retained stock | retained RTOS message and semaphore services | partly | the kernel owns typed queue and wait APIs | required | unestablished | `//replacement/saclac:saclac-image` (Import, 7 symbols, 0 definite references); `//replacement/saclac:saclac-image` (Export, 4 symbols, 0 definite references) |
-| NAND, decoder, segment, extent, progress and delegated-command leaves | trampoline into retained stock | retained X-M1 services; the owned image5 decoder and NAND owner are called directly in the same bank | partly | the corresponding device and delegated command units are owned | required | unestablished | `//replacement/saclac:saclac-image` (Import, 18 symbols, 0 definite references); `//replacement/saclac:saclac-image` (Export, 1 symbols, 0 definite references) |
+| xm1_loading_configuration, xm1_loading_startup, xm1_loading_ready, xm1_loading_legacy_request, xm1_loading_legacy_cancel, xm1_loading_configure, xm1_loading_deadline_after_ms, xm1_loading_initialize, xm1_loading_request, xm1_loading_request_sync, xm1_loading_cancel, xm1_loading_wait_channel and xm1_loading_observe_completion | stock-ABI export | startup construction, stock task60 wrapper callers and Develop loading callers | yes | all callers use the Rust API in one final composition | required | unestablished | `//replacement/saclac:saclac-image` (Export, 9 symbols, 0 definite references); reference-only: No linked caller reaches these Rust-API entries, so the bank link drops them. |
+| task60 queue, task, wait, signal and current-task leaves | trampoline into retained stock | retained RTOS message and semaphore services | partly | the kernel owns typed queue and wait APIs | required | unestablished | `//replacement/saclac:saclac-image` (Import, 7 symbols, 0 definite references); `//replacement/saclac:saclac-image` (Export, 8 symbols, 0 definite references) |
+| NAND, decoder, segment, extent, progress and delegated-command leaves | trampoline into retained stock | retained X-M1 services; the owned image5 decoder and NAND owner are called directly in the same bank | partly | the corresponding device and delegated command units are owned | required | unestablished | `//replacement/saclac:saclac-image` (Import, 19 symbols, 0 definite references); `//replacement/saclac:saclac-image` (Export, 1 symbols, 0 definite references) |
 
 ## exif_writer
 
@@ -1348,4 +1355,19 @@ Classification: `linked`. [Declarations](vendor_protocol/shims.json).
 | `vendor_session_initialize`, `vendor_session_control`, `vendor_session_context_size`, `vendor_session_context_alignment`, `xm1_vendor_usb_task`, `xm1_vendor_usb_interrupt` exports | stock-ABI export | stock USB/session callers | no | every USB/session caller is owned or migrated | required | unestablished | reference-only: USB task and interrupt exports remain component declarations without an existing produced production ELF.; `//replacement/vendor_protocol:session-native` (RetainedEntry, 1 symbols, 0 definite references) |
 | `xm1_wireless_driver_task`, `xm1_wireless_supplicant_task` retained services | trampoline into retained stock | stock wireless driver and supplicant tasks | no | the wireless subsystem is owned | required | unestablished | reference-only: The registered mechanism belongs to the component/runtime composition, not the bounded session-native ELF. No produced production ELF establishes this boundary. `xm1_wireless_driver_task`, `xm1_wireless_supplicant_task` retained services |
 | filesystem and media-task ABI views (`filesystem_*`, `media_parser`, `metadata_*`) | guest-memory layout view | retained stock filesystem, media and metadata services | no | the owned file service and filesystem are qualified | required | unestablished | reference-only: The registered mechanism belongs to the component/runtime composition, not the bounded session-native ELF. No produced production ELF establishes this boundary. filesystem and media-task ABI views (`filesystem_*`, `media_parser`, `metadata_*`) |
+
+## witness
+
+The lamp witness: core 0's tick leaf, the fault blink W2, the core gate and the shared owned panic.
+
+Classification: `linked`. [Declarations](witness/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Tick hook: the line-32 callback's `pop {r11, pc}` at `0x40b58` becomes `b xm1_witness_tick_a`; `xm1_witness_tick_b` serves its domain-B twin `0xd0b58` in the core-1-lamp builds | veneer or carrier at a stock address | the stock line-32 tick callback (`0x40b24`, core index from `0x427b8` in r0) | no | the tick callback is owned and calls the leaf, or the witness is retired | required | unestablished | `//replacement/witness:witness-k` (Publication, 6 symbols, 0 definite references); reference-only: `cold-witness` writes the `0x40b58` branch over its stock word and requires `0xd0b58` to stay stock. |
+| Fault hook: the exception dispatchers' `bl` to the log routine, `0x40cf4` to the core gate at `0x4b448` and on core 0 to `xm1_witness_fault_a`, `0xd0cf4` to `b .` | veneer or carrier at a stock address | the stock exception dispatchers `0x40cac` and `0xd0cac`; nothing returns to `0x40cf8` or `0xd0cf8` | no | both exception dispatchers are owned, or the witness is retired | required | unestablished | `//replacement/witness:witness-k` (Publication, 3 symbols, 0 definite references); reference-only: `coreGateWords`: 13 words in K2's retired fill `[0x4b448,0x4b47c)`. Core 1 reads the frame at r4, writes the class and frame to domain B's stock record `[0x400df0d8,0x400df11c)` and stops. |
+| Stack-guard thunk: `cpu_stack_guard_tick`'s `b .` at `0x69cc3c` becomes a branch to a six-word thunk at `0x4b41c` | veneer or carrier at a stock address | stock `cpu_stack_guard_tick` (`0x69cc18`) after a failed check | no | the stack-guard check is owned | required | unestablished | `//replacement/witness:witness-k` (Publication, 1 symbols, 0 definite references); reference-only: `stackGuardThunkWords`: six words in K2's retired fill `[0x4b41c,0x4b434)` that read the failing task id at `0x828094` and raise the owned panic as unit `0x10`. |
+| Owned panic: `svc #0x57544e` in `panic/lib.rs`, raised by the leaf's test terminal and by every unit that links `xm1_witness_panic` | retained stock seam in assembly | the stock SVC vectors (`0x401b4`, `0xd01b4`), which enter the exception dispatchers as class 2 for any nonzero immediate | no | the SVC vectors are owned | required | unestablished | `//replacement/witness:witness-k` (Publication, 1 symbols, 0 definite references) |
+| Stock state read by absolute address (`src/bus.rs`, `src/forms/k.rs`, `src/forms/c1.rs`) | guest-memory layout view | the stock kernel cells, task tables, exception records, IRQ frame and startup-gate words | partly | each word is read from an owned structure | required | unestablished | `//replacement/witness:witness-k` (Layout, 2 symbols, 0 definite references); `//replacement/witness:witness-k` (Layout, 2 symbols, 0 definite references); reference-only: The C1 form also reads the shared syslog ring's write index `0x400a081e`. Its link is declared by the C1 composition. |
+| Devices shared with stock (`src/bus.rs`, `src/fault.rs`): the lamp port `0xfff893c0`, written; the tick timer's count `0xfff91000` and reload `0xfff91004`, read | guest-memory layout view | stock's GPIO15 writers (`0x6a486c`, `0x6a48c4`) and the stock tick timer (`0x40bb4..0x40c44`) | no | the lamp and the tick timer have owned drivers | required | unestablished | `//replacement/witness:witness-k` (Layout, 2 symbols, 0 definite references) |
 
