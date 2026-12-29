@@ -514,8 +514,7 @@ fn words_at(machine: &Machine, address: u32) -> Result<u32, String> { Ok(words(m
 
 fn lock_stop(machine: &Machine, core: usize, pc: u32) -> Result<scanout_pair_lock::Stop, String> {
     let tick = machine.session.board.now();
-    let lr = register(machine, core, 14)? & !ALIAS;
-    let site = if lr == scanout_pair_lock::CRITICAL_TRY_RETURN { core_words(machine, core, register(machine, core, 11)?, 1)?[0] & !ALIAS } else { lr };
+    let site = scanout_pair_lock::acquiring_site(register(machine, core, 14)?, register(machine, core, 11)?, |address| Ok(core_words(machine, core, address, 1)?[0]))?;
     Ok(scanout_pair_lock::Stop {
         core, pc, registers: [register(machine, core, 0)?, register(machine, core, 1)?, register(machine, core, 2)?, register(machine, core, 3)?],
         site, word: machine.word(u64::from(scanout_pair_lock::LOCK))?,

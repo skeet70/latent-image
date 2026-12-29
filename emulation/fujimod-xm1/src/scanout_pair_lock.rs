@@ -22,6 +22,18 @@ pub const LINE_FOUND: [u32; 2] = [0x43158, 0xd3158];
 /// Where the image-4 critical enter `0x7235d8` calls the try slot returns to; its frame pointer `r11` addresses the
 /// word holding its own caller's return address.
 pub const CRITICAL_TRY_RETURN: u32 = 0x72368c;
+/// The stock try slot's return from the try helper, A then B, inside a frame `r11` addresses the same way, with the
+/// caller's `r11` one word below. Owned K6 tail-calls the helper.
+pub const TRY_SLOT_RETURN: [u32; 2] = [0x412e4, 0xd12e4];
+
+/// The acquiring code behind a try helper's return address: past the stock try slot, then past the critical enter.
+/// `word` reads the trying core's memory.
+pub fn acquiring_site(lr: u32, r11: u32, word: impl Fn(u32) -> Result<u32, String>) -> Result<u32, String> {
+    let (mut lr, mut r11) = (lr & !ALIAS, r11);
+    if TRY_SLOT_RETURN.contains(&lr) { (lr, r11) = (word(r11)? & !ALIAS, word(r11.wrapping_sub(4))?); }
+    if lr == CRITICAL_TRY_RETURN { lr = word(r11)? & !ALIAS; }
+    Ok(lr)
+}
 
 pub fn sites() -> impl Iterator<Item = u32> { TRY.into_iter().chain(RELEASE).chain(SPIN_COMPARE).chain(LINE_FOUND) }
 

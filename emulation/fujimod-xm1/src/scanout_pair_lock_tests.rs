@@ -89,6 +89,14 @@ fn a_commit_is_counted_in_the_hold_open_at_its_entry() {
 }
 
 #[test]
+fn an_acquiring_site_is_the_critical_pairs_caller_through_either_try_slot() {
+    let stack = |address: u32| Ok([(0x7f0, 0x7236_8c), (0x7ec, 0x900), (0x900, 0x40aa_0010)].into_iter().find(|(at, _)| *at == address).unwrap().1);
+    assert_eq!(acquiring_site(0xd12e4, 0x7f0, stack), Ok(0xaa_0010));
+    assert_eq!(acquiring_site(0x72368c, 0x900, stack), Ok(0xaa_0010));
+    assert_eq!(acquiring_site(0x402b8, 0, stack), Ok(0x402b8));
+}
+
+#[test]
 fn a_later_unit_wins_an_overlap() {
     let units = [Unit { unit: "tasks".into(), start: 0x100, end: 0x200 }, Unit { unit: "lifecycle".into(), start: 0x180, end: 0x190 }];
     assert_eq!((unit_of(&units, 0x184), unit_of(&units, 0x4000_0104), unit_of(&units, 0x300)), ("lifecycle", "tasks", "stock"));
