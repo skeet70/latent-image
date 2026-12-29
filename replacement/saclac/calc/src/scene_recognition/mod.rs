@@ -328,7 +328,8 @@ impl CaptureTrace {
 }
 
 /// The recognition's state between calls (stock: the block at 0x16caf00 and the lists beside it). The words it shares with
-/// the statistics task stay in stock's block (`stock::GRID_SOURCE`, `GROUP_HINT` and `ADJUSTMENTS_CHANGED`).
+/// the statistics task stay in stock's block (`stock::GRID_SOURCE` to
+/// `stock::ADJUSTMENTS_CHANGED`).
 #[derive(Debug, Eq, PartialEq)]
 pub struct SceneRecognition {
     pub(crate) published: Recognition,
@@ -338,8 +339,6 @@ pub struct SceneRecognition {
     pub(crate) evaluation: Evaluation,
     pub(crate) ready: bool,
     pub(crate) corrected_grid: Grid,
-    pub(crate) level_offset: i16,
-    pub(crate) lens_offset: i16,
     pub(crate) candidate: Scene,
     pub(crate) filtered: Scene,
     pub(crate) source_copy: Grid,
@@ -363,6 +362,13 @@ pub(crate) fn group_hint(memory: &mut impl StockMemory) -> Scene { Scene(memory.
 
 pub(crate) fn store_group_hint(memory: &mut impl StockMemory, hint: Scene) { memory.write_u32(stock::GROUP_HINT, hint.0) }
 
+pub(crate) fn level_offset(memory: &mut impl StockMemory) -> i16 { memory.read_u16(stock::LEVEL_OFFSET) as i16 }
+
+pub(crate) fn store_offsets(memory: &mut impl StockMemory, level: i16, lens: i16) {
+    memory.write_u16(stock::LEVEL_OFFSET, level as u16);
+    memory.write_u16(stock::LENS_OFFSET, lens as u16);
+}
+
 pub(crate) fn adjustments_changed(memory: &mut impl StockMemory) -> bool { memory.read_u32(stock::ADJUSTMENTS_CHANGED) == 1 }
 
 /// 0xf4ec04.
@@ -382,8 +388,6 @@ impl SceneRecognition {
             evaluation: Evaluation::ZERO,
             ready: false,
             corrected_grid: [0; CELLS],
-            level_offset: 0,
-            lens_offset: 0,
             candidate: Scene::AUTO,
             filtered: Scene::AUTO,
             source_copy: [0; CELLS],
@@ -415,8 +419,7 @@ impl SceneRecognition {
         self.ready = true;
         store_group_hint(memory, Scene::NO_HINT);
         self.corrected_grid = [0; CELLS];
-        self.level_offset = 0;
-        self.lens_offset = 0;
+        store_offsets(memory, 0, 0);
         memory.write_u32(stock::GRID_SOURCE, 0);
         mark_adjustments_changed(memory);
         self.candidate = Scene::AUTO;
@@ -461,7 +464,7 @@ impl SceneRecognition {
     /// (0xf4e91c). Nothing changes while no source is noted; stock reads from address 0.
     pub fn correct_grid(&mut self, memory: &mut impl StockMemory) {
         let Some(source) = self.evaluation.against_reference.source else { return };
-        let offset = self.level_offset.wrapping_add(self.lens_offset);
+        let offset = level_offset(memory).wrapping_add(memory.read_u16(stock::LENS_OFFSET) as i16);
         for (corrected, cell) in self.corrected_grid.iter_mut().zip(read_grid(memory, source)) {
             *corrected = cell.wrapping_sub(offset);
         }

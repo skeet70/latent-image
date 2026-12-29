@@ -584,11 +584,11 @@ impl SceneRecognition {
     }
 
     /// What the shot vote's `detector` finds against the reference frame (table 0xf52c3c).
-    pub fn capture_change(&self, ports: &mut (impl Properties + ProfileAccess), handle: RecordHandle, detector: CaptureDetector) -> CaptureChange {
+    pub fn capture_change(&self, ports: &mut (impl Properties + StockMemory + ProfileAccess), handle: RecordHandle, detector: CaptureDetector) -> CaptureChange {
         let noted = &self.evaluation.against_reference.reference.note;
         match detector {
             CaptureDetector::GridMatch => {
-                let shift = settings::level_step(ports, 2).wrapping_sub(self.level_offset);
+                let shift = settings::level_step(ports, 2).wrapping_sub(super::level_offset(ports));
                 let (mut reference_sum, mut shifted_sum, mut difference_sum, mut weights) = (0i32, 0i32, 0u32, 0u32);
                 for (cell, (reference, shifted)) in noted.grid.iter().zip(&self.shifted_grid).enumerate() {
                     let weight = cell_weight(ports, cell);

@@ -136,6 +136,15 @@ fn the_corrected_grid_reads_the_source_when_corrected() {
 }
 
 #[test]
+fn a_reset_clears_the_offsets_the_statistics_task_reads() {
+    let (mut state, mut world) = reset();
+    world.put_u16(SharedAddress(0x016c_ba90), 40);
+    world.put_u16(SharedAddress(0x016c_ba92), 2);
+    state.reset(&mut world);
+    assert_eq!([world.read_u16(SharedAddress(0x016c_ba90)), world.read_u16(SharedAddress(0x016c_ba92))], [0, 0]);
+}
+
+#[test]
 fn workspace_fields_zero_extend_at_the_selected_record_boundary() {
     let (state, _) = reset();
     assert_eq!(workspace_field(&state, Workspace::References, 0x213, Width::Word), 0);

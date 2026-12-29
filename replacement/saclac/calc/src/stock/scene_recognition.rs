@@ -14,9 +14,11 @@ use crate::scene_recognition::{CaptureTrace, Evaluation, Features, Grid, LensDet
 pub const CODED_SCENES: [u8; 29] = [0, 1, 4, 5, 8, 9, 11, 12, 14, 15, 18, 19, 20, 21, 22, 23, 25, 26, 27, 34, 35, 36, 37, 38, 39, 40, 41, 42, 48];
 
 /// Words of the block at 0x16caf00 that the statistics task's classification reads and writes (0xf4e91c, 0xf4e99c, 0xf4eae0,
-/// 0xf4ec04): the motion grid's address, the group hint, and 1 once the adjustments changed.
+/// 0xf4ec04): the motion grid's address, the group hint, the level and lens offsets, and 1 once the adjustments changed.
 pub const GRID_SOURCE: SharedAddress = SharedAddress(0x016c_b1fc);
 pub const GROUP_HINT: SharedAddress = SharedAddress(0x016c_b88c);
+pub const LEVEL_OFFSET: SharedAddress = SharedAddress(0x016c_ba90);
+pub const LENS_OFFSET: SharedAddress = SharedAddress(0x016c_ba92);
 pub const ADJUSTMENTS_CHANGED: SharedAddress = SharedAddress(0x016c_ba94);
 
 /// The byte of an empty history entry (0xf4dbcc, 0xf4d890).
