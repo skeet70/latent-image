@@ -47,17 +47,18 @@ main = do
   unless (null failures') exitFailure
   putStrLn ("decoded " ++ show (length streamed + 1) ++ " scenarios")
 
--- | The saved pc of each vector in both states, and the two classes 7.
+-- | The saved pc of each vector in both states, and the two software faults.
 savedAddresses :: [String]
 savedAddresses =
   ["class " ++ show exception ++ " pc " ++ show word ++ " reads " ++ show got | (exception, word, want) <- traps, let got = trappedAt exception word, got /= want]
-    ++ ["class 7 on core " ++ show core ++ " reads " ++ show got | (core, word, want) <- software, let got = softwareFault (FaultCode 0 7 core False 0 0) word, got /= want]
+    ++ ["class " ++ show fault ++ " on core " ++ show core ++ " reads " ++ show got | (fault, core, word, want) <- software, let got = softwareFault (FaultCode 0 fault core False 0 0) word, got /= want]
   where
     traps =
       [ (1, 0x48ee0, (0x48ee0, False)), (1, 0xb4a00f, (0xb4a010, True)), (2, 0x43614, (0x43610, False)), (2, 0xb4a013, (0xb4a010, True))
       , (3, 0xda600, (0xda600, False)), (4, 0xb4a011, (0xb4a010, True)) ]
     software =
-      [ (1, 0xb4a011, Just (Core1Thumb 0xb4a010)), (1, 0xb4a010, Just (RootPanic 0xb4a010)), (0, 0xb4a011, Nothing) ]
+      [ (5, 1, 0xb4a011, Just (Core1Thumb 0xb4a010)), (5, 1, 0xb4a010, Just (RootPanic 0xb4a010)), (5, 0, 0xb4a011, Nothing)
+      , (7, 1, 0xb4a010, Nothing) ] -- a fast interrupt
 
 -- | Stretched by 8 % with a deterministic jitter of up to 3 % of the half-bit on each store.
 warp :: Double -> [(Double, Word32)] -> [(Double, Word32)]
