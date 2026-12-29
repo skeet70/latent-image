@@ -6,7 +6,7 @@ module Main (main) where
 import Control.Applicative ((<|>))
 import Control.DeepSeq (NFData (..), force)
 import Control.Exception (IOException, SomeException, displayException, evaluate, try)
-import Control.Monad (forM, forM_, replicateM_, unless, when)
+import Control.Monad (forM, forM_, replicateM, replicateM_, unless, when)
 import qualified Crypto.Hash.SHA256 as SHA256
 import Data.Aeson (FromJSON (..), Result (..), Value (..), encode, fromJSON, object, toJSON, (.=))
 import qualified Data.Aeson as A
@@ -115,6 +115,9 @@ data Options = Options
   , optPlayPlan :: PlayPlan
   , optBrowse :: [T.Text]
   , optToTerminal :: Bool
+  , optRead :: Bool
+  , optSetDial :: Bool
+  , optMenuFirst :: Bool
   }
 
 usage :: String
@@ -141,7 +144,7 @@ parseOptions = go Nothing Nothing Nothing Nothing defaults
   where
     defaults = Options "" (Digest "") "private-data/scratch/issue117-camera-fixture/DSCF3095-DCIM.img"
       "private-data/firmware/x-m1-1.50/FWUP0002.DAT" "private-data/analysis/x-m1-1.50/stored-f7/emulation/inputs/f7-1.nand"
-      "private-data/analysis/x-m1-1.50/bootrom/bootrom-0x80000000-4000.bin" "" PlayRoute Nothing 12 False Nothing Nothing Nothing NoCaptureObservation Nothing Nothing Nothing Nothing Nothing Nothing Rt1 [] False
+      "private-data/analysis/x-m1-1.50/bootrom/bootrom-0x80000000-4000.bin" "" PlayRoute Nothing 12 False Nothing Nothing Nothing NoCaptureObservation Nothing Nothing Nothing Nothing Nothing Nothing Rt1 [] False True True False
     hex v = length v == 64 && all (`elem` ("0123456789abcdef" :: String)) v
     go (Just sdk) (Just sha) (Just output) (Just route) o []
       | captureObservationEnabled (optCaptureObservation o) && (route /= ShutterSequenceRoute || optWindows o /= 1) =
@@ -199,7 +202,10 @@ parseOptions = go Nothing Nothing Nothing Nothing defaults
     go s h out r o ("--play-plan" : v : rest)
       | Just plan <- parsePlan v = go s h out r o { optPlayPlan = plan } rest
     go s h out r o ("--browse" : v : rest)
-      | names <- T.splitOn "," (T.pack v), all (`elem` ["left", "right"]) names = go s h out r o { optBrowse = names } rest
+      | names <- T.splitOn "," (T.pack v), all (`elem` ["left", "right", "wait"]) names = go s h out r o { optBrowse = names } rest
+    go s h out r o ("--no-read" : rest) = go s h out r o { optRead = False } rest
+    go s h out r o ("--no-dial" : rest) = go s h out r o { optSetDial = False } rest
+    go s h out r o ("--menu-first" : rest) = go s h out r o { optMenuFirst = True } rest
     go s h out r o ("--to-terminal" : rest) = go s h out r o { optToTerminal = True } rest
     go s h out r o ("--boot-rom" : v : rest) = go s h out r o { optBootRom = v } rest
     go s h out r o ("--run-document" : v : rest) = go s h out r o { optRunDocument = Just (RunDocumentPath v) } rest
@@ -2055,10 +2061,10 @@ browse _ [] = pure []
 browse bridge names = do
   first <- stepRecord bridge "photo-0"
   (first :) <$> forM (zip [1 :: Int ..] names) (\(index, name) -> do
-    replicateM_ browsePause (idleSecond bridge)
-    pressed <- key bridge name
+    seconds <- replicateM browsePause (idleSecond bridge >> wakeRecord bridge)
+    pressed <- if name == "wait" then pure KM.empty else key bridge name
     record <- stepRecord bridge (T.pack ("photo-" ++ show index))
-    pure (object ["key" .= name, "reply" .= Object pressed, "after" .= record]))
+    pure (object ["key" .= name, "reply" .= Object pressed, "seconds" .= seconds, "after" .= record]))
 
 browsePause :: Int
 browsePause = 5
@@ -2067,6 +2073,20 @@ browsePause = 5
 idleSecond :: Bridge -> IO ()
 idleSecond bridge = replicateM_ 4 (call bridge (command "idle-ticks" ["ticks" .= (3000000 :: Int)]))
 
+-- | Traces the message post @0x72503c@ from here on and returns the hit index to read from.
+watchPosts :: Bridge -> Observed -> IO Int
+watchPosts bridge observed = do
+  _ <- call bridge (command "trace-sites" ["sites" .= object ["0x0072503c" .= ("post" :: T.Text)]])
+  fst <$> traceHitsAtFloor bridge observed
+
+-- | The posts to Tasks 2 and 7.
+postsSince :: Bridge -> Int -> IO Value
+postsSince bridge from = do
+  reply <- call bridge (command "trace-hits" ["from" .= from])
+  pure (toJSON [hit | Just (Array hits) <- [KM.lookup "hits" reply], hit@(Object fields) <- toList hits
+    , Just (Object registers) <- [KM.lookup "registers" fields], Just (String task) <- [KM.lookup "r0" registers]
+    , task `elem` ["0x2", "0x7"]])
+
 -- | Idles a second at a time until core 0's witness block holds a fault code, for at most 300 s.
 toTerminal :: Bridge -> IO [Value]
 toTerminal bridge = go (300 :: Int) where
@@ -2074,15 +2094,33 @@ toTerminal bridge = go (300 :: Int) where
   go left = do
     idleSecond bridge
     block <- readMemory bridge 0xb20600 0xb0
-    if B.all (== 0) (B.take 8 (B.drop 0x48 block)) then go (left - 1) else (: []) <$> stepRecord bridge "terminal"
+    if B.all (== 0) (B.take 8 (B.drop 0x48 block)) then (:) <$> wakeRecord bridge <*> go (left - 1) else (: []) <$> stepRecord bridge "terminal"
+
+-- | The kernel tick; `helper_progress::USB_GATE`'s rows, for Tasks 2 and 7 the last releasing call and its time in ms;
+-- the header of Task 7's last message (code, sender, receiver); core 0's TRIGGER, DUE_TICK and ACTIVITY_STAMP; and the USB
+-- reply words at 0x414698ac and 0x414698b8.
+wakeRecord :: Bridge -> IO Value
+wakeRecord bridge = do
+  let words' at count = (\bytes -> map (littleWord bytes) [0, 4 .. 4 * count - 4]) <$> readMemory bridge at (4 * fromIntegral count)
+  tick <- words' 0x400c0800 1
+  rows <- words' 0xb200ec 4
+  message <- words' 0x15c20c4 1
+  trigger <- words' 0xb20638 3
+  replies <- (++) <$> words' 0x414698ac 1 <*> words' 0x414698b8 1
+  pure (object ["tick" .= tick, "task_2" .= take 2 rows, "task_7" .= drop 2 rows, "message" .= message
+    , "trigger" .= trigger, "usb_reply" .= replies])
+
+littleWord :: B.ByteString -> Int -> Word32
+littleWord bytes at = foldr (\i rest -> rest * 256 + fromIntegral (B.index bytes (at + i))) 0 [0 .. 3]
 
 -- | The frame, and `witness::page::core0`'s TRIGGER, DUE_TICK, ACTIVITY_STAMP, FAULT_A and FAULT_B.
 stepRecord :: Bridge -> T.Text -> IO Value
 stepRecord bridge label = do
   shot <- capture bridge label
   block <- readMemory bridge 0xb20600 0xb0
-  let word at = foldr (\i rest -> rest * 256 + fromIntegral (B.index block (at + i))) 0 [0 .. 3] :: Word32
-  pure (object ["label" .= label, "capture" .= shotValue shot, "trigger" .= word 0x38, "due_tick" .= word 0x3c
+  wake <- wakeRecord bridge
+  let word = littleWord block
+  pure (object ["label" .= label, "capture" .= shotValue shot, "wake" .= wake, "trigger" .= word 0x38, "due_tick" .= word 0x3c
     , "activity_stamp" .= word 0x40, "fault_a" .= word 0x48, "fault_b" .= word 0x4c])
 
 runRoute :: Options -> Maybe NativeGateSpec -> Maybe PO.Package -> Maybe FS.ColdFileService -> Maybe (TraceBoundary -> IO ()) -> IORef (Maybe PO.Witness) -> IORef (Maybe PO.QualificationEvidence) -> Word64 -> FilePath -> FilePath -> Bridge -> Journal -> Observed -> IO ()
@@ -2126,12 +2164,18 @@ runRoute options gate owned fileService telemetry ownedPreparation ownedWitness 
   writeIORef (obsTarget observed) (Just target)
   note journal "fixture-through-media-read" fixture
   when (optShootWithoutLens options) $ shootWithoutLens bridge >>= note journal "shoot-without-lens-keys" . toJSON
-  dial <- call bridge (command "mode-dial" ["position" .= windowDial])
-  note journal "mode-dial" (Object dial)
+  let setDial label = when (optSetDial options) $
+        call bridge (command "mode-dial" ["position" .= windowDial]) >>= note journal label . Object
+      wake label = when (optToTerminal options) $ wakeRecord bridge >>= note journal label
+  wake "wake-ready"
+  setDial "mode-dial"
+  wake "wake-dial"
+  when (optMenuFirst options) $ do
+    forM_ ["menu", "down", "back"] $ \name -> key bridge name >>= note journal ("before-play-" <> name) . Object
+    wake "wake-menu"
   prePressA <- capture bridge "pre-press-a"
   note journal "capture-pre-press-a" (shotValue prePressA)
-  settleDial <- call bridge (command "mode-dial" ["position" .= windowDial])
-  note journal "mode-dial-before-press" (Object settleDial)
+  setDial "mode-dial-before-press"
   (startHits, preHits) <- traceHits bridge observed 0
   foldHits observed BeforePress preHits >>= note journal "trace-before-press"
   writeIORef (obsHitIndex observed) (Just startHits)
@@ -2817,15 +2861,17 @@ main = do
             Right reply -> note journal "finish" (Object reply)
       Right () -> do
         snapshot TraceDone
+        posts <- if optToTerminal options then Just <$> watchPosts bridge observed else pure Nothing
         browseSteps <- browse bridge (optBrowse options)
-        forM_ (fileService >>= FS.coldFileReceipt) $ \file -> do
+        when (optRead options) $ forM_ (fileService >>= FS.coldFileReceipt) $ \file -> do
           (label, result) <- case playReceipt of
             Just play -> (,) "compact-play-usb" <$> readCompactPlay bridge (directory </> "compact-play-usb") file play
             Nothing -> (,) "play-files-usb" <$> readPlayFiles (optPlayPlan options)
-              (if null (optBrowse options) then FirstPhotoOnly else AnotherPhoto) bridge (directory </> "play-files-usb") file
+              (if any (/= "wait") (optBrowse options) then AnotherPhoto else FirstPhotoOnly) bridge (directory </> "play-files-usb") file
           writeJson (directory </> label ++ ".json") result
           note journal (T.pack label) result
         terminal <- if optToTerminal options then toTerminal bridge else pure []
+        forM_ posts (\from -> postsSince bridge from >>= writeJson (directory </> "posts.json"))
         unless (null (browseSteps ++ terminal)) $ writeJson (directory </> "browse.json") (toJSON (browseSteps ++ terminal))
         finished <- call bridge (command "finish" [])
         note journal "finish" (Object finished)
