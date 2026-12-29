@@ -400,7 +400,9 @@ pub fn core0_tick<B: Bus>(bus: &mut B, form: &Form) {
     bus.store32(base + core0::INTERRUPTED_NESTED, nested as u32);
     check_entry(bus, form);
     let phase_now = bus.load32(base + core0::PHASE);
-    let alarm = core1_faulted(bus, form) || check::raised(bus, form);
+    // First, because it also copies core 1's half of the check's journal word.
+    let raised = check::raised(bus, form);
+    let alarm = core1_faulted(bus, form) || raised;
     if phase_now == phase::STEADY && !alarm {
         return;
     }

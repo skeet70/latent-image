@@ -3,7 +3,8 @@
 --
 -- The runtime-helper check run whole on each core, from its hook to the stock or owned code it continues at, over the
 -- pinned images. With stock's helpers and with the owned ones every pass bit is set. With one helper's seeded mutant in
--- place of the owned body, that helper's bit is clear and the check names it first. HELPER_DIR holds the runs and symbols of
+-- place of the owned body, or one of its words changed on a path a single row takes (`pathFaults`), that helper's bit is
+-- clear and the check names it first. HELPER_DIR holds the runs and symbols of
 -- `//replacement/runtime_helpers` and its three contracts. The runner has no Thumb state, so A32 code that stores the
 -- probe's words stands in for the probe, once with the passing words and once with the control's.
 module Main (main) where
@@ -30,7 +31,27 @@ import System.FilePath ((</>))
 
 data Core = Core0 | Core1 deriving (Eq, Show, Enum, Bounded)
 
-data Role = Stock | Owned | Mutant Word32 deriving (Eq, Show)
+-- | `Fault`: helper, address and word.
+data Role = Stock | Owned | Mutant Word32 | Fault Word32 Word32 Word32 deriving (Eq, Show)
+
+-- | Owned words changed so that only the named path fails.
+pathFaults :: Core -> [Role]
+pathFaults core = case core of
+  Core0 ->
+    [ Fault 17 0x722108 0xe320f000  -- copy_bytes: no store of a 4-byte remainder
+    , Fault 31 0x89bee4 0xe320f000  -- uldivmod: every quotient 0, in ldivmod's calls too
+    ] ++ loader 34 0x40000
+  Core1 -> loader 34 0x40000 ++ loader 39 0xd0000
+  where
+    -- Compare: no result for equal bytes. The divide: 1 for a dividend below the divisor.
+    loader compared base = [Fault compared (base + 0x35d8) 0x104c0003, Fault (compared + 1) (base + if base == 0x40000 then 0xd9fc else 0xd9c0) 0x13a00001]
+
+-- | The helper a role breaks.
+broken :: Role -> Maybe Word32
+broken role = case role of
+  Mutant helper -> Just helper
+  Fault helper _ _ -> Just helper
+  _ -> Nothing
 
 data Probe = ProbePasses | ItIgnored deriving (Eq, Show)
 
@@ -123,6 +144,7 @@ spec inputs (Row core role probe) =
     (entry, stop) = if core == Core0 then (0x71fe7c, 0xae0000) else (0x69cbf0, 0x69cbf4)
     pieces = case role of
       Mutant helper -> fromMaybe [] (lookup helper (mutantPieces inputs))
+      Fault _ at word -> [(at, le [word])]
       _ -> []
     whole = [(codeBase image, foldl (install (codeBase image)) (codeBytes image) [piece | piece@(at, _) <- pieces ++ checkPieces inputs, inside image at])
             | image <- if role == Stock then stockCode inputs else ownedCode inputs]
@@ -159,8 +181,8 @@ verdict owned (Row core role probe) observation =
     ++ ["sp" | registerValue observation Sp /= (if core == Core0 then stackTop else stackTop - 4)]
     ++ ["r11 is not pushed" | core == Core1, readWordAt (region "stack" observation) (fromIntegral stackBytes - 4) /= 0x5a5a000b]
     ++ ["interrupts" | registerValue observation Cpsr .&. 0xff /= 0x13]
-    ++ case role of
-      Mutant helper ->
+    ++ case broken role of
+      Just helper ->
         [helperName helper ++ " passed" | passed helper] ++ ["the first failure is " ++ helperName (halfHelper half) | halfHelper half /= helper]
       _ -> [helperName helper ++ " failed" | helper <- helpersOf core, not (passed helper)] ++ ["failures are reported" | halfFailures half /= 0 || halfHelper half /= 0 || word 0x0c /= 0xc0000000]
     ++ ["pass bits of helpers the core does not call" | [helper | helper <- [0 .. 63], passed helper, helper `notElem` helpersOf core] /= []]
@@ -168,6 +190,8 @@ verdict owned (Row core role probe) observation =
     ++ ["the count and the pass bits disagree" | fromIntegral (halfFailures half) /= length (filter (not . passed) (helpersOf core))]
     ++ ["the start tick" | word 0x10 /= startTick]
     ++ ["the probe's outcome" | checkThumb journal /= (if core == Core0 then Just (probe == ProbePasses) else Nothing)]
+    ++ ["a passing probe is in the journal word as failed" | probe == ProbePasses, or [value .&. 0xc000 == 0x4000 |
+          OrderedWrite (Write at _) (WriteValue value) <- fromMaybe [] (nativeKernel observation >>= observedOrder), at == ga (blockOf core)]]
   where
     -- `0x69cbf4` sets r11 from sp.
     changed = [Sp, Cpsr] ++ [register | core == Core1, register <- [R11, R12]]
@@ -217,7 +241,7 @@ main = do
         , ownedStarts = filter (/= signedCore) symbols ++ [0x43604, 0x43614, 0xd3604, 0xd3614]
         , checkStarts = checked
         , checkPieces = checks }
-      rows = [Row core role ProbePasses | core <- [minBound .. maxBound], role <- [Stock, Owned] ++ map Mutant (helpersOf core)] ++ [Row Core0 Owned ItIgnored]
+      rows = [Row core role ProbePasses | core <- [minBound .. maxBound], role <- [Stock, Owned] ++ map Mutant (helpersOf core) ++ pathFaults core] ++ [Row Core0 Owned ItIgnored]
       specs = map (spec inputs) rows
   unless (length helperSpans == 41 && all (not . null . snd) (mutantPieces inputs)) (die "the contracts do not name 41 helpers with seeded bodies")
   createDirectoryIfMissing True work

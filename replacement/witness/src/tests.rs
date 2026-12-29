@@ -639,7 +639,8 @@ const PASSED: [u32; 2] = [page::check::HEALTHY & 0xffff, page::check::HEALTHY >>
 #[test]
 fn a_boot_whose_checks_pass_or_never_start_drives_the_lamp_as_a_form_without_the_check() {
     let plain = check_run(&forms::k::FORM, [0; 2], 0, 4000).lamp;
-    for (halves, at) in [(PASSED, 3), (PASSED, 700), ([PASSED[0], 0], 3), ([0; 2], 0)] {
+    let probe_running = [page::check::STARTED | page::check::DONE, PASSED[1]];
+    for (halves, at) in [(PASSED, 3), (PASSED, 700), ([PASSED[0], 0], 3), ([0; 2], 0), (probe_running, 3), (probe_running, 700)] {
         assert_eq!(check_run(&forms::k::CHECKED, halves, at, 4000).lamp, plain, "{halves:x?} at {at}");
     }
 }
@@ -649,6 +650,18 @@ fn the_journal_word_carries_core_1s_half_beside_core_0s() {
     let form = &forms::k::CHECKED;
     let machine = check_run(form, [PASSED[0], page::check::STARTED | 1 << page::check::COUNT_SHIFT | page::check::DONE | 39], 3, 10);
     assert_eq!(machine.get(scenarios::CHECK[0] + page::check::JOURNAL), 0x3067_f000);
+}
+
+#[test]
+fn a_core_1_fault_inside_its_check_leaves_the_helper_in_the_journal_word() {
+    let form = &forms::k::CHECKED;
+    let mut machine = entered(form, &[(TICK_PRIORITY, TICK_LINE)]);
+    machine.put(form.record_b, 3);
+    machine.put(scenarios::CHECK[1] + page::check::JOURNAL, page::check::STARTED | 38);
+    machine.advance_tick(false);
+    leaf::core0_tick(&mut machine, form);
+    assert_eq!(machine.get(Stream::core0(form).frame) >> 16, frame::FAULT_B);
+    assert_eq!(machine.get(scenarios::CHECK[0] + page::check::JOURNAL), 0x1026_0000);
 }
 
 #[test]

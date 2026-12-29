@@ -146,7 +146,7 @@ const IMAGE_4: [Row; 39] = [
     // string_find_string
     row(16, 0x722004, &[S(0x40), S(0x58)], [S(0x42), S(0x5a), V(0x37), Kept, Kept], Some(0b0010), 0x08958129),
     // copy_bytes
-    row(17, 0x722054, &[S(0x00), S(0x40), V(0x13)], [S(0x12), S(0x52), V(0x12), V(0x7a), S(0x12)], Some(0b0010), 0xc614da9b),
+    row(17, 0x722054, &[S(0x00), S(0x40), V(0x1f)], [S(0x1e), S(0x5e), V(0x1e), V(0), S(0x1e)], Some(0b0010), 0x01365b99),
     row(17, 0x722054, &[S(0x02), S(0x40), V(7)], [S(0x08), S(0x46), V(6), V(0), S(0x08)], Some(0b0010), 0xb908f10d),
     row(17, 0x722054, &[S(0x01), S(0x40), V(5)], [S(0x06), S(0x45), V(0), V(0xe5), Kept], Some(0b0110), 0x2aeabf19),
     // fill_u16
@@ -176,12 +176,12 @@ const IMAGE_4: [Row; 39] = [
     row(28, 0x89aa90, &[V(0xffffff9c), V(0xfffffffc)], [V(0x19), Any, Any, Any, V(0x60)], Some(0b0010), 0x08958129),
     // idivmod
     row(29, 0x89abb8, &[V(0xffffff9c), V(7)], [V(0xfffffff2), V(0xfffffffe), V(7), V(0xffffff9e), V(0xffffff9b)], Some(0b1010), 0x08958129),
-    // ldivmod
-    row(30, 0x89be8c, &[V(0xfff0bdc0), V(0xffffffff), V(7), V(0)], [V(0xfffdd1f7), V(0xffffffff), V(0xffffffff), V(0xffffffff), Any], None, 0x08958129),
-    // uldivmod
+    // uldivmod, which ldivmod calls
     row(31, 0x89bed0, &[V(5), V(1), V(0), V(2)], [V(0), V(0), V(5), V(1), Any], None, 0x08958129),
     row(31, 0x89bed0, &[V(0x9abcdef0), V(0x12345678), V(0x12345), V(0)], [V(0x5b00205), V(0x1000), V(0xa497), V(0), Any], None, 0x08958129),
     row(31, 0x89bed0, &[V(0x76543210), V(0xfedcba98), V(0x23456789), V(1)], [V(0xe0000000), V(0), V(0x96543210), V(0), Any], None, 0x08958129),
+    // ldivmod
+    row(30, 0x89be8c, &[V(0xfff0bdc0), V(0xffffffff), V(7), V(0)], [V(0xfffdd1f7), V(0xffffffff), V(0xffffffff), V(0xffffffff), Any], None, 0x08958129),
 ];
 
 struct Loader {
@@ -196,12 +196,14 @@ const LOADER_A: Loader = Loader { fill: 0x43550, copy: 0x4357c, compare: 0x435ac
 const LOADER_B: Loader = Loader { fill: 0xd3550, copy: 0xd357c, compare: 0xd35ac, divide: 0xdd93c, divide_remainder: 0xdda30 };
 
 #[rustfmt::skip]
-const fn loader(first: u32, entries: Loader) -> [Row; 6] { [
+const fn loader(first: u32, entries: Loader) -> [Row; 8] { [
     row(first, entries.fill, &[S(0x01), V(0xffffff80), V(5)], [S(0x01), V(0xffffff80), V(0), S(0x06), Kept], Some(0b0110), 0x40fca808),
     row(first + 1, entries.copy, &[S(0x00), S(0x40), V(4)], [S(0x00), S(0x44), V(0), S(0x04), V(0x37)], Some(0b0110), 0x2c037e17),
     row(first + 1, entries.copy, &[S(0x01), S(0x40), V(7)], [S(0x01), S(0x47), V(0), S(0x08), V(0)], Some(0b0110), 0x2ac3d659),
     row(first + 2, entries.compare, &[S(0x40), S(0x48), V(5)], [V(0xffffffe0), S(0x49), V(4), V(0x62), V(0x42)], Some(0b1000), 0x08958129),
+    row(first + 2, entries.compare, &[S(0x40), S(0x40), V(8)], [V(0), S(0x47), V(0), V(0), V(0)], Some(0b0110), 0x08958129),
     row(first + 3, entries.divide, &[V(0x64), V(7)], [V(0xe), Any, Any, Any, Kept], None, 0x08958129),
+    row(first + 3, entries.divide, &[V(5), V(7)], [V(0), Any, Any, Any, Kept], None, 0x08958129),
     row(first + 4, entries.divide_remainder, &[V(0x64), V(7)], [V(0xe), V(2), V(7), V(0x62), Kept], None, 0x08958129),
 ] }
 
@@ -216,8 +218,8 @@ const fn join<const A: usize, const B: usize, const N: usize>(left: [Row; A], ri
     all
 }
 
-pub const CORE0_ROWS: [Row; 45] = join(IMAGE_4, loader(32, LOADER_A));
-pub const CORE1_ROWS: [Row; 12] = join(loader(32, LOADER_A), loader(37, LOADER_B));
+pub const CORE0_ROWS: [Row; 47] = join(IMAGE_4, loader(32, LOADER_A));
+pub const CORE1_ROWS: [Row; 16] = join(loader(32, LOADER_A), loader(37, LOADER_B));
 
 /// The helpers `rows` cover: numbers 0 to 31 in the first word, 32 up in the second.
 pub const fn helpers(rows: &[Row]) -> [u32; 2] {

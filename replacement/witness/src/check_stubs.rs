@@ -242,15 +242,14 @@ xm1_check_media:
     movt r4, #:upper16:XM1_CHECK_PLAN_CORE0
     bl xm1_check_run_core0
     ldr r4, [r4, #8]
-    ldrh r5, [r4]
-    orr r5, r5, #{thumb_ran}
-    strh r5, [r4]
     add r0, r4, #{thumb}
     mov r1, #0
     str r1, [r0]
     str r1, [r0, #4]
     str r1, [r0, #8]
     bl xm1_thumb_probe
+    ldrh r5, [r4]
+    orr r5, r5, #{thumb_ran}
     ldr r0, [r4, #{thumb}]
     cmp r0, #2
     ldreq r0, [r4, #{thumb} + 4]
@@ -261,7 +260,7 @@ xm1_check_media:
     addeq r1, r1, #0x110
     cmpeq r0, r1
     orreq r5, r5, #{thumb_passed}
-    strheq r5, [r4]
+    strh r5, [r4]
     pop {{r0, r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12, lr}}
     b xm1_media_task
     .size xm1_check_media, . - xm1_check_media
