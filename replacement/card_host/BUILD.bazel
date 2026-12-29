@@ -1,0 +1,32 @@
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_host_test", "xm1_rust_staticlib")
+
+xm1_rust_staticlib(
+    name = "card-read-rust",
+    src = "src/lib.rs",
+    crate_name = "xm1_card_host",
+    data = [
+        "src/sectors.rs",
+        "src/stock.rs",
+    ],
+    rustc_flags = ["-C", "overflow-checks=off"],
+)
+
+# A trial link: no stage publishes it.
+xm1_rust_elf(
+    name = "card-read-image",
+    rust_staticlib = ":card-read-rust",
+    asm_srcs = ["entry.S"],
+    entry = "card_entry_read",
+    link_script = "card-read.ld",
+    extra_ldflags = ["-Wl,--gc-sections"],
+)
+
+xm1_rust_host_test(
+    name = "tests",
+    src = "src/lib.rs",
+    crate_name = "xm1_card_host",
+    data = [
+        "src/sectors.rs",
+        "src/tests.rs",
+    ],
+)
