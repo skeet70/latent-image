@@ -87,16 +87,16 @@ Current build (FFBOOT `cf809d4a…`, build 398181668; no-sample control build 34
 - Watched scanout PLAY run: page shows settled sample 1 (`C1R2`, tick 127, CRC `0xfa6c641c`), LOG row 0 = (127, `0xfa6c641c`), DUE 383, CRC_POS idle. No task-context core-1 call reached tick 383 in that route. The run closed `result-too-large` (store hits over the 16 MiB result cap); the emulation completed and its hits are in `inputs/c1rs3-watch-owned`.
 - CPSR by run: 2,100 core-1 passes, 0 core-0 hits, every entry paired with its exit, 0 mismatches, the sampling pass and all 27 CRC-word calls included.
 - Depth: `+0x1618` walks at 0 bytes with the passenger, the same as K7a; every other own-first and lock entry is unchanged and the IRQ preemption peak stays 88 bytes. The passenger adds 0 bytes on core 1.
-- Core 1's `0xd0258` entries from lr `0xd0294` over the whole PLAY scanout route, grouped into bursts (gaps over 20,000 board ticks):
+- Core 1's lock retries over the whole PLAY scanout route. `0xd0294` is the return address of `bl 0xd2828` at `0xd0290`, which reads the global lock word; `0xd029c` branches back to `0xd0258` unless the word is `0x12`. Each arrival at `0xd0258` with lr `0xd0294` is one retry while core 0 holds the lock, inside one interrupt entry, and a burst (gaps over 20,000 board ticks) is one wait:
 
-  | Image | Entries | Bursts | Bursts by size |
+  | Image | Retries | Waits | Waits by retries |
   | --- | --- | --- | --- |
   | passenger | 19,256 | 241 | 41 ×54, 83 ×155, 124 ×30, 166 ×1, 291 ×1 |
   | no-sample control | 10,567 | 183 | 41 ×113, 83 ×68, 124 ×1, 166 ×1 |
 
-  The only settled pass in that run (board tick 34,816,395) is followed 312,023 ticks later by a 124-entry burst. Burst sizes are multiples of about 41 in both images, so bursts of two to four times 41 also occur without the passenger. The passenger shifts the whole route toward larger bursts, long after its passes, where its only work is the 12-instruction not-due path. Not every burst is 41, so the open entry does not close as time away from schedule.
+  The passenger changes when core 1 arrives at the lock; the counts are not extra interrupts. Wait lengths are multiples of about 41 retries in both images. FujiMod runs each core for 1,000 instructions at a time, and one such turn of the retry loop is about 41 retries.
 
-Earlier builds, kept for the comparison: the first build sampled a first record at core 1's first call with the whole CRC in one 6,400-instruction pass; KD1 measured it at 26-33 instructions per call and 32,453 instructions before the first commit. The DUE build cut the not-due path to 12 instructions (18,515 in KD1's window); its lr `0xd0294` count in KD1's window was 290 against the control's 165, all of the excess in one 208-entry burst about 2,500 board ticks after the first-record pass at 19,578,738.
+Earlier builds, kept for the comparison: the first build sampled a first record at core 1's first call with the whole CRC in one 6,400-instruction pass; KD1 measured it at 26-33 instructions per call and 32,453 instructions before the first commit. The DUE build cut the not-due path to 12 instructions (18,515 in KD1's window); its retries in KD1's window were 290 against the control's 165, all of the excess in one 208-retry wait about 2,500 board ticks after the first-record pass at 19,578,738.
 
 - Native own-first oracle on the passenger's loader A: the 178 core-0 `+0x1618` rows match stock. The core-1 rows stop as `unknown_call`, because the oracle admits only the K6 extents in `regions.json`, not the passenger run.
 - The file service with the journal field ends at `0xae9f80`, below the display unit's `0xaea000`. Fitting it needed `encode_state`'s duplicate `put` closure removed; the witness byte is taken from the word the loop samples, with the same value.
@@ -106,4 +106,3 @@ Earlier builds, kept for the comparison: the first build sampled a first record 
 - Silicon: core 1's registers have never been read. The settled CRC on a card is the test.
 - The passenger is new mechanism bytes and needs independent review before its first live run.
 - Whether core 1 executes the boot ROM reset is not settled. It does not change the values, because record 2 rewrites regions 0-4.
-- IRQ re-entry bursts: a 6,400-instruction first-record pass at core 1's first call was followed about 2,500 board ticks later by a 208-entry `0xd0294` re-entry burst whose mechanism is not traced. With that pass gone and the CRC spread over 27 calls, the whole PLAY route still shows 19,256 re-entries in 241 bursts against the control's 10,567 in 183, with more bursts of 83 and 124; the one settled pass in that run was followed by a 124-entry burst. Mechanism not traced.

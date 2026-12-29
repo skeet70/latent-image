@@ -62,7 +62,6 @@ SECTIONS
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.ARM.attributes) *(.comment) *(.debug*) }
 }
 
-xm1_witness_log_b = 0xd1668;
 /* W2's stack: the top 256 B of the panic thunk run [0xd96dc,0xd9aac), through the loader window's uncached alias. */
 xm1_witness_stack_b = 0x400d9aa8;
 

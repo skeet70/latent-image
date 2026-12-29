@@ -27,8 +27,5 @@ SECTIONS
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.ARM.attributes) *(.comment) *(.debug*) }
 }
 
-xm1_witness_log_a = 0x41668;
-xm1_witness_log_b = 0xd1668;
-
 ASSERT(__witness_start == 0xb25000, "witness bank moved")
 ASSERT(__witness_end <= 0xb26000, "witness bank overflows")

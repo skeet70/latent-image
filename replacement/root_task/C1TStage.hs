@@ -19,17 +19,18 @@ import qualified Emulation.Sha256 as SHA
 import qualified FujiAF.Host as H
 import qualified FujiAF.UpdateContainer as U
 import qualified Replacement.FixedImage.Record as R
-import Replacement.RootTask.WitnessPlacement (panicSvc, stackGuardPark, stackGuardThunkWords, trapFill)
+import Replacement.RootTask.WitnessPlacement (coreGateWords, panicSvc, stackGuardPark, stackGuardThunkWords, trapFill)
 import Numeric (readHex, showHex)
 import System.FilePath ((</>))
 
 data Variant = LampOff | Core1Lamp deriving (Eq)
 
 -- | `ParkLoop` and `StackGuardTrip` are KD1's `cold-witness-control` controls of the same names. `NestedFault` is
--- `ForcedUdf` with an `svc #0x1010` in the stock log routine that follows W2. `Core1Fault` makes the panel call, then
--- submits loader B's first panic thunk to core 1.
+-- `ForcedUdf` with an `svc #0x1010` where core 0 would park after W2. The core-1 controls make the panel call, then
+-- submit a target to core 1: loader B's first panic thunk, for `Core1Prefetch` stock's no-access plain window, and for
+-- `Core1Data` a load from that window at `core1Load`.
 data Control = NoControl | TimeScaled | Line56Withheld | PanelWithheld | Core0Hang | Core0HandlerHang | ForcedThunk | ForcedBankSvc | ForcedUdf
-  | ParkLoop | StackGuardTrip | NestedFault | Core1Fault
+  | ParkLoop | StackGuardTrip | NestedFault | Core1Fault | Core1Prefetch | Core1Data
   deriving (Eq, Enum, Bounded)
 
 controlName :: Control -> String
@@ -46,8 +47,10 @@ controlName ParkLoop = "park-loop"
 controlName StackGuardTrip = "stack-guard"
 controlName NestedFault = "nested-fault"
 controlName Core1Fault = "core1-fault"
+controlName Core1Prefetch = "core1-prefetch-abort"
+controlName Core1Data = "core1-data-abort"
 
-data Kind = W1 | W3 | W2 | WitnessCode | StateBlock | Thunk | ThunkBranch | GuardThunk | GuardBranch | BankSvc | ControlPatch
+data Kind = W1 | W3 | W2 | WitnessCode | StateBlock | Thunk | ThunkBranch | GuardThunk | GuardBranch | CoreGate | BankSvc | ControlPatch
   deriving (Eq, Enum, Bounded, Show)
 
 kindName :: Kind -> String
@@ -60,6 +63,7 @@ kindName Thunk = "panic-thunk"
 kindName ThunkBranch = "thunk-branch"
 kindName GuardThunk = "stack-guard-thunk"
 kindName GuardBranch = "stack-guard-branch"
+kindName CoreGate = "core-gate"
 kindName BankSvc = "bank-svc"
 kindName ControlPatch = "control"
 
@@ -86,7 +90,7 @@ blockA = (0x4a9c0, 0x80)
 blockB = (0xda980, 0x40)
 
 -- | Thunk runs and the owned and stock panic loops that branch to them, one 16 B thunk each in this order. Loader A's
--- run then holds the stack-guard thunk.
+-- run then holds the stack-guard thunk, the core gate and the core-1 controls' stub.
 thunkRunA, thunkRunB :: (Word32, Word32)
 thunkRunA = (0x4971c, 0x49aec)
 thunkRunB = (0xd96dc, 0xd9aac)
@@ -226,17 +230,23 @@ controlPatches bank control = case control of
   ForcedUdf -> Right [single ControlPatch 0x6d3114 blxR3 trapFill]
   ParkLoop -> Right [single ControlPatch 0x6d3114 blxR3 selfLoop]
   StackGuardTrip -> Right [single ControlPatch 0x69cc34 0x1a000001 0xe320f000]
-  NestedFault -> Right [single ControlPatch 0x6d3114 blxR3 trapFill, single ControlPatch 0x41670 0xe1a06001 bankSvc]
-  Core1Fault -> do
-    call <- branchTo True 0x6d3114 core1Stub
-    submit <- branchTo True (core1Stub + 32) 0x6b0aa8
-    let site = fst thunkRunB
-        -- push {r4, lr}; blx r3; mov r4, r0; cpu_submit_call(1, site, sp, 8); mov r0, r4; pop {r4, pc}
-        stub = [ 0xe92d4010, blxR3, 0xe1a04000, 0xe3a00001, movr1 0xe3001000 site, movr1 0xe3401000 (site `shiftR` 16)
-               , 0xe1a0200d, 0xe3a03008, submit, 0xe1a00004, 0xe8bd8010 ]
-    Right [single ControlPatch 0x6d3114 blxR3 call, Patch ControlPatch core1Stub (fill (length stub)) (words32 stub)]
+  NestedFault -> Right [single ControlPatch 0x6d3114 blxR3 trapFill]
+  Core1Fault -> submitted (fst thunkRunB)
+  Core1Prefetch -> submitted guardedWindow
+  -- movw/movt r0, guardedWindow; ldr r0, [r0]; b .
+  Core1Data -> (Patch ControlPatch core1Load (fill 4)
+    (words32 [0xe3000000, 0xe3400000 .|. guardedWindow `shiftR` 16, 0xe5900000, selfLoop]) :) <$> submitted core1Load
   where
-    core1Stub = thunksEnd (fst thunkRunA) panicSitesA + fromIntegral (4 * length stackGuardThunkWords)
+    submitted site = do
+      call <- branchTo True 0x6d3114 core1Stub
+      submit <- branchTo True (core1Stub + 32) 0x6b0aa8
+      -- push {r4, lr}; blx r3; mov r4, r0; cpu_submit_call(1, site, sp, 8); mov r0, r4; pop {r4, pc}
+      let stub = [ 0xe92d4010, blxR3, 0xe1a04000, 0xe3a00001, movr1 0xe3001000 site, movr1 0xe3401000 (site `shiftR` 16)
+                 , 0xe1a0200d, 0xe3a03008, submit, 0xe1a00004, 0xe8bd8010 ]
+      Right [single ControlPatch 0x6d3114 blxR3 call, Patch ControlPatch core1Stub (fill (length stub)) (words32 stub)]
+    core1Stub = coreGate + 4 * coreGateLimit
+    core1Load = thunksEnd (fst thunkRunB) panicSitesB
+    guardedWindow = 0x1450000
     movr1 opcode value = opcode .|. (value .&. 0xf000) `shiftL` 4 .|. value .&. 0xfff
     blxR3 = 0xe12fff33
     jump branch = [single ControlPatch 0x6d3114 blxR3 branch]
@@ -250,22 +260,24 @@ patchList inputs = do
   unless (length bank == 217) (Left "the bank loop list is not the 217 sites of bank ELF 4ff9f990")
   tickA <- symbolIn a "xm1_witness_tick_a"
   faultA <- symbolIn a "xm1_witness_fault_a"
-  logA <- symbolIn a "xm1_witness_log_a"
   tickB <- symbolIn b "xm1_witness_tick_b"
   faultB <- symbolIn b "xm1_witness_fault_b"
-  logB <- symbolIn b "xm1_witness_log_b"
-  unless (logA == 0x41668 && logB == 0xd1668) (Left "witness log entries differ from stock 0x41668 / 0xd1668")
   stackA <- symbolIn a "xm1_witness_stack_a"
   stackB <- symbolIn b "xm1_witness_stack_b"
   unless (stackA == stackTopA && stackB == stackTopB) (Left "witness W2 stacks differ from the declared thunk-run tops")
-  codeA <- witnessSections fillRunsA a
+  codeA <- witnessSections fillRunsA a >>= if inputControl inputs == NestedFault then mapM (nestedSvc (faultA + 0x18)) else pure
   codeB <- witnessSections fillRunsB b
   w1 <- branchTo False 0x40b58 tickA
   w3 <- branchTo False 0xd0b58 tickB
-  w2a <- branchTo True 0x40cf4 faultA
+  w2a <- branchTo True 0x40cf4 coreGate
+  gate <- coreGateWords coreGate faultA
+  coreOneW2 <- branchTo False (coreGate + 4 * fromIntegral (length gate)) faultB
+  -- In a core-1-lamp build core 1 goes on to loader B's W2, r4 (which the copy advanced by 32) at the frame again.
+  let gateWords = if inputVariant inputs == Core1Lamp then init gate ++ [0xe2444020, coreOneW2] else gate
+  unless (length gateWords <= fromIntegral coreGateLimit && last gate == selfLoop) (Left "the core gate's layout changed")
   w2b <- branchTo True 0xd0cf4 faultB
   let thunks (runStart, runEnd) sites = do
-        unless (thunksEnd runStart sites + fromIntegral (4 * length stackGuardThunkWords) <= (runEnd .&. complement 7) - stackBytes)
+        unless (thunksEnd runStart sites + 0x80 <= (runEnd .&. complement 7) - stackBytes)
           (Left "panic thunks reach W2's stack")
         fmap concat . forM (zip [0 ..] sites) $ \(index, site) -> do
           let at = runStart + 16 * index
@@ -288,7 +300,8 @@ patchList inputs = do
           ++ [block blockA (words32 [magicValue, build, inputHalfBit inputs, flags]), block blockB B.empty]
           ++ thunkA ++ thunkB
           ++ [ Patch GuardThunk guardThunk (fill (length stackGuardThunkWords)) (words32 stackGuardThunkWords)
-             , single GuardBranch stackGuardPark selfLoop guardJump ]
+             , single GuardBranch stackGuardPark selfLoop guardJump
+             , Patch CoreGate coreGate (fill (length gateWords)) (words32 gateWords) ]
           ++ [single BankSvc (bankSite r) selfLoop bankSvc | r <- bank, bankPatched r]
           ++ control
       config =
@@ -298,12 +311,27 @@ patchList inputs = do
         , "entries" .= object ["xm1_witness_tick_a" .= hex tickA, "xm1_witness_fault_a" .= hex faultA
             , "xm1_witness_tick_b" .= hex tickB, "xm1_witness_fault_b" .= hex faultB]
         , "w2_stacks" .= [object ["top" .= hex top, "bytes" .= stackBytes] | top <- [stackTopA, stackTopB]]
-        , "thunk_unit" .= thunkUnit, "stack_guard_thunk" .= hex guardThunk
+        , "thunk_unit" .= thunkUnit, "stack_guard_thunk" .= hex guardThunk, "core_gate" .= hex coreGate
         , "thunks" .= [object ["site" .= hex site, "thunk" .= hex (fst run + 16 * index), "line" .= hex (thunkLine site)]
             | (run, sites) <- [(thunkRunA, panicSitesA), (thunkRunB, panicSitesB)], (index, site) <- zip [0 ..] sites]
         , "bank_sites_kept" .= [object ["site" .= hex (bankSite r), "function" .= bankFunction r] | r <- bank, not (bankPatched r)]
         ]
   pure (patches, config)
+
+-- | Where `coreGateWords` goes, and the words it may take.
+coreGate, coreGateLimit :: Word32
+coreGate = thunksEnd (fst thunkRunA) panicSitesA + fromIntegral (4 * length stackGuardThunkWords)
+coreGateLimit = 14
+
+-- | A witness section with the `cpsid if` at `park` replaced by `bankSvc`.
+nestedSvc :: Word32 -> Patch -> Either String Patch
+nestedSvc park section
+  | park < patchAddress section || at + 4 > B.length bytes = Right section
+  | U.word32At bytes at /= 0xf10c00c0 = Left "W2's core-0 entry does not park at its linked offset"
+  | otherwise = Right section {patchAfter = B.take at bytes <> words32 [bankSvc] <> B.drop (at + 4) bytes}
+  where
+    bytes = patchAfter section
+    at = fromIntegral (park - patchAddress section)
 
 thunksEnd :: Word32 -> [Word32] -> Word32
 thunksEnd runStart sites = runStart + 16 * fromIntegral (length sites)

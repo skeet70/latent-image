@@ -1,8 +1,9 @@
 //! The A32 entries. A stage patches `0x40b58` (`pop {r11, pc}`) to `b xm1_witness_tick_a`, `0x40cf4` (`bl 0x41668`)
-//! to `bl xm1_witness_fault_a` and, in loader B, `0xd0b58` and `0xd0cf4` to the `_b` entries. The tick entries end in
-//! the callback's own `pop {r11, pc}`; the fault entries restore r0 and r1 and branch to the stock log routine with
-//! the patched `bl`'s return address. `xm1_witness_log_a` and `_b` are defined by the link script, as are the C1 form's
-//! W2 stack tops `xm1_witness_stack_a` and `_b`.
+//! to a `bl` that reaches `xm1_witness_fault_a` on core 0 through its core gate (`WitnessPlacement.hs`
+//! `coreGateWords`) and, for core 1's lamp, `0xd0b58` and `0xd0cf4` to the `_b` entries. The tick entries end in
+//! the callback's own `pop {r11, pc}`; the fault entries park with IRQs and FIQs masked. Stock's sequence after
+//! `0x40cf4` erases and programs NAND when configuration item `0x266` bit 0 is set (`0x69cc6c`, `0xed468c`) and drives
+//! SPI (`0x40df8`). The link script defines the C1 form's W2 stack tops `xm1_witness_stack_a` and `_b`.
 
 use core::arch::{asm, global_asm};
 use core::ptr::{read_volatile, write_volatile};
@@ -107,7 +108,7 @@ extern "C" fn xm1_witness_fault(class: u32, frame: u32) {
 
 // At `0x40b58` r0 holds `0x427b8`'s core index (from `0x40b3c`); the callback's frame {r11, lr} is still pushed. Core 0's
 // leaf takes sp at entry as its argument.
-// At `0x40cf4` r5 holds the class and r4 the frame, and r0 = r5, r1 = frame+0x3c are the log routine's arguments.
+// At `0x40cf4` r5 holds the class and r4 the frame.
 global_asm!(
     ".pushsection .text.xm1_witness_tick_a, \"ax\", %progbits",
     ".arm",
@@ -132,8 +133,7 @@ global_asm!(
     ".popsection",
 );
 
-// The C1 form leaves 16 B on the exception mode's 512 B stack and runs W2 on a private 256 B stack: C1's interrupt
-// nest can overflow into the ABT stack.
+// The C1 form runs W2 on a private 256 B stack: C1's interrupt nest can overflow into the ABT stack.
 #[cfg(xm1_witness_form = "c1")]
 global_asm!(
     ".pushsection .text.xm1_witness_fault_a, \"ax\", %progbits",
@@ -141,19 +141,14 @@ global_asm!(
     ".global xm1_witness_fault_a",
     ".type xm1_witness_fault_a, %function",
     "xm1_witness_fault_a:",
-    "push {{r0, r1, r12, lr}}",
-    "mov r12, sp",
     "movw lr, #:lower16:xm1_witness_stack_a",
     "movt lr, #:upper16:xm1_witness_stack_a",
     "mov sp, lr",
-    "push {{r4, r12}}",
     "mov r0, r5",
     "mov r1, r4",
     "bl xm1_witness_fault",
-    "pop {{r4, r12}}",
-    "mov sp, r12",
-    "pop {{r0, r1, r12, lr}}",
-    "b xm1_witness_log_a",
+    "cpsid if",
+    "b .",
     ".size xm1_witness_fault_a, . - xm1_witness_fault_a",
     ".popsection",
     ".pushsection .text.xm1_witness_fault_b, \"ax\", %progbits",
@@ -161,19 +156,14 @@ global_asm!(
     ".global xm1_witness_fault_b",
     ".type xm1_witness_fault_b, %function",
     "xm1_witness_fault_b:",
-    "push {{r0, r1, r12, lr}}",
-    "mov r12, sp",
     "movw lr, #:lower16:xm1_witness_stack_b",
     "movt lr, #:upper16:xm1_witness_stack_b",
     "mov sp, lr",
-    "push {{r4, r12}}",
     "mov r0, r5",
     "mov r1, r4",
     "bl xm1_witness_fault",
-    "pop {{r4, r12}}",
-    "mov sp, r12",
-    "pop {{r0, r1, r12, lr}}",
-    "b xm1_witness_log_b",
+    "cpsid if",
+    "b .",
     ".size xm1_witness_fault_b, . - xm1_witness_fault_b",
     ".popsection",
 );
@@ -189,8 +179,8 @@ global_asm!(
     "mov r0, r5",
     "mov r1, r4",
     "bl xm1_witness_fault",
-    "pop {{r0, r1, r12, lr}}",
-    "b xm1_witness_log_a",
+    "cpsid if",
+    "b .",
     ".size xm1_witness_fault_a, . - xm1_witness_fault_a",
     ".popsection",
     ".pushsection .text.xm1_witness_fault_b, \"ax\", %progbits",
@@ -202,8 +192,8 @@ global_asm!(
     "mov r0, r5",
     "mov r1, r4",
     "bl xm1_witness_fault",
-    "pop {{r0, r1, r12, lr}}",
-    "b xm1_witness_log_b",
+    "cpsid if",
+    "b .",
     ".size xm1_witness_fault_b, . - xm1_witness_fault_b",
     ".popsection",
 );
