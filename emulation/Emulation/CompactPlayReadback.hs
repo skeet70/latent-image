@@ -22,15 +22,16 @@ readCompactPlay :: Bridge -> FilePath -> ReceiptPlacement -> ColdPlayReceipt -> 
 readCompactPlay bridge directory file play = do
   require (coldPlayReceiptBytes play == 128 && receiptBase file + receiptLength file == coldPlayReceiptStart play)
     "compact PLAY receipt extents are not adjacent"
-  readReceipt bridge directory file FilesAndDecode
+  readReceipt (pure ()) bridge directory file FilesAndDecode
 
-readPlayFiles :: PlayPlan -> Browsing -> Bridge -> FilePath -> ReceiptPlacement -> IO Value
-readPlayFiles plan browsing bridge directory file = readReceipt bridge directory file (FilesOnly plan browsing)
+-- | @afterTransfer@ runs after each USB exchange.
+readPlayFiles :: IO () -> PlayPlan -> Browsing -> Bridge -> FilePath -> ReceiptPlacement -> IO Value
+readPlayFiles afterTransfer plan browsing bridge directory file = readReceipt afterTransfer bridge directory file (FilesOnly plan browsing)
 
 data ReceiptScope = FilesOnly PlayPlan Browsing | FilesAndDecode
 
-readReceipt :: Bridge -> FilePath -> ReceiptPlacement -> ReceiptScope -> IO Value
-readReceipt bridge directory file scope = do
+readReceipt :: IO () -> Bridge -> FilePath -> ReceiptPlacement -> ReceiptScope -> IO Value
+readReceipt afterTransfer bridge directory file scope = do
   let base = receiptBase file
       alias = base + 0x40000000
       (bytes, qualify, windows) = case scope of
@@ -46,7 +47,7 @@ readReceipt bridge directory file scope = do
   stopped <- readMemory bridge base bytes
   boot <- readMemory bridge 0xaca400 32
   clock <- emulatedClock
-  requests <- runReadRam watch clock (bridgeUsbApi (exchangeLine bridge)) directory
+  requests <- runReadRam watch clock (bridgeUsbApi (\line -> exchangeLine bridge line <* afterTransfer)) directory
   captured <- traverse (\w -> B.readFile (directory </> "ram" </> (ramCaptureName 0 (fromIntegral (windowAddress w)) ++ ".bin"))) windows
   case captured of
     header : before : snapshot : after : _ -> do
