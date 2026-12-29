@@ -13,6 +13,12 @@ p=$S/OwnedPlainProgress/inputs/whole-root-startup-task60-transactions; s1t=$S/KD
 display=$S/KD1Compose/inputs/s2t/owned/display-s2t-owned.elf
 check=bazel-bin/host/firmware/registration-check
 image=$stage/ffboot.bin
+# A stage with `cold-loader` holds its report and `resident-task60.symbols`.
+loader_end=$((0xacf350)) loader_symbols=$p/resident-task60.symbols
+if [[ -f $stage/cold-loader-sd.json ]]; then
+  loader_end=$(jq .unit_end "$stage/cold-loader-sd.json") loader_symbols=$stage/resident-task60.symbols
+  printf '%s  %s\n' "$(jq -r .symbols_sha256 "$stage/cold-loader-sd.json")" "$loader_symbols" | sha256sum --strict -c > /dev/null
+fi
 printf '%s  %s\n' f2e2acab892dafeed85171f6870a411f0a2d5eae10921b86a24630d401dcff16 "$src" | sha256sum --strict -c > "$r/inputs.txt"
 units=()
 for elf in "$stage"/*.elf "$s1t/cold-playback.elf" "$display"; do
@@ -42,7 +48,7 @@ carrier_unit() {
     llvm-objdump -h "$elf" | awk -v unit="$(basename "$elf" .elf)" '$1 ~ /^[0-9]+$/ && $NF == "TEXT" {
       size = strtonum("0x" $3); vma = strtonum("0x" $4); if (size > 0) printf "%s:%s 0x%x 0x%x\n", unit, $2, vma, vma + size }'
   done
-  printf 'root:.text 0xaca420 0xacaa00\nresident-task60:.text 0xacaa00 0xacf350\n'
+  printf 'root:.text 0xaca420 0xacaa00\nresident-task60:.text 0xacaa00 0x%x\n' "$loader_end"
   jq -r '"witness-k:.bank \(.unit_start) \(.unit_end)"' "$stage/cold-witness-sd.json" | awk '{ printf "%s 0x%x 0x%x\n", $1, $2, $3 }'
   jq -sce 'map(if type=="array" then . else .carriers end)|add|map({start,bytes,owned_sha256})' "$p/application-carriers.json" > "$w/application-carriers.json"
   applied "$w/application-carriers.json" application | while read -r _ start end; do printf '%s:carrier %s %s\n' "$(carrier_unit "$start")" "$start" "$end"; done
@@ -55,7 +61,7 @@ carrier_unit() {
 {
   for elf in "${units[@]}"; do llvm-nm "$elf" | awk -v unit="$(basename "$elf" .elf)" '$2 ~ /^[Tt]$/ { print $1, unit, $3 }'; done
   awk '$3 ~ /^[Tt]$/ { print $1, "root", $4 }' "$p/root-startup-receipt.symbols"
-  awk '$3 ~ /^[Tt]$/ { print $1, "resident-task60", $4 }' "$p/resident-task60.symbols"
+  awk '$3 ~ /^[Tt]$/ { print $1, "resident-task60", $4 }' "$loader_symbols"
   awk '$3 ~ /^[Tt]$/ { print $1, "witness-k", $4 }' "$stage/witness-k.symbols"
 } | sort -u > "$r/kd1-symbols.txt"
 status=0
