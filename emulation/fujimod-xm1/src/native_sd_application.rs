@@ -24,7 +24,7 @@ const C1_NAND_SHA256: &str = "8f41be151e631f9ea93f0a408b4eca6ba1f5285873dbe175d4
 /// the same card recipe.
 const C1_IMAGES: [(&str, &str); 2] = [
     ("4c327e308b25656c9cd6dc803abb545d8a2547e16f001bea78a82555e237bd0b", "c44c99715a9fec78c623abc777f88564d1b91d5a53bb97f1bd995bab7990d56d"),
-    ("9a8bd23bf42708cf4d4fc8488ebc60144a5314b94fa51cf407f34675c1aa1429", "80b6206a3a79cb26f690e43d91f9b33a2b63401c3a34ff9006e9fa6f3613764c"),
+    ("7613e7ecb9532ba70f427f527c51168fe389197f46afb647c1100d84107f4ae1", "40fa834b65bb40bc1d38bb6dd78e60dc4ef2e44b232b674b2dd1fb21a0664366"),
 ];
 const C1_SITES: [(u32, &str); 7] = [
     (0x2668, "first-port-output"), (0xbb6d48, "ready-cold"), (0xbb6e58, "xmtr-publication-store"),
