@@ -778,6 +778,9 @@ struct Run<'a> {
     checkpoints: Vec<Checkpoint>,
     /// Each checkpoint's presented frame as PNG, written to `frames/<label>.png`.
     frames: Vec<(String, Vec<u8>)>,
+    /// `XM1_SCANOUT_CHECKPOINT_WINDOWS`, and their bytes at each checkpoint, by file name.
+    checkpoint_windows: Vec<(u32, usize)>,
+    stages: Vec<(String, Vec<u8>)>,
     /// `XM1_SCANOUT_WATCH_STORE=PC[,PC...]` (hex): every execution of the instruction at each PC, in order, written to
     /// `store-hits.json`.
     watched: Vec<u32>,
@@ -1076,6 +1079,9 @@ impl Run<'_> {
         let machine = &self.machine;
         let clock = Some(Clock { tick: machine.session.board.now(), core_instructions: core_instructions(machine)?, vector: Some(self.vector) });
         let engine = selected_engine([machine.word(u64::from(SELECTION + 0x10))?, machine.word(u64::from(SELECTION + 0x28))?]);
+        for &(address, length) in &self.checkpoint_windows {
+            self.stages.push((format!("{:03}-{label}-{address:08x}.bin", self.checkpoints.len()), machine.read(u64::from(address), length)?));
+        }
         let checkpoint = Checkpoint { label, waits, menu: menu(machine)?, frame_sha256, front: front_state(machine, engine)?, extra_rows, clock };
         self.checkpoints.push(checkpoint);
         Ok(())
@@ -1114,6 +1120,14 @@ impl Presenting for Run<'_> {
     }
     fn open_calls(&self) -> usize { self.observer.open.iter().map(Vec::len).sum() }
     fn wait(&mut self) -> Result<(), String> { self.advance(FRAME_WAIT) }
+}
+
+/// The RAM windows `variable` names, `ADDRESS:BYTES,…` with hex addresses; none when it is unset.
+fn ram_windows(variable: &str) -> Result<Vec<(u32, usize)>, String> {
+    let Some(spec) = std::env::var_os(variable).and_then(|value| value.into_string().ok()) else { return Ok(Vec::new()) };
+    spec.split(',').map(|window| window.split_once(':')
+        .and_then(|(a, b)| Some((u32::from_str_radix(a.trim_start_matches("0x"), 16).ok()?, b.parse().ok()?)))
+        .ok_or_else(|| format!("{variable} is ADDRESS:BYTES,…"))).collect()
 }
 
 fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
@@ -1175,11 +1189,11 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     require(fetch_profile.is_none() || !watch_ticks.is_empty(), "XM1_SCANOUT_FETCH_PROFILE needs XM1_SCANOUT_WATCH_TICKS")?;
     let irq_events = std::env::var("XM1_SCANOUT_IRQ_EVENTS").ok().map(|value| value.parse::<usize>().map_err(|error| error.to_string())).transpose()?;
     if irq_events.is_some() { machine.session.board.observe_transactions(irq_events); }
-    let mut run = Run { inputs, machine, observer, watch: None, maps, points: Vec::new(), checkpoints: Vec::new(), frames: Vec::new(), forced_selections: 0, watched, stack_words, watch_ticks, fetch_profile, irq_events, timing_writes: Vec::new(), store_hits: Vec::new(), registrations, registration_only, shift: 0, vector: VectorCounts::default() };
+    let mut run = Run { inputs, machine, observer, watch: None, maps, points: Vec::new(), checkpoints: Vec::new(), frames: Vec::new(), checkpoint_windows: ram_windows("XM1_SCANOUT_CHECKPOINT_WINDOWS")?, stages: Vec::new(), forced_selections: 0, watched, stack_words, watch_ticks, fetch_profile, irq_events, timing_writes: Vec::new(), store_hits: Vec::new(), registrations, registration_only, shift: 0, vector: VectorCounts::default() };
     run.begin()?;
     let result = if inputs.route.sd() { run.sd_route(vector_tick) } else { run.route() };
     let drained = run.drain(false);
-    let Run { machine, observer, points, checkpoints, frames, forced_selections, store_hits, watched, watch_ticks, fetch_profile, irq_events, timing_writes, registrations, .. } = run;
+    let Run { machine, observer, points, checkpoints, frames, stages, forced_selections, store_hits, watched, watch_ticks, fetch_profile, irq_events, timing_writes, registrations, .. } = run;
     write(&output.join("timing-writes.json"), &serde_json::to_vec(&timing_writes).map_err(|error| error.to_string())?)?;
     if let Some(registrations) = &registrations { write(&output.join("registrations.json"), &registrations.json()?)?; }
     if !watched.is_empty() { write(&output.join("store-hits.json"), &serde_json::to_vec(&store_hits).map_err(|error| error.to_string())?)?; }
@@ -1194,6 +1208,11 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
         std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
         for (label, png) in &frames { write(&directory.join(format!("{label}.png")), png)?; }
     }
+    if !stages.is_empty() {
+        let directory = output.join("stages");
+        std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+        for (name, bytes) in &stages { write(&directory.join(name), bytes)?; }
+    }
     // `XM1_SCANOUT_DUMP_SECTORS=FIRST:COUNT` writes those card sectors as the route left them.
     if let Some(spec) = std::env::var_os("XM1_SCANOUT_DUMP_SECTORS").and_then(|value| value.into_string().ok()) {
         let (first, count) = spec.split_once(':').and_then(|(a, b)| Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?))).ok_or("XM1_SCANOUT_DUMP_SECTORS is FIRST:COUNT")?;
@@ -1204,13 +1223,11 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     }
     // `XM1_SCANOUT_DUMP_WINDOWS=ADDRESS:BYTES,…` (hex addresses) writes each RAM window as the route left it, to
     // `windows/000-<address>.bin`, the names of a read-ram archive.
-    if let Some(spec) = std::env::var_os("XM1_SCANOUT_DUMP_WINDOWS").and_then(|value| value.into_string().ok()) {
+    let windows = ram_windows("XM1_SCANOUT_DUMP_WINDOWS")?;
+    if !windows.is_empty() {
         let directory = output.join("windows");
         std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
-        for window in spec.split(',') {
-            let (address, length) = window.split_once(':')
-                .and_then(|(a, b)| Some((u32::from_str_radix(a.trim_start_matches("0x"), 16).ok()?, b.parse::<usize>().ok()?)))
-                .ok_or("XM1_SCANOUT_DUMP_WINDOWS is ADDRESS:BYTES,…")?;
+        for (address, length) in windows {
             write(&directory.join(format!("000-{address:08x}.bin")), &machine.read(u64::from(address), length)?)?;
         }
     }
