@@ -12,6 +12,8 @@
 -- sequence is its ordered SPI1 and chip-select stores, address and value. A chip-select store is a store to either
 -- port whose write mask holds bit 3 (0x80000); port 11 bit 2 is the SPI0 charge endpoint's select. Rows stop at the
 -- route's cut checkpoint (`play-5` on PLAY, `final` otherwise), as in `scanout-pair transactions`, or at `--cut LABEL`.
+-- A transfer is finished when the next one starts. Finished transfers compare whole, up to the last one both roles
+-- finished. The first one after them compares as far as the shorter role got, and one role may have started one more.
 module Main (main) where
 
 import Control.Monad (when)
@@ -24,7 +26,7 @@ import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import qualified Data.ByteString.Lazy as L
-import Data.List (findIndex, intercalate, sortOn)
+import Data.List (findIndex, intercalate, isPrefixOf, sortOn)
 import Data.Maybe (fromMaybe, isNothing)
 import qualified Data.Set as S
 import qualified Data.Text as T
@@ -190,10 +192,16 @@ summary :: B.ByteString -> Maybe T.Text -> FilePath -> String -> IO Value
 summary image chosen inputs pair = do
   stock <- transfers image chosen (inputs ++ "/" ++ pair ++ "-stock")
   owned <- transfers image chosen (inputs ++ "/" ++ pair ++ "-owned")
-  let endpoints = S.toAscList (S.fromList (map transferEndpoint (stock ++ owned)))
+  let compared = max 0 (min (length stock) (length owned) - 1)
+      (stockDone, stockTail) = splitAt compared stock
+      (ownedDone, ownedTail) = splitAt compared owned
+      tailsAgree = abs (length stock - length owned) <= 1 && case (stockTail, ownedTail) of
+        (x : _, y : _) -> let (a, b) = (transferStores x, transferStores y) in a `isPrefixOf` b || b `isPrefixOf` a
+        (a, b) -> null a && null b
+      endpoints = S.toAscList (S.fromList (map transferEndpoint (stockDone ++ ownedDone)))
       perEndpoint endpoint =
         let pick = filter ((== endpoint) . transferEndpoint)
-            (a, b) = (pick stock, pick owned)
+            (a, b) = (pick stockDone, pick ownedDone)
             tasks ts = map snd (sortOn fst (S.toList (S.fromList [(taskKey (transferTask t), J.encode (taskValue (transferTask t))) | t <- ts])))
             decoded = map (fromMaybe Null . J.decode)
             differences =
@@ -224,13 +232,16 @@ summary image chosen inputs pair = do
                 ]
             )
       key t = (transferEndpoint t, transferStores t)
+      tailOf ts = [describe (Just t) i | (i, t) <- zip [compared ..] ts]
       at ts i = if i < length ts then Just (ts !! i) else Nothing
-      differ = [i | i <- [0 .. max (length stock) (length owned) - 1], fmap key (at stock i) /= fmap key (at owned i) || isNothing (at stock i) || isNothing (at owned i)]
+      differ = [i | i <- [0 .. compared - 1], fmap key (at stock i) /= fmap key (at owned i)]
   pure $ object
     [ "pair" .= pair
     , "transfers" .= object ["stock" .= length stock, "owned" .= length owned]
     , "endpoints" .= Object (KM.fromList (map perEndpoint endpoints))
-    , "interleave_equal" .= null differ
+    , "compared" .= compared
+    , "unfinished" .= object ["agree" .= tailsAgree, "stock" .= tailOf stockTail, "owned" .= tailOf ownedTail]
+    , "interleave_equal" .= (null differ && tailsAgree)
     , "interleave_differs_at" .= differ
     , "differing_transfers" .= [object ["stock" .= describe (at stock i) i, "owned" .= describe (at owned i) i] | i <- take 16 differ]
     ]
