@@ -32,6 +32,7 @@ import qualified Replacement.RootTask.Artifact as Root
 import qualified Replacement.RootTask.HeldLoops as Loops
 import qualified Replacement.RootTask.NandGuards as Guards
 import qualified Replacement.RootTask.OperationLog as OperationLog
+import qualified Replacement.RootTask.RootImage as RootImage
 import qualified Replacement.Saclac.RenderUnit as RenderUnit
 import qualified Replacement.RootTask.WitnessPlacement as Placement
 import Replacement.RootTask.WitnessPlacement (trapFill)
@@ -2886,6 +2887,62 @@ stageColdHeldLoops bootPath sysPath twinPath = do
     , "occupied" .= [object ["start" .= low, "end" .= high] | (low, high) <- occupied]
     , "changed_spans" .= map span' ((Layout.imageBase, Layout.imageBase + Layout.headerBytes) : occupied ++ sites) ])]
 
+-- | Puts the separate Root image (`//replacement/saclac/root_image:root-image-fits-link`) in an owned FFBOOT whose bank
+-- is clear above its body, and publishes a step's words. The bank's body then runs to its limit, so the loader copies
+-- zeros where the image has none. The twin holds the image and none of the words.
+stageColdRootImage :: RootImage.Step -> RootImage.ExitForm -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdRootImage step form bootPath sysPath prefix = do
+  parent <- H.readRegular 0x2000000 bootPath
+  sys <- H.readRegular 4096 sysPath
+  flat <- H.readRegular 0x1000000 (prefix ++ ".bin")
+  symbols <- H.readRegular 0x1000000 (prefix ++ ".symbols") >>= checked . F.parseSymbols
+  let symbol name = F.symbolAddress <$> F.lookupSymbol symbols name
+      header = atOffset parent Layout.imageBase (fromIntegral Layout.headerBytes)
+      first = Layout.imageBase + Layout.headerBytes
+      priorEnd = Layout.imageBase + U.word32At header 8
+      priorId = U.word32At header 16
+      start = RootImage.imageStart
+      limit = Layout.imageLimit
+      zeros from to = B.replicate (fromIntegral (to - from)) 0
+      bodyOf boot end = atOffset boot first (fromIntegral (end - first))
+  linked <- checked (symbol "__root_start")
+  end <- checked (symbol "__root_end")
+  recordAt <- checked (symbol "XM1_ROOT_RECORD")
+  H.ensure (sha sys == coldSysDigest) "the stage requires the admitted FFSYS"
+  H.ensure (linked == start && start < end && end <= recordAt && end .&. 3 == 0 && fromIntegral (end - start) <= B.length flat)
+    "the image is not linked at the Root range"
+  H.ensure (("root_record", recordAt, 0x20) `elem` RootImage.usbWindows) "the image's record is not in the USB read"
+  prior <- checked (R.makeRecord (R.BuildId priorId) (R.BodyBounds first priorEnd) (R.Bss (U.word32At header 20) (U.word32At header 24)) (bodyOf parent priorEnd))
+  H.ensure (prior == atOffset parent Layout.imageBase (B.length prior)) "the parent's record differs from its CRC or bounds"
+  H.ensure (priorEnd <= start && U.word32At header 24 <= start && B.all (== 0) (atOffset parent priorEnd (fromIntegral (limit - priorEnd))))
+    "the bank is not clear above the parent's body"
+  (occupied, changes) <- checked (RootImage.rootChanges step form symbol parent)
+  let image = B.take (fromIntegral (end - start)) flat
+      words' = [(Guards.changeAddress c, U.putWord32 (Guards.changeOld c), U.putWord32 (Guards.changeNew c)) | c <- changes]
+      build = R.crc32 (B.concat (U.putWord32 priorId : image : concat [[U.putWord32 at, new] | (at, _, new) <- words']))
+      body = B.concat [bodyOf parent priorEnd, zeros priorEnd start, image, zeros end limit]
+  record <- checked (R.makeRecord (R.BuildId build) (R.BodyBounds first limit) (R.Bss limit limit) body)
+  let recordChange = (Layout.imageBase, atOffset parent Layout.imageBase (B.length record), record)
+  owned <- composeChanges parent (recordChange : words')
+  twin <- composeChanges parent [recordChange]
+  ownedCalls <- checked (Charger.prove owned)
+  _ <- checked (Charger.prove twin)
+  let span' (a, b) = object ["start" .= a, "end" .= b, "parent_sha256" .= sha (atOffset parent a (fromIntegral (b-a))),
+        "owned_sha256" .= sha (atOffset owned a (fromIntegral (b-a)))]
+      sites = [(at, at + 4) | at <- map Guards.changeAddress changes, not (any (\(low, high) -> low <= at && at < high) occupied)]
+  work <- getEnv "XM1_RUN_WORK"
+  B.writeFile (work </> "stock-role-ffboot.bin") twin
+  writeColdStage bootPath sys owned [("cold-root-image-sd.json", object
+    [ "card_use" .= ("emulator-only" :: String), "step" .= show step, "exit_form" .= show form
+    , "parent_ffboot_sha256" .= sha parent, "ffboot_sha256" .= sha owned
+    , "stock_role_ffboot_sha256" .= sha twin, "ffsys_sha256" .= coldSysDigest
+    , "build_id" .= build, "parent_build_id" .= priorId, "stock_role_build_id" .= build, "charger_callers" .= ownedCalls
+    , "unit_start" .= start, "unit_end" .= end, "body_sha256" .= sha image, "bss" .= [limit, limit]
+    , "patches" .= guardChangeRows changes
+    , "occupied" .= [object ["start" .= low, "end" .= high] | (low, high) <- occupied]
+    , "usb_windows" .= [object ["name" .= name, "start" .= at, "bytes" .= bytes] | (name, at, bytes) <- RootImage.usbWindows]
+    , "changed_spans" .= map span' ((Layout.imageBase, Layout.imageBase + Layout.headerBytes) : (start, end) : occupied ++ sites) ])]
+
 -- | A guarded image that forces one refusal on every boot.
 stageColdNandGuardsControl :: Guards.Control -> FilePath -> FilePath -> IO ()
 stageColdNandGuardsControl control bootPath sysPath = do
@@ -3149,6 +3206,9 @@ main = getArgs >>= \args -> case args of
   ["cold-core1-regions", parentBoot, parentSys, prefix, twin] -> stageColdCore1Regions parentBoot parentSys prefix (Just twin)
   ["cold-log-closed", parentBoot, parentSys, twin] -> stageColdLogClosed parentBoot parentSys twin
   ["cold-held-loops", parentBoot, parentSys, twin] -> stageColdHeldLoops parentBoot parentSys twin
+  ["cold-root-image", "soak", parentBoot, parentSys, prefix] -> stageColdRootImage RootImage.Soak RootImage.RestoringExit parentBoot parentSys prefix
+  ["cold-root-image", "soak-stock-exit-control", parentBoot, parentSys, prefix] -> stageColdRootImage RootImage.Soak RootImage.StockExit parentBoot parentSys prefix
+  ["cold-root-image", "owned", parentBoot, parentSys, prefix] -> stageColdRootImage RootImage.Owned RootImage.RestoringExit parentBoot parentSys prefix
   ["cold-nand-guards", rows, parentBoot, parentSys, twin] | Just set <- Guards.parseRowSet rows -> stageColdNandGuards set parentBoot parentSys twin
   ["cold-nand-guards-control", name, parentBoot, parentSys] | Just control <- Guards.parseControl name -> stageColdNandGuardsControl control parentBoot parentSys
   ["root-startup-resident", image5, image5Symbols, plain, plainSymbols, parentBoot, parentSys, dat, image4] -> do

@@ -132,6 +132,7 @@ haskell_binary(
         ":held-loops",
         ":nand-guards",
         ":operation-log",
+        ":root-image",
         ":witness-placement",
         "//replacement/startup_artifact:startup-artifact",
         "//replacement/task_storage:task-storage-artifact",
@@ -239,6 +240,34 @@ haskell_library(
         "//host:base",
         "//host:bytestring",
         "//replacement/persistence_check:persistence-check-lib",
+    ],
+)
+
+haskell_library(
+    name = "root-image",
+    srcs = ["Replacement/RootTask/RootImage.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":nand-guards",
+        ":witness-placement",
+        "//host:base",
+        "//host:bytestring",
+    ],
+)
+
+haskell_test(
+    name = "root-image-tests",
+    srcs = ["RootImageTests.hs"],
+    main_file = "RootImageTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":nand-guards",
+        ":root-image",
+        ":witness-placement",
+        "//host:base",
+        "//host:bytestring",
+        "//host/firmware:bank-allowlist",
     ],
 )
 

@@ -67,6 +67,13 @@ impl crate::driver::Ports for DriverPorts {
             core::ptr::write_volatile((RECEIVE.0 + 3) as *mut u8, header.destination);
             core::ptr::write_volatile((RECEIVE.0 + 4) as *mut u32, payload.len() as u32);
             core::ptr::write_volatile((RECEIVE.0 + 8) as *mut u32, RECEIVE_PAYLOAD.0);
+            #[cfg(xm1_root_placed)]
+            {
+                // `root_image/soak.S` describes the record.
+                extern "C" { static mut XM1_ROOT_RECORD: [u32; 8]; }
+                let staged = &raw mut XM1_ROOT_RECORD as *mut u32;
+                core::ptr::write_volatile(staged, core::ptr::read_volatile(staged).wrapping_add(1));
+            }
             core::ptr::copy_nonoverlapping(payload.as_ptr(), RECEIVE_PAYLOAD.0 as *mut u8, payload.len());
         }
     }

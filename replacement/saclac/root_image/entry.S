@@ -1,6 +1,8 @@
     .syntax unified
     .arm
 
+    .equ TICK_MS, 10
+
 @ Each stock entry holds one branch to an A32 bridge in the image; the bridge's `ldr pc` enters the owned body in its
 @ own instruction set. `xm1_root_create_task_bridge` is the target of the patched `bl` at 0xef8d1c.
     .macro bridge name, target
@@ -27,7 +29,44 @@
 
     stock_entry xm1_saclac_dispatch_entry, xm1_saclac_dispatch
     stock_entry xm1_saclac_router_entry, xm1_saclac_router
-    stock_entry xm1_saclac_driver_entry, xm1_saclac_driver
+    .section .text.xm1_saclac_driver_entry,"ax",%progbits
+    .global xm1_saclac_driver_entry
+    .type xm1_saclac_driver_entry,%function
+    .p2align 2
+xm1_saclac_driver_entry:
+    b xm1_saclac_driver_bridge
+    .size xm1_saclac_driver_entry, . - xm1_saclac_driver_entry
+
+@ Task 43's owned entry. A Thumb data access may not fault on image 4's overlay window (its retry at 0x61c8a4 runs
+@ A32), so the task sleeps a tick at a time until the last extent has loaded: 0x40a6c7e0 holds a base, 0x40a6c7e4 zero.
+    .section .text.xm1_saclac_driver_bridge,"ax",%progbits
+    .global xm1_saclac_driver_bridge
+    .type xm1_saclac_driver_bridge,%function
+    .p2align 2
+xm1_saclac_driver_bridge:
+    push {r0, r4, r5, lr}
+    ldr r4, =XM1_ROOT_RECORD
+    ldr r5, =0x40a6c7e0
+    mov r0, #1
+    str r0, [r4, #4]
+1:  ldm r5, {r0, r1}
+    cmp r0, #0
+    beq 2f
+    cmp r1, #0
+    beq 3f
+2:  ldr r0, [r4, #8]
+    add r0, r0, #1
+    str r0, [r4, #8]
+    mov r0, #TICK_MS
+    bl xm1_stock_sleep
+    b 1b
+3:  mov r0, #2
+    str r0, [r4, #4]
+    pop {r0, r4, r5, lr}
+    ldr pc, =xm1_saclac_driver
+    .ltorg
+    .size xm1_saclac_driver_bridge, . - xm1_saclac_driver_bridge
+
     bridge xm1_root_create_task, xm1_saclac_create_task
 
 @ Entries outside this link. The function type makes the linker switch instruction sets on a Thumb caller's branch; a
@@ -43,10 +82,6 @@
     placed xm1_kernel_critical_exit, 0x007236b0
     placed __saclac_runtime_malloc, 0x0089cda4
     placed __saclac_runtime_create_task, 0x00725dd8
-    placed xm1_stock_adjustment_byte, 0x0069f8fc
-    placed xm1_stock_trace, 0x0072872c
-    placed xm1_stock_current_task, 0x00723cb8
-    placed xm1_stock_post, 0x0072503c
     @ Loader A's interrupt mask, core index and global lock, in their stock extents on every image (`rtos_own_first/k6-a.ld`).
     placed xm1_rtos_own_first_slot_164, 0x00041140
     placed xm1_rtos_own_first_slot_168, 0x00041164

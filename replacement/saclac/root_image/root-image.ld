@@ -1,8 +1,16 @@
-/* Root alone above the kernel units, `[0xb36000, 0xbf1a00)` (issue #186). `__root_enforce` nonzero refuses an image past
+/* Root alone above the kernel units, `[0xb36000, 0xbf1a00)` (issue #186), its last 32 bytes the USB record. `__root_enforce` nonzero refuses an image past
    the limit; zero links it for measurement. */
 ENTRY(xm1_saclac_dispatch_entry)
 EXTERN(XM1_KERNEL_BOUNDARY XM1_SACLAC_TASK_STACK XM1_SACLAC_CONSTRUCTOR_STACK xm1_root_create_task_bridge)
 EXTERN(xm1_saclac_dispatch_entry xm1_saclac_router_entry xm1_saclac_driver_entry)
+EXTERN(xm1_root_start_soak xm1_root_count_return xm1_root_count_resume)
+XM1_ROOT_RECORD = 0x00bf19e0;
+/* ARM entries the assembly branches to: an absolute symbol of the same object would lose its relocation. */
+xm1_stock_sleep = 0x00728c60;
+xm1_stock_create_task = 0x00725dd8;
+xm1_stock_after_task43 = 0x00fea408;
+xm1_stock_exit_return = 0x00040364;
+xm1_stock_resume_return = 0x000437a8;
 PROVIDE(__saclac_runtime_stack_words = 0x40a5b354);
 /* No heap unit in this link; the C1 trace configuration only copies the address. */
 PROVIDE(rb_heap_halt_record = 0);
@@ -34,4 +42,4 @@ SECTIONS {
 }
 __power_cpu_start = __root_start;
 __power_cpu_end = __root_end;
-ASSERT(__root_enforce == 0 || __root_end <= 0x00bf1a00, "Root exceeds [0xb36000, 0xbf1a00)")
+ASSERT(__root_enforce == 0 || __root_end <= XM1_ROOT_RECORD, "Root exceeds [0xb36000, 0xbf19e0)")
