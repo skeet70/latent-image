@@ -1017,6 +1017,17 @@ impl Run<'_> {
             }
             self.checkpoint(format!("play-{window}"), Binding::Frame)?;
         }
+        // `XM1_SCANOUT_PLAY_KEYS=KEY:N,...`: each key in turn after the playback windows, then N instructions. A key
+        // with N above 0 ends in a checkpoint.
+        for (number, step) in std::env::var("XM1_SCANOUT_PLAY_KEYS").unwrap_or_default().split(',').filter(|step| !step.is_empty()).enumerate() {
+            let (key, after) = step.split_once(':').ok_or_else(|| format!("play key {step} is not KEY:N"))?;
+            let after = after.parse::<u64>().map_err(|error| error.to_string())?;
+            self.input(Input::Key(RouteKey::parse(key)?))?;
+            if after > 0 {
+                self.advance(after)?;
+                self.checkpoint(format!("key-{number}-{key}"), Binding::Frame)?;
+            }
+        }
         self.advance(40_000_000)?;
         self.checkpoint("final".into(), Binding::FrameBetweenCalls)?;
         // `XM1_SCANOUT_TAIL_INSTRUCTIONS=N`: one more step of N instructions past `final`, recorded as `tail`.

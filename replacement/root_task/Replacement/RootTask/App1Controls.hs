@@ -20,6 +20,8 @@ data Control
   | RoutePanic  -- ^ the first mediamsg request fails the route's bounds check
   | DeferNoCount  -- ^ a deferred request is not counted, so no drain replays it
   | InterceptKeepsCallback  -- ^ the interceptor leaves the client's callback behind
+  | DeferredDrain
+    -- ^ before the last primary-class close, routing holds back a message no worker takes, and the close then replays it
   | HeldSender
     -- ^ the first loader request finds the sender held, and the holder's release comes after its fourth sleep in the wait
   | TwoCallers
@@ -27,7 +29,7 @@ data Control
   deriving (Eq, Show, Enum, Bounded)
 
 controlNames :: [(String, Control)]
-controlNames = zip ["full-handle-table", "route-panic", "defer-no-count", "intercept-keeps-callback", "held-sender", "two-callers"] [minBound ..]
+controlNames = zip ["full-handle-table", "route-panic", "defer-no-count", "intercept-keeps-callback", "deferred-drain", "held-sender", "two-callers"] [minBound ..]
 
 parseControl :: String -> Maybe Control
 parseControl name = lookup name controlNames
@@ -40,7 +42,8 @@ controlCode = 0xad2000
 controlState = 0xad2200
 controlEnd = 0xad2240
 
--- | The changes a control makes to an image that carries the loader and, for the first four, the media route.
+-- | The changes a control makes to an image that carries the loader and, for the first four, the media
+-- route. `DeferredDrain` works on stock's routing and on the owned route alike.
 controlChanges :: Control -> B.ByteString -> B.ByteString -> Either String [Change]
 controlChanges control symbols boot = case control of
   FullHandleTable -> force 0xae1990 0xe3a00000 =<< jump 0xae1990 0xae19cc
@@ -49,6 +52,12 @@ controlChanges control symbols boot = case control of
     force 0xae84cc route =<< jump 0xae84cc 0xae85b8
   DeferNoCount -> force 0xae1a9c 0xe2800001 noOperation  -- add r0, r0, #1
   InterceptKeepsCallback -> force 0xae7138 0xe584000c noOperation  -- str r0, [r4, #12]
+  DeferredDrain -> do
+    unless (callsTo boot routeCall stockRoute) (Left "Task 101 does not call stock's routing entry")
+    hook <- call routeCall controlCode
+    inject <- call (controlCode + 0x34) stockRoute
+    resume <- jump (controlCode + 0x48) stockRoute
+    place [at routeCall hook] (deferredDrain inject resume)
   HeldSender -> do
     (request, delay, held, flags) <- loader
     resume <- jump (controlCode + 0x38) request
@@ -93,9 +102,35 @@ controlChanges control symbols boot = case control of
       | [start, size, _, full] <- map (words . BC.unpack) (BC.lines symbols), name `isSuffixOf` full, [(low, "")] <- [readHex start], [(bytes, "")] <- [readHex size] ]
     only what found = case found of [one] -> Right one; _ -> Left (what ++ " is not unique")
 
-requestEntry, stockDelay :: Word32
+requestEntry, stockDelay, routeCall, stockRoute :: Word32
 requestEntry = 0x73ac94
 stockDelay = 0x723ce8
+routeCall = 0x7217c0
+stockRoute = 0x721578
+
+deferredDrain :: Word32 -> Word32 -> [Word32]
+deferredDrain inject resume =
+  [ 0xe92d4010  -- push {r4, lr}
+  , 0xe1a04000  -- mov r4, r0
+  , 0xe1d410b0  -- ldrh r1, [r4]
+  , 0xe3022c1a  -- movw r2, #0x2c1a       a primary-class close
+  , 0xe1510002  -- cmp r1, r2
+  , 0x059f3030  -- ldreq r3, =session
+  , 0x05931000  -- ldreq r1, [r3]
+  , 0x03510002  -- cmpeq r1, #2           with the primary class active
+  , 0x0593100c  -- ldreq r1, [r3, #12]
+  , 0x03510001  -- cmpeq r1, #1           and one handle open
+  , 0x1a000004  -- bne route
+  , 0xe5831000  -- str r1, [r3]           the alternate class
+  , 0xe28f0018  -- adr r0, message
+  , inject
+  , 0xe3021c30  -- movw r1, #0x2c30       the same close in that class
+  , 0xe1c410b0  -- strh r1, [r4]
+  , 0xe1a00004  -- route: mov r0, r4
+  , 0xe8bd4010  -- pop {r4, lr}
+  , resume
+  , 0x0091027c  -- session
+  , 0x1c652c3f, 8, controlCode + 0x5c, 0x11111111, 0x22222222 ]  -- message: code 0x2c3f, 8 bytes, payload
 
 heldSender :: Word32 -> Word32 -> [Word32]
 heldSender resume sleep =
