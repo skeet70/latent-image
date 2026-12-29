@@ -72,7 +72,10 @@ main = do
       _ -> ""
     guard c1 f
       | frameKind f /= Status = ""
-      | otherwise = refusedBit (frameWords f) ++ if c1 then refusal (drop 16 (frameWords f)) else ""
+      | otherwise = sender (frameWords f) ++ refusedBit (frameWords f) ++ if c1 then refusal (drop 16 (frameWords f)) else ""
+    sender = \case
+      Decoded w True : _ | sentByCore1 w -> " (sent by core 1" ++ (if core0TickStopped w then ", core 0's tick stopped)" else ")")
+      _ -> ""
     refusedBit = \case
       Decoded w True : _ | guardRefused w -> " (guard refused)"
       _ -> ""

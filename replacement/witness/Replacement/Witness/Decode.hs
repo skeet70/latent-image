@@ -13,6 +13,8 @@ module Replacement.Witness.Decode
   , Refusal (..)
   , refusalOf
   , guardRefused
+  , sentByCore1
+  , core0TickStopped
   , Reading (..)
   , defaultReading
   , videoRuns
@@ -219,6 +221,11 @@ faultCode w =
 -- | A status word's bit 21: the persistence guard refused a call.
 guardRefused :: Word32 -> Bool
 guardRefused w = testBit w 21
+
+-- | A status word's bits 27 and 28 (`page::status`): core 1 sent the frame, and core 0's tick stood still at its start.
+sentByCore1, core0TickStopped :: Word32 -> Bool
+sentByCore1 w = testBit w 27
+core0TickStopped w = testBit w 28
 
 -- | The C1 form's words 17 and 18 (`refusal::summary`, `refusal::caller`): the start-up status, both cores' backup
 -- requests, and the last refusal recorded, with its guard entry, core, field when known, and caller.

@@ -4,7 +4,7 @@
 module Main (main) where
 
 import Control.Monad (unless)
-import Data.List (isPrefixOf)
+import Data.List (isPrefixOf, nub)
 import Data.Word (Word32)
 import Replacement.Witness.Camera
 import Replacement.Witness.Decode
@@ -94,6 +94,8 @@ semantic name frames = case takeWhile (/= ' ') name of
   "nested-fault" -> expect Nested (FaultCode 0 4 0 True 0 0) [0x0004cbe0]
   "core1-fault" -> expect Fault (FaultCode 7 3 1 False 0 0) [0x000da600, 0]
   "core1-record-only" -> expect Fault (FaultCode 0 4 1 False 0 0) [0x000db000, 0]
+  "tick-stopped" -> [name ++ ": sender" | senders frames /= [(True, True)]]
+  "park-loop" -> [name ++ ": sender" | senders frames /= [(False, False)]]
   "c1-refusal" ->
     [ name ++ ": no refused backup write"
     | null [() | f <- frames, w : rest <- [values f], guardRefused w, [summary, caller] <- [drop 15 rest]
@@ -101,6 +103,7 @@ semantic name frames = case takeWhile (/= ' ') name of
     ]
   _ -> []
   where
+    senders fs = nub [(sentByCore1 w, core0TickStopped w) | f <- fs, frameKind f == Status, w : _ <- [values f]]
     expect kind code rest =
       [ name ++ ": no " ++ show kind ++ " frame " ++ show code ++ " " ++ show rest
       | not (any (\f -> frameKind f == kind && matches code rest (values f)) frames)
