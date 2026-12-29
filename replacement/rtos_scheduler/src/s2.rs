@@ -196,7 +196,7 @@ xm1_rtos_scheduler_null_select:
     cpsie i
     .global xm1_rtos_scheduler_null_window
 xm1_rtos_scheduler_null_window:
-    nop
+    isb
     cpsid i
     movw r0, #0x804
     movt r0, #0x400c
@@ -230,22 +230,24 @@ xm1_rtos_scheduler_null_window:
     .section .text.s2_irq_return, "ax", %progbits
     entry irq_return
     ldr r2, xm1_rtos_scheduler_pool
-    ldr r1, [r2]
-    ldr r2, xm1_rtos_scheduler_pool + 16
-    ldr r0, [r2]
-    cmp r0, #0
+    @ RUNNING, ENABLED, SELECTED
+    ldm r2, {{r1, r3}}
+    cmp r3, #0
     s2_irq_disabled
     .global xm1_rtos_scheduler_irq_discarded_read
 xm1_rtos_scheduler_irq_discarded_read:
     ldr r0, [r1, #0x30]
     cmp r0, #1
     s2_irq_discard
-    ldr r2, xm1_rtos_scheduler_pool + 8
     .global xm1_rtos_scheduler_irq_selected_read
 xm1_rtos_scheduler_irq_selected_read:
-    ldr r0, [r2]
+    ldr r0, [r2, #8]
     cmp r0, r1
     s2_irq_same
+    @ The other core's terminate may land after the first read.
+    ldr r0, [r1, #0x30]
+    cmp r0, #1
+    s2_irq_discard
     push {{r4-r11}}
     str sp, [r1, #0x18]
     adr r0, xm1_rtos_scheduler_irq_resume
@@ -267,7 +269,8 @@ xm1_rtos_scheduler_irq_selected_read:
 4:  pop {{r0}}
     mrs r2, cpsr
     and r2, r2, #0x40
-    bic r0, r0, #0x40
+    @ A returns clear, as after a stock SPSR_fc write; F stays the core's own.
+    bic r0, r0, #0x140
     orr r0, r0, r2
     .global xm1_rtos_scheduler_exception_return_stop
 xm1_rtos_scheduler_exception_return_stop:
