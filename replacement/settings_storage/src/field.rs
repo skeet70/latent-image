@@ -99,7 +99,7 @@ impl<V> Field<V> {
         match self.bits.width() {
             Width::Byte => {
                 let container = destination.get_mut(offset).unwrap();
-                let live = u32::from(unsafe { core::ptr::from_mut(container).read_volatile() });
+                let live = u32::from(crate::memory::read_live(container));
                 crate::memory::write_byte(container, ((live & !mask) | bits) as u8);
             }
             Width::Half => {

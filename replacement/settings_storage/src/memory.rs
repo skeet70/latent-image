@@ -3,8 +3,11 @@ use crate::contract_violation;
 /// One load. Other tasks write the settings banks without a lock.
 #[inline(never)]
 pub(crate) fn read_byte(source: &[u8], index: usize) -> u8 {
-    unsafe { core::ptr::from_ref(source.get(index).unwrap_or_else(|| contract_violation())).read_volatile() }
+    read_live(source.get(index).unwrap_or_else(|| contract_violation()))
 }
+
+#[inline(always)]
+pub(crate) fn read_live(source: &u8) -> u8 { unsafe { core::ptr::from_ref(source).read_volatile() } }
 
 /// One load at an even address, where every halfword field of the banks lies.
 #[inline(never)]

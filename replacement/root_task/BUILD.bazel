@@ -342,6 +342,25 @@ haskell_binary(
     ],
 )
 
+haskell_binary(
+    name = "settings-race-cases",
+    testonly = True,
+    srcs = ["SettingsRaceCases.hs"],
+    main_file = "SettingsRaceCases.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":nand-guards",
+        "//emulation:native-observation",
+        "//emulation:owned-case",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host:filepath",
+        "//host:host-support",
+        "//host:update-container",
+    ],
+)
+
 haskell_library(
     name = "in-place",
     srcs = ["Replacement/RootTask/InPlace.hs"],
