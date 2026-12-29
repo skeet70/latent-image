@@ -26,7 +26,5 @@ SECTIONS
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.ARM.attributes) *(.comment) *(.debug*) }
 }
 
-xm1_witness_log_a = 0x41668;
-
 ASSERT(__witness_start == 0x4a570, "C1T A witness moved")
 ASSERT(__witness_end <= 0x4a9c0, "C1T A witness overflows its fill")

@@ -256,8 +256,7 @@ fn core0_fault(name: &'static str, half: u32, class: u32, r0: u32, r1: u32, pc: 
     finish(name, &machine, vec![words.clone(), words.clone(), words], Vec::new())
 }
 
-/// An owned panic (`xm1_witness_panic::halt`, class 2) of unit 0x0f line 1 taken with the global lock held; stock's
-/// report hook would then wait on the lock after W2.
+/// An owned panic (`xm1_witness_panic::halt`, class 2) of unit 0x0f line 1 taken with the global lock held.
 pub fn panic_held_lock(half: u32) -> Scenario {
     core0_fault("panic-held-lock", half, 2, 0x0f, 1, 0x00b2_0a10, 0, 0x11, fault::PANIC_SVC)
 }
@@ -272,7 +271,7 @@ pub fn data_abort(half: u32) -> Scenario {
     core0_fault("data-abort", half, 4, 0x1234_5678, 0x9abc_def0, 0x0072_1b10, 0x0072_1a5c, 0, 0)
 }
 
-/// A data abort, then a second fault inside stock's sequence after W2: the nested frame once, then park.
+/// A data abort, then a second fault before core 0 parks: the nested frame once, then park.
 pub fn nested_fault(half: u32) -> Scenario {
     let form = &forms::k::FORM;
     let mut machine = Machine::new();

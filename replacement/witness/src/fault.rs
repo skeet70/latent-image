@@ -1,8 +1,8 @@
 //! W2, entered at the dispatcher's `bl 0x41668` (A `0x40cf4`, B `0xd0cf4`) once the exception record is complete:
 //! counts the entry, sends the fault frame `CYCLES` times by busy-waiting on the tick timer, and leaves the lamp at
 //! the inverse of its level on entry. The frame is the code word (`page::code`), the saved pc and the interrupted
-//! mode's lr. An entry that finds its core's count already set is nested (a fault in stock's log, report or
-//! companion poll): it sends the nested frame once and parks. Core 1 drives the lamp only in a core-1-lamp build;
+//! mode's lr. An entry that finds its core's count already set is nested (a fault in W2): it sends the nested frame
+//! once. Core 1 drives the lamp only in a core-1-lamp build;
 //! otherwise its count alone tells core 0's leaf to stream core 1's fault frame.
 //!
 //! W2's frame stays under 64 B of the dispatcher's 512 B stack, after the vector's 64 B and the dispatch's 16 B:
@@ -38,9 +38,9 @@ pub const TIMER_RELOAD_WORD: u32 = 0xfff9_1004;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    /// Restore r0 and r1 and run stock's `0x41668`.
+    /// Return to the entry, which parks.
     Continue,
-    /// Stop here.
+    /// Stop in W2.
     Park,
 }
 
