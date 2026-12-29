@@ -55,7 +55,7 @@ controlName Core1LockHeld = "core1-lock-held"
 controlName BackupRefused = "backup-refused"
 controlName GuardHang = "guard-hang"
 
-data Kind = W1 | W3 | W2 | WitnessCode | StateBlock | Thunk | ThunkBranch | GuardThunk | GuardBranch | CoreGate | BankSvc | ControlPatch
+data Kind = W1 | W3 | W2 | WitnessCode | StateBlock | Thunk | ThunkBranch | GuardThunk | GuardBranch | CoreGate | BankSvc | StrayStore | ControlPatch
   deriving (Eq, Enum, Bounded, Show)
 
 kindName :: Kind -> String
@@ -70,6 +70,7 @@ kindName GuardThunk = "stack-guard-thunk"
 kindName GuardBranch = "stack-guard-branch"
 kindName CoreGate = "core-gate"
 kindName BankSvc = "bank-svc"
+kindName StrayStore = "stray-store"
 kindName ControlPatch = "control"
 
 data Patch = Patch {patchKind :: Kind, patchAddress :: Word32, patchBefore :: B.ByteString, patchAfter :: B.ByteString}
@@ -83,6 +84,19 @@ callbackReturn = 0xe8bd8800
 logCall = 0xeb00025b
 -- | The in-place bank word `svc #0x1010`: W2 decodes it as class 2 without a unit, its saved pc naming the site.
 bankSvc = 0xef001010
+
+-- | Owned calls that omit a stock function's output pointer, each with one word replaced by `mov r0, #0`: (site, C1's
+-- word). `decide_stationary`'s trace-hook call before `0x6b7820`, which then skips its store; the S1 statistics call of
+-- `0x743dc8`; `contrast_log`'s call of `0xee9928`; `centi_log2`'s call of `0xee97f0`. The last three return 0 in C1.
+-- The angular-rate call of `0x6b7830` returns a status, so `angularRateLiteral` names `angularRateStub` instead, which
+-- passes the address of its last word and branches there.
+strayStores :: [(Word32, Word32)]
+strayStores = [(0xb0e46c, 0xeb02989d), (0xb8fc3c, 0xe12fff38), (0xb78a04, 0xebffd5ef), (0xb5909c, 0xebfee23d)]
+
+angularRateLiteral, angularRateStub, angularRateEntry :: Word32
+angularRateLiteral = 0xb788c8
+angularRateStub = 0x45b30
+angularRateEntry = 0x6b7830
 
 -- | The retired udf fill runs each loader's witness links into (`replacement/witness/witness-c1-{a,b}.ld`).
 fillRunsA, fillRunsB :: [(Word32, Word32)]
@@ -309,6 +323,10 @@ patchList inputs = do
   thunkB <- thunks thunkRunB panicSitesB
   let guardThunk = thunksEnd (fst thunkRunA) panicSitesA
   guardJump <- branchTo False stackGuardPark guardThunk
+  angularRate <- branchTo False (angularRateStub + 8) angularRateEntry
+  let scratch = 0x40000000 .|. (angularRateStub + 12)
+      angularRateWords =
+        [0xe3000000 .|. (scratch .&. 0xf000) `shiftL` 4 .|. scratch .&. 0xfff, 0xe3400000 .|. (scratch `shiftR` 28) `shiftL` 16 .|. (scratch `shiftR` 16) .&. 0xfff, angularRate, 0]
   control <- controlPatches bank (inputControl inputs)
   let flags = if inputControl inputs == TimeScaled then 0 else latchFlag
       build = R.crc32 (B.concat (map patchAfter (codeA ++ codeB)))
@@ -325,6 +343,9 @@ patchList inputs = do
              , single GuardBranch stackGuardPark selfLoop guardJump
              , Patch CoreGate coreGate (fill (length gateWords)) (words32 gateWords) ]
           ++ [single BankSvc (bankSite r) selfLoop bankSvc | r <- bank, bankPatched r]
+          ++ [single StrayStore site before 0xe3a00000 | (site, before) <- strayStores]
+          ++ [ single StrayStore angularRateLiteral angularRateEntry angularRateStub
+             , Patch StrayStore angularRateStub (fill (length angularRateWords)) (words32 angularRateWords) ]
           ++ control
       config =
         [ "variant" .= (if inputVariant inputs == Core1Lamp then "core1-lamp" else "lamp-off" :: String)
