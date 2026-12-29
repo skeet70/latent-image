@@ -14,6 +14,7 @@ import qualified FujiAF.Host as H
 import qualified FujiAF.UpdateContainer as U
 import Replacement.PersistenceCheck (GuardedImage (..), backupAdmittedFor)
 import Replacement.RootTask.GuardWindows
+import Replacement.RootTask.ReadRam (Window (..))
 import Replacement.RootTask.NandGuards
 import System.Environment (getArgs)
 import System.FilePath ((</>))

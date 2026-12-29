@@ -1,6 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Main (main) where
 
+import qualified ArmElf as E
 import Control.Monad (foldM, forM, forM_)
 import Data.Aeson (FromJSON (..), Value (Object), eitherDecodeStrict', encode, object, withObject, (.:), (.:?), (.=))
 import qualified Data.Aeson.KeyMap as KM
@@ -28,9 +29,11 @@ import qualified Replacement.FixedImage.Layout as Layout
 import qualified Replacement.FixedImage.Record as R
 import qualified Replacement.Image5Load.Artifact as Image5
 import qualified Replacement.PlainLoad.Artifact as Plain
+import qualified Replacement.PlainOverlay.Unit as Overlay
 import qualified Replacement.Record5Staging as Record5
 import qualified Replacement.RootTask.Artifact as Root
 import qualified Replacement.RootTask.HeldLoops as Loops
+import qualified Replacement.RootTask.InPlace as InPlace
 import qualified Replacement.RootTask.NandGuards as Guards
 import qualified Replacement.RootTask.OperationLog as OperationLog
 import qualified Replacement.Saclac.RenderUnit as RenderUnit
@@ -2872,6 +2875,78 @@ serviceChanges oldElf newElf parent = do
       else pure [Guards.Change (start + fromIntegral at) (U.word32At held at) (U.word32At wanted at)
         | at <- [0, 4 .. size - 4], U.word32At held at /= U.word32At wanted at]
 
+-- | An APP1 stage: @changesOf@ over a parent that carries KD2's guards and still holds the settings extents stock. The
+-- parent is any image with those bytes; the twin stays the parent's.
+stageApp1 :: FilePath -> [Pair] -> B.ByteString -> (B.ByteString -> Either String [Guards.Change]) -> FilePath -> FilePath -> FilePath -> IO ()
+stageApp1 reportName fields image4 changesOf = stageColdChanges reportName TwinKeepsParent fields $ \parent -> do
+  changes <- changesOf parent
+  let owned = InPlace.applyChanges parent changes
+  Guards.guardsHeld owned
+  InPlace.keepsStock [(low, atOffset image4 (low - 0x61c400) (fromIntegral (high - low))) | (low, high) <- InPlace.settingsExtents] owned
+  pure ([], changes)
+
+canonicalImage4 :: FilePath -> IO B.ByteString
+canonicalImage4 path = do
+  image4 <- H.readRegular 0x300000 path
+  image4 <$ H.ensure (sha image4 == "f2e2acab892dafeed85171f6870a411f0a2d5eae10921b86a24630d401dcff16") "the stage requires canonical stock image 4"
+
+-- | Publishes mediamsg routing, already linked in the parent's file service, and turns that link's two spins into owned
+-- panics; one uses the stock routing body the entry retires. The changed ELF goes beside the image.
+stageColdMediaRoute :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdMediaRoute image4Path elfPath bootPath sysPath twinPath = do
+  image4 <- canonicalImage4 image4Path
+  input <- H.readRegular 0x800000 elfPath
+  elf <- checked (E.parseElf input)
+  let cut which = FS.bindColdFileService input >>= FS.selectFileServiceCut which
+      code = [s | s <- E.elfSections elf, E.sectionAllocated s, E.sectionExecutable s, E.sectionSize s > 0]
+      bytesOf s = B.take (fromIntegral (E.sectionSize s)) (B.drop (fromIntegral (E.sectionOffset s)) input)
+      fileOffset at = [fromIntegral (E.sectionOffset s + at - E.sectionAddress s) | s <- code, at >= E.sectionAddress s, at < E.sectionAddress s + E.sectionSize s]
+  whole <- checked (cut FS.WholeFileServiceJournal)
+  published <- checked (cut FS.WholeFileServiceJournalTail)
+  route <- checked (cut FS.MediaRouteEntry)
+  let (routing, routingEnd) = (0x721578, 0x721744)
+      FS.Span bodyStart _ = FS.coldBody whole
+      loops = [at | s <- code, E.sectionAddress s >= bodyStart, at <- InPlace.spins (E.sectionAddress s) (bytesOf s)]
+      changesOf parent = do
+        if holdsFileService parent whole then Right () else Left "the parent bank does not hold this file service link"
+        if and [atOffset parent pc 4 == bytes | FS.Span pc bytes <- FS.coldRetired published] then Right () else Left "the parent does not publish the link's other entries"
+        InPlace.keepsStock [(routing, atOffset image4 (routing - 0x61c400) (fromIntegral (routingEnd - routing)))] parent
+        stops <- concat <$> mapM (InPlace.serviceStops (routing + 4) parent) loops
+        Right ([Guards.Change pc (U.word32At parent (fromIntegral pc)) (U.word32At bytes 0) | FS.Span pc bytes <- FS.coldRetired route] ++ stops)
+  bound <- H.readRegular 0x2000000 bootPath >>= checked . changesOf
+  let patched = foldl (\bytes (offset, word) -> B.take offset bytes <> U.putWord32 word <> B.drop (offset + 4) bytes) input
+        [(offset, Guards.changeNew c) | c <- bound, Guards.changeAddress c >= bodyStart, offset <- fileOffset (Guards.changeAddress c)]
+  stageApp1 "cold-media-route-sd.json" ["elf_sha256" .= sha patched, "parent_elf_sha256" .= sha input] image4 changesOf bootPath sysPath twinPath
+  work <- getEnv "XM1_RUN_WORK"
+  B.writeFile (work </> "cold-file-service.elf") patched
+
+-- | Places the DCF numbering over its stock extents.
+stageColdNumbering :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdNumbering image4Path elfPath symbolsPath bootPath sysPath twinPath = do
+  image4 <- canonicalImage4 image4Path
+  input <- H.readRegular 0x100000 elfPath
+  symbols <- H.readRegular 0x100000 symbolsPath
+  elf <- checked (E.parseElf input)
+  placed <- checked (InPlace.numberingPlaced image4 elf symbols)
+  stageApp1 "cold-numbering-sd.json" (("elf_sha256" .= sha input) : placedFields placed) image4 (InPlace.placeOver placed) bootPath sysPath twinPath
+
+-- | Places the playback machines over their stock extents and table rows.
+stageColdMachines :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdMachines image4Path plainPath unitPath elfPath bootPath sysPath twinPath = do
+  image4 <- canonicalImage4 image4Path
+  plain <- H.readRegular 0x1000000 plainPath
+  H.ensure (sha plain == "ee211bdaad39005b4f72e3443a76ca194905381a967cab787d6a4ef14e2d889d") "the stage requires the canonical plain image"
+  unit <- H.readRegular 0x100000 unitPath >>= checked . Overlay.parseUnit
+  input <- H.readRegular 0x100000 elfPath
+  elf <- checked (E.parseElf input)
+  placed <- checked (InPlace.playbackPlaced plain unit elf)
+  stageApp1 "cold-machines-sd.json" (("elf_sha256" .= sha input) : placedFields placed) image4 (InPlace.placeOver placed) bootPath sysPath twinPath
+
+placedFields :: [InPlace.Placed] -> [Pair]
+placedFields placed =
+  [ "extents" .= [[start, start + fromIntegral (B.length owned)] | InPlace.Placed start _ owned <- placed, B.length owned > 4]
+  , "rows" .= length [() | InPlace.Placed _ _ owned <- placed, B.length owned == 4] ]
+
 -- | Arms the witness's core-1 step (`replacement/witness/witness-spin.ld` `.step_gate` and `.step_hook`): domain B's
 -- line-32 callback return branches to the gate, and core 0's `FLAGS` take `CORE1_STEP`.
 stageColdCore1Step :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
@@ -2964,6 +3039,7 @@ stageColdFileService cut cardPrefix bootPath sysPath image4Path elfPath = do
            "cold-file-service-sd.json")
         FS.WholeFileServiceJournalTail -> (False, "cold-file-service-sd.json")
         FS.JournalTailEntries -> (False, "cold-file-service-sd.json")
+        FS.MediaRouteEntry -> (False, "cold-file-service-sd.json")
         FS.ReadWorkersOnly ->
           (parentDigest == "6ec67750368f7f14c92f5e0b92d856bf507bda94d1ee7419514aba5d3be3698c",
            "cold-file-read-workers-sd.json")
@@ -3157,6 +3233,9 @@ main = getArgs >>= \args -> case args of
   ["cold-waits", prefix, tables, parentBoot, parentSys] -> stageColdWaits prefix tables parentBoot parentSys
   ["cold-core1-step", prefix, parentBoot, parentSys, twin] -> stageColdCore1Step prefix parentBoot parentSys twin
   ["cold-held-loops", parentBoot, parentSys, twin] -> stageColdHeldLoops parentBoot parentSys twin
+  ["cold-media-route", image4, elf, parentBoot, parentSys, twin] -> stageColdMediaRoute image4 elf parentBoot parentSys twin
+  ["cold-numbering", image4, elf, symbols, parentBoot, parentSys, twin] -> stageColdNumbering image4 elf symbols parentBoot parentSys twin
+  ["cold-machines", image4, plain, unit, elf, parentBoot, parentSys, twin] -> stageColdMachines image4 plain unit elf parentBoot parentSys twin
   ["cold-nand-guards", rows, parentBoot, parentSys, twin] | Just set <- Guards.parseRowSet rows -> stageColdNandGuards set parentBoot parentSys twin
   ["cold-nand-guards-control", name, parentBoot, parentSys] | Just control <- Guards.parseControl name -> stageColdNandGuardsControl control parentBoot parentSys
   ["root-startup-resident", image5, image5Symbols, plain, plainSymbols, parentBoot, parentSys, dat, image4] -> do

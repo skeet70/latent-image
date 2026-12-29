@@ -10,6 +10,7 @@ module Replacement.RootTask.NandGuards
   , parseRowSet
   , Change (..)
   , guardChanges
+  , guardsHeld
   , Guard (..)
   , nandGuards
   , backupGuard
@@ -279,6 +280,18 @@ guardChanges rows boot = do
     branches = [branch | branch@(_, target) <- directBranches boot, target < 0x10000 || (target >= 0x69f000 && target < 0x700000)]
     pointers = [(at, value) | at <- [0, 4 .. fromIntegral (B.length boot) - 4], let value = word at, value >= 0x6a57e4 && value < 0x6eef80
       , any (\(low, high) -> value >= low && value < high) unnamed]
+
+-- | Refused: an image that does not publish every guard, or whose admitted backup writes are not the K images', each
+-- returning from a call of the writer.
+guardsHeld :: B.ByteString -> Either String ()
+guardsHeld boot = do
+  forM_ (guardsOf NandAndBackupRows) $ \guard' -> do
+    published <- jump (guardEntry guard') (guardRefuser guard')
+    unless (wordAt boot (guardEntry guard') == published) (Left (guardName guard' ++ " is not guarded"))
+  admitted <- backupAdmittedFor . KImage <$> rootBackupReturn boot
+  unless (imageAdmissions (wordAt boot) == admitted) (Left "the admitted backup writes are not the K images'")
+  forM_ admitted $ \(_, _, _, caller) -> unless (callsTo boot (caller - 4) (guardEntry backupGuard))
+    (Left ("no backup write returns to " ++ hex caller))
 
 guardsOf :: RowSet -> [Guard]
 guardsOf = \case

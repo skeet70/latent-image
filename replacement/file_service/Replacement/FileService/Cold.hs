@@ -31,8 +31,9 @@ data JournalProbePlacement = JournalProbePlacement
   , journalCut :: FileServiceCut, journalPlanAddress :: Maybe Word32 }
 
 -- | `WholeFileServiceJournalTail` is every entry but mediamsg routing; `JournalTailEntries` is the two entries the
--- tail stage publishes over a `WholeFileServiceJournal` image, post and the media task.
+-- tail stage publishes over a `WholeFileServiceJournal` image, post and the media task. `MediaRouteEntry` is routing.
 data FileServiceCut = WholeFileService | WholeFileServiceJournal | WholeFileServiceJournalTail | JournalTailEntries
+  | MediaRouteEntry
   | ReadWorkersOnly | JournalReadProbe | JournalWriteProbe | JournalStartupProbe | JournalStartupWorkers
   | JournalStartupControl
   deriving (Eq)
@@ -42,6 +43,7 @@ probeCut :: FileServiceCut -> Maybe FileServiceCut
 probeCut WholeFileServiceJournal = Just JournalStartupProbe
 probeCut WholeFileServiceJournalTail = Just JournalStartupProbe
 probeCut JournalTailEntries = Just JournalStartupProbe
+probeCut MediaRouteEntry = Just JournalStartupProbe
 probeCut JournalStartupWorkers = Just JournalStartupProbe
 probeCut JournalStartupControl = Just JournalStartupControl
 probeCut cut
@@ -68,6 +70,8 @@ selectFileServiceCut WholeFileServiceJournalTail service =
   selectAllBut ["route"] service
 selectFileServiceCut JournalTailEntries service =
   selectWorkers [(0x71fde4, "post"), (0x71fe7c, "media_task")] service
+selectFileServiceCut MediaRouteEntry service =
+  selectWorkers [(0x721578, "route")] service
 selectFileServiceCut JournalReadProbe service = Right service
 selectFileServiceCut JournalWriteProbe service = Right service
 selectFileServiceCut JournalStartupProbe service =

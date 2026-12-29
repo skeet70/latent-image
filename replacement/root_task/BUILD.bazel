@@ -120,6 +120,7 @@ haskell_binary(
         "//host:first-stage",
         "//host:host-support",
         "//host:update-container",
+        "//host/firmware:bank-allowlist",
         "//recovery:sd-telemetry-journal",
         "//replacement/display_scanout:display-scanout-artifact",
         "//replacement/file_service:native-lib",
@@ -127,9 +128,11 @@ haskell_binary(
         "//replacement/fixed_image:contract",
         "//replacement/image5_load:image5-load-artifact",
         "//replacement/plain_load:plain-load-artifact",
+        "//replacement/plain_overlay:plain-overlay",
         "//replacement/record5_staging:record5-staging",
         "//replacement/saclac:saclac-render-unit",
         ":held-loops",
+        ":in-place",
         ":nand-guards",
         ":operation-log",
         ":witness-placement",
@@ -217,6 +220,7 @@ haskell_binary(
     deps = [
         ":guard-windows-lib",
         ":nand-guards",
+        ":read-ram",
         "//emulation:native-observation",
         "//emulation:owned-case",
         "//host:base",
@@ -240,6 +244,47 @@ haskell_library(
         "//host:base",
         "//host:bytestring",
         "//replacement/persistence_check:persistence-check-lib",
+    ],
+)
+
+haskell_library(
+    name = "in-place",
+    srcs = ["Replacement/RootTask/InPlace.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":nand-guards",
+        ":witness-placement",
+        "//host:base",
+        "//host:bytestring",
+        "//host:update-container",
+        "//host/firmware:bank-allowlist",
+        "//replacement/dcf_numbering:carrier",
+        "//replacement/plain_overlay:plain-overlay",
+    ],
+)
+
+# The linked units the APP1 stages place.
+_IN_PLACE_UNITS = [
+    "//replacement/dcf_numbering:dcf-numbering-image.elf",
+    "//replacement/playback_actor:playback-actor-image.elf",
+    "//replacement/property_service:property-service-public-image.elf",
+    "//replacement/record_store_carrier:record-store-image.elf",
+]
+
+haskell_test(
+    name = "in-place-tests",
+    srcs = ["InPlaceTests.hs"],
+    main_file = "InPlaceTests.hs",
+    args = ["$(rootpath %s)" % unit for unit in _IN_PLACE_UNITS],
+    data = _IN_PLACE_UNITS,
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":in-place",
+        ":nand-guards",
+        "//host:base",
+        "//host:bytestring",
+        "//host/firmware:bank-allowlist",
     ],
 )
 
@@ -274,11 +319,43 @@ haskell_test(
 )
 
 haskell_library(
+    name = "read-ram",
+    srcs = ["Replacement/RootTask/ReadRam.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = ["//host:aeson", "//host:base", "//host:bytestring", "//host:directory", "//host:filepath"],
+)
+
+haskell_library(
+    name = "settings-windows-lib",
+    srcs = ["Replacement/RootTask/SettingsWindows.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":read-ram", "//host:base", "//host:bytestring"],
+)
+
+haskell_binary(
+    name = "settings-windows",
+    srcs = ["SettingsWindowsMain.hs"],
+    main_file = "SettingsWindowsMain.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":read-ram", ":settings-windows-lib", "//host:aeson", "//host:base", "//host:bytestring"],
+)
+
+haskell_test(
+    name = "settings-windows-tests",
+    srcs = ["SettingsWindowsTests.hs"],
+    main_file = "SettingsWindowsTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":read-ram", ":settings-windows-lib", "//host:base", "//host:bytestring"],
+)
+
+haskell_library(
     name = "guard-windows-lib",
     srcs = ["Replacement/RootTask/GuardWindows.hs"],
     src_strip_prefix = ".",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
-    deps = [":nand-guards", "//host:base", "//host:bytestring"],
+    deps = [":nand-guards", ":read-ram", "//host:base", "//host:bytestring"],
 )
 
 haskell_binary(
@@ -289,11 +366,10 @@ haskell_binary(
     deps = [
         ":guard-windows-lib",
         ":nand-guards",
+        ":read-ram",
         "//host:aeson",
         "//host:base",
         "//host:bytestring",
-        "//host:directory",
-        "//host:filepath",
     ],
 )
 
