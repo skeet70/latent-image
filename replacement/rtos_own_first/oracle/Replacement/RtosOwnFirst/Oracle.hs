@@ -46,6 +46,7 @@ module Replacement.RtosOwnFirst.Oracle
   , callerAddress
   , traceAddress
   , counterPageId
+  , passengerTickId
   , WriteEvent (..)
   , Run (..)
   , Difference (..)
@@ -567,9 +568,24 @@ stagedDomain fill table loader = do
   unless (B.length loader == domainLoaderSize DomainA) (Left "staged loader A size")
   let own = map (extentBounds . regionExtent) (domainExtents table)
       fixed = [(0x411d0, 0x412bc), extentBounds (helperExtent DomainA), (0x412cc, 0x412e8), (0x412e8, 0x41304), (0x41304, 0x41320)
-              , (0x427d4, 0x427fc), (0x427fc, 0x42828), (0x42828, 0x42830)]
+              , (0x427d4, 0x427fc), (0x427fc, 0x42828), (0x42828, 0x42830), passenger]
       functions = [(start, end - start) | (start, end) <- sortOn fst (own ++ fixed)]
   pure (OwnedDomain DomainA table fill [] Nothing Nothing (Just (Body 0x40000 [(0x40000, loader)] functions (Just counterPageBase))))
+
+-- | The Core1Regions passenger over K6 (core1-regions-a.ld), which every identity but core 0's enters from `0x411d0`.
+passenger :: (Word32, Word32)
+passenger = (0x48ffc, 0x49308)
+
+-- | What the passenger reads on a call that is not due: the tick cell at 0 and its page's `DUE` ahead of it. It must
+-- return 1 and store nothing. Its sampling passes have their own oracle.
+passengerRegions :: [CaseRegion]
+passengerRegions =
+  [ placeRegion passengerTickId 0x400c0800 4 ReadOnly (word32le 0)
+  , placeRegion (RegionId "core1-regions-page") 0x40a5afc0 0x130 ReadOnly (B.concat [word32le (if offset == 0x120 then 0x1000 else 0) | offset <- [0, 4 .. 0x12c :: Int]])
+  ]
+
+passengerTickId :: RegionId
+passengerTickId = RegionId "tick-cell"
 
 -- | Page offsets, from 'counterPageBase', and the counts a K6 body adds there on core 0 for one row: `+0x1618`
 -- 0x108, `+0x148` 0x10c (also each `+0x16c` call's own `+0x148` call) and `+0x16c` 0x110.
@@ -720,6 +736,7 @@ caseSpec domain body label slot row =
              ]
           ++ [placeRegion (RegionId "caller") callerAddress (B.length stub) ReadExecute stub | rowCalls row /= SingleCall]
           ++ [withUncachedAlias (placeRegion counterPageId page 0x1000 ReadWrite (B.replicate 0x1000 0)) | Just page <- [bodyCounterPage body]]
+          ++ concat [passengerRegions | Just _ <- [bodyCounterPage body]]
     , caseFunctions = [(N.GuestAddress (fromIntegral start), size) | (start, size) <- bodyFunctions body]
         ++ [(N.GuestAddress (fromIntegral callerAddress), fromIntegral (B.length stub)) | rowCalls row /= SingleCall]
     , caseInitial =
