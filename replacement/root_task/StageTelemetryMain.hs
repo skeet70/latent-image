@@ -2564,7 +2564,7 @@ composeColdJournalTable control parent elf named = do
   H.ensure (holdsFileService parent whole) "the parent bank does not hold this file service link"
   declared <- checked (FS.bindJournalRows elf)
   pages <- forM [page | Just page <- map manifestPage manifests] $ \(start, bytes, magic) -> do
-    page <- case [p | p <- Table.catalog, Table.pageBytes p /= 0, Table.pageStart p == start, Table.pageBytes p == bytes, Table.pageMagic p == magic] of
+    page <- case [p | p <- Table.currentGroups, Table.pageBytes p /= 0, Table.pageStart p == start, Table.pageBytes p == bytes, Table.pageMagic p == magic] of
       [p] -> pure p
       _ -> H.failH "a manifest's counter page is not in the journal table catalog"
     H.ensure (magic == 0 || atOffset parent start 4 == U.putWord32 (if owned' then magic else 0))
@@ -2621,7 +2621,7 @@ composeColdJournalTable control parent elf named = do
     , "file_service_elf_sha256" .= sha elf
     , "journal_table" .= object
         [ "start" .= tableAt, "bytes" .= B.length bytes, "group_word" .= Table.tableGroups table
-        , "pages" .= [Table.pageName p | p <- Table.catalog, Table.pageName p `elem` map Table.pageName groups]
+        , "pages" .= [Table.pageName p | p <- Table.currentGroups, Table.pageName p `elem` map Table.pageName groups]
         , "rows" .= [object ["address" .= address, "length" .= len] | Table.Row address len <- Table.tableRows table]
         , "control_rows" .= length controls, "row_bytes" .= used, "row_space" .= space
         , "windows" .= [[low, high] | (low, high) <- FS.rowsWindows declared] ]

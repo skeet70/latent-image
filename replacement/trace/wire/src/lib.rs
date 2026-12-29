@@ -84,7 +84,7 @@ pub mod journal {
     pub const RING_HEADER_BYTES: u32 = 32;
     pub const RECORDS_OFFSET: u32 = TRACE_OFFSET + TRACE_BYTES + RING_HEADER_BYTES;
     /// Keep-first; records past `CAPACITY` continue in the wrapping ring.
-    pub const CAPACITY: u32 = 53;
+    pub const CAPACITY: u32 = 54;
     pub const RECORDS_BYTES: u32 = CAPACITY * super::RECORD_BYTES;
     /// Record size, capacity, first stored sequence, written.
     pub const WRAP_HEADER_BYTES: u32 = 16;
@@ -688,7 +688,7 @@ pub mod task_progress {
 /// Owned domain-A task-record counters (K7c) in the fixed bank, written through the uncached alias by the `+0x0` and
 /// `+0x4` bodies with interrupts masked, right after the mask and again before the restore. A create that faults
 /// leaves `ENTERED` naming it and `RETURNED` naming the call before. `[BASE, BASE + WINDOW_BYTES)` is the USB witness
-/// window and the journal table's one span.
+/// window; the journal table copies the words from `CALLS` on.
 pub mod task_record_progress {
     pub const BASE: u32 = 0xb2_0400;
     pub const ALIAS: u32 = 0x4000_0000;
@@ -838,10 +838,9 @@ pub mod lifecycle_progress {
     pub const OTHER: u32 = COUNTERS.len() as u32;
     pub const WINDOW_BYTES: u32 = COUNTS + 4 * (OTHER + 1);
     pub const BYTES: u32 = WINDOW_BYTES;
-    /// The journal table's spans (page offset, bytes), in copy order: the magic and build id, `LAST`, the counts.
-    /// `STALL_SPAN` is `LAST`: the last K7b call before a stall, its task and value.
-    pub const JOURNAL_SPANS: [(u32, u32); 3] = [(0, LAST), (LAST, 4), (COUNTS, 4 * (OTHER + 1))];
-    pub const STALL_SPAN: usize = 1;
+    /// The journal table's spans (page offset, bytes), in copy order: `LAST` (the last K7b call before a stall, its
+    /// task and value), then the counts.
+    pub const JOURNAL_SPANS: [(u32, u32); 2] = [(LAST, 4), (COUNTS, 4 * (OTHER + 1))];
     const _: () = assert!(WINDOW_BYTES == 0x78 && OTHER < 1 << LAST_TASK_SHIFT && 120 * 56 < 1 << (LAST_VALUE_SHIFT - LAST_TASK_SHIFT));
     const _: () = assert!(BASE >= super::task_progress::BASE + super::task_progress::BYTES);
 }
@@ -874,10 +873,8 @@ pub mod dispatch_progress {
     ];
     pub const WINDOW_BYTES: u32 = COUNTS + 4 * COUNTERS.len() as u32;
     pub const BYTES: u32 = 0x100;
-    /// The journal table's spans (page offset, bytes), in copy order: the magic and build id, `LAST` and `CONTROL`,
-    /// the counts. `STALL_SPAN` is `LAST`.
-    pub const JOURNAL_SPANS: [(u32, u32); 3] = [(0, LAST), (LAST, 8), (COUNTS, 4 * COUNTERS.len() as u32)];
-    pub const STALL_SPAN: usize = 1;
+    /// The journal table's one span (page offset, bytes): the last switch before a stall.
+    pub const JOURNAL_SPANS: [(u32, u32); 1] = [(LAST, 4)];
     const _: () = assert!(WINDOW_BYTES == 0x38 && WINDOW_BYTES <= BYTES);
     const _: () = assert!(BASE >= super::journal_rows::TABLE_END);
 }
@@ -913,10 +910,8 @@ pub mod scheduler_progress {
     pub const OTHER: u32 = COUNTERS.len() as u32;
     pub const WINDOW_BYTES: u32 = COUNTS + 4 * (OTHER + 1);
     pub const BYTES: u32 = 0x100;
-    /// The journal table's spans (page offset, bytes), in copy order: the magic and build id, `LAST`, the counts.
-    /// `STALL_SPAN` is `LAST`: the last list change before a stall, its task and priority.
-    pub const JOURNAL_SPANS: [(u32, u32); 3] = [(0, LAST), (LAST, 4), (COUNTS, 4 * (OTHER + 1))];
-    pub const STALL_SPAN: usize = 1;
+    /// The journal table's one span (page offset, bytes): the last list change before a stall, its task and priority.
+    pub const JOURNAL_SPANS: [(u32, u32); 1] = [(LAST, 4)];
     const _: () = assert!(WINDOW_BYTES == 0x50 && OTHER < 1 << LAST_TASK_SHIFT && 120 * 56 <= 1 << (LAST_VALUE_SHIFT - LAST_TASK_SHIFT));
     const _: () = assert!(WINDOW_BYTES <= 248 && WINDOW_BYTES <= BYTES);
     const _: () = assert!(BASE >= super::dispatch_progress::BASE + super::dispatch_progress::BYTES);
