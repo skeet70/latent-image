@@ -49,7 +49,9 @@ catalog =
   -- magic; core 1 writes the done word.
   , Page "core1_regions" 0xa5afc0 0x130 0 [(0x080, 16)] uncached
   -- Witness core 0's block: the magic, the lamp store count, the trigger bits and the diagnostic stream word at the arm.
-  , Page "witness" 0xb20600 0x100 0x314e5457 [(0x000, 4), (0x01c, 4), (0x038, 4), (0x044, 4)] uncached ]
+  , Page "witness" 0xb20600 0x100 0x314e5457 [(0x000, 4), (0x01c, 4), (0x038, 4), (0x044, 4)] uncached
+  -- K7c `task_record_progress`: the whole page, from the magic and build id through the difference bytes.
+  , Page "task_records" 0xb20400 0x20 0x31505254 [(0x000, 0x20)] uncached ]
 
 -- | Domain A's VFP owner word through its cached address (core 0 writes it through the write-back cache), then the
 -- exception-record class words of domains A and B through the uncached alias.

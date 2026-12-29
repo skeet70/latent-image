@@ -41,7 +41,8 @@ readReceipt bridge directory file scope = do
                                                 , RouteWindow 10 core1SettledAddress core1RecordBytes "core-1 MPU regions, settled record"
                                                 , RouteWindow 11 (core1SettledAddress + core1RecordBytes) core1TailBytes
                                                     "core-1 MPU regions, settled sample log"
-                                                , RouteWindow 12 witnessWindowAddress witnessWindowBytes "witness core-0 block" ])
+                                                , RouteWindow 12 witnessWindowAddress witnessWindowBytes "witness core-0 block"
+                                                , RouteWindow 13 recordWindowAddress recordWindowBytes "owned task-record counters" ])
         FilesAndDecode -> (224, 164, qualifyCompactPlay, [])
       alias = fromIntegral base + 0x40000000
       windows = [ RouteWindow 0 0x40aca400 32 "fixed boot header"
@@ -102,6 +103,11 @@ cyclicWindowBytes = 0x84
 witnessWindowAddress, witnessWindowBytes :: Int
 witnessWindowAddress = 0x40b20600
 witnessWindowBytes = 0x80
+
+-- | `xm1_trace_wire::task_record_progress` `[BASE, BASE + WINDOW_BYTES)` through the uncached alias.
+recordWindowAddress, recordWindowBytes :: Int
+recordWindowAddress = 0x40b20400
+recordWindowBytes = 0x20
 
 -- | `xm1_trace_wire::core1_regions` `BASE + SETTLED` through the uncached alias, and `RECORD_BYTES`; `[SEEN, BYTES)`
 -- follows.

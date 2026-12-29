@@ -147,7 +147,49 @@ impl TaskRecordError {
     }
 }
 
+/// How create and reset-delete treat a live record and a stale `T+0x8` binding, and how clear treats a missing
+/// definition.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RecordPolicy {
+    /// Refuse without a write.
+    Refuse,
+    /// Write as the stock bodies do: the record is rewritten in place and `T+0xd` is read through `T+0x8` after
+    /// the definition writes.
+    Stock,
+}
+
+/// Where a successful create or reset writes `C+0x24`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Publication {
+    /// After every C/T write, behind a DMB.
+    Last,
+    /// After `C+0x20` and before the creation-id map and the T writes, with no barrier.
+    Stock,
+}
+
+/// A named difference from stock (`reports/rtos-task-records.md`) that a call met. The three range differences are
+/// refused under every policy; the rest take effect as [`RecordPolicy`] says.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum Difference {
+    IdOutOfRange = 0,
+    PriorityOutOfRange = 1,
+    StackBytesWrap = 2,
+    CreateLiveRecord = 3,
+    CreateStaleBinding = 4,
+    DeleteLiveRecord = 5,
+    DeleteStaleBinding = 6,
+    DeleteMissingDefinition = 7,
+}
+
+/// The `T+0xd` byte a create or reset stores.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(transparent)]
+pub struct PriorityByte(pub u8);
+
 pub trait Machine {
+    const RECORDS: RecordPolicy = RecordPolicy::Refuse;
+    const PUBLICATION: Publication = Publication::Last;
     fn load_word(&self, at: GuestAddress) -> u32;
     fn store_word(&self, at: GuestAddress, value: u32);
     fn load_byte(&self, at: GuestAddress) -> u8;
@@ -155,6 +197,9 @@ pub trait Machine {
     fn mask_interrupts(&self) -> SavedInterrupts;
     fn restore_interrupts(&self, saved: SavedInterrupts);
     fn dmb(&self);
+    /// Called once for each difference a call meets, where it takes effect.
+    #[inline(always)]
+    fn note(&self, _difference: Difference) {}
 }
 
 /// `+0x0`, with the stock mask pair around [`create_masked`].
@@ -213,16 +258,55 @@ fn create_with_request<M: Machine>(
     if m.load_word(definition.exists()) != 0 {
         return Err(TaskRecordError::AlreadyExists);
     }
-    if m.load_byte(task.state()) != 0 {
+    let live = m.load_byte(task.state()) != 0;
+    if live && matches!(M::RECORDS, RecordPolicy::Refuse) {
+        m.note(Difference::CreateLiveRecord);
         return Err(TaskRecordError::TargetLive);
     }
-    if m.load_word(task.definition()) != definition.0 .0 {
+    let bound = m.load_word(task.definition()) == definition.0 .0;
+    if !bound && matches!(M::RECORDS, RecordPolicy::Refuse) {
+        m.note(Difference::CreateStaleBinding);
         return Err(TaskRecordError::UnboundRecord);
     }
-    let request = request()?;
-    write_definition(m, &words, definition, slot, request);
-    reset_task(m, task, domain, request.priority, definition.exists(), DefinitionState::Published);
+    let request = request().map_err(|error| {
+        match error {
+            TaskRecordError::InvalidPriority => m.note(Difference::PriorityOutOfRange),
+            TaskRecordError::InvalidStackSize => m.note(Difference::StackBytesWrap),
+            _ => {}
+        }
+        error
+    })?;
+    if matches!(M::RECORDS, RecordPolicy::Stock) {
+        note_parity(m, live, bound, Difference::CreateLiveRecord, Difference::CreateStaleBinding);
+    }
+    write_definition(m, &words, definition, slot, request, DefinitionState::Published);
+    let priority = task_priority(m, task, request.priority);
+    reset_task(m, task, domain, priority, definition.exists(), DefinitionState::Published);
     Ok(slot)
+}
+
+/// Under [`RecordPolicy::Stock`], notes a live or stale record where its rewrite takes effect.
+#[inline(always)]
+fn note_parity<M: Machine>(m: &M, live: bool, bound: bool, live_difference: Difference, stale_difference: Difference) {
+    if live {
+        m.note(live_difference);
+    }
+    if !bound {
+        m.note(stale_difference);
+    }
+}
+
+/// The `T+0xd` byte: under [`RecordPolicy::Stock`] the low byte of `C+0xc` read through `T+0x8` after the
+/// definition writes, as stock does; otherwise `priority`, which the bound definition holds.
+#[inline(always)]
+fn task_priority<M: Machine>(m: &M, task: Task, priority: Priority) -> PriorityByte {
+    match M::RECORDS {
+        RecordPolicy::Stock => {
+            let bound = TaskDefinition(GuestAddress(m.load_word(task.definition())));
+            PriorityByte(m.load_word(bound.priority()) as u8)
+        }
+        RecordPolicy::Refuse => PriorityByte(priority.get() as u8),
+    }
 }
 
 #[inline(always)]
@@ -232,6 +316,7 @@ fn write_definition<M: Machine>(
     definition: TaskDefinition,
     slot: TaskSlot,
     request: TaskRequest,
+    state: DefinitionState,
 ) {
     m.store_word(definition.attributes(), request.attributes());
     m.store_word(definition.argument(), request.argument());
@@ -242,6 +327,9 @@ fn write_definition<M: Machine>(
     m.store_word(definition.exception_attributes(), 0);
     m.store_word(definition.exception_handler(), 0);
     m.store_word(definition.slot(), slot.get());
+    if matches!(M::PUBLICATION, Publication::Stock) {
+        m.store_word(definition.exists(), state as u32);
+    }
     m.store_word(words.task_creation_id(slot).word(), slot.get());
 }
 
@@ -261,17 +349,27 @@ pub fn delete_masked<M: Machine>(m: &M, domain: Domain, slot: TaskSlot, mode: De
     let definition = words.task_definition(slot);
     if mode == DeleteMode::Clear {
         if m.load_word(definition.exists()) == 0 {
-            return Err(TaskRecordError::NotCreated);
+            m.note(Difference::DeleteMissingDefinition);
+            if matches!(M::RECORDS, RecordPolicy::Refuse) {
+                return Err(TaskRecordError::NotCreated);
+            }
         }
         m.store_word(definition.exists(), 0);
         return Ok(());
     }
     let task = words.task(slot);
-    if m.load_byte(task.state()) != 0 {
+    let live = m.load_byte(task.state()) != 0;
+    if live && matches!(M::RECORDS, RecordPolicy::Refuse) {
+        m.note(Difference::DeleteLiveRecord);
         return Err(TaskRecordError::TargetLive);
     }
-    if m.load_word(task.definition()) != definition.0 .0 {
+    let bound = m.load_word(task.definition()) == definition.0 .0;
+    if !bound && matches!(M::RECORDS, RecordPolicy::Refuse) {
+        m.note(Difference::DeleteStaleBinding);
         return Err(TaskRecordError::UnboundRecord);
+    }
+    if matches!(M::RECORDS, RecordPolicy::Stock) {
+        note_parity(m, live, bound, Difference::DeleteLiveRecord, Difference::DeleteStaleBinding);
     }
     let request = TaskRequest {
         attributes: TaskAttributes(0),
@@ -281,11 +379,13 @@ pub fn delete_masked<M: Machine>(m: &M, domain: Domain, slot: TaskSlot, mode: De
         stack_bytes: StackBytes(4),
         stack_base: words.default_stack_word.address(),
     };
-    write_definition(m, &words, definition, slot, request);
-    reset_task(m, task, domain, request.priority, definition.exists(), DefinitionState::Withdrawn);
+    write_definition(m, &words, definition, slot, request, DefinitionState::Withdrawn);
+    let priority = task_priority(m, task, request.priority);
+    reset_task(m, task, domain, priority, definition.exists(), DefinitionState::Withdrawn);
     Ok(())
 }
 
+#[derive(Clone, Copy)]
 #[repr(u32)]
 enum DefinitionState {
     Withdrawn = 0,
@@ -299,7 +399,7 @@ fn reset_task<M: Machine>(
     m: &M,
     task: Task,
     domain: Domain,
-    priority: Priority,
+    priority: PriorityByte,
     exists: GuestAddress,
     state: DefinitionState,
 ) {
@@ -309,9 +409,11 @@ fn reset_task<M: Machine>(
     m.store_word(task.priority_change_pending(), 0);
     m.store_word(task.cancel_pending(), 0);
     m.store_word(task.context_discarded(), 0);
-    m.store_byte(task.priority(), priority.get() as u8);
+    m.store_byte(task.priority(), priority.0);
     m.store_byte(task.state(), 0);
     m.store_word(task.exception_pattern(), 0);
-    m.dmb();
-    m.store_word(exists, state as u32);
+    if matches!(M::PUBLICATION, Publication::Last) {
+        m.dmb();
+        m.store_word(exists, state as u32);
+    }
 }

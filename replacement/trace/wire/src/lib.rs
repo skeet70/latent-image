@@ -685,6 +685,40 @@ pub mod task_progress {
     const _: () = assert!(BASE >= super::own_first_progress::BASE + super::own_first_progress::BYTES);
 }
 
+/// Owned domain-A task-record counters (K7c) in the fixed bank, written through the uncached alias by the `+0x0` and
+/// `+0x4` bodies with interrupts masked, right after the mask and again before the restore. A create that faults
+/// leaves `ENTERED` naming it and `RETURNED` naming the call before. `[BASE, BASE + WINDOW_BYTES)` is the USB witness
+/// window and the journal table's one span.
+pub mod task_record_progress {
+    pub const BASE: u32 = 0xb2_0400;
+    pub const ALIAS: u32 = 0x4000_0000;
+    /// Staged with the owned bodies, followed by the image's build id; an image without them reads 0 here.
+    pub const MAGIC: u32 = u32::from_le_bytes(*b"TRP1");
+    pub const MAGIC_WORD: u32 = BASE;
+    pub const BUILD: u32 = 0x04;
+    /// Creates entered in bits 0..16, deletes entered in bits 16..32.
+    pub const CALLS: u32 = 0x08;
+    pub const DELETE_CALL: u32 = 1 << 16;
+    /// The last published create's slot in bits 0..16, published creates in bits 16..32.
+    pub const CREATED: u32 = 0x0c;
+    /// The call in progress: `OP_*` << 24 | r0 bits 0..24 (slot, then the class byte).
+    pub const ENTERED: u32 = 0x10;
+    /// The last call returned: `OP_*` << 24 | status byte << 16 | slot.
+    pub const RETURNED: u32 = 0x14;
+    /// One saturating byte per `Difference`, in its discriminant order: id out of range, priority out of range,
+    /// stack bytes wrap, create live record, then create stale binding, delete live record, delete stale binding,
+    /// delete missing definition.
+    pub const DIFFERENCES: u32 = 0x18;
+    pub const DIFFERENCE_COUNT: u32 = 8;
+    pub const WINDOW_BYTES: u32 = DIFFERENCES + DIFFERENCE_COUNT;
+    pub const BYTES: u32 = WINDOW_BYTES;
+    pub const OP_CREATE: u32 = 1;
+    pub const OP_RESET: u32 = 2;
+    pub const OP_CLEAR: u32 = 3;
+    const _: () = assert!(WINDOW_BYTES == 0x20);
+    const _: () = assert!(BASE >= super::task_progress::BASE + super::task_progress::BYTES);
+}
+
 /// Owned domain-A cyclic counters (K8) in the fixed bank, written through the uncached alias on core 0: create and
 /// delete inside their mask, admitted start and stop under the scheduler lock, expiry inside K1's tick before the lock
 /// is released, and start and stop refusals with I as the caller left it. Each entry call adds one to exactly one
@@ -766,6 +800,7 @@ pub mod witness_progress {
     pub const BANK_END: u32 = 0xb2_6000;
     const _: () = assert!(BASE >= super::task_progress::BASE + super::task_progress::BYTES);
     const _: () = assert!(CORE1 >= BASE + BYTES && BANK >= CORE1 + CORE1_BYTES);
+    const _: () = assert!(BASE >= super::task_record_progress::BASE + super::task_record_progress::BYTES);
 }
 
 /// Owned domain-A task lifecycle counters (K7b) in the fixed bank, written through the uncached alias by the S3d

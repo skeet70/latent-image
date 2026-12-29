@@ -8,7 +8,7 @@ import Data.Aeson (FromJSON (..), ToJSON (..), Value, eitherDecodeStrict', objec
 import qualified Data.Aeson.Key as K
 import Data.Aeson.Types (Pair)
 import Data.Bits (shiftR, testBit, (.&.))
-import Data.Int (Int32)
+import Data.Int (Int32, Int8)
 import Data.Maybe (fromMaybe, isJust)
 import qualified Data.ByteString as B
 import qualified Data.Map.Strict as M
@@ -352,7 +352,8 @@ stateJson block = object (
   ++ ["core1_regions" .= core1Json | (name, True, _) <- tableGroups, name == "core1_regions"]
   ++ ["lifecycle" .= lifecycleJson words_ | (name, True, words_) <- tableGroups, name == "lifecycle"]
   ++ ["cyclic" .= cyclicJson words_ | (name, True, words_) <- tableGroups, name == "cyclic"]
-  ++ ["witness" .= witnessJson words_ | (name, True, words_) <- tableGroups, name == "witness"])
+  ++ ["witness" .= witnessJson words_ | (name, True, words_) <- tableGroups, name == "witness"]
+  ++ ["task_records" .= taskRecordsJson words_ | (name, True, words_) <- tableGroups, name == "task_records"])
   where
     at :: Int -> Word32
     at offset = if offset `div` 4 < length block then block !! (offset `div` 4) else 0
@@ -394,6 +395,31 @@ stateJson block = object (
       [ "block" .= (nth words_ 0 == 0x314e5457), "lamp_stores" .= nth words_ 1, "trigger" .= hex trigger
       , "played" .= testBit trigger 0, "armed" .= testBit trigger 1, "due" .= testBit trigger 2, "fired" .= testBit trigger 3
       , "diagnostic_at_arm" .= hex (nth words_ 3) ]
+    -- K7c's magic, build and words. A call word is op << 24 (1 create, 2 reset delete, 3 clear delete) over r0 bits
+    -- 0..24 when entered, over status byte << 16 | slot when returned; an entered call that differs from the returned
+    -- one stopped inside the body.
+    taskRecordsJson words_ =
+      let page = nth words_ 0 == 0x31505254
+          entered = nth words_ 4
+          returned = nth words_ 5
+          difference index = (nth words_ (6 + index `div` 4) `shiftR` (8 * (index `mod` 4))) .&. 0xff
+      in object
+        [ "page" .= page, "build" .= nth words_ 1
+        , "creates" .= low (nth words_ 2), "deletes" .= high (nth words_ 2)
+        , "created" .= high (nth words_ 3), "last_created_slot" .= low (nth words_ 3)
+        , "entered" .= object ["op" .= recordOp entered, "slot" .= low entered, "class" .= ((entered `shiftR` 16) .&. 0xff)]
+        , "returned" .= object ["op" .= recordOp returned, "slot" .= low returned
+            , "status" .= (fromIntegral (fromIntegral ((returned `shiftR` 16) .&. 0xff) :: Int8) :: Int)]
+        , "in_progress" .= (page && (entered `shiftR` 24 /= returned `shiftR` 24 || low entered /= low returned))
+        , "differences" .= object [K.fromString name .= difference index | (index, name) <- zip [0 ..] recordDifferences] ]
+    recordOp word = case word `shiftR` 24 of
+      1 -> "create" :: String
+      2 -> "reset-delete"
+      3 -> "clear-delete"
+      _ -> "none"
+    recordDifferences =
+      [ "id_out_of_range", "priority_out_of_range", "stack_bytes_wrap", "create_live_record"
+      , "create_stale_binding", "delete_live_record", "delete_stale_binding", "delete_missing_definition" ]
     rowsJson = object
       [ "group_word" .= hex groups, "pages" .= [pageName (rowsPage p) | p <- pageRows, rowsInTable p]
       , "skipped" .= at 0x400 ]
