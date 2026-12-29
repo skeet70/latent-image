@@ -42,10 +42,13 @@ main = getArgs >>= \arguments -> case arguments of
     image <- B.readFile boot
     names <- named <$> B.readFile (link ++ ".bin") <*> readFile (link ++ ".disasm")
     rows <- either fail pure . parseRulings =<< readFile rulings
-    let shared = sharedWords (code [(fromIntegral from, B.take (to - from) (B.drop from image)) | (from, to) <- stockImages] dataSpans) task43 names
+    let (shared, stockMissed) = sharedWords (code [(fromIntegral from, B.take (to - from) (B.drop from image)) | (from, to) <- stockImages] dataSpans) task43 names
+        missed = stockMissed ++ unplacedIn names
         problems = violations rows names shared
+    mapM_ (\out -> writeFile (out ++ ".unfollowed") (unlines [show (side u) ++ "\t" ++ show (form u) ++ "\t" ++ hex (site u) | u <- missed, side u /= LiveElsewhere])) rest
     mapM_ (\out -> writeFile out (unlines [hex (sharedAt w) ++ "\t" ++ show (sharing w) ++ "\t" ++ users (retiredUsers w) ++ "\t" ++ users (liveUsers w) | w <- shared])) rest
     mapM_ putStrLn problems
+    mapM_ putStrLn [show who ++ concat ["  " ++ show how ++ " " ++ show n | how <- [minBound .. maxBound], let n = length [() | u <- missed, side u == who, form u == how], n > 0] | who <- [minBound .. maxBound]]
     putStrLn (show (length shared) ++ " shared words, " ++ show (length problems) ++ " problems")
     unless (null problems) exitFailure
   _ -> fail "usage: check-shared-state FFBOOT LINK RULINGS [WORDS]"
