@@ -390,6 +390,28 @@ pub mod display_progress {
     const _: () = assert!(PANEL_WRITE >= LAMP_STORES + 4 && PANEL_LAST_RESULT + 4 <= BYTES);
 }
 
+/// Which calls of the persistence guard's entries count as refusals. Entry numbers index
+/// `xm1_persistence_guard::ENTRIES`.
+pub mod guard_refusal {
+    pub const ENTRIES: u32 = 21;
+    /// The backup-register writer `0x6a59b8`, whose guard lets the listed writes through.
+    pub const BACKUP_WRITE: u32 = 17;
+    /// The FIFO-control mask, which corrects a store.
+    pub const FIFO_CONTROL: u32 = 19;
+    /// Backup-register writes a healthy start-up asks for, all let through.
+    pub const BACKUP_REQUESTS_EXPECTED: u32 = 3;
+
+    /// Whether a call of `entry` is a refusal: `let_through` when stock's function ran, `requests` the entry's calls so
+    /// far with this one.
+    pub const fn counts(entry: u32, let_through: bool, requests: u32) -> bool {
+        match entry {
+            FIFO_CONTROL => false,
+            BACKUP_WRITE => !let_through || requests > BACKUP_REQUESTS_EXPECTED,
+            _ => true,
+        }
+    }
+}
+
 /// Owned data-queue and fixed-pool counters (K2) in the fixed bank, one block per object domain, written
 /// through the uncached alias under that domain's object lock.
 pub mod queue_progress {
