@@ -231,6 +231,11 @@ main = do
         , ("a Thumb register call is in the inventory",
             (map (\site -> (transferSymbol site, transferOffset site, transferLinks site))
               <$> stackInventory (thumbImage [0xb510, 0x4798, 0xbd10] [("root", base + 1, 6)]) inRuntime Nothing "root") == Right [("root", 2, True)])
+        , ("a linker thunk charges its target and is no register transfer",
+            let -- root: push {r4, lr}; b.w thunk | thunk: movw r12, #17; movt r12, #0xc4; bx r12 | callee: push {r4-r7, lr}; pop {r4-r7, pc}
+                image = thumbImage [0xb510, 0xf000, 0xb800, 0xf240, 0x0c11, 0xf2c0, 0x0cc4, 0x4760, 0xb5f0, 0xbdf0]
+                  [("root", base + 1, 6), ("__Thumbv7ABSLongThunk_callee", base + 7, 10), ("callee", base + 17, 4)]
+            in stackDepth image inRuntime "root" == Right 28 && stackInventory image inRuntime Nothing "root" == Right [])
         , ("an undecodable Thumb word refuses the bound and the inventory",
             let image = thumbImage [0xb510, 0xfa00, 0x0000, 0xbd10] [("root", base + 1, 8)]
                 refusal = InstructionRefused (base + 2) W.UnadmittedEncoding

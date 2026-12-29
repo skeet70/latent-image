@@ -37,9 +37,9 @@ import Control.Monad (foldM, guard, unless, when)
 import Data.Aeson (Value, withObject, (.:), (.:?), (.!=))
 import Data.Aeson.Types (Parser)
 import qualified Data.Aeson.KeyMap as KM
-import Data.Bits (complement, shiftL, shiftR, testBit, (.&.))
+import Data.Bits (complement, shiftL, shiftR, testBit, (.&.), (.|.))
 import qualified Data.ByteString as B
-import Data.List (find)
+import Data.List (find, isInfixOf)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import Data.Word (Word32)
@@ -319,7 +319,8 @@ analyzeStack images mode root = do
                   in visit (M.insert pc step seen) successors
       transfers code function =
         [ RegisterSite (functionName function) (stepAddress step - functionStart function) (stepAddress step) (stepWord step) register links
-        | step <- code function, Just (register, links) <- [registerTransfer (stepInstruction step)] ]
+        | null (thunkTargets code function), step <- code function, Just (register, links) <- [registerTransfer (stepInstruction step)] ]
+      thunkTargets code function = [target | "LongThunk_" `isInfixOf` functionName function, Just target <- [longThunk (map stepInstruction (code function))]]
       named name = case [function | function <- functions, functionName function == name] of
         [function] -> Right function
         _ -> Left (MissingRoot name)
@@ -382,6 +383,7 @@ analyzeStack images mode root = do
             A32.LoadMultiple _ _ _ _ registers -> A32.pc `elem` registers
             _ -> False
       callees code function =
+        [(functionStart function, target) | target <- thunkTargets code function, extended || inRuntime target] ++
         [ (stepAddress step, target)
         | step <- code function
         , Just target <- [if stepThumb step then thumbTarget (stepInstruction step) else (.&. complement 1) <$> A32.directTarget (stepAddress step) (stepWord step)]
@@ -498,6 +500,13 @@ stepEffect step
 thumbTarget :: A32.Instruction -> Maybe Word32
 thumbTarget instruction = case instruction of
   A32.Branch _ _ target -> Just target
+  _ -> Nothing
+
+-- | The target of a linker range or state thunk: `movw rN`, `movt rN`, `bx rN`.
+longThunk :: [A32.Instruction] -> Maybe Word32
+longThunk instructions = case instructions of
+  [A32.MoveWide _ low bottom, A32.MoveTop _ high top, A32.BranchExchange _ False register]
+    | low == high && low == register -> Just ((top `shiftL` 16 .|. bottom) .&. complement 1)
   _ -> Nothing
 
 registerTransfer :: A32.Instruction -> Maybe (A32.Reg, Bool)

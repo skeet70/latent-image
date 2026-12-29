@@ -193,7 +193,8 @@ decodeWide cond address first second = case field first 12 11 of
            | otherwise -> DataProcessing cond A32.ADD False rd rn (A32.Immediate imm12)
       0x0a | rn == A32.pc -> result [rd]
            | otherwise -> DataProcessing cond A32.SUB False rd rn (A32.Immediate imm12)
-      op | op `elem` [0x04, 0x0c, 0x10, 0x12, 0x14, 0x16, 0x18, 0x1a, 0x1c] -> result [rd]
+      op | op `elem` [0x04, 0x0c] && rd `notElem` [A32.sp, A32.pc] -> (if op == 0x04 then MoveWide else MoveTop) cond rd (field first 3 0 * 4096 + imm12)
+         | op `elem` [0x10, 0x12, 0x14, 0x16, 0x18, 0x1a, 0x1c] -> result [rd]
       _ -> unadmitted
     multiple = case (field first 8 7, testBit first 4) of
       (1, True) -> LoadMultiple cond rn A32.IncrementAfter writeback list
