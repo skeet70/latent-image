@@ -8,6 +8,7 @@ use crate::channel;
 use crate::fault;
 use crate::form::{read_word, Form, Load, Trigger};
 use crate::page::{self, core0, core1, flag, frame, owner, phase, status, trigger};
+use crate::refusal;
 
 /// Where a stream's state lives: core 0's or core 1's block.
 #[derive(Clone, Copy)]
@@ -153,7 +154,10 @@ fn frame_word<B: Bus>(bus: &mut B, form: &Form, kind: u32, index: u32, extra: u3
         let code = fault::code_word(bus, class, form.record_b + 4, true, nested, form.running[1], form.tasks[1], false);
         return fault::fault_word(bus, index, code, form.record_b + 4, 0);
     }
-    let (status_word, _) = status(bus, form);
+    let (mut status_word, _) = status(bus, form);
+    if refusal::BUILT && index == 0 && form.guard_trace.is_some_and(|trace| refusal::refused(bus, trace)) {
+        status_word |= status::GUARD_REFUSED;
+    }
     let progress_word = progress(bus, form);
     match form.words.get(index as usize) {
         Some(&word) => read_word(bus, word, status_word | extra, progress_word),

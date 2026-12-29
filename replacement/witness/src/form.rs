@@ -1,6 +1,8 @@
 //! What a form reads: its state blocks, the stream's words and the latch and trigger inputs.
 
 use crate::bus::Bus;
+#[cfg(not(xm1_witness_form = "k"))]
+use crate::refusal;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Load {
@@ -11,6 +13,11 @@ pub enum Load {
     Status,
     /// The progress word the leaf makes (`leaf::progress`); the address is unused.
     Progress,
+    /// `refusal::summary` and `refusal::caller` of the C1 trace at the address.
+    #[cfg(not(xm1_witness_form = "k"))]
+    Refusal,
+    #[cfg(not(xm1_witness_form = "k"))]
+    RefusalCaller,
 }
 
 /// One lane of a stream word: the value loaded at `address`, shifted left by `shift`. Lanes are OR-ed.
@@ -28,6 +35,11 @@ impl Field {
     pub const STATUS: Self = Self { address: 0, load: Load::Status, shift: 0 };
     pub const PROGRESS: Self = Self { address: 0, load: Load::Progress, shift: 0 };
 
+    #[cfg(not(xm1_witness_form = "k"))]
+    pub const fn refusal(trace: u32) -> Self { Self { address: trace, load: Load::Refusal, shift: 0 } }
+    #[cfg(not(xm1_witness_form = "k"))]
+    pub const fn refusal_caller(trace: u32) -> Self { Self { address: trace, load: Load::RefusalCaller, shift: 0 } }
+
     #[inline(always)]
     pub fn read<B: Bus>(&self, bus: &mut B, status: u32, progress: u32) -> u32 {
         let value = match self.load {
@@ -36,6 +48,10 @@ impl Field {
             Load::Byte => bus.load8(self.address) as u32,
             Load::Status => status,
             Load::Progress => progress,
+            #[cfg(not(xm1_witness_form = "k"))]
+            Load::Refusal => refusal::summary(bus, self.address),
+            #[cfg(not(xm1_witness_form = "k"))]
+            Load::RefusalCaller => refusal::caller(bus, self.address),
         };
         value << self.shift
     }
@@ -95,6 +111,8 @@ pub struct Form {
     /// The halfword write index of the shared syslog ring, sent in the progress word's low half.
     pub syslog_index: Option<u32>,
     pub trigger: Option<Trigger>,
+    /// C1's `XM1_TRACE`, whose guard records give the status word's `GUARD_REFUSED`.
+    pub guard_trace: Option<u32>,
     /// The journal cells the leaf writes each tick until the latch: status word, lamp stores.
     pub journal: Option<[u32; 2]>,
     /// The stock exception record domain B's dispatcher writes (`0xd0cbc..0xd0ce8`): class, then the 16-word frame.

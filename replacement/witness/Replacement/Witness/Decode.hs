@@ -10,6 +10,9 @@ module Replacement.Witness.Decode
   , Kind (..)
   , FaultCode (..)
   , faultCode
+  , Refusal (..)
+  , refusalOf
+  , guardRefused
   , Reading (..)
   , defaultReading
   , videoRuns
@@ -212,6 +215,22 @@ data FaultCode = FaultCode {codeTask :: !Word32, codeClass :: !Word32, codeCore 
 faultCode :: Word32 -> FaultCode
 faultCode w =
   FaultCode (w .&. 0xff) (w `shiftR` 8 .&. 7) (if testBit w 12 then 1 else 0) (testBit w 13) (w `shiftR` 14 .&. 0x1f) (w `shiftR` 19)
+
+-- | A status word's bit 21: the persistence guard refused a call.
+guardRefused :: Word32 -> Bool
+guardRefused w = testBit w 21
+
+-- | The C1 form's words 17 and 18 (`refusal::summary`, `refusal::caller`): the start-up status, both cores' backup
+-- requests, and the last refusal recorded, with its guard entry, core, field when known, and caller.
+data Refusal = Refusal {startStatus :: !Word32, backupRequests :: !Word32, refusedCall :: !(Maybe (Word32, Word32, Maybe Word32, Word32))}
+  deriving (Eq, Show)
+
+refusalOf :: Word32 -> Word32 -> Refusal
+refusalOf w caller = Refusal (w .&. 0xff) (w `shiftR` 16 .&. 0xff) call
+  where
+    call = case w `shiftR` 24 .&. 0x1f of
+      0 -> Nothing
+      entry -> Just (entry - 1, w `shiftR` 30 .&. 1, if testBit w 31 then Just (w `shiftR` 8 .&. 0xff) else Nothing, caller)
 
 -- | A fault frame's code word has bit 11 set (`page::code::MARKER`), bit 13 for a nested entry; a status word's
 -- lamp code leaves bit 11 clear.

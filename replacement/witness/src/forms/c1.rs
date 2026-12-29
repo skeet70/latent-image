@@ -1,9 +1,12 @@
-//! The C1T form: C1Telemetry's word list and spans, one frame of sixteen words in the architect's priority order.
+//! The C1T form: C1Telemetry's word list and spans, one frame of the architect's sixteen words in
+//! priority order, then the persistence guard's last refusal.
 //! Code sits in the loaders' retired fill (A `[0x4a570,0x4a9c0)`, B `[0xda530,0xda980)`), core 0's block at A
 //! `0x4a9c0`, core 1's at B `0xda980`, each read through the loader window's uncached alias.
 
 use super::task;
-use crate::form::{Field, Form, Gate, StreamWord};
+use crate::form::{Field, StreamWord};
+#[cfg(not(xm1_witness_form = "k"))]
+use crate::form::{Form, Gate};
 
 const DRAM: u32 = 0x4000_0000;
 const CORE0: u32 = 0x4004_a9c0;
@@ -33,6 +36,12 @@ pub const TICK_NOW: StreamWord = &[Field::half(0x4005_4770, 0), Field::half(0x40
 /// S8: the pool cursor's low half, Task 1's state byte, reschedule B.
 pub const POOL: StreamWord = &[Field::half(DRAM | 0x0089_ea98, 0), Field::byte(task(1) + 0x0c, 16), Field::byte(0x400e_4698, 24)];
 
+/// `XM1_TRACE` of the frozen C1 bank through the uncached alias C1 records through (`0xbb7cf0`).
+pub const GUARD_TRACE: u32 = DRAM | 0x00be_a960;
+
+/// The start-up status `0x6a5aac` stores (`0x6a5b14`): the port's word masked with 0xf3.
+pub const START_STATUS: u32 = DRAM | 0x0089_f824;
+
 pub const WORDS: [StreamWord; 16] = [
     &[Field::STATUS],
     GATE_STATES,
@@ -53,17 +62,36 @@ pub const WORDS: [StreamWord; 16] = [
     POOL,
 ];
 
+#[cfg(not(xm1_witness_form = "k"))]
+const REFUSAL: StreamWord = &[Field::byte(START_STATUS, 0), Field::refusal(GUARD_TRACE)];
+#[cfg(not(xm1_witness_form = "k"))]
+const REFUSAL_CALLER: StreamWord = &[Field::refusal_caller(GUARD_TRACE)];
+
+#[cfg(not(xm1_witness_form = "k"))]
+const STREAM: [StreamWord; 18] = {
+    let mut words = [REFUSAL; 18];
+    let mut index = 0;
+    while index < WORDS.len() {
+        words[index] = WORDS[index];
+        index += 1;
+    }
+    words[17] = REFUSAL_CALLER;
+    words
+};
+
+#[cfg(not(xm1_witness_form = "k"))]
 pub static FORM: Form = Form {
     core0: CORE0,
     core0_bytes: 0x80,
     core1: 0x400d_a980,
     core1_bytes: 0x40,
-    words: &WORDS,
+    words: &STREAM,
     gate: Gate { mask: DRAM | 0x0095_70ac, machine2: DRAM | 0x0097_2e8c, machine5: DRAM | 0x0097_2e92, task1_state: task(1) + 0x0c },
     gate_states: GATE_STATES,
     // The shared ring `0x400a0800`'s write index halfword (+0x1e).
     syslog_index: Some(0x400a_081e),
     trigger: None,
+    guard_trace: Some(GUARD_TRACE),
     journal: None,
     record_b: 0x400d_f0d8,
     running: [0x4005_4760, 0x400e_4720],

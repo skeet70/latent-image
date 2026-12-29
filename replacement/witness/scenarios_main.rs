@@ -1,5 +1,5 @@
 //! witness-scenarios DIR HALF...: writes each route streaming at HALF ticks a half-bit into DIR/HALF, and `c1-cut`
-//! into DIR. Per route: `NAME.stores.jsonl` (the lamp stores in FujiMod's raw device-store form, board ticks at
+//! and `c1-refusal` into DIR. Per route: `NAME.stores.jsonl` (the lamp stores in FujiMod's raw device-store form, board ticks at
 //! 12 MHz), `NAME.frames` (the encoder's frames, one per line as hex words, the last possibly cut short) and
 //! `NAME.calibration` (W0's half-bit lengths in ticks).
 
@@ -44,4 +44,5 @@ fn main() {
         }
     }
     write(dir, &scenarios::c1_cut());
+    write(dir, &scenarios::c1_refusal());
 }

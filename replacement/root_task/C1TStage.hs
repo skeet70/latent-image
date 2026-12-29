@@ -28,9 +28,10 @@ data Variant = LampOff | Core1Lamp deriving (Eq)
 -- | `ParkLoop` and `StackGuardTrip` are KD1's `cold-witness-control` controls of the same names. `NestedFault` is
 -- `ForcedUdf` with an `svc #0x1010` where core 0 would park after W2. The core-1 controls make the panel call, then
 -- submit a target to core 1: loader B's first panic thunk, for `Core1Prefetch` stock's no-access plain window, and for
--- `Core1Data` a load from that window at `core1Load`.
+-- `Core1Data` a load from that window at `core1Load`. `Core1LockHeld` faults core 1 at `core1Load` while it holds the
+-- global lock. `BackupRefused` withholds the panel call and asks for a backup-register write the guard does not list.
 data Control = NoControl | TimeScaled | Line56Withheld | PanelWithheld | Core0Hang | Core0HandlerHang | ForcedThunk | ForcedBankSvc | ForcedUdf
-  | ParkLoop | StackGuardTrip | NestedFault | Core1Fault | Core1Prefetch | Core1Data
+  | ParkLoop | StackGuardTrip | NestedFault | Core1Fault | Core1Prefetch | Core1Data | Core1LockHeld | BackupRefused
   deriving (Eq, Enum, Bounded)
 
 controlName :: Control -> String
@@ -49,6 +50,8 @@ controlName NestedFault = "nested-fault"
 controlName Core1Fault = "core1-fault"
 controlName Core1Prefetch = "core1-prefetch-abort"
 controlName Core1Data = "core1-data-abort"
+controlName Core1LockHeld = "core1-lock-held"
+controlName BackupRefused = "backup-refused"
 
 data Kind = W1 | W3 | W2 | WitnessCode | StateBlock | Thunk | ThunkBranch | GuardThunk | GuardBranch | CoreGate | BankSvc | ControlPatch
   deriving (Eq, Enum, Bounded, Show)
@@ -236,7 +239,23 @@ controlPatches bank control = case control of
   -- movw/movt r0, guardedWindow; ldr r0, [r0]; b .
   Core1Data -> (Patch ControlPatch core1Load (fill 4)
     (words32 [0xe3000000, 0xe3400000 .|. guardedWindow `shiftR` 16, 0xe5900000, selfLoop]) :) <$> submitted core1Load
+  Core1LockHeld -> do
+    observe <- branchTo True (core1Load + 4) 0xd4210
+    try <- branchTo True (core1Load + 24) 0xd4248
+    done <- branchTo False (core1Load + 12) (core1Load + 36)
+    again <- branchTo False (core1Load + 32) core1Load
+    -- Until the lock word is 0x12, core 1's value: observe(0) and, when it differs, try(0, 0x12); then udf.
+    let stub = [ 0xe3a00000, observe, 0xe3500012, equal done, 0xe3a00000, 0xe3a01012, try, 0xe3500000, notEqual again, trapFill]
+    (Patch ControlPatch core1Load (fill (length stub)) (words32 stub) :) <$> submitted core1Load
+  BackupRefused -> do
+    call <- branchTo True 0x6d3114 core1Stub
+    write <- branchTo True (core1Stub + 16) 0x6a59b8
+    -- push {r4, lr}; backup_write(0x1f, 0x3c, 0); mov r0, #0; pop {r4, pc}
+    let stub = [0xe92d4010, 0xe3a0001f, 0xe3a0103c, 0xe3a02000, write, 0xe3a00000, 0xe8bd8010]
+    Right [single ControlPatch 0x6d3114 blxR3 call, Patch ControlPatch core1Stub (fill (length stub)) (words32 stub)]
   where
+    equal branch = branch .&. 0x0fffffff
+    notEqual branch = equal branch .|. 0x10000000
     submitted site = do
       call <- branchTo True 0x6d3114 core1Stub
       submit <- branchTo True (core1Stub + 32) 0x6b0aa8

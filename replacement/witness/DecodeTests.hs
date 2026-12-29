@@ -38,10 +38,11 @@ main = do
   callProcess binary [dir, show half]
   streamed <- mapM (\name -> (name,) <$> load (dir </> show half) name) videoScenarios
   cut <- load dir "c1-cut"
-  let failures = concatMap (uncurry storeChecks) (streamed ++ [("c1-cut", cut)]) ++ concatMap (uncurry videoChecks) streamed
+  refused <- load dir "c1-refusal"
+  let failures = concatMap (uncurry storeChecks) (streamed ++ [("c1-cut", cut), ("c1-refusal", refused)]) ++ concatMap (uncurry videoChecks) streamed
   mapM_ (hPutStrLn stderr) failures
   unless (null failures) exitFailure
-  putStrLn ("decoded " ++ show (length streamed + 1) ++ " scenarios")
+  putStrLn ("decoded " ++ show (length streamed + 2) ++ " scenarios")
 
 -- | Stretched by 8 % with a deterministic jitter of up to 3 % of the half-bit on each store.
 warp :: Double -> [(Double, Word32)] -> [(Double, Word32)]
@@ -93,6 +94,11 @@ semantic name frames = case takeWhile (/= ' ') name of
   "nested-fault" -> expect Nested (FaultCode 0 4 0 True 0 0) [0x0004cbe0]
   "core1-fault" -> expect Fault (FaultCode 7 3 1 False 0 0) [0x000da600, 0]
   "core1-record-only" -> expect Fault (FaultCode 0 4 1 False 0 0) [0x000db000, 0]
+  "c1-refusal" ->
+    [ name ++ ": no refused backup write"
+    | null [() | f <- frames, w : rest <- [values f], guardRefused w, [summary, caller] <- [drop 15 rest]
+        , refusalOf summary caller == Refusal 0x12 4 (Just (17, 0, Just 0x1f, 0x0069d048))]
+    ]
   _ -> []
   where
     expect kind code rest =

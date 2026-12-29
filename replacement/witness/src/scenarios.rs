@@ -10,6 +10,8 @@ use crate::forms::{self, task};
 use crate::leaf::{self, Stream};
 use crate::model::{Machine, COUNTS_PER_SECOND};
 use crate::page::{self, core0, flag};
+use crate::refusal;
+use xm1_trace_wire::guard_refusal::BACKUP_WRITE;
 
 pub struct Scenario {
     pub name: &'static str,
@@ -255,6 +257,65 @@ pub fn c1_cut() -> Scenario {
     let mut frames = Vec::new();
     run_core0(&mut machine, form, 3000, &mut frames);
     finish("c1-cut", &machine, frames, Vec::new())
+}
+
+/// One call of the persistence guard's `entry` as C1's recorder keeps it: the counter, the refusal area for the entry's
+/// first four records, the keep-first ring for its first eight calls while it has room. `offset` is a refused call's.
+pub fn guard_call(machine: &mut Machine, core: u32, entry: u32, clock: u32, caller: u32, offset: Option<u32>) {
+    let trace = forms::c1::GUARD_TRACE;
+    machine.put(trace, refusal::MAGIC);
+    let counter = trace + refusal::COUNTERS + core * refusal::RING_STRIDE + 4 * entry;
+    let calls = machine.get(counter) + 1;
+    machine.put(counter, calls);
+    let status = trace + refusal::STATUS + core * refusal::STATUS_STRIDE;
+    let site = refusal::FIRST_SITE + entry;
+    let records = [Some((1, caller)), offset.map(|offset| (5, offset))];
+    for (kind, word) in records.into_iter().flatten() {
+        if calls <= 8 {
+            let ring = trace + refusal::RING + core * refusal::RING_STRIDE;
+            put_record(machine, ring, status + refusal::RING_COMMITTED, refusal::RING_RECORDS, [clock, kind << 16 | site, word]);
+        }
+        let area = trace + refusal::AREA + core * refusal::AREA_STRIDE;
+        let committed = status + refusal::AREA_COMMITTED;
+        let held = (0..machine.get(committed)).filter(|index| machine.get(area + index * 16 + 4) & 0xffff == site).count();
+        if held < 4 {
+            put_record(machine, area, committed, refusal::AREA_RECORDS, [clock, kind << 16 | site, word]);
+        }
+    }
+}
+
+/// Appends a trace record of a clock, a kind and site, and a second word while `records` has room.
+fn put_record(machine: &mut Machine, records: u32, committed: u32, capacity: u32, [clock, head, word]: [u32; 3]) {
+    let index = machine.get(committed);
+    if index < capacity {
+        let at = records + index * 16;
+        machine.put(at, clock);
+        machine.put(at + 4, head);
+        machine.put(at + 12, word);
+        machine.put(committed, index + 1);
+    }
+}
+
+/// The three backup-register writes a healthy start-up makes, each let through.
+pub fn healthy_backup_writes(machine: &mut Machine) {
+    for caller in [0x0069_d210, 0x006a_5b34, 0x0069_d0c0] {
+        guard_call(machine, 0, BACKUP_WRITE, 1, caller, None);
+    }
+}
+
+/// The C1T form at 5 ticks a half-bit, the gate pending and start-up status 0x12: the backup guard refused key 0x1f,
+/// value 0x3c, from `0x69d048`, as its fourth call.
+pub fn c1_refusal() -> Scenario {
+    let form = &forms::c1::FORM;
+    let mut machine = Machine::new();
+    machine.stage(form, 5, flag::LATCH, 0, 0);
+    pending_gate(&mut machine, form);
+    machine.put(forms::c1::START_STATUS, 0x12);
+    healthy_backup_writes(&mut machine);
+    guard_call(&mut machine, 0, BACKUP_WRITE, 2, 0x0069_d048, Some(0x1f3c));
+    let mut frames = Vec::new();
+    run_core0(&mut machine, form, frame_ticks(form, 5) + 5 * channel::slots(2), &mut frames);
+    finish("c1-refusal", &machine, frames, Vec::new())
 }
 
 /// The routes that stream at `half` ticks a half-bit.

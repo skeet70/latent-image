@@ -6,6 +6,7 @@ use crate::forms;
 use crate::leaf::{self, Stream};
 use crate::model::Machine;
 use crate::page::{self, core0, core1, flag, frame, owner, phase, trigger};
+use crate::refusal;
 use crate::scenarios;
 
 #[test]
@@ -442,7 +443,7 @@ fn every_form_fits_its_blocks_and_leads_with_the_status_word() {
         assert!(core1::BYTES <= form.core1_bytes);
         assert!(leaf::status_first(form));
     }
-    assert_eq!(forms::c1::FORM.words.len(), 16);
+    assert_eq!(forms::c1::FORM.words.len(), 18);
 }
 
 #[test]
@@ -464,4 +465,77 @@ fn every_scenario_sends_frames() {
         }
     }
     assert!(!scenarios::c1_cut().frames.is_empty());
+}
+
+/// The C1 form's refusal bit, word 17 and word 18 on a machine whose start-up status is 0x10.
+fn refusal_words(calls: impl FnOnce(&mut Machine)) -> (bool, u32, u32) {
+    let form = &forms::c1::FORM;
+    let mut machine = Machine::new();
+    machine.stage(form, 1, flag::LATCH, 0, 0);
+    machine.put(forms::c1::START_STATUS, 0x10);
+    machine.put_half(form.gate.machine2, 3);
+    calls(&mut machine);
+    let mut words = Vec::new();
+    for _ in 0..page_ticks(form) {
+        machine.advance_tick(false);
+        leaf::core0_tick(&mut machine, form);
+        words.push(machine.get(form.core0 + core0::WORD));
+    }
+    words.dedup();
+    let status = words[1];
+    (status & page::status::GUARD_REFUSED != 0, words[words.len() - 2], words[words.len() - 1])
+}
+
+fn page_ticks(form: &Form) -> u32 {
+    crate::channel::slots(form.words.len() as u32)
+}
+
+#[test]
+fn a_healthy_start_reports_three_backup_requests_and_no_refusal() {
+    let (refused, summary, caller) = refusal_words(|machine| {
+        scenarios::healthy_backup_writes(machine);
+        for _ in 0..20 {
+            scenarios::guard_call(machine, 0, 19, 1, 0x3311, None);
+        }
+    });
+    assert_eq!((refused, summary, caller), (false, 0x0003_0010, 0));
+}
+
+#[test]
+fn a_refused_backup_write_names_its_key_caller_and_the_request_count() {
+    for before in 0..4 {
+        let (refused, summary, caller) = refusal_words(|machine| {
+            for _ in 0..before {
+                scenarios::guard_call(machine, 0, 17, 1, 0x006a_5b34, None);
+            }
+            scenarios::guard_call(machine, 0, 17, 2, 0x0069_d048, Some(0x1f3c));
+        });
+        assert_eq!((refused, summary, caller), (true, 0x9200_1f10 | (before + 1) << 16, 0x0069_d048), "after {before} writes");
+    }
+}
+
+#[test]
+fn a_refusal_past_a_full_ring_keeps_its_caller_and_leaves_the_field_unknown() {
+    let (refused, summary, caller) = refusal_words(|machine| {
+        scenarios::healthy_backup_writes(machine);
+        let trace = forms::c1::GUARD_TRACE;
+        machine.put(trace + refusal::STATUS + refusal::RING_COMMITTED, refusal::RING_RECORDS);
+        scenarios::guard_call(machine, 0, 17, 9, 0x0069_d048, Some(0x1f3c));
+    });
+    assert_eq!((refused, summary, caller), (true, 0x1204_0010, 0x0069_d048));
+}
+
+#[test]
+fn the_latest_refusal_wins_across_entries_and_cores() {
+    let (refused, summary, caller) = refusal_words(|machine| {
+        scenarios::healthy_backup_writes(machine);
+        scenarios::guard_call(machine, 0, 18, 5, 0x006b_6430, Some(0x007c_bc28));
+        scenarios::guard_call(machine, 1, 3, 7, 0x006f_1000, Some(0x0000_0141));
+    });
+    assert_eq!((refused, summary, caller), (true, 0xc403_4110, 0x006f_1000));
+}
+
+#[test]
+fn an_absent_trace_reports_no_refusal() {
+    assert_eq!(refusal_words(|_| {}), (false, 0x10, 0));
 }

@@ -144,9 +144,11 @@ pub mod status {
     pub const CORE1_FAULT: u32 = 1 << 13;
     pub const CORE0_FAULT: u32 = 1 << 14;
     pub const LATCHED: u32 = 1 << 15;
-    /// The frame's cycle, modulo 128.
+    /// The frame's cycle, modulo 32.
     pub const CYCLE_SHIFT: u32 = 16;
-    pub const CYCLE_MASK: u32 = 0x7f;
+    pub const CYCLE_MASK: u32 = 0x1f;
+    /// The persistence guard refused a call (`xm1_trace_wire::guard_refusal::counts`).
+    pub const GUARD_REFUSED: u32 = 1 << 21;
     /// Word 4 (`core0::INTERRUPTED_PC`) as last sampled came from a nested tick.
     pub const INTERRUPTED_NESTED: u32 = 1 << 23;
     pub const PLAYED: u32 = 1 << 24;

@@ -1,4 +1,7 @@
--- | witness-decode [--exposure SECONDS] [--raw-times] SAMPLES | witness-decode --stores STORES.jsonl
+-- | witness-decode [--form c1] ..., where ... is one of the three forms below. A frame does not name its form;
+-- `--form c1` names the C1 form's refusal words (17 and 18), which are otherwise printed as words only.
+--
+-- witness-decode [--exposure SECONDS] [--raw-times] SAMPLES | witness-decode --stores STORES.jsonl
 --   | witness-decode --camera SCALE STORES.jsonl
 --
 -- SAMPLES holds lines "SECONDS LEVEL", one per video frame, LEVEL the lamp's lit share of the frame's exposure from 0
@@ -24,7 +27,7 @@ import Text.Printf (printf)
 
 main :: IO ()
 main = do
-  args <- getArgs
+  (c1, args) <- form <$> getArgs
   frames <- case args of
     ["--stores", path] -> framesOf . storeRuns <$> readStores path
     ["--camera", scale, path] | [(k, "")] <- reads scale, k > (0 :: Double) -> do
@@ -38,17 +41,20 @@ main = do
   let unit = streamUnit frames
       tick = tickOf frames
       kept = maybe frames (`onStream` frames) unit
-  mapM_ (frame tick kept) frames
+  mapM_ (frame c1 tick kept) frames
   mapM_ (\(u, ok) -> printf "calibration %.1f ms %s\n" (1000 * u) (if ok then "ok" else "parity")) (calibrationOf frames)
   putStrLn (maybe "unit none" (printf "unit %.2f ms" . (* 1000)) unit)
   putStrLn (maybe "tick unresolved" (printf "tick %.3f ms" . (* 1000)) tick)
   where
+    form = \case
+      "--form" : "c1" : rest -> (True, rest)
+      rest -> (False, rest)
     options reading = \case
       "--exposure" : seconds : rest | [(e, "")] <- reads seconds -> options reading {readingExposure = Just e} rest
       "--raw-times" : rest -> options reading {readingRefit = False} rest
       [path] -> Right (reading, path)
       _ -> Left "usage: witness-decode [--exposure SECONDS] [--raw-times] SAMPLES | witness-decode --stores STORES.jsonl"
-    frame tick kept f =
+    frame c1 tick kept f =
       putStrLn
         ( printf "frame %.3f %.1fms" (frameTime f) (1000 * frameUnit f)
             ++ maybe "" (\t -> printf " %dt" (round (frameUnit f / t) :: Int)) tick
@@ -57,10 +63,25 @@ main = do
             ++ (if f `elem` kept then "" else " off")
             ++ concatMap (\d -> ' ' : hex8 (decodedValue d) ++ (if decodedParity d then "" else "!")) (frameWords f)
             ++ code f
+            ++ guard c1 f
         )
     code f = case frameWords f of
       Decoded w True : _ | frameKind f `elem` [Fault, Nested] ->
         let c = faultCode w
          in printf " (task %d class %d core %d unit 0x%02x line %d)" (codeTask c) (codeClass c) (codeCore c) (codeUnit c) (codeLine c)
       _ -> ""
+    guard c1 f
+      | frameKind f /= Status = ""
+      | otherwise = refusedBit (frameWords f) ++ if c1 then refusal (drop 16 (frameWords f)) else ""
+    refusedBit = \case
+      Decoded w True : _ | guardRefused w -> " (guard refused)"
+      _ -> ""
+    refusal = \case
+      Decoded w True : rest ->
+        let r = refusalOf w (case rest of Decoded v True : _ -> v; _ -> 0)
+         in printf " (start status 0x%02x, backup requests %d of 3%s)" (startStatus r) (backupRequests r) (maybe "" call (refusedCall r))
+      _ -> ""
+    call (entry, core, field, caller) =
+      printf ", last refusal entry %d core %d field %s caller %s" entry core (maybe "unknown" (("0x" ++) . (`showHex` "")) field)
+        (if caller == 0 then "unread" else "0x" ++ hex8 caller) :: String
     hex8 w = let h = showHex w "" in replicate (8 - length h) '0' ++ h
