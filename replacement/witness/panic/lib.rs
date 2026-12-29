@@ -39,6 +39,9 @@ pub enum Unit {
     HeldSource36 = 0x18,
     HeldSource102 = 0x19,
     HeldTask = 0x1a,
+    // 0x1b and 0x1c are RT1's helper check and Thumb probe.
+    PropertyService = 0x1d,
+    RecordStore = 0x1e,
 }
 
 /// Lines of `Unit::Witness` panics that are not source lines.

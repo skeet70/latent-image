@@ -1,5 +1,5 @@
--- | The media route's two numbered stops on the staged bytes of its parent and of the route, and the two sender controls'
--- hooks on their images. The parent must loop where the route stops with its unit and line.
+-- | The numbered stops of the media route, the property service and the record store on staged bytes, and the two sender
+-- controls' hooks. The route's parent must loop where the route stops with its unit and line.
 module Main (main) where
 
 import Control.Monad (forM)
@@ -55,6 +55,14 @@ stopCases parent route = concat
   ++ [Case ("one-free-slot-" ++ title) boot 0xae18f4 [header, 1, 2] (openState 19) (ReturnsWith [(session, 2), (session + 12, 20), (session + 20 + 76, 0x77)])
      | (title, boot) <- [("parent", parent), ("route", route)]]
 
+-- | The stops of the property service and the record store, each reached from a caller in its own unit.
+settingsCases :: B.ByteString -> [Case]
+settingsCases boot =
+  [ Case "property-panic" boot 0x62e780 [] [] (StopsWith 0x62d108 0x1d 505)
+  , Case "settings-contract" boot 0x62e01c [] [] (StopsWith 0x62fbf8 0x1d 43)
+  , Case "record-range-past-end" boot 0x6ad734 [payload, 16, 12, 8] [] (StopsWith 0x6ad698 0x1e 409)
+  , Case "record-range-at-end" boot 0x6ad734 [payload, 16, 8, 8] [] (ReturnsWith []) ]
+
 -- | The hooks of the two sender controls. The loader's request and receive functions are replaced by returns.
 controlCases :: B.ByteString -> B.ByteString -> Either String [Case]
 controlCases held two = do
@@ -90,7 +98,7 @@ put at body boot = B.concat [B.take start boot, new, B.drop (start + B.length ne
 
 -- | Stock's routing body and services, the request entry, the loader, the controls' hooks and the file service.
 code :: [(Word32, Word32)]
-code = [(0x721108, 0x721848), (0x723c00, 0x724200), (0x725000, 0x725100), (0x73ac00, 0x73acc0), (0xacaa00, 0xacf700), (0xad2000, 0xad2200), (0xae0000, 0xaea000)]
+code = [(0x62c000, 0x630000), (0x6ad000, 0x6ae000), (0x721108, 0x721848), (0x723c00, 0x724200), (0x725000, 0x725100), (0x73ac00, 0x73acc0), (0xacaa00, 0xacf700), (0xad2000, 0xad2200), (0xae0000, 0xaea000)]
 
 -- | The session, the loader's BSS, the controls' state words and the message.
 memory :: [(Word32, Word32)]
@@ -137,14 +145,14 @@ holds c outcome = case ending c of
 
 main :: IO ()
 main = getArgs >>= \args -> case args of
-  [runner, parentBoot, routeBoot, heldBoot, twoBoot, directory] -> do
-    [parent, route, held, two] <- mapM (H.readRegular 0x2000000) [parentBoot, routeBoot, heldBoot, twoBoot]
+  [runner, parentBoot, routeBoot, heldBoot, twoBoot, settingsBoot, directory] -> do
+    [parent, route, held, two, settings] <- mapM (H.readRegular 0x2000000) [parentBoot, routeBoot, heldBoot, twoBoot, settingsBoot]
     controls <- either H.failH pure (controlCases held two)
-    let cases = stopCases parent route ++ controls
+    let cases = stopCases parent route ++ controls ++ settingsCases settings
     observed <- writeBatch (directory </> "cases") (map spec cases) >>= loadObservedBatch runner
     verdicts <- forM (zip cases observed) $ \(c, (_, outcome)) -> do
       putStrLn (name c ++ ": " ++ show (N.nativeStatus outcome) ++ (if holds c outcome then "" else "  FAIL " ++ show (N.lookupRegister N.Pc outcome, N.lookupRegister N.R0 outcome, N.lookupRegister N.R1 outcome)))
       pure (holds c outcome)
     H.ensure (and verdicts) "a stop or control case differs"
     putStrLn ("APP1 cases: " ++ show (length verdicts) ++ " pass")
-  _ -> H.failH "usage: app1-cases RUNNER PARENT_FFBOOT ROUTE_FFBOOT HELD_SENDER_FFBOOT TWO_CALLERS_FFBOOT SCRATCH_DIR"
+  _ -> H.failH "usage: app1-cases RUNNER PARENT_FFBOOT ROUTE_FFBOOT HELD_SENDER_FFBOOT TWO_CALLERS_FFBOOT SETTINGS_FFBOOT SCRATCH_DIR"

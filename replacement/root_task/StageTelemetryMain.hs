@@ -3,7 +3,7 @@ module Main (main) where
 
 import qualified ArmElf as E
 import Control.Monad (foldM, forM, forM_)
-import Data.Aeson (FromJSON (..), Value (Object), eitherDecodeStrict', encode, object, withObject, (.:), (.:?), (.=))
+import Data.Aeson (FromJSON (..), Value (Object), eitherDecodeStrict', encode, object, toJSON, withObject, (.:), (.:?), (.=))
 import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (Pair)
 import Data.Bits (complement, shiftL, shiftR, (.&.), (.|.))
@@ -30,6 +30,8 @@ import qualified Replacement.FixedImage.Record as R
 import qualified Replacement.Image5Load.Artifact as Image5
 import qualified Replacement.PlainLoad.Artifact as Plain
 import qualified Replacement.PlainOverlay.Unit as Overlay
+import qualified Replacement.PropertyService.Artifact as Property
+import qualified Replacement.PropertyService.Placement as Property
 import qualified Replacement.Record5Staging as Record5
 import qualified Replacement.RootTask.App1Controls as App1
 import qualified Replacement.RootTask.Artifact as Root
@@ -38,6 +40,7 @@ import qualified Replacement.RootTask.InPlace as InPlace
 import qualified Replacement.RootTask.NandGuards as Guards
 import qualified Replacement.RootTask.OperationLog as OperationLog
 import qualified Replacement.RootTask.RootImage as RootImage
+import qualified Replacement.RootTask.Settings as Settings
 import qualified Replacement.Saclac.RenderUnit as RenderUnit
 import qualified Replacement.RootTask.WitnessPlacement as Placement
 import Replacement.RootTask.WitnessPlacement (trapFill)
@@ -2877,15 +2880,75 @@ serviceChanges oldElf newElf parent = do
       else pure [Guards.Change (start + fromIntegral at) (U.word32At held at) (U.word32At wanted at)
         | at <- [0, 4 .. size - 4], U.word32At held at /= U.word32At wanted at]
 
--- | An APP1 stage: @changesOf@ over a parent that carries KD2's guards and still holds the settings extents stock. The
--- parent is any image with those bytes; the twin stays the parent's.
+-- | An APP1a stage: `stageInPlace` with the settings extents still stock.
 stageApp1 :: FilePath -> [Pair] -> B.ByteString -> (B.ByteString -> Either String [Guards.Change]) -> FilePath -> FilePath -> FilePath -> IO ()
-stageApp1 reportName fields image4 changesOf = stageColdChanges reportName TwinKeepsParent fields $ \parent -> do
+stageApp1 reportName fields image4 changesOf = stageInPlace reportName fields $ \parent -> do
   changes <- changesOf parent
-  let owned = InPlace.applyChanges parent changes
-  Guards.guardsHeld owned
-  InPlace.keepsStock [(low, atOffset image4 (low - 0x61c400) (fromIntegral (high - low))) | (low, high) <- InPlace.settingsExtents] owned
-  pure ([], changes)
+  InPlace.keepsStock [(low, atOffset image4 (low - 0x61c400) (fromIntegral (high - low))) | (low, high) <- InPlace.settingsExtents] (InPlace.applyChanges parent changes)
+  pure changes
+
+-- | @changesOf@ over a parent that carries KD2's guards, which the result still holds. The twin stays the parent's.
+stageInPlace :: FilePath -> [Pair] -> (B.ByteString -> Either String [Guards.Change]) -> FilePath -> FilePath -> FilePath -> IO ()
+stageInPlace reportName fields changesOf bootPath sysPath twinPath = do
+  refuseControlParent bootPath
+  stageColdChanges reportName TwinKeepsParent fields (\parent -> do
+    changes <- changesOf parent
+    Guards.guardsHeld (InPlace.applyChanges parent changes)
+    pure ([], changes)) bootPath sysPath twinPath
+
+-- | Refuses an image staged from a control: a control's report is beside it or in its lineage.
+refuseControlParent :: FilePath -> IO ()
+refuseControlParent bootPath = do
+  found <- map fst <$> parentLineage (takeDirectory bootPath)
+  H.ensure (not (any ("control-sd.json" `isSuffixOf`) found)) "the parent is a control image"
+
+-- | Places the owned property service over the getter's and setter's retired bodies, trapped where it leaves them empty.
+-- @prefix@ names its linked `.bin`, `.symbols` and `.elf`.
+stageColdProperty :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdProperty datPath analysis prefix bootPath sysPath twinPath = do
+  (dat, stock) <- settingsStock datPath analysis
+  linked <- H.readRegular (Property.carrierBytes Property.stage4Carrier) (prefix ++ ".bin")
+  symbols <- H.readRegular 0x10000 (prefix ++ ".symbols")
+  elf <- H.readRegular 0x1000000 (prefix ++ ".elf")
+  let image which = case [bytes | (label, _, bytes) <- Settings.stockImages stock, label == which] of
+        [bytes] -> pure bytes
+        _ -> H.failH "a stock image is missing"
+      admitted' = either (H.failH . show) pure
+  [loaderA, loaderB, image5, plain, image2] <- mapM image [Property.ScanLoaderA, Property.ScanLoaderB, Property.ScanImage5, Property.ScanPlain, Property.ScanImage2]
+  source <- admitted' (Property.canonicalSource dat (Settings.stockImage4 stock) loaderA loaderB image5 plain image2)
+  artifact <- admitted' (Property.derivePublicArtifact Property.ProductionArtifact (Property.sourceProperties source) Property.stage4Carrier (Property.ArtifactInput linked symbols elf))
+  staged <- admitted' (Property.stageNativeImage4 Property.AdmittedRetirement source artifact)
+  placed <- checked (Settings.propertyPlaced (Settings.stockImage4 stock) (Property.stagedBytes staged))
+  stageInPlace "cold-property-sd.json" (("linked_sha256" .= sha linked) : placedFields placed)
+    (placeUnreferenced (Settings.propertyReferences stock) placed) bootPath sysPath twinPath
+
+-- | Places the owned record store over stock's record service and its retired RAM.
+stageColdRecords :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdRecords datPath analysis prefix bootPath sysPath twinPath = do
+  (_, stock) <- settingsStock datPath analysis
+  linked <- H.readRegular 0x1e60 (prefix ++ ".bin")
+  symbols <- H.readRegular 0x10000 (prefix ++ ".symbols")
+  placed <- checked (Settings.recordsPlaced (Settings.stockImage4 stock) linked symbols)
+  stageInPlace "cold-record-store-sd.json" (("linked_sha256" .= sha linked) : placedFields placed)
+    (placeUnreferenced (Settings.recordReferences stock) placed) bootPath sysPath twinPath
+
+-- | `InPlace.placeOver`, refused when the parent refers into the retired regions where stock does not.
+placeUnreferenced :: (B.ByteString -> [String]) -> [InPlace.Placed] -> B.ByteString -> Either String [Guards.Change]
+placeUnreferenced references placed parent = case references parent of
+  [] -> InPlace.placeOver placed parent
+  found -> Left ("the parent refers into the retired regions:\n" ++ unlines (take 20 found))
+
+-- | The update container and the images under the analysis directory.
+settingsStock :: FilePath -> FilePath -> IO (B.ByteString, Settings.Stock)
+settingsStock datPath analysis = do
+  dat <- H.readRegular 0x4000000 datPath
+  images <- forM
+    [ (Property.ScanLoaderA, 0x40000, "decode/loader-40000.bin"), (Property.ScanLoaderB, 0xd0000, "decode/loader-d0000.bin")
+    , (Property.ScanImage2, 0x130000, "filmsim/id2-00130000.bin"), (Property.ScanImage4, 0x61c400, "lz/id4-0061c400.bin")
+    , (Property.ScanImage5, 0xbf1a00, "lz/id5-00bf1a00.bin"), (Property.ScanPlain, 0x1100000, "decode/img6-01100000.bin") ]
+    (\(label, base, name) -> (,,) label base <$> H.readRegular 0x800000 (analysis </> name))
+  image4 <- canonicalImage4 (analysis </> "lz/id4-0061c400.bin")
+  pure (dat, Settings.Stock image4 images)
 
 canonicalImage4 :: FilePath -> IO B.ByteString
 canonicalImage4 path = do
@@ -3006,6 +3069,9 @@ writeAllStock image4Path plainPath unitPath twinPath = do
   twin <- H.readRegular 0x2000000 twinPath
   ensureStockLoader twin
   checked (InPlace.keepsStock (InPlace.stockSpans image4 plain unit) twin)
+  refuseControlParent twinPath
+  manifest <- B.readFile (takeDirectory twinPath </> "cold-display-sd.json") >>= checked . eitherDecodeStrict'
+  H.ensure (KM.lookup "stock_role_ffboot_sha256" manifest == Just (toJSON (sha twin))) "the image is not its directory's recorded stock role"
   changes <- forM loaderEntries $ \(pc, old, _) -> do
     word <- checked (branch Jump pc old)
     pure (pc, U.putWord32 word, stockLoaderEntry)
@@ -3019,6 +3085,7 @@ writeAllStock image4Path plainPath unitPath twinPath = do
 -- body with stock's constructor, request and wait at their entries, and its own build id.
 stageColdLoader :: FilePath -> FilePath -> FilePath -> IO ()
 stageColdLoader bootPath sysPath prefix = do
+  refuseControlParent bootPath
   parent <- H.readRegular 0x2000000 bootPath
   sys <- H.readRegular 4096 sysPath
   flat <- H.readRegular 0x10000 (prefix ++ ".bin")
@@ -3415,6 +3482,8 @@ main = getArgs >>= \args -> case args of
   ["cold-numbering", image4, elf, symbols, parentBoot, parentSys, twin] -> stageColdNumbering image4 elf symbols parentBoot parentSys twin
   ["cold-machines", image4, plain, unit, elf, parentBoot, parentSys, twin] -> stageColdMachines image4 plain unit elf parentBoot parentSys twin
   ["cold-app1-control", name, symbols, parentBoot, parentSys] | Just control <- App1.parseControl name -> stageApp1Control control symbols parentBoot parentSys
+  ["cold-property", dat, analysis, prefix, parentBoot, parentSys, twin] -> stageColdProperty dat analysis prefix parentBoot parentSys twin
+  ["cold-record-store", dat, analysis, prefix, parentBoot, parentSys, twin] -> stageColdRecords dat analysis prefix parentBoot parentSys twin
   ["all-stock", image4, plain, unit, twin] -> writeAllStock image4 plain unit twin
   ["cold-loader", parentBoot, parentSys, prefix] -> stageColdLoader parentBoot parentSys prefix
   ["cold-root-image", "soak", parentBoot, parentSys, prefix] -> stageColdRootImage RootImage.Soak RootImage.RestoringExit parentBoot parentSys prefix
