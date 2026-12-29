@@ -7,13 +7,15 @@ module Replacement.RootTask.HelperCheck
   , runSpace
   , checkBlock
   , checkRows
+  , Control (..)
+  , controlChanges
   ) where
 
 import Control.Monad (forM_, unless)
 import qualified Data.ByteString as B
 import Data.Word (Word32)
 import Numeric (showHex)
-import Replacement.RootTask.NandGuards (guardsPublished, jump, wordAt)
+import Replacement.RootTask.NandGuards (Change (..), guardsPublished, jump, wordAt)
 import Replacement.RootTask.WitnessPlacement (checkWitnessPatches, coreGateWords)
 
 -- | `Bank` and `Tables` replace the parent's witness; the rest is new.
@@ -89,3 +91,27 @@ checkRows boot runs = do
     slice :: Word32 -> Word32 -> B.ByteString
     slice start bytes = B.take (fromIntegral bytes) (B.drop (fromIntegral start) boot)
     check ok message = unless ok (Left message)
+
+-- | A fault the check must report in the emulator.
+data Control
+  = LoaderACompare B.ByteString  -- ^ helper 34 wrong; the bytes are the seeded mutants' loader A memory run
+  | ProbeWithoutIt  -- ^ the Thumb probe's `itttee` as a `nop`
+
+-- | The control's words over an image `checkRows` changed.
+controlChanges :: Control -> B.ByteString -> Either String [Change]
+controlChanges control boot = do
+  media <- jump (runAddress MediaHook) (runAddress Check)
+  unless (wordAt boot (runAddress MediaHook) == media) (Left "the control's parent does not run the helper check")
+  case control of
+    LoaderACompare run -> do
+      unless (B.length run == fromIntegral (memoryEnd - memoryStart)) (Left "the mutants' run does not span loader A's memory helpers")
+      case [change at (wordAt run (at - memoryStart)) | at <- [compareStart, compareStart + 4 .. compareEnd - 4]] of
+        changes | any (\c -> changeOld c /= changeNew c) changes -> Right [c | c <- changes, changeOld c /= changeNew c]
+        _ -> Left "loader A already holds the mutant"
+    ProbeWithoutIt -> do
+      unless (wordAt boot probeIt == 0xbf072801) (Left "the probe's IT instruction is not where the control expects it")
+      Right [change probeIt 0xbf002801]
+  where
+    change at new = Change at (wordAt boot at) new
+    probeIt = runAddress Probe + 0x50
+    (memoryStart, compareStart, compareEnd, memoryEnd) = (0x43550, 0x435ac, 0x435e0, 0x43604) :: (Word32, Word32, Word32, Word32)
