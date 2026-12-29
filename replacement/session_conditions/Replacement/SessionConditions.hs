@@ -12,25 +12,34 @@ module Replacement.SessionConditions
   , ValueName (..)
   , Window (..)
   , Pass (..)
+  , ReadFault (..)
+  , Profile (..)
+  , SettingRow (..)
+  , LensCommunication (..)
   , Outcome (..)
+  , Refusal (..)
   , readTable
   , planWindows
   , planJson
   , captureName
   , loadPasses
   , decodePass
-  , passMet
+  , refusals
   , overrideCells
   , overrideArmed
   , operationLogCells
   , OperationLogItem
   , OperationLogPath (..)
-  , OperationLogReadFault (..)
+  , OperationLogFault (..)
   , parseOperationLogItem
   , operationLogItemByte
   , operationLogClosed
   , operationLogOpens
   , operationLogUnnamedBits
+  , lensComCells
+  , lensAbsentBaseline
+  , startupModeCells
+  , updateScreen
   , bootEndReminder
   ) where
 
@@ -39,11 +48,12 @@ import qualified Data.Aeson as Aeson
 import Data.Bits (bit, complement, shiftL, shiftR, testBit, (.&.), (.|.))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as BL
-import Data.List (intercalate, sort)
+import Data.List (intercalate)
 import qualified Data.Map.Strict as M
+import Data.Maybe (catMaybes)
 import Data.Word (Word32, Word8)
 import Numeric (readHex, showHex)
-import System.Directory (doesDirectoryExist, listDirectory)
+import System.Directory (doesDirectoryExist, doesFileExist, listDirectory)
 import System.FilePath ((</>))
 
 data ValueName = ValueName {valueNumber :: Int, valueName :: String, valueState :: String} deriving (Eq, Show)
@@ -129,7 +139,7 @@ planWindows table =
     : [ Window (imageAddress table n + fromIntegral low) (high - low + 1)
           ("profile image " ++ show n ++ " bytes 0x" ++ showHex low "" ++ "..0x" ++ showHex high "" ++ ": " ++ names)
       | n <- [0, 1 :: Int] ]
-    ++ [ Window address bytes purpose | (address, bytes, purpose) <- overrideCells ++ operationLogCells ]
+    ++ [ Window address bytes purpose | (address, bytes, purpose) <- overrideCells ++ operationLogCells ++ lensComCells ++ startupModeCells ]
   where
     (low, high) = span' table
     names = intercalate "; " [settingName s ++ " (0x" ++ showHex (settingId s) "" ++ ")" | s <- tableSettings table]
@@ -141,7 +151,7 @@ planWindows table =
 overrideCells :: [(Word32, Int, String)]
 overrideCells =
   [ (0x00956b8c, 4, "auto-power-off override: ui_input_settings +0x354 (armed at 1)")
-  , (0x009500ec, 4, "auto-power-off override: frame_policy +0xbb6c (armed at 3)")
+  , (0x009500ec, 4, "UI startup mode: frame_policy +0xbb6c (8 = firmware-update screen; auto-power-off override armed at 3)")
   , (0x0096b465, 1, "auto-power-off skip: xm1_ui_delay_state +0x65 (no timer at 1)")
   ]
 
@@ -177,19 +187,17 @@ pathBit path = case path of
   SwitchOff -> 2
   KeyCombination -> 3
 
-data OperationLogReadFault
-  = ReadMissing
-  | ReadLength Word32 Int  -- ^ window address, bytes read
+data OperationLogFault
+  = ItemUnread
   | BaseMoved Word32  -- ^ the configuration base the camera holds
   deriving (Eq, Show)
 
 -- | The item from the base-pointer window and the 0x41acda64 dump.
-parseOperationLogItem :: B.ByteString -> B.ByteString -> Either OperationLogReadFault OperationLogItem
-parseOperationLogItem base dump
-  | B.length base /= 4 = Left (ReadLength 0x0096ca50 (B.length base))
-  | littleEndian base /= configurationBase = Left (BaseMoved (littleEndian base))
-  | B.length dump /= operationLogDumpBytes = Left (ReadLength operationLogDump (B.length dump))
-  | otherwise = Right (OperationLogItem (B.index dump 2))
+parseOperationLogItem :: Maybe B.ByteString -> Maybe B.ByteString -> Either OperationLogFault OperationLogItem
+parseOperationLogItem baseWindow dumpWindow = case (littleEndian <$> baseWindow, dumpWindow) of
+  (Just base, _) | base /= configurationBase -> Left (BaseMoved base)
+  (Just _, Just dump) | B.length dump == operationLogDumpBytes -> Right (OperationLogItem (B.index dump 2))
+  _ -> Left ItemUnread
 
 operationLogItemByte :: OperationLogItem -> Word8
 operationLogItemByte (OperationLogItem byte) = byte
@@ -208,6 +216,36 @@ operationLogUnnamedBits (OperationLogItem byte) = byte .&. complement (foldr ((.
 littleEndian :: B.ByteString -> Word32
 littleEndian = B.foldr (\byte rest -> rest `shiftL` 8 .|. fromIntegral byte) 0
 
+-- | Lens communication (queue 98; x70view c44204c8c1 tu_006b7a8c.c, bytes): its state and three previous states, its
+-- last message header and its link transfer queue. State 1 answers locally; state 2, the open link, is entered only
+-- from state 1 by a received 0x7200.
+lensComCells :: [(Word32, Int, String)]
+lensComCells =
+  [ (0x00973760, 16, "lens communication state and previous states (1 local answers, 2 link open; machine 0x6b9b8c)")
+  , (0x0091a548, 4, "lens communication last message header: opcode halfword, sender byte, queue byte (diagnostic)")
+  , (0x009738b8, 12, "lens link transfer queue: head, tail, count (filled only in state 2)")
+  ]
+
+data LensCommunication = LensCommunication
+  { lensState :: Word32
+  , lensPrevious :: [Word32]
+  , lensQueue :: [Word32]  -- ^ head, tail, count
+  } deriving (Eq, Show)
+
+-- | State 1, no recorded state 2, and an empty transfer queue.
+lensAbsentBaseline :: LensCommunication -> Bool
+lensAbsentBaseline lens = lensState lens == 1 && 2 `notElem` lensPrevious lens && all (== 0) (lensQueue lens)
+
+-- | The UI's pending startup mode; the mode itself is the second override cell. The power-on classifier
+-- `ui_frame_set_bf10` (exact C, x70view c44204c8c1 `ui_record_state_bodies_2_exact3.c`) sets mode 8, the
+-- firmware-update screen, only with input 9 held at power-on.
+startupModeCells :: [(Word32, Int, String)]
+startupModeCells = [(0x009500f8, 4, "UI pending startup mode: frame_policy +0xbb78 (8 = firmware-update screen)")]
+
+-- | Whether the startup mode or the pending one reads 8.
+updateScreen :: Outcome -> Bool
+updateScreen outcome = Just 8 `elem` [outcomeStartupMode outcome, outcomeStartupPending outcome]
+
 imageAddress :: Table -> Int -> Word32
 imageAddress table n = imagesBase table + imagesStride table * fromIntegral n
 
@@ -224,77 +262,121 @@ captureName :: Int -> Word32 -> FilePath
 captureName pass address = "ram" </> (replicate (3 - length digits) '0' ++ digits ++ "-" ++ drop 2 (hex8 address) ++ ".bin")
   where digits = show pass
 
--- | One pass's windows, in `planWindows` order.
-newtype Pass = Pass [B.ByteString]
+-- | One pass's captures by address, at whatever length they were read.
+newtype Pass = Pass (M.Map Word32 B.ByteString)
 
--- | Every pass in a read-ram output directory: each holds all plan windows at their lengths.
+data ReadFault = ReadMissing | ReadLength Int deriving (Eq, Show)
+
+-- | Every pass in a read-ram output directory, holding the plan windows that were captured.
 loadPasses :: Table -> FilePath -> IO [(Int, Pass)]
 loadPasses table dir = do
   present <- doesDirectoryExist (dir </> "ram")
   if not present then fail (dir ++ ": no ram/ captures") else pure ()
   files <- listDirectory (dir </> "ram")
-  let passNumbers = sort (M.keys (M.fromList [(n, ()) | file <- files, Just n <- [passOf file]]))
+  let passNumbers = M.keys (M.fromList [(n, ()) | file <- files, Just n <- [passOf file]])
   if null passNumbers then fail (dir ++ ": no ram/ captures") else pure ()
-  mapM (\n -> (,) n . Pass <$> mapM (load n) (planWindows table)) passNumbers
+  mapM (\n -> (,) n . Pass . M.fromList . catMaybes <$> mapM (load n . windowAddress) (planWindows table)) passNumbers
   where
     passOf file = case break (== '-') file of
       (digits, '-' : _) | length digits == 3, all (`elem` ['0' .. '9']) digits -> Just (read digits)
       _ -> Nothing
-    load n w = do
-      let path = dir </> captureName n (windowAddress w)
-      bytes <- B.readFile path
-      if B.length bytes == windowLength w then pure bytes else fail (path ++ ": " ++ show (B.length bytes) ++ " bytes, plan says " ++ show (windowLength w))
+    load n address = do
+      let path = dir </> captureName n address
+      captured <- doesFileExist path
+      if captured then Just . (,) address <$> B.readFile path else pure Nothing
 
-data Outcome = Outcome
-  { outcomeSelector :: Word32
-  , outcomeImage :: Int
-  , outcomeRows :: [(Setting, Word8, Int, Int, Either String ValueName, Bool)]
-    -- ^ setting, active byte, active value, other image's value, its name, whether it is as required
-  , outcomeOverride :: (Word32, Word32, Word32)  -- ^ the three override cells, in `overrideCells` order
-  , outcomeOperationLog :: Either OperationLogReadFault OperationLogItem
-  , outcomeOperationLogLatch :: Maybe Word32
+data SettingRow = SettingRow
+  { rowSetting :: Setting
+  , rowByte :: Word8
+  , rowValue :: Int
+  , rowOther :: Int  -- ^ the other image's value
+  , rowName :: Either String ValueName
+  , rowMet :: Bool
   } deriving (Show)
 
+data Profile = Profile {profileSelector :: Word32, profileImage :: Int, profileRows :: [SettingRow]} deriving (Show)
+
+-- | A pass decoded. A value whose windows were not read whole is absent, and `outcomeReadFaults` names them.
+data Outcome = Outcome
+  { outcomeReadFaults :: [(Window, ReadFault)]
+  , outcomeProfile :: Maybe Profile
+  , outcomeOverride :: Maybe (Word32, Word32, Word32)  -- ^ the three override cells, in `overrideCells` order
+  , outcomeOperationLog :: Either OperationLogFault OperationLogItem
+  , outcomeOperationLogLatch :: Maybe Word32
+  , outcomeLens :: Maybe LensCommunication
+  , outcomeLensHeader :: Maybe Word32
+  , outcomeStartupMode :: Maybe Word32
+  , outcomeStartupPending :: Maybe Word32
+  } deriving (Show)
+
+-- | A reason the SD boot must not follow this pre-read.
+data Refusal
+  = RefusedRead Window ReadFault
+  | RefusedSetting Setting
+  | RefusedOperationLog
+  | RefusedLens
+  | RefusedUpdateScreen
+  deriving (Eq, Show)
+
+refusals :: Outcome -> [Refusal]
+refusals outcome =
+  [RefusedRead window fault | (window, fault) <- outcomeReadFaults outcome]
+    ++ [RefusedSetting (rowSetting row) | Just profile <- [outcomeProfile outcome], row <- profileRows profile, not (rowMet row)]
+    ++ [RefusedOperationLog | logRefused]
+    ++ [RefusedLens | Just lens <- [outcomeLens outcome], not (lensAbsentBaseline lens)]
+    ++ [RefusedUpdateScreen | updateScreen outcome]
+  where
+    logRefused = case outcomeOperationLog outcome of
+      Right item -> not (operationLogClosed item)
+      Left (BaseMoved _) -> True
+      Left ItemUnread -> False
+
 -- | Whether FUN_00d0bf78 would arm its 30 s auto-power-off delay regardless of the setting.
-overrideArmed :: Outcome -> Bool
-overrideArmed outcome = case outcomeOverride outcome of
-  (input, mode, skip) -> input == 1 && mode == 3 && skip /= 1
+overrideArmed :: (Word32, Word32, Word32) -> Bool
+overrideArmed (input, mode, skip) = input == 1 && mode == 3 && skip /= 1
 
 decodePass :: Table -> Pass -> Outcome
-decodePass table (Pass windows) = Outcome selector active (map row (tableSettings table)) override operationLog latch
+decodePass table (Pass captures) = Outcome
+  { outcomeReadFaults = [(window, fault) | window <- windows, Just fault <- [faultOf window]]
+  , outcomeProfile = profile <$> cell (selectorAddress table) <*> image 0 <*> image 1
+  , outcomeOverride = (,,) <$> cell 0x00956b8c <*> cell 0x009500ec <*> cell 0x0096b465
+  , outcomeOperationLog = parseOperationLogItem (whole 0x0096ca50) (whole operationLogDump)
+  , outcomeOperationLogLatch = cell 0x4167780c
+  , outcomeLens = lens =<< ((,) <$> whole 0x00973760 <*> whole 0x009738b8)
+  , outcomeLensHeader = cell 0x0091a548
+  , outcomeStartupMode = cell 0x009500ec
+  , outcomeStartupPending = cell 0x009500f8
+  }
   where
-    (selectorBytes, images, cells) = case windows of
-      s : i0 : i1 : rest -> (s, [i0, i1], rest)
-      _ -> (B.empty, [], [])
-    selector = littleEndian selectorBytes
-    override = case cells of
-      input : mode : skip : _ -> (littleEndian input, littleEndian mode, littleEndian skip)
-      _ -> (0, 0, 0)
-    (operationLog, latch) = case drop 3 cells of
-      base : dump : latchBytes : _ -> (parseOperationLogItem base dump, Just (littleEndian latchBytes))
-      _ -> (Left ReadMissing, Nothing)
-    active = if selector == selectorImage0 table then 0 else 1
+    windows = planWindows table
+    complete = M.fromList
+      [(windowAddress w, bytes) | w <- windows, Just bytes <- [M.lookup (windowAddress w) captures], B.length bytes == windowLength w]
+    faultOf w = case M.lookup (windowAddress w) captures of
+      Nothing -> Just ReadMissing
+      Just bytes | B.length bytes /= windowLength w -> Just (ReadLength (B.length bytes))
+      _ -> Nothing
+    whole address = M.lookup address complete
+    cell address = littleEndian <$> whole address
+    wordsOf bytes = [littleEndian (B.take 4 (B.drop at bytes)) | at <- [0, 4 .. B.length bytes - 4]]
+    lens (states, queue) = case wordsOf states of
+      state : previous -> Just (LensCommunication state previous (wordsOf queue))
+      [] -> Nothing
     (low, _) = span' table
-    byteIn n s = B.index (images !! n) (settingByte s - low)
-    field s b = (fromIntegral b `shiftR` settingShift s) .&. ((1 `shiftL` settingWidth s) - 1)
-    row s =
-      let b = byteIn active s
-          value = field s b
+    image n = whole (imageAddress table n + fromIntegral low)
+    profile selector image0 image1 =
+      let active = if selector == selectorImage0 table then 0 else 1
+          (current, other) = if active == 0 then (image0, image1) else (image1, image0)
+      in Profile selector active (map (row current other) (tableSettings table))
+    row current other s =
+      let byteIn bytes = B.index bytes (settingByte s - low)
+          field b = (fromIntegral b `shiftR` settingShift s) .&. ((1 `shiftL` settingWidth s) - 1)
+          value = field (byteIn current)
           named = case [v | v <- settingValues s, valueNumber v == value] of
             v : _ -> Right v
             [] -> Left "value outside the mapping"
           ok = settingConfirmed s && either (const False) ((== settingRequired s) . valueState) named
-      in (s, b, value, field s (byteIn (1 - active) s), named, ok)
+      in SettingRow s (byteIn current) value (field (byteIn other)) named ok
 
--- | Every setting as required and the operation log closed.
-passMet :: Outcome -> Bool
-passMet outcome = all (\(_, _, _, _, _, ok) -> ok) (outcomeRows outcome) && either (const False) operationLogClosed (outcomeOperationLog outcome)
-
--- | How the stock pre-read boot must end. A battery pull during stock's power-off write leaves a
--- block the C1 map build repairs with an erase and programs the lock refuses, which ends the
--- session at the first read (C1Writers writers.md, boot repair).
+-- | The verification boot must not commit settings or change the header used to start the SD boot.
 bootEndReminder :: String
-bootEndReminder =
-  "End this stock boot by removing the battery at the idle shooting screen, or by a power-off that has fully completed; \
-  \never pull the battery while the camera is powering off (a cut power-off write leaves a block C1 cannot repair, \
-  \and the session would end at the first read)."
+bootEndReminder = "End this read-only stock boot by removing the battery at the idle shooting screen. Do not use the power switch."
