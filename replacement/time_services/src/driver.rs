@@ -64,14 +64,15 @@ impl ServiceTask {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DelayWaitError<E> { Creation(SemaphoreWord), Schedule(E), Wait(xm1_kernel::Error) }
 
-pub struct DelayWaiter { semaphore: Cell<Option<SemaphoreWord>> }
+/// A task's delay semaphore; creation word 0 is none.
+pub struct DelayWaiter { semaphore: Cell<SemaphoreWord> }
 impl DelayWaiter {
-    pub const fn new() -> Self { Self { semaphore: Cell::new(None) } }
-    pub fn semaphore(&self) -> Option<SemaphoreWord> { self.semaphore.get() }
+    pub const fn new() -> Self { Self { semaphore: Cell::new(SemaphoreWord::from_creation_word(0)) } }
+    pub fn semaphore(&self) -> Option<SemaphoreWord> { Some(self.semaphore.get()).filter(|word| word.word() != 0) }
     pub fn wait<B: Backend, E>(&self, cx: &mut TaskContext<'_, B>, schedule: impl FnOnce() -> Result<(), E>) -> Result<(), DelayWaitError<E>> {
         let cached = {
             let _lock = cx.lock_cores();
-            self.semaphore.get().filter(|word| word.word() != 0)
+            self.semaphore()
         };
         let (semaphore, creation_failed) = match cached {
             Some(word) => (word, false),
@@ -79,7 +80,7 @@ impl DelayWaiter {
                 let word = SemaphoreWord::create_binary(cx);
                 {
                     let _lock = cx.lock_cores();
-                    self.semaphore.set(Some(word));
+                    self.semaphore.set(word);
                 }
                 (word, !word.created())
             }

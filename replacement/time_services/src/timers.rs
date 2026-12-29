@@ -7,10 +7,8 @@ use core::num::NonZeroU32;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Milliseconds(pub u32);
 impl Milliseconds {
-    fn ticks(self) -> u32 {
-        let scaled = u64::from(self.0) * 2;
-        ((scaled + 4) / 5).max(1) as u32
-    }
+    /// Timer interrupts, 2.5 ms each, rounded up.
+    fn ticks(self) -> u32 { (self.0 / 5 * 2 + (self.0 % 5 * 2).div_ceil(5)).max(1) }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -39,6 +37,7 @@ impl SlotIndex {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u32)]
 pub enum Repeat { Once, Periodic }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error { Uninitialized, Exhausted, Backend(i32) }
@@ -48,11 +47,13 @@ impl Error {
     }
 }
 
+/// Zeroed memory is a free slot.
 #[derive(Clone, Copy)]
+#[repr(u32)]
 enum Slot<C: Copy> {
-    Free,
-    Claimed,
-    Active { next: u32, reload: u32, repeat: Repeat, callback: Option<C> },
+    Free = 0,
+    Active { next: u32, reload: u32, repeat: Repeat, callback: Option<C> } = 1,
+    Claimed = 2,
 }
 
 pub trait TimerPorts<C: Copy> {
@@ -62,6 +63,7 @@ pub trait TimerPorts<C: Copy> {
     fn invoke(&mut self, callback: C);
 }
 
+#[repr(C)]
 pub struct Timers<C: Copy> {
     initialized: Cell<bool>,
     slots: [Cell<Slot<C>>; 32],
@@ -73,6 +75,8 @@ impl<C: Copy> Timers<C> {
     pub const fn new() -> Self {
         Self { initialized: Cell::new(false), slots: [const { Cell::new(Slot::Free) }; 32] }
     }
+
+    pub fn initialized(&self) -> bool { self.initialized.get() }
 
     pub fn initialize(&self) -> Result<(), Error> {
         if self.initialized.replace(true) { Err(Error::Uninitialized) } else { Ok(()) }
@@ -149,29 +153,25 @@ impl DelayTask {
     }
     pub const fn get(self) -> u8 { self.0 }
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DelayProgress { Idle, Waiting(u32), Complete }
-
+/// Expiries left before each waiting task's delay ends.
 pub struct Delays {
-    tasks: [Cell<DelayProgress>; 104],
+    tasks: [Cell<Option<NonZeroU32>>; 104],
 }
 impl Default for Delays { fn default() -> Self { Self::new() } }
 impl Delays {
-    pub const fn new() -> Self { Self { tasks: [const { Cell::new(DelayProgress::Idle) }; 104] } }
+    pub const fn new() -> Self { Self { tasks: [const { Cell::new(None) }; 104] } }
     pub fn begin(&self, task: DelayTask, period: Milliseconds, timer_running: bool) {
         let extra = u32::from(period.0 != 0 && timer_running);
-        self.tasks[usize::from(task.0 - 1)].set(DelayProgress::Waiting(period.ticks() + extra));
+        self.tasks[usize::from(task.0 - 1)].set(NonZeroU32::new(period.ticks() + extra));
     }
     pub fn tick(&self, mut complete: impl FnMut(DelayTask)) -> bool {
         let mut had_waiter = false;
         for (index, task) in self.tasks.iter().enumerate() {
-            if let DelayProgress::Waiting(remaining) = task.get() {
+            if let Some(remaining) = task.get() {
                 had_waiter = true;
-                let remaining = remaining.saturating_sub(1);
-                if remaining == 0 {
-                    complete(DelayTask(index as u8 + 1));
-                    task.set(DelayProgress::Complete);
-                } else { task.set(DelayProgress::Waiting(remaining)); }
+                let remaining = NonZeroU32::new(remaining.get() - 1);
+                if remaining.is_none() { complete(DelayTask(index as u8 + 1)); }
+                task.set(remaining);
             }
         }
         had_waiter

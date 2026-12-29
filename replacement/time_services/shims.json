@@ -50,7 +50,6 @@
             "xm1_time_delay_fault",
             "xm1_time_delay_post_fault",
             "xm1_time_expiry_callback",
-            "xm1_time_owned_expiry_callback",
             "xm1_time_timer_callback",
             "xm1_time_timer_post_fault"
           ],

@@ -1,5 +1,5 @@
 load("//build-support:rust_source_boundary.bzl", "rust_source_boundary_test")
-load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_host_test", "xm1_rust_rlib")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_host_test", "xm1_rust_rlib", "xm1_rust_staticlib")
 load("@rules_haskell//haskell:defs.bzl", "haskell_binary")
 
 package(default_visibility = ["//visibility:public"])
@@ -73,6 +73,28 @@ xm1_rust_elf(
     entry = "xm1_time_initialize",
     link_script = ":linker-script",
     extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
+    link_map = True,
+)
+
+xm1_rust_staticlib(
+    name = "in-place-rust",
+    src = "in_place.rs",
+    crate_name = "xm1_time_services_in_place",
+    rustc_flags = ["-C", "jump-tables=no", "-C", "lto=fat", "-C", "llvm-args=-inline-threshold=75"],
+    rlib_deps = {
+        "xm1_time_services": ":arm",
+        "xm1_kernel": "//replacement/kernel:arm",
+        "xm1_witness_panic": "//replacement/witness:panic",
+    },
+)
+
+xm1_rust_elf(
+    name = "in-place-image",
+    rust_staticlib = ":in-place-rust",
+    asm_srcs = ["entries.S"],
+    entry = "xm1_time_initialize",
+    link_script = "in-place.ld",
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs", "-Wl,--enable-non-contiguous-regions", "-Wl,--icf=all"],
     link_map = True,
 )
 

@@ -54,7 +54,7 @@ impl SemaphoreId {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SemaphoreWord(u32);
 impl SemaphoreWord {
-    pub(crate) const fn from_creation_word(word: u32) -> Self { Self(word) }
+    pub const fn from_creation_word(word: u32) -> Self { Self(word) }
     pub const fn word(self) -> u32 { self.0 }
     pub const fn created(self) -> bool { (self.0 as i32) > 0 }
     pub fn id(self) -> Result<SemaphoreId, Error> {

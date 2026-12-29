@@ -41,6 +41,8 @@ pub enum Unit {
     HeldTask = 0x1a,
     /// Root's separate image. `RT1Check` holds 0x1b and 0x1c.
     SaclacRoot = 0x1f,
+    /// Needs the witness bank with the 6-bit unit field.
+    TimeServices = 0x20,
 }
 
 /// Lines of `Unit::Witness` panics that are not source lines.
