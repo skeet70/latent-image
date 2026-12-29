@@ -2983,11 +2983,17 @@ stageInPlace reportName fields changesOf bootPath sysPath twinPath = do
     Guards.guardsHeld (InPlace.applyChanges parent changes)
     pure ([], changes)) bootPath sysPath twinPath
 
--- | Refuses an image staged from a control: a control's report is beside it or in its lineage.
+-- | Refuses an image staged from a control: it carries `controlMarker`, or a control's report is beside it or in its
+-- lineage.
 refuseControlParent :: FilePath -> IO ()
 refuseControlParent bootPath = do
   found <- map fst <$> parentLineage (takeDirectory bootPath)
-  H.ensure (not (any ("control-sd.json" `isSuffixOf`) found)) "the parent is a control image"
+  boot <- H.readRegular 0x2000000 bootPath
+  H.ensure (Guards.wordAt boot (Guards.changeAddress controlMarker) == 0 && not (any ("control-sd.json" `isSuffixOf`) found)) "the parent is a control image"
+
+-- | The last word of the resident loader's section, zero in every other image.
+controlMarker :: Guards.Change
+controlMarker = Guards.Change (loaderLimit - 4) 0 0x4c525443
 
 -- | Places the owned property service over the getter's and setter's retired bodies, trapped where it leaves them empty.
 -- @prefix@ names its linked `.bin`, `.symbols` and `.elf`.
@@ -3005,7 +3011,7 @@ stageColdProperty datPath analysis prefix bootPath sysPath twinPath = do
   source <- admitted' (Property.canonicalSource dat (Settings.stockImage4 stock) loaderA loaderB image5 plain image2)
   artifact <- admitted' (Property.derivePublicArtifact Property.ProductionArtifact (Property.sourceProperties source) Property.stage4Carrier (Property.ArtifactInput linked symbols elf))
   staged <- admitted' (Property.stageNativeImage4 Property.AdmittedRetirement source artifact)
-  placed <- checked (Settings.propertyPlaced (Settings.stockImage4 stock) (Property.stagedBytes staged))
+  placed <- checked (Settings.propertyPlaced (Settings.stockImage4 stock) (Property.stagedBytes staged) symbols)
   stageInPlace "cold-property-sd.json" (("linked_sha256" .= sha linked) : placedFields placed)
     (placeUnreferenced (Settings.propertyReferences stock) placed) bootPath sysPath twinPath
 
@@ -3015,7 +3021,9 @@ stageColdRecords datPath analysis prefix bootPath sysPath twinPath = do
   (_, stock) <- settingsStock datPath analysis
   linked <- H.readRegular 0x1e60 (prefix ++ ".bin")
   symbols <- H.readRegular 0x10000 (prefix ++ ".symbols")
-  placed <- checked (Settings.recordsPlaced (Settings.stockImage4 stock) linked symbols)
+  elf <- H.readRegular 0x1000000 (prefix ++ ".elf") >>= checked . E.parseElf
+  placed <- checked (Settings.recordsPlaced (Settings.stockImage4 stock) linked symbols
+    [(E.sectionAddress s, E.sectionAddress s + E.sectionSize s) | s <- E.elfSections elf, E.sectionAllocated s])
   stageInPlace "cold-record-store-sd.json" (("linked_sha256" .= sha linked) : placedFields placed)
     (placeUnreferenced (Settings.recordReferences stock) placed) bootPath sysPath twinPath
 
@@ -3342,7 +3350,7 @@ stageChangesControl reportName changesOf bootPath sysPath = do
   parent <- H.readRegular 0x2000000 bootPath
   sys <- H.readRegular 4096 sysPath
   H.ensure (sha sys == coldSysDigest) "the stage requires the admitted FFSYS"
-  changes <- checked (changesOf parent)
+  changes <- (++ [controlMarker | Guards.wordAt parent (Guards.changeAddress controlMarker) == 0]) <$> checked (changesOf parent)
   boot <- applyGuardChanges parent changes
   writeColdStage bootPath sys boot [(reportName, object
     [ "card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= sha parent, "ffboot_sha256" .= sha boot

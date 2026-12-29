@@ -303,6 +303,7 @@ haskell_library(
     deps = [
         ":in-place",
         ":nand-guards",
+        "//emulation:case-sha256",
         "//host:base",
         "//host:bytestring",
         "//host:containers",

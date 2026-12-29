@@ -1,15 +1,17 @@
 use crate::contract_violation;
 
+/// One load. Other tasks write the settings banks without a lock.
 #[inline(never)]
 pub(crate) fn read_byte(source: &[u8], index: usize) -> u8 {
-    *source.get(index).unwrap_or_else(|| contract_violation())
+    unsafe { core::ptr::from_ref(source.get(index).unwrap_or_else(|| contract_violation())).read_volatile() }
 }
 
+/// One load at an even address, where every halfword field of the banks lies.
 #[inline(never)]
 pub(crate) fn read_halfword(source: &[u8], index: usize) -> u16 {
     let bytes: &[u8; 2] = source.get(index..index + 2).and_then(|bytes| bytes.try_into().ok()).unwrap_or_else(|| contract_violation());
     if bytes.as_ptr() as usize & 1 == 0 {
-        u16::from_le(unsafe { bytes.as_ptr().cast::<u16>().read() })
+        u16::from_le(unsafe { bytes.as_ptr().cast::<u16>().read_volatile() })
     } else {
         u16::from_le_bytes([bytes[0], bytes[1]])
     }
