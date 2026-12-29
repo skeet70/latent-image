@@ -15,6 +15,12 @@ module Replacement.RtosPlatform.Aggregate
   , BankImage (..)
   , parseBankImage
   , stagedBank
+  , StagedSide (..)
+  , stagedSideA
+  , stagedSideB
+  , stagedSide
+  , stagedHelpers
+  , domainBPages
   , installPlacements
   , aggregateImage
   , symbolsWithPrefixes
@@ -163,17 +169,56 @@ parseBankImage symbols body = do
       [] -> Nothing
 
 -- | The bank body a staged slice's link bounds with its one @__<name>_bank_start@ / @__<name>_bank_end@ pair of
--- @llvm-nm -S@ rows, cut from the FFBOOT, whose offsets are load addresses.
+-- @llvm-nm -S@ rows, cut from the FFBOOT, whose offsets are load addresses. A domain B harness link bounds its body
+-- with @_harness_start@ and @_harness_end@.
 stagedBank :: B.ByteString -> B.ByteString -> Either String BankImage
 stagedBank ffboot symbols =
-  case [ (low, high) | (start, low) <- named, Just stem <- [reverse <$> stripPrefix (reverse "_bank_start") (reverse start)]
-       , (end, high) <- named, end == stem ++ "_bank_end", low < high ] of
+  case [ (low, high) | kind <- ["_bank", "_harness"]
+       , (start, low) <- named, Just stem <- [reverse <$> stripPrefix (reverse (kind ++ "_start")) (reverse start)]
+       , (end, high) <- named, end == stem ++ kind ++ "_end", low < high ] of
     [(low, high)] | fromIntegral high <= B.length ffboot ->
       Right (BankImage low (B.take (fromIntegral (high - low)) (B.drop (fromIntegral low) ffboot)))
     _ -> Left "the staged symbols do not bound one bank body inside the FFBOOT"
   where
     named = [ (C.unpack name, fromInteger address :: Word32) | row <- C.lines symbols, [a, _, _, name] <- [C.words row]
             , [(address, "")] <- [readHex (C.unpack a)], address <= toInteger (maxBound :: Word32) ]
+
+-- | The loader a staged run boots as the owned role: its load address and size, the end of its code below the count words, and
+-- K5's five entry stubs and the runs they retire.
+data StagedSide = StagedSide
+  { sideLoader :: Word32
+  , sideLoaderBytes :: Word32
+  , sideCodeEnd :: Word32
+  , sideHelperEntries :: [Word32]
+  , sideHelperRuns :: [(Word32, Word32)]
+  }
+  deriving (Eq, Show)
+
+stagedSideA, stagedSideB :: StagedSide
+stagedSideA = StagedSide 0x40000 0xdae0 0x4da80 [0x444e4, 0x44568, 0x44744, 0x44800, 0x448e4] [(0x444e4, 0x150), (0x44744, 0x27c)]
+stagedSideB = StagedSide 0xd0000 0xdaa0 0xdda40 [0xd44a4, 0xd4528, 0xd4704, 0xd47c0, 0xd48a4] [(0xd44a4, 0x150), (0xd4704, 0x27c)]
+
+-- | @--staged-domain a|b@, loader A when absent.
+stagedSide :: [String] -> Either String StagedSide
+stagedSide arguments = case [value | (flag, value) <- zip arguments (drop 1 arguments), flag == "--staged-domain"] of
+  [] -> Right stagedSideA
+  ["a"] -> Right stagedSideA
+  ["b"] -> Right stagedSideB
+  _ -> Left "--staged-domain takes a or b, once"
+
+-- | K5's entry stubs and bank body, named by its link's @llvm-nm -S@ rows.
+stagedHelpers :: StagedSide -> B.ByteString -> B.ByteString -> Either String ([(Word32, Word32)], BankImage)
+stagedHelpers side ffboot symbols = do
+  body <- stagedBank ffboot symbols
+  let stubs = [ (address, size) | row <- C.lines symbols, [a, s, _, _] <- [C.words row]
+              , [(address, "")] <- [readHex (C.unpack a)], [(size, "")] <- [readHex (C.unpack s)], size > 0, address < 0xb00000 ]
+  if sortOn id (map fst stubs) == sideHelperEntries side && all ((== 16) . snd) stubs
+    then Right (stubs, body)
+    else Left "the K5 symbols do not name five 16-byte entry stubs at the helper entries"
+
+-- | @xm1_trace_wire::domain_b_harness@'s pages through the uncached alias.
+domainBPages :: (Word32, Word32)
+domainBPages = (0x40bb0000, 0x700)
 
 hexPlacement :: T.Text -> Either String Word32
 hexPlacement text =

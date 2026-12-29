@@ -334,6 +334,7 @@ impl Env for Cpu {
     #[cfg(feature = "k2")]
     #[inline(always)]
     fn stock_release(&self, owner: KernelContext, task: Task) -> Option<Selection> {
+        if cfg!(feature = "mutant-skip-wake") { return Some(Selection::Unchanged); }
         Some(match unsafe { xm1_rtos_data_queue_stock_wait_release(owner, task) } {
             0 => Selection::Unchanged,
             _ => Selection::Changed,

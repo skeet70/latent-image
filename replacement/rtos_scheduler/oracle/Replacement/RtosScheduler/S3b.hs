@@ -23,7 +23,7 @@ import qualified Replacement.RtosPlatform.Aggregate as Agg
 import Replacement.RtosScheduler.S3bDispatch (dispatchStop)
 import Replacement.RtosScheduler.S3bService (Service (..), allServices, boundSymbols, checkPartition, parseServiceSelection, selects)
 import Replacement.RtosScheduler.S3bTally
-import Replacement.RtosScheduler.Staged (StagedLoader (..), bankRegion, pageRegion, readBanks, readStagedLoader, tickTimer)
+import Replacement.RtosScheduler.Staged (StagedLoader (..), bankRegion, pageRegions, readBanks, readStagedLoader, tickTimer)
 import System.Directory (createDirectoryIfMissing, doesFileExist)
 import System.Environment (getArgs, getExecutablePath)
 import System.FilePath ((</>))
@@ -225,11 +225,11 @@ qualify arguments = do
   case positional of
     [runner,loaderA,loaderB,binA,binB,work] -> do
       createDirectoryIfMissing True work
-      -- K7a: `--staged-ffboot` with `--staged-helper-symbols` runs domain A only, with the staged FFBOOT's whole
-      -- loader A, K5's bank body and the counter pages as the owned role.
-      stockLength <- B.length <$> B.readFile loaderA
+      -- K7a: `--staged-ffboot` with `--staged-helper-symbols` runs one domain, with the staged FFBOOT's whole loader,
+      -- K5's bank body and the counter pages as the owned role: A, or B with `--staged-domain b`.
+      side <- either fail pure (Agg.stagedSide arguments)
       staged <- case (flagValue "--staged-ffboot" arguments, flagValue "--staged-helper-symbols" arguments) of
-        (Just ffboot, Just helperSymbols) -> Just <$> readStagedLoader ffboot stockLength helperSymbols
+        (Just ffboot, Just helperSymbols) -> Just <$> readStagedLoader side ffboot helperSymbols
         (Nothing, Nothing) -> pure Nothing
         _ -> fail "--staged-ffboot and --staged-helper-symbols go together"
       -- K9: `--staged-bank-symbols` (repeated) maps each bank body its link symbols bound.
@@ -240,7 +240,7 @@ qualify arguments = do
         then Just <$> readBank (flagValue "--bank-body" arguments) (flagValue "--bank-symbols" arguments)
         else pure Nothing
       bankDigests <- traverse (fmap sha256Hex . sha256File) (catMaybes [flagValue "--bank-body" arguments, flagValue "--bank-symbols" arguments])
-      reports <- forM ([(False,loaderA,binA,symbolsA,placementsA)] ++ [(True,loaderB,binB,symbolsB,placementsB) | isNothing staged]) $ \(b,loaderPath,binPath,symbolsPath,placementsPath) -> do
+      reports <- forM ([(False,loaderA,binA,symbolsA,placementsA) | isNothing staged || side == Agg.stagedSideA] ++ [(True,loaderB,binB,symbolsB,placementsB) | isNothing staged || side == Agg.stagedSideB]) $ \(b,loaderPath,binPath,symbolsPath,placementsPath) -> do
         stock <- B.readFile loaderPath
         owned <- B.readFile binPath
         symbols <- traverse readSymbols symbolsPath
@@ -298,7 +298,7 @@ qualify arguments = do
               (Just _, _) -> stagedFunctions ++ bankSpans ++ [(at, fromIntegral (B.length bytes)) | (at, bytes) <- banks]
               (_, Nothing) -> stockFunctionSpans s
               (_, Just _) -> mergeSpans (symbolSpans ++ retainedHelpers ++ placementFunctions) ++ bankSpans
-            ownedExtra = concat [[pageRegion, tickTimer] | isJust staged] ++ map bankRegion banks
+            ownedExtra = concat [tickTimer : pageRegions | isJust staged] ++ map bankRegion banks
         stockStop <- either fail pure (dispatchStop b symbols Stock)
         ownedStop <- either fail pure (dispatchStop b symbols Owned)
         let stopOf role = if role == Stock then stockStop else ownedStop
@@ -383,6 +383,6 @@ flagValue flag arguments = case dropWhile (/= flag) arguments of
   _ : value : _ -> Just value
 
 stripSymbolFlags :: [String] -> [String]
-stripSymbolFlags (flag : _ : rest) | flag `elem` ["--symbols-a", "--symbols-b", "--placements-a", "--placements-b", "--carriers", "--bank-body", "--bank-symbols", "--reuse-root", "--services", "--staged-ffboot", "--staged-helper-symbols", "--staged-bank-symbols"] = stripSymbolFlags rest
+stripSymbolFlags (flag : _ : rest) | flag `elem` ["--symbols-a", "--symbols-b", "--placements-a", "--placements-b", "--carriers", "--bank-body", "--bank-symbols", "--reuse-root", "--services", "--staged-ffboot", "--staged-helper-symbols", "--staged-bank-symbols", "--staged-domain"] = stripSymbolFlags rest
 stripSymbolFlags (value : rest) = value : stripSymbolFlags rest
 stripSymbolFlags [] = []

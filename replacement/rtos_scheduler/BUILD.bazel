@@ -269,6 +269,8 @@ _K7A_BUILDS = [
     ("", "b", []),
     ("-mutant-skip-release", "b", ["mutant-skip-release"]),
     ("-mutant-ignore-queued", "b", ["mutant-ignore-queued"]),
+    ("-handler-open-retry-control", "b", ["handler-open-retry-control"]),
+    ("-handler-named-core-control", "b", ["handler-named-core-control"]),
 ]
 
 _K7A_RUNS = {

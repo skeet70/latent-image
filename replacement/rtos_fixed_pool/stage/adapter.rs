@@ -259,6 +259,7 @@ impl Wake for Cpu {
 
     #[inline(always)]
     fn release(&self, owner: KernelContext, task: Task) -> Selection {
+        if cfg!(feature = "mutant-skip-wake") { return Selection::Unchanged; }
         match unsafe { xm1_fixed_pool_stock_wait_release(owner, task) } {
             0 => Selection::Unchanged,
             _ => Selection::Changed,

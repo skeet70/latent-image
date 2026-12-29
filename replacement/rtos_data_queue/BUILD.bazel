@@ -68,8 +68,9 @@ _K2_BUILDS = [
     ("", "a", []),
     ("-queue-full-control", "a", ["queue-full-control"]),
     ("-pool-refusal-control", "a", ["pool-refusal-control"]),
-    # Domain B, over stock loader B, for the native oracles.
+    # Domain B, over stock loader B, for the native oracles: the build, and a mutant they must refuse.
     ("", "b", []),
+    ("-mutant-skip-wake", "b", ["mutant-skip-wake"]),
 ]
 
 # Each stock run a K2 link replaces, as the output sections that tile it, and its bodies outside the loader.

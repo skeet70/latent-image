@@ -1064,7 +1064,9 @@ pages facts loaderImage one =
     ++ [ Page (RegionId "semaphore-progress") (GuestAddress semaphoreProgressBase) (fromIntegral semaphoreProgressBytes)
            ReadWrite (B.replicate (fromIntegral semaphoreProgressBytes) 0)
        , Page (RegionId "helper-progress") (GuestAddress helperProgressBase) (fromIntegral helperProgressBytes)
-           ReadWrite (B.replicate (fromIntegral helperProgressBytes) 0) ]
+           ReadWrite (B.replicate (fromIntegral helperProgressBytes) 0)
+       , Page (RegionId "domain-b-progress") (GuestAddress (fst Agg.domainBPages)) (fromIntegral (snd Agg.domainBPages))
+           ReadWrite (B.replicate (fromIntegral (snd Agg.domainBPages)) 0) ]
 
 contains :: GuestAddress -> Int -> Page -> Bool
 contains (GuestAddress address) width (Page _ (GuestAddress base) size _ _) =
@@ -1524,7 +1526,7 @@ compareFamily facts executing loader one stockSpec ownedSpec stock owned =
        )
   where
     ownedExpectation = maybe (caseStock one) id (caseOwned one)
-    compared = [ident | Page ident _ _ _ _ <- pages facts loader one, ident `notElem` map RegionId ["stack", "target-stack", "waker-stack", "semaphore-progress", "helper-progress"]]
+    compared = [ident | Page ident _ _ _ _ <- pages facts loader one, ident `notElem` map RegionId ["stack", "target-stack", "waker-stack", "semaphore-progress", "helper-progress", "domain-b-progress"]]
     memory observation = M.fromList [(ident, normalize ident bytes) | (ident, bytes) <- nativeMemory observation, ident `elem` compared]
     normalize ident = normalizeMasks ident . normalizeTimer ident . normalizeFrame ident
     -- The recorded CPSR words keep their I/F/mode bits; the flags are excluded.

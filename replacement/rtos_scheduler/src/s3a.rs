@@ -66,6 +66,12 @@ fn running() -> Task { Task(GuestAddress(load(WORDS.running))) }
 #[cfg_attr(not(feature = "component"), inline(always))]
 fn context_ok(interrupt: bool) -> bool { (load(WORDS.handler_context) != 0) == interrupt && !masked() }
 
+/// Domain B's handler rotations retry with interrupts masked and take any named record, as stock's. Domain A's and C1's
+/// do not.
+const STOCK_HANDLER_ROTATION: bool = cfg!(all(feature = "k7a", feature = "domain-b"));
+const HANDLER_RETRY_MASKED: bool = STOCK_HANDLER_ROTATION && !cfg!(feature = "handler-open-retry-control");
+const HANDLER_NAMES_ANY_RECORD: bool = STOCK_HANDLER_ROTATION && !cfg!(feature = "handler-named-core-control");
+
 struct Scheduler;
 struct Guard<'a> { record: KernelContext, _owner: &'a mut Scheduler }
 
@@ -183,7 +189,7 @@ pub extern "C" fn xm1_s3a_interrupt_rotate_ready(priority: u32) -> Status {
     if !context_ok(true) { return Status::Context; }
     let Some(priority) = Priority::new(priority.wrapping_sub(1)) else { return Status::Priority; };
     let mut scheduler = Scheduler;
-    let guard = scheduler.lock(current(), false);
+    let guard = scheduler.lock(current(), HANDLER_RETRY_MASKED);
     let dispatch = guard.rotate(priority);
     if dispatch { store(WORDS.reschedule, 1); }
     note!(0, 0x124, crate::k7a::OUTCOME_DONE, if dispatch { crate::k7a::CHANGED } else { 0 });
@@ -219,12 +225,19 @@ pub extern "C" fn xm1_s3a_core_rotate_ready(selector: u32, priority: u32) -> Sta
 pub extern "C" fn xm1_s3a_interrupt_core_rotate_ready(selector: u32, priority: u32) -> Status {
     if !context_ok(true) { return Status::Context; }
     let Some(priority) = Priority::new(priority.wrapping_sub(1)) else { return Status::Priority; };
-    // The interrupt service's stock ABI requires a selector in 0..=2.
-    let selector = unsafe { DomainId::from_word(selector).unwrap_unchecked() };
+    // Stock does not check the selector. No stock wrapper calls this slot.
+    let (record, named) = if !HANDLER_NAMES_ANY_RECORD {
+        let selector = unsafe { DomainId::from_word(selector).unwrap_unchecked() };
+        (selected_context(selector), Some(selector))
+    } else if selector == 0 {
+        (current(), None)
+    } else {
+        (KernelContext(WORDS.contexts.offset(selector.wrapping_sub(1).wrapping_mul(KernelContext::SIZE))), DomainId::from_word(selector))
+    };
     let mut scheduler = Scheduler;
-    let guard = scheduler.lock(selected_context(selector), true);
+    let guard = scheduler.lock(record, true);
     let rotated = guard.rotate(priority);
-    note!(0, 0x120, crate::k7a::OUTCOME_DONE, if rotated { crate::k7a::CHANGED } else { 0 } | if selector == crate::k7a::PEER_DOMAIN { crate::k7a::PEER } else { 0 });
+    note!(0, 0x120, crate::k7a::OUTCOME_DONE, if rotated { crate::k7a::CHANGED } else { 0 } | if named == Some(crate::k7a::PEER_DOMAIN) { crate::k7a::PEER } else { 0 });
     if rotated {
         let reschedule = if guard.notify() { 1 } else { load(WORDS.reschedule) };
         store(WORDS.reschedule, reschedule);

@@ -75,7 +75,7 @@ data AggregatePayload = AggregatePayload
   , aggregateBank :: Agg.BankImage
   }
 
--- | K4: a whole staged loader A (K1's timer in place, the flag entry veneers) and its bank body, over the stock
+-- | K4: a whole staged loader (K1's timer in place, the flag entry veneers) and its bank body, over the stock
 -- scheduler, helpers and mailboxes. K5 adds the wait helpers' entry stubs and runs and their bank body
 -- (`stagedHelpers`).
 data StagedPayload = StagedPayload
@@ -812,6 +812,7 @@ pages facts one =
      ++ [page "waker-stack" (GuestAddress (wakerStack - 0x400)) 0x400 ReadWrite | case caseWaker one of Just _ -> True; Nothing -> False]
      ++ [page "flag-progress" (GuestAddress flagProgressBase) (fromIntegral flagProgressBytes) ReadWrite | caseFlagPage one]
      ++ [page "helper-progress" (GuestAddress helperProgressBase) (fromIntegral helperProgressBytes) ReadWrite | caseFlagPage one]
+     ++ [page "domain-b-progress" (GuestAddress (fst Agg.domainBPages)) (fromIntegral (snd Agg.domainBPages)) ReadWrite | caseFlagPage one]
   where page name address size permission = Page (RegionId name) address size permission (B.replicate size 0)
 
 contains :: GuestAddress -> Int -> Page -> Bool
@@ -924,7 +925,7 @@ caseFor facts executing role loader payload one
           "Private compiler frames are not byte-compared. Dispatch checks selected-task arrival and the live S1 continuation, not the original service or receiver return. Handler callbacks enter SVC, not IRQ mode. Standalone timer receipts prove arguments; aggregate rows execute timer removal."
             ++ case payload of
               Aggregate _ -> " Extents outside the carrier union execute retained stock loader bytes."
-              Staged _ -> " The owned role boots the staged FFBOOT's loader A with its bank body; the timer is K1's in both the image and its timer cases, and the stock role's is stock."
+              Staged _ -> " The owned role boots the staged FFBOOT's loader with its bank bodies; the timer is K1's in both the image and its timer cases, and the stock role's is stock."
               Standalone _ -> ""
       , caseEntry = wireAddress (GuestAddress entry)
       , caseExit = wireAddress (GuestAddress exitAddress)
@@ -1175,7 +1176,7 @@ compareFamily facts executing payload one description stock owned =
         _ -> Nothing
     expectedResume _ = Just (resumeEntry executing)
     inOwnedCode role address = any (\(base,size) -> base <= address && address < base+size) (functionSpans executing role payload)
-    compared = [ident | Page ident _ _ _ _ <- pages facts one, ident `notElem` map RegionId (["stack","target-stack","waker-stack","flag-progress","helper-progress"] ++ ["timer-seam" | Just _ <- [caseWaker one]])]
+    compared = [ident | Page ident _ _ _ _ <- pages facts one, ident `notElem` map RegionId (["stack","target-stack","waker-stack","flag-progress","helper-progress","domain-b-progress"] ++ ["timer-seam" | Just _ <- [caseWaker one]])]
     memory observation = M.fromList [(ident, normalizeTimer ident (normalize ident bytes)) | (ident,bytes) <- nativeMemory observation, ident `elem` compared]
     normalize ident bytes
       | caseBoundary one == TaskArrival && ident == region =
