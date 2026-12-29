@@ -12,7 +12,7 @@ module Emulation.OwnedCase
   , mkRegion
   , withUncachedAlias
   , TimerStore (..)
-  , withTimer
+  , withCountingTimer
   , CaseSpec (..)
   , IgnoredMemory (..)
   , IgnoredReason (..)
@@ -205,8 +205,8 @@ withUncachedAlias (CaseRegion region permission) =
 data TimerStore = TimerStore {timerStoreWraps :: Int, timerStoreAddress :: GuestAddress, timerStoreValue :: Word32}
 
 -- | The region's first word counts up by a step at each guest read and reloads. Kernel cases only.
-withTimer :: Int -> Int -> [TimerStore] -> CaseRegion -> CaseRegion
-withTimer step reload stores (CaseRegion region permission) =
+withCountingTimer :: Int -> Int -> [TimerStore] -> CaseRegion -> CaseRegion
+withCountingTimer step reload stores (CaseRegion region permission) =
   CaseRegion region {description = set "timer" timer (description region)} permission
   where
     timer = object ["step" .= step, "reload" .= reload, "stores" .= [object ["wraps" .= wraps, "address" .= hexAddress at, "value" .= hexWord32 value] | TimerStore wraps at value <- stores]]
