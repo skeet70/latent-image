@@ -429,6 +429,9 @@ pub fn core0_tick<B: Bus>(bus: &mut B, form: &Form) {
     if flags & flag::TRIGGER != 0 && !alarm {
         trigger_step(bus, form, tick, flags & flag::CORE1_STEP != 0);
     }
+    if alarm && form.check.is_some() && bus.load32(Stream::core0(form).frame) >> 16 == frame::STATUS {
+        restream(bus, form);
+    }
     track_gate(bus, form, tick);
     let (mut status_word, code) = status(bus, form);
     let own = bus.load32(base + core0::OWNER) == owner::LEAF;

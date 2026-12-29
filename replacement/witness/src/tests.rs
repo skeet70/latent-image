@@ -655,15 +655,10 @@ fn the_journal_word_carries_core_1s_half_beside_core_0s() {
 fn a_failure_is_reported_before_and_after_the_latch_and_a_core_1_fault_comes_first() {
     let form = &forms::k::CHECKED;
     let failed = [PASSED[0] | 1 << page::check::COUNT_SHIFT | 17, PASSED[1]];
-    for at in [3, 700, 3500] {
-        let mut machine = check_run(form, failed, at, 3700);
+    for at in [3, 300, 700, 3500] {
+        let mut machine = check_run(form, failed, at, at + 2);
         assert_eq!(machine.get(form.core0 + core0::PHASE), phase::STREAM, "at {at}");
-        let sent = (0..2 * 10 * channel::slots(form.words.len() as u32)).any(|_| {
-            machine.advance_tick(false);
-            leaf::core0_tick(&mut machine, form);
-            machine.get(Stream::core0(form).frame) >> 16 == frame::CHECK
-        });
-        assert!(sent, "no check frame after {at}");
+        assert_eq!(machine.get(Stream::core0(form).frame) >> 16, frame::CHECK, "at {at}");
         machine.put(form.record_b, 3);
         for _ in 0..2 * 10 * channel::slots(fault::FRAME_WORDS) {
             machine.advance_tick(false);
