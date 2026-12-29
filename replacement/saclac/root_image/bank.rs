@@ -52,6 +52,12 @@ pub(crate) fn fatal(unit: xm1_witness_panic::Unit, line: u32) -> ! {
     unsafe { xm1_root_fatal(unit as u32, line) }
 }
 
+/// Stops at `line` of Root's own code.
+#[cfg(xm1_root_panic)]
+#[allow(unsafe_code)]
+#[no_mangle]
+extern "C" fn xm1_root_halt(line: u32) -> ! { fatal(xm1_witness_panic::Unit::SaclacRoot, line) }
+
 /// Whether the caller runs in an interrupt handler or with IRQ masked, where no task can park.
 #[cfg(xm1_root_panic)]
 #[allow(unsafe_code)]

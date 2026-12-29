@@ -2977,14 +2977,14 @@ stageColdRootImage step form control bootPath sysPath prefix = do
       bodyOf boot end = atOffset boot first (fromIntegral (end - first))
   linked <- checked (symbol "__root_start")
   end <- checked (symbol "__root_end")
-  recordAt <- checked (symbol "XM1_ROOT_RECORD")
+  recordAt <- checked (symbol "XM1_ROOT_IMAGE_CRC")
   constants <- checked (symbol "__root_constants_end")
   H.ensure (sha sys == coldSysDigest) "the stage requires the admitted FFSYS"
   H.ensure (sha parent == RootImage.parentDigest) "the parent is not the pinned image"
   H.ensure (sha flat == RootImage.linkDigest) "the link is not the pinned Root image"
   H.ensure (linked == start && start < end && end <= recordAt && end .&. 3 == 0 && fromIntegral (end - start) <= B.length flat)
     "the image is not linked at the Root range"
-  H.ensure (("root_record", recordAt, 0x40) `elem` RootImage.usbWindows) "the image's record is not in the USB read"
+  H.ensure (("root_record", recordAt, 0x44) `elem` RootImage.usbWindows) "the image's record is not in the USB read"
   fatal <- checked (symbol "xm1_root_fatal")
   H.ensure (start <= fatal && fatal < end && U.word32At flat (fromIntegral (fatal - start)) == 0xef57544e) "the image's fatal entry is not the shared panic's svc"
   prior <- checked (R.makeRecord (R.BuildId priorId) (R.BodyBounds first priorEnd) (R.Bss (U.word32At header 20) (U.word32At header 24)) (bodyOf parent priorEnd))
@@ -3022,8 +3022,9 @@ stageColdRootImage step form control bootPath sysPath prefix = do
     , "patches" .= guardChangeRows changes
     , "occupied" .= [object ["start" .= low, "end" .= high] | (low, high) <- occupied]
     , "usb_windows" .= [object ["name" .= name, "start" .= at, "bytes" .= bytes] | (name, at, bytes) <- RootImage.usbWindows]
-    -- The image's code and constants, which nothing writes: a USB read of them must have this digest.
-    , "loaded_range" .= object ["start" .= start, "bytes" .= (constants - start), "sha256" .= sha (B.take (fromIntegral (constants - start)) flat)]
+    -- The image's code and constants, which nothing writes. The record's first word is their CRC in RAM.
+    , "loaded_range" .= object ["start" .= start, "bytes" .= (constants - start), "sha256" .= sha (B.take (fromIntegral (constants - start)) flat)
+        , "crc32" .= R.crc32 (B.take (fromIntegral (constants - start)) flat)]
     , "changed_spans" .= map span' ((Layout.imageBase, Layout.imageBase + Layout.headerBytes) : (start, end) : occupied ++ sites) ])]
 
 rootControl :: RootImage.Step -> RootImage.Control -> FilePath -> FilePath -> FilePath -> IO ()

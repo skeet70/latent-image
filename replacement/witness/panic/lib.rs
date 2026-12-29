@@ -39,7 +39,7 @@ pub enum Unit {
     HeldSource36 = 0x18,
     HeldSource102 = 0x19,
     HeldTask = 0x1a,
-    /// Root's separate image. `RT1Check` holds 0x1b and 0x1c.
+    /// Root's separate image, the last value of the 5-bit field. RT1 holds 0x1b and 0x1c, APP1b 0x1d and 0x1e.
     SaclacRoot = 0x1f,
 }
 
