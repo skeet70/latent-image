@@ -4,12 +4,14 @@
 module Replacement.RootTask.WitnessPlacement
   ( censusImages
   , checkWitnessPatches
+  , coreGateArm
+  , coreGateWords
   , trapFill
   , witnessBankSpan
   , witnessRetiredRuns
   ) where
 
-import Data.Bits (shiftL, (.|.))
+import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import qualified Data.ByteString as B
 import Data.Word (Word32)
 import Numeric (showHex)
@@ -18,6 +20,34 @@ import qualified Replacement.ShimCheck.ReferenceCensus as Census
 -- | The linker's trap fill, `udf #0xf00`.
 trapFill :: Word32
 trapFill = 0xe7f000f0
+
+-- | The gate the `bl` at `0x40cf4` calls, placed at `gate`. Image 4 installs its abort handlers on both cores
+-- (`0x73bcb4..0x73bcd0`), so core 1's unclaimed aborts enter loader A's dispatcher. Core 0 (CP14 identity `0x4003`)
+-- continues at `core0Entry`, r2 and r3 changed. Core 1 copies the 16 frame words at r4 and then the class in r5 to
+-- domain B's record `0x400df0d8`, which core 0's leaf reads, and stops.
+coreGateWords :: Word32 -> Word32 -> Either String [Word32]
+coreGateWords gate core0Entry
+  | (distance .&. 3) /= 0 || distance < -0x2000000 || distance > 0x1fffffc = Left ("no A32 branch from the core gate at 0x" ++ showHex gate "")
+  | otherwise = Right
+      [ 0xee122e10 -- mrc p14, 0, r2, c2, c0, 0
+      , 0xe3043003 -- movw r3, #0x4003
+      , 0xe1520003 -- cmp r2, r3
+      , 0x0a000000 .|. fromInteger (distance `shiftR` 2) .&. 0xffffff -- beq core0Entry
+      , 0xe30fc0dc -- movw r12, #0xf0dc
+      , 0xe344c00d -- movt r12, #0x400d
+      , 0xe8b403cf -- ldm r4!, {r0-r3, r6-r9}
+      , 0xe8ac03cf -- stm r12!, {r0-r3, r6-r9}
+      , 0xe89403cf -- ldm r4, {r0-r3, r6-r9}
+      , 0xe88c03cf -- stm r12, {r0-r3, r6-r9}
+      , 0xf57ff05f -- dmb sy
+      , 0xe50c5024 -- str r5, [r12, #-0x24]
+      , 0xeafffffe ]
+  where
+    distance = toInteger core0Entry - toInteger gate - 0x14
+
+-- | Byte offset of the core-1 arm in `coreGateWords`.
+coreGateArm :: Word32
+coreGateArm = 0x10
 
 -- | `xm1_trace_wire::witness_progress`'s code bank.
 witnessBankSpan :: (Word32, Word32)

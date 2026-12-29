@@ -1,7 +1,9 @@
 //! The A32 entries. A stage patches `0x40b58` (`pop {r11, pc}`) to `b xm1_witness_tick_a`, `0x40cf4` (`bl 0x41668`)
-//! to `bl xm1_witness_fault_a` and, in loader B, `0xd0b58` and `0xd0cf4` to the `_b` entries. The tick entries end in
-//! the callback's own `pop {r11, pc}`; the fault entries restore r0 and r1 and branch to the stock log routine with
-//! the patched `bl`'s return address. `xm1_witness_log_a` and `_b` are defined by the link script.
+//! to a `bl` that reaches `xm1_witness_fault_a` on core 0 through its core gate (`WitnessPlacement.hs`
+//! `coreGateWords`) and, for core 1's lamp, `0xd0b58` and `0xd0cf4` to the `_b` entries. The tick entries end in
+//! the callback's own `pop {r11, pc}`; the fault entries park with IRQs and FIQs masked. Stock's sequence after
+//! `0x40cf4` erases and programs NAND when configuration item `0x266` bit 0 is set (`0x69cc6c`, `0xed468c`) and drives
+//! SPI (`0x40df8`).
 
 use core::arch::{asm, global_asm};
 use core::ptr::{read_volatile, write_volatile};
@@ -106,7 +108,7 @@ extern "C" fn xm1_witness_fault(class: u32, frame: u32) {
 
 // At `0x40b58` r0 holds `0x427b8`'s core index (from `0x40b3c`); the callback's frame {r11, lr} is still pushed. Core 0's
 // leaf takes sp at entry as its argument.
-// At `0x40cf4` r5 holds the class and r4 the frame, and r0 = r5, r1 = frame+0x3c are the log routine's arguments.
+// At `0x40cf4` r5 holds the class and r4 the frame.
 global_asm!(
     ".pushsection .text.xm1_witness_tick_a, \"ax\", %progbits",
     ".arm",
@@ -138,8 +140,8 @@ global_asm!(
     "mov r0, r5",
     "mov r1, r4",
     "bl xm1_witness_fault",
-    "pop {{r0, r1, r12, lr}}",
-    "b xm1_witness_log_a",
+    "cpsid if",
+    "b .",
     ".size xm1_witness_fault_a, . - xm1_witness_fault_a",
     ".popsection",
     ".pushsection .text.xm1_witness_fault_b, \"ax\", %progbits",
@@ -151,8 +153,8 @@ global_asm!(
     "mov r0, r5",
     "mov r1, r4",
     "bl xm1_witness_fault",
-    "pop {{r0, r1, r12, lr}}",
-    "b xm1_witness_log_b",
+    "cpsid if",
+    "b .",
     ".size xm1_witness_fault_b, . - xm1_witness_fault_b",
     ".popsection",
 );
