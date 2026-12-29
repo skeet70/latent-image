@@ -101,7 +101,7 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P, I, T, A, Q> Records for 
     }
     fn select_first_mode(&mut self) {
         let machine = self.services.borrow().machine.clone();
-        let _ = machine.enter_lens(xm1_saclac_shared::lens_entries::LensEntry::Request, &[1, 0].map(xm1_saclac_shared::stock::Argument::Word), &mut []);
+        let _ = machine.enter_lens(xm1_saclac_shared::lens_entries::LensEntry::Request, &[1, 0]);
     }
     fn load_lens_capabilities(&mut self) {
         let machine = self.services.borrow().machine.clone();

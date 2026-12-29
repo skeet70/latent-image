@@ -42,6 +42,8 @@ use xm1_saclac_profile_records::stock::{
     },
 };
 use xm1_saclac_profile_records::{Memory, SharedHeaderByte, StatisticsInUse, StockEntries};
+#[cfg(xm1_root_placed)]
+use xm1_saclac_shared::lens_entries::LensEntry;
 use xm1_saclac_shared::settings::Channel;
 use xm1_saclac_shared::stock::Machine;
 
@@ -633,15 +635,24 @@ impl<M: Machine, R: Memory, E: StockEntries, P> Platform for Session<'_, '_, M, 
     fn show_debug_text(&mut self, text: &[u8], column: u8, row: u8) {
         stock::debug_text(&*self.bindings.borrow().machine, text, column, row);
     }
+    #[cfg(not(xm1_root_placed))]
+    fn angular_rate(&mut self) -> u32 {
+        self.stored_word(stock::ANGULAR_RATE, &[out(0)])
+    }
+    #[cfg(not(xm1_root_placed))]
+    fn request_angular_rate(&mut self) {
+        self.enter(stock::REQUEST_ANGULAR_RATE, &[]);
+    }
+    /// 0, stock's failed reading, when withheld.
+    #[cfg(xm1_root_placed)]
     fn angular_rate(&mut self) -> u32 {
         let mut bytes = [0; 4];
-        match self.bindings.borrow().machine.enter_lens(xm1_saclac_shared::lens_entries::LensEntry::ReadAngularRate, &[out(0)], &mut bytes) {
-            Some(_) => stock::word(&bytes, 0),
-            None => 0,
-        }
+        let _ = self.bindings.borrow().machine.enter_lens_with(LensEntry::ReadAngularRate, &[out(0)], &mut bytes);
+        stock::word(&bytes, 0)
     }
+    #[cfg(xm1_root_placed)]
     fn request_angular_rate(&mut self) {
-        let _ = self.bindings.borrow().machine.enter_lens(xm1_saclac_shared::lens_entries::LensEntry::RequestAngularRate, &[], &mut []);
+        let _ = self.bindings.borrow().machine.enter_lens(LensEntry::RequestAngularRate, &[]);
     }
     fn stage(&mut self) -> StageRecord {
         stock::stage(&self.bytes(&group_15::AT_074C))

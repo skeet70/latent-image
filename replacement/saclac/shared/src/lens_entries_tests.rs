@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 
 use crate::lens_entries::{LensEntry, LENS_WORDS};
-use crate::stock::{Argument, Machine};
+use crate::stock::Machine;
 
 struct LensMachine {
     words: [u32; 2],
@@ -22,9 +22,9 @@ impl Machine for LensMachine {
     }
 }
 
-fn enter(words: [u32; 2], entry: LensEntry, arguments: &[Argument]) -> (Option<u32>, Vec<(u32, Vec<usize>)>) {
+fn enter(words: [u32; 2], entry: LensEntry, arguments: &[usize]) -> (Option<u32>, Vec<(u32, Vec<usize>)>) {
     let machine = LensMachine { words, entered: RefCell::default() };
-    let result = machine.enter_lens(entry, arguments, &mut []);
+    let result = machine.enter_lens(entry, arguments);
     (result, machine.entered.into_inner())
 }
 
@@ -40,15 +40,13 @@ fn without_a_lens_every_entry_goes_out_as_stock_calls_it() {
         (LensEntry::ReadAngularRate, 0x6b_7830, vec![0x100]),
         (LensEntry::RequestAngularRate, 0x6b_7840, vec![]),
     ] {
-        let words: Vec<_> = arguments.iter().map(|&word| Argument::Word(word)).collect();
-        let entered = vec![(address, arguments.iter().map(|&word| word as usize).collect())];
-        assert_eq!(enter([0, 0], entry, &words), (Some(7), entered), "{entry:?}");
+        assert_eq!(enter([0, 0], entry, &arguments), (Some(7), vec![(address, arguments)]), "{entry:?}");
     }
 }
 
 #[test]
 fn an_attached_or_unreadable_lens_withholds_the_entry() {
     for words in [[1, 0], [0, 1], [1, 1], [2, 0], [0, u32::MAX]] {
-        assert_eq!(enter(words, LensEntry::Request, &[Argument::Word(5), Argument::Word(0)]), (None, vec![]), "{words:x?}");
+        assert_eq!(enter(words, LensEntry::Request, &[5, 0]), (None, vec![]), "{words:x?}");
     }
 }

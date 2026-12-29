@@ -58,7 +58,7 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P> Utilities<'_, M, R, E, P
                 machine.write_u32(0x95_4dd8, parameter_word(&machine, CommandKind::Command25, 1));
                 let enabled = parameter_word(&machine, CommandKind::Command25, 2);
                 machine.write_u32(0x95_4ddc, enabled);
-                let _ = machine.enter_lens(xm1_saclac_shared::lens_entries::LensEntry::ReportStatus, &[self.callbacks.lens_status.0, enabled].map(xm1_saclac_shared::stock::Argument::Word), &mut []);
+                let _ = machine.enter_lens(xm1_saclac_shared::lens_entries::LensEntry::ReportStatus, &[self.callbacks.lens_status.0 as usize, enabled as usize]);
                 let position = crate::calibration_inputs::lens_position(&machine) as i16;
                 let mode = if machine.enter(0x76_da38, &[]) != 0 { 1 } else { crate::calibration_inputs::lens_direction(&machine) };
                 // f02840 supplies zero to this query, independently of the Root cache owner.

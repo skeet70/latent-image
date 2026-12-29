@@ -116,7 +116,7 @@ impl<M: CommandSource + Clone, R: Memory, E: StockEntries,
             Effect::ResetCaptureRecord => { let _ = self.layers.services.borrow_mut().records.write_shared(record, &shared::group_38::AT_0894, 0); }
             Effect::BeginBusy => { machine.enter(0x74_046c, &[3]); }
             Effect::EndBusy => { machine.enter(0x74_0404, &[3]); }
-            Effect::NotifyBridge(kind) => { let _ = machine.enter_lens(xm1_saclac_shared::lens_entries::LensEntry::Request, &[u32::from(command_code(kind)), 0].map(xm1_saclac_shared::stock::Argument::Word), &mut []); }
+            Effect::NotifyBridge(kind) => { let _ = machine.enter_lens(xm1_saclac_shared::lens_entries::LensEntry::Request, &[usize::from(command_code(kind)), 0]); }
             Effect::ReplyAutofocus => autofocus_reply(machine, CompletionStatus(0)),
         }
     }

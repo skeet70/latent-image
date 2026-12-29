@@ -12,7 +12,7 @@ use crate::lens::{LensBounds, LensControl, LensNotices, LensProbe, Notice, Probe
 use crate::lens_com::{LensComClient, RequestNumber};
 use crate::lens_entries::LensEntry;
 #[cfg(any(test, all(xm1_c1, xm1_root_placed)))]
-use crate::lens_entries::{lens_presence, LensPresence};
+use crate::lens_entries::{s1_gate, LensPresence};
 use crate::settings::{
     halfword, AdjustmentKey, Adjustments, Aspect, CaptureMode, ChannelRemap, Conversions, RemapArguments, RemappedWord,
     WindowVariant,
@@ -63,10 +63,18 @@ pub trait Machine {
         }
         self.enter(address, &words[..arguments.len()])
     }
-    /// Enters `entry` as `enter_with` does; `None` when the separate Root image withholds it: a lens may be attached.
-    fn enter_lens(&self, entry: LensEntry, arguments: &[Argument], buffer: &mut [u8]) -> Option<u32> where Self: Sized {
+    /// Enters `entry` as `enter` does; `None` when the separate Root image withholds it: a lens may be attached.
+    #[inline(always)]
+    fn enter_lens(&self, entry: LensEntry, arguments: &[usize]) -> Option<u32> where Self: Sized {
         #[cfg(any(test, all(xm1_c1, xm1_root_placed)))]
-        if lens_presence(self) != LensPresence::Absent { return None; }
+        if s1_gate(self) != LensPresence::Absent { return None; }
+        Some(self.enter(entry.address(), arguments))
+    }
+    /// `enter_lens`, as `enter_with`.
+    #[inline(always)]
+    fn enter_lens_with(&self, entry: LensEntry, arguments: &[Argument], buffer: &mut [u8]) -> Option<u32> where Self: Sized {
+        #[cfg(any(test, all(xm1_c1, xm1_root_placed)))]
+        if s1_gate(self) != LensPresence::Absent { return None; }
         Some(self.enter_with(entry.address(), arguments, buffer))
     }
     /// Enters the client callback `target` with `arguments`, as stock's reply helpers do at their
@@ -98,13 +106,21 @@ pub extern "C" fn xm1_saclac_client_call(target: u32, words: *const u32, count: 
 #[cfg(all(target_arch = "arm", xm1_root_placed))]
 #[no_mangle]
 extern "C" fn xm1_root_select_drive(selection: u32, value: u32, enabled: u32) -> u32 {
-    Guest.enter_lens(LensEntry::SelectDrive, &[selection, value, enabled].map(Argument::Word), &mut []).unwrap_or(0)
+    Guest.enter_lens(LensEntry::SelectDrive, &[selection as usize, value as usize, enabled as usize]).unwrap_or(0)
 }
 
 /// The only place the separate Root image holds the addresses of [`LensEntry`] (`lens-entry-check.sh`).
 #[cfg(all(target_arch = "arm", xm1_c1, xm1_root_placed))]
 #[no_mangle]
 static XM1_ROOT_LENS_ENTRIES: [u32; crate::lens_entries::LENS_ENTRIES.len()] = crate::lens_entries::LENS_ENTRIES;
+
+#[cfg(all(target_arch = "arm", xm1_c1, xm1_root_placed))]
+#[inline(never)]
+fn enter_lens_entry(entry: LensEntry, arguments: &[usize]) -> Option<u32> {
+    if s1_gate(&Guest) != LensPresence::Absent { return None; }
+    let address = unsafe { read_volatile(&XM1_ROOT_LENS_ENTRIES[entry as usize]) };
+    Some(Guest.enter(address, arguments))
+}
 
 /// The X-M1 1.50 machine.
 #[derive(Clone, Copy)]
@@ -140,11 +156,17 @@ impl Machine for Guest {
     }
 
     #[cfg(all(target_arch = "arm", xm1_c1, xm1_root_placed))]
-    #[inline(never)]
-    fn enter_lens(&self, entry: LensEntry, arguments: &[Argument], buffer: &mut [u8]) -> Option<u32> {
-        if lens_presence(self) != LensPresence::Absent { return None; }
-        let address = unsafe { read_volatile(&XM1_ROOT_LENS_ENTRIES[entry as usize]) };
-        Some(self.enter_with(address, arguments, buffer))
+    fn enter_lens(&self, entry: LensEntry, arguments: &[usize]) -> Option<u32> { enter_lens_entry(entry, arguments) }
+
+    #[cfg(all(target_arch = "arm", xm1_c1, xm1_root_placed))]
+    fn enter_lens_with(&self, entry: LensEntry, arguments: &[Argument], buffer: &mut [u8]) -> Option<u32> {
+        let base = buffer.as_mut_ptr() as usize;
+        let mut words = [0; 1];
+        assert!(arguments.len() <= words.len(), "lens entry exceeds its ABI");
+        for (word, argument) in words.iter_mut().zip(arguments) {
+            *word = match *argument { Argument::Word(value) => value as usize, Argument::Buffer(offset) => base + offset };
+        }
+        enter_lens_entry(entry, &words[..arguments.len()])
     }
 
     #[cfg_attr(xm1_c1, inline)] fn enter(&self, address: u32, arguments: &[usize]) -> u32 {
