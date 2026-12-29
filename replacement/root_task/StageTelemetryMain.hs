@@ -2800,7 +2800,8 @@ stageColdLogClosed bootPath sysPath twinPath = do
     , "patches" .= [object ["pc" .= pc, "stock" .= old, "owned" .= new]]
     , "changed_spans" .= map (span' owned) [(Layout.imageBase, Layout.imageBase + Layout.headerBytes), (pc, pc + 4)] ])]
 
--- | An image with @changes@ made and a record of the new body, its build id drawn from the old one and the changes.
+-- | An image with @changes@ made and a record of the new body, its build id drawn from the old one and the changes. The body
+-- grows to the last changed word of the fixed bank.
 applyGuardChanges :: B.ByteString -> [Guards.Change] -> IO B.ByteString
 applyGuardChanges image [] = pure image
 applyGuardChanges image changes = do
@@ -2808,14 +2809,17 @@ applyGuardChanges image changes = do
       build = R.crc32 (B.concat (map U.putWord32 (prior : concat [[Guards.changeAddress c, Guards.changeNew c] | c <- changes])))
       header = atOffset image Layout.imageBase (fromIntegral Layout.headerBytes)
       first = Layout.imageBase + Layout.headerBytes
-      end = Layout.imageBase + U.word32At header 8
-      record body = R.makeRecord (R.BuildId body) (R.BodyBounds first end) (R.Bss (U.word32At header 20) (U.word32At header 24))
-      bodyOf boot = atOffset boot first (fromIntegral (end - first))
-  held <- checked (record prior (bodyOf image))
+      priorEnd = Layout.imageBase + U.word32At header 8
+      end = maximum (priorEnd : [Guards.changeAddress c + 4 | c <- changes, Guards.changeAddress c >= first, Guards.changeAddress c < Layout.imageLimit])
+      bssOf bodyEnd = case (U.word32At header 20, U.word32At header 24) of
+        (low, high) | low == high -> R.Bss (max low bodyEnd) (max low bodyEnd)
+        (low, high) -> R.Bss low high
+      record build' bodyEnd boot = R.makeRecord (R.BuildId build') (R.BodyBounds first bodyEnd) (bssOf bodyEnd) (atOffset boot first (fromIntegral (bodyEnd - first)))
+  held <- checked (record prior priorEnd image)
   H.ensure (held == atOffset image Layout.imageBase (B.length held)) "the parent's record differs from its CRC, bounds or build id"
   H.ensure (build /= prior) "the changes do not change the build id"
   changed <- composeChanges image [(Guards.changeAddress c, U.putWord32 (Guards.changeOld c), U.putWord32 (Guards.changeNew c)) | c <- changes]
-  new <- checked (record build (bodyOf changed))
+  new <- checked (record build end changed)
   let headerBytes = fromIntegral Layout.headerBytes
   final <- composeChanges changed [(Layout.imageBase, header, B.take headerBytes new)]
   _ <- checked (Charger.prove final)
@@ -2938,11 +2942,10 @@ stageColdHelperCheck bootPath sysPath prefix = do
   let (pageStart, pageBytes) = Check.checkBlock
   stageColdChanges "cold-helper-check-sd.json" TwinKeepsParent ["block" .= object ["start" .= pageStart, "bytes" .= pageBytes]] (\parent -> do
     let word at = U.word32At parent (fromIntegral at)
-    if Layout.imageBase + word (Layout.imageBase + 8) >= Check.bankEnd then pure () else Left "the parent's body ends below the witness's word tables"
     (occupied, rows) <- Check.checkRows parent runs
     table <- Table.appendGroup "helper_check" 0xb20800 0xb20a00 journalRowSpace word
     pure (occupied, [Guards.Change (at + fromIntegral offset) (U.word32At old offset) (U.word32At new offset)
-        | (at, old, new) <- rows, offset <- [0, 4 .. B.length new - 4], U.word32At old offset /= U.word32At new offset]
+        | (at, old, new) <- rows, offset <- [0, 4 .. B.length new - 4]]
       ++ [Guards.Change at (word at) new | (at, new) <- table])) bootPath sysPath bootPath
 
 -- | What `xm1_trace_wire::journal` leaves the table's rows with a 52-record keep-first ring (`ROWS_END - ROWS`).

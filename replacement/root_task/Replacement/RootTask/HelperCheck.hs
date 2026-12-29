@@ -5,7 +5,6 @@ module Replacement.RootTask.HelperCheck
   , runName
   , runAddress
   , runSpace
-  , bankEnd
   , checkBlock
   , checkRows
   ) where
@@ -51,10 +50,6 @@ runSpace run = case run of
   Core1Rows -> 0x3c0
   IdleHook -> 4
   MediaHook -> 4
-
--- | The end of the word tables' run.
-bankEnd :: Word32
-bankEnd = runAddress Tables + runSpace Tables
 
 -- | Core 0's result block, start and bytes (`page::core0::CHECK`), and core 1's behind the Core1Regions page.
 checkBlock, core1Block :: (Word32, Word32)
