@@ -66,9 +66,17 @@ struct RawGate {
     #[serde(default)]
     application_observation_end: ApplicationObservationEnd,
     #[serde(default)]
+    cable: CableAtReady,
+    #[serde(default)]
     startup_journal: Option<JournalPlan>,
     effects: Box<RawValue>,
 }
+
+/// Whether the detached gate ends with the cable raised and the device enumerated, or leaves both to the
+/// `cable` and `enumerate` requests.
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+enum CableAtReady { #[default] In, Out }
 
 pub struct Gate { input: RawGate, effects: Spec, role: Role }
 
@@ -263,6 +271,9 @@ impl Gate {
             if !ordered || before["first_output_completion"].is_null() || before["first_scanout_plane"].is_null() {
                 return Err("frozen C1 startup or first output is not established at the detached gate".into());
             }
+        }
+        if self.input.cable == CableAtReady::Out {
+            return Ok(Attachment { pre_attach: before.take(), device: Vec::new(), configuration: Vec::new() });
         }
         match bridge.enumerate_once() {
             Ok(enumeration) => {
