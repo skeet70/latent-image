@@ -93,16 +93,15 @@ pub struct Gate {
     pub task1_state: u32,
 }
 
-/// The test terminal's arm: the journal receipt's phase word reaching `played`, then a change of the USB rows'
-/// tick words in K5's helper page, whose magic word must read `helper_magic_value`.
+/// The test terminal's arm: the journal receipt's phase word reaching `played`, then a change of the
+/// service reply (`bus::SERVICE_REPLY`). Play-complete counts only while K5's helper page holds `helper_magic_value`.
 #[derive(Clone, Copy, Debug)]
 pub struct Trigger {
     pub phase: u32,
     pub played: u32,
-    pub helper_magic: u32,
+    /// How far below `Form::core0` the magic word sits.
+    pub helper_magic_below: u32,
     pub helper_magic_value: u32,
-    /// The USB rows' tick words (Tasks 2 and 7).
-    pub row_words: [u32; 2],
     pub diagnostic_stream: u32,
 }
 

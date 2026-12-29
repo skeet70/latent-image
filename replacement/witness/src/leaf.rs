@@ -4,7 +4,7 @@
 //! `STALL_TICKS` of its own ticks, and core 0's leaf stops storing from then on.
 
 use crate::bus::{
-    drive_lamp, Bus, ACTIVE_LINES, ACTIVE_SLOT_BYTES, GLOBAL_LOCK, GLOBAL_LOCK_CORE0_IRQ, IRQ_NESTING, NO_LINE, PRIORITIES, TICK_CELL, TICK_LINE, TICK_PRIORITY,
+    drive_lamp, Bus, ACTIVE_LINES, ACTIVE_SLOT_BYTES, GLOBAL_LOCK, GLOBAL_LOCK_CORE0_IRQ, IRQ_NESTING, NO_LINE, PRIORITIES, REPLY_ADDRESS, REPLY_FUNCTION, TICK_CELL, TICK_LINE, TICK_PRIORITY,
 };
 use crate::channel;
 use crate::fault;
@@ -259,22 +259,24 @@ fn or_default(value: u32, default: u32) -> u32 {
     if value == 0 { default } else { value }
 }
 
-/// The test terminal (`page::trigger`). After the receipt shows play-complete, the first change of the USB rows'
-/// tick words arms it with the diagnostic stream word recorded, and `QUIET` ticks without a further change make it
+/// The test terminal (`page::trigger`). After the receipt shows play-complete, the first change of the service
+/// reply's echoes arms it with the diagnostic stream word recorded, and `QUIET` ticks without a further change make it
 /// due; with no change for `DEADLINE` ticks after play-complete it is due unarmed. Once due, the first outermost tick
 /// that reads the global lock as `GLOBAL_LOCK_CORE0_IRQ` takes it. With `step`, falling due the first time instead arms
-/// core 1's step and moves the due tick `page::STEP_TICKS` on, and the terminal's line says whether core 1 ran it. Play-complete counts only while K5's helper page is
-/// present. Returns whether this tick took it.
+/// core 1's step and moves the due tick `page::STEP_TICKS` on, which later replies do not move, and the terminal's line
+/// says whether core 1 ran it. Play-complete counts only while K5's helper page is present. Returns whether this tick
+/// took it.
 #[inline(never)]
 fn trigger_step<B: Bus>(bus: &mut B, form: &Form, tick: u32, step: bool) -> bool {
     let Some(t) = form.trigger else { return false };
-    let base = form.core0;
+    let base = bus.anchor(form.core0 + core0::TRIGGER) - core0::TRIGGER;
+    let core1 = base.wrapping_add(form.core1.wrapping_sub(form.core0));
     let mut state = bus.load32(base + core0::TRIGGER);
     if state & trigger::FIRED != 0 {
         return false;
     }
     if state & trigger::DUE == 0 {
-        state = arm_step(bus, form, t, tick, state, step);
+        state = arm_step(bus, base, core1, t, tick, state, step);
         if state & trigger::DUE == 0 {
             return false;
         }
@@ -286,22 +288,23 @@ fn trigger_step<B: Bus>(bus: &mut B, form: &Form, tick: u32, step: bool) -> bool
     bus.store32(form.core1 + 0xf0, lock | (outermost as u32) << 31);
     if lock == GLOBAL_LOCK_CORE0_IRQ && outermost {
         bus.store32(base + core0::TRIGGER, state | trigger::FIRED);
-        let proven = state & trigger::STEPPED != 0 && bus.load32(form.core1 + core1::PROVEN) == core1::PROVEN_VALUE;
+        let proven = state & trigger::STEPPED != 0 && bus.load32(core1 + core1::PROVEN) == core1::PROVEN_VALUE;
         bus.test_terminal(TERMINAL_LINE + proven as u32);
         return true;
     }
     false
 }
 
-/// The trigger state after this tick's play-complete, USB-row and `DUE_TICK` checks.
+/// The trigger state after this tick's play-complete, reply and `DUE_TICK` checks.
 #[inline(always)]
-fn arm_step<B: Bus>(bus: &mut B, form: &Form, t: Trigger, tick: u32, state: u32, step: bool) -> u32 {
-    let base = form.core0;
-    if state & trigger::PLAYED == 0 && (bus.load32(t.helper_magic) != t.helper_magic_value || bus.load32(t.phase) != t.played)
+fn arm_step<B: Bus>(bus: &mut B, base: u32, core1: u32, t: Trigger, tick: u32, state: u32, step: bool) -> u32 {
+    let reply = bus.reply_function();
+    if state & trigger::PLAYED == 0
+        && (bus.load32(base - t.helper_magic_below) != t.helper_magic_value || bus.load32(t.phase) != t.played)
     {
         return state;
     }
-    let stamp = bus.load32(t.row_words[0]).wrapping_add(bus.load32(t.row_words[1]));
+    let stamp = bus.load32(reply).wrapping_add(bus.load32(reply + REPLY_ADDRESS - REPLY_FUNCTION));
     if state & trigger::PLAYED == 0 {
         bus.store32(base + core0::ACTIVITY_STAMP, stamp);
         let deadline = or_default(bus.load32(base + core0::DEADLINE), page::DEFAULT_DEADLINE);
@@ -327,7 +330,7 @@ fn arm_step<B: Bus>(bus: &mut B, form: &Form, t: Trigger, tick: u32, state: u32,
     if step && state & trigger::STEPPED == 0 {
         bus.store32(base + core0::DUE_TICK, tick.wrapping_add(page::STEP_TICKS));
         bus.store32(base + core0::TRIGGER, state | trigger::STEPPED);
-        bus.store32(form.core1 + core1::ENTER, 1);
+        bus.store32(core1 + core1::ENTER, 1);
         return state | trigger::STEPPED;
     }
     bus.store32(base + core0::TRIGGER, state | trigger::DUE);

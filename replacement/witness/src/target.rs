@@ -47,6 +47,28 @@ impl Bus for Hardware {
     #[inline(always)]
     fn store32(&mut self, address: u32, value: u32) { unsafe { write_volatile(address as *mut u32, value) } }
     #[inline(always)]
+    fn anchor(&mut self, address: u32) -> u32 {
+        let anchored: u32;
+        unsafe { asm!("/* {} */", inlateout(reg) address => anchored, options(pure, nomem, nostack, preserves_flags)) };
+        anchored
+    }
+    #[inline(always)]
+    fn reply_function(&mut self) -> u32 {
+        const WORD: u32 = crate::bus::SERVICE_REPLY + crate::bus::REPLY_FUNCTION;
+        let address: u32;
+        unsafe {
+            asm!(
+                "movw {0}, #{1}",
+                "movt {0}, #{2}",
+                out(reg) address,
+                const WORD & 0xffff,
+                const WORD >> 16,
+                options(pure, nomem, nostack, preserves_flags),
+            )
+        };
+        address
+    }
+    #[inline(always)]
     fn claim(&mut self, address: u32, value: u32) -> bool {
         let held: u32;
         unsafe {

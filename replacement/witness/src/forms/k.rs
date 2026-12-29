@@ -70,18 +70,6 @@ const GUARD: GuardWords = GuardWords {
     start_status: guard_progress::ALIAS | guard_progress::START_STATUS,
 };
 
-/// Word 1 (the tick word) of each `helper_progress::USB_TASKS` row.
-const USB_ROW_WORDS: [u32; helper_progress::USB_TASKS.len()] = {
-    let mut words = [0; helper_progress::USB_TASKS.len()];
-    let mut row = 0;
-    while row < words.len() {
-        words[row] = helper_progress::ALIAS
-            | (helper_progress::BASE + helper_progress::USB_GATE + row as u32 * helper_progress::GATE_ROW_BYTES + 4);
-        row += 1;
-    }
-    words
-};
-
 pub static FORM: Form = Form {
     core0: CORE0,
     core0_bytes: witness_progress::BYTES,
@@ -94,9 +82,8 @@ pub static FORM: Form = Form {
     trigger: Some(Trigger {
         phase: journal::STARTUP_RECEIPT_PHASE,
         played: journal::STARTUP_WRITTEN_PHASES.1,
-        helper_magic: helper_progress::ALIAS | helper_progress::MAGIC_WORD,
+        helper_magic_below: CORE0 - (helper_progress::ALIAS | helper_progress::MAGIC_WORD),
         helper_magic_value: helper_progress::MAGIC,
-        row_words: USB_ROW_WORDS,
         diagnostic_stream: 0x40a5_b5ec,
     }),
     guard: Some(GUARD),
