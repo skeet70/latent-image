@@ -3,6 +3,7 @@
 -- back into each group's words with the same catalog.
 module JournalTable
   ( Page (..), catalog, currentGroups, exceptionWords, pageWordCount, uncached
+  , appendGroup
   , RowLayout (..), Row (..), Table (..), buildTable, rowsBudget
   , PageRows (..), splitRows, pageWord, copies, pagePresent
   ) where
@@ -73,7 +74,10 @@ catalog =
   , Page "guard" 0xb20bf8 8 0 [(0x000, 8)] uncached
   , Page "guard_requests" 0xadc004 4 0 [(0x000, 4)] uncached
   -- The start-up status `0x6a5aac` read.
-  , Page "start_status" 0x89f824 4 0 [(0x000, 4)] uncached ]
+  , Page "start_status" 0x89f824 4 0 [(0x000, 4)] uncached
+  -- The runtime-helper check's word in witness core 0's block, both cores' halves. It has no staged magic; 0 is a check
+  -- that did not run.
+  , Page "helper_check" 0xb206b0 4 0 [(0x000, 4)] uncached ]
 
 -- | Domain A's VFP owner word through its cached address (core 0 writes it through the write-back cache), then the
 -- exception-record class words of domains A and B through the uncached alias.
@@ -127,6 +131,22 @@ buildTable layout pages controls = do
   unless (toInteger (layoutTable layout) + toInteger (B.length encoded) <= toInteger (layoutTableEnd layout))
     (Left "the table leaves its page")
   pure (Table groups rows encoded)
+
+-- | The words that add the catalog's last group, a one-row page, to a table already at @start@, given a reader of the
+-- image's words. @space@ is what the state block holds for the rows.
+appendGroup :: String -> Word32 -> Word32 -> Word32 -> (Word32 -> Word32) -> Either String [(Word32, Word32)]
+appendGroup name start end space word = case reverse (zip [0 ..] catalog) of
+  (index, page) : _ | pageName page == name, [(offset, bytes)] <- pageSpans page -> do
+    let groups = word start
+        rows = takeWhile ((/= 0) . fst) [(word at, word (at + 4)) | at <- [start + 4, start + 12 .. end - 8]]
+        at = start + 4 + 8 * fromIntegral (length rows)
+        used = sum (map snd rows) + bytes
+    unless (take 1 rows == [(uncached .|. start, 4)]) (Left "the image holds no journal table")
+    unless (groups < setBit 0 index) (Left ("the table already names " ++ name ++ " or a later group"))
+    unless (used <= space) (Left ("the table's rows would fill " ++ show used ++ " bytes; the state block holds " ++ show space))
+    unless (at + 16 <= end && all ((== 0) . word) [at, at + 4 .. at + 12]) (Left "the table has no room for another row")
+    pure [(start, setBit groups index), (at, pageRead page .|. (pageStart page + offset)), (at + 4, bytes)]
+  _ -> Left (name ++ " is not the catalog's last group with one row")
 
 -- | One catalog page's words from an STB2 block's rows: in the table when its group bit is set, 0 otherwise.
 data PageRows = PageRows { rowsPage :: Page, rowsInTable :: Bool, rowsWords :: [Word32] }

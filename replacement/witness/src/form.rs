@@ -131,6 +131,8 @@ pub struct Form {
     pub syslog_index: Option<u32>,
     pub trigger: Option<Trigger>,
     pub guard: Option<GuardWords>,
+    /// Core 0's and core 1's `page::check` blocks.
+    pub check: Option<[u32; 2]>,
     /// The journal cells the leaf writes each tick until the latch: status word, lamp stores.
     pub journal: Option<[u32; 2]>,
     /// The stock exception record domain A's dispatcher writes (`0x40cbc..0x40ce8`): class, then the 16-word frame.

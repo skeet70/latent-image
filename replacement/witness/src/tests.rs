@@ -2,6 +2,7 @@ use crate::bus::{
     ACTIVE_LINES, ACTIVE_SLOT_BYTES, GLOBAL_LOCK, GLOBAL_LOCK_CORE0_IRQ, IRQ_NESTING, NO_LINE, PRIORITIES, TICK_CELL, TICK_LINE, TICK_PRIORITY, TIMER_RELOAD,
 };
 use crate::channel;
+use crate::check::{self, Alarm};
 use crate::fault::{self, Outcome};
 use crate::form::Form;
 use crate::forms;
@@ -609,4 +610,89 @@ fn the_guard_bit_marks_a_refusal_and_no_count_of_admitted_backup_writes() {
         machine.put(guard.backup_requests, requests);
         assert_eq!(leaf::status(&mut machine, form).0 & status::GUARD_REFUSED != 0, refused, "{last:#x} {requests}");
     }
+}
+
+/// Every form of the leaf's lamp stores over `ticks` ticks, the check's journal halves set before tick `at`.
+fn check_run(form: &Form, halves: [u32; 2], at: u32, ticks: u32) -> Machine {
+    let mut machine = entered(form, &[(TICK_PRIORITY, TICK_LINE)]);
+    machine.put(form.core0 + core0::FLAGS, flag::LATCH | flag::CALIBRATE);
+    machine.put(form.core0 + core0::CALIBRATION_DELAY, 30);
+    machine.put(form.gate.mask, 0x07);
+    for tick in 0..ticks {
+        if tick == at {
+            for (block, half) in scenarios::CHECK.into_iter().zip(halves) {
+                machine.put(block + page::check::JOURNAL, half);
+            }
+        }
+        if tick == 500 {
+            machine.put(form.gate.mask, 0x3f);
+            machine.put_byte(form.gate.task1_state, 4);
+        }
+        machine.advance_tick(false);
+        leaf::core0_tick(&mut machine, form);
+    }
+    machine
+}
+
+const PASSED: [u32; 2] = [page::check::HEALTHY & 0xffff, page::check::HEALTHY >> 16];
+
+#[test]
+fn a_boot_whose_checks_pass_or_never_start_drives_the_lamp_as_a_form_without_the_check() {
+    let plain = check_run(&forms::k::FORM, [0; 2], 0, 4000).lamp;
+    for (halves, at) in [(PASSED, 3), (PASSED, 700), ([PASSED[0], 0], 3), ([0; 2], 0)] {
+        assert_eq!(check_run(&forms::k::CHECKED, halves, at, 4000).lamp, plain, "{halves:x?} at {at}");
+    }
+}
+
+#[test]
+fn the_journal_word_carries_core_1s_half_beside_core_0s() {
+    let form = &forms::k::CHECKED;
+    let machine = check_run(form, [PASSED[0], page::check::STARTED | 1 << page::check::COUNT_SHIFT | page::check::DONE | 39], 3, 10);
+    assert_eq!(machine.get(scenarios::CHECK[0] + page::check::JOURNAL), 0x3067_f000);
+}
+
+#[test]
+fn a_failure_is_reported_before_and_after_the_latch_and_a_core_1_fault_comes_first() {
+    let form = &forms::k::CHECKED;
+    let failed = [PASSED[0] | 1 << page::check::COUNT_SHIFT | 17, PASSED[1]];
+    for at in [3, 700, 3500] {
+        let mut machine = check_run(form, failed, at, 3700);
+        assert_eq!(machine.get(form.core0 + core0::PHASE), phase::STREAM, "at {at}");
+        let sent = (0..2 * 10 * channel::slots(form.words.len() as u32)).any(|_| {
+            machine.advance_tick(false);
+            leaf::core0_tick(&mut machine, form);
+            machine.get(Stream::core0(form).frame) >> 16 == frame::CHECK
+        });
+        assert!(sent, "no check frame after {at}");
+        machine.put(form.record_b, 3);
+        for _ in 0..2 * 10 * channel::slots(fault::FRAME_WORDS) {
+            machine.advance_tick(false);
+            leaf::core0_tick(&mut machine, form);
+        }
+        assert_eq!(machine.get(Stream::core0(form).frame) >> 16, frame::FAULT_B, "at {at}");
+    }
+}
+
+#[test]
+fn a_check_is_hung_only_past_its_deadline_and_the_thumb_probe_is_no_helper_failure() {
+    let form = &forms::k::CHECKED;
+    let mut machine = Machine::new();
+    for (core, block) in scenarios::CHECK.into_iter().enumerate() {
+        machine.put(scenarios::CHECK[1 - core] + page::check::JOURNAL, PASSED[1 - core]);
+        machine.put(block + page::check::JOURNAL, page::check::STARTED | 5);
+        machine.put(block + page::check::START, 100);
+        machine.put(TICK_CELL, 100 + page::check::DEADLINE);
+        assert_eq!(check::find(&mut machine, form), None);
+        machine.put(TICK_CELL, 101 + page::check::DEADLINE);
+        assert_eq!(check::find(&mut machine, form), Some(Alarm::Hung(core)));
+    }
+    machine.put(scenarios::CHECK[0] + page::check::JOURNAL, PASSED[0] & !page::check::THUMB_PASSED);
+    machine.put(scenarios::CHECK[1] + page::check::JOURNAL, PASSED[1]);
+    assert_eq!(check::find(&mut machine, form), Some(Alarm::ThumbProbe));
+}
+
+#[test]
+fn each_core_calls_every_helper_it_can_reach() {
+    assert_eq!(check::helpers(&check::CORE0_ROWS), [0xffff_fffe, 0x1f]);
+    assert_eq!(check::helpers(&check::CORE1_ROWS), [0, 0x3ff]);
 }

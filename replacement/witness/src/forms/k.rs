@@ -6,8 +6,8 @@
 use super::c1;
 use super::task;
 use crate::form::{Field, Form, Gate, GuardWords, StreamWord, Trigger};
-use crate::page::core0;
-use xm1_trace_wire::{dispatch_progress, display_progress, guard_progress, helper_progress, journal, scheduler_progress, semaphore_progress, witness_progress};
+use crate::page::{check, core0};
+use xm1_trace_wire::{core1_regions, dispatch_progress, display_progress, guard_progress, helper_progress, journal, scheduler_progress, semaphore_progress, witness_progress};
 
 const DRAM: u32 = 0x4000_0000;
 pub(crate) const CORE0: u32 = witness_progress::ALIAS | witness_progress::BASE;
@@ -82,7 +82,15 @@ const USB_ROW_WORDS: [u32; helper_progress::USB_TASKS.len()] = {
     words
 };
 
-pub static FORM: Form = Form {
+/// Core 0's block, and core 1's behind the Core1Regions page, which core 1 already writes.
+pub const CHECK_BLOCKS: [u32; 2] = [CORE0 + core0::CHECK, core1_regions::ALIAS | (core1_regions::BASE + core1_regions::BYTES)];
+const _: () = assert!(CHECK_BLOCKS[1] + check::BYTES <= 0x40a5_b200);
+
+pub static FORM: Form = K;
+/// The K form with the runtime-helper check.
+pub static CHECKED: Form = Form { check: Some(CHECK_BLOCKS), ..K };
+
+const K: Form = Form {
     core0: CORE0,
     core0_bytes: witness_progress::BYTES,
     core1: witness_progress::ALIAS | witness_progress::CORE1,
@@ -100,6 +108,7 @@ pub static FORM: Form = Form {
         diagnostic_stream: 0x40a5_b5ec,
     }),
     guard: Some(GUARD),
+    check: None,
     journal: Some([
         display_progress::ALIAS | (display_progress::BASE + display_progress::LAMP_CODE),
         display_progress::ALIAS | (display_progress::BASE + display_progress::LAMP_STORES),

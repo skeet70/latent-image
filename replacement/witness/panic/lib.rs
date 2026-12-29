@@ -39,6 +39,9 @@ pub enum Unit {
     HeldSource36 = 0x18,
     HeldSource102 = 0x19,
     HeldTask = 0x1a,
+    /// The runtime-helper check's lamp frames, which halt nothing.
+    HelperCheck = 0x1b,
+    ThumbProbe = 0x1c,
 }
 
 /// Lines of `Unit::Witness` panics that are not source lines.

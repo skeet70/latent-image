@@ -20,6 +20,7 @@ _IMAGES = [
     ("witness-k-stream", "k", False, "witness-k.ld"),
     ("witness-k-core1-lamp", "k", True, "witness-k.ld"),
     ("witness-spin", "k", False, "witness-spin.ld"),
+    ("witness-check", "k", False, "witness-check.ld"),
     ("witness-c1-a", "c1", False, "witness-c1-a.ld"),
     ("witness-c1-b", "c1", False, "witness-c1-b.ld"),
     ("witness-c1-b-core1-lamp", "c1", True, "witness-c1-b.ld"),
@@ -39,6 +40,7 @@ _IMAGES = [
                       (["--cfg", "xm1_witness_debug"] if name.endswith("-debug") else []) +
                       (["--cfg", "xm1_witness_stream"] if name.endswith("-stream") else []) +
                       (["--cfg", "xm1_witness_spin"] if name.endswith("-spin") else []) +
+                      (["--cfg", "xm1_witness_check"] if name.endswith("-check") else []) +
                       ["-C", "lto=fat", "-C", "llvm-args=-min-jump-table-entries=1000"],
     )
     for name, form, lamp, _ in _IMAGES
@@ -93,6 +95,37 @@ genrule(
     tools = ["@lab_llvm//:bin/llvm-objcopy"],
 )
 
+# The Thumb probe takes nothing from the archive, which `xm1_rust_elf` requires.
+xm1_rust_elf(
+    name = "thumb-probe",
+    rust_staticlib = ":witness-check-rust",
+    asm_srcs = ["thumb-probe.S"],
+    link_script = "thumb-probe.ld",
+    extra_ldflags = ["-Wl,--orphan-handling=error"],
+)
+
+# The K form with the runtime-helper check, each run installed at its section's address (witness-check.ld, thumb-probe.ld).
+_CHECK_RUNS = {
+    "bank": ".bank",
+    "check": ".check",
+    "core1": ".check_core1",
+    "core1-rows": ".check_core1_rows",
+    "idle-hook": ".idle_hook",
+    "media-hook": ".media_hook",
+    "tables": ".tables",
+}
+
+genrule(
+    name = "witness-check-runs",
+    srcs = [":witness-check.elf", ":thumb-probe.elf"],
+    outs = ["witness-check-%s.bin" % run for run in _CHECK_RUNS] + ["witness-check-probe.bin"],
+    cmd = " && ".join([
+        "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j %s $(location :witness-check.elf) $(location witness-check-%s.bin)" % (section, run)
+        for run, section in _CHECK_RUNS.items()
+    ] + ["$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j .probe $(location :thumb-probe.elf) $(location witness-check-probe.bin)"]),
+    tools = ["@lab_llvm//:bin/llvm-objcopy"],
+)
+
 xm1_rust_host_test(
     name = "host-tests",
     src = "src/lib.rs",
@@ -139,6 +172,14 @@ haskell_library(
 )
 
 haskell_library(
+    name = "helper-check",
+    srcs = ["Replacement/Witness/HelperCheck.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = ["//host:base"],
+)
+
+haskell_library(
     name = "decode",
     srcs = ["Replacement/Witness/Decode.hs"],
     src_strip_prefix = ".",
@@ -160,7 +201,7 @@ haskell_binary(
     srcs = ["DecodeMain.hs"],
     main_file = "DecodeMain.hs",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
-    deps = [":decode", ":held-loops", ":qualify", "//host:base"],
+    deps = [":decode", ":held-loops", ":helper-check", ":qualify", "//host:base"],
 )
 
 haskell_test(
@@ -170,7 +211,7 @@ haskell_test(
     args = ["$(rootpath :witness-scenarios)"],
     data = [":witness-scenarios"],
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
-    deps = [":decode", ":qualify", "//host:base", "//host:directory", "//host:filepath", "//host:process"],
+    deps = [":decode", ":helper-check", ":qualify", "//host:base", "//host:directory", "//host:filepath", "//host:process"],
 )
 
 # witness-rate-table SCENARIOS WORK RESULT; SCENARIOS is `:witness-scenarios`.
