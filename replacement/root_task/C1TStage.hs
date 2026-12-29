@@ -25,7 +25,9 @@ import System.FilePath ((</>))
 
 data Variant = LampOff | Core1Lamp deriving (Eq)
 
+-- | `ParkLoop` and `StackGuardTrip` are KD1's `cold-witness-control` controls of the same names.
 data Control = NoControl | TimeScaled | Line56Withheld | PanelWithheld | Core0Hang | Core0HandlerHang | ForcedThunk | ForcedBankSvc | ForcedUdf
+  | ParkLoop | StackGuardTrip
   deriving (Eq, Enum, Bounded)
 
 controlName :: Control -> String
@@ -38,6 +40,8 @@ controlName Core0HandlerHang = "core0-handler-hang"
 controlName ForcedThunk = "thunk"
 controlName ForcedBankSvc = "bank-svc"
 controlName ForcedUdf = "udf"
+controlName ParkLoop = "park-loop"
+controlName StackGuardTrip = "stack-guard"
 
 data Kind = W1 | W3 | W2 | WitnessCode | StateBlock | Thunk | ThunkBranch | GuardThunk | GuardBranch | BankSvc | ControlPatch
   deriving (Eq, Enum, Bounded, Show)
@@ -212,6 +216,8 @@ controlPatches bank control = case control of
     site : _ -> jump <$> branchTo False 0x6d3114 site
     [] -> Left "no patched bank panic site"
   ForcedUdf -> Right [single ControlPatch 0x6d3114 blxR3 trapFill]
+  ParkLoop -> Right [single ControlPatch 0x6d3114 blxR3 selfLoop]
+  StackGuardTrip -> Right [single ControlPatch 0x69cc34 0x1a000001 0xe320f000]
   where
     blxR3 = 0xe12fff33
     jump branch = [single ControlPatch 0x6d3114 blxR3 branch]
