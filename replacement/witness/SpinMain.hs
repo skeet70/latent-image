@@ -201,8 +201,8 @@ wanted row = case (rowHeld row, rowRelease row) of
           Acquire -> ("site", "scheduler acquire") : [("holder_site", "core 0 at 0xb210d0 in K7b lifecycle") | held == holderSite] ++ [("scheduler_lock_b", "core 1") | (0x400e4580, 1) `elem` rowSpr row]
           CriticalPair -> [("site", "critical pair")]
           _ -> [("site", "IRQ vector")]
-        ++ [("core_1_exception", "3") | (0x4004f118, 3) `elem` rowSpr row]
-        ++ [("core_1_pc", "0xb28100") | (0x4004f118, 3) `elem` rowSpr row]
+        ++ [("record_class", "3") | (0x4004f118, 3) `elem` rowSpr row]
+        ++ [("record_pc", "0xb28100") | (0x4004f118, 3) `elem` rowSpr row]
 
 rows :: [(String, Row)]
 rows =
