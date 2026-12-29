@@ -19,18 +19,18 @@ mod task_stack;
 #[allow(unsafe_code)]
 mod c1;
 
-/// Enters the placed render unit's terminal path with no location (`rb_unit_panic`'s absent-location words).
-/// `record_store`'s handler, which passes the location, is off under the same cfg.
+/// Enters the placed render unit's terminal path as `record_store`'s handler does; that one is off under the same cfg.
 #[cfg(xm1_root_panic)]
 #[allow(unsafe_code)]
 #[panic_handler]
-fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
+fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
     unsafe extern "C" {
         fn rb_unit_panic_enter();
         fn rb_unit_panic(location: *const u8, line: u32, column: u32) -> !;
     }
-    unsafe {
-        rb_unit_panic_enter();
-        rb_unit_panic(usize::MAX as *const u8, 0, 0)
+    unsafe { rb_unit_panic_enter() };
+    match info.location() {
+        Some(at) => unsafe { rb_unit_panic(core::ptr::from_ref(at).cast(), at.line(), at.column()) },
+        None => unsafe { rb_unit_panic(usize::MAX as *const u8, 0, 0) },
     }
 }

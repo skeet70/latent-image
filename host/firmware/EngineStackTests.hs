@@ -156,12 +156,13 @@ main = do
       thumbCalls = [0xb510, 0xb084, 0xf000, 0xf802, 0xb004, 0xbd10, 0xb5f0, 0xbdf0]
       thumbFunctions = [("root", base + 1, 12), ("callee", base + 13, 4)]
       -- A callback `cb_root` and its callee, 44 bytes deep, on a stack that leaves `room`.
-      callbackStacks declared stack room = do
+      callbackStacks = callbacksOn 0 (thumbImage thumbCalls [("cb_root", base + 1, 12), ("module6callee", base + 13, 4)])
+      callbacksOn (core :: Int) image declared stack room = do
         declaration <- parseEither parseCallbackStacks (object
           [ "schema" .= (1 :: Int), "exported_prefix" .= ("cb_" :: String)
-          , "stacks" .= [object ["name" .= ("peer" :: String), "bytes" .= (100 + room :: Word32), "reserve" .= (100 :: Word32), "evidence" .= ("fixture" :: String)]]
+          , "stacks" .= [object ["name" .= ("peer" :: String), "bytes" .= (100 + room :: Word32), "reserve" .= (100 :: Word32), "core" .= core, "evidence" .= ("fixture" :: String)]]
           , "callbacks" .= [object [key .= (name :: String), "stacks" .= [stack :: String]] | (key, name) <- declared] ])
-        map fits <$> callbackDepths (thumbImage thumbCalls [("cb_root", base + 1, 12), ("module6callee", base + 13, 4)]) inRuntime declaration
+        map fits <$> callbackDepths image inRuntime declaration
       cases =
         [ ("a frame adds its pushes, its reservation and its deepest callee", depthOf (root ++ callee) functions "root" == Right 44)
         , ("the path reports the deeper sibling rather than summing sibling frames",
@@ -211,7 +212,7 @@ main = do
         , ("a direct veneer into a second ELF charges the remote frame, and reports the retained edge",
             stackLinkedPaths linkedImages (declare []) [StackEntryAddress base] == [Right (StackPath 88
               [StackFrame "loader_root" base 8, StackFrame "bank_target" remote 16, StackFrame "<retained reserve>" 0x00d52684 64])]
-              && stackLinkedInventory linkedImages Nothing [StackEntryAddress base] == [Right (StackInventory [] [DirectSite (remote + 4) 0x00d52684])])
+              && stackLinkedInventory linkedImages Nothing [StackEntryAddress base] == [Right (StackInventory [] [DirectSite (remote + 4) 0x00d52684] [])])
         , ("a retained target published as a veneer into a second ELF charges the owned frame",
             stackLinkedPaths veneered (declare [("root", 4, "fixture veneer binding", [RetainedTarget (base + 12)])]) [StackEntryAddress base]
               == [Right (StackPath 24 [StackFrame "root" base 8, StackFrame "bank_target" remote 16])])
@@ -244,6 +245,10 @@ main = do
               && callbackStacks [("symbol", "cb_root")] "peer" 43 == Right [False])
         , ("an exported callback with no declared stack refuses", isLeft (callbackStacks [("path", "6callee")] "peer" 44))
         , ("a declared callback the link lacks refuses", isLeft (callbackStacks [("symbol", "cb_root"), ("symbol", "cb_absent")] "peer" 44))
+        , ("on core 1 a callback may reach ARM code only, and no register branch",
+            callbacksOn 1 (load base (root ++ callee) [("cb_root", base, 20), ("callee", base + 20, 12)]) [("symbol", "cb_root")] "peer" 100 == Right [True]
+              && isLeft (callbacksOn 1 (thumbImage thumbCalls [("cb_root", base + 1, 12), ("module6callee", base + 13, 4)]) [("symbol", "cb_root")] "peer" 100)
+              && isLeft (callbacksOn 1 (load base [push4lr, 0xe12fff30, pop4pc] [("cb_root", base, 12)]) [("symbol", "cb_root")] "peer" 100))
         , ("a callback on an undeclared stack refuses", isLeft (callbackStacks [("symbol", "cb_root")] "other" 44))
         , ("a linker thunk charges its target and is no register transfer",
             let -- root: push {r4, lr}; b.w thunk | thunk: movw r12, #17; movt r12, #0xc4; bx r12 | callee: push {r4-r7, lr}; pop {r4-r7, pc}

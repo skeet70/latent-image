@@ -2,15 +2,17 @@
   "schema": 1,
   "exported_prefix": "xm1_saclac_root_",
   "stacks": [
-    {"name": "task-44", "bytes": 3072, "reserve": 2048, "evidence": "Stack from the task descriptor passed to 0x725dd8 at 0xf49464. Reserve (inference): 836 bytes for the deepest direct stock path of a peer task (task 50, 0x75fe54), 732 for the kernel and interrupt frames `Artifact.hs` allows on a task stack, and 480 spare. Replace with the measured peak."},
-    {"name": "task-45", "bytes": 3072, "reserve": 2048, "evidence": "Stack from the task descriptor passed to 0x725dd8 at 0xf49b80. Reserve (inference): 836 bytes for the deepest direct stock path of a peer task (task 50, 0x75fe54), 732 for the kernel and interrupt frames `Artifact.hs` allows on a task stack, and 480 spare. Replace with the measured peak."},
-    {"name": "task-47", "bytes": 3072, "reserve": 2048, "evidence": "Stack from the task descriptor passed to 0x725dd8 at 0xfe9024. Reserve (inference): 836 bytes for the deepest direct stock path of a peer task (task 50, 0x75fe54), 732 for the kernel and interrupt frames `Artifact.hs` allows on a task stack, and 480 spare. Replace with the measured peak."},
-    {"name": "task-48", "bytes": 3072, "reserve": 2048, "evidence": "Stack from the task descriptor passed to 0x725dd8 at 0x1039500. Reserve (inference): 836 bytes for the deepest direct stock path of a peer task (task 50, 0x75fe54), 732 for the kernel and interrupt frames `Artifact.hs` allows on a task stack, and 480 spare. Replace with the measured peak."},
-    {"name": "task-50", "bytes": 3072, "reserve": 2048, "evidence": "Stack from the task descriptor passed to 0x725dd8 at 0x76fce4. Reserve (inference): 836 bytes for the deepest direct stock path of a peer task (task 50, 0x75fe54), 732 for the kernel and interrupt frames `Artifact.hs` allows on a task stack, and 480 spare. Replace with the measured peak."},
-    {"name": "task-55", "bytes": 3072, "reserve": 2048, "evidence": "Stack from the task descriptor passed to 0x725dd8 at 0x1066280. Reserve (inference): 836 bytes for the deepest direct stock path of a peer task (task 50, 0x75fe54), 732 for the kernel and interrupt frames `Artifact.hs` allows on a task stack, and 480 spare. Replace with the measured peak."},
-    {"name": "task-99", "bytes": 3072, "reserve": 2048, "evidence": "Stack from the task descriptor passed to 0x725dd8 at 0x6c5924. Reserve (inference): 836 bytes for the deepest direct stock path of a peer task (task 50, 0x75fe54), 732 for the kernel and interrupt frames `Artifact.hs` allows on a task stack, and 480 spare. Replace with the measured peak."},
-    {"name": "irq-priority-10", "bytes": 1244, "reserve": 424, "evidence": "The priority 10 term of the interrupt nest (S2Bounds section 14: 0x740f8c). Reserve: the 48-byte dispatcher and 376 bytes for the deepest direct path of a stock routine the handler enters (0xd9ffe8)."},
-    {"name": "untraced", "bytes": 3072, "reserve": 2048, "evidence": "The caller is not traced. Held to the smallest traced task stack until it is."}
+    {"name": "task-44", "bytes": 3072, "reserve": 2048, "core": 0, "evidence": "Stack from the task descriptor passed to 0x725dd8 at 0xf49464. Reserve (inference): 836 bytes for the deepest direct stock path of a peer task (task 50, 0x75fe54), 732 for the kernel and interrupt frames `Artifact.hs` allows on a task stack, and 480 spare. Replace with the measured peak. Core from the class word at 0x7cae48."},
+    {"name": "task-45", "bytes": 3072, "reserve": 2048, "core": 1, "evidence": "Stack from the task descriptor passed to 0x725dd8 at 0xf49b80. Reserve (inference): 836 bytes for the deepest direct stock path of a peer task (task 50, 0x75fe54), 732 for the kernel and interrupt frames `Artifact.hs` allows on a task stack, and 480 spare. Replace with the measured peak. Core from the class word at 0x7cae4c."},
+    {"name": "task-47", "bytes": 3072, "reserve": 2048, "core": 0, "evidence": "Stack from the task descriptor passed to 0x725dd8 at 0xfe9024. Reserve (inference): 836 bytes for the deepest direct stock path of a peer task (task 50, 0x75fe54), 732 for the kernel and interrupt frames `Artifact.hs` allows on a task stack, and 480 spare. Replace with the measured peak. Core from the class word at 0x7cae54."},
+    {"name": "task-48", "bytes": 3072, "reserve": 2048, "core": 0, "evidence": "Stack from the task descriptor passed to 0x725dd8 at 0x1039500. Reserve (inference): 836 bytes for the deepest direct stock path of a peer task (task 50, 0x75fe54), 732 for the kernel and interrupt frames `Artifact.hs` allows on a task stack, and 480 spare. Replace with the measured peak. Core from the class word at 0x7cae58."},
+    {"name": "task-50", "bytes": 3072, "reserve": 2048, "core": 0, "evidence": "Stack from the task descriptor passed to 0x725dd8 at 0x76fce4. Reserve (inference): 836 bytes for the deepest direct stock path of a peer task (task 50, 0x75fe54), 732 for the kernel and interrupt frames `Artifact.hs` allows on a task stack, and 480 spare. Replace with the measured peak. Core from the class word at 0x7cae60."},
+    {"name": "task-55", "bytes": 3072, "reserve": 2048, "core": 0, "evidence": "Stack from the task descriptor passed to 0x725dd8 at 0x1066280. Reserve (inference): 836 bytes for the deepest direct stock path of a peer task (task 50, 0x75fe54), 732 for the kernel and interrupt frames `Artifact.hs` allows on a task stack, and 480 spare. Replace with the measured peak. Core from the class word at 0x7cae74."},
+    {"name": "task-99", "bytes": 3072, "reserve": 2048, "core": 0, "evidence": "Stack from the task descriptor passed to 0x725dd8 at 0x6c5924. Reserve (inference): 836 bytes for the deepest direct stock path of a peer task (task 50, 0x75fe54), 732 for the kernel and interrupt frames `Artifact.hs` allows on a task stack, and 480 spare. Replace with the measured peak. Core from the class word at 0x7caf24."},
+    {"name": "irq-priority-10", "bytes": 1244, "reserve": 424, "core": 0, "evidence": "The priority 10 term of the interrupt nest (S2Bounds section 14: 0x740f8c). Reserve: the 48-byte dispatcher and 376 bytes for the deepest direct path of a stock routine the handler enters (0xd9ffe8). Core 0's line 42."},
+    {"name": "task-28", "bytes": 3072, "reserve": 2048, "core": 0, "evidence": "Stack from the task descriptor passed to 0x725dd8 at 0x71fdb0. Reserve as task-44's. Core from the class word at 0x7cae08."},
+    {"name": "task-101", "bytes": 3072, "reserve": 2048, "core": 0, "evidence": "Stack from the task descriptor passed to 0x725dd8 at 0x7218b0. Reserve as task-44's. Core from the class word at 0x7caf2c."},
+    {"name": "untraced", "bytes": 3072, "reserve": 2048, "core": 1, "evidence": "No caller was found for the empty selection hook 0x10029a8. Held to the smallest traced task stack and to core 1's rule."}
   ],
   "callbacks": [
     {"symbol": "xm1_saclac_root_adjustment_synchronized", "stacks": ["task-99"]},
@@ -25,8 +27,8 @@
     {"symbol": "xm1_saclac_root_capture_statistics_setting", "stacks": ["task-48"]},
     {"symbol": "xm1_saclac_root_capture_statistics_setup", "stacks": ["task-48"]},
     {"symbol": "xm1_saclac_root_capture_third", "stacks": ["task-44"]},
-    {"symbol": "xm1_saclac_root_command_28_finished", "stacks": ["untraced"]},
-    {"symbol": "xm1_saclac_root_command_c_finished", "stacks": ["untraced"]},
+    {"symbol": "xm1_saclac_root_command_28_finished", "stacks": ["task-47"]},
+    {"symbol": "xm1_saclac_root_command_c_finished", "stacks": ["task-47"]},
     {"symbol": "xm1_saclac_root_exposure_corrected", "stacks": ["task-44"]},
     {"symbol": "xm1_saclac_root_exposure_evaluated", "stacks": ["task-44"]},
     {"symbol": "xm1_saclac_root_exposure_statistics", "stacks": ["task-47"]},
@@ -66,8 +68,8 @@
     {"symbol": "xm1_saclac_root_snapshot_finished", "stacks": ["task-47"]},
     {"symbol": "xm1_saclac_root_subject_selected", "stacks": ["task-55"]},
     {"path": "5stock8geometry13frame_handler", "stacks": ["irq-priority-10"]},
-    {"path": "5stock17geometry_services11file_opened", "stacks": ["untraced"]},
-    {"path": "5stock17geometry_services9file_done", "stacks": ["untraced"]},
+    {"path": "5stock17geometry_services11file_opened", "stacks": ["task-28", "task-101"]},
+    {"path": "5stock17geometry_services9file_done", "stacks": ["task-28", "task-101"]},
     {"symbol": "xm1_power_record_helper_10029a8", "stacks": ["untraced"]}
   ]
 }

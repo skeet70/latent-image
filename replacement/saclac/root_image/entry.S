@@ -43,6 +43,10 @@
     placed xm1_kernel_critical_exit, 0x007236b0
     placed __saclac_runtime_malloc, 0x0089cda4
     placed __saclac_runtime_create_task, 0x00725dd8
+    placed xm1_stock_adjustment_byte, 0x0069f8fc
+    placed xm1_stock_trace, 0x0072872c
+    placed xm1_stock_current_task, 0x00723cb8
+    placed xm1_stock_post, 0x0072503c
     @ Loader A's interrupt mask, core index and global lock, in their stock extents on every image (`rtos_own_first/k6-a.ld`).
     placed xm1_rtos_own_first_slot_164, 0x00041140
     placed xm1_rtos_own_first_slot_168, 0x00041164

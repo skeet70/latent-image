@@ -193,6 +193,7 @@ data DirectSite = DirectSite
 data StackInventory = StackInventory
   { inventoryRegisters :: [RegisterSite]
   , inventoryDirect :: [DirectSite]
+  , inventoryThumb :: [String] -- ^ The Thumb functions reached.
   }
   deriving (Eq, Show)
 
@@ -441,7 +442,7 @@ analyzeStack images mode root = do
         | M.member (functionStart function) seen = inventory seen rest
         | otherwise = do
             next <- edges function
-            inventory (M.insert (functionStart function) (StackInventory (transfers active function) directSites) seen) ([callee | OwnedEdge callee <- next] ++ rest)
+            inventory (M.insert (functionStart function) (StackInventory (transfers active function) directSites [functionName function | functionThumb function]) seen) ([callee | OwnedEdge callee <- next] ++ rest)
         where
           directSites = [DirectSite address target | (address, target) <- callees active function, fixedTarget target == Nothing]
       depthOf memo visiting function
@@ -466,14 +467,14 @@ analyzeStack images mode root = do
   case mode of
     Inventory _ -> do
       found <- inventory M.empty [entry]
-      pure (Analyzed empty (StackInventory (concatMap inventoryRegisters found) (concatMap inventoryDirect found)) [] [])
+      pure (Analyzed empty (StackInventory (concatMap inventoryRegisters found) (concatMap inventoryDirect found) (concatMap inventoryThumb found)) [] [])
     Bound _ -> do
       (path, memo) <- depthOf M.empty S.empty entry
       let reached = [function | start <- M.keys memo, Just function <- [M.lookup start byStart]]
       retained <- fmap concat $ mapM (\function -> do
         next <- if strict then edges function else mapM directEdge (callees active function)
         pure [address | RetainedEdge address <- next]) reached
-      pure (Analyzed path (StackInventory [] []) (concatMap (take 1 . pathFrames) (M.elems memo)) (S.toList (S.fromList retained)))
+      pure (Analyzed path (StackInventory [] [] []) (concatMap (take 1 . pathFrames) (M.elems memo)) (S.toList (S.fromList retained)))
 
 indexedWords :: ELF.Elf -> Word32 -> Maybe Word32
 indexedWords elf

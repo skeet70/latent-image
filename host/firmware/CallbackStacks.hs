@@ -1,5 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Owned callbacks against the stacks of the tasks and interrupts that run them.
+-- | Owned callbacks against the stacks and cores of the tasks and interrupts that run them.
 module CallbackStacks
   ( CallbackStacks
   , parseCallbackStacks
@@ -23,8 +23,12 @@ newtype StackName = StackName String deriving (Eq, Ord)
 -- | A mangled name is declared by its path, which ends it.
 data CallbackName = Exported String | MangledPath String deriving (Eq, Ord)
 
--- | Bytes an owned callback may use on each stack, the callbacks and the prefix every exported callback carries.
-data CallbackStacks = CallbackStacks (M.Map StackName Word32) [(CallbackName, [StackName])] String
+-- | Core 1's interrupt exits do not restore Thumb IT state.
+data Core = Core0 | Core1 deriving (Eq)
+
+-- | The bytes an owned callback may use on each stack and its core, the callbacks and the prefix every exported
+-- callback carries.
+data CallbackStacks = CallbackStacks (M.Map StackName (Word32, Core)) [(CallbackName, [StackName])] String
 
 data CallbackDepth = CallbackDepth
   { callbackSymbol :: String
@@ -57,7 +61,11 @@ parseCallbackStacks = withObject "callback stacks" $ \o -> do
     evidence <- o .: "evidence" :: Parser String
     unless (reserve < bytes && not (null (words evidence))) (fail "stack needs evidence and a reserve below its size")
     name <- o .: "name"
-    pure (StackName name, bytes - reserve)
+    core <- o .: "core" >>= \number -> case number :: Int of
+      0 -> pure Core0
+      1 -> pure Core1
+      _ -> fail "unknown core"
+    pure (StackName name, (bytes - reserve, core))
   callback = withObject "callback" $ \o -> do
     symbol <- o .:? "symbol"
     path <- o .:? "path"
@@ -69,7 +77,8 @@ parseCallbackStacks = withObject "callback stacks" $ \o -> do
     pure (name, map StackName on)
 
 -- | Each declared callback's direct owned depth on each of its stacks. An exported callback the declaration does not
--- name refuses, as does a declared one that names no single function of the link.
+-- name refuses, as does a declared one that names no single function of the link, and one on core 1 that reaches a Thumb
+-- function or branches through a register.
 callbackDepths :: ELF.Elf -> (Word32 -> Bool) -> CallbackStacks -> Either String [CallbackDepth]
 callbackDepths elf inside (CallbackStacks stacks callbacks prefix) = do
   let functions = [ELF.symbolName s | s <- ELF.elfSymbols elf, ELF.symbolKind s == ELF.FunctionSymbol, ELF.symbolSize s > 0, inside (ELF.symbolValue s)]
@@ -81,8 +90,14 @@ callbackDepths elf inside (CallbackStacks stacks callbacks prefix) = do
   concat <$> mapM (\(name, on) -> do
     function <- resolve name
     depth <- either (Left . ((function ++ ": ") ++) . show) Right (E.stackDepth elf inside function)
-    pure [CallbackDepth function label depth allowed | StackName label <- on, Just allowed <- [M.lookup (StackName label) stacks]]) callbacks
+    let runners = [(label, allowed, core) | StackName label <- on, Just (allowed, core) <- [M.lookup (StackName label) stacks]]
+    unless (null [() | (_, _, Core1) <- runners]) (armOnly function)
+    pure [CallbackDepth function label depth allowed | (label, allowed, _) <- runners]) callbacks
  where
+  armOnly function = do
+    reached <- either (Left . ((function ++ ": ") ++) . show) Right (E.stackEdges elf inside Nothing function)
+    unless (null (E.inventoryThumb reached)) (Left (function ++ " runs on core 1 and reaches Thumb code: " ++ unwords (E.inventoryThumb reached)))
+    unless (null (E.inventoryRegisters reached)) (Left (function ++ " runs on core 1 and branches through a register"))
   matches (Exported name) = (== name)
   matches (MangledPath path) = (path `isSuffixOf`)
   shown (Exported name) = name

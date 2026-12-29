@@ -39,6 +39,8 @@ _CHANGES = {
     "icf": _profile(link = ["-Wl,--icf=all"]),
     "panic": _profile(rlib = ["--cfg", "xm1_root_panic"]),
     "no-location": _profile(rlib = ["-Z", "location-detail=none"], nightly = True),
+    "line-column-location": _profile(rlib = ["-Z", "location-detail=line,column"], nightly = True),
+    "line-location": _profile(rlib = ["-Z", "location-detail=line"], nightly = True),
     "no-trace": _profile(rlib = ["--cfg", "xm1_trace_null"]),
     "outline": _profile(bank = ["-C", "llvm-args=-enable-machine-outliner=always"]),
     "outline-4": _profile(bank = ["-C", "llvm-args=-enable-machine-outliner=always", "-C", "llvm-args=-machine-outliner-reruns=3"]),
@@ -51,7 +53,7 @@ _CHANGES = {
     "thumb": _profile(root = ["-C", "target-feature=+thumb-mode,+soft-float", "--cfg", "xm1_root_thumb"]),
 }
 
-_SIZE = ["placed", "merge", "icf", "panic", "no-location", "no-debug", "no-trace"]
+_SIZE = ["placed", "merge", "icf", "panic", "line-location", "no-debug", "no-trace"]
 
 # An inlining threshold of 25 is smaller but merges frames: task 43's owned static depth passes its budget
 # (`Artifact.hs` `ownedStackBudget`).
@@ -61,6 +63,8 @@ _COMBINED = {
     "arm-size-inline-10-outline-4": _SIZE + ["inline-10", "outline-4"],
     "arm-size-inline-25-outline-4": _SIZE + ["inline-25", "outline-4"],
     "thumb-size": _SIZE + ["thumb"],
+    "thumb-size-no-location": [change for change in _SIZE if change != "line-location"] + ["no-location", "thumb"],
+    "thumb-size-line-column": [change for change in _SIZE if change != "line-location"] + ["line-column-location", "thumb"],
     "thumb-size-trace": [change for change in _SIZE if change != "no-trace"] + ["thumb"],
     "thumb-size-outline-4": _SIZE + ["thumb", "outline-4"],
     "thumb-size-inline-10": _SIZE + ["inline-10", "thumb"],
