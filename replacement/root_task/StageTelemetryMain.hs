@@ -1734,25 +1734,25 @@ bankSliceClear parent priorEnd start own
 -- (owned, no usb-rows).
 witnessParents :: [String]
 witnessParents = witnessOwnedParents ++
-  [ "19002906409079209e0745a05a6ce787a5f609e19f3e96326609d67dea9d653b"
-  , "c59f85057eddffb8ed532609e27f5bb85287c76bc4a9f89a67d582104c529d68"
-  , "6dd33f60c27152bdd996f0e3b2085d09ed9f4e9b8b3c8f17a30ffd9f825866af"
+  [ "6a0ead91cadda4929e76d6b7b7fc60ac004adfa9bb49bad8eea971c5d26ad10b"
+  , "750b0063a0ad80510e32e5fbfad31cf71f41bf4f6ebdb8b5d679ba175176776b"
+  , "97920e0ffcefc5c9eb3c649fe45dc96ce348ae3ba4a79d28a42ce0e636bd245a"
   , "514ac593955a56ee7137554c124b141e51e8cdec8406bcf9135b68c58ce543dd" ]
 
 -- | The owned parents, whose retired fill takes the stack-guard thunk; over a full stock twin, which has no retired
 -- fill, the stage makes only the stock-role twin.
 witnessOwnedParents :: [String]
 witnessOwnedParents =
-  [ "bdd5e5788634c243e449bbb39a134707c309e2e680e8e8ed8e522a2ebe7dcc40"
-  , "f1440ef5994260b04b90970005d9bc21428179e8abb957e90cc64d16cb0895fd"
-  , "aff28cb82482ebf0328df10f822a090b656dad64a5e77360810a3148140c4dde"
-  , "8c4d2e713625658d6798ebd0e99d4505629bd4523960f23ae74ac3b1b163e8fc"
-  , "31967d6aadfc7d1fd9233fb67b901edce21b56da028321b1bc63c95342e89d2b"
-  , "24603603b473252b561bb6a06c2e608a22cb8caaae8ea74eeb4bc2d730d9bd03"
-  , "8b406e137fc471e485feac1b7b53c278f5a88738f323f1c7712fc89a6233abb1"
-  , "4e230dd3d3f9142b84912c0e93013f91923307e4117a4703cfe3c00afa0edccc"
+  [ "6771f93a7aee05db3b3b167020ea9b67516ba2f94f47a070a06b21adc053ab81"
+  , "88bfdad92bf14d36f04c4efa93d6ae15d1a8dccab5afdded5212228316ae146e"
+  , "46978e1fd2ad2776ac7120dcb94085764d693ca35281ac0cb11849cbd6c6b662"
+  , "f256a0443e9d08d0e57bc9f190eb0815c66c9c09ec360271a7c34fc93f4240c6"
+  , "e8fdc1b110e8c45f66d009e9210713b767df2e30fa9389fd6d7eaffeae3876c3"
+  , "59d181e5f2daa99a364eedec832823e4af26018a4c23ff9f8126342006d19a1e"
+  , "1b0c2d786a7e12f824987e41cdabcb89c2547659dec562ec31353b165aeea8ee"
+  , "a1c8324bfee61eaf79d7f840711ade05a81eeafcc2bed31d3aa195331ee20634"
   , "e132f637ca670f7f3945380df5c4e405b99f7ef84c3967e636ae03669e4cc961"
-  , "2f8b9bf89dc3d01b4cafa0f7884092eb5dc4e1b5c1d0ea41b70e609c1e04688f" ]
+  , "bbf831199a2b75b0984bea5435ab9203abf9624a88cb4df10a7fa66098d6731c" ]
 
 -- | `xm1_trace_wire::witness_progress`: core 0's block, core 1's block and the code bank.
 witnessBlock, witnessCore1Block, witnessBank, witnessBankEnd, witnessMagic :: Word32
@@ -2134,7 +2134,7 @@ stageColdCyclic bootPath sysPath prefix = do
 -- journal table).
 witnessControlParents :: [String]
 witnessControlParents =
-  [ "36b46c953ec023d67bc9993f76168d3cc6c0ae7f8757c4ac8d399d6d034f9930" ]
+  [ "0cf9fcdd4a16f43519d486d6b3477bd5d59097815916283e4766862ecde926a8" ]
 
 -- | A witness control over the panel call on gate input 2d's path (`panelCall`), which runs in task context on core 0.
 -- `Withhold2d` returns 0 there without calling the driver. The fault controls put the shared panic's sequence there
