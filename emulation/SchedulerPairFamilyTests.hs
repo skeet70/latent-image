@@ -473,9 +473,10 @@ main = do
   let site = 0xb210d0
       heldBy value = pending { F.pendingTerminal = Just (M.insert (Address 0x400545c0) value pendingTerminal) }
       k9 = acquireSites [site, 0x443b8]
-      reacquired value = checkPendingFamily k9 [callerScheduler, release 0x9001 0 95 101 0x400545c0 value, callerObject] (heldBy value)
-  assert "K9's acquire holds the word with its call site" (reacquired site == Right ())
-  assert "no other value is an acquire of K9's" (all ((== Left F.FamilyLifetime) . reacquired) [1, site + 4, 0xb210d1])
+      reacquired core value = checkPendingFamily k9 [callerScheduler, release 0x9001 core 95 101 0x400545c0 value, callerObject] (heldBy value)
+  assert "K9's acquire holds the word with its call site" (reacquired 0 site == Right ())
+  assert "core 1's acquire stays stock's" (reacquired 1 1 == Right () && reacquired 1 site == Left F.FamilyLifetime)
+  assert "no other value is an acquire of K9's" (all ((== Left F.FamilyLifetime) . reacquired 0) [1, site + 4, 0xb210d1])
   assertRight "flag delete releases waiter" (checkFamilyCall (flagDeleteCall flagDeleteWrites) [])
   assertRight "delete removes waiter timer" (checkFamilyCall (flagDeleteTimerCall flagDeleteWrites [timerBoundary TimerRemoveBoundary flagTimerAddress 0x9000]) [])
   assertLeft "delete leaves waiter timer" FamilyTimer (checkFamilyCall (flagDeleteTimerCall flagDeleteWrites []) [])

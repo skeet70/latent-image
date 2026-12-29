@@ -112,6 +112,7 @@ pub struct GuardWords {
     pub last: u32,
     pub entry: u32,
     pub backup_requests: u32,
+    pub start_status: u32,
 }
 
 #[derive(Clone, Copy, Debug)]

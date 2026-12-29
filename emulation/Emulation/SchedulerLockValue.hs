@@ -9,7 +9,7 @@ module Emulation.SchedulerLockValue
   , acquireSitesIn
   , Holder (..)
   , holder
-  , loaderALocks
+  , schedulerLocks
   , acquires
   , underStockValue
   ) where
@@ -75,15 +75,16 @@ holder (AcquireSites sites) value
   | value `S.member` sites = AcquiredAt value
   | otherwise = Unknown value
 
--- | Loader A's scheduler and object lock words.
-loaderALocks :: [Word32]
-loaderALocks = [0x400545c0, 0x400545c4]
+-- | The scheduler and object lock words of domains A and B. Each loader's acquire takes either domain's, through its own
+-- context records.
+schedulerLocks :: [Word32]
+schedulerLocks = [0x400545c0, 0x400545c4, 0x400e4580, 0x400e4584]
 
--- | Whether an acquire of the lock word at @lock@ stores @value@: stock's 1, or in loader A's words under K9, whose
--- `sites` are not empty, one of them.
-acquires :: AcquireSites -> Word32 -> Word32 -> Bool
-acquires sites lock value
-  | lock `elem` loaderALocks && sites /= noAcquireSites = case holder sites value of
+-- | Whether an acquire on @core@ stores @value@: stock's 1, or on core 0 under K9, whose `sites` are not empty, one of
+-- them.
+acquires :: AcquireSites -> Int -> Word32 -> Bool
+acquires sites core value
+  | core == 0 && sites /= noAcquireSites = case holder sites value of
       AcquiredAt _ -> True
       _ -> False
   | otherwise = value == 1

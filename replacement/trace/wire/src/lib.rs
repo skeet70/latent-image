@@ -270,9 +270,11 @@ pub mod guard_progress {
     /// address over 4 below them.
     pub const LAST: u32 = 0x04;
     pub const BYTES: u32 = 8;
-    /// Core 0's calls of the backup-register guard, refused or not, and their count at a healthy boot's first record.
+    /// Core 0's calls of the backup-register guard, refused or not; a healthy start-up makes
+    /// `guard_refusal::BACKUP_REQUESTS_EXPECTED`.
     pub const BACKUP_REQUESTS: u32 = 0xad_c004;
-    pub const BACKUP_REQUESTS_EXPECTED: u32 = 3;
+    /// The start-up status `0x6a5aac` stores (`0x6a5b14`): the port's word masked with 0xf3.
+    pub const START_STATUS: u32 = 0x89_f824;
 
     pub const fn entry(index: u32, field: u32) -> u32 {
         (index + 1) << 24 | field & 0xff_ffff
@@ -305,8 +307,8 @@ pub mod journal_rows {
     pub const CORE1_SETTLED: u32 =
         ALIAS | (super::core1_regions::BASE + super::core1_regions::SETTLED + super::core1_regions::DONE);
     /// Through the uncached alias: the K2 to K4 counter pages and the run from K5's page through K9's. Then the
-    /// three single words, the core-1 settled record's head and the backup guard's request count.
-    pub const WINDOWS: [[u32; 2]; 9] = [
+    /// three single words, the core-1 settled record's head, the backup guard's request count and the start-up status.
+    pub const WINDOWS: [[u32; 2]; 10] = [
         [ALIAS | super::queue_progress::BASE, ALIAS | (super::queue_progress::BASE + super::queue_progress::BYTES)],
         [ALIAS | super::semaphore_progress::BASE, ALIAS | (super::semaphore_progress::BASE + super::semaphore_progress::BYTES)],
         [ALIAS | super::flag_progress::BASE, ALIAS | (super::flag_progress::BASE + super::flag_progress::BYTES)],
@@ -316,6 +318,7 @@ pub mod journal_rows {
         [EXCEPTION_CLASS[1], EXCEPTION_CLASS[1] + 4],
         [CORE1_SETTLED, CORE1_SETTLED + super::core1_regions::SAMPLED - super::core1_regions::DONE],
         [ALIAS | super::guard_progress::BACKUP_REQUESTS, (ALIAS | super::guard_progress::BACKUP_REQUESTS) + 4],
+        [ALIAS | super::guard_progress::START_STATUS, (ALIAS | super::guard_progress::START_STATUS) + 4],
     ];
     /// The slot bytes rows fill.
     pub const ROWS: u32 = super::journal::STATE_OFFSET + super::journal::state::ROWS;

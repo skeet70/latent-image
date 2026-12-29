@@ -272,7 +272,7 @@ statusFields words' = concat (zipWith ($) readers words')
       , \w -> [("running_b", task 0xfecc (w .&. 0xffff)), ("selected_b", task 0xfecc (w `shiftR` 16))]
       , \w -> [("guard_refusals", show (w `shiftR` 24)), ("guard_core", show (w `shiftR` 23 .&. 1)), ("guard_caller", hex (4 * (w .&. 0x7fffff)))]
       , \w -> [("guard_entry", if w == 0 then "none" else show (w `shiftR` 24 - 1)), ("guard_field", hex (w .&. 0xffffff))]
-      , one "backup_requests" (\w -> show w ++ " of 3")
+      , \w -> [("backup_requests", show (w .&. 0xffff) ++ " of 3"), ("start_status", hex (w `shiftR` 16 .&. 0xff))]
       ]
     one name show' w = [(name, show' w)]
     bytes names w = [(name, hex (w `shiftR` (8 * index) .&. 0xff)) | (index, name) <- zip [0 ..] names]

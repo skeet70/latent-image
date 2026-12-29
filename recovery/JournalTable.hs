@@ -71,7 +71,9 @@ catalog =
   -- `guard_progress`: the persistence guard's last refusal, then its count of backup-register writes asked for. Neither
   -- has a staged magic.
   , Page "guard" 0xb20bf8 8 0 [(0x000, 8)] uncached
-  , Page "guard_requests" 0xadc004 4 0 [(0x000, 4)] uncached ]
+  , Page "guard_requests" 0xadc004 4 0 [(0x000, 4)] uncached
+  -- The start-up status `0x6a5aac` read.
+  , Page "start_status" 0x89f824 4 0 [(0x000, 4)] uncached ]
 
 -- | Domain A's VFP owner word through its cached address (core 0 writes it through the write-back cache), then the
 -- exception-record class words of domains A and B through the uncached alias.

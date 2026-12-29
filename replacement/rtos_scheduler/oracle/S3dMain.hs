@@ -20,7 +20,7 @@ import FujiAF.JSON (encodeCanonical)
 import qualified Replacement.RtosPlatform.Aggregate as Agg
 import qualified Replacement.RtosPlatform.Union as Union
 import qualified Replacement.RtosOwnFirst.Regions as Regions
-import Emulation.SchedulerLockValue (loaderALocks, underStockValue)
+import Emulation.SchedulerLockValue (schedulerLocks, underStockValue)
 import Replacement.RtosScheduler.Staged (pageRegion, stagedAcquires, tickTimer, withoutPages)
 import Numeric (readHex)
 import System.Directory (createDirectoryIfMissing, makeAbsolute)
@@ -1198,9 +1198,9 @@ main = do
         pure [(caseName one, ControlRun (show role ++ "-readonly-scheduler-refused") (readonlyHolds observation))
              | (one, (_, observation)) <- zip grid readonlyOutcomes]
         else pure []
-      -- K9's acquire stores its return address in the domain A lock words, stock's 1.
+      -- K9's acquire stores its return address in the lock words, stock's 1.
       let declared = case staging of
-            Just s | role == Owned -> zipWith (\spec (ident, observation) -> (ident, underStockValue (stagedAcquires (stagedLoader s) (stagedBanks s)) loaderALocks spec observation)) specs
+            Just s | role == Owned -> zipWith (\spec (ident, observation) -> (ident, underStockValue (stagedAcquires (stagedLoader s) (stagedBanks s)) schedulerLocks spec observation)) specs
             _ -> id
       pure (specs, declared (snd outcomes), readonlyControls)
     case observed of

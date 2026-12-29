@@ -100,7 +100,7 @@ semantic name frames = case takeWhile (/= ' ') name of
   "lost-insert" -> fields Status statusFields [("state_73", "0x1"), ("running_a", "27"), ("selected_a", "27"), ("last_list_change", "insert-lost task 73"), ("last_switch", "save task 73"), ("reschedule_a", "0x0"), ("guard_refused", "no")]
   "lost-switch" -> fields Status statusFields [("state_73", "0x1"), ("running_a", "27"), ("selected_a", "73"), ("last_list_change", "insert-selected task 73"), ("last_switch", "save task 73"), ("reschedule_a", "0x1"), ("guard_refused", "no")]
   "guard-refusal" -> fields Status statusFields [("guard_refused", "yes")]
-    ++ [name ++ ": the guard's words" | not (any (\f -> all (`elem` statusFields (values f)) [("guard_refusals", "1"), ("guard_core", "0"), ("guard_caller", "0x69d048"), ("guard_entry", "17"), ("guard_field", "0x2c"), ("backup_requests", "4 of 3")]) frames)]
+    ++ [name ++ ": the guard's words" | not (any (\f -> all (`elem` statusFields (values f)) [("guard_refusals", "1"), ("guard_core", "0"), ("guard_caller", "0x69d048"), ("guard_entry", "17"), ("guard_field", "0x2c"), ("backup_requests", "4 of 3"), ("start_status", "0x40")]) frames)]
   "core1-record-only" -> expect Fault (FaultCode 0 4 1 False 0 0) [0x000db000, 0]
   _ -> []
   where

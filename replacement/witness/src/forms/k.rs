@@ -44,7 +44,7 @@ const WORDS: [StreamWord; 28] = [
     TASK_B,
     &[Field::word(GUARD.last)],
     &[Field::word(GUARD.entry)],
-    &[Field::word(GUARD.backup_requests)],
+    &[Field::half(GUARD.backup_requests, 0), Field::byte(GUARD.start_status, 16)],
     // Queue links of tasks 73 and 34.
     &[Field::word(task(73))],
     &[Field::word(task(34))],
@@ -67,6 +67,7 @@ const GUARD: GuardWords = GuardWords {
     last: guard_progress::ALIAS | (guard_progress::BASE + guard_progress::LAST),
     entry: guard_progress::ALIAS | (guard_progress::BASE + guard_progress::ENTRY),
     backup_requests: guard_progress::ALIAS | guard_progress::BACKUP_REQUESTS,
+    start_status: guard_progress::ALIAS | guard_progress::START_STATUS,
 };
 
 /// Word 1 (the tick word) of each `helper_progress::USB_TASKS` row.

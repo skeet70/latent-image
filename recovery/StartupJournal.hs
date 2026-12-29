@@ -366,7 +366,8 @@ stateJson block = object (
   ++ ["scheduler" .= schedulerJson p | p <- inTable "scheduler"]
   ++ ["dispatch" .= dispatchJson p | p <- inTable "dispatch"]
   ++ ["guard" .= guardJson (pageWord p 0) (pageWord p 4) | p <- inTable "guard"]
-  ++ ["guard_requests" .= object ["backup" .= pageWord p 0, "backup_expected" .= (3 :: Word32)] | p <- inTable "guard_requests"])
+  ++ ["guard_requests" .= object ["backup" .= pageWord p 0, "backup_expected" .= (3 :: Word32)] | p <- inTable "guard_requests"]
+  ++ ["start_status" .= hex (pageWord p 0) | p <- inTable "start_status"])
   where
     at :: Int -> Word32
     at offset = if offset `div` 4 < length block then block !! (offset `div` 4) else 0

@@ -10,6 +10,7 @@ use crate::channel;
 use crate::fault;
 use crate::form::{read_word, Form, Load, Trigger};
 use crate::page::{self, core0, core1, flag, frame, owner, phase, status, trigger};
+use xm1_trace_wire::guard_refusal;
 
 /// Where a stream's state lives: core 0's or core 1's block.
 #[derive(Clone, Copy)]
@@ -78,7 +79,8 @@ pub fn status<B: Bus>(bus: &mut B, form: &Form) -> (u32, u32) {
         word |= status::CORE0_FAULT;
     }
     if let Some(guard) = form.guard {
-        if bus.load32(guard.last) != 0 {
+        let requests = bus.load32(guard.backup_requests);
+        if bus.load32(guard.last) != 0 || guard_refusal::counts(guard_refusal::BACKUP_WRITE, true, requests) {
             word |= status::GUARD_REFUSED;
         }
     }

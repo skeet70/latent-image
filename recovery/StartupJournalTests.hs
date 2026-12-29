@@ -342,7 +342,7 @@ main = do
   -- KD1: K7a's pages, the exception words, K7b's and K8's pages, the core-1 settled record head and the witness block,
   -- in a slot whose keep-first ring holds 52 records. Memory holds K7b's LAST for counter 4 (priority-lost) on slot 34
   -- with value 9, K8's control count 21, a settled third sample with its predicted CRC and a fired test terminal.
-  let kd1Layout = layout { layoutRows = 0xe1c - 11 * 16, layoutWindows = layoutWindows layout ++ [(0x40a5b040, 0x40a5b050), (0x40adc004, 0x40adc008)] }
+  let kd1Layout = layout { layoutRows = 0xe1c - 11 * 16, layoutWindows = layoutWindows layout ++ [(0x40a5b040, 0x40a5b050), (0x40adc004, 0x40adc008), (0x4089f824, 0x4089f828)] }
       kd1Groups = take 11 catalog
       kd1Words = [ (0x40b20300, 0x3150434c), (0x40b20308, 4 .|. (33 * 56) `shiftL` 5 .|. 9 `shiftL` 18), (0x40b20320, 1)
                  , (0x40b20500, 0x31505943), (0x40b20580, 21)
@@ -381,7 +381,7 @@ main = do
         , (0x40b20680, 3 `shiftL` 24 .|. 0x22), (0x40b20684, 0), (0x40b20688, 255 `shiftL` 24 .|. 0xb22124)
         , (0x40b2068c, 2 `shiftL` 24 .|. 0x22), (0x40b20690, 1), (0x40b20694, 3 `shiftL` 16 .|. 0x82)
         , (0x40b20bf8, 18 `shiftL` 24 .|. 0x2c), (0x40b20bfc, 2 `shiftL` 24 .|. 1 `shiftL` 23 .|. 0x69d048 `div` 4)
-        , (0x40adc004, 4) ]
+        , (0x40adc004, 4), (0x4089f824, 0x40) ]
       kd2Layout keepFirst = kd1Layout { layoutRows = 0xe1c - (64 - keepFirst) * 16 }
       kd2Table = either error id (buildTable (kd2Layout 52) currentGroups [])
       slotOf memory' table = capacitySlot 52 7 (0x404 + 672) 2 7 10 [] [] (0, 0, []) (0x32425453 : replicate (0x370 `div` 4 - 1) 0
@@ -390,9 +390,9 @@ main = do
       kd2Slot entered = slotOf (kd2Memory entered) kd2Table
       kd2Holds name fields = fmap (\value -> all (`contains` value) fields) (text (field name (kd2Slot 59))) == Just True
   expect "KD2's table fits the 672 bytes a 52-record keep-first ring leaves"
-    (rowsBudget (kd2Layout 52) (tableRows kd2Table) == (664, 672))
+    (rowsBudget (kd2Layout 52) (tableRows kd2Table) == (668, 672))
   expect "KD2's table is refused beside a 53-record keep-first ring"
-    (contains "fill 664 bytes" (either id (const "") (buildTable (kd2Layout 53) currentGroups [])))
+    (contains "fill 668 bytes" (either id (const "") (buildTable (kd2Layout 53) currentGroups [])))
   expect "a create that entered and never returned is named in progress, with the counts and differences"
     (kd2Holds "task_records" ["\"in_progress\":true", "\"creates\":31", "\"last_created_slot\":58", "\"create_live_record\":1", "\"slot\":59"])
   expect "a returned create is not in progress"
@@ -410,6 +410,7 @@ main = do
     (kd2Holds "guard" ["\"refusals\":2", "\"last_core\":1", "\"last_caller\":\"0x69d048\"", "\"last_entry\":17", "\"last_field\":\"0x2c\""])
   expect "the backup requests stand beside their expected count"
     (kd2Holds "guard_requests" ["\"backup\":4", "\"backup_expected\":3"])
+  expect "the start-up status the boot read" (kd2Holds "start_status" ["0x40"])
   let withoutBuild value = case value of
         Object o -> Object (foldr KM.delete o ["control", "longest_waits", "build", "foreign_tag", "misattributed_ticks", "nested_ticks"])
         other -> other

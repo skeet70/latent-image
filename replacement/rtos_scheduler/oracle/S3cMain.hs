@@ -16,7 +16,7 @@ import qualified Replacement.RtosPlatform.Union as Union
 import Replacement.RtosOwnFirst.Artifact (loaderSha256)
 import qualified Replacement.RtosOwnFirst.Regions as R
 import FujiAF.JSON (encodeCanonical)
-import Emulation.SchedulerLockValue (loaderALocks, underStockValue)
+import Emulation.SchedulerLockValue (schedulerLocks, underStockValue)
 import Replacement.RtosScheduler.Staged (bankRegion, countRoutines, pageRegion, readBanks, stagedAcquires, tickTimer, withoutPages)
 import System.Directory (canonicalizePath, createDirectoryIfMissing, removeDirectoryRecursive)
 import System.Environment (getArgs, lookupEnv)
@@ -360,8 +360,8 @@ main = do
             specs = [withPages (roleSpec bounds functionSpans roleReadonly role domain entry row code (map toLower (show role) ++ "-" ++ show index)) | (index,row) <- zip [0::Int ..] grid]
         batch <- writeBatch (directory </> show role) specs
         raw <- map snd <$> loadObservedBatch runner batch
-        -- K9's acquire stores its return address in the domain A lock words, stock's 1.
-        let outcomes = if staged && role `notElem` [Stock,StockRepeat] then zipWith (underStockValue acquires loaderALocks) specs raw else raw
+        -- K9's acquire stores its return address in the lock words, stock's 1.
+        let outcomes = if staged && role `notElem` [Stock,StockRepeat] then zipWith (underStockValue acquires schedulerLocks) specs raw else raw
         pure (specs,outcomes)
       case observed of
         [(stockSpecs,stock),(_,ownedObs),(_,equivalents),(_,mutants),(_,stockRepeat),(_,callerWrites),(readonlyWriteSpecs,readonlyWrites),(readonlyFetchSpecs,readonlyFetches)] -> do

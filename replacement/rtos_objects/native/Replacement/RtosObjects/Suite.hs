@@ -9,7 +9,7 @@ import Data.List (nub, sort)
 import qualified Data.Map.Strict as M
 import Data.Word (Word32, Word8, Word64)
 import Emulation.CachedNativeBatch (BatchReuse, ResultPolicy (..), cachedObservedBatchWith)
-import Emulation.SchedulerLockValue (acquireSitesIn, loaderALocks, underStockValue)
+import Emulation.SchedulerLockValue (acquireSitesIn, schedulerLocks, underStockValue)
 import Emulation.Judge (StockEvidence (..), evidenceAt)
 import Emulation.NativeCase (CaseId (..), caseIdText)
 import qualified Emulation.NativeObservation as N
@@ -1367,9 +1367,9 @@ runFamily runner cacheRoot directory facts executing stock owned = do
   (stockReuse, stockRaw) <- cachedObservedBatchWith WriteAllResults cacheRoot runner stockBatch
   (ownedReuse, ownedRaw) <- cachedObservedBatchWith WriteAllResults cacheRoot runner ownedBatch
   let reference = M.fromList [(caseIdText ident,observation) | (ident,observation) <- stockRaw]
-      -- K9's acquire stores its return address in the domain A lock words, stock's 1.
+      -- K9's acquire stores its return address in the lock words, stock's 1.
       declared = case owned of
-        Staged image -> underStockValue (acquireSitesIn ((imageBase (stagedLoader image),imageBytes (stagedLoader image)) : [(at,bytes) | Agg.BankImage at bytes <- stagedBanks image])) loaderALocks
+        Staged image -> underStockValue (acquireSitesIn ((imageBase (stagedLoader image),imageBytes (stagedLoader image)) : [(at,bytes) | Agg.BankImage at bytes <- stagedBanks image])) schedulerLocks
         _ -> const id
       subject = M.fromList [(caseIdText ident,declared description observation) | ((_,description),(ident,observation)) <- zip ownedCases ownedRaw]
   results <- forM stockCases $ \(one,description) -> do

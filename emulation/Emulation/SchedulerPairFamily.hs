@@ -216,7 +216,7 @@ checkPendingFamily sites releases pending = case (pendingSemantic pending, pendi
       let unlocked lock = [w | w <- releases, releaseTask w == task, releaseCore w == pendingCore pending,
               releaseCall w >= pendingEntryOrder pending, releaseAt w < saveOrder, releaseAddress w == Address lock, releaseValue w == 0]
           callerUnlockAt lock = maximum (0 : map releaseAt (unlocked lock))
-          acquired lock = [w | w <- releases, releaseTask w /= task, releaseAt w > callerUnlockAt lock, releaseAddress w == Address lock, acquires sites lock (releaseValue w)]
+          acquired lock = [w | w <- releases, releaseTask w /= task, releaseAt w > callerUnlockAt lock, releaseAddress w == Address lock, acquires sites (releaseCore w) (releaseValue w)]
           lockOk lock value = not (null (unlocked lock)) && (value == 0 || any ((== value) . releaseValue) (acquired lock))
       expect FamilyLifetime (lockOk lockWord objectLock && lockOk schedulerLockAddress schedulerLock)
       savedSp <- wordAt (task+0x18) terminal

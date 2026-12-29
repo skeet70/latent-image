@@ -507,7 +507,7 @@ checkPendingSemaphore sites releases pending = case (pendingSemantic pending, pe
             , releaseAt witness < saveOrder, releaseAddress witness == Address lock, releaseValue witness == 0]
           callerUnlockAt lock = maximum (0 : map releaseAt (unlocked lock))
           acquired lock = [witness | witness <- releases, releaseTask witness /= task
-            , releaseAt witness > callerUnlockAt lock, releaseAddress witness == Address lock, acquires sites lock (releaseValue witness)]
+            , releaseAt witness > callerUnlockAt lock, releaseAddress witness == Address lock, acquires sites (releaseCore witness) (releaseValue witness)]
           lockOk lock value = not (null (unlocked lock)) && (value == 0 || any ((== value) . releaseValue) (acquired lock))
       expect FamilyLifetime (lockOk lockWord objectLock && lockOk schedulerLockAddress schedulerLock)
       savedSp <- wordAt (task + 0x18) terminal
