@@ -1,6 +1,6 @@
-/* Root alone at the top of its range `[0xb36000, 0xbf1a00)` (issue #186); domain B's units come below it. The range's last
-   64 bytes hold the USB record. `__root_enforce` nonzero refuses an image past
-   the limit; zero links it for measurement. */
+/* Root alone at the top of its range `[0xb36000, 0xbf1a00)` (issue #186). Task 43's 32 KiB stack takes the range's start,
+   so an overflow runs down into the filler below 0xb36000. The last 64 bytes hold the USB record. `__root_enforce`
+   nonzero refuses an image past the limit; zero links it for measurement. */
 ENTRY(xm1_saclac_dispatch_entry)
 EXTERN(XM1_KERNEL_BOUNDARY XM1_SACLAC_TASK_STACK XM1_SACLAC_CONSTRUCTOR_STACK xm1_root_create_task_bridge)
 EXTERN(xm1_saclac_dispatch_entry xm1_saclac_router_entry xm1_saclac_driver_entry)
@@ -47,4 +47,5 @@ SECTIONS {
 }
 __power_cpu_start = __root_start;
 __power_cpu_end = __root_end;
+ASSERT(__root_start == 0x00b36000 + 0x8000, "Task 43's stack does not end at the image")
 ASSERT(__root_enforce == 0 || __root_end <= XM1_ROOT_RECORD, "Root exceeds its range")

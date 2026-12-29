@@ -34,6 +34,7 @@ data Control
   = TaskPanic -- ^ Task 42 panics after 600 bursts, when the boot's lamp stream has ended.
   | MaskedPanic -- ^ Task 42 panics with IRQ masked.
   | HandlerPanic -- ^ The interrupt exit panics.
+  | GuardDamage -- ^ Task 42 clears the lowest word of Task 43's stack before each burst.
   | ThumbAbort -- ^ Task 42 loads from an unaligned address in Thumb state.
   | ThumbService -- ^ Task 42 makes an svc in Thumb state.
   deriving (Eq, Show)
@@ -51,6 +52,8 @@ controlWords control symbol imageWord = do
           [0xe59fc00c, 0xe59cc000, 0xe35c0f96, 0x359ff004, 0xea000001, burstCount, burst .|. 1] ++ panicking panics
         MaskedPanic -> 0xf10c0080 : panicking panics -- cpsid i
         HandlerPanic -> panicking panics
+        GuardDamage -> -- ldr r12, [pc, #4]; str r12, [r12]; ldr pc, [pc]
+          [0xe59fc004, 0xe58cc000, 0xe59ff000, taskStack, burst .|. 1]
         ThumbAbort -> inThumb 0xc8062001 -- movs r0, #1; ldmia r0!, {r1, r2}
         ThumbService -> inThumb 0xbf00df4e -- svc #0x4e; nop
       start = core1Stub - 4 * fromIntegral (length code)
@@ -74,7 +77,7 @@ imageStart = 0xb3e000
 -- | The admitted parent FFBOOT, and `root-image-fits-link.bin`.
 parentDigest, linkDigest :: String
 parentDigest = "6666a02117482a478b7dd23bf3bbc40aa4cefd6dd9ed797417fbe26571bfc2c8"
-linkDigest = "15417c1806b23fa874e4323ba031712d8a97a19b8caff443853da8f19fa6025e"
+linkDigest = "a69282c9108ca9542f797b1205d8ee17bd647f7e6ab310f4fdcfa71c9e9523ab"
 
 -- | In the retired run "blocks", at its end; the held loops fill it from `0x4b518` up.
 exitStub, core1Stub :: Word32
@@ -126,9 +129,13 @@ core0Tasks = [28, 42, 43, 44, 47, 48, 50, 55, 99]
 misplacedTasks :: B.ByteString -> [Word32]
 misplacedTasks boot = [task | task <- core0Tasks, wordAt boot (0x7cad9c + 4 * (task - 1)) /= 1]
 
--- | What the USB read adds: the last message Task 43 staged and the image's record.
+-- | Task 43's stack, 32 KiB that end at the image. The bank's body holds zeros there; task creation paints it.
+taskStack :: Word32
+taskStack = imageStart - 0x8000
+
+-- | What the USB read adds: Task 43's stack, the last message it staged, the image's record and core 1's exception record.
 usbWindows :: [(String, Word32, Word32)]
-usbWindows = [("task43_message", 0x4169d374, 12), ("root_record", 0xbf19c0, 0x40), ("core1_exception", 0x400df0d8, 0x44)]
+usbWindows = [("task43_stack", taskStack, 0x8000), ("task43_message", 0x4169d374, 12), ("root_record", 0xbf19c0, 0x40), ("core1_exception", 0x400df0d8, 0x44)]
 
 -- | The retired spans the step occupies and its word changes, with the linked image's symbols. `0xef8d1c` and `0xef8d48`
 -- are in the parent's owned Task 43 constructor. Refused: a site that does not hold the word replaced, and whatever

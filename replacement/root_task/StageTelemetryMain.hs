@@ -3026,8 +3026,8 @@ stageColdRootImage step form control bootPath sysPath prefix = do
     , "loaded_range" .= object ["start" .= start, "bytes" .= (constants - start), "sha256" .= sha (B.take (fromIntegral (constants - start)) flat)]
     , "changed_spans" .= map span' ((Layout.imageBase, Layout.imageBase + Layout.headerBytes) : (start, end) : occupied ++ sites) ])]
 
-rootControl :: RootImage.Control -> FilePath -> FilePath -> FilePath -> IO ()
-rootControl = stageColdRootImage RootImage.Soak RootImage.RestoringExit . Just
+rootControl :: RootImage.Step -> RootImage.Control -> FilePath -> FilePath -> FilePath -> IO ()
+rootControl step = stageColdRootImage step RootImage.RestoringExit . Just
 
 -- | A guarded image that forces one refusal on every boot.
 stageColdNandGuardsControl :: Guards.Control -> FilePath -> FilePath -> IO ()
@@ -3295,11 +3295,12 @@ main = getArgs >>= \args -> case args of
   ["cold-loader", parentBoot, parentSys, prefix] -> stageColdLoader parentBoot parentSys prefix
   ["cold-root-image", "soak", parentBoot, parentSys, prefix] -> stageColdRootImage RootImage.Soak RootImage.RestoringExit Nothing parentBoot parentSys prefix
   ["cold-root-image", "soak-stock-exit-control", parentBoot, parentSys, prefix] -> stageColdRootImage RootImage.Soak RootImage.StockExit Nothing parentBoot parentSys prefix
-  ["cold-root-image", "soak-task-panic", parentBoot, parentSys, prefix] -> rootControl RootImage.TaskPanic parentBoot parentSys prefix
-  ["cold-root-image", "soak-masked-panic", parentBoot, parentSys, prefix] -> rootControl RootImage.MaskedPanic parentBoot parentSys prefix
-  ["cold-root-image", "soak-handler-panic", parentBoot, parentSys, prefix] -> rootControl RootImage.HandlerPanic parentBoot parentSys prefix
-  ["cold-root-image", "soak-thumb-abort", parentBoot, parentSys, prefix] -> rootControl RootImage.ThumbAbort parentBoot parentSys prefix
-  ["cold-root-image", "soak-thumb-svc", parentBoot, parentSys, prefix] -> rootControl RootImage.ThumbService parentBoot parentSys prefix
+  ["cold-root-image", "soak-task-panic", parentBoot, parentSys, prefix] -> rootControl RootImage.Soak RootImage.TaskPanic parentBoot parentSys prefix
+  ["cold-root-image", "owned-guard-damage", parentBoot, parentSys, prefix] -> rootControl RootImage.Owned RootImage.GuardDamage parentBoot parentSys prefix
+  ["cold-root-image", "soak-masked-panic", parentBoot, parentSys, prefix] -> rootControl RootImage.Soak RootImage.MaskedPanic parentBoot parentSys prefix
+  ["cold-root-image", "soak-handler-panic", parentBoot, parentSys, prefix] -> rootControl RootImage.Soak RootImage.HandlerPanic parentBoot parentSys prefix
+  ["cold-root-image", "soak-thumb-abort", parentBoot, parentSys, prefix] -> rootControl RootImage.Soak RootImage.ThumbAbort parentBoot parentSys prefix
+  ["cold-root-image", "soak-thumb-svc", parentBoot, parentSys, prefix] -> rootControl RootImage.Soak RootImage.ThumbService parentBoot parentSys prefix
   ["cold-root-image", "owned", parentBoot, parentSys, prefix] -> stageColdRootImage RootImage.Owned RootImage.RestoringExit Nothing parentBoot parentSys prefix
   ["cold-root-image", "owned-alone", parentBoot, parentSys, prefix] -> stageColdRootImage RootImage.OwnedAlone RootImage.RestoringExit Nothing parentBoot parentSys prefix
   ["cold-nand-guards", rows, parentBoot, parentSys, twin] | Just set <- Guards.parseRowSet rows -> stageColdNandGuards set parentBoot parentSys twin

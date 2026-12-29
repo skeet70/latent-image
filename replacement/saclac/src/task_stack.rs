@@ -1,11 +1,16 @@
-//! Task43 allocates and publishes one explicitly charged general-heap stack during the analyzed boot creation.
+//! Task43's stack: one explicitly charged general-heap allocation during the analyzed boot creation, or in the separate
+//! Root image the 32 KiB of the bank below it (`root_image/root-image.ld`).
 
 use core::{ptr::{addr_of_mut, read_volatile, write_volatile}, sync::atomic::{AtomicU32, Ordering}};
 
 const TASK: u32 = crate::driver::TASK as u32;
 const STOCK_STACK_BYTES: u32 = 0x1000;
 pub const STACK_BYTES: u32 = 0x8000;
-const HEAP_START: u32 = 0xa71a00;
+/// Where the stack may lie.
+#[cfg(not(xm1_root_placed))]
+const STACK_SPAN: (u32, u32) = (0xa71a00, xm1_fixed_image_layout::IMAGE_BASE);
+#[cfg(xm1_root_placed)]
+const STACK_SPAN: (u32, u32) = (0xb36000, 0xb36000 + STACK_BYTES);
 const ALLOCATING: u32 = 1;
 pub(crate) static STACK: AtomicU32 = AtomicU32::new(0);
 
@@ -24,11 +29,12 @@ fn halt_stack_guard() -> ! {
 #[inline(never)]
 pub(super) extern "C" fn xm1_saclac_check_stack_guard() {
     let base = STACK.load(Ordering::Acquire);
-    if base < HEAP_START { halt_stack_guard(); }
+    if base < STACK_SPAN.0 { halt_stack_guard(); }
     crate::driver::check_stack_paint(|at| unsafe { read_volatile((base + at) as *const u32) }, halt_stack_guard);
 }
 
 extern "C" {
+    #[cfg(not(xm1_root_placed))]
     fn __saclac_runtime_malloc(bytes: u32) -> u32;
     fn __saclac_runtime_create_task(configuration: *const u32) -> i32;
     // 725e0c..725e38: runtime + ((43 - 1 + 0x9600) * 8) + 0xe34.
@@ -55,8 +61,8 @@ pub static XM1_SACLAC_TASK_STACK: StackContract = StackContract {
     task: TASK,
     bytes: STACK_BYTES,
     runtime: addr_of_mut!(__saclac_runtime_stack_words).cast::<u32>(),
-    heap_start: HEAP_START,
-    heap_end: xm1_fixed_image_layout::IMAGE_BASE,
+    heap_start: STACK_SPAN.0,
+    heap_end: STACK_SPAN.1,
     guard_bytes: crate::driver::GUARD_BYTES,
 };
 
@@ -124,9 +130,12 @@ pub unsafe extern "C" fn xm1_saclac_create_task(configuration: *mut u32) -> i32 
     if stack == 0 {
         assert!(previous == [0, 0], "task43 stack already owned");
         assert!(STACK.compare_exchange(0, ALLOCATING, Ordering::AcqRel, Ordering::Acquire).is_ok(), "task43 stack reentry");
-        stack = unsafe { __saclac_runtime_malloc(STACK_BYTES) } & !0x40000000;
-        assert!(stack >= HEAP_START && stack & 7 == 0
-            && stack.checked_add(STACK_BYTES).is_some_and(|end| end <= xm1_fixed_image_layout::IMAGE_BASE),
+        #[cfg(not(xm1_root_placed))]
+        { stack = unsafe { __saclac_runtime_malloc(STACK_BYTES) } & !0x40000000; }
+        #[cfg(xm1_root_placed)]
+        { stack = STACK_SPAN.0; }
+        assert!(stack >= STACK_SPAN.0 && stack & 7 == 0
+            && stack.checked_add(STACK_BYTES).is_some_and(|end| end <= STACK_SPAN.1),
             "task43 stack allocation");
         STACK.store(stack, Ordering::Release);
     } else {
