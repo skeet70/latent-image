@@ -152,6 +152,9 @@ pub struct Call {
     /// Core 0's and core 1's instruction counters at entry.
     #[serde(default)]
     pub core_instructions: [u64; 2],
+    /// The role's IRQ vector counts at entry.
+    #[serde(default)]
+    pub vector: Option<crate::scanout_pair_clock::VectorCounts>,
     /// For capture: the lowest word below the entry `sp` the call wrote, and the stack words from there up to the
     /// entry `sp` at return.
     #[serde(default)]

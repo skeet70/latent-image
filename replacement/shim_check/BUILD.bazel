@@ -222,6 +222,31 @@ haskell_binary(
     ],
 )
 
+# G2's reference census; `G2Scan.hs` is its command-line form.
+haskell_library(
+    name = "reference-census",
+    srcs = ["Replacement/ShimCheck/ReferenceCensus.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = ["//host:base", "//host:bytestring", "//host/firmware:bank-allowlist"],
+)
+
+haskell_binary(
+    name = "g2scan",
+    srcs = ["G2Scan.hs"],
+    main_file = "G2Scan.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":reference-census", "//host:base", "//host:bytestring"],
+)
+
+haskell_test(
+    name = "reference-census-tests",
+    srcs = ["ReferenceCensusTests.hs"],
+    main_file = "ReferenceCensusTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":reference-census", "//host:base", "//host:bytestring"],
+)
+
 # Regenerates replacement/stock-entries.json from the private stock images and the x70view index
 # (//tests:stock-entries-regeneration).
 haskell_binary(

@@ -211,7 +211,7 @@ haskell_library(
 
 haskell_library(
     name = "sd-telemetry-journal",
-    srcs = ["PlaybackJournal.hs", "StartupJournal.hs"],
+    srcs = ["JournalTable.hs", "PlaybackJournal.hs", "StartupJournal.hs"],
     src_strip_prefix = ".",
     visibility = ["//replacement/root_task:__pkg__", "//recovery:__pkg__"],
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],

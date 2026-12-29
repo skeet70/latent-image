@@ -4,9 +4,6 @@ pub mod commit;
 pub mod scheduler;
 pub mod timing;
 mod timing_keys;
-pub mod lamp;
-#[cfg(test)]
-mod lamp_tests;
 pub mod shadow;
 pub mod panel;
 pub mod panel_actor;

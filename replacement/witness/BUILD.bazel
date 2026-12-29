@@ -16,6 +16,8 @@ xm1_rust_rlib(
 # (name, form, core-1 lamp stores, link script). The core-1 lamp is off for KD1.
 _IMAGES = [
     ("witness-k", "k", False, "witness-k.ld"),
+    ("witness-k-debug", "k", False, "witness-k.ld"),
+    ("witness-k-stream", "k", False, "witness-k.ld"),
     ("witness-k-core1-lamp", "k", True, "witness-k.ld"),
     ("witness-c1-a", "c1", False, "witness-c1-a.ld"),
     ("witness-c1-b", "c1", False, "witness-c1-b.ld"),
@@ -33,6 +35,8 @@ _IMAGES = [
             "xm1_witness_panic": ":panic",
         },
         rustc_flags = ["--cfg", "'xm1_witness_form=\"%s\"'" % form] + (["--cfg", "xm1_witness_core1_lamp"] if lamp else []) +
+                      (["--cfg", "xm1_witness_debug"] if name.endswith("-debug") else []) +
+                      (["--cfg", "xm1_witness_stream"] if name.endswith("-stream") else []) +
                       ["-C", "lto=fat", "-C", "llvm-args=-min-jump-table-entries=1000"],
     )
     for name, form, lamp, _ in _IMAGES
@@ -43,10 +47,9 @@ _IMAGES = [
         name = name,
         rust_staticlib = ":%s-rust" % name,
         link_script = script,
-        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"] +
-                        (["-Wl,--enable-non-contiguous-regions"] if form == "c1" else []),
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
     )
-    for name, form, _, script in _IMAGES
+    for name, _, _, script in _IMAGES
 ]
 
 xm1_rust_host_test(
@@ -86,12 +89,21 @@ haskell_library(
     deps = ["//host:base"],
 )
 
+# The camera model, the scenario loader and store-log reader, and frame checks against the encoder.
+haskell_library(
+    name = "qualify",
+    srcs = ["Replacement/Witness/Camera.hs", "Replacement/Witness/Scenario.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":decode", "//host:aeson", "//host:base", "//host:bytestring", "//host:filepath"],
+)
+
 haskell_binary(
     name = "witness-decode",
     srcs = ["DecodeMain.hs"],
     main_file = "DecodeMain.hs",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
-    deps = [":decode", "//host:aeson", "//host:base", "//host:bytestring"],
+    deps = [":decode", ":qualify", "//host:base"],
 )
 
 haskell_test(
@@ -101,5 +113,14 @@ haskell_test(
     args = ["$(rootpath :witness-scenarios)"],
     data = [":witness-scenarios"],
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
-    deps = [":decode", "//host:base", "//host:bytestring", "//host:directory", "//host:filepath", "//host:process"],
+    deps = [":decode", ":qualify", "//host:base", "//host:directory", "//host:filepath", "//host:process"],
+)
+
+# witness-rate-table SCENARIOS WORK RESULT; SCENARIOS is `:witness-scenarios`.
+haskell_binary(
+    name = "witness-rate-table",
+    srcs = ["RateTable.hs"],
+    main_file = "RateTable.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2", "-rtsopts"],
+    deps = [":decode", ":qualify", "//host:base", "//host:directory", "//host:filepath", "//host:process"],
 )

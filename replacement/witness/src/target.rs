@@ -16,8 +16,12 @@ static FORM: &Form = &crate::forms::k::FORM;
 static FORM: &Form = &crate::forms::c1::FORM;
 
 const CORE1_LAMP: bool = cfg!(xm1_witness_core1_lamp);
+const _: () = assert!(xm1_witness_panic::SVC_IMMEDIATE == crate::page::code::PANIC_SVC_IMMEDIATE);
 
-struct Hardware;
+/// `entry_sp` is sp at `xm1_witness_tick_a`, 0 outside the tick.
+struct Hardware {
+    entry_sp: u32,
+}
 
 impl Bus for Hardware {
     #[inline(always)]
@@ -28,6 +32,47 @@ impl Bus for Hardware {
     fn load8(&mut self, address: u32) -> u8 { unsafe { read_volatile(address as *const u8) } }
     #[inline(always)]
     fn store32(&mut self, address: u32, value: u32) { unsafe { write_volatile(address as *mut u32, value) } }
+    #[inline(always)]
+    fn test_terminal(&mut self) {
+        xm1_witness_panic::halt(xm1_witness_panic::Unit::Witness, xm1_witness_panic::witness_line::TEST_TERMINAL)
+    }
+    #[inline(always)]
+    fn outermost_tick(&mut self) -> bool {
+        self.entry_sp > crate::bus::NESTED_TICK_SP && self.entry_sp <= crate::bus::OUTERMOST_TICK_SP
+    }
+    #[inline(always)]
+    fn interrupted_pc(&mut self) -> (u32, bool) {
+        if self.entry_sp == crate::bus::OUTERMOST_TICK_SP {
+            let frame = self.load32(crate::bus::IRQ_FRAME_POINTER);
+            (self.load32(frame + crate::bus::IRQ_FRAME_PC), false)
+        } else {
+            (self.load32(self.entry_sp + crate::bus::NESTED_FRAME_PC), true)
+        }
+    }
+    /// Switches to the saved mode (System for User, which shares its bank and is the only mode with a zero low
+    /// nibble), copies lr and switches back, with the current I, F and T bits kept.
+    #[inline(always)]
+    fn interrupted_lr(&mut self, spsr: u32) -> u32 {
+        let cpsr: u32;
+        unsafe { asm!("mrs {}, cpsr", out(reg) cpsr, options(nomem, nostack, preserves_flags)) };
+        let mode = if spsr & 0xf == 0 { 0x1f } else { spsr & 0x1f };
+        if mode == cpsr & 0x1f {
+            return 0;
+        }
+        let lr: u32;
+        unsafe {
+            asm!(
+                "msr cpsr_c, r1",
+                "mov r3, lr",
+                "msr cpsr_c, r2",
+                in("r1") cpsr & !0x1f | mode,
+                in("r2") cpsr,
+                out("r3") lr,
+                options(nomem, nostack, preserves_flags),
+            )
+        };
+        lr
+    }
 }
 
 /// The CP14 debug identity, 0x4003 on core 0 (as K6's `+0x1618` reads it).
@@ -39,27 +84,28 @@ fn core1() -> bool {
 }
 
 #[no_mangle]
-extern "C" fn xm1_witness_tick() {
-    leaf::core0_tick(&mut Hardware, FORM);
+extern "C" fn xm1_witness_tick(entry_sp: u32) {
+    leaf::core0_tick(&mut Hardware { entry_sp }, FORM);
 }
 
 #[no_mangle]
 extern "C" fn xm1_witness_tick_core1() {
     if CORE1_LAMP {
-        leaf::core1_tick(&mut Hardware, FORM);
+        leaf::core1_tick(&mut Hardware { entry_sp: 0 }, FORM);
     }
 }
 
 #[no_mangle]
 extern "C" fn xm1_witness_fault(class: u32, frame: u32) {
-    if fault::fault(&mut Hardware, FORM, class, frame, core1(), CORE1_LAMP) == fault::Outcome::Park {
+    if fault::fault(&mut Hardware { entry_sp: 0 }, FORM, class, frame, core1(), CORE1_LAMP) == fault::Outcome::Park {
         loop {
             unsafe { asm!("", options(nomem, nostack, preserves_flags)) };
         }
     }
 }
 
-// At `0x40b58` r0 holds `0x427b8`'s core index (from `0x40b3c`); the callback's frame {r11, lr} is still pushed.
+// At `0x40b58` r0 holds `0x427b8`'s core index (from `0x40b3c`); the callback's frame {r11, lr} is still pushed. Core 0's
+// leaf takes sp at entry as its argument.
 // At `0x40cf4` r5 holds the class and r4 the frame, and r0 = r5, r1 = frame+0x3c are the log routine's arguments.
 global_asm!(
     ".pushsection .text.xm1_witness_tick_a, \"ax\", %progbits",
@@ -68,6 +114,7 @@ global_asm!(
     ".type xm1_witness_tick_a, %function",
     "xm1_witness_tick_a:",
     "cmp r0, #0",
+    "moveq r0, sp",
     "bleq xm1_witness_tick",
     "pop {{r11, pc}}",
     ".size xm1_witness_tick_a, . - xm1_witness_tick_a",
@@ -82,56 +129,6 @@ global_asm!(
     "pop {{r11, pc}}",
     ".size xm1_witness_tick_b, . - xm1_witness_tick_b",
     ".popsection",
-);
-
-// The C1 form's fault entries leave 16 B on the exception mode's stack (512 B ABT and UND stacks) and run W2 on
-// a private stack whose top the link script names (`xm1_witness_stack_a`, `_b`).
-#[cfg(xm1_witness_form = "c1")]
-global_asm!(
-    ".pushsection .text.xm1_witness_fault_a, \"ax\", %progbits",
-    ".arm",
-    ".global xm1_witness_fault_a",
-    ".type xm1_witness_fault_a, %function",
-    "xm1_witness_fault_a:",
-    "push {{r0, r1, r12, lr}}",
-    "mov r12, sp",
-    "movw lr, #:lower16:xm1_witness_stack_a",
-    "movt lr, #:upper16:xm1_witness_stack_a",
-    "mov sp, lr",
-    "push {{r4, r12}}",
-    "mov r0, r5",
-    "mov r1, r4",
-    "bl xm1_witness_fault",
-    "pop {{r4, r12}}",
-    "mov sp, r12",
-    "pop {{r0, r1, r12, lr}}",
-    "b xm1_witness_log_a",
-    ".size xm1_witness_fault_a, . - xm1_witness_fault_a",
-    ".popsection",
-    ".pushsection .text.xm1_witness_fault_b, \"ax\", %progbits",
-    ".arm",
-    ".global xm1_witness_fault_b",
-    ".type xm1_witness_fault_b, %function",
-    "xm1_witness_fault_b:",
-    "push {{r0, r1, r12, lr}}",
-    "mov r12, sp",
-    "movw lr, #:lower16:xm1_witness_stack_b",
-    "movt lr, #:upper16:xm1_witness_stack_b",
-    "mov sp, lr",
-    "push {{r4, r12}}",
-    "mov r0, r5",
-    "mov r1, r4",
-    "bl xm1_witness_fault",
-    "pop {{r4, r12}}",
-    "mov sp, r12",
-    "pop {{r0, r1, r12, lr}}",
-    "b xm1_witness_log_b",
-    ".size xm1_witness_fault_b, . - xm1_witness_fault_b",
-    ".popsection",
-);
-
-#[cfg(not(xm1_witness_form = "c1"))]
-global_asm!(
     ".pushsection .text.xm1_witness_fault_a, \"ax\", %progbits",
     ".arm",
     ".global xm1_witness_fault_a",

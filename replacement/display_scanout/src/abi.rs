@@ -219,52 +219,7 @@ pub unsafe extern "C" fn xm1_scanout_commit_one()->i32{
     let _progress=progress::Scope::enter(progress::Entry::CommitOne);
     // The withhold-line56 control: every line-56 commit returns before applying or draining, for the whole boot.
     if cfg!(feature="defect_withhold_line56") { return 0; }
-    let result=commit_engine(1);
-    #[cfg(xm1_display_lamp)]
-    lamp_step();
-    result
-}
-
-/// One lamp step on the line-56 commit (engine One only): from `lamp::ARM_TICK` until Task 59's gate has passed
-/// and Task 1 has started, shows `lamp::stall`'s code as dark pulses on a lit lamp. Pin 2 of 0xfff893c0 at 0
-/// (`ASSERTED`) lights the lamp, at 1 (`RELEASED`) puts it out. The first store asserts, so an odd store count
-/// leaves it asserted. A healthy latch (bit 31 of `display_progress::LAMP_CODE`) releases once if the code stored.
-#[cfg(xm1_display_lamp)]
-#[inline(never)]
-unsafe fn lamp_step() {
-    use crate::lamp;
-    use xm1_trace_wire::display_progress::*;
-    const LAMP: *mut u32 = 0xfff8_93c0 as *mut u32;
-    const ASSERTED: u32 = 0x0004_0000;
-    const RELEASED: u32 = 0x0004_0004;
-    const HEALTHY: u32 = 0x8000_0000;
-    let cell = |offset: u32| (ALIAS | (BASE + offset)) as *mut u32;
-    let tick = read_volatile(0x400c_0800 as *const u32);
-    let code = read_volatile(cell(LAMP_CODE));
-    if tick < lamp::ARM_TICK || code & HEALTHY != 0 { return; }
-    // Domain A's slot ids (0x400622d4) and task records (0x4005ff0c, 0x38 per slot, state byte at +0x0c).
-    let task1_started = (1..=120u32).find(|slot| read_volatile((0x4006_22d4 + 4 * (slot - 1)) as *const u32) == 1)
-        .is_some_and(|slot| read_volatile((0x4005_ff0c + 0x38 * (slot - 1) + 0x0c) as *const u8) != 0);
-    let inputs = lamp::Inputs {
-        machine2: read_volatile(0x0097_2e8c as *const u16), machine5: read_volatile(0x0097_2e92 as *const u16),
-        gate_passed: read_volatile(0x0095_70ac as *const u32) == 0x3f, task1_started,
-    };
-    let stores = read_volatile(cell(LAMP_STORES));
-    let Some(stall) = lamp::stall(inputs) else {
-        write_volatile(cell(LAMP_CODE), code | HEALTHY);
-        if stores != 0 { write_volatile(LAMP, RELEASED); write_volatile(cell(LAMP_STORES), stores + 1); }
-        return;
-    };
-    let (first, last) = xm1_trace_wire::journal::STARTUP_WRITTEN_PHASES;
-    let journal = lamp::Journal::new((first..=last).contains(&read_volatile(xm1_trace_wire::journal::STARTUP_RECEIPT_PHASE as *const u32)),
-        read_volatile(cell(CAPTURE_RESETS)) >> 16 != 0);
-    if code == 0 { write_volatile(cell(LAMP_START_TICK), tick); }
-    write_volatile(cell(LAMP_CODE), lamp::code_word(stall, journal));
-    let asserted = stores == 0 || !lamp::dark(stall, journal, tick.wrapping_sub(read_volatile(cell(LAMP_START_TICK))));
-    if stores == 0 || asserted != (stores & 1 != 0) {
-        write_volatile(LAMP, if asserted { ASSERTED } else { RELEASED });
-        write_volatile(cell(LAMP_STORES), stores + 1);
-    }
+    commit_engine(1)
 }
 #[cfg_attr(not(feature = "library"), no_mangle)]
 pub unsafe extern "C" fn xm1_scanout_capture(e:u32,packet:*const u32)->i32{

@@ -101,6 +101,11 @@ pub enum BootSource {
 
 impl Inputs {
     pub fn into_machine(self) -> Result<(Machine, CommittedImage), String> {
+        self.into_declared_machine(&[])
+    }
+
+    /// As [`Inputs::into_machine`], with `declarations` added to the retired-span stop's sources.
+    pub fn into_declared_machine(self, declarations: &[std::path::PathBuf]) -> Result<(Machine, CommittedImage), String> {
         let document = RunDocument::parse(&self.document_bytes)?;
         let update = ValidatedUpdate(self.update);
         let mut session = run::open(&document, &update, &self.boot_rom)?;
@@ -118,7 +123,7 @@ impl Inputs {
                 image
             }
         };
-        let mut machine = Machine::new(document, session)?;
+        let mut machine = Machine::declared(document, session, declarations)?;
         if let Some(card) = self.card {
             machine.insert_card(card)?;
         }

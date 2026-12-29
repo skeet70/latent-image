@@ -2,7 +2,9 @@
 //! its bus traffic on the display banks, the callbacks it drains and the record words it changes, with a
 //! continuous fetch/write guard over the retired bodies and the owned fixed range.
 
+mod scanout_pair_clock;
 mod scanout_pair_laws;
+mod scanout_pair_registrations;
 mod scanout_pair_route;
 
 use fujimod_emulator::board::factory::MemoryMap;
@@ -11,15 +13,17 @@ use fujimod_emulator_cpu::{Register, arm};
 use fujimod_xm1::bridge::{Inputs as SdInputs, read, sha256, write};
 use fujimod_xm1::guest::RouteKey;
 use fujimod_xm1::machine::{Machine, RunOutcome, TICKS_PER_MS};
+use fujimod_xm1::retired::Receipt as RetiredReceipt;
 use fujimod_xm1::run::{self, RunDocument, ValidatedUpdate};
 use fujimod_xm1::sd_rom_observe::{RomInputs, load_inputs, observe_vector};
+use scanout_pair_clock::{Clock, INSTRUCTIONS_PER_TICK, Span, VECTOR_ACQUIRED, VECTOR_HEADS, VectorCounts, annotate, commit_clocks, windows};
 use scanout_pair_laws::*;
 use scanout_pair_route::{Binding, Presenting, bind_frame};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::num::NonZeroUsize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const USAGE: &str = "scanout-pair stock CONTRACT DAT ANALYSIS RUN ROM OUTPUT\n\
@@ -150,6 +154,8 @@ struct Contract { schema: u32, subsystem: String, carriers: Vec<Range>, entries:
 
 struct Inputs {
     role: Role, route: Route, contract_sha256: String, run_sha256: String, rom_sha256: String, update_sha256: String, boot: Boot,
+    /// The image directory holding the contract, a retired-span declaration source of every role.
+    declarations: PathBuf,
     timing: InputTiming,
     /// Image 4 as the role runs it: canonical for stock, canonical with the entry branches for owned.
     image4: Vec<u8>, entries: Vec<u32>, body: (u32, u32),
@@ -183,6 +189,9 @@ fn load(arguments: &[String]) -> Result<Inputs, String> {
             (role, route, shaped)
         }
     };
+    let declarations = Path::new(&arguments[1]).parent().map(|directory|
+        if directory.as_os_str().is_empty() { PathBuf::from(".") } else { directory.to_path_buf() })
+        .ok_or("the contract path names no directory")?;
     let contract_bytes = read(Path::new(&arguments[1]))?;
     let contract: Contract = serde_json::from_slice(&contract_bytes).map_err(|error| error.to_string())?;
     require(contract.schema == 2 && contract.subsystem == "display_scanout", "contract is not a display scanout fixed-bank contract")?;
@@ -217,6 +226,9 @@ fn load(arguments: &[String]) -> Result<Inputs, String> {
             let stock: Receipt = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
             require(stock.role == Role::Stock && stock.complete && !stock.points.is_empty() && stock.route == route,
                 "the owned route needs a complete stock receipt of the same route")?;
+            if let Some(refusal) = RetiredReceipt::refusal(stock.retired.as_ref()) {
+                return Err(format!("stock receipt refused: {refusal}"));
+            }
             Some(Schedule {
                 ticks: stock.points.iter().map(|point| point.tick).collect(),
                 frames: stock.points.iter().map(|point| point.frame).collect(),
@@ -249,7 +261,7 @@ fn load(arguments: &[String]) -> Result<Inputs, String> {
         (Boot::Sd { inputs, identities, length }, card)
     };
     Ok(Inputs {
-        role, route, contract_sha256: sha256(&contract_bytes), run_sha256, rom_sha256, update_sha256, boot, timing, image4,
+        role, route, contract_sha256: sha256(&contract_bytes), run_sha256, rom_sha256, update_sha256, boot, declarations, timing, image4,
         entries: contract.publications.iter().map(|row| row.address).collect(), body: (contract.body.low, contract.body.high), schedule, carriers,
     })
 }
@@ -315,6 +327,42 @@ enum Access { CpuFetch, CpuWrite, CpuRead, HostRead, HostWrite, ModelBusRead, Mo
 struct AccessRecord { source: Access, physical: u64, size: u64, core: Option<usize>, pc: Option<u64>, tick: Option<u64> }
 /// The physical code range `XM1_SCANOUT_FETCH_PROFILE` records fetches in: the loaders, the images and the bank.
 const FETCH_PROFILE: (u64, u64) = (0x40000, 0x150_0000);
+/// The longest run between drains while a fetch profile records, so no watch interval reaches `WATCH_LIMIT` rows.
+const FETCH_DRAIN_INSTRUCTIONS: u64 = 400_000;
+
+/// What `XM1_SCANOUT_FETCH_PROFILE` keeps of each fetch in `FETCH_PROFILE` inside the tick windows.
+enum FetchProfile {
+    /// Every fetch as `[core, pc, tick]`, written to `fetch-profile.json`.
+    Rows(Vec<[u64; 3]>),
+    /// `XM1_SCANOUT_FETCH_PROFILE=counts`: fetches per window index, core and pc, written to `fetch-counts.json` as
+    /// `[window, core, pc, count]` rows.
+    Counts(BTreeMap<[u64; 3], u64>),
+}
+
+impl FetchProfile {
+    fn from_env() -> Option<Self> {
+        std::env::var_os("XM1_SCANOUT_FETCH_PROFILE").map(|value| if value == "counts" { Self::Counts(BTreeMap::new()) } else { Self::Rows(Vec::new()) })
+    }
+
+    fn record(&mut self, windows: &[(u64, u64)], core: u64, pc: u64, tick: u64) {
+        let Some(window) = windows.iter().position(|(low, high)| *low <= tick && tick < *high) else { return };
+        match self {
+            Self::Rows(rows) => rows.push([core, pc, tick]),
+            Self::Counts(counts) => *counts.entry([window as u64, core, pc]).or_insert(0) += 1,
+        }
+    }
+
+    fn write(&self, output: &Path) -> Result<(), String> {
+        match self {
+            Self::Rows(rows) => write(&output.join("fetch-profile.json"), &serde_json::to_vec(rows).map_err(|error| error.to_string())?),
+            Self::Counts(counts) => {
+                let rows: Vec<[u64; 4]> = counts.iter().map(|([window, core, pc], count)| [*window, *core, *pc, *count]).collect();
+                write(&output.join("fetch-counts.json"), &serde_json::to_vec(&rows).map_err(|error| error.to_string())?)
+            }
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct AccessBatch { enabled: bool, violation: Option<String>, records: Vec<AccessRecord> }
 
@@ -322,17 +370,19 @@ struct AccessBatch { enabled: bool, violation: Option<String>, records: Vec<Acce
 fn guard_ranges(carriers: &[(u32, u32)], body: (u32, u32), watched: &[RangeWatch]) -> Vec<WatchRange> {
     carriers.iter().map(|(low, high)| WatchRange { start: u64::from(*low), end: u64::from(*high), kinds: WatchKinds::CPU_FETCH.union(WatchKinds::WRITES) })
         .chain([WatchRange { start: u64::from(body.0), end: u64::from(body.1), kinds: WatchKinds::CPU_FETCH }])
-        .chain(watched.iter().map(|range| WatchRange { start: u64::from(range.low), end: u64::from(range.high), kinds: WatchKinds::CPU_FETCH.union(WatchKinds::WRITES) }))
+        .chain(watched.iter().map(|range| WatchRange { start: u64::from(range.low), end: u64::from(range.high),
+            kinds: WatchKinds::CPU_FETCH.union(WatchKinds::CPU_READ).union(WatchKinds::WRITES) }))
         .chain(REGIONS.iter().map(|(start, length)| WatchRange {
             start: u64::from(*start), end: u64::from(start + length), kinds: WatchKinds::CPU_READ.union(WatchKinds::CPU_WRITE),
         }))
         .collect()
 }
 
-/// One `XM1_SCANOUT_WATCH_RANGES` range: instruction fetches per address, and writes per access class, split at the
-/// first fetch from any watched range.
+/// One `XM1_SCANOUT_WATCH_RANGES` range: instruction fetches and CPU data reads per address, and writes per access
+/// class, split at the first fetch from any watched range.
 #[derive(Serialize)]
-struct RangeWatch { low: u32, high: u32, fetches: BTreeMap<u32, u64>, writes_before_fetch: BTreeMap<&'static str, u64>, writes_after_fetch: BTreeMap<&'static str, u64> }
+struct RangeWatch { low: u32, high: u32, fetches: BTreeMap<u32, u64>, reads: BTreeMap<u32, u64>,
+    writes_before_fetch: BTreeMap<&'static str, u64>, writes_after_fetch: BTreeMap<&'static str, u64> }
 
 /// `XM1_SCANOUT_WATCH_RANGES=LOW:HIGH[,LOW:HIGH...]` (hex, high exclusive), disjoint from each other, the carriers and the body.
 fn watched_ranges(carriers: &[(u32, u32)], body: (u32, u32)) -> Result<Vec<RangeWatch>, String> {
@@ -345,7 +395,8 @@ fn watched_ranges(carriers: &[(u32, u32)], body: (u32, u32)) -> Result<Vec<Range
         let overlaps = |(start, end): (u32, u32)| low < end && start < high;
         require(low < high && !carriers.iter().any(|carrier| overlaps(*carrier)) && !overlaps(body)
             && !ranges.iter().any(|range| overlaps((range.low, range.high))), "watched ranges overlap each other, a carrier or the body")?;
-        ranges.push(RangeWatch { low, high, fetches: BTreeMap::new(), writes_before_fetch: BTreeMap::new(), writes_after_fetch: BTreeMap::new() });
+        ranges.push(RangeWatch { low, high, fetches: BTreeMap::new(), reads: BTreeMap::new(), writes_before_fetch: BTreeMap::new(),
+            writes_after_fetch: BTreeMap::new() });
     }
     Ok(ranges)
 }
@@ -370,10 +421,14 @@ impl Guard {
                         self.range_fetched = true;
                         continue;
                     }
+                    Access::CpuRead => {
+                        *range.reads.entry(low).or_insert(0) += 1;
+                        continue;
+                    }
                     Access::CpuWrite => "cpu",
                     Access::HostWrite => "host",
                     Access::ModelBusWrite => "model-bus",
-                    Access::CpuRead | Access::HostRead | Access::ModelBusRead => continue,
+                    Access::HostRead | Access::ModelBusRead => continue,
                 };
                 let writes = if self.range_fetched { &mut range.writes_after_fetch } else { &mut range.writes_before_fetch };
                 *writes.entry(class).or_insert(0) += 1;
@@ -417,15 +472,20 @@ enum Open {
     Callback { call: usize, callback: usize, lr: u32, sp: u32 },
 }
 /// One execution of a watched instruction: its clocks (global and per core), its registers and status words, the task
-/// whose stack holds `sp` (domain, slot, id; from the stock task definitions) and the stack words from `sp` up, which
-/// hold the caller chain's saved `lr`s (none when `sp`, as in IRQ mode at the vector, is not mapped).
+/// whose stack holds `sp` (domain, slot, id; from the stock task definitions) and up to `stack_words` stack words from
+/// `sp` up, which hold the caller chain's saved `lr`s (none when `sp`, as in IRQ mode at the vector, is not mapped).
+/// `registers` is r0-r3 and `upper_registers` r4-r12.
 #[derive(Serialize)]
 struct StoreHit { index: usize, pc: u32, core: usize, tick: u64, instructions: u64, core_instructions: [u64; 2], sp: u32, lr: u32,
-    cpsr: u32, spsr: u32, registers: [u32; 4], task: Option<[u32; 3]>, stack: Vec<u32> }
+    cpsr: u32, spsr: u32, registers: [u32; 4], upper_registers: [u32; 9], fpexc: u32, fpscr: u32, cpacr: u32, tpidrurw: u32,
+    task: Option<[u32; 3]>, stack: Vec<u32> }
+/// Stack words per hit unless `XM1_SCANOUT_WATCH_STACK_WORDS` sets another count.
 const STORE_STACK_WORDS: u32 = 128;
-fn store_hit(machine: &Machine, core: usize, pc: u32, index: usize) -> Result<StoreHit, String> {
+fn store_hit(machine: &Machine, core: usize, pc: u32, index: usize, stack_words: u32) -> Result<StoreHit, String> {
     let sp = register(machine, core, 13)?;
     let registers = [register(machine, core, 0)?, register(machine, core, 1)?, register(machine, core, 2)?, register(machine, core, 3)?];
+    let mut upper_registers = [0; 9];
+    for (number, value) in (4u8..).zip(upper_registers.iter_mut()) { *value = register(machine, core, number)?; }
     let mut task = None;
     for (domain, (ids, definitions)) in [(0x0006_22d4u32, 0x0005_beacu32), (0x000f_2294, 0x000e_be6c)].into_iter().enumerate() {
         for slot in 1..=120u32 {
@@ -437,12 +497,16 @@ fn store_hit(machine: &Machine, core: usize, pc: u32, index: usize) -> Result<St
         }
     }
     // Core 0's ATCM ends at the IRQ stack top.
-    let count = if (IRQ_STACK.0..IRQ_STACK.1).contains(&sp) { ((IRQ_STACK.1 - sp) / 4).min(STORE_STACK_WORDS) } else { STORE_STACK_WORDS };
+    let count = if (IRQ_STACK.0..IRQ_STACK.1).contains(&sp) { ((IRQ_STACK.1 - sp) / 4).min(stack_words) } else { stack_words };
     let status = |register: arm::Register| u32::try_from(machine.session.board.read_register(core, Register::Arm32(register))?)
         .map_err(|error| error.to_string());
+    let tpidrurw = u32::try_from(machine.session.board.cpu(core)?.coprocessor(arm::Coprocessor {
+        cp: 15, opc1: 0, crn: 13, crm: 0, opc2: 2, secure: 0, wide: false,
+    }, None)?).map_err(|_| "TPIDRURW exceeds 32 bits")?;
     Ok(StoreHit { index, pc, core, tick: machine.session.board.now(), instructions: machine.instructions(),
         core_instructions: core_instructions(machine)?, sp, lr: register(machine, core, 14)?,
-        cpsr: status(arm::Register::Cpsr)?, spsr: status(arm::Register::Spsr)?, registers, task,
+        cpsr: status(arm::Register::Cpsr)?, spsr: status(arm::Register::Spsr)?, registers, upper_registers,
+        fpexc: status(arm::Register::Fpexc)?, fpscr: status(arm::Register::Fpscr)?, cpacr: status(arm::Register::Cpacr)?, tpidrurw, task,
         stack: core_words(machine, core, sp, count as usize).unwrap_or_default() })
 }
 fn words_at(machine: &Machine, address: u32) -> Result<u32, String> { Ok(words(machine, address, 1)?[0]) }
@@ -612,7 +676,7 @@ impl Observer {
                 front: match engine { Some(engine) if head => Some(front_state(machine, engine)?), _ => None },
                 saved: Vec::new(), before_drain: 0, bus: Vec::new(), callbacks: Vec::new(), changes: Vec::new(), item, returned: false,
                 request: None, output: None, stack: sp, entry_words: Vec::new(), reads: BTreeSet::new(), writes: BTreeSet::new(),
-                instructions: [machine.instructions(), 0], ticks: [machine.session.board.now(), 0], core_instructions: core_instructions(machine)?,
+                instructions: [machine.instructions(), 0], ticks: [machine.session.board.now(), 0], core_instructions: core_instructions(machine)?, vector: None,
                 stack_low: None, stack_words: Vec::new(),
             };
             call.slots = drain_words(machine, &call)?;
@@ -643,11 +707,44 @@ struct Checkpoint {
     label: String, waits: u32, menu: Option<[u32; 3]>, frame_sha256: Option<String>, front: FrontState,
     /// `extra-banks.json` rows recorded when the checkpoint's frame was bound.
     #[serde(default)] extra_rows: Option<usize>,
+    /// The clock when `extra_rows` was taken.
+    #[serde(default)] clock: Option<Clock>,
+}
+
+impl Checkpoint {
+    /// The fields both roles of a pair must agree on.
+    fn compared(&self) -> Checkpoint { Checkpoint { extra_rows: None, clock: None, ..self.clone() } }
 }
 
 /// Where one route step ended; a frame-aligned press step also names the line-56 request it waited for.
 #[derive(Clone, Copy, Deserialize, Serialize)]
-struct RoutePoint { tick: u64, instructions: u64, #[serde(default, skip_serializing_if = "Option::is_none")] frame: Option<FrameRef> }
+struct RoutePoint {
+    tick: u64, instructions: u64, #[serde(default, skip_serializing_if = "Option::is_none")] frame: Option<FrameRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] core_instructions: Option<[u64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] vector: Option<VectorCounts>,
+}
+
+impl RoutePoint {
+    fn clock(&self) -> Option<Clock> {
+        self.core_instructions.map(|core_instructions| Clock { tick: self.tick, core_instructions, vector: self.vector })
+    }
+}
+
+fn point_clocks(points: &[RoutePoint]) -> Vec<Option<Clock>> { points.iter().map(RoutePoint::clock).collect() }
+
+/// Each commit's entry clocks in both roles, paired in order; `None` where a call lacks per-core counters.
+fn commit_pairs(first: &[Call], second: &[Call]) -> Vec<Option<[Clock; 2]>> {
+    commit_clocks(first).into_iter().zip(commit_clocks(second)).map(|(a, b)| Some([a?, b?])).collect()
+}
+
+/// Each commit's offset as a `Span::row`, and the first commit's offset annotated from the roles' start.
+fn commit_offset_report(pairs: &[Option<[Clock; 2]>]) -> serde_json::Value {
+    serde_json::json!({
+        "instructions_per_tick": INSTRUCTIONS_PER_TICK, "columns": ["ticks", "core0_instructions", "core1_instructions", "idle_slots"],
+        "rows": pairs.iter().map(|pair| pair.map(|[a, b]| Span::between(a, b).row())).collect::<Vec<_>>(),
+        "first_commit": pairs.first().copied().flatten().map(|pair| annotate([Clock::START; 2], pair, COMMIT_OFFSET_TOLERANCE)),
+    })
+}
 
 #[derive(Deserialize, Serialize)]
 struct Receipt {
@@ -663,6 +760,7 @@ struct Receipt {
     #[serde(default)] bus_omitted: u64,
     /// Entries to `SELECTION_COPY` whose request word 2 an engine-zero route overwrote.
     #[serde(default)] forced_selections: u64,
+    #[serde(default)] retired: Option<RetiredReceipt>,
 }
 
 struct Run<'a> {
@@ -678,13 +776,14 @@ struct Run<'a> {
     /// `XM1_SCANOUT_WATCH_STORE=PC[,PC...]` (hex): every execution of the instruction at each PC, in order, written to
     /// `store-hits.json`.
     watched: Vec<u32>,
+    stack_words: u32,
     /// `XM1_SCANOUT_WATCH_TICKS=LOW:HIGH[,LOW:HIGH...]` (decimal board ticks, high exclusive): watched pcs are recorded
     /// only inside these windows; empty records everywhere.
     watch_ticks: Vec<(u64, u64)>,
-    /// `XM1_SCANOUT_FETCH_PROFILE` (with `XM1_SCANOUT_WATCH_TICKS`): every instruction fetch in `FETCH_PROFILE` inside
-    /// the tick windows as `[core, pc, tick]`, written to `fetch-profile.json`. Fetches are recorded in watch intervals
-    /// that begin at a stop inside a window.
-    fetch_profile: Option<Vec<[u64; 3]>>,
+    /// `XM1_SCANOUT_FETCH_PROFILE` (with `XM1_SCANOUT_WATCH_TICKS`): the instruction fetches in `FETCH_PROFILE` inside the
+    /// tick windows. Fetches are recorded in watch intervals that begin at a stop or a drain inside a window; while it
+    /// is set, a route step drains at least every `FETCH_DRAIN_INSTRUCTIONS`.
+    fetch_profile: Option<FetchProfile>,
     /// `XM1_SCANOUT_IRQ_EVENTS=LIMIT`: the board records peripheral IRQ requests and levels instead of the display bus
     /// watch, so the role's calls carry no bus rows; `irq-events.json` keeps those inside `watch_ticks`.
     irq_events: Option<usize>,
@@ -692,8 +791,13 @@ struct Run<'a> {
     timing_writes: Vec<serde_json::Value>,
     store_hits: Vec<StoreHit>,
     forced_selections: u64,
+    registrations: Option<scanout_pair_registrations::Registrations>,
+    /// Registration entries no other observer arms: a stop there records the call and resumes without a drain.
+    registration_only: BTreeSet<u32>,
     /// An owned role's offset from the stock route's ticks, set at each frame-aligned press.
     shift: i64,
+    /// Vector counts of every drained watch interval.
+    vector: VectorCounts,
 }
 
 impl Run<'_> {
@@ -719,11 +823,15 @@ impl Run<'_> {
             self.observer.guard.batch(&records, self.inputs.role, &self.inputs.entries, self.inputs.body, &self.inputs.carriers)?;
         }
         self.observer.accesses(&records)?;
-        if let Some(rows) = &mut self.fetch_profile {
+        for row in records.records.iter().filter(|row| matches!(row.source, Access::CpuFetch)) {
+            let (Some(core), Some(pc)) = (row.core, row.pc) else { return Err("fetch row without core or pc".into()) };
+            self.vector.record(core, pc as u32 & !ALIAS);
+        }
+        if let Some(profile) = &mut self.fetch_profile {
             for row in records.records.iter().filter(|row| matches!(row.source, Access::CpuFetch)
                 && (FETCH_PROFILE.0..FETCH_PROFILE.1).contains(&row.physical)) {
                 let (Some(core), Some(pc), Some(tick)) = (row.core, row.pc, row.tick) else { return Err("fetch row without core, pc or tick".into()) };
-                if in_windows(&self.watch_ticks, tick) { rows.push([core as u64, pc, tick]); }
+                profile.record(&self.watch_ticks, core as u64, pc, tick);
             }
         }
         if restart { self.begin()?; }
@@ -736,6 +844,8 @@ impl Run<'_> {
             board.transaction_watch_begin([DISPLAY_BANKS].into_iter().chain(EXTRA_BANKS).collect(), BUS_LIMIT)?;
         }
         let mut ranges = guard_ranges(&self.inputs.carriers, self.inputs.body, &self.observer.guard.ranges);
+        ranges.extend(VECTOR_HEADS.into_iter().chain(VECTOR_ACQUIRED).map(|pc|
+            WatchRange { start: u64::from(pc), end: u64::from(pc) + 4, kinds: WatchKinds::CPU_FETCH }));
         if self.fetch_profile.is_some() && in_windows(&self.watch_ticks, board.now()) {
             ranges.push(WatchRange { start: FETCH_PROFILE.0, end: FETCH_PROFILE.1, kinds: WatchKinds::CPU_FETCH });
         }
@@ -793,18 +903,27 @@ impl Run<'_> {
         };
         let reached = |machine: &Machine| machine.instructions() >= target || until.is_some_and(|tick| machine.session.board.now() >= tick);
         while !reached(&self.machine) {
-            let outcome = self.machine.run_until(target - self.machine.instructions(), until);
+            let left = target - self.machine.instructions();
+            let chunked = self.fetch_profile.is_some() && left > FETCH_DRAIN_INSTRUCTIONS;
+            let outcome = self.machine.run_until(if chunked { FETCH_DRAIN_INSTRUCTIONS } else { left }, until);
             self.machine.require_running()?;
-            if outcome == RunOutcome::Completed { continue; }
+            if outcome == RunOutcome::Completed {
+                if chunked { self.drain(true)?; }
+                continue;
+            }
             require(outcome == RunOutcome::Stopped, "unexpected scanout route run outcome")?;
             let hits: Vec<_> = self.machine.traces.hits.drain(..).collect();
             require(hits.len() == 1 && hits[0].core < 2, "scanout stop carries other than one hit")?;
             let core = hits[0].core;
-            self.drain(true)?;
             let pc = register(&self.machine, core, 15)?;
+            if let (Some(registrations), Some(api)) = (&mut self.registrations, scanout_pair_registrations::Api::at(pc)) {
+                registrations.record(&self.machine, core, api)?;
+                if self.registration_only.contains(&pc) { continue; }
+            }
+            self.drain(true)?;
             let now = self.machine.session.board.now();
             if self.watched.contains(&(pc & !ALIAS)) && in_windows(&self.watch_ticks, now) {
-                self.store_hits.push(store_hit(&self.machine, core, pc & !ALIAS, self.store_hits.len())?);
+                self.store_hits.push(store_hit(&self.machine, core, pc & !ALIAS, self.store_hits.len(), self.stack_words)?);
             }
             if self.inputs.route.engine_zero() && pc & !ALIAS == SELECTION_COPY {
                 let request = register(&self.machine, core, 1)?;
@@ -812,7 +931,9 @@ impl Run<'_> {
                 self.forced_selections += 1;
             }
             let machine = &self.machine;
+            let recorded = self.observer.calls.len();
             let mut sites = self.observer.hit(machine, core, pc)?;
+            for call in &mut self.observer.calls[recorded..] { call.vector = Some(self.vector); }
             for engine in 0..2 { sites.extend(words(machine, runtime(engine) + 0x24, 12)?); }
             sites.extend(scheduler_words(machine)?);
             let armed = &mut self.observer.armed;
@@ -829,7 +950,9 @@ impl Run<'_> {
             let stock = *ticks.get(self.points.len()).ok_or("the stock route has fewer points")?;
             self.shift = i64::try_from(tick).map_err(|error| error.to_string())? - i64::try_from(stock).map_err(|error| error.to_string())?;
         }
-        self.points.push(RoutePoint { tick, instructions: self.machine.instructions(), frame });
+        self.drain(true)?;
+        self.points.push(RoutePoint { tick, instructions: self.machine.instructions(), frame, core_instructions: Some(core_instructions(&self.machine)?),
+            vector: Some(self.vector) });
         Ok(())
     }
 
@@ -876,9 +999,22 @@ impl Run<'_> {
                 self.checkpoint(label.into(), Binding::Frame)?;
             }
         }
+        // `XM1_SCANOUT_CABLE_AFTER_PLAY=N`: the USB cable attaches N instructions after PLAY, inside the first window,
+        // and no host traffic follows.
+        let cable_after = std::env::var("XM1_SCANOUT_CABLE_AFTER_PLAY").ok().map(|value| value.parse::<u64>()).transpose().map_err(|error| error.to_string())?;
         self.input(Input::Play)?;
         for window in 0..6 {
-            self.advance(80_000_000)?;
+            match cable_after.filter(|&after| window == 0 && after < 80_000_000) {
+                Some(after) => {
+                    self.advance(after)?;
+                    let cable = self.machine.document.usb_cable.0.clone();
+                    self.machine.session.logic_input(&cable, true)?;
+                    let connected = self.machine.session.usb_status(&self.machine.document.usb.0)?["connected"].as_bool();
+                    eprintln!("cable attached: tick {} instructions {} usb_connected {connected:?}", self.machine.session.board.now(), self.machine.instructions());
+                    self.advance(80_000_000 - after)?;
+                }
+                None => self.advance(80_000_000)?,
+            }
             self.checkpoint(format!("play-{window}"), Binding::Frame)?;
         }
         self.advance(40_000_000)?;
@@ -902,8 +1038,9 @@ impl Run<'_> {
         self.drain(true)?;
         let extra_rows = Some(self.observer.extra.len());
         let machine = &self.machine;
+        let clock = Some(Clock { tick: machine.session.board.now(), core_instructions: core_instructions(machine)?, vector: Some(self.vector) });
         let engine = selected_engine([machine.word(u64::from(SELECTION + 0x10))?, machine.word(u64::from(SELECTION + 0x28))?]);
-        let checkpoint = Checkpoint { label, waits, menu: menu(machine)?, frame_sha256, front: front_state(machine, engine)?, extra_rows };
+        let checkpoint = Checkpoint { label, waits, menu: menu(machine)?, frame_sha256, front: front_state(machine, engine)?, extra_rows, clock };
         self.checkpoints.push(checkpoint);
         Ok(())
     }
@@ -945,13 +1082,14 @@ impl Presenting for Run<'_> {
 
 fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     std::fs::create_dir(output).map_err(|error| error.to_string())?;
-    let Inputs { role, route, contract_sha256, run_sha256, rom_sha256, update_sha256, boot, timing, image4, entries, body, schedule, carriers } = inputs;
+    let Inputs { role, route, contract_sha256, run_sha256, rom_sha256, update_sha256, boot, declarations, timing, image4, entries, body, schedule, carriers } = inputs;
+    let sources = std::slice::from_ref(&declarations);
     let (machine, vector_tick) = match boot {
         Boot::NoCard { run, rom, dat } => {
             let document = RunDocument::parse(&run)?;
             let mut session = run::open(&document, &dat, &rom)?;
             session.board.set_execution_policy(document.execution_policy.into())?;
-            let mut machine = Machine::new(document, session)?;
+            let mut machine = Machine::declared(document, session, sources)?;
             machine.disarm()?;
             let checkpoint = machine.session.checkpoint(None)?.export()?;
             let reset = machine.session.import_snapshot(&checkpoint)?;
@@ -961,21 +1099,31 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
             (machine, 0)
         }
         Boot::Sd { inputs: sd, identities, length } => {
-            let (mut machine, _) = sd.into_machine()?;
+            let (mut machine, _) = sd.into_declared_machine(sources)?;
             let vector = observe_vector(&mut machine, length, &identities, &output.join("rom-to-vector.json"))?;
             (machine, vector.tick)
         }
     };
     let inputs = &Inputs { role, route, contract_sha256, run_sha256, rom_sha256, update_sha256,
-        boot: Boot::NoCard { run: Vec::new(), rom: Vec::new(), dat: ValidatedUpdate(Vec::new()) }, timing, image4, entries, body, schedule, carriers };
+        boot: Boot::NoCard { run: Vec::new(), rom: Vec::new(), dat: ValidatedUpdate(Vec::new()) }, declarations, timing, image4, entries, body, schedule, carriers };
     let mut machine = machine;
+    let rate = &machine.document.execution.instructions_per_tick;
+    require(machine.session.board.execution_policy() == fujimod_emulator_cpu::ExecutionPolicy::Exact
+        && rate.numerator == INSTRUCTIONS_PER_TICK as u64 && rate.denominator == 1,
+        "per-core accounting needs the exact policy at INSTRUCTIONS_PER_TICK instructions a tick")?;
     let maps = run::memory_maps(&machine.document)?;
     let watched: Vec<u32> = std::env::var("XM1_SCANOUT_WATCH_STORE").ok().map(|value| value.split(',')
         .map(|pc| u32::from_str_radix(pc.trim_start_matches("0x"), 16)).collect::<Result<Vec<_>, _>>())
         .transpose().map_err(|error| error.to_string())?.unwrap_or_default();
     let forced = if inputs.route.engine_zero() { vec![SELECTION_COPY, SELECTION_COPY | ALIAS] } else { Vec::new() };
     let forced: Vec<u32> = forced.into_iter().chain(watched.iter().flat_map(|pc| [*pc, *pc | ALIAS])).collect();
-    let armed: BTreeSet<u32> = Entry::ALL.into_iter().flat_map(|entry| [entry.address(), entry.address() | ALIAS]).chain(forced).collect();
+    let mut armed: BTreeSet<u32> = Entry::ALL.into_iter().flat_map(|entry| [entry.address(), entry.address() | ALIAS]).chain(forced).collect();
+    let registrations = scanout_pair_registrations::Registrations::from_env();
+    let registration_only: BTreeSet<u32> = if registrations.is_some() {
+        scanout_pair_registrations::Api::ALL.into_iter().flat_map(|api| [api.entry(), api.entry() | ALIAS])
+            .filter(|address| !armed.contains(address)).collect()
+    } else { BTreeSet::new() };
+    armed.extend(registration_only.iter().copied());
     machine.traces.bound_full_registers(std::num::NonZeroUsize::new(HIT_LIMIT).ok_or("invalid hit limit")?);
     machine.traces.arm(&machine.session, armed.iter().map(|address| (*address, LABEL.into())).collect())?;
     machine.traces.stop_labels = [LABEL.into()].into_iter().collect();
@@ -985,18 +1133,21 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     let watch_ticks = std::env::var("XM1_SCANOUT_WATCH_TICKS").ok().map(|value| value.split(',').map(|window| window.split_once(':')
         .and_then(|(low, high)| Some((low.parse::<u64>().ok()?, high.parse::<u64>().ok()?))).filter(|(low, high)| low < high)
         .ok_or("XM1_SCANOUT_WATCH_TICKS is LOW:HIGH[,LOW:HIGH...]")).collect::<Result<Vec<_>, _>>()).transpose()?.unwrap_or_default();
-    let fetch_profile = std::env::var_os("XM1_SCANOUT_FETCH_PROFILE").map(|_| Vec::new());
+    let stack_words = std::env::var("XM1_SCANOUT_WATCH_STACK_WORDS").ok().map(|value| value.parse::<u32>().map_err(|error| error.to_string()))
+        .transpose()?.unwrap_or(STORE_STACK_WORDS);
+    let fetch_profile = FetchProfile::from_env();
     require(fetch_profile.is_none() || !watch_ticks.is_empty(), "XM1_SCANOUT_FETCH_PROFILE needs XM1_SCANOUT_WATCH_TICKS")?;
     let irq_events = std::env::var("XM1_SCANOUT_IRQ_EVENTS").ok().map(|value| value.parse::<usize>().map_err(|error| error.to_string())).transpose()?;
     if irq_events.is_some() { machine.session.board.observe_transactions(irq_events); }
-    let mut run = Run { inputs, machine, observer, watch: None, maps, points: Vec::new(), checkpoints: Vec::new(), frames: Vec::new(), forced_selections: 0, watched, watch_ticks, fetch_profile, irq_events, timing_writes: Vec::new(), store_hits: Vec::new(), shift: 0 };
+    let mut run = Run { inputs, machine, observer, watch: None, maps, points: Vec::new(), checkpoints: Vec::new(), frames: Vec::new(), forced_selections: 0, watched, stack_words, watch_ticks, fetch_profile, irq_events, timing_writes: Vec::new(), store_hits: Vec::new(), registrations, registration_only, shift: 0, vector: VectorCounts::default() };
     run.begin()?;
     let result = if inputs.route.sd() { run.sd_route(vector_tick) } else { run.route() };
     let drained = run.drain(false);
-    let Run { machine, observer, points, checkpoints, frames, forced_selections, store_hits, watched, watch_ticks, fetch_profile, irq_events, timing_writes, .. } = run;
+    let Run { machine, observer, points, checkpoints, frames, forced_selections, store_hits, watched, watch_ticks, fetch_profile, irq_events, timing_writes, registrations, .. } = run;
     write(&output.join("timing-writes.json"), &serde_json::to_vec(&timing_writes).map_err(|error| error.to_string())?)?;
+    if let Some(registrations) = &registrations { write(&output.join("registrations.json"), &registrations.json()?)?; }
     if !watched.is_empty() { write(&output.join("store-hits.json"), &serde_json::to_vec(&store_hits).map_err(|error| error.to_string())?)?; }
-    if let Some(rows) = fetch_profile { write(&output.join("fetch-profile.json"), &serde_json::to_vec(&rows).map_err(|error| error.to_string())?)?; }
+    if let Some(profile) = &fetch_profile { profile.write(output)?; }
     if irq_events.is_some() {
         let events: Vec<serde_json::Value> = machine.session.board.transactions()["irq_events"].as_array().into_iter().flatten()
             .filter(|event| event["tick"].as_u64().is_some_and(|tick| in_windows(&watch_ticks, tick))).cloned().collect();
@@ -1061,6 +1212,7 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
         entry_counts, calls_sha256: sha256(&calls_bytes), unattributed_writes: observer.unattributed.len(), unattributed_sha256: sha256(&unattributed_bytes),
         bus_omitted: observer.bus_omitted,
         forced_selections,
+        retired: Some(machine.retired.receipt()),
     };
     write(&output.join("receipt.json"), &serde_json::to_vec_pretty(&receipt).map_err(|error| error.to_string())?)?;
     require(receipt.complete, "scanout role refused; receipt retained")
@@ -1124,6 +1276,7 @@ fn check(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value, String
     if stock.schema != RECEIPT_SCHEMA || owned.schema != RECEIPT_SCHEMA { reasons.push("a receipt predates entry-word and read sampling".to_owned()); }
     for (name, role) in [("stock", &stock), ("owned", &owned)] {
         if !role.complete { reasons.push(format!("{name} role is incomplete: {:?}", role.error)); }
+        if let Some(refusal) = RetiredReceipt::refusal(role.retired.as_ref()) { reasons.push(format!("{name} role: {refusal}")); }
     }
     let stock_receipt_sha256 = sha256(&read(&stock_dir.join("receipt.json"))?);
     let replayed = owned.schedule_sha256.as_deref() == Some(stock_receipt_sha256.as_str()) && owned.points.len() == stock.points.len()
@@ -1156,8 +1309,8 @@ fn check(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value, String
         }
     }
     if stock.checkpoints.iter().any(|checkpoint| checkpoint.frame_sha256.is_none()) { reasons.push("a stock checkpoint has no rendered frame".into()); }
-    let unrowed = |checkpoints: &[Checkpoint]| checkpoints.iter().cloned().map(|checkpoint| Checkpoint { extra_rows: None, ..checkpoint }).collect::<Vec<_>>();
-    let checkpoints_equal = unrowed(&stock.checkpoints) == unrowed(&owned.checkpoints);
+    let compared = |checkpoints: &[Checkpoint]| checkpoints.iter().map(Checkpoint::compared).collect::<Vec<_>>();
+    let checkpoints_equal = compared(&stock.checkpoints) == compared(&owned.checkpoints);
     if !checkpoints_equal { reasons.push("menus, rendered frames or front-buffer state differ at a route checkpoint".into()); }
     let unattributed_equal = unattributed(stock_dir)? == unattributed(owned_dir)?;
     if !unattributed_equal { reasons.push("retained display-bank writes differ".into()); }
@@ -1199,6 +1352,8 @@ fn check(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value, String
         "stack_excess_bytes": stack_excess(&stock_calls, &owned_calls), "stack_excess_pair": stack_excess_pair(&stock_calls, &owned_calls),
         "difference": difference,
         "cross_context_order_difference": cross_context_order(&stock_calls, &owned_calls),
+        "route_windows": windows(&point_clocks(&stock.points), &point_clocks(&owned.points)),
+        "commit_offsets_by_core": (heads(&stock_calls) == heads(&owned_calls)).then(|| commit_offset_report(&commit_pairs(&stock_calls, &owned_calls))),
     }))
 }
 
@@ -1231,6 +1386,7 @@ fn tail_check(base_dir: &Path, candidate_dir: &Path, traced: &[TracedOutlier]) -
     if base.role != Role::Owned || candidate.role != Role::Owned { reasons.push("roles are not both owned".to_owned()); }
     for (name, role) in [("base", &base), ("candidate", &candidate)] {
         if !role.complete { reasons.push(format!("{name} role is incomplete: {:?}", role.error)); }
+        if let Some(refusal) = RetiredReceipt::refusal(role.retired.as_ref()) { reasons.push(format!("{name} role: {refusal}")); }
     }
     if base.schedule_sha256.is_none() || base.schedule_sha256 != candidate.schedule_sha256 || base.input_timing != candidate.input_timing
         || base.route != candidate.route || (base.run_sha256.as_str(), base.rom_sha256.as_str()) != (candidate.run_sha256.as_str(), candidate.rom_sha256.as_str()) {
@@ -1239,8 +1395,8 @@ fn tail_check(base_dir: &Path, candidate_dir: &Path, traced: &[TracedOutlier]) -
     if base.contract_sha256 != candidate.contract_sha256 { reasons.push("roles publish different display contracts".into()); }
     let (base_laws, candidate_laws) = (laws(&base_calls), laws(&candidate_calls));
     if !base_laws.is_empty() || !candidate_laws.is_empty() { reasons.push("a role breaks scanout laws".into()); }
-    let unrowed = |checkpoints: &[Checkpoint]| checkpoints.iter().cloned().map(|checkpoint| Checkpoint { extra_rows: None, ..checkpoint }).collect::<Vec<_>>();
-    let checkpoints_equal = unrowed(&base.checkpoints) == unrowed(&candidate.checkpoints);
+    let compared = |checkpoints: &[Checkpoint]| checkpoints.iter().map(Checkpoint::compared).collect::<Vec<_>>();
+    let checkpoints_equal = compared(&base.checkpoints) == compared(&candidate.checkpoints);
     if !checkpoints_equal { reasons.push("menus, rendered frames or front-buffer state differ at a route checkpoint".into()); }
     let unattributed_equal = unattributed(base_dir)? == unattributed(candidate_dir)?;
     if !unattributed_equal { reasons.push("retained display-bank writes differ".into()); }
@@ -1255,9 +1411,20 @@ fn tail_check(base_dir: &Path, candidate_dir: &Path, traced: &[TracedOutlier]) -
     let mut counts = BTreeMap::new();
     for offset in offsets.iter().skip(1) { *counts.entry(*offset).or_insert(0usize) += 1; }
     let offset = counts.iter().max_by_key(|(offset, count)| (**count, std::cmp::Reverse(**offset))).map(|(offset, _)| *offset).unwrap_or(0);
-    let outliers: Vec<serde_json::Value> = offsets.iter().enumerate().skip(1).filter(|(_, value)| (**value - offset).abs() > COMMIT_OFFSET_TOLERANCE)
+    let by_core = commit_pairs(&base_calls, &candidate_calls);
+    let in_mode = |commit: usize| (offsets[commit] - offset).abs() <= COMMIT_OFFSET_TOLERANCE;
+    // An outlier's change is measured from the latest earlier commit at the route's offset, else from the roles' start.
+    let clock = |commit: usize| -> Option<serde_json::Value> {
+        let reference = (0..commit).rev().find(|earlier| in_mode(*earlier));
+        let from = match reference { Some(earlier) => by_core[earlier]?, None => [Clock::START; 2] };
+        Some(serde_json::json!({"reference_commit": reference, "attribution": annotate(from, by_core[commit]?, COMMIT_OFFSET_TOLERANCE)}))
+    };
+    let outliers: Vec<serde_json::Value> = offsets.iter().enumerate().skip(1).filter(|(commit, _)| !in_mode(*commit))
         .map(|(commit, value)| serde_json::json!({"commit": commit, "base": base_heads[commit], "candidate": candidate_heads[commit], "offset": value,
-            "cause": traced.iter().find(|entry| entry.commit == commit && !entry.cause.is_empty()).map(|entry| entry.cause.clone())})).collect();
+            "cause": traced.iter().find(|entry| entry.commit == commit && !entry.cause.is_empty()).map(|entry| entry.cause.clone()),
+            "clock": clock(commit)})).collect();
+    let route_offset = (1..by_core.len()).find(|commit| in_mode(*commit)).and_then(|commit| Some(serde_json::json!({
+        "commit": commit, "attribution": annotate(by_core[0]?, by_core[commit]?, COMMIT_OFFSET_TOLERANCE)})));
     let untraced = outliers.iter().filter(|outlier| outlier["cause"].is_null()).count();
     if untraced > 0 { reasons.push(format!("{untraced} commit offsets are outliers without a traced cause")); }
     let stale: Vec<usize> = traced.iter().map(|entry| entry.commit).filter(|commit| !outliers.iter().any(|outlier| outlier["commit"] == *commit)).collect();
@@ -1271,6 +1438,8 @@ fn tail_check(base_dir: &Path, candidate_dir: &Path, traced: &[TracedOutlier]) -
         "compared_calls": [base.compared_calls, candidate.compared_calls], "commits": [base_heads.len(), candidate_heads.len()],
         "checkpoints_equal": checkpoints_equal, "unattributed_writes_equal": unattributed_equal, "difference": difference,
         "point_tick_differences": point_ticks, "instructions": [base.instructions, candidate.instructions],
+        "route_windows": windows(&point_clocks(&base.points), &point_clocks(&candidate.points)),
+        "commit_offsets_by_core": commit_offset_report(&by_core), "route_offset_from_first_commit": route_offset,
     }))
 }
 
@@ -1314,17 +1483,21 @@ fn replayed_route(stock: &[RoutePoint], owned: &[RoutePoint], timing: InputTimin
 /// (`play-5` on the PLAY route, `final` otherwise), their counts and the first position where they differ.
 /// Reads are counted but not compared. The command fails unless the SPI1 stores are equal.
 fn transactions(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value, String> {
-    let rows = |directory: &Path| -> Result<(&'static str, Vec<ExtraRow>), String> {
+    let rows = |directory: &Path| -> Result<(&'static str, Vec<ExtraRow>, Option<Clock>), String> {
         let receipt: Receipt = serde_json::from_slice(&read(&directory.join("receipt.json"))?).map_err(|error| error.to_string())?;
+        if let Some(refusal) = RetiredReceipt::refusal(receipt.retired.as_ref()) {
+            return Err(format!("{}: {refusal}", directory.display()));
+        }
         let label = if receipt.route == Route::SdPlay { "play-5" } else { "final" };
-        let cut = receipt.checkpoints.iter().find(|checkpoint| checkpoint.label == label).and_then(|checkpoint| checkpoint.extra_rows)
-            .ok_or("receipt has no cut checkpoint row count")?;
+        let checkpoint = receipt.checkpoints.iter().find(|checkpoint| checkpoint.label == label);
+        let cut = checkpoint.and_then(|checkpoint| checkpoint.extra_rows).ok_or("receipt has no cut checkpoint row count")?;
         let mut all: Vec<ExtraRow> = serde_json::from_slice(&read(&directory.join("extra-banks.json"))?).map_err(|error| error.to_string())?;
         require(cut <= all.len(), "cut checkpoint row count exceeds the recorded rows")?;
         all.truncate(cut);
-        Ok((label, all))
+        Ok((label, all, checkpoint.and_then(|checkpoint| checkpoint.clock)))
     };
-    let ((cut_label, stock), (owned_label, owned)) = (rows(stock_dir)?, rows(owned_dir)?);
+    let ((cut_label, stock, stock_clock), (owned_label, owned, owned_clock)) = (rows(stock_dir)?, rows(owned_dir)?);
+    let cut_offset = stock_clock.zip(owned_clock).map(|(stock, owned)| annotate([Clock::START; 2], [stock, owned], COMMIT_OFFSET_TOLERANCE));
     require(cut_label == owned_label, "stock and owned roles ran different routes")?;
     let keys: BTreeSet<(u32, usize)> = stock.iter().chain(&owned).map(|row| (row.address, row.cpu)).collect();
     let mut registers = Vec::new();
@@ -1344,7 +1517,8 @@ fn transactions(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value,
         }));
     }
     Ok(serde_json::json!({ "schema": 1, "banks": EXTRA_BANKS.iter().map(|(low, high)| [format!("{low:#x}"), format!("{high:#x}")]).collect::<Vec<_>>(),
-        "cut": cut_label, "stores_equal": equal, "spi1_stores_equal": spi1_equal, "registers": registers }))
+        "cut": cut_label, "stores_equal": equal, "spi1_stores_equal": spi1_equal, "registers": registers,
+        "instructions_per_tick": INSTRUCTIONS_PER_TICK, "cut_clocks": [stock_clock, owned_clock], "cut_offset": cut_offset }))
 }
 
 fn qualify(arguments: &[String]) -> Result<(), String> {

@@ -9,6 +9,7 @@ import Data.Aeson ((.=))
 import Data.Bits ((.&.), (.|.), complement, shiftL, shiftR, xor)
 import qualified Data.ByteString as B
 import Data.List (find, isPrefixOf, sortOn)
+import Data.Maybe (isJust, isNothing)
 import qualified Data.Map.Strict as M
 import Data.Word (Word32)
 import Emulation.CachedNativeBatch (cachedObservedBatch, defaultNativeCacheRoot)
@@ -19,6 +20,8 @@ import FujiAF.JSON (encodeCanonical)
 import qualified Replacement.RtosPlatform.Aggregate as Agg
 import qualified Replacement.RtosPlatform.Union as Union
 import qualified Replacement.RtosOwnFirst.Regions as Regions
+import Replacement.RtosScheduler.Staged (pageRegion, withoutPages)
+import Numeric (readHex)
 import System.Directory (createDirectoryIfMissing, makeAbsolute)
 import System.Environment (getArgs)
 import System.FilePath ((</>), takeDirectory)
@@ -46,9 +49,19 @@ armedTimerIndex = TimerIndexCell DomainA (GuestAddress 0x40059200)
 
 data Aggregate = Aggregate Agg.AggregateImage [Agg.AggregateSymbol] [Agg.SectionPlacement] [Regions.Extent]
 
+-- | `Tick` (A `0x44d8c`) and `ForcedRelease` (A `0x44744`) are staged-mode entries: K1's tick reaching the owned
+-- callbacks, and K5's forced release beside S3d's.
 data Service = Terminate | ChangePriority | TimedSleep | ReleaseWait | HandlerRelease | Delay
-  | Timeout | DelayCallback
+  | Timeout | DelayCallback | Tick | ForcedRelease
   deriving (Eq, Show)
+
+-- | A staged FFBOOT's loader A as the owned role (domain A only): its loader bytes, the bank bodies its link symbols
+-- bound, and the function spans those symbols name.
+data Staged = Staged
+  { stagedLoader :: B.ByteString
+  , stagedBanks :: [(Word32, B.ByteString)]
+  , stagedFunctions :: [(Word32, Word32)]
+  }
 
 data Expected = ReturnedR0 Word32 | StoppedAt Word32 Word32 deriving (Eq, Show)
 
@@ -76,6 +89,8 @@ entryOf domain service = base + if domain == DomainB then 0x8ffc0 else 0
       Delay -> 0x46e48
       Timeout -> 0x44318
       DelayCallback -> 0x44634
+      Tick -> 0x44d8c
+      ForcedRelease -> 0x44744
 
 extentOf :: Service -> Word32
 extentOf service = case service of
@@ -87,6 +102,8 @@ extentOf service = case service of
   Delay -> 0x184
   Timeout -> 0x1cc
   DelayCallback -> 0xc8
+  Tick -> 0x1a0
+  ForcedRelease -> 0xbc
 
 switchOf :: Domain -> Word32
 switchOf domain = (if domain == DomainA then 0x43640 else 0xd3640)
@@ -392,6 +409,45 @@ timeoutCases d =
     priorityPending e = objectTimeout e >>> setW (taskField (taskAt e 2) 0x28) 1 >>> setW (taskField (taskAt e 2) 0x34) 7
     delayElapsed e = setupRunning e >>> setW (selectedCell e) 0 >>> sleepingWait e 2 (delayCallback e)
 
+-- | Rows of the staged mode, domain A over stock S1/S2, K1's timer and K5's helpers. Each waiter is in the state
+-- K5's `0x44800`/`0x448e4` enqueue leaves (`T+0x0c` 0x32, wait block owner and queue); each armed entry is the one
+-- K5's `0x444e4` or S3d's delay arms (callback, argument, index 1 in a one-node heap).
+stagedCases :: Domain -> [Case]
+stagedCases d =
+  [ Case "priority-fifo-waiter" ChangePriority (idOf d 2) 2 (waiters 0) 0x53 False Nothing (ReturnedR0 0)
+  , Case "priority-ordered-waiter" ChangePriority (idOf d 2) 2 (waiters 1) 0x53 False Nothing (ReturnedR0 0)
+  , Case "release-object-waiter" ReleaseWait (idOf d 2) 0 (waiters 1) 0x53 False Nothing (ReturnedR0 0)
+  , Case "handler-release-object-waiter" HandlerRelease (idOf d 2) 0 (waiters 1) 0x53 True Nothing (ReturnedR0 0)
+  , Case "terminate-object-waiter-activation" Terminate (idOf d 2) 0 (\e -> waiters 1 e >>> setB (taskField (taskAt d 2) 0x0e) 1) 0x53 False Nothing (ReturnedR0 0)
+  , Case "forced-core-object-waiter" ForcedRelease (contexts d) (taskAt d 2) (waiters 1) 0x93 False Nothing (ReturnedR0 0)
+  , Case "tick-delay-elapsed" Tick 0 0 (tickArmed (delayCallback d) 0x02) 0x53 True Nothing (ReturnedR0 0)
+  , Case "tick-timeout-sleeping" Tick 0 0 (tickArmed (timeoutCallback d) 0x0a) 0x53 True Nothing (ReturnedR0 0)
+  , Case "tick-timeout-object" Tick 0 0 (\e -> tickArmed (timeoutCallback d) 0x32 e >>> queued 0) 0x53 True Nothing (ReturnedR0 0)
+  ]
+  where
+    queue = fixtureQueue d
+    config = fixtureQueue d + 0x40
+    timer = let TimerIndexCell _ (GuestAddress address) = armedTimerIndex in fromIntegral address
+    -- Slots 3 (priority 3) then 2 (priority 5) wait in one queue whose creation attribute is `attribute`.
+    queued attribute =
+      let t2 = taskAt d 2; t3 = taskAt d 3
+       in setW queue t3 >>> setW (queue + 4) t2 >>> setW (queue + 8) config >>> setW config attribute
+          >>> setW (taskField t3 0x00) t2 >>> setW (taskField t3 0x04) queue
+          >>> setW (taskField t2 0x00) queue >>> setW (taskField t2 0x04) t3
+          >>> setB (taskField t3 0x0c) 0x32 >>> setB (taskField t3 0x0d) 3
+          >>> setW (taskField t3 0x14) (fixtureWait d + 0x40) >>> setW (fixtureWait d + 0x44) queue >>> setW (fixtureWait d + 0x48) (domainId d)
+    waiters attribute e = setupRunning e >>> queued attribute
+      >>> setB (taskField (taskAt d 2) 0x0c) 0x32 >>> setB (taskField (taskAt d 2) 0x0d) 5
+      >>> setW (taskField (taskAt d 2) 0x14) (fixtureWait d) >>> setW (fixtureWait d) 0
+      >>> setW (fixtureWait d + 4) queue >>> setW (fixtureWait d + 8) (domainId d)
+    tickArmed callback state e = setupRunning e >>> setW (selectedCell e) 0
+      >>> setB (taskField (taskAt d 2) 0x0c) state >>> setB (taskField (taskAt d 2) 0x0d) 3
+      >>> setW (taskField (taskAt d 2) 0x14) (fixtureWait d)
+      >>> setW (fixtureWait d) timer >>> setW (fixtureWait d + 4) queue >>> setW (fixtureWait d + 8) (domainId d)
+      >>> setW timer 1 >>> setW (timer + 4) callback >>> setW (timer + 8) (taskAt d 2)
+      >>> setW (timerCount d) 1 >>> setW (timerHeap d) 1000 >>> setW (timerHeap d + 4) timer
+      >>> setW (tickCell d - 4) 990 >>> setW (tickCell d) 1000
+
 data ControlRun = ControlRun
   { controlName :: String
   , controlHolds :: Bool
@@ -400,6 +456,7 @@ data ControlRun = ControlRun
 timerDetachment :: TimerContract -> Domain -> Case -> Maybe TimerIndexCell
 timerDetachment RetainedTimer _ _ = Nothing
 timerDetachment OwnedDetachedTimer d one
+  | caseService one == Tick = Just armedTimerIndex
   | caseService one `elem` [ReleaseWait, HandlerRelease]
   , succeeded (caseExpected one)
   , let TimerIndexCell _ (GuestAddress address) = armedTimerIndex
@@ -558,6 +615,8 @@ stopReason service = case service of
   Delay -> 0xffffffe7
   Timeout -> 0
   DelayCallback -> 0
+  Tick -> 0
+  ForcedRelease -> 0
 
 helperRanges :: Domain -> [(Word32, Word32)]
 helperRanges d =
@@ -593,8 +652,8 @@ mergeSpans layout spans = go (sortOn fst spans)
       | lo < end || (layout == AllocatedFunctions && lo == end) = extend start (max end (lo + size)) rest
       | otherwise=(start,end-start):extend lo (lo+size) rest
 
-specFor :: Domain -> Role -> Case -> B.ByteString -> B.ByteString -> Maybe (Aggregate, Aggregate) -> B.ByteString -> CaseSpec
-specFor d role one loaderA loaderB aggregates owned = CaseSpec
+specFor :: Domain -> Role -> Case -> B.ByteString -> B.ByteString -> Maybe (Aggregate, Aggregate) -> Maybe Staged -> B.ByteString -> CaseSpec
+specFor d role one loaderA loaderB aggregates staging owned = CaseSpec
   { caseId = caseName one ++ "-" ++ domainLabel d
   , caseProvenance = "X-M1 1.50 S3d lifecycle services, x70view 55436fc85c0560dd252b0410af6f2427fe198cd3; synthetic scheduler state"
   , caseExclusion = "One service call. Blocking cases stop at the dispatcher entry; lifecycle cases replace the dispatcher with a save/wake/return stub so the original caller returns."
@@ -613,7 +672,7 @@ specFor d role one loaderA loaderB aggregates owned = CaseSpec
       ] ++ bodyRegions
   , caseFunctions =
       [(GuestAddress (fromIntegral start), end - start)
-      | (base, size) <- mergeSpans (if null aggregateList then OriginalFunctions else AllocatedFunctions) (ownedFunctions ++ aggregateFunctions)
+      | (base, size) <- mergeSpans (if null aggregateList then OriginalFunctions else AllocatedFunctions) (roleFunctions ++ aggregateFunctions)
       , let boundaries = base : filter (\address -> base < address && address < base + size) publicEntries ++ [base + size]
       , (start, end) <- zip boundaries (drop 1 boundaries)]
   , caseInitial =
@@ -638,13 +697,23 @@ specFor d role one loaderA loaderB aggregates owned = CaseSpec
     aggregateList = case (role, aggregates) of
       (Owned, Just (a, b)) -> [a, b]
       _ -> []
+    stagedRole = case (role, staging) of
+      (Owned, Just s) -> Just s
+      _ -> Nothing
+    services = [Terminate, ChangePriority, TimedSleep, ReleaseWait, HandlerRelease, Delay, Timeout, DelayCallback, Tick, ForcedRelease]
+    -- The staged role's spans: the stock callees its symbols leave in place, then every symbol span.
+    roleFunctions = case stagedRole of
+      Just s ->
+        let free (address, size) = all (\(low, bytes) -> address + size <= low || low + bytes <= address) (stagedFunctions s)
+         in [(stubBase, 0x80), (switchOf d, 4)] ++ filter free (helperRanges d ++ helperRanges other) ++ stagedFunctions s
+      Nothing -> ownedFunctions
     carriers = concat [extents | Aggregate _ _ _ extents <- aggregateList]
     retained (address, size) = all (\(Regions.Extent (Regions.GuestAddress low) (Regions.GuestAddress high)) ->
       toInteger address + toInteger size <= toInteger low || high <= address) carriers
     ownedFunctions =
       [(stubBase, 0x80)]
       ++ filter retained (helperRanges d ++ helperRanges other)
-      ++ [(entryOf d service, extentOf service) | service <- [Terminate, ChangePriority, TimedSleep, ReleaseWait, HandlerRelease, Delay, Timeout, DelayCallback], null aggregateList]
+      ++ [(entryOf d service, extentOf service) | service <- services, null aggregateList]
       ++ [(switchOf d, 4) | null aggregateList]
       ++ [(bodyBase, 0x4000) | role == Owned, Nothing <- [aggregates]]
     aggregateFunctions = case (role, aggregates) of
@@ -658,10 +727,16 @@ specFor d role one loaderA loaderB aggregates owned = CaseSpec
       Just aggregate -> installAggregate domain original aggregate
       Nothing | domain == d -> B.take 0x10000 (patchOwned d original (ownedBaseOf d) owned)
       Nothing -> original
-    code = patchStub d (if role == Stock then loader else ownedCode d loader) (caseLifecycle one)
-    otherCode = if role == Stock then otherLoader else ownedCode other otherLoader
-    bodyRegions = case (role, aggregates) of
-      (Owned, Nothing) ->
+    code = patchStub d (case (role, stagedRole) of
+      (Stock, _) -> loader
+      (_, Just s) -> stagedLoader s
+      _ -> ownedCode d loader) (caseLifecycle one)
+    otherCode = if role == Stock || isJust stagedRole then otherLoader else ownedCode other otherLoader
+    bodyRegions = case (role, aggregates, stagedRole) of
+      (_, _, Just s) ->
+        pageRegion : [mkRegion (RegionId ("bank-" ++ showHex' at)) (GuestAddress (fromIntegral at)) (fromIntegral (B.length bytes)) ReadExecute bytes
+                     | (at, bytes) <- stagedBanks s]
+      (Owned, Nothing, _) ->
         [mkRegion (RegionId "bodies") (GuestAddress (fromIntegral bodyBase)) 0x4000 ReadExecute
           (slice owned (ownedBaseOf d) bodyBase 0x4000)]
       _ -> []
@@ -674,6 +749,31 @@ specFor d role one loaderA loaderB aggregates owned = CaseSpec
       ReturnedR0 value -> (Nothing, Returned, [(R0, value)])
       StoppedAt address reason -> (Just (GuestAddress (fromIntegral address)), StopAddress, [(R0, reason)])
     uncompared = [R1, R2, R3, R12, Lr, Pc, Cpsr]
+
+showHex' :: Word32 -> String
+showHex' value = concatMap (\shift -> [digits !! fromIntegral ((value `shiftR` shift) .&. 0xf)]) [28, 24 .. 0]
+  where digits = "0123456789abcdef"
+
+-- | Loader A from the FFBOOT, each bank `[__<name>_bank_start, __<name>_bank_end)` a symbol table bounds, and the
+-- spans of its sized text symbols; an unsized global text symbol in the loader is a 4-byte veneer.
+readStaged :: Int -> FilePath -> [FilePath] -> IO Staged
+readStaged loaderBytes ffbootPath symbolPaths = do
+  ffboot <- B.readFile ffbootPath
+  tables <- mapM readFile symbolPaths
+  let rows = [(address, size, kind, name) | table <- tables, row <- lines table, [a, s, kind, name] <- [words row]
+             , [(address, "")] <- [readHex a], [(size, "")] <- [readHex s]] :: [(Word32, Word32, String, String)]
+      cut :: Word32 -> Word32 -> B.ByteString
+      cut address size = B.take (fromIntegral size) (B.drop (fromIntegral address) ffboot)
+      bounds = [(low, high) | (low, _, _, start) <- rows, "_bank_start" `isSuffixOf'` start
+               , (high, _, _, end) <- rows, end == take (length start - 5) start ++ "end"]
+      inLoader address = address >= 0x40000 && address < 0x40000 + fromIntegral loaderBytes
+      spans = [(address, if size == 0 then 4 else size) | (address, size, kind, name) <- rows, kind `elem` ["T", "t"]
+              , size > 0 || (kind == "T" && inLoader address && not ("__" `isPrefixOf` name))
+              , inLoader address || any (\(low, high) -> address >= low && address < high) bounds]
+  unless (not (null bounds) && all (uncurry (<)) bounds) (fail "the staged symbols bound no bank body")
+  pure (Staged (cut 0x40000 (fromIntegral loaderBytes)) [(low, cut low (high - low)) | (low, high) <- bounds] (sortOn fst spans))
+  where
+    isSuffixOf' suffix text = reverse suffix `isPrefixOf` reverse text
 
 patchStub :: Domain -> B.ByteString -> Maybe Word32 -> B.ByteString
 patchStub d loader lifecycle = case lifecycle of
@@ -815,7 +915,7 @@ transferSpec d role one loaderA loaderB pair = base
   where
     guest = GuestAddress . fromIntegral
     context (low, high) = either error id (mkStackContext (guest low) (guest high))
-    base = specFor d role one loaderA loaderB (Just pair) B.empty
+    base = specFor d role one loaderA loaderB (Just pair) Nothing B.empty
     fixture = (makeReady d 2 15 False
       >>> setW (taskAt d 2 + 0x18) workerTop
       >>> setW (taskAt d 2 + 0x1c) stubBase
@@ -1031,8 +1131,12 @@ main = do
   results <- argument "--results"
   loaderABytes <- B.readFile loaderA
   loaderBBytes <- B.readFile loaderB
-  ownedABytes <- standaloneBytes aggregateABin ownedA
-  ownedBBytes <- standaloneBytes aggregateBBin ownedB
+  -- K7b: `--staged-ffboot` with its link symbol tables (`--staged-symbols`, repeated) runs domain A only, with the
+  -- staged loader A and bank bodies as the owned role, and adds the staged rows.
+  stagedPath <- optionalArgument "--staged-ffboot"
+  staging <- traverse (\path -> readStaged (B.length loaderABytes) path (argumentValues "--staged-symbols" arguments)) stagedPath
+  ownedABytes <- if isJust stagedPath then pure B.empty else standaloneBytes aggregateABin ownedA
+  ownedBBytes <- if isJust stagedPath then pure B.empty else standaloneBytes aggregateBBin ownedB
   digestA <- sha256File loaderA
   digestB <- sha256File loaderB
   unless (sha256Hex digestA == "21366ffff7cebc6176b8a8125bf3a9974835a51070a58ea325f7eed8aabd8882") (fail "loader A is not the pinned image")
@@ -1066,14 +1170,15 @@ main = do
         forM_ [Terminate, ChangePriority, TimedSleep, ReleaseWait, HandlerRelease, Delay, Timeout, DelayCallback] $ \service ->
           unless (any (\symbol -> Agg.symbolAddress symbol == entryOf domain service && Agg.symbolSize symbol > 0) symbols)
             (fail ("aggregate is missing public S3d entry: " ++ show (domain, service)))
-  let timerContract = case aggregates of
-        Just (a, b) | all detachedTimer [a, b] -> OwnedDetachedTimer
+  let timerContract = case (aggregates, staging) of
+        (_, Just _) -> OwnedDetachedTimer
+        (Just (a, b), _) | all detachedTimer [a, b] -> OwnedDetachedTimer
         _ -> RetainedTimer
       detachedTimer (Aggregate _ symbols _ _) =
         all (\name -> any ((== name) . Agg.symbolName) symbols)
           ["xm1_rtos_timer_remove_body", "xm1_rtos_timer_tick_body"]
-  reports <- forM [(DomainA, ownedABytes), (DomainB, ownedBBytes)] $ \(d, owned) -> do
-    let grid = if cohort == ContextTransfer then transferCases d else cases d
+  reports <- forM ([(DomainA, ownedABytes)] ++ [(DomainB, ownedBBytes) | isNothing staging]) $ \(d, owned) -> do
+    let grid = if cohort == ContextTransfer then transferCases d else cases d ++ [one | isJust staging, one <- stagedCases d]
         directory = takeDirectory results </> ((if cohort == ContextTransfer then "context-transfer-" else "s3d-") ++ domainLabel d)
         domainAggregate = case aggregates of
           Just (a, b) -> if d == DomainA then a else b
@@ -1082,7 +1187,7 @@ main = do
     observed <- forM [Stock, Owned] $ \role -> do
       let specs = [case (cohort, aggregates) of
             (ContextTransfer, Just pair) -> transferSpec d role one loaderABytes loaderBBytes pair
-            _ -> specFor d role one loaderABytes loaderBBytes aggregates owned
+            _ -> specFor d role one loaderABytes loaderBBytes aggregates staging owned
             | one <- grid]
       batch <- writeBatch (directory </> show role) specs
       outcomes <- cachedObservedBatch cacheRoot runner batch
@@ -1106,7 +1211,7 @@ main = do
                         in if valid Stock left && valid Owned right
                            then compareKernelCase adjusted (transferView d left) (transferView d right)
                            else compareKernelCase adjusted left right
-                  else compareKernelCase adjusted (normalize left) (normalize (detachmentView (timerDetachment timerContract d one) right))
+                  else compareKernelCase adjusted (normalize (withoutPages left)) (normalize (withoutPages (detachmentView (timerDetachment timerContract d one) right)))
             failures = [ (name, diff, firstDifference left right) | (name, diff, left, right) <- differences, not (null diff) ]
             differences = [ (caseName one, compareOne one reference left right, left, right)
                           | (one, reference, left, right) <- zip4 grid specs stockObs ownedObservations ]

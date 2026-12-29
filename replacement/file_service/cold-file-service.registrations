@@ -1,0 +1,4 @@
+# KIND API TARGET REGISTRANT CONTEXT; checked by //host/firmware:registration-check (emulation/s2-bounds/run-registrations.sh).
+message-callback send-message xm1_file_service_entry_intercept stock task
+task-entry dispatch-create-task xm1_file_service_entry_media_task stock task
+task-entry task-create-a xm1_file_service_entry_media_task stock task

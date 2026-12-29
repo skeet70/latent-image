@@ -9,7 +9,7 @@ _MODULES = [
     "src/controller.rs",
     "src/mask.rs",
     "//replacement/rtos_exception:src/lib.rs",
-    "//replacement/rtos_layout:src/lib.rs",
+    "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs",
     "//replacement/rtos_reservation:src/lib.rs",
 ]
 

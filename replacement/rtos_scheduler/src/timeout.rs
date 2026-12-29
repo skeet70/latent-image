@@ -1,25 +1,12 @@
 //! Wait-timeout and delay completion callbacks (#156): `kernel_timeout_task` A `0x44318` /
 //! B `0xd42d8` and the delay callback A `0x44634` / B `0xd45f4`.
 
-use super::layout::{
-    Domain, DomainId, GuestAddress, KernelContext, Task, TaskFlags, TaskState, WaitBlock,
-};
-use super::Machine;
+use super::layout::{Domain, DomainId, GuestAddress, KernelContext, Task, TaskState, WaitBlock};
+use super::wait::{self, Readied, WaitResult};
+use super::{Entry, Machine, Outcome, Waits};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Completion {
-    TimedOut,
-    Elapsed,
-}
-
-impl Completion {
-    pub const fn result(self) -> i32 {
-        match self {
-            Self::TimedOut => -50,
-            Self::Elapsed => 0,
-        }
-    }
-}
+/// The result a timeout stores; the seeded mutant stores the satisfied result instead.
+const TIMED_OUT: WaitResult = if cfg!(feature = "mutant-timeout-zero") { WaitResult::Satisfied } else { WaitResult::TimedOut };
 
 #[cfg_attr(feature = "stage", link_section = ".text.scheduler_timeout_core")]
 fn current_context<M: Machine>(m: &M, domain: Domain) -> KernelContext {
@@ -81,56 +68,35 @@ fn detach_object<M: Machine>(m: &M, domain: Domain, task: Task) -> bool {
     true
 }
 
+/// Stores `result` and completes the release, then notes `outcome`; a changed selection requests delayed dispatch.
 #[cfg_attr(feature = "stage", link_section = ".text.scheduler_timeout_core")]
-fn complete<M: Machine>(m: &M, domain: Domain, task: Task) -> i32 {
-    let context = current_context(m, domain);
-    if m.load_word(task.terminate_pending()) != 0 {
-        m.reset_task(task);
-        m.store_word(task.context_discarded(), 1);
-        let flags = m.load_byte(task.flags());
-        if flags & TaskFlags::QUEUED_ACTIVATION.0 == 0 {
-            return 0;
-        }
-        m.store_byte(task.flags(), flags & !TaskFlags::QUEUED_ACTIVATION.0);
-        if !m.restart_task(context, task) {
-            return 0;
-        }
-        request_dispatch(m, domain);
-        return 1;
-    }
-    if m.load_word(task.priority_change_pending()) != 0 {
-        m.store_byte(task.priority(), m.load_word(task.pending_priority()) as u8);
-        m.store_word(task.priority_change_pending(), 0);
-    }
-    m.store_word(task.cancel_pending(), 0);
-    if m.load_byte(task.state()) & TaskState::SUSPENDED.bits() != 0 {
-        m.store_byte(task.state(), TaskState::SUSPENDED.bits());
+fn complete<M: Machine>(m: &M, domain: Domain, task: Task, entry: Entry, outcome: Outcome, result: WaitResult) -> i32 {
+    let waits = &Waits(m);
+    let readied = wait::finish(waits, current_context(m, domain), task, wait::wait_block(waits, task), result);
+    m.note(entry, outcome, task, result.word());
+    if readied == Readied::Unchanged {
         return 0;
     }
-    if m.insert_ready(context, task) {
-        request_dispatch(m, domain);
-        return 1;
-    }
-    0
+    request_dispatch(m, domain);
+    1
 }
 
 /// `kernel_timeout_task`. `r0` reports whether delayed dispatch was requested.
 #[cfg_attr(feature = "stage", link_section = ".text.scheduler_timeout_core")]
 pub fn timeout<M: Machine>(m: &M, domain: Domain, task: Task) -> i32 {
-    if m.load_byte(task.state()) & TaskState::OBJECT_QUEUED.bits() != 0
-        && !detach_object(m, domain, task)
-    {
+    let outcome = if m.load_byte(task.state()) & TaskState::OBJECT_QUEUED.bits() == 0 {
+        Outcome::TimeoutSleep
+    } else if detach_object(m, domain, task) {
+        Outcome::TimeoutObject
+    } else {
+        m.note(Entry::Timeout, Outcome::TimeoutAbandoned, task, 0);
         return 0;
-    }
-    let wait = WaitBlock(GuestAddress(m.load_word(task.wait())));
-    m.store_word(wait.result(), Completion::TimedOut.result() as u32);
-    complete(m, domain, task)
+    };
+    complete(m, domain, task, Entry::Timeout, outcome, TIMED_OUT)
 }
 
 /// `r0` reports whether delayed dispatch was requested.
 #[cfg_attr(feature = "stage", link_section = ".text.scheduler_timeout_core")]
 pub fn delay<M: Machine>(m: &M, domain: Domain, task: Task) -> i32 {
-    let wait = WaitBlock(GuestAddress(m.load_word(task.wait())));
-    m.store_word(wait.result(), Completion::Elapsed.result() as u32);
-    complete(m, domain, task)
+    complete(m, domain, task, Entry::DelayCallback, Outcome::DelayElapsed, WaitResult::Satisfied)
 }

@@ -3,10 +3,10 @@
 //! core 1's W2 counted an entry. Core 1's (the failover) claims the lamp once the tick cell has not moved for
 //! `STALL_TICKS` of its own ticks, and core 0's leaf stops storing from then on.
 
-use crate::bus::{drive_lamp, Bus, TICK_CELL};
+use crate::bus::{drive_lamp, Bus, GLOBAL_LOCK, GLOBAL_LOCK_CORE0_IRQ, TICK_CELL};
 use crate::channel;
 use crate::fault;
-use crate::form::{read_word, Form, Load};
+use crate::form::{read_word, Form, Load, Trigger};
 use crate::page::{self, core0, core1, flag, frame, owner, phase, status, trigger};
 
 /// Where a stream's state lives: core 0's or core 1's block.
@@ -52,16 +52,31 @@ pub fn stall_code(machine2: u16, machine5: u16, gate_passed: bool, task1_started
 pub fn status<B: Bus>(bus: &mut B, form: &Form) -> (u32, u32) {
     let base = form.core0;
     let mask = bus.load32(form.gate.mask);
-    let code = stall_code(bus.load16(form.gate.machine2), bus.load16(form.gate.machine5), mask == 0x3f, bus.load8(form.gate.task1_state) != 0);
+    let machine2 = bus.load16(form.gate.machine2);
+    let machine5 = bus.load16(form.gate.machine5);
+    let task1_started = bus.load8(form.gate.task1_state) != 0;
+    let code = stall_code(machine2, machine5, mask == 0x3f, task1_started);
     let mut word = (mask & 0xff) << status::MASK_SHIFT | code << status::CODE_SHIFT;
     if code != 0 {
         word |= status::PENDING;
+    }
+    if machine5 == 1 {
+        word |= status::MACHINE5_PENDING;
+    }
+    if (1..=4).contains(&machine2) {
+        word |= status::MACHINE2_PENDING;
+    }
+    if !task1_started {
+        word |= status::TASK1_PENDING;
     }
     if core1_faulted(bus, form) {
         word |= status::CORE1_FAULT;
     }
     if bus.load32(base + core0::FAULT_A) != 0 {
         word |= status::CORE0_FAULT;
+    }
+    if bus.load32(base + core0::INTERRUPTED_NESTED) != 0 {
+        word |= status::INTERRUPTED_NESTED;
     }
     if bus.load32(base + core0::PHASE) != phase::STREAM {
         word |= status::LATCHED;
@@ -109,9 +124,14 @@ pub fn progress<B: Bus>(bus: &mut B, form: &Form) -> u32 {
     index | bus.load32(base + core0::CHANGES).min(0xff) << 16 | since.min(0xff) << 24
 }
 
-/// Stores the lamp when `lit` differs from its level or nothing stored yet.
 #[inline(never)]
 pub fn drive<B: Bus>(bus: &mut B, form: &Form, lit: bool) {
+    drive_inline(bus, form, lit)
+}
+
+/// Stores the lamp when `lit` differs from its level or nothing stored yet.
+#[inline(always)]
+pub fn drive_inline<B: Bus>(bus: &mut B, form: &Form, lit: bool) {
     let level = form.core0 + core0::LEVEL;
     let stores = form.core0 + core0::STORES;
     let count = bus.load32(stores);
@@ -126,13 +146,19 @@ pub fn drive<B: Bus>(bus: &mut B, form: &Form, lit: bool) {
 #[inline(never)]
 fn frame_word<B: Bus>(bus: &mut B, form: &Form, kind: u32, index: u32, extra: u32) -> u32 {
     if kind == frame::FAULT_B {
+        // Domain B's record holds no interrupted lr. The bank has no room for the panic test here, so a core-1 panic
+        // carries no unit or line and its saved pc names the panic site.
         let class = bus.load32(form.record_b);
-        let count = bus.load32(form.core0 + core0::FAULT_B) & 0xffff;
-        return fault::fault_word(bus, index, page::FAULT_TAG, class, form.record_b + 4, 1, count, form.running[1]);
+        let nested = bus.load32(form.core0 + core0::FAULT_B) & 0xffff > 1;
+        let code = fault::code_word(bus, class, form.record_b + 4, true, nested, form.running[1], form.tasks[1], false);
+        return fault::fault_word(bus, index, code, form.record_b + 4, 0);
     }
     let (status_word, _) = status(bus, form);
     let progress_word = progress(bus, form);
-    read_word(bus, form.words[index as usize], status_word | extra, progress_word)
+    match form.words.get(index as usize) {
+        Some(&word) => read_word(bus, word, status_word | extra, progress_word),
+        None => 0,
+    }
 }
 
 /// One tick of `stream`: the next half-bit when the countdown ran out, the next frame after the last half-bit.
@@ -150,7 +176,7 @@ pub fn stream_step<B: Bus>(bus: &mut B, form: &Form, stream: Stream, extra: u32)
     let mut cycle = cycle;
     if cycle == 0 || slot >= channel::slots(shape & 0xffff) {
         shape = if core1_faulted(bus, form) {
-            frame::FAULT_B << 16 | fault::FRAME_WORDS
+            frame::FAULT_B << 16 | fault::frame_words(bus.load32(form.record_b))
         } else {
             frame::STATUS << 16 | form.words.len() as u32
         };
@@ -166,7 +192,7 @@ pub fn stream_step<B: Bus>(bus: &mut B, form: &Form, stream: Stream, extra: u32)
         None => slot < channel::SYNC_LIT,
         Some((index, bit, second)) => {
             let word = if bit == 0 && !second {
-                let word = frame_word(bus, form, shape >> 16, index, extra | (cycle & 0xff) << status::CYCLE_SHIFT);
+                let word = frame_word(bus, form, shape >> 16, index, extra | (cycle & status::CYCLE_MASK) << status::CYCLE_SHIFT);
                 bus.store32(stream.word, word);
                 word
             } else {
@@ -188,53 +214,77 @@ fn or_default(value: u32, default: u32) -> u32 {
     if value == 0 { default } else { value }
 }
 
-/// The test terminal's arm (`page::trigger`): after the receipt shows play-complete, the first change of the USB
-/// rows' tick words arms it with the diagnostic stream word recorded, and `QUIET` ticks without a further change
-/// make it due. It is never due without the arm.
+/// The test terminal (`page::trigger`). After the receipt shows play-complete, the first change of the USB rows'
+/// tick words arms it with the diagnostic stream word recorded, and `QUIET` ticks without a further change make it
+/// due; with no change for `DEADLINE` ticks after play-complete it is due unarmed. Once due, the first outermost tick
+/// that reads the global lock as `GLOBAL_LOCK_CORE0_IRQ` takes it. Play-complete counts only while K5's helper page is
+/// present. Returns whether this tick took it.
 #[inline(never)]
-fn trigger_step<B: Bus>(bus: &mut B, form: &Form, tick: u32) {
-    let Some(t) = form.trigger else { return };
+fn trigger_step<B: Bus>(bus: &mut B, form: &Form, tick: u32) -> bool {
+    let Some(t) = form.trigger else { return false };
     let base = form.core0;
-    let state = bus.load32(base + core0::TRIGGER);
-    let diagnostic = bus.load32(t.diagnostic_stream);
-    if state & trigger::ARMED == 0 {
-        if let Some(cells) = form.journal {
-            bus.store32(cells[1], diagnostic);
+    let mut state = bus.load32(base + core0::TRIGGER);
+    if state & trigger::FIRED != 0 {
+        return false;
+    }
+    if state & trigger::DUE == 0 {
+        state = arm_step(bus, form, t, tick, state);
+        if state & trigger::DUE == 0 {
+            return false;
         }
     }
-    if state & trigger::DUE != 0 || bus.load32(t.helper_magic) != t.helper_magic_value {
-        return;
+    let lock = bus.load32(GLOBAL_LOCK);
+    let outermost = bus.outermost_tick();
+    // The `witness-k-debug` control: the lock word read and whether the tick is outermost (bit 31), each due tick.
+    #[cfg(xm1_witness_debug)]
+    bus.store32(form.core1 + 0xf0, lock | (outermost as u32) << 31);
+    if lock == GLOBAL_LOCK_CORE0_IRQ && outermost {
+        bus.store32(base + core0::TRIGGER, state | trigger::FIRED);
+        bus.test_terminal();
+        return true;
     }
-    let mut stamp = 0u32;
-    for row in 0..t.row_count {
-        stamp = stamp.wrapping_add(bus.load32(t.rows + row * t.row_bytes + 4));
+    false
+}
+
+/// The trigger state after this tick's play-complete, USB-row and `DUE_TICK` checks.
+#[inline(always)]
+fn arm_step<B: Bus>(bus: &mut B, form: &Form, t: Trigger, tick: u32, state: u32) -> u32 {
+    let base = form.core0;
+    if state & trigger::PLAYED == 0 && (bus.load32(t.helper_magic) != t.helper_magic_value || bus.load32(t.phase) != t.played)
+    {
+        return state;
     }
+    let stamp = bus.load32(t.row_words[0]).wrapping_add(bus.load32(t.row_words[1]));
     if state & trigger::PLAYED == 0 {
-        if bus.load32(t.phase) == t.played {
-            bus.store32(base + core0::ACTIVITY_STAMP, stamp);
-            bus.store32(base + core0::TRIGGER, trigger::PLAYED);
-        }
-        return;
+        bus.store32(base + core0::ACTIVITY_STAMP, stamp);
+        let deadline = or_default(bus.load32(base + core0::DEADLINE), page::DEFAULT_DEADLINE);
+        bus.store32(base + core0::DUE_TICK, tick.wrapping_add(deadline));
+        bus.store32(base + core0::TRIGGER, trigger::PLAYED);
+        return trigger::PLAYED;
     }
     if stamp != bus.load32(base + core0::ACTIVITY_STAMP) {
         bus.store32(base + core0::ACTIVITY_STAMP, stamp);
-        bus.store32(base + core0::ACTIVITY_TICK, tick);
-        if state & trigger::ARMED == 0 {
-            bus.store32(base + core0::DIAGNOSTIC_STREAM, diagnostic);
-            bus.store32(base + core0::TRIGGER, state | trigger::ARMED);
+        let quiet = or_default(bus.load32(base + core0::QUIET), page::DEFAULT_QUIET);
+        bus.store32(base + core0::DUE_TICK, tick.wrapping_add(quiet));
+        if state & trigger::ARMED != 0 {
+            return state;
         }
-        return;
+        let diagnostic = bus.load32(t.diagnostic_stream);
+        bus.store32(base + core0::DIAGNOSTIC_STREAM, diagnostic);
+        bus.store32(base + core0::TRIGGER, state | trigger::ARMED);
+        return state | trigger::ARMED;
     }
-    let quiet = or_default(bus.load32(base + core0::QUIET), page::DEFAULT_QUIET);
-    if state & trigger::ARMED != 0 && tick.wrapping_sub(bus.load32(base + core0::ACTIVITY_TICK)) >= quiet {
-        bus.store32(base + core0::TRIGGER, state | trigger::DUE);
+    if (tick.wrapping_sub(bus.load32(base + core0::DUE_TICK)) as i32) < 0 {
+        return state;
     }
+    bus.store32(base + core0::TRIGGER, state | trigger::DUE);
+    state | trigger::DUE
 }
 
 /// W0 after the latch: `CALIBRATION_WORD` framed once at each of `CALIBRATION_HALF_BITS`. `SLOT` holds the segment
 /// in bits 16..32 and the half-bit in bits 0..16.
 #[inline(never)]
-fn calibration_step<B: Bus>(bus: &mut B, form: &Form) {
+fn calibration_step<B: Bus>(bus: &mut B, form: &Form, flags: u32) {
     let base = form.core0;
     let countdown = base + core0::COUNTDOWN;
     let left = bus.load32(countdown);
@@ -253,7 +303,7 @@ fn calibration_step<B: Bus>(bus: &mut B, form: &Form) {
         slot = 0;
     }
     if segment as usize >= channel::CALIBRATION_HALF_BITS.len() {
-        bus.store32(base + core0::PHASE, phase::QUIET);
+        bus.store32(base + core0::PHASE, after_w0(flags));
         drive(bus, form, false);
         return;
     }
@@ -263,51 +313,87 @@ fn calibration_step<B: Bus>(bus: &mut B, form: &Form) {
     drive(bus, form, channel::lit(channel::CALIBRATION_WORD, slot));
 }
 
-/// Core 0's leaf, called from `0x40b58` on core index 0.
+/// Returns core 0's stream to its first frame, which is core 1's fault frame while domain B's class word is set.
+#[inline(always)]
+fn restream<B: Bus>(bus: &mut B, form: &Form) {
+    bus.store32(form.core0 + core0::PHASE, phase::STREAM);
+    bus.store32(form.core0 + core0::CYCLE, 0);
+}
+
+/// Core 0's leaf, called from `0x40b58` on core index 0. A core-1 fault stops the test terminal's trigger step and
+/// returns every phase after the latch to the stream. After the latch a tick leaves the gate signature, the status
+/// word and the journal cells as the latch tick left them.
 #[inline(never)]
 pub fn core0_tick<B: Bus>(bus: &mut B, form: &Form) {
     let base = form.core0;
     if bus.load32(base + core0::MAGIC) != page::MAGIC_VALUE {
         return;
     }
+    let (pc, nested) = bus.interrupted_pc();
+    bus.store32(base + core0::INTERRUPTED_PC, pc);
+    bus.store32(base + core0::INTERRUPTED_NESTED, nested as u32);
+    let phase_now = bus.load32(base + core0::PHASE);
+    let fault_b = core1_faulted(bus, form);
+    if phase_now == phase::STEADY && !fault_b {
+        return;
+    }
     let tick = bus.load32(TICK_CELL);
     let flags = bus.load32(base + core0::FLAGS);
-    if flags & flag::TRIGGER != 0 {
+    if phase_now != phase::STREAM {
+        if fault_b {
+            if phase_now != phase::FAULT && bus.load32(base + core0::OWNER) == owner::CORE0 {
+                restream(bus, form);
+            }
+            return;
+        }
+        if flags & flag::TRIGGER != 0 && trigger_step(bus, form, tick) && phase_now == phase::QUIET {
+            bus.store32(base + core0::PHASE, phase::STEADY);
+        }
+        if matches!(phase_now, phase::CALIBRATION_WAIT | phase::CALIBRATION)
+            && bus.load32(base + core0::OWNER) == owner::CORE0
+        {
+            calibration_step(bus, form, flags);
+        }
+        return;
+    }
+    // The `witness-k-stream` control: the stream never latches, as if a gate input were withheld.
+    #[cfg(xm1_witness_stream)]
+    let flags = flags & !flag::LATCH;
+    if flags & flag::TRIGGER != 0 && !fault_b {
         trigger_step(bus, form, tick);
     }
     track_gate(bus, form, tick);
-    let (status_word, code) = status(bus, form);
+    let (mut status_word, code) = status(bus, form);
+    let own = bus.load32(base + core0::OWNER) == owner::CORE0;
+    let latch = own && flags & flag::LATCH != 0 && code == 0 && !fault_b;
+    if latch {
+        status_word |= status::LATCHED;
+    }
     if let Some(cells) = form.journal {
         bus.store32(cells[0], status_word);
         let stores = bus.load32(base + core0::STORES);
-        bus.store32(cells[2], stores);
+        bus.store32(cells[1], stores);
     }
-    if bus.load32(base + core0::OWNER) != owner::CORE0 {
+    if !own {
         return;
     }
-    let fault_b = core1_faulted(bus, form);
-    match bus.load32(base + core0::PHASE) {
-        phase::STREAM => {
-            if flags & flag::LATCH != 0 && code == 0 && !fault_b {
-                bus.store32(base + core0::LATCH_TICK, tick);
-                let next = if flags & flag::CALIBRATE != 0 { phase::CALIBRATION_WAIT } else { phase::QUIET };
-                bus.store32(base + core0::PHASE, next);
-                let delay = or_default(bus.load32(base + core0::CALIBRATION_DELAY), page::DEFAULT_CALIBRATION_DELAY);
-                bus.store32(base + core0::COUNTDOWN, delay);
-                drive(bus, form, false);
-                return;
-            }
-            stream_step(bus, form, Stream::core0(form), 0);
-        }
-        phase::CALIBRATION_WAIT | phase::CALIBRATION => calibration_step(bus, form),
-        phase::QUIET => {
-            if fault_b {
-                bus.store32(base + core0::PHASE, phase::STREAM);
-                bus.store32(base + core0::CYCLE, 0);
-            }
-        }
-        _ => {}
+    if latch {
+        bus.store32(base + core0::LATCH_TICK, tick);
+        let next = if flags & flag::CALIBRATE != 0 { phase::CALIBRATION_WAIT } else { after_w0(flags) };
+        bus.store32(base + core0::PHASE, next);
+        let delay = or_default(bus.load32(base + core0::CALIBRATION_DELAY), page::DEFAULT_CALIBRATION_DELAY);
+        bus.store32(base + core0::COUNTDOWN, delay);
+        drive(bus, form, false);
+        return;
     }
+    stream_step(bus, form, Stream::core0(form), 0);
+}
+
+/// The phase after the latch and W0: `QUIET` while the test terminal is armed, else `STEADY`. A `QUIET` tick that
+/// takes the terminal moves to `STEADY`.
+#[inline(always)]
+fn after_w0(flags: u32) -> u32 {
+    if flags & flag::TRIGGER != 0 { phase::QUIET } else { phase::STEADY }
 }
 
 /// Core 1's failover leaf, called from `0xd0b58` on core index 1.

@@ -54,12 +54,20 @@ main = do
   -- Loader B is stock in K4 and is not run.
   -- K5: `--staged-helper-symbols` adds the wait helpers' entry stubs and bank body named by the K5 link symbols.
   -- Each `--mutant NAME:FFBOOT:K5_SYMBOLS:CASE,...` boots a K5 fault variant that must differ on the named cases.
+  -- K7a: `--staged-task-symbols` adds the count routines named by the K7a link symbols to the owned role's code; the
+  -- in-place S3a, S3b and S3c bodies sit in the stock extents the suite already runs.
   stagedFfboot <- optional "--staged-ffboot"
   stagedSymbols <- optional "--staged-symbols"
   helperSymbols <- optional "--staged-helper-symbols"
   helperTable <- traverse readFile helperSymbols
+  taskTable <- traverse readFile =<< optional "--staged-task-symbols"
+  -- K7b: `--staged-lifecycle-symbols` adds K7b's entry veneers and bank body.
+  lifecycleTable <- traverse readFile =<< optional "--staged-lifecycle-symbols"
   stagedA <- case (stagedFfboot, stagedSymbols) of
-    (Just ffboot, Just symbols) -> Just <$> (stagedPayload <$> B.readFile ffboot <*> readFile symbols <*> pure helperTable)
+    (Just ffboot, Just symbols) -> do
+      bytes <- B.readFile ffboot
+      payload <- stagedPayload bytes <$> readFile symbols <*> pure helperTable
+      pure (Just (fmap (withTaskSpans taskTable) payload >>= withLifecycle bytes lifecycleTable))
     (Just _, Nothing) -> failH "--staged-ffboot needs --staged-symbols"
     _ -> pure Nothing
   mutants <- forM (repeated "--mutant" arguments) $ \spec -> case splitOn ':' spec of
@@ -264,6 +272,34 @@ main = do
     putStrLn (show (familyDomain run) ++ " " ++ name ++ ": " ++ outcomeText result)
   forM_ failures $ \(name, message) -> putStrLn (name ++ ": " ++ message)
   unless (null failures) exitFailure
+
+-- | The staged payload with K7b's bank body and code spans.
+withLifecycle :: B.ByteString -> Maybe String -> Payload -> Either String Payload
+withLifecycle ffboot (Just table) (Staged staged) = do
+  (bank, spans) <- lifecycleCode ffboot table
+  Right (Staged staged {stagedBanks = stagedBanks staged ++ [bank], stagedVeneers = stagedVeneers staged ++ spans})
+withLifecycle _ _ payload = Right payload
+
+-- | K7b's bank body between `__k7b_bank_start` and `__k7b_bank_end`. The suites list a bank body as one function span,
+-- and K7b's entry veneers lie in stock extents they already list.
+lifecycleCode :: B.ByteString -> String -> Either String (Agg.BankImage, [(Word32, Word32)])
+lifecycleCode ffboot table = do
+  let rows = [(address, size, kind, symbol) | row <- lines table, [a, s, kind, symbol] <- [words row]
+             , [(address, "")] <- [readHex a], [(size, "")] <- [readHex s]] :: [(Word32, Word32, String, String)]
+      at name = [address | (address, _, _, symbol) <- rows, symbol == name]
+  (low, high) <- case (at "__k7b_bank_start", at "__k7b_bank_end") of
+    ([l], [h]) | l < h -> Right (l, h)
+    _ -> Left "the K7b symbols do not bound one bank body"
+  Right ( Agg.BankImage low (B.take (fromIntegral (high - low)) (B.drop (fromIntegral low) ffboot))
+        , [] )
+
+-- | The staged payload with K7a's count routines as owned code.
+withTaskSpans :: Maybe String -> Payload -> Payload
+withTaskSpans (Just table) (Staged staged) = Staged staged {stagedVeneers = stagedVeneers staged ++ spans}
+  where
+    spans = [ (address, size) | row <- lines table, [a, s, _, symbol] <- [words row], symbol `elem` ["xm1_k7a_note", "xm1_k7a_gate"]
+            , [(address, "")] <- [readHex a], [(size, "")] <- [readHex s] ] :: [(Word32, Word32)]
+withTaskSpans _ payload = payload
 
 -- | The staged loader A's code below its data window at 0x4da80, its entry veneers and its bank body between
 -- `__k4_bank_start` and `__k4_bank_end`; with K5's symbols also the five helper entry stubs and the bank body between

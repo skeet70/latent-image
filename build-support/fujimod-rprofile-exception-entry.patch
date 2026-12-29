@@ -1,30 +1,63 @@
-Subject: Take the ARMv7-R supervisor call exception
+Subject: Take ARMv7-R supervisor call, undefined and PMSAv7 abort exceptions
 
 Applies to pinned engine 3d90035d7d8d651e126f89f94f30765506e6f53f after every
 preceding patch in build-support/fujimod.nix. Upstream justjake/FujiMod
 60ba1d55c delivers ARM-state SVC with SCTLR.TE clear; this patch also takes
-Thumb-state SVC and SCTLR.TE set.
+Thumb-state SVC, SCTLR.TE set, undefined instructions and aborts through one
+entry.
 
-At the pin an executed SVC stopped the run with "unmodeled R-profile
-architectural exception SupervisorCall". Unicorn reports the SVC after it
-retires, with PC at the next instruction. The exception hook now settles the
-block, stops, and the run loop calls rprofile::enter_synchronous: LR_svc is
-the next instruction (SVC + 4 in ARM state, + 2 in Thumb state), SPSR_svc the
-CPSR of the SVC, CPSR.M 0x13, CPSR.I set, CPSR.F and CPSR.A unchanged, IT, J
-and E clear, CPSR.T = SCTLR.TE, and PC the vector 0x08 at 0 or 0xffff0000 by
-SCTLR.V. Watched stores before the SVC publish as in a run without an
-exception. SCTLR.EE set is refused. These entry laws are emulator premises
-from ARM DDI 0406C.d B1.8 and B1.9; KD1's body record is their first hardware
-check.
+rprofile::enter_synchronous enters a class at the instruction's address in
+its instruction set state: LR is the address + 4 (ARM) or + 2 (Thumb) for
+Undefined and SVC, + 4 for PrefetchAbort and + 8 for DataAbort in both
+states; SPSR is the old CPSR; CPSR.M is 0x1b, 0x13 or 0x17; CPSR.I is set,
+CPSR.A is set for the aborts, CPSR.F is unchanged; IT, J and E clear;
+CPSR.T = SCTLR.TE; PC is the vector 0x04, 0x08, 0x0c or 0x10 at 0 or
+0xffff0000 by SCTLR.V. SCTLR.EE set is refused. These entry laws are
+emulator premises from ARM DDI 0406C.d B1.8 and B1.9; KD1's body record is
+their first hardware check.
+
+SupervisorCall: at the pin an executed SVC stopped the run with "unmodeled
+R-profile architectural exception SupervisorCall". Unicorn reports the SVC
+after it retires, with PC at the next instruction; the hook settles the
+block and the run loop enters. Watched stores before the SVC publish as in a
+run without an exception.
+
+Undefined: Unicorn reports UNDEFINED as an invalid instruction with PC at the
+instruction. rprofile::enter_undefined replaces enter_disabled_vfp and takes
+the exception for UDF (A32 cond AL, T16, T32), and for a cp10/cp11 word in
+A32 or T32 while CPACR denies cp10 or cp11 or FPEXC.EN is clear, the
+condition the translator raises from (translate-vfp.inc.c
+full_vfp_access_check). At the pin the A32 VFP case already entered the
+vector in ARM state only; a Thumb VFP word with FPEXC.EN clear and every UDF
+stopped the run with an invalid-instruction error. Every other invalid word
+keeps that refusal.
+
+Aborts: abort::enter keeps its fault-status contract: a data abort names DFSR
+0x00d or 0x80d and DFAR only for an ARM single data transfer whose address an
+enabled PMSAv7 region denies, and a prefetch abort names IFSR 0x00d and IFAR
+only when a region denies execution at PC. It now takes the abort from every
+mode, in Thumb state for a prefetch abort at a denied halfword, and with
+SCTLR.TE set. A Thumb-state data abort is refused: FujiMod does not decode
+the Thumb transfer that names DFAR and WnR. Background, alignment and
+external aborts keep the "not explained by an actual MPU permission denial"
+or host-mapping refusals.
 
 diff --git a/crates/emulator-cpu-unicorn/src/rprofile.rs b/crates/emulator-cpu-unicorn/src/rprofile.rs
-index 44133fb9d..c5f670b86 100644
+index 44133fb9d..e3a29d848 100644
 --- a/crates/emulator-cpu-unicorn/src/rprofile.rs
 +++ b/crates/emulator-cpu-unicorn/src/rprofile.rs
-@@ -91,6 +91,73 @@ pub fn enter_irq(cpu: &dyn Cpu, before: Option<&mut dyn FnMut()>) -> Result<Opti
+@@ -91,40 +91,42 @@ pub fn enter_irq(cpu: &dyn Cpu, before: Option<&mut dyn FnMut()>) -> Result<Opti
      Ok(Some(IrqEntry { pc, cpsr, vector }))
  }
  
+-/// Unicorn reports disabled ARM VFP operations as invalid instructions.
+-/// Deliver the architectural undefined exception so the guest grants access,
+-/// enables/restores its FP state and retries through its own vector.
+-pub fn enter_disabled_vfp(cpu: &dyn Cpu) -> Result<bool, String> {
+-    let read = |register| -> Result<u32, String> {
+-        let mut bytes = [0; 4];
+-        if cpu.read_register(register, &mut bytes)? != 4 {
+-            return Err("R-profile exception register width is not 32 bits".into());
 +/// Synchronous exception classes whose ARMv7-R entry FujiMod performs.
 +#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 +pub enum Synchronous {
@@ -43,8 +76,23 @@ index 44133fb9d..c5f670b86 100644
 +            Self::SupervisorCall => (0x13, 0x08, 4, 2, false),
 +            Self::PrefetchAbort => (0x17, 0x0c, 4, 4, true),
 +            Self::DataAbort => (0x17, 0x10, 8, 8, true),
-+        }
-+    }
+         }
+-        Ok(u32::from_le_bytes(bytes))
+-    };
+-    let old = read(arm::CPSR)?;
+-    if old & 0x20 != 0 {
+-        return Ok(false);
+     }
+-    let pc = read(arm::PC)?;
+-    let mut bytes = [0; 4];
+-    cpu.read_memory(pc as u64, &mut bytes)?;
+-    let word = u32::from_le_bytes(bytes);
+-    if word >> 28 == 15
+-        || !matches!((word >> 8) & 15, 10 | 11)
+-        || !matches!(word & 0x0e000000, 0x0c000000 | 0x0e000000)
+-        || !arm::condition_passes(word >> 28, old)
+-    {
+-        return Ok(false);
 +}
 +
 +/// ARMv7-R entry to a synchronous exception taken by the instruction at
@@ -55,27 +103,37 @@ index 44133fb9d..c5f670b86 100644
 +pub fn enter_synchronous(cpu: &dyn Cpu, class: Synchronous, address: u32) -> Result<(), String> {
 +    if cpu.model() != Model::CortexR5F {
 +        return Err("R-profile exception entry requires a Cortex-R5F processor".into());
-+    }
+     }
+-    let access = read(Register::Arm32(arm::Register::Cpacr))?;
+-    let accessible = [20, 22].into_iter().all(|shift| {
+-        let value = access >> shift & 3;
+-        value == 3 || value == 1 && old & 31 != 0x10
+-    });
+-    if accessible && read(Register::Arm32(arm::Register::Fpexc))? & 0x40000000 != 0 {
+-        return Ok(false);
 +    let mut bytes = [0; 4];
 +    if cpu.read_register(arm::CPSR, &mut bytes)? != 4 {
 +        return Err("R-profile exception register width is not 32 bits".into());
-+    }
+     }
 +    let old = u32::from_le_bytes(bytes);
-+    let sctlr = cpu.coprocessor(
-+        arm::Coprocessor {
-+            cp: 15,
-+            opc1: 0,
-+            crn: 1,
-+            crm: 0,
-+            opc2: 0,
-+            secure: 0,
-+            wide: false,
-+        },
-+        None,
-+    )? as u32;
+     let sctlr = cpu.coprocessor(
+         arm::Coprocessor {
+             cp: 15,
+@@ -137,20 +139,83 @@ pub fn enter_disabled_vfp(cpu: &dyn Cpu) -> Result<bool, String> {
+         },
+         None,
+     )? as u32;
+-    if sctlr & ((1 << 30) | (1 << 25)) != 0 {
+-        return Err("Thumb/big-endian undefined exception entry is not implemented".into());
 +    if sctlr & (1 << 25) != 0 {
 +        return Err(format!("big-endian {class:?} exception entry is not implemented"));
-+    }
+     }
+-    let vector: u32 = if sctlr & (1 << 13) != 0 {
+-        0xffff0004
+-    } else {
+-        4
+-    };
+-    let next = (old & !(0x1f | 0x20 | 0x0600fc00 | 0x01000000 | 0x200)) | 0x1b | 0x80;
 +    let (mode, offset, arm_link, thumb_link, abort) = class.law();
 +    let link = address.wrapping_add(if old & 0x20 != 0 { thumb_link } else { arm_link });
 +    let base: u32 = if sctlr & (1 << 13) != 0 { 0xffff0000 } else { 0 };
@@ -85,16 +143,155 @@ index 44133fb9d..c5f670b86 100644
 +        | 0x80
 +        | if abort { 0x100 } else { 0 }
 +        | thumb << 5;
-+    cpu.write_register(arm::CPSR, &next.to_le_bytes())?;
-+    cpu.write_register(arm::SPSR, &old.to_le_bytes())?;
+     cpu.write_register(arm::CPSR, &next.to_le_bytes())?;
+     cpu.write_register(arm::SPSR, &old.to_le_bytes())?;
+-    cpu.write_register(arm::CORE[14], &pc.wrapping_add(4).to_le_bytes())?;
+-    cpu.write_register(arm::PC, &vector.to_le_bytes())?;
+-    Ok(true)
 +    cpu.write_register(arm::CORE[14], &link.to_le_bytes())?;
 +    // A PC write carries the instruction set state in bit 0.
 +    cpu.write_register(arm::PC, &((base + offset) | thumb).to_le_bytes())
 +}
 +
- /// Unicorn reports disabled ARM VFP operations as invalid instructions.
- /// Deliver the architectural undefined exception so the guest grants access,
- /// enables/restores its FP state and retries through its own vector.
++/// Unicorn reports an UNDEFINED instruction as an invalid instruction with PC
++/// at that instruction. Takes the undefined exception for the encodings whose
++/// UNDEFINED status FujiMod can name on Cortex-R5F: UDF (A32, T16, T32), and a
++/// cp10/cp11 instruction while CPACR denies cp10 or cp11 or FPEXC.EN is clear.
++/// The translator raises the latter from FPEXC.EN and CPACR. Returns false,
++/// leaving the backend's refusal, for every other word.
++pub fn enter_undefined(cpu: &dyn Cpu) -> Result<bool, String> {
++    let read = |register| -> Result<u32, String> {
++        let mut bytes = [0; 4];
++        if cpu.read_register(register, &mut bytes)? != 4 {
++            return Err("R-profile exception register width is not 32 bits".into());
++        }
++        Ok(u32::from_le_bytes(bytes))
++    };
++    let halfword = |address: u32| -> Result<u32, String> {
++        let mut bytes = [0; 2];
++        cpu.read_memory(u64::from(address), &mut bytes)?;
++        Ok(u32::from(u16::from_le_bytes(bytes)))
++    };
++    let vfp_disabled = |old: u32| -> Result<bool, String> {
++        let access = read(Register::Arm32(arm::Register::Cpacr))?;
++        let accessible = [20, 22].into_iter().all(|shift| {
++            let value = access >> shift & 3;
++            value == 3 || value == 1 && old & 31 != 0x10
++        });
++        Ok(!accessible || read(Register::Arm32(arm::Register::Fpexc))? & 0x40000000 == 0)
++    };
++    let old = read(arm::CPSR)?;
++    let pc = read(arm::PC)?;
++    let modeled = if old & 0x20 != 0 {
++        let first = halfword(pc)?;
++        if first & 0xff00 == 0xde00 {
++            true
++        } else if first >= 0xe800 {
++            let second = halfword(pc.wrapping_add(2))?;
++            first & 0xfff0 == 0xf7f0 && second & 0xf000 == 0xa000
++                || first & 0xfc00 == 0xec00
++                    && first & 0x0300 != 0x0300
++                    && second >> 8 & 0xe == 0xa
++                    && vfp_disabled(old)?
++        } else {
++            false
++        }
++    } else {
++        let mut bytes = [0; 4];
++        cpu.read_memory(pc as u64, &mut bytes)?;
++        let word = u32::from_le_bytes(bytes);
++        word & 0xfff000f0 == 0xe7f000f0
++            || word >> 28 != 15
++                && matches!((word >> 8) & 15, 10 | 11)
++                && matches!(word & 0x0e000000, 0x0c000000 | 0x0e000000)
++                && arm::condition_passes(word >> 28, old)
++                && vfp_disabled(old)?
++    };
++    if modeled {
++        enter_synchronous(cpu, Synchronous::Undefined, pc)?;
++    }
++    Ok(modeled)
+ }
+ 
+ /// Predict only CPSR.I; the processor executes the instruction itself. Operand
+diff --git a/crates/emulator-cpu-unicorn/src/rprofile/abort.rs b/crates/emulator-cpu-unicorn/src/rprofile/abort.rs
+index 77104a0b9..e574aba06 100644
+--- a/crates/emulator-cpu-unicorn/src/rprofile/abort.rs
++++ b/crates/emulator-cpu-unicorn/src/rprofile/abort.rs
+@@ -1,4 +1,4 @@
+-//! Checked ARM PMSAv7 permission aborts. Fault entry never changes region
++//! Checked PMSAv7 permission aborts. Fault entry never changes region
+ //! permissions or supplies overlay bytes; the guest handler owns the retry.
+ use fujimod_emulator_cpu::{Cpu, Register, arm};
+ 
+@@ -142,23 +142,30 @@ pub fn enter(cpu: &dyn Cpu, exception: arm::Exception) -> Result<(), String> {
+     let old = reg(cpu, arm::CPSR)?;
+     let pc = reg(cpu, arm::PC)?;
+     let sctlr = cp(cpu, 1, 0, 0, None)?;
+-    if pc & 3 != 0
+-        || old & (0x20 | 0x01000000 | 0x200) != 0
+-        || !matches!(old & 31, 0x10 | 0x13 | 0x1f)
++    let thumb = old & 0x20 != 0;
++    if pc & if thumb { 1 } else { 3 } != 0
++        || old & (0x01000000 | 0x200) != 0
++        || !matches!(old & 31, 0x10 | 0x11 | 0x12 | 0x13 | 0x17 | 0x1b | 0x1f)
+         || sctlr & 1 == 0
+-        || sctlr & ((1 << 30) | (1 << 25)) != 0
++        || sctlr & (1 << 25) != 0
+     {
+-        return Err("abort is outside the supported ARM/nonsecure PMSAv7 contract".into());
++        return Err("abort is outside the supported nonsecure PMSAv7 contract".into());
+     }
+     let data = match exception {
+         arm::Exception::PrefetchAbort => false,
+         arm::Exception::DataAbort => true,
+         _ => return Err("unsupported PMSAv7 exception".into()),
+     };
++    if data && thumb {
++        return Err(
++            "Thumb-state data abort: FujiMod does not decode the Thumb transfer that names DFAR and WnR"
++                .into(),
++        );
++    }
+     let (address, size, write) = if data {
+         transfer(cpu, pc, old)?
+     } else {
+-        (pc, 4, false)
++        (pc, if thumb { 2 } else { 4 }, false)
+     };
+     let protection = if !data {
+         4
+@@ -198,21 +205,13 @@ pub fn enter(cpu: &dyn Cpu, exception: arm::Exception) -> Result<(), String> {
+         Some(0xd | (u32::from(write) << 11)),
+     )?;
+     cp(cpu, 6, 0, if data { 0 } else { 2 }, Some(address))?;
+-    let vector: u32 = if sctlr & (1 << 13) != 0 {
+-        0xffff0000
+-    } else {
+-        0
+-    };
+-    let next = (old & !(0x1f | 0x20 | 0x0600fc00 | 0x01000000 | 0x200)) | 0x17 | 0x180;
+-    cpu.write_register(arm::CPSR, &next.to_le_bytes())?;
+-    cpu.write_register(arm::SPSR, &old.to_le_bytes())?;
+-    cpu.write_register(
+-        arm::CORE[14],
+-        &pc.wrapping_add(if data { 8 } else { 4 }).to_le_bytes(),
+-    )?;
+-    cpu.write_register(
+-        arm::PC,
+-        &(vector + if data { 0x10 } else { 0xc }).to_le_bytes(),
+-    )?;
+-    Ok(())
++    super::enter_synchronous(
++        cpu,
++        if data {
++            super::Synchronous::DataAbort
++        } else {
++            super::Synchronous::PrefetchAbort
++        },
++        pc,
++    )
+ }
 diff --git a/crates/emulator-cpu-unicorn/src/rprofile/core.rs b/crates/emulator-cpu-unicorn/src/rprofile/core.rs
 index c25bfb9d5..1202101f2 100644
 --- a/crates/emulator-cpu-unicorn/src/rprofile/core.rs
@@ -114,7 +311,7 @@ index c25bfb9d5..1202101f2 100644
              exception,
              arm::Exception::PrefetchAbort | arm::Exception::DataAbort
 diff --git a/crates/emulator-cpu-unicorn/src/rprofile/core/run.rs b/crates/emulator-cpu-unicorn/src/rprofile/core/run.rs
-index 7fbc91c00..89b6f90f5 100644
+index 7fbc91c00..a5ec8a555 100644
 --- a/crates/emulator-cpu-unicorn/src/rprofile/core/run.rs
 +++ b/crates/emulator-cpu-unicorn/src/rprofile/core/run.rs
 @@ -26,7 +26,9 @@ impl Core {
@@ -128,7 +325,7 @@ index 7fbc91c00..89b6f90f5 100644
                  settlement.and_then(|_| e.publish_stores())
              } else {
                  e.pending_stores.borrow_mut().clear();
-@@ -55,7 +57,18 @@ impl Core {
+@@ -55,13 +57,24 @@ impl Core {
                  return Err(ExecutionError::Backend(message));
              }
              if let Some(exception) = e.exception.take() {
@@ -148,14 +345,29 @@ index 7fbc91c00..89b6f90f5 100644
                  e.clear_exclusive()?;
                  e.observe_exception(exception);
                  return Ok(Exit::Stopped);
+             }
+             if matches!(&result, Err(ExecutionError::InvalidInstruction(_)))
+-                && crate::rprofile::enter_disabled_vfp(&*e.cpu)?
++                && crate::rprofile::enter_undefined(&*e.cpu)?
+             {
+                 e.clear_exclusive()?;
+                 e.observe_exception(arm::Exception::UndefinedInstruction);
 diff --git a/crates/emulator-cpu-unicorn/src/rprofile/core/tests.rs b/crates/emulator-cpu-unicorn/src/rprofile/core/tests.rs
-index 234cceb6b..74b9c8b9f 100644
+index 234cceb6b..5e4ddf0ce 100644
 --- a/crates/emulator-cpu-unicorn/src/rprofile/core/tests.rs
 +++ b/crates/emulator-cpu-unicorn/src/rprofile/core/tests.rs
-@@ -345,6 +345,111 @@ fn inactive_vfp_conditions_and_other_invalid_instructions_keep_their_meaning() {
-         Err(ExecutionError::InvalidInstruction(_))
+@@ -338,12 +338,250 @@ fn inactive_vfp_conditions_and_other_invalid_instructions_keep_their_meaning() {
      ));
- }
+     assert_eq!(cpu.instruction_progress(), Some(3));
+     assert_eq!(get(&cpu, arm::CPSR) & 31, 0x13);
+-    // UDF is not a disabled-VFP access and retains the backend's refusal.
+-    words(&cpu, 0x1100, &[0xe7f000f0]);
++    // An access to absent coprocessor 7 is not a modeled UNDEFINED encoding
++    // and retains the backend's refusal.
++    words(&cpu, 0x1100, &[0xee000710]);
++    assert!(run(&cpu, 0x1100, 1).is_err());
++    assert_eq!(get(&cpu, arm::CPSR) & 31, 0x13);
++}
 +fn halves(cpu: &Core, address: u64, values: &[u16]) {
 +    cpu.write_memory(
 +        address,
@@ -249,18 +461,173 @@ index 234cceb6b..74b9c8b9f 100644
 +    }
 +}
 +#[test]
++fn udf_enters_the_undefined_vector_in_arm_and_thumb() {
++    // (Thumb, code, length of the UDF)
++    let cases: [(bool, &[u16], u32); 3] = [
++        // mov r0,#7; udf #0; wfi
++        (false, &[0x0007, 0xe3a0, 0x00f0, 0xe7f0, 0xf003, 0xe320], 4),
++        // movs r0,#7; udf #0; wfi
++        (true, &[0x2007, 0xde00, 0xbf30], 2),
++        // movs r0,#7; udf.w #0; wfi
++        (true, &[0x2007, 0xf7f0, 0xa000, 0xbf30], 4),
++    ];
++    for (thumb, code, length) in cases {
++        for te in [false, true] {
++            for high in [false, true] {
++                let cpu = exception_processor(te, high, 4);
++                halves(&cpu, 0x1000, code);
++                let first = if thumb { 2 } else { 4 };
++                let caller = 0x1f | 0x40 | if thumb { 0x20 } else { 0 };
++                set(&cpu, arm::CPSR, caller);
++                set(&cpu, arm::CORE[14], 0x1234);
++                assert!(matches!(
++                    run(&cpu, 0x1000 | u64::from(thumb), 10).unwrap(),
++                    Exit::Stopped
++                ));
++                assert_eq!(get(&cpu, arm::SPSR), caller);
++                assert_eq!(get(&cpu, arm::CPSR), entry_cpsr(caller, 0x1b, false, te));
++                assert_eq!(
++                    get(&cpu, arm::CORE[14]),
++                    0x1000 + first + if thumb { 2 } else { 4 }
++                );
++                assert_eq!(get(&cpu, arm::PC), if high { 0xffff0004 } else { 4 });
++                if length == first {
++                    run_to_wfi(&cpu);
++                    assert_eq!(get(&cpu, arm::CPSR), caller);
++                    assert_eq!(get(&cpu, arm::CORE[14]), 0x1234);
++                    assert_eq!(get(&cpu, arm::CORE[0]), 7);
++                    assert_eq!(get(&cpu, arm::PC), 0x1000 + 3 * first);
++                }
++            }
++        }
++    }
++}
++#[test]
++fn thumb_vfp_takes_the_undefined_exception_only_while_fpexc_en_is_clear() {
++    for enabled in [false, true] {
++        let cpu = exception_processor(false, false, 4);
++        // vpush {d8-d9}; wfi
++        halves(&cpu, 0x1000, &[0xed2d, 0x8b04, 0xbf30]);
++        set(&cpu, arm::CPSR, 0x33);
++        set(&cpu, arm::CORE[13], 0x3000);
++        set(&cpu, Register::Arm32(arm::Register::Cpacr), 0xf00000);
++        set(
++            &cpu,
++            Register::Arm32(arm::Register::Fpexc),
++            if enabled { 0x40000000 } else { 0 },
++        );
++        let exit = run(&cpu, 0x1001, 10).unwrap();
++        if enabled {
++            assert!(matches!(exit, Exit::Hint(Hint::WaitForInterrupt)));
++            assert_eq!(get(&cpu, arm::CORE[13]), 0x2ff0);
++        } else {
++            assert!(matches!(exit, Exit::Stopped));
++            assert_eq!(get(&cpu, arm::CPSR), entry_cpsr(0x33, 0x1b, false, false));
++            assert_eq!(get(&cpu, arm::SPSR), 0x33);
++            assert_eq!(get(&cpu, arm::CORE[14]), 0x1002);
++            assert_eq!(get(&cpu, arm::PC), 4);
++        }
++    }
++}
++#[test]
++fn mpu_aborts_enter_with_banked_state_from_any_mode_and_te_and_high_vectors() {
++    for (thumb, data) in [(false, false), (false, true), (true, false)] {
++        for te in [false, true] {
++            for high in [false, true] {
++                for mode in [0x12, 0x17, 0x1f] {
++                    let cpu = exception_processor(te, high, if data { 0x10 } else { 0xc });
++                    if thumb {
++                        // movs r0,#7
++                        halves(&cpu, 0x2000, &[0x2007]);
++                    } else {
++                        // mov r0,#7; ldr r0,[r1]
++                        words(&cpu, 0x2000, &[0xe3a00007]);
++                        words(&cpu, 0x1000, &[0xe5910000]);
++                    }
++                    mpu(&cpu, 0, 0, 0x3b, 0x303);
++                    mpu(&cpu, 1, 0xffff0000, 0x1f, 0x303);
++                    mpu(&cpu, 5, 0x2000, 0x17, 3);
++                    let sctlr = system(&cpu, 1, 0, 0, None);
++                    system(&cpu, 1, 0, 0, Some(sctlr | 1));
++                    let caller = mode | 0x40 | if thumb { 0x20 } else { 0 };
++                    set(&cpu, arm::CPSR, caller);
++                    set(&cpu, arm::CORE[1], 0x2000);
++                    let at: u32 = if data { 0x1000 } else { 0x2000 };
++                    assert!(matches!(
++                        run(&cpu, u64::from(at) | u64::from(thumb), 10).unwrap(),
++                        Exit::Stopped
++                    ));
++                    assert_eq!(get(&cpu, arm::SPSR), caller);
++                    assert_eq!(get(&cpu, arm::CPSR), entry_cpsr(caller, 0x17, true, te));
++                    assert_eq!(get(&cpu, arm::CORE[14]), at + if data { 8 } else { 4 });
++                    assert_eq!(
++                        get(&cpu, arm::PC),
++                        if high { 0xffff0000 } else { 0 } + if data { 0x10 } else { 0xc }
++                    );
++                    assert_eq!(
++                        system(&cpu, 5, 0, if data { 0 } else { 1 }, None),
++                        0xd
++                    );
++                    assert_eq!(system(&cpu, 6, 0, if data { 0 } else { 2 }, None), 0x2000);
++                }
++            }
++        }
++    }
++}
++#[test]
++fn thumb_data_abort_is_refused_without_entry() {
++    let cpu = exception_processor(false, false, 0x10);
++    // ldr r0,[r1]
++    halves(&cpu, 0x1000, &[0x6808]);
++    mpu(&cpu, 0, 0, 0x3b, 0x303);
++    mpu(&cpu, 5, 0x2000, 0x17, 3);
++    let sctlr = system(&cpu, 1, 0, 0, None);
++    system(&cpu, 1, 0, 0, Some(sctlr | 1));
++    set(&cpu, arm::CPSR, 0x3f);
++    set(&cpu, arm::CORE[1], 0x2000);
++    assert!(
++        run(&cpu, 0x1001, 10)
++            .unwrap_err()
++            .to_string()
++            .contains("Thumb-state data abort")
++    );
++    assert_eq!(get(&cpu, arm::CPSR), 0x3f);
++    assert_eq!(get(&cpu, arm::PC), 0x1000);
++}
++#[test]
 +fn failed_condition_svc_does_not_enter_the_vector() {
 +    let cpu = exception_processor(false, false, 8);
 +    // cmp r0,r0; svcne #0; wfi
 +    words(&cpu, 0x1000, &[0xe1500000, 0x1f000000, 0xe320f003]);
 +    set(&cpu, arm::CPSR, 0x1f);
-+    assert!(matches!(
+     assert!(matches!(
+-        run(&cpu, 0x1100, 1),
+-        Err(ExecutionError::InvalidInstruction(_))
 +        run(&cpu, 0x1000, 10).unwrap(),
 +        Exit::Hint(Hint::WaitForInterrupt)
-+    ));
+     ));
 +    assert_eq!(get(&cpu, arm::CPSR) & 0x1f, 0x1f);
 +    assert_eq!(cpu.instruction_progress(), Some(3));
-+}
+ }
  fn mpu(cpu: &Core, region: u32, base: u32, size: u32, access: u32) {
      let transfer = |crn, crm, opc2, value| {
-         cpu.coprocessor(
+@@ -1611,15 +1849,14 @@ fn yield_completes_as_one_entered_instruction_without_an_exit() {
+             (Some(2), end)
+         );
+     }
+-    // The unconditional-space neighbour is not YIELD; UDF stays undefined.
++    // The unconditional-space neighbour is not YIELD; UDF takes the undefined exception.
+     set(&cpu, arm::CPSR, 0x53);
+     words(&cpu, 0x1000, &[0xf320f001]);
+     assert!(run(&cpu, 0x1000, 1).is_err());
+     words(&cpu, 0x1000, &[0xe7f000f0]);
+-    assert!(matches!(
+-        run(&cpu, 0x1000, 1),
+-        Err(ExecutionError::InvalidInstruction(_))
+-    ));
++    assert!(matches!(run(&cpu, 0x1000, 1).unwrap(), Exit::Stopped));
++    assert_eq!(get(&cpu, arm::CPSR) & 31, 0x1b);
++    assert_eq!(get(&cpu, arm::CORE[14]), 0x1004);
+ }
+ 
+ #[test]

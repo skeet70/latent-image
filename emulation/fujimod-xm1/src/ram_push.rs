@@ -2253,6 +2253,7 @@ impl Server {
             "sd_host": self.bridge.machine.card_state().unwrap_or_else(|error| json!({"error": error})),
             "image_pipeline": image_pipeline,
             "boundary": {"instructions": self.bridge.machine.instructions(), "failure": self.bridge.machine.failure},
+            "retired": self.bridge.machine.retired.receipt(),
         });
         if let Some(scenario) = fujimod_xm1::second_filter::receipt(&self.bridge.machine.session)? {
             receipt["second_filter_scenario"] = scenario;

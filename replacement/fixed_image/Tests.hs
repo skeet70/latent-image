@@ -23,6 +23,10 @@ main = do
   check "empty image refused" (isLeft (makeRecord (BuildId 7) (bounds B.empty) (Bss imageLimit imageLimit) B.empty))
   let oversized = B.replicate (fromIntegral (imageLimit - imageBase - headerBytes + 1)) 0
   check "oversize image refused" (isLeft (makeRecord (BuildId 7) (bounds oversized) (Bss imageLimit imageLimit) oversized))
+  let bankTwoEnd = 0xb2a000
+      throughBankTwo = B.replicate (fromIntegral (bankTwoEnd - imageBase - headerBytes)) 0
+  check "record body through witness bank 2 admitted"
+    (isRight (makeRecord (BuildId 7) (bounds throughBankTwo) (Bss bankTwoEnd bankTwoEnd) throughBankTwo))
   check "BSS cannot cover data" (isLeft (makeRecord (BuildId 7) (bounds body) (Bss imageBase imageLimit) body))
   check "shifted body link refused" (isLeft (makeRecord (BuildId 7) (BodyBounds (imageBase+36) (imageBase+40)) (Bss imageLimit imageLimit) body))
   check "body length from another link refused" (isLeft (makeRecord (BuildId 7) (BodyBounds (imageBase+32) (imageBase+40)) (Bss imageLimit imageLimit) body))

@@ -73,13 +73,32 @@ pub fn site(site: u32) {
     add(page::OTHER_SITES);
 }
 
-/// Records `helper` from `site` at `tick` as the last operation of domain A task `slot` when it is a gate task.
+/// Records `helper` from `site` at `tick` as the last operation of domain A task `slot` when it is a gate task or,
+/// in the `usb-rows` build, a USB task.
 #[inline(always)]
 pub fn gate(slot: u32, helper: u32, site: u32, tick: u32) {
     let mut index = 0;
     while index < page::GATE_TASKS.len() {
         if page::GATE_TASKS[index] == slot {
             let row = page::GATE + index as u32 * page::GATE_ROW_BYTES;
+            write(row, site & 0x00ff_ffff | helper << 24);
+            write(row + 4, tick);
+            return;
+        }
+        index += 1;
+    }
+    #[cfg(feature = "usb-rows")]
+    usb_gate(slot, helper, site, tick);
+}
+
+/// `gate` for the USB tasks' rows at `USB_GATE`.
+#[cfg(feature = "usb-rows")]
+#[inline(always)]
+fn usb_gate(slot: u32, helper: u32, site: u32, tick: u32) {
+    let mut index = 0;
+    while index < page::USB_TASKS.len() {
+        if page::USB_TASKS[index] == slot {
+            let row = page::USB_GATE + index as u32 * page::GATE_ROW_BYTES;
             write(row, site & 0x00ff_ffff | helper << 24);
             write(row + 4, tick);
             return;

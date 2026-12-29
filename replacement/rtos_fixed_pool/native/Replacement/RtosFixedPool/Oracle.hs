@@ -367,7 +367,7 @@ data Image = Image {imageBase :: Word32, imageBytes :: B.ByteString, imageSymbol
 
 -- | K2: a whole staged loader over the stock scheduler and helpers, its K2 code spans and the stock runs they
 -- replace. B keeps its stock delete.
-data Staged = Staged {stagedSpans :: [(Word32, Word32)], stagedRuns :: [(Word32, Word32)], stagedHelperBank :: Maybe Agg.BankImage}
+data Staged = Staged {stagedSpans :: [(Word32, Word32)], stagedRuns :: [(Word32, Word32)], stagedHelperBank :: Maybe Agg.BankImage, stagedLifecycleBank :: Maybe Agg.BankImage}
 
 -- | The rows whose C1 correction K2's `stock-parity` build replaces with stock's behaviour.
 stockParityRows :: [String]
@@ -380,7 +380,7 @@ queueProgressBytes = 0x810
 -- | `xm1_trace_wire::helper_progress`, which the K5 helper bodies write through the same alias; `stagedHelperBank`
 -- is their bank body.
 helperProgressBase = 0x40b20000
-helperProgressBytes = 0x100
+helperProgressBytes = 0x400
 
 data Run = Run
   { runDomain :: Domain
@@ -1300,6 +1300,7 @@ caseSpec facts executing role loader owned one
           codeRegions
             ++ [mkRegion (RegionId "bank") (wire bankAt) (B.length bankContent) ReadExecute bankContent | role == OwnedRole, Just (Agg.BankImage bankAt bankContent) <- [imageBank owned]]
             ++ [mkRegion (RegionId "bank-1") (wire bankAt) (B.length bankContent) ReadExecute bankContent | role == OwnedRole, Just (Agg.BankImage bankAt bankContent) <- [stagedHelperBank =<< imageStaged owned]]
+            ++ [mkRegion (RegionId "bank-2") (wire bankAt) (B.length bankContent) ReadExecute bankContent | role == OwnedRole, Just (Agg.BankImage bankAt bankContent) <- [stagedLifecycleBank =<< imageStaged owned]]
             ++ [mkRegion ident (wire (guestWord address)) size permission (overlay address background words') | Page ident address size permission background <- dataPages]
             ++ [mkRegion (RegionId "continuations") (wire exitAddress) (fromIntegral (stopAddress - exitAddress + 4)) ReadExecute (continuationBytes executing)]
       , caseFunctions = [(wire address, size) | (address, size) <- functionSpans ++ bankSpans ++ [(driverEntry, driverSize), (expiryEntry, expirySize), (deleteEntry, deleteSize), (releaseWaitEntry, releaseWaitSize), releaseWait executing]]
@@ -1345,7 +1346,7 @@ caseSpec facts executing role loader owned one
       let starts = sort (nub (address : address + size :
             [at | (at, _) <- symbolSpans owned, at > address, at < address + size]))
        in [(lo, hi - lo) | (lo, hi) <- zip starts (drop 1 starts)]
-    bankSpans = [(Agg.bankBase fixed, fromIntegral (B.length (Agg.bankBytes fixed))) | role == OwnedRole, Just fixed <- imageBank owned : [stagedHelperBank =<< imageStaged owned]]
+    bankSpans = [(Agg.bankBase fixed, fromIntegral (B.length (Agg.bankBytes fixed))) | role == OwnedRole, Just fixed <- imageBank owned : [stagedHelperBank =<< imageStaged owned, stagedLifecycleBank =<< imageStaged owned]]
     (codeBase, codeTop) = codeBounds executing role owned
     readonly = [(Agg.placementAddress p, Agg.placementAddress p + Agg.placementBytes p)
       | role == OwnedRole, p <- imagePlacements owned, Agg.placementBytes p > 0

@@ -7,11 +7,13 @@ import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (parseMaybe)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy.Char8 as L
-import Data.Bits (complement, shiftL, (.|.))
+import Data.Bits (complement, shiftL, (.&.), (.|.))
 import Data.String (fromString)
 import Data.List (isInfixOf)
 import qualified Data.Map.Strict as M
+import Data.Maybe (fromMaybe)
 import Data.Word (Word8, Word16, Word32)
+import JournalTable
 import Replacement.FixedImage.Record (crc32)
 import StartupJournal
 
@@ -44,12 +46,17 @@ stateSlot = layoutSlot 52 0x314
 -- | A slot with the given wrapping-ring capacity and startup-state bytes: S3's 52 and 0x314, K1's 46 and 0x370.
 layoutSlot :: Int -> Int -> Word32 -> Word32 -> Word32 -> [Word32] -> [(Word32, Word16, Word8, Word32, Word32)]
   -> (Word32, Word32, [(Int, (Word32, Word16, Word8, Word32, Word32))]) -> [Word32] -> B.ByteString
-layoutSlot wrapCapacity_ stateBytes generation build tick traceWords_ records (wrapFirst, wrapWritten, wrapRecords) state = body <> le32 (crc32 body)
+layoutSlot = capacitySlot 64
+
+-- | `layoutSlot` with the given keep-first capacity: 64 up to K7a, 53 in KD1.
+capacitySlot :: Int -> Int -> Int -> Word32 -> Word32 -> Word32 -> [Word32] -> [(Word32, Word16, Word8, Word32, Word32)]
+  -> (Word32, Word32, [(Int, (Word32, Word16, Word8, Word32, Word32))]) -> [Word32] -> B.ByteString
+capacitySlot capacity wrapCapacity_ stateBytes generation build tick traceWords_ records (wrapFirst, wrapWritten, wrapRecords) state = body <> le32 (crc32 body)
   where
     header = "XM1JNL01BOOTJ003" <> le32 generation <> le32 build <> le32 tick <> le32 0 <> le32 0 <> le32 15126528
     trace = B.concat (map le32 (take 14 (traceWords_ ++ repeat 0)))
-    ringHeader = B.concat (map le32 [16, 64, fromIntegral (length records), 0, 0, 0x4b434954, 2996400, 0])
-    keep = B.concat (map record records) <> B.replicate ((64 - length records) * 16) 0
+    ringHeader = B.concat (map le32 [16, fromIntegral capacity, fromIntegral (length records), 0, 0, 0x4b434954, 2996400, 0])
+    keep = B.concat (map record records) <> B.replicate ((capacity - length records) * 16) 0
     wrapHeader = B.concat (map le32 [16, fromIntegral wrapCapacity_, wrapFirst, wrapWritten])
     wrapArea = B.concat [maybe (B.replicate 16 0) record (lookup index wrapRecords) | index <- [0 .. wrapCapacity_ - 1]]
     summary = B.replicate (8 + 24 * 16 + 64 * 12) 0
@@ -257,4 +264,109 @@ main = do
     (fmap (\text -> contains "\"core_index_calls\":0" text && contains "\"global_lock\":\"0x22\"" text)
       (ownFirstField (k6 (init held ++ [0]))) == Just True)
   expect "a K5 startup-state block has no own-first fields" (stateFieldOf "own_first" seedSlot (k5 released) == Nothing)
+  let k7a tasks = layoutSlot 7 0x5d4 2 7 10 [] [] (0, 0, [])
+        (0x31425453 : replicate (0x3c0 `div` 4 - 1) 0 ++ replicate 45 0 ++ replicate 27 0 ++ replicate 24 0 ++ replicate 10 0 ++ tasks)
+      -- 40 wakes readied a sleeper and 3 set the bit; slot 72's (the sixth row's) last service a +0x2c wake that
+      -- queued.
+      asleep = [0x31504b54, 7] ++ replicate 15 0 ++ [0x2c .|. 2 `shiftL` 16, 0, 0, 0, 0, 0, 40, 3, 0, 0]
+      tasksField = fmap (L.unpack . encode) . stateFieldOf "task_services" seedSlot
+  expect "a gate task's last K7a service and outcome decode"
+    (fmap (\text -> contains "{\"last_service\":\"wake\",\"outcome\":\"queued\",\"slot\":72}" text
+      && contains "\"wakes_readied\":40" text) (tasksField (k7a asleep)) == Just True)
+  expect "without the task page magic the counters read 0 and the rows are still decoded"
+    (fmap (\text -> contains "\"wakes_readied\":0" text && contains "\"last_service\":\"none\"" text) (tasksField (k7a (0 : drop 1 asleep))) == Just True)
+  expect "a K6 startup-state block has no task-service fields" (stateFieldOf "task_services" seedSlot (k6 held) == Nothing)
+  -- K7a's counter pages in memory: each word reads as its physical address through either alias and each page's magic
+  -- sits at its start; the VFP owner word and the two exception class words hold their own values.
+  let magics = [(0xb18000, 0x31475051), (0xb1a000, 0x31475053), (0xb1e000, 0x31475046), (0xb20000, 0x31475048),
+        (0xb20100, 0x3150464f), (0xb20200, 0x31504b54)]
+      stockWords = [(0x4dad4, 0xffffffff), (0x4004f118, 0x11), (0x400df0d8, 0x22)]
+      layout = RowLayout 0xb20800 0xb20804 0xb20a00 0xe1c 0xffc
+        [(0x40b18000, 0x40b18810), (0x40b1a000, 0x40b1a920), (0x40b1e000, 0x40b1e880), (0x40b20000, 0x40b20a00),
+         (0x4dad4, 0x4dad8), (0x4004f118, 0x4004f11c), (0x400df0d8, 0x400df0dc)]
+      tableOf pages controls = either error id (buildTable layout pages controls)
+      memoryWith table address
+        | address == uncached .|. layoutTable layout = tableGroups table
+        | Just word <- lookup address stockWords = word
+        | otherwise = let physical = address .&. 0x3fffffff in fromMaybe physical (lookup physical magics)
+      span' read' start bytes = [read' (start + 4 * i) | i <- [0 .. bytes `div` 4 - 1]]
+      memory = memoryWith (tableOf k7aPages [])
+      -- The gate-channel samples, last error, named semaphores, gate-task waits and critical words.
+      sampled = [0x5000 + i | i <- [0 .. 35]]
+      -- The STB1 block K7a's encoder writes from the same memory and samples.
+      legacy = 0x31425453 : replicate (0x370 `div` 4 - 1) 0
+        ++ span' memory 0xb183d8 32 ++ span' memory 0xb187d8 32 ++ take 3 sampled ++ [memory 0xb18000]
+        ++ span' memory 0xb1a4e8 32 ++ span' memory 0xb1a8f8 32 ++ take 28 (drop 3 sampled) ++ [memory 0xb1a000]
+        ++ span' memory 0xb1e008 56 ++ span' memory 0xb1e058 48 ++ [memory 0xb1e000]
+        ++ span' memory 0xb2000c 52 ++ span' memory 0xb20044 40 ++ [memory 0xb20000]
+        ++ span' memory 0xb20104 16 ++ drop 31 sampled ++ [memory 0xb20100]
+        ++ span' memory 0xb20200 0x6c
+      -- The STB2 block: the same samples at their STB2 offsets, @skipped@, then the table's rows as the copier fills them.
+      rowsBlock pages skipped = let table = tableOf pages [] in 0x32425453 : replicate (0x370 `div` 4 - 1) 0
+        ++ sampled ++ [skipped] ++ concat [span' (memoryWith table) address bytes | Row address bytes <- tableRows table]
+      legacySlot = layoutSlot 7 0x5d4 2 7 10 [] [] (0, 0, []) legacy
+      tableSlot pages skipped = layoutSlot 7 0x5e4 2 7 10 [] [] (0, 0, []) (rowsBlock pages skipped)
+      pageFields = ["queue", "semaphore", "flag", "helper", "own_first", "task_services"]
+      field name slot' = stateFieldOf name seedSlot slot'
+      withWords = [page | page <- k7aPages, pageName page /= "own_first"] ++ [exceptionWords]
+      text = fmap (L.unpack . encode)
+      k7aPages = take 6 stagedPages
+  expect "the K7a table's rows fill 472 of the state block's 480 bytes"
+    (rowsBudget layout (tableRows (tableOf k7aPages [])) == (472, 480))
+  expect "an STB2 block decodes every counter page's fields as the STB1 block from the same memory"
+    (all (\name -> field name (tableSlot k7aPages 0) == field name legacySlot && field name legacySlot /= Nothing) pageFields)
+  expect "the decoded pages are present"
+    (fmap (contains "\"page\":true") (text (field "task_services" (tableSlot k7aPages 0))) == Just True)
+  expect "a page the table omits reads absent and the later pages still decode"
+    (fmap (contains "\"page\":false") (text (field "queue" (tableSlot (drop 1 k7aPages) 0))) == Just True
+      && all (\name -> field name (tableSlot (drop 1 k7aPages) 0) == field name legacySlot) (drop 1 pageFields))
+  expect "the exception words decode in table order after the counter pages"
+    (fmap (\value -> contains "\"vfp_owner_a\":\"0xffffffff\"" value && contains "\"vfp_never_trapped_a\":true" value
+      && contains "\"exception_class_a\":\"0x11\"" value && contains "\"exception_class_b\":\"0x22\"" value)
+      (text (field "exception_words" (tableSlot withWords 0))) == Just True
+      && all (\name -> field name (tableSlot withWords 0) == field name legacySlot) (filter (/= "own_first") pageFields))
+  expect "a table without the exception words has no exception-word fields" (field "exception_words" (tableSlot k7aPages 0) == Nothing)
+  expect "the skipped-row count decodes"
+    (fmap (contains "\"skipped\":1") (text (field "journal_rows" (tableSlot k7aPages 1))) == Just True)
+  expect "an STB1 block has no table fields" (field "journal_rows" legacySlot == Nothing)
+  let refusal pages controls = either id (const "") (buildTable layout pages controls)
+  expect "a table past the state block's space is refused"
+    (contains "the state block holds 480" (refusal k7aPages [Row 0x40b20200 12]))
+  expect "K7a's pages with the exception words exceed K7a's state block"
+    (contains "fill 484 bytes" (refusal (k7aPages ++ [exceptionWords]) []))
+  expect "a page row outside the file service's windows is refused"
+    (contains "windows" (refusal [page { pageStart = 0xae0000 } | page <- take 1 k7aPages] []))
+  expect "a page row at its cached address is refused"
+    (contains "windows" (refusal [page { pageRead = 0 } | page <- take 1 k7aPages] []))
+  expect "a control row outside the windows is kept" (refusal k7aPages [Row 0xae0000 4] == "")
+  -- KD1: K7a's pages, the exception words, K7b's and K8's pages, the core-1 settled record head and the witness block,
+  -- in a slot whose keep-first ring holds 53 records. Memory holds K7b's LAST for counter 4 (priority-lost) on slot 34
+  -- with value 9, K8's control count 21, a settled third sample with its predicted CRC and a fired test terminal.
+  let kd1Layout = layout { layoutRows = 0xe1c - 11 * 16, layoutWindows = layoutWindows layout ++ [(0x40a5b040, 0x40a5b050)] }
+      kd1Groups = catalog
+      kd1Words = [ (0x40b20300, 0x3150434c), (0x40b20308, 4 .|. (33 * 56) `shiftL` 5 .|. 9 `shiftL` 18), (0x40b20320, 1)
+                 , (0x40b20500, 0x31505943), (0x40b20580, 21)
+                 , (0x40a5b040, 0x34523143), (0x40a5b044, 1300), (0x40a5b048, 0x8003), (0x40a5b04c, 0x504daec1)
+                 , (0x40b20600, 0x314e5457), (0x40b2061c, 196), (0x40b20638, 0xf), (0x40b20644, 0x00a01234) ]
+      kd1Table = either error id (buildTable kd1Layout kd1Groups [])
+      kd1Memory address = fromMaybe (memoryWith kd1Table address) (lookup address kd1Words)
+      kd1Block = 0x32425453 : replicate (0x370 `div` 4 - 1) 0 ++ sampled ++ [0]
+        ++ concat [span' kd1Memory address bytes | Row address bytes <- tableRows kd1Table]
+      kd1Slot = capacitySlot 53 7 (0x404 + 656) 2 7 10 [] [] (0, 0, []) kd1Block
+  expect "KD1's table fills 648 of the 656 bytes a 53-record keep-first ring leaves"
+    (rowsBudget kd1Layout (tableRows kd1Table) == (648, 656))
+  expect "KD1's table does not fit beside a 64-record keep-first ring"
+    (contains "fill 648 bytes" (either id (const "") (buildTable kd1Layout { layoutRows = 0xe1c } kd1Groups [])))
+  expect "K7b's stall span names the last call's counter, task and value"
+    (fmap (\value -> contains "\"last_counter\":\"priority-lost\"" value && contains "\"last_slot\":34" value
+      && contains "\"last_value\":9" value && contains "\"priority-lost\":1" value) (text (field "lifecycle" kd1Slot)) == Just True)
+  expect "K8's control count decodes" (fmap (contains "\"control\":21") (text (field "cyclic" kd1Slot)) == Just True)
+  expect "the core-1 third settled sample matches its prediction"
+    (fmap (\value -> contains "\"sample\":3" value && contains "\"matches_body_prediction\":true" value)
+      (text (field "core1_regions" kd1Slot)) == Just True)
+  expect "the witness block decodes the fired test terminal and the word at the arm"
+    (fmap (\value -> contains "\"fired\":true" value && contains "\"lamp_stores\":196" value
+      && contains "\"diagnostic_at_arm\":\"0xa01234\"" value) (text (field "witness" kd1Slot)) == Just True)
+  expect "K7a's pages still decode beside KD1's groups"
+    (all (\name -> field name kd1Slot /= Nothing) pageFields)
   putStrLn "startup journal tests passed"

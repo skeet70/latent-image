@@ -38,7 +38,7 @@ main = do
   plain <- required args "--plain" >>= readRegular 0x800000
   image2 <- required args "--image2" >>= readRegular 0x800000
   oldRoot <- required args "--old-root" >>= canonicalizePath
-  cacheRoot <- maybe defaultNativeCacheRoot id <$> optional args "--cache"
+  let cacheRoot = maybe defaultNativeCacheRoot id (optional args "--cache")
   createDirectoryIfMissing True cacheRoot
   runner <- required args "--runner"
   output <- required args "--out" >>= makeAbsolute

@@ -4,8 +4,11 @@
 -- K1's TimerStack, and the declared sites of a sites file. A register call the premises leave unresolved is
 -- walked as a no-op and listed (C1's walker skipped them the same way); a register jump left unresolved
 -- ends its path.
--- Usage: nest-walk IMAGE4 FFBOOT CARRIERS OWNED_TIMER(yes|no) SITES ENTRIES
---   SITES: "PC TARGET..." declared targets; "ADDRESS supply BYTES" carried depths. ENTRIES: "NAME ADDRESS".
+-- Usage: nest-walk IMAGE4 FFBOOT CARRIERS OWNED_TIMER(yes|no) SITES ENTRIES [UNITS]
+--   SITES: "PC TARGET..." declared targets; "ADDRESS supply BYTES" carried depths; "timer-callbacks-a TARGET..." and
+--   "timer-callbacks-b TARGET..." add timer-entry callbacks to a domain's tick. ENTRIES: "NAME ADDRESS".
+--   UNITS: "NAME START END" owned code extents and "gate ADDRESS" lines; given, the floating-point census (VfpCensus)
+--   follows the depths.
 module Main (main) where
 
 import qualified A32
@@ -25,6 +28,7 @@ import Replacement.StartupArtifact.Types (Guest (..), Span (..), Target (Image4)
 import StackWalk (writes)
 import qualified StockStack as SS
 import System.Environment (getArgs)
+import VfpCensus (censusLines, readCensus)
 
 data Carrier = Carrier Span
 
@@ -78,7 +82,7 @@ hex value = "0x" ++ showHex value ""
 
 main :: IO ()
 main = do
-  [image4Path, imagePath, carriersPath, ownedTimerFlag, sitesPath, entriesPath] <- getArgs
+  image4Path : imagePath : carriersPath : ownedTimerFlag : sitesPath : entriesPath : unitsPath <- getArgs
   image4 <- B.readFile image4Path
   original <- B.readFile imagePath
   carriers <- J.eitherDecodeFileStrict' carriersPath >>= either fail (pure . map (\(Carrier s) -> s))
@@ -93,7 +97,10 @@ main = do
       slots = rootSlotTargets (rootWord 0x40000) [(address,value) | PS.Publication (PS.Guest address) value _ <- storesA]
                 (rootWord 0xd0000) [(address,value) | I.ExpectedStore (P.Guest address) value <- storesB]
       supplied = SS.Supplied (M.fromList [(parseHex pc, SS.StackDepth (read bytes)) | [pc, "supply", bytes] <- sites])
-      declaredFile = [(parseHex pc, map parseHex targets) | (pc : targets@(t : _)) <- sites, t /= "supply"]
+      listedCallbacks name = [parseHex t | (key : targets) <- sites, key == name, t <- targets]
+      domains' = [ domain {callbacks = callbacks domain ++ filter (`notElem` callbacks domain) (listedCallbacks key)}
+                 | (domain, key) <- zip domains ["timer-callbacks-a", "timer-callbacks-b"] ]
+      declaredFile = [(parseHex pc, map parseHex targets) | (pc : targets@(t : _)) <- sites, t /= "supply", take 2 pc == "0x"]
       cleared = [(0x89ec00,0xaca400), (0x1460000,0x171be40)]
       nop = B.pack [0x00, 0xf0, 0x20, 0xe3]
       patch bytes at = B.take (fromIntegral at) bytes <> nop <> B.drop (fromIntegral at + 4) bytes
@@ -110,13 +117,13 @@ main = do
               Release -> [snd (lockMethods domain)]
               Callback -> callbacks domain
         ownedSites <- if ownedTimer
-          then either fail pure (mapM (\domain -> mapM (\(site, register) -> (,) site <$> classify code site register) (blxSites domain)) domains)
-          else pure (map (const []) domains)
+          then either fail pure (mapM (\domain -> mapM (\(site, register) -> (,) site <$> classify code site register) (blxSites domain)) domains')
+          else pure (map (const []) domains')
         let declared = M.fromList (concat
               [ (lineCallSite domain, SS.CallbackSite [tickEntry domain] SS.DeclaredTargetsClosed)
                 : (if ownedTimer then [(site, SS.CallbackSite (targetsOf domain kind) SS.DeclaredTargetsClosed) | (site, kind) <- owned]
                    else [(stockCallbackSite domain, SS.CallbackSite (callbacks domain) SS.DeclaredTargetsClosed)])
-              | (domain, owned) <- zip domains ownedSites ]
+              | (domain, owned) <- zip domains' ownedSites ]
               ++ [(pc, SS.CallbackSite targets SS.DeclaredTargetsClosed) | (pc, targets) <- declaredFile])
             -- dispatch_event 0x72337c calls the callback dispatch_register_callback 0x725424 stored for the cyclic's index:
             -- the set is every constant third argument at that function's callers.
@@ -132,8 +139,8 @@ main = do
         let results = [(name, parseHex address, walk (parseHex address)) | [name, address] <- entries]
             unresolvedCalls = S.fromList [ site | (_, _, Left (SS.UnresolvedBranch site)) <- results
                                          , Just word <- [SS.codeWord code site], A32.BranchExchange _ True _ <- [A32.decode site word] ]
-        if S.null unresolvedCalls || S.size skipped > 400 then pure (skipped, results, registered) else settle (S.union skipped unresolvedCalls)
-  (skipped, results, registered) <- settle S.empty
+        if S.null unresolvedCalls || S.size skipped > 400 then pure (skipped, results, registered, walk, code) else settle (S.union skipped unresolvedCalls)
+  (skipped, results, registered, walk, code) <- settle S.empty
   putStrLn ("canonical_image4 " ++ show canonical)
   putStrLn ("registered_callbacks " ++ maybe "unclosed" (unwords . map hex . S.toList . S.fromList) registered)
   mapM_ (\site -> putStrLn ("skipped " ++ hex site)) (S.toList skipped)
@@ -141,4 +148,7 @@ main = do
           Right report -> let SS.StackDepth bytes = SS.reportDepth report
                            in name ++ " " ++ hex entry ++ " " ++ show bytes ++ " " ++ unwords (map hex (SS.reportChain report))
           Left refusal -> name ++ " " ++ hex entry ++ " refused " ++ show refusal) results
+  case unitsPath of
+    [path] -> readCensus path >>= mapM_ putStrLn . (\census -> censusLines code walk census results)
+    _ -> pure ()
   L.putStr ""

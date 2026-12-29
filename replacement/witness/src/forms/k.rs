@@ -1,4 +1,4 @@
-//! The K form over K7a's stage: C1T's fifteen words in the same order (the kernel words sit at the same addresses
+//! The K form over K7a's stage: C1T's sixteen words in the same order (the kernel words sit at the same addresses
 //! in K7a), then the K form's own: the tasks' `semaphore_progress::LAST_WAITED` bytes, the whole
 //! `dispatch_runtime.last_error`, both stock exception records' class words and the witness's fault, store,
 //! diagnostic-stream and trigger words. Blocks and code sit in the fixed bank above K7a's task page.
@@ -16,11 +16,11 @@ const fn waited(id: u32, shift: u8) -> Field {
     Field::byte(semaphore_progress::ALIAS | (semaphore_progress::BASE + semaphore_progress::LAST_WAITED + id - 1), shift)
 }
 
-const WORDS: [StreamWord; 22] = [
+const WORDS: [StreamWord; 23] = [
     c1::WORDS[0],
     c1::WORDS[1],
     c1::WORDS[2],
-    c1::WORDS[3],
+    &[Field::word(CORE0 + core0::INTERRUPTED_PC)],
     c1::WORDS[4],
     c1::WORDS[5],
     c1::WORDS[6],
@@ -32,6 +32,7 @@ const WORDS: [StreamWord; 22] = [
     c1::WORDS[12],
     c1::WORDS[13],
     c1::WORDS[14],
+    c1::WORDS[15],
     // Last-waited semaphore bytes of tasks 28, 34, 59 and 73.
     &[waited(28, 0), waited(34, 8), waited(59, 16), waited(73, 24)],
     &[Field::word(journal::state::LAST_ERROR_ADDRESS)],
@@ -41,6 +42,18 @@ const WORDS: [StreamWord; 22] = [
     &[Field::word(CORE0 + core0::STORES)],
     &[Field::word(CORE0 + core0::DIAGNOSTIC_STREAM), Field::byte(CORE0 + core0::TRIGGER, 0)],
 ];
+
+/// Word 1 (the tick word) of each `helper_progress::USB_TASKS` row.
+const USB_ROW_WORDS: [u32; helper_progress::USB_TASKS.len()] = {
+    let mut words = [0; helper_progress::USB_TASKS.len()];
+    let mut row = 0;
+    while row < words.len() {
+        words[row] = helper_progress::ALIAS
+            | (helper_progress::BASE + helper_progress::USB_GATE + row as u32 * helper_progress::GATE_ROW_BYTES + 4);
+        row += 1;
+    }
+    words
+};
 
 pub static FORM: Form = Form {
     core0: CORE0,
@@ -56,16 +69,14 @@ pub static FORM: Form = Form {
         played: journal::STARTUP_WRITTEN_PHASES.1,
         helper_magic: helper_progress::ALIAS | helper_progress::MAGIC_WORD,
         helper_magic_value: helper_progress::MAGIC,
-        rows: helper_progress::ALIAS | (helper_progress::BASE + helper_progress::USB_GATE),
-        row_bytes: helper_progress::GATE_ROW_BYTES,
-        row_count: helper_progress::USB_TASKS.len() as u32,
+        row_words: USB_ROW_WORDS,
         diagnostic_stream: 0x40a5_b5ec,
     }),
     journal: Some([
         display_progress::ALIAS | (display_progress::BASE + display_progress::LAMP_CODE),
-        display_progress::ALIAS | (display_progress::BASE + display_progress::LAMP_START_TICK),
         display_progress::ALIAS | (display_progress::BASE + display_progress::LAMP_STORES),
     ]),
     record_b: 0x400d_f0d8,
     running: [0x4005_4760, 0x400e_4720],
+    tasks: [super::TASK_TABLE_A, super::TASK_TABLE_B],
 };

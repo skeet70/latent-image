@@ -16,13 +16,17 @@ pub const fn slots(words: u32) -> u32 {
 }
 
 /// The word and the bit within it (0 = bit 31, 32 = parity) that half-bit `slot` belongs to, and whether it is the
-/// second half; `None` within the sync.
+/// second half; `None` within the sync. Exact for slots below `POSITION_LIMIT`.
 #[inline(always)]
 pub fn position(slot: u32) -> Option<(u32, u32, bool)> {
     let data = slot.checked_sub(SYNC)?;
     let bit = data >> 1;
-    Some((bit / WORD_BITS, bit % WORD_BITS, data & 1 == 1))
+    let word = bit * 1986 >> 16;
+    Some((word, bit - word * WORD_BITS, data & 1 == 1))
 }
+
+/// `bit * 1986 >> 16` equals `bit / 33` for every bit below 32,768.
+pub const POSITION_LIMIT: u32 = SYNC + 2 * 32_768;
 
 /// Whether the lamp is lit at half-bit `slot` of a frame whose word at `slot` is `word`.
 #[inline(always)]

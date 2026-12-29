@@ -5,7 +5,37 @@ pub trait Bus {
     fn load16(&mut self, address: u32) -> u16;
     fn load8(&mut self, address: u32) -> u8;
     fn store32(&mut self, address: u32, value: u32);
+    /// The test terminal: `xm1_witness_panic::halt(Unit::Witness, witness_line::TEST_TERMINAL)` on the target, which
+    /// does not return.
+    fn test_terminal(&mut self);
+    /// Whether this tick's leaf runs in the outermost interrupt: its entry sp is above `NESTED_TICK_SP`.
+    fn outermost_tick(&mut self) -> bool;
+    /// The pc this tick interrupted, and whether the tick is nested. An outermost tick (entry sp `OUTERMOST_TICK_SP`)
+    /// reads word `IRQ_FRAME_PC` of the frame whose address the IRQ entry pushed at `IRQ_FRAME_POINTER`; a nested
+    /// tick's entry pushed its frame on the current stack just above the callback's {r11, lr}, so the pc is at entry
+    /// sp + `NESTED_FRAME_PC`.
+    fn interrupted_pc(&mut self) -> (u32, bool);
+    /// The banked lr of the mode the saved `spsr` names; 0 when that mode is the current one, whose lr the
+    /// exception entry replaced.
+    fn interrupted_lr(&mut self, spsr: u32) -> u32;
 }
+
+/// sp at `xm1_witness_tick_a` in an outermost IRQ: the IRQ entry (`0x40204`) pushes its frame on the interrupted SVC
+/// stack, loads sp from `0x40370` (`0x70002000`) and pushes the interrupted sp, and the line-32 callback (`0x40b24`)
+/// pushes {r11, lr}.
+pub const OUTERMOST_TICK_SP: u32 = 0x7000_1ff4;
+/// Entry sps at or below this are nested: a nested IRQ adds at least its 32 B entry frame, and the one nested tick
+/// measured on the PLAY route entered at `0x70001f54`.
+pub const NESTED_TICK_SP: u32 = 0x7000_1f80;
+/// The outermost IRQ entry's interrupted sp, the address of its frame {spsr, r0-r3, r12, lr_svc, pc} on the
+/// interrupted SVC stack (`0x40204`..`0x40230`).
+pub const IRQ_FRAME_POINTER: u32 = 0x7000_1ffc;
+pub const IRQ_FRAME_PC: u32 = 0x1c;
+pub const NESTED_FRAME_PC: u32 = 8 + IRQ_FRAME_PC;
+
+/// The global lock word, and its value while core 0's IRQ entry (`0x402a0`) holds it, as it does in every core-0 tick.
+pub const GLOBAL_LOCK: u32 = 0x400c_0804;
+pub const GLOBAL_LOCK_CORE0_IRQ: u32 = 0x11;
 
 /// The kernel tick cell, incremented by `0x40b50` on core index 0.
 pub const TICK_CELL: u32 = 0x400c_0800;

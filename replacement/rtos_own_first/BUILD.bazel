@@ -12,7 +12,7 @@ genrule(
     name = "host-core",
     srcs = [
         "src/lib.rs",
-        "//replacement/rtos_layout:src/lib.rs",
+        "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs",
         "//replacement/rtos_reservation:src/lib.rs",
     ],
     outs = ["host/libxm1_rtos_own_first.rlib"],
@@ -25,7 +25,7 @@ xm1_rust_rlib(
     src = "src/lib.rs",
     crate_name = "xm1_rtos_own_first",
     data = [
-        "//replacement/rtos_layout:src/lib.rs",
+        "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs",
         "//replacement/rtos_reservation:src/lib.rs",
     ],
     rustc_flags = ["--cfg", "'feature=\"library\"'", "-C", "metadata=library"],
@@ -38,7 +38,7 @@ xm1_rust_rlib(
     out = "arm/libxm1_rtos_own_first_component.rlib",
     data = [
         "src/entries.rs",
-        "//replacement/rtos_layout:src/lib.rs",
+        "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs",
         "//replacement/rtos_reservation:src/lib.rs",
     ],
     rustc_flags = ["--cfg", "'feature=\"domain-a\"'", "--cfg", "'feature=\"component\"'"],
@@ -51,7 +51,7 @@ xm1_rust_rlib(
         crate_name = "xm1_rtos_own_first",
         data = [
             "src/entries.rs",
-            "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs",
+            "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs",
         ],
         rustc_flags = ["--cfg", "'feature=\"domain-%s\"'" % domain],
     )
@@ -104,7 +104,7 @@ _K6_RUNS = {
         crate_name = "xm1_rtos_k6_own_first",
         data = [
             "src/lib.rs",
-            "//replacement/rtos_layout:src/lib.rs",
+            "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs",
             "//replacement/rtos_reservation:src/lib.rs",
         ],
         rlib_deps = {
@@ -153,12 +153,67 @@ _K6_RUNS = {
     for variant, _, _ in _K6_BUILDS
 ]
 
+# Core1Regions: core 1's MPU region sample over K6 loader A, and its control that keeps the hook and samples nothing.
+# Each build yields the hook word at 0x411d0 and the passenger run [0x48ffc,0x49308) for the `cold-core1-regions` stage.
+_CORE1_REGIONS_BUILDS = [
+    ("", []),
+    ("-no-sample-control", ["no-sample-control"]),
+]
+
+[
+    xm1_rust_staticlib(
+        name = "core1-regions%s-a-rust" % variant,
+        src = "src/core1_regions.rs",
+        crate_name = "xm1_core1_regions",
+        rlib_deps = {"xm1_trace_wire": "//replacement/trace/wire:arm"},
+        rustc_flags = [
+            flag
+            for feature in features
+            for flag in ["--cfg", "'feature=\"%s\"'" % feature]
+        ],
+    )
+    for variant, features in _CORE1_REGIONS_BUILDS
+]
+
+[
+    xm1_rust_elf(
+        name = "core1-regions%s-a" % variant,
+        rust_staticlib = ":core1-regions%s-a-rust" % variant,
+        entry = "xm1_core1_regions",
+        extra_ldflags = [
+            "-Wl,--gc-sections",
+            "-Wl,--orphan-handling=error",
+        ],
+        link_script = "core1-regions-a.ld",
+    )
+    for variant, _ in _CORE1_REGIONS_BUILDS
+]
+
+[
+    genrule(
+        name = "core1-regions%s-a-runs" % variant,
+        srcs = [":core1-regions%s-a.elf" % variant],
+        outs = ["core1-regions%s-a-%s.bin" % (variant, run) for run in ["hook", "passenger"]],
+        cmd = " && ".join([
+            "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j .%s $(location :core1-regions%s-a.elf) $(location core1-regions%s-a-%s.bin)" % (
+                run,
+                variant,
+                variant,
+                run,
+            )
+            for run in ["hook", "passenger"]
+        ]),
+        tools = ["@lab_llvm//:bin/llvm-objcopy"],
+    )
+    for variant, _ in _CORE1_REGIONS_BUILDS
+]
+
 genrule(
     name = "own-first-host-tests-build",
     srcs = [
         "src/lib.rs",
         "src/tests.rs",
-        "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs",
+        "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs",
     ],
     outs = ["own-first-host-tests-bin"],
     cmd = "$(location @lab_rustc//:bin/rustc) --edition=2021 --test -C linker=$(location @lab_clang//:bin/clang) $(location src/lib.rs) -o $@",

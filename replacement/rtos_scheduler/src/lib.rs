@@ -2,10 +2,28 @@
 //! Target entries run each helper over the CPU's [`Machine`]; host tests run it over a model.
 #![cfg_attr(not(test), no_std)]
 
+/// K7a's count hook, `note!(task, slot, outcome[, flags])`: `k7a::note` in the K7a build, nothing otherwise.
+#[allow(unused_macros)]
+macro_rules! note {
+    ($task:expr, $slot:expr, $outcome:expr) => {
+        note!($task, $slot, $outcome, 0)
+    };
+    ($task:expr, $slot:expr, $outcome:expr, $flags:expr) => {
+        #[cfg(feature = "k7a")]
+        crate::k7a::note($task, crate::k7a::op($slot, $outcome) | $flags);
+    };
+}
+
 #[cfg(all(target_arch = "arm", not(test)))]
 mod entries;
 #[cfg(all(target_arch = "arm", not(test)))]
 mod s3b;
+#[cfg(all(target_arch = "arm", feature = "k7a", not(test)))]
+mod k7a;
+#[cfg(all(target_arch = "arm", feature = "k7a", not(test)))]
+#[allow(unused_attributes)]
+#[path = "s3c.rs"]
+mod s3c;
 #[cfg(test)]
 mod tests;
 

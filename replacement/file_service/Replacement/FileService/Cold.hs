@@ -1,6 +1,7 @@
 module Replacement.FileService.Cold
   ( ColdFileService (..), Span (..), Entry (..), FileOperation (..), Boundary (..), ReceiptPlacement (..)
-  , JournalProbePlacement (..), FileServiceCut (..), bindColdFileService, selectFileServiceCut
+  , JournalProbePlacement (..), FileServiceCut (..), JournalRows (..), bindColdFileService, selectFileServiceCut
+  , bindJournalRows
   ) where
 
 import qualified ArmElf as E
@@ -116,6 +117,35 @@ publicationSpan site service = case ([B.take 4 (B.drop (fromIntegral (site - sta
     pure (Span site bytes)
   _ -> Left "worker publication is missing or ambiguous"
 
+-- | The startup journal's row table as the linked writer declares it (`xm1_trace_wire::journal_rows`).
+data JournalRows = JournalRows
+  { rowsTable, rowsFirstRow, rowsTableEnd, rowsSlotStart, rowsSlotEnd :: Word32, rowsWindows :: [(Word32, Word32)] }
+
+bindJournalRows :: B.ByteString -> Either String JournalRows
+bindJournalRows input = do
+  elf <- E.parseElf input
+  let symbols = E.globalSymbols elf
+      absolute name = case [E.symbolValue s | s <- symbols, E.symbolName s == name, E.symbolSection s == E.Absolute] of
+        [value] -> Right value
+        _ -> Left ("missing or duplicate journal row bound: " ++ name)
+  table <- absolute "XM1_JOURNAL_TABLE"
+  firstRow <- absolute "XM1_JOURNAL_FIRST_ROW"
+  tableEnd <- absolute "XM1_JOURNAL_TABLE_END"
+  slotStart <- absolute "XM1_JOURNAL_ROWS"
+  slotEnd <- absolute "XM1_JOURNAL_ROWS_END"
+  (at, size) <- case [(E.symbolValue s, E.symbolSize s) | s <- symbols, E.symbolName s == "XM1_JOURNAL_WINDOWS", E.symbolSection s /= E.Undefined] of
+    [found] -> Right found
+    _ -> Left "missing or duplicate journal row windows"
+  words' <- mapM (\address -> maybe (Left "journal row windows are not backed by the ELF") Right (E.wordAt elf address))
+    [at, at + 4 .. at + size - 4]
+  let pairs (low : high : rest) = (low, high) : pairs rest
+      pairs _ = []
+      windows = pairs words'
+  unless (size > 0 && size `mod` 8 == 0 && all (uncurry (<)) windows && table < firstRow && firstRow < tableEnd
+    && slotStart < slotEnd && slotEnd <= 4096)
+    (Left "journal row bounds are inconsistent")
+  pure (JournalRows table firstRow tableEnd slotStart slotEnd windows)
+
 bindColdFileService :: B.ByteString -> Either String ColdFileService
 bindColdFileService input = do
   elf <- E.parseElf input
@@ -185,7 +215,7 @@ bindColdFileService input = do
                     else JournalWriteProbe
               in (kind, "XM1_JOURNAL_WRITER_PAGE",
                 if kind == JournalStartupProbe || kind == JournalStartupControl then "XM1_JOURNAL_STARTUP_RECEIPT" else "XM1_JOURNAL_WRITER_RECEIPT", 0x1020,
-                if kind == JournalStartupProbe || kind == JournalStartupControl then 0x19e0 else 0x1040)
+                if kind == JournalStartupProbe || kind == JournalStartupControl then 0x18c0 else 0x1040)
             _ -> (JournalReadProbe, "XM1_JOURNAL_PROBE_PAGES", "XM1_JOURNAL_PROBE_RECEIPT", 8192, 8208)
       pages <- unique pagesName
       probeReceipt <- unique receiptName

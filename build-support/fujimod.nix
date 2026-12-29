@@ -40,8 +40,9 @@ let
     # completion before the first is acknowledged stops as an unsupported
     # overrun. The one-frame transfer clocks stay declared assumptions
     # (E-XM1-IMAGE-PIPELINE-EVENT-BOUNDARY-150); see the patch header.
-    # The exception-entry patch takes the ARMv7-R supervisor call exception,
-    # entry laws that are emulator premises from the architecture.
+    # The exception-entry patch takes the ARMv7-R supervisor call, undefined
+    # (UDF and disabled VFP) and PMSAv7 permission abort exceptions through one
+    # entry, whose laws are emulator premises from the architecture.
     patches = [
       ./fujimod-unicorn-context-align.patch
       ./fujimod-classified-watch.patch

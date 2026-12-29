@@ -7,7 +7,7 @@ p=private-data/scratch/OwnedPlainProgress/inputs/whole-root-startup-task60-trans
 ffboot=$i/ffboot.bin
 printf '%s  %s\n' ad1d8af850c1e01a935b6fe3b6e2dd57aa7953040de65faa6d828bee2b1c6971 "$ffboot" \
   9e49e1be2645a71f81843a4e8afc6dd1f8ec6da857c040993e7127d81e6622ec "$i/cold-display-sd.json" | sha256sum --strict -c > "$r/inputs.txt"
-sha256sum replacement/shim_check/G2Scan.hs "$s/inputs/x70view/function-ranges.json" >> "$r/inputs.txt"
+sha256sum replacement/shim_check/G2Scan.hs replacement/shim_check/Replacement/ShimCheck/ReferenceCensus.hs "$s/inputs/x70view/function-ranges.json" >> "$r/inputs.txt"
 # Rows: name entry low high kind. Entry extents are x70view function-ranges rows (55436fc85c); a word row
 # is the replaced word alone, with no entry excluded.
 cat > "$w/rows.txt" <<'ROWS'
@@ -59,10 +59,10 @@ IMAGES
   awk '$5=="entry" {print $2}' "$w/rows.txt"
   awk '$5=="word" {print $3}' "$w/rows.txt"
 } | while read -r a; do printf '%d\n' "$((a))"; done | sort -un > "$w/published.txt"
-cp "$w/rows.txt" "$w/images.txt" "$w/code.txt" "$w/published.txt" emulation/s2-bounds/run-census.sh emulation/s2-bounds/RowCensus.hs "$r/"
-ghc -XGHC2021 -Wall -Werror -O1 -ihost/firmware -outputdir "$w/build" -o "$w/g2scan" replacement/shim_check/G2Scan.hs > "$r/build.log" 2>&1 || { tail -n 30 "$r/build.log"; exit 1; }
+cp "$w/rows.txt" "$w/images.txt" "$w/code.txt" "$w/published.txt" emulation/s2-bounds/run-census.sh emulation/s2-bounds/RowCensus.hs emulation/s2-bounds/RowCensusRules.hs "$r/"
+ghc -XGHC2021 -Wall -Werror -O1 -ihost/firmware -ireplacement/shim_check -outputdir "$w/build" -o "$w/g2scan" replacement/shim_check/G2Scan.hs > "$r/build.log" 2>&1 || { tail -n 30 "$r/build.log"; exit 1; }
 "$w/g2scan" "$w/extents.txt" "$w/code.txt" "$w/images.txt" "$r/refs.tsv" | tee "$r/counts.txt"
-ghc -XGHC2021 -O1 -i/var/home/murph/Code/latent-image/bazel-bin/host -ihost -ihost/firmware -iemulation -ireplacement/startup_artifact \
+ghc -XGHC2021 -O1 -i/var/home/murph/Code/latent-image/bazel-bin/host -ihost -ihost/firmware -iemulation -iemulation/s2-bounds -ireplacement/startup_artifact \
   -outputdir "$w/build2" -o "$w/row-census" emulation/s2-bounds/RowCensus.hs >> "$r/build.log" 2>&1 || { tail -n 30 "$r/build.log"; exit 1; }
 "$w/row-census" "$w/rows.txt" "$r/refs.tsv" "$w/images.txt" "$w/code.txt" "$s/inputs/x70view/function-ranges.json" "$w/published.txt" > "$r/census.json"
 jq -c '{g2scan_rows, formations, total:(.references|length), hazards:([.references[]|select(.hazard)]|length),

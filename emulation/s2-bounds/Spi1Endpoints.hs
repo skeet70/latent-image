@@ -218,6 +218,7 @@ summary image chosen inputs pair = do
                 [ "transfers" .= object ["stock" .= length a, "owned" .= length b]
                 , "tasks" .= object ["stock" .= decoded (tasks a), "owned" .= decoded (tasks b)]
                 , "data_sequences_equal" .= (map dataOf a == map dataOf b)
+                , "data_first_difference" .= findIndex id (zipWith (/=) (map dataOf a) (map dataOf b))
                 , "store_sequences_equal" .= (map transferStores a == map transferStores b)
                 , "store_differences" .= take 16 differences
                 ]

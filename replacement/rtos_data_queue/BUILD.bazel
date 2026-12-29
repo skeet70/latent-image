@@ -15,7 +15,7 @@ _DATA = [
     "src/status.rs",
     "src/tests.rs",
     "src/timeout.rs",
-    "//replacement/rtos_layout:src/lib.rs",
+    "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs",
     "//replacement/rtos_reservation:src/lib.rs",
 ]
 
@@ -59,7 +59,7 @@ xm1_rust_staticlib(
 _FIXED_POOL_DATA = [
     "//replacement/rtos_fixed_pool:src/%s.rs" % module
     for module in ["admission", "create", "get", "id", "lib", "machine", "release", "status", "take", "teardown", "timeout"]
-] + ["//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs"]
+] + ["//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs"]
 
 # K2: loader A's data queues and fixed pools in one link over the stock scheduler, the K1 timer and the stock
 # wait helpers, the bodies in the bank behind veneers. Loader B stays stock. The controls refuse Task 59's
@@ -177,7 +177,7 @@ genrule(
     name = "layout-facts-build",
     srcs = [
         "native/layout-facts.rs",
-        "//replacement/rtos_layout:src/lib.rs",
+        "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs",
         "//replacement/rtos_reservation:src/lib.rs",
     ],
     outs = ["layout-facts-bin"],
