@@ -11,7 +11,7 @@
     .equ SOAK_TASK, 42              @ never created by stock; the class word 0x7cae40 puts it on core 0
     .equ SOAK_PRIORITY, 14          @ one above the idle tasks
     .equ SOAK_STACK_BYTES, 0x400
-    .equ PAIRS, 4096
+    .equ PAIRS, 20480             @ about 2.8 ms, longer than the 2.5 ms between interrupts
     .equ TICK_MS, 10
 
     .macro arm_function name
