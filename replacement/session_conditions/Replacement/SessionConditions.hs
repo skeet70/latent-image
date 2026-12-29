@@ -21,6 +21,7 @@ module Replacement.SessionConditions
   , readTable
   , planWindows
   , planJson
+  , windowsJson
   , captureName
   , loadPasses
   , decodePass
@@ -250,7 +251,11 @@ imageAddress :: Table -> Int -> Word32
 imageAddress table n = imagesBase table + imagesStride table * fromIntegral n
 
 planJson :: Table -> BL.ByteString
-planJson table = Aeson.encode (object ["windows" .= zipWith window [0 :: Int ..] (planWindows table)])
+planJson = windowsJson . planWindows
+
+-- | A read-ram plan of these windows.
+windowsJson :: [Window] -> BL.ByteString
+windowsJson windows = Aeson.encode (object ["windows" .= zipWith window [0 :: Int ..] windows])
   where
     window index w = object ["index" .= index, "address" .= hex8 (windowAddress w), "length" .= windowLength w, "purpose" .= windowPurpose w] :: Value
 
