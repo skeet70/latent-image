@@ -6,11 +6,15 @@ module VfpCensus
   , Unit (..)
   , Census (..)
   , readCensus
+  , refuseThumb
   , censusLines
   ) where
 
 import qualified A32
+import qualified ArmElf as ELF
+import Control.Monad (forM_)
 import Data.Bits (shiftR, (.&.))
+import qualified Data.ByteString as B
 import Data.List (sortOn)
 import Data.Ord (Down (..))
 import qualified Data.Set as S
@@ -31,15 +35,22 @@ data Unit = Unit String Word32 Word32
 -- | Units, and gates: entries whose direct-branch sites inside each root's closure are listed.
 data Census = Census [Unit] [Word32]
 
--- | Lines "NAME START END" for units and "gate ADDRESS" for gates (hex).
+-- | Lines "NAME START END" for units, "gate ADDRESS" for gates (hex) and "elf PATH" for the ELFs the units come from.
+-- Fails on an ELF that holds Thumb code.
 readCensus :: FilePath -> IO Census
 readCensus path = do
   rows <- map words . lines <$> readFile path
+  forM_ [file | ["elf", file] <- rows] $ \file ->
+    B.readFile file >>= either (fail . ((file ++ ": ") ++)) pure . (\bytes -> ELF.parseElf bytes >>= refuseThumb)
   pure (Census [Unit name (parse start) (parse end) | [name, start, end] <- rows] [parse at | ["gate", at] <- rows])
   where
     parse text = case readHex (dropWhile (`elem` ("0x" :: String)) text) of
       [(n, "")] -> n
       _ -> error ("bad hex " ++ text)
+
+-- | `floatingWord` reads A32 words.
+refuseThumb :: ELF.Elf -> Either String ()
+refuseThumb elf = maybe (Right ()) (\address -> Left ("Thumb code at " ++ hex address ++ ": the census reads A32 words")) (ELF.thumbCode elf)
 
 hex :: Word32 -> String
 hex value = "0x" ++ showHex value ""

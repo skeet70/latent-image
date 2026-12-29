@@ -36,8 +36,9 @@ applied() {
     if [[ -z $owned || $got == "$owned" ]]; then printf '{"start":%d,"bytes":%d}\n' "$start" "$bytes"; fi
   done | jq -s . > "$2"
 }
-# Executable sections of an ELF as "ELF:SECTION START END".
+# An ELF as "elf PATH", which the census refuses if it holds Thumb code, and its executable sections as "ELF:SECTION START END".
 sections() {
+  printf 'elf %s\n' "$1"
   llvm-objdump -h "$1" | awk -v elf="$(basename "$1" .elf)" '$1 ~ /^[0-9]+$/ && $NF == "TEXT" {
     size = strtonum("0x" $3); vma = strtonum("0x" $4); if (size > 0) printf "%s:%s 0x%x 0x%x\n", elf, $2, vma, vma + size }'
 }

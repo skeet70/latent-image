@@ -1,7 +1,9 @@
 module Main (main) where
 
+import qualified ArmElf as ELF
 import Control.Monad (unless)
 import Data.Bits (shiftR, (.&.), (.|.))
+import Data.Either (isLeft)
 import qualified Data.ByteString as B
 import qualified Data.Map.Strict as M
 import Data.Word (Word32)
@@ -27,6 +29,13 @@ main = do
       other =
         [ ("svc #0", 0xef000000), ("mcr p15, 0, r2, c13, c0, 2", 0xee0d2f50), ("mrc p14, 0, r0, c0, c5, 0", 0xee100e15)
         , ("udf", 0xe7f000f0), ("pld [r0]", 0xf5d0f000), ("bl", 0xeb000010), ("push {r4, lr}", 0xe92d4010) ]
+      image symbols = ELF.Elf 0 [] [] symbols B.empty
+      placed = ELF.InSection 1
+      arm = ELF.Symbol "$a" base 0 ELF.OtherSymbol placed
+      thumb =
+        [ ("a $t mapping symbol", [arm, ELF.Symbol "$t" (at 4) 0 ELF.OtherSymbol placed])
+        , ("a numbered $t mapping symbol", [arm, ELF.Symbol "$t.1" (at 4) 0 ELF.OtherSymbol placed])
+        , ("a function with bit 0 set", [arm, ELF.Symbol "f" (at 4 .|. 1) 4 ELF.FunctionSymbol placed]) ]
       -- root: push {r4, lr}; bl 3; pop {r4, pc}; 3: vpush {d8}; vpop {d8}; bx lr
       program = [0xe92d4010, bl 1 3, 0xe8bd8010, 0xed2d8b02, 0xecbd8b02, 0xe12fff1e]
       code = stockCode [(base, B.concat [B.pack [fromIntegral (w `shiftR` s) | s <- [0, 8, 16, 24]] | w <- program])] []
@@ -43,6 +52,8 @@ main = do
                  , "vfp_hit root 0x10010 0xecbd8b02 unit=callee chain= 0x10000 0x1000c"
                  , "vfp_gate root 0x1000c 0x10004"
                  , "vfp_unit callee 0x1000c 0x10018 words=2 reachable=2" ] ) ]
+        ++ [ (name ++ " is refused", isLeft (refuseThumb (image symbols))) | (name, symbols) <- thumb ]
+        ++ [ ("an ARM image is admitted", refuseThumb (image [arm]) == Right ()) ]
       failures = [name | (name, False) <- cases]
   mapM_ (putStrLn . ("FAIL " ++)) failures
   unless (null failures) exitFailure
