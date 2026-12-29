@@ -2697,11 +2697,9 @@ stageColdCore1Regions bootPath sysPath prefix twinPath = do
     (U.word32At owned (fromIntegral Layout.imageBase + 16)) twin
   writeColdStage bootPath sys owned [("cold-core1-regions-sd.json", withFields report twinFields)]
 
--- | The images the runtime-helper stages accept: provisional KD2, owned, and RT1a on it.
+-- | The image the runtime-helper stage accepts: provisional KD2, owned.
 runtimeHelperParents :: [String]
-runtimeHelperParents =
-  [ "6666a02117482a478b7dd23bf3bbc40aa4cefd6dd9ed797417fbe26571bfc2c8"
-  , "dba418830cc63277878754f590ecf31867dcda7dcd36caec4036e1e427ad0632" ]
+runtimeHelperParents = ["6666a02117482a478b7dd23bf3bbc40aa4cefd6dd9ed797417fbe26571bfc2c8"]
 
 -- | A stock image, its bytes, its contract and its linked runs.
 data HelperImage = HelperImage Helpers.Image B.ByteString Helpers.Contract [B.ByteString]
@@ -2714,15 +2712,15 @@ helperDataWords image = case image of
   Helpers.LoaderB -> []
 
 -- | RT1: runtime helpers over their stock extents, and the record's build id. The twin carries the record change alone.
-composeColdRuntimeHelpers :: B.ByteString -> [HelperImage] -> IO AppendStage
-composeColdRuntimeHelpers parent images = do
+composeColdRuntimeHelpers :: Helpers.Selection -> B.ByteString -> [HelperImage] -> IO AppendStage
+composeColdRuntimeHelpers selection parent images = do
   rows <- concat <$> forM images (\(HelperImage image stock contract linked) -> do
     H.ensure (sha stock == Helpers.contractStock contract && sha stock == helperImageDigest image)
       ("the runtime-helper stage requires the stock bytes of " ++ Helpers.imageName image)
     let interior = [(Helpers.branchAt found, Helpers.branchTarget found) | found <- Helpers.interiorBranches image contract parent
                      , (Helpers.branchAt found, Helpers.branchWord found) `notElem` helperDataWords image]
     H.ensure (null interior) ("the parent branches into a replaced helper: " ++ unwords [showHex at "" ++ "->" ++ showHex target "" | (at, target) <- take 16 interior])
-    checked (Helpers.replaceRuns image stock parent linked))
+    checked (Helpers.replaceRuns selection image contract stock parent linked))
   let header = atOffset parent Layout.imageBase (fromIntegral Layout.headerBytes)
       first = Layout.imageBase + Layout.headerBytes
       priorEnd = Layout.imageBase + U.word32At header 8
@@ -2756,8 +2754,8 @@ helperImageDigest image = case image of
 -- | The files of one stock image: itself, its contract and the prefix of its linked `PREFIX-<run>.bin`.
 data HelperFiles = HelperFiles {stockFile :: FilePath, contractFile :: FilePath, runPrefix :: FilePath}
 
-stageColdRuntimeHelpers :: FilePath -> FilePath -> FilePath -> [(Helpers.Image, HelperFiles)] -> Maybe FilePath -> IO ()
-stageColdRuntimeHelpers reportName bootPath sysPath sources twinPath = do
+stageColdRuntimeHelpers :: Helpers.Selection -> FilePath -> FilePath -> [(Helpers.Image, HelperFiles)] -> Maybe FilePath -> IO ()
+stageColdRuntimeHelpers selection bootPath sysPath sources twinPath = do
   parent <- H.readRegular 0x2000000 bootPath
   sys <- H.readRegular 4096 sysPath
   images <- forM sources $ \(image, files) ->
@@ -2766,10 +2764,12 @@ stageColdRuntimeHelpers reportName bootPath sysPath sources twinPath = do
       <*> mapM (\(Helpers.Run name extent) -> H.readRegular (Helpers.extentBytes extent) (runPrefix files ++ "-" ++ name ++ ".bin")) (Helpers.runs image)
   H.ensure (sha parent `elem` runtimeHelperParents && sha sys == coldSysDigest) "the stage requires an admitted parent FFBOOT and FFSYS"
   checked (Guards.guardsPublished parent)
-  AppendStage owned twin report <- composeColdRuntimeHelpers parent images
+  AppendStage owned twin report <- composeColdRuntimeHelpers selection parent images
   twinFields <- writeStageTwin parent twinPath (U.word32At parent (fromIntegral Layout.imageBase + 16))
     (U.word32At owned (fromIntegral Layout.imageBase + 16)) twin
-  writeColdStage bootPath sys owned [(reportName, withFields report twinFields)]
+  writeColdStage bootPath sys owned [("cold-runtime-helpers-sd.json", withFields report (("stock_helpers" .= map kept images) : twinFields))]
+  where
+    kept (HelperImage image _ contract _) = object ["image" .= Helpers.imageName image, "helpers" .= map Helpers.helperSymbol (Helpers.keptStock selection contract)]
 
 -- | Closes stock's operation log in an owned FFBOOT and its full stock twin. `composeColdWitness` copies the record's
 -- build id into the witness block, so this stage precedes it.
@@ -3222,11 +3222,11 @@ main = getArgs >>= \args -> case args of
     stageColdJournalTable OverBudgetControl parentBoot parentSys elf manifests
   ["cold-core1-regions", parentBoot, parentSys, prefix] -> stageColdCore1Regions parentBoot parentSys prefix Nothing
   ["cold-core1-regions", parentBoot, parentSys, prefix, twin] -> stageColdCore1Regions parentBoot parentSys prefix (Just twin)
-  "cold-runtime-helpers" : parentBoot : parentSys : image4 : contract : prefix : twin | length twin <= 1 ->
-    stageColdRuntimeHelpers "cold-runtime-helpers-sd.json" parentBoot parentSys [(Helpers.Image4, HelperFiles image4 contract prefix)] (listToMaybe twin)
-  "cold-loader-helpers" : parentBoot : parentSys : loaderA : contractA : prefixA : loaderB : contractB : prefixB : twin | length twin <= 1 ->
-    stageColdRuntimeHelpers "cold-loader-helpers-sd.json" parentBoot parentSys
-      [(Helpers.LoaderA, HelperFiles loaderA contractA prefixA), (Helpers.LoaderB, HelperFiles loaderB contractB prefixB)] (listToMaybe twin)
+  "cold-runtime-helpers" : helpers : parentBoot : parentSys : image4 : contract4 : prefix4 : loaderA : contractA : prefixA : loaderB : contractB : prefixB : twin
+    | length twin <= 1, Just selection <- lookup helpers [("all", Helpers.EveryHelper), ("without-early", Helpers.WithoutEarlyHelpers)] ->
+      stageColdRuntimeHelpers selection parentBoot parentSys
+        [ (Helpers.Image4, HelperFiles image4 contract4 prefix4), (Helpers.LoaderA, HelperFiles loaderA contractA prefixA)
+        , (Helpers.LoaderB, HelperFiles loaderB contractB prefixB) ] (listToMaybe twin)
   ["cold-log-closed", parentBoot, parentSys, twin] -> stageColdLogClosed parentBoot parentSys twin
   ["cold-service-update", oldElf, newElf, parentBoot, parentSys, twin] -> stageColdServiceUpdate oldElf newElf parentBoot parentSys twin
   ["cold-waits", prefix, tables, parentBoot, parentSys] -> stageColdWaits prefix tables parentBoot parentSys
@@ -3305,8 +3305,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-nand-guards (none | nand | nand-backup) PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-nand-guards-control (write-pages | write-pages-dma | write-transfer | erase-block | erase-repeated | map-erase) GUARDED_FFBOOT GUARDED_FFSYS"
       ,"       stage-root-telemetry cold-core1-regions PARENT_FFBOOT PARENT_FFSYS CORE1_REGIONS_A_PREFIX [TWIN_FFBOOT]"
-      ,"       stage-root-telemetry cold-runtime-helpers PARENT_FFBOOT PARENT_FFSYS IMAGE4 CONTRACT IMAGE4_INTEGER_PREFIX [TWIN_FFBOOT]"
-      ,"       stage-root-telemetry cold-loader-helpers PARENT_FFBOOT PARENT_FFSYS LOADER_A CONTRACT_A LOADER_A_PREFIX LOADER_B CONTRACT_B LOADER_B_PREFIX [TWIN_FFBOOT]"
+      ,"       stage-root-telemetry cold-runtime-helpers (all | without-early) PARENT_FFBOOT PARENT_FFSYS IMAGE4 CONTRACT4 IMAGE4_INTEGER_PREFIX LOADER_A CONTRACT_A LOADER_A_PREFIX LOADER_B CONTRACT_B LOADER_B_PREFIX [TWIN_FFBOOT]"
       ,"       stage-root-telemetry (cold-file-service | cold-journal-read-probe | cold-journal-write-probe) PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF"
       ,"       stage-root-telemetry cold-journal-startup-probe PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
       ,"       stage-root-telemetry cold-journal-startup-workers PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"

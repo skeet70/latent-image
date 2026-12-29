@@ -9,7 +9,7 @@
     { "symbol": "xm1_rt_loader_fill", "extents": [["0x00043550", "0x0004357c"]] },
     { "symbol": "xm1_rt_loader_copy", "extents": [["0x0004357c", "0x000435ac"], ["0x000435e0", "0x00043604"]], "stores": "cached-copy-by-words" },
     { "symbol": "xm1_rt_loader_compare", "extents": [["0x000435ac", "0x000435e0"]] },
-    { "symbol": "xm1_rt_loader_uidiv", "extents": [["0x0004d978", "0x0004da6c"]], "registers": { "r1": "divide-scratch", "r2": "divide-scratch", "r3": "divide-scratch", "cpsr": "divide-flags" } },
-    { "symbol": "xm1_rt_loader_uidivmod", "extents": [["0x0004da6c", "0x0004da8c"]], "registers": { "cpsr": "divide-flags" } }
+    { "symbol": "xm1_rt_loader_uidiv", "extents": [["0x0004d978", "0x0004da6c"]], "first_call": "before-first-tick", "registers": { "r1": "divide-scratch", "r2": "divide-scratch", "r3": "divide-scratch", "cpsr": "divide-flags" } },
+    { "symbol": "xm1_rt_loader_uidivmod", "extents": [["0x0004da6c", "0x0004da8c"]], "first_call": "before-first-tick", "registers": { "cpsr": "divide-flags" } }
   ]
 }
