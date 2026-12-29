@@ -3344,12 +3344,12 @@ stageColdHelperCheck bootPath sysPath prefix = do
         | (at, old, new) <- rows, offset <- [0, 4 .. B.length new - 4]]
       ++ [Guards.Change at (word at) new | (at, new) <- table])) bootPath sysPath bootPath
 
--- | Replaces a checked image's witness by a later link. Each prefix names the runs of `witness-check-runs`, each bank
--- `witness-spin-bank.bin`.
+-- | Replaces a checked image's witness by a later link, each given by the prefixes of `witness-check-runs` and
+-- `witness-spin-runs`.
 stageColdWitnessUpdate :: (FilePath, FilePath) -> (FilePath, FilePath) -> FilePath -> FilePath -> FilePath -> IO ()
 stageColdWitnessUpdate oldPaths newPaths bootPath sysPath twinPath = do
-  let link (prefix, bank) = (++) <$> forM [minBound .. maxBound] (\part -> H.readRegular (fromIntegral (Check.runSpace part)) (prefix ++ "-" ++ Check.runName part ++ ".bin"))
-        <*> ((: []) <$> H.readRegular 0x800 bank)
+  let link (check, spin) = (++) <$> forM [minBound .. maxBound] (\part -> H.readRegular (fromIntegral (Check.runSpace part)) (check ++ "-" ++ Check.runName part ++ ".bin"))
+        <*> forM Check.spinRuns (\(name, _, space) -> H.readRegular (fromIntegral space) (spin ++ "-" ++ name ++ ".bin"))
       digests runs = [object ["start" .= start, "bytes" .= B.length bytes, "sha256" .= sha bytes] | ((start, _), bytes) <- zip Check.witnessSpaces runs]
   old <- link oldPaths
   new <- link newPaths
@@ -3760,7 +3760,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-held-loops PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-helper-check PARENT_FFBOOT PARENT_FFSYS WITNESS_CHECK_PREFIX"
       ,"       stage-root-telemetry lamp-frames FFBOOT"
-      ,"       stage-root-telemetry cold-witness-update OLD_CHECK_PREFIX OLD_SPIN_BANK NEW_CHECK_PREFIX NEW_SPIN_BANK CHECKED_FFBOOT CHECKED_FFSYS STOCK_ROLE_FFBOOT"
+      ,"       stage-root-telemetry cold-witness-update OLD_CHECK_PREFIX OLD_SPIN_PREFIX NEW_CHECK_PREFIX NEW_SPIN_PREFIX CHECKED_FFBOOT CHECKED_FFSYS STOCK_ROLE_FFBOOT"
       ,"       stage-root-telemetry cold-helper-check-control (loader-a-compare LOADER_A_MUTANTS_MEMORY_RUN | probe-without-it | probe-svc) CHECKED_FFBOOT CHECKED_FFSYS"
       ,"       stage-root-telemetry cold-nand-guards (none | nand | nand-backup) PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-nand-guards-control (write-pages | write-pages-dma | write-transfer | erase-block | erase-repeated | map-erase | fifo-control) GUARDED_FFBOOT GUARDED_FFSYS"

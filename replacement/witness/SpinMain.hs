@@ -202,7 +202,11 @@ wanted row = case (rowHeld row, rowRelease row) of
           CriticalPair -> [("site", "critical pair")]
           _ -> [("site", "IRQ vector")]
         ++ [("record_class", "3") | (0x4004f118, 3) `elem` rowSpr row]
-        ++ [("record_pc", "0xb28100") | (0x4004f118, 3) `elem` rowSpr row]
+        ++ [("record_pc", if thumbStatus `elem` rowSpr row then "0xb28100 Thumb" else "0xb28100") | (0x4004f118, 3) `elem` rowSpr row]
+
+-- | Domain A's record with a Thumb status word.
+thumbStatus :: (Word32, Word32)
+thumbStatus = (0x4004f118 + 0x38, 0x73)
 
 rows :: [(String, Row)]
 rows =
@@ -213,6 +217,7 @@ rows =
   ]
     ++ [(show site ++ "-free", Row site Core0 0 Held [] Owned) | site <- [minBound .. maxBound]]
     ++ [ ("Vector-core1-abort", Row Vector Core0 0x12 Held [(0x4004f118, 3), (0x4004f118 + 0x40, 0xb28100)] Owned)
+       , ("Vector-core1-thumb-abort", Row Vector Core0 0x12 Held [(0x4004f118, 3), thumbStatus, (0x4004f118 + 0x40, 0xb28100)] Owned)
        , ("Acquire-core1-holder", Row Acquire Core0 1 (FreedAt 230) [(0x400e4580, 1)] Owned)
        , ("CriticalPair-core1-gated", Row CriticalPair Core1 0x11 Held [] Owned)
        , ("CriticalPair-core1-gated-free", Row CriticalPair Core1 0 Held [] Owned)
