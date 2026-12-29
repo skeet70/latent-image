@@ -1,6 +1,6 @@
 {
   "unit": "runtime_helpers",
-  "summary": "Image 4's string, memory, decimal and integer-divide helpers.",
+  "summary": "Image 4's string, memory, decimal and integer-divide helpers, and both loaders' memory and unsigned-divide helpers.",
   "classification": "linked",
   "rows": [
     {
@@ -64,6 +64,72 @@
           ],
           "contract": "replacement/runtime_helpers/image4-integer.ld",
           "requirement": "A 32-bit divide by zero branches to loader A's trap at 0x43614."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "runtime_helpers-loader-stock-entry",
+      "shim": "Naked bodies at both loaders' stock helper entries that keep each stock twin's scratch registers and flags",
+      "kind": "veneer or carrier at a stock address",
+      "other_side": "every stock caller in both loaders and in the images that call loader A",
+      "owned": "no",
+      "removal": "every stock caller is owned, and owned callers use the compiler's own helpers",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/runtime_helpers:loader-a",
+          "kind": "export",
+          "symbols": [
+            "xm1_rt_loader_compare",
+            "xm1_rt_loader_copy",
+            "xm1_rt_loader_copy_bytes",
+            "xm1_rt_loader_copy_tail",
+            "xm1_rt_loader_fill",
+            "xm1_rt_loader_uidiv",
+            "xm1_rt_loader_uidiv_by_zero",
+            "xm1_rt_loader_uidivmod"
+          ],
+          "contract": "replacement/runtime_helpers/loader-a.json",
+          "requirement": "Each entry stays at its stock address with its stock register contract."
+        },
+        {
+          "image": "//replacement/runtime_helpers:loader-a",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_stock_div0"
+          ],
+          "contract": "replacement/runtime_helpers/loader-a.ld",
+          "requirement": "A divide by zero branches to the loader's own trap at 0x43614."
+        },
+        {
+          "image": "//replacement/runtime_helpers:loader-b",
+          "kind": "export",
+          "symbols": [
+            "xm1_rt_loader_compare",
+            "xm1_rt_loader_copy",
+            "xm1_rt_loader_copy_bytes",
+            "xm1_rt_loader_copy_tail",
+            "xm1_rt_loader_fill",
+            "xm1_rt_loader_uidiv",
+            "xm1_rt_loader_uidiv_by_zero",
+            "xm1_rt_loader_uidivmod"
+          ],
+          "contract": "replacement/runtime_helpers/loader-b.json",
+          "requirement": "Each entry stays at its stock address with its stock register contract."
+        },
+        {
+          "image": "//replacement/runtime_helpers:loader-b",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_stock_div0"
+          ],
+          "contract": "replacement/runtime_helpers/loader-b.ld",
+          "requirement": "A divide by zero branches to the loader's own trap at 0xd3614."
         }
       ],
       "predicates": {

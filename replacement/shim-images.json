@@ -2628,6 +2628,40 @@
       "expected_sha256": "08cb8de1e05a4813803a53a8e059d60a15750f441b8104ce666c6fb2cc854327"
     },
     {
+      "id": "//replacement/runtime_helpers:loader-a",
+      "elf": "replacement/runtime_helpers/loader-a.elf",
+      "units": [
+        "runtime_helpers"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/runtime_helpers/loader-a.json",
+        "replacement/runtime_helpers/loader-a.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_stock_div0"
+      ],
+      "expected_sha256": "218665c31a64aafcb56d43ad30b10fe68c6e87133d4505eb809be3c8e6cb4c03"
+    },
+    {
+      "id": "//replacement/runtime_helpers:loader-b",
+      "elf": "replacement/runtime_helpers/loader-b.elf",
+      "units": [
+        "runtime_helpers"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/runtime_helpers/loader-b.json",
+        "replacement/runtime_helpers/loader-b.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_stock_div0"
+      ],
+      "expected_sha256": "546255c4c6996a7ba53b5ae27e2cdc74f2a5420d3a519132ce0351f3c410c383"
+    },
+    {
       "id": "//replacement/task_storage:task-storage-image",
       "elf": "replacement/task_storage/task-storage-image.elf",
       "units": [

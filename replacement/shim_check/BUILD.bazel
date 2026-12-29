@@ -59,6 +59,8 @@ filegroup(
         "//replacement/rtos_platform:platform-a.elf",
         "//replacement/rtos_platform:platform-b.elf",
         "//replacement/runtime_helpers:image4-integer.elf",
+        "//replacement/runtime_helpers:loader-a.elf",
+        "//replacement/runtime_helpers:loader-b.elf",
         "//replacement/saclac:saclac-image.elf",
         "//replacement/save:save-owned.elf",
         "//replacement/save_file_machine:save-file-machine-image.elf",
