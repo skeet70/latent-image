@@ -24,6 +24,7 @@ usage = unlines
   [ "usage: build-sd-ram-image FFLZD build OFFICIAL_DAT [--candidate DAT] PRIVATE_DATA_SUBDIRECTORY"
   , "       build-sd-ram-image FFLZD compare-fujimod OFFICIAL_DAT FUJIMOD_FFBOOT FUJIMOD_FFSYS PRIVATE_DATA_SUBDIRECTORY"
   , "       build-sd-ram-image FFLZD compare-ram FFBOOT RAM_DUMP FUNCTION_RANGES_TSV OUTPUT_JSON [BANK_SECTIONS]"
+  , "       build-sd-ram-image FFLZD add-failure-codes PARENT_FFBOOT RECORD_FAILURE_BIN [--force 1..5] PRIVATE_DATA_SUBDIRECTORY"
   ]
 
 privateOutput :: FilePath -> IO FilePath
@@ -73,7 +74,7 @@ build decoder officialPath candidatePath outArg = do
         , "input_changed_components" .= map show (admittedChanged admitted)
         , "ffboot" .= object ["bytes" .= B.length ffboot, "sha256" .= bootDigest]
         , "ffsys" .= object ["bytes" .= B.length ffsys, "sha256" .= sysDigest]
-        , "patches" .= [object ["address" .= hexWord (patchAddress p), "before" .= hexWord (patchBefore p), "after" .= hexWord (patchAfter p), "purpose" .= show (patchPurpose p)] | p <- imagePatches image]
+        , "patches" .= map patchValue (imagePatches image)
         , "regions" .= regions
         , "bank_record" .= fmap (\bank -> object
             [ "load" .= hexWord (bankLoad bank), "bytes" .= bankLength bank, "crc32" .= hexWord (bankCrc bank)
@@ -167,12 +168,42 @@ compareRam imagePath ramPath rangesPath outPath sectionsPath = do
   putStrLn (show total ++ " differing bytes; " ++ show (length differing) ++ " of " ++ show (length ranges) ++ " code ranges differ")
   unless intact (H.failH "code bytes differ from the image")
 
+-- | Adds the first record's failure codes to a staged `ffboot.bin`; `ffsys.bin` is unchanged by it.
+failureCodes :: FilePath -> FilePath -> Maybe RecordFailure -> FilePath -> IO ()
+failureCodes parentPath routinePath forced outArg = do
+  parent <- H.readRegular (32*1024*1024) =<< resolve parentPath
+  routineBytes <- H.readRegular 4096 =<< resolve routinePath
+  routine <- either H.failH pure (failureRoutine routineBytes)
+  admitStockRecord parent
+  image <- addFailureCodes routine forced parent
+  output <- privateOutput outArg
+  digests <- mapM H.sha256 [parent, routineBytes, image]
+  B.writeFile (output </> "ffboot.bin") image
+  BL.writeFile (output </> "manifest.json") (encode (object
+    [ "schema" .= (1 :: Int)
+    , "parent_sha256" .= (digests !! 0), "routine_sha256" .= (digests !! 1), "ffboot_sha256" .= (digests !! 2)
+    , "forced_failure" .= fmap show forced
+    , "patches" .= map patchValue (failurePatches ++ maybe [] (pure . forcedFailurePatch) forced)
+    ]) <> "\n")
+  putStrLn (output </> "ffboot.bin" ++ ": " ++ show (B.length image) ++ " bytes, sha256 " ++ digests !! 2)
+  putStrLn "No camera, card or USB I/O was performed."
+
+blinkCount :: String -> IO RecordFailure
+blinkCount text = case lookup text (zip (map show [1 :: Int ..]) [minBound .. maxBound]) of
+  Just failure -> pure failure
+  Nothing -> H.failH usage
+
+patchValue :: Patch -> Value
+patchValue p = object ["address" .= hexWord (patchAddress p), "before" .= hexWord (patchBefore p), "after" .= hexWord (patchAfter p), "purpose" .= show (patchPurpose p)]
+
 run :: [String] -> IO ()
 run (decoder:"build":official:"--candidate":candidate:[output]) = build (DecoderExecutable decoder) official (Just candidate) output
 run [decoder,"build",official,output] = build (DecoderExecutable decoder) official Nothing output
 run [decoder,"compare-fujimod",official,ffboot,ffsys,output] = compareFujimod (DecoderExecutable decoder) official ffboot ffsys output
 run [_,"compare-ram",image,ram,ranges,output] = compareRam image ram ranges output Nothing
 run [_,"compare-ram",image,ram,ranges,output,sections] = compareRam image ram ranges output (Just sections)
+run [_,"add-failure-codes",parent,routine,output] = failureCodes parent routine Nothing output
+run [_,"add-failure-codes",parent,routine,"--force",count,output] = blinkCount count >>= \failure -> failureCodes parent routine (Just failure) output
 run _ = H.failH usage
 
 main :: IO ()

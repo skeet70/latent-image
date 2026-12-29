@@ -48,6 +48,27 @@ Production mechanism bytes (byte-read against the review's `ffboot-vs-stock-cmp.
 
 Refusals. The input is admitted only when it differs from the official DAT in nothing but the main checksum word and the media windows of: boot records `[0x40000,0x80000)`, loader A and B windows, image 4 and 5 windows and the plain-image window (from the official table) and the bank record window `[0x900000,0xa60000)` (`replacement/fixed_image/layout.json`). Header, restore lists and length must be equal. The candidate's own boot records are admitted but not used: (a0) runs the stock record. The plain image runs from the RAM image's placement: image 4's plain-image loader `0x6a9844` reads segment 6 from NAND only when the preloaded-flag getter `0x657184` returns 0, and with the flag set (`0x6a98b8`) only advances its load cursor through `0x73b924` (byte-read, `lz/id4.dis`). The composed bank's staging changes plain-image bytes (4 in logical block 47, the first at media `0x5f815c`, and 12 in block 48). A non-erased bank window must hold a fixed-image record passing the checks of `replacement/first_stage/fixed_image.rs` (magic, load at the layout's `imageBase`, length, BSS bounds up to `imageLimit`, CRC-32 over the body, erased tail), must lie inside image-4 BSS, and image 4 must carry every `reservationPublications` word (`Record.hs`), including the clamp at `0x69ce18`/`0x69ce1c` without which image 4's mode-1 BSS clear zeroes the bank. `//recovery:sd-ram-image-tests` checks those record bounds at the current layout. The build id is recorded, not checked: (a0) has no owned first stage to compare it with. Every patch checks its preimage.
 
+### 1.1 Failure codes for the first boot record
+
+```sh
+bazel-bin/recovery/build-sd-ram-image bazel-bin/lz/fflzd add-failure-codes PARENT_FFBOOT bazel-bin/replacement/record_failure/record-failure.bin [--force 1..5] PRIVATE_DATA_SUBDIRECTORY
+```
+
+The option adds `//replacement/record_failure` to a staged `ffboot.bin`, at `0x6000`, and points the record's five failure branches at it. It refuses a parent whose `[0,0x40000)` is not the stock records with the SD patches above. `ffsys.bin` stays the parent's. `--force` also makes the record take one branch, for tests.
+
+| Blinks | Address | Before | After | Fires when |
+| ---: | --- | --- | --- | --- |
+| 1 | `0x1f14` | `0xebffffb3` `bl 0x1de8` | `0xea001039` `b 0x6000` | the NAND set-up fails |
+| 2 | `0x1f54` | `0xebffffa3` `bl 0x1de8` | `0xea00102a` `b 0x6004` | the bad-block scan fails |
+| 3 | `0x1f8c` | `0xebffff95` `bl 0x1de8` | `0xea00101d` `b 0x6008` | the trailer read or its `0xaaaa` check fails |
+| 4 | `0x1fd4` | `0xebffff83` `bl 0x1de8` | `0xea00100c` `b 0x600c` | never on SD: its status is 0 with the image-4 decode skipped at `0x1d5c` |
+| 5 | `0x2028` | `0x0afffff8` `beq 0x2010` | `0x0a000ff8` `beq 0x6010` | core 1 has not finished its record 2 s after core 0 starts waiting |
+
+- Stock's `0x1de8` drives all pads low, drops the power hold and leaves the core in a loop. The routine keeps the hold and blinks the green lamp: 0.25 s on, 0.25 s off, 1.75 s between groups.
+- It reads clock-chip register `0x60` every 100 ms with record 2's own register sequence. Bit 0 set is the POWER switch's off level (byte-read, image 4's callback `0x6a00a8`; not observed on a body at this stage of the boot). After 2 s off it turns the lamp off and drops the hold. A read that times out or returns `0xff` counts as no reading.
+- Core 1 uses the same serial link in record 2, so the routine leaves it alone until `0x40020004` clears or 2 s pass.
+- An endless wait inside the stock NAND, serial or converter code still has no code: the lamp stays lit.
+
 ## 2. Self-check (byte-read, run `20261205T164710Z-sd-ram-image-self-check` at `ed01a077d`)
 
 `compare-fujimod` on the official DAT with FujiMod's files from `private-data/firmware/fujimod-recovery-x-m1-1.50-9d934523/`:
