@@ -20,6 +20,7 @@ import qualified Emulation.InterfaceInitializer as I
 import qualified Emulation.LoaderPrefixWitness as P
 import qualified Emulation.PrimaryInitializerSource as PS
 import Numeric (showHex)
+import Replacement.RuntimeHelpers.LongDivide (LongDivide (..), divideLength, divideStart, installedDivide)
 import Replacement.StartupArtifact.StackBounds
 import Replacement.StartupArtifact.Types (Guest (..), Span (..), Target (Image4))
 import qualified StockStack as SS
@@ -105,26 +106,22 @@ main = do
                              : [(pc, SS.CallbackSite commitCallbacks SS.DeclaredTargetsClosed) | pc <- commitSites]
                              ++ [(pc, SS.CallbackSite isrCallbacks SS.DeclaredTargetsClosed) | pc <- isrSites])
   indirect <- either fail pure (indirectTargetsOf segments carriers cleared slots declared)
-  -- The 64-bit divide wrappers 0x89bed0 (unsigned) and 0x89be8c (signed) return through an lr reloaded
-  -- from their frame, which the walker does not resolve: each reserves 16 bytes (`sub sp, sp, #8;
-  -- push {sp, lr}`) and calls its quotient-remainder body, 0x89bf50 and 0x89bf0c; the zero-divisor arm
-  -- branches to the `bx lr` at 0x89bf90.
-  let divideWords =
-        [ (0x89bed8,0x1a000004), (0x89beec,0xea000027), (0x89bef0,0xe24dd008), (0x89bef4,0xe92d6000)
-        , (0x89bef8,0xeb000014), (0x89befc,0xe59de004), (0x89bf00,0xe28dd008), (0x89bf04,0xe8bd000c)
-        , (0x89bf08,0xe12fff1e), (0x89bf50,0xe92d43f8), (0x89bf64,0xeb000146), (0x89bf74,0xe59d3020)
-        , (0x89bf84,0xe88300c0), (0x89bf88,0xe8bd43f8), (0x89bf8c,0xe12fff1e), (0x89bf90,0xe12fff1e)
-        , (0x89be94,0x1a000006), (0x89beb0,0xea000036), (0x89beb4,0xe24dd008), (0x89beb8,0xe92d6000)
-        , (0x89bebc,0xeb000012), (0x89bec0,0xe59de004), (0x89bec4,0xe28dd008), (0x89bec8,0xe8bd000c)
-        , (0x89becc,0xe12fff1e), (0x89bf0c,0xe92d43f8) ]
-  unless (all (\(pc, expected) -> SS.codeWord code pc == Just expected) divideWords) (fail "divide wrapper words changed")
   let returning = indirect {SS.excludeFatalReports = True}
-      bodyDepth body = case SS.stockDepth code (SS.Supplied M.empty) returning switchModel body of
-        Right report -> let SS.StackDepth child = SS.reportDepth report in pure (16 + child)
-        Left refusal -> fail ("divide body " ++ show body ++ ": " ++ show refusal)
-  divider <- bodyDepth 0x89bf50
-  signedDivider <- bodyDepth 0x89bf0c
-  let supplied = SS.Supplied (M.fromList [(0x89bed0, SS.StackDepth divider), (0x89be8c, SS.StackDepth signedDivider)])
+      -- Bytes the unsigned 64-bit divide 0x89bed0 and the signed one 0x89be8c reserve in an image, 0x89bed0 first.
+      -- Stock's return through an lr reloaded from their frame, which the walker does not resolve: each reserves 16
+      -- bytes (`sub sp, sp, #8; push {sp, lr}`) and calls its quotient-remainder body, 0x89bf50 and 0x89bf0c; the
+      -- zero-divisor arm branches to the `bx lr` at 0x89bf90.
+      divideDepths file walked = do
+        body <- either fail pure (installedDivide (extent (fromIntegral divideStart) divideLength file))
+        let depthAt reserved entry = case SS.stockDepth walked (SS.Supplied M.empty) returning switchModel entry of
+              Right report -> let SS.StackDepth child = SS.reportDepth report in pure (reserved + child)
+              Left refusal -> fail ("64-bit divide " ++ hex entry ++ ": " ++ show refusal)
+        case body of
+          StockDivide -> (,) <$> depthAt 16 0x89bf50 <*> depthAt 16 0x89bf0c
+          OwnedDivide -> (,) <$> depthAt 0 0x89bed0 <*> depthAt 0 0x89be8c
+      suppliedDepths (unsigned, signed) = M.fromList [(0x89bed0, SS.StackDepth unsigned), (0x89be8c, SS.StackDepth signed)]
+  (divider, signedDivider) <- divideDepths stock code
+  let supplied = SS.Supplied (suppliedDepths (divider, signedDivider))
       walk targets entry = SS.stockDepth code supplied targets switchModel entry
       stockRows targets = [describe name entry (walk targets entry) | (name, entry) <- stockEntries]
         ++ [describe "commit_callback" entry (walk targets entry) | entry <- commitCallbacks]
@@ -169,7 +166,8 @@ main = do
       composed = foldl stockWord owned stockSites
       ownedSegments = [Segment (fromIntegral base) (extent base bytes composed) | (base, bytes) <- [(0x40000, 0x20000), (0xd0000, 0x20000), (0x61c000, 0x400), (0x61c400, 0x282800), (0xaca400, 0x127600), (0xbf1a00, 0x4f1e60), (0x1100000, 0x360000)]]
       ownedCode = stockCodeOf ownedSegments (carriers ++ displayCarriers)
-      composedWalk entry = SS.stockDepth ownedCode (SS.Supplied (M.union published (let SS.Supplied m = supplied in m))) returning switchModel entry
+  composedDivides <- suppliedDepths <$> divideDepths composed ownedCode
+  let composedWalk entry = SS.stockDepth ownedCode (SS.Supplied (M.union published composedDivides)) returning switchModel entry
       composedBounds = [(address, bytes) | address <- retained, Right report <- [composedWalk address], let SS.StackDepth bytes = SS.reportDepth report]
       composedTable = J.object
         [ "schema" J..= (1 :: Int), "retained_reserve" J..= J.Null

@@ -22,7 +22,8 @@ import Emulation.Sha256 (sha256, sha256Hex)
 import FujiAF.Host (failH)
 import Replacement.RuntimeHelpers.Cases
 import Replacement.RuntimeHelpers.Contract
-import Replacement.RuntimeHelpers.CopyRoutine (CopyRoutine (..), copyLength, copyStart, decodedAccesses, installedCopy, stockCopy)
+import Replacement.RuntimeHelpers.CopyRoutine (CopyAccess (..), CopyRoutine (..), copyLength, copyStart, copySteps, decodedAccesses, installedCopy, ownedCopy, stockCopy)
+import Replacement.RuntimeHelpers.LongDivide (LongDivide (..), divideLength, divideStart, installedDivide)
 import Replacement.RuntimeHelpers.Cost (Cost (..))
 import System.Directory (createDirectoryIfMissing, makeAbsolute, removeDirectoryRecursive)
 import System.Environment (getArgs)
@@ -111,6 +112,8 @@ main = do
   let stockCopyBytes = sliceOf (imageBase Image4) stockImage (Extent copyStart (copyStart + fromIntegral copyLength))
   unless (image /= Image4 || (installedCopy stockCopyBytes == Right stockCopy && decodedAccesses stockCopyBytes == (copyLoads stockCopy, copyStores stockCopy)))
     (failH "stock's byte copy differs from its declaration")
+  unless (image /= Image4 || installedDivide (sliceOf (imageBase Image4) stockImage (Extent divideStart (divideStart + fromIntegral divideLength))) == Right StockDivide)
+    (failH "stock's 64-bit divide differs from its declaration")
   unless (hexDigest loader == "21366ffff7cebc6176b8a8125bf3a9974835a51070a58ea325f7eed8aabd8882") (failH "loader A is not the pinned X-M1 1.50 loader")
   forM_ (owned ++ mutant) $ \(run, bytes) ->
     unless (B.length bytes == extentBytes (runExtent run)) (failH ("linked run " ++ runName run ++ " does not span its extents"))
@@ -140,7 +143,7 @@ main = do
       observed <- forM roles $ \(role, bytes, starts) -> observe runner (directory </> role) (code helper bytes starts) (helperEntry helper) some
       judged <- case observed of
         [stock, subject, seeded] -> forM (zip some (zip3 stock subject seeded)) $ \((index, call), (s, o, m)) ->
-          evaluated (Outcome index call (judge helper call s o ++ costErrors call s o) (not (null (judge helper call s m))) (measure s) (measure o))
+          evaluated (Outcome index call (judge helper call s o ++ costErrors call s o ++ stepErrors call s o) (not (null (judge helper call s m))) (measure s) (measure o))
         _ -> failH "a role is missing"
       removeDirectoryRecursive directory
       pure judged)
@@ -322,6 +325,16 @@ stackDepth :: NativeObservation -> Word32
 stackDepth observation = case sort [place' | (place', _, _) <- orderedStores observation, onStack place'] of
   [] -> 0
   lowest : _ -> stackTop - lowest
+
+-- | Stores of a copy other than its routine's declared steps make.
+stepErrors :: Call -> NativeObservation -> NativeObservation -> [String]
+stepErrors call stock owned = case (callHelper call, callArguments call) of
+  ("xm1_rt_copy_bytes", [to, from, count]) ->
+    [ "declared steps of the " ++ role ++ " copy"
+    | (role, routine, observation) <- [("stock", stockCopy, stock), ("owned", ownedCopy, owned)]
+    , let widths = map (fromIntegral . accessWidth . snd) (copySteps routine to from count)
+    , [(place', bytes) | (place', bytes, _) <- visibleStores observation] /= zip (scanl (+) to widths) widths ]
+  _ -> []
 
 costErrors :: Call -> NativeObservation -> NativeObservation -> [String]
 costErrors call stock owned = case callCost call of

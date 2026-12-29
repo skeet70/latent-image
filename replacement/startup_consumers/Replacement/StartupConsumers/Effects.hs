@@ -1,9 +1,9 @@
 {-# LANGUAGE OverloadedStrings #-}
-module Replacement.StartupConsumers.Effects (ConsumerProjection, checkConsumers, consumerProjectionValue) where
+module Replacement.StartupConsumers.Effects (ConsumerProjection, checkConsumers, consumerProjectionValue, copyWrites) where
 
-import Control.Monad (foldM, forM, forM_, when)
+import Control.Monad (foldM, forM, forM_, guard, when)
 import qualified Data.Aeson as J
-import Data.Bits ((.&.), (.|.), shiftL, shiftR, xor)
+import Data.Bits ((.&.), (.|.), shiftL, shiftR)
 import Data.Int (Int32)
 import qualified Data.ByteString as B
 import Data.List (sortOn)
@@ -11,6 +11,8 @@ import qualified Data.Set as Set
 import Data.Word (Word32, Word64)
 import Replacement.KernelInstall.Wire (Core (..), Bytes (..), MemoryEvent (..))
 import qualified Replacement.KernelInstall.Wire as K
+import Replacement.RuntimeHelpers.CopyRoutine (CopyAccess (..), CopyRoutine (..), copyStart, copySteps)
+import qualified Replacement.RuntimeHelpers.CopyRoutine as Copy
 import Replacement.StartupConsumers.Evidence
 import qualified Replacement.StartupConsumers.Source as S
 import Replacement.StartupConsumers.Wire
@@ -114,8 +116,8 @@ checkFrameAttribution receipt invocation entry returned = do
   where
     instructionCount probe = one InvocationRejected [at | (owner,at) <- zip [Primary,Secondary] (K.contextCounts (machine probe)),owner == core probe]
 
-checkConsumers :: S.SourceModel -> Receipt -> Either WitnessError ConsumerProjection
-checkConsumers source receipt = do
+checkConsumers :: S.SourceModel -> CopyRoutine -> Receipt -> Either WitnessError ConsumerProjection
+checkConsumers source routine receipt = do
   checkKernelBaselines receipt
   let invocations = [invocation | invocation <- receiptInvocations receipt,invocationStatus invocation /= NotObserved]
   require (unique (map invocationId invocations)) InvocationRejected
@@ -153,8 +155,8 @@ checkConsumers source receipt = do
       StorageReserve -> checkAllocation source receipt invocation S.StorageAllocation
       TaskWrapper -> checkTask source receipt invocation
       MessageConstruct -> checkConstruct source receipt invocation
-      MessageSend -> checkSend source receipt invocation
-      MessageReceive -> checkReceive source receipt invocation
+      MessageSend -> checkSend source routine receipt invocation
+      MessageReceive -> checkReceive source routine receipt invocation
     pure (CheckedInvocation invocation)
   consumerProjection source receipt checked
 
@@ -723,8 +725,8 @@ checkConstruct source receipt invocation = do
           ensureArgs ConstructRejected (callEntry cleanup) [encoded]
           errorPath receipt invocation secondServiceStatus
 
-checkSend :: S.SourceModel -> Receipt -> Invocation -> Either WitnessError ()
-checkSend source receipt invocation = do
+checkSend :: S.SourceModel -> CopyRoutine -> Receipt -> Invocation -> Either WitnessError ()
+checkSend source routine receipt invocation = do
   entry <- entryOf receipt invocation
   (ident,message) <- args2 entry
   completed <- returnOf receipt invocation
@@ -783,7 +785,7 @@ checkSend source receipt invocation = do
         payload <- number <$> readOperand SendRejected receipt invocation (K.Address 0x725178) (K.Address (message+8))
         ensureArgs SendRejected (callEntry copy) [buffer+12,payload,copyLength]
         requirePayload receipt invocation (callExit observedCallback) (callEntry copy) payload copyLength
-        _ <- checkCopy SendRejected receipt copy (buffer+12) payload copyLength
+        _ <- checkCopy routine SendRejected receipt copy (buffer+12) payload copyLength
         requireLifetime receipt invocation Payload InvocationLifetime (callEntry copy) returned payload (fromIntegral copyLength)
         requireLifetime receipt invocation Buffer InvocationLifetime (callEntry copy) returned (buffer+12) (fromIntegral copyLength)
       query <- status contextQuery
@@ -800,8 +802,8 @@ checkSend source receipt invocation = do
         ensureArgs SendRejected (callEntry released) [encoded,buffer]
         errorPath receipt invocation submissionStatus
 
-checkReceive :: S.SourceModel -> Receipt -> Invocation -> Either WitnessError ()
-checkReceive source receipt invocation = do
+checkReceive :: S.SourceModel -> CopyRoutine -> Receipt -> Invocation -> Either WitnessError ()
+checkReceive source routine receipt invocation = do
   entry <- entryOf receipt invocation
   (ident,message,timeout) <- args3 entry
   completed <- returnOf receipt invocation
@@ -844,7 +846,7 @@ checkReceive source receipt invocation = do
       destination <- number <$> readOperand ReceiveRejected receipt invocation (K.Address 0x7253f0) (K.Address (message+8))
       ensureArgs ReceiveRejected (callEntry copy) [destination,buffer+12,lengthWord]
       requirePayload receipt invocation (callExit received) (callEntry copy) destination lengthWord
-      writes <- checkCopy ReceiveRejected receipt copy destination (buffer+12) lengthWord
+      writes <- checkCopy routine ReceiveRejected receipt copy destination (buffer+12) lengthWord
       requireLifetime receipt invocation Payload ReceiveReleaseLifetime (callEntry copy) (callExit release) destination (fromIntegral lengthWord)
       requireLifetime receipt invocation Buffer ReceiveReleaseLifetime (callEntry copy) (callExit release) (buffer+12) (fromIntegral lengthWord)
       foldM (\contents event -> do
@@ -857,36 +859,29 @@ checkReceive source receipt invocation = do
     requireLifetime receipt invocation Buffer ReceiveReleaseLifetime pointer (callExit release) buffer 12
     ensureResult ReceiveRejected receipt invocation 0
 
-checkCopy :: WitnessError -> Receipt -> Call -> Word32 -> Word32 -> Word32 -> Either WitnessError [MemoryEvent]
-checkCopy failure receipt copied destination source size = walk 0
+checkCopy :: CopyRoutine -> WitnessError -> Receipt -> Call -> Word32 -> Word32 -> Word32 -> Either WitnessError [MemoryEvent]
+checkCopy routine failure receipt copied destination source size = maybe (Left failure) Right (copyWrites routine destination source size
   [event | event <- allEvents receipt,eventCore event == Just (core (callEntry copied))
-    ,Just instruction <- [eventPc event],address instruction > 0x722054,address instruction < 0x722170
     ,Just at <- [eventInstructions event],count at > probeClock (callEntry copied),count at <= probeClock (callExit copied)
-    ,eventSource event `elem` [K.CpuRead,K.CpuWrite]]
+    ,eventSource event `elem` [K.CpuRead,K.CpuWrite]])
+
+-- | The stores of one copy call, when the routine's accesses among the events are exactly those of that copy.
+copyWrites :: CopyRoutine -> Word32 -> Word32 -> Word32 -> [MemoryEvent] -> Maybe [MemoryEvent]
+copyWrites routine destination source size events = walk 0 (copySteps routine destination source size)
+  [event | event <- events,Just instruction <- [eventPc event]
+    ,address instruction >= copyStart,address instruction < copyStart+fromIntegral Copy.copyLength,address instruction `notElem` copyFrame routine]
   where
-    largeAligned = size > 1024 && (source `xor` destination) .&. 3 == 0
-    prefix = 4-(destination .&. 3)
-    wordsEnd = prefix+((size-prefix) .&. 0xfffffffc)
-    step offset
-      | largeAligned && offset < prefix = S.copyAccess S.CopyPrefix
-      | largeAligned && offset < wordsEnd = S.copyAccess S.CopyWords
-      | largeAligned = S.copyAccess S.CopyLargeTail
-      | (source .|. destination) .&. 1 == 0 && offset < size .&. 0xfffffffe = S.copyAccess S.CopyHalfWords
-      | (source .|. destination) .&. 1 == 0 = S.copyAccess S.CopyAlignedTail
-      | otherwise = S.copyAccess S.CopyBytes
-    walk offset [] = require (offset == size) failure >> pure []
-    walk offset (readEvent:writeEvent:rest) = do
-      let S.CopyAccess (S.ByteCount width) loadSite storeSite = step offset
-      require (offset < size && width <= size-offset
-        && eventSource readEvent == K.CpuRead && eventSource writeEvent == K.CpuWrite
-        && eventPc readEvent == Just loadSite && eventPc writeEvent == Just storeSite
+    walk _ [] [] = Just []
+    walk offset ((load,store):steps) (readEvent:writeEvent:rest) = do
+      let width = fromIntegral (accessWidth store)
+      guard (eventSource readEvent == K.CpuRead && eventSource writeEvent == K.CpuWrite
+        && eventPc readEvent == Just (K.Address (accessPc load)) && eventPc writeEvent == Just (K.Address (accessPc store))
         && eventAddress readEvent == fromIntegral (source+offset)
         && eventAddress writeEvent == fromIntegral (destination+offset)
         && eventSize readEvent == fromIntegral width && eventSize writeEvent == fromIntegral width
-        && eventValue readEvent == eventValue writeEvent) failure
-      remaining <- walk (offset+width) rest
-      pure (writeEvent:remaining)
-    walk _ _ = Left failure
+        && eventValue readEvent == eventValue writeEvent)
+      (writeEvent :) <$> walk (offset+width) steps rest
+    walk _ _ _ = Nothing
 
 consumerProjection :: S.SourceModel -> Receipt -> [CheckedInvocation] -> Either WitnessError ConsumerProjection
 consumerProjection model receipt checked = ConsumerProjection <$> mapM projectInvocation
