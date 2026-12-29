@@ -265,6 +265,8 @@ _K7A_BUILDS = [
     ("-no-dispatch-request-control", "a", ["no-dispatch-request-control"]),
     ("-mutant-skip-release", "a", ["mutant-skip-release"]),
     ("-mutant-ignore-queued", "a", ["mutant-ignore-queued"]),
+    # The next image that restages S3a takes this feature.
+    ("-stock-handler-rotation", "a", ["stock-handler-rotation"]),
     # Domain B, over stock loader B, for the native oracles: the build, and mutants they must refuse.
     ("", "b", []),
     ("-mutant-skip-release", "b", ["mutant-skip-release"]),

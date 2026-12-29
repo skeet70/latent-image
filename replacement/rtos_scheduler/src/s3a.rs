@@ -66,9 +66,9 @@ fn running() -> Task { Task(GuestAddress(load(WORDS.running))) }
 #[cfg_attr(not(feature = "component"), inline(always))]
 fn context_ok(interrupt: bool) -> bool { (load(WORDS.handler_context) != 0) == interrupt && !masked() }
 
-/// Domain B's handler rotations retry with interrupts masked and take any named record, as stock's. Domain A's and C1's
-/// do not.
-const STOCK_HANDLER_ROTATION: bool = cfg!(all(feature = "k7a", feature = "domain-b"));
+/// The handler rotations retry with interrupts masked and take any named record, as stock's: domain B's, and domain A's
+/// K7a with `stock-handler-rotation`. The other builds do neither.
+const STOCK_HANDLER_ROTATION: bool = cfg!(all(feature = "k7a", any(feature = "domain-b", feature = "stock-handler-rotation")));
 const HANDLER_RETRY_MASKED: bool = STOCK_HANDLER_ROTATION && !cfg!(feature = "handler-open-retry-control");
 const HANDLER_NAMES_ANY_RECORD: bool = STOCK_HANDLER_ROTATION && !cfg!(feature = "handler-named-core-control");
 

@@ -71,7 +71,7 @@ main=do
     unless (sha256Hex (sha256 loader)==loaderSha256 domain) (fail "loader identity differs")
     forM services $ \service->do
       let rows=zip [0::Int ..] rowsOf
-          rowsOf=scenarios service ++ concat [handlerRotationRows service | stagedPath/=Nothing, side==Agg.stagedSideB]
+          rowsOf=scenarios service ++ concat [handlerRotationRows service | stagedPath/=Nothing, side==Agg.stagedSideB || "--stock-handler-rotation" `elem` args]
           label role index=role++"-"++show index
           linked = case (stagedPath, symbolRows, placementRows) of
             (Just _, _, _) -> Just (Staged side bin banks)

@@ -72,7 +72,7 @@ baseScenario :: Service -> Scenario
 baseScenario s = Scenario (if interruptService s then 1 else 0) False 0 4 2 True 1 0 0 0 True False False 0x53 Nothing False
 
 -- | A handler rotation's interrupt mask at every instruction of its lock retries, and the unchecked record selector.
--- Domain A's K7a build differs on both.
+-- Domain A's K7a build differs on both without `stock-handler-rotation`.
 handlerRotationRows :: Service -> [Scenario]
 handlerRotationRows s =
   [(baseScenario s) {refusedFor=Just limit} | interruptService s, limit <- [200 .. 239]]
