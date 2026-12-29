@@ -120,12 +120,11 @@ impl<M: Machine, B: Backend, L> SubjectSelection for Peers<'_, M, B, L> {
 
 impl<M: Machine, B: Backend, L> xm1_shot_sequence::boundary::Completions for Peers<'_, M, B, L> {
     fn self_complete(&mut self, completion: xm1_saclac_interface::Completion) {
-        let result = if completion == xm1_saclac_interface::Completion::Calculation8f {
-            crate::completion_callbacks::exposure_correction(&self.machine, self.poster, None)
+        if completion == xm1_saclac_interface::Completion::Calculation8f {
+            crate::completion_callbacks::exposure_correction(&self.machine, self.poster, None);
         } else {
-            crate::completion_callbacks::post(self.poster, completion, &[])
-        };
-        assert!(result.is_ok(), "saclac self completion enqueue failed");
+            crate::completion_callbacks::post(self.poster, completion, &[]);
+        }
     }
 }
 

@@ -485,18 +485,16 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P: Calc + Calc1 + ImgDc + S
         let services = &mut *self.services;
         let mut profiles = MotionProfiles { records: &mut services.records, entries: &mut services.entries, stock: &services.stock };
         let machine = &mut services.machine;
-        let selection = &mut services.selection_publication;
         services.search.configuration.classify_motion(&mut profiles, |profiles, record| {
-            crate::controller_services::Library { machine, records: profiles.records, selection }.publish_selection(record);
+            crate::controller_services::Library { machine, records: profiles.records }.publish_selection(record);
         }, record, motion_source(flag));
     }
     fn draw_rate(&mut self, result: SharedAddress, _: u32) {
         let services = &mut *self.services;
         let mut memory = crate::calculation_memory::MachineMemory(&mut services.machine);
         let records = &mut services.records;
-        let selection = &mut services.selection_publication;
         services.search.configuration.export_diagnostics(&mut memory,
-            |memory| crate::controller_services::Library { machine: memory.0, records, selection }.snapshot_diagnostics(),
+            |memory| crate::controller_services::Library { machine: memory.0, records }.snapshot_diagnostics(),
             |memory| motion_grids(memory.0, result));
     }
     fn draw_rate_status(&mut self, level: u16, word: u32, flag: u32) { boundary::draw_rate_status(&self.services.machine, level, word, flag) }

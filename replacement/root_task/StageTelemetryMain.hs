@@ -2978,10 +2978,15 @@ stageColdRootImage step form bootPath sysPath prefix = do
   linked <- checked (symbol "__root_start")
   end <- checked (symbol "__root_end")
   recordAt <- checked (symbol "XM1_ROOT_RECORD")
+  constants <- checked (symbol "__root_constants_end")
   H.ensure (sha sys == coldSysDigest) "the stage requires the admitted FFSYS"
+  H.ensure (sha parent == RootImage.parentDigest) "the parent is not the pinned image"
+  H.ensure (sha flat == RootImage.linkDigest) "the link is not the pinned Root image"
   H.ensure (linked == start && start < end && end <= recordAt && end .&. 3 == 0 && fromIntegral (end - start) <= B.length flat)
     "the image is not linked at the Root range"
-  H.ensure (("root_record", recordAt, 0x20) `elem` RootImage.usbWindows) "the image's record is not in the USB read"
+  H.ensure (("root_record", recordAt, 0x40) `elem` RootImage.usbWindows) "the image's record is not in the USB read"
+  fatal <- checked (symbol "xm1_root_fatal")
+  H.ensure (start <= fatal && fatal < end && U.word32At flat (fromIntegral (fatal - start)) == 0xef57544e) "the image's fatal entry is not the shared panic's svc"
   prior <- checked (R.makeRecord (R.BuildId priorId) (R.BodyBounds first priorEnd) (R.Bss (U.word32At header 20) (U.word32At header 24)) (bodyOf parent priorEnd))
   H.ensure (prior == atOffset parent Layout.imageBase (B.length prior)) "the parent's record differs from its CRC or bounds"
   H.ensure (priorEnd <= start && U.word32At header 24 <= start && B.all (== 0) (atOffset parent priorEnd (fromIntegral (limit - priorEnd))))
@@ -3011,6 +3016,8 @@ stageColdRootImage step form bootPath sysPath prefix = do
     , "patches" .= guardChangeRows changes
     , "occupied" .= [object ["start" .= low, "end" .= high] | (low, high) <- occupied]
     , "usb_windows" .= [object ["name" .= name, "start" .= at, "bytes" .= bytes] | (name, at, bytes) <- RootImage.usbWindows]
+    -- The image's code and constants, which nothing writes: a USB read of them must have this digest.
+    , "loaded_range" .= object ["start" .= start, "bytes" .= (constants - start), "sha256" .= sha (B.take (fromIntegral (constants - start)) flat)]
     , "changed_spans" .= map span' ((Layout.imageBase, Layout.imageBase + Layout.headerBytes) : (start, end) : occupied ++ sites) ])]
 
 -- | A guarded image that forces one refusal on every boot.
@@ -3280,6 +3287,7 @@ main = getArgs >>= \args -> case args of
   ["cold-root-image", "soak", parentBoot, parentSys, prefix] -> stageColdRootImage RootImage.Soak RootImage.RestoringExit parentBoot parentSys prefix
   ["cold-root-image", "soak-stock-exit-control", parentBoot, parentSys, prefix] -> stageColdRootImage RootImage.Soak RootImage.StockExit parentBoot parentSys prefix
   ["cold-root-image", "owned", parentBoot, parentSys, prefix] -> stageColdRootImage RootImage.Owned RootImage.RestoringExit parentBoot parentSys prefix
+  ["cold-root-image", "owned-alone", parentBoot, parentSys, prefix] -> stageColdRootImage RootImage.OwnedAlone RootImage.RestoringExit parentBoot parentSys prefix
   ["cold-nand-guards", rows, parentBoot, parentSys, twin] | Just set <- Guards.parseRowSet rows -> stageColdNandGuards set parentBoot parentSys twin
   ["cold-nand-guards-control", name, parentBoot, parentSys] | Just control <- Guards.parseControl name -> stageColdNandGuardsControl control parentBoot parentSys
   ["root-startup-resident", image5, image5Symbols, plain, plainSymbols, parentBoot, parentSys, dat, image4] -> do

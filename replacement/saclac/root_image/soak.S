@@ -6,6 +6,7 @@
 @   +0x04 Task 43: 1 waiting, 2 running     +0x14 exits with IT set, to the task they interrupted
 @   +0x08 ticks Task 43 waited              +0x18 exits with IT set, after a switch
 @   +0x0c soak bursts of 2 * PAIRS results  +0x1c the last wrong result, or a refused start's status
+@   +0x20 bytes of Task 43's stack used     +0x24 its base; both after each soak burst
     .syntax unified
 
     .equ SOAK_TASK, 42              @ never created by stock; the class word 0x7cae40 puts it on core 0
@@ -24,6 +25,8 @@
 \name:
     .endm
 
+    .equ TASK43_CREATION, 0x4005c53c    @ its entry in the creation table 0x4005beac: stack bytes +0x10, base +0x14
+    .equ TASK43_PAINT, 0x2b2b2b2b
     .equ SOAK_STACK_WORDS, 0x40a5b34c   @ 0x725dd8 takes a stack left here (0x725e0c), as for Task 43
 
 @ Replaces the owned constructor's call of 0xfea408 at 0xef8d48, after Task 43's creation. 0xfea408 takes no argument.
@@ -59,7 +62,21 @@
     ldr r2, [r4, #0xc]
     add r2, r2, #1
     str r2, [r4, #0xc]
-    subs r5, r5, #1
+    ldr r1, =TASK43_CREATION
+    ldr r0, [r1, #0x10]
+    ldr r1, [r1, #0x14]
+    cmp r1, #0
+    beq 3f
+    str r1, [r4, #0x24]
+    add r0, r0, r1
+    ldr r3, =TASK43_PAINT
+2:  ldr r2, [r1], #4
+    cmp r2, r3
+    beq 2b
+    sub r1, r1, #4
+    sub r0, r0, r1
+    str r0, [r4, #0x20]
+3:  subs r5, r5, #1
     movne r0, #TICK_MS
     moveq r0, #(2 * TICK_MS)
     moveq r5, #SLEEPS
@@ -121,7 +138,8 @@ soak_probe:
     bx lr
     .size soak_probe, . - soak_probe
 
-@ The interrupt exits. IT[7:2] is SPSR[15:10] and is never 0 inside an IT block. Both run with IRQ masked.
+@ The interrupt exits. IT[7:2] is SPSR[15:10] and IT[1:0] is SPSR[26:25]; inside an IT block one of them is not 0.
+@ Both run with IRQ masked. A return K10 makes to the interrupted task after a reschedule passes neither.
 
 @ From the stub at 0x40360 when the status it wrote has IT set; 0x40364 restores r0-r3.
     arm_function xm1_root_count_return
@@ -139,6 +157,7 @@ soak_probe:
     pop {r4-r11}
     ldr r0, [sp]
     tst r0, #0xfc00
+    tsteq r0, #0x6000000
     ldrne r2, =XM1_ROOT_RECORD
     ldrne r3, [r2, #0x18]
     addne r3, r3, #1

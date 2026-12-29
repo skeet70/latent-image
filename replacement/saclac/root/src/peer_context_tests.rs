@@ -25,7 +25,7 @@ fn an_open_progress_gate_posts_calcs_release_and_a_closed_one_posts_nothing() {
     for (open, expected) in [(true, vec![(44, 0x3c12, 48, 0)]), (false, vec![])] {
         let poster = Poster::new(Fake::with_task(TaskId::new(48).unwrap()));
         let gate = crate::statistics_results::ReportingGate::new(open);
-        crate::completion_callbacks::pipeline_statistics_progress(&poster, &gate).unwrap();
+        crate::completion_callbacks::pipeline_statistics_progress(&poster, &gate);
         let posts: Vec<_> = poster.kernel().backend().calls().into_iter().filter_map(|call| {
             if let Call::Post { header, payload, .. } = call { Some((header.destination, header.operation, header.sender, payload.len())) } else { None }
         }).collect();

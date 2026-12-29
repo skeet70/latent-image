@@ -33,6 +33,11 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P: ImageProcessor + Calc + 
         }
     }
     fn default_levels(&mut self) -> [u16; 3] { Sources(&self.services.machine).class_gains(GainClass(5), 0) }
+    /// The live-view start (0xefa188) sends kind 2 only while the first word is not 0.
+    fn share_averages(&mut self, averages: [u32; 3]) {
+        const AVERAGES: u32 = 0x16b_fe60;
+        for (index, average) in averages.into_iter().enumerate() { self.services.machine.write_u32(AVERAGES + 4 * index as u32, average); }
+    }
     fn curve(&mut self, inputs: &CurveInputs) -> Curve {
         let profile = inputs.profile;
         let temperature = inputs.offset as u16;

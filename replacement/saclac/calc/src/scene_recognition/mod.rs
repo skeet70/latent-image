@@ -327,7 +327,8 @@ impl CaptureTrace {
     };
 }
 
-/// The recognition's state between calls (stock: the block at 0x16caf00 and the lists beside it).
+/// The recognition's state between calls (stock: the block at 0x16caf00 and the lists beside it). The words it shares with
+/// the statistics task stay in stock's block (`stock::GRID_SOURCE`, `GROUP_HINT` and `ADJUSTMENTS_CHANGED`).
 #[derive(Debug, Eq, PartialEq)]
 pub struct SceneRecognition {
     pub(crate) published: Recognition,
@@ -336,11 +337,9 @@ pub struct SceneRecognition {
     pub(crate) last_subjects: u32,
     pub(crate) evaluation: Evaluation,
     pub(crate) ready: bool,
-    pub(crate) group_hint: Scene,
     pub(crate) corrected_grid: Grid,
     pub(crate) level_offset: i16,
     pub(crate) lens_offset: i16,
-    pub(crate) adjustments_changed: bool,
     pub(crate) candidate: Scene,
     pub(crate) filtered: Scene,
     pub(crate) source_copy: Grid,
@@ -360,6 +359,15 @@ pub struct SceneRecognition {
     pub(crate) comparisons: [ComparisonRecord; 5],
 }
 
+pub(crate) fn group_hint(memory: &mut impl StockMemory) -> Scene { Scene(memory.read_u32(stock::GROUP_HINT)) }
+
+pub(crate) fn store_group_hint(memory: &mut impl StockMemory, hint: Scene) { memory.write_u32(stock::GROUP_HINT, hint.0) }
+
+pub(crate) fn adjustments_changed(memory: &mut impl StockMemory) -> bool { memory.read_u32(stock::ADJUSTMENTS_CHANGED) == 1 }
+
+/// 0xf4ec04.
+pub fn mark_adjustments_changed(memory: &mut impl StockMemory) { memory.write_u32(stock::ADJUSTMENTS_CHANGED, 1) }
+
 impl Default for SceneRecognition {
     fn default() -> Self { Self::new() }
 }
@@ -373,11 +381,9 @@ impl SceneRecognition {
             last_subjects: 0,
             evaluation: Evaluation::ZERO,
             ready: false,
-            group_hint: Scene::AUTO,
             corrected_grid: [0; CELLS],
             level_offset: 0,
             lens_offset: 0,
-            adjustments_changed: false,
             candidate: Scene::AUTO,
             filtered: Scene::AUTO,
             source_copy: [0; CELLS],
@@ -407,11 +413,12 @@ impl SceneRecognition {
         self.evaluation = Evaluation::ZERO;
         self.evaluation.against_reference.stationary.count = u8::MAX;
         self.ready = true;
-        self.group_hint = Scene::NO_HINT;
+        store_group_hint(memory, Scene::NO_HINT);
         self.corrected_grid = [0; CELLS];
         self.level_offset = 0;
         self.lens_offset = 0;
-        self.adjustments_changed = true;
+        memory.write_u32(stock::GRID_SOURCE, 0);
+        mark_adjustments_changed(memory);
         self.candidate = Scene::AUTO;
         self.filtered = Scene::AUTO;
         self.source_copy = [0; CELLS];
@@ -435,6 +442,7 @@ impl SceneRecognition {
     /// Notes where the motion measurement keeps its grid and copies the grid (0xf4dd50).
     pub fn set_source(&mut self, memory: &mut impl StockMemory, source: SharedAddress) {
         self.evaluation.against_reference.source = Some(source);
+        memory.write_u32(stock::GRID_SOURCE, source.0);
         self.source_copy = read_grid(memory, source);
     }
 
@@ -464,15 +472,11 @@ impl SceneRecognition {
 
     /// The scene group the rate filter tests: none while the adjustments changed, else `hint`,
     /// unless property 0x4a14 names a group (0xf4e99c).
-    pub fn choose_group_hint(&mut self, properties: &mut impl Properties, hint: Scene) {
-        self.group_hint = if self.adjustments_changed { Scene::NO_HINT } else { hint };
-        if let Some(group) = stock::forced_group(properties.property(stock::FORCED_GROUP)) {
-            self.group_hint = group;
-        }
+    pub fn choose_group_hint(ports: &mut (impl Properties + StockMemory), hint: Scene) {
+        let hint = if adjustments_changed(ports) { Scene::NO_HINT } else { hint };
+        let forced = stock::forced_group(ports.property(stock::FORCED_GROUP));
+        store_group_hint(ports, forced.unwrap_or(hint));
     }
-
-    /// 0xf4ec04.
-    pub fn mark_adjustments_changed(&mut self) { self.adjustments_changed = true; }
 
     /// Writes the capture dump's scene-recognition section into the frame at `frame`: the mark,
     /// five level settings in tenths, the work-memory log and the end mark, with the log entry

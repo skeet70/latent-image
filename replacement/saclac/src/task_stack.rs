@@ -12,7 +12,12 @@ pub(crate) static STACK: AtomicU32 = AtomicU32::new(0);
 #[cold]
 #[inline(never)]
 fn halt_stack_guard() -> ! {
+    #[cfg(xm1_root_panic)]
+    crate::fatal(xm1_witness_panic::Unit::StackGuard, TASK);
+    #[cfg(not(xm1_root_panic))]
+    {
     #[cfg(xm1_c1)] xm1_trace::halt(crate::c1::STACK_GUARD, 43, 0, 0); unsafe { core::arch::asm!("cpsid if", "2: b 2b", options(noreturn, nostack)) }
+    }
 }
 
 #[no_mangle]

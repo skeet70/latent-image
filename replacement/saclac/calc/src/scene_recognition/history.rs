@@ -189,7 +189,7 @@ impl SceneRecognition {
             self.references.record(KeyRecord { code, note });
         }
         self.primary_codes = self.references.map(|record| record.code);
-        self.live_trace.hints.record(Code::of(Recognition { scene: self.group_hint, flags: SceneFlags::NONE }));
+        self.live_trace.hints.record(Code::of(Recognition { scene: super::group_hint(memory), flags: SceneFlags::NONE }));
     }
 
     /// 0xf4dea4.
