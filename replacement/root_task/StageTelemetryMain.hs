@@ -42,6 +42,7 @@ import qualified Replacement.RootTask.LampFrames as Lamp
 import qualified Replacement.RootTask.NandGuards as Guards
 import qualified Replacement.RootTask.OperationLog as OperationLog
 import qualified Replacement.RootTask.RootImage as RootImage
+import qualified Replacement.RootTask.RenderUpdate as RenderUpdate
 import qualified Replacement.RootTask.Settings as Settings
 import qualified Replacement.Saclac.RenderUnit as RenderUnit
 import qualified Replacement.RootTask.WitnessPlacement as Placement
@@ -3027,6 +3028,27 @@ stageColdRecords datPath analysis prefix bootPath sysPath twinPath = do
   stageInPlace "cold-record-store-sd.json" (("linked_sha256" .= sha linked) : placedFields placed)
     (placeUnreferenced (Settings.recordReferences stock) placed) bootPath sysPath twinPath
 
+-- | Puts the relinked render unit over the old link. @oldPrefix@ and @newPrefix@ name `.bin`, `.symbols` and `.elf` files.
+stageColdRenderUpdate :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdRenderUpdate datPath analysis oldPrefix newPrefix bootPath sysPath twinPath = do
+  (_, stock) <- settingsStock datPath analysis
+  oldElf <- H.readRegular 0x1000000 (oldPrefix ++ ".elf")
+  newElf <- H.readRegular 0x1000000 (newPrefix ++ ".elf")
+  H.ensure (sha oldElf == "eb0040ce3d068047aad5b23214a260f687aa49f7d4d2df8c504335fe843556b0") "the old render link is not the one the images since K6T hold"
+  let link prefix = RenderUpdate.RenderLink <$> H.readRegular 0x40000 (prefix ++ ".bin") <*> H.readRegular 0x400000 (prefix ++ ".symbols")
+  old <- link oldPrefix
+  new <- link newPrefix
+  parent <- H.readRegular 0x2000000 bootPath
+  unit <- checked (RenderUpdate.updateRender stock old new parent)
+  let (start, end) = RenderUpdate.updateExtent unit
+  stageInPlace "cold-render-update-sd.json"
+    [ "elf_sha256" .= sha newElf, "parent_elf_sha256" .= sha oldElf, "body_sha256" .= sha (RenderUpdate.linkBody new), "symbols_sha256" .= sha (RenderUpdate.linkSymbols new)
+    , "unit_start" .= start, "unit_end" .= end, "code_growth" .= RenderUpdate.updateGrowth unit
+    , "resized" .= [object ["symbol" .= name, "old_bytes" .= was, "bytes" .= is] | (name, was, is) <- RenderUpdate.updateResized unit]
+    , "added" .= [object ["symbol" .= name, "bytes" .= size] | (name, size) <- RenderUpdate.updateAdded unit]
+    , "publications" .= [object ["address" .= RenderUpdate.rowSite row, "old" .= RenderUpdate.rowOld row, "new" .= RenderUpdate.rowNew row] | row <- RenderUpdate.updateRows unit] ]
+    (const (Right (RenderUpdate.updateChanges unit))) bootPath sysPath twinPath
+
 -- | `InPlace.placeOver`, refused when the parent refers into the retired regions where stock does not.
 placeUnreferenced :: (B.ByteString -> [String]) -> [InPlace.Placed] -> B.ByteString -> Either String [Guards.Change]
 placeUnreferenced references placed parent = case references parent of
@@ -3622,6 +3644,7 @@ main = getArgs >>= \args -> case args of
   ["cold-app1-control", name, symbols, parentBoot, parentSys] | Just control <- App1.parseControl name -> stageApp1Control control symbols parentBoot parentSys
   ["cold-property", dat, analysis, prefix, parentBoot, parentSys, twin] -> stageColdProperty dat analysis prefix parentBoot parentSys twin
   ["cold-record-store", dat, analysis, prefix, parentBoot, parentSys, twin] -> stageColdRecords dat analysis prefix parentBoot parentSys twin
+  ["cold-render-update", dat, analysis, old, new, parentBoot, parentSys, twin] -> stageColdRenderUpdate dat analysis old new parentBoot parentSys twin
   ["all-stock", image4, plain, unit, twin] -> writeAllStock image4 plain unit twin
   ["cold-loader", parentBoot, parentSys, prefix] -> stageColdLoader parentBoot parentSys prefix
   ["cold-root-image", "soak", parentBoot, parentSys, prefix] -> stageColdRootImage RootImage.Soak RootImage.RestoringExit parentBoot parentSys prefix

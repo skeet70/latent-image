@@ -87,7 +87,7 @@ newReferences regions entries stock boot =
   , GuestAddress target `notElem` entries, not (inRegions (hitSite hit)), let GuestAddress site = hitSite hit, (site, target) `notElem` reviewedSites, not (asStock (hitReference hit) site) ]
   ++ [ "the font at " ++ hex fontStart ++ " is not stock's" | SHA.sha256Hex (SHA.sha256 (cut fontStart fontEnd)) /= "28cc50c8d3acb34b7c5c6b023414b24e124cc103062dadae3cd10b30a3d620d8" ]
   ++ [ "Thumb " ++ hex site ++ " refers to " ++ hex target | (site, target, keepsThumb) <- thumbReferences 0xaca400 (cut 0xaca400 0xbf1a00)
-     , inRegions (GuestAddress target), keepsThumb || GuestAddress target `notElem` entries, (site, target) `notElem` reviewedSites ]
+     , inRegions (GuestAddress target), not (inRegions (GuestAddress site)), keepsThumb || GuestAddress target `notElem` entries, (site, target) `notElem` reviewedSites ]
   where
     images = [(ScanPlain, Image (hex low) "" low (cut low high)) | (low, high) <- [(0, 0x40000), (0x37bac8, fontStart), (fontEnd, 0x61c400), (0xaca400, 0xbf1a00)]] ++ [(label, Image (show label) "" base (cut base (base + fromIntegral (B.length bytes)))) | (label, base, bytes) <- stockImages stock]
     (fontStart, fontEnd) = (0x3bc000, 0x438fd4)  -- FDL glyph data
@@ -103,10 +103,10 @@ newReferences regions entries stock boot =
       _ -> Nothing
     inRegions (GuestAddress at) = or [low <= at && at < high | Carrier (GuestAddress low) (GuestAddress high) <- regions]
 
--- | Sites and the values read there that are not references: a halfword table's row, and two halves of ARM instructions
+-- | Sites and the values read there that are not references: two rows of a halfword table, and two halves of ARM instructions
 -- in the witness, on KD2 and on RT1.
 reviewedSites :: [(Word32, Word32)]
-reviewedSites = [(0xaec9bc, 0x8c0050), (0xb25eae, 0x8a5d22), (0xb25e76, 0x8a5cea)]
+reviewedSites = [(0xaec974, 0xb000b4), (0xaec9bc, 0x8c0050), (0xb25eae, 0x8a5d22), (0xb25e76, 0x8a5cea)]
 
 -- | Every halfword read as a Thumb-2 @BL@, @BLX@, @B.W@ or the @MOVW@ of a pair whose @MOVT@ follows within 16 halfwords:
 -- site, target, and whether it enters the target in Thumb state.

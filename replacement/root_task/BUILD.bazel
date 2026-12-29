@@ -140,6 +140,7 @@ haskell_binary(
         ":nand-guards",
         ":operation-log",
         ":root-image",
+        ":render-update",
         ":settings",
         ":witness-placement",
         "//replacement/property_service:property-service-artifact",
@@ -311,6 +312,23 @@ haskell_library(
         "//replacement/media_permit:service-inventory",
         "//replacement/property_service:property-service-artifact",
         "//replacement/record_store_carrier:record-store-artifact",
+    ],
+)
+
+haskell_library(
+    name = "render-update",
+    srcs = ["Replacement/RootTask/RenderUpdate.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":in-place",
+        ":nand-guards",
+        ":settings",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//replacement/property_service:property-service-artifact",
+        "//replacement/saclac:saclac-render-unit",
     ],
 )
 

@@ -11,7 +11,7 @@ import Data.Word (Word32)
 import Replacement.RootTask.GuardWindows (guardWindows)
 import Replacement.RootTask.ReadRam (Window (..))
 
-data PlayPlan = Kd1 | Kd2 | Rt1 | App1a deriving (Eq, Show, Enum, Bounded)
+data PlayPlan = Kd1 | Kd2 | Rt1 | App1a | App1b deriving (Eq, Show, Enum, Bounded)
 
 parsePlan :: String -> Maybe PlayPlan
 parsePlan name = case name of
@@ -19,6 +19,7 @@ parsePlan name = case name of
   "kd2" -> Just Kd2
   "rt1" -> Just Rt1
   "app1a" -> Just App1a
+  "app1b" -> Just App1b
   _ -> Nothing
 
 -- | Whether a key opened another photo after the first.
@@ -49,11 +50,22 @@ playWindows plan receipt =
     Kd1 -> [ Window 0x40a5b0c0 0x30 "core-1 MPU regions, settled sample log", Window 0x40b20600 0x80 "witness core-0 block" ]
     Kd2 -> guardedWindows (Window 0x40a5b0c0 0x30 "core-1 MPU regions, settled sample log") 0xb0
     Rt1 -> checkedWindows
-    App1a -> checkedWindows ++
+    App1a -> routedWindows
+    App1b -> routedWindows ++
+      -- The settings bank, its saved header, area 3's live record, and the record store's registration state, which holds
+      -- 0x89f8f0 and 0x89f9c0.
+      [ Window 0x0096cc64 248 "settings bank, first 248 bytes", Window 0x0096cd5c 202 "settings bank, rest"
+      , Window 0x409c281c 32 "settings header", Window 0x0089f834 56 "area-3 live record"
+      , Window 0x0089f8b4 248 "record store state, first 248 bytes", Window 0x0089f9ac 188 "record store state, rest"
+      , Window 0x008e0080 12 "record store cache tags" ]
+  where alias = receipt + 0x40000000
+
+-- | RT1's windows with the loader's receipt and the routing session.
+routedWindows :: [Window]
+routedWindows = checkedWindows ++
       -- `__resident_boundary_receipt_start`, 384 bytes in two requests; the media task's routing session.
       [ Window 0x40acf7a0 248 "start-up loader receipt, first 248 bytes", Window 0x40acf898 136 "start-up loader receipt, rest"
       , Window 0x4091027c 128 "media routing session" ]
-  where alias = receipt + 0x40000000
 
 -- | The windows of KD2 with the runtime-helper check.
 checkedWindows :: [Window]
