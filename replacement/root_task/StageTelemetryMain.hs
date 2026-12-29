@@ -2739,7 +2739,7 @@ stageColdCore1Regions bootPath sysPath prefix twinPath = do
 
 -- | The image the runtime-helper stage accepts: provisional KD2, owned.
 runtimeHelperParents :: [String]
-runtimeHelperParents = ["6666a02117482a478b7dd23bf3bbc40aa4cefd6dd9ed797417fbe26571bfc2c8"]
+runtimeHelperParents = ["dfb9656e4ba54a22d935e79cfd877f754d2db983969f1d0a16b8d3e5bdf731d0"]
 
 -- | A stock image, its bytes, its contract and its linked runs.
 data HelperImage = HelperImage Helpers.Image B.ByteString Helpers.Contract [B.ByteString]
@@ -3027,6 +3027,29 @@ stageChangesControl reportName changesOf bootPath sysPath = do
     [ "card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= sha parent, "ffboot_sha256" .= sha boot
     , "build_id" .= U.word32At boot (fromIntegral Layout.imageBase + 16), "patches" .= guardChangeRows changes ])]
 
+-- | The checked RT1 with a spin of @loops@ turns between the boot clear and the call after it. The spin uses r12 and the
+-- flags. Its five words take the start of a fill run in loader A.
+stageColdClearDelayControl :: Word32 -> FilePath -> FilePath -> IO ()
+stageColdClearDelayControl loops bootPath sysPath = do
+  parent <- H.readRegular 0x2000000 bootPath
+  sys <- H.readRegular 4096 sysPath
+  H.ensure (sha parent == "38541256a0c920b9632b382b458ec318059b477e4cfa6f8c8f7ec945dc0aa2c7" && sha sys == coldSysDigest) "the control requires the checked RT1 and the admitted FFSYS"
+  let site = 0x69ce34
+      spin = 0x4971c
+      next = 0x725a04
+      half kind value = kind .|. ((value .&. 0xf000) `shiftL` 4) .|. (value .&. 0xfff)
+  oldCall <- checked (branch Call site next)
+  newCall <- checked (branch Call site spin)
+  back <- checked (branch Jump (spin + 16) next)
+  let changes = Guards.Change site oldCall newCall
+        : zipWith (\index word -> Guards.Change (spin + 4 * index) 0xe7f000f0 word) [0 ..]
+          [half 0xe300c000 (loops .&. 0xffff), half 0xe340c000 (loops `shiftR` 16), 0xe25cc001, 0x1afffffd, back]
+  H.ensure (loops > 0 && all (\change -> U.word32At parent (fromIntegral (Guards.changeAddress change)) == Guards.changeOld change) changes) "the control needs a turn count and its preimages"
+  boot <- applyGuardChanges parent changes
+  writeColdStage bootPath sys boot [("cold-clear-delay-control-sd.json", object
+    [ "card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= sha parent, "ffboot_sha256" .= sha boot, "loops" .= loops
+    , "build_id" .= U.word32At boot (fromIntegral Layout.imageBase + 16), "patches" .= guardChangeRows changes ])]
+
 -- | @report@ with @fields@ added or replaced.
 withFields :: Value -> [Pair] -> Value
 withFields (Object o) fields = Object (KM.fromList fields <> o)
@@ -3281,6 +3304,7 @@ main = getArgs >>= \args -> case args of
       stageColdRuntimeHelpers selection parentBoot parentSys
         [ (Helpers.Image4, HelperFiles image4 contract4 prefix4), (Helpers.LoaderA, HelperFiles loaderA contractA prefixA)
         , (Helpers.LoaderB, HelperFiles loaderB contractB prefixB) ] (listToMaybe twin)
+  ["cold-clear-delay-control", loops, parentBoot, parentSys] | [(turns, "")] <- reads loops -> stageColdClearDelayControl turns parentBoot parentSys
   ["cold-log-closed", parentBoot, parentSys, twin] -> stageColdLogClosed parentBoot parentSys twin
   ["cold-service-update", oldElf, newElf, parentBoot, parentSys, twin] -> stageColdServiceUpdate oldElf newElf parentBoot parentSys twin
   ["cold-waits", prefix, tables, parentBoot, parentSys] -> stageColdWaits prefix tables parentBoot parentSys
@@ -3361,6 +3385,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-nand-guards (none | nand | nand-backup) PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-nand-guards-control (write-pages | write-pages-dma | write-transfer | erase-block | erase-repeated | map-erase | fifo-control) GUARDED_FFBOOT GUARDED_FFSYS"
       ,"       stage-root-telemetry cold-core1-regions PARENT_FFBOOT PARENT_FFSYS CORE1_REGIONS_A_PREFIX [TWIN_FFBOOT]"
+      ,"       stage-root-telemetry cold-clear-delay-control TURNS CHECKED_RT1_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry cold-runtime-helpers (all | without-early) PARENT_FFBOOT PARENT_FFSYS IMAGE4 CONTRACT4 IMAGE4_INTEGER_PREFIX LOADER_A CONTRACT_A LOADER_A_PREFIX LOADER_B CONTRACT_B LOADER_B_PREFIX [TWIN_FFBOOT]"
       ,"       stage-root-telemetry (cold-file-service | cold-journal-read-probe | cold-journal-write-probe) PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF"
       ,"       stage-root-telemetry cold-journal-startup-probe PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
