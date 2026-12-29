@@ -13,17 +13,13 @@ xm1_rust_rlib(
     out = "panic/libxm1_witness_panic.rlib",
 )
 
-# (name, form, core-1 lamp stores, link script). The core-1 lamp is off for KD1.
+# (name, link script). No image drives the lamp from core 1 (`--cfg xm1_witness_core1_lamp`).
 _IMAGES = [
-    ("witness-k", "k", False, "witness-k.ld"),
-    ("witness-k-debug", "k", False, "witness-k.ld"),
-    ("witness-k-stream", "k", False, "witness-k.ld"),
-    ("witness-k-core1-lamp", "k", True, "witness-k.ld"),
-    ("witness-spin", "k", False, "witness-spin.ld"),
-    ("witness-check", "k", False, "witness-check.ld"),
-    ("witness-c1-a", "c1", False, "witness-c1-a.ld"),
-    ("witness-c1-b", "c1", False, "witness-c1-b.ld"),
-    ("witness-c1-b-core1-lamp", "c1", True, "witness-c1-b.ld"),
+    ("witness-k", "witness-k.ld"),
+    ("witness-k-debug", "witness-k.ld"),
+    ("witness-k-stream", "witness-k.ld"),
+    ("witness-spin", "witness-spin.ld"),
+    ("witness-check", "witness-check.ld"),
 ]
 
 [
@@ -36,14 +32,13 @@ _IMAGES = [
             "xm1_trace_wire": "//replacement/trace/wire:arm",
             "xm1_witness_panic": ":panic",
         },
-        rustc_flags = ["--cfg", "'xm1_witness_form=\"%s\"'" % form] + (["--cfg", "xm1_witness_core1_lamp"] if lamp else []) +
-                      (["--cfg", "xm1_witness_debug"] if name.endswith("-debug") else []) +
+        rustc_flags = (["--cfg", "xm1_witness_debug"] if name.endswith("-debug") else []) +
                       (["--cfg", "xm1_witness_stream"] if name.endswith("-stream") else []) +
                       (["--cfg", "xm1_witness_spin"] if name.endswith("-spin") else []) +
                       (["--cfg", "xm1_witness_check"] if name.endswith("-check") else []) +
                       ["-C", "lto=fat", "-C", "llvm-args=-min-jump-table-entries=1000"],
     )
-    for name, form, lamp, _ in _IMAGES
+    for name, _ in _IMAGES
 ]
 
 [
@@ -53,7 +48,7 @@ _IMAGES = [
         link_script = script,
         extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
     )
-    for name, _, _, script in _IMAGES
+    for name, script in _IMAGES
 ]
 
 # The K images' two runs: code in the first bank, word tables in the second.
@@ -68,7 +63,7 @@ _IMAGES = [
         ]),
         tools = ["@lab_llvm//:bin/llvm-objcopy"],
     )
-    for name, _, _, script in _IMAGES
+    for name, script in _IMAGES
     if script == "witness-k.ld"
 ]
 
