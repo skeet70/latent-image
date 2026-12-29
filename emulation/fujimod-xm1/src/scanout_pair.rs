@@ -4,6 +4,7 @@
 
 mod scanout_pair_clock;
 mod scanout_pair_laws;
+mod scanout_pair_lock;
 mod scanout_pair_registrations;
 mod scanout_pair_route;
 
@@ -510,6 +511,18 @@ fn store_hit(machine: &Machine, core: usize, pc: u32, index: usize, stack_words:
         stack: core_words(machine, core, sp, count as usize).unwrap_or_default() })
 }
 fn words_at(machine: &Machine, address: u32) -> Result<u32, String> { Ok(words(machine, address, 1)?[0]) }
+
+fn lock_stop(machine: &Machine, core: usize, pc: u32) -> Result<scanout_pair_lock::Stop, String> {
+    let tick = machine.session.board.now();
+    let lr = register(machine, core, 14)? & !ALIAS;
+    let site = if lr == scanout_pair_lock::CRITICAL_TRY_RETURN { core_words(machine, core, register(machine, core, 11)?, 1)?[0] & !ALIAS } else { lr };
+    Ok(scanout_pair_lock::Stop {
+        core, pc, registers: [register(machine, core, 0)?, register(machine, core, 1)?, register(machine, core, 2)?, register(machine, core, 3)?],
+        site, word: machine.word(u64::from(scanout_pair_lock::LOCK))?,
+        stamps: core_instructions(machine)?.map(|instructions| scanout_pair_lock::Stamp { tick, instructions }),
+        pcs: [register(machine, 0, 15)? & !ALIAS, register(machine, 1, 15)? & !ALIAS],
+    })
+}
 /// Bytes below a capture's entry `sp` that are painted, and the paint word.
 const PAINT_BYTES: u32 = 2048;
 const PAINT: u32 = 0x5ca9_ca9c;
@@ -798,6 +811,9 @@ struct Run<'a> {
     shift: i64,
     /// Vector counts of every drained watch interval.
     vector: VectorCounts,
+    locks: scanout_pair_lock::Locks,
+    /// Lock sites no other observer arms: a stop there is recorded and resumes without a drain.
+    lock_only: BTreeSet<u32>,
 }
 
 impl Run<'_> {
@@ -916,6 +932,14 @@ impl Run<'_> {
             require(hits.len() == 1 && hits[0].core < 2, "scanout stop carries other than one hit")?;
             let core = hits[0].core;
             let pc = register(&self.machine, core, 15)?;
+            if scanout_pair_lock::sites().any(|site| site == pc & !ALIAS) {
+                self.locks.stop(&lock_stop(&self.machine, core, pc & !ALIAS)?);
+                if self.lock_only.contains(&pc) {
+                    // A fetch profile records from the first drain inside a window.
+                    if self.fetch_profile.is_some() && in_windows(&self.watch_ticks, self.machine.session.board.now()) { self.drain(true)?; }
+                    continue;
+                }
+            }
             if let (Some(registrations), Some(api)) = (&mut self.registrations, scanout_pair_registrations::Api::at(pc)) {
                 registrations.record(&self.machine, core, api)?;
                 if self.registration_only.contains(&pc) { continue; }
@@ -1124,6 +1148,8 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
             .filter(|address| !armed.contains(address)).collect()
     } else { BTreeSet::new() };
     armed.extend(registration_only.iter().copied());
+    let lock_only: BTreeSet<u32> = scanout_pair_lock::sites().flat_map(|site| [site, site | ALIAS]).filter(|address| !armed.contains(address)).collect();
+    armed.extend(lock_only.iter().copied());
     machine.traces.bound_full_registers(std::num::NonZeroUsize::new(HIT_LIMIT).ok_or("invalid hit limit")?);
     machine.traces.arm(&machine.session, armed.iter().map(|address| (*address, LABEL.into())).collect())?;
     machine.traces.stop_labels = [LABEL.into()].into_iter().collect();
@@ -1139,11 +1165,15 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     require(fetch_profile.is_none() || !watch_ticks.is_empty(), "XM1_SCANOUT_FETCH_PROFILE needs XM1_SCANOUT_WATCH_TICKS")?;
     let irq_events = std::env::var("XM1_SCANOUT_IRQ_EVENTS").ok().map(|value| value.parse::<usize>().map_err(|error| error.to_string())).transpose()?;
     if irq_events.is_some() { machine.session.board.observe_transactions(irq_events); }
-    let mut run = Run { inputs, machine, observer, watch: None, maps, points: Vec::new(), checkpoints: Vec::new(), frames: Vec::new(), forced_selections: 0, watched, stack_words, watch_ticks, fetch_profile, irq_events, timing_writes: Vec::new(), store_hits: Vec::new(), registrations, registration_only, shift: 0, vector: VectorCounts::default() };
+    let mut run = Run { inputs, machine, observer, watch: None, maps, points: Vec::new(), checkpoints: Vec::new(), frames: Vec::new(), forced_selections: 0, watched, stack_words, watch_ticks, fetch_profile, irq_events, timing_writes: Vec::new(), store_hits: Vec::new(), registrations, registration_only, shift: 0, vector: VectorCounts::default(),
+        locks: scanout_pair_lock::Locks::default(), lock_only };
     run.begin()?;
     let result = if inputs.route.sd() { run.sd_route(vector_tick) } else { run.route() };
     let drained = run.drain(false);
-    let Run { machine, observer, points, checkpoints, frames, forced_selections, store_hits, watched, watch_ticks, fetch_profile, irq_events, timing_writes, registrations, .. } = run;
+    let Run { machine, observer, points, checkpoints, frames, forced_selections, store_hits, watched, watch_ticks, fetch_profile, irq_events, timing_writes, registrations, locks, .. } = run;
+    let mut locks = locks;
+    locks.finish();
+    write(&output.join("locks.json"), &serde_json::to_vec(&locks).map_err(|error| error.to_string())?)?;
     write(&output.join("timing-writes.json"), &serde_json::to_vec(&timing_writes).map_err(|error| error.to_string())?)?;
     if let Some(registrations) = &registrations { write(&output.join("registrations.json"), &registrations.json()?)?; }
     if !watched.is_empty() { write(&output.join("store-hits.json"), &serde_json::to_vec(&store_hits).map_err(|error| error.to_string())?)?; }
@@ -1354,6 +1384,7 @@ fn check(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value, String
         "cross_context_order_difference": cross_context_order(&stock_calls, &owned_calls),
         "route_windows": windows(&point_clocks(&stock.points), &point_clocks(&owned.points)),
         "commit_offsets_by_core": (heads(&stock_calls) == heads(&owned_calls)).then(|| commit_offset_report(&commit_pairs(&stock_calls, &owned_calls))),
+        "locks": lock_report([stock_dir, owned_dir], [&stock, &owned], [&stock_calls, &owned_calls])?,
     }))
 }
 
@@ -1440,7 +1471,28 @@ fn tail_check(base_dir: &Path, candidate_dir: &Path, traced: &[TracedOutlier]) -
         "point_tick_differences": point_ticks, "instructions": [base.instructions, candidate.instructions],
         "route_windows": windows(&point_clocks(&base.points), &point_clocks(&candidate.points)),
         "commit_offsets_by_core": commit_offset_report(&by_core), "route_offset_from_first_commit": route_offset,
+        "locks": lock_report([base_dir, candidate_dir], [&base, &candidate], [&base_calls, &candidate_calls])?,
     }))
+}
+
+/// `scanout_pair_lock::report` of two roles in report order, when both recorded `locks.json`. A role's `units.json`
+/// names its image's owned units.
+fn lock_report(directories: [&Path; 2], receipts: [&Receipt; 2], calls: [&[Call]; 2]) -> Result<Option<serde_json::Value>, String> {
+    let optional = |path: PathBuf| match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.to_string()),
+    };
+    let load = |directory: &Path| -> Result<Option<scanout_pair_lock::Role>, String> {
+        let Some(locks) = optional(directory.join("locks.json"))? else { return Ok(None) };
+        let units = optional(directory.join("units.json"))?.map(|bytes| serde_json::from_slice(&bytes)).transpose().map_err(|error| error.to_string())?;
+        Ok(Some(scanout_pair_lock::Role { locks: serde_json::from_slice(&locks).map_err(|error| error.to_string())?, units: units.unwrap_or_default() }))
+    };
+    let (Some(first), Some(second)) = (load(directories[0])?, load(directories[1])?) else { return Ok(None) };
+    let ticks = receipts.map(|receipt| receipt.points.iter().map(|point| point.tick).collect::<Vec<_>>());
+    let commits = calls.map(|calls| commit_clocks(calls).iter().enumerate()
+        .filter_map(|(commit, clock)| clock.map(|clock| (commit, clock.core_instructions[0]))).collect::<Vec<_>>());
+    Ok(Some(scanout_pair_lock::report(&[first, second], [&ticks[0], &ticks[1]], [&commits[0], &commits[1]])))
 }
 
 /// How `check` pairs the roles' interrupt calls: `CallOrder` by position (`first_difference`), `FrameMatched` by
