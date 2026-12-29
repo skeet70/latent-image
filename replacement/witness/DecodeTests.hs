@@ -8,6 +8,7 @@ import Data.List (isPrefixOf)
 import Data.Word (Word32)
 import Replacement.Witness.Camera
 import Replacement.Witness.Decode
+import Replacement.Witness.HelperCheck (checkFields)
 import Replacement.Witness.Scenario
 import System.Directory (createDirectoryIfMissing)
 import System.Environment (getArgs, lookupEnv)
@@ -17,7 +18,7 @@ import System.IO (hPutStrLn, stderr)
 import System.Process (callProcess)
 
 videoScenarios :: [String]
-videoScenarios = ["healthy", "panic-held-lock", "fatal-svc", "data-abort", "undefined", "nested-fault", "core1-fault", "core1-record-only", "tick-stopped", "park-loop", "lost-insert", "lost-switch", "guard-refusal", "wait-core1-abort", "wait-core1-lock", "wait-self", "wait-scheduler"]
+videoScenarios = ["healthy", "panic-held-lock", "fatal-svc", "data-abort", "undefined", "nested-fault", "core1-fault", "core1-record-only", "tick-stopped", "park-loop", "lost-insert", "lost-switch", "guard-refusal", "check-passed", "check-failed", "check-hung-core1", "check-thumb", "wait-core1-abort", "wait-core1-lock", "wait-self", "wait-scheduler"]
 
 half :: Int
 half = 10
@@ -105,6 +106,10 @@ semantic name frames = case takeWhile (/= ' ') name of
   "lost-switch" -> fields Status statusFields [("state_73", "0x1"), ("running_a", "27"), ("selected_a", "73"), ("last_list_change", "insert-selected task 73"), ("last_switch", "save task 73"), ("reschedule_a", "0x1"), ("guard_refused", "no")]
   "guard-refusal" -> fields Status statusFields [("guard_refused", "yes")]
     ++ [name ++ ": the guard's words" | not (any (\f -> all (`elem` statusFields (values f)) [("guard_refusals", "1"), ("guard_core", "0"), ("guard_caller", "0x69d048"), ("guard_entry", "17"), ("guard_field", "0x2c"), ("backup_requests", "4 of 3"), ("start_status", "0x40")]) frames)]
+  "check-failed" -> fields HelperCheck checkFields [("check_core", "0"), ("failed", "loader A compare"), ("differs", "result"), ("failed_helpers", "1"), ("returned", "0x20")]
+  "check-hung-core1" -> fields HelperCheck checkFields [("check_core", "1"), ("stopped_in", "loader B uidiv")]
+  "check-thumb" -> fields HelperCheck checkFields [("thumb_probe", "wrong result"), ("taken_result", "0x8e0330"), ("not_taken_result", "0x8e0330")]
+  "check-passed" -> [name ++ ": a check frame on a boot that passed" | any ((== HelperCheck) . frameKind) frames]
   "core1-record-only" -> expect Fault (FaultCode 0 4 1 False 0 0) [0x000db000, 0]
   _ -> []
   where

@@ -11,6 +11,7 @@ module Replacement.RootTask.NandGuards
   , Change (..)
   , guardChanges
   , guardsHeld
+  , guardsPublished
   , Guard (..)
   , nandGuards
   , backupGuard
@@ -285,13 +286,22 @@ guardChanges rows boot = do
     pointers = [(at, value) | at <- [0, 4 .. fromIntegral (B.length boot) - 4], let value = word at, value >= 0x6a57e4 && value < 0x6eef80
       , any (\(low, high) -> value >= low && value < high) unnamed]
 
--- | Refused: an image that does not publish every guard, or whose admitted backup writes are not the K images', each
+-- | An image in which every NAND program and erase entry and the backup-register writer enters its refuser, and the
+-- backup writer admits the start-up's rows alone.
+guardsPublished :: B.ByteString -> Either String ()
+guardsPublished boot = do
+  unless (B.length boot >= 0x1000000) (Left "the image is shorter than its guarded code")
+  forM_ (backupGuard : nandGuards) $ \guard' -> do
+    refuse <- jump (guardEntry guard') (guardRefuser guard')
+    unless (wordAt boot (guardEntry guard') == refuse) (Left (guardName guard' ++ " is not guarded"))
+  hook <- jump refusalRecord progressCode
+  unless (wordAt boot admissionPointer == admissionTable && wordAt boot refusalRecord == hook) (Left "the backup writer's admissions or the refusal words are not published")
+
+-- | Refused: an image `guardsPublished` refuses, or whose admitted backup writes are not the K images', each
 -- returning from a call of the writer.
 guardsHeld :: B.ByteString -> Either String ()
 guardsHeld boot = do
-  forM_ (guardsOf NandAndBackupRows) $ \guard' -> do
-    published <- jump (guardEntry guard') (guardRefuser guard')
-    unless (wordAt boot (guardEntry guard') == published) (Left (guardName guard' ++ " is not guarded"))
+  guardsPublished boot
   admitted <- backupAdmittedFor . KImage <$> rootBackupReturn boot
   unless (imageAdmissions (wordAt boot) == admitted) (Left "the admitted backup writes are not the K images'")
   forM_ admitted $ \(_, _, _, caller) -> unless (callsTo boot (caller - 4) (guardEntry backupGuard))
@@ -325,10 +335,12 @@ ownedRoot boot = case branchTarget 0x69d160 (wordAt boot 0x69d160) of
 data Control
   = ForceIssuer Guard  -- ^ owned Root104 calls the issuer once before it opens the record service
   | ForceMapErase  -- ^ the first block-map build erases its last block
+  | ForceFifo  -- ^ every SPI0 FIFO-control store takes the masked path
 
 parseControl :: String -> Maybe Control
 parseControl name
   | name == "map-erase" = Just ForceMapErase
+  | name == "fifo-control" = Just ForceFifo
   | otherwise = case [guard' | guard' <- nandGuards, guardIndex guard' >= 12, guardName guard' == map dash name] of
       [guard'] -> Just (ForceIssuer guard')
       _ -> Nothing
@@ -348,6 +360,7 @@ controlChanges control boot = do
       (classify, classifyCode) <- forLastBlock 0x6feb60 0x6fbd2c controlCode 0xe3a00001  -- mov r0, #1
       (decode, decodeCode) <- forLastBlock 0x6feba8 0x6fe9b0 (controlCode + 24) 0xe30f0fff  -- movw r0, #0xffff
       place [classify, decode] (classifyCode ++ decodeCode)
+    ForceFifo -> place [Change 0xaef534 0xe1b0c821 0xe3b0c001] []  -- lsrs r12, r1, #16 to movs r12, #1
     ForceIssuer guard' -> do
       root <- ownedRoot boot
       site <- case [pc | pc <- [root, root + 4 .. root + 0x400], callsTo boot pc 0x6ac2b4] of

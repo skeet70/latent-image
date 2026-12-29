@@ -1,0 +1,57 @@
+-- | The `camera read-ram` windows read after PLAY, for each owned image that has a plan.
+module Emulation.PlayPlan
+  ( PlayPlan (..)
+  , Browsing (..)
+  , parsePlan
+  , playWindows
+  , firstRefusal
+  ) where
+
+import Data.Word (Word32)
+import Replacement.RootTask.GuardWindows (guardWindows)
+import Replacement.RootTask.ReadRam (Window (..))
+
+data PlayPlan = Rt1 | App1a deriving (Eq, Show, Enum, Bounded)
+
+parsePlan :: String -> Maybe PlayPlan
+parsePlan name = case name of
+  "rt1" -> Just Rt1
+  "app1a" -> Just App1a
+  _ -> Nothing
+
+-- | Whether a key opened another photo after the first.
+data Browsing = FirstPhotoOnly | AnotherPhoto deriving (Eq, Show)
+
+-- | Word 6 of the file receipt, `xm1_file_service::cold_receipt::Refusal`: 9 once a third open finds no row.
+firstRefusal :: Browsing -> Word32
+firstRefusal FirstPhotoOnly = 0
+firstRefusal AnotherPhoto = 9
+
+-- | The windows in read order. @receipt@ is the 96-byte file receipt's cached address.
+playWindows :: PlayPlan -> Word32 -> [Window]
+playWindows plan receipt =
+  [ Window 0x40aca400 32 "fixed boot header"
+  , Window (alias + 12) 84 "PLAY terminal generations before snapshot"
+  , Window alias 96 "owned PLAY snapshot"
+  , Window (alias + 8) 88 "PLAY terminal generations after snapshot"
+  -- `xm1_trace_wire` pages, `[BASE, BASE + WINDOW_BYTES)` through the uncached alias.
+  , Window 0x40b1e000 0x88 "owned flag counters"
+  , Window 0x40b20000 0xec "owned helper counters"
+  , Window 0x40b20100 0x18 "owned own-first counters"
+  , Window 0x40b20200 0xb8 "owned task-service counters"
+  , Window 0x40b20300 0x78 "owned task lifecycle counters"
+  , Window 0x40b20500 0x84 "owned cyclic handler counters"
+  -- `core1_regions` `BASE + SETTLED`, `RECORD_BYTES`; then `[SEEN, BYTES)` and core 1's `witness::page::check` block.
+  , Window 0x40a5b040 0x80 "core-1 MPU regions, settled record"
+  , Window 0x40a5b0c0 (0x30 + 0x24) "core-1 MPU regions, settled sample log, and helper check"
+  -- `witness::page::core0::BYTES`; the page's `WINDOW_BYTES` exceeds one request.
+  , Window 0x40b20600 0xd4 "witness core-0 block"
+  , Window 0x40b20400 0x20 "owned task-record counters"
+  , Window 0x40b20a00 0x38 "owned dispatcher counters"
+  , Window 0x40b20b00 0x50 "owned scheduler-core counters" ]
+  ++ guardWindows ++ case plan of
+    Rt1 -> []
+    -- `__resident_boundary_receipt_start`, 384 bytes in two requests; the media task's routing session.
+    App1a -> [ Window 0x40acf7a0 248 "start-up loader receipt, first 248 bytes", Window 0x40acf898 136 "start-up loader receipt, rest"
+             , Window 0x4091027c 128 "media routing session" ]
+  where alias = receipt + 0x40000000

@@ -39,7 +39,9 @@ pub enum Unit {
     HeldSource36 = 0x18,
     HeldSource102 = 0x19,
     HeldTask = 0x1a,
-    // 0x1b and 0x1c are RT1's helper check and Thumb probe.
+    /// The runtime-helper check's lamp frames, which halt nothing.
+    HelperCheck = 0x1b,
+    ThumbProbe = 0x1c,
     PropertyService = 0x1d,
     RecordStore = 0x1e,
 }

@@ -15,7 +15,7 @@ import qualified FujiAF.UpdateContainer as U
 import Replacement.PersistenceCheck (GuardedImage (..), backupAdmittedFor)
 import Replacement.RootTask.GuardWindows
 import Replacement.RootTask.ReadRam (Window (..))
-import Replacement.RootTask.NandGuards
+import Replacement.RootTask.NandGuards hiding (call)
 import System.Environment (getArgs)
 import System.FilePath ((</>))
 
@@ -283,17 +283,18 @@ guardedHolds c outcome = commandsUntouched && callerKept && case (guardedRun c, 
         && (if callIndex call == guardIndex backupGuard then [lastField final] == take 1 (registers c) else fmap ((.&. 0xffffff) . fst) (callRefused call) == Just (lastField final))
       _ -> False
 
--- | What each control image forces, from the code it adds or the map build it alters.
-controlCase :: Control -> Case
+-- | What each control image forces, from the code it adds or the map build it alters. The FIFO-control store runs only
+-- inside its stock function, in the emulator.
+controlCase :: Control -> Maybe Case
 controlCase control = case control of
-  ForceIssuer guard' -> (nand "control" 0xaf0f90 [] [] 0 (Returns 0 1) (guardIndex guard')) {stubbed = (0x6ac2b4, result 0) : quiet}
-  ForceMapErase -> nand "control" 0x6fb2a0 [arena] (at' arena [0x380, 4, 8, blockMap, 0, 1000, 0] ++ erased) 0 (Returns 0 65) 14
+  ForceIssuer guard' -> Just $ (nand "control" 0xaf0f90 [] [] 0 (Returns 0 1) (guardIndex guard')) {stubbed = (0x6ac2b4, result 0) : quiet}
+  ForceFifo -> Nothing
+  ForceMapErase -> Just $ nand "control" 0x6fb2a0 [arena] (at' arena [0x380, 4, 8, blockMap, 0, 1000, 0] ++ erased) 0 (Returns 0 65) 14
 
 main :: IO ()
 main = getArgs >>= \args -> case args of
-  ["control", title, runner, controlBoot, directory] | Just control <- parseControl title -> do
+  ["control", title, runner, controlBoot, directory] | Just c <- controlCase =<< parseControl title -> do
     image <- H.readRegular 0x2000000 controlBoot
-    let c = controlCase control
     observed <- writeBatch (directory </> title) [spec image Guarded' c] >>= loadObservedBatch runner
     H.ensure (all (guardedHolds c . snd) observed) (title ++ ": the control does not return from its forced refusal")
     putStrLn ("control " ++ title ++ ": pass")

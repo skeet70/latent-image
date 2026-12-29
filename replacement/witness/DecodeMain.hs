@@ -9,7 +9,7 @@
 --
 -- Prints each frame (sync time, half-bit length, half-bit in ticks once W0 gave the tick, kind, whether cut, whether
 -- off the stream's half-bit length, each word with "!" after a parity failure, and for a fault frame its code word's
--- fields; a bounded wait's frame and a K-form status frame are followed by their words' names and values), then W0's frames, the stream's half-bit length and the tick length.
+-- fields; a bounded wait's frame, the helper check's and a K-form status frame are followed by their words' names and values), then W0's frames, the stream's half-bit length and the tick length.
 {-# LANGUAGE LambdaCase #-}
 
 module Main (main) where
@@ -18,6 +18,7 @@ import Numeric (showHex)
 import Replacement.Witness.Camera (Camera (..), record)
 import Replacement.Witness.Decode
 import Replacement.Witness.HeldLoops (heldLoopAt, heldLoopTable)
+import Replacement.Witness.HelperCheck (checkFields)
 import Replacement.Witness.Scenario (readStores)
 import System.Environment (getArgs)
 import System.Exit (die)
@@ -68,6 +69,7 @@ main = do
       _ -> ""
     named f = case frameKind f of
       Waiting -> fieldText waitFields f
+      HelperCheck -> fieldText checkFields f
       Status | length (frameWords f) > 16 -> fieldText statusFields f
       _ -> ""
     -- Fields up to the first word that failed its parity.

@@ -7,6 +7,7 @@ use crate::bus::{
     drive_lamp, Bus, ACTIVE_LINES, ACTIVE_SLOT_BYTES, GLOBAL_LOCK, GLOBAL_LOCK_CORE0_IRQ, IRQ_NESTING, NO_LINE, PRIORITIES, TICK_CELL, TICK_LINE, TICK_PRIORITY,
 };
 use crate::channel;
+use crate::check;
 use crate::fault;
 use crate::form::{read_word, Form, Load, Trigger};
 use crate::page::{self, core0, core1, flag, frame, owner, phase, status, trigger};
@@ -187,16 +188,25 @@ pub fn drive_inline<B: Bus>(bus: &mut B, form: &Form, lit: bool) {
     }
 }
 
+/// Word `index` of core 1's fault frame. Domain B's record holds no interrupted lr. The bank has no room for the panic test
+/// here, so a core-1 panic carries no unit or line and its saved pc names the panic site.
+#[cfg_attr(not(xm1_witness_check), inline(always))]
+#[cfg_attr(xm1_witness_check, inline(never), link_section = ".text.check")]
+fn core1_fault_word<B: Bus>(bus: &mut B, form: &Form, index: u32) -> u32 {
+    let class = bus.load32(form.record_b);
+    let nested = bus.load32(form.core0 + core0::FAULT_B) & 0xffff > 1;
+    let code = fault::code_word(bus, class, form.record_b + 4, true, nested, form.running[1], form.tasks[1], false);
+    fault::fault_word(bus, index, code, form.record_b + 4, 0)
+}
+
 /// Word `index` of a frame of `kind`; `extra` is OR-ed into the status word.
 #[inline(never)]
 fn frame_word<B: Bus>(bus: &mut B, form: &Form, kind: u32, index: u32, extra: u32) -> u32 {
     if kind == frame::FAULT_B {
-        // Domain B's record holds no interrupted lr. The bank has no room for the panic test here, so a core-1 panic
-        // carries no unit or line and its saved pc names the panic site.
-        let class = bus.load32(form.record_b);
-        let nested = bus.load32(form.core0 + core0::FAULT_B) & 0xffff > 1;
-        let code = fault::code_word(bus, class, form.record_b + 4, true, nested, form.running[1], form.tasks[1], false);
-        return fault::fault_word(bus, index, code, form.record_b + 4, 0);
+        return core1_fault_word(bus, form, index);
+    }
+    if form.check.is_some() && kind == frame::CHECK {
+        return check::frame_word(bus, form, index);
     }
     let (status_word, _) = status(bus, form);
     let progress_word = progress(bus, form);
@@ -222,6 +232,8 @@ pub fn stream_step<B: Bus>(bus: &mut B, form: &Form, stream: Stream, extra: u32)
     if cycle == 0 || slot >= channel::slots(shape & 0xffff) {
         shape = if core1_faulted(bus, form) {
             frame::FAULT_B << 16 | fault::frame_words(bus.load32(form.record_b))
+        } else if check::raised(bus, form) {
+            frame::CHECK << 16 | fault::FRAME_WORDS
         } else {
             frame::STATUS << 16 | form.words.len() as u32
         };
@@ -366,15 +378,16 @@ fn calibration_step<B: Bus>(bus: &mut B, form: &Form, flags: u32) {
     drive(bus, form, channel::lit(channel::CALIBRATION_WORD, slot));
 }
 
-/// Returns core 0's stream to its first frame, which is core 1's fault frame while domain B's class word is set.
+/// Returns core 0's stream to its first frame, which is core 1's fault frame while domain B's class word is set, else the
+/// runtime-helper check's.
 #[inline(always)]
 fn restream<B: Bus>(bus: &mut B, form: &Form) {
     bus.store32(form.core0 + core0::PHASE, phase::STREAM);
     bus.store32(form.core0 + core0::CYCLE, 0);
 }
 
-/// Core 0's leaf, called from `0x40b58` on core index 0. A core-1 fault stops the test terminal's trigger step and
-/// returns every phase after the latch to the stream. After the latch a tick leaves the gate signature, the status
+/// Core 0's leaf, called from `0x40b58` on core index 0. A core-1 fault or an alarm of the runtime-helper check stops the
+/// test terminal's trigger step and returns every phase after the latch to the stream. After the latch a tick leaves the gate signature, the status
 /// word and the journal cells as the latch tick left them.
 #[inline(never)]
 pub fn core0_tick<B: Bus>(bus: &mut B, form: &Form) {
@@ -387,14 +400,16 @@ pub fn core0_tick<B: Bus>(bus: &mut B, form: &Form) {
     bus.store32(base + core0::INTERRUPTED_NESTED, nested as u32);
     check_entry(bus, form);
     let phase_now = bus.load32(base + core0::PHASE);
-    let fault_b = core1_faulted(bus, form);
-    if phase_now == phase::STEADY && !fault_b {
+    // First, because it also copies core 1's half of the check's journal word.
+    let raised = check::raised(bus, form);
+    let alarm = core1_faulted(bus, form) || raised;
+    if phase_now == phase::STEADY && !alarm {
         return;
     }
     let tick = bus.load32(TICK_CELL);
     let flags = bus.load32(base + core0::FLAGS);
     if phase_now != phase::STREAM {
-        if fault_b {
+        if alarm {
             if phase_now != phase::FAULT && bus.load32(base + core0::OWNER) == owner::LEAF {
                 restream(bus, form);
             }
@@ -413,13 +428,16 @@ pub fn core0_tick<B: Bus>(bus: &mut B, form: &Form) {
     // The `witness-k-stream` control: the stream never latches, as if a gate input were withheld.
     #[cfg(xm1_witness_stream)]
     let flags = flags & !flag::LATCH;
-    if flags & flag::TRIGGER != 0 && !fault_b {
+    if flags & flag::TRIGGER != 0 && !alarm {
         trigger_step(bus, form, tick, flags & flag::CORE1_STEP != 0);
+    }
+    if alarm && form.check.is_some() && bus.load32(Stream::core0(form).frame) >> 16 == frame::STATUS {
+        restream(bus, form);
     }
     track_gate(bus, form, tick);
     let (mut status_word, code) = status(bus, form);
     let own = bus.load32(base + core0::OWNER) == owner::LEAF;
-    let latch = own && flags & flag::LATCH != 0 && code == 0 && !fault_b;
+    let latch = own && flags & flag::LATCH != 0 && code == 0 && !alarm;
     if latch {
         status_word |= status::LATCHED;
     }

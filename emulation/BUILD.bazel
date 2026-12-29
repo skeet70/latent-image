@@ -1357,6 +1357,7 @@ haskell_binary(
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     visibility = ["//visibility:public"],
     deps = [
+        "//replacement/runtime_helpers:copy-routine",
         ":case-sha256",
         ":composed-unit",
         ":no-push-session",
@@ -1465,6 +1466,7 @@ haskell_binary(
     visibility = ["//visibility:public"],
     deps = [
         ":emulator-slot-lib",
+        "//replacement/runtime_helpers:copy-routine",
         "//replacement/modal_runtime:render-stack-evidence-lib",
         "//replacement/modal_runtime:task-records-lib",
         ":case-sha256",
@@ -1523,6 +1525,7 @@ haskell_test(
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
         ":emulator-slot-lib",
+        "//replacement/runtime_helpers:copy-routine",
         "//replacement/modal_runtime:render-stack-evidence-lib",
         "//replacement/modal_runtime:task-records-lib",
         ":case-sha256",
@@ -3422,6 +3425,7 @@ haskell_library(
         "//host:first-stage",
         "//replacement/rtos_own_first/stage:own-first-artifact",
         "//replacement/general_heap:general-heap-artifact",
+        "//replacement/runtime_helpers:copy-routine",
         "//host:aeson",
         "//host:base",
         "//host:bytestring",
@@ -3453,6 +3457,7 @@ haskell_test(
         "//host:unix",
         "//host/firmware:ram-push-layout",
         "//replacement/modal_runtime:render-stack-evidence-lib",
+        "//replacement/runtime_helpers:copy-routine",
         "//transport:camera-core",
     ],
 )
@@ -4072,6 +4077,22 @@ haskell_test(
 )
 
 haskell_library(
+    name = "play-plan-lib",
+    srcs = ["Emulation/PlayPlan.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    src_strip_prefix = ".",
+    deps = ["//host:base", "//replacement/root_task:guard-windows-lib", "//replacement/root_task:read-ram"],
+)
+
+haskell_binary(
+    name = "play-plan",
+    srcs = ["PlayPlanMain.hs"],
+    main_file = "PlayPlanMain.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":play-plan-lib", "//host:aeson", "//host:base", "//host:bytestring", "//host:host-support", "//replacement/root_task:read-ram"],
+)
+
+haskell_library(
     name = "compact-play-readback-lib",
     srcs = ["Emulation/CompactPlayReadback.hs"],
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
@@ -4079,12 +4100,14 @@ haskell_library(
     deps = [
         ":bridge-client",
         ":emulator-usb",
+        ":play-plan-lib",
         ":playback-owned-lib",
         "//host:aeson",
         "//host:base",
         "//host:bytestring",
         "//host:filepath",
         "//replacement/file_service:native-lib",
+        "//replacement/root_task:read-ram",
         "//transport:camera-core",
     ],
 )
@@ -4097,6 +4120,7 @@ haskell_test(
     ghcopts = ["-XGHC2021", "-Wall", "-Werror"],
     deps = [
         ":compact-play-readback-lib",
+        ":play-plan-lib",
         "//host:aeson",
         "//host:base",
         "//host:bytestring",
@@ -4114,6 +4138,7 @@ haskell_binary(
         ":compact-play-readback-lib",
         ":composed-unit",
         ":media-inspection-lib",
+        ":play-plan-lib",
         ":playback-decode-lib",
         ":playback-device-lib",
         ":playback-owned-lib",

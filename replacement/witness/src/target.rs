@@ -18,9 +18,14 @@ use crate::{fault, leaf};
 #[cfg(xm1_witness_spin)]
 #[path = "spin_stubs.rs"]
 mod spin_stubs;
+#[cfg(xm1_witness_check)]
+#[path = "check_stubs.rs"]
+mod check_stubs;
 
-#[cfg(xm1_witness_form = "k")]
+#[cfg(all(xm1_witness_form = "k", not(xm1_witness_check)))]
 static FORM: &Form = &crate::forms::k::FORM;
+#[cfg(xm1_witness_check)]
+static FORM: &Form = &crate::forms::k::CHECKED;
 #[cfg(xm1_witness_form = "c1")]
 static FORM: &Form = &crate::forms::c1::FORM;
 
@@ -31,6 +36,10 @@ const _: () = assert!(
         && xm1_witness_panic::witness_line::CORE1_PROVEN == crate::leaf::TERMINAL_LINE + 1
 );
 const _: () = assert!(xm1_witness_panic::SVC_IMMEDIATE == crate::page::code::PANIC_SVC_IMMEDIATE);
+const _: () = assert!(
+    xm1_witness_panic::Unit::HelperCheck as u32 == crate::page::code::HELPER_CHECK
+        && xm1_witness_panic::Unit::ThumbProbe as u32 == crate::page::code::THUMB_PROBE
+);
 
 /// `entry_sp` is sp at `xm1_witness_tick_a`, 0 outside the tick.
 struct Hardware {

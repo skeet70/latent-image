@@ -54,9 +54,10 @@ witnessBankSpan :: (Word32, Word32)
 witnessBankSpan = (0xb25000, 0xb26000)
 
 -- | The retired fill the witness stages place code in, as the lineage's manifests declare it: K2's run "blocks"
--- (`k2-cold-queues-sd.json`) and K1's domain-B timer extent (`k1-cold-timer-sd.json` `timer`).
+-- (`k2-cold-queues-sd.json`) and K1's domain-B timer extent (`k1-cold-timer-sd.json` `timer`). The first two are the gaps
+-- in K2's queue bodies the runtime-helper check fills.
 witnessRetiredRuns :: [(Word32, Word32)]
-witnessRetiredRuns = [(0x4b41c, 0x4bd4c), (0xd4a10, 0xd4eec)]
+witnessRetiredRuns = [(0x49f30, 0x4a2f0), (0x4a570, 0x4a9bc), (0x4b41c, 0x4bd4c), (0xd4a10, 0xd4eec)]
 
 -- | The images G2's census scans (`emulation/s2-bounds/run-census-k1.sh`): loaders A and B, image 4, the fixed bank,
 -- image 5 and the plain image, as base and length in the FFBOOT.

@@ -6,7 +6,7 @@ module Main (main) where
 import Control.Applicative ((<|>))
 import Control.DeepSeq (NFData (..), force)
 import Control.Exception (IOException, SomeException, displayException, evaluate, try)
-import Control.Monad (forM, forM_, unless, when)
+import Control.Monad (forM, forM_, replicateM_, unless, when)
 import qualified Crypto.Hash.SHA256 as SHA256
 import Data.Aeson (FromJSON (..), Result (..), Value (..), encode, fromJSON, object, toJSON, (.=))
 import qualified Data.Aeson as A
@@ -27,6 +27,7 @@ import Data.Word (Word32, Word64, Word8)
 import Emulation.BridgeClient (Bridge (..), BridgeStopped (..), Fields, asObject, call, command, decodeHex, event, harness, num, objectAt, readMemory, require, send, textAt)
 import qualified Emulation.CaptureStream as CS
 import Emulation.CompactPlayReadback (readCompactPlay, readPlayFiles)
+import Emulation.PlayPlan (Browsing (..), PlayPlan (..), parsePlan)
 import qualified Emulation.ComposedUnit as CU
 import qualified Emulation.MediaInspection as MI
 import qualified Emulation.PlaybackDecode as PD
@@ -111,6 +112,9 @@ data Options = Options
   , optColdPlayback :: Maybe ColdPlaybackPaths
   , optColdFileService :: Maybe ColdFileServicePath
   , optComposedCapture :: Maybe ComposedCapture
+  , optPlayPlan :: PlayPlan
+  , optBrowse :: [T.Text]
+  , optToTerminal :: Bool
   }
 
 usage :: String
@@ -126,6 +130,7 @@ usage = unlines
   , "  (requires --native-sd-gate; --cold-file-service-tail checks every journal-build entry but mediamsg routing)"
   , "  [--capture-continuation-observation | --capture-second-filter-observation | --capture-second-filter-save-observation]"
   , "  (capture observation requires --route s1-s2 --windows 1)"
+  , "  [--play-plan rt1|app1a] [--browse KEY,KEY...] [--to-terminal] (keys after the photo, then the USB read, then the witness's test terminal)"
   , "  [--composed-elf ELF --composed-publications JSON] (requires capture observation or --native-sd-gate)"
   , "Without --checkpoints the bridge uses private-data/emulator-checkpoints/xm1-ram-push-fujimod."
   , "Without --native-sd-gate it restores a matching keyed attach checkpoint or cold-boots and saves one."
@@ -136,7 +141,7 @@ parseOptions = go Nothing Nothing Nothing Nothing defaults
   where
     defaults = Options "" (Digest "") "private-data/scratch/issue117-camera-fixture/DSCF3095-DCIM.img"
       "private-data/firmware/x-m1-1.50/FWUP0002.DAT" "private-data/analysis/x-m1-1.50/stored-f7/emulation/inputs/f7-1.nand"
-      "private-data/analysis/x-m1-1.50/bootrom/bootrom-0x80000000-4000.bin" "" PlayRoute Nothing 12 False Nothing Nothing Nothing NoCaptureObservation Nothing Nothing Nothing Nothing Nothing Nothing
+      "private-data/analysis/x-m1-1.50/bootrom/bootrom-0x80000000-4000.bin" "" PlayRoute Nothing 12 False Nothing Nothing Nothing NoCaptureObservation Nothing Nothing Nothing Nothing Nothing Nothing Rt1 [] False
     hex v = length v == 64 && all (`elem` ("0123456789abcdef" :: String)) v
     go (Just sdk) (Just sha) (Just output) (Just route) o []
       | captureObservationEnabled (optCaptureObservation o) && (route /= ShutterSequenceRoute || optWindows o /= 1) =
@@ -191,6 +196,11 @@ parseOptions = go Nothing Nothing Nothing Nothing defaults
     go s h out r o ("--owned-playback" : v : rest) = go s h out r o { optOwnedPlayback = Just v } rest
     go s h out r o ("--composed-elf" : elf : "--composed-publications" : publications : rest)
       | isNothing (optComposedCapture o) = go s h out r o { optComposedCapture = Just (ComposedCapture elf publications) } rest
+    go s h out r o ("--play-plan" : v : rest)
+      | Just plan <- parsePlan v = go s h out r o { optPlayPlan = plan } rest
+    go s h out r o ("--browse" : v : rest)
+      | names <- T.splitOn "," (T.pack v), all (`elem` ["left", "right"]) names = go s h out r o { optBrowse = names } rest
+    go s h out r o ("--to-terminal" : rest) = go s h out r o { optToTerminal = True } rest
     go s h out r o ("--boot-rom" : v : rest) = go s h out r o { optBootRom = v } rest
     go s h out r o ("--run-document" : v : rest) = go s h out r o { optRunDocument = Just (RunDocumentPath v) } rest
     go s h out r o ("--run-document-sha256" : v : rest)
@@ -2038,6 +2048,43 @@ checkFileServiceGuest bridge journal plan service = do
     ["spans" .= length spans, "bytes" .= sum (map (B.length . FS.spanBytes) spans)
     , "journal_layout_excluded" .= fmap (\at -> object ["address" .= at, "bytes" .= (16 :: Int)]) layout])
 
+-- | Each key `browsePause` seconds after the last, with the frame it leaves and the witness's trigger words before the first
+-- key and after each.
+browse :: Bridge -> [T.Text] -> IO [Value]
+browse _ [] = pure []
+browse bridge names = do
+  first <- stepRecord bridge "photo-0"
+  (first :) <$> forM (zip [1 :: Int ..] names) (\(index, name) -> do
+    replicateM_ browsePause (idleSecond bridge)
+    pressed <- key bridge name
+    record <- stepRecord bridge (T.pack ("photo-" ++ show index))
+    pure (object ["key" .= name, "reply" .= Object pressed, "after" .= record]))
+
+browsePause :: Int
+browsePause = 5
+
+-- | A second of board time, in quarters: one `idle-ticks` runs at most 90,000,000 instructions.
+idleSecond :: Bridge -> IO ()
+idleSecond bridge = replicateM_ 4 (call bridge (command "idle-ticks" ["ticks" .= (3000000 :: Int)]))
+
+-- | Idles a second at a time until core 0's witness block holds a fault code, for at most 300 s.
+toTerminal :: Bridge -> IO [Value]
+toTerminal bridge = go (300 :: Int) where
+  go 0 = harness "the test terminal did not come within 300 s"
+  go left = do
+    idleSecond bridge
+    block <- readMemory bridge 0xb20600 0xb0
+    if B.all (== 0) (B.take 8 (B.drop 0x48 block)) then go (left - 1) else (: []) <$> stepRecord bridge "terminal"
+
+-- | The frame, and `witness::page::core0`'s TRIGGER, DUE_TICK, ACTIVITY_STAMP, FAULT_A and FAULT_B.
+stepRecord :: Bridge -> T.Text -> IO Value
+stepRecord bridge label = do
+  shot <- capture bridge label
+  block <- readMemory bridge 0xb20600 0xb0
+  let word at = foldr (\i rest -> rest * 256 + fromIntegral (B.index block (at + i))) 0 [0 .. 3] :: Word32
+  pure (object ["label" .= label, "capture" .= shotValue shot, "trigger" .= word 0x38, "due_tick" .= word 0x3c
+    , "activity_stamp" .= word 0x40, "fault_a" .= word 0x48, "fault_b" .= word 0x4c])
+
 runRoute :: Options -> Maybe NativeGateSpec -> Maybe PO.Package -> Maybe FS.ColdFileService -> Maybe (TraceBoundary -> IO ()) -> IORef (Maybe PO.Witness) -> IORef (Maybe PO.QualificationEvidence) -> Word64 -> FilePath -> FilePath -> Bridge -> Journal -> Observed -> IO ()
 runRoute options gate owned fileService telemetry ownedPreparation ownedWitness cardCapacity directory original bridge journal observed = do
   let route = optRoute options
@@ -2770,12 +2817,16 @@ main = do
             Right reply -> note journal "finish" (Object reply)
       Right () -> do
         snapshot TraceDone
+        browseSteps <- browse bridge (optBrowse options)
         forM_ (fileService >>= FS.coldFileReceipt) $ \file -> do
           (label, result) <- case playReceipt of
             Just play -> (,) "compact-play-usb" <$> readCompactPlay bridge (directory </> "compact-play-usb") file play
-            Nothing -> (,) "play-files-usb" <$> readPlayFiles bridge (directory </> "play-files-usb") file
+            Nothing -> (,) "play-files-usb" <$> readPlayFiles (optPlayPlan options)
+              (if null (optBrowse options) then FirstPhotoOnly else AnotherPhoto) bridge (directory </> "play-files-usb") file
           writeJson (directory </> label ++ ".json") result
           note journal (T.pack label) result
+        terminal <- if optToTerminal options then toTerminal bridge else pure []
+        unless (null (browseSteps ++ terminal)) $ writeJson (directory </> "browse.json") (toJSON (browseSteps ++ terminal))
         finished <- call bridge (command "finish" [])
         note journal "finish" (Object finished)
   jpegActive <- readIORef (obsJpegActive observed)

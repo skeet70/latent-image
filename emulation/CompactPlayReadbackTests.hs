@@ -9,6 +9,7 @@ import qualified Data.ByteString as B
 import Data.Either (isLeft)
 import Data.Word (Word32)
 import Emulation.CompactPlayReadback (qualifyCompactPlay, qualifyPlayFiles)
+import Emulation.PlayPlan (Browsing (..))
 
 main :: IO ()
 main = do
@@ -19,7 +20,7 @@ main = do
       full = [4,1,0x4200,32,0x4200,32,0x9000,0x00100020,1024,1024,0,0,0,0,9,1]
       valid = encodeWords (fileHeader ++ fileRows ++ preview ++ full)
       readback expected bytes = qualifyCompactPlay expected (B.take 152 (B.drop 12 bytes)) bytes (B.take 156 (B.drop 8 bytes))
-      files expected bytes = qualifyPlayFiles expected (B.drop 12 bytes) bytes (B.drop 8 bytes)
+      files expected bytes = qualifyPlayFiles FirstPhotoOnly expected (B.drop 12 bytes) bytes (B.drop 8 bytes)
       fileOnly = encodeWords (fileHeader ++ fileRows)
       overwrite offset value = B.take offset valid <> encodeWords [value] <> B.drop (offset+4) valid
   check "the closed generations feed the full decode rather than the copied preview" $ case readback 9 valid of
@@ -42,7 +43,13 @@ main = do
       && KM.lookup "full_bytes" fields == Nothing
     _ -> False
   check "the stand-alone witness refuses a torn second file lifetime" $ isLeft
-    (qualifyPlayFiles 9 (B.drop 12 fileOnly) fileOnly (B.drop 8 (B.take 96 (overwrite 64 3))))
+    (qualifyPlayFiles FirstPhotoOnly 9 (B.drop 12 fileOnly) fileOnly (B.drop 8 (B.take 96 (overwrite 64 3))))
+  let refusal value = B.take 24 fileOnly <> encodeWords [value] <> B.drop 28 fileOnly
+      browsed bytes = qualifyPlayFiles AnotherPhoto 9 (B.drop 12 bytes) bytes (B.drop 8 bytes)
+  check "a third open is what another photo leaves, and only it" $
+    [value | value <- [0 .. 9], not (isLeft (browsed (refusal value)))] == [9]
+  check "a third open is refused when no other photo was opened" $
+    [value | value <- [0 .. 9], not (isLeft (files 9 (refusal value)))] == [0]
   check "the file-only result cannot claim a decode from another image" (isLeft (files 9 valid))
 
 encodeWords :: [Word32] -> B.ByteString

@@ -51,7 +51,7 @@ data Run = Run {runLit :: !Bool, runStart :: !Double, runLength :: !Double, runO
 -- | A word and whether its parity bit matched.
 data Decoded = Decoded {decodedValue :: !Word32, decodedParity :: !Bool} deriving (Eq, Show)
 
-data Kind = Status | Fault | Nested | Waiting | Calibration deriving (Eq, Show)
+data Kind = Status | Fault | Nested | Waiting | HelperCheck | Calibration deriving (Eq, Show)
 
 -- | A frame's sync time, half-bit length in seconds, whole words, and whether it ended before a sync.
 data Frame = Frame {frameTime :: !Double, frameUnit :: !Double, frameWords :: ![Decoded], frameCut :: !Bool, frameKind :: !Kind}
@@ -219,11 +219,15 @@ faultCode w =
   FaultCode (w .&. 0xff) (w `shiftR` 8 .&. 7) (if testBit w 12 then 1 else 0) (testBit w 13) (w `shiftR` 14 .&. 0x1f) (w `shiftR` 19)
 
 -- | A fault frame's code word has bit 11 set (`page::code::MARKER`), bit 13 for a nested entry; a status word's
--- lamp code leaves bit 11 clear. The bounded wait's code word has the class no exception has.
+-- lamp code leaves bit 11 clear. The bounded wait's code word and the runtime-helper check's have classes no exception has.
 kindOf :: [Decoded] -> Kind
 kindOf [Decoded w _] | w == calibrationWord = Calibration
 kindOf (Decoded first _ : _)
-  | testBit first 11 = if codeClass (faultCode first) == boundedWait then Waiting else if testBit first 13 then Nested else Fault
+  | testBit first 11 = case codeClass (faultCode first) of
+      0 -> HelperCheck
+      class' | class' == boundedWait -> Waiting
+      _ | testBit first 13 -> Nested
+      _ -> Fault
 kindOf _ = Status
 
 -- | `page::code::BOUNDED_WAIT`.
