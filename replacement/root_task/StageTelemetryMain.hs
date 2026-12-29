@@ -2703,6 +2703,8 @@ composeColdCore1Regions parent runs = do
   H.ensure (length runs == length core1RegionsRuns && all (\((_, at, stock), owned) ->
       B.length owned == B.length stock && atOffset parent at (B.length stock) == stock && owned /= stock) extents)
     "a Core1Regions run is not the K7a parent's or its linked image differs in length"
+  H.ensure (B.all (== 0) (atOffset parent core1RegionsPage (fromIntegral core1RegionsPageBytes)))
+    "the core-1 regions page is not zero in the parent"
   prior <- checked (R.makeRecord (R.BuildId priorId) (R.BodyBounds first priorEnd) (R.Bss priorBss priorBssEnd)
     (atOffset parent first (fromIntegral (priorEnd-first))))
   H.ensure (prior == atOffset parent Layout.imageBase (B.length prior) && build /= priorId) "parent record differs from its CRC or bounds"
