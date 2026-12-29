@@ -19,7 +19,7 @@ import Data.Bits ((.&.), (.|.), shiftL, shiftR, xor)
 import qualified Data.ByteString as B
 import Data.List (isPrefixOf, nub, sort, sortOn)
 import qualified Data.Map.Strict as M
-import Data.Maybe (isJust)
+import Data.Maybe (catMaybes, isJust)
 import Data.Word (Word32, Word8)
 import Emulation.CachedNativeBatch (BatchReuse, cachedObservedBatch)
 import Emulation.NativeObservation
@@ -46,6 +46,9 @@ data Staged = Staged
   , stagedBank :: (Word32, B.ByteString)
   , -- | `+0xc` and its count routines in the staged loader (K7a's link symbols).
     stagedActivate :: [(Word32, Word32)]
+  , -- | The scheduler's and dispatcher's bank bodies the staged loader branches into (K9, K10).
+    stagedSchedulerBank :: Maybe (Word32, B.ByteString)
+  , stagedDispatcherBank :: Maybe (Word32, B.ByteString)
   }
 
 data Mode = Mode { modePolicy :: Policy, modePublication :: PublicationOrder, modeStaged :: Maybe Staged }
@@ -54,13 +57,18 @@ data Mode = Mode { modePolicy :: Policy, modePublication :: PublicationOrder, mo
 c1Mode :: Mode
 c1Mode = Mode RefusePolicy PublishLast Nothing
 
--- | The last three are call sequences from a driver: a create, stock S1 prepare and the stock first-entry trampoline
--- up to the task's entry; a reset delete then `+0xc` activate; a reset delete, a create, then activate.
-data Op = Create | DeleteReset | DeleteClear | CreatePrepareEntry | ResetActivate | ResetCreateActivate
+-- | The last four are call sequences from a driver: a create, S1 prepare and the first-entry trampoline up to the task's
+-- entry; the same with the dispatcher's no-save entry selecting the prepared task; a reset delete then `+0xc` activate;
+-- a reset delete, a create, then activate.
+data Op = Create | DeleteReset | DeleteClear | CreatePrepareEntry | CreatePrepareSelect | ResetActivate | ResetCreateActivate
   deriving (Eq, Show)
 
 sequenceOp :: Op -> Bool
-sequenceOp op = op `elem` [CreatePrepareEntry, ResetActivate, ResetCreateActivate]
+sequenceOp op = op `elem` [CreatePrepareEntry, CreatePrepareSelect, ResetActivate, ResetCreateActivate]
+
+-- | The sequence ends at the created task's entry.
+entersTask :: Op -> Bool
+entersTask op = op `elem` [CreatePrepareEntry, CreatePrepareSelect]
 
 data Kind = Equal | Repair String deriving (Eq, Show)
 
@@ -76,6 +84,8 @@ data Check
   | -- | The progress word at this page offset.
     PageWordIs Word32 Word32
   | PageBytesAre Word32 [Word8]
+  | TpidrurwIs Word32
+  | FpexcIs Word32
   deriving (Eq, Show)
 
 data Row = Row
@@ -324,6 +334,7 @@ expectedResult :: Facts -> Mode -> Role -> Op -> Row -> Word32
 expectedResult _facts _mode Stock op row = case op of
   Create -> if rowExists row /= 0 then statusAlreadyExists else 0
   CreatePrepareEntry -> rowArgument row
+  CreatePrepareSelect -> rowArgument row
   ResetActivate -> statusNotCreated
   _ -> 0
 expectedResult facts mode Owned op row = case op of
@@ -360,16 +371,28 @@ statusInvalid = 0xffff_ffee
 standardChecks :: Op -> Row -> [Check]
 standardChecks op row =
   [ RegisterIs register (seedRegister register)
-  | register <- [R4 .. R11]
+  | register <- keptRegisters op
   ]
-    ++ [ RegisterIs Sp stackPointer
+    ++ [ RegisterIs Sp (finalSp op row)
        , CpsrControlIs (exitCpsr op row)
        ]
 
 -- | The trampoline leaves SVC mode with I clear and F set (`0x43728`); every other case restores the caller's.
 exitCpsr :: Op -> Row -> Word32
-exitCpsr CreatePrepareEntry _ = 0x53
-exitCpsr _ row = cpsrControl (rowCpsr row)
+exitCpsr op row = if entersTask op then 0x53 else cpsrControl (rowCpsr row)
+
+-- | The dispatcher's no-save entry uses r4 to r6 and loads the task's saved SP.
+keptRegisters :: Op -> [Register]
+keptRegisters CreatePrepareSelect = [R7 .. R11]
+keptRegisters _ = [R4 .. R11]
+
+finalSp :: Op -> Row -> Word32
+finalSp CreatePrepareSelect row = initialSp row
+finalSp _ _ = stackPointer
+
+-- | The stack top create and prepare give `row`'s task: its size rounded up to a word.
+initialSp :: Row -> Word32
+initialSp row = rowStackBase row + ((rowStack row + 3) .&. 0xffff_fffc)
 
 checksFor :: Facts -> Domain -> Role -> Case -> [Check]
 checksFor facts domain role one =
@@ -434,9 +457,14 @@ check facts domain one observation check' = case check' of
     let at = fromIntegral (recordPageOffset + offset)
         actual = B.unpack (B.take (length values) (B.drop at bytes))
     unless (actual == values) (Left ("page bytes at " ++ showHexWord offset ++ " are " ++ show actual ++ ", expected " ++ show values))
+  TpidrurwIs value -> kernelWord "TPIDRURW" observedTpidrurw value
+  FpexcIs value -> kernelWord "FPEXC" observedFpexc value
   where
     d = factsDefinition facts
     t = factsTask facts
+    kernelWord name field value = case nativeKernel observation >>= field of
+      Just actual | actual == value -> Right ()
+      other -> Left (name ++ " is " ++ maybe "unobserved" showHexWord other ++ ", expected " ++ showHexWord value)
     readRegion region = case lookup (RegionId region) (nativeMemory observation) of
       Just bytes -> Right bytes
       Nothing -> Left ("missing region " ++ region)
@@ -459,6 +487,7 @@ check facts domain one observation check' = case check' of
     regionBase "tasks" = taskBase facts domain
     regionBase "map" = creationIdBase facts domain
     regionBase "progress-pages" = pageBase
+    regionBase "kernel" = kernelBase
     regionBase _ = 0
     _unused = (d, t)
 
@@ -481,6 +510,8 @@ describe check' = case check' of
   ExistsBeforeTasks address -> showHexWord address ++ " written before the task table"
   PageWordIs offset value -> "page " ++ showHexWord offset ++ " = " ++ showHexWord value
   PageBytesAre offset values -> "page bytes " ++ showHexWord offset ++ " = " ++ show values
+  TpidrurwIs value -> "tpidrurw = " ++ showHexWord value
+  FpexcIs value -> "fpexc = " ++ showHexWord value
 
 regionDifferences :: [String] -> NativeObservation -> NativeObservation -> [String]
 regionDifferences regions stock owned =
@@ -728,10 +759,10 @@ cases facts domain =
     exists slot = existsField facts domain slot
     dmb slot = DmbBeforeWrite (exists slot)
 
--- | `helper_progress` through `task_record_progress`, through the uncached alias; staged bodies write into it.
+-- | `helper_progress` through `scheduler_progress`, through the uncached alias; staged bodies write into it.
 pageBase, pageBytes, recordPageOffset :: Word32
 pageBase = 0x40b2_0000
-pageBytes = 0x500
+pageBytes = 0xc00
 recordPageOffset = 0x400
 
 pageRegionName :: String
@@ -762,7 +793,7 @@ named name = lookup name
 -- | The cases under `mode`. Under `StockPolicy` the live, stale and missing-definition cases compare equal to stock;
 -- a staged owned role also checks the progress page, and runs the call sequences.
 modeCases :: Mode -> Facts -> Domain -> [Case]
-modeCases mode facts domain = map (staged . publication . policy) (cases facts domain) ++ concat [sequences facts domain | isJust (modeStaged mode)]
+modeCases mode facts domain = map (staged . publication . policy) (cases facts domain) ++ concat [sequences staged' facts domain | Just staged' <- [modeStaged mode]]
   where
     policy one = case named (caseName one) of
       Just (_, False) | modePolicy mode == StockPolicy ->
@@ -794,20 +825,37 @@ modeCases mode facts domain = map (staged . publication . policy) (cases facts d
           , PageBytesAre pageDifferences [if difference == Just index then 1 else 0 | index <- [0 .. 7]]
           ]
 
--- | Stock S1 prepare and the stock first-entry trampoline on a created task, and `+0xc` after a reset delete. In the
--- staged role `+0xc` is K7a's.
-sequences :: Facts -> Domain -> [Case]
-sequences facts domain =
+-- | S1 prepare, the dispatcher and the first-entry trampoline on a created task, and `+0xc` after a reset delete. In the
+-- staged role `+0xc` is K7a's; prepare is K9's and the trampoline and dispatcher K10's when their banks are staged, and
+-- their counter pages then name the calls.
+sequences :: Staged -> Facts -> Domain -> [Case]
+sequences staged facts domain =
   [ Case "create-prepare-entry" CreatePrepareEntry (baseRow 30 Create) {rowEntry = taskEntry} Equal
       [ RegisterIs R0 0x2222_2222, ByteIs "tasks" (tfield 30 (taskState t)) 1
       , WordIs "tasks" (tfield 30 (taskSavedSp t)) (0x0080_0000 + 0x104), WordIs "tasks" (tfield 30 (taskResumePc t)) 0x0004_3728 ]
-      [] [] []
+      [] [] (created 30 ++ schedulerCalls prepareKept 30 ++ dispatcherCalls)
+  , Case "create-prepare-select" CreatePrepareSelect (baseRow 33 Create) {rowEntry = taskEntry} Equal
+      [ RegisterIs R0 0x2222_2222, ByteIs "tasks" (tfield 33 (taskState t)) 1
+      , WordIs "kernel" selectedTask (taskAddress facts domain 33), WordIs "kernel" runningTask (taskAddress facts domain 33)
+      , TpidrurwIs 33, FpexcIs 0 ]
+      [] [] (created 33 ++ schedulerCalls prepareSelected 33 ++ dispatcherCalls)
   , Case "reset-activate" ResetActivate (baseRow 31 DeleteReset) Equal [RegisterIs R0 statusNotCreated, ByteIs "tasks" (tfield 31 (taskState t)) 0] [] [] []
   , Case "reset-create-activate" ResetCreateActivate (baseRow 32 DeleteReset) Equal [RegisterIs R0 0, ByteIs "tasks" (tfield 32 (taskState t)) 1] [] [] []
   ]
   where
     t = factsTask facts
     tfield slot offset = taskField facts domain slot offset
+    created slot = [PageWordIs pageCreated (0x1_0000 .|. slot)]
+    -- One call of `index`'s outcome, and `LAST` naming it, the slot and the row's 0-based priority.
+    schedulerCalls index slot = concat
+      [ [ PageWordIs (schedulerPage + 0x10 + 4 * index) 1
+        , PageWordIs (schedulerPage + 0x08) (index .|. ((slot - 1) * taskSize t) `shiftL` 5 .|. 4 `shiftL` 18) ]
+      | isJust (stagedSchedulerBank staged) ]
+    dispatcherCalls = [PageWordIs (dispatcherPage + 0x10 + 4 * firstEntries) 1 | isJust (stagedDispatcherBank staged)]
+    schedulerPage = 0xb00 - recordPageOffset
+    dispatcherPage = 0xa00 - recordPageOffset
+    -- `scheduler_progress` and `dispatch_progress` counter indices.
+    (prepareKept, prepareSelected, firstEntries) = (9, 10, 7)
 
 -- | The sequence driver's region: the lock-method stubs `+0xc`/`+0x10` call, the task entry (the sequence's stop
 -- address), then the driver.
@@ -821,21 +869,23 @@ driverEntry = driverBase + 0x20
 -- | Domain A's scheduler words the sequences read: the handler-context word `0x400545a4`, the running domain's
 -- configuration pointer `0x400545c8` and that configuration, the running task `0x40054760` and the tick at
 -- `0x40054770`. The configuration's queue words point into `queuesBase`.
-kernelBase, kernelBytes, configuration, runningTask, queuesBase, queuesBytes :: Word32
+kernelBase, kernelBytes, configuration, runningTask, selectedTask, queuesBase, queuesBytes :: Word32
 kernelBase = 0x4005_45a0
 kernelBytes = 0x1e0
 configuration = 0x4005_45cc
 runningTask = 0x4005_4760
+selectedTask = 0x4005_4768
 queuesBase = 0x0100_1000
 queuesBytes = 0x100
 
 -- | Sixteen empty ready queues, the ready bitmap, the selected-task word (a priority-0 record, so no insert asks for a
--- dispatch), the dispatch word and that record.
-kernelWords :: Facts -> Domain -> [(Word32, Word32)]
-kernelWords facts domain =
+-- dispatch), the dispatch word and that record. `CreatePrepareSelect` keeps the selected word where the dispatcher
+-- reads it, with nothing selected.
+kernelWords :: Facts -> Domain -> Op -> [(Word32, Word32)]
+kernelWords facts domain op =
   [ (0x4005_45a4, 0), (0x4005_45c8, configuration)
   , (configuration, 1), (configuration + 0x0c, acquireStub), (configuration + 0x10, releaseStub)
-  , (configuration + 0x20, queuesBase), (configuration + 0x24, queuesBase + 0x80), (configuration + 0x2c, queuesBase + 0x84)
+  , (configuration + 0x20, queuesBase), (configuration + 0x24, queuesBase + 0x80), (configuration + 0x2c, if op == CreatePrepareSelect then selectedTask else queuesBase + 0x84)
   , (configuration + 0x30, queuesBase + 0x88), (configuration + 0x44, taskAddress facts domain 1)
   , (configuration + 0x48, factsTaskSlots facts), (configuration + 0x7c, 0x0004_3728)
   , (runningTask + 0x10, 0x1234) ]
@@ -848,19 +898,23 @@ queueWords =
 -- | The driver for `op` on `row`'s slot, at `driverEntry`.
 driverWords :: Facts -> Domain -> Op -> Row -> [Word32]
 driverWords facts domain op row = encodeDriver driverEntry $ case op of
+  CreatePrepareSelect -> createAndPrepare ++ [Jump noSaveEntry]
   CreatePrepareEntry ->
-    load 0 slot ++ load 1 requestBase ++ [Call (createAddress domain)]
-      ++ load 0 configuration ++ load 1 task ++ [Call 0x0004_3f70]
-      ++ load 3 runningTask ++ load 1 task ++ [Word 0xe5831000, Jump 0x0004_3728]
+    createAndPrepare ++ load 3 runningTask ++ load 1 task ++ [Word 0xe5831000, Jump 0x0004_3728]
   ResetActivate -> [Word 0xe92d4010] ++ reset ++ activate ++ [Word 0xe8bd8010]
   ResetCreateActivate -> [Word 0xe92d4010] ++ reset ++ load 0 slot ++ load 1 requestBase ++ [Call (createAddress domain)] ++ activate ++ [Word 0xe8bd8010]
   _ -> []
   where
     slot = rowSlot row
     task = taskAddress facts domain slot
+    createAndPrepare = load 0 slot ++ load 1 requestBase ++ [Call (createAddress domain)] ++ load 0 configuration ++ load 1 task ++ [Call 0x0004_3f70]
     reset = load 0 slot ++ [Word 0xe3a01001, Call (deleteAddress domain)]
     activate = load 0 slot ++ [Call 0x0004_4f2c]
     load register value = [Word (movw register (value .&. 0xffff)), Word (movt register (value `shiftR` 16))]
+
+-- | The dispatcher's no-save entry, which runs on through select.
+noSaveEntry :: Word32
+noSaveEntry = 0x0004_3688
 
 data Instruction = Word Word32 | Call Word32 | Jump Word32
 
@@ -882,15 +936,19 @@ movt register immediate = 0xe340_0000 .|. ((immediate .&. 0xf000) `shiftL` 4) .|
 comparedRegions :: Case -> [String]
 comparedRegions one = dataRegions ++ concat [["kernel", "queues"] | sequenceOp (caseOp one)]
 
--- | The extents a sequence executes beyond the entries: stock S1 prepare and insert, the trampoline, notify, `+0xc`
--- (K7a's in the owned role, with its count routines) and the driver's functions.
+-- | The extents a sequence executes beyond the entries: S1 prepare and insert, the trampoline, notify, the dispatcher
+-- from its no-save entry with stock's FPEXC clear, `+0xc` (K7a's in the owned role, with its count routines), the staged
+-- scheduler and dispatcher banks and the driver's functions.
 sequenceFunctions :: Role -> Staged -> Int -> [(Word32, Word32)]
 sequenceFunctions role staged driverBytes =
-  [(0x0004_3f70, 0x2c), (0x0004_3ca4, 0x7c), (0x0004_3728, 0x34), (0x0004_4018, 0x2c)]
+  [(0x0004_3f70, 0x2c), (0x0004_3ca4, 0x7c), (0x0004_3728, 0x34), (0x0004_4018, 0x2c), (noSaveEntry, 0xa0), (0x0004_252c, 0x28)]
     ++ (case role of
           Stock -> [(0x0004_4f2c, 0x1c4)]
-          Owned -> stagedActivate staged)
+          Owned -> stagedActivate staged ++ [(address, fromIntegral (B.length bytes)) | (address, bytes) <- sequenceBanks staged])
     ++ [(acquireStub, 8), (releaseStub, 4), (taskEntry, 4), (driverEntry, fromIntegral driverBytes)]
+
+sequenceBanks :: Staged -> [(Word32, B.ByteString)]
+sequenceBanks staged = catMaybes [stagedSchedulerBank staged, stagedDispatcherBank staged]
 
 -- | A case on a staged FFBOOT's loader A. The stock role runs the pinned loader A whole; the owned role runs the
 -- staged loader A, its bank body and the progress pages. `symbols` are the K7c link's.
@@ -910,20 +968,25 @@ stagedCaseFor facts mode domain role stockImage staged symbols one =
           ++ [(R2, seedRegister R2), (R3, seedRegister R3)]
           ++ [(register, seedRegister register) | register <- [R4 .. R12]]
           ++ [(Sp, stackPointer), (Lr, exitAddress), (Cpsr, rowCpsr row)]
-    , caseExpectedStatus = if caseOp one == CreatePrepareEntry then StopAddress else Returned
+    , caseExpectedStatus = if entersTask (caseOp one) then StopAddress else Returned
     , caseExpectedRegisters =
         (R0, expectedResult facts mode role (caseOp one) row)
-          : [(register, seedRegister register) | register <- [R4 .. R11]]
-          ++ [(Sp, stackPointer)]
+          : [(register, seedRegister register) | register <- keptRegisters (caseOp one)]
+          ++ [(Sp, finalSp (caseOp one) row)]
     , caseExpectedMemory = []
     , caseIgnoredMemory = []
     , caseCp14Identity = Nothing
-    , caseKernel = Just (KernelCase plainLimit stop (Just 0x8000_1234) (Just 0) (Just 0) [R1, R2, R3, R12, Lr, Cpsr] [] Nothing Nothing)
+    , caseKernel = Just (KernelCase plainLimit stop (Just 0x8000_1234) (Just cpacr) (Just fpexc) [R1, R2, R3, R12, Lr, Cpsr] stacks Nothing Nothing)
     }
   where
     row = caseRow one
     sequence' = sequenceOp (caseOp one)
-    stop = if caseOp one == CreatePrepareEntry then Just (GuestAddress (fromIntegral taskEntry)) else Nothing
+    -- The dispatched task finds the VFP disabled whatever the previous task left enabled.
+    (cpacr, fpexc) = if caseOp one == CreatePrepareSelect then (0x00f0_0000, 0x4000_0000) else (0, 0)
+    stacks = if caseOp one == CreatePrepareSelect then map stack [(stackBase, stackBase + stackSize), (rowStackBase row, rowStackBase row + taskStackBytes)] else []
+    stack (low, high) = either error id (mkStackContext (GuestAddress (fromIntegral low)) (GuestAddress (fromIntegral high)))
+    taskStackBytes = 0x108
+    stop = if entersTask (caseOp one) then Just (GuestAddress (fromIntegral taskEntry)) else Nothing
     entry
       | sequence' = driverEntry
       | caseOp one == Create = createAddress domain
@@ -939,7 +1002,7 @@ stagedCaseFor facts mode domain role stockImage staged symbols one =
           Owned ->
             [ mkRegion (RegionId "bank") (GuestAddress (fromIntegral bankBase)) (B.length bankBytes) ReadExecute bankBytes
             , mkRegion (RegionId pageRegionName) (GuestAddress (fromIntegral pageBase)) (fromIntegral pageBytes) ReadWrite (B.replicate (fromIntegral pageBytes) 0)
-            ]
+            ] ++ [mkRegion (RegionId ("bank-" ++ show address)) (GuestAddress (fromIntegral address)) (B.length bytes) ReadExecute bytes | (address, bytes) <- sequenceBanks staged]
     initial = initialWords facts domain row
     region name base size = mkRegion (RegionId name) (GuestAddress (fromIntegral base)) (fromIntegral size) ReadWrite (overlay base size initial)
     dataRegions' =
@@ -958,9 +1021,9 @@ stagedCaseFor facts mode domain role stockImage staged symbols one =
       [ region' | sequence'
       , region' <-
           [ mkRegion (RegionId "driver") (GuestAddress (fromIntegral driverBase)) 0x100 ReadExecute driverRegion
-          , mkRegion (RegionId "kernel") (GuestAddress (fromIntegral kernelBase)) (fromIntegral kernelBytes) ReadWrite (overlay kernelBase kernelBytes (kernelWords facts domain))
+          , mkRegion (RegionId "kernel") (GuestAddress (fromIntegral kernelBase)) (fromIntegral kernelBytes) ReadWrite (overlay kernelBase kernelBytes (kernelWords facts domain (caseOp one)))
           , mkRegion (RegionId "queues") (GuestAddress (fromIntegral queuesBase)) (fromIntegral queuesBytes) ReadWrite (overlay queuesBase queuesBytes queueWords)
-          ]
+          ] ++ [mkRegion (RegionId "task-stack") (GuestAddress (fromIntegral (rowStackBase row))) (fromIntegral taskStackBytes) ReadWrite (B.replicate (fromIntegral taskStackBytes) 0) | not (null stacks)]
       ]
     maskSave = dfMaskSave (domainFacts facts domain)
     entries = case role of
@@ -1131,7 +1194,7 @@ runDomain runner cacheRoot directory facts mode domain stockImage ownedImage sym
             stock = M.lookup ident reference
             owned = M.lookup ident subject
             checks role observation = map (check facts domain one observation) (checksFor facts domain role one)
-            expectedStatus = if caseOp one == CreatePrepareEntry then StopAddress else Returned
+            expectedStatus = if entersTask (caseOp one) then StopAddress else Returned
             statusCheck observation
               | nativeStatus observation == expectedStatus = Right ()
               | otherwise = Left ("status " ++ runnerStatusLabel (nativeStatus observation))

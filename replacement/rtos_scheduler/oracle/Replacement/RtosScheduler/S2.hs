@@ -39,7 +39,8 @@ chunks [] = []
 chunks values = let (batch, rest) = splitAt 64 values in batch : chunks rest
 
 newtype LockTag = LockTag Word32 deriving (Eq, Show)
--- | `vfp`: the dispatched task's first word is a VFP move, which traps while FPEXC.EN is clear.
+-- | `vfp`: the dispatched task's first word is a VFP move, which traps while FPEXC.EN is clear; the case has no stop
+-- address and ends at that word.
 data Row = Row { entry :: Entry, selection :: Selection, discarded :: Word32, enabled :: Word32, flags :: Word32, pending :: Word32, cpacr :: Word32, fpexc :: Word32, cpsr :: Word32, lockTag :: LockTag, vfp :: Bool } deriving (Show)
 data Image = Image { imageDomain :: Domain, stockBytes :: B.ByteString, ownedBytes :: B.ByteString, imageReloc :: Reloc, imageExtras :: [(Word32, Word32)], imageAggregate :: Maybe ([Agg.AggregateSymbol], [Agg.SectionPlacement], [R.Extent]), imageStaged :: Maybe StagedBank }
 
@@ -347,18 +348,22 @@ spec image role (CaseIndex index) row = CaseSpec
   , caseRegions = regions image role row
   , caseFunctions =
       if isStock role
-        then [(guest (at d a),z-a) | (a,z) <- baseFunctions]
-        else [(guest (at d a),z-a) | (a,z) <- ownedFunctions]
+        then taskFunction ++ [(guest (at d a),z-a) | (a,z) <- baseFunctions]
+        else taskFunction ++ [(guest (at d a),z-a) | (a,z) <- ownedFunctions]
   , caseInitial = [(r,initial r) | r <- [R0 .. R12]] ++ [(Sp,stackPointer),(Lr,0x958e00),(Cpsr,cpsr row)]
   , caseExpectedStatus = if loops row then InstructionBudget else StopAddress
   , caseExpectedRegisters = [(R8,0xa5a50000 + if entry row `elem` [Resume,IrqResume] then 4 else 8)]
   , caseExpectedMemory = []
   , caseIgnoredMemory = []
   , caseCp14Identity = Just (if d==DomainA then 0x4003 else 0x4004)
-  , caseKernel = Just (KernelCase (InstructionLimit limit) (if loops row || vfp row || (isStock role && entry row==IrqReturn && RemoteRestart `elem` trigger d row) then Nothing else Just (guest (stop image role d row))) (Just 0x80001234) (Just (cpacr row)) (Just (fpexc row)) ignored [] Nothing Nothing)
+  , caseKernel = Just (KernelCase (InstructionLimit limit) (if loops row || vfp row || (isStock role && entry row==IrqReturn && RemoteRestart `elem` trigger d row) then Nothing else Just (guest (stop image role d row))) (Just 0x80001234) (Just (cpacr row)) (Just (fpexc row)) ignored (if vfp row then taskStacks else []) Nothing Nothing)
   }
   where
     d = imageDomain image
+    -- The dispatcher's `ldr pc` enters a declared function on the target's own stack, so the runner goes on into the task.
+    taskFunction = [(guest (target d),8) | vfp row]
+    taskStacks = either error id (sequence
+      [mkStackContext (guest stackBase) (guest stackPointer), mkStackContext (guest (savedStack d-0x100)) (guest (savedStack d))])
     initial r = case r of
       R1 -> task d
       R4 -> if NullOwnRegisters `elem` trigger d row then 0x10 else 0x13
@@ -400,7 +405,7 @@ expected :: Image -> Role -> Row -> NativeObservation -> Bool
 expected image role row o
   | NullOwnRegisters `elem` tags = if stock then nativeStatus o==UnsupportedInstruction && reg Pc o==at d 0x3704 && word "sentinel" 0 o==1 else nativeStatus o==InstructionBudget && word "sentinel" 0 o==0xfeedcafe && reg Cpsr o .&. 0x1f==0x13 && 1 `elem` writes (context d) o
   | NullUnlock `elem` tags = nativeStatus o==InstructionBudget && if stock then word "global" 0 o==localTag d else word "global" 0 o==0 && writes (globalLock d) o==[0] && barrierBeforeUnlock
-  | vfp row = nativeStatus o==UnsupportedInstruction && reg Pc o==target d && (nativeKernel o >>= observedTpidrurw)==Just 0x10002
+  | vfp row = nativeStatus o==UnsupportedInstruction && reg Pc o==target d && reg Sp o==savedStack d && (nativeKernel o >>= observedTpidrurw)==Just 0x10002 && (nativeKernel o >>= observedFpexc)==Just 0
   | RemoteRestart `elem` tags = if stock then if entry row==Save then nativeStatus o==StopAddress && reg Pc o==stop image role d row && word "tasks" 0x1c o==at d 0x3668 else nativeStatus o==UnsupportedInstruction && reg Pc o==at d 0x37d4 else nativeStatus o==StopAddress && reg Pc o==target d && reg Sp o==savedStack d && word "tasks" 0x18 o==savedStack d && word "tasks" 0x1c o==target d
   | otherwise = ordinary
   where
