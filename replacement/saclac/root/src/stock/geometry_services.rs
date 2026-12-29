@@ -44,9 +44,9 @@ struct Delay<'a, M>(&'a M);
 impl<M: Machine> xm1_saclac_config::services::KernelDelay for Delay<'_, M> { fn delay(&mut self, ticks: u32) -> u32 { self.0.enter(0x72_3ce8, &[ticks as usize]) } }
 impl<M: Machine, P, I> DeviceRegisters for GeometryBindings<M, P, I> { fn register(&mut self, register: Register) -> u32 { self.stages.machine.read_u32(register.0) } }
 impl<M: Machine, P, I> PeakService for GeometryBindings<M, P, I> {
-    fn read_selection(&mut self) { self.stages.machine.enter(0x6b_7830, &[]); }
+    fn read_selection(&mut self) { self.stages.machine.enter_with(0x6b_7830, &[Buffer(0)], &mut Aligned([0; 4])[..]); }
     fn notify_return(&mut self) { self.stages.machine.enter(0x6b_7840, &[]); }
-    fn state(&mut self) -> u32 { self.stages.machine.enter(0x6b_7820, &[]) }
+    fn state(&mut self) -> u32 { let mut bytes = Aligned([0; 4]); self.stages.machine.enter_with(0x6b_7820, &[Buffer(0)], &mut bytes); word(&bytes, 0) }
 }
 impl<M: Machine + Clone, P, I> LensValues for GeometryBindings<M, P, I> { fn lens_value(&mut self, index: u32) -> i16 { xm1_saclac_shared::lens::LensControl::zone_limit(&mut Stock::new(self.stages.machine.clone()), index as u8) } }
 impl<M: Machine, P, I> ProfileResources for GeometryBindings<M, P, I> { fn resource_byte(&mut self, record: u32) -> u8 { self.stages.machine.enter(0x75_0474, &[record as usize]) as u8 } }

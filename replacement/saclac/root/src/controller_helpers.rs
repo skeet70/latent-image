@@ -169,7 +169,7 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P: ImageProcessor, I: Isp, 
             areas.write_into(out);
         }
     }
-    fn ticks(&mut self) -> u32 { self.calculation.services.machine.enter(0x74_3dc8, &[]) }
+    fn ticks(&mut self) -> u32 { crate::motion_services::stored_ticks(&self.calculation.services.machine, 0x74_3dc8) }
     fn admits_selection(&mut self, requested: u32, offered: u32) -> bool {
         xm1_saclac_controllers::layers::Geometry::admits(self.calculation.services, requested, offered)
     }

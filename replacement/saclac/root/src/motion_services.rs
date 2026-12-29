@@ -17,11 +17,16 @@ macro_rules! implement {
     };
 }
 
+/// The dispatch tick count `entry` stores.
+pub(crate) fn stored_ticks(machine: &impl Machine, entry: u32) -> u32 {
+    let mut output = Aligned([0; 4]);
+    machine.enter_with(entry, &[Buffer(0)], &mut output.0);
+    u32::from_le_bytes(output.0)
+}
+
 implement!(Clock {
     fn now(&mut self) -> Ticks {
-        let mut output = Aligned([0; 4]);
-        self.services.machine.enter_with(0x7257a8, &[Buffer(0)], &mut output.0);
-        Ticks(u32::from_le_bytes(output.0))
+        Ticks(stored_ticks(&self.services.machine, 0x7257a8))
     }
     fn elapsed(&mut self, since: Ticks) -> u32 { self.now().0.wrapping_sub(since.0).wrapping_mul(10) }
 });

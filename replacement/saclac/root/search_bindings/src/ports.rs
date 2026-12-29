@@ -86,6 +86,12 @@ impl<M: Machine, R: Memory, E: StockEntries, P> Session<'_, '_, M, R, E, P> {
     fn enter(&self, entry: stock::Entry, args: &[u32]) -> u32 {
         call(&*self.bindings.borrow().machine, entry, args)
     }
+    /// The word an entry stores through its `out(0)` argument.
+    fn stored_word(&self, entry: stock::Entry, args: &[xm1_saclac_shared::stock::Argument]) -> u32 {
+        let mut bytes = [0; 4];
+        buffer(&*self.bindings.borrow().machine, entry, args, &mut bytes);
+        stock::word(&bytes, 0)
+    }
     fn snapshot(&self) -> [u8; xm1_saclac_focus_search::stock::intake::FRAME_SNAPSHOT_BYTES] {
         let mut bytes = [0; xm1_saclac_focus_search::stock::intake::FRAME_SNAPSHOT_BYTES];
         buffer(
@@ -510,7 +516,7 @@ impl<M: Machine, R: Memory, E: StockEntries, P> Platform for Session<'_, '_, M, 
         search_targets::fell_from_peak(&mut Tables(&*self.bindings.borrow().machine), series)
     }
     fn contrast_log(&mut self, value: u32) -> u32 {
-        self.enter(stock::CONTRAST_LOG, &[value])
+        self.stored_word(stock::CONTRAST_LOG, &[w(value), out(0)])
     }
     fn fit_peak(&mut self, points: [FitPoint; 3]) -> LensPosition {
         let b = self.bindings.borrow();
@@ -616,10 +622,7 @@ impl<M: Machine, R: Memory, E: StockEntries, P> Platform for Session<'_, '_, M, 
         table::primary_rounded_word(&area, TableStep(parameter % table::bank_size(&area))) as u16
     }
     fn ticks(&mut self) -> u32 {
-        let b = self.bindings.borrow();
-        let mut bytes = [0; 4];
-        buffer(&*b.machine, stock::TICKS, &[out(0)], &mut bytes);
-        stock::word(&bytes, 0)
+        self.stored_word(stock::TICKS, &[out(0)])
     }
     fn append_focus_log(&mut self, log: &FocusLog) {
         stock::append_log(&mut *self.bindings.borrow_mut().machine, log);
@@ -631,7 +634,7 @@ impl<M: Machine, R: Memory, E: StockEntries, P> Platform for Session<'_, '_, M, 
         stock::debug_text(&*self.bindings.borrow().machine, text, column, row);
     }
     fn angular_rate(&mut self) -> u32 {
-        self.enter(stock::ANGULAR_RATE, &[])
+        self.stored_word(stock::ANGULAR_RATE, &[out(0)])
     }
     fn request_angular_rate(&mut self) {
         self.enter(stock::REQUEST_ANGULAR_RATE, &[]);
