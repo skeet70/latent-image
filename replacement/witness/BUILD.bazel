@@ -104,7 +104,7 @@ haskell_binary(
     srcs = ["DecodeMain.hs"],
     main_file = "DecodeMain.hs",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
-    deps = [":decode", ":qualify", "//host:base"],
+    deps = [":decode", ":qualify", "//host:aeson", "//host:base"],
 )
 
 haskell_test(

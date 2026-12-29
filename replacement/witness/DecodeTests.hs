@@ -39,10 +39,20 @@ main = do
   streamed <- mapM (\name -> (name,) <$> load (dir </> show half) name) videoScenarios
   cut <- load dir "c1-cut"
   refused <- load dir "c1-refusal"
-  let failures = concatMap (uncurry storeChecks) (streamed ++ [("c1-cut", cut), ("c1-refusal", refused)]) ++ concatMap (uncurry videoChecks) streamed
+  let failures = panicSites ++ concatMap (uncurry storeChecks) (streamed ++ [("c1-cut", cut), ("c1-refusal", refused)]) ++ concatMap (uncurry videoChecks) streamed
   mapM_ (hPutStrLn stderr) failures
   unless (null failures) exitFailure
   putStrLn ("decoded " ++ show (length streamed + 2) ++ " scenarios")
+
+-- | The forced bank and loader panics of C1T's controls (`bank-svc` at 0xad7220, `thunk` at 0x4972c), and a stack-guard
+-- trip, which is neither.
+panicSites :: [String]
+panicSites =
+  [ "panic site of " ++ show (word, pc)
+  | (word, pc, want) <-
+      [(0x00000a22, 0x00ad7224, Just (BankLoop 0x00ad7220)), (0xfffb8a22, 0x00049738, Just (LoaderThunk 0x0004972c)), (0x000c0a3b, 0x000497c0, Nothing)]
+  , panicSite (faultCode word) pc /= want
+  ]
 
 -- | Stretched by 8 % with a deterministic jitter of up to 3 % of the half-bit on each store.
 warp :: Double -> [(Double, Word32)] -> [(Double, Word32)]

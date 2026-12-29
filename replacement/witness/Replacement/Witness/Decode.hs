@@ -10,6 +10,8 @@ module Replacement.Witness.Decode
   , Kind (..)
   , FaultCode (..)
   , faultCode
+  , PanicSite (..)
+  , panicSite
   , Refusal (..)
   , refusalOf
   , guardRefused
@@ -217,6 +219,18 @@ data FaultCode = FaultCode {codeTask :: !Word32, codeClass :: !Word32, codeCore 
 faultCode :: Word32 -> FaultCode
 faultCode w =
   FaultCode (w .&. 0xff) (w `shiftR` 8 .&. 7) (if testBit w 12 then 1 else 0) (testBit w 13) (w `shiftR` 14 .&. 0x1f) (w `shiftR` 19)
+
+-- | A C1T panic's `svc`: a bank self-loop's own address, or the address of the 16 B loader thunk that holds it.
+data PanicSite = BankLoop !Word32 | LoaderThunk !Word32
+  deriving (Eq, Show)
+
+-- | From a fault frame's code word and saved pc, which is the word after the `svc`. A thunk's `svc` is its third word.
+panicSite :: FaultCode -> Word32 -> Maybe PanicSite
+panicSite code pc
+  | codeClass code /= 2 = Nothing
+  | codeUnit code == 0 = Just (BankLoop (pc - 4))
+  | codeUnit code == 0x0e = Just (LoaderThunk (pc - 12))
+  | otherwise = Nothing
 
 -- | A status word's bit 21: the persistence guard refused a call.
 guardRefused :: Word32 -> Bool
