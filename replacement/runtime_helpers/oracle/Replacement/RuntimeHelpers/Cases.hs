@@ -5,6 +5,7 @@ module Replacement.RuntimeHelpers.Cases
   , arena
   , uncached
   , calls
+  , loaderCalls
   ) where
 
 import Data.Bits (shiftL, shiftR, xor, (.&.), (.|.))
@@ -50,6 +51,37 @@ page seed = noise seed 0x400
 
 calls :: [Call]
 calls = concat [fills, copies, comparisons, strings, strings16, characters, decimals, divides, longDivides]
+
+loaderCalls :: [Call]
+loaderCalls =
+  [ dram "xm1_rt_loader_fill" [view + arena + 0x40 + to, value, fromIntegral n] (page 3) (loaderFill n)
+  | view <- [0, uncached], to <- [0 .. 3], n <- [0 .. 18] ++ [31, 32, 33, 100], value <- [0x5a, 0xffffff80] ]
+    ++ [ copy (toView + arena + 0x40 + to) (fromView + arena + 0x140 + from) n (page 5)
+       | (toView, fromView) <- [(0, 0), (uncached, 0), (0, uncached), (uncached, uncached)]
+       , to <- [0 .. 3], from <- [0 .. 3], n <- [0 .. 24] ++ [31, 32, 33, 64, 66] ]
+    ++ [ copy (view + arena + 0x40) (view + fromIntegral (toInteger arena + 0x40 + gap)) n (page 6)
+       | view <- [0, uncached], gap <- [-20, -17, -16, -12] ++ [-8 .. 8] ++ [12, 16, 17, 20]
+       , n <- [1, 2, 3, 4, 5, 7, 8, 10, 15, 16, 31, 32, 47, 101] ]
+    ++ [ copy (arena + 0x40 + a .&. 0xff) (arena + 0x1400 + b .&. 0xff) (fromIntegral (c `mod` 4000)) (noise 9 0x3000)
+       | (a, b, c) <- take 40 (triples (draws 10)) ]
+    ++ [ copy (arena + 0x40) (arena + 0x1040) n (noise 7 0x2000) | n <- [1024, 1025, 2047, 4000] ]
+    ++ [ comparison left right n k | left <- [0 .. 3], right <- [0 .. 3], n <- [0 .. 13], k <- [0 .. n] ]
+    ++ [ comparison 0 0 n k | n <- [100, 255], k <- [0, 1, 50, 97, 98, 99, n] ]
+    ++ [ dram helper [n, d] (page 17) (cost n d)
+       | (n, d) <- operands, d /= 0
+       , (helper, cost) <- [("xm1_rt_loader_uidiv", loaderDivide), ("xm1_rt_loader_uidivmod", loaderDivideRemainder)] ]
+    ++ [ Call helper [n, 0] Dram (page 17) Nothing
+       | helper <- ["xm1_rt_loader_uidiv", "xm1_rt_loader_uidivmod"], n <- [0, 1, 0x7fffffff, 0x80000000, 0xffffffff] ]
+  where
+    copy to from n memory = dram "xm1_rt_loader_copy" [to, from, fromIntegral n] memory (loaderCopy to from n)
+    comparison left right n k =
+      let (a, b, memory) = compared left right n k
+       in dram "xm1_rt_loader_compare" [a, b, fromIntegral n] memory (loaderCompare n k)
+    operands = [(a, b) | a <- edges, b <- edges] ++ map narrow (take 1200 (triples (draws 21)))
+    edges =
+      [ 0, 1, 2, 3, 5, 7, 8, 10, 16, 20, 100, 255, 256, 1000, 65535, 65536, 0x0fffffff, 0x10000000, 0x1fffffff, 0x20000000
+      , 0x7fffffff, 0x80000000, 0x80000001, 0xfffffffe, 0xffffffff ]
+    narrow (a, b, c) = (a `shiftR` fromIntegral (c .&. 31), b `shiftR` fromIntegral (c `shiftR` 5 .&. 31))
 
 dram :: String -> [Word32] -> B.ByteString -> Cost -> Call
 dram helper arguments memory cost = Call helper arguments Dram memory (Just cost)
@@ -101,12 +133,17 @@ comparisons =
              text = noise 11 0x80 ]
   where
     comparison left right n k =
-      let text = noise 11 (n + 4)
-          other = if k < n then place k (B.singleton (B.index text k `xor` 0x81)) text else text
-          a = arena + 0x40 + left
-          b = arena + 0x240 + right
-       in dram "xm1_rt_compare_bytes" [a, b, fromIntegral n]
-            (place (offset b) other (place (offset a) text (page 12))) (compareBytes a b n k)
+      let (a, b, memory) = compared left right n k
+       in dram "xm1_rt_compare_bytes" [a, b, fromIntegral n] memory (compareBytes a b n k)
+
+-- | Two byte strings at these offsets that differ first at @k@, or not in @n@ bytes.
+compared :: Word32 -> Word32 -> Int -> Int -> (Word32, Word32, B.ByteString)
+compared left right n k = (a, b, place (offset b) other (place (offset a) text (page 12)))
+  where
+    text = noise 11 (n + 4)
+    other = if k < n then place k (B.singleton (B.index text k `xor` 0x81)) text else text
+    a = arena + 0x40 + left
+    b = arena + 0x240 + right
 
 offset :: Word32 -> Int
 offset address = fromIntegral (address - arena)

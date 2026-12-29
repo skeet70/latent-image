@@ -27,6 +27,11 @@ module Replacement.RuntimeHelpers.Cost
   , unsignedLongDivide
   , signedLongDivide
   , formatDecimal
+  , loaderFill
+  , loaderCopy
+  , loaderCompare
+  , loaderDivide
+  , loaderDivideRemainder
   ) where
 
 import Data.Bits (countLeadingZeros, shiftL, shiftR, xor, (.&.), (.|.))
@@ -243,6 +248,39 @@ unsignedDivide n d
   | n <= d = 8
   | powerOfTwo d = 22
   | otherwise = let (aligning, x, b) = align n d in 7 + aligning + 1 + 16 * passes n x b + 2
+
+loaderFill :: Int -> Cost
+loaderFill n
+  | n == 0 = Cost 7 2
+  | otherwise = Cost (8 + 3 * n) (5 + 4 * ((n + 1) `div` 2))
+
+loaderCopy :: Word32 -> Word32 -> Int -> Cost
+loaderCopy to from n
+  | n == 0 = Cost 7 2
+  | n >= 4 && (to .|. from) .&. 0xc0000003 == 0 = Cost stock (15 + 4 * w + when' (t > 0) (2 + 4 * t))
+  | otherwise = Cost stock (8 + 4 * n)
+  where
+    stock = 8 + 5 * n
+    (w, t) = n `divMod` 4
+
+-- | @k@ is the index of the first difference, or @n@.
+loaderCompare :: Int -> Int -> Cost
+loaderCompare n k
+  | n == 0 = Cost 8 3
+  | k == n = Cost (9 + 6 * n) (7 + 6 * n)
+  | k == 0 = Cost 15 9
+  | otherwise = Cost (14 + 6 * k) (9 + 6 * k)
+
+loaderDivide, loaderDivideRemainder :: Word32 -> Word32 -> Cost
+loaderDivide n d = Cost (unsignedDivide n d) owned
+  where
+    k = countLeadingZeros d - countLeadingZeros n
+    owned
+      | d == 1 = 2
+      | n <= d = 8
+      | powerOfTwo d = 11
+      | otherwise = 16 + 16 * passes n (d `shiftL` k) (1 `shiftL` k)
+loaderDivideRemainder n d = Cost 8 8 `plus` loaderDivide n d
 
 signedDivide :: Int32 -> Int32 -> Cost
 signedDivide n d = Cost 2 2 `plus` signedCore n d

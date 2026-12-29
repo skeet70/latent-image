@@ -3,26 +3,38 @@ load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_staticlib")
 
 package(default_visibility = ["//visibility:public"])
 
-_SRCS = [
-    "src/decimal.rs",
-    "src/divide.rs",
-    "src/memory.rs",
-    "src/string.rs",
-    "src/string16.rs",
-]
+_SRCS = {
+    "image4-integer": [
+        "src/decimal.rs",
+        "src/divide.rs",
+        "src/memory.rs",
+        "src/seeded.rs",
+        "src/string.rs",
+        "src/string16.rs",
+    ],
+    "loader": ["src/seeded.rs"],
+}
 
 # Each run spans whole stock extents, unused words filled with `udf`.
-_RUNS = ["strings", "strings16", "divide32", "divide64"]
+_RUNS = {
+    "image4-integer": ["strings", "strings16", "divide32", "divide64"],
+    "loader-a": ["memory", "divide"],
+    "loader-b": ["memory", "divide"],
+}
 
 [
     xm1_rust_staticlib(
-        name = "image4-integer%s-rust" % variant,
-        src = "src/lib.rs",
-        crate_name = "xm1_runtime_helpers",
-        data = _SRCS,
+        name = "%s%s-rust" % (crate, variant),
+        src = root,
+        crate_name = crate_name,
+        data = _SRCS[crate],
         opt_level = "2",
         rustc_flags = flags,
     )
+    for crate, root, crate_name in [
+        ("image4-integer", "src/lib.rs", "xm1_runtime_helpers"),
+        ("loader", "src/loader.rs", "xm1_runtime_helpers_loader"),
+    ]
     for variant, flags in [
         ("", []),
         ("-mutants", ["--cfg", "'feature=\"mutants\"'"]),
@@ -31,26 +43,32 @@ _RUNS = ["strings", "strings16", "divide32", "divide64"]
 
 [
     xm1_rust_elf(
-        name = "image4-integer%s" % variant,
-        rust_staticlib = ":image4-integer%s-rust" % variant,
-        entry = "xm1_rt_fill_u32",
+        name = "%s%s" % (image, variant),
+        rust_staticlib = ":%s%s-rust" % (crate, variant),
+        entry = entry,
         extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
-        link_script = "image4-integer.ld",
+        link_script = "%s.ld" % image,
     )
+    for image, crate, entry in [
+        ("image4-integer", "image4-integer", "xm1_rt_fill_u32"),
+        ("loader-a", "loader", "xm1_rt_loader_copy"),
+        ("loader-b", "loader", "xm1_rt_loader_copy"),
+    ]
     for variant in ["", "-mutants"]
 ]
 
 [
     genrule(
-        name = "image4-integer%s-runs" % variant,
-        srcs = [":image4-integer%s.elf" % variant],
-        outs = ["image4-integer%s-%s.bin" % (variant, run) for run in _RUNS],
+        name = "%s%s-runs" % (image, variant),
+        srcs = [":%s%s.elf" % (image, variant)],
+        outs = ["%s%s-%s.bin" % (image, variant, run) for run in runs],
         cmd = " && ".join([
-            "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j .%s $(location :image4-integer%s.elf) $(location image4-integer%s-%s.bin)" % (run, variant, variant, run)
-            for run in _RUNS
+            "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j .%s $(location :%s%s.elf) $(location %s%s-%s.bin)" % (run, image, variant, image, variant, run)
+            for run in runs
         ]),
         tools = ["@lab_llvm//:bin/llvm-objcopy"],
     )
+    for image, runs in _RUNS.items()
     for variant in ["", "-mutants"]
 ]
 
@@ -78,8 +96,16 @@ haskell_library(
 haskell_test(
     name = "runtime-helpers-contract-tests",
     srcs = ["ContractTests.hs"],
-    args = ["$(rootpath contract.json)"],
-    data = ["contract.json"],
+    args = [
+        "$(rootpath contract.json)",
+        "$(rootpath loader-a.json)",
+        "$(rootpath loader-b.json)",
+    ],
+    data = [
+        "contract.json",
+        "loader-a.json",
+        "loader-b.json",
+    ],
     ghcopts = _GHCOPTS,
     deps = [
         ":runtime-helpers-contract",
@@ -103,29 +129,15 @@ haskell_binary(
     name = "runtime-helpers-oracle",
     srcs = ["oracle/Main.hs"],
     main_file = "oracle/Main.hs",
-    args = [
-        "--runner",
-        "$(rootpath //emulation:native-runner)",
-        "--contract",
-        "$(rootpath contract.json)",
-        "--symbols",
-        "$(rootpath :image4-integer.symbols)",
-    ] + [
-        argument
-        for role, variant in [("owned", ""), ("mutant", "-mutants")]
-        for run in _RUNS
-        for argument in ["--%s-%s" % (role, run), "$(rootpath :image4-integer%s-%s.bin)" % (variant, run)]
-    ],
     data = [
         "contract.json",
-        ":image4-integer.symbols",
-        ":image4-integer-runs",
-        ":image4-integer-mutants-runs",
+        "loader-a.json",
+        "loader-b.json",
         "//emulation:native-runner",
     ] + [
-        ":image4-integer%s-%s.bin" % (variant, run)
-        for variant in ["", "-mutants"]
-        for run in _RUNS
+        ":%s%s" % (image, suffix)
+        for image in _RUNS
+        for suffix in [".symbols", "-runs", "-mutants-runs"]
     ],
     ghcopts = _GHCOPTS,
     deps = [

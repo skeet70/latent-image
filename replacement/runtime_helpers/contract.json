@@ -1,5 +1,5 @@
 {
-  "stock_image4_sha256": "f2e2acab892dafeed85171f6870a411f0a2d5eae10921b86a24630d401dcff16",
+  "stock_sha256": "f2e2acab892dafeed85171f6870a411f0a2d5eae10921b86a24630d401dcff16",
   "differences": {
     "link-register-value": "lr holds a different address inside the helper. Stock leaves its last internal return address.",
     "cached-copy-by-words": "A word-aligned copy of 8 to 1,024 bytes with both addresses below 0x40000000 loads and stores words where stock uses halfwords.",

@@ -13,6 +13,7 @@ import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as L
 import Data.List (sort)
 import qualified Data.Map.Strict as M
+import qualified Data.Set as S
 import Data.Word (Word32, Word64)
 import Emulation.CachedNativeBatch (cachedObservedBatch, defaultNativeCacheRoot)
 import Emulation.NativeObservation
@@ -29,13 +30,23 @@ import System.FilePath (takeDirectory, (</>))
 import System.IO (BufferMode (LineBuffering), hSetBuffering, stdout)
 
 -- | Code as a case maps it, with the addresses a call may enter.
-data Code = Code {codeRegions :: [(Extent, B.ByteString)], codeEntries :: [Word32]}
+data Code = Code
+  { codeRegions :: [(Extent, B.ByteString)]
+  , codeEntries :: [Word32]
+  , -- | Where a divide by zero stops.
+    codeTrap :: Maybe Word32
+  }
 
-stackBase, stackTop, exitAddress, trapEntry :: Word32
+stackBase, stackTop, exitAddress :: Word32
 stackBase = 0x00300000
 stackTop = stackBase + 0x400
 exitAddress = 0x01000200
-trapEntry = 0x43614
+
+-- | The divide-by-zero entry image 4 and each loader reach.
+trapOf :: Image -> Word32
+trapOf image = case image of
+  LoaderB -> 0xd3614
+  _ -> 0x43614
 
 image4Extents, loaderExtents :: [Extent]
 image4Extents = [Extent 0x721b04 0x7223e4, Extent 0x722954 0x722abc, Extent 0x89aa90 0x89abd8, Extent 0x89be8c 0x89c960]
@@ -53,6 +64,32 @@ divideEntry, decimalEntry :: Word32
 divideEntry = 0x89aa90
 decimalEntry = 0x722218
 
+-- | Image 4's copy.
+copyEntry :: Word32
+copyEntry = 0x722054
+
+image4Code, loaderCode :: B.ByteString -> Image -> Word32 -> B.ByteString -> [Word32] -> Code
+image4Code loader image entry bytes starts =
+  Code
+    ([(extent, sliceOf (imageBase image) bytes extent) | extent@(Extent low high) <- image4Extents, low <= entry && entry < high]
+      ++ [(extent, sliceOf (imageBase LoaderA) loader extent) | divides, extent <- loaderExtents])
+    (loaderEntries ++ [start | start <- starts, not (entry == divideEntry && start == signedCoreEntry)])
+    (if divides then Just (trapOf image) else Nothing)
+  where
+    divides = entry == decimalEntry || entry >= divideEntry
+loaderCode _ image _ bytes starts =
+  Code [(extent, sliceOf (imageBase image) bytes extent) | extent <- extents] (trapOf image - 0x10 : trapOf image : starts) (Just (trapOf image))
+  where
+    -- The memory run and the trap that follows it.
+    extents = [Extent (extentStart (runExtent run)) (max (extentEnd (runExtent run)) (if runName run == "memory" then trapOf image + 0xc else 0)) | run <- runs image]
+
+-- | Stock's branch targets inside a helper.
+internalEntries :: Image -> [Word32]
+internalEntries image = case image of
+  Image4 -> stockInternalEntries
+  LoaderA -> [0x4da60]
+  LoaderB -> [0xdda24]
+
 main :: IO ()
 main = do
   hSetBuffering stdout LineBuffering
@@ -60,14 +97,16 @@ main = do
   let option name = required arguments name
       file name = option name >>= B.readFile
   runner <- option "--runner" >>= makeAbsolute
-  contract <- either failH pure . parseContract =<< file "--contract"
-  image4 <- file "--image4"
+  target <- option "--image"
+  image <- maybe (failH "--image is image4-integer, loader-a or loader-b") pure (lookup target [(imageName i, i) | i <- [minBound .. maxBound]])
+  contract <- either failH pure . parseContract image =<< file "--contract"
+  stockImage <- file "--stock"
   loader <- file "--loader"
   symbols <- lines <$> (option "--symbols" >>= readFile)
-  owned <- forM runs (\run -> (,) run <$> file ("--owned-" ++ runName run))
-  mutant <- forM runs (\run -> (,) run <$> file ("--mutant-" ++ runName run))
+  owned <- forM (runs image) (\run -> (,) run <$> file ("--owned-" ++ runName run))
+  mutant <- forM (runs image) (\run -> (,) run <$> file ("--mutant-" ++ runName run))
   resultsPath <- option "--results"
-  unless (hexDigest image4 == contractImage4 contract) (failH "image 4 is not the pinned X-M1 1.50 image")
+  unless (hexDigest stockImage == contractStock contract) (failH "the stock file is not the pinned X-M1 1.50 image")
   unless (hexDigest loader == "21366ffff7cebc6176b8a8125bf3a9974835a51070a58ea325f7eed8aabd8882") (failH "loader A is not the pinned X-M1 1.50 loader")
   forM_ (owned ++ mutant) $ \(run, bytes) ->
     unless (B.length bytes == extentBytes (runExtent run)) (failH ("linked run " ++ runName run ++ " does not span its extents"))
@@ -76,19 +115,14 @@ main = do
         names -> [helper | helper <- contractHelpers contract, helperSymbol helper `elem` names]
       entries = map helperEntry (contractHelpers contract)
       ownedEntries = [address | line <- symbols, Just address <- [codeSymbol line]]
-      patched pieces = either failH pure (overlay image4Base image4 pieces)
-      code helper image starts =
-        let entry = helperEntry helper
-         in Code
-              ([(extent, sliceOf image4Base image extent) | extent@(Extent low high) <- image4Extents, low <= entry && entry < high]
-                ++ [(extent, sliceOf 0x40000 loader extent) | entry == decimalEntry || entry >= divideEntry, extent <- loaderExtents])
-              (loaderEntries ++ [start | start <- starts, not (entry == divideEntry && start == signedCoreEntry)])
+      patched pieces = either failH pure (overlay (imageBase image) stockImage pieces)
+      code = (if image == Image4 then image4Code else loaderCode) loader image . helperEntry
       ownedPieces = [(extentStart (runExtent run), bytes) | (run, bytes) <- owned]
       mutantPieces helper =
         [ (extentStart extent, sliceOf (extentStart (runExtent run)) bytes extent)
         | extent <- helperExtents helper, (run, bytes) <- mutant
         , extentStart (runExtent run) <= extentStart extent, extentEnd extent <= extentEnd (runExtent run) ]
-      byHelper = M.fromListWith (flip (++)) [(callHelper call, [call]) | call <- calls]
+      byHelper = M.fromListWith (flip (++)) [(callHelper call, [call]) | call <- if image == Image4 then calls else loaderCalls]
       directory = takeDirectory resultsPath </> "batches"
   ownedImage <- patched ownedPieces
   createDirectoryIfMissing True defaultNativeCacheRoot
@@ -97,9 +131,9 @@ main = do
         cases = zip [0 :: Int ..] (M.findWithDefault [] name byHelper)
     unless (not (null cases)) (failH ("no calls for " ++ name))
     mutantImage <- patched (ownedPieces ++ mutantPieces helper)
-    let roles = [("stock", image4, entries ++ stockInternalEntries), ("owned", ownedImage, ownedEntries), ("mutant", mutantImage, ownedEntries)]
+    let roles = [("stock", stockImage, entries ++ internalEntries image), ("owned", ownedImage, ownedEntries), ("mutant", mutantImage, ownedEntries)]
     outcomes <- concat <$> forM (chunks 400 cases) (\some -> do
-      observed <- forM roles $ \(role, image, starts) -> observe runner (directory </> role) (code helper image starts) (helperEntry helper) some
+      observed <- forM roles $ \(role, bytes, starts) -> observe runner (directory </> role) (code helper bytes starts) (helperEntry helper) some
       judged <- case observed of
         [stock, subject, seeded] -> forM (zip some (zip3 stock subject seeded)) $ \((index, call), (s, o, m)) ->
           evaluated (Outcome index call (judge helper call s o ++ costErrors call s o) (not (null (judge helper call s m))) (measure s) (measure o))
@@ -135,7 +169,8 @@ main = do
     ( encode
         ( object
             [ "schema" .= (1 :: Int)
-            , "image4_sha256" .= hexDigest image4
+            , "image" .= imageName image
+            , "stock_sha256" .= hexDigest stockImage
             , "owned_runs" .= [object ["run" .= runName run, "sha256" .= hexDigest bytes] | (run, bytes) <- owned]
             , "helpers" .= map snd rows
             , "passed" .= all fst rows
@@ -195,7 +230,7 @@ specOf :: Code -> Word32 -> (Int, Call) -> CaseSpec
 specOf code entry (index, call) =
   CaseSpec
     { caseId = "call-" ++ show index
-    , caseProvenance = "X-M1 1.50 image 4 runtime helpers and loader A divides, pinned bytes; synthetic arguments and memory"
+    , caseProvenance = "X-M1 1.50 runtime helpers, pinned bytes; synthetic arguments and memory"
     , caseExclusion = "One call on one core. Cache, bus width and interrupt effects are not modelled."
     , caseEntry = address entry
     , caseExit = address exitAddress
@@ -212,14 +247,11 @@ specOf code entry (index, call) =
     , caseIgnoredMemory = []
     , caseCp14Identity = Just 0x4003
     , caseKernel = Just KernelCase
-        { kernelLimit = plainLimit, kernelStop = trap, kernelTpidrurw = Nothing, kernelCpacr = Nothing, kernelFpexc = Nothing
+        { kernelLimit = plainLimit, kernelStop = address <$> codeTrap code, kernelTpidrurw = Nothing, kernelCpacr = Nothing, kernelFpexc = Nothing
         , kernelUncompared = [], kernelStackContexts = [], kernelCache = Nothing, kernelProvenanceRows = Just (ProvenanceRows 8192) }
     }
   where
     address = GuestAddress . fromIntegral
-    trap
-      | or [low <= trapEntry && trapEntry < high | (Extent low high, _) <- codeRegions code] = Just (address trapEntry)
-      | otherwise = Nothing
     arguments = take 13 (callArguments call ++ drop (length (callArguments call)) [0xa5a50000 + n | n <- [0 .. 12]])
     pages = ((B.length (callMemory call) + 0xfff) `div` 0x1000) * 0x1000
     memory = case callPages call of
@@ -246,13 +278,15 @@ judge helper call stock owned =
   where
     outcome observation = runnerStatusLabel (nativeStatus observation)
     stores observation
-      | excused = Right (touched observation)
+      | excused = Right (S.fromList [place' + n | (place', bytes, _) <- visibleStores observation, n <- [0 .. bytes - 1]])
       | otherwise = Left (visibleStores observation)
     excused = case (helperStores helper, callArguments call) of
-      (Just "cached-copy-by-words", [to, from, count]) -> (to .|. from) .&. 0xc0000003 == 0 && count >= 8 && count <= 1024
+      (Just "cached-copy-by-words", [to, from, count])
+        | helperEntry helper == copyEntry -> cachedWords to from && count >= 8 && count <= 1024
+        | otherwise -> cachedWords to from && count >= 4
       (Just "decimal-store-order", _) -> True
       _ -> False
-    touched observation = M.keys (M.fromList [(place' + n, ()) | (place', bytes, _) <- visibleStores observation, n <- [0 .. bytes - 1]])
+    cachedWords to from = (to .|. from) .&. 0xc0000003 == 0
 
 -- | Address, width and value of every store outside the stack, in order.
 visibleStores :: NativeObservation -> [(Word32, Word32, WriteValue)]
