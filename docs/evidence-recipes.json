@@ -12263,7 +12263,7 @@
     "artifacts": [
       "private-data/scratch/OutputEdge/runs/20261211T082902Z-body-b-lw1r-facts/result/facts.json",
       "private-data/scratch/OutputEdge/runs/20261211T082902Z-body-b-lw1r-facts/result/inputs.sha256",
-      "private-data/scratch/CameraSession/results.md",
+      "private-data/scratch/OutputEdge/frozen/camera-session-results-420c6e1a.md",
       "private-data/read-plans/lens-words-4.json",
       "private-data/sessions/20261211T041536Z-body-b-lw1r-nolens-live-view.txt",
       "private-data/sessions/20261211T041536Z-body-b-lw1r-soak-live-view.txt",
