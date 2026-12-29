@@ -19,7 +19,7 @@ import Data.Bits ((.&.), (.|.), shiftL, shiftR, xor)
 import qualified Data.ByteString as B
 import Data.List (isPrefixOf, nub, sort, sortOn)
 import qualified Data.Map.Strict as M
-import Data.Maybe (catMaybes, isJust)
+import Data.Maybe (catMaybes, isJust, maybeToList)
 import Data.Word (Word32, Word8)
 import Emulation.CachedNativeBatch (BatchReuse, cachedObservedBatch)
 import Emulation.NativeObservation
@@ -51,6 +51,8 @@ data Staged = Staged
   , -- | The scheduler's and dispatcher's bank bodies the staged loader branches into (K9, K10).
     stagedSchedulerBank :: Maybe (Word32, B.ByteString)
   , stagedDispatcherBank :: Maybe (Word32, B.ByteString)
+  , -- | KD4's bodies outside the loader: the entries' mask calls branch into them.
+    stagedInterruptBank :: Maybe (Word32, B.ByteString)
   }
 
 data Mode = Mode { modePolicy :: Policy, modePublication :: PublicationOrder, modeStaged :: Maybe Staged }
@@ -763,7 +765,7 @@ cases facts domain =
 
 -- | The domain's counter pages, through the uncached alias; staged bodies write into them.
 progressPages :: Domain -> (Word32, Word32)
-progressPages DomainA = (0x40b2_0000, 0xc00)
+progressPages DomainA = (0x40b2_0000, 0x1000)
 progressPages DomainB = Agg.domainBPages
 
 -- | The record counters' page. Domain B's is per core, and its cases run as core 1.
@@ -877,8 +879,12 @@ sequences staged facts domain =
     -- One call of `index`'s outcome, and `LAST` naming it, the slot and the row's 0-based priority.
     schedulerCalls index slot = concat
       [ [ PageWordIs (schedulerPage + 0x10 + 4 * index) 1
-        , PageWordIs (schedulerPage + 0x08) (index .|. ((slot - 1) * taskSize t) `shiftL` 5 .|. 4 `shiftL` 18) ]
+        , PageWordIs (schedulerPage + 0x08) (index .|. lastTask slot `shiftL` 5) ]
       | isJust (stagedSchedulerBank staged) ]
+    -- `scheduler_progress::LAST`, and `domain_b_harness::last_task` with its `LAST_VALUE_SHIFT`.
+    lastTask slot
+      | domain == DomainA = ((slot - 1) * taskSize t) .|. 4 `shiftL` 13
+      | otherwise = ((taskAddress facts domain slot .&. 0xf_ffff) `shiftR` 2) .|. 4 `shiftL` 18
     dispatcherCalls = [PageWordIs (dispatcherPage + 0x10 + 4 * firstEntries) 1 | isJust (stagedDispatcherBank staged)]
     schedulerPage = (if domain == DomainA then 0xb00 else 0x700) - recordPageOffset domain
     dispatcherPage = (if domain == DomainA then 0xa00 else 0x800) - recordPageOffset domain
@@ -1032,7 +1038,7 @@ stagedCaseFor facts mode domain role stockImage staged symbols one =
           Owned ->
             [ mkRegion (RegionId "bank") (GuestAddress (fromIntegral bankBase)) (B.length bankBytes) ReadExecute bankBytes
             , mkRegion (RegionId pageRegionName) (GuestAddress (fromIntegral (fst pages))) (fromIntegral (snd pages)) ReadWrite (B.replicate (fromIntegral (snd pages)) 0)
-            ] ++ [mkRegion (RegionId ("bank-" ++ show address)) (GuestAddress (fromIntegral address)) (B.length bytes) ReadExecute bytes | (address, bytes) <- sequenceBanks staged]
+            ] ++ [mkRegion (RegionId ("bank-" ++ show address)) (GuestAddress (fromIntegral address)) (B.length bytes) ReadExecute bytes | (address, bytes) <- maybeToList (stagedInterruptBank staged) ++ sequenceBanks staged]
     initial = initialWords facts domain row
     region name base size = mkRegion (RegionId name) (GuestAddress (fromIntegral base)) (fromIntegral size) ReadWrite (overlay base size initial)
     dataRegions' =
@@ -1060,6 +1066,7 @@ stagedCaseFor facts mode domain role stockImage staged symbols one =
       Stock -> [(createAddress domain, createExtent domain), (deleteAddress domain, deleteExtent domain)]
       Owned -> [(createAddress domain, 4), (deleteAddress domain, 4)]
           ++ [(address, size) | (_, address, size) <- symbols, address >= bankBase, address < bankBase + fromIntegral (B.length bankBytes)]
+          ++ [(address, fromIntegral (B.length bytes)) | (address, bytes) <- maybeToList (stagedInterruptBank staged)]
     functions = sortOn fst (entries ++ [(maskSave, 0x68)] ++ concat [sequenceFunctions domain role staged (4 * length driver) | sequence'])
 
 caseFor :: Facts -> Mode -> Domain -> Role -> Image -> Image -> [(String, Word32, Word32)] -> Case -> CaseSpec

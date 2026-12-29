@@ -76,12 +76,13 @@ stagedMain ffbootPath = do
   taskBank <- if domain == DomainB then Just <$> bankOf taskSymbolsPath else pure Nothing
   schedulerBank <- traverse bankOf =<< optional "--staged-scheduler-symbols"
   dispatcherBank <- traverse bankOf =<< optional "--staged-dispatcher-symbols"
+  interruptBank <- traverse bankOf =<< optional "--staged-interrupt-symbols"
   checkStorageBudget (takeDirectory resultsPath)
   createDirectoryIfMissing True cacheRoot
   createDirectoryIfMissing True (takeDirectory resultsPath)
   let stock = Image (Agg.sideLoader side) loaderBytes []
       activate = [(address, size) | (name, address, size) <- taskSymbols, name == "xm1_s3b_activate" || domain == DomainA && name `elem` ["xm1_k7a_note", "xm1_k7a_gate"]]
-      staged = Staged (B.take (B.length loaderBytes) (B.drop (fromIntegral (Agg.sideLoader side)) ffboot)) bank activate taskBank schedulerBank dispatcherBank
+      staged = Staged (B.take (B.length loaderBytes) (B.drop (fromIntegral (Agg.sideLoader side)) ffboot)) bank activate taskBank schedulerBank dispatcherBank interruptBank
       mode = Mode policy publication (Just staged)
   (runs, controls) <- runDomain runner cacheRoot (takeDirectory resultsPath </> ("domain-" ++ domainLabel domain)) facts mode domain stock stock symbols
   report resultsPath runs controls

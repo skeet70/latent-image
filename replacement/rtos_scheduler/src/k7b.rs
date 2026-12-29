@@ -14,6 +14,7 @@ const PAGE: u32 = page::ALIAS
         Domain::A => page::BASE,
         Domain::B => domain_b_harness::LIFECYCLE,
     };
+#[cfg(feature = "domain-a")]
 const TASKS: u32 = EXECUTING.words().task_table.0;
 
 /// The `COUNTS` index of an (entry, outcome) pair, `page::OTHER` for a pair no entry reports.
@@ -50,6 +51,20 @@ const fn counter(entry: Entry, outcome: Outcome) -> u32 {
     }
 }
 
+/// `LAST`'s task and value.
+#[cfg(feature = "domain-a")]
+#[inline(always)]
+fn last(task: Task, value: u32) -> u32 {
+    task.0 .0.wrapping_sub(TASKS) << page::LAST_TASK_SHIFT | value << page::LAST_VALUE_SHIFT
+}
+
+/// `LAST`'s task and the value's low bits.
+#[cfg(feature = "domain-b")]
+#[inline(always)]
+fn last(task: Task, value: u32) -> u32 {
+    domain_b_harness::last_task(task.0 .0, page::LAST_TASK_SHIFT) | value << domain_b_harness::LAST_VALUE_SHIFT
+}
+
 #[inline(always)]
 pub(crate) fn note(entry: Entry, outcome: Outcome, task: Task, value: u32) {
     let index = counter(entry, outcome);
@@ -58,7 +73,7 @@ pub(crate) fn note(entry: Entry, outcome: Outcome, task: Task, value: u32) {
         write_volatile(at, read_volatile(at).wrapping_add(1));
         write_volatile(
             (PAGE + page::LAST) as *mut u32,
-            index | task.0 .0.wrapping_sub(TASKS) << page::LAST_TASK_SHIFT | value << page::LAST_VALUE_SHIFT,
+            index | last(task, value),
         );
     }
 }

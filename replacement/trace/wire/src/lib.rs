@@ -988,12 +988,22 @@ pub mod domain_b_harness {
     pub const DISPATCH: u32 = 0xbb_0800;
     pub const END: u32 = 0xbb_0900;
 
-    /// `TASK`'s last note: its counter's page offset in words in bits 0..6, the task record's offset from the domain B
-    /// task table in bits 6..19, and its outcome from bit 19.
+    /// The task part of a `LAST` word: bits 2..20 of the record's address, from bit `shift`. Bit 19 is set for a domain
+    /// B task and clear for a domain A one.
+    #[inline(always)]
+    pub const fn last_task(record: u32, shift: u32) -> u32 {
+        (record << 12 >> 14) << shift
+    }
+    pub const LAST_TASK_BITS: u32 = 18;
+    const _: () = assert!(super::lifecycle_progress::LAST_TASK_SHIFT == super::scheduler_progress::LAST_TASK_SHIFT);
+    /// Where the value starts in `LIFECYCLE`'s and `SCHEDULER`'s `LAST`.
+    pub const LAST_VALUE_SHIFT: u32 = super::scheduler_progress::LAST_TASK_SHIFT + LAST_TASK_BITS;
+
+    /// `TASK`'s last note: its counter's page offset in words in bits 0..6, the `last_task` from bit 6, and its outcome
+    /// from `LAST_OUTCOME_SHIFT`.
     pub const LAST_TASK_SHIFT: u32 = 6;
-    pub const LAST_OUTCOME_SHIFT: u32 = 19;
+    pub const LAST_OUTCOME_SHIFT: u32 = LAST_TASK_SHIFT + LAST_TASK_BITS;
     const _: () = assert!(super::task_progress::WINDOW_BYTES / 4 <= 1 << LAST_TASK_SHIFT);
-    const _: () = assert!(120 * 56 < 1 << (LAST_OUTCOME_SHIFT - LAST_TASK_SHIFT));
     const _: () = assert!(HELPER + super::helper_progress::BYTES <= TASK && TASK + super::task_progress::BYTES <= LIFECYCLE);
     const _: () = assert!(LIFECYCLE + super::lifecycle_progress::BYTES <= TASK_RECORD[0]);
     const _: () = assert!(TASK_RECORD[0] + super::task_record_progress::BYTES <= TASK_RECORD[1]);
@@ -1067,4 +1077,15 @@ pub mod core1_regions {
     const _: () = assert!(SETTLED == FIRST + RECORD_BYTES);
     const _: () = assert!(SEEN >= SETTLED + RECORD_BYTES && RGNR_RESTORED < RECORD_BYTES && ANCHOR == SEEN + 4 && LOG == ANCHOR + 4);
     const _: () = assert!(BASE >= 0xa5_aa00 + 184 * 8 && BASE + BYTES <= 0xa5_b200);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::domain_b_harness::last_task;
+
+    #[test]
+    fn a_domain_b_last_word_names_a_task_of_either_domain() {
+        assert_eq!(last_task(0x400e_fecc + 87 * 56, 5) >> 5 << 2, 0xe_fecc + 87 * 56);
+        assert_eq!(last_task(0x4005_ff0c + 27 * 56, 5) >> 5 << 2, 0x5_ff0c + 27 * 56);
+    }
 }

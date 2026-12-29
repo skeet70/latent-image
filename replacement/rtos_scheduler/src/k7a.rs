@@ -108,6 +108,7 @@ fn write(offset: u32, value: u32) {
     unsafe { write_volatile((PAGE + offset) as *mut u32, value) }
 }
 
+#[cfg(feature = "domain-a")]
 const TASKS: u32 = DOMAIN.words().task_table.0;
 #[cfg(feature = "domain-a")]
 const TASK_BYTES: u32 = crate::Task::SIZE;
@@ -159,6 +160,8 @@ pub extern "C" fn xm1_k7a_note(task: u32, op: u32) {
     if op & PEER != 0 {
         bump(page::PEER_CALLS);
         write(page::PEER_LAST, op & 0xfff);
+        #[cfg(feature = "domain-b")]
+        note_last(page::PEER_CALLS, task, op);
         return;
     }
     let counter = if op & DISPATCH != 0 {
@@ -195,7 +198,7 @@ fn note_last(counter: u32, task: u32, op: u32) {
     write(
         page::GATE,
         counter / 4
-            | named(task).wrapping_sub(TASKS) << domain_b_harness::LAST_TASK_SHIFT
+            | domain_b_harness::last_task(named(task), domain_b_harness::LAST_TASK_SHIFT)
             | ((op >> OUTCOME_SHIFT) & 7) << domain_b_harness::LAST_OUTCOME_SHIFT,
     );
 }
