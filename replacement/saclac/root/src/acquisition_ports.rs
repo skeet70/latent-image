@@ -512,15 +512,15 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P: Calc + Calc1 + ImgDc + S
     fn s1_sample(&mut self) -> PipelineSnapshot { xm1_focus_measurement_round::stock::s1_sample(&boundary::s1_sample(&self.services.machine)) }
     fn post_change_notice(&mut self, notice: &ChangeNotice) {
         let bytes = codec::change_notice(notice);
-        if ImgDc::request(&mut self.services.peers, ImgDcRequest { operation: ImgDcOperation::Request2d, parameters: wire::parameters(&bytes), completions: &[] }).is_err() { boundary::fault(&self.services.machine); }
+        let _ = ImgDc::request(&mut self.services.peers, ImgDcRequest { operation: ImgDcOperation::Request2d, parameters: wire::parameters(&bytes), completions: &[] });
     }
     fn post_selection_table(&mut self, table: &SelectionTable) {
         boundary::place(&mut self.services.machine, boundary::SELECTION_TABLE, &codec::selection_table(table));
-        if ImgDc::request(&mut self.services.peers, ImgDcRequest { operation: ImgDcOperation::Request2c, parameters: wire::parameters(&[]), completions: &[] }).is_err() { boundary::fault(&self.services.machine); }
+        let _ = ImgDc::request(&mut self.services.peers, ImgDcRequest { operation: ImgDcOperation::Request2c, parameters: wire::parameters(&[]), completions: &[] });
     }
     fn post_focus_table(&mut self, table: &FocusTable) {
         boundary::place(&mut self.services.machine, boundary::FOCUS_TABLE, &codec::focus_table(table));
-        if ImgDc::request(&mut self.services.peers, ImgDcRequest { operation: ImgDcOperation::Request45, parameters: wire::parameters(&[]), completions: &[] }).is_err() { boundary::fault(&self.services.machine); }
+        let _ = ImgDc::request(&mut self.services.peers, ImgDcRequest { operation: ImgDcOperation::Request45, parameters: wire::parameters(&[]), completions: &[] });
     }
 
     fn shot_reference_level(&mut self) -> u16 { boundary::shot_reference_level(&self.services.machine) }
@@ -628,11 +628,11 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P: Calc + Calc1 + ImgDc + S
             EvaluationGrid::Empty => GridSource::Empty,
         };
         let mut peers = CalculationPeers { machine: &mut services.machine, peers: &mut services.peers };
-        if xm1_saclac_calc::requests::request_acquisition(&mut peers, grid, *request, boundary::acquisition_callback(branch).0).is_err() { boundary::fault(&services.machine); }
+        let _ = xm1_saclac_calc::requests::request_acquisition(&mut peers, grid, *request, boundary::acquisition_callback(branch).0);
     }
     fn request_selection(&mut self, branch: Branch, request: &SelectionRequest) {
         let payload = Calc1Payload::Selection { request: *request, region: boundary::region(branch), callback: boundary::selection_callback(branch).0 };
-        if xm1_saclac_calc::requests::Peers::calc1(&mut *self.services, &payload).is_err() { boundary::fault(&self.services.machine); }
+        let _ = xm1_saclac_calc::requests::Peers::calc1(&mut *self.services, &payload);
     }
     fn acquisition_result(&mut self, completed: Completed<'_>) -> Option<AcquisitionResult> {
         let address = boundary::result_address(completed.parameters.bytes())?;
