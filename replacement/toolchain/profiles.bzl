@@ -48,16 +48,21 @@ _CHANGES = {
     "thumb": _profile(root = ["-C", "target-feature=+thumb-mode,+soft-float", "--cfg", "xm1_root_thumb"]),
 }
 
-_ARM_SIZE = ["inline-25", "merge", "icf", "panic", "no-location", "no-debug", "no-trace"]
+_SIZE = ["merge", "icf", "panic", "no-location", "no-debug", "no-trace"]
 
+# An inlining threshold of 25 is smaller but merges frames: task 43's owned static depth passes its budget
+# (`Artifact.hs` `ownedStackBudget`).
 _COMBINED = {
-    "arm-size": _ARM_SIZE,
-    "arm-size-outline": _ARM_SIZE + ["outline"],
-    "thumb-size": _ARM_SIZE + ["thumb"],
-    "thumb-size-trace": [change for change in _ARM_SIZE if change != "no-trace"] + ["thumb"],
-    "arm-size-outline-4": _ARM_SIZE + ["outline-4"],
-    "thumb-size-outline": _ARM_SIZE + ["thumb", "outline"],
-    "thumb-size-outline-4": _ARM_SIZE + ["thumb", "outline-4"],
+    "arm-size": _SIZE,
+    "arm-size-outline-4": _SIZE + ["outline-4"],
+    "arm-size-inline-10-outline-4": _SIZE + ["inline-10", "outline-4"],
+    "arm-size-inline-25-outline-4": _SIZE + ["inline-25", "outline-4"],
+    "thumb-size": _SIZE + ["thumb"],
+    "thumb-size-trace": [change for change in _SIZE if change != "no-trace"] + ["thumb"],
+    "thumb-size-outline-4": _SIZE + ["thumb", "outline-4"],
+    "thumb-size-inline-10": _SIZE + ["inline-10", "thumb"],
+    "thumb-size-inline-10-outline-4": _SIZE + ["inline-10", "thumb", "outline-4"],
+    "thumb-size-inline-25-outline-4": _SIZE + ["inline-25", "thumb", "outline-4"],
 }
 
 RUST_PROFILES = dict(
