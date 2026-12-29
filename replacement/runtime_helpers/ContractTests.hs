@@ -33,7 +33,9 @@ branches bytes = case parseContract Image4 bytes of
         ]
 
 checked :: Image -> B.ByteString -> [String]
-checked image contract = [imageName image ++ ": " ++ name | (name, False) <- checks]
+checked image source = case parseContract image source of
+  Left problem -> [imageName image ++ ": " ++ problem]
+  Right contract -> [imageName image ++ ": " ++ name | (name, False) <- checks contract]
   where
     base = fromIntegral (imageBase image)
     stock = B.pack (take (lastByte + 0x80 - base) (cycle [0 .. 250]))
@@ -42,13 +44,21 @@ checked image contract = [imageName image ++ ": " ++ name | (name, False) <- che
     flipped at bytes = let (before, rest) = B.splitAt at bytes in before <> B.map (+ 1) (B.take 1 rest) <> B.drop 1 rest
     lastByte = fromIntegral (extentEnd (runExtent (last (runs image)))) - 1
     beside = lastByte + 1
-    written = replaceRuns image stock parent linked >>= overlay 0 parent . map (\(at, _, new) -> (at, new))
-    checks =
-      [ ("the checked-in contract is admitted", isRight (parseContract image contract))
-      , ("a parent with stock runs takes the linked bytes", fmap (B.index `flip` lastByte) written == Right 0xe7)
+    stage selection contract = replaceRuns selection image contract stock parent linked >>= overlay 0 parent . map (\(at, _, new) -> (at, new))
+    checks contract =
+      [ ("a parent with stock runs takes the linked bytes", fmap (B.index `flip` lastByte) written == Right 0xe7)
       , ("the byte after a run stays", fmap (B.index `flip` beside) written == Right (B.index parent beside))
-      , ("a parent changed inside any run is refused", all (\run -> isLeft (replaceRuns image stock (flipped (fromIntegral (extentStart (runExtent run))) parent) linked)) (runs image))
-      , ("a parent changed beside a run is taken", isRight (replaceRuns image stock (flipped beside parent) linked))
-      , ("a short run is refused", isLeft (replaceRuns image stock parent (map (B.drop 4) linked)))
-      , ("a missing run is refused", isLeft (replaceRuns image stock parent (drop 1 linked)))
+      , ("a parent changed inside any run is refused", all (\run -> isLeft (replace stock (flipped (fromIntegral (extentStart (runExtent run))) parent) linked)) (runs image))
+      , ("a parent changed beside a run is taken", isRight (replace stock (flipped beside parent) linked))
+      , ("a short run is refused", isLeft (replace stock parent (map (B.drop 4) linked)))
+      , ("a missing run is refused", isLeft (replace stock parent (drop 1 linked)))
+      , ("without early helpers, exactly their extents keep stock", all (keepsOnlyEarly contract) (contractHelpers contract))
       ]
+      where
+        replace = replaceRuns EveryHelper image contract
+        written = stage EveryHelper contract
+    keepsOnlyEarly contract helper = case stage WithoutEarlyHelpers contract of
+      Left _ -> False
+      Right staged -> and
+        [ slice staged == if helperFirstCall helper == BeforeFirstTick then slice parent else B.replicate (extentBytes extent) 0xe7
+        | extent <- helperExtents helper, let slice = B.take (extentBytes extent) . B.drop (fromIntegral (extentStart extent)) ]

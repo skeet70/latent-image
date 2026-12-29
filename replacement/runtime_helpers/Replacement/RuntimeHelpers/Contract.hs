@@ -7,19 +7,22 @@ module Replacement.RuntimeHelpers.Contract
   , imageBase
   , Contract (..)
   , Helper (..)
+  , FirstCall (..)
   , Extent (..)
   , extentBytes
   , Run (..)
   , runs
   , parseContract
   , overlay
+  , Selection (..)
+  , keptStock
   , replaceRuns
   , BranchWord (..)
   , interiorBranches
   ) where
 
 import Control.Monad (foldM, unless)
-import Data.Aeson (FromJSON (..), eitherDecodeStrict', withObject, (.!=), (.:), (.:?))
+import Data.Aeson (FromJSON (..), eitherDecodeStrict', withObject, withText, (.!=), (.:), (.:?))
 import qualified Data.ByteString as B
 import qualified Data.Map.Strict as M
 import Data.Bits (shiftL, shiftR, testBit, (.&.), (.|.))
@@ -48,6 +51,10 @@ data Extent = Extent {extentStart :: Word32, extentEnd :: Word32}
 extentBytes :: Extent -> Int
 extentBytes (Extent start end) = fromIntegral (end - start)
 
+-- | When core 0 first calls a helper on the PLAY route with every helper owned, against its first timer tick.
+data FirstCall = BeforeFirstTick | NotBeforeFirstTick
+  deriving (Eq, Show)
+
 data Helper = Helper
   { helperSymbol :: String
   , helperEntry :: Word32
@@ -57,6 +64,7 @@ data Helper = Helper
     helperRegisters :: M.Map String String
   , -- | The difference that covers another store width or order.
     helperStores :: Maybe String
+  , helperFirstCall :: FirstCall
   }
 
 data Contract = Contract
@@ -78,6 +86,16 @@ runs image = case image of
   LoaderA -> [Run "memory" (Extent 0x43550 0x43604), Run "divide" (Extent 0x4d978 0x4da8c)]
   LoaderB -> [Run "memory" (Extent 0xd3550 0xd3604), Run "divide" (Extent 0xdd93c 0xdda50)]
 
+-- | The helpers an image takes. A helper that enters another past its entry has that helper's 'FirstCall'.
+data Selection = EveryHelper | WithoutEarlyHelpers
+  deriving (Eq, Show)
+
+-- | The helpers a selection leaves stock.
+keptStock :: Selection -> Contract -> [Helper]
+keptStock selection contract = case selection of
+  EveryHelper -> []
+  WithoutEarlyHelpers -> [helper | helper <- contractHelpers contract, helperFirstCall helper == BeforeFirstTick]
+
 newtype Address = Address Word32
 
 instance FromJSON Address where
@@ -93,12 +111,17 @@ instance FromJSON Extent where
     unless (start < end) (fail "extent is empty")
     pure (Extent start end)
 
+instance FromJSON FirstCall where
+  parseJSON = withText "first call" $ \text ->
+    if text == "before-first-tick" then pure BeforeFirstTick else fail "unknown first call"
+
 instance FromJSON Helper where
   parseJSON = withObject "helper" $ \o -> do
     extents <- o .: "extents"
     case extents of
       [] -> fail "helper has no extent"
       Extent entry _ : _ -> Helper <$> o .: "symbol" <*> pure entry <*> pure extents <*> o .:? "registers" .!= M.empty <*> o .:? "stores"
+        <*> o .:? "first_call" .!= NotBeforeFirstTick
 
 parseContract :: Image -> B.ByteString -> Either String Contract
 parseContract image bytes = do
@@ -117,19 +140,25 @@ instance FromJSON Named where
   parseJSON = withObject "contract" $ \o ->
     Named <$> o .: "differences" <*> (Contract <$> o .: "stock_sha256" <*> o .: "helpers")
 
--- | Each run's address, stock bytes and owned bytes, for a parent whose byte at offset @a@ loads at address @a@. The
--- parent must hold the image's stock bytes over every run.
-replaceRuns :: Image -> B.ByteString -> B.ByteString -> [B.ByteString] -> Either String [(Word32, B.ByteString, B.ByteString)]
-replaceRuns image stockImage parent owned = do
+-- | The address, stock bytes and new bytes of each run the selection changes, for a parent whose byte at offset @a@
+-- loads at address @a@. The parent must hold the image's stock bytes over every run.
+replaceRuns :: Selection -> Image -> Contract -> B.ByteString -> B.ByteString -> [B.ByteString] -> Either String [(Word32, B.ByteString, B.ByteString)]
+replaceRuns selection image contract stockImage parent owned = do
   unless (length owned == length (runs image)) (Left "the image lacks a linked run")
-  mapM replace (zip (runs image) owned)
+  rows <- mapM replace (zip (runs image) owned)
+  pure [row | row@(_, stock, new) <- rows, new /= stock]
   where
     at offset count = B.take count . B.drop (fromIntegral offset)
-    replace (Run name extent@(Extent start _), new) = do
+    stockAt extent = at (extentStart extent - imageBase image) (extentBytes extent) stockImage
+    kept (Extent low high) =
+      [ (extentStart extent, stockAt extent)
+      | helper <- keptStock selection contract, extent <- helperExtents helper, low <= extentStart extent, extentEnd extent <= high ]
+    replace (Run name extent@(Extent start _), linked) = do
       let count = extentBytes extent
-          stock = at (start - imageBase image) count stockImage
+          stock = stockAt extent
       unless (B.length stock == count && at start count parent == stock) (Left ("the parent does not hold the stock bytes of " ++ imageName image ++ " in run " ++ name))
-      unless (B.length new == count && new /= stock) (Left ("linked run " ++ name ++ " has another length or no change"))
+      unless (B.length linked == count && linked /= stock) (Left ("linked run " ++ name ++ " has another length or no change"))
+      new <- overlay start linked (kept extent)
       pure (start, stock, new)
 
 -- | A word that decodes as an A32 branch: its address, itself and its target.
