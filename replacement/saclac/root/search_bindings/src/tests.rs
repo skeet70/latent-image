@@ -674,6 +674,9 @@ fn stored_results_are_read_from_the_output_word_and_not_the_status() {
     let mut ports = Session::new(&bindings, &record);
     assert_eq!(Platform::angular_rate(&mut ports), 0x0123_4567);
     assert_eq!(Platform::contrast_log(&mut ports, 1000), 830);
+    machine.scalar(0xef74e4, 40);
+    assert_eq!(xm1_saclac_focus_search::intake::RecordReads::converted_decade(&mut ports), 40);
+    assert_eq!(machine.calls().last(), Some(&(0xef74e4, vec![1])), "an unselected record's grid layout is 1");
     let mut tables = super::calc::Tables(&machine);
     assert_eq!(xm1_saclac_calc::adjust::peak::Logarithms::centi_log2(&mut tables, 1000), Some(996));
     assert_eq!(xm1_saclac_calc::adjust::peak::Logarithms::centi_log2(&mut tables, 0), None);

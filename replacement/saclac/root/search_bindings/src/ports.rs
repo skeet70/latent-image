@@ -12,7 +12,7 @@ use xm1_saclac_calc::adjust::{
     peak::{self, PeakCurve},
     scan_drive, search_targets,
 };
-use xm1_saclac_calc::profile::selection_code;
+use xm1_saclac_calc::profile::{selection_code, Profile};
 use xm1_saclac_config::{
     channel, limits,
     ports::RangeQuery,
@@ -721,7 +721,11 @@ impl<M: Machine, R: Memory, E: StockEntries, P> RecordReads for Session<'_, '_, 
         [stock::word(&bytes, 0), stock::word(&bytes, 4)]
     }
     fn converted_decade(&mut self) -> u16 {
-        self.enter(stock::CONVERTED_DECADE, &[]) as u16
+        let layout = {
+            let b = &mut *self.bindings.borrow_mut();
+            Profile::new(&*b.records, &mut *b.entries).grid_layout(self.handle())
+        };
+        self.enter(stock::CONVERTED_DECADE, &[u32::from(layout)]) as u16
     }
     fn zone_limit(&mut self, zone: Zone) -> i16 {
         self.enter(stock::ZONE_LIMIT, &[zone.0]) as i16
