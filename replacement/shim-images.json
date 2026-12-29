@@ -2611,6 +2611,23 @@
       "expected_sha256": "6111b8783401fafe5e7aea46228c5c4a77a8ff0e42568a5d3219dfc8cbae1804"
     },
     {
+      "id": "//replacement/runtime_helpers:image4-integer",
+      "elf": "replacement/runtime_helpers/image4-integer.elf",
+      "units": [
+        "runtime_helpers"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/runtime_helpers/contract.json",
+        "replacement/runtime_helpers/image4-integer.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_stock_idiv0"
+      ],
+      "expected_sha256": "08cb8de1e05a4813803a53a8e059d60a15750f441b8104ce666c6fb2cc854327"
+    },
+    {
       "id": "//replacement/task_storage:task-storage-image",
       "elf": "replacement/task_storage/task-storage-image.elf",
       "units": [
