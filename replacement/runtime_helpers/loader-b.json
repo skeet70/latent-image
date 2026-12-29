@@ -11,5 +11,8 @@
     { "symbol": "xm1_rt_loader_compare", "extents": [["0x000d35ac", "0x000d35e0"]] },
     { "symbol": "xm1_rt_loader_uidiv", "extents": [["0x000dd93c", "0x000dda30"]], "registers": { "r1": "divide-scratch", "r2": "divide-scratch", "r3": "divide-scratch", "cpsr": "divide-flags" } },
     { "symbol": "xm1_rt_loader_uidivmod", "extents": [["0x000dda30", "0x000dda50"]], "registers": { "cpsr": "divide-flags" } }
+  ],
+  "together": [
+    { "helpers": ["xm1_rt_loader_uidiv", "xm1_rt_loader_uidivmod"], "reason": "uidivmod's zero divisor enters uidiv past its entry." }
   ]
 }

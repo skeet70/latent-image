@@ -105,7 +105,12 @@ main = do
   stockImage <- file "--stock"
   loader <- file "--loader"
   symbols <- lines <$> (option "--symbols" >>= readFile)
-  owned <- forM (runs image) (\run -> (,) run <$> file ("--owned-" ++ runName run))
+  linked <- forM (runs image) (\run -> file ("--owned-" ++ runName run))
+  selection <- case [value | ("--selection", value) <- zip arguments (drop 1 arguments)] of
+    ["without-early"] -> pure WithoutEarlyHelpers
+    [] -> pure EveryHelper
+    _ -> failH "--selection is without-early or absent"
+  owned <- either failH (pure . zip (runs image)) (takenRuns selection image contract stockImage linked)
   mutant <- forM (runs image) (\run -> (,) run <$> file ("--mutant-" ++ runName run))
   resultsPath <- option "--results"
   unless (hexDigest stockImage == contractStock contract) (failH "the stock file is not the pinned X-M1 1.50 image")
@@ -117,11 +122,14 @@ main = do
   unless (hexDigest loader == "21366ffff7cebc6176b8a8125bf3a9974835a51070a58ea325f7eed8aabd8882") (failH "loader A is not the pinned X-M1 1.50 loader")
   forM_ (owned ++ mutant) $ \(run, bytes) ->
     unless (B.length bytes == extentBytes (runExtent run)) (failH ("linked run " ++ runName run ++ " does not span its extents"))
-  let chosen = case [name | ("--helper", name) <- zip arguments (drop 1 arguments)] of
+  let kept = keptStock selection contract
+      isKept helper = helperSymbol helper `elem` map helperSymbol kept
+      inKept address = or [extentStart extent <= address && address < extentEnd extent | helper <- kept, extent <- helperExtents helper]
+      chosen = filter (not . isKept) $ case [name | ("--helper", name) <- zip arguments (drop 1 arguments)] of
         [] -> contractHelpers contract
         names -> [helper | helper <- contractHelpers contract, helperSymbol helper `elem` names]
       entries = map helperEntry (contractHelpers contract)
-      ownedEntries = [address | line <- symbols, Just address <- [codeSymbol line]]
+      ownedEntries = [address | line <- symbols, Just address <- [codeSymbol line], not (inKept address)] ++ filter inKept (entries ++ internalEntries image)
       patched pieces = either failH pure (overlay (imageBase image) stockImage pieces)
       code = (if image == Image4 then image4Code else loaderCode) loader image . helperEntry
       ownedPieces = [(extentStart (runExtent run), bytes) | (run, bytes) <- owned]
@@ -143,7 +151,7 @@ main = do
       observed <- forM roles $ \(role, bytes, starts) -> observe runner (directory </> role) (code helper bytes starts) (helperEntry helper) some
       judged <- case observed of
         [stock, subject, seeded] -> forM (zip some (zip3 stock subject seeded)) $ \((index, call), (s, o, m)) ->
-          evaluated (Outcome index call (judge helper call s o ++ costErrors call s o ++ stepErrors call s o) (not (null (judge helper call s m))) (measure s) (measure o))
+          evaluated (Outcome index call (judge helper call s o ++ costErrors selection call s o ++ stepErrors call s o) (not (null (judge helper call s m))) (measure s) (measure o))
         _ -> failH "a role is missing"
       removeDirectoryRecursive directory
       pure judged)
@@ -336,10 +344,11 @@ stepErrors call stock owned = case (callHelper call, callArguments call) of
     , [(place', bytes) | (place', bytes, _) <- visibleStores observation] /= zip (scanl (+) to widths) widths ]
   _ -> []
 
-costErrors :: Call -> NativeObservation -> NativeObservation -> [String]
-costErrors call stock owned = case callCost call of
+-- | The owned formulas count owned callees.
+costErrors :: Selection -> Call -> NativeObservation -> NativeObservation -> [String]
+costErrors selection call stock owned = case callCost call of
   Nothing -> []
   Just (Cost expectedStock expectedOwned) ->
     [ role ++ " count " ++ show actual ++ " formula " ++ show expected
-    | (role, observation, expected) <- [("stock", stock, expectedStock), ("owned", owned, expectedOwned)]
+    | (role, observation, expected) <- ("stock", stock, expectedStock) : [("owned", owned, expectedOwned) | selection == EveryHelper]
     , let actual = instructionCount (nativeInstructions observation), actual /= fromIntegral expected ]
