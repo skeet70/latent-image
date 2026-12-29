@@ -21,6 +21,7 @@ PROVIDE(xm1_loading_wait_calibration_scratch = 0x724b68);
 PROVIDE(xm1_loading_signal_calibration_scratch = 0x724c00);
 xm1_loading_release_task = 0x73b378;
 PROVIDE(xm1_loading_sleep = 0x7240c8);
+PROVIDE(xm1_loading_delay = 0x723ce8);
 PROVIDE(xm1_loading_mode = 0x657184);
 xm1_loading_resident_image5 = 0x6a96c0;
 xm1_loading_resident_plain = 0x6a9844;

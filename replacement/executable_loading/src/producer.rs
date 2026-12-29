@@ -1,5 +1,5 @@
 use core::sync::atomic::{AtomicI32, AtomicU32, Ordering};
-use xm1_image5_decoder::{self as decoder, DecoderFailure, Destination, RemainingCounts, Source};
+use xm1_image5_decoder::{self as decoder, DecoderFailure, Destination, ImageExtent, RemainingCounts, Source};
 
 use crate::{LoadedProof, Producer, ProducerCompletion, Retention};
 use crate::delegated;
@@ -157,12 +157,13 @@ fn decoder_failure(error: DecoderFailure) -> PrimaryError {
     match error {
         DecoderFailure::Expired => PrimaryError::Deadline(Phase::Decoder),
         DecoderFailure::AlreadyOwned | DecoderFailure::Unproved => PrimaryError::Admission(AdmissionError::Retained),
+        DecoderFailure::Malformed => PrimaryError::Admission(AdmissionError::Descriptor),
         DecoderFailure::Kernel(code) => PrimaryError::Lower(LowerStatus::from_nonzero(code)),
     }
 }
 
 unsafe fn image5_prefix(completed: ByteCount, deadline: Deadline, clock: &ClockBinding) -> Result<(), PrimaryError> {
-    unsafe { decoder::task60_feed(completed.get() as u32, &|| remaining(deadline, clock)) }.map_err(decoder_failure)
+    unsafe { decoder::task60_feed(completed.get() as u32, ImageExtent { decoded: IMAGE5_BYTES, stored: IMAGE5_FLASH_BYTES }, &|| remaining(deadline, clock)) }.map_err(decoder_failure)
 }
 
 type Owner = DmaReadOwner<NandReadPorts, NativeDestination>;
