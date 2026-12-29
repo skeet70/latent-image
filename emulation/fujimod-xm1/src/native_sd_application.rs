@@ -22,9 +22,12 @@ const C1_RUN_SHA256: &str = "08ca51489a7e634baca898f66f3ff8762e3c67ce8b2ba74b0d3
 const C1_NAND_SHA256: &str = "8f41be151e631f9ea93f0a408b4eca6ba1f5285873dbe175d48b30eed473929e";
 /// (FFBOOT, card) pairs the frozen C1 gate admits: C1's own, and C1T lamp-off (C1 with declared lamp witnesses) on
 /// the same card recipe.
-const C1_IMAGES: [(&str, &str); 2] = [
+const C1_IMAGES: [(&str, &str); 5] = [
     ("4c327e308b25656c9cd6dc803abb545d8a2547e16f001bea78a82555e237bd0b", "c44c99715a9fec78c623abc777f88564d1b91d5a53bb97f1bd995bab7990d56d"),
     ("7f1fc65c76f0593ba948950ace69f93f15cb5c7480e812586559dfa6a3d25189", "30ca270cb52c4fa24502c1069e0dac5602b05cbbc06e7f2d49c234ba9f7a1002"),
+    ("b08c8a428aece7764c3ab0130b21d777d53b399f557add0fd495c7810a4aafa4", "13c0b1f1d7a528a1830dcb76b244c9ba88ad63698b6e2d09669889d8f4676060"),
+    ("fcb38f7d71a7ba134bcb4905c6010ffb17f821d1ae08601de9866106035e5cc0", "4423339defce82cd52da3c879fa9d57b72770442942673e8dd2a2ce437c268ee"),
+    ("ad8233f987a8f3de2ab9ff146f20987ca0593770fbb5e6b79c4135a6f2f87c89", "f034ce96363ad30f148de2b10c64212762e2343bdaa7ba76690758e58dd0ad91"),
 ];
 const C1_SITES: [(u32, &str); 7] = [
     (0x2668, "first-port-output"), (0xbb6d48, "ready-cold"), (0xbb6e58, "xmtr-publication-store"),
