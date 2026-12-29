@@ -13,6 +13,7 @@ import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import Data.List (isInfixOf)
 import qualified Data.Map.Strict as M
+import qualified Data.Set as S
 import Data.Word (Word32)
 import Numeric (readHex, showHex)
 import Replacement.PropertyService.Placement (Carrier (..), GuestAddress (..))
@@ -67,7 +68,7 @@ updateRender stock old new parent = do
   case newReferences [Carrier (GuestAddress start) (GuestAddress end)] [] stock unentered of
     [] -> pure ()
     found -> Left ("the parent refers into the render unit outside its rows:\n" ++ unlines (take 20 found))
-  (sizes, extra) <- sameFunctions start (linkBody old, oldSymbols) (linkBody new, newSymbols)
+  (sizes, extra) <- sameFunctions (functionNames old) start (linkBody old, oldSymbols) (linkBody new, newSymbols)
   growth <- (-) <$> codeEnd new <*> codeEnd old
   unless (growth == codeGrowth) $ Left ("the render link's code grows by " ++ show growth ++ " bytes, not " ++ show codeGrowth)
   let body = [Change (start + o) before after | o <- [0, 4 .. end - start - 4], let before = wordAt (linkBody old) o, let after = wordAt (linkBody new) o, before /= after]
@@ -87,20 +88,23 @@ symbolsOf link = do
   where
     count (seen, held) (name, value) = let n = M.findWithDefault 0 name seen in (M.insert name (n + 1 :: Int) seen, M.insert (name, n) value held)
 
+functionNames :: RenderLink -> S.Set String
+functionNames link = S.fromList [C.unpack name | [_, _, kind, name] <- map C.words (C.lines (linkSymbols link)), C.unpack kind `elem` ["t", "T"]]
+
 -- | The end of the last function.
 codeEnd :: RenderLink -> Either String Word32
 codeEnd link = maximum . (0 :) <$> sequence
-  [(+) <$> hexNumber (C.unpack at) <*> hexNumber (C.unpack size) | [at, size, kind, _] <- map C.words (C.lines (linkSymbols link)), kind `elem` ["t", "T"]]
+  [(+) <$> hexNumber (C.unpack at) <*> hexNumber (C.unpack size) | [at, size, kind, _] <- map C.words (C.lines (linkSymbols link)), C.unpack kind `elem` ["t", "T"]]
 
 hexNumber :: String -> Either String Word32
 hexNumber text = case readHex text of
   [(value, "")] -> Right value
   _ -> Left ("a render symbol row holds " ++ text)
 
--- | Every function of both links outside `resized` holds the same words, but for branches and addresses that follow the unit's
--- own symbols.
-sameFunctions :: Word32 -> (B.ByteString, Symbols) -> (B.ByteString, Symbols) -> Either String ([(String, Word32, Word32)], [(String, Word32)])
-sameFunctions start (oldBody, old) (newBody, new) = do
+-- | Every function and table of both links outside `resized` holds the same words, but for branches and addresses that follow
+-- the unit's own symbols.
+sameFunctions :: S.Set String -> Word32 -> (B.ByteString, Symbols) -> (B.ByteString, Symbols) -> Either String ([(String, Word32, Word32)], [(String, Word32)])
+sameFunctions functions start (oldBody, old) (newBody, new) = do
   let sizes = [(fst name, size, size') | (name, (_, size)) <- M.toList old, Just (_, size') <- [M.lookup name new], size /= size']
       extra = [(fst name, size) | (name, (_, size)) <- M.toList new, M.notMember name old]
       named allowed names = length names == length allowed && and [any (part `isInfixOf`) names | part <- allowed]
@@ -108,23 +112,22 @@ sameFunctions start (oldBody, old) (newBody, new) = do
   unless (named resized [name | (name, _, _) <- sizes]) $ Left ("the new render link resizes " ++ unwords [name | (name, _, _) <- sizes])
   unless (named added (map fst extra)) $ Left ("the new render link adds " ++ unwords (map fst extra))
   sequence_
-    [ unless (follows from to) $ Left ("the new render link changes " ++ fst name ++ " at " ++ hex from)
+    [ unless (follows (S.member (fst name) functions) from to) $ Left ("the new render link changes " ++ fst name ++ " at " ++ hex from)
     | (name, (at, size)) <- M.toList old, size /= 0, inside at, Just (at', size') <- [M.lookup name new], size == size'
     , o <- [0, 4 .. size - 4], let from = at + o, let to = at' + o ]
   pure (sizes, extra)
   where
     inside at = at >= start && at < start + fromIntegral (B.length oldBody)
     word body at = wordAt body (at - start)
-    follows from to
+    follows code from to
       | (from .&. 3, to .&. 3) /= (0, 0) = False
-      | branch u && branch v = u `shiftR` 24 == v `shiftR` 24 && moved (target from u) (target to v)
+      | code && branch u && branch v = u `shiftR` 24 == v `shiftR` 24 && moved (target from u) (target to v)
       | u == v = True
       | inside u && inside v = moved u v
       | otherwise = u .&. 0xfff0f000 == v .&. 0xfff0f000 && (u `shiftR` 20) `elem` [0xe30, 0xe34] && pairsFollow from to
       where (u, v) = (word oldBody from, word newBody to)
     branch value = value .&. 0x0e000000 == 0x0a000000 && value `shiftR` 28 /= 15
-    target at value = at + 8 + ((value .&. 0xffffff) `shiftL` 8 `quotShift` 6)
-    quotShift value n = if value .&. 0x80000000 == 0 then value `shiftR` n else (value `shiftR` n) + 0xfc000000
+    target at value = at + 8 + (value .&. 0xffffff) * 4 - (if value .&. 0x800000 == 0 then 0 else 0x4000000)
     -- An address in a named symbol moves with it. One in unnamed read-only data only has to stay in the unit.
     moved was is
       | not (inside was) = was == is

@@ -242,11 +242,20 @@ haskell_binary(
 )
 
 haskell_library(
+    name = "guard-table",
+    srcs = ["Replacement/RootTask/GuardTable.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = ["//host:base"],
+)
+
+haskell_library(
     name = "nand-guards",
     srcs = ["Replacement/RootTask/NandGuards.hs"],
     src_strip_prefix = ".",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
+        ":guard-table",
         ":operation-log",
         "//emulation:case-sha256",
         "//host:base",
@@ -528,7 +537,7 @@ haskell_library(
     srcs = ["Replacement/RootTask/GuardWindows.hs"],
     src_strip_prefix = ".",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
-    deps = [":nand-guards", ":read-ram", "//host:base", "//host:bytestring"],
+    deps = [":guard-table", ":read-ram", "//host:base", "//host:bytestring"],
 )
 
 haskell_binary(

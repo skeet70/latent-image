@@ -12,7 +12,7 @@ module Replacement.RootTask.GuardWindows
 import Data.Bits (shiftL, shiftR, testBit, (.&.), (.|.))
 import qualified Data.ByteString as B
 import Data.Word (Word32)
-import Replacement.RootTask.NandGuards (backupGuard, entryWord, guardIndex, lastWord, nandGuards)
+import Replacement.RootTask.GuardTable (backupGuard, entryWord, guardIndex, lastWord, nandGuards)
 import Replacement.RootTask.ReadRam (Window (..))
 
 -- | Core 0's counters, core 1's, the last refusal, and each core's refusal records. A record area ends at its last whole
