@@ -2698,7 +2698,7 @@ stageColdCore1Regions bootPath sysPath prefix twinPath = do
 
 -- | The image the runtime-helper stage accepts: provisional KD2, owned.
 runtimeHelperParents :: [String]
-runtimeHelperParents = ["6666a02117482a478b7dd23bf3bbc40aa4cefd6dd9ed797417fbe26571bfc2c8"]
+runtimeHelperParents = ["dfb9656e4ba54a22d935e79cfd877f754d2db983969f1d0a16b8d3e5bdf731d0"]
 
 -- | A stock image, its bytes, its contract and its linked runs.
 data HelperImage = HelperImage Helpers.Image B.ByteString Helpers.Contract [B.ByteString]
