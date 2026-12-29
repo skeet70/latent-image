@@ -2,6 +2,7 @@
 -- refuses whatever configuration item 0x266 holds.
 module Replacement.RootTask.OperationLog
   ( closeOperationLog
+  , logClosed
   , logGate
   ) where
 
@@ -26,6 +27,13 @@ gateCalls = [0xed46d8, 0xed4898]
 -- | @mov r4, r0@ to @mov r4, #0@.
 classWord :: (Word32, Word32, Word32)
 classWord = (0xed4600, 0xe1a04000, 0xe3a04000)
+
+logClosed :: B.ByteString -> Bool
+logClosed boot = sha256Hex (sha256 (B.take (fromIntegral (high - low)) (B.drop (fromIntegral low) boot))) == closedGateDigest
+  where (low, high) = logGate
+
+closedGateDigest :: String
+closedGateDigest = "e2b53a406af482857c52054508e12dbbeabd11b4b40b025e9bf13c9e0048944d"
 
 -- | The word to replace in an FFBOOT, as address, preimage and replacement. Refused: a gate that is not stock's, or
 -- a branch into it other than its two calls.
