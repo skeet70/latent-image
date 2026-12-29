@@ -128,8 +128,10 @@ haskell_binary(
         "//replacement/image5_load:image5-load-artifact",
         "//replacement/plain_load:plain-load-artifact",
         "//replacement/record5_staging:record5-staging",
+        "//replacement/runtime_helpers:runtime-helpers-contract",
         "//replacement/saclac:saclac-render-unit",
         ":held-loops",
+        ":helper-check",
         ":nand-guards",
         ":operation-log",
         ":witness-placement",
@@ -239,6 +241,33 @@ haskell_library(
         "//host:base",
         "//host:bytestring",
         "//replacement/persistence_check:persistence-check-lib",
+    ],
+)
+
+haskell_library(
+    name = "helper-check",
+    srcs = ["Replacement/RootTask/HelperCheck.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":nand-guards",
+        ":witness-placement",
+        "//host:base",
+        "//host:bytestring",
+    ],
+)
+
+haskell_test(
+    name = "helper-check-tests",
+    srcs = ["HelperCheckTests.hs"],
+    main_file = "HelperCheckTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":helper-check",
+        ":nand-guards",
+        ":witness-placement",
+        "//host:base",
+        "//host:bytestring",
     ],
 )
 

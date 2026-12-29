@@ -10,6 +10,7 @@ module Replacement.RootTask.NandGuards
   , parseRowSet
   , Change (..)
   , guardChanges
+  , guardsPublished
   , Guard (..)
   , nandGuards
   , backupGuard
@@ -279,6 +280,17 @@ guardChanges rows boot = do
     branches = [branch | branch@(_, target) <- directBranches boot, target < 0x10000 || (target >= 0x69f000 && target < 0x700000)]
     pointers = [(at, value) | at <- [0, 4 .. fromIntegral (B.length boot) - 4], let value = word at, value >= 0x6a57e4 && value < 0x6eef80
       , any (\(low, high) -> value >= low && value < high) unnamed]
+
+-- | An image in which every NAND program and erase entry and the backup-register writer enters its refuser, and the
+-- backup writer admits the start-up's rows alone.
+guardsPublished :: B.ByteString -> Either String ()
+guardsPublished boot = do
+  unless (B.length boot >= 0x1000000) (Left "the image is shorter than its guarded code")
+  forM_ (backupGuard : nandGuards) $ \guard' -> do
+    refuse <- jump (guardEntry guard') (guardRefuser guard')
+    unless (wordAt boot (guardEntry guard') == refuse) (Left (guardName guard' ++ " is not guarded"))
+  hook <- jump refusalRecord progressCode
+  unless (wordAt boot admissionPointer == admissionTable && wordAt boot refusalRecord == hook) (Left "the backup writer's admissions or the refusal words are not published")
 
 guardsOf :: RowSet -> [Guard]
 guardsOf = \case

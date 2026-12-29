@@ -10,7 +10,7 @@ import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy.Char8 as L
 import Data.Either (isLeft)
 import Data.List (find, isPrefixOf, isSuffixOf, sort, sortOn)
-import Data.Maybe (fromMaybe, isJust)
+import Data.Maybe (fromMaybe, isJust, listToMaybe)
 import Data.Word (Word32)
 import qualified Emulation.Image4Staging as I
 import qualified Emulation.PlaybackOwned as Playback
@@ -30,11 +30,13 @@ import qualified Replacement.PlainLoad.Artifact as Plain
 import qualified Replacement.Record5Staging as Record5
 import qualified Replacement.RootTask.Artifact as Root
 import qualified Replacement.RootTask.HeldLoops as Loops
+import qualified Replacement.RootTask.HelperCheck as Check
 import qualified Replacement.RootTask.NandGuards as Guards
 import qualified Replacement.RootTask.OperationLog as OperationLog
 import qualified Replacement.Saclac.RenderUnit as RenderUnit
 import qualified Replacement.RootTask.WitnessPlacement as Placement
 import Replacement.RootTask.WitnessPlacement (trapFill)
+import qualified Replacement.RuntimeHelpers.Contract as Helpers
 import qualified Replacement.StartupArtifact.Adapters as App
 import qualified Replacement.StartupArtifact.Application as App
 import qualified Replacement.StartupArtifact.Compose as App
@@ -44,6 +46,7 @@ import qualified Replacement.StartupArtifact.Stage as App
 import qualified Replacement.StartupArtifact.Targets as App
 import qualified Replacement.StartupArtifact.Types as App
 import qualified Replacement.TaskStorage.Artifact as TaskStorage
+import Numeric (showHex)
 import System.Directory (canonicalizePath, createDirectoryIfMissing, doesDirectoryExist, listDirectory)
 import System.Environment (getArgs, getEnv)
 import System.Exit (ExitCode (ExitSuccess))
@@ -2804,9 +2807,14 @@ stageColdLogClosed bootPath sysPath twinPath = do
 -- | An image with @changes@ made and a record of the new body, its build id drawn from the old one and the changes.
 applyGuardChanges :: B.ByteString -> [Guards.Change] -> IO B.ByteString
 applyGuardChanges image [] = pure image
-applyGuardChanges image changes = do
+applyGuardChanges image changes =
+  applyRows image [(Guards.changeAddress c, U.putWord32 (Guards.changeOld c), U.putWord32 (Guards.changeNew c)) | c <- changes]
+
+-- | `applyGuardChanges` for rows of an address, its old bytes and its new ones.
+applyRows :: B.ByteString -> [(Word32, B.ByteString, B.ByteString)] -> IO B.ByteString
+applyRows image rows = do
   let prior = U.word32At image (fromIntegral Layout.imageBase + 16)
-      build = R.crc32 (B.concat (map U.putWord32 (prior : concat [[Guards.changeAddress c, Guards.changeNew c] | c <- changes])))
+      build = R.crc32 (B.concat (U.putWord32 prior : concat [[U.putWord32 at, new] | (at, _, new) <- rows]))
       header = atOffset image Layout.imageBase (fromIntegral Layout.headerBytes)
       first = Layout.imageBase + Layout.headerBytes
       end = Layout.imageBase + U.word32At header 8
@@ -2815,7 +2823,7 @@ applyGuardChanges image changes = do
   held <- checked (record prior (bodyOf image))
   H.ensure (held == atOffset image Layout.imageBase (B.length held)) "the parent's record differs from its CRC, bounds or build id"
   H.ensure (build /= prior) "the changes do not change the build id"
-  changed <- composeChanges image [(Guards.changeAddress c, U.putWord32 (Guards.changeOld c), U.putWord32 (Guards.changeNew c)) | c <- changes]
+  changed <- composeChanges image rows
   new <- checked (record build (bodyOf changed))
   let headerBytes = fromIntegral Layout.headerBytes
   final <- composeChanges changed [(Layout.imageBase, header, B.take headerBytes new)]
@@ -2884,6 +2892,38 @@ stageColdHeldLoops bootPath sysPath twinPath = do
     , "occupied" .= [object ["start" .= low, "end" .= high] | (low, high) <- occupied]
     , "changed_spans" .= map span' ((Layout.imageBase, Layout.imageBase + Layout.headerBytes) : occupied ++ sites) ])]
 
+-- | Puts the witness form with the runtime-helper check in an image whose guards refuse NAND and backup writes: the runs of
+-- `//replacement/witness:witness-check-runs`, and the check's row at the end of the journal table. The twin is the parent.
+stageColdHelperCheck :: FilePath -> FilePath -> FilePath -> IO ()
+stageColdHelperCheck bootPath sysPath prefix = do
+  parent <- H.readRegular 0x2000000 bootPath
+  sys <- H.readRegular 4096 sysPath
+  H.ensure (sha sys == coldSysDigest) "the stage requires the admitted FFSYS"
+  runs <- forM [minBound .. maxBound] $ \run ->
+    H.readRegular (fromIntegral (Check.runSpace run)) (prefix ++ "-" ++ Check.runName run ++ ".bin")
+  H.ensure (Layout.imageBase + U.word32At parent (fromIntegral Layout.imageBase + 8) >= Check.bankEnd) "the parent's body ends below the witness's word tables"
+  (occupied, code) <- checked (Check.checkRows parent runs)
+  table <- checked (Table.appendGroup "helper_check" 0xb20800 0xb20a00 journalRowSpace (U.word32At parent . fromIntegral))
+  let rows = code ++ [(at, atOffset parent at 4, U.putWord32 word) | (at, word) <- table]
+  owned <- applyRows parent rows
+  let imageId image = U.word32At image (fromIntegral Layout.imageBase + 16)
+      span' (a, b) = object ["start" .= a, "end" .= b, "parent_sha256" .= sha (atOffset parent a (fromIntegral (b-a))),
+        "owned_sha256" .= sha (atOffset owned a (fromIntegral (b-a)))]
+      (pageStart, pageBytes) = Check.checkBlock
+  work <- getEnv "XM1_RUN_WORK"
+  B.writeFile (work </> "stock-role-ffboot.bin") parent
+  writeColdStage bootPath sys owned [("cold-helper-check-sd.json", object
+    [ "card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= sha parent, "ffboot_sha256" .= sha owned
+    , "stock_role_ffboot_sha256" .= sha parent, "ffsys_sha256" .= coldSysDigest
+    , "build_id" .= imageId owned, "parent_build_id" .= imageId parent, "stock_role_build_id" .= imageId parent
+    , "block" .= object ["start" .= pageStart, "bytes" .= pageBytes]
+    , "occupied" .= [object ["start" .= low, "end" .= high] | (low, high) <- occupied]
+    , "changed_spans" .= map span' ((Layout.imageBase, Layout.imageBase + Layout.headerBytes) : [(at, at + fromIntegral (B.length new)) | (at, _, new) <- rows]) ])]
+
+-- | What `xm1_trace_wire::journal` leaves the table's rows with a 52-record keep-first ring (`ROWS_END - ROWS`).
+journalRowSpace :: Word32
+journalRowSpace = 672
+
 -- | A guarded image that forces one refusal on every boot.
 stageColdNandGuardsControl :: Guards.Control -> FilePath -> FilePath -> IO ()
 stageColdNandGuardsControl control bootPath sysPath = do
@@ -2895,6 +2935,78 @@ stageColdNandGuardsControl control bootPath sysPath = do
   writeColdStage bootPath sys boot [("cold-nand-guards-control-sd.json", object
     [ "card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= sha parent, "ffboot_sha256" .= sha boot
     , "build_id" .= U.word32At boot (fromIntegral Layout.imageBase + 16), "patches" .= guardChangeRows changes ])]
+
+-- | The images the runtime-helper stages accept: KD2's frozen FFBOOT, not pinned yet, and the first helper stage's output.
+runtimeHelperParents :: [String]
+runtimeHelperParents = []
+
+-- | A stock image, its bytes, its contract and its linked runs.
+data HelperImage = HelperImage Helpers.Image B.ByteString Helpers.Contract [B.ByteString]
+
+-- | Stock data words that decode as branches into a replaced helper.
+helperDataWords :: Helpers.Image -> [(Word32, Word32)]
+helperDataWords image = case image of
+  Helpers.Image4 -> [(0x4308cc, 0x9a11af10), (0x7ddc6c, 0x0afd108c), (0x7e7d30, 0xcb02d19c), (0x101f1cc, 0x0adc0adb)]
+  Helpers.LoaderA -> []
+  Helpers.LoaderB -> []
+
+-- | RT1: runtime helpers over their stock extents, and the record's build id. The twin carries the record change alone.
+composeColdRuntimeHelpers :: B.ByteString -> [HelperImage] -> IO AppendStage
+composeColdRuntimeHelpers parent images = do
+  rows <- concat <$> forM images (\(HelperImage image stock contract linked) -> do
+    H.ensure (sha stock == Helpers.contractStock contract && sha stock == helperImageDigest image)
+      ("the runtime-helper stage requires the stock bytes of " ++ Helpers.imageName image)
+    let interior = [(Helpers.branchAt found, Helpers.branchTarget found) | found <- Helpers.interiorBranches image contract parent
+                     , (Helpers.branchAt found, Helpers.branchWord found) `notElem` helperDataWords image]
+    H.ensure (null interior) ("the parent branches into a replaced helper: " ++ unwords [showHex at "" ++ "->" ++ showHex target "" | (at, target) <- take 16 interior])
+    checked (Helpers.replaceRuns image stock parent linked))
+  let header = atOffset parent Layout.imageBase (fromIntegral Layout.headerBytes)
+      first = Layout.imageBase + Layout.headerBytes
+      priorEnd = Layout.imageBase + U.word32At header 8
+      bss = R.Bss (U.word32At header 20) (U.word32At header 24)
+      priorId = U.word32At header 16
+      build = R.crc32 (U.putWord32 priorId <> B.concat [U.putWord32 pc <> new | (pc,_,new) <- rows])
+      body = atOffset parent first (fromIntegral (priorEnd - first))
+  prior <- checked (R.makeRecord (R.BuildId priorId) (R.BodyBounds first priorEnd) bss body)
+  H.ensure (prior == atOffset parent Layout.imageBase (B.length prior) && build /= priorId) "parent record differs from its CRC or bounds"
+  record <- checked (R.makeRecord (R.BuildId build) (R.BodyBounds first priorEnd) bss body)
+  let recordChange = (Layout.imageBase, prior, record)
+  owned <- composeChanges parent (recordChange : rows)
+  twin <- composeChanges parent [recordChange]
+  ownedCalls <- checked (Charger.prove owned)
+  _ <- checked (Charger.prove twin)
+  let changed = (Layout.imageBase, Layout.imageBase + Layout.headerBytes) : [(pc, pc + fromIntegral (B.length new)) | (pc,_,new) <- rows]
+      span' (a, b) = object ["start" .= a, "end" .= b, "parent_sha256" .= sha (atOffset parent a (fromIntegral (b-a))),
+        "owned_sha256" .= sha (atOffset owned a (fromIntegral (b-a)))]
+  pure (AppendStage owned twin (object
+    [ "card_use" .= ("emulator-only" :: String), "parent_ffboot_sha256" .= sha parent
+    , "ffboot_sha256" .= sha owned, "stock_role_ffboot_sha256" .= sha twin, "ffsys_sha256" .= coldSysDigest
+    , "build_id" .= build, "parent_build_id" .= priorId, "charger_callers" .= ownedCalls
+    , "changed_spans" .= map span' changed ]))
+
+helperImageDigest :: Helpers.Image -> String
+helperImageDigest image = case image of
+  Helpers.Image4 -> "f2e2acab892dafeed85171f6870a411f0a2d5eae10921b86a24630d401dcff16"
+  Helpers.LoaderA -> "21366ffff7cebc6176b8a8125bf3a9974835a51070a58ea325f7eed8aabd8882"
+  Helpers.LoaderB -> "8fb0c322a22443a3783cdab9071db17212a5629f6375646218ac1e043dc672ec"
+
+-- | The files of one stock image: itself, its contract and the prefix of its linked `PREFIX-<run>.bin`.
+data HelperFiles = HelperFiles {stockFile :: FilePath, contractFile :: FilePath, runPrefix :: FilePath}
+
+stageColdRuntimeHelpers :: FilePath -> FilePath -> FilePath -> [(Helpers.Image, HelperFiles)] -> Maybe FilePath -> IO ()
+stageColdRuntimeHelpers reportName bootPath sysPath sources twinPath = do
+  parent <- H.readRegular 0x2000000 bootPath
+  sys <- H.readRegular 4096 sysPath
+  images <- forM sources $ \(image, files) ->
+    HelperImage image <$> H.readRegular 0x300000 (stockFile files)
+      <*> (H.readRegular 0x10000 (contractFile files) >>= checked . Helpers.parseContract image)
+      <*> mapM (\(Helpers.Run name extent) -> H.readRegular (Helpers.extentBytes extent) (runPrefix files ++ "-" ++ name ++ ".bin")) (Helpers.runs image)
+  H.ensure (sha parent `elem` runtimeHelperParents && sha sys == coldSysDigest) "the stage requires an admitted parent FFBOOT and FFSYS"
+  checked (Guards.guardsPublished parent)
+  AppendStage owned twin report <- composeColdRuntimeHelpers parent images
+  twinFields <- writeStageTwin parent twinPath (U.word32At parent (fromIntegral Layout.imageBase + 16))
+    (U.word32At owned (fromIntegral Layout.imageBase + 16)) twin
+  writeColdStage bootPath sys owned [(reportName, withFields report twinFields)]
 
 -- | @report@ with @fields@ added or replaced.
 withFields :: Value -> [Pair] -> Value
@@ -3147,8 +3259,14 @@ main = getArgs >>= \args -> case args of
   ["cold-core1-regions", parentBoot, parentSys, prefix, twin] -> stageColdCore1Regions parentBoot parentSys prefix (Just twin)
   ["cold-log-closed", parentBoot, parentSys, twin] -> stageColdLogClosed parentBoot parentSys twin
   ["cold-held-loops", parentBoot, parentSys, twin] -> stageColdHeldLoops parentBoot parentSys twin
+  ["cold-helper-check", parentBoot, parentSys, prefix] -> stageColdHelperCheck parentBoot parentSys prefix
   ["cold-nand-guards", rows, parentBoot, parentSys, twin] | Just set <- Guards.parseRowSet rows -> stageColdNandGuards set parentBoot parentSys twin
   ["cold-nand-guards-control", name, parentBoot, parentSys] | Just control <- Guards.parseControl name -> stageColdNandGuardsControl control parentBoot parentSys
+  "cold-runtime-helpers" : parentBoot : parentSys : image4 : contract : prefix : twin | length twin <= 1 ->
+    stageColdRuntimeHelpers "cold-runtime-helpers-sd.json" parentBoot parentSys [(Helpers.Image4, HelperFiles image4 contract prefix)] (listToMaybe twin)
+  "cold-loader-helpers" : parentBoot : parentSys : loaderA : contractA : prefixA : loaderB : contractB : prefixB : twin | length twin <= 1 ->
+    stageColdRuntimeHelpers "cold-loader-helpers-sd.json" parentBoot parentSys
+      [(Helpers.LoaderA, HelperFiles loaderA contractA prefixA), (Helpers.LoaderB, HelperFiles loaderB contractB prefixB)] (listToMaybe twin)
   ["root-startup-resident", image5, image5Symbols, plain, plainSymbols, parentBoot, parentSys, dat, image4] -> do
     image5Artifact <- linked 388 image5 image5Symbols
     plainArtifact <- linked 244 plain plainSymbols
@@ -3210,9 +3328,12 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry (cold-journal-table | cold-journal-table-exception-words | cold-journal-table-outside-control | cold-journal-table-over-budget-control | cold-journal-table-exception-words-control) PARENT_FFBOOT PARENT_FFSYS FILE_SERVICE_ELF STAGE_MANIFEST..."
       ,"       stage-root-telemetry cold-log-closed PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-held-loops PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
+      ,"       stage-root-telemetry cold-helper-check PARENT_FFBOOT PARENT_FFSYS WITNESS_CHECK_PREFIX"
       ,"       stage-root-telemetry cold-nand-guards (none | nand | nand-backup) PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-nand-guards-control (write-pages | write-pages-dma | write-transfer | erase-block | erase-repeated | map-erase) GUARDED_FFBOOT GUARDED_FFSYS"
       ,"       stage-root-telemetry cold-core1-regions PARENT_FFBOOT PARENT_FFSYS CORE1_REGIONS_A_PREFIX [TWIN_FFBOOT]"
+      ,"       stage-root-telemetry cold-runtime-helpers PARENT_FFBOOT PARENT_FFSYS IMAGE4 CONTRACT IMAGE4_INTEGER_PREFIX [TWIN_FFBOOT]"
+      ,"       stage-root-telemetry cold-loader-helpers PARENT_FFBOOT PARENT_FFSYS LOADER_A CONTRACT_A LOADER_A_PREFIX LOADER_B CONTRACT_B LOADER_B_PREFIX [TWIN_FFBOOT]"
       ,"       stage-root-telemetry (cold-file-service | cold-journal-read-probe | cold-journal-write-probe) PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF"
       ,"       stage-root-telemetry cold-journal-startup-probe PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
       ,"       stage-root-telemetry cold-journal-startup-workers PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF PREPARED_CARD_PREFIX"
