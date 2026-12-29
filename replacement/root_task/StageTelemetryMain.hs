@@ -2152,14 +2152,15 @@ witnessControlParents =
 -- no-access plain-window guard. The core-1 controls call `core1Stub`, which makes the panel call and then submits a
 -- target to core 1 through stock's `cpu_submit_call` `0x6b0aa8`: for `Core1Fault` `core1Site`, the shared panic in
 -- loader B; for `Core1Prefetch` `guardedFetch`; for `Core1Data` `core1Site`, a load from `guardedFetch`.
--- `Core1PrefetchNoCopy` is `Core1Prefetch` with the core gate's core-1 arm a `b .` from its first word. `ParkLoop` parks
+-- `Core1PrefetchNoCopy` is `Core1Prefetch` with the core gate's core-1 arm a `b .` from its first word. `Core1LockAbort`
+-- is `Core1Data` after core 1 has masked IRQs and taken the global lock with its IRQ tag `0x12`. `ParkLoop` parks
 -- the panel call's task in `b .` there. `StackGuardTrip` replaces `cpu_stack_guard_tick`'s healthy-path `bne` at
 -- `stackGuardBranch` with a `nop`, so its first run falls into the park the witness stage's thunk replaces.
 -- `HandlerHang` stops core 0 in the line-56 handler: its first word `push {r11, lr}` at `line56Handler` becomes `b .`,
 -- as C1TBuild's `core0-handler-hang`, and ticks nest above it. `TerminalOff` clears the test terminal's flag in
 -- core 0's `FLAGS`, so the leaf enters its steady phase after W0.
 data WitnessControl = Withhold2d | HeldLock | NestedFault | TimerStopped | RetiredUdf | GuardFetch | Core1Fault
-  | Core1Prefetch | Core1PrefetchNoCopy | Core1Data | ParkLoop | StackGuardTrip | HandlerHang | TerminalOff
+  | Core1Prefetch | Core1PrefetchNoCopy | Core1Data | Core1LockAbort | ParkLoop | StackGuardTrip | HandlerHang | TerminalOff
   deriving (Eq, Enum, Bounded)
 
 witnessControlName :: WitnessControl -> String
@@ -2173,6 +2174,7 @@ witnessControlName Core1Fault = "core1-fault"
 witnessControlName Core1Prefetch = "core1-prefetch-abort"
 witnessControlName Core1PrefetchNoCopy = "core1-prefetch-no-copy"
 witnessControlName Core1Data = "core1-data-abort"
+witnessControlName Core1LockAbort = "core1-lock-abort"
 witnessControlName ParkLoop = "park-loop"
 witnessControlName StackGuardTrip = "stack-guard"
 witnessControlName HandlerHang = "handler-hang"
@@ -2190,6 +2192,7 @@ controlLine Core1Fault = 7
 controlLine Core1Prefetch = 0
 controlLine Core1PrefetchNoCopy = 0
 controlLine Core1Data = 0
+controlLine Core1LockAbort = 0
 controlLine ParkLoop = 0
 controlLine StackGuardTrip = 0
 controlLine HandlerHang = 0
@@ -2267,8 +2270,12 @@ controlPatches control = case control of
   Core1Fault -> (placed core1Site panic :) <$> submitted core1Site
   Core1Prefetch -> submitted guardedFetch
   Core1PrefetchNoCopy -> ((coreGate + Placement.coreGateArm, [0xe30fc0dc], [0xeafffffe]) :) <$> submitted guardedFetch
-  -- movw/movt r0, guardedFetch; ldr r0, [r0]; b .
-  Core1Data -> (placed core1Site [movw 0 guardedFetch, movt 0 guardedFetch, 0xe5900000, 0xeafffffe] :) <$> submitted core1Site
+  Core1Data -> (placed core1Site guardedLoad :) <$> submitted core1Site
+  Core1LockAbort -> do
+    -- cpsid i; 1: movw/movt r0, 0x400c0804; mov r1, #0x12; bl 0xd27d4; cmp r0, #0; bne 1b
+    take' <- branch Call (core1Site + 16) 0xd27d4
+    let lock = [0xf10c0080, movw 0 0x400c0804, movt 0 0x400c0804, 0xe3a01012, take', 0xe3500000, 0x1afffff9]
+    (placed core1Site (lock ++ guardedLoad) :) <$> submitted core1Site
   ParkLoop -> Right [panel [0xeafffffe]]
   StackGuardTrip -> Right [(stackGuardBranch, [stackGuardBne], [0xe320f000])]
   HandlerHang -> Right [(line56Handler, [line56Push], [0xeafffffe])]
@@ -2278,6 +2285,8 @@ controlPatches control = case control of
     panic = [0xe3a0000f, 0xe3a01000 .|. controlLine control, 0xef57544e, 0xeafffffe]
     panel new = (panelCall, take (length new) panelWords, new)
     placed at new = (at, map (const trapFill) new, new)
+    -- movw/movt r0, guardedFetch; ldr r0, [r0]; b .
+    guardedLoad = [movw 0 guardedFetch, movt 0 guardedFetch, 0xe5900000, 0xeafffffe]
     submitted target = do
       call <- branch Call panelCall core1Stub
       submit <- branch Call (core1Stub + 32) 0x6b0aa8
@@ -2861,7 +2870,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-lifecycle PARENT_FFBOOT PARENT_FFSYS K7B_A_PREFIX [ADDRESS=OLD_BIN,NEW_BIN]..."
       ,"       stage-root-telemetry cold-witness PARENT_FFBOOT PARENT_FFSYS WITNESS_K_PREFIX"
       ,"       stage-root-telemetry cold-cyclic PARENT_FFBOOT PARENT_FFSYS K8_A_PREFIX"
-      ,"       stage-root-telemetry cold-witness-control (withhold-2d | held-lock | nested-fault | timer-stopped | udf | prefetch-abort | core1-fault | core1-prefetch-abort | core1-prefetch-no-copy | core1-data-abort | park-loop | stack-guard | handler-hang | terminal-off) PARENT_FFBOOT PARENT_FFSYS"
+      ,"       stage-root-telemetry cold-witness-control (withhold-2d | held-lock | nested-fault | timer-stopped | udf | prefetch-abort | core1-fault | core1-prefetch-abort | core1-prefetch-no-copy | core1-data-abort | core1-lock-abort | park-loop | stack-guard | handler-hang | terminal-off) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry (cold-journal-table | cold-journal-table-exception-words | cold-journal-table-outside-control | cold-journal-table-over-budget-control | cold-journal-table-exception-words-control) PARENT_FFBOOT PARENT_FFSYS FILE_SERVICE_ELF STAGE_MANIFEST..."
       ,"       stage-root-telemetry cold-core1-regions PARENT_FFBOOT PARENT_FFSYS CORE1_REGIONS_A_PREFIX [TWIN_FFBOOT]"
       ,"       stage-root-telemetry (cold-file-service | cold-journal-read-probe | cold-journal-write-probe) PARENT_FFBOOT PARENT_FFSYS CANONICAL_IMAGE4 FILE_SERVICE_ELF"
