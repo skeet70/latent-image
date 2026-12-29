@@ -673,6 +673,8 @@ Admitted PC-relative and register-base LDR-to-PC dispatches share the B/BX tail-
 
 ### Uncached alias regions
 
+A plain `r` or `rw` region of a kernel case may declare `"timer": {"step": N, "reload": N, "stores": [{"wraps": N, "address": ADDRESS, "value": WORD}]}`; its wire row carries `t STEP RELOAD COUNT` and the `WRAPS ADDRESS VALUE` triples after the region id and alias marker. The region's first word counts up by `step` at each guest read and loses `reload` at or past it. Each store is another bus master's write, applied before the read that wraps the count for the `wraps`-th time completes; it appears in no log. `Emulation.OwnedCase.withTimer` declares one.
+
 A schema-version-2 region may declare `"uncached_alias": true`. The runner maps that region's one backing at its base and again at `base | 0x40000000`, both with the region's permission, and admits guest accesses, entry, exit, functions, stub memory contracts and exclusives in either view. The region must be page-aligned in address and size, end by `0x40000000` and not be a device region; no view of one region may overlap any view of another, and an `rx` alias view must end by `0x7ffffffc`. The two views always hold the same bytes: no cache, maintenance or cached/uncached ordering difference is modeled, so a case using an alias does not establish X-M1 cache behavior. The exclusive monitor tags the plain-view word, so a reservation taken in one view is matched or clobbered through the other. Stack contexts and ignored frames are declared in the plain view. An alias view counts toward neither the 128-region limit nor the mapped-byte total. Observations report the region once, at its base; access provenance keeps the address the guest used. The wire appends `u` after the region's permission token (`BASE SIZE PERMISSION u BYTES`, or `u z`/`u s ...` in a batch body). Cases without the field keep their wires and observations; runners before this change refuse the marker. `Emulation.OwnedCase.withUncachedAlias` opts a `CaseRegion` in and writes the case as schema version 2.
 
 ### Access coverage
@@ -2189,7 +2191,7 @@ The frozen wrong-predicate control replaces B's first four notify words with `e3
 ```sh
 devenv shell -- host-build build --jobs=2 //emulation:scheduler-pair-plan //emulation:scheduler-pair-observe //emulation:scheduler-pair-check //emulation:emulator-slot
 devenv shell -- host-build test --jobs=2 //emulation:scheduler-pair-tests
-devenv shell -- host-build run --jobs=2 //emulation:scheduler-pair-plan -- ROLE DAT EXPECTED_LOADER_A EXPECTED_LOADER_B NEW_PLAN_JSON [ADDITIONAL_REGIONS ...] [--symbols-a PATH --symbols-b PATH --carriers PATH]
+devenv shell -- host-build run --jobs=2 //emulation:scheduler-pair-plan -- ROLE DAT EXPECTED_LOADER_A EXPECTED_LOADER_B NEW_PLAN_JSON [ADDITIONAL_REGIONS ...] [--symbols-a PATH --symbols-b PATH --carriers PATH] [--acquires FFBOOT]
 XM1_EMULATOR_SLOTS=1 devenv shell -- host-build run --jobs=2 //emulation:emulator-slot -- \
   "$PWD/bazel-bin/emulation/scheduler-pair-observe" --plan PLAN_JSON \
   --run "$PWD/emulation/fujimod-xm1/data/xm1-150.json" --update DAT --boot-rom "$ROM" \
