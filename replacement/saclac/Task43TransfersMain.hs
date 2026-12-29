@@ -66,6 +66,7 @@ main = getArgs >>= \args -> case args of
 load :: FilePath -> FilePath -> IO (E.Elf, [Site])
 load elfPath inventoryPath = do
   elf <- either die pure . E.parseElf =<< B.readFile elfPath
+  maybe (pure ()) (\address -> die ("Thumb code at " ++ hex address ++ ": the transfer table binds A32 words")) (E.thumbCode elf)
   sites <- decode inventoryPath (J.withObject "stack inventory" (\o -> o .: "sites" >>= mapM parseSite))
   pure (elf, sites)
 

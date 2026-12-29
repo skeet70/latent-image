@@ -72,12 +72,29 @@ _PROFILE_NAMES = {profile: "root-image" + ("-" + profile if profile else "") for
     for profile, name in _PROFILE_NAMES.items()
 ]
 
-# The size profile's link under the limit.
+# The candidate: the size profile's link under the limit, admitted by the three checks below.
 xm1_rust_elf(
-    name = "root-image-fits",
+    name = "root-image-fits-link",
     rust_staticlib = ":root-image-thumb-size-archive",
     asm_srcs = ["entry.S", ":placed-units.S"],
     link_script = "root-image.ld",
     extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs", "-Wl,--defsym=__root_enforce=1"] + RUST_PROFILES["thumb-size"].link,
+    tags = ["manual"],
+)
+
+# `Artifact.hs` `ownedStackBudget` for the C1 form.
+_TASK43_OWNED_STACK = 20900
+
+genrule(
+    name = "root-image-fits",
+    srcs = [":root-image-fits-link.elf", ":root-image-fits-link.disasm", "root-state.txt"],
+    outs = ["root-image-fits.elf"],
+    cmd = " && ".join([
+        "$(location thumb-float-check.sh) $(location @lab_llvm//:bin/llvm-readelf) $(location :root-image-fits-link.elf) $(location :root-image-fits-link.disasm)",
+        "$(location root-state-check.sh) $(location @lab_llvm//:bin/llvm-readelf) $(location :root-image-fits-link.elf) $(location root-state.txt)",
+        "$(location //replacement/fixed_image:check-fixed-image) --stack-depth $(location :root-image-fits-link.elf) xm1_saclac_driver %d" % _TASK43_OWNED_STACK,
+        "cp $(location :root-image-fits-link.elf) $@",
+    ]),
+    tools = ["root-state-check.sh", "thumb-float-check.sh", "//replacement/fixed_image:check-fixed-image", "@lab_llvm//:bin/llvm-readelf"],
     tags = ["manual"],
 )

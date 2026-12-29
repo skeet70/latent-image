@@ -78,6 +78,7 @@ data Link = Link
 load :: FilePath -> FilePath -> IO Link
 load elfPath demangledPath = do
   elf <- B.readFile elfPath >>= either die pure . ELF.parseElf
+  maybe (pure ()) (\address -> die (elfPath ++ ": Thumb code at " ++ show address ++ ": the transfer map reads A32 words")) (ELF.thumbCode elf)
   demangled <- readDemangled demangledPath
   let functions = Map.fromList [(ELF.symbolName symbol, symbol) | symbol <- ELF.elfSymbols elf, ELF.symbolKind symbol == ELF.FunctionSymbol, ELF.symbolSize symbol > 0]
   pure

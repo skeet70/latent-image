@@ -42,13 +42,16 @@ _CHANGES = {
     "no-trace": _profile(rlib = ["--cfg", "xm1_trace_null"]),
     "outline": _profile(bank = ["-C", "llvm-args=-enable-machine-outliner=always"]),
     "outline-4": _profile(bank = ["-C", "llvm-args=-enable-machine-outliner=always", "-C", "llvm-args=-machine-outliner-reruns=3"]),
+    # The separate image's form: other units' services at their stock entries, and no merged globals, so
+    # `--gc-sections` drops the state of a service this image does not enter.
+    "placed": _profile(rlib = ["--cfg", "xm1_root_placed"], bank = ["-C", "llvm-args=-arm-global-merge=false"]),
     "no-debug": _profile(rlib = ["-Z", "fmt-debug=none"], nightly = True),
     # Root's own crates in Thumb-2; the others hold ARM-only assembly. In soft float their operations
     # call the ARM runtime: the lazy float trap retries correctly in ARM state only.
     "thumb": _profile(root = ["-C", "target-feature=+thumb-mode,+soft-float", "--cfg", "xm1_root_thumb"]),
 }
 
-_SIZE = ["merge", "icf", "panic", "no-location", "no-debug", "no-trace"]
+_SIZE = ["placed", "merge", "icf", "panic", "no-location", "no-debug", "no-trace"]
 
 # An inlining threshold of 25 is smaller but merges frames: task 43's owned static depth passes its budget
 # (`Artifact.hs` `ownedStackBudget`).

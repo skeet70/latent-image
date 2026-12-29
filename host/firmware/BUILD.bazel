@@ -1576,6 +1576,7 @@ haskell_library(
         "RenderStack.hs",
         "RegisterWalk.hs",
         "StackWalk.hs",
+        "T32.hs",
     ],
     ghcopts = [
         "-Wall",
@@ -1897,6 +1898,7 @@ filegroup(
         "EngineStack.hs",
         "RenderStack.hs",
         "StackWalk.hs",
+        "T32.hs",
         "BankAllowlistComposition.hs",
         "ArmElf.hs",
         "RamPushLayout.hs",

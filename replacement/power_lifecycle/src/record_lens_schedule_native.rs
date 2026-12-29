@@ -59,7 +59,15 @@ entry!(xm1_power_record_helper_76ddb0, Focus, callback, first, second);
 entry!(xm1_power_record_helper_76de3c, Iris, callback, first, second);
 entry!(xm1_power_record_helper_76df7c, Finish, callback, first, second);
 entry!(xm1_power_record_helper_76ffec, ZoomParameters, callback, first, second, third);
+#[cfg(not(xm1_root_placed))]
 entry!(xm1_power_record_helper_76f394, Select, selection, value, enabled);
+/// Task 50's own post at its stock entry, whichever unit owns it.
+#[cfg(xm1_root_placed)]
+#[no_mangle]
+pub unsafe extern "C" fn xm1_power_record_helper_76f394(selection: u32, value: u32, enabled: u32) -> u32 {
+    let post: unsafe extern "C" fn(u32, u32, u32) -> u32 = unsafe { core::mem::transmute(0x0076_f394usize) };
+    unsafe { post(selection, value, enabled) }
+}
 entry!(xm1_power_record_helper_76f5dc, Configure, callback, enabled);
 entry!(xm1_power_record_helper_76ff38, Adjust, value);
 
