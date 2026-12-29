@@ -414,13 +414,20 @@ fn a_core1_fault_stops_the_test_terminal_arming() {
 fn a_wait_before_the_tick_starts_lasts_as_long_as_one_after_it() {
     for (counts_down, read_step) in [(false, 1), (false, 16), (false, 700), (true, 1), (true, 16), (true, 700)] {
         let mut machine = Machine::new();
-        machine.put(fault::TIMER_RELOAD_WORD, fault::BOOT_RELOAD);
+        machine.boot_timer();
         (machine.counts_down, machine.read_step) = (counts_down, read_step);
         let wanted = 10 * TIMER_RELOAD as u64;
         let gave_up = fault::wait_unless(&mut machine, wanted as u32, |machine| machine.counts > 2 * wanted);
         assert!(!gave_up, "down {counts_down}, {read_step} a read: still waiting at {} counts", machine.counts);
         assert!((wanted..wanted + 1500).contains(&machine.counts), "down {counts_down}, {read_step} a read: {} counts", machine.counts);
     }
+    // Stopped, a wait of ten ticks takes ten stalls.
+    let mut machine = Machine::new();
+    machine.boot_timer();
+    machine.timer_stopped = true;
+    let mut polls = 0;
+    fault::wait_unless(&mut machine, 10 * TIMER_RELOAD, |_| { polls += 1; false });
+    assert_eq!(polls, 10 * fault::STALL_POLLS);
 }
 
 #[test]
