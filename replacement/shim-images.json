@@ -929,7 +929,7 @@
         "xm1_decoder_route",
         "xm1_decoder_take"
       ],
-      "expected_sha256": "9a3be3280c65ba6b3abf8c57095d4c29145df9aff8234b7f5349500f062011fd"
+      "expected_sha256": "d18dcfd3c9d1e5c1adc3367faca364b411bd9f96ef77b729f31b21bf52dbd35e"
     },
     {
       "id": "//replacement/image5_load:image5-load-image",
