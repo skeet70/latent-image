@@ -1357,6 +1357,7 @@ haskell_binary(
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     visibility = ["//visibility:public"],
     deps = [
+        "//replacement/runtime_helpers:copy-routine",
         ":case-sha256",
         ":composed-unit",
         ":no-push-session",
@@ -1465,6 +1466,7 @@ haskell_binary(
     visibility = ["//visibility:public"],
     deps = [
         ":emulator-slot-lib",
+        "//replacement/runtime_helpers:copy-routine",
         "//replacement/modal_runtime:render-stack-evidence-lib",
         "//replacement/modal_runtime:task-records-lib",
         ":case-sha256",
@@ -1523,6 +1525,7 @@ haskell_test(
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
         ":emulator-slot-lib",
+        "//replacement/runtime_helpers:copy-routine",
         "//replacement/modal_runtime:render-stack-evidence-lib",
         "//replacement/modal_runtime:task-records-lib",
         ":case-sha256",
@@ -3406,6 +3409,7 @@ haskell_library(
         "//host:first-stage",
         "//replacement/rtos_own_first/stage:own-first-artifact",
         "//replacement/general_heap:general-heap-artifact",
+        "//replacement/runtime_helpers:copy-routine",
         "//host:aeson",
         "//host:base",
         "//host:bytestring",
@@ -3437,6 +3441,7 @@ haskell_test(
         "//host:unix",
         "//host/firmware:ram-push-layout",
         "//replacement/modal_runtime:render-stack-evidence-lib",
+        "//replacement/runtime_helpers:copy-routine",
         "//transport:camera-core",
     ],
 )

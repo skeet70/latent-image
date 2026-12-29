@@ -1021,7 +1021,8 @@ fn reload_monitor() -> LifetimeMonitor {
         "publications": publications,
         "context_catalogue": "stock",
         "settings_writers": [[0x0062_4694, 0x0063_09c4]],
-        "settings_reloads": [{"call": RELOAD_CALL, "return": RELOAD_RETURN, "copy_store": COPY_STORE, "target": [RELOAD_TARGET, 0x0096_cd8c]}],
+        "settings_reloads": [{"call": RELOAD_CALL, "return": RELOAD_RETURN, "target": [RELOAD_TARGET, 0x0096_cd8c]}],
+        "settings_copy_stores": [{"pc": COPY_STORE, "width": 2}],
     })).unwrap();
     let config = request.into_config(vec![
         PhysicalExtent::new(Guest(0x40000), 0xdae0).unwrap(),

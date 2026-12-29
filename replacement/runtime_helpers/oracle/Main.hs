@@ -22,6 +22,7 @@ import Emulation.Sha256 (sha256, sha256Hex)
 import FujiAF.Host (failH)
 import Replacement.RuntimeHelpers.Cases
 import Replacement.RuntimeHelpers.Contract
+import Replacement.RuntimeHelpers.CopyRoutine (CopyRoutine (..), copyLength, copyStart, decodedAccesses, installedCopy, stockCopy)
 import Replacement.RuntimeHelpers.Cost (Cost (..))
 import System.Directory (createDirectoryIfMissing, makeAbsolute, removeDirectoryRecursive)
 import System.Environment (getArgs)
@@ -107,6 +108,9 @@ main = do
   mutant <- forM (runs image) (\run -> (,) run <$> file ("--mutant-" ++ runName run))
   resultsPath <- option "--results"
   unless (hexDigest stockImage == contractStock contract) (failH "the stock file is not the pinned X-M1 1.50 image")
+  let stockCopyBytes = sliceOf (imageBase Image4) stockImage (Extent copyStart (copyStart + fromIntegral copyLength))
+  unless (image /= Image4 || (installedCopy stockCopyBytes == Right stockCopy && decodedAccesses stockCopyBytes == (copyLoads stockCopy, copyStores stockCopy)))
+    (failH "stock's byte copy differs from its declaration")
   unless (hexDigest loader == "21366ffff7cebc6176b8a8125bf3a9974835a51070a58ea325f7eed8aabd8882") (failH "loader A is not the pinned X-M1 1.50 loader")
   forM_ (owned ++ mutant) $ \(run, bytes) ->
     unless (B.length bytes == extentBytes (runExtent run)) (failH ("linked run " ++ runName run ++ " does not span its extents"))

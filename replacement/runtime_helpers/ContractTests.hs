@@ -10,9 +10,27 @@ import System.Exit (exitFailure)
 main :: IO ()
 main = do
   contracts <- getArgs >>= mapM B.readFile
-  let failed = concat (zipWith checked [minBound .. maxBound] contracts)
+  let failed = concat (zipWith checked [minBound .. maxBound] contracts) ++ concatMap branches (take 1 contracts)
   mapM_ putStrLn failed
   unless (length contracts == length [minBound .. maxBound :: Image] && null failed) exitFailure
+
+-- | Which words 'interiorBranches' reports, over image 4's contract.
+branches :: B.ByteString -> [String]
+branches bytes = case parseContract Image4 bytes of
+  Left problem -> [problem]
+  Right contract ->
+    let quiet = B.replicate 0x89d000 0
+        placed at word = either error id (overlay 0 quiet [(at, B.pack [fromIntegral (word `div` 256 ^ index) | index <- [0 .. 3 :: Int]])])
+        found at word = map branchTarget (interiorBranches Image4 contract (placed at (word :: Integer)))
+     in [ name
+        | (name, False) <-
+            [ ("a call of an entry is no interior branch", null (found 0x722ff8 0xebfffc15))
+            , ("a call past an entry is found", found 0x722ff8 0xebfffc16 == [0x722058])
+            , ("a conditional forward branch into a body is found", found 0x721000 0x0a0002c0 == [0x721b08])
+            , ("a state-changing call of an entry is found", found 0x722ff8 0xfafffc15 == [0x722054])
+            , ("a branch inside a run is not reported", null (found 0x722054 0xea000001))
+            ]
+        ]
 
 checked :: Image -> B.ByteString -> [String]
 checked image contract = [imageName image ++ ": " ++ name | (name, False) <- checks]

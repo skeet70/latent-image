@@ -260,7 +260,7 @@ loaderCopy to from n
   | n >= 4 && (to .|. from) .&. 0xc0000003 == 0 = Cost stock (15 + 4 * w + when' (t > 0) (2 + 4 * t))
   | otherwise = Cost stock (8 + 4 * n)
   where
-    stock = 8 + 5 * n
+    stock = 8 + 4 * n
     (w, t) = n `divMod` 4
 
 -- | @k@ is the index of the first difference, or @n@.
