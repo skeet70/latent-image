@@ -89,6 +89,32 @@ haskell_test(
 )
 
 haskell_library(
+    name = "copy-routine",
+    srcs = ["Replacement/RuntimeHelpers/CopyRoutine.hs"],
+    src_strip_prefix = ".",
+    ghcopts = _GHCOPTS,
+    deps = [
+        "//emulation:case-sha256",
+        "//host:base",
+        "//host:bytestring",
+    ],
+)
+
+haskell_test(
+    name = "copy-routine-tests",
+    srcs = ["CopyRoutineTests.hs"],
+    args = ["$(rootpath :image4-integer-strings.bin)"],
+    data = [":image4-integer-strings.bin"],
+    ghcopts = _GHCOPTS,
+    deps = [
+        ":copy-routine",
+        ":runtime-helpers-contract",
+        "//host:base",
+        "//host:bytestring",
+    ],
+)
+
+haskell_library(
     name = "runtime-helpers-cases",
     srcs = [
         "oracle/Replacement/RuntimeHelpers/Cases.hs",
@@ -129,6 +155,7 @@ haskell_binary(
     ],
     ghcopts = _GHCOPTS,
     deps = [
+        ":copy-routine",
         ":runtime-helpers-cases",
         ":runtime-helpers-contract",
         "//emulation:cached-native-batch",
