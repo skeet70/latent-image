@@ -424,6 +424,20 @@ fn w2_blinks_with_the_tick_timer_stopped() {
 }
 
 #[test]
+fn an_abort_in_thumb_state_sends_the_saved_pc_with_bit_0_set() {
+    let form = &forms::k::FORM;
+    let record = 0x4004_f118;
+    for (class, spsr, pc) in [(3, 0x13f, 0x00b4_a015), (4, 0x13f, 0x00b4_a015), (4, 0x11f, 0x00b4_a014)] {
+        let mut machine = Machine::new();
+        machine.stage(form, 1, flag::LATCH, 0, 0);
+        machine.put(record + 4 + 0x34, spsr);
+        machine.put(record + 4 + 0x3c, 0x00b4_a014);
+        assert_eq!(fault::fault(&mut machine, form, class, record + 4, false, false), Outcome::Continue);
+        assert_eq!(machine.get(form.core0 + core0::FAULT_FRAME + 4), pc, "class {class} spsr {spsr:#x}");
+    }
+}
+
+#[test]
 fn the_fault_frame_leads_with_the_task_class_unit_and_line_then_pc_and_lr() {
     let form = &forms::k::FORM;
     let record = 0x4004_f118;
@@ -447,7 +461,8 @@ fn the_fault_frame_leads_with_the_task_class_unit_and_line_then_pc_and_lr() {
         machine.put(0x00b2_5620, instruction);
         machine.put(form.running[0], forms::task(28));
         assert_eq!(fault::fault(&mut machine, form, 2, record + 4, false, false), Outcome::Continue);
-        assert_eq!(frame_of(&machine), vec![28 | 2 << 8 | 1 << 11 | unit_line, 0x00b2_5624, 0]);
+        let thumb = (spsr == 0x6000_0173) as u32;
+        assert_eq!(frame_of(&machine), vec![28 | 2 << 8 | 1 << 11 | unit_line, 0x00b2_5624 | thumb, 0]);
     }
     // A data abort carries no unit or line, whatever r0 holds; a running word past the table names no task; a second
     // entry is nested.

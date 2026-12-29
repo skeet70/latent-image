@@ -10,6 +10,9 @@ module Replacement.Witness.Decode
   , Kind (..)
   , FaultCode (..)
   , faultCode
+  , trappedAt
+  , SoftwareFault (..)
+  , softwareFault
   , waitFields
   , statusFields
   , Reading (..)
@@ -29,7 +32,7 @@ module Replacement.Witness.Decode
   , parseSamples
   ) where
 
-import Data.Bits (popCount, shiftL, shiftR, testBit, (.&.), (.|.))
+import Data.Bits (clearBit, popCount, shiftL, shiftR, testBit, (.&.), (.|.))
 import Data.Function (on)
 import Data.List (minimumBy, sort, sortOn)
 import qualified Data.List.NonEmpty as NE
@@ -218,6 +221,27 @@ faultCode :: Word32 -> FaultCode
 faultCode w =
   FaultCode (w .&. 0xff) (w `shiftR` 8 .&. 7) (if testBit w 12 then 1 else 0) (testBit w 13) (w `shiftR` 14 .&. 0x1f) (w `shiftR` 19)
 
+-- | A fault frame's second word for an exception class: the instruction that trapped, and whether it is Thumb. An svc
+-- saves the address after itself; the undefined entry takes 4 from the link register in either state.
+trappedAt :: Word32 -> Word32 -> (Word32, Bool)
+trappedAt exception word = (case exception of
+  1 | thumb -> pc + 2
+  2 -> pc - (if thumb then 2 else 4)
+  _ -> pc, thumb)
+  where
+    thumb = testBit word 0
+    pc = clearBit word 0
+
+-- | What domain B's exception record holds with class 5, the vector at 0x14 that ARMv7-R does not take: Root's core-1 tick stub, or Root's panic
+-- handler in a task, which records the address after the call that panicked (`replacement/saclac/root_image`).
+data SoftwareFault = Core1Thumb Word32 | RootPanic Word32 deriving (Eq, Show)
+
+softwareFault :: FaultCode -> Word32 -> Maybe SoftwareFault
+softwareFault code word
+  | codeClass code /= 5 || codeCore code /= 1 = Nothing
+  | testBit word 0 = Just (Core1Thumb (clearBit word 0))
+  | otherwise = Just (RootPanic word)
+
 -- | A fault frame's code word has bit 11 set (`page::code::MARKER`), bit 13 for a nested entry; a status word's
 -- lamp code leaves bit 11 clear. The bounded wait's code word and the runtime-helper check's have classes no exception has.
 kindOf :: [Decoded] -> Kind
@@ -233,6 +257,10 @@ kindOf _ = Status
 -- | `page::code::BOUNDED_WAIT`.
 boundedWait :: Word32
 boundedWait = 6
+
+-- | A pc whose bit 0 marks Thumb state.
+statePc :: Word32 -> String
+statePc w = hex (clearBit w 0) ++ (if testBit w 0 then " Thumb" else "")
 
 -- | The words of a bounded wait's frame (`spin::frame`) that arrived, by name.
 waitFields :: [Word32] -> [(String, String)]
@@ -254,8 +282,10 @@ waitFields (first : rest) =
       other -> hex other
     lock = holderText . lockHolder
     (names, shows')
-      | codeCore code == 1 = (["core_1_w2", "core_1_exception", "core_1_pc", "scheduler_lock_b", "object_lock_b"], [entry, show, hex, lock, lock])
+      | codeCore code == 1 = (["core_1_w2", "record_class", "record_pc", "scheduler_lock_b", "object_lock_b"], [entry, show, recordPc, lock, lock])
       | otherwise = (["holder_site", "waiter_site", "scheduler_lock_b", "object_lock_b"], [lock, lock, lock, lock])
+    recordPc word = case trappedAt (fromMaybe 0 (listToMaybe (drop 1 rest))) word of
+      (at, thumb) -> hex at ++ (if thumb then " Thumb" else "")
     entry word = "class " ++ show (word `shiftR` 16) ++ " count " ++ show (word .&. 0xffff)
 
 -- | The words of a K-form status frame (`forms/k.rs`) that arrived, by name, up to the persistence guard's words
@@ -267,7 +297,7 @@ statusFields words' = concat (zipWith ($) readers words')
       [ \w -> [("status", hex w), ("guard_refused", if testBit w 21 then "yes" else "no")]
       , one "gate_states" hex
       , one "progress" hex
-      , one "interrupted_pc" hex
+      , one "interrupted_pc" statePc
       , \w -> [("running_a", task 0xff0c (w .&. 0xffff)), ("selected_a", task 0xff0c (w `shiftR` 16))]
       , \w -> [("last_list_change", listChange (w .&. 0x7fff)), ("last_switch", switch (w `shiftR` 16))]
       , one "task_59_link" hex

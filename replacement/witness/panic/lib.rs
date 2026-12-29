@@ -44,6 +44,8 @@ pub enum Unit {
     ThumbProbe = 0x1c,
     PropertyService = 0x1d,
     RecordStore = 0x1e,
+    /// Root's separate image.
+    SaclacRoot = 0x1f,
 }
 
 /// Lines of `Unit::Witness` panics that are not source lines.
