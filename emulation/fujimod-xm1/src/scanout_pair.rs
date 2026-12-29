@@ -29,8 +29,8 @@ use std::process::ExitCode;
 
 const USAGE: &str = "scanout-pair stock CONTRACT DAT ANALYSIS RUN ROM OUTPUT\n\
     scanout-pair owned CONTRACT DAT ANALYSIS RUN ROM STOCK_DIR OUTPUT\n\
-    scanout-pair stock-sd (play|menu|half-press|play-engine-zero|menu-engine-zero) CONTRACT ANALYSIS RUN ROM DAT COMMITTED_NAND CARD FFBOOT_BYTES OUTPUT\n\
-    scanout-pair owned-sd (play|menu|half-press|play-engine-zero|menu-engine-zero) CONTRACT ANALYSIS RUN ROM DAT COMMITTED_NAND CARD FFBOOT_BYTES STOCK_DIR OUTPUT\n\
+    scanout-pair stock-sd (play|menu|live-view|play-engine-zero|menu-engine-zero) CONTRACT ANALYSIS RUN ROM DAT COMMITTED_NAND CARD FFBOOT_BYTES OUTPUT\n\
+    scanout-pair owned-sd (play|menu|live-view|play-engine-zero|menu-engine-zero) CONTRACT ANALYSIS RUN ROM DAT COMMITTED_NAND CARD FFBOOT_BYTES STOCK_DIR OUTPUT\n\
     scanout-pair check STOCK_DIR OWNED_DIR REPORT_JSON\n\
     scanout-pair qualify STOCK_DIR OWNED_DIR REGISTER_ORDER_DIR SKIPPED_DRAIN_DIR REPORT_JSON\n\
     scanout-pair transactions STOCK_DIR OWNED_DIR REPORT_JSON\n\
@@ -58,6 +58,7 @@ const RECEIPT_SCHEMA: u32 = 3;
 /// The native gate's detached scanout deadline after the mode-1 vector.
 const DETACHED_TICKS: u64 = 2_600 * TICKS_PER_MS;
 const GPIO_HOLD_TICKS: u64 = 100 * TICKS_PER_MS;
+const LIVE_VIEW_WINDOW_TICKS: u64 = 5_000 * TICKS_PER_MS;
 const HALF_PRESS_HOLD_TICKS: u64 = 1_000 * TICKS_PER_MS;
 /// The display selection copy `0x6ce930(state 0x955af8, request)`: a nonzero request word 2 becomes the selection
 /// word `0x955b08` (0 becomes 1), and the selected engine is 1 only when `0x955b20` is 0 and `0x955b08` is 1.
@@ -125,11 +126,11 @@ impl Line56 {
 enum Role { Stock, Owned }
 
 /// The no-card boot to the shooting menu, or a native SD cold boot through the detached scanout deadline
-/// followed by PLAY, by MENU, down, BACK and PLAY, or by two half presses, Q, BACK and PLAY. An engine-zero route writes `ENGINE_ZERO_SELECTION` to
+/// followed by PLAY, by MENU, down, BACK and PLAY, or by a minute of live view, MENU, BACK, two half presses, Q, BACK and PLAY. An engine-zero route writes `ENGINE_ZERO_SELECTION` to
 /// request word 2 at every entry to `SELECTION_COPY`, so every display selection takes the engine-0 arm.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
-enum Route { #[default] NoCardMenu, SdPlay, SdMenu, SdPlayEngineZero, SdMenuEngineZero, SdHalfPress }
+enum Route { #[default] NoCardMenu, SdPlay, SdMenu, SdPlayEngineZero, SdMenuEngineZero, SdLiveView }
 
 impl Route {
     fn sd(self) -> bool { self != Route::NoCardMenu }
@@ -179,7 +180,7 @@ fn load(arguments: &[String]) -> Result<Inputs, String> {
         command => {
             let role = if command == "stock-sd" { Role::Stock } else { Role::Owned };
             let route = match arguments[1].as_str() {
-                "play" => Route::SdPlay, "menu" => Route::SdMenu, "half-press" => Route::SdHalfPress,
+                "play" => Route::SdPlay, "menu" => Route::SdMenu, "live-view" => Route::SdLiveView,
                 "play-engine-zero" => Route::SdPlayEngineZero, "menu-engine-zero" => Route::SdMenuEngineZero,
                 _ => return Err(USAGE.into()),
             };
@@ -1012,7 +1013,17 @@ impl Run<'_> {
                 self.checkpoint(label.into(), Binding::Frame)?;
             }
         }
-        if self.inputs.route == Route::SdHalfPress {
+        if self.inputs.route == Route::SdLiveView {
+            for window in 1..=12 {
+                let tick = self.machine.session.board.now() + LIVE_VIEW_WINDOW_TICKS;
+                self.advance_to_tick(tick)?;
+                self.checkpoint(format!("live-{window}"), Binding::Frame)?;
+            }
+            for (label, key) in [("menu", RouteKey::Ok), ("back", RouteKey::Back)] {
+                self.input(Input::Key(key))?;
+                self.advance(40_000_000)?;
+                self.checkpoint(label.into(), Binding::Frame)?;
+            }
             for _ in 0..2 {
                 self.input(Input::HalfPress)?;
                 self.advance(40_000_000)?;
