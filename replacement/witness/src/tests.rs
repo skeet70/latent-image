@@ -375,7 +375,8 @@ fn the_fault_frame_leads_with_the_task_class_unit_and_line_then_pc_and_lr() {
         machine.put(0x00b2_5620, instruction);
         machine.put(form.running[0], forms::task(28));
         assert_eq!(fault::fault(&mut machine, form, 2, record + 4, false, false), Outcome::Continue);
-        assert_eq!(frame_of(&machine), vec![28 | 2 << 8 | 1 << 11 | unit_line, 0x00b2_5624, 0]);
+        let thumb = (spsr == 0x6000_0173) as u32;
+        assert_eq!(frame_of(&machine), vec![28 | 2 << 8 | 1 << 11 | unit_line, 0x00b2_5624 | thumb, 0]);
     }
     // A data abort carries no unit or line, whatever r0 holds; a running word past the table names no task; a second
     // entry is nested.

@@ -39,6 +39,8 @@ pub enum Unit {
     HeldSource36 = 0x18,
     HeldSource102 = 0x19,
     HeldTask = 0x1a,
+    /// Root's separate image. `RT1Check` holds 0x1b and 0x1c.
+    SaclacRoot = 0x1d,
 }
 
 /// Lines of `Unit::Witness` panics that are not source lines.
