@@ -16,4 +16,4 @@
 service xm1_warp_barrier, 0x00042634
 service xm1_warp_save_irq, 0x00042574
 service xm1_warp_restore_irq, 0x0004257c
-service xm1_warp_kernel_diagnostic, 0x000422e0
+service xm1_warp_kernel_diagnostic, 0x000422d8

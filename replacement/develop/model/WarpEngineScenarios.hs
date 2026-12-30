@@ -53,7 +53,7 @@ diagnosticEventInitial :: [Patch]
 diagnosticEventInitial = [wordsAt 0x40a5b660 [0,0],wordsAt 0x4089ea9c (replicate 80 0xffffffff)]
 
 diagnosticEventCalls :: Word32 -> Word32 -> [Call]
-diagnosticEventCalls category event = [call 0x422e0 [category,event] 0]
+diagnosticEventCalls category event = [call 0x422d8 [category,event] 0]
 
 diagnosticEventEffects :: Word32 -> Word32 -> [Patch]
 diagnosticEventEffects category event = [word (0x40a5b660+(category-1)*4) event | category == 1 || category == 2]

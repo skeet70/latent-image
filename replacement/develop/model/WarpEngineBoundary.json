@@ -58,7 +58,7 @@
     ["0x00042574","Save IRQ mask"],
     ["0x0004257c","Restore IRQ mask"],
     ["0x00042634","Cache clean/invalidate range"],
-    ["0x000422e0","Kernel diagnostic record category/event"]
+    ["0x000422d8","Kernel diagnostic record category/event"]
   ],
   "routes": [
     {
