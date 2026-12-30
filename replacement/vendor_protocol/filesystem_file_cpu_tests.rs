@@ -1,7 +1,8 @@
 use crate::filesystem_catalog::{Catalog, Drive, Entry, MediaPath};
 use crate::filesystem_file_cpu::{CloseOptions, ExfatAllocation, FileCpu, FileError, OpenMode, SeekFrom, WriteOutcome};
 use crate::filesystem_format::{Cluster, FatKind, FormatClass, FormatError, Geometry, Layout, MetadataStatus, Sector, SectorCount, VolumeDescriptor, WriteState};
-use crate::filesystem_runtime::{HostVolume, SectorIo};
+use crate::filesystem_runtime::HostVolume;
+use crate::filesystem_sector::SectorIo;
 use core::num::NonZeroU16;
 
 fn layout(kind: FatKind) -> Layout {
