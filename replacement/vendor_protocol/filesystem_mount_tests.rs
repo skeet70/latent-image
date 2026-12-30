@@ -1,6 +1,6 @@
 use super::{mount, MountError, Mounted, VolumeSerial};
 use crate::filesystem_card::{CardSectors, CardTransfer, Page};
-use crate::filesystem_card_fixture::{Card, CardKind, DAMAGED, DELETED, LONG_NAME, SECTOR, SERIAL};
+use crate::filesystem_card_fixture::{Card, CardKind, DAMAGED, DELETED, LONG_NAME, LONG_NAME_SHORT, SECTOR, SERIAL};
 use crate::filesystem_catalog::{Catalog, CatalogError, CreateKind, Drive, EntryFilter, EntryName, MediaPath, Pattern};
 use crate::filesystem_file_cpu::{ExfatAllocation, FileCpu, OpenMode, SeekFrom};
 use crate::filesystem_format::{Cluster, FatKind, FormatControl, FormatError, Sector, SectorCount};
@@ -129,6 +129,29 @@ fn a_damaged_set_stops_a_create_in_its_directory() {
     let created = catalog.create(&MediaPath::root(drive()), EntryName::parse("DAMAGED.BIN").unwrap(), CreateKind::File);
     assert_eq!(created.unwrap_err(), CatalogError::CorruptEntry);
     assert!(card.bytes == before);
+}
+
+#[test]
+fn a_create_never_takes_a_name_the_card_already_holds() {
+    for kind in CardKind::ALL {
+        let mut spellings = vec!["CONTIG.BIN", "contig.bin", "Contig.Bin", &LONG_NAME[3..]];
+        match kind {
+            // The dotless i, which the up-case table maps to I.
+            CardKind::ExFat => spellings.push("cont\u{131}g.bin"),
+            _ => spellings.push(LONG_NAME_SHORT),
+        }
+        for name in spellings {
+            let mut card = Card::new(kind, 64);
+            card.forget_damaged();
+            let layout = mounted(&card).unwrap().layout;
+            let before = card.bytes.clone();
+            let mut io = HostVolume::adopt(&mut card.bytes, SECTOR as u16).unwrap();
+            let mut catalog = Catalog::new(&mut io, layout, drive()).unwrap();
+            let created = catalog.create(&MediaPath::root(drive()), EntryName::parse(name).unwrap(), CreateKind::File);
+            assert_eq!(created.unwrap_err(), CatalogError::AlreadyExists, "{kind:?} {name}");
+            assert!(card.bytes == before, "{kind:?} {name}");
+        }
+    }
 }
 
 #[test]

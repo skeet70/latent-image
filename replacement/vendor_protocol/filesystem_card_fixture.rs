@@ -71,6 +71,10 @@ pub const DAMAGED: &str = "A:/DAMAGED.BIN";
 /// On exFAT the table entries of this contiguous file still hold an older chain, 35 to 38.
 pub const STALE_TABLE: &str = "A:/STALE.BIN";
 pub const LONG_NAME: &str = "A:/A long name with 41 letters in total.txt";
+/// The 8.3 name beside it on FAT.
+pub const LONG_NAME_SHORT: &str = "ALONGN~1.TXT";
+/// Where the exFAT root holds the set of [`DAMAGED`].
+const DAMAGED_SET: core::ops::Range<usize> = 384..480;
 
 struct Plan {
     path: &'static str,
@@ -183,6 +187,15 @@ impl Card {
         self.geometry = new.geometry;
         self.capacity = self.capacity.max(new.capacity);
         self.files.clear();
+    }
+
+    /// Marks the damaged set as deleted.
+    pub fn forget_damaged(&mut self) {
+        if self.kind == CardKind::ExFat {
+            for entry in self.cluster(2)[DAMAGED_SET].chunks_exact_mut(32) {
+                entry[0] &= 0x7f;
+            }
+        }
     }
 
     pub fn sector(&mut self, sector: u32) -> &mut [u8] {
@@ -393,6 +406,7 @@ impl Card {
         damaged[1] = 4;
         damaged[2] ^= 0xff;
         root.extend(damaged);
+        assert_eq!(root.len(), DAMAGED_SET.end);
         root.extend(file(2));
         root.extend(file(3));
         root.extend(file(5));

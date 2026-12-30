@@ -85,6 +85,9 @@ impl Pattern {
     }
 }
 fn fold(unit:u16)->u16 { if (97..=122).contains(&unit) {unit-32} else {unit} }
+/// The exFAT up-case table also maps U+0131 to `I` and U+017F to `S`.
+fn fold_wide(unit:u16)->u16 { match unit {0x131=>73,0x17f=>83,unit=>fold(unit)} }
+fn same_name(a:&[u16],b:&[u16])->bool {a.len()==b.len() && a.iter().zip(b).all(|(a,b)|fold_wide(*a)==fold_wide(*b))}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Attributes(pub u16);
 impl Attributes { pub fn readonly(self)->bool {self.0&1!=0} pub fn directory(self)->bool {self.0&16!=0} pub fn protected(self)->bool {self.readonly()} pub fn raw(self)->u16 {self.0} }
@@ -359,10 +362,21 @@ impl<I:SectorIo> Catalog<'_,I> {
             if free {if available==0 {start=before;}available+=1;if available==count {return Ok(start);}}else{available=0;}
         }
     }
+    /// Whether an entry holds `name` as its long name or as the 8.3 name beside it.
+    fn taken(&mut self,mut directory:Cursor,name:&EntryName)->Result<bool,CatalogError> {
+        let mut entry=Entry::EMPTY;let mut short=EntryName {units:[0;255],length:0};
+        while next_entry(self.io,&self.layout,&mut directory,&mut Damaged::Refuse,&mut entry)? {
+            if same_name(entry.name.units(),name.units()) {return Ok(true);}
+            if entry.long_count!=0 {
+                let mut raw=[0;32];self.io.read_bytes(entry.location.sector,usize::from(entry.location.offset),&mut raw)?;short_name(&raw,&mut short);
+                if same_name(short.units(),name.units()) {return Ok(true);}
+            }
+        } Ok(false)
+    }
     pub fn create(&mut self,parent:&MediaPath,name:EntryName,kind:CreateKind)->Result<Entry,CatalogError> {
         let path=parent.join(&name)?;
-        match self.owned(&path) {Ok(_)=>return Err(CatalogError::AlreadyExists),Err(CatalogError::NotFound)=>{},Err(error)=>return Err(error)}
         let directory=self.directory(parent,&mut Damaged::Refuse)?;
+        if self.taken(directory,&name)? {return Err(CatalogError::AlreadyExists);}
         let exfat=self.layout.kind==FatKind::ExFat;
         let count=if exfat {2+name.units().len().div_ceil(15)}else{1+name.units().len().div_ceil(13)};
         let mut position=match self.free_run(directory,count) {
