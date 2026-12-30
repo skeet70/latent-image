@@ -9,6 +9,7 @@ xm1_stock_61d65c = 0x61d65c;
 xm1_kernel_console9 = 0x41a34;
 xm1_kernel_critical_enter = 0x7235d8;
 xm1_kernel_critical_exit = 0x7236b0;
+PROVIDE(xm1_loading_delay = 0x723ce8);
 PHDRS { code PT_LOAD FLAGS(5); data PT_LOAD FLAGS(6); }
 SECTIONS
 {

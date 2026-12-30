@@ -452,9 +452,33 @@ The task-99 control modules implement the six-state opcode dispatcher, initializ
 
 [`develop/`](develop/) holds the develop transaction framework, the image, sensor, processing, output, metadata and font pipeline stages, and the portable calibration and font cores other units mount. `//replacement/develop:develop-candidate` links the whole unit for ARM with no duplicate or undefined symbol. `//replacement/develop:portable-cores-tests` executes the calibration and font cores, including the shaping capacity and classification boundaries; `//replacement/develop:model-catalogue-test` keeps every `model/*.hs` module named by the stage catalogue.
 
-`//replacement/develop:model` builds all 61 Haskell scenario modules under `develop/model/`, one or more per pipeline stage, and `:develop-qualification` links it. `develop-qualification --list IMAGE4 IMAGE5` reports 56 stages and 7,974 cases against 307 stock extents: 5,133 cases name an entry outside the develop stock region `0xe40000..0xeb2000` and none name an address inside it without a range row. The thirteen `operation-predicates` extents the decomp index lacks are supplied from the listing; the outside-region cases still need the stock application image mapped, so none of the 5,133 is runnable yet. The stage harness maps the image-4 and kernel-0 extents a stage entry enters, declares each callee from the listing, and keeps the wire and case artifacts of non-passing cases under `$XM1_RUN_WORK` with the verdict under `$XM1_RUN_RESULT`. `--stage NAME LIMIT RUNNER ...` builds each case's stock and owned side from the same scenario, admits it through the native case contract and compares the observations.
+`//replacement/develop:model` builds the Haskell scenario modules under `develop/model/`, one or more per pipeline stage, and `:develop-qualification` runs them. `--list` names every stage and case; `--stage NAME LIMIT` runs one stage natively, each case first on stock's functions and then on ours from the same inputs.
 
-The stage smoke declares each side's entry call closure rather than every candidate symbol, and derives case ids from the sanitized scenario name with the full name in the provenance. The 94-case ObjectAllocator stage passes 94 of 94 with no unit difference: the stage model now places the fifth and later arguments on the entry stack (stock `acquire_object` reads the caller cell at `0x00e46b30` through its frame pointer), maps the diagnostic logging page stock `append_stream_text` reads at `0x0072666c`, and supplies the second notified waiter's task priority that stock reads at `0x007245ac`. The image-geometry border law matches stock `configure_borders` at `0xe4f3b0`: the non-packed right tail starts at `max(next eight-byte boundary, width & ~7)`, and the packed right edge clears twelve-byte groups to `width/12`. The two `transforms` cases that fail to generate use a 96x12 copy packet; stock `hw_register_block_fff6f000_configure` at `0x68d9c0` returns `0xffffffe2` unless width and height are both multiples of eight, so those success-path packets are wrong and the law is right. The low-memory words some scenarios depend on come from one warm-attach observation (`checkpoint-low-prefix` over an SDK checkpoint), not from cold-boot state.
+**What a case maps:** the stock functions its entry reaches by direct branch, then whatever its own run asks for: a called stock function, a page of a stock image it reads or writes, or a page of RAM. A page of RAM that the case does not declare starts as zero and is listed under `assumed_zero_pages`. Stock bytes come from the pinned loader A, image 4, image 5 and plain image, function sizes from the decomp index at x70view `55436fc85c0560dd252b0410af6f2427fe198cd3`; `develop-qualification` checks the digest of each.
+
+**What it refuses:** any access to a device register the case does not declare, a called address that lies inside another function, more than 512 functions or 8 MiB, and what the [native runner](../emulation/README.md) does not follow, among them `ldr pc, [Rn]`, VFP arithmetic and an unaligned word access. Such a case counts as `not-run`.
+
+| Verdict | Meaning |
+| --- | --- |
+| `passed` | stock and ours leave the same memory, result and service calls, meet the expected values and write in the same order |
+| `passed-write-order-differs`, `passed-write-log-truncated` | the same, but the order of writes differs, or the log of 4,096 accesses is too short to tell |
+| `equal-against-expectation` | stock and ours agree, and the expected value in the case does not |
+| `different` | stock and ours disagree |
+| `intentional-difference` | a declared difference, with its issue |
+| `not-run`, `not-generated` | one side did not return, or the case could not be built |
+
+An address of one of our functions counts as equal to the stock function it replaces, and two addresses in the private stack count as equal.
+
+**Result of 2026-12-30,** two full passes on that day with later repeats of the stages that changed: of 7,123 cases with a runner, 6,405 are equal to stock, 5,147 of them `passed`; 8 are declared differences, 31 are different, 612 did not run and 67 could not be built. Another 836 cases have no stage runner; 544 of those belong to the transaction qualification, which is a separate command. **The count shows that a stage submits what stock submits on these inputs.** It does not show the effect of any device or that a photo comes out.
+
+The 31 are 14 real differences (12 in Thai marks and mirrored characters, 2 in red-eye detection with faces), 8 cases with unsuitable inputs and 9 pointers to a table or function without a published pair.
+
+```sh
+devenv shell -- host-build build //replacement/develop:develop-qualification //replacement/develop:develop-candidate //emulation:native-runner //emulation:emulator-slot
+devenv shell -- env XM1_NATIVE_MEMORY_MAX=1800M run-output exec --label develop-stage -- bash -c 'A=private-data/analysis/x-m1-1.50; exec bazel-bin/emulation/emulator-slot --native bazel-bin/replacement/develop/develop-qualification --stage image-pixels 100000 bazel-bin/emulation/native-runner bazel-bin/replacement/develop/develop-candidate.elf private-data/scratch/xm1-decomp/index/55436fc85c0560dd252b0410af6f2427fe198cd3-a5daad359532.tsv $A/decode/loader-40000.bin $A/lz/id4-0061c400.bin $A/lz/id5-00bf1a00.bin $A/lz/plain-01100000.bin "$XM1_RUN_RESULT/image-pixels"'
+```
+
+The low-memory words some scenarios depend on come from one warm-attach observation (`checkpoint-low-prefix` over an SDK checkpoint), not from cold-boot state. The two `transforms` cases that cannot be built use a 96x12 copy packet; stock `hw_register_block_fff6f000_configure` at `0x68d9c0` returns `0xffffffe2` unless width and height are both multiples of eight.
 
 ## Exif writer
 

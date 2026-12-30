@@ -292,7 +292,7 @@ imageReferencesScenarios _ _ = weightCases ++ rowCases ++ copyCases ++ offsetCas
            word (job+0x2fbc) previous,word (job+0x2fc0) 0xaaaaaaaa,word (debug+0xdace4) 0xbbbbbbbb]
           [wordsAt workspace source,wordsAt (workspace+0x40) destination,word (job+0x2fbc) result,
            word (job+0x2fc0) bits,word (debug+0xdace4) bits] (Just result)
-      | (scale,bits) <- [(65536,7),(131071,5)], previous <- [0,1,2]
+      | (scale,bits) <- [(65536,7),(131071,7)], previous <- [0,1,2]
       ]
 
 intervalModel :: Int32 -> Int32 -> Int32 -> Int32 -> (Word32,Word32,Int32)
