@@ -9,7 +9,10 @@ unsafe impl Sync for Word {}
 impl Word {
     pub(crate) fn get(&self) -> u32 { unsafe { self.0.get().read_volatile() } }
     pub(crate) fn set(&self, value: u32) { unsafe { self.0.get().write_volatile(value) } }
+    #[cfg(target_arch = "arm")]
     pub(crate) fn address(&self) -> *mut u32 { self.0.get() }
+    #[cfg(test)]
+    const CLEAR: Self = Self(UnsafeCell::new(0));
 }
 
 /// A DMA program, as `0x665ac4` reads it.
@@ -140,6 +143,18 @@ fn update_masked(platform: &mut impl Platform, port: Port, register: Register, c
     let saved = platform.mask();
     update(platform, port, register, clear, set);
     platform.unmask(saved);
+}
+
+#[cfg(test)]
+impl Default for Table {
+    fn default() -> Self {
+        let words = || [Word::CLEAR; 4];
+        let transfer = || Transfer { control: Word::CLEAR, register34: Word::CLEAR, register30: Word::CLEAR, source: Word::CLEAR, destination: Word::CLEAR,
+            unwritten: [Word::CLEAR; 5], priority: Word::CLEAR };
+        Self { states: words(), descriptors: words(), handles: words(), transmit_channels: words(), receive_channels: words(), longest_waits: words(),
+            unused_before_transmit: [Word::CLEAR; 18], transmit: transfer(), unused_before_receive: [Word::CLEAR; 33], receive: transfer(),
+            unused_after_receive: [Word::CLEAR; 11], completions: words() }
+    }
 }
 
 impl Transfer {

@@ -10,6 +10,7 @@ xm1_rust_staticlib(
     src = "src/lib.rs",
     crate_name = "xm1_serial_port",
     data = _MODULES,
+    opt_level = "2",
     rustc_flags = ["-C", "jump-tables=no", "-C", "lto=fat"],
     rlib_deps = {"xm1_witness_panic": "//replacement/witness:panic"},
 )

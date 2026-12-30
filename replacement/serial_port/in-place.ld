@@ -34,7 +34,8 @@ SECTIONS
   .send : { KEEP(*(.text.xm1_serial_send)) } > SEND
   .receive : { KEEP(*(.text.xm1_serial_receive)) } > RECEIVE
   .status : { KEEP(*(.text.xm1_serial_status)) } > STATUS
-  .open : { KEEP(*(.text.xm1_serial_open)) *(.text .text.* .rodata .rodata.*) } > OPEN
+  .open : { KEEP(*(.text.xm1_serial_open)) } > OPEN
+  .shared : { *(.text .text.* .rodata .rodata.*) } > OPEN
   .forbidden : { *(.data .data.* .bss .bss.* COMMON) } > OPEN
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.ARM.attributes) *(.note*) *(.comment*) *(.debug*) *(.llvm_addrsig) }
 }

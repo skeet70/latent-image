@@ -63,8 +63,6 @@ impl Platform for Bench {
     fn dma_stop(&mut self, _: &Word) {}
 }
 
-fn table() -> Table { unsafe { core::mem::zeroed() } }
-
 #[test]
 fn each_device_gets_its_word_in_its_format_with_only_its_select_low() {
     for (number, selects, control, clock) in [
@@ -75,7 +73,7 @@ fn each_device_gets_its_word_in_its_format_with_only_its_select_low() {
         (10, vec![(11, 2)], 0xc0, 0x30),
         (12, vec![], 0xd0, 6),
     ] {
-        let (table, mut bench) = (table(), Bench::default());
+        let (table, mut bench) = (Table::default(), Bench::default());
         let handle = table.open(&mut bench, number, Mode::Other).unwrap().handle;
         table.start(&mut bench, handle, 1).unwrap();
         table.send(&mut bench, handle, 0xa55a).unwrap();
@@ -89,7 +87,7 @@ fn each_device_gets_its_word_in_its_format_with_only_its_select_low() {
 
 #[test]
 fn a_reopened_port_drops_the_last_devices_format() {
-    let (table, mut bench) = (table(), Bench::default());
+    let (table, mut bench) = (Table::default(), Bench::default());
     for number in [0, 1] {
         let handle = table.open(&mut bench, number, Mode::Other).unwrap().handle;
         table.start(&mut bench, handle, 0).unwrap();
@@ -101,8 +99,22 @@ fn a_reopened_port_drops_the_last_devices_format() {
 }
 
 #[test]
+fn a_reply_is_read_with_its_flags_and_levels() {
+    let (table, mut bench) = (Table::default(), Bench::default());
+    let handle = table.open(&mut bench, 9, Mode::One).unwrap().handle;
+    for (register, value) in [(Register::Fifo, 0x1200), (Register::TransmitLevel, 0x25), (Register::ReceiveLevel, 0x3f), (Register::Interrupts, 1 << 26), (Register::Receive, 0x1_0032)] {
+        bench.registers.insert((1, register as u32), value);
+    }
+    assert_eq!(table.status(&mut bench, handle), Ok([0, 1, 1, 5, 0x1f, 0, 1]));
+    assert_eq!(table.receive(&mut bench, handle), Ok(0x32));
+    table.start(&mut bench, handle, 0).unwrap();
+    table.send(&mut bench, handle, 0).unwrap();
+    assert_eq!(bench.frames[0].1, 0xa0);
+}
+
+#[test]
 fn a_send_acknowledges_only_the_known_flags() {
-    let (table, mut bench) = (table(), Bench::default());
+    let (table, mut bench) = (Table::default(), Bench::default());
     let handle = table.open(&mut bench, 10, Mode::Other).unwrap().handle;
     table.start(&mut bench, handle, 0).unwrap();
     bench.registers.insert((0, Register::Fifo as u32), 0x8000_4300);
@@ -112,7 +124,7 @@ fn a_send_acknowledges_only_the_known_flags() {
 
 #[test]
 fn misuse_answers_with_stocks_status_and_sends_nothing() {
-    let (table, mut bench) = (table(), Bench::default());
+    let (table, mut bench) = (Table::default(), Bench::default());
     assert_eq!(table.open(&mut bench, 14, Mode::Other), Err(Error::Argument));
     assert_eq!(table.open(&mut bench, 2, Mode::Other), Err(Error::Kernel));
     assert_eq!(table.send(&mut bench, 0, 1), Err(Error::Handle));
@@ -129,7 +141,7 @@ fn misuse_answers_with_stocks_status_and_sends_nothing() {
 #[test]
 fn a_refused_dma_channel_leaves_the_port_open_and_leaks_no_channel() {
     for kind in [DmaKind::Transmit, DmaKind::Receive] {
-        let (table, mut bench) = (table(), Bench { refuse_dma: Some(kind), ..Bench::default() });
+        let (table, mut bench) = (Table::default(), Bench { refuse_dma: Some(kind), ..Bench::default() });
         let opened = table.open(&mut bench, 13, Mode::Other).unwrap();
         assert_eq!(opened.dma, DmaStatus(-20));
         assert!(bench.dma.is_empty());
@@ -139,7 +151,7 @@ fn a_refused_dma_channel_leaves_the_port_open_and_leaks_no_channel() {
 
 #[test]
 fn closing_a_dma_port_gives_both_channels_back() {
-    let (table, mut bench) = (table(), Bench::default());
+    let (table, mut bench) = (Table::default(), Bench::default());
     let handle = table.open(&mut bench, 13, Mode::Other).unwrap().handle;
     assert_eq!(bench.dma.len(), 2);
     table.close(&mut bench, handle).unwrap();
