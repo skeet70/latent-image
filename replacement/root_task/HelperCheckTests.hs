@@ -8,7 +8,7 @@ import Data.Either (isLeft)
 import Data.List (sortOn)
 import Data.Word (Word32)
 import Replacement.RootTask.HelperCheck
-import Replacement.RootTask.NandGuards (Change (..), Guard (..), backupGuard, jump, nandGuards)
+import Replacement.RootTask.NandGuards (Change (..), Guard (..), backupGuard, jump, nandGuards, wordAt)
 import Replacement.RootTask.WitnessPlacement (coreGateWords, trapFill, witnessRetiredRuns)
 import System.Exit (exitFailure)
 
@@ -50,7 +50,7 @@ main = do
       refused name boot = (name, isLeft (checkRows boot runs))
       waits = B.replicate 0x20 0x33
       checked = place after (0xb28000, B.replicate 0x20 0, waits)
-      held' = runs ++ [waits]
+      held' = runs ++ [if start == 0xb28000 then waits else B.take (fromIntegral space) (B.drop (fromIntegral start) checked) | (_, start, space) <- spinRuns]
       replaced at run = [if start == at then run else was | ((start, _), was) <- zip witnessSpaces held']
       shorter = B.replicate 0x10 0x44
       updated = foldl (\bytes (Change at old new) -> place bytes (at, le old, le new)) checked <$> witnessUpdate checked held' (replaced 0xb25000 shorter)
@@ -75,6 +75,10 @@ main = do
         , ("an update refuses an image with another witness", isLeft (witnessUpdate (place checked (0xb25004, le 0x01010101, le 0)) held' (replaced 0xb25000 shorter)))
         , ("an update refuses bytes after the old run", isLeft (witnessUpdate (place checked (0xb25040, le 0, le 1)) held' (replaced 0xb25000 shorter)))
         , ("an update refuses a changed run outside the banks", isLeft (witnessUpdate checked held' (replaced 0x4a570 shorter)))
+        , ("an update refuses a changed step gate", isLeft (witnessUpdate checked held' (replaced 0x4b500 (B.replicate 0x18 0x55))))
+        , ("an update refuses an empty run", isLeft (witnessUpdate checked held' (replaced 0xb28800 B.empty)))
+        , ("an update refuses an image whose tick goes elsewhere", isLeft (witnessUpdate (place checked (0x40b58, le (wordAt checked 0x40b58), le 0)) held' (replaced 0xb25000 shorter)))
+        , ("an update refuses an image whose fault dispatch goes elsewhere", isLeft (witnessUpdate (place checked (0x4b448, le (wordAt checked 0x4b448), le 0)) held' (replaced 0xb25000 shorter)))
         , ("an update refuses a run past its space", isLeft (witnessUpdate checked held' (replaced 0xb28000 (B.replicate 0x804 1)))) ]
       failures = [name | (name, False) <- checks]
   mapM_ (putStrLn . ("FAIL " ++)) failures

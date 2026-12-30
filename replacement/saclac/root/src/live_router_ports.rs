@@ -39,7 +39,9 @@ impl<M: CommandSource + Clone, R: Memory, E: StockEntries,
             Input::Control(Control::ResumeLive) => self.view(Signal::ResumeLive, record),
             Input::Control(Control::SuspendLive) => self.view(Signal::SuspendLive, record),
             Input::Control(Control::Cancel) => self.view(Signal::Cancel, record),
-            _ => { self.fault(); Outcome::Fault }
+            // f02f78 enters the live router with the HalfRelease command's code.
+            Input::Control(Control::ReleaseS1) => self.machine().with_command(CommandKind::HalfRelease, |command| self.view(Signal::Command(command), record)),
+            Input::Control(Control::BeginS1 | Control::QueryS1) => { self.fault(); Outcome::Fault }
         }
     }
     fn forward_lens(&mut self, input: Input<'_>, record: RecordHandle) -> Outcome {
@@ -47,7 +49,8 @@ impl<M: CommandSource + Clone, R: Memory, E: StockEntries,
             Input::Message(Message::Command(command)) => ChildEvent::Command { command, record },
             Input::Message(Message::Completed(completed)) => ChildEvent::Completed { completed, record },
             Input::Control(Control::Cancel) => ChildEvent::Control { control: LensControl::CancelDrive, parameters: parameters(&[]), record },
-            _ => { self.fault(); return Outcome::Fault; }
+            // efd604: the lens machine has no entry for these.
+            Input::Control(Control::ResumeLive | Control::SuspendLive | Control::BeginS1 | Control::ReleaseS1 | Control::QueryS1) => return Outcome::Inactive,
         };
         outcome(self.layers.children.handle(ChildRequest::LensLive(event)))
     }

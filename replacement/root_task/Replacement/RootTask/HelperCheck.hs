@@ -7,6 +7,7 @@ module Replacement.RootTask.HelperCheck
   , runSpace
   , checkBlock
   , checkRows
+  , spinRuns
   , witnessSpaces
   , witnessUpdate
   , Control (..)
@@ -72,12 +73,9 @@ checkRows :: B.ByteString -> [B.ByteString] -> Either String ([(Word32, Word32)]
 checkRows boot runs = do
   guardsPublished boot
   check (length runs == length [minBound .. maxBound :: Run]) "a run is missing"
-  forM_ placed $ \(run, bytes) -> check (not (B.null bytes) && B.length bytes `mod` 4 == 0 && B.length bytes <= fromIntegral (runSpace run))
+  forM_ placed $ \(run, bytes) -> check (fits (runSpace run) bytes)
     ("the " ++ runName run ++ " run is empty or leaves its space")
-  tick <- jump 0x40b58 (runAddress Bank)
-  gate <- coreGateWords 0x4b448 (runAddress Bank + 0x1c)
-  check (wordAt boot 0x40b58 == tick && map (wordAt boot) [0x4b448, 0x4b44c .. 0x4b448 + 4 * fromIntegral (length gate) - 4] == gate)
-    "the image does not enter the K form's tick and fault entries"
+  entersWitness boot
   media <- jump (runAddress MediaHook) mediaTask
   check (wordAt boot (runAddress MediaHook) == media) "0x71fe7c does not enter the owned media task"
   check (wordAt boot (runAddress IdleHook) == idlePush) "0x69cbf0 is not the idle tasks' first word"
@@ -94,15 +92,36 @@ checkRows boot runs = do
     slice start bytes = B.take (fromIntegral bytes) (B.drop (fromIntegral start) boot)
     check ok message = unless ok (Left message)
 
--- | Each run of a checked image's witness, start and bytes, with the bounded waits' bank (`witness-spin.ld`) last.
+-- | Whether a run is whole words, at least one, within a space of @bytes@.
+fits :: Word32 -> B.ByteString -> Bool
+fits bytes run = not (B.null run) && B.length run `mod` 4 == 0 && B.length run <= fromIntegral bytes
+
+-- | Refuses an image whose tick or fault dispatch does not enter the witness bank.
+entersWitness :: B.ByteString -> Either String ()
+entersWitness boot = do
+  tick <- jump 0x40b58 (runAddress Bank)
+  gate <- coreGateWords 0x4b448 (runAddress Bank + 0x1c)
+  unless (wordAt boot 0x40b58 == tick && map (wordAt boot) [0x4b448, 0x4b44c .. 0x4b448 + 4 * fromIntegral (length gate) - 4] == gate)
+    (Left "the image does not enter the K form's tick and fault entries")
+
+-- | The bounded waits' runs (`witness-spin.ld`): the suffix of each one's file, its address and its space.
+spinRuns :: [(String, Word32, Word32)]
+spinRuns =
+  [ ("vector", 0x40288, 4), ("vector-core0", 0x4029c, 4), ("vector-claim", 0x402bc, 4), ("gate", 0x4b434, 0x14)
+  , ("step-gate", 0x4b500, 0x18), ("step-hook", 0xd0b58, 4), ("critical", 0x723690, 4), ("bank", 0xb28000, 0x800) ]
+
+-- | Each run of a checked image's witness, start and bytes: the check's, then `spinRuns`.
 witnessSpaces :: [(Word32, Word32)]
-witnessSpaces = [(runAddress run, runSpace run) | run <- [minBound .. maxBound]] ++ [(0xb28000, 0x800)]
+witnessSpaces = [(runAddress run, runSpace run) | run <- [minBound .. maxBound]] ++ [(start, bytes) | (_, start, bytes) <- spinRuns]
 
 -- | The words that take an image from the witness link it holds to a later one, the runs in `witnessSpaces`' order. Refused: an
--- image that does not hold the old runs with zeros after them, and a link that changes a run outside the banks.
+-- image that does not enter the witness or hold the old runs with zeros after them, an empty run, and a link that changes a
+-- run outside the banks.
 witnessUpdate :: B.ByteString -> [B.ByteString] -> [B.ByteString] -> Either String [Change]
 witnessUpdate boot old new = do
   check (length old == length witnessSpaces && length new == length witnessSpaces) "a run is missing"
+  entersWitness boot
+  forM_ (zip witnessSpaces old ++ zip witnessSpaces new) $ \((start, space), run) -> check (fits space run) (at start " is empty or leaves its space")
   concat <$> traverse update (zip3 witnessSpaces old new)
   where
     update ((start, space), was, is)
@@ -110,7 +129,6 @@ witnessUpdate boot old new = do
       | otherwise = do
           let padded run = run <> B.replicate (fromIntegral space - B.length run) 0
           check (start `elem` banks) (at start " is outside the banks and changes")
-          check (all (\run -> B.length run `mod` 4 == 0 && B.length run <= fromIntegral space) [was, is]) (at start " leaves its space")
           check (held start (padded was) == padded was) (at start " does not hold the old run")
           pure [Change (start + offset) before after | offset <- [0, 4 .. space - 4]
             , let { before = wordAt (padded was) offset; after = wordAt (padded is) offset }, before /= after]

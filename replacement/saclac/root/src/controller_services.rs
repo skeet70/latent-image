@@ -12,27 +12,21 @@ use xm1_saclac_profile_records::stock::{record, shared};
 use xm1_saclac_shared::{commands::LensDriveReply, lens::{LensNotices, Notice}, settings::{self, AdjustmentKey, AspectPair, CaptureMode, Channel, WindowScale}, stock::{Argument::Buffer, Machine}};
 use crate::{services::{Services, NO_HANDLE}, stock::acquisition::Aligned};
 
-#[derive(Clone, Copy, Default)]
-pub struct SelectionPublication {
-    pub kind: u32,
-    pub speed: u32,
-    pub area: u32,
-    pub exposure: u32,
-}
+/// The motion the statistics task measured (0xf52440): a kind, a speed, an area and an exposure.
+const MOTION: u32 = 0x16c_73e0;
 
 pub(crate) struct Library<'a, M, R> {
     pub machine: &'a mut M,
     pub records: &'a mut ProfileRecords<R>,
-    pub selection: &'a mut SelectionPublication,
 }
 
 impl<M: Machine, R: Memory> LibraryDiagnostics for Library<'_, M, R> {
     fn publish_selection(&mut self, record: RecordHandle) {
         let mut motion = MotionRecord::decode(self.records.read_shared(record, &shared::group_27::AT_07EC).unwrap_or([0; 40]));
-        motion.published_kind = self.selection.kind;
-        motion.published_speed = self.selection.speed as u16;
-        motion.published_area = self.selection.area;
-        motion.published_exposure = self.selection.exposure;
+        motion.published_kind = self.machine.read_u32(MOTION);
+        motion.published_speed = self.machine.read_u32(MOTION + 4) as u16;
+        motion.published_area = self.machine.read_u32(MOTION + 8);
+        motion.published_exposure = self.machine.read_u32(MOTION + 12);
         let _ = self.records.write_shared(record, &shared::group_27::AT_07EC, motion.encode());
     }
     fn snapshot_diagnostics(&mut self) {
@@ -41,7 +35,7 @@ impl<M: Machine, R: Memory> LibraryDiagnostics for Library<'_, M, R> {
         }
     }
     fn reset_selection(&mut self) {
-        *self.selection = SelectionPublication { kind: 3, ..SelectionPublication::default() };
+        for (index, word) in [3, 0, 0, 0].into_iter().enumerate() { self.machine.write_u32(MOTION + 4 * index as u32, word); }
     }
     fn reset_diagnostics(&mut self) {
         for base in [0x1fea_2280usize, 0x5fea_d820] {
@@ -67,7 +61,6 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P> Properties for Services<
 }
 
 impl<M: Machine + Clone, R: Memory, E: StockEntries, P> Services<M, R, E, P> {
-    pub fn publish_scaled_selection(&mut self, selection: SelectionPublication) { self.selection_publication = selection; }
     pub(crate) fn selection_mode(&mut self, record: RecordHandle) -> u32 {
         if self.entries.header_byte(record, SharedHeaderByte::At63) != 1 {
             return u32::from(self.entries.header_byte(record, SharedHeaderByte::At31));
@@ -104,7 +97,7 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P> Geometry for Services<M,
     fn alternate(&mut self) -> bool { self.search.configuration.controller_flag(ControllerFlag::Second) }
     fn lens_follows(&mut self) -> bool { configuration::shared::word(self) == 1 }
     fn reset_selection(&mut self) {
-        let mut library = Library { machine: &mut self.machine, records: &mut self.records, selection: &mut self.selection_publication };
+        let mut library = Library { machine: &mut self.machine, records: &mut self.records };
         self.search.configuration.reset_histories(&mut library);
     }
 }

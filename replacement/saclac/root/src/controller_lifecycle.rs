@@ -9,6 +9,9 @@ use xm1_saclac_profile_records::{stock::shared, Memory, StockEntries};
 use xm1_saclac_shared::{lens::LensNotices, stock::{Argument::{Buffer, Word}, Machine}};
 use crate::{geometry::GeometryBindings, record_contexts::{apply_trigger, Contexts}, services::Services, stock::geometry::Memory as GeometryMemory};
 
+/// The power driver's word: 2 when live view resumes.
+const STARTUP: u32 = 0x95_4dcc;
+
 type Geometry<M, P, I, T> = ProfileGeometry<GeometryMemory<M>, GeometryBindings<M, P, I>, T>;
 
 /// The incoming command remains borrowed until all of its service publications finish.
@@ -23,8 +26,11 @@ pub struct Lifecycle<'a, M, R, E, P, I, T> {
 impl<M: Machine + Clone, R: Memory, E: StockEntries, P: ImageProcessor, I: Isp, T: Tables>
     Lifecycle<'_, M, R, E, P, I, T> {
     pub fn startup(&self) -> Startup {
-        if self.services.borrow().machine.read_u32(0x95_4dcc) == 2 { Startup::ResumeLive } else { Startup::Normal }
+        if self.services.borrow().machine.read_u32(STARTUP) == 2 { Startup::ResumeLive } else { Startup::Normal }
     }
+
+    /// 0xf01cbc.
+    pub fn startup_used(&mut self) { self.services.borrow_mut().machine.write_u32(STARTUP, 0); }
 
     /// f14668 resets the shared registry only outside ResumeLive, but always drops its cache.
     pub fn initialize_contexts(&mut self, contexts: &mut Contexts) {

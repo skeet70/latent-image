@@ -1,10 +1,13 @@
 use xm1_saclac_profile_records::stock::shared::{group_27, group_33};
 
+use xm1_saclac_interface::calc::SharedAddress;
+
 use super::fakes::Scenery;
 use super::{Mode, Recognition, Scene, SceneFlags, SceneRecognition};
 use crate::exposure::fakes::handle;
-use crate::exposure::ports::Property;
+use crate::exposure::ports::{Property, StockMemory as _};
 use crate::stock::property::level_step;
+use crate::stock::scene_recognition as stock;
 
 const LENS: u32 = 4;
 const STEP: u32 = 6;
@@ -42,6 +45,16 @@ fn live_levels_are_measured_against_the_lens() {
     assert_eq!((features.level, features.upper_level, features.lower_level), (128, 123, 63));
     assert_eq!((features.primary_level, features.alternate_level, features.third_level), (35, 36, 32));
     assert_eq!((features.reference, features.state, features.position), (LENS, STEP, 12));
+}
+
+#[test]
+fn a_live_query_leaves_its_offsets_for_the_statistics_task() {
+    let mut scenery = live_scenery();
+    scenery.world.property_word(level_step(stock::LIVE_LEVEL_STEP), 40);
+    scenery.world.set_shared(&group_27::AT_0712, -3);
+    SceneRecognition::new().query_frame(&mut scenery, handle(), Mode::Live);
+    let mut word = |at| scenery.world.read_u16(SharedAddress(at)) as i16;
+    assert_eq!([word(0x016c_ba90), word(0x016c_ba92)], [40, -3]);
 }
 
 #[test]
