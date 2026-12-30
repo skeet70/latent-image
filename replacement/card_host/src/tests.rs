@@ -4,7 +4,7 @@ const SECTOR: usize = 512;
 const MEMORY: u32 = 0x4000_0000;
 const MEMORY_BYTES: usize = 0x1_0000;
 const BOUNCE: Address = Address(MEMORY + 0xf000);
-const CARD_ADDRESS: u32 = 0x1234_0000;
+const CARD_ADDRESS: u16 = 0x1234;
 const CARD_SECTORS: u32 = 64;
 const READY: u32 = 0x900;
 const DATA_CRC: u16 = 1 << 5;
@@ -15,9 +15,17 @@ enum Fault {
     NoInterrupt,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Store {
+    Half(Half, u16),
+    Word(Word, u32),
+}
+
 /// A card behind a controller that stops SDMA at every 4 KiB boundary until its address is stored again.
 struct Camera {
+    memory_at: u32,
     memory: Vec<u8>,
+    stores: Vec<Store>,
     card: Vec<u8>,
     byte_addressed: bool,
     registers: [u16; 0x20],
@@ -30,6 +38,7 @@ struct Camera {
     errors: u16,
     event: Option<u16>,
     pending: Option<Transfer>,
+    incidents: Vec<Incident>,
 }
 
 struct Transfer {
@@ -42,7 +51,9 @@ struct Transfer {
 impl Camera {
     fn new() -> Self {
         Camera {
+            memory_at: MEMORY,
             memory: vec![0xee; MEMORY_BYTES],
+            stores: Vec::new(),
             card: (0..CARD_SECTORS as usize * SECTOR).map(|at| (at / SECTOR * 7 + at % 251) as u8).collect(),
             byte_addressed: false,
             registers: [0; 0x20],
@@ -55,6 +66,7 @@ impl Camera {
             errors: 0,
             event: None,
             pending: None,
+            incidents: Vec::new(),
         }
     }
 
@@ -68,7 +80,7 @@ impl Camera {
     }
 
     fn bytes(&self, at: Address, sectors: usize) -> &[u8] {
-        let at = (at.0 - MEMORY) as usize;
+        let at = (at.0 - self.memory_at) as usize;
         &self.memory[at..at + sectors * SECTOR]
     }
 
@@ -96,7 +108,7 @@ impl Camera {
                 self.raise(2, 0);
             }
             0x0d1a_0000 => {
-                assert_eq!(argument, CARD_ADDRESS);
+                assert_eq!(argument, u32::from(CARD_ADDRESS) << 16);
                 let busy = self.busy_answers > 0;
                 self.busy_answers = self.busy_answers.saturating_sub(1);
                 self.answer(if busy { 0xe00 } else { READY });
@@ -110,7 +122,7 @@ impl Camera {
                     Some(Fault::DataCrc) => self.raise(0x8000, DATA_CRC),
                     Some(Fault::NoInterrupt) => {}
                     None => {
-                        let memory_at = (u32::from(self.registers[0]) | u32::from(self.registers[1]) << 16) - MEMORY;
+                        let memory_at = (u32::from(self.registers[0]) | u32::from(self.registers[1]) << 16) - self.memory_at;
                         assert_eq!(self.registers[2] & 0xfff, 512);
                         self.pending = Some(Transfer {
                             card_at: argument as usize * if self.byte_addressed { 1 } else { SECTOR },
@@ -135,7 +147,7 @@ impl Camera {
             transfer.memory_at += length;
             transfer.left -= length;
             transfer.resumed = false;
-            let next = MEMORY + transfer.memory_at as u32;
+            let next = self.memory_at + transfer.memory_at as u32;
             self.registers[0] = next as u16;
             self.registers[1] = (next >> 16) as u16;
             self.registers[3] = transfer.left.div_ceil(SECTOR) as u16;
@@ -154,6 +166,7 @@ impl Registers for Camera {
         self.registers[register as usize / 2]
     }
     fn set_half(&mut self, register: Half, value: u16) {
+        self.stores.push(Store::Half(register, value));
         let slot = &mut self.registers[register as usize / 2];
         match register {
             Half::Status | Half::Errors => *slot &= !value,
@@ -166,6 +179,7 @@ impl Registers for Camera {
         u32::from(self.registers[at]) | u32::from(self.registers[at + 1]) << 16
     }
     fn set_word(&mut self, register: Word, value: u32) {
+        self.stores.push(Store::Word(register, value));
         let at = register as usize / 2;
         self.registers[at] = value as u16;
         self.registers[at + 1] = (value >> 16) as u16;
@@ -210,23 +224,27 @@ impl Platform for Camera {
     fn usable(&mut self) -> bool {
         self.powered
     }
-    fn card_address(&mut self) -> u32 {
-        CARD_ADDRESS
+    fn card_address(&mut self) -> CardAddress {
+        CardAddress(CARD_ADDRESS)
     }
     fn capacity(&mut self) -> SectorCount {
-        SectorCount(CARD_SECTORS)
+        SectorCount((self.card.len() / SECTOR) as u32)
     }
     fn bounce(&mut self) -> Address {
         BOUNCE
     }
     fn copy_sector(&mut self, to: Address, from: Address) {
-        let (to, from) = ((to.0 - MEMORY) as usize, (from.0 - MEMORY) as usize);
+        let (to, from) = ((to.0 - self.memory_at) as usize, (from.0 - self.memory_at) as usize);
         self.memory.copy_within(from..from + SECTOR, to);
     }
     fn clean_invalidate_cache(&mut self) {}
     fn sleep(&mut self, _: Ticks) {}
+    fn delay(&mut self, _: Ticks) {}
     fn clock(&mut self, clock: CardClock) {
         self.clocked = clock == CardClock::Selected;
+    }
+    fn record(&mut self, incident: Incident) {
+        self.incidents.push(incident);
     }
 }
 
@@ -270,11 +288,12 @@ fn a_range_past_the_last_sector_is_refused_without_a_transfer() {
 
 #[test]
 fn a_passing_fault_is_retried_to_the_right_bytes() {
-    for fault in [Fault::DataCrc, Fault::NoInterrupt] {
+    for (fault, failure) in [(Fault::DataCrc, CommandFailed::Reported(DATA_CRC)), (Fault::NoInterrupt, CommandFailed::Silent)] {
         let mut camera = Camera::new();
         camera.faults = vec![fault, fault];
         assert_eq!(camera.read(3, 4, Address(MEMORY)), Ok(()));
         assert_eq!(camera.bytes(Address(MEMORY), 4), camera.sectors(3, 4));
+        assert_eq!(camera.incidents, [Incident::Failed(failure); 2]);
     }
 }
 
@@ -285,6 +304,7 @@ fn four_failed_transfers_are_an_error_although_the_card_answers_ready() {
     camera.faults = vec![Fault::DataCrc; 4];
     assert_eq!(camera.read(3, 4, Address(MEMORY)), Err(ReadError::Transfer));
     assert!(!camera.clocked);
+    assert_eq!(camera.incidents.iter().filter(|incident| **incident == Incident::RefusedWhileReady).count(), 1);
 }
 
 #[test]
@@ -301,4 +321,60 @@ fn a_device_without_power_is_an_error() {
     let mut camera = Camera::new();
     camera.powered = false;
     assert_eq!(camera.read(0, 1, Address(MEMORY)), Err(ReadError::Transfer));
+}
+
+/// Stock's stores to the controller for one read of 16 sectors at 0x850 to 0x42183e08, recorded in the emulator on PLAY,
+/// without the clock's.
+const STOCK_READ: [Store; 40] = [
+    Store::Half(Half::Status, 0xffff),
+    Store::Half(Half::StatusEnable, 0xee01),
+    Store::Half(Half::StatusSignal, 0xee01),
+    Store::Half(Half::ErrorSignal, 0x17ff),
+    Store::Half(Half::Errors, 0xffff),
+    Store::Half(Half::ErrorEnable, 0xffff),
+    Store::Half(Half::ArgumentLow, 0x0),
+    Store::Half(Half::ArgumentHigh, 0x1234),
+    Store::Word(Word::Command, 0xd1a0000),
+    Store::Half(Half::Status, 0x1),
+    Store::Half(Half::Status, 0xffff),
+    Store::Half(Half::StatusEnable, 0x0),
+    Store::Half(Half::Errors, 0xffff),
+    Store::Half(Half::ErrorEnable, 0x0),
+    Store::Half(Half::StatusSignal, 0x0),
+    Store::Half(Half::ErrorSignal, 0x0),
+    Store::Half(Half::BlockCount, 0x10),
+    Store::Half(Half::BlockSize, 0x200),
+    Store::Half(Half::HostControl, 0xfc2),
+    Store::Word(Word::DmaAddress, 0x42183e08),
+    Store::Half(Half::Status, 0xffff),
+    Store::Half(Half::StatusEnable, 0xee0a),
+    Store::Half(Half::StatusSignal, 0xee0a),
+    Store::Half(Half::ErrorSignal, 0x17ff),
+    Store::Half(Half::Errors, 0xffff),
+    Store::Half(Half::ErrorEnable, 0xffff),
+    Store::Half(Half::ArgumentLow, 0x850),
+    Store::Half(Half::ArgumentHigh, 0x0),
+    Store::Word(Word::Command, 0x123a0037),
+    Store::Half(Half::Status, 0x9),
+    Store::Word(Word::DmaAddress, 0x42184000),
+    Store::Half(Half::Status, 0x9),
+    Store::Word(Word::DmaAddress, 0x42185000),
+    Store::Half(Half::Status, 0x3),
+    Store::Half(Half::Status, 0xffff),
+    Store::Half(Half::StatusEnable, 0x0),
+    Store::Half(Half::Errors, 0xffff),
+    Store::Half(Half::ErrorEnable, 0x0),
+    Store::Half(Half::StatusSignal, 0x0),
+    Store::Half(Half::ErrorSignal, 0x0),
+];
+
+#[test]
+fn a_dma_read_makes_stocks_register_stores() {
+    let mut camera = Camera::new();
+    camera.memory_at = 0x4218_0000;
+    camera.card = vec![0x5a; 0x860 * SECTOR];
+    camera.registers[Half::HostControl as usize / 2] = 0xfc2;
+    camera.registers[Half::BlockSize as usize / 2] = 0x200;
+    assert_eq!(camera.read(0x850, 16, Address(0x4218_3e08)), Ok(()));
+    assert_eq!(camera.stores, STOCK_READ);
 }

@@ -411,6 +411,7 @@ _IN_PLACE_UNITS = [
     "//replacement/playback_actor:playback-actor-image.elf",
     "//replacement/property_service:property-service-public-image.elf",
     "//replacement/record_store_carrier:record-store-image.elf",
+    "//replacement/card_host:card-read-image.elf",
 ]
 
 haskell_test(

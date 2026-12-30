@@ -3028,6 +3028,23 @@ stageColdRecords datPath analysis prefix bootPath sysPath twinPath = do
   stageInPlace "cold-record-store-sd.json" (("linked_sha256" .= sha linked) : placedFields placed)
     (placeUnreferenced (Settings.recordReferences stock) placed) bootPath sysPath twinPath
 
+-- | Places the owned SD sector read. The report declares its extents retired and the code in them occupied.
+stageColdCardRead :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdCardRead datPath analysis elfPath bootPath sysPath twinPath = do
+  refuseControlParent bootPath
+  (_, stock) <- settingsStock datPath analysis
+  input <- H.readRegular 0x100000 elfPath
+  elf <- checked (E.parseElf input)
+  (placed, occupied) <- checked (InPlace.cardReadPlaced (Settings.stockImage4 stock) elf)
+  stageColdChanges "cold-card-read-sd.json" TwinKeepsParent
+    [ "elf_sha256" .= sha input
+    , "runs" .= [object ["name" .= ("card-read" :: String), "start" .= low, "end" .= high] | (low, high) <- InPlace.cardReadExtents] ]
+    (\parent -> do
+      changes <- placeUnreferenced (Settings.cardReadReferences stock) placed parent
+      Guards.guardsHeld (InPlace.applyChanges parent changes)
+      pure (occupied, changes))
+    bootPath sysPath twinPath
+
 -- | Puts the relinked render unit over the old link. @oldPrefix@ and @newPrefix@ name `.bin`, `.symbols` and `.elf` files.
 stageColdRenderUpdate :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
 stageColdRenderUpdate datPath analysis oldPrefix newPrefix bootPath sysPath twinPath = do
@@ -3684,6 +3701,7 @@ main = getArgs >>= \args -> case args of
   ["cold-property", dat, analysis, prefix, parentBoot, parentSys, twin] -> stageColdProperty dat analysis prefix parentBoot parentSys twin
   ["cold-record-store", dat, analysis, prefix, parentBoot, parentSys, twin] -> stageColdRecords dat analysis prefix parentBoot parentSys twin
   ["cold-render-update", dat, analysis, old, new, parentBoot, parentSys, twin] -> stageColdRenderUpdate dat analysis old new parentBoot parentSys twin
+  ["cold-card-read", dat, analysis, elf, parentBoot, parentSys, twin] -> stageColdCardRead dat analysis elf parentBoot parentSys twin
   ["all-stock", image4, plain, unit, twin] -> writeAllStock image4 plain unit twin
   ["cold-loader", parentBoot, parentSys, prefix] -> stageColdLoader parentBoot parentSys prefix
   ["cold-root-image", "soak", parentBoot, parentSys, prefix] -> stageColdRootImage RootImage.Soak RootImage.RestoringExit parentBoot parentSys prefix

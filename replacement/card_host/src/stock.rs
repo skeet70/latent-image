@@ -1,11 +1,12 @@
 //! The camera's side of the sector read: controller registers, stock driver words and services.
 
 use crate::sectors::{
-    self, Address, Addressing, CardClock, CommandFailed, Half, Notify, Platform, Read, Registers, Sector, SectorCount, Ticks, Wait,
-    Word,
+    self, Address, Addressing, CardAddress, CardClock, CommandFailed, Half, Incident, Notify, Platform, Read, Registers, Sector, SectorCount, Ticks,
+    Wait, Word,
 };
 use core::mem::MaybeUninit;
 use core::ptr::{read_volatile, write_volatile};
+use xm1_trace_wire::{card_reads, display_progress};
 
 const CONTROLLER: u32 = 0xfff5_0000;
 /// 0x64e918's table maps this resource to interrupt line 78, priority 12.
@@ -20,6 +21,7 @@ const CAPACITY: u32 = 0x95_7058;
 const ERRORS: u32 = 0x97_4308;
 const BOUNCE: u32 = 0x95_5dcc;
 const CARD_ADDRESS: u32 = 0x91_654c;
+const INCIDENTS: u32 = display_progress::ALIAS | (display_progress::BASE + display_progress::CARD_READS);
 
 extern "C" {
     fn card_current_task() -> u32;
@@ -31,6 +33,7 @@ extern "C" {
     fn card_clean_invalidate_cache(address: u32, length: u32);
     fn card_copy(to: u32, from: u32, length: u32);
     fn card_sleep(ticks: u32);
+    fn card_delay(ticks: u32) -> u32;
     fn card_clock(selection: u32);
 }
 
@@ -102,11 +105,11 @@ impl Platform for Camera {
         let mut token = MaybeUninit::<u32>::uninit();
         match unsafe { card_attach_interrupt(INTERRUPT, xm1_card_interrupt, token.as_mut_ptr()) } {
             0 => Ok(unsafe { token.assume_init() }),
-            _ => Err(CommandFailed),
+            _ => Err(CommandFailed::Unusable),
         }
     }
     fn disconnect(&mut self, token: u32) -> Result<(), CommandFailed> {
-        if unsafe { card_detach_interrupt(token) } == 0 { Ok(()) } else { Err(CommandFailed) }
+        if unsafe { card_detach_interrupt(token) } == 0 { Ok(()) } else { Err(CommandFailed::Unusable) }
     }
     fn wait(&mut self, timeout: Ticks) -> Wait {
         let mut events = 0;
@@ -121,8 +124,8 @@ impl Platform for Camera {
     fn usable(&mut self) -> bool {
         unsafe { read_volatile(POWERED as *const u8) != 0 && load(ABORT) == 0 }
     }
-    fn card_address(&mut self) -> u32 {
-        load(CARD_ADDRESS)
+    fn card_address(&mut self) -> CardAddress {
+        CardAddress(load(CARD_ADDRESS) as u16)
     }
     fn capacity(&mut self) -> SectorCount {
         SectorCount(load(CAPACITY))
@@ -139,6 +142,9 @@ impl Platform for Camera {
     fn sleep(&mut self, time: Ticks) {
         unsafe { card_sleep(time.0) }
     }
+    fn delay(&mut self, time: Ticks) {
+        unsafe { card_delay(time.0) };
+    }
     fn clock(&mut self, clock: CardClock) {
         let selection = match clock {
             CardClock::Off => 0,
@@ -146,6 +152,22 @@ impl Platform for Camera {
         };
         unsafe { card_clock(selection) }
     }
+    fn record(&mut self, incident: Incident) {
+        count(incident)
+    }
+}
+
+#[inline(never)]
+#[link_section = ".text.card_incidents"]
+fn count(incident: Incident) {
+    let before = load(INCIDENTS);
+    store(INCIDENTS, match incident {
+        Incident::Failed(CommandFailed::Unusable) => return,
+        Incident::Failed(CommandFailed::Silent) => card_reads::silent(before),
+        Incident::Failed(CommandFailed::Reported(errors)) => card_reads::reported(before, errors),
+        Incident::RefusedWhileReady => card_reads::refused(before),
+        Incident::NeverReady => card_reads::never_ready(before),
+    });
 }
 
 extern "C" fn xm1_card_interrupt() {
@@ -155,6 +177,7 @@ extern "C" fn xm1_card_interrupt() {
 /// Entered at 0x6f4910 by 0x6fa278. Returns 0, or 6 or 11 as stock does.
 #[no_mangle]
 pub extern "C" fn xm1_card_read(first: u32, count: u32, buffer: u32, selection: u32, sector_addressed: u32) -> u32 {
+    store(INCIDENTS, card_reads::entered(load(INCIDENTS)));
     let request = Read {
         first: Sector(first),
         count: SectorCount(count),

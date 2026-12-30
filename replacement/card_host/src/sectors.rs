@@ -9,9 +9,13 @@ pub struct SectorCount(pub u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Address(pub u32);
 
-/// The unit of 0x7243a8's timeout and 0x6ee51c's delay.
+/// The unit of 0x7243a8's timeout and of both delays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ticks(pub u32);
+
+/// The address the card published, which CMD13 carries in its argument's high half.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CardAddress(pub u16);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -58,7 +62,23 @@ pub enum Wait {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CommandFailed;
+pub enum CommandFailed {
+    /// The device lost power, an abort was requested or the interrupt could not be routed.
+    Unusable,
+    /// No interrupt before the timeout.
+    Silent,
+    /// An error interrupt or an error response, with the controller's error status.
+    Reported(u16),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Incident {
+    Failed(CommandFailed),
+    /// The card answered ready after the last failed try; stock reports this read as good.
+    RefusedWhileReady,
+    /// The card did not answer ready before, between or after transfers.
+    NeverReady,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CardClock {
@@ -75,13 +95,17 @@ pub trait Platform: Registers {
     fn latched_errors(&mut self) -> u16;
     /// False once the device lost power or an abort was requested.
     fn usable(&mut self) -> bool;
-    fn card_address(&mut self) -> u32;
+    fn card_address(&mut self) -> CardAddress;
     fn capacity(&mut self) -> SectorCount;
     fn bounce(&mut self) -> Address;
     fn copy_sector(&mut self, to: Address, from: Address);
     fn clean_invalidate_cache(&mut self);
+    /// The driver's delay 0x6ee51c.
     fn sleep(&mut self, time: Ticks);
+    /// The kernel's delay 0x723ce8.
+    fn delay(&mut self, time: Ticks);
     fn clock(&mut self, clock: CardClock);
+    fn record(&mut self, incident: Incident);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,7 +137,7 @@ const TRANSFER_COMPLETE: u16 = 1 << 1;
 const DMA_BOUNDARY: u16 = 1 << 3;
 const ERROR_SUMMARY: u16 = 1 << 15;
 const RESERVED_STATUS: u16 = 0xee00;
-const CHECKED_ERRORS: u16 = 0x17ff;
+const SIGNALLED_ERRORS: u16 = 0x17ff;
 
 const RESET_ALL: u16 = 1 << 8;
 const RESET_COMMAND: u16 = 1 << 9;
@@ -146,13 +170,14 @@ impl Command {
 }
 
 /// An R1 response without error bits.
+#[derive(Clone, Copy)]
 struct CardStatus(u32);
 
 impl CardStatus {
     const ERRORS: u32 = 0x7ff9_8008;
 
     fn parse(response: u32) -> Result<Self, CommandFailed> {
-        if response & Self::ERRORS == 0 { Ok(Self(response)) } else { Err(CommandFailed) }
+        if response & Self::ERRORS == 0 { Ok(Self(response)) } else { Err(CommandFailed::Reported(0)) }
     }
 
     fn ready(&self) -> bool {
@@ -190,25 +215,37 @@ pub fn interrupt(host: &mut impl Notify) {
     host.notify(status);
 }
 
-fn set_interrupts(host: &mut impl Platform, status: u16, signalled_errors: u16) {
+fn open_interrupts(host: &mut impl Platform, status: u16) {
     host.set_half(Half::Status, u16::MAX);
     host.set_half(Half::StatusEnable, status);
     host.set_half(Half::StatusSignal, status);
-    host.set_half(Half::ErrorSignal, signalled_errors);
+    host.set_half(Half::ErrorSignal, SIGNALLED_ERRORS);
     host.set_half(Half::Errors, u16::MAX);
-    host.set_half(Half::ErrorEnable, if signalled_errors == 0 { 0 } else { u16::MAX });
+    host.set_half(Half::ErrorEnable, u16::MAX);
+}
+
+fn close_interrupts(host: &mut impl Platform) {
+    host.set_half(Half::Status, u16::MAX);
+    host.set_half(Half::StatusEnable, 0);
+    host.set_half(Half::Errors, u16::MAX);
+    host.set_half(Half::ErrorEnable, 0);
+    host.set_half(Half::StatusSignal, 0);
+    host.set_half(Half::ErrorSignal, 0);
 }
 
 fn issue(host: &mut impl Platform, command: Command, argument: u32) -> Result<CardStatus, CommandFailed> {
     if !host.usable() {
-        return Err(CommandFailed);
+        return Err(CommandFailed::Unusable);
     }
     host.set_half(Half::ArgumentLow, argument as u16);
     host.set_half(Half::ArgumentHigh, (argument >> 16) as u16);
     host.set_word(Word::Command, command as u32);
-    let Wait::Status(status) = host.wait(command.timeout()) else { return Err(CommandFailed) };
-    if status & command.completion() == 0 || host.latched_errors() & CHECKED_ERRORS != 0 || !host.usable() {
-        return Err(CommandFailed);
+    let Wait::Status(status) = host.wait(command.timeout()) else { return Err(CommandFailed::Silent) };
+    if !host.usable() {
+        return Err(CommandFailed::Unusable);
+    }
+    if status & ERROR_SUMMARY != 0 || status & command.completion() == 0 {
+        return Err(CommandFailed::Reported(host.latched_errors()));
     }
     let response = u32::from(host.half(Half::ResponseHigh)) << 16 | u32::from(host.half(Half::ResponseLow));
     CardStatus::parse(response)
@@ -216,28 +253,33 @@ fn issue(host: &mut impl Platform, command: Command, argument: u32) -> Result<Ca
 
 fn execute(host: &mut impl Platform, command: Command, argument: u32) -> Result<CardStatus, CommandFailed> {
     let route = host.connect()?;
-    set_interrupts(host, RESERVED_STATUS | command.completion(), CHECKED_ERRORS);
+    open_interrupts(host, RESERVED_STATUS | command.completion());
     let outcome = issue(host, command, argument);
-    set_interrupts(host, 0, 0);
+    close_interrupts(host);
     host.disconnect(route)?;
     outcome
 }
 
-fn stop(host: &mut impl Platform) {
-    let _ = execute(host, Command::Stop, 0);
+fn stop(host: &mut impl Platform) -> Option<CardStatus> {
+    execute(host, Command::Stop, 0).ok()
 }
 
-fn await_ready(host: &mut impl Platform, tries: u32) -> Result<(), CommandFailed> {
+/// `answer`, the last command's response, takes the place of the first CMD13.
+fn await_ready(host: &mut impl Platform, tries: u32, answer: Option<CardStatus>) -> Result<(), Incident> {
+    let mut answer = answer;
     for attempt in 0..tries {
+        let status = answer.take().or_else(|| {
+            let CardAddress(card) = host.card_address();
+            execute(host, Command::SendStatus, u32::from(card) << 16).ok()
+        });
+        if status.is_some_and(|status| status.ready()) {
+            return Ok(());
+        }
         if attempt != 0 {
             host.sleep(Ticks(1));
         }
-        let card = host.card_address();
-        if execute(host, Command::SendStatus, card).is_ok_and(|status| status.ready()) {
-            return Ok(());
-        }
     }
-    Err(CommandFailed)
+    Err(Incident::NeverReady)
 }
 
 fn reset(host: &mut impl Platform, line: u16) {
@@ -252,13 +294,13 @@ fn reset(host: &mut impl Platform, line: u16) {
     }
 }
 
-fn settle(host: &mut impl Platform) -> Result<(), CommandFailed> {
+fn settle(host: &mut impl Platform) -> Result<(), Incident> {
     const ROUNDS: u32 = 10;
     const CONSECUTIVE: u32 = 5;
     let mut ready = 0;
     for _ in 0..ROUNDS {
-        stop(host);
-        if await_ready(host, 100).is_ok() {
+        let answer = stop(host);
+        if await_ready(host, 100, answer).is_ok() {
             ready += 1;
             if ready == CONSECUTIVE {
                 return Ok(());
@@ -266,14 +308,15 @@ fn settle(host: &mut impl Platform) -> Result<(), CommandFailed> {
         } else {
             reset(host, RESET_COMMAND);
             reset(host, RESET_DATA);
+            host.sleep(Ticks(1));
             ready = 0;
         }
     }
-    Err(CommandFailed)
+    Err(Incident::NeverReady)
 }
 
 /// The block count register holds [`LONGEST_TRANSFER`] as 0.
-fn transfer(host: &mut impl Platform, argument: u32, count: SectorCount, to: Address) -> Result<(), CommandFailed> {
+fn transfer(host: &mut impl Platform, argument: u32, count: SectorCount, to: Address) -> Option<CardStatus> {
     const BLOCK_SIZE: u16 = 0xfff;
     const DMA_SELECT: u16 = 3 << 3;
     host.set_half(Half::BlockCount, count.0 as u16);
@@ -283,30 +326,42 @@ fn transfer(host: &mut impl Platform, argument: u32, count: SectorCount, to: Add
     host.set_half(Half::HostControl, control & !DMA_SELECT);
     host.set_word(Word::DmaAddress, to.0);
     host.clean_invalidate_cache();
-    execute(host, Command::ReadSectors, argument).map(drop)
-}
-
-fn transfer_with_retries(host: &mut impl Platform, argument: u32, count: SectorCount, to: Address) -> Result<(), CommandFailed> {
-    const RETRIES: u32 = 3;
-    if transfer(host, argument, count, to).is_ok() {
-        return Ok(());
-    }
-    settle(host)?;
-    for _ in 0..RETRIES {
-        host.sleep(Ticks(50));
-        if transfer(host, argument, count, to).is_ok() {
-            return Ok(());
+    match execute(host, Command::ReadSectors, argument) {
+        Ok(status) => Some(status),
+        Err(failure) => {
+            host.record(Incident::Failed(failure));
+            None
         }
-        stop(host);
-        let _ = await_ready(host, 100);
     }
-    Err(CommandFailed)
 }
 
-fn read_all(host: &mut impl Platform, request: Read) -> Result<(), CommandFailed> {
-    const READY_BEFORE: u32 = 3;
+fn transfer_with_retries(host: &mut impl Platform, argument: u32, count: SectorCount, to: Address) -> Result<(), Incident> {
+    const RETRIES: u32 = 3;
     const READY_AFTER: u32 = 4000;
-    await_ready(host, READY_BEFORE)?;
+    let mut answer = transfer(host, argument, count, to);
+    if answer.is_none() {
+        settle(host)?;
+        let mut settled = Err(Incident::NeverReady);
+        for _ in 0..RETRIES {
+            host.delay(Ticks(50));
+            answer = transfer(host, argument, count, to);
+            if answer.is_some() {
+                break;
+            }
+            let stopped = stop(host);
+            settled = await_ready(host, 100, stopped);
+        }
+        if answer.is_none() {
+            settled?;
+            return Err(Incident::RefusedWhileReady);
+        }
+    }
+    await_ready(host, READY_AFTER, answer)
+}
+
+fn read_all(host: &mut impl Platform, request: Read) -> Result<(), Incident> {
+    const READY_BEFORE: u32 = 3;
+    await_ready(host, READY_BEFORE, None)?;
     let (mut done, mut to) = (0, request.buffer);
     while done < request.count.0 {
         let sector = request.first.0 + done;
@@ -317,12 +372,10 @@ fn read_all(host: &mut impl Platform, request: Read) -> Result<(), CommandFailed
         let count = if to.takes_dma() {
             let count = (request.count.0 - done).min(LONGEST_TRANSFER);
             transfer_with_retries(host, argument, SectorCount(count), to)?;
-            await_ready(host, READY_AFTER)?;
             count
         } else {
             let bounce = host.bounce();
             transfer_with_retries(host, argument, SectorCount(1), bounce)?;
-            await_ready(host, READY_AFTER)?;
             host.copy_sector(to, bounce);
             1
         };
@@ -338,9 +391,12 @@ pub fn read(host: &mut impl Platform, request: Read) -> Result<(), ReadError> {
     }
     host.clock(CardClock::Selected);
     let outcome = read_all(host, request);
-    if outcome.is_err() {
+    if let Err(incident) = outcome {
+        if host.usable() {
+            host.record(incident);
+        }
         stop(host);
     }
     host.clock(CardClock::Off);
-    outcome.map_err(|CommandFailed| ReadError::Transfer)
+    outcome.map_err(|_| ReadError::Transfer)
 }

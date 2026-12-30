@@ -352,6 +352,7 @@ stateJson block = object (
       , "wait_failures" .= at 0x30c, "drain" .= at 0x310 ]
   , "progress" .= progressJson ]
   ++ ["timer" .= timerJson | length block >= timerStateBytes `div` 4]
+  ++ ["card_reads" .= cardReadsJson | length block >= timerStateBytes `div` 4]
   ++ ["queue" .= queueJson | holds queueStateBytes]
   ++ ["semaphore" .= semaphoreJson | holds semaphoreStateBytes]
   ++ ["flag" .= flagJson | holds flagStateBytes]
@@ -554,6 +555,10 @@ stateJson block = object (
             [ "tick" .= tick, "ticks" .= (if tick == 0 then 0 else tick `div` 10 - 1), "base" .= base, "count" .= count
             , "high_water" .= highest, "head_expiry" .= expiry, "head_entry" .= hex entry, "head_callback" .= hex callback
             , "head_due_in" .= (if count == 0 then Nothing else Just (dueIn domain)) ] ]
+    -- `xm1_trace_wire::card_reads`.
+    cardReadsJson = let word = at 0x320 in object
+      [ "entered" .= (word `shiftR` 31 == 1), "refused_while_ready" .= ((word `shiftR` 28) .&. 7), "never_ready" .= ((word `shiftR` 24) .&. 15)
+      , "reported" .= ((word `shiftR` 18) .&. 63), "silent" .= ((word `shiftR` 12) .&. 63), "errors" .= hex (word .&. 0xfff) ]
     timerJson = object
       [ "a" .= domainJson 0, "b" .= domainJson 1, "task_pool_cursor" .= hex cursor
       , "causes" .= (causes :: [String]) ]

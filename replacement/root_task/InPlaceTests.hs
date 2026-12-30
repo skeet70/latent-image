@@ -61,9 +61,17 @@ main = do
   check "another spin is refused" (isLeft (serviceStops 20 (code [load, nop, yield, back1]) 12))
 
   getArgs >>= \units -> case units of
-    [numbering, playback, property, record] -> do
-      placed <- concat <$> mapM linkSpins [numbering, playback]
-      check ("numbering or playback spins: " ++ show placed) (null placed)
+    [numbering, playback, property, record, card] -> do
+      placed <- concat <$> mapM linkSpins [numbering, playback, card]
+      check ("numbering, playback or the sector read spins: " ++ show placed) (null placed)
+      read' <- B.readFile card >>= either fail pure . E.parseElf
+      (spans, occupied) <- either fail pure (cardReadPlaced (B.replicate 0x100000 0) read')
+      check "the sector read's code lies in its extents and traps fill the rest" (and
+        [ B.take 4 (B.drop (fromIntegral (at - placedStart s)) (placedOwned s)) == code [0xe7f0def0]
+        | s <- spans, at <- [placedStart s, placedStart s + 4 .. placedStart s + fromIntegral (B.length (placedOwned s)) - 4]
+        , not (any (\(low, high) -> low < at + 4 && at < high) occupied) ])
+      check "every extent of the sector read holds code" (and
+        [any (\(low, _) -> placedStart s == low) occupied | s <- spans])
       settings <- concat <$> mapM linkSpins [property, record]
       check ("the settings links spin elsewhere: " ++ show settings) (settings == settingsSpins)
-    _ -> fail "usage: in-place-tests NUMBERING PLAYBACK PROPERTY RECORD_STORE"
+    _ -> fail "usage: in-place-tests NUMBERING PLAYBACK PROPERTY RECORD_STORE CARD_READ"
