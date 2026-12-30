@@ -86,7 +86,6 @@ impl Bank {
 pub enum Battery {
     Full,
     TwoThirds,
-    OneThird,
     /// Red. An exhausted battery is a `Fault`.
     Low,
 }
@@ -109,6 +108,10 @@ pub enum Readiness {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FramesLeft(pub u16);
+
+impl FramesLeft {
+    pub const MOST: u16 = 9999;
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Focus {

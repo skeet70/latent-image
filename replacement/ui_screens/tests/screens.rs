@@ -134,6 +134,31 @@ fn stored_codes_read_as_the_menus_showed_them() {
     assert_eq!(FileKind::from_setting_code(2), Ok(FileKind::Jpeg { quality: JpegQuality::Fine, with_raw: true }));
 }
 
+/// The record of an emulated stock boot in S, whose screen showed 60 and ISO 200, with an aperture and an ISO put in.
+#[test]
+fn stocks_live_words_read_as_its_screen_shows_them() {
+    let live = LiveExposure { shutter: 6000, aperture: 350, deviation: -4, sensitivity: 200 };
+    assert_eq!(live.shutter(), ShutterSpeed::named("1/60"));
+    assert_eq!(live.aperture(), Aperture::named("F3.5"));
+    assert_eq!(live.deviation(), Stops::from_thirds(-4));
+    assert_eq!(live.sensitivity(), Iso::named("200"));
+    for (words, label) in [(-3000, "30\""), (-250, "2.5\""), (-100, "1\""), (130, "1/1.3"), (250, "1/2.5"), (400_000, "1/4000")] {
+        assert_eq!(LiveExposure { shutter: words, ..live }.shutter(), ShutterSpeed::named(label));
+    }
+    assert_eq!(LiveExposure { aperture: 380, ..live }.aperture(), Aperture::named("F4.0"));
+}
+
+#[test]
+fn a_live_word_outside_the_steps_shows_no_value() {
+    let live = LiveExposure { shutter: 0, aperture: 0, deviation: 7, sensitivity: 0 };
+    assert_eq!((live.shutter(), live.aperture(), live.deviation(), live.sensitivity()), (None, None, None, None));
+}
+
+#[test]
+fn frames_left_stop_at_four_digits() {
+    assert_eq!(FramesLeft::from_count(99_999), FramesLeft(9999));
+    assert_eq!(FramesLeft::from_count(412), FramesLeft(412));
+}
 #[test]
 fn the_control_screen_opens_on_the_bank_at_c_only() {
     let opened = |name: &str| {
