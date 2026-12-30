@@ -1,0 +1,178 @@
+{-# LANGUAGE OverloadedStrings #-}
+-- | witness-off-oracle RUNNER RECORD_1 OFF_PREFIX WORK RESULT
+--
+-- The switch-off path's linked runs against boot record 1's failure path (`0x1de8`, RECORD_1 the image's first 16 KiB). Both
+-- start with every known output on. The owned path must store the known outputs' idle levels, then stock's own stores but for
+-- the lamp's pin, and only then touch the pulse timers and the cleaning drive. With nothing armed its fault and tick entries
+-- reach their tails with no device store.
+module Main (main) where
+
+import Control.Monad (unless)
+import Data.Aeson (object, (.=))
+import Data.Bits (complement, shiftR, (.&.), (.|.))
+import qualified Data.ByteString as B
+import qualified Data.ByteString.Lazy as L
+import Data.List (isPrefixOf)
+import Data.Maybe (fromMaybe)
+import Data.Word (Word32)
+import Emulation.NativeObservation
+import Emulation.OwnedCase
+import FujiAF.JSON (encodeCanonical)
+import System.Directory (createDirectoryIfMissing)
+import System.Environment (getArgs)
+import System.Exit (die, exitFailure)
+import System.FilePath ((</>))
+
+data Entry = Stock | Fault | Tick | Panic | Test | Core1 deriving (Eq, Show)
+
+data Row = Row {rowEntry :: Entry, rowArmed :: [(Word32, Word32)]}
+
+data Images = Images {record1, entries, body :: B.ByteString}
+
+ga :: Word32 -> GuestAddress
+ga = GuestAddress . fromIntegral
+
+le :: [Word32] -> B.ByteString
+le = B.concat . map word32le
+
+rows :: [(String, Row)]
+rows =
+  [ ("fault-unarmed", Row Fault []), ("tick-unarmed", Row Tick []), ("panic-unarmed", Row Panic []), ("core1-unarmed", Row Core1 [])
+  , ("fault-shutter", Row Fault [(0, armed 2000)]), ("fault-cleaning", Row Fault [(3, armed 2000)]), ("panic-shutter", Row Panic [(0, armed 2000)])
+  , ("tick-before-due", Row Tick [(2, armed 1001)]), ("tick-due", Row Tick [(2, armed 1000)]), ("tick-damaged", Row Tick [(1, 5)])
+  , ("core1-shutter", Row Core1 [(0, armed 2000)]), ("test", Row Test []) ]
+  where armed tick = 0x80000000 .|. tick
+
+-- | Whether the entry goes on into the switch-off instead of returning.
+switches :: Row -> Bool
+switches (Row entry words') = case entry of
+  Stock -> False
+  Test -> True
+  Tick -> any (\(_, word') -> word' < 0x80000000 || word' .&. 0x3fffffff <= tickNow) words'
+  _ -> not (null words')
+
+tickNow, returnTo, stateBase :: Word32
+tickNow = 1000
+returnTo = 0x00981000
+stateBase = 0x40b20fc0
+
+-- | Every known output high and on its hardware function, as the worst state before the path.
+port :: Word32 -> B.ByteString
+port number = le [maybe 0 id (lookup number [(1, 0x6), (2, 0xc800), (3, 0xb0), (7, 0x33)]), 0xffff, 0xffff, 0x5555, 0x5555, 0, 0x55, 0] <> B.replicate 0x20 0
+
+spec :: Images -> String -> Row -> CaseSpec
+spec images label row =
+  CaseSpec
+    { caseId = label
+    , caseProvenance = "X-M1 1.50 boot record 1 at 0x1de8 and the linked switch-off path"
+    , caseExclusion = "one core; the other core's stop and the supply are not modelled"
+    , caseEntry = ga entry
+    , caseExit = ga returnTo
+    , caseRegions =
+        [ if stock then mkRegion (RegionId "record-1") (ga 0) (B.length (record1 images)) ReadExecute (record1 images)
+          else mkRegion (RegionId "entries") (ga 0xb28600) 0x200 ReadExecute (B.take 0x1f8 (entries images <> B.replicate 0x200 0) <> le [tail' 0xb287f8, tail' 0xb287fc])
+        , mkRegion (RegionId "return") (ga returnTo) 4 ReadExecute (le [0xe12fff1e])
+        , mkRegion (RegionId "ports") (ga 0xfff89000) 0x400 ReadWrite (B.concat (map port [0 .. 15]))
+        , mkRegion (RegionId "hold") (ga 0xfff88084) 4 ReadWrite (le [1])
+        , mkRegion (RegionId "stack") (ga (stackTop - 0x100)) 0x100 ReadWrite (B.replicate 0x100 0)
+        ]
+          ++ [ region | not stock, region <-
+                 [ mkRegion (RegionId "body") (ga 0xb27800) (B.length (body images)) ReadExecute (body images)
+                 , mkRegion (RegionId "state") (ga stateBase) 0x40 ReadWrite (le [fromMaybe 0 (lookup class' (rowArmed row)) | class' <- [0 .. 15]])
+                 , mkRegion (RegionId "tick-cell") (ga 0x400c0800) 4 ReadOnly (le [tickNow])
+                 , withCountingTimer 3750 30000 [] (mkRegion (RegionId "tick-timer") (ga 0xfff91000) 12 ReadOnly (le [0, 30000, 0x23]))
+                 , mkRegion (RegionId "timers") (ga 0xfffa9000) 4 ReadWrite (le [0])
+                 , mkRegion (RegionId "cleaning") (ga 0xfff10048) 4 ReadWrite (le [0x31])
+                 , mkRegion (RegionId "witness") (ga 0x40b20600) 0x100 ReadOnly (le [0x314e5457, 0, 1] <> B.replicate 0xf4 0)
+                 , mkRegion (RegionId "shot-state") (ga 0x016f83ac) 4 ReadOnly (le [0])
+                 , mkRegion (RegionId "vector-frame") (ga vectorFrame) 0x40 ReadOnly (B.replicate 0x3c 0 <> le [0x00721b10])
+                 , mkRegion (RegionId "lamp-stacks") (ga 0xb29c00) 0x400 ReadWrite (B.replicate 0x400 0) ] ]
+    , caseFunctions = if stock then [(ga 0x1de8, 0x1e4c - 0x1de8)] else [(ga 0xb27800, fromIntegral (B.length (body images))), (ga 0xb28600, 0x200)]
+    , caseInitial = initial
+    , caseExpectedStatus = if switches row then InstructionBudget else Returned
+    , caseExpectedRegisters = [(R4, value) | (R4, value) <- initial]
+    , caseExpectedMemory = []
+    , caseIgnoredMemory = []
+    , caseCp14Identity = Just (if rowEntry row == Core1 then 0x4004 else 0x4003)
+    , caseKernel = Just (KernelCase (InstructionLimit 200000) Nothing Nothing Nothing Nothing [] contexts Nothing (Just (ProvenanceRows 131072)))
+    }
+  where
+    stock = rowEntry row == Stock
+    entry = case rowEntry row of
+      Stock -> 0x1de8
+      Fault -> 0xb28600
+      Tick -> 0xb28604
+      Panic -> 0xb28608
+      Test -> 0xb2860c
+      Core1 -> 0xb28610
+    tail' at = 0xea000000 .|. ((returnTo - (at + 8)) `shiftR` 2 .&. 0xffffff)
+    contexts = either error id (mapM (uncurry mkStackContext) ([(ga (stackTop - 0x100), ga stackTop)] ++ [(ga low, ga (low + 0x200)) | not stock, low <- [0xb29c00, 0xb29e00]]))
+    initial = [(register, 0xa5a50000 + fromIntegral (fromEnum register)) | register <- [R2 .. R12]]
+      ++ [(R0, argument), (R1, vectorFrame), (Sp, stackTop), (Lr, returnTo), (Cpsr, 0x13)]
+
+argument, vectorFrame, stackTop :: Word32
+argument = 0x00b2abcc
+vectorFrame = 0x00983000
+stackTop = 0x00985000
+
+-- | The stores to devices, in order, without the lamp's own.
+deviceStores :: NativeObservation -> [(Word32, Word32)]
+deviceStores observation =
+  [ (fromIntegral at, fromIntegral value)
+  | OrderedWrite (Write (GuestAddress at) _) (WriteValue value) <- fromMaybe [] (nativeKernel observation >>= observedOrder)
+  , at >= 0xfff00000, not (at == 0xfff893c0 && (value == 0x40000 || value == 0x40004)) ]
+
+lampStores :: NativeObservation -> Int
+lampStores observation = length [() | OrderedWrite (Write (GuestAddress 0xfff893c0) _) (WriteValue value) <- fromMaybe [] (nativeKernel observation >>= observedOrder), value `elem` [0x40000, 0x40004]]
+
+-- | Stock's store without the lamp's pin.
+withoutLamp :: (Word32, Word32) -> (Word32, Word32)
+withoutLamp (at, value)
+  | at `elem` [0xfff893c0, 0xfff893c4, 0xfff893c8] = (at, value .&. complement 0x40000)
+  | at == 0xfff893cc = (at, value .&. complement 0x300000)
+  | otherwise = (at, value)
+
+idleStores :: [(Word32, Word32)]
+idleStores =
+  [ (0xfff89040, 0x00060000), (0xfff8904c, 0x003c0000), (0xfff890c0, 0x00b00000), (0xfff890cc, 0xcf000000), (0xfff891c0, 0x00330000)
+  , (0xfff891cc, 0x0f0f0000), (0xfff89080, 0x80000000), (0xfff89080, 0x40000000), (0xfff89080, 0x08000000) ]
+
+checks :: [(Word32, Word32)] -> Row -> NativeObservation -> [String]
+checks stock row subject
+  | not (switches row) =
+      ["device stores " ++ show stores | not (null stores)] ++ ["lamp stores" | lampStores subject /= 0]
+        ++ ["r0" | rowEntry row `elem` [Fault, Tick], registerValue subject R0 /= argument]
+        ++ ["r1" | rowEntry row == Fault, registerValue subject R1 /= vectorFrame]
+        ++ ["sp" | registerValue subject Sp /= stackTop] ++ ["the interrupt mask" | registerValue subject Cpsr .&. 0xff /= 0x13]
+  | otherwise =
+      ["the outputs, the ports or the hold differ from stock's" | not (wanted `isPrefixOf` stores)]
+        ++ ["the timers do not follow the hold" | take 1 (drop (length wanted) stores) /= [(0xfffa9000, 0x0fff0000)]]
+        ++ ["the cleaning drive" | any ((== 0xfff10048) . fst) stores /= (3 `elem` map fst (rowArmed row))]
+        ++ ["the lamp does not blink" | lampStores subject < 8]
+        ++ ["the claim is not core " ++ show core | claim `shiftR` 8 /= core + 1]
+  where
+    stores = deviceStores subject
+    wanted = idleStores ++ map withoutLamp stock
+    core = if rowEntry row == Core1 then 1 else 0
+    claim = readWordAt (fromMaybe B.empty (lookup (RegionId "state") (nativeMemory subject))) 0x14
+
+main :: IO ()
+main = do
+  args <- getArgs
+  (runner, record, prefix, work, result) <- case args of
+    [r, b, p, w, o] -> pure (r, b, p, w, o)
+    _ -> die "usage: witness-off-oracle RUNNER RECORD_1 OFF_PREFIX WORK RESULT"
+  images <- Images <$> B.readFile record <*> B.readFile (prefix ++ "-entries.bin") <*> B.readFile (prefix ++ "-body.bin")
+  createDirectoryIfMissing True work
+  stockBatch <- writeBatch (work </> "stock") [spec images "stock" (Row Stock [])]
+  ownedBatch <- writeBatch (work </> "owned") [spec images name row | (name, row) <- rows]
+  stock <- concatMap (deviceStores . snd) <$> loadObservedBatch runner stockBatch
+  unless (length stock == 16 * 6 + 1) (die ("stock's failure path made " ++ show (length stock) ++ " device stores"))
+  owned <- map snd <$> loadObservedBatch runner ownedBatch
+  let verdicts = [(name, checks stock row subject, subject) | ((name, row), subject) <- zip rows owned]
+      failed = [name | (name, _ : _, _) <- verdicts]
+  mapM_ (\(name, failures, _) -> putStrLn (name ++ ": " ++ if null failures then "holds" else show failures)) verdicts
+  createDirectoryIfMissing True result
+  L.writeFile (result </> "results.json") (L.fromStrict (encodeCanonical (object
+    ["holds" .= null failed, "rows" .= [object ["row" .= name, "failures" .= failures, "instructions" .= show (instructionCount (nativeInstructions subject))] | (name, failures, subject) <- verdicts]])))
+  unless (null failed) exitFailure

@@ -202,19 +202,23 @@ fn the_shutter_is_disarmed_once_its_shot_has_run_and_its_motors_stand() {
 }
 
 #[test]
-fn the_motors_reset_ends_with_its_watch_unless_one_still_runs() {
+fn the_motors_reset_is_watched_until_its_tick_and_then_until_they_stand() {
     let form = &forms::k::FORM;
-    for (levels, taken) in [(0, None), (0x0006, None), (0x0002, Some(Cause::Deadline))] {
-        let mut machine = machine();
-        machine.put(arm(state::MOTOR_RESET), state::ARMED_BIT | 1002);
-        machine.put(MOTOR_A_LEVELS, levels);
-        machine.put(TICK_CELL, 1001);
-        assert_eq!(off::tick(&mut machine, form), None);
-        assert_ne!(machine.get(arm(state::MOTOR_RESET)), 0);
-        machine.put(TICK_CELL, 1002);
-        assert_eq!(off::tick(&mut machine, form), taken, "{levels:#x}");
-        assert_eq!(machine.get(arm(state::MOTOR_RESET)) == 0, taken.is_none());
-    }
+    let word = arm(state::MOTOR_RESET);
+    let mut machine = machine();
+    machine.put(word, state::ARMED_BIT | 1002);
+    machine.put(TICK_CELL, 1001);
+    assert_eq!(off::tick(&mut machine, form), None);
+    assert_ne!(machine.get(word), 0);
+    machine.put(MOTOR_A_LEVELS, 0x0002);
+    machine.put(TICK_CELL, 1002);
+    assert_eq!(off::tick(&mut machine, form), None);
+    assert_ne!(machine.get(word), 0, "a motor still runs");
+    machine.put(MOTOR_A_LEVELS, 0x0006);
+    assert_eq!(off::tick(&mut machine, form), None);
+    assert_eq!(machine.get(word), 0);
+    machine.put(word, 5);
+    assert_eq!(off::tick(&mut machine, form), Some(Cause::Deadline), "a damaged word");
 }
 
 #[test]

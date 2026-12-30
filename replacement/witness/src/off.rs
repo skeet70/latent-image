@@ -47,7 +47,7 @@ mod step {
     pub const HOLD_AGAIN: u32 = 9;
     /// The outputs driven idle again, since a pad left open rests on the board alone.
     pub const DRIVE: u32 = 10;
-    pub const BLINK: u32 = 11;
+    pub const BLINK: u32 = DRIVE + 1;
 }
 
 pub const PADS: u32 = 0xfff8_9000;
@@ -306,7 +306,8 @@ pub fn tick<B: Bus>(bus: &mut B, form: &Form) -> Option<Cause> {
     }
     let mut class = 0;
     while class < state::CLASSES {
-        if due(bus.load32(STATE + state::ARMED + 4 * class), tick) {
+        let word = bus.load32(STATE + state::ARMED + 4 * class);
+        if due(word, tick) && !(class == state::MOTOR_RESET && word & state::ARMED_BIT != 0) {
             return Some(Cause::Deadline);
         }
         class += 1;

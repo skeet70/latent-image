@@ -873,8 +873,8 @@ pub mod switch_off_progress {
     pub const LENS: u32 = 1;
     pub const CHARGER: u32 = 2;
     pub const CLEANING: u32 = 3;
-    /// The shutter motors' reset at the start of live view. Its tick ends the watch: core 0's tick clears the word then, or
-    /// switches off if a motor still runs.
+    /// The shutter motors' reset at the start of live view. From its tick on, core 0's tick clears the word once both motors
+    /// stand. A later attempt stores a new tick over it.
     pub const MOTOR_RESET: u32 = 4;
     pub const CLASSES: u32 = 5;
     pub const ARMED_BIT: u32 = 1 << 31;

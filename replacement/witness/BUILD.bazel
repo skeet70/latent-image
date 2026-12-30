@@ -92,6 +92,18 @@ genrule(
     tools = ["@lab_llvm//:bin/llvm-objcopy"],
 )
 
+# The switch-off path's runs, each installed at its section's address (witness-off.ld).
+genrule(
+    name = "witness-off-runs",
+    srcs = [":witness-off.elf"],
+    outs = ["witness-off-%s.bin" % run for run in ["entries", "tails", "body"]],
+    cmd = " && ".join([
+        "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j .%s $(location :witness-off.elf) $(location witness-off-%s.bin)" % (run, run)
+        for run in ["entries", "tails", "body"]
+    ]),
+    tools = ["@lab_llvm//:bin/llvm-objcopy"],
+)
+
 # The Thumb probe takes nothing from the archive, which `xm1_rust_elf` requires.
 xm1_rust_elf(
     name = "thumb-probe",
@@ -235,6 +247,24 @@ haskell_binary(
         "//host:base",
         "//host:bytestring",
         "//host:containers",
+        "//host:directory",
+        "//host:filepath",
+        "//host:json",
+    ],
+)
+
+# witness-off-oracle RUNNER RECORD_1 OFF_PREFIX WORK RESULT: the switch-off path against boot record 1's failure path.
+haskell_binary(
+    name = "witness-off-oracle",
+    srcs = ["OffMain.hs"],
+    main_file = "OffMain.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        "//emulation:native-observation",
+        "//emulation:owned-case",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
         "//host:directory",
         "//host:filepath",
         "//host:json",
