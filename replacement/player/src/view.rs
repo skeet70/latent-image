@@ -5,12 +5,13 @@ use crate::border::{Frame, PixelPair, Sides};
 use crate::geometry::{place, Align, Aspect, Part, Picture, Placement, Scaling, Target};
 use crate::request::{EdgeCompletion, EdgePadding, Passes, ScaleRequest};
 use crate::zoom::PartShape;
+use crate::measure::MeasuredArea;
 use crate::{BusAddress, Orientation, Refusal, Rotation, Size};
 
 const BEFORE_TURN: BusAddress = BusAddress(0x4638_4c00);
 
-/// Stock's `0x0121df50` returns it for photos.
-const BLACK: PixelPair = PixelPair(0x8080_8080);
+/// Luma 0, as stock's `0x0121df50` returns it for kind 0.
+const BLACK: PixelPair = PixelPair(0x8080_0000);
 
 /// The outputs of stock's table at `0x0121c80c`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,11 +87,31 @@ const MOST_STEPS: usize = 5;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Drawing {
     steps: [Option<Step>; MOST_STEPS],
+    measured: Option<MeasuredArea>,
 }
 
 impl Drawing {
     pub fn steps(&self) -> impl Iterator<Item = Step> + '_ {
         self.steps.iter().flatten().copied()
+    }
+
+    /// `None` when only a part of the photo or a thumbnail is drawn.
+    pub const fn measured(&self) -> Option<MeasuredArea> {
+        self.measured
+    }
+
+    pub fn blank(display: Display, back: BusAddress) -> Self {
+        let (width, lines) = (u32::from(display.area().width), u32::from(display.lines()));
+        let frame = Frame {
+            picture_width: 0,
+            picture_height: 0,
+            borders: Sides { right: width, top: lines, ..Sides::default() },
+            padding: Sides::default(),
+            stride: width,
+            height: lines,
+            colour: BLACK,
+        };
+        Self { steps: [Some(Step::Frame { memory: back, frame }), None, None, None, None], measured: None }
     }
 
     pub fn single(picture: &Picture, source: Source, display: Display, orientation: Orientation, back: BusAddress) -> Result<Self, Refusal> {
@@ -129,7 +150,7 @@ impl Drawing {
             rotation: Rotation::None,
         };
         let [first, between, second] = scaling_steps(request)?;
-        Ok(Self { steps: [first, between, second, None, None] })
+        Ok(Self { steps: [first, between, second, None, None], measured: None })
     }
 
     fn placed(picture: &Picture, target: &Target, part: Option<Part>, back: BusAddress) -> Result<Self, Refusal> {
@@ -137,8 +158,9 @@ impl Drawing {
         let after = before.after_turn(target.orientation);
         let [first, between, second] = scaling_steps(request)?;
         let turn = (target.orientation != Orientation::Upright).then(|| Step::Turn(turn_request(&before, &after, target.orientation, back)));
-        let frame = Step::Frame { memory: back, frame: frame(&after) };
-        Ok(Self { steps: [first, between, second, turn, Some(frame)] })
+        let frame = Step::Frame { memory: target.address, frame: frame(&before) };
+        let measured = part.is_none().then(|| MeasuredArea::of(&after));
+        Ok(Self { steps: [first, between, second, Some(frame), turn], measured })
     }
 }
 
@@ -173,19 +195,19 @@ fn turn_request(before: &Placement, after: &Placement, orientation: Orientation,
     }
 }
 
-fn frame(after: &Placement) -> Frame {
+fn frame(placement: &Placement) -> Frame {
     Frame {
-        picture_width: after.picture.width.into(),
-        picture_height: after.picture.height.into(),
+        picture_width: placement.picture.width.into(),
+        picture_height: placement.picture.height.into(),
         borders: Sides {
-            left: after.borders.left.into(),
-            right: after.borders.right.into(),
-            top: after.borders.top.into(),
-            bottom: after.borders.bottom.into(),
+            left: placement.borders.left.into(),
+            right: placement.borders.right.into(),
+            top: placement.borders.top.into(),
+            bottom: placement.borders.bottom.into(),
         },
         padding: Sides::default(),
-        stride: after.buffer.width.into(),
-        height: after.buffer.height.into(),
+        stride: placement.buffer.width.into(),
+        height: placement.buffer.height.into(),
         colour: BLACK,
     }
 }

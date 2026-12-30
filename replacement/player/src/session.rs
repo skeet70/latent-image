@@ -1,6 +1,8 @@
 //! The player from PLAY to the return to shooting: one request at a time, each with a number and an end.
 
 use crate::geometry::Picture;
+use crate::measure::MeasuredArea;
+use crate::pieces::Piece;
 use crate::view::{Display, Drawing, Source, Step, Tile};
 use crate::zoom::{Direction, PartShape, Zoom};
 use crate::{BusAddress, Orientation, Refusal, Size};
@@ -34,6 +36,7 @@ pub enum Device {
 pub struct Header {
     pub preview: Option<Picture>,
     pub photo: Picture,
+    pub photo_bytes: u32,
     pub orientation: Orientation,
     pub focus_point: Option<(u16, u16)>,
 }
@@ -54,6 +57,8 @@ pub enum Command<'a> {
     ZoomOut,
     Move(Direction),
     Output(Display),
+    /// Whether a histogram and the blown highlights follow each whole photo.
+    Details(bool),
     Leave,
 }
 
@@ -72,8 +77,12 @@ pub enum DecodeFailure {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answer {
     Read(Result<Header, ReadFailure>),
+    /// The decoder has used up the piece it was given.
+    InputNeeded,
+    PieceRead(Result<(), ReadFailure>),
     Decoded(Result<(), DecodeFailure>),
     Drawn,
+    Measured,
     LimitReached,
     Reset(Result<(), Lost>),
 }
@@ -111,6 +120,7 @@ pub enum Failure {
 pub enum Report {
     Loading(PictureId),
     Shown { picture: PictureId, image: Image, zoom: Option<Zoom> },
+    Measured(PictureId),
     CannotDisplay(PictureId, Failure),
     CellFailed(PictureId, Failure),
     PageShown,
@@ -123,8 +133,12 @@ pub enum Report {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Read(RequestNumber, PictureId),
-    Decode(RequestNumber, PictureId, Image),
+    Decode(RequestNumber, PictureId, Image, Piece),
+    ReadPiece(RequestNumber, PictureId, Piece),
+    /// Gives the waiting decoder its next piece.
+    Resume(RequestNumber, Piece),
     Draw(RequestNumber, Step),
+    Measure(RequestNumber, BusAddress, MeasuredArea),
     Reset(RequestNumber, Device),
     Display(BusAddress, Display),
     DisplayOff,
@@ -163,10 +177,12 @@ enum Wanted {
 enum Work {
     Idle,
     Reading(RequestNumber),
-    Decoding(RequestNumber, Image),
+    Decoding(RequestNumber, Image, Piece),
+    ReadingPiece(RequestNumber, Image, Piece),
     Drawing { request: RequestNumber, image: Image, drawing: Drawing, step: usize },
-    Resetting(RequestNumber, Device),
-    Displaying { image: Image, interrupts: u8 },
+    Measuring(RequestNumber),
+    Resetting(RequestNumber, Device, Failure),
+    Displaying { image: Image, measured: Option<MeasuredArea>, interrupts: u8 },
     Leaving { interrupts: u8 },
     Left,
 }
@@ -175,7 +191,8 @@ enum Work {
 enum Subject {
     Nothing,
     Picture { id: PictureId, header: Option<Header>, decoded: bool, zoom: Option<Zoom> },
-    Page { cell: usize, header: Option<Header> },
+    /// `cell` is `None` while the page is still blank.
+    Page { cell: Option<usize>, header: Option<Header> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -206,6 +223,9 @@ pub struct Player {
     last_number: u32,
     lost: LostDevices,
     stale_answers: u32,
+    details: bool,
+    /// The whole photo on the display, until its measurement starts.
+    unmeasured: Option<(BusAddress, MeasuredArea)>,
 }
 
 impl Header {
@@ -253,6 +273,8 @@ impl Player {
             last_number: 0,
             lost: LostDevices::default(),
             stale_answers: 0,
+            details: false,
+            unmeasured: None,
         }
     }
 
@@ -289,6 +311,7 @@ impl Player {
                 self.wanted = Wanted::Page;
             }
             Command::Leave => self.wanted = Wanted::Leave,
+            Command::Details(details) => self.details = details,
             Command::Output(display) => {
                 self.display = display;
                 self.wanted = match (self.wanted, self.subject) {
@@ -349,7 +372,7 @@ impl Player {
     fn supersede(&mut self, actions: &mut Actions) {
         match self.work {
             Work::Idle => self.start(actions),
-            Work::Decoding(..) if self.wanted != Wanted::Nothing => self.reset(Device::Decoder, actions),
+            Work::Decoding(..) if self.wanted != Wanted::Nothing => self.reset(Device::Decoder, Failure::NoAnswer(Device::Decoder), actions),
             _ => {}
         }
     }
@@ -359,16 +382,16 @@ impl Player {
         RequestNumber(self.last_number)
     }
 
-    fn reset(&mut self, device: Device, actions: &mut Actions) {
+    fn reset(&mut self, device: Device, reason: Failure, actions: &mut Actions) {
         let number = self.number();
-        self.work = Work::Resetting(number, device);
+        self.work = Work::Resetting(number, device, reason);
         actions.push(Action::Reset(number, device));
     }
 
     fn start(&mut self, actions: &mut Actions) {
         self.work = Work::Idle;
         match core::mem::replace(&mut self.wanted, Wanted::Nothing) {
-            Wanted::Nothing => {}
+            Wanted::Nothing => self.measure(actions),
             Wanted::Leave => {
                 self.wanted = Wanted::Leave;
                 self.work = Work::Leaving { interrupts: 0 };
@@ -391,8 +414,21 @@ impl Player {
                 }
             },
             Wanted::Page => {
-                self.next_cell(0, actions);
+                self.subject = Subject::Page { cell: None, header: None };
+                let blank = Drawing::blank(self.display, DISPLAY_BUFFERS[self.back]);
+                self.draw_step(Image::Preview, blank, 0, actions);
             }
+        }
+    }
+
+    fn measure(&mut self, actions: &mut Actions) {
+        if !self.details {
+            return;
+        }
+        if let Some((memory, area)) = self.unmeasured.take() {
+            let number = self.number();
+            self.work = Work::Measuring(number);
+            actions.push(Action::Measure(number, memory, area));
         }
     }
 
@@ -406,11 +442,12 @@ impl Player {
         self.page.cells.get(cell).copied().flatten()
     }
 
-    fn next_cell(&mut self, cell: usize, actions: &mut Actions) {
-        self.subject = Subject::Page { cell, header: None };
+    fn next_cell(&mut self, last: Option<usize>, actions: &mut Actions) {
+        let cell = last.map_or(0, |last| last + 1);
+        self.subject = Subject::Page { cell: Some(cell), header: None };
         match self.cell(cell) {
             Some((picture, _)) => self.read(picture, actions),
-            None => self.show(Image::Preview, actions),
+            None => self.show(Image::Preview, None, actions),
         }
     }
 
@@ -418,7 +455,7 @@ impl Player {
         match self.subject {
             Subject::Nothing => None,
             Subject::Picture { id, .. } => Some(id),
-            Subject::Page { cell, .. } => self.cell(cell).map(|(picture, _)| picture),
+            Subject::Page { cell, .. } => self.cell(cell?).map(|(picture, _)| picture),
         }
     }
 
@@ -432,9 +469,9 @@ impl Player {
             Subject::Page { cell, .. } => {
                 actions.push(Action::Report(Report::CellFailed(picture, failure)));
                 if failure == Failure::Read(ReadFailure::NoCard) {
-                    self.show(Image::Preview, actions);
+                    self.show(Image::Preview, None, actions);
                 } else {
-                    self.next_cell(cell + 1, actions);
+                    self.next_cell(cell, actions);
                 }
             }
             _ => actions.push(Action::Report(Report::CannotDisplay(picture, failure))),
@@ -446,9 +483,13 @@ impl Player {
         if self.lost.decoder {
             return self.fail(Failure::Unusable(Device::Decoder), actions);
         }
+        let piece = Piece::first(match (image, self.header()) {
+            (Image::Photo, Some(header)) => header.photo_bytes,
+            _ => 0,
+        });
         let number = self.number();
-        self.work = Work::Decoding(number, image);
-        actions.push(Action::Decode(number, picture, image));
+        self.work = Work::Decoding(number, image, piece);
+        actions.push(Action::Decode(number, picture, image, piece));
     }
 
     fn draw(&mut self, image: Image, actions: &mut Actions) {
@@ -464,7 +505,7 @@ impl Player {
                     None => Drawing::single(&picture, source, self.display, header.orientation, back),
                 }
             }
-            Subject::Page { cell, header: Some(header) } => match self.cell(cell) {
+            Subject::Page { cell: Some(cell), header: Some(header) } => match self.cell(cell) {
                 Some((_, tile)) => Drawing::tile(&header.image(image).0, tile, self.display, back),
                 None => return,
             },
@@ -479,8 +520,8 @@ impl Player {
     fn draw_step(&mut self, image: Image, drawing: Drawing, step: usize, actions: &mut Actions) {
         let Some(next) = drawing.steps().nth(step) else {
             return match self.subject {
-                Subject::Page { cell, .. } => self.next_cell(cell + 1, actions),
-                _ => self.show(image, actions),
+                Subject::Page { cell, .. } => self.next_cell(cell, actions),
+                _ => self.show(image, drawing.measured(), actions),
             };
         };
         if let Some(device) = device_of(&next).filter(|&device| *self.lost.of(device)) {
@@ -491,19 +532,38 @@ impl Player {
         actions.push(Action::Draw(request, next));
     }
 
-    fn show(&mut self, image: Image, actions: &mut Actions) {
-        self.work = Work::Displaying { image, interrupts: 0 };
+    fn show(&mut self, image: Image, measured: Option<MeasuredArea>, actions: &mut Actions) {
+        self.unmeasured = None;
+        self.work = Work::Displaying { image, measured, interrupts: 0 };
         actions.push(Action::Display(DISPLAY_BUFFERS[self.back], self.display));
     }
 
     fn answer(&mut self, number: RequestNumber, answer: Answer, actions: &mut Actions) {
         match (self.work, answer) {
             (Work::Reading(request), Answer::Read(result)) if request == number => self.read_done(result, actions),
-            (Work::Decoding(request, image), Answer::Decoded(result)) if request == number => match result {
+            (Work::Decoding(request, image, _), Answer::Decoded(result)) if request == number => match result {
                 Ok(()) => self.decoded(image, actions),
                 Err(failure) => self.fail(Failure::Decode(failure), actions),
             },
-            (Work::Decoding(request, _), Answer::LimitReached) if request == number => self.reset(Device::Decoder, actions),
+            (Work::Decoding(request, ..), Answer::LimitReached) if request == number => {
+                self.reset(Device::Decoder, Failure::NoAnswer(Device::Decoder), actions)
+            }
+            (Work::Decoding(request, image, piece), Answer::InputNeeded) if request == number => self.input_needed(image, piece, actions),
+            (Work::ReadingPiece(request, image, piece), Answer::PieceRead(result)) if request == number => match result {
+                Err(failure) => self.reset(Device::Decoder, Failure::Read(failure), actions),
+                Ok(()) if self.wanted != Wanted::Nothing => self.reset(Device::Decoder, Failure::NoAnswer(Device::Decoder), actions),
+                Ok(()) => {
+                    let number = self.number();
+                    self.work = Work::Decoding(number, image, piece);
+                    actions.push(Action::Resume(number, piece));
+                }
+            },
+            (Work::Measuring(request), Answer::Measured) if request == number => {
+                if let Some(picture) = self.picture() {
+                    actions.push(Action::Report(Report::Measured(picture)));
+                }
+                self.start(actions);
+            }
             (Work::Drawing { request, image, drawing, step }, Answer::Drawn) if request == number => {
                 if self.wanted == Wanted::Nothing {
                     self.draw_step(image, drawing, step + 1, actions);
@@ -513,17 +573,36 @@ impl Player {
             }
             (Work::Drawing { request, drawing, step, .. }, Answer::LimitReached) if request == number => {
                 if let Some(device) = drawing.steps().nth(step).as_ref().and_then(device_of) {
-                    self.reset(device, actions);
+                    self.reset(device, Failure::NoAnswer(device), actions);
                 }
             }
-            (Work::Resetting(request, device), Answer::Reset(result)) if request == number => {
+            (Work::Resetting(request, device, reason), Answer::Reset(result)) if request == number => {
                 if result.is_err() {
                     *self.lost.of(device) = true;
                     actions.push(Action::Report(Report::DeviceLost(device)));
                 }
-                self.fail(Failure::NoAnswer(device), actions);
+                self.fail(reason, actions);
             }
             _ => self.stale_answers = self.stale_answers.saturating_add(1),
+        }
+    }
+
+    fn header(&self) -> Option<Header> {
+        match self.subject {
+            Subject::Nothing => None,
+            Subject::Picture { header, .. } | Subject::Page { header, .. } => header,
+        }
+    }
+
+    fn input_needed(&mut self, image: Image, piece: Piece, actions: &mut Actions) {
+        let next = self.header().and_then(|header| piece.next(header.photo_bytes));
+        match (self.picture(), next) {
+            (Some(picture), Some(next)) if self.wanted == Wanted::Nothing => {
+                let number = self.number();
+                self.work = Work::ReadingPiece(number, image, next);
+                actions.push(Action::ReadPiece(number, picture, next));
+            }
+            _ => self.reset(Device::Decoder, Failure::Decode(DecodeFailure::Damaged), actions),
         }
     }
 
@@ -562,12 +641,15 @@ impl Player {
             _ => return,
         }
         match self.work {
-            Work::Displaying { image, .. } => self.displayed(image, actions),
+            Work::Displaying { image, measured, .. } => self.displayed(image, measured, actions),
             _ => self.finish_leaving(actions),
         }
     }
 
-    fn displayed(&mut self, image: Image, actions: &mut Actions) {
+    fn displayed(&mut self, image: Image, measured: Option<MeasuredArea>, actions: &mut Actions) {
+        if image == Image::Photo {
+            self.unmeasured = measured.map(|area| (DISPLAY_BUFFERS[self.back], area));
+        }
         self.back = 1 - self.back;
         self.work = Work::Idle;
         match self.subject {

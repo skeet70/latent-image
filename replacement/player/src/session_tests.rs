@@ -1,5 +1,6 @@
 use crate::erase::{Count, Deletion, End, Erase, Next};
 use crate::geometry::{Margins, Picture, PictureKind};
+use crate::pieces::PieceKind;
 use crate::request::EdgePadding;
 use crate::session::*;
 use crate::view::{Display, Step, Tile};
@@ -27,6 +28,7 @@ fn header() -> Header {
     Header {
         preview: Some(decoded(Size::new(320, 240), photo)),
         photo: decoded(photo, photo),
+        photo_bytes: 4_881_787,
         orientation: Orientation::Upright,
         focus_point: Some((4000, 300)),
     }
@@ -60,7 +62,8 @@ impl Camera {
                     self.display_changes = true;
                 }
                 Action::Reset(..) => self.request = Some(action),
-                Action::Read(..) | Action::Decode(..) | Action::Draw(..) => {
+                Action::Resume(..) => self.request = Some(action),
+                Action::Read(..) | Action::Decode(..) | Action::ReadPiece(..) | Action::Draw(..) | Action::Measure(..) => {
                     assert!(self.request.is_none(), "{action:?} while {:?} is under way", self.request);
                     assert!(!self.display_changes, "{action:?} while a buffer changes");
                     self.request = Some(action);
@@ -75,7 +78,15 @@ impl Camera {
 
     fn answer(&mut self, answer: Answer) {
         let number = match self.request.take() {
-            Some(Action::Read(number, _) | Action::Decode(number, ..) | Action::Draw(number, _) | Action::Reset(number, _)) => number,
+            Some(
+                Action::Read(number, _)
+                | Action::Decode(number, ..)
+                | Action::ReadPiece(number, ..)
+                | Action::Resume(number, _)
+                | Action::Draw(number, _)
+                | Action::Measure(number, ..)
+                | Action::Reset(number, _),
+            ) => number,
             other => panic!("nothing to answer: {other:?}"),
         };
         self.event(Event::Answer(number, answer));
@@ -91,7 +102,10 @@ impl Camera {
         let answer = match self.request {
             None => return false,
             Some(Action::Read(..)) => Answer::Read(Ok(header())),
-            Some(Action::Decode(..)) => Answer::Decoded(Ok(())),
+            Some(Action::Decode(.., piece) | Action::Resume(_, piece)) if piece.kind == PieceKind::MoreFollows => Answer::InputNeeded,
+            Some(Action::Decode(..) | Action::Resume(..)) => Answer::Decoded(Ok(())),
+            Some(Action::ReadPiece(..)) => Answer::PieceRead(Ok(())),
+            Some(Action::Measure(..)) => Answer::Measured,
             Some(Action::Draw(..)) => Answer::Drawn,
             Some(_) => Answer::Reset(Ok(())),
         };
@@ -142,7 +156,7 @@ fn is_decode(action: &Action) -> bool {
 }
 
 fn is_photo_decode(action: &Action) -> bool {
-    matches!(action, Action::Decode(_, _, Image::Photo))
+    matches!(action, Action::Decode(_, _, Image::Photo, _))
 }
 
 #[test]
@@ -222,9 +236,12 @@ fn leaving_ends_after_any_order_of_keys_and_faults() {
                 3 => camera.command(Command::ZoomOut),
                 4 => camera.command(Command::ZoomToFocusPoint),
                 5 => camera.command(Command::Move(Direction::Down)),
+                6 if roll(2) == 0 => camera.command(Command::Details(roll(2) == 0)),
                 6 => camera.command(Command::Output(Display::High { fill: roll(2) == 0 })),
                 7 | 8 => match camera.request {
+                    Some(Action::Read(..)) if roll(2) == 0 => camera.answer(Answer::Read(Ok(Header { photo_bytes: 20_000_000, ..header() }))),
                     Some(Action::Read(..)) => camera.answer(Answer::Read(Err(ReadFailure::File))),
+                    Some(Action::ReadPiece(..)) => camera.answer(Answer::PieceRead(Err(ReadFailure::NoCard))),
                     Some(Action::Decode(..)) if roll(2) == 0 => camera.answer(Answer::Decoded(Err(DecodeFailure::TooLarge))),
                     Some(Action::Decode(..) | Action::Draw(_, Step::Scale(_) | Step::Turn(_))) => camera.answer(Answer::LimitReached),
                     Some(Action::Reset(..)) if roll(4) == 0 => camera.answer(Answer::Reset(Err(Lost))),
@@ -345,6 +362,67 @@ fn a_late_answer_changes_nothing() {
     assert!(camera.shows(SECOND));
 }
 
+fn camera_with_long_photo() -> Camera {
+    let mut camera = Camera::new();
+    camera.command(Command::Show(FIRST));
+    camera.answer(Answer::Read(Ok(Header { photo_bytes: 20_000_000, ..header() })));
+    camera
+}
+
+#[test]
+fn a_long_photo_reaches_the_decoder_in_pieces_without_gaps() {
+    let mut camera = camera_with_long_photo();
+    let mut pieces = vec![];
+    while !camera.shows(FIRST) {
+        if let Some(Action::Decode(_, _, Image::Photo, piece) | Action::ReadPiece(_, _, piece)) = camera.request {
+            pieces.push((piece.offset, piece.bytes, piece.kind));
+        }
+        assert!(camera.succeed());
+    }
+    assert_eq!(
+        pieces,
+        [
+            (0, 8_089_600, PieceKind::MoreFollows),
+            (8_089_600, 8_089_600, PieceKind::MoreFollows),
+            (16_179_200, 3_820_800, PieceKind::Last),
+        ]
+    );
+}
+
+#[test]
+fn a_card_pulled_between_two_pieces_frees_the_waiting_decoder() {
+    let mut camera = camera_with_long_photo();
+    camera.until(|action| matches!(action, Action::ReadPiece(..)));
+    camera.answer(Answer::PieceRead(Err(ReadFailure::NoCard)));
+    assert!(matches!(camera.request, Some(Action::Reset(_, Device::Decoder))));
+    camera.answer(Answer::Reset(Ok(())));
+    assert_eq!(camera.last(), Report::CannotDisplay(FIRST, Failure::Read(ReadFailure::NoCard)));
+}
+
+#[test]
+fn details_follow_the_whole_photo_and_not_the_preview_or_a_part() {
+    let mut camera = Camera::new();
+    camera.command(Command::Details(true));
+    camera.command(Command::Show(FIRST));
+    camera.settle();
+    camera.command(Command::ZoomIn);
+    camera.settle();
+    assert!(matches!(camera.last(), Report::Shown { zoom: Some(_), .. }));
+    camera.command(Command::ZoomOut);
+    camera.settle();
+    assert_eq!(camera.reports.iter().filter(|&&report| report == Report::Measured(FIRST)).count(), 2);
+}
+
+#[test]
+fn details_switched_on_later_measure_the_photo_on_the_display() {
+    let mut camera = Camera::shown(FIRST);
+    camera.command(Command::Details(true));
+    let Some(Action::Measure(_, memory, _)) = camera.request else { panic!("{:?}", camera.request) };
+    assert_eq!(Some(memory), camera.on_display);
+    camera.settle();
+    assert_eq!(camera.last(), Report::Measured(FIRST));
+}
+
 #[test]
 fn zooming_in_and_out_returns_to_the_whole_photo() {
     let mut camera = Camera::shown(FIRST);
@@ -403,7 +481,7 @@ fn page(count: usize) -> Page {
 fn a_page_shows_the_other_pictures_around_a_damaged_one() {
     let mut camera = Camera::new();
     camera.command(Command::ShowPage(&page(9)));
-    camera.until(|action| matches!(action, Action::Decode(_, PictureId(4), _)));
+    camera.until(|action| matches!(action, Action::Decode(_, PictureId(4), ..)));
     camera.answer(Answer::Decoded(Err(DecodeFailure::Damaged)));
     camera.settle();
     assert_eq!(camera.reports, [Report::CellFailed(PictureId(4), Failure::Decode(DecodeFailure::Damaged)), Report::PageShown]);
@@ -422,9 +500,21 @@ fn a_full_page_ends_and_a_key_interrupts_it() {
 }
 
 #[test]
+fn a_page_starts_on_a_cleared_buffer() {
+    let mut camera = Camera::shown(FIRST);
+    camera.command(Command::ShowPage(&page(1)));
+    let Some(Action::Draw(_, Step::Frame { memory, frame })) = camera.request else { panic!("{:?}", camera.request) };
+    assert_ne!(Some(memory), camera.on_display);
+    let mut pixels = vec![1; 640 * 480 / 2];
+    frame.draw(&mut pixels).unwrap();
+    assert!(pixels.iter().all(|&pair| pair == 0x8080_0000));
+}
+
+#[test]
 fn a_page_stops_reading_when_the_card_is_gone() {
     let mut camera = Camera::new();
     camera.command(Command::ShowPage(&page(9)));
+    camera.until(|action| matches!(action, Action::Read(..)));
     camera.answer(Answer::Read(Err(ReadFailure::NoCard)));
     camera.settle();
     assert_eq!(camera.reports, [Report::CellFailed(PictureId(0), Failure::Read(ReadFailure::NoCard)), Report::PageShown]);

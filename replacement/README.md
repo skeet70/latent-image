@@ -975,12 +975,15 @@ Scope: Host-only X-M1 1.50 (stock DAT 43d67afa1a2bc9ae8481bc0acf02cb085ed0f51512
 
 ## Player
 
-`replacement/player` (crate `xm1_player`) is the hardware-free part of the owned player that is to replace the playback machines (#117). It holds the picture's placement (stock `0x1231450`, `0x12320ec`), the split and the engine words of the scaler and copy-engine requests (`0x122062c`, `0x1220914`, `0x1220cc8`), the borders (`0x125acbc`, `0x125a940`), the zoom steps (`0xeb88a0`) and the session with its commands, faults and request numbers. No image links it yet.
+`replacement/player` (crate `xm1_player`) is the hardware-free part of the owned player that is to replace the playback machines (#117). It holds the picture's placement (stock `0x1231450`, `0x12320ec`), the split and the engine words of the scaler and copy-engine requests (`0x122062c`, `0x1220914`, `0x1220cc8`), the borders (`0x125acbc`, `0x125a940`), the zoom steps (`0xeb88a0`), the histogram and the blown highlights (`0x125b7dc`, `0x125bf14`), the pieces of a JPEG longer than the decoder's input buffer (`0x123d584`) and the session with its commands, faults and request numbers. No image links it yet.
 
 `stock_tests.rs` checks requests against values that stock's code gave for the same input. `session_tests.rs` checks the session through its commands, answers and reports.
 
+`player-compare` gives stock's functions, run in Unicorn, and the player's the same random input. Device starts and calls that draw on the screen are cut off. The first argument is a copy of the camera's memory from address 0, the second a seed. Without further arguments every check runs with its usual number of cases. The exit status is 1 if an answer differs from stock's, or if the player accepts what stock refuses. Input that only the player refuses is counted apart.
+
 ```sh
 devenv shell -- host-build build //replacement/player:all
+bazel-bin/replacement/player/player-compare-bin private-data/sessions/20261025T050355Z-read-bulk/ram-00000000-05aa0000.bin 7 place=20000 passes=10000 frame=5000 complete=3000 single=3000 zoomed=3000 steps=300 histogram=5000 blown=2000
 ```
 
 ## DCF numbering
