@@ -2903,7 +2903,12 @@ data TwinChanges = TwinTakesChanges | TwinKeepsParent deriving (Eq)
 -- | Publishes the word changes, and the spans they claim in retired fill, that @changesOf@ reads from an owned FFBOOT.
 stageColdChanges :: FilePath -> TwinChanges -> [Pair] -> (B.ByteString -> Either String ([(Word32, Word32)], [Guards.Change]))
   -> FilePath -> FilePath -> FilePath -> IO ()
-stageColdChanges reportName twinTakes fields changesOf bootPath sysPath twinPath = do
+stageColdChanges = stageColdChangesListed id
+
+-- | 'stageColdChanges' whose receipt lists only the changes @listed@ keeps. Its changed spans still hold them all.
+stageColdChangesListed :: ([Guards.Change] -> [Guards.Change]) -> FilePath -> TwinChanges -> [Pair] -> (B.ByteString -> Either String ([(Word32, Word32)], [Guards.Change]))
+  -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdChangesListed listed reportName twinTakes fields changesOf bootPath sysPath twinPath = do
   parent <- H.readRegular 0x2000000 bootPath
   sys <- H.readRegular 4096 sysPath
   twinParent <- H.readRegular 0x2000000 twinPath
@@ -2925,7 +2930,7 @@ stageColdChanges reportName twinTakes fields changesOf bootPath sysPath twinPath
     , "ffboot_sha256" .= sha owned, "stock_role_ffboot_sha256" .= sha twin, "ffsys_sha256" .= coldSysDigest
     , "build_id" .= imageId owned, "parent_build_id" .= imageId parent
     , "stock_role_build_id" .= imageId twin, "stock_role_parent_build_id" .= imageId twinParent
-    , "patches" .= guardChangeRows changes
+    , "patches" .= guardChangeRows (listed changes)
     , "occupied" .= [object ["start" .= low, "end" .= high] | (low, high) <- occupied]
     , "changed_spans" .= map span' ((Layout.imageBase, Layout.imageBase + Layout.headerBytes)
         : mergeWords (sort (map Guards.changeAddress changes))) ] ++ fields))]
@@ -2993,9 +2998,12 @@ stageApp1 reportName fields image4 changesOf = stageInPlace reportName fields $ 
 
 -- | @changesOf@ over a parent that carries KD2's guards, which the result still holds. The twin stays the parent's.
 stageInPlace :: FilePath -> [Pair] -> (B.ByteString -> Either String [Guards.Change]) -> FilePath -> FilePath -> FilePath -> IO ()
-stageInPlace reportName fields changesOf bootPath sysPath twinPath = do
+stageInPlace = stageInPlaceListed id
+
+stageInPlaceListed :: ([Guards.Change] -> [Guards.Change]) -> FilePath -> [Pair] -> (B.ByteString -> Either String [Guards.Change]) -> FilePath -> FilePath -> FilePath -> IO ()
+stageInPlaceListed listed reportName fields changesOf bootPath sysPath twinPath = do
   refuseControlParent bootPath
-  stageColdChanges reportName TwinKeepsParent fields (\parent -> do
+  stageColdChangesListed listed reportName TwinKeepsParent fields (\parent -> do
     changes <- changesOf parent
     Guards.guardsHeld (InPlace.applyChanges parent changes)
     pure ([], changes)) bootPath sysPath twinPath
@@ -3084,7 +3092,7 @@ stageColdRootTraps datPath analysis piecesPath bootPath sysPath twinPath links =
 -- Refused: a parent without the traps over Root's old code.
 stageColdClosedRequests :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> [FilePath] -> IO ()
 stageColdClosedRequests datPath analysis piecesPath elfPath bootPath sysPath twinPath links = do
-  linked <- H.readRegular 0x100000 elfPath
+  linked <- H.readRegular 0x1000000 elfPath
   elf <- checked (E.parseElf linked)
   receipts <- map fst <$> parentLineage (takeDirectory bootPath)
   H.ensure (any ("cold-root-traps-sd.json" `isSuffixOf`) receipts) "no receipt of the parent names the traps over Root's old code"
@@ -3111,7 +3119,8 @@ stageTraps reportName runName fields fill besides datPath analysis piecesPath bo
       changesOf boot = case [at | Guards.Change at old _ <- others, Guards.wordAt boot at /= old] of
         at : _ -> Left ("the parent is not stock at 0x" ++ showHex at "")
         [] -> (++ others) <$> placeUnreferenced (Settings.newReferencesInto spans member [] known stock) placed boot
-  stageInPlace reportName
+  -- One row per trap word would take the receipt past what the next stage reads.
+  stageInPlaceListed (filter (not . member . Guards.changeAddress)) reportName
     (fields ++ [ "pieces_sha256" .= sha pieces, "link_sha256" .= map sha elves
     , "runs" .= [object ["name" .= runName, "start" .= start, "end" .= end] | (start, end) <- runs] ])
     changesOf bootPath sysPath twinPath
