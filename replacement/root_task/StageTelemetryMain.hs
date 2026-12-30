@@ -3696,7 +3696,7 @@ main = getArgs >>= \args -> case args of
     stageColdHelperCheckControl (Check.LoaderACompare mutantRun) parentBoot parentSys
   ["cold-helper-check-control", "probe-without-it", parentBoot, parentSys] -> stageColdHelperCheckControl Check.ProbeWithoutIt parentBoot parentSys
   ["cold-helper-check-control", "probe-svc", parentBoot, parentSys] -> stageColdHelperCheckControl Check.ProbeSvc parentBoot parentSys
-  ["cold-helper-check-control", "tick-start-svc", parentBoot, parentSys] -> stageColdHelperCheckControl Check.TickStartSvc parentBoot parentSys
+  ["cold-helper-check-control", "tick-start-panic", parentBoot, parentSys] -> stageColdHelperCheckControl Check.TickStartPanic parentBoot parentSys
   ["cold-helper-check-control", "first-helper-svc", parentBoot, parentSys] -> stageColdHelperCheckControl Check.FirstHelperSvc parentBoot parentSys
   ["cold-nand-guards", rows, parentBoot, parentSys, twin] | Just set <- Guards.parseRowSet rows -> stageColdNandGuards set parentBoot parentSys twin
   ["cold-nand-guards-control", name, parentBoot, parentSys] | Just control <- Guards.parseControl name -> stageColdNandGuardsControl control parentBoot parentSys
@@ -3764,7 +3764,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-helper-check PARENT_FFBOOT PARENT_FFSYS WITNESS_CHECK_PREFIX"
       ,"       stage-root-telemetry lamp-frames FFBOOT"
       ,"       stage-root-telemetry cold-witness-update OLD_CHECK_PREFIX OLD_SPIN_PREFIX NEW_CHECK_PREFIX NEW_SPIN_PREFIX CHECKED_FFBOOT CHECKED_FFSYS STOCK_ROLE_FFBOOT"
-      ,"       stage-root-telemetry cold-helper-check-control (loader-a-compare LOADER_A_MUTANTS_MEMORY_RUN | probe-without-it | probe-svc | tick-start-svc | first-helper-svc) CHECKED_FFBOOT CHECKED_FFSYS"
+      ,"       stage-root-telemetry cold-helper-check-control (loader-a-compare LOADER_A_MUTANTS_MEMORY_RUN | probe-without-it | probe-svc | tick-start-panic | first-helper-svc) CHECKED_FFBOOT CHECKED_FFSYS"
       ,"       stage-root-telemetry cold-nand-guards (none | nand | nand-backup) PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-nand-guards-control (write-pages | write-pages-dma | write-transfer | erase-block | erase-repeated | map-erase | fifo-control) GUARDED_FFBOOT GUARDED_FFSYS"
       ,"       stage-root-telemetry cold-core1-regions PARENT_FFBOOT PARENT_FFSYS CORE1_REGIONS_A_PREFIX [TWIN_FFBOOT]"

@@ -173,7 +173,7 @@ data Control
   = LoaderACompare B.ByteString  -- ^ helper 34 wrong; the bytes are the seeded mutants' loader A memory run
   | ProbeWithoutIt  -- ^ the Thumb probe's `itttee` as a `nop`
   | ProbeSvc  -- ^ the Thumb probe's `itttee` as `svc #1`; stock's vector branches to r0 on `svc #0`
-  | TickStartSvc  -- ^ `svc #1` at the entry of stock's tick start, `0x40b5c`
+  | TickStartPanic  -- ^ an owned panic of unit `0x3f`, line 7, at the entry of stock's tick start, `0x40b5c`
   | FirstHelperSvc  -- ^ `svc #1` at the entry of `fill_u32`, `0x7221a0`, the first owned helper core 0 runs
 
 -- | The control's words over an image `checkRows` changed.
@@ -189,12 +189,12 @@ controlChanges control boot = do
         _ -> Left "loader A already holds the mutant"
     ProbeWithoutIt -> probe 0xbf002801
     ProbeSvc -> probe 0xdf012801
-    TickStartSvc -> svc 0x40b5c 0xe92d4800
-    FirstHelperSvc -> svc 0x7221a0 0xe2522002
+    TickStartPanic -> entry 0x40b5c 0xe92d4800 [0xe3a0003f, 0xe3a01007, 0xef57544e]
+    FirstHelperSvc -> entry 0x7221a0 0xe2522002 [0xef000001]
   where
-    svc at old = do
+    entry at old new = do
       unless (wordAt boot at == old) (Left ("0x" ++ showHex at " is not the entry the control expects"))
-      Right [change at 0xef000001]
+      Right (zipWith change [at, at + 4 ..] new)
     probe new = do
       unless (wordAt boot probeIt == 0xbf072801) (Left "the probe's IT instruction is not where the control expects it")
       Right [change probeIt new]
