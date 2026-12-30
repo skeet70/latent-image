@@ -26,6 +26,12 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | The owner changes a setting | saved in internal memory at power-off | written to the card 2 s later, 10 s for dials (`settings_keeper`) | written |
 | The camera starts with another card, without one, or with one another camera wrote | keeps his settings | starts with the settings the stock firmware saved last; the screen says that settings are not kept | written |
 | White balance is set to custom | kept | not kept over power-off, until its measured gains have an entry | written |
+| Core 0 faults, or stops for good | the pins stay as they were, so a shutter motor can stay under current | motors, drive B, curtain outputs, charger, flash trigger and lens supply go to their idle level first, then the lamp (`idle-park`) | image |
+| Core 0 waits 200 ms for a kernel lock | waits on, the motors as they were | sets both shutter motors to their idle level and waits on (`idle-park`) | image |
+| A fault, or Root's panic with interrupts masked, while an output is armed | the pins stay as they were | outputs low, all pads and the power hold released, so the camera switches off without a report. If a supply keeps it on, the lamp names the cause (fault path, which excludes `idle-park`) | image |
+| A switch-off does not end | the camera stays on, dark and without a sign | 2 s after the hold's release, or 15 s after its last part answered, the lamp says so and core 0 parks. A part that never answers gives no sign, as in stock | written; OFF1's image counts the 15 s from the switch |
+| A shutter motor runs longer than its limit in a shot | runs until its own timeout, or forever if that is lost | the camera switches off. The limit is not measured yet (SHOT0) | written |
+| The lens drive does not end within its limit | the lens keeps its supply | the lens loses its supply once, and the camera stays on | written |
 | A clip's file time | 22 seconds or more too late, because leap seconds are counted | without leap seconds (`movie`) | written |
 
 ## What only another part of the firmware can notice
@@ -67,6 +73,6 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | --- | --- | --- |
 | A write to internal memory: settings header, calendar, calibration | writes it | refused. The admitted keys are listed with the guards |
 | The built-in flash's capacitor | charges when the camera starts | the charge is refused |
-| A fault on either core | reaction depends on the place | both cores stop and the lamp or USB reports it |
+| A fault on either core | the reaction depends on the place | both cores stop and the lamp reports it. USB can read the fault's words only while task 100 still runs |
 | A core waits longer than about 2 s for a kernel lock | waits without a sign | goes on waiting; the lamp names the lock and its holder |
 | Core 1 has no tick for about 2 s | no sign | the lamp says "core 1 stopped" (KD3a) |
