@@ -251,6 +251,10 @@ pub fn encode_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+impl AsMut<Machine> for Ff80 {
+    fn as_mut(&mut self) -> &mut Machine { &mut self.machine }
+}
+
 impl Ff80 {
     pub fn new(machine: Machine, rendezvous_inputs: RendezvousInputs) -> Self {
         let hits_seen = machine.traces.hit_count();
@@ -306,6 +310,9 @@ impl Ff80 {
         self.hits_seen = 0;
         Ok(())
     }
+
+    /// Starts the rendezvous protocol after the hits recorded so far.
+    pub fn skip_trace_hits(&mut self) { self.hits_seen = self.machine.traces.hit_count(); }
 
     /// Removes the trace hits below `below` that the rendezvous protocol has read.
     pub fn release_trace_hits(&mut self, below: usize) -> Result<std::vec::Drain<'_, crate::trace::Hit>, String> {

@@ -253,6 +253,10 @@ pub fn instructions(session: &Session) -> u64 {
     session.board.instruction_counts().iter().sum()
 }
 
+impl AsMut<Machine> for Machine {
+    fn as_mut(&mut self) -> &mut Machine { self }
+}
+
 impl Machine {
     /// A machine with the R4F guard and the retired-span stop armed.
     pub fn new(document: RunDocument, session: Session) -> Result<Self, String> {

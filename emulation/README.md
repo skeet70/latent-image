@@ -2899,6 +2899,7 @@ The stock capture admits the scenario store and stops at the still-processor STA
 
 - `last_photo`, `{"folder": 963, "file": 3095}`: the number pair in the clock chip's settings header, with its checksum, in place of the run document's (folder 116, file 6086).
 - `card_from`: the output directory of an earlier run on the same card image. The card starts with that run's changes.
+- `checkpoint`, `{"root": DIRECTORY, "after": LABEL}`: keeps the machine as it is after the sample `LABEL`. A later run with the same run document, ROM, DAT, NAND, card image, `last_photo`, `card_from`, emulator and samples up to `LABEL` starts there. `native-run.json` gives the key and whether it was a hit. The samples up to `LABEL` may not trace posts, use USB or power off.
 
 A still needs a sensor in the run document: `sensor` and `sensor_period_ticks` on `image_input` and the frame under `scene.sensors`. Without them the raw readout never ends and stock waits for it after the press, with no fault. A run lasts at most 180 s of board time after the vector.
 

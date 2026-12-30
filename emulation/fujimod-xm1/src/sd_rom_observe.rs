@@ -1,5 +1,6 @@
 use crate::bridge::{BACKUP_NODE, BootSource, Inputs, load_card, read, sha256, write};
 use crate::card_changes;
+use crate::checkpoint::{BootIdentity, CacheLookup, CheckpointKey, post_boot};
 use crate::ff80::{Ff80, RendezvousInputs};
 use crate::guest::{PhysicalShutterPosition, RouteKey};
 use crate::machine::{KeyPulse, Machine, RunOutcome, TICKS_PER_MS};
@@ -16,7 +17,7 @@ use fujimod_emulator_cpu::Register;
 use fujimod_emulator_devices::parts::hdmi_sink::{Answer, Television};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{ffi::{OsStr, OsString}, num::NonZeroUsize, path::Path};
+use std::{ffi::{OsStr, OsString}, num::NonZeroUsize, path::{Path, PathBuf}};
 
 const LIMIT_TICKS: u64 = 2_600 * TICKS_PER_MS;
 const ROM: u64 = 0x8000_0000;
@@ -394,7 +395,53 @@ struct NativeRunPlan {
     /// The number pair the camera last used, in place of the run document's.
     last_photo: Option<LastPhoto>,
     /// The output directory of an earlier run on the same card image, whose changes the card starts with.
-    card_from: Option<std::path::PathBuf>,
+    card_from: Option<PathBuf>,
+    checkpoint: Option<CheckpointAfter>,
+}
+
+/// Keeps the machine as it is after the sample `after`, under `root`. A later run with the same inputs, emulator and samples
+/// up to there starts from it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckpointAfter { root: PathBuf, after: String }
+
+/// How far a run has come. A checkpoint carries it.
+#[derive(Deserialize, Serialize)]
+struct Progress { vector_tick: u64, samples: Vec<Value> }
+
+impl Progress {
+    /// Runs to each sample's tick, takes it and performs its action.
+    fn take(&mut self, bridge: &mut Ff80, samples: &[Sample], output: &Path) -> Result<(), String> {
+        for sample in samples {
+            self.advance(bridge, sample.after_vector_ticks)?;
+            let mut reads = Vec::new();
+            for range in &sample.ranges {
+                let mut bytes = vec![0; range.1 as usize];
+                bridge.machine.session.board.read_physical(range.0, &mut bytes)?;
+                reads.push(json!({"address": format!("{:#010x}", range.0), "bytes": crate::ff80::encode_hex(&bytes)}));
+            }
+            let frame = match bridge.machine.frame() {
+                Ok(Some(png)) => { write(&output.join(format!("{}.png", sample.label)), &png)?; json!(sha256(&png)) }
+                Ok(None) => Value::Null,
+                Err(error) => json!({"refused": error}),
+            };
+            let tick = bridge.machine.session.board.now();
+            let action = sample.action.as_ref().map(|action| match action.perform(bridge) {
+                Ok(answer) => json!({"done": answer, "end_tick": bridge.machine.session.board.now()}),
+                Err(error) => json!({"failed": error, "end_tick": bridge.machine.session.board.now()}),
+            });
+            self.samples.push(json!({"label": sample.label, "tick": tick, "reads": reads, "frame_sha256": frame, "action": action}));
+        }
+        Ok(())
+    }
+
+    fn advance(&self, bridge: &mut Ff80, after_vector_ticks: u64) -> Result<(), String> {
+        let until = self.vector_tick + after_vector_ticks;
+        while bridge.machine.session.board.now() < until {
+            bridge.advance_to_tick(until)?;
+        }
+        Ok(())
+    }
 }
 
 impl NativeRunPlan {
@@ -408,13 +455,25 @@ impl NativeRunPlan {
             || total > NATIVE_RUN_READ_LIMIT {
             return Err("native run samples are unordered, empty, past the run or over the read limit".into());
         }
+        plan.prepared()?;
         Ok(plan)
+    }
+
+    /// The number of samples a checkpoint covers.
+    fn prepared(&self) -> Result<usize, String> {
+        let Some(checkpoint) = &self.checkpoint else { return Ok(0) };
+        let last = self.samples.iter().position(|sample| sample.label == checkpoint.after)
+            .ok_or_else(|| format!("the checkpoint names the sample {}, which the plan lacks", checkpoint.after))?;
+        if self.samples[..=last].iter().any(|sample| matches!(sample.action, Some(Action::TracePosts | Action::Attach | Action::UsbRead(..) | Action::PowerOff { .. }))) {
+            return Err("a checkpoint holds neither a post trace nor the USB host nor a power-off".into());
+        }
+        Ok(last + 1)
     }
 }
 
-/// Boots the card from ROM to the mode-1 vector, then runs to `until_after_vector_ticks`. At each sample's tick it reads the
-/// sample's physical ranges, saves the frame as `LABEL.png` and performs its action. A run error ends the run and is reported in
-/// `native-run.json`. The card's changes are written however the run ends.
+/// Boots the card from ROM to the mode-1 vector, or restores the plan's checkpoint, then runs to `until_after_vector_ticks`. At
+/// each sample's tick it reads the sample's physical ranges, saves the frame as `LABEL.png` and performs its action. A run error
+/// ends the run and is reported in `native-run.json`. The card's changes are written however the run ends.
 pub fn run_native(args: &[OsString]) -> Result<(), String> {
     let [scenario, rom, dat, nand, card, length, samples, output] = args else { return Err(NATIVE_RUN_USAGE.into()); };
     let length = length.to_str().and_then(|s| s.parse::<NonZeroUsize>().ok()).filter(|n| n.get() <= 32 << 20).ok_or(NATIVE_RUN_USAGE)?;
@@ -430,70 +489,66 @@ pub fn run_native(args: &[OsString]) -> Result<(), String> {
     let retained = inputs.card.as_mut().ok_or("native run requires a card")?;
     let base = retained.clone();
     let resumed = plan.card_from.as_deref().map(|directory| card_changes::resume(retained, directory)).transpose()?;
-    let (mut machine, _) = inputs.into_machine()?;
+    let identity = plan.checkpoint.as_ref().map(|_| -> Result<BootIdentity, String> {
+        let written: Value = serde_json::from_slice(&read(Path::new(samples))?).map_err(|error| error.to_string())?;
+        let prepared = written["samples"].as_array().and_then(|samples| samples.get(..plan.prepared().ok()?)).ok_or("the plan has no samples")?;
+        let procedure = json!({"native_run": 1, "ffboot_bytes": length.get(), "card_from": resumed, "samples": prepared});
+        let procedure = serde_json::to_vec(&procedure).map_err(|error| error.to_string())?;
+        Ok(BootIdentity::new(&inputs.document_bytes, &inputs.update, &inputs.boot_rom, &[], Some(&base.image.sha256), &procedure)
+            .with_committed_nand(Some(&read(Path::new(nand))?))
+            .with_emulator_binary(&read(&std::env::current_exe().map_err(|error| error.to_string())?)?))
+    }).transpose()?;
+    let (machine, _) = inputs.into_machine()?;
     let output = Path::new(output);
     std::fs::create_dir_all(output).map_err(|error| format!("{}: {error}", output.display()))?;
-    let vector = observe_vector(&mut machine, length, &identities, &output.join("rom-to-vector.json"));
-    let (machine, result) = match vector {
-        Ok(vector) => {
-            let mut bridge = Ff80::new(machine, RendezvousInputs::DialPushAndWriteProtect);
-            let result = run_plan(&mut bridge, &plan, &vector, &identities, resumed, output);
-            (bridge.machine, result)
-        }
-        Err(error) => (machine, Err(error)),
-    };
+    let mut bridge = Ff80::new(machine, RendezvousInputs::DialPushAndWriteProtect);
+    let result = run_plan(&mut bridge, &plan, identity.as_ref(), length, &identities, resumed, output);
+    let machine = &bridge.machine;
     let sd = machine.session.node(&machine.document.sd.0)?;
     let recorded = machine.session.board.inspect_device::<SdHost, _>(sd, |host| card_changes::record(&base.card, &base.image, host.card(), output));
     result.and(recorded.map(|_| ()))
 }
 
+#[derive(Serialize)]
+struct CheckpointUse { key: CheckpointKey, lookup: CacheLookup, snapshot_sha256: String }
+
 fn run_plan(
-    bridge: &mut Ff80, plan: &NativeRunPlan, vector: &ModeOneVector, identities: &RomInputs, resumed: Option<String>, output: &Path,
+    bridge: &mut Ff80, plan: &NativeRunPlan, identity: Option<&BootIdentity>, length: NonZeroUsize, identities: &RomInputs,
+    resumed: Option<String>, output: &Path,
 ) -> Result<(), String> {
-    let advance = |bridge: &mut Ff80, until: u64| -> Result<(), String> {
-        while bridge.machine.session.board.now() < until {
-            bridge.advance_to_tick(until)?;
-        }
-        Ok(())
+    let boot = |bridge: &mut Ff80| -> Result<Progress, String> {
+        let vector = observe_vector(&mut bridge.machine, length, identities, &output.join("rom-to-vector.json"))?;
+        bridge.skip_trace_hits();
+        Ok(Progress { vector_tick: vector.tick, samples: Vec::new() })
     };
-    let mut taken = Vec::new();
-    let mut failure = None;
-    for sample in &plan.samples {
-        if let Err(error) = advance(bridge, vector.tick + sample.after_vector_ticks) {
-            failure = Some(error);
-            break;
+    let prepared = plan.prepared()?;
+    let (mut progress, checkpoint) = match plan.checkpoint.as_ref().zip(identity) {
+        None => (boot(bridge)?, None),
+        Some((checkpoint, identity)) => {
+            let receipt = post_boot(bridge, identity, &checkpoint.root, |bridge| {
+                let mut progress = boot(bridge)?;
+                progress.take(bridge, &plan.samples[..prepared], output)?;
+                if let Some(sample) = progress.samples.iter().find(|sample| !sample["action"]["failed"].is_null()) {
+                    return Err(format!("no checkpoint: the action of {} failed: {}", sample["label"], sample["action"]["failed"]));
+                }
+                serde_json::to_value(progress).map_err(|error| error.to_string())
+            })?;
+            let progress = serde_json::from_value(receipt.record.produced).map_err(|error| format!("checkpoint progress: {error}"))?;
+            (progress, Some(CheckpointUse { key: receipt.key, lookup: receipt.lookup, snapshot_sha256: receipt.record.snapshot_sha256 }))
         }
-        let mut reads = Vec::new();
-        for range in &sample.ranges {
-            let mut bytes = vec![0; range.1 as usize];
-            bridge.machine.session.board.read_physical(range.0, &mut bytes)?;
-            reads.push(json!({"address": format!("{:#010x}", range.0), "bytes": crate::ff80::encode_hex(&bytes)}));
-        }
-        let frame = match bridge.machine.frame() {
-            Ok(Some(png)) => { write(&output.join(format!("{}.png", sample.label)), &png)?; json!(sha256(&png)) }
-            Ok(None) => Value::Null,
-            Err(error) => json!({"refused": error}),
-        };
-        let tick = bridge.machine.session.board.now();
-        let action = sample.action.as_ref().map(|action| match action.perform(bridge) {
-            Ok(answer) => json!({"done": answer, "end_tick": bridge.machine.session.board.now()}),
-            Err(error) => json!({"failed": error, "end_tick": bridge.machine.session.board.now()}),
-        });
-        taken.push(json!({"label": sample.label, "tick": tick, "reads": reads, "frame_sha256": frame, "action": action}));
-    }
-    if failure.is_none() {
-        failure = advance(bridge, vector.tick + plan.until_after_vector_ticks).err();
-    }
+    };
+    let failure = progress.take(bridge, &plan.samples[prepared..], output)
+        .and_then(|()| progress.advance(bridge, plan.until_after_vector_ticks)).err();
     let posts: Vec<_> = bridge.machine.traces.hits.iter().filter(|hit| hit.site == FAULT_SITE || COMMITS.iter().any(|(_, label)| hit.site == *label))
         .map(|hit| json!([hit.tick, hit.core, hit.site, hit.registers.get("r0"), hit.lr, hit.task, hit.stack_memory])).collect();
     let machine = &bridge.machine;
     let pcs: Vec<_> = (0..2).map(|core| machine.session.board.read_register(core, Register::Pc).ok()).collect();
     let usb_connected = machine.session.usb_status(&machine.document.usb.0).ok().and_then(|status| status["connected"].as_bool());
-    let report = json!({"schema": 1, "inputs": identities, "vector_tick": vector.tick, "end_tick": machine.session.board.now(),
+    let report = json!({"schema": 1, "inputs": identities, "vector_tick": progress.vector_tick, "end_tick": machine.session.board.now(),
         "instructions": machine.instructions(), "reached_end": failure.is_none(), "run_error": failure,
         "posts": posts, "second_filter_scenario": crate::second_filter::receipt(&machine.session)?,
-        "last_photo": plan.last_photo, "card_from_sha256": resumed,
-        "guest_failure": machine.failure, "core_pcs": pcs, "usb_connected": usb_connected, "samples": taken,
+        "last_photo": plan.last_photo, "card_from_sha256": resumed, "checkpoint": checkpoint,
+        "guest_failure": machine.failure, "core_pcs": pcs, "usb_connected": usb_connected, "samples": progress.samples,
         "retired": machine.retired.receipt()});
     write(&output.join("native-run.json"), &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
     match failure {
