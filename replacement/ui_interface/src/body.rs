@@ -4,7 +4,7 @@ use settings_table::{PropertyId, StoredCode};
 use ui_commit::Display;
 use ui_panel::Panel;
 use ui_screens::{BatteryFlags, LiveExposure, NotKept};
-use ui_session::{Body, Request, Screens, StockCode};
+use ui_session::{Body, Request, Screens, StockCode, StockScreen};
 
 use crate::{application, message::wake_application};
 
@@ -14,7 +14,6 @@ const LIVE: u32 = 0x0094_32a0;
 const DIAL: u32 = 0x0095_0424;
 /// The number of the screen that stock's interface task drew last.
 const STOCK_SCREEN: u32 = 0x015e_4b44;
-const SHOOTING_SCREEN: u16 = 2;
 
 unsafe extern "C" {
     fn xm1_stock_property(property: u32, record: u32) -> u32;
@@ -49,8 +48,13 @@ impl Body for Xm1 {
     fn is_ready(&self) -> bool {
         self.panel.is_ready()
     }
-    fn stock_shoots(&self) -> bool {
-        unsafe { stock::<u16>(STOCK_SCREEN) == SHOOTING_SCREEN }
+    fn stock_screen(&self) -> StockScreen {
+        match unsafe { stock::<u16>(STOCK_SCREEN) } {
+            2 => StockScreen::Shooting,
+            // While the camera focuses, and with its result.
+            4 | 39 => StockScreen::HalfPressed,
+            _ => StockScreen::Other,
+        }
     }
     fn mode(&self) -> Option<ModePosition> {
         StockCode(unsafe { stock(DIAL) }).mode()

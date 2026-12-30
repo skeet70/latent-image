@@ -12,5 +12,5 @@ mod stock_codes;
 pub use gate::{Gate, Route, Screens};
 pub use request::Request;
 pub use ring::Ring;
-pub use session::{Body, Session, REFRESH_TICKS};
+pub use session::{Body, Session, StockScreen, REFRESH_TICKS};
 pub use stock_codes::StockCode;

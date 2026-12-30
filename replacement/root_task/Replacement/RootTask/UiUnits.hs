@@ -26,6 +26,8 @@ interfaceChanges elf parent = do
   parentFrame <- maybe (Left "the parent's frame step is not owned") Right (branchTarget frameStep (wordAt parent frameStep))
   parentReceive <- maybe (Left "the parent's application task is not owned") Right (branchTarget applicationReceive (wordAt parent applicationReceive))
   unless (wordAt parent interfaceReceive == receiveWord) (Left "the parent's interface task does not call stock's receive")
+  -- With SHOT0 the parent is known by that stage's send gate.
+  unless (wordAt parent saclacDispatch == 0xe92d4ff0) (Left "the parent's Root takes the full press and has no capture")
   let hooks = [frame, frame + 4 .. frame + 12]
   forM_ (unitSections elf) $ \s -> unless (inPlace s || (E.sectionAddress s, E.sectionSize s) == (frame, 16))
     (Left ("the unit leaves its place at " ++ hex (E.sectionAddress s)))
@@ -46,6 +48,7 @@ interfaceChanges elf parent = do
     interfaceReceive = 0x11090bc
     receiveWord = 0xebd87095 -- bl 0x725318
     applicationReceive = 0xc23214
+    saclacDispatch = 0xefca6c
 
 -- | Whether the measurement finds its strip clear. `StripInUse` is the control for its refusal.
 data StripUse = StripClear | StripInUse deriving (Eq, Show)

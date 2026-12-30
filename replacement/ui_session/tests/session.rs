@@ -20,13 +20,6 @@ fn picture(screen: &Screen) -> Pixels {
     pixels
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum StockScreen {
-    Shooting,
-    Playback,
-    Menu,
-}
-
 /// A camera whose application task carries out a request at once, and whose display switches at every frame.
 struct Camera {
     properties: HashMap<u16, StoredCode>,
@@ -129,8 +122,8 @@ impl Body for Camera {
     fn is_ready(&self) -> bool {
         true
     }
-    fn stock_shoots(&self) -> bool {
-        self.stock == StockScreen::Shooting
+    fn stock_screen(&self) -> StockScreen {
+        self.stock
     }
     fn mode(&self) -> Option<ModePosition> {
         Some(self.mode)
@@ -167,8 +160,8 @@ impl Body for Camera {
                     self.properties.insert(change.property.0, change.code);
                 }
             }
-            Request::OpenPlayback => self.stock = StockScreen::Playback,
-            Request::OpenMenu => self.stock = StockScreen::Menu,
+            Request::OpenPlayback => self.stock = StockScreen::Other,
+            Request::OpenMenu => self.stock = StockScreen::Other,
         }
     }
     fn set_screens(&mut self, screens: Screens) {
@@ -227,6 +220,27 @@ fn live_view_belongs_to_the_interface_and_playback_to_stock() {
     bench.camera.stock = StockScreen::Shooting;
     bench.settle();
     assert!(bench.camera.panel() == &bench.camera.live_view());
+}
+
+#[test]
+fn a_half_press_keeps_the_screen_and_shows_the_camera_s_focus_frame() {
+    let mut bench = Bench::new(ModePosition::Program);
+    let idle = bench.camera.live_view();
+    bench.send(InputKind::Shutter(Shutter::HalfPressed));
+    // Stock switches its frame on with each of these screens.
+    bench.camera.stock = StockScreen::HalfPressed;
+    bench.camera.focus_rectangle = true;
+    bench.settle();
+    assert_eq!(bench.camera.screens, OURS);
+    assert!(bench.camera.focus_rectangle);
+    assert!(bench.camera.panel() != &idle, "two focus frames");
+    assert_eq!(bench.camera.stock_draws, 0);
+    bench.send(InputKind::Shutter(Shutter::HalfReleased));
+    bench.camera.stock = StockScreen::Shooting;
+    bench.camera.focus_rectangle = true;
+    bench.settle();
+    assert!(!bench.camera.focus_rectangle);
+    assert!(bench.camera.panel() == &idle);
 }
 
 #[test]

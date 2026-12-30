@@ -189,7 +189,7 @@ fn live_view(list: &mut DisplayList, view: &LiveView) {
                     let colour = match state { FocusState::Idle => TEXT, FocusState::Locked => CONFIRMED, FocusState::Failed => FAULT };
                     list.outline(focus_frame(area), Radius::new(2), Stroke(2), colour);
                 }
-                Focus::Manual => list.nothing(),
+                Focus::Overlaid | Focus::Manual => list.nothing(),
             }
         }
         Readiness::Blocked(fault) => fault_banner(list, fault),

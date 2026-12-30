@@ -162,6 +162,8 @@ impl FramesLeft {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Focus {
     Auto { area: FocusArea, state: FocusState },
+    /// The camera's own frame, which the display hardware lays over the screen.
+    Overlaid,
     Manual,
 }
 

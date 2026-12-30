@@ -13,13 +13,22 @@ pub const REFRESH_TICKS: u32 = 10;
 /// More than the settings that can hold a code this version leaves out.
 const REPLACEMENTS: u32 = 16;
 
+/// Where stock's interface is.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StockScreen {
+    Shooting,
+    /// The shutter button is half pressed, and stock colours its focus frame by the result.
+    HalfPressed,
+    /// A menu, a message, playback or a picture being taken.
+    Other,
+}
+
 /// The camera as the interface's task reaches it.
 pub trait Body {
     fn display(&mut self) -> &mut impl Display;
     /// The display can be taken.
     fn is_ready(&self) -> bool;
-    /// Stock is on its shooting screen, not in a menu, a message or playback.
-    fn stock_shoots(&self) -> bool;
+    fn stock_screen(&self) -> StockScreen;
     fn mode(&self) -> Option<ModePosition>;
     fn property(&self, property: PropertyId) -> StoredCode;
     fn live(&self) -> LiveExposure;
@@ -41,6 +50,8 @@ pub struct Session {
     list: DisplayList,
     /// From taking the display until it is given back.
     controller: Option<Controller>,
+    /// Stock's screen at the last frame of ours.
+    stock: StockScreen,
     /// The last commit that took the place of a code this version leaves out.
     replaced: Option<Change>,
 }
@@ -100,7 +111,7 @@ fn perform(body: &mut impl Body, settings: &Settings, command: Command) {
 }
 
 /// The screen for `view`. `None` for one this version cannot fill.
-fn screen(body: &impl Body, view: View, settings: &Settings) -> Option<Screen> {
+fn screen(body: &impl Body, view: View, settings: &Settings, stock: StockScreen) -> Option<Screen> {
     let level = body.battery().level();
     let battery = level.unwrap_or(Battery::Low);
     let frames = FramesLeft::from_count(body.frames_left(frames_word(settings.format)));
@@ -115,9 +126,10 @@ fn screen(body: &impl Body, view: View, settings: &Settings) -> Option<Screen> {
                 Some(_) => Readiness::Ready {
                     frames,
                     film: settings.film,
-                    focus: match settings.focus {
-                        FocusMode::Manual => Focus::Manual,
-                        FocusMode::Area | FocusMode::Multi | FocusMode::Continuous => {
+                    focus: match (settings.focus, stock) {
+                        (FocusMode::Manual, _) => Focus::Manual,
+                        (_, StockScreen::HalfPressed) => Focus::Overlaid,
+                        (FocusMode::Area | FocusMode::Multi | FocusMode::Continuous, _) => {
                             Focus::Auto { area: focus_area(body), state: FocusState::Idle }
                         }
                     },
@@ -137,14 +149,14 @@ fn screen(body: &impl Body, view: View, settings: &Settings) -> Option<Screen> {
 
 impl Session {
     pub const fn new() -> Self {
-        Self { committer: Committer::new(), list: DisplayList::new(), controller: None, replaced: None }
+        Self { committer: Committer::new(), list: DisplayList::new(), controller: None, stock: StockScreen::Other, replaced: None }
     }
 
     /// Ticks until `refresh` is due. `None` while the display is stock's by right.
     pub fn next_refresh(&self, body: &impl Body, now: Tick) -> Option<u32> {
         match &self.controller {
             Some(controller) => Some(controller.next_poll(now).unwrap_or(REFRESH_TICKS).min(REFRESH_TICKS)),
-            None => (body.stock_shoots() && body.mode().and_then(exposure_mode).is_some()).then_some(REFRESH_TICKS),
+            None => (body.stock_screen() == StockScreen::Shooting && body.mode().and_then(exposure_mode).is_some()).then_some(REFRESH_TICKS),
         }
     }
 
@@ -181,8 +193,11 @@ impl Session {
     /// `None` where stock's screen belongs on the display.
     fn show(&mut self, body: &mut impl Body, now: Tick) -> Option<()> {
         let taken = self.controller.is_some();
-        if !body.stock_shoots() || !taken && !body.is_ready() {
-            return None;
+        let stock = body.stock_screen();
+        match stock {
+            StockScreen::Shooting if taken || body.is_ready() => {}
+            StockScreen::HalfPressed if taken => {}
+            _ => return None,
         }
         let mut settings = self.settings(body)?;
         let controller = self.controller.get_or_insert_with(|| Controller::new(now, snapshot(body.mode())));
@@ -192,9 +207,13 @@ impl Session {
             perform(body, &settings, command);
             settings = self.settings(body)?;
         }
-        screen(body, view, &settings)?.lay_out(&mut self.list);
+        screen(body, view, &settings, stock)?.lay_out(&mut self.list);
+        // Stock switches its frame on again at each change of its screen.
+        if !taken || self.stock != stock {
+            body.switch_focus_rectangle(stock == StockScreen::HalfPressed && settings.focus != FocusMode::Manual);
+            self.stock = stock;
+        }
         if !taken {
-            body.switch_focus_rectangle(false);
             self.committer.take(body.display(), now, &self.list);
         } else {
             self.committer.show(body.display(), now, &self.list);
@@ -208,7 +227,7 @@ impl Session {
         if self.controller.is_some() && self.committer.give_back(body.display()) {
             self.controller = None;
             // Stock switches its frame off itself when it leaves the shooting screen.
-            if body.stock_shoots() {
+            if body.stock_screen() != StockScreen::Other {
                 body.switch_focus_rectangle(true);
             }
             body.draw_stock();
