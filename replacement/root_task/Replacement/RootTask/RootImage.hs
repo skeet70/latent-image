@@ -148,7 +148,7 @@ taskStack = imageStart - 0x8000
 -- | What the USB read adds: the last message Task 43 staged, the image's CRC with its record, and core 1's exception
 -- record.
 usbWindows :: [(String, Word32, Word32)]
-usbWindows = [("task43_message", 0x4169d374, 12), ("root_record", 0xbf19bc, 0x44), ("core1_exception", 0x400df0d8, 0x44)]
+usbWindows = [("task43_message", 0x4169d374, 12), ("root_record", 0xbf19bc, 0x44), ("live_view_position_inputs", 0xbf19b4, 8), ("core1_exception", 0x400df0d8, 0x44)]
 
 -- | The retired spans the step occupies and its word changes, with the linked image's symbols. `0xef8d1c` and `0xef8d48`
 -- are in the parent's owned Task 43 constructor. Refused: a site that does not hold the word replaced, and whatever

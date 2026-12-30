@@ -17,6 +17,7 @@ impl<B: Backend> xm1_saclac_peers::Poster for Poster<B> {
         }
     }
     fn post(&self, queue: MessageQueue, header: Header, payload: &[u8]) -> Result<(), PostError> {
+        crate::stock::before_post(header.operation);
         match self.kernel.context() {
             Context::Task(context) => queue.post(&context, header, payload),
             Context::Interrupt(context) => queue.post(&context, header, payload),

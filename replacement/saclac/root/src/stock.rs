@@ -7,6 +7,15 @@ pub mod acquisition;
 pub mod shot;
 pub mod callbacks;
 pub(crate) mod drops;
+
+/// `replacement/saclac/root_image/switch_off.rs`, in the separate image only.
+#[cfg(all(target_arch = "arm", xm1_root_placed))]
+pub(crate) fn before_post(operation: u16) {
+    unsafe extern "C" { safe fn xm1_root_before_post(operation: u16); }
+    xm1_root_before_post(operation);
+}
+#[cfg(not(all(target_arch = "arm", xm1_root_placed)))]
+pub(crate) fn before_post(_: u16) {}
 pub(crate) mod capture_moves;
 pub(crate) mod capture_statistics;
 pub mod statistics;
