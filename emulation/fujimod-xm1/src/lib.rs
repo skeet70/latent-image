@@ -19,6 +19,7 @@ pub mod composed_mutations;
 pub mod pool_allocation;
 pub mod ff80;
 pub mod replay;
+mod face_search;
 pub mod frame_capture;
 pub mod guest;
 pub mod machine_fingerprint;

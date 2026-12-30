@@ -28,6 +28,7 @@ import Emulation.BridgeClient (Bridge (..), BridgeStopped (..), Fields, asObject
 import qualified Emulation.CaptureStream as CS
 import Emulation.CompactPlayReadback (readCompactPlay, readPlayFiles)
 import Emulation.PlayPlan (Browsing (..), PlayPlan (..), parsePlan)
+import Emulation.ServiceCommand (runServiceCommands)
 import qualified Emulation.ComposedUnit as CU
 import qualified Emulation.MediaInspection as MI
 import qualified Emulation.PlaybackDecode as PD
@@ -115,6 +116,8 @@ data Options = Options
   , optPlayPlan :: PlayPlan
   , optBrowse :: [T.Text]
   , optToTerminal :: Bool
+  , optServiceCommands :: [Word8]
+  , optServiceWatch :: (Word32, Int)
   , optRead :: Bool
   , optTickRecords :: Bool
   , optPlug :: Bool
@@ -140,6 +143,7 @@ usage = unlines
   , "  (capture observation requires --route s1-s2 --windows 1)"
   , "  [--play-plan kd1|kd2|rt1|app1a|app1b|pl1|fb1|pl2|root1|kd3a|kd3b|kd4a|kd4b] [--menu-first] [--quick-menu] [--browse KEY,KEY...] [--no-read] [--no-plug] [--to-terminal] [--after-terminal SECONDS] [--tick-records] (keys after the photo, then the USB read, then the witness's test terminal; tick-records.json holds the trigger and reply words at each kernel tick)"
   , "  [--composed-elf ELF --composed-publications JSON] (requires capture observation or --native-sd-gate)"
+  , "  [--service-command BYTE ADDRESS COUNT]... (after the plug, before the read; service-commands.json holds the camera's answer and COUNT bytes of guest memory at ADDRESS around it)"
   , "A native gate with \"cable\": \"out\" boots without the cable; the route plugs it in after the keys unless --no-plug, which also skips the read."
   , "--no-photo: PLAY on a card no photo comes from, 20 s, the USB read, 60 s more; no-photo.json holds the screen and the trigger at each step, and the photo's findings fail."
   , "Without --checkpoints the bridge uses private-data/emulator-checkpoints/xm1-ram-push-fujimod."
@@ -151,7 +155,7 @@ parseOptions = go Nothing Nothing Nothing Nothing defaults
   where
     defaults = Options "" (Digest "") "private-data/scratch/issue117-camera-fixture/DSCF3095-DCIM.img"
       "private-data/firmware/x-m1-1.50/FWUP0002.DAT" "private-data/analysis/x-m1-1.50/stored-f7/emulation/inputs/f7-1.nand"
-      "private-data/analysis/x-m1-1.50/bootrom/bootrom-0x80000000-4000.bin" "" PlayRoute Nothing 12 False Nothing Nothing Nothing NoCaptureObservation Nothing Nothing Nothing Nothing Nothing Nothing Rt1 [] False True False True 0 True False False False
+      "private-data/analysis/x-m1-1.50/bootrom/bootrom-0x80000000-4000.bin" "" PlayRoute Nothing 12 False Nothing Nothing Nothing NoCaptureObservation Nothing Nothing Nothing Nothing Nothing Nothing Rt1 [] False [] (0, 0) True False True 0 True False False False
     hex v = length v == 64 && all (`elem` ("0123456789abcdef" :: String)) v
     go (Just sdk) (Just sha) (Just output) (Just route) o []
       | captureObservationEnabled (optCaptureObservation o) && (route /= ShutterSequenceRoute || optWindows o /= 1) =
@@ -219,6 +223,9 @@ parseOptions = go Nothing Nothing Nothing Nothing defaults
     go s h out r o ("--no-dial" : rest) = go s h out r o { optSetDial = False } rest
     go s h out r o ("--menu-first" : rest) = go s h out r o { optMenuFirst = True } rest
     go s h out r o ("--quick-menu" : rest) = go s h out r o { optQuickMenu = True } rest
+    go s h out r o ("--service-command" : code : address : count : rest)
+      | [(byte, "")] <- reads code, byte >= 0, byte < (256 :: Int), [(at, "")] <- reads address, [(size, "")] <- reads count =
+          go s h out r o { optServiceCommands = optServiceCommands o ++ [fromIntegral byte], optServiceWatch = (at, size) } rest
     go s h out r o ("--to-terminal" : rest) = go s h out r o { optToTerminal = True } rest
     go s h out r o ("--boot-rom" : v : rest) = go s h out r o { optBootRom = v } rest
     go s h out r o ("--run-document" : v : rest) = go s h out r o { optRunDocument = Just (RunDocumentPath v) } rest
@@ -2950,6 +2957,10 @@ main = do
           plugged <- plugIn bridge
           writeJson (directory </> "plug-in.json") plugged
           note journal "plug-in" plugged
+        unless (null (optServiceCommands options)) $ do
+          answers <- runServiceCommands (idleTick recorder bridge) bridge (directory </> "service-usb") (optServiceWatch options) (optServiceCommands options)
+          writeJson (directory </> "service-commands.json") (toJSON answers)
+          note journal "service-commands" (toJSON answers)
         when (optRead options) $ forM_ (fileService >>= FS.coldFileReceipt) $ \file -> do
           (label, result) <- case playReceipt of
             Just play -> (,) "compact-play-usb" <$> readCompactPlay bridge (directory </> "compact-play-usb") file play

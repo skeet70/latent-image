@@ -12,7 +12,8 @@
 //! Not ported: the retained host's check of the interrupt controller's
 //! line-78 programming.
 //!
-//! [`SdHost::inject`] fails chosen CMD18 reads. A failed read moves no data.
+//! [`SdHost::inject`] fails chosen CMD18 reads. A failed read moves no data. [`SdHost::fail_writes`] fails CMD25 writes to a
+//! range of sectors.
 
 use crate::run::NodeName;
 use fujimod_emulator_devices::exr2::gpio::Pads;
@@ -25,6 +26,7 @@ use fujimod_emulator_ip::sdhci::Clocks;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::Read;
+use std::num::NonZeroU32;
 use std::path::Path;
 
 pub const IMPLEMENTATION: &str = "xm1-retained-sd-host";
@@ -323,6 +325,42 @@ impl std::str::FromStr for ReadFault {
     }
 }
 
+/// Ends the next `times` writes that touch `count` sectors from `first` in the data CRC error interrupt. Each stores its
+/// sectors before `first` and no other.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct WriteFault {
+    pub first: u32,
+    pub count: NonZeroU32,
+    pub times: NonZeroU32,
+}
+
+impl WriteFault {
+    /// The sectors stored of a write of `sectors` from `first`, if it touches the range.
+    fn stored(&self, first: u32, sectors: u32) -> Option<u32> {
+        (first < self.first.saturating_add(self.count.get()) && self.first < first.saturating_add(sectors)).then(|| self.first.saturating_sub(first))
+    }
+
+    fn spent_once(self) -> Option<Self> {
+        NonZeroU32::new(self.times.get() - 1).map(|times| Self { times, ..self })
+    }
+}
+
+impl std::str::FromStr for WriteFault {
+    type Err = String;
+
+    /// `FIRST:COUNT:TIMES`.
+    fn from_str(text: &str) -> Result<Self, String> {
+        let refuse = || format!("SD write fault {text} is not FIRST:COUNT:TIMES with COUNT and TIMES from 1");
+        let [first, count, times] = text.split(':').collect::<Vec<_>>().try_into().map_err(|_| refuse())?;
+        Ok(Self {
+            first: first.parse().map_err(|_| refuse())?,
+            count: count.parse().map_err(|_| refuse())?,
+            times: times.parse().map_err(|_| refuse())?,
+        })
+    }
+}
+
 /// A command that ends in an error interrupt.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 struct Failing {
@@ -393,6 +431,9 @@ pub struct SdHost {
     pulled: bool,
     failing: Option<Failing>,
     pull: Option<CardPull>,
+    write_fault: Option<WriteFault>,
+    /// A declared fault ended the last PIO write. Until the next command the host drops what is written to the data port.
+    write_failed: bool,
 }
 
 impl SdHost {
@@ -430,6 +471,8 @@ impl SdHost {
             pulled: false,
             failing: None,
             pull: None,
+            write_fault: None,
+            write_failed: false,
         })
     }
 
@@ -460,6 +503,13 @@ impl SdHost {
     pub fn inject(&mut self, faults: Vec<ReadFault>) {
         self.faults = faults;
     }
+
+    /// Replaces an earlier declaration. No checkpoint holds it.
+    pub fn fail_writes(&mut self, fault: WriteFault) {
+        self.write_fault = Some(fault);
+    }
+
+    pub fn write_fault_pending(&self) -> bool { self.write_fault.is_some() }
 
     /// An injected fault took the card out; the detect pad is the board's to move.
     pub fn pulled(&self) -> bool {
@@ -739,6 +789,7 @@ impl SdHost {
     }
 
     fn accept(&mut self, word: u32) {
+        self.write_failed = false;
         self.regs.set(12, word as u16);
         self.regs.set(14, (word >> 16) as u16);
         self.counters.started += 1;
@@ -810,6 +861,16 @@ impl SdHost {
             self.pulled = true;
             self.accept(word);
             return self.fail_after_latency(cx, COMMAND_TIMEOUT);
+        }
+        if let (Some(fault), Data::Sectors { first, count, write: true }, None) = (self.write_fault, &request.data, &request.pio)
+            && let Some(stored) = fault.stored(*first, *count) {
+            if stored != 0 {
+                let bytes = cx.ram_bytes(address.bus(), stored as usize * SECTOR)?;
+                self.card.write_bytes(u64::from(*first) * SECTOR as u64, &bytes)?;
+            }
+            self.write_fault = fault.spent_once();
+            self.accept(word);
+            return self.fail_after_latency(cx, DATA_CRC);
         }
         if request.command == 18 {
             self.reads += 1;
@@ -995,6 +1056,11 @@ impl SdHost {
             .ok_or("SD accepted-byte count overflow")?;
         let writes = self.counters.accepted_writes.0.checked_add(1)
             .ok_or("SD accepted-write count overflow")?;
+        if let Some(fault) = self.write_fault.filter(|fault| fault.stored(first as u32, 1).is_some()) {
+            self.write_fault = fault.spent_once();
+            self.write_failed = true;
+            return self.fail_after_latency(cx, DATA_CRC);
+        }
         self.card.write_bytes(first * SECTOR as u64, &pio.buffer)?;
         self.counters.accepted_writes = AcceptedWrites(writes);
         self.counters.accepted_write_bytes = AcceptedBytes(accepted);
@@ -1037,6 +1103,9 @@ impl SdHost {
     }
 
     fn pio_word(&mut self, cx: &mut Cx<'_>, value: u32) -> Result<(), String> {
+        if self.write_failed {
+            return Ok(());
+        }
         self.ready_pio(cx, &[25], 0x10)?;
         let mut request = self.request.take().ok_or("SD PIO without request")?;
         let result = (|| {
@@ -1893,6 +1962,87 @@ mod tests {
             assert_eq!([held(9), held(12), held(13)], [true, kept == 2, false]);
             rig.host.push_back().unwrap();
             assert!(rig.host.push_back().is_err());
+        }
+    }
+
+    /// Writes four sectors of `seed` from `lba` and gives the interrupt status.
+    fn write_four(rig: &mut Rig, lba: u32, seed: u8) -> u16 {
+        rig.board.ram[0x1000..0x1800].fill(seed);
+        rig.write(0, 4, DRAM_ALIAS + 0x1000).unwrap();
+        rig.write(4, 2, 512).unwrap();
+        rig.write(6, 2, 4).unwrap();
+        rig.command(0x193a_0027, lba)
+    }
+
+    fn held(rig: &Rig, lba: u32) -> [u8; 4] {
+        std::array::from_fn(|index| rig.host.card().sector(lba + index as u32).unwrap()[0])
+    }
+
+    #[test]
+    fn a_failed_write_reports_a_crc_error_and_the_next_try_is_stored() {
+        let mut rig = Rig::selected();
+        rig.write(0x36, 2, 0xffff).unwrap();
+        rig.host.fail_writes("8:4:1".parse().unwrap());
+        assert_eq!(write_four(&mut rig, 20, 1), 3);
+        assert_eq!(write_four(&mut rig, 8, 2) & 0x8002, 0x8000);
+        assert_eq!(rig.read(0x32, 2), 0x20);
+        assert_eq!((held(&rig, 20), held(&rig, 8)), ([1; 4], [0; 4]));
+        rig.write(0x32, 2, 0xffff).unwrap();
+        assert_eq!(rig.command(0x0cdb_0000, 0), 3);
+        assert_eq!(write_four(&mut rig, 8, 3), 3);
+        assert_eq!(held(&rig, 8), [3; 4]);
+        assert!(!rig.host.write_fault_pending());
+    }
+
+    #[test]
+    fn a_write_that_fails_in_the_middle_leaves_the_old_sectors_behind_the_fault() {
+        let mut rig = Rig::selected();
+        rig.write(0x36, 2, 0xffff).unwrap();
+        assert_eq!(write_four(&mut rig, 8, 1), 3);
+        rig.host.fail_writes("10:1:2".parse().unwrap());
+        for seed in [2, 3] {
+            assert_eq!(write_four(&mut rig, 8, seed) & 0x8002, 0x8000);
+            assert_eq!(held(&rig, 8), [seed, seed, 1, 1]);
+            rig.write(0x32, 2, 0xffff).unwrap();
+        }
+        assert_eq!(write_four(&mut rig, 8, 4), 3);
+        assert_eq!(held(&rig, 8), [4; 4]);
+    }
+
+    /// Fills `sectors` of a four-sector PIO write from `lba` with `seed`.
+    fn write_by_pio(rig: &mut Rig, lba: u32, seed: u8, sectors: usize) {
+        rig.write(0x30, 2, 0xffff).unwrap();
+        rig.write(4, 2, 512).unwrap();
+        rig.write(6, 2, 4).unwrap();
+        rig.command(0x193a_0026, lba);
+        for _ in 0..sectors {
+            rig.write(0x30, 2, 0xffff).unwrap();
+            for _ in 0..128 { rig.write(0x20, 4, u64::from(u32::from_ne_bytes([seed; 4]))).unwrap(); }
+            rig.elapse();
+        }
+    }
+
+    #[test]
+    fn a_pio_write_fails_at_the_sector_of_the_fault() {
+        let mut rig = Rig::selected();
+        rig.write(0x36, 2, 0xffff).unwrap();
+        write_by_pio(&mut rig, 8, 1, 4);
+        rig.host.fail_writes("10:1:1".parse().unwrap());
+        write_by_pio(&mut rig, 8, 2, 3);
+        rig.elapse();
+        assert_eq!(rig.read(0x30, 2) & 0x8002, 0x8000);
+        assert_eq!(rig.read(0x32, 2), 0x20);
+        assert_eq!(held(&rig, 8), [2, 2, 1, 1]);
+        rig.write(0x32, 2, 0xffff).unwrap();
+        rig.write(0x20, 4, 0x0202_0202).unwrap();
+        write_by_pio(&mut rig, 8, 3, 4);
+        assert_eq!(held(&rig, 8), [3; 4]);
+    }
+
+    #[test]
+    fn a_write_fault_needs_a_range_and_a_number_of_times() {
+        for text in ["", "8", "8:1", "8:0:1", "8:1:0", "x:1:1", "8:1:1:1"] {
+            assert!(text.parse::<WriteFault>().is_err(), "{text}");
         }
     }
 

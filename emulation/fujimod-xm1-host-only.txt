@@ -2,7 +2,9 @@
 # entry points, observers, checks and receipts. The rest is the closure of machine.rs, run.rs,
 # checkpoint.rs and attach_boot.rs; //emulation:checkpoint-model-tests fails when a source
 # outside this list references one in it.
+adc_replay.rs
 card_changes.rs
+clock_replay.rs
 composed_mutations.rs
 composed_startup.rs
 continuation_view.rs
@@ -32,6 +34,7 @@ image5_runtime.rs
 image5_wire.rs
 image_cadence.rs
 image_pipeline.rs
+input_replay.rs
 kernel_install.rs
 lib.rs
 loader_continuations.rs
@@ -71,6 +74,7 @@ provenance_main.rs
 queue_boundary.rs
 ram_push.rs
 record_medium_main.rs
+replay.rs
 root_compact.rs
 rtos_census.rs
 saclac_census.rs
@@ -87,6 +91,7 @@ scanout_pair_route_tests.rs
 scheduler_pair.rs
 sd_ram_image.rs
 sd_rom_observe.rs
+serial_replay.rs
 startup_callers.rs
 startup_consumers.rs
 startup_consumers_shared.rs

@@ -2009,6 +2009,12 @@ sh_binary(
 )
 
 sh_binary(
+    name = "adc-replay",
+    srcs = ["@lab_fujimod_xm1//:bin/fujimod-xm1-adc-replay"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
     name = "clock-replay",
     srcs = ["@lab_fujimod_xm1//:bin/fujimod-xm1-clock-replay"],
     visibility = ["//visibility:public"],
@@ -4172,6 +4178,22 @@ haskell_test(
     ],
 )
 
+haskell_library(
+    name = "service-command-lib",
+    srcs = ["Emulation/ServiceCommand.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    src_strip_prefix = ".",
+    deps = [
+        ":bridge-client",
+        ":emulator-usb",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//broker:core",
+        "//transport:camera-core",
+    ],
+)
+
 haskell_binary(
     name = "media-route-smoke",
     srcs = ["MediaRouteSmoke.hs"],
@@ -4188,6 +4210,7 @@ haskell_binary(
         ":playback-device-lib",
         ":playback-owned-lib",
         ":presentation-sites",
+        ":service-command-lib",
         "//host/firmware:playback-contract",
         "//recovery:sd-boot-card",
         "//replacement/file_service:native-lib",
