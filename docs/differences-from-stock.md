@@ -30,9 +30,13 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | Core 0 faults, or stops for good | the pins stay as they were, so a shutter motor can stay under current | motors, drive B, curtain outputs, charger, flash trigger and lens supply go to their idle level first, then the lamp (`idle-park`) | image |
 | Core 0 waits 200 ms for a kernel lock | waits on, the motors as they were | sets both shutter motors to their idle level and waits on (`idle-park`) | image |
 | A fault, or Root's panic with interrupts masked, while an output is armed | the pins stay as they were | outputs low, all pads and the power hold released, so the camera switches off without a report. If a supply keeps it on, the lamp names the cause (fault path, which excludes `idle-park`) | image |
-| A switch-off does not end | the camera stays on, dark and without a sign | 2 s after the hold's release, or 15 s after its last part answered, the lamp says so and core 0 parks. A part that never answers gives no sign, as in stock | written; OFF1's image counts the 15 s from the switch |
+| A switch-off does not end | the camera stays on, dark and without a sign | 2 s after the hold's release, or 15 s after its last part answered, the lamp says so and core 0 parks. A part that never answers gives no sign, as in stock | written; OFF1's image counts the 15 s from the start of the switch-off, and the 2 s only if the hold has read 1 before in that boot |
 | A shutter motor runs longer than its limit in a shot | runs until its own timeout, or forever if that is lost | the camera switches off. The limit is not measured yet (SHOT0) | written |
 | The lens drive does not end within its limit | the lens keeps its supply | the lens loses its supply once, and the camera stays on | written |
+| The camera is to clean its sensor at the switch-off | cleans, and waits for it | Root reports it as done without cleaning, and the switch-off goes on | image |
+| The shutter is pressed all the way, before SHOT0 | takes the photo | no photo request is sent and Task 43 stops: the picture stands still. In the emulator the camera then did not switch off for at least 8 s | image |
+| The photo request differs from the one measured on the body, in a byte that did not vary between shots | sends it | the shot is refused and Root stops (`saclac/peers/shot.rs`) | written, with the measured table |
+| A shutter motor is still commanded to run when the image unit is about to start again | starts it, which clears the command and leaves the pins | waits up to 450 ms from the run's start, then never starts it, and the outputs go off | written |
 | A clip's file time | 22 seconds or more too late, because leap seconds are counted | without leap seconds (`movie`) | written |
 
 ## What only another part of the firmware can notice
@@ -41,6 +45,8 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | --- | --- | --- | --- |
 | A task's queue n is deleted (`0x4d654`) | also clears the settings of event flag n-1, for example task 7's when queue 8 goes and task 40's when queue 41 goes | the flag stays usable (`loader_services`). After the deletes of queues 8 and 41 at the switch-off nothing touched the two flags in the recorded runs | written |
 | A mailbox is created | creates it | halts with panic unit `0x27`. No caller was found | written |
+| The kernel refuses a message or a flag signal of the image task's callbacks | loses it without a sign | loses it too, and counts it with the first one's header at `0xbf19f8` (Root) | image |
+| Live view starts or stops (`0x3f26`, `0x3f27`) | sends the message | first marks the shutter's motors as watched for 3 s and keeps the position inputs at `0xbf19b4` (Root) | image |
 | The settings task starts | takes its first message at once | first waits for the settings on the card, 1 s at most (`settings_unit`) | written |
 | The start-up image loader gets no answer | waits forever | after 30 s Task 59 parks and the start does not finish | image |
 | A display register is not ready when a capture is reset | waits forever | goes on after 0.5 s and counts it in the journal (`display_scanout`) | image |
