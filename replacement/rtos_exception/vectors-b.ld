@@ -42,4 +42,5 @@ SECTIONS {
   /DISCARD/ : { *(.ARM.exidx .ARM.exidx.* .ARM.extab .ARM.extab.* .comment .note .note.*) }
 }
 
+ASSERT(xm1_vector_switch == 0xd8c2c, "vectors-a.ld names another address for the switch")
 ASSERT(SIZEOF(.forbidden) == 0, "unplaced code or writable data")

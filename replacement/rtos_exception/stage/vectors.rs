@@ -13,6 +13,12 @@ extern "C" {
     fn xm1_vector_leave() -> u32;
     /// The witness's bounded wait on the global lock.
     pub fn xm1_spin_vector_wait();
+    /// `cpu_submit_call`: runs a callback on another core and waits for its end.
+    #[cfg(feature = "domain-a")]
+    fn xm1_vector_submit(core: u32, callback: unsafe extern "C" fn() -> u32, payload: u32, length: u32);
+    /// Loader B's `xm1_vector_switch`.
+    #[cfg(feature = "domain-a")]
+    fn xm1_vector_switch_secondary() -> u32;
     static xm1_vector_undefined: u32;
     static xm1_vector_svc: u32;
     static xm1_vector_reserved: u32;
@@ -142,4 +148,28 @@ pub extern "C" fn xm1_vector_switch() -> u32 {
         }
     }
     refused as u32
+}
+
+/// Called by the journal's writer in task context on core 0 once `generation` is on the card. The image starts at
+/// `SECONDARY_ARMED`. Generation 2 has core 1 switch; generation 3 has core 0 switch, if core 1's first owned interrupt has
+/// ended. Any other call changes nothing.
+#[cfg(feature = "domain-a")]
+#[no_mangle]
+#[inline(never)]
+#[link_section = ".text.vector_after_write"]
+pub extern "C" fn xm1_vector_after_write(generation: u32) {
+    const STEP: GuestAddress = GuestAddress(page::ALIAS | page::STEP);
+    match (generation, Cpu.load_word(STEP)) {
+        (2, page::SECONDARY_ARMED) => {
+            Cpu.store_word(STEP, page::SECONDARY_SWITCHED);
+            unsafe { xm1_vector_submit(1, xm1_vector_switch_secondary, 0, 0) };
+        }
+        (3, page::SECONDARY_SWITCHED) => {
+            let secondary = Cpu.load_word(GuestAddress(page::ALIAS | page::STAGES[1]));
+            if secondary != 0 && secondary & page::FIRST == 0 && xm1_vector_switch() == 0 {
+                Cpu.store_word(STEP, page::PRIMARY_SWITCHED);
+            }
+        }
+        _ => {}
+    }
 }

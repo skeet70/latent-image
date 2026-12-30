@@ -946,6 +946,9 @@ pub mod vector_progress {
     pub const ALIAS: u32 = 0x4000_0000;
     /// The step the journal's writer took last: 1 B armed, 2 B switched and A armed, 3 A switched.
     pub const STEP: u32 = 0xb2_06d4;
+    pub const SECONDARY_ARMED: u32 = 1;
+    pub const SECONDARY_SWITCHED: u32 = 2;
+    pub const PRIMARY_SWITCHED: u32 = 3;
     /// A's word, then B's. 0 until the loader's slots are switched.
     pub const STAGES: [u32; 2] = [0xb2_06d8, 0xb2_06dc];
     /// Core 0's interrupt returns into a Thumb IT block.

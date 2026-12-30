@@ -48,6 +48,8 @@ data Row
   | Close {closeLeaving :: Leaving, closeDepth :: Word32, closeLast :: Word32, closeLevel :: Word32}
   | FiqHook {fiqInstalled :: Bool}
   | Switch {switchRefusal :: Refusal, switchCpsr :: Word32}
+  -- | The journal's hook in loader A: the step word, core 1's stage word and whether core 0's switch is refused.
+  | AfterWrite {afterGeneration :: Word32, afterStep :: Word32, afterSecondary :: Word32, afterRefused :: Bool}
   deriving (Eq, Show)
 
 data Role = Stock | Owned deriving (Eq, Show)
@@ -139,7 +141,10 @@ spec images d role change label row =
         , mkRegion (RegionId "exit") (ga exitAt) 4 ReadExecute (le [0xe12fff1e])
         , mkRegion (RegionId "hook") (ga hookAt) 0x14 ReadExecute (le [0xe59f1008, 0xe5810000, 0xe12fff1e, 0xe320f000, hookCell])
         , mkRegion (RegionId "hook-cell") (ga hookCell) 4 ReadWrite (le [0])
-        , withCountingTimer timerStep timerReload releases (mkRegion (RegionId "tick-timer") (ga 0xfff91000) 8 ReadOnly (le [0, fromIntegral timerReload]))
+        -- ldr r12, [pc]; stmia r12, {r0-r3}; bx lr: `cpu_submit_call`'s arguments.
+        , mkRegion (RegionId "submit") (ga submitAt) 0x10 ReadExecute (le [0xe59fc004, 0xe88c000f, 0xe12fff1e, submitCell])
+        , mkRegion (RegionId "submit-cell") (ga submitCell) 0x10 ReadWrite (le [0, 0, 0, 0])
+        , withCountingTimer timerStep timerReload releases (mkRegion (RegionId "tick-timer") (ga 0xfff91000) 12 ReadOnly (le [0, fromIntegral timerReload, 0x23]))
         , mkRegion (RegionId "global-lock") (ga 0x400c0800) 0x10 ReadWrite (le [0, lockWord, 0, 0])
         , mkRegion (RegionId "kernel") (ga (table d)) 0xf00 ReadWrite (poke (table d) 0xf00 kernelWords)
         , mkRegion (RegionId "log-flag") (ga (0x4004f25c + ram d)) 4 ReadOnly (le [0])
@@ -169,6 +174,7 @@ spec images d role change label row =
     owned name = fst (symbolOf images d name)
     stops = case row of
       FiqHook _ -> False
+      AfterWrite {} -> False
       _ -> True
     (entry, stop) = case (row, role) of
       (Open {}, Stock) -> (base d + 0x258, base d + 0x2c8)
@@ -178,6 +184,7 @@ spec images d role change label row =
       (Close {}, Owned) -> (owned "close", 0)
       (FiqHook _, Owned) -> (owned "fiq_hook", 0)
       (Switch {}, _) -> (owned "switch", 0)
+      (AfterWrite {}, _) -> (owned "after_write", 0)
     releases = case row of
       Open {openRelease = FreedAt wrap, openHeld = held} | held /= 0 && held /= ownTag d -> [TimerStore wrap (ga globalLock) 0]
       _ -> []
@@ -200,23 +207,26 @@ spec images d role change label row =
     hooks = [(fiqCell d, if row == FiqHook True then hookAt else 0)]
     controllerWords = concat [[(bank + 0x200, case row of { Open {} -> openVector row; _ -> 0 }), (bank + 0x1c0, 0x77), (bank + 0x234, 1)] | bank <- [0xfffb3000, 0xfffb4000]]
     blockWords = [(witness, 0x314e5457), (witness + 0x08, 1), (witness + 0x18, level), (witness + 0x34, owner), (stageWord d, lastStage row)]
+      ++ [pair | AfterWrite {afterStep = step, afterSecondary = word} <- [row], pair <- [(witness + 0xd4, step), (stageWord B, word)]]
     (level, owner) = case row of
       Open {} -> (1, openOwner row)
       Close {} -> (closeLevel row, 0)
       _ -> (1, 0)
     stackWords = [(stackTop - 0x10, frameAt), (frameAt + 0x3c, 0x00abcdef)]
-    slotWords = [(slotBase d + offset, case row of { Switch {switchRefusal = OtherBody at} | at == offset -> 0x1234; _ -> base d + body }) | (offset, body, _) <- slots]
+    slotWords = [(slotBase d + offset, case row of { Switch {switchRefusal = OtherBody at} | at == offset -> 0x1234; AfterWrite {afterRefused = True} | offset == 0x38 -> 0x1234; _ -> base d + body }) | (offset, body, _) <- slots]
     functions =
       [(base d + a, base d + z) | (a, z) <- [(0x258, 0x2f0), (0x2f0, 0x368), (0xd50, 0xd60), (0xd60, 0xd70), (0xd70, 0xd98), (0x1668, 0x16f0), (0x27b8, 0x27d4), (0x27d4, 0x27fc), (0x27fc, 0x2828), (0x2828, 0x2830), (0x2854, 0x286c), (0x30a8, 0x31d8), (0x31d8, 0x32f8), (0x375c, 0x3760)]]
-        ++ [(at, at + size) | role == Owned, name <- ["fiq_hook", "open", "close", "switch"], let (at, size) = symbolOf images d name]
-        ++ [(0xb28000, 0xb28000 + fromIntegral (B.length (waitBank images))), (hookAt, hookAt + 12)]
+        ++ [(at, at + size) | role == Owned, name <- ["fiq_hook", "open", "close", "switch"] ++ ["after_write" | d == A], let (at, size) = symbolOf images d name]
+        ++ [(0xb28000, 0xb28000 + fromIntegral (B.length (waitBank images))), (hookAt, hookAt + 12), (submitAt, submitAt + 12)]
     contexts = either error id (mapM (uncurry mkStackContext) [(ga (stackTop - 0x200), ga stackTop), (ga 0xb29c00, ga 0xb29e00)])
     initial = [(register, M.findWithDefault (seed register) register arguments) | register <- [R0 .. R12]]
-      ++ [(Sp, stackTop - 0x10), (Lr, exitAt), (Cpsr, case row of { Switch {} -> switchCpsr row; _ -> 0xd3 })]
-    arguments = M.fromList [pair | FiqHook _ <- [row], pair <- [(R0, 7), (R1, frameAt)]]
+      ++ [(Sp, stackTop - 0x10), (Lr, exitAt), (Cpsr, case row of { Switch {} -> switchCpsr row; AfterWrite {} -> 0x13; _ -> 0xd3 })]
+    arguments = M.fromList ([pair | FiqHook _ <- [row], pair <- [(R0, 7), (R1, frameAt)]] ++ [(R0, generation) | AfterWrite {afterGeneration = generation} <- [row]])
 
-hookCell :: Word32
+hookCell, submitAt, submitCell :: Word32
 hookCell = 0x00983000
+submitAt = 0x6b0aa8
+submitCell = 0x00983100
 
 seed :: Register -> Word32
 seed register = 0xa5a50000 + fromIntegral (fromEnum register)
@@ -265,6 +275,11 @@ rows d =
     ++ [("switch-" ++ hexWord32 cpsr, Switch Taken cpsr) | cpsr <- [0x13, 0x53, 0x93, 0xd3]]
     ++ [("switch-wrong-core", Switch WrongCore 0x13), ("switch-in-interrupt", Switch InInterrupt 0x53)]
     ++ [("switch-other-body-" ++ name, Switch (OtherBody offset) 0x53) | (offset, _, name) <- slots]
+    ++ [ ("after-write-" ++ name, AfterWrite generation step word refused) | d == A, (name, generation, step, word, refused) <-
+           [ ("2", 2, 1, 0, False), ("2-again", 2, 2, 0, False), ("2-unarmed", 2, 0, 0, False)
+           , ("3", 3, 2, 0x14, False), ("3-again", 3, 3, 0x14, False), ("3-core-1-not-switched", 3, 2, 0, False)
+           , ("3-core-1-took-none", 3, 2, first', False), ("3-core-1-in-its-first", 3, 2, first' .|. 0x12, False)
+           , ("3-refused", 3, 2, 0x14, True), ("3-without-2", 3, 1, 0x14, False), ("4", 4, 2, 0x14, False), ("5", 5, 3, 0x14, False) ] ]
 
 -- | Name, body, the word in A's and in B's link, its replacement in each, and the row that must fail.
 mutants :: [(String, String, (Word32, Word32), (Word32, Word32), String)]
@@ -356,12 +371,22 @@ checks images d row owned stock subject =
       FiqHook _ -> (0, [])
       Switch refusal _ | refusal == Taken -> (first', [lit | d == A])
                        | otherwise -> (0, [])
+      AfterWrite {} -> if switches then (first', [lit]) else (0, [])
+    -- The one call that has core 0 switch: after generation 3, with core 1's first owned interrupt ended.
+    switches = case row of
+      AfterWrite 3 2 word refused -> word /= 0 && word .&. first' == 0 && not refused
+      _ -> False
     longest = readWordAt (region "witness" subject) 0x80
     own = case row of
       Open {} -> ["longest wait " ++ hexWord32 longest | longest /= wantedLongest]
       Switch refusal _ ->
         ["result" | registerValue subject R0 /= if refusal == Taken then 0 else 1]
           ++ ["slot stores " ++ show stores | stores /= if refusal == Taken then [(slotBase d + offset, fst (symbolOf images d name)) | (offset, _, name) <- slots] else []]
+      AfterWrite generation step _ _ ->
+        ["the step " ++ hexWord32 found | let found = readWordAt (region "witness" subject) 0xd4, found /= if submits then 2 else if switches then 3 else step]
+          ++ ["the job " ++ show job | let job = [readWordAt (region "submit-cell" subject) (4 * n) | n <- [0 .. 3]], job /= if submits then [1, fst (symbolOf images B "switch"), 0, 0] else [0, 0, 0, 0]]
+          ++ ["slot stores " ++ show stores | stores /= if switches then [(slotBase d + offset, fst (symbolOf images d name)) | (offset, _, name) <- slots] else []]
+        where submits = (generation, step) == (2, 1)
       _ -> []
     stores = wordsTo (\at -> at - slotBase d < 0x80) subject
     wantedLongest = case row of
@@ -404,7 +429,7 @@ main = do
   let images = Images (M.fromList (zip ["A", "B"] pinned)) (M.fromList (zip ["A", "B"] links)) bank
       cases = [(d, name, row) | d <- [A, B], (name, row) <- rows d]
       tag d name = map toLower name ++ "-" ++ (if d == A then "a" else "b")
-      hasStock row = case row of { Switch {} -> False; _ -> True }
+      hasStock row = case row of { Switch {} -> False; AfterWrite {} -> False; _ -> True }
       stockSpecs = [((show d, name), spec images d Stock Nothing (tag d name ++ "-stock") row) | (d, name, row) <- cases, hasStock row]
       ownedSpecs = [((show d, name), spec images d Owned Nothing (tag d name) row) | (d, name, row) <- cases]
       mutantSpecs =

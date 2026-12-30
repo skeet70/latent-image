@@ -18,6 +18,9 @@ xm1_exception_stock_release = 0x427fc;
 xm1_exception_stock_log = 0x41668;
 /* witness-spin-vectors */
 xm1_spin_vector_wait = 0xb28020;
+xm1_vector_submit = 0x6b0aa8;
+/* vectors-b.ld asserts it. */
+xm1_vector_switch_secondary = 0xd8c2c;
 
 SECTIONS {
   .entries : {
@@ -27,6 +30,7 @@ SECTIONS {
     KEEP(*(.text.vector_fiq))
     KEEP(*(.text.vector_reserved))
     KEEP(*(.text.vector_fiq_hook))
+    KEEP(*(.text.vector_after_write))
   } > entries
   .bodies : {
     KEEP(*(.text.vector_open))
