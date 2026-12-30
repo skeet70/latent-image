@@ -3,7 +3,7 @@
 //! `faults` breaks one word at a time of the link, or of stock where there is no link.
 use fujimod_emulator_cpu::{Cpu, Exit, Hook, HookRange, Mmio, Model, Register, Run, arm, memory::Backing};
 use fujimod_emulator_cpu_unicorn::Library;
-use fujimod_xm1::bridge::{read, sha256, write};
+use fujimod_xm1::{bridge::{read, sha256, write}, replay::{UNDEFINED, fault, get, on_threads, put, sections, set, words}};
 use serde::{Deserialize, Serialize};
 use std::{cell::UnsafeCell, collections::{BTreeMap, BTreeSet, HashMap, VecDeque}, ffi::c_void, path::{Path, PathBuf}, process::ExitCode, ptr::NonNull};
 
@@ -12,9 +12,7 @@ const USAGE: &str = "input-replay IMAGE4 LINK_ELF|- CONFIGURATION_WINDOWS RECORD
 
 const IMAGE4: u32 = 0x61c400;
 const UNIT: [(u32, u32); 5] = [(0x6a03f0, 0x6a1b40), (0x6a1c50, 0x6a299c), (0x6a2d00, 0x6a3698), (0x6a3b4c, 0x6a3f1c), (0x6a406c, 0x6a4310)];
-const UNDEFINED: u32 = 0xe7f0def0;
 const RETURN: u32 = 0xe12fff1e;
-const NOP: u32 = 0xe320f000;
 const RAM_BYTES: usize = 0x2000000;
 const ALIAS: u32 = 0x40000000;
 const PORTS: u32 = 0xfff89000;
@@ -23,7 +21,7 @@ const PORT_INPUT: u32 = 0x14;
 const TIMER: u32 = 0xfff91000;
 const TIMER_RELOAD: u32 = 30_000;
 /// The owned driver's telemetry, in the start's private copy of the early codes.
-const TELEMETRY: (u32, usize) = (0x91690c, 408);
+const TELEMETRY: (u32, usize) = (0x91690c, 412);
 const ANALOG: u32 = 0xfff8a000;
 const ANALOG_RESULTS: u32 = 0xfff8a030;
 /// Stock's reader of an analog result, which tasks outside the driver call too.
@@ -168,20 +166,6 @@ impl Seen {
     }
 }
 
-fn set(cpu: &dyn Cpu, register: Register, value: u32) -> Result<()> { cpu.write_register(register, &value.to_le_bytes()) }
-fn get(cpu: &dyn Cpu, register: Register) -> Result<u32> {
-    let mut bytes = [0; 4];
-    cpu.read_register(register, &mut bytes)?;
-    Ok(u32::from_le_bytes(bytes))
-}
-fn words(cpu: &dyn Cpu, address: u32, bytes: usize) -> Result<Vec<u32>> {
-    let mut buffer = vec![0; bytes];
-    cpu.read_memory(u64::from(address), &mut buffer)?;
-    Ok(buffer.chunks_exact(4).map(|word| u32::from_le_bytes(word.try_into().unwrap())).collect())
-}
-fn put(cpu: &dyn Cpu, address: u32, words: &[u32]) -> Result<()> {
-    cpu.write_memory(u64::from(address), &words.iter().flat_map(|word| word.to_le_bytes()).collect::<Vec<_>>())
-}
 
 impl State {
     fn fail(&mut self, cpu: &dyn Cpu, error: String) {
@@ -189,7 +173,7 @@ impl State {
         let _ = cpu.stop();
     }
     fn load(&mut self, address: u32) -> Result<u32> {
-        match address.wrapping_sub(TIMER) { 0 => return Ok(TIMER_RELOAD), 4 => return Ok(self.clock), _ => {} }
+        if address == TIMER { return Ok(self.clock); }
         let value = match &mut self.registers {
             Registers::Pads => {
                 let offset = address.wrapping_sub(PORTS);
@@ -355,31 +339,46 @@ impl Guest {
         if get(&*self.cpu, arm::PC)? != END { return Err("the interrupt does not return".into()); }
         Ok(true)
     }
-    /// Serves the interrupts attached now, goes on, and serves the rest once the call has returned.
-    fn interrupt(&mut self, interruption: &Interruption) -> Result<()> {
+    /// Serves the interrupts attached at each point, goes on, and serves the rest once the call has returned.
+    /// The number of points the call reached.
+    fn interrupt(&mut self, points: &[Point]) -> Result<usize> {
+        let mut waiting = Vec::new();
+        let mut reached = 0;
+        for (index, point) in points.iter().enumerate() {
+            reached += 1;
+            self.serve_inside(point, points.get(index + 1), &mut waiting)?;
+            if get(&*self.cpu, arm::PC)? == END { break; }
+            if reached == points.len() { return Err("the interrupted call does not return".into()); }
+        }
+        self.state.get_mut().interrupt_at = None;
+        let result = get(&*self.cpu, arm::CORE[0])?;
+        for pad in waiting { self.serve(pad)?; }
+        set(&*self.cpu, arm::CORE[0], result)?;
+        Ok(reached)
+    }
+    fn serve_inside(&mut self, point: &Point, next: Option<&Point>, waiting: &mut Vec<u32>) -> Result<()> {
         let mut saved = [0; 16];
         for (index, value) in saved.iter_mut().enumerate() { *value = get(&*self.cpu, arm::CORE[index])?; }
         let flags = get(&*self.cpu, arm::CPSR)?;
         let state = self.state.get_mut();
-        (state.pads, state.interrupt_at) = (interruption.pads, None);
-        let mut waiting = Vec::new();
-        for pad in &interruption.order { if !self.serve(*pad)? { waiting.push(*pad); } }
+        (state.pads, state.interrupt_at) = (point.pads, None);
+        for pad in &point.order { if !self.serve(*pad)? && !waiting.contains(pad) { waiting.push(*pad); } }
         set(&*self.cpu, arm::CPSR, flags)?;
         for (index, value) in saved.into_iter().take(15).enumerate() { set(&*self.cpu, arm::CORE[index], value)?; }
+        let state = self.state.get_mut();
+        (state.instructions, state.interrupt_at) = (0, next.map(|next| next.after));
         self.execute(saved[15])?;
-        if get(&*self.cpu, arm::PC)? != END { return Err("the interrupted call does not return".into()); }
-        for pad in waiting { self.serve(pad)?; }
         Ok(())
     }
 
-    fn run(&mut self, step: &Step, registers: Registers) -> Result<Seen> { self.run_interrupted(step, registers, None).map(|(seen, _)| seen) }
-    /// Also whether the call ran as far as the interruption.
-    fn run_interrupted(&mut self, step: &Step, registers: Registers, interruption: Option<&Interruption>) -> Result<(Seen, bool)> {
+    fn run(&mut self, step: &Step, registers: Registers) -> Result<Seen> { self.run_interrupted(step, registers, &[]).map(|(seen, _)| seen) }
+    /// Also how many of the points the call reached.
+    fn run_interrupted(&mut self, step: &Step, registers: Registers, points: &[Point]) -> Result<(Seen, usize)> {
         let cpu = &*self.cpu;
         let state = self.state.get_mut();
         state.clock = (state.clock + 97) % TIMER_RELOAD;
-        state.interrupt_at = interruption.map(|interruption| interruption.at);
-        let mut interrupted = false;
+        state.interrupt_at = points.first().map(|point| point.after);
+        let mut reached = 0;
         (state.pads, state.registers) = (step.pads, registers);
         state.effects.clear();
         let (entry, arguments) = match step.action {
@@ -406,9 +405,8 @@ impl Guest {
             let exit = self.execute(entry)?;
             let at = get(&*self.cpu, arm::PC)?;
             if at != END {
-                let Some(interruption) = interruption else { return Err(format!("stops at {at:#x}: {exit:?}")) };
-                interrupted = true;
-                self.interrupt(interruption)?;
+                if points.is_empty() { return Err(format!("stops at {at:#x}: {exit:?}")); }
+                reached = self.interrupt(points)?;
             }
             let state = self.state.get_mut();
             if state.depth != 0 { return Err("returns inside a critical section".into()); }
@@ -427,7 +425,7 @@ impl Guest {
         let seen = Seen { ran: entry.is_some(), result: if returns { get(cpu, arm::CORE[0])? } else { 0 }, output: words(cpu, OUTPUT, 4)?[0],
             effects: std::mem::take(&mut self.state.get_mut().effects), state: shared, half: half[0] != 0, telemetry: words(cpu, TELEMETRY.0, TELEMETRY.1)? };
         if matches!(step.action, Action::Call { entry: EARLY_START, .. }) { self.early = seen.posts().collect(); }
-        Ok((seen, interrupted))
+        Ok((seen, reached))
     }
 
     fn save(&mut self) -> Result<Saved> {
@@ -448,9 +446,9 @@ struct Saved { ram: Vec<u8>, attached: BTreeMap<u32, (u32, u32)>, handles: u32, 
 const DATA: u32 = 0x828000;
 const BSS_END: u32 = 0xa71a00;
 
-/// Contacts that close, and their interrupts, before the unit's instruction `at` of a call.
+/// Pads that change, and their interrupts, once the unit has run `after` instructions since the point before.
 #[derive(Clone)]
-struct Interruption { at: usize, pads: Pads, order: Vec<u32> }
+struct Point { after: usize, pads: Pads, order: Vec<u32> }
 
 fn difference(stock: &Seen, owned: &Seen) -> Option<String> {
     if stock.ran != owned.ran { return Some("one role has no handler attached".into()); }
@@ -551,8 +549,9 @@ fn walk(seed: u64) -> Scenario {
     scenario.settle()
 }
 
-/// A state, the scan an interrupt lands in, and the steps after it.
-struct Moment { before: Scenario, pads: Pads, order: Vec<u32>, after: Vec<Step> }
+/// A state, the call that one or two interrupts land in, and the steps after it.
+struct Moment { before: Scenario, call: Action, points: Vec<(Pads, Vec<u32>)>, after: Vec<Step> }
+const SCAN_CALL: Action = Action::Call { entry: SCAN, arguments: [0; 3] };
 
 fn moments() -> Vec<Moment> {
     let base = |name: &str, act: &dyn Fn(&mut Scenario)| {
@@ -596,32 +595,113 @@ fn moments() -> Vec<Moment> {
             let mut after = Scenario::new("", pads);
             after.scans(if power { 10 } else { 1 });
             open(&mut after, &[HALF, FULL], 4);
-            all.push(Moment { before, pads, order: order.to_vec(), after: after.steps });
+            all.push(Moment { before, call: SCAN_CALL, points: vec![(pads, order.to_vec())], after: after.steps });
+        }
+    }
+    for (name, act) in states.into_iter().filter(|(name, _)| ["idle", "both releases settle", "half's release settles under full", "the remote goes"].contains(name)) {
+        for (first, second) in [(HALF, FULL), (FULL, HALF), (HALF, HALF), (FULL, FULL)] {
+            for opens in [false, true] {
+                if opens && first != second { continue; }
+                let before = base(&format!("{name}, then pin {} {} inside a scan after pin {}'s interrupt", second.1, if opens { "opens" } else { "interrupts" }, first.1), act);
+                let pad = |pin| if pin == HALF { HALF_PAD } else { FULL_PAD };
+                let mut pads = before.pads;
+                pads.set(first, false);
+                let one = (pads, vec![pad(first)]);
+                pads.set(second, opens);
+                let two = (pads, if opens { Vec::new() } else { vec![pad(second)] });
+                let mut after = Scenario::new("", pads);
+                after.scans(1);
+                open(&mut after, &[HALF, FULL], 4);
+                all.push(Moment { before, call: SCAN_CALL, points: vec![one, two], after: after.steps });
+            }
+        }
+    }
+    for again in [false, true] {
+        for woken in [false, true] {
+            for order in [&[HALF_PAD][..], &[FULL_PAD], &[HALF_PAD, FULL_PAD], &[FULL_PAD, HALF_PAD]] {
+                let name = format!("{} start, half press marked {woken}, then interrupts {order:?} inside it", if again { "a second" } else { "the first" });
+                let mut before = if again { Scenario::started(name, Pads::idle()) } else { Scenario::new(name, Pads::idle()) };
+                if again { before.call(STOP, [0; 3]); }
+                before.call(EARLY_START, [0; 3]);
+                if woken { before.call(SET_SETTLED, [HALF_CODE, 1, 0]); }
+                before.act(Action::KeepPosts);
+                let mut pads = before.pads;
+                for pad in order { pads.set(if *pad == HALF_PAD { HALF } else { FULL }, false); }
+                let mut after = Scenario::new("", pads);
+                after.scans(3);
+                open(&mut after, &[HALF, FULL], 4);
+                all.push(Moment { before, call: Action::Call { entry: START, arguments: [1, 0, 0] }, points: vec![(pads, order.to_vec())], after: after.steps });
+            }
         }
     }
     all
 }
 
-/// What each instruction of the scan lets an interrupt do there, and the instruction's count. One outcome is the scan
-/// and the steps after it.
-type Outcomes = HashMap<Vec<Seen>, usize>;
-fn outcomes(guest: &mut Guest, images: &Images<'_>, moment: &Moment) -> Result<Outcomes> {
-    guest.reset(images)?;
-    for step in &moment.before.steps { guest.run(step, Registers::Pads)?; }
-    let saved = guest.save()?;
-    let scan = Step { pads: moment.before.pads, action: Action::Call { entry: SCAN, arguments: [0; 3] } };
-    let mut found = Outcomes::new();
-    for at in 0.. {
-        guest.restore(&saved)?;
-        guest.state.get_mut().instructions = 0;
-        let interruption = Interruption { at, pads: moment.pads, order: moment.order.clone() };
-        let (seen, interrupted) = guest.run_interrupted(&scan, Registers::Pads, Some(&interruption)).map_err(|error| format!("instruction {at}: {error}"))?;
-        if !interrupted { break; }
-        let mut all = vec![seen];
-        for step in &moment.after { all.push(guest.run(step, Registers::Pads).map_err(|error| format!("after instruction {at}: {error}"))?); }
-        for seen in &mut all { seen.telemetry.clear(); }
-        found.entry(all).or_insert(at);
+/// The interrupted call and the steps after it, with the instructions at which the points came first.
+type Outcomes = HashMap<Vec<Seen>, Vec<usize>>;
+const RANDOM_PAIRS: usize = 200;
+struct Trial<'a> { guest: Guest, saved: Saved, moment: &'a Moment }
+impl<'a> Trial<'a> {
+    fn new(images: &Images<'_>, moment: &'a Moment) -> Result<Self> {
+        let mut guest = Guest::open(images, None, true)?;
+        guest.reset(images)?;
+        for step in &moment.before.steps { guest.run(step, Registers::Pads)?; }
+        Ok(Self { saved: guest.save()?, guest, moment })
     }
+    /// None if the call returns before the last point.
+    fn outcome(&mut self, points: &[usize]) -> Result<Option<Vec<Seen>>> {
+        self.guest.restore(&self.saved)?;
+        self.guest.state.get_mut().instructions = 0;
+        let call = Step { pads: self.moment.before.pads, action: self.moment.call };
+        let points: Vec<_> = points.iter().zip(&self.moment.points).map(|(after, (pads, order))| Point { after: *after, pads: *pads, order: order.clone() }).collect();
+        let place = || points.iter().map(|point| point.after).collect::<Vec<_>>();
+        let (seen, reached) = self.guest.run_interrupted(&call, Registers::Pads, &points).map_err(|error| format!("instructions {:?}: {error}", place()))?;
+        if reached < points.len() { return Ok(None); }
+        let mut all = vec![seen];
+        for step in &self.moment.after { all.push(self.guest.run(step, Registers::Pads).map_err(|error| format!("after instructions {:?}: {error}", place()))?); }
+        for seen in &mut all { seen.telemetry.clear(); }
+        Ok(Some(all))
+    }
+    /// The outcomes of a last point at every instruction after `first`.
+    fn sweep(&mut self, first: &[usize], found: &mut Outcomes) -> Result<usize> {
+        for at in 0.. {
+            let points: Vec<_> = first.iter().copied().chain([at]).collect();
+            let Some(all) = self.outcome(&points)? else { return Ok(at) };
+            found.entry(all).or_insert(points);
+        }
+        unreachable!()
+    }
+    fn random_pairs(&mut self, seed: u64, instructions: usize, found: &mut Outcomes) -> Result<()> {
+        let mut state = seed.wrapping_mul(0x9e3779b97f4a7c15) | 1;
+        for _ in 0..RANDOM_PAIRS {
+            let first = random(&mut state) as usize % instructions;
+            let points = [first, random(&mut state) as usize % (instructions - first)];
+            if let Some(all) = self.outcome(&points)? { found.entry(all).or_insert(points.to_vec()); }
+        }
+        Ok(())
+    }
+}
+/// Every outcome of one point. Of two, those of each second point after one first point per outcome that a first point
+/// has alone, and those of random pairs, whose number outside the former is the last value.
+fn stock_outcomes(images: &Images<'_>, moment: &Moment, seed: u64) -> Result<(Outcomes, usize)> {
+    let mut trial = Trial::new(images, moment)?;
+    let mut found = Outcomes::new();
+    let instructions = trial.sweep(&[], &mut found)?;
+    if moment.points.len() == 1 { return Ok((found, 0)); }
+    let firsts: Vec<_> = std::mem::take(&mut found).into_values().collect();
+    for first in firsts { trial.sweep(&first, &mut found)?; }
+    let swept = found.len();
+    trial.random_pairs(seed, instructions, &mut found)?;
+    let outside = found.len() - swept;
+    Ok((found, outside))
+}
+fn owned_outcomes(images: &Images<'_>, moment: &Moment, seed: u64) -> Result<Outcomes> {
+    let mut trial = Trial::new(images, moment)?;
+    let mut found = Outcomes::new();
+    if moment.points.len() == 1 { trial.sweep(&[], &mut found)?; return Ok(found); }
+    trial.outcome(&[usize::MAX])?;
+    let instructions = trial.guest.state.get_mut().instructions;
+    trial.random_pairs(seed, instructions, &mut found)?;
     Ok(found)
 }
 
@@ -629,21 +709,22 @@ fn outcomes(guest: &mut Guest, images: &Images<'_>, moment: &Moment) -> Result<O
 struct Interrupted {
     moment: String,
     stock_outcomes: usize,
+    /// Outcomes that only stock's random pairs showed.
+    stock_random_only: usize,
     owned_outcomes: usize,
-    /// Instructions at which the owned scan does what stock's does at none, with the difference from stock's nearest.
-    foreign: Vec<(usize, String)>,
+    /// Instructions at which the owned call does what stock's does at none, with the difference from stock's nearest.
+    foreign: Vec<(Vec<usize>, String)>,
     /// Outcomes that end with the half contact open and Root holding, by role.
     held: [usize; 2],
     error: Option<String>,
 }
-fn interrupted(stock_images: &Images<'_>, owned_images: &Images<'_>, moment: &Moment) -> Interrupted {
+fn interrupted(stock_images: &Images<'_>, owned_images: &Images<'_>, moment: &Moment, seed: u64) -> Interrupted {
     let mut report = Interrupted { moment: moment.before.name.clone(), ..Interrupted::default() };
     let holds = |found: &Outcomes| found.keys().filter(|seen| root_holds(seen, Reader::EVERY_CODE, true)).count();
-    let run = |images: &Images<'_>| -> Result<Outcomes> { outcomes(&mut Guest::open(images, None, true)?, images, moment) };
-    let stock = match run(stock_images) { Ok(stock) => stock, Err(error) => { report.error = Some(format!("stock, {error}")); return report; } };
-    (report.stock_outcomes, report.held[0]) = (stock.len(), holds(&stock));
+    let (stock, random_only) = match stock_outcomes(stock_images, moment, seed) { Ok(stock) => stock, Err(error) => { report.error = Some(format!("stock, {error}")); return report; } };
+    (report.stock_outcomes, report.stock_random_only, report.held[0]) = (stock.len(), random_only, holds(&stock));
     if owned_images.link.is_none() { return report; }
-    let owned = match run(owned_images) { Ok(owned) => owned, Err(error) => { report.error = Some(format!("owned, {error}")); return report; } };
+    let owned = match owned_outcomes(owned_images, moment, seed) { Ok(owned) => owned, Err(error) => { report.error = Some(format!("owned, {error}")); return report; } };
     (report.owned_outcomes, report.held[1]) = (owned.len(), holds(&owned));
     for (seen, at) in &owned {
         if stock.contains_key(seen) { continue; }
@@ -652,29 +733,12 @@ fn interrupted(stock_images: &Images<'_>, owned_images: &Images<'_>, moment: &Mo
             let effects = stock.effects.iter().zip(&owned.effects).take_while(|(stock, owned)| stock == owned).count();
             Some(((step, effects), format!("step {step}: {what}")))
         })).max_by_key(|(reached, _)| *reached);
-        report.foreign.push((*at, nearest.map_or_else(String::new, |(_, what)| what)));
+        report.foreign.push((at.clone(), nearest.map_or_else(String::new, |(_, what)| what)));
     }
     report.foreign.sort_unstable();
     report
 }
 
-fn on_threads<T: Send>(count: usize, run: impl Fn(usize) -> T + Sync) -> Vec<T> {
-    let threads = std::thread::available_parallelism().map_or(1, |count| count.get().min(12));
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let mut done: Vec<(usize, T)> = std::thread::scope(|scope| {
-        let threads: Vec<_> = (0..threads).map(|_| scope.spawn(|| {
-            let mut done = Vec::new();
-            loop {
-                let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if index >= count { return done; }
-                done.push((index, run(index)));
-            }
-        })).collect();
-        threads.into_iter().flat_map(|thread| thread.join().unwrap()).collect()
-    });
-    done.sort_by_key(|(index, _)| *index);
-    done.into_iter().map(|(_, result)| result).collect()
-}
 
 /// Every order of two presses and two releases, each release after its press.
 const SHUTTER_ORDERS: [[((usize, u32), bool); 4]; 6] = [
@@ -977,6 +1041,23 @@ fn restarts(all: &mut Vec<Scenario>) {
         scenario.dials(6);
         all.push(scenario);
     }
+    let mut scenario = Scenario::started("a second start after every kind of input", Pads::idle());
+    scenario.act(Action::Poke { address: KEY_TABLE + 13 * 28 + 4, value: 4 });
+    for level in [700, 100] { scenario.pads.analog[MAIN_DIAL] = level; scenario.dials(6); }
+    for phase in [3, 1, 0, 2, 3, 2, 0, 1, 3, 1, 0, 2, 3] { scenario.pads.ports[3] = scenario.pads.ports[3] & !0x300 | phase << 8; scenario.dials(1); }
+    for pin in [HALF, FULL] { scenario.contact(pin, true); scenario.scans(2); }
+    scenario.pads.set(FULL, true);
+    scenario.scans(3);
+    scenario.pads.set(POWER_LINE, true);
+    scenario.scans(1);
+    scenario.pads.set(POWER_LINE, false);
+    scenario.scans(9);
+    scenario.act(Action::Interrupt(POWER_PAD));
+    scenario.scans(2);
+    scenario.call(STOP, [0; 3]);
+    scenario.start();
+    scenario.scans(3);
+    all.push(scenario);
     // Stock tests this flag only behind one no row has.
     let mut scenario = Scenario::started("a flag without a meaning", Pads::idle());
     scenario.act(Action::Poke { address: KEY_TABLE + 13 * 28 + 4, value: 4 });
@@ -1129,17 +1210,6 @@ fn compare(guest: &mut Guest, images: &Images<'_>, scenario: &Scenario, referenc
     Ok(None)
 }
 
-/// The word with its conditional branch inverted, or its store or call dropped.
-fn fault(word: u32) -> Option<u32> {
-    let (condition, base) = (word >> 28, word >> 16 & 15);
-    if condition == 15 { return None; }
-    let single = word & 0x0c100000 == 0x04000000 && word & 0x02000010 != 0x02000010;
-    let half_or_double = word & 0x0e1000f0 == 0x000000b0 || word & 0x0e1000f0 == 0x000000f0;
-    let multiple = word & 0x0e100000 == 0x08000000;
-    if (single || half_or_double || multiple) && base != 13 { return Some(NOP); }
-    if word & 0x0f000000 == 0x0b000000 || word & 0x0ffffff0 == 0x012fff30 { return Some(NOP); }
-    (word & 0x0f000000 == 0x0a000000 && condition != 14).then_some(word ^ 1 << 28)
-}
 fn faults(images: &Images<'_>, executed: &BTreeSet<u32>) -> Vec<Mutation> {
     let unit: Vec<(u32, Vec<u8>)> = images.link.map_or_else(
         || UNIT.into_iter().map(|(start, end)| (start, images.stock[(start - IMAGE4) as usize..(end - IMAGE4) as usize].to_vec())).collect(), <[_]>::to_vec);
@@ -1234,22 +1304,6 @@ fn replay(guest: &mut Guest, reference: Option<&[Seen]>, images: &Images<'_>, re
     Ok((all, report))
 }
 
-/// The allocated program sections of a 32-bit little-endian ELF.
-fn sections(bytes: &[u8]) -> Result<Vec<(u32, Vec<u8>)>> {
-    let word = |at: usize| bytes.get(at..at + 4).map(|word| u32::from_le_bytes(word.try_into().unwrap())).ok_or("short ELF");
-    if bytes.get(..6) != Some(b"\x7fELF\x01\x01".as_slice()) { return Err("not a 32-bit little-endian ELF".into()); }
-    let (table, count) = (word(32)? as usize, (word(48)? & 0xffff) as usize);
-    let mut found = Vec::new();
-    for header in (0..count).map(|index| table + 40 * index) {
-        if word(header + 4)? == 1 && word(header + 8)? & 2 != 0 {
-            let (address, offset, size) = (word(header + 12)?, word(header + 16)? as usize, word(header + 20)? as usize);
-            if size == 0 { continue; }
-            if !UNIT.iter().any(|(start, end)| *start <= address && address + size as u32 <= *end) { return Err(format!("the link leaves its extents at {address:#x}")); }
-            found.push((address, bytes.get(offset..offset + size).ok_or("section leaves the ELF")?.to_vec()));
-        }
-    }
-    Ok(found)
-}
 /// The configuration's first pages from a `read-config` session's 256-byte windows.
 fn configuration(directory: &Path) -> Result<Vec<u8>> {
     let mut bytes = Vec::with_capacity(CONFIGURATION_BYTES);
@@ -1270,7 +1324,7 @@ fn report() -> Result<bool> {
     let [image4, link, windows, recording, output] = arguments.as_slice() else { return Err(USAGE.into()) };
     let stock = read(&PathBuf::from(image4))?;
     let link = if link == "-" { None } else { Some(read(&PathBuf::from(link))?) };
-    let link_sections = link.as_deref().map(sections).transpose()?;
+    let link_sections = link.as_deref().map(|link| sections(link, &UNIT)).transpose()?;
     let configuration = configuration(&PathBuf::from(windows))?;
     let owned_images = Images { stock: &stock, link: link_sections.as_deref(), configuration: &configuration };
     let stock_images = Images { link: None, ..owned_images };
@@ -1319,7 +1373,7 @@ fn report() -> Result<bool> {
         }
     }
     let moments = moments();
-    report.interrupted = on_threads(moments.len(), |index| interrupted(&stock_images, &owned_images, &moments[index]));
+    report.interrupted = on_threads(moments.len(), |index| interrupted(&stock_images, &owned_images, &moments[index], index as u64 + 1));
     let as_stock = report.interrupted.iter().all(|found| found.error.is_none() && found.foreign.is_empty() && found.held[1] <= found.held[0]);
     for replay in &report.recording { if let Some(failure) = &replay.failure { eprintln!("recording: {failure}"); } }
     let replayed = report.recording.iter().all(|replay| replay.failure.is_none());

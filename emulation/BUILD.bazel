@@ -1994,6 +1994,12 @@ sh_binary(
 )
 
 sh_binary(
+    name = "clock-replay",
+    srcs = ["@lab_fujimod_xm1//:bin/fujimod-xm1-clock-replay"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
     name = "input-replay",
     srcs = ["@lab_fujimod_xm1//:bin/fujimod-xm1-input-replay"],
     visibility = ["//visibility:public"],

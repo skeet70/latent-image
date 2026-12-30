@@ -3,7 +3,7 @@
 //! cover the ports, errors and refusals no recording holds.
 use fujimod_emulator_cpu::{Cpu, Hook, HookRange, Mmio, Model, Register, Run, arm, memory::Backing};
 use fujimod_emulator_cpu_unicorn::Library;
-use fujimod_xm1::bridge::{read, sha256, write};
+use fujimod_xm1::{bridge::{read, sha256, write}, replay::{UNDEFINED, fault, get, put, sections, set, words}};
 use serde::{Deserialize, Serialize};
 use std::{cell::UnsafeCell, collections::{BTreeMap, BTreeSet}, ffi::c_void, path::PathBuf, process::ExitCode, ptr::NonNull};
 
@@ -14,9 +14,7 @@ const IMAGE4: u32 = 0x61c400;
 const UNIT: [(u32, u32); 2] = [(0x64a65c, 0x64c61c), (0x64d1f0, 0x64d430)];
 /// Functions no stock code refers to, which the image fills.
 const DEAD: [(u32, u32); 2] = [(0x64a614, 0x64a65c), (0x64d430, 0x64dc00)];
-const UNDEFINED: u32 = 0xe7f0def0;
 const RETURN: u32 = 0xe12fff1e;
-const NOP: u32 = 0xe320f000;
 const RAM_BYTES: usize = 0x1000000;
 const ALIAS: u32 = 0x40000000;
 /// The port table and the drivers' handle counter behind it.
@@ -119,24 +117,10 @@ struct Context { cpu: *const dyn Cpu, state: *const UnsafeCell<State>, base: u32
 /// The CPU drops first: its hooks and mappings point into the other fields.
 struct Guest { cpu: Box<dyn Cpu>, state: Box<UnsafeCell<State>>, _contexts: Vec<Box<Context>>, _ram: Backing, handles: Vec<u32>, longest_waits: Option<Vec<u32>> }
 
-fn set(cpu: &dyn Cpu, register: Register, value: u32) -> Result<()> { cpu.write_register(register, &value.to_le_bytes()) }
-fn get(cpu: &dyn Cpu, register: Register) -> Result<u32> {
-    let mut bytes = [0; 4];
-    cpu.read_register(register, &mut bytes)?;
-    Ok(u32::from_le_bytes(bytes))
-}
 fn word(cpu: &dyn Cpu, address: u32) -> Result<u32> {
     let mut bytes = [0; 4];
     cpu.read_memory(u64::from(address), &mut bytes)?;
     Ok(u32::from_le_bytes(bytes))
-}
-fn words(cpu: &dyn Cpu, address: u32, bytes: usize) -> Result<Vec<u32>> {
-    let mut buffer = vec![0; bytes];
-    cpu.read_memory(u64::from(address), &mut buffer)?;
-    Ok(buffer.chunks_exact(4).map(|word| u32::from_le_bytes(word.try_into().unwrap())).collect())
-}
-fn put(cpu: &dyn Cpu, address: u32, words: &[u32]) -> Result<()> {
-    cpu.write_memory(u64::from(address), &words.iter().flat_map(|word| word.to_le_bytes()).collect::<Vec<_>>())
 }
 
 impl State {
@@ -551,17 +535,6 @@ fn cases(guests: &mut (Guest, Option<Guest>), report: &mut Report) -> Result<boo
     Ok(true)
 }
 
-/// The word with its conditional branch inverted, or its store or call dropped.
-fn fault(word: u32) -> Option<u32> {
-    let (condition, base) = (word >> 28, word >> 16 & 15);
-    if condition == 15 { return None; }
-    let single = word & 0x0c100000 == 0x04000000 && word & 0x02000010 != 0x02000010;
-    let half_or_double = word & 0x0e1000f0 == 0x000000b0 || word & 0x0e1000f0 == 0x000000f0;
-    let multiple = word & 0x0e100000 == 0x08000000;
-    if (single || half_or_double || multiple) && base != 13 { return Some(NOP); }
-    if word & 0x0f000000 == 0x0b000000 || word & 0x0ffffff0 == 0x012fff30 { return Some(NOP); }
-    (word & 0x0f000000 == 0x0a000000 && condition != 14).then_some(word ^ 1 << 28)
-}
 
 /// The faults in executed words that neither the cases nor `sample` show.
 fn missed(images: &Images<'_>, executed: &BTreeSet<u32>, sample: &[Recorded]) -> Result<(usize, Vec<Mutation>)> {
@@ -586,22 +559,6 @@ fn missed(images: &Images<'_>, executed: &BTreeSet<u32>, sample: &[Recorded]) ->
     Ok((faults.len(), missed.concat()))
 }
 
-/// The allocated program sections of a 32-bit little-endian ELF.
-fn sections(bytes: &[u8]) -> Result<Vec<(u32, Vec<u8>)>> {
-    let word = |at: usize| bytes.get(at..at + 4).map(|word| u32::from_le_bytes(word.try_into().unwrap())).ok_or("short ELF");
-    if bytes.get(..6) != Some(b"\x7fELF\x01\x01".as_slice()) { return Err("not a 32-bit little-endian ELF".into()); }
-    let (table, count) = (word(32)? as usize, (word(48)? & 0xffff) as usize);
-    let mut found = Vec::new();
-    for header in (0..count).map(|index| table + 40 * index) {
-        if word(header + 4)? == 1 && word(header + 8)? & 2 != 0 {
-            let (address, offset, size) = (word(header + 12)?, word(header + 16)? as usize, word(header + 20)? as usize);
-            if size == 0 { continue; }
-            if !UNIT.iter().any(|(start, end)| *start <= address && address + size as u32 <= *end) { return Err(format!("the link leaves its extents at {address:#x}")); }
-            found.push((address, bytes.get(offset..offset + size).ok_or("section leaves the ELF")?.to_vec()));
-        }
-    }
-    Ok(found)
-}
 
 fn report() -> Result<bool> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -609,7 +566,7 @@ fn report() -> Result<bool> {
     let recording = PathBuf::from(recording);
     let stock = read(&PathBuf::from(image4))?;
     let link = if link == "-" { None } else { Some(read(&PathBuf::from(link))?) };
-    let link_sections = link.as_deref().map(sections).transpose()?;
+    let link_sections = link.as_deref().map(|link| sections(link, &UNIT)).transpose()?;
     let json = |error: serde_json::Error| error.to_string();
     let receipt: Receipt = serde_json::from_slice(&read(&recording.join("receipt.json"))?).map_err(json)?;
     let mark = |label: &str| receipt.checkpoints.iter().find(|checkpoint| checkpoint.label == label).map(|checkpoint| checkpoint.extra_rows).ok_or_else(|| format!("no checkpoint {label}"));
