@@ -17,8 +17,9 @@ check name ok = unless ok (ioError (userError name))
 code :: [Word32] -> B.ByteString
 code = B.pack . concatMap (\w -> [fromIntegral (w `shiftR` s) | s <- [0, 8, 16, 24]])
 
-nop, yield, load, ret, self, back1, back2, selfNe, forward :: Word32
+nop, panicSvc, yield, load, ret, self, back1, back2, selfNe, forward :: Word32
 nop = 0xe320f000
+panicSvc = 0xef57544e
 yield = 0xe320f001
 load = 0xe5930000
 ret = 0xe12fff1e
@@ -59,6 +60,22 @@ main = do
   check "both service spins become unit 3 panics at their lines"
     (stopped == Right (code [0xe3a01007, 0xe3a00003, 0xef57544e, back1, 0xeaffffff, 0xe3a010ed, 0xe3a00003, 0xef57544e]))
   check "another spin is refused" (isLeft (serviceStops 20 (code [load, nop, yield, back1]) 12))
+
+  let unit = Unit {unitCode = [(0x61c408, 0x61c418)], unitState = [(0x900000, 0x900010)], unitEntries = [0x61c408]}
+      image4 = code [9, 9, 1, 2, 3, 4, 9]
+      section kind flags at offset size = E.Section "s" kind flags at offset size
+      linked sections = E.Elf 0 sections [] [] (code [ret, load, panicSvc, self])
+      text at size = section 1 6 at 0 size
+      ownedOf elf' = concatMap (\(Placed _ _ bytes) -> [bytes]) <$> unitPlaced unit image4 elf'
+  check "a link is placed with traps where it leaves words" (ownedOf (linked [text 0x61c408 8, section 8 3 0x900000 0 16]) == Right [code [ret, load, 0xe7f0def0, 0xe7f0def0]])
+  check "a section past the unit's code is refused" (isLeft (ownedOf (linked [text 0x61c40c 16])))
+  check "state outside the retired RAM is refused" (isLeft (ownedOf (linked [text 0x61c408 8, section 8 3 0x900008 0 16])))
+  check "state with initial values is refused" (isLeft (ownedOf (linked [text 0x61c408 8, section 1 3 0x900000 0 16])))
+  check "a link without an entry is refused" (isLeft (ownedOf (linked [text 0x61c40c 8])))
+  check "a branch to itself behind the shared panic's svc is placed" (placeOver [Placed 8 stock (code [1, 2, panicSvc, self])] boot == Right [Change 16 3 panicSvc, Change 20 4 self])
+  let receipts = [("c", "b", False), ("b", "a", True), ("x", "w", False)]
+  check "the lens stamp comes from the parent or one it was staged from" (map (lensAbsentOnly receipts) ["c", "b", "a", "x"] == [True, True, False, False])
+  check "receipts in a ring end" (not (lensAbsentOnly [("a", "b", False), ("b", "a", False)] "a"))
 
   getArgs >>= \units -> case units of
     [numbering, playback, property, record] -> do

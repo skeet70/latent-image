@@ -27,6 +27,7 @@ import qualified Replacement.DisplayScanout.Artifact as Scanout
 import qualified Replacement.FileService.Cold as FS
 import qualified Replacement.FixedImage.ChargerRefusal as Charger
 import qualified Replacement.FixedImage.Layout as Layout
+import qualified Replacement.FixedImage.LensPolicy as Lens
 import qualified Replacement.FixedImage.Record as R
 import qualified Replacement.Image5Load.Artifact as Image5
 import qualified Replacement.PlainLoad.Artifact as Plain
@@ -2985,6 +2986,27 @@ stageInPlace reportName fields changesOf bootPath sysPath twinPath = do
     Guards.guardsHeld (InPlace.applyChanges parent changes)
     pure ([], changes)) bootPath sysPath twinPath
 
+-- | Places one of PL1's units over its stock code. The parent must be `lens_absent_only`, and the result is.
+stageColdUnit :: FilePath -> InPlace.Unit -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdUnit reportName unit image4Path elfPath bootPath sysPath twinPath = do
+  image4 <- canonicalImage4 image4Path
+  input <- H.readRegular 0x1000000 elfPath
+  placed <- checked (E.parseElf input >>= InPlace.unitPlaced unit image4)
+  parent <- H.readRegular 0x2000000 bootPath
+  twin <- H.readRegular 0x2000000 twinPath
+  receipts <- parentLineage (takeDirectory bootPath)
+  H.ensure (InPlace.lensAbsentOnly [(owned, from, stamped) | (_, bytes) <- receipts, Right (LensReceipt owned from stamped) <- [eitherDecodeStrict' bytes]] (sha parent))
+    "no receipt of the parent or an image it was staged from says lens_absent_only"
+  either (\reason -> H.failH ("the twin: " ++ reason)) pure (InPlace.unitHeldStock unit image4 twin)
+  let strays = InPlace.strayBranches unit parent
+  H.ensure (null strays) ("the parent branches past the unit's entries: " ++ unwords ["0x" ++ showHex at (">0x" ++ showHex to "") | (at, to) <- take 20 strays])
+  stageInPlace reportName (["elf_sha256" .= sha input, "lens_absent_only" .= True] ++ placedFields placed) (InPlace.placeOver placed) bootPath sysPath twinPath
+
+-- | A stage receipt's image, its parent and its lens stamp.
+data LensReceipt = LensReceipt String String Bool
+instance FromJSON LensReceipt where
+  parseJSON = withObject "receipt" $ \o -> LensReceipt <$> o .: "ffboot_sha256" <*> o .: "parent_ffboot_sha256" <*> (fromMaybe False <$> o .:? "lens_absent_only")
+
 -- | Refuses an image staged from a control: it carries `controlMarker`, or a control's report is beside it or in its
 -- lineage.
 refuseControlParent :: FilePath -> IO ()
@@ -3319,6 +3341,7 @@ stageColdRootImage step form control bootPath sysPath prefix = do
   twin <- composeChanges parent [recordChange]
   ownedCalls <- checked (Charger.prove owned)
   _ <- checked (Charger.prove twin)
+  policy <- checked (Lens.lensPolicy start image [Lens.Marker (F.symbolName s) (F.symbolAddress s) (F.symbolSize s) | s <- symbols])
   let span' (a, b) = object ["start" .= a, "end" .= b, "parent_sha256" .= sha (atOffset parent a (fromIntegral (b-a))),
         "owned_sha256" .= sha (atOffset owned a (fromIntegral (b-a)))]
       sites = [(at, at + 4) | at <- map Guards.changeAddress changes, not (any (\(low, high) -> low <= at && at < high) occupied)]
@@ -3326,6 +3349,7 @@ stageColdRootImage step form control bootPath sysPath prefix = do
   B.writeFile (work </> "stock-role-ffboot.bin") twin
   writeColdStage bootPath sys owned [("cold-root-image-sd.json", object
     [ "card_use" .= ("emulator-only" :: String), "step" .= show step, "exit_form" .= show form, "control" .= fmap show control
+    , "lens_absent_only" .= (policy == Lens.LensAbsentOnlyImage)
     , "parent_ffboot_sha256" .= sha parent, "ffboot_sha256" .= sha owned
     , "stock_role_ffboot_sha256" .= sha twin, "ffsys_sha256" .= coldSysDigest
     , "build_id" .= build, "parent_build_id" .= priorId, "stock_role_build_id" .= build, "charger_callers" .= ownedCalls
@@ -3699,6 +3723,10 @@ main = getArgs >>= \args -> case args of
   ["cold-held-loops", parentBoot, parentSys, twin] -> stageColdHeldLoops parentBoot parentSys twin
   ["cold-media-route", image4, elf, parentBoot, parentSys, twin] -> stageColdMediaRoute image4 elf parentBoot parentSys twin
   ["cold-numbering", image4, elf, symbols, parentBoot, parentSys, twin] -> stageColdNumbering image4 elf symbols parentBoot parentSys twin
+  ["cold-time-services", image4, elf, parentBoot, parentSys, twin] ->
+    stageColdUnit "cold-time-services-sd.json" InPlace.timeServices image4 elf parentBoot parentSys twin
+  ["cold-task-creation", image4, elf, parentBoot, parentSys, twin] ->
+    stageColdUnit "cold-task-creation-sd.json" InPlace.taskCreation image4 elf parentBoot parentSys twin
   ["cold-machines", image4, plain, unit, elf, parentBoot, parentSys, twin] -> stageColdMachines image4 plain unit elf parentBoot parentSys twin
   ["cold-app1-control", name, symbols, parentBoot, parentSys] | Just control <- App1.parseControl name -> stageApp1Control control symbols parentBoot parentSys
   ["cold-property", dat, analysis, prefix, parentBoot, parentSys, twin] -> stageColdProperty dat analysis prefix parentBoot parentSys twin
@@ -3790,6 +3818,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-dispatch PARENT_FFBOOT PARENT_FFSYS K10_A_PREFIX"
       ,"       stage-root-telemetry cold-witness-control (withhold-2d | held-lock | nested-fault | timer-stopped | udf | prefetch-abort | core1-fault | core1-prefetch-abort | core1-prefetch-no-copy | core1-data-abort | park-loop | stack-guard | handler-hang | terminal-off) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry (cold-journal-table | cold-journal-table-exception-words | cold-journal-table-outside-control | cold-journal-table-over-budget-control | cold-journal-table-exception-words-control) PARENT_FFBOOT PARENT_FFSYS FILE_SERVICE_ELF STAGE_MANIFEST..."
+      ,"       stage-root-telemetry (cold-time-services | cold-task-creation) CANONICAL_IMAGE4 UNIT_ELF PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-log-closed PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-held-loops PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-helper-check PARENT_FFBOOT PARENT_FFSYS WITNESS_CHECK_PREFIX"
