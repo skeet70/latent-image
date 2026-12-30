@@ -11,22 +11,29 @@ import Numeric (showHex)
 import Replacement.RootTask.NandGuards (Change (..), branchTarget, call, jump, wordAt)
 import Replacement.RootTask.WitnessPlacement (trapFill)
 
--- | The linked unit in space the parent leaves free, and branches to it at the frame step and the key event entry.
+-- | The linked unit in space the parent leaves free, branches to it at the frame step and the key event entry, and its
+-- receive in the interface task's loop.
 testScreenChanges :: E.Elf -> B.ByteString -> Either String [Change]
 testScreenChanges elf parent = do
   frame <- symbolAddress elf "xm1_ui_frame_entry"
   key <- symbolAddress elf "xm1_ui_key_entry"
+  receive <- symbolAddress elf "xm1_ui_receive"
   parentStep <- symbolAddress elf "xm1_ui_parent_frame_step"
   parentFrame <- maybe (Left "the parent's frame step is not owned") Right (branchTarget frameStep (wordAt parent frameStep))
   unless (wordAt parent keyEvent == keyEventWord) (Left "the parent's key event entry is not stock's")
+  unless (wordAt parent interfaceReceive == receiveWord) (Left "the parent's interface task does not call stock's receive")
   placed <- unitWords (\at -> if at == parentStep then Just parentFrame else Nothing) elf parent
   frameBranch <- jump frameStep frame
   keyBranch <- jump keyEvent key
-  pure (placed ++ [Change frameStep (wordAt parent frameStep) frameBranch, Change keyEvent keyEventWord keyBranch])
+  receiveCall <- call interfaceReceive receive
+  pure (placed ++ [ Change frameStep (wordAt parent frameStep) frameBranch, Change keyEvent keyEventWord keyBranch
+                  , Change interfaceReceive receiveWord receiveCall ])
   where
     frameStep = 0x6d7920
     keyEvent = 0x6a1c50
     keyEventWord = 0xe92d4830 -- push {r4, r5, r11, lr}
+    interfaceReceive = 0x11090bc
+    receiveWord = 0xebd87095 -- bl 0x725318
 
 -- | Whether the measurement finds its strip clear. `StripInUse` is the control for its refusal.
 data StripUse = StripClear | StripInUse deriving (Eq, Show)

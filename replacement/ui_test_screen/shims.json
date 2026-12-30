@@ -1,6 +1,6 @@
 {
   "unit": "ui_test_screen",
-  "summary": "An emulator-only screen hooked into stock's frame step `0x6d7920` and key event entry `0x6a1c50`. The stager refuses its image as a parent, so no composition carries these hooks.",
+  "summary": "An emulator-only screen hooked into stock's frame step `0x6d7920`, the key event entry `0x6a1c50` and the interface task's receive at `0x11090bc`. The stager refuses its image as a parent, so no composition carries these hooks.",
   "classification": "module",
   "rows": []
 }

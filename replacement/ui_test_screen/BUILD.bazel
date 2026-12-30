@@ -7,8 +7,11 @@ xm1_rust_staticlib(
     crate_name = "xm1_ui_test_screen",
     data = ["//replacement/ui_screens:examples/states.rs"],
     rlib_deps = {
+        "input": "//replacement/input:arm",
         "settings_table": "//replacement/settings_table:arm",
+        "ui_commit": "//replacement/ui_commit:arm",
         "ui_drawing": "//replacement/ui_drawing:arm",
+        "ui_panel": "//replacement/ui_panel:arm",
         "ui_screens": "//replacement/ui_screens:arm",
     },
     rustc_flags = ["-C", "lto=fat"],

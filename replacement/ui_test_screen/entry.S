@@ -1,7 +1,7 @@
 .syntax unified
 .arm
 
-@ Published at the frame step 0x6d7920. A frame the test screen does not make goes to the parent image's step.
+@ Published at the frame step 0x6d7920. A frame the test screen does not answer goes to the parent image's step.
 .section .text.xm1_ui_frame_entry,"ax",%progbits
 .balign 4
 .global xm1_ui_frame_entry
@@ -10,10 +10,14 @@ xm1_ui_frame_entry:
     push {r4, lr}
     bl xm1_ui_frame
     cmp r0, #0
-    pop {r4, lr}
     movne r0, #0
-    bxne lr
-    ldr pc, xm1_ui_parent_frame_step
+    popne {r4, pc}
+    ldr r12, xm1_ui_parent_frame_step
+    blx r12
+    mov r4, r0
+    bl xm1_ui_stock_frame_done
+    mov r0, r4
+    pop {r4, pc}
 @ The stage writes the target of the branch it replaces.
 .global xm1_ui_parent_frame_step
 xm1_ui_parent_frame_step:

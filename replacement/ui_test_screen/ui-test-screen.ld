@@ -1,11 +1,14 @@
 ENTRY(xm1_ui_frame_entry)
-EXTERN(xm1_ui_key_entry)
+EXTERN(xm1_ui_key_entry xm1_ui_receive)
 
 xm1_stock_frame_lock = 0x6d9478;
 xm1_stock_frame_unlock = 0x6d9494;
 xm1_stock_hand_off = 0x6d76ec;
 xm1_stock_queue_presentation = 0x6cfc68;
-xm1_stock_wait = 0x7243a8;
+xm1_stock_switch_rectangle = 0x6d0d78;
+xm1_stock_send = 0x72503c;
+xm1_stock_receive = 0x725318;
+xm1_stock_sleep = 0x728c60;
 xm1_stock_schedule_frame = 0x6dcb60;
 
 MEMORY {

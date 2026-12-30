@@ -3,7 +3,7 @@
   "boundary_files": [
     {
       "path": "src/lib.rs",
-      "reason": "VGLIB's frame state and callbacks, the display's back buffer and the stock frame services."
+      "reason": "The interface task's state, stock's messages and the stock frame request."
     }
   ],
   "boundary_items": [],

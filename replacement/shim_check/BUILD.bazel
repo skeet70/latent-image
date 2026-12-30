@@ -191,6 +191,7 @@ filegroup(
         "//replacement/ui_control:shim-catalog-data",
         "//replacement/ui_drawing:shim-catalog-data",
         "//replacement/ui_measure:shim-catalog-data",
+        "//replacement/ui_panel:shim-catalog-data",
         "//replacement/ui_screens:shim-catalog-data",
         "//replacement/ui_test_screen:shim-catalog-data",
         "//replacement/validator:shim-catalog-data",

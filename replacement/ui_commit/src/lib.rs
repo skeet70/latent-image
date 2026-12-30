@@ -6,8 +6,8 @@
 use input::Tick;
 use ui_drawing::{BufferIndex, DisplayList, Renderer, Surface, PANEL_PIXELS};
 
-/// How long a frame interrupt is waited for.
-pub const FRAME_TICKS: u32 = 100;
+/// How long a frame interrupt is waited for, as stock's frame step does.
+pub const FRAME_TICKS: u32 = 10;
 /// A change of at most this many pixels may be drawn into a buffer that the panel could still be reading.
 pub const SMALL_CHANGE: i32 = PANEL_PIXELS as i32 / 16;
 
@@ -26,9 +26,9 @@ pub trait Display {
     fn front(&self) -> BufferIndex;
     fn set_front(&mut self, buffer: BufferIndex);
     fn surface(&mut self, buffer: BufferIndex) -> Surface<'_>;
-    /// Asks for `buffer` from the next frame interrupt on.
+    /// Asks for `buffer` from the next frame interrupt on. A `watch_frame` after it counts no earlier interrupt.
     fn hand_off(&mut self, buffer: BufferIndex);
-    /// Counts the next frame interrupt and wakes the task.
+    /// Counts the next frame interrupt, once the display's registers are written.
     fn watch_frame(&mut self);
     fn frames(&self) -> FrameCount;
     /// The buffer that the display's register names.
@@ -149,7 +149,7 @@ impl Committer {
         Shown::Accepted
     }
 
-    /// Call at every wake of the task, and when `next_poll` is over.
+    /// Call at every wake of the task, and every few milliseconds while `next_poll` gives a time.
     pub fn poll(&mut self, display: &mut impl Display, now: Tick) -> Progress {
         match self.state {
             State::Switching { from, to, watch, repeated } => {
@@ -175,7 +175,7 @@ impl Committer {
         }
     }
 
-    /// Ticks until `poll` is due, if nothing arrives before.
+    /// Ticks until the wait for a frame interrupt is over. `None` while the frame lock is free.
     pub fn next_poll(&self, now: Tick) -> Option<u32> {
         match self.state {
             State::Switching { watch, .. } | State::Clearing { watch } => Some(FRAME_TICKS.saturating_sub(now.since(watch.armed))),

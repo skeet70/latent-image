@@ -1455,6 +1455,15 @@ Classification: `module`. [Declarations](ui_measure/shims.json).
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 
+## ui_panel
+
+The camera's side of `ui_commit`: stock's frame lock, front byte, display hand-off and commit callbacks, the driver's register, and the answer to stock's frame requests while the owned screens are up.
+
+Classification: `module`. [Declarations](ui_panel/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
 ## ui_screens
 
 State and layout of the owned interface's screens. It reads stock's stored setting codes and presents no stock shape.
@@ -1466,7 +1475,7 @@ Classification: `module`. [Declarations](ui_screens/shims.json).
 
 ## ui_test_screen
 
-An emulator-only screen hooked into stock's frame step `0x6d7920` and key event entry `0x6a1c50`. The stager refuses its image as a parent, so no composition carries these hooks.
+An emulator-only screen hooked into stock's frame step `0x6d7920`, the key event entry `0x6a1c50` and the interface task's receive at `0x11090bc`. The stager refuses its image as a parent, so no composition carries these hooks.
 
 Classification: `module`. [Declarations](ui_test_screen/shims.json).
 
