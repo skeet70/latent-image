@@ -2520,6 +2520,10 @@ impl VfpMove {
             let words = if double { 2 * registers } else { registers };
             return (registers != 0 && first + registers <= bank).then_some(Self::Memory(Transfer { words, need }));
         }
+        // VMOV Sd, Sm and Dd, Dm: cond 1110 1D11 0000 Vd 101x 01M0 Vm.
+        if word & 0x0fbf_0ed0 == 0x0eb0_0a40 {
+            return Some(Self::Core);
+        }
         // VMOV Rt <-> Sn: cond 1110 000o Vn Rt 1010 N001 0000.
         // VMOV.32 Rt <-> Dn[x] with D/N clear: cond 1110 00xo Vn Rt 1011 0001 0000.
         let core = word & 0x0fe0_0f7f == 0x0e00_0a10 || word & 0x0fc0_0fff == 0x0e00_0b10;

@@ -179,7 +179,7 @@ data Outcome = Outcome
 -- a second run at the fourth, so what is compared is the submissions.
 composed :: M.Map Word32 Word32 -> CaseSpec -> CaseSpec
 composed published spec = spec
-  { specInitial = [Patch (Address leafLog) (B.replicate 0x4000 0)] ++ Buffers.criticalInitial ++ ImagePlanes.priorityInitial 0x123 ++ specInitial spec
+  { specInitial = [Patch (Address leafLog) (B.replicate 0x4000 0)] ++ Buffers.criticalInitial ++ ImagePlanes.priorityInitial 0x123 ++ [word 0x9b6160 irqConfigure,word 0x9b6158 irqEnable,word 0x9b615c irqDisable] ++ specInitial spec
   , specCalls = [current | current <- specCalls spec,let address = addressWord (callAddress current),not (replacedService published address),address `M.notMember` leaves]
   }
  where
@@ -191,6 +191,13 @@ replacedService published address = (address >= 0xe40000 && address < 0xeb2000) 
 
 -- The returned value, and the argument registers the log keeps.
 data Leaf = Leaf (Maybe Word32) (Maybe Word32)
+
+-- Kernel table slots 0x160, 0x158 and 0x15c: configure, enable and disable an interrupt. No script
+-- names them.
+irqConfigure, irqEnable, irqDisable :: Word32
+irqConfigure = 0x8f0194
+irqEnable = 0x8f0198
+irqDisable = 0x8f019c
 
 leafCode, leafLog :: Word32
 leafCode = 0x01e00000
@@ -218,7 +225,7 @@ scriptLeaves published spec = M.unions [kernel,processor,M.mapMaybe leaf scripts
   -- The kernel table's entries. The ones that only read kernel state are not logged.
   kernel = M.fromList
     ([(address,Leaf (Just 0) (Just 0)) | address <- [0x8f010c,0x8f018c,0x8f0190]]
-      ++ [(address,Leaf (Just 0) (Just mask)) | (address,mask) <- [(0x8f0108,3),(0x8f0110,7),(0x8f0118,3),(0x8f011c,3),(0x8f0120,3),(0x8f0124,1),(0x8f0128,1),(0x8f012c,3),(0x8f0184,1)]]
+      ++ [(address,Leaf (Just 0) (Just mask)) | (address,mask) <- [(0x8f0108,3),(0x8f0110,7),(0x8f0118,3),(0x8f011c,3),(0x8f0120,3),(0x8f0124,1),(0x8f0128,1),(0x8f012c,3),(0x8f0184,1),(irqConfigure,1),(irqEnable,1),(irqDisable,1)]]
       ++ [(0x8f0100,Leaf (Just 0) Nothing),(0x8f0104,Leaf (Just 0x123) Nothing),(0x8f0114,Leaf (Just 0) Nothing),(0x8f0180,Leaf (Just 0x123) (Just 0)),(0x8f0188,Leaf (Just 0x11) (Just 1))])
 
 -- Control registers whose reset is a bit written 0 and then polled until it reads 1: still
@@ -313,7 +320,9 @@ demands program report = case str (get report "status") of
           called = catMaybes [branchTarget pc instruction]
             ++ [wordField (get report "registers") register | instruction .&. 0x0fffffd0 == 0x012fff10 || instruction .&. 0x0ffffff0 == 0x012fff30,instruction .&. 15 < 13]
             ++ [programWord program (pc+4) | instruction == 0xe51ff004]
-       in map DemandFunction called ++ [DemandJoin pc target | not links,target <- catMaybes [branchTarget pc instruction] ++ [arrived | arrived == pc + 4]] ++ [DemandFunction arrived]
+          -- The index ends some extents at their last call, before the return.
+          cut = [DemandJoin (pc-4) pc | arrived == pc]
+       in cut ++ map DemandFunction called ++ [DemandJoin pc target | not links,target <- catMaybes [branchTarget pc instruction] ++ [arrived | arrived == pc + 4]] ++ [DemandFunction arrived]
 
 stopText :: Program -> Value -> String
 stopText program report = str (get report "status") ++ " " ++ case str (get report "status") of
@@ -428,6 +437,15 @@ unequalMemory published initial program stockPages ownedPages =
   inside image address = address >= imageBase image && address - imageBase image < fromIntegral (B.length (imageBytes image))
   head' values = case values of value:_ -> value; [] -> B.singleton 0
 
+-- The stubs a composed run called, in order.
+leafCalls :: Outcome -> [String]
+leafCalls outcome = case M.lookup leafLog (outcomeFinal outcome) of
+  Nothing -> []
+  Just bytes -> [hex (wordAt bytes offset) | offset <- takeWhile (<= min (fromIntegral (wordAt bytes 0)) (B.length bytes - 4)) [20,40..]]
+ where
+  wordAt :: B.ByteString -> Int -> Word32
+  wordAt bytes offset = foldr (\byte total -> total*256 + fromIntegral byte) 0 (B.unpack (B.take 4 (B.drop offset bytes)))
+
 -- What stock and owned left differently, apart from the expected values.
 inequalities :: M.Map Word32 Word32 -> Program -> CaseSpec -> Outcome -> Outcome -> [String]
 inequalities published program spec stock' owned
@@ -526,6 +544,7 @@ runStage files name selection runnerPath candidatePath output = do
           ["id" .= ident,"status" .= verdictText verdict,"entry_stock" .= hex (entryOf stockScenario),"issue" .= issue
           ,"problems" .= (map ("stock: "++) (outcomeProblems stockOutcome) ++ map ("owned: "++) (outcomeProblems ownedOutcome))
           ,"unequal" .= take 6 unequal
+          ,"stub_calls" .= [leafCalls outcome | verdict == Different,outcome <- [stockOutcome,ownedOutcome]]
           ,"stock_functions" .= map hex (filter (not . leafAddress) (outcomeEntered stockOutcome)),"owned_calls_stock" .= retained
           ,"assumed_zero_pages" .= map hex (outcomeAssumed stockOutcome)])
   finished <- getMonotonicTime

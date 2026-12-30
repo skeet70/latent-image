@@ -3803,6 +3803,13 @@ impl Observed {
 
 #[test]
 fn vfp_register_moves_round_trip_core_values() {
+    // `vmov.f32 s2, s1`; `vmov r1, s2`, then `vmov d1, r2, r3`; `vmov.f64 d0, d1`; `vmov r4, r5, d0`.
+    let copied = Case::new(&[VMOV_S1_R0, 0xeeb0_1a60, 0xee11_1a10, BX_LR]).register(0, 0x3f80_0000).run();
+    copied.assert_returned();
+    assert_eq!(copied.register("r1"), 0x3f80_0000);
+    let copied = Case::new(&[VMOV_D1_R2_R3, 0xeeb0_0b41, 0xec55_4b10, BX_LR]).register(2, 0x1234_5678).register(3, 0x3ff0_0000).run();
+    copied.assert_returned();
+    assert_eq!((copied.register("r4"), copied.register("r5")), (0x1234_5678, 0x3ff0_0000));
     let single = Case::new(&[VMOV_S1_R0, VMOV_R1_S1, BX_LR]).register(0, 0x3f80_0000).run();
     single.assert_returned();
     assert_eq!(single.register("r1"), 0x3f80_0000);
@@ -3979,7 +3986,6 @@ fn vfp_arithmetic_conversion_compare_status_and_malformed_moves_are_refused() {
         0xeeb5_0a40, // vcmp.f32 s0, #0
         0xeebd_0ac0, // vcvt.s32.f32 s0, s0
         0xeeb7_0ac0, // vcvt.f64.f32 d0, s0
-        0xeeb0_0a60, // vmov.f32 s0, s1
         0xeeb7_0a00, // vmov.f32 s0, #1.0
         0xeef1_0a10, // vmrs r0, fpscr
         0xeef1_fa10, // vmrs APSR_nzcv, fpscr
