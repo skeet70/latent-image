@@ -55,7 +55,7 @@ idleParkChanges linked boot = do
   pure ([(bank, bank + bankSpace)], Change faultCall call (toStores .&. 0xffffff .|. 0xeb000000) : Change waitCompare 0xe35c00c7 toWait : code)
   where at' = fromIntegral . subtract bank
 
--- | What a control image forces at the shutter motor A's timeout handler (`0xfff594`), with the motor still driven.
+-- | What a control image forces at the shutter motor A's timeout handler (`0xff3b3c`) at the start of live view, with the motor still driven.
 data Control
   = -- | An undefined instruction.
     MotorFault
@@ -98,7 +98,7 @@ controlChanges control boot = do
       unless (all ((== 0) . wordAt boot . fst) words') (Left "the control's code is not in clear space")
       pure (Change motorTimeout 0xe92d4800 toHold : Change waitCount 0xe35c00c7 toFree : [Change at 0 word | (at, word) <- words'])
   where
-    motorTimeout = 0xfff594
+    motorTimeout = 0xff3b3c
     waitCount = 0xb286bc
     hold = 0xb28700
     free = 0xb28740
