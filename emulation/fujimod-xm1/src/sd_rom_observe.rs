@@ -352,7 +352,7 @@ impl NativeRunPlan {
     }
 }
 
-/// Boots the card from ROM to the mode-1 vector, then runs to `until_after_vector_ticks`. At each sample's tick it reads the
+/// Boots the card from ROM to the mode-1 vector, releases Fn and the sub-command dial, then runs to `until_after_vector_ticks`. At each sample's tick it reads the
 /// sample's physical ranges, saves the frame as `LABEL.png` and performs its action. A run error ends the run and is reported in `native-run.json`.
 pub fn run_native(args: &[OsString]) -> Result<(), String> {
     let [scenario, rom, dat, nand, card, length, samples, output] = args else { return Err(NATIVE_RUN_USAGE.into()); };
@@ -366,6 +366,7 @@ pub fn run_native(args: &[OsString]) -> Result<(), String> {
     let output = Path::new(output);
     std::fs::create_dir_all(output).map_err(|error| format!("{}: {error}", output.display()))?;
     let vector = observe_vector(&mut machine, length, &identities, &output.join("rom-to-vector.json"))?;
+    machine.release_boot_keys()?;
     let mut bridge = Ff80::new(machine, RendezvousInputs::DialPushAndWriteProtect);
     let advance = |bridge: &mut Ff80, until: u64| -> Result<(), String> {
         while bridge.machine.session.board.now() < until {
