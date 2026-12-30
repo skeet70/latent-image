@@ -11,7 +11,7 @@ import Data.Word (Word32)
 import Replacement.RootTask.GuardWindows (guardWindows)
 import Replacement.RootTask.ReadRam (Window (..))
 
-data PlayPlan = Kd1 | Kd2 | Rt1 | App1a | App1b | Root1 | Kd3a | Kd3b deriving (Eq, Show, Enum, Bounded)
+data PlayPlan = Kd1 | Kd2 | Rt1 | App1a | App1b | Root1 | Kd3a | Kd3b | Kd4a deriving (Eq, Show, Enum, Bounded)
 
 parsePlan :: String -> Maybe PlayPlan
 parsePlan name = case name of
@@ -23,6 +23,7 @@ parsePlan name = case name of
   "root1" -> Just Root1
   "kd3a" -> Just Kd3a
   "kd3b" -> Just Kd3b
+  "kd4a" -> Just Kd4a
   _ -> Nothing
 
 -- | Whether a key opened another photo after the first.
@@ -65,8 +66,10 @@ playWindows plan receipt =
       , Window 0x00002028 4 "boot record 1, core 0's wait for core 1" ]
     Root1 -> rootWindows
     Kd3a -> rootWindows ++ domainBWindows
-    Kd3b -> rootWindows ++ domainBWindows ++
-      [ Window 0x40b24d00 0x50 "domain B's scheduler-core counters", Window 0x40b24e00 0x38 "domain B's dispatcher counters" ]
+    Kd3b -> schedulerWindows
+    Kd4a -> schedulerWindows ++
+      -- The page's first word with B's block, `interrupt_progress`; stock's count of enters without a handler, `0x400e44bc`.
+      [ Window 0x40b24f00 0xc0 "domain B's interrupt-control counters", Window 0x400e44bc 4 "core 1's enters without a handler" ]
   where alias = receipt + 0x40000000
 
 -- | RT1's windows with the loader's receipt and the routing session.
@@ -101,11 +104,16 @@ rootWindows = routedWindows ++
       , Window 0x00004310 84 "bad-block count and list", Window 0x0061c188 4 "image 4's bad-block pointer"
       , Window 0x008e1f5c 4 "lens driver's power flag" ]
 
+-- | KD3b's windows.
+schedulerWindows :: [Window]
+schedulerWindows = rootWindows ++ domainBWindows ++
+  [ Window 0x40b24d00 0x50 "domain B's scheduler-core counters", Window 0x40b24e00 0x38 "domain B's dispatcher counters" ]
+
 -- | Core 1's witness block, `witness::page::watch::BYTES` with the frame core 0's watch sent, and
 -- `xm1_trace_wire::domain_b_progress`' pages.
 domainBWindows :: [Window]
 domainBWindows =
-  [ Window 0x40b20700 0xac "witness core-1 block"
+  [ Window 0x40b20700 0xb0 "witness core-1 block"
   , Window 0x40b24600 0xec "domain B's helper counters"
   , Window 0x40b24800 0xb8 "domain B's task-service counters"
   , Window 0x40b24900 0x78 "domain B's task lifecycle counters"

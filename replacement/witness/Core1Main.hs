@@ -31,9 +31,17 @@ data Release = Kept | FreedAt Int deriving (Eq, Show)
 
 data Core = Core0 | Core1 deriving (Eq, Show)
 
-data Row = Row {rowSite :: Site, rowCore :: Core, rowHeld :: Word32, rowRelease :: Release, rowTicksAt :: [Int], rowOwner :: Word32, rowRunning :: Word32, rowSeen :: Word32}
+data Row = Row {rowSite :: Site, rowCore :: Core, rowHeld :: Word32, rowRelease :: Release, rowTicksAt :: [Int], rowOwner :: Word32, rowRunning :: Word32, rowSeen :: Word32, rowLooked :: Word32, rowTimer :: Timer}
+
+-- | The tick timer once core 0's tick has started, and as the boot leaves it.
+data Timer = Ticking | Booting deriving (Eq, Show)
 
 data Images = Images {stockB, familiesImage, schedulerImage :: B.ByteString}
+
+-- | ROOT1's stub on core 1's way out of a tick, `RootImage.core1Stub`; an image without it has trap fill there.
+core1Stub, exitStub :: Word32
+core1Stub = 0x4bcd0
+exitStub = 0x4bd34
 
 data Role = Stock | Staged deriving (Eq, Show)
 
@@ -98,7 +106,10 @@ spec images role label row =
         , mkRegion (RegionId "waiter") (ga waiter) 4 ReadExecute (le [0xe12fff1e])
         -- A tick callback's sp is not a multiple of 8, which a case's is: `add sp, sp, #4; b 0xd0b58`.
         , mkRegion (RegionId "tick-entry") (ga 0x982000) 8 ReadExecute (le [0xe28dd004, 0xea000000 .|. (((if site == Watch && role == Staged then 0x40b58 else 0xd0b58) - 0x98200c) `shiftR` 2 .&. 0xffffff)])
-        , withCountingTimer timerStep timerReload stores (mkRegion (RegionId "tick-timer") (ga 0xfff91000) 12 ReadOnly (le [0, fromIntegral timerReload, 0x23]))
+        , case rowTimer row of
+            Ticking -> withCountingTimer timerStep timerReload stores (tickTimer [0, fromIntegral timerReload, 0x23])
+            -- The model's highest reload, which no case reaches.
+            Booting -> withCountingTimer 256 0x7fffffff [] (tickTimer [0x20000, 0xffffffff, 0x63])
         , mkRegion (RegionId "global-lock") (ga 0x400c0800) 0x10 ReadWrite (le [if site == Watch then watchTick else 7, if ticks site then 0x12 else if acquires site then 0 else held, 0, 0])
         , mkRegion (RegionId "locks-b") (ga lockB) 8 ReadWrite (le [if acquires site then held else 0, 0])
         , mkRegion (RegionId "active-b") (ga 0x400e44c0) 0x80 ReadOnly (page 0x80 [(0x0c, 32)])
@@ -111,7 +122,7 @@ spec images role label row =
         , mkRegion (RegionId "machines") (ga 0x40972e8c) 8 ReadOnly (le [0, 0])
         , mkRegion (RegionId "task-1") (ga (0x4005ff0c + 0x0c)) 4 ReadOnly (le [1])
         , mkRegion (RegionId "guard") (ga 0x40b20bf8) 8 ReadOnly (le [0, 0])
-        , mkRegion (RegionId "witness") (ga core0Block) 0x200 ReadWrite (page 0x200 ([(0x20, 5) | site == Watch] ++ [(0, 0x314e5457), (0x08, 1), (0x18, if site == Watch then 0 else 1), (0x1c, 1), (0x2c, 1), (0x34, rowOwner row), (0x114, rowSeen row), (0x134, 1), (0x158, 0x69cbf4)]))
+        , mkRegion (RegionId "witness") (ga core0Block) 0x200 ReadWrite (page 0x200 ([(0x20, 5) | site == Watch] ++ [(0, 0x314e5457), (0x08, 1), (0x18, if site == Watch then 0 else 1), (0x1c, 1), (0x2c, 1), (0x34, rowOwner row), (0x114, rowSeen row), (0x134, 1), (0x158, 0x69cbf4), (0x188, rowLooked row)]))
         , mkRegion (RegionId "active-a") (ga 0x40054500) 0x80 ReadOnly (page 0x80 [(0x0c, 32)])
         , mkRegion (RegionId "nesting-a") (ga 0x400545a4) 4 ReadOnly (le [1])
         , mkRegion (RegionId "helper-check") (ga 0x40a5b0c0) 0x80 ReadWrite (page 0x80 [])
@@ -132,6 +143,7 @@ spec images role label row =
     , caseKernel = Just (KernelCase (InstructionLimit 400000) (if returns then Nothing else Just (ga 0xd02c0)) Nothing Nothing Nothing [] contexts Nothing (Just (ProvenanceRows 131072)))
     }
   where
+    tickTimer = mkRegion (RegionId "tick-timer") (ga 0xfff91000) 12 ReadOnly . le
     site = rowSite row
     returns = acquires site || ticks site
     image = if site == OwnedAcquire then schedulerImage images else familiesImage images
@@ -148,7 +160,7 @@ spec images role label row =
       ++ [TimerStore wrap (ga (lockOf site)) 0 | FreedAt wrap <- [rowRelease row], rowHeld row /= 0]
     functions =
       [(0xd0258, 0xd02a0), (0xd02a0, 0xd0368), (0xd0b58, 0xd0b5c), (0x982000, 0x982008), (0xd27b8, 0xd27d4), (0xd27d4, 0xd27fc), (0xd2828, 0xd2830), (0xd398c, 0xd39c8)]
-        ++ [span' | role == Staged, span' <- [(0x4b500, 0x4b518), (0xb2a000, 0xb2bc00), (0x40b58, 0x40b5c), (0xb25000, 0xb26000), (0xb28000, 0xb29c00)]]
+        ++ [span' | role == Staged, span' <- [(0x4b500, 0x4b518), (core1Stub, exitStub), (0xb2a000, 0xb2bc00), (0x40b58, 0x40b5c), (0xb25000, 0xb26000), (0xb28000, 0xb29c00)]]
     contexts = either error id (mapM (uncurry mkStackContext) ([(ga (stackTop - 0x200), ga stackTop), (ga (tcmTop - 0x200), ga tcmTop)] ++ [span' | role == Staged, span' <- [(ga 0xb29e00, ga 0xb2a000), (ga 0xb29c00, ga 0xb29e00)]]))
     initial = [(register, M.findWithDefault (0xa5a50000 + fromIntegral (fromEnum register)) register arguments) | register <- [R0 .. R12]]
       ++ [(Sp, if ticks site then tcmTop - 0x10 else stackTop), (Lr, waiter), (Cpsr, 0xd3)]
@@ -172,7 +184,7 @@ wanted row
 
 rows :: [(String, Row)]
 rows =
-  [ (show site ++ "-" ++ name, Row site core held release moves owner running 0)
+  [ (show site ++ "-" ++ name, Row site core held release moves owner running 0 0 Ticking)
   | site <- [Vector, VectorClaim, Acquire, OwnedAcquire]
   , let holder = case site of { Acquire -> 0xb210d0; OwnedAcquire -> 0xb2c300; _ -> 0x11 }
   , (name, core, held, release, moves, owner, running) <-
@@ -188,14 +200,17 @@ rows =
       , ("lamp-owned", Core1, holder, FreedAt 230, [], 2, workerTask)
       , ("standby", Core1, holder, FreedAt 230, [], 0, standbyTask)
       ] ++ [row | acquires site, row <- [("core-0-freed-3", Core0, holder, FreedAt 3, [], 0, workerTask), ("core-0-freed-230", Core0, holder, FreedAt 230, [], 0, workerTask), ("core-0-kept", Core0, holder, Kept, [], 0, workerTask)]]
-  ] ++ [("Tick", Row Tick Core1 0 Kept [] 0 workerTask 0)]
-    ++ [("Watch-" ++ name, Row Watch Core0 0 Kept [] owner running seen) | (name, seen, owner, running) <-
-      [ ("level", watchTick, 0, workerTask)
-      , ("behind-249", watchTick - 249, 0, workerTask)
-      , ("behind-250", watchTick - 250, 0, workerTask)
-      , ("behind-250-lamp-owned", watchTick - 250, 1, workerTask)
-      , ("behind-250-standby", watchTick - 250, 0, standbyTask)
-      , ("before-core-1", 0, 0, workerTask)
+  ] ++ [("Tick", Row Tick Core1 0 Kept [] 0 workerTask 0 0 Ticking)]
+    ++ [(show site ++ "-booting-kept", Row site Core1 holder Kept [] 0 workerTask 0 0 Booting) | (site, holder) <- [(VectorClaim, 0x11), (Acquire, 0xb210d0), (OwnedAcquire, 0xb2c300)]]
+    ++ [("Watch-" ++ name, Row Watch Core0 0 Kept [] owner running seen looked Ticking) | (name, seen, owner, running, looked) <-
+      [ ("level", watchTick, 0, workerTask, 0)
+      , ("behind-249", watchTick - 249, 0, workerTask, 0)
+      , ("behind-250", watchTick - 250, 0, workerTask, 0)
+      , ("behind-250-lamp-owned", watchTick - 250, 1, workerTask, 0)
+      , ("behind-250-standby", watchTick - 250, 0, standbyTask, 0)
+      , ("before-core-1", 0, 0, workerTask, 0)
+      , ("before-core-1-looked-249", 0, 0, workerTask, watchTick - 249)
+      , ("before-core-1-looked-250", 0, 0, workerTask, watchTick - 250)
       ]]
 
 region :: String -> NativeObservation -> B.ByteString
@@ -244,9 +259,10 @@ checks row staged stock subject =
       , ("frame's tick", core1Word 0xa8, if reported then rowSeen row else 0)
       , ("reports", core1Word 0x8c, if reported then 1 else 0)
       , ("limit", core1Word 0x80, if reported then 0xffffffff else if rowSeen row == watchTick - 249 then 249 else 0)
+      , ("ticks before core 1's first", core1Word 0xac, if rowSeen row == 0 && rowLooked row /= 0 then watchTick - rowLooked row else 0)
       ], value /= good]
       ++ ["the lamp" | reported && lamps /= [0x40000]]
-    reported = rowSeen row == watchTick - 250 && rowOwner row == 0 && rowRunning row /= standbyTask
+    reported = watchTick - 250 `elem` [rowSeen row, rowLooked row] && rowOwner row == 0 && rowRunning row /= standbyTask
     wantedFrame = if rowCore row == Core0 then [("site", "core 0 in domain B's lock acquire"), ("running", "28"), ("core_1_exception", "0"), ("lock_word", hex' (rowHeld row)), ("waiter", "0x981000")] else [("running_b", "88"), ("core_0_exception", "2"), ("core_0_pc", "0xb20a0c")]
       ++ if acquires (rowSite row) then [("site", "core 1's lock acquire"), ("lock_word", hex' (rowHeld row)), ("waiter", "0x981000")] else [("site", "core 1's IRQ vector"), ("tag", "0x11")]
     hex' value = "0x" ++ dropWhile (== '0') (drop 2 (hexWord32 value))

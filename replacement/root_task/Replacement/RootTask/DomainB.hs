@@ -1,5 +1,5 @@
--- | Domain B's kernel over an image whose domain A kernel is owned: KD3a, then KD3b. Each unit is a link (`k*-b.ld`,
--- `own-first-b.ld`, `global-lock-b.ld`, `witness-core1.ld`) with runs in loader B and one body in domain B's bank.
+-- | Domain B's kernel over an image whose domain A kernel is owned: KD3a, KD3b, then KD4a. Each unit is a link (`k*-b.ld`,
+-- `own-first-b.ld`, `global-lock-b.ld`, `icb-b.ld`, `witness-core1.ld`) with runs in loader B and one body in domain B's bank.
 module Replacement.RootTask.DomainB
   ( Step (..)
   , Unit (..)
@@ -30,15 +30,17 @@ import Replacement.RootTask.WitnessPlacement (censusImages, core0Watch, core1Fau
 import qualified Replacement.ShimCheck.ReferenceCensus as Census
 
 -- | KD3a: every family but the scheduler, with core 1's witness. KD3b: the scheduler, the dispatcher and the global lock.
-data Step = Families | Scheduler deriving (Bounded, Enum, Eq, Show)
+-- KD4a: interrupt control.
+data Step = Families | Scheduler | Interrupts deriving (Bounded, Enum, Eq, Show)
 
 data Unit = Core1Witness | Queues | Semaphores | Flags | Helpers | Services | Lifecycle | Records | Cyclic | OwnFirst
-  | SchedulerLists | Dispatcher | GlobalLock
+  | SchedulerLists | Dispatcher | GlobalLock | InterruptControl
   deriving (Bounded, Enum, Eq, Show)
 
 unitsOf :: Step -> [Unit]
 unitsOf Families = [Core1Witness .. OwnFirst]
-unitsOf Scheduler = [SchedulerLists ..]
+unitsOf Scheduler = [SchedulerLists .. GlobalLock]
+unitsOf Interrupts = [InterruptControl]
 
 -- | The name a stage argument gives the unit's link by.
 unitName :: Unit -> String
@@ -56,6 +58,7 @@ unitName unit = case unit of
   SchedulerLists -> "k9"
   Dispatcher -> "k10"
   GlobalLock -> "global-lock"
+  InterruptControl -> "icb"
 
 -- | Where the unit's body goes, `Nothing` for a unit with none.
 bodyRange :: Unit -> Maybe (Word32, Word32)
@@ -73,6 +76,7 @@ bodyRange unit = case unit of
   Dispatcher -> Just (0xb35640, 0xb357b0)
   OwnFirst -> Nothing
   GlobalLock -> Nothing
+  InterruptControl -> Nothing
 
 -- | Domain B's bank, which ends below Root's stack guard, and `xm1_trace_wire::domain_b_progress`.
 bankRange, pageRange :: (Word32, Word32)
@@ -84,6 +88,7 @@ pageMagics :: Step -> [(Word32, Word32)]
 pageMagics step = case step of
   Families -> [(0xb24600, 0x31425048), (0xb24800, 0x31424b54), (0xb24900, 0x3142434c), (0xb24a00, 0x31425254), (0xb24a40, 0x31435254), (0xb24b00, 0x31425943), (0xb24c00, 0x31435943)]
   Scheduler -> [(0xb24d00, 0x31424353), (0xb24e00, 0x31425344)]
+  Interrupts -> [(0xb24f00, 0x31424349)]
 
 -- | What the bank holds where no body is: `udf`, undefined in ARM and in Thumb state.
 filler :: Word32
@@ -119,8 +124,8 @@ data Changes = Changes
 
 -- | The step's changes to @boot@, over the pinned @stock@ loader B. Refused: an image without the persistence guards, KD2's
 -- core gate, step gate or tick hook (or ROOT1's stub before it); a loader B that differs from stock outside `earlierRuns`,
--- the witness's words and, for `Scheduler`, the `Families` links; a run outside loader B and the unit's body range, or over
--- a word an earlier stage owns; a bank or a page that is not as the step before left it.
+-- the witness's words and the links of the steps before; a run outside loader B and the unit's body range, or over a word an
+-- earlier stage owns, except that interrupt control takes trap fill inside an earlier step's run; a bank or a page that is not as the step before left it.
 domainBChanges :: Step -> B.ByteString -> B.ByteString -> [(Unit, Linked)] -> Either String Changes
 domainBChanges step stock boot links = do
   guardsPublished boot
@@ -130,22 +135,28 @@ domainBChanges step stock boot links = do
       new = [row | row@(unit, _, _) <- runs, unit `elem` unitsOf step]
       earlier = [row | row@(unit, _, _) <- runs, unit `notElem` unitsOf step]
   placed <- forM new (place links)
-  forM_ earlier $ \(unit, at, bytes) -> check (held at (B.length bytes) == bytes) (unitName unit ++ " is not in the image at " ++ hex at)
-  check (disjoint (sort [(at, end at bytes) | (_, at, bytes) <- runs, step == Families || at /= acquireLoop])) "two runs overlap"
+  forM_ earlier $ \(unit, at, bytes) -> unless (step == Interrupts && at == acquireLoop) $ check (held at (B.length bytes) == bytes) (unitName unit ++ " is not in the image at " ++ hex at)
+  let spansOf rows = sort [(at, end at bytes) | (_, at, bytes) <- rows, step == Families || at /= acquireLoop]
+  if step == Interrupts
+    then do
+      check (disjoint (spansOf new)) "two runs overlap"
+      forM_ [at | (low, high) <- spansOf new, at <- words' (low, high), any (within at) (spansOf earlier)] $ \at ->
+        check (wordAt boot at == trapFill) (hex at ++ " is not trap fill of the step before")
+    else check (disjoint (spansOf runs)) "two runs overlap"
   hooks step
   forM_ (words' loaderB) $ \at ->
     unless (any (within at) (earlierRuns ++ [(start, end start bytes) | (_, start, bytes) <- earlier]) || at `elem` [tickLeave, dispatcherPark])
       (check (wordAt boot at == stockAt at) (hex at ++ " differs from stock loader B"))
   let bodyRuns = [(start, end start bytes) | (_, start, bytes) <- earlier, start >= fst bankRange]
       free at = not (any (within at) bodyRuns)
-      before = case step of { Families -> 0; Scheduler -> filler }
+      before = if step == Families then 0 else filler
   forM_ (filter free (words' bankRange)) $ \at -> check (wordAt boot at == before) (hex at ++ " in domain B's bank is not free")
   when (step == Families) $ forM_ (words' pageRange) $ \at -> check (wordAt boot at == 0) (hex at ++ " in domain B's pages is not zero")
   let covered = [(at + offset, wordAt bytes offset) | (_, at, bytes) <- new, offset <- [0, 4 .. fromIntegral (B.length bytes) - 4]]
       fill = [(at, filler) | step == Families, at <- words' bankRange, not (any (within at) [(start, end start bytes) | (_, start, bytes) <- new])]
       heads = [(at, magic) | (at, magic) <- pageMagics step]
       arm = [(enterWord, 1) | step == Families]
-  forM_ (pageMagics Scheduler) $ \(at, _) -> when (step == Scheduler) (check (wordAt boot at == 0) (hex at ++ " in domain B's pages is not zero"))
+  forM_ (pageMagics step) $ \(at, _) -> when (step /= Families) (check (wordAt boot at == 0) (hex at ++ " in domain B's pages is not zero"))
   when (step == Families) (check (wordAt boot enterWord == 0) "core 1's step is already armed")
   pure Changes
     { changesMade = [Change at (wordAt boot at) word | (at, word) <- sortOn fst (covered ++ fill ++ heads ++ arm), wordAt boot at /= word]
@@ -176,7 +187,7 @@ domainBChanges step stock boot links = do
       check (wordAt boot dispatcherPark == 0xeafffffe) "0xd0cf4 does not park core 1"
       check (maybe False (`within` spinBank) (branchTarget stepArm (wordAt boot stepArm))) "the step gate does not lead to the witness's step"
       tick
-    hooks Scheduler = do
+    hooks _ = do
       parked <- jump (coreGate + 0x30) core1Fault
       watch <- jump tickHookA core0Watch
       check (wordAt boot (coreGate + 0x30) == parked && wordAt boot tickHookA == watch) "core 1's witness is not in the image"
@@ -240,8 +251,9 @@ strayReferences boot links runs = [(site, target) | (site, word, target) <- name
     images = [(base, B.take (fromIntegral size) (B.drop (fromIntegral base) boot)) | (base, size) <- censusImages]
     -- An offset into the shot's job, which Root adds to the job's address.
     shotRecord = 0xdbf58
-    -- A word of a table of random words, 900,000 in a table of round numbers, and two codes in a table of codes and pointers.
-    numbers = [(0x7df418, 0xeae3d924), (0x1157e30, 0xdbba0), (0x13f9ff0, 0xd3800), (0x13fa000, 0xd3808)]
+    -- A word of a table of random words, 900,000 in a table of round numbers, codes in two tables of codes and pointers, the
+    -- size of a 416 by 208 buffer of 10 bytes a pixel, and a coefficient in a table of signed ones.
+    numbers = [(0x7df418, 0xeae3d924), (0x1157e30, 0xdbba0), (0x13f9fd0, 0xd3008), (0x13f9ff0, 0xd3800), (0x13fa000, 0xd3808), (0xd94754, 0xd3008), (0xe4953c, 0xd3400), (0x10a6ad4, 0xd30dc)]
     inCode at = any (within at) [(0x40000, 0x4dae0), loaderB, (0x61c400, 0x8a4c00), (0xaca400, 0xb36000)]
     extents = concat [pieces (unit, span') | (unit, span') <- runs]
     pieces (unit, (low, high)) =

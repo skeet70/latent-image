@@ -5,7 +5,7 @@ import Control.Monad (unless)
 import Data.Bits (shiftR)
 import qualified Data.ByteString as B
 import Data.Either (isLeft)
-import Data.List (find, sortOn)
+import Data.List (find, sort, sortOn)
 import Data.Word (Word32)
 import Replacement.RootTask.DomainB
 import Replacement.RootTask.NandGuards (Change (..), Guard (..), backupGuard, jump, nandGuards, wordAt)
@@ -34,11 +34,16 @@ parent = foldl' put (B.replicate 0x1040000 0) (
 
 -- | A body of three words for each unit with a range, and a word of loader B for each unit.
 unitLink :: Unit -> Linked
-unitLink unit = Linked (body ++ witness ++ [(entry, B.replicate 8 0x33) | unit /= Core1Witness]) [entry] [entry]
+-- Two words over stock and one over the fill at the end of `Queues`' run.
+unitLink InterruptControl = Linked [(0xd6000, B.replicate 8 0x44), (fillAt, B.replicate 4 0x45)] [0xd6000] [0xd6000]
+unitLink unit = Linked (body ++ witness ++ [(entry, B.replicate 8 0x33 <> (if unit == Queues then le trapFill else B.empty)) | unit /= Core1Witness]) [entry] [entry]
   where
     entry = 0xd5000 + 0x20 * fromIntegral (fromEnum unit)
     body = [(low, B.replicate 12 (fromIntegral (fromEnum unit + 1))) | Just (low, _) <- [bodyRange unit]]
     witness = [(at, le 0xea000000) | unit == Core1Witness, at <- [0x4b514, 0xd0288, 0xd029c, 0xd02bc, 0xd0cf4, 0xd39b0]] ++ [(at, le (known (jump at to))) | unit == Core1Witness, (at, to) <- [(0x4b478, 0xb2a00c), (0x40b58, 0xb2a040)]]
+
+fillAt :: Word32
+fillAt = 0xd5008 + 0x20 * fromIntegral (fromEnum Queues)
 
 links :: Step -> [(Unit, Linked)]
 links step = [(unit, unitLink unit) | unit <- concatMap unitsOf [minBound .. step]]
@@ -52,6 +57,8 @@ main = do
       after = apply parent families
       scheduler = known (domainBChanges Scheduler stock after (links Scheduler))
       final = apply after scheduler
+      interrupts = known (domainBChanges Interrupts stock final (links Interrupts))
+      controlled = apply final interrupts
       refused name step image = (name, isLeft (domainBChanges step stock image (links step)))
       other unit run = [(u, if u == unit then link {linkedRuns = run : linkedRuns link} else link) | (u, link) <- links Families]
       refusedLink name with = (name, isLeft (domainBChanges Families stock parent with))
@@ -78,6 +85,10 @@ main = do
         , refused "KD3b without KD3a" Scheduler parent
         , refused "KD3b over another KD3a body" Scheduler (put after (0xb2bc04, le 0))
         , refused "KD3b twice" Scheduler final
+        , ("KD4a writes its runs and its page's first word alone", [changeAddress c | c <- changesMade interrupts] == sort [0xd6000, 0xd6004, fillAt, 0xb24f00])
+        , refused "KD4a without KD3b" Interrupts after
+        , refused "KD4a twice" Interrupts controlled
+        , ("KD4a over code of an earlier unit", isLeft (domainBChanges Interrupts stock final [(u, if u == InterruptControl then link {linkedRuns = (fillAt - 4, B.replicate 4 0) : linkedRuns link} else link) | (u, link) <- links Interrupts]))
         , refusedLink "a run over K1's timer" (other Cyclic (0xd4a10, B.replicate 4 0))
         , refusedLink "a run over the tick hook" (other Cyclic (0xd0b58, B.replicate 4 0))
         , refusedLink "a body past its range" (other Queues (0xb2f6ec, B.replicate 8 0))

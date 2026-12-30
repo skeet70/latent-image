@@ -125,6 +125,9 @@ xm1_core0_watch:
     movw r12, #:lower16:TIMER
     movt r12, #:upper16:TIMER
     ldr r12, [r12]
+    @ Until the tick starts the count runs through 32 bits at 187.5 kHz. A wrap is then 2,048 counts, 10.9 ms.
+    cmp r12, #0x10000
+    ubfxhs r12, r12, #0, #11
     cmp r12, r2
     mov r2, r12
     bhs 4b
