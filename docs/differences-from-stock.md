@@ -13,6 +13,7 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | A file with that name exists, in any spelling the card's format treats as equal | overwrites it | the create fails and the old file stays (`file_backend`) | written |
 | No picture name is free | finds out after the shot | refuses the shot before it is taken | decided |
 | A save is cancelled while the file machine is idle | deletes the last finished file | deletes only the file the cancelled request created | decided |
+| An operation fails while a shot is developed | not settled for every operation | an output file is written when every operation it depends on has ended well; a failed operation ends only what depends on it (development, DEV1) | decided |
 | A card command still fails after the last try, and the card is ready again | reports success | reports the failure (`file_backend`) | image |
 | The card never becomes ready after a failed command | polls on | gives up and reports it (`file_backend`) | image |
 | The panel's clock is not ready when the display starts | waits | stops with panic unit `0x32` (`clocks`) | written |
