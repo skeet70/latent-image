@@ -13,7 +13,7 @@ import Replacement.RootTask.NandGuards (Change (..), jump, wordAt)
 -- | The frozen images this stage takes, by FFBOOT digest.
 parents :: [(String, String)]
 parents =
-  [ ("KD3b over PL2, trial", "e2fdaccc680488d1deb227b959461c9ab974725879dc2a4f1c66a9c65031ad83")
+  [ ("KD3b over PL2, trial", "898e36454102e13240971775834d8f8479e3cb19a80a5754eed571e094bd7243")
   , ("FB1", "6057762334b686a2585510424615b101cf461f1ecb68cd2c2e547903b6085bd0")
   , ("PL1", "f09570cc0b95fb30da67d39f2717a69de520d8fa702b5d27f023d8a690319556")
   , ("APP1b", "c166f98e19fd421ff040910a135c3c2e89919287a5d79e682997bb816a5b0d54")
