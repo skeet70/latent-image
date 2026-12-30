@@ -1,0 +1,6 @@
+{
+  "unit": "hdmi",
+  "summary": "The hardware-free part of the owned HDMI output: format, output switch, placement of the interface's plane and the transmitter's register values. A crate without unsafe code that no image links; it presents no stock shape.",
+  "classification": "module",
+  "rows": []
+}

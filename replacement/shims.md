@@ -471,6 +471,15 @@ Classification: `linked`. [Declarations](general_heap/shims.json).
 | Definite retained references in the current linked instruction and relocation metadata | retained stock seam in assembly | retained code and guest address contracts reached by the composed image | partly | all declared retained targets have owned typed replacements and both sides are compared in the same image | required | unestablished | `//replacement/general_heap:general-heap-fixed-image` (RetainedEntry, 0 symbols, 1 definite references); `//replacement/general_heap:general-heap-image` (RetainedEntry, 0 symbols, 1 definite references); `//replacement/general_heap:general-heap-recipe-image` (RetainedEntry, 0 symbols, 1 definite references) |
 | Global untyped assembly entries and linker publication labels | veneer or carrier at a stock address | retained entry, compiler ABI and image-layout consumers | partly | no consumer requires these published ABI or layout labels and both sides have stock comparisons in the same image | required | unestablished | `//replacement/general_heap:general-heap-fixed-image` (Publication, 1 symbols, 0 definite references); `//replacement/general_heap:general-heap-image` (Publication, 1 symbols, 0 definite references); `//replacement/general_heap:general-heap-recipe-image` (Publication, 1 symbols, 0 definite references) |
 
+## hdmi
+
+The hardware-free part of the owned HDMI output: format, output switch, placement of the interface's plane and the transmitter's register values. A crate without unsafe code that no image links; it presents no stock shape.
+
+Classification: `module`. [Declarations](hdmi/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
 ## heap_replay
 
 The isolated allocator replay subjects for rlsf, talc and buddy. These qualification images expose the replay harness API, not a retained firmware interface; there are no stock compatibility rows.
