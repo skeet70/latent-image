@@ -20,9 +20,10 @@ codeSpace = 0x600
 tickEntry = codeStart
 tail' = codeStart + 0x10
 
--- | `xm1_flash::charger::words`, by its cached address.
+-- | `xm1_trace_wire::charger_progress`, by its cached address. Another unit's words read 0 in the image too, so only that
+-- registry shows a clash.
 wordsStart, wordsSpace :: Word32
-wordsStart = 0xb20c00
+wordsStart = 0xb20c20
 wordsSpace = 0x20
 
 -- | The spans taken and the changes, from the fault path's link, the charger's and the parent. The fault path's tick then

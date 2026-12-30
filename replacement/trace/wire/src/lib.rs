@@ -260,7 +260,8 @@ pub mod journal {
 
 /// The flash charger's words (`xm1_flash::charger`). Zeros forbid every charge.
 pub mod charger_progress {
-    pub const BASE: u32 = 0xb2_0c00;
+    /// Behind the journal's copies in the card area, whose block starts at `0xb20c00`.
+    pub const BASE: u32 = 0xb2_0c20;
     pub const ALIAS: u32 = 0x4000_0000;
     /// A byte per sender, `LEAVE` while it lets the charge run. Either core writes it.
     pub const LEAVES: u32 = 0x00;
