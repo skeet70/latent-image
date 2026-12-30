@@ -326,6 +326,79 @@ pub mod journal_rows {
     const _: () = assert!(TABLE >= super::task_progress::BASE + super::task_progress::BYTES);
 }
 
+/// The owned SD sector read's failures, in `display_progress::CARD_READS`, which every journal generation copies.
+pub mod card_reads {
+    /// The read has been entered.
+    const ENTERED: u32 = 1 << 31;
+    /// Reads refused although the card answered ready after the last try, saturating.
+    const REFUSED: Count = Count { shift: 28, limit: 7 };
+    /// Reads refused because the card stopped answering ready, saturating.
+    const NEVER_READY: Count = Count { shift: 24, limit: 15 };
+    /// Transfers that ended in an error interrupt or an error response, saturating.
+    const REPORTED: Count = Count { shift: 18, limit: 63 };
+    /// Transfers without an interrupt before the timeout, saturating.
+    const SILENT: Count = Count { shift: 12, limit: 63 };
+    /// The union of the controller's error status bits 0..12 over the reported failures.
+    const ERRORS: u32 = 0xfff;
+
+    struct Count {
+        shift: u32,
+        limit: u32,
+    }
+
+    impl Count {
+        #[inline(always)]
+        const fn raise(&self, word: u32) -> u32 {
+            if word >> self.shift & self.limit == self.limit { word } else { word + (1 << self.shift) }
+        }
+    }
+
+    #[inline(always)]
+    pub const fn entered(before: u32) -> u32 {
+        before | ENTERED
+    }
+
+    #[inline(always)]
+    pub const fn refused(before: u32) -> u32 {
+        REFUSED.raise(before)
+    }
+
+    #[inline(always)]
+    pub const fn never_ready(before: u32) -> u32 {
+        NEVER_READY.raise(before)
+    }
+
+    #[inline(always)]
+    pub const fn reported(before: u32, errors: u16) -> u32 {
+        REPORTED.raise(before) | errors as u32 & ERRORS
+    }
+
+    #[inline(always)]
+    pub const fn silent(before: u32) -> u32 {
+        SILENT.raise(before)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn full_counts_leave_the_other_fields_alone() {
+            let mut word = 0;
+            for _ in 0..300 {
+                word = silent(reported(word, 1 << 5 | 1 << 12));
+            }
+            assert_eq!(word, 0x00ff_f020);
+            for _ in 0..20 {
+                word = refused(word);
+            }
+            assert_eq!(word, 0x70ff_f020);
+            assert_eq!(entered(word), 0xf0ff_f020);
+            assert_eq!(refused(never_ready(reported(silent(0), 1))), 0x1104_1001);
+        }
+    }
+}
+
 /// Per-engine storage of the S2 display commit path's pending state (`[PENDING_SLOT; 2]`), above the
 /// FIFO guard's stacks. `PENDING_BUSY` holds one word per engine, nonzero while that engine's slot is in use.
 pub mod display_storage {
@@ -382,9 +455,6 @@ pub mod display_progress {
     /// Timing+0x30 as the interrupt dispatch read it, first (with bit 31 set) and last.
     pub const ISR_TIMING_STATUS_FIRST: u32 = BRING_UP + 0x28;
     pub const ISR_TIMING_STATUS_LAST: u32 = BRING_UP + 0x2c;
-    /// The owned sector read, written by Task 28: bit 31 once it has been entered, then the reads refused although the card
-    /// answered ready (28..31, stopping at 7) and those refused because it never did (24..28, stopping at 15).
-    pub const CARD_READS: u32 = BRING_UP + 0x4c;
     /// Commits that applied a pending image, and the tick of the first.
     pub const BUFFERS_PUBLISHED: u32 = BRING_UP + 0x30;
     pub const BUFFERS_PUBLISHED_FIRST_TICK: u32 = BRING_UP + 0x34;
@@ -412,6 +482,9 @@ pub mod display_progress {
     pub const TIMER_LINKED: u32 = 0x00;
     pub const TIMER_EXHAUSTED: u32 = 0x04;
     pub const TIMER_LAST_ENTRY: u32 = 0x08;
+    /// `card_reads`' word, the last of A's row.
+    pub const CARD_READS: u32 = TIMER + 0x0c;
+    const _: () = assert!(CARD_READS == TIMER + TIMER_LAST_ENTRY + 4 && CARD_READS + 4 == TIMER + TIMER_ROW_BYTES);
     const _: () = assert!(TIMER >= BRING_UP + 0x3c && TIMER + 2 * TIMER_ROW_BYTES <= FRAME);
     /// The owned LCD register write (0x6d3e64, Task 34). `PANEL_LAST_WRITE` is register << 16 | value.
     pub const PANEL_WRITE: u32 = 0x1c0;
@@ -850,6 +923,9 @@ pub mod witness_progress {
     pub const ALIAS: u32 = 0x4000_0000;
     pub const MAGIC: u32 = u32::from_le_bytes(*b"WTN1");
     pub const MAGIC_WORD: u32 = BASE;
+    /// The lamp's level, 1 lit, and its owner, 0 the tick leaf, in core 0's block.
+    pub const LAMP_LEVEL: u32 = BASE + 0x18;
+    pub const LAMP_OWNER: u32 = BASE + 0x34;
     pub const WINDOW_BYTES: u32 = 0x100;
     pub const BYTES: u32 = WINDOW_BYTES;
     pub const CORE1_BYTES: u32 = 0x100;
@@ -937,6 +1013,89 @@ pub mod dispatch_progress {
     const _: () = assert!(BASE >= super::journal_rows::TABLE_END);
 }
 
+/// The owned vectors (KD4c): the slot switches, and the last stage each loader's interrupt entry and exit reached,
+/// through the uncached alias. The words are in witness core 0's block, above the runtime-helper check's.
+pub mod vector_progress {
+    pub const ALIAS: u32 = 0x4000_0000;
+    /// The step the journal's writer took last.
+    pub const STEP: u32 = 0xb2_06d4;
+    pub const SECONDARY_ARMED: u32 = 1;
+    /// The switch is with a worker of core 1. `STAGES[1]` says whether it has run.
+    pub const SECONDARY_ASKED: u32 = 2;
+    pub const PRIMARY_SWITCHED: u32 = 3;
+    /// No worker of core 1 took the switch.
+    pub const SECONDARY_UNREACHED: u32 = 4;
+    /// A's word, then B's. 0 until the loader's slots are switched.
+    pub const STAGES: [u32; 2] = [0xb2_06d8, 0xb2_06dc];
+    /// Core 0's interrupt returns into a Thumb IT block.
+    pub const IT_RETURNS: u32 = 0xb2_06e0;
+    pub const STAGE_MASK: u32 = 0xf;
+    /// The nesting count, saturating at `DEPTH_MAX`.
+    pub const DEPTH_SHIFT: u32 = 4;
+    pub const DEPTH_MAX: u32 = 0xf;
+    /// Set from the switch until the loader's first owned interrupt has ended.
+    pub const FIRST: u32 = 1 << 8;
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    #[repr(u32)]
+    pub enum Stage {
+        Entered = 1,
+        /// The global lock holds this core's tag; the controller's enter follows.
+        Claimed = 2,
+        /// The handler returned, or there was none; the controller's leave follows.
+        Returned = 3,
+        /// Leave is done; the lock release and the nesting count follow.
+        Exit = 4,
+    }
+    const _: () = assert!(STEP >= super::witness_progress::BASE + 0xd4 && STAGES[0] == STEP + 4 && STAGES[1] == STAGES[0] + 4);
+    const _: () = assert!(IT_RETURNS == STAGES[1] + 4 && IT_RETURNS + 4 <= super::witness_progress::BASE + super::witness_progress::WINDOW_BYTES);
+}
+
+/// Owned interrupt-control calls (KD4), written through the uncached alias with IRQ masked; a disable relies on its
+/// caller's mask.
+pub mod interrupt_progress {
+    pub const BASE: u32 = 0xb2_0f00;
+    pub const ALIAS: u32 = 0x4000_0000;
+    /// Staged with the owned entries; an image without them reads 0 here.
+    pub const MAGIC: u32 = u32::from_le_bytes(*b"ICB1");
+    pub const MAGIC_WORD: u32 = BASE;
+    /// One block per loader, A's first, written by its entries.
+    pub const BLOCKS: [u32; 2] = [BASE + 0x40, BASE + 0x80];
+    pub const BLOCK_BYTES: u32 = 0x40;
+    /// Block offsets.
+    pub const ENTERS: u32 = 0x00;
+    pub const LEAVES: u32 = 0x04;
+    /// Enters that returned no handler.
+    pub const UNHANDLED: u32 = 0x08;
+    /// The last operation: its line in bits 0..8, and for an enter its priority in bits 8..12 and the nesting count in
+    /// bits 12..16. The `Operation` starts at bit 16.
+    pub const LAST: u32 = 0x0c;
+    pub const LAST_PRIORITY_SHIFT: u32 = 8;
+    pub const LAST_NESTING_SHIFT: u32 = 12;
+    pub const LAST_OPERATION_SHIFT: u32 = 16;
+    pub const RAISES: u32 = 0x10;
+    pub const CLEARS: u32 = 0x14;
+    pub const DEFINES: u32 = 0x18;
+    pub const DISABLES: u32 = 0x1c;
+    /// Every active-line word a nested enter's scan read, or-ed.
+    pub const NESTED_ACTIVE: u32 = 0x20;
+    /// The control variants' count of examined calls.
+    pub const CONTROL: u32 = 0x24;
+    pub const BYTES: u32 = 0xc0;
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    #[repr(u32)]
+    pub enum Operation {
+        Enter = 1,
+        Leave = 2,
+        Raise = 3,
+        ClearPending = 4,
+        Define = 5,
+        Disable = 6,
+    }
+    const _: () = assert!(CONTROL < BLOCK_BYTES && BLOCKS[1] + BLOCK_BYTES == BASE + BYTES);
+}
+
 /// Owned domain-A scheduler-core counters (K9) in the fixed bank, written through the uncached alias by the insert,
 /// remove, reset, prepare, requeue and rotate bodies, which run with IRQ masked and the scheduler lock held, on core 0.
 /// Each call increments one `COUNTS` word and stores `LAST`. `[BASE, BASE + WINDOW_BYTES)` is the USB witness window.
@@ -973,6 +1132,49 @@ pub mod scheduler_progress {
     const _: () = assert!(WINDOW_BYTES == 0x50 && OTHER < 1 << LAST_TASK_SHIFT && 120 * 56 <= 1 << (LAST_VALUE_SHIFT - LAST_TASK_SHIFT));
     const _: () = assert!(WINDOW_BYTES <= 248 && WINDOW_BYTES <= BYTES);
     const _: () = assert!(BASE >= super::dispatch_progress::BASE + super::dispatch_progress::BYTES);
+}
+
+/// Domain B's counter pages, each laid out as domain A's page of the same name, between K8's bodies and the witness's bank.
+pub mod domain_b_progress {
+    pub const BASE: u32 = 0xb2_4600;
+    pub const HELPER: u32 = BASE + 0x000;
+    /// `task_progress` with the last note in `GATE`'s first word (`LAST_*` below) and no gate-task rows.
+    pub const TASK: u32 = BASE + 0x200;
+    pub const LIFECYCLE: u32 = BASE + 0x300;
+    /// Per executing core: domain B's creates and deletes run on both cores under no lock.
+    pub const TASK_RECORD: [u32; 2] = [BASE + 0x400, BASE + 0x440];
+    pub const CYCLIC: [u32; 2] = [BASE + 0x500, BASE + 0x600];
+    /// Per executing core, `queue_progress::DIVERGENT_CREATES`' tally for domain B's pool creates.
+    pub const POOL_CREATE: [u32; 2] = [BASE + 0x480, BASE + 0x484];
+    pub const SCHEDULER: u32 = BASE + 0x700;
+    pub const DISPATCH: u32 = BASE + 0x800;
+    pub const INTERRUPT: u32 = BASE + 0x900;
+    pub const END: u32 = BASE + 0xa00;
+    const _: () = assert!(END <= super::witness_progress::BANK);
+
+    /// The task part of a `LAST` word: bits 2..20 of the record's address, from bit `shift`. Bit 19 is set for a domain
+    /// B task and clear for a domain A one.
+    #[inline(always)]
+    pub const fn last_task(record: u32, shift: u32) -> u32 {
+        (record << 12 >> 14) << shift
+    }
+    pub const LAST_TASK_BITS: u32 = 18;
+    const _: () = assert!(super::lifecycle_progress::LAST_TASK_SHIFT == super::scheduler_progress::LAST_TASK_SHIFT);
+    /// Where the value starts in `LIFECYCLE`'s and `SCHEDULER`'s `LAST`.
+    pub const LAST_VALUE_SHIFT: u32 = super::scheduler_progress::LAST_TASK_SHIFT + LAST_TASK_BITS;
+
+    /// `TASK`'s last note: its counter's page offset in words in bits 0..6, the `last_task` from bit 6, and its outcome
+    /// from `LAST_OUTCOME_SHIFT`.
+    pub const LAST_TASK_SHIFT: u32 = 6;
+    pub const LAST_OUTCOME_SHIFT: u32 = LAST_TASK_SHIFT + LAST_TASK_BITS;
+    const _: () = assert!(super::task_progress::WINDOW_BYTES / 4 <= 1 << LAST_TASK_SHIFT);
+    const _: () = assert!(HELPER + super::helper_progress::BYTES <= TASK && TASK + super::task_progress::BYTES <= LIFECYCLE);
+    const _: () = assert!(LIFECYCLE + super::lifecycle_progress::BYTES <= TASK_RECORD[0]);
+    const _: () = assert!(TASK_RECORD[0] + super::task_record_progress::BYTES <= TASK_RECORD[1]);
+    const _: () = assert!(TASK_RECORD[1] + super::task_record_progress::BYTES <= POOL_CREATE[0]);
+    const _: () = assert!(CYCLIC[0] + super::cyclic_progress::BYTES <= CYCLIC[1] && CYCLIC[1] + super::cyclic_progress::BYTES <= SCHEDULER);
+    const _: () = assert!(SCHEDULER + super::scheduler_progress::BYTES <= DISPATCH && DISPATCH + super::dispatch_progress::BYTES <= INTERRUPT);
+    const _: () = assert!(INTERRUPT + super::interrupt_progress::BYTES <= END);
 }
 
 /// Core 1's MPU region samples (the Core1Regions passenger on loader A's `+0x1618` core-1 path), in domain B's timer
@@ -1040,4 +1242,15 @@ pub mod core1_regions {
     const _: () = assert!(SETTLED == FIRST + RECORD_BYTES);
     const _: () = assert!(SEEN >= SETTLED + RECORD_BYTES && RGNR_RESTORED < RECORD_BYTES && ANCHOR == SEEN + 4 && LOG == ANCHOR + 4);
     const _: () = assert!(BASE >= 0xa5_aa00 + 184 * 8 && BASE + BYTES <= 0xa5_b200);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::domain_b_progress::last_task;
+
+    #[test]
+    fn a_domain_b_last_word_names_a_task_of_either_domain() {
+        assert_eq!(last_task(0x400e_fecc + 87 * 56, 5) >> 5 << 2, 0xe_fecc + 87 * 56);
+        assert_eq!(last_task(0x4005_ff0c + 27 * 56, 5) >> 5 << 2, 0x5_ff0c + 27 * 56);
+    }
 }

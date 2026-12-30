@@ -105,6 +105,11 @@ data CandidateMode = NativeOnly | ActualStagedCandidate FilePath FilePath
 
 data CandidateEvidence = NativeEvidence NativeImage4View | StagedEvidence FilePath FilePath Sha256
 
+candidateIsNative :: CandidateMode -> Bool
+candidateIsNative mode = case mode of
+  NativeOnly -> True
+  ActualStagedCandidate _ _ -> False
+
 candidateMode :: [String] -> IO CandidateMode
 candidateMode arguments
   | "--native-only" `elem` arguments = do
@@ -714,7 +719,11 @@ oracle arguments runner linkedPath symbolsPath elfPath = do
     ActualStagedCandidate _ _ -> failH "--smoke requires --native-only"
   sourcePaths <- mapM input ["--dat", "--loader-a", "--loader-b", "--image5", "--plain", "--image2"]
   outPath <- input "--out"
-  subset <- subsetIds arguments
+  requested <- subsetIds arguments
+  let focusRun = "--focus" `elem` arguments
+  when focusRun $ do
+    ensure (not (any (`elem` arguments) ["--smoke", "--ids", "--compact-measurement"])) "--focus chooses its own properties"
+    ensure (candidateIsNative mode) "--focus requires --native-only"
   initialGate <- batchGate arguments cache outPath
   image4 <- readRegular 0x300000 image4Path
   ensure (sha256Hex (sha256 image4) == canonicalImage4Sha256) "--image4 is not the canonical X-M1 1.50 image4"
@@ -726,6 +735,8 @@ oracle arguments runner linkedPath symbolsPath elfPath = do
   let chosenCarrier = P.stage4Carrier
       classified = sourceProperties source
       properties = M.fromList [(propertyId property, property) | property <- classified]
+      focus = if focusRun then focusChoices classified else []
+      subset = if focusRun then Just (S.fromList (map focusProperty focus)) else requested
   artifact <- orFail "linked artifact" (deriveFor shape ProductionArtifact classified chosenCarrier (ArtifactInput linked symbols elf))
   linkedElf <- orFail "linked ELF" (ELF.parseElf elf)
   let carrier = artifactCarrier artifact
@@ -1027,7 +1038,15 @@ oracle arguments runner linkedPath symbolsPath elfPath = do
       smokeControls =
         [Right (Control name MustFail (DefectBuild (DefectName defect)) [smokeStore] "native public-entry smoke bracket defect")
         | (name, defect) <- [("c-open-removed", "storage_open_removed"), ("c-close-before-set", "storage_close_before_set")]]
-      selectedControls = if smokeRun then smokeControls else controls
+      bounded = smokeRun || focusRun
+      focusIds = nubOrd (map focusProperty focus)
+      focusControls = [defectControl "c-shared-mask" "storage_shared_mask"
+        [RunCase BanksOnes (OracleCase identifier (Set bank (SlotArgument 0) SetZero)) | identifier <- focusIds, bank <- [Bank0, Bank1]]
+        "defect build: a store also clears the bit above its field"]
+      selectedControls
+        | smokeRun = smokeControls
+        | focusRun = focusControls
+        | otherwise = controls
       planned = [control | Right control <- selectedControls]
       unavailable = [problem | Left problem <- selectedControls]
       inSubset identifier = maybe True (S.member identifier) subset
@@ -1037,6 +1056,7 @@ oracle arguments runner linkedPath symbolsPath elfPath = do
       gridCases = if smokeRun
         then [canonical (OracleCase (PropertyId identifier) operation) | identifier <- [0, 646], operation <- [Get Bank0 LiveRead (SlotArgument 0), Set Bank0 (SlotArgument 0xffffffff) SetOne]]
           ++ [canonical (OracleCase (PropertyId 1) operation) | operation <- [Get Bank0 LiveRead (SlotArgument 0), Set Bank0 (SlotArgument 0xffffffff) SetZero, Set Bank1 (SlotArgument 0xffffffff) SetZero]]
+        else if focusRun then [RunCase variant (OracleCase identifier o) | identifier <- focusIds, variant <- [CanonicalFixture, BanksZero, BanksOnes], o <- focusOperations (standing identifier)]
         else [canonical c | c <- caseGrid, inSubset (oracleProperty c)] ++ variantCases
       runCases = nubOrd (gridCases ++ concatMap controlCases planned)
       -- Every grid case already enters through the adapters; call-context cases run for ids 1 and 645, the
@@ -1046,11 +1066,12 @@ oracle arguments runner linkedPath symbolsPath elfPath = do
       adapterCases = if smokeRun
         then take 1 [c | c <- entryCases, oracleProperty (entryOperation c) == PropertyId 1, Get {} <- [oracleOperation (entryOperation c)]]
           ++ take 1 [c | c <- entryCases, oracleProperty (entryOperation c) == PropertyId 1, entrySlot c == SlotArgument 0xffffffff, Set {} <- [oracleOperation (entryOperation c)]]
+        else if focusRun then [c | c <- entryCases, oracleProperty (entryOperation c) `elem` map PropertyId [0, 1, 645, 646, 0x80000000, 0xffffffff], entryCallMode c == DirectCall, not (entryReturnVariant c), entrySlot c == SlotArgument 0]
         else allAdapterCases
       fxOf rc = variantFixture fx (runVariant rc)
-      entryControlCases name = (if smokeRun then take 1 else id) [c | c <- entryCases, entryCallMode c == DirectCall, not (entryReturnVariant c),
+      entryControlCases name = (if bounded then take 1 else id) [c | c <- entryCases, entryCallMode c == DirectCall, not (entryReturnVariant c),
         oracleProperty (entryOperation c) == PropertyId (if name `elem` ["id-from-r12", "clobber-r4-or-r11"] then 1 else 3),
-        not smokeRun || case name of
+        not bounded || case name of
           "nonzero-means-default" -> entrySelector c == 2
           "sentinel-plus-one" -> oracleOperation (entryOperation c) == Set Bank0 (SlotArgument 0) (SetRaw 0x1b000000)
           _ -> entrySelector c == 0 && case oracleOperation (entryOperation c) of Get Bank1 LiveRead _ -> True; _ -> False]
@@ -1348,7 +1369,7 @@ oracle arguments runner linkedPath symbolsPath elfPath = do
         , "native_image4_view" .= (case evidence of NativeEvidence view -> nativeViewIdentityValue view; StagedEvidence _ _ _ -> object [])
         , "contract_staged_image4_sha256" .= (case evidence of NativeEvidence _ -> Nothing; StagedEvidence _ _ digest -> Just (sha256Hex digest))
         , "retired_fetch_guard" .= True
-        , "coverage" .= (if smokeRun then "bounded-smoke-not-full-qualification" else "current-source-matrix" :: String)
+        , "coverage" .= (if smokeRun then "bounded-smoke-not-full-qualification" else if focusRun then "one-property-per-shape-not-full-qualification" else "current-source-matrix" :: String)
         , "runner" .= object ["path" .= runner, "sha256" .= runnerSha]
         , "execution" .= object
             [ "cache" .= cache
@@ -1382,6 +1403,7 @@ oracle arguments runner linkedPath symbolsPath elfPath = do
         , "case_shape" .= object
             [ "ids" .= unwords (map propertyHex runIds)
             , "subset" .= isJust subset
+            , "focus" .= [object ["property" .= propertyHex identifier, "reason" .= reason] | FocusChoice identifier reason <- focus]
             , "fixture_variants" .=
                 [ object
                     [ "variant" .= variantTag variant

@@ -12,6 +12,7 @@ pub mod application_observation;
 pub mod attach_relations;
 pub mod attach_state;
 pub mod bridge;
+pub mod card_changes;
 pub mod composed_catalog;
 pub mod composed_receipt;
 pub mod composed_mutations;

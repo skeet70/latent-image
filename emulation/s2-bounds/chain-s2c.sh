@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# Stages the render unit on S2b (owned) and on its full stock twin.
+# Stages the render unit on S2b (owned) and on its full stock twin, into bundle/ of the result.
+# Usage: chain-s2c.sh S2B_BUNDLE/owned
 set -euo pipefail
-in=private-data/scratch/S2Bounds/inputs/c-s2b${1:-}/owned
-out=private-data/scratch/S2Bounds/inputs/c-s2c${1:-}
+in=$1
 stage=bazel-bin/replacement/root_task/stage-root-telemetry
 u=bazel-bin/replacement/saclac
 r=$XM1_RUN_RESULT; w=$XM1_RUN_WORK
+out=$r/bundle
 sha256sum "$stage" "$u/render-s2.bin" "$u/render-s2.symbols" "$u/render-s2.elf" "$in/ffboot.bin" "$in/stock-role-ffboot.bin" > "$r/inputs.sha256"
-rm -rf "$out"; mkdir -p "$out/owned"
+mkdir -p "$out/owned"
 for role in owned stock; do
   parent=$in/ffboot.bin; [[ $role == stock ]] && parent=$in/stock-role-ffboot.bin
   mkdir -p "$w/$role" "$r/$role"

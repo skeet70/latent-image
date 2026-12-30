@@ -13,15 +13,13 @@
       "state": "required",
       "evidence": [
         {
-          "image": "//replacement/time_services:image",
+          "image": "//replacement/time_services:in-place-image",
           "kind": "export",
           "symbols": [
             "xm1_time_arm_delay",
-            "xm1_time_arm_timer",
             "xm1_time_attach",
             "xm1_time_cancel",
             "xm1_time_create_delay",
-            "xm1_time_create_timer",
             "xm1_time_delay",
             "xm1_time_delay_task",
             "xm1_time_delay_tick",
@@ -32,7 +30,6 @@
             "xm1_time_notify_delay",
             "xm1_time_notify_timer",
             "xm1_time_release",
-            "xm1_time_reload",
             "xm1_time_shutdown",
             "xm1_time_start",
             "xm1_time_tick",
@@ -43,17 +40,30 @@
           "requirement": "Published time entries in `time_services/src/stock.rs`. retained callers and callback words entering the entries in `stock-interface.json`. no retained branch, table word or executed computed reference enters the published stock entries"
         },
         {
-          "image": "//replacement/time_services:image",
+          "image": "//replacement/time_services:in-place-image",
           "kind": "export",
           "symbols": [
             "xm1_time_delay_callback",
             "xm1_time_delay_fault",
             "xm1_time_delay_post_fault",
+            "xm1_time_entry_64e918",
+            "xm1_time_entry_64eb20",
+            "xm1_time_entry_69b1a0",
+            "xm1_time_entry_69b228",
+            "xm1_time_entry_69b328",
+            "xm1_time_entry_69b7a4",
+            "xm1_time_entry_69b9c4",
+            "xm1_time_entry_69bdc0",
+            "xm1_time_entry_69c364",
+            "xm1_time_entry_69c3f8",
+            "xm1_time_entry_69c430",
+            "xm1_time_entry_69c4a4",
+            "xm1_time_entry_69c628",
             "xm1_time_expiry_callback",
             "xm1_time_timer_callback",
             "xm1_time_timer_post_fault"
           ],
-          "contract": "replacement/time_services/time-services.ld",
+          "contract": "replacement/time_services/in-place.ld",
           "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished.",
           "retained_targets": []
         }
@@ -74,7 +84,7 @@
       "state": "required",
       "evidence": [
         {
-          "image": "//replacement/time_services:image",
+          "image": "//replacement/time_services:in-place-image",
           "kind": "retained-entry",
           "symbols": [
             "xm1_time_start"
@@ -88,14 +98,14 @@
           "requirement": "Handle allocation in `time_services/src/stock.rs`. allocator 0x65722c, resolver 0x657384 and release 0x65744c. the peripherals owner supplies typed handle allocation to the linked image"
         },
         {
-          "image": "//replacement/time_services:image",
+          "image": "//replacement/time_services:in-place-image",
           "kind": "retained-import",
           "symbols": [
             "xm1_kernel_console9",
             "xm1_kernel_critical_enter",
             "xm1_kernel_critical_exit"
           ],
-          "contract": "replacement/time_services/time-services.ld",
+          "contract": "replacement/time_services/in-place.ld",
           "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished."
         }
       ],
@@ -115,7 +125,7 @@
       "state": "required",
       "evidence": [
         {
-          "image": "//replacement/time_services:image",
+          "image": "//replacement/time_services:in-place-image",
           "kind": "retained-entry",
           "symbols": [
             "xm1_time_start"
@@ -146,7 +156,7 @@
       "state": "required",
       "evidence": [
         {
-          "image": "//replacement/time_services:image",
+          "image": "//replacement/time_services:in-place-image",
           "kind": "retained-entry",
           "symbols": [
             "xm1_time_initialize"
@@ -175,7 +185,7 @@
       "state": "required",
       "evidence": [
         {
-          "image": "//replacement/time_services:image",
+          "image": "//replacement/time_services:in-place-image",
           "kind": "retained-entry",
           "symbols": [
             "xm1_time_tick"
@@ -203,22 +213,13 @@
       "state": "required",
       "evidence": [
         {
-          "image": "//replacement/time_services:image",
+          "image": "//replacement/time_services:in-place-image",
           "kind": "layout",
           "symbols": [
             "xm1_time_initialize"
           ],
           "contract": "replacement/time_services/stock-interface.json",
           "requirement": "Stock memory in `time_services/src/stock.rs`. interrupt handles and sources 0x940e9c, delay and timer descriptors 0x95dc08 and 0x96bd40, tick count 0x96e97c, timer handle table 0x95aa9c, task arguments 0x89f76c. no retained code reads these words and the retained allocator no longer holds the handle tables"
-        },
-        {
-          "image": "//replacement/time_services:image",
-          "kind": "layout",
-          "symbols": [
-            "XM1_REQUIRES_LENS_SAFETY_CONTRACT"
-          ],
-          "contract": "replacement/time_services/time-services.ld",
-          "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished."
         }
       ],
       "predicates": {
@@ -237,44 +238,26 @@
       "state": "required",
       "evidence": [
         {
-          "image": "//replacement/time_services:image",
+          "image": "//replacement/time_services:in-place-image",
           "kind": "retained-entry",
           "symbols": [],
           "retained_targets": [
-            13997288,
-            22902004,
-            26652380
+            268852,
+            317816,
+            6642472,
+            6642724,
+            6642892,
+            6643688,
+            6648364,
+            6648708,
+            6648908,
+            7485552,
+            7485856,
+            7498868,
+            9033992
           ],
-          "contract": "replacement/time_services/time-services.ld",
+          "contract": "replacement/time_services/in-place.ld",
           "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished."
-        }
-      ],
-      "predicates": {
-        "caller_closure": "unestablished",
-        "same_image_comparison": "unestablished",
-        "direct_owned_api": "unestablished"
-      }
-    },
-    {
-      "id": "time_services-untyped-publication",
-      "shim": "Global untyped assembly entries and linker publication labels",
-      "kind": "veneer or carrier at a stock address",
-      "other_side": "retained entry, compiler ABI and image-layout consumers",
-      "owned": "partly",
-      "removal": "no consumer requires these published ABI or layout labels and both sides have stock comparisons in the same image",
-      "state": "required",
-      "evidence": [
-        {
-          "image": "//replacement/time_services:image",
-          "kind": "publication",
-          "symbols": [
-            "__fixed_body_end",
-            "__fixed_body_start",
-            "__fixed_bss_end",
-            "__fixed_bss_start"
-          ],
-          "contract": "replacement/time_services/time-services.ld",
-          "requirement": "The exact global STT_NOTYPE entry and layout labels remain published by this linked image. Untyped symbols are not exempt from family accounting."
         }
       ],
       "predicates": {

@@ -76,6 +76,13 @@ main = do
   check "a parent that is not stock is refused" (isLeft (place (code [9, 9, 1, 2, 7, 4, 9])))
   check "owned code that spins is refused" (isLeft (placeOver [Placed 8 stock (code [1, 2, 3, self])] boot))
 
+  let pieces = trapsOver [(0x100, code [1 .. 8]), (0x200, code [9 .. 12])]
+      trapped = map (\(Placed start held new) -> (start, held, new)) <$> pieces "# start end\n0x104 0x10c\n0x200 0x204\n"
+  check "traps cover each piece and nothing else" (trapped == Right [(0x104, code [2, 3], code [0xe7f0def0, 0xe7f0def0]), (0x200, code [9], code [0xe7f0def0])])
+  check "pieces that overlap, descend, lie across an image's end or are not whole words are refused"
+    (all (isLeft . pieces) ["0x104 0x10c\n0x108 0x110", "0x200 0x204\n0x104 0x108", "0x11c 0x124", "0x105 0x10c", "0x104 0x104", ""])
+  check "a piece that already holds other code is refused" (isLeft (pieces "0x104 0x108" >>= (`placeOver` (B.replicate 0x100 0 <> code [1, 7]))))
+
   let service = code [0xe92d4800, 0xe1a0b00d, yield, back1, self, 5, 6, 7]
       stopped = applyChanges service . concat <$> mapM (serviceStops 20 service) (spins 0 service)
   check "both service spins become unit 3 panics at their lines"
@@ -104,7 +111,7 @@ main = do
   let wide = base <> B.replicate (0x1500000 - B.length base) 0
       naming at word = applyChanges wide [Change at 0 word]
   check "a pointer past the entries is found and a declared one passes"
-    ( map (strayPointers unit) [naming 0xaf0000 0x61c40c, naming 0xaf0000 0x61c408] == [[(0xaf0000, 0x61c40c)], []]
+    ( map (strayPointers unit) [naming 0xaf0000 0x61c40c, naming 0xaf0000 0x61c408, naming 0xaf0000 0x61c40e] == [[(0xaf0000, 0x61c40c)], [], []]
       && null (strayPointers unit {unitPointers = [(0xaf0000, 0x61c40c)]} (naming 0xaf0000 0x61c40c)) )
   check "a branch into an excluded range is found"
     (map (excluded unit . naming 0xaf0000) [0xea00003e, 0xea00007e, 0xea00003d, 0xe35200c8] == [[(0xaf0000, "stops")], [], [], []])
@@ -114,15 +121,30 @@ main = do
       == [[(0xaf0000, 0x90000c)], [(0xaf0000, 0x40900000)], [], [(0xaf0008, 0x40900004)], []] )
   check "a guard over another stock word is refused" (isLeft (unitHeldStock unit {unitGuarded = [Change 0x61c40c 3 7]} image4 (bootWith 7)))
   check "a branch to itself behind the shared panic's svc is placed" (placeOver [Placed 8 stock (code [1, 2, panicSvc, self])] boot == Right [Change 16 3 panicSvc, Change 20 4 self])
+  let startImage4 = B.replicate 0x109800 0
+      clearEnd end = E.Elf 0 [section 1 2 0x69cf80 0 4] [] [] (code [end])
+      held = startStock (clearEnd 0xaca400) startImage4
+      wordOf at bytes = B.take 4 (B.drop (fromIntegral (at - 0x61c400 :: Word32)) bytes)
+  check "a start link whose clear leaves the bank's base is refused" (isLeft (startStock (clearEnd 0xaca404) startImage4))
+  check "parent and twin hold the bank's clear length" ([fmap (wordOf 0x69ce18 . side) held | side <- [parentImage4, twinImage4]] == replicate 2 (Right (code [0xe30b2800])))
+  check "only the parent holds the wrappers' traps" ([fmap (wordOf 0x657380 . side) held | side <- [parentImage4, twinImage4]] == [Right (code [0xe7f0def0]), Right (code [0])])
   let receipts = [("c", "b", False), ("b", "a", True), ("x", "w", False)]
   check "a marked image is found through its descendants' receipts" (map (stagedFrom receipts) ["c", "b", "a", "x"] == [True, True, False, False])
   check "receipts in a ring end" (not (stagedFrom [("a", "b", False), ("b", "a", False)] "a"))
 
   getArgs >>= \units -> case units of
-    [numbering, playback, property, record] -> do
-      placed <- concat <$> mapM linkSpins [numbering, playback]
-      check ("numbering or playback spins: " ++ show placed) (null placed)
+    [numbering, playback, property, record, card] -> do
+      placed <- concat <$> mapM linkSpins [numbering, playback, card]
+      check ("numbering, playback or the sector read spins: " ++ show placed) (null placed)
+      read' <- B.readFile card >>= either fail pure . E.parseElf
+      (spans, occupied) <- either fail pure (cardReadPlaced (B.replicate 0x100000 0) read')
+      check "the sector read's code lies in its extents and traps fill the rest" (and
+        [ B.take 4 (B.drop (fromIntegral (at - placedStart s)) (placedOwned s)) == code [0xe7f0def0]
+        | s <- spans, at <- [placedStart s, placedStart s + 4 .. placedStart s + fromIntegral (B.length (placedOwned s)) - 4]
+        , not (any (\(low, high) -> low < at + 4 && at < high) occupied) ])
+      check "every extent of the sector read holds code" (and
+        [any (\(low, _) -> placedStart s == low) occupied | s <- spans])
       mapM_ settingsLink [property, record]
       records <- parsed record
       check "the record store does not branch into itself at each stock entry" (and [maybe False inside (E.wordAt records at >>= E.directBranchTarget at) | at <- recordEntries])
-    _ -> fail "usage: in-place-tests NUMBERING PLAYBACK PROPERTY RECORD_STORE"
+    _ -> fail "usage: in-place-tests NUMBERING PLAYBACK PROPERTY RECORD_STORE CARD_READ"

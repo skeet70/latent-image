@@ -1,0 +1,8 @@
+from	to	kind	ruling	reason
+0x89ec00	0x89ec0b	A	maintained	the start-up clear, from here to the declared end
+0x96bd20	0x96bd27	A	maintained	the kernel interface roots, which the install sets
+0x9c3500	0x9c3503	A	maintained	the event wrapper table's first value
+0x9c3604	0x9c3a4f	A	maintained	start values of the event tables and the stored-timer records
+0xa0f86c	0xa0f86c	A	maintained	the first free semaphore number
+0xa0fc30	0xa0fc43	A	maintained	start values of five allocation cursors
+0xa0fc44	0xa101e3	A	not needed	set by the install through a fill from 0x40a0fc44, an address the check cannot follow in the link; native gate 3 compares it

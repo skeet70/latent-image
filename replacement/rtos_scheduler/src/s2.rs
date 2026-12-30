@@ -1,6 +1,6 @@
 #![no_std]
-//! The owned dispatcher (S2) in place at loader A's or B's stock extents. Feature `k10` is K10's domain-A build: the
-//! same bodies, with the branches out of each dispatch route going through a counting stub in the bank, which
+//! The owned dispatcher (S2) in place at loader A's or B's stock extents. Feature `k10` is K10's build: the
+//! same bodies, with the branches out of each dispatch route going through a counting stub outside the loader, which
 //! increments one `xm1_trace_wire::dispatch_progress` counter and, on a switch, stores `LAST`, then takes the stock
 //! route's branch. The doorbell masks IRQ before its call.
 
@@ -328,6 +328,15 @@ use xm1_trace_wire::dispatch_progress as page;
 #[path = "../../rtos_layout/src/lib.rs"]
 mod xm1_layout;
 
+#[cfg(all(feature = "k10", feature = "domain-a"))]
+const DOMAIN: xm1_layout::Domain = xm1_layout::Domain::A;
+#[cfg(all(feature = "k10", feature = "domain-b"))]
+const DOMAIN: xm1_layout::Domain = xm1_layout::Domain::B;
+#[cfg(all(feature = "k10", feature = "domain-a"))]
+const PAGE: u32 = page::ALIAS | page::BASE;
+#[cfg(all(feature = "k10", feature = "domain-b"))]
+const PAGE: u32 = page::ALIAS | xm1_trace_wire::domain_b_progress::DISPATCH;
+
 #[cfg(feature = "k10")]
 global_asm!(
     ".equ K10_PAGE, {page}",
@@ -335,11 +344,11 @@ global_asm!(
     ".equ K10_CONTROL, {control}",
     ".equ K10_COUNTS, {counts}",
     ".equ K10_REQUEST, {request}",
-    page = const page::ALIAS | page::BASE,
+    page = const PAGE,
     last = const page::LAST,
     control = const page::CONTROL,
     counts = const page::COUNTS,
-    request = const xm1_layout::Domain::A.words().reschedule.0,
+    request = const DOMAIN.words().reschedule.0,
 );
 
 #[cfg(all(feature = "k10", not(any(feature = "skip-dispatch-request-control", feature = "mutant-skip-dispatch-request"))))]

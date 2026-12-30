@@ -138,6 +138,10 @@ name = "fujimod-xm1-serial-replay"
 path = "src/serial_replay.rs"
 
 [[bin]]
+name = "fujimod-xm1-startup-oracle"
+path = "src/startup_oracle.rs"
+
+[[bin]]
 name = "fujimod-xm1-time-oracle"
 path = "src/time_oracle.rs"
 
@@ -169,6 +173,7 @@ fujimod-emulator = { path = "../fujimod/crates/emulator" }
 fujimod-emulator-cpu = { path = "../fujimod/crates/emulator-cpu" }
 fujimod-emulator-cpu-unicorn = { path = "../fujimod/crates/emulator-cpu-unicorn" }
 fujimod-emulator-devices = { path = "../fujimod/crates/emulator-devices" }
+fujimod-emulator-imaging = { path = "../fujimod/crates/emulator-imaging" }
 fujimod-emulator-ip = { path = "../fujimod/crates/emulator-ip" }
 fujimod-emulator-exr2-codecs = { path = "../fujimod/crates/emulator-exr2-codecs" }
 fujimod-emulator-exr2-system = { path = "../fujimod/crates/emulator-exr2-system" }

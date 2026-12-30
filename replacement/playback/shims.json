@@ -11,13 +11,22 @@
       "owned": "partly",
       "removal": "all entry callers link the typed owned preparation API directly",
       "state": "required",
-      "evidence": [{
-        "kind": "reference-only",
-        "symbols": ["xm1_playback_source_entry", "xm1_playback_mode_entry"],
-        "contract": "replacement/playback/contract.json",
-        "requirement": "The relocatable object is linked at the experiment's allocated runtime base; installation and conditional caller receipts bind that package."
-      }],
-      "predicates": {"caller_closure": "unestablished", "same_image_comparison": "unestablished", "direct_owned_api": "unestablished"}
+      "evidence": [
+        {
+          "kind": "reference-only",
+          "symbols": [
+            "xm1_playback_source_entry",
+            "xm1_playback_mode_entry"
+          ],
+          "contract": "replacement/playback/contract.json",
+          "requirement": "The relocatable object is linked at the experiment's allocated runtime base; installation and conditional caller receipts bind that package."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
     },
     {
       "id": "playback-02",
@@ -27,13 +36,31 @@
       "owned": "partly",
       "removal": "the packaged composition links the owned dispatch, output, preset and memory providers",
       "state": "required",
-      "evidence": [{
-        "kind": "reference-only",
-        "symbols": ["xm1_playback_retained_dispatch", "xm1_power_output_route_set_requested_level", "xm1_scanout_mode_preset", "memcpy", "memmove", "__aeabi_memcpy", "__aeabi_memcpy4", "__aeabi_memcpy8", "__aeabi_memmove", "__aeabi_memmove4", "__aeabi_memmove8"],
-        "contract": "replacement/playback/contract.json",
-        "requirement": "The experiment binds these services to the retained addresses in the preparation contract."
-      }],
-      "predicates": {"caller_closure": "unestablished", "same_image_comparison": "unestablished", "direct_owned_api": "unestablished"}
+      "evidence": [
+        {
+          "kind": "reference-only",
+          "symbols": [
+            "xm1_playback_retained_dispatch",
+            "xm1_power_output_route_set_requested_level",
+            "xm1_scanout_mode_preset",
+            "memcpy",
+            "memmove",
+            "__aeabi_memcpy",
+            "__aeabi_memcpy4",
+            "__aeabi_memcpy8",
+            "__aeabi_memmove",
+            "__aeabi_memmove4",
+            "__aeabi_memmove8"
+          ],
+          "contract": "replacement/playback/contract.json",
+          "requirement": "The experiment binds these services to the retained addresses in the preparation contract."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
     },
     {
       "id": "playback-03",
@@ -43,12 +70,18 @@
       "owned": "partly",
       "removal": "the message producer and all shared-state consumers use the owned typed lifetime and layout contract",
       "state": "required",
-      "evidence": [{
-        "kind": "reference-only",
-        "contract": "replacement/playback/contract.json",
-        "requirement": "Queue4 serializes entry. Source-bound payload extents stay readable and disjoint from copied destinations; the experiment remains resident over the guarded PLAY interval."
-      }],
-      "predicates": {"caller_closure": "unestablished", "same_image_comparison": "unestablished", "direct_owned_api": "unestablished"}
+      "evidence": [
+        {
+          "kind": "reference-only",
+          "contract": "replacement/playback/contract.json",
+          "requirement": "Queue4 serializes entry. Source-bound payload extents stay readable and disjoint from copied destinations; the experiment remains resident over the guarded PLAY interval."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
     },
     {
       "id": "playback-jpeg-entry",
@@ -58,13 +91,24 @@
       "owned": "partly",
       "removal": "all transaction callers and IRQ registration use the typed owned JPEG API directly",
       "state": "required",
-      "evidence": [{
-        "kind": "reference-only",
-        "symbols": ["xm1_playback_jpeg_acquire", "xm1_playback_jpeg_restart", "xm1_playback_jpeg_release", "xm1_playback_jpeg_interrupt"],
-        "contract": "replacement/playback/jpeg-contract.json",
-        "requirement": "The twenty-hook lifecycle and develop-consumer package has independent stock native comparisons and guarded installed preparation/PLAY receipts, with exactly forty ABI7 publication records restored on rollback. Historical eight- and seventeen-hook receipts remain separately identified."
-      }],
-      "predicates": {"caller_closure": "unestablished", "same_image_comparison": "unestablished", "direct_owned_api": "unestablished"}
+      "evidence": [
+        {
+          "kind": "reference-only",
+          "symbols": [
+            "xm1_playback_jpeg_acquire",
+            "xm1_playback_jpeg_restart",
+            "xm1_playback_jpeg_release",
+            "xm1_playback_jpeg_interrupt"
+          ],
+          "contract": "replacement/playback/jpeg-contract.json",
+          "requirement": "The twenty-hook lifecycle and develop-consumer package has independent stock native comparisons and guarded installed preparation/PLAY receipts, with exactly forty ABI7 publication records restored on rollback. Historical eight- and seventeen-hook receipts remain separately identified."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
     },
     {
       "id": "playback-jpeg-consumers",
@@ -74,13 +118,34 @@
       "owned": "partly",
       "removal": "all producer and completion callers link the typed owned API directly; static-request and subscriber quiescence permits publication removal",
       "state": "required",
-      "evidence": [{
-        "kind": "reference-only",
-        "symbols": ["xm1_playback_jpeg_build_request", "xm1_playback_jpeg_complete_first", "xm1_playback_jpeg_complete_second", "xm1_playback_jpeg_initialize", "xm1_playback_jpeg_reset_state", "xm1_playback_jpeg_restart_request", "xm1_playback_jpeg_cancel_timer", "xm1_playback_jpeg_preserve_prefix", "xm1_playback_jpeg_finish_request", "xm1_playback_jpeg_cancel_request", "xm1_playback_jpeg_submit", "xm1_playback_jpeg_develop_job4", "xm1_playback_jpeg_record_notification", "xm1_playback_jpeg_clear_record_release"],
-        "contract": "replacement/playback/jpeg-contract.json",
-        "requirement": "Exact whole lifecycle and develop job4/notification/clear-record bodies retain the source/output interface. Natural cancellation owns entry0x0122026c;0x01220288 is a stock observation interior only. Owned finish/cancel release observations are immutable interior labels. Preparation construction through job4 and PLAY handbacks remain separate epochs; job4 construction runs only on task0xb. Owned job4 releases after its record notification and re-waits after unrelated event-0x10 wakes; on the cancel-all signature 0x40 it submits stock's reset/release sequence and returns Cancelled, which the retained framework caller discards."
-      }],
-      "predicates": {"caller_closure": "unestablished", "same_image_comparison": "unestablished", "direct_owned_api": "unestablished"}
+      "evidence": [
+        {
+          "kind": "reference-only",
+          "symbols": [
+            "xm1_playback_jpeg_build_request",
+            "xm1_playback_jpeg_complete_first",
+            "xm1_playback_jpeg_complete_second",
+            "xm1_playback_jpeg_initialize",
+            "xm1_playback_jpeg_reset_state",
+            "xm1_playback_jpeg_restart_request",
+            "xm1_playback_jpeg_cancel_timer",
+            "xm1_playback_jpeg_preserve_prefix",
+            "xm1_playback_jpeg_finish_request",
+            "xm1_playback_jpeg_cancel_request",
+            "xm1_playback_jpeg_submit",
+            "xm1_playback_jpeg_develop_job4",
+            "xm1_playback_jpeg_record_notification",
+            "xm1_playback_jpeg_clear_record_release"
+          ],
+          "contract": "replacement/playback/jpeg-contract.json",
+          "requirement": "Exact whole lifecycle and develop job4/notification/clear-record bodies retain the source/output interface. Natural cancellation owns entry0x0122026c;0x01220288 is a stock observation interior only. Owned finish/cancel release observations are immutable interior labels. Preparation construction through job4 and PLAY handbacks remain separate epochs; job4 construction runs only on task0xb. Owned job4 releases after its record notification and re-waits after unrelated event-0x10 wakes; on the cancel-all signature 0x40 it submits stock's reset/release sequence and returns Cancelled, which the retained framework caller discards."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
     },
     {
       "id": "playback-jpeg-services",
@@ -90,12 +155,18 @@
       "owned": "partly",
       "removal": "the packaged transaction links owned service providers with qualified hardware laws",
       "state": "required",
-      "evidence": [{
-        "kind": "reference-only",
-        "contract": "replacement/playback/jpeg-contract.json",
-        "requirement": "Nominal low-level MMIO services are defined in the owned transaction artifact. Native high-level callers keep explicit device-service boundaries; full-system polling and MMIO acceptance use the existing JPEG model. Command4 and status17/24 device behavior remain unqualified."
-      }],
-      "predicates": {"caller_closure": "unestablished", "same_image_comparison": "unestablished", "direct_owned_api": "unestablished"}
+      "evidence": [
+        {
+          "kind": "reference-only",
+          "contract": "replacement/playback/jpeg-contract.json",
+          "requirement": "Nominal low-level MMIO services are defined in the owned transaction artifact. Native high-level callers keep explicit device-service boundaries; full-system polling and MMIO acceptance use the existing JPEG model. Command4 and status17/24 device behavior remain unqualified."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
     },
     {
       "id": "playback-jpeg-lifetime",
@@ -105,12 +176,18 @@
       "owned": "partly",
       "removal": "all shared-state consumers use owned layouts and IRQ quiescence permits publication removal",
       "state": "required",
-      "evidence": [{
-        "kind": "reference-only",
-        "contract": "replacement/playback/jpeg-contract.json",
-        "requirement": "The runtime and callback remain resident through nominal PLAY and retained IRQ release; unload and post-consumer reuse are not qualified."
-      }],
-      "predicates": {"caller_closure": "unestablished", "same_image_comparison": "unestablished", "direct_owned_api": "unestablished"}
+      "evidence": [
+        {
+          "kind": "reference-only",
+          "contract": "replacement/playback/jpeg-contract.json",
+          "requirement": "The runtime and callback remain resident through nominal PLAY and retained IRQ release; unload and post-consumer reuse are not qualified."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
     }
   ]
 }

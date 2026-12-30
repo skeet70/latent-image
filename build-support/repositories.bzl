@@ -60,6 +60,15 @@ filegroup(
     srcs = glob(["src/**"]) + ["LICENSE.txt"],
 )
 """
+
+_TTF_PARSER_SOURCE_BUILD = """
+package(default_visibility = ["//visibility:public"])
+exports_files(["src/lib.rs", "LICENSE-MIT"])
+filegroup(
+    name = "source",
+    srcs = glob(["src/**"]) + ["LICENSE-MIT"],
+)
+"""
 _FUJIMOD_NIX_DEPS = [
     "//:devenv.lock",
     "//build-support:fujimod-classified-watch.patch",
@@ -80,7 +89,11 @@ _FUJIMOD_NIX_DEPS = [
     "//build-support:fujimod-rprofile-byte-exclusives.patch",
     "//build-support:fujimod-rprofile-exception-entry.patch",
     "//build-support:fujimod-arm-exit-after-it.patch",
+    "//build-support:fujimod-hdmi-television.patch",
+    "//build-support:fujimod-sound-duplex.patch",
+    "//build-support:fujimod-video-starts.patch",
     "//build-support:fujimod-rprofile-substitution.patch",
+    "//build-support:fujimod-run-faults.patch",
     "//build-support:fujimod-timer-upcount.patch",
     "//build-support:fujimod-translation-admission.patch",
     "//build-support:fujimod-unicorn-context-align.patch",
@@ -92,8 +105,10 @@ _FUJIMOD_NIX_DEPS = [
 # Bazel invalidation dependencies for the crate copied by fujimod-xm1.nix.
 _FUJIMOD_XM1_CRATE = [
     "//replacement/fixed_image:layout.json",
+    "//emulation:fujimod-xm1-host-only.txt",
     "//emulation:fujimod-xm1/Cargo.lock",
     "//emulation:fujimod-xm1/Cargo.toml",
+    "//emulation:fujimod-xm1/data/televisions.json",
     "//emulation:fujimod-xm1/data/xm1-150.json",
     "//emulation:fujimod-xm1/src/adapters.rs",
     "//emulation:fujimod-xm1/src/adjustment.rs",
@@ -114,6 +129,7 @@ _FUJIMOD_XM1_CRATE = [
     "//emulation:fujimod-xm1/src/attach_relations.rs",
     "//emulation:fujimod-xm1/src/attach_state.rs",
     "//emulation:fujimod-xm1/src/bridge.rs",
+    "//emulation:fujimod-xm1/src/card_changes.rs",
     "//emulation:fujimod-xm1/src/checkpoint.rs",
     "//emulation:fujimod-xm1/src/composed_catalog.rs",
     "//emulation:fujimod-xm1/src/composed_mutations.rs",
@@ -259,6 +275,8 @@ _FUJIMOD_XM1_CRATE = [
     "//emulation:fujimod-xm1/src/task_constructors.rs",
     "//emulation:fujimod-xm1/src/terminal_observer.rs",
     "//emulation:fujimod-xm1/src/time_observer.rs",
+    "//emulation:fujimod-xm1/src/linked_unit.rs",
+    "//emulation:fujimod-xm1/src/startup_oracle.rs",
     "//emulation:fujimod-xm1/src/time_oracle.rs",
     "//emulation:fujimod-xm1/src/time_interface.rs",
     "//emulation:fujimod-xm1/src/time_failure.rs",
@@ -360,6 +378,20 @@ def _lab_dependencies_impl(_ctx):
         repository = "@lab_nixpkgs",
         build_file_content = _LIBM_SOURCE_BUILD,
     )
+    nixpkgs_package(
+        name = "lab_ttf_parser_source",
+        nix_file = "//build-support:ttf-parser-source.nix",
+        nix_file_deps = ["//build-support:nixpkgs.nix", "//:devenv.lock"],
+        nixopts = _NIX_BUILD_CAP,
+        repository = "@lab_nixpkgs",
+        build_file_content = _TTF_PARSER_SOURCE_BUILD,
+    )
+    nixpkgs_package(
+        name = "lab_inter",
+        attribute_path = "inter",
+        repository = "@lab_nixpkgs",
+        build_file_content = 'exports_files(["share/fonts/truetype/Inter.ttc"], visibility = ["//visibility:public"])',
+    )
     for name, attribute, binary in [
         ("lab_jsonschema", "check-jsonschema", "check-jsonschema"),
         ("lab_jq", "jq", "jq"),
@@ -417,7 +449,7 @@ def _lab_dependencies_impl(_ctx):
         nix_file_deps = _FUJIMOD_NIX_DEPS + _FUJIMOD_XM1_CRATE,
         nixopts = _RUST_NIX_BUILD_CAP,
         repository = "@lab_nixpkgs",
-        build_file_content = 'exports_files(["bin/fujimod-xm1", "bin/fujimod-xm1-adc-replay", "bin/fujimod-xm1-clock-replay", "bin/fujimod-xm1-composed-startup", "bin/fujimod-xm1-device-stores", "bin/fujimod-xm1-heap-observe", "bin/fujimod-xm1-heap-replay", "bin/fujimod-xm1-idle-tasks", "bin/fujimod-xm1-image-cadence", "bin/fujimod-xm1-input-replay", "bin/fujimod-xm1-kernel-install", "bin/fujimod-xm1-loader-continuations", "bin/fujimod-xm1-loading-runtime", "bin/fujimod-xm1-native-case", "bin/fujimod-xm1-own-first-pair", "bin/fujimod-xm1-preservation-control", "bin/fujimod-xm1-provenance", "bin/fujimod-xm1-queue-boundary", "bin/fujimod-xm1-ram-push", "bin/fujimod-xm1-record-medium", "bin/fujimod-xm1-root-compact", "bin/fujimod-xm1-rtos-census", "bin/fujimod-xm1-saclac-census", "bin/fujimod-xm1-scanout-pair", "bin/fujimod-xm1-scheduler-pair", "bin/fujimod-xm1-serial-replay", "bin/fujimod-xm1-startup-callers", "bin/fujimod-xm1-startup-consumers", "bin/fujimod-xm1-startup-dispatch", "bin/fujimod-xm1-startup-tasks", "bin/fujimod-xm1-task-constructors", "bin/fujimod-xm1-task-storage", "bin/fujimod-xm1-time-observer", "bin/fujimod-xm1-time-oracle", "bin/fujimod-xm1-toggle", "bin/fujimod-xm1-updater", "share/fujimod-xm1/store-path", "share/fujimod-xm1/xm1-150.json"], visibility = ["//visibility:public"])',
+        build_file_content = 'exports_files(["bin/fujimod-xm1", "bin/fujimod-xm1-adc-replay", "bin/fujimod-xm1-clock-replay", "bin/fujimod-xm1-composed-startup", "bin/fujimod-xm1-device-stores", "bin/fujimod-xm1-heap-observe", "bin/fujimod-xm1-heap-replay", "bin/fujimod-xm1-idle-tasks", "bin/fujimod-xm1-image-cadence", "bin/fujimod-xm1-input-replay", "bin/fujimod-xm1-kernel-install", "bin/fujimod-xm1-loader-continuations", "bin/fujimod-xm1-loading-runtime", "bin/fujimod-xm1-native-case", "bin/fujimod-xm1-own-first-pair", "bin/fujimod-xm1-preservation-control", "bin/fujimod-xm1-provenance", "bin/fujimod-xm1-queue-boundary", "bin/fujimod-xm1-ram-push", "bin/fujimod-xm1-record-medium", "bin/fujimod-xm1-root-compact", "bin/fujimod-xm1-rtos-census", "bin/fujimod-xm1-saclac-census", "bin/fujimod-xm1-scanout-pair", "bin/fujimod-xm1-scheduler-pair", "bin/fujimod-xm1-serial-replay", "bin/fujimod-xm1-startup-callers", "bin/fujimod-xm1-startup-consumers", "bin/fujimod-xm1-startup-dispatch", "bin/fujimod-xm1-startup-oracle", "bin/fujimod-xm1-startup-tasks", "bin/fujimod-xm1-task-constructors", "bin/fujimod-xm1-task-storage", "bin/fujimod-xm1-time-observer", "bin/fujimod-xm1-time-oracle", "bin/fujimod-xm1-toggle", "bin/fujimod-xm1-updater"])',
     )
     nixpkgs_package(
         name = "lab_fujimod_xm1_tests",

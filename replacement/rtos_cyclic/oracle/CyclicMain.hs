@@ -4,8 +4,8 @@
 -- Aggregate mode takes --aggregate-{a,b}-{bin,symbols,placements} and
 -- --aggregate-carriers. Standalone cyclic/timer flags are ignored in that mode.
 -- Staged mode takes --staged-ffboot, --staged-symbols and --staged-timer-symbols (a K8 stage's FFBOOT, K8 link
--- symbols and K1 loader-A symbols) and runs domain A alone: loader A below the count word 0x4dacc and the bank body
--- between `__k8_bank_start` and `__k8_bank_end`, with the sized functions of both symbol files declared.
+-- symbols and K1 timer symbols) and runs one domain, A or with `--staged-domain b` B: the loader below its count word and
+-- K8's bank body, with the sized functions of both symbol files declared.
 -- Both modes require --runner, --layout, --loader-{a,b} and --results; --cache-root
 -- defaults to the shared private-data/cache/native. Repeated flags use their last value.
 module Main (main) where
@@ -13,9 +13,9 @@ module Main (main) where
 import Control.Monad (forM_, unless)
 import Data.Aeson (object, (.=), encode)
 import qualified Data.ByteString as B
+import qualified Data.ByteString.Char8 as C
 import qualified Data.ByteString.Lazy as BL
 import Data.List (tails)
-import Data.Word (Word32)
 import Numeric (readHex)
 import Emulation.CachedNativeBatch (defaultNativeCacheRoot)
 import Emulation.Sha256 (sha256File, sha256Hex)
@@ -50,21 +50,22 @@ main = do
   facts <- either failH pure . parseFacts =<< B.readFile layoutPath
   loaderABytes <- B.readFile loaderA
   loaderBBytes <- B.readFile loaderB
+  side <- either failH pure . Agg.stagedSide =<< getArgs
   (inputA, inputB, inputDigests) <- case (stagedPaths, aggregatePaths) of
     ([Just ffbootPath, Just symbolsPath, Just timerSymbolsPath], _) -> do
       ffboot <- B.readFile ffbootPath
-      table <- readFile symbolsPath
+      table <- B.readFile symbolsPath
       timerTable <- readFile timerSymbolsPath
-      let at name = [address | row <- lines table, [a, _, _, symbol] <- [words row], symbol == name, [(address, "")] <- [readHex a]]
-          sized text = [ (address, size) | row <- lines text, [a, z, kind, _] <- [words row], kind `elem` ["T", "t"]
+      let sized text = [ (address, size) | row <- lines text, [a, z, kind, _] <- [words row], kind `elem` ["T", "t"]
                        , [(address, "")] <- [readHex a], [(size, "")] <- [readHex z], size > 0 ]
-          slice :: Word32 -> Word32 -> B.ByteString
-          slice address size = B.take (fromIntegral size) (B.drop (fromIntegral address) ffboot)
-      bank <- case (at "__k8_bank_start", at "__k8_bank_end") of
-        ([low], [high]) | low < high -> pure (Image low (slice low (high - low)))
-        _ -> failH "the K8 symbols do not bound one bank body"
+      Agg.BankImage bankAt bankBytes <- either failH pure (Agg.stagedBank ffboot table)
       digests <- mapM (\path -> do digest <- sha256File path; pure (path, sha256Hex digest)) [ffbootPath, symbolsPath, timerSymbolsPath]
-      let input = Staged (Image 0x40000 (slice 0x40000 (0x4dacc - 0x40000))) bank (sized table ++ sized timerTable)
+      let base = Agg.sideLoader side
+          countWord = if side == Agg.stagedSideB then 0xdda90 else 0x4dacc
+          code = B.take (countWord - fromIntegral base) (B.drop (fromIntegral base) ffboot)
+          -- Domain B's configure stays stock.
+          configure = [(0xdbdfc, 0x48) | side == Agg.stagedSideB]
+          input = Staged (Image base code) (Image bankAt bankBytes) (sized (C.unpack table) ++ sized timerTable ++ configure)
       pure (input, input, digests)
     (_, [Nothing, Nothing, Nothing, Nothing, Nothing, Nothing, Nothing]) -> do
       let standalone domain binFlag symbolsFlag timerFlag timerSymbolsFlag timerBase = do
@@ -108,10 +109,13 @@ main = do
   createDirectoryIfMissing True (takeDirectory resultsPath)
   let stockA = Image 0x40000 loaderABytes
       stockB = Image 0xd0000 loaderBBytes
-  (runA, controlsA) <- runDomain runner scope cacheRoot (takeDirectory resultsPath </> "domain-a") facts DomainA stockA inputA
-  (runB, controlsB) <- case inputB of
-    Staged _ _ _ -> pure ([], [])
-    _ -> runDomain runner scope cacheRoot (takeDirectory resultsPath </> "domain-b") facts DomainB stockB inputB
+      covered other = case inputA of
+        Staged _ _ _ -> side == other
+        _ -> True
+  (runA, controlsA) <- if not (covered Agg.stagedSideA) then pure ([], [])
+    else runDomain runner scope cacheRoot (takeDirectory resultsPath </> "domain-a") facts DomainA stockA inputA
+  (runB, controlsB) <- if not (covered Agg.stagedSideB) then pure ([], [])
+    else runDomain runner scope cacheRoot (takeDirectory resultsPath </> "domain-b") facts DomainB stockB inputB
   let runs = runA ++ runB
       controls = admissionControls ++ controlsA ++ controlsB
       failures =

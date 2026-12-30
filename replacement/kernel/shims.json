@@ -13,20 +13,7 @@
       "state": "required",
       "evidence": [
         {
-          "image": "//host/firmware:engine-elf-modal75-menu-engine",
-          "kind": "layout",
-          "symbols": [
-            "XM1_KERNEL_BOUNDARY"
-          ],
-          "contract": "replacement/time_services/stock-interface.json",
-          "requirement": "`SlotTable` in `src/slot_table.rs` and `src/slot_table/messages.rs`. the kernel bodies behind the root blocks at 0x96bd20 and 0x96bd24, the loader-A console writer 0x41a34, the error-callback word at 0x4089ea8c, the post hook at 0x4089ea94, task/queue classes and message-pool capacity words. every image whose `.symbols` lists an `xm1_kernel` item also lists the kernel family entry for each slot offset in `SlotTable`'s table"
-        },
-        {
-          "image": "//host/firmware:engine-elf-modal75-menu-engine-render",
-          "kind": "layout",
-          "symbols": [
-            "XM1_KERNEL_BOUNDARY"
-          ],
+          "kind": "reference-only",
           "contract": "replacement/time_services/stock-interface.json",
           "requirement": "`SlotTable` in `src/slot_table.rs` and `src/slot_table/messages.rs`. the kernel bodies behind the root blocks at 0x96bd20 and 0x96bd24, the loader-A console writer 0x41a34, the error-callback word at 0x4089ea8c, the post hook at 0x4089ea94, task/queue classes and message-pool capacity words. every image whose `.symbols` lists an `xm1_kernel` item also lists the kernel family entry for each slot offset in `SlotTable`'s table"
         },
@@ -67,38 +54,7 @@
           "requirement": "`SlotTable` in `src/slot_table.rs` and `src/slot_table/messages.rs`. the kernel bodies behind the root blocks at 0x96bd20 and 0x96bd24, the loader-A console writer 0x41a34, the error-callback word at 0x4089ea8c, the post hook at 0x4089ea94, task/queue classes and message-pool capacity words. every image whose `.symbols` lists an `xm1_kernel` item also lists the kernel family entry for each slot offset in `SlotTable`'s table"
         },
         {
-          "image": "//replacement/settings_storage:settings-storage-image",
-          "kind": "layout",
-          "symbols": [
-            "XM1_KERNEL_BOUNDARY"
-          ],
-          "contract": "replacement/time_services/stock-interface.json",
-          "requirement": "`SlotTable` in `src/slot_table.rs` and `src/slot_table/messages.rs`. the kernel bodies behind the root blocks at 0x96bd20 and 0x96bd24, the loader-A console writer 0x41a34, the error-callback word at 0x4089ea8c, the post hook at 0x4089ea94, task/queue classes and message-pool capacity words. every image whose `.symbols` lists an `xm1_kernel` item also lists the kernel family entry for each slot offset in `SlotTable`'s table"
-        },
-        {
-          "image": "//replacement/time_services:image",
-          "kind": "layout",
-          "symbols": [
-            "XM1_KERNEL_BOUNDARY"
-          ],
-          "contract": "replacement/time_services/stock-interface.json",
-          "requirement": "`SlotTable` in `src/slot_table.rs` and `src/slot_table/messages.rs`. the kernel bodies behind the root blocks at 0x96bd20 and 0x96bd24, the loader-A console writer 0x41a34, the error-callback word at 0x4089ea8c, the post hook at 0x4089ea94, task/queue classes and message-pool capacity words. every image whose `.symbols` lists an `xm1_kernel` item also lists the kernel family entry for each slot offset in `SlotTable`'s table"
-        },
-        {
-          "image": "//host/firmware:engine-elf-modal75-menu-engine",
-          "kind": "export",
-          "symbols": [
-            "xm1_kernel_enter_slot"
-          ],
-          "contract": "menu/recipe_bank_ram.ld",
-          "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished."
-        },
-        {
-          "image": "//host/firmware:engine-elf-modal75-menu-engine-render",
-          "kind": "export",
-          "symbols": [
-            "xm1_kernel_enter_slot"
-          ],
+          "kind": "reference-only",
           "contract": "menu/recipe_bank_ram.ld",
           "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished."
         },
@@ -157,21 +113,17 @@
           "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished."
         },
         {
-          "image": "//replacement/settings_storage:settings-storage-image",
-          "kind": "export",
-          "symbols": [
-            "xm1_kernel_enter_slot"
-          ],
+          "kind": "reference-only",
           "contract": "replacement/settings_storage/settings-storage.ld",
           "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished."
         },
         {
-          "image": "//replacement/time_services:image",
+          "image": "//replacement/time_services:in-place-image",
           "kind": "export",
           "symbols": [
             "xm1_kernel_enter_slot"
           ],
-          "contract": "replacement/time_services/time-services.ld",
+          "contract": "replacement/time_services/in-place.ld",
           "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished."
         }
       ],
@@ -191,28 +143,7 @@
       "state": "required",
       "evidence": [
         {
-          "image": "//host/firmware:engine-elf-modal75-menu-engine",
-          "kind": "retained-entry",
-          "symbols": [
-            "XM1_KERNEL_BOUNDARY"
-          ],
-          "retained_targets": [
-            7484888,
-            7485104
-          ],
-          "contract": "replacement/time_services/stock-interface.json",
-          "requirement": "`CoreLock` in `src/slot_table.rs`. the stock cross-core critical section at 0x7235d8 and its release 0x7236b0. no stock caller of 0x7235d8 remains"
-        },
-        {
-          "image": "//host/firmware:engine-elf-modal75-menu-engine-render",
-          "kind": "retained-entry",
-          "symbols": [
-            "XM1_KERNEL_BOUNDARY"
-          ],
-          "retained_targets": [
-            7484888,
-            7485104
-          ],
+          "kind": "reference-only",
           "contract": "replacement/time_services/stock-interface.json",
           "requirement": "`CoreLock` in `src/slot_table.rs`. the stock cross-core critical section at 0x7235d8 and its release 0x7236b0. no stock caller of 0x7235d8 remains"
         },
@@ -269,23 +200,10 @@
           "requirement": "`CoreLock` in `src/slot_table.rs`. the stock cross-core critical section at 0x7235d8 and its release 0x7236b0. no stock caller of 0x7235d8 remains"
         },
         {
-          "image": "//replacement/settings_storage:settings-storage-image",
+          "image": "//replacement/time_services:in-place-image",
           "kind": "retained-entry",
           "symbols": [
-            "XM1_KERNEL_BOUNDARY"
-          ],
-          "retained_targets": [
-            7484888,
-            7485104
-          ],
-          "contract": "replacement/time_services/stock-interface.json",
-          "requirement": "`CoreLock` in `src/slot_table.rs`. the stock cross-core critical section at 0x7235d8 and its release 0x7236b0. no stock caller of 0x7235d8 remains"
-        },
-        {
-          "image": "//replacement/time_services:image",
-          "kind": "retained-entry",
-          "symbols": [
-            "XM1_KERNEL_BOUNDARY"
+            "xm1_kernel_enter_slot"
           ],
           "retained_targets": [
             7484888,
@@ -311,14 +229,13 @@
       "state": "required",
       "evidence": [
         {
-          "image": "//replacement/time_services:image",
+          "image": "//replacement/time_services:in-place-image",
           "kind": "retained-entry",
           "symbols": [
-            "XM1_KERNEL_BOUNDARY"
+            "xm1_kernel_enter_slot"
           ],
           "retained_targets": [
             7489452,
-            7489908,
             7490264,
             7490780,
             7491336
@@ -356,10 +273,10 @@
           "requirement": "`SemaphoreWord` in `src/slot_table/messages.rs`. timed wait 0x724b68 and signal 0x724c00 for failed creation words. retained callers no longer preserve or use failed semaphore creation words"
         },
         {
-          "image": "//replacement/time_services:image",
+          "image": "//replacement/time_services:in-place-image",
           "kind": "retained-entry",
           "symbols": [
-            "XM1_KERNEL_BOUNDARY"
+            "xm1_kernel_enter_slot"
           ],
           "retained_targets": [
             7490408,
@@ -385,10 +302,10 @@
       "state": "required",
       "evidence": [
         {
-          "image": "//replacement/time_services:image",
+          "image": "//replacement/time_services:in-place-image",
           "kind": "retained-entry",
           "symbols": [
-            "XM1_KERNEL_BOUNDARY"
+            "xm1_kernel_enter_slot"
           ],
           "retained_targets": [
             7487228,
@@ -414,10 +331,10 @@
       "state": "required",
       "evidence": [
         {
-          "image": "//replacement/time_services:image",
+          "image": "//replacement/time_services:in-place-image",
           "kind": "retained-entry",
           "symbols": [
-            "XM1_KERNEL_BOUNDARY"
+            "xm1_kernel_enter_slot"
           ],
           "retained_targets": [
             7495128,

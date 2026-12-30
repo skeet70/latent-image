@@ -1,0 +1,58 @@
+load("//replacement/stock_compare:compare.bzl", "stock_compare")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_rlib")
+
+package(default_visibility = ["//visibility:public"])
+
+_TESTS = glob(["src/*_tests.rs"])
+
+_SOURCES = glob(["src/*.rs"], exclude = ["src/lib.rs"] + _TESTS)
+
+xm1_rust_rlib(
+    name = "arm",
+    src = "src/lib.rs",
+    crate_name = "xm1_hdmi",
+    out = "arm/libxm1_hdmi.rlib",
+    data = _SOURCES,
+)
+
+genrule(
+    name = "host-tests",
+    srcs = ["src/lib.rs"] + _TESTS + _SOURCES,
+    outs = ["host-tests.passed"],
+    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 -O -C debug-assertions=on --test $(location src/lib.rs) -o $(@D)/host-tests && $(@D)/host-tests && touch $@",
+    tools = ["@lab_xm1_rust//:bin/rustc"],
+)
+
+genrule(
+    name = "host-calibration",
+    srcs = ["//replacement/calibration_liveview:src/lib.rs", "//replacement/calibration_liveview:src/publication.rs"],
+    outs = ["host/libcalibration_liveview.rlib"],
+    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-type=rlib --crate-name=calibration_liveview $(location //replacement/calibration_liveview:src/lib.rs) -o $@",
+    tools = ["@lab_xm1_rust//:bin/rustc"],
+)
+
+genrule(
+    name = "host-scanout",
+    srcs = ["//replacement/display_scanout:src/lib.rs", "//replacement/display_scanout:core-sources", ":host-calibration"],
+    outs = ["host/libdisplay_scanout.rlib"],
+    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-type=rlib --crate-name=display_scanout --extern calibration_liveview=$(location :host-calibration) $(location //replacement/display_scanout:src/lib.rs) -o $@",
+    tools = ["@lab_xm1_rust//:bin/rustc"],
+)
+
+stock_compare(
+    name = "hdmi-compare",
+    crate = "src/lib.rs",
+    crate_name = "xm1_hdmi",
+    crate_sources = _SOURCES,
+    extern_crates = {
+        "calibration_liveview": ":host-calibration",
+        "display_scanout": ":host-scanout",
+    },
+    main = "compare/main.rs",
+)
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = ["BUILD.bazel", "shims.json"],
+    visibility = ["//replacement/shim_check:__pkg__"],
+)

@@ -14,6 +14,7 @@ import Data.Scientific (floatingOrInteger)
 import Data.IORef
 import FujiAF.JSON
 import System.Directory
+import System.Environment (getArgs, lookupEnv)
 import System.Exit
 import System.FilePath
 import System.IO
@@ -26,6 +27,16 @@ import System.Timeout
 
 failH :: String -> IO a
 failH = ioError . userError
+-- | Paths the caller of `bazel run` supplied, resolved against the caller's working directory; a binary runs from
+-- its runfiles tree.
+callerPaths :: [FilePath] -> IO [FilePath]
+callerPaths paths = maybe paths (\directory -> map (directory </>) paths) <$> lookupEnv "BUILD_WORKING_DIRECTORY"
+-- | The command line with its last COUNT arguments, those after Bazel's own, resolved by 'callerPaths'.
+callerArguments :: Int -> IO [String]
+callerArguments count = do
+  arguments <- getArgs
+  let (own, supplied) = splitAt (length arguments - count) arguments
+  (own ++) <$> callerPaths supplied
 ensure :: Bool -> String -> IO ()
 ensure yes message = unless yes (failH message)
 obj :: [(String, Value)] -> Value

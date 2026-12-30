@@ -2,8 +2,14 @@
 module Replacement.RootTask.InPlace
   ( Placed (..)
   , placeOver
+  , trapsOver
+  , linkedInto
+  , trapRuns
+  , closedStart
   , numberingPlaced
   , playbackPlaced
+  , cardReadExtents
+  , cardReadPlaced
   , applyChanges
   , spins
   , serviceStops
@@ -19,6 +25,10 @@ module Replacement.RootTask.InPlace
   , input
   , clocks
   , adc
+  , kernelWrappers
+  , startUp
+  , Stock (..)
+  , startStock
   , unitPlaced
   , unitHeldStock
   , strayBranches
@@ -42,6 +52,8 @@ import FujiAF.UpdateContainer (putWord32)
 import Numeric (showHex)
 import Replacement.DcfNumbering.Carrier (extentEnd, extentStart, inExtents)
 import qualified Replacement.DcfNumbering.Carrier as Numbering
+import Replacement.FixedImage.Layout (imageBase)
+import Replacement.FixedImage.Record (Publication (..), reservationPublications)
 import qualified Replacement.PlainOverlay.Stage as Plain
 import qualified Replacement.PlainOverlay.Unit as Plain
 import Replacement.RootTask.NandGuards (Change (..), jump, wordAt)
@@ -70,6 +82,55 @@ keepsStock held boot = forM_ held $ \(start, stock) -> do
   unless (found == stock) $ Left $ "the image is not stock at "
     ++ maybe (hex start) (\at -> hex (start + fromIntegral at)) (find (\at -> B.indexMaybe found at /= B.indexMaybe stock at) [0 .. B.length stock - 1])
 
+-- | Traps over the pieces of a list of `START END` lines. Each of @images@ is a base and stock's bytes there. Refused: a
+-- list that is not ascending, disjoint and 4-aligned, and a piece that no image holds whole.
+trapsOver :: [(Word32, B.ByteString)] -> String -> Either String [Placed]
+trapsOver images text = do
+  pieces <- mapM piece [row | row <- map words (lines text), not (null row), take 1 (concat row) /= "#"]
+  unless (not (null pieces) && and (zipWith (\(_, end) (start, _) -> end <= start) pieces (drop 1 pieces))) (Left "the pieces are not ascending and disjoint")
+  mapM trap pieces
+  where
+    piece row = case [value | field <- row, (value, "") <- reads field] of
+      [start, end] | length row == 2, start < end, (start .|. end) .&. 3 == 0 -> Right (start, end)
+      _ -> Left ("not a piece: " ++ unwords row)
+    trap (start, end) = case [B.take size (B.drop at bytes) | (base, bytes) <- images, start >= base, let at = fromIntegral (start - base); size = fromIntegral (end - start), at + size <= B.length bytes] of
+      [stock] -> Right (Placed start stock (B.pack [byteOf bothTrap at | at <- [start .. end - 1]]))
+      _ -> Left ("no single image holds the piece at " ++ hex start)
+
+-- | The link's bytes over the pieces. Refused: a section that does not lie in one piece.
+linkedInto :: E.Elf -> [Placed] -> Either String [Placed]
+linkedInto elf placed = do
+  forM_ sections $ \s -> unless (any (holds s) placed) (Left ("section " ++ E.sectionName s ++ " leaves the pieces"))
+  pure [if any (`holds` p) sections then p {placedOwned = B.pack [fromMaybe byte (E.byteAt elf at) | (at, byte) <- zip [placedStart p ..] (B.unpack (placedOwned p))]} else p | p <- placed]
+  where
+    sections = [s | s <- E.elfSections elf, E.sectionAllocated s, E.sectionSize s > 0]
+    holds s p = E.sectionAddress s >= placedStart p && E.sectionAddress s + E.sectionSize s <= placedStart p + fromIntegral (B.length (placedOwned p))
+
+-- | The stretches of trap words in the pieces.
+trapRuns :: [Placed] -> [(Word32, Word32)]
+trapRuns = concatMap (\p -> go (placedStart p) (placedOwned p))
+  where
+    go at bytes
+      | B.length bytes < 4 = []
+      | traps > 0 = (at, at + traps) : go (at + traps) (B.drop (fromIntegral traps) bytes)
+      | otherwise = let kept = 4 * stretch (/= bothTrap) in go (at + kept) (B.drop (fromIntegral kept) bytes)
+      where
+        traps = 4 * stretch (== bothTrap)
+        stretch wanted = fromIntegral (length (takeWhile (wanted . wordAt bytes) [0, 4 .. fromIntegral (B.length bytes) - 4]))
+
+-- | Overlay 47's constructors without those of the search, `wificont`, `netdrvsub` and `netdrv` tasks, and the loader's
+-- total and overlay 47's length cut to the end of what stays.
+-- @plain@ is stock's plain image.
+closedStart :: B.ByteString -> Either String [Change]
+closedStart plain = do
+  unless (all (`elem` constructors) closed && length constructors == 14) (Left "stock's constructor list differs")
+  pure ([Change at old new | (at, old, new) <- zip3 [constructorList, constructorList + 4 ..] constructors (filter (`notElem` closed) constructors ++ replicate (length closed) 0), old /= new]
+    ++ [Change 0x61c1ac 0x360000 0x190000, Change 0x61c1e8 0x26a5e0 0xb0000])
+  where
+    constructorList = 0x11e0000
+    constructors = takeWhile (/= 0) [wordAt plain (at - Plain.plainBase) | at <- [constructorList, constructorList + 4 ..]]
+    closed = [0x125f16c, 0x1274628, 0x13e4d98, 0x13ed5c0]
+
 -- | The numbering unit (`//replacement/dcf_numbering`) over image 4, with a trap in every extent byte its ELF leaves
 -- undefined.
 numberingPlaced :: B.ByteString -> E.Elf -> B.ByteString -> Either String [Placed]
@@ -94,6 +155,23 @@ playbackPlaced plain unit elf = do
 
 -- | A branch at a site into a range, end exclusive, and what it does there.
 data Branch = Branch {branchSite :: Word32, branchInto :: (Word32, Word32), branchDoes :: String}
+-- | Stock's sector read, then the bodies of the file service's retired position and select workers behind their entry
+-- branches.
+cardReadExtents :: [(Word32, Word32)]
+cardReadExtents = [(0x6f4910, 0x6f4b2c), (0x718de8, 0x719098), (0x71909c, 0x719614)]
+
+-- | The sector read (`//replacement/card_host`) over image 4, with `udf #0xde0` in every extent word its ELF leaves
+-- undefined, and the spans its sections occupy.
+cardReadPlaced :: B.ByteString -> E.Elf -> Either String ([Placed], [(Word32, Word32)])
+cardReadPlaced image4 elf = do
+  let sections = [(E.sectionAddress s, E.sectionAddress s + E.sectionSize s) | s <- E.elfSections elf, E.sectionAllocated s, E.sectionSize s > 0]
+  forM_ sections $ \(low, high) -> unless (any (\(start, end) -> start <= low && high <= end) cardReadExtents)
+    (Left ("the section at " ++ hex low ++ " leaves the sector read's extents"))
+  pure ( [ Placed start (B.take (fromIntegral (end - start)) (B.drop (fromIntegral (start - image4Base)) image4))
+             (B.pack [fromMaybe (unusedByte at) (E.byteAt elf at) | at <- [start .. end - 1]])
+         | (start, end) <- cardReadExtents ]
+       , sections )
+  where unusedByte at = fromIntegral ((0xe7f0def0 :: Word32) `shiftR` (8 * fromIntegral (at .&. 3)))
 
 -- | A linked unit's stock code extents in image 4, the stock RAM its state takes, its entries that other code calls, and
 -- the words of its code that the parent and the twin hold for a guard. The unit also relies on stock at @unitReliesOn@.
@@ -163,6 +241,36 @@ adc = Unit
   , unitPointers = [(0x7a1fd0, 0x649393)]
   , unitExcludes = [] }
 
+-- | The message, handle and delay wrappers (`//replacement/startup_services:wrappers-image`).
+kernelWrappers :: Unit
+kernelWrappers = Unit
+  { unitCode = [(0x65722c, 0x6574b4), (0x723ffc, 0x7240c8), (0x72503c, 0x725214), (0x725318, 0x725424)], unitState = []
+  , unitEntries = [0x65722c, 0x657384, 0x65744c, 0x723ffc, 0x72503c, 0x725318]
+  , unitGuarded = [], unitReliesOn = []
+  , unitPointers = [(0xdad714, 0x657270)] -- the text "pre"
+  , unitExcludes = [] }
+
+-- | The start-up phases and the kernel install (`//replacement/startup_services:start-image`), with the space the
+-- wrappers leave free.
+startUp :: Unit
+startUp = Unit {unitCode = [wrapperSpace, (0x69cdf8, 0x69cf84), (0x725a04, 0x725b54)], unitState = [], unitEntries = [0x69cdf8], unitGuarded = [], unitReliesOn = [], unitPointers = [], unitExcludes = []}
+
+wrapperSpace :: (Word32, Word32)
+wrapperSpace = (0x657300, 0x657384)
+
+-- | Image 4 as a unit's parent and its twin hold it.
+data Stock = Stock {parentImage4, twinImage4 :: B.ByteString}
+
+-- | Image 4 under `startUp`: both images' clear ends at the bank, and `kernelWrappers` left traps in the parent.
+-- Refused: a link whose clear ends elsewhere.
+startStock :: E.Elf -> B.ByteString -> Either String Stock
+startStock elf image4 = do
+  unless (E.wordAt elf 0x69cf80 == Just imageBase) (Left "the link's clear does not end at the bank's base")
+  let reserved = applyChanges image4 [Change (at - image4Base) old new | Publication _ at old new <- reservationPublications, at >= 0x69cdf8, at < 0x69cf84]
+      (from, to) = wrapperSpace
+      freed = [Change (at - image4Base) (wordAt image4 (at - image4Base)) bothTrap | at <- [from, from + 4 .. to - 4]]
+  pure (Stock (applyChanges reserved freed) reserved)
+
 -- | The unit's link over its extents, `bothTrap` in each byte the link leaves undefined. Refused: a section outside the
 -- unit's code or state, and state with initial values.
 unitPlaced :: Unit -> B.ByteString -> E.Elf -> Either String [Placed]
@@ -224,12 +332,12 @@ stateNames unit boot =
       | otherwise = find inState [immediate word * 0x10000 .|. immediate low | back <- [1 .. min 16 ((at - base) `div` 4)], let low = wordAt boot (at - 4 * back)
           , low .&. 0x0ff00000 == 0x03000000, low .&. 0xf000 == word .&. 0xf000]
 
--- | The words in `censusImages`, outside the unit and its @unitPointers@, that hold an address in its code past its
--- entries: site and value.
+-- | The words in `censusImages`, outside the unit and its @unitPointers@, that hold the address of an instruction in its
+-- code past its entries: site and value.
 strayPointers :: Unit -> B.ByteString -> [(Word32, Word32)]
 strayPointers unit boot =
   [ (at, word) | (base, size) <- censusImages, at <- [base, base + 4 .. base + size - 4], let word = wordAt boot at
-  , inCode word, word `notElem` unitEntries unit, not (inCode at), (at, word) `notElem` unitPointers unit ]
+  , word .&. 3 == 0, inCode word, word `notElem` unitEntries unit, not (inCode at), (at, word) `notElem` unitPointers unit ]
   where inCode a = any (\(from, to) -> a >= from && a < to) (unitCode unit)
 
 -- | Whether the image with this digest, or one it was staged from, is marked. A receipt is an image's digest, its

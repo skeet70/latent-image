@@ -14,7 +14,7 @@ use std::path::Path;
 pub const HOLD: Address = Address(BASE + 0x84);
 const HOLD_INDEX: usize = 0x84 / 4;
 /// The run document's clock-control node.
-const CLOCKS: &str = "clocks";
+pub(crate) const CLOCKS: &str = "clocks";
 const ACCESS_LIMIT: usize = 65_536;
 const FETCH_LIMIT: usize = 65_536;
 

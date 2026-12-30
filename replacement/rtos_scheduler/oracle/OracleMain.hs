@@ -4,7 +4,7 @@
 -- the owned body, compares them case by case and runs the controls. Exits 1 when a stock case ends
 -- otherwise than returning or spinning on its held word, or a control misbehaves, and 2 when an
 -- owned body differs from stock. With `--staged-ffboot` and `--staged-symbols` (a K9 link's symbols) the owned
--- body is domain A's staged S1 runs and K9 bank with the witness's bounded waits, its acquire stores its return address
+-- body is one domain's staged S1 runs and K9 bank (A, or B with `--staged-domain b`, whose reset stays stock), its acquire stores its return address
 -- where stock's stores 1, and only the stock-repeat control runs.
 module Main (main) where
 
@@ -101,7 +101,7 @@ mergeOutcome left right = Outcome
 data OwnedSource
   = Standalone OwnedImage
   | AggregateSource Agg.AggregateImage [Agg.AggregateSymbol] [Agg.SectionPlacement] [R.Extent]
-  | StagedSource B.ByteString (M.Map String Symbol)
+  | StagedSource B.ByteString (M.Map String Symbol) Agg.BankImage
 
 mergeReports :: HelperReport -> HelperReport -> HelperReport
 mergeReports left right = left
@@ -127,7 +127,10 @@ main = do
         | aggregateMode = aggregateFlags
         | stagedMode = stagedFlags
         | otherwise = ["--owned-a-bin", "--owned-a-symbols", "--owned-b-bin", "--owned-b-symbols"]
-      active = if stagedMode then [DomainA] else domains
+  side <- orFail "--staged-domain" (Agg.stagedSide arguments)
+  let stagedDomain = if side == Agg.stagedSideB then DomainB else DomainA
+      active = if stagedMode then [stagedDomain] else domains
+      ownedHelpers = [helper | helper <- helpers, not (stagedMode && stagedDomain == DomainB && helper == Reset)]
   when aggregateMode $ ensure (all (`elem` arguments) aggregateFlags) "aggregate inputs must be supplied together"
   when stagedMode $ ensure (all (`elem` arguments) stagedFlags && not aggregateMode) "staged inputs must be supplied together and alone"
   ownedPaths <- mapM input ownedFlags
@@ -149,10 +152,12 @@ main = do
   layout <- orFail "layout" (parseLayout layoutBytes)
   env <- orFail "layout" (mkEnv layout regions)
   images <- if stagedMode then case (ownedBytes, ownedPaths) of
-    ([ffboot, _], [_, symbolsPath]) -> do
-      let table = schedulerDomain regions DomainA
-      symbols <- parseSymbols (["__k9_bank_start", "__k9_bank_end"] ++ map regionSymbol (domainRegions table)) symbolsPath
-      pure [StagedSource ffboot symbols]
+    ([ffboot, symbolBytes], [_, symbolsPath]) -> do
+      let table = schedulerDomain regions stagedDomain
+      owned <- orFail "regions.json" (mapM (fmap regionSymbol . regionOf table) ownedHelpers)
+      symbols <- parseSymbols owned symbolsPath
+      bank <- orFail "staged symbols" (Agg.stagedBank ffboot symbolBytes)
+      pure [StagedSource ffboot symbols bank]
     _ -> failH "unreachable staged inputs"
     else if aggregateMode then case ownedBytes of
     [binA,symbolsA,placementsA,binB,symbolsB,placementsB,carrierBytes] -> do
@@ -181,13 +186,13 @@ main = do
         fill = regionsFill regions
     code <- orFail ("loader " ++ domainLabel domain) (stockCode domain loader)
     raise <- orFail "raise-IRQ" (stockRaiseIrq table code)
-    forM helpers $ \helper -> do
+    forM ownedHelpers $ \helper -> do
       let name = domainLabel domain ++ " " ++ helperName helper
       stock <- orFail (name ++ " stock") (stockBody table code helper)
       owned <- orFail (name ++ " owned") $ case image of
         Standalone standalone -> ownedBody table standalone raise helper
         AggregateSource aggregate symbols placements carriers -> aggregateBody table code aggregate symbols placements carriers helper
-        StagedSource ffboot symbols -> stagedBody table ffboot symbols helper
+        StagedSource ffboot symbols bank -> stagedBody table domain ffboot symbols bank helper
       let controls = [control | not stagedMode, control <- equivalents ++ mutants, controlHelper control == helper]
       controlRoles <- forM controls $ \control -> do
         body <- orFail (name ++ " " ++ controlName control) (controlBody fill layout control owned)

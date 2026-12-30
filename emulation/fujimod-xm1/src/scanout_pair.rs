@@ -143,7 +143,17 @@ impl Route {
     fn sd(self) -> bool { self != Route::NoCardMenu }
     fn menu_keys(self) -> bool { matches!(self, Route::SdMenu | Route::SdMenuEngineZero) }
     fn engine_zero(self) -> bool { matches!(self, Route::SdPlayEngineZero | Route::SdMenuEngineZero) }
+    fn pictures(self) -> Pictures { if self.engine_zero() { Pictures::NoneExist } else { Pictures::AtEveryCheckpoint } }
 }
+
+/// What a route declares of its checkpoints' pictures. An engine-zero route shows calls and register writes only: engine 0
+/// has no canvas there.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum Pictures { AtEveryCheckpoint, NoneExist }
+
+/// `Checkpoint::frame_sha256` where engine 0's window has no canvas to lie in, the one absence `Pictures::NoneExist` admits.
+const NO_CANVAS: &str = "frame refused: Video window outside the canvas";
 
 enum Boot {
     NoCard { run: Vec<u8>, rom: Vec<u8>, dat: ValidatedUpdate },
@@ -673,6 +683,39 @@ struct Checkpoint {
 impl Checkpoint {
     /// The fields both roles of a pair must agree on.
     fn compared(&self) -> Checkpoint { Checkpoint { extra_rows: None, clock: None, ..self.clone() } }
+
+    /// `frame_sha256` holds text instead of a digest where the model refused to compose the frame.
+    fn has_picture(&self) -> bool {
+        self.frame_sha256.as_deref().is_some_and(|digest| digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    }
+}
+
+/// Two roles' checkpoints: equal only where both have the pictures their route declares.
+struct CheckpointComparison {
+    declared: Pictures,
+    equal: bool,
+    /// The labels of each role's checkpoints without one.
+    without_picture: [Vec<String>; 2],
+}
+
+impl CheckpointComparison {
+    fn of(declared: Pictures, first: &[Checkpoint], second: &[Checkpoint], reasons: &mut Vec<String>) -> Self {
+        let without_picture = [first, second].map(|role| role.iter().filter(|checkpoint| !checkpoint.has_picture())
+            .map(|checkpoint| checkpoint.label.clone()).collect::<Vec<_>>());
+        let undeclared = first.iter().chain(second).filter(|checkpoint| match declared {
+            Pictures::AtEveryCheckpoint => !checkpoint.has_picture(),
+            Pictures::NoneExist => checkpoint.frame_sha256.as_deref() != Some(NO_CANVAS),
+        }).count();
+        if undeclared > 0 {
+            reasons.push(match declared {
+                Pictures::AtEveryCheckpoint => format!("no picture exists at {undeclared} checkpoints of the two roles"),
+                Pictures::NoneExist => format!("{undeclared} checkpoints of the two roles hold something else than the declared absence of a picture"),
+            });
+        }
+        let same = first.iter().map(Checkpoint::compared).eq(second.iter().map(Checkpoint::compared));
+        if !same { reasons.push("menus, rendered frames or front-buffer state differ at a route checkpoint".into()); }
+        Self { declared, equal: same && undeclared == 0, without_picture }
+    }
 }
 
 /// Where one route step ended; a frame-aligned press step also names the line-56 request it waited for.
@@ -719,17 +762,27 @@ struct Receipt {
     #[serde(default)] bus_omitted: u64,
     /// Entries to `SELECTION_COPY` whose request word 2 an engine-zero route overwrote.
     #[serde(default)] forced_selections: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")] power_off: Option<PowerOff>,
     #[serde(default)] retired: Option<RetiredReceipt>,
     /// Per core. Core 1's kernel and leaves assume ARM state, so a role with any Thumb there is refused.
     #[serde(default)] thumb: Vec<Thumb>,
 }
 
+/// The ticks of the power switch and of the run's end, and whether core 0 stood at stock's power-off terminal then.
+#[derive(Clone, Copy, Deserialize, Serialize)]
+struct PowerOff { switched: u64, ended: u64, terminal: bool }
+
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum Pad { Port { port: u8, pin: u8, high: bool }, Analog { channel: usize, sample: u16 } }
-/// The next step's pad changes `hold_ms` later, and at the same instant for 0.
-#[derive(Clone, Copy, Deserialize)]
-struct PadStep { pad: Pad, hold_ms: u64 }
+#[derive(Clone, Deserialize)]
+struct PadStep {
+    pad: Pad,
+    /// The next step's pad changes `hold_ms` later, and at the same instant for 0.
+    hold_ms: u64,
+    /// Keeps the frame and the checkpoint windows at the step's end under this name.
+    #[serde(default)] picture: Option<String>,
+}
 
 struct Run<'a> {
     inputs: &'a Inputs,
@@ -879,12 +932,31 @@ impl Run<'_> {
                 (self.machine.instructions().checked_add(bound).ok_or("route budget overflow")?, Some(tick))
             }
         };
+        self.run_to(target, until)?;
+        match until {
+            None => require(self.machine.instructions() == target, "route instruction endpoint differs")?,
+            Some(tick) => require(self.machine.session.board.now() >= tick, "route tick endpoint not reached within its instruction bound")?,
+        }
+        let tick = self.machine.session.board.now();
+        if let (Some(Schedule { ticks, .. }), Some(_)) = (&self.inputs.schedule, frame) {
+            let stock = *ticks.get(self.points.len()).ok_or("the stock route has fewer points")?;
+            self.shift = i64::try_from(tick).map_err(|error| error.to_string())? - i64::try_from(stock).map_err(|error| error.to_string())?;
+        }
+        self.drain(true)?;
+        self.points.push(RoutePoint { tick, instructions: self.machine.instructions(), frame, core_instructions: Some(core_instructions(&self.machine)?),
+            vector: Some(self.vector) });
+        Ok(())
+    }
+
+    /// Runs the hooks until `target` instructions or tick `until`.
+    fn run_to(&mut self, target: u64, until: Option<u64>) -> Result<(), String> {
         let reached = |machine: &Machine| machine.instructions() >= target || until.is_some_and(|tick| machine.session.board.now() >= tick);
         while !reached(&self.machine) {
             let left = target - self.machine.instructions();
             let chunked = (self.fetch_profile.is_some() || self.observer.stall_readout && !self.observer.guard.ranges.is_empty()) && left > FETCH_DRAIN_INSTRUCTIONS;
             let outcome = self.machine.run_until(if chunked { FETCH_DRAIN_INSTRUCTIONS } else { left }, until);
             self.machine.require_running()?;
+            self.machine.follow_pulled_card()?;
             if outcome == RunOutcome::Completed {
                 if chunked { self.drain(true)?; }
                 continue;
@@ -919,19 +991,21 @@ impl Run<'_> {
                 .flat_map(|site| [site, site ^ ALIAS]).filter(|site| armed.insert(*site)).map(|site| (site, LABEL.into())).collect();
             if !new.is_empty() { self.machine.traces.add_sites(&self.machine.session, new)?; }
         }
-        match until {
-            None => require(self.machine.instructions() == target, "route instruction endpoint differs")?,
-            Some(tick) => require(self.machine.session.board.now() >= tick, "route tick endpoint not reached within its instruction bound")?,
-        }
-        let tick = self.machine.session.board.now();
-        if let (Some(Schedule { ticks, .. }), Some(_)) = (&self.inputs.schedule, frame) {
-            let stock = *ticks.get(self.points.len()).ok_or("the stock route has fewer points")?;
-            self.shift = i64::try_from(tick).map_err(|error| error.to_string())? - i64::try_from(stock).map_err(|error| error.to_string())?;
-        }
-        self.drain(true)?;
-        self.points.push(RoutePoint { tick, instructions: self.machine.instructions(), frame, core_instructions: Some(core_instructions(&self.machine)?),
-            vector: Some(self.vector) });
         Ok(())
+    }
+
+    /// Turns the power switch off and runs to stock's power-off terminal, or for `limit` ticks. No route point is taken.
+    fn power_off(&mut self, limit: u64) -> Result<PowerOff, String> {
+        let switched = self.machine.session.board.now();
+        self.machine.switch_power_off()?;
+        loop {
+            let now = self.machine.session.board.now();
+            let terminal = self.machine.at_power_off_terminal()?;
+            if terminal || now >= switched + limit { return Ok(PowerOff { switched, ended: now, terminal }); }
+            let until = (now + TICKS_PER_MS).min(switched + limit);
+            self.run_to(self.machine.instructions() + self.machine.hold_bound(until - now + 1), Some(until))?;
+            self.drain(true)?;
+        }
     }
 
     fn key(&mut self, key: RouteKey) -> Result<(), String> {
@@ -1030,7 +1104,7 @@ impl Run<'_> {
         self.extra_keys("XM1_SCANOUT_PLAY_KEYS", "key")?;
         self.advance(40_000_000)?;
         self.checkpoint("final".into(), Binding::FrameBetweenCalls)?;
-        for PadStep { pad, hold_ms } in self.pad_script.clone() {
+        for PadStep { pad, hold_ms, picture } in self.pad_script.clone() {
             match pad {
                 Pad::Port { port, pin, high } => {
                     let gpio = self.machine.document.gpio.0.clone();
@@ -1038,9 +1112,16 @@ impl Run<'_> {
                 }
                 Pad::Analog { channel, sample } => set_adc(&mut self.machine.session, &self.machine.document.adc, channel, sample)?,
             }
-            if hold_ms == 0 { continue; }
-            let tick = self.machine.session.board.now() + hold_ms * TICKS_PER_MS;
-            self.advance_to_tick(tick)?;
+            if hold_ms > 0 {
+                let tick = self.machine.session.board.now() + hold_ms * TICKS_PER_MS;
+                self.advance_to_tick(tick)?;
+            }
+            if let Some(name) = picture {
+                if let Ok(Some(png)) = self.machine.frame() { self.frames.push((name.clone(), png)); }
+                for &(address, length) in &self.checkpoint_windows {
+                    self.stages.push((format!("pads-{name}-{address:08x}.bin"), self.machine.read(u64::from(address), length)?));
+                }
+            }
         }
         // `XM1_SCANOUT_TAIL_INSTRUCTIONS=N`: one more step of N instructions past `final`, recorded as `tail`.
         if let Some(budget) = std::env::var("XM1_SCANOUT_TAIL_INSTRUCTIONS").ok().map(|value| value.parse::<u64>()).transpose().map_err(|error| error.to_string())? {
@@ -1070,7 +1151,6 @@ impl Run<'_> {
             Some(Schedule { waits, .. }) => Some(*waits.get(self.checkpoints.len()).ok_or("the stock route has fewer checkpoints")?),
         };
         let (waits, frame_sha256) = bind_frame(self, binding, replay)?;
-        // An engine-zero route records a frame the model refuses to compose as text, so it has no PNG.
         if let Ok(Some(png)) = self.machine.frame() { self.frames.push((label.clone(), png)); }
         self.drain(true)?;
         let extra_rows = Some(self.observer.extra.len());
@@ -1107,8 +1187,7 @@ impl Run<'_> {
 }
 
 impl Presenting for Run<'_> {
-    /// On an engine-zero route the model's refusal to compose a frame is the checkpoint's frame, so both roles
-    /// compare it as text.
+    /// On an engine-zero route the model's refusal to compose a frame ends the wait; the checkpoint keeps its text.
     fn presented(&mut self) -> Result<Option<String>, String> {
         match self.machine.frame() {
             Ok(frame) => Ok(frame.map(|bytes| sha256(&bytes))),
@@ -1159,6 +1238,12 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     require(machine.session.board.execution_policy() == fujimod_emulator_cpu::ExecutionPolicy::Exact
         && rate.numerator == INSTRUCTIONS_PER_TICK as u64 && rate.denominator == 1,
         "per-core accounting needs the exact policy at INSTRUCTIONS_PER_TICK instructions a tick")?;
+    // `XM1_SCANOUT_SD_FAULTS=READ:(data-crc|silent|pulled)[,...]` fails those CMD18 reads of the route, counted from reset.
+    if let Ok(spec) = std::env::var("XM1_SCANOUT_SD_FAULTS") {
+        let faults = spec.split(',').map(str::parse).collect::<Result<Vec<fujimod_xm1::sd_host::ReadFault>, _>>()?;
+        eprintln!("injected SD faults: {faults:?}");
+        machine.inject_read_faults(faults)?;
+    }
     let maps = run::memory_maps(&machine.document)?;
     let watched: Vec<u32> = std::env::var("XM1_SCANOUT_WATCH_STORE").ok().map(|value| value.split(',')
         .map(|pc| u32::from_str_radix(pc.trim_start_matches("0x"), 16)).collect::<Result<Vec<_>, _>>())
@@ -1194,6 +1279,16 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     let media = Media::read(&run.machine)?;
     run.begin()?;
     let result = if inputs.route.sd() { run.sd_route(vector_tick) } else { run.route() };
+    // `XM1_SCANOUT_POWER_OFF=MILLISECONDS` turns the power switch off after the route and runs at most that long.
+    let power_off = match std::env::var("XM1_SCANOUT_POWER_OFF") {
+        Ok(limit) if result.is_ok() => Some(limit.parse::<u64>().map_err(|error| format!("XM1_SCANOUT_POWER_OFF: {error}")).and_then(|limit| run.power_off(limit * TICKS_PER_MS))),
+        _ => None,
+    };
+    let (result, power_off) = match power_off {
+        Some(Err(error)) => (Err(format!("power-off: {error}")), None),
+        Some(Ok(power_off)) => (result, Some(power_off)),
+        None => (result, None),
+    };
     let drained = run.drain(false);
     let Run { machine, observer, points, checkpoints, frames, stages, forced_selections, store_hits, watched, watch_ticks, fetch_profile, irq_events, timing_writes, registrations, .. } = run;
     write(&output.join("media-changes.json"), &serde_json::to_vec(&media.changed(&Media::read(&machine)?)).map_err(|error| error.to_string())?)?;
@@ -1216,13 +1311,13 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
         std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
         for (name, bytes) in &stages { write(&directory.join(name), bytes)?; }
     }
-    // `XM1_SCANOUT_DUMP_SECTORS=FIRST:COUNT` writes those card sectors as the route left them.
+    // `XM1_SCANOUT_DUMP_SECTORS=FIRST:COUNT` writes those card sectors as the route left them, and none when it pulled the card.
     if let Some(spec) = std::env::var_os("XM1_SCANOUT_DUMP_SECTORS").and_then(|value| value.into_string().ok()) {
         let (first, count) = spec.split_once(':').and_then(|(a, b)| Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?))).ok_or("XM1_SCANOUT_DUMP_SECTORS is FIRST:COUNT")?;
         let count = fujimod_xm1::sd_host::SectorCount::try_from(count)?;
         let bytes = machine.session.board.inspect_device::<fujimod_xm1::sd_host::SdHost, _>(machine.session.node(&machine.document.sd.0)?,
-            |host| host.read_sectors(fujimod_xm1::sd_host::SectorAddress(first), count).map(|read| read.bytes))?;
-        write(&output.join("card-sectors.bin"), &bytes)?;
+            |host| if host.present()? { host.read_sectors(fujimod_xm1::sd_host::SectorAddress(first), count).map(|read| Some(read.bytes)) } else { Ok(None) })?;
+        if let Some(bytes) = bytes { write(&output.join("card-sectors.bin"), &bytes)?; }
     }
     // `XM1_SCANOUT_DUMP_WINDOWS=ADDRESS:BYTES,…` (hex addresses) writes each RAM window as the route left it, to
     // `windows/000-<address>.bin`, the names of a read-ram archive.
@@ -1272,7 +1367,7 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
         calls: observer.calls.len(), compared_calls: observer.calls.iter().filter(|call| call.compared()).count(), open_calls,
         entry_counts, calls_sha256: sha256(&calls_bytes), unattributed_writes: observer.unattributed.len(), unattributed_sha256: sha256(&unattributed_bytes),
         bus_omitted: observer.bus_omitted,
-        forced_selections,
+        forced_selections, power_off,
         retired: Some(machine.retired.receipt()),
         thumb,
     };
@@ -1370,10 +1465,7 @@ fn check(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value, String
             }
         }
     }
-    if stock.checkpoints.iter().any(|checkpoint| checkpoint.frame_sha256.is_none()) { reasons.push("a stock checkpoint has no rendered frame".into()); }
-    let compared = |checkpoints: &[Checkpoint]| checkpoints.iter().map(Checkpoint::compared).collect::<Vec<_>>();
-    let checkpoints_equal = compared(&stock.checkpoints) == compared(&owned.checkpoints);
-    if !checkpoints_equal { reasons.push("menus, rendered frames or front-buffer state differ at a route checkpoint".into()); }
+    let pictures = CheckpointComparison::of(stock.route.pictures(), &stock.checkpoints, &owned.checkpoints, &mut reasons);
     let unattributed_equal = unattributed(stock_dir)? == unattributed(owned_dir)?;
     if !unattributed_equal { reasons.push("retained display-bank writes differ".into()); }
     let comparison = Comparison::from_env()?;
@@ -1410,7 +1502,7 @@ fn check(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value, String
         "schema": 2, "verdict": if reasons.is_empty() { "equal" } else { "refused" }, "reasons": reasons,
         "input_timing": stock.input_timing, "aligned_presses": aligned_presses, "comparison": comparison, "frames": frames,
         "stock": summary(&stock, &stock_calls, &stock_laws), "owned": summary(&owned, &owned_calls, &owned_laws),
-        "checkpoints": stock.checkpoints.len(), "checkpoints_equal": checkpoints_equal, "unattributed_writes_equal": unattributed_equal,
+        "checkpoints": stock.checkpoints.len(), "checkpoints_equal": pictures.equal, "declared_pictures": pictures.declared, "checkpoints_without_picture": pictures.without_picture, "unattributed_writes_equal": unattributed_equal,
         "stack_excess_bytes": stack_excess(&stock_calls, &owned_calls), "stack_excess_pair": stack_excess_pair(&stock_calls, &owned_calls),
         "difference": difference,
         "cross_context_order_difference": cross_context_order(&stock_calls, &owned_calls),
@@ -1457,9 +1549,7 @@ fn tail_check(base_dir: &Path, candidate_dir: &Path, traced: &[TracedOutlier]) -
     if base.contract_sha256 != candidate.contract_sha256 { reasons.push("roles publish different display contracts".into()); }
     let (base_laws, candidate_laws) = (laws(&base_calls), laws(&candidate_calls));
     if !base_laws.is_empty() || !candidate_laws.is_empty() { reasons.push("a role breaks scanout laws".into()); }
-    let compared = |checkpoints: &[Checkpoint]| checkpoints.iter().map(Checkpoint::compared).collect::<Vec<_>>();
-    let checkpoints_equal = compared(&base.checkpoints) == compared(&candidate.checkpoints);
-    if !checkpoints_equal { reasons.push("menus, rendered frames or front-buffer state differ at a route checkpoint".into()); }
+    let pictures = CheckpointComparison::of(base.route.pictures(), &base.checkpoints, &candidate.checkpoints, &mut reasons);
     let unattributed_equal = unattributed(base_dir)? == unattributed(candidate_dir)?;
     if !unattributed_equal { reasons.push("retained display-bank writes differ".into()); }
     let difference = first_difference(&base_calls, &candidate_calls);
@@ -1498,7 +1588,7 @@ fn tail_check(base_dir: &Path, candidate_dir: &Path, traced: &[TracedOutlier]) -
         "route": base.route, "input_timing": base.input_timing, "schedule_sha256": base.schedule_sha256,
         "base_update_sha256": base.update_sha256, "candidate_update_sha256": candidate.update_sha256, "contract_sha256": base.contract_sha256,
         "compared_calls": [base.compared_calls, candidate.compared_calls], "commits": [base_heads.len(), candidate_heads.len()],
-        "checkpoints_equal": checkpoints_equal, "unattributed_writes_equal": unattributed_equal, "difference": difference,
+        "checkpoints_equal": pictures.equal, "declared_pictures": pictures.declared, "checkpoints_without_picture": pictures.without_picture, "unattributed_writes_equal": unattributed_equal, "difference": difference,
         "point_tick_differences": point_ticks, "instructions": [base.instructions, candidate.instructions],
         "route_windows": windows(&point_clocks(&base.points), &point_clocks(&candidate.points)),
         "commit_offsets_by_core": commit_offset_report(&by_core), "route_offset_from_first_commit": route_offset,
@@ -1673,4 +1763,44 @@ fn drive() -> Result<(), String> {
 
 fn main() -> ExitCode {
     match drive() { Ok(()) => ExitCode::SUCCESS, Err(error) => { eprintln!("{error}"); ExitCode::FAILURE } }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn checkpoint(frame: Option<&str>) -> Checkpoint {
+        let front = FrontState { front: 0, image_address: 0, shadow: 0 };
+        Checkpoint { label: "detached".into(), waits: 0, menu: None, frame_sha256: frame.map(str::to_owned), front, extra_rows: None, clock: None }
+    }
+
+    fn compare(declared: Pictures, first: Option<&str>, second: Option<&str>) -> (bool, [usize; 2], usize) {
+        let mut reasons = Vec::new();
+        let compared = CheckpointComparison::of(declared, &[checkpoint(first)], &[checkpoint(second)], &mut reasons);
+        (compared.equal, compared.without_picture.map(|labels| labels.len()), reasons.len())
+    }
+
+    #[test]
+    fn two_missing_pictures_are_not_equal() {
+        let (picture, other) = ("ab".repeat(32), "cd".repeat(32));
+        let refused = Some("frame refused: Video window outside the canvas");
+        assert_eq!(compare(Pictures::AtEveryCheckpoint, Some(&picture), Some(&picture)), (true, [0, 0], 0));
+        assert_eq!(compare(Pictures::AtEveryCheckpoint, Some(&picture), Some(&other)), (false, [0, 0], 1));
+        assert_eq!(compare(Pictures::AtEveryCheckpoint, refused, refused), (false, [1, 1], 1));
+        assert_eq!(compare(Pictures::AtEveryCheckpoint, None, None), (false, [1, 1], 1));
+        assert_eq!(compare(Pictures::AtEveryCheckpoint, Some(&picture), refused), (false, [0, 1], 2));
+    }
+
+    #[test]
+    fn a_declared_absence_admits_no_picture_and_no_other_refusal() {
+        let picture = "ab".repeat(32);
+        let (absent, other) = (Some("frame refused: Video window outside the canvas"), Some("frame refused: Video plane is off"));
+        assert_eq!(compare(Pictures::NoneExist, absent, absent), (true, [1, 1], 0));
+        assert_eq!(compare(Pictures::NoneExist, other, other), (false, [1, 1], 1));
+        assert_eq!(compare(Pictures::NoneExist, None, None), (false, [1, 1], 1));
+        assert_eq!(compare(Pictures::NoneExist, Some(&picture), Some(&picture)), (false, [0, 0], 1));
+        assert_eq!(compare(Pictures::NoneExist, absent, Some(&picture)), (false, [1, 0], 2));
+        assert_eq!(serde_json::to_value(Route::SdMenuEngineZero.pictures()).unwrap(), "none-exist");
+        assert_eq!(serde_json::to_value(Route::SdPlay.pictures()).unwrap(), "at-every-checkpoint");
+    }
 }

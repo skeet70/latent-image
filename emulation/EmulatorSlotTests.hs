@@ -114,8 +114,8 @@ run source builder wrapper = do
   Admission defaultFullLines defaultFullSlot <- admission defaultFull
   release defaultFull
   defaultFullCode <- finish defaultFull
-  defaultFullOk <- expect "full-system defaults enforce 8 GiB RAM and 8 GiB swap"
-    (defaultFullSlot /= Nothing && "probe-memory-max 8589934592" `elem` defaultFullLines
+  defaultFullOk <- expect "full-system defaults enforce 3 GiB RAM and 8 GiB swap"
+    (defaultFullSlot /= Nothing && "probe-memory-max 3221225472" `elem` defaultFullLines
       && "probe-memory-swap-max 8589934592" `elem` defaultFullLines && defaultFullCode == Just ExitSuccess)
   overrideCaps <- forM
     [ (change "XM1_EMULATOR_SWAP_MAX" "4G" (change "XM1_EMULATOR_MEMORY_MAX" "10G" environment), "10737418240", "4294967296")
@@ -221,7 +221,7 @@ run source builder wrapper = do
   buildSeenA <- admission buildA
   buildB <- build
   buildSeenB <- admission buildB
-  fullWithBuild <- spawn environment
+  fullWithBuild <- spawn (change "XM1_EMULATOR_MEMORY_MAX" "8G" environment)
   buildFullSeen <- admission fullWithBuild
   let twoNative = change "XM1_NATIVE_SWAP_MAX" "0" (change "XM1_NATIVE_MEMORY_MAX" "2G" native)
   nativeWithBuild <- spawn twoNative
@@ -524,6 +524,21 @@ run source builder wrapper = do
   oomOk <- expect "after an OOM kill at a 256 MiB peak, a run label's next scope reserves its RAM cap"
     (observedText "probe-memory-high " oomSeen == Just "268435456"
       && observedText "probe-memory-high " afterOom == Just "2147483648" && afterOomCode == Just ExitSuccess)
+  let cachedCgroups = root </> "cached-cgroup"
+  cachedJob <- spawn (change "XM1_HOST_CGROUP_ROOT" cachedCgroups repeated)
+  cachedSeen <- admission cachedJob
+  cachedGroups <- maybe (pure "") (\cachedPid -> readFile ("/proc/" ++ show cachedPid ++ "/cgroup") >>= \text -> length text `seq` pure text) (observedPid "probe-pid " cachedSeen)
+  forM_ [drop 3 line | line <- lines cachedGroups, take 3 line == "0::"] $ \group -> do
+    createDirectoryIfMissing True (cachedCgroups ++ group)
+    forM_ [("memory.peak", "2147483648"), ("memory.swap.current", "0"), ("memory.stat", "anon 419430400\nfile 1610612736\nfile_mapped 0\nshmem 0"), ("memory.events", "oom_kill 0"), ("memory.current", "2030043136")] $ \(file, value) ->
+      writeFile (cachedCgroups ++ group </> file) (value ++ "\n")
+  threadDelay 2_500_000
+  release cachedJob
+  _ <- finish cachedJob
+  waitUnitEnded environment 50 (fromMaybe "missing.scope" (observedText "probe-unit " cachedSeen))
+  (afterCache, _) <- repeatRun
+  cacheOk <- expect "a slot run that held 400 MiB of its own under a 2 GiB peak of page cache makes the next reserve 512 MiB"
+    (observedText "probe-memory-high " afterCache == Just "536870912")
   let missingRuntime = root </> "no-session"
       sessionless = change "XDG_RUNTIME_DIR" missingRuntime
         (change "DBUS_SESSION_BUS_ADDRESS" ("unix:path=" ++ missingRuntime ++ "/bus") environment)
@@ -603,7 +618,7 @@ run source builder wrapper = do
   _ <- finish explicitJob
   explicitLabel <- readRunLabel explicitWorkspace
   explicitLabelOk <- expect "XM1_RUN_LABEL overrides the slot's program label" (explicitLabel == Just "explicit-label")
-  pure (and (concat requestedSlots) && and [slotlessWait, nativeCliOk, defaultFullOk, overrideCapsOk, fullOk, largeNativeOk, overlap, atomicOk, pinnedOk, exitsOk, buildOverlap, buildBudget, buildExit, ramQueueOk, legacyRangeOk, smallOk, nativeLimit, nestedOk, grantOk, grantSecondOk, grantWrongSlotOk, grantMovedOk, grantNoPurposeOk, grantRegrantOk, grantOtherOk, grandchildOk, nestedBuildOk, exitOk, crashOk, survivorOk, reusedManagedOk, legacyOk, reusedLegacyOk, invalidLegacyOk, storageOk, capOk, budgetOk, repeatOk, oomOk, sessionOk, startupOk, migrationLockOk, migrationOk, unknownMigrationOk, programLabelOk, explicitLabelOk])
+  pure (and (concat requestedSlots) && and [slotlessWait, nativeCliOk, defaultFullOk, overrideCapsOk, fullOk, largeNativeOk, overlap, atomicOk, pinnedOk, exitsOk, buildOverlap, buildBudget, buildExit, ramQueueOk, legacyRangeOk, smallOk, nativeLimit, nestedOk, grantOk, grantSecondOk, grantWrongSlotOk, grantMovedOk, grantNoPurposeOk, grantRegrantOk, grantOtherOk, grandchildOk, nestedBuildOk, exitOk, crashOk, survivorOk, reusedManagedOk, legacyOk, reusedLegacyOk, invalidLegacyOk, storageOk, capOk, budgetOk, repeatOk, oomOk, cacheOk, sessionOk, startupOk, migrationLockOk, migrationOk, unknownMigrationOk, programLabelOk, explicitLabelOk])
 
 change :: String -> String -> [(String, String)] -> [(String, String)]
 change key value environment = (key, value) : filter ((/= key) . fst) environment

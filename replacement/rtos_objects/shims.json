@@ -5,7 +5,7 @@
   "rows": [
     {
       "id": "rtos_objects-01",
-      "shim": "`xm1_rtos_objects_*_a`/`_b` family entries in the fixed bank, reached through the aggregate veneers at the stock entries",
+      "shim": "Owned event-flag and mailbox entries at their stock addresses in loader A",
       "kind": "stock-ABI export",
       "other_side": "stock flag/mailbox callers",
       "owned": "no",
@@ -15,95 +15,91 @@
         {
           "kind": "reference-only",
           "contract": "replacement/rtos_objects/BUILD.bazel",
-          "requirement": "Standalone family qualification images are frozen reference artifacts; the current linked boundary is the platform aggregate, not a rebuilt standalone family image."
+          "requirement": "The standalone family images are reference artifacts; the camera images carry the `k*-a` links."
         },
         {
-          "image": "//replacement/rtos_platform:platform-a",
-          "kind": "export",
+          "image": "//replacement/rtos_objects:k4-a",
+          "kind": "publication",
           "symbols": [
-            "xm1_platform_veneer_family_flag_clear",
-            "xm1_platform_veneer_family_flag_create",
-            "xm1_platform_veneer_family_flag_delete",
-            "xm1_platform_veneer_family_flag_poll",
-            "xm1_platform_veneer_family_flag_set",
-            "xm1_platform_veneer_family_flag_set_handler",
-            "xm1_platform_veneer_family_flag_timed_wait",
-            "xm1_platform_veneer_family_flag_wait",
-            "xm1_platform_veneer_family_release",
-            "xm1_platform_veneer_helper_block",
-            "xm1_platform_veneer_helper_block_timed",
-            "xm1_platform_veneer_helper_check",
-            "xm1_platform_veneer_helper_release"
+            "__flag_clear_end",
+            "__flag_create_end",
+            "__flag_delete_end",
+            "__flag_iset_end",
+            "__flag_poll_end",
+            "__flag_set_end",
+            "__flag_timed_wait_end",
+            "__flag_wait_end",
+            "__k4_bank_end",
+            "__k4_bank_start",
+            "xm1_rtos_flag_clear",
+            "xm1_rtos_flag_clear_body",
+            "xm1_rtos_flag_create",
+            "xm1_rtos_flag_create_body",
+            "xm1_rtos_flag_delete",
+            "xm1_rtos_flag_delete_body",
+            "xm1_rtos_flag_interrupt_set",
+            "xm1_rtos_flag_interrupt_set_body",
+            "xm1_rtos_flag_poll",
+            "xm1_rtos_flag_poll_body",
+            "xm1_rtos_flag_set",
+            "xm1_rtos_flag_set_body",
+            "xm1_rtos_flag_timed_wait",
+            "xm1_rtos_flag_timed_wait_body",
+            "xm1_rtos_flag_wait",
+            "xm1_rtos_flag_wait_body"
           ],
-          "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "`xm1_rtos_objects_*_a`/`_b` family entries in the fixed bank, reached through the aggregate veneers at the stock entries. stock flag/mailbox callers. every object caller is owned or migrated"
+          "contract": "replacement/rtos_objects/k4-a.ld",
+          "requirement": "The linked symbols and references of this image."
         },
         {
-          "image": "//replacement/rtos_platform:platform-b",
-          "kind": "export",
+          "image": "//replacement/rtos_objects:k5-a",
+          "kind": "publication",
           "symbols": [
-            "xm1_platform_veneer_family_flag_clear",
-            "xm1_platform_veneer_family_flag_create",
-            "xm1_platform_veneer_family_flag_delete",
-            "xm1_platform_veneer_family_flag_poll",
-            "xm1_platform_veneer_family_flag_set",
-            "xm1_platform_veneer_family_flag_set_handler",
-            "xm1_platform_veneer_family_flag_timed_wait",
-            "xm1_platform_veneer_family_flag_wait",
-            "xm1_platform_veneer_family_release",
-            "xm1_platform_veneer_helper_block",
-            "xm1_platform_veneer_helper_block_timed",
-            "xm1_platform_veneer_helper_check",
-            "xm1_platform_veneer_helper_release"
+            "__helper_arm_end",
+            "__helper_enqueue_end",
+            "__helper_forced_end",
+            "__helper_release_end",
+            "__helper_timed_enqueue_end",
+            "__k5_bank_end",
+            "__k5_bank_start",
+            "xm1_helper_arm",
+            "xm1_helper_arm_body",
+            "xm1_helper_enqueue",
+            "xm1_helper_enqueue_body",
+            "xm1_helper_forced",
+            "xm1_helper_forced_body",
+            "xm1_helper_release",
+            "xm1_helper_release_body",
+            "xm1_helper_timed_enqueue",
+            "xm1_helper_timed_enqueue_body"
           ],
-          "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "`xm1_rtos_objects_*_a`/`_b` family entries in the fixed bank, reached through the aggregate veneers at the stock entries. stock flag/mailbox callers. every object caller is owned or migrated"
+          "contract": "replacement/rtos_objects/k5-a.ld",
+          "requirement": "The linked symbols and references of this image."
         },
         {
-          "image": "//replacement/saclac:saclac-image",
-          "kind": "export",
+          "image": "//replacement/rtos_objects:k5-usb-rows-a",
+          "kind": "publication",
           "symbols": [
-            "xm1_rtos_objects_check_a",
-            "xm1_rtos_objects_check_b",
-            "xm1_rtos_objects_family_flag_clear_a",
-            "xm1_rtos_objects_family_flag_clear_b",
-            "xm1_rtos_objects_family_flag_create_a",
-            "xm1_rtos_objects_family_flag_create_b",
-            "xm1_rtos_objects_family_flag_delete_a",
-            "xm1_rtos_objects_family_flag_delete_b",
-            "xm1_rtos_objects_family_flag_poll_a",
-            "xm1_rtos_objects_family_flag_poll_b",
-            "xm1_rtos_objects_family_flag_set_a",
-            "xm1_rtos_objects_family_flag_set_b",
-            "xm1_rtos_objects_family_flag_set_handler_a",
-            "xm1_rtos_objects_family_flag_set_handler_b",
-            "xm1_rtos_objects_family_flag_timed_wait_a",
-            "xm1_rtos_objects_family_flag_timed_wait_b",
-            "xm1_rtos_objects_family_flag_wait_a",
-            "xm1_rtos_objects_family_flag_wait_b",
-            "xm1_rtos_objects_family_mailbox_create_a",
-            "xm1_rtos_objects_family_mailbox_create_b",
-            "xm1_rtos_objects_family_mailbox_delete_a",
-            "xm1_rtos_objects_family_mailbox_delete_b",
-            "xm1_rtos_objects_family_mailbox_poll_a",
-            "xm1_rtos_objects_family_mailbox_poll_b",
-            "xm1_rtos_objects_family_mailbox_receive_a",
-            "xm1_rtos_objects_family_mailbox_receive_b",
-            "xm1_rtos_objects_family_mailbox_send_a",
-            "xm1_rtos_objects_family_mailbox_send_b",
-            "xm1_rtos_objects_family_mailbox_timed_receive_a",
-            "xm1_rtos_objects_family_mailbox_timed_receive_b",
-            "xm1_rtos_objects_release_a",
-            "xm1_rtos_objects_release_b",
-            "xm1_rtos_objects_wait_block_a",
-            "xm1_rtos_objects_wait_block_b",
-            "xm1_rtos_objects_wait_block_timed_a",
-            "xm1_rtos_objects_wait_block_timed_b",
-            "xm1_rtos_objects_wait_release_a",
-            "xm1_rtos_objects_wait_release_b"
+            "__helper_arm_end",
+            "__helper_enqueue_end",
+            "__helper_forced_end",
+            "__helper_release_end",
+            "__helper_timed_enqueue_end",
+            "__k5_bank_end",
+            "__k5_bank_start",
+            "xm1_helper_arm",
+            "xm1_helper_arm_body",
+            "xm1_helper_enqueue",
+            "xm1_helper_enqueue_body",
+            "xm1_helper_forced",
+            "xm1_helper_forced_body",
+            "xm1_helper_release",
+            "xm1_helper_release_body",
+            "xm1_helper_timed_enqueue",
+            "xm1_helper_timed_enqueue_body"
           ],
-          "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "`xm1_rtos_objects_*_a`/`_b` family entries in the fixed bank, reached through the aggregate veneers at the stock entries. stock flag/mailbox callers. every object caller is owned or migrated"
+          "contract": "replacement/rtos_objects/k5-a.ld",
+          "requirement": "The linked symbols and references of this image."
         }
       ],
       "predicates": {
@@ -114,7 +110,7 @@
     },
     {
       "id": "rtos_objects-02",
-      "shim": "Thirteen event-flag carrier entries per domain in the aggregate `carriers.json` and `veneer-a.S`/`veneer-b.S`: eight flag services and the `family_release`, `helper_release` (`0x44744`/`0xd4704`), `helper_block`, `helper_block_timed` and `helper_check` bodies",
+      "shim": "Event-flag services and the shared wait helpers `family_release`, `helper_release` (`0x44744`), `helper_block`, `helper_block_timed` and `helper_check`",
       "kind": "veneer or carrier at a stock address",
       "other_side": "stock flag callers, and retained stock mailbox send, receive and timed receive that branch into the helper extents",
       "owned": "no",
@@ -124,75 +120,7 @@
         {
           "kind": "reference-only",
           "contract": "replacement/rtos_objects/BUILD.bazel",
-          "requirement": "Standalone family qualification images are frozen reference artifacts; the current linked boundary is the platform aggregate, not a rebuilt standalone family image."
-        },
-        {
-          "image": "//replacement/rtos_platform:platform-a",
-          "kind": "publication",
-          "symbols": [
-            "xm1_platform_veneer_family_flag_clear",
-            "xm1_platform_veneer_family_flag_create",
-            "xm1_platform_veneer_family_flag_delete",
-            "xm1_platform_veneer_family_flag_poll",
-            "xm1_platform_veneer_family_flag_set",
-            "xm1_platform_veneer_family_flag_set_handler",
-            "xm1_platform_veneer_family_flag_timed_wait",
-            "xm1_platform_veneer_family_flag_wait",
-            "xm1_platform_veneer_family_release",
-            "xm1_platform_veneer_helper_block",
-            "xm1_platform_veneer_helper_block_timed",
-            "xm1_platform_veneer_helper_check",
-            "xm1_platform_veneer_helper_release",
-            "xm1_rtos_objects_check_a",
-            "xm1_rtos_objects_family_flag_clear_a",
-            "xm1_rtos_objects_family_flag_create_a",
-            "xm1_rtos_objects_family_flag_delete_a",
-            "xm1_rtos_objects_family_flag_poll_a",
-            "xm1_rtos_objects_family_flag_set_a",
-            "xm1_rtos_objects_family_flag_set_handler_a",
-            "xm1_rtos_objects_family_flag_timed_wait_a",
-            "xm1_rtos_objects_family_flag_wait_a",
-            "xm1_rtos_objects_release_a",
-            "xm1_rtos_objects_wait_block_a",
-            "xm1_rtos_objects_wait_block_timed_a",
-            "xm1_rtos_objects_wait_release_a"
-          ],
-          "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "Thirteen event-flag carrier entries per domain in the aggregate `carriers.json` and `veneer-a.S`/`veneer-b.S`: eight flag services and the `family_release`, `helper_release` (`0x44744`/`0xd4704`), `helper_block`, `helper_block_timed` and `helper_check` bodies. stock flag callers, and retained stock mailbox send, receive and timed receive that branch into the helper extents. every flag caller is owned or migrated"
-        },
-        {
-          "image": "//replacement/rtos_platform:platform-b",
-          "kind": "publication",
-          "symbols": [
-            "xm1_platform_veneer_family_flag_clear",
-            "xm1_platform_veneer_family_flag_create",
-            "xm1_platform_veneer_family_flag_delete",
-            "xm1_platform_veneer_family_flag_poll",
-            "xm1_platform_veneer_family_flag_set",
-            "xm1_platform_veneer_family_flag_set_handler",
-            "xm1_platform_veneer_family_flag_timed_wait",
-            "xm1_platform_veneer_family_flag_wait",
-            "xm1_platform_veneer_family_release",
-            "xm1_platform_veneer_helper_block",
-            "xm1_platform_veneer_helper_block_timed",
-            "xm1_platform_veneer_helper_check",
-            "xm1_platform_veneer_helper_release",
-            "xm1_rtos_objects_check_b",
-            "xm1_rtos_objects_family_flag_clear_b",
-            "xm1_rtos_objects_family_flag_create_b",
-            "xm1_rtos_objects_family_flag_delete_b",
-            "xm1_rtos_objects_family_flag_poll_b",
-            "xm1_rtos_objects_family_flag_set_b",
-            "xm1_rtos_objects_family_flag_set_handler_b",
-            "xm1_rtos_objects_family_flag_timed_wait_b",
-            "xm1_rtos_objects_family_flag_wait_b",
-            "xm1_rtos_objects_release_b",
-            "xm1_rtos_objects_wait_block_b",
-            "xm1_rtos_objects_wait_block_timed_b",
-            "xm1_rtos_objects_wait_release_b"
-          ],
-          "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "Thirteen event-flag carrier entries per domain in the aggregate `carriers.json` and `veneer-a.S`/`veneer-b.S`: eight flag services and the `family_release`, `helper_release` (`0x44744`/`0xd4704`), `helper_block`, `helper_block_timed` and `helper_check` bodies. stock flag callers, and retained stock mailbox send, receive and timed receive that branch into the helper extents. every flag caller is owned or migrated"
+          "requirement": "The standalone family images are reference artifacts; the camera images carry the `k*-a` links."
         }
       ],
       "predicates": {
@@ -213,239 +141,56 @@
         {
           "kind": "reference-only",
           "contract": "replacement/rtos_objects/BUILD.bazel",
-          "requirement": "Standalone family qualification images are frozen reference artifacts; the current linked boundary is the platform aggregate, not a rebuilt standalone family image."
+          "requirement": "The standalone family images are reference artifacts; the camera images carry the `k*-a` links."
         },
         {
-          "image": "//replacement/rtos_platform:platform-a",
+          "image": "//replacement/rtos_objects:k4-a",
           "kind": "retained-import",
           "symbols": [
-            "s3b_release_wait",
-            "xm1_fixed_pool_stock_wait_cancel",
-            "xm1_fixed_pool_stock_wait_enqueue",
-            "xm1_fixed_pool_stock_wait_enqueue_timed",
-            "xm1_fixed_pool_stock_wait_release",
-            "xm1_semaphore_stock_wait_cancel",
-            "xm1_semaphore_stock_wait_enqueue",
-            "xm1_semaphore_stock_wait_enqueue_timed",
-            "xm1_semaphore_stock_wait_release"
+            "xm1_flag_stock_acquire",
+            "xm1_flag_stock_dispatch",
+            "xm1_flag_stock_insert",
+            "xm1_flag_stock_mask",
+            "xm1_flag_stock_notify",
+            "xm1_flag_stock_prepare",
+            "xm1_flag_stock_release",
+            "xm1_flag_stock_remove_timer",
+            "xm1_flag_stock_reset",
+            "xm1_flag_stock_restore",
+            "xm1_flag_stock_wait_enqueue",
+            "xm1_flag_stock_wait_enqueue_timed",
+            "xm1_flag_stock_wait_release"
           ],
-          "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "`xm1_rtos_scheduler_*` externs (acquire, insert, notify, prepare, release, remove, reset, save). rtos_scheduler. the object crate links the scheduler crate directly and both sides compare with stock in one image"
+          "contract": "replacement/rtos_objects/k4-a.ld",
+          "requirement": "The linked symbols and references of this image."
         },
         {
-          "image": "//replacement/rtos_platform:platform-a",
-          "kind": "publication",
-          "symbols": [
-            "s3a_stock_discard",
-            "s3a_stock_notify",
-            "s3a_stock_prepare",
-            "s3a_stock_remove",
-            "s3a_stock_reset",
-            "s3a_stock_rotate",
-            "s3a_stock_save",
-            "s3b_notify",
-            "s3b_prepare",
-            "s3b_switch",
-            "s3c_insert",
-            "s3c_notify",
-            "s3c_remove",
-            "s3c_switch",
-            "s3d_insert_ready",
-            "s3d_notify_dispatch",
-            "s3d_remove_ready",
-            "s3d_reset_task",
-            "s3d_restart_task",
-            "s3d_switch",
-            "s3d_timer_insert",
-            "s3d_timer_remove",
-            "xm1_fixed_pool_stock_acquire",
-            "xm1_fixed_pool_stock_dispatch",
-            "xm1_fixed_pool_stock_notify",
-            "xm1_fixed_pool_stock_release",
-            "xm1_rtos_cyclic_timer_insert",
-            "xm1_rtos_cyclic_timer_remove",
-            "xm1_rtos_data_queue_stock_insert_timer",
-            "xm1_rtos_data_queue_stock_remove_timer",
-            "xm1_rtos_scheduler_s2_deliver_exception",
-            "xm1_rtos_scheduler_s2_exit_task",
-            "xm1_rtos_scheduler_s2_global_unlock",
-            "xm1_semaphore_stock_acquire",
-            "xm1_semaphore_stock_dispatch",
-            "xm1_semaphore_stock_notify",
-            "xm1_semaphore_stock_release"
-          ],
-          "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "These aliases name linked code in the pooled loader for this domain."
-        },
-        {
-          "image": "//replacement/rtos_platform:platform-b",
+          "image": "//replacement/rtos_objects:k5-a",
           "kind": "retained-import",
           "symbols": [
-            "s3b_release_wait",
-            "xm1_fixed_pool_stock_wait_cancel",
-            "xm1_fixed_pool_stock_wait_enqueue",
-            "xm1_fixed_pool_stock_wait_enqueue_timed",
-            "xm1_fixed_pool_stock_wait_release",
-            "xm1_semaphore_stock_wait_cancel",
-            "xm1_semaphore_stock_wait_enqueue",
-            "xm1_semaphore_stock_wait_enqueue_timed",
-            "xm1_semaphore_stock_wait_release"
+            "xm1_helper_stock_insert",
+            "xm1_helper_stock_prepare",
+            "xm1_helper_stock_ready_remove",
+            "xm1_helper_stock_reset",
+            "xm1_helper_stock_timer_insert",
+            "xm1_helper_stock_timer_remove"
           ],
-          "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "`xm1_rtos_scheduler_*` externs (acquire, insert, notify, prepare, release, remove, reset, save). rtos_scheduler. the object crate links the scheduler crate directly and both sides compare with stock in one image"
+          "contract": "replacement/rtos_objects/k5-a.ld",
+          "requirement": "The linked symbols and references of this image."
         },
         {
-          "image": "//replacement/rtos_platform:platform-b",
-          "kind": "publication",
-          "symbols": [
-            "s3a_stock_discard",
-            "s3a_stock_notify",
-            "s3a_stock_prepare",
-            "s3a_stock_remove",
-            "s3a_stock_reset",
-            "s3a_stock_rotate",
-            "s3a_stock_save",
-            "s3b_notify",
-            "s3b_prepare",
-            "s3b_switch",
-            "s3c_insert",
-            "s3c_notify",
-            "s3c_remove",
-            "s3c_switch",
-            "s3d_insert_ready",
-            "s3d_notify_dispatch",
-            "s3d_remove_ready",
-            "s3d_reset_task",
-            "s3d_restart_task",
-            "s3d_switch",
-            "s3d_timer_insert",
-            "s3d_timer_remove",
-            "xm1_fixed_pool_stock_acquire",
-            "xm1_fixed_pool_stock_dispatch",
-            "xm1_fixed_pool_stock_notify",
-            "xm1_fixed_pool_stock_release",
-            "xm1_rtos_cyclic_timer_insert",
-            "xm1_rtos_cyclic_timer_remove",
-            "xm1_rtos_data_queue_stock_insert_timer",
-            "xm1_rtos_data_queue_stock_remove_timer",
-            "xm1_rtos_scheduler_s2_deliver_exception",
-            "xm1_rtos_scheduler_s2_exit_task",
-            "xm1_rtos_scheduler_s2_global_unlock",
-            "xm1_semaphore_stock_acquire",
-            "xm1_semaphore_stock_dispatch",
-            "xm1_semaphore_stock_notify",
-            "xm1_semaphore_stock_release"
-          ],
-          "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "These aliases name linked code in the pooled loader for this domain."
-        },
-        {
-          "image": "//replacement/saclac:saclac-image",
+          "image": "//replacement/rtos_objects:k5-usb-rows-a",
           "kind": "retained-import",
           "symbols": [
-            "xm1_rtos_scheduler_acquire_a",
-            "xm1_rtos_scheduler_acquire_b",
-            "xm1_rtos_scheduler_insert_a",
-            "xm1_rtos_scheduler_insert_b",
-            "xm1_rtos_scheduler_notify_a",
-            "xm1_rtos_scheduler_notify_b",
-            "xm1_rtos_scheduler_prepare_a",
-            "xm1_rtos_scheduler_prepare_b",
-            "xm1_rtos_scheduler_release_a",
-            "xm1_rtos_scheduler_release_b",
-            "xm1_rtos_scheduler_remove_a",
-            "xm1_rtos_scheduler_remove_b",
-            "xm1_rtos_scheduler_reset_a",
-            "xm1_rtos_scheduler_reset_b",
-            "xm1_rtos_scheduler_save_a",
-            "xm1_rtos_scheduler_save_b"
+            "xm1_helper_stock_insert",
+            "xm1_helper_stock_prepare",
+            "xm1_helper_stock_ready_remove",
+            "xm1_helper_stock_reset",
+            "xm1_helper_stock_timer_insert",
+            "xm1_helper_stock_timer_remove"
           ],
-          "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "`xm1_rtos_scheduler_*` externs (acquire, insert, notify, prepare, release, remove, reset, save). rtos_scheduler. the object crate links the scheduler crate directly and both sides compare with stock in one image. The bank family links them as the `_a`/`_b` loader entries"
-        }
-      ],
-      "predicates": {
-        "caller_closure": "unestablished",
-        "same_image_comparison": "unestablished",
-        "direct_owned_api": "unestablished"
-      }
-    },
-    {
-      "id": "rtos_objects-04",
-      "shim": "`xm1_rtos_objects_stock_insert_timer`/`_remove_timer` externs linked from the fixed bank to the owned timer through stock-address loader veneers",
-      "kind": "C-ABI bridge between two owned units",
-      "other_side": "rtos_timer",
-      "owned": "yes",
-      "removal": "the object crate links the timer crate directly and both sides compare with stock in one image",
-      "state": "required",
-      "evidence": [
-        {
-          "kind": "reference-only",
-          "contract": "replacement/rtos_objects/BUILD.bazel",
-          "requirement": "Standalone family qualification images are frozen reference artifacts; the current linked boundary is the platform aggregate, not a rebuilt standalone family image."
-        },
-        {
-          "image": "//replacement/saclac:saclac-image",
-          "kind": "retained-import",
-          "symbols": [
-            "xm1_rtos_timer_insert_a",
-            "xm1_rtos_timer_insert_b",
-            "xm1_rtos_timer_remove_a",
-            "xm1_rtos_timer_remove_b"
-          ],
-          "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "The unchanged bank imports fixed loader addresses. Their veneers enter the pooled timer bodies."
-        },
-        {
-          "image": "//replacement/rtos_platform:platform-a",
-          "kind": "export",
-          "symbols": [
-            "xm1_platform_veneer_timer_insert",
-            "xm1_platform_veneer_timer_remove"
-          ],
-          "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "The loader supplies both timer veneers used by the fixed bank."
-        },
-        {
-          "image": "//replacement/rtos_platform:platform-b",
-          "kind": "export",
-          "symbols": [
-            "xm1_platform_veneer_timer_insert",
-            "xm1_platform_veneer_timer_remove"
-          ],
-          "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "The loader supplies both timer veneers used by the fixed bank."
-        }
-      ],
-      "predicates": {
-        "caller_closure": "unestablished",
-        "same_image_comparison": "unestablished",
-        "direct_owned_api": "unestablished"
-      }
-    },
-    {
-      "id": "rtos_objects-05",
-      "shim": "`xm1_rtos_objects_stock_timeout`, linked as the `xm1_rtos_scheduler_timeout_a`/`_b` loader entries (`0x44318`/`0xd42d8`)",
-      "kind": "C-ABI bridge between two owned units",
-      "other_side": "the owned scheduler timeout body behind the aggregate veneer",
-      "owned": "yes",
-      "removal": "the object crate names the owned timeout callback directly",
-      "state": "required",
-      "evidence": [
-        {
-          "kind": "reference-only",
-          "contract": "replacement/rtos_objects/BUILD.bazel",
-          "requirement": "Standalone family qualification images are frozen reference artifacts; the current linked boundary is the platform aggregate, not a rebuilt standalone family image."
-        },
-        {
-          "image": "//replacement/saclac:saclac-image",
-          "kind": "retained-import",
-          "symbols": [
-            "xm1_rtos_scheduler_timeout_a",
-            "xm1_rtos_scheduler_timeout_b"
-          ],
-          "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "`xm1_rtos_objects_stock_timeout`, linked as the `xm1_rtos_scheduler_timeout_a`/`_b` loader entries (`0x44318`/`0xd42d8`). the owned scheduler timeout body behind the aggregate veneer. the object crate names the owned timeout callback directly"
+          "contract": "replacement/rtos_objects/k5-a.ld",
+          "requirement": "The linked symbols and references of this image."
         }
       ],
       "predicates": {

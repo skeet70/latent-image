@@ -44,10 +44,9 @@ const BULK_IN_PORT: usize = 1;
 /// focus-area selection at 455,645 instructions and did at 1,778,831 (emulated). The card stays write-protected as long.
 const RENDEZVOUS_HOLD_TICKS: u64 = 180 * TICKS_PER_MS;
 pub const VENDOR_PRODUCT: [u8; 4] = [0xcb, 0x04, 0x80, 0xff];
-const KEEPALIVE_PERIOD: u64 = 32;
 /// 90 ms and 90 ms, the board time the 2M-instruction hold and release cap took at the 22,040 instructions per
 /// millisecond the UI's long-press timer ran at in this bridge (reports/key-press-injection.md section 4), to 10 ms.
-const KEEPALIVE_PULSE: KeyPulse = KeyPulse::ticks(90 * TICKS_PER_MS, 90 * TICKS_PER_MS);
+const DIAL_PUSH_PULSE: KeyPulse = KeyPulse::ticks(90 * TICKS_PER_MS, 90 * TICKS_PER_MS);
 /// Controller 74's (modal 0x4a) state halfword, `0x01467588 + 2 * 74`.
 const TOP_CONTROLLER_STATE: u64 = 0x0146_761c;
 /// `[0x0096cc64, 0x0096ce26)`, the extent the stock BACK settings restore copies.
@@ -187,7 +186,7 @@ pub struct Rendezvous {
     controller_74_state: u16,
     inputs: Vec<&'static str>,
     dial_push_latched: Option<bool>,
-    /// The keepalive dial push's release on the guest's input-status word.
+    /// The rendezvous dial push's release on the guest's input-status word.
     dial_push_release: Option<PadRelease>,
     window_exits: Vec<WindowExit>,
     callback_instructions: Option<u64>,
@@ -236,11 +235,6 @@ pub struct Ff80 {
     /// Absolute index of the next trace hit the rendezvous protocol reads.
     hits_seen: usize,
     pub transfer_log: Vec<Value>,
-    /// Presses dial-push before every 32nd transfer; stock 1.50 live view
-    /// resets auto power-off on it with no screen or MENU change (emulated).
-    pub keepalive: bool,
-    transfers: u64,
-    pub keepalive_inputs: Vec<Value>,
     pub profile: TransferProfile,
 }
 
@@ -257,6 +251,10 @@ pub fn encode_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+impl AsMut<Machine> for Ff80 {
+    fn as_mut(&mut self) -> &mut Machine { &mut self.machine }
+}
+
 impl Ff80 {
     pub fn new(machine: Machine, rendezvous_inputs: RendezvousInputs) -> Self {
         let hits_seen = machine.traces.hit_count();
@@ -267,17 +265,8 @@ impl Ff80 {
             rendezvous_complete: false,
             hits_seen,
             transfer_log: Vec::new(),
-            keepalive: false,
-            transfers: 0,
-            keepalive_inputs: Vec::new(),
             profile: TransferProfile::default(),
         }
-    }
-
-    /// Starts counting transfers towards the next keepalive press.
-    pub fn enable_keepalive(&mut self) {
-        self.keepalive = true;
-        self.transfers = 0;
     }
 
     fn usb(&self) -> String {
@@ -321,6 +310,9 @@ impl Ff80 {
         self.hits_seen = 0;
         Ok(())
     }
+
+    /// Starts the rendezvous protocol after the hits recorded so far.
+    pub fn skip_trace_hits(&mut self) { self.hits_seen = self.machine.traces.hit_count(); }
 
     /// Removes the trace hits below `below` that the rendezvous protocol has read.
     pub fn release_trace_hits(&mut self, below: usize) -> Result<std::vec::Drain<'_, crate::trace::Hit>, String> {
@@ -373,8 +365,8 @@ impl Ff80 {
                         menu_after: None,
                         settings_at_latch,
                     });
-                    // The keepalive pulse: at live view it leaves the screen and the MENU path unchanged (emulated).
-                    let latched = self.machine.dial_push(KEEPALIVE_PULSE)? == Latch::Latched;
+                    // At live view the dial push leaves the screen and the MENU path unchanged (emulated).
+                    let latched = self.machine.dial_push(DIAL_PUSH_PULSE)? == Latch::Latched;
                     let event = self.rendezvous.last_mut().ok_or("rendezvous activity is missing")?;
                     event.dial_push_latched = Some(latched);
                     event.dial_push_release = self.machine.last_pad_release;
@@ -595,6 +587,49 @@ impl Ff80 {
         }
         self.machine.session.usb_out(&self.usb(), 0, &[])?;
         Ok(payload)
+    }
+
+    /// A control request with a data stage to the host. `None`: the firmware took the setup and refused it, bit 4 of `0xfff54008`.
+    pub fn control_read(&mut self, setup: [u8; 8]) -> Result<Option<Vec<u8>>, String> {
+        /// A refusal must stand this long, for the register keeps an earlier one.
+        const REFUSED_FOR: u64 = 5 * TICKS_PER_MS;
+        if setup[0] & 0x80 == 0 {
+            return Err("a control read has bit 7 of its first setup byte set".into());
+        }
+        self.control_setup(setup)?;
+        let mut refused_since = None;
+        self.wait(&format!("answer to setup {}", encode_hex(&setup)), WAIT_BUDGET, |host| {
+            let status = host.status()?;
+            if status.tx_packets[0] > 0 {
+                refused_since = None;
+                return Ok(true);
+            }
+            let refused = status.setup_position == status.setup_length && status.register(8) & 0x10 != 0;
+            let now = host.machine.session.board.now();
+            refused_since = refused.then(|| refused_since.unwrap_or(now));
+            Ok(refused_since.is_some_and(|since| now - since >= REFUSED_FOR))
+        })?;
+        if refused_since.is_some() {
+            return Ok(None);
+        }
+        let count = usize::from(u16::from_le_bytes([setup[6], setup[7]]));
+        let mut payload = Vec::new();
+        while payload.len() < count {
+            self.wait("control read data", WAIT_BUDGET, |host| Ok(host.status()?.tx_packets[0] > 0))?;
+            let packet = self.machine.session.usb_in(&self.usb(), 0x80, count - payload.len())?;
+            let short = packet.len() < PACKET_BYTES;
+            payload.extend(packet);
+            if short { break; }
+        }
+        self.machine.session.usb_out(&self.usb(), 0, &[])?;
+        Ok(Some(payload))
+    }
+
+    /// Takes the cable out. With `cause` the controller reports it first, as stock's end of a session needs.
+    pub fn take_cable_out(&mut self, cause: bool) -> Result<(), String> {
+        if cause { self.machine.session.usb_detach(&self.usb())?; }
+        let cable = self.machine.document.usb_cable.0.clone();
+        self.machine.session.logic_input(&cable, false)
     }
 
     fn control_status(&mut self, setup: [u8; 8]) -> Result<(), WaitError> {
@@ -895,14 +930,6 @@ impl Ff80 {
         let started = self.machine.instructions();
         let clock = Instant::now();
         self.release_rendezvous()?;
-        self.transfers += 1;
-        if self.keepalive && self.transfers % KEEPALIVE_PERIOD == 0 {
-            let before = self.machine.instructions();
-            self.machine.dial_push(KEEPALIVE_PULSE)?;
-            self.observe()?;
-            self.keepalive_inputs.push(json!({"key": "dial-push", "before_instructions": before,
-                "after_instructions": self.machine.instructions(), "pad_release": self.machine.last_pad_release}));
-        }
         let (kind, frame, result) = match request {
             Transfer::Control { bytes } => {
                 let payload = decode_hex(bytes)?;

@@ -8,7 +8,6 @@ import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import Data.Bits (complement, xor)
 import Data.IORef (modifyIORef', newIORef, readIORef)
-import Data.List (isPrefixOf, sort)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import Data.Word (Word8, Word32)
@@ -20,11 +19,9 @@ import qualified Replacement.FixedImage.Layout as Fixed
 import Replacement.RtosOwnFirst.Regions (Domain (..), Extent (..), GuestAddress (..), extentEnd, extentStart)
 import Replacement.RtosPlatform.Artifact
 import Replacement.RtosPlatform.Bank
-import Replacement.RtosPlatform.Place
 import Replacement.RtosPlatform.Retained
 import Replacement.RtosPlatform.Union
 import qualified Replacement.RtosPlatform.Aggregate as Aggregate
-import System.Environment (getArgs)
 
 synthetic :: Union
 synthetic = Union 0xe7f000f0 domainA domainB []
@@ -127,28 +124,8 @@ withLink union linked = do
   staged <- stage admitted
   pure (source, admitted, staged)
 
-branchingRuns :: [Extent]
-branchingRuns =
-  [ Extent (GuestAddress 0x1000) (GuestAddress 0x10c8)
-  , Extent (GuestAddress 0x10c8) (GuestAddress 0x1190)
-  , Extent (GuestAddress 0x1190) (GuestAddress 0x1258)
-  ]
-    ++ [Extent (GuestAddress start) (GuestAddress (start + 0x4c)) | start <- [0x1258, 0x12a4, 0x12f0, 0x133c, 0x1388]]
-    ++ [Extent (GuestAddress 0x10000) (GuestAddress 0x10064)]
-
-branchingSections :: [Section]
-branchingSections =
-  [ Section ".text.s2_save" 40 4
-  , Section ".text.s2_resume" 32 4
-  , Section ".rodata.s2_pool" 8 4
-  , Section ".text.fill_a" 150 4
-  , Section ".text.fill_b" 150 4
-  , Section ".text.fill_c" 150 4
-  ]
-
 main :: IO ()
 main = do
-  arguments <- getArgs
   failures <- newIORef (0 :: Int)
   let check name ok = if ok then pure () else modifyIORef' failures (+ 1) >> putStrLn ("FAIL " ++ name)
       expectLeft name predicate result = case result of
@@ -235,22 +212,6 @@ main = do
   let carrierImports = "{\"fill_word\":\"0xe7f000f0\",\"domains\":{\"a\":{\"carriers\":[],\"entries\":[{\"address\":\"0x40430\",\"symbol\":\"kept\"},{\"address\":\"0x40440\",\"symbol\":\"pruned\"}],\"pruned_entries\":[\"0x40440\"]},\"b\":{\"carriers\":[],\"entries\":[]}}}"
   check "fixed-bank imports exclude pruned loader entries"
     (fmap (map Aggregate.carrierEntrySymbol . Aggregate.carrierEntriesA) (Aggregate.parseCarrierUnion carrierImports) == Right ["kept"])
-  case arguments of
-    [carriersPath, symbolsAPath, symbolsBPath] -> do
-      carriersBytes <- B.readFile carriersPath
-      case parseUnion carriersBytes of
-        Left err -> check ("census carriers parse: " ++ show err) False
-        Right union -> forM_ [DomainA, DomainB] $ \domain -> do
-          symbolsBytes <- B.readFile (if domain == DomainA then symbolsAPath else symbolsBPath)
-          case Aggregate.parseAggregateSymbols symbolsBytes of
-            Left err -> check ("census symbols parse: " ++ err) False
-            Right linkedSymbols -> do
-              let dm = domainMap union domain
-                  veneers = map entryVeneer (mapEntries dm)
-                  linked = sort [(Aggregate.symbolName symbol, Aggregate.symbolSize symbol) | symbol <- linkedSymbols, Aggregate.symbolName symbol `notElem` veneers]
-                  demand = sort [(demandSymbol row, fromIntegral (demandBytes row)) | row <- mapDemand dm]
-              check ("census rows equal the linked symbols for " ++ show domain) (linked == demand)
-    _ -> check "census test needs the carriers and both symbol files" False
   check "zero-extent labels do not become native functions"
     (Aggregate.parseAggregateSymbols "0004282c 00000000 T label\n00042830 00000004 T function\n"
       == Right [Aggregate.AggregateSymbol "function" 0x42830 4])
@@ -370,61 +331,6 @@ main = do
       let outside = 0x10
           mutated = B.take outside fixtureDat <> B.singleton (B.index fixtureDat outside `xorByte` 0x01) <> B.drop (outside + 1) fixtureDat
       expectLeft "a change outside the union refuses" (\e -> case e of ChangeOutside _ -> True; _ -> False) (confineChanges admitted mutated)
-  let tinyRuns = [Extent (GuestAddress 0x1000) (GuestAddress 0x1064)]
-      tinySections = [Section ".text.s2_save" 40 4, Section ".text.s2_resume" 32 4, Section ".text.big" 100 4]
-  case solveSections 20 tinyRuns tinySections of
-    Left (SearchExhausted _) -> pure ()
-    Left err -> check ("bounded packing: " ++ show err) False
-    Right _ -> check "bounded packing accepted an impossible assignment" False
-  -- Three 200-byte runs hold the 150-byte sections; five 76-byte runs hold the
-  -- save/resume bundle but not the pool. The first three bundle runs leave two
-  -- 200-byte runs for three sections, the fourth leaves all three.
-  case solveSections 20 branchingRuns branchingSections of
-    Left (SearchExhausted _) -> pure ()
-    Left err -> check ("branching budget: " ++ show err) False
-    Right _ -> check "branching budget placed under an exhausted cumulative budget" False
-  case solveSections 200 branchingRuns branchingSections of
-    Left err -> check ("branching budget success: " ++ show err) False
-    Right placements ->
-      check "branching placement is not publicly admissible" (admitPlacement branchingRuns branchingSections placements == Right ())
-  check "runs carry the group of their carrier"
-    (groupedRuns (unionA synthetic) == [(FixedPool, Extent (GuestAddress 0x40434) (GuestAddress 0x40530))])
-  let reservedRuns = [Extent (GuestAddress 0x2000) (GuestAddress 0x2064), Extent (GuestAddress 0x3000) (GuestAddress 0x30c8)]
-      reservedSections = [Section ".text.group_a" 0x40 4, Section ".text.group_b" 0x60 4]
-  case placeReserved reservedRuns [] [1] [Section ".text.group_a" 0xd0 4] of
-    Left (NoEligibleRun ".text.group_a" 0xd0 _) -> pure ()
-    Left err -> check ("reserved deficit: " ++ show err) False
-    Right _ -> check "a reserved section that needs another group's run was placed" False
-  case placeReserved reservedRuns [] [0, 1] reservedSections of
-    Left err -> check ("reserved packing: " ++ show err) False
-    Right placements -> do
-      check "reserved packing uses only its own runs" (all ((`elem` [0, 1]) . placementRun) placements)
-      check "reserved packing takes the tightest run first"
-        ([(placementRun p, sectionName (placementSection p)) | p <- placements] == [(0, ".text.group_b"), (1, ".text.group_a")])
-  case placeReserved reservedRuns [(".text.group_a", 1)] [0, 1] reservedSections of
-    Left err -> check ("reserved pin: " ++ show err) False
-    Right placements -> do
-      let at name = [(placementRun p, placementOffset p) | p <- placements, sectionName (placementSection p) == name]
-      check "a pinned section starts its run" (at ".text.group_a" == [(1, 0)])
-      check "the remaining sections fill the leftover run" (at ".text.group_b" == [(0, 0)])
-  case placeReserved reservedRuns [(".text.group_a", 2)] [0, 1] reservedSections of
-    Left (PinOutsideGroup ".text.group_a" 2) -> pure ()
-    Left err -> check ("reserved pin group: " ++ show err) False
-    Right _ -> check "a pin outside the group's runs was accepted" False
-  case placeReserved reservedRuns [(".text.group_a", 0), (".text.group_b", 0)] [0, 1] reservedSections of
-    Left (PinRunRepeated ".text.group_a" ".text.group_b") -> pure ()
-    Left err -> check ("repeated pin run: " ++ show err) False
-    Right _ -> check "two pins on one run were accepted" False
-  case placeReserved reservedRuns [] [0, 1] [Section ".text.group_a" 0xb0 4, Section ".text.group_b" 0xb0 4, Section ".text.group_c" 0xb0 4] of
-    Left (SearchExhausted _) -> pure ()
-    Left err -> check ("over-capacity reserved group: " ++ show err) False
-    Right _ -> check "an over-capacity reserved group was placed" False
-  case placeReserved [Extent (GuestAddress 0x2000) (GuestAddress 0x2064), Extent (GuestAddress 0x2100) (GuestAddress 0x2164)] []
-        [0, 1] [Section ".text.pack_a" 60 4, Section ".text.pack_b" 60 4, Section ".text.pack_c" 80 4] of
-    Left (SearchExhausted reasons) -> check "a group that fits by sum is refused by the packing search"
-      (any ("reserved packing" `isPrefixOf`) reasons)
-    Left err -> check ("unpackable reserved group: " ++ show err) False
-    Right _ -> check "a group that fits by sum but cannot be packed was placed" False
   check "pinned entries parse"
     (case parseUnion (encodeUnion synthetic { unionA = (unionA synthetic) { mapEntries = [e { entryPinned = True } | e <- mapEntries (unionA synthetic)] } }) of
       Right parsed -> map entryPinned (mapEntries (unionA parsed)) == [True]

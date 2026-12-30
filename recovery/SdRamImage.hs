@@ -9,6 +9,7 @@ module SdRamImage
   , MarkerStub, readMarkerStub, Mechanism (..)
   , PatchPurpose (..), Patch (..), Source (..), PlacementName (..), Placement (..), BankRecord (..), bankRecord, SdRamImage (..)
   , composeSdRamImage, renderImage, powerHoldSystemConfig, byteDifferences
+  , FailureRoutine, failureRoutine, RecordFailure (..), failurePatches, forcedFailurePatch, addFailureCodes, admitStockRecord, admitReviewedRoutine
   , CodeRange (..), RangeDifference (..), parseFunctionRanges, bankCodeRange, parseWritableSections, codeDifferences
   ) where
 
@@ -16,6 +17,7 @@ import Control.Exception (bracket_)
 import Control.Monad (forM, forM_, unless, when)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as BC
+import Data.Bits (shiftR, (.&.), (.|.))
 import Data.List (sortOn)
 import Data.Word (Word8, Word32)
 import Numeric (readHex)
@@ -150,7 +152,12 @@ data Mechanism = Production | FujiModComparison MarkerStub
 data PatchPurpose
   = SkipLoaderACopy | SkipLoaderBCopy | SkipImage4Decode | SkipSectionTableRead | PreloadedFlag
   | GreenLampLow | MarkerResetLiteral | SkipImage5StagingRead
+  | ReportFailure RecordFailure | ForceFailure RecordFailure
   deriving (Eq, Show)
+
+-- | The stock first record's failure branches, in blink-count order.
+data RecordFailure = NandSetup | BlockScan | Trailer | ImageStep | PeerMissing
+  deriving (Eq, Show, Enum, Bounded)
 
 data Patch = Patch
   { patchAddress :: Word32
@@ -183,6 +190,68 @@ image4Patches = [Patch 0x6a97e8 0xebfffdcb movR0Zero SkipImage5StagingRead]
 
 tablePatches :: [Patch]
 tablePatches = [Patch 0x61c008 0 1 PreloadedFlag]
+
+-- | `//replacement/record_failure:record-failure.bin`, linked at 'failureRoutineBase'.
+newtype FailureRoutine = FailureRoutine B.ByteString
+
+failureRoutineBase, failureRoutineLimit :: Word32
+failureRoutineBase = 0x6000
+failureRoutineLimit = 0x7000
+
+failureRoutine :: B.ByteString -> Either String FailureRoutine
+failureRoutine bytes
+  | B.length bytes < 24 || B.length bytes `mod` 4 /= 0 || B.length bytes > fromIntegral (failureRoutineLimit - failureRoutineBase) = Left "failure routine is not a linked image of 24 to 4096 bytes"
+  | any ((/= 0xea) . (`shiftR` 24) . U.word32At bytes) [0,4,8,12,20] || U.word32At bytes 16 `shiftR` 24 /= 0xeb = Left "failure routine lacks its entry table"
+  | otherwise = Right (FailureRoutine bytes)
+
+-- | An ARM branch at `site` to `target`; `opcode` holds the condition and link bits.
+branchWord :: Word32 -> Word32 -> Word32 -> Word32
+branchWord opcode site target = opcode .|. (((target - site - 8) `shiftR` 2) .&. 0xffffff)
+
+-- | The four calls of the pad and power-hold release `0x1de8`, and the back-edge of the unbounded wait for core 1.
+failurePatches :: [Patch]
+failurePatches =
+  [ patch 0x1f14 0xebffffb3 0xea000000 NandSetup
+  , patch 0x1f54 0xebffffa3 0xea000000 BlockScan
+  , patch 0x1f8c 0xebffff95 0xea000000 Trailer
+  , patch 0x1fd4 0xebffff83 0xea000000 ImageStep
+  , patch 0x2028 0x0afffff8 0x0a000000 PeerMissing
+  ]
+  where patch site before opcode failure = Patch site before (branchWord opcode site (failureRoutineBase + 4 * fromIntegral (fromEnum failure))) (ReportFailure failure)
+
+-- | Makes the record take `failure`'s branch: the test before each call falls through, or core 1 (record 2, at
+-- `0x10000`) never clears `0x40020004`.
+forcedFailurePatch :: RecordFailure -> Patch
+forcedFailurePatch failure = case failure of
+  NandSetup -> skip 0x1f10 0x0a000001
+  BlockScan -> skip 0x1f50 0x0a000001
+  Trailer -> skip 0x1f88 0x1a000009
+  ImageStep -> skip 0x1fd0 0x0a000001
+  PeerMissing -> skip 0x11f4c 0xe5832004
+  where skip site before = Patch site before nop (ForceFailure failure)
+
+-- | Requires `[0,0x40000)` to be the reviewed stock record under 'recordPatches' alone.
+admitStockRecord :: B.ByteString -> IO ()
+admitStockRecord image = do
+  digest <- H.sha256 =<< applyPatches 0 [patch { patchBefore = patchAfter patch, patchAfter = patchBefore patch } | patch <- recordPatches] (B.take 0x40000 image)
+  H.ensure (digest == stockRecordSha256) "the parent's boot records differ from the stock records with the SD patches"
+
+-- | SHA-256 of the reviewed `//replacement/record_failure:record-failure.bin`.
+failureRoutineSha256 :: String
+failureRoutineSha256 = "ef9e25f412c3a1204066a78536f7b28806b82e10b2f93cb9b04fd0e3180fddfb"
+
+admitReviewedRoutine :: B.ByteString -> IO ()
+admitReviewedRoutine bytes = do
+  digest <- H.sha256 bytes
+  H.ensure (digest == failureRoutineSha256) "the failure routine is not the reviewed record-failure.bin"
+
+-- | Places the routine in erased record space and points the record's failure branches at it.
+addFailureCodes :: FailureRoutine -> Maybe RecordFailure -> B.ByteString -> IO B.ByteString
+addFailureCodes (FailureRoutine routine) forced image = do
+  let (before,rest) = B.splitAt (fromIntegral failureRoutineBase) image
+      (space,after) = B.splitAt (fromIntegral (failureRoutineLimit - failureRoutineBase)) rest
+  H.ensure (B.length space == fromIntegral (failureRoutineLimit - failureRoutineBase) && B.all (== 0xff) space) "the failure routine's space is not erased"
+  applyPatches 0 (failurePatches ++ maybe [] (pure . forcedFailurePatch) forced) (B.concat [before, routine, B.drop (B.length routine) space, after])
 
 data Source = OfficialSource | InputSource | FujiModSource deriving (Eq, Show)
 
@@ -364,7 +433,7 @@ bankCodeRange image writable
   where base = fromIntegral L.imageBase
 
 -- | The start addresses of the allocated writable sections (flag `W`, nonzero address) in `llvm-readelf -S` text,
--- the bank's `saclac-image.sections`.
+-- the bank ELF's sections.
 parseWritableSections :: B.ByteString -> Either String [Word32]
 parseWritableSections text = fmap concat $ forM rows $ \fields -> case fields of
   _name : kind : address : _offset : _size : _entry : flags : _ | 'W' `elem` flags, kind /= "NULL" -> case readHex address of

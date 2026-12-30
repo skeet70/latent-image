@@ -1,3 +1,4 @@
+require_version: ">=2.3.0"
 inputs:
   nixpkgs:
     url: github:cachix/devenv-nixpkgs/rolling

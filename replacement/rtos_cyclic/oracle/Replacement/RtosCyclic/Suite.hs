@@ -22,13 +22,14 @@ import Data.Word (Word32, Word8)
 import Emulation.CachedNativeBatch (BatchReuse, cachedObservedBatch)
 import Emulation.NativeObservation
 import Emulation.OwnedCase
+import qualified Replacement.RtosPlatform.Aggregate as Agg
 import Replacement.RtosOwnFirst.Regions (Domain (..), domainLabel)
 import Replacement.RtosCyclic.Layout
 import System.FilePath ((</>))
 
 data Image = Image { imageBase :: Word32, imageBytes :: B.ByteString }
 
--- | `Staged` is a staged K8 FFBOOT's loader A below the count word, its K8 bank body and the declared K8 and K1
+-- | `Staged` is a staged K8 FFBOOT's loader below its count word, its K8 bank body and the declared K8 and K1
 -- functions: the owned role runs the whole loader (K1's timer, K7a and the K8 entries in place) and keeps stock
 -- behaviour except where `stagedCases` names a difference.
 data OwnedInput
@@ -883,7 +884,9 @@ caseFor facts domain role stockImage ownedInput one =
         [ mkRegion (RegionId "staged-loader") (GuestAddress (fromIntegral loaderBase)) (fromIntegral (B.length loader)) ReadExecute loader
         , mkRegion (RegionId "staged-bank") (GuestAddress (fromIntegral bankBase)) (fromIntegral (B.length bank)) ReadExecute bank
         , mkRegion (RegionId "progress-pages") (GuestAddress (fromIntegral pageBase)) (fromIntegral pageBytes) ReadWrite
-            (B.replicate (fromIntegral pageBytes) 0) ]
+            (B.replicate (fromIntegral pageBytes) 0)
+        , mkRegion (RegionId "domain-b-progress") (GuestAddress (fromIntegral (fst Agg.domainBPages))) (fromIntegral (snd Agg.domainBPages)) ReadWrite
+            (B.replicate (fromIntegral (snd Agg.domainBPages)) 0) ]
       _ ->
         [ mkRegion (RegionId "code") (GuestAddress (fromIntegral codeBase)) (fromIntegral (B.length codeBytes)) ReadExecute codeBytes
         , mkRegion (RegionId "timer") (GuestAddress (fromIntegral timerBase)) (fromIntegral (B.length timerBytes)) ReadExecute timerBytes

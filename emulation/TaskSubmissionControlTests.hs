@@ -63,7 +63,7 @@ check cohort selected (ObservationDirectory directory) = do
 
 main :: IO ()
 main = do
-  arguments <- getArgs
+  arguments <- getArgs >>= H.callerPaths
   case arguments of
     [unlocked,peer,unlock] -> checkReleases Standalone unlocked peer unlock
     [unlocked,peer,unlock,joinedUnlocked,joinedPeer,joinedUnlock] -> do

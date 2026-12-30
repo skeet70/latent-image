@@ -22,12 +22,13 @@ import System.IO (hClose, openTempFile)
 import System.Posix.Files (setFileMode)
 import System.Process (CreateProcess (..), proc, readCreateProcessWithExitCode)
 
-data Route = RamPushVolatile | UsbToggle deriving (Show)
+data Route = RamPushVolatile | UsbToggle | Updater deriving (Show)
 
 routeNames :: Route -> (String, String)
 routeNames route = case route of
   RamPushVolatile -> ("fujimod-ram-push-volatile", "ram-push-volatile")
   UsbToggle -> ("fujimod-usb-toggle-emu", "usb-toggle-emu")
+  Updater -> ("fujimod-updater-f7-rc0-toggle", "updater-f7-rc0-toggle")
 
 data RecordedExit = MissingExit | NullExit | RecordedExit ExitCode deriving (Show)
 data Qualification = QualifiedOutcome | MissingOutcome | ControlReceipt | UnknownOutcome | RefusedOutcome
@@ -99,9 +100,31 @@ verify tool route evidence source parity qualification = withWorkspace $ \root -
         MissingExit -> []
         NullExit -> ["exit_code" .= (Nothing :: Maybe Int)]
         RecordedExit code -> ["exit_code" .= case code of ExitSuccess -> 0 :: Int; ExitFailure n -> n]
-      seed directory fixtureParity fixtureQualification = do
+      seed directory side fixtureParity fixtureQualification = do
         createDirectoryIfMissing True directory
         case route of
+          Updater -> do
+            let nand = case fixtureParity of
+                  EqualReceipts -> String "7da7fb61"
+                  DifferentReceipts -> String "2814b76f"
+                hit engineFields = object (["address" .= String "0xdb932c", "core" .= (0 :: Int)] ++ engineFields)
+                engine = case side of
+                  CounterpartSide ->
+                    [ "scope" .= String "retained engine"
+                    , "updater" .= object
+                        [ "hits" .= [hit ["instructions" .= (10 :: Int), "registers" .= object ["r0" .= String "0x18", "lr" .= String "0xdb9318"]]]
+                        , "nand_at_idle" .= object ["dma" .= (1 :: Int)] ] ]
+                  CandidateSide ->
+                    [ "engine" .= String "fujimod", "scope" .= String "fujimod engine"
+                    , "updater" .= object
+                        [ "hits" .= [hit [ "instructions" .= (9 :: Int), "registers" .= object ["r0" .= String "0x18"]
+                                         , "lr" .= String "0xdb9318", "site" .= String "whole-area-commit", "tick" .= (5 :: Int) ]]
+                        , "instructions" .= (9 :: Int), "seconds" .= (1 :: Int) ] ]
+            jsonFile (directory </> "receipt.json") (object
+              ([ "schema" .= (1 :: Int)
+               , "exported_nand" .= object ["path" .= (directory </> "updated.nand"), "sha256" .= nand]
+               , "expectations" .= [object ["name" .= String "flag word & 3 == 3", "observed" .= String "0x3", "passed" .= True]]
+               ] ++ engine))
           RamPushVolatile -> do
             let parityValue = case fixtureParity of EqualReceipts -> 1 :: Int; DifferentReceipts -> 2
                 value = parityValue
@@ -201,8 +224,8 @@ verify tool route evidence source parity qualification = withWorkspace $ \root -
         _ -> if side == CounterpartSide
           then case qualification of SegmentedQualified -> SegmentedQualified; SegmentedMenuDiffers -> SegmentedQualified; SegmentedObservationDiffers -> SegmentedQualified; _ -> QualifiedOutcome
           else qualification
-  seed (receipt counterpart) EqualReceipts (effective CounterpartSide)
-  seed (receipt candidate) parity (effective CandidateSide)
+  seed (receipt counterpart) CounterpartSide EqualReceipts (effective CounterpartSide)
+  seed (receipt candidate) CandidateSide parity (effective CandidateSide)
   let counterpartExit = case qualification of
         CounterpartFailedCommand -> ["exit_code" .= (1 :: Int)]
         _ -> ["exit_code" .= (0 :: Int)]
@@ -1420,6 +1443,10 @@ main = do
   expect UsbToggle MissingExit EarlierRun EqualReceipts qualified Failed
   expect UsbToggle (RecordedExit (ExitFailure 1)) EarlierRun EqualReceipts qualified Passed
   expect UsbToggle (RecordedExit (ExitFailure 1)) EarlierRun DifferentReceipts qualified Failed
+  expect Updater (RecordedExit ExitSuccess) EarlierRun EqualReceipts qualified Passed
+  expect Updater (RecordedExit ExitSuccess) EarlierRun DifferentReceipts qualified Failed
+  expect Updater (RecordedExit (ExitFailure 1)) EarlierRun EqualReceipts qualified Failed
+  expect Updater MissingExit EarlierRun EqualReceipts qualified Failed
   slotChecks tool
   storageChecks tool
 

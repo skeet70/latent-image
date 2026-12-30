@@ -50,6 +50,17 @@ pub fn count(block: Block, row: u32, shift: u32, mask: u32, tally: u32, id: u32)
     }
 }
 
+/// Adds one to the tally word at bank address `at`, outside the domain blocks, recording `id` as its last id.
+#[cfg(feature = "domain-b")]
+#[inline(always)]
+pub fn tally_at(at: u32, id: u32) {
+    let word = (page::ALIAS | at) as *mut u32;
+    unsafe {
+        let total = read_volatile(word) & 0xffff;
+        write_volatile(word, (total + (total != 0xffff) as u32) | id << 16);
+    }
+}
+
 /// Appends channel `slot` to the domain's first four dropping channels.
 #[inline(always)]
 #[link_section = ".text.queue_progress_count"]
