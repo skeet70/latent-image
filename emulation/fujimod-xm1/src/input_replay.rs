@@ -1,7 +1,7 @@
 //! Runs stock's key and dial driver and, given a link, the owned one over written cases and a `scanout-pair` recording:
 //! every register read, posted code, service call and critical section must be stock's, in order.
 //! `faults` breaks one word at a time of the link, or of stock where there is no link.
-use fujimod_emulator_cpu::{Cpu, Hook, HookRange, Mmio, Model, Register, Run, arm, memory::Backing};
+use fujimod_emulator_cpu::{Cpu, Exit, Hook, HookRange, Mmio, Model, Register, Run, arm, memory::Backing};
 use fujimod_emulator_cpu_unicorn::Library;
 use fujimod_xm1::bridge::{read, sha256, write};
 use serde::{Deserialize, Serialize};
@@ -341,10 +341,10 @@ impl Guest {
     }
 
     /// Runs the code at `entry` to its return, or to the instruction that waits for an interrupt.
-    fn execute(&mut self, entry: u32) -> Result<()> {
-        let exit = self.cpu.run(Run { begin: u64::from(entry), until: None, watchdog_us: 10_000_000, instructions: Some(400_000) });
+    fn execute(&mut self, entry: u32) -> Result<Exit> {
+        let exit = self.cpu.run(Run { begin: u64::from(entry), until: None, watchdog_us: 0, instructions: Some(400_000) });
         if let Some(failure) = self.state.get_mut().failure.take() { return Err(failure); }
-        exit.map(drop).map_err(|error| error.to_string())
+        exit.map_err(|error| error.to_string())
     }
     fn serve(&mut self, pad: u32) -> Result<bool> {
         let Some((_, handler)) = self.state.get_mut().attached.get(&pad).copied() else { return Ok(false) };
@@ -403,10 +403,10 @@ impl Guest {
             for (index, value) in arguments.into_iter().enumerate() { set(cpu, arm::CORE[index], value)?; }
             set(cpu, arm::CORE[13], STACK)?;
             set(cpu, arm::CORE[14], END)?;
-            self.execute(entry)?;
+            let exit = self.execute(entry)?;
             let at = get(&*self.cpu, arm::PC)?;
             if at != END {
-                let Some(interruption) = interruption else { return Err(format!("stops at {at:#x}")) };
+                let Some(interruption) = interruption else { return Err(format!("stops at {at:#x}: {exit:?}")) };
                 interrupted = true;
                 self.interrupt(interruption)?;
             }
