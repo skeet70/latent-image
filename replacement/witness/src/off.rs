@@ -326,8 +326,14 @@ pub fn tick<B: Bus>(bus: &mut B, form: &Form) -> Option<Cause> {
             if shot & state::SEEN_BIT != 0 && motor_a & 0x0006 == 0 && over {
                 bus.store32(shutter, 0);
             }
-            if watch & state::ARMED_BIT != 0 && due(watch, tick) {
+        }
+        if watch & state::ARMED_BIT != 0 && due(watch, tick) {
+            if !a && !b {
                 bus.store32(reset, 0);
+            } else if due(watch, tick.wrapping_sub(state::RESET_GRACE_TICKS)) {
+                bus.store32(reset, 0);
+                let seen = bus.load32(STATE + state::SWITCH_OFF);
+                bus.store32(STATE + state::SWITCH_OFF, seen | state::RESET_LATE_BIT);
             }
         }
         // A reset arms at every start, and no body has shown yet that the level registers read back.
@@ -413,7 +419,7 @@ fn still_powered<B: Bus>(bus: &mut B, tick: u32, armed: bool) -> bool {
     let begun = bus.load32(SCREEN_STATE) == SCREEN_SWITCHING_OFF;
     if begun != (seen & state::BEGUN_BIT != 0) {
         let calls = bus.load32(guard_progress::ALIAS | guard_progress::BACKUP_REQUESTS) & 0xffff;
-        seen = seen & (state::RELEASED_BIT | state::LOW_BIT | state::HELD_BIT) | if begun { state::BEGUN_BIT | calls } else { 0 };
+        seen = seen & !(state::BEGUN_BIT | 0xffff) | if begun { state::BEGUN_BIT | calls } else { 0 };
     }
     if seen != before {
         bus.store32(STATE + state::SWITCH_OFF, seen);

@@ -874,7 +874,7 @@ pub mod switch_off_progress {
     pub const CHARGER: u32 = 2;
     pub const CLEANING: u32 = 3;
     /// The shutter motors' reset at the start of live view. From its tick on, core 0's tick clears the word once both motors
-    /// stand. A later attempt stores a new tick over it.
+    /// stand, and `RESET_GRACE_TICKS` later in any case. A later attempt stores a new tick over it.
     pub const MOTOR_RESET: u32 = 4;
     pub const CLASSES: u32 = 5;
     pub const ARMED_BIT: u32 = 1 << 31;
@@ -887,6 +887,8 @@ pub mod switch_off_progress {
     pub const LENS_DRIVE_TICKS: u32 = 300;
     /// From each `0x3f26` and `0x3f27`.
     pub const RESET_WATCH_TICKS: u32 = 300;
+    /// Stock's three attempts take 2.3 s in the emulator.
+    pub const RESET_GRACE_TICKS: u32 = 300;
     /// One motor's run in a shot. A placeholder for the emulator until ST1 has measured it. A run in a reset has no limit.
     pub const SHOT_DRIVE_TICKS: u32 = 45;
     /// The core that switches off, plus one, from `OWNER_SHIFT`, and its step below; 0 before.
@@ -904,6 +906,8 @@ pub mod switch_off_progress {
     /// The known outputs have been driven low after that release.
     pub const LOW_BIT: u32 = 1 << 29;
     pub const HELD_BIT: u32 = 1 << 28;
+    /// A reset's word was cleared by time, with a motor's pins still reading unequal.
+    pub const RESET_LATE_BIT: u32 = 1 << 27;
     /// `off::Cause`, and from `FAULTED_SHIFT` a bit per step that faulted.
     pub const CAUSE: u32 = 0x1c;
     pub const FAULTED_SHIFT: u32 = 8;

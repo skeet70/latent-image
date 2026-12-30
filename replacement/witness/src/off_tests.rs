@@ -220,6 +220,7 @@ fn the_motors_reset_is_watched_until_its_tick_and_then_until_they_stand() {
     machine.put(MOTOR_A_LEVELS, 0x0006);
     assert_eq!(off::tick(&mut machine, form), None);
     assert_eq!(machine.get(word), 0);
+    assert_eq!(machine.get(STATE + state::SWITCH_OFF) & state::RESET_LATE_BIT, 0);
     machine.put(word, 5);
     assert_eq!(off::tick(&mut machine, form), Some(Cause::Deadline), "a damaged word");
 }
@@ -474,8 +475,18 @@ fn levels_that_never_look_equal_do_not_stop_a_start() {
         for _ in 0..2000 {
             machine.advance_tick(false);
             assert_eq!(off::tick(&mut machine, form), None, "{levels:#x}");
+            assert_eq!(machine.get(arm(state::MOTOR_RESET)) != 0, machine.get(TICK_CELL) < 1600);
         }
         assert_eq!(machine.get(STATE + state::UNEQUAL_TICKS), 2000 << 16 | 2000);
+        assert_ne!(machine.get(STATE + state::SWITCH_OFF) & state::RESET_LATE_BIT, 0);
+        machine.put(off::SCREEN_STATE, off::SCREEN_SWITCHING_OFF);
+        machine.put(POWER_HOLD, 0);
+        let ticks = (1..400).find(|_| {
+            machine.advance_tick(false);
+            off::tick(&mut machine, form) == Some(Cause::StillPowered)
+        });
+        assert_eq!(ticks, Some(201), "a camera still powered says so on such a body too");
+        assert_ne!(machine.get(STATE + state::SWITCH_OFF) & state::RESET_LATE_BIT, 0);
     }
 }
 
