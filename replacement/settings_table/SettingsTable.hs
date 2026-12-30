@@ -8,8 +8,8 @@
 -- case of stock's commit `0xd4fc74` that sets it, null where a dial or an arrow does; `live` is the cell the commit
 -- writes for the running camera. `kept` is false where stock resets the property at every start.
 --
--- White balance `custom` uses the gains last measured, twelve bytes at `0x128` of the settings image (`0x631938`), which
--- are no property and have no row.
+-- White balance `custom` is left out until its gains are kept: twelve bytes at `0x128` of the settings image (`0x631938`),
+-- which are no property. `0x1c6` has no row; it is only a companion.
 module SettingsTable
   ( Table (..), Setting (..), Field (..), Choice (..), Values (..), Companion (..)
   , parseTable, render, checkImage

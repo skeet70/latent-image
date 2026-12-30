@@ -438,6 +438,8 @@ struct FakeCard {
     unreadable: Option<(Unit, u32)>,
     refuses_writes: bool,
     loses_writes: bool,
+    /// These reads, counted from the next one, pass without moving anything.
+    empty_reads: core::ops::Range<usize>,
 }
 
 /// The tag at the end of one of our sectors, from the format's description.
@@ -503,6 +505,7 @@ impl FakeCard {
             unreadable: None,
             refuses_writes: false,
             loses_writes: false,
+            empty_reads: 0..0,
         };
         for unit in UNITS {
             card.put(unit.first(), &slot_of(&empty(number), number, unit));
@@ -552,6 +555,11 @@ impl Card for Reader<'_> {
     fn read(&mut self, first: Sector, count: usize) -> bool {
         let mut card = self.card.borrow_mut();
         card.transferred();
+        let empty = card.empty_reads.contains(&0);
+        card.empty_reads = card.empty_reads.start.saturating_sub(1)..card.empty_reads.end.saturating_sub(1);
+        if empty {
+            return true;
+        }
         for at in 0..count {
             self.page[at * 512..][..512].copy_from_slice(&card.sector(Sector(first.0 + at as u32)));
         }
@@ -1176,6 +1184,68 @@ fn an_exposure_or_a_clip_of_any_length_gives_no_sign() {
         }
         assert_eq!((sign(&camera, 55_999), sign(&camera, 56_000)), (None, Some(NotKept::Overdue)));
     }
+}
+
+#[test]
+fn a_capture_hold_that_is_never_lifted_gives_the_sign_after_an_hour() {
+    let hold = Busy { pictures_open: true, ..FREE };
+    let mut camera = Camera::with_empty_card();
+    let sign = |camera: &Camera, at: u32| camera.store.not_kept(&camera.notes, later(at));
+    for start in [0, 1_000_000] {
+        camera.notes.setting(&TABLE, note(FILM, 5), Urgency::Now, later(start)).unwrap();
+        for at in (0..365_000).step_by(1000) {
+            assert!(camera.store.begin(&mut camera.notes, hold, later(start + at), false).is_none());
+            assert_eq!(sign(&camera, start + at), None);
+        }
+        assert!(camera.store.begin(&mut camera.notes, hold, later(start + 365_000), false).is_none());
+        assert_eq!(sign(&camera, start + 365_000), Some(NotKept::Overdue));
+        assert!(camera.tick(later(start + 370_000)));
+    }
+}
+
+#[test]
+fn a_refused_request_is_tried_again_without_a_sign_or_a_count() {
+    let mut camera = Camera::with_empty_card();
+    camera.notes.setting(&TABLE, note(FILM, 5), Urgency::Now, START).unwrap();
+    for round in 0..4 {
+        let at = later(round * 1000);
+        assert!(camera.store.begin(&mut camera.notes, FREE, at, false).is_some());
+        camera.store.finished(&mut camera.notes, Err(MediumError::Busy), at);
+        assert_eq!(camera.store.not_kept(&camera.notes, at), None);
+        assert!(camera.store.writes());
+    }
+    assert!(camera.tick(later(4000)));
+}
+
+#[test]
+fn the_numbers_of_the_reasons_stay() {
+    use NotKept::*;
+    let reasons = [Unread, NoArea, OtherBody, NewerFormat, Broken, OtherCard, Damaged, Locked, Absent, Exhausted, TooLong, Failing, Overdue, TooLate];
+    assert!(reasons.into_iter().zip(1..).all(|(reason, number)| reason as u8 == number));
+}
+
+/// Stock's driver answers so after four failed tries.
+#[test]
+fn a_read_that_moved_nothing_counts_as_failed_wherever_it_happens() {
+    for at in 0..5 {
+        let card = used();
+        let mut session = Session::on(&card);
+        card.borrow_mut().attaches = 0;
+        card.borrow_mut().empty_reads = at..at + 1;
+        assert_eq!(session.change(6, START), Some(Err(MediumError::Failed)), "read {at}");
+        assert_eq!(card.borrow().attaches, 1);
+        assert_eq!(session.tick(later(1000)), Some(Ok(())));
+        assert_eq!(Session::on(&card).film(), Some(6));
+    }
+    // A lost write whose read-back fails too.
+    let card = used();
+    let mut session = Session::on(&card);
+    card.borrow_mut().loses_writes = true;
+    card.borrow_mut().empty_reads = 4..5;
+    assert_eq!(session.change(6, START), Some(Err(MediumError::Failed)));
+    let card = used();
+    card.borrow_mut().empty_reads = 0..8;
+    assert_eq!(Session::on(&card).not_kept(), Some(NotKept::Unread));
 }
 
 #[test]

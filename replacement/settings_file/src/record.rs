@@ -263,6 +263,16 @@ impl<'a> Slot<'a> {
     }
 }
 
+/// A whole record's CRC, which tells it from every other one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecordCrc(u32);
+
+impl RecordCrc {
+    pub(crate) fn of(record: &Record) -> Self {
+        Self(u32_at(record, CRC_AT))
+    }
+}
+
 pub fn card_of(record: &Record) -> CardNumber {
     let mut card = [0; 8];
     card.copy_from_slice(&record[at::CARD..at::BODY]);
@@ -270,9 +280,9 @@ pub fn card_of(record: &Record) -> CardNumber {
 }
 
 /// Whether `other`, the record beside `held`, may be replaced: a cut one, or one of our format and body that is not
-/// newer than `held`.
-pub fn may_follow(held: &Record, other: &Record) -> bool {
-    if u32_at(other, CRC_AT) != crc32(&[&other[..CRC_AT]]) {
+/// newer than `held`, or the one with the CRC `tried`.
+pub fn may_follow(held: &Record, other: &Record, tried: Option<RecordCrc>) -> bool {
+    if u32_at(other, CRC_AT) != crc32(&[&other[..CRC_AT]]) || tried == Some(RecordCrc::of(other)) {
         return true;
     }
     let owner = &other[at::BODY..at::RESERVED];

@@ -1,13 +1,15 @@
 //! The two slots: which one holds, which one is written next, and when nothing may be written.
 
 use crate::notes::{Notes, Stamp, Tick};
-use crate::record::{build, card_of, BodyIdentity, BuildId, Fault, Generation, Header, Record, Side, Slot, RECORD_BYTES};
+use crate::record::{build, card_of, BodyIdentity, BuildId, Fault, Generation, Header, Record, RecordCrc, Side, Slot, RECORD_BYTES};
 
 /// Why the settings are not being kept.
+/// The screens show the numbers' texts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
 pub enum NotKept {
     /// No candidates were read, or a slot could not be.
-    Unread,
+    Unread = 1,
     NoArea,
     OtherBody,
     NewerFormat,
@@ -22,8 +24,10 @@ pub enum NotKept {
     TooLong,
     /// The last try to read or write failed.
     Failing,
-    /// A change has been due for a minute, with no key pressed and nothing being taken.
+    /// No change for a minute, one is due, and nothing is being taken or a capture has lasted for an hour.
     Overdue,
+    /// The candidates were read after the camera had started with its own settings.
+    TooLate,
 }
 
 /// Why a medium did not do what was asked.
@@ -35,6 +39,8 @@ pub enum MediumError {
     NotOurs,
     Damaged,
     Failed,
+    /// Nothing was tried, because something else used the card.
+    Busy,
 }
 
 /// What the medium found in a slot at a start.
@@ -97,8 +103,11 @@ pub struct Replace<'a> {
     pub side: Side,
     pub record: &'a Record,
     pub over: Held<'a>,
+    /// An earlier try that failed, which can stand in the slot all the same.
+    pub tried: Option<RecordCrc>,
 }
 
+/// A start makes a new one, and new `Notes` with it: notes of an earlier start would reach another card.
 pub struct Store {
     held: Record,
     draft: Record,
@@ -108,6 +117,7 @@ pub struct Store {
     failed_writes: u8,
     failed_looks: u8,
     obstacle: Option<Obstacle>,
+    tried: Option<RecordCrc>,
 }
 
 const FAILURES_ALLOWED: u8 = 2;
@@ -123,6 +133,7 @@ impl Store {
             failed_writes: 0,
             failed_looks: 0,
             obstacle: None,
+            tried: None,
         }
     }
 
@@ -156,7 +167,7 @@ impl Store {
             Ok(_) => Err(NotKept::Unread),
             Err(MediumError::NotOurs) => Err(NotKept::NoArea),
             Err(MediumError::Absent) => Err(NotKept::Absent),
-            Err(MediumError::Locked | MediumError::Damaged | MediumError::Failed) => Err(NotKept::Unread),
+            Err(MediumError::Locked | MediumError::Damaged | MediumError::Failed | MediumError::Busy) => Err(NotKept::Unread),
         };
         self.state = match chosen {
             Ok((side, state)) => {
@@ -228,6 +239,7 @@ impl Store {
             return;
         };
         self.obstacle = Some(match error {
+            MediumError::Busy => return,
             MediumError::NotOurs => return self.card_out(),
             MediumError::Locked => Obstacle::Passing(NotKept::Locked),
             MediumError::Absent => Obstacle::Passing(NotKept::Absent),
@@ -239,9 +251,7 @@ impl Store {
 
     /// Builds the next slot over the one that holds. `None` while nothing is due, something is in the way or nothing is kept.
     pub fn begin<const N: usize>(&mut self, notes: &mut Notes<N>, busy: Busy, now: Tick, power_off: bool) -> Option<Replace<'_>> {
-        if busy.capturing() {
-            notes.capturing(now);
-        }
+        notes.capturing(busy.capturing(), now);
         let State::Open { winner, generation: previous } = self.state else { return None };
         if self.obstacle == Some(Obstacle::Failing) || busy.any() || !(notes.due(now) || power_off && notes.any()) {
             return None;
@@ -259,7 +269,18 @@ impl Store {
         }
         let target = winner.other();
         self.state = State::Writing { target, generation, previous, stamp: notes.stamp() };
-        Some(Replace { side: target, record: &self.draft, over: Held { side: winner, record: &self.held } })
+        self.replacing()
+    }
+
+    /// What `begin` asked for, until `finished`.
+    pub fn replacing(&self) -> Option<Replace<'_>> {
+        let State::Writing { target, .. } = self.state else { return None };
+        Some(Replace { side: target, record: &self.draft, over: Held { side: target.other(), record: &self.held }, tried: self.tried })
+    }
+
+    /// Whether a change can still reach the card before the next start.
+    pub fn writes(&self) -> bool {
+        matches!(self.state, State::Open { .. } | State::Writing { .. }) && self.obstacle != Some(Obstacle::Failing)
     }
 
     /// The medium's answer to `begin`: `Ok` when the slot reads back as it was sent. A request that was refused or
@@ -274,6 +295,7 @@ impl Store {
         if answer.is_ok() {
             self.held.copy_from_slice(&self.draft);
             self.failed_writes = 0;
+            self.tried = None;
             self.state = State::Open { winner: target, generation };
             notes.written(stamp);
             return;
@@ -281,6 +303,9 @@ impl Store {
         if answer == Err(MediumError::Damaged) {
             self.state = State::ReadOnly(NotKept::Damaged);
             return;
+        }
+        if answer == Err(MediumError::Failed) {
+            self.tried = Some(RecordCrc::of(&self.draft));
         }
         self.state = State::Open { winner: target.other(), generation: previous };
         notes.try_again(now);
