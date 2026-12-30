@@ -1,5 +1,6 @@
 use crate::descriptor::{Port, Select};
-use crate::port::{address, DmaKind, DmaStatus, Error, Interrupts, Mode, Platform, Refused, Register, Table, Word};
+use crate::port::{address, DmaKind, DmaStatus, Error, Interrupts, Mode, Pause, Platform, Refused, Register, Table, Word};
+use core::arch::asm;
 use core::ptr::{read_volatile, write_volatile};
 
 const FIRST_PORT_SEMAPHORE: u32 = 21;
@@ -35,6 +36,9 @@ impl Platform for Camera {
         unsafe { write_volatile(latch as *mut u32, 0x1_0000 << select.bit | u32::from(high) << select.bit) }
     }
     fn delay(&mut self, microseconds: u8) { unsafe { xm1_serial_spin(u32::from(microseconds)) } }
+    fn pause(&mut self, pause: Pause) {
+        unsafe { asm!("1: subs {rounds}, {rounds}, #1", "bne 1b", rounds = inout(reg) pause.0 => _, options(nomem, nostack)) }
+    }
     fn acquire(&mut self, port: Port) -> Result<(), Refused> { answered(unsafe { xm1_serial_wait(FIRST_PORT_SEMAPHORE + port as u32, FOREVER) }) }
     fn release(&mut self, port: Port) -> Result<(), Refused> { answered(unsafe { xm1_serial_signal(FIRST_PORT_SEMAPHORE + port as u32) }) }
     fn allocate(&mut self, port: Port, handles: &[Word; 4]) -> Result<(), Refused> {

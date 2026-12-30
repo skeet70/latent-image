@@ -35,7 +35,6 @@ const STACK: u32 = 0x60020000;
 const STACK_BYTES: usize = 0x400;
 const FIFO: u32 = 0x0c;
 const ACKNOWLEDGE: u32 = 0x3311;
-const FIFO_RESET: u32 = 0x10000000;
 const NOISE_STACK: u32 = 0xa5a5a5a5;
 const REFUSAL: i32 = -50;
 /// The kernel has semaphores 1 to 97.
@@ -107,7 +106,7 @@ struct State {
     masks: usize,
     instructions: usize,
     /// Each register store with the instructions run before it.
-    stores: Vec<(Access, usize)>,
+    stores: Vec<usize>,
     lowest: u32,
     executed: BTreeSet<u32>,
     failure: Option<String>,
@@ -159,7 +158,7 @@ impl State {
             if recorded != Some(access) { return Err(format!("does {access:x?} where the recording has {recorded:x?}")); }
         }
         self.effects.push(Effect::Device(access));
-        self.stores.push((access, self.instructions));
+        self.stores.push(self.instructions);
         Ok(())
     }
 }
@@ -219,7 +218,8 @@ struct Mutation { address: u32, word: u32 }
 struct Images<'a> { stock: &'a [u8], link: Option<&'a [(u32, Vec<u8>)]> }
 
 struct Seen { result: u32, output: Vec<u32>, state: Vec<u32>, longest_waits: Vec<u32>, effects: Vec<Effect>, instructions: usize, masks: usize, stack: u32,
-    closest_stores: Option<usize>, fifo_reset: Option<usize> }
+    /// The instructions run before each register store.
+    stores: Vec<usize> }
 
 impl Guest {
     /// Stock's driver where the images hold no link.
@@ -304,9 +304,7 @@ impl Guest {
         let longest_waits = table[LONGEST_WAITS].to_vec();
         table[LONGEST_WAITS].fill(0);
         if step.kind == Kind::Open && output[0] != 0x5a5a5a5a { self.handles.push(output[0]); }
-        let gaps = || state.stores.windows(2).map(|pair| (pair[0].0, pair[1].1 - pair[0].1));
-        let (closest_stores, fifo_reset) = (gaps().map(|(_, gap)| gap).min(), gaps().find(|(store, _)| store.address & 0x3f == 8 && store.value & FIFO_RESET != 0).map(|(_, gap)| gap));
-        let seen = Seen { closest_stores, fifo_reset, result: get(cpu, arm::CORE[0])?, output, state: table, longest_waits, effects: std::mem::take(&mut state.effects),
+        let seen = Seen { stores: std::mem::take(&mut state.stores), result: get(cpu, arm::CORE[0])?, output, state: table, longest_waits, effects: std::mem::take(&mut state.effects),
             instructions: state.instructions, masks: state.masks, stack: STACK - state.lowest.min(STACK) };
         if matches!(step.kind, Kind::Stop | Kind::Close) { self.check_waits(&seen.effects, &seen.longest_waits)?; }
         Ok(seen)
@@ -361,9 +359,7 @@ fn record(streams: &mut Streams, device: u32, seen: &Seen) {
 }
 
 #[derive(Default, Serialize)]
-struct Cost { calls: usize, instructions: usize, longest: usize, masks: usize, stack: u32,
-    /// The fewest instructions between two register stores, and between setting and clearing the FIFO reset, without the masks' own.
-    closest_stores: Option<usize>, fifo_reset: Option<usize> }
+struct Cost { calls: usize, instructions: usize, longest: usize, masks: usize, stack: u32 }
 impl Cost {
     fn add(&mut self, seen: &Seen) {
         self.calls += 1;
@@ -371,12 +367,47 @@ impl Cost {
         self.longest = self.longest.max(seen.instructions);
         self.masks += seen.masks;
         self.stack = self.stack.max(seen.stack);
-        let least = |known: Option<usize>, found: Option<usize>| known.into_iter().chain(found).min();
-        self.closest_stores = least(self.closest_stores, seen.closest_stores);
-        self.fifo_reset = least(self.fifo_reset, seen.fifo_reset);
     }
 }
 type Costs = BTreeMap<Kind, Cost>;
+
+/// A register store by its number in its call.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+struct Store { call: Kind, number: usize }
+/// The fewest instructions between two stores, without those of the mask and delay services, and ours' largest shortfall.
+#[derive(Clone, Copy, Serialize)]
+struct Space { from: Store, to: Store, stock: usize, owned: usize, shortfall: usize }
+#[derive(Default, Serialize)]
+struct Spacing { within_calls: Vec<Space>, across_calls: Vec<Space>,
+    /// The last store, with stock's and our instructions since.
+    #[serde(skip)] last: Option<(Store, usize, usize)> }
+impl Spacing {
+    fn note(spaces: &mut Vec<Space>, from: Store, to: Store, stock: usize, owned: usize) {
+        let shortfall = stock.saturating_sub(owned);
+        match spaces.iter_mut().find(|space| space.from == from && space.to == to) {
+            Some(space) => (space.stock, space.owned, space.shortfall) = (space.stock.min(stock), space.owned.min(owned), space.shortfall.max(shortfall)),
+            None => spaces.push(Space { from, to, stock, owned, shortfall }),
+        }
+    }
+    /// The registers' noise decides how long a case's stop polls, so there only a recorded stop is compared.
+    fn add(&mut self, suite: Suite, call: Kind, stock: &Seen, owned: &Seen) {
+        if matches!(suite, Suite::Cases) && call == Kind::Stop { return; }
+        let mut before = None;
+        for (number, (&stock, &owned)) in stock.stores.iter().zip(&owned.stores).enumerate() {
+            let to = Store { call, number };
+            if let Some((from, stock_before, owned_before)) = before.replace((to, stock, owned)) {
+                Self::note(&mut self.within_calls, from, to, stock - stock_before, owned - owned_before);
+            } else if let (Suite::Recording, Some((from, stock_since, owned_since))) = (suite, self.last) {
+                Self::note(&mut self.across_calls, from, to, stock_since + stock, owned_since + owned);
+            }
+        }
+        self.last = match (before, self.last) {
+            (Some((store, stock_at, owned_at)), _) => Some((store, stock.instructions - stock_at, owned.instructions - owned_at)),
+            (None, last) => last.map(|(store, stock_since, owned_since)| (store, stock_since + stock.instructions, owned_since + owned.instructions)),
+        };
+    }
+    fn never_closer(&self) -> bool { self.within_calls.iter().chain(&self.across_calls).all(|space| space.shortfall == 0) }
+}
 
 struct Recorded { step: Step, rows: Vec<Access> }
 
@@ -458,7 +489,7 @@ enum Role { Stock, Owned }
 struct Failure { suite: Suite, index: usize, step: Step, role: Role, what: String }
 #[derive(Default, Serialize)]
 struct Report { image4: String, link: Option<String>, recording: String, transfers: usize, recorded_calls: usize, recorded_accesses: usize, cases: usize,
-    failures: Vec<Failure>, allowed: Allowed, stock: Costs, owned: Costs, longest_waits: Vec<u32>, stock_streams: Streams, owned_streams: Streams, faults: usize, missed: Vec<Mutation>, passed: bool }
+    failures: Vec<Failure>, allowed: Allowed, spacing: Spacing, stock: Costs, owned: Costs, longest_waits: Vec<u32>, stock_streams: Streams, owned_streams: Streams, faults: usize, missed: Vec<Mutation>, passed: bool }
 
 /// The stock role alone answers to the recording where there is no link.
 fn both(guests: &mut (Guest, Option<Guest>), report: &mut Report, suite: Suite, index: usize, step: Step, registers: &dyn Fn() -> Registers, stack: u32, device: Option<u32>) -> bool {
@@ -471,6 +502,7 @@ fn both(guests: &mut (Guest, Option<Guest>), report: &mut Report, suite: Suite, 
         (_, Some(Err(error))) => failed(Role::Owned, error.clone()),
         (Ok(stock), Some(Ok(owned))) => {
             if let Some(what) = difference(step, stock, owned, &mut report.allowed) { failed(Role::Owned, what.into()); }
+            report.spacing.add(suite, step.kind, stock, owned);
             report.owned.entry(step.kind).or_default().add(owned);
             if let Some(device) = device {
                 record(&mut report.owned_streams, device, owned);
@@ -537,7 +569,7 @@ fn missed(images: &Images<'_>, executed: &BTreeSet<u32>, sample: &[Recorded]) ->
     let survives = |mutation: Mutation| -> Result<bool> {
         let mut guests = (Guest::open(&Images { link: None, ..*images }, None)?, Some(Guest::open(images, Some(mutation))?));
         let mut report = Report::default();
-        Ok(cases(&mut guests, &mut report)? && replay(&mut guests, &mut report, sample)?)
+        Ok(cases(&mut guests, &mut report)? && replay(&mut guests, &mut report, sample)? && report.spacing.never_closer())
     };
     let share = faults.len().div_ceil(std::thread::available_parallelism().map_or(1, |count| count.get().min(8))).max(1);
     let missed = std::thread::scope(|scope| {
@@ -595,7 +627,7 @@ fn report() -> Result<bool> {
         let sample = calls.iter().enumerate().filter(|(_, call)| call.step.kind == Kind::Close).nth(7).map_or(calls.len(), |(index, _)| index + 1);
         (report.faults, report.missed) = missed(&images, &executed, &calls[..sample])?;
     }
-    report.passed = replayed && equal;
+    report.passed = replayed && equal && report.spacing.never_closer();
     write(&PathBuf::from(output), &serde_json::to_vec_pretty(&report).map_err(json)?)?;
     Ok(report.passed)
 }

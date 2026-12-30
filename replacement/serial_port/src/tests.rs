@@ -1,5 +1,5 @@
 use crate::descriptor::{Port, Select};
-use crate::port::{DmaKind, DmaStatus, Error, Interrupts, Mode, Platform, Refused, Register, Table, Word};
+use crate::port::{DmaKind, DmaStatus, Error, Interrupts, Mode, Pause, Platform, Refused, Register, Table, Word};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A word on the wire: the chip selects that were low, control, clock and the word.
@@ -45,6 +45,7 @@ impl Platform for Bench {
         if high { self.low.remove(&(select.bank, select.bit)); } else { self.low.insert((select.bank, select.bit)); }
     }
     fn delay(&mut self, _: u8) {}
+    fn pause(&mut self, _: Pause) {}
     fn acquire(&mut self, port: Port) -> Result<(), Refused> { if self.held.insert(port.index()) { Ok(()) } else { Err(Refused) } }
     fn release(&mut self, port: Port) -> Result<(), Refused> { if self.held.remove(&port.index()) { Ok(()) } else { Err(Refused) } }
     fn allocate(&mut self, port: Port, handles: &[Word; 4]) -> Result<(), Refused> {
