@@ -10,8 +10,10 @@ use xm1_settings_file::store::{MediumError, Reading, Store};
 enum Turn {
     /// The media task's, to read the slots.
     Start,
-    /// The first one's that takes it, after `Start` found no card: the media task's at a mount, the settings task's at the
-    /// end of the start. No card is read after that.
+    /// The media task reads the slots.
+    Reading,
+    /// No card was found. The first one's that takes it: the media task's at a mount during the start, or the settings
+    /// task's at its end.
     NoCard,
     /// The media task's, for the write the store has begun.
     Asked,
@@ -43,6 +45,7 @@ pub(crate) struct Shared {
 pub struct Desk {
     turn: AtomicU32,
     shared: UnsafeCell<Shared>,
+    started: AtomicBool,
     card_moved: AtomicBool,
     half_pressed: AtomicBool,
 }
@@ -56,6 +59,7 @@ impl Desk {
         Self {
             turn: AtomicU32::new(Turn::Start as u32),
             shared: UnsafeCell::new(Shared { store, answer: Answer::None }),
+            started: AtomicBool::new(false),
             card_moved: AtomicBool::new(false),
             half_pressed: AtomicBool::new(false),
         }
@@ -92,7 +96,15 @@ impl Desk {
 
     /// The slots are still to be read.
     pub(crate) fn starting(&self) -> bool {
-        self.is(Turn::Start)
+        self.is(Turn::Start) || self.is(Turn::Reading)
+    }
+
+    /// No card that is mounted from now on is read. `asked` says whether the media task has the request to read.
+    pub(crate) fn end_start(&self, asked: bool) {
+        self.started.store(true, Relaxed);
+        if !asked {
+            self.take(Turn::Start, Turn::NoCard);
+        }
     }
 
     /// After each mount and each request. The first one that finds a card has its slots read; a write is carried out only on
@@ -101,7 +113,7 @@ impl Desk {
     /// # Safety
     /// Only the media task calls this.
     pub unsafe fn serve<C: Card>(&self, raw: &mut Raw<C>, event: Event, identity: impl FnOnce() -> (BodyIdentity, BuildId), free: impl Fn() -> bool) -> bool {
-        let reads = self.is(Turn::Start) || self.take(Turn::NoCard, Turn::Start);
+        let reads = self.take(Turn::Start, Turn::Reading) || !self.started.load(Relaxed) && self.take(Turn::NoCard, Turn::Reading);
         if !reads && !(self.is(Turn::Asked) && event == Event::Asked) {
             return false;
         }

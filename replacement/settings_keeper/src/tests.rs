@@ -236,6 +236,26 @@ fn a_card_put_in_after_the_start_is_neither_read_nor_written() {
 }
 
 #[test]
+fn no_mount_after_the_start_is_read_when_the_request_was_refused_or_served_late() {
+    let card = prepared();
+    let mut refused = Session::new(&card);
+    refused.hands.deaf = true;
+    refused.start();
+    refused.mount();
+    refused.step();
+    assert_eq!((refused.hands.applied.len(), refused.hands.sign), (0, Some(NotKept::Unread)));
+
+    card.borrow_mut().present = false;
+    let mut late = Session::new(&card);
+    late.start();
+    assert!(late.media(Event::Asked, true));
+    card.borrow_mut().present = true;
+    assert!(!late.media(Event::Mounted, true));
+    late.step();
+    assert_eq!(late.hands.sign, Some(NotKept::Absent));
+}
+
+#[test]
 fn a_card_mounted_during_the_start_is_read() {
     let card = prepared();
     card.borrow_mut().present = false;

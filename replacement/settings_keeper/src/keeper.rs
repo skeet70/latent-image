@@ -58,6 +58,7 @@ impl<const N: usize> Keeper<N> {
             }
             body.sleep();
         }
+        desk.end_start(asked);
         unsafe { self.step(desk, body) };
         self.started = true;
     }
