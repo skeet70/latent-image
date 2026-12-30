@@ -4,7 +4,7 @@
 use crate::filesystem_catalog::{cluster_sector, Catalog, CatalogError, Drive, Entry, EntryLocation, EntryName, FatTimestamp, MediaPath};
 use crate::filesystem_file_cpu::FileError;
 use crate::filesystem_format::{Cluster, FatKind, FormatError, Layout, Sector};
-use crate::filesystem_permit::{forget_free_count, Card, Cause, Holds, Insertions, Page, Permit, Permitted, ENTRY, FIRST_FILE_SECTOR, SECTOR};
+use crate::filesystem_permit::{forget_free_count, Card, Cause, Holds, Insertions, Page, Permit, Permitted, ENTRY, SECTOR};
 use crate::filesystem_sector::{Holds as Reads, SectorIo, WriteFault};
 use crate::filesystem_tables::{agreed_chain, edit_tables, end_of_chain, entry_in_both, FreeClusters, TableEdit, TableError, TablePages};
 #[cfg(test)]
@@ -20,7 +20,7 @@ pub enum SaveError {
     NoFolder,
     /// The folder has no free place and cannot grow. Another folder can take the picture.
     FolderFull,
-    /// Not a plain 8.3 name in capitals in a folder of `DCIM`, a card that is not FAT, or tables below [`FIRST_FILE_SECTOR`].
+    /// Not a plain 8.3 name in capitals in a folder of `DCIM`, or a card that is not FAT.
     Unsupported,
     Full,
     /// The free space lies in more than [`MAX_RUNS`] pieces.
@@ -108,14 +108,12 @@ impl PictureWriter {
 
     pub fn is_open(&self) -> bool { self.open.is_some() }
 
-    /// `folder` is one of `DCIM` and has to exist. `partner` may exist: the file of the same picture that was saved before.
-    pub fn open(&mut self, card: &mut impl Card, layout: Layout, folder: &str, name: &str, partner: Option<&str>) -> Result<(), SaveError> {
+    /// `insertions` was read before the mount that gave `layout`. `folder` is one of `DCIM` and has to exist. `partner` may exist: the file of the same picture that was saved before.
+    pub fn open(&mut self, card: &mut impl Card, insertions: Insertions, layout: Layout, folder: &str, name: &str, partner: Option<&str>) -> Result<(), SaveError> {
         if card.stop().stopped() { return Err(SaveError::Stopped); }
         if self.open.is_some() { return Err(SaveError::Busy); }
-        if layout.kind == FatKind::ExFat || usize::from(layout.sector_bytes) != SECTOR || layout.fat_start < FIRST_FILE_SECTOR {
-            return Err(SaveError::Unsupported);
-        }
-        let insertions = card.insertions();
+        if layout.kind == FatKind::ExFat || usize::from(layout.sector_bytes) != SECTOR { return Err(SaveError::Unsupported); }
+        if card.insertions() != insertions { return Err(SaveError::CardChanged); }
         let failed = |card: &mut _, error| catalog_error(card, insertions, error);
         self.folder.set(folder).map_err(|error| failed(card, error))?;
         let long = EntryName::parse(name).map_err(|error| failed(card, error))?;
@@ -302,7 +300,8 @@ fn own_folder(card: &mut impl Card, layout: &Layout, insertions: Insertions, fol
     let mut dots = [0; 2 * ENTRY];
     card.read_bytes(start, 0, &mut dots).map_err(|_| SaveError::Read)?;
     for (name, entry, points_to) in [(b".          ", &dots[..ENTRY], first), (b"..         ", &dots[ENTRY..], dcim)] {
-        let cluster = u32::from_le_bytes([entry[26], entry[27], entry[20], entry[21]]);
+        let high = if layout.kind == FatKind::Fat32 { [entry[20], entry[21]] } else { [0; 2] };
+        let cluster = u32::from_le_bytes([entry[26], entry[27], high[0], high[1]]);
         if entry[..11] != *name || cluster != points_to.0 { return Err(SaveError::NeedsCheck); }
     }
     let bytes = u64::from(found.clusters) * u64::from(layout.cluster_sectors) * SECTOR as u64;

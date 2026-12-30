@@ -12,8 +12,6 @@ pub(crate) const ENTRY: usize = 32;
 pub(crate) const ERASED: u8 = 0xe5;
 /// The free count and the next free cluster in FAT32's information sector.
 pub(crate) const HINT: core::ops::Range<usize> = 488..496;
-/// The camera's settings and journal lie below. A volume can start there on a small card.
-pub(crate) const FIRST_FILE_SECTOR: Sector = Sector(128);
 
 /// How many cards the camera has seen since its start.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -115,6 +113,12 @@ pub enum Holds {
     Gone,
 }
 
+/// The volume can start anywhere on a small card, so its own bounds are the limit.
+fn in_volume(layout: &Layout, first: Sector, bytes: usize) -> bool {
+    let sectors = (bytes / SECTOR) as u64;
+    first >= layout.partition && u64::from(first.0) + sectors <= u64::from(layout.partition.0) + u64::from(layout.volume_sectors.0)
+}
+
 /// The card under a permit. Each write is flushed. After one the card reported as failed it writes no more.
 pub struct Permitted<'a, C> {
     card: &'a mut C,
@@ -161,7 +165,7 @@ impl<C: Card> SectorIo for Permitted<'_, C> {
         self.card.read(sector, output)
     }
     fn write(&mut self, sector: Sector, bytes: &[u8]) -> Result<(), FormatError> {
-        if self.failed || sector < FIRST_FILE_SECTOR || self.card.stop().stopped() || self.card.insertions() != self.insertions {
+        if self.failed || !in_volume(self.layout, sector, bytes.len()) || self.card.stop().stopped() || self.card.insertions() != self.insertions {
             return Err(FormatError::WriteProtected);
         }
         if !self.permit.holds_whole(self.layout, sector, bytes.len()) {

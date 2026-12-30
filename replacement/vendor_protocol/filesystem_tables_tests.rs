@@ -124,8 +124,9 @@ pub(crate) const KINDS: [CardKind; 3] = [CardKind::Fat12, CardKind::Fat16, CardK
 const PHOTO: [u8; 6 * SECTOR + 7] = [0x5a; 6 * SECTOR + 7];
 
 /// The fixture with room for photos past the first table sector.
-pub(crate) fn card(kind: CardKind) -> (Vec<u8>, Layout) {
-    let Card { mut bytes, capacity, .. } = Card::new(kind, 128);
+pub(crate) fn card(kind: CardKind) -> (Vec<u8>, Layout) { card_at(kind, 128) }
+pub(crate) fn card_at(kind: CardKind, partition: u32) -> (Vec<u8>, Layout) {
+    let Card { mut bytes, capacity, .. } = Card::new(kind, partition);
     bytes.resize(bytes.len() + 800 * SECTOR, 0);
     let capacity = SectorCount(capacity);
     let layout = mount(&mut Medium::new(&mut bytes, None), capacity, &FormatControl::new()).unwrap().layout;
@@ -400,6 +401,9 @@ fn a_computers_marks_in_entry_one_close_no_sector_and_each_table_keeps_its_own()
             let after = first_sectors(&card, &layout);
             assert_eq!([after[at], after[SECTOR + at]], [before[at], before[SECTOR + at]]);
             assert_eq!([TableCopy::First, TableCopy::Second].map(|copy| entry(&card, &layout, copy, cluster)), [9; 2]);
+            set_entry(&mut card, &layout, TableCopy::First, cluster + 1, 3);
+            let next = [TableEdit { cluster: Cluster(cluster), from: 9, value: 8 }];
+            assert_eq!(edit_tables(&mut Medium::new(&mut card, None), &layout, &next, &mut TablePages::new()), Err(TableError::CopiesDiffer));
         }
     }
 }
