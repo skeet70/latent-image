@@ -26,7 +26,6 @@ use xm1_saclac_interface::calc::SharedAddress;
 
 use crate::adjust::configuration::{History, MotionRecord, HISTORY};
 use crate::exposure::ports::{Properties, StockMemory};
-use crate::exposure::settings;
 use crate::stock::scene_recognition as stock;
 use history::{Code, ComparisonRecord, FrameNote, IndexRecord, KeyRecord, SnapshotComparison};
 
@@ -327,7 +326,9 @@ impl CaptureTrace {
     };
 }
 
-/// The recognition's state between calls (stock: the block at 0x16caf00 and the lists beside it).
+/// The recognition's state between calls (stock: the block at 0x16caf00 and the lists beside it). The words it shares with
+/// the statistics task stay in stock's block (`stock::GRID_SOURCE` to
+/// `stock::ADJUSTMENTS_CHANGED`).
 #[derive(Debug, Eq, PartialEq)]
 pub struct SceneRecognition {
     pub(crate) published: Recognition,
@@ -336,16 +337,11 @@ pub struct SceneRecognition {
     pub(crate) last_subjects: u32,
     pub(crate) evaluation: Evaluation,
     pub(crate) ready: bool,
-    pub(crate) group_hint: Scene,
     pub(crate) corrected_grid: Grid,
-    pub(crate) level_offset: i16,
-    pub(crate) lens_offset: i16,
-    pub(crate) adjustments_changed: bool,
     pub(crate) candidate: Scene,
     pub(crate) filtered: Scene,
     pub(crate) source_copy: Grid,
     pub(crate) capture: Recognition,
-    pub(crate) shifted_grid: Grid,
     pub(crate) saved: Evaluation,
     pub(crate) log_index: u16,
     pub(crate) saved_features: Features,
@@ -360,6 +356,22 @@ pub struct SceneRecognition {
     pub(crate) comparisons: [ComparisonRecord; 5],
 }
 
+pub(crate) fn group_hint(memory: &mut impl StockMemory) -> Scene { Scene(memory.read_u32(stock::GROUP_HINT)) }
+
+pub(crate) fn store_group_hint(memory: &mut impl StockMemory, hint: Scene) { memory.write_u32(stock::GROUP_HINT, hint.0) }
+
+pub(crate) fn level_offset(memory: &mut impl StockMemory) -> i16 { memory.read_u16(stock::LEVEL_OFFSET) as i16 }
+
+pub(crate) fn store_offsets(memory: &mut impl StockMemory, level: i16, lens: i16) {
+    memory.write_u16(stock::LEVEL_OFFSET, level as u16);
+    memory.write_u16(stock::LENS_OFFSET, lens as u16);
+}
+
+pub(crate) fn adjustments_changed(memory: &mut impl StockMemory) -> bool { memory.read_u32(stock::ADJUSTMENTS_CHANGED) == 1 }
+
+/// 0xf4ec04.
+pub fn mark_adjustments_changed(memory: &mut impl StockMemory) { memory.write_u32(stock::ADJUSTMENTS_CHANGED, 1) }
+
 impl Default for SceneRecognition {
     fn default() -> Self { Self::new() }
 }
@@ -373,16 +385,11 @@ impl SceneRecognition {
             last_subjects: 0,
             evaluation: Evaluation::ZERO,
             ready: false,
-            group_hint: Scene::AUTO,
             corrected_grid: [0; CELLS],
-            level_offset: 0,
-            lens_offset: 0,
-            adjustments_changed: false,
             candidate: Scene::AUTO,
             filtered: Scene::AUTO,
             source_copy: [0; CELLS],
             capture: Recognition::AUTO,
-            shifted_grid: [0; CELLS],
             saved: Evaluation::ZERO,
             log_index: 0,
             saved_features: Features::ZERO,
@@ -407,16 +414,16 @@ impl SceneRecognition {
         self.evaluation = Evaluation::ZERO;
         self.evaluation.against_reference.stationary.count = u8::MAX;
         self.ready = true;
-        self.group_hint = Scene::NO_HINT;
+        store_group_hint(memory, Scene::NO_HINT);
         self.corrected_grid = [0; CELLS];
-        self.level_offset = 0;
-        self.lens_offset = 0;
-        self.adjustments_changed = true;
+        store_offsets(memory, 0, 0);
+        memory.write_u32(stock::GRID_SOURCE, 0);
+        mark_adjustments_changed(memory);
         self.candidate = Scene::AUTO;
         self.filtered = Scene::AUTO;
         self.source_copy = [0; CELLS];
         self.capture = Recognition::AUTO;
-        self.shifted_grid = [0; CELLS];
+        memory.fill(stock::SHIFTED_GRID, 2 * CELLS, 0);
         self.saved = Evaluation::ZERO;
         self.log_index = 0;
         self.saved_features = Features::ZERO;
@@ -435,25 +442,18 @@ impl SceneRecognition {
     /// Notes where the motion measurement keeps its grid and copies the grid (0xf4dd50).
     pub fn set_source(&mut self, memory: &mut impl StockMemory, source: SharedAddress) {
         self.evaluation.against_reference.source = Some(source);
+        memory.write_u32(stock::GRID_SOURCE, source.0);
         self.source_copy = read_grid(memory, source);
     }
 
     /// The lens position the focus search reported (0xf4dd98).
     pub fn report_position(&mut self, position: i16) { self.evaluation.against_reference.position = position; }
 
-    /// Keeps `grid` raised by calibrated level step 2 less `level` (0xf4e8cc).
-    pub fn shift_grid(&mut self, properties: &mut impl Properties, grid: &Grid, level: i16) {
-        let shift = settings::level_step(properties, 2).wrapping_sub(level);
-        for (shifted, cell) in self.shifted_grid.iter_mut().zip(grid) {
-            *shifted = cell.wrapping_add(shift);
-        }
-    }
-
     /// Keeps the source grid lowered by the level and lens offsets the frame query read
     /// (0xf4e91c). Nothing changes while no source is noted; stock reads from address 0.
     pub fn correct_grid(&mut self, memory: &mut impl StockMemory) {
         let Some(source) = self.evaluation.against_reference.source else { return };
-        let offset = self.level_offset.wrapping_add(self.lens_offset);
+        let offset = level_offset(memory).wrapping_add(memory.read_u16(stock::LENS_OFFSET) as i16);
         for (corrected, cell) in self.corrected_grid.iter_mut().zip(read_grid(memory, source)) {
             *corrected = cell.wrapping_sub(offset);
         }
@@ -464,15 +464,11 @@ impl SceneRecognition {
 
     /// The scene group the rate filter tests: none while the adjustments changed, else `hint`,
     /// unless property 0x4a14 names a group (0xf4e99c).
-    pub fn choose_group_hint(&mut self, properties: &mut impl Properties, hint: Scene) {
-        self.group_hint = if self.adjustments_changed { Scene::NO_HINT } else { hint };
-        if let Some(group) = stock::forced_group(properties.property(stock::FORCED_GROUP)) {
-            self.group_hint = group;
-        }
+    pub fn choose_group_hint(ports: &mut (impl Properties + StockMemory), hint: Scene) {
+        let hint = if adjustments_changed(ports) { Scene::NO_HINT } else { hint };
+        let forced = stock::forced_group(ports.property(stock::FORCED_GROUP));
+        store_group_hint(ports, forced.unwrap_or(hint));
     }
-
-    /// 0xf4ec04.
-    pub fn mark_adjustments_changed(&mut self) { self.adjustments_changed = true; }
 
     /// Writes the capture dump's scene-recognition section into the frame at `frame`: the mark,
     /// five level settings in tenths, the work-memory log and the end mark, with the log entry

@@ -10,7 +10,7 @@ fn trace(word: u32) {
 
 #[no_mangle]
 #[cfg_attr(xm1_root_thumb, instruction_set(arm::a32))] pub extern "C" fn xm1_saclac_root_round_search_mode(status: u32) {
-    post(&crate::peer_context::Poster::new(xm1_kernel::SlotTable), Completion::Image45, &status.to_le_bytes()).expect("round search-mode completion");
+    post(&crate::peer_context::Poster::new(xm1_kernel::SlotTable), Completion::Image45, &status.to_le_bytes());
 }
 
 fn pair(completion: Completion, first: u32, second: u32, marker: u32) {
@@ -18,7 +18,7 @@ fn pair(completion: Completion, first: u32, second: u32, marker: u32) {
     bytes[..4].copy_from_slice(&first.to_le_bytes());
     bytes[4..].copy_from_slice(&second.to_le_bytes());
     trace(marker);
-    post(&crate::peer_context::Poster::new(xm1_kernel::SlotTable), completion, &bytes).expect("round pair completion");
+    post(&crate::peer_context::Poster::new(xm1_kernel::SlotTable), completion, &bytes);
 }
 
 /// 0xf3a3f8: calc's status and its result record, collected by 0xf3a4c0.
@@ -37,7 +37,7 @@ pub extern "C" fn xm1_saclac_root_round_auxiliary(first: u32, second: u32) {
 #[cfg_attr(xm1_root_thumb, instruction_set(arm::a32))] pub extern "C" fn xm1_saclac_root_round_source(source: u32) {
     let bytes = crate::stock::acquisition::read_record::<6>(&Guest, xm1_saclac_interface::calc::SharedAddress(source));
     trace(0x1110_5000);
-    post(&crate::peer_context::Poster::new(xm1_kernel::SlotTable), Completion::Calculation9a, &bytes).expect("round source completion");
+    post(&crate::peer_context::Poster::new(xm1_kernel::SlotTable), Completion::Calculation9a, &bytes);
 }
 
 pub fn callbacks() -> crate::round_services::Callbacks {

@@ -6,6 +6,7 @@
 pub mod acquisition;
 pub mod shot;
 pub mod callbacks;
+pub(crate) mod drops;
 pub(crate) mod capture_moves;
 pub(crate) mod capture_statistics;
 pub mod statistics;

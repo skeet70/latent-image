@@ -1,6 +1,7 @@
 use crate::bridge::{BootSource, Inputs, load_card, read, sha256, write};
 use crate::ff80::{Ff80, RendezvousInputs};
-use crate::machine::{Machine, RunOutcome, TICKS_PER_MS};
+use crate::guest::{PhysicalShutterPosition, RouteKey};
+use crate::machine::{KeyPulse, Machine, RunOutcome, TICKS_PER_MS};
 use crate::nand_image::CommittedImage;
 use crate::native_sd_application::{Gate, JournalPlan};
 use crate::power_hold::{HOLD, HoldState};
@@ -216,7 +217,42 @@ struct SampleRange(u64, u64);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Sample { label: String, after_vector_ticks: u64, ranges: Vec<SampleRange> }
+struct Sample { label: String, after_vector_ticks: u64, ranges: Vec<SampleRange>, action: Option<Action> }
+
+/// What a native run does once its sample is taken. An action that fails is reported beside its sample.
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+enum Action {
+    Key(RouteKey),
+    Play,
+    /// Moves the shutter button; a finger passes `half` on the way to `full`.
+    Shutter(PhysicalShutterPosition),
+    /// Attaches the USB cable and enumerates.
+    Attach,
+    /// Reads RAM through the FF80 service.
+    UsbRead(u32, u32),
+    PowerOff { budget_instructions: u64 },
+}
+
+impl Action {
+    fn perform(&self, bridge: &mut Ff80) -> Result<Value, String> {
+        const PULSE: KeyPulse = KeyPulse::ticks(100 * TICKS_PER_MS, 100 * TICKS_PER_MS);
+        Ok(match self {
+            Self::Key(key) => { bridge.key(*key, PULSE)?; json!("pressed") }
+            Self::Play => { bridge.machine.play(PULSE)?; json!("pressed") }
+            Self::Shutter(position) => { bridge.machine.set_shutter_position(*position)?; json!("moved") }
+            Self::Attach => {
+                let enumeration = bridge.enumerate().map_err(String::from)?;
+                json!({"device": crate::ff80::encode_hex(&enumeration.device), "attempts": enumeration.attempts})
+            }
+            Self::UsbRead(address, count) => json!(crate::ff80::encode_hex(&bridge.service_read(*address, *count)?)),
+            Self::PowerOff { budget_instructions } => {
+                let off = bridge.power_off(*budget_instructions)?;
+                json!({"switched_instructions": off.switched, "terminal_instructions": off.terminal})
+            }
+        })
+    }
+}
 
 /// The run's end and the reads taken on the way, in ascending tick order.
 #[derive(Deserialize)]
@@ -238,8 +274,8 @@ impl NativeRunPlan {
     }
 }
 
-/// Boots the card from ROM to the mode-1 vector, then runs to `until_after_vector_ticks`, reading each sample's physical
-/// ranges at its tick. A run error ends the run and is reported in `native-run.json`.
+/// Boots the card from ROM to the mode-1 vector, then runs to `until_after_vector_ticks`. At each sample's tick it reads the
+/// sample's physical ranges, saves the frame as `LABEL.png` and performs its action. A run error ends the run and is reported in `native-run.json`.
 pub fn run_native(args: &[OsString]) -> Result<(), String> {
     let [scenario, rom, dat, nand, card, length, samples, output] = args else { return Err(NATIVE_RUN_USAGE.into()); };
     let length = length.to_str().and_then(|s| s.parse::<NonZeroUsize>().ok()).filter(|n| n.get() <= 32 << 20).ok_or(NATIVE_RUN_USAGE)?;
@@ -272,7 +308,17 @@ pub fn run_native(args: &[OsString]) -> Result<(), String> {
             bridge.machine.session.board.read_physical(range.0, &mut bytes)?;
             reads.push(json!({"address": format!("{:#010x}", range.0), "bytes": crate::ff80::encode_hex(&bytes)}));
         }
-        taken.push(json!({"label": sample.label, "tick": bridge.machine.session.board.now(), "reads": reads}));
+        let frame = match bridge.machine.frame() {
+            Ok(Some(png)) => { write(&output.join(format!("{}.png", sample.label)), &png)?; json!(sha256(&png)) }
+            Ok(None) => Value::Null,
+            Err(error) => json!({"refused": error}),
+        };
+        let tick = bridge.machine.session.board.now();
+        let action = sample.action.as_ref().map(|action| match action.perform(&mut bridge) {
+            Ok(answer) => json!({"done": answer, "end_tick": bridge.machine.session.board.now()}),
+            Err(error) => json!({"failed": error, "end_tick": bridge.machine.session.board.now()}),
+        });
+        taken.push(json!({"label": sample.label, "tick": tick, "reads": reads, "frame_sha256": frame, "action": action}));
     }
     if failure.is_none() {
         failure = advance(&mut bridge, vector.tick + plan.until_after_vector_ticks).err();

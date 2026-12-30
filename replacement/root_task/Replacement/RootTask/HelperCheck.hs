@@ -9,6 +9,8 @@ module Replacement.RootTask.HelperCheck
   , checkRows
   , spinRuns
   , witnessSpaces
+  , TickHook (..)
+  , tickHook
   , witnessUpdate
   , panicUnits
   , checkPanicUnits
@@ -22,8 +24,9 @@ import qualified Data.ByteString as B
 import Data.Maybe (listToMaybe)
 import Data.Word (Word32)
 import Numeric (showHex)
-import Replacement.RootTask.NandGuards (Change (..), guardsPublished, jump, wordAt)
-import Replacement.RootTask.WitnessPlacement (checkWitnessPatches, coreGateWords)
+import Replacement.RootTask.NandGuards (Change (..), branchTarget, guardsPublished, jump, wordAt)
+import Replacement.RootTask.RootImage (core1Leaving, core1Stub)
+import Replacement.RootTask.WitnessPlacement (checkWitnessPatches, coreGateWords, trapFill)
 
 -- | `Bank` and `Tables` replace the parent's witness; the rest is new.
 data Run = Bank | Tables | Check | Probe | Core1 | Core1Rows | IdleHook | MediaHook deriving (Bounded, Enum, Eq, Show)
@@ -118,9 +121,30 @@ spinRuns =
 witnessSpaces :: [(Word32, Word32)]
 witnessSpaces = [(runAddress run, runSpace run) | run <- [minBound .. maxBound]] ++ [(start, bytes) | (_, start, bytes) <- spinRuns]
 
+-- | Where core 1's tick callback leaves: to the witness's step gate, or through ROOT1's stub, which goes on there.
+data TickHook = ToWitness | ThroughRoot deriving (Eq, Show)
+
+-- | The tick hook of an image that holds the witness link @old@. Refused: any other word at `0xd0b58`, a stub that is not
+-- ROOT1's, and a stub without its hook.
+tickHook :: B.ByteString -> [B.ByteString] -> Either String TickHook
+tickHook boot old = do
+  (word, passed) <- case [(word, to) | ((start, 4), run) <- zip witnessSpaces old, start == tickLeave, let word = wordAt run 0, Just to <- [branchTarget tickLeave word]] of
+    [found] -> Right found
+    _ -> Left "the witness has no branch at 0xd0b58"
+  stub <- core1Leaving passed
+  rooted <- jump tickLeave core1Stub
+  let held = [wordAt boot (core1Stub + 4 * index) | index <- [0 .. fromIntegral (length stub) - 1]]
+  case wordAt boot tickLeave of
+    here | here == word && all (== trapFill) held -> Right ToWitness
+         | here == rooted && held == stub -> Right ThroughRoot
+    _ -> Left ("0xd0b58 and 0x" ++ showHex core1Stub " hold neither the witness's tick hook nor ROOT1's")
+
+tickLeave :: Word32
+tickLeave = 0xd0b58
+
 -- | The words that take an image from the witness link it holds to a later one, the runs in `witnessSpaces`' order. Refused: an
 -- image that does not enter the witness or hold the old runs with zeros after them, an empty run, and a link that changes a
--- run outside the banks.
+-- run outside the banks. ROOT1's word stands for the link's at `0xd0b58` (`tickHook`).
 witnessUpdate :: B.ByteString -> [B.ByteString] -> [B.ByteString] -> Either String [Change]
 witnessUpdate boot old new = do
   check (length old == length witnessSpaces && length new == length witnessSpaces) "a run is missing"
@@ -129,6 +153,7 @@ witnessUpdate boot old new = do
   concat <$> traverse update (zip3 witnessSpaces old new)
   where
     update ((start, space), was, is)
+      | was == is && start == tickLeave = [] <$ tickHook boot old
       | was == is = [] <$ check (held start was == was) (at start " does not hold the old run")
       | otherwise = do
           let padded run = run <> B.replicate (fromIntegral space - B.length run) 0

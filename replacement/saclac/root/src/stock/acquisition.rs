@@ -248,16 +248,9 @@ fn word(value: u32) -> Argument { Argument::Word(value) }
 
 #[inline(never)] // task 43 stack bound under fat LTO
 fn read_bytes<const N: usize>(machine: &impl Machine, address: u32) -> [u8; N] {
-    core::array::from_fn(|index| {
-        let at = address.wrapping_add(index as u32);
-        machine.read_u8(at)
-    })
-}
-
-fn write_bytes(machine: &mut impl Machine, address: u32, bytes: &[u8]) {
-    for (offset, &byte) in bytes.iter().enumerate() {
-        machine.write_u8(address.wrapping_add(offset as u32), byte);
-    }
+    let mut bytes = [0; N];
+    machine.read_block(address, &mut bytes);
+    bytes
 }
 
 /// 0xfa7bb8 over the five input words and the grid.
@@ -488,7 +481,7 @@ pub fn history_statistics(machine: &impl Machine, cell: GridCell) -> HistoryStat
 pub const SELECTION_TABLE: u32 = 0x16f_4488;
 pub const FOCUS_TABLE: u32 = 0x16f_224c;
 
-pub fn place(machine: &mut impl Machine, address: u32, bytes: &[u8]) { write_bytes(machine, address, bytes) }
+pub fn place(machine: &mut impl Machine, address: u32, bytes: &[u8]) { machine.write_block(address, bytes) }
 
 /// The shot's reference level (0xf36778) and selection word (0xf367f4).
 pub fn shot_reference_level(machine: &impl Machine) -> u16 { machine.read_u16(0x16b_3d38) }
@@ -532,7 +525,7 @@ pub fn hardware_ready(machine: &impl Machine) -> bool { enter(machine, 0x74_081c
 pub fn clock_word(machine: &impl Machine) -> u32 { machine.read_u32(0x0091_4df0) }
 
 pub fn write_record(machine: &mut impl Machine, at: SharedAddress, offset: usize, bytes: &[u8]) {
-    write_bytes(machine, at.0.wrapping_add(offset as u32), bytes)
+    machine.write_block(at.0.wrapping_add(offset as u32), bytes)
 }
 
 pub fn read_record<const N: usize>(machine: &impl Machine, at: SharedAddress) -> [u8; N] { read_bytes(machine, at.0) }
@@ -648,13 +641,13 @@ pub const SAVED_RECORD_BYTES: usize = 0x63ec;
 /// The classes, four offset banks, and optional extra and primary-statistics copy (0xf34c98).
 pub fn store_release(machine: &mut impl Machine, release: &xm1_focus_measurement_round::acquisition::ports::Release<'_>) {
     use xm1_focus_measurement_round::stock as round;
-    write_bytes(machine, round::RELEASE_CLASSES.0, release.classes);
+    machine.write_block(round::RELEASE_CLASSES.0, release.classes);
     for (bank, values) in release.offsets.iter().enumerate() {
         let base = round::RELEASE_OFFSETS.0 + 512 * bank as u32;
-        for (index, value) in values.iter().enumerate() { write_bytes(machine, base + 2 * index as u32, &value.to_le_bytes()); }
+        for (index, value) in values.iter().enumerate() { machine.write_block(base + 2 * index as u32, &value.to_le_bytes()); }
     }
     if let Some(snapshot) = release.snapshot {
-        for (index, value) in snapshot.extra.iter().enumerate() { write_bytes(machine, round::RELEASE_EXTRA.0 + 2 * index as u32, &value.to_le_bytes()); }
+        for (index, value) in snapshot.extra.iter().enumerate() { machine.write_block(round::RELEASE_EXTRA.0 + 2 * index as u32, &value.to_le_bytes()); }
         for offset in (0..0x1150).step_by(4) {
             machine.write_u32(snapshot.copy.0 + offset, machine.read_u32(0x5ffe_c1b4 + offset));
         }

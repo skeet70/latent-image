@@ -26,7 +26,13 @@ image parts = B.concat (go 0 (sortOn fst parts))
 stock :: [(Word32, [Word32])]
 stock = [(low, replicate (fromIntegral (high - low) `div` 4) trapFill) | (low, high) <- witnessRetiredRuns]
   ++ [ (0x40360, [0xe169f001]), (0x437a4, [0xe8bd0ff0]), (0xef8d1c, [0xebe0b42d]), (0xef8d48, [0xeb03c5ae])
-     , (0xf01bc8, [0xe92d48f0]), (0xefcb88, [0xe92d4800]), (0xefca6c, [0xe92d4ff0]) ]
+     , (0xf01bc8, [0xe92d48f0]), (0xefcb88, [0xe92d4800]), (0xefca6c, [0xe92d4ff0])
+     , (classWords, replicate 103 1), (tickLeave, [0xeafffffe]) ]
+
+-- | Stock's core class table, and core 1's tick callback's last word, here a branch to itself.
+classWords, tickLeave :: Word32
+classWords = 0x7cad9c
+tickLeave = 0xd0b58
 
 symbols :: [(String, Word32)]
 symbols = zip
@@ -47,7 +53,9 @@ exit changes = go (8 :: Int) 0x40360 Nothing False
         A32.Branch (A32.Cond condition) False target | condition == 14 || (condition == 0 && zero) -> go (steps - 1) target written zero status
         A32.Branch (A32.Cond 0) False _ -> go (steps - 1) (pc + 4) written zero status
         A32.DataProcessing (A32.Cond 14) A32.BIC False (A32.Reg 1) (A32.Reg 1) (A32.Immediate bits) -> go (steps - 1) (pc + 4) written zero (status .&. complement bits)
-        A32.DataProcessing (A32.Cond 14) A32.TST _ _ (A32.Reg 1) (A32.Immediate bits) -> go (steps - 1) (pc + 4) written (status .&. bits == 0) status
+        A32.DataProcessing (A32.Cond condition) A32.TST _ _ (A32.Reg 1) (A32.Immediate bits)
+          | condition == 14 || (condition == 0 && zero) -> go (steps - 1) (pc + 4) written (status .&. bits == 0) status
+          | condition == 0 -> go (steps - 1) (pc + 4) written zero status
         _ | word == 0xe16ff001 -> go (steps - 1) (pc + 4) (Just status) zero status
         _ -> Nothing
 
@@ -56,14 +64,22 @@ main = do
   let sites step form = map changeAddress <$> changesOf step form stock
       entries = [0xefca6c, 0xefcb88, 0xf01bc8]
       without address = [part | part@(at, _) <- stock, at /= address]
-      -- Thumb with IRQ enabled, GE set and A set by the entry; then the same inside the first and the last IT slot.
+      -- Thumb with IRQ enabled, GE set and A set by the entry; then the same inside an IT block, by each part of IT.
       plain = 0x600f0133
-      results = either (const []) (\changes -> map (exit changes) [plain, plain + 0x06001000, plain + 0x00000800]) (changesOf Soak RestoringExit stock)
+      results = either (const []) (\changes -> map (exit changes) [plain, plain + 0x06001000, plain + 0x00000800, plain + 0x02000000]) (changesOf Soak RestoringExit stock)
+      leaves = (\changes -> [branch changes tickLeave, branch changes (exitStub - 4)]) <$> changesOf Soak RestoringExit stock
+      branch changes at = lookup at [(changeAddress c, changeNew c) | c <- changes] >>= \word -> case A32.decode at word of
+        A32.Branch (A32.Cond 14) link target -> Just (target, link)
+        _ -> Nothing
       failures =
         [ "the exit writes and continues at " ++ show results
-        | results /= [Just (0x600f0033, 0x40364), Just (0x660f1033, 0xb39020), Just (0x600f0833, 0xb39020)] ]
+        | results /= [Just (0x600f0033, 0x40364), Just (0x660f1033, 0xb39020), Just (0x600f0833, 0xb39020), Just (0x620f0033, 0xb39020)] ]
+        ++ ["core 1's tick leaves by " ++ show leaves | leaves /= Right [Just (core1Stub, False), Just (tickLeave, False)]]
+        ++ ["a task of Root on core 1 was admitted" | not (isLeft (changesOf Soak RestoringExit ((classWords, replicate 46 1 ++ [2] ++ replicate 56 1) : without classWords)))]
         ++ ["the soak publishes an entry of Task 43" | either (const True) (any (`elem` entries)) (sites Soak RestoringExit)]
         ++ ["the owned step lacks an entry of Task 43" | either (const True) (\at -> not (all (`elem` at) entries)) (sites Owned RestoringExit)]
+        ++ ["the step without the soak differs from the owned step in more than its start"
+           | (filter (/= 0xef8d48) <$> sites Owned RestoringExit) /= sites OwnedAlone RestoringExit || either (const True) (elem 0xef8d48) (sites OwnedAlone RestoringExit)]
         ++ ["the control changes the interrupt exit" | either (const True) (elem 0x40360) (sites Soak StockExit)]
         ++ ["a site without its stock word was admitted" | not (isLeft (changesOf Soak RestoringExit (without 0xef8d48)))]
         ++ ["a stub over words that are not the trap fill was admitted" | not (isLeft (changesOf Soak RestoringExit (without 0x4b41c)))]

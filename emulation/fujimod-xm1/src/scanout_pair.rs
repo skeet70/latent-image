@@ -13,7 +13,8 @@ use fujimod_emulator::board::factory::MemoryMap;
 use fujimod_emulator::board::observation::{MemoryWatch, ViewPolicy, WatchKinds, WatchRange};
 use fujimod_emulator_cpu::{Register, arm};
 use fujimod_xm1::bridge::{Inputs as SdInputs, read, sha256, write};
-use fujimod_xm1::guest::RouteKey;
+use fujimod_xm1::guest::{RouteKey, ShutterStage};
+use fujimod_xm1::r4f::Thumb;
 use fujimod_xm1::machine::{Machine, RunOutcome, TICKS_PER_MS};
 use fujimod_xm1::retired::Receipt as RetiredReceipt;
 use fujimod_xm1::run::{self, RunDocument, ValidatedUpdate};
@@ -32,8 +33,8 @@ use std::process::ExitCode;
 
 const USAGE: &str = "scanout-pair stock CONTRACT DAT ANALYSIS RUN ROM OUTPUT\n\
     scanout-pair owned CONTRACT DAT ANALYSIS RUN ROM STOCK_DIR OUTPUT\n\
-    scanout-pair stock-sd (play|menu|play-engine-zero|menu-engine-zero) CONTRACT ANALYSIS RUN ROM DAT COMMITTED_NAND CARD FFBOOT_BYTES OUTPUT\n\
-    scanout-pair owned-sd (play|menu|play-engine-zero|menu-engine-zero) CONTRACT ANALYSIS RUN ROM DAT COMMITTED_NAND CARD FFBOOT_BYTES STOCK_DIR OUTPUT\n\
+    scanout-pair stock-sd (play|menu|live-view|play-engine-zero|menu-engine-zero) CONTRACT ANALYSIS RUN ROM DAT COMMITTED_NAND CARD FFBOOT_BYTES OUTPUT\n\
+    scanout-pair owned-sd (play|menu|live-view|play-engine-zero|menu-engine-zero) CONTRACT ANALYSIS RUN ROM DAT COMMITTED_NAND CARD FFBOOT_BYTES STOCK_DIR OUTPUT\n\
     scanout-pair check STOCK_DIR OWNED_DIR REPORT_JSON\n\
     scanout-pair qualify STOCK_DIR OWNED_DIR REGISTER_ORDER_DIR SKIPPED_DRAIN_DIR REPORT_JSON\n\
     scanout-pair transactions STOCK_DIR OWNED_DIR REPORT_JSON\n\
@@ -61,6 +62,8 @@ const RECEIPT_SCHEMA: u32 = 3;
 /// The native gate's detached scanout deadline after the mode-1 vector.
 const DETACHED_TICKS: u64 = 2_600 * TICKS_PER_MS;
 const GPIO_HOLD_TICKS: u64 = 100 * TICKS_PER_MS;
+const LIVE_VIEW_WINDOW_TICKS: u64 = 5_000 * TICKS_PER_MS;
+const HALF_PRESS_HOLD_TICKS: u64 = 1_000 * TICKS_PER_MS;
 /// The display selection copy `0x6ce930(state 0x955af8, request)`: a nonzero request word 2 becomes the selection
 /// word `0x955b08` (0 becomes 1), and the selected engine is 1 only when `0x955b20` is 0 and `0x955b08` is 1.
 const SELECTION_COPY: u32 = 0x6ce930;
@@ -127,11 +130,11 @@ impl Line56 {
 enum Role { Stock, Owned }
 
 /// The no-card boot to the shooting menu, or a native SD cold boot through the detached scanout deadline
-/// followed by PLAY, or by MENU, down, BACK and PLAY. An engine-zero route writes `ENGINE_ZERO_SELECTION` to
+/// followed by PLAY, by MENU, down, BACK and PLAY, or by a minute of live view, MENU, BACK, two half presses, Q, BACK and PLAY. An engine-zero route writes `ENGINE_ZERO_SELECTION` to
 /// request word 2 at every entry to `SELECTION_COPY`, so every display selection takes the engine-0 arm.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
-enum Route { #[default] NoCardMenu, SdPlay, SdMenu, SdPlayEngineZero, SdMenuEngineZero }
+enum Route { #[default] NoCardMenu, SdPlay, SdMenu, SdPlayEngineZero, SdMenuEngineZero, SdLiveView }
 
 impl Route {
     fn sd(self) -> bool { self != Route::NoCardMenu }
@@ -145,7 +148,7 @@ enum Boot {
 }
 
 #[derive(Clone, Copy)]
-enum Input { Key(RouteKey), Play }
+enum Input { Key(RouteKey), Play, HalfPress }
 
 #[derive(Deserialize)]
 struct Range { low: u32, high: u32 }
@@ -181,7 +184,7 @@ fn load(arguments: &[String]) -> Result<Inputs, String> {
         command => {
             let role = if command == "stock-sd" { Role::Stock } else { Role::Owned };
             let route = match arguments[1].as_str() {
-                "play" => Route::SdPlay, "menu" => Route::SdMenu,
+                "play" => Route::SdPlay, "menu" => Route::SdMenu, "live-view" => Route::SdLiveView,
                 "play-engine-zero" => Route::SdPlayEngineZero, "menu-engine-zero" => Route::SdMenuEngineZero,
                 _ => return Err(USAGE.into()),
             };
@@ -714,6 +717,8 @@ struct Receipt {
     /// Entries to `SELECTION_COPY` whose request word 2 an engine-zero route overwrote.
     #[serde(default)] forced_selections: u64,
     #[serde(default)] retired: Option<RetiredReceipt>,
+    /// Per core. Core 1's kernel and leaves assume ARM state, so a role with any Thumb there is refused.
+    #[serde(default)] thumb: Vec<Thumb>,
 }
 
 struct Run<'a> {
@@ -726,6 +731,9 @@ struct Run<'a> {
     checkpoints: Vec<Checkpoint>,
     /// Each checkpoint's presented frame as PNG, written to `frames/<label>.png`.
     frames: Vec<(String, Vec<u8>)>,
+    /// `XM1_SCANOUT_CHECKPOINT_WINDOWS`, and their bytes at each checkpoint, by file name.
+    checkpoint_windows: Vec<(u32, usize)>,
+    stages: Vec<(String, Vec<u8>)>,
     /// `XM1_SCANOUT_WATCH_STORE=PC[,PC...]` (hex): every execution of the instruction at each PC, in order, written to
     /// `store-hits.json`.
     watched: Vec<u32>,
@@ -924,8 +932,12 @@ impl Run<'_> {
         match input {
             Input::Key(key) if pressed => self.machine.press(key).map(|_| ()),
             Input::Key(key) => self.machine.release_key(key),
-            Input::Play => {
-                let pad = self.machine.document.firmware.play(&self.machine.session)?;
+            Input::Play | Input::HalfPress => {
+                let firmware = &self.machine.document.firmware;
+                let pad = match input {
+                    Input::HalfPress => firmware.shutter(&self.machine.session, ShutterStage::Half)?,
+                    _ => firmware.play(&self.machine.session)?,
+                };
                 let gpio = self.machine.document.gpio.0.clone();
                 self.machine.session.gpio(&gpio, pad.port, pad.pin, if pressed { pad.pressed_high } else { !pad.pressed_high })
             }
@@ -938,6 +950,11 @@ impl Run<'_> {
         self.set(input, true)?;
         match input {
             Input::Play => { let tick = self.machine.session.board.now() + GPIO_HOLD_TICKS; self.advance_to_tick(tick)?; }
+            Input::HalfPress => {
+                let tick = self.machine.session.board.now() + HALF_PRESS_HOLD_TICKS;
+                self.advance_to_tick(tick)?;
+                self.checkpoint("held".into(), Binding::Frame)?;
+            }
             Input::Key(_) => self.advance(KEY_HOLD)?,
         }
         self.set(input, false)?;
@@ -950,6 +967,28 @@ impl Run<'_> {
         self.checkpoint("detached".into(), Binding::Frame)?;
         if self.inputs.route.menu_keys() {
             for (label, key) in [("menu", RouteKey::Ok), ("down", RouteKey::Down), ("back", RouteKey::Back)] {
+                self.input(Input::Key(key))?;
+                self.advance(40_000_000)?;
+                self.checkpoint(label.into(), Binding::Frame)?;
+            }
+        }
+        if self.inputs.route == Route::SdLiveView {
+            for window in 1..=12 {
+                let tick = self.machine.session.board.now() + LIVE_VIEW_WINDOW_TICKS;
+                self.advance_to_tick(tick)?;
+                self.checkpoint(format!("live-{window}"), Binding::Frame)?;
+            }
+            for (label, key) in [("menu", RouteKey::Ok), ("back", RouteKey::Back)] {
+                self.input(Input::Key(key))?;
+                self.advance(40_000_000)?;
+                self.checkpoint(label.into(), Binding::Frame)?;
+            }
+            for _ in 0..2 {
+                self.input(Input::HalfPress)?;
+                self.advance(40_000_000)?;
+                self.checkpoint("released".into(), Binding::Frame)?;
+            }
+            for (label, key) in [("quick-menu", RouteKey::Q), ("quick-back", RouteKey::Back)] {
                 self.input(Input::Key(key))?;
                 self.advance(40_000_000)?;
                 self.checkpoint(label.into(), Binding::Frame)?;
@@ -1007,6 +1046,9 @@ impl Run<'_> {
         let machine = &self.machine;
         let clock = Some(Clock { tick: machine.session.board.now(), core_instructions: core_instructions(machine)?, vector: Some(self.vector) });
         let engine = selected_engine([machine.word(u64::from(SELECTION + 0x10))?, machine.word(u64::from(SELECTION + 0x28))?]);
+        for &(address, length) in &self.checkpoint_windows {
+            self.stages.push((format!("{:03}-{label}-{address:08x}.bin", self.checkpoints.len()), machine.read(u64::from(address), length)?));
+        }
         let checkpoint = Checkpoint { label, waits, menu: menu(machine)?, frame_sha256, front: front_state(machine, engine)?, extra_rows, clock };
         self.checkpoints.push(checkpoint);
         Ok(())
@@ -1045,6 +1087,14 @@ impl Presenting for Run<'_> {
     }
     fn open_calls(&self) -> usize { self.observer.open.iter().map(Vec::len).sum() }
     fn wait(&mut self) -> Result<(), String> { self.advance(FRAME_WAIT) }
+}
+
+/// The RAM windows `variable` names, `ADDRESS:BYTES,…` with hex addresses; none when it is unset.
+fn ram_windows(variable: &str) -> Result<Vec<(u32, usize)>, String> {
+    let Some(spec) = std::env::var_os(variable).and_then(|value| value.into_string().ok()) else { return Ok(Vec::new()) };
+    spec.split(',').map(|window| window.split_once(':')
+        .and_then(|(a, b)| Some((u32::from_str_radix(a.trim_start_matches("0x"), 16).ok()?, b.parse().ok()?)))
+        .ok_or_else(|| format!("{variable} is ADDRESS:BYTES,…"))).collect()
 }
 
 fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
@@ -1108,12 +1158,12 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     require(fetch_profile.is_none() || !watch_ticks.is_empty(), "XM1_SCANOUT_FETCH_PROFILE needs XM1_SCANOUT_WATCH_TICKS")?;
     let irq_events = std::env::var("XM1_SCANOUT_IRQ_EVENTS").ok().map(|value| value.parse::<usize>().map_err(|error| error.to_string())).transpose()?;
     if irq_events.is_some() { machine.session.board.observe_transactions(irq_events); }
-    let mut run = Run { inputs, machine, observer, watch: None, maps, points: Vec::new(), checkpoints: Vec::new(), frames: Vec::new(), forced_selections: 0, watched, stack_words, watch_ticks, fetch_profile, irq_events, timing_writes: Vec::new(), store_hits: Vec::new(), registrations, registration_only, shift: 0, vector: VectorCounts::default() };
+    let mut run = Run { inputs, machine, observer, watch: None, maps, points: Vec::new(), checkpoints: Vec::new(), frames: Vec::new(), checkpoint_windows: ram_windows("XM1_SCANOUT_CHECKPOINT_WINDOWS")?, stages: Vec::new(), forced_selections: 0, watched, stack_words, watch_ticks, fetch_profile, irq_events, timing_writes: Vec::new(), store_hits: Vec::new(), registrations, registration_only, shift: 0, vector: VectorCounts::default() };
     let media = Media::read(&run.machine)?;
     run.begin()?;
     let result = if inputs.route.sd() { run.sd_route(vector_tick) } else { run.route() };
     let drained = run.drain(false);
-    let Run { machine, observer, points, checkpoints, frames, forced_selections, store_hits, watched, watch_ticks, fetch_profile, irq_events, timing_writes, registrations, .. } = run;
+    let Run { machine, observer, points, checkpoints, frames, stages, forced_selections, store_hits, watched, watch_ticks, fetch_profile, irq_events, timing_writes, registrations, .. } = run;
     write(&output.join("media-changes.json"), &serde_json::to_vec(&media.changed(&Media::read(&machine)?)).map_err(|error| error.to_string())?)?;
     write(&output.join("timing-writes.json"), &serde_json::to_vec(&timing_writes).map_err(|error| error.to_string())?)?;
     if let Some(registrations) = &registrations { write(&output.join("registrations.json"), &registrations.json()?)?; }
@@ -1129,6 +1179,11 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
         std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
         for (label, png) in &frames { write(&directory.join(format!("{label}.png")), png)?; }
     }
+    if !stages.is_empty() {
+        let directory = output.join("stages");
+        std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+        for (name, bytes) in &stages { write(&directory.join(name), bytes)?; }
+    }
     // `XM1_SCANOUT_DUMP_SECTORS=FIRST:COUNT` writes those card sectors as the route left them.
     if let Some(spec) = std::env::var_os("XM1_SCANOUT_DUMP_SECTORS").and_then(|value| value.into_string().ok()) {
         let (first, count) = spec.split_once(':').and_then(|(a, b)| Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?))).ok_or("XM1_SCANOUT_DUMP_SECTORS is FIRST:COUNT")?;
@@ -1139,13 +1194,11 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     }
     // `XM1_SCANOUT_DUMP_WINDOWS=ADDRESS:BYTES,…` (hex addresses) writes each RAM window as the route left it, to
     // `windows/000-<address>.bin`, the names of a read-ram archive.
-    if let Some(spec) = std::env::var_os("XM1_SCANOUT_DUMP_WINDOWS").and_then(|value| value.into_string().ok()) {
+    let windows = ram_windows("XM1_SCANOUT_DUMP_WINDOWS")?;
+    if !windows.is_empty() {
         let directory = output.join("windows");
         std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
-        for window in spec.split(',') {
-            let (address, length) = window.split_once(':')
-                .and_then(|(a, b)| Some((u32::from_str_radix(a.trim_start_matches("0x"), 16).ok()?, b.parse::<usize>().ok()?)))
-                .ok_or("XM1_SCANOUT_DUMP_WINDOWS is ADDRESS:BYTES,…")?;
+        for (address, length) in windows {
             write(&directory.join(format!("000-{address:08x}.bin")), &machine.read(u64::from(address), length)?)?;
         }
     }
@@ -1168,7 +1221,12 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     write(&output.join("extra-banks.json"), &serde_json::to_vec(&observer.extra).map_err(|error| error.to_string())?)?;
     let mut entry_counts = BTreeMap::new();
     for call in &observer.calls { *entry_counts.entry(serde_json::to_value(call.entry).map_err(|error| error.to_string())?.as_str().unwrap_or("").to_owned()).or_insert(0) += 1; }
+    let thumb = machine.guard.thumb();
+    for (core, seen) in thumb.iter().enumerate() {
+        eprintln!("thumb: core {core} {} instructions translated, first {}", seen.instructions, seen.first.map_or("none".into(), |at| format!("{at:#010x}")));
+    }
     let error = result.err().or(drained.err())
+        .or_else(|| thumb.get(1).and_then(|seen| seen.first).map(|at| format!("core 1 fetched Thumb code at {at:#010x}")))
         .or_else(|| (!carriers_match).then(|| "retired body bytes differ from the role's image 4".into()))
         .or_else(|| (!executed).then(|| "the role did not execute the code its image publishes".into()));
     let receipt = Receipt {
@@ -1184,6 +1242,7 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
         bus_omitted: observer.bus_omitted,
         forced_selections,
         retired: Some(machine.retired.receipt()),
+        thumb,
     };
     write(&output.join("receipt.json"), &serde_json::to_vec_pretty(&receipt).map_err(|error| error.to_string())?)?;
     require(receipt.complete, "scanout role refused; receipt retained")

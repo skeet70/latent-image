@@ -3,14 +3,16 @@ use xm1_saclac_interface::stock::{self, StockCallbackWord};
 use xm1_saclac_interface::{CalcSub, CalcSubOperation, CalcSubRequest};
 
 use super::ports::ClassificationControl;
+use crate::exposure::ports::StockMemory;
+use crate::stock::scene_recognition as stock_state;
 use super::SceneRecognition;
 
 impl SceneRecognition {
     /// 0xf4eae0: `aspect` is [width, height], the high and low halves of the caller's word.
     /// The change mark clears after the post, including a refused post (0xf4ebdc..0xf4ebe4).
     pub fn request_classification<P: ClassificationControl + CalcSub>(
-        &mut self,
         ports: &mut P,
+        memory: &mut impl StockMemory,
         frame: Frame,
         aspect: [u16; 2],
         orientation: u32,
@@ -33,14 +35,14 @@ impl SceneRecognition {
             frame,
             aspect,
             orientation,
-            restart: self.adjustments_changed,
+            restart: super::adjustments_changed(memory),
             completion,
         });
         let result = ports.request(CalcSubRequest {
             operation: CalcSubOperation::Request00,
             parameters: stock::parameters(&payload),
         });
-        self.adjustments_changed = false;
+        memory.write_u32(stock_state::ADJUSTMENTS_CHANGED, 0);
         result
     }
 }

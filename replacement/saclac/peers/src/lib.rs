@@ -22,6 +22,10 @@ pub trait Poster {
     /// What 0x723cb8 returns in this context.
     fn running_task(&self) -> Option<NonZeroU8>;
     fn post(&self, queue: MessageQueue, header: Header, payload: &[u8]) -> Result<(), PostError>;
+    fn header(&self, operation: PeerOperation) -> Header {
+        let route = peers::route(operation);
+        Header { operation: peers::operation_code(operation), sender: route.sender.byte(self.running_task()), destination: route.queue.number() }
+    }
 }
 
 impl<B: Backend> Poster for TaskContext<'_, B> {
@@ -102,12 +106,7 @@ impl<'c, P: Poster, L: LensAccess> PeerPorts<'c, P, L> {
             c1::refused(self.poster.running_task(), operation, effect);
             return Err(PeerError::LensSafetyContract(effect));
         }
-        let route = peers::route(operation);
-        let header = Header {
-            operation: peers::operation_code(operation),
-            sender: route.sender.byte(self.poster.running_task()),
-            destination: route.queue.number(),
-        };
+        let header = self.poster.header(operation);
         #[cfg(xm1_c1)]
         return c1::posted(self.poster.running_task(), header, self.poster.post(kernel_queue(operation), header, parameters.bytes())).map_err(PeerError::Refused);
         self.poster.post(kernel_queue(operation), header, parameters.bytes()).map_err(PeerError::Refused)

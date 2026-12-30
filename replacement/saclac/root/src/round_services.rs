@@ -65,32 +65,32 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P: xm1_saclac_interface::Ca
         use xm1_focus_measurement_round::record::{Request, SearchMode};
         use xm1_saclac_interface::{Calc, Calc1, Calc1Request, CalcRequest, Completion, ImgDc, ImgDcOperation, ImgDcRequest, stock as wire};
         let callbacks = self.round_callbacks.expect("round completion callbacks must be bound before dispatch");
-        let refused = match request {
+        // Stock's posters return the status and its callers here ignore it.
+        let _ = match request {
             Request::SearchMode(mode) => {
                 let mode: u32 = match mode { SearchMode::Search { profile_selected: false } => 2, SearchMode::Search { profile_selected: true } => 3, SearchMode::Image => 4 };
                 let mut bytes = [0; 8];
                 bytes[..4].copy_from_slice(&callbacks.search_mode.0.to_le_bytes());
                 bytes[4..].copy_from_slice(&mode.to_le_bytes());
-                ImgDc::request(&mut self.peers, ImgDcRequest { operation: ImgDcOperation::Request2a, parameters: wire::parameters(&bytes), completions: &[Completion::Image45] }).is_err()
+                ImgDc::request(&mut self.peers, ImgDcRequest { operation: ImgDcOperation::Request2a, parameters: wire::parameters(&bytes), completions: &[Completion::Image45] }).is_ok()
             }
             Request::Geometry(geometry) => {
                 let bytes = wire::measurement_geometry(geometry);
-                ImgDc::request(&mut self.peers, ImgDcRequest { operation: ImgDcOperation::Request2b, parameters: wire::parameters(&bytes), completions: &[] }).is_err()
+                ImgDc::request(&mut self.peers, ImgDcRequest { operation: ImgDcOperation::Request2b, parameters: wire::parameters(&bytes), completions: &[] }).is_ok()
             }
             Request::Window(request) => {
                 let (operation, bytes) = wire::calc_payload(&round::window_payload(request, callbacks.window));
-                Calc::request(&mut self.peers, CalcRequest { operation, parameters: wire::parameters(bytes.bytes()), completions: &[Completion::Calculation8d] }).is_err()
+                Calc::request(&mut self.peers, CalcRequest { operation, parameters: wire::parameters(bytes.bytes()), completions: &[Completion::Calculation8d] }).is_ok()
             }
             Request::Auxiliary(request) => {
                 let (operation, bytes) = wire::calc1_payload(&round::auxiliary_payload(request, callbacks.auxiliary));
-                Calc1::request(&mut self.peers, Calc1Request { operation, parameters: wire::parameters(bytes.bytes()), completions: &[Completion::Calculation8a] }).is_err()
+                Calc1::request(&mut self.peers, Calc1Request { operation, parameters: wire::parameters(bytes.bytes()), completions: &[Completion::Calculation8a] }).is_ok()
             }
             Request::Source(request) => {
                 let (operation, bytes) = wire::calc_payload(&round::source_payload(request, callbacks.source));
-                Calc::request(&mut self.peers, CalcRequest { operation, parameters: wire::parameters(bytes.bytes()), completions: &[Completion::Calculation9a] }).is_err()
+                Calc::request(&mut self.peers, CalcRequest { operation, parameters: wire::parameters(bytes.bytes()), completions: &[Completion::Calculation9a] }).is_ok()
             }
         };
-        if refused { crate::stock::acquisition::fault(&self.machine); }
     }
 }
 
