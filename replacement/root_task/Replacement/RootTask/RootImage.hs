@@ -45,10 +45,9 @@ data Control
 controlWords :: Control -> (String -> Either String Word32) -> (Word32 -> Word32) -> Either String ([(Word32, Word32)], [Change])
 controlWords control symbol imageWord = do
   panics <- symbol "_RNvNtCsjw6Ar5Xz5I4_4core9panicking18panic_bounds_check"
-  soak <- symbol "xm1_root_soak"
+  site <- symbol "xm1_root_soak_call"
   burst <- symbol "xm1_root_soak_burst"
-  let site = soak + 0xc
-      code = case control of
+  let code = case control of
         TaskPanic -> -- ldr r12, [pc, #12]; ldr r12, [r12]; cmp r12, #600; ldrlo pc, [pc, #4]; b past the two words
           [0xe59fc00c, 0xe59cc000, 0xe35c0f96, 0x359ff004, 0xea000001, burstCount, burst .|. 1] ++ panicking panics
         MaskedPanic -> 0xf10c0080 : panicking panics -- cpsid i
@@ -85,7 +84,7 @@ imageStart = 0xb3e000
 -- | The admitted parent FFBOOT, and `root-image-fits-link.bin`.
 parentDigest, linkDigest :: String
 parentDigest = "6666a02117482a478b7dd23bf3bbc40aa4cefd6dd9ed797417fbe26571bfc2c8"
-linkDigest = "a2bae252c6d84fec080a530f96e6fe32093bae340623342b569cee4b44ae6178"
+linkDigest = "e1793fe775aee5023d62ab23540cd6f81bf05b0ecdeb26e408ee4eea65d6defb"
 
 -- | In the retired run "blocks", at its end; the held loops fill it from `0x4b518` up.
 exitStub, core1Stub :: Word32
@@ -141,9 +140,10 @@ misplacedTasks boot = [task | task <- core0Tasks, wordAt boot (0x7cad9c + 4 * (t
 taskStack :: Word32
 taskStack = imageStart - 0x8000
 
--- | What the USB read adds: Task 43's stack, the last message it staged, the image's record and core 1's exception record.
+-- | What the USB read adds: the last message Task 43 staged, the image's CRC with its record, and core 1's exception
+-- record.
 usbWindows :: [(String, Word32, Word32)]
-usbWindows = [("task43_stack", taskStack, 0x8000), ("task43_message", 0x4169d374, 12), ("root_record", 0xbf19c0, 0x40), ("core1_exception", 0x400df0d8, 0x44)]
+usbWindows = [("task43_message", 0x4169d374, 12), ("root_record", 0xbf19bc, 0x44), ("core1_exception", 0x400df0d8, 0x44)]
 
 -- | The retired spans the step occupies and its word changes, with the linked image's symbols. `0xef8d1c` and `0xef8d48`
 -- are in the parent's owned Task 43 constructor. Refused: a site that does not hold the word replaced, and whatever

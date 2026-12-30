@@ -1,12 +1,14 @@
--- | check-shared-state FFBOOT LINK RULINGS: every RAM word that stock Task 43's retired code shares with live stock code has
--- a ruling, and Root's link bears the rulings out. FFBOOT is Root's parent and LINK the path of `root-image-fits-link`
--- without its suffix. With a fourth argument it also writes the words there.
+-- | Checks that every RAM word a retired stock unit's code shares with live stock code has a ruling, and that the
+-- replacement's link bears the rulings out. FFBOOT is the replacement's parent, and LINK the path of its link without a
+-- suffix. `--retired` gives the unit's address ranges, `--entry` the entries the replacement takes over, `--tables` the
+-- unit's own tables. With WORDS it also writes the shared words there.
 module Main (main) where
 
 import Control.Monad (unless)
 import qualified Data.ByteString as B
+import Data.List (isPrefixOf)
 import Data.Word (Word32)
-import Numeric (showHex)
+import Numeric (readHex, showHex)
 import Replacement.RootTask.SharedState
 import System.Environment (getArgs)
 import System.Exit (exitFailure)
@@ -31,24 +33,39 @@ dataSpans =
   , (0x134114c, 0x13437b4), (0x1370bf8, 0x137285c), (0x138ce8c, 0x138df14), (0x13ad0e4, 0x13ae8e4)
   , (0x13c7080, 0x13c8bb0), (0x13cdca4, 0x13ceca8), (0x140ae50, 0x140bf50), (0x1444918, 0x1460000) ]
 
--- | Stock Task 43's unit in image 5, the entries Root takes over (the task, its message handler and its callback) and its
--- machines' tables.
-task43 :: Boundary
-task43 = Boundary 0xed8000 0x1010000 [0xf01bc8, 0xefcb88, 0xefca6c] (0xf11580, 0xf13480)
+-- | The unit the options name, and the arguments after them.
+options :: [String] -> Maybe (Boundary, [String])
+options arguments = case arguments of
+  "--retired" : range : rest | Just r <- rangeOf range -> add (\unit -> unit { unitRanges = r : unitRanges unit }) rest
+  "--entry" : entry : rest | Just a <- address entry -> add (\unit -> unit { replacedEntries = a : replacedEntries unit }) rest
+  "--tables" : range : rest | Just r <- rangeOf range -> add (\unit -> unit { ownTables = r : ownTables unit }) rest
+  first : _ | "--" `isPrefixOf` first -> Nothing
+  _ -> Just (Boundary [] [] [], arguments)
+  where
+    add change rest = (\(unit, others) -> (change unit, others)) <$> options rest
+    rangeOf text = case break (== '-') text of
+      (from, _ : to) -> (,) <$> address from <*> address to >>= \(low, high) -> if low < high then Just (low, high) else Nothing
+      _ -> Nothing
+    address text = case readHex (drop 2 text) of
+      [(a, "")] | "0x" `isPrefixOf` text -> Just a
+      _ -> Nothing
 
 main :: IO ()
-main = getArgs >>= \arguments -> case arguments of
-  boot : link : rulings : rest | length rest <= 1 -> do
+main = getArgs >>= \arguments -> case options arguments of
+  Just (unit@Boundary { unitRanges = _ : _ }, boot : link : rulings : rest) | length rest <= 1 -> do
     image <- B.readFile boot
     names <- named <$> B.readFile (link ++ ".bin") <*> readFile (link ++ ".disasm")
     rows <- either fail pure . parseRulings =<< readFile rulings
-    let shared = sharedWords (code [(fromIntegral from, B.take (to - from) (B.drop from image)) | (from, to) <- stockImages] dataSpans) task43 names
+    let (shared, stockMissed) = sharedWords (code [(fromIntegral from, B.take (to - from) (B.drop from image)) | (from, to) <- stockImages] dataSpans) unit names
+        missed = stockMissed ++ unplacedIn names
         problems = violations rows names shared
+    mapM_ (\out -> writeFile (out ++ ".unfollowed") (unlines [show (side u) ++ "\t" ++ show (form u) ++ "\t" ++ hex (site u) | u <- missed, side u /= LiveElsewhere])) rest
     mapM_ (\out -> writeFile out (unlines [hex (sharedAt w) ++ "\t" ++ show (sharing w) ++ "\t" ++ users (retiredUsers w) ++ "\t" ++ users (liveUsers w) | w <- shared])) rest
     mapM_ putStrLn problems
+    mapM_ putStrLn [show who ++ concat ["  " ++ show how ++ " " ++ show n | how <- [minBound .. maxBound], let n = length [() | u <- missed, side u == who, form u == how], n > 0] | who <- [minBound .. maxBound]]
     putStrLn (show (length shared) ++ " shared words, " ++ show (length problems) ++ " problems")
     unless (null problems) exitFailure
-  _ -> fail "usage: check-shared-state FFBOOT LINK RULINGS [WORDS]"
+  _ -> fail "usage: check-shared-state --retired FROM-TO... [--entry ADDRESS]... [--tables FROM-TO]... FFBOOT LINK RULINGS [WORDS]"
   where
     hex a = "0x" ++ showHex a ""
     users = unwords . map hex . take 8

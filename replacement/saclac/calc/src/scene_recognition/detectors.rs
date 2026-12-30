@@ -2,7 +2,7 @@
 //! detectors that compare it with the noted frames, the rate filter that tests a scene group, and
 //! the stationary decision.
 
-use xm1_saclac_interface::RecordHandle;
+use xm1_saclac_interface::{calc::SharedAddress, RecordHandle};
 use xm1_saclac_profile_records::stock::record::{group_00, group_04};
 use xm1_saclac_profile_records::stock::shared::{group_27, group_33};
 use xm1_saclac_profile_records::MeasurementSelection;
@@ -590,10 +590,10 @@ impl SceneRecognition {
             CaptureDetector::GridMatch => {
                 let shift = settings::level_step(ports, 2).wrapping_sub(super::level_offset(ports));
                 let (mut reference_sum, mut shifted_sum, mut difference_sum, mut weights) = (0i32, 0i32, 0u32, 0u32);
-                for (cell, (reference, shifted)) in noted.grid.iter().zip(&self.shifted_grid).enumerate() {
+                for (cell, reference) in noted.grid.iter().enumerate() {
                     let weight = cell_weight(ports, cell);
                     let reference = i32::from(*reference) + i32::from(shift);
-                    let shifted = i32::from(*shifted);
+                    let shifted = i32::from(ports.read_u16(SharedAddress(stock::SHIFTED_GRID.0 + 2 * cell as u32)) as i16);
                     reference_sum = reference_sum.wrapping_add(reference.wrapping_mul(weight as i32));
                     shifted_sum = shifted_sum.wrapping_add(shifted.wrapping_mul(weight as i32));
                     difference_sum = difference_sum.wrapping_add((reference - shifted).unsigned_abs().wrapping_mul(weight));

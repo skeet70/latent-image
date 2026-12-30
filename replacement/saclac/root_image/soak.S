@@ -7,6 +7,7 @@
 @   +0x08 ticks Task 43 waited              +0x18 exits with IT set, after a switch
 @   +0x0c soak bursts of 2 * PAIRS results  +0x1c the last wrong result, or a refused start's status
 @   +0x20 bytes of Task 43's stack used     +0x24 its base; both after each soak burst
+@ The word before it, XM1_ROOT_IMAGE_CRC: CRC-32 of the image's code and constants in RAM, once before the first burst.
     .syntax unified
 
     .equ SOAK_TASK, 42              @ never created by stock; the class word 0x7cae40 puts it on core 0
@@ -50,9 +51,26 @@
     .size xm1_root_start_soak, . - xm1_root_start_soak
 
     arm_function xm1_root_soak
+    ldr r0, =__root_start
+    ldr r1, =__root_constants_end
+    ldr r3, =0xedb88320
+    mvn r2, #0
+1:  ldr r12, [r0], #4
+    eor r2, r2, r12
+    mov r12, #32
+2:  lsrs r2, r2, #1
+    eorcs r2, r2, r3
+    subs r12, r12, #1
+    bne 2b
+    cmp r0, r1
+    blo 1b
+    mvn r2, r2
     ldr r4, =XM1_ROOT_RECORD
+    str r2, [r4, #-4]
     mov r5, #SLEEPS
 1:  mov r0, #PAIRS
+    .global xm1_root_soak_call          @ the control images replace this call
+xm1_root_soak_call:
     blx xm1_root_soak_burst
     cmp r0, #0
     ldrne r2, [r4, #0x10]

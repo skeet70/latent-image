@@ -21,10 +21,8 @@ pub fn halt(sender: u32) -> ! {
 
 #[cfg(all(target_arch = "arm", xm1_root_placed))]
 fn stop(_: u32) -> ! {
-    /// `xm1_witness_panic::Unit::SaclacRoot`.
-    const UNIT: u32 = 0x1f;
-    extern "C" { fn xm1_root_fatal(unit: u32, line: u32) -> !; }
-    unsafe { xm1_root_fatal(UNIT, line!()) }
+    extern "C" { fn xm1_root_halt(line: u32) -> !; }
+    unsafe { xm1_root_halt(line!()) }
 }
 
 #[cfg(all(target_arch = "arm", not(xm1_root_placed)))]

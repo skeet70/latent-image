@@ -136,12 +136,14 @@ fn the_corrected_grid_reads_the_source_when_corrected() {
 }
 
 #[test]
-fn a_reset_clears_the_offsets_the_statistics_task_reads() {
+fn a_reset_clears_the_offsets_and_the_grid_shared_with_other_tasks() {
     let (mut state, mut world) = reset();
     world.put_u16(SharedAddress(0x016c_ba90), 40);
     world.put_u16(SharedAddress(0x016c_ba92), 2);
+    world.put_u16(SharedAddress(0x016c_bca6), 7);
+    world.put_u16(SharedAddress(0x016c_bea4), 7);
     state.reset(&mut world);
-    assert_eq!([world.read_u16(SharedAddress(0x016c_ba90)), world.read_u16(SharedAddress(0x016c_ba92))], [0, 0]);
+    assert_eq!([0x016c_ba90, 0x016c_ba92, 0x016c_bca6, 0x016c_bea4].map(|at| world.read_u16(SharedAddress(at))), [0; 4]);
 }
 
 #[test]

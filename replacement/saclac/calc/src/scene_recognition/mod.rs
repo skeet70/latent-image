@@ -26,7 +26,6 @@ use xm1_saclac_interface::calc::SharedAddress;
 
 use crate::adjust::configuration::{History, MotionRecord, HISTORY};
 use crate::exposure::ports::{Properties, StockMemory};
-use crate::exposure::settings;
 use crate::stock::scene_recognition as stock;
 use history::{Code, ComparisonRecord, FrameNote, IndexRecord, KeyRecord, SnapshotComparison};
 
@@ -343,7 +342,6 @@ pub struct SceneRecognition {
     pub(crate) filtered: Scene,
     pub(crate) source_copy: Grid,
     pub(crate) capture: Recognition,
-    pub(crate) shifted_grid: Grid,
     pub(crate) saved: Evaluation,
     pub(crate) log_index: u16,
     pub(crate) saved_features: Features,
@@ -392,7 +390,6 @@ impl SceneRecognition {
             filtered: Scene::AUTO,
             source_copy: [0; CELLS],
             capture: Recognition::AUTO,
-            shifted_grid: [0; CELLS],
             saved: Evaluation::ZERO,
             log_index: 0,
             saved_features: Features::ZERO,
@@ -426,7 +423,7 @@ impl SceneRecognition {
         self.filtered = Scene::AUTO;
         self.source_copy = [0; CELLS];
         self.capture = Recognition::AUTO;
-        self.shifted_grid = [0; CELLS];
+        memory.fill(stock::SHIFTED_GRID, 2 * CELLS, 0);
         self.saved = Evaluation::ZERO;
         self.log_index = 0;
         self.saved_features = Features::ZERO;
@@ -451,14 +448,6 @@ impl SceneRecognition {
 
     /// The lens position the focus search reported (0xf4dd98).
     pub fn report_position(&mut self, position: i16) { self.evaluation.against_reference.position = position; }
-
-    /// Keeps `grid` raised by calibrated level step 2 less `level` (0xf4e8cc).
-    pub fn shift_grid(&mut self, properties: &mut impl Properties, grid: &Grid, level: i16) {
-        let shift = settings::level_step(properties, 2).wrapping_sub(level);
-        for (shifted, cell) in self.shifted_grid.iter_mut().zip(grid) {
-            *shifted = cell.wrapping_add(shift);
-        }
-    }
 
     /// Keeps the source grid lowered by the level and lens offsets the frame query read
     /// (0xf4e91c). Nothing changes while no source is noted; stock reads from address 0.
