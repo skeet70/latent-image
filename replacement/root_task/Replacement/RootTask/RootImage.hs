@@ -9,6 +9,7 @@ module Replacement.RootTask.RootImage
   , linkDigest
   , exitStub
   , core1Stub
+  , core1Leaving
   , usbWindows
   , rootChanges
   ) where
@@ -83,8 +84,8 @@ imageStart = 0xb3e000
 
 -- | The admitted parent FFBOOT, and `root-image-fits-link.bin`.
 parentDigest, linkDigest :: String
-parentDigest = "6666a02117482a478b7dd23bf3bbc40aa4cefd6dd9ed797417fbe26571bfc2c8"
-linkDigest = "e1793fe775aee5023d62ab23540cd6f81bf05b0ecdeb26e408ee4eea65d6defb"
+parentDigest = "48bd84988bb1d1bc5dcc73fd9353c9090c95b01978f853c624fea85cb49cf0d4"
+linkDigest = "9aa55851e234bf0e7a80eebd6bc37ee4898d1cf22730a7fdd0821e77b76f4a5c"
 
 -- | In the retired run "blocks", at its end; the held loops fill it from `0x4b518` up.
 exitStub, core1Stub :: Word32
@@ -122,6 +123,10 @@ core1Words =
   , 0xe3a01000 .|. thumbOnCore1 -- mov r1, #thumbOnCore1
   , 0xe5821000 -- str r1, [r2]
   , 0 ] -- done: b to the word the hook replaced
+
+-- | The words at `core1Stub` that go on to @passed@.
+core1Leaving :: Word32 -> Either String [Word32]
+core1Leaving passed = (\leave' -> init core1Words ++ [leave']) <$> jump (exitStub - 4) passed
 
 -- | The class of the vector at 0x14, which ARMv7-R does not take.
 thumbOnCore1 :: Word32
@@ -166,8 +171,7 @@ rootChanges step form symbol boot = do
   enter <- jump 0x40360 exitStub
   hook <- jump 0xd0b58 core1Stub
   passed <- branchTarget 0xd0b58 (wordAt boot 0xd0b58)
-  leave' <- jump (exitStub - 4) passed
-  let core1Code = init core1Words ++ [leave']
+  core1Code <- core1Leaving passed
   unless (null (misplacedTasks boot)) (Left ("tasks " ++ show (misplacedTasks boot) ++ " do not run on core 0"))
   let -- bic r1, r1, #0x100 (A); msr SPSR_fsxc, r1; tst r1, #0xfc00; tsteq r1, #0x6000000 (IT); beq 0x40364; b count
       code = [0xe3c11c01, 0xe16ff001, 0xe3110b3f, 0x03110406, (back .&. 0x0fffffff), counted]

@@ -9,6 +9,7 @@ import Data.List (sortOn)
 import Data.Word (Word32)
 import Replacement.RootTask.HelperCheck
 import Replacement.RootTask.NandGuards (Change (..), Guard (..), backupGuard, jump, nandGuards, wordAt)
+import Replacement.RootTask.RootImage (core1Leaving, core1Stub)
 import Replacement.RootTask.WitnessPlacement (coreGateWords, trapFill, witnessRetiredRuns)
 import System.Exit (exitFailure)
 
@@ -29,6 +30,7 @@ parts' =
     ++ [(0x40b58, le (known (jump 0x40b58 0xb25000))), (0x71fe7c, le (known (jump 0x71fe7c 0xae0000))), (0x69cbf0, le 0xe52db004)]
     ++ [(low, B.concat (replicate (fromIntegral (high - low) `div` 4) (le trapFill))) | (low, high) <- witnessRetiredRuns, low /= 0x4b41c]
     ++ [(0x4b41c, B.concat (replicate 11 (le trapFill))), (0x4b448, B.concat (map le (known (coreGateWords 0x4b448 0xb2501c))))]
+    ++ [(0x4b500, B.concat (replicate ((0x4bd4c - 0x4b500) `div` 4) (le trapFill)))]
     ++ [(0xb25000, B.replicate 0x1000 0x11), (0xb29800, B.replicate 0x300 0x22)]
   where
     known = either error id
@@ -49,7 +51,15 @@ main = do
       held address count = B.take count (B.drop (fromIntegral (address :: Word32)) after)
       refused name boot = (name, isLeft (checkRows boot runs))
       waits = B.replicate 0x20 0x33
-      checked = place after (0xb28000, B.replicate 0x20 0, waits)
+      checked = place (place after (0xb28000, B.replicate 0x20 0, waits)) (0xd0b58, le 0, le stepHook)
+      stepHook = known (jump 0xd0b58 0x4b500)
+      stub = known (core1Leaving 0x4b500)
+      rootHook = known (jump 0xd0b58 core1Stub)
+      withStub words' boot = place boot (core1Stub, B.concat (map (const (le trapFill)) words'), B.concat (map le words'))
+      hooked to boot = place boot (0xd0b58, le stepHook, le to)
+      rooted = hooked rootHook (withStub stub checked)
+      update boot = witnessUpdate boot held' (replaced 0xb25000 shorter)
+      known = either error id
       held' = runs ++ [if start == 0xb28000 then waits else B.take (fromIntegral space) (B.drop (fromIntegral start) checked) | (_, start, space) <- spinRuns]
       replaced at run = [if start == at then run else was | ((start, _), was) <- zip witnessSpaces held']
       shorter = B.replicate 0x10 0x44
@@ -79,6 +89,12 @@ main = do
         , ("an update refuses an empty run", isLeft (witnessUpdate checked held' (replaced 0xb28800 B.empty)))
         , ("an update refuses an image whose tick goes elsewhere", isLeft (witnessUpdate (place checked (0x40b58, le (wordAt checked 0x40b58), le 0)) held' (replaced 0xb25000 shorter)))
         , ("an update refuses an image whose fault dispatch goes elsewhere", isLeft (witnessUpdate (place checked (0x4b448, le (wordAt checked 0x4b448), le 0)) held' (replaced 0xb25000 shorter)))
+        , ("an update takes the same words over ROOT1's tick stub", update rooted == update checked && tickHook rooted held' == Right ThroughRoot && tickHook checked held' == Right ToWitness)
+        , ("an update refuses ROOT1's hook without its stub", isLeft (update (hooked rootHook checked)))
+        , ("an update refuses ROOT1's stub without its hook", isLeft (update (withStub stub checked)))
+        , ("an update refuses a stub with one word changed", isLeft (update (hooked rootHook (withStub (0xe1a00000 : drop 1 stub) checked))))
+        , ("an update refuses a stub that goes on elsewhere", isLeft (update (hooked rootHook (withStub (known (core1Leaving 0x4b504)) checked))))
+        , ("an update refuses any other tick hook", isLeft (update (hooked (known (jump 0xd0b58 0x4b504)) checked)))
         , ("a panic's unit is read across the words after it", panicUnits (panic 0x1f) == [(0x700000, Just 0x1f)])
         , ("a five-bit unit passes over an older bank", checkPanicUnits (panic 0x1f) == Right [])
         , ("a six-bit unit is refused over an older bank", isLeft (checkPanicUnits (panic 0x20)))

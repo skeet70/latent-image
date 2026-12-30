@@ -271,6 +271,7 @@ haskell_library(
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
         ":nand-guards",
+        ":root-image",
         ":witness-placement",
         "//host:base",
         "//host:bytestring",
@@ -492,6 +493,7 @@ haskell_test(
     deps = [
         ":helper-check",
         ":nand-guards",
+        ":root-image",
         ":witness-placement",
         "//host:base",
         "//host:bytestring",

@@ -31,7 +31,7 @@ impl<M: CommandSource + Clone, R: Memory, E: StockEntries,
         let event = match input {
             Input::Message(Message::Command(command)) => ChildShot::Command { target, command, record },
             Input::Message(Message::Completed(completed)) => ChildShot::Completed { target, completed, record },
-            _ => { self.fault(); return Outcome::Fault; }
+            Input::Control(_) => { self.fault(); return Outcome::Fault; }
         };
         outcome(self.layers.children.handle(ChildRequest::Shot(event)))
     }

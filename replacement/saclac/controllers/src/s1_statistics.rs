@@ -287,13 +287,13 @@ impl S1Statistics {
                 Outcome::Pending
             }
             (S::Imaging | S::ImagingRestart, Event::Prepare { .. }) => {
-                self.half_press_children(call);
+                self.stop_children(call);
                 call.request(Request::EndImaging);
                 self.state = S::Ending;
                 Outcome::Pending
             }
             (S::Starting | S::StartingRestart | S::Selecting, Event::Prepare { .. }) => {
-                self.half_press_children(call);
+                self.stop_children(call);
                 if self.state == S::Selecting {
                     self.results_closed = true;
                     call.port.report_results(false);
@@ -303,7 +303,7 @@ impl S1Statistics {
             }
             (S::Running, Event::Prepare { cancellable }) => {
                 let search = if cancellable { SearchControl::Conclude } else { SearchControl::Stop };
-                if call.acquire(AcquisitionControl::Start) {
+                if call.acquire(AcquisitionControl::Stop) {
                     self.finished.acquisition = true;
                     if call.search(search) == ChildOutcome::Complete {
                         self.finished.search = true;
@@ -437,7 +437,7 @@ impl S1Statistics {
                 Outcome::Complete
             }
             (S::Running | S::Retuning, C::Image59) => {
-                call.acquire(AcquisitionControl::Stop);
+                call.acquire(AcquisitionControl::Start);
                 call.search(SearchControl::Start);
                 Outcome::Pending
             }
@@ -492,8 +492,8 @@ impl S1Statistics {
         Handled::Outcome(outcome)
     }
 
-    fn half_press_children<P: Port>(&mut self, call: &mut Call<'_, P>) {
-        call.acquire(AcquisitionControl::Start);
+    fn stop_children<P: Port>(&mut self, call: &mut Call<'_, P>) {
+        call.acquire(AcquisitionControl::Stop);
         call.search(SearchControl::Stop);
     }
 
@@ -515,7 +515,7 @@ impl S1Statistics {
             self.state = State::Restarting;
             call.request(Request::Stop { pause: false });
             self.restarted = Restarted::default();
-            if call.acquire(AcquisitionControl::Start) {
+            if call.acquire(AcquisitionControl::Stop) {
                 self.restarted.acquisition = true;
             }
         } else if self.restart_requested {
