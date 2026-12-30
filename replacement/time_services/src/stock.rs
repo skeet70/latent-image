@@ -1,6 +1,7 @@
-use crate::{word::Word, CallbackWord, driver::{DelayWaiter, QueueDriver, QueuePorts, Service, ServiceTask}, interrupts, DelayMessage, DelayTask, Delays, Error, HandleWord, Milliseconds, Repeat, SlotIndex, TaskPorts, TimerHandle, TimerPorts, Timers};
+use crate::{word::Word, CallbackWord, driver::{CreateError, DelayWaiter, QueueDriver, QueuePorts, Service, ServiceTask}, interrupts, DelayMessage, DelayTask, Delays, Error, HandleWord, Milliseconds, Repeat, SlotIndex, TaskPorts, TimerHandle, TimerPorts, Timers};
 use core::{num::NonZeroU32, ptr::{read_volatile, write_volatile}};
 use xm1_kernel::{Backend, Context, Header, Kernel, PostError, QueueId, SlotTable, StackBytes, TaskArgument, TaskConfig, TaskContext, TaskFlagPolicy, TaskId, TaskPriority};
+use xm1_witness_panic::{halt, Unit};
 
 const TIMER_HANDLES: u32 = 0x95aa9c;
 const IRQ_HANDLES: u32 = 0x940e9c;
@@ -28,6 +29,12 @@ const DEVICE_RELEASE: StockEntry = StockEntry(0x655c24);
 /// Class-2 events this unit reports to the retained diagnostic service.
 #[derive(Clone, Copy)]
 enum Diagnostic { AttachRefused = 15, ServiceDown = 28, ShutdownFailed = 29, NoFreeSlot = 31 }
+
+/// The step at which the services' start stopped.
+#[derive(Clone, Copy)]
+enum Start { TimerTask = 1, DelayTask = 2, TimerQueue = 3, DelayQueue = 4, DeviceAcquire = 5, DeviceConfigure = 6, Twice = 7, OutsideTask = 8 }
+/// The panic's line is a thousand times the step plus the status without its sign, at most 999.
+fn stop(step: Start, status: i32) -> ! { halt(Unit::TimeStart, step as u32 * 1000 + status.unsigned_abs().min(999)) }
 
 const KIND_TIMER: u32 = 32;
 const KIND_INTERRUPT: u32 = 128;
@@ -196,13 +203,17 @@ fn config(service: Service) -> TaskConfig {
     };
     TaskConfig { id, name, priority: PRIORITY, stack: STACK, entry, argument: TaskArgument(argument), flags: TaskFlagPolicy::ClearAfterWait }
 }
-fn create(service: Service) -> i32 {
+fn create(service: Service) {
     let kernel = kernel();
-    let Some(cx) = kernel.task() else { return -255; };
-    match ServiceTask::create(&cx, queue(service), config(service)) {
-        Ok(_) => 0,
-        Err(_) => -255,
-    }
+    let Some(cx) = kernel.task() else { stop(Start::OutsideTask, 0) };
+    let (step, error) = match (ServiceTask::create(&cx, queue(service), config(service)), service) {
+        (Ok(_), _) => return,
+        (Err(CreateError::Queue(error)), Service::Timer) => (Start::TimerQueue, error),
+        (Err(CreateError::Queue(error)), Service::Delay) => (Start::DelayQueue, error),
+        (Err(CreateError::Task(error)), Service::Timer) => (Start::TimerTask, error),
+        (Err(CreateError::Task(error)), Service::Delay) => (Start::DelayTask, error),
+    };
+    stop(step, error.status().0)
 }
 fn delete(service: Service) -> i32 {
     let kernel = kernel();
@@ -219,20 +230,19 @@ fn notify(service: Service) {
     if result.is_err() { count(&telemetry().lost); fault(service, true); }
     if service == Service::Timer { unsafe { write(TICKS, read(TICKS).wrapping_add(1)) }; }
 }
-fn arm(service: Service, device: u32, callback: u32, fault_callback: u32) -> i32 {
+fn arm(service: Service, device: u32, callback: u32, fault_callback: u32) -> Result<(), (Start, i32)> {
     let base = shared(service);
     let result = unsafe { call(DEVICE_ACQUIRE, [device, base + 12, 0, 0]) };
-    if result != 0 { return result; }
+    if result != 0 { return Err((Start::DeviceAcquire, result)); }
     let descriptor = match service {
         Service::Delay => [1000, 1, 1, xm1_time_notify_delay as *const () as u32],
         Service::Timer => [2500, 1, 1, xm1_time_notify_timer as *const () as u32],
     };
     let result = unsafe { call(DEVICE_CONFIGURE, [read(base + 12), descriptor.as_ptr() as u32, 0, 0]) };
-    if result == 0 {
-        unsafe { write(base + 16, callback) };
-        if service == Service::Timer { unsafe { write(base + 20, fault_callback); write(TICKS, 0); } }
-    }
-    result
+    if result != 0 { return Err((Start::DeviceConfigure, result)); }
+    unsafe { write(base + 16, callback) };
+    if service == Service::Timer { unsafe { write(base + 20, fault_callback); write(TICKS, 0); } }
+    Ok(())
 }
 fn disarm(service: Service) -> i32 {
     let handle = unsafe { read(shared(service) + 12) };
@@ -242,12 +252,12 @@ fn disarm(service: Service) -> i32 {
 
 #[no_mangle]
 pub extern "C" fn xm1_time_initialize(fault_callback: u32) -> i32 {
-    if TIMERS.initialize().is_err() { return -255; }
+    if TIMERS.initialize().is_err() { stop(Start::Twice, 0); }
     unsafe {
         write(TIMER_ARGUMENT, 2); write(TIMER_ARGUMENT + 4, 7); write(TIMER_ARGUMENT + 8, xm1_time_tick as *const () as u32); write(TIMER_ARGUMENT + 12, fault_callback);
     }
-    let result = create(Service::Timer);
-    if result != 0 { diagnostic(Diagnostic::ServiceDown); -32 } else { 0 }
+    create(Service::Timer);
+    0
 }
 #[no_mangle]
 pub extern "C" fn xm1_time_shutdown() -> i32 {
@@ -314,23 +324,28 @@ pub extern "C" fn xm1_time_notify_delay() { notify(Service::Delay); }
 pub extern "C" fn xm1_time_notify_timer() { notify(Service::Timer); }
 #[no_mangle]
 pub extern "C" fn xm1_time_create_delay(fault_callback: u32) -> i32 {
-    unsafe { write(DELAY_ARGUMENT, fault_callback) }; create(Service::Delay)
+    unsafe { write(DELAY_ARGUMENT, fault_callback) };
+    create(Service::Delay);
+    0
 }
 #[no_mangle]
 pub extern "C" fn xm1_time_delete_delay() -> i32 { delete(Service::Delay) }
 #[no_mangle]
 pub extern "C" fn xm1_time_create_timer(device: u32, argument: u32, callback: u32, fault_callback: u32) -> i32 {
     unsafe { write(TIMER_ARGUMENT, device); write(TIMER_ARGUMENT + 4, argument); write(TIMER_ARGUMENT + 8, callback); write(TIMER_ARGUMENT + 12, fault_callback); }
-    create(Service::Timer)
+    create(Service::Timer);
+    0
 }
 #[no_mangle]
 pub extern "C" fn xm1_time_delete_timer() -> i32 {
     let result = disarm(Service::Timer); if result == 0 { delete(Service::Timer) } else { result }
 }
 #[no_mangle]
-pub extern "C" fn xm1_time_arm_delay(device: u32, callback: u32) -> i32 { arm(Service::Delay, device, callback, 0) }
+pub extern "C" fn xm1_time_arm_delay(device: u32, callback: u32) -> i32 {
+    arm(Service::Delay, device, callback, 0).map_or_else(|(_, status)| status, |()| 0)
+}
 #[no_mangle]
-pub extern "C" fn xm1_time_arm_timer(device: u32, _: u32, callback: u32, fault_callback: u32) { arm(Service::Timer, device, callback, fault_callback); }
+pub extern "C" fn xm1_time_arm_timer(device: u32, _: u32, callback: u32, fault_callback: u32) { let _ = arm(Service::Timer, device, callback, fault_callback); }
 #[no_mangle]
 pub extern "C" fn xm1_time_disarm_delay() -> i32 { disarm(Service::Delay) }
 // Only create() starts the two service tasks, each with its fixed argument block.
@@ -344,7 +359,8 @@ pub extern "C" fn xm1_time_delay_task(_: u32) {
 }
 #[no_mangle]
 pub extern "C" fn xm1_time_timer_task(_: u32) {
-    unsafe { arm(Service::Timer, read(TIMER_ARGUMENT), read(TIMER_ARGUMENT + 8), read(TIMER_ARGUMENT + 12)) };
+    let armed = unsafe { arm(Service::Timer, read(TIMER_ARGUMENT), read(TIMER_ARGUMENT + 8), read(TIMER_ARGUMENT + 12)) };
+    if let Err((step, status)) = armed { stop(step, status); }
     let kernel = kernel();
     let Some(cx) = kernel.task() else { return; };
     serve(&cx, Service::Timer, DelayMessage::Unsupported)

@@ -54,6 +54,9 @@ const CODE_WORDS: [(u32, &str); 6] = [(0x69bde4, "xm1_time_tick"), (DELAY_TICK, 
 /// Words of stock's that both roles keep: the service views, the task arguments and the last kernel error.
 const SHARED: [(u32, usize); 4] = [(0x95dc08, 6), (0x96bd40, 6), (0x89f76c, 5), (0x40a0f82c, 1)];
 const MESSAGES: u32 = 4;
+/// The shared panic's svc, and the unit of the services' start.
+const PANIC: u32 = 0xef57544e;
+const TIME_START: u32 = 0x21;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Role { Stock, Owned }
@@ -116,6 +119,8 @@ struct State {
     preempted: bool,
     /// The slot or service whose next call fails.
     refuse: Option<u32>,
+    /// The unit and line of the shared panic the call ended in.
+    halted: Option<(u32, u32)>,
     /// Receives left before a service task's loop is stopped.
     messages: u32,
     codes: Vec<(u32, u32)>,
@@ -180,6 +185,10 @@ fn step(cpu: &dyn Cpu, state: &mut State, pc: u32) -> Result<()> {
     state.lowest = state.lowest.min(get(cpu, arm::CORE[13])?);
     if !(STUBS..END).contains(&pc) {
         state.executed.insert(pc);
+        if words(cpu, pc, 1)? == [PANIC] {
+            state.halted = Some((get(cpu, arm::CORE[0])?, get(cpu, arm::CORE[1])?));
+            return cpu.stop();
+        }
         if let Some((_, result, block)) = SERVICES.iter().find(|(service, _, _)| *service == pc) {
             if words(cpu, pc, 1)? == [RETURN] {
                 let block = match block { Some((register, count)) => state.stock(words(cpu, get(cpu, arm::CORE[*register])?, *count)?), None => Vec::new() };
@@ -269,7 +278,7 @@ struct Call { entry: u32, arguments: [u32; 4], actor: Actor }
 struct Measure { result: u32, instructions: usize, holds: Vec<usize>, stack: u32 }
 
 #[derive(Clone, PartialEq, Eq)]
-struct Seen { result: Option<u32>, effects: Vec<Effect>, timers: Vec<u8>, interrupts: Vec<u8>, ticks: u32, waiting: Vec<u32>, shared: Vec<u32>, released: bool, stores: Vec<(u32, u32)> }
+struct Seen { result: Option<u32>, effects: Vec<Effect>, timers: Vec<u8>, interrupts: Vec<u8>, ticks: u32, waiting: Vec<u32>, shared: Vec<u32>, halted: Option<(u32, u32)>, released: bool, stores: Vec<(u32, u32)> }
 
 struct Images<'a> { parent: &'a [u8], time: &'a Elf, submission: &'a [u8] }
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -303,7 +312,7 @@ impl Guest {
         let actor = Actor { handler: false, task: 9 };
         let codes = if role == Role::Owned && !tasks { CODE_WORDS.iter().map(|(stock, symbol)| Ok((images.time.symbol(symbol)?, *stock))).collect::<Result<_>>()? } else { Vec::new() };
         let state = Box::new(UnsafeCell::new(State { actor, core_masked: false, lock: 0, entered: 0, since: None, holds: Vec::new(), lowest: u32::MAX,
-            effects: Vec::new(), executed: BTreeSet::new(), preempt: Preempt::Never, preempted: false, refuse: None, messages: 0, codes, stores: Vec::new(), lines: BTreeSet::new(), failure: None }));
+            effects: Vec::new(), executed: BTreeSet::new(), preempt: Preempt::Never, preempted: false, refuse: None, halted: None, messages: 0, codes, stores: Vec::new(), lines: BTreeSet::new(), failure: None }));
         let mut context = Box::new(Context { cpu: &raw const *cpu, state: &raw const *state });
         unsafe { cpu.install_hooks(&[Hook::Instruction { callback: instruction, data: (&raw mut *context).cast(), range: HookRange::All },
             Hook::Memory { callback: memory, data: (&raw mut *context).cast(), read: true, write: true, range: HookRange::All }])? };
@@ -332,13 +341,13 @@ impl Guest {
         set(&*self.cpu, arm::CORE[14], END)?;
         self.resume(call.entry)
     }
-    fn finished(&self) -> Result<bool> { Ok(matches!(get(&*self.cpu, arm::PC)?, END | RECEIVE)) }
+    fn finished(&self) -> Result<bool> { Ok(unsafe { &*self.state.get() }.halted.is_some() || matches!(get(&*self.cpu, arm::PC)?, END | RECEIVE)) }
 
     /// Runs `call`, and `others` to their end where `preempt` says if IRQ is unmasked there.
     fn call(&mut self, call: Call, preempt: Preempt, others: &[Call]) -> Result<(Measure, bool)> {
         let handler = call.actor.handler;
         let state = self.state();
-        (state.entered, state.since, state.lowest, state.preempted) = (0, None, u32::MAX, false);
+        (state.entered, state.since, state.lowest, state.preempted, state.halted) = (0, None, u32::MAX, false, None);
         state.holds.clear();
         state.effects.clear();
         state.stores.clear();
@@ -367,7 +376,14 @@ impl Guest {
     }
 }
 
-struct Observed { name: &'static str, measure: Measure, seen: Seen, counters: [u32; 4] }
+struct Observed {
+    name: &'static str,
+    measure: Measure,
+    seen: Seen,
+    counters: [u32; 4],
+    /// The panic's line where ours stops and stock returns a failure or goes on without the services.
+    stops: Option<u32>,
+}
 struct Suite<'a> { guest: Guest, images: &'a Images<'a>, role: Role, rows: Vec<Observed> }
 const TASK: Actor = Actor { handler: false, task: 1 };
 const TIMER_TASK: Actor = Actor { handler: false, task: 9 };
@@ -376,7 +392,7 @@ const HANDLER: Actor = Actor { handler: true, task: 0 };
 impl Suite<'_> {
     fn push(&mut self, name: &'static str, measure: Measure, seen: Seen) -> Result<()> {
         let counters = telemetry(self)?;
-        self.rows.push(Observed { name, measure, seen, counters });
+        self.rows.push(Observed { stops: None, name, measure, seen, counters });
         Ok(())
     }
     fn entry(&self, stock: u32, symbol: &str) -> Result<u32> { if self.role == Role::Owned { self.images.time.symbol(symbol) } else { Ok(stock) } }
@@ -400,10 +416,10 @@ impl Suite<'_> {
         let mut shared = Vec::new();
         for (address, count) in SHARED { shared.extend(words(&*self.guest.cpu, address, count)?); }
         // A failed creation leaves the delay task's argument unread, and stock leaves it unwritten.
-        if result.is_some_and(|result| (result as i32) < 0) { shared[12] = 0; }
         let state = self.guest.state();
+        if result.is_none_or(|result| (result as i32) < 0) || state.halted.is_some() { shared[12] = 0; }
         let stores = state.stores.clone();
-        Ok(Seen { result, effects: state.effects.clone(), timers, interrupts, ticks, waiting, shared: state.stock(shared), stores, released: !state.core_masked && state.lock == if handler { 0x11 } else { 0 } })
+        Ok(Seen { result, effects: state.effects.clone(), timers, interrupts, ticks, waiting, shared: state.stock(shared), halted: state.halted, stores, released: !state.core_masked && state.lock == if handler { 0x11 } else { 0 } })
     }
     /// `returns` is whether stock's callers read r0.
     fn row(&mut self, name: &'static str, entry: u32, arguments: [u32; 4], actor: Actor, returns: bool) -> Result<u32> {
@@ -412,6 +428,12 @@ impl Suite<'_> {
         let seen = self.seen(returns.then_some(result), actor.handler)?;
         self.push(name, measure, seen)?;
         Ok(result)
+    }
+    /// A start that stock lets fail and ours ends in the panic of `line`.
+    fn stops(&mut self, name: &'static str, entry: u32, argument: u32, actor: Actor, returns: bool, line: u32) -> Result<()> {
+        self.row(name, entry, [argument, 0, 0, 0], actor, returns)?;
+        self.rows.last_mut().ok_or("no row")?.stops = Some(line);
+        Ok(())
     }
     /// One interrupt line's post: accepted, without a block, and refused.
     fn posts(&mut self, names: [&'static str; 3], entry: u32) -> Result<()> {
@@ -483,15 +505,29 @@ impl Suite<'_> {
         self.posts(["line 34 posts, fault callback set", "line 34 posts, no block, fault callback set", "line 34 posts, refused, fault callback set"], timer_post)?;
         self.posts(["line 33 posts, fault callback set", "line 33 posts, no block, fault callback set", "line 33 posts, refused, fault callback set"], delay_post)?;
         for (name, entry, refuse) in [("arm, device busy", 0x69c430, 0x655b28), ("arm, device refuses", 0x69c430, 0x655ccc), ("disarm, device refuses", 0x69c4a4, 0x655fe8),
-            ("create, queue refused", 0x69c364, 0x724cdc), ("create, task refused", 0x69c364, 0x725dd8), ("delete, queue refused", 0x69c3f8, 0x724f08), ("shutdown, device refuses", 0x69b228, 0x655fe8)] {
+            ("delete, queue refused", 0x69c3f8, 0x724f08), ("shutdown, device refuses", 0x69b228, 0x655fe8)] {
             self.guest.state().refuse = Some(refuse);
             self.row(name, entry, [1, CALLBACKS + 8, 0, 0], TASK, true)?;
         }
+        for (name, refuse, line) in [("create, queue refused", 0x724cdc, 4050), ("create, task refused", 0x725dd8, 2050)] {
+            self.guest.state().refuse = Some(refuse);
+            self.stops(name, 0x69c364, CALLBACKS, TASK, true, line)?;
+        }
+        for (name, refuse, line) in [("timer task, device busy", 0x655b28, 5050), ("timer task, device refuses", 0x655ccc, 6050)] {
+            (self.guest.state().refuse, self.guest.state().messages) = (Some(refuse), 0);
+            self.stops(name, timer_task, 0x89f770, TIMER_TASK, false, line)?;
+        }
         self.row("initialize again", 0x69b1a0, [CALLBACKS, 0, 0, 0], TASK, true)?;
+        self.stops("initialize twice", 0x69b1a0, CALLBACKS, TASK, true, 7000)?;
         self.row("disarm the delay device", 0x69c4a4, [0; 4], TASK, true)?;
         self.row("delete the delay task", 0x69c3f8, [0; 4], TASK, true)?;
         self.row("shutdown", 0x69b228, [0; 4], TASK, true)?;
         self.row("start after shutdown", 0x69b328, [1, 1, CALLBACKS, OUTPUTS], TASK, true)?;
+        for (name, refuse, line) in [("initialize, queue refused", 0x724cdc, 3050), ("initialize, task refused", 0x725dd8, 1050)] {
+            self.guest.state().refuse = Some(refuse);
+            self.stops(name, 0x69b1a0, CALLBACKS, TASK, true, line)?;
+            self.row("shutdown after a refused start", 0x69b228, [0; 4], TASK, true)?;
+        }
         Ok(())
     }
 
@@ -542,11 +578,15 @@ struct Row { name: &'static str, stock: Measure, owned: Measure, equal: bool, st
 /// Every row compares the end state and the stores to the slots' state words; the tick's rows compare each store to the
 /// timer state.
 fn compare(stock: &[Observed], owned: &[Observed]) -> Vec<Row> {
-    stock.iter().zip(owned).map(|(Observed { name, measure: stock, seen: before, .. }, Observed { measure: owned, seen: after, .. })| {
+    stock.iter().zip(owned).map(|(Observed { name, stops, measure: stock, seen: before, .. }, Observed { measure: owned, seen: after, .. })| {
         let stores_equal = before.stores == after.stores;
         let states = |seen: &Seen| seen.stores.iter().copied().filter(|(address, _)| *address >= TIMER_STATE.0 + 0x84 && (address - TIMER_STATE.0 - 0x84) % 20 == 0).collect::<Vec<_>>();
         let end = Seen { stores: before.stores.clone(), ..after.clone() };
-        let equal = *before == end && after.released && (stores_equal || !name.starts_with("tick") && states(before) == states(after));
+        let equal = match stops {
+            Some(line) => after.halted == Some((TIME_START, *line)) && before.result != Some(0) && before.effects.starts_with(&after.effects) && after.released
+                && Seen { result: None, halted: None, effects: Vec::new(), ..before.clone() } == Seen { result: None, halted: None, effects: Vec::new(), ..end },
+            None => *before == end && after.released && (stores_equal || !name.starts_with("tick") && states(before) == states(after)),
+        };
         let fields = [("result", before.result == after.result), ("effects", before.effects == after.effects), ("timers", before.timers == after.timers),
             ("interrupts", before.interrupts == after.interrupts), ("ticks", before.ticks == after.ticks), ("waiting", before.waiting == after.waiting), ("shared", before.shared == after.shared), ("released", after.released)];
         let differs = fields.into_iter().filter(|(_, same)| !same).map(|(field, _)| field).collect();

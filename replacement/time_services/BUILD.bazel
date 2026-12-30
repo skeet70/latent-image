@@ -9,7 +9,7 @@ xm1_rust_rlib(
     src = "src/lib.rs",
     crate_name = "xm1_time_services",
     data = ["src/tests.rs", "src/interrupts.rs", "src/driver.rs", "src/timers.rs", "src/stock.rs", "src/word.rs"],
-    rlib_deps = {"xm1_kernel": "//replacement/kernel:arm"},
+    rlib_deps = {"xm1_kernel": "//replacement/kernel:arm", "xm1_witness_panic": "//replacement/witness:panic"},
     out = "arm/libxm1_time_services.rlib",
 )
 
