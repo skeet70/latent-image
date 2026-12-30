@@ -17,8 +17,8 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | An operation fails while a shot is developed | not settled for every operation | an output file is written when every operation it depends on has ended well; a failed operation ends only what depends on it (development, DEV1) | decided |
 | A card command still fails after the last try, and the card is ready again | reports success | reports the failure (`file_backend`) | image |
 | The card never becomes ready after a failed command | polls on | gives up and reports it (`file_backend`) | image |
-| The panel's clock is not ready when the display starts | waits forever | waits up to 100 ms, then stops with panic unit `0x32` (`clocks`) | written |
-| The ADC finishes no first round at the start | waits forever in the first task, dark and without a sign | after 100 ms stops with panic unit `0x33` (`adc`) | written |
+| The display's clock does not answer at the start | waits forever with a dark screen and no sign | after 100 ms the camera stops: the screen stays dark and the lamp blinks panic unit `0x32`, about two seconds after switching on (`clocks`) | written |
+| The ADC finishes no first round at the start | waits forever with a dark screen and no sign | after 100 ms the camera stops: the screen stays dark and the lamp blinks panic unit `0x33`, about two seconds after switching on (`adc`) | written |
 | The sensor's clock is not ready | waits forever, with interrupts masked | after 100 ms the request is taken back and -255 is returned and counted (`clocks`). Stock's sensor code still drops that answer and goes on; once it is owned: no sensor start, one error, no shot | written |
 | Zoomed picture, last move to the photo's edge | up to 88 pixels in one move | stops at the edge; every move is at most 64 | written |
 | Erased pictures on the upload-mark list | taken off the list | the list is not touched. Back on stock it can name pictures that are gone | written |
