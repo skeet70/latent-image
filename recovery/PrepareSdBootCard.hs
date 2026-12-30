@@ -16,6 +16,7 @@ import PlaybackJournal (JournalRecovery (..), PlaybackSample (..), StartupLayout
 import Replacement.FixedImage.Record (BuildId (..))
 import StartupJournal (StartupGeneration (..), StartupRecovery (..), loadJournalSites, startupJournal, startupRecoveryJson)
 import SdBootCard
+import SettingsCard (SettingsPlace (..), readSettingsPlace, renderSettingsCard, settingsFileName, slotBytes)
 import System.Directory (canonicalizePath, doesPathExist)
 import System.Environment (getArgs)
 import System.Exit (exitFailure)
@@ -26,23 +27,27 @@ import System.Process (callProcess, readProcess)
 usage :: String
 usage = unlines
   [ "usage: prepare-sd-boot-card image SECTORS FFBOOT FFSYS OUTPUT [FOLDER/NAME=JPEG ...]"
-  , "       prepare-sd-boot-card journal-image SECTORS FFBOOT FFSYS SLOTS OUTPUT [FOLDER/NAME=JPEG ...]"
+  , "       prepare-sd-boot-card journal-image [--settings] SECTORS FFBOOT FFSYS SLOTS OUTPUT [FOLDER/NAME=JPEG ...]"
   , "       prepare-sd-boot-card journal-layout CARD_PREFIX"
+  , "       prepare-sd-boot-card settings-layout CARD_PREFIX"
   , "       prepare-sd-boot-card journal-seed [startup] OUTPUT"
   , "       prepare-sd-boot-card journal-recover CARD_PREFIX"
   , "       prepare-sd-boot-card journal-plan CARD_PREFIX [WRITES]"
   , "       prepare-sd-boot-card journal-compare PREPARED_PREFIX PREFIX_SHA256 BUILD_ID READBACK_PREFIX"
   , "       prepare-sd-boot-card verify CARD_OR_PREFIX FFBOOT_SHA256 FFSYS_SHA256 [FOLDER/NAME=SHA256 ...]"
   , "       prepare-sd-boot-card write BY_ID_DEVICE SECTORS FFBOOT FFBOOT_SHA256 FFSYS FFSYS_SHA256 [FOLDER/NAME=JPEG ...]"
-  , "       prepare-sd-boot-card journal-write BY_ID_DEVICE SECTORS FFBOOT FFBOOT_SHA256 FFSYS FFSYS_SHA256 SLOTS SLOTS_SHA256 PREFIX_SHA256 [FOLDER/NAME=JPEG ...]"
+  , "       prepare-sd-boot-card journal-write [--settings] BY_ID_DEVICE SECTORS FFBOOT FFBOOT_SHA256 FFSYS FFSYS_SHA256 SLOTS SLOTS_SHA256 PREFIX_SHA256 [FOLDER/NAME=JPEG ...]"
   , ""
   , "image writes the card's written prefix for a card of SECTORS 512-byte sectors to the new file OUTPUT."
   , "journal-image additionally reserves xm1trace.bin with exactly two allocation units from SLOTS in an image file."
   , "journal-layout independently reads the prefix and reports the two exclusive sector extents as JSON."
+  , "--settings also reserves xm1set.bin, two allocation units with an empty settings slot each; settings-layout"
+  , "reports where a prepared prefix keeps it as JSON."
   , "journal-seed creates the playback or startup experiment's two-slot seed."
   , "journal-recover selects the latest complete telemetry record from a regular card prefix file."
   , "journal-plan writes the startup journal's gate plan: the slots, their seed digests and the ordered write LBAs."
-  , "journal-compare checks a startup readback against the reviewed prefix and permits changes only in its newer slot."
+  , "journal-compare checks a startup readback against the reviewed prefix and permits changes only in its newer slot"
+  , "and in the prefix's settings slots."
   , "verify reads a card image, prefix or read-back and requires exactly ffsys.bin and ffboot.bin with the digests,"
   , "and the listed DCIM files with theirs."
   , "write checks the device /dev/disk/by-id/... resolves to a removable whole /dev/sdX of exactly SECTORS sectors,"
@@ -83,11 +88,20 @@ sectorsArgument text = case reads text of
   [(value, "")] | value > 0 -> pure value
   _ -> H.failH ("not a sector count: " ++ text)
 
-prefix :: Word64 -> [CardFile] -> Inputs -> IO B.ByteString
-prefix sectors extra inputs = either H.failH pure $ do
+data Settings = WithSettings | WithoutSettings
+
+settingsArgument :: [String] -> (Settings, [String])
+settingsArgument ("--settings" : rest) = (WithSettings, rest)
+settingsArgument rest = (WithoutSettings, rest)
+
+prefix :: Settings -> Word64 -> [CardFile] -> Inputs -> IO B.ByteString
+prefix settings sectors extra inputs = either H.failH pure $ do
   geometry <- cardGeometry sectors
   files <- sequence [cardFile "ffsys.bin" (inputSystem inputs), cardFile "ffboot.bin" (inputBoot inputs)]
-  renderCard geometry (files ++ extra) (inputDcim inputs)
+  let render = case settings of
+        WithSettings -> renderSettingsCard
+        WithoutSettings -> renderCard
+  render geometry (files ++ extra) (inputDcim inputs)
 
 -- | The card holds exactly ffsys.bin, ffboot.bin and the DCIM files (FOLDER, [(NAME, SHA256)]) with the expected
 -- digests.
@@ -110,7 +124,7 @@ verify bytes bootDigest systemDigest extra dcim = do
 image :: [String] -> IO ()
 image (sectorsText : boot : system : output : dcim) = do
   sectors <- sectorsArgument sectorsText
-  bytes <- prefix sectors [] =<< readInputs boot system dcim
+  bytes <- prefix WithoutSettings sectors [] =<< readInputs boot system dcim
   writePrefix output bytes
   digest <- H.sha256 bytes
   putStrLn (output ++ ": card prefix of " ++ show (B.length bytes) ++ " bytes for " ++ show sectors ++ " sectors, sha256 " ++ digest)
@@ -122,19 +136,28 @@ writePrefix output bytes = do
   when exists (H.failH (output ++ " exists"))
   B.writeFile output bytes
 
-journalImage :: [String] -> IO ()
-journalImage (sectorsText : boot : system : seed : output : dcim) = do
+journalImage :: Settings -> [String] -> IO ()
+journalImage settings (sectorsText : boot : system : seed : output : dcim) = do
   sectors <- sectorsArgument sectorsText
   geometry <- either H.failH pure (cardGeometry sectors)
   let size = fromIntegral (geometryClusterSectors geometry) * 1024
   contents <- H.readRegular size seed
   unless (B.length contents == size) (H.failH "the journal seed must fill two allocation units")
   file <- either H.failH pure (cardFile "xm1trace.bin" contents)
-  bytes <- prefix sectors [file] =<< readInputs boot system dcim
+  bytes <- prefix settings sectors [file] =<< readInputs boot system dcim
   slots <- either H.failH pure (readJournalSlots bytes)
   writePrefix output bytes
   reportSlots slots
-journalImage _ = H.failH usage
+journalImage _ _ = H.failH usage
+
+settingsLayout :: FilePath -> IO ()
+settingsLayout path = do
+  place <- either H.failH pure . readSettingsPlace =<< H.readRegular prefixLimit path
+  let (first, second) = placeSlots place
+  BL.putStrLn (encode (object ["settings_file" .= object
+    [ "directory_lba" .= placeDirectory place, "directory_entry" .= placeEntry place
+    , "first_cluster" .= placeFirstCluster place, "bytes" .= placeBytes place, "fat_lba" .= placeFat place
+    , "slot_a_lba" .= first, "slot_b_lba" .= second ]]))
 
 journalLayout :: FilePath -> IO ()
 journalLayout path = H.readRegular prefixLimit path >>= either H.failH reportSlots . readJournalSlots
@@ -193,10 +216,16 @@ journalCompare args = do
       layout <- either H.failH pure (bindStartupLayout prepared)
       readback <- H.readRegular prefixLimit readbackPath
       let slotStart = fromIntegral (startupFirstLba layout) * 512
-          slotEnd = slotStart + 16 * 512
+          journalSpan = (slotStart, 16 * 512)
+          settingsSpans = case readSettingsPlace prepared of
+            Right place -> [(fromIntegral lba * 512, slotBytes) | lba <- [fst (placeSlots place), snd (placeSlots place)]]
+            Left _ -> []
+          outside bytes = go 0 (sort (journalSpan : settingsSpans))
+            where
+              go at [] = [B.drop at bytes]
+              go at ((start, size) : rest') = B.take (start - at) (B.drop at bytes) : go (start + size) rest'
       unless (B.length readback == B.length prepared) (H.failH "STOP readback length differs from the prepared prefix")
-      unless (B.take slotStart readback == B.take slotStart prepared
-        && B.drop slotEnd readback == B.drop slotEnd prepared) (H.failH "STOP readback changed bytes outside the journal slots")
+      unless (outside readback == outside prepared) (H.failH "STOP readback changed bytes outside the journal and settings slots")
       sites <- maybe (pure M.empty) loadJournalSites sitesPath
       case startupJournal sites readback of
         Right decoded
@@ -267,15 +296,15 @@ dcimDigests inputs = mapM (\folder -> (,) (dcimFolderName folder) <$> mapM (\(na
 -- | The prepared journal slots and the digests a journal card is written against.
 data JournalInput = JournalInput { journalSeed :: FilePath, journalSeedDigest :: String, journalPrefixDigest :: String }
 
-write :: Maybe JournalInput -> [String] -> IO ()
-write journal (byId : sectorsText : boot : bootDigest : system : systemDigest : dcim) = do
+write :: Settings -> Maybe JournalInput -> [String] -> IO ()
+write settings journal (byId : sectorsText : boot : bootDigest : system : systemDigest : dcim) = do
   sectors <- sectorsArgument sectorsText
   inputs <- readInputs boot system dcim
   bootActual <- H.sha256 (inputBoot inputs)
   systemActual <- H.sha256 (inputSystem inputs)
   unless (bootActual == bootDigest && systemActual == systemDigest) (H.failH "STOP input digests differ from the given ones")
   dcimExpected <- dcimDigests inputs
-  extra <- case journal of
+  journalFile <- case journal of
     Nothing -> pure []
     Just slots -> do
       geometry <- either H.failH pure (cardGeometry sectors)
@@ -285,7 +314,14 @@ write journal (byId : sectorsText : boot : bootDigest : system : systemDigest : 
       unless (B.length contents == size && seedActual == journalSeedDigest slots) (H.failH "STOP the journal seed differs from the given one")
       file <- either H.failH pure (cardFile "xm1trace.bin" contents)
       pure [(file, ("xm1trace.bin", seedActual))]
-  bytes <- prefix sectors (map fst extra) inputs
+  bytes <- prefix settings sectors (map fst journalFile) inputs
+  settingsFile <- case settings of
+    WithoutSettings -> pure []
+    WithSettings -> do
+      file <- either H.failH pure (readSettingsPlace bytes >> readExclusiveFile settingsFileName bytes)
+      digest <- H.sha256 (exclusiveContents file)
+      pure [(settingsFileName, digest)]
+  let extra = map snd journalFile ++ settingsFile
   case journal of
     Nothing -> pure ()
     Just slots -> do
@@ -307,14 +343,15 @@ write journal (byId : sectorsText : boot : bootDigest : system : systemDigest : 
     callProcess "sudo" ["dd", "if=" ++ device, "of=" ++ readback, "bs=4M", "iflag=count_bytes", "count=" ++ show (B.length bytes), "status=none"]
     back <- H.readRegular prefixLimit readback
     unless (back == bytes) (H.failH "STOP the read-back prefix differs from the written one")
-    verify back bootDigest systemDigest (map snd extra) dcimExpected
-  putStrLn ("PASS card ready: ffsys.bin, ffboot.bin" ++ concatMap ((", " ++) . fst . snd) extra ++ " and the listed DCIM files only, digests match")
-write _ _ = H.failH usage
+    verify back bootDigest systemDigest extra dcimExpected
+  putStrLn ("PASS card ready: ffsys.bin, ffboot.bin" ++ concatMap ((", " ++) . fst) extra ++ " and the listed DCIM files only, digests match")
+write _ _ _ = H.failH usage
 
 run :: [String] -> IO ()
 run ("image" : rest) = image rest
-run ("journal-image" : rest) = journalImage rest
+run ("journal-image" : rest) = uncurry journalImage (settingsArgument rest)
 run ["journal-layout", path] = journalLayout path
+run ["settings-layout", path] = settingsLayout path
 run ("journal-plan" : rest) = journalPlan rest
 run ["journal-seed", output] = writePrefix output playbackSeed
 run ["journal-seed", "startup", output] = writePrefix output startupSeed
@@ -324,9 +361,10 @@ run ("verify" : card : bootDigest : systemDigest : dcim) = do
   bytes <- withBinaryFile card ReadMode (`B.hGet` prefixLimit)
   verify bytes bootDigest systemDigest [] =<< dcimArguments dcim
   putStrLn "PASS card holds ffsys.bin, ffboot.bin and the listed DCIM files only, digests match"
-run ("write" : rest) = write Nothing rest
-run ("journal-write" : byId : sectors : boot : bootDigest : system : systemDigest : seed : seedDigest : prefixDigest : dcim) =
-  write (Just (JournalInput seed seedDigest prefixDigest)) (byId : sectors : boot : bootDigest : system : systemDigest : dcim)
+run ("write" : rest) = write WithoutSettings Nothing rest
+run ("journal-write" : rest)
+  | (settings, byId : sectors : boot : bootDigest : system : systemDigest : seed : seedDigest : prefixDigest : dcim) <- settingsArgument rest =
+      write settings (Just (JournalInput seed seedDigest prefixDigest)) (byId : sectors : boot : bootDigest : system : systemDigest : dcim)
 run _ = H.failH usage
 
 main :: IO ()

@@ -228,6 +228,24 @@ haskell_library(
     ],
 )
 
+haskell_library(
+    name = "settings-card",
+    srcs = ["SettingsCard.hs"],
+    ghcopts = [
+        "-Wall",
+        "-Werror",
+        "-O2",
+        "-XGHC2021",
+    ],
+    src_strip_prefix = ".",
+    deps = [
+        ":sd-boot-card",
+        "//host:base",
+        "//host:bytestring",
+        "//replacement/fixed_image:contract",
+    ],
+)
+
 # The only command that writes a device is `write`, which a person runs with the card in a host reader.
 haskell_binary(
     name = "prepare-sd-boot-card",
@@ -243,6 +261,7 @@ haskell_binary(
     deps = [
         ":sd-boot-card",
         ":sd-telemetry-journal",
+        ":settings-card",
         "//host:aeson",
         "//host:base",
         "//host:bytestring",
@@ -268,6 +287,7 @@ haskell_test(
     ],
     deps = [
         ":sd-boot-card",
+        ":settings-card",
         "//host:base",
         "//host:bytestring",
         "//host:filepath",

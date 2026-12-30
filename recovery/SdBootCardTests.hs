@@ -12,6 +12,7 @@ import Foreign.C.Types (CInt (..), CSize (..))
 import Foreign.Ptr (Ptr, castPtr, intPtrToPtr, nullPtr)
 import qualified FujiAF.Host as H
 import SdBootCard
+import SettingsCard (SettingsPlace (..), emptySlot, readSettingsPlace, renderSettingsCard)
 import System.Environment (getEnv)
 import System.FilePath ((</>))
 import System.IO (IOMode (ReadWriteMode), hSetFileSize, withBinaryFile)
@@ -132,6 +133,26 @@ main = do
   expect "a file with two allocations but a partially owned last unit is refused"
     (isLeft (journal (slotA <> B.init slotB) >>= readJournalSlots))
   expect "a card without the journal is refused" (isLeft (readJournalSlots dcim))
+  -- `replacement/settings_file/src/tests.rs` pins the same CRC.
+  expect "an empty settings slot is the one the firmware reads"
+    (B.drop 4092 (emptySlot (9000, 9064)) == B.pack [0xfa, 0xc8, 0x37, 0x39])
+  traceFile <- either (ioError . userError) pure (cardFile "xm1trace.bin" (slotA <> slotB))
+  settings <- either (ioError . userError) pure (renderSettingsCard geometry (files ++ [traceFile]) [folder])
+  -- Clusters: root 2, ffsys.bin 3, ffboot.bin 4 to 28, xm1trace.bin 29 and 30, xm1set.bin 31 and 32.
+  let dataSector = 2048 + 32 + 2 * 14744
+      slots = (dataSector + 29 * 8, dataSector + 30 * 8)
+      at lba count = B.take count (B.drop (fromIntegral lba * 512) settings)
+  expect "the settings file's place is the one the layout gives"
+    (readSettingsPlace settings == Right (SettingsPlace dataSector 3 31 8192 (2048 + 32) slots))
+  expect "both settings slots are empty and carry their place"
+    (at (fst slots) 4096 == emptySlot slots && at (snd slots) 4096 == emptySlot slots)
+  expect "the directory entry and the FAT sector name the file"
+    (B.take 11 (B.drop 96 (at dataSector 512)) == B.pack [88,77,49,83,69,84,32,32,66,73,78]
+      && B.take 8 (B.drop (31 * 4) (at (2048 + 32 :: Int) 512)) == B.pack [32, 0, 0, 0, 0xff, 0xff, 0xff, 0x0f])
+  expect "the settings file leaves the journal where it was" (readJournalSlots settings == Right (firstSlot, secondSlot))
+  expect "a settings slot that is not empty is refused"
+    (isLeft (readSettingsPlace (flipAt (fromIntegral (snd slots) * 512 + 100) settings)))
+  expect "a card without the settings file has no place for it" (isLeft (readSettingsPlace journalCard))
   expect "a 16 MiB card is too small for FAT32" (isLeft (cardGeometry 32768))
   let ready = DeviceFacts "/dev/sdc" True 15126528 512 False
   expect "the reader card passes the guards" (checkDevice 15126528 ready == Right ())

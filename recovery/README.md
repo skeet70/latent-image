@@ -24,6 +24,8 @@ Build an X-M1 SD BOOT candidate directly from a **known-good firmware DAT**, pre
 | Persistently restore damaged installed applications using the ordinary updater | Exercised in the full-system model for supplied 1.50 | Complete main-media comparison and independent no-card shooting/menu startup; physical recovery, unique-data preservation and cross-version restoration remain unaccepted |
 | Recover corrupted calibration, damaged early boot metadata or physical hardware | Not established | May require genuine body-specific backups, factory tools or hardware repair |
 
+With `--settings`, `journal-image` and `journal-write` also reserve `xm1set.bin`, the settings file of `//replacement/settings_file`: two allocation units with an empty slot each. `settings-layout PREFIX` reports its directory sector, FAT sector and slots, and `journal-compare` permits changes in its slots.
+
 For a startup journal, `prepare-sd-boot-card journal-image` creates the prepared prefix. Keep that prefix and its reviewed SHA-256. `prepare-sd-boot-card journal-write` writes the same prefix through the guards of `write`: it rebuilds the prefix from the inputs, refuses a seed or prefix SHA-256 other than the given ones, zeros the card's last 2048 sectors and verifies the readback, including `xm1trace.bin`. Writing a card does not authorize a camera run. After a run, save a regular-file readback of exactly the prepared prefix length. `prepare-sd-boot-card journal-compare PREPARED_PREFIX PREFIX_SHA256 BUILD_ID READBACK_PREFIX` refuses differences anywhere in that prefix outside the newer journal slot and refuses a complete record for another build. Only `status: complete` is a recovered startup record.
 
 ## Host setup and files

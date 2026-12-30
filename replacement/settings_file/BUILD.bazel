@@ -1,0 +1,34 @@
+load("//replacement/toolchain:rust.bzl", "xm1_rust_rlib")
+
+package(default_visibility = ["//visibility:public"])
+
+_SOURCES = [
+    "src/card_a.rs",
+    "src/notes.rs",
+    "src/raw.rs",
+    "src/record.rs",
+    "src/store.rs",
+]
+
+xm1_rust_rlib(
+    name = "arm",
+    src = "src/lib.rs",
+    crate_name = "xm1_settings_file",
+    out = "arm/libxm1_settings_file.rlib",
+    data = _SOURCES,
+)
+
+genrule(
+    name = "host-test-binary",
+    testonly = True,
+    srcs = ["src/lib.rs", "src/tests.rs"] + _SOURCES,
+    outs = ["host-tests-bin"],
+    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 -Dwarnings --test $(location src/lib.rs) -o $@",
+    executable = True,
+    tools = ["@lab_xm1_rust//:bin/rustc"],
+)
+
+sh_test(
+    name = "host-tests",
+    srcs = [":host-test-binary"],
+)
