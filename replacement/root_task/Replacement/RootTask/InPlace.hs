@@ -13,6 +13,7 @@ module Replacement.RootTask.InPlace
   , cardReadPlaced
   , cardWriteExtent
   , cardHostPlaced
+  , cardWithWritePlaced
   , applyChanges
   , spins
   , serviceStops
@@ -162,9 +163,13 @@ cardWriteExtent = (0x6f45d4, 0x6f4910)
 cardHostPlaced :: B.ByteString -> E.Elf -> E.Elf -> Either String ([Placed], [(Word32, Word32)])
 cardHostPlaced image4 readElf elf = do
   (held, _) <- cardReadPlaced image4 readElf
-  (placed, sections) <- placedIn (cardWriteExtent : cardReadExtents) image4 elf
+  (placed, sections) <- cardWithWritePlaced image4 elf
   let before p = fromMaybe (placedStock p) (lookup (placedStart p) [(placedStart h, placedOwned h) | h <- held])
   pure ([p {placedStock = before p} | p <- placed], sections)
+
+-- | The same link over stock alone.
+cardWithWritePlaced :: B.ByteString -> E.Elf -> Either String ([Placed], [(Word32, Word32)])
+cardWithWritePlaced = placedIn (cardWriteExtent : cardReadExtents)
 
 placedIn :: [(Word32, Word32)] -> B.ByteString -> E.Elf -> Either String ([Placed], [(Word32, Word32)])
 placedIn extents image4 elf = do

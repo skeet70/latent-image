@@ -57,6 +57,13 @@ struct Camera {
     incidents: Vec<Incident>,
     root_in_danger: bool,
     busy_after_write: bool,
+    /// CMD13 answers after a write that say it was not stored.
+    write_errors: u32,
+    /// The second write is not stored either.
+    fail_again: bool,
+    /// A write moves one buffer in each wait and ends no wait before the last.
+    slow: bool,
+    direction: Direction,
 }
 
 struct Transfer {
@@ -92,6 +99,10 @@ impl Camera {
             incidents: Vec::new(),
             root_in_danger: false,
             busy_after_write: false,
+            write_errors: 0,
+            fail_again: false,
+            slow: false,
+            direction: Direction::FromCard,
         }
     }
 
@@ -102,6 +113,7 @@ impl Camera {
 
     fn write(&mut self, first: u32, count: u32, buffer: Address) -> Result<(), TransferError> {
         let addressing = if self.byte_addressed { Addressing::Bytes } else { Addressing::Sectors };
+        self.direction = Direction::ToCard;
         write(self, Request { first: Sector(first), count: SectorCount(count), buffer, addressing })
     }
 
@@ -149,6 +161,11 @@ impl Camera {
                     self.answer(READY | 1 << 22);
                     return self.raise(1, 0);
                 }
+                if self.reads > 0 && self.write_errors > 0 {
+                    self.write_errors -= 1;
+                    self.answer(READY | 1 << 21);
+                    return self.raise(1, 0);
+                }
                 let busy = self.busy_answers > 0;
                 self.busy_answers = self.busy_answers.saturating_sub(1);
                 self.answer(if busy { 0xe00 } else { READY });
@@ -156,6 +173,7 @@ impl Camera {
             }
             0x123a_0037 | 0x193a_0027 => {
                 self.reads += 1;
+                if self.reads == 2 && self.fail_again { self.write_errors = 1; }
                 if command == 0x193a_0027 && self.busy_after_write {
                     self.busy_answers = u32::MAX;
                     self.answer(0xe00);
@@ -184,7 +202,7 @@ impl Camera {
                             left: usize::from(self.registers[3]) * SECTOR,
                             resumed: true,
                         });
-                        self.run_transfer();
+                        if !self.slow { self.run_transfer(); }
                     }
                 }
             }
@@ -216,6 +234,7 @@ impl Camera {
             } else {
                 self.pending = Some(transfer);
                 self.raise(9, 0);
+                if self.slow { return; }
             }
         }
     }
@@ -276,6 +295,10 @@ impl Platform for Camera {
         Ok(())
     }
     fn wait(&mut self, timeout: Ticks) -> Wait {
+        if self.slow && self.pending.is_some() {
+            self.run_transfer();
+            if self.event.is_some() { self.elapsed += timeout.0; }
+        }
         self.event.take().map_or_else(
             || {
                 self.elapsed += timeout.0;
@@ -313,7 +336,8 @@ impl Platform for Camera {
     fn clock(&mut self, clock: CardClock) {
         self.clocked = clock == CardClock::Selected;
     }
-    fn record(&mut self, incident: Incident) {
+    fn record(&mut self, direction: Direction, incident: Incident) {
+        assert_eq!(direction, self.direction);
         self.incidents.push(incident);
     }
     fn endangers_root(&mut self, request: Request) -> bool {
@@ -563,6 +587,7 @@ fn a_write_outside_the_card_or_over_the_root_folder_issues_no_command() {
     camera.root_in_danger = true;
     assert_eq!(camera.write(1, 1, Address(MEMORY)), Err(TransferError::Failed));
     assert!(camera.stores.is_empty());
+    assert_eq!(camera.incidents, [Incident::RootEndangered]);
 }
 
 /// Recorded as the read, in a photo's save: one write of 16 sectors at 0x860 from 0x42183e08. Stock cleans the cache at
@@ -578,5 +603,42 @@ fn a_dma_write_makes_stocks_register_stores() {
     stores[26] = Store::Half(Half::ArgumentLow, 0x860);
     stores[28] = Store::Word(Word::Command, 0x193a_0027);
     assert_eq!(camera.write(0x860, 16, Address(0x4218_3e08)), Ok(()));
-    assert_eq!(camera.stores, stores);
+    assert_eq!(camera.stores[..40], stores);
+    // Stock takes the write's own response for the card's answer and asks no more.
+    assert_eq!(camera.stores[40..], STOCK_READ[..16]);
+}
+
+#[test]
+fn a_slow_card_that_moves_on_is_waited_for() {
+    let mut camera = Camera::new();
+    camera.slow = true;
+    assert_eq!(written(&mut camera, 3, 40, Address(MEMORY)), Ok(()));
+    assert!(camera.elapsed > 4_000 && camera.incidents.is_empty(), "{} ticks", camera.elapsed);
+}
+
+#[test]
+fn a_write_the_card_did_not_store_is_repeated_once() {
+    for (errors, result) in [(1, Ok(())), (2, Err(TransferError::Failed))] {
+        let mut camera = Camera::new();
+        // The settling between the two writes also asks for the status.
+        camera.write_errors = 1;
+        camera.fail_again = errors == 2;
+        assert_eq!(written(&mut camera, 3, 4, Address(MEMORY)), result);
+        assert_eq!(camera.incidents[0], Incident::Failed(CommandFailed::Reported(0)));
+    }
+}
+
+#[test]
+fn the_controller_is_reset_between_a_failed_write_and_the_next() {
+    for fault in [Fault::DataCrc, Fault::NoInterrupt] {
+        let mut camera = Camera::new();
+        camera.faults = vec![fault];
+        assert_eq!(written(&mut camera, 3, 4, Address(MEMORY)), Ok(()));
+        let write = Store::Word(Word::Command, 0x193a_0027);
+        let mut between = camera.stores.split(|store| *store == write).skip(1);
+        let between = between.next().unwrap();
+        for line in [1 << 9, 1 << 10] {
+            assert!(between.iter().any(|store| matches!(store, Store::Half(Half::Reset, value) if value & line != 0)));
+        }
+    }
 }

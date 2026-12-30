@@ -326,7 +326,7 @@ pub mod journal_rows {
     const _: () = assert!(TABLE >= super::task_progress::BASE + super::task_progress::BYTES);
 }
 
-/// The owned SD sector read's failures, in `display_progress::CARD_READS`, which every journal generation copies.
+/// The owned SD sector read's failures in `display_progress::CARD_READS` and the write's in `CARD_WRITES`, which every journal generation copies.
 pub mod card_reads {
     /// The read has been entered.
     const ENTERED: u32 = 1 << 31;
@@ -338,8 +338,10 @@ pub mod card_reads {
     const REPORTED: Count = Count { shift: 18, limit: 63 };
     /// Transfers without an interrupt before the timeout, saturating.
     const SILENT: Count = Count { shift: 12, limit: 63 };
-    /// The union of the controller's error status bits 0..12 over the reported failures.
-    const ERRORS: u32 = 0xfff;
+    /// The union of the controller's error status bits 0..11 over the reported failures.
+    const ERRORS: u32 = 0x7ff;
+    /// A write that would have damaged the root folder was refused.
+    const ROOT_ENDANGERED: u32 = 1 << 11;
 
     struct Count {
         shift: u32,
@@ -376,6 +378,11 @@ pub mod card_reads {
     #[inline(always)]
     pub const fn silent(before: u32) -> u32 {
         SILENT.raise(before)
+    }
+
+    #[inline(always)]
+    pub const fn root_endangered(before: u32) -> u32 {
+        before | ROOT_ENDANGERED
     }
 
     #[cfg(test)]
@@ -484,6 +491,8 @@ pub mod display_progress {
     pub const TIMER_LAST_ENTRY: u32 = 0x08;
     /// `card_reads`' word, the last of A's row.
     pub const CARD_READS: u32 = TIMER + 0x0c;
+    /// The sector write's word in the same form, the last of B's row.
+    pub const CARD_WRITES: u32 = CARD_READS + TIMER_ROW_BYTES;
     const _: () = assert!(CARD_READS == TIMER + TIMER_LAST_ENTRY + 4 && CARD_READS + 4 == TIMER + TIMER_ROW_BYTES);
     const _: () = assert!(TIMER >= BRING_UP + 0x3c && TIMER + 2 * TIMER_ROW_BYTES <= FRAME);
     /// The owned LCD register write (0x6d3e64, Task 34). `PANEL_LAST_WRITE` is register << 16 | value.

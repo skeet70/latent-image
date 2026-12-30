@@ -13,10 +13,10 @@ card_clock = 0x6f42d4;
 card_task_priority = 0x6fae80;
 SECTIONS {
   .compiler_builtins 0 : { *compiler_builtins*(.text* .rodata* .data* .bss*) }
-  .entry_read 0x6f4910 : { KEEP(*(.text.card_entry_read)) *(.text.card_incidents) }
+  .entry_read 0x6f4910 : { KEEP(*(.text.card_entry_read)) *(.text.card_incidents) *(.text.*sectors8transfer*) }
   /* The file service's retired workers keep their entry branches at 0x718de4 and 0x719098. */
-  .interrupt 0x718de8 : { *(.text.*xm1_card_interrupt*) *(.text.*poll_ready*) *(.text.*await_ready*) *(.text.*sectors*reset*) *(.text.*sectors*stop*) }
-  .entry_write 0x6f45d4 : { KEEP(*(.text.card_entry_write)) *(.text.xm1_card_write) *(.text.*endangers_root*) *(.text.*sectors*transfer_with_retries*) }
+  .interrupt 0x718de8 : { *(.text.*xm1_card_interrupt*) *(.text.*poll_ready*) *(.text.*endangers_root*) }
+  .entry_write 0x6f45d4 : { KEEP(*(.text.card_entry_write)) *(.text.xm1_card_write) *(.text.*sectors*transfer_with_retries*) *(.text.*ask_status*) *(.text.*sectors*reset*) *(.text.*await_ready*) }
   .body 0x71909c : { *(.text*) *(.rodata*) }
   .data : { *(.data*) *(.got*) }
   .bss : { *(.bss*) *(COMMON) }
