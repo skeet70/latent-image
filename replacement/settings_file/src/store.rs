@@ -19,7 +19,10 @@ pub enum NotKept {
     Absent,
     Exhausted,
     TooLong,
+    /// The last try to read or write failed.
     Failing,
+    /// A change has been due for a minute.
+    Overdue,
 }
 
 /// Why a medium did not do what was asked.
@@ -163,14 +166,15 @@ impl Store {
         }
     }
 
-    pub fn not_kept(&self) -> Option<NotKept> {
+    pub fn not_kept<const N: usize>(&self, notes: &Notes<N>, now: Tick) -> Option<NotKept> {
         match self.state {
             State::Closed(reason) | State::ReadOnly(reason) => Some(reason),
-            State::Open { .. } | State::Writing { .. } => self.obstacle.map(|obstacle| match obstacle {
-                Obstacle::Passing(reason) => reason,
-                Obstacle::OtherCard => NotKept::OtherCard,
-                Obstacle::Failing => NotKept::Failing,
-            }),
+            State::Open { .. } | State::Writing { .. } => match self.obstacle {
+                Some(Obstacle::Passing(reason)) => Some(reason),
+                Some(Obstacle::OtherCard) => Some(NotKept::OtherCard),
+                Some(Obstacle::Failing) => Some(NotKept::Failing),
+                None => notes.overdue(now).then_some(NotKept::Overdue),
+            },
         }
     }
 
@@ -181,9 +185,10 @@ impl Store {
         }
     }
 
+    /// What to confirm after a mount. Nothing after two failed tries.
     pub fn held(&self) -> Option<Held<'_>> {
         match self.state {
-            State::Open { winner, .. } => Some(Held { side: winner, record: &self.held }),
+            State::Open { winner, .. } if self.obstacle != Some(Obstacle::Failing) => Some(Held { side: winner, record: &self.held }),
             _ => None,
         }
     }
@@ -202,7 +207,10 @@ impl Store {
         self.obstacle = answer.err().map(|error| match error {
             MediumError::Locked => Obstacle::Passing(NotKept::Locked),
             MediumError::Absent => Obstacle::Passing(NotKept::Absent),
-            MediumError::Failed => Obstacle::Passing(NotKept::Unread),
+            MediumError::Failed => {
+                self.failures += 1;
+                if self.failures < FAILURES_ALLOWED { Obstacle::Passing(NotKept::Failing) } else { Obstacle::Failing }
+            }
             MediumError::Damaged => Obstacle::Passing(NotKept::Damaged),
             MediumError::NotOurs => Obstacle::OtherCard,
         });
@@ -230,7 +238,8 @@ impl Store {
         Some(Replace { side: target, record: &self.draft, over: Held { side: winner, record: &self.held } })
     }
 
-    /// The medium's answer to `begin`: `Ok` when the slot reads back as it was sent.
+    /// The medium's answer to `begin`: `Ok` when the slot reads back as it was sent. A request that was refused or
+    /// dropped is answered with an error too, or nothing is written again.
     pub fn finished<const N: usize>(&mut self, notes: &mut Notes<N>, answer: Result<(), MediumError>, now: Tick) {
         let State::Writing { target, generation, previous, stamp } = self.state else { return };
         self.confirmed(answer);
@@ -247,10 +256,6 @@ impl Store {
         }
         self.state = State::Open { winner: target.other(), generation: previous };
         notes.try_again(now);
-        if answer == Err(MediumError::Failed) {
-            self.failures += 1;
-            self.obstacle = (self.failures >= FAILURES_ALLOWED).then_some(Obstacle::Failing);
-        }
     }
 }
 

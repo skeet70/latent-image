@@ -58,9 +58,9 @@ usage = unlines
   , "with 512-byte logical blocks and nothing mounted, writes the prefix and zeros its last 2048 sectors through"
   , "sudo dd, then reads the prefix back and verifies it. journal-write does the same for the journal-image prefix,"
   , "which must have PREFIX_SHA256, and also requires xm1trace.bin with SLOTS_SHA256 and the two exclusive slots."
-  , "Both refuse a card that they cannot read or that holds other files than these, unless --replace-contents, a journal"
-  , "that was written, unless --reset-journal, and settings slots that were, unless --reset-settings. With all three the"
-  , "card is not read first."
+  , "Both refuse a card that holds other files than these, unless --replace-contents, a journal that was written,"
+  , "unless --reset-journal, and settings slots that were, unless --reset-settings. A card whose files they cannot read"
+  , "needs the first two. With all three the card is not read first."
   , "Only write, journal-write and settings-repair touch a device."
   , "Each FOLDER/NAME=JPEG puts the file JPEG on the card as DCIM/FOLDER/NAME, a DCF folder (NNNXXXXX) and file"
   , "(XXXXNNNN.JPG); folders and files keep the order given."
@@ -336,8 +336,8 @@ data JournalInput = JournalInput { journalSeed :: FilePath, journalSeedDigest ::
 guardCard :: Options -> Inputs -> B.ByteString -> IO ()
 guardCard options inputs card = do
   case readCard card of
-    Left reason -> unless (replaceContents options || B.all (== 0) (B.take (1024 * 1024) card)) $
-      H.failH ("STOP cannot tell what the card holds: " ++ reason ++ "; --replace-contents writes it anyway")
+    Left reason -> unless (replaceContents options && resetJournal options || B.all (== 0) (B.take (1024 * 1024) card)) $
+      H.failH ("STOP cannot tell what the card holds: " ++ reason ++ "; --replace-contents with --reset-journal writes it anyway")
     Right entries -> do
       let ours = ["ffsys.bin", "ffboot.bin", "xm1trace.bin"]
           photos = [("DCIM/" ++ dcimFolderName folder ++ "/" ++ name, bytes) | folder <- inputDcim inputs, (name, bytes) <- dcimFolderFiles folder]
@@ -389,8 +389,9 @@ settingsRepair byId sectorsText = do
     callProcess "sudo" ["dd", "if=" ++ written, "of=" ++ device, "bs=512", "seek=" ++ show (unitFirst unit), "conv=notrunc,fsync", "status=none"]
     callProcess "sudo" ["blockdev", "--flushbufs", device]
     after <- (\again found -> if again == number then found else Slots Foreign Foreign) <$> area <*> slots number
-    unless (slotA after == slotB after) (H.failH "STOP the read-back slots are not equal")
-    putStrLn ("PASS " ++ show unit ++ " is a copy of the other slot")
+    case after of
+      Slots a@Whole {} b | a == b -> putStrLn ("PASS " ++ show unit ++ " is a copy of the other slot")
+      _ -> H.failH "STOP the read-back slots are not whole and equal"
 
 write :: Options -> Maybe JournalInput -> [String] -> IO ()
 write options journal (byId : sectorsText : boot : bootDigest : system : systemDigest : dcim) = do

@@ -1,5 +1,7 @@
 //! One slot's record: header, sections and CRC. Sections and overlay entries are both `number, length, bytes` with rising numbers.
 
+use xm1_settings_table::{PropertyId, StoredCode, Table};
+
 pub const RECORD_BYTES: usize = 4032;
 pub type Record = [u8; RECORD_BYTES];
 
@@ -60,13 +62,6 @@ impl Generation {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BuildId(pub u32);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct PropertyId(pub u16);
-
-/// The property service's stored code of an ordinary setting.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct StoredCode(pub u16);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Note {
@@ -156,16 +151,21 @@ impl<'a> Bank<'a> {
     }
 }
 
-/// What the table of 0.1's settings says of a value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Verdict {
+pub(crate) enum Verdict {
     Allowed,
     Forbidden,
-    Unknown,
+    /// No setting of 0.1, or one that starts anew each time.
+    NotKept,
 }
 
-pub trait SettingsTable {
-    fn judge(&self, note: Note) -> Verdict;
+pub(crate) fn judge<const N: usize>(table: &Table<N>, note: Note) -> Verdict {
+    match table.get(note.id) {
+        Some(setting) if !setting.kept => Verdict::NotKept,
+        Some(setting) if setting.allows(note.code) => Verdict::Allowed,
+        Some(_) => Verdict::Forbidden,
+        None => Verdict::NotKept,
+    }
 }
 
 /// What becomes of a setting in the next slot. Without a code it leaves the overlay and follows stock again.
@@ -231,8 +231,8 @@ impl<'a> Slot<'a> {
     }
 
     /// The overlay's values the table allows, in rising number order.
-    pub fn settings<T: SettingsTable>(&self, table: &'a T) -> impl Iterator<Item = Note> + 'a {
-        self.overlay().filter_map(note).filter(|&note| table.judge(note) == Verdict::Allowed)
+    pub fn settings<const N: usize>(&self, table: &'a Table<N>) -> impl Iterator<Item = Note> + 'a {
+        self.overlay().filter_map(note).filter(|&note| judge(table, note) == Verdict::Allowed)
     }
 
     pub fn bank(&self) -> Bank<'a> {

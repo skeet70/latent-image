@@ -3,6 +3,8 @@ use std::collections::BTreeMap;
 
 use crate::area::{Sector, SectorPage, SlotPage, Unit};
 use crate::notes::{NotInTable, Notes, Tick, Urgency};
+use xm1_settings_table::{Codes, PropertyId, Setting, StoredCode, Table};
+
 use crate::raw::{Card, Raw};
 use crate::record::*;
 use crate::store::{Busy, MediumError, NotKept, Reading, Store};
@@ -14,18 +16,21 @@ const FILM: PropertyId = PropertyId(0xfe);
 const SIZE: PropertyId = PropertyId(0xf6);
 const FREE: Busy = Busy { pictures_open: false, armed: false, half_pressed: false, usb_session: false };
 
-/// Allows codes below 100 for numbers below 0x200; knows no others.
-struct Table;
-
-impl SettingsTable for Table {
-    fn judge(&self, note: Note) -> Verdict {
-        match (note.id.0, note.code.0) {
-            (0x200.., _) => Verdict::Unknown,
-            (_, 0..100) => Verdict::Allowed,
-            _ => Verdict::Forbidden,
-        }
-    }
+const fn row(id: PropertyId, kept: bool) -> Setting {
+    Setting { id, codes: Codes::Range(StoredCode(0), StoredCode(99)), default: None, in_custom_record: false, kept, companions: &[] }
 }
+
+const TIMER: PropertyId = PropertyId(0x13a);
+static TABLE: Table<8> = Table::new([
+    row(PropertyId(0xf), true),
+    row(PropertyId(0x1d), true),
+    row(SIZE, true),
+    row(FILM, true),
+    row(PropertyId(0x104), true),
+    row(PropertyId(0x129), true),
+    row(TIMER, false),
+    row(PropertyId(0x141), true),
+]);
 
 fn note(id: PropertyId, code: u16) -> Note {
     Note { id, code: StoredCode(code) }
@@ -92,19 +97,23 @@ impl Camera {
         })
     }
 
+    fn not_kept(&self) -> Option<NotKept> {
+        self.store.not_kept(&self.notes, START)
+    }
+
     fn off_and_on(&self) -> Self {
         Self::on(self.slots)
     }
 
     fn settings(&self) -> Vec<(u16, u16)> {
-        self.store.slot().map(|slot| slot.settings(&Table).map(|note| (note.id.0, note.code.0)).collect()).unwrap_or_default()
+        self.store.slot().map(|slot| slot.settings(&TABLE).map(|note| (note.id.0, note.code.0)).collect()).unwrap_or_default()
     }
 }
 
 #[test]
 fn a_confirmed_setting_survives_power_off_two_seconds_later() {
     let mut camera = Camera::with_empty_card();
-    camera.notes.setting(&Table, note(FILM, 5), Urgency::Settled, START).unwrap();
+    camera.notes.setting(&TABLE, note(FILM, 5), Urgency::Settled, START).unwrap();
     assert!(!camera.tick(later(199)));
     assert!(camera.tick(later(200)));
     assert!(!camera.tick(later(5000)));
@@ -114,11 +123,11 @@ fn a_confirmed_setting_survives_power_off_two_seconds_later() {
 #[test]
 fn each_change_moves_the_write_and_a_dial_waits_ten_seconds() {
     let mut camera = Camera::with_empty_card();
-    camera.notes.setting(&Table, note(FILM, 5), Urgency::Settled, START).unwrap();
-    camera.notes.setting(&Table, note(FILM, 6), Urgency::Settled, later(150)).unwrap();
+    camera.notes.setting(&TABLE, note(FILM, 5), Urgency::Settled, START).unwrap();
+    camera.notes.setting(&TABLE, note(FILM, 6), Urgency::Settled, later(150)).unwrap();
     assert!(!camera.tick(later(349)));
     assert!(camera.tick(later(350)));
-    camera.notes.setting(&Table, note(SIZE, 1), Urgency::Deferred, later(400)).unwrap();
+    camera.notes.setting(&TABLE, note(SIZE, 1), Urgency::Deferred, later(400)).unwrap();
     assert!(!camera.tick(later(1399)));
     assert!(camera.tick(later(1400)));
     assert_eq!(camera.off_and_on().settings(), [(SIZE.0, 1), (FILM.0, 6)]);
@@ -128,14 +137,14 @@ fn each_change_moves_the_write_and_a_dial_waits_ten_seconds() {
 fn power_off_writes_what_is_noted_and_nothing_else() {
     let mut camera = Camera::with_empty_card();
     assert!(!camera.write(START, FREE, true, |_, _| true));
-    camera.notes.setting(&Table, note(FILM, 5), Urgency::Deferred, START).unwrap();
+    camera.notes.setting(&TABLE, note(FILM, 5), Urgency::Deferred, START).unwrap();
     assert!(camera.write(START, FREE, true, |_, _| true));
 }
 
 #[test]
 fn nothing_is_written_while_pictures_an_armed_word_a_half_press_or_a_computer_hold() {
     let mut camera = Camera::with_empty_card();
-    camera.notes.setting(&Table, note(FILM, 5), Urgency::Now, START).unwrap();
+    camera.notes.setting(&TABLE, note(FILM, 5), Urgency::Now, START).unwrap();
     let holds = [
         Busy { pictures_open: true, ..FREE },
         Busy { armed: true, ..FREE },
@@ -151,18 +160,18 @@ fn nothing_is_written_while_pictures_an_armed_word_a_half_press_or_a_computer_ho
 #[test]
 fn a_cut_after_any_sector_keeps_the_previous_settings() {
     let mut camera = Camera::with_empty_card();
-    camera.notes.setting(&Table, note(FILM, 5), Urgency::Now, START).unwrap();
+    camera.notes.setting(&TABLE, note(FILM, 5), Urgency::Now, START).unwrap();
     camera.tick(START);
     for sectors in 0..8 {
         let mut cut = Camera { slots: camera.slots, ..camera.off_and_on() };
-        cut.notes.setting(&Table, note(FILM, 6), Urgency::Now, START).unwrap();
+        cut.notes.setting(&TABLE, note(FILM, 6), Urgency::Now, START).unwrap();
         cut.write(START, FREE, false, |page, slot| {
             slot[..sectors * 504].copy_from_slice(&page[..sectors * 504]);
             true
         });
         let mut next = cut.off_and_on();
         assert_eq!(next.settings(), [(FILM.0, 5)], "after {sectors} sectors");
-        next.notes.setting(&Table, note(FILM, 7), Urgency::Now, START).unwrap();
+        next.notes.setting(&TABLE, note(FILM, 7), Urgency::Now, START).unwrap();
         assert!(next.tick(START));
         assert_eq!(next.off_and_on().settings(), [(FILM.0, 7)], "after {sectors} sectors");
     }
@@ -172,13 +181,13 @@ fn a_cut_after_any_sector_keeps_the_previous_settings() {
 fn every_order_of_a_cut_write_leaves_the_old_or_the_new_settings() {
     let mut camera = Camera::with_empty_card();
     for code in [5, 7] {
-        camera.notes.setting(&Table, note(FILM, code), Urgency::Now, START).unwrap();
+        camera.notes.setting(&TABLE, note(FILM, code), Urgency::Now, START).unwrap();
         camera.tick(START);
     }
     for unwritten in [None, Some(0), Some(0xff)] {
         for written in 0u32..256 {
             let mut cut = camera.off_and_on();
-            cut.notes.setting(&Table, note(FILM, 6), Urgency::Now, START).unwrap();
+            cut.notes.setting(&TABLE, note(FILM, 6), Urgency::Now, START).unwrap();
             cut.write(START, FREE, false, |record, slot| {
                 for (at, (part, new)) in slot.chunks_exact_mut(504).zip(record.chunks_exact(504)).enumerate() {
                     if written >> at & 1 == 1 {
@@ -198,23 +207,23 @@ fn every_order_of_a_cut_write_leaves_the_old_or_the_new_settings() {
 #[test]
 fn a_failed_write_is_tried_once_more_and_then_not_again() {
     let mut camera = Camera::with_empty_card();
-    camera.notes.setting(&Table, note(FILM, 5), Urgency::Now, START).unwrap();
+    camera.notes.setting(&TABLE, note(FILM, 5), Urgency::Now, START).unwrap();
     assert!(camera.write(START, FREE, false, |_, _| false));
-    assert_eq!(camera.store.not_kept(), None);
+    assert_eq!(camera.not_kept(), Some(NotKept::Failing));
     assert!(!camera.tick(later(999)));
     assert!(camera.write(later(1000), FREE, false, |_, _| false));
-    assert_eq!(camera.store.not_kept(), Some(NotKept::Failing));
-    camera.notes.setting(&Table, note(FILM, 6), Urgency::Now, later(2000)).unwrap();
+    assert_eq!(camera.not_kept(), Some(NotKept::Failing));
+    camera.notes.setting(&TABLE, note(FILM, 6), Urgency::Now, later(2000)).unwrap();
     assert!(!camera.tick(later(9000)));
 }
 
 #[test]
 fn a_change_during_the_write_is_written_afterwards() {
     let mut camera = Camera::with_empty_card();
-    camera.notes.setting(&Table, note(FILM, 5), Urgency::Now, START).unwrap();
+    camera.notes.setting(&TABLE, note(FILM, 5), Urgency::Now, START).unwrap();
     let replace = camera.store.begin(&mut camera.notes, FREE, START, false).unwrap();
     camera.slots[replace.side as usize] = *replace.record;
-    camera.notes.setting(&Table, note(FILM, 6), Urgency::Settled, START).unwrap();
+    camera.notes.setting(&TABLE, note(FILM, 6), Urgency::Settled, START).unwrap();
     camera.store.finished(&mut camera.notes, Ok(()), START);
     assert_eq!(camera.off_and_on().settings(), [(FILM.0, 5)]);
     assert!(camera.tick(later(200)));
@@ -224,19 +233,19 @@ fn a_change_during_the_write_is_written_afterwards() {
 #[test]
 fn a_cancel_takes_back_a_value_that_was_already_written() {
     let mut camera = Camera::with_empty_card();
-    camera.notes.setting(&Table, note(FILM, 5), Urgency::Now, START).unwrap();
+    camera.notes.setting(&TABLE, note(FILM, 5), Urgency::Now, START).unwrap();
     camera.tick(START);
-    camera.notes.bank_restored(&Table, |_| StoredCode(2), later(50));
+    camera.notes.bank_restored(&TABLE, |_| StoredCode(2), later(50));
     assert!(camera.tick(later(250)));
     assert_eq!(camera.off_and_on().settings(), [(FILM.0, 2)]);
-    camera.notes.bank_restored(&Table, |_| StoredCode(2), later(300));
+    camera.notes.bank_restored(&TABLE, |_| StoredCode(2), later(300));
     assert!(!camera.tick(later(9000)));
 }
 
 #[test]
 fn a_newer_builds_entries_are_not_applied_but_survive_a_write() {
     let mut camera = Camera::with_empty_card();
-    camera.notes.setting(&Table, note(FILM, 5), Urgency::Now, START).unwrap();
+    camera.notes.setting(&TABLE, note(FILM, 5), Urgency::Now, START).unwrap();
     camera.tick(START);
     let slot = &mut camera.slots[1];
     // The film entry becomes a forbidden value, an unknown number with three bytes follows it, and an unknown section ends the slot.
@@ -250,10 +259,10 @@ fn a_newer_builds_entries_are_not_applied_but_survive_a_write() {
     reseal(slot);
 
     let mut older = camera.off_and_on();
-    assert_eq!(older.store.not_kept(), None);
+    assert_eq!(older.not_kept(), None);
     assert_eq!(older.settings(), []);
-    assert_eq!(older.notes.setting(&Table, note(PropertyId(0x301), 1), Urgency::Now, START), Err(NotInTable));
-    older.notes.setting(&Table, note(SIZE, 1), Urgency::Now, START).unwrap();
+    assert_eq!(older.notes.setting(&TABLE, note(PropertyId(0x301), 1), Urgency::Now, START), Err(NotInTable));
+    older.notes.setting(&TABLE, note(SIZE, 1), Urgency::Now, START).unwrap();
     assert!(older.tick(START));
     assert_eq!(older.settings(), [(SIZE.0, 1)]);
     let written = &older.slots[0];
@@ -265,11 +274,11 @@ fn a_newer_builds_entries_are_not_applied_but_survive_a_write() {
 #[test]
 fn back_to_the_cameras_own_settings_empties_the_overlay_and_keeps_the_bank() {
     let mut camera = Camera::with_empty_card();
-    camera.notes.setting(&Table, note(FILM, 5), Urgency::Now, START).unwrap();
+    camera.notes.setting(&TABLE, note(FILM, 5), Urgency::Now, START).unwrap();
     camera.notes.save_entry(index(2), entry(9), START);
     camera.tick(START);
     camera.notes.drop_settings(START);
-    camera.notes.setting(&Table, note(SIZE, 1), Urgency::Now, START).unwrap();
+    camera.notes.setting(&TABLE, note(SIZE, 1), Urgency::Now, START).unwrap();
     camera.tick(START);
     let next = camera.off_and_on();
     assert_eq!(next.settings(), [(SIZE.0, 1)]);
@@ -311,7 +320,7 @@ fn the_counter_never_goes_back_and_is_written_after_twenty_pictures() {
 #[test]
 fn a_slot_that_is_not_ours_to_write_closes_the_file() {
     let mut camera = Camera::with_empty_card();
-    camera.notes.setting(&Table, note(FILM, 5), Urgency::Now, START).unwrap();
+    camera.notes.setting(&TABLE, note(FILM, 5), Urgency::Now, START).unwrap();
     camera.tick(START);
     let cases: [(NotKept, fn(&mut Record)); 5] = [
         (NotKept::NewerFormat, |slot| slot[8] = 2),
@@ -326,8 +335,8 @@ fn a_slot_that_is_not_ours_to_write_closes_the_file() {
             change(&mut slots[side]);
             reseal(&mut slots[side]);
             let mut other = Camera::on(slots);
-            assert_eq!(other.store.not_kept(), Some(reason), "slot {side}");
-            other.notes.setting(&Table, note(FILM, 6), Urgency::Now, START).unwrap();
+            assert_eq!(other.not_kept(), Some(reason), "slot {side}");
+            other.notes.setting(&TABLE, note(FILM, 6), Urgency::Now, START).unwrap();
             assert!(!other.tick(START));
         }
     }
@@ -336,21 +345,21 @@ fn a_slot_that_is_not_ours_to_write_closes_the_file() {
 #[test]
 fn a_doubled_number_makes_the_slot_unusable() {
     let mut camera = Camera::with_empty_card();
-    camera.notes.setting(&Table, note(SIZE, 1), Urgency::Now, START).unwrap();
-    camera.notes.setting(&Table, note(FILM, 5), Urgency::Now, START).unwrap();
+    camera.notes.setting(&TABLE, note(SIZE, 1), Urgency::Now, START).unwrap();
+    camera.notes.setting(&TABLE, note(FILM, 5), Urgency::Now, START).unwrap();
     camera.tick(START);
     camera.slots[1][74] = SIZE.0 as u8;
     reseal(&mut camera.slots[1]);
-    assert_eq!(camera.off_and_on().store.not_kept(), Some(NotKept::Broken));
+    assert_eq!(camera.off_and_on().not_kept(), Some(NotKept::Broken));
 }
 
 #[test]
 fn a_value_outside_the_table_takes_the_earlier_one_out() {
     let mut camera = Camera::with_empty_card();
-    camera.notes.setting(&Table, note(FILM, 5), Urgency::Now, START).unwrap();
+    camera.notes.setting(&TABLE, note(FILM, 5), Urgency::Now, START).unwrap();
     camera.tick(START);
-    camera.notes.setting(&Table, note(FILM, 6), Urgency::Now, START).unwrap();
-    assert_eq!(camera.notes.setting(&Table, note(FILM, 100), Urgency::Now, START), Err(NotInTable));
+    camera.notes.setting(&TABLE, note(FILM, 6), Urgency::Now, START).unwrap();
+    assert_eq!(camera.notes.setting(&TABLE, note(FILM, 100), Urgency::Now, START), Err(NotInTable));
     assert!(camera.tick(START));
     assert_eq!(camera.off_and_on().settings(), []);
 }
@@ -358,9 +367,11 @@ fn a_value_outside_the_table_takes_the_earlier_one_out() {
 #[test]
 fn a_value_outside_the_table_is_not_noted_and_the_others_are_kept() {
     let mut camera = Camera::with_empty_card();
-    assert_eq!(camera.notes.setting(&Table, note(FILM, 100), Urgency::Now, START), Err(NotInTable));
-    assert_eq!(camera.notes.setting(&Table, note(PropertyId(0x300), 1), Urgency::Now, START), Err(NotInTable));
-    camera.notes.setting(&Table, note(SIZE, 1), Urgency::Now, START).unwrap();
+    assert_eq!(camera.notes.setting(&TABLE, note(FILM, 100), Urgency::Now, START), Err(NotInTable));
+    for not_kept in [PropertyId(0x300), TIMER] {
+        assert_eq!(camera.notes.setting(&TABLE, note(not_kept, 1), Urgency::Now, START), Err(NotInTable));
+    }
+    camera.notes.setting(&TABLE, note(SIZE, 1), Urgency::Now, START).unwrap();
     assert!(camera.tick(START));
     assert_eq!(camera.off_and_on().settings(), [(SIZE.0, 1)]);
 }
@@ -368,9 +379,9 @@ fn a_value_outside_the_table_is_not_noted_and_the_others_are_kept() {
 #[test]
 fn a_setting_taken_back_to_a_value_outside_the_table_leaves_the_overlay() {
     let mut camera = Camera::with_empty_card();
-    camera.notes.setting(&Table, note(FILM, 5), Urgency::Now, START).unwrap();
+    camera.notes.setting(&TABLE, note(FILM, 5), Urgency::Now, START).unwrap();
     camera.tick(START);
-    camera.notes.bank_restored(&Table, |_| StoredCode(100), START);
+    camera.notes.bank_restored(&TABLE, |_| StoredCode(100), START);
     assert!(camera.tick(later(200)));
     assert_eq!(camera.off_and_on().settings(), []);
     assert!(!camera.slots[0].windows(6).any(|bytes| bytes[..4] == [0xfe, 0, 2, 0]));
@@ -379,7 +390,7 @@ fn a_setting_taken_back_to_a_value_outside_the_table_leaves_the_overlay() {
 #[test]
 fn an_overlay_that_does_not_fit_leaves_the_slot_and_is_tried_again() {
     let mut camera = Camera::with_empty_card();
-    camera.notes.setting(&Table, note(FILM, 5), Urgency::Now, START).unwrap();
+    camera.notes.setting(&TABLE, note(FILM, 5), Urgency::Now, START).unwrap();
     camera.tick(START);
     // A newer build's section fills the record up to the last four bytes.
     let slot = &mut camera.slots[1];
@@ -389,25 +400,25 @@ fn an_overlay_that_does_not_fit_leaves_the_slot_and_is_tried_again() {
     slot[12..16].copy_from_slice(&(RECORD_BYTES as u32 - 8).to_le_bytes());
     reseal(slot);
     let mut full = camera.off_and_on();
-    full.notes.setting(&Table, note(SIZE, 1), Urgency::Now, START).unwrap();
+    full.notes.setting(&TABLE, note(SIZE, 1), Urgency::Now, START).unwrap();
     assert!(!full.tick(START));
-    assert_eq!(full.store.not_kept(), Some(NotKept::TooLong));
+    assert_eq!(full.not_kept(), Some(NotKept::TooLong));
     full.notes.drop_settings(START);
     assert!(full.tick(later(200)));
-    assert_eq!(full.store.not_kept(), None);
+    assert_eq!(full.not_kept(), None);
 }
 
 #[test]
 fn the_last_generation_is_not_written_over() {
     let mut camera = Camera::with_empty_card();
-    camera.notes.setting(&Table, note(FILM, 5), Urgency::Now, START).unwrap();
+    camera.notes.setting(&TABLE, note(FILM, 5), Urgency::Now, START).unwrap();
     camera.tick(START);
     camera.slots[1][16..20].copy_from_slice(&u32::MAX.to_le_bytes());
     reseal(&mut camera.slots[1]);
     let mut last = camera.off_and_on();
-    last.notes.setting(&Table, note(FILM, 6), Urgency::Now, START).unwrap();
+    last.notes.setting(&TABLE, note(FILM, 6), Urgency::Now, START).unwrap();
     assert!(!last.tick(START));
-    assert_eq!(last.store.not_kept(), Some(NotKept::Exhausted));
+    assert_eq!(last.not_kept(), Some(NotKept::Exhausted));
     assert_eq!(last.off_and_on().settings(), [(FILM.0, 5)]);
 }
 
@@ -593,7 +604,7 @@ impl<'a> Session<'a> {
     }
 
     fn change(&mut self, code: u16, now: Tick) -> Option<Result<(), MediumError>> {
-        self.notes.setting(&Table, note(FILM, code), Urgency::Now, now).unwrap();
+        self.notes.setting(&TABLE, note(FILM, code), Urgency::Now, now).unwrap();
         self.tick(now)
     }
 
@@ -603,8 +614,12 @@ impl<'a> Session<'a> {
         Some(answer)
     }
 
+    fn not_kept(&self) -> Option<NotKept> {
+        self.store.not_kept(&self.notes, START)
+    }
+
     fn film(&self) -> Option<u16> {
-        self.store.slot()?.settings(&Table).find(|note| note.id == FILM).map(|note| note.code.0)
+        self.store.slot()?.settings(&TABLE).find(|note| note.id == FILM).map(|note| note.code.0)
     }
 
     /// A mount or the end of a USB session.
@@ -643,7 +658,7 @@ fn used() -> RefCell<FakeCard> {
 fn the_card_tools_marker_and_empty_slots_are_the_ones_read_here() {
     assert_eq!(marker(CARD)[508..], 0x4481dee1u32.to_le_bytes());
     assert_eq!(UNITS.map(|unit| crc32(&[&slot_of(&empty(CARD), CARD, unit)])), [0x4b46f119, 0xa2a1c68e]);
-    assert_eq!(Session::on(&prepared()).store.not_kept(), None);
+    assert_eq!(Session::on(&prepared()).not_kept(), None);
 }
 
 #[test]
@@ -692,8 +707,8 @@ fn a_card_whose_table_reaches_into_the_area_or_is_no_table_is_not_written() {
         card.borrow_mut().sectors.insert(Sector(0), table);
         card.borrow_mut().writes.clear();
         assert_eq!(running.change(6, START), Some(Err(MediumError::NotOurs)), "table {at}");
-        assert_eq!(running.store.not_kept(), Some(NotKept::OtherCard), "table {at}");
-        assert_eq!(Session::on(&card).store.not_kept(), Some(NotKept::NoArea), "table {at}");
+        assert_eq!(running.not_kept(), Some(NotKept::OtherCard), "table {at}");
+        assert_eq!(Session::on(&card).not_kept(), Some(NotKept::NoArea), "table {at}");
         assert!(card.borrow().writes.is_empty() && ended(&card), "table {at}");
     }
     for table in [table(&[(0x07, 32768)]), table(&[(0x06, 135)]), table(&[(0x0b, 8192), (0x0e, 128)])] {
@@ -714,10 +729,10 @@ fn a_format_that_clears_the_gap_is_seen_at_once_and_at_the_next_start() {
         card.writes.clear();
     }
     session.look_again();
-    assert_eq!(session.store.not_kept(), Some(NotKept::OtherCard));
+    assert_eq!(session.not_kept(), Some(NotKept::OtherCard));
     assert_eq!(session.change(6, START), None);
     let next = Session::on(&card);
-    assert_eq!((next.store.not_kept(), next.film()), (Some(NotKept::NoArea), None));
+    assert_eq!((next.not_kept(), next.film()), (Some(NotKept::NoArea), None));
     assert!(card.borrow().writes.is_empty());
 }
 
@@ -733,7 +748,7 @@ fn a_marker_that_is_not_whole_is_no_marker() {
     for change in changes {
         let card = used();
         change(card.borrow_mut().sectors.get_mut(&MARKER).unwrap());
-        assert_eq!(Session::on(&card).store.not_kept(), Some(NotKept::NoArea));
+        assert_eq!(Session::on(&card).not_kept(), Some(NotKept::NoArea));
     }
     // Whole markers of another layout.
     let changes: [fn(&mut SectorPage); 3] = [|sector| sector[7] = b'2', |sector| sector[16..20].copy_from_slice(&65u32.to_le_bytes()), |sector| sector[400] = 1];
@@ -743,7 +758,7 @@ fn a_marker_that_is_not_whole_is_no_marker() {
         tag(&mut other, CARD, Unit::Marker, 0);
         let card = used();
         card.borrow_mut().sectors.insert(MARKER, other);
-        assert_eq!(Session::on(&card).store.not_kept(), Some(NotKept::NoArea));
+        assert_eq!(Session::on(&card).not_kept(), Some(NotKept::NoArea));
     }
 }
 
@@ -793,11 +808,11 @@ fn a_sector_that_is_not_ours_is_never_written_over() {
             card.borrow_mut().sectors.insert(at, stranger);
             card.borrow_mut().writes.clear();
             let mut session = Session::on(&card);
-            assert_eq!((session.film(), session.store.not_kept()), (Some(5), Some(NotKept::Damaged)), "kind {kind} at {position}");
+            assert_eq!((session.film(), session.not_kept()), (Some(5), Some(NotKept::Damaged)), "kind {kind} at {position}");
             session.look_again();
             session.card_put_in();
             assert_eq!(session.change(6, START), None);
-            assert_eq!(session.store.not_kept(), Some(NotKept::Damaged));
+            assert_eq!(session.not_kept(), Some(NotKept::Damaged));
             assert!(card.borrow().writes.is_empty() && card.borrow().sector(at) == stranger);
         }
     }
@@ -810,7 +825,7 @@ fn a_slot_spoilt_while_the_camera_is_on_is_not_written_and_the_sign_stays() {
     card.borrow_mut().sectors.insert(Sector(66), [0; 512]);
     assert_eq!(session.change(6, START), Some(Err(MediumError::Damaged)));
     session.look_again();
-    assert_eq!(session.store.not_kept(), Some(NotKept::Damaged));
+    assert_eq!(session.not_kept(), Some(NotKept::Damaged));
     assert_eq!(session.tick(later(9000)), None);
     assert_eq!(session.film(), Some(5));
     assert_eq!(card.borrow().writes.len(), 1);
@@ -822,7 +837,7 @@ fn a_lost_newer_slot_loads_the_older_one_with_a_sign() {
     assert_eq!(Session::on(&card).change(6, START), Some(Ok(())));
     card.borrow_mut().sectors.insert(Sector(66), [0xff; 512]);
     let session = Session::on(&card);
-    assert_eq!((session.film(), session.store.not_kept()), (Some(5), Some(NotKept::Damaged)));
+    assert_eq!((session.film(), session.not_kept()), (Some(5), Some(NotKept::Damaged)));
 }
 
 #[test]
@@ -831,7 +846,7 @@ fn a_newer_slot_beside_one_that_is_not_ours_loads_with_a_sign() {
     assert_eq!(Session::on(&card).change(6, START), Some(Ok(())));
     card.borrow_mut().sectors.insert(SLOTS[1], [0; 512]);
     let session = Session::on(&card);
-    assert_eq!((session.film(), session.store.not_kept()), (Some(6), Some(NotKept::Damaged)));
+    assert_eq!((session.film(), session.not_kept()), (Some(6), Some(NotKept::Damaged)));
 }
 
 #[test]
@@ -841,7 +856,7 @@ fn two_slots_that_are_not_ours_load_nothing() {
         card.borrow_mut().sectors.insert(slot, [0; 512]);
     }
     let session = Session::on(&card);
-    assert_eq!((session.film(), session.store.not_kept()), (None, Some(NotKept::Damaged)));
+    assert_eq!((session.film(), session.not_kept()), (None, Some(NotKept::Damaged)));
 }
 
 #[test]
@@ -852,7 +867,7 @@ fn a_slot_of_a_newer_format_beside_a_damaged_one_is_still_named() {
     reseal(&mut record);
     card.borrow_mut().put(SLOTS[1], &slot_of(&record, CARD, Unit::SettingsB));
     card.borrow_mut().sectors.insert(SLOTS[0], [0; 512]);
-    assert_eq!(Session::on(&card).store.not_kept(), Some(NotKept::NewerFormat));
+    assert_eq!(Session::on(&card).not_kept(), Some(NotKept::NewerFormat));
 }
 
 /// Every mix of an old and a new slot, then a start, a second cut write, a start and a write.
@@ -919,7 +934,7 @@ fn a_card_pulled_while_the_candidates_are_read_gets_no_other_transfer() {
         card.borrow_mut().transfers = 0;
         card.borrow_mut().pulled_at = Some(pulled_at);
         let session = Session::on(&card);
-        assert_eq!((card.borrow().transfers, session.store.not_kept()), (pulled_at + 1, Some(NotKept::Absent)));
+        assert_eq!((card.borrow().transfers, session.not_kept()), (pulled_at + 1, Some(NotKept::Absent)));
     }
 }
 
@@ -933,7 +948,7 @@ fn a_whole_slot_from_another_place_or_card_does_not_load() {
         card.borrow_mut().put(SLOTS[0], &slot_of(&record, card_number, unit));
         let session = Session::on(&card);
         assert_eq!(session.store.slot().map(|slot| slot.generation()), Some(Generation(0)));
-        assert_eq!(session.store.not_kept(), Some(NotKept::Damaged));
+        assert_eq!(session.not_kept(), Some(NotKept::Damaged));
     }
 }
 
@@ -975,7 +990,7 @@ fn another_card_is_not_written_whether_the_swap_was_reported_or_not() {
             let first = card.replace(FakeCard::prepared(OTHER_CARD));
             if reported {
                 session.card_put_in();
-                assert_eq!(session.store.not_kept(), Some(NotKept::OtherCard));
+                assert_eq!(session.not_kept(), Some(NotKept::OtherCard));
                 assert_eq!(session.change(6, START), None);
             } else {
                 assert_eq!(session.change(6, START), Some(Err(MediumError::NotOurs)));
@@ -985,7 +1000,7 @@ fn another_card_is_not_written_whether_the_swap_was_reported_or_not() {
             assert!(card.borrow().writes.is_empty() && card.borrow().transfers == transfers);
             card.replace(first);
             session.card_put_in();
-            assert_eq!(session.store.not_kept(), None);
+            assert_eq!(session.not_kept(), None);
             assert_eq!(session.tick(later(9000)), Some(Ok(())));
             assert_eq!(Session::on(&card).film(), Some(6));
         }
@@ -999,11 +1014,11 @@ fn a_locked_card_is_read_and_not_written_until_it_is_unlocked() {
     let mut session = Session::on(&card);
     assert_eq!(session.film(), Some(5));
     assert_eq!(session.change(6, START), Some(Err(MediumError::Locked)));
-    assert_eq!(session.store.not_kept(), Some(NotKept::Locked));
+    assert_eq!(session.not_kept(), Some(NotKept::Locked));
     card.borrow_mut().locked = false;
     assert_eq!(session.tick(later(999)), None);
     assert_eq!(session.tick(later(1000)), Some(Ok(())));
-    assert_eq!(session.store.not_kept(), None);
+    assert_eq!(session.not_kept(), None);
 }
 
 #[test]
@@ -1022,7 +1037,7 @@ fn a_card_pulled_during_any_transfer_gets_no_other() {
         }
         assert_eq!(answer, Some(Err(MediumError::Absent)), "transfer {pulled_at}");
         assert_eq!((seen.transfers, seen.attaches), (start + pulled_at + 1, 1));
-        assert_eq!(session.store.not_kept(), Some(NotKept::Absent));
+        assert_eq!(session.not_kept(), Some(NotKept::Absent));
     }
 }
 
@@ -1051,14 +1066,13 @@ fn after_two_failed_writes_only_another_card_lifts_the_stop() {
         assert_eq!(session.tick(later(1000)), Some(Err(MediumError::Failed)));
         for _ in 0..2 {
             session.look_again();
-            assert_eq!(session.store.not_kept(), Some(NotKept::Failing));
+            assert_eq!(session.not_kept(), Some(NotKept::Failing));
             assert_eq!(session.change(6, later(9000)), None);
         }
         session.card_put_in();
         assert_eq!(session.tick(later(9000)), Some(Err(MediumError::Failed)));
-        assert_eq!(session.store.not_kept(), None);
         assert_eq!(session.tick(later(10_000)), Some(Err(MediumError::Failed)));
-        assert_eq!(session.store.not_kept(), Some(NotKept::Failing));
+        assert_eq!(session.not_kept(), Some(NotKept::Failing));
     }
 }
 
@@ -1069,9 +1083,10 @@ fn a_success_between_two_failures_starts_the_count_again() {
     for round in 0..3 {
         card.borrow_mut().refuses_writes = true;
         assert_eq!(session.change(5, later(round * 2000)), Some(Err(MediumError::Failed)));
-        assert_eq!(session.store.not_kept(), None);
+        assert_eq!(session.not_kept(), Some(NotKept::Failing));
         card.borrow_mut().refuses_writes = false;
         assert_eq!(session.tick(later(round * 2000 + 1000)), Some(Ok(())));
+        assert_eq!(session.not_kept(), None);
     }
     assert_eq!(session.store.slot().map(|slot| slot.generation()), Some(Generation(3)));
 }
@@ -1082,7 +1097,7 @@ fn a_slot_that_reads_at_the_second_try_is_used_and_an_attach_asked_for() {
     assert_eq!(Session::on(&card).change(6, START), Some(Ok(())));
     card.borrow_mut().unreadable = Some((Unit::SettingsA, 1));
     let mut session = Session::on(&card);
-    assert_eq!((session.film(), session.store.not_kept()), (Some(6), None));
+    assert_eq!((session.film(), session.not_kept()), (Some(6), None));
     assert_eq!(card.borrow().attaches, 1);
     assert_eq!(session.change(7, START), Some(Ok(())));
 }
@@ -1093,8 +1108,91 @@ fn a_slot_that_cannot_be_read_keeps_the_session_from_writing() {
     assert_eq!(Session::on(&card).change(6, START), Some(Ok(())));
     card.borrow_mut().unreadable = Some((Unit::SettingsA, 2));
     let mut session = Session::on(&card);
-    assert_eq!((session.film(), session.store.not_kept()), (Some(5), Some(NotKept::Unread)));
+    assert_eq!((session.film(), session.not_kept()), (Some(5), Some(NotKept::Unread)));
     session.card_put_in();
     assert_eq!(session.change(7, START), None);
     assert_eq!(Session::on(&card).film(), Some(6));
+}
+
+#[test]
+fn a_change_that_waits_for_a_minute_gives_the_sign_whatever_holds_it() {
+    let sign = |camera: &Camera, at: u32| camera.store.not_kept(&camera.notes, later(at));
+    let busy = [
+        Busy { usb_session: true, ..FREE },
+        Busy { pictures_open: true, ..FREE },
+        Busy { armed: true, ..FREE },
+        Busy { half_pressed: true, ..FREE },
+    ];
+    for busy in busy {
+        let mut camera = Camera::with_empty_card();
+        camera.notes.setting(&TABLE, note(FILM, 5), Urgency::Now, START).unwrap();
+        camera.notes.setting(&TABLE, note(SIZE, 5), Urgency::Now, later(5000)).unwrap();
+        assert!(camera.store.begin(&mut camera.notes, busy, later(6000), false).is_none());
+        assert_eq!((sign(&camera, 5999), sign(&camera, 6000)), (None, Some(NotKept::Overdue)));
+        assert!(camera.tick(later(6000)));
+        assert_eq!(sign(&camera, 90_000), None);
+    }
+}
+
+#[test]
+fn a_write_without_an_answer_gives_the_sign_after_a_minute() {
+    let mut camera = Camera::with_empty_card();
+    camera.notes.setting(&TABLE, note(FILM, 5), Urgency::Now, START).unwrap();
+    assert!(camera.store.begin(&mut camera.notes, FREE, START, false).is_some());
+    assert_eq!(camera.store.not_kept(&camera.notes, later(5999)), None);
+    assert_eq!(camera.store.not_kept(&camera.notes, later(6000)), Some(NotKept::Overdue));
+    camera.store.finished(&mut camera.notes, Err(MediumError::Absent), later(7000));
+    assert!(camera.tick(later(8000)));
+    assert_eq!(camera.store.not_kept(&camera.notes, later(90_000)), None);
+}
+
+#[test]
+fn a_change_during_a_write_counts_its_own_minute() {
+    let mut camera = Camera::with_empty_card();
+    camera.notes.setting(&TABLE, note(FILM, 5), Urgency::Now, START).unwrap();
+    assert!(camera.store.begin(&mut camera.notes, FREE, START, false).is_some());
+    camera.notes.setting(&TABLE, note(FILM, 6), Urgency::Now, later(4000)).unwrap();
+    camera.store.finished(&mut camera.notes, Ok(()), later(4100));
+    assert_eq!(camera.store.not_kept(&camera.notes, later(9999)), None);
+    assert_eq!(camera.store.not_kept(&camera.notes, later(10_000)), Some(NotKept::Overdue));
+}
+
+/// Each failed look asks for an attach, whose mount looks again.
+#[test]
+fn a_slot_that_no_longer_reads_ends_the_looks_after_two_failures() {
+    let card = used();
+    let mut session = Session::on(&card);
+    card.borrow_mut().unreadable = Some((Unit::SettingsB, u32::MAX));
+    session.look_again();
+    let mut served = 0;
+    while card.borrow().attaches > served {
+        served += 1;
+        assert!(served < 5);
+        session.look_again();
+    }
+    assert_eq!(session.not_kept(), Some(NotKept::Failing));
+    let transfers = card.borrow().transfers;
+    assert_eq!(session.change(6, START), None);
+    assert_eq!(card.borrow().transfers, transfers);
+}
+
+#[test]
+fn the_marker_gets_a_second_try_at_the_start() {
+    let card = used();
+    card.borrow_mut().unreadable = Some((Unit::Marker, 1));
+    let mut session = Session::on(&card);
+    assert_eq!((session.film(), session.not_kept()), (Some(5), None));
+    assert_eq!(session.change(6, START), Some(Ok(())));
+    card.borrow_mut().unreadable = Some((Unit::Marker, 2));
+    let session = Session::on(&card);
+    assert_eq!((session.film(), session.not_kept()), (None, Some(NotKept::Unread)));
+}
+
+#[test]
+fn the_sign_names_an_unreadable_slot_on_either_side() {
+    let card = used();
+    for unit in UNITS {
+        card.borrow_mut().unreadable = Some((unit, 2));
+        assert_eq!(Session::on(&card).not_kept(), Some(NotKept::Unread));
+    }
 }

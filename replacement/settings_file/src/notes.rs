@@ -1,6 +1,7 @@
 //! What the owner committed in this session, and when it is due.
 
-use crate::record::{BankEntry, Change, Changes, Counter, EntryChange, EntryIndex, Note, PropertyId, SettingsTable, StoredCode, Verdict, BANK_ENTRIES};
+use crate::record::{judge, BankEntry, Change, Changes, Counter, EntryChange, EntryIndex, Note, Verdict, BANK_ENTRIES};
+use xm1_settings_table::{PropertyId, StoredCode, Table};
 
 /// Kernel time in ticks of 10 ms. It wraps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,6 +19,7 @@ impl Tick {
 
 const SETTLED: u32 = 200;
 const DEFERRED: u32 = 1000;
+const OVERDUE: u32 = 6000;
 const PICTURES: u8 = 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,7 +40,7 @@ pub struct Stamp(u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NotInTable;
 
-/// `N` is the length of the table of 0.1's settings.
+/// `N` is the length of the settings table.
 pub struct Notes<const N: usize> {
     /// Kept after a write: stock can still take a stored value back.
     settings: [Change; N],
@@ -52,6 +54,8 @@ pub struct Notes<const N: usize> {
     changes: u32,
     settled: Option<Tick>,
     deferred: Option<Tick>,
+    /// When the oldest change that is not stored was due first.
+    owed: Option<Tick>,
 }
 
 impl<const N: usize> Default for Notes<N> {
@@ -74,15 +78,16 @@ impl<const N: usize> Notes<N> {
             changes: 0,
             settled: None,
             deferred: None,
+            owed: None,
         }
     }
 
     /// A value the table does not allow takes the setting out of the overlay.
-    pub fn setting<T: SettingsTable>(&mut self, table: &T, note: Note, urgency: Urgency, now: Tick) -> Result<(), NotInTable> {
-        let change = match table.judge(note) {
+    pub fn setting(&mut self, table: &Table<N>, note: Note, urgency: Urgency, now: Tick) -> Result<(), NotInTable> {
+        let change = match judge(table, note) {
             Verdict::Allowed => Change { id: note.id, code: Some(note.code) },
             Verdict::Forbidden => Change { id: note.id, code: None },
-            Verdict::Unknown => return Err(NotInTable),
+            Verdict::NotKept => return Err(NotInTable),
         };
         match self.settings[..self.count].binary_search_by_key(&note.id, |held| held.id) {
             Ok(at) => self.settings[at] = change,
@@ -135,11 +140,11 @@ impl<const N: usize> Notes<N> {
 
     /// Stock restored the whole bank; `ordinary` reads a setting's value from it. One the table does not allow leaves
     /// the overlay.
-    pub fn bank_restored<T: SettingsTable>(&mut self, table: &T, ordinary: impl Fn(PropertyId) -> StoredCode, now: Tick) {
+    pub fn bank_restored(&mut self, table: &Table<N>, ordinary: impl Fn(PropertyId) -> StoredCode, now: Tick) {
         let mut taken_back = false;
         for held in &mut self.settings[..self.count] {
             let note = Note { id: held.id, code: ordinary(held.id) };
-            let code = (table.judge(note) == Verdict::Allowed).then_some(note.code);
+            let code = (judge(table, note) == Verdict::Allowed).then_some(note.code);
             taken_back |= held.code != code;
             held.code = code;
         }
@@ -150,15 +155,22 @@ impl<const N: usize> Notes<N> {
 
     fn changed(&mut self, urgency: Urgency, now: Tick) {
         self.changes = self.changes.wrapping_add(1);
-        match urgency {
-            Urgency::Now => self.settled = Some(now),
-            Urgency::Settled => self.settled = Some(now.after(SETTLED)),
-            Urgency::Deferred => self.deferred = Some(now.after(DEFERRED)),
-        }
+        let (deadline, due) = match urgency {
+            Urgency::Now => (&mut self.settled, now),
+            Urgency::Settled => (&mut self.settled, now.after(SETTLED)),
+            Urgency::Deferred => (&mut self.deferred, now.after(DEFERRED)),
+        };
+        *deadline = Some(due);
+        self.owed.get_or_insert(due);
     }
 
     pub fn due(&self, now: Tick) -> bool {
         [self.settled, self.deferred].into_iter().flatten().any(|deadline| now.reached(deadline))
+    }
+
+    /// A change has been due for a minute, whatever holds its write.
+    pub fn overdue(&self, now: Tick) -> bool {
+        self.owed.is_some_and(|due| now.reached(due.after(OVERDUE)))
     }
 
     /// At power-off everything noted is due.
@@ -184,6 +196,7 @@ impl<const N: usize> Notes<N> {
     /// The slot built at `stamp` is stored.
     pub fn written(&mut self, stamp: Stamp) {
         if stamp != self.stamp() {
+            self.owed = self.settled.or(self.deferred);
             return;
         }
         self.without_base = false;
@@ -194,6 +207,7 @@ impl<const N: usize> Notes<N> {
         self.pictures = 0;
         self.settled = None;
         self.deferred = None;
+        self.owed = None;
     }
 
     pub fn try_again(&mut self, now: Tick) {
