@@ -21,6 +21,7 @@ module Replacement.RootTask.InPlace
   , unitHeldStock
   , strayBranches
   , strayPointers
+  , stateNames
   , stagedFrom
   , CreationControl (..)
   , creationControls
@@ -174,6 +175,22 @@ strayBranches unit boot =
   , let field = w .&. 0xffffff; target = at + 8 + 4 * field - (if field >= 0x800000 then 0x4000000 else 0)
   , inUnit target, target `notElem` unitEntries unit ]
   where inUnit a = any (\(from, to) -> a >= from && a < to) (unitCode unit)
+
+-- | The words, and the ends of A32 @movw@ and @movt@ pairs, in `censusImages` and outside the unit that name the unit's
+-- state by its cached or uncached address: site and address.
+stateNames :: Unit -> B.ByteString -> [(Word32, Word32)]
+stateNames unit boot =
+  [ (at, named) | (base, size) <- censusImages, at <- [base, base + 4 .. base + size - 4], not (inCode at)
+  , let word = wordAt boot at, Just named <- [if inState word then Just word else paired base at word] ]
+  where
+    inCode a = any (\(from, to) -> a >= from && a < to) (unitCode unit)
+    uncached a = a .|. 0x40000000
+    inState a = any (\(from, to) -> uncached a >= uncached from && uncached a < uncached to && a < 0x42000000) (unitState unit)
+    immediate word = (word `shiftR` 4 .&. 0xf000) .|. (word .&. 0xfff)
+    paired base at word
+      | word .&. 0x0ff00000 /= 0x03400000 = Nothing
+      | otherwise = find inState [immediate word * 0x10000 .|. immediate low | back <- [1 .. min 16 ((at - base) `div` 4)], let low = wordAt boot (at - 4 * back)
+          , low .&. 0x0ff00000 == 0x03000000, low .&. 0xf000 == word .&. 0xf000]
 
 -- | The words in `censusImages`, outside the unit and its @unitPointers@, that hold an address in its code past its
 -- entries: site and value.

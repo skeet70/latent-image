@@ -27,7 +27,7 @@ SECTIONS
   .performance_limit : { KEEP(*(.text.xm1_clocks_performance_limit)) } > PERFORMANCE_LIMIT
   .request_level : { KEEP(*(.text.xm1_clocks_request_level)) } > REQUEST_LEVEL
   .set_av_clock : { KEEP(*(.text.xm1_clocks_set_av_clock)) } > SET_AV_CLOCK
-  .open_gate : { KEEP(*(.text.xm1_clocks_open_gate)) } > OPEN_GATE
+  .open_gate : { KEEP(*(.text.xm1_clocks_open_gate)) *(.text.*await_av_clock*) } > OPEN_GATE
   .close_gate : { KEEP(*(.text.xm1_clocks_close_gate)) } > CLOSE_GATE
   .set_limit : { KEEP(*(.text.xm1_clocks_set_limit)) } > SET_LIMIT
   .shared : { *(.text .text.* .rodata .rodata.*) } > SET_LIMIT

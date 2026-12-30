@@ -39,8 +39,8 @@ fn a_clock_that_never_answers_leaves_no_request_and_the_next_caller_waits_again(
 }
 
 #[test]
-fn the_wait_is_ten_milliseconds() {
-    for (ready_after, expected) in [(29_900, Ok(())), (30_100, Err(Error::NotReady))] {
+fn the_wait_is_a_hundred_milliseconds() {
+    for (ready_after, expected) in [(299_900, Ok(())), (300_100, Err(Error::NotReady))] {
         assert_eq!(Clocks::started().set_av_clock(&mut Bench::new(ready_after), AvUser::Display, true), expected);
     }
 }
@@ -56,4 +56,11 @@ fn turning_off_never_waits() {
         assert!(board.polls <= 2);
         assert_eq!(board.av != 0, requested);
     }
+}
+
+#[test]
+fn a_timer_that_stands_still_ends_the_wait() {
+    let (mut clocks, mut board) = (Clocks::started(), Bench { step: 0, ..Bench::new(1) });
+    assert_eq!(clocks.set_av_clock(&mut board, AvUser::Sensor, true), Err(Error::NotReady));
+    assert_eq!(board.av, 0);
 }

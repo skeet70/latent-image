@@ -111,8 +111,10 @@ impl AvUser {
 }
 const AV_REQUEST: u32 = 1 << 28;
 const AV_READY: u32 = 1 << 24;
-/// 10 ms.
-const AV_WAIT: u32 = 30_000;
+/// 100 ms. No ready time has been measured on a camera; `AvWaits::longest` measures it.
+const AV_WAIT: u32 = 300_000;
+/// Polls without a count, which a running timer ends after a few.
+const STILL_POLLS: u32 = 1_000;
 
 /// What the AV clock's waits showed, read over USB.
 #[repr(C)]
@@ -220,14 +222,16 @@ impl Clocks {
         Err(Error::NotReady)
     }
     /// The kernel's tick does not run here.
+    #[inline(never)]
     fn await_av_clock(&mut self, board: &mut impl Board) -> bool {
-        let (mut waited, mut polls, mut last) = (0, 0, board.count());
+        let (mut waited, mut polls, mut still, mut last) = (0, 0, 0, board.count());
         let ready = loop {
             polls += 1;
             if board.read(Register::AvClock) & AV_READY != 0 { break true; }
-            if waited >= AV_WAIT { break false; }
+            if waited >= AV_WAIT || still >= STILL_POLLS { break false; }
             let (elapsed, now) = board.elapsed(last);
             waited += elapsed;
+            still = if elapsed == 0 { still + 1 } else { 0 };
             last = now;
         };
         let waits = &mut self.av_waits;

@@ -3005,8 +3005,10 @@ stageColdUnit reportName unit image4Path elfPath rootPrefix bootPath sysPath twi
   let strays = InPlace.strayBranches unit parent \\ InPlace.strayBranches unit twin
       sites = unwords . map (\(at, to) -> "0x" ++ showHex at (">0x" ++ showHex to "")) . take 20
       pointers = InPlace.strayPointers unit parent
+      names = InPlace.stateNames unit parent \\ InPlace.stateNames unit twin
   H.ensure (null strays) ("the parent branches past the unit's entries: " ++ sites strays)
   H.ensure (null pointers) ("the parent points past the unit's entries: " ++ sites pointers)
+  H.ensure (null names) ("owned code of the parent names the unit's state: " ++ sites names)
   stageInPlace reportName (["elf_sha256" .= sha input, "root_body_sha256" .= sha root, "lens_absent_only" .= True] ++ placedFields placed)
     (InPlace.placeOver placed) bootPath sysPath twinPath
 

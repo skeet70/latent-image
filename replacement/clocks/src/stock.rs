@@ -105,11 +105,13 @@ unsafe extern "C" fn xm1_clocks_open_gate(gate: u32, handle: *mut Handle) -> i32
 #[no_mangle]
 extern "C" fn xm1_clocks_close_gate(handle: Handle) -> i32 { status(Some(exclusively(|clocks| clocks.close(&mut Camera, handle)))) }
 
-/// Stock's display and sensor drop the result. The display would go on to its timing and panel without a clock.
+/// Stock's callers drop the result. Its display takes `user` from a table and would go on without a clock; its sensor passes 0.
 #[no_mangle]
 extern "C" fn xm1_clocks_set_av_clock(user: u32, on: u32) -> i32 {
-    let Some(user) = AvUser::new(user) else { return Error::Argument as i32 };
-    let result = exclusively(|clocks| clocks.set_av_clock(&mut Camera, user, on == 1));
-    assert!(user != AvUser::Display || result.is_ok());
-    status(Some(result))
+    let user = AvUser::new(user);
+    match user.map(|user| exclusively(|clocks| clocks.set_av_clock(&mut Camera, user, on == 1))) {
+        Some(Ok(())) => 0,
+        Some(Err(error)) if user == Some(AvUser::Sensor) => error as i32,
+        _ => panic!(),
+    }
 }
