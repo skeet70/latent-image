@@ -34,7 +34,7 @@ parent = foldl' put (B.replicate 0x1040000 0) (
 
 -- | A body of three words for each unit with a range, and a word of loader B for each unit.
 unitLink :: Unit -> Linked
-unitLink unit = Linked (body ++ witness ++ [(entry, B.replicate 8 0x33) | unit /= Core1Witness]) [entry]
+unitLink unit = Linked (body ++ witness ++ [(entry, B.replicate 8 0x33) | unit /= Core1Witness]) [entry] [entry]
   where
     entry = 0xd5000 + 0x20 * fromIntegral (fromEnum unit)
     body = [(low, B.replicate 12 (fromIntegral (fromEnum unit + 1))) | Just (low, _) <- [bodyRange unit]]
@@ -59,6 +59,8 @@ main = do
       rooted = foldl' put parent [(core1Stub, stub), (0xd0b58, le (known (jump 0xd0b58 core1Stub)))]
       fillerWords image = [at | at <- [0xb2a000, 0xb2a004 .. 0xb35ffc], wordAt image at == filler]
       stray at to = strayReferences (put after (at, le to)) (links Families) (replacedRuns families)
+      -- movw r0, #0x5024; movt r0, #0xd, then the code that uses r0.
+      strayPair use = strayReferences (put after (0x620000, B.concat (map le ([0xe3050024, 0xe340000d] ++ use)))) (links Families) (replacedRuns families)
       checks =
         [ ("every bank word is a body or filler after KD3a", length (fillerWords after) == (0xc000 - 9 * 12) `div` 4)
         , ("KD3b replaces filler with its two bodies", length (fillerWords final) == length (fillerWords after) - 6)
@@ -81,6 +83,8 @@ main = do
         , refusedLink "a body past its range" (other Queues (0xb2f6ec, B.replicate 8 0))
         , refusedLink "two runs over one word" (other Cyclic (0xd5024, B.replicate 4 0))
         , refusedLink "a missing unit" (drop 1 (links Families))
+        , ("a pair that builds a pointer into a replaced run is found, one that builds an offset is not"
+          , (strayPair [0xe5810000], strayPair [0xe7921000]) == ([(0x620000, 0xd5024)], []))
         , ("a pointer into a replaced run is found, one to its entry is not", (stray 0x620000 0xd5024, stray 0x620000 0xd5020) == ([(0x620000, 0xd5024)], [])) ]
       bad = [name | (name, False) <- sortOn fst checks]
   mapM_ (putStrLn . ("failed: " ++)) bad

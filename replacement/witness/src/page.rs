@@ -146,7 +146,7 @@ pub mod watch {
     /// The ticks core 1 may be behind before the watch looks closer: the most seen, or `SENDING`, which every count exceeds.
     pub const LIMIT: u32 = 0x80;
     pub const SENDING: u32 = u32::MAX;
-    /// The most ticks core 1 was behind and came back from, below `super::STALL_TICKS`.
+    /// The most ticks core 1 was behind and came back from, below `super::WATCH_TICKS`.
     pub const LONGEST: u32 = 0x84;
     /// The last tick on which core 1's standby task ran.
     pub const EXCUSED: u32 = 0x88;
@@ -247,6 +247,9 @@ pub const DEFAULT_DEADLINE: u32 = 18_000;
 pub const STEP_TICKS: u32 = 3000;
 /// Core-1 ticks with the tick cell unmoved before core 1 claims the lamp.
 pub const STALL_TICKS: u32 = 200;
+/// Core 0's ticks after core 1's last before the watch reports it: a bounded wait that began up to a tick later has
+/// expired and is recorded.
+pub const WATCH_TICKS: u32 = 250;
 /// Ticks per unit of the progress word's time since the last gate change.
 pub const PROGRESS_TICKS: u32 = 64;
 

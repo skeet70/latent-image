@@ -111,7 +111,7 @@ spec images role label row =
         , mkRegion (RegionId "machines") (ga 0x40972e8c) 8 ReadOnly (le [0, 0])
         , mkRegion (RegionId "task-1") (ga (0x4005ff0c + 0x0c)) 4 ReadOnly (le [1])
         , mkRegion (RegionId "guard") (ga 0x40b20bf8) 8 ReadOnly (le [0, 0])
-        , mkRegion (RegionId "witness") (ga core0Block) 0x200 ReadWrite (page 0x200 ([(0x20, 5) | site == Watch] ++ [(0, 0x314e5457), (0x08, 1), (0x18, 1), (0x34, rowOwner row), (0x114, rowSeen row), (0x134, 1), (0x158, 0x69cbf4)]))
+        , mkRegion (RegionId "witness") (ga core0Block) 0x200 ReadWrite (page 0x200 ([(0x20, 5) | site == Watch] ++ [(0, 0x314e5457), (0x08, 1), (0x18, 1), (0x2c, 1), (0x34, rowOwner row), (0x114, rowSeen row), (0x134, 1), (0x158, 0x69cbf4)]))
         , mkRegion (RegionId "active-a") (ga 0x40054500) 0x80 ReadOnly (page 0x80 [(0x0c, 32)])
         , mkRegion (RegionId "nesting-a") (ga 0x400545a4) 4 ReadOnly (le [1])
         , mkRegion (RegionId "helper-check") (ga 0x40a5b0c0) 0x80 ReadWrite (page 0x80 [])
@@ -191,10 +191,10 @@ rows =
   ] ++ [("Tick", Row Tick Core1 0 Kept [] 0 workerTask 0)]
     ++ [("Watch-" ++ name, Row Watch Core0 0 Kept [] owner running seen) | (name, seen, owner, running) <-
       [ ("level", watchTick, 0, workerTask)
-      , ("behind-199", watchTick - 199, 0, workerTask)
-      , ("behind-200", watchTick - 200, 0, workerTask)
-      , ("behind-200-lamp-owned", watchTick - 200, 1, workerTask)
-      , ("behind-200-standby", watchTick - 200, 0, standbyTask)
+      , ("behind-249", watchTick - 249, 0, workerTask)
+      , ("behind-250", watchTick - 250, 0, workerTask)
+      , ("behind-250-lamp-owned", watchTick - 250, 1, workerTask)
+      , ("behind-250-standby", watchTick - 250, 0, standbyTask)
       , ("before-core-1", 0, 0, workerTask)
       ]]
 
@@ -213,7 +213,7 @@ checks row staged stock subject =
     ++ (if rowSite row == Watch then watchChecks else case lamp of
       Untouched -> ["lamp stores" | not (null lamps)] ++ ["a frame was written" | any (/= 0) frame]
       Sent -> ["the lamp was not driven" | length lamps < 8]
-        ++ ["the lamp was not restored" | ends row, take 1 (reverse lamps) /= [0x40000]]
+        ++ ["the stream does not start again" | ends row, core0Word 0x2c /= 0]
         ++ [name ++ " is not " ++ value | (name, value) <- wantedFrame, (name, value) `notElem` waitFields (take (if acquires (rowSite row) then 6 else 4) frame)])
     ++ ["the owner word" | ends row, core0Word 0x34 /= rowOwner row]
     ++ ["longest wait " ++ hexWord32 (core1Word waitAt) | core1Word waitAt /= longest]
@@ -243,10 +243,10 @@ checks row staged stock subject =
       , ("frame's pc", core1Word 0x9c, if reported then 0x69cbf4 else 0)
       , ("frame's tick", core1Word 0xa8, if reported then rowSeen row else 0)
       , ("reports", core1Word 0x8c, if reported then 1 else 0)
-      , ("limit", core1Word 0x80, if reported then 0xffffffff else if rowSeen row == watchTick - 199 then 199 else 0)
+      , ("limit", core1Word 0x80, if reported then 0xffffffff else if rowSeen row == watchTick - 249 then 249 else 0)
       ], value /= good]
       ++ ["the lamp" | reported && lamps /= [0x40000]]
-    reported = rowSeen row == watchTick - 200 && rowOwner row == 0 && rowRunning row /= standbyTask
+    reported = rowSeen row == watchTick - 250 && rowOwner row == 0 && rowRunning row /= standbyTask
     wantedFrame = if rowCore row == Core0 then [("site", "core 0 in domain B's lock acquire"), ("running", "28"), ("core_1_exception", "0"), ("lock_word", hex' (rowHeld row)), ("waiter", "0x981000")] else [("running_b", "88"), ("core_0_exception", "2"), ("core_0_pc", "0xb20a0c")]
       ++ if acquires (rowSite row) then [("site", "core 1's lock acquire"), ("lock_word", hex' (rowHeld row)), ("waiter", "0x981000")] else [("site", "core 1's IRQ vector"), ("tag", "0x11")]
     hex' value = "0x" ++ dropWhile (== '0') (drop 2 (hexWord32 value))

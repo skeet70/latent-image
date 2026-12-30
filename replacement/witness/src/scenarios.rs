@@ -319,7 +319,7 @@ pub fn core1_stopped(half: u32) -> Scenario {
     machine.put(form.core1 + page::core1::WAIT_LOCK, 0x400e_4580);
     machine.put(form.core1 + page::core1::WAIT_CALLER, WAITER);
     machine.put(form.core1 + page::core1::SEEN_TICK, 5000);
-    machine.put(TICK_CELL, 5000 + page::STALL_TICKS - 1);
+    machine.put(TICK_CELL, 5000 + page::WATCH_TICKS - 1);
     let frame: Vec<u32> = vec![
         code::MARKER | code::CORE1 | code::BOUNDED_WAIT << code::CLASS_SHIFT | watch::UNIT << code::UNIT_SHIFT | 88 << code::LINE_SHIFT | 0x11,
         0x0069_cbf4,

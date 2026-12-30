@@ -494,7 +494,9 @@ pub fn core1_tick<B: Bus>(bus: &mut B, form: &Form) {
             return;
         }
     } else {
-        if stall < page::STALL_TICKS || !bus.claim(base + core0::OWNER, owner::CORE1) {
+        // Core 0's fault and test terminal end with the lamp steady, and its tick does not come back.
+        let ended = bus.load32(base + core0::PHASE) == phase::FAULT;
+        if ended || stall < page::STALL_TICKS || !bus.claim(base + core0::OWNER, owner::CORE1) {
             return;
         }
     }

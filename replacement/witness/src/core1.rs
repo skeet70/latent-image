@@ -7,7 +7,7 @@ use crate::channel;
 use crate::fault;
 use crate::form::Form;
 use crate::leaf;
-use crate::page::{self, code, core0, core1, owner, status, wait};
+use crate::page::{self, code, core0, core1, owner, phase, status, wait};
 use crate::spin::{released, FRAME_WORDS};
 
 /// Tick-timer wraps before a wait looks at the tick cell, and between two looks.
@@ -90,7 +90,7 @@ pub fn expired<B: Bus>(bus: &mut B, form: &Form, wait: Wait, cell: u32, mut held
         }
     }
     let base = form.core0;
-    if bus.load32(TICK_CELL) & 0xffff != cell || bus.load32(base + core0::MAGIC) != page::MAGIC_VALUE {
+    if bus.load32(TICK_CELL) & 0xffff != cell || bus.load32(base + core0::MAGIC) != page::MAGIC_VALUE || bus.load32(base + core0::PHASE) == phase::FAULT {
         return;
     }
     if !bus.claim(base + core0::OWNER, own) {
@@ -113,8 +113,7 @@ pub fn expired<B: Bus>(bus: &mut B, form: &Form, wait: Wait, cell: u32, mut held
             }
         }
     }
-    let level = bus.load32(base + core0::LEVEL) != 0;
-    drive_lamp(bus, level);
+    leaf::release(bus, form);
     bus.store32(base + core0::OWNER, owner::LEAF);
     bus.dsb();
 }
@@ -153,6 +152,7 @@ pub fn tick<B: Bus>(bus: &mut B, form: &Form) {
     bus.store32(block + core1::PROVEN, core1::PROVEN_VALUE);
     // Core 1 is in no wait when its tick ends.
     bus.store32(block + core1::WAIT_LOCK, 0);
+    bus.store32(block + core1::WAIT_CALLER, 0);
     check_entry(bus, form, nested);
     if standby(bus, form) {
         bus.store32(block + core1::STALL, 0);

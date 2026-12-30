@@ -1,5 +1,5 @@
 //! Core 0's watch on core 1 (KD3a), in core 1's bank: every core-0 tick compares the tick cell with the one core 1's leaf
-//! last read. Once core 1's is `page::STALL_TICKS` behind, core 0's ticks send a frame that names core 1 in place of core
+//! last read. Once core 1's is `page::WATCH_TICKS` behind, core 0's ticks send a frame that names core 1 in place of core
 //! 0's own leaf. The watch never owns the lamp: like the leaf it stores only while the owner word is `LEAF`, so core 0's
 //! W2, a bounded wait and core 1 each take the lamp from it. A core-1 fault, an alarm of the runtime-helper check and core
 //! 0's own fault keep the leaf's frames.
@@ -88,7 +88,7 @@ pub fn behind<B: Bus>(bus: &mut B, form: &Form) -> bool {
     let age = tick.wrapping_sub(seen);
     let answered = tick.wrapping_sub(bus.load32(base + watch::EXCUSED));
     let sending = bus.load32(base + watch::LIMIT) == watch::SENDING;
-    if age.min(answered) < page::STALL_TICKS {
+    if age.min(answered) < page::WATCH_TICKS {
         if age <= answered && age > bus.load32(base + watch::LONGEST) {
             bus.store32(base + watch::LONGEST, age);
             if !sending {

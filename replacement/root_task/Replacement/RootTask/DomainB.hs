@@ -16,10 +16,11 @@ module Replacement.RootTask.DomainB
   , strayReferences
   ) where
 
+import qualified A32
 import qualified ArmElf as E
 import Control.Monad (forM, forM_, unless, when)
 import qualified Data.ByteString as B
-import Data.Bits (testBit, (.&.))
+import Data.Bits (shiftL, testBit, (.&.), (.|.))
 import Data.List (nub, sort, sortOn)
 import Data.Word (Word32)
 import Numeric (showHex)
@@ -95,8 +96,8 @@ earlierRuns = [(0xd3550, 0xd3604), (0xd4a10, 0xd4eec), (0xdd93c, 0xdda50)]
 loaderB :: (Word32, Word32)
 loaderB = (0xd0000, 0xddaa0)
 
--- | A unit's link: its nonempty allocated sections, and the addresses its symbols name.
-data Linked = Linked {linkedRuns :: [(Word32, B.ByteString)], linkedEntries :: [Word32]}
+-- | A unit's link: its nonempty allocated sections, the entries of its functions, and everything its symbols name.
+data Linked = Linked {linkedRuns :: [(Word32, B.ByteString)], linkedEntries :: [Word32], linkedLabels :: [Word32]}
 
 -- | Refused: Thumb code, which the interrupt exits of domain B cannot return to, and data.
 linked :: B.ByteString -> Either String Linked
@@ -107,7 +108,8 @@ linked bytes = do
   when (any E.sectionWritable sections) (Left "the link has writable data")
   pure Linked
     { linkedRuns = [(E.sectionAddress s, B.take (fromIntegral (E.sectionSize s)) (B.drop (fromIntegral (E.sectionOffset s)) bytes)) | s <- sections]
-    , linkedEntries = nub (sort [E.symbolValue s | s <- E.elfSymbols elf, E.InSection _ <- [E.symbolSection s]]) }
+    , linkedEntries = nub (sort [E.symbolValue s | s <- E.elfSymbols elf, E.InSection _ <- [E.symbolSection s], E.symbolKind s == E.FunctionSymbol || E.symbolSize s /= 0])
+    , linkedLabels = [E.symbolValue s | s <- E.elfSymbols elf, E.InSection _ <- [E.symbolSection s]] }
 
 data Changes = Changes
   { changesMade :: [Change]
@@ -216,25 +218,29 @@ witnessWords = [coreGate + 0x30, stepArm, 0xd0288, 0xd029c, 0xd02bc, dispatcherP
 tickHookA :: Word32
 tickHookA = 0x40b58
 
--- | The head of stock's acquire loop, which the bounded wait goes back to (`witness-core1.ld`).
-stockAcquireHead :: Word32
-stockAcquireHead = 0xd3998
+-- | The heads of the acquire loops the bounded wait goes back to: stock's and K9's (`witness-core1.ld`).
+acquireHeads :: [Word32]
+acquireHeads = [0xd3998, 0xd3990]
 
 -- | The back-edge of stock's acquire, which KD3b's own acquire covers.
 acquireLoop :: Word32
 acquireLoop = 0xd39b0
 
--- | Words of the composed image that name an address inside a replaced run of loader B, other than one the unit's symbols
--- name, from outside the run: branches in the two loaders, image 4 and the bank, and values anywhere the census scans. A
--- value that is no word address names no ARM code, and `numbers` are data.
+-- | Words of the composed image that name an address inside a replaced run of loader B, other than an entry of the unit's
+-- functions or, from its own body, one of its labels, from outside the run: branches in the two loaders, image 4 and the bank, and values and `movw`/`movt` pairs
+-- anywhere the census scans. A value that is no word address names no ARM code, `numbers` are data, and a pair the code
+-- adds to a base or indexes one with is an offset.
 strayReferences :: B.ByteString -> [(Unit, Linked)] -> [(Unit, (Word32, Word32))] -> [(Word32, Word32)]
-strayReferences boot links runs = [(Census.referenceSite r, Census.referenceTarget r) | r <- Census.references inCode images extents
-  , Census.referenceTarget r .&. 3 == 0, (Census.referenceSite r, Census.referenceWord r) `notElem` numbers
-  , not (maybe False (within (Census.referenceSite r)) (bodyRange Core1Witness) && Census.referenceTarget r == stockAcquireHead)]
+strayReferences boot links runs = [(site, target) | (site, word, target) <- named ++ paired, target .&. 3 == 0, (site, word) `notElem` numbers, not (word == shotRecord && site >= snd bankRange && site < 0xbf1a00)
+  , not (maybe False (within site) (bodyRange Core1Witness) && target `elem` acquireHeads), not (ownLabel site target)]
   where
+    named = [(Census.referenceSite r, Census.referenceWord r, Census.referenceTarget r) | r <- Census.references inCode images extents]
+    paired = [(site, target, target) | (site, target, Pointer) <- movePairs boot, any (\e -> Census.extentLow e <= target && target < Census.extentHigh e && target /= Census.extentEntry e && not (within site (Census.extentLow e, Census.extentHigh e))) extents]
+    ownLabel site target = or [target `elem` linkedLabels link | (unit, link) <- links, maybe False (within site) (bodyRange unit)]
     images = [(base, B.take (fromIntegral size) (B.drop (fromIntegral base) boot)) | (base, size) <- censusImages]
-    -- A word of a table of random words, 900,000 in a table of round numbers, and two codes in a table of codes and pointers. The last is the
-    -- wait's way back to stock's acquire, which nothing takes once KD3b's acquire stands there.
+    -- An offset into the shot's job, which Root adds to the job's address.
+    shotRecord = 0xdbf58
+    -- A word of a table of random words, 900,000 in a table of round numbers, and two codes in a table of codes and pointers.
     numbers = [(0x7df418, 0xeae3d924), (0x1157e30, 0xdbba0), (0x13f9ff0, 0xd3800), (0x13fa000, 0xd3808)]
     inCode at = any (within at) [(0x40000, 0x4dae0), loaderB, (0x61c400, 0x8a4c00), (0xaca400, 0xb36000)]
     extents = concat [pieces (unit, span') | (unit, span') <- runs]
@@ -242,3 +248,26 @@ strayReferences boot links runs = [(Census.referenceSite r, Census.referenceTarg
       let entries = [at | (unit', link) <- links, unit' == unit, at <- linkedEntries link, within at (low, high), not (testBit at 0)]
           starts = nub (low : entries)
        in [Census.Extent (if at `elem` entries then at else high) at stop | (at, stop) <- zip starts (drop 1 starts ++ [high])]
+
+data PairUse = Pointer | Offset deriving (Eq, Show)
+
+-- | The `movw`/`movt` pairs of `censusImages`: the site, the value and its first use.
+movePairs :: B.ByteString -> [(Word32, Word32, PairUse)]
+movePairs boot = [(site, value, use) | (base, whole) <- censusImages, let size = min whole (fromIntegral (B.length boot) - min base (fromIntegral (B.length boot))), size >= 8
+  , site <- [base, base + 4 .. base + size - 8]
+  , let word = wordAt boot site, word .&. 0x0ff00000 == 0x03000000
+  , A32.MoveWide _ register low <- [A32.decode site word]
+  , (end, high) <- take 1 [(at, high) | at <- [site + 4, site + 8 .. min (base + size - 4) (site + 64)], A32.MoveTop _ register' high <- [A32.decode at (wordAt boot at)], register' == register]
+  , let value = high `shiftL` 16 .|. low
+        use = firstUse [register] [A32.decode at (wordAt boot at) | at <- [end + 4, end + 8 .. min (base + size - 4) (end + 160)]] ]
+
+-- | The registers that hold the value, through copies and small sums, until one is an index or a term of a sum.
+firstUse :: [A32.Reg] -> [A32.Instruction] -> PairUse
+firstUse holders code = case code of
+  A32.Load _ _ _ _ _ (A32.OffsetRegister _ index _ _) _ : _ | index `elem` holders -> Offset
+  A32.Store _ _ _ _ (A32.OffsetRegister _ index _ _) _ : _ | index `elem` holders -> Offset
+  A32.DataProcessing _ A32.ADD _ _ left (A32.ShiftedImmediate right _ _) : _ | left `elem` holders || right `elem` holders -> Offset
+  A32.DataProcessing _ A32.MOV _ copy _ (A32.ShiftedImmediate from A32.LSL 0) : rest | from `elem` holders -> firstUse (copy : holders) rest
+  A32.DataProcessing _ op _ copy from (A32.Immediate _) : rest | op `elem` [A32.ADD, A32.SUB], from `elem` holders -> firstUse (copy : holders) rest
+  _ : rest -> firstUse holders rest
+  [] -> Pointer
