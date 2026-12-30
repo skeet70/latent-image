@@ -1,0 +1,29 @@
+{
+  "source_roots": [
+    "src"
+  ],
+  "boundary_files": [
+    {
+      "path": "src/application.rs",
+      "reason": "The application task's state, and stock's receive and setters."
+    },
+    {
+      "path": "src/camera.rs",
+      "reason": "Stock's settings record and the cells that hold a write."
+    },
+    {
+      "path": "src/card.rs",
+      "reason": "The media task's page, card and mount."
+    },
+    {
+      "path": "src/lib.rs",
+      "reason": "The panic."
+    },
+    {
+      "path": "src/message.rs",
+      "reason": "Stock's message queues and timer."
+    }
+  ],
+  "boundary_items": [],
+  "known_exceptions": []
+}

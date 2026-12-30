@@ -2886,6 +2886,14 @@
       "reason": "The owned interface, staged for the emulator only. Its image is refused as a parent."
     },
     {
+      "id": "//replacement/settings_unit:settings-unit",
+      "units": [
+        "settings_unit"
+      ],
+      "contract": "replacement/settings_unit/BUILD.bazel",
+      "reason": "The settings on the card, staged for the emulator only. Its image is refused as a parent."
+    },
+    {
       "id": "//replacement/rtos_own_first:own-first-a",
       "units": [
         "rtos_own_first"

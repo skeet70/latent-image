@@ -1,0 +1,6 @@
+{
+  "unit": "settings_keeper",
+  "summary": "The two tasks' parts in keeping the settings: what is noted, applied and asked for in the settings task, and the card's turn in the media task. It presents no stock shape.",
+  "classification": "module",
+  "rows": []
+}

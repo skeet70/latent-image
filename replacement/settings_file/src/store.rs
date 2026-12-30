@@ -87,7 +87,7 @@ impl Busy {
         self.pictures_open || self.armed || self.half_pressed
     }
 
-    fn any(self) -> bool {
+    pub fn any(self) -> bool {
         self.pictures_open || self.armed || self.half_pressed || self.usb_session
     }
 }
@@ -135,6 +135,12 @@ impl Store {
             obstacle: None,
             tried: None,
         }
+    }
+
+    /// Whose settings are read and by which build they are written. Before `candidates`.
+    pub fn identify(&mut self, body: BodyIdentity, build: BuildId) {
+        self.body = body;
+        self.build = build;
     }
 
     /// The buffers for the two candidates, A then B, at a start.
