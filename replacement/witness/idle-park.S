@@ -29,15 +29,15 @@ xm1_idle_fault_tail:
 
 @ Levels before functions: a level register can hold 1 behind the hardware function.
 outputs:
-    .word 0xfff89040, 0x00060000    @ motor A, 1.1 and 1.2
+    .word 0xfff89040, 0x00070000    @ motor A, 1.1 and 1.2; 1.0, which stock hands to the image unit in turn with 7.3
     .word 0xfff890c0, 0x00b00000    @ drive B, 3.4 and 3.5; position sensors, 3.7
-    .word 0xfff891c0, 0x00330000    @ curtain outputs 7.0 and 7.1, charger 7.4, flash trigger 7.5
+    .word 0xfff891c0, 0x003b0000    @ curtain outputs 7.0 and 7.1, 7.3, charger 7.4, flash trigger 7.5
     .word 0xfff89080, 0x80000000    @ lens supply 2.15, then 2.14
     .word 0xfff89080, 0x40000000
     .word 0xfff89080, 0x08000000    @ gate of the cleaning drive, 2.11
-    .word 0xfff8904c, 0x003c0000    @ motor A, drive B and port 7's four pins to GPIO
+    .word 0xfff8904c, 0x003f0000    @ the pins of ports 1, 3 and 7 to GPIO
     .word 0xfff890cc, 0xcf000000
-    .word 0xfff891cc, 0x0f0f0000
+    .word 0xfff891cc, 0x0fcf0000
     .word 0
     .size xm1_idle_fault, . - xm1_idle_fault
 
