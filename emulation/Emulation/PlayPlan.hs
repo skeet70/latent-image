@@ -11,7 +11,7 @@ import Data.Word (Word32)
 import Replacement.RootTask.GuardWindows (guardWindows)
 import Replacement.RootTask.ReadRam (Window (..))
 
-data PlayPlan = Kd1 | Kd2 | Rt1 | App1a | App1b | Pl1 | Root1 deriving (Eq, Show, Enum, Bounded)
+data PlayPlan = Kd1 | Kd2 | Rt1 | App1a | App1b | Pl1 | Fb1 | Pl2 | Root1 deriving (Eq, Show, Enum, Bounded)
 
 parsePlan :: String -> Maybe PlayPlan
 parsePlan name = case name of
@@ -21,6 +21,8 @@ parsePlan name = case name of
   "app1a" -> Just App1a
   "app1b" -> Just App1b
   "pl1" -> Just Pl1
+  "fb1" -> Just Fb1
+  "pl2" -> Just Pl2
   "root1" -> Just Root1
   _ -> Nothing
 
@@ -54,13 +56,20 @@ playWindows plan receipt =
     Rt1 -> checkedWindows
     App1a -> routedWindows
     App1b -> settingsWindows
-    Pl1 -> settingsWindows ++ [ Window 0x40955160 16 "owned timer counters", Window 0x4096e97c 4 "timer interrupt count" ]
+    Pl1 -> timeWindows
+    Fb1 -> timeWindows ++ [ Window 0x40aecf4c 4 "owned sector read's failures" ]
+    Pl2 -> timeWindows ++ [ Window 0x40aecf4c 4 "owned sector read's failures", Window 0x40955180 32 "start-up steps, delay and message counters" ]
     Root1 -> routedWindows ++ rootWindows ++
       -- Stock's boot records: loader A's log and clock page, the bad-block list and the lens power flag.
       [ Window 0x400a0000 192 "pad inputs and boot logs", Window 0x400a00c0 136 "clock status, conversions, lens power flag"
       , Window 0x00004310 84 "bad-block count and list", Window 0x0061c188 4 "image 4's bad-block pointer"
       , Window 0x008e1f5c 4 "lens driver's power flag" ]
   where alias = receipt + 0x40000000
+
+timeWindows :: [Window]
+timeWindows = settingsWindows ++
+  [ Window 0x40955160 16 "owned timer counters", Window 0x4096e97c 4 "timer interrupt count"
+  , Window 0x40054770 4 "core 0's kernel clock", Window 0x400e4730 4 "core 1's kernel clock" ]
 
 settingsWindows :: [Window]
 settingsWindows = routedWindows ++ rootWindows ++
