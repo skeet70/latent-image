@@ -4,6 +4,7 @@ module Replacement.RootTask.RootImage
   , ExitForm (..)
   , Control (..)
   , controlWords
+  , testStart
   , imageStart
   , parentDigest
   , linkDigest
@@ -79,6 +80,22 @@ controlWords control symbol imageWord = do
       [ 0xe3a00005, 0xe3a01003, 0xe28f2008, 0xe59fc000, 0xe12fff3c -- mov r0, #5; mov r1, #3; add r2, pc, #8; ldr r12, [pc]; blx r12
       , target .|. 1, here, 0, 777, 1 ]
     inThumb word = [0xe28fc001, 0xe12fff1c, word, 0xe7fee7fe] -- add r12, pc, #1; bx r12; the case; b .
+
+-- | Runs the fault path (`xm1_off_test`) from Task 43's first message at tick 3072 or later, 10 ms each, in place of the
+-- stack check. The words go below `core1Stub`, in an image that holds the link.
+testStart :: (B.ByteString, String -> Either String Word32) -> B.ByteString -> Either String [Change]
+testStart (link, symbol) boot = do
+  check <- (.&. complement 1) <$> symbol "xm1_saclac_check_stack_guard"
+  let at = fromIntegral (check - imageStart)
+      code = [0xe59fc00c, 0xe59cc000, 0xe35c0c0c, 0x312fff1e, 0xe59ff000, 0x400c0800, 0xb2860c]
+        -- ldr r12, [pc, #12]; ldr r12, [r12]; cmp r12, #3072; bxlo lr; ldr pc, [pc]
+      start = core1Stub - 4 * fromIntegral (length code)
+      spans = zip [start, start + 4 ..] code
+  unless (check .&. 3 == 0 && check > imageStart && at + 8 <= B.length link) (Left "the stack check is not at a word of the link")
+  unless (B.take 8 (B.drop at link) == B.take 8 (B.drop (fromIntegral check) boot)) (Left "the image does not hold the link's stack check")
+  unless (all ((== trapFill) . wordAt boot . fst) spans) (Left "the words below core 1's stub are taken")
+  pure ([Change address trapFill word | (address, word) <- spans]
+    ++ [Change check (wordAt boot check) 0xf000f8df, Change (check + 4) (wordAt boot (check + 4)) start]) -- ldr.w pc, [pc]
 
 imageStart :: Word32
 imageStart = 0xb3e000

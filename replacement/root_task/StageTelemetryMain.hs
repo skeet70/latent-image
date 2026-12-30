@@ -3352,6 +3352,17 @@ stageColdTerminalOff bootPath sysPath =
     unless (flags .&. 4 /= 0) (Left "the image has no test terminal armed")
     pure ([], [Guards.Change at flags (flags .&. complement 4)])) bootPath sysPath bootPath
 
+-- | An image whose start ends in the fault path's test entry (`RootImage.testStart`). The twin is the parent.
+stageColdRootTestStart :: FilePath -> FilePath -> FilePath -> IO ()
+stageColdRootTestStart prefix bootPath sysPath = do
+  flat <- H.readRegular 0x1000000 (prefix ++ ".bin")
+  symbols <- H.readRegular 0x1000000 (prefix ++ ".symbols") >>= checked . F.parseSymbols
+  parent <- H.readRegular 0x2000000 bootPath
+  H.ensure (sha flat == RootImage.linkDigest) "the link is not the pinned Root image"
+  H.ensure (SwitchOff.hasSwitchOff parent) "the parent lacks the fault path the test start enters"
+  stageColdChanges "cold-root-test-start-sd.json" TwinKeepsParent ["link_sha256" .= sha flat]
+    (\boot -> (,) [] <$> RootImage.testStart (flat, \name -> F.symbolAddress <$> F.lookupSymbol symbols name) boot) bootPath sysPath bootPath
+
 -- | Replaces the Root link an image holds by the pinned one. The twin is the parent.
 stageColdRootUpdate :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
 stageColdRootUpdate oldPrefix newPrefix bootPath sysPath = do
@@ -3775,6 +3786,7 @@ main = getArgs >>= \args -> case args of
   ["cold-switch-off", parentBoot, parentSys, prefix] -> stageColdSwitchOff parentBoot parentSys prefix
   ["cold-root-update", oldPrefix, newPrefix, parentBoot, parentSys] -> stageColdRootUpdate oldPrefix newPrefix parentBoot parentSys
   ["cold-terminal-off", parentBoot, parentSys] -> stageColdTerminalOff parentBoot parentSys
+  ["cold-root-test-start", prefix, parentBoot, parentSys] -> stageColdRootTestStart prefix parentBoot parentSys
   ["cold-witness-update", oldPrefix, oldBank, newPrefix, newBank, parentBoot, parentSys, twin] ->
     stageColdWitnessUpdate (oldPrefix, oldBank) (newPrefix, newBank) parentBoot parentSys twin
   ["cold-helper-check-control", "loader-a-compare", mutants, parentBoot, parentSys] -> do
@@ -3853,6 +3865,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-switch-off PARENT_FFBOOT PARENT_FFSYS OFF_PREFIX"
       ,"       stage-root-telemetry cold-root-update OLD_LINK_PREFIX NEW_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry cold-terminal-off PARENT_FFBOOT PARENT_FFSYS"
+      ,"       stage-root-telemetry cold-root-test-start LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry cold-witness-update OLD_CHECK_PREFIX OLD_SPIN_PREFIX NEW_CHECK_PREFIX NEW_SPIN_PREFIX CHECKED_FFBOOT CHECKED_FFSYS STOCK_ROLE_FFBOOT"
       ,"       stage-root-telemetry cold-helper-check-control (loader-a-compare LOADER_A_MUTANTS_MEMORY_RUN | probe-without-it | probe-svc | tick-start-panic | core1-thumb-ticks | first-helper-svc) CHECKED_FFBOOT CHECKED_FFSYS"
       ,"       stage-root-telemetry cold-nand-guards (none | nand | nand-backup) PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
