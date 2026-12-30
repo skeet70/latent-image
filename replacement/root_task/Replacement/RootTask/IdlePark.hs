@@ -92,7 +92,7 @@ idleParkChanged staged image = do
   own <- jump core1Fault 0xb2a00c
   let core1 = wordAt staged core1Fault == own
   unless (not core1 || target core1Compare == Just (if shift == 0 then ownWait else 0xb35828)) (Left "the staged image lacks the stop in core 1's wait loop")
-  let code = [w2Code, (0xb28000, 0xb28800)] ++ [(0xb2a000, 0xb2b000) | core1] ++ (if shift == 0 then [] else [(0xb26800, 0xb28000), (0xb35800, 0xb35c00)])
+  let code = [w2Code, (0xb28000, 0xb28800)] ++ [(0xb2a000, 0xb2b000) | core1] ++ (if shift == 0 then [] else [(0xb26800, 0xb27000), (0xb27800, 0xb28000), (0xb35800, 0xb35c00)])
       watched at = any (`inside` at) code || maybe False (\to -> any (`inside` to) code) (target at)
   pure [(at, wordAt staged at, wordAt image at) | at <- [0x40000, 0x40004 .. 0x103fffc], wordAt staged at /= wordAt image at, watched at]
   where
