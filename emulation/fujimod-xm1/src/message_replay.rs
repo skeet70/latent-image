@@ -247,7 +247,7 @@ fn request(dice: &mut Dice, first: bool) -> [u8; 0xac] {
     set(0x04, &half(dice.below(4) as i16));
     set(0x08, &word(dice.of(&[45, 0, 2, 7, 14, 21, 34])));
     set(0x0c, &word(if first { dice.of(&[1, 1, 1, 2]) } else if dice.once_in(8) { dice.of(&[1, 2]) } else { 0 }));
-    set(0x10, &word(if first && !dice.once_in(6) { 1 } else { dice.of(&[1, 1, 1, 0, 2]) }));
+    set(0x10, &word(if first { 1 } else { dice.of(&[1, 1, 1, 0, 2]) }));
     set(0x14, &word(dice.of(&[0, 1, 1, 2])));
     set(0x18, &word(dice.of(&[0, 2, 3, 4, 5, 6, 15, 16, 17, 19, 22, 23, 24, 25, 26, 27])));
     set(0x1c, &half(dice.around(500, 300)));
