@@ -42,12 +42,18 @@ const DELAY_TICK: u32 = 0x69c03c;
 /// Retained services both roles call, their results, and the words behind the last argument register given.
 const SERVICES: [(u32, u32, Option<(usize, usize)>); 9] = [(0x7247ac, 5, None), (0x724cdc, 0, Some((1, 2))), (0x724f08, 0, None), (0x725dd8, 0, Some((0, 7))),
     (0x72612c, 0, None), (0x655b28, 0, None), (0x655ccc, 0, Some((1, 4))), (0x655fe8, 0, None), (0x655c24, 0, None)];
+/// Retained code both roles run, and how many arguments of each are compared: the error log, the device log, the copy, the cache clean,
+/// and the claim and release of a lock word.
+const OBSERVED: [(u32, usize); 7] = [(0x726c74, 2), (COPIES[0], 3), (COPIES[1], 3), (0x41a34, 3), (0x42634, 2), (CLAIM, 2), (0x427fc, 1)];
+const CLAIM: u32 = 0x427d4;
+/// Two copies with the same arguments: the kernel wrappers call the first, ours the second.
+const COPIES: [u32; 2] = [0x722054, 0x89d908];
 /// The unit's code addresses that leave it, stock's and ours.
 const CODE_WORDS: [(u32, &str); 6] = [(0x69bde4, "xm1_time_tick"), (DELAY_TICK, "xm1_time_delay_tick"), (0x69c2b0, "xm1_time_delay_task"),
     (0x69c304, "xm1_time_notify_delay"), (0x69c4d8, "xm1_time_notify_timer"), (0x69c5d4, "xm1_time_timer_task")];
 /// Words of stock's that both roles keep: the service views, the task arguments and the last kernel error.
 const SHARED: [(u32, usize); 4] = [(0x95dc08, 6), (0x96bd40, 6), (0x89f76c, 5), (0x40a0f82c, 1)];
-const MESSAGES: u32 = 3;
+const MESSAGES: u32 = 4;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Role { Stock, Owned }
@@ -87,7 +93,7 @@ impl Elf {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-enum Effect { Slot { offset: u32, arguments: [u32; 3], message: Vec<u32> }, Service { entry: u32, argument: u32, words: Vec<u32> }, Callback(u32) }
+enum Effect { Slot { offset: u32, arguments: [u32; 3], message: Vec<u32> }, Service { entry: u32, argument: u32, words: Vec<u32> }, Hook { entry: u32, word: u32 }, Callback(u32) }
 
 #[derive(Clone, Copy)]
 struct Actor { handler: bool, task: u32 }
@@ -185,10 +191,22 @@ fn step(cpu: &dyn Cpu, state: &mut State, pc: u32) -> Result<()> {
                 return set(cpu, arm::CORE[0], result);
             }
         }
+        if let Some((_, count)) = OBSERVED.iter().find(|(entry, _)| *entry == pc) {
+            if pc == CLAIM && !state.core_masked { return Err("lock claimed with IRQ unmasked".into()); }
+            let words = (1..*count).map(|index| get(cpu, arm::CORE[index])).collect::<Result<_>>()?;
+            let entry = if pc == COPIES[0] { COPIES[1] } else { pc };
+            state.effects.push(Effect::Service { entry, argument: get(cpu, arm::CORE[0])?, words });
+        }
         return Ok(());
     }
     if pc >= CALLBACKS { state.effects.push(Effect::Callback(pc)); return Ok(()); }
-    if pc >= HOOKS { return Ok(()); }
+    if pc >= HOOKS {
+        let argument = get(cpu, arm::CORE[0])?;
+        // The first hook takes a message header, the second an error.
+        let word = if pc == HOOKS { words(cpu, argument, 1)?[0] } else { argument };
+        state.effects.push(Effect::Hook { entry: pc, word });
+        return Ok(());
+    }
     let argument = |index: usize| get(cpu, arm::CORE[index]);
     let mut result = 0;
     match pc - STUBS {
@@ -199,6 +217,7 @@ fn step(cpu: &dyn Cpu, state: &mut State, pc: u32) -> Result<()> {
         0x1624 => result = state.lock,
         0x161c => {
             if state.lock != 0 { return Err(format!("try-lock with {:#x} held", state.lock)); }
+            if !state.core_masked { return Err("lock claimed with IRQ unmasked".into()); }
             state.lock = argument(1)?;
             state.since = Some(state.entered);
         }
@@ -213,16 +232,17 @@ fn step(cpu: &dyn Cpu, state: &mut State, pc: u32) -> Result<()> {
         0xc8 => {
             if state.messages == 0 { return cpu.stop(); }
             state.messages -= 1;
-            // One tick, one operation neither service knows.
-            let header = if state.messages % 2 == 0 { 0x06000000 | if state.actor.task == 6 { 0x1600 } else { 0x1900 } } else { 0x0600ffff };
-            cpu.write_memory(u64::from(BLOCK), &[0u32, header, 0].iter().flat_map(|word| word.to_le_bytes()).collect::<Vec<_>>())?;
+            if state.refuse == Some(0xc8) { return set(cpu, arm::CORE[0], state.answer(0xc8, 0)); }
+            // One tick, one operation neither service knows, which carries a payload.
+            let header = if state.messages % 2 == 1 { 0x06000000 | if state.actor.task == 6 { 0x1600 } else { 0x1900 } } else { 0x0600ffff };
+            cpu.write_memory(u64::from(BLOCK), &[0u32, header, if header == 0x0600ffff { 4 } else { 0 }, 0x11223344].iter().flat_map(|word| word.to_le_bytes()).collect::<Vec<_>>())?;
             cpu.write_memory(u64::from(argument(1)?), &BLOCK.to_le_bytes())?;
         }
         0x1618 => {}
         offset => {
             let mut message = Vec::new();
             if matches!(offset, 0xac | 0xb0) { message = words(cpu, BLOCK + 4, 2)?; }
-            if offset == 0x160 { message = words(cpu, argument(1)?, 3)?; }
+            if let Some(count) = match offset { 0 => Some(6), 0x80 => Some(2), 0x160 => Some(3), _ => None } { message = words(cpu, argument(1)?, count)?; }
             let mut arguments = [0; 3];
             for (index, value) in arguments.iter_mut().enumerate().take(read_arguments(offset)) { *value = argument(index)?; }
             state.effects.push(Effect::Slot { offset, arguments, message });
@@ -307,6 +327,7 @@ impl Guest {
         self.state().actor = call.actor;
         set(&*self.cpu, arm::CPSR, 0x13)?;
         for (index, value) in call.arguments.into_iter().enumerate() { set(&*self.cpu, arm::CORE[index], value)?; }
+        self.cpu.write_memory(u64::from(stack - 0x1000), &[0xa5; 0x1000])?;
         set(&*self.cpu, arm::CORE[13], stack)?;
         set(&*self.cpu, arm::CORE[14], END)?;
         self.resume(call.entry)
@@ -346,12 +367,18 @@ impl Guest {
     }
 }
 
-struct Suite<'a> { guest: Guest, images: &'a Images<'a>, role: Role, rows: Vec<(&'static str, Measure, Seen)> }
+struct Observed { name: &'static str, measure: Measure, seen: Seen, counters: [u32; 4] }
+struct Suite<'a> { guest: Guest, images: &'a Images<'a>, role: Role, rows: Vec<Observed> }
 const TASK: Actor = Actor { handler: false, task: 1 };
 const TIMER_TASK: Actor = Actor { handler: false, task: 9 };
 const HANDLER: Actor = Actor { handler: true, task: 0 };
 
 impl Suite<'_> {
+    fn push(&mut self, name: &'static str, measure: Measure, seen: Seen) -> Result<()> {
+        let counters = telemetry(self)?;
+        self.rows.push(Observed { name, measure, seen, counters });
+        Ok(())
+    }
     fn entry(&self, stock: u32, symbol: &str) -> Result<u32> { if self.role == Role::Owned { self.images.time.symbol(symbol) } else { Ok(stock) } }
     fn waiting(&mut self) -> Result<Vec<u32>> {
         if self.role == Role::Owned {
@@ -383,8 +410,16 @@ impl Suite<'_> {
         let (measure, _) = self.guest.call(Call { entry, arguments, actor }, Preempt::Never, &[])?;
         let result = measure.result;
         let seen = self.seen(returns.then_some(result), actor.handler)?;
-        self.rows.push((name, measure, seen));
+        self.push(name, measure, seen)?;
         Ok(result)
+    }
+    /// One interrupt line's post: accepted, without a block, and refused.
+    fn posts(&mut self, names: [&'static str; 3], entry: u32) -> Result<()> {
+        for (name, refuse) in names.into_iter().zip([None, Some(0x170), Some(0xb0)]) {
+            self.guest.state().refuse = refuse;
+            self.row(name, entry, [0; 4], HANDLER, false)?;
+        }
+        Ok(())
     }
 
     fn time(&mut self) -> Result<()> {
@@ -392,12 +427,8 @@ impl Suite<'_> {
         let (timer_post, delay_post) = (self.entry(0x69c4d8, "xm1_time_notify_timer")?, self.entry(0x69c304, "xm1_time_notify_delay")?);
         self.row("start before initialize", 0x69b328, [1, 1, CALLBACKS, OUTPUTS], TASK, true)?;
         self.row("initialize", 0x69b1a0, [CALLBACKS, 0, 0, 0], TASK, true)?;
-        self.row("line 34 posts", timer_post, [0; 4], HANDLER, false)?;
-        self.row("line 33 posts", delay_post, [0; 4], HANDLER, false)?;
-        for (name, slot) in [("line 34's post finds no block", 0x170), ("line 34's post is refused", 0xb0)] {
-            self.guest.state().refuse = Some(slot);
-            self.row(name, timer_post, [0; 4], HANDLER, false)?;
-        }
+        self.posts(["line 34 posts", "line 34 posts, no block", "line 34 posts, refused"], timer_post)?;
+        self.posts(["line 33 posts", "line 33 posts, no block", "line 33 posts, refused"], delay_post)?;
         self.row("tick, none active", tick, [0; 4], TIMER_TASK, false)?;
         for (name, index, period) in [("start 0 ms", 0, 0), ("start 1 ms", 1, 1), ("start 7 ms", 2, 7), ("start 1,000 ms", 3, 1000)] {
             self.row(name, 0x69b328, [period, u32::from(index != 1), CALLBACKS + 4 * index, OUTPUTS + 4 * index], TASK, true)?;
@@ -442,13 +473,15 @@ impl Suite<'_> {
         self.row("create the delay task", 0x69c364, [CALLBACKS, 0, 0, 0], TASK, true)?;
         self.row("arm the delay device", 0x69c430, [1, CALLBACKS + 8, 0, 0], TASK, true)?;
         let (delay_task, timer_task) = (self.entry(0x69c2b0, "xm1_time_delay_task")?, self.entry(0x69c5d4, "xm1_time_timer_task")?);
-        for (name, entry, argument, task) in [("delay task", delay_task, 0x89f76c, 6), ("timer task", timer_task, 0x89f770, 9)] {
-            for refuse in [None, Some(0xc8)] {
+        for (names, entry, argument, task) in [(["delay task", "delay task, first receive fails"], delay_task, 0x89f76c, 6), (["timer task", "timer task, first receive fails"], timer_task, 0x89f770, 9)] {
+            for (name, refuse) in names.into_iter().zip([None, Some(0xc8)]) {
                 self.guest.state().messages = MESSAGES;
                 self.guest.state().refuse = refuse;
                 self.row(name, entry, [argument, 0, 0, 0], Actor { task, ..TASK }, false)?;
             }
         }
+        self.posts(["line 34 posts, fault callback set", "line 34 posts, no block, fault callback set", "line 34 posts, refused, fault callback set"], timer_post)?;
+        self.posts(["line 33 posts, fault callback set", "line 33 posts, no block, fault callback set", "line 33 posts, refused, fault callback set"], delay_post)?;
         for (name, entry, refuse) in [("arm, device busy", 0x69c430, 0x655b28), ("arm, device refuses", 0x69c430, 0x655ccc), ("disarm, device refuses", 0x69c4a4, 0x655fe8),
             ("create, queue refused", 0x69c364, 0x724cdc), ("create, task refused", 0x69c364, 0x725dd8), ("delete, queue refused", 0x69c3f8, 0x724f08), ("shutdown, device refuses", 0x69b228, 0x655fe8)] {
             self.guest.state().refuse = Some(refuse);
@@ -479,19 +512,21 @@ impl Suite<'_> {
                 effect => effect,
             }).collect();
             seen.interrupts = self.guest.bytes(0x40a0f3d0, 0x4c200)?;
-            self.rows.push((name, measure, seen));
+            self.push(name, measure, seen)?;
         }
         for (name, entry, argument) in [("release storage", 0x726098, 5), ("delete a task", 0x72612c, 9)] {
             let (measure, _) = self.guest.call(Call { entry, arguments: [argument, 0, 0, 0], actor: TASK }, Preempt::Never, &[])?;
             let mut seen = self.seen(Some(measure.result), false)?;
             seen.interrupts = self.guest.bytes(0x40a0f3d0, 0x4c200)?;
-            self.rows.push((name, measure, seen));
+            self.push(name, measure, seen)?;
         }
         Ok(())
     }
 }
 
+/// The unit's counters; 0 in stock, which has none.
 fn telemetry(suite: &Suite<'_>) -> Result<[u32; 4]> {
+    if suite.role == Role::Stock { return Ok([0; 4]); }
     let at = suite.images.time.symbols.iter().find(|(name, _)| name.contains("TELEMETRY")).ok_or("missing telemetry")?.1 | ALIAS;
     words(&*suite.guest.cpu, at, 4)?.try_into().map_err(|_| "short telemetry".into())
 }
@@ -506,8 +541,8 @@ fn suite<'a>(images: &'a Images<'a>, role: Role, tasks: bool, mutation: Option<M
 struct Row { name: &'static str, stock: Measure, owned: Measure, equal: bool, stores_equal: bool, differs: Vec<&'static str>, first_effects: Option<(Option<Effect>, Option<Effect>)> }
 /// Every row compares the end state and the stores to the slots' state words; the tick's rows compare each store to the
 /// timer state.
-fn compare(stock: &Suite<'_>, owned: &Suite<'_>) -> Vec<Row> {
-    stock.rows.iter().zip(&owned.rows).map(|((name, stock, before), (_, owned, after))| {
+fn compare(stock: &[Observed], owned: &[Observed]) -> Vec<Row> {
+    stock.iter().zip(owned).map(|(Observed { name, measure: stock, seen: before, .. }, Observed { measure: owned, seen: after, .. })| {
         let stores_equal = before.stores == after.stores;
         let states = |seen: &Seen| seen.stores.iter().copied().filter(|(address, _)| *address >= TIMER_STATE.0 + 0x84 && (address - TIMER_STATE.0 - 0x84) % 20 == 0).collect::<Vec<_>>();
         let end = Seen { stores: before.stores.clone(), ..after.clone() };
@@ -520,17 +555,39 @@ fn compare(stock: &Suite<'_>, owned: &Suite<'_>) -> Vec<Row> {
     }).collect()
 }
 
-/// Single-word faults: every executed conditional branch inverted and every executed store dropped.
-fn mutations(suite: &Suite<'_>, images: &Images<'_>, tasks: bool) -> Vec<Mutation> {
+const NOP: u32 = 0xe320f000;
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+enum Fault { BranchInverted, StoreDropped, CallDropped }
+/// The fault an A32 word takes: a conditional branch, a store other than a push, or a call.
+fn fault(word: u32) -> Option<(Fault, u32)> {
+    let (condition, base) = (word >> 28, word >> 16 & 15);
+    if condition == 15 { return None; }
+    let single = word & 0x0c100000 == 0x04000000 && word & 0x02000010 != 0x02000010;
+    let half_or_double = word & 0x0e1000f0 == 0x000000b0 || word & 0x0e1000f0 == 0x000000f0;
+    let multiple = word & 0x0e100000 == 0x08000000;
+    if (single || half_or_double || multiple) && base != 13 { return Some((Fault::StoreDropped, NOP)); }
+    if word & 0x0f000000 == 0x0b000000 || word & 0x0ffffff0 == 0x012fff30 { return Some((Fault::CallDropped, NOP)); }
+    if word & 0x0f000000 == 0x0a000000 && condition != 14 { return Some((Fault::BranchInverted, word ^ 1 << 28)); }
+    None
+}
+fn mutations(suite: &Suite<'_>, images: &Images<'_>, tasks: bool) -> Vec<(Fault, Mutation)> {
     let sections: Vec<(u32, &[u8])> = if tasks { vec![(SUBMISSION.0, images.submission)] } else { images.time.sections.iter().map(|(at, bytes)| (*at, bytes.as_slice())).collect() };
     let executed = unsafe { &(*suite.guest.state.get()).executed };
     sections.into_iter().flat_map(|(base, bytes)| bytes.chunks_exact(4).enumerate().map(move |(index, word)| (base + 4 * index as u32, u32::from_le_bytes(word.try_into().unwrap()))))
         .filter(|(address, _)| executed.contains(address))
-        .filter_map(|(address, word)| match word >> 28 {
-            0xe if word & 0x0e100000 == 0x04000000 && word >> 16 & 15 != 13 => Some(Mutation { address, word: 0xe320f000 }),
-            condition if condition < 0xe && word & 0x0f000000 == 0x0a000000 => Some(Mutation { address, word: word ^ 1 << 28 }),
-            _ => None,
-        }).collect()
+        .filter_map(|(address, word)| fault(word).map(|(fault, word)| (fault, Mutation { address, word })))
+        .collect()
+}
+/// Those of `faults` under which no row differs from stock, and no counter or number of lock holds from the unaltered unit's.
+fn survivors(images: &Images<'_>, tasks: bool, stock: &[Observed], owned: &[Observed], faults: &[(Fault, Mutation)]) -> Vec<(Fault, Mutation)> {
+    let survives = |mutation| suite(images, Role::Owned, tasks, Some(mutation)).is_ok_and(|mutant| {
+        compare(stock, &mutant.rows).iter().all(|row| row.equal) && mutant.rows.iter().zip(owned).all(|(mutant, owned)| mutant.counters == owned.counters && mutant.measure.holds.len() == owned.measure.holds.len())
+    });
+    let share = faults.len().div_ceil(std::thread::available_parallelism().map_or(1, |count| count.get().min(8))).max(1);
+    std::thread::scope(|scope| {
+        let threads: Vec<_> = faults.chunks(share).map(|faults| scope.spawn(|| faults.iter().copied().filter(|(_, mutation)| survives(*mutation)).collect::<Vec<_>>())).collect();
+        threads.into_iter().flat_map(|thread| thread.join().unwrap()).collect()
+    })
 }
 
 /// The second caller's calls, on the tick and the timer in slot 0.
@@ -610,7 +667,7 @@ fn races(images: &Images<'_>) -> Result<Vec<Race>> {
 }
 
 #[derive(Serialize)]
-struct Report { parent: String, time: String, submission: String, rows: Vec<Row>, races: Vec<Race>, shared_lines: Vec<u32>, telemetry: [u32; 4], mutants: usize, missed: Vec<Mutation>, passed: bool }
+struct Report { parent: String, time: String, submission: String, rows: Vec<Row>, races: Vec<Race>, shared_lines: Vec<u32>, telemetry: [u32; 4], faults: [(Fault, usize); 3], missed: Vec<(Fault, Mutation)>, passed: bool }
 
 fn main() -> ExitCode {
     match report() {
@@ -632,27 +689,23 @@ fn report() -> Result<bool> {
     let time = Elf::parse(&time_bytes)?;
     if time.sections.iter().any(|(at, bytes)| !TIME.iter().any(|(start, end)| start <= at && at + bytes.len() as u32 <= *end)) { return Err("the time services leave their extents".into()); }
     let images = Images { parent: &parent, time: &time, submission: &submission };
-    let (mut rows, mut missed, mut mutants) = (Vec::new(), Vec::new(), 0);
+    let (mut rows, mut missed, mut faults) = (Vec::new(), Vec::new(), [Fault::BranchInverted, Fault::StoreDropped, Fault::CallDropped].map(|fault| (fault, 0)));
     let (mut counters, mut shared_lines) = ([0; 4], Vec::new());
     for tasks in [false, true] {
         let (stock, owned) = (suite(&images, Role::Stock, tasks, None)?, suite(&images, Role::Owned, tasks, None)?);
-        for mutation in mutations(&owned, &images, tasks) {
-            mutants += 1;
-            let survived = suite(&images, Role::Owned, tasks, Some(mutation)).is_ok_and(|mutant| {
-                compare(&stock, &mutant).iter().all(|row| row.equal) && (tasks || telemetry(&mutant) == telemetry(&owned))
-            });
-            if survived { missed.push(mutation); }
-        }
+        let trials = mutations(&owned, &images, tasks);
+        for (fault, count) in &mut faults { *count += trials.iter().filter(|(trial, _)| trial == fault).count(); }
+        missed.extend(survivors(&images, tasks, &stock.rows, &owned.rows, &trials));
         if !tasks {
             let lines = unsafe { &(*owned.guest.state.get()).lines };
             shared_lines = lines.iter().filter(|(line, alias)| *alias && lines.contains(&(*line, false))).map(|(line, _)| *line).collect();
             counters = telemetry(&owned)?;
         }
-        rows.extend(compare(&stock, &owned));
+        rows.extend(compare(&stock.rows, &owned.rows));
     }
     let races = races(&images)?;
     let passed = rows.iter().all(|row| row.equal) && races.iter().all(|race| race.only_owned == 0) && shared_lines.is_empty();
-    let report = Report { parent: sha256(&parent), time: sha256(&time_bytes), submission: sha256(&submission), rows, races, shared_lines, telemetry: counters, mutants, missed, passed };
+    let report = Report { parent: sha256(&parent), time: sha256(&time_bytes), submission: sha256(&submission), rows, races, shared_lines, telemetry: counters, faults, missed, passed };
     write(output, &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
     Ok(passed)
 }
