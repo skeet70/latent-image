@@ -10,7 +10,7 @@ import Data.Bits (complement, shiftL, shiftR, (.&.), (.|.))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy.Char8 as L
 import Data.Either (isLeft, rights)
-import Data.List (find, isPrefixOf, isSuffixOf, sort, sortOn)
+import Data.List (find, isPrefixOf, isSuffixOf, sort, sortOn, (\\))
 import Data.Maybe (fromMaybe, isJust, listToMaybe)
 import Data.Word (Word32)
 import qualified Emulation.Image4Staging as I
@@ -27,6 +27,7 @@ import qualified Replacement.DisplayScanout.Artifact as Scanout
 import qualified Replacement.FileService.Cold as FS
 import qualified Replacement.FixedImage.ChargerRefusal as Charger
 import qualified Replacement.FixedImage.Layout as Layout
+import qualified Replacement.FixedImage.LensPolicy as Lens
 import qualified Replacement.FixedImage.Record as R
 import qualified Replacement.Image5Load.Artifact as Image5
 import qualified Replacement.PlainLoad.Artifact as Plain
@@ -37,6 +38,7 @@ import qualified Replacement.Record5Staging as Record5
 import qualified Replacement.RootTask.App1Controls as App1
 import qualified Replacement.RootTask.Artifact as Root
 import qualified Replacement.RootTask.HeldLoops as Loops
+import qualified Replacement.RootTask.IdlePark as IdlePark
 import qualified Replacement.RootTask.InPlace as InPlace
 import qualified Replacement.RootTask.HelperCheck as Check
 import qualified Replacement.RootTask.LampFrames as Lamp
@@ -2297,7 +2299,8 @@ witnessControlParents =
 -- no-access plain-window guard. The core-1 controls call `core1Stub`, which makes the panel call and then submits a
 -- target to core 1 through stock's `cpu_submit_call` `0x6b0aa8`: for `Core1Fault` `core1Site`, the shared panic in
 -- loader B; for `Core1Prefetch` `guardedFetch`; for `Core1Data` `core1Site`, a load from `guardedFetch`.
--- `Core1PrefetchNoCopy` is `Core1Prefetch` with the core gate's core-1 arm a `b .` from its first word. `ParkLoop` parks
+-- `Core1PrefetchNoCopy` is `Core1Prefetch` with the core gate's core-1 arm a `b .` from its first word. `Core1LockAbort`
+-- is `Core1Data` after core 1 has masked IRQs and taken the global lock with its IRQ tag `0x12`. `ParkLoop` parks
 -- the panel call's task in `b .` there. `StackGuardTrip` replaces `cpu_stack_guard_tick`'s healthy-path `bne` at
 -- `stackGuardBranch` with a `nop`, so its first run falls into the park the witness stage's thunk replaces.
 -- `HandlerHang` stops core 0 in the line-56 handler: its first word `push {r11, lr}` at `line56Handler` becomes `b .`,
@@ -2306,7 +2309,7 @@ witnessControlParents =
 -- masked, for `lockHoldLoops` and free it; `Core1KeepsLock` never frees it. `StepNoFetch` puts a no-access MPU region of
 -- core 1 over the step's bank page before the armed step's branch into it.
 data WitnessControl = Withhold2d | HeldLock | NestedFault | TimerStopped | RetiredUdf | GuardFetch | Core1Fault
-  | Core1Prefetch | Core1PrefetchNoCopy | Core1Data | ParkLoop | StackGuardTrip | HandlerHang | TerminalOff
+  | Core1Prefetch | Core1PrefetchNoCopy | Core1Data | Core1LockAbort | ParkLoop | StackGuardTrip | HandlerHang | TerminalOff
   | Core1HoldsLock | Core1KeepsLock | StepNoFetch
   deriving (Eq, Enum, Bounded)
 
@@ -2321,6 +2324,7 @@ witnessControlName Core1Fault = "core1-fault"
 witnessControlName Core1Prefetch = "core1-prefetch-abort"
 witnessControlName Core1PrefetchNoCopy = "core1-prefetch-no-copy"
 witnessControlName Core1Data = "core1-data-abort"
+witnessControlName Core1LockAbort = "core1-lock-abort"
 witnessControlName ParkLoop = "park-loop"
 witnessControlName StackGuardTrip = "stack-guard"
 witnessControlName HandlerHang = "handler-hang"
@@ -2341,6 +2345,7 @@ controlLine Core1Fault = 7
 controlLine Core1Prefetch = 0
 controlLine Core1PrefetchNoCopy = 0
 controlLine Core1Data = 0
+controlLine Core1LockAbort = 0
 controlLine ParkLoop = 0
 controlLine StackGuardTrip = 0
 controlLine HandlerHang = 0
@@ -2390,8 +2395,9 @@ guardedFetch = 0x1450000
 
 -- | Trap-fill words of `witnessRetiredRuns`: K2's "blocks" after `stackGuardThunk`'s run, and K1's domain-B timer
 -- extent.
-core1Stub, core1Site :: Word32
+core1Stub, core1LockSite, core1Site :: Word32
 core1Stub = 0x4b484
+core1LockSite = 0x4b4b0
 core1Site = 0xd4c48
 
 -- | The lock controls' core-1 code, in the same run after the held-loop code. The loop runs 2 instructions, about 2.5 s
@@ -2432,8 +2438,12 @@ controlPatches control = case control of
   Core1Fault -> (placed core1Site panic :) <$> submitted core1Site
   Core1Prefetch -> submitted guardedFetch
   Core1PrefetchNoCopy -> ((coreGate + Placement.coreGateArm, [0xe30fc0dc], [0xeafffffe]) :) <$> submitted guardedFetch
-  -- movw/movt r0, guardedFetch; ldr r0, [r0]; b .
-  Core1Data -> (placed core1Site [movw 0 guardedFetch, movt 0 guardedFetch, 0xe5900000, 0xeafffffe] :) <$> submitted core1Site
+  Core1Data -> (placed core1Site guardedLoad :) <$> submitted core1Site
+  Core1LockAbort -> do
+    -- cpsid i; 1: movw/movt r0, 0x400c0804; mov r1, #0x12; bl 0x427d4; cmp r0, #0; bne 1b
+    take' <- branch Call (core1LockSite + 16) 0x427d4
+    let lock = [0xf10c0080, movw 0 0x400c0804, movt 0 0x400c0804, 0xe3a01012, take', 0xe3500000, 0x1afffff9]
+    (placed core1LockSite (lock ++ guardedLoad) :) <$> submitted core1LockSite
   ParkLoop -> Right [panel [0xeafffffe]]
   StackGuardTrip -> Right [(stackGuardBranch, [stackGuardBne], [0xe320f000])]
   HandlerHang -> Right [(line56Handler, [line56Push], [0xeafffffe])]
@@ -2459,6 +2469,8 @@ controlPatches control = case control of
     freeLock = [0xf57ff05f, 0xe3a02000, 0xe5802000, 0xe121f003, 0xe12fff1e]
     panel new = (panelCall, take (length new) panelWords, new)
     placed at new = (at, map (const trapFill) new, new)
+    -- movw/movt r0, guardedFetch; ldr r0, [r0]; b .
+    guardedLoad = [movw 0 guardedFetch, movt 0 guardedFetch, 0xe5900000, 0xeafffffe]
     submitted target = do
       call <- branch Call panelCall core1Stub
       submit <- branch Call (core1Stub + 32) 0x6b0aa8
@@ -2986,6 +2998,46 @@ stageInPlace reportName fields changesOf bootPath sysPath twinPath = do
     Guards.guardsHeld (InPlace.applyChanges parent changes)
     pure ([], changes)) bootPath sysPath twinPath
 
+-- | Places a linked unit over its stock code. The parent or an image it was staged from must hold the Root image
+-- of @rootPrefix@, whose link must be `lens_absent_only`; the result is.
+stageColdUnit :: FilePath -> InPlace.Unit -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdUnit reportName unit image4Path elfPath rootPrefix bootPath sysPath twinPath = do
+  image4 <- canonicalImage4 image4Path
+  input <- H.readRegular 0x1000000 elfPath
+  placed <- checked (E.parseElf input >>= InPlace.unitPlaced unit image4)
+  parent <- H.readRegular 0x2000000 bootPath
+  twin <- H.readRegular 0x2000000 twinPath
+  receipts <- parentLineage (takeDirectory bootPath)
+  root <- rootBody rootPrefix
+  H.ensure (InPlace.stagedFrom [(owned, from, body == Just (sha root)) | (_, bytes) <- receipts, Right (Receipt owned from body) <- [eitherDecodeStrict' bytes]] (sha parent))
+    "neither the parent nor an image it was staged from is lens_absent_only: no receipt names the given Root image"
+  either (\reason -> H.failH ("the twin: " ++ reason)) pure (InPlace.unitHeldStock unit image4 twin)
+  either (\reason -> H.failH ("the parent: " ++ reason)) pure (InPlace.unitHeldStock unit image4 parent)
+  -- Stock data that reads as such a branch is in the twin too.
+  let strays = InPlace.strayBranches unit parent \\ InPlace.strayBranches unit twin
+      sites = unwords . map (\(at, to) -> "0x" ++ showHex at (">0x" ++ showHex to "")) . take 20
+      pointers = InPlace.strayPointers unit parent
+  H.ensure (null strays) ("the parent branches past the unit's entries: " ++ sites strays)
+  H.ensure (null pointers) ("the parent points past the unit's entries: " ++ sites pointers)
+  stageInPlace reportName (["elf_sha256" .= sha input, "root_body_sha256" .= sha root, "lens_absent_only" .= True] ++ placedFields placed)
+    (InPlace.placeOver placed) bootPath sysPath twinPath
+
+-- | The Root image a link prefix names. Refused: a link whose markers do not make it `lens_absent_only`.
+rootBody :: FilePath -> IO B.ByteString
+rootBody prefix = do
+  flat <- H.readRegular 0x1000000 (prefix ++ ".bin")
+  symbols <- H.readRegular 0x1000000 (prefix ++ ".symbols") >>= checked . F.parseSymbols
+  [start, end] <- forM ["__root_start", "__root_end"] $ \name -> F.symbolAddress <$> checked (F.lookupSymbol symbols name)
+  let image = B.take (fromIntegral (end - start)) flat
+  policy <- checked (Lens.lensPolicy start image [Lens.Marker (F.symbolName s) (F.symbolAddress s) (F.symbolSize s) | s <- symbols])
+  H.ensure (policy == Lens.LensAbsentOnlyImage) "the Root image is not lens_absent_only"
+  pure image
+
+-- | A stage receipt's image, its parent and the body it placed.
+data Receipt = Receipt String String (Maybe String)
+instance FromJSON Receipt where
+  parseJSON = withObject "receipt" $ \o -> Receipt <$> o .: "ffboot_sha256" <*> o .: "parent_ffboot_sha256" <*> o .:? "body_sha256"
+
 -- | Refuses an image staged from a control: it carries `controlMarker`, or a control's report is beside it or in its
 -- lineage.
 refuseControlParent :: FilePath -> IO ()
@@ -3400,6 +3452,16 @@ stageColdHelperCheck bootPath sysPath prefix = do
         | (at, old, new) <- rows, offset <- [0, 4 .. B.length new - 4]]
       ++ [Guards.Change at (word at) new | (at, new) <- table])) bootPath sysPath bootPath
 
+-- | The last stage of a camera image: outputs idle before core 0 parks. The twin is the parent.
+stageColdIdlePark :: FilePath -> FilePath -> FilePath -> IO ()
+stageColdIdlePark bootPath sysPath linkedPath = do
+  linked <- H.readRegular 0x200 linkedPath
+  parent <- sha <$> H.readRegular 0x2000000 bootPath
+  name <- checked (maybe (Left "the parent is not one of the frozen images this stage takes") Right (lookup parent [(digest, title) | (title, digest) <- IdlePark.parents]))
+  stageColdChanges "cold-idle-park-sd.json" TwinKeepsParent
+    ["parent" .= name, "linked_sha256" .= sha linked, "linked_bytes" .= B.length linked]
+    (IdlePark.idleParkChanges linked) bootPath sysPath bootPath
+
 -- | Replaces a checked image's witness by a later link, each given by the prefixes of `witness-check-runs` and
 -- `witness-spin-runs`.
 stageColdWitnessUpdate :: (FilePath, FilePath) -> (FilePath, FilePath) -> FilePath -> FilePath -> FilePath -> IO ()
@@ -3741,6 +3803,14 @@ main = getArgs >>= \args -> case args of
   ["cold-held-loops", parentBoot, parentSys, twin] -> stageColdHeldLoops parentBoot parentSys twin
   ["cold-media-route", image4, elf, parentBoot, parentSys, twin] -> stageColdMediaRoute image4 elf parentBoot parentSys twin
   ["cold-numbering", image4, elf, symbols, parentBoot, parentSys, twin] -> stageColdNumbering image4 elf symbols parentBoot parentSys twin
+  ["cold-time-services", image4, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit "cold-time-services-sd.json" InPlace.timeServices image4 elf root parentBoot parentSys twin
+  ["cold-task-creation", image4, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit "cold-task-creation-sd.json" InPlace.taskCreation image4 elf root parentBoot parentSys twin
+  ["cold-serial-port", image4, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit "cold-serial-port-sd.json" InPlace.serialPort image4 elf root parentBoot parentSys twin
+  ["cold-task-creation-control", name, parentBoot, parentSys] | Just control <- lookup name InPlace.creationControls ->
+    stageChangesControl "cold-task-creation-control-sd.json" (InPlace.creationControl control) parentBoot parentSys
   ["cold-machines", image4, plain, unit, elf, parentBoot, parentSys, twin] -> stageColdMachines image4 plain unit elf parentBoot parentSys twin
   ["cold-app1-control", name, symbols, parentBoot, parentSys] | Just control <- App1.parseControl name -> stageApp1Control control symbols parentBoot parentSys
   ["cold-ui-test-screen", elf, parentBoot, parentSys, twin] -> stageColdUiTestScreen elf parentBoot parentSys twin
@@ -3765,6 +3835,12 @@ main = getArgs >>= \args -> case args of
   ["cold-root-image", "owned-alone", parentBoot, parentSys, prefix] -> stageColdRootImage RootImage.OwnedAlone RootImage.RestoringExit Nothing parentBoot parentSys prefix
   ["cold-helper-check", parentBoot, parentSys, prefix] -> stageColdHelperCheck parentBoot parentSys prefix
   ["lamp-frames", boot] -> printLampFrames boot
+  ["cold-idle-park", parentBoot, parentSys, stores] -> stageColdIdlePark parentBoot parentSys stores
+  ["cold-idle-park-control", "motor-fault", parentBoot, parentSys] -> stageChangesControl "cold-idle-park-control-sd.json" (IdlePark.controlChanges IdlePark.MotorFault) parentBoot parentSys
+  ["cold-idle-park-control", "drive-fault", parentBoot, parentSys] -> stageChangesControl "cold-idle-park-control-sd.json" (IdlePark.controlChanges IdlePark.DriveFault) parentBoot parentSys
+  ["cold-idle-park-control", "first-store-fault", parentBoot, parentSys] -> stageChangesControl "cold-idle-park-control-sd.json" (IdlePark.controlChanges IdlePark.FirstStoreFault) parentBoot parentSys
+  ["cold-idle-park-control", "last-store-fault", parentBoot, parentSys] -> stageChangesControl "cold-idle-park-control-sd.json" (IdlePark.controlChanges IdlePark.LastStoreFault) parentBoot parentSys
+  ["cold-idle-park-control", "motor-held-lock", parentBoot, parentSys] -> stageChangesControl "cold-idle-park-control-sd.json" (IdlePark.controlChanges IdlePark.MotorHeldLock) parentBoot parentSys
   ["cold-witness-update", oldPrefix, oldBank, newPrefix, newBank, parentBoot, parentSys, twin] ->
     stageColdWitnessUpdate (oldPrefix, oldBank) (newPrefix, newBank) parentBoot parentSys twin
   ["cold-helper-check-control", "loader-a-compare", mutants, parentBoot, parentSys] -> do
@@ -3834,12 +3910,16 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-cyclic PARENT_FFBOOT PARENT_FFSYS K8_A_PREFIX"
       ,"       stage-root-telemetry cold-scheduler PARENT_FFBOOT PARENT_FFSYS K9_A_PREFIX"
       ,"       stage-root-telemetry cold-dispatch PARENT_FFBOOT PARENT_FFSYS K10_A_PREFIX"
-      ,"       stage-root-telemetry cold-witness-control (withhold-2d | held-lock | nested-fault | timer-stopped | udf | prefetch-abort | core1-fault | core1-prefetch-abort | core1-prefetch-no-copy | core1-data-abort | park-loop | stack-guard | handler-hang | terminal-off) PARENT_FFBOOT PARENT_FFSYS"
+      ,"       stage-root-telemetry cold-witness-control (withhold-2d | held-lock | nested-fault | timer-stopped | udf | prefetch-abort | core1-fault | core1-prefetch-abort | core1-prefetch-no-copy | core1-data-abort | core1-lock-abort | park-loop | stack-guard | handler-hang | terminal-off) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry (cold-journal-table | cold-journal-table-exception-words | cold-journal-table-outside-control | cold-journal-table-over-budget-control | cold-journal-table-exception-words-control) PARENT_FFBOOT PARENT_FFSYS FILE_SERVICE_ELF STAGE_MANIFEST..."
+      ,"       stage-root-telemetry (cold-time-services | cold-task-creation | cold-serial-port) CANONICAL_IMAGE4 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
+      ,"       stage-root-telemetry cold-task-creation-control (refuse-timer-task | core1-fault) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry cold-log-closed PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-held-loops PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-helper-check PARENT_FFBOOT PARENT_FFSYS WITNESS_CHECK_PREFIX"
       ,"       stage-root-telemetry lamp-frames FFBOOT"
+      ,"       stage-root-telemetry cold-idle-park PARENT_FFBOOT PARENT_FFSYS IDLE_PARK_BIN"
+      ,"       stage-root-telemetry cold-idle-park-control (motor-fault | drive-fault | first-store-fault | last-store-fault | motor-held-lock) FFBOOT FFSYS"
       ,"       stage-root-telemetry cold-witness-update OLD_CHECK_PREFIX OLD_SPIN_PREFIX NEW_CHECK_PREFIX NEW_SPIN_PREFIX CHECKED_FFBOOT CHECKED_FFSYS STOCK_ROLE_FFBOOT"
       ,"       stage-root-telemetry cold-helper-check-control (loader-a-compare LOADER_A_MUTANTS_MEMORY_RUN | probe-without-it | probe-svc | tick-start-panic | core1-thumb-ticks | first-helper-svc) CHECKED_FFBOOT CHECKED_FFSYS"
       ,"       stage-root-telemetry cold-nand-guards (none | nand | nand-backup) PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"

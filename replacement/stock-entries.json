@@ -1899,6 +1899,7 @@
   {"address":"0x000415a0","c":"exact","name":"FUN_000415a0","sha256":"0abab179a0903cb503e1f88144295f6c1e4ec677cd9776d87479908728656623","size":"0x000000c8","stack_words":4},
   {"address":"0x00041668","c":"nonmatching","name":"FUN_00041668","sha256":"c96e42c9e3008ef2afd15449227de9ba590999a5cdf9ef84c11921464fa3ebed","size":"0x000000c8","stack_words":4},
   {"address":"0x00041a34","c":"nonmatching","name":"FUN_00041a34","sha256":"46b047b884cc5d65be42e6e3f5ca9b5fa9ca6ac74efacdf6c0a83e6c1ce1685b","size":"0x00000158","stack_words":4},
+  {"address":"0x0004208c","c":"exact","name":"FUN_0004208c","sha256":"2cb67365697235bef41e6aee27b8392f851561a66c0ef529cc88655874d80c74","size":"0x000000fc","stack_words":4},
   {"address":"0x00042188","c":"nonmatching","name":"FUN_00042188","sha256":"94f2cd1cba9b37172b93a59072b293bb07966fe314b75ae413ec3aff3c951a9c","size":"0x00000150","stack_words":4},
   {"address":"0x00042420","c":"nonmatching","name":"FUN_00042420","sha256":"c7dfb19378a4b5babecf69d5f2f22c0ba56bde12d08a1ddc1fb99587de0ef317","size":"0x000000d8","stack_words":4},
   {"address":"0x000424f8","c":"exact","name":"FUN_00042500","sha256":"24dc9ce5e5b660196fb5eaf2cf66af251bfe1c9b7dc90f5f0d30fed877df2256","size":"0x00000034","stack_words":4},
@@ -1959,6 +1960,7 @@
   {"address":"0x000d27d4","c":"nonmatching","name":"FUN_000d27d4","sha256":"a3da704b2279c3864dec3cf9f4c13e3a8ed25a9aa7f3687af5b053131c0ade4c","size":"0x00000028","stack_words":4},
   {"address":"0x000d27fc","c":"nonmatching","name":"FUN_000d27fc","sha256":"7b159a7169db0f0214c2f64bf0c6ab7ccb4b2a97c6f7e11755496678bae74bb8","size":"0x0000002c","stack_words":4},
   {"address":"0x000d34f0","c":"exact","name":"FUN_000d34f0","sha256":"7bde30a95dab1f830fac7ce5e45c45577759ccb1ca21fa5720c3fad78a602f73","size":"0x00000058","stack_words":4},
+  {"address":"0x000d3614","c":"exact","name":"__aeabi_idiv0","sha256":"3ec9dc5340b565843ab73391021f90fe7b6095c46e74f9880ae2fa61979b4e40","size":"0x0000000c","stack_words":4},
   {"address":"0x000d3640","c":"exact","name":"FUN_00043760","sha256":"8f15e431b36d3bdfb2bdcf53d02cfab828d403fe80df065f2bfd0d142055259c","size":"0x00000028","stack_words":4},
   {"address":"0x000d3688","c":"exact","name":"FUN_000437a8","sha256":"3efaa3b372faa0a56ca0a3bd681d3646bcdcfefab1b08715c3ae4f5e4830341a","size":"0x000000a0","stack_words":4},
   {"address":"0x000d375c","c":"exact","name":"kernel_irq_return_dispatch","sha256":"00fe59d457ca0bec7d514b9ce1031a851bd01db30d30ca4db18d56b46e9fdc8b","size":"0x00000080","stack_words":4},
@@ -2064,6 +2066,7 @@
   {"address":"0x00665304","c":"exact","name":"FUN_00665304","sha256":"f428b17fa0276e9ff7ebcbdd22eecae3b02a95559538e783f107bc0205f87596","size":"0x00000120","stack_words":4},
   {"address":"0x00665424","c":"exact","name":"FUN_00665424","sha256":"fa8d8a459c5569e0d446e85f1f4f8a5bd0e8545630305116ee4b33dc89f4752b","size":"0x0000011c","stack_words":4},
   {"address":"0x00665540","c":"exact","name":"FUN_00665540","sha256":"7902058271a3f1bcba84073f042a2c6ab33290c1291919e7979ccdc01226f3a3","size":"0x00000220","stack_words":4},
+  {"address":"0x00665880","c":"exact","name":"FUN_00665880","sha256":"4ea29330caaf8dc566f205ab2ab4321287d49a36414b18dfc9e56f56b3312f1a","size":"0x00000244","stack_words":4},
   {"address":"0x00665ac4","c":"exact","name":"FUN_00665ac4","sha256":"9bd006a266fa958044dd25dc8d3eadeac6e568695e66251bf1ec4e1c230044f0","size":"0x000002f8","stack_words":4},
   {"address":"0x0066609c","c":"exact","name":"FUN_0066609c","sha256":"690ae9e7d4e8bac17095adbf88c2f6c773f491ecf2ec16b573500b7971f5234a","size":"0x00000340","stack_words":4},
   {"address":"0x00666a0c","c":"nonmatching","name":"FUN_00666a0c","sha256":"670894dad184b3e994142c6391c675d4ad744d0892af0dc30630a18e2793fedb","size":"0x000002a8","stack_words":4},
@@ -2147,7 +2150,6 @@
   {"address":"0x006a8040","c":"exact","name":"profile_read_limit_wrapper","sha256":"6aab602502c8e7d6186b799f8db8bb0f59f719e9f1fdeddd9c2769417c185378","size":"0x00000010","stack_words":4},
   {"address":"0x006a8050","c":"exact","name":"profile_reset_counter","sha256":"6480157ce010bf908ea487fe701db02425d9e062fdbb7ba7061624c08a24545e","size":"0x00000024","stack_words":4},
   {"address":"0x006a86c4","c":"nonmatching","name":"FUN_006a86c4","sha256":"6e1f926cfdb1900f9ca32a2984912784a7e31205f74926fbade1e76bc35e8ddd","size":"0x000000b8","stack_words":4},
-  {"address":"0x006a8bec","c":"exact","name":"storage_request_refresh","sha256":"0fb91729db7d36a0a0cd985e226a46272ba6aea195feacffb15fa9ce9a2ba7b0","size":"0x00000024","stack_words":4},
   {"address":"0x006a8f1c","c":"nonmatching","name":"FUN_006a8f1c","sha256":"8f43c00b5d6f0a446f09d5375f73f01817c947adc6c363c4090266ab4153e253","size":"0x000000d4","stack_words":5},
   {"address":"0x006a9354","c":"exact","name":"FUN_006a9354","sha256":"7f585dc6326b4fdca734317e60f627a0ef95d846a2bde5f35377522ba886b9df","size":"0x00000094","stack_words":4},
   {"address":"0x006a9ac4","c":"nonmatching","name":"FUN_006a9ac4","sha256":"8c4c011a74ddaf180d9334a3750ecfac20511dc5a7a7e189d4f16d527b9e0cb4","size":"0x000001ac","stack_words":4},
@@ -2322,6 +2324,7 @@
   {"address":"0x00723ce8","c":"exact","name":"dispatch_delay_ticks","sha256":"7983ca8534cbb4802db6c83a8e42c6e94872ca39992ac9c0e306a8fdc23bfe8e","size":"0x000000a0","stack_words":4},
   {"address":"0x00723efc","c":"nonmatching","name":"FUN_00723efc","sha256":"2f59e72445960c790da207ee9434d1b6d1f6282a3511e07f66b9e9f60c9a2a6f","size":"0x00000080","stack_words":4},
   {"address":"0x00723f7c","c":"nonmatching","name":"FUN_00723f7c","sha256":"ff6361ac08f7b8678b6de66bcf3cd8398db3c6ddcd8b8e5f118c8d3171e6a994","size":"0x00000080","stack_words":4},
+  {"address":"0x00723ffc","c":"exact","name":"dispatch_spin_delay","sha256":"5586d0c92a2bda7138b1dae90a28ceeb45e19bbb5b9260d5c07f514cf68b53ba","size":"0x000000cc","stack_words":4},
   {"address":"0x007240c8","c":"nonmatching","name":"FUN_007240c8","sha256":"a86471bf26954f096deb69e691f225530ec40b6ad7792d779ec3270d92434376","size":"0x0000007c","stack_words":4},
   {"address":"0x00724144","c":"nonmatching","name":"FUN_00724144","sha256":"25eeac45d094e3b1ac0f12a571601662bfa017baaa0dbe02f354aebcfbc017f3","size":"0x000000d4","stack_words":4},
   {"address":"0x007243a8","c":"exact","name":"dispatch_wait_current_all","sha256":"0a48860fce1d679fdf3eb0637ec8afe1ec324809394d20387218e598a3b6e96a","size":"0x000000d8","stack_words":4},
@@ -2361,6 +2364,7 @@
   {"address":"0x0073ac60","c":"exact","name":"loadtest_read_setting","sha256":"e3215d1053f9154a92d579db4edd49c42940ab3d94b609ba8b04a1f203cf7f18","size":"0x00000014","stack_words":4},
   {"address":"0x0073aca4","c":"exact","name":"flashloader_cancel_wrapper","sha256":"961d3ae62976195216f5c06bcf50f8138aebad68f269878035895b1b172c80d5","size":"0x00000010","stack_words":4},
   {"address":"0x0073b378","c":"exact","name":"flashloader_release_task","sha256":"986e12b59a69252f8b679e169f5efcd43d9828a3ab12baee9063c3a7f93e5c62","size":"0x00000028","stack_words":4},
+  {"address":"0x0073b760","c":"nonmatching","name":"FUN_0073b760","sha256":"16df5037121d7f20dda5a9ebe9032d33ae9dffba7dbe1559ee129ff55f113067","size":"0x00000040","stack_words":4},
   {"address":"0x0073b924","c":"exact","name":"FUN_0073b924","sha256":"ece2848b192562bce3510ee618706b6f8b37400a60055e31fa20c256593606a9","size":"0x000000c8","stack_words":4},
   {"address":"0x0073ed94","c":"exact","name":"configuration_copy_selected_words","sha256":"0312b62427f22e1d5281cb0155548b45fada6ac4489dbfc5325dc66104f045c3","size":"0x00000048","stack_words":4},
   {"address":"0x00740384","c":"exact","name":"configuration_reset_channel_flags","sha256":"af61b1e6d601256b9a5a3d58d62d05f0b991718de775bf116ea9ac38578568c7","size":"0x00000010","stack_words":4},
@@ -3137,4 +3141,10 @@
   {"address":"0x012524a0","c":"exact","name":"playback_transfer_clear_display","sha256":"b92916fe8f53fca2bb00709c57556a16f2fa83a06e167cd696bd0e58ea67fd0e","size":"0x00000030","stack_words":4}
  ],
  "words": [
+  {"address":"0x00040b58","word":"0xe8bd8800"},
+  {"address":"0x00040cf4","word":"0xeb00025b"},
+  {"address":"0x000d0cf4","word":"0xeb00025b"},
+  {"address":"0x0069cbf0","word":"0xe52db004"},
+  {"address":"0x0069cc3c","word":"0xeafffffe"},
+  {"address":"0x0071fe7c","word":"0xe92d48f0"}
  ]}

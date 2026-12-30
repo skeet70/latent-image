@@ -45,10 +45,11 @@ const LABEL: &str = "scanout";
 const DISPLAY_BANKS: (u64, u64) = (0xfff69000, 0xfff6f000);
 /// Banks whose ordered accesses a role records whole, outside call attribution: SPI1, the graphics registers,
 /// the display clock words, the lamp line, the panel control port (3), the serial chip-select ports (11: LCD;
-/// 12: backup and codec) and the panel level word.
-const EXTRA_BANKS: [(u64, u64); 7] = [
+/// 12: backup and codec), the panel level word and SPI0.
+const EXTRA_BANKS: [(u64, u64); 8] = [
     (0xfff84040, 0xfff84080), (0xfff78000, 0xfff7c000), (0xfff88000, 0xfff88040), (0xfff893c0, 0xfff893c4),
     (0xfff890c0, 0xfff89100), (0xfff892c0, 0xfff89340), (0xfff86008, 0xfff8600c),
+    (0xfff84000, 0xfff84040),
 ];
 const BUS_LIMIT: usize = 1 << 20;
 /// The display timing generator's two register banks (FujiMod `emulator-exr2-display` `timing::BASES`).
@@ -1514,9 +1515,18 @@ fn replayed_route(stock: &[RoutePoint], owned: &[RoutePoint], timing: InputTimin
     })
 }
 
+/// SPI0's FIFO register, and stock's store to it in send, which carries bits of a stack word stock never set.
+const SPI0_FIFO: u32 = 0xfff8400c;
+const STOCK_ACKNOWLEDGE: u32 = 0x64c5e4;
+const UNSET_BITS: u32 = 0x4420;
+
+fn spi0_store_accepted(stock: &ExtraRow, owned: &ExtraRow) -> bool {
+    stock.value == owned.value || stock.address == SPI0_FIFO && stock.pc == STOCK_ACKNOWLEDGE && owned.value == stock.value & !UNSET_BITS
+}
+
 /// Per `EXTRA_BANKS` register and core: the ordered stores of each role up to the route's cut checkpoint
 /// (`play-5` on the PLAY route, `final` otherwise), their counts and the first position where they differ.
-/// Reads are counted but not compared. The command fails unless the SPI1 stores are equal.
+/// Reads are counted but not compared. The command fails unless the SPI1 stores are equal and SPI0's are accepted.
 fn transactions(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value, String> {
     let rows = |directory: &Path| -> Result<(&'static str, Vec<ExtraRow>, Option<Clock>), String> {
         let receipt: Receipt = serde_json::from_slice(&read(&directory.join("receipt.json"))?).map_err(|error| error.to_string())?;
@@ -1538,6 +1548,15 @@ fn transactions(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value,
     let mut registers = Vec::new();
     let (mut equal, mut spi1_equal) = (true, true);
     let (spi1_low, spi1_high) = EXTRA_BANKS[0];
+    let (spi0_low, spi0_high) = EXTRA_BANKS[7];
+    let spi0 = |all: &[ExtraRow]| all.iter().filter(|row| row.write && (spi0_low..spi0_high).contains(&u64::from(row.address))).cloned().collect::<Vec<_>>();
+    let (spi0_stock, spi0_owned) = (spi0(&stock), spi0(&owned));
+    let spi0_accepted = spi0_stock.len() == spi0_owned.len() && spi0_stock.iter().zip(&spi0_owned)
+        .all(|(a, b)| a.address == b.address && a.cpu == b.cpu && spi0_store_accepted(a, b));
+    let fifo_values = |rows: &[ExtraRow]| rows.iter().filter(|row| row.address == SPI0_FIFO).fold(BTreeMap::<String, usize>::new(), |mut counts, row| {
+        *counts.entry(format!("{:#x} at {:#x}", row.value, row.pc)).or_default() += 1;
+        counts
+    });
     for (address, cpu) in keys {
         let stores = |all: &[ExtraRow]| all.iter().filter(|row| row.write && row.address == address && row.cpu == cpu).map(|row| row.value).collect::<Vec<_>>();
         let reads = |all: &[ExtraRow]| all.iter().filter(|row| !row.write && row.address == address && row.cpu == cpu).count();
@@ -1552,7 +1571,8 @@ fn transactions(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value,
         }));
     }
     Ok(serde_json::json!({ "schema": 1, "banks": EXTRA_BANKS.iter().map(|(low, high)| [format!("{low:#x}"), format!("{high:#x}")]).collect::<Vec<_>>(),
-        "cut": cut_label, "stores_equal": equal, "spi1_stores_equal": spi1_equal, "registers": registers,
+        "cut": cut_label, "stores_equal": equal, "spi1_stores_equal": spi1_equal, "spi0_stores_accepted": spi0_accepted,
+        "spi0_fifo_stores": { "stock": fifo_values(&spi0_stock), "owned": fifo_values(&spi0_owned) }, "registers": registers,
         "instructions_per_tick": INSTRUCTIONS_PER_TICK, "cut_clocks": [stock_clock, owned_clock], "cut_offset": cut_offset }))
 }
 
@@ -1618,7 +1638,8 @@ fn drive() -> Result<(), String> {
         Some("transactions") if arguments.len() == 4 => {
             let report = transactions(Path::new(&arguments[1]), Path::new(&arguments[2]))?;
             write(Path::new(&arguments[3]), &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
-            require(report["spi1_stores_equal"] == true, "stock and owned SPI1 stores differ before the cut")
+            require(report["spi1_stores_equal"] == true, "stock and owned SPI1 stores differ before the cut")?;
+            require(report["spi0_stores_accepted"] == true, "stock and owned SPI0 stores differ before the cut in more than the acknowledgement's unset bits")
         }
         _ => Err(USAGE.into()),
     }

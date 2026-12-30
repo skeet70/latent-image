@@ -136,6 +136,7 @@ haskell_binary(
         ":held-loops",
         ":in-place",
         ":helper-check",
+        ":idle-park",
         ":lamp-frames",
         ":nand-guards",
         ":operation-log",
@@ -517,6 +518,14 @@ haskell_test(
 )
 
 haskell_library(
+    name = "idle-park",
+    srcs = ["Replacement/RootTask/IdlePark.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":nand-guards", "//host:base", "//host:bytestring"],
+)
+
+haskell_library(
     name = "held-loops",
     srcs = ["Replacement/RootTask/HeldLoops.hs"],
     src_strip_prefix = ".",
@@ -682,6 +691,10 @@ haskell_test(
 
 filegroup(
     name = "shim-catalog-data",
-    srcs = glob(["shims.json", "**/*.json", "**/*.ld"]) + ["BUILD.bazel"],
+    srcs = glob(["shims.json", "**/*.json", "**/*.ld"]) + [
+        "BUILD.bazel",
+        "Replacement/RootTask/WitnessPlacement.hs",
+        "StageTelemetryMain.hs",
+    ],
     visibility = ["//replacement/shim_check:__pkg__"],
 )

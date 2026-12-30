@@ -2240,9 +2240,9 @@
       }, {
         "image": "//replacement/develop:develop-candidate",
         "kind": "export",
-        "symbols": ["XM1_LOADING_DEADLINE_CALLS", "XM1_LOADING_ENVELOPES"],
+        "symbols": ["XM1_LOADING_DEADLINE_CALLS", "XM1_LOADING_ENVELOPES", "XM1_LOADING_PLAIN_FINAL_CYCLE", "XM1_LOADING_PLAIN_FINAL_OFFER", "XM1_LOADING_PLAIN_NOTICE"],
         "contract": "replacement/develop/develop.ld",
-        "requirement": "The linked sender's per-kind envelope records and formed-deadline count are the loading owner's state in this composition."
+        "requirement": "The linked sender's per-kind envelope records, formed-deadline count, and plain-image notice and final-prefix words are the loading owner's state in this composition."
       }],
       "predicates": {
         "caller_closure": "unestablished",

@@ -452,9 +452,33 @@ The task-99 control modules implement the six-state opcode dispatcher, initializ
 
 [`develop/`](develop/) holds the develop transaction framework, the image, sensor, processing, output, metadata and font pipeline stages, and the portable calibration and font cores other units mount. `//replacement/develop:develop-candidate` links the whole unit for ARM with no duplicate or undefined symbol. `//replacement/develop:portable-cores-tests` executes the calibration and font cores, including the shaping capacity and classification boundaries; `//replacement/develop:model-catalogue-test` keeps every `model/*.hs` module named by the stage catalogue.
 
-`//replacement/develop:model` builds all 61 Haskell scenario modules under `develop/model/`, one or more per pipeline stage, and `:develop-qualification` links it. `develop-qualification --list IMAGE4 IMAGE5` reports 56 stages and 7,974 cases against 307 stock extents: 5,133 cases name an entry outside the develop stock region `0xe40000..0xeb2000` and none name an address inside it without a range row. The thirteen `operation-predicates` extents the decomp index lacks are supplied from the listing; the outside-region cases still need the stock application image mapped, so none of the 5,133 is runnable yet. The stage harness maps the image-4 and kernel-0 extents a stage entry enters, declares each callee from the listing, and keeps the wire and case artifacts of non-passing cases under `$XM1_RUN_WORK` with the verdict under `$XM1_RUN_RESULT`. `--stage NAME LIMIT RUNNER ...` builds each case's stock and owned side from the same scenario, admits it through the native case contract and compares the observations.
+`//replacement/develop:model` builds the Haskell scenario modules under `develop/model/`, one or more per pipeline stage, and `:develop-qualification` runs them. `--list` names every stage and case; `--stage NAME LIMIT` runs one stage natively, each case first on stock's functions and then on ours from the same inputs.
 
-The stage smoke declares each side's entry call closure rather than every candidate symbol, and derives case ids from the sanitized scenario name with the full name in the provenance. The 94-case ObjectAllocator stage passes 94 of 94 with no unit difference: the stage model now places the fifth and later arguments on the entry stack (stock `acquire_object` reads the caller cell at `0x00e46b30` through its frame pointer), maps the diagnostic logging page stock `append_stream_text` reads at `0x0072666c`, and supplies the second notified waiter's task priority that stock reads at `0x007245ac`. The image-geometry border law matches stock `configure_borders` at `0xe4f3b0`: the non-packed right tail starts at `max(next eight-byte boundary, width & ~7)`, and the packed right edge clears twelve-byte groups to `width/12`. The two `transforms` cases that fail to generate use a 96x12 copy packet; stock `hw_register_block_fff6f000_configure` at `0x68d9c0` returns `0xffffffe2` unless width and height are both multiples of eight, so those success-path packets are wrong and the law is right. The low-memory words some scenarios depend on come from one warm-attach observation (`checkpoint-low-prefix` over an SDK checkpoint), not from cold-boot state.
+**What a case maps:** the stock functions its entry reaches by direct branch, then whatever its own run asks for: a called stock function, a page of a stock image it reads or writes, or a page of RAM. A page of RAM that the case does not declare starts as zero and is listed under `assumed_zero_pages`. Stock bytes come from the pinned loader A, image 4, image 5 and plain image, function sizes from the decomp index at x70view `55436fc85c0560dd252b0410af6f2427fe198cd3`; `develop-qualification` checks the digest of each.
+
+**What it refuses:** any access to a device register the case does not declare, a called address that lies inside another function, more than 512 functions or 8 MiB, and what the [native runner](../emulation/README.md) does not follow, among them `ldr pc, [Rn]`, VFP arithmetic and an unaligned word access. Such a case counts as `not-run`.
+
+| Verdict | Meaning |
+| --- | --- |
+| `passed` | stock and ours leave the same memory, result and service calls, meet the expected values and write in the same order |
+| `passed-write-order-differs`, `passed-write-log-truncated` | the same, but the order of writes differs, or the log of 4,096 accesses is too short to tell |
+| `equal-against-expectation` | stock and ours agree, and the expected value in the case does not |
+| `different` | stock and ours disagree |
+| `intentional-difference` | a declared difference, with its issue |
+| `not-run`, `not-generated` | one side did not return, or the case could not be built |
+
+An address of one of our functions counts as equal to the stock function it replaces, and two addresses in the private stack count as equal.
+
+**Result of 2026-12-30,** two full passes on that day with later repeats of the stages that changed: of 7,123 cases with a runner, 6,405 are equal to stock, 5,147 of them `passed`; 8 are declared differences, 31 are different, 612 did not run and 67 could not be built. Another 836 cases have no stage runner; 544 of those belong to the transaction qualification, which is a separate command. **The count shows that a stage submits what stock submits on these inputs.** It does not show the effect of any device or that a photo comes out.
+
+The 31 are 14 real differences (12 in Thai marks and mirrored characters, 2 in red-eye detection with faces), 8 cases with unsuitable inputs and 9 pointers to a table or function without a published pair.
+
+```sh
+devenv shell -- host-build build //replacement/develop:develop-qualification //replacement/develop:develop-candidate //emulation:native-runner //emulation:emulator-slot
+devenv shell -- env XM1_NATIVE_MEMORY_MAX=1800M run-output exec --label develop-stage -- bash -c 'A=private-data/analysis/x-m1-1.50; exec bazel-bin/emulation/emulator-slot --native bazel-bin/replacement/develop/develop-qualification --stage image-pixels 100000 bazel-bin/emulation/native-runner bazel-bin/replacement/develop/develop-candidate.elf private-data/scratch/xm1-decomp/index/55436fc85c0560dd252b0410af6f2427fe198cd3-a5daad359532.tsv $A/decode/loader-40000.bin $A/lz/id4-0061c400.bin $A/lz/id5-00bf1a00.bin $A/lz/plain-01100000.bin "$XM1_RUN_RESULT/image-pixels"'
+```
+
+The low-memory words some scenarios depend on come from one warm-attach observation (`checkpoint-low-prefix` over an SDK checkpoint), not from cold-boot state. The two `transforms` cases that cannot be built use a 96x12 copy packet; stock `hw_register_block_fff6f000_configure` at `0x68d9c0` returns `0xffffffe2` unless width and height are both multiples of eight.
 
 ## Owned interface
 
@@ -855,6 +879,12 @@ Delay waiters retain the allocator's complete creation word, poll it even after 
 
 `//replacement/time_services:image` links the time-service rlib through the existing `bank` Rust root into `OWNED_FIXED`. The link and publication generator read the entry rows in `stock-interface.json`. Run `artifact publications CONTRACT IMAGE4 SYMBOLS OUTPUT_JSON`, then use `//replacement/fixed_image:stage-fixed-image` with that image binary and symbols. The linked marker requires a lens safety contract before camera use.
 
+`//replacement/time_services:in-place-image` links the same crate into the two stock extents it replaces, `[0x64e918, 0x64ebd0)` and `[0x69b1a0, 0x69c77c)`. Thirteen entry words that retained code calls hold a branch each; the entries with no caller outside the unit have none. The timer slots use stock's layout and address, and the delay state uses the RAM of stock's delay control. The panic units are `TimeServices` and, where the start of the services stops, `TimeStart`, whose line is a thousand times the step in `stock.rs` plus the status. Both need the witness bank with the 6-bit unit field. The link has no lens marker.
+
+`stage-root-telemetry cold-time-services` and `cold-task-creation` place that link and `//replacement/task_submission:task-submission-image` over their stock extents, with `0xe7f0def0` in every word a link leaves. They need a parent with the 6-bit witness bank and in whose receipts the given `root-image-fits-link` appears; that link must be `lens_absent_only`, and the result's receipt is. `cold-task-creation-control` makes a start-up fault of a staged image: `refuse-timer-task` or `core1-fault`. Before a stage, `check-shared-state --whole` runs on the parent with each link and its `shared-state-rulings.tsv`: `--retired 0x64e918-0x64ebd0 --retired 0x69b1a0-0x69c77c` for the time services, `--retired 0x725dd8-0x72612c` for task creation.
+
+`bazel run //emulation:time-oracle -- PARENT_FFBOOT IMAGE4 TIME_ELF SUBMISSION_BIN OUTPUT_JSON` compares that link and `task_submission` with stock in the parent image, call by call, with the kernel slots stubbed. The software tick must make stock's stores in stock's order. A second caller runs before every instruction of the tick and inside a callback; each end state must be one stock reaches. The report also lists single-word faults the rows do not catch and any cache line of the timer and delay state reached through both address aliases.
+
 Apply `//replacement/fixed_image:check-fixed-image` to the ELF and body with `replacement/time_services/image-allowlist.json`, naming each exercised entry and its owned stack budget. This accounts for direct owned calls only; indirect callbacks and retained callees need their own headroom accounting. `//replacement/time_services:mutants ELF FUNCTION[,FUNCTION...] SEED COUNT OUTPUT_DIRECTORY` samples the shared mutation generator's eligible conditional branches and stores across the named linked functions; `mutants site ELF ADDRESS OUTPUT_DIRECTORY` emits one eligible site. Each variant emits the mutated ELF, fixed body and a seed-bound receipt. Stage its body with the unchanged symbols and publications before running its matching full-system scenario, and require a fetch at the mutated site rather than merely somewhere in the owned image.
 
 Exception analysis uses a conservative 2,048-byte budget at `0x70001800..0x70002000`, below the source-initialized IRQ top (`E-PEER-ENTRY-FRAME-HANDOFF-SOURCE-150`). This is an analysis budget, not a hardware guard or a recovered allocation boundary. Nested attach and notify demand adds their direct bounds; the run-derived record reports root margins and observed SPs. Startup hits without a current task are classified separately from TCM exception stacks. Retained callee and callback demand remains observed rather than statically bounded.
@@ -984,6 +1014,37 @@ E-PLAYBACK-MACHINES-CARRIER-150: The X-M1 1.50 queue-4 playback candidate owns m
 Scope: Host-only X-M1 1.50 (stock DAT 43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490). Native cases enter each action through queue-4 dispatcher 0x011e8bf8 on the Cortex-R5F runner over scripted retained services and compare the dispatcher result, ordered service calls, passed bytes and final guest state. The earlier carrier runs used FujiMod RAM-push, a three-JPEG card and the routes PLAY, LEFT, LEFT, RIGHT, RIGHT and PLAY, OK, DOWN, DOWN, DOWN, OK, OK, OK. The observer follows provenance of unstored bytes in playback message 0x119 and compares ordered dispatcher and service events, watched writes, screen digests and card effects.
 
 <!-- /evidence-record E-PLAYBACK-MACHINES-CARRIER-150 -->
+
+## Player
+
+`replacement/player` (crate `xm1_player`) is the hardware-free part of the owned player that is to replace the playback machines (#117). It holds the picture's placement (stock `0x1231450`, `0x12320ec`), the split and the engine words of the scaler and copy-engine requests (`0x122062c`, `0x1220914`, `0x1220cc8`), the borders (`0x125acbc`, `0x125a940`), the zoom steps (`0xeb88a0`), the histogram and the blown highlights (`0x125b7dc`, `0x125bf14`), the pieces of a JPEG longer than the decoder's input buffer (`0x123d584`) and the session with its commands, faults and request numbers. No image links it yet.
+
+`stock_tests.rs` checks requests against values that stock's code gave for the same input. `session_tests.rs` checks the session through its commands, answers and reports.
+
+`player-compare` gives stock's functions, run in Unicorn, and the player's the same random input. Device starts and calls that draw on the screen are cut off. The first argument is a copy of the camera's memory from address 0, the second a seed. Without further arguments every check runs with its usual number of cases. The exit status is 1 if an answer differs from stock's, or if the player accepts what stock refuses. Input that only the player refuses is counted apart.
+
+```sh
+devenv shell -- host-build build //replacement/player:all
+bazel-bin/replacement/player/player-compare-bin private-data/sessions/20261025T050355Z-read-bulk/ram-00000000-05aa0000.bin 7 place=20000 passes=10000 frame=5000 complete=3000 single=3000 zoomed=3000 steps=300 histogram=5000 blown=2000
+```
+
+## HDMI output
+
+`replacement/hdmi` (crate `xm1_hdmi`) is the hardware-free part of the owned HDMI output (#234). No image links it yet.
+
+- `capabilities.rs` chooses the format from the television's capability blocks, stock `0x6d658c`: 1920x1080 interlaced at 60 or 50, otherwise 720x480. Unlike stock it checks checksums and lengths and finds the format list wherever it stands.
+- `output.rs` decides which output is on. One change runs at a time. An unfinished panel list or a missing clock starts no further change.
+- `placement.rs` has the canvas of each format and the place of the interface's 720x480 plane.
+- `transmitter.rs` has the register writes for start, picture and stop, stock `0x6d6b50`, `0x6d6e2c` and `0x6d5df4`, without the sound.
+
+`hdmi-compare` runs stock's functions in Unicorn and compares the format, every register write in its order and the waits between them, from random register contents. Stock's sound writes are removed first: the sample clock at `0xfff76004` to `0xfff76050` and the audio frame. The check `clock` compares the display's clock words of `replacement/display_scanout` for the three formats. The arguments are those of `player-compare`.
+
+```sh
+devenv shell -- host-build build //replacement/hdmi:all
+bazel-bin/replacement/hdmi/hdmi-compare-bin private-data/sessions/20261025T050355Z-read-bulk/ram-00000000-05aa0000.bin 7
+```
+
+`replacement/stock_compare` holds what both comparisons share: stock in Unicorn with recorded device registers, the random input and the command line. `compare.bzl` builds such a program.
 
 ## DCF numbering
 
@@ -1404,6 +1465,10 @@ E-RECORD-STORE-REBOOT-ATTACH-150: In the crossed reboots, the stock DAT attached
 Scope: Emulated X-M1 1.50 DAT 43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490 and its standalone record-store candidate. Crossed reboots preserve each export's committed pages and use the booting DAT's flash base. The reset-offset sweeps boot each DAT on its own aligned erased power-off export and reset the USB bus 0 to 300,000 instructions after activation, in steps of 10,000, with activation polled every 1,000 instructions. The retry-only sweep uses diagnostic bridge 7f47c45b526f0938cc04e6ff4b9f8253b8c629bb8a37eb8ed354a99f03f94f0b built from shipping bridge cb82985779e15fbe4608bc22b3816f0f85ccd9fb8c1ef8abd6c96bd5c32d9d17 source with the reset-offset patch.
 
 <!-- /evidence-record E-RECORD-STORE-REBOOT-ATTACH-150 -->
+
+## Native SD startup qualification
+
+Records of the owned startup on native SD boots, in FujiMod. The [startup workflow](startup.md) names the targets.
 
 ## Body B live view and lens cells
 
