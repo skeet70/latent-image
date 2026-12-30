@@ -339,8 +339,8 @@ hookMutants :: [(String, String, (Word32, Word32), (Word32, Word32), String)]
 hookMutants =
   [ only "permit-wait-endless" 0xe3a01064 0xe3e01000 "after-write-2"
   , only "unreached-as-asked" 0xe3a08004 0xe3a08002 "after-write-2-no-permit"
-  , only "permit-kept" 0xeb1b7c61 0xe320f000 "after-write-2-no-slot"
-  , only "slot-kept" 0xeb19aad7 0xe320f000 "after-write-2-send-refused" ]
+  , only "permit-kept" 0xeb1b7c5f 0xe320f000 "after-write-2-no-slot"
+  , only "slot-kept" 0xeb19aad5 0xe320f000 "after-write-2-send-refused" ]
   where only name old new = (name, "after_write", (old, old), (new, new),)
 
 -- | The ordered writes stock and the owned bodies share: the kernel words, the global lock and the hook's cell.
@@ -450,15 +450,18 @@ checks images d row owned stock subject =
       _ -> 0
 
 -- | Stock's IRQ entry against `vectors.S`'s: the words before the nesting word's address (the status word's push has two encodings), and the return after the
--- status word's A bit.
+-- status word's A bit. FIQ's entry takes the lamp code's stack, then stock's words up to the hook's call but the load of its address.
 entryWords :: Images -> Domain -> [String]
 entryWords images d =
   ["the frame differs from stock's" | take 11 (map at [0x204, 0x208 ..]) /= take 11 owned || at 0x230 /= 0xe92d0002 || owned !! 11 /= 0xe52d1004]
     ++ ["the return differs from stock's" | [w | (n, w) <- zip [0 :: Int ..] (map at [0x34c, 0x350 .. 0x364]), n /= 3, n /= 5] /= [w | (n, w) <- zip [0 :: Int ..] tailWords, n /= 3, n /= 5]]
+    ++ ["the FIQ entry differs" | fiq /= (if d == A then [0xe309de00, 0xe340d0b2] else [0xe30ad000, 0xe340d0b2]) ++ map at [0x184, 0x188, 0x18c, 0x190, 0x198, 0x19c]]
     ++ ["A is not cleared" | tailWords !! 3 /= 0xe3c11d05 || tailWords !! 5 /= 0xe16ff001]
   where
     at offset = readWordAt (loaders images M.! show d) offset
     (entries, _, symbols) = linked images M.! show d
+    fiqAt = fromIntegral (fst (symbols M.! "xm1_vector_fiq") - fst (symbols M.! "xm1_vector_irq"))
+    fiq = [readWordAt entries (fiqAt + 4 * n) | n <- [0 .. 7]]
     count = fromIntegral (snd (symbols M.! "xm1_vector_irq")) `div` 4 :: Int
     owned = [readWordAt entries (4 * n) | n <- [0 .. count - 1]]
     -- A counts the returns into an IT block between the status word and the last load.

@@ -6,7 +6,9 @@
 #ifdef DOMAIN_A
     .equ NESTING, 0x400545a4
     .equ IT_RETURNS, 0x40b206e0     @ vector_progress::IT_RETURNS, uncached
+    .equ LAMP_STACK, 0xb29e00       @ witness-core1.ld's __spin_core0_stack_top
 #else
+    .equ LAMP_STACK, 0xb2a000       @ witness-core1.ld's __core1_stack_top
     .equ NESTING, 0x400e4564
 #endif
     .equ IRQ_STACK, 0x70002000
@@ -50,7 +52,10 @@ xm1_vector_\name:
     b xm1_vector_dispatcher
     .size xm1_vector_reserved, . - xm1_vector_reserved
 
+    @ FIQ mode's own stack pointer points into the interrupt stack.
     entry fiq
+    movw sp, #:lower16:LAMP_STACK
+    movt sp, #:upper16:LAMP_STACK
     sub lr, lr, #4
     fault_frame
     mov r0, #7
