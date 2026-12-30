@@ -32,7 +32,7 @@ pub enum Cause {
     /// OFF1's test entry; the detail is the tick.
     Test = 6,
     /// Stock's own switch-off left the camera running, with nothing armed; the detail is the tick that state began. After
-    /// the hold's release the known outputs are driven low, since stock released their pads.
+    /// the hold's release the tick has driven the known outputs low.
     StillPowered = 7,
 }
 
@@ -177,6 +177,7 @@ fn release_ports<B: Bus>(bus: &mut B) {
 }
 
 #[inline(never)]
+#[cfg_attr(target_arch = "arm", link_section = ".text.xm1_off_entries.more")]
 fn release_hold<B: Bus>(bus: &mut B) {
     let held = bus.load32(POWER_HOLD);
     bus.store32(POWER_HOLD, held & !1);
@@ -298,16 +299,20 @@ pub fn tick<B: Bus>(bus: &mut B, form: &Form) -> Option<Cause> {
     let motor_a = bus.load32(port(MOTOR_A) + LEVEL);
     let a = unequal(motor_a, 1);
     let b = unequal(bus.load32(port(MOTOR_B) + LEVEL), 4);
-    let runs = bus.load32(STATE + state::RUNS);
-    let run_a = if a { (runs & 0xffff) + 1 } else { 0 };
-    let run_b = if b { (runs >> 16) + 1 } else { 0 };
-    bus.store32(STATE + state::RUNS, run_b << 16 | run_a);
+    let watched = (shot | watch != 0) as u32;
+    let mut runs = bus.load32(STATE + state::RUNS);
+    if runs >> 31 != watched {
+        runs = 0;
+    }
+    let run_a = if a { ((runs & 0xffff) + 1).min(0x7fff) } else { 0 };
+    let run_b = if b { ((runs >> 16 & 0x7fff) + 1).min(0x7fff) } else { 0 };
+    bus.store32(STATE + state::RUNS, watched << 31 | run_b << 16 | run_a);
     if a || b {
         let seen = bus.load32(STATE + state::UNEQUAL_TICKS);
-        let longest = if shot | watch == 0 { (seen >> 16).max(run_a).max(run_b) } else { seen >> 16 };
+        let longest = if watched == 0 { (seen >> 16).max(run_a).max(run_b) } else { seen >> 16 };
         bus.store32(STATE + state::UNEQUAL_TICKS, longest << 16 | (seen + 1) & 0xffff);
     }
-    if shot | watch != 0 {
+    if watched != 0 {
         let over = shot_over(bus.load32(SHOT_STATE));
         if !a && !b {
             // Stock holds motor A's pins high from the end of a run until it lets go of them.
@@ -347,10 +352,10 @@ pub fn tick<B: Bus>(bus: &mut B, form: &Form) -> Option<Cause> {
     None
 }
 
-/// Stock's lens stop (`0x6c1f84..0x6c203c`) without its level latches and the two `+0x18` words it changes under a mask: the
-/// supply off, then the interface pins 0.7, 2.12, 13.8, 13.2 and 13.5 inputs on GPIO.
+/// Stock's lens stop (`0x6c1f84..0x6c203c`) without its level latches, in the two parts its clears of `LENS_SENSE` follow: the supply off, then
+/// the interface pins 0.7, 2.12, 13.8, 13.2 and 13.5 inputs on GPIO.
 #[cfg_attr(target_arch = "arm", link_section = ".rodata.xm1_off_ticks")]
-static LENS_OFF: [u32; 12] = [
+static LENS_OFF: [u32; 8] = [
     pins(port(LENS) + LEVEL, 0x8000),
     pins(port(LENS) + LEVEL, 0x4000),
     pins(port(0) + DIRECTION, 0x0080),
@@ -359,18 +364,28 @@ static LENS_OFF: [u32; 12] = [
     pins(port(LENS) + FUNCTION_HIGH, 0x0300),
     pins(port(13) + DIRECTION, 0x0100),
     pins(port(13) + FUNCTION_HIGH, 0x0003),
+];
+#[cfg_attr(target_arch = "arm", link_section = ".rodata.xm1_off_ticks")]
+static LENS_OFF_REST: [u32; 4] = [
     pins(port(13) + DIRECTION, 0x0004),
     pins(port(13) + FUNCTION_LOW, 0x0030),
     pins(port(13) + DIRECTION, 0x0020),
     pins(port(13) + FUNCTION_LOW, 0x0c00),
 ];
+/// The word both halves of the lens stop clear a field in: 13.8's, then 13.5's.
+const LENS_SENSE: u32 = port(13) + SENSE;
 
 /// A lens drive past its tick, once. The word stays set, so no later drive is armed in this boot.
 #[inline(never)]
-#[cfg_attr(target_arch = "arm", link_section = ".text.xm1_off_ticks")]
+#[cfg_attr(target_arch = "arm", link_section = ".text.xm1_off_entries.more")]
 fn expire_lens<B: Bus>(bus: &mut B, word: u32) {
     if word & state::EXPIRED_BIT == 0 {
         store_all(bus, &LENS_OFF, 0);
+        let sense = bus.load32(LENS_SENSE);
+        bus.store32(LENS_SENSE, sense & !0x0003_0000);
+        store_all(bus, &LENS_OFF_REST, 0);
+        let sense = bus.load32(LENS_SENSE);
+        bus.store32(LENS_SENSE, sense & !0x0000_0c00);
         bus.store32(STATE + state::ARMED + 4 * state::LENS, word | state::EXPIRED_BIT);
     }
 }
@@ -385,14 +400,14 @@ fn still_powered<B: Bus>(bus: &mut B, tick: u32, armed: bool) -> bool {
     let begun = bus.load32(SCREEN_STATE) == SCREEN_SWITCHING_OFF;
     if begun != (seen & state::BEGUN_BIT != 0) {
         let calls = bus.load32(guard_progress::ALIAS | guard_progress::BACKUP_REQUESTS) & 0xffff;
-        seen = seen & state::RELEASED_BIT | if begun { state::BEGUN_BIT | calls } else { 0 };
+        seen = seen & (state::RELEASED_BIT | state::LOW_BIT) | if begun { state::BEGUN_BIT | calls } else { 0 };
         bus.store32(STATE + state::SWITCH_OFF, seen);
     }
     let released = bus.load32(POWER_HOLD) & 1 == 0;
     if armed || !released && !begun {
         if since != 0 {
             bus.store32(STATE + state::DETAIL, 0);
-            bus.store32(STATE + state::SWITCH_OFF, seen & !state::RELEASED_BIT);
+            bus.store32(STATE + state::SWITCH_OFF, seen & !(state::RELEASED_BIT | state::LOW_BIT));
         }
         return false;
     }
@@ -403,7 +418,18 @@ fn still_powered<B: Bus>(bus: &mut B, tick: u32, armed: bool) -> bool {
         }
         return false;
     }
-    tick.wrapping_sub(since) >= if released { RELEASE_TICKS } else { HANG_TICKS }
+    if !released {
+        return tick.wrapping_sub(since) >= HANG_TICKS;
+    }
+    if tick.wrapping_sub(since) < RELEASE_TICKS {
+        return false;
+    }
+    // Stock released every pad, and the supply may last.
+    if seen & state::LOW_BIT == 0 {
+        bus.store32(STATE + state::SWITCH_OFF, seen | state::LOW_BIT);
+        drive_low(bus);
+    }
+    true
 }
 
 /// Core 0's claim for `Cause::StillPowered`, with the lamp's pin an output again. Core 1 parks on the claim. The cause word
@@ -424,9 +450,6 @@ pub fn announce<B: Bus>(bus: &mut B, form: &Form) {
     bus.store32(STATE + state::CAUSE, cause);
     let held = bus.load32(POWER_HOLD);
     bus.store32(STATE + state::HOLD, held);
-    if held & 1 == 0 {
-        drive_low(bus);
-    }
     drive_lamp(bus, true);
     bus.store32(port(LAMP_PORT) + FUNCTION_LOW, 3 << 16 + 2 * LAMP_PIN);
     bus.store32(port(LAMP_PORT) + WORD_08, 0x0001_0001 << LAMP_PIN);
