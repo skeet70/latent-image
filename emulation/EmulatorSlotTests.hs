@@ -65,7 +65,7 @@ run source builder wrapper = do
   -- Class peaks above every cap, so a new label or build reserves its cap.
   createDirectoryIfMissing True (home </> ".cache" </> "xm1-host-memory")
   writeFile (home </> ".cache" </> "xm1-host-memory" </> "history") (unlines
-    [show (32 * gib) ++ "\t" ++ prefix ++ " seed-" ++ show index | prefix <- ["full-", "native-", "host-build"], index <- [1 :: Int .. 200]])
+    [show (32 * gib) ++ "\t" ++ prefix ++ " seed-" ++ show index | prefix <- ["full-own", "native-own", "build-own"], index <- [1 :: Int .. 200]])
   writeFile (bin </> "bazel") "#!/bin/sh\necho 'probe-in-slot build'\ncat >/dev/null\nexit 0\n"
   setFileMode (bin </> "bazel") 0o700
   inherited <- probeEnvironment home
@@ -114,8 +114,8 @@ run source builder wrapper = do
   Admission defaultFullLines defaultFullSlot <- admission defaultFull
   release defaultFull
   defaultFullCode <- finish defaultFull
-  defaultFullOk <- expect "full-system defaults enforce 3 GiB RAM and 8 GiB swap"
-    (defaultFullSlot /= Nothing && "probe-memory-max 3221225472" `elem` defaultFullLines
+  defaultFullOk <- expect "full-system defaults enforce 2 GiB RAM and 8 GiB swap"
+    (defaultFullSlot /= Nothing && "probe-memory-max 2147483648" `elem` defaultFullLines
       && "probe-memory-swap-max 8589934592" `elem` defaultFullLines && defaultFullCode == Just ExitSuccess)
   overrideCaps <- forM
     [ (change "XM1_EMULATOR_SWAP_MAX" "4G" (change "XM1_EMULATOR_MEMORY_MAX" "10G" environment), "10737418240", "4294967296")

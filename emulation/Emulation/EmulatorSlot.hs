@@ -28,7 +28,7 @@ import FujiAF.StorageBudget (checkStorageBudget)
 import System.Directory (canonicalizePath, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, getCurrentDirectory, getHomeDirectory, listDirectory, removeFile)
 import System.Environment (getArgs, getExecutablePath, getProgName, lookupEnv, setEnv, unsetEnv)
 import System.Exit (ExitCode (..), exitWith)
-import System.FilePath ((</>))
+import System.FilePath (takeFileName, (</>))
 import System.IO (Handle, IOMode (ReadMode, WriteMode), SeekMode (AbsoluteSeek), hFlush, hPutStrLn, stderr, withBinaryFile)
 import System.IO.Error (catchIOError, isDoesNotExistError, isPermissionError)
 import System.Info (os)
@@ -203,15 +203,21 @@ reexecInSlot policy arguments = do
               hFlush stderr
               executeFile pinned False arguments Nothing
 
--- | The class and @XM1_RUN_LABEL@, or the class, program and arguments when no
--- label is set.
+-- | The class with @XM1_RUN_LABEL@, else with the open run's label and the program, else with the
+-- program and its arguments. The class names leave out records of @memory.peak@, which count page cache.
 slotMemoryKey :: ExecutionClass -> [String] -> IO Host.MemoryKey
 slotMemoryKey execution arguments = do
   configured <- lookupEnv "XM1_RUN_LABEL"
+  run <- lookupEnv "XM1_RUN_DIR"
   exported <- lookupEnv runProgramVariable
   program <- getProgName
   let name = maybe program id exported
-  pure (Host.memoryKey (unwords (classPrefix execution : maybe (name : arguments) pure configured)))
+      runLabel = drop 1 . dropWhile (/= '-') . takeFileName <$> run
+      subject = case (configured, runLabel) of
+        (Just label, _) -> [label]
+        (Nothing, Just label) | not (null label) -> [label, name]
+        _ -> name : arguments
+  pure (Host.memoryKey (unwords ((classPrefix execution ++ "own") : subject)))
 
 -- | A child runs inside the slot its parent already holds when the parent's
 -- grant names that parent and the child's purpose, the child's parent is that
