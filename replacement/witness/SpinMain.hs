@@ -115,7 +115,7 @@ spec images label row =
         , mkRegion (RegionId "bank") (ga 0xb28000) (B.length bank) ReadExecute bank
         , mkRegion (RegionId "try-lock") (ga tryLock) 12 ReadExecute tryLockCode
         , mkRegion (RegionId "waiter") (ga waiterSite) 4 ReadExecute (le [0xe12fff1e])
-        , withCountingTimer timerStep timerReload releases (mkRegion (RegionId "tick-timer") (ga 0xfff91000) 8 ReadOnly (le [0, fromIntegral timerReload]))
+        , withCountingTimer timerStep timerReload releases (mkRegion (RegionId "tick-timer") (ga 0xfff91000) 12 ReadOnly (le [0, fromIntegral timerReload, 0x23]))
         , mkRegion (RegionId "global-lock") (ga 0x400c0800) 0x10 ReadWrite (le [0, if lock == globalLock then held else 0, 0, 0])
         , mkRegion (RegionId "scheduler-locks") (ga 0x400545c0) 8 ReadWrite (le [if lock == schedulerLock then held else 0, 0])
         , mkRegion (RegionId "locks-b") (ga 0x400e4580) 8 ReadOnly (le [fromMaybe 0 (lookup 0x400e4580 (rowSpr row)), 0])

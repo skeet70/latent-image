@@ -9,6 +9,7 @@ module Replacement.RootTask.RootImage
   , linkDigest
   , exitStub
   , core1Stub
+  , core1Leaving
   , usbWindows
   , rootChanges
   ) where
@@ -123,6 +124,10 @@ core1Words =
   , 0xe5821000 -- str r1, [r2]
   , 0 ] -- done: b to the word the hook replaced
 
+-- | The words at `core1Stub` that go on to @passed@.
+core1Leaving :: Word32 -> Either String [Word32]
+core1Leaving passed = (\leave' -> init core1Words ++ [leave']) <$> jump (exitStub - 4) passed
+
 -- | The class of the vector at 0x14, which ARMv7-R does not take.
 thumbOnCore1 :: Word32
 thumbOnCore1 = 5
@@ -166,8 +171,7 @@ rootChanges step form symbol boot = do
   enter <- jump 0x40360 exitStub
   hook <- jump 0xd0b58 core1Stub
   passed <- branchTarget 0xd0b58 (wordAt boot 0xd0b58)
-  leave' <- jump (exitStub - 4) passed
-  let core1Code = init core1Words ++ [leave']
+  core1Code <- core1Leaving passed
   unless (null (misplacedTasks boot)) (Left ("tasks " ++ show (misplacedTasks boot) ++ " do not run on core 0"))
   let -- bic r1, r1, #0x100 (A); msr SPSR_fsxc, r1; tst r1, #0xfc00; tsteq r1, #0x6000000 (IT); beq 0x40364; b count
       code = [0xe3c11c01, 0xe16ff001, 0xe3110b3f, 0x03110406, (back .&. 0x0fffffff), counted]

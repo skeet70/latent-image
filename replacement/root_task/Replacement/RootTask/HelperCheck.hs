@@ -9,17 +9,24 @@ module Replacement.RootTask.HelperCheck
   , checkRows
   , spinRuns
   , witnessSpaces
+  , TickHook (..)
+  , tickHook
   , witnessUpdate
+  , panicUnits
+  , checkPanicUnits
   , Control (..)
   , controlChanges
   ) where
 
 import Control.Monad (forM_, unless)
+import Data.Bits ((.&.))
 import qualified Data.ByteString as B
+import Data.Maybe (listToMaybe)
 import Data.Word (Word32)
 import Numeric (showHex)
-import Replacement.RootTask.NandGuards (Change (..), guardsPublished, jump, wordAt)
-import Replacement.RootTask.WitnessPlacement (checkWitnessPatches, coreGateWords)
+import Replacement.RootTask.NandGuards (Change (..), branchTarget, guardsPublished, jump, wordAt)
+import Replacement.RootTask.RootImage (core1Leaving, core1Stub)
+import Replacement.RootTask.WitnessPlacement (checkWitnessPatches, coreGateWords, trapFill)
 
 -- | `Bank` and `Tables` replace the parent's witness; the rest is new.
 data Run = Bank | Tables | Check | Probe | Core1 | Core1Rows | IdleHook | MediaHook deriving (Bounded, Enum, Eq, Show)
@@ -114,9 +121,30 @@ spinRuns =
 witnessSpaces :: [(Word32, Word32)]
 witnessSpaces = [(runAddress run, runSpace run) | run <- [minBound .. maxBound]] ++ [(start, bytes) | (_, start, bytes) <- spinRuns]
 
+-- | Where core 1's tick callback leaves: to the witness's step gate, or through ROOT1's stub, which goes on there.
+data TickHook = ToWitness | ThroughRoot deriving (Eq, Show)
+
+-- | The tick hook of an image that holds the witness link @old@. Refused: any other word at `0xd0b58`, a stub that is not
+-- ROOT1's, and a stub without its hook.
+tickHook :: B.ByteString -> [B.ByteString] -> Either String TickHook
+tickHook boot old = do
+  (word, passed) <- case [(word, to) | ((start, 4), run) <- zip witnessSpaces old, start == tickLeave, let word = wordAt run 0, Just to <- [branchTarget tickLeave word]] of
+    [found] -> Right found
+    _ -> Left "the witness has no branch at 0xd0b58"
+  stub <- core1Leaving passed
+  rooted <- jump tickLeave core1Stub
+  let held = [wordAt boot (core1Stub + 4 * index) | index <- [0 .. fromIntegral (length stub) - 1]]
+  case wordAt boot tickLeave of
+    here | here == word && all (== trapFill) held -> Right ToWitness
+         | here == rooted && held == stub -> Right ThroughRoot
+    _ -> Left ("0xd0b58 and 0x" ++ showHex core1Stub " hold neither the witness's tick hook nor ROOT1's")
+
+tickLeave :: Word32
+tickLeave = 0xd0b58
+
 -- | The words that take an image from the witness link it holds to a later one, the runs in `witnessSpaces`' order. Refused: an
 -- image that does not enter the witness or hold the old runs with zeros after them, an empty run, and a link that changes a
--- run outside the banks.
+-- run outside the banks. ROOT1's word stands for the link's at `0xd0b58` (`tickHook`).
 witnessUpdate :: B.ByteString -> [B.ByteString] -> [B.ByteString] -> Either String [Change]
 witnessUpdate boot old new = do
   check (length old == length witnessSpaces && length new == length witnessSpaces) "a run is missing"
@@ -125,6 +153,7 @@ witnessUpdate boot old new = do
   concat <$> traverse update (zip3 witnessSpaces old new)
   where
     update ((start, space), was, is)
+      | was == is && start == tickLeave = [] <$ tickHook boot old
       | was == is = [] <$ check (held start was == was) (at start " does not hold the old run")
       | otherwise = do
           let padded run = run <> B.replicate (fromIntegral space - B.length run) 0
@@ -133,15 +162,45 @@ witnessUpdate boot old new = do
           pure [Change (start + offset) before after | offset <- [0, 4 .. space - 4]
             , let { before = wordAt (padded was) offset; after = wordAt (padded is) offset }, before /= after]
     held start run = B.take (B.length run) (B.drop (fromIntegral start) boot)
-    banks = [runAddress Bank, runAddress Check, 0xb28000]
+    banks = [runAddress Bank, runAddress Tables, runAddress Check, 0xb28000]
     at start message = "0x" ++ showHex start message
     check ok message = unless ok (Left message)
 
--- | A fault the check must report in the emulator.
+-- | Each owned panic's `svc` outside the witness bank and the unit it loads, a `mov r0, #unit` in the two words before it.
+-- Further back can be another function's.
+panicUnits :: B.ByteString -> [(Word32, Maybe Word32)]
+panicUnits boot = go 0
+  where
+    go from = case B.breakSubstring svc (B.drop from boot) of
+      (before, rest)
+        | B.null rest -> []
+        | at `mod` 4 /= 0 || inBank -> go (at + 1)
+        | otherwise -> (address, listToMaybe [word .&. 0xff | back <- [4, 8], back <= address, let word = wordAt boot (address - back), word .&. 0xffffff00 == 0xe3a00000]) : go (at + 4)
+        where
+          at = from + B.length before
+          address = fromIntegral at
+          inBank = address >= runAddress Bank && address < runAddress Bank + runSpace Bank
+    svc = B.pack [0x4e, 0x54, 0x57, 0xef]
+
+-- | Refuses an image with a panic whose unit its witness would not send whole, and names the panics whose unit is not at the
+-- `svc`, as in Root's shared halt. A bank that sends six unit bits ends in `page::code::UNIT_BITS`.
+checkPanicUnits :: B.ByteString -> Either String [Word32]
+checkPanicUnits boot = do
+  forM_ [(at, unit) | (at, Just unit) <- found, unit >= limit] $ \(at, unit) ->
+    Left ("the panic at 0x" ++ showHex at (" has unit 0x" ++ showHex unit ", which the image's witness cuts"))
+  pure [at | (at, Nothing) <- found]
+  where
+    found = panicUnits boot
+    limit = if wordAt boot 0xb25ffc == 6 then 0x40 else 0x20
+
+-- | A fault the check or the witness must report in the emulator.
 data Control
   = LoaderACompare B.ByteString  -- ^ helper 34 wrong; the bytes are the seeded mutants' loader A memory run
   | ProbeWithoutIt  -- ^ the Thumb probe's `itttee` as a `nop`
   | ProbeSvc  -- ^ the Thumb probe's `itttee` as `svc #1`; stock's vector branches to r0 on `svc #0`
+  | TickStartPanic  -- ^ an owned panic of unit `0x3f`, line 7, at the entry of stock's tick start, `0x40b5c`
+  | Core1ThumbTicks  -- ^ ROOT1's stub takes every tick on core 1 as one that interrupted Thumb code: its `beq` past the report as a `nop`
+  | FirstHelperSvc  -- ^ `svc #1` at the entry of `fill_u32`, `0x7221a0`, the first owned helper core 0 runs
 
 -- | The control's words over an image `checkRows` changed.
 controlChanges :: Control -> B.ByteString -> Either String [Change]
@@ -156,7 +215,13 @@ controlChanges control boot = do
         _ -> Left "loader A already holds the mutant"
     ProbeWithoutIt -> probe 0xbf002801
     ProbeSvc -> probe 0xdf012801
+    TickStartPanic -> entry 0x40b5c 0xe92d4800 [0xe3a0003f, 0xe3a01007, 0xef57544e]
+    Core1ThumbTicks -> entry (core1Stub + 0x1c) 0x0a00000f [0xe1a00000]
+    FirstHelperSvc -> entry 0x7221a0 0xe2522002 [0xef000001]
   where
+    entry at old new = do
+      unless (wordAt boot at == old) (Left ("0x" ++ showHex at " is not the entry the control expects"))
+      Right (zipWith change [at, at + 4 ..] new)
     probe new = do
       unless (wordAt boot probeIt == 0xbf072801) (Left "the probe's IT instruction is not where the control expects it")
       Right [change probeIt new]
