@@ -16,6 +16,7 @@ module Replacement.RootTask.InPlace
   , taskCreation
   , serialPort
   , input
+  , clocks
   , unitPlaced
   , unitHeldStock
   , strayBranches
@@ -129,6 +130,15 @@ input = Unit
   , unitGuarded = []
   , unitReliesOn = [(0x6a00a8, 0x6a01c0), (0x7c9124, 0x7c94f0), (0x82809c, 0x828510)]
   , unitPointers = [(0x7e6b74, 0x6a113c), (0x80ca54, 0x6a113c)] }
+
+-- | The clock levels, gates and AV clock (`//replacement/clocks:in-place-image`). The pointer is a word of noise.
+clocks :: Unit
+clocks = Unit
+  { unitCode = [(0x649624, 0x64a614)]
+  , unitState = [(0x409c1e30, 0x409c2644)]
+  , unitEntries = [0x649624, 0x64982c, 0x649988, 0x6499d0, 0x649ab0, 0x649c4c, 0x649ddc, 0x64a010]
+  , unitGuarded = [], unitReliesOn = []
+  , unitPointers = [(0x10dcbac, 0x649fa8)] }
 
 -- | The unit's link over its extents, `bothTrap` in each byte the link leaves undefined. Refused: a section outside the
 -- unit's code or state, and state with initial values.

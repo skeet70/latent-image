@@ -458,6 +458,25 @@
       "expected_sha256": "c06e506aae164257692e98e4687177eb976ce6711714c28162b475d97bcdafc4"
     },
     {
+      "id": "//replacement/clocks:in-place-image",
+      "elf": "replacement/clocks/in-place-image.elf",
+      "units": [
+        "clocks"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/clocks/in-place.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "xm1_clocks_allocate_handle",
+        "xm1_clocks_enter_critical",
+        "xm1_clocks_keep_gates_open",
+        "xm1_clocks_leave_critical"
+      ],
+      "expected_sha256": "ff86f45259d28a83198980cf1f99a681f36b0ad3e72e20f58a62d46899626932"
+    },
+    {
       "id": "//replacement/completion_delay:completion-delay-image",
       "elf": "replacement/completion_delay/completion-delay-image.elf",
       "units": [
@@ -1003,7 +1022,7 @@
         "xm1_input_ticks",
         "xm1_input_voltages"
       ],
-      "expected_sha256": "152864fe7a82bb1dd0d286429855a36f65fa5bf43ac91d1271da52aa09ce86cf"
+      "expected_sha256": "522498509e9d7b0d44a464c4bde0695e84961e9434410bcb313b6fb37e279a22"
     },
     {
       "id": "//replacement/interface_initializer:interface-initializer-image",

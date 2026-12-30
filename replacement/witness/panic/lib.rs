@@ -52,6 +52,7 @@ pub enum Unit {
     TimeStart = 0x21,
     SerialPort = 0x30,
     Input = 0x31,
+    Clocks = 0x32,
 }
 
 /// Lines of `Unit::Witness` panics that are not source lines.

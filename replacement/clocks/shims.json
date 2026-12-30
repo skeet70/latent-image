@@ -1,0 +1,91 @@
+{
+  "unit": "clocks",
+  "summary": "The clock levels, gates and AV clock over stock's bodies.",
+  "classification": "linked",
+  "rows": [
+    {
+      "id": "clocks-01",
+      "shim": "The eight `xm1_clocks_*` entries in `src/stock.rs`, each at its stock address by `in-place.ld`",
+      "kind": "stock-ABI export",
+      "other_side": "stock's image, display, sensor, storage and audio drivers and the owned units that open gates",
+      "owned": "partly",
+      "removal": "every caller uses the driver's typed interface",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/clocks:in-place-image",
+          "kind": "export",
+          "symbols": [
+            "xm1_clocks_close_gate",
+            "xm1_clocks_open_gate",
+            "xm1_clocks_performance_limit",
+            "xm1_clocks_request_level",
+            "xm1_clocks_request_performance",
+            "xm1_clocks_set_av_clock",
+            "xm1_clocks_set_limit",
+            "xm1_clocks_start"
+          ],
+          "contract": "replacement/clocks/in-place.ld",
+          "requirement": "The eight entries stock callers branch to, with stock's arguments, results and error codes, and -255 for an AV clock that is not ready."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "clocks-02",
+      "shim": "The critical section and the handle allocator in `src/stock.rs`",
+      "kind": "trampoline into retained stock",
+      "other_side": "critical pair 0x7235d8 and 0x7236b0, handle allocator 0x65722c",
+      "owned": "partly",
+      "removal": "the driver links the kernel crate, and every driver that takes handles is owned",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/clocks:in-place-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_clocks_allocate_handle",
+            "xm1_clocks_enter_critical",
+            "xm1_clocks_leave_critical"
+          ],
+          "contract": "replacement/clocks/in-place.ld",
+          "requirement": "The services at their stock entries, whichever body the image holds there."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "clocks-03",
+      "shim": "`KEEP_GATES_OPEN` in `src/stock.rs` over stock's word 0x4089e810",
+      "kind": "guest-memory layout view",
+      "other_side": "stock's 0xec2cb8, which sets the word",
+      "owned": "no",
+      "removal": "0xec2cb8 is owned or retired",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/clocks:in-place-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_clocks_keep_gates_open"
+          ],
+          "contract": "replacement/clocks/in-place.ld",
+          "requirement": "Once the word is 0x19790515, a closed gate stays open in the register."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}
