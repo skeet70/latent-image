@@ -1,11 +1,12 @@
 {-# LANGUAGE OverloadedStrings #-}
 module StartupJournal
   (StartupRecovery (..), StartupSlot (..), StartupGeneration (..), StartupRing (..), StartupWrap (..)
-  , startupJournal, startupAreaJournal, AreaCopy (..), areaCopies, startupSlots, startupRecoveryJson, loadJournalSites, generationSlot, statusName) where
+  , startupJournal, startupAreaJournal, AreaCopy (..), areaCopies, CopyCheck (..), recordedCopies, copyCheck, startupSlots, startupRecoveryJson, loadJournalSites, generationSlot, statusName) where
 
 import Control.Monad (forM, unless, when)
-import Data.Aeson (FromJSON (..), ToJSON (..), Value, eitherDecodeStrict', object, withObject, (.:), (.=))
+import Data.Aeson (FromJSON (..), Result (..), ToJSON (..), Value (..), eitherDecodeStrict', fromJSON, object, withObject, (.:), (.=))
 import qualified Data.Aeson.Key as K
+import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (Pair)
 import Data.Bits (shiftR, testBit, (.&.))
 import Data.Int (Int32, Int8)
@@ -288,6 +289,42 @@ areaCopies (fileA, fileB) (areaA, areaB) = [copyOf 1 fileA areaA, copyOf 0 fileB
         | bytes == seedOf word -> CopyMissing
         | otherwise -> CopyDiffers
     seedOf word = sealed (seedTag <> B.singleton word <> B.replicate (formatCrcAt inArea - 17) 0)
+
+-- | What the newest record says of the copies before it: the generations written, and the one that ended them with its cause.
+recordedCopies :: StartupGeneration -> Maybe ([Word32], Maybe (Word32, String))
+recordedCopies newest = case stateJson (generationState newest) of
+  Object state | Just (Object record) <- KM.lookup "journal_copies" state -> do
+    written <- field "written" record
+    ended <- field "ended_at" record
+    cause <- field "ended_by" record
+    pure (written, (\n -> (n, cause)) <$> ended)
+  _ -> Nothing
+  where
+    field name record = KM.lookup name record >>= \value -> case fromJSON value of { Success one -> Just one; Error _ -> Nothing }
+
+-- | A generation up to the newest, what the newest record says of its copy, and what the area holds of it.
+data CopyCheck = CopyCheck { checkedGeneration :: Word32, checkedRecord, checkedSectors :: String } deriving (Eq, Show)
+
+instance ToJSON CopyCheck where
+  toJSON check = object ["generation" .= checkedGeneration check, "recorded" .= checkedRecord check, "sectors" .= checkedSectors check]
+
+-- | From the file's journal, the area's, and the slots' copies. The newest generation's own copy is made after its record.
+copyCheck :: ([Word32], Maybe (Word32, String)) -> Word32 -> StartupRecovery -> StartupRecovery -> [AreaCopy] -> [CopyCheck]
+copyCheck (written, ended) newest file area copies' = [CopyCheck n (recorded n) (sectors n) | n <- [2 .. newest]]
+  where
+    recorded n
+      | n == newest = "not in the record"
+      | n `elem` written = "written"
+      | Just (at, cause) <- ended, at == n = cause
+      | otherwise = "not tried"
+    sectors n = case slotOf n area of
+      SlotInvalid _ -> "unreadable"
+      SlotGeneration held
+        | generationNumber held > n -> "overwritten"
+        | generationNumber held == n, not (fileHolds n) || copies' !! (if even n then 1 else 0) == CopyEqual -> "equal"
+      _ -> "differs"
+    fileHolds n = case slotOf n file of { SlotGeneration held -> generationNumber held == n; _ -> False }
+    slotOf n = if even n then recoverySlotB else recoverySlotA
 
 -- | The record the camera derives for the area: the file's without the summary's last bytes.
 areaRecordOf :: B.ByteString -> B.ByteString
@@ -910,10 +947,14 @@ vectorsJson word = object
 copiesJson :: Word32 -> Word32 -> Value
 copiesJson copies' failure = object
   [ "written" .= [n | n <- [2 .. 5 :: Int], testBit copies' n]
-  , "ended_by" .= if failure == 0 then "none" else "generation " ++ show (failure `shiftR` 8 .&. 0xff) ++ ", " ++ step ++ ": " ++ cause ]
+  , "ended_at" .= if failure == 0 then Nothing else Just generation
+  , "ended_by" .= if failure == 0 then "none" else "generation " ++ show generation ++ ", " ++ step ++ ": " ++ cause ]
   where
+    generation = failure `shiftR` 8 .&. 0xff
     status = failure `shiftR` 16 .&. 0x7fff
     cause | not (testBit failure 31) = "not as expected, or four failed tries"
           | status == 0 = "the volume changed"
+          | status == 0x4000 = "took longer than 2 s, may have failed"
+          | status .&. 0x7fc0 == 0x4000 = "took longer than 2 s, transfer status 0x" ++ showHex (status .&. 0x3f) ""
           | otherwise = "transfer status 0x" ++ showHex status ""
     step = case failure .&. 0xff of { 1 -> "sector 0"; 2 -> "marker"; 3 -> "the slot to write"; 4 -> "the file's record"; 5 -> "write"; other -> "step " ++ show other }
