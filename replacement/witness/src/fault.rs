@@ -134,9 +134,9 @@ pub fn code_word<B: Bus>(bus: &mut B, class: u32, frame: u32, core1: bool, neste
     if panics && class == code::SVC && bus.load32(frame + FRAME_SPSR) & SPSR_THUMB == 0 {
         let pc = bus.load32(frame + FRAME_PC);
         if bus.load32(pc.wrapping_sub(4)) == PANIC_SVC {
-            let unit = bus.load32(frame + FRAME_R0) & code::UNIT_MASK;
+            let unit = bus.load32(frame + FRAME_R0);
             let line = bus.load32(frame + FRAME_R1).min(code::LINE_MAX);
-            word |= unit << code::UNIT_SHIFT | line << code::LINE_SHIFT;
+            word |= (unit & code::UNIT_MASK) << code::UNIT_SHIFT | unit << 2 & code::UNIT_HIGH | line << code::LINE_SHIFT;
         }
     }
     word

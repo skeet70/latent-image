@@ -3424,6 +3424,7 @@ withFields value _ = value
 -- directory's `lineage/`.
 writeColdStage :: FilePath -> B.ByteString -> B.ByteString -> [(FilePath, Value)] -> IO ()
 writeColdStage parentBoot sys boot reports = do
+  checked (Check.checkPanicUnits boot)
   work <- getEnv "XM1_RUN_WORK"
   result <- getEnv "XM1_RUN_RESULT"
   lineage <- parentLineage (takeDirectory parentBoot)

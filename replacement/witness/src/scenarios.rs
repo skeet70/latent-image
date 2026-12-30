@@ -187,6 +187,7 @@ pub fn guard_refusal(half: u32) -> Scenario {
         machine.put(guard.entry, guard_progress::entry(guard_refusal::BACKUP_WRITE, 0x2c));
         machine.put(guard.backup_requests, 4);
         machine.put(guard.start_status, 0x40);
+        machine.put(forms::k::CARD_READS, 0xa300_0000);
     })
 }
 
@@ -334,6 +335,11 @@ pub fn panic_held_lock(half: u32) -> Scenario {
     core0_fault("panic-held-lock", half, 2, 0x0f, 1, 0x00b2_0a10, 0, 0x11, fault::PANIC_SVC)
 }
 
+/// An owned panic of a unit past five bits.
+pub fn panic_wide_unit(half: u32) -> Scenario {
+    core0_fault("panic-wide-unit", half, 2, 0x2b, 5, 0x00b2_0a10, 0, 0, fault::PANIC_SVC)
+}
+
 /// Stock `kernel_supervisor_trap`'s `svc #0x1010` at `0x4360c` (class 2, saved pc `0x43610`) with a small r0.
 pub fn fatal_svc(half: u32) -> Scenario {
     core0_fault("fatal-svc", half, 2, 6, 7, 0x0004_3610, 0, 0, 0xef00_1010)
@@ -449,6 +455,7 @@ pub fn at(half: u32) -> Vec<Scenario> {
     vec![
         healthy(half),
         panic_held_lock(half),
+        panic_wide_unit(half),
         fatal_svc(half),
         data_abort(half),
         undefined(half),

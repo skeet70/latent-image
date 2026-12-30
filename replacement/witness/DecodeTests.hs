@@ -18,7 +18,7 @@ import System.IO (hPutStrLn, stderr)
 import System.Process (callProcess)
 
 videoScenarios :: [String]
-videoScenarios = ["healthy", "panic-held-lock", "fatal-svc", "data-abort", "undefined", "nested-fault", "core1-fault", "core1-record-only", "tick-stopped", "park-loop", "lost-insert", "lost-switch", "guard-refusal", "check-passed", "check-failed", "check-hung-core1", "check-thumb", "wait-core1-abort", "wait-core1-lock", "wait-self", "wait-scheduler"]
+videoScenarios = ["healthy", "panic-held-lock", "panic-wide-unit", "fatal-svc", "data-abort", "undefined", "nested-fault", "core1-fault", "core1-record-only", "tick-stopped", "park-loop", "lost-insert", "lost-switch", "guard-refusal", "check-passed", "check-failed", "check-hung-core1", "check-thumb", "wait-core1-abort", "wait-core1-lock", "wait-self", "wait-scheduler"]
 
 half :: Int
 half = 10
@@ -42,7 +42,7 @@ main = do
   let failures = concatMap (uncurry storeChecks) (streamed ++ [("c1-cut", cut)]) ++ concatMap (uncurry videoChecks) streamed
       -- A start that finds the clock chip without power asks for nine backup writes.
       powerLoss = lookup "backup_requests" (statusFields (replicate 13 0 ++ [0x00800009]))
-      failures' = failures ++ savedAddresses ++ ["power-loss start: " ++ show powerLoss | powerLoss /= Just "9 of 9"]
+      failures' = failures ++ savedAddresses ++ otherReadings ++ ["power-loss start: " ++ show powerLoss | powerLoss /= Just "9 of 9"]
   mapM_ (hPutStrLn stderr) failures'
   unless (null failures') exitFailure
   putStrLn ("decoded " ++ show (length streamed + 1) ++ " scenarios")
@@ -60,7 +60,15 @@ savedAddresses =
       , (3, 0xda600, (0xda600, False)), (4, 0xb4a011, (0xb4a010, True)) ]
     software =
       [ (5, 1, 0xb4a011, Just (Core1Thumb 0xb4a010)), (5, 1, 0xb4a010, Just (RootPanic 0xb4a010)), (5, 0, 0xb4a011, Nothing)
-      , (7, 1, 0xb4a010, Nothing) ] -- a fast interrupt
+        , (7, 1, 0xb4a010, Nothing) ] -- a fast interrupt
+
+-- | The sector-read byte, and the two code words whose low byte is not a task and a unit bit.
+otherReadings :: [String]
+otherReadings =
+  ["sector reads " ++ show word ++ " read " ++ show got | (word, want) <- reads', let got = lookup "sector_reads" (statusFields (replicate 13 0 ++ [word])), got /= Just want]
+    ++ ["a wait's tag reads " ++ show got | let got = lookup "tag" (waitFields [0x0004ce92]), got /= Just "0x92"]
+  where
+    reads' = [(0x00000003, "not present, or not entered"), (0x80000003, "none failed"), (0xff000003, "failed: 7 or more though the card was ready, 15 or more without an answer")]
 
 -- | Stretched by 8 % with a deterministic jitter of up to 3 % of the half-bit on each store.
 warp :: Double -> [(Double, Word32)] -> [(Double, Word32)]
@@ -107,6 +115,7 @@ near tolerance want = maybe False (\got -> abs (got / want - 1) < tolerance)
 semantic :: String -> [Frame] -> [String]
 semantic name frames = case takeWhile (/= ' ') name of
   "panic-held-lock" -> expect Fault (FaultCode 28 2 0 False 0x0f 1) [0x00b20a10]
+  "panic-wide-unit" -> expect Fault (FaultCode 28 2 0 False 0x2b 5) [0x00b20a10]
   "fatal-svc" -> expect Fault (FaultCode 28 2 0 False 0 0) [0x00043610]
   "data-abort" -> expect Fault (FaultCode 28 4 0 False 0 0) [0x00721b10, 0x00721a5c]
   "undefined" -> expect Fault (FaultCode 28 1 0 False 0 0) [0x00048ee0, 0x006d3118]
@@ -120,7 +129,7 @@ semantic name frames = case takeWhile (/= ' ') name of
   "lost-insert" -> fields Status statusFields [("state_73", "0x1"), ("running_a", "27"), ("selected_a", "27"), ("last_list_change", "insert-lost task 73"), ("last_switch", "save task 73"), ("reschedule_a", "0x0"), ("guard_refused", "no")]
   "lost-switch" -> fields Status statusFields [("state_73", "0x1"), ("running_a", "27"), ("selected_a", "73"), ("last_list_change", "insert-selected task 73"), ("last_switch", "save task 73"), ("reschedule_a", "0x1"), ("guard_refused", "no")]
   "guard-refusal" -> fields Status statusFields [("guard_refused", "yes")]
-    ++ [name ++ ": the guard's words" | not (any (\f -> all (`elem` statusFields (values f)) [("guard_refusals", "1"), ("guard_core", "0"), ("guard_caller", "0x69d048"), ("guard_entry", "17"), ("guard_field", "0x2c"), ("backup_requests", "4 of 3"), ("start_status", "0x40")]) frames)]
+    ++ [name ++ ": the guard's words" | not (any (\f -> all (`elem` statusFields (values f)) [("guard_refusals", "1"), ("guard_core", "0"), ("guard_caller", "0x69d048"), ("guard_entry", "17"), ("guard_field", "0x2c"), ("backup_requests", "4 of 3"), ("start_status", "0x40"), ("sector_reads", "failed: 2 though the card was ready, 3 without an answer")]) frames)]
   "check-failed" -> fields HelperCheck checkFields [("check_core", "0"), ("failed", "loader A compare"), ("differs", "result"), ("failed_helpers", "1"), ("returned", "0x20")]
   "check-hung-core1" -> fields HelperCheck checkFields [("check_core", "1"), ("stopped_in", "loader B uidiv")]
   "check-thumb" -> fields HelperCheck checkFields [("thumb_probe", "wrong result"), ("taken_result", "0x8e0330"), ("not_taken_result", "0x8e0330")]

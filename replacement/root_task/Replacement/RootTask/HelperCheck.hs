@@ -10,12 +10,16 @@ module Replacement.RootTask.HelperCheck
   , spinRuns
   , witnessSpaces
   , witnessUpdate
+  , panicUnits
+  , checkPanicUnits
   , Control (..)
   , controlChanges
   ) where
 
 import Control.Monad (forM_, unless)
+import Data.Bits (shiftL, (.&.))
 import qualified Data.ByteString as B
+import Data.Maybe (listToMaybe)
 import Data.Word (Word32)
 import Numeric (showHex)
 import Replacement.RootTask.NandGuards (Change (..), guardsPublished, jump, wordAt)
@@ -133,9 +137,36 @@ witnessUpdate boot old new = do
           pure [Change (start + offset) before after | offset <- [0, 4 .. space - 4]
             , let { before = wordAt (padded was) offset; after = wordAt (padded is) offset }, before /= after]
     held start run = B.take (B.length run) (B.drop (fromIntegral start) boot)
-    banks = [runAddress Bank, runAddress Check, 0xb28000]
+    banks = [runAddress Bank, runAddress Tables, runAddress Check, 0xb28000]
     at start message = "0x" ++ showHex start message
     check ok message = unless ok (Left message)
+
+-- | Each owned panic's `svc` outside the witness bank and the unit it loads, the last `mov r0, #unit` in the eight words
+-- before it.
+panicUnits :: B.ByteString -> [(Word32, Maybe Word32)]
+panicUnits boot = go 0
+  where
+    go from = case B.breakSubstring svc (B.drop from boot) of
+      (before, rest)
+        | B.null rest -> []
+        | at `mod` 4 /= 0 || inBank -> go (at + 1)
+        | otherwise -> (address, listToMaybe [word .&. 0xff | back <- [4, 8 .. min 32 address], let word = wordAt boot (address - back), word .&. 0xffffff00 == 0xe3a00000]) : go (at + 4)
+        where
+          at = from + B.length before
+          address = fromIntegral at
+          inBank = address >= runAddress Bank && address < runAddress Bank + runSpace Bank
+    svc = B.pack [0x4e, 0x54, 0x57, 0xef]
+
+-- | Refuses an image with a panic whose unit its witness would not send whole. The bank's last word is the number of unit
+-- bits it sends (`page::code::UNIT_BITS`), 0 for the banks that send five.
+checkPanicUnits :: B.ByteString -> Either String ()
+checkPanicUnits boot = forM_ (panicUnits boot) $ \(at, unit) -> case unit of
+  Nothing -> Left ("the panic at 0x" ++ showHex at " loads no unit")
+  Just value -> unless (value < limit) (Left ("the panic at 0x" ++ showHex at (" has unit 0x" ++ showHex value ", which the image's witness cuts")))
+  where
+    limit = case wordAt boot 0xb25ffc of
+      0 -> 0x20
+      bits -> 1 `shiftL` fromIntegral bits
 
 -- | A fault the check or the witness must report in the emulator.
 data Control

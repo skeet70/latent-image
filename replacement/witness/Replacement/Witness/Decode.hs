@@ -213,13 +213,19 @@ frameAt litRun dark rest = do
        in Decoded value parity
 
 -- | A fault frame's code word (`page::code`): task id (0 for none), exception type, core, nested, and for an owned
--- panic its unit and line (0 and 0 otherwise).
+-- panic its unit and line (0 and 0 otherwise). A task id is at most 120, so bit 7 is the unit's sixth bit, except in a
+-- bounded wait, whose tag takes the whole byte.
 data FaultCode = FaultCode {codeTask :: !Word32, codeClass :: !Word32, codeCore :: !Word32, codeNested :: !Bool, codeUnit :: !Word32, codeLine :: !Word32}
   deriving (Eq, Show)
 
 faultCode :: Word32 -> FaultCode
-faultCode w =
-  FaultCode (w .&. 0xff) (w `shiftR` 8 .&. 7) (if testBit w 12 then 1 else 0) (testBit w 13) (w `shiftR` 14 .&. 0x1f) (w `shiftR` 19)
+faultCode w
+  | class' == boundedWait = code (w .&. 0xff) low
+  | otherwise = code (w .&. 0x7f) (low .|. (w .&. 0x80) `shiftR` 2)
+  where
+    class' = w `shiftR` 8 .&. 7
+    low = w `shiftR` 14 .&. 0x1f
+    code task unit = FaultCode task class' (if testBit w 12 then 1 else 0) (testBit w 13) unit (w `shiftR` 19)
 
 -- | A fault frame's second word for an exception class: the instruction that trapped, and whether it is Thumb. An svc
 -- saves the address after itself; the undefined entry takes 4 from the link register in either state.
@@ -308,8 +314,14 @@ statusFields words' = concat (zipWith ($) readers words')
       , \w -> [("guard_refusals", show (w `shiftR` 24)), ("guard_core", show (w `shiftR` 23 .&. 1)), ("guard_caller", hex (4 * (w .&. 0x7fffff)))]
       , \w -> [("guard_entry", if w == 0 then "none" else show (w `shiftR` 24 - 1)), ("guard_field", hex (w .&. 0xffffff))]
       , \w -> let status = w `shiftR` 16 .&. 0xff
-               in [("backup_requests", show (w .&. 0xffff) ++ " of " ++ show (startRequests (startOf status))), ("start_status", hex status)]
+               in [("backup_requests", show (w .&. 0xffff) ++ " of " ++ show (startRequests (startOf status))), ("start_status", hex status), ("sector_reads", sectorReads (w `shiftR` 24))]
       ]
+    -- The owned sector read's byte (`xm1_trace_wire::display_progress::CARD_READS`). An image without it holds 0.
+    sectorReads byte
+      | not (testBit byte 7) = if byte == 0 then "not present, or not entered" else "unexpected bits " ++ hex byte
+      | byte == 0x80 = "none failed"
+      | otherwise = "failed: " ++ count 7 (byte `shiftR` 4 .&. 7) ++ " though the card was ready, " ++ count 15 (byte .&. 0xf) ++ " without an answer"
+    count most n = show n ++ (if n == most then " or more" else "")
     one name show' w = [(name, show' w)]
     bytes names w = [(name, hex (w `shiftR` (8 * index) .&. 0xff)) | (index, name) <- zip [0 ..] names]
     -- A record's low half against its table's; tables end within 64 KiB of their start.

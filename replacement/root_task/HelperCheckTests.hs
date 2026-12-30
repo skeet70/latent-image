@@ -79,7 +79,15 @@ main = do
         , ("an update refuses an empty run", isLeft (witnessUpdate checked held' (replaced 0xb28800 B.empty)))
         , ("an update refuses an image whose tick goes elsewhere", isLeft (witnessUpdate (place checked (0x40b58, le (wordAt checked 0x40b58), le 0)) held' (replaced 0xb25000 shorter)))
         , ("an update refuses an image whose fault dispatch goes elsewhere", isLeft (witnessUpdate (place checked (0x4b448, le (wordAt checked 0x4b448), le 0)) held' (replaced 0xb25000 shorter)))
+        , ("a panic's unit is read across the words after it", panicUnits (panic 0x1f) == [(0x700000, Just 0x1f)])
+        , ("a five-bit unit passes over an older bank", checkPanicUnits (panic 0x1f) == Right ())
+        , ("a six-bit unit is refused over an older bank", isLeft (checkPanicUnits (panic 0x20)))
+        , ("a six-bit unit passes over a bank that sends it", checkPanicUnits (place (panic 0x3f) (0xb25ffc, le 0, le 6)) == Right ())
+        , ("a seven-bit unit is refused there", isLeft (checkPanicUnits (place (panic 0x40) (0xb25ffc, le 0, le 6))))
+        , ("a panic without a unit is refused", isLeft (checkPanicUnits (image [(0x700004, le 0xef57544e)])))
         , ("an update refuses a run past its space", isLeft (witnessUpdate checked held' (replaced 0xb28000 (B.replicate 0x804 1)))) ]
+      -- `mov r0, #unit`, `mov r1, #7`, the panic's `svc`.
+      panic unit = image [(0x6ffff8, B.concat (map le [0xe3a00000 + unit, 0xe3a01007, 0xef57544e]))]
       failures = [name | (name, False) <- checks]
   mapM_ (putStrLn . ("FAIL " ++)) failures
   unless (null failures) exitFailure

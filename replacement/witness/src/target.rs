@@ -39,6 +39,9 @@ const _: () = assert!(
         && xm1_witness_panic::Unit::ThumbProbe as u32 == crate::page::code::THUMB_PROBE
 );
 
+#[cfg(not(xm1_witness_spin))]
+global_asm!(".pushsection .unit_bits, \"a\", %progbits", ".word {bits}", ".popsection", bits = const crate::page::code::UNIT_BITS);
+
 /// `entry_sp` is sp at `xm1_witness_tick_a`, 0 outside the tick.
 struct Hardware {
     entry_sp: u32,
