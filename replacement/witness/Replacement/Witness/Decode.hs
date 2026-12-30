@@ -320,7 +320,7 @@ statusFields words' = concat (zipWith ($) readers words')
     sectorReads byte
       | not (testBit byte 7) = if byte == 0 then "not present, or not entered" else "unexpected bits " ++ hex byte
       | byte == 0x80 = "none failed"
-      | otherwise = "failed: " ++ count 7 (byte `shiftR` 4 .&. 7) ++ " though the card was ready, " ++ count 15 (byte .&. 0xf) ++ " without an answer"
+      | otherwise = "failed: " ++ count 7 (byte `shiftR` 4 .&. 7) ++ " though the card was ready, " ++ count 15 (byte .&. 0xf) ++ " because it never became ready"
     count most n = show n ++ (if n == most then " or more" else "")
     one name show' w = [(name, show' w)]
     bytes names w = [(name, hex (w `shiftR` (8 * index) .&. 0xff)) | (index, name) <- zip [0 ..] names]

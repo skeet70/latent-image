@@ -68,7 +68,7 @@ otherReadings =
   ["sector reads " ++ show word ++ " read " ++ show got | (word, want) <- reads', let got = lookup "sector_reads" (statusFields (replicate 13 0 ++ [word])), got /= Just want]
     ++ ["a wait's tag reads " ++ show got | let got = lookup "tag" (waitFields [0x0004ce92]), got /= Just "0x92"]
   where
-    reads' = [(0x00000003, "not present, or not entered"), (0x80000003, "none failed"), (0xff000003, "failed: 7 or more though the card was ready, 15 or more without an answer")]
+    reads' = [(0x00000003, "not present, or not entered"), (0x80000003, "none failed"), (0xff000003, "failed: 7 or more though the card was ready, 15 or more because it never became ready")]
 
 -- | Stretched by 8 % with a deterministic jitter of up to 3 % of the half-bit on each store.
 warp :: Double -> [(Double, Word32)] -> [(Double, Word32)]
@@ -129,7 +129,7 @@ semantic name frames = case takeWhile (/= ' ') name of
   "lost-insert" -> fields Status statusFields [("state_73", "0x1"), ("running_a", "27"), ("selected_a", "27"), ("last_list_change", "insert-lost task 73"), ("last_switch", "save task 73"), ("reschedule_a", "0x0"), ("guard_refused", "no")]
   "lost-switch" -> fields Status statusFields [("state_73", "0x1"), ("running_a", "27"), ("selected_a", "73"), ("last_list_change", "insert-selected task 73"), ("last_switch", "save task 73"), ("reschedule_a", "0x1"), ("guard_refused", "no")]
   "guard-refusal" -> fields Status statusFields [("guard_refused", "yes")]
-    ++ [name ++ ": the guard's words" | not (any (\f -> all (`elem` statusFields (values f)) [("guard_refusals", "1"), ("guard_core", "0"), ("guard_caller", "0x69d048"), ("guard_entry", "17"), ("guard_field", "0x2c"), ("backup_requests", "4 of 3"), ("start_status", "0x40"), ("sector_reads", "failed: 2 though the card was ready, 3 without an answer")]) frames)]
+    ++ [name ++ ": the guard's words" | not (any (\f -> all (`elem` statusFields (values f)) [("guard_refusals", "1"), ("guard_core", "0"), ("guard_caller", "0x69d048"), ("guard_entry", "17"), ("guard_field", "0x2c"), ("backup_requests", "4 of 3"), ("start_status", "0x40"), ("sector_reads", "failed: 2 though the card was ready, 3 because it never became ready")]) frames)]
   "check-failed" -> fields HelperCheck checkFields [("check_core", "0"), ("failed", "loader A compare"), ("differs", "result"), ("failed_helpers", "1"), ("returned", "0x20")]
   "check-hung-core1" -> fields HelperCheck checkFields [("check_core", "1"), ("stopped_in", "loader B uidiv")]
   "check-thumb" -> fields HelperCheck checkFields [("thumb_probe", "wrong result"), ("taken_result", "0x8e0330"), ("not_taken_result", "0x8e0330")]
