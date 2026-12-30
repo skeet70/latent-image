@@ -10,12 +10,12 @@ pub(super) struct WarpParameters(pub(super) Address32);
 
 unsafe fn get(a: Address32, word: u32) -> u32 { unsafe { a.offset(ByteOffset(word * 4)).word() } }
 unsafe fn put(a: Address32, word: u32, value: u32) { unsafe { a.offset(ByteOffset(word * 4)).write_word(value) } }
-fn require(condition: bool) { if !condition { loop { core::hint::spin_loop(); } } }
+fn require(condition: bool) { if !condition { ResetLine::Warp.refuse(); } }
 fn left(value: u32, shift: u32) -> u32 { value.checked_shl(shift & 255).unwrap_or(0) }
 fn right(value: u32, shift: u32) -> u32 { value.checked_shr(shift & 255).unwrap_or(0) }
 fn divide(numerator: u32, denominator: u32) -> u32 {
     require(denominator != 0);
-    numerator / denominator
+    numerator.checked_div(denominator).unwrap_or(0)
 }
 
 #[no_mangle]
@@ -33,7 +33,7 @@ pub(super) unsafe extern "C" fn xm1_pipeline_image_radial_select_format(configur
                 put(p, 0, mode);
                 return;
             }
-            require(mode != 2);
+            if mode == 2 { ResetLine::Warp.refuse(); return; }
             mode += 1;
         }
     }
@@ -102,8 +102,9 @@ pub(super) struct WarpSetup(pub(super) Address32);
 
 unsafe fn mmio(offset: u32, value: u32) { unsafe { Address32(0xfff65000 + offset).write_word(value) } }
 fn bounded(value: u32, maximum: u32, alignment: u32) -> u32 {
-    require(value <= maximum && value & (alignment - 1) == 0);
-    value
+    let valid = value <= maximum && value & (alignment - 1) == 0;
+    require(valid);
+    if valid { value } else { 0 }
 }
 
 #[no_mangle]
@@ -182,6 +183,7 @@ pub(super) unsafe extern "C" fn xm1_pipeline_image_warp_configure(configuration:
         for index in 0..20 { put(target, index, get(configuration.0, index)); }
         let parameters = WarpParameters(RUNTIME.offset(ByteOffset(88)));
         xm1_pipeline_image_warp_build_parameters(WarpConfiguration(target), parameters);
+        if ResetLine::Warp.refused() { return 0; }
         xm1_pipeline_image_warp_program(WarpConfiguration(target), parameters)
     }
 }
@@ -211,7 +213,7 @@ extern "C" {
 unsafe fn release_resource() {
     unsafe {
         if get(RUNTIME, 1) != 0 {
-            require(xm1_warp_resource_release(get(RUNTIME, 0)) == 0);
+            xm1_warp_resource_release(get(RUNTIME, 0));
             put(RUNTIME, 1, 0);
         }
     }
@@ -220,6 +222,7 @@ unsafe fn release_resource() {
 #[no_mangle]
 pub(super) unsafe extern "C" fn xm1_pipeline_image_warp_initialize() -> Reset {
     unsafe {
+        ResetLine::Warp.admit();
         for index in 0..3 { put(DRIVER, index, 0); }
         put(DRIVER, 2, xm1_warp_clock_acquire(4, u32::MAX));
         xm1_warp_clock_configure(0x508, 20, 10);
@@ -255,8 +258,13 @@ pub(super) unsafe extern "C" fn xm1_pipeline_image_warp_cancel() -> u32 {
 #[no_mangle]
 pub(super) unsafe extern "C" fn xm1_pipeline_image_warp_start() {
     unsafe {
+        if ResetLine::Warp.refused() { return; }
         mmio(0x140, 0); mmio(0x148, 0x21); put(RUNTIME, 1, 1);
-        require(xm1_warp_resource_acquire(57, xm1_pipeline_image_warp_completion, RUNTIME) == 0);
+        if xm1_warp_resource_acquire(57, xm1_pipeline_image_warp_completion, RUNTIME) != 0 {
+            mmio(0x148, 0); put(RUNTIME, 1, 0);
+            ResetLine::Warp.refuse();
+            return;
+        }
         xm1_warp_barrier(0, 0);
         mmio(0, Address32(0xfff65000).word() | 1);
     }

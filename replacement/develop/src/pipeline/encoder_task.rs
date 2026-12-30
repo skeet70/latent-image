@@ -1,4 +1,4 @@
-use super::device_reset::Reset;
+use super::device_reset::{Reset, ResetLine};
 use core::ptr::{read_volatile, write_volatile};
 
 #[derive(Clone, Copy)]
@@ -696,6 +696,10 @@ pub unsafe extern "C" fn xm1_pipeline_image_prepare_compression_tables(channel: 
     }
 }
 
+unsafe fn reject_compression(request: Address) {
+    unsafe { request.at(0xb8).put(0); request.at(0xbc).put(3); xm1_pipeline_image_metadata_request_completed() };
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn xm1_pipeline_image_submit_compression(request: u32) {
     let request = Address(request);
@@ -706,12 +710,18 @@ pub unsafe extern "C" fn xm1_pipeline_image_submit_compression(request: u32) {
     let warp = if unsafe { request.at(0xc0).word() } == 1 { unsafe { xm1_pipeline_image_warp_initialize() } } else { Reset::Ready };
     unsafe { xm1_pipeline_image_channel8_acquire() };
     if warp == Reset::Lost {
-        unsafe { request.at(0xb8).put(0); request.at(0xbc).put(3); xm1_pipeline_image_metadata_request_completed() };
+        unsafe { reject_compression(request) };
         return;
     }
     if unsafe { request.at(0xc0).word() } == 1 { unsafe { xm1_pipeline_image_warp_configure(request.at(0xdc).0) }; }
     unsafe { xm1_pipeline_image_channel8_configure(request.at(0xa0).0) };
-    if unsafe { request.at(0xc0).word() } == 1 { unsafe { xm1_pipeline_image_warp_start() }; }
+    if unsafe { request.at(0xc0).word() } == 1 {
+        unsafe { xm1_pipeline_image_warp_start() };
+        if ResetLine::Warp.refused() {
+            unsafe { reject_compression(request) };
+            return;
+        }
+    }
     unsafe { xm1_pipeline_image_channel8_submit(request.at(0xa0).0) };
 }
 

@@ -1,4 +1,4 @@
-//! Reset handshake of the development devices: a control bit is written 0 and the device sets it.
+//! Reset handshake of the development devices, where a control bit is written 0 and the device sets it, and the operations they refuse.
 
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
@@ -23,10 +23,12 @@ pub(super) enum SensorProgress { Finished = 0, Running = 1, Lost = 2 }
 pub(super) struct ResetRecord {
     pub(super) highest_polls: AtomicU32,
     lost: AtomicU32,
+    refused: AtomicU32,
+    refusals: AtomicU32,
 }
 
 impl ResetRecord {
-    pub(super) const fn new() -> Self { Self { highest_polls: AtomicU32::new(0), lost: AtomicU32::new(0) } }
+    pub(super) const fn new() -> Self { Self { highest_polls: AtomicU32::new(0), lost: AtomicU32::new(0), refused: AtomicU32::new(0), refusals: AtomicU32::new(0) } }
 
     /// A lost device stays lost until the camera starts again.
     pub(super) fn wait(&self, mut answered: impl FnMut() -> bool) -> Reset {
@@ -44,6 +46,15 @@ impl ResetRecord {
         if polls > self.highest_polls.load(Relaxed) { self.highest_polls.store(polls, Relaxed); }
         Reset::Ready
     }
+
+    pub(super) fn admit(&self) { self.refused.store(0, Relaxed); }
+
+    pub(super) fn refuse(&self) {
+        self.refused.store(1, Relaxed);
+        self.refusals.store(self.refusals.load(Relaxed).wrapping_add(1), Relaxed);
+    }
+
+    pub(super) fn refused(&self) -> bool { self.refused.load(Relaxed) != 0 }
 }
 
 /// Indexed by `ResetLine`; read from the camera after a session.
@@ -60,6 +71,17 @@ impl ResetLine {
         }
     }
 
+    fn record(self) -> &'static ResetRecord { &xm1_develop_reset_records[self as usize] }
+
+    /// Begins an operation, before its configuration.
+    pub(super) fn admit(self) { self.record().admit(); }
+
+    /// Marks the operation as one the device must not start: its configuration is invalid or its interrupt is taken. Stock stops here for good.
+    pub(super) fn refuse(self) { self.record().refuse(); }
+
+    /// Whether the operation was refused. The device then never interrupts.
+    pub(super) fn refused(self) -> bool { self.record().refused() }
+
     pub(super) unsafe fn begin(self) {
         let (control, bit) = self.control();
         unsafe { control.write_word(control.word() & !bit) };
@@ -69,6 +91,6 @@ impl ResetLine {
     pub(super) unsafe fn reset(self) -> Reset {
         let (control, bit) = self.control();
         unsafe { self.begin() };
-        xm1_develop_reset_records[self as usize].wait(|| unsafe { control.word() } & bit != 0)
+        self.record().wait(|| unsafe { control.word() } & bit != 0)
     }
 }

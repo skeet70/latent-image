@@ -1,4 +1,4 @@
-use super::device_reset::Reset;
+use super::device_reset::{Reset, ResetLine};
 use super::image_planes::{current_task, ImagePlane};
 use super::shared::{Address32, ByteOffset};
 use core::ptr::{read_volatile, write_volatile};
@@ -326,10 +326,10 @@ pub unsafe extern "C" fn xm1_pipeline_image_resize_planes(
             resize_log(0x00e6_667c as *const u8);
             Address32(0x0157_bcf4).write_word(current_task().0);
             xm1_pipeline_image_warp_start();
-            xm1_pipeline_image_wait_all(0x10, &mut events, -1);
+            if !ResetLine::Warp.refused() { xm1_pipeline_image_wait_all(0x10, &mut events, -1); }
             Address32(0x0157_bcf4).write_word(0);
         }
-        let completed = u32::from(events & 0x20 == 0);
+        let completed = u32::from(events & 0x20 == 0 && !ResetLine::Warp.refused());
         unsafe {
             xm1_pipeline_image_warp_cancel();
             resize_log(0x00e6_6684 as *const u8);

@@ -1,4 +1,4 @@
-use super::device_reset::{Reset, SensorProgress};
+use super::device_reset::{Reset, ResetLine, SensorProgress};
 use super::shared::{Address32, ByteOffset};
 use core::ptr::{read_volatile, write_volatile};
 
@@ -361,6 +361,7 @@ pub(super) unsafe extern "C" fn xm1_pipeline_image_process_planes(stage: u32, re
     }
     let mut events = 0;
     let completed = loop {
+        if ResetLine::StillPrimary.refused() { break false; }
         unsafe { xm1_pipeline_image_wait_all(0x30, &mut events, -1) };
         if events & 0x20 != 0 { break false; }
         match unsafe { xm1_pipeline_sensor_continue(packet.word()) } {

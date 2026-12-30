@@ -1901,7 +1901,6 @@
             "xm1_pipeline_sensor_exposure_is_zero",
             "xm1_pipeline_sensor_extend_calibration_border",
             "xm1_pipeline_sensor_extrapolate_cell",
-            "xm1_pipeline_sensor_fault",
             "xm1_pipeline_sensor_filter_fifth_enable",
             "xm1_pipeline_sensor_filter_fifth_parameters",
             "xm1_pipeline_sensor_filter_fourth_enable",

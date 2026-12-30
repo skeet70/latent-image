@@ -493,7 +493,7 @@ runStage files name selection runnerPath candidatePath output = do
   let image = case stageImage stage of Bundle -> stockBundle stock'; Image5 -> stockImage5Bytes stock'
       ownedSymbols = M.fromList [(E.symbolName item,E.symbolValue item) | item <- E.elfSymbols elf,E.symbolKind item == E.FunctionSymbol,E.symbolSection item /= E.Undefined]
       ownedResolve (StagePublication _ (StageSymbol text)) = Address (M.findWithDefault (error ("owned symbol missing: " ++ text)) text ownedSymbols)
-      withVariants cases = cases ++ asymmetricVariants name cases
+      withVariants cases = cases ++ asymmetricVariants name [current | current <- cases,intentionalIssue (addressWord (stageStockEntry (stagePublication current))) (stageCaseText current) == Nothing]
       stockScenarios = withVariants (build image stageStockEntry)
       ownedScenarios = withVariants (build image ownedResolve)
       indexed = zip3 (stageCaseIds (map stageCaseText stockScenarios)) stockScenarios ownedScenarios
