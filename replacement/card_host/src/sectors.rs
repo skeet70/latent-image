@@ -269,7 +269,7 @@ fn stop(host: &mut impl Platform) -> Option<CardStatus> {
 enum Poll {
     Ready,
     Busy,
-    /// [`UNANSWERED`] CMD13 in a row failed.
+    /// [`UNANSWERED`] CMD13 in a row got no response.
     Unanswered,
 }
 
@@ -280,14 +280,18 @@ fn poll_ready(host: &mut impl Platform, tries: u32, answer: Option<CardStatus>) 
     let mut answer = answer;
     let mut unanswered = 0;
     for attempt in 0..tries {
-        let status = answer.take().or_else(|| {
-            let CardAddress(card) = host.card_address();
-            execute(host, Command::SendStatus, u32::from(card) << 16).ok()
-        });
+        let status = answer.take().map_or_else(
+            || {
+                let CardAddress(card) = host.card_address();
+                execute(host, Command::SendStatus, u32::from(card) << 16)
+            },
+            Ok,
+        );
         match status {
-            Some(status) if status.ready() => return Poll::Ready,
-            Some(_) => unanswered = 0,
-            None => {
+            Ok(status) if status.ready() => return Poll::Ready,
+            // `Reported(0)` is a response with error bits, as after an illegal CMD12.
+            Ok(_) | Err(CommandFailed::Reported(0)) => unanswered = 0,
+            Err(_) => {
                 unanswered += 1;
                 if unanswered == UNANSWERED {
                     return Poll::Unanswered;

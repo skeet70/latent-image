@@ -43,6 +43,10 @@ struct Camera {
     lost: Option<(Loss, u32)>,
     elapsed: u32,
     busy_answers: u32,
+    /// CMD12 gets no response, as from a card in transfer state.
+    refuses_stop: bool,
+    /// CMD13 answers that carry the illegal-command bit.
+    illegal_answers: u32,
     reads: u32,
     powered: bool,
     clocked: bool,
@@ -73,6 +77,8 @@ impl Camera {
             lost: None,
             elapsed: 0,
             busy_answers: 0,
+            refuses_stop: false,
+            illegal_answers: 0,
             reads: 0,
             powered: true,
             clocked: false,
@@ -120,6 +126,7 @@ impl Camera {
             return self.lose(loss);
         }
         match command {
+            0x0cdb_0000 if self.refuses_stop => self.lose(Loss::CommandTimeout),
             0x0cdb_0000 => {
                 self.pending = None;
                 self.answer(READY);
@@ -127,6 +134,11 @@ impl Camera {
             }
             0x0d1a_0000 => {
                 assert_eq!(argument, u32::from(CARD_ADDRESS) << 16);
+                if self.reads > 0 && self.illegal_answers > 0 {
+                    self.illegal_answers -= 1;
+                    self.answer(READY | 1 << 22);
+                    return self.raise(1, 0);
+                }
                 let busy = self.busy_answers > 0;
                 self.busy_answers = self.busy_answers.saturating_sub(1);
                 self.answer(if busy { 0xe00 } else { READY });
@@ -373,6 +385,16 @@ fn a_card_that_answers_again_after_two_line_resets_is_read() {
         assert_eq!(camera.read(3, 4, Address(MEMORY)), Ok(()));
         assert_eq!(camera.bytes(Address(MEMORY), 4), camera.sectors(3, 4));
     }
+}
+
+#[test]
+fn answers_with_an_error_bit_do_not_count_as_silence() {
+    let mut camera = Camera::new();
+    camera.faults = vec![Fault::DataCrc];
+    camera.refuses_stop = true;
+    camera.illegal_answers = 9;
+    assert_eq!(camera.read(3, 4, Address(MEMORY)), Ok(()));
+    assert_eq!(camera.bytes(Address(MEMORY), 4), camera.sectors(3, 4));
 }
 
 #[test]
