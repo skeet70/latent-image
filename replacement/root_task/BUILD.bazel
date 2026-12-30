@@ -308,7 +308,9 @@ haskell_test(
 )
 
 # Runs on Root's parent, `root-image-fits-link` and `replacement/saclac/root_image/shared-state-rulings.tsv` before an image
-# is staged; stock bytes are not build inputs.
+# is staged; stock bytes are not build inputs. Stock Task 43's unit in image 5 is `--retired 0xed8000-0x1010000`, its task,
+# message handler and callback `--entry 0xf01bc8 --entry 0xefcb88 --entry 0xefca6c`, its machines' tables
+# `--tables 0xf11580-0xf13480`.
 haskell_binary(
     name = "check-shared-state",
     srcs = ["SharedStateMain.hs"],
