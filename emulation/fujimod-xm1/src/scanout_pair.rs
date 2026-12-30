@@ -673,6 +673,30 @@ struct Checkpoint {
 impl Checkpoint {
     /// The fields both roles of a pair must agree on.
     fn compared(&self) -> Checkpoint { Checkpoint { extra_rows: None, clock: None, ..self.clone() } }
+
+    /// `frame_sha256` holds text instead of a digest where the model refused to compose the frame.
+    fn has_picture(&self) -> bool {
+        self.frame_sha256.as_deref().is_some_and(|digest| digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    }
+}
+
+/// Two roles' checkpoints: equal only where both have a picture.
+struct CheckpointComparison {
+    equal: bool,
+    /// The labels of each role's checkpoints without one.
+    without_picture: [Vec<String>; 2],
+}
+
+impl CheckpointComparison {
+    fn of(first: &[Checkpoint], second: &[Checkpoint], reasons: &mut Vec<String>) -> Self {
+        let without_picture = [first, second].map(|role| role.iter().filter(|checkpoint| !checkpoint.has_picture())
+            .map(|checkpoint| checkpoint.label.clone()).collect::<Vec<_>>());
+        let missing: usize = without_picture.iter().map(Vec::len).sum();
+        let same = first.iter().map(Checkpoint::compared).eq(second.iter().map(Checkpoint::compared));
+        if missing > 0 { reasons.push(format!("no picture exists at {missing} checkpoints of the two roles")); }
+        if !same { reasons.push("menus, rendered frames or front-buffer state differ at a route checkpoint".into()); }
+        Self { equal: same && missing == 0, without_picture }
+    }
 }
 
 /// Where one route step ended; a frame-aligned press step also names the line-56 request it waited for.
@@ -1106,8 +1130,7 @@ impl Run<'_> {
 }
 
 impl Presenting for Run<'_> {
-    /// On an engine-zero route the model's refusal to compose a frame is the checkpoint's frame, so both roles
-    /// compare it as text.
+    /// On an engine-zero route the model's refusal to compose a frame ends the wait; the checkpoint keeps its text.
     fn presented(&mut self) -> Result<Option<String>, String> {
         match self.machine.frame() {
             Ok(frame) => Ok(frame.map(|bytes| sha256(&bytes))),
@@ -1375,10 +1398,7 @@ fn check(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value, String
             }
         }
     }
-    if stock.checkpoints.iter().any(|checkpoint| checkpoint.frame_sha256.is_none()) { reasons.push("a stock checkpoint has no rendered frame".into()); }
-    let compared = |checkpoints: &[Checkpoint]| checkpoints.iter().map(Checkpoint::compared).collect::<Vec<_>>();
-    let checkpoints_equal = compared(&stock.checkpoints) == compared(&owned.checkpoints);
-    if !checkpoints_equal { reasons.push("menus, rendered frames or front-buffer state differ at a route checkpoint".into()); }
+    let pictures = CheckpointComparison::of(&stock.checkpoints, &owned.checkpoints, &mut reasons);
     let unattributed_equal = unattributed(stock_dir)? == unattributed(owned_dir)?;
     if !unattributed_equal { reasons.push("retained display-bank writes differ".into()); }
     let comparison = Comparison::from_env()?;
@@ -1415,7 +1435,7 @@ fn check(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value, String
         "schema": 2, "verdict": if reasons.is_empty() { "equal" } else { "refused" }, "reasons": reasons,
         "input_timing": stock.input_timing, "aligned_presses": aligned_presses, "comparison": comparison, "frames": frames,
         "stock": summary(&stock, &stock_calls, &stock_laws), "owned": summary(&owned, &owned_calls, &owned_laws),
-        "checkpoints": stock.checkpoints.len(), "checkpoints_equal": checkpoints_equal, "unattributed_writes_equal": unattributed_equal,
+        "checkpoints": stock.checkpoints.len(), "checkpoints_equal": pictures.equal, "checkpoints_without_picture": pictures.without_picture, "unattributed_writes_equal": unattributed_equal,
         "stack_excess_bytes": stack_excess(&stock_calls, &owned_calls), "stack_excess_pair": stack_excess_pair(&stock_calls, &owned_calls),
         "difference": difference,
         "cross_context_order_difference": cross_context_order(&stock_calls, &owned_calls),
@@ -1462,9 +1482,7 @@ fn tail_check(base_dir: &Path, candidate_dir: &Path, traced: &[TracedOutlier]) -
     if base.contract_sha256 != candidate.contract_sha256 { reasons.push("roles publish different display contracts".into()); }
     let (base_laws, candidate_laws) = (laws(&base_calls), laws(&candidate_calls));
     if !base_laws.is_empty() || !candidate_laws.is_empty() { reasons.push("a role breaks scanout laws".into()); }
-    let compared = |checkpoints: &[Checkpoint]| checkpoints.iter().map(Checkpoint::compared).collect::<Vec<_>>();
-    let checkpoints_equal = compared(&base.checkpoints) == compared(&candidate.checkpoints);
-    if !checkpoints_equal { reasons.push("menus, rendered frames or front-buffer state differ at a route checkpoint".into()); }
+    let pictures = CheckpointComparison::of(&base.checkpoints, &candidate.checkpoints, &mut reasons);
     let unattributed_equal = unattributed(base_dir)? == unattributed(candidate_dir)?;
     if !unattributed_equal { reasons.push("retained display-bank writes differ".into()); }
     let difference = first_difference(&base_calls, &candidate_calls);
@@ -1503,7 +1521,7 @@ fn tail_check(base_dir: &Path, candidate_dir: &Path, traced: &[TracedOutlier]) -
         "route": base.route, "input_timing": base.input_timing, "schedule_sha256": base.schedule_sha256,
         "base_update_sha256": base.update_sha256, "candidate_update_sha256": candidate.update_sha256, "contract_sha256": base.contract_sha256,
         "compared_calls": [base.compared_calls, candidate.compared_calls], "commits": [base_heads.len(), candidate_heads.len()],
-        "checkpoints_equal": checkpoints_equal, "unattributed_writes_equal": unattributed_equal, "difference": difference,
+        "checkpoints_equal": pictures.equal, "checkpoints_without_picture": pictures.without_picture, "unattributed_writes_equal": unattributed_equal, "difference": difference,
         "point_tick_differences": point_ticks, "instructions": [base.instructions, candidate.instructions],
         "route_windows": windows(&point_clocks(&base.points), &point_clocks(&candidate.points)),
         "commit_offsets_by_core": commit_offset_report(&by_core), "route_offset_from_first_commit": route_offset,
@@ -1678,4 +1696,31 @@ fn drive() -> Result<(), String> {
 
 fn main() -> ExitCode {
     match drive() { Ok(()) => ExitCode::SUCCESS, Err(error) => { eprintln!("{error}"); ExitCode::FAILURE } }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn checkpoint(frame: Option<&str>) -> Checkpoint {
+        let front = FrontState { front: 0, image_address: 0, shadow: 0 };
+        Checkpoint { label: "detached".into(), waits: 0, menu: None, frame_sha256: frame.map(str::to_owned), front, extra_rows: None, clock: None }
+    }
+
+    fn compare(first: Option<&str>, second: Option<&str>) -> (bool, [usize; 2], usize) {
+        let mut reasons = Vec::new();
+        let compared = CheckpointComparison::of(&[checkpoint(first)], &[checkpoint(second)], &mut reasons);
+        (compared.equal, compared.without_picture.map(|labels| labels.len()), reasons.len())
+    }
+
+    #[test]
+    fn two_missing_pictures_are_not_equal() {
+        let (picture, other) = ("ab".repeat(32), "cd".repeat(32));
+        let refused = Some("frame refused: Video window outside the canvas");
+        assert_eq!(compare(Some(&picture), Some(&picture)), (true, [0, 0], 0));
+        assert_eq!(compare(Some(&picture), Some(&other)), (false, [0, 0], 1));
+        assert_eq!(compare(refused, refused), (false, [1, 1], 1));
+        assert_eq!(compare(None, None), (false, [1, 1], 1));
+        assert_eq!(compare(Some(&picture), refused), (false, [0, 1], 2));
+    }
 }
