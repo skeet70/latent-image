@@ -1,10 +1,10 @@
-//! One slot: header, sections and CRC. Sections and overlay entries are both `number, length, bytes` with rising numbers.
+//! One slot's record: header, sections and CRC. Sections and overlay entries are both `number, length, bytes` with rising numbers.
 
-pub const SLOT_BYTES: usize = 4096;
-pub type Page = [u8; SLOT_BYTES];
+pub const RECORD_BYTES: usize = 4032;
+pub type Record = [u8; RECORD_BYTES];
 
 /// The CRC and the version keep their places in every format version.
-const CRC_AT: usize = SLOT_BYTES - 4;
+const CRC_AT: usize = RECORD_BYTES - 4;
 const MAGIC: [u8; 8] = *b"XM1SET01";
 const VERSION: u16 = 1;
 const HEADER_BYTES: usize = 64;
@@ -16,7 +16,7 @@ mod at {
     pub const USED: usize = 12;
     pub const GENERATION: usize = 16;
     pub const BUILD: usize = 20;
-    pub const PLACE: usize = 24;
+    pub const CARD: usize = 24;
     pub const BODY: usize = 32;
     pub const RESERVED: usize = 48;
 }
@@ -45,9 +45,9 @@ impl Side {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BodyIdentity(pub [u8; 16]);
 
-/// Where a slot lies, in its medium's own terms.
+/// Drawn at random by the tool that prepares a card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PlaceToken(pub [u8; 8]);
+pub struct CardNumber(pub [u8; 8]);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Generation(pub u32);
@@ -168,6 +168,13 @@ pub trait SettingsTable {
     fn judge(&self, note: Note) -> Verdict;
 }
 
+/// What becomes of a setting in the next slot. Without a code it leaves the overlay and follows stock again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Change {
+    pub id: PropertyId,
+    pub code: Option<StoredCode>,
+}
+
 /// Why a page is not a usable slot. All but `Broken` have a good CRC.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
@@ -175,15 +182,12 @@ pub enum Fault {
     NotASlot,
     Newer,
     OtherBody,
-    Moved,
     Malformed,
 }
 
+/// The sections do not fit into a record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BuildError {
-    TooLong,
-    Forbidden(PropertyId),
-}
+pub struct TooLong;
 
 #[derive(Clone, Copy)]
 pub struct Slot<'a> {
@@ -192,8 +196,8 @@ pub struct Slot<'a> {
 }
 
 impl<'a> Slot<'a> {
-    pub fn parse(page: &'a Page, body: &BodyIdentity, place: &PlaceToken) -> Result<Self, Fault> {
-        if u32_at(page, CRC_AT) != crc32(&page[..CRC_AT]) {
+    pub fn parse(page: &'a Record, body: &BodyIdentity) -> Result<Self, Fault> {
+        if u32_at(page, CRC_AT) != crc32(&[&page[..CRC_AT]]) {
             return Err(Fault::Broken);
         }
         if page[..MAGIC.len()] != MAGIC {
@@ -208,9 +212,6 @@ impl<'a> Slot<'a> {
         let unclaimed = generation == Generation(0) && is_zero(owner);
         if !unclaimed && *owner != body.0 {
             return Err(Fault::OtherBody);
-        }
-        if page[at::PLACE..at::BODY] != place.0 {
-            return Err(Fault::Moved);
         }
         let used = u32_at(page, at::USED) as usize;
         if version != VERSION
@@ -262,15 +263,29 @@ impl<'a> Slot<'a> {
     }
 }
 
-/// Whether a page, whole or cut in a write, is a slot of this place.
-pub fn claims(page: &Page, place: &PlaceToken) -> bool {
-    page[..MAGIC.len()] == MAGIC && page[at::PLACE..at::BODY] == place.0
+pub fn card_of(record: &Record) -> CardNumber {
+    let mut card = [0; 8];
+    card.copy_from_slice(&record[at::CARD..at::BODY]);
+    CardNumber(card)
+}
+
+/// Whether `other`, the record beside `held`, may be replaced: a cut one, or one of our format and body that is not
+/// newer than `held`.
+pub fn may_follow(held: &Record, other: &Record) -> bool {
+    if u32_at(other, CRC_AT) != crc32(&[&other[..CRC_AT]]) {
+        return true;
+    }
+    let owner = &other[at::BODY..at::RESERVED];
+    other[..MAGIC.len()] == MAGIC
+        && u16_at(other, at::VERSION) <= VERSION
+        && (is_zero(owner) || *owner == held[at::BODY..at::RESERVED])
+        && u32_at(other, at::GENERATION) <= u32_at(held, at::GENERATION)
 }
 
 /// What the next slot changes in its base.
 pub struct Changes<'a> {
     /// Rising by id.
-    pub settings: &'a [Note],
+    pub settings: &'a [Change],
     /// Leaves the base's overlay out.
     pub without_base: bool,
     pub entries: &'a [EntryChange; BANK_ENTRIES],
@@ -282,22 +297,19 @@ pub struct Changes<'a> {
 pub struct Header {
     pub generation: Generation,
     pub build: BuildId,
-    pub place: PlaceToken,
+    pub card: CardNumber,
     pub body: BodyIdentity,
 }
 
-/// Fills `page` with `base` under `changes`. Entries and sections the table and this format do not know are carried over.
-pub fn build<T: SettingsTable>(page: &mut Page, header: &Header, base: &Slot, changes: &Changes, table: &T) -> Result<(), BuildError> {
-    if let Some(note) = changes.settings.iter().find(|&&note| table.judge(note) != Verdict::Allowed) {
-        return Err(BuildError::Forbidden(note.id));
-    }
+/// Fills `page` with `base` under `changes`. Entries without a change and sections this format does not know are carried over.
+pub fn build(page: &mut Record, header: &Header, base: &Slot, changes: &Changes) -> Result<(), TooLong> {
     page.fill(0);
     page[..MAGIC.len()].copy_from_slice(&MAGIC);
     put(page, at::VERSION, &VERSION.to_le_bytes());
     put(page, at::HEADER_LENGTH, &(HEADER_BYTES as u16).to_le_bytes());
     put(page, at::GENERATION, &header.generation.0.to_le_bytes());
     put(page, at::BUILD, &header.build.0.to_le_bytes());
-    put(page, at::PLACE, &header.place.0);
+    put(page, at::CARD, &header.card.0);
     put(page, at::BODY, &header.body.0);
 
     let kept = if changes.without_base { Parts(&[]) } else { base.overlay() };
@@ -313,7 +325,7 @@ pub fn build<T: SettingsTable>(page: &mut Page, header: &Header, base: &Slot, ch
     Parts(base.sections).filter(|part| part.number > section::COUNTER).try_for_each(|part| writer.part(part))?;
     let used = writer.at as u32;
     put(page, at::USED, &used.to_le_bytes());
-    let crc = crc32(&page[..CRC_AT]);
+    let crc = crc32(&[&page[..CRC_AT]]);
     put(page, CRC_AT, &crc.to_le_bytes());
     Ok(())
 }
@@ -356,41 +368,43 @@ fn note(part: Part) -> Option<Note> {
     Some(Note { id: PropertyId(part.number), code: StoredCode(u16::from_le_bytes(code)) })
 }
 
-fn merge(writer: &mut Writer, base: Parts, notes: &[Note]) -> Result<(), BuildError> {
+fn merge(writer: &mut Writer, base: Parts, changes: &[Change]) -> Result<(), TooLong> {
     let mut base = base.peekable();
-    for note in notes {
-        while let Some(part) = base.next_if(|part| part.number < note.id.0) {
+    for change in changes {
+        while let Some(part) = base.next_if(|part| part.number < change.id.0) {
             writer.part(part)?;
         }
-        base.next_if(|part| part.number == note.id.0);
-        writer.part(Part { number: note.id.0, bytes: &note.code.0.to_le_bytes() })?;
+        base.next_if(|part| part.number == change.id.0);
+        if let Some(code) = change.code {
+            writer.part(Part { number: change.id.0, bytes: &code.0.to_le_bytes() })?;
+        }
     }
     base.try_for_each(|part| writer.part(part))
 }
 
 struct Writer<'p> {
-    page: &'p mut Page,
+    page: &'p mut Record,
     at: usize,
 }
 
 impl Writer<'_> {
-    fn write(&mut self, bytes: &[u8]) -> Result<(), BuildError> {
+    fn write(&mut self, bytes: &[u8]) -> Result<(), TooLong> {
         let end = self.at + bytes.len();
         if end > CRC_AT {
-            return Err(BuildError::TooLong);
+            return Err(TooLong);
         }
         self.page[self.at..end].copy_from_slice(bytes);
         self.at = end;
         Ok(())
     }
 
-    fn part(&mut self, part: Part) -> Result<(), BuildError> {
+    fn part(&mut self, part: Part) -> Result<(), TooLong> {
         self.write(&part.number.to_le_bytes())?;
         self.write(&(part.bytes.len() as u16).to_le_bytes())?;
         self.write(part.bytes)
     }
 
-    fn section(&mut self, number: u16, body: impl FnOnce(&mut Self) -> Result<(), BuildError>) -> Result<(), BuildError> {
+    fn section(&mut self, number: u16, body: impl FnOnce(&mut Self) -> Result<(), TooLong>) -> Result<(), TooLong> {
         let start = self.at;
         self.part(Part { number, bytes: &[] })?;
         body(self)?;
@@ -400,7 +414,7 @@ impl Writer<'_> {
     }
 }
 
-fn write_bank(writer: &mut Writer, base: Bank, changes: &Changes) -> Result<(), BuildError> {
+fn write_bank(writer: &mut Writer, base: Bank, changes: &Changes) -> Result<(), TooLong> {
     let head = writer.at;
     writer.write(&[0; BANK_HEADER_BYTES])?;
     let mut filled = 0u8;
@@ -422,7 +436,7 @@ fn parse_counter(bytes: &[u8]) -> Option<Counter> {
     (bytes.len() == 4).then(|| Counter { folder: u16_at(bytes, 0), file: u16_at(bytes, 2) })
 }
 
-fn put(page: &mut Page, at: usize, bytes: &[u8]) {
+fn put(page: &mut Record, at: usize, bytes: &[u8]) {
     page[at..at + bytes.len()].copy_from_slice(bytes);
 }
 
@@ -438,8 +452,8 @@ pub(crate) fn u32_at(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
 }
 
-pub fn crc32(bytes: &[u8]) -> u32 {
-    !bytes.iter().fold(u32::MAX, |crc, &byte| {
+pub fn crc32(parts: &[&[u8]]) -> u32 {
+    !parts.iter().copied().flatten().fold(u32::MAX, |crc, &byte| {
         (0..8).fold(crc ^ u32::from(byte), |word, _| (word >> 1) ^ ((word & 1).wrapping_neg() & 0xedb8_8320))
     })
 }

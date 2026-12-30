@@ -10,7 +10,6 @@ module SdBootCard
   , CardFile (..), cardFile, DcimFolder (..), dcimFolder, renderCard
   , CardEntry (..), readCard
   , JournalSlot, slotFirstSector, slotSectorCount, readJournalSlots
-  , ExclusiveFile (..), readExclusiveFile
   , JournalCard (..), readJournalCard
   , DeviceFacts (..), checkDevice
   ) where
@@ -285,7 +284,6 @@ readCard bytes = map fst . snd <$> readCardLayout bytes
 data CardLayout = CardLayout
   { layoutDataSector :: Word64
   , layoutClusterSectors :: Word64
-  , layoutFatSector :: Word64
   , layoutFat :: B.ByteString
   , layoutRoot :: [Word64]
   , layoutPartition :: Word64
@@ -367,7 +365,7 @@ readCardLayout bytes = do
               pure [(CardEntry name False contents, fileChain)])
   rootChain <- directoryClusters root []
   entries <- readDirectory "" root rootChain []
-  pure (CardLayout (fromIntegral (dataStart `div` sectorBytes)) clusterSectors (partition + reserved) fat rootChain
+  pure (CardLayout (fromIntegral (dataStart `div` sectorBytes)) clusterSectors fat rootChain
     partition (partition + partitionSectors) boot, entries)
   where trimRight = reverse . dropWhile (== ' ') . reverse
 
@@ -387,24 +385,6 @@ data JournalCard = JournalCard
 
 readJournalCard :: B.ByteString -> Either String JournalCard
 readJournalCard bytes = do
-  (layout, file) <- exclusiveFile "xm1trace.bin" bytes
-  pure (JournalCard (exclusiveUnits file) (layoutPartition layout) (layoutCardEnd layout) (layoutBootSector layout) (exclusiveContents file))
-
--- | A root file of exactly two allocation units on a card where no two files share one.
-data ExclusiveFile = ExclusiveFile
-  { exclusiveUnits :: (JournalSlot, JournalSlot)
-  , exclusiveContents :: B.ByteString
-  , exclusiveClusters :: (Word64, Word64)
-  , exclusiveFatSector :: Word64
-  -- | The directory sector that names the file, and the entry's position in it.
-  , exclusiveEntry :: (Word64, Word64)
-  } deriving (Eq, Show)
-
-readExclusiveFile :: String -> B.ByteString -> Either String ExclusiveFile
-readExclusiveFile name bytes = snd <$> exclusiveFile name bytes
-
-exclusiveFile :: String -> B.ByteString -> Either String (CardLayout, ExclusiveFile)
-exclusiveFile name bytes = do
   (layout, entries) <- readCardLayout bytes
   let sectors = layoutClusterSectors layout
       first = layoutDataSector layout
@@ -418,19 +398,12 @@ exclusiveFile name bytes = do
         unless (free next cluster) (Left "the FAT has unclaimed allocation")
         check (cluster + 1) rest
       slot cluster = JournalSlot (first + (cluster - 2) * sectors) sectors
-      names cluster (at, index) =
-        let record = B.drop (fromIntegral at * sectorBytes + 32 * fromIntegral index) bytes
-        in B.head record `notElem` [0, 0xe5] && B.index record 11 .&. 0x18 == 0
-          && (word16At record 20 `shiftL` 16) .|. word16At record 26 == cluster
-      positions = [(at, index) | cluster <- layoutRoot layout, let unit = slotFirstSector (slot cluster)
-        , at <- [unit .. unit + sectors - 1], index <- [0 .. 15]]
   check 2 claimed
   unless (first `mod` sectors == 0) (Left "journal slots do not start on allocation-unit boundaries")
-  case filter ((== name) . map toLower . entryName . fst) entries of
-    [(entry, [a, b])] | not (entryDirectory entry) && B.length (entryBytes entry) == size
-      , [position] <- filter (names a) positions ->
-      Right (layout, ExclusiveFile (slot a, slot b) (entryBytes entry) (a, b) (layoutFatSector layout) position)
-    _ -> Left (name ++ " must own exactly two complete allocation units")
+  case filter ((== "xm1trace.bin") . map toLower . entryName . fst) entries of
+    [(entry, [a, b])] | not (entryDirectory entry) && B.length (entryBytes entry) == size ->
+      Right (JournalCard (slot a, slot b) (layoutPartition layout) (layoutCardEnd layout) (layoutBootSector layout) (entryBytes entry))
+    _ -> Left "xm1trace.bin must own exactly two complete allocation units"
 
 -- | What the host reports for the device a by-id path resolves to.
 data DeviceFacts = DeviceFacts

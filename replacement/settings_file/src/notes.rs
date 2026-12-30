@@ -1,6 +1,6 @@
 //! What the owner committed in this session, and when it is due.
 
-use crate::record::{BankEntry, Changes, Counter, EntryChange, EntryIndex, Note, PropertyId, StoredCode, BANK_ENTRIES};
+use crate::record::{BankEntry, Change, Changes, Counter, EntryChange, EntryIndex, Note, PropertyId, SettingsTable, StoredCode, Verdict, BANK_ENTRIES};
 
 /// Kernel time in ticks of 10 ms. It wraps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,13 +34,14 @@ pub enum Urgency {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stamp(u32);
 
+/// A value the table does not allow, or more settings than it has rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TooManySettings;
+pub struct NotInTable;
 
 /// `N` is the length of the table of 0.1's settings.
 pub struct Notes<const N: usize> {
     /// Kept after a write: stock can still take a stored value back.
-    settings: [Note; N],
+    settings: [Change; N],
     count: usize,
     without_base: bool,
     entries: [EntryChange; BANK_ENTRIES],
@@ -62,7 +63,7 @@ impl<const N: usize> Default for Notes<N> {
 impl<const N: usize> Notes<N> {
     pub const fn new() -> Self {
         Self {
-            settings: [Note { id: PropertyId(0), code: StoredCode(0) }; N],
+            settings: [Change { id: PropertyId(0), code: None }; N],
             count: 0,
             without_base: false,
             entries: [EntryChange::Kept; BANK_ENTRIES],
@@ -76,13 +77,17 @@ impl<const N: usize> Notes<N> {
         }
     }
 
-    pub fn setting(&mut self, note: Note, urgency: Urgency, now: Tick) -> Result<(), TooManySettings> {
+    pub fn setting<T: SettingsTable>(&mut self, table: &T, note: Note, urgency: Urgency, now: Tick) -> Result<(), NotInTable> {
+        if table.judge(note) != Verdict::Allowed {
+            return Err(NotInTable);
+        }
+        let change = Change { id: note.id, code: Some(note.code) };
         match self.settings[..self.count].binary_search_by_key(&note.id, |held| held.id) {
-            Ok(at) => self.settings[at] = note,
-            Err(_) if self.count == N => return Err(TooManySettings),
+            Ok(at) => self.settings[at] = change,
+            Err(_) if self.count == N => return Err(NotInTable),
             Err(at) => {
                 self.settings.copy_within(at..self.count, at + 1);
-                self.settings[at] = note;
+                self.settings[at] = change;
                 self.count += 1;
             }
         }
@@ -126,11 +131,13 @@ impl<const N: usize> Notes<N> {
         }
     }
 
-    /// Stock restored the whole bank; `ordinary` reads a setting's value from it.
-    pub fn bank_restored(&mut self, ordinary: impl Fn(PropertyId) -> StoredCode, now: Tick) {
+    /// Stock restored the whole bank; `ordinary` reads a setting's value from it. One the table does not allow leaves
+    /// the overlay.
+    pub fn bank_restored<T: SettingsTable>(&mut self, table: &T, ordinary: impl Fn(PropertyId) -> StoredCode, now: Tick) {
         let mut taken_back = false;
         for held in &mut self.settings[..self.count] {
-            let code = ordinary(held.id);
+            let note = Note { id: held.id, code: ordinary(held.id) };
+            let code = (table.judge(note) == Verdict::Allowed).then_some(note.code);
             taken_back |= held.code != code;
             held.code = code;
         }

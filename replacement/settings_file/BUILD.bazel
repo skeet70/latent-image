@@ -3,7 +3,7 @@ load("//replacement/toolchain:rust.bzl", "xm1_rust_rlib")
 package(default_visibility = ["//visibility:public"])
 
 _SOURCES = [
-    "src/card_a.rs",
+    "src/area.rs",
     "src/notes.rs",
     "src/raw.rs",
     "src/record.rs",

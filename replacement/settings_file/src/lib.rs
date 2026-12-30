@@ -1,8 +1,8 @@
-//! Where 0.1 keeps what the owner changed: two alternating slots over one medium.
+//! Where 0.1 keeps what the owner changed: two alternating slots on one medium.
 #![cfg_attr(not(test), no_std)]
 #![deny(unsafe_code)]
 
-pub mod card_a;
+pub mod area;
 pub mod notes;
 pub mod raw;
 pub mod record;

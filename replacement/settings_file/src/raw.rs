@@ -1,8 +1,8 @@
-//! Card A's medium: raw transfers of the two slots, each path ended with the volume attached or an attach asked for.
+//! Raw transfers of the two slots in our area, each path ended with the volume attached or an attach asked for.
 
-use crate::card_a::{Ownership, Permit, PreparedFile, ReadSector, Sector, SectorPage, SECTOR_BYTES, SLOT_SECTORS};
-use crate::record::{claims, Page, Side, SLOT_BYTES};
-use crate::store::{Held, MediumError, Replace};
+use crate::area::{decode, leaves_the_area_free, read_marker, Place, Sector, SectorPage, SlotPage, Unit, SLOT_SECTORS};
+use crate::record::{may_follow, CardNumber, Record, Side};
+use crate::store::{Held, MediumError, Readable, Replace};
 
 /// The card as the media task reaches it.
 pub trait Card {
@@ -13,9 +13,9 @@ pub trait Card {
     fn volume(&self) -> Option<Self::Volume>;
     fn locked(&self) -> bool;
     /// The page every transfer goes through.
-    fn page(&mut self) -> &mut Page;
+    fn page(&mut self) -> &mut SlotPage;
     /// Fills the front of `page`. A transfer in either direction marks the volume detached.
-    fn read(&mut self, first: Sector, count: u32) -> bool;
+    fn read(&mut self, first: Sector, count: usize) -> bool;
     /// Writes all of `page`.
     fn write(&mut self, first: Sector) -> bool;
     fn attach_mark(&self) -> Self::AttachMark;
@@ -23,133 +23,133 @@ pub trait Card {
     fn request_attach(&mut self);
 }
 
-/// Transfers on one unchanged volume. After the first that fails, none is made.
+/// Transfers on one unchanged volume.
 struct Session<'a, C: Card> {
     card: &'a mut C,
     volume: C::Volume,
-    intact: bool,
+    /// Every transfer passed.
+    clean: bool,
 }
 
 impl<C: Card> Session<'_, C> {
     fn transfer(&mut self, transfer: impl FnOnce(&mut C) -> bool) -> Result<(), MediumError> {
-        let same = |card: &C, volume| if card.volume() == Some(volume) { Ok(()) } else { Err(MediumError::Absent) };
-        let result = if self.intact { same(self.card, self.volume) } else { Err(MediumError::Failed) }.and_then(|()| {
-            let passed = transfer(self.card);
-            same(self.card, self.volume)?;
-            if passed { Ok(()) } else { Err(MediumError::Failed) }
-        });
-        self.intact = result.is_ok();
-        result
-    }
-
-    fn slot(&mut self, at: Sector) -> Result<&Page, MediumError> {
-        self.transfer(|card| card.read(at, SLOT_SECTORS))?;
-        Ok(self.card.page())
-    }
-
-    fn replace(&mut self, permit: &Permit, side: Side, page: &Page) -> Result<(), MediumError> {
-        let at = permit.sector(side);
-        self.card.page().copy_from_slice(page);
-        self.transfer(|card| card.write(at))?;
-        if self.slot(at)? == page {
+        let passed = transfer(self.card);
+        let result = if self.card.volume() != Some(self.volume) {
+            Err(MediumError::Absent)
+        } else if passed {
             Ok(())
         } else {
-            self.intact = false;
             Err(MediumError::Failed)
-        }
+        };
+        self.clean &= result.is_ok();
+        result
     }
-}
-
-impl<C: Card> ReadSector for Session<'_, C> {
-    type Error = MediumError;
 
     fn sector(&mut self, at: Sector) -> Result<&SectorPage, MediumError> {
         self.transfer(|card| card.read(at, 1))?;
-        self.card.page().first_chunk::<SECTOR_BYTES>().ok_or(MediumError::Failed)
+        self.card.page().first_chunk().ok_or(MediumError::Failed)
+    }
+
+    fn slot(&mut self, unit: Unit) -> Result<&mut SlotPage, MediumError> {
+        self.transfer(|card| card.read(unit.first(), SLOT_SECTORS))?;
+        Ok(self.card.page())
+    }
+
+    /// The number of a card that still has our area.
+    fn card_number(&mut self) -> Result<CardNumber, MediumError> {
+        if !leaves_the_area_free(self.sector(Sector(0))?) {
+            return Err(MediumError::NotOurs);
+        }
+        read_marker(self.sector(Unit::Marker.first())?).ok_or(MediumError::NotOurs)
+    }
+
+    /// Reads a slot, once more if the first try fails. One that is not whole comes back as zeros, which are no record.
+    fn candidate(&mut self, card: CardNumber, side: Side, into: &mut Record) -> Result<(), MediumError> {
+        let unit = Unit::from(side);
+        if self.slot(unit).is_err() {
+            self.slot(unit)?;
+        }
+        let page = self.card.page();
+        if (Place { card, unit }).wrote(page) {
+            into.copy_from_slice(decode(page));
+        } else {
+            into.fill(0);
+        }
+        Ok(())
+    }
+
+    fn confirm(&mut self, held: &Held) -> Result<CardNumber, MediumError> {
+        let card = self.card_number()?;
+        let unit = Unit::from(held.side);
+        if (Place { card, unit }).holds(self.slot(unit)?, held.record) { Ok(card) } else { Err(MediumError::NotOurs) }
+    }
+
+    /// Reads the slot about to be replaced: every sector ours, and no record that `held` may not follow.
+    fn admit(&mut self, place: &Place, held: &Record) -> Result<(), MediumError> {
+        let page = self.slot(place.unit)?;
+        if !place.wrote(page) {
+            Err(MediumError::Damaged)
+        } else if !may_follow(held, decode(page)) {
+            Err(MediumError::NotOurs)
+        } else {
+            Ok(())
+        }
     }
 }
 
-pub struct Raw<C> {
-    card: C,
-    ownership: Ownership,
-}
+pub struct Raw<C>(C);
 
 impl<C: Card> Raw<C> {
-    pub const fn new(card: C, file: PreparedFile) -> Self {
-        Self { card, ownership: Ownership::new(file) }
+    pub const fn new(card: C) -> Self {
+        Self(card)
     }
 
-    /// After a mount, and after a USB session in which a computer could write the card.
-    pub fn card_may_have_changed(&mut self) {
-        self.ownership.card_may_have_changed();
-    }
-
-    pub fn format_requested(&mut self) {
-        self.ownership.format_requested();
-    }
-
-    /// Reads slot A, then B. One that cannot be read comes back as a broken slot.
-    pub fn read_candidates(&mut self, into: [&mut Page; 2]) -> Result<(), MediumError> {
-        let slots = self.ownership.file().slots;
-        let mut last = Ok(());
-        let mut read = 0;
-        for (at, page) in slots.into_iter().zip(into) {
-            let result = self.session(|session, _| session.slot(at).map(|slot| page.copy_from_slice(slot)));
-            match result {
-                Ok(()) => read += 1,
-                Err(_) => {
-                    page.fill(0);
-                    last = result;
-                }
+    /// Reads slot A, then B.
+    pub fn read_candidates(&mut self, [a, b]: [&mut Record; 2]) -> Result<Readable, MediumError> {
+        self.session(|session| {
+            let card = session.card_number()?;
+            match (session.candidate(card, Side::A, a), session.candidate(card, Side::B, b)) {
+                (Ok(()), Ok(())) => Ok(Readable::Both),
+                (Ok(()), Err(_)) => Ok(Readable::Only(Side::A)),
+                (Err(_), Ok(())) => Ok(Readable::Only(Side::B)),
+                (Err(error), Err(_)) => Err(error),
             }
-        }
-        if read > 0 { Ok(()) } else { last }
-    }
-
-    /// Whether the card is the one `held` came from and still keeps the file.
-    pub fn confirm(&mut self, held: &Held) -> Result<(), MediumError> {
-        self.session(|session, ownership| confirm(session, ownership, held))
-    }
-
-    pub fn replace(&mut self, replace: &Replace) -> Result<(), MediumError> {
-        if self.card.locked() {
-            return Err(MediumError::Locked);
-        }
-        self.session(|session, ownership| {
-            confirm(session, ownership, &replace.over)?;
-            let place = ownership.file().place();
-            let permit = ownership.permit().ok_or(MediumError::NotOurs)?;
-            if !claims(session.slot(permit.sector(replace.side))?, &place) {
-                return Err(MediumError::NotOurs);
-            }
-            session.replace(&permit, replace.side, replace.page)
         })
     }
 
-    fn session<T>(&mut self, run: impl FnOnce(&mut Session<C>, &mut Ownership) -> Result<T, MediumError>) -> Result<T, MediumError> {
-        let volume = self.card.volume().ok_or(MediumError::Absent)?;
-        let mark = self.card.attach_mark();
-        let mut session = Session { card: &mut self.card, volume, intact: true };
-        let result = run(&mut session, &mut self.ownership);
-        if session.intact {
-            self.card.restore(mark);
+    /// Whether the card is the one `held` came from.
+    pub fn confirm(&mut self, held: &Held) -> Result<(), MediumError> {
+        self.session(|session| session.confirm(held).map(|_| ()))
+    }
+
+    pub fn replace(&mut self, replace: &Replace) -> Result<(), MediumError> {
+        if self.0.locked() {
+            return Err(MediumError::Locked);
+        }
+        self.session(|session| {
+            let place = Place { card: session.confirm(&replace.over)?, unit: replace.side.into() };
+            session.admit(&place, replace.over.record)?;
+            place.encode(replace.record, session.card.page());
+            session.transfer(|card| card.write(place.unit.first()))?;
+            if place.holds(session.slot(place.unit)?, replace.record) {
+                Ok(())
+            } else {
+                session.clean = false;
+                Err(MediumError::Failed)
+            }
+        })
+    }
+
+    fn session<T>(&mut self, run: impl FnOnce(&mut Session<C>) -> Result<T, MediumError>) -> Result<T, MediumError> {
+        let volume = self.0.volume().ok_or(MediumError::Absent)?;
+        let mark = self.0.attach_mark();
+        let mut session = Session { card: &mut self.0, volume, clean: true };
+        let result = run(&mut session);
+        if session.clean {
+            self.0.restore(mark);
         } else {
-            self.ownership.card_may_have_changed();
-            self.card.request_attach();
+            self.0.request_attach();
         }
         result
     }
 }
-
-fn confirm<C: Card>(session: &mut Session<C>, ownership: &mut Ownership, held: &Held) -> Result<(), MediumError> {
-    ownership.examine(session)?;
-    let at = ownership.permit().ok_or(MediumError::NotOurs)?.sector(held.side);
-    if session.slot(at)? == held.page {
-        Ok(())
-    } else {
-        ownership.disown();
-        Err(MediumError::NotOurs)
-    }
-}
-
-const _: () = assert!(SLOT_SECTORS as usize * SECTOR_BYTES == SLOT_BYTES);
