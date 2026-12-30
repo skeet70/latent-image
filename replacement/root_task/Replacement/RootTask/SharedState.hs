@@ -5,7 +5,7 @@
 -- at its address, to a fixed point. Copies and fills with a constant length count as ranges.
 module Replacement.RootTask.SharedState
   ( Code, code
-  , Boundary (..)
+  , Boundary (..), Range
   , Sharing (..), Shared (..), Side (..), Form (..), Unfollowed (..), sharedWords
   , Ruling (..), RulingRow (..), parseRulings
   , Named, named, unplacedIn, violations
@@ -48,9 +48,15 @@ size = fromIntegral . B.length
 offsets :: B.ByteString -> [Word32]
 offsets bytes = [fromIntegral (4 * n) | n <- [0 .. B.length bytes `div` 4 - 1]]
 
--- | The unit's address range, whose functions are retired when neither code outside it nor the replacement reaches them,
--- its entries that the replacement takes over, and the range of the task's own tables.
-data Boundary = Boundary { unitStart, unitEnd :: Word32, replacedEntries :: [Word32], ownTables :: (Word32, Word32) }
+-- | From the first address up to the second.
+type Range = (Word32, Word32)
+
+within :: Word32 -> [Range] -> Bool
+within a = any (\(from, to) -> a >= from && a < to)
+
+-- | The unit's address ranges, whose functions are retired when neither code outside them nor the replacement reaches
+-- them, its entries that the replacement takes over, and the ranges of the unit's own tables.
+data Boundary = Boundary { unitRanges :: [Range], replacedEntries :: [Word32], ownTables :: [Range] }
 
 data Access = Read | Write deriving (Eq, Ord, Show)
 
@@ -310,7 +316,7 @@ type Constants = IM.IntMap IS.IntSet
 
 -- | Every shared RAM word of the unit, in address order, and the stock accesses the walk could not place.
 sharedWords :: Code -> Boundary -> Named -> ([Shared], [Unfollowed])
-sharedWords stock (Boundary low high entries (tablesFrom, tablesTo)) (Named names _) = (mapMaybe classify (IM.toAscList uses), missed)
+sharedWords stock (Boundary unit entries ownRanges) (Named names _) = (mapMaybe classify (IM.toAscList uses), missed)
   where
     (begins, roots) = starts stock (entries ++ retained)
     retained = [fromIntegral v | v <- IS.toList names, inUnit v, v .&. 3 == 0]
@@ -319,7 +325,7 @@ sharedWords stock (Boundary low high entries (tablesFrom, tablesTo)) (Named name
     function f next = (f, walk stock (fromIntegral f) (endOf stock (fromIntegral f) (limit f next)))
     limit f = maybe (fromIntegral f + 0x1000) fromIntegral
     owner t = IS.lookupLE (fromIntegral t) begins
-    inUnit f = fromIntegral f >= low && fromIntegral f < high
+    inUnit f = fromIntegral f `within` unit
     live = reach IS.empty (filter (not . inUnit) (IS.toAscList roots) ++ filter (`IS.member` begins) (map fromIntegral retained))
     reach done [] = done
     reach done (f : rest)
@@ -336,7 +342,7 @@ sharedWords stock (Boundary low high entries (tablesFrom, tablesTo)) (Named name
           Just v | n < 600, gap < 12, IS.notMember (fromIntegral a) begins -> case () of
             _ | IS.member (fromIntegral v) begins -> fromIntegral v : entry (n + 1) 0 (a + 4)
               | isNothing (wordAt stock v) -> entry (n + 1) (gap + 1) (a + 4)
-              | a >= tablesFrom, a < tablesTo -> []
+              | a `within` ownRanges -> []
               | otherwise -> (if depth < 2 && n < 80 then table (depth + 1) v else []) ++ entry (n + 1) 0 (a + 4)
           _ -> []
     loads = IM.fromList [(fromIntegral (at r), (f, place r)) | (f, body) <- IM.toList functions, r <- references body, access r == Read, width r == 4]
@@ -399,8 +405,8 @@ sharedWords stock (Boundary low high entries (tablesFrom, tablesTo)) (Named name
     -- Retired functions that a word outside every function and outside the task's own tables names. Code that walks such a
     -- table in a way `table` does not would keep them live.
     orphans = [ Unfollowed Retired UnreachedTable (fromIntegral a) | (a, v) <- pointerWords, inUnit v, IS.member v begins, IS.notMember v live, fromIntegral v `notElem` entries
-              , fromIntegral a < tablesFrom || fromIntegral a >= tablesTo, not (inBody a) ]
-    pointerWords = [(fromIntegral a :: Int, fromIntegral v) | (a, v) <- wordsOf stock, v .&. 3 == 0, v >= low, v < high]
+              , not (fromIntegral a `within` ownRanges), not (inBody a) ]
+    pointerWords = [(fromIntegral a :: Int, fromIntegral v) | (a, v) <- wordsOf stock, v .&. 3 == 0, v `within` unit]
     inBody a = maybe False (\(f, _) -> a < bodyEnd f) (IM.lookupLE a functions)
     bodyEnd f = fromIntegral (endOf stock (fromIntegral f) (maybe (fromIntegral f + 0x1000) fromIntegral (IS.lookupGT f begins)))
     unplaced f r = case gone r of
@@ -537,11 +543,11 @@ trim = strip . strip where strip = reverse . dropWhile isSpace
 
 -- | Shared words without a ruling that covers them, rulings the image does not bear out, and rulings on no shared word.
 violations :: [RulingRow] -> Named -> [Shared] -> [String]
-violations rulings (Named every _) shared = concatMap judge shared ++ [show' (firstWord r) ++ " has a ruling and is not shared" | r <- rulings, not (any (`within` r) (map sharedAt shared))]
+violations rulings (Named every _) shared = concatMap judge shared ++ [show' (firstWord r) ++ " has a ruling and is not shared" | r <- rulings, not (any (`covered` r) (map sharedAt shared))]
   where
     names = IS.filter (isRam . fromIntegral) every
-    within a r = a >= firstWord r && a <= lastWord r
-    judge (Shared a kind block _ _) = case filter (within a) rulings of
+    covered a r = a >= firstWord r && a <= lastWord r
+    judge (Shared a kind block _ _) = case filter (covered a) rulings of
       [] -> [show' a ++ " (" ++ show kind ++ ") has no ruling"]
       r : _ -> [show' a ++ " is shared " ++ show kind ++ ", which its ruling does not cover" | kind `notElem` covers r]
         ++ [show' a ++ " is ruled " ++ show (ruling r) ++ " and Root names no address in its range" | ruling r /= NotNeeded, not (namedWithin r)]

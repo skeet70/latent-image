@@ -18,7 +18,7 @@ stock offset = code
   , (0x3000, image [0xe92d4000, 0xeb000000, 0xe8bd8000, 0xe92d4010, 0xe3004000, 0xe3404160, 0xe1d409b0, 0xe8bd8010]) ] []
 
 unit :: Boundary
-unit = Boundary 0x1000 0x2000 [] (0, 0)
+unit = Boundary [(0x1000, 0x2000)] [] []
 
 names :: [Word32] -> Named
 names values = named (image values) ""
@@ -42,6 +42,8 @@ main = do
       cases =
         [ ("a retired store with its offset in a register is shared with a live load", shared == [Shared 0x1600090 RetiredToLive False [0x1000] [0x300c]])
         , ("a store elsewhere is not shared", null (fst (sharedWords (stock 0x40) unit (names []))))
+        , ("a store in a second range of the unit is shared", map sharedAt (fst (sharedWords (stock 0x90) (Boundary [(0x4000, 0x5000), (0x1000, 0x2000)] [] []) (names []))) == [0x1600090])
+        , ("a function outside every range is not retired", null (fst (sharedWords (stock 0x90) (Boundary [(0x4000, 0x5000)] [] []) (names []))))
         , ("a function the replacement calls is not retired", null (fst (sharedWords (stock 0x90) unit (names [0x1000]))))
         , ("an address added from a register is followed", wordsOf (base ++ [0xe3a03090, 0xe0844003, 0xe1c400b0] ++ return') == [0x1600090])
         , ("a loop's first element is the start of a block", map startsBlock (fst (sharedWords (storing (base ++ [0xe2844090, 0xe0c400b2, 0xe2511001, 0x1afffffc] ++ return')) unit (names []))) == [True])
