@@ -17,6 +17,8 @@ pub struct Status(pub i32);
 impl Status {
     pub const DONE: Self = Self(0);
     pub const IN_USE: Self = Self(-20);
+    /// The answer to a task start before the kernel runs. The kernel starts a created task itself then.
+    pub const NOT_RUNNING: Self = Self(-25);
     pub const UNKNOWN: Self = Self(-30);
     pub const TIMED_OUT: Self = Self(-50);
     pub const TOO_LONG: Self = Self(-60);
@@ -30,7 +32,6 @@ pub(crate) fn failure(number: u32, status: Status) -> u32 { number << 16 | statu
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
 pub(crate) enum Step {
-    FirstTask = 1,
     InterfaceTable = 5,
 }
 

@@ -41,7 +41,7 @@ enum LogKind { Send = 28, Receive = 31 }
 /// The words at `TELEMETRY`.
 #[derive(Clone, Copy)]
 #[repr(u32)]
-enum Word { Core0Steps, Core1Tasks, Idle0, Delays, LongestDelay, FailedSends, FailedReceives, LastFailure }
+enum Word { Core0Steps, Core1Tasks, Core0Refused, Delays, LongestDelay, FailedSends, FailedReceives, LastFailure }
 
 fn note(word: Word, value: u32) { unsafe { store(TELEMETRY + 4 * word as u32, value) } }
 fn noted(word: Word) -> u32 { unsafe { load(TELEMETRY + 4 * word as u32) } }
@@ -218,8 +218,10 @@ const STANDBY1: Early = Early(93, 0x781978, 13);
 #[inline(never)]
 fn create(Early(number, name, priority): Early, entry: unsafe extern "C" fn()) -> Status {
     let task = Task { number, name, priority, stack: 1024, entry, argument: 0, flags: 0 };
-    unsafe { xm1_stock_create(&task) }
+    match unsafe { xm1_stock_create(&task) } { Status::NOT_RUNNING => Status::DONE, status => status }
 }
+
+fn started(status: Status, Early(number, ..): Early) { if status != Status::DONE { note(Word::Core0Refused, failure(number, status)) } }
 
 #[inline(never)]
 fn stop(step: Step, detail: u32) -> ! { halt(Unit::StartUp, step.line(detail)) }
@@ -238,14 +240,12 @@ pub extern "C" fn xm1_start_phase(phase: u32) -> u32 {
             note(Word::Core0Steps, 1);
         }
         1 => {
-            let status = create(ROOT, xm1_stock_root);
-            if status != Status::DONE { stop(Step::FirstTask, status.0.unsigned_abs()) }
+            started(create(ROOT, xm1_stock_root), ROOT);
             note(Word::Core0Steps, 2);
         }
         2 => return xm1_stock_exception_report as *const () as u32,
         3 => {
-            let status = create(IDLE0, xm1_stock_idle);
-            if status != Status::DONE { note(Word::Idle0, failure(IDLE0.0, status)) }
+            started(create(IDLE0, xm1_stock_idle), IDLE0);
             note(Word::Core0Steps, 3);
         }
         4 => core1_tasks(),
