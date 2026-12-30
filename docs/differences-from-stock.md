@@ -9,7 +9,8 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | Case | Stock | Ours | State |
 | --- | --- | --- | --- |
 | The first task cannot be created | goes on, and the camera stays dark without a sign | lamp blinks 8 until the switch stays off, then power off (`loader_start`, `record_failure`) | written |
-| Core 1 does not arrive at the start | waits forever | after 10 s the lamp blinks 6, or 7 if core 1 has faulted | written |
+| Core 1 does not finish its boot record | waits forever | after 2 s the lamp blinks 5 (`record_failure`) | image |
+| Core 1 does not come to the loaders' meeting | waits forever | after 10 s the lamp blinks 6, or 7 if core 1 has faulted (`loader_start`) | written |
 | A file with that name exists, in any spelling the card's format treats as equal | overwrites it | the create fails and the old file stays (`file_backend`) | written |
 | No picture name is free | finds out after the shot | refuses the shot before it is taken | decided |
 | A save is cancelled while the file machine is idle | deletes the last finished file | deletes only the file the cancelled request created | decided |
@@ -30,12 +31,24 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | --- | --- | --- | --- |
 | A task's queue n is deleted (`0x4d654`) | also clears the settings of event flag n-1, for example task 7's when queue 8 goes and task 40's when queue 41 goes | the flag stays usable (`loader_services`). After the deletes of queues 8 and 41 at the switch-off nothing touched the two flags in the recorded runs | written |
 | A mailbox is created | creates it | halts with panic unit `0x27`. No caller was found | written |
+| The start-up image loader gets no answer | waits forever | after 30 s Task 59 parks and the start does not finish | image |
+| A display register is not ready when a capture is reset | waits forever | goes on after 0.5 s and counts it in the journal (`display_scanout`) | image |
+| The panel does not acknowledge a frame | stock only writes that register | the frame goes to stock's renderer | image |
+| The tick timer stands still in a short delay | waits forever | stops with panic unit `0x25`, line 1000 (PL2a) | image |
 | A log name shorter than 8 characters (`0x42188`) | stores the stack bytes behind it | stores zeros | written |
 | The log is off (`0x41a34`) | copies a record over the header | does nothing | written |
 | An interface table of another version, or no tick at the first wait | hangs later without a sign | stops with a numbered panic (`time_services`, `startup_dispatch`) | image |
 | A task's first delay while another task waits | the delay can end at once | the delay lasts its time (`time_services`) | written |
 | A timer entry that has already run is removed again | disturbs another entry | does nothing (K1) | body |
-| Task creation or deletion for slot 0, a slot above 120, a priority outside 1 to 16 or a size above `0xfffffffc` | returns 0 | returns -18 (KD2) | image |
+| Task creation or deletion for slot 0, a slot above 120, a priority outside 1 to 16 or a size above `0xfffffffc` | returns 0 | returns -18 (KD2; core 1's kernel since KD3a) | image |
+| A cyclic handler with a number outside 1 to 64 is created or deleted | indexes outside its table | create returns -18, delete 0; nothing is written (`rtos_cyclic`) | image |
+| A semaphore with a number outside its table is created or deleted | indexes outside the table | refused as an invalid number (`rtos_semaphore`) | image |
+| A task waits for a held kernel lock | the lock word holds 1 | it holds the waiter's return address (core 1 since KD3b) | image |
+| A nested interrupt or a task switch ends | the status word's abort mask stays as it is | the exit clears it (`rtos_scheduler`; the interrupt exit with KD4c) | image; KD4c written |
+| An interrupt line with a negative number | addresses outside table and controller | returns -1 (`rtos_irq_control`) | image |
+| The interrupt mask is restored with I and F moving in opposite directions | one write | up to two; the end state is equal (`rtos_irq_control`) | image |
+| A fast interrupt arrives | pushes on its own stack | takes the lamp code's stack first (KD4c) | written |
+| Core 1's vectors cannot be switched | the call for it stops forever | the journal says "core 1 not switched" and the camera goes on (KD4c) | written |
 | A clock number above 9, or an AV user above 1 | writes past its tables | returns -30 (`clocks`) | written |
 | Message `0x3d00`: a start with 12 or more history slots | writes past the planes | writes only the planes (`frame_measurement`). Recorded value: 2 | written |
 | Message `0x3d00`: more than 10 selected areas | reads past the table | uses 10 | written |
@@ -51,3 +64,5 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | A write to internal memory: settings header, calendar, calibration | writes it | refused. The admitted keys are listed with the guards |
 | The built-in flash's capacitor | charges when the camera starts | the charge is refused |
 | A fault on either core | reaction depends on the place | both cores stop and the lamp or USB reports it |
+| A core waits longer than about 2 s for a kernel lock | waits without a sign | goes on waiting; the lamp names the lock and its holder |
+| Core 1 has no tick for about 2 s | no sign | the lamp says "core 1 stopped" (KD3a) |
