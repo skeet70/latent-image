@@ -127,6 +127,8 @@ impl Machine {
         }
         // ldr r1, [pc, #20]; str r0, [r1]; ldr r1, [pc, #16]; ldm r1, {r0, r1, r2}; str r2, [r1]; bx lr
         stock.write_words(WAIT, &[0xe59f_1014, 0xe581_0000, 0xe59f_1010, 0xe891_0007, 0xe581_2000, BX_LR, 0, WAITED, IN_WAIT]);
+        // Step::MayStart, for a give-back that reads its step from address 8, its number.
+        stock.write_words(8, &[7]);
         stock.write_words(CODE, code);
         stock.write_words(Entry::Tail.address(), &[BX_LR]);
         // push {r4-r11, lr}; ldr lr, [pc, #20]; ldm lr, {r0-r12}; bl tick; ldr lr, [pc, #12]; add lr, lr, #64; stm lr, {r0-r12};
@@ -548,7 +550,7 @@ fn tick_stack(memory: &[u8], code: &[u32]) -> Result<u32, String> {
 }
 
 /// The words whose loss no row notices, each with its reason. A new link needs a new list.
-const UNNOTICED: [(u32, u32, &str); 26] = [
+const UNNOTICED: [(u32, u32, &str); 25] = [
     (0xb2_7228, 0xe28d_b008, FRAME_POINTER),
     (0xb2_7268, 0xe1a0_b00d, FRAME_POINTER),
     (0xb2_7288, 0xf57f_f04f, BARRIER),
@@ -563,7 +565,6 @@ const UNNOTICED: [(u32, u32, &str); 26] = [
     (0xb2_7490, 0xe28d_0004, STATE_STANDS),
     (0xb2_7494, 0xe3a0_1008, "r1 is 8 already, by the compare at 0xb27384"),
     (0xb2_749c, 0xea00_001a, "falls into the compare of r1 with 2: the call at 0xb27498 leaves 0 or 4"),
-    (0xb2_7564, 0xe1a0_000d, "r0 stays 8, and the word at address 8 of this memory selects the same last step"),
     (0xb2_757c, 0xe354_0000, NO_SLOT),
     (0xb2_7580, 0x0a00_0005, NO_SLOT),
     (0xb2_7594, 0xe3a0_0000, "r0 is 0 already: stock's free answers 0 for a handle it knows"),
