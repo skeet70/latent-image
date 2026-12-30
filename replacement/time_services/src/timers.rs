@@ -1,16 +1,14 @@
 #![forbid(unsafe_code)]
 
-use core::cell::Cell;
 use core::num::NonZeroU32;
+use crate::word::Word;
 
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Milliseconds(pub u32);
 impl Milliseconds {
-    fn ticks(self) -> u32 {
-        let scaled = u64::from(self.0) * 2;
-        ((scaled + 4) / 5).max(1) as u32
-    }
+    /// Timer interrupts, 2.5 ms each, rounded up.
+    fn ticks(self) -> u32 { (self.0 / 5 * 2 + (self.0 % 5 * 2).div_ceil(5)).max(1) }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -48,96 +46,109 @@ impl Error {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Slot<C: Copy> {
-    Free,
-    Claimed,
-    Active { next: u32, reload: u32, repeat: Repeat, callback: Option<C> },
+/// A callback as the word a slot stores.
+pub trait CallbackWord: Copy {
+    fn word(self) -> NonZeroU32;
+    fn from_word(word: NonZeroU32) -> Self;
 }
 
-pub trait TimerPorts<C: Copy> {
+const FREE: u32 = 0;
+const ACTIVE: u32 = 1;
+const CLAIMED: u32 = 2;
+const PERIODIC: u32 = 1;
+
+/// Stock's slot layout.
+#[repr(C)]
+struct Slot { state: Word, next: Word, reload: Word, repeat: Word, callback: Word }
+impl Slot {
+    const fn new() -> Self {
+        Self { state: Word::new(FREE), next: Word::new(0), reload: Word::new(0), repeat: Word::new(0), callback: Word::new(0) }
+    }
+}
+
+pub trait TimerPorts<C: CallbackWord> {
     fn allocate(&mut self, slot: SlotIndex) -> Result<TimerHandle, Error>;
     fn resolve(&mut self, timer: HandleWord) -> Result<SlotIndex, Error>;
     fn release(&mut self, slot: SlotIndex);
     fn invoke(&mut self, callback: C);
 }
 
-pub struct Timers<C: Copy> {
-    initialized: Cell<bool>,
-    slots: [Cell<Slot<C>>; 32],
+/// `start`, `cancel`, `set_reload` and `shutdown` exclude each other in the caller. `tick` makes stock's accesses in
+/// stock's order, and any of them can run between two.
+#[repr(C)]
+pub struct Timers {
+    initialized: Word,
+    slots: [Slot; 32],
 }
-impl<C: Copy> Default for Timers<C> {
+impl Default for Timers {
     fn default() -> Self { Self::new() }
 }
-impl<C: Copy> Timers<C> {
+impl Timers {
     pub const fn new() -> Self {
-        Self { initialized: Cell::new(false), slots: [const { Cell::new(Slot::Free) }; 32] }
+        Self { initialized: Word::new(0), slots: [const { Slot::new() }; 32] }
     }
+
+    pub fn initialized(&self) -> bool { self.initialized.get() != 0 }
 
     pub fn initialize(&self) -> Result<(), Error> {
-        if self.initialized.replace(true) { Err(Error::Uninitialized) } else { Ok(()) }
+        if self.initialized() { return Err(Error::Uninitialized); }
+        self.initialized.set(1);
+        Ok(())
     }
 
-    pub fn start(&self, period: Milliseconds, repeat: Repeat, callback: Option<C>, ports: &mut impl TimerPorts<C>) -> Result<TimerHandle, Error> {
-        if !self.initialized.get() { return Err(Error::Uninitialized); }
-        let index = self.slots.iter().position(|slot| matches!(slot.get(), Slot::Free)).ok_or(Error::Exhausted)?;
-        self.slots[index].set(Slot::Claimed);
+    pub fn start<C: CallbackWord>(&self, period: Milliseconds, repeat: Repeat, callback: Option<C>, ports: &mut impl TimerPorts<C>) -> Result<TimerHandle, Error> {
+        if !self.initialized() { return Err(Error::Uninitialized); }
+        let (index, slot) = self.slots.iter().enumerate().find(|(_, slot)| slot.state.get() == FREE).ok_or(Error::Exhausted)?;
+        slot.state.set(CLAIMED);
         let handle = ports.allocate(SlotIndex(index as u8))?;
         let reload = period.ticks();
-        let next = if period.0 == 0 { 1 } else { reload + 1 };
-        self.slots[index].set(Slot::Active { next, reload, repeat, callback });
+        slot.next.set(if period.0 == 0 { 1 } else { reload + 1 });
+        slot.reload.set(reload);
+        slot.repeat.set(if repeat == Repeat::Periodic { PERIODIC } else { 0 });
+        slot.callback.set(callback.map_or(0, |callback| callback.word().get()));
+        slot.state.set(ACTIVE);
         Ok(handle)
     }
 
-    pub fn cancel(&self, handle: HandleWord, ports: &mut impl TimerPorts<C>) {
+    pub fn cancel<C: CallbackWord>(&self, handle: HandleWord, ports: &mut impl TimerPorts<C>) {
         if let Ok(index) = ports.resolve(handle) {
-            self.slots[usize::from(index.0)].set(Slot::Free);
+            self.slots[usize::from(index.0)].state.set(FREE);
             ports.release(index);
         }
     }
 
-    pub fn set_reload(&self, handle: HandleWord, period: Milliseconds, ports: &mut impl TimerPorts<C>) -> Result<(), Error> {
+    pub fn set_reload<C: CallbackWord>(&self, handle: HandleWord, period: Milliseconds, ports: &mut impl TimerPorts<C>) -> Result<(), Error> {
         let index = ports.resolve(handle)?;
-        let slot = &self.slots[usize::from(index.0)];
-        if let Slot::Active { next, repeat, callback, .. } = slot.get() {
-            slot.set(Slot::Active { next, reload: period.ticks(), repeat, callback });
-        }
+        self.slots[usize::from(index.0)].reload.set(period.ticks());
         Ok(())
     }
 
-    pub fn tick(&self, ports: &mut impl TimerPorts<C>) {
-        if !self.initialized.get() { return; }
+    pub fn tick<C: CallbackWord>(&self, ports: &mut impl TimerPorts<C>) {
+        if !self.initialized() { return; }
         for (index, slot) in self.slots.iter().enumerate() {
-            if let Slot::Active { next, reload, repeat, callback } = slot.get() {
-                let remaining = next.wrapping_sub(1);
-                slot.set(Slot::Active { next: remaining, reload, repeat, callback });
-                if remaining != 0 { continue; }
-                if let Some(callback) = callback { ports.invoke(callback); }
-                // A callback can cancel or replace the timer before this continuation.
-                match slot.get() {
-                    Slot::Active { reload, repeat: Repeat::Periodic, callback, .. } => {
-                        slot.set(Slot::Active { next: reload, reload, repeat: Repeat::Periodic, callback });
-                    }
-                    Slot::Free if repeat == Repeat::Periodic => {}
-                    _ => {
-                        ports.release(SlotIndex(index as u8));
-                        slot.set(Slot::Free);
-                    }
-                }
+            if slot.state.get() != ACTIVE { continue; }
+            slot.next.set(slot.next.get().wrapping_sub(1));
+            if slot.next.get() != 0 { continue; }
+            if let Some(callback) = NonZeroU32::new(slot.callback.get()) { ports.invoke(C::from_word(callback)); }
+            if slot.repeat.get() == PERIODIC {
+                slot.next.set(slot.reload.get());
+            } else {
+                ports.release(SlotIndex(index as u8));
+                slot.state.set(FREE);
             }
         }
     }
 
     /// Releases the slots that hold a handle. A slot whose handle allocation failed stays claimed through
     /// shutdown and the next initialize, as in stock.
-    pub fn shutdown(&self, ports: &mut impl TimerPorts<C>) {
+    pub fn shutdown<C: CallbackWord>(&self, ports: &mut impl TimerPorts<C>) {
         for (index, slot) in self.slots.iter().enumerate() {
-            if let Slot::Active { .. } = slot.get() {
-                slot.set(Slot::Free);
+            if slot.state.get() == ACTIVE {
+                slot.state.set(FREE);
                 ports.release(SlotIndex(index as u8));
             }
         }
-        self.initialized.set(false);
+        self.initialized.set(0);
     }
 }
 
@@ -149,30 +160,26 @@ impl DelayTask {
     }
     pub const fn get(self) -> u8 { self.0 }
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DelayProgress { Idle, Waiting(u32), Complete }
-
+/// Expiries left before each waiting task's delay ends; 0 is no wait.
 pub struct Delays {
-    tasks: [Cell<DelayProgress>; 104],
+    tasks: [Word; 104],
 }
 impl Default for Delays { fn default() -> Self { Self::new() } }
 impl Delays {
-    pub const fn new() -> Self { Self { tasks: [const { Cell::new(DelayProgress::Idle) }; 104] } }
+    pub const fn new() -> Self { Self { tasks: [const { Word::new(0) }; 104] } }
     pub fn begin(&self, task: DelayTask, period: Milliseconds, timer_running: bool) {
         let extra = u32::from(period.0 != 0 && timer_running);
-        self.tasks[usize::from(task.0 - 1)].set(DelayProgress::Waiting(period.ticks() + extra));
+        self.tasks[usize::from(task.0 - 1)].set(period.ticks() + extra);
     }
+    /// A completed task can begin its next delay inside `complete`.
     pub fn tick(&self, mut complete: impl FnMut(DelayTask)) -> bool {
         let mut had_waiter = false;
         for (index, task) in self.tasks.iter().enumerate() {
-            if let DelayProgress::Waiting(remaining) = task.get() {
-                had_waiter = true;
-                let remaining = remaining.saturating_sub(1);
-                if remaining == 0 {
-                    complete(DelayTask(index as u8 + 1));
-                    task.set(DelayProgress::Complete);
-                } else { task.set(DelayProgress::Waiting(remaining)); }
-            }
+            let remaining = task.get();
+            if remaining == 0 { continue; }
+            had_waiter = true;
+            task.set(remaining - 1);
+            if remaining == 1 { complete(DelayTask(index as u8 + 1)); }
         }
         had_waiter
     }
