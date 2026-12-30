@@ -104,14 +104,14 @@ main = do
   let wide = base <> B.replicate (0x1500000 - B.length base) 0
       naming at word = applyChanges wide [Change at 0 word]
   check "a pointer past the entries is found and a declared one passes"
-    ( map (strayPointers unit) [naming 0xaf0000 0x61c40c, naming 0xaf0000 0x61c408] == [[(0xaf0000, 0x61c40c)], []]
+    ( map (strayPointers unit) [naming 0xaf0000 0x61c40c, naming 0xaf0000 0x61c408, naming 0xaf0000 0x61c40e] == [[(0xaf0000, 0x61c40c)], [], []]
       && null (strayPointers unit {unitPointers = [(0xaf0000, 0x61c40c)]} (naming 0xaf0000 0x61c40c)) )
   check "a guard over another stock word is refused" (isLeft (unitHeldStock unit {unitGuarded = [Change 0x61c40c 3 7]} image4 (bootWith 7)))
   check "a branch to itself behind the shared panic's svc is placed" (placeOver [Placed 8 stock (code [1, 2, panicSvc, self])] boot == Right [Change 16 3 panicSvc, Change 20 4 self])
   let startImage4 = B.replicate 0x109800 0
       clearEnd end = E.Elf 0 [section 1 2 0x69cf80 0 4] [] [] (code [end])
       held = startStock (clearEnd 0xaca400) startImage4
-      wordOf base bytes = B.take 4 (B.drop (fromIntegral (base - 0x61c400 :: Word32)) bytes)
+      wordOf at bytes = B.take 4 (B.drop (fromIntegral (at - 0x61c400 :: Word32)) bytes)
   check "a start link whose clear leaves the bank's base is refused" (isLeft (startStock (clearEnd 0xaca404) startImage4))
   check "parent and twin hold the bank's clear length" ([fmap (wordOf 0x69ce18 . side) held | side <- [parentImage4, twinImage4]] == replicate 2 (Right (code [0xe30b2800])))
   check "only the parent holds the wrappers' traps" ([fmap (wordOf 0x657380 . side) held | side <- [parentImage4, twinImage4]] == [Right (code [0xe7f0def0]), Right (code [0])])
