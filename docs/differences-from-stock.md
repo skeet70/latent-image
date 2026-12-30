@@ -22,6 +22,8 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | The sensor's clock is not ready | waits forever, with interrupts masked | after 100 ms the request is taken back and -255 is returned and counted (`clocks`). Stock's sensor code still drops that answer and goes on; once it is owned: no sensor start, one error, no shot | written |
 | Zoomed picture, last move to the photo's edge | up to 88 pixels in one move | stops at the edge; every move is at most 64 | written |
 | Erased pictures on the upload-mark list | taken off the list | the list is not touched. Back on stock it can name pictures that are gone | written |
+| IMAGE SEARCH, or PHOTOBOOK ASSIST with SELECT BY IMAGE SEARCH | searches the pictures | shows stock's "SEARCH ERROR" and returns to the photo (`closed_requests`) | image |
+| WIRELESS TRANSFER, all three rows | connects to a phone | shows stock's "CONNECTION LOST" and returns to the photo (`closed_requests`) | image |
 | HDMI at 480 lines | canvas 640 wide | canvas 720 wide, so no column of our screen is cut | written |
 | A clip reaches its time limit | its own limit | ends at 7,198 s (`movie`) | written |
 | The owner changes a setting | saved in internal memory at power-off | written to the card 2 s later, 10 s for dials (`settings_keeper`) | written |
@@ -44,6 +46,8 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | --- | --- | --- | --- |
 | A task's queue n is deleted (`0x4d654`) | also clears the settings of event flag n-1, for example task 7's when queue 8 goes and task 40's when queue 41 goes | the flag stays usable (`loader_services`). After the deletes of queues 8 and 41 at the switch-off nothing touched the two flags in the recorded runs | written |
 | A mailbox is created | creates it | halts with panic unit `0x27`. No caller was found | written |
+| A picture is erased | the search part is also asked to update its list | that request is refused and counted; the erase itself is unchanged (`closed_requests`) | image |
+| A service command arrives over USB (configuration `+0x80`, 66 to 73) | runs the service function | the settings byte is stored, the function is refused with -255 and counted (`closed_requests`) | image |
 | The kernel refuses a message or a flag signal of the image task's callbacks | loses it without a sign | loses it too, and counts it with the first one's header at `0xbf19f8` (Root) | image |
 | Live view starts or stops (`0x3f26`, `0x3f27`) | sends the message | first marks the shutter's motors as watched for 3 s and keeps the position inputs at `0xbf19b4` (Root) | image |
 | The settings task starts | takes its first message at once | first waits for the settings on the card, 1 s at most (`settings_unit`) | written |
