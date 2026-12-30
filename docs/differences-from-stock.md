@@ -23,6 +23,9 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | Erased pictures on the upload-mark list | taken off the list | the list is not touched. Back on stock it can name pictures that are gone | written |
 | HDMI at 480 lines | canvas 640 wide | canvas 720 wide, so no column of our screen is cut | written |
 | A clip reaches its time limit | its own limit | ends at 7,198 s (`movie`) | written |
+| The owner changes a setting | saved in internal memory at power-off | written to the card 2 s later, 10 s for dials (`settings_keeper`) | written |
+| The camera starts with another card, without one, or with one another camera wrote | keeps his settings | starts with the settings the stock firmware saved last; the screen says that settings are not kept | written |
+| White balance is set to custom | kept | not kept over power-off, until its measured gains have an entry | written |
 | A clip's file time | 22 seconds or more too late, because leap seconds are counted | without leap seconds (`movie`) | written |
 
 ## What only another part of the firmware can notice
@@ -31,6 +34,7 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | --- | --- | --- | --- |
 | A task's queue n is deleted (`0x4d654`) | also clears the settings of event flag n-1, for example task 7's when queue 8 goes and task 40's when queue 41 goes | the flag stays usable (`loader_services`). After the deletes of queues 8 and 41 at the switch-off nothing touched the two flags in the recorded runs | written |
 | A mailbox is created | creates it | halts with panic unit `0x27`. No caller was found | written |
+| The settings task starts | takes its first message at once | first waits for the settings on the card, 1 s at most (`settings_unit`) | written |
 | The start-up image loader gets no answer | waits forever | after 30 s Task 59 parks and the start does not finish | image |
 | A display register is not ready when a capture is reset | waits forever | goes on after 0.5 s and counts it in the journal (`display_scanout`) | image |
 | The panel does not acknowledge a frame | stock only writes that register | the frame goes to stock's renderer | image |
