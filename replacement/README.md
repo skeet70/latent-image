@@ -1034,6 +1034,33 @@ bazel-bin/replacement/hdmi/hdmi-compare-bin private-data/sessions/20261025T05035
 
 `replacement/stock_compare` holds what these comparisons share: stock in Unicorn with recorded device registers, the random input and the command line. `compare.bzl` builds such a program.
 
+## USB
+
+`replacement/usb` (crate `xm1_usb`) is the hardware-free part of the owned USB (#117, #186). A computer can read the camera's memory and copy its files; nothing on its word writes. No image links it yet.
+
+- `port.rs` has the controller's registers and the packet buffer, stock `0xd7ae94` to `0xd7d154`.
+- `descriptors.rs` has the two devices a computer may see: `04cb:ff80` release `5a01` with the memory readback alone, and the camera `04cb:02b6` release `5a02` with the readback beside it.
+- `control.rs` reads a request on the control endpoint, `readback.rs` the areas and the identity.
+- `device.rs` drives cable, bus, control endpoint and transfers. Every wait has a limit; stock waits for a channel to stop without one, `0xd7c13c`.
+- `ptp.rs` has the 13 picture transfer operations that read. Every other operation is refused, among them `0x100f`, which formats the card in stock.
+
+The readback is three vendor requests to the device, `bmRequestType` `0xc0`:
+
+| `bRequest` | `wValue`, `wIndex` | Answer |
+| --- | --- | --- |
+| `0x49` | 0, 0 | 32 bytes: `XM1READ1`, build, longest read, reads answered, refused and aborted, 0 |
+| `0x54` | 0, 0 | the readable areas, start and end of each |
+| `0x4d` | address, low and high half | `wLength` bytes of memory, at most 4096 |
+
+`transport/`'s `read-owned` is the computer's side.
+
+`usb-compare` runs stock's functions in Unicorn and compares register writes, packets and which requests are accepted. The arguments are those of `player-compare`.
+
+```sh
+devenv shell -- host-build build //replacement/usb:all
+bazel-bin/replacement/usb/usb-compare-bin private-data/sessions/20261025T050355Z-read-bulk/ram-00000000-05aa0000.bin 7
+```
+
 ## Clock and power chip
 
 `replacement/clock_chip` (crate `xm1_clock_chip`) is the hardware-free part of the owned clock and power unit (#188). No image links it yet.
