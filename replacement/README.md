@@ -1028,6 +1028,24 @@ devenv shell -- host-build build //replacement/player:all
 bazel-bin/replacement/player/player-compare-bin private-data/sessions/20261025T050355Z-read-bulk/ram-00000000-05aa0000.bin 7 place=20000 passes=10000 frame=5000 complete=3000 single=3000 zoomed=3000 steps=300 histogram=5000 blown=2000
 ```
 
+## HDMI output
+
+`replacement/hdmi` (crate `xm1_hdmi`) is the hardware-free part of the owned HDMI output (#234). No image links it yet.
+
+- `capabilities.rs` chooses the format from the television's capability blocks, stock `0x6d658c`: 1920x1080 interlaced at 60 or 50, otherwise 720x480. Unlike stock it checks checksums and lengths and finds the format list wherever it stands.
+- `output.rs` decides which output is on. One change runs at a time. An unfinished panel list or a missing clock starts no further change.
+- `placement.rs` has the canvas of each format and the place of the interface's 720x480 plane.
+- `transmitter.rs` has the register writes for start, picture and stop, stock `0x6d6b50`, `0x6d6e2c` and `0x6d5df4`, without the sound.
+
+`hdmi-compare` runs stock's functions in Unicorn and compares the format, every register write in its order and the waits between them, from random register contents. Stock's sound writes are removed first: the sample clock at `0xfff76004` to `0xfff76050` and the audio frame. The check `clock` compares the display's clock words of `replacement/display_scanout` for the three formats. The arguments are those of `player-compare`.
+
+```sh
+devenv shell -- host-build build //replacement/hdmi:all
+bazel-bin/replacement/hdmi/hdmi-compare-bin private-data/sessions/20261025T050355Z-read-bulk/ram-00000000-05aa0000.bin 7
+```
+
+`replacement/stock_compare` holds what both comparisons share: stock in Unicorn with recorded device registers, the random input and the command line. `compare.bzl` builds such a program.
+
 ## DCF numbering
 
 `replacement/dcf_numbering` (crate `xm1_dcf_numbering`) owns the image-4 choice and persistence of DCF folder and file numbers for saved images: the prefix mode `0x70f790`, name check `0x70f840`, FRAME NO. apply `0x70faa0`, selected-group numbers `0x70fb68`, next base name `0x70fbfc` (`L:\DCIM\NNN_SSSSS\PPPPFFFF`), numbering after a written file closes `0x71141c`, persisted pair read `0x7159f8` and write `0x715a2c`, folder creation `0x716184` and last-used pair `0x716324`. The contract and the rest of the save path are in [the capture save report](../reports/capture-save-path.md).

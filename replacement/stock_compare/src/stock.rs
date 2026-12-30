@@ -1,12 +1,27 @@
 //! Stock functions in Unicorn, over a copy of the camera's memory.
 
-use std::ffi::{c_char, c_int, c_void, CStr};
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::ffi::{c_char, c_int, c_uint, c_void, CStr};
+use std::rc::Rc;
+
+type ReadDevice = unsafe extern "C" fn(*mut c_void, u64, c_uint, *mut c_void) -> u64;
+type WriteDevice = unsafe extern "C" fn(*mut c_void, u64, c_uint, u64, *mut c_void);
 
 #[link(name = "unicorn")]
 unsafe extern "C" {
     fn uc_open(architecture: c_int, mode: c_int, engine: *mut *mut c_void) -> c_int;
     fn uc_close(engine: *mut c_void) -> c_int;
     fn uc_mem_map(engine: *mut c_void, address: u64, size: usize, permissions: u32) -> c_int;
+    fn uc_mmio_map(
+        engine: *mut c_void,
+        address: u64,
+        size: usize,
+        read: Option<ReadDevice>,
+        read_data: *mut c_void,
+        write: Option<WriteDevice>,
+        write_data: *mut c_void,
+    ) -> c_int;
     fn uc_mem_write(engine: *mut c_void, address: u64, bytes: *const c_void, size: usize) -> c_int;
     fn uc_mem_read(engine: *mut c_void, address: u64, bytes: *mut c_void, size: usize) -> c_int;
     fn uc_reg_write(engine: *mut c_void, register: c_int, value: *const c_void) -> c_int;
@@ -25,9 +40,46 @@ const RETURN: u32 = 0x03ff_fff0;
 const STACK: u32 = 0x701f_0000;
 const MOST_INSTRUCTIONS: usize = 40_000_000;
 
-pub struct Stock(*mut c_void);
+const PAGE: u32 = 0x1000;
 
 pub struct Fault(pub String);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceWrite {
+    pub address: u32,
+    pub value: u32,
+}
+
+/// Registers that keep what is written to them.
+#[derive(Default)]
+struct Devices {
+    registers: BTreeMap<u32, u32>,
+    writes: Vec<DeviceWrite>,
+}
+
+struct DevicePage {
+    base: u32,
+    devices: Rc<RefCell<Devices>>,
+}
+
+pub struct Stock {
+    engine: *mut c_void,
+    devices: Rc<RefCell<Devices>>,
+    pages: Vec<Box<DevicePage>>,
+}
+
+unsafe extern "C" fn read_device(_: *mut c_void, offset: u64, _: c_uint, page: *mut c_void) -> u64 {
+    let page = unsafe { &*page.cast::<DevicePage>() };
+    page.devices.borrow().registers.get(&(page.base + offset as u32)).copied().unwrap_or(0).into()
+}
+
+unsafe extern "C" fn write_device(_: *mut c_void, offset: u64, _: c_uint, value: u64, page: *mut c_void) {
+    let page = unsafe { &*page.cast::<DevicePage>() };
+    let write = DeviceWrite { address: page.base + offset as u32, value: value as u32 };
+    let mut devices = page.devices.borrow_mut();
+    devices.registers.insert(write.address, write.value);
+    devices.writes.push(write);
+}
 
 fn sound(error: c_int) {
     assert_eq!(error, 0, "{}", unsafe { CStr::from_ptr(uc_strerror(error)) }.to_string_lossy());
@@ -37,7 +89,7 @@ impl Stock {
     pub fn new(memory: &[u8]) -> Self {
         let mut engine = std::ptr::null_mut();
         sound(unsafe { uc_open(ARM, 0, &mut engine) });
-        let stock = Self(engine);
+        let stock = Self { engine, devices: Rc::default(), pages: Vec::new() };
         for (address, size) in [(0, 0x0400_0000), (0x4000_0000, 0x0400_0000), (0x7000_0000, 0x0020_0000)] {
             sound(unsafe { uc_mem_map(engine, address, size, 7) });
         }
@@ -45,8 +97,33 @@ impl Stock {
         stock
     }
 
+    /// Every device page has to be here before the first call.
+    pub fn add_devices(&mut self, base: u32) {
+        let page = Box::new(DevicePage { base, devices: self.devices.clone() });
+        let data = (&raw const *page).cast_mut().cast();
+        sound(unsafe { uc_mmio_map(self.engine, base.into(), PAGE as usize, Some(read_device), data, Some(write_device), data) });
+        self.pages.push(page);
+    }
+
+    pub fn set_register(&self, address: u32, value: u32) {
+        self.devices.borrow_mut().registers.insert(address, value);
+    }
+
+    pub fn register(&self, address: u32) -> u32 {
+        self.devices.borrow().registers.get(&address).copied().unwrap_or(0)
+    }
+
+    pub fn take_writes(&self) -> Vec<DeviceWrite> {
+        std::mem::take(&mut self.devices.borrow_mut().writes)
+    }
+
+    /// The function then only stores its first argument at `register`.
+    pub fn log_calls(&self, function: u32, register: u32) {
+        self.write_words(function, &[0xe59f_1004, 0xe581_0000, 0xe12f_ff1e, register]);
+    }
+
     pub fn write(&self, address: u32, bytes: &[u8]) {
-        sound(unsafe { uc_mem_write(self.0, address.into(), bytes.as_ptr().cast(), bytes.len()) });
+        sound(unsafe { uc_mem_write(self.engine, address.into(), bytes.as_ptr().cast(), bytes.len()) });
     }
 
     pub fn write_words(&self, address: u32, words: &[u32]) {
@@ -59,7 +136,7 @@ impl Stock {
 
     pub fn bytes(&self, address: u32, count: usize) -> Vec<u8> {
         let mut bytes = vec![0; count];
-        sound(unsafe { uc_mem_read(self.0, address.into(), bytes.as_mut_ptr().cast(), count) });
+        sound(unsafe { uc_mem_read(self.engine, address.into(), bytes.as_mut_ptr().cast(), count) });
         bytes
     }
 
@@ -82,12 +159,12 @@ impl Stock {
     }
 
     fn set(&self, register: c_int, value: u32) {
-        sound(unsafe { uc_reg_write(self.0, register, (&raw const value).cast()) });
+        sound(unsafe { uc_reg_write(self.engine, register, (&raw const value).cast()) });
     }
 
     fn get(&self, register: c_int) -> u32 {
         let mut value = 0u32;
-        sound(unsafe { uc_reg_read(self.0, register, (&raw mut value).cast()) });
+        sound(unsafe { uc_reg_read(self.engine, register, (&raw mut value).cast()) });
         value
     }
 
@@ -99,7 +176,7 @@ impl Stock {
         self.write_words(STACK, stacked);
         self.set(SP, STACK);
         self.set(LR, RETURN);
-        let error = unsafe { uc_emu_start(self.0, function.into(), RETURN.into(), 0, MOST_INSTRUCTIONS) };
+        let error = unsafe { uc_emu_start(self.engine, function.into(), RETURN.into(), 0, MOST_INSTRUCTIONS) };
         let at = self.get(PC);
         if error != 0 {
             let reason = unsafe { CStr::from_ptr(uc_strerror(error)) }.to_string_lossy();
@@ -114,6 +191,6 @@ impl Stock {
 
 impl Drop for Stock {
     fn drop(&mut self) {
-        unsafe { uc_close(self.0) };
+        unsafe { uc_close(self.engine) };
     }
 }
