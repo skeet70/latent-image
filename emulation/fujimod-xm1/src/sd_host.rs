@@ -333,8 +333,8 @@ pub struct SdHost {
 
 impl SdHost {
     fn new(options: Options, contacts: Box<dyn InputPins>, gpio: NodeName) -> Result<Self, String> {
-        if options.transfer_ticks == 0 || options.rca == 0 || options.ram_bytes == 0 || options.max_dirty_sectors > 65536 {
-            return Err("SD host requires a positive latency, RCA and DRAM extent and at most 65536 dirty sectors".into());
+        if options.transfer_ticks == 0 || options.rca == 0 || options.ram_bytes == 0 || options.max_dirty_sectors > MAX_CARD_SECTORS_HELD {
+            return Err(format!("SD host requires a positive latency, RCA and DRAM extent and at most {MAX_CARD_SECTORS_HELD} dirty sectors"));
         }
         options.detect.validate()?;
         options.protect.validate()?;
@@ -667,7 +667,7 @@ impl SdHost {
                 if let Data::Sectors { first, count, write: true } = request.data {
                     self.card
                         .reserve_write(first, count)
-                        .map_err(|_| "SD PIO write exceeds reserved sparse dirty-sector bound".to_owned())?;
+                        .map_err(|_| self.full())?;
                 }
             } else {
                 self.validate_dma(address, quantity)?;
@@ -696,13 +696,18 @@ impl SdHost {
         Ok(())
     }
 
+    fn full(&self) -> String {
+        format!("the card's writes exceed max_dirty_sectors, {} nonzero sectors with the image's own; the run document can raise it to {MAX_CARD_SECTORS_HELD}",
+            self.options.max_dirty_sectors)
+    }
+
     /// Refuses a whole SDMA write whose sectors would exceed the dirty-sector bound.
     fn preflight_write(&self, first: u32, source: &[u8]) -> Result<(), String> {
         let count = (source.len() / SECTOR) as u32;
         let inside = self.card.nonzero_sectors().filter(|(lba, _)| (first..first + count).contains(lba)).count();
         let written = source.chunks(SECTOR).filter(|block| block.iter().any(|b| *b != 0)).count();
         if self.card.dirty_sectors() - inside + written > self.options.max_dirty_sectors {
-            return Err("SD sparse dirty-sector bound exceeded".into());
+            return Err(self.full());
         }
         Ok(())
     }
@@ -1157,6 +1162,9 @@ pub enum Backing {
     /// (`immutable_backing=True`).
     Complete,
 }
+
+/// The largest `max_dirty_sectors`, 1 GiB of nonzero sectors.
+const MAX_CARD_SECTORS_HELD: usize = 1 << 21;
 
 const COMPLETE_BACKING_BYTES: u64 = 128 << 20;
 
@@ -1763,6 +1771,21 @@ mod tests {
         file.set_len(COMPLETE_BACKING_BYTES + SECTOR as u64).unwrap();
         assert!(load_image(&path, 0x40_0000, 4, Backing::Complete).is_err());
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_write_past_the_cards_limit_stops_and_names_the_limit() {
+        let mut rig = Rig::selected();
+        rig.host.options.max_dirty_sectors = 1;
+        rig.board.ram[0x1000] = 1;
+        rig.board.ram[0x1200] = 1;
+        rig.write(0, 4, 0x4000_1000).unwrap();
+        rig.write(4, 2, 512).unwrap();
+        rig.write(6, 2, 2).unwrap();
+        rig.write(8, 4, 9).unwrap();
+        let error = rig.write(12, 4, 0x193a_0027).unwrap_err();
+        assert!(error.contains("max_dirty_sectors, 1 "), "{error}");
+        assert_eq!(rig.host.card.dirty_sectors(), 0);
     }
 
     #[test]

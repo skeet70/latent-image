@@ -2868,6 +2868,8 @@ Set the top-level run-document field `"second_filter_scenario": "second-filter-s
 
 On the `s1-s2` route, select `--capture-second-filter-save-observation --windows 1` with the digest-bound run document. The sites include the copied still request, geometry subscriber registration, selected source and geometry stores, and DCF, EXIF and file-machine entries. Before a composed capture, pass `--composed-elf ELF --composed-publications JSON` with the staged DAT to verify the published rows and modal source in the booted guest. The contact sequence and observation budget are unchanged. The bridge's `emulator-session.json` and host `result.json` report `second_filter_scenario`, including the scenario name, scope and all admitted writes in arrival order. `fujimod-xm1-ram-push --compare-second-filter STOCK_RECEIPT OWNED_RECEIPT` requires both roles to exercise the same scenario and issue identical admitted-write sequences. A mismatch is a capture-path difference before save comparison.
 
+`"second-filter-save-software-v2"` adds the still processor's result (#139). After the filter store it admits stock's START, `0x01000001` to `0xfff40004` from CPU0 PC `0x006747dc`, when the programmed output is 4896x3264 with rows of 9,984 bytes. After 1,000 board ticks it writes a declared picture to the programmed address, sets status bit 0 and raises interrupt 61. The picture, the delay and the status are choices of the scenario. Each START needs its own filter store, so a run may hold several shots, and each shot gets another picture. Every other filter store and a START that differs stop the run with an error that names v2; the STARTs the still processor model already handles go to it unchanged. The receipt lists each START with its eight programmed words and the digest of the picture as read back.
+
 Use the SourceBit0 capture document with only the scenario field added. With the built launchers and readback SDK selected, run:
 
 ```sh
@@ -2890,6 +2892,17 @@ The recipe uses the default card, DAT, NAND and boot ROM fixture paths.
 Image content and capture timing are scenario-defined. Use this scenario only to qualify differential software behaviour of DCF writing, EXIF writers and the save file machine, not to establish second-filter behaviour, valid image output or device acceptance. `E-SECOND-FILTER-SAVE-SCENARIO-ADMISSION-150` records strict-bus tests and host-only comparison controls.
 
 The stock capture admits the scenario store and stops at the still-processor START write of `0x01000001` to `0xfff40004` from PC `0x006747dc`. START is a separate guest programming write and stays refused. The route reaches DCF lookup entries but not the DCF write entries, EXIF writers or save file machine. The [stock frontier record](../replacement/README.md#second-filter-save-scenario) gives the observed boundary and run identity (`E-SECOND-FILTER-SAVE-SCENARIO-STOCK-150`).
+
+### Native card runs
+
+`fujimod-xm1-ram-push observe-native-run RUN ROM DAT COMMITTED_NAND CARD FFBOOT_BYTES SAMPLES OUTPUT` boots a card from ROM and runs the plan `SAMPLES`. Besides `until_after_vector_ticks` and `samples` a plan may hold:
+
+- `last_photo`, `{"folder": 963, "file": 3095}`: the number pair in the clock chip's settings header, with its checksum, in place of the run document's (folder 116, file 6086).
+- `card_from`: the output directory of an earlier run on the same card image. The card starts with that run's changes.
+
+An action is `{"key": KEY}`, `"play"`, `{"shutter": "half"}` (`"full"`, `"released"`), `"trace-posts"`, `"shoot-without-lens"`, `{"image-quality": "fine"}` (`"normal"`, `"fine-raw"`, `"normal-raw"`, `"raw"`, through the shooting menu), `{"television-in": {"set": "interlaced-60"}}` with a set of `televisions.json`, `"television-out"`, `"attach"`, `{"usb-read": [ADDRESS, COUNT]}` or `{"power-off": {"budget_instructions": N}}`.
+
+However the run ends, `card-changes.json` lists the card's changed sectors against the digest of `CARD`, and `card-changes.bin` holds their bytes. `fujimod-xm1-ram-push apply-card-changes IMAGE DIRECTORY` writes them into a copy of `CARD`. The run document's `max_dirty_sectors` limits the nonzero sectors held, those of `CARD` included; it may be up to 2,097,152 (1 GiB), and a write past it stops the run.
 
 ### Trajectory variants on FujiMod
 
