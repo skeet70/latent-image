@@ -2,7 +2,7 @@
 #![no_std]
 
 use core::{panic::PanicInfo, ptr::{read_volatile, write}};
-use xm1_develop_settings::{record::{LightRow, Record, StockData}, settings::*, shot::*};
+use xm1_develop_settings::{faces::*, record::{LightRow, Record, StockData}, settings::*, shot::*};
 
 const CONFIGURATION: u32 = 0x96_ca50;
 const LIGHT_SOURCES: u32 = 0xd7_97a4;
@@ -63,6 +63,27 @@ pub unsafe extern "C" fn xm1_compare_develop_record(words: *const Words, output:
     let Some(record) = record(unsafe { &*words }) else { return 0 };
     unsafe { write(output, record) };
     1
+}
+
+#[repr(C)]
+pub struct FaceWords { film: u32, light: u32, flash: u32, window: u32, detection: u32, found: u32, first_exposure: u32, combined_readout: u32 }
+
+/// Bit 0 for the picture, bit 1 for the RAW file's.
+#[no_mangle]
+pub unsafe extern "C" fn xm1_compare_faces_measured(words: *const FaceWords) -> u32 {
+    let words = unsafe { &*words };
+    let Some(&film) = FilmSimulation::ALL.get(words.film as usize) else { return u32::MAX };
+    let measured = FaceShot {
+        detection: words.detection != 0,
+        found: words.found as u16,
+        first_exposure: words.first_exposure != 0,
+        film,
+        light: LightSource(words.light as u8),
+        flash: FlashLight(words.flash as u8),
+        window: SensorWindow(words.window as u8),
+        combined_readout: words.combined_readout != 0,
+    }.measured(&Camera);
+    u32::from(measured.picture) | u32::from(measured.raw) << 1
 }
 
 extern "C" { fn xm1_no_panic_is_reachable() -> !; }

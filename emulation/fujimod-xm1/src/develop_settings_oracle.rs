@@ -1,5 +1,5 @@
 //! Compares a still picture's development parameters with stock: from the settings and the shot's facts to the record,
-//! and from the record to the expanded coefficients. Stock runs from its capture record, with the codes that its own
+//! from the record to the expanded coefficients, and from the shot to whether its faces are measured. Stock runs from its capture record, with the codes that its own
 //! property tables give for the menu's values.
 use fujimod_emulator_cpu::{Access, Cpu, Hook, HookRange, Model, Run, arm, memory::Backing};
 use fujimod_emulator_cpu_unicorn::Library;
@@ -27,7 +27,9 @@ const COLLECT: u32 = 0xe55918;
 const TEMPLATE: u32 = 0xe543b0;
 const CONFIGURE: u32 = 0xd77a48;
 const EXPAND: u32 = 0xd5da2c;
+const FACES: u32 = 0xd7a9f0;
 const RECORD_ENTRY: &str = "xm1_compare_develop_record";
+const FACES_ENTRY: &str = "xm1_compare_faces_measured";
 const CONFIGURE_ENTRY: &str = "xm1_pipeline_sensor_configure_descriptor";
 const EXPAND_ENTRY: &str = "xm1_pipeline_sensor_submit_descriptor";
 
@@ -97,6 +99,33 @@ impl Case {
     }
 }
 
+/// The words of the owned entry for the faces.
+#[derive(Clone, Copy, Debug, Serialize)]
+#[repr(C)]
+struct FaceCase { film: u32, light: u32, flash: u32, window: u32, detection: u32, found: u32, first_exposure: u32, combined_readout: u32 }
+impl FaceCase {
+    fn words(&self) -> [u32; 8] { unsafe { std::mem::transmute(*self) } }
+}
+
+/// Every light, film, flash, sensor window and readout for a shot that may measure faces, then drawn shots.
+fn face_cases() -> Vec<FaceCase> {
+    let mut cases = Vec::new();
+    for light in 0..70 { for film in 0..7 { for flash in 0..5 { for window in 0..3 { for combined_readout in 0..2 {
+        cases.push(FaceCase { film, light, flash, window, detection: 1, found: 1, first_exposure: 1, combined_readout });
+    } } } } }
+    let mut dice = Dice::new(5);
+    cases.extend((0..4000).map(|_| FaceCase { film: dice.below(7), light: dice.below(256), flash: dice.below(5), window: dice.below(256), detection: dice.below(2), found: dice.below(3) * 0x7fff, first_exposure: dice.below(2), combined_readout: dice.below(2) }));
+    cases
+}
+
+/// The adjustment bytes that permit measuring.
+const PERMISSIONS: [usize; 7] = [0x8300, 0x871f, 0xa63e, 0xa63f, 0xa640, 0xa641, 0xa642];
+/// The update's adjustment image, then the same with other permissions.
+fn face_adjustments(payload: &[u8]) -> Vec<Vec<u8>> {
+    let mut dice = Dice::new(6);
+    (0..9).map(|draw| { let mut bytes = adjustment(payload, 0); if draw != 0 { for key in PERMISSIONS { bytes[key] = dice.below(3) as u8; } } bytes }).collect()
+}
+
 /// Stock's tables of a property's rows: code, a filler, and the value given on.
 #[derive(Clone, Copy)]
 enum Property { Film = 0x77ac30, Color = 0x77a810, Sharpness = 0x778620, Highlight = 0x775e24, Shadow = 0x77643c, NoiseReduction = 0x779f10, Iso = 0x77af48 }
@@ -130,11 +159,11 @@ struct Mutation { address: u32, word: u32 }
 #[derive(Clone, PartialEq, Eq)]
 struct Left { record: Vec<u8>, expanded_record: Vec<u8>, block: Vec<u8>, cache: Vec<u8> }
 
-struct Entries { record: u32, configure: u32, expand: u32 }
+struct Entries { record: u32, faces: u32, configure: u32, expand: u32 }
 impl Images {
     fn entries(&self) -> Result<Entries> {
         let find = |name: &str| self.owned.iter().find_map(|unit| unit.symbols.get(name)).copied().ok_or_else(|| format!("no {name}"));
-        Ok(Entries { record: find(RECORD_ENTRY)?, configure: find(CONFIGURE_ENTRY)?, expand: find(EXPAND_ENTRY)? })
+        Ok(Entries { record: find(RECORD_ENTRY)?, faces: find(FACES_ENTRY)?, configure: find(CONFIGURE_ENTRY)?, expand: find(EXPAND_ENTRY)? })
     }
 }
 
@@ -253,6 +282,24 @@ impl Guest {
         word(0x1b74 + 0x1c + 0x2c, case.largest_face << 16);
         self.bytes(CAPTURE, &capture)?;
         Ok(if case.filtered == 1 { 14 } else { 8 })
+    }
+
+    /// Bit 0 for the picture, bit 1 for the RAW file's.
+    fn faces(&self, entries: &Entries, case: &FaceCase, noise: &mut Dice) -> Result<u32> {
+        if self.role == Role::Owned { self.put(WORDS, &case.words())?; return self.call(entries.faces, &[WORDS]); }
+        let film = self.given(Property::Film, case.film)?;
+        let readout = noise.word() & !0x3000 | if case.combined_readout == 1 { 0x3000 } else { noise.below(3) << 12 };
+        let mode = 0x21 + noise.below(4);
+        let mut measured = 0;
+        for (bit, light) in [case.light, 0].into_iter().enumerate() {
+            self.put(PACKET, &[2 - case.first_exposure | case.found << 16, noise.word(), mode, 0, noise.word(), light, case.flash, film, noise.word(), readout, case.detection, [1, 2, 0][case.window.min(2) as usize]])?;
+            self.call(FACES, &[PACKET, RECORD])?;
+            let answer = self.take(RECORD, 12)?;
+            let answer: Vec<u32> = answer.chunks_exact(4).map(|word| u32::from_le_bytes(word.try_into().unwrap())).collect();
+            if answer[0] != answer[2] || answer[1] != 0 { return Err(format!("{FACES:#x} answers {answer:?}")); }
+            measured |= answer[0] << bit;
+        }
+        Ok(measured)
     }
 
     fn develop(&self, entries: &Entries, case: &Case, noise: &mut Dice) -> Result<Left> { self.develop_from(entries, case, noise, None) }
@@ -478,6 +525,8 @@ fn product(images: &Images, entries: &Entries, adjustment: &[u8]) -> Result<(u64
 struct Report {
     develop: String, compare: String, recordings: Vec<Recorded>,
     groups: Vec<(&'static str, usize)>, combinations: u64, differences: Vec<Difference>,
+    /// How often stock answered none, the picture alone, the RAW file alone and both.
+    face_answers: [usize; 4], face_differences: Vec<(FaceCase, u32, u32)>,
     distinct_records: usize, distinct_blocks: usize,
     faults: usize, missed: Vec<(Fault, Mutation)>, unexecuted: Vec<u32>,
     stores: [Vec<(u32, u32)>; 2], tables: [Vec<(u32, u32)>; 2], unlisted: Vec<(u32, u32)>, adjustment_read: [Vec<(u32, u32)>; 2], passed: bool,
@@ -532,6 +581,16 @@ fn report() -> Result<bool> {
 
     let combinations = if differences.is_empty() { let (done, found) = product(&images, &entries, &shown[0].adjustment)?; differences.extend(found); done } else { 0 };
 
+    let (cases, adjustments) = (face_cases(), face_adjustments(&payload));
+    let mut noise = Dice::new(78);
+    let mut measured = [Vec::new(), Vec::new()];
+    for (guest, answers) in observed.iter().zip(&mut measured) {
+        for adjustment in &adjustments { guest.adjust(adjustment)?; for case in &cases { answers.push(guest.faces(&entries, case, &mut noise)?); } }
+    }
+    let [measured, owned] = measured;
+    let face_differences: Vec<_> = (0..measured.len()).filter(|&at| measured[at] != owned[at]).take(20).map(|at| (cases[at % cases.len()], measured[at], owned[at])).collect();
+    let face_answers = [0, 1, 2, 3].map(|answer| measured.iter().filter(|given| **given == answer).count());
+
     let executed = &unsafe { &*observed[1].context.seen.get() }.executed;
     let code: Vec<(u32, u32)> = images.owned.iter().flat_map(|unit| &unit.sections)
         .flat_map(|(base, bytes)| bytes.chunks_exact(4).enumerate().map(move |(index, word)| (base + 4 * index as u32, u32::from_le_bytes(word.try_into().unwrap())))).collect();
@@ -539,10 +598,10 @@ fn report() -> Result<bool> {
     let unexecuted = code.iter().filter(|(address, word)| compared.iter().any(|(base, bytes)| (*base..base + bytes.len() as u32).contains(address)) && !executed.contains(address) && fault(*word).is_some()).map(|(address, _)| *address).collect();
     let each = |part: &dyn Fn(&Seen) -> Vec<(u32, u32)>| [0, 1].map(|index: usize| part(unsafe { &*observed[index].context.seen.get() }));
     let bytes = |stores: &BTreeSet<(u32, u32)>| stores.iter().flat_map(|(from, to)| *from..*to).collect::<BTreeSet<_>>();
-    let passed = unlisted.is_empty() && differences.is_empty() && recordings.iter().all(|recorded| recorded.stock.is_empty() && recorded.owned.is_empty());
+    let passed = unlisted.is_empty() && differences.is_empty() && face_differences.is_empty() && recordings.iter().all(|recorded| recorded.stock.is_empty() && recorded.owned.is_empty());
     let mut report = Report {
         develop: sha256(&develop), compare: sha256(&compare), recordings,
-        groups: shown.iter().map(|group| (group.name, group.cases.len())).collect(), combinations, differences, distinct_records, distinct_blocks,
+        groups: shown.iter().map(|group| (group.name, group.cases.len())).collect(), combinations, differences, face_answers, face_differences, distinct_records, distinct_blocks,
         faults: 0, missed: Vec::new(), unexecuted, stores: each(&|seen| ranges(&bytes(&seen.written))), tables: each(&|seen| ranges(&seen.read)), unlisted, adjustment_read: each(&|seen| ranges(&seen.settings)), passed,
     };
     let save = |report: &Report| -> Result<()> { write(output, &serde_json::to_vec_pretty(report).map_err(|error| error.to_string())?) };
@@ -553,6 +612,8 @@ fn report() -> Result<bool> {
         let Ok(guest) = Guest::open(&images, Role::Owned, Some(mutation), false) else { return false };
         let mut same = true;
         each_group(&guest, &entries, &shown, FAULT_STRIDE, &mut |index, _, left| { same = left.is_ok_and(|left| left == expected[index]); same }).is_ok() && same
+            && adjustments.iter().enumerate().all(|(place, adjustment)| guest.adjust(adjustment).is_ok() && cases.iter().enumerate().step_by(FAULT_STRIDE)
+                .all(|(at, case)| guest.faces(&entries, case, &mut Dice::new(0)) == Ok(measured[place * cases.len() + at])))
     };
     let next = AtomicU64::new(0);
     report.faults = trials.len();

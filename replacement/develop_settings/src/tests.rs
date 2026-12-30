@@ -1,4 +1,4 @@
-use crate::{record::{LightRow, Record, StockData}, settings::*, shot::*};
+use crate::{faces::*, record::{LightRow, Record, StockData}, settings::*, shot::*};
 
 struct Camera;
 impl StockData for Camera {
@@ -7,6 +7,7 @@ impl StockData for Camera {
             0xa910..=0xa921 => (500 + 100 * ((key as u16 - 0xa910) / 2)).to_le_bytes()[(key & 1) as usize],
             0xa922 => 5,
             0x3e_3d40..=0x3e_3d4d => 10 * (key - 0x3e_3d40 + 1) as u8,
+            0xa63e => 1,
             _ => 0,
         }
     }
@@ -91,4 +92,25 @@ fn a_light_source_without_a_row_is_in_the_first_group() {
 fn a_smaller_picture_has_more_quarters_of_reduction_up_to_forty() {
     let quarters = [0, 1023, 1024, 6144, 40 * 1024, u32::MAX].map(|ratio| Record::new(&PICTURE, &SHOT, &Pass { reduction: Reduction(ratio), ..PASS }, &Camera).reduction_quarters);
     assert_eq!(quarters, [0, 0, 1, 6, 40, 40]);
+}
+
+const FACE: FaceShot = FaceShot { detection: true, found: 1, first_exposure: true, film: FilmSimulation::Provia, light: LightSource(0), flash: FlashLight::NONE, window: SensorWindow(2), combined_readout: false };
+
+#[test]
+fn a_raw_file_measures_faces_in_light_that_hides_skin() {
+    assert_eq!(FACE.measured(&Camera), Measured { picture: true, raw: true });
+    assert_eq!(FaceShot { light: LightSource(5), ..FACE }.measured(&Camera), Measured { picture: false, raw: true });
+}
+
+#[test]
+fn no_face_is_measured_that_was_not_found_or_asked_for() {
+    for shot in [FaceShot { detection: false, ..FACE }, FaceShot { found: 0, ..FACE }, FaceShot { first_exposure: false, ..FACE }] {
+        assert_eq!(shot.measured(&Camera), Measured { picture: false, raw: false });
+    }
+}
+
+#[test]
+fn a_flash_and_a_film_have_their_own_permission() {
+    assert!(!FaceShot { flash: FlashLight(2), ..FACE }.measured(&Camera).raw);
+    assert!(!FaceShot { film: FilmSimulation::Velvia, ..FACE }.measured(&Camera).raw);
 }

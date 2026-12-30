@@ -34,7 +34,7 @@ xm1_rust_elf(
     rust_staticlib = ":compare-rust",
     entry = "xm1_compare_develop_record",
     link_script = "compare.ld",
-    extra_ldflags = ["-Wl,--gc-sections"],
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--undefined=xm1_compare_faces_measured"],
 )
 
 rust_source_boundary_test(
