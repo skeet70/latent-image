@@ -4462,6 +4462,22 @@ mod tests {
     }
 
     #[test]
+    fn a_traced_message_is_as_long_as_its_header_says() {
+        let read = |size: u32, most: u32| {
+            let mut server = server(&[0xe3a0100c, 0xeafffffe, 0, 0, 0x2c2b3c0c, size, 0x11111111, 0x22222222]);
+            server.handle(request(json!({"command": "trace-sites", "sites": {"0x00000004": "loop"},
+                "reads": {"0x00000004": [{"message": 1, "offset": 4, "most": most}]}}))).unwrap();
+            assert_eq!(server.bridge.machine.run(20), RunOutcome::Completed);
+            let hits = server.handle(request(json!({"command": "trace-hits", "from": 0}))).unwrap().unwrap();
+            hits["hits"][0]["stack_memory"][0]["bytes"].as_str().unwrap().to_owned()
+        };
+        assert_eq!(read(4, 248), "0c3c2b2c0400000011111111");
+        assert_eq!(read(8, 248), "0c3c2b2c080000001111111122222222");
+        assert_eq!(read(0, 248), "0c3c2b2c00000000");
+        assert_eq!(read(u32::MAX, 12), "0c3c2b2cffffffff11111111");
+    }
+
+    #[test]
     fn reset_trace_reads_capture_before_and_after_a_guest_store() {
         let mut server = server(&[0xe59f0008, 0xe3a0102a, 0xe5801000, 0xeafffffe, 0x00900000]);
         server.bridge.machine.session.board.write_physical(0x00900000, &[0; 4]).unwrap();

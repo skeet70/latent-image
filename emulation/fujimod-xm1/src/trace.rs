@@ -66,6 +66,9 @@ pub enum SiteRead {
     Stack { sp: i32, bytes: usize },
     /// `bytes` at `register + offset` (r0-r12, 13 for sp), or with `indirect` at the word stored there.
     Register { register: u8, offset: i32, bytes: usize, #[serde(default)] indirect: bool },
+    /// A kernel message at `message + offset`, `message` a register as above: its 8-byte header and the payload whose size
+    /// is the header's second word, together at most `most` bytes.
+    Message { message: u8, offset: i32, most: usize },
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -128,6 +131,12 @@ pub fn parse_site_reads(
                     return Err("a register-relative trace read requires r0-r12 or sp and 1..4096 bytes".to_owned());
                 }
                 Ok(SiteRead::Register { register, offset, bytes, indirect })
+            }
+            SiteRead::Message { message, offset, most } => {
+                if message > 13 || !(8..=4096).contains(&most) {
+                    return Err("a message trace read requires r0-r12 or sp and 8..4096 bytes".to_owned());
+                }
+                Ok(SiteRead::Message { message, offset, most })
             }
         }).collect::<Result<Vec<_>, String>>()?;
         Ok((address, ranges))
@@ -2017,6 +2026,15 @@ impl TraceSites {
                             }
                             (address as u64, bytes)
                         }
+                        SiteRead::Message { message, offset, most } => {
+                            let address = i64::from(register(session, *core, arm::Register::R(message))?) + i64::from(offset);
+                            if address < 0 || address + most as i64 > 1i64 << 32 {
+                                return Err("message trace read exceeds the guest address space".into());
+                            }
+                            let mut size = [0; 4];
+                            session.board.read_physical(address as u64 + 4, &mut size)?;
+                            (address as u64, most.min((u32::from_le_bytes(size) as usize).saturating_add(8)))
+                        }
                     };
                     let mut bytes = vec![0; count];
                     session.board.read_physical(resolved, &mut bytes)?;
@@ -2027,7 +2045,7 @@ impl TraceSites {
                             kind: StackReadKind::Sp, sp: Some(sp), register: None, offset: None,
                             address: format!("{resolved:#x}"), bytes,
                         }),
-                        SiteRead::Register { register, offset, .. } => stack_memory.push(StackRead {
+                        SiteRead::Register { register, offset, .. } | SiteRead::Message { message: register, offset, .. } => stack_memory.push(StackRead {
                             kind: StackReadKind::Register, sp: None, register: Some(register), offset: Some(offset),
                             address: format!("{resolved:#x}"), bytes,
                         }),
