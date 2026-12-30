@@ -18,6 +18,7 @@ import Data.Word (Word32)
 import Emulation.NativeObservation
 import Emulation.OwnedCase
 import FujiAF.JSON (encodeCanonical)
+import Numeric (showHex)
 import System.Directory (createDirectoryIfMissing)
 import System.Environment (getArgs)
 import System.Exit (die, exitFailure)
@@ -87,7 +88,7 @@ spec images label row =
                  , mkRegion (RegionId "shot-state") (ga 0x016f83ac) 4 ReadOnly (le [0])
                  , mkRegion (RegionId "vector-frame") (ga vectorFrame) 0x40 ReadOnly (B.replicate 0x3c 0 <> le [0x00721b10])
                  , mkRegion (RegionId "lamp-stacks") (ga 0xb29c00) 0x400 ReadWrite (B.replicate 0x400 0) ] ]
-    , caseFunctions = if stock then [(ga 0x1de8, 0x1e4c - 0x1de8)] else [(ga 0xb27800, fromIntegral (B.length (body images))), (ga 0xb28600, 0x200)]
+    , caseFunctions = if stock then [(ga 0x1de8, 0x1e4c - 0x1de8)] else [(ga 0xb27800, fromIntegral (B.length (body images))), (ga 0xb28614, 0x1ec)] ++ [(ga at, 4) | at <- [0xb28600, 0xb28604 .. 0xb28610]]
     , caseInitial = initial
     , caseExpectedStatus = if switches row then InstructionBudget else Returned
     , caseExpectedRegisters = [(R4, value) | (R4, value) <- initial]
@@ -134,8 +135,8 @@ withoutLamp (at, value)
 
 idleStores :: [(Word32, Word32)]
 idleStores =
-  [ (0xfff89040, 0x00060000), (0xfff8904c, 0x003c0000), (0xfff890c0, 0x00b00000), (0xfff890cc, 0xcf000000), (0xfff891c0, 0x00330000)
-  , (0xfff891cc, 0x0f0f0000), (0xfff89080, 0x80000000), (0xfff89080, 0x40000000), (0xfff89080, 0x08000000) ]
+  [ (0xfff89040, 0x00070000), (0xfff8904c, 0x003f0000), (0xfff890c0, 0x00b00000), (0xfff890cc, 0xcf000000), (0xfff891c0, 0x003b0000)
+  , (0xfff891cc, 0x0fcf0000), (0xfff89080, 0x80000000), (0xfff89080, 0x40000000), (0xfff89080, 0x08000000) ]
 
 checks :: [(Word32, Word32)] -> Row -> NativeObservation -> [String]
 checks stock row subject
@@ -145,13 +146,17 @@ checks stock row subject
         ++ ["r1" | rowEntry row == Fault, registerValue subject R1 /= vectorFrame]
         ++ ["sp" | registerValue subject Sp /= stackTop] ++ ["the interrupt mask" | registerValue subject Cpsr .&. 0xff /= 0x13]
   | otherwise =
-      ["the outputs, the ports or the hold differ from stock's" | not (wanted `isPrefixOf` stores)]
+      ["the outputs, the ports or the hold differ from stock's: " ++ difference | not (wanted `isPrefixOf` stores)]
         ++ ["the timers do not follow the hold" | take 1 (drop (length wanted) stores) /= [(0xfffa9000, 0x0fff0000)]]
         ++ ["the cleaning drive" | any ((== 0xfff10048) . fst) stores /= (3 `elem` map fst (rowArmed row))]
         ++ ["the lamp does not blink" | lampStores subject < 8]
         ++ ["the claim is not core " ++ show core | claim `shiftR` 8 /= core + 1]
   where
     stores = deviceStores subject
+    difference = case [(at, want, got) | (at, want, got) <- zip3 [0 :: Int ..] (map Just wanted) (map Just stores ++ repeat Nothing), want /= got] of
+      (at, want, got) : _ -> "store " ++ show at ++ " " ++ hex want ++ " is " ++ hex got
+      [] -> "none"
+    hex = maybe "missing" (\(at, value) -> showHex at (' ' : showHex value ""))
     wanted = idleStores ++ map withoutLamp stock
     core = if rowEntry row == Core1 then 1 else 0
     claim = readWordAt (fromMaybe B.empty (lookup (RegionId "state") (nativeMemory subject))) 0x14

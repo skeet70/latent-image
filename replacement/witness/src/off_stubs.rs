@@ -11,6 +11,10 @@ use xm1_trace_wire::switch_off_progress as state;
 
 const _: () = assert!(state::ARMED == 0 && state::CLASSES == 5 && state::CLAIM == 0x14);
 
+/// Core 1's limits while a class is armed, in ticks of core 0 and in 10 ms wraps of a wait.
+const LEAF_TICKS: u32 = 5;
+const WAIT_WRAPS: u32 = 6;
+
 /// The cause core 0's tick switches off for, 0 for none.
 #[no_mangle]
 extern "C" fn xm1_off_check() -> u32 {
@@ -25,7 +29,12 @@ extern "C" fn xm1_switch_off(core: u32, cause: u32, detail: u32) -> ! {
     } else {
         bus.load32(TICK_CELL)
     };
-    let running = off::switch_off(bus, core, cause, detail);
+    let running = if cause == Cause::StillPowered as u32 {
+        off::announce(bus);
+        true
+    } else {
+        off::switch_off(bus, core, cause, detail)
+    };
     loop {
         if running {
             off::blink(bus, FORM, core);
@@ -121,6 +130,48 @@ xm1_off_core0_stopped:
     .ltorg
     .popsection
 
+    @ For an image whose core 1 has its own witness: core 0's tick before the watch, with r0 0 on an outermost tick.
+    .pushsection .text.xm1_off_core1, "ax", %progbits
+    .global xm1_off_watched_tick
+    .type xm1_off_watched_tick, %function
+xm1_off_watched_tick:
+    cmp r0, #0
+    beq xm1_off_tick
+    b __off_watch
+
+    @ Core 1's leaf in place of `cmp r2, #200`: r2 the ticks core 0 has stood still. r0 to r3, r12 and lr are free.
+    .global xm1_off_core1_leaf
+    .type xm1_off_core1_leaf, %function
+xm1_off_core1_leaf:
+    cmp r2, #{leaf_ticks}
+    blo 1f
+    mov r0, r2
+    bl xm1_off_core0_stopped
+    mov r2, r0
+1:  cmp r2, #200
+    b __off_leaf_back
+
+    @ The wait loop both cores share, in place of `cmp r12, #200`: r12 the wraps so far, all else live, the lock perhaps held.
+    .global xm1_off_core1_wait
+    .type xm1_off_core1_wait, %function
+xm1_off_core1_wait:
+    cmp r12, #{wait_wraps}
+    bne 1f
+    mrc p14, 0, r12, c2, c0, 0
+    eor r12, r12, #0x4000
+    cmp r12, #3
+    beq 2f
+    ldr r12, =__off_core1_saved
+    stm r12, {{r2, r3, lr}}
+    bl xm1_off_core0_stopped
+    ldr r12, =__off_core1_saved
+    ldm r12, {{r2, r3, lr}}
+2:  mov r12, #{wait_wraps}
+1:  cmp r12, #200
+    b __off_wait_back
+    .ltorg
+    .popsection
+
     .pushsection .text.xm1_off_tails, "ax", %progbits
     .global xm1_off_fault_tail
 xm1_off_fault_tail:
@@ -136,4 +187,6 @@ xm1_off_tick_tail:
     panic = const Cause::Panic as u32,
     test = const Cause::Test as u32,
     stopped = const Cause::Core0Stopped as u32,
+    leaf_ticks = const LEAF_TICKS,
+    wait_wraps = const WAIT_WRAPS,
 );
