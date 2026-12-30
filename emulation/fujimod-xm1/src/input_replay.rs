@@ -956,6 +956,34 @@ fn configured(all: &mut Vec<Scenario>) {
     }
 }
 
+fn restarts(all: &mut Vec<Scenario>) {
+    for (first, second) in [(0, 0), (0, 320), (320, 0)] {
+        let mut pads = Pads::idle();
+        pads.analog[MODE] = first;
+        let mut scenario = Scenario::started(format!("mode dial at {first}, then at {second} for a second start"), pads);
+        scenario.call(STOP, [0; 3]);
+        scenario.pads.analog[MODE] = second;
+        scenario.start();
+        scenario.scans(9);
+        all.push(scenario);
+    }
+    for readings in 1..4 {
+        let mut scenario = Scenario::started(format!("a start after {readings} readings of a new dial position"), Pads::idle());
+        scenario.pads.analog[MAIN_DIAL] = 700;
+        scenario.dials(readings);
+        scenario.call(STOP, [0; 3]);
+        scenario.start();
+        scenario.pads.analog[MAIN_DIAL] = 300;
+        scenario.dials(6);
+        all.push(scenario);
+    }
+    // Stock tests this flag only behind one no row has.
+    let mut scenario = Scenario::started("a flag without a meaning", Pads::idle());
+    scenario.act(Action::Poke { address: KEY_TABLE + 13 * 28 + 4, value: 4 });
+    for held in [true, false] { scenario.pads.set(FN, !held); scenario.scans(3); }
+    all.push(scenario);
+}
+
 fn scenarios() -> Vec<Scenario> {
     let mut all: Vec<Scenario> = (1..=60).map(walk).collect();
     shutter(&mut all);
@@ -963,6 +991,7 @@ fn scenarios() -> Vec<Scenario> {
     remote(&mut all);
     keys(&mut all);
     configured(&mut all);
+    restarts(&mut all);
     all.extend((61..=300).map(walk));
     all
 }
