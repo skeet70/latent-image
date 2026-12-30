@@ -3678,13 +3678,13 @@ instance FromJSON ChangedSpans where
     ChangedSpans <$> mapM (withObject "changed span" (\s -> (\start end digest -> ((start, end), digest)) <$> s .: "start" <*> s .: "end" <*> s .: "owned_sha256")) rows
 
 -- | An image with ROOT1 whose Task 42 runs the Thumb soak. @prefix@ is the pinned Root link's.
-stageRootSoak :: FilePath -> FilePath -> FilePath -> IO ()
-stageRootSoak bootPath sysPath prefix = do
+stageRootSoak :: RootImage.SoakPace -> FilePath -> FilePath -> FilePath -> IO ()
+stageRootSoak pace bootPath sysPath prefix = do
   flat <- H.readRegular 0x1000000 (prefix ++ ".bin")
   H.ensure (sha flat == RootImage.linkDigest) "the link is not the pinned Root image"
   symbols <- H.readRegular 0x1000000 (prefix ++ ".symbols") >>= checked . F.parseSymbols
   let symbol name = (\s -> (F.symbolAddress s, F.symbolSize s)) <$> F.lookupSymbol symbols name
-  stageChangesControl "cold-root-soak-control-sd.json" (RootImage.soakStart symbol flat) bootPath sysPath
+  stageChangesControl "cold-root-soak-control-sd.json" (RootImage.soakStart pace symbol flat) bootPath sysPath
 
 rootControl :: RootImage.Step -> RootImage.Control -> FilePath -> FilePath -> FilePath -> IO ()
 rootControl step = stageColdRootImage step RootImage.RestoringExit . Just
@@ -4070,7 +4070,8 @@ main = getArgs >>= \args -> case args of
     parentBoot parentSys
   ["all-stock", image4, plain, unit, twin] -> writeAllStock image4 plain unit twin
   ["cold-loader", parentBoot, parentSys, prefix] -> stageColdLoader parentBoot parentSys prefix
-  ["cold-root-soak-control", parentBoot, parentSys, prefix] -> stageRootSoak parentBoot parentSys prefix
+  ["cold-root-soak-control", parentBoot, parentSys, prefix] -> stageRootSoak RootImage.AsLinked parentBoot parentSys prefix
+  ["cold-root-soak-control", "past-a-tick", parentBoot, parentSys, prefix] -> stageRootSoak RootImage.PastATick parentBoot parentSys prefix
   ["cold-root-image", "soak", parentBoot, parentSys, prefix] -> stageColdRootImage RootImage.Soak RootImage.RestoringExit Nothing parentBoot parentSys prefix
   ["cold-root-image", "soak-stock-exit-control", parentBoot, parentSys, prefix] -> stageColdRootImage RootImage.Soak RootImage.StockExit Nothing parentBoot parentSys prefix
   ["cold-root-image", "soak-task-panic", parentBoot, parentSys, prefix] -> rootControl RootImage.Soak RootImage.TaskPanic parentBoot parentSys prefix
