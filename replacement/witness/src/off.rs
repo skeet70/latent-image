@@ -300,13 +300,17 @@ pub fn tick<B: Bus>(bus: &mut B, form: &Form) -> Option<Cause> {
     let shot = bus.load32(shutter);
     let watch = bus.load32(reset);
     let motor_a = bus.load32(port(MOTOR_A) + LEVEL);
-    let a = unequal(motor_a, 1);
     let motor_b = bus.load32(port(MOTOR_B) + LEVEL);
-    let b = unequal(motor_b, 4);
+    let command_a = bus.load32(COMMAND_A);
+    let command_b = bus.load32(COMMAND_B);
+    let a = command_a == 1;
+    let b = command_b != 0;
+    let differ = unequal(motor_a, 1) || unequal(motor_b, 4);
     let armed = (shot != 0) as u32;
     let mut runs = bus.load32(STATE + state::RUNS);
-    if shot | watch | runs << 1 != 0 || a || b {
-        log_levels(bus, tick, motor_b << 16 | motor_a & 0xffff);
+    if shot | watch | runs << 1 != 0 || a || b || differ {
+        let commands = command_b << state::LOG_COMMAND_B_SHIFT | (command_a & 3) << state::LOG_COMMAND_A_SHIFT;
+        log_levels(bus, tick, motor_b << 16 | motor_a & 0xffff, commands);
     }
     if runs >> 31 != armed {
         runs = 0;
@@ -314,18 +318,16 @@ pub fn tick<B: Bus>(bus: &mut B, form: &Form) -> Option<Cause> {
     let run_a = if a { ((runs & 0xffff) + 1).min(0x7fff) } else { 0 };
     let run_b = if b { ((runs >> 16 & 0x7fff) + 1).min(0x7fff) } else { 0 };
     bus.store32(STATE + state::RUNS, armed << 31 | run_b << 16 | run_a);
-    if a || b {
+    if a || b || differ {
         let seen = bus.load32(STATE + state::UNEQUAL_TICKS);
         let longest = if armed == 0 { (seen >> 16).max(run_a).max(run_b) } else { seen >> 16 };
-        bus.store32(STATE + state::UNEQUAL_TICKS, longest << 16 | (seen + 1) & 0xffff);
+        bus.store32(STATE + state::UNEQUAL_TICKS, longest << 16 | (seen + differ as u32) & 0xffff);
     }
     if shot | watch != 0 {
         let over = shot_over(bus.load32(SHOT_STATE));
-        if !a && !b {
-            // Stock holds motor A's pins high from the end of a run until it lets go of them.
-            if shot & state::SEEN_BIT != 0 && motor_a & 0x0006 == 0 && over {
-                bus.store32(shutter, 0);
-            }
+        // Stock holds motor A's pins high from the end of a run until it lets go of them.
+        if shot & state::SEEN_BIT != 0 && command_a == 0 && !b && over {
+            bus.store32(shutter, 0);
         }
         if watch & state::ARMED_BIT != 0 && due(watch, tick) {
             if !a && !b {
@@ -336,7 +338,7 @@ pub fn tick<B: Bus>(bus: &mut B, form: &Form) -> Option<Cause> {
                 bus.store32(STATE + state::SWITCH_OFF, seen | state::RESET_LATE_BIT);
             }
         }
-        // A reset arms at every start, and no body has shown yet that the level registers read back.
+        // A reset arms at every start, and its runs are measured first.
         if shot != 0 && run_a.max(run_b) >= state::SHOT_DRIVE_TICKS {
             return Some(Cause::Drive);
         }
@@ -467,6 +469,9 @@ pub fn announce<B: Bus>(bus: &mut B, form: &Form) {
     if begun & state::HELD_BIT != 0 {
         cause |= state::CAUSE_HELD;
     }
+    if begun & state::RESET_LATE_BIT != 0 {
+        cause |= state::CAUSE_RESET_LATE;
+    }
     if form.guard.is_some_and(|guard| bus.load32(guard.last) != 0) {
         cause |= state::CAUSE_REFUSED;
     }
@@ -480,12 +485,11 @@ pub fn announce<B: Bus>(bus: &mut B, form: &Form) {
     bus.dsb();
 }
 
-/// Logs `levels` and stock's last commands when either differs from the last ones.
+/// Logs `levels` and `commands`, stock's last two in their place in an entry, when either differs from the last ones.
 #[inline(never)]
 #[cfg_attr(target_arch = "arm", link_section = ".text.xm1_off_ticks")]
-fn log_levels<B: Bus>(bus: &mut B, tick: u32, levels: u32) {
+fn log_levels<B: Bus>(bus: &mut B, tick: u32, levels: u32, commands: u32) {
     let log = bus.anchor(state::ALIAS | state::LOG);
-    let commands = bus.load32(COMMAND_B) << state::LOG_COMMAND_B_SHIFT | (bus.load32(COMMAND_A) & 3) << state::LOG_COMMAND_A_SHIFT;
     let last = bus.load32(log + state::LOG_COUNT);
     let count = last & 0xffff;
     if count != 0 && last >> state::LOG_COMMAND_A_SHIFT == commands >> state::LOG_COMMAND_A_SHIFT && bus.load32(log + state::LOG_LAST) == levels {

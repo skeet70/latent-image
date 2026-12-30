@@ -906,7 +906,7 @@ pub mod switch_off_progress {
     /// The known outputs have been driven low after that release.
     pub const LOW_BIT: u32 = 1 << 29;
     pub const HELD_BIT: u32 = 1 << 28;
-    /// A reset's word was cleared by time, with a motor's pins still reading unequal.
+    /// A reset's word was cleared by time, with a motor still commanded to run.
     pub const RESET_LATE_BIT: u32 = 1 << 27;
     /// `off::Cause`, and from `FAULTED_SHIFT` a bit per step that faulted.
     pub const CAUSE: u32 = 0x1c;
@@ -917,12 +917,15 @@ pub mod switch_off_progress {
     pub const CAUSE_BEGUN: u32 = 1 << 17;
     /// Also with it: the hold read 1 in this boot. Without this bit the frame's hold word says nothing about a release.
     pub const CAUSE_HELD: u32 = 1 << 18;
+    /// Also with it: `RESET_LATE_BIT`.
+    pub const CAUSE_RESET_LATE: u32 = 1 << 19;
     /// The frame's third word. Before a claim, the tick at which `off::still_powered` began to count, else 0.
     pub const DETAIL: u32 = 0x20;
-    /// Ticks in a row each motor's pins differed, motor A in the low half. Bit 31 says that they count with the shutter armed;
-    /// both start at 0 when that changes.
+    /// Ticks in a row stock's last command let each motor run, motor A in the low half. Bit 31 says that they count with the
+    /// shutter armed; both start at 0 when that changes.
     pub const RUNS: u32 = 0x24;
-    /// All such ticks since the boot in the low half, and above them the longest run with the shutter not armed.
+    /// All ticks since the boot at which a motor's pins differed in the low half, and above them the longest run with the
+    /// shutter not armed.
     pub const UNEQUAL_TICKS: u32 = 0x28;
     /// Five words of pad levels (`off::read_back`).
     pub const READBACK: u32 = 0x2c;
