@@ -369,7 +369,7 @@ main = do
       && contains "\"diagnostic_at_arm\":\"0xa01234\"" value) (text (field "witness" kd1Slot)) == Just True)
   expect "K7a's pages still decode beside KD1's groups"
     (all (\name -> field name kd1Slot /= Nothing) pageFields)
-  -- KD2: every current group in a slot whose keep-first ring holds 52 records, memory as in KD1's slot. K7c entered 31
+  -- KD2: every current group but RT1's in a slot whose keep-first ring holds 52 records, memory as in KD1's slot. K7c entered 31
   -- creates and published 30, the last of them slot 58; the create of slot 59 entered and never returned; one create
   -- met a live record. K9's last call inserted slot 72 at priority 6. K10's last switch left slot 59's record from an
   -- IRQ exit. The IRQ vector's longest wait was 3 wraps on core 1's critical pair; a scheduler acquire reached the lamp
@@ -383,7 +383,8 @@ main = do
         , (0x40b20bf8, 18 `shiftL` 24 .|. 0x2c), (0x40b20bfc, 2 `shiftL` 24 .|. 1 `shiftL` 23 .|. 0x69d048 `div` 4)
         , (0x40adc004, 4), (0x4089f824, 0x40) ]
       kd2Layout keepFirst = kd1Layout { layoutRows = 0xe1c - (64 - keepFirst) * 16 }
-      kd2Table = either error id (buildTable (kd2Layout 52) currentGroups [])
+      kd2Groups = filter ((/= "helper_check") . pageName) currentGroups
+      kd2Table = either error id (buildTable (kd2Layout 52) kd2Groups [])
       slotOf memory' table = capacitySlot 52 7 (0x404 + 672) 2 7 10 [] [] (0, 0, []) (0x32425453 : replicate (0x370 `div` 4 - 1) 0
         ++ sampled ++ [0] ++ concat [span' memory' address bytes | Row address bytes <- tableRows table])
       kd2Memory entered address = fromMaybe (memoryWith kd2Table address) (lookup address (kd2Words entered ++ kd1Words))
@@ -392,7 +393,7 @@ main = do
   expect "KD2's table fits the 672 bytes a 52-record keep-first ring leaves"
     (rowsBudget (kd2Layout 52) (tableRows kd2Table) == (668, 672))
   expect "KD2's table is refused beside a 53-record keep-first ring"
-    (contains "fill 668 bytes" (either id (const "") (buildTable (kd2Layout 53) currentGroups [])))
+    (contains "fill 668 bytes" (either id (const "") (buildTable (kd2Layout 53) kd2Groups [])))
   expect "a create that entered and never returned is named in progress, with the counts and differences"
     (kd2Holds "task_records" ["\"in_progress\":true", "\"creates\":31", "\"last_created_slot\":58", "\"create_live_record\":1", "\"slot\":59"])
   expect "a returned create is not in progress"
@@ -424,8 +425,29 @@ main = do
       in fmap (\value -> contains "\"page\":true" value && contains "\"called\":false" value && contains "\"last_counter\":\"none\"" value)
            (text (field "scheduler" (slotOf neverCalled kd2Table))) == Just True)
   expect "a table without K9's page has no scheduler fields"
-    (let table = either error id (buildTable (kd2Layout 52) [page | page <- currentGroups, pageName page /= "scheduler"] [])
+    (let table = either error id (buildTable (kd2Layout 52) [page | page <- kd2Groups, pageName page /= "scheduler"] [])
       in field "scheduler" (slotOf (memoryWith table) table) == Nothing && field "dispatch" (slotOf (memoryWith table) table) /= Nothing)
   expect "KD1's table has none of the KD2 groups"
     (all (\name -> field name kd1Slot == Nothing) ["task_records", "scheduler", "dispatch"])
+  -- RT1: KD2's table with the runtime-helper check's row appended in place.
+  let rt1Table = either error id (buildTable (kd2Layout 52) currentGroups [])
+      tableWord table at = let offset = fromIntegral (at - layoutTable (kd2Layout 52)) in
+        if offset + 4 > B.length (tableBytes table) then 0 else foldr (\i rest -> rest `shiftL` 8 .|. fromIntegral (B.index (tableBytes table) (offset + i))) 0 [0 .. 3]
+      append table = appendGroup "helper_check" (layoutTable (kd2Layout 52)) (layoutTableEnd (kd2Layout 52)) 672 (tableWord table)
+      tableWords = [layoutTable (kd2Layout 52), layoutTable (kd2Layout 52) + 4 .. layoutTableEnd (kd2Layout 52) - 4]
+      checkSlot word = slotOf (\address -> if address == 0x40b206b0 then word else fromMaybe (memoryWith rt1Table address) (lookup address (kd2Words 59 ++ kd1Words))) rt1Table
+      checkHolds word name fields = fmap (\value -> all (`contains` value) fields) (text (field name (checkSlot word))) == Just True
+  expect "the appended row makes the table a build with the group makes, and fills the state block"
+    (fmap (\changes -> [fromMaybe (tableWord kd2Table at) (lookup at changes) | at <- tableWords]) (append kd2Table) == Right (map (tableWord rt1Table) tableWords)
+      && rowsBudget (kd2Layout 52) (tableRows rt1Table) == (672, 672))
+  expect "a table that holds the row, or no space for it, is refused"
+    (all (either (const True) (const False)) [append rt1Table, appendGroup "helper_check" (layoutTable (kd2Layout 52)) (layoutTableEnd (kd2Layout 52)) 668 (tableWord kd2Table)])
+  expect "a passed check and probe" (checkHolds 0x3000f000 "helper_check" ["\"core0\":{\"outcome\":\"passed\"}", "\"core1\":{\"outcome\":\"passed\"}"]
+    && checkHolds 0x3000f000 "thumb_probe" ["passed"])
+  expect "a check that never ran is not a pass" (checkHolds 0 "helper_check" ["\"core0\":{\"outcome\":\"not run\"}"] && checkHolds 0 "thumb_probe" ["not run"])
+  expect "a failure names its first helper, and a stopped check the helper it was in"
+    (checkHolds 0x1028f051 "helper_check" ["\"first_failed\":\"image 4 copy_bytes\"", "\"failed_helpers\":1", "\"stopped_in\":\"loader B uidiv\""])
+  expect "a failed probe is no helper failure"
+    (checkHolds 0x30007000 "thumb_probe" ["failed"] && checkHolds 0x30007000 "helper_check" ["\"core0\":{\"outcome\":\"passed\"}"])
+  expect "KD2's table has no check fields" (field "helper_check" (kd2Slot 59) == Nothing && field "thumb_probe" (kd2Slot 59) == Nothing)
   putStrLn "startup journal tests passed"

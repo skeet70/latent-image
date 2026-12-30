@@ -1,0 +1,147 @@
+-- | Where the runtime-helper check's runs go (`replacement/witness/witness-check.ld`, `thumb-probe.ld`) and what the image
+-- must hold there first.
+module Replacement.RootTask.HelperCheck
+  ( Run (..)
+  , runName
+  , runAddress
+  , runSpace
+  , checkBlock
+  , checkRows
+  , witnessSpaces
+  , witnessUpdate
+  , Control (..)
+  , controlChanges
+  ) where
+
+import Control.Monad (forM_, unless)
+import qualified Data.ByteString as B
+import Data.Word (Word32)
+import Numeric (showHex)
+import Replacement.RootTask.NandGuards (Change (..), guardsPublished, jump, wordAt)
+import Replacement.RootTask.WitnessPlacement (checkWitnessPatches, coreGateWords)
+
+-- | `Bank` and `Tables` replace the parent's witness; the rest is new.
+data Run = Bank | Tables | Check | Probe | Core1 | Core1Rows | IdleHook | MediaHook deriving (Bounded, Enum, Eq, Show)
+
+-- | The suffix of the run's file.
+runName :: Run -> String
+runName run = case run of
+  Bank -> "bank"
+  Tables -> "tables"
+  Check -> "check"
+  Probe -> "probe"
+  Core1 -> "core1"
+  Core1Rows -> "core1-rows"
+  IdleHook -> "idle-hook"
+  MediaHook -> "media-hook"
+
+runAddress, runSpace :: Run -> Word32
+runAddress run = case run of
+  Bank -> 0xb25000
+  Tables -> 0xb29800
+  Check -> 0xb28800
+  Probe -> 0xb29780
+  Core1 -> 0x4a570
+  Core1Rows -> 0x49f30
+  IdleHook -> 0x69cbf0
+  MediaHook -> 0x71fe7c
+runSpace run = case run of
+  Bank -> 0x1000
+  Tables -> 0x400
+  Check -> 0xf80
+  Probe -> 0x80
+  Core1 -> 0x44c
+  Core1Rows -> 0x3c0
+  IdleHook -> 4
+  MediaHook -> 4
+
+-- | Core 0's result block, start and bytes (`page::core0::CHECK`), and core 1's behind the Core1Regions page.
+checkBlock, core1Block :: (Word32, Word32)
+checkBlock = (0xb206b0, 0x24)
+core1Block = (0xa5b0f0, 0x24)
+
+-- | The idle tasks' first word, `push {r11}`, and the owned media task.
+idlePush, mediaTask :: Word32
+idlePush = 0xe52db004
+mediaTask = 0xae0000
+
+-- | The retired spans the runs occupy, and per run its address, the image's bytes and the new ones, the witness's two
+-- runs padded with zeros over what they replace. Refused: an image without the NAND and backup-write refusers, without the
+-- K form's hooks, or with other bytes where the check goes.
+checkRows :: B.ByteString -> [B.ByteString] -> Either String ([(Word32, Word32)], [(Word32, B.ByteString, B.ByteString)])
+checkRows boot runs = do
+  guardsPublished boot
+  check (length runs == length [minBound .. maxBound :: Run]) "a run is missing"
+  forM_ placed $ \(run, bytes) -> check (not (B.null bytes) && B.length bytes `mod` 4 == 0 && B.length bytes <= fromIntegral (runSpace run))
+    ("the " ++ runName run ++ " run is empty or leaves its space")
+  tick <- jump 0x40b58 (runAddress Bank)
+  gate <- coreGateWords 0x4b448 (runAddress Bank + 0x1c)
+  check (wordAt boot 0x40b58 == tick && map (wordAt boot) [0x4b448, 0x4b44c .. 0x4b448 + 4 * fromIntegral (length gate) - 4] == gate)
+    "the image does not enter the K form's tick and fault entries"
+  media <- jump (runAddress MediaHook) mediaTask
+  check (wordAt boot (runAddress MediaHook) == media) "0x71fe7c does not enter the owned media task"
+  check (wordAt boot (runAddress IdleHook) == idlePush) "0x69cbf0 is not the idle tasks' first word"
+  forM_ ([(runAddress run, runSpace run) | run <- [Check, Probe]] ++ [checkBlock, core1Block]) $ \(start, bytes) ->
+    check (B.all (== 0) (slice start bytes)) ("0x" ++ showHex start " is not zero")
+  occupied <- checkWitnessPatches boot [(runAddress run, bytes) | (run, bytes) <- placed, run `elem` [Core1, Core1Rows, IdleHook, MediaHook]]
+  pure (occupied, [(runAddress run, slice (runAddress run) (fromIntegral (B.length new)), new) | (run, bytes) <- placed, let new = padded run bytes])
+  where
+    placed = zip [minBound .. maxBound] runs
+    padded run bytes
+      | run `elem` [Bank, Tables] = bytes <> B.replicate (fromIntegral (runSpace run) - B.length bytes) 0
+      | otherwise = bytes
+    slice :: Word32 -> Word32 -> B.ByteString
+    slice start bytes = B.take (fromIntegral bytes) (B.drop (fromIntegral start) boot)
+    check ok message = unless ok (Left message)
+
+-- | Each run of a checked image's witness, start and bytes, with the bounded waits' bank (`witness-spin.ld`) last.
+witnessSpaces :: [(Word32, Word32)]
+witnessSpaces = [(runAddress run, runSpace run) | run <- [minBound .. maxBound]] ++ [(0xb28000, 0x800)]
+
+-- | The words that take an image from the witness link it holds to a later one, the runs in `witnessSpaces`' order. Refused: an
+-- image that does not hold the old runs with zeros after them, and a link that changes a run outside the banks.
+witnessUpdate :: B.ByteString -> [B.ByteString] -> [B.ByteString] -> Either String [Change]
+witnessUpdate boot old new = do
+  check (length old == length witnessSpaces && length new == length witnessSpaces) "a run is missing"
+  concat <$> traverse update (zip3 witnessSpaces old new)
+  where
+    update ((start, space), was, is)
+      | was == is = [] <$ check (held start was == was) (at start " does not hold the old run")
+      | otherwise = do
+          let padded run = run <> B.replicate (fromIntegral space - B.length run) 0
+          check (start `elem` banks) (at start " is outside the banks and changes")
+          check (all (\run -> B.length run `mod` 4 == 0 && B.length run <= fromIntegral space) [was, is]) (at start " leaves its space")
+          check (held start (padded was) == padded was) (at start " does not hold the old run")
+          pure [Change (start + offset) before after | offset <- [0, 4 .. space - 4]
+            , let { before = wordAt (padded was) offset; after = wordAt (padded is) offset }, before /= after]
+    held start run = B.take (B.length run) (B.drop (fromIntegral start) boot)
+    banks = [runAddress Bank, runAddress Check, 0xb28000]
+    at start message = "0x" ++ showHex start message
+    check ok message = unless ok (Left message)
+
+-- | A fault the check must report in the emulator.
+data Control
+  = LoaderACompare B.ByteString  -- ^ helper 34 wrong; the bytes are the seeded mutants' loader A memory run
+  | ProbeWithoutIt  -- ^ the Thumb probe's `itttee` as a `nop`
+  | ProbeSvc  -- ^ the Thumb probe's `itttee` as `svc #1`; stock's vector branches to r0 on `svc #0`
+
+-- | The control's words over an image `checkRows` changed.
+controlChanges :: Control -> B.ByteString -> Either String [Change]
+controlChanges control boot = do
+  media <- jump (runAddress MediaHook) (runAddress Check)
+  unless (wordAt boot (runAddress MediaHook) == media) (Left "the control's parent does not run the helper check")
+  case control of
+    LoaderACompare run -> do
+      unless (B.length run == fromIntegral (memoryEnd - memoryStart)) (Left "the mutants' run does not span loader A's memory helpers")
+      case [change at (wordAt run (at - memoryStart)) | at <- [compareStart, compareStart + 4 .. compareEnd - 4]] of
+        changes | any (\c -> changeOld c /= changeNew c) changes -> Right [c | c <- changes, changeOld c /= changeNew c]
+        _ -> Left "loader A already holds the mutant"
+    ProbeWithoutIt -> probe 0xbf002801
+    ProbeSvc -> probe 0xdf012801
+  where
+    probe new = do
+      unless (wordAt boot probeIt == 0xbf072801) (Left "the probe's IT instruction is not where the control expects it")
+      Right [change probeIt new]
+    change at new = Change at (wordAt boot at) new
+    probeIt = runAddress Probe + 0x50
+    (memoryStart, compareStart, compareEnd, memoryEnd) = (0x43550, 0x435ac, 0x435e0, 0x43604) :: (Word32, Word32, Word32, Word32)

@@ -7,12 +7,13 @@ module VfpCensus
   , Census (..)
   , readCensus
   , refuseThumb
+  , admitThumb
   , censusLines
   ) where
 
 import qualified A32
 import qualified ArmElf as ELF
-import Control.Monad (forM_)
+import Control.Monad (forM_, unless)
 import Data.Bits (shiftR, (.&.))
 import qualified Data.ByteString as B
 import Data.List (sortOn)
@@ -35,13 +36,16 @@ data Unit = Unit String Word32 Word32
 -- | Units, and gates: entries whose direct-branch sites inside each root's closure are listed.
 data Census = Census [Unit] [Word32]
 
--- | Lines "NAME START END" for units, "gate ADDRESS" for gates (hex) and "elf PATH" for the ELFs the units come from.
--- Fails on an ELF that holds Thumb code.
+-- | Lines "NAME START END" for units, "gate ADDRESS" for gates (hex), "elf PATH" for the ELFs the units come from and
+-- "thumb PATH START END" for one whose code in [START, END) is declared Thumb. Fails on Thumb code outside a declared
+-- extent and on a floating-point instruction inside it.
 readCensus :: FilePath -> IO Census
 readCensus path = do
   rows <- map words . lines <$> readFile path
   forM_ [file | ["elf", file] <- rows] $ \file ->
     B.readFile file >>= either (fail . ((file ++ ": ") ++)) pure . (\bytes -> ELF.parseElf bytes >>= refuseThumb)
+  forM_ [(file, parse start, parse end) | ["thumb", file, start, end] <- rows] $ \(file, start, end) ->
+    B.readFile file >>= either (fail . ((file ++ ": ") ++)) pure . (\bytes -> ELF.parseElf bytes >>= admitThumb start end)
   pure (Census [Unit name (parse start) (parse end) | [name, start, end] <- rows] [parse at | ["gate", at] <- rows])
   where
     parse text = case readHex (dropWhile (`elem` ("0x" :: String)) text) of
@@ -51,6 +55,20 @@ readCensus path = do
 -- | `floatingWord` reads A32 words.
 refuseThumb :: ELF.Elf -> Either String ()
 refuseThumb elf = maybe (Right ()) (\address -> Left ("Thumb code at " ++ hex address ++ ": the census reads A32 words")) (ELF.thumbCode elf)
+
+-- | Admits Thumb code in [start, end), which must end its section, when no halfword there starts a coprocessor or Advanced
+-- SIMD instruction. A second halfword that looks like one is refused too.
+admitThumb :: Word32 -> Word32 -> ELF.Elf -> Either String ()
+admitThumb start end elf = do
+  refuseThumb elf { ELF.elfSymbols = [s | s <- ELF.elfSymbols elf, let at = ELF.symbolValue s .&. 0xfffffffe, at < start || at >= end] }
+  unless (or [ELF.sectionExecutable s && ELF.sectionAddress s <= start && start < end && end == ELF.sectionAddress s + ELF.sectionSize s | s <- ELF.elfSections elf])
+    (Left ("the declared Thumb code at " ++ hex start ++ " does not end an executable section"))
+  forM_ [start, start + 2 .. end - 2] $ \at -> case (ELF.byteAt elf at, ELF.byteAt elf (at + 1)) of
+    (Just low, Just high) | not (floatingHalf (fromIntegral high * 0x100 + fromIntegral low)) -> Right ()
+    _ -> Left ("a floating-point instruction or no code at " ++ hex at ++ " in declared Thumb code")
+  where
+    floatingHalf :: Word32 -> Bool
+    floatingHalf half = half .&. 0xec00 == 0xec00 || half .&. 0xff10 == 0xf900
 
 hex :: Word32 -> String
 hex value = "0x" ++ showHex value ""

@@ -13,7 +13,7 @@ MEMORY
   STEP_GATE (rx) : ORIGIN = 0x4b500, LENGTH = 0x18
   STEP_HOOK (rx) : ORIGIN = 0xd0b58, LENGTH = 4
   CRITICAL (rx) : ORIGIN = 0x723690, LENGTH = 4
-  BANK (rx) : ORIGIN = 0xb28000, LENGTH = 0x1800
+  BANK (rx) : ORIGIN = 0xb28000, LENGTH = 0x800
 }
 
 /* The stock loop heads each site returns to, and the owned acquire's (k9-a.ld). */
@@ -21,7 +21,8 @@ xm1_spin_head_vector = 0x40258;
 xm1_spin_head_vector_claim = 0x402a0;
 xm1_spin_head_critical = 0x723678;
 xm1_spin_head_acquire = 0x439dc;
-/* [0xb29800, 0xb29c00) holds the K form's word tables (witness-k.ld).
+/* [0xb28800, 0xb29800) is the runtime-helper check's (witness-check.ld).
+   [0xb29800, 0xb29c00) holds the K form's word tables (witness-k.ld).
    The lamp code's stacks: core 0's bounded wait [0xb29c00, 0xb29e00), and [0xb29e00, 0xb2a000) for core 1's witness. */
 __spin_core0_stack_top = 0xb29e00;
 

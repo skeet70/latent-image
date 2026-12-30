@@ -93,16 +93,15 @@ pub struct Gate {
     pub task1_state: u32,
 }
 
-/// The test terminal's arm: the journal receipt's phase word reaching `played`, then a change of the USB rows'
-/// tick words in K5's helper page, whose magic word must read `helper_magic_value`.
+/// The test terminal's arm: the journal receipt's phase word reaching `played`, then a change of the
+/// service reply (`bus::SERVICE_REPLY`). Play-complete counts only while K5's helper page holds `helper_magic_value`.
 #[derive(Clone, Copy, Debug)]
 pub struct Trigger {
     pub phase: u32,
     pub played: u32,
-    pub helper_magic: u32,
+    /// How far below `Form::core0` the magic word sits.
+    pub helper_magic_below: u32,
     pub helper_magic_value: u32,
-    /// The USB rows' tick words (Tasks 2 and 7).
-    pub row_words: [u32; 2],
     pub diagnostic_stream: u32,
 }
 
@@ -131,6 +130,8 @@ pub struct Form {
     pub syslog_index: Option<u32>,
     pub trigger: Option<Trigger>,
     pub guard: Option<GuardWords>,
+    /// Core 0's and core 1's `page::check` blocks.
+    pub check: Option<[u32; 2]>,
     /// The journal cells the leaf writes each tick until the latch: status word, lamp stores.
     pub journal: Option<[u32; 2]>,
     /// The stock exception record domain A's dispatcher writes (`0x40cbc..0x40ce8`): class, then the 16-word frame.

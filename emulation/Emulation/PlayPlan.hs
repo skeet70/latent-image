@@ -1,0 +1,85 @@
+-- | The `camera read-ram` windows read after PLAY, for each owned image that has a plan.
+module Emulation.PlayPlan
+  ( PlayPlan (..)
+  , Browsing (..)
+  , parsePlan
+  , playWindows
+  , firstRefusal
+  ) where
+
+import Data.Word (Word32)
+import Replacement.RootTask.GuardWindows (guardWindows)
+import Replacement.RootTask.ReadRam (Window (..))
+
+data PlayPlan = Kd1 | Kd2 | Rt1 | App1a | App1b deriving (Eq, Show, Enum, Bounded)
+
+parsePlan :: String -> Maybe PlayPlan
+parsePlan name = case name of
+  "kd1" -> Just Kd1
+  "kd2" -> Just Kd2
+  "rt1" -> Just Rt1
+  "app1a" -> Just App1a
+  "app1b" -> Just App1b
+  _ -> Nothing
+
+-- | Whether a key opened another photo after the first.
+data Browsing = FirstPhotoOnly | AnotherPhoto deriving (Eq, Show)
+
+-- | Word 6 of the file receipt, `xm1_file_service::cold_receipt::Refusal`: 9 once a third open finds no row.
+firstRefusal :: Browsing -> Word32
+firstRefusal FirstPhotoOnly = 0
+firstRefusal AnotherPhoto = 9
+
+-- | The windows in read order. @receipt@ is the 96-byte file receipt's cached address.
+playWindows :: PlayPlan -> Word32 -> [Window]
+playWindows plan receipt =
+  [ Window 0x40aca400 32 "fixed boot header"
+  , Window (alias + 12) 84 "PLAY terminal generations before snapshot"
+  , Window alias 96 "owned PLAY snapshot"
+  , Window (alias + 8) 88 "PLAY terminal generations after snapshot"
+  -- `xm1_trace_wire` pages, `[BASE, BASE + WINDOW_BYTES)` through the uncached alias.
+  , Window 0x40b1e000 0x88 "owned flag counters"
+  , Window 0x40b20000 0xec "owned helper counters"
+  , Window 0x40b20100 0x18 "owned own-first counters"
+  , Window 0x40b20200 0xb8 "owned task-service counters"
+  , Window 0x40b20300 0x78 "owned task lifecycle counters"
+  , Window 0x40b20500 0x84 "owned cyclic handler counters"
+  -- `core1_regions` `BASE + SETTLED`, `RECORD_BYTES`; then `[SEEN, BYTES)` and core 1's `witness::page::check` block.
+  , Window 0x40a5b040 0x80 "core-1 MPU regions, settled record"
+  ] ++ case plan of
+    Kd1 -> [ Window 0x40a5b0c0 0x30 "core-1 MPU regions, settled sample log", Window 0x40b20600 0x80 "witness core-0 block" ]
+    Kd2 -> guardedWindows (Window 0x40a5b0c0 0x30 "core-1 MPU regions, settled sample log") 0xb0
+    Rt1 -> checkedWindows
+    App1a -> routedWindows
+    App1b -> routedWindows ++
+      -- The settings bank, its saved header, area 3's live record, and the record store's registration state, which holds
+      -- 0x89f8f0 and 0x89f9c0.
+      [ Window 0x0096cc64 248 "settings bank, first 248 bytes", Window 0x0096cd5c 202 "settings bank, rest"
+      , Window 0x409c281c 32 "settings header", Window 0x0089f834 56 "area-3 live record"
+      , Window 0x0089f8b4 248 "record store state, first 248 bytes", Window 0x0089f9ac 188 "record store state, rest"
+      , Window 0x008e0080 12 "record store cache tags"
+      -- Its header is the same with and without the boot failure codes.
+      , Window 0x00002028 4 "boot record 1, core 0's wait for core 1" ]
+  where alias = receipt + 0x40000000
+
+-- | RT1's windows with the loader's receipt and the routing session.
+routedWindows :: [Window]
+routedWindows = checkedWindows ++
+      -- `__resident_boundary_receipt_start`, 384 bytes in two requests; the media task's routing session.
+      [ Window 0x40acf7a0 248 "start-up loader receipt, first 248 bytes", Window 0x40acf898 136 "start-up loader receipt, rest"
+      , Window 0x4091027c 128 "media routing session" ]
+
+-- | The windows of KD2 with the runtime-helper check.
+checkedWindows :: [Window]
+checkedWindows = guardedWindows (Window 0x40a5b0c0 (0x30 + 0x24) "core-1 MPU regions, settled sample log, and helper check") 0xd4
+
+-- | KD2's windows from the settled sample log on; the witness page's `WINDOW_BYTES` exceeds one request, so its length is
+-- `witness::page::core0::BYTES`.
+guardedWindows :: Window -> Int -> [Window]
+guardedWindows sampleLog blockBytes =
+  [ sampleLog
+  , Window 0x40b20600 blockBytes "witness core-0 block"
+  , Window 0x40b20400 0x20 "owned task-record counters"
+  , Window 0x40b20a00 0x38 "owned dispatcher counters"
+  , Window 0x40b20b00 0x50 "owned scheduler-core counters" ]
+  ++ guardWindows

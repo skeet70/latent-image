@@ -1713,8 +1713,13 @@ impl Server {
             }
             Request::Enumerate => {
                 let enumeration = self.bridge.enumerate_attached()?;
-                json!({"device": encode_hex(&enumeration.device), "configuration": encode_hex(&enumeration.configuration),
-                    "attempts": enumeration.attempts, "lost_stages": enumeration.lost_stages, "instructions": self.bridge.machine.instructions()})
+                let reply = json!({"device": encode_hex(&enumeration.device), "configuration": encode_hex(&enumeration.configuration),
+                    "attempts": enumeration.attempts, "lost_stages": enumeration.lost_stages, "instructions": self.bridge.machine.instructions()});
+                if self.attachment.configuration.is_empty() {
+                    self.attachment.device = enumeration.device;
+                    self.attachment.configuration = enumeration.configuration;
+                }
+                reply
             }
             Request::TraceSites { sites, reads, task, pauses } => {
                 let mut normalized = BTreeMap::new();

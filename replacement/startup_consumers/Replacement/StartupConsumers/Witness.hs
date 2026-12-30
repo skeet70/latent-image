@@ -2,7 +2,7 @@
 module Replacement.StartupConsumers.Witness
   ( NativeFiles (..), ProducerFiles (..), LoaderProducerFiles (..), ObservedFiles (..), Inputs, Projection, QualifiedReceipt
   , WitnessError (..), admitInputs, admitLoaderJoinedInputs, joinedLoaderProvider, admitReceipt, validateReceipt, validateReceiptWithPolicy, compareReceipts, qualificationValue
-  , qualifiedProjection, compareSemanticProjections, compareLoaderSemanticProjections
+  , qualifiedProjection, compareSemanticProjections, compareLoaderSemanticProjections, roleCopy
   ) where
 
 import Control.Monad (forM, forM_, foldM)
@@ -25,6 +25,7 @@ import qualified Replacement.StartupComposition.Artifact as C
 import qualified Replacement.StartupComposition.LoaderStartup as LS
 import qualified Replacement.LoaderOrchestration.Interface as LI
 import qualified Replacement.StartupDispatch.Artifact as D
+import Replacement.RuntimeHelpers.CopyRoutine (CopyRoutine, copyLength, copyStart, installedCopy)
 import Replacement.StartupConsumers.Evidence
 import Replacement.StartupConsumers.Effects (ConsumerProjection, checkConsumers, consumerProjectionValue)
 import qualified Replacement.StartupConsumers.ObservationPolicy as Policy
@@ -177,7 +178,8 @@ validateReceiptWithPolicy policy inputs receipt = do
   checkInstallation inputs receipt
   checkCompletion inputs receipt
   checkFetchPoliciesWithPolicy policy receipt
-  consumers <- checkConsumers (inputSource inputs) receipt
+  routine <- roleCopy inputs (receiptRole receipt)
+  consumers <- checkConsumers (inputSource inputs) routine receipt
   pure (Projection outer consumers)
 
 checkJoinedPreimages :: Inputs -> Receipt -> Either WitnessError ()
@@ -261,11 +263,21 @@ checkCensus receipt = do
       require (count (censusEntries item) == fromIntegral (length onCore)) CensusRejected
       require (censusFirst item == case onCore of probe:_ -> Just (probeId probe); [] -> Nothing) CensusRejected
 
+roleImage :: Inputs -> Role -> B.ByteString
+roleImage inputs role = case role of
+  Retained -> S.sourceImage4 (S.sourceFiles (inputSource inputs))
+  Installer -> inputInstallerImage inputs
+  Joined -> inputJoinedImage inputs
+
+roleCopy :: Inputs -> Role -> Either WitnessError CopyRoutine
+roleCopy inputs role = either (const (Left SourceWordRejected)) Right
+  (installedCopy (B.take copyLength (B.drop (fromIntegral (copyStart-0x61c400)) (roleImage inputs role))))
+
 sourceWord :: Inputs -> Role -> Word32 -> Either WitnessError Word32
 sourceWord inputs role guest = do
   let site = physical guest
       sources = S.sourceFiles (inputSource inputs)
-      image = case role of Retained -> S.sourceImage4 sources; Installer -> inputInstallerImage inputs; Joined -> inputJoinedImage inputs
+      image = roleImage inputs role
       loader side = case (inputLoaders inputs,role) of
         (JoinedLoaderProvider _ candidate,Joined) -> LS.candidateLoader candidate side
         _ -> case side of LS.LoaderA -> S.sourceLoaderA sources; LS.LoaderB -> S.sourceLoaderB sources

@@ -181,6 +181,7 @@ haskell_binary(
     main_file = "ObserveMain.hs",
     deps = [
         ":actor",
+        "//replacement/runtime_helpers:copy-routine",
         "//emulation:case-sha256",
         "//emulation:emulator-usb",
         "//host:aeson",

@@ -54,7 +54,7 @@ data Run = Run {runLit :: !Bool, runStart :: !Double, runLength :: !Double, runO
 -- | A word and whether its parity bit matched.
 data Decoded = Decoded {decodedValue :: !Word32, decodedParity :: !Bool} deriving (Eq, Show)
 
-data Kind = Status | Fault | Nested | Waiting | Calibration deriving (Eq, Show)
+data Kind = Status | Fault | Nested | Waiting | HelperCheck | Calibration deriving (Eq, Show)
 
 -- | A frame's sync time, half-bit length in seconds, whole words, and whether it ended before a sync.
 data Frame = Frame {frameTime :: !Double, frameUnit :: !Double, frameWords :: ![Decoded], frameCut :: !Bool, frameKind :: !Kind}
@@ -243,11 +243,15 @@ softwareFault code word
   | otherwise = Just (RootPanic word)
 
 -- | A fault frame's code word has bit 11 set (`page::code::MARKER`), bit 13 for a nested entry; a status word's
--- lamp code leaves bit 11 clear. The bounded wait's code word has the class no exception has.
+-- lamp code leaves bit 11 clear. The bounded wait's code word and the runtime-helper check's have classes no exception has.
 kindOf :: [Decoded] -> Kind
 kindOf [Decoded w _] | w == calibrationWord = Calibration
 kindOf (Decoded first _ : _)
-  | testBit first 11 = if codeClass (faultCode first) == boundedWait then Waiting else if testBit first 13 then Nested else Fault
+  | testBit first 11 = case codeClass (faultCode first) of
+      0 -> HelperCheck
+      class' | class' == boundedWait -> Waiting
+      _ | testBit first 13 -> Nested
+      _ -> Fault
 kindOf _ = Status
 
 -- | `page::code::BOUNDED_WAIT`.
@@ -278,8 +282,10 @@ waitFields (first : rest) =
       other -> hex other
     lock = holderText . lockHolder
     (names, shows')
-      | codeCore code == 1 = (["core_1_w2", "core_1_exception", "core_1_pc", "scheduler_lock_b", "object_lock_b"], [entry, show, statePc, lock, lock])
+      | codeCore code == 1 = (["core_1_w2", "record_class", "record_pc", "scheduler_lock_b", "object_lock_b"], [entry, show, recordPc, lock, lock])
       | otherwise = (["holder_site", "waiter_site", "scheduler_lock_b", "object_lock_b"], [lock, lock, lock, lock])
+    recordPc word = case trappedAt (fromMaybe 0 (listToMaybe (drop 1 rest))) word of
+      (at, thumb) -> hex at ++ (if thumb then " Thumb" else "")
     entry word = "class " ++ show (word `shiftR` 16) ++ " count " ++ show (word .&. 0xffff)
 
 -- | The words of a K-form status frame (`forms/k.rs`) that arrived, by name, up to the persistence guard's words

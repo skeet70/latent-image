@@ -39,7 +39,12 @@ pub enum Unit {
     HeldSource36 = 0x18,
     HeldSource102 = 0x19,
     HeldTask = 0x1a,
-    /// Root's separate image, the last value of the 5-bit field. RT1 holds 0x1b and 0x1c, APP1b 0x1d and 0x1e.
+    /// The runtime-helper check's lamp frames, which halt nothing.
+    HelperCheck = 0x1b,
+    ThumbProbe = 0x1c,
+    PropertyService = 0x1d,
+    RecordStore = 0x1e,
+    /// Root's separate image, the last value of the 5-bit field.
     SaclacRoot = 0x1f,
 }
 

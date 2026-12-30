@@ -31,8 +31,9 @@ data JournalProbePlacement = JournalProbePlacement
   , journalCut :: FileServiceCut, journalPlanAddress :: Maybe Word32 }
 
 -- | `WholeFileServiceJournalTail` is every entry but mediamsg routing; `JournalTailEntries` is the two entries the
--- tail stage publishes over a `WholeFileServiceJournal` image, post and the media task.
+-- tail stage publishes over a `WholeFileServiceJournal` image, post and the media task. `MediaRouteEntry` is routing.
 data FileServiceCut = WholeFileService | WholeFileServiceJournal | WholeFileServiceJournalTail | JournalTailEntries
+  | MediaRouteEntry
   | ReadWorkersOnly | JournalReadProbe | JournalWriteProbe | JournalStartupProbe | JournalStartupWorkers
   | JournalStartupControl
   deriving (Eq)
@@ -42,6 +43,7 @@ probeCut :: FileServiceCut -> Maybe FileServiceCut
 probeCut WholeFileServiceJournal = Just JournalStartupProbe
 probeCut WholeFileServiceJournalTail = Just JournalStartupProbe
 probeCut JournalTailEntries = Just JournalStartupProbe
+probeCut MediaRouteEntry = Just JournalStartupProbe
 probeCut JournalStartupWorkers = Just JournalStartupProbe
 probeCut JournalStartupControl = Just JournalStartupControl
 probeCut cut
@@ -68,6 +70,8 @@ selectFileServiceCut WholeFileServiceJournalTail service =
   selectAllBut ["route"] service
 selectFileServiceCut JournalTailEntries service =
   selectWorkers [(0x71fde4, "post"), (0x71fe7c, "media_task")] service
+selectFileServiceCut MediaRouteEntry service =
+  selectWorkers [(0x721578, "route")] service
 selectFileServiceCut JournalReadProbe service = Right service
 selectFileServiceCut JournalWriteProbe service = Right service
 selectFileServiceCut JournalStartupProbe service =
@@ -207,7 +211,8 @@ bindColdFileService input = do
   probe <- case probeStorage of
     [] -> pure Nothing
     [section] -> do
-      let (cut, pagesName, receiptName, receiptOffset, extent) = case E.sectionName section of
+      -- The startup ring of 52 records, or of KD1's 53.
+      let (cut, pagesName, receiptName, receiptOffset, extents) = case E.sectionName section of
             ".bss.journal_writer" ->
               let kind = if any ((== "XM1_JOURNAL_STARTUP_RECEIPT") . E.symbolName) symbols
                     then if any ((== "XM1_JOURNAL_STARTUP_CONTROL") . E.symbolName) symbols
@@ -215,12 +220,12 @@ bindColdFileService input = do
                     else JournalWriteProbe
               in (kind, "XM1_JOURNAL_WRITER_PAGE",
                 if kind == JournalStartupProbe || kind == JournalStartupControl then "XM1_JOURNAL_STARTUP_RECEIPT" else "XM1_JOURNAL_WRITER_RECEIPT", 0x1020,
-                if kind == JournalStartupProbe || kind == JournalStartupControl then 0x18b0 else 0x1040)
-            _ -> (JournalReadProbe, "XM1_JOURNAL_PROBE_PAGES", "XM1_JOURNAL_PROBE_RECEIPT", 8192, 8208)
+                if kind == JournalStartupProbe || kind == JournalStartupControl then [0x18b0, 0x18c0] else [0x1040])
+            _ -> (JournalReadProbe, "XM1_JOURNAL_PROBE_PAGES", "XM1_JOURNAL_PROBE_RECEIPT", 8192, [8208])
       pages <- unique pagesName
       probeReceipt <- unique receiptName
       unless (finish <= pages && pages == 0xaed000 && probeReceipt == pages + receiptOffset
-        && low section == pages && E.sectionSize section == extent
+        && low section == pages && E.sectionSize section `elem` extents
         && E.sectionType section == 8 && E.sectionWritable section && not (E.sectionExecutable section))
         (Left "cold journal probe differs from its reserved writable extent")
       plan <- if cut == JournalStartupProbe || cut == JournalStartupControl then do
@@ -232,7 +237,7 @@ bindColdFileService input = do
           unless (wordsAt == [0x31504a53, 0, 0, 0]) (Left "startup journal is already bound or its layout ABI changed")
           pure (Just address)
         else pure Nothing
-      pure (Just (JournalProbePlacement pages extent probeReceipt cut plan))
+      pure (Just (JournalProbePlacement pages (E.sectionSize section) probeReceipt cut plan))
     _ -> Left "cold journal probe extent is not unique"
   relocations <- E.relocationRecords elf
   boundaries <- forM [(Open, "file_service_fs_open", 0x701634),
