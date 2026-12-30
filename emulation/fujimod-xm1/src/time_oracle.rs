@@ -101,13 +101,16 @@ enum Effect { Slot { offset: u32, arguments: [u32; 3], message: Vec<u32> }, Serv
 #[derive(Clone, Copy)]
 struct Actor { handler: bool, task: u32 }
 
-/// Where the second caller runs: before an instruction, or as a registered callback.
+/// Where the second caller runs: before an instruction, before one with dispatch enabled, or as a registered callback.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Preempt { Never, Before(usize), Callback(u32) }
+enum Preempt { Never, Before(usize), Dispatched(usize), Callback(u32) }
+const DISPATCH_DISABLE: u32 = 0x140;
+const DISPATCH_ENABLE: u32 = 0x144;
 
 struct State {
     actor: Actor,
     core_masked: bool,
+    dispatch_disabled: bool,
     lock: u32,
     entered: usize,
     since: Option<usize>,
@@ -176,7 +179,7 @@ impl State {
 
 fn step(cpu: &dyn Cpu, state: &mut State, pc: u32) -> Result<()> {
     if pc == END { return cpu.stop(); }
-    let here = match state.preempt { Preempt::Never => false, Preempt::Before(at) => at == state.entered, Preempt::Callback(at) => at == pc };
+    let here = match state.preempt { Preempt::Never => false, Preempt::Before(at) => at == state.entered, Preempt::Dispatched(at) => at == state.entered && !state.dispatch_disabled, Preempt::Callback(at) => at == pc };
     if here && !state.core_masked && !state.preempted {
         state.preempted = true;
         return cpu.stop();
@@ -218,6 +221,7 @@ fn step(cpu: &dyn Cpu, state: &mut State, pc: u32) -> Result<()> {
     }
     let argument = |index: usize| get(cpu, arm::CORE[index]);
     let mut result = 0;
+    match pc - STUBS { DISPATCH_DISABLE => state.dispatch_disabled = true, DISPATCH_ENABLE => state.dispatch_disabled = false, _ => {} }
     match pc - STUBS {
         0x148 => result = u32::from(state.actor.handler),
         0x16c => result = if state.actor.handler { 0 } else { state.actor.task },
@@ -311,7 +315,7 @@ impl Guest {
         words(0x4089ea98, &[0x40a10200])?;
         let actor = Actor { handler: false, task: 9 };
         let codes = if role == Role::Owned && !tasks { CODE_WORDS.iter().map(|(stock, symbol)| Ok((images.time.symbol(symbol)?, *stock))).collect::<Result<_>>()? } else { Vec::new() };
-        let state = Box::new(UnsafeCell::new(State { actor, core_masked: false, lock: 0, entered: 0, since: None, holds: Vec::new(), lowest: u32::MAX,
+        let state = Box::new(UnsafeCell::new(State { actor, core_masked: false, dispatch_disabled: false, lock: 0, entered: 0, since: None, holds: Vec::new(), lowest: u32::MAX,
             effects: Vec::new(), executed: BTreeSet::new(), preempt: Preempt::Never, preempted: false, refuse: None, halted: None, messages: 0, codes, stores: Vec::new(), lines: BTreeSet::new(), failure: None }));
         let mut context = Box::new(Context { cpu: &raw const *cpu, state: &raw const *state });
         unsafe { cpu.install_hooks(&[Hook::Instruction { callback: instruction, data: (&raw mut *context).cast(), range: HookRange::All },
@@ -638,51 +642,74 @@ fn survivors(images: &Images<'_>, tasks: bool, stock: &[Observed], owned: &[Obse
 /// A callback that clears the handle word of the timer it runs for: `ldr r1, =OUTPUTS`, `mov r0, #0`, `str r0, [r1]`, `bx lr`.
 const CLEARING_CALLBACK: (u32, [u32; 5]) = (CALLBACKS + 0x40, [0xe59f1008, 0xe3a00000, 0xe5810000, RETURN, OUTPUTS]);
 
-/// The second caller's calls, on the tick and the timer in slot 0. `start` runs them on the start of that timer instead.
+/// The call that is interrupted. `due`: the timer in slot 0 expires at the next tick; for a delay, whether another task already waits.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Main { Tick, DelayTick, Start, Cancel, FirstDelay, LaterDelay, Attach }
 #[derive(Clone, Copy)]
-struct Scene { name: &'static str, due: bool, periodic: bool, delay: bool, start: bool, others: &'static [Other] }
+struct Scene { name: &'static str, main: Main, due: bool, periodic: bool, others: &'static [Other] }
 #[derive(Clone, Copy)]
 enum Other { Cancel, StartOnce, StartPeriodic, Delay, Tick }
-const SCENES: [Scene; 14] = {
+const SCENES: [Scene; 21] = {
     use Other::*;
     [
-        Scene { name: "not due, cancelled", due: false, periodic: true, delay: false, start: false, others: &[Cancel] },
-        Scene { name: "not due, replaced", due: false, periodic: true, delay: false, start: false, others: &[Cancel, StartPeriodic] },
-        Scene { name: "not due, another starts", due: false, periodic: true, delay: false, start: false, others: &[StartPeriodic] },
-        Scene { name: "once and due, cancelled", due: true, periodic: false, delay: false, start: false, others: &[Cancel] },
-        Scene { name: "once and due, replaced by once", due: true, periodic: false, delay: false, start: false, others: &[Cancel, StartOnce] },
-        Scene { name: "once and due, replaced by periodic", due: true, periodic: false, delay: false, start: false, others: &[Cancel, StartPeriodic] },
-        Scene { name: "once and due, another starts", due: true, periodic: false, delay: false, start: false, others: &[StartOnce] },
-        Scene { name: "periodic and due, cancelled", due: true, periodic: true, delay: false, start: false, others: &[Cancel] },
-        Scene { name: "periodic and due, replaced by once", due: true, periodic: true, delay: false, start: false, others: &[Cancel, StartOnce] },
-        Scene { name: "periodic and due, replaced by periodic", due: true, periodic: true, delay: false, start: false, others: &[Cancel, StartPeriodic] },
-        Scene { name: "delay ending, another task delays", due: true, periodic: true, delay: true, start: false, others: &[Delay] },
-        Scene { name: "no delay left, another task delays", due: false, periodic: true, delay: true, start: false, others: &[Delay] },
-        Scene { name: "starting once, expires", due: true, periodic: false, delay: false, start: true, others: &[Tick] },
-        Scene { name: "starting periodic, expires", due: true, periodic: true, delay: false, start: true, others: &[Tick] },
+        Scene { name: "not due, cancelled", main: Main::Tick, due: false, periodic: true, others: &[Cancel] },
+        Scene { name: "not due, replaced", main: Main::Tick, due: false, periodic: true, others: &[Cancel, StartPeriodic] },
+        Scene { name: "not due, another starts", main: Main::Tick, due: false, periodic: true, others: &[StartPeriodic] },
+        Scene { name: "once and due, cancelled", main: Main::Tick, due: true, periodic: false, others: &[Cancel] },
+        Scene { name: "once and due, replaced by once", main: Main::Tick, due: true, periodic: false, others: &[Cancel, StartOnce] },
+        Scene { name: "once and due, replaced by periodic", main: Main::Tick, due: true, periodic: false, others: &[Cancel, StartPeriodic] },
+        Scene { name: "once and due, another starts", main: Main::Tick, due: true, periodic: false, others: &[StartOnce] },
+        Scene { name: "periodic and due, cancelled", main: Main::Tick, due: true, periodic: true, others: &[Cancel] },
+        Scene { name: "periodic and due, replaced by once", main: Main::Tick, due: true, periodic: true, others: &[Cancel, StartOnce] },
+        Scene { name: "periodic and due, replaced by periodic", main: Main::Tick, due: true, periodic: true, others: &[Cancel, StartPeriodic] },
+        Scene { name: "delay ending, another task delays", main: Main::DelayTick, due: true, periodic: true, others: &[Delay] },
+        Scene { name: "no delay left, another task delays", main: Main::DelayTick, due: false, periodic: true, others: &[Delay] },
+        Scene { name: "starting once, expires", main: Main::Start, due: true, periodic: false, others: &[Tick] },
+        Scene { name: "starting periodic, expires", main: Main::Start, due: true, periodic: true, others: &[Tick] },
+        Scene { name: "cancelling once, expires", main: Main::Cancel, due: true, periodic: false, others: &[Tick] },
+        Scene { name: "cancelling periodic, expires", main: Main::Cancel, due: true, periodic: true, others: &[Tick] },
+        Scene { name: "cancelling, expires and its slot is taken", main: Main::Cancel, due: true, periodic: false, others: &[Tick, StartOnce] },
+        Scene { name: "a task's first delay, expires", main: Main::FirstDelay, due: false, periodic: true, others: &[Tick] },
+        Scene { name: "a task's first delay, another waits, expires", main: Main::FirstDelay, due: true, periodic: true, others: &[Tick] },
+        Scene { name: "a task's later delay, another waits, expires", main: Main::LaterDelay, due: true, periodic: true, others: &[Tick] },
+        Scene { name: "attaching, a timer expires", main: Main::Attach, due: true, periodic: false, others: &[Tick] },
     ]
 };
 
-/// The end states one scene reaches as the second caller moves through the tick, in order and without repeats.
+/// The end states one scene reaches as the second caller moves through the main call, in order and without repeats.
 fn outcomes<'a>(images: &'a Images<'a>, role: Role, scene: Scene, callback: bool) -> Result<(usize, Vec<Seen>)> {
     let (mut boundary, mut places, mut ends) = (0, 0, Vec::<Seen>::new());
     loop {
         let mut suite = Suite { guest: Guest::open(images, role, false, None)?, images, role, rows: Vec::new() };
         suite.row("", 0x69b1a0, [CALLBACKS, 0, 0, 0], TASK, true)?;
         let tick = suite.entry(0x69bde4, "xm1_time_tick")?;
-        let mut main = Call { entry: 0, arguments: [0; 4], actor: TIMER_TASK };
-        main.entry = if scene.start {
-            suite.guest.cpu.write_memory(u64::from(CLEARING_CALLBACK.0), &CLEARING_CALLBACK.1.iter().flat_map(|word| word.to_le_bytes()).collect::<Vec<_>>())?;
-            main = Call { arguments: [0, u32::from(scene.periodic), CLEARING_CALLBACK.0, OUTPUTS], actor: TASK, ..main };
-            0x69b328
-        } else if scene.delay {
-            let entry = suite.entry(DELAY_TICK, "xm1_time_delay_tick")?;
-            suite.row("", 0x69b9c4, [0; 4], Actor { task: 5, ..TASK }, true)?;
-            if !scene.due { suite.row("", entry, [0; 4], TIMER_TASK, false)?; }
-            entry
-        } else {
-            suite.row("", 0x69b328, [if scene.due { 0 } else { 100 }, u32::from(scene.periodic), CALLBACKS, OUTPUTS], TASK, true)?;
-            tick
+        suite.guest.cpu.write_memory(u64::from(CLEARING_CALLBACK.0), &CLEARING_CALLBACK.1.iter().flat_map(|word| word.to_le_bytes()).collect::<Vec<_>>())?;
+        let waiter = Actor { task: 5, ..TASK };
+        let start = |callback| [if scene.due { 0 } else { 100 }, u32::from(scene.periodic), callback, OUTPUTS];
+        let started = |suite: &mut Suite<'_>, callback| suite.row("", 0x69b328, start(callback), TASK, true);
+        let main = match scene.main {
+            Main::Tick => { started(&mut suite, CALLBACKS)?; Call { entry: tick, arguments: [0; 4], actor: TIMER_TASK } }
+            Main::DelayTick => {
+                let entry = suite.entry(DELAY_TICK, "xm1_time_delay_tick")?;
+                suite.row("", 0x69b9c4, [0; 4], waiter, true)?;
+                if !scene.due { suite.row("", entry, [0; 4], TIMER_TASK, false)?; }
+                Call { entry, arguments: [0; 4], actor: TIMER_TASK }
+            }
+            Main::Start => Call { entry: 0x69b328, arguments: start(CLEARING_CALLBACK.0), actor: TASK },
+            Main::Cancel => {
+                started(&mut suite, CLEARING_CALLBACK.0)?;
+                Call { entry: 0x69b7a4, arguments: [suite.guest.word(OUTPUTS)?, 0, 0, 0], actor: TASK }
+            }
+            Main::FirstDelay | Main::LaterDelay => {
+                if scene.main == Main::LaterDelay {
+                    let entry = suite.entry(DELAY_TICK, "xm1_time_delay_tick")?;
+                    suite.row("", 0x69b9c4, [0; 4], waiter, true)?;
+                    for _ in 0..2 { suite.row("", entry, [0; 4], TIMER_TASK, false)?; }
+                }
+                if scene.due { suite.row("", 0x69b9c4, [0; 4], Actor { task: 6, ..TASK }, true)?; }
+                Call { entry: 0x69b9c4, arguments: [0; 4], actor: waiter }
+            }
+            Main::Attach => { started(&mut suite, CALLBACKS)?; Call { entry: 0x64e918, arguments: [7, CALLBACKS, OUTPUTS + 4, 0], actor: TASK } }
         };
         let handle = suite.guest.word(OUTPUTS)?;
         let actor = if callback { TIMER_TASK } else { Actor { task: 95, ..TASK } };
@@ -693,7 +720,9 @@ fn outcomes<'a>(images: &'a Images<'a>, role: Role, scene: Scene, callback: bool
             Other::Delay => Call { entry: 0x69b9c4, arguments: [1000, 0, 0, 0], actor },
             Other::Tick => Call { entry: tick, arguments: [0; 4], actor: TIMER_TASK },
         }).collect();
-        let place = if callback { Preempt::Callback(CALLBACKS) } else { Preempt::Before(boundary) };
+        // Task 9 runs the tick on the main call's own core.
+        let ticks = scene.others.iter().any(|other| matches!(other, Other::Tick));
+        let place = if callback { Preempt::Callback(CALLBACKS) } else if ticks { Preempt::Dispatched(boundary) } else { Preempt::Before(boundary) };
         let (_, preempted) = suite.guest.call(main, place, &others)?;
         let entered = suite.guest.state().entered;
         if preempted {
@@ -707,16 +736,26 @@ fn outcomes<'a>(images: &'a Images<'a>, role: Role, scene: Scene, callback: bool
     }
 }
 
+/// Stock's delay tick also signals a task whose first delay has a semaphore but no count yet; its wait then ends at once.
+fn without_a_signal(end: &Seen) -> impl Iterator<Item = Seen> + '_ {
+    end.effects.iter().enumerate().filter(|(_, effect)| matches!(effect, Effect::Slot { offset: 0x6c, .. })).map(|(at, _)| {
+        let mut end = end.clone();
+        end.effects.remove(at);
+        end
+    })
+}
+
 #[derive(Serialize)]
 struct Race { name: &'static str, callback: bool, places_stock: usize, places_owned: usize, ends_stock: usize, ends_owned: usize, only_owned: usize }
 fn races(images: &Images<'_>) -> Result<Vec<Race>> {
     let mut races = Vec::new();
     for scene in SCENES {
         for callback in [false, true] {
-            if callback && (!scene.due || scene.delay || scene.start) { continue; }
+            if callback && (!scene.due || scene.main != Main::Tick) { continue; }
             let (places_stock, stock) = outcomes(images, Role::Stock, scene, callback)?;
             let (places_owned, owned) = outcomes(images, Role::Owned, scene, callback)?;
-            let only_owned = owned.iter().filter(|end| !stock.contains(end)).count();
+            let expected = |end: &Seen| stock.contains(end) || scene.main == Main::FirstDelay && stock.iter().any(|stock| without_a_signal(stock).any(|stock| stock == *end));
+            let only_owned = owned.iter().filter(|end| !expected(end)).count();
             races.push(Race { name: scene.name, callback, places_stock, places_owned, ends_stock: stock.len(), ends_owned: owned.len(), only_owned });
         }
     }

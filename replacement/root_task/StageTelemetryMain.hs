@@ -3006,6 +3006,19 @@ stageColdUnit reportName unit image4Path elfPath rootPrefix bootPath sysPath twi
   stageInPlace reportName (["elf_sha256" .= sha input, "root_body_sha256" .= sha root, "lens_absent_only" .= True] ++ placedFields placed)
     (InPlace.placeOver placed) bootPath sysPath twinPath
 
+-- | Replaces a unit's link with another one of the same extents and entries.
+stageColdUnitUpdate :: FilePath -> InPlace.Unit -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdUnitUpdate reportName unit image4Path oldPath newPath bootPath sysPath twinPath = do
+  image4 <- canonicalImage4 image4Path
+  old <- H.readRegular 0x1000000 oldPath
+  new <- H.readRegular 0x1000000 newPath
+  placed <- checked (do { before <- E.parseElf old; after <- E.parseElf new; InPlace.unitRelinked unit image4 before after })
+  stageInPlace reportName (["elf_sha256" .= sha new, "parent_elf_sha256" .= sha old] ++ placedFields placed)
+    (\parent -> do
+      either (const (Left "the parent does not hold the unit's old link")) Right
+        (InPlace.keepsStock [(InPlace.placedStart p, InPlace.placedStock p) | p <- placed] parent)
+      InPlace.placeOver placed parent) bootPath sysPath twinPath
+
 -- | The Root image a link prefix names. Refused: a link whose markers do not make it `lens_absent_only`.
 rootBody :: FilePath -> IO B.ByteString
 rootBody prefix = do
@@ -3754,6 +3767,8 @@ main = getArgs >>= \args -> case args of
   ["cold-numbering", image4, elf, symbols, parentBoot, parentSys, twin] -> stageColdNumbering image4 elf symbols parentBoot parentSys twin
   ["cold-time-services", image4, elf, root, parentBoot, parentSys, twin] ->
     stageColdUnit "cold-time-services-sd.json" InPlace.timeServices image4 elf root parentBoot parentSys twin
+  ["cold-time-services-update", image4, old, new, parentBoot, parentSys, twin] ->
+    stageColdUnitUpdate "cold-time-services-update-sd.json" InPlace.timeServices image4 old new parentBoot parentSys twin
   ["cold-task-creation", image4, elf, root, parentBoot, parentSys, twin] ->
     stageColdUnit "cold-task-creation-sd.json" InPlace.taskCreation image4 elf root parentBoot parentSys twin
   ["cold-task-creation-control", name, parentBoot, parentSys] | Just control <- lookup name InPlace.creationControls ->
@@ -3851,6 +3866,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-witness-control (withhold-2d | held-lock | nested-fault | timer-stopped | udf | prefetch-abort | core1-fault | core1-prefetch-abort | core1-prefetch-no-copy | core1-data-abort | park-loop | stack-guard | handler-hang | terminal-off) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry (cold-journal-table | cold-journal-table-exception-words | cold-journal-table-outside-control | cold-journal-table-over-budget-control | cold-journal-table-exception-words-control) PARENT_FFBOOT PARENT_FFSYS FILE_SERVICE_ELF STAGE_MANIFEST..."
       ,"       stage-root-telemetry (cold-time-services | cold-task-creation) CANONICAL_IMAGE4 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
+      ,"       stage-root-telemetry cold-time-services-update CANONICAL_IMAGE4 OLD_ELF NEW_ELF PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-task-creation-control (refuse-timer-task | core1-fault) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry cold-log-closed PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-held-loops PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"

@@ -15,6 +15,7 @@ module Replacement.RootTask.InPlace
   , timeServices
   , taskCreation
   , unitPlaced
+  , unitRelinked
   , unitHeldStock
   , strayBranches
   , stagedFrom
@@ -109,6 +110,11 @@ unitPlaced unit image4 elf = do
   forM_ (unitEntries unit) $ \at -> unless (all (\i -> E.byteAt elf (at + i) /= Nothing) [0 .. 3]) (Left ("the link has no entry at " ++ hex at))
   pure [ Placed from stock (B.pack [fromMaybe (byteOf bothTrap a) (E.byteAt elf a) | a <- [from .. to - 1]])
        | ((from, to), (_, stock)) <- zip (unitCode unit) (unitStock unit image4), to > from ]
+
+-- | The unit's second link over an image that holds its first one.
+unitRelinked :: Unit -> B.ByteString -> E.Elf -> E.Elf -> Either String [Placed]
+unitRelinked unit image4 old new = zipWith over <$> unitPlaced unit image4 old <*> unitPlaced unit image4 new
+  where over before after = after {placedStock = placedOwned before}
 
 unitStock :: Unit -> B.ByteString -> [(Word32, B.ByteString)]
 unitStock unit image4 = [(from, B.take (fromIntegral (to - from)) (B.drop (fromIntegral (from - image4Base)) image4)) | (from, to) <- unitCode unit]
