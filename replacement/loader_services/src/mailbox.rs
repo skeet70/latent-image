@@ -39,40 +39,34 @@ fn missing(id: i32, wait: Wait) -> Status {
     }
 }
 
-#[no_mangle]
-#[link_section = ".mailbox.send"]
-extern "C" fn xm1_mailbox_send(id: i32) -> i32 {
+#[inline(always)]
+pub fn send(id: i32) -> i32 {
     missing(id, Wait::Never) as i32
 }
 
-#[no_mangle]
-#[link_section = ".mailbox.receive"]
-extern "C" fn xm1_mailbox_receive(id: i32) -> i32 {
+#[inline(always)]
+pub fn receive(id: i32) -> i32 {
     missing(id, Wait::Forever) as i32
 }
 
-#[no_mangle]
-#[link_section = ".mailbox.poll"]
-extern "C" fn xm1_mailbox_poll(id: i32) -> i32 {
+#[inline(always)]
+pub fn poll(id: i32) -> i32 {
     missing(id, Wait::Never) as i32
 }
 
-#[no_mangle]
-#[link_section = ".mailbox.timed_receive"]
-extern "C" fn xm1_mailbox_timed_receive(id: i32, _: u32, ticks: i32) -> i32 {
+#[inline(always)]
+pub fn timed_receive(id: i32, ticks: i32) -> i32 {
     missing(id, Wait::Ticks(ticks)) as i32
 }
 
-#[no_mangle]
-#[link_section = ".mailbox.create"]
-extern "C" fn xm1_mailbox_create() -> ! {
+#[inline(always)]
+pub fn create() -> ! {
     halt(Unit::LoaderServices, line!())
 }
 
 /// `0x724f08` passes the number of the task queue it has deleted and enters `0x723398` on an error. For number n above 1
 /// stock also marks event flag n - 1 as missing.
-#[no_mangle]
-#[link_section = ".mailbox.delete"]
-extern "C" fn xm1_mailbox_delete() -> i32 {
+#[inline(always)]
+pub fn delete() -> i32 {
     Status::Done as i32
 }

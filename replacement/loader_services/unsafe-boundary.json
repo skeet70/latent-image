@@ -1,6 +1,7 @@
 {
   "source_roots": ["src"],
   "boundary_files": [
+    {"path": "src/entries.rs", "reason": "The exported entries and the sections the link scripts place."},
     {"path": "src/target.rs", "reason": "Kernel words and rings by address, the tick timer, the core's status and thread registers, and the log hook."}
   ],
   "boundary_items": [],

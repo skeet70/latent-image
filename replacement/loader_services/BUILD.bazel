@@ -10,7 +10,7 @@ _LOADERS = ["a", "b"]
         name = "loader-%s-rust" % loader,
         src = "src/lib.rs",
         crate_name = "xm1_loader_services",
-        data = ["src/log.rs", "src/mailbox.rs", "src/target.rs"],
+        data = ["src/entries.rs", "src/log.rs", "src/mailbox.rs", "src/target.rs"],
         rlib_deps = {"xm1_witness_panic": "//replacement/witness:panic"},
         rustc_flags = ["--cfg", "'feature=\"domain-%s\"'" % loader, "-C", "jump-tables=no", "-C", "lto=fat"],
     )

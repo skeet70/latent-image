@@ -249,6 +249,10 @@ impl Suite<'_> {
                 self.log_call(format!("report, {case}, first {first:#x}"), 0x41a34, [27, 0x1_0029, 0xffff_ffd6, 0], cpsr)?;
             }
         }
+        self.guest.put(self.at(NESTING), &[1])?;
+        self.place(9, 0xa5a5_a5a5)?;
+        self.log_call("exception 6 from the interrupt entry, no handler".into(), 0x41668, [6, 0x0072_4f08, 0, 0], 0x92 | 0x40)?;
+        self.guest.put(self.at(NESTING), &[0])?;
         if !primary { return self.disabled(&[(0x41668, [2, 3, 0, 0]), (0x415a0, [1, 2, 3, 0])]); }
         self.task(7)?;
         for service in [0, 1, 2, 78, 79, 80, 0x100] {

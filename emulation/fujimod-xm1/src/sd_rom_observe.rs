@@ -14,7 +14,7 @@ use fujimod_emulator::board::observation::{ViewPolicy, WatchKinds, WatchRange};
 use fujimod_emulator_cpu::Register;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{ffi::{OsStr, OsString}, num::NonZeroUsize, path::Path};
+use std::{ffi::{OsStr, OsString}, num::{NonZeroU64, NonZeroUsize}, path::Path};
 
 const LIMIT_TICKS: u64 = 2_600 * TICKS_PER_MS;
 const ROM: u64 = 0x8000_0000;
@@ -233,9 +233,12 @@ enum Action {
     Fn,
     /// Moves the shutter button; a finger passes `half` on the way to `full`.
     Shutter(PhysicalShutterPosition),
-    /// From here on records every message either kernel commits to a queue, with its header and first payload words, and every fault
-    /// reaction of task 43 with its stack.
+    /// From here on records every message either kernel commits to a queue, whole, and every fault reaction of task 43 with
+    /// its stack.
     TracePosts,
+    /// `trace-posts`, and each entry of `sites` (address to label) with the memory `reads` names for its address. `thin`
+    /// limits the reads of the labels it names.
+    Trace { sites: Labels, reads: Reads, #[serde(default)] thin: Thin },
     /// Turns SHOOT WITHOUT LENS on through the shooting menu, from live view and back to it.
     ShootWithoutLens,
     /// Attaches the USB cable and enumerates.
@@ -243,6 +246,48 @@ enum Action {
     /// Reads RAM through the FF80 service.
     UsbRead(u32, u32),
     PowerOff { budget_instructions: u64 },
+    /// Runs `ticks` in slices and lists the stretches of slices that each ended with IRQ masked, per core.
+    MaskedTime { ticks: u64, slice_ticks: NonZeroU64 },
+}
+
+type Labels = std::collections::BTreeMap<String, String>;
+type Reads = std::collections::BTreeMap<String, Vec<SiteRead>>;
+type Thin = std::collections::BTreeMap<String, crate::trace::Thinning>;
+
+/// A stretch of slices with IRQ masked, from the first masked slice end to the last.
+struct MaskedStretch { from: u64, to: u64, pcs: std::collections::BTreeSet<u64> }
+
+fn masked_time(bridge: &mut Ff80, ticks: u64, slice: NonZeroU64) -> Result<Value, String> {
+    const IRQ_MASKED: u64 = 0x80;
+    const LISTED: usize = 200;
+    let end = bridge.machine.session.board.now() + ticks;
+    let mut open: [Option<MaskedStretch>; 2] = [None, None];
+    let mut closed: [Vec<MaskedStretch>; 2] = [Vec::new(), Vec::new()];
+    let mut slices = 0u64;
+    while bridge.machine.session.board.now() < end {
+        bridge.advance_to_tick((bridge.machine.session.board.now() + slice.get()).min(end))?;
+        slices += 1;
+        let board = &bridge.machine.session.board;
+        let now = board.now();
+        for (core, (open, closed)) in open.iter_mut().zip(&mut closed).enumerate() {
+            if board.read_register(core, Register::Arm32(fujimod_emulator_cpu::arm::Register::Cpsr))? & IRQ_MASKED == 0 {
+                closed.extend(open.take());
+                continue;
+            }
+            let stretch = open.get_or_insert_with(|| MaskedStretch { from: now, to: now, pcs: Default::default() });
+            stretch.to = now;
+            stretch.pcs.insert(board.read_register(core, Register::Pc)?);
+        }
+    }
+    let cores: Vec<_> = open.into_iter().zip(closed).map(|(open, mut closed)| {
+        closed.extend(open);
+        let stretches = closed.len();
+        closed.sort_by_key(|stretch| std::cmp::Reverse(stretch.to - stretch.from));
+        closed.truncate(LISTED);
+        json!({"stretches": stretches, "longest": closed.iter().map(|stretch| json!([stretch.from, stretch.to,
+            stretch.pcs.iter().map(|pc| format!("{pc:#x}")).collect::<Vec<_>>()])).collect::<Vec<_>>()})
+    }).collect();
+    Ok(json!({"slices": slices, "cores": cores}))
 }
 
 /// The kernels' service tables, one pointer per core, and the slots that commit a message block from a task and from a
@@ -253,15 +298,43 @@ const FAULT_REACTION: u32 = 0x00f4_6c20;
 const FAULT_SITE: &str = "fault";
 const COMMITS: [(u64, &str); 2] = [(0xac, "post"), (0xb0, "post-from-handler")];
 
-fn trace_posts(bridge: &mut Ff80) -> Result<Value, String> {
+/// A message's header and the largest payload the kernels' queues take, `0xf0` bytes.
+const MESSAGE_BYTES: usize = 8 + 0xf0;
+
+/// The reads of each labelled site by its address. A site without reads, or with the label of a message or a fault, is
+/// refused.
+fn labelled_sites(sites: &Labels, reads: &Reads) -> Result<Vec<(u32, String, Vec<SiteRead>)>, String> {
+    let mut parsed = crate::trace::parse_site_reads(sites, reads)?;
+    sites.iter().map(|(text, label)| {
+        let address = text.strip_prefix("0x").and_then(|digits| u32::from_str_radix(digits, 16).ok()).ok_or_else(|| format!("invalid trace site address {text}"))?;
+        if label == FAULT_SITE || COMMITS.iter().any(|(_, taken)| label == taken) { return Err(format!("the label {label} is taken")); }
+        Ok((address, label.clone(), parsed.remove(&address).ok_or_else(|| format!("trace site {text} has no reads"))?))
+    }).collect()
+}
+
+fn checked_thinning(sites: &Labels, thin: &Thin) -> Result<(), String> {
+    match thin.keys().find(|label| !sites.values().any(|site| site == *label)) {
+        Some(label) => Err(format!("no trace site has the label {label} to thin")),
+        None => Ok(()),
+    }
+}
+
+fn trace_posts(bridge: &mut Ff80, labelled: Vec<(u32, String, Vec<SiteRead>)>, thin: &Thin) -> Result<Value, String> {
     let machine = &mut bridge.machine;
+    machine.traces.thinned = thin.iter().map(|(label, thinning)| (label.clone(), (*thinning, 0))).collect();
     let mut sites = std::collections::BTreeMap::new();
+    for (address, label, reads) in labelled {
+        for address in [address, address | DRAM as u32] {
+            machine.traces.site_reads.insert(address, reads.clone());
+            sites.insert(address, label.clone());
+        }
+    }
     for core in 0..2 {
         let table = u64::from(machine.word(SERVICE_TABLES + 4 * core)?);
         for (slot, label) in COMMITS {
             let entry = machine.word((table | DRAM) + slot)? & !(1 | DRAM as u32);
             for address in [entry, entry | DRAM as u32] {
-                machine.traces.site_reads.insert(address, vec![SiteRead::Register { register: 1, offset: 4, bytes: 48, indirect: false }]);
+                machine.traces.site_reads.insert(address, vec![SiteRead::Message { message: 1, offset: 4, most: MESSAGE_BYTES }]);
                 sites.insert(address, label.to_owned());
             }
         }
@@ -316,13 +389,15 @@ impl Action {
             Self::DialPush => json!(format!("{:?}", bridge.machine.dial_push(PULSE)?)),
             Self::Fn => json!(format!("{:?}", bridge.machine.fn_key(PULSE)?)),
             Self::Play => { bridge.machine.play(PULSE)?; json!("pressed") }
-            Self::TracePosts => trace_posts(bridge)?,
+            Self::TracePosts => trace_posts(bridge, Vec::new(), &Thin::new())?,
+            Self::Trace { sites, reads, thin } => trace_posts(bridge, labelled_sites(sites, reads)?, thin)?,
             Self::ShootWithoutLens => shoot_without_lens(bridge, PULSE)?,
             Self::Shutter(position) => { bridge.machine.set_shutter_position(*position)?; json!("moved") }
             Self::Attach => {
                 let enumeration = bridge.enumerate().map_err(String::from)?;
                 json!({"device": crate::ff80::encode_hex(&enumeration.device), "attempts": enumeration.attempts})
             }
+            Self::MaskedTime { ticks, slice_ticks } => masked_time(bridge, *ticks, *slice_ticks)?,
             Self::UsbRead(address, count) => json!(crate::ff80::encode_hex(&bridge.service_read(*address, *count)?)),
             Self::PowerOff { budget_instructions } => {
                 let off = bridge.power_off(*budget_instructions)?;
@@ -335,7 +410,15 @@ impl Action {
 /// The run's end and the reads taken on the way, in ascending tick order.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct NativeRunPlan { until_after_vector_ticks: u64, samples: Vec<Sample> }
+struct NativeRunPlan {
+    until_after_vector_ticks: u64,
+    samples: Vec<Sample>,
+    /// Physical `[start, bytes]` whose every access is reported, from the vector on.
+    #[serde(default)]
+    watch: Vec<(u64, u64)>,
+}
+
+const NATIVE_WATCH_LIMIT: usize = 200_000;
 
 impl NativeRunPlan {
     fn read(path: &Path) -> Result<Self, String> {
@@ -348,11 +431,17 @@ impl NativeRunPlan {
             || total > NATIVE_RUN_READ_LIMIT {
             return Err("native run samples are unordered, empty, past the run or over the read limit".into());
         }
+        for sample in &plan.samples {
+            if let Some(Action::Trace { sites, reads, thin }) = &sample.action {
+                labelled_sites(sites, reads)?;
+                checked_thinning(sites, thin)?;
+            }
+        }
         Ok(plan)
     }
 }
 
-/// Boots the card from ROM to the mode-1 vector, then runs to `until_after_vector_ticks`. At each sample's tick it reads the
+/// Boots the card from ROM to the mode-1 vector, releases Fn and the sub-command dial, then runs to `until_after_vector_ticks`. At each sample's tick it reads the
 /// sample's physical ranges, saves the frame as `LABEL.png` and performs its action. A run error ends the run and is reported in `native-run.json`.
 pub fn run_native(args: &[OsString]) -> Result<(), String> {
     let [scenario, rom, dat, nand, card, length, samples, output] = args else { return Err(NATIVE_RUN_USAGE.into()); };
@@ -366,6 +455,11 @@ pub fn run_native(args: &[OsString]) -> Result<(), String> {
     let output = Path::new(output);
     std::fs::create_dir_all(output).map_err(|error| format!("{}: {error}", output.display()))?;
     let vector = observe_vector(&mut machine, length, &identities, &output.join("rom-to-vector.json"))?;
+    machine.release_boot_keys()?;
+    let mut watch = if plan.watch.is_empty() { None } else {
+        let ranges = plan.watch.iter().map(|&(start, bytes)| WatchRange { start, end: start + bytes, kinds: WatchKinds::ALL }).collect();
+        Some(machine.session.board.memory_watch_begin_classified(ranges, NATIVE_WATCH_LIMIT, crate::run::memory_maps(&machine.document)?, ViewPolicy::Observe)?)
+    };
     let mut bridge = Ff80::new(machine, RendezvousInputs::DialPushAndWriteProtect);
     let advance = |bridge: &mut Ff80, until: u64| -> Result<(), String> {
         while bridge.machine.session.board.now() < until {
@@ -403,12 +497,26 @@ pub fn run_native(args: &[OsString]) -> Result<(), String> {
     }
     let posts: Vec<_> = bridge.machine.traces.hits.iter().filter(|hit| hit.site == FAULT_SITE || COMMITS.iter().any(|(_, label)| hit.site == *label))
         .map(|hit| json!([hit.tick, hit.core, hit.site, hit.registers.get("r0"), hit.lr, hit.task, hit.stack_memory])).collect();
+    let labels: std::collections::BTreeSet<_> = plan.samples.iter().filter_map(|sample| match &sample.action {
+        Some(Action::Trace { sites, .. }) => Some(sites.values()),
+        _ => None,
+    }).flatten().collect();
+    let sites: Vec<_> = bridge.machine.traces.hits.iter().filter(|hit| labels.contains(&hit.site))
+        .map(|hit| json!([hit.tick, hit.core, hit.site, hit.registers.get("r0"), hit.registers.get("r1"), hit.memory, hit.stack_memory])).collect();
+    let watched = match &mut watch {
+        None => Value::Null,
+        Some(watch) => {
+            bridge.machine.session.board.memory_watch_end(watch)?;
+            let records = watch.records.borrow();
+            json!({"rows": records.rows_since(0)?, "violation": records.violation()})
+        }
+    };
     let machine = &bridge.machine;
     let pcs: Vec<_> = (0..2).map(|core| machine.session.board.read_register(core, Register::Pc).ok()).collect();
     let usb_connected = machine.session.usb_status(&machine.document.usb.0).ok().and_then(|status| status["connected"].as_bool());
     let report = json!({"schema": 1, "inputs": identities, "vector_tick": vector.tick, "end_tick": machine.session.board.now(),
         "instructions": machine.instructions(), "reached_end": failure.is_none(), "run_error": failure,
-        "posts": posts,
+        "posts": posts, "sites": sites, "watched": watched,
         "guest_failure": machine.failure, "core_pcs": pcs, "usb_connected": usb_connected, "samples": taken,
         "retired": machine.retired.receipt()});
     write(&output.join("native-run.json"), &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;

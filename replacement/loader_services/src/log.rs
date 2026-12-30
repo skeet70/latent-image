@@ -119,9 +119,8 @@ fn share(record: &Record) {
 }
 
 /// `0x41354`: 0 empties both rings and enables the log, and any other phase notes the tick timer's reload.
-#[no_mangle]
-#[link_section = ".log.start"]
-extern "C" fn xm1_log_start(phase: u32) {
+#[inline(always)]
+pub fn start(phase: u32) {
     if phase == 0 {
         store(ENABLED, 1);
         OWN.start(CORE);
@@ -133,18 +132,16 @@ extern "C" fn xm1_log_start(phase: u32) {
 }
 
 /// `0x415a0`.
-#[no_mangle]
-#[link_section = ".log.note"]
-extern "C" fn xm1_log_note(sub: u32, half: u32, word: u32) {
+#[inline(always)]
+pub fn note(sub: u32, half: u32, word: u32) {
     if enabled() {
         OWN.append(&record(Kind::Note, sub as u8, half as u16, [word, tick(), timer_elapsed()]));
     }
 }
 
 /// `0x41668`.
-#[no_mangle]
-#[link_section = ".log.exception"]
-extern "C" fn xm1_log_exception(kind: u32, pc: u32) {
+#[inline(always)]
+pub fn exception(kind: u32, pc: u32) {
     if enabled() {
         OWN.append(&record(Kind::Exception, kind as u8, current_task() as u16, [pc, tick(), timer_elapsed()]));
     }
@@ -152,17 +149,15 @@ extern "C" fn xm1_log_exception(kind: u32, pc: u32) {
 
 /// `0x41548`.
 #[cfg(feature = "domain-a")]
-#[no_mangle]
-#[link_section = ".log.set_hook"]
-extern "C" fn xm1_log_set_hook(hook: u32) {
+#[inline(always)]
+pub fn set_hook(hook: u32) {
     store(HOOK, hook);
 }
 
 /// `0x41a34`: a failed service with its object and result. The first one stays in the ring's header.
 #[cfg(feature = "domain-a")]
-#[no_mangle]
-#[link_section = ".log.report"]
-extern "C" fn xm1_log_report(service: u32, object: u32, result: u32) {
+#[inline(always)]
+pub fn report(service: u32, object: u32, result: u32) {
     if !(1..=LAST_REPORT).contains(&service) {
         return;
     }
@@ -179,9 +174,8 @@ extern "C" fn xm1_log_report(service: u32, object: u32, result: u32) {
 
 /// `0x41c8c`.
 #[cfg(feature = "domain-a")]
-#[no_mangle]
-#[link_section = ".log.trace"]
-extern "C" fn xm1_log_trace(_: u32, word: u32, high: u32, low: u32) {
+#[inline(always)]
+pub fn trace(word: u32, high: u32, low: u32) {
     masked(|| {
         if enabled() {
             share(&record(Kind::Trace, own_task() as u8, timer_elapsed() as u16, [word, low & 0xffff | high << 16, tick()]));
@@ -191,9 +185,8 @@ extern "C" fn xm1_log_trace(_: u32, word: u32, high: u32, low: u32) {
 
 /// `0x41f70`: the first 14 characters of a zero-terminated text.
 #[cfg(feature = "domain-a")]
-#[no_mangle]
-#[link_section = ".log.text"]
-extern "C" fn xm1_log_text(text: Address) {
+#[inline(always)]
+pub fn text(text: Address) {
     masked(|| {
         if enabled() {
             let mut record = record(Kind::Text, own_task() as u8, 0, [0; 3]);
@@ -205,25 +198,22 @@ extern "C" fn xm1_log_text(text: Address) {
 
 /// `0x4208c`.
 #[cfg(feature = "domain-a")]
-#[no_mangle]
-#[link_section = ".log.pair"]
-extern "C" fn xm1_log_pair(first: u32, second: u32) {
+#[inline(always)]
+pub fn pair(first: u32, second: u32) {
     timed(Kind::Pair, first, second);
 }
 
 /// `0x422d8`.
 #[cfg(feature = "domain-a")]
-#[no_mangle]
-#[link_section = ".log.other_pair"]
-extern "C" fn xm1_log_other_pair(first: u32, second: u32) {
+#[inline(always)]
+pub fn other_pair(first: u32, second: u32) {
     timed(Kind::OtherPair, first, second);
 }
 
 /// `0x42188`: the first 8 characters of a zero-terminated name. Stock leaves stack bytes behind a shorter one.
 #[cfg(feature = "domain-a")]
-#[no_mangle]
-#[link_section = ".log.name"]
-extern "C" fn xm1_log_name(name: Address) {
+#[inline(always)]
+pub fn name(name: Address) {
     let mut characters = [0; 2];
     read_text(name, &mut characters, 0);
     timed(Kind::Name, characters[0], characters[1]);
@@ -255,16 +245,14 @@ fn read_text(text: Address, words: &mut [u32], first: u32) {
 
 /// `0x423d4`.
 #[cfg(feature = "domain-a")]
-#[no_mangle]
-#[link_section = ".log.copy"]
-extern "C" fn xm1_log_copy(to: Address) {
+#[inline(always)]
+pub fn copy(to: Address) {
     copy_bytes(to, SHARED.0, RING_BYTES);
 }
 
 /// `0x423f4`.
 #[cfg(feature = "domain-a")]
-#[no_mangle]
-#[link_section = ".log.enable"]
-extern "C" fn xm1_log_enable(on: u32) {
+#[inline(always)]
+pub fn enable(on: u32) {
     store(ENABLED, u32::from(on == 1));
 }

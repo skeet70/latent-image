@@ -23,7 +23,7 @@ xm1_rust_staticlib(
     testonly = True,
     src = "src.rs",
     data = ["telemetry.rs", "telemetry-entry.S"],
-    rlib_deps = {"xm1_trace": "//replacement/trace:arm"},
+    rlib_deps = {"xm1_trace": "//replacement/trace:arm", "xm1_trace_wire": "//replacement/trace/wire:arm"},
     rustc_flags = ["--cfg", "xm1_root_telemetry"],
 )
 
@@ -372,6 +372,7 @@ haskell_library(
     src_strip_prefix = ".",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
+        "//host/firmware:bank-allowlist",
         ":in-place",
         ":nand-guards",
         "//emulation:case-sha256",
@@ -462,6 +463,7 @@ haskell_library(
         "//host:update-container",
         "//host/firmware:bank-allowlist",
         "//replacement/dcf_numbering:carrier",
+        "//replacement/fixed_image:contract",
         "//replacement/plain_overlay:plain-overlay",
     ],
 )

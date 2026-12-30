@@ -10,7 +10,7 @@ import Data.Bits (complement, shiftL, shiftR, (.&.), (.|.))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy.Char8 as L
 import Data.Either (isLeft, rights)
-import Data.List (find, isPrefixOf, isSuffixOf, sort, sortOn)
+import Data.List (find, isPrefixOf, isSuffixOf, sort, sortOn, (\\))
 import Data.Maybe (fromMaybe, isJust, listToMaybe)
 import Data.Word (Word32)
 import qualified Emulation.Image4Staging as I
@@ -27,6 +27,7 @@ import qualified Replacement.DisplayScanout.Artifact as Scanout
 import qualified Replacement.FileService.Cold as FS
 import qualified Replacement.FixedImage.ChargerRefusal as Charger
 import qualified Replacement.FixedImage.Layout as Layout
+import qualified Replacement.FixedImage.LensPolicy as Lens
 import qualified Replacement.FixedImage.Record as R
 import qualified Replacement.Image5Load.Artifact as Image5
 import qualified Replacement.PlainLoad.Artifact as Plain
@@ -3053,6 +3054,66 @@ stageInPlace reportName fields changesOf bootPath sysPath twinPath = do
     Guards.guardsHeld (InPlace.applyChanges parent changes)
     pure ([], changes)) bootPath sysPath twinPath
 
+-- | A stage's report, its unit, the unit's stock image as the parent and the twin hold it, and the reports of the stages
+-- the parent must come from.
+data ColdUnit = ColdUnit FilePath InPlace.Unit (E.Elf -> B.ByteString -> Either String InPlace.Stock) [FilePath]
+
+coldTimeServices, coldTaskCreation, coldKernelWrappers, coldStartUp, coldFlickerDetector, coldCaptureFloor, coldLoaderServicesA, coldLoaderServicesB :: ColdUnit
+coldTimeServices = ColdUnit "cold-time-services-sd.json" InPlace.timeServices (const sameStock) []
+coldTaskCreation = ColdUnit "cold-task-creation-sd.json" InPlace.taskCreation (const sameStock) []
+coldKernelWrappers = ColdUnit "cold-kernel-wrappers-sd.json" InPlace.kernelWrappers (const sameStock) ["cold-time-services-sd.json", "cold-task-creation-sd.json"]
+coldStartUp = ColdUnit "cold-start-up-sd.json" InPlace.startUp InPlace.startStock ["cold-kernel-wrappers-sd.json"]
+coldFlickerDetector = ColdUnit "cold-flicker-detector-sd.json" InPlace.flickerDetector (const sameStock) []
+coldCaptureFloor = ColdUnit "cold-capture-floor-sd.json" InPlace.captureFloor (const sameStock) []
+coldLoaderServicesA = ColdUnit "cold-loader-services-a-sd.json" InPlace.loaderServicesA (const sameStock) []
+coldLoaderServicesB = ColdUnit "cold-loader-services-b-sd.json" InPlace.loaderServicesB (const sameStock) []
+
+sameStock :: B.ByteString -> Either String InPlace.Stock
+sameStock stock = Right (InPlace.Stock stock stock)
+
+-- | Places a unit over its stock code. The parent or an image it was staged from must hold the Root image of
+-- @rootPrefix@, whose link must be `lens_absent_only`; the result is.
+stageColdUnit :: ColdUnit -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdUnit (ColdUnit reportName unit stockOf needs) stockPath elfPath rootPrefix bootPath sysPath twinPath = do
+  stockImage <- case InPlace.unitImage unit of
+    InPlace.LoaderA -> canonicalLoader "21366ffff7cebc6176b8a8125bf3a9974835a51070a58ea325f7eed8aabd8882" stockPath
+    InPlace.LoaderB -> canonicalLoader "8fb0c322a22443a3783cdab9071db17212a5629f6375646218ac1e043dc672ec" stockPath
+    InPlace.Image4 -> canonicalImage4 stockPath
+    InPlace.Image5 -> canonicalImage5 stockPath
+  input <- H.readRegular 0x1000000 elfPath
+  elf <- checked (E.parseElf input)
+  stock <- checked (stockOf elf stockImage)
+  placed <- checked (InPlace.unitPlaced unit (InPlace.parentStock stock) elf)
+  parent <- H.readRegular 0x2000000 bootPath
+  twin <- H.readRegular 0x2000000 twinPath
+  receipts <- parentLineage (takeDirectory bootPath)
+  forM_ needs $ \report -> H.ensure (any ((("-" ++ report) `isSuffixOf`) . fst) receipts) ("the parent has no " ++ report ++ " in its lineage")
+  root <- rootBody rootPrefix
+  H.ensure (InPlace.stagedFrom [(owned, from, body == Just (sha root)) | (_, bytes) <- receipts, Right (Receipt owned from body) <- [eitherDecodeStrict' bytes]] (sha parent))
+    "neither the parent nor an image it was staged from is lens_absent_only: no receipt names the given Root image"
+  either (\reason -> H.failH ("the twin: " ++ reason)) pure (InPlace.unitHeldStock unit (InPlace.twinStock stock) twin)
+  -- Stock data that reads as such a branch is in the twin too.
+  let strays = InPlace.strayBranches unit parent \\ InPlace.strayBranches unit twin
+  H.ensure (null strays) ("the parent branches past the unit's entries: " ++ unwords ["0x" ++ showHex at (">0x" ++ showHex to "") | (at, to) <- take 20 strays])
+  stageInPlace reportName (["elf_sha256" .= sha input, "root_body_sha256" .= sha root, "lens_absent_only" .= True] ++ placedFields placed)
+    (InPlace.placeOver placed) bootPath sysPath twinPath
+
+-- | The Root image a link prefix names. Refused: a link whose markers do not make it `lens_absent_only`.
+rootBody :: FilePath -> IO B.ByteString
+rootBody prefix = do
+  flat <- H.readRegular 0x1000000 (prefix ++ ".bin")
+  symbols <- H.readRegular 0x1000000 (prefix ++ ".symbols") >>= checked . F.parseSymbols
+  [start, end] <- forM ["__root_start", "__root_end"] $ \name -> F.symbolAddress <$> checked (F.lookupSymbol symbols name)
+  let image = B.take (fromIntegral (end - start)) flat
+  policy <- checked (Lens.lensPolicy start image [Lens.Marker (F.symbolName s) (F.symbolAddress s) (F.symbolSize s) | s <- symbols])
+  H.ensure (policy == Lens.LensAbsentOnlyImage) "the Root image is not lens_absent_only"
+  pure image
+
+-- | A stage receipt's image, its parent and the body it placed.
+data Receipt = Receipt String String (Maybe String)
+instance FromJSON Receipt where
+  parseJSON = withObject "receipt" $ \o -> Receipt <$> o .: "ffboot_sha256" <*> o .: "parent_ffboot_sha256" <*> o .:? "body_sha256"
+
 -- | Refuses an image staged from a control: it carries `controlMarker`, or a control's report is beside it or in its
 -- lineage.
 refuseControlParent :: FilePath -> IO ()
@@ -3066,9 +3127,9 @@ controlMarker :: Guards.Change
 controlMarker = Guards.Change (loaderLimit - 4) 0 0x4c525443
 
 -- | Places the owned property service over the getter's and setter's retired bodies, trapped where it leaves them empty.
--- @prefix@ names its linked `.bin`, `.symbols` and `.elf`.
-stageColdProperty :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
-stageColdProperty datPath analysis prefix bootPath sysPath twinPath = do
+-- @prefix@ names its linked `.bin`, `.symbols` and `.elf`, @thumbLink@ the parent's links that hold Thumb code.
+stageColdProperty :: FilePath -> FilePath -> FilePath -> [FilePath] -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdProperty datPath analysis prefix thumbLink bootPath sysPath twinPath = do
   (dat, stock) <- settingsStock datPath analysis
   linked <- H.readRegular (Property.carrierBytes Property.stage4Carrier) (prefix ++ ".bin")
   symbols <- H.readRegular 0x10000 (prefix ++ ".symbols")
@@ -3082,20 +3143,29 @@ stageColdProperty datPath analysis prefix bootPath sysPath twinPath = do
   artifact <- admitted' (Property.derivePublicArtifact Property.ProductionArtifact (Property.sourceProperties source) Property.stage4Carrier (Property.ArtifactInput linked symbols elf))
   staged <- admitted' (Property.stageNativeImage4 Property.AdmittedRetirement source artifact)
   placed <- checked (Settings.propertyPlaced (Settings.stockImage4 stock) (Property.stagedBytes staged) symbols)
-  stageInPlace "cold-property-sd.json" (("linked_sha256" .= sha linked) : placedFields placed)
-    (placeUnreferenced (Settings.propertyReferences stock) placed) bootPath sysPath twinPath
+  (known, linkField) <- codeMapOf thumbLink bootPath
+  stageInPlace "cold-property-sd.json" (("linked_sha256" .= sha linked) : linkField : placedFields placed)
+    (placeUnreferenced (Settings.propertyReferences known stock) placed) bootPath sysPath twinPath
 
 -- | Places the owned record store over stock's record service and its retired RAM.
-stageColdRecords :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
-stageColdRecords datPath analysis prefix bootPath sysPath twinPath = do
+stageColdRecords :: FilePath -> FilePath -> FilePath -> [FilePath] -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdRecords datPath analysis prefix thumbLink bootPath sysPath twinPath = do
   (_, stock) <- settingsStock datPath analysis
   linked <- H.readRegular 0x1e60 (prefix ++ ".bin")
   symbols <- H.readRegular 0x10000 (prefix ++ ".symbols")
   elf <- H.readRegular 0x1000000 (prefix ++ ".elf") >>= checked . E.parseElf
   placed <- checked (Settings.recordsPlaced (Settings.stockImage4 stock) linked symbols
     [(E.sectionAddress s, E.sectionAddress s + E.sectionSize s) | s <- E.elfSections elf, E.sectionAllocated s])
-  stageInPlace "cold-record-store-sd.json" (("linked_sha256" .= sha linked) : placedFields placed)
-    (placeUnreferenced (Settings.recordReferences stock) placed) bootPath sysPath twinPath
+  (known, linkField) <- codeMapOf thumbLink bootPath
+  stageInPlace "cold-record-store-sd.json" (("linked_sha256" .= sha linked) : linkField : placedFields placed)
+    (placeUnreferenced (Settings.recordReferences known stock) placed) bootPath sysPath twinPath
+
+codeMapOf :: [FilePath] -> FilePath -> IO (Settings.CodeMap, Pair)
+codeMapOf links bootPath = do
+  parent <- H.readRegular 0x2000000 bootPath
+  elves <- mapM (H.readRegular 0x4000000) links
+  known <- forM elves (\elf -> checked (E.parseElf elf >>= (`Settings.codeMap` parent)))
+  pure (mconcat known, "thumb_link_sha256" .= map sha elves)
 
 -- | Puts the relinked render unit over the old link. @oldPrefix@ and @newPrefix@ name `.bin`, `.symbols` and `.elf` files.
 stageColdRenderUpdate :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
@@ -3143,6 +3213,16 @@ canonicalImage4 :: FilePath -> IO B.ByteString
 canonicalImage4 path = do
   image4 <- H.readRegular 0x300000 path
   image4 <$ H.ensure (sha image4 == "f2e2acab892dafeed85171f6870a411f0a2d5eae10921b86a24630d401dcff16") "the stage requires canonical stock image 4"
+
+canonicalLoader :: String -> FilePath -> IO B.ByteString
+canonicalLoader expected path = do
+  loader <- H.readRegular 0x10000 path
+  loader <$ H.ensure (sha loader == expected) "the stage requires the canonical stock loader"
+
+canonicalImage5 :: FilePath -> IO B.ByteString
+canonicalImage5 path = do
+  image5 <- H.readRegular 0x600000 path
+  image5 <$ H.ensure (sha image5 == "3cd501c07533938ae4d9347616986fd1649005a588c36b5abf05e36ef4fd892a") "the stage requires canonical stock image 5"
 
 canonicalPlain :: FilePath -> IO B.ByteString
 canonicalPlain path = do
@@ -3801,10 +3881,28 @@ main = getArgs >>= \args -> case args of
   ["cold-held-loops", parentBoot, parentSys, twin] -> stageColdHeldLoops parentBoot parentSys twin
   ["cold-media-route", image4, elf, parentBoot, parentSys, twin] -> stageColdMediaRoute image4 elf parentBoot parentSys twin
   ["cold-numbering", image4, elf, symbols, parentBoot, parentSys, twin] -> stageColdNumbering image4 elf symbols parentBoot parentSys twin
+  ["cold-time-services", image4, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldTimeServices image4 elf root parentBoot parentSys twin
+  ["cold-task-creation", image4, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldTaskCreation image4 elf root parentBoot parentSys twin
+  ["cold-kernel-wrappers", image4, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldKernelWrappers image4 elf root parentBoot parentSys twin
+  ["cold-start-up", image4, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldStartUp image4 elf root parentBoot parentSys twin
+  ["cold-flicker-detector", image5, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldFlickerDetector image5 elf root parentBoot parentSys twin
+  ["cold-capture-floor", image5, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldCaptureFloor image5 elf root parentBoot parentSys twin
+  ["cold-loader-services-a", loader, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldLoaderServicesA loader elf root parentBoot parentSys twin
+  ["cold-loader-services-b", loader, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldLoaderServicesB loader elf root parentBoot parentSys twin
+  ["cold-task-creation-control", name, parentBoot, parentSys] | Just control <- lookup name InPlace.creationControls ->
+    stageChangesControl "cold-task-creation-control-sd.json" (InPlace.creationControl control) parentBoot parentSys
   ["cold-machines", image4, plain, unit, elf, parentBoot, parentSys, twin] -> stageColdMachines image4 plain unit elf parentBoot parentSys twin
   ["cold-app1-control", name, symbols, parentBoot, parentSys] | Just control <- App1.parseControl name -> stageApp1Control control symbols parentBoot parentSys
-  ["cold-property", dat, analysis, prefix, parentBoot, parentSys, twin] -> stageColdProperty dat analysis prefix parentBoot parentSys twin
-  ["cold-record-store", dat, analysis, prefix, parentBoot, parentSys, twin] -> stageColdRecords dat analysis prefix parentBoot parentSys twin
+  "cold-property" : dat : analysis : prefix : parentBoot : parentSys : twin : link | length link <= 1 -> stageColdProperty dat analysis prefix link parentBoot parentSys twin
+  "cold-record-store" : dat : analysis : prefix : parentBoot : parentSys : twin : link | length link <= 1 -> stageColdRecords dat analysis prefix link parentBoot parentSys twin
   ["cold-render-update", dat, analysis, old, new, parentBoot, parentSys, twin] -> stageColdRenderUpdate dat analysis old new parentBoot parentSys twin
   ["all-stock", image4, plain, unit, twin] -> writeAllStock image4 plain unit twin
   ["cold-loader", parentBoot, parentSys, prefix] -> stageColdLoader parentBoot parentSys prefix
@@ -3895,6 +3993,10 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-dispatch PARENT_FFBOOT PARENT_FFSYS K10_A_PREFIX"
       ,"       stage-root-telemetry cold-witness-control (withhold-2d | held-lock | nested-fault | timer-stopped | udf | prefetch-abort | core1-fault | core1-prefetch-abort | core1-prefetch-no-copy | core1-data-abort | park-loop | stack-guard | handler-hang | terminal-off) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry (cold-journal-table | cold-journal-table-exception-words | cold-journal-table-outside-control | cold-journal-table-over-budget-control | cold-journal-table-exception-words-control) PARENT_FFBOOT PARENT_FFSYS FILE_SERVICE_ELF STAGE_MANIFEST..."
+      ,"       stage-root-telemetry (cold-time-services | cold-task-creation | cold-kernel-wrappers | cold-start-up) CANONICAL_IMAGE4 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
+      ,"       stage-root-telemetry (cold-flicker-detector | cold-capture-floor) CANONICAL_IMAGE5 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
+      ,"       stage-root-telemetry (cold-loader-services-a | cold-loader-services-b) CANONICAL_LOADER UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
+      ,"       stage-root-telemetry cold-task-creation-control (refuse-timer-task | core1-fault) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry cold-log-closed PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-held-loops PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-helper-check PARENT_FFBOOT PARENT_FFSYS WITNESS_CHECK_PREFIX"
