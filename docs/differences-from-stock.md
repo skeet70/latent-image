@@ -32,7 +32,7 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | Core 0 faults, or stops for good | the pins stay as they were, so a shutter motor can stay under current | motors, drive B, curtain outputs, charger, flash trigger and lens supply go to their idle level first, then the lamp (`idle-park`) | image |
 | Core 0 waits 200 ms for a kernel lock | waits on, the motors as they were | sets both shutter motors to their idle level and waits on (`idle-park`) | image |
 | A fault, or Root's panic with interrupts masked, while an output is armed | the pins stay as they were | outputs low, all pads and the power hold released, so the camera switches off without a report. If a supply keeps it on, the lamp names the cause (fault path, which excludes `idle-park`) | image |
-| A switch-off does not end | the camera stays on, dark and without a sign | 2 s after the hold's release, or 15 s after its last part answered, the lamp says so and core 0 parks. A part that never answers gives no sign, as in stock | written; OFF1's image counts the 15 s from the start of the switch-off, and the 2 s only if the hold has read 1 before in that boot |
+| A switch-off does not end | the camera stays on, dark and without a sign | 2 s after the hold's release, or 15 s after the last part's answer, the outputs go idle, the lamp says so and names the parts that answered, and core 0 parks. A part that never answers is reported too. Only a file task that never answers gives no sign, as in stock, so that no card write is cut | written; OFF1's image counts the 15 s from the start of the switch-off, and the 2 s only if the hold has read 1 before in that boot |
 | A shutter motor runs longer than its limit in a shot | runs until its own timeout, or forever if that is lost | the camera switches off. The limit is not measured yet (SHOT0) | written |
 | The lens drive does not end within its limit | the lens keeps its supply | the lens loses its supply once, and the camera stays on | written |
 | The switch is turned off on the external supply | sleeps, and keeps the power hold | the switch always leads to off | decided |
@@ -96,6 +96,11 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | Message `0x3d00`: a repeat before any start | copies from address 0 | copies nothing | written |
 | Message `0x3d00`: answer bytes `+0x3a`, `+0x40`, `+0x48`, and the debug copies of `0x3d00` and `0x3d02` | answer bytes keep what was there; copies are written | answer bytes are 0; copies are not made. No reader was found that runs | written |
 | Message `0x3d01`: configuration `0xe8` bits 3 and 11, the text dump and two log lines | written to the log when the bits are set | never written (`frame_measurement`) | written |
+| The image input block does not end its reset, or a channel of it does not stop | waits forever | after 100 ms the wait ends, -255 is returned and counted, and the channel is given back (`image_input`). Stock's caller of the reset still drops that answer | written |
+| A request to the image input block has one field out of range | writes the registers before that field, then refuses with -30 | refuses with -30 and writes nothing (`image_input`) | written |
+| The interrupt of an image input channel cannot be attached | the channel counts as started, so every later start is refused | the start fails with -255 and can be tried again (`image_input`) | written |
+| The USB service command `0xdc0e08` reads a sensor register back | returns the register | returns zeros and -30 (`image_input`) | written |
+| The image input block refuses a request | writes a log line | counts it in its telemetry (`image_input`) | written |
 | Repeated parameter sets in a clip | counted into the picture's length | not counted (`movie`) | written |
 | The sound channel, clock or chip does not answer | waits forever | 5 ms each, 150 ms for a missing interrupt (`movie`) | written |
 
