@@ -30,7 +30,7 @@ The maintainer decided this scope on 2026-12-30. Version 0.1 is the first comple
 
 **User interface.** The owned interface of the [UI proposal](../reports/modern-ui-proposal.md) replaces stock's controllers and screens. Stock's menu layout and appearance are not preserved.
 
-**Experimental** marks a capability that is built from stock's bytes without an observation on the camera. The only lens at hand has a fixed aperture and no focus ring. The mark goes when a suitable lens has shown the behavior.
+**Experimental** marks a capability that is built from stock's bytes without an observation on the camera. The only lens at hand has a fixed aperture and no focus ring. The release documentation repeats the mark, and it goes when a suitable lens has shown the behavior.
 
 | Area | In | Out |
 | --- | --- | --- |
@@ -86,6 +86,13 @@ For each retirement, distinguish executable code, data, initialization duties an
 ### Composition placement and heap pressure
 
 Use a simple contiguous composition layout during implementation. Do not fit subsystems into scattered retired-code holes or optimize early reservations from pre-link size estimates. Keep explicit address, overlap and admission checks; a contiguous layout does not waive correctness or permit overwriting live stock state.
+
+**Reusing retired ranges.** When linked code no longer fits the contiguous reservation, owned code may take the range of retired stock code or of an excluded capability. Four conditions apply:
+
+- Every entry into the range is refused at the entry, or its caller is changed.
+- A reference scan finds no other way in, and no retained code reads the range as data.
+- No on-demand loader extent covers the range.
+- An earlier image has passed on the camera with stop words in the range. Reuse starts with the image after it.
 
 Defer space optimization until actual on-camera operation demonstrates a problem, not emulator measurements or projected image sizes. Record linked code, data and reservation sizes as facts without turning estimates into a packing prerequisite. This policy authorizes no camera operation; the camera-run procedure still governs each live run.
 
