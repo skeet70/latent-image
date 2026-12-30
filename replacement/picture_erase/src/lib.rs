@@ -22,6 +22,8 @@ pub mod filesystem_sector;
 pub mod filesystem_survey;
 #[path = "../../vendor_protocol/filesystem_tables.rs"]
 pub mod filesystem_tables;
+#[path = "../../vendor_protocol/filesystem_writer.rs"]
+pub mod filesystem_writer;
 
 pub mod chain;
 pub mod erase;

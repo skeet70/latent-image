@@ -256,7 +256,7 @@ pub fn erase_picture<C: Card>(
 }
 
 fn close(card: &mut impl Card) -> Space {
-    card.close();
+    card.stop().set();
     Space::CardDamaged
 }
 
@@ -264,7 +264,7 @@ fn admit(card: &mut impl Card, volume: &Volume<'_>, conditions: Conditions, pict
     let layout = &volume.mounted.layout;
     let refusal = if layout.kind == FatKind::ExFat || usize::from(layout.sector_bytes) != SECTOR {
         Refusal::Unsupported
-    } else if card.closed() {
+    } else if card.stop().stopped() {
         Refusal::CardClosed
     } else if conditions.write_protected {
         Refusal::WriteProtected
@@ -364,7 +364,7 @@ fn erase_name(card: &mut impl Card, layout: &Layout, found: &Found, insertions: 
         Holds::Old => Err(Failure::NotErased),
         Holds::Gone => Err(Failure::CardGone),
         Holds::Other => {
-            card.close();
+            card.stop().set();
             Err(Failure::FolderDamaged)
         }
     }

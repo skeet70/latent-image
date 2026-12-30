@@ -1007,7 +1007,7 @@ The full-system pair's stock role is the same one-bank image with only the file 
 
 ## Picture erase
 
-`replacement/picture_erase` erases one picture from a FAT12, FAT16 or FAT32 card, and refuses exFAT. The name goes in one sector write, and the clusters are freed only after the card has read back without the name. A cut between two writes leaves at worst clusters that no file owns. A protected picture, a picture other than the one asked for, a chain that is not the picture's own and a low supply are refused before the first write. No image links it yet, and no card may be erased with it before the photo's writer also stops after a table sector that reads back damaged.
+`replacement/picture_erase` erases one picture from a FAT12, FAT16 or FAT32 card, and refuses exFAT. The name goes in one sector write, and the clusters are freed only after the card has read back without the name. A cut between two writes leaves at worst clusters that no file owns. A protected picture, a picture other than the one asked for, a chain that is not the picture's own and a low supply are refused before the first write. No image links it yet, and it shares the photo writer's `CardStop`: after a sector that reads neither as before nor as written, neither of them writes to the card until the next start.
 
 `:tests` cuts, tears and fails every write. `:controls` runs builds with one rule broken, and each must fail its test. `:computer-check` runs `fsck.fat` on the cut cards.
 

@@ -32,6 +32,7 @@ pub struct CardStop(bool);
 impl CardStop {
     pub const fn new() -> Self { Self(false) }
     pub fn stopped(self) -> bool { self.0 }
+    pub fn set(&mut self) { self.0 = true; }
     fn fault(&mut self, holds: Holds) -> SaveError {
         self.0 |= holds == Holds::Neither;
         SaveError::Write

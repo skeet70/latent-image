@@ -389,15 +389,15 @@ fn the_folder_sector_decides_what_an_erase_answers() {
         (result, disk)
     };
     let (result, disk) = run(Fault::WriteLost { at: 0 });
-    assert_eq!((result, disk.bytes == start.bytes, disk.closed), (Err(Failure::NotErased), true, false));
+    assert_eq!((result, disk.bytes == start.bytes, disk.stop.stopped()), (Err(Failure::NotErased), true, false));
     let (result, disk) = run(Fault::WriteError { at: 0, arrives: false });
-    assert_eq!((result, disk.bytes == start.bytes, disk.closed), (Err(Failure::NotErased), true, false));
+    assert_eq!((result, disk.bytes == start.bytes, disk.stop.stopped()), (Err(Failure::NotErased), true, false));
     // The card may bring the name back: its chain stays.
     let (result, disk) = run(Fault::WriteError { at: 0, arrives: true });
-    assert_eq!((result, disk.writes.len(), disk.closed), (Ok(Space::Kept), 1, false));
+    assert_eq!((result, disk.writes.len(), disk.stop.stopped()), (Ok(Space::Kept), 1, false));
     for fault in [Fault::Neighbour { at: 0 }, Fault::Unreadable { at: 0 }] {
         let (result, disk) = run(fault);
-        assert_eq!((result, disk.writes.len(), disk.closed), (Err(Failure::FolderDamaged), 1, true));
+        assert_eq!((result, disk.writes.len(), disk.stop.stopped()), (Err(Failure::FolderDamaged), 1, true));
         assert!([60, 58, 70].iter().all(|cluster| disk.get(0, *cluster) != 0));
     }
 }
@@ -415,7 +415,7 @@ fn a_table_sector_that_fails_ends_the_erase_and_only_a_damaged_one_closes_the_ca
         ] {
             let mut disk = start.clone();
             assert_eq!(erase(&mut disk, Some(fault)), Ok(space), "{fault:?}");
-            assert_eq!((disk.writes.len(), disk.closed), (at + 1, closed), "{fault:?}");
+            assert_eq!((disk.writes.len(), disk.stop.stopped()), (at + 1, closed), "{fault:?}");
         }
     }
 }
@@ -509,7 +509,7 @@ fn a_card_put_in_during_the_erase_is_never_written() {
             disk.other_card = Some(other.bytes.clone());
             let result = erase(&mut disk, Some(Fault::Swapped { at }));
             assert!(disk.bytes == other.bytes, "{kind:?} write {at}");
-            assert!(!disk.closed && disk.writes.len() == at + 1, "{kind:?} write {at}: {result:?}");
+            assert!(!disk.stop.stopped() && disk.writes.len() == at + 1, "{kind:?} write {at}: {result:?}");
             assert_ne!(result, Ok(Space::Returned), "{kind:?} write {at}");
         }
     }

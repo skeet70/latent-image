@@ -4,6 +4,7 @@ use crate::filesystem_file_cpu::fat_address;
 use crate::filesystem_format::{FatKind, FormatError, Layout, Sector};
 use crate::filesystem_sector::SectorIo;
 use crate::filesystem_tables::TableEdit;
+use crate::filesystem_writer::CardStop;
 use crate::picture::Insertions;
 
 pub(crate) const SECTOR: usize = 512;
@@ -16,9 +17,7 @@ pub(crate) const HINT: core::ops::Range<usize> = 488..496;
 /// The camera's card.
 pub trait Card: SectorIo {
     fn insertions(&self) -> Insertions;
-    /// Nothing more is written to this card until the next start.
-    fn close(&mut self);
-    fn closed(&self) -> bool;
+    fn stop(&mut self) -> &mut CardStop;
 }
 
 #[derive(Clone, Copy)]
@@ -129,7 +128,7 @@ impl<C: Card> SectorIo for Permitted<'_, C> {
         self.card.read(sector, output)
     }
     fn write(&mut self, sector: Sector, bytes: &[u8]) -> Result<(), FormatError> {
-        if self.failed || self.card.closed() || self.card.insertions() != self.insertions {
+        if self.failed || self.card.stop().stopped() || self.card.insertions() != self.insertions {
             return Err(FormatError::WriteProtected);
         }
         self.card.read(sector, self.old)?;

@@ -2,6 +2,7 @@
 
 use xm1_picture_erase::filesystem_format::{FatKind, FormatError, Sector};
 use xm1_picture_erase::filesystem_sector::SectorIo;
+use xm1_picture_erase::filesystem_writer::CardStop;
 use xm1_picture_erase::permit::Card;
 use xm1_picture_erase::picture::Insertions;
 
@@ -66,7 +67,7 @@ pub struct Disk {
     pub files: Vec<File>,
     pub writes: Vec<u32>,
     pub fault: Option<Fault>,
-    pub closed: bool,
+    pub stop: CardStop,
     pub insertions: u32,
     pub other_card: Option<Vec<u8>>,
     unreadable: Option<u32>,
@@ -128,7 +129,7 @@ impl Disk {
         let total = data_start + clusters * cluster_sectors;
         let mut disk = Self {
             kind, bytes: vec![0; total as usize * SECTOR], fat_start, fat_sectors, root_start, data_start, cluster_sectors, clusters,
-            files: Vec::new(), writes: Vec::new(), fault: None, closed: false, insertions: 1, other_card: None, unreadable: None,
+            files: Vec::new(), writes: Vec::new(), fault: None, stop: CardStop::new(), insertions: 1, other_card: None, unreadable: None,
             before_last: None, dead: false,
         };
         let table = &mut disk.bytes[..SECTOR];
@@ -330,7 +331,7 @@ impl Disk {
     }
     /// Starts the camera again with this card.
     pub fn restart(&mut self) {
-        (self.fault, self.dead, self.closed, self.unreadable, self.before_last) = (None, false, false, None, None);
+        (self.fault, self.dead, self.stop, self.unreadable, self.before_last) = (None, false, CardStop::new(), None, None);
         self.writes.clear();
     }
 }
@@ -349,7 +350,7 @@ impl SectorIo for Disk {
         Ok(())
     }
     fn write(&mut self, sector: Sector, bytes: &[u8]) -> Result<(), FormatError> {
-        assert!(!self.closed, "a write to a closed card");
+        assert!(!self.stop.stopped(), "a write to a closed card");
         if self.dead {
             return Err(FormatError::Device(1));
         }
@@ -414,10 +415,7 @@ impl Card for Disk {
     fn insertions(&self) -> Insertions {
         Insertions(self.insertions)
     }
-    fn close(&mut self) {
-        self.closed = true;
-    }
-    fn closed(&self) -> bool {
-        self.closed
+    fn stop(&mut self) -> &mut CardStop {
+        &mut self.stop
     }
 }
