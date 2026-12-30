@@ -1,0 +1,64 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_rlib")
+
+package(default_visibility = ["//visibility:public"])
+
+_SOURCES = [
+    "src/area.rs",
+    "src/notes.rs",
+    "src/raw.rs",
+    "src/record.rs",
+    "src/store.rs",
+]
+
+xm1_rust_rlib(
+    name = "arm",
+    src = "src/lib.rs",
+    crate_name = "xm1_settings_file",
+    out = "arm/libxm1_settings_file.rlib",
+    data = _SOURCES,
+    rlib_deps = {"xm1_settings_table": "//replacement/settings_table:arm"},
+)
+
+genrule(
+    name = "host",
+    srcs = ["src/lib.rs", "//replacement/settings_table:host"] + _SOURCES,
+    outs = ["host/libxm1_settings_file.rlib"],
+    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-type=rlib --crate-name xm1_settings_file --extern xm1_settings_table=$(location //replacement/settings_table:host) $(location src/lib.rs) -o $@",
+    tools = ["@lab_xm1_rust//:bin/rustc"],
+)
+
+# The card tool runs the firmware's own check of a card's first sector.
+genrule(
+    name = "area-check-archive",
+    srcs = ["src/lib.rs", "host/area_check.rs", "//replacement/settings_table:host"] + _SOURCES,
+    outs = ["host/libxm1_area_check.a"],
+    cmd = """
+flags="--edition=2021 -Dwarnings -O -Cpanic=abort -Crelocation-model=pic"
+$(location @lab_xm1_rust//:bin/rustc) $$flags --crate-type=rlib --crate-name xm1_settings_file --extern xm1_settings_table=$(location //replacement/settings_table:host) $(location src/lib.rs) -o $(@D)/libxm1_settings_file.rlib
+$(location @lab_xm1_rust//:bin/rustc) $$flags --crate-type=staticlib --extern xm1_settings_file=$(@D)/libxm1_settings_file.rlib -Ldependency=$$(dirname $(location //replacement/settings_table:host)) $(location host/area_check.rs) -o $@
+""",
+    tools = ["@lab_xm1_rust//:bin/rustc"],
+)
+
+cc_library(
+    name = "area-check",
+    srcs = [":area-check-archive"],
+    visibility = ["//recovery:__pkg__"],
+)
+
+genrule(
+    name = "host-test-binary",
+    testonly = True,
+    srcs = ["src/lib.rs", "src/tests.rs", "//replacement/settings_table:host"] + _SOURCES,
+    outs = ["host-tests-bin"],
+    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 -O -Dwarnings --extern xm1_settings_table=$(location //replacement/settings_table:host) --test $(location src/lib.rs) -o $@",
+    executable = True,
+    tools = ["@lab_xm1_rust//:bin/rustc"],
+)
+
+sh_test(
+    name = "host-tests",
+    srcs = [":host-test-binary"],
+)

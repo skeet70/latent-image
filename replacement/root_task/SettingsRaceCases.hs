@@ -38,11 +38,11 @@ stackTop = 0xa25400
 
 cases :: [Case]
 cases = neighbour :
-  [ Case ("halfword-" ++ show property) serviceCode 0x61e110 [property, 0, 0, 0] (at, old) (withCountingTimer (fromIntegral (new - old)) 65536 []) 0x96cc98 []
-      (\outcome -> N.lookupRegister N.R0 outcome `elem` [Just old, Just new])
+  [ Case ("halfword-" ++ show property) serviceCode 0x61e110 [property, 0, 0, 0] (at, start) (withCountingTimer step 65536 []) 0x96cc98 []
+      (\outcome -> N.lookupRegister N.R0 outcome `elem` [Just (start + fromIntegral (step * reads')) | reads' <- [0 .. 4]])
   | (property, at) <- [(0x5f, 0x96cc7c), (0x1ca, 0x96cc78), (0x1cb, 0x96cda4), (0x27c, 0x96cc64)] ]
   where
-    (old, new) = (250, 260)  -- both bytes differ
+    (start, step) = (250, 257)  -- a read of the low byte changes both
     -- Property 0x111 owns bits 5 to 7 of the byte at 0x96cc98 and 0x115 the rest. The change comes as the service reads
     -- its saved copy at 0x89ec34.
     neighbour = Case "neighbour" serviceCode 0x624694 [0x111, 1, 0, 1] (0x89ec34, 1) (withCountingTimer 1 2 [TimerStore 1 (N.GuestAddress 0x96cc98) 0x1f]) 0x96cc98 []

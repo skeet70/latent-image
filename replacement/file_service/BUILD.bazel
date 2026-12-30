@@ -14,7 +14,8 @@ _SOURCES = glob(["src/*.rs"], exclude = ["src/lib.rs", "src/cold.rs", "src/*test
     src = "src/lib.rs",
     crate_name = "xm1_file_service",
     data = _SOURCES,
-    rlib_deps = {"xm1_trace_wire": "//replacement/trace/wire:arm"},
+    rlib_deps = {"xm1_settings_file": "//replacement/settings_file:arm", "xm1_trace_wire": "//replacement/trace/wire:arm"},
+    rlib_search_deps = ["//replacement/settings_table:arm"],
     out = "arm%s/libxm1_file_service.rlib" % suffix,
     rustc_flags = flags,
 ) for suffix, flags in [
@@ -55,6 +56,7 @@ grep -o 'xm1_file_service_entry_[a-z0-9_]*' $(location retired.ld) | sort -u |
         name = "cold-file-service-rust" + suffix,
         src = "src/cold.rs",
         rlib_deps = {"xm1_file_service": ":arm" + suffix, "xm1_trace_wire": "//replacement/trace/wire:arm"},
+        rlib_search_deps = ["//replacement/settings_file:arm", "//replacement/settings_table:arm"],
         rustc_flags = ["-C", "jump-tables=no", "-C", "lto=fat"],
         testonly = True,
     )
@@ -80,9 +82,9 @@ grep -o 'xm1_file_service_entry_[a-z0-9_]*' $(location retired.ld) | sort -u |
 
 genrule(
     name = "host-tests",
-    srcs = ["src/lib.rs"] + glob(["src/*tests.rs"]) + _SOURCES + ["//replacement/trace/wire:host"],
+    srcs = ["src/lib.rs"] + glob(["src/*tests.rs"]) + _SOURCES + ["//replacement/settings_file:host", "//replacement/settings_table:host", "//replacement/trace/wire:host"],
     outs = ["host-tests.passed"],
-    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --test $(location src/lib.rs) --extern=xm1_trace_wire=$(location //replacement/trace/wire:host) -Ldependency=$$(dirname $(location //replacement/trace/wire:host)) -o $(@D)/host-tests && $(@D)/host-tests && touch $@",
+    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --test $(location src/lib.rs) --extern=xm1_trace_wire=$(location //replacement/trace/wire:host) --extern=xm1_settings_file=$(location //replacement/settings_file:host) -Ldependency=$$(dirname $(location //replacement/settings_table:host)) -Ldependency=$$(dirname $(location //replacement/trace/wire:host)) -o $(@D)/host-tests && $(@D)/host-tests && touch $@",
     tools = ["@lab_xm1_rust//:bin/rustc"],
 )
 

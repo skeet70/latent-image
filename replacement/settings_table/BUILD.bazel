@@ -1,0 +1,93 @@
+load("@rules_haskell//haskell:defs.bzl", "haskell_binary", "haskell_library", "haskell_test")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_rlib")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["settings.json"])
+
+_GHCOPTS = ["-XGHC2021", "-Wall", "-Werror", "-O2"]
+
+haskell_library(
+    name = "settings-table-lib",
+    srcs = ["SettingsTable.hs"],
+    ghcopts = _GHCOPTS,
+    src_strip_prefix = ".",
+    deps = [
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host:text",
+        "//replacement/modal_runtime:menu-tables-decode",
+    ],
+)
+
+haskell_binary(
+    name = "settings-table",
+    srcs = ["SettingsTableMain.hs"],
+    ghcopts = _GHCOPTS,
+    deps = [
+        ":settings-table-lib",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//replacement/modal_runtime:menu-tables-decode",
+    ],
+)
+
+haskell_test(
+    name = "settings-table-tests",
+    size = "small",
+    srcs = ["SettingsTableTests.hs"],
+    args = ["$(rootpath settings.json)"],
+    data = ["settings.json"],
+    ghcopts = _GHCOPTS,
+    deps = [
+        ":settings-table-lib",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//replacement/modal_runtime:menu-tables-decode",
+    ],
+)
+
+genrule(
+    name = "table-rust",
+    srcs = ["settings.json"],
+    outs = ["table.rs"],
+    cmd = "$(location :settings-table) rust $< $@",
+    tools = [":settings-table"],
+)
+
+xm1_rust_rlib(
+    name = "arm",
+    src = "src/lib.rs",
+    crate_name = "xm1_settings_table",
+    out = "arm/libxm1_settings_table.rlib",
+    data = [":table.rs"],
+    env = {"XM1_SETTINGS_TABLE": "$$PWD/$(location :table.rs)"},
+)
+
+genrule(
+    name = "host",
+    srcs = ["src/lib.rs", ":table.rs"],
+    outs = ["host/libxm1_settings_table.rlib"],
+    cmd = "XM1_SETTINGS_TABLE=$$PWD/$(location :table.rs) $(location @lab_xm1_rust//:bin/rustc) --edition=2021 -Dwarnings --crate-type=rlib --crate-name xm1_settings_table $(location src/lib.rs) -o $@",
+    tools = ["@lab_xm1_rust//:bin/rustc"],
+)
+
+genrule(
+    name = "host-test-binary",
+    testonly = True,
+    srcs = ["src/lib.rs", ":table.rs"],
+    outs = ["host-tests-bin"],
+    cmd = "XM1_SETTINGS_TABLE=$$PWD/$(location :table.rs) $(location @lab_xm1_rust//:bin/rustc) --edition=2021 -Dwarnings --test $(location src/lib.rs) -o $@",
+    executable = True,
+    tools = ["@lab_xm1_rust//:bin/rustc"],
+)
+
+sh_test(
+    name = "host-tests",
+    srcs = [":host-test-binary"],
+)

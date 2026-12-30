@@ -19,6 +19,7 @@ _CORE_DEFECTS = [
     "storage_read_before_open", "storage_pair_before_close", "storage_record_save_at_bank",
     "storage_slot_defaults_moved", "storage_tail_defaults_moved", "storage_tail16_moved",
     "storage_tail16_byte", "storage_bank_slot_swap",
+    "storage_shared_mask", "storage_halfword_split",
 ]
 
 [
