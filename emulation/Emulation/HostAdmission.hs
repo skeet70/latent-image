@@ -276,8 +276,10 @@ writePendingPeak (MemoryKey key) name peak = do
   writeFile temporary (unlines [show peak, key])
   renameFile temporary final
 
--- | Records this scope's @memory.peak@ under KEY once this process, after any
--- exec, and every descendant that inherits the pipe have exited. After an OOM
+-- | Records this scope's peak under KEY once this process, after any exec, and
+-- every descendant that inherits the pipe have exited: @memory.peak@ for a
+-- build; for a slot run the most memory and swap in use without the unmapped
+-- page cache, sampled each second. After an OOM
 -- kill in the scope it records @memory.peak@ plus @memory.swap.peak@, at least
 -- @memory.max@. A scope stopped by systemd otherwise leaves no record.
 startPeakRecorder :: MemoryKey -> ScopeName -> IO ()
@@ -294,16 +296,38 @@ startPeakRecorder (MemoryKey key) (ScopeName unit) = do
   setFdOption watchWrite CloseOnExec False
   watch <- fdToHandle watchRead
   let final = pending </> unit
+      measure = if keyClass key == KeyClass "host-build" then "whole" else "sampled"
       script = unlines
         [ "trap '' TERM"
+        , "sample() {"
+        , "  read -r used < \"$1/memory.current\" || return 1"
+        , "  read -r swapped < \"$1/memory.swap.current\" || swapped=0"
+        , "  cache=0"
+        , "  while read -r name value; do"
+        , "    case $name in file) cache=$((cache + value));; file_mapped|shmem) cache=$((cache - value));; esac"
+        , "  done < \"$1/memory.stat\""
+        , "  [ \"$cache\" -ge 0 ] || cache=0"
+        , "  used=$((used - cache + swapped))"
+        , "} 2>/dev/null"
+        , "most=0"
+        , "if [ \"$6\" = sampled ]; then"
+        , "  while :; do"
+        , "    if sample \"$1\" && [ \"$used\" -gt \"$most\" ]; then most=$used; echo \"$most\" > \"$8\" && mv -f \"$8\" \"$7\"; fi"
+        , "    sleep 1"
+        , "  done &"
+        , "  sampler=$!"
+        , "fi"
         , "while read -r _; do :; done"
+        , "[ -z \"$sampler\" ] || kill -9 \"$sampler\""
         , "read -r peak < \"$1/memory.peak\" || exit 0"
+        , "if [ -e \"$7\" ]; then read -r peak < \"$7\"; rm -f \"$7\"; fi"
         , "kills=0"
         , "while read -r name value; do [ \"$name\" != oom_kill ] || kills=$value; done < \"$1/memory.events\""
         , "if [ \"$kills\" -gt 0 ]; then"
         , "  read -r swap < \"$1/memory.swap.peak\" || swap=0"
         , "  read -r cap < \"$1/memory.max\" || cap=0"
         , "  [ \"$cap\" != max ] || cap=0"
+        , "  read -r peak < \"$1/memory.peak\""
         , "  peak=$((peak + swap))"
         , "  [ \"$cap\" -le \"$peak\" ] || peak=$cap"
         , "elif [ \"$(systemctl --user show \"$5\" -p ActiveState --value)\" = deactivating ]; then"
@@ -311,7 +335,7 @@ startPeakRecorder (MemoryKey key) (ScopeName unit) = do
         , "fi"
         , "printf '%s\\n%s\\n' \"$peak\" \"$4\" > \"$2\" && mv -f \"$2\" \"$3\""
         ]
-  void $ createProcess (proc "sh" ["-c", script, "sh", root ++ group, final ++ ".partial", final, key, unit])
+  void $ createProcess (proc "sh" ["-c", script, "sh", root ++ group, final ++ ".partial", final, key, unit, measure, final ++ ".sample.partial", final ++ ".sample-new.partial"])
     { std_in = UseHandle watch, std_out = NoStream, std_err = NoStream, close_fds = True }
 
 -- | @/sys/fs/cgroup@, or @XM1_HOST_CGROUP_ROOT@.
