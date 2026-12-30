@@ -141,8 +141,8 @@ witnessUpdate boot old new = do
     at start message = "0x" ++ showHex start message
     check ok message = unless ok (Left message)
 
--- | Each owned panic's `svc` outside the witness bank and the unit it loads, the last `mov r0, #unit` in the eight words
--- before it.
+-- | Each owned panic's `svc` outside the witness bank and the unit it loads, a `mov r0, #unit` in the two words before it.
+-- Further back can be another function's.
 panicUnits :: B.ByteString -> [(Word32, Maybe Word32)]
 panicUnits boot = go 0
   where
@@ -150,7 +150,7 @@ panicUnits boot = go 0
       (before, rest)
         | B.null rest -> []
         | at `mod` 4 /= 0 || inBank -> go (at + 1)
-        | otherwise -> (address, listToMaybe [word .&. 0xff | back <- [4, 8 .. min 32 address], let word = wordAt boot (address - back), word .&. 0xffffff00 == 0xe3a00000]) : go (at + 4)
+        | otherwise -> (address, listToMaybe [word .&. 0xff | back <- [4, 8], back <= address, let word = wordAt boot (address - back), word .&. 0xffffff00 == 0xe3a00000]) : go (at + 4)
         where
           at = from + B.length before
           address = fromIntegral at

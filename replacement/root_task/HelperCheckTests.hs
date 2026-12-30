@@ -87,6 +87,8 @@ main = do
         , ("and no six-bit unit", isLeft (checkPanicUnits (place (panic 0x20) (0xb25ffc, le 0, le 0xe1a00000))))
         , ("a seven-bit unit is refused there", isLeft (checkPanicUnits (place (panic 0x40) (0xb25ffc, le 0, le 6))))
         , ("a panic without a unit is named", checkPanicUnits (image [(0x700004, le 0xef57544e)]) == Right [0x700004])
+        , ("a unit of the function before a shared halt is not taken for the halt's",
+            checkPanicUnits (image [(0x700000, B.concat (map le [0xe3a00020, 0xe12fff1e, 0xe51ff004, 0xef57544e]))]) == Right [0x70000c])
         , ("an update refuses a run past its space", isLeft (witnessUpdate checked held' (replaced 0xb28000 (B.replicate 0x804 1)))) ]
       -- `mov r0, #unit`, `mov r1, #7`, the panic's `svc`.
       panic unit = image [(0x6ffff8, B.concat (map le [0xe3a00000 + unit, 0xe3a01007, 0xef57544e]))]

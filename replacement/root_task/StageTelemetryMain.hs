@@ -3427,13 +3427,16 @@ writeColdStage :: FilePath -> B.ByteString -> B.ByteString -> [(FilePath, Value)
 writeColdStage parentBoot sys boot reports = do
   unread <- checked (Check.checkPanicUnits boot)
   forM_ unread $ \at -> hPutStrLn stderr ("no unit is loaded at the panic at 0x" ++ showHex at "; its callers' units are not checked")
+  let withUnread report = case (report, object ["panics_without_a_unit" .= unread]) of
+        (Object fields, Object extra) | not (null unread) -> Object (fields <> extra)
+        _ -> report
   work <- getEnv "XM1_RUN_WORK"
   result <- getEnv "XM1_RUN_RESULT"
   lineage <- parentLineage (takeDirectory parentBoot)
   B.writeFile (work </> "ffboot.bin") boot
   B.writeFile (work </> "ffsys.bin") sys
   forM_ [work, result] $ \directory -> do
-    mapM_ (\(name, value) -> L.writeFile (directory </> name) (encode value <> "\n")) reports
+    mapM_ (\(name, value) -> L.writeFile (directory </> name) (encode (withUnread value) <> "\n")) reports
     createDirectoryIfMissing False (directory </> "lineage")
     mapM_ (\(name, bytes) -> B.writeFile (directory </> "lineage" </> name) bytes) lineage
 
