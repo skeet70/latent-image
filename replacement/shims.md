@@ -21,6 +21,7 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/application_pump:application-pump-image` | Production | application_pump | 3 | reported |
 | `//replacement/calibration_liveview:calibration-liveview` | Production | calibration_liveview | 5 | reported |
 | `//replacement/capture:capture-candidate` | Production | capture | 4 | reported |
+| `//replacement/card_host:card-read-image` | Production | card_host | 2 | reported |
 | `//replacement/completion_delay:completion-delay-image` | Production | completion_delay | 2 | reported |
 | `//replacement/critical_pair:critical-pair-image` | Production | critical_pair, interface_initializer, loader_prefix, secondary_stage | 8 | reported |
 | `//replacement/dcf_numbering:dcf-numbering-image` | Production | dcf_numbering | 3 | reported |
@@ -308,6 +309,18 @@ Classification: `linked`. [Declarations](capture/shims.json).
 | `rb_capture_stock_advance`, `rb_capture_stock_check`, `rb_capture_stock_log`, `rb_capture_stock_release` and the wait/step-plan trampolines in `rb_capture_stock.S` | trampoline into retained stock | stock capture/develop services at the image-5 boundary | no | the capture service and its scheduler events are owned | required | unestablished | `//host/firmware:bank-elf-00c40000` (RetainedEntry, 4 symbols, 0 definite references); `//host/firmware:bank-elf-00c4fc88` (RetainedEntry, 4 symbols, 0 definite references); `//host/firmware:bank-modal-elf-00c40000` (RetainedEntry, 4 symbols, 0 definite references); `//host/firmware:bank-modal-elf-00c4fc88` (RetainedEntry, 4 symbols, 0 definite references); `//host/firmware:engine-elf-modal75-menu-engine` (RetainedEntry, 4 symbols, 0 definite references); `//host/firmware:engine-elf-modal75-menu-engine-render` (RetainedEntry, 4 symbols, 0 definite references); `//replacement/capture:capture-candidate` (RetainedEntry, 4 symbols, 0 definite references); `//replacement/develop:develop-candidate` (RetainedEntry, 4 symbols, 0 definite references) |
 | `capture.ld`, `high.ld`, `low.ld` placements and the `deps/` low/high fault variants | veneer or carrier at a stock address | stock callers of the capture step and the qualification controls | no | the capture entry is called directly | required | unestablished | `//host/firmware:bank-elf-00c40000` (Publication, 1 symbols, 0 definite references); `//host/firmware:bank-elf-00c4fc88` (Publication, 1 symbols, 0 definite references); `//host/firmware:bank-modal-elf-00c40000` (Publication, 1 symbols, 0 definite references); `//host/firmware:bank-modal-elf-00c4fc88` (Publication, 1 symbols, 0 definite references); `//host/firmware:engine-elf-modal75-menu-engine` (Publication, 1 symbols, 0 definite references); `//host/firmware:engine-elf-modal75-menu-engine-render` (Publication, 1 symbols, 0 definite references); `//replacement/capture:capture-candidate` (Publication, 1 symbols, 0 definite references) |
 | Definite retained references in the current linked instruction and relocation metadata | retained stock seam in assembly | retained code and guest address contracts reached by the composed image | partly | all declared retained targets have owned typed replacements and both sides are compared in the same image | required | unestablished | `//replacement/capture:capture-candidate` (RetainedEntry, 0 symbols, 7 definite references) |
+
+## card_host
+
+The SD card's sector read over stock's body at 0x6f4910, with its interrupt handler and transfer in the file service's retired position and select workers.
+
+Classification: `linked`. [Declarations](card_host/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `card_entry_read` in `entry.S` | stock-ABI export | the filesystem's sector read at 0x6fa278 | no | the filesystem's block layer calls the typed read | required | unestablished | `//replacement/card_host:card-read-image` (Export, 1 symbols, 0 definite references) |
+| Task, event, interrupt, cache, copy, delay and clock services in `src/stock.rs` | trampoline into retained stock | current task 0x723cb8, events 0x724638, 0x724558 and 0x7243a8, interrupt attachment 0x64e918 and 0x64eb20, cache 0x42634, copy 0x722054, delays 0x6ee51c and 0x6ee3a8, card clock 0x6f42d4 | partly | the read links the kernel, time and interrupt crates and the card's clock is owned | required | unestablished | `//replacement/card_host:card-read-image` (Import, 11 symbols, 0 definite references) |
+| The stock driver's words in `src/stock.rs` | guest-memory layout view | stock's card identification, writes and controller interrupts | no | the card's identification and writes are owned and the words move to the driver's own storage | required | unestablished | reference-only: Card power 0x94129c, abort 0x91660c, waiting task 0x957054, capacity 0x957058, latched errors 0x974308, bounce buffer pointer 0x955dcc and card address 0x91654c, where stock reads and writes them. |
 
 ## clock_chip
 

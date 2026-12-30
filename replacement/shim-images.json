@@ -458,6 +458,32 @@
       "expected_sha256": "c06e506aae164257692e98e4687177eb976ce6711714c28162b475d97bcdafc4"
     },
     {
+      "id": "//replacement/card_host:card-read-image",
+      "elf": "replacement/card_host/card-read-image.elf",
+      "units": [
+        "card_host"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/card_host/card-read.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [
+        "card_attach_interrupt",
+        "card_clean_invalidate_cache",
+        "card_clear_events",
+        "card_clock",
+        "card_copy",
+        "card_current_task",
+        "card_delay",
+        "card_detach_interrupt",
+        "card_set_events",
+        "card_sleep",
+        "card_wait_events"
+      ],
+      "expected_sha256": "9b98b19744c1332e5daef324b9f7c024e0585f1ac0564c0bf2699ddb7664dbbe"
+    },
+    {
       "id": "//replacement/completion_delay:completion-delay-image",
       "elf": "replacement/completion_delay/completion-delay-image.elf",
       "units": [
