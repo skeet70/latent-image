@@ -354,7 +354,7 @@ fn stock_asks_no_part_before_a_picture_has_ended() {
             machine.advance_tick(false);
             assert_eq!(off::tick(&mut machine, form), None, "{before:#x}");
         }
-        let mut wait = |machine: &mut Machine| {
+        let wait = |machine: &mut Machine| {
             (1..7000).find(|_| {
                 machine.advance_tick(false);
                 off::tick(machine, form) == Some(Cause::StillPowered)
