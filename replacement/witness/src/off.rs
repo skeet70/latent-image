@@ -5,7 +5,7 @@ use crate::bus::{drive_lamp, Bus, TICK_CELL, TIMER_RELOAD};
 use crate::channel;
 use crate::fault;
 use crate::form::Form;
-use crate::page::{code, core0, DEFAULT_HALF_BIT};
+use crate::page::{self, code, core0, DEFAULT_HALF_BIT};
 use xm1_trace_wire::{guard_progress, switch_off_progress as state};
 
 const STATE: u32 = state::ALIAS | state::BASE;
@@ -31,8 +31,8 @@ pub enum Cause {
     Panic = 5,
     /// OFF1's test entry; the detail is the tick.
     Test = 6,
-    /// Stock's own switch-off left the camera running, with nothing armed; the detail is the tick that state began. Nothing
-    /// is switched off.
+    /// Stock's own switch-off left the camera running, with nothing armed; the detail is the tick that state began. After
+    /// the hold's release the known outputs are driven low, since stock released their pads.
     StillPowered = 7,
 }
 
@@ -185,6 +185,14 @@ fn release_hold<B: Bus>(bus: &mut B) {
     bus.store32(STATE + state::HOLD, held);
 }
 
+/// The known outputs driven low, on pads that were released.
+#[inline(never)]
+fn drive_low<B: Bus>(bus: &mut B) {
+    store_all(bus, &IDLE, 0);
+    bus.store32(port(LENS) + FUNCTION_HIGH, 0xf000_0000);
+    store_all(bus, &DRIVEN, u32::MAX);
+}
+
 #[inline(never)]
 fn pause<B: Bus>(bus: &mut B, ticks: u32) {
     fault::wait(bus, ticks.saturating_mul(TIMER_RELOAD));
@@ -228,11 +236,7 @@ pub fn switch_off<B: Bus>(bus: &mut B, core: u32, cause: u32, detail: u32) -> bo
                 }
             }
             step::WAIT => pause(bus, RELEASE_TICKS),
-            _ => {
-                store_all(bus, &IDLE, 0);
-                bus.store32(port(LENS) + FUNCTION_HIGH, 0xf000_0000);
-                store_all(bus, &DRIVEN, u32::MAX);
-            }
+            _ => drive_low(bus),
         }
         at += 1;
     }
@@ -291,19 +295,21 @@ pub fn tick<B: Bus>(bus: &mut B, form: &Form) -> Option<Cause> {
     let reset = STATE + state::ARMED + 4 * state::MOTOR_RESET;
     let shot = bus.load32(shutter);
     let watch = bus.load32(reset);
+    let motor_a = bus.load32(port(MOTOR_A) + LEVEL);
+    let a = unequal(motor_a, 1);
+    let b = unequal(bus.load32(port(MOTOR_B) + LEVEL), 4);
+    let runs = bus.load32(STATE + state::RUNS);
+    let run_a = if a { (runs & 0xffff) + 1 } else { 0 };
+    let run_b = if b { (runs >> 16) + 1 } else { 0 };
+    bus.store32(STATE + state::RUNS, run_b << 16 | run_a);
+    if a || b {
+        let seen = bus.load32(STATE + state::UNEQUAL_TICKS);
+        let longest = if shot | watch == 0 { (seen >> 16).max(run_a).max(run_b) } else { seen >> 16 };
+        bus.store32(STATE + state::UNEQUAL_TICKS, longest << 16 | (seen + 1) & 0xffff);
+    }
     if shot | watch != 0 {
-        let motor_a = bus.load32(port(MOTOR_A) + LEVEL);
-        let a = unequal(motor_a, 1);
-        let b = unequal(bus.load32(port(MOTOR_B) + LEVEL), 4);
         let over = shot_over(bus.load32(SHOT_STATE));
-        let runs = bus.load32(STATE + state::RUNS);
-        let run_a = if a { (runs & 0xffff) + 1 } else { 0 };
-        let run_b = if b { (runs >> 16) + 1 } else { 0 };
-        bus.store32(STATE + state::RUNS, run_b << 16 | run_a);
-        if a || b {
-            let total = bus.load32(STATE + state::UNEQUAL_TICKS);
-            bus.store32(STATE + state::UNEQUAL_TICKS, total.wrapping_add(1));
-        } else {
+        if !a && !b {
             // Stock holds motor A's pins high from the end of a run until it lets go of them.
             if shot & state::SEEN_BIT != 0 && motor_a & 0x0006 == 0 && over {
                 bus.store32(shutter, 0);
@@ -334,20 +340,37 @@ pub fn tick<B: Bus>(bus: &mut B, form: &Form) -> Option<Cause> {
         }
         class += 1;
     }
-    if still_powered(bus, tick, words != 0) {
+    // Core 1's fault frame keeps the lamp.
+    if still_powered(bus, tick, words != 0) && bus.claim(form.core0 + core0::OWNER, page::owner::CORE0) {
         return Some(Cause::StillPowered);
     }
     None
 }
 
-/// A lens drive past its tick: the supply off, once. The word stays set, so no later drive is armed in this boot.
+/// Stock's lens stop (`0x6c1f84..0x6c203c`) without its level latches and the two `+0x18` words it changes under a mask: the
+/// supply off, then the interface pins 0.7, 2.12, 13.8, 13.2 and 13.5 inputs on GPIO.
+#[cfg_attr(target_arch = "arm", link_section = ".rodata.xm1_off_ticks")]
+static LENS_OFF: [u32; 12] = [
+    pins(port(LENS) + LEVEL, 0x8000),
+    pins(port(LENS) + LEVEL, 0x4000),
+    pins(port(0) + DIRECTION, 0x0080),
+    pins(port(0) + FUNCTION_LOW, 0xc000),
+    pins(port(LENS) + DIRECTION, 0x1000),
+    pins(port(LENS) + FUNCTION_HIGH, 0x0300),
+    pins(port(13) + DIRECTION, 0x0100),
+    pins(port(13) + FUNCTION_HIGH, 0x0003),
+    pins(port(13) + DIRECTION, 0x0004),
+    pins(port(13) + FUNCTION_LOW, 0x0030),
+    pins(port(13) + DIRECTION, 0x0020),
+    pins(port(13) + FUNCTION_LOW, 0x0c00),
+];
+
+/// A lens drive past its tick, once. The word stays set, so no later drive is armed in this boot.
 #[inline(never)]
 #[cfg_attr(target_arch = "arm", link_section = ".text.xm1_off_ticks")]
 fn expire_lens<B: Bus>(bus: &mut B, word: u32) {
     if word & state::EXPIRED_BIT == 0 {
-        bus.store32(port(LENS) + LEVEL, 0x8000_0000);
-        bus.store32(port(LENS) + LEVEL, 0x4000_0000);
-        bus.dsb();
+        store_all(bus, &LENS_OFF, 0);
         bus.store32(STATE + state::ARMED + 4 * state::LENS, word | state::EXPIRED_BIT);
     }
 }
@@ -401,6 +424,9 @@ pub fn announce<B: Bus>(bus: &mut B, form: &Form) {
     bus.store32(STATE + state::CAUSE, cause);
     let held = bus.load32(POWER_HOLD);
     bus.store32(STATE + state::HOLD, held);
+    if held & 1 == 0 {
+        drive_low(bus);
+    }
     drive_lamp(bus, true);
     bus.store32(port(LAMP_PORT) + FUNCTION_LOW, 3 << 16 + 2 * LAMP_PIN);
     bus.store32(port(LAMP_PORT) + WORD_08, 0x0001_0001 << LAMP_PIN);
@@ -411,6 +437,7 @@ pub fn announce<B: Bus>(bus: &mut B, form: &Form) {
 /// Keeps what the pads' level and input registers read, two halves a word: the lamp's port with the lamp lit, then dark, drive
 /// B's, motor A's, and the inputs of ports 0 and 2.
 #[inline(never)]
+#[cfg_attr(target_arch = "arm", link_section = ".text.xm1_off_ticks")]
 fn read_back<B: Bus>(bus: &mut B, form: &Form) {
     let dark = (bus.load32(form.core0 + core0::LEVEL) == 0) as u32;
     let mut index = 0;

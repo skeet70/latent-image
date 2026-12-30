@@ -3,6 +3,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use crate::bus::{TICK_CELL, TIMER_RELOAD};
 use crate::forms;
 use crate::model::Machine;
+use crate::page;
 use crate::off::{self, Cause, CLEANING, POWER_HOLD, SHOT_STATE, TIMERS};
 use xm1_trace_wire::{guard_progress, switch_off_progress as state};
 
@@ -246,7 +247,9 @@ fn an_expired_lens_loses_its_supply_once_and_the_camera_stays_on() {
         machine.advance_tick(false);
         assert_eq!(off::tick(&mut machine, form), None);
     }
-    assert_eq!(machine.devices, [(0xfff8_9080, 0x8000_0000), (0xfff8_9080, 0x4000_0000)]);
+    let lens = [(0xfff8_9080, 0x8000), (0xfff8_9080, 0x4000), (0xfff8_9004, 0x0080), (0xfff8_900c, 0xc000), (0xfff8_9084, 0x1000), (0xfff8_9090, 0x0300)];
+    let mount = [(0xfff8_9344, 0x0100), (0xfff8_9350, 0x0003), (0xfff8_9344, 0x0004), (0xfff8_934c, 0x0030), (0xfff8_9344, 0x0020), (0xfff8_934c, 0x0c00)];
+    assert_eq!(machine.devices, lens.into_iter().chain(mount).map(|(at, pins)| (at, pins << 16)).collect::<Vec<_>>());
     assert_eq!(machine.get(word) & state::EXPIRED_BIT, state::EXPIRED_BIT);
     assert_eq!(machine.get(POWER_HOLD) & 1, 1);
 }
@@ -271,8 +274,10 @@ fn a_camera_still_powered_two_seconds_after_stocks_switch_off_says_so() {
     assert_eq!(ticks(&mut machine), Some(201), "the count starts again");
     machine.devices.clear();
     off::announce(&mut machine, form);
-    assert!(machine.devices.iter().all(|&(at, _)| (0xfff8_93c0..0xfff8_9400).contains(&at)), "another pad moved");
     let pads = pads(&machine.devices);
+    for (at, pins) in [(0xfff8_9040, 0x0007), (0xfff8_90c0, 0x00b0), (0xfff8_91c0, 0x003b), (0xfff8_9080, 0xc000)] {
+        assert_eq!((pads[&at] & pins, pads[&(at + 4)] & pins), (0, pins), "{at:#x}");
+    }
     assert_eq!(pads[&0xfff8_93c4] & 4, 4);
     let stores = machine.devices.len();
     assert!(!off::switch_off(&mut machine, 1, Cause::Core0Stopped as u32, 0));
@@ -309,6 +314,7 @@ fn a_hung_switch_off_shows_how_far_it_came() {
         let cause = machine.get(STATE + state::CAUSE);
         assert_eq!(cause, Cause::StillPowered as u32 | made << 8 | state::CAUSE_BEGUN);
         assert_eq!(machine.get(STATE + state::HOLD) & 1, !released as u32);
+        assert_eq!(machine.devices.iter().any(|&(at, _)| at < 0xfff8_93c0), released, "stock released no pad before the hold");
     }
 }
 
@@ -323,4 +329,33 @@ fn a_screen_that_leaves_the_switch_off_again_starts_no_frame() {
             assert_eq!(off::tick(&mut machine, form), None, "{state:#x}");
         }
     }
+}
+
+#[test]
+fn core_1s_fault_frame_keeps_the_lamp() {
+    let form = &forms::k::FORM;
+    let mut machine = machine();
+    machine.put(form.core0 + page::core0::OWNER, page::owner::CORE1);
+    machine.put(POWER_HOLD, 0);
+    for _ in 0..400 {
+        machine.advance_tick(false);
+        assert_eq!(off::tick(&mut machine, form), None);
+    }
+}
+
+#[test]
+fn a_motor_run_with_nothing_armed_is_only_measured() {
+    let form = &forms::k::FORM;
+    let mut machine = machine();
+    for run in [30u32, 200, 70] {
+        machine.put(MOTOR_A_LEVELS, 0x0002);
+        for _ in 0..run {
+            machine.advance_tick(false);
+            assert_eq!(off::tick(&mut machine, form), None);
+        }
+        machine.put(MOTOR_A_LEVELS, 0x0006);
+        machine.advance_tick(false);
+        assert_eq!(off::tick(&mut machine, form), None);
+    }
+    assert_eq!(machine.get(STATE + state::UNEQUAL_TICKS), 200 << 16 | 300);
 }

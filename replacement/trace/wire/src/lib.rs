@@ -911,8 +911,10 @@ pub mod switch_off_progress {
     pub const CAUSE_BEGUN: u32 = 1 << 17;
     /// The frame's third word. Before a claim, the tick the hold was first seen released, 0 while it is held.
     pub const DETAIL: u32 = 0x20;
-    /// Ticks in a row each motor's pins differed, motor A in the low half, and all such ticks since the boot.
+    /// Ticks in a row each motor's pins differed, motor A in the low half.
     pub const RUNS: u32 = 0x24;
+    /// All such ticks since the boot in the low half, and above them the longest run with neither the shutter nor its motors'
+    /// reset armed.
     pub const UNEQUAL_TICKS: u32 = 0x28;
     /// Five words of pad levels (`off::read_back`).
     pub const READBACK: u32 = 0x2c;

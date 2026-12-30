@@ -26,7 +26,7 @@ import System.FilePath ((</>))
 
 -- | `Released` is `Tick` with the hold at 0 for 200 ticks. `WatchedTick`, `Leaf`, `Wait` and `Core0Wait` are the hooks of an image whose
 -- core 1 has its own witness, at their limits.
-data Entry = Stock | Fault | Tick | Panic | Test | Core1 | Released | WatchedTick | Leaf | Wait | Core0Wait deriving (Eq, Show)
+data Entry = Stock | Fault | Tick | Panic | Test | Core1 | Released | WatchedTick | Leaf | Wait | LateWait | Core0Wait deriving (Eq, Show)
 
 data Row = Row {rowEntry :: Entry, rowArmed :: [(Word32, Word32)]}
 
@@ -47,7 +47,7 @@ rows =
   , ("lens-due", Row Tick [(1, armed 1000)]), ("still-powered", Row Released []), ("released-armed", Row Released [(2, armed 1001)])
   , ("watched-tick-unarmed", Row WatchedTick []), ("watched-tick-due", Row WatchedTick [(2, armed 1000)])
   , ("leaf-unarmed", Row Leaf []), ("leaf-armed", Row Leaf [(0, armed 2000)])
-  , ("wait-unarmed", Row Wait []), ("wait-armed", Row Wait [(0, armed 2000)]), ("wait-core0-armed", Row Core0Wait [(0, armed 2000)]) ]
+  , ("wait-unarmed", Row Wait []), ("wait-armed", Row Wait [(0, armed 2000)]), ("wait-late", Row LateWait [(0, armed 2000)]), ("wait-core0-armed", Row Core0Wait [(0, armed 2000)]) ]
   where armed tick = 0x80000000 .|. tick
 
 -- | Whether the entry goes on into the switch-off instead of returning.
@@ -89,7 +89,7 @@ spec images label row =
         ]
           ++ [ region | not stock, region <-
                  [ mkRegion (RegionId "body") (ga 0xb27800) (B.length (body images)) ReadExecute (body images)
-                 , mkRegion (RegionId "ticks") (ga 0xb35880) (B.length (ticks images)) ReadExecute (ticks images)
+                 , mkRegion (RegionId "ticks") (ga 0xb35900) (B.length (ticks images)) ReadExecute (ticks images)
                  , mkRegion (RegionId "backup-calls") (ga 0x40adc004) 4 ReadOnly (le [4])
                  , mkRegion (RegionId "screen-state") (ga 0x009500ec) 4 ReadOnly (le [if rowEntry row == Released then 0xd else 0])
                  , mkRegion (RegionId "guard-refusal") (ga 0x40b20bfc) 4 ReadOnly (le [0])
@@ -99,11 +99,11 @@ spec images label row =
                  , withCountingTimer 3750 30000 [] (mkRegion (RegionId "tick-timer") (ga 0xfff91000) 12 ReadOnly (le [0, 30000, 0x23]))
                  , mkRegion (RegionId "timers") (ga 0xfffa9000) 4 ReadWrite (le [0])
                  , mkRegion (RegionId "cleaning") (ga 0xfff10048) 4 ReadWrite (le [0x31])
-                 , mkRegion (RegionId "witness") (ga 0x40b20600) 0x100 ReadOnly (le [0x314e5457, 0, 1] <> B.replicate 0xf4 0)
+                 , mkRegion (RegionId "witness") (ga 0x40b20600) 0x100 ReadWrite (le [0x314e5457, 0, 1] <> B.replicate 0xf4 0)
                  , mkRegion (RegionId "shot-state") (ga 0x016f83ac) 4 ReadOnly (le [0])
                  , mkRegion (RegionId "vector-frame") (ga vectorFrame) 0x40 ReadOnly (B.replicate 0x3c 0 <> le [0x00721b10])
                  , mkRegion (RegionId "lamp-stacks") (ga 0xb29c00) 0x400 ReadWrite (B.replicate 0x400 0) ] ]
-    , caseFunctions = if stock then [(ga 0x1de8, 0x1e4c - 0x1de8)] else [(ga 0xb27800, fromIntegral (B.length (body images))), (ga 0xb28614, 0x1ec), (ga 0xb35880, fromIntegral (B.length (ticks images))), (ga 0xb35800, 12), (ga 0xb3580c, 28), (ga 0xb35828, fromIntegral (B.length (core1 images)) - 0x28)] ++ [(ga at, 4) | at <- [0xb28600, 0xb28604 .. 0xb28610]]
+    , caseFunctions = if stock then [(ga 0x1de8, 0x1e4c - 0x1de8)] else [(ga 0xb27800, fromIntegral (B.length (body images))), (ga 0xb28614, 0x1ec), (ga 0xb35900, fromIntegral (B.length (ticks images))), (ga 0xb35800, 12), (ga 0xb3580c, 28), (ga 0xb35828, fromIntegral (B.length (core1 images)) - 0x28)] ++ [(ga at, 4) | at <- [0xb28600, 0xb28604 .. 0xb28610]]
     , caseInitial = initial
     , caseExpectedStatus = if switches row || rowEntry row == Released && null (rowArmed row) then InstructionBudget else Returned
     , caseExpectedRegisters = [(R4, value) | (R4, value) <- initial]
@@ -126,10 +126,12 @@ spec images label row =
       WatchedTick -> 0xb35800
       Leaf -> 0xb3580c
       Wait -> 0xb35828
+      LateWait -> 0xb35828
       Core0Wait -> 0xb35828
     back = case rowEntry row of
       Leaf -> 0xb2ac5c
       Wait -> 0xb2a0e4
+      LateWait -> 0xb2a0e4
       Core0Wait -> 0xb2a0e4
       _ -> returnTo
     tail' at = 0xea000000 .|. ((returnTo - (at + 8)) `shiftR` 2 .&. 0xffffff)
@@ -141,12 +143,14 @@ spec images label row =
 hookCount :: Row -> [(Register, Word32)]
 hookCount row = case rowEntry row of
   Leaf -> [(R2, 5)]
-  Wait -> [(R12, 6)]
-  Core0Wait -> [(R12, 6)]
+  Wait -> wraps 6
+  LateWait -> wraps 40
+  Core0Wait -> wraps 6
   _ -> []
+  where wraps count = [(R12, count), (R3, count)]
 
 onCore1 :: Row -> Bool
-onCore1 row = rowEntry row `elem` [Core1, Leaf, Wait]
+onCore1 row = rowEntry row `elem` [Core1, Leaf, Wait, LateWait]
 
 argument, vectorFrame, stackTop :: Word32
 argument = 0x00b2abcc
@@ -170,6 +174,12 @@ withoutLamp (at, value)
   | at == 0xfff893cc = (at, value .&. complement 0x300000)
   | otherwise = (at, value)
 
+-- | Stock's lens stop without its level latches and its two `+0x18` words.
+lensOff :: [(Word32, Word32)]
+lensOff =
+  [ (0xfff89080, 0x80000000), (0xfff89080, 0x40000000), (0xfff89004, 0x00800000), (0xfff8900c, 0xc0000000), (0xfff89084, 0x10000000), (0xfff89090, 0x03000000)
+  , (0xfff89344, 0x01000000), (0xfff89350, 0x00030000), (0xfff89344, 0x00040000), (0xfff8934c, 0x00300000), (0xfff89344, 0x00200000), (0xfff8934c, 0x0c000000) ]
+
 idleStores :: [(Word32, Word32)]
 idleStores =
   [ (0xfff89040, 0x00070000), (0xfff8904c, 0x003f0000), (0xfff890c0, 0x00b00000), (0xfff890cc, 0xcf000000), (0xfff891c0, 0x003b0000)
@@ -178,12 +188,12 @@ idleStores =
 checks :: [(Word32, Word32)] -> Row -> NativeObservation -> [String]
 checks stock row subject
   | rowEntry row == Released && null (rowArmed row) =
-      ["stores outside the lamp's port " ++ show stores | any (\(at, _) -> at < 0xfff893c0 || at >= 0xfff89400) stores]
+      ["the outputs are not driven low first " ++ show stores | not (idleStores `isPrefixOf` stores) || any ((/= 0) . (.&. 0xffff) . snd) [store | store@(at, _) <- stores, at .&. 0x3f == 0]]
         ++ ["the lamp does not blink" | lampStores subject < 8] ++ ["the claim" | claim `shiftR` 8 /= 1] ++ ["the cause " ++ showHex cause "" | cause /= 0x20107]
   | not (switches row) =
-      ["device stores " ++ show stores | stores /= [store | (1, _) <- rowArmed row, store <- [(0xfff89080, 0x80000000), (0xfff89080, 0x40000000)]]]
+      ["device stores " ++ show stores | stores /= [store | (1, _) <- rowArmed row, store <- lensOff]]
         ++ ["lamp stores" | lampStores subject /= 0]
-        ++ ["the hook's count or a live register" | (register, value) <- hookCount row ++ [(register, value) | not (null (hookCount row)), rowEntry row /= Leaf, (register, value) <- [(R0, argument), (R1, vectorFrame), (R2, 0xa5a50000 + fromIntegral (fromEnum R2)), (R3, 0xa5a50000 + fromIntegral (fromEnum R3)), (Lr, 0xb2a0e4)]], registerValue subject register /= value]
+        ++ ["the hook's count or a live register" | (register, value) <- hookCount row ++ [(register, value) | not (null (hookCount row)), rowEntry row /= Leaf, (register, value) <- [(R0, argument), (R1, vectorFrame), (R2, 0xa5a50000 + fromIntegral (fromEnum R2)), (Lr, 0xb2a0e4)]], registerValue subject register /= value]
         ++ ["the compare's flags" | not (null (hookCount row)), registerValue subject Cpsr `shiftR` 28 /= 8]
         ++ ["r0" | rowEntry row `elem` [Fault, Tick, Released], registerValue subject R0 /= argument]
         ++ ["r1" | rowEntry row == Fault, registerValue subject R1 /= vectorFrame]
