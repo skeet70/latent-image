@@ -42,6 +42,6 @@ impl Tally {
             Err(failure) => Doubt::Kept(failure),
         };
         self.doubt = Some((picture, doubt));
-        Next::Stop
+        if cfg!(picture_erase_control_list_goes_on) { Next::Go } else { Next::Stop }
     }
 }

@@ -43,6 +43,8 @@ pub enum Fault {
     Cut { at: usize, cut: Cut },
     /// Reported failed. `arrives` says whether the card took it.
     WriteError { at: usize, arrives: bool },
+    /// The write is good, and the flush after it reports an error.
+    FlushError { at: usize },
     /// Reported good, and lost.
     WriteLost { at: usize },
     /// Reported good, and 32 bytes of the sector are wrong, not among them the intended change.
@@ -408,7 +410,8 @@ impl SectorIo for Disk {
         Ok(())
     }
     fn flush(&mut self) -> Result<(), FormatError> {
-        if self.dead { Err(FormatError::Device(1)) } else { Ok(()) }
+        let failed = matches!(self.fault, Some(Fault::FlushError { at }) if self.writes.len() == at + 1);
+        if self.dead || failed { Err(FormatError::Device(1)) } else { Ok(()) }
     }
 }
 impl Card for Disk {

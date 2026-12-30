@@ -8,7 +8,7 @@ use crate::filesystem_writer::CardStop;
 use crate::picture::Insertions;
 
 pub(crate) const SECTOR: usize = 512;
-pub(crate) type Page = [u8; SECTOR];
+pub type Page = [u8; SECTOR];
 pub(crate) const ENTRY: usize = 32;
 pub(crate) const ERASED: u8 = 0xe5;
 /// The free count and the next free cluster in FAT32's information sector.
@@ -21,7 +21,7 @@ pub trait Card: SectorIo {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum Permit<'a> {
+pub enum Permit<'a> {
     /// The first byte of these entries of the sector, bit 0 for the first entry.
     Names { sector: Sector, entries: u16 },
     Hint { sector: Sector },
@@ -72,7 +72,7 @@ fn free(layout: &Layout, sector: Sector, edits: &[TableEdit], page: &mut Page) -
 
 /// What a sector holds after a write.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Holds {
+pub enum Holds {
     New,
     /// As intended, but the card reported an error and may not keep it.
     NewUnconfirmed,
@@ -82,8 +82,8 @@ pub(crate) enum Holds {
     Gone,
 }
 
-/// The card under a permit. After a write the card reported as failed it writes no more.
-pub(crate) struct Permitted<'a, C> {
+/// The card under a permit. Each write is flushed. After one the card reported as failed it writes no more.
+pub struct Permitted<'a, C> {
     card: &'a mut C,
     layout: &'a Layout,
     permit: Permit<'a>,
@@ -133,11 +133,12 @@ impl<C: Card> SectorIo for Permitted<'_, C> {
         }
         self.card.read(sector, self.old)?;
         let mut allowed = *self.old;
-        if !self.permit.apply(self.layout, sector, &mut allowed) || bytes != allowed {
+        let permitted = self.permit.apply(self.layout, sector, &mut allowed) && bytes == allowed;
+        if !permitted && !cfg!(picture_erase_control_permit_open) {
             return Err(FormatError::WriteProtected);
         }
         self.written = Some(sector);
-        let result = self.card.write(sector, bytes);
+        let result = self.card.write(sector, bytes).and_then(|()| self.card.flush());
         self.failed = result.is_err();
         result
     }

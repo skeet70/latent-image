@@ -34,7 +34,10 @@ xm1_rust_host_test(
 _CONTROLS = {
     "chain_first": "a_cut_at_any_write_costs_no_other_picture",
     "identity_ignored": "a_picture_that_is_not_the_one_shown_stays",
+    "list_goes_on": "a_list_ends_at_the_first_surprise_and_names_the_picture",
+    "permit_open": "the_permit_refuses_a_wrong_sector_byte_or_bit",
     "read_error_is_damage": "a_read_error_is_not_a_damaged_chain",
+    "shared_ignored": "a_chain_that_is_not_the_pictures_own_frees_nothing",
     "unconfirmed_name_frees": "the_folder_sector_decides_what_an_erase_answers",
 }
 

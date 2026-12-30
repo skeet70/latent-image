@@ -6,7 +6,10 @@ use xm1_picture_erase::chain::{uncrossed, CardFault, Damage};
 use disk::{entry, Cut, Disk, Fault, File, BOOT_FILE_CLUSTERS, PARTITION};
 use xm1_picture_erase::erase::{erase_picture, identify, DamagedChain, Failure, Refusal, Space, Volume, Workspace};
 use xm1_picture_erase::filesystem_file_cpu::allocate_cluster;
-use xm1_picture_erase::filesystem_format::{Cluster, FatKind, FormatControl, SectorCount};
+use xm1_picture_erase::filesystem_format::{Cluster, FatKind, FormatControl, Sector, SectorCount};
+use xm1_picture_erase::filesystem_sector::SectorIo;
+use xm1_picture_erase::filesystem_tables::TableEdit;
+use xm1_picture_erase::permit::{Permit, Permitted};
 use xm1_picture_erase::filesystem_mount::{mount, Mounted};
 use xm1_picture_erase::list::{Doubt, Next, Tally};
 use xm1_picture_erase::picture::{CardIdentity, Conditions, Insertions, PictureIdentity, PictureName, ShortName, Supply};
@@ -393,8 +396,10 @@ fn the_folder_sector_decides_what_an_erase_answers() {
     let (result, disk) = run(Fault::WriteError { at: 0, arrives: false });
     assert_eq!((result, disk.bytes == start.bytes, disk.stop.stopped()), (Err(Failure::NotErased), true, false));
     // The card may bring the name back: its chain stays.
-    let (result, disk) = run(Fault::WriteError { at: 0, arrives: true });
-    assert_eq!((result, disk.writes.len(), disk.stop.stopped()), (Ok(Space::Kept), 1, false));
+    for fault in [Fault::WriteError { at: 0, arrives: true }, Fault::FlushError { at: 0 }] {
+        let (result, disk) = run(fault);
+        assert_eq!((result, disk.writes.len(), disk.stop.stopped()), (Ok(Space::Kept), 1, false));
+    }
     for fault in [Fault::Neighbour { at: 0 }, Fault::Unreadable { at: 0 }] {
         let (result, disk) = run(fault);
         assert_eq!((result, disk.writes.len(), disk.stop.stopped()), (Err(Failure::FolderDamaged), 1, true));
@@ -410,12 +415,91 @@ fn a_table_sector_that_fails_ends_the_erase_and_only_a_damaged_one_closes_the_ca
             (Fault::WriteLost { at }, Space::Kept, false),
             (Fault::WriteError { at, arrives: false }, Space::Kept, false),
             (Fault::WriteError { at, arrives: true }, Space::Kept, false),
+            (Fault::FlushError { at }, Space::Kept, false),
             (Fault::Neighbour { at }, Space::CardDamaged, true),
             (Fault::Unreadable { at }, Space::CardDamaged, true),
         ] {
             let mut disk = start.clone();
             assert_eq!(erase(&mut disk, Some(fault)), Ok(space), "{fault:?}");
             assert_eq!((disk.writes.len(), disk.stop.stopped()), (at + 1, closed), "{fault:?}");
+        }
+    }
+}
+
+#[test]
+fn a_free_count_that_fails_leaves_the_picture_and_only_a_damaged_one_closes_the_card() {
+    let start = disk(FatKind::Fat32, picture(&TARGET, &[60, 58, 70], 1));
+    for at in [0, 1] {
+        for (fault, failure, closed) in [
+            (Fault::WriteLost { at }, Failure::NotErased, false),
+            (Fault::WriteError { at, arrives: false }, Failure::NotErased, false),
+            (Fault::WriteError { at, arrives: true }, Failure::NotErased, false),
+            (Fault::FlushError { at }, Failure::NotErased, false),
+            (Fault::Neighbour { at }, Failure::CountDamaged, true),
+            (Fault::Unreadable { at }, Failure::CountDamaged, true),
+        ] {
+            let mut disk = start.clone();
+            assert_eq!(erase(&mut disk, Some(fault)), Err(failure), "{fault:?}");
+            assert_eq!((disk.writes.len(), disk.stop.stopped()), (at + 1, closed), "{fault:?}");
+            assert!(disk.files.iter().all(|file| named(&disk, file) && whole(&disk, 0, file)), "{fault:?}");
+        }
+    }
+}
+
+/// Whether the sector may be written with `change` made to it.
+fn permitted(disk: &Disk, permit: Permit<'_>, sector: Sector, change: impl Fn(&mut [u8])) -> bool {
+    let mut disk = disk.clone();
+    let layout = Session::new(&mut disk).mounted.layout;
+    let mut page = disk.sector(sector.0).to_vec();
+    change(&mut page);
+    let result = Permitted::new(&mut disk, &layout, permit, Insertions(1), &mut [0; 512]).write(sector, &page);
+    assert_eq!(result.is_ok(), !disk.writes.is_empty());
+    result.is_ok()
+}
+#[test]
+fn the_permit_refuses_a_wrong_sector_byte_or_bit() {
+    let card = disk(FatKind::Fat32, picture(&TARGET, &[60], 1));
+    let folder = Sector(card.data_start + 2);
+    let names = Permit::Names { sector: folder, entries: 1 << 3 };
+    assert!(permitted(&card, names, folder, |page| page[96] = 0xe5));
+    assert!(!permitted(&card, names, Sector(folder.0 + 1), |page| page[96] = 0xe5));
+    assert!(!permitted(&card, names, folder, |page| page[96] = 0));
+    assert!(!permitted(&card, names, folder, |page| page[64] = 0xe5));
+    assert!(!permitted(&card, names, folder, |page| { page[96] = 0xe5; page[97] ^= 1 }));
+
+    let count = Sector(PARTITION + 1);
+    let hint = Permit::Hint { sector: count };
+    assert!(permitted(&card, hint, count, |page| page[488..496].fill(0xff)));
+    assert!(!permitted(&card, hint, Sector(PARTITION + 7), |page| page[488..496].fill(0xff)));
+    assert!(!permitted(&card, hint, count, |page| page[488..496].fill(0)));
+    assert!(!permitted(&card, hint, count, |page| page[487..496].fill(0xff)));
+
+    for kind in KINDS {
+        let mut card = disk(kind, picture(&TARGET, &[60], 1));
+        if kind == FatKind::Fat32 {
+            // The upper four bits belong to no entry.
+            card.sector_mut(card.fat_start)[60 * 4 + 3] |= 0xa0;
+        }
+        let edits = [TableEdit { cluster: Cluster(60), value: 0 }];
+        let free = Permit::Free(&edits);
+        let (at, own): (usize, &[u8]) = match kind {
+            FatKind::Fat12 => (90, &[0xff, 0x0f]),
+            FatKind::Fat16 => (120, &[0xff, 0xff]),
+            _ => (240, &[0xff, 0xff, 0xff, 0x0f]),
+        };
+        let clear = |page: &mut [u8]| for (byte, own) in page[at..].iter_mut().zip(own) { *byte &= !own };
+        for table in [card.fat_start, card.fat_start + card.fat_sectors] {
+            assert!(permitted(&card, free, Sector(table), clear), "{kind:?}");
+            assert!(!permitted(&card, free, Sector(table + 1), |page| page[at] ^= 1), "{kind:?}");
+            for bit in 0..8 {
+                for byte in at - 1..at + own.len() + 1 {
+                    let wrong = |page: &mut [u8]| { clear(page); page[byte] ^= 1 << bit };
+                    assert!(!permitted(&card, free, Sector(table), wrong), "{kind:?} byte {byte} bit {bit}");
+                }
+            }
+        }
+        for outside in [PARTITION, 64, card.data_start, card.fat_start + 2 * card.fat_sectors] {
+            assert!(!permitted(&card, free, Sector(outside), |page| page[0] ^= 1), "{kind:?} sector {outside}");
         }
     }
 }

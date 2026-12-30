@@ -47,6 +47,8 @@ pub enum Failure {
     NotErased,
     /// The folder's sector holds something else now. The card is closed.
     FolderDamaged,
+    /// The picture is whole. The sector of the free count holds something else now, and the card is closed.
+    CountDamaged,
     /// The card was taken out around the write, and nobody can say what it holds.
     CardGone,
 }
@@ -248,11 +250,7 @@ pub fn erase_picture<C: Card>(
     if !whole {
         return Ok(Space::KeptDamaged);
     }
-    let space = free_chain(card, layout, picture, insertions, workspace);
-    match (space, card.flush()) {
-        (Space::Returned, Err(_)) => Ok(Space::Kept),
-        (space, _) => Ok(space),
-    }
+    Ok(free_chain(card, layout, picture, insertions, workspace))
 }
 
 fn close(card: &mut impl Card) -> Space {
@@ -299,7 +297,7 @@ fn chain_is_own(
     let boot_file = find(io, layout, Cursor::root(layout), BOOT_FILE)?.map(|found| first_cluster(layout, &found.entry)).filter(|first| first.0 != 0);
     let root = (layout.kind == FatKind::Fat32).then_some(layout.root);
     for first in [Some(place.dcim), Some(place.folder), boot_file, root].into_iter().flatten() {
-        if meets(io, layout, first, marks)? {
+        if meets(io, layout, first, marks)? && !cfg!(picture_erase_control_shared_ignored) {
             return Err(Fault::Damaged(Damage::Shared));
         }
     }
@@ -330,7 +328,11 @@ fn forget_free_count(card: &mut impl Card, layout: &Layout, insertions: Insertio
         match permitted.holds(page) {
             Holds::New => {}
             Holds::Gone => return Err(Failure::CardGone),
-            Holds::NewUnconfirmed | Holds::Old | Holds::Other => return Err(Failure::NotErased),
+            Holds::NewUnconfirmed | Holds::Old => return Err(Failure::NotErased),
+            Holds::Other => {
+                card.stop().set();
+                return Err(Failure::CountDamaged);
+            }
         }
     }
     Ok(())
