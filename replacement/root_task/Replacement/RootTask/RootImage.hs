@@ -173,7 +173,8 @@ usbWindows = [("task43_message", 0x4169d374, 12), ("root_record", 0xbf19bc, 0x44
 -- | Whose shot the link's Root sends (`XM1_ROOT_SHOT_SOURCE` in `saclac/root_image/switch_off.rs`).
 data Shot = NoShot | CameraShot | EmulatorShot deriving (Eq, Show)
 
--- | Refused: a Root that takes a shot and lets the image unit start over a running motor.
+-- | Refused: a Root that takes a shot and lets the image unit start over a running motor. The hold's code is what names
+-- its counter.
 shotOf :: (B.ByteString, String -> Either String Word32) -> Either String Shot
 shotOf (link, symbol) = do
   at <- symbol "XM1_ROOT_SHOT_SOURCE"
@@ -182,7 +183,9 @@ shotOf (link, symbol) = do
           | bytes == word "XM1:shot=camera " -> Right CameraShot
           | bytes == word "XM1:shot=emulate" -> Right EmulatorShot
     _ -> Left "the link does not say whose shot it takes"
-  unless (shot == NoShot) (() <$ either (const (Left "the link takes a shot without the hold of live view's start")) Right (symbol "xm1_root_count_hold"))
+  holds <- symbol "XM1_ROOT_LIVE_VIEW_HOLDS"
+  unless (shot == NoShot || any ((== holds) . wordAt link) [0, 4 .. fromIntegral (B.length link) - 4])
+    (Left "the link takes a shot without the hold of live view's start")
   pure shot
   where word = map (fromIntegral . fromEnum)
 
