@@ -19,11 +19,11 @@ awk '
   { print "unrecognised line: " $0 > "/dev/stderr"; bad = 1 }
   END { exit bad }' | jq -Rn --argjson image "$image" '
   def frame:
-    capture("^frame (?<seconds>[0-9.]+) (?<half>[0-9.]+)ms(?: (?<ticks>[0-9]+)t)? (?<kind>[A-Z][A-Za-z]*)(?<cut> cut)?(?<off> off)?(?<words>(?: [0-9a-f]{8}!?)*)(?: \\((?<detail>.*)\\)(?: held loop 0x(?<loop>[0-9a-f]+) if the image.s held_loop_table is 0x(?<table>[0-9a-f]+))?)?$")
+    capture("^frame (?<seconds>[0-9.]+) (?<half>[0-9.]+)ms(?: (?<ticks>[0-9]+)t)? (?<kind>[A-Z][A-Za-z]*)(?<cut> cut)?(?<off> off)?(?<words>(?: [0-9a-f]{8}!?)*)(?: \\((?<detail>.*)\\)(?<site> at 0x[0-9a-f]{8}(?: Thumb)?| core 1 ran Thumb code at 0x[0-9a-f]{8}| Root panicked in a task, call before 0x[0-9a-f]{8})?(?: held loop 0x(?<loop>[0-9a-f]+) if the image.s held_loop_table is 0x(?<table>[0-9a-f]+))?)?$")
     // error("unrecognised frame: " + .)
     | {seconds: (.seconds | tonumber), half_bit_ms: (.half | tonumber), ticks: (.ticks | if . then tonumber else null end), kind,
        cut: (.cut != null), off_stream: (.off != null),
-       words: [.words | scan("[0-9a-f]{8}!?") | {value: .[0:8], parity: (endswith("!") | not)}], detail,
+       words: [.words | scan("[0-9a-f]{8}!?") | {value: .[0:8], parity: (endswith("!") | not)}], detail, site: (.site | if . then .[1:] else null end),
        held_loop: (if .loop == null then null elif .table == $image.held_loop_table then "0x" + .loop
          else error("held-loop table 0x" + .table + " in the decoder, " + ($image.held_loop_table // "none") + " in the image") end)};
   def clean: (.words | length) > 0 and all(.words[]; .parity);
