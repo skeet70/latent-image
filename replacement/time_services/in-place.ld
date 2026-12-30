@@ -38,7 +38,7 @@ MEMORY
   R12 (rx) : ORIGIN = 0x69c4a8, LENGTH = 0x69c628 - 0x69c4a8
   E13 (rx) : ORIGIN = 0x69c628, LENGTH = 4
   R13 (rx) : ORIGIN = 0x69c62c, LENGTH = 0x69c77c - 0x69c62c
-  DELAY (rw) : ORIGIN = 0x954de4, LENGTH = 0x9552d4 - 0x954de4
+  DELAY (rw) : ORIGIN = 0x954de4, LENGTH = 0x955180 - 0x954de4
   TIMER (rw) : ORIGIN = 0x95ab1c, LENGTH = 0x95ada0 - 0x95ab1c
 }
 

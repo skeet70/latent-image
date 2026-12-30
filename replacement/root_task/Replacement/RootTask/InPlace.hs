@@ -91,7 +91,7 @@ data Unit = Unit {unitCode, unitState :: [(Word32, Word32)], unitEntries :: [Wor
 timeServices :: Unit
 timeServices = Unit
   { unitCode = [(0x64e918, 0x64ebd0), (0x69b1a0, 0x69c77c)]
-  , unitState = [(0x954de4, 0x9552d4), (0x95ab1c, 0x95ada0)]
+  , unitState = [(0x954de4, 0x955180), (0x95ab1c, 0x95ada0)]
   , unitEntries = [0x64e918, 0x64eb20, 0x69b1a0, 0x69b228, 0x69b328, 0x69b7a4, 0x69b9c4, 0x69bdc0, 0x69c364, 0x69c3f8, 0x69c430, 0x69c4a4, 0x69c628] }
 
 -- | Task creation and its storage release (`//replacement/task_submission:task-submission-image`).
