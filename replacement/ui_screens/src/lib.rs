@@ -5,6 +5,7 @@
 mod edit;
 mod fonts;
 mod live;
+mod reading;
 mod screens;
 mod state;
 mod stored;
@@ -13,6 +14,7 @@ mod values;
 
 pub use edit::Effect;
 pub use live::{frames_word, BatteryFlags, LiveExposure};
+pub use reading::ExposureMode;
 pub use state::*;
 pub use stored::{Change, Changes, Stored};
 pub use values::*;
