@@ -393,6 +393,11 @@ fn reset(host: &mut impl Platform, line: u16) {
     }
 }
 
+fn reset_lines(host: &mut impl Platform) {
+    reset(host, RESET_COMMAND);
+    reset(host, RESET_DATA);
+}
+
 fn settle(host: &mut impl Platform) -> Result<(), Incident> {
     const ROUNDS: u32 = 10;
     const CONSECUTIVE: u32 = 5;
@@ -409,8 +414,7 @@ fn settle(host: &mut impl Platform) -> Result<(), Incident> {
             }
             continue;
         }
-        reset(host, RESET_COMMAND);
-        reset(host, RESET_DATA);
+        reset_lines(host);
         host.sleep(Ticks(1));
         ready = 0;
         unanswered = if poll == Poll::Unanswered { unanswered + 1 } else { 0 };
@@ -455,8 +459,7 @@ fn transfer_with_retries(host: &mut impl Platform, command: Command, argument: u
         settle(host)?;
         // The controller may still hold the failed write's data.
         if writes {
-            reset(host, RESET_COMMAND);
-            reset(host, RESET_DATA);
+            reset_lines(host);
         }
         let mut settled = Err(Incident::NeverReady);
         for _ in 0..retries {
@@ -516,6 +519,9 @@ fn run(host: &mut impl Platform, command: Command, request: Request) -> Result<(
             host.record(command.direction(), incident);
         }
         stop(host);
+        if command.writes() {
+            reset_lines(host);
+        }
     }
     host.clock(CardClock::Off);
     outcome.map_err(|_| TransferError::Failed)

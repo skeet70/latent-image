@@ -630,12 +630,14 @@ fn a_write_the_card_did_not_store_is_repeated_once() {
 
 #[test]
 fn the_controller_is_reset_between_a_failed_write_and_the_next() {
-    for fault in [Fault::DataCrc, Fault::NoInterrupt] {
+    for faults in [vec![Fault::DataCrc], vec![Fault::NoInterrupt], vec![Fault::DataCrc; 2], vec![Fault::NoInterrupt; 2]] {
         let mut camera = Camera::new();
-        camera.faults = vec![fault];
-        assert_eq!(written(&mut camera, 3, 4, Address(MEMORY)), Ok(()));
+        let given_up = faults.len() == 2;
+        camera.faults = faults;
+        assert_eq!(written(&mut camera, 3, 4, Address(MEMORY)).is_err(), given_up);
+        if given_up { assert_eq!(written(&mut camera, 9, 1, Address(MEMORY)), Ok(())); }
         let write = Store::Word(Word::Command, 0x193a_0027);
-        let mut between = camera.stores.split(|store| *store == write).skip(1);
+        let mut between = camera.stores.split(|store| *store == write).skip(if given_up { 2 } else { 1 });
         let between = between.next().unwrap();
         for line in [1 << 9, 1 << 10] {
             assert!(between.iter().any(|store| matches!(store, Store::Half(Half::Reset, value) if value & line != 0)));
