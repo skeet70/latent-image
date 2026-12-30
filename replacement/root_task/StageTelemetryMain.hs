@@ -2312,7 +2312,7 @@ data WitnessControl = Withhold2d | HeldLock | NestedFault | TimerStopped | Retir
   | Core0Pause | SchedulerLockPause | Core1Pause
   -- On an image with KD3a: core 1's standby, and a tag and a slot that are not its tick's.
   | Core1Standby | Core1WrongTag
-  -- One of core 1's MPU registers changes.
+  -- One of core 1's MPU registers differs from what its leaf expects.
   | Core1Region
   deriving (Eq, Enum, Bounded)
 
@@ -2383,6 +2383,7 @@ controlBlockWords :: WitnessControl -> B.ByteString -> [(Word32, Word32)]
 controlBlockWords TerminalOff parent = [(0x0c, U.word32At parent (fromIntegral witnessBlock + 0x0c) .&. complement 4)]
 controlBlockWords control _ = [(0x08, half) | Just half <- [controlHalfBit control]]
   ++ [(faultPark - witnessBlock, 0xef001010) | control == NestedFault]
+  ++ [(settledRegion3 - witnessBlock, 0x030c0015) | control == Core1Region]
 
 -- | `blx r3`, then the stock words after it up to `0x6d3134`.
 panelCall :: Word32
@@ -2394,6 +2395,11 @@ panelWords = [0xe12fff33, 0xe30b3d58, 0xe3403096, 0xe5933008, 0xe3a02000, 0xe583
 faultPark, faultParkWord :: Word32
 faultPark = 0xb2502c
 faultParkWord = 0xf10c00c0
+
+-- | `regions::SETTLED`'s second word for region 3, DRSR with DRACR from bit 16.
+settledRegion3, settledRegion3Word :: Word32
+settledRegion3 = 0xb2b880
+settledRegion3Word = 0x030c0017
 
 -- | A word of K2's retired ring run `[0x48edc,0x4a9bc)` in loader A (`cold-queues-sd.json`).
 retiredFill :: Word32
@@ -2477,32 +2483,17 @@ controlPatches control = case control of
       ++ [0xf57ff05f, 0xe3a01000, 0xe5801000] ++ unmask ++ hold 1 ++ panic)]
   -- Core 1 masks for 7 s: the watch's 2.5 s and a whole frame.
   Core1Pause -> (placed lockSite (mask ++ hold 7 ++ unmask ++ [0xe12fff1e]) :) <$> submitted lockSite
-  -- Task 93's notification puts core 1 in its standby `wfi`. Core 0 ticks for 4 s, masks for 3 s, submits an empty call,
-  -- whose doorbell wakes core 1, and ticks for 4 s.
+  -- Task 93's notification puts core 1 in its standby `wfi`, which any doorbell ends. Core 0 gives it 20 ms, masks for 3 s,
+  -- which core 1's leaf would report, and ticks for 4 s.
   Core1Standby -> do
     enter <- branch Call panelCall lockSite
     let sleep = [0xe92d4010, 0xe12fff33, 0xe1a04000, 0xe3a0005d, 0xe3a01001]  -- push {r4, lr}; blx r3; mov r4, r0
-        still = hold 4 ++ mask ++ hold 3 ++ unmask
-        at count = lockSite + 4 * fromIntegral count
-        submitAt = length sleep + 1 + length still + 5
-        end = submitAt + 1 + 4 + 2
-        empty = at end
-    notify <- branch Call (at (length sleep)) 0x724558
-    submit <- branch Call (at submitAt) 0x6b0aa8
-    Right [panel [enter], placed lockSite (sleep ++ [notify] ++ still
-      ++ [0xe3a00001, movw 1 empty, movt 1 empty, 0xe1a0200d, 0xe3a03008, submit] ++ hold 4 ++ [0xe1a00004, 0xe8bd8010, 0xe12fff1e])]
-  -- Core 1 sets execute-never in region 4's DRACR. Core 0 ticks for 2 s, a whole pass of core 1's check, then does as
-  -- `Core0Pause`, so that core 1 sends its status word.
-  Core1Region -> do
-    enter <- branch Call panelCall lockSite
-    let begin = [0xe3a00001] ; tailWords = [0xe1a0200d, 0xe3a03008]
-        submitAt = length begin + 2 + length tailWords
-        rest = hold 2 ++ mask ++ hold 3 ++ unmask ++ hold 1 ++ panic
-        job = lockSite + 4 * fromIntegral (submitAt + 1 + length rest)
-    submit <- branch Call (lockSite + 4 * fromIntegral submitAt) 0x6b0aa8
-    -- mov r0, #4; RGNR; isb; movw r0, #0x1303; DRACR; isb; mov r0, #0; bx lr
-    Right [panel [enter], placed lockSite (begin ++ [movw 1 job, movt 1 job] ++ tailWords ++ [submit] ++ rest
-      ++ [0xe3a00004, 0xee060f12, 0xf57ff06f, movw 0 0x1303, 0xee060f91, 0xf57ff06f, 0xe3a00000, 0xe12fff1e])]
+    notify <- branch Call (lockSite + 4 * fromIntegral (length sleep)) 0x724558
+    Right [panel [enter], placed lockSite (sleep ++ [notify] ++ loops 2880000 ++ mask ++ hold 3 ++ unmask ++ hold 4
+      ++ [0xe1a00004, 0xe8bd8010])]
+  -- Core 1's leaf expects another size of region 3 (`regions::SETTLED`): FujiMod stops at a guest's write of a region register
+  -- on core 1. `controlBlockWords` has the word. Then as `Core0Pause`, so that core 1 sends its status word.
+  Core1Region -> controlPatches Core0Pause
   -- Around core 1's leaf, masked: the global lock reads 0x13 and the tick's active slot names line 99.
   Core1WrongTag -> do
     old <- branch Jump 0xd0b58 0x4b500
@@ -2521,7 +2512,8 @@ controlPatches control = case control of
     -- msr cpsr_c, r3
     unmask = [0xe121f003]
     -- movw/movt r1; 1: subs r1, r1, #1; bne 1b, at the emulator's 288,000,000 instructions a second.
-    hold seconds = [movw 1 (seconds * 144000000), movt 1 (seconds * 144000000), 0xe2511001, 0x1afffffd]
+    hold seconds = loops (seconds * 144000000)
+    loops count = [movw 1 count, movt 1 count, 0xe2511001, 0x1afffffd]
     -- `Unit::Witness`, and `svc #xm1_witness_panic::SVC_IMMEDIATE`.
     panic = [0xe3a0000f, 0xe3a01000 .|. controlLine control, 0xef57544e, 0xeafffffe]
     -- mrs r3, cpsr; cpsid i; r0 = 0x400c0804; 1: ldrex r1, [r0]; cmp r1, #0; bne 1b; mov r1, #0x12; strex r2, r1, [r0];
@@ -2576,6 +2568,8 @@ stageWitnessControl name bootPath sysPath = do
     "the parent's guard descriptor is not the plain-image window"
   H.ensure (control /= NestedFault || U.word32At parent (fromIntegral faultPark) == faultParkWord)
     "the parent's W2 entry does not park at its linked address"
+  H.ensure (control /= Core1Region || U.word32At parent (fromIntegral settledRegion3) == settledRegion3Word)
+    "the parent's region table is not at its linked address"
   patches <- checked (controlPatches control)
   let words32 = B.concat . map U.putWord32
   occupied <- checked (witnessOccupied parent [(at, words32 new) | (at, _, new) <- patches, at `notElem` [coreGate + Placement.coreGateArm, stepBranch]])
