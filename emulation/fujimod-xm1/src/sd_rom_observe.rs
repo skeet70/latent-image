@@ -238,6 +238,8 @@ enum Action {
     /// Turns the sub-command dial by one step.
     Dial(DialTurn),
     DialPush,
+    /// Sets one input pad from here on.
+    Pad { port: u8, pin: u8, high: bool },
     /// Raises or lowers the flash.
     Flash(FlashLever),
     Fn,
@@ -679,6 +681,11 @@ impl Action {
                 bridge.machine.release_dial_push(Hold::BoardTicks(100 * TICKS_PER_MS))?;
                 bridge.machine.turn_dial(*turn, DIAL_PULSE)?;
                 open_menu(bridge)?
+            }
+            Self::Pad { port, pin, high } => {
+                let gpio = bridge.machine.document.gpio.0.clone();
+                bridge.machine.session.gpio(&gpio, *port, *pin, *high)?;
+                json!("set")
             }
             Self::Flash(lever) => {
                 let gpio = bridge.machine.document.gpio.0.clone();

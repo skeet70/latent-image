@@ -2870,6 +2870,8 @@ On the `s1-s2` route, select `--capture-second-filter-save-observation --windows
 
 `"second-filter-save-software-v2"` adds the still processor's result (#139). After the filter store it admits stock's START, `0x01000001` to `0xfff40004` from CPU0 PC `0x006747dc`, when the programmed output is 4896x3264 with rows of 9,984 bytes. After 1,000 board ticks it writes a declared picture to the programmed address, sets status bit 0 and raises interrupt 61. The picture, the delay and the status are choices of the scenario. With FINE + RAW stock sends `0x01000003` instead: the picture is then 4992x3264, and beside it the source samples are copied to the programmed RAW address, 4992x3288 packed 12-bit samples in rows of 7,680 bytes, which stock's RAF holds as they lie in memory. No noise reduction or defect correction is modeled, and a RAW result in any other sample format is refused. Each START needs its own filter store, so a run may hold several shots, and each shot gets another picture. Every other filter store and a START that differs stop the run with an error that names v2; the STARTs the still processor model already handles go to it unchanged. The receipt lists each START with its eleven programmed words and the digest of the picture as read back.
 
+For owned code that makes the two stores itself, `"second_filter_stores": [ADDRESS, ...]` and `"second_filter_starts": [ADDRESS, ...]` in the run document name the further instructions that may, as decimal numbers. Every other check stays, and the receipt lists them under `owned`.
+
 Use the SourceBit0 capture document with only the scenario field added. With the built launchers and readback SDK selected, run:
 
 ```sh
@@ -2916,6 +2918,7 @@ An action is `{"key": KEY}`, `"play"`, `{"shutter": "half"}` (`"full"`, `"releas
 - `{"write-fault": {"first": SECTOR, "count": N, "times": T}}`: the next T writes that touch the sectors end in the data CRC error; the sectors before the first one are stored.
 - `"count-fetches"` and `"end-fetch-count"`: count the instruction fetches in `[0x40000, 0x1500000)` between them. `fetch-counts.json` holds `[window, core, pc, count]`, as `scanout-pair` writes it.
 - `{"flash": "raised"}` or `"lowered"`: moves the flash's switch.
+- `{"pad": {"port": 0, "pin": 9, "high": false}}`: the input pad has this level from here on.
 
 `{"masked-time": {"ticks": T, "slice_ticks": S}}` runs T ticks in slices of S and lists, per core, the longest stretches with IRQ masked. `"watch": [[ADDRESS, BYTES], ...]` in the plan lists every access to those physical addresses in `watched`, instruction fetches included.
 

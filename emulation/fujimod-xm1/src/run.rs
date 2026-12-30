@@ -16,7 +16,7 @@ use fujimod_emulator::{
 use fujimod_emulator_cpu::arm::Coprocessor;
 use crate::adapters::Xm1Adapters;
 use crate::sd_host;
-use crate::second_filter::{self, Scenario};
+use crate::second_filter::{self, OwnedSites, Scenario};
 use fujimod_emulator_exr2_plan::{Adapter, MemoryChoices, Model, Plan, Resources};
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -95,6 +95,11 @@ pub struct RunDocument {
     pub provenance: Provenance,
     #[serde(default)]
     second_filter_scenario: Option<Scenario>,
+    /// Where owned code makes the scenario's filter store and START, beside stock's addresses.
+    #[serde(default)]
+    second_filter_stores: Vec<Address>,
+    #[serde(default)]
+    second_filter_starts: Vec<Address>,
 }
 
 fn guest(address: Address) -> Result<Guest, String> {
@@ -297,7 +302,9 @@ pub fn open(document: &RunDocument, update: &ValidatedUpdate, boot_rom: &[u8]) -
     };
     let mut nodes = built.node_ids;
     let mut devices = built.graph;
-    if let Some((name, id)) = second_filter::install(&mut devices, &nodes, document.second_filter_scenario)? {
+    let addresses = |list: &[Address]| list.iter().map(|address| address.0).collect();
+    let owned = OwnedSites { stores: addresses(&document.second_filter_stores), starts: addresses(&document.second_filter_starts) };
+    if let Some((name, id)) = second_filter::install(&mut devices, &nodes, document.second_filter_scenario, owned)? {
         if nodes.insert(name.into(), id).is_some() {
             return Err(format!("run document uses reserved node name {name}"));
         }
