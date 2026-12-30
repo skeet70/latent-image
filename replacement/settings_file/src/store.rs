@@ -39,6 +39,8 @@ pub enum MediumError {
     NotOurs,
     Damaged,
     Failed,
+    /// A transfer held the media task for longer than a good one can. None follows until the next start.
+    TooSlow,
     /// Nothing was tried, because something else used the card.
     Busy,
 }
@@ -173,7 +175,7 @@ impl Store {
             Ok(_) => Err(NotKept::Unread),
             Err(MediumError::NotOurs) => Err(NotKept::NoArea),
             Err(MediumError::Absent) => Err(NotKept::Absent),
-            Err(MediumError::Locked | MediumError::Damaged | MediumError::Failed | MediumError::Busy) => Err(NotKept::Unread),
+            Err(MediumError::Locked | MediumError::Damaged | MediumError::Failed | MediumError::TooSlow | MediumError::Busy) => Err(NotKept::Unread),
         };
         self.state = match chosen {
             Ok((side, state)) => {
@@ -208,7 +210,7 @@ impl Store {
         }
     }
 
-    /// What to confirm after a mount. Nothing after two failed tries.
+    /// What to confirm after a mount. Nothing once the card is given up.
     pub fn held(&self) -> Option<Held<'_>> {
         match self.state {
             State::Open { winner, .. } if self.obstacle != Some(Obstacle::Failing) => Some(Held { side: winner, record: &self.held }),
@@ -251,7 +253,7 @@ impl Store {
             MediumError::Absent => Obstacle::Passing(NotKept::Absent),
             MediumError::Damaged => Obstacle::Passing(NotKept::Damaged),
             MediumError::Failed if failures < FAILURES_ALLOWED => Obstacle::Passing(NotKept::Failing),
-            MediumError::Failed => Obstacle::Failing,
+            MediumError::Failed | MediumError::TooSlow => Obstacle::Failing,
         });
     }
 

@@ -166,6 +166,16 @@ main = do
     && areaStatus (Just (copyOf (file 3))) (Just (copyOf (file 2))) == "capacity-checkpoint")
   expect "a missing copy, another generation's and a foreign slot are told apart" (areaCopies (file 3, file 2) (Just (areaSeed 1), Just (copyOf (file 4))) == [CopyMissing, CopyDiffers]
     && areaCopies (file 3, file 2) (Nothing, Just (copyOf (file 2))) == [CopyForeign, CopyEqual])
+  let checked copied newest files areas = [(checkedRecord c, checkedSectors c) | c <- copyCheck copied newest (uncurry (startupSlots M.empty) files) (uncurry inArea areas) (areaCopies files areas)]
+      equal = (Just (copyOf (file 5)), Just (copyOf (file 4)))
+  expect "each generation's record stands beside its sectors"
+    (checked ([2, 3, 4], Nothing) 5 (file 5, file 4) equal == [("written", "overwritten"), ("written", "overwritten"), ("written", "equal"), ("not in the record", "equal")])
+  expect "a copy that is recorded and not there differs"
+    (checked ([2, 3], Nothing) 4 (file 3, file 4) (Just (copyOf (file 3)), Just (areaSeed 0)) == [("written", "differs"), ("written", "equal"), ("not in the record", "differs")])
+  expect "a changed copy differs, and a foreign sector is unreadable"
+    (map snd (checked ([2, 3], Nothing) 4 (file 3, file 4) (Just (copyOf (genSlot 3 7 31 [])), Nothing)) == ["unreadable", "differs", "unreadable"])
+  expect "the generation that ended the copies has its cause, and the later ones were not tried"
+    (map fst (checked ([2], Just (3, "slow")) 5 (file 5, file 4) (first, Just (copyOf (file 2)))) == ["written", "slow", "not tried", "not in the record"])
   expect "the area's second seed is not one of the file's" (status (areaSeed 0 <> B.replicate 64 0) emptySlot == "inconsistent")
   expect "A seed and B generation 2 is attach-checkpoint" (status seedSlot two == "attach-checkpoint")
   expect "A generation 3 and B generation 2 is capacity-checkpoint" (status three two == "capacity-checkpoint")

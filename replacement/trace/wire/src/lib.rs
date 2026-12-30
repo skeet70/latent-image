@@ -348,11 +348,14 @@ pub mod journal_rows {
 pub mod journal_area_progress {
     pub const BASE: u32 = 0xb2_0c00;
     pub const ALIAS: u32 = 0x4000_0000;
-    /// Bit n: the write of generation n's copy returned success. The camera does not read it back.
+    /// Bit n: the write of generation n's copy returned success in time. The camera does not read it back.
     pub const COPIES: u32 = BASE;
     /// `failure` of the one failure that ended the copies.
     pub const FAILURE: u32 = BASE + 4;
     pub const BYTES: u32 = 8;
+    /// In the raw status of a transfer that took too long. A try had failed, and a write that returned success may not be on
+    /// the card.
+    pub const TOO_SLOW: u32 = 0x4000;
 
     /// The `Step`, the generation from bit 8 and, for a failed transfer, bit 31 with the low 15 bits of its raw status
     /// from bit 16. Status 0 is a volume that changed. Stock's driver reports a read whose four tries failed as good, so such a

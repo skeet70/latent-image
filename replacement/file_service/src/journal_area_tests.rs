@@ -2,11 +2,12 @@ use std::collections::BTreeMap;
 
 use crate::completion::RawStatus;
 use crate::journal_area::{copy, Port, Written};
+use crate::raw_card::timed;
 use crate::media_io::Sectors;
 use xm1_settings_file::area::{Place, SlotPage, Unit};
 use xm1_settings_file::record::{crc32, CardNumber};
 use xm1_trace_wire::journal::{self, area, CAPACITY, CRC_OFFSET, RECORDS_OFFSET, RING_HEADER_BYTES, WRAP_CAPACITY, WRAP_OFFSET};
-use xm1_trace_wire::journal_area_progress::{failure, Step, COPIES, FAILURE};
+use xm1_trace_wire::journal_area_progress::{failure, Step, COPIES, FAILURE, TOO_SLOW};
 use xm1_trace_wire::RECORD_BYTES;
 
 const CARD: CardNumber = CardNumber(*b"01234567");
@@ -183,10 +184,15 @@ fn a_source_of_another_generation_or_build_is_not_copied() {
 }
 
 #[test]
+fn a_transfer_of_more_than_two_seconds_is_a_failed_one() {
+    assert_eq!([(0, 0), (0, 200), (0, 201), (0x18, 1), (0x18, 8000)].map(|(raw, ticks)| timed(raw, ticks)), [0, 0, 0x4000, 0x18, 0x4018]);
+}
+
+#[test]
 fn a_failed_transfer_asks_for_the_mount_and_ends_the_copies() {
     let steps = [Step::Table, Step::Marker, Step::Target, Step::Source, Step::Write];
     for (at, step) in steps.into_iter().enumerate() {
-        for status in [5, 0, 0xffff_ffff] {
+        for status in [5, 0, 0xffff_ffff, TOO_SLOW] {
             let mut card = Fake::prepared();
             assert!(card.generation(2));
             let first = card.slot(120);

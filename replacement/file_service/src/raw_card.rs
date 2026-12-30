@@ -3,9 +3,21 @@
 use crate::completion::{readiness, ClientStatus, Media, RawStatus, ReadinessMode};
 use crate::media_io::{Device, Sectors};
 use crate::stock::{read_byte, read_word, write_word, ATTACH_STATE};
+use xm1_trace_wire::journal_area_progress::TOO_SLOW;
 
 pub const DEVICE: Device = Device(0);
 const CONTEXT: u32 = 0x42163800;
+const TICK: u32 = 0x400c0800;
+
+/// Two seconds, in ticks of 10 ms. The longest of 32 writes measured on Body B took 202 ms. A try without an answer from the card takes
+/// 20 s. Stock's driver makes four and reports good even if all failed; tries that end with an error can fail within the limit.
+const LONGEST_TRANSFER: u32 = 200;
+
+/// A transfer's status with the mark of one that took too long.
+#[inline(always)]
+pub fn timed(raw: u32, ticks: u32) -> u32 {
+    if ticks > LONGEST_TRANSFER { raw | TOO_SLOW } else { raw }
+}
 
 extern "C" {
     pub fn file_service_read_pages(device: u32, first: u32, count: u32, buffer: u32) -> u32;
@@ -42,11 +54,17 @@ impl AttachMark {
     pub fn restore(self) { write_word(ATTACH_STATE, self.0) }
 }
 
+pub fn took_too_long(status: RawStatus) -> bool {
+    status.0 & TOO_SLOW != 0
+}
+
 /// Marks the volume detached and transfers `count` sectors at `page`. Status 0 of a failure: the volume is not `expected`.
 #[inline(never)]
 pub fn transfer(service: unsafe extern "C" fn(u32, u32, u32, u32) -> u32, page: u32, first: u32, count: Sectors, expected: Volume) -> Result<(), RawStatus> {
     if volume() != Some(expected) { return Err(RawStatus(0)); }
     write_word(ATTACH_STATE, u32::MAX);
+    let began = read_word(TICK);
     let raw = unsafe { service(DEVICE.0, first, count.0, page) };
+    let raw = timed(raw, read_word(TICK).wrapping_sub(began));
     if raw == 0 && volume() == Some(expected) { Ok(()) } else { Err(RawStatus(raw)) }
 }

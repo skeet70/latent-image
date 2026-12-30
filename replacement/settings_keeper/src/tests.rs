@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use crate::{Body, Desk, Event, Keeper, Wake};
 use xm1_settings_file::area::{Place, Sector, SlotPage, Unit};
 use xm1_settings_file::notes::Tick;
-use xm1_settings_file::raw::{Card, Raw};
+use xm1_settings_file::raw::{Card, Raw, Transfer};
 use xm1_settings_file::record::{crc32, BodyIdentity, BuildId, CardNumber, Note, RECORD_BYTES};
 use xm1_settings_file::store::{Busy, NotKept};
 use xm1_settings_table::{exposure_compensation, film_simulation, white_balance, PropertyId, StoredCode, SETTINGS};
@@ -62,19 +62,19 @@ impl Card for Reader<'_> {
     fn volume(&self) -> Option<()> { self.medium.borrow().present.then_some(()) }
     fn locked(&self) -> bool { false }
     fn page(&mut self) -> &mut SlotPage { &mut self.page }
-    fn read(&mut self, Sector(first): Sector, count: usize) -> bool {
+    fn read(&mut self, Sector(first): Sector, count: usize) -> Transfer {
         for (at, sector) in self.page.chunks_exact_mut(512).take(count).enumerate() {
             sector.copy_from_slice(self.medium.borrow().sectors.get(&(first + at as u32)).unwrap_or(&[0; 512]));
         }
-        true
+        Transfer::Passed
     }
-    fn write(&mut self, Sector(first): Sector) -> bool {
+    fn write(&mut self, Sector(first): Sector) -> Transfer {
         let mut medium = self.medium.borrow_mut();
         medium.writes += 1;
         for (at, sector) in self.page.chunks_exact(512).enumerate() {
             medium.sectors.insert(first + at as u32, sector.try_into().unwrap());
         }
-        true
+        Transfer::Passed
     }
     fn attach_mark(&self) {}
     fn restore(&mut self, (): ()) {}

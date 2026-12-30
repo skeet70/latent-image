@@ -3,7 +3,7 @@
 use xm1_file_service::media_io::Sectors;
 use xm1_file_service::raw_card::{self, file_service_read_pages, file_service_write_pages, AttachMark, Volume};
 use xm1_settings_file::area::{Sector, SlotPage, SLOT_SECTORS};
-use xm1_settings_file::raw::{Card, Raw};
+use xm1_settings_file::raw::{Card, Raw, Transfer};
 use xm1_settings_keeper::Event;
 use xm1_settings_file::record::{crc32, BodyIdentity, BuildId};
 
@@ -35,8 +35,13 @@ impl MediaCard {
         (&raw const PAGE) as u32 + ALIAS
     }
 
-    fn transfer(&self, service: unsafe extern "C" fn(u32, u32, u32, u32) -> u32, Sector(first): Sector, count: usize) -> bool {
-        raw_card::volume().is_some_and(|volume| raw_card::transfer(service, self.page(), first, Sectors(count as u32), volume).is_ok())
+    fn transfer(&self, service: unsafe extern "C" fn(u32, u32, u32, u32) -> u32, Sector(first): Sector, count: usize) -> Transfer {
+        let Some(volume) = raw_card::volume() else { return Transfer::Failed };
+        match raw_card::transfer(service, self.page(), first, Sectors(count as u32), volume) {
+            Ok(()) => Transfer::Passed,
+            Err(status) if raw_card::took_too_long(status) => Transfer::TooSlow,
+            Err(_) => Transfer::Failed,
+        }
     }
 }
 
@@ -58,11 +63,11 @@ impl Card for MediaCard {
         unsafe { &mut *(MediaCard::page(self) as *mut SlotPage) }
     }
 
-    fn read(&mut self, first: Sector, count: usize) -> bool {
+    fn read(&mut self, first: Sector, count: usize) -> Transfer {
         self.transfer(file_service_read_pages, first, count)
     }
 
-    fn write(&mut self, first: Sector) -> bool {
+    fn write(&mut self, first: Sector) -> Transfer {
         self.transfer(file_service_write_pages, first, SLOT_SECTORS)
     }
 

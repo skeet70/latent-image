@@ -4,6 +4,14 @@ use crate::area::{decode, leaves_the_area_free, read_marker, Place, Sector, Sect
 use crate::record::{may_follow, CardNumber, Record, RecordCrc, Side};
 use crate::store::{Held, MediumError, Reading, Replace};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Transfer {
+    Passed,
+    Failed,
+    /// Took far longer than a good one. The driver's answer does not count.
+    TooSlow,
+}
+
 /// The card as the media task reaches it.
 pub trait Card {
     /// The mounted volume's registration and capacity.
@@ -15,9 +23,9 @@ pub trait Card {
     /// The page every transfer goes through.
     fn page(&mut self) -> &mut SlotPage;
     /// Fills the front of `page`. A transfer in either direction marks the volume detached.
-    fn read(&mut self, first: Sector, count: usize) -> bool;
+    fn read(&mut self, first: Sector, count: usize) -> Transfer;
     /// Writes all of `page`.
-    fn write(&mut self, first: Sector) -> bool;
+    fn write(&mut self, first: Sector) -> Transfer;
     fn attach_mark(&self) -> Self::AttachMark;
     fn restore(&mut self, mark: Self::AttachMark);
     fn request_attach(&mut self);
@@ -39,14 +47,12 @@ struct Session<'a, C: Card> {
 }
 
 impl<C: Card> Session<'_, C> {
-    fn transfer(&mut self, transfer: impl FnOnce(&mut C) -> bool) -> Result<(), MediumError> {
-        let passed = transfer(self.card);
-        let result = if self.card.volume() != Some(self.volume) {
-            Err(MediumError::Absent)
-        } else if passed {
-            Ok(())
-        } else {
-            Err(MediumError::Failed)
+    fn transfer(&mut self, transfer: impl FnOnce(&mut C) -> Transfer) -> Result<(), MediumError> {
+        let result = match transfer(self.card) {
+            Transfer::TooSlow => Err(MediumError::TooSlow),
+            _ if self.card.volume() != Some(self.volume) => Err(MediumError::Absent),
+            Transfer::Passed => Ok(()),
+            Transfer::Failed => Err(MediumError::Failed),
         };
         self.clean &= result.is_ok();
         result
@@ -58,7 +64,10 @@ impl<C: Card> Session<'_, C> {
             for sector in sectors_mut(card.page()).take(count) {
                 sector[SECTOR_BYTES - UNREAD.len()..].copy_from_slice(&UNREAD);
             }
-            card.read(first, count) && sectors_mut(card.page()).take(count).all(|sector| !sector.ends_with(&UNREAD))
+            match card.read(first, count) {
+                Transfer::Passed if sectors_mut(card.page()).take(count).any(|sector| sector.ends_with(&UNREAD)) => Transfer::Failed,
+                answer => answer,
+            }
         })
     }
 

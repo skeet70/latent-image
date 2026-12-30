@@ -5,7 +5,7 @@ use crate::area::{decode, Place, Sector, SectorPage, SlotPage, Unit};
 use crate::notes::{NotInTable, Notes, Tick, Urgency};
 use xm1_settings_table::{Codes, PropertyId, Setting, StoredCode, Table};
 
-use crate::raw::{Card, Raw};
+use crate::raw::{Card, Raw, Transfer};
 use crate::record::*;
 use crate::store::{Busy, MediumError, NotKept, Reading, Store};
 
@@ -438,6 +438,8 @@ struct FakeCard {
     unreadable: Option<(Unit, u32)>,
     refuses_writes: bool,
     loses_writes: bool,
+    /// The transfer that takes too long.
+    slow_at: Option<u32>,
     /// These reads, counted from the next one, pass without moving anything.
     empty_reads: core::ops::Range<usize>,
 }
@@ -505,6 +507,7 @@ impl FakeCard {
             unreadable: None,
             refuses_writes: false,
             loses_writes: false,
+            slow_at: None,
             empty_reads: 0..0,
         };
         for unit in UNITS {
@@ -527,6 +530,17 @@ impl FakeCard {
         self.attached = false;
         self.present &= self.pulled_at != Some(self.transfers);
         self.transfers += 1;
+    }
+
+    /// The transfer just made as its caller sees it.
+    fn answer(&self, passed: bool) -> Transfer {
+        if self.slow_at == Some(self.transfers - 1) {
+            Transfer::TooSlow
+        } else if passed {
+            Transfer::Passed
+        } else {
+            Transfer::Failed
+        }
     }
 }
 
@@ -552,34 +566,35 @@ impl Card for Reader<'_> {
         &mut self.page
     }
 
-    fn read(&mut self, first: Sector, count: usize) -> bool {
+    fn read(&mut self, first: Sector, count: usize) -> Transfer {
         let mut card = self.card.borrow_mut();
         card.transferred();
         let empty = card.empty_reads.contains(&0);
         card.empty_reads = card.empty_reads.start.saturating_sub(1)..card.empty_reads.end.saturating_sub(1);
         if empty {
-            return true;
+            return card.answer(true);
         }
         for at in 0..count {
             self.page[at * 512..][..512].copy_from_slice(&card.sector(Sector(first.0 + at as u32)));
         }
-        match &mut card.unreadable {
+        let passed = match &mut card.unreadable {
             Some((unit, times)) if unit.first() == first && *times > 0 => {
                 *times -= 1;
                 false
             }
             _ => true,
-        }
+        };
+        card.answer(passed)
     }
 
-    fn write(&mut self, first: Sector) -> bool {
+    fn write(&mut self, first: Sector) -> Transfer {
         let mut card = self.card.borrow_mut();
         card.transferred();
         card.writes.push(first);
         if !card.refuses_writes && !card.loses_writes {
             card.put(first, &self.page);
         }
-        !card.refuses_writes
+        card.answer(!card.refuses_writes)
     }
 
     fn attach_mark(&self) -> bool {
@@ -1115,6 +1130,39 @@ fn after_two_failed_writes_only_a_new_start_lifts_the_stop() {
         session.card_moved();
         assert_eq!(session.tick(later(9000)), None);
         assert_eq!(Session::on(&card).change(6, START), Some(Err(MediumError::Failed)));
+    }
+}
+
+#[test]
+fn after_one_transfer_that_took_too_long_nothing_is_transferred_until_the_next_start() {
+    for at in 0..6 {
+        let card = used();
+        let mut session = Session::on(&card);
+        let slow = card.borrow().transfers + at;
+        {
+            let mut card = card.borrow_mut();
+            card.attaches = 0;
+            card.slow_at = Some(slow);
+        }
+        assert_eq!(session.change(6, START), Some(Err(MediumError::TooSlow)), "transfer {at}");
+        session.look_again();
+        assert_eq!(session.tick(later(9000)), None);
+        assert_eq!(session.not_kept(), Some(NotKept::Failing));
+        assert_eq!((card.borrow().transfers, card.borrow().attaches), (slow + 1, 1));
+        assert_eq!(Session::on(&card).change(7, START), Some(Ok(())));
+    }
+}
+
+#[test]
+fn a_slow_transfer_at_the_start_is_the_last_one() {
+    for at in 0..4 {
+        let card = used();
+        let slow = card.borrow().transfers + at;
+        card.borrow_mut().slow_at = Some(slow);
+        let mut session = Session::on(&card);
+        assert_eq!(session.not_kept(), Some(NotKept::Unread));
+        assert_eq!(session.change(6, START), None);
+        assert_eq!(card.borrow().transfers, slow + 1, "transfer {at}");
     }
 }
 
