@@ -277,6 +277,9 @@ struct AcceptedBytes(u64);
 struct Counters {
     started: u64,
     completed: u64,
+    /// Commands that ended in an error status.
+    #[serde(default)]
+    failed: u64,
     /// Status events that found an enabled signal.
     irqs: u64,
     dma_boundaries: u64,
@@ -820,6 +823,7 @@ impl SdHost {
         if let Some(failing) = self.failing.take_if(|failing| failing.due <= cx.now()) {
             self.regs.or(0x32, failing.errors);
             self.regs.or(0x30, ERROR_SUMMARY);
+            self.counters.failed += 1;
             return self.signal(cx);
         }
         let Some(mut request) = self.request.take() else {
@@ -1248,7 +1252,7 @@ impl Device for SdHost {
             "present": self.present().ok(), "write_protected": self.protected().ok(), "state": self.state,
             "sectors": self.card.sectors(), "dirty_sectors": self.card.dirty_sectors(), "image": self.image,
             "block_length": self.block_length, "bus_width": self.bus_width, "pending": self.request.is_some(),
-            "started": self.counters.started, "completed": self.counters.completed, "irqs": self.counters.irqs,
+            "started": self.counters.started, "completed": self.counters.completed, "failed": self.counters.failed, "irqs": self.counters.irqs,
             "dma_boundaries": self.counters.dma_boundaries, "reads": self.reads, "pulled": self.pulled,
             "accepted_writes": self.counters.accepted_writes.0,
             "accepted_write_bytes": self.counters.accepted_write_bytes.0, "history": self.history,
