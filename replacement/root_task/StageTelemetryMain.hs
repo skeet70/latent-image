@@ -11,7 +11,7 @@ import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import qualified Data.ByteString.Lazy.Char8 as L
 import Data.Either (isLeft, rights)
-import Data.List (find, isPrefixOf, isSuffixOf, sort, sortOn, (\\))
+import Data.List (find, isPrefixOf, isSuffixOf, nub, sort, sortOn, (\\))
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe, isJust, listToMaybe)
 import Data.Word (Word32)
@@ -3715,7 +3715,8 @@ stageColdDomainB step loaderPath bootPath sysPath links = do
     pure (unit, sha bytes, link)
   let linked = [(unit, link) | (unit, _, link) <- files]
   parent <- H.readRegular 0x2000000 bootPath
-  made <- checked (DomainB.domainBChanges step stock parent linked)
+  safety <- safetyReport (takeDirectory bootPath)
+  made <- checked (DomainB.domainBChanges step safety stock parent linked)
   composed <- composeChanges parent [(Guards.changeAddress c, U.putWord32 (Guards.changeOld c), U.putWord32 (Guards.changeNew c)) | c <- DomainB.changesMade made]
   let stray = DomainB.strayReferences composed linked (DomainB.replacedRuns made)
       span' (unit, (low, high)) = object ["unit" .= DomainB.unitName unit, "start" .= low, "end" .= high]
@@ -3726,7 +3727,23 @@ stageColdDomainB step loaderPath bootPath sysPath links = do
     , "preconditions" .= ["KD2's core-1 step succeeded on the body, and KD1's region reading there matches what the emulator shows before core 1's first bank fetch" :: String]
     , "links" .= [object ["unit" .= DomainB.unitName unit, "elf_sha256" .= digest] | (unit, digest, _) <- files]
     , "bodies" .= map span' (DomainB.bodies made), "replaced" .= map span' (DomainB.replacedRuns made) ]
-    (\boot -> (,) [] . DomainB.changesMade <$> DomainB.domainBChanges step stock boot linked) bootPath sysPath bootPath
+    (\boot -> (,) [] . DomainB.changesMade <$> DomainB.domainBChanges step safety stock boot linked) bootPath sysPath bootPath
+
+-- | The runs of the safety stage under the image in @directory@, from its lineage; none without the stage.
+safetyReport :: FilePath -> IO [DomainB.SafetyRun]
+safetyReport directory = do
+  receipts <- parentLineage directory
+  spans <- forM (nub [bytes | (name, bytes) <- receipts, "cold-idle-park-sd.json" `isSuffixOf` name]) $ \bytes ->
+    checked (eitherDecodeStrict' bytes) :: IO ChangedSpans
+  H.ensure (length spans <= 1) "the lineage has two reports of the safety stage"
+  pure (concatMap (\(ChangedSpans rows) -> DomainB.safetyRuns rows) spans)
+
+newtype ChangedSpans = ChangedSpans [((Word32, Word32), String)]
+
+instance FromJSON ChangedSpans where
+  parseJSON = withObject "stage report" $ \o -> do
+    rows <- o .: "changed_spans"
+    ChangedSpans <$> mapM (withObject "changed span" (\s -> (\start end digest -> ((start, end), digest)) <$> s .: "start" <*> s .: "end" <*> s .: "owned_sha256")) rows
 
 rootControl :: RootImage.Step -> RootImage.Control -> FilePath -> FilePath -> FilePath -> IO ()
 rootControl step = stageColdRootImage step RootImage.RestoringExit . Just
