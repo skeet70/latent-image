@@ -47,7 +47,7 @@ Launchers before this budget reserved RAM plus swap from a fixed 64 GiB budget a
 | --- | ---: | ---: | ---: |
 | Build | 2 | 4 GiB | 8 GiB |
 | Full-system verification | 4 | 2 GiB | 8 GiB |
-| Native verification | 8 | 12 GiB | 8 GiB |
+| Native verification | 8 | 4 GiB | 8 GiB |
 
 On Linux, both launchers require a working systemd user manager and refuse uncapped execution; on [macOS](#macos-host) they run uncapped. Scope records bind the unit name, InvocationID and original cgroup path/inode; a failed unit does not establish that its descendants exited. Nix daemon builders and commands outside these launchers are not charged to this budget, so it does not bound host-wide memory use. `repositories.bzl` limits each Nix action to one job and two cores; two admitted builds can request them concurrently. A privileged Nix daemon memory drop-in is not applied.
 

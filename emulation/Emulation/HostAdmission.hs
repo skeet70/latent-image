@@ -75,7 +75,7 @@ classConcurrency NativeVerification = 8
 classMemoryMax :: ResourceClass -> MemoryMax
 classMemoryMax Build = MemoryMax "4G"
 classMemoryMax Emulator = MemoryMax "2G"
-classMemoryMax NativeVerification = MemoryMax "12G"
+classMemoryMax NativeVerification = MemoryMax "4G"
 
 classMemorySwapMax :: ResourceClass -> MemorySwapMax
 classMemorySwapMax _ = MemorySwapMax "8G"

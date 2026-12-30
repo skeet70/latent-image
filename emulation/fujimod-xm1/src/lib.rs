@@ -20,6 +20,7 @@ pub mod pool_allocation;
 pub mod ff80;
 pub mod replay;
 mod face_search;
+mod image_turn;
 pub mod frame_capture;
 pub mod guest;
 pub mod machine_fingerprint;

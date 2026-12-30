@@ -107,8 +107,8 @@ run source builder wrapper = do
   Admission nativeCliLines nativeCliSlot <- admission nativeCli
   release nativeCli
   nativeCliCode <- finish nativeCli
-  nativeCliOk <- expect "the actual --native wrapper admits its command under 12 GiB RAM and 8 GiB swap caps and propagates exit"
-    (nativeCliSlot /= Nothing && "probe-memory-max 12884901888" `elem` nativeCliLines
+  nativeCliOk <- expect "the actual --native wrapper admits its command under 4 GiB RAM and 8 GiB swap caps and propagates exit"
+    (nativeCliSlot /= Nothing && "probe-memory-max 4294967296" `elem` nativeCliLines
       && "probe-memory-swap-max 8589934592" `elem` nativeCliLines && nativeCliCode == Just (ExitFailure 37))
   defaultFull <- spawn environment
   Admission defaultFullLines defaultFullSlot <- admission defaultFull

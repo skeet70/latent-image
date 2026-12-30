@@ -2876,6 +2876,10 @@ For owned code that makes the two stores itself, `"second_filter_stores": [ADDRE
 
 `"face_search_ticks": T` in the run document lets the face search end: T ticks after the store of 1 to `0xfff14004` the completion interrupt, stock's number 63 on line 47, is raised at the core that made it. The register bank keeps its words, so no face is reported. The time is a choice, not a measurement. `face_search` in the result of `observe-native-run` lists the starts, completions and acknowledgements, and every register read after a completion with its instruction and value. Without the field a search never ends, and stock's brackets and bursts stop after the first picture's sensor frame.
 
+###### Declared turning of portrait photos
+
+`"image_turn_ticks": T` in the run document adds the block at `0xfff6f000`, with which stock's playback turns portrait photos. It turns packed 4:2:2 pictures by quarter turns and raises stock's interrupt 36 on line 59 after T ticks. The time, the completion bit and the chroma of a turned pair are choices. `image_turns` in the result lists each turn. Without the field the block is absent and stock stops at its first portrait photo.
+
 Use the SourceBit0 capture document with only the scenario field added. With the built launchers and readback SDK selected, run:
 
 ```sh

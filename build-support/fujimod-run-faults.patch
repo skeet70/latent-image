@@ -272,6 +272,19 @@ index 60d268b..0d2e4fd 100644
      fn bitmap_arbitration_nests_only_strictly_higher_priorities_and_restores_the_parent() {
          let (mut d, pins) = model(Arbitration::ActiveBitmap);
          for (line, priority) in [(3, 7), (5, 7), (1, 2)] {
+diff --git a/crates/emulator-exr2-codecs/src/jpeg/decoder.rs b/crates/emulator-exr2-codecs/src/jpeg/decoder.rs
+index 272861d..f171735 100644
+--- a/crates/emulator-exr2-codecs/src/jpeg/decoder.rs
++++ b/crates/emulator-exr2-codecs/src/jpeg/decoder.rs
+@@ -139,7 +139,7 @@ impl Decoder {
+             zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(self.source.as_ref()), options);
+         decoder
+             .decode_headers()
+-            .map_err(|e| format!("invalid JPEG header: {e:?}"))?;
++            .map_err(|e| format!("invalid JPEG header in {count} bytes at {src:#x}: {e:?}"))?;
+         let info = decoder.info().ok_or("JPEG has no frame")?;
+         let (sw, sh) = (info.width as usize, info.height as usize);
+         let shift = r[0xa0 / 4] as usize;
 diff --git a/crates/emulator-exr2-io/src/usb/device.rs b/crates/emulator-exr2-io/src/usb/device.rs
 index 5e3bf30..5533669 100644
 --- a/crates/emulator-exr2-io/src/usb/device.rs
@@ -288,6 +301,118 @@ index 5e3bf30..5533669 100644
 +        Ok(())
 +    }
  }
+diff --git a/crates/emulator-exr2-isp-input/src/input.rs b/crates/emulator-exr2-isp-input/src/input.rs
+index f698a34..39424c0 100644
+--- a/crates/emulator-exr2-isp-input/src/input.rs
++++ b/crates/emulator-exr2-isp-input/src/input.rs
+@@ -357,11 +357,13 @@ impl ImageInput {
+         // Other source controls and partial-field modes remain unsupported.
+         let (packing, pitch) = match (r[0x394 / 4], r[0x3ac / 4], r[0x39c / 4]) {
+             (0x1000000, 0xc003, 0x40000) => (Packing::U16, r[0x3a4 / 4] as usize),
++            // X-M1 rereads a bracket's U16 frame at its byte pitch.
++            (0x1000100, 0xc003, 0) => (Packing::U16, r[0x3a4 / 4] as usize),
+             (0x1000100, 0xc004, 0) => (
+                 Packing::Packed12,
+                 Packing::Packed12.row_bytes(r[0x3a4 / 4] as usize),
+             ),
+-            _ => return Err("RAW channel4 packing/burst/field controls are unsupported".into()),
++            controls => return Err(format!("RAW channel4 packing/burst/field controls {controls:#x?} are unsupported")),
+         };
+         let src = Raster {
+             address: r[0x3a8 / 4] as u64,
+diff --git a/crates/emulator-exr2-isp-input/src/tests/input.rs b/crates/emulator-exr2-isp-input/src/tests/input.rs
+index 36f1c29..25b227a 100644
+--- a/crates/emulator-exr2-isp-input/src/tests/input.rs
++++ b/crates/emulator-exr2-isp-input/src/tests/input.rs
+@@ -931,6 +931,12 @@ fn packed_raw_readback_refuses_unknown_controls_and_short_pitch() {
+ 
+ #[test]
+ fn raw_readback_waits_for_both_outputs_then_eof() {
++    for (mode, origin) in [(0x1000000, 0x40000), (0x1000100, 0)] {
++        raw_readback_ends(mode, origin);
++    }
++}
++
++fn raw_readback_ends(mode: u32, origin: u32) {
+     let mut h = TestHost::new();
+     let outputs: fujimod_emulator_imaging::exr2_isp::memory_outputs::MemoryOutputHandle = Default::default();
+     for i in 0..2 {
+@@ -959,9 +965,9 @@ fn raw_readback_waits_for_both_outputs_then_eof() {
+     w.memory_outputs = Some(outputs.clone());
+     let mut d = ImageInput::new(input_options(), w).unwrap();
+     for (o, v) in [
+-        (0x394, 0x1000000),
++        (0x394, mode),
+         (0x398, 6 << 16),
+-        (0x39c, 0x40000),
++        (0x39c, origin),
+         (0x3a0, 6),
+         (0x3a4, 12),
+         (0x3a8, 0x8000),
+diff --git a/crates/emulator-exr2-isp-output/src/tests/warp.rs b/crates/emulator-exr2-isp-output/src/tests/warp.rs
+index 58a2856..39c07fb 100644
+--- a/crates/emulator-exr2-isp-output/src/tests/warp.rs
++++ b/crates/emulator-exr2-isp-output/src/tests/warp.rs
+@@ -55,3 +55,24 @@ fn worker_warp_retains_deadlines_padding_status_and_checkpoint_bytes() {
+     warp_memory_dma_keeps_alignment_rows_and_acknowledges_status();
+     fujimod_emulator_devices::work::configure(0).unwrap();
+ }
++
++#[test]
++fn a_source_line_longer_than_the_line_distance_reads_into_the_next_line() {
++    let mut h = TestHost::new();
++    h.ram[0x8000..0x8010].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 16, 17, 18]);
++    let mut d = Warp::new(
++        fujimod_emulator_imaging::exr2_isp::options::warp::Options { completion_ticks: 5, stop_ticks: 2 },
++        (Irq { core: 0, line: 74 }, Default::default()),
++    )
++    .unwrap();
++    for (o, v) in [
++        (0x10, 0x8000), (0x14, 2), (0x18, 3 << 16 | 4), (0x1c, 0x9000), (0x20, 4), (0x28, 3 << 16 | 4),
++        (0x40, 4096), (0x44, 4096), (0x4c, 0x10001), (0x50, 2 << 16 | 3), (0x54, 2 << 16 | 3), (0x148, 0x21), (0, 1),
++    ] {
++        write(&mut d, &mut h, 0xfff65000 + o, v);
++    }
++    advance_from_checkpoint(&mut d, &mut h, 5);
++    for line in 0..3 {
++        assert_eq!(h.ram[0x9000 + 8 * line..][..8], h.ram[0x8000 + 4 * line..][..8]);
++    }
++}
+diff --git a/crates/emulator-exr2-isp-output/src/warp.rs b/crates/emulator-exr2-isp-output/src/warp.rs
+index 47901d1..9fe5c18 100644
+--- a/crates/emulator-exr2-isp-output/src/warp.rs
++++ b/crates/emulator-exr2-isp-output/src/warp.rs
+@@ -63,7 +63,11 @@ impl Warp {
+         );
+         let last = [(r[0x50 / 4] & 65535) as usize, (r[0x50 / 4] >> 16) as usize];
+         let mode = r[0x34 / 4];
+-        src.validate(src.width * 2)?;
++        // Lines longer than the line distance read into the next line.
++        let line = Raster { height: 1, pitch: src.pitch.max(src.width * 2), ..src };
++        line.validate(src.width * 2)?;
++        src.validate(src.pitch.min(src.width * 2))?;
++        let source_bytes = src.pitch * (src.height - 1) + line.pitch;
+         if mode > 2
+             || [0x24, 0x30, 0x48].iter().any(|&o| r[o / 4] != 0)
+             || r[0x40 / 4] != 4096
+@@ -84,7 +88,7 @@ impl Warp {
+         if self.stream.lock().unwrap().state != State::Idle {
+             return Err("warp stream is outstanding".into());
+         }
+-        self.source = vec![0; src.pitch * src.height].into();
++        self.source = vec![0; source_bytes].into();
+         cx.ram_read(src.address, Arc::get_mut(&mut self.source).unwrap())?;
+         let source = self.source.clone();
+         if r[1] == 0x40 {
+@@ -113,7 +117,7 @@ impl Warp {
+                 height: h,
+                 ..dst
+             };
+-            if src.overlaps(active)? {
++            if (Raster { pitch: source_bytes, height: 1, ..src }).overlaps(active)? {
+                 return Err("warp source and output overlap".into());
+             }
+             self.dma
 diff --git a/crates/emulator-exr2-isp-statistics/src/producer.rs b/crates/emulator-exr2-isp-statistics/src/producer.rs
 index 3f87390..f80af99 100644
 --- a/crates/emulator-exr2-isp-statistics/src/producer.rs
@@ -359,6 +484,21 @@ index 3999b21..5c71386 100644
  #[test]
  fn switching_from_sensor_statistics_restores_the_external_span_layout() {
      use fujimod_emulator_imaging::exposure::{Calibration, ExposedFrame, Exposure};
+diff --git a/crates/emulator-imaging/src/resample.rs b/crates/emulator-imaging/src/resample.rs
+index d6eb6f3..86e9836 100644
+--- a/crates/emulator-imaging/src/resample.rs
++++ b/crates/emulator-imaging/src/resample.rs
+@@ -100,8 +100,8 @@ impl Endpoint {
+             || dh == 0
+             || last[0] >= sw
+             || last[1] >= sh
+-            || pitch < sw * 2
+-            || source_bytes != pitch * sh
++            || pitch == 0
++            || source_bytes != pitch * (sh - 1) + (sw * 2).max(pitch)
+             || output_bytes != dw * dh * 2
+         {
+             return Err("invalid packed422 endpoint geometry".into());
 diff --git a/crates/emulator-imaging/src/scene/frames.rs b/crates/emulator-imaging/src/scene/frames.rs
 index 92557a3..e4c7eef 100644
 --- a/crates/emulator-imaging/src/scene/frames.rs
