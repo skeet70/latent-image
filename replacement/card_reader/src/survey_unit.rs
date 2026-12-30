@@ -6,7 +6,7 @@ use crate::filesystem_catalog::CatalogError;
 use crate::filesystem_format::{FormatControl, FormatError};
 use crate::filesystem_mount::mount;
 use crate::session::{writer_open, Place, Refusal};
-use crate::filesystem_survey::{survey, Survey, Workspace};
+use crate::filesystem_survey::{survey, Highest, Survey, Workspace};
 use core::ptr::{addr_of_mut, read_volatile, write_volatile};
 
 extern "C" {
@@ -27,12 +27,19 @@ enum State {
     Done = 0,
 }
 
-/// The first is a halfword pair, folder first. Zero is no number.
+/// A folder and its highest file. Zero is no number.
 #[repr(C)]
-struct Numbers {
-    own_folder: u16,
-    own_file: u16,
-    highest_folder: u32,
+struct Pair {
+    folder: u16,
+    file: u16,
+}
+impl Pair {
+    const NONE: Self = Self { folder: 0, file: 0 };
+}
+impl From<Option<Highest>> for Pair {
+    fn from(highest: Option<Highest>) -> Self {
+        highest.map_or(Self::NONE, |highest| Self { folder: highest.folder.0, file: highest.file.map_or(0, |file| file.0) })
+    }
 }
 
 /// Read over USB.
@@ -41,39 +48,34 @@ struct Receipt {
     scans: u32,
     /// `State`, or a `Refusal`.
     state: u32,
-    ours: Numbers,
-    stock: Numbers,
+    own: Pair,
+    any: Pair,
+    /// What stock numbers on from: `0, 0` when its highest folder exists twice.
+    stock: Pair,
+    /// Stock's highest folder.
+    stock_folder: u32,
+    /// In `any`.
     files: u32,
-    /// Bit 0: the number exists twice. Bit 1: a long name is higher.
+    /// Bit 0: `any`'s number exists twice. Bit 1: a long name is higher.
     flags: u32,
     milliseconds: u32,
 }
 
 #[link_section = ".state.receipt"]
 #[export_name = "card_survey_receipt"]
-static mut RECEIPT: Receipt = Receipt {
-    scans: 0,
-    state: 0,
-    ours: Numbers { own_folder: 0, own_file: 0, highest_folder: 0 },
-    stock: Numbers { own_folder: 0, own_file: 0, highest_folder: 0 },
-    files: 0,
-    flags: 0,
-    milliseconds: 0,
-};
+static mut RECEIPT: Receipt =
+    Receipt { scans: 0, state: 0, own: Pair::NONE, any: Pair::NONE, stock: Pair::NONE, stock_folder: 0, files: 0, flags: 0, milliseconds: 0 };
 #[link_section = ".state.workspace"]
 static mut WORKSPACE: Workspace = Workspace::new();
 #[link_section = ".state.page"]
 static mut PAGE: Page = Page::new();
 
-fn stock_numbers() -> Numbers {
+/// Stock's pair and its highest folder.
+fn stock_numbers() -> (Pair, u32) {
     // SAFETY: the context exists since stock's scan used it.
     unsafe {
         let media = read_volatile(MEDIA as *const u32);
-        Numbers {
-            own_folder: read_volatile((media + 0x21d4) as *const u16),
-            own_file: read_volatile((media + 0x21d6) as *const u16),
-            highest_folder: read_volatile((media + 0x2168) as *const u32),
-        }
+        (read_volatile((media + 0x21d4) as *const Pair), read_volatile((media + 0x2168) as *const u32))
     }
 }
 
@@ -108,17 +110,15 @@ pub unsafe extern "C" fn xm1_card_survey_scan(kind: u32, word: u32) -> u32 {
         write_volatile(addr_of_mut!((*receipt).state), State::Running as u32);
         let start = read_volatile(TICKS as *const u32);
         let result = surveyed(&mut *addr_of_mut!(WORKSPACE), &mut *addr_of_mut!(PAGE));
-        let ours = result.ok();
-        let number = |number: Option<u16>| number.unwrap_or(0);
+        let survey = result.unwrap_or(Survey { own: None, any: None, long_name_higher: false });
+        let (stock, stock_folder) = stock_numbers();
         write_volatile(addr_of_mut!((*receipt).milliseconds), read_volatile(TICKS as *const u32).wrapping_sub(start));
-        write_volatile(addr_of_mut!((*receipt).stock), stock_numbers());
-        write_volatile(addr_of_mut!((*receipt).ours), Numbers {
-            own_folder: number(ours.and_then(|survey| survey.own_folder).map(|folder| folder.0)),
-            own_file: number(ours.and_then(|survey| survey.highest_file).map(|file| file.0)),
-            highest_folder: number(ours.and_then(|survey| survey.highest_folder).map(|folder| folder.0)).into(),
-        });
-        write_volatile(addr_of_mut!((*receipt).files), ours.map_or(0, |survey| survey.files));
-        write_volatile(addr_of_mut!((*receipt).flags), ours.map_or(0, |survey| u32::from(survey.doubled) | u32::from(survey.long_name_higher) << 1));
+        write_volatile(addr_of_mut!((*receipt).own), survey.own.into());
+        write_volatile(addr_of_mut!((*receipt).any), survey.any.into());
+        write_volatile(addr_of_mut!((*receipt).stock), stock);
+        write_volatile(addr_of_mut!((*receipt).stock_folder), stock_folder);
+        write_volatile(addr_of_mut!((*receipt).files), survey.any.map_or(0, |any| any.files));
+        write_volatile(addr_of_mut!((*receipt).flags), u32::from(survey.any.is_some_and(|any| any.doubled)) | u32::from(survey.long_name_higher) << 1);
         write_volatile(addr_of_mut!((*receipt).scans), read_volatile(addr_of_mut!((*receipt).scans)).wrapping_add(1));
         write_volatile(addr_of_mut!((*receipt).state), match result {
             Ok(_) => State::Done as u32,

@@ -31,26 +31,28 @@ fn surveyed(kind: CardKind, added: &[&str]) -> Result<Survey, CatalogError> {
     survey(&mut volume, layout, &mut Workspace::new())
 }
 
-fn numbers(survey: Survey) -> (Option<u16>, Option<u16>, Option<u16>, u32) {
-    (survey.own_folder.map(|n| n.0), survey.highest_file.map(|n| n.0), survey.highest_folder.map(|n| n.0), survey.files)
+/// Folder, highest file and number of files.
+fn numbers(highest: Option<Highest>) -> Option<(u16, Option<u16>, u32)> {
+    highest.map(|highest| (highest.folder.0, highest.file.map(|file| file.0), highest.files))
 }
 
 #[test]
-fn the_highest_own_folder_and_its_highest_file_win() {
+fn the_highest_folder_and_its_highest_file_win() {
     for kind in CardKind::ALL {
         let found = surveyed(kind, &[]).unwrap();
-        assert_eq!((numbers(found), found.doubled), ((Some(100), Some(1), Some(100), 1), false), "{kind:?}");
+        assert_eq!((numbers(found.own), numbers(found.any)), (Some((100, Some(1), 1)), Some((100, Some(1), 1))), "{kind:?}");
         let found = surveyed(kind, &[
-            "A:/DCIM/102_FUJI/", "A:/DCIM/101_FUJI/", "A:/DCIM/105CANON/", "A:/DCIM/101_FUJI/DSCF9000.JPG",
+            "A:/DCIM/102_FUJI/", "A:/DCIM/101_FUJI/", "A:/DCIM/105CANON/", "A:/DCIM/101_FUJI/DSCF9000.JPG", "A:/DCIM/105CANON/IMG_0400.JPG",
             "A:/DCIM/102_FUJI/DSCF0012.JPG", "A:/DCIM/102_FUJI/DSCF0011.RAF", "A:/DCIM/102_FUJI/DSCF0099.TXT", "A:/DCIM/102_FUJI/DSCF0000.JPG",
         ]).unwrap();
-        assert_eq!((numbers(found), found.doubled, found.long_name_higher), ((Some(102), Some(12), Some(105), 2), false, false), "{kind:?}");
+        assert_eq!((numbers(found.own), numbers(found.any)), (Some((102, Some(12), 2)), Some((105, Some(400), 1))), "{kind:?}");
+        assert!(!found.long_name_higher && !found.any.unwrap().doubled, "{kind:?}");
     }
 }
 
 #[test]
-fn an_empty_own_folder_has_no_highest_file() {
-    assert_eq!(numbers(surveyed(CardKind::Fat32, &["A:/DCIM/101_FUJI/"]).unwrap()), (Some(101), None, Some(101), 0));
+fn an_empty_folder_has_no_highest_file() {
+    assert_eq!(numbers(surveyed(CardKind::Fat32, &["A:/DCIM/101_FUJI/"]).unwrap().own), Some((101, None, 0)));
 }
 
 #[test]
@@ -59,19 +61,19 @@ fn a_folder_number_that_exists_twice_is_told_only_at_the_top() {
         (&["A:/DCIM/101_FUJI/", "A:/DCIM/101CANON/"][..], true),
         (&["A:/DCIM/100CANON/", "A:/DCIM/101_FUJI/"][..], false),
     ] {
-        assert_eq!(surveyed(CardKind::Fat32, added).unwrap().doubled, doubled, "{added:?}");
+        assert_eq!(surveyed(CardKind::Fat32, added).unwrap().any.unwrap().doubled, doubled, "{added:?}");
     }
 }
 
 #[test]
 fn files_and_folders_do_not_stand_in_for_each_other() {
     let found = surveyed(CardKind::ExFat, &["A:/DCIM/200_FUJI", "A:/DCIM/100_FUJI/DSCF0500.JPG/"]).unwrap();
-    assert_eq!(numbers(found), (Some(100), Some(1), Some(100), 1));
+    assert_eq!(numbers(found.any), Some((100, Some(1), 1)));
 }
 
 #[test]
 fn a_higher_number_only_a_long_name_carries_is_told_and_not_taken() {
     // A small letter gives the file a long name beside `DSCF07~1JPG`.
     let found = surveyed(CardKind::Fat32, &["A:/DCIM/100_FUJI/DSCF0700.jpg"]).unwrap();
-    assert_eq!((numbers(found), found.long_name_higher), ((Some(100), Some(1), Some(100), 1), true));
+    assert_eq!((numbers(found.own), found.long_name_higher), (Some((100, Some(1), 1)), true));
 }

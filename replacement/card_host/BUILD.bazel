@@ -20,6 +20,31 @@ _VARIANTS = {
     rustc_flags = ["-C", "overflow-checks=off"] + flags,
 ) for suffix, flags in _VARIANTS.items()]
 
+xm1_rust_staticlib(
+    name = "card-host-rust",
+    src = "src/lib.rs",
+    crate_name = "xm1_card_host",
+    rlib_deps = {"xm1_trace_wire": "//replacement/trace/wire:arm"},
+    data = [
+        "src/sectors.rs",
+        "src/stock.rs",
+    ],
+    rustc_flags = ["-C", "overflow-checks=off", "--cfg", "card_write"],
+)
+
+# The read with the write, in the read's extents and over stock's write.
+xm1_rust_elf(
+    name = "card-host-image",
+    rust_staticlib = ":card-host-rust",
+    asm_srcs = [
+        "entry.S",
+        "entry-write.S",
+    ],
+    entry = "card_entry_read",
+    link_script = "card-host.ld",
+    extra_ldflags = ["-Wl,--gc-sections"],
+)
+
 # `stage-root-telemetry cold-card-read` places it.
 [xm1_rust_elf(
     name = "card-read-image" + suffix,

@@ -3193,6 +3193,25 @@ stageColdCardRead datPath analysis elfPath bootPath sysPath twinPath = do
       pure (occupied, changes))
     bootPath sysPath twinPath
 
+-- | Puts the sector read and write (`//replacement/card_host:card-host-image`) over the read alone and stock's write.
+stageColdCardWrite :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdCardWrite datPath analysis readPath elfPath bootPath sysPath twinPath = do
+  refuseControlParent bootPath
+  (_, stock) <- settingsStock datPath analysis
+  [readInput, input] <- mapM (H.readRegular 0x100000) [readPath, elfPath]
+  readElf <- checked (E.parseElf readInput)
+  elf <- checked (E.parseElf input)
+  (placed, occupied) <- checked (InPlace.cardHostPlaced (Settings.stockImage4 stock) readElf elf)
+  let (low, high) = InPlace.cardWriteExtent
+  stageColdChanges "cold-card-write-sd.json" TwinKeepsParent
+    [ "elf_sha256" .= sha input, "read_elf_sha256" .= sha readInput
+    , "runs" .= [object ["name" .= ("card-write" :: String), "start" .= low, "end" .= high]] ]
+    (\parent -> do
+      changes <- placeUnreferenced (\boot -> Settings.cardReadReferences mempty stock boot ++ Settings.cardWriteReferences mempty stock boot) placed parent
+      Guards.guardsHeld (InPlace.applyChanges parent changes)
+      pure (occupied, changes))
+    bootPath sysPath twinPath
+
 -- | Puts the relinked render unit over the old link. @oldPrefix@ and @newPrefix@ name `.bin`, `.symbols` and `.elf` files.
 stageColdRenderUpdate :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
 stageColdRenderUpdate datPath analysis oldPrefix newPrefix bootPath sysPath twinPath = do
@@ -3917,6 +3936,7 @@ main = getArgs >>= \args -> case args of
   "cold-record-store" : dat : analysis : prefix : parentBoot : parentSys : twin : link | length link <= 1 -> stageColdRecords dat analysis prefix link parentBoot parentSys twin
   ["cold-render-update", dat, analysis, old, new, parentBoot, parentSys, twin] -> stageColdRenderUpdate dat analysis old new parentBoot parentSys twin
   ["cold-card-read", dat, analysis, elf, parentBoot, parentSys, twin] -> stageColdCardRead dat analysis elf parentBoot parentSys twin
+  ["cold-card-write", dat, analysis, readElf, elf, parentBoot, parentSys, twin] -> stageColdCardWrite dat analysis readElf elf parentBoot parentSys twin
   -- Clears the lamp page's `LATCH` flag: status frames go on after the start-up gate.
   ["cold-card-read-control", "status-frames", parentBoot, parentSys] -> stageChangesControl "cold-card-read-control-sd.json"
     (\boot -> let flags = 0xb2060c in if Guards.wordAt boot flags == 0xf then Right [Guards.Change flags 0xf 0xe] else Left "the witness flags are not the ones the control expects")

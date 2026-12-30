@@ -1,4 +1,4 @@
-//! Sector reads from the SD card through the host controller at 0xfff50000.
+//! Sector reads and writes of the SD card through the host controller at 0xfff50000.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Sector(pub u32);
@@ -74,7 +74,7 @@ pub enum CommandFailed {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Incident {
     Failed(CommandFailed),
-    /// The card answered ready after the last failed try; stock reports this read as good.
+    /// The card answered ready after the last failed try; stock reports this transfer as good.
     RefusedWhileReady,
     /// The card did not answer ready before, between or after transfers.
     NeverReady,
@@ -105,14 +105,16 @@ pub trait Platform: Registers {
     /// The kernel's delay 0x723ce8.
     fn delay(&mut self, time: Ticks);
     fn clock(&mut self, clock: CardClock);
+    /// Whether a write of these sectors with these bytes would damage the root folder.
+    fn endangers_root(&mut self, request: Request) -> bool;
     fn record(&mut self, incident: Incident);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
-pub enum ReadError {
+pub enum TransferError {
     OutOfRange = 6,
-    Transfer = 11,
+    Failed = 11,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,7 +124,7 @@ pub enum Addressing {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct Read {
+pub struct Request {
     pub first: Sector,
     pub count: SectorCount,
     pub buffer: Address,
@@ -130,7 +132,9 @@ pub struct Read {
 }
 
 const SECTOR_BYTES: u32 = 512;
-const LONGEST_TRANSFER: u32 = 65536;
+const LONGEST_READ: u32 = 65536;
+/// Bounds the time to an error.
+const LONGEST_WRITE: u32 = 2048;
 
 const COMMAND_COMPLETE: u16 = 1;
 const TRANSFER_COMPLETE: u16 = 1 << 1;
@@ -150,6 +154,8 @@ enum Command {
     SendStatus = 0x0d1a_0000,
     /// CMD18 by SDMA, with the host's own CMD12 after the last block.
     ReadSectors = 0x123a_0037,
+    /// CMD25, as the read.
+    WriteSectors = 0x193a_0027,
 }
 
 impl Command {
@@ -157,7 +163,7 @@ impl Command {
         match self {
             Command::Stop => TRANSFER_COMPLETE,
             Command::SendStatus => COMMAND_COMPLETE,
-            Command::ReadSectors => TRANSFER_COMPLETE | DMA_BOUNDARY,
+            Command::ReadSectors | Command::WriteSectors => TRANSFER_COMPLETE | DMA_BOUNDARY,
         }
     }
 
@@ -165,7 +171,13 @@ impl Command {
         match self {
             Command::Stop | Command::SendStatus => Ticks(110),
             Command::ReadSectors => Ticks(20_010),
+            // The card may take 500 ms for one block, and the longest write moves 1 MiB.
+            Command::WriteSectors => Ticks(2_000),
         }
+    }
+
+    fn moves_data(word: u32) -> bool {
+        word == Command::ReadSectors as u32 || word == Command::WriteSectors as u32
     }
 }
 
@@ -192,7 +204,7 @@ impl Address {
     }
 }
 
-/// The interrupt handler for the commands [`read`] issues.
+/// The interrupt handler for the commands [`read`] and [`write`] issue.
 pub fn interrupt(host: &mut impl Notify) {
     let status = host.half(Half::Status);
     let errors = host.half(Half::Errors);
@@ -201,7 +213,7 @@ pub fn interrupt(host: &mut impl Notify) {
     }
     host.set_half(Half::Status, status);
     host.latch_errors(errors);
-    if status & ERROR_SUMMARY == 0 && host.word(Word::Command) == Command::ReadSectors as u32 {
+    if status & ERROR_SUMMARY == 0 && Command::moves_data(host.word(Word::Command)) {
         if host.half(Half::BlockCount) != 0 {
             // The store restarts SDMA after a buffer boundary.
             if !cfg!(card_control_no_resume) {
@@ -351,8 +363,8 @@ fn settle(host: &mut impl Platform) -> Result<(), Incident> {
     Err(Incident::NeverReady)
 }
 
-/// The block count register holds [`LONGEST_TRANSFER`] as 0.
-fn transfer(host: &mut impl Platform, argument: u32, count: SectorCount, to: Address) -> Option<CardStatus> {
+/// The block count register holds [`LONGEST_READ`] as 0.
+fn transfer(host: &mut impl Platform, command: Command, argument: u32, count: SectorCount, memory: Address) -> Option<CardStatus> {
     const BLOCK_SIZE: u16 = 0xfff;
     const DMA_SELECT: u16 = 3 << 3;
     host.set_half(Half::BlockCount, count.0 as u16);
@@ -360,9 +372,9 @@ fn transfer(host: &mut impl Platform, argument: u32, count: SectorCount, to: Add
     host.set_half(Half::BlockSize, size & !BLOCK_SIZE | SECTOR_BYTES as u16);
     let control = host.half(Half::HostControl);
     host.set_half(Half::HostControl, control & !DMA_SELECT);
-    host.set_word(Word::DmaAddress, to.0);
+    host.set_word(Word::DmaAddress, memory.0);
     host.clean_invalidate_cache();
-    match execute(host, Command::ReadSectors, argument) {
+    match execute(host, command, argument) {
         Ok(status) => Some(status),
         Err(failure) => {
             host.record(Incident::Failed(failure));
@@ -371,16 +383,15 @@ fn transfer(host: &mut impl Platform, argument: u32, count: SectorCount, to: Add
     }
 }
 
-fn transfer_with_retries(host: &mut impl Platform, argument: u32, count: SectorCount, to: Address) -> Result<(), Incident> {
-    const RETRIES: u32 = 3;
-    const READY_AFTER: u32 = 4000;
-    let mut answer = transfer(host, argument, count, to);
+fn transfer_with_retries(host: &mut impl Platform, command: Command, argument: u32, count: SectorCount, memory: Address) -> Result<(), Incident> {
+    let (retries, ready_after) = if command == Command::WriteSectors { (1, 1000) } else { (3, 4000) };
+    let mut answer = transfer(host, command, argument, count, memory);
     if answer.is_none() {
         settle(host)?;
         let mut settled = Err(Incident::NeverReady);
-        for _ in 0..RETRIES {
+        for _ in 0..retries {
             host.delay(Ticks(50));
-            answer = transfer(host, argument, count, to);
+            answer = transfer(host, command, argument, count, memory);
             if answer.is_some() {
                 break;
             }
@@ -392,41 +403,44 @@ fn transfer_with_retries(host: &mut impl Platform, argument: u32, count: SectorC
             return Err(Incident::RefusedWhileReady);
         }
     }
-    await_ready(host, READY_AFTER, answer)
+    await_ready(host, ready_after, answer)
 }
 
-fn read_all(host: &mut impl Platform, request: Read) -> Result<(), Incident> {
+fn move_all(host: &mut impl Platform, command: Command, request: Request) -> Result<(), Incident> {
     const READY_BEFORE: u32 = 3;
+    let writes = command == Command::WriteSectors;
     await_ready(host, READY_BEFORE, None)?;
-    let (mut done, mut to) = (0, request.buffer);
+    let (mut done, mut memory) = (0, request.buffer);
     while done < request.count.0 {
         let sector = request.first.0 + done;
         let argument = match request.addressing {
             Addressing::Sectors => sector,
             Addressing::Bytes => sector * SECTOR_BYTES,
         };
-        let count = if to.takes_dma() {
-            let count = (request.count.0 - done).min(LONGEST_TRANSFER);
-            transfer_with_retries(host, argument, SectorCount(count), to)?;
+        let count = if memory.takes_dma() {
+            let count = (request.count.0 - done).min(if writes { LONGEST_WRITE } else { LONGEST_READ });
+            transfer_with_retries(host, command, argument, SectorCount(count), memory)?;
             count
         } else {
             let bounce = host.bounce();
-            transfer_with_retries(host, argument, SectorCount(1), bounce)?;
-            host.copy_sector(to, bounce);
+            if writes {
+                host.copy_sector(bounce, memory);
+            }
+            transfer_with_retries(host, command, argument, SectorCount(1), bounce)?;
+            if !writes {
+                host.copy_sector(memory, bounce);
+            }
             1
         };
         done += count;
-        to = Address(to.0.wrapping_add(count * SECTOR_BYTES));
+        memory = Address(memory.0.wrapping_add(count * SECTOR_BYTES));
     }
     Ok(())
 }
 
-pub fn read(host: &mut impl Platform, request: Read) -> Result<(), ReadError> {
-    if request.first.0.checked_add(request.count.0).is_none_or(|end| end > host.capacity().0) {
-        return Err(ReadError::OutOfRange);
-    }
+fn run(host: &mut impl Platform, command: Command, request: Request) -> Result<(), TransferError> {
     host.clock(CardClock::Selected);
-    let outcome = read_all(host, request);
+    let outcome = move_all(host, command, request);
     if let Err(incident) = outcome {
         if host.usable() {
             host.record(incident);
@@ -434,5 +448,26 @@ pub fn read(host: &mut impl Platform, request: Read) -> Result<(), ReadError> {
         stop(host);
     }
     host.clock(CardClock::Off);
-    outcome.map_err(|_| ReadError::Transfer)
+    outcome.map_err(|_| TransferError::Failed)
+}
+
+fn within(host: &mut impl Platform, request: Request) -> Result<(), TransferError> {
+    match request.first.0.checked_add(request.count.0) {
+        Some(end) if end <= host.capacity().0 => Ok(()),
+        _ => Err(TransferError::OutOfRange),
+    }
+}
+
+pub fn read(host: &mut impl Platform, request: Request) -> Result<(), TransferError> {
+    within(host, request)?;
+    run(host, Command::ReadSectors, request)
+}
+
+/// After an error the sectors may hold old bytes, new bytes or both.
+pub fn write(host: &mut impl Platform, request: Request) -> Result<(), TransferError> {
+    if host.endangers_root(request) {
+        return Err(TransferError::Failed);
+    }
+    within(host, request)?;
+    run(host, Command::WriteSectors, request)
 }

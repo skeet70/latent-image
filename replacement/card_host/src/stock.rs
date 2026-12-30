@@ -1,7 +1,7 @@
-//! The camera's side of the sector read: controller registers, stock driver words and services.
+//! The camera's side of the sector reads and writes: controller registers, stock driver words and services.
 
 use crate::sectors::{
-    self, Address, Addressing, CardAddress, CardClock, CommandFailed, Half, Incident, Notify, Platform, Read, Registers, Sector, SectorCount, Ticks,
+    self, Address, Addressing, CardAddress, CardClock, CommandFailed, Half, Incident, Notify, Platform, Registers, Request, Sector, SectorCount, Ticks,
     Wait, Word,
 };
 use core::mem::MaybeUninit;
@@ -35,6 +35,9 @@ extern "C" {
     fn card_sleep(ticks: u32);
     fn card_delay(ticks: u32) -> u32;
     fn card_clock(selection: u32);
+    /// 0x6fae80
+    #[cfg(card_write)]
+    fn card_task_priority(user: u32, priority: u32) -> u32;
 }
 
 fn load(address: u32) -> u32 {
@@ -155,6 +158,34 @@ impl Platform for Camera {
     fn record(&mut self, incident: Incident) {
         count(incident)
     }
+    /// Stock's check, which loops forever where this answers true. It is off while stock formats.
+    #[cfg(card_write)]
+    fn endangers_root(&mut self, request: Request) -> bool {
+        const FORMATTING: u32 = 0x95_dc20;
+        const VOLUMES: u32 = 0x8f_c87c;
+        const VOLUME: u32 = 0x94_4464;
+        if load(FORMATTING) == 1 {
+            return false;
+        }
+        let volume = load(VOLUMES) + load(VOLUME) * 0xa4;
+        let (root, data) = (load(volume + 0x2c), load(volume + 0x30));
+        let cluster = load(volume + 0x48) & 0xffff;
+        let (start, last) = if load(volume + 0x48) >> 24 <= 1 {
+            (root, root + cluster.min(32) - 1)
+        } else {
+            let start = data + (root - 2) * cluster;
+            (start, start + cluster - 1)
+        };
+        let Sector(first) = request.first;
+        if first > last || first + request.count.0 - 1 < start {
+            return false;
+        }
+        first < start || (0..8).all(|word| unsafe { core::ptr::read_unaligned((request.buffer.0 + word * 4) as *const u32) } == 0)
+    }
+    #[cfg(not(card_write))]
+    fn endangers_root(&mut self, _: Request) -> bool {
+        false
+    }
 }
 
 #[inline(never)]
@@ -178,7 +209,7 @@ extern "C" fn xm1_card_interrupt() {
 #[no_mangle]
 pub extern "C" fn xm1_card_read(first: u32, count: u32, buffer: u32, selection: u32, sector_addressed: u32) -> u32 {
     store(INCIDENTS, card_reads::entered(load(INCIDENTS)));
-    let request = Read {
+    let request = Request {
         first: Sector(first),
         count: SectorCount(count),
         buffer: Address(buffer),
@@ -188,6 +219,25 @@ pub extern "C" fn xm1_card_read(first: u32, count: u32, buffer: u32, selection: 
         Ok(()) => 0,
         Err(error) => error as u32,
     }
+}
+
+/// Entered at 0x6f45d4 by 0x6f98c0. Returns 0, or 6 or 11 as stock does.
+#[cfg(card_write)]
+#[no_mangle]
+pub extern "C" fn xm1_card_write(first: u32, count: u32, buffer: u32, selection: u32, sector_addressed: u32) -> u32 {
+    /// Task 28's priorities while it writes and otherwise.
+    const WRITING: u32 = 8;
+    const USUAL: u32 = 10;
+    let request = Request {
+        first: Sector(first),
+        count: SectorCount(count),
+        buffer: Address(buffer),
+        addressing: if sector_addressed == 1 { Addressing::Sectors } else { Addressing::Bytes },
+    };
+    unsafe { card_task_priority(0, WRITING) };
+    let result = sectors::write(&mut Camera { controller: Controller, selection }, request);
+    unsafe { card_task_priority(0, USUAL) };
+    result.map_or_else(|error| error as u32, |()| 0)
 }
 
 #[panic_handler]
