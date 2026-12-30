@@ -387,6 +387,9 @@ fn choose(bridge: &mut Ff80, pulse: KeyPulse, item: MenuRow, value: u32) -> Resu
         if at[2] == item.row { break; }
         at = press(bridge, RouteKey::Down, pulse)?;
     }
+    if at[2] != item.row {
+        return Err(format!("the menu does not go to row {}", item.row));
+    }
     let editor = press(bridge, RouteKey::Right, pulse)?;
     let [chosen, committed] = accept(bridge, pulse, editor, item.property, value)?;
     bridge.key(RouteKey::Back, pulse)?;
@@ -505,7 +508,11 @@ impl Action {
         Ok(match self {
             Self::Key(key) => { bridge.key(*key, PULSE)?; open_menu(bridge)? }
             Self::ModeDial(position) => json!(bridge.machine.set_mode_dial(*position)?.midpoint()),
-            Self::Dial(turn) => { bridge.machine.turn_dial(*turn, DIAL_PULSE)?; open_menu(bridge)? }
+            Self::Dial(turn) => {
+                bridge.machine.release_dial_push(Hold::BoardTicks(100 * TICKS_PER_MS))?;
+                bridge.machine.turn_dial(*turn, DIAL_PULSE)?;
+                open_menu(bridge)?
+            }
             Self::DialPush => json!(format!("{:?}", bridge.machine.dial_push(PULSE)?)),
             Self::Fn => json!(format!("{:?}", bridge.machine.fn_key(PULSE)?)),
             Self::Hold(key, milliseconds) => {

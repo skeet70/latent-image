@@ -616,6 +616,15 @@ impl Machine {
         self.gpio_press(key, GpioReleaseKey::DialPush, pulse)
     }
 
+    /// Lets go of the sub-command dial's push, which the boot gesture holds from the reset on. The scanner takes no turn while it is held.
+    pub fn release_dial_push(&mut self, settle: Hold) -> Result<(), String> {
+        self.require_running()?;
+        let key = self.document.firmware.dial_push(&self.session)?;
+        self.session.gpio(&self.document.gpio.0, key.port, key.pin, !key.pressed_high)?;
+        self.hold(settle);
+        self.require_running()
+    }
+
     pub fn play(&mut self, pulse: KeyPulse) -> Result<Latch, String> {
         self.require_running()?;
         let key = self.document.firmware.play(&self.session)?;
