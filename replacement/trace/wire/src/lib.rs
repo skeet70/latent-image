@@ -944,11 +944,14 @@ pub mod dispatch_progress {
 /// through the uncached alias. The words are in witness core 0's block, above the runtime-helper check's.
 pub mod vector_progress {
     pub const ALIAS: u32 = 0x4000_0000;
-    /// The step the journal's writer took last: 1 B armed, 2 B switched and A armed, 3 A switched.
+    /// The step the journal's writer took last.
     pub const STEP: u32 = 0xb2_06d4;
     pub const SECONDARY_ARMED: u32 = 1;
-    pub const SECONDARY_SWITCHED: u32 = 2;
+    /// The switch is with a worker of core 1. `STAGES[1]` says whether it has run.
+    pub const SECONDARY_ASKED: u32 = 2;
     pub const PRIMARY_SWITCHED: u32 = 3;
+    /// No worker of core 1 took the switch.
+    pub const SECONDARY_UNREACHED: u32 = 4;
     /// A's word, then B's. 0 until the loader's slots are switched.
     pub const STAGES: [u32; 2] = [0xb2_06d8, 0xb2_06dc];
     /// Core 0's interrupt returns into a Thumb IT block.

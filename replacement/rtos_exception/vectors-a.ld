@@ -18,7 +18,13 @@ xm1_exception_stock_release = 0x427fc;
 xm1_exception_stock_log = 0x41668;
 /* witness-spin-vectors */
 xm1_spin_vector_wait = 0xb28020;
-xm1_vector_submit = 0x6b0aa8;
+xm1_vector_permit_wait = 0x724b68;
+xm1_vector_permit_signal = 0x724c00;
+xm1_vector_critical_enter = 0x7235d8;
+xm1_vector_critical_leave = 0x7236b0;
+xm1_vector_current_task = 0x723cb8;
+xm1_vector_send = 0x72503c;
+xm1_vector_job_complete = 0x6b0650;
 /* vectors-b.ld asserts it. */
 xm1_vector_switch_secondary = 0xd8c2c;
 
@@ -29,7 +35,6 @@ SECTIONS {
     KEEP(*(.text.vector_svc))
     KEEP(*(.text.vector_fiq))
     KEEP(*(.text.vector_reserved))
-    KEEP(*(.text.vector_fiq_hook))
     KEEP(*(.text.vector_after_write))
   } > entries
   .bodies : {
@@ -37,6 +42,7 @@ SECTIONS {
     KEEP(*(.text.vector_close))
     KEEP(*(.text.vector_switch))
     KEEP(*(.text.vector_slots))
+    KEEP(*(.text.vector_fiq_hook))
   } > bodies
   .forbidden (NOLOAD) : { *(.text .text.* .rodata .rodata.* .data .data.* .bss .bss.* COMMON) } > bodies
   .ARM.attributes 0 : { *(.ARM.attributes) }
