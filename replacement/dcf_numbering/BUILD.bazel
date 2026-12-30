@@ -39,6 +39,17 @@ _VARIANTS = [("", [])] + [
     extra_ldflags = ["-Wl,--gc-sections"],
 ) for suffix, _ in _VARIANTS]
 
+# With `next_name`, which looks up the next name before the numbers are published.
+xm1_rust_elf(
+    name = "dcf-numbering-settled-image",
+    rust_staticlib = ":dcf-numbering-rust",
+    asm_srcs = ["entry.S"],
+    entry = "dcf_entry_prepare_name",
+    link_script = "dcf-numbering.ld",
+    link_includes = ["imports.ld"],
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--defsym=dcf_refresh_snapshot=0xf08f00"],
+)
+
 genrule(
     name = "host-tests",
     srcs = ["src/lib.rs", "src/tests.rs"] + _SOURCES,

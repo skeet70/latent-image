@@ -1,0 +1,53 @@
+//! Makes the next picture's name a free one before the shot. Stock's screen refuses the shot when no number is left.
+
+#![cfg_attr(not(test), no_std)]
+
+#[cfg(not(test))]
+mod stock;
+#[cfg(not(test))]
+#[path = "../../dcf_numbering/src/taken.rs"]
+mod taken;
+#[cfg(test)]
+mod tests;
+
+/// `L:\\DCIM\\NNN_SSSSS\\PPPPFFFF`, its end, and room for the extension.
+pub const PATH_BYTES: usize = 32;
+pub type Path = [u8; PATH_BYTES];
+/// Offset of the dot.
+pub const STEM_END: usize = 25;
+
+/// A name passed over later costs nothing but its number; this many in a row end the search.
+const LONGEST_RUN: u32 = 100;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Answer {
+    Free,
+    Taken,
+    Unreadable,
+}
+
+pub trait Card {
+    /// Whether the next name carries the counting prefix. Asking for such a name uses it up.
+    fn counting_prefix(&self) -> bool;
+    /// The next name without an extension, or `None` when there is none.
+    fn next_name(&mut self, path: &mut Path) -> Option<()>;
+    fn ask(&mut self, path: &Path) -> Answer;
+    fn number_taken(&mut self, path: &Path);
+}
+
+pub fn settle(card: &mut impl Card) {
+    if card.counting_prefix() {
+        return;
+    }
+    for _ in 0..LONGEST_RUN {
+        let mut path = [0; PATH_BYTES];
+        if card.next_name(&mut path).is_none() {
+            return;
+        }
+        [path[STEM_END], path[STEM_END + 1], path[STEM_END + 2], path[STEM_END + 3]] = *b".JPG";
+        if card.ask(&path) != Answer::Taken {
+            return;
+        }
+        card.number_taken(&path);
+    }
+}
