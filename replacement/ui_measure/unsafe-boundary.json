@@ -1,0 +1,11 @@
+{
+  "source_roots": ["src"],
+  "boundary_files": [
+    {
+      "path": "src/lib.rs",
+      "reason": "The kernel counter, the display's timing status, the uncached alias of the strip and the stock sleep."
+    }
+  ],
+  "boundary_items": [],
+  "known_exceptions": []
+}

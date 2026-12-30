@@ -186,7 +186,7 @@ stageModules :: [String]
 stageModules = map stageModule stages
 
 supportModules :: [String]
-supportModules = ["OutputExpansionPairLaw","PipelineModel","Publications","Scenarios","SourceAdmission","StageCatalogue","StockExtents"]
+supportModules = ["OutputExpansionPairLaw","PipelineModel","Publications","Scenarios","SourceAdmission","StageCatalogue"]
 
 catalogueModules :: [String]
 catalogueModules = stageModules ++ supportModules

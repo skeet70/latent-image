@@ -5,7 +5,9 @@
 .global \name
 .type \name,%function
 \name:
-    ldr pc, =\address
+    movw r12, #(\address & 0xffff)
+    movt r12, #((\address >> 16) & 0xffff)
+    bx r12
 .size \name, .-\name
 .endm
 endpoint image_pixels_cache, 0x00eb0d04

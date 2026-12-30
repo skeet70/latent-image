@@ -1,20 +1,19 @@
 .syntax unified
 .arm
-.text
-.align 2
-.global xm1_encoder_cache
-.type xm1_encoder_cache,%function
-xm1_encoder_cache:
-    ldr pc, =0x00042634
-.size xm1_encoder_cache, .-xm1_encoder_cache
-.global xm1_encoder_save_irq
-.type xm1_encoder_save_irq,%function
-xm1_encoder_save_irq:
-    ldr pc, =0x00042574
-.size xm1_encoder_save_irq, .-xm1_encoder_save_irq
-.global xm1_encoder_restore_irq
-.type xm1_encoder_restore_irq,%function
-xm1_encoder_restore_irq:
-    ldr pc, =0x0004257c
-.size xm1_encoder_restore_irq, .-xm1_encoder_restore_irq
+
+.macro service name, address
+.section .text.\name,"ax",%progbits
+.balign 4
+.global \name
+.type \name,%function
+\name:
+    movw r12, #(\address & 0xffff)
+    movt r12, #((\address >> 16) & 0xffff)
+    bx r12
+.size \name, .-\name
+.endm
+
+service xm1_encoder_cache, 0x00042634
+service xm1_encoder_save_irq, 0x00042574
+service xm1_encoder_restore_irq, 0x0004257c
 .section .note.GNU-stack,"",%progbits

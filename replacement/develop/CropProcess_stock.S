@@ -1,17 +1,18 @@
 .syntax unified
 .arm
-.section .text.crop_process_retained,"ax",%progbits
+
+.macro service name, address
+.section .text.\name,"ax",%progbits
 .balign 4
-.global xm1_pipeline_image_copy_reset
-.type xm1_pipeline_image_copy_reset,%function
-xm1_pipeline_image_copy_reset:
-    ldr pc, 1f
-1:  .word 0x0068d954
-.size xm1_pipeline_image_copy_reset, .-xm1_pipeline_image_copy_reset
-.global xm1_pipeline_image_copy_cache_flush
-.type xm1_pipeline_image_copy_cache_flush,%function
-xm1_pipeline_image_copy_cache_flush:
-    ldr pc, 2f
-2:  .word 0x00042634
-.size xm1_pipeline_image_copy_cache_flush, .-xm1_pipeline_image_copy_cache_flush
+.global \name
+.type \name,%function
+\name:
+    movw r12, #(\address & 0xffff)
+    movt r12, #((\address >> 16) & 0xffff)
+    bx r12
+.size \name, .-\name
+.endm
+
+service xm1_pipeline_image_copy_reset, 0x0068d954
+service xm1_pipeline_image_copy_cache_flush, 0x00042634
 .section .note.GNU-stack,"",%progbits

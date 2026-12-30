@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Recovers S1T's playback child (e8541c52): the transactions parent's bytes over every span the S1T file-service
-# manifest declares, then the bank record for the playback body, checked against the manifest's parent digest.
+# manifest declares, then the bank record for the playback body, checked against the manifest's parent digest. The child is
+# bundle/ffboot.bin of the result. Usage: s1t-playback-child.sh S1T_BUNDLE TRANSACTIONS_PARENT_FFBOOT
 set -euo pipefail
-c=private-data/scratch/S2Bounds/inputs/c-s1t; o=private-data/scratch/S2Bounds/inputs/s1t-playback-child
-base=private-data/scratch/OwnedPlainProgress/inputs/whole-root-startup-task60-transactions/ffboot.bin
+c=$1 base=$2
 r=$XM1_RUN_RESULT; w=$XM1_RUN_WORK
+o=$r/bundle
 f=$c/cold-file-service-sd.json
 want=$(jq -er .parent_ffboot_sha256 "$f")
 jq -r '"\(.service_start) \(.service_end)",

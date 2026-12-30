@@ -30,7 +30,7 @@ craneLib.mkCargoDerivation {
   src = workspace;
   sourceRoot = "fujimod-xm1-workspace/xm1-checkpoint-low-prefix";
   cargoLock = ../replacement/develop/tools/checkpoint-low-prefix/Cargo.lock;
-  inherit (sdk) cargoVendorDir cargoArtifacts XM1_CHECKPOINT_MODEL_ID;
+  inherit (sdk) cargoVendorDir cargoArtifacts XM1_CHECKPOINT_MODEL_ID XM1_FIXED_IMAGE_LAYOUT_RS;
   CARGO_TARGET_DIR = "../fujimod-xm1/target";
   CARGO_BUILD_JOBS = 2;
   postUnpack = ''

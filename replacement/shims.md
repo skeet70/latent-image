@@ -54,6 +54,7 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/property_service:property-service-linked-image` | Production | kernel, property_service, record_store, settings_storage | 10 | reported |
 | `//replacement/property_service:property-service-public-image` | Production | kernel, property_service, record_store, settings_storage | 10 | reported |
 | `//replacement/record_store_carrier:record-store-image` | Production | record_store, record_store_carrier | 8 | reported |
+| `//replacement/record_failure:record-failure` | Production | record_failure | 3 | reported |
 | `//replacement/root_task:root-task-image` | Production | root_task | 4 | reported |
 | `//replacement/rtos_cyclic:app-callback` | Production | rtos_cyclic | 4 | reported |
 | `//replacement/rtos_exception:exception-a` | Production | rtos_exception | 3 | reported |
@@ -66,17 +67,23 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/save:save-owned` | Qualification | save | 6 | reported |
 | `//replacement/save_file_machine:save-file-machine-image` | Production | save_file_machine | 3 | reported |
 | `//replacement/secondary_stage:secondary-stage-image` | Production | secondary_stage | 3 | reported |
+| `//replacement/serial_port:in-place-image` | Production | serial_port | 4 | reported |
 | `//replacement/settings_storage:custom-settings-image` | Production | kernel, record_store, settings_storage | 14 | reported |
 | `//replacement/settings_storage:custom-settings-published-image` | Production | kernel, record_store, settings_storage | 13 | reported |
 | `//replacement/settings_storage:settings-storage-image` | Production | kernel, property_service, record_store, settings_storage | 10 | reported |
 | `//replacement/startup_dispatch:startup-dispatch-image` | Production | startup_dispatch | 3 | reported |
 | `//replacement/task1_actor:task1-actor-image` | Production | task1_actor | 3 | reported |
 | `//replacement/task_constructors:task-constructors-image` | Production | task_constructors | 3 | reported |
+| `//replacement/runtime_helpers:image4-integer` | Production | runtime_helpers | 1 | reported |
+| `//replacement/runtime_helpers:loader-a` | Production | runtime_helpers | 1 | reported |
+| `//replacement/runtime_helpers:loader-b` | Production | runtime_helpers | 1 | reported |
 | `//replacement/task_storage:task-storage-image` | Production | task_storage | 2 | reported |
 | `//replacement/task_submission:task-submission-image` | Production | task_submission | 4 | reported |
-| `//replacement/time_services:image` | Production | kernel, time_services | 14 | reported |
+| `//replacement/time_services:in-place-image` | Production | kernel, time_services | 13 | reported |
 | `//replacement/validator:area3-arm` | Production | validator | 1 | reported |
 | `//replacement/vendor_protocol:session-native` | Qualification | vendor_protocol | 1 | reported |
+| `//replacement/witness:idle-park` | Production | witness | 1 | reported |
+| `//replacement/witness:witness-check` | Production | witness | 7 | reported |
 
 ## Nonlinked and frozen references
 
@@ -87,6 +94,7 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/capture:capture-deps-high` | capture | Native comparison support artifact, not a current production composition. |
 | `//replacement/capture:capture-deps-low` | capture | Native comparison support artifact, not a current production composition. |
 | `//replacement/embassy_trial:embassy-trial` | embassy_trial | Native comparison support artifact, not a current production composition. |
+| `//replacement/ui_interface:ui-interface` | ui_interface | The owned interface, staged for the emulator only. Its image is refused as a parent. |
 | `//replacement/rtos_own_first:own-first-a` | rtos_own_first | Frozen standalone function-reference artifact. Current linked coverage uses platform-a and platform-b. |
 | `//replacement/rtos_own_first:own-first-b` | rtos_own_first | Frozen standalone function-reference artifact. Current linked coverage uses platform-a and platform-b. |
 | `//replacement/rtos_data_queue:data-queue-a` | rtos_data_queue | Frozen standalone function-reference artifact. Current linked coverage uses platform-a and platform-b. |
@@ -127,6 +135,12 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/save:save-model-storage` | save | Synthetic native comparison fixture, not a current production composition. |
 | `//replacement/save:save-model-wait` | save | Synthetic native comparison fixture, not a current production composition. |
 | `//replacement/save:save-model-stage` | save | Synthetic native comparison fixture, not a current production composition. |
+| `//replacement/time_services:image` | kernel, time_services | The link for the shared bank; in-place-image is the declared composition. |
+| `//replacement/witness:witness-k-debug` | witness | Another build of the same sources; witness-check is the declared composition. |
+| `//replacement/witness:witness-k-stream` | witness | Another build of the same sources; witness-check is the declared composition. |
+| `//replacement/witness:witness-k` | witness | The same sources without the runtime-helper check; witness-check is the declared composition. |
+| `//replacement/witness:witness-spin` | witness | The bounded waits that the lock sites' stock words branch to; witness-check is the declared composition. |
+| `//replacement/witness:thumb-probe` | witness | The runtime-helper check's Thumb probe, installed with witness-check. |
 
 ## Owned on both sides
 
@@ -337,7 +351,7 @@ Classification: `linked`. [Declarations](develop/shims.json).
 | `develop.ld`, `services.ld` and `caller_observer.ld` placements | veneer or carrier at a stock address | stock callers of develop stages | no | owned code is reached directly | required | unestablished | `//replacement/develop:develop-candidate` (Publication, 1 symbols, 0 definite references) |
 | Additional linked unmangled ABI entry points | stock-ABI export | the publication or qualification consumers of the current linked image | partly | all consumers use owned typed interfaces and both sides have a qualified comparison in the same image | required | unestablished | `//replacement/develop:develop-candidate` (Export, 546 symbols, 0 definite references) |
 | Definite retained references in the current linked instruction and relocation metadata | retained stock seam in assembly | retained code and guest address contracts reached by the composed image | partly | all declared retained targets have owned typed replacements and both sides are compared in the same image | required | unestablished | `//replacement/develop:develop-candidate` (RetainedEntry, 0 symbols, 138 definite references) |
-| xm1_loading_deadline_after_ms and xm1_loading_request_sync | C-ABI bridge between two owned units | executable_loading | yes | The typed loading client imports the single configured task-60 owner. | required | unestablished | `//replacement/develop:develop-candidate` (Export, 2 symbols, 0 definite references); `//replacement/develop:develop-candidate` (Export, 2 symbols, 0 definite references) |
+| xm1_loading_deadline_after_ms and xm1_loading_request_sync | C-ABI bridge between two owned units | executable_loading | yes | The typed loading client imports the single configured task-60 owner. | required | unestablished | `//replacement/develop:develop-candidate` (Export, 2 symbols, 0 definite references); `//replacement/develop:develop-candidate` (Export, 5 symbols, 0 definite references) |
 | X-M1 task60 and core-0 clock leaves used by executable_loading | trampoline into retained stock | retained X-M1 RTOS and core-0 clock services | no | the final composition supplies owned queue/task and qualified monotonic clock services | required | unestablished | `//replacement/develop:develop-candidate` (Import, 9 symbols, 0 definite references) |
 
 ## display_scanout
@@ -382,9 +396,9 @@ Classification: `linked`. [Declarations](executable_loading/shims.json).
 
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| xm1_loading_configuration, xm1_loading_startup, xm1_loading_ready, xm1_loading_legacy_request, xm1_loading_legacy_cancel, xm1_loading_configure, xm1_loading_deadline_after_ms, xm1_loading_initialize, xm1_loading_request, xm1_loading_request_sync, xm1_loading_cancel, xm1_loading_wait_channel and xm1_loading_observe_completion | stock-ABI export | startup construction, stock task60 wrapper callers and Develop loading callers | yes | all callers use the Rust API in one final composition | required | unestablished | `//replacement/saclac:saclac-image` (Export, 8 symbols, 0 definite references); reference-only: No linked caller reaches these Rust-API entries, so the bank link drops them. |
-| task60 queue, task, wait, signal and current-task leaves | trampoline into retained stock | retained RTOS message and semaphore services | partly | the kernel owns typed queue and wait APIs | required | unestablished | `//replacement/saclac:saclac-image` (Import, 7 symbols, 0 definite references); `//replacement/saclac:saclac-image` (Export, 4 symbols, 0 definite references) |
-| NAND, decoder, segment, extent, progress and delegated-command leaves | trampoline into retained stock | retained X-M1 services; the owned image5 decoder and NAND owner are called directly in the same bank | partly | the corresponding device and delegated command units are owned | required | unestablished | `//replacement/saclac:saclac-image` (Import, 18 symbols, 0 definite references); `//replacement/saclac:saclac-image` (Export, 1 symbols, 0 definite references) |
+| xm1_loading_configuration, xm1_loading_startup, xm1_loading_ready, xm1_loading_legacy_request, xm1_loading_legacy_cancel, xm1_loading_configure, xm1_loading_deadline_after_ms, xm1_loading_initialize, xm1_loading_request, xm1_loading_request_sync, xm1_loading_cancel, xm1_loading_wait_channel and xm1_loading_observe_completion | stock-ABI export | startup construction, stock task60 wrapper callers and Develop loading callers | yes | all callers use the Rust API in one final composition | required | unestablished | `//replacement/saclac:saclac-image` (Export, 9 symbols, 0 definite references); reference-only: No linked caller reaches these Rust-API entries, so the bank link drops them. |
+| task60 queue, task, wait, signal and current-task leaves | trampoline into retained stock | retained RTOS message and semaphore services | partly | the kernel owns typed queue and wait APIs | required | unestablished | `//replacement/saclac:saclac-image` (Import, 7 symbols, 0 definite references); `//replacement/saclac:saclac-image` (Export, 8 symbols, 0 definite references) |
+| NAND, decoder, segment, extent, progress and delegated-command leaves | trampoline into retained stock | retained X-M1 services; the owned image5 decoder and NAND owner are called directly in the same bank | partly | the corresponding device and delegated command units are owned | required | unestablished | `//replacement/saclac:saclac-image` (Import, 19 symbols, 0 definite references); `//replacement/saclac:saclac-image` (Export, 1 symbols, 0 definite references) |
 
 ## exif_writer
 
@@ -457,6 +471,15 @@ Classification: `linked`. [Declarations](general_heap/shims.json).
 | Definite retained references in the current linked instruction and relocation metadata | retained stock seam in assembly | retained code and guest address contracts reached by the composed image | partly | all declared retained targets have owned typed replacements and both sides are compared in the same image | required | unestablished | `//replacement/general_heap:general-heap-fixed-image` (RetainedEntry, 0 symbols, 1 definite references); `//replacement/general_heap:general-heap-image` (RetainedEntry, 0 symbols, 1 definite references); `//replacement/general_heap:general-heap-recipe-image` (RetainedEntry, 0 symbols, 1 definite references) |
 | Global untyped assembly entries and linker publication labels | veneer or carrier at a stock address | retained entry, compiler ABI and image-layout consumers | partly | no consumer requires these published ABI or layout labels and both sides have stock comparisons in the same image | required | unestablished | `//replacement/general_heap:general-heap-fixed-image` (Publication, 1 symbols, 0 definite references); `//replacement/general_heap:general-heap-image` (Publication, 1 symbols, 0 definite references); `//replacement/general_heap:general-heap-recipe-image` (Publication, 1 symbols, 0 definite references) |
 
+## hdmi
+
+The hardware-free part of the owned HDMI output: format, output switch, placement of the interface's plane and the transmitter's register values. A crate without unsafe code that no image links; it presents no stock shape.
+
+Classification: `module`. [Declarations](hdmi/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
 ## heap_replay
 
 The isolated allocator replay subjects for rlsf, talc and buddy. These qualification images expose the replay harness API, not a retained firmware interface; there are no stock compatibility rows.
@@ -504,6 +527,15 @@ Classification: `linked`. [Declarations](image5_load/shims.json).
 | Native resource, clock, route, task, marker and IRQ registration boundaries | trampoline into retained stock | retained RTOS/device services and the two published owned IRQ entry veneers | partly | the retained services and IRQ dispatcher accept direct owned typed interfaces | required | unestablished | `//replacement/image5_load:image5-decoder-image` (Import, 11 symbols, 0 definite references) |
 | Fixed-image body bounds and zero-once private decoder state | veneer or carrier at a stock address | the existing fixed-image first-stage loader | partly | the composed loader and decoder share a typed image/BSS lifetime contract | required | unestablished | `//replacement/image5_load:image5-decoder-image` (Publication, 5 symbols, 0 definite references) |
 
+## input
+
+Event and state types of the keys, dials and shutter button. They present no stock shape; stock's key codes stay in the driver.
+
+Classification: `module`. [Declarations](input/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
 ## interface_initializer
 
 The core-1 interface publication after the loader-B completion wait.
@@ -523,12 +555,12 @@ Classification: `module`. [Declarations](kernel/shims.json).
 
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `SlotTable` in `src/slot_table.rs` and `src/slot_table/messages.rs` | kernel interface slot | the kernel bodies behind the root blocks at 0x96bd20 and 0x96bd24, the loader-A console writer 0x41a34, the error-callback word at 0x4089ea8c, the post hook at 0x4089ea94, task/queue classes and message-pool capacity words | partly | every image whose `.symbols` lists an `xm1_kernel` item also lists the kernel family entry for each slot offset in `SlotTable`'s table | required | unestablished | `//host/firmware:engine-elf-modal75-menu-engine` (Layout, 1 symbols, 0 definite references); `//host/firmware:engine-elf-modal75-menu-engine-render` (Layout, 1 symbols, 0 definite references); `//replacement/develop:develop-candidate` (Layout, 1 symbols, 0 definite references); `//replacement/property_service:property-service-image` (Layout, 1 symbols, 0 definite references); `//replacement/property_service:property-service-linked-image` (Layout, 1 symbols, 0 definite references); `//replacement/property_service:property-service-public-image` (Layout, 1 symbols, 0 definite references); `//replacement/settings_storage:settings-storage-image` (Layout, 1 symbols, 0 definite references); `//replacement/time_services:image` (Layout, 1 symbols, 0 definite references); `//host/firmware:engine-elf-modal75-menu-engine` (Export, 1 symbols, 0 definite references); `//host/firmware:engine-elf-modal75-menu-engine-render` (Export, 1 symbols, 0 definite references); `//replacement/develop:develop-candidate` (Export, 1 symbols, 0 definite references); `//replacement/property_service:property-service-image` (Export, 1 symbols, 0 definite references); `//replacement/property_service:property-service-linked-image` (Export, 1 symbols, 0 definite references); `//replacement/property_service:property-service-public-image` (Export, 1 symbols, 0 definite references); `//replacement/settings_storage:custom-settings-image` (Export, 1 symbols, 0 definite references); `//replacement/settings_storage:custom-settings-published-image` (Export, 1 symbols, 0 definite references); `//replacement/settings_storage:settings-storage-image` (Export, 1 symbols, 0 definite references); `//replacement/time_services:image` (Export, 1 symbols, 0 definite references) |
-| `CoreLock` in `src/slot_table.rs` | trampoline into retained stock | the stock cross-core critical section at 0x7235d8 and its release 0x7236b0 | partly | no stock caller of 0x7235d8 remains | required | unestablished | `//host/firmware:engine-elf-modal75-menu-engine` (RetainedEntry, 1 symbols, 2 definite references); `//host/firmware:engine-elf-modal75-menu-engine-render` (RetainedEntry, 1 symbols, 2 definite references); `//replacement/develop:develop-candidate` (RetainedEntry, 1 symbols, 2 definite references); `//replacement/property_service:property-service-image` (RetainedEntry, 1 symbols, 2 definite references); `//replacement/property_service:property-service-linked-image` (RetainedEntry, 1 symbols, 2 definite references); `//replacement/property_service:property-service-public-image` (RetainedEntry, 1 symbols, 2 definite references); `//replacement/settings_storage:settings-storage-image` (RetainedEntry, 1 symbols, 2 definite references); `//replacement/time_services:image` (RetainedEntry, 1 symbols, 2 definite references) |
-| Object construction and deletion in `src/slot_table/messages.rs` | trampoline into retained stock | queue constructor 0x724cdc and deleter 0x724f08, binary-semaphore allocator 0x7247ac and deleter 0x724974, semaphore poll 0x724ad8 | no | the kernel crate owns queue backing allocation and resource lifetime, and semaphore allocation/deletion/poll, in every linked image | required | unestablished | `//replacement/time_services:image` (RetainedEntry, 1 symbols, 5 definite references) |
-| `SemaphoreWord` in `src/slot_table/messages.rs` | trampoline into retained stock | timed wait 0x724b68 and signal 0x724c00 for failed creation words | no | retained callers no longer preserve or use failed semaphore creation words | required | unestablished | `//replacement/develop:develop-candidate` (RetainedEntry, 1 symbols, 2 definite references); `//replacement/time_services:image` (RetainedEntry, 1 symbols, 2 definite references) |
-| Dispatch bracket in `src/slot_table/messages.rs` | trampoline into retained stock | dispatch disable 0x723efc and enable 0x723f7c | no | the kernel crate owns the dispatch wrappers and their error reporting in every linked image | required | unestablished | `//replacement/time_services:image` (RetainedEntry, 1 symbols, 2 definite references) |
-| Task construction and deletion in `src/slot_table/task.rs` | trampoline into retained stock | task constructor 0x725dd8 and deletion 0x72612c, including its storage release 0x726098 | no | the kernel crate owns task registration, stack allocation, activation, deletion and reservation release in every linked image | required | unestablished | `//replacement/time_services:image` (RetainedEntry, 1 symbols, 2 definite references) |
+| `SlotTable` in `src/slot_table.rs` and `src/slot_table/messages.rs` | kernel interface slot | the kernel bodies behind the root blocks at 0x96bd20 and 0x96bd24, the loader-A console writer 0x41a34, the error-callback word at 0x4089ea8c, the post hook at 0x4089ea94, task/queue classes and message-pool capacity words | partly | every image whose `.symbols` lists an `xm1_kernel` item also lists the kernel family entry for each slot offset in `SlotTable`'s table | required | unestablished | `//host/firmware:engine-elf-modal75-menu-engine` (Layout, 1 symbols, 0 definite references); `//host/firmware:engine-elf-modal75-menu-engine-render` (Layout, 1 symbols, 0 definite references); `//replacement/develop:develop-candidate` (Layout, 1 symbols, 0 definite references); `//replacement/property_service:property-service-image` (Layout, 1 symbols, 0 definite references); `//replacement/property_service:property-service-linked-image` (Layout, 1 symbols, 0 definite references); `//replacement/property_service:property-service-public-image` (Layout, 1 symbols, 0 definite references); `//replacement/settings_storage:settings-storage-image` (Layout, 1 symbols, 0 definite references); `//host/firmware:engine-elf-modal75-menu-engine` (Export, 1 symbols, 0 definite references); `//host/firmware:engine-elf-modal75-menu-engine-render` (Export, 1 symbols, 0 definite references); `//replacement/develop:develop-candidate` (Export, 1 symbols, 0 definite references); `//replacement/property_service:property-service-image` (Export, 1 symbols, 0 definite references); `//replacement/property_service:property-service-linked-image` (Export, 1 symbols, 0 definite references); `//replacement/property_service:property-service-public-image` (Export, 1 symbols, 0 definite references); `//replacement/settings_storage:custom-settings-image` (Export, 1 symbols, 0 definite references); `//replacement/settings_storage:custom-settings-published-image` (Export, 1 symbols, 0 definite references); `//replacement/settings_storage:settings-storage-image` (Export, 1 symbols, 0 definite references); `//replacement/time_services:in-place-image` (Export, 1 symbols, 0 definite references) |
+| `CoreLock` in `src/slot_table.rs` | trampoline into retained stock | the stock cross-core critical section at 0x7235d8 and its release 0x7236b0 | partly | no stock caller of 0x7235d8 remains | required | unestablished | `//host/firmware:engine-elf-modal75-menu-engine` (RetainedEntry, 1 symbols, 2 definite references); `//host/firmware:engine-elf-modal75-menu-engine-render` (RetainedEntry, 1 symbols, 2 definite references); `//replacement/develop:develop-candidate` (RetainedEntry, 1 symbols, 2 definite references); `//replacement/property_service:property-service-image` (RetainedEntry, 1 symbols, 2 definite references); `//replacement/property_service:property-service-linked-image` (RetainedEntry, 1 symbols, 2 definite references); `//replacement/property_service:property-service-public-image` (RetainedEntry, 1 symbols, 2 definite references); `//replacement/settings_storage:settings-storage-image` (RetainedEntry, 1 symbols, 2 definite references); `//replacement/time_services:in-place-image` (RetainedEntry, 1 symbols, 2 definite references) |
+| Object construction and deletion in `src/slot_table/messages.rs` | trampoline into retained stock | queue constructor 0x724cdc and deleter 0x724f08, binary-semaphore allocator 0x7247ac and deleter 0x724974, semaphore poll 0x724ad8 | no | the kernel crate owns queue backing allocation and resource lifetime, and semaphore allocation/deletion/poll, in every linked image | required | unestablished | `//replacement/time_services:in-place-image` (RetainedEntry, 1 symbols, 4 definite references) |
+| `SemaphoreWord` in `src/slot_table/messages.rs` | trampoline into retained stock | timed wait 0x724b68 and signal 0x724c00 for failed creation words | no | retained callers no longer preserve or use failed semaphore creation words | required | unestablished | `//replacement/develop:develop-candidate` (RetainedEntry, 1 symbols, 2 definite references); `//replacement/time_services:in-place-image` (RetainedEntry, 1 symbols, 2 definite references) |
+| Dispatch bracket in `src/slot_table/messages.rs` | trampoline into retained stock | dispatch disable 0x723efc and enable 0x723f7c | no | the kernel crate owns the dispatch wrappers and their error reporting in every linked image | required | unestablished | `//replacement/time_services:in-place-image` (RetainedEntry, 1 symbols, 2 definite references) |
+| Task construction and deletion in `src/slot_table/task.rs` | trampoline into retained stock | task constructor 0x725dd8 and deletion 0x72612c, including its storage release 0x726098 | no | the kernel crate owns task registration, stack allocation, activation, deletion and reservation release in every linked image | required | unestablished | `//replacement/time_services:in-place-image` (RetainedEntry, 1 symbols, 2 definite references) |
 
 ## kernel_install
 
@@ -735,6 +767,15 @@ Classification: `linked`. [Declarations](playback_actor/shims.json).
 | `imports.ld` import stubs | trampoline into retained stock | the retained playback status sources, notifications, pending-event, mode-work, device-notification, machine-dispatch and playback services | no | the owned playback machines and notification services replace them | required | unestablished | `//replacement/playback_actor:playback-actor-image` (Import, 316 symbols, 0 definite references) |
 | Owned machine 0, 1, 2, 3, 4, 5, 6, 7, 8, 30, 34, 44, 45, 46, 47, 56, 57, 61, 66 and 70 actions in `playback_actor/src/stock.rs` | stock-ABI export | the stock dispatcher's no-argument action call and its use of r0 as the dispatch result | partly | an owned dispatcher calls a typed owned machine API | required | unestablished | `//replacement/playback_actor:playback-actor-image` (Export, 343 symbols, 0 definite references) |
 
+## player
+
+The owned player: which picture, which requests to the decoder and scaler, and what the screen may show. A crate without unsafe code that no image links; the stock addresses in its comments name the code each rule was read from.
+
+Classification: `module`. [Declarations](player/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
 ## power_lifecycle
 
 The Power Services leaf crate and the power application crate. The leaf exports 360 record helpers at the stock ABI through `stock_export!`; the application crate calls other owned units through C-ABI exports and keeps stock record-helper residue.
@@ -792,6 +833,18 @@ Classification: `module`. [Declarations](recipe_ui/shims.json).
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `rb_ui_route_page`, `rb_ui_route_slot`, `rb_ui_route_item` exports | stock-ABI export | stock bank route callers | no | the owned bank route calls them directly | required | unestablished | `//host/firmware:bank-elf-00c40000` (Export, 3 symbols, 0 definite references); `//host/firmware:bank-elf-00c4fc88` (Export, 3 symbols, 0 definite references); `//host/firmware:bank-modal-elf-00c40000` (Export, 3 symbols, 0 definite references); `//host/firmware:bank-modal-elf-00c4fc88` (Export, 3 symbols, 0 definite references); `//host/firmware:engine-elf-modal75-menu-engine` (Export, 3 symbols, 0 definite references); `//host/firmware:engine-elf-modal75-menu-engine-render` (Export, 3 symbols, 0 definite references) |
+
+## record_failure
+
+Lamp codes for the failures of stock's first boot record, placed in its erased space at `0x6000`.
+
+Classification: `linked`. [Declarations](record_failure/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Entry table at `0x6000`: the record's calls at `0x1f14`, `0x1f54`, `0x1f8c` and `0x1fd4` and the back-edge at `0x2028` become branches to its first five words | veneer or carrier at a stock address | stock's first boot record | no | the first boot record is owned | required | unestablished | `//replacement/record_failure:record-failure` (Publication, 7 symbols, 0 definite references) |
+| Returns into the record: `0x202c` after the wait for core 1, and the pad and power-hold release at `0x1de8` | trampoline into retained stock | stock's first boot record | no | the first boot record is owned | required | unestablished | `//replacement/record_failure:record-failure` (Import, 2 symbols, 0 definite references) |
+| State shared with stock: the peer cell `0x40020004`; the timer count `0xfff91000`; the lamp port `0xfff893c0`; serial channel `0xfff84040..0xfff8405c` with its select pad `0xfff89300` | guest-memory layout view | core 1's boot record, which clears the peer cell, and stock's drivers of these devices | no | the first boot record and these devices have owned drivers | required | unestablished | `//replacement/record_failure:record-failure` (Layout, 1 symbols, 0 definite references) |
 
 ## record_store
 
@@ -990,8 +1043,8 @@ Classification: `linked`. [Declarations](rtos_scheduler/shims.json).
 
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Retained stock veneers and relocated S1/S2/S3 bodies in the pooled loaders | stock-ABI export | stock scheduler, task and exception callers | no | every scheduler caller is owned or migrated | required | unestablished | reference-only: Standalone family qualification images are frozen reference artifacts; the current linked boundary is the platform aggregate, not a rebuilt standalone family image.; `//replacement/rtos_platform:platform-a` (Export, 96 symbols, 0 definite references); `//replacement/rtos_platform:platform-b` (Export, 95 symbols, 0 definite references) |
-| `s3a_stock_*`, `s3b_*`, `s3c_*`, `s3d_*` externs marked `kind: owned` in `carriers.json` (insert, remove, notify, switch, timer insert/remove, and `s3b_release_wait` at `0x44568`/`0xd4528` bound to the event-flag family release carrier) | C-ABI bridge between two owned units | the scheduler's own S1/timer groups, rtos_objects and the RTOS family units | yes | the groups link as Rust items and both sides compare with stock in one image | required | unestablished | reference-only: Standalone family qualification images are frozen reference artifacts; the current linked boundary is the platform aggregate, not a rebuilt standalone family image.; `//replacement/rtos_platform:platform-a` (Import, 1 symbols, 0 definite references); `//replacement/rtos_platform:platform-a` (Publication, 22 symbols, 0 definite references); `//replacement/rtos_platform:platform-b` (Import, 1 symbols, 0 definite references); `//replacement/rtos_platform:platform-b` (Publication, 22 symbols, 0 definite references); `//replacement/rtos_platform:platform-a` (Export, 8 symbols, 0 definite references); `//replacement/rtos_platform:platform-b` (Export, 8 symbols, 0 definite references) |
+| Retained stock veneers and relocated S1/S2/S3 bodies in the pooled loaders | stock-ABI export | stock scheduler, task and exception callers | no | every scheduler caller is owned or migrated | required | unestablished | reference-only: Standalone family qualification images are frozen reference artifacts; the current linked boundary is the platform aggregate, not a rebuilt standalone family image.; `//replacement/rtos_platform:platform-a` (Export, 97 symbols, 0 definite references); `//replacement/rtos_platform:platform-b` (Export, 96 symbols, 0 definite references) |
+| `s3a_stock_*`, `s3b_*`, `s3c_*`, `s3d_*` externs marked `kind: owned` in `carriers.json` (insert, remove, notify, switch, timer insert/remove, and `s3b_release_wait` at `0x44568`/`0xd4528` bound to the event-flag family release carrier) | C-ABI bridge between two owned units | the scheduler's own S1/timer groups, rtos_objects and the RTOS family units | yes | the groups link as Rust items and both sides compare with stock in one image | required | unestablished | reference-only: Standalone family qualification images are frozen reference artifacts; the current linked boundary is the platform aggregate, not a rebuilt standalone family image.; `//replacement/rtos_platform:platform-a` (Import, 1 symbols, 0 definite references); `//replacement/rtos_platform:platform-a` (Publication, 22 symbols, 0 definite references); `//replacement/rtos_platform:platform-b` (Import, 1 symbols, 0 definite references); `//replacement/rtos_platform:platform-b` (Publication, 22 symbols, 0 definite references); `//replacement/rtos_platform:platform-a` (Export, 7 symbols, 0 definite references); `//replacement/rtos_platform:platform-b` (Export, 7 symbols, 0 definite references) |
 | `xm1_rtos_scheduler_stock_raise_irq` and `xm1_rtos_scheduler_stock_raise_irq`-family retained externs | trampoline into retained stock | the stock IRQ raise helper | no | the RTOS platform owns IRQ raising | required | unestablished | reference-only: Standalone family qualification images are frozen reference artifacts; the current linked boundary is the platform aggregate, not a rebuilt standalone family image.; `//replacement/rtos_platform:platform-a` (Publication, 1 symbols, 0 definite references); `//replacement/rtos_platform:platform-b` (Publication, 1 symbols, 0 definite references) |
 
 ## rtos_semaphore
@@ -1027,6 +1080,17 @@ Classification: `linked`. [Declarations](rtos_timer/shims.json).
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Stock-address veneers and owned timer entry bodies in the pooled loaders | veneer or carrier at a stock address | stock callers in both loader domains | no | every stock caller is owned or migrated | required | unestablished | `//replacement/rtos_platform:platform-a` (Export, 11 symbols, 0 definite references); `//replacement/rtos_platform:platform-b` (Export, 11 symbols, 0 definite references) |
+
+## runtime_helpers
+
+Image 4's string, memory, decimal and integer-divide helpers, and both loaders' memory and unsigned-divide helpers.
+
+Classification: `linked`. [Declarations](runtime_helpers/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Naked bodies at the stock helper entries that keep each stock twin's scratch registers and flags | veneer or carrier at a stock address | every stock caller in images 4, 5 and 6 | no | every stock caller is owned, and owned callers use the compiler's own helpers | required | unestablished | `//replacement/runtime_helpers:image4-integer` (Export, 36 symbols, 0 definite references); `//replacement/runtime_helpers:image4-integer` (Import, 1 symbols, 0 definite references) |
+| Naked bodies at both loaders' stock helper entries that keep each stock twin's scratch registers and flags | veneer or carrier at a stock address | every stock caller in both loaders and in the images that call loader A | no | every stock caller is owned, and owned callers use the compiler's own helpers | required | unestablished | `//replacement/runtime_helpers:loader-a` (Export, 8 symbols, 0 definite references); `//replacement/runtime_helpers:loader-a` (Import, 1 symbols, 0 definite references); `//replacement/runtime_helpers:loader-b` (Export, 8 symbols, 0 definite references); `//replacement/runtime_helpers:loader-b` (Import, 1 symbols, 0 definite references) |
 
 ## saclac
 
@@ -1197,6 +1261,19 @@ Classification: `linked`. [Declarations](secondary_stage/shims.json).
 | `xm1_retained_companion_*`, `xm1_retained_config_record`, `xm1_retained_conversion`, `xm1_retained_delay`, `xm1_retained_peripheral_*`, `xm1_retained_segment_lookup`, `xm1_retained_structure_init`, `xm1_secondary_log_timestamp` | trampoline into retained stock | retained companion, configuration and peripheral services | no | those services are owned | required | unestablished | `//replacement/critical_pair:critical-pair-image` (RetainedEntry, 1 symbols, 0 definite references); `//replacement/critical_pair:critical-pair-image` (Import, 9 symbols, 0 definite references); `//replacement/interface_initializer:interface-initializer-image` (RetainedEntry, 1 symbols, 0 definite references); `//replacement/interface_initializer:interface-initializer-image` (Import, 9 symbols, 0 definite references); `//replacement/loader_prefix:loader-prefix-image` (RetainedEntry, 1 symbols, 0 definite references); `//replacement/loader_prefix:loader-prefix-image` (Import, 9 symbols, 0 definite references); `//replacement/secondary_stage:secondary-stage-image` (RetainedEntry, 1 symbols, 0 definite references); `//replacement/secondary_stage:secondary-stage-image` (Import, 42 symbols, 0 definite references) |
 | Global untyped assembly entries and linker publication labels | veneer or carrier at a stock address | retained entry, compiler ABI and image-layout consumers | partly | no consumer requires these published ABI or layout labels and both sides have stock comparisons in the same image | required | unestablished | `//replacement/secondary_stage:secondary-stage-image` (Publication, 5 symbols, 0 definite references) |
 
+## serial_port
+
+The serial port driver over stock's bodies, in stock's port table, but for the DMA transfer.
+
+Classification: `linked`. [Declarations](serial_port/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The seven `xm1_serial_*` entries in `src/stock.rs`, each at its stock address by `in-place.ld` | stock-ABI export | stock's panel, power, codec, strobe and lens callers and the owned panel link | partly | every caller uses the driver's typed interface | required | unestablished | `//replacement/serial_port:in-place-image` (Export, 7 symbols, 0 definite references) |
+| Kernel, delay, interrupt mask and handle services in `src/stock.rs` | trampoline into retained stock | critical pair 0x7235d8 and 0x7236b0, semaphores 0x724b68 and 0x724c00, delay 0x723ffc, handle allocator 0x65722c, interrupt masks 0x42574 and 0x4257c | partly | the driver links the kernel, time and handle crates | required | unestablished | `//replacement/serial_port:in-place-image` (Import, 8 symbols, 0 definite references) |
+| DMA channel services in `src/stock.rs` | trampoline into retained stock | DMA channel open 0x665304, close 0x665424 and stop 0x665880 | no | the DMA transfer at 0x64c61c and its channel driver are owned | required | unestablished | `//replacement/serial_port:in-place-image` (Import, 3 symbols, 0 definite references) |
+| `Table` in `src/port.rs` over stock's port table 0x409c2644 | guest-memory layout view | the DMA transfer at 0x64c61c and its four end handlers | partly | the DMA transfer is owned and the table moves to the driver's own storage | required | unestablished | `//replacement/serial_port:in-place-image` (Import, 1 symbols, 0 definite references) |
+
 ## service
 
 The retained row-availability probe binding.
@@ -1207,6 +1284,15 @@ Classification: `module`. [Declarations](service/shims.json).
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `rb_service_field_row_state` export | stock-ABI export | stock menu callers of the row probe | no | the menu engine declares availability itself | required | unestablished | `//host/firmware:bank-elf-00c40000` (Export, 1 symbols, 0 definite references); `//host/firmware:bank-elf-00c4fc88` (Export, 1 symbols, 0 definite references); `//host/firmware:bank-modal-elf-00c40000` (Export, 1 symbols, 0 definite references); `//host/firmware:bank-modal-elf-00c4fc88` (Export, 1 symbols, 0 definite references); `//host/firmware:engine-elf-modal75-menu-engine` (Export, 1 symbols, 0 definite references); `//host/firmware:engine-elf-modal75-menu-engine-render` (Export, 1 symbols, 0 definite references) |
 | `rb_call_stock_probe` in `rb_service_stock.S` | trampoline into retained stock | the stock probe `FUN_00d52684` | no | the probe is owned | required | unestablished | `//host/firmware:bank-elf-00c40000` (RetainedEntry, 1 symbols, 0 definite references); `//host/firmware:bank-elf-00c4fc88` (RetainedEntry, 1 symbols, 0 definite references); `//host/firmware:bank-modal-elf-00c40000` (RetainedEntry, 1 symbols, 0 definite references); `//host/firmware:bank-modal-elf-00c4fc88` (RetainedEntry, 1 symbols, 0 definite references); `//host/firmware:engine-elf-modal75-menu-engine` (RetainedEntry, 1 symbols, 0 definite references); `//host/firmware:engine-elf-modal75-menu-engine-render` (RetainedEntry, 1 symbols, 0 definite references) |
+
+## settings_file
+
+Where 0.1 keeps the owner's changes: two alternating slots on one medium. It reaches the medium through a trait and presents no stock shape.
+
+Classification: `module`. [Declarations](settings_file/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
 
 ## settings_storage
 
@@ -1224,6 +1310,15 @@ Classification: `linked`. [Declarations](settings_storage/shims.json).
 | header mirror, previous-value snapshot `0x89ec00`, backup memory `0x409c281c` and the 16-byte shadow `0x409c29b8` | guest-memory layout view | retained stock readers and the bank-0 backup contract | no | no stock code reads the mirror or backup | required | unestablished | `//replacement/settings_storage:settings-storage-image` (Layout, 1 symbols, 0 definite references) |
 | Definite retained references in the current linked instruction and relocation metadata | retained stock seam in assembly | retained code and guest address contracts reached by the composed image | partly | all declared retained targets have owned typed replacements and both sides are compared in the same image | required | unestablished | `//replacement/settings_storage:custom-settings-image` (RetainedEntry, 0 symbols, 1 definite references); `//replacement/settings_storage:settings-storage-image` (RetainedEntry, 0 symbols, 4 definite references) |
 | Global untyped assembly entries and linker publication labels | veneer or carrier at a stock address | retained entry, compiler ABI and image-layout consumers | partly | no consumer requires these published ABI or layout labels and both sides have stock comparisons in the same image | required | unestablished | `//replacement/settings_storage:custom-settings-image` (Publication, 1 symbols, 0 definite references); `//replacement/settings_storage:custom-settings-published-image` (Publication, 8 symbols, 0 definite references) |
+
+## settings_table
+
+The generated table of 0.1's settings: property ids, stored codes and defaults. It holds stock's codes as data and presents no stock shape.
+
+Classification: `module`. [Declarations](settings_table/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
 
 ## shot_sequence
 
@@ -1304,14 +1399,13 @@ Classification: `linked`. [Declarations](time_services/shims.json).
 
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Published time entries in `time_services/src/stock.rs` | stock-ABI export | retained callers and callback words entering the entries in `stock-interface.json` | partly | no retained branch, table word or executed computed reference enters the published stock entries | required | unestablished | `//replacement/time_services:image` (Export, 22 symbols, 0 definite references); `//replacement/time_services:image` (Export, 7 symbols, 0 definite references) |
-| Handle allocation in `time_services/src/stock.rs` | trampoline into retained stock | allocator 0x65722c, resolver 0x657384 and release 0x65744c | no | the peripherals owner supplies typed handle allocation to the linked image | required | unestablished | `//replacement/time_services:image` (RetainedEntry, 1 symbols, 3 definite references); `//replacement/time_services:image` (Import, 3 symbols, 0 definite references) |
-| Device timer programming in `time_services/src/stock.rs` | trampoline into retained stock | acquire 0x655b28, configure 0x655ccc, stop 0x655fe8 and release 0x655c24 | no | device timer programming is owned in the linked image | required | unestablished | `//replacement/time_services:image` (RetainedEntry, 1 symbols, 4 definite references) |
-| Interrupt backend in `time_services/src/stock.rs` | trampoline into retained stock | interrupt configure 0x723870 and detach 0x7239a0 | no | the kernel crate exposes the owned interrupt backend in the linked image | required | unestablished | `//replacement/time_services:image` (RetainedEntry, 1 symbols, 2 definite references) |
-| Diagnostic and callback words in `time_services/src/stock.rs` | trampoline into retained stock | diagnostic 0x726c74 and callbacks supplied by retained consumers | partly | every supplying consumer and the diagnostic service are owned in the linked image | required | unestablished | `//replacement/time_services:image` (RetainedEntry, 1 symbols, 1 definite references) |
-| Stock memory in `time_services/src/stock.rs` | guest-memory layout view | interrupt handles and sources 0x940e9c, delay and timer descriptors 0x95dc08 and 0x96bd40, tick count 0x96e97c, timer handle table 0x95aa9c, task arguments 0x89f76c | partly | no retained code reads these words and the retained allocator no longer holds the handle tables | required | unestablished | `//replacement/time_services:image` (Layout, 1 symbols, 0 definite references); `//replacement/time_services:image` (Layout, 1 symbols, 0 definite references) |
-| Definite retained references in the current linked instruction and relocation metadata | retained stock seam in assembly | retained code and guest address contracts reached by the composed image | partly | all declared retained targets have owned typed replacements and both sides are compared in the same image | required | unestablished | `//replacement/time_services:image` (RetainedEntry, 0 symbols, 3 definite references) |
-| Global untyped assembly entries and linker publication labels | veneer or carrier at a stock address | retained entry, compiler ABI and image-layout consumers | partly | no consumer requires these published ABI or layout labels and both sides have stock comparisons in the same image | required | unestablished | `//replacement/time_services:image` (Publication, 4 symbols, 0 definite references) |
+| Published time entries in `time_services/src/stock.rs` | stock-ABI export | retained callers and callback words entering the entries in `stock-interface.json` | partly | no retained branch, table word or executed computed reference enters the published stock entries | required | unestablished | `//replacement/time_services:in-place-image` (Export, 19 symbols, 0 definite references); `//replacement/time_services:in-place-image` (Export, 19 symbols, 0 definite references) |
+| Handle allocation in `time_services/src/stock.rs` | trampoline into retained stock | allocator 0x65722c, resolver 0x657384 and release 0x65744c | no | the peripherals owner supplies typed handle allocation to the linked image | required | unestablished | `//replacement/time_services:in-place-image` (RetainedEntry, 1 symbols, 3 definite references); `//replacement/time_services:in-place-image` (Import, 3 symbols, 0 definite references) |
+| Device timer programming in `time_services/src/stock.rs` | trampoline into retained stock | acquire 0x655b28, configure 0x655ccc, stop 0x655fe8 and release 0x655c24 | no | device timer programming is owned in the linked image | required | unestablished | `//replacement/time_services:in-place-image` (RetainedEntry, 1 symbols, 4 definite references) |
+| Interrupt backend in `time_services/src/stock.rs` | trampoline into retained stock | interrupt configure 0x723870 and detach 0x7239a0 | no | the kernel crate exposes the owned interrupt backend in the linked image | required | unestablished | `//replacement/time_services:in-place-image` (RetainedEntry, 1 symbols, 2 definite references) |
+| Diagnostic and callback words in `time_services/src/stock.rs` | trampoline into retained stock | diagnostic 0x726c74 and callbacks supplied by retained consumers | partly | every supplying consumer and the diagnostic service are owned in the linked image | required | unestablished | `//replacement/time_services:in-place-image` (RetainedEntry, 1 symbols, 1 definite references) |
+| Stock memory in `time_services/src/stock.rs` | guest-memory layout view | interrupt handles and sources 0x940e9c, delay and timer descriptors 0x95dc08 and 0x96bd40, tick count 0x96e97c, timer handle table 0x95aa9c, task arguments 0x89f76c | partly | no retained code reads these words and the retained allocator no longer holds the handle tables | required | unestablished | `//replacement/time_services:in-place-image` (Layout, 1 symbols, 0 definite references) |
+| Definite retained references in the current linked instruction and relocation metadata | retained stock seam in assembly | retained code and guest address contracts reached by the composed image | partly | all declared retained targets have owned typed replacements and both sides are compared in the same image | required | unestablished | `//replacement/time_services:in-place-image` (RetainedEntry, 0 symbols, 13 definite references) |
 
 ## trace
 
@@ -1324,6 +1418,78 @@ Classification: `module`. [Declarations](trace/shims.json).
 | `XM1_TRACE` and the `xm1_trace_record`, `xm1_trace_count`, `xm1_trace_panic`, `xm1_trace_storage_untrusted` and `xm1_trace_exception` exports | C-ABI bridge between two owned units | the C1 hooks in the -c1 builds of the owned units (the saclac bank, record_store, settings_storage, persistence_guard and the twins `replacement/toolchain/c1.bzl` builds) | yes | the hooks call the trace crate directly in one Rust link, with no C-ABI names | required | unestablished | reference-only: The exports are defined only in the -c1 bank variants, which have no image rows in the shim manifest. |
 | the exception hook installed in both loaders' hook words (core 0 at 0x4004f114, loader A; core 1 at 0x400df0d4, loader B), chaining to the stock hook found there | callback registry for guest words | the loaders' exception dispatchers and stock `cpu_exception_report` | partly | an owned exception path records the exception without a hook word | required | unestablished | reference-only: `EXCEPTION_HOOKS` (`src/target.rs`); `install_exception_hooks` stores `xm1_trace_exception_hook` there as the loaders' setters do. |
 | stock layout the recorder reads: the loaders' exception nesting words (0x400545a4, 0x400e4564), the handler stack window [0x70001000, 0x70002000) with its saved-SP word 0x70001ffc, each core's ATCM [0x70000000, 0x70002000), and the bit-30 non-cacheable alias of MPU region 1 | guest-memory layout view | the loaders' vector bodies and the boot records' MPU and stack programming | no | the owned kernel provides the exception context and the stacks | required | unestablished | reference-only: `NESTING`, `ATCM` (`src/target.rs`) and `HANDLER_STACK_*`/`HANDLER_PAINT_END` (`src/lib.rs`); the alias rests on E-XM1-MPU-BOOT-RECORD-150 and E-XM1-MPU-CORE1-REGION1-150. |
+
+## ui_commit
+
+Decides which of the display's two buffers is drawn, when it is shown and when the old one is free. Portable; the display, the frame lock and the frame interrupt come in through a trait.
+
+Classification: `module`. [Declarations](ui_commit/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
+## ui_control
+
+The owned interface's screen changes: which screen is up and what a key, a dial or the shutter button does there. It presents no stock shape and names no stock address.
+
+Classification: `module`. [Declarations](ui_control/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
+## ui_drawing
+
+Shapes, text and partial repaint of the owned interface. It presents no stock shape and names no stock address.
+
+Classification: `module`. [Declarations](ui_drawing/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
+## ui_interface
+
+The owned interface in P, S, A and M, hooked into stock's frame step `0x6d7920`, the interface task's receive at `0x11090bc` and the owned application task's receive at `0xc23214`. Staged for the emulator only: the stager refuses its image as a parent.
+
+Classification: `module`. [Declarations](ui_interface/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
+## ui_measure
+
+Task 49, created in place of stock's call at `0xef8d4c`, which it then makes. It times a frame's worth of uncached stores in its own strip and the display's frame period, once, leaves both for the USB read and ends.
+
+Classification: `module`. [Declarations](ui_measure/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
+## ui_panel
+
+The camera's side of `ui_commit`: stock's frame lock, front byte, display hand-off and commit callbacks, the driver's register, and the answer to stock's frame requests while the owned screens are up.
+
+Classification: `module`. [Declarations](ui_panel/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
+## ui_screens
+
+State and layout of the owned interface's screens. It reads stock's stored setting codes and presents no stock shape.
+
+Classification: `module`. [Declarations](ui_screens/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+
+## ui_session
+
+The owned interface between its input, its screens and the display: when it takes the display from stock, what it shows and what it asks of stock's application task. It presents no stock shape and names no stock address.
+
+Classification: `module`. [Declarations](ui_session/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
 
 ## validator
 
@@ -1348,4 +1514,20 @@ Classification: `linked`. [Declarations](vendor_protocol/shims.json).
 | `vendor_session_initialize`, `vendor_session_control`, `vendor_session_context_size`, `vendor_session_context_alignment`, `xm1_vendor_usb_task`, `xm1_vendor_usb_interrupt` exports | stock-ABI export | stock USB/session callers | no | every USB/session caller is owned or migrated | required | unestablished | reference-only: USB task and interrupt exports remain component declarations without an existing produced production ELF.; `//replacement/vendor_protocol:session-native` (RetainedEntry, 1 symbols, 0 definite references) |
 | `xm1_wireless_driver_task`, `xm1_wireless_supplicant_task` retained services | trampoline into retained stock | stock wireless driver and supplicant tasks | no | the wireless subsystem is owned | required | unestablished | reference-only: The registered mechanism belongs to the component/runtime composition, not the bounded session-native ELF. No produced production ELF establishes this boundary. `xm1_wireless_driver_task`, `xm1_wireless_supplicant_task` retained services |
 | filesystem and media-task ABI views (`filesystem_*`, `media_parser`, `metadata_*`) | guest-memory layout view | retained stock filesystem, media and metadata services | no | the owned file service and filesystem are qualified | required | unestablished | reference-only: The registered mechanism belongs to the component/runtime composition, not the bounded session-native ELF. No produced production ELF establishes this boundary. filesystem and media-task ABI views (`filesystem_*`, `media_parser`, `metadata_*`) |
+
+## witness
+
+The lamp witness: core 0's tick leaf, the fault blink W2, the core gate and the shared owned panic.
+
+Classification: `linked`. [Declarations](witness/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Tick hook: the line-32 callback's `pop {r11, pc}` at `0x40b58` becomes `b xm1_witness_tick_a`; its domain-B twin `0xd0b58` stays stock, so `xm1_witness_tick_b` is not entered | veneer or carrier at a stock address | the stock line-32 tick callback (`0x40b24`, core index from `0x427b8` in r0) | no | the tick callback is owned and calls the leaf, or the witness is retired | required | unestablished | `//replacement/witness:witness-check` (Publication, 6 symbols, 0 definite references); reference-only: `cold-witness` writes the `0x40b58` branch over its stock word and requires `0xd0b58` to stay stock. |
+| Fault hook: the exception dispatchers' `bl` to the log routine, `0x40cf4` to the core gate at `0x4b448` and on core 0 to `xm1_witness_fault_a`, `0xd0cf4` to `b .` | veneer or carrier at a stock address | the stock exception dispatchers `0x40cac` and `0xd0cac`; nothing returns to `0x40cf8` or `0xd0cf8` | no | both exception dispatchers are owned, or the witness is retired | required | unestablished | `//replacement/witness:witness-check` (Publication, 3 symbols, 0 definite references); reference-only: `coreGateWords`: 13 words in K2's retired fill `[0x4b448,0x4b47c)`. Core 1 reads the frame at r4, writes the class and frame to domain B's stock record `[0x400df0d8,0x400df11c)` and stops. |
+| Stack-guard thunk: `cpu_stack_guard_tick`'s `b .` at `0x69cc3c` becomes a branch to a six-word thunk at `0x4b41c` | veneer or carrier at a stock address | stock `cpu_stack_guard_tick` (`0x69cc18`) after a failed check | no | the stack-guard check is owned | required | unestablished | `//replacement/witness:witness-check` (Publication, 1 symbols, 0 definite references); reference-only: `stackGuardThunkWords`: six words in K2's retired fill `[0x4b41c,0x4b434)` that read the failing task id at `0x828094` and raise the owned panic as unit `0x10`. |
+| Owned panic: `svc #0x57544e` in `panic/lib.rs`, raised by the leaf's test terminal and by every unit that links `xm1_witness_panic` | retained stock seam in assembly | the stock SVC vectors (`0x401b4`, `0xd01b4`), which enter the exception dispatchers as class 2 for any nonzero immediate | no | the SVC vectors are owned | required | unestablished | `//replacement/witness:witness-check` (Publication, 1 symbols, 0 definite references) |
+| Stock state read by absolute address (`src/bus.rs`, `src/forms/k.rs`) | guest-memory layout view | the stock kernel cells, task tables, exception records, IRQ frame and startup-gate words | partly | each word is read from an owned structure | required | unestablished | `//replacement/witness:witness-check` (Layout, 2 symbols, 0 definite references); `//replacement/witness:witness-check` (Layout, 2 symbols, 0 definite references) |
+| Devices shared with stock: the lamp port `0xfff893c0`, written (`src/bus.rs`, `src/fault.rs`); the tick timer's count `0xfff91000` and reload `0xfff91004`, read; the levels and functions of GPIO ports 1, 2, 3 and 7, written before core 0 parks (`idle-park.S`) | guest-memory layout view | stock's GPIO15 writers (`0x6a486c`, `0x6a48c4`), the stock tick timer (`0x40bb4..0x40c44`) and stock's drivers of the shutter motors, curtain outputs, charger, flash trigger, lens supply and cleaning drive | no | the lamp, the tick timer and those outputs have owned drivers | required | unestablished | `//replacement/witness:witness-check` (Layout, 2 symbols, 0 definite references); `//replacement/witness:idle-park` (Publication, 3 symbols, 0 definite references); `//replacement/witness:idle-park` (Import, 2 symbols, 0 definite references) |
+| Runtime-helper check hooks: the idle tasks' first word at `0x69cbf0` becomes a branch to `xm1_check_idle`, and the owned media task's branch at `0x71fe7c` goes to `xm1_check_media` first | veneer or carrier at a stock address | the stock idle tasks, resumed at `0x69cbf4`, and the owned media task at `0xae0000` | partly | the idle tasks are owned, or the check is retired | required | unestablished | `//replacement/witness:witness-check` (Publication, 7 symbols, 0 definite references); `//replacement/witness:witness-check` (Import, 3 symbols, 0 definite references) |
 
