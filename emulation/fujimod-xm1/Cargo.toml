@@ -126,6 +126,10 @@ name = "fujimod-xm1-serial-replay"
 path = "src/serial_replay.rs"
 
 [[bin]]
+name = "fujimod-xm1-time-oracle"
+path = "src/time_oracle.rs"
+
+[[bin]]
 name = "fujimod-xm1-preservation-control"
 path = "src/preservation_control.rs"
 

@@ -1,7 +1,12 @@
 extern crate std;
 use super::*;
 use std::vec::Vec;
-use core::cell::Cell;
+use core::{cell::Cell, num::NonZeroU32};
+
+impl CallbackWord for u8 {
+    fn word(self) -> NonZeroU32 { NonZeroU32::new(u32::from(self)).unwrap() }
+    fn from_word(word: NonZeroU32) -> Self { word.get() as u8 }
+}
 
 #[derive(Default)]
 struct Ports { calls: Vec<u8>, released: Vec<u8>, resolved: Vec<HandleWord>, live: [bool; 32], allocation_error: Option<Error> }
@@ -96,7 +101,7 @@ fn running_delay_timer_adds_one_tick_for_nonzero_periods() {
 
 #[test]
 fn periodic_callback_can_cancel_itself() {
-    struct Reentrant<'a> { timers: &'a Timers<u8>, ports: Ports, handle: Option<TimerHandle> }
+    struct Reentrant<'a> { timers: &'a Timers, ports: Ports, handle: Option<TimerHandle> }
     impl TimerPorts<u8> for Reentrant<'_> {
         fn allocate(&mut self, slot: SlotIndex) -> Result<TimerHandle, Error> { self.ports.allocate(slot) }
         fn resolve(&mut self, handle: HandleWord) -> Result<SlotIndex, Error> { self.ports.resolve(handle) }
@@ -177,7 +182,7 @@ fn unsupported_delay_message_faults_without_delivering_tick() {
 
 #[test]
 fn failed_handle_allocations_keep_their_slots_through_shutdown() {
-    let timers = Timers::<u8>::new();
+    let timers = Timers::new();
     timers.initialize().unwrap();
     let mut ports = Ports { allocation_error: Some(Error::Backend(-255)), ..Ports::default() };
     for _ in 0..31 { assert_eq!(timers.start(Milliseconds(1), Repeat::Once, None, &mut ports), Err(Error::Backend(-255))); }
@@ -193,7 +198,7 @@ fn failed_handle_allocations_keep_their_slots_through_shutdown() {
 
 #[test]
 fn a_zero_or_stale_word_still_reaches_the_resolver() {
-    let timers = Timers::<u8>::new();
+    let timers = Timers::new();
     timers.initialize().unwrap();
     let mut ports = Ports::default();
     timers.cancel(HandleWord(0), &mut ports);
@@ -246,24 +251,24 @@ fn failed_delay_creation_is_retained_but_zero_is_retried() {
     use driver::{DelayWaitError, DelayWaiter};
     use xm1_kernel::{fake::Fake, Kernel, Semaphore, Status, TaskId};
     let kernel = Kernel::new(Fake::with_task(TaskId::new(6).unwrap()).creation_responses([Status(-255), Status(7)]));
-    let mut cx = kernel.task().unwrap();
+    let cx = kernel.task().unwrap();
     let waiter = DelayWaiter::new();
     let timers = Timers::new();
     timers.initialize().unwrap();
     let mut ports = Ports::default();
-    assert!(matches!(waiter.wait(&mut cx, || timers.start(Milliseconds(0), Repeat::Once, Some(42), &mut ports).map(|_| ())), Err(DelayWaitError::Creation(_))));
+    assert!(matches!(waiter.wait(&cx, || timers.start(Milliseconds(0), Repeat::Once, Some(42), &mut ports).map(|_| ())), Err(DelayWaitError::Creation(_))));
     timers.tick(&mut ports);
     assert_eq!(ports.calls, []);
-    assert_eq!(waiter.wait(&mut cx, || timers.start(Milliseconds(0), Repeat::Once, Some(42), &mut ports).map(|_| ())), Err(DelayWaitError::Wait(xm1_kernel::Error::InvalidId)));
+    assert_eq!(waiter.wait(&cx, || timers.start(Milliseconds(0), Repeat::Once, Some(42), &mut ports).map(|_| ())), Err(DelayWaitError::Wait(xm1_kernel::Error::InvalidId)));
     timers.tick(&mut ports);
     assert_eq!(ports.calls, [42]);
     assert_eq!(Semaphore::create_binary(&cx).unwrap().handle().id().get(), 7);
 
     let kernel = Kernel::new(Fake::with_task(TaskId::new(6).unwrap()).creation_responses([Status(0), Status(7)]));
-    let mut cx = kernel.task().unwrap();
+    let cx = kernel.task().unwrap();
     let waiter = DelayWaiter::new();
-    assert!(matches!(waiter.wait(&mut cx, || Ok::<(), ()>(())), Err(DelayWaitError::Creation(_))));
-    assert_eq!(waiter.wait(&mut cx, || Ok::<(), ()>(())), Ok(()));
+    assert!(matches!(waiter.wait(&cx, || Ok::<(), ()>(())), Err(DelayWaitError::Creation(_))));
+    assert_eq!(waiter.wait(&cx, || Ok::<(), ()>(())), Ok(()));
 }
 
 #[test]
@@ -271,8 +276,8 @@ fn delay_reenables_dispatch_after_a_failed_disable() {
     use driver::DelayWaiter;
     use xm1_kernel::{fake::Fake, Error as KernelError, Kernel, TaskId};
     let kernel = Kernel::new(Fake::with_task(TaskId::new(6).unwrap()).initially_dispatch_disabled().fail_dispatch_disable_once(KernelError::Context));
-    let mut cx = kernel.task().unwrap();
-    assert_eq!(DelayWaiter::new().wait(&mut cx, || Ok::<(), ()>(())), Ok(()));
+    let cx = kernel.task().unwrap();
+    assert_eq!(DelayWaiter::new().wait(&cx, || Ok::<(), ()>(())), Ok(()));
 }
 
 #[test]
@@ -280,8 +285,8 @@ fn failed_delay_schedule_still_reenables_dispatch() {
     use driver::{DelayWaitError, DelayWaiter};
     use xm1_kernel::{fake::Fake, Error as KernelError, Kernel, Semaphore, SemaphoreId, TaskId, Timeout};
     let kernel = Kernel::new(Fake::with_task(TaskId::new(6).unwrap()).initially_dispatch_disabled().fail_dispatch_disable_once(KernelError::Context));
-    let mut cx = kernel.task().unwrap();
-    assert_eq!(DelayWaiter::new().wait(&mut cx, || Err(KernelError::Busy)), Err(DelayWaitError::Schedule(KernelError::Busy)));
+    let cx = kernel.task().unwrap();
+    assert_eq!(DelayWaiter::new().wait(&cx, || Err(KernelError::Busy)), Err(DelayWaitError::Schedule(KernelError::Busy)));
     assert_eq!(Semaphore::stock(SemaphoreId::new(7).unwrap()).wait(&cx, Timeout::Forever), Ok(()));
 }
 
