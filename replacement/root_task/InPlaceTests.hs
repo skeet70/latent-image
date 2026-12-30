@@ -5,7 +5,7 @@ import Control.Monad (unless)
 import Data.Bits (shiftR)
 import qualified Data.ByteString as B
 import Data.Either (isLeft)
-import Data.List (sort)
+import Data.List (isInfixOf, sort)
 import Data.Word (Word32)
 import Replacement.RootTask.InPlace
 import Replacement.RootTask.NandGuards (Change (..))
@@ -17,8 +17,9 @@ check name ok = unless ok (ioError (userError name))
 code :: [Word32] -> B.ByteString
 code = B.pack . concatMap (\w -> [fromIntegral (w `shiftR` s) | s <- [0, 8, 16, 24]])
 
-nop, yield, load, ret, self, back1, back2, selfNe, forward :: Word32
+nop, panicSvc, yield, load, ret, self, back1, back2, selfNe, forward :: Word32
 nop = 0xe320f000
+panicSvc = 0xef57544e
 yield = 0xe320f001
 load = 0xe5930000
 ret = 0xe12fff1e
@@ -31,9 +32,30 @@ forward = 0xea000000
 linkSpins :: FilePath -> IO [Word32]
 linkSpins path = do
   bytes <- B.readFile path
-  elf <- either fail pure (E.parseElf bytes)
+  elf <- parsed path
   pure (sort (concat [ spins (E.sectionAddress s) (B.take (fromIntegral (E.sectionSize s)) (B.drop (fromIntegral (E.sectionOffset s)) bytes))
     | s <- E.elfSections elf, E.sectionAllocated s, E.sectionExecutable s, E.sectionSize s > 0 ]))
+
+parsed :: FilePath -> IO E.Elf
+parsed path = B.readFile path >>= either fail pure . E.parseElf
+
+inside :: Word32 -> Bool
+inside at = any (\(low, high) -> low <= at && at < high) settingsExtents
+
+-- | The link lies inside the stock extents, and it spins only in the two functions the stage turns into numbered stops.
+settingsLink :: FilePath -> IO ()
+settingsLink path = do
+  elf <- parsed path
+  let sections = [s | s <- E.elfSections elf, E.sectionAllocated s, E.sectionSize s > 0]
+      stopped at = or [ any (`isInfixOf` E.symbolName symbol) ["rust_begin_unwind", "contract_violation"]
+        | symbol <- E.elfSymbols elf, E.symbolValue symbol <= at, at < E.symbolValue symbol + E.symbolSize symbol ]
+  check (path ++ " leaves the settings extents") (and [inside (E.sectionAddress s) && inside (E.sectionAddress s + E.sectionSize s - 1) | s <- sections])
+  found <- linkSpins path
+  check (path ++ " spins outside its panic and contract stops: " ++ show found) (all stopped found)
+
+-- | Where stock's callers enter the record store.
+recordEntries :: [Word32]
+recordEntries = [0x6ac2b4, 0x6ac328, 0x6ac478, 0x6ac4c8, 0x6ac7d4, 0x6ac984, 0x6acab8, 0x6acda0, 0x6ae0fc]
 
 main :: IO ()
 main = do
@@ -60,6 +82,22 @@ main = do
     (stopped == Right (code [0xe3a01007, 0xe3a00003, 0xef57544e, back1, 0xeaffffff, 0xe3a010ed, 0xe3a00003, 0xef57544e]))
   check "another spin is refused" (isLeft (serviceStops 20 (code [load, nop, yield, back1]) 12))
 
+  let unit = Unit {unitCode = [(0x61c408, 0x61c418)], unitState = [(0x900000, 0x900010)], unitEntries = [0x61c408]}
+      image4 = code [9, 9, 1, 2, 3, 4, 9]
+      section kind flags at offset size = E.Section "s" kind flags at offset size
+      linked sections = E.Elf 0 sections [] [] (code [ret, load, panicSvc, self])
+      text at size = section 1 6 at 0 size
+      ownedOf elf' = concatMap (\(Placed _ _ bytes) -> [bytes]) <$> unitPlaced unit image4 elf'
+  check "a link is placed with traps where it leaves words" (ownedOf (linked [text 0x61c408 8, section 8 3 0x900000 0 16]) == Right [code [ret, load, 0xe7f0def0, 0xe7f0def0]])
+  check "a section past the unit's code is refused" (isLeft (ownedOf (linked [text 0x61c40c 16])))
+  check "state outside the retired RAM is refused" (isLeft (ownedOf (linked [text 0x61c408 8, section 8 3 0x900008 0 16])))
+  check "state with initial values is refused" (isLeft (ownedOf (linked [text 0x61c408 8, section 1 3 0x900000 0 16])))
+  check "a link without an entry is refused" (isLeft (ownedOf (linked [text 0x61c40c 8])))
+  check "a branch to itself behind the shared panic's svc is placed" (placeOver [Placed 8 stock (code [1, 2, panicSvc, self])] boot == Right [Change 16 3 panicSvc, Change 20 4 self])
+  let receipts = [("c", "b", False), ("b", "a", True), ("x", "w", False)]
+  check "a marked image is found through its descendants' receipts" (map (stagedFrom receipts) ["c", "b", "a", "x"] == [True, True, False, False])
+  check "receipts in a ring end" (not (stagedFrom [("a", "b", False), ("b", "a", False)] "a"))
+
   getArgs >>= \units -> case units of
     [numbering, playback, property, record, card] -> do
       placed <- concat <$> mapM linkSpins [numbering, playback, card]
@@ -72,6 +110,7 @@ main = do
         , not (any (\(low, high) -> low < at + 4 && at < high) occupied) ])
       check "every extent of the sector read holds code" (and
         [any (\(low, _) -> placedStart s == low) occupied | s <- spans])
-      settings <- concat <$> mapM linkSpins [property, record]
-      check ("the settings links spin elsewhere: " ++ show settings) (settings == settingsSpins)
+      mapM_ settingsLink [property, record]
+      records <- parsed record
+      check "the record store does not branch into itself at each stock entry" (and [maybe False inside (E.wordAt records at >>= E.directBranchTarget at) | at <- recordEntries])
     _ -> fail "usage: in-place-tests NUMBERING PLAYBACK PROPERTY RECORD_STORE CARD_READ"

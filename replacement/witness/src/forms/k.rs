@@ -44,7 +44,7 @@ const WORDS: [StreamWord; 28] = [
     TASK_B,
     &[Field::word(GUARD.last)],
     &[Field::word(GUARD.entry)],
-    &[Field::half(GUARD.backup_requests, 0), Field::byte(GUARD.start_status, 16)],
+    &[Field::half(GUARD.backup_requests, 0), Field::byte(GUARD.start_status, 16), Field::byte(CARD_READS + 3, 24)],
     // Queue links of tasks 73 and 34.
     &[Field::word(task(73))],
     &[Field::word(task(34))],
@@ -62,6 +62,9 @@ const WORDS: [StreamWord; 28] = [
     &[Field::word(CORE0 + core0::STORES)],
     &[Field::word(CORE0 + core0::DIAGNOSTIC_STREAM), Field::byte(CORE0 + core0::TRIGGER, 0)],
 ];
+
+/// The owned sector read's incident word.
+pub(crate) const CARD_READS: u32 = display_progress::ALIAS | (display_progress::BASE + display_progress::CARD_READS);
 
 const GUARD: GuardWords = GuardWords {
     last: guard_progress::ALIAS | (guard_progress::BASE + guard_progress::LAST),

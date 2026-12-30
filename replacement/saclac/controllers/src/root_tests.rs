@@ -49,6 +49,7 @@ impl Effects for Peers {
 
 impl Port for Peers {
     fn startup(&mut self) -> Startup { self.startup }
+    fn startup_used(&mut self) { self.startup = Startup::Normal; }
     fn initialize_contexts(&mut self) { self.events.push(Event::Initialize); }
     fn context(&mut self, context: Context, allocation: Allocation, _: Input<'_>) -> RecordHandle {
         self.events.push(Event::Context(context, allocation)); handle(context)
@@ -368,6 +369,7 @@ mod consumers {
     impl Effects for Composition { fn emit(&mut self, _: Request) {} }
     impl Port for Composition {
         fn startup(&mut self) -> Startup { self.startup }
+    fn startup_used(&mut self) { self.startup = Startup::Normal; }
         fn initialize_contexts(&mut self) {}
         fn context(&mut self, context: Context, _: Allocation, input: Input<'_>) -> RecordHandle {
             if context == Context::Root {

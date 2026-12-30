@@ -19,7 +19,13 @@ pub fn halt(sender: u32) -> ! {
     stop(sender)
 }
 
-#[cfg(target_arch = "arm")]
+#[cfg(all(target_arch = "arm", xm1_root_placed))]
+fn stop(_: u32) -> ! {
+    extern "C" { fn xm1_root_halt(line: u32) -> !; }
+    unsafe { xm1_root_halt(line!()) }
+}
+
+#[cfg(all(target_arch = "arm", not(xm1_root_placed)))]
 fn stop(_: u32) -> ! {
     unsafe { core::arch::asm!("cpsid if", "2: b 2b", options(noreturn, nostack)) }
 }

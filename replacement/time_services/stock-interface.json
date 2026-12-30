@@ -249,13 +249,6 @@
       "register": 3
     },
     {
-      "address": "0x69bf34",
-      "symbol": "xm1_time_owned_expiry_callback",
-      "label": "expiry",
-      "register": 3,
-      "owned_only": true
-    },
-    {
       "address": "0x69c278",
       "symbol": "xm1_time_delay_callback",
       "label": "delay-message",

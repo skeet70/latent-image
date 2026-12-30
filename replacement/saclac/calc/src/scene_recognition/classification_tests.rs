@@ -1,7 +1,7 @@
 use xm1_saclac_interface::CalcSubOperation;
 
 use super::fakes::{ClassificationEvent, ClassificationPeer, CLASSIFICATION_COMPLETE, CLASSIFICATION_FRAME};
-use super::SceneRecognition;
+use super::{mark_adjustments_changed, SceneRecognition};
 use crate::exposure::fakes::World;
 
 fn words(bytes: &[u8; 48]) -> [u32; 12] {
@@ -15,10 +15,10 @@ fn posted(peer: &ClassificationPeer, index: usize) -> [u32; 12] {
 
 #[test]
 fn classification_enables_the_peer_then_posts_all_twelve_words() {
-    let mut state = SceneRecognition::new();
-    state.mark_adjustments_changed();
+    let mut world = World::default();
+    mark_adjustments_changed(&mut world);
     let mut peer = ClassificationPeer::default();
-    state.request_classification(&mut peer, CLASSIFICATION_FRAME, [16, 9], 3, CLASSIFICATION_COMPLETE).unwrap();
+    SceneRecognition::request_classification(&mut peer, &mut world, CLASSIFICATION_FRAME, [16, 9], 3, CLASSIFICATION_COMPLETE).unwrap();
     let expected: [u32; 12] = [
         0x0170_1234, 0x0171_5678, 2, 2, 0x4172_9abc, 0x0173_1358, 0x0174_2468, 1, 7, 0x4175_abcd, 1, 0x0102_df28,
     ];
@@ -38,9 +38,8 @@ fn classification_maps_recognised_and_unrecognised_caller_modes() {
         ([2, 3], u32::MAX, 0, 0),
         ([u16::MAX, u16::MAX], 0x1_0002, 0, 0),
     ] {
-        let mut state = SceneRecognition::new();
         let mut peer = ClassificationPeer::default();
-        state.request_classification(&mut peer, CLASSIFICATION_FRAME, aspect, orientation, CLASSIFICATION_COMPLETE).unwrap();
+        SceneRecognition::request_classification(&mut peer, &mut World::default(), CLASSIFICATION_FRAME, aspect, orientation, CLASSIFICATION_COMPLETE).unwrap();
         let posted = posted(&peer, 0);
         assert_eq!((posted[2], posted[3]), (aspect_code, orientation_code), "{aspect:?}, {orientation}");
     }
@@ -55,8 +54,8 @@ fn reset_and_changed_marks_reach_one_post_even_when_the_peer_refuses() {
         let expected_result = if refuse { Err(()) } else { Ok(()) };
         for (index, mark) in [0, 1, 0, 1, 0].into_iter().enumerate() {
             if index == 1 { state.reset(&mut world); }
-            if index == 3 { state.mark_adjustments_changed(); }
-            assert_eq!(state.request_classification(&mut peer, CLASSIFICATION_FRAME, [3, 2], 1, CLASSIFICATION_COMPLETE), expected_result);
+            if index == 3 { mark_adjustments_changed(&mut world); }
+            assert_eq!(SceneRecognition::request_classification(&mut peer, &mut world, CLASSIFICATION_FRAME, [3, 2], 1, CLASSIFICATION_COMPLETE), expected_result);
             assert_eq!(posted(&peer, index)[10], mark);
         }
     }
@@ -64,10 +63,9 @@ fn reset_and_changed_marks_reach_one_post_even_when_the_peer_refuses() {
 
 #[test]
 fn classification_preserves_the_receivers_averaging_selector_word() {
-    let mut state = SceneRecognition::new();
     let mut peer = ClassificationPeer::default();
     let mut frame = CLASSIFICATION_FRAME;
     frame.average_levels = u32::MAX;
-    state.request_classification(&mut peer, frame, [3, 2], 1, CLASSIFICATION_COMPLETE).unwrap();
+    SceneRecognition::request_classification(&mut peer, &mut World::default(), frame, [3, 2], 1, CLASSIFICATION_COMPLETE).unwrap();
     assert_eq!(posted(&peer, 0)[7], u32::MAX);
 }

@@ -2,6 +2,8 @@
     .arm
 
     .equ TICK_MS, 10
+    @ The messages waiting in Task 43's queue, which holds 48 (`xm1_rtos_layout`: domain A's queue 43).
+    .equ QUEUE_43_COUNT, 0x4005a560
 
 @ Each stock entry holds one branch to an A32 bridge in the image; the bridge's `ldr pc` enters the owned body in its
 @ own instruction set. `xm1_root_create_task_bridge` is the target of the patched `bl` at 0xef8d1c.
@@ -60,7 +62,10 @@ xm1_saclac_driver_bridge:
     mov r0, #TICK_MS
     bl xm1_stock_sleep
     b 1b
-3:  mov r0, #2
+3:  ldr r5, =QUEUE_43_COUNT
+    ldr r0, [r5]
+    str r0, [r4, #0x28]
+    mov r0, #2
     str r0, [r4, #4]
     pop {r0, r4, r5, lr}
     ldr pc, =xm1_saclac_driver
@@ -68,6 +73,25 @@ xm1_saclac_driver_bridge:
     .size xm1_saclac_driver_bridge, . - xm1_saclac_driver_bridge
 
     bridge xm1_root_create_task, xm1_saclac_create_task
+
+@ `xm1_stock_sleep` for Thumb callers: r0 = milliseconds; the status in r0.
+    .section .text.xm1_root_sleep,"ax",%progbits
+    .global xm1_root_sleep
+    .type xm1_root_sleep,%function
+    .p2align 2
+xm1_root_sleep:
+    b xm1_stock_sleep
+    .size xm1_root_sleep, . - xm1_root_sleep
+
+@ r0 = `xm1_witness_panic::Unit`, r1 = line: the shared panic's `svc`, for Thumb callers. The stage checks the word.
+    .section .text.xm1_root_fatal,"ax",%progbits
+    .global xm1_root_fatal
+    .type xm1_root_fatal,%function
+    .p2align 2
+xm1_root_fatal:
+    svc #0x57544e
+1:  b 1b
+    .size xm1_root_fatal, . - xm1_root_fatal
 
 @ Entries outside this link. The function type makes the linker switch instruction sets on a Thumb caller's branch; a
 @ linker-script symbol has none.

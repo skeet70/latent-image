@@ -1,0 +1,3 @@
+from	to	kind	ruling	reason
+0x96bd20	0x96bd27	B	read in place	the kernel interface roots
+0xa0fc44	0xa101e3	A C	maintained	the storage records, 12 bytes a task; release clears the third word under stock's lock word

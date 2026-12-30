@@ -244,7 +244,8 @@ pub mod status {
 /// Word 0 of a fault frame. `MARKER` is set in every code word and clear in every status word, whose lamp code is
 /// at most 7.
 pub mod code {
-    /// The running task's id in its domain's table, 0 when the running word names no task.
+    /// The running task's id in its domain's table, at most 120, or 0 when the running word names no task. A bounded
+    /// wait's tag takes all eight bits.
     pub const TASK_MASK: u32 = 0xff;
     pub const CLASS_SHIFT: u32 = 8;
     pub const CLASS_MASK: u32 = 0x7;
@@ -254,7 +255,11 @@ pub mod code {
     pub const NESTED: u32 = 1 << 13;
     /// For an owned panic (`fault::code_word`): the unit (r0) and the line (r1, saturated).
     pub const UNIT_SHIFT: u32 = 14;
+    /// The unit's low bits, at `UNIT_SHIFT`; its sixth bit is sent as `UNIT_HIGH`.
     pub const UNIT_MASK: u32 = 0x1f;
+    pub const UNIT_HIGH: u32 = 1 << 7;
+    /// How many unit bits the code word carries, the word at `0xb25ffc`. Banks before it hold 0 there and send five.
+    pub const UNIT_BITS: u32 = 6;
     pub const LINE_SHIFT: u32 = 19;
     pub const LINE_MAX: u32 = 0x1fff;
     /// The bounded wait's frame: `TASK_MASK`'s bits hold the global lock's tag (0 for a scheduler lock), `CORE1` says the

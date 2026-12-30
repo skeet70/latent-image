@@ -41,6 +41,7 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P: ImageProcessor, I: Isp, 
     B: for<'input> FnMut(Branch, Input<'input>, RecordHandle) -> Outcome>
     Port for RootPorts<'_, '_, M, R, E, P, I, T, B> {
     fn startup(&mut self) -> Startup { self.lifecycle().startup() }
+    fn startup_used(&mut self) { self.lifecycle().startup_used(); }
     fn initialize_contexts(&mut self) {
         Lifecycle { services: self.services, geometry: self.geometry, trigger: self.trigger, record: self.record }.initialize_contexts(self.contexts);
     }

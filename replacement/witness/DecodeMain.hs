@@ -64,8 +64,11 @@ main = do
     code f = case frameWords f of
       Decoded w True : rest | frameKind f `elem` [Fault, Nested] ->
         let c = faultCode w
-         in printf " (task %d class %d core %d unit 0x%02x line %d)" (codeTask c) (codeClass c) (codeCore c) (codeUnit c) (codeLine c)
-              ++ concat [saved c pc | Decoded pc True <- take 1 rest]
+            pcs = [pc | Decoded pc True <- take 1 rest]
+            -- The code word's task is the one core 1 ran, which did not panic.
+            core1Task = if null [() | pc <- pcs, Just (RootPanic _) <- [softwareFault c pc]] then "task" else "core 1's task"
+         in printf " (%s %d class %d core %d unit 0x%02x line %d)" core1Task (codeTask c) (codeClass c) (codeCore c) (codeUnit c) (codeLine c)
+              ++ concatMap (saved c) pcs
               ++ maybe "" (\loop -> " held loop 0x" ++ showHex loop "" ++ " if the image's held_loop_table is 0x" ++ showHex heldLoopTable "") (heldLoopAt (codeUnit c) (codeLine c))
       _ -> ""
     saved c pc = case softwareFault c pc of

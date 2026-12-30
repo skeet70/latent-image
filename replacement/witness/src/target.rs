@@ -22,12 +22,10 @@ mod spin_stubs;
 #[path = "check_stubs.rs"]
 mod check_stubs;
 
-#[cfg(all(xm1_witness_form = "k", not(xm1_witness_check)))]
+#[cfg(not(xm1_witness_check))]
 static FORM: &Form = &crate::forms::k::FORM;
 #[cfg(xm1_witness_check)]
 static FORM: &Form = &crate::forms::k::CHECKED;
-#[cfg(xm1_witness_form = "c1")]
-static FORM: &Form = &crate::forms::c1::FORM;
 
 #[cfg(not(xm1_witness_spin))]
 const CORE1_LAMP: bool = cfg!(xm1_witness_core1_lamp);
@@ -40,6 +38,9 @@ const _: () = assert!(
     xm1_witness_panic::Unit::HelperCheck as u32 == crate::page::code::HELPER_CHECK
         && xm1_witness_panic::Unit::ThumbProbe as u32 == crate::page::code::THUMB_PROBE
 );
+
+#[cfg(not(xm1_witness_spin))]
+global_asm!(".pushsection .unit_bits, \"a\", %progbits", ".word {bits}", ".popsection", bits = const crate::page::code::UNIT_BITS);
 
 /// `entry_sp` is sp at `xm1_witness_tick_a`, 0 outside the tick.
 struct Hardware {

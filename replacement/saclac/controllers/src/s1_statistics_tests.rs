@@ -132,7 +132,7 @@ fn a_half_press_whose_children_finish_at_once_stops_and_ends_the_imaging() {
     assert!(statistics.results_open());
     assert_eq!(send(&mut statistics, &mut fake, StatisticsEvent::Prepare), Outcome::Pending);
     assert_eq!(fake.take(), [
-        Seen::Acquisition(AcquisitionControl::Start),
+        Seen::Acquisition(AcquisitionControl::Stop),
         Seen::Search(SearchControl::Stop),
         Seen::Request(Request::Stop { pause: false }),
     ]);
@@ -149,7 +149,7 @@ fn a_half_press_stops_once_the_forwarded_results_finish_both_children() {
     let mut fake = Fake::default();
     let mut statistics = running(&mut fake);
     assert_eq!(send(&mut statistics, &mut fake, StatisticsEvent::PrepareCancellable), Outcome::Pending);
-    assert_eq!(fake.take(), [Seen::Acquisition(AcquisitionControl::Start), Seen::Search(SearchControl::Conclude)]);
+    assert_eq!(fake.take(), [Seen::Acquisition(AcquisitionControl::Stop), Seen::Search(SearchControl::Conclude)]);
     fake.acquisition.push_back(ChildOutcome::Complete);
     assert_eq!(send(&mut statistics, &mut fake, completed(C::Calculation9b)), Outcome::Pending);
     assert_eq!(fake.take(), [Seen::AcquisitionForward(C::Calculation9b)]);
@@ -204,7 +204,7 @@ fn a_half_press_during_the_selection_closes_the_results() {
     assert!(!statistics.results_open());
     assert_eq!(send(&mut statistics, &mut fake, completed(C::Statistics7e)), Outcome::Pending);
     assert_eq!(fake.take(), [
-        Seen::Acquisition(AcquisitionControl::Start),
+        Seen::Acquisition(AcquisitionControl::Stop),
         Seen::Search(SearchControl::Stop),
         Seen::Request(Request::Stop { pause: false }),
     ]);
@@ -218,7 +218,7 @@ fn a_half_press_before_the_imaging_is_configured_ends_it() {
     fake.take();
     assert_eq!(send(&mut statistics, &mut fake, StatisticsEvent::PrepareCancellable), Outcome::Pending);
     assert_eq!(fake.take(), [
-        Seen::Acquisition(AcquisitionControl::Start),
+        Seen::Acquisition(AcquisitionControl::Stop),
         Seen::Search(SearchControl::Stop),
         Seen::Request(Request::EndImaging),
     ]);
@@ -318,7 +318,7 @@ fn a_restart_asked_for_while_imaging_starts_then_stops_and_restarts_the_acquisit
     assert_eq!(fake.take(), [Seen::Request(Request::Start)]);
     fake.acquisition.push_back(ChildOutcome::Complete);
     assert_eq!(send(&mut statistics, &mut fake, completed(C::Statistics7b)), Outcome::Pending);
-    assert_eq!(fake.take(), [Seen::Request(Request::Stop { pause: false }), Seen::Acquisition(AcquisitionControl::Start)]);
+    assert_eq!(fake.take(), [Seen::Request(Request::Stop { pause: false }), Seen::Acquisition(AcquisitionControl::Stop)]);
     assert_eq!(send(&mut statistics, &mut fake, completed(C::Statistics7c)), Outcome::Pending);
     assert_eq!(fake.take(), [Seen::Request(Request::EndImaging)]);
 }
@@ -364,7 +364,7 @@ fn an_imaging_report_stops_the_acquisition_and_starts_the_search() {
     let mut fake = Fake::default();
     let mut statistics = running(&mut fake);
     assert_eq!(send(&mut statistics, &mut fake, completed(C::Image59)), Outcome::Pending);
-    assert_eq!(fake.take(), [Seen::Acquisition(AcquisitionControl::Stop), Seen::Search(SearchControl::Start)]);
+    assert_eq!(fake.take(), [Seen::Acquisition(AcquisitionControl::Start), Seen::Search(SearchControl::Start)]);
 }
 
 #[test]

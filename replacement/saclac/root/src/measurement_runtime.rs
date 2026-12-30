@@ -321,6 +321,7 @@ delegate!(with_round, auxiliary::Ports {
     fn rate(&mut self, size: [PipelineWord; 2]) -> u32;
     fn level_class(&mut self, level: i16, selection: ProfileSelection, window: RetainedWord) -> RetainedWord;
     fn refresh_grid_selection(&mut self, record: RecordHandle);
+    fn share_averages(&mut self, averages: [u32; 3]);
     fn auxiliary_continues(&mut self, record: RecordHandle) -> bool;
     fn auxiliary_profile(&mut self, record: RecordHandle) -> auxiliary::AuxiliaryProfile;
     fn request_profile(&mut self, record: RecordHandle) -> auxiliary::RequestProfile;

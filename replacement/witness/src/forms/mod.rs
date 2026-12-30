@@ -1,4 +1,4 @@
-//! The forms. A target build selects one with `--cfg xm1_witness_form="k"` or `"c1"`.
+//! The forms. Images use `k`; `c1` is built for the host tests and scenarios.
 
 pub mod c1;
 pub mod k;
