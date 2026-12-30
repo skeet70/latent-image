@@ -59,7 +59,6 @@ static SENT: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0)
 #[cfg(all(target_arch = "arm", xm1_root_placed))]
 use core::sync::atomic::Ordering::Relaxed;
 pub(crate) mod capture_moves;
-pub(crate) mod capture_statistics;
 pub mod statistics;
 mod commands;
 mod shot_native;

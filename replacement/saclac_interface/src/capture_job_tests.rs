@@ -1,5 +1,5 @@
 use crate::capture_job::*;
-use crate::stock::capture_job as stock;
+use crate::stock::{StockCallbackWord, capture_job as stock};
 
 fn put(bytes: &mut [u8], offset: usize, value: &[u8]) { bytes[offset..offset + value.len()].copy_from_slice(value); }
 
@@ -95,4 +95,6 @@ fn capture_statistics_fill_the_four_parts_of_the_record() {
     assert_eq!([word(bytes, 0x40), word(bytes, 0x44), word(bytes, 0x48)], [480, 640, 8]);
     assert_eq!([half(bytes, 0x7c), half(bytes, 0x80), half(bytes, 0x86)], [11, 13, 100]);
     assert_eq!((bytes[0x8c], bytes[0x8e]), (14, 15));
+    let message = stock::statistics_message(&setting, StockCallbackWord(0xf2cad8));
+    assert_eq!([word(&message, 4), word(&message, 0xc), word(&message, 0x40), word(&message, 0x90)], [2, 240, 480, 0xf2cad8]);
 }
