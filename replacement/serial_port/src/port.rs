@@ -1,0 +1,269 @@
+use crate::descriptor::{Descriptor, Port, Select, Width, DESCRIPTORS};
+use core::cell::UnsafeCell;
+
+/// A word other tasks, stock's DMA part and its completion handlers also change.
+#[repr(transparent)]
+pub(crate) struct Word(UnsafeCell<u32>);
+// SAFETY: every access is one aligned volatile word.
+unsafe impl Sync for Word {}
+impl Word {
+    pub(crate) fn get(&self) -> u32 { unsafe { self.0.get().read_volatile() } }
+    pub(crate) fn set(&self, value: u32) { unsafe { self.0.get().write_volatile(value) } }
+    pub(crate) fn address(&self) -> *mut u32 { self.0.get() }
+}
+
+/// A DMA program, as `0x665ac4` reads it.
+#[repr(C)]
+pub(crate) struct Transfer {
+    control: Word,
+    register34: Word,
+    register30: Word,
+    source: Word,
+    destination: Word,
+    unwritten: [Word; 5],
+    priority: Word,
+}
+
+/// Stock's `0x409c2644`, which the DMA part at `0x64c61c` and its handlers share.
+#[repr(C)]
+pub(crate) struct Table {
+    states: [Word; 4],
+    descriptors: [Word; 4],
+    handles: [Word; 4],
+    pub(crate) transmit_channels: [Word; 4],
+    pub(crate) receive_channels: [Word; 4],
+    transmit: [Transfer; 4],
+    receive: [Transfer; 4],
+    completions: [Word; 4],
+}
+const _: () = assert!(core::mem::size_of::<Table>() == 0x1c0);
+
+const CLOSED: u32 = 0;
+const OPEN: u32 = 1;
+const STARTED: u32 = 2;
+const NO_DESCRIPTOR: u32 = u32::MAX;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i32)]
+pub(crate) enum Error {
+    Argument = -30,
+    Handle = -20,
+    NotOpen = -12,
+    NotStarted = -11,
+    Closed = -10,
+    Kernel = -255,
+}
+
+/// A status word stock's DMA driver returned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DmaStatus(pub(crate) i32);
+impl DmaStatus {
+    pub(crate) const OK: Self = Self(0);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Opened {
+    pub(crate) handle: u32,
+    /// The port is open and held whatever this is.
+    pub(crate) dma: DmaStatus,
+}
+
+/// Control bit 6 is clear in the one mode `1`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Mode {
+    One,
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub(crate) enum Register {
+    /// Bit 0 busy, bit 7 enable.
+    Control = 0x00,
+    Clock = 0x04,
+    Interrupts = 0x08,
+    /// The low half acknowledges on a one.
+    Fifo = 0x0c,
+    TransmitLevel = 0x10,
+    ReceiveLevel = 0x14,
+    Receive = 0x18,
+    Transmit = 0x1c,
+}
+const ENABLE: u32 = 0x80;
+const BUSY: u32 = 1;
+const FIFO_RESET: u32 = 0x1000_0000;
+const ACKNOWLEDGE: [u32; 6] = [0x0001, 0x0010, 0x0100, 0x0200, 0x1000, 0x2000];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub(crate) enum DmaKind {
+    Transmit = 3,
+    Receive = 4,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Refused;
+
+pub(crate) trait Platform {
+    fn read(&mut self, port: Port, register: Register) -> u32;
+    fn write(&mut self, port: Port, register: Register, value: u32);
+    fn drive(&mut self, select: Select, high: bool);
+    fn delay(&mut self, microseconds: u8);
+    fn acquire(&mut self, port: Port) -> Result<(), Refused>;
+    fn release(&mut self, port: Port) -> Result<(), Refused>;
+    /// Fills the port's handle word unless it is taken.
+    fn allocate(&mut self, port: Port, handles: &[Word; 4]) -> Result<(), Refused>;
+    fn dma_open(&mut self, kind: DmaKind, channel: &Word) -> DmaStatus;
+    fn dma_close(&mut self, channel: &Word);
+    fn dma_stop(&mut self, channel: &Word);
+}
+
+fn update(platform: &mut impl Platform, port: Port, register: Register, clear: u32, set: u32) {
+    let old = platform.read(port, register);
+    platform.write(port, register, old & !clear | set);
+}
+
+fn disable(platform: &mut impl Platform, port: Port) {
+    update(platform, port, Register::Control, ENABLE, 0);
+    while platform.read(port, Register::Control) & BUSY != 0 {}
+}
+
+impl Transfer {
+    fn prepare(&self, kind: DmaKind, port: Port, width: Width) {
+        let (direction, priority, end, register) = match kind {
+            DmaKind::Transmit => (0x0320_0168, 5, &self.destination, Register::Transmit),
+            DmaKind::Receive => (0x0210_0160, 4, &self.source, Register::Receive),
+        };
+        self.register34.set(0);
+        self.register30.set(0);
+        self.control.set(direction | (width as u32) << 12 | (width as u32) << 16);
+        self.priority.set(priority + 2 * port as u32);
+        end.set(address(port, register));
+    }
+}
+
+pub(crate) const fn address(port: Port, register: Register) -> u32 { 0xfff8_4000 + 0x40 * port as u32 + register as u32 }
+
+impl Table {
+    fn port(&self, handle: u32) -> Result<Port, Error> {
+        if handle == 0 { return Err(Error::Handle); }
+        Port::ALL.into_iter().find(|port| self.handles[port.index()].get() == handle).ok_or(Error::Handle)
+    }
+    fn usable(&self, handle: u32) -> Result<Port, Error> {
+        let port = self.port(handle)?;
+        if self.states[port.index()].get() == CLOSED { Err(Error::Closed) } else { Ok(port) }
+    }
+    fn select(&self, port: Port) -> Option<Select> {
+        DESCRIPTORS.get(self.descriptors[port.index()].get() as usize).copied().flatten()?.select
+    }
+
+    pub(crate) fn open(&self, platform: &mut impl Platform, number: u32, mode: Mode) -> Result<Opened, Error> {
+        let descriptor = DESCRIPTORS.get(number as usize).ok_or(Error::Argument)?.as_ref().ok_or(Error::Kernel)?;
+        let port = descriptor.port;
+        platform.acquire(port).map_err(|Refused| Error::Kernel)?;
+        platform.allocate(port, &self.handles).map_err(|Refused| Error::Handle)?;
+        let handle = self.handles[port.index()].get();
+        self.states[port.index()].set(OPEN);
+        self.descriptors[port.index()].set(number);
+        configure(platform, descriptor, mode);
+        let dma = if descriptor.dma { self.open_dma(platform, port, descriptor.width) } else { DmaStatus::OK };
+        Ok(Opened { handle, dma })
+    }
+
+    fn open_dma(&self, platform: &mut impl Platform, port: Port, width: Width) -> DmaStatus {
+        let (transmit, receive) = (&self.transmit_channels[port.index()], &self.receive_channels[port.index()]);
+        let mut status = platform.dma_open(DmaKind::Transmit, transmit);
+        if status == DmaStatus::OK {
+            status = platform.dma_open(DmaKind::Receive, receive);
+            if status != DmaStatus::OK { platform.dma_close(transmit); }
+        }
+        self.transmit[port.index()].prepare(DmaKind::Transmit, port, width);
+        self.receive[port.index()].prepare(DmaKind::Receive, port, width);
+        status
+    }
+
+    pub(crate) fn close(&self, platform: &mut impl Platform, handle: u32) -> Result<(), Error> {
+        let port = self.port(handle)?;
+        disable(platform, port);
+        self.descriptors[port.index()].set(NO_DESCRIPTOR);
+        self.states[port.index()].set(CLOSED);
+        for channel in [&self.transmit_channels[port.index()], &self.receive_channels[port.index()]] {
+            if channel.get() != 0 {
+                platform.dma_close(channel);
+                channel.set(0);
+            }
+        }
+        self.handles[port.index()].set(0);
+        platform.release(port).map_err(|Refused| Error::Kernel)
+    }
+
+    pub(crate) fn start(&self, platform: &mut impl Platform, handle: u32, delay: u8) -> Result<(), Error> {
+        let port = self.port(handle)?;
+        if self.states[port.index()].get() != OPEN { return Err(Error::NotOpen); }
+        self.states[port.index()].set(STARTED);
+        if let Some(select) = self.select(port) { platform.drive(select, false); }
+        if delay != 0 { platform.delay(delay); }
+        update(platform, port, Register::Control, 0, ENABLE);
+        Ok(())
+    }
+
+    pub(crate) fn stop(&self, platform: &mut impl Platform, handle: u32) -> Result<(), Error> {
+        let port = self.port(handle)?;
+        if self.states[port.index()].get() == OPEN { return Err(Error::NotStarted); }
+        self.states[port.index()].set(OPEN);
+        disable(platform, port);
+        if let Some(select) = self.select(port) { platform.drive(select, true); }
+        for channel in [&self.transmit_channels[port.index()], &self.receive_channels[port.index()]] {
+            if channel.get() != 0 { platform.dma_stop(channel); }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn send(&self, platform: &mut impl Platform, handle: u32, value: u16) -> Result<(), Error> {
+        let port = self.usable(handle)?;
+        update(platform, port, Register::Fifo, 0xffff, ACKNOWLEDGE.into_iter().fold(0, |all, flag| all | flag));
+        platform.write(port, Register::Transmit, u32::from(value));
+        Ok(())
+    }
+
+    pub(crate) fn receive(&self, platform: &mut impl Platform, handle: u32) -> Result<u16, Error> {
+        let port = self.usable(handle)?;
+        Ok(platform.read(port, Register::Receive) as u16)
+    }
+
+    /// FIFO flags 8, 9 and 12, the two FIFO levels, and interrupt flags 18 and 26.
+    pub(crate) fn status(&self, platform: &mut impl Platform, handle: u32) -> Result<[u32; 7], Error> {
+        let port = self.usable(handle)?;
+        let bit = |word: u32, bit: u32| word >> bit & 1;
+        let fifo = platform.read(port, Register::Fifo);
+        let transmit = platform.read(port, Register::TransmitLevel) & 0x1f;
+        let receive = platform.read(port, Register::ReceiveLevel) & 0x1f;
+        let first = bit(platform.read(port, Register::Interrupts), 18);
+        let second = bit(platform.read(port, Register::Interrupts), 26);
+        Ok([bit(fifo, 8), bit(fifo, 9), bit(fifo, 12), transmit, receive, first, second])
+    }
+}
+
+fn configure(platform: &mut impl Platform, descriptor: &Descriptor, mode: Mode) {
+    let port = descriptor.port;
+    for bit in [28, 16, 19, 24, 27, 0, 4, 8, 9, 12, 13] { update(platform, port, Register::Interrupts, 1 << bit, 0); }
+    let (clear, set) = match mode { Mode::One => (0x40, 0), Mode::Other => (0, 0x40) };
+    let flags = u32::from(descriptor.clock_flags);
+    for (register, clear, set) in [
+        (Register::Control, clear, set),
+        (Register::Control, 0x10, u32::from(descriptor.phase) << 4),
+        (Register::Control, 0x20, (descriptor.width as u32) << 5),
+        (Register::Control, 0xf0000, 0),
+        (Register::Clock, 0x7ffe, u32::from(descriptor.divider) << 1),
+        (Register::Clock, 0x10000, flags << 16),
+        (Register::Clock, 0x20000, flags << 17),
+        (Register::Clock, 0x8000, 0),
+        (Register::Interrupts, 0, FIFO_RESET),
+        (Register::Interrupts, FIFO_RESET, 0),
+    ] {
+        update(platform, port, register, clear, set);
+    }
+    for flag in ACKNOWLEDGE { update(platform, port, Register::Fifo, 0, flag); }
+    update(platform, port, Register::TransmitLevel, 0x1f, 1);
+    update(platform, port, Register::ReceiveLevel, 0x1f, 1);
+}

@@ -1,0 +1,86 @@
+use crate::descriptor::{Port, Select};
+use crate::port::{address, DmaKind, DmaStatus, Error, Mode, Platform, Refused, Register, Table, Word};
+use core::ptr::{read_volatile, write_volatile};
+
+const FIRST_PORT_SEMAPHORE: u32 = 21;
+const FOREVER: i32 = -1;
+const LATCHES: u32 = 0xfff8_9000;
+
+extern "C" {
+    static xm1_serial_table: Table;
+    fn xm1_serial_enter_critical() -> u32;
+    fn xm1_serial_leave_critical(saved: u32);
+    fn xm1_serial_wait(semaphore: u32, timeout: i32) -> i32;
+    fn xm1_serial_signal(semaphore: u32) -> i32;
+    fn xm1_serial_spin(microseconds: u32);
+    fn xm1_serial_allocate_handle(index: u32, count: u32, handles: *mut u32) -> i32;
+    fn xm1_serial_dma_open(kind: u32, channel: *mut u32) -> i32;
+    fn xm1_serial_dma_close(channel: u32) -> i32;
+    fn xm1_serial_dma_stop(channel: u32) -> i32;
+}
+
+fn answered(status: i32) -> Result<(), Refused> { if status == 0 { Ok(()) } else { Err(Refused) } }
+fn table() -> &'static Table { unsafe { &*(&raw const xm1_serial_table) } }
+
+struct Camera;
+impl Platform for Camera {
+    fn read(&mut self, port: Port, register: Register) -> u32 { unsafe { read_volatile(address(port, register) as *const u32) } }
+    fn write(&mut self, port: Port, register: Register, value: u32) { unsafe { write_volatile(address(port, register) as *mut u32, value) } }
+    fn drive(&mut self, select: Select, high: bool) {
+        let latch = LATCHES + 0x40 * u32::from(select.bank);
+        unsafe { write_volatile(latch as *mut u32, 0x1_0000 << select.bit | u32::from(high) << select.bit) }
+    }
+    fn delay(&mut self, microseconds: u8) { unsafe { xm1_serial_spin(u32::from(microseconds)) } }
+    fn acquire(&mut self, port: Port) -> Result<(), Refused> { answered(unsafe { xm1_serial_wait(FIRST_PORT_SEMAPHORE + port as u32, FOREVER) }) }
+    fn release(&mut self, port: Port) -> Result<(), Refused> { answered(unsafe { xm1_serial_signal(FIRST_PORT_SEMAPHORE + port as u32) }) }
+    fn allocate(&mut self, port: Port, handles: &[Word; 4]) -> Result<(), Refused> {
+        unsafe {
+            let saved = xm1_serial_enter_critical();
+            let status = xm1_serial_allocate_handle(port as u32, 4, handles[0].address());
+            xm1_serial_leave_critical(saved);
+            answered(status)
+        }
+    }
+    fn dma_open(&mut self, kind: DmaKind, channel: &Word) -> DmaStatus { DmaStatus(unsafe { xm1_serial_dma_open(kind as u32, channel.address()) }) }
+    fn dma_close(&mut self, channel: &Word) { unsafe { xm1_serial_dma_close(channel.get()) }; }
+    fn dma_stop(&mut self, channel: &Word) { unsafe { xm1_serial_dma_stop(channel.get()) }; }
+}
+
+fn status(result: Result<(), Error>) -> i32 { result.map_or_else(|error| error as i32, |()| 0) }
+
+/// # Safety
+///
+/// `handle` is writable. Called from a task on core 0.
+#[no_mangle]
+unsafe extern "C" fn xm1_serial_open(descriptor: u32, mode: u32, handle: *mut u32) -> i32 {
+    let mode = if mode == 1 { Mode::One } else { Mode::Other };
+    match table().open(&mut Camera, descriptor, mode) {
+        Ok(opened) => {
+            unsafe { handle.write(opened.handle) };
+            opened.dma.0
+        }
+        Err(error) => error as i32,
+    }
+}
+#[no_mangle]
+extern "C" fn xm1_serial_close(handle: u32) -> i32 { status(table().close(&mut Camera, handle)) }
+#[no_mangle]
+extern "C" fn xm1_serial_start(handle: u32, delay: u32) -> i32 { status(table().start(&mut Camera, handle, delay as u8)) }
+#[no_mangle]
+extern "C" fn xm1_serial_stop(handle: u32) -> i32 { status(table().stop(&mut Camera, handle)) }
+#[no_mangle]
+extern "C" fn xm1_serial_send(handle: u32, value: u32) -> i32 { status(table().send(&mut Camera, handle, value as u16)) }
+/// # Safety
+///
+/// `value` is writable.
+#[no_mangle]
+unsafe extern "C" fn xm1_serial_receive(handle: u32, value: *mut u16) -> i32 {
+    status(table().receive(&mut Camera, handle).map(|word| unsafe { value.write(word) }))
+}
+/// # Safety
+///
+/// `words` holds seven writable words.
+#[no_mangle]
+unsafe extern "C" fn xm1_serial_status(handle: u32, words: *mut [u32; 7]) -> i32 {
+    status(table().status(&mut Camera, handle).map(|read| unsafe { words.write(read) }))
+}
