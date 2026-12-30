@@ -42,9 +42,9 @@ const DELAY_TICK: u32 = 0x69c03c;
 /// Retained services both roles call, their results, and the words behind the last argument register given.
 const SERVICES: [(u32, u32, Option<(usize, usize)>); 9] = [(0x7247ac, 5, None), (0x724cdc, 0, Some((1, 2))), (0x724f08, 0, None), (0x725dd8, 0, Some((0, 7))),
     (0x72612c, 0, None), (0x655b28, 0, None), (0x655ccc, 0, Some((1, 4))), (0x655fe8, 0, None), (0x655c24, 0, None)];
-/// Retained code both roles run, and how many arguments of each are compared: the error log, the device log, the copy, the cache clean,
-/// and the claim and release of a lock word.
-const OBSERVED: [(u32, usize); 7] = [(0x726c74, 2), (COPIES[0], 3), (COPIES[1], 3), (0x41a34, 3), (0x42634, 2), (CLAIM, 2), (0x427fc, 1)];
+/// Retained code both roles run, and how many arguments of each are compared: the error log, the device log, the
+/// copy, the fill, the cache clean, and the claim and release of a lock word.
+const OBSERVED: [(u32, usize); 8] = [(0x726c74, 2), (0x7221c8, 3), (COPIES[0], 3), (COPIES[1], 3), (0x41a34, 3), (0x42634, 2), (CLAIM, 2), (0x427fc, 1)];
 const CLAIM: u32 = 0x427d4;
 /// Two copies with the same arguments: the kernel wrappers call the first, ours the second.
 const COPIES: [u32; 2] = [0x722054, 0x89d908];
