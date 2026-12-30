@@ -358,7 +358,7 @@ main = do
             bounds = if role `elem` [Stock,StockRepeat] then stockBounds else ownedBounds
             functionSpans = if role `elem` [Stock,StockRepeat] then stockFunctions else ownedFunctions
             roleReadonly = if role `elem` [Stock,StockRepeat] then [] else readonlySpans
-            withPages specification = if staged && role `notElem` [Stock,StockRepeat] then specification {caseRegions = caseRegions specification ++ tickTimer : pageRegions ++ map bankRegion banks} else specification
+            withPages specification = if staged && role `notElem` [Stock,StockRepeat] then specification {caseRegions = caseRegions specification ++ tickTimer ++ pageRegions ++ map bankRegion banks} else specification
             specs = [withPages (roleSpec bounds functionSpans roleReadonly role domain entry row code (map toLower (show role) ++ "-" ++ show index)) | (index,row) <- zip [0::Int ..] grid]
         batch <- writeBatch (directory </> show role) specs
         raw <- map snd <$> loadObservedBatch runner batch

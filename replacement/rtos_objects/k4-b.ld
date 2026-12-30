@@ -1,13 +1,13 @@
 /* K4 loader B: each flag entry a veneer at its stock address over the retired runs, filled with udf. The service run
    starts at the retired pattern check 0xd808c.
-   `harness` holds the bodies where the native harness maps them. It is not a placement: a stage reads `.bank` and
-   `*_bank_start`, which this link does not define. */
+   `bank` holds the bodies, in domain B's bank. */
 ENTRY(xm1_rtos_flag_set)
 
 MEMORY {
   flag_service (rx) : ORIGIN = 0xd808c, LENGTH = 0xd6c
   flag_config (rx) : ORIGIN = 0xdd360, LENGTH = 0x100
-  harness (rx) : ORIGIN = 0xbd0000, LENGTH = 0x3000
+  /* A native control longer than its unit's run gives its own. */
+  bank (rx) : ORIGIN = DEFINED(__control_bank) ? __control_bank : 0xb30460, LENGTH = DEFINED(__control_bank) ? 0x3000 : 0x2190
 }
 
 INCLUDE k4-b-seams.ld
@@ -35,13 +35,13 @@ SECTIONS {
     __flag_delete_end = .;
     . = 0xdd460;
   } > flag_config =0xf000f0e7
-  .harness : {
-    __k4_harness_start = .;
+  .bank : {
+    __k4_bank_start = .;
     *(.text .text.*)
     *(.rodata .rodata.*)
-    __k4_harness_end = .;
-  } > harness =0xf000f0e7
-  .forbidden (NOLOAD) : { *(.data .data.* .bss .bss.* COMMON) } > harness
+    __k4_bank_end = .;
+  } > bank =0xf000f0e7
+  .forbidden (NOLOAD) : { *(.data .data.* .bss .bss.* COMMON) } > bank
   .ARM.attributes 0 : { *(.ARM.attributes) }
   .symtab 0 : { *(.symtab) }
   .shstrtab 0 : { *(.shstrtab) }

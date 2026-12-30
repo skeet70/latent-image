@@ -132,7 +132,7 @@ impl Machine for Cpu {
         // Domain A's pool creates run on core 0 alone; domain B's run on both cores under no lock.
         #[cfg(feature = "domain-b")]
         if let PoolEvent::DivergentCreate = event {
-            queue_progress::tally_at(xm1_trace_wire::domain_b_harness::POOL_CREATE[executing_core::index()], slot);
+            queue_progress::tally_at(xm1_trace_wire::domain_b_progress::POOL_CREATE[executing_core::index()], slot);
             return;
         }
         let _ = queue_progress::count(block(id), page::POOLS + 4 * (slot - 1), shift, mask, total, slot);

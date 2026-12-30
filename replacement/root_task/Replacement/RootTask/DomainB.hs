@@ -1,0 +1,236 @@
+-- | Domain B's kernel over an image whose domain A kernel is owned: KD3a, then KD3b. Each unit is a link (`k*-b.ld`,
+-- `own-first-b.ld`, `global-lock-b.ld`, `witness-core1.ld`) with runs in loader B and one body in domain B's bank.
+module Replacement.RootTask.DomainB
+  ( Step (..)
+  , Unit (..)
+  , unitsOf
+  , unitName
+  , bodyRange
+  , filler
+  , bankRange
+  , pageRange
+  , Linked (..)
+  , linked
+  , Changes (..)
+  , domainBChanges
+  , strayReferences
+  ) where
+
+import qualified ArmElf as E
+import Control.Monad (forM, forM_, unless, when)
+import qualified Data.ByteString as B
+import Data.Bits (testBit, (.&.))
+import Data.List (nub, sort, sortOn)
+import Data.Word (Word32)
+import Numeric (showHex)
+import Replacement.RootTask.NandGuards (Change (..), branchTarget, guardsPublished, jump, wordAt)
+import Replacement.RootTask.RootImage (core1Leaving, core1Stub)
+import Replacement.RootTask.WitnessPlacement (censusImages, core1Fault, coreGate, coreGateWords, trapFill)
+import qualified Replacement.ShimCheck.ReferenceCensus as Census
+
+-- | KD3a: every family but the scheduler, with core 1's witness. KD3b: the scheduler, the dispatcher and the global lock.
+data Step = Families | Scheduler deriving (Bounded, Enum, Eq, Show)
+
+data Unit = Core1Witness | Queues | Semaphores | Flags | Helpers | Services | Lifecycle | Records | Cyclic | OwnFirst
+  | SchedulerLists | Dispatcher | GlobalLock
+  deriving (Bounded, Enum, Eq, Show)
+
+unitsOf :: Step -> [Unit]
+unitsOf Families = [Core1Witness .. OwnFirst]
+unitsOf Scheduler = [SchedulerLists ..]
+
+-- | The name a stage argument gives the unit's link by.
+unitName :: Unit -> String
+unitName unit = case unit of
+  Core1Witness -> "witness-core1"
+  Queues -> "k2"
+  Semaphores -> "k3"
+  Flags -> "k4"
+  Helpers -> "k5"
+  Services -> "k7a"
+  Lifecycle -> "k7b"
+  Records -> "k7c"
+  Cyclic -> "k8"
+  OwnFirst -> "own-first"
+  SchedulerLists -> "k9"
+  Dispatcher -> "k10"
+  GlobalLock -> "global-lock"
+
+-- | Where the unit's body goes, `Nothing` for a unit with none.
+bodyRange :: Unit -> Maybe (Word32, Word32)
+bodyRange unit = case unit of
+  Core1Witness -> Just (0xb2a000, 0xb2bc00)
+  Queues -> Just (0xb2bc00, 0xb2f6f0)
+  Semaphores -> Just (0xb2f6f0, 0xb30460)
+  Flags -> Just (0xb30460, 0xb325f0)
+  Helpers -> Just (0xb325f0, 0xb32d60)
+  Services -> Just (0xb32d60, 0xb32e50)
+  Lifecycle -> Just (0xb32e50, 0xb346e0)
+  Records -> Just (0xb346e0, 0xb34bd0)
+  Cyclic -> Just (0xb34bd0, 0xb35130)
+  SchedulerLists -> Just (0xb35130, 0xb35640)
+  Dispatcher -> Just (0xb35640, 0xb357b0)
+  OwnFirst -> Nothing
+  GlobalLock -> Nothing
+
+-- | Domain B's bank, which ends below Root's stack guard, and `xm1_trace_wire::domain_b_progress`.
+bankRange, pageRange :: (Word32, Word32)
+bankRange = (0xb2a000, 0xb36000)
+pageRange = (0xb24600, 0xb25000)
+
+-- | The first word of each of domain B's pages, in ASCII, that the step's units count in.
+pageMagics :: Step -> [(Word32, Word32)]
+pageMagics step = case step of
+  Families -> [(0xb24600, 0x31425048), (0xb24800, 0x31424b54), (0xb24900, 0x3142434c), (0xb24a00, 0x31425254), (0xb24a40, 0x31435254), (0xb24b00, 0x31425943), (0xb24c00, 0x31435943)]
+  Scheduler -> [(0xb24d00, 0x31424353), (0xb24e00, 0x31425344)]
+
+-- | What the bank holds where no body is: `udf`, undefined in ARM and in Thumb state.
+filler :: Word32
+filler = 0xe7f0def0
+
+-- | The words of loader B that earlier stages own: K1's timer, and the memory and divide helpers of RT1.
+earlierRuns :: [(Word32, Word32)]
+earlierRuns = [(0xd3550, 0xd3604), (0xd4a10, 0xd4eec), (0xdd93c, 0xdda50)]
+
+loaderB :: (Word32, Word32)
+loaderB = (0xd0000, 0xddaa0)
+
+-- | A unit's link: its nonempty allocated sections, and the addresses its symbols name.
+data Linked = Linked {linkedRuns :: [(Word32, B.ByteString)], linkedEntries :: [Word32]}
+
+-- | Refused: Thumb code, which the interrupt exits of domain B cannot return to, and data.
+linked :: B.ByteString -> Either String Linked
+linked bytes = do
+  elf <- E.parseElf bytes
+  forM_ (E.thumbCode elf) $ \at -> Left ("the link has Thumb code at " ++ hex at)
+  let sections = [s | s <- E.elfSections elf, E.sectionAllocated s, E.sectionSize s /= 0]
+  when (any E.sectionWritable sections) (Left "the link has writable data")
+  pure Linked
+    { linkedRuns = [(E.sectionAddress s, B.take (fromIntegral (E.sectionSize s)) (B.drop (fromIntegral (E.sectionOffset s)) bytes)) | s <- sections]
+    , linkedEntries = nub (sort [E.symbolValue s | s <- E.elfSymbols elf, E.InSection _ <- [E.symbolSection s]]) }
+
+data Changes = Changes
+  { changesMade :: [Change]
+  , bodies :: [(Unit, (Word32, Word32))]
+  , replacedRuns :: [(Unit, (Word32, Word32))]
+  }
+
+-- | The step's changes to @boot@, over the pinned @stock@ loader B. Refused: an image without the persistence guards, KD2's
+-- core gate, step gate or tick hook (or ROOT1's stub before it); a loader B that differs from stock outside `earlierRuns`,
+-- the witness's words and, for `Scheduler`, the `Families` links; a run outside loader B and the unit's body range, or over
+-- a word an earlier stage owns; a bank or a page that is not as the step before left it.
+domainBChanges :: Step -> B.ByteString -> B.ByteString -> [(Unit, Linked)] -> Either String Changes
+domainBChanges step stock boot links = do
+  guardsPublished boot
+  check (B.length stock == fromIntegral (snd loaderB - fst loaderB)) "loader B's stock bytes have another length"
+  check (map fst links == concatMap unitsOf [minBound .. step]) "the links are not the step's units"
+  let runs = [(unit, at, bytes) | (unit, link) <- links, (at, bytes) <- linkedRuns link]
+      new = [row | row@(unit, _, _) <- runs, unit `elem` unitsOf step]
+      earlier = [row | row@(unit, _, _) <- runs, unit `notElem` unitsOf step]
+  placed <- forM new (place links)
+  forM_ earlier $ \(unit, at, bytes) -> check (held at (B.length bytes) == bytes) (unitName unit ++ " is not in the image at " ++ hex at)
+  check (disjoint (sort [(at, end at bytes) | (_, at, bytes) <- runs, step == Families || at /= acquireLoop])) "two runs overlap"
+  hooks step
+  forM_ (words' loaderB) $ \at ->
+    unless (any (within at) (earlierRuns ++ [(start, end start bytes) | (_, start, bytes) <- earlier]) || at `elem` [tickLeave, dispatcherPark])
+      (check (wordAt boot at == stockAt at) (hex at ++ " differs from stock loader B"))
+  let bodyRuns = [(start, end start bytes) | (_, start, bytes) <- earlier, start >= fst bankRange]
+      free at = not (any (within at) bodyRuns)
+      before = case step of { Families -> 0; Scheduler -> filler }
+  forM_ (filter free (words' bankRange)) $ \at -> check (wordAt boot at == before) (hex at ++ " in domain B's bank is not free")
+  when (step == Families) $ forM_ (words' pageRange) $ \at -> check (wordAt boot at == 0) (hex at ++ " in domain B's pages is not zero")
+  let covered = [(at + offset, wordAt bytes offset) | (_, at, bytes) <- new, offset <- [0, 4 .. fromIntegral (B.length bytes) - 4]]
+      fill = [(at, filler) | step == Families, at <- words' bankRange, not (any (within at) [(start, end start bytes) | (_, start, bytes) <- new])]
+      heads = [(at, magic) | (at, magic) <- pageMagics step]
+      arm = [(enterWord, 1) | step == Families]
+  forM_ (pageMagics Scheduler) $ \(at, _) -> when (step == Scheduler) (check (wordAt boot at == 0) (hex at ++ " in domain B's pages is not zero"))
+  when (step == Families) (check (wordAt boot enterWord == 0) "core 1's step is already armed")
+  pure Changes
+    { changesMade = [Change at (wordAt boot at) word | (at, word) <- sortOn fst (covered ++ fill ++ heads ++ arm), wordAt boot at /= word]
+    , bodies = [(unit, (at, end at bytes)) | (unit, at, bytes) <- new, at >= fst bankRange]
+    , replacedRuns = placed' placed }
+  where
+    placed' rows = [row | Just row <- rows]
+    check ok message = unless ok (Left message)
+    end at bytes = at + fromIntegral (B.length bytes)
+    held at count = B.take count (B.drop (fromIntegral at) boot)
+    stockAt at = wordAt stock (at - fst loaderB)
+    disjoint spans = and (zipWith (\(_, high) (low, _) -> high <= low) spans (drop 1 spans))
+    inside (low, high) (low', high') = low' <= low && high <= high'
+    place _ (unit, at, bytes)
+      | B.length bytes .&. 3 /= 0 || at .&. 3 /= 0 = Left (unitName unit ++ " has a run of part words")
+      | maybe False (inside span') (bodyRange unit) = Right Nothing
+      | unit == Core1Witness && at `elem` witnessWords && B.length bytes == 4 = Right Nothing
+      | inside span' loaderB && not (any (overlaps span') earlierRuns) && not (any (`within` span') [tickLeave, dispatcherPark]) = Right (Just (unit, span'))
+      | otherwise = Left (unitName unit ++ "'s run at " ++ hex at ++ " leaves its places")
+      where span' = (at, end at bytes)
+    overlaps (low, high) (low', high') = low < high' && low' < high
+    -- The words that hold KD2's hooks, before and after core 1's witness takes them over.
+    hooks Families = do
+      gate <- coreGateWords coreGate 0xb2501c
+      check (map (wordAt boot) (take (length gate) [coreGate, coreGate + 4 ..]) == gate) "the core gate is not KD2's"
+      check (wordAt boot dispatcherPark == 0xeafffffe) "0xd0cf4 does not park core 1"
+      check (maybe False (`within` spinBank) (branchTarget stepArm (wordAt boot stepArm))) "the step gate does not lead to the witness's step"
+      tick
+    hooks Scheduler = do
+      parked <- jump (coreGate + 0x30) core1Fault
+      check (wordAt boot (coreGate + 0x30) == parked) "core 1's witness is not in the image"
+      tick
+    tick = do
+      direct <- jump tickLeave stepGate
+      rooted <- jump tickLeave core1Stub
+      stub <- core1Leaving stepGate
+      let there = [wordAt boot (core1Stub + 4 * index) | index <- [0 .. fromIntegral (length stub) - 1]]
+      check (wordAt boot tickLeave == direct && all (== trapFill) there || wordAt boot tickLeave == rooted && there == stub)
+        "0xd0b58 leads neither to the step gate nor through ROOT1's stub"
+
+within :: Word32 -> (Word32, Word32) -> Bool
+within at (low, high) = low <= at && at < high
+
+words' :: (Word32, Word32) -> [Word32]
+words' (low, high) = [low, low + 4 .. high - 4]
+
+hex :: Word32 -> String
+hex at = "0x" ++ showHex at ""
+
+-- | The last word of domain B's tick callback, the step gate it reaches and that gate's last word, the word where domain B's
+-- dispatcher parks core 1, the step's bank, and `page::core1::ENTER`.
+tickLeave, stepGate, stepArm, dispatcherPark, enterWord :: Word32
+tickLeave = 0xd0b58
+stepGate = 0x4b500
+stepArm = 0x4b514
+dispatcherPark = 0xd0cf4
+enterWord = 0xb20734
+
+spinBank :: (Word32, Word32)
+spinBank = (0xb28000, 0xb28800)
+
+-- | The words `witness-core1.ld` patches.
+witnessWords :: [Word32]
+witnessWords = [coreGate + 0x30, stepArm, 0xd0288, 0xd029c, 0xd02bc, dispatcherPark, acquireLoop]
+
+-- | The word of `witness-core1.ld` that leads to stock's acquire loop.
+stockAcquireHead :: Word32
+stockAcquireHead = 0xb2a10c
+
+-- | The back-edge of stock's acquire, which KD3b's own acquire covers.
+acquireLoop :: Word32
+acquireLoop = 0xd39b0
+
+-- | Words of the composed image that name an address inside a replaced run of loader B, other than one the unit's symbols
+-- name, from outside the run: branches in the two loaders, image 4 and the bank, and values anywhere the census scans. A
+-- value that is no word address names no ARM code, and `numbers` are data.
+strayReferences :: B.ByteString -> [(Unit, Linked)] -> [(Unit, (Word32, Word32))] -> [(Word32, Word32)]
+strayReferences boot links runs = [(Census.referenceSite r, Census.referenceTarget r) | r <- Census.references inCode images extents
+  , Census.referenceTarget r .&. 3 == 0, (Census.referenceSite r, Census.referenceWord r) `notElem` numbers]
+  where
+    images = [(base, B.take (fromIntegral size) (B.drop (fromIntegral base) boot)) | (base, size) <- censusImages]
+    -- A word of a table of random words, 900,000 in a table of round numbers, and two codes in a table of codes and pointers. The last is the
+    -- wait's way back to stock's acquire, which nothing takes once KD3b's acquire stands there.
+    numbers = [(0x7df418, 0xeae3d924), (0x1157e30, 0xdbba0), (0x13f9ff0, 0xd3800), (0x13fa000, 0xd3808), (stockAcquireHead, wordAt boot stockAcquireHead)]
+    inCode at = any (within at) [(0x40000, 0x4dae0), loaderB, (0x61c400, 0x8a4c00), (0xaca400, 0xb36000)]
+    extents = concat [pieces (unit, span') | (unit, span') <- runs]
+    pieces (unit, (low, high)) =
+      let entries = [at | (unit', link) <- links, unit' == unit, at <- linkedEntries link, within at (low, high), not (testBit at 0)]
+          starts = nub (low : entries)
+       in [Census.Extent (if at `elem` entries then at else high) at stop | (at, stop) <- zip starts (drop 1 starts ++ [high])]

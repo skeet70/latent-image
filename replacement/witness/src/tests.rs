@@ -549,10 +549,9 @@ fn core1_claims_only_after_the_tick_cell_stalls() {
 fn every_form_fits_its_blocks_and_leads_with_the_status_word() {
     for form in [&forms::k::FORM, &forms::c1::FORM] {
         assert!(core0::LONGEST_WAITS <= form.core0_bytes);
-        assert!(core1::BYTES <= form.core1_bytes);
         assert!(leaf::status_first(form));
     }
-    assert!(core0::BYTES <= forms::k::FORM.core0_bytes);
+    assert!(core0::BYTES <= forms::k::FORM.core0_bytes && core1::BYTES <= forms::k::FORM.core1_bytes);
     assert_eq!(forms::c1::FORM.words.len(), 16);
 }
 
@@ -853,4 +852,72 @@ fn a_check_is_hung_only_past_its_deadline_and_the_thumb_probe_is_no_helper_failu
 fn each_core_calls_every_helper_it_can_reach() {
     assert_eq!(check::helpers(&check::CORE0_ROWS), [0xffff_fffe, 0x1f]);
     assert_eq!(check::helpers(&check::CORE1_ROWS), [0, 0x3ff]);
+}
+
+const B_TICK_SLOT: u32 = crate::bus::CORE1_ACTIVE_LINES + crate::bus::TICK_PRIORITY * crate::bus::ACTIVE_SLOT_BYTES;
+
+fn core1_machine() -> Machine {
+    let mut machine = Machine::new();
+    machine.stage(&forms::k::FORM, 10, 0, 0, 0);
+    machine.put(GLOBAL_LOCK, 0x12);
+    machine.put(B_TICK_SLOT, crate::bus::TICK_LINE);
+    machine
+}
+
+#[test]
+fn core1s_tick_keeps_its_liveness_words_and_counts_a_foreign_tag_and_a_missed_slot() {
+    let form = &forms::k::FORM;
+    let mut machine = core1_machine();
+    machine.interrupted_pc = (0x0069_cbf4, false);
+    machine.advance_tick(false);
+    crate::core1::tick(&mut machine, form);
+    assert_eq!(machine.get(form.core1 + core1::SEEN_TICK), 1);
+    assert_eq!(machine.get(form.core1 + core1::INTERRUPTED_PC), 0x0069_cbf4);
+    assert_eq!(machine.get(form.core1 + core1::PROVEN), core1::PROVEN_VALUE);
+    assert_eq!((machine.get(form.core1 + core1::FOREIGN_TAG), machine.get(form.core1 + core1::SLOT_MISSES)), (0, 0));
+    machine.put(GLOBAL_LOCK, 0x11);
+    machine.put(B_TICK_SLOT, u32::MAX);
+    crate::core1::tick(&mut machine, form);
+    assert_eq!(machine.get(form.core1 + core1::FOREIGN_TAG), 1 << 24 | 0x11);
+    assert_eq!(machine.get(form.core1 + core1::SLOT_MISSES), 1);
+    assert!(machine.lamp.is_empty());
+}
+
+#[test]
+fn core1_takes_a_stopped_core_0_for_asleep_while_its_standby_task_runs() {
+    let form = &forms::k::FORM;
+    let mut machine = core1_machine();
+    machine.put(form.running[1], crate::core1::STANDBY_TASK);
+    for _ in 0..2 * page::STALL_TICKS {
+        crate::core1::tick(&mut machine, form);
+    }
+    crate::core1::expired(&mut machine, form, CORE1_WAIT, 0, 0x11);
+    assert!(machine.lamp.is_empty());
+    assert_eq!(machine.get(form.core0 + core0::OWNER), owner::LEAF);
+    machine.put(form.running[1], 0);
+    for _ in 0..page::STALL_TICKS - 1 {
+        crate::core1::tick(&mut machine, form);
+    }
+    assert!(machine.lamp.is_empty());
+    crate::core1::tick(&mut machine, form);
+    assert!(!machine.lamp.is_empty());
+}
+
+const CORE1_WAIT: crate::core1::Wait = crate::core1::Wait { site: crate::core1::Site::LockAcquire, lock: 0x400e_4580, caller: 0x00b2_c000 };
+
+#[test]
+fn core1s_expired_wait_is_recorded_but_leaves_the_lamp_to_a_live_core_0_or_another_owner() {
+    let form = &forms::k::FORM;
+    let mut machine = core1_machine();
+    machine.put(TICK_CELL, 201);
+    machine.put(CORE1_WAIT.lock, 0x00b2_10d0);
+    crate::core1::expired(&mut machine, form, CORE1_WAIT, 1, 0x00b2_10d0);
+    assert_eq!(machine.get(form.core1 + core1::WAIT_LOCK), CORE1_WAIT.lock);
+    assert_eq!(machine.get(form.core1 + core1::WAIT_CALLER), CORE1_WAIT.caller);
+    assert_eq!(machine.get(form.core1 + core1::LONGEST_WAITS + 4), 0xffb2_10d0);
+    assert!(machine.lamp.is_empty());
+    machine.put(form.core0 + core0::OWNER, owner::CORE0);
+    crate::core1::expired(&mut machine, form, CORE1_WAIT, 201, 0x00b2_10d0);
+    assert!(machine.lamp.is_empty());
+    assert_eq!(machine.get(form.core0 + core0::OWNER), owner::CORE0);
 }

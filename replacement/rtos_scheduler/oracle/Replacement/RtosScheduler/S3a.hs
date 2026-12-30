@@ -189,7 +189,7 @@ makeSpec env domain loader owned service scenario label = spec
         ++ [w (recordAddress layout domain target+0x10) 0x00102000 | not (ready scenario)]
         ++ [w (recordAddress layout domain target+0xc) 0x00103000 | Just _ <- [refusedFor scenario]]
         ++ [w (thirdRecordAddress env domain+offset) value | thirdRecord scenario, (offset,value) <- [(0xc,0x00104000),(0x10,0x00104020),(0x20,thirdQueues)]]
-    regions=foldl' (\rs (at,value)->map (poke at value) rs) (rawRegions++fixtureRegions++concat [tickTimer : pageRegions | Just _ <- [staged]]) patches
+    regions=foldl' (\rs (at,value)->map (poke at value) rs) (rawRegions++fixtureRegions++concat [tickTimer ++ pageRegions | Just _ <- [staged]]) patches
     helpers=if domain==DomainA then [(0x439d8,0x3c),(0x43a14,0x28),(0x43c48,0x5c),(0x43ca4,0x7c),(0x43d20,0xb0),(0x43dd0,0x48),(0x43f70,0x2c),(0x44018,0x2c),(0x44134,0x80),(0x433e4,0x60)] else [(0xd398c,0x3c),(0xd39c8,0x28),(0xd3c04,0x5c),(0xd3c60,0x7c),(0xd3cdc,0xb0),(0xd3d8c,0x48),(0xd3f2c,0x2c),(0xd3fd4,0x30),(0xd40f4,0x80),(0xd33e4,0x60)]
     overlaps (left, size) (right, count) = left < right + count && right < left + size
     retainedHelpers = [extent | extent <- helpers, not (any (overlaps extent) (symbolSpans ++ placementSpans))]

@@ -36,6 +36,7 @@ import qualified Replacement.PropertyService.Placement as Property
 import qualified Replacement.Record5Staging as Record5
 import qualified Replacement.RootTask.App1Controls as App1
 import qualified Replacement.RootTask.Artifact as Root
+import qualified Replacement.RootTask.DomainB as DomainB
 import qualified Replacement.RootTask.HeldLoops as Loops
 import qualified Replacement.RootTask.InPlace as InPlace
 import qualified Replacement.RootTask.HelperCheck as Check
@@ -3341,6 +3342,31 @@ stageColdRootImage step form control bootPath sysPath prefix = do
         , "crc32" .= R.crc32 (B.take (fromIntegral (constants - start)) flat)]
     , "changed_spans" .= map span' ((Layout.imageBase, Layout.imageBase + Layout.headerBytes) : (start, end) : occupied ++ sites) ])]
 
+-- | `DomainB.domainBChanges`; the twin is the parent, whose domain A is owned. @links@ are `UNIT=ELF`, each unit once.
+stageColdDomainB :: DomainB.Step -> FilePath -> FilePath -> FilePath -> [String] -> IO ()
+stageColdDomainB step loaderPath bootPath sysPath links = do
+  stock <- H.readRegular 0x10000 loaderPath
+  H.ensure (sha stock == "8fb0c322a22443a3783cdab9071db17212a5629f6375646218ac1e043dc672ec") "loader B is not the pinned 1.50 loader"
+  let units = concatMap DomainB.unitsOf [minBound .. step]
+      named = [(name, drop 1 path) | (name, path) <- map (break (== '=')) links]
+  H.ensure (sort (map fst named) == sort (map DomainB.unitName units)) ("the stage takes the links of " ++ unwords (map DomainB.unitName units))
+  files <- forM units $ \unit -> do
+    bytes <- H.readRegular 0x4000000 (fromMaybe "" (lookup (DomainB.unitName unit) named))
+    link <- checked (either (Left . ((DomainB.unitName unit ++ ": ") ++)) Right (DomainB.linked bytes))
+    pure (unit, sha bytes, link)
+  let linked = [(unit, link) | (unit, _, link) <- files]
+  parent <- H.readRegular 0x2000000 bootPath
+  made <- checked (DomainB.domainBChanges step stock parent linked)
+  composed <- composeChanges parent [(Guards.changeAddress c, U.putWord32 (Guards.changeOld c), U.putWord32 (Guards.changeNew c)) | c <- DomainB.changesMade made]
+  let stray = DomainB.strayReferences composed linked (DomainB.replacedRuns made)
+      span' (unit, (low, high)) = object ["unit" .= DomainB.unitName unit, "start" .= low, "end" .= high]
+  H.ensure (null stray) ("words name the inside of a replaced run: " ++ unwords [showHex at ("->" ++ showHex to "") | (at, to) <- take 24 stray])
+  stageColdChanges "cold-domain-b-sd.json" TwinKeepsParent
+    [ "step" .= show step
+    , "links" .= [object ["unit" .= DomainB.unitName unit, "elf_sha256" .= digest] | (unit, digest, _) <- files]
+    , "bodies" .= map span' (DomainB.bodies made), "replaced" .= map span' (DomainB.replacedRuns made) ]
+    (\boot -> (,) [] . DomainB.changesMade <$> DomainB.domainBChanges step stock boot linked) bootPath sysPath bootPath
+
 rootControl :: RootImage.Step -> RootImage.Control -> FilePath -> FilePath -> FilePath -> IO ()
 rootControl step = stageColdRootImage step RootImage.RestoringExit . Just
 
@@ -3725,6 +3751,8 @@ main = getArgs >>= \args -> case args of
   ["cold-root-image", "soak-thumb-svc", parentBoot, parentSys, prefix] -> rootControl RootImage.Soak RootImage.ThumbService parentBoot parentSys prefix
   ["cold-root-image", "owned", parentBoot, parentSys, prefix] -> stageColdRootImage RootImage.Owned RootImage.RestoringExit Nothing parentBoot parentSys prefix
   ["cold-root-image", "owned-alone", parentBoot, parentSys, prefix] -> stageColdRootImage RootImage.OwnedAlone RootImage.RestoringExit Nothing parentBoot parentSys prefix
+  "cold-domain-b" : "kd3a" : loader : parentBoot : parentSys : links -> stageColdDomainB DomainB.Families loader parentBoot parentSys links
+  "cold-domain-b" : "kd3b" : loader : parentBoot : parentSys : links -> stageColdDomainB DomainB.Scheduler loader parentBoot parentSys links
   ["cold-helper-check", parentBoot, parentSys, prefix] -> stageColdHelperCheck parentBoot parentSys prefix
   ["lamp-frames", boot] -> printLampFrames boot
   ["cold-witness-update", oldPrefix, oldBank, newPrefix, newBank, parentBoot, parentSys, twin] ->

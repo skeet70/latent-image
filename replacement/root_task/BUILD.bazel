@@ -135,6 +135,7 @@ haskell_binary(
         ":app1-controls",
         ":held-loops",
         ":in-place",
+        ":domain-b",
         ":helper-check",
         ":lamp-frames",
         ":nand-guards",
@@ -285,6 +286,37 @@ haskell_library(
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
         ":nand-guards",
+        ":witness-placement",
+        "//host:base",
+        "//host:bytestring",
+    ],
+)
+
+haskell_library(
+    name = "domain-b",
+    srcs = ["Replacement/RootTask/DomainB.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":nand-guards",
+        ":root-image",
+        ":witness-placement",
+        "//host:base",
+        "//host:bytestring",
+        "//host/firmware:bank-allowlist",
+        "//replacement/shim_check:reference-census",
+    ],
+)
+
+haskell_test(
+    name = "domain-b-tests",
+    srcs = ["DomainBTests.hs"],
+    main_file = "DomainBTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":domain-b",
+        ":nand-guards",
+        ":root-image",
         ":witness-placement",
         "//host:base",
         "//host:bytestring",

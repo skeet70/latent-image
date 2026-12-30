@@ -14,7 +14,7 @@ impl Block {
     #[cfg(feature = "domain-a")]
     pub const OWN: Self = Self(page::ALIAS | page::BLOCKS[0]);
     #[cfg(feature = "domain-b")]
-    pub const OWN: Self = Self(page::ALIAS | (xm1_trace_wire::domain_b_harness::INTERRUPT + page::BLOCKS[1] - page::BASE));
+    pub const OWN: Self = Self(page::ALIAS | (xm1_trace_wire::domain_b_progress::INTERRUPT + page::BLOCKS[1] - page::BASE));
 
     #[inline(always)]
     pub fn read(self, offset: u32) -> u32 {

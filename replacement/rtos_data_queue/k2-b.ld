@@ -1,6 +1,5 @@
 /* K2 loader B: the data-queue and fixed-pool entries as veneers over the retired stock runs, filled with udf.
-   `harness` holds the bodies where the native harness maps them. It is not a placement: a stage reads `.bank` and
-   `*_bank_start`, which this link does not define. */
+   `bank` holds the bodies, in domain B's bank. */
 ENTRY(xm1_rtos_data_queue_create)
 
 MEMORY {
@@ -9,7 +8,7 @@ MEMORY {
   fp_unchecked (rx) : ORIGIN = 0xd11cc, LENGTH = 0xf0
   fp_blocks (rx) : ORIGIN = 0xdb3dc, LENGTH = 0x930
   fp_objects (rx) : ORIGIN = 0xdd688, LENGTH = 0x154
-  harness (rx) : ORIGIN = 0xbc0000, LENGTH = 0x7400
+  bank (rx) : ORIGIN = 0xb2bc00, LENGTH = 0x3af0
 }
 
 INCLUDE k2-b-seams.ld
@@ -45,13 +44,13 @@ SECTIONS {
     . = 0xdd754; KEEP(*(.text.fp_entry_delete))
     . = 0xdd7dc;
   } > fp_objects =0xf000f0e7
-  .harness : {
-    __k2_harness_start = .;
+  .bank : {
+    __k2_bank_start = .;
     *(.text .text.*)
     *(.rodata .rodata.*)
-    __k2_harness_end = .;
-  } > harness =0xf000f0e7
-  .forbidden (NOLOAD) : { *(.data .data.* .bss .bss.* COMMON) } > harness
+    __k2_bank_end = .;
+  } > bank =0xf000f0e7
+  .forbidden (NOLOAD) : { *(.data .data.* .bss .bss.* COMMON) } > bank
   .ARM.attributes 0 : { *(.ARM.attributes) }
   .symtab 0 : { *(.symtab) }
   .shstrtab 0 : { *(.shstrtab) }

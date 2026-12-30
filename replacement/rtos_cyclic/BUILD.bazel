@@ -83,7 +83,7 @@ _K8_RUNS = {
     "b": {
         "cyclic": ".cyclic",
         "records": ".records",
-        "harness": ".harness",
+        "bank": ".bank",
     },
 }
 

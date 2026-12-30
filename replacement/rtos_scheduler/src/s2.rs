@@ -335,7 +335,7 @@ const DOMAIN: xm1_layout::Domain = xm1_layout::Domain::B;
 #[cfg(all(feature = "k10", feature = "domain-a"))]
 const PAGE: u32 = page::ALIAS | page::BASE;
 #[cfg(all(feature = "k10", feature = "domain-b"))]
-const PAGE: u32 = page::ALIAS | xm1_trace_wire::domain_b_harness::DISPATCH;
+const PAGE: u32 = page::ALIAS | xm1_trace_wire::domain_b_progress::DISPATCH;
 
 #[cfg(feature = "k10")]
 global_asm!(

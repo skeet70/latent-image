@@ -1,12 +1,12 @@
 /* K3 loader B: each semaphore entry a veneer at its stock address over the retired runs, filled with udf.
-   `harness` holds the bodies where the native harness maps them. It is not a placement: a stage reads `.bank` and
-   `*_bank_start`, which this link does not define. */
+   `bank` holds the bodies, in domain B's bank. */
 ENTRY(xm1_rtos_semaphore_signal)
 
 MEMORY {
   sem_service (rx) : ORIGIN = 0xd75c4, LENGTH = 0xa40
   sem_config (rx) : ORIGIN = 0xdd26c, LENGTH = 0xf4
-  harness (rx) : ORIGIN = 0xbc8000, LENGTH = 0x1000
+  /* A native control longer than its unit's run gives its own. */
+  bank (rx) : ORIGIN = DEFINED(__control_bank) ? __control_bank : 0xb2f6f0, LENGTH = DEFINED(__control_bank) ? 0x3000 : 0xd70
 }
 
 INCLUDE k3-b-seams.ld
@@ -32,13 +32,13 @@ SECTIONS {
     __sem_delete_end = .;
     . = 0xdd360;
   } > sem_config =0xf000f0e7
-  .harness : {
-    __k3_harness_start = .;
+  .bank : {
+    __k3_bank_start = .;
     *(.text .text.*)
     *(.rodata .rodata.*)
-    __k3_harness_end = .;
-  } > harness =0xf000f0e7
-  .forbidden (NOLOAD) : { *(.data .data.* .bss .bss.* COMMON) } > harness
+    __k3_bank_end = .;
+  } > bank =0xf000f0e7
+  .forbidden (NOLOAD) : { *(.data .data.* .bss .bss.* COMMON) } > bank
   .ARM.attributes 0 : { *(.ARM.attributes) }
   .symtab 0 : { *(.symtab) }
   .shstrtab 0 : { *(.shstrtab) }

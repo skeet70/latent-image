@@ -6,6 +6,7 @@
 pub mod bus;
 pub mod channel;
 pub mod check;
+pub mod core1;
 pub mod fault;
 pub mod form;
 pub mod forms;

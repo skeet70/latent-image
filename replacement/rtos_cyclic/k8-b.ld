@@ -1,13 +1,12 @@
 /* K8 loader B: each cyclic entry but the stock configure a branch at its stock address over the stock runs, filled with
    udf: schedule through stop, then create and delete.
-   `harness` holds the bodies where the native harness maps them. It is not a placement: a stage reads `.bank` and
-   `*_bank_start`, which this link does not define. */
+   `bank` holds the bodies, in domain B's bank. */
 ENTRY(xm1_k8_expire)
 
 MEMORY {
   cyclic (rx) : ORIGIN = 0xdbe44, LENGTH = 0x408
   records (rx) : ORIGIN = 0xdd7dc, LENGTH = 0xe4
-  harness (rx) : ORIGIN = 0xbec000, LENGTH = 0x1000
+  bank (rx) : ORIGIN = 0xb34bd0, LENGTH = 0x560
 }
 
 k8_timer_insert = 0xd4c20;
@@ -27,13 +26,13 @@ SECTIONS {
     . = 0xdd86c; KEEP(*(.text.k8_entry_delete))
     . = 0xdd8c0;
   } > records =0xf000f0e7
-  .harness : {
-    __k8_harness_start = .;
+  .bank : {
+    __k8_bank_start = .;
     *(.text .text.*)
     *(.rodata .rodata.*)
-    __k8_harness_end = .;
-  } > harness =0xf000f0e7
-  .forbidden (NOLOAD) : { *(.data .data.* .bss .bss.* COMMON) } > harness
+    __k8_bank_end = .;
+  } > bank =0xf000f0e7
+  .forbidden (NOLOAD) : { *(.data .data.* .bss .bss.* COMMON) } > bank
   .ARM.attributes 0 : { *(.ARM.attributes) }
   .symtab 0 : { *(.symtab) }
   .shstrtab 0 : { *(.shstrtab) }

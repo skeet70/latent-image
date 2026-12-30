@@ -7,12 +7,12 @@ use core::ptr::{read_volatile, write_volatile};
 use crate::s3d::layout::{Domain, Task};
 use crate::s3d::{Entry, Outcome};
 use crate::EXECUTING;
-use xm1_trace_wire::{domain_b_harness, lifecycle_progress as page};
+use xm1_trace_wire::{domain_b_progress, lifecycle_progress as page};
 
 const PAGE: u32 = page::ALIAS
     | match EXECUTING {
         Domain::A => page::BASE,
-        Domain::B => domain_b_harness::LIFECYCLE,
+        Domain::B => domain_b_progress::LIFECYCLE,
     };
 #[cfg(feature = "domain-a")]
 const TASKS: u32 = EXECUTING.words().task_table.0;
@@ -62,7 +62,7 @@ fn last(task: Task, value: u32) -> u32 {
 #[cfg(feature = "domain-b")]
 #[inline(always)]
 fn last(task: Task, value: u32) -> u32 {
-    domain_b_harness::last_task(task.0 .0, page::LAST_TASK_SHIFT) | value << domain_b_harness::LAST_VALUE_SHIFT
+    domain_b_progress::last_task(task.0 .0, page::LAST_TASK_SHIFT) | value << domain_b_progress::LAST_VALUE_SHIFT
 }
 
 #[inline(always)]

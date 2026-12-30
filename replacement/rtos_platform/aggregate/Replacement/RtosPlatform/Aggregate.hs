@@ -170,13 +170,11 @@ parseBankImage symbols body = do
       [] -> Nothing
 
 -- | The bank body a staged slice's link bounds with its one @__<name>_bank_start@ / @__<name>_bank_end@ pair of
--- @llvm-nm -S@ rows, cut from the FFBOOT, whose offsets are load addresses. A domain B harness link bounds its body
--- with @_harness_start@ and @_harness_end@.
+-- @llvm-nm -S@ rows, cut from the FFBOOT, whose offsets are load addresses.
 stagedBank :: B.ByteString -> B.ByteString -> Either String BankImage
 stagedBank ffboot symbols =
-  case [ (low, high) | kind <- ["_bank", "_harness"]
-       , (start, low) <- named, Just stem <- [reverse <$> stripPrefix (reverse (kind ++ "_start")) (reverse start)]
-       , (end, high) <- named, end == stem ++ kind ++ "_end", low < high ] of
+  case [ (low, high) | (start, low) <- named, Just stem <- [reverse <$> stripPrefix (reverse "_bank_start") (reverse start)]
+       , (end, high) <- named, end == stem ++ "_bank_end", low < high ] of
     [(low, high)] | fromIntegral high <= B.length ffboot ->
       Right (BankImage low (B.take (fromIntegral (high - low)) (B.drop (fromIntegral low) ffboot)))
     _ -> Left "the staged symbols do not bound one bank body inside the FFBOOT"
@@ -228,9 +226,9 @@ branchedBody bytes entry
     offset = word entry .&. 0xff_ffff
     target = entry + 8 + 4 * offset - (if offset >= 0x80_0000 then 0x400_0000 else 0)
 
--- | @xm1_trace_wire::domain_b_harness@'s pages through the uncached alias.
+-- | @xm1_trace_wire::domain_b_progress@'s pages through the uncached alias.
 domainBPages :: (Word32, Word32)
-domainBPages = (0x40bb0000, 0xa00)
+domainBPages = (0x40b24600, 0xa00)
 
 hexPlacement :: T.Text -> Either String Word32
 hexPlacement text =

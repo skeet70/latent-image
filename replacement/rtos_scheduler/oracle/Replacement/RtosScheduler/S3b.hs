@@ -298,7 +298,7 @@ qualify arguments = do
               (Just _, _) -> stagedFunctions ++ bankSpans ++ [(at, fromIntegral (B.length bytes)) | (at, bytes) <- banks]
               (_, Nothing) -> stockFunctionSpans s
               (_, Just _) -> mergeSpans (symbolSpans ++ retainedHelpers ++ placementFunctions) ++ bankSpans
-            ownedExtra = concat [tickTimer : pageRegions | isJust staged] ++ map bankRegion banks
+            ownedExtra = concat [tickTimer ++ pageRegions | isJust staged] ++ map bankRegion banks
         stockStop <- either fail pure (dispatchStop b symbols Stock)
         ownedStop <- either fail pure (dispatchStop b symbols Owned)
         let stopOf role = if role == Stock then stockStop else ownedStop

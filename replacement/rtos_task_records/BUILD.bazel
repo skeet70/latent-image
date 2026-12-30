@@ -64,7 +64,7 @@ _K7C_RUNS = {
     },
     "b": {
         "records": ".records",
-        "harness": ".harness",
+        "bank": ".bank",
     },
 }
 
@@ -98,7 +98,8 @@ _K7C_RUNS = {
         name = "k7c%s-%s" % (variant, domain),
         rust_staticlib = ":k7c%s-%s-rust" % (variant, domain),
         entry = "xm1_k7c_task_create",
-        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"] +
+                        (["-Wl,--defsym=__control_bank=0xbe8000"] if (variant, domain) == ("-mutant-keep-state", "b") else []),
         link_script = "k7c-%s.ld" % domain,
     )
     for variant, domain, _ in _K7C_BUILDS

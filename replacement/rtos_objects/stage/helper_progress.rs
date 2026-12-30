@@ -3,7 +3,7 @@
 
 use core::arch::asm;
 use core::ptr::{read_volatile, write_volatile};
-use xm1_trace_wire::{domain_b_harness, helper_progress as page};
+use xm1_trace_wire::{domain_b_progress, helper_progress as page};
 
 use crate::layout::Domain;
 
@@ -11,9 +11,8 @@ use crate::layout::Domain;
 pub const PAGE: u32 = page::ALIAS
     | match crate::ENTRY {
         Domain::A => page::BASE,
-        Domain::B => domain_b_harness::HELPER,
+        Domain::B => domain_b_progress::HELPER,
     };
-const _: () = assert!(PAGE & 0xffff < 0x1000);
 
 /// Only domain A's page has gate-task and call-site rows.
 pub const ROWS: bool = matches!(crate::ENTRY, Domain::A);

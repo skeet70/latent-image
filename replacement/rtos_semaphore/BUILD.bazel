@@ -80,7 +80,7 @@ _K3_RUNS = {
     "b": {
         "service": ".sem_service",
         "config": ".sem_config",
-        "harness": ".harness",
+        "bank": ".bank",
     },
 }
 
@@ -113,7 +113,8 @@ _K3_RUNS = {
         rust_staticlib = ":k3%s-%s-rust" % (variant, domain),
         link_script = "k3-%s.ld" % domain,
         link_includes = ["k3-%s-seams.ld" % domain],
-        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"] +
+                        (["-Wl,--defsym=__control_bank=0xbc8000"] if (variant, domain) == ("-c1-delete-control", "b") else []),
         entry = "xm1_rtos_semaphore_signal",
     )
     for variant, domain, _ in _K3_BUILDS

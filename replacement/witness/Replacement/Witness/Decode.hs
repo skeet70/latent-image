@@ -268,17 +268,38 @@ boundedWait = 6
 statePc :: Word32 -> String
 statePc w = hex (clearBit w 0) ++ (if testBit w 0 then " Thumb" else "")
 
+-- | `core1::Site`: the waits core 1 reports, as units of a bounded wait's frame.
+core1Sites :: [(Word32, String)]
+core1Sites = [(core1Vector, "core 1's IRQ vector"), (0x17, "core 1's lock acquire")]
+
+core1Vector :: Word32
+core1Vector = 0x16
+
+-- | The words of a frame core 1 sends from a bounded wait (`core1::frame`). Core 0's tick stood still for the whole wait.
+core1WaitFields :: [Word32] -> [(String, String)]
+core1WaitFields [] = []
+core1WaitFields (first : rest) =
+  [("site", fromMaybe "" (lookup (codeUnit code) core1Sites)), ("running_b", show (codeLine code))]
+    ++ [("tag", hex (codeTask code)) | codeUnit code == core1Vector]
+    ++ take 1 [("status", hex word) | word <- rest]
+    ++ zip ["core_0_exception", "core_0_pc", "lock_word", "waiter"] (zipWith ($) [show, pc, hex, hex] (drop 1 rest))
+  where
+    code = faultCode first
+    pc word = hex (word .&. 0xfffffffe) ++ (if testBit word 0 then " Thumb" else "")
+
 -- | The words of a bounded wait's frame (`spin::frame`) that arrived, by name.
 waitFields :: [Word32] -> [(String, String)]
 waitFields [] = []
-waitFields (first : rest) =
-  [ ("site", site)
-  , ("running", show (codeLine code .&. 0x7f))
-  , ("holder", if codeCore code == 1 then "core 1" else "core 0")
-  ]
-    ++ [("tag", hex (codeTask code)) | codeUnit code /= schedulerAcquire]
-    ++ [("core_1_interrupt", reached ++ ", depth " ++ show depth) | codeCore code == 1, Just reached <- [lookup (stage .&. 7) stages], let depth = stage `shiftR` 3]
-    ++ zip names (zipWith ($) shows' rest)
+waitFields (first : rest)
+  | codeUnit (faultCode first) `elem` map fst core1Sites = core1WaitFields (first : rest)
+  | otherwise =
+      [ ("site", site)
+      , ("running", show (codeLine code .&. 0x7f))
+      , ("holder", if codeCore code == 1 then "core 1" else "core 0")
+      ]
+        ++ [("tag", hex (codeTask code)) | codeUnit code /= schedulerAcquire]
+        ++ [("core_1_interrupt", reached ++ ", depth " ++ show depth) | codeCore code == 1, Just reached <- [lookup (stage .&. 7) stages], let depth = stage `shiftR` 3]
+        ++ zip names (zipWith ($) shows' rest)
   where
     code = faultCode first
     schedulerAcquire = 0x15

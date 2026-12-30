@@ -44,7 +44,7 @@ fn page() -> u32 {
 #[cfg(feature = "domain-b")]
 #[inline(always)]
 fn page() -> u32 {
-    page::ALIAS | xm1_trace_wire::domain_b_harness::TASK_RECORD[executing_core::index()]
+    page::ALIAS | xm1_trace_wire::domain_b_progress::TASK_RECORD[executing_core::index()]
 }
 
 #[inline(always)]

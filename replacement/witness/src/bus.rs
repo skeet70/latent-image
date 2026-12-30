@@ -43,6 +43,11 @@ pub const NESTED_FRAME: u32 = 8;
 pub const GLOBAL_LOCK: u32 = 0x400c_0804;
 pub const GLOBAL_LOCK_CORE0_IRQ: u32 = 0x11;
 
+/// Its value in every core-1 tick, domain B's count of IRQ entries not left and its active-IRQ slots' lines.
+pub const GLOBAL_LOCK_CORE1_IRQ: u32 = 0x12;
+pub const CORE1_IRQ_NESTING: u32 = 0x400e_4564;
+pub const CORE1_ACTIVE_LINES: u32 = 0x400e_44c4;
+
 /// Domain A's count of IRQ entries not left (`0x40238`), 1 in an outermost handler.
 pub const IRQ_NESTING: u32 = 0x4005_45a4;
 /// Domain A's active-IRQ slots, one {priority register, line} pair per priority: the IRQ entry's `0x430a8` stores the

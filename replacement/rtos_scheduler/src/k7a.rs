@@ -13,7 +13,7 @@ pub(crate) use xm1_trace_wire::task_progress::{
 
 use crate::{DomainId, DOMAIN};
 #[cfg(feature = "domain-b")]
-use xm1_trace_wire::domain_b_harness;
+use xm1_trace_wire::domain_b_progress;
 
 /// The domain whose tasks a service of this one counts as `PEER_CALLS`.
 pub(crate) const PEER_DOMAIN: DomainId = match DOMAIN {
@@ -96,7 +96,7 @@ pub(crate) fn note(task: u32, op: u32) {
 #[cfg(feature = "domain-a")]
 const PAGE: u32 = page::ALIAS | page::BASE;
 #[cfg(feature = "domain-b")]
-const PAGE: u32 = page::ALIAS | domain_b_harness::TASK;
+const PAGE: u32 = page::ALIAS | domain_b_progress::TASK;
 
 #[inline(always)]
 fn read(offset: u32) -> u32 {
@@ -198,8 +198,8 @@ fn note_last(counter: u32, task: u32, op: u32) {
     write(
         page::GATE,
         counter / 4
-            | domain_b_harness::last_task(named(task), domain_b_harness::LAST_TASK_SHIFT)
-            | ((op >> OUTCOME_SHIFT) & 7) << domain_b_harness::LAST_OUTCOME_SHIFT,
+            | domain_b_progress::last_task(named(task), domain_b_progress::LAST_TASK_SHIFT)
+            | ((op >> OUTCOME_SHIFT) & 7) << domain_b_progress::LAST_OUTCOME_SHIFT,
     );
 }
 

@@ -4,6 +4,8 @@
 module Replacement.RootTask.WitnessPlacement
   ( censusImages
   , checkWitnessPatches
+  , core1Fault
+  , coreGate
   , coreGateArm
   , coreGateWords
   , trapFill
@@ -44,6 +46,11 @@ coreGateWords gate core0Entry
       , 0xeafffffe ]
   where
     distance = toInteger core0Entry - toInteger gate - 0x14
+
+-- | Where the gate is, and core 1's W2 entry (`witness-core1.ld`), which KD3a puts in place of the gate's last word, the stop.
+coreGate, core1Fault :: Word32
+coreGate = 0x4b448
+core1Fault = 0xb2a00c
 
 -- | Byte offset of the core-1 arm in `coreGateWords`.
 coreGateArm :: Word32

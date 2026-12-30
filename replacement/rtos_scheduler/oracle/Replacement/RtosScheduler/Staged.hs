@@ -37,7 +37,7 @@ readStagedLoader side ffbootPath helperSymbolsPath = do
 stagedCode :: Agg.StagedSide -> B.ByteString -> B.ByteString
 stagedCode side = B.take (fromIntegral (Agg.sideLoaderBytes side)) . B.drop (fromIntegral (Agg.sideLoader side))
 
--- | Loader A's K7a count routines in K5's retired run, `[0x44810,0x449c0)`. Domain B's are in its harness body.
+-- | Loader A's K7a count routines in K5's retired run, `[0x44810,0x449c0)`. Domain B's are in its bank body.
 countRoutines :: Agg.StagedSide -> [(Word32, Word32)]
 countRoutines side = [(0x44810, 0x1b0) | side == Agg.stagedSideA]
 
@@ -73,8 +73,10 @@ readBanks ffbootPath tables = do
   mapM (\table -> B.readFile table >>= either fail (\(Agg.BankImage at bytes) -> pure (at, bytes)) . Agg.stagedBank ffboot) tables
 
 -- | The tick timer's count and reload words standing still, which K9's acquire reads while a word stays held.
-tickTimer :: CaseRegion
-tickTimer = mkRegion (RegionId "tick-timer") (GuestAddress 0xfff91000) 8 ReadOnly (B.replicate 8 0)
+tickTimer :: [CaseRegion]
+tickTimer =
+  [ mkRegion (RegionId "tick-timer") (GuestAddress 0xfff91000) 8 ReadOnly (B.replicate 8 0)
+  , mkRegion (RegionId "tick-cell") (GuestAddress 0x400c0800) 4 ReadOnly (B.replicate 4 0) ]
 
 -- | The acquire's call sites in a staged loader and bank bodies.
 stagedAcquires :: Agg.StagedSide -> B.ByteString -> [(Word32, B.ByteString)] -> AcquireSites

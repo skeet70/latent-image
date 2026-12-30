@@ -1,6 +1,6 @@
-/* K9 loader B, for the native oracles: acquire, release, find and notify in place at their stock entries; a veneer at
-   insert, remove, prepare, requeue and rotate, udf over the rest of their stock extents, and their bodies at a harness
-   address (`xm1_trace_wire::domain_b_harness`). Reset stays stock. */
+/* K9 loader B: acquire, release, find and notify in place at their stock entries; a veneer at
+   insert, remove, prepare, requeue and rotate, udf over the rest of their stock extents, and their bodies in
+   domain B's bank. Reset stays stock. */
 ENTRY(xm1_rtos_scheduler_acquire)
 
 MEMORY {
@@ -8,12 +8,12 @@ MEMORY {
   lists (rx) : ORIGIN = 0xd3c04, LENGTH = 0x188
   prepare (rx) : ORIGIN = 0xd3f2c, LENGTH = 0x2c
   tail (rx) : ORIGIN = 0xd3fd4, LENGTH = 0x1a0
-  harness (rx) : ORIGIN = 0xbf0000, LENGTH = 0x1000
+  bank (rx) : ORIGIN = 0xb35130, LENGTH = 0x510
 }
 
 xm1_rtos_scheduler_stock_raise_irq = 0xd33e4;
-/* Unbounded, as stock's 0xd39b0. */
-xm1_spin_acquire = xm1_k9_acquire_head;
+/* The bounded wait's acquire entry, in core 1's witness (witness-core1.ld). */
+xm1_spin_acquire = 0xb2a038;
 
 SECTIONS {
   .lock : {
@@ -41,8 +41,8 @@ SECTIONS {
     . = 0xd40f4; KEEP(*(.text.k9_veneer_rotate))
     . = 0xd4174;
   } > tail =0xf000f0e7
-  .harness : {
-    __k9_harness_start = .;
+  .bank : {
+    __k9_bank_start = .;
     KEEP(*(.text.insert))
     KEEP(*(.text.remove))
     KEEP(*(.text.prepare_body))
@@ -50,9 +50,9 @@ SECTIONS {
     KEEP(*(.text.rotate))
     *(.text .text.*)
     *(.rodata .rodata.*)
-    __k9_harness_end = .;
-  } > harness =0xf000f0e7
-  .forbidden (NOLOAD) : { *(.data .data.* .bss .bss.* COMMON) } > harness
+    __k9_bank_end = .;
+  } > bank =0xf000f0e7
+  .forbidden (NOLOAD) : { *(.data .data.* .bss .bss.* COMMON) } > bank
   .ARM.attributes 0 : { *(.ARM.attributes) }
   .symtab 0 : { *(.symtab) }
   .shstrtab 0 : { *(.shstrtab) }
@@ -61,6 +61,7 @@ SECTIONS {
 }
 
 ASSERT(xm1_rtos_scheduler_acquire == 0xd398c, "acquire entry moved")
+ASSERT(xm1_k9_acquire_head == 0xd3990, "the head the bounded wait returns to moved")
 ASSERT(__acquire_body_end <= 0xd39c8, "acquire body exceeds its stock extent")
 ASSERT(xm1_rtos_scheduler_release == 0xd39c8, "release entry moved")
 ASSERT(__release_body_end <= 0xd39f0, "release body exceeds its stock extent")

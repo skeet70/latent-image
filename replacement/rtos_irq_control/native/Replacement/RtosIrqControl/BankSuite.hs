@@ -430,10 +430,10 @@ driverAddress, pageSeed :: Word32
 driverAddress = 0x0095_8000
 pageSeed = 0x10
 
--- | Domain B's page is at its harness address, `domain_b_harness::INTERRUPT`.
+-- | `interrupt_progress` and `domain_b_progress::INTERRUPT`.
 pageOf :: Domain -> Word32
 pageOf DomainA = 0x40b2_0f00
-pageOf DomainB = 0x40bb_0900
+pageOf DomainB = 0x40b2_4f00
 
 pageSize :: Int
 pageSize = 0xc0

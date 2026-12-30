@@ -22,6 +22,7 @@ _IMAGES = [
     # KD4c: with the wait the owned interrupt vector calls.
     ("witness-spin-vectors", "witness-spin.ld"),
     ("witness-check", "witness-check.ld"),
+    ("witness-core1", "witness-core1.ld"),
 ]
 
 [
@@ -38,6 +39,7 @@ _IMAGES = [
                       (["--cfg", "xm1_witness_stream"] if name.endswith("-stream") else []) +
                       (["--cfg", "xm1_witness_spin"] if script == "witness-spin.ld" else []) +
                       (["--cfg", "xm1_witness_vectors"] if name.endswith("-vectors") else []) +
+                      (["--cfg", "xm1_witness_core1"] if name.endswith("-core1") else []) +
                       (["--cfg", "xm1_witness_check"] if name.endswith("-check") else []) +
                       ["-C", "lto=fat", "-C", "llvm-args=-min-jump-table-entries=1000"],
     )
@@ -69,6 +71,20 @@ _IMAGES = [
     for name, script in _IMAGES
     if script == "witness-k.ld"
 ]
+
+# Core 1's witness: its bank and each word that leads there (witness-core1.ld).
+_CORE1_RUNS = ["bank", "gate-arm", "tick-arm", "vector-core0", "vector", "vector-claim", "dispatcher", "acquire"]
+
+genrule(
+    name = "witness-core1-runs",
+    srcs = [":witness-core1.elf"],
+    outs = ["witness-core1-%s.bin" % run for run in _CORE1_RUNS],
+    cmd = " && ".join([
+        "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j .%s $(location :witness-core1.elf) $(location witness-core1-%s.bin)" % (run.replace("-", "_"), run)
+        for run in _CORE1_RUNS
+    ]),
+    tools = ["@lab_llvm//:bin/llvm-objcopy"],
+)
 
 # The bounded waits' code runs, each installed at its section's address (witness-spin.ld).
 _SPIN_RUNS = {
@@ -230,6 +246,25 @@ haskell_binary(
     name = "witness-spin-oracle",
     srcs = ["SpinMain.hs"],
     main_file = "SpinMain.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":decode",
+        "//emulation:native-observation",
+        "//emulation:owned-case",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host:directory",
+        "//host:filepath",
+        "//host:json",
+    ],
+)
+
+haskell_binary(
+    name = "witness-core1-oracle",
+    srcs = ["Core1Main.hs"],
+    main_file = "Core1Main.hs",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
         ":decode",

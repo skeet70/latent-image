@@ -1,0 +1,86 @@
+-- | `domainBChanges` on a synthetic image: what each step writes, and the parents and links it refuses.
+module Main (main) where
+
+import Control.Monad (unless)
+import Data.Bits (shiftR)
+import qualified Data.ByteString as B
+import Data.Either (isLeft)
+import Data.List (find, sortOn)
+import Data.Word (Word32)
+import Replacement.RootTask.DomainB
+import Replacement.RootTask.NandGuards (Change (..), Guard (..), backupGuard, jump, nandGuards, wordAt)
+import Replacement.RootTask.RootImage (core1Leaving, core1Stub)
+import Replacement.RootTask.WitnessPlacement (coreGateWords, trapFill)
+import System.Exit (exitFailure)
+
+le :: Word32 -> B.ByteString
+le word = B.pack [fromIntegral (word `shiftR` place) | place <- [0, 8, 16, 24]]
+
+put :: B.ByteString -> (Word32, B.ByteString) -> B.ByteString
+put image (at, bytes) = B.concat [B.take (fromIntegral at) image, bytes, B.drop (fromIntegral at + B.length bytes) image]
+
+known :: Either String a -> a
+known = either error id
+
+stock :: B.ByteString
+stock = B.replicate 0xdaa0 0x5a
+
+parent :: B.ByteString
+parent = foldl' put (B.replicate 0x1040000 0) (
+  [(guardEntry g, le (known (jump (guardEntry g) (guardRefuser g)))) | g <- backupGuard : nandGuards]
+    ++ [ (0xaefb80, le 0xaf0e40), (0xaef7ac, le (known (jump 0xaef7ac 0xaf0f20))), (0xd0000, stock), (0xd3550, B.replicate 0xb4 0x11)
+       , (0xd0cf4, le 0xeafffffe), (0xd0b58, le (known (jump 0xd0b58 0x4b500))), (0x4b500, B.concat (replicate 0x213 (le trapFill)))
+       , (0x4b448, B.concat (map le (known (coreGateWords 0x4b448 0xb2501c)))), (0x4b514, le (known (jump 0x4b514 0xb28500))) ])
+
+-- | A body of three words for each unit with a range, and a word of loader B for each unit.
+unitLink :: Unit -> Linked
+unitLink unit = Linked (body ++ witness ++ [(entry, B.replicate 8 0x33) | unit /= Core1Witness]) [entry]
+  where
+    entry = 0xd5000 + 0x20 * fromIntegral (fromEnum unit)
+    body = [(low, B.replicate 12 (fromIntegral (fromEnum unit + 1))) | Just (low, _) <- [bodyRange unit]]
+    witness = [(at, le 0xea000000) | unit == Core1Witness, at <- [0x4b514, 0xd0288, 0xd029c, 0xd02bc, 0xd0cf4, 0xd39b0]] ++ [(0x4b478, le (known (jump 0x4b478 0xb2a00c))) | unit == Core1Witness]
+
+links :: Step -> [(Unit, Linked)]
+links step = [(unit, unitLink unit) | unit <- concatMap unitsOf [minBound .. step]]
+
+apply :: B.ByteString -> Changes -> B.ByteString
+apply image made = foldl' put image [(changeAddress c, le (changeNew c)) | c <- changesMade made]
+
+main :: IO ()
+main = do
+  let families = known (domainBChanges Families stock parent (links Families))
+      after = apply parent families
+      scheduler = known (domainBChanges Scheduler stock after (links Scheduler))
+      final = apply after scheduler
+      refused name step image = (name, isLeft (domainBChanges step stock image (links step)))
+      other unit run = [(u, if u == unit then link {linkedRuns = run : linkedRuns link} else link) | (u, link) <- links Families]
+      refusedLink name with = (name, isLeft (domainBChanges Families stock parent with))
+      stub = B.concat (map le (known (core1Leaving 0x4b500)))
+      rooted = foldl' put parent [(core1Stub, stub), (0xd0b58, le (known (jump 0xd0b58 core1Stub)))]
+      fillerWords image = [at | at <- [0xb2a000, 0xb2a004 .. 0xb35ffc], wordAt image at == filler]
+      stray at to = strayReferences (put after (at, le to)) (links Families) (replacedRuns families)
+      checks =
+        [ ("every bank word is a body or filler after KD3a", length (fillerWords after) == (0xc000 - 9 * 12) `div` 4)
+        , ("KD3b replaces filler with its two bodies", length (fillerWords final) == length (fillerWords after) - 6)
+        , ("each change states the word it replaces", and [wordAt parent (changeAddress c) == changeOld c | c <- changesMade families])
+        , ("KD3a arms core 1's step", wordAt after 0xb20734 == 1)
+        , ("the tick hook stays ROOT1's when its stub leads to the step gate", fmap (find ((== 0xd0b58) . changeAddress) . changesMade) (domainBChanges Families stock rooted (links Families)) == Right Nothing)
+        , refused "ROOT1's hook without its stub" Families (put rooted (core1Stub, le trapFill))
+        , refused "a tick hook that leads elsewhere" Families (put parent (0xd0b58, le 0xe8bd8800))
+        , refused "another core gate" Families (put parent (0x4b44c, le 0))
+        , refused "an open persistence guard" Families (put parent (guardEntry backupGuard, le 0))
+        , refused "a changed word of loader B that no earlier stage owns" Families (put parent (0xd4000, le 0))
+        , refused "a used word of the bank" Families (put parent (0xb35ffc, le 1))
+        , refused "a used word of the pages" Families (put parent (0xb24ffc, le 1))
+        , refused "KD3b without KD3a" Scheduler parent
+        , refused "KD3b over another KD3a body" Scheduler (put after (0xb2bc04, le 0))
+        , refused "KD3b twice" Scheduler final
+        , refusedLink "a run over K1's timer" (other Cyclic (0xd4a10, B.replicate 4 0))
+        , refusedLink "a run over the tick hook" (other Cyclic (0xd0b58, B.replicate 4 0))
+        , refusedLink "a body past its range" (other Queues (0xb2f6ec, B.replicate 8 0))
+        , refusedLink "two runs over one word" (other Cyclic (0xd5024, B.replicate 4 0))
+        , refusedLink "a missing unit" (drop 1 (links Families))
+        , ("a pointer into a replaced run is found, one to its entry is not", (stray 0x620000 0xd5024, stray 0x620000 0xd5020) == ([(0x620000, 0xd5024)], [])) ]
+      bad = [name | (name, False) <- sortOn fst checks]
+  mapM_ (putStrLn . ("failed: " ++)) bad
+  unless (null bad) exitFailure

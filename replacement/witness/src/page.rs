@@ -124,7 +124,20 @@ pub mod core1 {
     /// `PROVEN_VALUE` once core 1 fetched and read the bank's step (`spin_stubs.rs`).
     pub const PROVEN: u32 = 0x38;
     pub const PROVEN_VALUE: u32 = 1;
-    pub const BYTES: u32 = 0x3c;
+    /// The lock and the waiter's return address of the last acquire on core 1 that expired.
+    pub const WAIT_LOCK: u32 = 0x3c;
+    pub const WAIT_CALLER: u32 = 0x40;
+    /// A `super::wait` word per `crate::core1::Site`.
+    pub const LONGEST_WAITS: u32 = 0x44;
+    /// As core 0's `FOREIGN_TAG` and `SLOT_MISSES`, for core 1's ticks, and the largest nesting count of a nested one.
+    pub const FOREIGN_TAG: u32 = 0x4c;
+    pub const SLOT_MISSES: u32 = 0x50;
+    pub const NESTING: u32 = 0x54;
+    /// The pc core 1's last tick interrupted.
+    pub const INTERRUPTED_PC: u32 = 0x58;
+    /// The frame of core 1's bounded wait, `crate::core1::FRAME_WORDS` words.
+    pub const SPIN_FRAME: u32 = 0x5c;
+    pub const BYTES: u32 = 0x74;
 }
 
 /// A `core0::LONGEST_WAITS` word: the lock word's low bits as last seen held, and the tick timer's wraps the wait lasted.

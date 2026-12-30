@@ -741,7 +741,7 @@ specFor d role one loaderA loaderB aggregates staging owned = CaseSpec
     otherCode = if role == Stock || isJust stagedRole then otherLoader else ownedCode other otherLoader
     bodyRegions = case (role, aggregates, stagedRole) of
       (_, _, Just s) ->
-        tickTimer : pageRegions ++ [mkRegion (RegionId ("bank-" ++ showHex' at)) (GuestAddress (fromIntegral at)) (fromIntegral (B.length bytes)) ReadExecute bytes
+        tickTimer ++ pageRegions ++ [mkRegion (RegionId ("bank-" ++ showHex' at)) (GuestAddress (fromIntegral at)) (fromIntegral (B.length bytes)) ReadExecute bytes
                      | (at, bytes) <- stagedBanks s]
       (Owned, Nothing, _) ->
         [mkRegion (RegionId "bodies") (GuestAddress (fromIntegral bodyBase)) 0x4000 ReadExecute

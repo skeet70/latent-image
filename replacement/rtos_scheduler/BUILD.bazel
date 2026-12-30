@@ -150,7 +150,7 @@ _K10_IN_PLACE = {
 
 _K10_RUNS = {
     "a": _K10_IN_PLACE | {"bank": [".bank"]},
-    "b": _K10_IN_PLACE | {"harness": [".harness"]},
+    "b": _K10_IN_PLACE | {"bank": [".bank"]},
 }
 
 [
@@ -306,7 +306,7 @@ _K7A_RUNS = {
         "exception-services": ".exception_services",
         "rotation": ".rotation",
         "dispatch": ".dispatch",
-        "harness": ".harness",
+        "bank": ".bank",
     },
 }
 
@@ -410,7 +410,7 @@ _K7B_RUNS = {
         "timed-sleep": ".timed_sleep",
         "release": ".release",
         "delay": ".delay",
-        "harness": ".harness",
+        "bank": ".bank",
     },
 }
 
@@ -497,7 +497,7 @@ _K9_IN_PLACE = {
 
 _K9_RUNS = {
     "a": _K9_IN_PLACE | {"bank": ".bank"},
-    "b": _K9_IN_PLACE | {"harness": ".harness"},
+    "b": _K9_IN_PLACE | {"bank": ".bank"},
 }
 
 [

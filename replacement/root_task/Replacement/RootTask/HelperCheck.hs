@@ -26,7 +26,7 @@ import Data.Word (Word32)
 import Numeric (showHex)
 import Replacement.RootTask.NandGuards (Change (..), branchTarget, guardsPublished, jump, wordAt)
 import Replacement.RootTask.RootImage (core1Leaving, core1Stub)
-import Replacement.RootTask.WitnessPlacement (checkWitnessPatches, coreGateWords, trapFill)
+import Replacement.RootTask.WitnessPlacement (checkWitnessPatches, core1Fault, coreGate, coreGateWords, trapFill)
 
 -- | `Bank` and `Tables` replace the parent's witness; the rest is new.
 data Run = Bank | Tables | Check | Probe | Core1 | Core1Rows | IdleHook | MediaHook deriving (Bounded, Enum, Eq, Show)
@@ -107,8 +107,10 @@ fits bytes run = not (B.null run) && B.length run `mod` 4 == 0 && B.length run <
 entersWitness :: B.ByteString -> Either String ()
 entersWitness boot = do
   tick <- jump 0x40b58 (runAddress Bank)
-  gate <- coreGateWords 0x4b448 (runAddress Bank + 0x1c)
-  unless (wordAt boot 0x40b58 == tick && map (wordAt boot) [0x4b448, 0x4b44c .. 0x4b448 + 4 * fromIntegral (length gate) - 4] == gate)
+  gate <- coreGateWords coreGate (runAddress Bank + 0x1c)
+  core1 <- jump (coreGate + 4 * fromIntegral (length gate) - 4) core1Fault
+  let held = map (wordAt boot) (take (length gate) [coreGate, coreGate + 4 ..])
+  unless (wordAt boot 0x40b58 == tick && held `elem` [gate, init gate ++ [core1]])
     (Left "the image does not enter the K form's tick and fault entries")
 
 -- | The bounded waits' runs (`witness-spin.ld`): the suffix of each one's file, its address and its space.

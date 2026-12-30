@@ -1,21 +1,21 @@
-/* K10 loader B, for the native oracles: the S2 bodies in place at their stock extents (scheduler-s2-b-placement.ld) and
-   the route stubs at a harness address (`xm1_trace_wire::domain_b_harness`). */
+/* K10 loader B: the S2 bodies in place at their stock extents (scheduler-s2-b-placement.ld) and
+   the route stubs in domain B's bank. */
 ENTRY(xm1_rtos_scheduler_save)
 INCLUDE scheduler-s2-b-placement.ld
 
 MEMORY {
-  harness (rx) : ORIGIN = 0xbf1000, LENGTH = 0xa00
+  bank (rx) : ORIGIN = 0xb35640, LENGTH = 0x170
 }
 
 SECTIONS {
-  .harness : {
-    __k10_harness_start = .;
+  .bank : {
+    __k10_bank_start = .;
     KEEP(*(.text.k10_bank))
     *(.text .text.*)
     *(.rodata .rodata.*)
-    __k10_harness_end = .;
-  } > harness =0xf000f0e7
-  .forbidden (NOLOAD) : { *(.data .data.* .bss .bss.* COMMON) } > harness
+    __k10_bank_end = .;
+  } > bank =0xf000f0e7
+  .forbidden (NOLOAD) : { *(.data .data.* .bss .bss.* COMMON) } > bank
   .ARM.attributes 0 : { *(.ARM.attributes) }
   .symtab 0 : { *(.symtab) }
   .shstrtab 0 : { *(.shstrtab) }

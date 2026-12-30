@@ -1,6 +1,5 @@
 /* K7a loader B: S3a, S3b and S3c in their stock extents, one output section per contiguous run.
-   `harness` holds the count routine where the native harness maps it. It is not a placement: a stage reads `.bank` and
-   `*_bank_start`, which this link does not define. */
+   `bank` holds the count routine, in domain B's bank. */
 ENTRY(xm1_s3a_exit_task)
 
 MEMORY {
@@ -12,7 +11,7 @@ MEMORY {
   exception_services (rx) : ORIGIN = 0xd6f8c, LENGTH = 0x574
   rotation (rx) : ORIGIN = 0xdc24c, LENGTH = 0x394
   dispatch (rx) : ORIGIN = 0xdc99c, LENGTH = 0x1fc
-  harness (rx) : ORIGIN = 0xbe0000, LENGTH = 0x100
+  bank (rx) : ORIGIN = 0xb32d60, LENGTH = 0xf0
 }
 
 s3a_stock_remove = 0xd3cdc;
@@ -40,11 +39,11 @@ SECTIONS {
     __exception_delivery_end = .;
     . = 0xd42d8;
   } > exception =0xf000f0e7
-  .harness : {
-    __k7a_harness_start = .;
+  .bank : {
+    __k7a_bank_start = .;
     KEEP(*(.text.k7a_note))
-    __k7a_harness_end = .;
-  } > harness =0xf000f0e7
+    __k7a_bank_end = .;
+  } > bank =0xf000f0e7
   .activation : {
     KEEP(*(.text.s3b_activate))
     __activate_end = .;
@@ -110,7 +109,7 @@ SECTIONS {
     __enable_end = .;
     . = 0xdcb98;
   } > dispatch =0xf000f0e7
-  .forbidden (NOLOAD) : { *(.text .text.* .rodata .rodata.* .data .data.* .bss .bss.* COMMON) } > harness
+  .forbidden (NOLOAD) : { *(.text .text.* .rodata .rodata.* .data .data.* .bss .bss.* COMMON) } > bank
   .ARM.attributes 0 : { *(.ARM.attributes) }
   .symtab 0 : { *(.symtab) }
   .shstrtab 0 : { *(.shstrtab) }

@@ -1055,22 +1055,23 @@ pub mod scheduler_progress {
     const _: () = assert!(BASE >= super::dispatch_progress::BASE + super::dispatch_progress::BYTES);
 }
 
-/// Where the native harness maps domain B's counter pages, each laid out as domain A's page of the same name. Harness
-/// addresses only, not a placement: no stage, journal row, USB window or lamp word may name them.
-pub mod domain_b_harness {
-    pub const HELPER: u32 = 0xbb_0000;
+/// Domain B's counter pages, each laid out as domain A's page of the same name, between K8's bodies and the witness's bank.
+pub mod domain_b_progress {
+    pub const BASE: u32 = 0xb2_4600;
+    pub const HELPER: u32 = BASE + 0x000;
     /// `task_progress` with the last note in `GATE`'s first word (`LAST_*` below) and no gate-task rows.
-    pub const TASK: u32 = 0xbb_0200;
-    pub const LIFECYCLE: u32 = 0xbb_0300;
+    pub const TASK: u32 = BASE + 0x200;
+    pub const LIFECYCLE: u32 = BASE + 0x300;
     /// Per executing core: domain B's creates and deletes run on both cores under no lock.
-    pub const TASK_RECORD: [u32; 2] = [0xbb_0400, 0xbb_0440];
-    pub const CYCLIC: [u32; 2] = [0xbb_0500, 0xbb_0600];
+    pub const TASK_RECORD: [u32; 2] = [BASE + 0x400, BASE + 0x440];
+    pub const CYCLIC: [u32; 2] = [BASE + 0x500, BASE + 0x600];
     /// Per executing core, `queue_progress::DIVERGENT_CREATES`' tally for domain B's pool creates.
-    pub const POOL_CREATE: [u32; 2] = [0xbb_0480, 0xbb_0484];
-    pub const SCHEDULER: u32 = 0xbb_0700;
-    pub const DISPATCH: u32 = 0xbb_0800;
-    pub const INTERRUPT: u32 = 0xbb_0900;
-    pub const END: u32 = 0xbb_0a00;
+    pub const POOL_CREATE: [u32; 2] = [BASE + 0x480, BASE + 0x484];
+    pub const SCHEDULER: u32 = BASE + 0x700;
+    pub const DISPATCH: u32 = BASE + 0x800;
+    pub const INTERRUPT: u32 = BASE + 0x900;
+    pub const END: u32 = BASE + 0xa00;
+    const _: () = assert!(END <= super::witness_progress::BANK);
 
     /// The task part of a `LAST` word: bits 2..20 of the record's address, from bit `shift`. Bit 19 is set for a domain
     /// B task and clear for a domain A one.
@@ -1166,7 +1167,7 @@ pub mod core1_regions {
 
 #[cfg(test)]
 mod tests {
-    use super::domain_b_harness::last_task;
+    use super::domain_b_progress::last_task;
 
     #[test]
     fn a_domain_b_last_word_names_a_task_of_either_domain() {

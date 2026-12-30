@@ -89,7 +89,7 @@ _K2_RUNS = {
         "unchecked": [".fp_unchecked"],
         "blocks": [".fp_blocks"],
         "fp-objects": [".fp_objects"],
-        "harness": [".harness"],
+        "bank": [".bank"],
     },
 }
 

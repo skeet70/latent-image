@@ -1,7 +1,6 @@
 /* K7b loader B: a veneer at each of the eight S3d and tick-callback entries, udf over the rest of their stock extents
    and over the retired forced-release core 0xd46bc and requeue leaf 0xd4980.
-   `harness` holds the bodies where the native harness maps them. It is not a placement: a stage reads `.bank` and
-   `*_bank_start`, which this link does not define. */
+   `bank` holds the bodies, in domain B's bank. */
 ENTRY(s3d_terminate)
 
 MEMORY {
@@ -12,7 +11,7 @@ MEMORY {
   timed_sleep (rx) : ORIGIN = 0xd5e14, LENGTH = 0x1b0
   release (rx) : ORIGIN = 0xd64f4, LENGTH = 0x4cc
   delay (rx) : ORIGIN = 0xd6e08, LENGTH = 0x184
-  harness (rx) : ORIGIN = 0xbe4000, LENGTH = 0x2000
+  bank (rx) : ORIGIN = 0xb32e50, LENGTH = 0x1890
 }
 
 s3d_remove_ready = 0xd3cdc;
@@ -55,8 +54,8 @@ SECTIONS {
     KEEP(*(.text.s3d_delay_entry))
     . = 0xd6f8c;
   } > delay =0xf000f0e7
-  .harness : {
-    __k7b_harness_start = .;
+  .bank : {
+    __k7b_bank_start = .;
     KEEP(*(.text.s3d_terminate_body))
     KEEP(*(.text.s3d_change_priority_body))
     KEEP(*(.text.s3d_timed_sleep_body))
@@ -67,9 +66,9 @@ SECTIONS {
     KEEP(*(.text.scheduler_delay_completion_body))
     *(.text .text.*)
     *(.rodata .rodata.*)
-    __k7b_harness_end = .;
-  } > harness =0xf000f0e7
-  .forbidden (NOLOAD) : { *(.data .data.* .bss .bss.* COMMON) } > harness
+    __k7b_bank_end = .;
+  } > bank =0xf000f0e7
+  .forbidden (NOLOAD) : { *(.data .data.* .bss .bss.* COMMON) } > bank
   .ARM.attributes 0 : { *(.ARM.attributes) }
   .symtab 0 : { *(.symtab) }
   .shstrtab 0 : { *(.shstrtab) }
@@ -85,5 +84,5 @@ ASSERT(s3d_timed_sleep == 0xd5e14, "+0x28 entry moved")
 ASSERT(s3d_release_wait == 0xd64f4, "+0x38 entry moved")
 ASSERT(s3d_interrupt_release_wait == 0xd6774, "+0x3c entry moved")
 ASSERT(s3d_delay == 0xd6e08, "+0x4c entry moved")
-ASSERT(__k7b_harness_end <= 0xbe6000, "the K7b harness body leaves its run")
+ASSERT(__k7b_bank_end <= ORIGIN(bank) + LENGTH(bank), "the K7b body leaves its run")
 ASSERT(SIZEOF(.forbidden) == 0, "writable data present")

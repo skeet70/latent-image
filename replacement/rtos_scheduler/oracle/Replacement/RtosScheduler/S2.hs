@@ -51,7 +51,7 @@ data StagedBank = StagedBank { bankStart :: Word32, bankBytes :: B.ByteString }
 
 pageAlias :: Domain -> Word32
 pageAlias DomainA = 0x40b20a00
-pageAlias DomainB = 0x40bb0800
+pageAlias DomainB = 0x40b24e00
 
 isAggregate :: Image -> Bool
 isAggregate image = case imageAggregate image of

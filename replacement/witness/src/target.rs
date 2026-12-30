@@ -6,28 +6,31 @@
 //! SPI (`0x40df8`).
 
 use core::arch::asm;
-#[cfg(not(xm1_witness_spin))]
+#[cfg(not(any(xm1_witness_spin, xm1_witness_core1)))]
 use core::arch::global_asm;
 use core::ptr::{read_volatile, write_volatile};
 
 use crate::bus::Bus;
 use crate::form::Form;
-#[cfg(not(xm1_witness_spin))]
+#[cfg(not(any(xm1_witness_spin, xm1_witness_core1)))]
 use crate::{fault, leaf};
 
 #[cfg(xm1_witness_spin)]
 #[path = "spin_stubs.rs"]
 mod spin_stubs;
+#[cfg(xm1_witness_core1)]
+#[path = "core1_stubs.rs"]
+mod core1_stubs;
 #[cfg(xm1_witness_check)]
 #[path = "check_stubs.rs"]
 mod check_stubs;
 
-#[cfg(not(xm1_witness_check))]
+#[cfg(not(any(xm1_witness_check, xm1_witness_core1)))]
 static FORM: &Form = &crate::forms::k::FORM;
-#[cfg(xm1_witness_check)]
+#[cfg(any(xm1_witness_check, xm1_witness_core1))]
 static FORM: &Form = &crate::forms::k::CHECKED;
 
-#[cfg(not(xm1_witness_spin))]
+#[cfg(not(any(xm1_witness_spin, xm1_witness_core1)))]
 const CORE1_LAMP: bool = cfg!(xm1_witness_core1_lamp);
 const _: () = assert!(
     xm1_witness_panic::witness_line::TEST_TERMINAL == crate::leaf::TERMINAL_LINE
@@ -39,7 +42,7 @@ const _: () = assert!(
         && xm1_witness_panic::Unit::ThumbProbe as u32 == crate::page::code::THUMB_PROBE
 );
 
-#[cfg(not(xm1_witness_spin))]
+#[cfg(not(any(xm1_witness_spin, xm1_witness_core1)))]
 global_asm!(".pushsection .unit_bits, \"a\", %progbits", ".word {bits}", ".popsection", bits = const crate::page::code::UNIT_BITS);
 
 /// `entry_sp` is sp at `xm1_witness_tick_a`, 0 outside the tick.
@@ -141,7 +144,7 @@ impl Bus for Hardware {
     }
 }
 
-#[cfg(not(xm1_witness_spin))]
+#[cfg(not(any(xm1_witness_spin, xm1_witness_core1)))]
 /// The CP14 debug identity, 0x4003 on core 0 (as K6's `+0x1618` reads it).
 #[inline(always)]
 fn core1() -> bool {
@@ -150,13 +153,13 @@ fn core1() -> bool {
     identity != 0x4003
 }
 
-#[cfg(not(xm1_witness_spin))]
+#[cfg(not(any(xm1_witness_spin, xm1_witness_core1)))]
 #[no_mangle]
 extern "C" fn xm1_witness_tick(entry_sp: u32) {
     leaf::core0_tick(&mut Hardware { entry_sp }, FORM);
 }
 
-#[cfg(not(xm1_witness_spin))]
+#[cfg(not(any(xm1_witness_spin, xm1_witness_core1)))]
 #[no_mangle]
 extern "C" fn xm1_witness_tick_core1() {
     if CORE1_LAMP {
@@ -164,7 +167,7 @@ extern "C" fn xm1_witness_tick_core1() {
     }
 }
 
-#[cfg(not(xm1_witness_spin))]
+#[cfg(not(any(xm1_witness_spin, xm1_witness_core1)))]
 #[no_mangle]
 extern "C" fn xm1_witness_fault(class: u32, frame: u32) {
     if fault::fault(&mut Hardware { entry_sp: 0 }, FORM, class, frame, core1(), CORE1_LAMP) == fault::Outcome::Park {
@@ -177,7 +180,7 @@ extern "C" fn xm1_witness_fault(class: u32, frame: u32) {
 // At `0x40b58` r0 holds `0x427b8`'s core index (from `0x40b3c`); the callback's frame {r11, lr} is still pushed. Core 0's
 // leaf takes sp at entry as its argument.
 // At `0x40cf4` r5 holds the class and r4 the frame.
-#[cfg(not(xm1_witness_spin))]
+#[cfg(not(any(xm1_witness_spin, xm1_witness_core1)))]
 global_asm!(
     ".pushsection .text.xm1_witness_tick_a, \"ax\", %progbits",
     ".arm",

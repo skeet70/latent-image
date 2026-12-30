@@ -798,14 +798,18 @@ aggregateBody table stock@(StockCode domain loader) image symbols placements car
     , bodyPages = []
     }
 
--- | K9's `scheduler_progress` page through the uncached alias, domain B's at its harness address.
+-- | K9's `scheduler_progress` page through the uncached alias, domain B's in `domain_b_progress`.
 progressPage :: Domain -> (Word32, Int)
 progressPage DomainA = (0x40b20b00, 0x500)
-progressPage DomainB = (0x40bb0700, 0x300)
+progressPage DomainB = (0x40b24d00, 0x300)
 
 -- | The tick timer's count and reload words, standing still.
 tickTimer :: (Word32, Int)
 tickTimer = (0xfff91000, 8)
+
+-- | Core 0's tick, which core 1's bounded waits read.
+tickCell :: (Word32, Int)
+tickCell = (0x400c0800, 4)
 
 -- | The value K9's acquire stores: its return address, here the case's exit.
 ownedLockValue :: Word32
@@ -845,13 +849,13 @@ stagedBody table domain ffboot symbols (Agg.BankImage bankStart bank) helper = d
     , bodyFunctions = [(start, end - start) | (start, end) <- banks ++ (raise, raise + stockRaiseIrqBytes) : zip cuts (drop 1 cuts)]
     , bodyOwn = [Extent body (body + max 4 size)]
     , bodyData = []
-    , bodyPages = [progressPage domain, tickTimer]
+    , bodyPages = [progressPage domain, tickTimer, tickCell]
     }
   where
-    -- Domain A's held words go to the witness's bounded waits (witness-spin.ld); domain B's wait in place.
+    -- A held word goes to the witness's bounded waits: domain A's in witness-spin.ld, domain B's in witness-core1.ld.
     (runs, waits) = case domain of
       DomainA -> ((0x439d8, 0x441b4), [(0xb28000, 0xb29c00)])
-      DomainB -> ((0xd398c, 0xd4174), [])
+      DomainB -> ((0xd398c, 0xd4174), [(0xb2a000, 0xb2bc00)])
 
 -- | The helper body selected for replacement controls.
 ownEntryFunction :: Body -> Either String (Word32, Word32)

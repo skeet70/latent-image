@@ -881,7 +881,7 @@ sequences staged facts domain =
       [ [ PageWordIs (schedulerPage + 0x10 + 4 * index) 1
         , PageWordIs (schedulerPage + 0x08) (index .|. lastTask slot `shiftL` 5) ]
       | isJust (stagedSchedulerBank staged) ]
-    -- `scheduler_progress::LAST`, and `domain_b_harness::last_task` with its `LAST_VALUE_SHIFT`.
+    -- `scheduler_progress::LAST`, and `domain_b_progress::last_task` with its `LAST_VALUE_SHIFT`.
     lastTask slot
       | domain == DomainA = ((slot - 1) * taskSize t) .|. 4 `shiftL` 13
       | otherwise = ((taskAddress facts domain slot .&. 0xf_ffff) `shiftR` 2) .|. 4 `shiftL` 18

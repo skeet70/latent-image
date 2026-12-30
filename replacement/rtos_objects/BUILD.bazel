@@ -328,7 +328,7 @@ _K4_RUNS = {
     "b": {
         "service": ".flag_service",
         "config": ".flag_config",
-        "harness": ".harness",
+        "bank": ".bank",
     },
 }
 
@@ -372,7 +372,8 @@ _K4_RUNS = {
         rust_staticlib = ":k4%s-%s-rust" % (variant, domain),
         link_script = "k4-%s.ld" % domain,
         link_includes = ["k4-%s-seams.ld" % domain],
-        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"] +
+                        (["-Wl,--defsym=__control_bank=0xbd0000"] if (variant, domain) == ("-c1-delete-control", "b") else []),
         entry = "xm1_rtos_flag_set",
     )
     for variant, domain, _ in _K4_BUILDS
@@ -426,7 +427,7 @@ _K5_RUNS = {
     "b": {
         "low": ".helper_low",
         "high": ".helper_high",
-        "harness": ".harness",
+        "bank": ".bank",
     },
 }
 

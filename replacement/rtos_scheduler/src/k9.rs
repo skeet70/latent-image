@@ -7,7 +7,7 @@ use core::ptr::{read_volatile, write_volatile};
 
 use crate::{InsertControl, Outcome, Task, DOMAIN};
 #[cfg(feature = "domain-b")]
-use xm1_trace_wire::domain_b_harness as harness;
+use xm1_trace_wire::domain_b_progress as pages;
 use xm1_trace_wire::scheduler_progress as page;
 
 xm1_witness_panic::panic_handler!(xm1_witness_panic::Unit::K9Scheduler);
@@ -15,11 +15,11 @@ xm1_witness_panic::panic_handler!(xm1_witness_panic::Unit::K9Scheduler);
 #[cfg(feature = "domain-a")]
 const PAGE: u32 = page::ALIAS | page::BASE;
 #[cfg(feature = "domain-b")]
-const PAGE: u32 = page::ALIAS | harness::SCHEDULER;
+const PAGE: u32 = page::ALIAS | pages::SCHEDULER;
 #[cfg(feature = "domain-a")]
 const VALUE_SHIFT: u32 = page::LAST_VALUE_SHIFT;
 #[cfg(feature = "domain-b")]
-const VALUE_SHIFT: u32 = harness::LAST_VALUE_SHIFT;
+const VALUE_SHIFT: u32 = pages::LAST_VALUE_SHIFT;
 const TASKS: u32 = DOMAIN.words().task_table.0;
 
 const _: () = assert!(Outcome::RotateSelected as u32 + 1 == page::OTHER);
@@ -31,7 +31,7 @@ pub(crate) fn note(outcome: Outcome, task: Task, value: u32) {
     #[cfg(feature = "domain-a")]
     let offset = task.0 .0.wrapping_sub(TASKS) << page::LAST_TASK_SHIFT;
     #[cfg(feature = "domain-b")]
-    let offset = harness::last_task(task.0 .0, page::LAST_TASK_SHIFT);
+    let offset = pages::last_task(task.0 .0, page::LAST_TASK_SHIFT);
     unsafe {
         write_volatile(at, read_volatile(at).wrapping_add(1));
         write_volatile((PAGE + page::LAST) as *mut u32, index | offset | value << VALUE_SHIFT);

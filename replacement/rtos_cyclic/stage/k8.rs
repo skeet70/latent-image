@@ -141,7 +141,7 @@ fn page() -> u32 {
 #[cfg(feature = "domain-b")]
 #[inline(always)]
 fn page() -> u32 {
-    page::ALIAS | xm1_trace_wire::domain_b_harness::CYCLIC[executing_core::index()]
+    page::ALIAS | xm1_trace_wire::domain_b_progress::CYCLIC[executing_core::index()]
 }
 
 /// Adds one to the byte at `shift` of the page word at `offset`.

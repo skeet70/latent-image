@@ -103,6 +103,18 @@ pub fn frame<B: Bus>(bus: &mut B, form: &Form, wait: Wait, held: u32) -> ([u32; 
     }
 }
 
+/// Waits `counts` timer reloads or until `lock` reads 0, and returns whether it does. `held` keeps its last other value.
+#[inline(always)]
+pub(crate) fn released<B: Bus>(bus: &mut B, lock: u32, counts: u32, held: &mut u32) -> bool {
+    fault::wait_unless(bus, counts.saturating_mul(TIMER_RELOAD), |bus| match bus.load32(lock) {
+        0 => true,
+        value => {
+            *held = value;
+            false
+        }
+    })
+}
+
 /// Sends `wait`'s frame until its lock word reads 0, and returns the word as last seen held. The lamp is left alone
 /// without the witness block and while another writer owns it, which is asked again every
 /// `CLAIM_WRAPS`.
@@ -129,14 +141,7 @@ pub fn blink<B: Bus>(bus: &mut B, form: &Form, wait: Wait, mut held: u32) -> u32
                 let word = channel::position(slot).and_then(|(index, _, _)| words.get(index as usize)).copied().unwrap_or(0);
                 drive_lamp(bus, channel::lit(word, slot));
             }
-            let released = fault::wait_unless(bus, counts.saturating_mul(TIMER_RELOAD), |bus| match bus.load32(wait.lock) {
-                0 => true,
-                value => {
-                    held = value;
-                    false
-                }
-            });
-            if released {
+            if released(bus, wait.lock, counts, &mut held) {
                 break 'released;
             }
         }

@@ -6,8 +6,9 @@ use crate::bus::{
     ACTIVE_LINES, ACTIVE_SLOT_BYTES, GLOBAL_LOCK, GLOBAL_LOCK_CORE0_IRQ, LAMP_DARK, LAMP_LIT, TICK_CELL, TICK_LINE, TICK_PRIORITY, TIMER_RELOAD,
 };
 use crate::channel;
+use crate::core1;
 use crate::fault;
-use crate::form::Form;
+use crate::form::{Form, TASK_RECORD_BYTES};
 use crate::forms::{self, task};
 use crate::leaf::{self, Stream};
 use crate::model::{Machine, COUNTS_PER_SECOND};
@@ -274,6 +275,40 @@ pub fn wait_core1_vector(half: u32) -> Scenario {
     })
 }
 
+/// Core 1 waits with core 0's tick stopped: at the vector on the lock core 0 holds after an owned panic, or at its
+/// acquire on a lock core 0's owned acquire took.
+fn core1_wait(name: &'static str, half: u32, site: core1::Site, lock: u32, held: u32, prepare: impl Fn(&mut Machine)) -> Scenario {
+    let form = &forms::k::FORM;
+    let mut machine = Machine::new();
+    machine.read_step = 300;
+    machine.stage(form, half, flag::LATCH, 0, 0);
+    pending_gate(&mut machine, form);
+    machine.put(form.running[1], forms::TASK_TABLE_B + 87 * TASK_RECORD_BYTES);
+    machine.put(TICK_CELL, 0x1_2345);
+    prepare(&mut machine);
+    let wait = core1::Wait { site, lock, caller: WAITER };
+    let (words, count) = core1::frame(&mut machine, form, wait, held);
+    let words = words[..count as usize].to_vec();
+    machine.put(lock, held);
+    let cycles = 3;
+    let release = machine.counts + (cycles * channel::slots(count) * half + half / 2) as u64 * TIMER_RELOAD as u64;
+    machine.release = Some((release, lock));
+    core1::expired(&mut machine, form, wait, 0x2345, held);
+    assert_eq!(machine.get(form.core0 + core0::OWNER), page::owner::LEAF);
+    finish(name, &machine, vec![words; cycles as usize], Vec::new())
+}
+
+pub fn wait_core1_waits_vector(half: u32) -> Scenario {
+    core1_wait("core1-waits-vector", half, core1::Site::IrqVector, GLOBAL_LOCK, 0x11, |machine| {
+        machine.put(0x4004_f118, 2);
+        machine.put(0x4004_f118 + 4 + 0x3c, 0x00b2_0a10);
+    })
+}
+
+pub fn wait_core1_waits_acquire(half: u32) -> Scenario {
+    core1_wait("core1-waits-acquire", half, core1::Site::LockAcquire, 0x400e_4580, HOLDER, |_| {})
+}
+
 /// The critical pair waits on a lock core 0 itself holds.
 pub fn wait_self(half: u32) -> Scenario {
     bounded_wait("wait-self", half, Site::CriticalPair, GLOBAL_LOCK, 0x21, |_| {})
@@ -482,6 +517,8 @@ pub fn at(half: u32) -> Vec<Scenario> {
         wait_core1_abort(half),
         wait_core1_lock(half),
         wait_core1_vector(half),
+        wait_core1_waits_vector(half),
+        wait_core1_waits_acquire(half),
         wait_self(half),
         wait_scheduler(half),
     ]
