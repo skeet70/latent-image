@@ -5,7 +5,7 @@ package(default_visibility = ["//visibility:public"])
 
 _FILE_CODE = [
     "//replacement/vendor_protocol:filesystem_%s.rs" % name
-    for name in ["card", "catalog", "exfat", "file_cpu", "format", "mount", "sector"]
+    for name in ["card", "catalog", "exfat", "file_cpu", "format", "mount", "sector", "tables"]
 ]
 
 CARD_READER_CONTROLS = [
@@ -34,6 +34,23 @@ xm1_rust_staticlib(
     crate_name = "xm1_card_reader",
     data = ["src/camera.rs", "src/session.rs", "src/trial.rs"] + _FILE_CODE,
     rustc_flags = ["-C", "overflow-checks=off", "-C", "lto=fat", "--cfg", "card_reader_trial"],
+)
+
+xm1_rust_staticlib(
+    name = "survey-rust",
+    src = "src/lib.rs",
+    crate_name = "xm1_card_reader",
+    data = ["src/camera.rs", "src/session.rs", "src/survey_unit.rs", "//replacement/vendor_protocol:filesystem_survey.rs"] + _FILE_CODE,
+    rustc_flags = ["-C", "overflow-checks=off", "-C", "lto=fat", "--cfg", "card_reader_survey"],
+)
+
+xm1_rust_elf(
+    name = "survey",
+    rust_staticlib = ":survey-rust",
+    asm_srcs = ["survey.S"],
+    entry = "xm1_card_survey_scan",
+    link_script = "survey.ld",
+    extra_ldflags = ["-Wl,--gc-sections"],
 )
 
 # `stage-root-telemetry card-reader-trial` places it, for the emulator only.

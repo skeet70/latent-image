@@ -5,6 +5,7 @@ module Replacement.RootTask.InPlace
   , trapsOver
   , linkedInto
   , trapRuns
+  , bothTrap
   , closedStart
   , numberingPlaced
   , playbackPlaced

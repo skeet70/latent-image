@@ -57,6 +57,8 @@ mod filesystem_card_fixture;
 pub mod filesystem_format;
 pub mod filesystem_ftl;
 pub mod filesystem_mount;
+pub mod filesystem_survey;
+pub mod filesystem_tables;
 pub mod filesystem_runtime;
 pub mod filesystem_sector;
 pub mod filesystem_service;

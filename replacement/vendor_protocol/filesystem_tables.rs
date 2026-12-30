@@ -1,0 +1,142 @@
+//! Writes to the file allocation tables. A sector whose two copies differ is damaged or half written, and one of the copies
+//! may be the last good one, so nothing here writes to it.
+
+use crate::filesystem_format::{Cluster, FatKind, Layout, Sector};
+use crate::filesystem_sector::SectorIo;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TableEdit { pub cluster: Cluster, pub value: u32 }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TableCopy { First, Second }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TableError {
+    /// Nothing was written.
+    CopiesDiffer,
+    Read(TableCopy),
+    /// A write that did not both end well and read back as intended. `reported`: the card called it failed. The read-back can
+    /// come from the card's own buffer, so a reported error counts even where the sector reads as intended.
+    Write { copy: TableCopy, reported: bool, holds: Holds },
+    /// A cluster outside the volume, or edits that start in different sectors.
+    InvalidCluster,
+}
+
+/// What a sector reads as after its write failed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Holds {
+    Before,
+    Intended,
+    /// Something else, or nothing: the card must not be written again before the next start.
+    Neither,
+}
+
+/// Three sectors of the largest size.
+#[repr(C, align(32))]
+pub struct TablePages([[u8; 2048]; 3]);
+impl TablePages {
+    pub const fn new() -> Self { Self([[0; 2048]; 3]) }
+}
+impl Default for TablePages { fn default() -> Self { Self::new() } }
+
+/// An entry's bytes in the table and the bits of them that belong to it.
+#[derive(Clone, Copy)]
+struct Place { at: u64, width: usize, shift: u32, mask: u32 }
+impl Place {
+    fn of(layout: &Layout, cluster: Cluster) -> Result<Self, TableError> {
+        if cluster.0 < 2 || cluster.0 - 2 >= layout.clusters { return Err(TableError::InvalidCluster); }
+        let number = u64::from(cluster.0);
+        let place = match layout.kind {
+            FatKind::Fat12 => Self { at: number * 3 / 2, width: 2, shift: (cluster.0 & 1) * 4, mask: 0xfff },
+            FatKind::Fat16 => Self { at: number * 2, width: 2, shift: 0, mask: 0xffff },
+            FatKind::Fat32 => Self { at: number * 4, width: 4, shift: 0, mask: 0x0fff_ffff },
+            FatKind::ExFat => Self { at: number * 4, width: 4, shift: 0, mask: u32::MAX },
+        };
+        if place.last_page(layout) >= layout.fat_sectors.0 { return Err(TableError::InvalidCluster); }
+        Ok(place)
+    }
+    fn page(self, layout: &Layout) -> u32 { (self.at / u64::from(layout.sector_bytes)) as u32 }
+    /// Differs from [`Self::page`] only on FAT12.
+    fn last_page(self, layout: &Layout) -> u32 { ((self.at + self.width as u64 - 1) / u64::from(layout.sector_bytes)) as u32 }
+    /// The entry's bytes that lie in `page`: index in the entry and in the page.
+    fn within(self, layout: &Layout, page: u32) -> impl Iterator<Item = (usize, usize)> {
+        let bytes = u64::from(layout.sector_bytes);
+        (0..self.width).filter_map(move |index| {
+            let at = self.at + index as u64;
+            (at / bytes == u64::from(page)).then_some((index, (at % bytes) as usize))
+        })
+    }
+    fn put(self, layout: &Layout, page: u32, bytes: &mut [u8], value: u32) {
+        let (mask, value) = ((self.mask << self.shift).to_le_bytes(), ((value & self.mask) << self.shift).to_le_bytes());
+        for (index, at) in self.within(layout, page) { bytes[at] = bytes[at] & !mask[index] | value[index]; }
+    }
+}
+
+fn copies(layout: &Layout) -> &'static [TableCopy] {
+    if layout.kind == FatKind::ExFat { &[TableCopy::First] } else { &[TableCopy::First, TableCopy::Second] }
+}
+fn sector(layout: &Layout, copy: TableCopy, page: u32) -> Sector {
+    Sector(layout.fat_start.0 + page + if copy == TableCopy::Second { layout.fat_sectors.0 } else { 0 })
+}
+
+/// Reads `page` of table 1 into the first of `pages` and compares it with table 2.
+pub(crate) fn read_equal(io: &mut impl SectorIo, layout: &Layout, page: u32, pages: &mut TablePages) -> Result<(), TableError> {
+    let [one, other, _] = &mut pages.0;
+    let (one, other) = (&mut one[..usize::from(layout.sector_bytes)], &mut other[..usize::from(layout.sector_bytes)]);
+    io.read(sector(layout, TableCopy::First, page), one).map_err(|_| TableError::Read(TableCopy::First))?;
+    if layout.kind == FatKind::ExFat { return Ok(()); }
+    #[cfg(test)]
+    if tests::table_one_only() { return Ok(()); }
+    io.read(sector(layout, TableCopy::Second, page), other).map_err(|_| TableError::Read(TableCopy::Second))?;
+    if one == other { Ok(()) } else { Err(TableError::CopiesDiffer) }
+}
+
+/// The entry, if the table sectors that hold it are equal in both copies.
+pub fn entry_in_both(io: &mut impl SectorIo, layout: &Layout, cluster: Cluster, pages: &mut TablePages) -> Result<u32, TableError> {
+    let place = Place::of(layout, cluster)?;
+    let mut encoded = [0; 4];
+    for page in place.page(layout)..=place.last_page(layout) {
+        read_equal(io, layout, page, pages)?;
+        for (index, at) in place.within(layout, page) { encoded[index] = pages.0[0][at]; }
+    }
+    Ok(u32::from_le_bytes(encoded) >> place.shift & place.mask)
+}
+
+/// Changes entries that start in one table sector: table 1 first, and table 2 only after table 1 reads as intended.
+pub fn edit_tables(io: &mut impl SectorIo, layout: &Layout, edits: &[TableEdit], pages: &mut TablePages) -> Result<(), TableError> {
+    let Some(first) = edits.first() else { return Ok(()) };
+    let page = Place::of(layout, first.cluster)?.page(layout);
+    let mut last = page;
+    for edit in edits {
+        let place = Place::of(layout, edit.cluster)?;
+        if place.page(layout) != page { return Err(TableError::InvalidCluster); }
+        last = last.max(place.last_page(layout));
+    }
+    for page in page..=last { read_equal(io, layout, page, pages)?; }
+    for &copy in copies(layout) {
+        for page in page..=last { edit_page(io, layout, copy, page, edits, pages)?; }
+    }
+    Ok(())
+}
+
+fn edit_page(io: &mut impl SectorIo, layout: &Layout, copy: TableCopy, page: u32, edits: &[TableEdit], pages: &mut TablePages) -> Result<(), TableError> {
+    let at = sector(layout, copy, page);
+    let [intended, read, before] = &mut pages.0;
+    let bytes = usize::from(layout.sector_bytes);
+    let (intended, read, before) = (&mut intended[..bytes], &mut read[..bytes], &mut before[..bytes]);
+    io.read(at, intended).map_err(|_| TableError::Read(copy))?;
+    before.copy_from_slice(intended);
+    for edit in edits { Place::of(layout, edit.cluster)?.put(layout, page, intended, edit.value); }
+    if intended == before { return Ok(()); }
+    let reported = io.write(at, intended).and_then(|()| io.flush()).is_err();
+    let holds = match io.read(at, read) {
+        Ok(()) if read == intended => Holds::Intended,
+        Ok(()) if read == before => Holds::Before,
+        _ => Holds::Neither,
+    };
+    if !reported && holds == Holds::Intended { Ok(()) } else { Err(TableError::Write { copy, reported, holds }) }
+}
+
+#[cfg(test)]
+#[path = "filesystem_tables_tests.rs"]
+mod tests;

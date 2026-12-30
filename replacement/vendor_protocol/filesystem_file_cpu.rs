@@ -4,6 +4,7 @@
 use crate::filesystem_catalog::{self, Entry};
 use crate::filesystem_format::{Cluster, FatKind, FormatError, Layout, Sector};
 use crate::filesystem_sector::SectorIo;
+use crate::filesystem_tables::{edit_tables, entry_in_both, read_equal, TableEdit, TableError, TablePages};
 use core::num::NonZeroU32;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -23,6 +24,8 @@ pub enum FileError {
     InvalidHandle, TooManyOpenFiles, ReadOnly, WrongMode, EmptyTransfer,
     EndOfFile, InvalidSeek, Cancelled, NoSpace, Read, Write, Chain,
     Metadata, Flush, InvalidGeometry, Device(FormatError),
+    /// `CopiesDiffer`: the card needs a check on a computer.
+    Table(TableError),
 }
 impl FileError {
     pub const fn status(self) -> u32 {
@@ -33,6 +36,7 @@ impl FileError {
             Self::NoSpace => 32, Self::Read => 15, Self::Write => 16,
             Self::Chain => 38, Self::Metadata => 12, Self::Flush => 39,
             Self::InvalidGeometry => 19, Self::Device(error) => error.status(),
+            Self::Table(TableError::CopiesDiffer) => 40, Self::Table(_) => 38,
         }
     }
 }
@@ -111,40 +115,7 @@ fn fat_raw(io: &mut impl SectorIo, layout: &Layout, cluster: Cluster, cache: &mu
 
 pub fn set_fat_entry(io: &mut impl SectorIo, layout: &Layout, cluster: Cluster, value: u32) -> Result<(), FileError> {
     validate(layout, io)?;
-    let (address, width) = fat_address(layout, cluster)?;
-    let bytes = u64::from(layout.sector_bytes);
-    let copies = if layout.kind == FatKind::ExFat { 1 } else { 2 };
-    for copy in 0..copies {
-        let mut cache = [0; 2048];
-        let mut encoded = [0; 4];
-        for index in 0..width {
-            let at = address + index as u64;
-            let page = u32::try_from(at / bytes).map_err(|_| FileError::Chain)?;
-            if page >= layout.fat_sectors.0 { return Err(FileError::Chain); }
-            let sector = layout.fat_start.0.checked_add(copy * layout.fat_sectors.0).and_then(|n| n.checked_add(page)).ok_or(FileError::Chain)?;
-            io.read(Sector(sector), &mut cache[..bytes as usize]).map_err(|_| FileError::Chain)?;
-            encoded[index] = cache[(at % bytes) as usize];
-        }
-        let old = u32::from_le_bytes(encoded);
-        let updated = match layout.kind {
-            FatKind::Fat12 if cluster.0 & 1 != 0 => (old & 15) | ((value & 0xfff) << 4),
-            FatKind::Fat12 => (old & 0xf000) | (value & 0xfff),
-            FatKind::Fat32 => (old & 0xf000_0000) | (value & 0x0fff_ffff),
-            _ => value,
-        }.to_le_bytes();
-        let first = address / bytes;
-        let last = (address + width as u64 - 1) / bytes;
-        for page in first..=last {
-            let sector = layout.fat_start.0.checked_add(copy * layout.fat_sectors.0).and_then(|n| n.checked_add(page as u32)).ok_or(FileError::Chain)?;
-            io.read(Sector(sector), &mut cache[..bytes as usize]).map_err(|_| FileError::Chain)?;
-            for (index, byte) in updated[..width].iter().enumerate() {
-                let at = address + index as u64;
-                if at / bytes == page { cache[(at % bytes) as usize] = *byte; }
-            }
-            io.write(Sector(sector), &cache[..bytes as usize]).map_err(|_| FileError::Chain)?;
-        }
-    }
-    Ok(())
+    edit_tables(io, layout, &[TableEdit { cluster, value }], &mut TablePages::new()).map_err(FileError::Table)
 }
 fn chain_at(io: &mut impl SectorIo, layout: &Layout, first: Cluster, index: u64, contiguous: bool) -> Result<Cluster, FileError> {
     if index >= u64::from(layout.clusters) || !valid_cluster(layout, first) { return Err(FileError::Chain); }
@@ -169,11 +140,36 @@ fn bitmap_address(io: &mut impl SectorIo, layout: &Layout, bitmap: ExfatAllocati
     let sector = start.0.checked_add(((offset % cluster_bytes) / u64::from(layout.sector_bytes)) as u32).ok_or(FileError::Chain)?;
     Ok((Sector(sector), (offset % u64::from(layout.sector_bytes)) as usize, 1 << (bit % 8)))
 }
-struct AllocationScan { cache: SectorCache, bitmap_cluster: Option<(u64, Cluster)> }
+struct AllocationScan {
+    cache: SectorCache,
+    bitmap_cluster: Option<(u64, Cluster)>,
+    pages: TablePages,
+    /// The table sector compared last, and whether it may be written.
+    compared: Option<(u32, bool)>,
+    /// Why the volume has fewer free clusters than table 1 says.
+    closed: Option<TableError>,
+}
 impl AllocationScan {
-    fn new() -> Self { Self { cache: SectorCache::new(), bitmap_cluster: None } }
+    fn new() -> Self { Self { cache: SectorCache::new(), bitmap_cluster: None, pages: TablePages::new(), compared: None, closed: None } }
+    fn no_space(&self) -> FileError { self.closed.map_or(FileError::NoSpace, FileError::Table) }
+    /// Whether both copies of the table sectors that hold the entry are equal.
+    fn open(&mut self, io: &mut impl SectorIo, layout: &Layout, cluster: Cluster) -> Result<bool, FileError> {
+        let (address, width) = fat_address(layout, cluster)?;
+        let page = |at: u64| (at / u64::from(layout.sector_bytes)) as u32;
+        for page in page(address)..=page(address + width as u64 - 1) {
+            if self.compared.is_none_or(|(compared, _)| compared != page) {
+                let result = read_equal(io, layout, page, &mut self.pages);
+                self.closed = self.closed.or(result.err());
+                self.compared = Some((page, result.is_ok()));
+            }
+            if self.compared == Some((page, false)) { return Ok(false); }
+        }
+        Ok(true)
+    }
     fn occupied(&mut self, io: &mut impl SectorIo, layout: &Layout, bitmap: Option<ExfatAllocation>, cluster: Cluster) -> Result<bool, FileError> {
-        if layout.kind != FatKind::ExFat { return Ok(fat_raw(io, layout, cluster, &mut self.cache)? != 0); }
+        if layout.kind != FatKind::ExFat {
+            return Ok(fat_raw(io, layout, cluster, &mut self.cache)? != 0 || !self.open(io, layout, cluster)?);
+        }
         let bitmap = bitmap.ok_or(FileError::InvalidGeometry)?;
         let bit = u64::from(cluster.0 - 2);
         let offset = bit / 8;
@@ -207,6 +203,7 @@ fn end_marker(layout: &Layout) -> u32 {
 
 pub fn allocate_cluster(io: &mut impl SectorIo, layout: &Layout, bitmap: Option<ExfatAllocation>, after: Option<Cluster>) -> Result<Cluster, FileError> {
     validate(layout, io)?;
+    if let Some(previous) = after { entry_in_both(io, layout, previous, &mut TablePages::new()).map_err(FileError::Table)?; }
     let mut scan = AllocationScan::new();
     for index in 0..layout.clusters {
         let candidate = Cluster(2 + index);
@@ -222,22 +219,36 @@ pub fn allocate_cluster(io: &mut impl SectorIo, layout: &Layout, bitmap: Option<
         if let Some(previous) = after { set_fat_entry(io, layout, previous, candidate.0)?; }
         return Ok(candidate);
     }
-    Err(FileError::NoSpace)
+    Err(scan.no_space())
 }
+
+/// Entries freed with one write of a table sector.
+const RELEASE_BATCH: usize = 32;
 
 pub fn release_chain(io: &mut impl SectorIo, layout: &Layout, bitmap: Option<ExfatAllocation>, first: Cluster, bytes: u64, contiguous: bool) -> Result<(), FileError> {
     validate(layout, io)?;
     if first.0 == 0 { return Ok(()); }
     let cluster_bytes = u64::from(layout.sector_bytes) * u64::from(layout.cluster_sectors);
     let count = bytes / cluster_bytes + u64::from(bytes % cluster_bytes != 0);
+    let page = |cluster| fat_address(layout, cluster).map(|(address, _)| address / u64::from(layout.sector_bytes));
+    let mut batch = [TableEdit { cluster: Cluster(0), value: 0 }; RELEASE_BATCH];
+    let mut held = 0;
     let mut cluster = first;
     for index in 0..layout.clusters {
         if !valid_cluster(layout, cluster) { return Err(FileError::Chain); }
         let next = if contiguous {
             if u64::from(index) + 1 >= count { None } else { Some(Cluster(cluster.0.checked_add(1).ok_or(FileError::Chain)?)) }
         } else { filesystem_catalog::next_cluster(io, layout, cluster).map_err(|_| FileError::Chain)? };
-        set_fat_entry(io, layout, cluster, 0)?;
-        if layout.kind == FatKind::ExFat { bitmap_set(io, layout, bitmap.ok_or(FileError::InvalidGeometry)?, cluster, false)?; }
+        batch[held].cluster = cluster;
+        held += 1;
+        let stays = match next { Some(next) => held < RELEASE_BATCH && page(next)? == page(cluster)?, None => false };
+        if !stays {
+            edit_tables(io, layout, &batch[..held], &mut TablePages::new()).map_err(FileError::Table)?;
+            if layout.kind == FatKind::ExFat {
+                for edit in &batch[..held] { bitmap_set(io, layout, bitmap.ok_or(FileError::InvalidGeometry)?, edit.cluster, false)?; }
+            }
+            held = 0;
+        }
         match next { Some(value) => cluster = value, None => return Ok(()) }
     }
     Err(FileError::Chain)
@@ -432,7 +443,7 @@ impl FileCpu {
                     let used = scan.occupied(io, &self.layout, self.bitmap, cluster)?;
                     if !used { free += 1; if free == needed { break; } }
                 }
-                if free < needed { return Err(FileError::NoSpace); }
+                if free < needed { return Err(scan.no_space()); }
             }
             write_data(io, &self.layout, self.bitmap, file, input, &mut outcome.bytes, cancellation)
         })();
