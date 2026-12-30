@@ -32,6 +32,7 @@ use fujimod_xm1::trace::{CAPTURE_OBSERVATION_BOUNDS, CaptureCursor, CaptureScope
 use serde::{Deserialize, Serialize};
 use fujimod_emulator_devices::Device;
 use fujimod_emulator_devices::exr2::clock::Clocks;
+use fujimod_emulator_devices::parts::hdmi_sink::{Answer, Television};
 use fujimod_emulator_exr2_codecs::lz::{ClockGate, Decompressor};
 use fujimod_emulator_exr2_isp_input::ImageInput;
 use fujimod_emulator_exr2_isp_output::OutputChannel;
@@ -549,6 +550,9 @@ enum Request {
     BackupExport { label: NandArtifactLabel },
     Transfer(Transfer),
     Cable { connected: bool },
+    /// Plugs in a declared television. `blocks` is its capability blocks in hexadecimal.
+    TelevisionIn { blocks: String, #[serde(default)] answer: Answer },
+    TelevisionOut,
     /// Enumerates the attached device once its controller activates within the bridge's 10 s of board time.
     Enumerate,
     TraceSites { sites: BTreeMap<String, String>, #[serde(default)] reads: BTreeMap<String, Vec<SiteRead>>,
@@ -632,6 +636,8 @@ enum RequestKind {
     BackupExport,
     Transfer,
     Cable,
+    TelevisionIn,
+    TelevisionOut,
     Enumerate,
     TraceSites,
     TraceHits,
@@ -696,6 +702,8 @@ impl Request {
             Request::BackupExport { .. } => RequestKind::BackupExport,
             Request::Transfer(_) => RequestKind::Transfer,
             Request::Cable { .. } => RequestKind::Cable,
+            Request::TelevisionIn { .. } => RequestKind::TelevisionIn,
+            Request::TelevisionOut => RequestKind::TelevisionOut,
             Request::Enumerate { .. } => RequestKind::Enumerate,
             Request::TraceSites { .. } => RequestKind::TraceSites,
             Request::TraceHits { .. } => RequestKind::TraceHits,
@@ -1760,6 +1768,20 @@ impl Server {
                 let actual = self.bridge.machine.session.usb_status(usb)?["connected"]
                     .as_bool().ok_or("USB status lacks a boolean connected field")?;
                 json!({"usb_connected": actual, "instructions": self.bridge.machine.instructions()})
+            }
+            Request::TelevisionIn { blocks, answer } => {
+                let television = Television { edid: hex_field(&blocks)?, answer };
+                self.bridge.machine.attach_television(&television)?;
+                let entry = json!({"television": {"connected": true, "blocks_sha256": sha256(&television.edid), "answer": answer,
+                    "instructions": self.bridge.machine.instructions()}});
+                self.key_log.push(entry.clone());
+                entry
+            }
+            Request::TelevisionOut => {
+                self.bridge.machine.detach_television()?;
+                let entry = json!({"television": {"connected": false, "instructions": self.bridge.machine.instructions()}});
+                self.key_log.push(entry.clone());
+                entry
             }
             Request::Enumerate => {
                 let enumeration = self.bridge.enumerate_attached()?;
@@ -3471,6 +3493,60 @@ mod tests {
         assert_eq!(server.bridge.machine.session.usb_status(usb).unwrap()["connected"].as_bool(), Some(true));
         assert_eq!((server.bridge.machine.instructions(), server.bridge.machine.session.board.now()), before);
         assert!(receipt.bridge_error.is_none());
+    }
+
+    /// The test's televisions, by name; `televisions.json` states their provenance.
+    fn televisions() -> BTreeMap<String, String> {
+        let document: Value = serde_json::from_str(include_str!("../data/televisions.json")).unwrap();
+        serde_json::from_value(document["sets"].clone()).unwrap()
+    }
+
+    #[test]
+    fn the_guest_reads_every_block_of_each_plugged_television() {
+        const OUTPUT: u64 = 0x0020_0000;
+        for (name, blocks) in televisions() {
+            let bytes = hex_field(&blocks).unwrap();
+            // For each block: segment, offset, wait for the end bits of 0xfff76250, then one byte from each word.
+            let mut server = server(&[
+                0xe59f_0060, 0xe59f_5060, 0xe59f_6060, 0xe59f_8060, 0xe3a0_7000, 0xe3a0_10c6, 0xe580_1248, 0xe1a0_10a7,
+                0xe580_1310, 0xe207_1001, 0xe1a0_1381, 0xe580_1314, 0xe590_1250, 0xe311_0006, 0x0aff_fffc, 0xe580_1250,
+                0xe3a0_2000, 0xe795_1102, 0xe4c6_1001, 0xe282_2001, 0xe352_0080, 0x1aff_fffa, 0xe287_7001, 0xe157_0008,
+                0x1aff_ffeb, 0xeaff_fffe, 0xfff7_6000, 0xfff7_7200, OUTPUT as u32, bytes.len() as u32 / 128,
+            ]);
+            server.handle(request(json!({"command": "television-in", "blocks": blocks}))).unwrap();
+            server.bridge.advance(100_000).unwrap();
+            assert_eq!(server.bridge.machine.read(OUTPUT, bytes.len()).unwrap(), bytes, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_detection_pin_and_the_receiver_change_together() {
+        // r2 and r3 hold 0xfff89014 and 0xfff7637c as last read.
+        let mut server = server(&[
+            0xe59f_000c, 0xe59f_100c, 0xe590_2000, 0xe591_3000, 0xeaff_fffc, 0xfff8_9014, 0xfff7_637c,
+        ]);
+        let mut seen = |command: Value| {
+            server.handle(request(command)).unwrap();
+            server.bridge.advance(1_000).unwrap();
+            let register = |index| server.bridge.machine.session.board
+                .read_register(0, fujimod_emulator_cpu::Register::Arm32(fujimod_emulator_cpu::arm::Register::R(index))).unwrap();
+            (register(2) >> 1 & 1, register(3) >> 6 & 1)
+        };
+        let blocks = &televisions()["interlaced-60"];
+        assert_eq!(seen(json!({"command": "television-out"})), (1, 0));
+        assert_eq!(seen(json!({"command": "television-in", "blocks": blocks, "answer": "silent"})), (0, 1));
+        assert_eq!(seen(json!({"command": "television-out"})), (1, 0));
+        assert_eq!(seen(json!({"command": "television-in", "blocks": blocks, "answer": {"failing": 2}})), (0, 1));
+        assert_eq!(server.key_log.len(), 4);
+    }
+
+    #[test]
+    fn a_second_television_or_a_broken_block_is_refused() {
+        let mut server = server(&[0xeaff_fffe]);
+        let blocks = &televisions()["one-block"];
+        assert!(server.handle(request(json!({"command": "television-in", "blocks": &blocks[2..]}))).is_err());
+        server.handle(request(json!({"command": "television-in", "blocks": blocks}))).unwrap();
+        assert!(server.handle(request(json!({"command": "television-in", "blocks": blocks}))).is_err());
     }
 
     #[test]

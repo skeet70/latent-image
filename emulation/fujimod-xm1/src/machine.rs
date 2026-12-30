@@ -2,7 +2,7 @@
 //! points and stop at the R4F guard's refusals.
 
 use crate::frame_capture::CapturedFrame;
-use crate::guest::{DialTurn, GpioKey, MenuState, ModeDialPosition, ModeDialWindow, PhysicalShutterPosition, Press, RouteKey, ShutterStage, set_adc};
+use crate::guest::{HDMI_CONNECTOR, DialTurn, GpioKey, MenuState, ModeDialPosition, ModeDialWindow, PhysicalShutterPosition, Press, RouteKey, ShutterStage, set_adc};
 use crate::modal_permit::CoreId;
 use crate::r4f::Guard;
 use crate::run::RunDocument;
@@ -10,6 +10,7 @@ use crate::sd_host::{Contacts, MediaRead, RetainedCard, SectorAddress, SectorCou
 use crate::trace::{CaptureMemory, CaptureScope, CollectionOutcome, InstructionCount, TraceSites};
 use fujimod_emulator::session::Session;
 use fujimod_emulator_devices::exr2::scanout_frame::Frame as ScanoutFrame;
+use fujimod_emulator_devices::parts::hdmi_sink::Television;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::PathBuf;
@@ -632,6 +633,26 @@ impl Machine {
         let status = self.session.board.inspect_capability::<dyn SerialStatus, _>(node,
             |serial| serial.status_value(POWER_SWITCH.route, POWER_SWITCH.register))?;
         self.session.serial_status_input(POWER_SWITCH.node, POWER_SWITCH.route, POWER_SWITCH.register, status | POWER_SWITCH.off)
+    }
+
+    /// Plugs `television` in, detection pin included, before the guest's next instruction.
+    pub fn attach_television(&mut self, television: &Television) -> Result<(), String> {
+        self.require_running()?;
+        self.session.hdmi_attach(HDMI_CONNECTOR.sink, HDMI_CONNECTOR.transmitter, television)?;
+        self.set_hdmi_detect(true)
+    }
+
+    /// Takes the cable out; without one it only raises the detection pin.
+    pub fn detach_television(&mut self) -> Result<(), String> {
+        self.require_running()?;
+        self.session.hdmi_connection(HDMI_CONNECTOR.sink, HDMI_CONNECTOR.transmitter, false)?;
+        self.set_hdmi_detect(false)
+    }
+
+    fn set_hdmi_detect(&mut self, cable: bool) -> Result<(), String> {
+        let detect = HDMI_CONNECTOR.detect;
+        self.session.gpio(&self.document.gpio.0, detect.port, detect.pin, !cable)?;
+        self.apply_due_inputs()
     }
 
     /// Whether core 0 is at the stock power-off terminal and that address holds `b .`.
