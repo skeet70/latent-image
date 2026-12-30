@@ -908,7 +908,9 @@ pub mod switch_off_progress {
     pub const HELD_BIT: u32 = 1 << 28;
     /// A reset's word was cleared by time, with a motor still commanded to run.
     pub const RESET_LATE_BIT: u32 = 1 << 27;
-    /// The parts that had answered the switch-off at the last tick (`off::PARTS_DONE`), from this bit.
+    /// `off::PARTS_DONE` has changed since the switch-off began, so stock has asked its parts to stop.
+    pub const ASKED_BIT: u32 = 1 << 26;
+    /// `off::PARTS_DONE` at the last tick of the switch-off, from this bit.
     pub const PARTS_SHIFT: u32 = 16;
     /// `off::Cause`, and from `FAULTED_SHIFT` a bit per step that faulted.
     pub const CAUSE: u32 = 0x1c;

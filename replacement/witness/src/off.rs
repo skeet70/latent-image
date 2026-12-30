@@ -114,9 +114,10 @@ const fn pins(register: u32, mask: u32) -> u32 {
 
 /// Ticks before a camera that is still running blinks.
 const RELEASE_TICKS: u32 = 200;
-/// Ticks a switch-off may take from its last answer before it counts as hung. The frame parks core 0, so one that is only slow
-/// must end first.
+/// Ticks a switch-off may take from its last answer before it counts as hung, and from its begin until stock asks its parts to
+/// stop, which it does after the end of a picture. The frame parks core 0, so one that is only slow must end first.
 const HANG_TICKS: u32 = 1500;
+const UNASKED_TICKS: u32 = 6000;
 /// Ticks between two read-backs of the pads, a power of two.
 const READBACK_PERIOD: u32 = 16;
 /// The image task's shot state, on core 0 alone: 0 when idle, 8 or 9 once a shot's movement is over (`shot_over`).
@@ -412,8 +413,8 @@ fn expire_lens<B: Bus>(bus: &mut B, word: u32) {
 }
 
 /// Whether, with nothing armed and stock's switch-off begun, the camera still runs `RELEASE_TICKS` after the hold's release, or
-/// `HANG_TICKS` after the last part's answer without one, `FILE_PART` among them. A hold that never read 1 in this boot does not
-/// count as released. Until the path is claimed `DETAIL` keeps the tick that state began.
+/// `HANG_TICKS` after the last part's answer without one, `FILE_PART` among them, or `UNASKED_TICKS` before any. A hold that
+/// never read 1 in this boot does not count as released. Until the path is claimed `DETAIL` keeps the tick that state began.
 #[inline(never)]
 #[cfg_attr(target_arch = "arm", link_section = ".text.xm1_off_ticks")]
 fn still_powered<B: Bus>(bus: &mut B, tick: u32, armed: bool) -> bool {
@@ -426,8 +427,12 @@ fn still_powered<B: Bus>(bus: &mut B, tick: u32, armed: bool) -> bool {
     }
     let begun = bus.load32(SCREEN_STATE) == SCREEN_SWITCHING_OFF;
     if begun != (seen & state::BEGUN_BIT != 0) {
-        let calls = bus.load32(guard_progress::ALIAS | guard_progress::BACKUP_REQUESTS) & 0xffff;
-        seen = seen & !(state::BEGUN_BIT | 0xffff) | if begun { state::BEGUN_BIT | calls } else { 0 };
+        seen &= !(state::BEGUN_BIT | state::ASKED_BIT | ALL_PARTS << state::PARTS_SHIFT | 0xffff);
+        if begun {
+            let calls = bus.load32(guard_progress::ALIAS | guard_progress::BACKUP_REQUESTS) & 0xffff;
+            let parts = bus.load32(PARTS_DONE) & ALL_PARTS;
+            seen |= state::BEGUN_BIT | parts << state::PARTS_SHIFT | calls;
+        }
     }
     if seen != before {
         bus.store32(STATE + state::SWITCH_OFF, seen);
@@ -448,12 +453,15 @@ fn still_powered<B: Bus>(bus: &mut B, tick: u32, armed: bool) -> bool {
     }
     if !released {
         let parts = bus.load32(PARTS_DONE) & ALL_PARTS;
-        if seen >> state::PARTS_SHIFT & ALL_PARTS != parts || parts & FILE_PART == 0 {
+        let changed = seen >> state::PARTS_SHIFT & ALL_PARTS != parts;
+        let asked = changed || seen & state::ASKED_BIT != 0;
+        if changed || asked && parts & FILE_PART == 0 {
+            let kept = seen & !(ALL_PARTS << state::PARTS_SHIFT);
             bus.store32(STATE + state::DETAIL, tick.max(1));
-            bus.store32(STATE + state::SWITCH_OFF, seen & !(ALL_PARTS << state::PARTS_SHIFT) | parts << state::PARTS_SHIFT);
+            bus.store32(STATE + state::SWITCH_OFF, kept | state::ASKED_BIT | parts << state::PARTS_SHIFT);
             return false;
         }
-        if tick.wrapping_sub(since) < HANG_TICKS {
+        if tick.wrapping_sub(since) < if asked { HANG_TICKS } else { UNASKED_TICKS } {
             return false;
         }
         // The frame ends the motors' own handlers.
