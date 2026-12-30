@@ -7,7 +7,7 @@
 | Record | Purpose |
 | --- | --- |
 | [Dependency license declarations](dependency-licenses.json) | All locked Bazel modules and native Cargo registry packages, plus selected locked Nix package declarations, with primary evidence and audit limits |
-| [Retained license texts](licenses/) | rules_haskell Apache-2.0 terms and the fffw MIT copyright/permission notice; not replacement terms for other upstream material |
+| [Retained license texts](licenses/) | rules_haskell Apache-2.0 terms, the fffw MIT copyright/permission notice and the SIL Open Font License of Inter; not replacement terms for other upstream material |
 | [Transport/protocol and native effects](../reports/source-and-transport-audit.md) | ff80 source digests, [selected libusb/libudev inventory](native-usb-source-inventory.json), reviewed kernel commit/profile |
 | [Firmware/export/recovery](../reports/firmware-extraction.md) | [Selected exact firmware/boot/patcher source metadata](firmware-source-inventory.json), without firmware bytes |
 | [x70view selected-source recovery](source-recovery/README.md) | Exact 220-file source patch and per-file integrity manifest; 23 unmatched retained paths remain explicit |

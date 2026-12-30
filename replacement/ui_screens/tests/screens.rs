@@ -1,0 +1,154 @@
+#[path = "../examples/gallery.rs"]
+mod gallery;
+#[path = "../examples/states.rs"]
+mod states;
+
+use ui_drawing::{Command, DisplayList, Rect};
+use ui_screens::*;
+
+fn laid_out(screen: &Screen) -> DisplayList {
+    let mut list = DisplayList::new();
+    screen.lay_out(&mut list);
+    list
+}
+
+fn texts(screen: &Screen) -> Vec<String> {
+    laid_out(screen).commands().iter().filter_map(|command| match command {
+        Command::Text { label, .. } => Some(label.as_str().to_owned()),
+        _ => None,
+    }).collect()
+}
+
+fn example(name: &str) -> Screen {
+    gallery::gallery().into_iter().find(|(example, _)| *example == name).expect("the gallery has the example").1
+}
+
+#[test]
+fn every_screen_fits_its_list_the_panel_and_the_faces() {
+    for (name, screen) in gallery::gallery() {
+        let list = laid_out(&screen);
+        assert!(!list.overflowed(), "{name} leaves shapes out");
+        assert_eq!(overrun(&list), None, "{name}: a text leaves its tile");
+        for command in list.commands() {
+            let bounds = command.bounds();
+            assert!(bounds.is_empty() || Rect::PANEL.contains(bounds), "{name} leaves the panel: {command:?}");
+            if let Command::Text { face, label, .. } = command {
+                assert!(face.covers(label.as_str()), "{name} has no glyph for a character of {:?}", label.as_str());
+            }
+        }
+    }
+}
+
+#[test]
+fn no_two_texts_overlap() {
+    for (name, screen) in gallery::gallery() {
+        let list = laid_out(&screen);
+        let texts: Vec<_> = list.commands().iter().filter_map(|command| match *command {
+            Command::Text { origin, face, label, .. } if !label.as_str().is_empty() => {
+                Some((Rect::new(origin.x, origin.y - 10, face.width(label.as_str()), 10), label))
+            }
+            _ => None,
+        }).collect();
+        for (index, (a, first)) in texts.iter().enumerate() {
+            for (b, second) in &texts[index + 1..] {
+                assert!(a.intersect(*b).is_empty(), "{name}: {:?} overlaps {:?}", first.as_str(), second.as_str());
+            }
+        }
+    }
+}
+
+/// What a text on a tile or panel would run out of.
+fn overrun(list: &DisplayList) -> Option<String> {
+    let fills: Vec<Rect> = list.commands().iter().filter_map(|command| match *command {
+        Command::Fill { rect, .. } => Some(rect),
+        _ => None,
+    }).collect();
+    list.commands().iter().find_map(|command| match *command {
+        Command::Text { origin, face, label, .. } => {
+            let line = Rect::new(origin.x, origin.y - 10, face.width(label.as_str()), 10);
+            fills.iter().any(|fill| !fill.intersect(line).is_empty() && !fill.contains(line)).then(|| label.as_str().to_owned())
+        }
+        _ => None,
+    })
+}
+
+#[test]
+fn every_choice_of_every_editor_fits() {
+    let Screen::Control(base) = example("control-screen") else { panic!("the Control Screen") };
+    fn all<T: Choice>(editor: fn(T) -> Editor) -> Vec<Editor> {
+        T::ALL.iter().map(|value| editor(*value)).collect()
+    }
+    let editors = [
+        all(Editor::WhiteBalance), all(Editor::Focus), all(Editor::Aperture), all(Editor::Shutter), all(Editor::Exposure), all(Editor::Metering),
+        all(Editor::Drive), all(Editor::Flash), all(Editor::DynamicRange), all(Editor::Film),
+        Iso::ALL.iter().map(|iso| Editor::Sensitivity(IsoChoice::Fixed(*iso))).chain([Editor::Sensitivity(IsoChoice::Auto)]).collect(),
+    ].concat();
+    for editor in editors {
+        let screen = ControlScreen::new(*base.settings(), base.card, base.battery, ControlFocus::Editor(editor)).expect("an editor of every position");
+        let list = laid_out(&Screen::Control(screen));
+        assert!(!list.overflowed(), "{editor:?} leaves shapes out");
+        assert_eq!(overrun(&list), None, "{editor:?}: a text leaves its tile");
+        for command in list.commands() {
+            assert!(command.bounds().is_empty() || Rect::PANEL.contains(command.bounds()), "{editor:?} leaves the panel: {command:?}");
+        }
+    }
+}
+
+#[test]
+fn a_state_shows_only_when_it_is_not_the_default() {
+    let standard = texts(&example("live-view-standard"));
+    assert!(standard.contains(&"VELVIA".into()) && standard.contains(&"DR200".into()));
+    let defaults = texts(&example("live-view-focus-locked"));
+    assert!(!defaults.iter().any(|text| text == "PROVIA" || text.starts_with("DR")));
+}
+
+#[test]
+fn a_fault_replaces_the_frames_and_names_its_remedy() {
+    let shown = texts(&example("fault-card"));
+    assert!(shown.contains(&"CARD ERROR".into()) && shown.contains(&"Reinsert or format".into()));
+    assert!(!shown.contains(&"412".into()));
+}
+
+#[test]
+fn a_high_dynamic_range_needs_its_sensitivity() {
+    let fixed = |name| Sensitivity::Fixed(Iso::named(name).expect("an ISO step"));
+    let needs = |name| Err(RangeNeeds(Iso::named(name).expect("an ISO step")));
+    assert_eq!(Gain::new(fixed("320"), DynamicRange::Dr200), needs("400"));
+    assert!(Gain::new(fixed("400"), DynamicRange::Dr200).is_ok());
+    assert_eq!(Gain::new(fixed("640"), DynamicRange::Dr400), needs("800"));
+    assert!(Gain::new(fixed("800"), DynamicRange::Dr400).is_ok());
+}
+
+/// The owner's logged settings changes: `reports/settings-byte-map-150.md` section 3.
+#[test]
+fn stored_codes_read_as_the_menus_showed_them() {
+    let iso = |name| Ok(Sensitivity::Fixed(Iso::named(name).expect("an ISO step")));
+    assert_eq!(Sensitivity::from_setting_code(8), iso("200"));
+    assert_eq!(Sensitivity::from_setting_code(23), iso("6400"));
+    assert_eq!(DynamicRange::from_setting_code(1), Ok(DynamicRange::Dr100));
+    assert_eq!(Drive::from_setting_code(1), Err(UnknownSettingCode(1)));
+}
+
+#[test]
+fn the_control_screen_opens_on_the_bank_at_c_only() {
+    let opened = |name: &str| {
+        let Screen::Control(screen) = example(name) else { panic!("{name} is a Control Screen") };
+        let left_on = OpenTile::new(Tile::Film).expect("a tile of every position");
+        ControlScreen::opened(*screen.settings(), screen.card, screen.battery, left_on).focus()
+    };
+    assert_eq!(opened("control-screen-custom-bank"), ControlFocus::Tile(Tile::Bank));
+    assert_eq!(opened("control-screen"), ControlFocus::Tile(Tile::Film));
+    let Screen::Control(at_m) = example("control-screen") else { panic!("the Control Screen") };
+    assert_eq!(ControlScreen::new(*at_m.settings(), at_m.card, at_m.battery, ControlFocus::Tile(Tile::Bank)), None);
+}
+
+#[test]
+fn compensation_ends_at_two_stops() {
+    assert!(Stops::from_thirds(6).is_some() && Stops::from_thirds(-6).is_some());
+    assert_eq!((Stops::from_thirds(7), Stops::from_thirds(-7)), (None, None));
+}
+
+#[test]
+fn holding_disp_back_does_nothing() {
+    assert_eq!(Key::DispBack.hold(), Some(Hold::Nothing));
+}

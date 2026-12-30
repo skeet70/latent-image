@@ -1,0 +1,381 @@
+use crate::values::*;
+use ui_drawing::Short;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Screen {
+    LiveView(LiveView),
+    Control(ControlScreen),
+    /// Over live view.
+    FocusArea(FocusArea),
+    /// The mode dial is on a position this version does not shoot with.
+    NotInThisVersion(ExcludedPosition),
+}
+
+/// What sets the exposure. `None` is not metered yet, or an aperture the lens does not report.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Exposure {
+    Program { shutter: Option<ShutterSpeed>, aperture: Option<Aperture>, compensation: Stops },
+    ShutterPriority { shutter: ShutterSpeed, aperture: Option<Aperture>, compensation: Stops },
+    AperturePriority { shutter: Option<ShutterSpeed>, aperture: Option<Aperture>, compensation: Stops },
+    Manual { shutter: ShutterSpeed, aperture: Option<Aperture>, deviation: Option<Stops> },
+}
+
+/// How the camera shoots at the dial's position.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Shooting {
+    /// P, S, A and M.
+    Dial(Exposure),
+    /// C, with the bank of named settings.
+    Custom { bank: Bank, exposure: Exposure },
+    /// The camera sets the exposure and most values.
+    Automatic { program: AutomaticProgram, shutter: Option<ShutterSpeed>, aperture: Option<Aperture> },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AutomaticProgram {
+    Auto,
+    SceneRecognition,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExcludedPosition {
+    Portrait,
+    Landscape,
+    Sport,
+    Scene,
+    Advanced,
+}
+
+/// The names of the bank's entries and the one in use.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Bank {
+    names: [Short; Self::CAPACITY],
+    length: u8,
+    current: BankSlot,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BankSlot(u8);
+
+impl Bank {
+    pub const CAPACITY: usize = 7;
+
+    /// `current` counts from 0. `None` for an entry that is not there, or more names than the bank holds.
+    pub fn new(entries: &[Short], current: u8) -> Option<Self> {
+        let mut names = [Short::default(); Self::CAPACITY];
+        names.get_mut(..entries.len())?.copy_from_slice(entries);
+        (usize::from(current) < entries.len()).then_some(Self { names, length: entries.len() as u8, current: BankSlot(current) })
+    }
+    pub const fn current(&self) -> BankSlot {
+        self.current
+    }
+    /// The entry after `slot`, the first after the last.
+    pub const fn after(&self, slot: BankSlot) -> BankSlot {
+        BankSlot((slot.0 + 1) % self.length)
+    }
+    pub(crate) fn entries(&self) -> impl Iterator<Item = (BankSlot, Short)> + Clone + '_ {
+        (0u8..).map(BankSlot).zip(self.names[..usize::from(self.length)].iter().copied())
+    }
+    pub(crate) fn name(&self, slot: BankSlot) -> Short {
+        self.names[usize::from(slot.0)]
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Battery {
+    Full,
+    TwoThirds,
+    OneThird,
+    /// Red. An exhausted battery is a `Fault`.
+    Low,
+}
+
+/// Live view with the Standard overlay.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LiveView {
+    pub shooting: Shooting,
+    pub gain: Gain,
+    pub battery: Battery,
+    pub readiness: Readiness,
+}
+
+/// A fault takes the place of the status line and the focus frame.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Readiness {
+    Ready { frames: FramesLeft, film: FilmSimulation, focus: Focus },
+    Blocked(Fault),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FramesLeft(pub u16);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Focus {
+    Auto { area: FocusArea, state: FocusState },
+    Manual,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FocusState {
+    Idle,
+    Locked,
+    Failed,
+}
+
+/// A cell of the 7 x 7 focus grid and the frame's size.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FocusArea {
+    column: u8,
+    row: u8,
+    pub size: AreaSize,
+}
+
+impl FocusArea {
+    pub const CELLS: u8 = 7;
+    pub const CENTRE: Self = Self { column: Self::CELLS / 2, row: Self::CELLS / 2, size: AreaSize::Percent100 };
+
+    /// Columns and rows from 0, left and top first.
+    pub const fn new(column: u8, row: u8, size: AreaSize) -> Option<Self> {
+        if column < Self::CELLS && row < Self::CELLS { Some(Self { column, row, size }) } else { None }
+    }
+    pub const fn column(self) -> u8 {
+        self.column
+    }
+    pub const fn row(self) -> u8 {
+        self.row
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AreaSize {
+    Percent50,
+    Percent75,
+    Percent100,
+    Percent125,
+    Percent150,
+}
+
+/// What stops the shutter, in the words of the owner's manual where it has them.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Fault {
+    NoCard,
+    CardNotInitialized,
+    CardProtected,
+    CardFull,
+    CardError,
+    WriteError,
+    FrameNumbersFull,
+    NoLens,
+    LensControlError,
+    LensError,
+    BatteryExhausted,
+}
+
+/// The Control Screen's values. Brackets shoot without flash, so only single shots have a flash mode.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Settings {
+    pub shooting: Shooting,
+    pub gain: Gain,
+    pub auto_iso: AutoIso,
+    pub white_balance: WhiteBalance,
+    pub focus: FocusMode,
+    pub metering: Metering,
+    pub release: Release,
+    pub film: FilmSimulation,
+    pub format: ImageFormat,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Release {
+    Single { flash: Flash },
+    Bracket(Bracket),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Flash {
+    pub mode: FlashMode,
+    pub compensation: Stops,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Bracket {
+    Exposure,
+    Iso,
+    Film,
+    DynamicRange,
+}
+
+impl Release {
+    pub(crate) const fn drive(self) -> Drive {
+        match self {
+            Self::Single { .. } => Drive::Single,
+            Self::Bracket(Bracket::Exposure) => Drive::ExposureBracket,
+            Self::Bracket(Bracket::Iso) => Drive::IsoBracket,
+            Self::Bracket(Bracket::Film) => Drive::FilmBracket,
+            Self::Bracket(Bracket::DynamicRange) => Drive::RangeBracket,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CardStatus {
+    Frames(FramesLeft),
+    Fault(Fault),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ControlScreen {
+    settings: Settings,
+    pub card: CardStatus,
+    pub battery: Battery,
+    focus: ControlFocus,
+}
+
+impl ControlScreen {
+    /// `None` for a focus on the bank outside C.
+    pub fn new(settings: Settings, card: CardStatus, battery: Battery, focus: ControlFocus) -> Option<Self> {
+        let at_custom = matches!(settings.shooting, Shooting::Custom { .. });
+        (at_custom || focus.tile() != Tile::Bank).then_some(Self { settings, card, battery, focus })
+    }
+    /// As Q opens it: on the bank at C, else on the tile it was left on.
+    pub fn opened(settings: Settings, card: CardStatus, battery: Battery, left_on: OpenTile) -> Self {
+        let tile = match settings.shooting { Shooting::Custom { .. } => Tile::Bank, _ => left_on.0 };
+        Self { settings, card, battery, focus: ControlFocus::Tile(tile) }
+    }
+    pub const fn settings(&self) -> &Settings {
+        &self.settings
+    }
+    pub const fn focus(&self) -> ControlFocus {
+        self.focus
+    }
+}
+
+/// A tile that every dial position has.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OpenTile(Tile);
+
+impl OpenTile {
+    pub fn new(tile: Tile) -> Option<Self> {
+        (tile != Tile::Bank).then_some(Self(tile))
+    }
+}
+
+/// The one focused element.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ControlFocus {
+    Tile(Tile),
+    Editor(Editor),
+}
+
+impl ControlFocus {
+    pub const fn tile(self) -> Tile {
+        match self {
+            Self::Tile(tile) => tile,
+            Self::Editor(editor) => editor.tile(),
+        }
+    }
+}
+
+/// In focus order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Tile {
+    /// At C only.
+    Bank,
+    WhiteBalance,
+    Focus,
+    Aperture,
+    Shutter,
+    Sensitivity,
+    Exposure,
+    Metering,
+    Drive,
+    Flash,
+    DynamicRange,
+    Film,
+    Format,
+}
+
+/// An open editor with the value it would apply.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Editor {
+    Bank(BankSlot),
+    WhiteBalance(WhiteBalance),
+    Focus(FocusMode),
+    Aperture(Aperture),
+    Shutter(ShutterSpeed),
+    Sensitivity(IsoChoice),
+    Exposure(Stops),
+    Metering(Metering),
+    Drive(Drive),
+    Flash(FlashMode),
+    DynamicRange(DynamicRange),
+    Film(FilmSimulation),
+    Format(ImageFormat),
+}
+
+/// The ISO scale's stops, AUTO last.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IsoChoice {
+    Fixed(Iso),
+    Auto,
+}
+
+impl Editor {
+    pub const fn tile(self) -> Tile {
+        match self {
+            Self::Bank(_) => Tile::Bank,
+            Self::WhiteBalance(_) => Tile::WhiteBalance,
+            Self::Focus(_) => Tile::Focus,
+            Self::Aperture(_) => Tile::Aperture,
+            Self::Shutter(_) => Tile::Shutter,
+            Self::Sensitivity(_) => Tile::Sensitivity,
+            Self::Exposure(_) => Tile::Exposure,
+            Self::Metering(_) => Tile::Metering,
+            Self::Drive(_) => Tile::Drive,
+            Self::Flash(_) => Tile::Flash,
+            Self::DynamicRange(_) => Tile::DynamicRange,
+            Self::Film(_) => Tile::Film,
+            Self::Format(_) => Tile::Format,
+        }
+    }
+}
+
+/// Why a tile's value cannot be changed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Locked {
+    /// The camera sets it in this program.
+    Automatic(AutomaticProgram),
+    /// The program sets it: the aperture in P and S, the shutter speed in P and A.
+    Metered,
+    /// Manual exposure has no compensation.
+    Manual,
+    /// Brackets shoot without flash.
+    Bracket,
+}
+
+impl Settings {
+    /// The rules this version knows. The per-mode matrix of `0xd52684` adds the rest in UI1.
+    pub const fn locked(&self, tile: Tile) -> Option<Locked> {
+        let exposure = match self.shooting {
+            Shooting::Automatic { program, .. } => return match tile {
+                Tile::Bank | Tile::Drive | Tile::Format => None,
+                Tile::Flash => self.flash_locked(),
+                _ => Some(Locked::Automatic(program)),
+            },
+            Shooting::Dial(exposure) | Shooting::Custom { exposure, .. } => exposure,
+        };
+        match (tile, exposure) {
+            (Tile::Aperture, Exposure::Program { .. } | Exposure::ShutterPriority { .. })
+            | (Tile::Shutter, Exposure::Program { .. } | Exposure::AperturePriority { .. }) => Some(Locked::Metered),
+            (Tile::Exposure, Exposure::Manual { .. }) => Some(Locked::Manual),
+            (Tile::Flash, _) => self.flash_locked(),
+            _ => None,
+        }
+    }
+    const fn flash_locked(&self) -> Option<Locked> {
+        match self.release {
+            Release::Single { .. } => None,
+            Release::Bracket(_) => Some(Locked::Bracket),
+        }
+    }
+}

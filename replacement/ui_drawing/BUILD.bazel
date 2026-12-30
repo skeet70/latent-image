@@ -1,0 +1,51 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//build-support:rust_source_boundary.bzl", "rust_source_boundary_test")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_rlib")
+
+exports_files(["host/png.rs"])
+
+_MODULES = glob(["src/*.rs"], exclude = ["src/lib.rs"])
+
+# Painting is the frame's cost, so this crate is built for speed.
+xm1_rust_rlib(
+    name = "arm",
+    src = "src/lib.rs",
+    crate_name = "ui_drawing",
+    out = "arm/libui_drawing.rlib",
+    data = _MODULES,
+    opt_level = "2",
+    visibility = ["//visibility:public"],
+)
+
+genrule(
+    name = "host",
+    srcs = ["src/lib.rs"] + _MODULES,
+    outs = ["libui_drawing.rlib"],
+    cmd = "$(location @lab_rustc//:bin/rustc) --crate-name=ui_drawing --edition=2021 --crate-type=rlib -D warnings -C opt-level=2 -C debug-assertions=on $(location src/lib.rs) -o $@",
+    tools = ["@lab_rustc//:bin/rustc"],
+    visibility = ["//visibility:public"],
+)
+
+genrule(
+    name = "scenes-tests-build",
+    testonly = True,
+    srcs = ["tests/scenes.rs", "host/png.rs", ":host", "//replacement/ui_font:faces"],
+    outs = ["scenes-tests-bin"],
+    cmd = "UI_FONTS_RS=$$PWD/$(location //replacement/ui_font:faces) $(location @lab_rustc//:bin/rustc) --edition=2021 --test -D warnings -C opt-level=1 -C linker=$(location @lab_clang//:bin/clang) --extern ui_drawing=$(location :host) $(location tests/scenes.rs) -o $@",
+    executable = True,
+    tools = ["@lab_rustc//:bin/rustc", "@lab_clang//:bin/clang"],
+)
+
+# `UI_SCENES_OUT=DIR` writes the scenes instead of comparing them; review each picture before it becomes a reference.
+sh_test(
+    name = "scenes-tests",
+    srcs = [":scenes-tests-build"],
+    data = glob(["tests/reference/*.png"]),
+    env = {"UI_SCENES_REFERENCE": "replacement/ui_drawing/tests/reference"},
+)
+
+rust_source_boundary_test(
+    name = "unsafe-boundary-check",
+    declaration = "unsafe-boundary.json",
+    srcs = glob(["src/**/*.rs"]),
+)
