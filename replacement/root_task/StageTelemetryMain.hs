@@ -3371,7 +3371,8 @@ stageColdWitnessUpdate oldPaths newPaths bootPath sysPath twinPath = do
   parent <- H.readRegular 0x2000000 bootPath
   hook <- checked (Check.tickHook parent old)
   stageColdChanges "cold-witness-update-sd.json" TwinKeepsParent
-    ["old_witness" .= digests old, "new_witness" .= digests new, "core1_tick_hook" .= show hook]
+    ["old_witness" .= digests old, "new_witness" .= digests new, "core1_tick_hook" .= show hook
+    , "interrupt_exit_word" .= Lamp.hex8 (Guards.wordAt parent 0x40360)]
     (\boot -> (,) [] <$> Check.witnessUpdate boot old new) bootPath sysPath twinPath
 
 -- | The frames an image's witness sends besides the status stream, for `replacement/witness/lamp-frames-json.sh`.
