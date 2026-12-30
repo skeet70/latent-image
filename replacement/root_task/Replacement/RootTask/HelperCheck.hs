@@ -200,6 +200,7 @@ data Control
   | ProbeWithoutIt  -- ^ the Thumb probe's `itttee` as a `nop`
   | ProbeSvc  -- ^ the Thumb probe's `itttee` as `svc #1`; stock's vector branches to r0 on `svc #0`
   | TickStartPanic  -- ^ an owned panic of unit `0x3f`, line 7, at the entry of stock's tick start, `0x40b5c`
+  | Core1ThumbTicks  -- ^ ROOT1's stub takes every tick on core 1 as one that interrupted Thumb code: its `beq` past the report as a `nop`
   | FirstHelperSvc  -- ^ `svc #1` at the entry of `fill_u32`, `0x7221a0`, the first owned helper core 0 runs
 
 -- | The control's words over an image `checkRows` changed.
@@ -216,6 +217,7 @@ controlChanges control boot = do
     ProbeWithoutIt -> probe 0xbf002801
     ProbeSvc -> probe 0xdf012801
     TickStartPanic -> entry 0x40b5c 0xe92d4800 [0xe3a0003f, 0xe3a01007, 0xef57544e]
+    Core1ThumbTicks -> entry (core1Stub + 0x1c) 0x0a00000f [0xe1a00000]
     FirstHelperSvc -> entry 0x7221a0 0xe2522002 [0xef000001]
   where
     entry at old new = do
