@@ -763,6 +763,10 @@ struct Receipt {
     /// Entries to `SELECTION_COPY` whose request word 2 an engine-zero route overwrote.
     #[serde(default)] forced_selections: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")] power_off: Option<PowerOff>,
+    /// The `XM1_SCANOUT_EVENTS` of the run, as `EventState`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] events: Vec<serde_json::Value>,
+    /// Per core, from `interrupt_nesting`; not compared.
+    #[serde(default)] interrupts: Option<serde_json::Value>,
     #[serde(default)] retired: Option<RetiredReceipt>,
     /// Per core. Core 1's kernel and leaves assume ARM state, so a role with any Thumb there is refused.
     #[serde(default)] thumb: Vec<Thumb>,
@@ -784,6 +788,90 @@ struct PadStep {
     #[serde(default)] picture: Option<String>,
 }
 
+/// Something `XM1_SCANOUT_EVENTS=PATH`, a JSON list of these, does to the guest once in a run.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+enum Event {
+    /// Core `core` finds the global lock taken: at its first arrival at `at` with a free lock the word becomes `tag`, and 0 again
+    /// after `ms`, or never without it.
+    HoldLock { core: usize, at: u32, tag: u32, ms: Option<u64> },
+    /// Interrupt `line` is raised on `core` at its `arrival`-th arrival at `at`, counted from 1.
+    Interrupt { core: usize, at: u32, line: u32, arrival: NonZeroUsize },
+    /// Converter channel `channel` reads `sample` from `after_ms` past the mode-1 vector on.
+    Sample { after_ms: u64, channel: usize, sample: u16 },
+}
+/// Stock's global lock, the tag of its owner or 0.
+const GLOBAL_LOCK: u64 = 0xc_0804;
+
+/// One event with its arrivals so far, the tick it happened at and the tick a held lock was given back.
+#[derive(Clone, Copy, Debug, Serialize)]
+struct EventState { event: Event, arrivals: usize, happened: Option<u64>, ended: Option<u64> }
+
+/// What an arrival makes the run do.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Effect { StoreLock(u32), Raise { core: usize, line: u32 }, SetSample { channel: usize, sample: u16 } }
+
+/// The run's events; the vector's tick is the zero of `after_ms`.
+struct Events { states: Vec<EventState>, vector: u64 }
+
+impl Events {
+    fn read(vector: u64) -> Result<Self, String> {
+        let events: Vec<Event> = std::env::var_os("XM1_SCANOUT_EVENTS").map(|path| serde_json::from_slice(&read(Path::new(&path))?)
+            .map_err(|error| format!("XM1_SCANOUT_EVENTS: {error}"))).transpose()?.unwrap_or_default();
+        for event in &events {
+            if let Event::HoldLock { core, at, .. } | Event::Interrupt { core, at, .. } = *event {
+                require(core < 2 && at % 4 == 0, "an event needs core 0 or 1 and an A32 address")?;
+            }
+        }
+        Ok(Self { states: events.into_iter().map(|event| EventState { event, arrivals: 0, happened: None, ended: None }).collect(), vector })
+    }
+
+    fn sites(&self) -> impl Iterator<Item = u32> + '_ {
+        self.states.iter().filter_map(|state| match state.event {
+            Event::HoldLock { at, .. } | Event::Interrupt { at, .. } => Some(at & !ALIAS),
+            Event::Sample { .. } => None,
+        })
+    }
+
+    fn arrive(&mut self, core: usize, pc: u32, now: u64, lock: u32) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        for state in self.states.iter_mut().filter(|state| state.happened.is_none()) {
+            let effect = match state.event {
+                Event::HoldLock { core: wanted, at, tag, .. } if wanted == core && at & !ALIAS == pc => {
+                    state.arrivals += 1;
+                    (lock == 0).then_some(Effect::StoreLock(tag))
+                }
+                Event::Interrupt { core: wanted, at, line, arrival } if wanted == core && at & !ALIAS == pc => {
+                    state.arrivals += 1;
+                    (state.arrivals == arrival.get()).then_some(Effect::Raise { core, line })
+                }
+                _ => None,
+            };
+            if effect.is_some() { state.happened = Some(now); }
+            effects.extend(effect);
+        }
+        effects
+    }
+
+    fn due(&self, state: &EventState) -> Option<u64> {
+        match (state.event, state.happened, state.ended) {
+            (Event::Sample { after_ms, .. }, None, _) => Some(self.vector + after_ms * TICKS_PER_MS),
+            (Event::HoldLock { ms: Some(ms), .. }, Some(happened), None) => Some(happened + ms * TICKS_PER_MS),
+            _ => None,
+        }
+    }
+
+    fn next_tick(&self) -> Option<u64> { self.states.iter().filter_map(|state| self.due(state)).min() }
+
+    fn elapse(&mut self, now: u64) -> Vec<Effect> {
+        let due: Vec<bool> = self.states.iter().map(|state| self.due(state).is_some_and(|tick| tick <= now)).collect();
+        self.states.iter_mut().zip(due).filter(|(_, due)| *due).map(|(state, _)| match state.event {
+            Event::Sample { channel, sample, .. } => { state.happened = Some(now); Effect::SetSample { channel, sample } }
+            _ => { state.ended = Some(now); Effect::StoreLock(0) }
+        }).collect()
+    }
+}
+
 struct Run<'a> {
     inputs: &'a Inputs,
     machine: Machine,
@@ -803,6 +891,9 @@ struct Run<'a> {
     /// `XM1_SCANOUT_PAD_SCRIPT=PATH`: a JSON list of `PadStep`, driven after an SD route's `final` checkpoint. It turns
     /// `INPUT_BANKS` on for the whole run.
     pad_script: Vec<PadStep>,
+    events: Events,
+    /// `XM1_SCANOUT_LIMIT=MILLISECONDS`: the tick at which the run ends as an error, that long past the vector.
+    limit: Option<u64>,
     stack_words: u32,
     /// `XM1_SCANOUT_WATCH_TICKS=LOW:HIGH[,LOW:HIGH...]` (decimal board ticks, high exclusive): watched pcs are recorded
     /// only inside these windows; empty records everywhere.
@@ -952,6 +1043,11 @@ impl Run<'_> {
     fn run_to(&mut self, target: u64, until: Option<u64>) -> Result<(), String> {
         let reached = |machine: &Machine| machine.instructions() >= target || until.is_some_and(|tick| machine.session.board.now() >= tick);
         while !reached(&self.machine) {
+            let now = self.machine.session.board.now();
+            require(self.limit.is_none_or(|limit| now < limit), "the run reached XM1_SCANOUT_LIMIT")?;
+            let effects = self.events.elapse(now);
+            self.effect(effects)?;
+            let until = [until, self.events.next_tick(), self.limit].into_iter().flatten().min();
             let left = target - self.machine.instructions();
             let chunked = (self.fetch_profile.is_some() || self.observer.stall_readout && !self.observer.guard.ranges.is_empty()) && left > FETCH_DRAIN_INSTRUCTIONS;
             let outcome = self.machine.run_until(if chunked { FETCH_DRAIN_INSTRUCTIONS } else { left }, until);
@@ -980,6 +1076,10 @@ impl Run<'_> {
                 self.machine.session.board.write_physical(u64::from((request & !ALIAS) + 8), &ENGINE_ZERO_SELECTION.to_le_bytes())?;
                 self.forced_selections += 1;
             }
+            let mut lock = [0; 4];
+            self.machine.session.board.read_physical(GLOBAL_LOCK, &mut lock)?;
+            let effects = self.events.arrive(core, pc & !ALIAS, now, u32::from_le_bytes(lock));
+            self.effect(effects)?;
             let machine = &self.machine;
             let recorded = self.observer.calls.len();
             let mut sites = self.observer.hit(machine, core, pc)?;
@@ -990,6 +1090,17 @@ impl Run<'_> {
             let new: BTreeMap<u32, String> = sites.into_iter().filter(|site| *site != 0 && (*site & !ALIAS) < 0x0200_0000)
                 .flat_map(|site| [site, site ^ ALIAS]).filter(|site| armed.insert(*site)).map(|site| (site, LABEL.into())).collect();
             if !new.is_empty() { self.machine.traces.add_sites(&self.machine.session, new)?; }
+        }
+        Ok(())
+    }
+
+    fn effect(&mut self, effects: Vec<Effect>) -> Result<(), String> {
+        for effect in effects {
+            match effect {
+                Effect::StoreLock(tag) => self.machine.session.board.write_physical(GLOBAL_LOCK, &tag.to_le_bytes())?,
+                Effect::Raise { core, line } => self.machine.session.board.raise_irq(core, line)?,
+                Effect::SetSample { channel, sample } => set_adc(&mut self.machine.session, &self.machine.document.adc, channel, sample)?,
+            }
         }
         Ok(())
     }
@@ -1255,8 +1366,11 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     let watched: Vec<u32> = std::env::var("XM1_SCANOUT_WATCH_STORE").ok().map(|value| value.split(',')
         .map(|pc| u32::from_str_radix(pc.trim_start_matches("0x"), 16)).collect::<Result<Vec<_>, _>>())
         .transpose().map_err(|error| error.to_string())?.unwrap_or_default();
+    let events = Events::read(vector_tick)?;
+    let limit = std::env::var("XM1_SCANOUT_LIMIT").ok().map(|value| value.parse::<u64>().map(|limit| vector_tick + limit * TICKS_PER_MS)
+        .map_err(|error| format!("XM1_SCANOUT_LIMIT: {error}"))).transpose()?;
     let forced = if inputs.route.engine_zero() { vec![SELECTION_COPY, SELECTION_COPY | ALIAS] } else { Vec::new() };
-    let forced: Vec<u32> = forced.into_iter().chain(watched.iter().flat_map(|pc| [*pc, *pc | ALIAS])).collect();
+    let forced: Vec<u32> = forced.into_iter().chain(watched.iter().copied().chain(events.sites()).flat_map(|pc| [pc, pc | ALIAS])).collect();
     let mut armed: BTreeSet<u32> = Entry::ALL.into_iter().flat_map(|entry| [entry.address(), entry.address() | ALIAS]).chain(forced).collect();
     let registrations = scanout_pair_registrations::Registrations::from_env();
     let registration_only: BTreeSet<u32> = if registrations.is_some() {
@@ -1282,7 +1396,7 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     let irq_events = std::env::var("XM1_SCANOUT_IRQ_EVENTS").ok().map(|value| value.parse::<usize>().map_err(|error| error.to_string())).transpose()?;
     if irq_events.is_some() { machine.session.board.observe_transactions(irq_events); }
     let pad_script = std::env::var_os("XM1_SCANOUT_PAD_SCRIPT").map(|path| serde_json::from_slice(&read(Path::new(&path))?).map_err(|error| error.to_string())).transpose()?.unwrap_or_default();
-    let mut run = Run { inputs, machine, observer, pad_script, watch: None, maps, points: Vec::new(), checkpoints: Vec::new(), frames: Vec::new(), checkpoint_windows: ram_windows("XM1_SCANOUT_CHECKPOINT_WINDOWS")?, stages: Vec::new(), forced_selections: 0, watched, stack_words, watch_ticks, fetch_profile, irq_events, timing_writes: Vec::new(), store_hits: Vec::new(), registrations, registration_only, shift: 0, vector: VectorCounts::default() };
+    let mut run = Run { inputs, machine, observer, pad_script, events, limit, watch: None, maps, points: Vec::new(), checkpoints: Vec::new(), frames: Vec::new(), checkpoint_windows: ram_windows("XM1_SCANOUT_CHECKPOINT_WINDOWS")?, stages: Vec::new(), forced_selections: 0, watched, stack_words, watch_ticks, fetch_profile, irq_events, timing_writes: Vec::new(), store_hits: Vec::new(), registrations, registration_only, shift: 0, vector: VectorCounts::default() };
     let media = Media::read(&run.machine)?;
     run.begin()?;
     let result = if inputs.route.sd() { run.sd_route(vector_tick) } else { run.route() };
@@ -1297,7 +1411,7 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
         None => (result, None),
     };
     let drained = run.drain(false);
-    let Run { machine, observer, points, checkpoints, frames, stages, forced_selections, store_hits, watched, watch_ticks, fetch_profile, irq_events, timing_writes, registrations, .. } = run;
+    let Run { machine, observer, points, checkpoints, frames, stages, forced_selections, store_hits, watched, watch_ticks, fetch_profile, irq_events, timing_writes, registrations, events, .. } = run;
     write(&output.join("media-changes.json"), &serde_json::to_vec(&media.changed(&Media::read(&machine)?)).map_err(|error| error.to_string())?)?;
     write(&output.join("timing-writes.json"), &serde_json::to_vec(&timing_writes).map_err(|error| error.to_string())?)?;
     if let Some(registrations) = &registrations { write(&output.join("registrations.json"), &registrations.json()?)?; }
@@ -1374,7 +1488,8 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
         calls: observer.calls.len(), compared_calls: observer.calls.iter().filter(|call| call.compared()).count(), open_calls,
         entry_counts, calls_sha256: sha256(&calls_bytes), unattributed_writes: observer.unattributed.len(), unattributed_sha256: sha256(&unattributed_bytes),
         bus_omitted: observer.bus_omitted,
-        forced_selections, power_off,
+        forced_selections, power_off, events: events.states.iter().map(serde_json::to_value).collect::<Result<_, _>>().map_err(|error| error.to_string())?,
+        interrupts: Some(fujimod_xm1::machine::interrupt_nesting(&machine)?),
         retired: Some(machine.retired.receipt()),
         thumb,
     };
@@ -1785,6 +1900,40 @@ mod tests {
         let mut reasons = Vec::new();
         let compared = CheckpointComparison::of(declared, &[checkpoint(first)], &[checkpoint(second)], &mut reasons);
         (compared.equal, compared.without_picture.map(|labels| labels.len()), reasons.len())
+    }
+
+    fn events(list: serde_json::Value) -> Events {
+        let states = serde_json::from_value::<Vec<Event>>(list).unwrap().into_iter()
+            .map(|event| EventState { event, arrivals: 0, happened: None, ended: None }).collect();
+        Events { states, vector: 1_000 }
+    }
+
+    #[test]
+    fn a_held_lock_waits_for_a_free_lock_and_is_given_back_after_its_time() {
+        let mut held = events(serde_json::json!([{"hold-lock": {"core": 1, "at": 0x100, "tag": 0x12, "ms": 2}}, {"hold-lock": {"core": 0, "at": 0x200, "tag": 0x11}}]));
+        assert_eq!(held.arrive(0, 0x100, 5_000, 0), []);
+        assert_eq!(held.arrive(1, 0x100, 6_000, 0x21), []);
+        assert_eq!(held.next_tick(), None);
+        assert_eq!(held.arrive(1, 0x100, 7_000, 0), [Effect::StoreLock(0x12)]);
+        assert_eq!(held.arrive(1, 0x100, 7_500, 0), []);
+        let back = 7_000 + 2 * TICKS_PER_MS;
+        assert_eq!(held.next_tick(), Some(back));
+        assert_eq!((held.elapse(back - 1), held.elapse(back)), (vec![], vec![Effect::StoreLock(0)]));
+        assert_eq!(held.arrive(0, 0x200, back, 0), [Effect::StoreLock(0x11)]);
+        assert_eq!(held.next_tick(), None);
+    }
+
+    #[test]
+    fn an_interrupt_comes_once_at_its_arrival_and_a_sample_at_its_time() {
+        let mut declared = events(serde_json::json!([{"interrupt": {"core": 0, "at": 0x4000_0100u32, "line": 0x28, "arrival": 2}},
+            {"sample": {"after_ms": 3, "channel": 5, "sample": 550}}]));
+        let arrivals: Vec<_> = [0, 1, 0, 0].map(|core| declared.arrive(core, 0x100, 2_000, 0)).into();
+        assert_eq!(arrivals, [vec![], vec![], vec![Effect::Raise { core: 0, line: 0x28 }], vec![]]);
+        let tick = 1_000 + 3 * TICKS_PER_MS;
+        assert_eq!(declared.next_tick(), Some(tick));
+        assert_eq!(declared.elapse(tick), [Effect::SetSample { channel: 5, sample: 550 }]);
+        assert_eq!(declared.next_tick(), None);
+        assert!(serde_json::from_value::<Vec<Event>>(serde_json::json!([{"interrupt": {"core": 0, "at": 0, "line": 1, "arrival": 0}}])).is_err());
     }
 
     #[test]

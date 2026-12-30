@@ -8,17 +8,19 @@ use crate::nand_image::CommittedImage;
 use crate::native_sd_application::{Gate, JournalPlan};
 use crate::power_hold::{HOLD, HoldState};
 use crate::provenance::Guest;
-use crate::sd_host::{Backing, CardPull, DmaAddress, MediaImage, SdHost};
+use crate::sd_host::{Backing, CardPull, DmaAddress, MediaImage, SdHost, WriteFault};
 use crate::sd_ram_image::{ROM_HANDOFF, RamImage, Substitution};
 use crate::trace::{Hit, RegisterCapture, SiteRead};
 use fujimod_emulator::board::bus::Transaction;
 use fujimod_emulator::board::observation::{ViewPolicy, WatchKinds, WatchRange};
-use fujimod_emulator_cpu::Register;
+use fujimod_emulator_cpu::{Hook, HookId, HookRange, Register};
 use fujimod_emulator_devices::exr2::clock::Clocks;
 use fujimod_emulator_devices::parts::hdmi_sink::{Answer, Television};
+use fujimod_emulator_exr2_isp_statistics::Block18000;
+use fujimod_emulator_imaging::scene::{StatisticsFrames, StatisticsSpan};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{ffi::{OsStr, OsString}, num::{NonZeroU64, NonZeroUsize}, path::{Path, PathBuf}};
+use std::{ffi::{OsStr, OsString}, num::{NonZeroU64, NonZeroUsize}, path::{Path, PathBuf}, sync::atomic::{AtomicU32, Ordering}};
 
 const LIMIT_TICKS: u64 = 2_600 * TICKS_PER_MS;
 const ROM: u64 = 0x8000_0000;
@@ -236,12 +238,17 @@ enum Action {
     /// Turns the sub-command dial by one step.
     Dial(DialTurn),
     DialPush,
+    /// Raises or lowers the flash.
+    Flash(FlashLever),
     Fn,
     /// Moves the shutter button; a finger passes `half` on the way to `full`.
     Shutter(PhysicalShutterPosition),
-    /// From here on records every message either kernel commits to a queue, with its header and first payload words, and every fault
-    /// reaction of task 43 with its stack.
+    /// From here on records every message either kernel commits to a queue, whole, and every fault reaction of task 43 with
+    /// its stack.
     TracePosts,
+    /// `trace-posts`, and each entry of `sites` (address to label) with the memory `reads` names for its address. `thin`
+    /// limits the reads of the labels it names.
+    Trace { sites: Labels, #[serde(default)] reads: Reads, #[serde(default)] thin: Thin },
     /// Turns SHOOT WITHOUT LENS on through the shooting menu, from live view and back to it.
     ShootWithoutLens,
     /// Chooses an entry of a row's editor in the shooting menu, from live view and back to it.
@@ -272,8 +279,132 @@ enum Action {
     CableOut { #[serde(default)] cause: bool },
     /// From here on a started USB DMA channel neither finishes nor stops.
     StickUsbChannels,
+    /// Fails the next writes that touch a range of the card's sectors; the card stays in.
+    WriteFault(WriteFault),
     /// Runs `ticks` in slices and lists the stretches of slices that each ended with IRQ masked, per core.
     MaskedTime { ticks: u64, slice_ticks: NonZeroU64 },
+    /// From the next live frame on the statistics block measures the brightness that the `Scene` in this file declares.
+    Scene(PathBuf),
+    /// Counts the instruction fetches in `FETCHED_CODE` from here to `end-fetch-count` or the run's end.
+    CountFetches,
+    EndFetchCount,
+}
+
+/// A declared brightness over time: the red, green, blue and second green sum of every cell at level 0, and steps in
+/// 1/100 EV from there. The guest's exposure does not change it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Scene { level_zero: [u32; 4], steps: Vec<SceneStep> }
+/// From `frame` on, counted from the course's first live frame, the level is `level`; with `until_frame` it runs in a line to `to`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SceneStep { frame: u64, level: i32, until_frame: Option<u64>, to: Option<i32> }
+
+impl Scene {
+    const CELLS: usize = 256;
+    /// The statistics block's third output, `0xfff18508`. Stock copies red, green and blue from there and fills the second
+    /// green itself (`0xff29ec`, `0xff5fc4`).
+    const DESTINATION: usize = 2;
+    /// Above it stock's 32-bit product of green overflows.
+    const HIGHEST: i32 = 280;
+    const FRAMES: u64 = 20_000;
+
+    /// The level from each frame offset on.
+    fn levels(&self) -> Result<std::collections::BTreeMap<u64, i32>, String> {
+        let mut levels = std::collections::BTreeMap::new();
+        let mut free_from = 0;
+        for step in &self.steps {
+            if step.frame < free_from {
+                return Err(format!("the scene's step at frame {} begins before the one before it has ended", step.frame));
+            }
+            levels.insert(step.frame, step.level);
+            free_from = step.frame + 1;
+            match (step.until_frame, step.to) {
+                (None, None) => {}
+                (Some(until), Some(to)) if until > step.frame && until <= Self::FRAMES => {
+                    let (length, rise) = ((until - step.frame) as i64, i64::from(to - step.level));
+                    levels.extend((1..=length).map(|frame| (step.frame + frame as u64, step.level + (rise * frame / length) as i32)));
+                    free_from = until;
+                }
+                _ => return Err("a ramp of the scene needs a later until_frame and a level in to".into()),
+            }
+        }
+        if levels.is_empty() || levels.keys().any(|&frame| frame > Self::FRAMES) || levels.values().any(|level| !(-1_000..=Self::HIGHEST).contains(level)) {
+            return Err(format!("a scene has levels from -1000 to {} within {} frames", Self::HIGHEST, Self::FRAMES));
+        }
+        Ok(levels)
+    }
+
+    /// The three planes of one level, red, green and blue, every cell alike.
+    fn planes(&self, level: i32) -> Vec<u8> {
+        let factor = (f64::from(level) / 100.0).exp2();
+        self.level_zero[..3].iter().flat_map(|&sum| ((f64::from(sum) * factor).round() as u32).to_le_bytes().repeat(Self::CELLS)).collect()
+    }
+
+    fn follow(path: &Path, machine: &mut Machine) -> Result<usize, String> {
+        let scene: Self = serde_json::from_slice(&read(path)?).map_err(|error| format!("{}: {error}", path.display()))?;
+        if scene.level_zero[1] != scene.level_zero[3] {
+            return Err("stock measures its first green twice, so both greens of level_zero are equal".into());
+        }
+        let steps: Vec<_> = scene.levels()?.into_iter()
+            .map(|(frame, level)| (frame, vec![StatisticsSpan { destination: Self::DESTINATION, offset: 0, bytes: scene.planes(level) }])).collect();
+        let count = steps.len();
+        live_statistics(machine)?.follow(steps)?;
+        Ok(count)
+    }
+}
+
+fn live_statistics(machine: &Machine) -> Result<&StatisticsFrames, String> {
+    machine.session.resources.inputs.statistics.get("live_statistics").ok_or_else(|| "the run document has no live_statistics".into())
+}
+
+/// The physical code range whose fetches are counted: the loaders, the images and the owned code.
+const FETCHED_CODE: (u64, u64) = (0x40000, 0x150_0000);
+
+/// How often each core executed the instruction at each address of `FETCHED_CODE` since the count began, by halfword.
+static EXECUTED: std::sync::LazyLock<[Vec<AtomicU32>; 2]> = std::sync::LazyLock::new(|| {
+    [(); 2].map(|()| std::iter::repeat_with(AtomicU32::default).take(((FETCHED_CODE.1 - FETCHED_CODE.0) / 2) as usize).collect())
+});
+
+/// # Safety
+/// `counts` points to one core's row of `EXECUTED`.
+unsafe fn count_instruction(address: u64, _: u32, counts: *mut std::ffi::c_void) {
+    let counts = unsafe { &*counts.cast::<Vec<AtomicU32>>() };
+    if let Some(count) = ((address & !DRAM).checked_sub(FETCHED_CODE.0)).and_then(|offset| counts.get((offset / 2) as usize)) {
+        count.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// The instructions executed in each window between `count-fetches` and `end-fetch-count`, as `[window, core, pc, count]`.
+#[derive(Default)]
+struct FetchCount { window: u64, hooks: Vec<(usize, HookId)>, rows: Vec<[u64; 4]> }
+
+impl FetchCount {
+    fn begin(&mut self, machine: &Machine) -> Result<(), String> {
+        for (core, counts) in EXECUTED.iter().enumerate() {
+            for alias in [0, DRAM] {
+                let range = HookRange::Inclusive { begin: FETCHED_CODE.0 | alias, end: (FETCHED_CODE.1 - 1) | alias };
+                let hook = Hook::Instruction { callback: count_instruction, data: std::ptr::from_ref(counts).cast_mut().cast(), range };
+                // SAFETY: the callback only adds to the static row that `data` names.
+                let id = machine.session.board.cpu(core).and_then(|cpu| unsafe { cpu.install_hook(hook) })?;
+                self.hooks.push((core, id));
+            }
+        }
+        Ok(())
+    }
+
+    fn end(&mut self, machine: &Machine) -> Result<(), String> {
+        if self.hooks.is_empty() { return Ok(()); }
+        for (core, hook) in self.hooks.drain(..) { machine.session.board.cpu(core)?.remove_hook(hook)?; }
+        for (core, counts) in EXECUTED.iter().enumerate() {
+            self.rows.extend(counts.iter().enumerate().filter_map(|(index, count)| match count.swap(0, Ordering::Relaxed) {
+                0 => None,
+                count => Some([self.window, core as u64, FETCHED_CODE.0 + 2 * index as u64, u64::from(count)]),
+            }));
+        }
+        self.window += 1;
+        Ok(())
+    }
 }
 
 /// A stretch of slices with IRQ masked, from the first masked slice end to the last.
@@ -320,15 +451,42 @@ const FAULT_REACTION: u32 = 0x00f4_6c20;
 const FAULT_SITE: &str = "fault";
 const COMMITS: [(u64, &str); 2] = [(0xac, "post"), (0xb0, "post-from-handler")];
 
-fn trace_posts(bridge: &mut Ff80) -> Result<Value, String> {
+type Labels = std::collections::BTreeMap<String, String>;
+type Reads = std::collections::BTreeMap<String, Vec<SiteRead>>;
+type Thin = std::collections::BTreeMap<String, crate::trace::Thinning>;
+
+/// A message's header and the largest payload the kernels' queues take, `0xf0` bytes.
+const MESSAGE_BYTES: usize = 8 + 0xf0;
+
+/// The reads of each labelled site by its address. A label of a message or a fault, and one to thin that no site has, are refused.
+fn labelled_sites(sites: &Labels, reads: &Reads, thin: &Thin) -> Result<Vec<(u32, String, Vec<SiteRead>)>, String> {
+    if let Some(label) = thin.keys().find(|label| !sites.values().any(|site| site == *label)) {
+        return Err(format!("no trace site has the label {label} to thin"));
+    }
+    let mut parsed = crate::trace::parse_site_reads(sites, reads)?;
+    sites.iter().map(|(text, label)| {
+        let address = text.strip_prefix("0x").and_then(|digits| u32::from_str_radix(digits, 16).ok()).ok_or_else(|| format!("invalid trace site address {text}"))?;
+        if label == FAULT_SITE || label == CALL_SITE || COMMITS.iter().any(|(_, taken)| label == taken) { return Err(format!("the label {label} is taken")); }
+        Ok((address, label.clone(), parsed.remove(&address).unwrap_or_default()))
+    }).collect()
+}
+
+fn trace_posts(bridge: &mut Ff80, labelled: Vec<(u32, String, Vec<SiteRead>)>, thin: &Thin) -> Result<Value, String> {
     let machine = &mut bridge.machine;
+    machine.traces.thinned = thin.iter().map(|(label, thinning)| (label.clone(), (*thinning, 0))).collect();
     let mut sites = std::collections::BTreeMap::new();
+    for (address, label, reads) in labelled {
+        for address in [address, address | DRAM as u32] {
+            machine.traces.site_reads.insert(address, reads.clone());
+            sites.insert(address, label.clone());
+        }
+    }
     for core in 0..2 {
         let table = u64::from(machine.word(SERVICE_TABLES + 4 * core)?);
         for (slot, label) in COMMITS {
             let entry = machine.word((table | DRAM) + slot)? & !(1 | DRAM as u32);
             for address in [entry, entry | DRAM as u32] {
-                machine.traces.site_reads.insert(address, vec![SiteRead::Register { register: 1, offset: 4, bytes: 48, indirect: false }]);
+                machine.traces.site_reads.insert(address, vec![SiteRead::Message { message: 1, offset: 4, most: MESSAGE_BYTES }]);
                 sites.insert(address, label.to_owned());
             }
         }
@@ -341,6 +499,15 @@ fn trace_posts(bridge: &mut Ff80) -> Result<Value, String> {
     machine.traces.bound_registers(NonZeroUsize::new(200_000).unwrap(), RegisterCapture::General);
     machine.traces.arm(&machine.session, sites)?;
     Ok(json!(entries))
+}
+
+/// The flash's switch, high when raised: stock's scan reads it at `0xfff890d4` bit 2 (key code `0x1c`, lowered `0x9c`).
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum FlashLever { Raised, Lowered }
+impl FlashLever {
+    const PORT: u8 = 3;
+    const PIN: u8 = 2;
 }
 
 /// IMAGE QUALITY's values in the order of its menu.
@@ -501,7 +668,7 @@ fn call_guest(machine: &mut Machine, at: u32, entry: u32, arguments: &[u32]) -> 
 }
 
 impl Action {
-    fn perform(&self, bridge: &mut Ff80) -> Result<Value, String> {
+    fn perform(&self, bridge: &mut Ff80, fetches: &mut FetchCount) -> Result<Value, String> {
         const PULSE: KeyPulse = KeyPulse::ticks(100 * TICKS_PER_MS, 100 * TICKS_PER_MS);
         /// As the RAM-push bridge turns the dial.
         const DIAL_PULSE: KeyPulse = KeyPulse::ticks(180 * TICKS_PER_MS, 50 * TICKS_PER_MS);
@@ -513,6 +680,11 @@ impl Action {
                 bridge.machine.turn_dial(*turn, DIAL_PULSE)?;
                 open_menu(bridge)?
             }
+            Self::Flash(lever) => {
+                let gpio = bridge.machine.document.gpio.0.clone();
+                bridge.machine.session.gpio(&gpio, FlashLever::PORT, FlashLever::PIN, matches!(lever, FlashLever::Raised))?;
+                json!("moved")
+            }
             Self::DialPush => json!(format!("{:?}", bridge.machine.dial_push(PULSE)?)),
             Self::Fn => json!(format!("{:?}", bridge.machine.fn_key(PULSE)?)),
             Self::Hold(key, milliseconds) => {
@@ -520,7 +692,8 @@ impl Action {
                 json!("held")
             }
             Self::Play => { bridge.machine.play(PULSE)?; json!("pressed") }
-            Self::TracePosts => trace_posts(bridge)?,
+            Self::TracePosts => trace_posts(bridge, Vec::new(), &Thin::new())?,
+            Self::Trace { sites, reads, thin } => trace_posts(bridge, labelled_sites(sites, reads, thin)?, thin)?,
             Self::ShootWithoutLens => choose(bridge, PULSE, SHOOT_WITHOUT_LENS, 0)?,
             Self::Choose { row, property, entry } => choose(bridge, PULSE, MenuRow { row: *row, property: *property }, *entry)?,
             Self::ChooseAt { key, property, entry } => {
@@ -537,6 +710,17 @@ impl Action {
                 json!({"device": crate::ff80::encode_hex(&enumeration.device), "attempts": enumeration.attempts})
             }
             Self::MaskedTime { ticks, slice_ticks } => masked_time(bridge, *ticks, *slice_ticks)?,
+            Self::Scene(path) => json!({"steps": Scene::follow(path, &mut bridge.machine)?}),
+            Self::CountFetches => {
+                if !fetches.hooks.is_empty() { return Err("fetches are counted already".into()); }
+                fetches.begin(&bridge.machine)?;
+                json!(fetches.window)
+            }
+            Self::EndFetchCount => {
+                if fetches.hooks.is_empty() { return Err("no fetches are counted".into()); }
+                fetches.end(&bridge.machine)?;
+                json!(fetches.window - 1)
+            }
             Self::UsbRead(address, count) => json!(crate::ff80::encode_hex(&bridge.service_read(*address, *count)?)),
             Self::DropInterrupts { line, count } => { bridge.machine.session.board.drop_interrupts(*line, *count); json!("declared lost") }
             Self::CardOut(pull) => { bridge.machine.pull_card(*pull)?; json!("declared") }
@@ -550,6 +734,11 @@ impl Action {
             Self::StickUsbChannels => {
                 let usb = bridge.machine.document.usb.0.clone();
                 bridge.machine.session.usb_stick_channels(&usb, true)?;
+                json!("declared")
+            }
+            Self::WriteFault(fault) => {
+                let node = bridge.machine.session.node(&bridge.machine.document.sd.0)?;
+                bridge.machine.session.board.device_input::<SdHost, _>(node, |host, _| { host.fail_writes(*fault); Ok(()) })?;
                 json!("declared")
             }
             Self::PowerOff { budget_instructions } => {
@@ -577,6 +766,9 @@ struct NativeRunPlan {
     /// The board stays supplied after the guest releases the power hold.
     #[serde(default)]
     supply_stays: bool,
+    /// A live statistics record that completes while the guest still holds an earlier one is lost; without it the run stops there.
+    #[serde(default)]
+    statistics_overruns_lost: bool,
 }
 
 /// Keeps the machine as it is after the sample `after`, under `root`. A later run with the same inputs, emulator and samples
@@ -587,7 +779,7 @@ struct CheckpointAfter { root: PathBuf, after: String }
 
 /// How far a run has come. A checkpoint carries it.
 #[derive(Deserialize, Serialize)]
-struct Progress { vector_tick: u64, samples: Vec<Value> }
+struct Progress { vector_tick: u64, samples: Vec<Value>, #[serde(skip)] fetches: FetchCount }
 
 impl Progress {
     /// Runs to each sample's tick, takes it and performs its action.
@@ -606,7 +798,7 @@ impl Progress {
                 Err(error) => json!({"refused": error}),
             };
             let tick = bridge.machine.session.board.now();
-            let action = sample.action.as_ref().map(|action| match action.perform(bridge) {
+            let action = sample.action.as_ref().map(|action| match action.perform(bridge, &mut self.fetches) {
                 Ok(answer) => json!({"done": answer, "end_tick": bridge.machine.session.board.now()}),
                 Err(error) => json!({"failed": error, "end_tick": bridge.machine.session.board.now()}),
             });
@@ -618,7 +810,8 @@ impl Progress {
     fn advance(&self, bridge: &mut Ff80, after_vector_ticks: u64) -> Result<(), String> {
         let until = self.vector_tick + after_vector_ticks;
         while bridge.machine.session.board.now() < until {
-            let step = if bridge.machine.card_pull_pending()? { until.min(bridge.machine.session.board.now() + TICKS_PER_MS) } else { until };
+            let now = bridge.machine.session.board.now();
+            let step = if bridge.machine.card_pull_pending()? { until.min(now + TICKS_PER_MS) } else { until };
             bridge.advance_to_tick(step)?;
             bridge.machine.follow_pulled_card()?;
         }
@@ -639,6 +832,9 @@ impl NativeRunPlan {
             || total > NATIVE_RUN_READ_LIMIT {
             return Err("native run samples are unordered, empty, past the run or over the read limit".into());
         }
+        for sample in &plan.samples {
+            if let Some(Action::Trace { sites, reads, thin }) = &sample.action { labelled_sites(sites, reads, thin)?; }
+        }
         plan.prepared()?;
         Ok(plan)
     }
@@ -649,8 +845,9 @@ impl NativeRunPlan {
         let last = self.samples.iter().position(|sample| sample.label == checkpoint.after)
             .ok_or_else(|| format!("the checkpoint names the sample {}, which the plan lacks", checkpoint.after))?;
         if self.samples[..=last].iter().any(|sample| matches!(sample.action, Some(Action::TracePosts | Action::Attach | Action::UsbRead(..) | Action::PowerOff { .. }
-            | Action::DropInterrupts { .. } | Action::CardOut(..) | Action::CardIn | Action::ControlRead { .. } | Action::CableOut { .. } | Action::StickUsbChannels))) {
-            return Err("a checkpoint holds neither a post trace nor the USB host nor a power-off nor a declared fault".into());
+            | Action::DropInterrupts { .. } | Action::CardOut(..) | Action::CardIn | Action::ControlRead { .. } | Action::CableOut { .. } | Action::StickUsbChannels | Action::WriteFault(..)
+            | Action::Trace { .. } | Action::Scene(..) | Action::CountFetches | Action::EndFetchCount))) {
+            return Err("a checkpoint holds neither a trace nor a fetch count nor the USB host nor a power-off nor a declared fault or scene".into());
         }
         Ok(last + 1)
     }
@@ -704,7 +901,7 @@ fn run_plan(
     let boot = |bridge: &mut Ff80| -> Result<Progress, String> {
         let vector = observe_vector(&mut bridge.machine, length, identities, &output.join("rom-to-vector.json"))?;
         bridge.skip_trace_hits();
-        Ok(Progress { vector_tick: vector.tick, samples: Vec::new() })
+        Ok(Progress { vector_tick: vector.tick, samples: Vec::new(), fetches: FetchCount::default() })
     };
     let prepared = plan.prepared()?;
     let (mut progress, checkpoint) = match plan.checkpoint.as_ref().zip(identity) {
@@ -726,6 +923,10 @@ fn run_plan(
     if plan.supply_stays {
         bridge.machine.session.board.device_input::<Clocks, _>(clocks, |clocks, _| { clocks.keep_supply(); Ok(()) })?;
     }
+    let statistics = bridge.machine.session.node("statistics")?;
+    if plan.statistics_overruns_lost {
+        bridge.machine.session.board.device_input::<Block18000, _>(statistics, |block, _| { block.drop_overruns(); Ok(()) })?;
+    }
     let mut watch = if plan.watch.is_empty() { None } else {
         let ranges = plan.watch.iter().map(|&(start, bytes)| WatchRange { start, end: start + bytes, kinds: WatchKinds::ALL }).collect();
         let maps = crate::run::memory_maps(&bridge.machine.document)?;
@@ -735,6 +936,17 @@ fn run_plan(
         .and_then(|()| progress.advance(bridge, plan.until_after_vector_ticks)).err();
     let posts: Vec<_> = bridge.machine.traces.hits.iter().filter(|hit| hit.site == FAULT_SITE || COMMITS.iter().any(|(_, label)| hit.site == *label))
         .map(|hit| json!([hit.tick, hit.core, hit.site, hit.registers.get("r0"), hit.lr, hit.task, hit.stack_memory])).collect();
+    let labels: std::collections::BTreeSet<_> = plan.samples.iter().filter_map(|sample| match &sample.action {
+        Some(Action::Trace { sites, .. }) => Some(sites.values()),
+        _ => None,
+    }).flatten().collect();
+    let sites: Vec<_> = bridge.machine.traces.hits.iter().filter(|hit| labels.contains(&hit.site))
+        .map(|hit| json!([hit.tick, hit.core, hit.site, hit.registers.get("r0"), hit.registers.get("r1"), hit.memory, hit.stack_memory,
+            hit.registers.get("r2"), hit.registers.get("r3"), hit.sp, hit.lr])).collect();
+    progress.fetches.end(&bridge.machine)?;
+    if !progress.fetches.rows.is_empty() {
+        write(&output.join("fetch-counts.json"), &serde_json::to_vec(&progress.fetches.rows).map_err(|error| error.to_string())?)?;
+    }
     let watched = match &mut watch {
         None => Value::Null,
         Some(watch) => {
@@ -748,11 +960,14 @@ fn run_plan(
     let usb_connected = machine.session.usb_status(&machine.document.usb.0).ok().and_then(|status| status["connected"].as_bool());
     let report = json!({"schema": 1, "inputs": identities, "vector_tick": progress.vector_tick, "end_tick": machine.session.board.now(),
         "instructions": machine.instructions(), "reached_end": failure.is_none(), "run_error": failure,
-        "posts": posts, "watched": watched, "second_filter_scenario": crate::second_filter::receipt(&machine.session)?,
+        "posts": posts, "sites": sites, "watched": watched, "second_filter_scenario": crate::second_filter::receipt(&machine.session)?,
         "last_photo": plan.last_photo, "card_from_sha256": resumed, "checkpoint": checkpoint,
         "guest_failure": machine.failure, "core_pcs": pcs, "usb_connected": usb_connected, "samples": progress.samples,
         "lost_interrupts": machine.session.board.lost_interrupts(),
         "supply_ends": machine.session.board.inspect_device::<Clocks, _>(clocks, |clocks| Ok(clocks.supply_ends().to_vec()))?,
+        "scene_start": live_statistics(machine)?.course_start(),
+        "lost_statistics": machine.session.board.inspect_device::<Block18000, _>(statistics, |block| Ok(block.dropped_records().to_vec()))?,
+        "interrupts": crate::machine::interrupt_nesting(machine)?,
         "retired": machine.retired.receipt()});
     write(&output.join("native-run.json"), &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
     match failure {
@@ -892,6 +1107,22 @@ mod tests {
     use crate::run::{RunDocument, ValidatedUpdate, open};
 
     const DOCUMENT: &[u8] = include_bytes!("../data/xm1-150.json");
+
+    #[test]
+    fn a_scene_ramps_between_its_steps_and_scales_each_plane_by_the_level() {
+        let scene = |steps: Value| serde_json::from_value::<Scene>(json!({"level_zero": [1000, 3000, 2000, 3000], "steps": steps})).unwrap();
+        let course = scene(json!([{"frame": 0, "level": -100}, {"frame": 4, "level": -100, "until_frame": 8, "to": 100}, {"frame": 9, "level": 0}]));
+        let levels: Vec<_> = course.levels().unwrap().into_iter().collect();
+        assert_eq!(levels, [(0, -100), (4, -100), (5, -50), (6, 0), (7, 50), (8, 100), (9, 0)]);
+        let planes = course.planes(-100);
+        assert_eq!(planes.len(), 3 * 1024);
+        let words = |at: usize| u32::from_le_bytes(planes[at..at + 4].try_into().unwrap());
+        assert_eq!([0, 1020, 1024, 2048].map(words), [500, 500, 1500, 1000]);
+        for refused in [json!([]), json!([{"frame": 0, "level": 281}]), json!([{"frame": 3, "level": 0, "until_frame": 3, "to": 1}]),
+            json!([{"frame": 3, "level": 0, "to": 1}]), json!([{"frame": 0, "level": 0, "until_frame": 9, "to": 1}, {"frame": 5, "level": 0}])] {
+            assert!(scene(refused.clone()).levels().is_err(), "{refused}");
+        }
+    }
 
     #[test]
     fn the_last_photo_lands_in_the_settings_header_with_its_checksum() {

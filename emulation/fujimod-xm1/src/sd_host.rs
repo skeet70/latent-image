@@ -325,7 +325,7 @@ impl std::str::FromStr for ReadFault {
     }
 }
 
-/// Ends the next `times` SDMA writes that touch `count` sectors from `first` in the data CRC error interrupt. Each stores its
+/// Ends the next `times` writes that touch `count` sectors from `first` in the data CRC error interrupt. Each stores its
 /// sectors before `first` and no other.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -1052,6 +1052,10 @@ impl SdHost {
             .ok_or("SD accepted-byte count overflow")?;
         let writes = self.counters.accepted_writes.0.checked_add(1)
             .ok_or("SD accepted-write count overflow")?;
+        if let Some(fault) = self.write_fault.filter(|fault| fault.stored(first as u32, 1).is_some()) {
+            self.write_fault = fault.spent_once();
+            return self.fail_after_latency(cx, DATA_CRC);
+        }
         self.card.write_bytes(first * SECTOR as u64, &pio.buffer)?;
         self.counters.accepted_writes = AcceptedWrites(writes);
         self.counters.accepted_write_bytes = AcceptedBytes(accepted);
@@ -1995,6 +1999,35 @@ mod tests {
         }
         assert_eq!(write_four(&mut rig, 8, 4), 3);
         assert_eq!(held(&rig, 8), [4; 4]);
+    }
+
+    /// Fills `sectors` of a four-sector PIO write from `lba` with `seed`.
+    fn write_by_pio(rig: &mut Rig, lba: u32, seed: u8, sectors: usize) {
+        rig.write(0x30, 2, 0xffff).unwrap();
+        rig.write(4, 2, 512).unwrap();
+        rig.write(6, 2, 4).unwrap();
+        rig.command(0x193a_0026, lba);
+        for _ in 0..sectors {
+            rig.write(0x30, 2, 0xffff).unwrap();
+            for _ in 0..128 { rig.write(0x20, 4, u64::from(u32::from_ne_bytes([seed; 4]))).unwrap(); }
+            rig.elapse();
+        }
+    }
+
+    #[test]
+    fn a_pio_write_fails_at_the_sector_of_the_fault() {
+        let mut rig = Rig::selected();
+        rig.write(0x36, 2, 0xffff).unwrap();
+        write_by_pio(&mut rig, 8, 1, 4);
+        rig.host.fail_writes("10:1:1".parse().unwrap());
+        write_by_pio(&mut rig, 8, 2, 3);
+        rig.elapse();
+        assert_eq!(rig.read(0x30, 2) & 0x8002, 0x8000);
+        assert_eq!(rig.read(0x32, 2), 0x20);
+        assert_eq!(held(&rig, 8), [2, 2, 1, 1]);
+        rig.write(0x32, 2, 0xffff).unwrap();
+        write_by_pio(&mut rig, 8, 3, 4);
+        assert_eq!(held(&rig, 8), [3; 4]);
     }
 
     #[test]
