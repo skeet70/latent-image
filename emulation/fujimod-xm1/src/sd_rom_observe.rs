@@ -14,7 +14,7 @@ use fujimod_emulator::board::observation::{ViewPolicy, WatchKinds, WatchRange};
 use fujimod_emulator_cpu::Register;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{ffi::{OsStr, OsString}, num::NonZeroUsize, path::Path};
+use std::{ffi::{OsStr, OsString}, num::{NonZeroU64, NonZeroUsize}, path::Path};
 
 const LIMIT_TICKS: u64 = 2_600 * TICKS_PER_MS;
 const ROM: u64 = 0x8000_0000;
@@ -243,6 +243,44 @@ enum Action {
     /// Reads RAM through the FF80 service.
     UsbRead(u32, u32),
     PowerOff { budget_instructions: u64 },
+    /// Runs `ticks` in slices and lists the stretches of slices that each ended with IRQ masked, per core.
+    MaskedTime { ticks: u64, slice_ticks: NonZeroU64 },
+}
+
+/// A stretch of slices with IRQ masked, from the first masked slice end to the last.
+struct MaskedStretch { from: u64, to: u64, pcs: std::collections::BTreeSet<u64> }
+
+fn masked_time(bridge: &mut Ff80, ticks: u64, slice: NonZeroU64) -> Result<Value, String> {
+    const IRQ_MASKED: u64 = 0x80;
+    const LISTED: usize = 200;
+    let end = bridge.machine.session.board.now() + ticks;
+    let mut open: [Option<MaskedStretch>; 2] = [None, None];
+    let mut closed: [Vec<MaskedStretch>; 2] = [Vec::new(), Vec::new()];
+    let mut slices = 0u64;
+    while bridge.machine.session.board.now() < end {
+        bridge.advance_to_tick((bridge.machine.session.board.now() + slice.get()).min(end))?;
+        slices += 1;
+        let board = &bridge.machine.session.board;
+        let now = board.now();
+        for (core, (open, closed)) in open.iter_mut().zip(&mut closed).enumerate() {
+            if board.read_register(core, Register::Arm32(fujimod_emulator_cpu::arm::Register::Cpsr))? & IRQ_MASKED == 0 {
+                closed.extend(open.take());
+                continue;
+            }
+            let stretch = open.get_or_insert_with(|| MaskedStretch { from: now, to: now, pcs: Default::default() });
+            stretch.to = now;
+            stretch.pcs.insert(board.read_register(core, Register::Pc)?);
+        }
+    }
+    let cores: Vec<_> = open.into_iter().zip(closed).map(|(open, mut closed)| {
+        closed.extend(open);
+        let stretches = closed.len();
+        closed.sort_by_key(|stretch| std::cmp::Reverse(stretch.to - stretch.from));
+        closed.truncate(LISTED);
+        json!({"stretches": stretches, "longest": closed.iter().map(|stretch| json!([stretch.from, stretch.to,
+            stretch.pcs.iter().map(|pc| format!("{pc:#x}")).collect::<Vec<_>>()])).collect::<Vec<_>>()})
+    }).collect();
+    Ok(json!({"slices": slices, "cores": cores}))
 }
 
 /// The kernels' service tables, one pointer per core, and the slots that commit a message block from a task and from a
@@ -323,6 +361,7 @@ impl Action {
                 let enumeration = bridge.enumerate().map_err(String::from)?;
                 json!({"device": crate::ff80::encode_hex(&enumeration.device), "attempts": enumeration.attempts})
             }
+            Self::MaskedTime { ticks, slice_ticks } => masked_time(bridge, *ticks, *slice_ticks)?,
             Self::UsbRead(address, count) => json!(crate::ff80::encode_hex(&bridge.service_read(*address, *count)?)),
             Self::PowerOff { budget_instructions } => {
                 let off = bridge.power_off(*budget_instructions)?;
@@ -335,7 +374,15 @@ impl Action {
 /// The run's end and the reads taken on the way, in ascending tick order.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct NativeRunPlan { until_after_vector_ticks: u64, samples: Vec<Sample> }
+struct NativeRunPlan {
+    until_after_vector_ticks: u64,
+    samples: Vec<Sample>,
+    /// Physical `[start, bytes]` whose every access is reported, from the vector on.
+    #[serde(default)]
+    watch: Vec<(u64, u64)>,
+}
+
+const NATIVE_WATCH_LIMIT: usize = 200_000;
 
 impl NativeRunPlan {
     fn read(path: &Path) -> Result<Self, String> {
@@ -367,6 +414,10 @@ pub fn run_native(args: &[OsString]) -> Result<(), String> {
     std::fs::create_dir_all(output).map_err(|error| format!("{}: {error}", output.display()))?;
     let vector = observe_vector(&mut machine, length, &identities, &output.join("rom-to-vector.json"))?;
     machine.release_boot_keys()?;
+    let mut watch = if plan.watch.is_empty() { None } else {
+        let ranges = plan.watch.iter().map(|&(start, bytes)| WatchRange { start, end: start + bytes, kinds: WatchKinds::ALL }).collect();
+        Some(machine.session.board.memory_watch_begin_classified(ranges, NATIVE_WATCH_LIMIT, crate::run::memory_maps(&machine.document)?, ViewPolicy::Observe)?)
+    };
     let mut bridge = Ff80::new(machine, RendezvousInputs::DialPushAndWriteProtect);
     let advance = |bridge: &mut Ff80, until: u64| -> Result<(), String> {
         while bridge.machine.session.board.now() < until {
@@ -404,12 +455,20 @@ pub fn run_native(args: &[OsString]) -> Result<(), String> {
     }
     let posts: Vec<_> = bridge.machine.traces.hits.iter().filter(|hit| hit.site == FAULT_SITE || COMMITS.iter().any(|(_, label)| hit.site == *label))
         .map(|hit| json!([hit.tick, hit.core, hit.site, hit.registers.get("r0"), hit.lr, hit.task, hit.stack_memory])).collect();
+    let watched = match &mut watch {
+        None => Value::Null,
+        Some(watch) => {
+            bridge.machine.session.board.memory_watch_end(watch)?;
+            let records = watch.records.borrow();
+            json!({"rows": records.rows_since(0)?, "violation": records.violation()})
+        }
+    };
     let machine = &bridge.machine;
     let pcs: Vec<_> = (0..2).map(|core| machine.session.board.read_register(core, Register::Pc).ok()).collect();
     let usb_connected = machine.session.usb_status(&machine.document.usb.0).ok().and_then(|status| status["connected"].as_bool());
     let report = json!({"schema": 1, "inputs": identities, "vector_tick": vector.tick, "end_tick": machine.session.board.now(),
         "instructions": machine.instructions(), "reached_end": failure.is_none(), "run_error": failure,
-        "posts": posts,
+        "posts": posts, "watched": watched,
         "guest_failure": machine.failure, "core_pcs": pcs, "usb_connected": usb_connected, "samples": taken,
         "retired": machine.retired.receipt()});
     write(&output.join("native-run.json"), &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
