@@ -1,5 +1,6 @@
 //! What core 1 runs from its own bank (KD3a): the tick leaf, and the bounded waits' lamp code for domain B's vector and
-//! lock acquire. Core 1 takes the lamp only once core 0's tick cell has stood still for the whole wait.
+//! lock acquire, whose acquire core 0 enters too. A wait takes the lamp only once core 0's tick cell has stood still for the
+//! whole wait.
 
 use crate::bus::{drive_lamp, Bus, CORE1_ACTIVE_LINES, CORE1_IRQ_NESTING, GLOBAL_LOCK, GLOBAL_LOCK_CORE1_IRQ, TICK_CELL};
 use crate::channel;
@@ -7,11 +8,10 @@ use crate::fault;
 use crate::form::Form;
 use crate::leaf;
 use crate::page::{self, code, core0, core1, owner, status, wait};
-use crate::spin::released;
+use crate::spin::{released, FRAME_WORDS};
 
 /// Tick-timer wraps before a wait looks at the tick cell, and between two looks.
 pub const EXPIRY_WRAPS: u32 = 200;
-pub const FRAME_WORDS: usize = 6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -20,6 +20,8 @@ pub enum Site {
     IrqVector = 0,
     /// Loader B's lock acquire, on a scheduler or object lock.
     LockAcquire = 1,
+    /// The same acquire on core 0, which enters it in the creates of domain B's objects.
+    LockAcquireCore0 = 3,
 }
 
 impl Site {
@@ -30,7 +32,7 @@ impl Site {
 }
 
 // Bit 7, a panic's sixth unit bit, belongs to the lock tag here.
-const _: () = assert!(Site::LockAcquire.unit() <= code::UNIT_MASK);
+const _: () = assert!(Site::LockAcquireCore0.unit() <= code::UNIT_MASK && crate::watch::UNIT == 0x16 + 2);
 
 /// A wait on the lock word at `lock`. `caller` is the acquire's return address.
 #[derive(Clone, Copy, Debug)]
@@ -49,43 +51,56 @@ fn standby<B: Bus>(bus: &mut B, form: &Form) -> bool {
 }
 
 /// The frame of a wait on a word that reads `held`, and its length: the code word, the status word, the class word and
-/// saved pc of domain A's exception record, and for the acquire the word and the waiter's return address.
+/// saved pc of the other core's exception record, and for an acquire the word and the waiter's return address.
 #[inline(always)]
 pub fn frame<B: Bus>(bus: &mut B, form: &Form, wait: Wait, held: u32) -> ([u32; FRAME_WORDS], u32) {
-    let task = fault::task_id(bus.load32(form.running[1]), form.tasks[1]);
+    let (own, record, sender) = if wait.site == Site::LockAcquireCore0 {
+        (0, form.record_b, 0)
+    } else {
+        (1, form.record_a, status::SENT_BY_CORE1 | status::CORE0_TICK_STOPPED)
+    };
+    let task = fault::task_id(bus.load32(form.running[own]), form.tasks[own]);
     let mut word = code::MARKER | code::BOUNDED_WAIT << code::CLASS_SHIFT | wait.site.unit() << code::UNIT_SHIFT | task << code::LINE_SHIFT;
     if wait.site == Site::IrqVector {
         word |= held & code::TASK_MASK;
     }
     let (state, _) = leaf::status(bus, form);
-    let class = bus.load32(form.record_a);
-    let pc = if class == 0 { 0 } else { fault::saved_pc(bus, form.record_a + 4) };
-    let words = [word, state | status::SENT_BY_CORE1 | status::CORE0_TICK_STOPPED, class, pc, held, wait.caller];
+    let class = bus.load32(record);
+    let pc = if class == 0 { 0 } else { fault::saved_pc(bus, record + 4) };
+    let words = [word, state | sender, class, pc, held, wait.caller];
     (words, if wait.site == Site::IrqVector { 4 } else { 6 })
 }
 
-/// After `EXPIRY_WRAPS` wraps of a wait that began with the tick cell's low half at `cell`: records it and, with the cell
-/// unmoved, claims the lamp and sends the frame until the word reads 0 or the cell moves.
+/// After `EXPIRY_WRAPS` wraps of a wait that began with the tick cell's low half at `cell`: with the cell unmoved, claims the
+/// lamp and sends the frame until the word reads 0 or the cell moves, which it looks at after every half-bit. A wait on core
+/// 1 is recorded first. A core 0 that waits takes no tick.
 #[inline(never)]
 pub fn expired<B: Bus>(bus: &mut B, form: &Form, wait: Wait, cell: u32, mut held: u32) {
     let block = form.core1;
-    bus.store32(block + core1::LONGEST_WAITS + 4 * wait.site as u32, wait::EXPIRED << wait::WRAPS_SHIFT | held & wait::HOLDER_MASK);
-    if wait.site == Site::LockAcquire {
-        bus.store32(block + core1::WAIT_LOCK, wait.lock);
-        bus.store32(block + core1::WAIT_CALLER, wait.caller);
+    let mut own = owner::CORE0;
+    if wait.site != Site::LockAcquireCore0 {
+        own = owner::CORE1;
+        bus.store32(block + core1::LONGEST_WAITS + 4 * wait.site as u32, wait::EXPIRED << wait::WRAPS_SHIFT | held & wait::HOLDER_MASK);
+        if wait.site == Site::LockAcquire {
+            bus.store32(block + core1::WAIT_LOCK, wait.lock);
+            bus.store32(block + core1::WAIT_CALLER, wait.caller);
+        }
+        if standby(bus, form) {
+            return;
+        }
     }
     let base = form.core0;
-    if bus.load32(TICK_CELL) & 0xffff != cell || standby(bus, form) || bus.load32(base + core0::MAGIC) != page::MAGIC_VALUE {
+    if bus.load32(TICK_CELL) & 0xffff != cell || bus.load32(base + core0::MAGIC) != page::MAGIC_VALUE {
         return;
     }
-    if !bus.claim(base + core0::OWNER, owner::CORE1) {
+    if !bus.claim(base + core0::OWNER, own) {
         return;
     }
     let half = match bus.load32(base + core0::HALF_BIT) {
         0 => page::DEFAULT_HALF_BIT,
         value => value,
     };
-    'sending: while bus.load32(TICK_CELL) & 0xffff == cell {
+    'sending: loop {
         let (words, count) = frame(bus, form, wait, held);
         for (index, word) in words.iter().enumerate() {
             bus.store32(block + core1::SPIN_FRAME + 4 * index as u32, *word);
@@ -93,7 +108,7 @@ pub fn expired<B: Bus>(bus: &mut B, form: &Form, wait: Wait, cell: u32, mut held
         for slot in 0..channel::slots(count) {
             let word = channel::position(slot).and_then(|(index, _, _)| words.get(index as usize)).copied().unwrap_or(0);
             drive_lamp(bus, channel::lit(word, slot));
-            if released(bus, wait.lock, half, &mut held) {
+            if released(bus, wait.lock, half, &mut held) || bus.load32(TICK_CELL) & 0xffff != cell {
                 break 'sending;
             }
         }
@@ -136,6 +151,8 @@ pub fn tick<B: Bus>(bus: &mut B, form: &Form) {
     let (pc, nested) = bus.interrupted_pc();
     bus.store32(block + core1::INTERRUPTED_PC, pc);
     bus.store32(block + core1::PROVEN, core1::PROVEN_VALUE);
+    // Core 1 is in no wait when its tick ends.
+    bus.store32(block + core1::WAIT_LOCK, 0);
     check_entry(bus, form, nested);
     if standby(bus, form) {
         bus.store32(block + core1::STALL, 0);

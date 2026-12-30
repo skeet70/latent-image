@@ -4,25 +4,37 @@
 //!
 //! The gate at `0x4b500` sends core 1's ticks to `xm1_core1_tick`. The gate at `0x4b448` and domain B's dispatcher at
 //! `0xd0cf4` send core 1's exceptions to `xm1_core1_fault` with the class in r5 and domain B's record complete.
+//!
+//! Core 0's tick hook `0x40b58` enters `xm1_core0_watch`, which goes on to core 0's leaf with r0 and sp as the hook had them.
 
 use core::arch::global_asm;
 
-use super::{Hardware, FORM};
+use super::{core1 as on_core1, Hardware, FORM};
 use crate::bus::{GLOBAL_LOCK, TICK_CELL, TIMER_COUNT};
 use crate::core1::{self, Site, Wait, EXPIRY_WRAPS};
 use crate::fault;
-use crate::page::{core1 as block, wait};
+use crate::page::{core1 as block, wait, watch as watch_page};
+use crate::watch;
 use xm1_trace_wire::witness_progress;
 
 #[no_mangle]
 extern "C" fn xm1_core1_expired(lock: u32, held: u32, caller: u32, state: u32) {
-    let site = if state >> 24 & 0x7f == 0 { Site::IrqVector } else { Site::LockAcquire };
+    let site = match (state >> 24 & 0x7f, on_core1()) {
+        (0, _) => Site::IrqVector,
+        (_, true) => Site::LockAcquire,
+        (_, false) => Site::LockAcquireCore0,
+    };
     core1::expired(&mut Hardware { entry_sp: 0 }, FORM, Wait { site, lock, caller }, state >> 8 & 0xffff, held);
 }
 
 #[no_mangle]
 extern "C" fn xm1_core1_leaf(entry_sp: u32) {
     core1::tick(&mut Hardware { entry_sp }, FORM);
+}
+
+#[no_mangle]
+extern "C" fn xm1_core0_behind() -> bool {
+    watch::behind(&mut Hardware { entry_sp: 0 }, FORM)
 }
 
 #[no_mangle]
@@ -73,6 +85,29 @@ xm1_core1_fault:
     site vector_claim, 0x80000000, 1f
     site acquire, 0x01000000, 2f
     site owned_acquire, 0x81000000, 2f
+
+    @ r0 is the core index, and the callback's r11 and lr are on the stack.
+    .global xm1_core0_watch
+    .type xm1_core0_watch, %function
+xm1_core0_watch:
+    cmp r0, #0
+    popne {{r11, pc}}
+    movw r3, #:lower16:{block}
+    movt r3, #:upper16:{block}
+    movw r2, #:lower16:TICK
+    movt r2, #:upper16:TICK
+    ldr r1, [r3, #{seen}]
+    ldr r2, [r2]
+    ldr r3, [r3, #{limit}]
+    sub r1, r2, r1
+    cmp r1, r3
+    ble xm1_core0_leaf
+    bl xm1_core0_behind
+    cmp r0, #0
+    popne {{r11, pc}}
+    b xm1_core0_leaf
+    .size xm1_core0_watch, . - xm1_core0_watch
+
 1:  movw r0, #:lower16:LOCK
     movt r0, #:upper16:LOCK
 2:  movw r12, #:lower16:TICK
@@ -101,9 +136,10 @@ xm1_core1_fault:
     mrc p14, 0, r12, c2, c0, 0
     movw r2, #0x4003
     cmp r12, r2
-    beq 3b
-    movw r12, #:lower16:__core1_stack_top
-    movt r12, #:upper16:__core1_stack_top
+    movwne r12, #:lower16:__core1_stack_top
+    movtne r12, #:upper16:__core1_stack_top
+    movweq r12, #:lower16:__spin_core0_stack_top
+    movteq r12, #:upper16:__spin_core0_stack_top
     str sp, [r12, #-4]!
     stmdb r12!, {{r0, r3, lr}}
     mov sp, r12
@@ -143,6 +179,9 @@ xm1_core1_fault:
     .pushsection .text.xm1_core1_site_acquire, "ax", %progbits
     bne xm1_core1_wait_acquire
     .popsection
+    .pushsection .text.xm1_core1_site_watch, "ax", %progbits
+    b xm1_core0_watch
+    .popsection
     .pushsection .text.xm1_core1_site_tick, "ax", %progbits
     b xm1_core1_tick
     .popsection
@@ -159,4 +198,7 @@ xm1_core1_fault:
     waits = const (witness_progress::ALIAS + witness_progress::CORE1 + block::LONGEST_WAITS),
     wraps_shift = const wait::WRAPS_SHIFT,
     expiry = const EXPIRY_WRAPS,
+    block = const (witness_progress::ALIAS + witness_progress::CORE1),
+    seen = const block::SEEN_TICK,
+    limit = const watch_page::LIMIT,
 );

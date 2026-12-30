@@ -25,7 +25,7 @@ import Data.Word (Word32)
 import Numeric (showHex)
 import Replacement.RootTask.NandGuards (Change (..), branchTarget, guardsPublished, jump, wordAt)
 import Replacement.RootTask.RootImage (core1Leaving, core1Stub)
-import Replacement.RootTask.WitnessPlacement (censusImages, core1Fault, coreGate, coreGateWords, trapFill)
+import Replacement.RootTask.WitnessPlacement (censusImages, core0Watch, core1Fault, coreGate, coreGateWords, trapFill)
 import qualified Replacement.ShimCheck.ReferenceCensus as Census
 
 -- | KD3a: every family but the scheduler, with core 1's witness. KD3b: the scheduler, the dispatcher and the global lock.
@@ -169,12 +169,15 @@ domainBChanges step stock boot links = do
     hooks Families = do
       gate <- coreGateWords coreGate 0xb2501c
       check (map (wordAt boot) (take (length gate) [coreGate, coreGate + 4 ..]) == gate) "the core gate is not KD2's"
+      leaf <- jump tickHookA 0xb25000
+      check (wordAt boot tickHookA == leaf) "0x40b58 does not enter core 0's leaf"
       check (wordAt boot dispatcherPark == 0xeafffffe) "0xd0cf4 does not park core 1"
       check (maybe False (`within` spinBank) (branchTarget stepArm (wordAt boot stepArm))) "the step gate does not lead to the witness's step"
       tick
     hooks Scheduler = do
       parked <- jump (coreGate + 0x30) core1Fault
-      check (wordAt boot (coreGate + 0x30) == parked) "core 1's witness is not in the image"
+      watch <- jump tickHookA core0Watch
+      check (wordAt boot (coreGate + 0x30) == parked && wordAt boot tickHookA == watch) "core 1's witness is not in the image"
       tick
     tick = do
       direct <- jump tickLeave stepGate
@@ -207,11 +210,15 @@ spinBank = (0xb28000, 0xb28800)
 
 -- | The words `witness-core1.ld` patches.
 witnessWords :: [Word32]
-witnessWords = [coreGate + 0x30, stepArm, 0xd0288, 0xd029c, 0xd02bc, dispatcherPark, acquireLoop]
+witnessWords = [coreGate + 0x30, stepArm, 0xd0288, 0xd029c, 0xd02bc, dispatcherPark, acquireLoop, tickHookA]
 
--- | The word of `witness-core1.ld` that leads to stock's acquire loop.
+-- | Core 0's tick hook, which `HelperCheck.entersWitness` reads.
+tickHookA :: Word32
+tickHookA = 0x40b58
+
+-- | The head of stock's acquire loop, which the bounded wait goes back to (`witness-core1.ld`).
 stockAcquireHead :: Word32
-stockAcquireHead = 0xb2a10c
+stockAcquireHead = 0xd3998
 
 -- | The back-edge of stock's acquire, which KD3b's own acquire covers.
 acquireLoop :: Word32
@@ -222,12 +229,13 @@ acquireLoop = 0xd39b0
 -- value that is no word address names no ARM code, and `numbers` are data.
 strayReferences :: B.ByteString -> [(Unit, Linked)] -> [(Unit, (Word32, Word32))] -> [(Word32, Word32)]
 strayReferences boot links runs = [(Census.referenceSite r, Census.referenceTarget r) | r <- Census.references inCode images extents
-  , Census.referenceTarget r .&. 3 == 0, (Census.referenceSite r, Census.referenceWord r) `notElem` numbers]
+  , Census.referenceTarget r .&. 3 == 0, (Census.referenceSite r, Census.referenceWord r) `notElem` numbers
+  , not (maybe False (within (Census.referenceSite r)) (bodyRange Core1Witness) && Census.referenceTarget r == stockAcquireHead)]
   where
     images = [(base, B.take (fromIntegral size) (B.drop (fromIntegral base) boot)) | (base, size) <- censusImages]
     -- A word of a table of random words, 900,000 in a table of round numbers, and two codes in a table of codes and pointers. The last is the
     -- wait's way back to stock's acquire, which nothing takes once KD3b's acquire stands there.
-    numbers = [(0x7df418, 0xeae3d924), (0x1157e30, 0xdbba0), (0x13f9ff0, 0xd3800), (0x13fa000, 0xd3808), (stockAcquireHead, wordAt boot stockAcquireHead)]
+    numbers = [(0x7df418, 0xeae3d924), (0x1157e30, 0xdbba0), (0x13f9ff0, 0xd3800), (0x13fa000, 0xd3808)]
     inCode at = any (within at) [(0x40000, 0x4dae0), loaderB, (0x61c400, 0x8a4c00), (0xaca400, 0xb36000)]
     extents = concat [pieces (unit, span') | (unit, span') <- runs]
     pieces (unit, (low, high)) =

@@ -12,8 +12,9 @@ use crate::form::{Form, TASK_RECORD_BYTES};
 use crate::forms::{self, task};
 use crate::leaf::{self, Stream};
 use crate::model::{Machine, COUNTS_PER_SECOND};
-use crate::page::{self, check, core0, flag};
+use crate::page::{self, check, code, core0, flag};
 use crate::spin::{self, Site, Wait};
+use crate::watch;
 use xm1_trace_wire::vector_progress::{self, Stage};
 use xm1_trace_wire::{dispatch_progress, guard_progress, guard_refusal, scheduler_progress};
 
@@ -298,6 +299,42 @@ fn core1_wait(name: &'static str, half: u32, site: core1::Site, lock: u32, held:
     finish(name, &machine, vec![words; cycles as usize], Vec::new())
 }
 
+pub fn wait_core0_in_b(half: u32) -> Scenario {
+    core1_wait("core0-waits-in-b", half, core1::Site::LockAcquireCore0, 0x400e_4580, 1, |machine| {
+        machine.put(forms::k::FORM.running[0], task(28));
+        machine.put(0x400d_f0d8, 4);
+        machine.put(0x400d_f0d8 + 4 + 0x3c, 0x00b2_c100);
+    })
+}
+
+/// Core 0's ticks go on after core 1's stopped inside a wait at its acquire.
+pub fn core1_stopped(half: u32) -> Scenario {
+    let form = &forms::k::CHECKED;
+    let mut machine = Machine::new();
+    machine.stage(form, half, flag::LATCH, 0, 0);
+    pending_gate(&mut machine, form);
+    machine.put(form.running[1], forms::TASK_TABLE_B + 87 * TASK_RECORD_BYTES);
+    machine.put(crate::bus::GLOBAL_LOCK, 0x11);
+    machine.put(form.core1 + page::core1::INTERRUPTED_PC, 0x0069_cbf4);
+    machine.put(form.core1 + page::core1::WAIT_LOCK, 0x400e_4580);
+    machine.put(form.core1 + page::core1::WAIT_CALLER, WAITER);
+    machine.put(form.core1 + page::core1::SEEN_TICK, 5000);
+    machine.put(TICK_CELL, 5000 + page::STALL_TICKS - 1);
+    let frame: Vec<u32> = vec![
+        code::MARKER | code::CORE1 | code::BOUNDED_WAIT << code::CLASS_SHIFT | watch::UNIT << code::UNIT_SHIFT | 88 << code::LINE_SHIFT | 0x11,
+        0x0069_cbf4,
+        0x400e_4580,
+        WAITER,
+        5000,
+    ];
+    let cycles = 3;
+    for _ in 0..cycles * channel::slots(watch::FRAME_WORDS) * half {
+        machine.advance_tick(false);
+        assert!(watch::behind(&mut machine, form));
+    }
+    finish("core1-stopped", &machine, vec![frame; cycles as usize], Vec::new())
+}
+
 pub fn wait_core1_waits_vector(half: u32) -> Scenario {
     core1_wait("core1-waits-vector", half, core1::Site::IrqVector, GLOBAL_LOCK, 0x11, |machine| {
         machine.put(0x4004_f118, 2);
@@ -519,6 +556,8 @@ pub fn at(half: u32) -> Vec<Scenario> {
         wait_core1_vector(half),
         wait_core1_waits_vector(half),
         wait_core1_waits_acquire(half),
+        wait_core0_in_b(half),
+        core1_stopped(half),
         wait_self(half),
         wait_scheduler(half),
     ]

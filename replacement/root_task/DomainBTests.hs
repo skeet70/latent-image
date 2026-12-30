@@ -30,7 +30,7 @@ parent = foldl' put (B.replicate 0x1040000 0) (
   [(guardEntry g, le (known (jump (guardEntry g) (guardRefuser g)))) | g <- backupGuard : nandGuards]
     ++ [ (0xaefb80, le 0xaf0e40), (0xaef7ac, le (known (jump 0xaef7ac 0xaf0f20))), (0xd0000, stock), (0xd3550, B.replicate 0xb4 0x11)
        , (0xd0cf4, le 0xeafffffe), (0xd0b58, le (known (jump 0xd0b58 0x4b500))), (0x4b500, B.concat (replicate 0x213 (le trapFill)))
-       , (0x4b448, B.concat (map le (known (coreGateWords 0x4b448 0xb2501c)))), (0x4b514, le (known (jump 0x4b514 0xb28500))) ])
+       , (0x4b448, B.concat (map le (known (coreGateWords 0x4b448 0xb2501c)))), (0x4b514, le (known (jump 0x4b514 0xb28500))), (0x40b58, le (known (jump 0x40b58 0xb25000))) ])
 
 -- | A body of three words for each unit with a range, and a word of loader B for each unit.
 unitLink :: Unit -> Linked
@@ -38,7 +38,7 @@ unitLink unit = Linked (body ++ witness ++ [(entry, B.replicate 8 0x33) | unit /
   where
     entry = 0xd5000 + 0x20 * fromIntegral (fromEnum unit)
     body = [(low, B.replicate 12 (fromIntegral (fromEnum unit + 1))) | Just (low, _) <- [bodyRange unit]]
-    witness = [(at, le 0xea000000) | unit == Core1Witness, at <- [0x4b514, 0xd0288, 0xd029c, 0xd02bc, 0xd0cf4, 0xd39b0]] ++ [(0x4b478, le (known (jump 0x4b478 0xb2a00c))) | unit == Core1Witness]
+    witness = [(at, le 0xea000000) | unit == Core1Witness, at <- [0x4b514, 0xd0288, 0xd029c, 0xd02bc, 0xd0cf4, 0xd39b0]] ++ [(at, le (known (jump at to))) | unit == Core1Witness, (at, to) <- [(0x4b478, 0xb2a00c), (0x40b58, 0xb2a040)]]
 
 links :: Step -> [(Unit, Linked)]
 links step = [(unit, unitLink unit) | unit <- concatMap unitsOf [minBound .. step]]
@@ -67,6 +67,7 @@ main = do
         , ("the tick hook stays ROOT1's when its stub leads to the step gate", fmap (find ((== 0xd0b58) . changeAddress) . changesMade) (domainBChanges Families stock rooted (links Families)) == Right Nothing)
         , refused "ROOT1's hook without its stub" Families (put rooted (core1Stub, le trapFill))
         , refused "a tick hook that leads elsewhere" Families (put parent (0xd0b58, le 0xe8bd8800))
+        , refused "core 0's tick entering another leaf" Families (put parent (0x40b58, le 0xe8bd8800))
         , refused "another core gate" Families (put parent (0x4b44c, le 0))
         , refused "an open persistence guard" Families (put parent (guardEntry backupGuard, le 0))
         , refused "a changed word of loader B that no earlier stage owns" Families (put parent (0xd4000, le 0))

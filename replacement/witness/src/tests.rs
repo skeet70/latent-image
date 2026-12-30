@@ -921,3 +921,135 @@ fn core1s_expired_wait_is_recorded_but_leaves_the_lamp_to_a_live_core_0_or_anoth
     assert!(machine.lamp.is_empty());
     assert_eq!(machine.get(form.core0 + core0::OWNER), owner::CORE0);
 }
+
+/// Core 1's block as its leaf leaves it when core 1 last ticked at `seen`, with the tick cell at `now`.
+fn watched(seen: u32, now: u32) -> Machine {
+    let mut machine = core1_machine();
+    machine.put(forms::k::FORM.core1 + core1::SEEN_TICK, seen);
+    machine.put(TICK_CELL, now);
+    machine
+}
+
+fn watch_ticks(machine: &mut Machine, count: u32) -> u32 {
+    (0..count).map(|_| {
+        machine.advance_tick(false);
+        crate::watch::behind(machine, &forms::k::FORM) as u32
+    }).sum()
+}
+
+#[test]
+fn the_watch_reports_core_1_only_after_two_seconds_without_its_tick() {
+    let form = &forms::k::FORM;
+    let mut machine = watched(1000, 1000);
+    assert_eq!(watch_ticks(&mut machine, page::STALL_TICKS - 1), 0);
+    assert!(machine.lamp.is_empty());
+    assert_eq!(watch_ticks(&mut machine, 1), 1);
+    assert_eq!(machine.lamp.len(), 1);
+    assert_eq!(machine.get(form.core0 + core0::OWNER), owner::LEAF);
+    assert_eq!(machine.get(form.core1 + page::watch::REPORTS), 1);
+}
+
+#[test]
+fn the_watch_is_silent_before_core_1s_first_tick_and_during_its_standby() {
+    let form = &forms::k::FORM;
+    let mut machine = watched(0, 5000);
+    assert_eq!(watch_ticks(&mut machine, 1000), 0);
+    let mut machine = watched(1000, 1000);
+    machine.put(form.running[1], crate::core1::STANDBY_TASK);
+    assert_eq!(watch_ticks(&mut machine, 1000), 0);
+    // Awake again, core 1 has its two seconds from there.
+    machine.put(form.running[1], 0);
+    assert_eq!(watch_ticks(&mut machine, page::STALL_TICKS - 1), 0);
+    assert_eq!(watch_ticks(&mut machine, 1), 1);
+}
+
+#[test]
+fn the_watch_is_silent_while_core_1_ticks_through_its_armed_step_and_up_to_the_test_terminal() {
+    let form = &forms::k::FORM;
+    let mut machine = core1_machine();
+    machine.put(form.core1 + core1::ENTER, 1);
+    machine.put(form.core0 + core0::TRIGGER, trigger::PLAYED | trigger::ARMED | trigger::STEPPED);
+    for _ in 0..page::STEP_TICKS {
+        machine.advance_tick(false);
+        crate::core1::tick(&mut machine, form);
+        assert!(!crate::watch::behind(&mut machine, form));
+    }
+    assert!(machine.lamp.is_empty());
+}
+
+#[test]
+fn a_fault_frame_or_another_owner_keeps_the_lamp_from_the_watch() {
+    let form = &forms::k::FORM;
+    for (at, value) in [(form.core0 + core0::PHASE, phase::FAULT), (form.record_b, 4), (form.core0 + core0::OWNER, owner::CORE0), (form.core0 + core0::OWNER, owner::CORE1)] {
+        let mut machine = watched(1000, 1000);
+        machine.put(at, value);
+        assert_eq!(watch_ticks(&mut machine, 1000), 0, "{at:#x}");
+        assert!(machine.lamp.is_empty());
+    }
+    // Core 0's own fault takes the lamp from a frame the watch is sending.
+    let mut machine = watched(1000, 1000);
+    assert!(watch_ticks(&mut machine, 500) != 0);
+    fault::fault(&mut machine, form, 4, form.record_a + 4, false, false);
+    assert_eq!(machine.get(form.core0 + core0::PHASE), phase::FAULT);
+    let sent = machine.lamp.len();
+    assert_eq!(watch_ticks(&mut machine, 500), 0);
+    assert_eq!(machine.lamp.len(), sent);
+}
+
+#[test]
+fn core_1s_return_ends_the_watchs_frame_and_leaves_the_lamp_dark_after_the_latch() {
+    let form = &forms::k::FORM;
+    let mut machine = watched(1000, 1000);
+    machine.put(form.core0 + core0::PHASE, phase::STEADY);
+    watch_ticks(&mut machine, page::STALL_TICKS + 5);
+    assert_eq!(machine.lamp.last().map(|&(_, lit)| lit), Some(true));
+    let now = machine.get(TICK_CELL);
+    machine.put(form.core1 + core1::SEEN_TICK, now);
+    assert_eq!(watch_ticks(&mut machine, 50), 0);
+    assert_eq!(machine.lamp.last().map(|&(_, lit)| lit), Some(false));
+    let now = machine.get(TICK_CELL);
+    machine.put(form.core1 + core1::SEEN_TICK, now);
+    assert_eq!(watch_ticks(&mut machine, page::STALL_TICKS), 1);
+    assert_eq!(machine.get(form.core1 + page::watch::REPORTS), 2);
+}
+
+#[test]
+fn core_1_gives_the_lamp_back_when_core_0_ticks_again_and_core_0s_fault_is_sent() {
+    let form = &forms::k::FORM;
+    for phase_then in [phase::STREAM, phase::STEADY] {
+        let mut machine = core1_machine();
+        machine.put(form.core0 + core0::PHASE, phase_then);
+        machine.put(TICK_CELL, 700);
+        for _ in 0..page::STALL_TICKS + 5 {
+            crate::core1::tick(&mut machine, form);
+        }
+        assert_eq!(machine.get(form.core0 + core0::OWNER), owner::CORE1);
+        assert_eq!(machine.get(form.core0 + core0::LEVEL), 1);
+        machine.advance_tick(false);
+        crate::core1::tick(&mut machine, form);
+        assert_eq!(machine.get(form.core0 + core0::OWNER), owner::LEAF);
+        if phase_then == phase::STEADY {
+            assert_eq!(machine.lamp.last().map(|&(_, lit)| lit), Some(false));
+        }
+        machine.put(form.record_a + 4 + 0x3c, 0x0072_1b10);
+        let sent = machine.lamp.len();
+        fault::fault(&mut machine, form, 4, form.record_a + 4, false, false);
+        assert!(machine.lamp.len() > sent + 50);
+        assert_eq!(machine.get(form.core0 + core0::FAULT_FRAME + 4), 0x0072_1b10);
+    }
+}
+
+#[test]
+fn a_wait_on_core_1_stops_sending_within_a_half_bit_of_core_0s_return() {
+    let form = &forms::k::FORM;
+    let mut machine = core1_machine();
+    machine.read_step = 300;
+    machine.put(TICK_CELL, 5);
+    machine.put(CORE1_WAIT.lock, 0x00b2_10d0);
+    // The model's other core clears the word it is given: here the tick cell, which so moves.
+    let half = 10 * TIMER_RELOAD as u64;
+    machine.release = Some((3 * half + half / 2, TICK_CELL));
+    crate::core1::expired(&mut machine, form, CORE1_WAIT, 5, 0x00b2_10d0);
+    assert!(machine.counts <= 4 * half + half / 4);
+    assert_eq!(machine.get(form.core0 + core0::OWNER), owner::LEAF);
+}

@@ -13,6 +13,7 @@ pub mod forms;
 pub mod leaf;
 pub mod page;
 pub mod spin;
+pub mod watch;
 
 #[cfg(any(test, xm1_witness_host))]
 pub mod model;

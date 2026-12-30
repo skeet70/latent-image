@@ -471,7 +471,8 @@ fn after_w0(flags: u32) -> u32 {
     if flags & flag::TRIGGER != 0 { phase::QUIET } else { phase::STEADY }
 }
 
-/// Core 1's failover leaf, called from `0xd0b58` on core index 1.
+/// Core 1's failover: takes the lamp once core 0's tick cell stood still for `STALL_TICKS` of core 1's ticks, and gives it
+/// back when the cell moves.
 #[inline(never)]
 pub fn core1_tick<B: Bus>(bus: &mut B, form: &Form) {
     let base = form.core0;
@@ -485,13 +486,31 @@ pub fn core1_tick<B: Bus>(bus: &mut B, form: &Form) {
     let stall = if stopped { bus.load32(stall_at).saturating_add(1) } else { 0 };
     bus.store32(seen_at, cell);
     bus.store32(stall_at, stall);
-    if bus.load32(base + core0::OWNER) != owner::CORE1 {
+    if bus.load32(base + core0::OWNER) == owner::CORE1 {
+        if !stopped {
+            release(bus, form);
+            bus.store32(base + core0::OWNER, owner::LEAF);
+            bus.dsb();
+            return;
+        }
+    } else {
         if stall < page::STALL_TICKS || !bus.claim(base + core0::OWNER, owner::CORE1) {
             return;
         }
     }
-    let extra = status::SENT_BY_CORE1 | if stopped { status::CORE0_TICK_STOPPED } else { 0 };
-    stream_step(bus, form, Stream::core1(form), extra);
+    stream_step(bus, form, Stream::core1(form), status::SENT_BY_CORE1 | status::CORE0_TICK_STOPPED);
+}
+
+/// Leaves the lamp to core 0's leaf after another sender used it: dark once the stream has latched, and a frame of the
+/// stream starts again.
+#[inline(never)]
+pub fn release<B: Bus>(bus: &mut B, form: &Form) {
+    if bus.load32(form.core0 + core0::PHASE) == phase::STREAM {
+        bus.store32(form.core0 + core0::CYCLE, 0);
+    } else {
+        drive(bus, form, false);
+    }
+    bus.store32(form.core1 + core1::CYCLE, 0);
 }
 
 /// The longest frame a form sends, in words.

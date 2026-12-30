@@ -73,7 +73,7 @@ _IMAGES = [
 ]
 
 # Core 1's witness: its bank and each word that leads there (witness-core1.ld).
-_CORE1_RUNS = ["bank", "gate-arm", "tick-arm", "vector-core0", "vector", "vector-claim", "dispatcher", "acquire"]
+_CORE1_RUNS = ["bank", "watch-hook", "gate-arm", "tick-arm", "vector-core0", "vector", "vector-claim", "dispatcher", "acquire"]
 
 genrule(
     name = "witness-core1-runs",

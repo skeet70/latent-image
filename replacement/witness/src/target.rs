@@ -144,7 +144,7 @@ impl Bus for Hardware {
     }
 }
 
-#[cfg(not(any(xm1_witness_spin, xm1_witness_core1)))]
+#[cfg(not(xm1_witness_spin))]
 /// The CP14 debug identity, 0x4003 on core 0 (as K6's `+0x1618` reads it).
 #[inline(always)]
 fn core1() -> bool {

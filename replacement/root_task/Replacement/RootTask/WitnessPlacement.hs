@@ -4,6 +4,7 @@
 module Replacement.RootTask.WitnessPlacement
   ( censusImages
   , checkWitnessPatches
+  , core0Watch
   , core1Fault
   , coreGate
   , coreGateArm
@@ -51,6 +52,10 @@ coreGateWords gate core0Entry
 coreGate, core1Fault :: Word32
 coreGate = 0x4b448
 core1Fault = 0xb2a00c
+
+-- | Core 0's tick entry on an image with KD3a (`witness-core1.ld`), which goes on to its leaf.
+core0Watch :: Word32
+core0Watch = 0xb2a040
 
 -- | Byte offset of the core-1 arm in `coreGateWords`.
 coreGateArm :: Word32

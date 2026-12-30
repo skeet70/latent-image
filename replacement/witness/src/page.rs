@@ -124,7 +124,7 @@ pub mod core1 {
     /// `PROVEN_VALUE` once core 1 fetched and read the bank's step (`spin_stubs.rs`).
     pub const PROVEN: u32 = 0x38;
     pub const PROVEN_VALUE: u32 = 1;
-    /// The lock and the waiter's return address of the last acquire on core 1 that expired.
+    /// The lock of an acquire on core 1 that expired, 0 again at core 1's next tick, and its waiter's return address.
     pub const WAIT_LOCK: u32 = 0x3c;
     pub const WAIT_CALLER: u32 = 0x40;
     /// A `super::wait` word per `crate::core1::Site`.
@@ -138,6 +138,26 @@ pub mod core1 {
     /// The frame of core 1's bounded wait, `crate::core1::FRAME_WORDS` words.
     pub const SPIN_FRAME: u32 = 0x5c;
     pub const BYTES: u32 = 0x74;
+}
+
+/// Core 0's watch on core 1 (`crate::watch`), offsets from core 1's block, above the words core 1 writes. Core 0 alone writes
+/// these.
+pub mod watch {
+    /// The ticks core 1 may be behind before the watch looks closer: the most seen, or `SENDING`, which every count exceeds.
+    pub const LIMIT: u32 = 0x80;
+    pub const SENDING: u32 = u32::MAX;
+    /// The most ticks core 1 was behind and came back from, below `super::STALL_TICKS`.
+    pub const LONGEST: u32 = 0x84;
+    /// The last tick on which core 1's standby task ran.
+    pub const EXCUSED: u32 = 0x88;
+    /// Times the watch began to send.
+    pub const REPORTS: u32 = 0x8c;
+    pub const SLOT: u32 = 0x90;
+    pub const COUNTDOWN: u32 = 0x94;
+    /// `crate::watch::FRAME_WORDS` words.
+    pub const FRAME: u32 = 0x98;
+    pub const BYTES: u32 = 0xac;
+    const _: () = assert!(LIMIT >= super::core1::BYTES);
 }
 
 /// A `core0::LONGEST_WAITS` word: the lock word's low bits as last seen held, and the tick timer's wraps the wait lasted.
