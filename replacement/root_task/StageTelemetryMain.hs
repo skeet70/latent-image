@@ -49,6 +49,7 @@ import qualified Replacement.RootTask.OperationLog as OperationLog
 import qualified Replacement.RootTask.RootImage as RootImage
 import qualified Replacement.RootTask.RenderUpdate as RenderUpdate
 import qualified Replacement.RootTask.Settings as Settings
+import qualified Replacement.RootTask.KernelNumbers as KernelNumbers
 import qualified Replacement.RootTask.UiTestScreen as UiTestScreen
 import qualified Replacement.Saclac.RenderUnit as RenderUnit
 import qualified Replacement.RootTask.WitnessPlacement as Placement
@@ -3738,6 +3739,11 @@ withFields value _ = value
 writeColdStage :: FilePath -> B.ByteString -> B.ByteString -> [(FilePath, Value)] -> IO ()
 writeColdStage parentBoot sys boot reports = do
   unread <- checked (Check.checkPanicUnits boot)
+  parent <- H.readRegular 0x2000000 parentBoot
+  numbers <- checked . KernelNumbers.parseRows =<< readFile "replacement/kernel-numbers.tsv"
+  let created = KernelNumbers.creations boot (KernelNumbers.changesBetween parent boot)
+      refused = concat [KernelNumbers.refusals numbers name created | (name, _) <- take 1 reports]
+  H.ensure (null refused) (unlines refused)
   forM_ unread $ \at -> hPutStrLn stderr ("no unit is loaded at the panic at 0x" ++ showHex at "; its callers' units are not checked")
   let withUnread report = case (report, object ["panics_without_a_unit" .= unread]) of
         (Object fields, Object extra) | not (null unread) -> Object (fields <> extra)
