@@ -316,7 +316,7 @@ fn a_hung_switch_off_shows_how_far_it_came() {
             off::tick(machine, form) == Some(Cause::StillPowered)
         })
     };
-    for (made, released, want) in [(0, false, 1500), (1, false, 1500), (5, true, 201)] {
+    for (made, released, want) in [(0, false, 1501), (1, false, 1501), (5, true, 201)] {
         let mut machine = machine();
         machine.put(calls, 3);
         machine.put(off::SCREEN_STATE, off::SCREEN_SWITCHING_OFF);
@@ -334,7 +334,7 @@ fn a_hung_switch_off_shows_how_far_it_came() {
         assert_eq!(ticks(&mut machine), Some(want), "{made} {released}");
         off::announce(&mut machine, form);
         let cause = machine.get(STATE + state::CAUSE);
-        assert_eq!(cause, Cause::StillPowered as u32 | made << 8 | state::CAUSE_BEGUN | state::CAUSE_HELD);
+        assert_eq!(cause, Cause::StillPowered as u32 | made << 8 | state::CAUSE_BEGUN | state::CAUSE_HELD | off::ALL_PARTS << state::CAUSE_PARTS_SHIFT);
         assert_eq!(machine.get(STATE + state::HOLD) & 1, !released as u32);
         if !released {
             assert_eq!(machine.devices[..OUTPUTS_LOW.len()], OUTPUTS_LOW, "the frame ends the motors' handlers");
@@ -344,12 +344,12 @@ fn a_hung_switch_off_shows_how_far_it_came() {
 }
 
 #[test]
-fn a_part_that_is_still_busy_holds_the_hang_limit_back() {
+fn a_file_task_that_is_still_busy_holds_the_hang_limit_back() {
     let form = &forms::k::FORM;
     let mut machine = machine();
     machine.put(off::SCREEN_STATE, off::SCREEN_SWITCHING_OFF);
     for tick in 0..9000 {
-        machine.put(off::PARTS_DONE, if tick < 20 { off::ALL_PARTS } else { off::ALL_PARTS & !2 });
+        machine.put(off::PARTS_DONE, if tick < 20 { off::ALL_PARTS } else { off::ALL_PARTS & !off::FILE_PART });
         machine.advance_tick(false);
         assert_eq!(off::tick(&mut machine, form), None);
     }
@@ -358,7 +358,28 @@ fn a_part_that_is_still_busy_holds_the_hang_limit_back() {
         machine.advance_tick(false);
         off::tick(&mut machine, form) == Some(Cause::StillPowered)
     });
-    assert_eq!(ticks, Some(1500));
+    assert_eq!(ticks, Some(1501));
+}
+
+#[test]
+fn a_part_that_never_answers_is_reported_from_the_last_answer_on() {
+    let form = &forms::k::FORM;
+    let mut machine = machine();
+    machine.put(off::SCREEN_STATE, off::SCREEN_SWITCHING_OFF);
+    for parts in [0u32, 0x002, 0x00a, 0x1fe] {
+        machine.put(off::PARTS_DONE, parts);
+        for _ in 0..1000 {
+            machine.advance_tick(false);
+            assert_eq!(off::tick(&mut machine, form), None, "{parts:#x}");
+        }
+    }
+    let ticks = (1..3000).find(|_| {
+        machine.advance_tick(false);
+        off::tick(&mut machine, form) == Some(Cause::StillPowered)
+    });
+    assert_eq!(ticks, Some(501));
+    off::announce(&mut machine, form);
+    assert_eq!(machine.get(STATE + state::CAUSE) >> state::CAUSE_PARTS_SHIFT, 0x1fe);
 }
 
 #[test]
@@ -376,10 +397,10 @@ fn a_hold_that_always_reads_0_neither_stops_a_start_nor_counts_as_released() {
         machine.advance_tick(false);
         off::tick(&mut machine, form) == Some(Cause::StillPowered)
     });
-    assert_eq!(ticks, Some(1501));
+    assert_eq!(ticks, Some(1502));
     assert_eq!(machine.devices, OUTPUTS_LOW, "no pad is released");
     off::announce(&mut machine, form);
-    assert_eq!(machine.get(STATE + state::CAUSE), Cause::StillPowered as u32 | state::CAUSE_BEGUN);
+    assert_eq!(machine.get(STATE + state::CAUSE), Cause::StillPowered as u32 | state::CAUSE_BEGUN | off::ALL_PARTS << state::CAUSE_PARTS_SHIFT);
 }
 
 #[test]

@@ -908,6 +908,8 @@ pub mod switch_off_progress {
     pub const HELD_BIT: u32 = 1 << 28;
     /// A reset's word was cleared by time, with a motor still commanded to run.
     pub const RESET_LATE_BIT: u32 = 1 << 27;
+    /// The parts that had answered the switch-off at the last tick (`off::PARTS_DONE`), from this bit.
+    pub const PARTS_SHIFT: u32 = 16;
     /// `off::Cause`, and from `FAULTED_SHIFT` a bit per step that faulted.
     pub const CAUSE: u32 = 0x1c;
     pub const FAULTED_SHIFT: u32 = 8;
@@ -919,6 +921,8 @@ pub mod switch_off_progress {
     pub const CAUSE_HELD: u32 = 1 << 18;
     /// Also with it: `RESET_LATE_BIT`.
     pub const CAUSE_RESET_LATE: u32 = 1 << 19;
+    /// Also with it: the parts that had answered, from this bit.
+    pub const CAUSE_PARTS_SHIFT: u32 = 20;
     /// The frame's third word. Before a claim, the tick at which `off::still_powered` began to count, else 0.
     pub const DETAIL: u32 = 0x20;
     /// Ticks in a row stock's last command let each motor run, motor A in the low half. Bit 31 says that they count with the
