@@ -9,7 +9,6 @@ module Replacement.RootTask.InPlace
   , serviceStops
   , routingBody
   , settingsExtents
-  , settingsSpins
   , keepsStock
   , stockSpans
   , Unit (..)
@@ -181,11 +180,6 @@ routingBody = (0x721578, 0x721744)
 -- | The property service's two extents and the record store's.
 settingsExtents :: [(Word32, Word32)]
 settingsExtents = [(0x61e110, 0x6245f8), (0x624694, 0x6309c4), (0x6ac2b4, 0x6ae114)]
-
--- | The loops the settings links hold: the property service's panic handler and contract stop, and the record store's
--- contract stop.
-settingsSpins :: [Word32]
-settingsSpins = [0x62d108, 0x62e01c, 0x6ad69c]
 
 image4Base :: Word32
 image4Base = 0x61c400

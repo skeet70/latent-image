@@ -159,7 +159,7 @@ genrule(
     name = "rust-c1-test-binary",
     srcs = ["src/lib.rs", "//replacement/trace:host", "//replacement/trace/wire:host"] + _RUST_DATA + _HOST_DEPS,
     outs = ["settings-storage-c1-tests-bin"],
-    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --test --crate-name=settings_storage_tests --cfg xm1_c1 --extern xm1_trace=$(location //replacement/trace:host) --extern xm1_trace_wire=$(location //replacement/trace/wire:host) " + _HOST_FLAGS + " $(location src/lib.rs) -o $@",
+    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --test --crate-name=settings_storage_tests --cfg xm1_c1 --extern xm1_trace=$(location //replacement/trace:host) -Ldependency=$$(dirname $(location //replacement/trace/wire:host)) " + _HOST_FLAGS + " $(location src/lib.rs) -o $@",
     tools = ["@lab_xm1_rust//:bin/rustc"],
     executable = True,
     testonly = True,

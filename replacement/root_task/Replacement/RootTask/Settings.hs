@@ -104,10 +104,9 @@ newReferences regions entries stock boot =
     inRegions (GuestAddress at) = or [low <= at && at < high | Carrier (GuestAddress low) (GuestAddress high) <- regions]
 
 -- | Sites and the values read there that are not references: a property's table row, a literal of the file service,
--- two rows of a halfword table, and two halves of ARM instructions
--- in the witness, on KD2 and on RT1.
+-- two rows of a halfword table, and the witness's `dsb` with half of the branch after it, on KD2, RT1 and MENU1.
 reviewedSites :: [(Word32, Word32)]
-reviewedSites = [(0x62ef94, 0xb0f3e8), (0xae57c8, 0xafe7ca), (0xaec974, 0xb000b4), (0xaec9bc, 0x8c0050), (0xb25eae, 0x8a5d22), (0xb25e76, 0x8a5cea)]
+reviewedSites = [(0x62ef94, 0xb0f3e8), (0xae57c8, 0xafe7ca), (0xaec974, 0xb000b4), (0xaec9bc, 0x8c0050), (0xb25eae, 0x8a5d22), (0xb25e76, 0x8a5cea), (0xb25e8a, 0x8a5cf8)]
 
 -- | Every halfword read as a Thumb-2 @BL@, @BLX@, @B.W@ or the @MOVW@ of a pair whose @MOVT@ follows within 16 halfwords:
 -- site, target, and whether it enters the target in Thumb state.
