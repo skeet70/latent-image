@@ -182,6 +182,7 @@ newKeyEventCamera state now = do
           bytes <- reply count
           unless (length bytes == count) (P.reject "camera model reply length differs from the requested count")
           pure (count,bytes)
+        P.ControlRead {} -> P.reject "control read to the stock camera model"
       api = UsbApi (\_ -> pure ()) (\_ -> pure [Candidate "001:2.3" 0x04cb 0xff80 (Descriptors 1 0 0 255 0 0 0x81 2 512 512 0 1 [])])
         (\_ _ -> pure ()) (\_ _ -> pure ()) transfer (\_ _ -> pure ()) (\_ -> pure ()) (\_ -> pure ())
   pure (KeyEventCamera api published entered notified effects memory writes)

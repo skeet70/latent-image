@@ -76,14 +76,17 @@ routePlanDocumentCap :: Int
 routePlanDocumentCap = 1024*1024
 
 validateRoutePlan :: [RouteWindow] -> Either String ()
-validateRoutePlan windows = do
+validateRoutePlan = validateWindowPlan probeWindowBytes
+
+validateWindowPlan :: Int -> [RouteWindow] -> Either String ()
+validateWindowPlan longest windows = do
   let count = length windows
       boundedText low high s = length s >= low && length s <= high && all (>= ' ') s
   unless (count >= 1) (Left "route plan must list at least one window")
   unless (journalCapFor count <= journalCeilingBytes) (Left "planned window count exceeds the journal ceiling")
   unless (map routeWindowIndex windows == [0..count-1]) (Left "window index must equal its position in the plan")
-  unless (all (\window -> routeWindowBytes window >= 1 && routeWindowBytes window <= probeWindowBytes) windows)
-    (Left "window length must be 1..256 bytes")
+  unless (all (\window -> routeWindowBytes window >= 1 && routeWindowBytes window <= longest) windows)
+    (Left ("window length must be 1.."++show longest++" bytes"))
   unless (all (\window -> let address = routeWindowAddress window
                           in address >= 0 && address + routeWindowBytes window <= 0x100000000) windows)
     (Left "window must lie inside the 32-bit address space")

@@ -470,6 +470,7 @@ bridgeUsbApi exchange = UsbApi
       fields <- case packet of
         P.ControlWrite _ _ _ _ bytes -> bridgeRpc exchange (object
           ["command" .= String "transfer", "transfer" .= String "control", "bytes" .= P.hexBytes bytes])
+        P.ControlRead {} -> P.reject "the emulator bridge has no control read"
         P.BulkOut endpoint bytes -> bridgeRpc exchange (object
           ["command" .= String "transfer", "transfer" .= String "bulk-out", "endpoint" .= endpoint, "bytes" .= P.hexBytes bytes])
         P.BulkIn endpoint count -> bridgeRpc exchange (object

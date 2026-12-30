@@ -31,37 +31,41 @@ const VENDOR_CLASS: [u8; 3] = [0xff, 0, 0];
 
 #[test]
 fn listing_describes_eligible_devices_only() {
-    let devices = [(0x1d6b_u16, 0x0002_u16), (VENDOR, PRODUCT)];
+    let devices = [(0x1d6b, 0x0002, 0x0612), STOCK_DEVICE, READBACK_DEVICE, COPY_DEVICE];
     let mut described = Vec::new();
     let entries = inventory(&devices, |device| *device, |device| {
         described.push(*device);
         let mut entry = Entry::ineligible(device.0, device.1);
         entry.path = device_path(1, &[2, 3])?;
+        entry.firmware = Some(Firmware::Stock);
         Ok(entry)
     })
     .unwrap();
-    assert_eq!(described, [(VENDOR, PRODUCT)]);
+    assert_eq!(described, [STOCK_DEVICE]);
     assert_eq!(entries[0], Entry::ineligible(0x1d6b, 0x0002));
     assert_eq!(entries[0].path, "");
     assert_eq!(entries[1].path, "001:2.3");
-    assert!(entries[1].eligible() && !entries[0].eligible());
+    assert_eq!(entries[1].firmware, Some(Firmware::Stock));
+    assert_eq!(entries[2..], [Entry::ineligible(VENDOR, 0xff80), Entry::ineligible(VENDOR, 0x02b6)]);
 }
 
 #[test]
-fn opening_a_listed_device_refuses_a_changed_vendor_or_product() {
+fn opening_a_listed_device_refuses_a_changed_one() {
     let listed_descriptor = [18, 1, 0, 2, 0, 0, 0, 64, 0xcb, 0x04, 0x80, 0xff, 0, 1, 0, 0, 0, 1];
-    for changed_byte in [None, Some(8), Some(10)] {
+    let owned: &[(usize, u8)] = &[(12, 0x01), (13, 0x5a)];
+    for changes in [&[][..], &[(8, 0xca)], &[(10, 0x81)], owned] {
         let devices = [std::cell::Cell::new(listed_descriptor)];
         let entries = inventory(
             &devices,
             |device| {
                 let descriptor = DeviceDescriptor::new(&device.get()).unwrap();
-                (descriptor.vendor_id(), descriptor.product_id())
+                (descriptor.vendor_id(), descriptor.product_id(), descriptor.device_version())
             },
             |device| {
                 let descriptor = DeviceDescriptor::new(&device.get()).unwrap();
                 let mut entry = Entry::ineligible(descriptor.vendor_id(), descriptor.product_id());
                 entry.path = "001:2.3".into();
+                entry.firmware = Some(Firmware::Stock);
                 Ok(entry)
             },
         )
@@ -72,8 +76,8 @@ fn opening_a_listed_device_refuses_a_changed_vendor_or_product() {
             b"001:2.3",
             |device| {
                 let mut descriptor = device.get();
-                if let Some(index) = changed_byte {
-                    descriptor[index] ^= 1;
+                for &(index, value) in changes {
+                    descriptor[index] = value;
                 }
                 device.set(descriptor);
                 Ok(device.get())
@@ -81,20 +85,104 @@ fn opening_a_listed_device_refuses_a_changed_vendor_or_product() {
             |descriptor| DeviceDescriptor::new(descriptor).unwrap(),
         )
         .map_or_else(|status| status, |_| 0);
-        assert_eq!(status, if changed_byte.is_some() { -117 } else { 0 });
+        assert_eq!(status, if !changes.is_empty() { -117 } else { 0 });
+    }
+}
+
+const STOCK_DEVICE: (u16, u16, u16) = (VENDOR, PRODUCT, 0x0100);
+const READBACK_DEVICE: (u16, u16, u16) = (VENDOR, 0xff80, 0x5a01);
+const COPY_DEVICE: (u16, u16, u16) = (VENDOR, 0x02b6, 0x5a02);
+
+fn device_descriptor((vendor, product, release): (u16, u16, u16)) -> DeviceDescriptor {
+    let ([v0, v1], [p0, p1], [r0, r1]) = (vendor.to_le_bytes(), product.to_le_bytes(), release.to_le_bytes());
+    DeviceDescriptor::new(&[18, 1, 0, 2, 0, 0, 0, 64, v0, v1, p0, p1, r0, r1, 0, 2, 0, 1]).unwrap()
+}
+
+#[test]
+fn only_the_owned_firmware_is_eligible_for_reading() {
+    let devices = [
+        STOCK_DEVICE,
+        READBACK_DEVICE,
+        COPY_DEVICE,
+        (VENDOR, 0x02b6, 0x0100),
+        (VENDOR, 0xff80, 0x5a02),
+        (0x1d6b, 0xff80, 0x5a01),
+    ];
+    let entries = owned_inventory(&devices, |device| *device, |device| Ok(format!("001:{}", device.1))).unwrap();
+    let eligible: Vec<_> = entries.iter().map(|entry| (entry.path.as_str(), entry.fields[2], entry.firmware)).collect();
+    let none = ("", 0, None);
+    assert_eq!(
+        eligible,
+        [
+            none,
+            ("001:65408", 0x5a01, Some(Firmware::Owned { release: 0x5a01 })),
+            ("001:694", 0x5a02, Some(Firmware::Owned { release: 0x5a02 })),
+            none,
+            none,
+            none,
+        ]
+    );
+}
+
+#[test]
+fn an_owned_device_replaced_since_the_listing_is_refused() {
+    let entries = owned_inventory(&[READBACK_DEVICE], |device| *device, |_| Ok("001:1".into())).unwrap();
+    let listing: Vec<_> = [()].into_iter().zip(entries).collect();
+    let open = |found| open_listed(&listing, b"001:1", |()| Ok(found), |found| device_descriptor(*found)).map(|opened| opened.2);
+    assert_eq!(open(READBACK_DEVICE), Ok(Firmware::Owned { release: 0x5a01 }));
+    assert_eq!(open(STOCK_DEVICE), Err(refusal::DEVICE_CHANGED));
+    assert_eq!(open(COPY_DEVICE), Err(refusal::DEVICE_CHANGED));
+}
+
+#[test]
+fn an_ineligible_device_is_not_opened_by_its_empty_path() {
+    let entries = owned_inventory(&[STOCK_DEVICE], |device| *device, |_| unreachable!()).unwrap();
+    let listing: Vec<_> = [()].into_iter().zip(entries).collect();
+    let opened = open_listed(&listing, b"", |()| -> Result<(), c_int> { unreachable!() }, |()| unreachable!());
+    assert_eq!(opened.map(|_| ()), Err(refusal::NOT_ELIGIBLE));
+}
+
+#[test]
+fn a_read_is_one_of_three_requests_of_at_most_a_page() {
+    for request in 0..=u8::MAX {
+        assert_eq!(fuji_usb_read_admitted(request, 32) != 0, [0x49, 0x4d, 0x54].contains(&request), "{request:#04x}");
+    }
+    for (size, admitted) in [(-1, false), (0, false), (1, true), (4096, true), (4097, false)] {
+        assert_eq!(fuji_usb_read_admitted(0x4d, size) != 0, admitted, "{size} bytes");
     }
 }
 
 #[test]
+fn a_claim_needs_stock_and_a_read_the_owned_firmware() {
+    let [stock, owned] = [Firmware::Stock, Firmware::Owned { release: 0x5a01 }].map(|firmware| Opened { device: (), firmware });
+    assert_eq!((stock.stock(), stock.owned()), (Some(&()), None));
+    assert_eq!((owned.stock(), owned.owned()), (None, Some(&())));
+}
+
+#[test]
+fn a_read_asks_the_device_itself() {
+    let setup = read_setup(0x4d, 0x1234, 0x4010, 4096);
+    assert!(matches!((setup.control_type, setup.recipient), (ControlType::Vendor, Recipient::Device)));
+    assert_eq!((setup.request, setup.value, setup.index, setup.length), (0x4d, 0x1234, 0x4010, 4096));
+}
+
+#[test]
+fn a_short_read_reports_the_bytes_that_came() {
+    let mut bytes = [0; 4];
+    assert_eq!(finish_read(&[1, 2], &mut bytes), (0, 2));
+    assert_eq!(bytes, [1, 2, 0, 0]);
+    assert_eq!(finish_read(&[1, 2, 3, 4, 5], &mut bytes), (libusb::OVERFLOW, 4));
+}
+
+#[test]
 fn listing_refuses_more_than_64_devices() {
-    let devices = [(0_u16, 0_u16); MAX_DEVICES + 1];
+    let devices = [(0, 0, 0); MAX_DEVICES + 1];
     assert_eq!(inventory(&devices, |device| *device, |_| unreachable!()), Err(refusal::TOO_MANY));
 }
 
 #[test]
 fn a_failed_description_fails_the_listing() {
-    let devices = [(VENDOR, PRODUCT)];
-    assert_eq!(inventory(&devices, |device| *device, |_| Err(refusal::DESCRIPTORS)), Err(refusal::DESCRIPTORS));
+    assert_eq!(inventory(&[STOCK_DEVICE], |device| *device, |_| Err(refusal::DESCRIPTORS)), Err(refusal::DESCRIPTORS));
 }
 
 #[test]

@@ -12,7 +12,8 @@ import System.Posix.Files
 import System.Posix.IO
 import System.Posix.Unistd (fileSynchronise)
 
-data Transfer = ControlWrite Int Int Int Int [Word8] | BulkOut Int [Word8] | BulkIn Int Int
+-- ControlRead is a vendor request to the device: request, wValue, wIndex, count.
+data Transfer = ControlWrite Int Int Int Int [Word8] | ControlRead Int Int Int Int | BulkOut Int [Word8] | BulkIn Int Int
   deriving (Eq, Show, Read)
 
 -- Scripted transfer outcomes for the offline rehearsal and the synthetic tests.

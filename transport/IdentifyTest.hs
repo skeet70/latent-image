@@ -133,7 +133,7 @@ main = do
     (all (\p -> case p of
             P.ControlWrite _ _ _ _ bytes -> P.hexBytes bytes `isInfixOf` outgoing
             P.BulkOut _ bytes -> P.hexBytes bytes `isInfixOf` outgoing
-            P.BulkIn _ _ -> True) literalPlan)
+            _ -> True) literalPlan)
   journal <- readFile (base </> "success" </> "journal.v1")
   check "the raw identity reply is journaled" (P.hexBytes identityReply `isInfixOf` journal)
 
