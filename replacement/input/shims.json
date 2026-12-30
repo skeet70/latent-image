@@ -1,0 +1,6 @@
+{
+  "unit": "input",
+  "summary": "Event and state types of the keys, dials and shutter button. They present no stock shape; stock's key codes stay in the driver.",
+  "classification": "module",
+  "rows": []
+}

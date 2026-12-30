@@ -1,0 +1,31 @@
+load("//build-support:rust_source_boundary.bzl", "rust_source_boundary_test")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_rlib")
+
+xm1_rust_rlib(
+    name = "arm",
+    src = "src/lib.rs",
+    crate_name = "input",
+    out = "arm/libinput.rlib",
+    visibility = ["//visibility:public"],
+)
+
+genrule(
+    name = "host",
+    srcs = ["src/lib.rs"],
+    outs = ["libinput.rlib"],
+    cmd = "$(location @lab_rustc//:bin/rustc) --crate-name=input --edition=2021 --crate-type=rlib -D warnings -C opt-level=2 -C debug-assertions=on $(location src/lib.rs) -o $@",
+    tools = ["@lab_rustc//:bin/rustc"],
+    visibility = ["//visibility:public"],
+)
+
+rust_source_boundary_test(
+    name = "unsafe-boundary-check",
+    declaration = "unsafe-boundary.json",
+    srcs = glob(["src/**/*.rs"]),
+)
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = ["BUILD.bazel", "shims.json"],
+    visibility = ["//replacement/shim_check:__pkg__"],
+)
