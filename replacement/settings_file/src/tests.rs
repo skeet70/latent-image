@@ -5,14 +5,14 @@ use crate::area::{Sector, SectorPage, SlotPage, Unit};
 use crate::notes::{NotInTable, Notes, Tick, Urgency};
 use crate::raw::{Card, Raw};
 use crate::record::*;
-use crate::store::{Busy, MediumError, NotKept, Readable, Store};
+use crate::store::{Busy, MediumError, NotKept, Reading, Store};
 
 const BODY: BodyIdentity = BodyIdentity([7; 16]);
 const CARD: CardNumber = CardNumber([0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef]);
 const START: Tick = Tick(u32::MAX - 100);
 const FILM: PropertyId = PropertyId(0xfe);
 const SIZE: PropertyId = PropertyId(0xf6);
-const FREE: Busy = Busy { pictures_open: false, armed: false, half_pressed: false };
+const FREE: Busy = Busy { pictures_open: false, armed: false, half_pressed: false, usb_session: false };
 
 /// Allows codes below 100 for numbers below 0x200; knows no others.
 struct Table;
@@ -70,7 +70,7 @@ impl Camera {
         let [a, b] = store.candidates();
         *a = slots[0];
         *b = slots[1];
-        let _ = store.read(Ok(Readable::Both));
+        let _ = store.read(Ok([Reading::Ours; 2]));
         Self { slots, store, notes: Notes::new() }
     }
 
@@ -133,10 +133,16 @@ fn power_off_writes_what_is_noted_and_nothing_else() {
 }
 
 #[test]
-fn nothing_is_written_while_pictures_an_armed_word_or_a_half_press_hold() {
+fn nothing_is_written_while_pictures_an_armed_word_a_half_press_or_a_computer_hold() {
     let mut camera = Camera::with_empty_card();
     camera.notes.setting(&Table, note(FILM, 5), Urgency::Now, START).unwrap();
-    for busy in [Busy { pictures_open: true, ..FREE }, Busy { armed: true, ..FREE }, Busy { half_pressed: true, ..FREE }] {
+    let holds = [
+        Busy { pictures_open: true, ..FREE },
+        Busy { armed: true, ..FREE },
+        Busy { half_pressed: true, ..FREE },
+        Busy { usb_session: true, ..FREE },
+    ];
+    for busy in holds {
         assert!(!camera.write(START, busy, true, |_, _| true));
     }
     assert!(camera.tick(START));
@@ -246,6 +252,7 @@ fn a_newer_builds_entries_are_not_applied_but_survive_a_write() {
     let mut older = camera.off_and_on();
     assert_eq!(older.store.not_kept(), None);
     assert_eq!(older.settings(), []);
+    assert_eq!(older.notes.setting(&Table, note(PropertyId(0x301), 1), Urgency::Now, START), Err(NotInTable));
     older.notes.setting(&Table, note(SIZE, 1), Urgency::Now, START).unwrap();
     assert!(older.tick(START));
     assert_eq!(older.settings(), [(SIZE.0, 1)]);
@@ -338,9 +345,21 @@ fn a_doubled_number_makes_the_slot_unusable() {
 }
 
 #[test]
+fn a_value_outside_the_table_takes_the_earlier_one_out() {
+    let mut camera = Camera::with_empty_card();
+    camera.notes.setting(&Table, note(FILM, 5), Urgency::Now, START).unwrap();
+    camera.tick(START);
+    camera.notes.setting(&Table, note(FILM, 6), Urgency::Now, START).unwrap();
+    assert_eq!(camera.notes.setting(&Table, note(FILM, 100), Urgency::Now, START), Err(NotInTable));
+    assert!(camera.tick(START));
+    assert_eq!(camera.off_and_on().settings(), []);
+}
+
+#[test]
 fn a_value_outside_the_table_is_not_noted_and_the_others_are_kept() {
     let mut camera = Camera::with_empty_card();
     assert_eq!(camera.notes.setting(&Table, note(FILM, 100), Urgency::Now, START), Err(NotInTable));
+    assert_eq!(camera.notes.setting(&Table, note(PropertyId(0x300), 1), Urgency::Now, START), Err(NotInTable));
     camera.notes.setting(&Table, note(SIZE, 1), Urgency::Now, START).unwrap();
     assert!(camera.tick(START));
     assert_eq!(camera.off_and_on().settings(), [(SIZE.0, 1)]);
@@ -774,11 +793,133 @@ fn a_sector_that_is_not_ours_is_never_written_over() {
             card.borrow_mut().sectors.insert(at, stranger);
             card.borrow_mut().writes.clear();
             let mut session = Session::on(&card);
-            assert_eq!(session.film(), Some(5));
-            assert_eq!(session.change(6, START), Some(Err(MediumError::Damaged)), "kind {kind} at {position}");
+            assert_eq!((session.film(), session.store.not_kept()), (Some(5), Some(NotKept::Damaged)), "kind {kind} at {position}");
+            session.look_again();
+            session.card_put_in();
+            assert_eq!(session.change(6, START), None);
             assert_eq!(session.store.not_kept(), Some(NotKept::Damaged));
             assert!(card.borrow().writes.is_empty() && card.borrow().sector(at) == stranger);
         }
+    }
+}
+
+#[test]
+fn a_slot_spoilt_while_the_camera_is_on_is_not_written_and_the_sign_stays() {
+    let card = used();
+    let mut session = Session::on(&card);
+    card.borrow_mut().sectors.insert(Sector(66), [0; 512]);
+    assert_eq!(session.change(6, START), Some(Err(MediumError::Damaged)));
+    session.look_again();
+    assert_eq!(session.store.not_kept(), Some(NotKept::Damaged));
+    assert_eq!(session.tick(later(9000)), None);
+    assert_eq!(session.film(), Some(5));
+    assert_eq!(card.borrow().writes.len(), 1);
+}
+
+#[test]
+fn a_lost_newer_slot_loads_the_older_one_with_a_sign() {
+    let card = used();
+    assert_eq!(Session::on(&card).change(6, START), Some(Ok(())));
+    card.borrow_mut().sectors.insert(Sector(66), [0xff; 512]);
+    let session = Session::on(&card);
+    assert_eq!((session.film(), session.store.not_kept()), (Some(5), Some(NotKept::Damaged)));
+}
+
+#[test]
+fn a_newer_slot_beside_one_that_is_not_ours_loads_with_a_sign() {
+    let card = used();
+    assert_eq!(Session::on(&card).change(6, START), Some(Ok(())));
+    card.borrow_mut().sectors.insert(SLOTS[1], [0; 512]);
+    let session = Session::on(&card);
+    assert_eq!((session.film(), session.store.not_kept()), (Some(6), Some(NotKept::Damaged)));
+}
+
+#[test]
+fn two_slots_that_are_not_ours_load_nothing() {
+    let card = used();
+    for slot in SLOTS {
+        card.borrow_mut().sectors.insert(slot, [0; 512]);
+    }
+    let session = Session::on(&card);
+    assert_eq!((session.film(), session.store.not_kept()), (None, Some(NotKept::Damaged)));
+}
+
+#[test]
+fn a_slot_of_a_newer_format_beside_a_damaged_one_is_still_named() {
+    let card = used();
+    let mut record = empty(CARD);
+    record[8] = 2;
+    reseal(&mut record);
+    card.borrow_mut().put(SLOTS[1], &slot_of(&record, CARD, Unit::SettingsB));
+    card.borrow_mut().sectors.insert(SLOTS[0], [0; 512]);
+    assert_eq!(Session::on(&card).store.not_kept(), Some(NotKept::NewerFormat));
+}
+
+/// Every mix of an old and a new slot, then a start, a second cut write, a start and a write.
+#[test]
+fn a_write_cut_twice_leaves_settings_that_were_saved_and_can_be_written() {
+    let card = used();
+    for code in [6, 7] {
+        assert_eq!(Session::on(&card).change(code, START), Some(Ok(())));
+    }
+    let mixed = |old: &FakeCard, new: &FakeCard, written: u32| {
+        let mut mix = old.clone();
+        for position in (0..8).filter(|position| written >> position & 1 == 1) {
+            mix.sectors.insert(Sector(64 + position), new.sector(Sector(64 + position)));
+        }
+        RefCell::new(mix)
+    };
+    let old = card.borrow().clone();
+    assert_eq!(Session::on(&card).change(8, START), Some(Ok(())));
+    for first in 0..255 {
+        let cut = mixed(&old, &card.borrow(), first);
+        let before = cut.borrow().clone();
+        let mut next = Session::on(&cut);
+        assert!([Some(7), Some(8)].contains(&next.film()), "{first:02x}");
+        assert_eq!(next.change(9, START), Some(Ok(())), "{first:02x}");
+        for second in [0, 1, 0x80, 0x55, 0xfe, 0x7f] {
+            let twice = mixed(&before, &cut.borrow(), second);
+            let mut again = Session::on(&twice);
+            assert!([Some(7), Some(8), Some(9)].contains(&again.film()), "{first:02x} {second:02x}");
+            assert_eq!(again.change(10, START), Some(Ok(())));
+            assert_eq!(Session::on(&twice).film(), Some(10));
+        }
+    }
+}
+
+/// A card and its copy, swapped without a report after every pair of histories.
+#[test]
+fn a_copied_card_is_written_only_where_it_equals_the_one_last_seen() {
+    let base = used();
+    assert_eq!(Session::on(&base).change(6, START), Some(Ok(())));
+    let histories: [&[u16]; 7] = [&[], &[3], &[4], &[3, 4], &[4, 3], &[3, 4, 5], &[3, 4, 5, 7]];
+    let after = |history: &[u16]| {
+        let card = RefCell::new(base.borrow().clone());
+        for &code in history {
+            assert_eq!(Session::on(&card).change(code, START), Some(Ok(())));
+        }
+        card.borrow_mut().writes.clear();
+        card
+    };
+    for mine in histories {
+        for theirs in histories {
+            let card = after(mine);
+            let mut session = Session::on(&card);
+            card.replace(after(theirs).into_inner());
+            session.change(9, START);
+            assert_eq!(!card.borrow().writes.is_empty(), mine == theirs, "{mine:?} {theirs:?}");
+        }
+    }
+}
+
+#[test]
+fn a_card_pulled_while_the_candidates_are_read_gets_no_other_transfer() {
+    for pulled_at in 0..4 {
+        let card = used();
+        card.borrow_mut().transfers = 0;
+        card.borrow_mut().pulled_at = Some(pulled_at);
+        let session = Session::on(&card);
+        assert_eq!((card.borrow().transfers, session.store.not_kept()), (pulled_at + 1, Some(NotKept::Absent)));
     }
 }
 
@@ -792,7 +933,7 @@ fn a_whole_slot_from_another_place_or_card_does_not_load() {
         card.borrow_mut().put(SLOTS[0], &slot_of(&record, card_number, unit));
         let session = Session::on(&card);
         assert_eq!(session.store.slot().map(|slot| slot.generation()), Some(Generation(0)));
-        assert_eq!(session.store.held().map(|held| held.side), Some(Side::B));
+        assert_eq!(session.store.not_kept(), Some(NotKept::Damaged));
     }
 }
 
@@ -883,17 +1024,6 @@ fn a_card_pulled_during_any_transfer_gets_no_other() {
         assert_eq!((seen.transfers, seen.attaches), (start + pulled_at + 1, 1));
         assert_eq!(session.store.not_kept(), Some(NotKept::Absent));
     }
-}
-
-#[test]
-fn a_slot_that_is_not_whole_leaves_nothing_of_what_the_buffer_held() {
-    let card = used();
-    card.borrow_mut().sectors.insert(SLOTS[0], [0; 512]);
-    let mut raw = Raw::new(Reader { card: &card, page: [0; 4096] });
-    let mut records = [empty(OTHER_CARD); 2];
-    let [a, b] = &mut records;
-    assert_eq!(raw.read_candidates([a, b]), Ok(Readable::Both));
-    assert!(records[0] == [0; RECORD_BYTES]);
 }
 
 #[test]

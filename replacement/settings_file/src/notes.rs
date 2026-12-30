@@ -77,11 +77,13 @@ impl<const N: usize> Notes<N> {
         }
     }
 
+    /// A value the table does not allow takes the setting out of the overlay.
     pub fn setting<T: SettingsTable>(&mut self, table: &T, note: Note, urgency: Urgency, now: Tick) -> Result<(), NotInTable> {
-        if table.judge(note) != Verdict::Allowed {
-            return Err(NotInTable);
-        }
-        let change = Change { id: note.id, code: Some(note.code) };
+        let change = match table.judge(note) {
+            Verdict::Allowed => Change { id: note.id, code: Some(note.code) },
+            Verdict::Forbidden => Change { id: note.id, code: None },
+            Verdict::Unknown => return Err(NotInTable),
+        };
         match self.settings[..self.count].binary_search_by_key(&note.id, |held| held.id) {
             Ok(at) => self.settings[at] = change,
             Err(_) if self.count == N => return Err(NotInTable),
@@ -92,7 +94,7 @@ impl<const N: usize> Notes<N> {
             }
         }
         self.changed(urgency, now);
-        Ok(())
+        change.code.map(|_| ()).ok_or(NotInTable)
     }
 
     /// "Back to the camera's own settings".
