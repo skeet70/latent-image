@@ -114,8 +114,8 @@ run source builder wrapper = do
   Admission defaultFullLines defaultFullSlot <- admission defaultFull
   release defaultFull
   defaultFullCode <- finish defaultFull
-  defaultFullOk <- expect "full-system defaults enforce 8 GiB RAM and 8 GiB swap"
-    (defaultFullSlot /= Nothing && "probe-memory-max 8589934592" `elem` defaultFullLines
+  defaultFullOk <- expect "full-system defaults enforce 3 GiB RAM and 8 GiB swap"
+    (defaultFullSlot /= Nothing && "probe-memory-max 3221225472" `elem` defaultFullLines
       && "probe-memory-swap-max 8589934592" `elem` defaultFullLines && defaultFullCode == Just ExitSuccess)
   overrideCaps <- forM
     [ (change "XM1_EMULATOR_SWAP_MAX" "4G" (change "XM1_EMULATOR_MEMORY_MAX" "10G" environment), "10737418240", "4294967296")
@@ -221,7 +221,7 @@ run source builder wrapper = do
   buildSeenA <- admission buildA
   buildB <- build
   buildSeenB <- admission buildB
-  fullWithBuild <- spawn environment
+  fullWithBuild <- spawn (change "XM1_EMULATOR_MEMORY_MAX" "8G" environment)
   buildFullSeen <- admission fullWithBuild
   let twoNative = change "XM1_NATIVE_SWAP_MAX" "0" (change "XM1_NATIVE_MEMORY_MAX" "2G" native)
   nativeWithBuild <- spawn twoNative

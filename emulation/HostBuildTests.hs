@@ -133,7 +133,7 @@ run binary = do
     (invalidReserveCode == ExitFailure 75 && not invalidReserveRan)
 
   memoryCases <- forM
-    [ ("default-memory", [], "12884901888", "8589934592")
+    [ ("default-memory", [], "6442450944", "8589934592")
     , ("override-memory", [("XM1_HOST_BUILD_MEMORY_MAX", "10G"), ("XM1_HOST_BUILD_SWAP_MAX", "4G")], "10737418240", "4294967296")
     , ("zero-swap", [("XM1_HOST_BUILD_MEMORY_MAX", "8G"), ("XM1_HOST_BUILD_SWAP_MAX", "0")], "8589934592", "0")
     , ("maximum-swap", [("XM1_HOST_BUILD_MEMORY_MAX", "2G"), ("XM1_HOST_BUILD_SWAP_MAX", "32G"), ("XM1_HOST_MEMORY_BUDGET", "4G")], "2147483648", "34359738368")
