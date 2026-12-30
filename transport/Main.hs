@@ -50,7 +50,7 @@ import RamPushToggleReviewedPins (reviewedToggleContract)
 data RouteSource = RoutesFixed | RoutesDerived FilePath
 data Operation = Identify | ReadConfig FilePath | EndSetting | ProbeRam | ReadLog | ProbeBootRom | ProbeArea2 | ProbeStraps | ProbeCode | ProbeOwnership | ProbeRoutes RouteSource | DumpRam DumpSegment | ReadMedia | ArmAutoAct DeviceStart | CommitF7 CommitDirection FilePath | ReadRam FilePath (Maybe (Int,Int)) | ProbeSdHost (Maybe (Int,Int)) | ReadBulk Int Int | RamAlloc Int | RamRelink FilePath | RamPush FilePath FilePath | RamFree FilePath | RamUnload FilePath | PressKey Key HoldMs
 data Command = Help | Live Operation (Maybe FilePath) | Rehearse Operation
-  | RehearseRamArchive FilePath FilePath FilePath | CheckBodyBStockPre FilePath FilePath FilePath
+  | RehearseRamArchive FilePath [FilePath] FilePath | CheckBodyBStockPre FilePath FilePath FilePath
   | CheckBodyBStock FilePath FilePath FilePath String FilePath FilePath
   | DebugFlag DebugFlagStep (Maybe FilePath) | RamSession String PinPolicy Payload (Maybe FilePath)
   | RehearseTask1 FilePath
@@ -139,7 +139,8 @@ parse ["rehearse","read-media"] = Just (Rehearse ReadMedia)
 parse ["rehearse","arm-auto-act"] = Just (Rehearse (ArmAutoAct RequirePresent))
 parse ["rehearse","commit-f7-enable",reference] = Just (Rehearse (CommitF7 EnableStoredGate reference))
 parse ["rehearse","commit-f7-restore",reference] = Just (Rehearse (CommitF7 RestoreStoredGate reference))
-parse ["rehearse","read-ram",plan,"--reply-archive",source,directory] = Just (RehearseRamArchive plan source directory)
+parse ["rehearse","read-ram",plan,"--reply-archive",source,directory] = Just (RehearseRamArchive plan [source] directory)
+parse ["rehearse","read-ram",plan,"--reply-archives",first,second,directory] = Just (RehearseRamArchive plan [first,second] directory)
 parse ["check-body-b-stock-pre",plan,manifest,pre] = Just (CheckBodyBStockPre plan manifest pre)
 parse ["check-body-b-stock-restoration",plan,manifest,receipt,digest,pre,post] =
   Just (CheckBodyBStock plan manifest receipt digest pre post)
@@ -238,6 +239,7 @@ dispatch Help = putStr $ unlines
   , "ram-session task1-attempt FREEZE [OUTDIR] one Task1 attempt bound to the reviewed actual-base manifest and a single-use identifier"
   , "rehearse ram-session task1-attempt FREEZE validate that exact link without USB or consuming the attempt"
   , "rehearse identify|read-config PLAN_JSON|end-setting|probe-ram|read-log|probe-bootrom|probe-area2|probe-straps|probe-code|probe-ownership|probe-routes fixed|probe-routes derived PLAN_JSON|dump-ram SEGMENT|read-media|arm-auto-act|commit-f7-enable REFERENCE_BIN|commit-f7-restore REFERENCE_BIN|read-ram PLAN_JSON [--repeat N --interval-ms M]|probe-sd-host [--repeat N --interval-ms M]|read-bulk ADDRESS LENGTH|ram-alloc SIZE|ram-push STATE MANIFEST|ram-free STATE|ram-unload STATE|press-key KEY [--hold-ms N]"
+  , "rehearse read-ram PLAN_JSON --reply-archives FIRST SECOND OUTDIR replays one source per pass, ten seconds apart"
   , "rehearse read-ram PLAN_JSON --reply-archive SOURCE OUTDIR replays SOURCE/{config-000000.bin,ram/} through the scripted read-only transport to create a native-format archive"
   , "check-body-b-stock-pre PINNED_PLAN PINNED_MANIFEST PRE_ARCHIVE checks 19 ordinary-stock RAM windows and config window 0 and emits a precheck receipt; offline only"
   , "check-body-b-stock-restoration PINNED_PLAN PINNED_MANIFEST PRE_RECEIPT ACCEPTED_SHA256 PRE_ARCHIVE POST_ARCHIVE compares both complete archives and rebinds the precheck to its accepted receipt; offline only"
@@ -267,9 +269,10 @@ dispatch (Rehearse (CommitF7 direction path)) = do
   putStrLn ("reference: "++path++" sha256="++referenceDigest reference)
   rehearseCommitF7 direction reference
 dispatch (Rehearse (ReadRam path pacing)) = ramWatch path pacing >>= rehearseReadRam
-dispatch (RehearseRamArchive plan source directory) = do
-  watch <- ramWatch plan Nothing
-  replies <- readRamPayloads watch source
+dispatch (RehearseRamArchive plan sources directory) = do
+  single <- ramWatch plan Nothing
+  replies <- mapM (readRamPayloads single) sources
+  watch <- if length sources == 1 then pure single else ramWatch plan (Just (length sources,10000))
   path <- resolveNamed "read-ram-rehearsal" (Just directory)
   createOutput path
   rehearseReadRamArchive watch replies path

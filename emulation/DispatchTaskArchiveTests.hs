@@ -53,7 +53,7 @@ main = do
         make path watch bytes = do
           createDirectory path
           setFileMode path 0o700
-          rehearseReadRamArchive watch (RamPayloads config [bytes]) path
+          rehearseReadRamArchive watch [RamPayloads config [bytes]] path
     watch <- either fail pure (dispatchTaskWatch (Address 0x00c50b10))
     otherWatch <- either fail pure (dispatchTaskWatch (Address 0x00c40e88))
     make first watch record

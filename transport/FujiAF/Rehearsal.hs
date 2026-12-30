@@ -902,24 +902,24 @@ rehearseCommitF7 direction reference = do
   runRehearsal realClock (commitF7Script direction reference)
 
 readRamSteps :: RamWatch -> [P.Step]
-readRamSteps watch = readRamStepsWith watch (gateRehearsalPayload 1)
-  [routeRehearsalPayload (routeWindowAddress window) (routeWindowBytes window) | window <- watchWindows watch]
+readRamSteps watch = readRamStepsWith (gateRehearsalPayload 1) (replicate (pacingPasses (watchPacing watch))
+  (watchWindows watch, [routeRehearsalPayload (routeWindowAddress window) (routeWindowBytes window) | window <- watchWindows watch]))
 
-readRamStepsWith :: RamWatch -> [Word8] -> [[Word8]] -> [P.Step]
-readRamStepsWith watch config samples = openSteps ++ identityExchange ++ gateRead ++ concat (replicate passes ramReads) ++ closeSteps
+-- One pass per row: its windows and their replies.
+readRamStepsWith :: [Word8] -> [([RouteWindow],[[Word8]])] -> [P.Step]
+readRamStepsWith config passes = openSteps ++ identityExchange ++ gateRead ++ concatMap ramReads passes ++ closeSteps
   where
-    passes = pacingPasses (watchPacing watch)
     gateRead =
       [ P.Step (P.controlTransfer (P.control 0xd0 readRequestBytes rehearsalSid)) (P.Transferred 12)
       , P.Step (P.BulkOut 2 (readRequestFrame gateWindow)) (P.Transferred readRequestBytes)
       , P.Step (P.controlTransfer (P.control 0xd1 readReplyBytes rehearsalSid)) (P.Transferred 12)
       , P.Step (P.BulkIn 0x81 readReplyBytes) (P.Reply (probeGateWindowReply config)) ]
-    ramReads = concat
+    ramReads (windows,samples) = concat
       [ [ P.Step (P.controlTransfer (P.control 0xd0 debugRequestBytes rehearsalSid)) (P.Transferred 12)
         , P.Step (P.BulkOut 2 (routeRequestFrame address size)) (P.Transferred debugRequestBytes)
         , P.Step (P.controlTransfer (P.control 0xd1 (routeReplyBytes size) rehearsalSid)) (P.Transferred 12)
         , P.Step (P.BulkIn 0x81 (routeReplyBytes size)) (P.Reply (routeChunkReply address size sample)) ]
-      | (window,sample) <- zip (watchWindows watch) samples
+      | (window,sample) <- zip windows samples
       , let address = routeWindowAddress window
             size = routeWindowBytes window ]
 
@@ -938,9 +938,12 @@ rehearseReadRam watch = do
                          (\ms -> modifyIORef' skipped (+ fromIntegral ms * 1000000))
   runRehearsal clock (readRamScript watch)
 
-rehearseReadRamArchive :: RamWatch -> RamPayloads -> FilePath -> IO ()
-rehearseReadRamArchive watch capture directory = do
-  let steps = readRamStepsWith watch (B.unpack (configPayload capture)) (map B.unpack (ramPayloads capture))
+rehearseReadRamArchive :: RamWatch -> [RamPayloads] -> FilePath -> IO ()
+rehearseReadRamArchive watch captures directory = do
+  config <- case captures of
+    first:_ -> pure (B.unpack (configPayload first))
+    [] -> P.reject "RAM archive rehearsal needs a source"
+  let steps = readRamStepsWith config [(watchWindows watch, map B.unpack (ramPayloads capture)) | capture <- captures]
   script <- newIORef steps
   recordRamRehearsal watch directory
   requests <- runReadRam watch realClock (scriptedApi script) directory
