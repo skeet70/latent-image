@@ -10,7 +10,9 @@
 //! status event.
 //!
 //! Not ported: the retained host's check of the interrupt controller's
-//! line-78 programming, and its media-failure controls.
+//! line-78 programming.
+//!
+//! [`SdHost::inject`] fails chosen CMD18 reads. A failed read moves no data.
 
 use crate::run::NodeName;
 use fujimod_emulator_devices::exr2::gpio::Pads;
@@ -282,6 +284,53 @@ struct Counters {
     accepted_write_bytes: AcceptedBytes,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReadFailure {
+    /// The data CRC error interrupt.
+    DataCrc,
+    /// No interrupt; the host is idle again at once.
+    Silent,
+    /// The card leaves its socket: this command and every later one end in a command timeout.
+    Pulled,
+}
+
+/// Fails the `read`-th CMD18 the guest issues, counted from 1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadFault {
+    pub read: u64,
+    pub failure: ReadFailure,
+}
+
+impl std::str::FromStr for ReadFault {
+    type Err = String;
+
+    /// `READ:data-crc`, `READ:silent` or `READ:pulled`.
+    fn from_str(text: &str) -> Result<Self, String> {
+        let refuse = || format!("SD read fault {text} is not READ:(data-crc|silent|pulled) with READ from 1");
+        let (read, failure) = text.split_once(':').ok_or_else(refuse)?;
+        let read = read.parse().ok().filter(|read| *read != 0).ok_or_else(refuse)?;
+        let failure = match failure {
+            "data-crc" => ReadFailure::DataCrc,
+            "silent" => ReadFailure::Silent,
+            "pulled" => ReadFailure::Pulled,
+            _ => return Err(refuse()),
+        };
+        Ok(Self { read, failure })
+    }
+}
+
+/// A command that ends in an error interrupt.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+struct Failing {
+    due: u64,
+    errors: u16,
+}
+
+const ERROR_SUMMARY: u16 = 1 << 15;
+const COMMAND_TIMEOUT: u16 = 1;
+const DATA_CRC: u16 = 1 << 5;
+
 /// Halfword register storage indexed by offset / 2, through `+0x106`.
 #[derive(Clone, Serialize, Deserialize)]
 struct Registers(#[serde(with = "fujimod_emulator_devices::checkpoint::array")] [u16; 132]);
@@ -329,6 +378,11 @@ pub struct SdHost {
     history: Vec<Finished>,
     /// The level last driven on the interrupt line.
     line_high: bool,
+    faults: Vec<ReadFault>,
+    /// CMD18 commands accepted.
+    reads: u64,
+    pulled: bool,
+    failing: Option<Failing>,
 }
 
 impl SdHost {
@@ -361,7 +415,20 @@ impl SdHost {
             counters: Counters::default(),
             history: Vec::new(),
             line_high: false,
+            faults: Vec::new(),
+            reads: 0,
+            pulled: false,
+            failing: None,
         })
+    }
+
+    pub fn inject(&mut self, faults: Vec<ReadFault>) {
+        self.faults = faults;
+    }
+
+    /// An injected fault took the card out; the detect pad is the board's to move.
+    pub fn pulled(&self) -> bool {
+        self.pulled
     }
 
     /// Replaces the medium of an unexecuted host with a retained card.
@@ -629,12 +696,29 @@ impl SdHost {
         Ok(())
     }
 
+    fn fail_after_latency(&mut self, cx: &mut Cx<'_>, errors: u16) -> Result<(), String> {
+        let due = cx.now().checked_add(self.options.transfer_ticks).ok_or("SD deadline overflow")?;
+        self.failing = Some(Failing { due, errors });
+        cx.schedule(due, 0);
+        Ok(())
+    }
+
+    fn accept(&mut self, word: u32) {
+        self.regs.set(12, word as u16);
+        self.regs.set(14, (word >> 16) as u16);
+        self.counters.started += 1;
+    }
+
     fn start(&mut self, cx: &mut Cx<'_>, word: u32) -> Result<(), String> {
-        if !self.present()? || self.request.is_some() {
+        if !self.pulled && !self.present()? || self.request.is_some() || self.failing.is_some() {
             return Err("SD command while absent or prior transaction pending".into());
         }
         if self.clock & 5 != 5 || self.regs.get(0x28) & 0x100 == 0 {
             return Err("SD command before stock clock and host-power setup".into());
+        }
+        if self.pulled {
+            self.accept(word);
+            return self.fail_after_latency(cx, COMMAND_TIMEOUT);
         }
         let argument = self.regs.word(8);
         let mut request = self.plan(word, argument)?;
@@ -685,14 +769,26 @@ impl SdHost {
                 self.preflight_write(*first, &source)?;
             }
         }
+        if request.command == 18 {
+            self.reads += 1;
+            if let Some(fault) = self.faults.iter().find(|fault| fault.read == self.reads).copied() {
+                self.accept(word);
+                return match fault.failure {
+                    ReadFailure::DataCrc => self.fail_after_latency(cx, DATA_CRC),
+                    ReadFailure::Silent => Ok(()),
+                    ReadFailure::Pulled => {
+                        self.pulled = true;
+                        self.fail_after_latency(cx, COMMAND_TIMEOUT)
+                    }
+                };
+            }
+        }
         request.clock = self.clock;
         request.quantity = quantity;
         request.dma_start = address;
         self.schedule(cx, &mut request, Completion::Transfer)?;
         self.request = Some(request);
-        self.regs.set(12, word as u16);
-        self.regs.set(14, (word >> 16) as u16);
-        self.counters.started += 1;
+        self.accept(word);
         Ok(())
     }
 
@@ -721,6 +817,11 @@ impl SdHost {
     }
 
     fn complete(&mut self, cx: &mut Cx<'_>) -> Result<(), String> {
+        if let Some(failing) = self.failing.take_if(|failing| failing.due <= cx.now()) {
+            self.regs.or(0x32, failing.errors);
+            self.regs.or(0x30, ERROR_SUMMARY);
+            return self.signal(cx);
+        }
         let Some(mut request) = self.request.take() else {
             return Ok(());
         };
@@ -934,7 +1035,7 @@ impl SdHost {
                 (inhibit, ready)
             }
         };
-        Ok(1 << 17 | if self.present()? { 1 << 16 } else { 0 } | inhibit | ready)
+        Ok(1 << 17 | if self.present()? && !self.pulled { 1 << 16 } else { 0 } | inhibit | ready)
     }
 
     fn load(&mut self, cx: &mut Cx<'_>, offset: u64, size: u8) -> Result<u32, String> {
@@ -979,6 +1080,7 @@ impl SdHost {
             }
             if value & 0x700 != 0 {
                 self.request = None;
+                self.failing = None;
                 self.regs.set(0x30, 0);
                 self.regs.set(0x32, 0);
             }
@@ -1051,6 +1153,10 @@ impl Device for SdHost {
         counters: Counters,
         history: Vec<Finished>,
         line_high: bool,
+        faults: Vec<ReadFault>,
+        reads: u64,
+        pulled: bool,
+        failing: Option<Failing>,
     );
 
     fn fingerprint(&self) -> Result<serde_json::Value, String> {
@@ -1059,6 +1165,7 @@ impl Device for SdHost {
             "clock": self.clock, "clocks": self.clocks.save(), "state": self.state, "block_length": self.block_length, "bus_width": self.bus_width,
             "application_pending": self.application_pending, "request": self.request, "response": self.response,
             "counters": self.counters, "history": self.history, "line_high": self.line_high,
+            "faults": self.faults, "reads": self.reads, "pulled": self.pulled, "failing": self.failing,
         }))
     }
 
@@ -1127,7 +1234,8 @@ impl Device for SdHost {
 
     fn next_deadline(&self, now: u64) -> Option<u64> {
         let transfer = self.request.as_ref().and_then(|request| request.due).map(|(at, _)| at.max(now));
-        transfer.into_iter().chain(self.clocks.next_deadline(now)).min()
+        let failing = self.failing.map(|failing| failing.due.max(now));
+        transfer.into_iter().chain(failing).chain(self.clocks.next_deadline(now)).min()
     }
 
     fn pollable(&self, address: u64, size: u8) -> bool {
@@ -1141,7 +1249,7 @@ impl Device for SdHost {
             "sectors": self.card.sectors(), "dirty_sectors": self.card.dirty_sectors(), "image": self.image,
             "block_length": self.block_length, "bus_width": self.bus_width, "pending": self.request.is_some(),
             "started": self.counters.started, "completed": self.counters.completed, "irqs": self.counters.irqs,
-            "dma_boundaries": self.counters.dma_boundaries,
+            "dma_boundaries": self.counters.dma_boundaries, "reads": self.reads, "pulled": self.pulled,
             "accepted_writes": self.counters.accepted_writes.0,
             "accepted_write_bytes": self.counters.accepted_write_bytes.0, "history": self.history,
         })
@@ -1532,6 +1640,61 @@ mod tests {
         assert_eq!(rig.read(0x30, 2), 3);
         assert_eq!(rig.board.ram[0xe00..0x1000], sector);
         assert!(rig.board.lines.is_empty());
+    }
+
+    const READ_SECTORS: u32 = 0x123a_0037;
+
+    impl Rig {
+        /// Sets up a one-sector SDMA read of sector 5 to 0x4000_1000 and issues it.
+        fn read_sector(&mut self) -> u16 {
+            self.write(4, 2, 512).unwrap();
+            self.write(6, 2, 1).unwrap();
+            self.write(0, 4, DRAM_ALIAS + 0x1000).unwrap();
+            self.command(READ_SECTORS, 5)
+        }
+    }
+
+    #[test]
+    fn a_failed_read_moves_no_data_and_the_next_one_succeeds() {
+        for (failure, status, errors) in [(ReadFailure::DataCrc, 0x8000, 0x20), (ReadFailure::Silent, 0, 0)] {
+            let mut rig = Rig::selected();
+            rig.host.card.write_bytes(5 * SECTOR as u64, &[7; SECTOR]).unwrap();
+            rig.write(0x36, 2, 0xffff).unwrap();
+            rig.write(0x3a, 2, 0x17ff).unwrap();
+            rig.host.inject(vec![ReadFault { read: 2, failure }]);
+            assert_eq!(rig.read_sector(), 3);
+            rig.board.ram.fill(0);
+            rig.board.lines.clear();
+            assert_eq!(rig.read_sector(), status);
+            assert_eq!(rig.read(0x32, 2), errors);
+            assert_eq!(rig.board.lines.first(), (errors != 0).then_some(&(0, 78, true)));
+            assert!(rig.board.ram.iter().all(|byte| *byte == 0));
+            rig.write(0x32, 2, 0xffff).unwrap();
+            assert_eq!(rig.command(0x0cdb_0000, 0), 3);
+            assert_eq!(rig.read_sector(), 3);
+            assert_eq!(rig.board.ram[0x1000..0x1200], [7; SECTOR]);
+        }
+    }
+
+    #[test]
+    fn a_pulled_card_answers_no_later_command() {
+        let mut rig = Rig::selected();
+        rig.host.inject(vec!["1:pulled".parse().unwrap()]);
+        assert_eq!(rig.read_sector(), 0x8000);
+        rig.levels.set(DETECT, true);
+        for word in [0x0cdb_0000, 0x0d1a_0000, 0] {
+            assert_eq!(rig.read(0x32, 2), 1);
+            rig.write(0x32, 2, 0xffff).unwrap();
+            assert_eq!(rig.command(word, 0), 0x8000);
+        }
+        assert_eq!(rig.read(0x24, 4) & 1 << 16, 0);
+    }
+
+    #[test]
+    fn a_read_fault_needs_an_ordinal_and_a_known_failure() {
+        for text in ["", "3", "0:silent", "x:silent", "3:crc"] {
+            assert!(text.parse::<ReadFault>().is_err(), "{text}");
+        }
     }
 
     #[test]

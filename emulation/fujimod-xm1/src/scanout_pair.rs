@@ -863,6 +863,7 @@ impl Run<'_> {
             let chunked = (self.fetch_profile.is_some() || self.observer.stall_readout && !self.observer.guard.ranges.is_empty()) && left > FETCH_DRAIN_INSTRUCTIONS;
             let outcome = self.machine.run_until(if chunked { FETCH_DRAIN_INSTRUCTIONS } else { left }, until);
             self.machine.require_running()?;
+            self.machine.follow_pulled_card()?;
             if outcome == RunOutcome::Completed {
                 if chunked { self.drain(true)?; }
                 continue;
@@ -1083,6 +1084,12 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     require(machine.session.board.execution_policy() == fujimod_emulator_cpu::ExecutionPolicy::Exact
         && rate.numerator == INSTRUCTIONS_PER_TICK as u64 && rate.denominator == 1,
         "per-core accounting needs the exact policy at INSTRUCTIONS_PER_TICK instructions a tick")?;
+    // `XM1_SCANOUT_SD_FAULTS=READ:(data-crc|silent|pulled)[,...]` fails those CMD18 reads of the route, counted from reset.
+    if let Ok(spec) = std::env::var("XM1_SCANOUT_SD_FAULTS") {
+        let faults = spec.split(',').map(str::parse).collect::<Result<Vec<fujimod_xm1::sd_host::ReadFault>, _>>()?;
+        eprintln!("injected SD faults: {faults:?}");
+        machine.inject_read_faults(faults)?;
+    }
     let maps = run::memory_maps(&machine.document)?;
     let watched: Vec<u32> = std::env::var("XM1_SCANOUT_WATCH_STORE").ok().map(|value| value.split(',')
         .map(|pc| u32::from_str_radix(pc.trim_start_matches("0x"), 16)).collect::<Result<Vec<_>, _>>())
