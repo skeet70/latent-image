@@ -53,8 +53,8 @@ const SELECTION: u32 = 0x16d_4280;
 const STATISTICS: u32 = 0x5ffe_c1b4;
 const SUMS: u32 = 0x5ffe_d304;
 const BALANCE_STATE: u32 = 0x16e_f820;
-/// Halfwords of the settings the first step clears.
-const ZEROED: [u32; 22] = [0x7c, 0x90, 0x98, 0x9a, 0x9c, 0xac, 0xae, 0xb0, 0xb2, 0xb4, 0xb8, 0xc0, 0xd0, 0xd2, 0xd8, 0xdc, 0xe0, 0x110, 0x116, 0x118, 0x11a, 0x154];
+/// What the first step sets anew.
+const SETTINGS: (u32, u32) = (0x7c, 0x158);
 const AREAS: u32 = 0x5ffc_0140;
 const SELECTED_STATISTICS: u32 = 0x5ff1_0000;
 const HISTORIES: (u32, u32) = (0x146_0b46, 0x146_0da2);
@@ -253,10 +253,16 @@ const CALLS: u32 = 5;
 /// Configuration the measurement reads: change keys, limits, weights, and the owner's areas.
 const KEYS: [(u32, u32); 5] = [(0x6399, 0x639e), (0x6423, 0x6499), (0x6499, 0x6540), (0x7c62, 0x7c72), (0x4a07, 0x4a08)];
 
+/// 0 at `0x8e40` takes the white balance weights from the configuration, 1 from `COLOURS`.
+fn colours(guest: &Guest, dice: &mut Dice) -> Result<()> {
+    guest.bytes(BANK + 0x8e40, &[dice.below(2) as u8])?;
+    if dice.once_in(2) { guest.bytes(COLOURS, &(0..256).flat_map(|_| (100 + dice.below(500) as u16).to_le_bytes()).collect::<Vec<_>>())?; }
+    Ok(())
+}
+
 /// A stream's configuration, the owner's areas and their statistics.
 fn surroundings(guest: &Guest, images: &Images<'_>, dice: &mut Dice) -> Result<()> {
-    // 0 takes the white balance weights from the configuration, 1 from `COLOURS`.
-    guest.bytes(BANK + 0x8e40, &[dice.below(2) as u8])?;
+    colours(guest, dice)?;
     for (from, to) in KEYS { guest.bytes(BANK + from, &images.configuration[from as usize..to as usize])?; }
     if dice.once_in(2) {
         for (from, to) in KEYS { guest.bytes(BANK + from, &(from..to).map(|_| dice.below(40) as u8).collect::<Vec<_>>())?; }
@@ -353,8 +359,8 @@ fn balances(guest: &Guest, images: &Images<'_>, dice: &mut Dice, seed: u64, take
     let areas: Vec<u8> = (0..64).flat_map(|_| dice.around(middle, 250).to_le_bytes()).collect();
     guest.bytes(AREAS, &areas)?;
     guest.bytes(BANK + 0x8067, &[dice.below(2) as u8])?;
-    guest.bytes(BANK + 0x8e40, &[dice.below(2) as u8])?;
-    for at in ZEROED { guest.bytes(BALANCE_STATE + at, &dice.word().to_le_bytes()[..2])?; }
+    colours(guest, dice)?;
+    guest.bytes(BALANCE_STATE + SETTINGS.0, &(SETTINGS.0..SETTINGS.1).map(|_| dice.word() as u8).collect::<Vec<_>>())?;
     for step in [1, 2, 3, dice.below(6) as u8] {
         request[4] = step;
         guest.bytes(REQUEST, &request)?;
