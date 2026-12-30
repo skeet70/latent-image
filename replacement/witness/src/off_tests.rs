@@ -32,6 +32,7 @@ fn machine() -> Machine {
     machine.read_step = 3000;
     machine.put(TICK_CELL, 1000);
     machine.put(POWER_HOLD, 0x1234_0001);
+    machine.put(off::PARTS_DONE, off::ALL_PARTS);
     machine
 }
 
@@ -337,6 +338,24 @@ fn a_hung_switch_off_shows_how_far_it_came() {
         assert_eq!(machine.get(STATE + state::HOLD) & 1, !released as u32);
         assert_eq!(machine.devices.iter().any(|&(at, _)| at < 0xfff8_93c0), released, "stock released no pad before the hold");
     }
+}
+
+#[test]
+fn a_part_that_is_still_busy_holds_the_hang_limit_back() {
+    let form = &forms::k::FORM;
+    let mut machine = machine();
+    machine.put(off::SCREEN_STATE, off::SCREEN_SWITCHING_OFF);
+    for tick in 0..9000 {
+        machine.put(off::PARTS_DONE, if tick < 20 { off::ALL_PARTS } else { off::ALL_PARTS & !2 });
+        machine.advance_tick(false);
+        assert_eq!(off::tick(&mut machine, form), None);
+    }
+    machine.put(off::PARTS_DONE, off::ALL_PARTS);
+    let ticks = (1..3000).find(|_| {
+        machine.advance_tick(false);
+        off::tick(&mut machine, form) == Some(Cause::StillPowered)
+    });
+    assert_eq!(ticks, Some(1500));
 }
 
 #[test]

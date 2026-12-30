@@ -114,7 +114,8 @@ const fn pins(register: u32, mask: u32) -> u32 {
 
 /// Ticks before a camera that is still running blinks.
 const RELEASE_TICKS: u32 = 200;
-/// Ticks a switch-off may take before it counts as hung. The frame parks core 0, so one that is only slow must end first.
+/// Ticks a switch-off may take from its last part's report before it counts as hung. The frame parks core 0, so one that is
+/// only slow must end first.
 const HANG_TICKS: u32 = 1500;
 /// Ticks between two read-backs of the pads, a power of two.
 const READBACK_PERIOD: u32 = 16;
@@ -126,6 +127,10 @@ pub const COMMAND_B: u32 = 0x016f_8648;
 /// The user interface's current screen state (`0x639784`), and its value during stock's switch-off.
 pub const SCREEN_STATE: u32 = 0x0095_00ec;
 pub const SCREEN_SWITCHING_OFF: u32 = 0xd;
+/// The parts that have answered stock's switch-off, a bit each, stored by its reply handlers (`0xec2d90` and its siblings). The
+/// file task answers after the orders queued before.
+pub const PARTS_DONE: u32 = 0x015c_1e5c;
+pub const ALL_PARTS: u32 = 0x1ff;
 
 const fn port(number: u32) -> u32 {
     PADS + PORT_BYTES * number
@@ -406,8 +411,8 @@ fn expire_lens<B: Bus>(bus: &mut B, word: u32) {
 }
 
 /// Whether, with nothing armed and stock's switch-off begun, the camera still runs `RELEASE_TICKS` after the hold's release, or
-/// `HANG_TICKS` without one. A hold that never read 1 in this boot does not count as released. Until the path is claimed
-/// `DETAIL` keeps the tick that state began.
+/// `HANG_TICKS` after `ALL_PARTS` without one. A hold that never read 1 in this boot does not count as released. Until the path
+/// is claimed `DETAIL` keeps the tick that state began.
 #[inline(never)]
 #[cfg_attr(target_arch = "arm", link_section = ".text.xm1_off_ticks")]
 fn still_powered<B: Bus>(bus: &mut B, tick: u32, armed: bool) -> bool {
@@ -441,6 +446,10 @@ fn still_powered<B: Bus>(bus: &mut B, tick: u32, armed: bool) -> bool {
         return false;
     }
     if !released {
+        if bus.load32(PARTS_DONE) != ALL_PARTS {
+            bus.store32(STATE + state::DETAIL, tick.max(1));
+            return false;
+        }
         return tick.wrapping_sub(since) >= HANG_TICKS;
     }
     if tick.wrapping_sub(since) < RELEASE_TICKS {
