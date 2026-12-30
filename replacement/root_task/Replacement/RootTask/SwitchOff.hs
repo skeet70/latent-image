@@ -123,9 +123,7 @@ switchOffChanges linked boot = do
       pure to
 
 -- | The same for a parent with the idle stage (`IdlePark.hs`), whose report lists @rows@, each an address with its old and new
--- word. Those words go back to the old ones, and the stage's code comes back at `idleMoved`, behind the path: core 0's fault
--- entry goes there with nothing armed, the bounded waits' compare as before, and core 1's wait entry in place of its last
--- compare.
+-- word. The stage's code moves to `idleMoved` and runs where the path finds nothing armed.
 overIdleParkChanges :: (Run -> B.ByteString) -> [(Word32, Word32, Word32)] -> B.ByteString -> Either String ([(Word32, Word32)], [Change])
 overIdleParkChanges linked rows parent = do
   unless (B.length parent >= 0x1040000) (Left "the image is shorter than its witness")
@@ -173,12 +171,13 @@ overIdleParkChanges linked rows parent = do
             go from ((at, word) : rest) = B.take (fromIntegral at - from) (B.drop from parent) : bytes word : go (fromIntegral at + 4) rest
             bytes word = B.pack [fromIntegral (word `shiftR` shift) | shift <- [0, 8, 16, 24]]
 
--- | The idle stage's bank and the blocks of it that hold code, the outputs' list with its closing zero among them; the
--- distance to their place behind the fault path; and where that lies.
+-- | The idle stage's bank, its distance to the place behind the fault path, and that place.
 idleBank, moved, idleMoved :: Word32
 idleBank = 0xb28600
 moved = 0xd300
 idleMoved = idleBank + moved
+
+-- | The bank's code. The outputs' list ends with a zero, for which the report has no row.
 idleBlocks :: [(Word32, Word32)]
 idleBlocks = [(0xb28600, 0xb286d0), (0xb28780, 0xb287c0)]
 
