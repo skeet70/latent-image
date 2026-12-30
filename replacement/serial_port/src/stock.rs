@@ -1,5 +1,5 @@
 use crate::descriptor::{Port, Select};
-use crate::port::{address, DmaKind, DmaStatus, Error, Mode, Platform, Refused, Register, Table, Word};
+use crate::port::{address, DmaKind, DmaStatus, Error, Interrupts, Mode, Platform, Refused, Register, Table, Word};
 use core::ptr::{read_volatile, write_volatile};
 
 const FIRST_PORT_SEMAPHORE: u32 = 21;
@@ -10,6 +10,8 @@ extern "C" {
     static xm1_serial_table: Table;
     fn xm1_serial_enter_critical() -> u32;
     fn xm1_serial_leave_critical(saved: u32);
+    fn xm1_serial_mask() -> u32;
+    fn xm1_serial_unmask(saved: u32);
     fn xm1_serial_wait(semaphore: u32, timeout: i32) -> i32;
     fn xm1_serial_signal(semaphore: u32) -> i32;
     fn xm1_serial_spin(microseconds: u32);
@@ -24,6 +26,8 @@ fn table() -> &'static Table { unsafe { &*(&raw const xm1_serial_table) } }
 
 struct Camera;
 impl Platform for Camera {
+    fn mask(&mut self) -> Interrupts { Interrupts(unsafe { xm1_serial_mask() }) }
+    fn unmask(&mut self, saved: Interrupts) { unsafe { xm1_serial_unmask(saved.0) } }
     fn read(&mut self, port: Port, register: Register) -> u32 { unsafe { read_volatile(address(port, register) as *const u32) } }
     fn write(&mut self, port: Port, register: Register, value: u32) { unsafe { write_volatile(address(port, register) as *mut u32, value) } }
     fn drive(&mut self, select: Select, high: bool) {

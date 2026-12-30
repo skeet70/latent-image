@@ -12,6 +12,8 @@ const USAGE: &str = "serial-replay IMAGE4 LINK_ELF|- RECORDING_DIR FROM_CHECKPOI
 
 const IMAGE4: u32 = 0x61c400;
 const UNIT: [(u32, u32); 2] = [(0x64a65c, 0x64c61c), (0x64d1f0, 0x64d430)];
+/// Functions no stock code refers to, which the image fills.
+const DEAD: [(u32, u32); 2] = [(0x64a614, 0x64a65c), (0x64d430, 0x64dc00)];
 const UNDEFINED: u32 = 0xe7f0def0;
 const RETURN: u32 = 0xe12fff1e;
 const NOP: u32 = 0xe320f000;
@@ -19,6 +21,8 @@ const RAM_BYTES: usize = 0x1000000;
 const ALIAS: u32 = 0x40000000;
 /// The port table and the drivers' handle counter behind it.
 const STATE: (u32, usize) = (0x409c2644, 0x1c4);
+/// Ours alone: each port's longest wait, as words of `STATE`.
+const LONGEST_WAITS: std::ops::Range<usize> = 0x14..0x18;
 const PORTS: u32 = 0xfff84000;
 const LATCHES: u32 = 0xfff89000;
 const SPI1: (u32, u32) = (0xfff84040, 0xfff84080);
@@ -89,7 +93,7 @@ impl Step {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 struct Access { address: u32, write: bool, value: u32 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-enum Effect { Device(Access), Service { entry: u32, arguments: [u32; 2] } }
+enum Effect { Device(Access), Service { entry: u32, arguments: [u32; 2] }, Mask, Unmask }
 
 enum Registers { Recorded(std::vec::IntoIter<Access>), Noise(u64) }
 
@@ -180,10 +184,12 @@ fn step(cpu: &dyn Cpu, state: &mut State, pc: u32) -> Result<()> {
     if pc == MASK {
         if std::mem::replace(&mut state.masked, true) { return Err("IRQ masked twice".into()); }
         state.masks += 1;
+        state.effects.push(Effect::Mask);
         return set(cpu, arm::CORE[0], MASK_TOKEN);
     }
     if pc == UNMASK {
         if !std::mem::replace(&mut state.masked, false) || get(cpu, arm::CORE[0])? != MASK_TOKEN { return Err("IRQ restored without its mask".into()); }
+        state.effects.push(Effect::Unmask);
         return Ok(());
     }
     if let Some((entry, count, answer)) = SERVICES.iter().find(|(entry, _, _)| *entry == pc).copied() {
@@ -207,7 +213,7 @@ fn step(cpu: &dyn Cpu, state: &mut State, pc: u32) -> Result<()> {
 struct Mutation { address: u32, word: u32 }
 struct Images<'a> { stock: &'a [u8], link: Option<&'a [(u32, Vec<u8>)]> }
 
-struct Seen { result: u32, output: Vec<u32>, state: Vec<u32>, effects: Vec<Effect>, instructions: usize, masks: usize, stack: u32 }
+struct Seen { result: u32, output: Vec<u32>, state: Vec<u32>, longest_waits: Vec<u32>, effects: Vec<Effect>, instructions: usize, masks: usize, stack: u32 }
 
 impl Guest {
     /// Stock's driver where the images hold no link.
@@ -219,7 +225,7 @@ impl Guest {
         cpu.map_zeroed(u64::from(END), 0x30000, 7)?;
         cpu.write_memory(u64::from(IMAGE4), images.stock)?;
         if let Some(sections) = images.link {
-            for (start, end) in UNIT { put(&*cpu, start, &vec![UNDEFINED; ((end - start) / 4) as usize])?; }
+            for (start, end) in UNIT.into_iter().chain(DEAD) { put(&*cpu, start, &vec![UNDEFINED; ((end - start) / 4) as usize])?; }
             for (address, bytes) in sections { cpu.write_memory(u64::from(*address), bytes)?; }
         }
         if let Some(Mutation { address, word }) = mutation { put(&*cpu, address, &[word])?; }
@@ -271,8 +277,11 @@ impl Guest {
             if let Some(row) = rows.next() { return Err(format!("returns before the recorded {row:x?}")); }
         }
         let output = words(cpu, OUTPUT, 32)?;
+        let mut table = words(cpu, STATE.0, STATE.1)?;
+        let longest_waits = table[LONGEST_WAITS].to_vec();
+        table[LONGEST_WAITS].fill(0);
         if step.kind == Kind::Open && output[0] != 0x5a5a5a5a { self.handles.push(output[0]); }
-        Ok(Seen { result: get(cpu, arm::CORE[0])?, output, state: words(cpu, STATE.0, STATE.1)?, effects: std::mem::take(&mut state.effects),
+        Ok(Seen { result: get(cpu, arm::CORE[0])?, output, state: table, longest_waits, effects: std::mem::take(&mut state.effects),
             instructions: state.instructions, masks: state.masks, stack: STACK - state.lowest.min(STACK) })
     }
 }
@@ -306,6 +315,22 @@ fn difference(step: Step, stock: &Seen, owned: &Seen, allowed: &mut Allowed) -> 
         allowed.acknowledgements += 1;
     }
     None
+}
+
+/// The words one device was sent and gave back, in order.
+#[derive(Default, PartialEq, Serialize)]
+struct Stream { sent: Vec<u32>, received: Vec<u32> }
+/// By descriptor number.
+type Streams = BTreeMap<u32, Stream>;
+fn record(streams: &mut Streams, device: u32, seen: &Seen) {
+    let stream = streams.entry(device).or_default();
+    for effect in &seen.effects {
+        match effect {
+            Effect::Device(Access { address, write: true, value }) if address & 0xfffff03f == PORTS + 0x1c => stream.sent.push(*value),
+            Effect::Device(Access { address, write: false, value }) if address & 0xfffff03f == PORTS + 0x18 => stream.received.push(*value),
+            _ => {}
+        }
+    }
 }
 
 #[derive(Default, Serialize)]
@@ -401,10 +426,10 @@ enum Role { Stock, Owned }
 struct Failure { suite: Suite, index: usize, step: Step, role: Role, what: String }
 #[derive(Default, Serialize)]
 struct Report { image4: String, link: Option<String>, recording: String, transfers: usize, recorded_calls: usize, recorded_accesses: usize, cases: usize,
-    failures: Vec<Failure>, allowed: Allowed, stock: Costs, owned: Costs, faults: usize, missed: Vec<Mutation>, passed: bool }
+    failures: Vec<Failure>, allowed: Allowed, stock: Costs, owned: Costs, longest_waits: Vec<u32>, stock_streams: Streams, owned_streams: Streams, faults: usize, missed: Vec<Mutation>, passed: bool }
 
 /// The stock role alone answers to the recording where there is no link.
-fn both(guests: &mut (Guest, Option<Guest>), report: &mut Report, suite: Suite, index: usize, step: Step, registers: &dyn Fn() -> Registers, stack: u32) -> bool {
+fn both(guests: &mut (Guest, Option<Guest>), report: &mut Report, suite: Suite, index: usize, step: Step, registers: &dyn Fn() -> Registers, stack: u32, device: Option<u32>) -> bool {
     let known = report.failures.len();
     let mut failed = |role, what: String| report.failures.push(Failure { suite, index, step, role, what });
     let stock = guests.0.call(step, registers(), stack);
@@ -415,10 +440,17 @@ fn both(guests: &mut (Guest, Option<Guest>), report: &mut Report, suite: Suite, 
         (Ok(stock), Some(Ok(owned))) => {
             if let Some(what) = difference(step, stock, owned, &mut report.allowed) { failed(Role::Owned, what.into()); }
             report.owned.entry(step.kind).or_default().add(owned);
+            if let Some(device) = device {
+                record(&mut report.owned_streams, device, owned);
+                report.longest_waits.clone_from(&owned.longest_waits);
+            }
         }
         (Ok(_), None) => {}
     }
-    if let Ok(stock) = &stock { report.stock.entry(step.kind).or_default().add(stock); }
+    if let Ok(stock) = &stock {
+        report.stock.entry(step.kind).or_default().add(stock);
+        if let Some(device) = device { record(&mut report.stock_streams, device, stock); }
+    }
     report.failures.len() == known
 }
 
@@ -426,10 +458,12 @@ fn both(guests: &mut (Guest, Option<Guest>), report: &mut Report, suite: Suite, 
 fn replay(guests: &mut (Guest, Option<Guest>), report: &mut Report, calls: &[Recorded]) -> Result<bool> {
     guests.0.reset()?;
     if let Some(owned) = &mut guests.1 { owned.reset()?; }
+    let mut device = 0;
     for (index, Recorded { step, rows }) in calls.iter().enumerate() {
+        if step.kind == Kind::Open { device = step.argument; }
         // Stock's stack word is whatever makes its recorded acknowledgement.
         let stack = if step.kind == Kind::Send { rows.iter().find(|row| row.write).map_or(0, |row| row.value & 0xffff) } else { 0 };
-        if !both(guests, report, Suite::Recording, index, *step, &|| Registers::Recorded(rows.clone().into_iter()), stack) { return Ok(false); }
+        if !both(guests, report, Suite::Recording, index, *step, &|| Registers::Recorded(rows.clone().into_iter()), stack, Some(device)) { return Ok(false); }
     }
     Ok(true)
 }
@@ -441,7 +475,7 @@ fn cases(guests: &mut (Guest, Option<Guest>), report: &mut Report) -> Result<boo
             for (index, step) in steps.iter().enumerate() {
                 let noise = (seed << 32 | (scenario * 64 + index) as u64).wrapping_mul(0x9e3779b97f4a7c15) | 1;
                 report.cases += 1;
-                if !both(guests, report, Suite::Cases, scenario * 64 + index, *step, &|| Registers::Noise(noise), NOISE_STACK) { return Ok(false); }
+                if !both(guests, report, Suite::Cases, scenario * 64 + index, *step, &|| Registers::Noise(noise), NOISE_STACK, None) { return Ok(false); }
             }
         }
     }

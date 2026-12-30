@@ -1,5 +1,5 @@
 use crate::descriptor::{Port, Select};
-use crate::port::{DmaKind, DmaStatus, Error, Mode, Platform, Refused, Register, Table, Word};
+use crate::port::{DmaKind, DmaStatus, Error, Interrupts, Mode, Platform, Refused, Register, Table, Word};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A word on the wire: the chip selects that were low, control, clock and the word.
@@ -18,6 +18,8 @@ struct Bench {
     busy_reads: u32,
 }
 impl Platform for Bench {
+    fn mask(&mut self) -> Interrupts { Interrupts(0) }
+    fn unmask(&mut self, _: Interrupts) {}
     fn read(&mut self, port: Port, register: Register) -> u32 {
         let value = self.registers.get(&(port.index(), register as u32)).copied().unwrap_or(0);
         if register == Register::Control && self.busy_reads > 0 {

@@ -5,6 +5,8 @@ ENTRY(xm1_serial_open)
 xm1_serial_table = 0x409c2644;
 xm1_serial_enter_critical = 0x7235d8;
 xm1_serial_leave_critical = 0x7236b0;
+xm1_serial_mask = 0x42574;
+xm1_serial_unmask = 0x4257c;
 xm1_serial_wait = 0x724b68;
 xm1_serial_signal = 0x724c00;
 xm1_serial_spin = 0x723ffc;

@@ -46,8 +46,18 @@ const LCD: Select = Select { bank: 11, bit: 3 };
 const FLASH: Select = Select { bank: 11, bit: 2 };
 const POWER: Select = Select { bank: 12, bit: 3 };
 
+/// The one port whose devices use DMA.
+pub(crate) const DMA_PORT: Port = Port::Two;
+const _: () = {
+    let mut number = 0;
+    while number < DESCRIPTORS.len() {
+        if let Some(descriptor) = &DESCRIPTORS[number] { assert!(!descriptor.dma || descriptor.port as u8 == DMA_PORT as u8); }
+        number += 1;
+    }
+};
+
 /// Stock's table at `0x7c884c`, by the number callers open. `None` where the row names port 4, which does not exist.
-pub(crate) static DESCRIPTORS: [Option<Descriptor>; 14] = [
+pub(crate) const DESCRIPTORS: [Option<Descriptor>; 14] = [
     Some(Descriptor { select: Some(POWER), clock_flags: true, ..row(Port::One, Width::Halfword, 2) }),
     Some(Descriptor { select: Some(LCD), ..row(Port::One, Width::Halfword, 3) }),
     None,
