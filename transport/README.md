@@ -50,7 +50,7 @@ A run refuses unless exactly one connected device is `04cb:ff80` and carries the
 
 `arm-auto-act --wait-for-device` is the exception to the zero-device refusal: it can start before camera power-on, prints a waiting message, lists at 50 ms spacing for at most 120 s and proceeds without a prompt when one supported device appears. Only no eligible device continues the wait. Multiple eligible devices, unsupported profiles, inventory overflow and initialization/list/open/claim failures stop without retry. No service transfer is sent during the empty-device wait. Without the flag the original immediate selection applies.
 
-`read-owned` selects another device: exactly one with vendor `04cb` and product `ff80` release `5a01` or product `02b6` release `5a02`, the owned firmware's. Stock has other release numbers. The other operations treat the owned firmware's devices as ineligible, by the same release numbers, in the listing and again after opening.
+`read-owned` selects another device: exactly one with vendor `04cb` and product `ff80` release `5a01` or product `02b6` release `5a02`, the owned firmware's. Stock has other release numbers. The other operations treat the owned firmware's devices as ineligible, by the same release numbers, in the listing and again after opening. An owned `ff80` device attached at the same time still makes a stock operation refuse.
 
 ## Operations and their bytes
 

@@ -74,7 +74,7 @@ run root name device watch = do
   paused <- newIORef []
   let call label = modifyIORef' called (++[label]) >> pure 0
       ids index slot = let (vendor,product',release) = bodyDevices device !! index in [vendor,product',release] !! slot
-      read' request value index buffer size _ countPtr = do
+      read' request value index buffer size ms countPtr = do
         let request' = (request,fromIntegral value,fromIntegral index,fromIntegral size)
             asked = fromIntegral size :: Int
             address = fromIntegral index * 0x10000 + fromIntegral value :: Int
@@ -82,6 +82,7 @@ run root name device watch = do
         earlier <- length . filter (\(kind,_,_,_) -> kind == 0x4d) <$> readIORef sent
         identities <- length . filter (\(kind,_,_,_) -> kind == 0x49) <$> readIORef sent
         modifyIORef' sent (++[request'])
+        check (name++": the read has a time limit") (ms >= 1 && ms <= 5000)
         outgoing <- readFile (out </> "outgoing.v1")
         check (name++": "++show request'++" is durable before it goes out")
           (show (P.ControlRead (fromIntegral request) (fromIntegral value) (fromIntegral index) asked) `isInfixOf` last (lines outgoing))

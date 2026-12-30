@@ -167,6 +167,20 @@ fn a_read_asks_the_device_itself() {
 }
 
 #[test]
+fn no_read_follows_one_that_was_not_given_back() {
+    let read = || {
+        let (mut bytes, mut count) = ([0; 32], 0);
+        // SAFETY: the buffer has the size given and the count is writable.
+        unsafe { fuji_usb_read(0x49, 0, 0, bytes.as_mut_ptr(), 32, 1000, &mut count) }
+    };
+    assert_eq!(read(), refusal::TRANSFER);
+    session().unreaped = true;
+    let status = read();
+    session().unreaped = false;
+    assert_eq!(status, refusal::UNREAPED);
+}
+
+#[test]
 fn a_short_read_reports_the_bytes_that_came() {
     let mut bytes = [0; 4];
     assert_eq!(finish_read(&[1, 2], &mut bytes), (0, 2));
