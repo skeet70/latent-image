@@ -26,6 +26,15 @@ pub enum Answer {
     Unreadable,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u32)]
+pub enum NextName {
+    Free = 1,
+    NoneLeft = 2,
+    /// The card did not answer, or [`LONGEST_RUN`] names in a row are taken.
+    Unknown = 3,
+}
+
 pub trait Card {
     /// Whether the next name carries the counting prefix. Asking for such a name uses it up.
     fn counting_prefix(&self) -> bool;
@@ -35,19 +44,21 @@ pub trait Card {
     fn number_taken(&mut self, path: &Path);
 }
 
-pub fn settle(card: &mut impl Card) {
+pub fn settle(card: &mut impl Card) -> NextName {
     if card.counting_prefix() {
-        return;
+        return NextName::Free;
     }
     for _ in 0..LONGEST_RUN {
         let mut path = [0; PATH_BYTES];
         if card.next_name(&mut path).is_none() {
-            return;
+            return NextName::NoneLeft;
         }
         [path[STEM_END], path[STEM_END + 1], path[STEM_END + 2], path[STEM_END + 3]] = *b".JPG";
-        if card.ask(&path) != Answer::Taken {
-            return;
+        match card.ask(&path) {
+            Answer::Free => return NextName::Free,
+            Answer::Unreadable => return NextName::Unknown,
+            Answer::Taken => card.number_taken(&path),
         }
-        card.number_taken(&path);
     }
+    NextName::Unknown
 }

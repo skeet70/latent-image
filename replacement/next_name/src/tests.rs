@@ -33,26 +33,31 @@ impl Card for Fake {
     }
 }
 
-fn settled(card: Fake) -> u32 {
+fn settled(card: Fake) -> (NextName, u32) {
     let mut card = card;
-    settle(&mut card);
-    card.next
+    (settle(&mut card), card.next)
 }
 
 #[test]
 fn the_next_name_is_the_first_free_one() {
     let card = |next, taken: &[u32]| Fake { next, taken: taken.to_vec(), unreadable: false, counting: false };
-    assert_eq!(settled(card(9010, &[])), 9010);
-    assert_eq!(settled(card(9010, &[9010, 9011, 9013])), 9012);
-    assert_eq!(settled(card(9998, &[9998, 9999])), 10000);
+    assert_eq!(settled(card(9010, &[])), (NextName::Free, 9010));
+    assert_eq!(settled(card(9010, &[9010, 9011, 9013])), (NextName::Free, 9012));
+    assert_eq!(settled(card(9998, &[9998, 9999])), (NextName::NoneLeft, 10000));
+}
+
+#[test]
+fn a_long_run_of_taken_names_gives_no_answer() {
+    let taken = (9010..9310).collect();
+    assert_eq!(settled(Fake { next: 9010, taken, unreadable: false, counting: false }).0, NextName::Unknown);
 }
 
 #[test]
 fn a_folder_that_cannot_be_read_moves_no_number() {
-    assert_eq!(settled(Fake { next: 9010, taken: vec![9010], unreadable: true, counting: false }), 9010);
+    assert_eq!(settled(Fake { next: 9010, taken: vec![9010], unreadable: true, counting: false }), (NextName::Unknown, 9010));
 }
 
 #[test]
 fn a_counting_name_is_left_alone() {
-    assert_eq!(settled(Fake { next: 9010, taken: vec![9010], unreadable: false, counting: true }), 9010);
+    assert_eq!(settled(Fake { next: 9010, taken: vec![9010], unreadable: false, counting: true }), (NextName::Free, 9010));
 }
