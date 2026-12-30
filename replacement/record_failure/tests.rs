@@ -13,6 +13,8 @@ struct Camera {
     peer_fault: Option<u64>,
     link: Link,
     off: Vec<(u64, u64)>,
+    /// The tick timer's prescale and reload, 30,000 counts of 3 MHz, in place of the boot records'.
+    ticking: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -36,6 +38,7 @@ impl Camera {
             peer_fault: None,
             link: Link::Answers,
             off: vec![],
+            ticking: false,
         }
     }
 
@@ -74,7 +77,10 @@ impl Registers for Camera {
             std::panic::resume_unwind(Box::new(Abandoned));
         }
         match address {
+            0xfff9_1000 if self.ticking => (self.tick * 16 % 30_000) as u32,
             0xfff9_1000 => self.tick as u32,
+            0xfff9_1004 => if self.ticking { 30_000 } else { 0xffff_ffff },
+            0xfff9_1008 => if self.ticking { 0x23 } else { 0x63 },
             0x4002_0004 => match self.peer_done {
                 Some(done) if self.tick >= done => 0,
                 _ => 0x22b,
@@ -120,6 +126,16 @@ fn each_failure_repeats_its_own_blink_count() {
         let groups = Camera::new().blink_groups(failure);
         assert!(groups.len() >= 5, "{failure:?} {groups:?}");
         assert!(groups[..groups.len() - 1].iter().all(|group| *group == count), "{failure:?} {groups:?}");
+    }
+}
+
+#[test]
+fn every_blink_can_be_read_whichever_way_the_timer_runs() {
+    for ticking in [false, true] {
+        let mut camera = Camera { ticking, ..Camera::new() };
+        camera.blink_groups(Failure::FirstTaskMissing);
+        let lengths: Vec<u64> = camera.lamp.windows(2).filter(|pair| pair[0].1).map(|pair| (pair[1].0 - pair[0].0) / TICKS_PER_MS).collect();
+        assert!(lengths.len() > 30 && lengths.iter().all(|length| (240..262).contains(length)), "{ticking} {lengths:?}");
     }
 }
 
