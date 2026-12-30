@@ -90,8 +90,9 @@ spec images label row =
           ++ [ region | not stock, region <-
                  [ mkRegion (RegionId "body") (ga 0xb27800) (B.length (body images)) ReadExecute (body images)
                  , mkRegion (RegionId "ticks") (ga 0xb26800) (B.length (ticks images)) ReadExecute (ticks images)
-                 , mkRegion (RegionId "log") (ga 0x40b20dc0) 0x200 ReadWrite (B.replicate 0x200 0)
+                 , mkRegion (RegionId "log") (ga 0x40b20cc0) 0x200 ReadWrite (B.replicate 0x200 0)
                  , mkRegion (RegionId "motor-commands") (ga 0x016f8648) 8 ReadOnly (le [0, 0])
+                 , mkRegion (RegionId "parts-done") (ga 0x015c1e5c) 4 ReadOnly (le [0x1ff])
                  , mkRegion (RegionId "backup-calls") (ga 0x40adc004) 4 ReadOnly (le [4])
                  , mkRegion (RegionId "screen-state") (ga 0x009500ec) 4 ReadOnly (le [if rowEntry row == Released then 0xd else 0])
                  , mkRegion (RegionId "guard-refusal") (ga 0x40b20bfc) 4 ReadOnly (le [0])
