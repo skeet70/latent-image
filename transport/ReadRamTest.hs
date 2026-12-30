@@ -197,7 +197,7 @@ runCaseDelayed delay ledger body watch dir = do
         due <- (&&) <$> ((delay == SlowJournal &&) . not <$> readIORef delayed) <*> ramSeen
         when due $ do
           entries <- journalLines
-          when ("\"reply-before-deadline-check\"" `isInfixOf` last entries || "\"stage-complete\"" `isInfixOf` last entries) pass
+          when (any (`isInfixOf` last entries) ["\"native-outcome\"","\"reply-before-deadline-check\"","\"stage-complete\""]) pass
         readIORef clockRef
       clock = TimedClock readClock (\ms -> do
         modifyIORef' events (++[Paused ms])
@@ -290,6 +290,9 @@ main = do
   check "every transfer waits for the journal of the one before" (runDurable slowJournal)
   slowTransfer <- runCaseDelayed SlowTransfer ledger fake happyWatch (root </> "slow-transfer")
   expectStop "a 6 s transfer" slowTransfer "deadline exceeded" 1
+  slowEntries <- lines <$> readFile' (root </> "slow-transfer" </> "journal.v1")
+  check "a 6 s transfer: its reply is in the journal"
+    (length (filter ("\"reply-before-deadline-check\"" `isInfixOf`) slowEntries) == length (packets slowTransfer))
   let ramExchange address size =
         [ control 0xd0 0x24 sid, P.BulkOut 2 (ramFrame address size), control 0xd1 (0x24+size) sid, P.BulkIn 0x81 (0x24+size) ]
   check "the happy session's transfers are exactly C0, identity, window 0, three reads, C4"
