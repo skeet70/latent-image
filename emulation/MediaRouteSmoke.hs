@@ -121,6 +121,7 @@ data Options = Options
   , optAfterTerminal :: Int
   , optSetDial :: Bool
   , optMenuFirst :: Bool
+  , optQuickMenu :: Bool
   }
 
 usage :: String
@@ -136,7 +137,7 @@ usage = unlines
   , "  (requires --native-sd-gate; --cold-file-service-tail checks every journal-build entry but mediamsg routing)"
   , "  [--capture-continuation-observation | --capture-second-filter-observation | --capture-second-filter-save-observation]"
   , "  (capture observation requires --route s1-s2 --windows 1)"
-  , "  [--play-plan kd1|kd2|rt1|app1a|app1b] [--browse KEY,KEY...] [--no-read] [--no-plug] [--to-terminal] [--after-terminal SECONDS] [--tick-records] (keys after the photo, then the USB read, then the witness's test terminal; tick-records.json holds the trigger and reply words at each kernel tick)"
+  , "  [--play-plan kd1|kd2|rt1|app1a|app1b|root1] [--menu-first] [--quick-menu] [--browse KEY,KEY...] [--no-read] [--no-plug] [--to-terminal] [--after-terminal SECONDS] [--tick-records] (keys after the photo, then the USB read, then the witness's test terminal; tick-records.json holds the trigger and reply words at each kernel tick)"
   , "  [--composed-elf ELF --composed-publications JSON] (requires capture observation or --native-sd-gate)"
   , "A native gate with \"cable\": \"out\" boots without the cable; the route plugs it in after the keys unless --no-plug, which also skips the read."
   , "Without --checkpoints the bridge uses private-data/emulator-checkpoints/xm1-ram-push-fujimod."
@@ -148,7 +149,7 @@ parseOptions = go Nothing Nothing Nothing Nothing defaults
   where
     defaults = Options "" (Digest "") "private-data/scratch/issue117-camera-fixture/DSCF3095-DCIM.img"
       "private-data/firmware/x-m1-1.50/FWUP0002.DAT" "private-data/analysis/x-m1-1.50/stored-f7/emulation/inputs/f7-1.nand"
-      "private-data/analysis/x-m1-1.50/bootrom/bootrom-0x80000000-4000.bin" "" PlayRoute Nothing 12 False Nothing Nothing Nothing NoCaptureObservation Nothing Nothing Nothing Nothing Nothing Nothing Rt1 [] False True False True 0 True False
+      "private-data/analysis/x-m1-1.50/bootrom/bootrom-0x80000000-4000.bin" "" PlayRoute Nothing 12 False Nothing Nothing Nothing NoCaptureObservation Nothing Nothing Nothing Nothing Nothing Nothing Rt1 [] False True False True 0 True False False
     hex v = length v == 64 && all (`elem` ("0123456789abcdef" :: String)) v
     go (Just sdk) (Just sha) (Just output) (Just route) o []
       | captureObservationEnabled (optCaptureObservation o) && (route /= ShutterSequenceRoute || optWindows o /= 1) =
@@ -214,6 +215,7 @@ parseOptions = go Nothing Nothing Nothing Nothing defaults
       | [(seconds, "")] <- reads v, seconds >= 0 = go s h out r o { optAfterTerminal = seconds } rest
     go s h out r o ("--no-dial" : rest) = go s h out r o { optSetDial = False } rest
     go s h out r o ("--menu-first" : rest) = go s h out r o { optMenuFirst = True } rest
+    go s h out r o ("--quick-menu" : rest) = go s h out r o { optQuickMenu = True } rest
     go s h out r o ("--to-terminal" : rest) = go s h out r o { optToTerminal = True } rest
     go s h out r o ("--boot-rom" : v : rest) = go s h out r o { optBootRom = v } rest
     go s h out r o ("--run-document" : v : rest) = go s h out r o { optRunDocument = Just (RunDocumentPath v) } rest
@@ -2202,14 +2204,28 @@ runRoute options gate owned fileService telemetry ownedPreparation ownedWitness 
   wake "wake-ready"
   setDial "mode-dial"
   wake "wake-dial"
+  hitsRead <- newIORef 0
+  let foldBeforePress label = do
+        (next, hits) <- readIORef hitsRead >>= traceHits bridge observed
+        writeIORef hitsRead next
+        foldHits observed BeforePress hits >>= note journal label
+      -- A bridge reply holds at most 1 MiB, less than the hits of the start and these keys together.
+      beforePlay name label = do
+        foldBeforePress ("trace-before-" <> label)
+        key bridge name >>= note journal ("before-play-" <> label) . Object
   when (optMenuFirst options) $ do
-    forM_ ["menu", "down", "back"] $ \name -> key bridge name >>= note journal ("before-play-" <> name) . Object
+    forM_ ["menu", "down", "back"] $ \name -> beforePlay name name
     wake "wake-menu"
+  when (optQuickMenu options) $ do
+    forM_ [("q", "quick-menu"), ("back", "quick-back")] $ \(name, label) -> do
+      beforePlay name label
+      capture bridge label >>= note journal ("capture-" <> label) . shotValue
+    wake "wake-quick-menu"
   prePressA <- capture bridge "pre-press-a"
   note journal "capture-pre-press-a" (shotValue prePressA)
   setDial "mode-dial-before-press"
-  (startHits, preHits) <- traceHits bridge observed 0
-  foldHits observed BeforePress preHits >>= note journal "trace-before-press"
+  foldBeforePress "trace-before-press"
+  startHits <- readIORef hitsRead
   writeIORef (obsHitIndex observed) (Just startHits)
   (sdFields0, sd0) <- mediaState bridge
   writeIORef (obsSdBefore observed) (Just sd0)
