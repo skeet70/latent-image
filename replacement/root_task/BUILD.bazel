@@ -136,6 +136,7 @@ haskell_binary(
         ":held-loops",
         ":in-place",
         ":helper-check",
+        ":idle-park",
         ":lamp-frames",
         ":nand-guards",
         ":operation-log",
@@ -507,6 +508,14 @@ haskell_library(
     src_strip_prefix = ".",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [":nand-guards", "//host:base", "//host:bytestring", "//host:containers"],
+)
+
+haskell_library(
+    name = "idle-park",
+    srcs = ["Replacement/RootTask/IdlePark.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":nand-guards", "//host:base", "//host:bytestring"],
 )
 
 haskell_library(

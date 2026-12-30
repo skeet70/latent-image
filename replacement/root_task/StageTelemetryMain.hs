@@ -37,6 +37,7 @@ import qualified Replacement.Record5Staging as Record5
 import qualified Replacement.RootTask.App1Controls as App1
 import qualified Replacement.RootTask.Artifact as Root
 import qualified Replacement.RootTask.HeldLoops as Loops
+import qualified Replacement.RootTask.IdlePark as IdlePark
 import qualified Replacement.RootTask.InPlace as InPlace
 import qualified Replacement.RootTask.HelperCheck as Check
 import qualified Replacement.RootTask.LampFrames as Lamp
@@ -3388,6 +3389,27 @@ stageColdSwitchOff bootPath sysPath prefix idlePath = do
     , "linked" .= [object ["run" .= SwitchOff.runName part, "start" .= SwitchOff.runStart part, "bytes" .= B.length code, "sha256" .= sha code] | (part, code) <- runs] ]
     changes bootPath sysPath bootPath
 
+-- | The last stage of a camera image: outputs idle before core 0 parks. The twin is the parent.
+stageColdIdlePark :: FilePath -> FilePath -> FilePath -> Maybe FilePath -> IO ()
+stageColdIdlePark bootPath sysPath linkedPath core1Path = do
+  linked <- H.readRegular 0x200 linkedPath
+  core1 <- traverse (H.readRegular 0x40) core1Path
+  parent <- sha <$> H.readRegular 0x2000000 bootPath
+  name <- checked (maybe (Left "the parent is not one of the frozen images this stage takes") Right (lookup parent [(digest, title) | (title, digest) <- IdlePark.parents]))
+  stageColdChanges "cold-idle-park-sd.json" TwinKeepsParent
+    ["parent" .= name, "linked_sha256" .= sha linked, "linked_bytes" .= B.length linked, "core1_linked_sha256" .= fmap sha core1]
+    (IdlePark.idleParkChanges linked core1) bootPath sysPath bootPath
+
+-- | Fails unless the image holds the last stage as the staged image does.
+checkIdlePark :: FilePath -> FilePath -> IO ()
+checkIdlePark stagedPath imagePath = do
+  staged <- H.readRegular 0x2000000 stagedPath
+  image <- H.readRegular 0x2000000 imagePath
+  changed <- checked (IdlePark.idleParkChanged staged image)
+  let row (at, old, new) = "0x" ++ showHex at ": 0x" ++ showHex old " became 0x" ++ showHex new ""
+  H.ensure (null changed) ("the idle stage is changed at " ++ show (length changed) ++ " words\n" ++ unlines (map row (take 40 changed)))
+  putStrLn ("the idle stage of " ++ sha staged ++ " is intact in " ++ sha image)
+
 -- | Replaces a checked image's witness by a later link, each given by the prefixes of `witness-check-runs` and
 -- `witness-spin-runs`.
 stageColdWitnessUpdate :: (FilePath, FilePath) -> (FilePath, FilePath) -> FilePath -> FilePath -> FilePath -> IO ()
@@ -3754,6 +3776,15 @@ main = getArgs >>= \args -> case args of
   ["cold-switch-off-terminal", parentBoot, parentSys] -> stageChangesControl "cold-switch-off-terminal-sd.json" SwitchOff.armedTerminalChanges parentBoot parentSys
   ["cold-switch-off", parentBoot, parentSys, prefix] -> stageColdSwitchOff parentBoot parentSys prefix Nothing
   ["cold-switch-off", parentBoot, parentSys, prefix, idle] -> stageColdSwitchOff parentBoot parentSys prefix (Just idle)
+  ["cold-idle-park", parentBoot, parentSys, stores] -> stageColdIdlePark parentBoot parentSys stores Nothing
+  ["cold-idle-park", parentBoot, parentSys, stores, core1] -> stageColdIdlePark parentBoot parentSys stores (Just core1)
+  ["idle-park-check", stagedBoot, boot] -> checkIdlePark stagedBoot boot
+  ["cold-idle-park-control", "motor-held-domain-b", parentBoot, parentSys] -> stageChangesControl "cold-idle-park-control-sd.json" (IdlePark.controlChanges IdlePark.MotorHeldDomainB) parentBoot parentSys
+  ["cold-idle-park-control", "motor-fault", parentBoot, parentSys] -> stageChangesControl "cold-idle-park-control-sd.json" (IdlePark.controlChanges IdlePark.MotorFault) parentBoot parentSys
+  ["cold-idle-park-control", "drive-fault", parentBoot, parentSys] -> stageChangesControl "cold-idle-park-control-sd.json" (IdlePark.controlChanges IdlePark.DriveFault) parentBoot parentSys
+  ["cold-idle-park-control", "first-store-fault", parentBoot, parentSys] -> stageChangesControl "cold-idle-park-control-sd.json" (IdlePark.controlChanges IdlePark.FirstStoreFault) parentBoot parentSys
+  ["cold-idle-park-control", "last-store-fault", parentBoot, parentSys] -> stageChangesControl "cold-idle-park-control-sd.json" (IdlePark.controlChanges IdlePark.LastStoreFault) parentBoot parentSys
+  ["cold-idle-park-control", "motor-held-lock", parentBoot, parentSys] -> stageChangesControl "cold-idle-park-control-sd.json" (IdlePark.controlChanges IdlePark.MotorHeldLock) parentBoot parentSys
   ["cold-witness-update", oldPrefix, oldBank, newPrefix, newBank, parentBoot, parentSys, twin] ->
     stageColdWitnessUpdate (oldPrefix, oldBank) (newPrefix, newBank) parentBoot parentSys twin
   ["cold-helper-check-control", "loader-a-compare", mutants, parentBoot, parentSys] -> do
@@ -3832,6 +3863,9 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-switch-off PARENT_FFBOOT PARENT_FFSYS OFF_PREFIX [IDLE_PARK_REPORT]"
        ,"       stage-root-telemetry cold-switch-off-control FFBOOT FFSYS"
       ,"       stage-root-telemetry cold-switch-off-terminal FFBOOT FFSYS"
+      ,"       stage-root-telemetry cold-idle-park PARENT_FFBOOT PARENT_FFSYS IDLE_PARK_BIN [IDLE_PARK_CORE1_BIN]"
+      ,"       stage-root-telemetry idle-park-check STAGED_FFBOOT FFBOOT"
+      ,"       stage-root-telemetry cold-idle-park-control (motor-fault | drive-fault | first-store-fault | last-store-fault | motor-held-lock | motor-held-domain-b) FFBOOT FFSYS"
       ,"       stage-root-telemetry cold-witness-update OLD_CHECK_PREFIX OLD_SPIN_PREFIX NEW_CHECK_PREFIX NEW_SPIN_PREFIX CHECKED_FFBOOT CHECKED_FFSYS STOCK_ROLE_FFBOOT"
       ,"       stage-root-telemetry cold-helper-check-control (loader-a-compare LOADER_A_MUTANTS_MEMORY_RUN | probe-without-it | probe-svc | tick-start-panic | core1-thumb-ticks | first-helper-svc) CHECKED_FFBOOT CHECKED_FFSYS"
       ,"       stage-root-telemetry cold-nand-guards (none | nand | nand-backup) PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
