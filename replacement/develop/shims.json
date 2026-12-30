@@ -1137,6 +1137,7 @@
             "xm1_pipeline_image_warp_read_registers",
             "xm1_pipeline_image_warp_release",
             "xm1_pipeline_image_warp_start",
+            "xm1_pipeline_image_order_picture",
             "xm1_pipeline_image_warp_write_filter",
             "xm1_pipeline_image_warp_write_geometry",
             "xm1_pipeline_image_window_selection",
@@ -2042,6 +2043,9 @@
             "xm1_profile_load_physical_word",
             "xm1_transforms_configuration",
             "xm1_warp_barrier",
+            "xm1_pipeline_order_state",
+            "xm1_pipeline_order_set_conditions",
+            "xm1_pipeline_order_start",
             "xm1_warp_kernel_diagnostic"
           ],
           "contract": "replacement/develop/develop.ld",

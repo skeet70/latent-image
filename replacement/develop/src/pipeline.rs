@@ -33,6 +33,8 @@ mod output_metadata;
 mod output_triplets;
 mod outputs;
 mod packed_software;
+mod picture_order;
+mod picture_order_stock;
 mod preparation;
 mod processing;
 mod profile_calibration;

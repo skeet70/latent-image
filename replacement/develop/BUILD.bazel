@@ -217,3 +217,38 @@ filegroup(
     srcs = glob(["shims.json", "**/*.json", "**/*.ld"]) + ["BUILD.bazel"],
     visibility = ["//replacement/shim_check:__pkg__"],
 )
+
+# The control lets a rule by feature start an event that the picture's kind decides.
+[xm1_rust_staticlib(
+    name = "picture-order-rust" + suffix,
+    src = "picture_order_image.rs",
+    crate_name = "xm1_picture_order",
+    data = ["src/pipeline/picture_order.rs", "src/pipeline/picture_order_stock.rs", "src/pipeline/shared.rs"],
+    rustc_flags = flags,
+) for suffix, flags in [("", []), ("-control", ["--cfg", "order_control_kind_ignored"])]]
+
+[xm1_rust_elf(
+    name = "picture-order-image" + suffix,
+    rust_staticlib = ":picture-order-rust" + suffix,
+    entry = "xm1_pipeline_image_order_picture",
+    link_script = "picture-order.ld",
+    extra_ldflags = ["-Wl,--gc-sections"],
+) for suffix in ["", "-control"]]
+
+haskell_binary(
+    name = "picture-order-suite",
+    main_file = "order/PictureOrderSuite.hs",
+    srcs = ["order/PictureOrderCases.hs", "order/PictureOrderSuite.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    src_strip_prefix = "order",
+    deps = [
+        "//emulation:case-sha256",
+        "//host/firmware:bank-allowlist",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:directory",
+        "//host:filepath",
+        "//replacement/file_service:native-lib",
+    ],
+)
