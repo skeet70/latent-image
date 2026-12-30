@@ -35,22 +35,25 @@ The maintainer decided this scope on 2026-12-30. Version 0.1 is the first comple
 | Area | In | Out |
 | --- | --- | --- |
 | Lenses | X-mount lenses with lens communication; **electronic aperture control (experimental)**; lenses without electronics (SHOOT WITHOUT LENS, mount adaptor profiles) | stabilizer mode setting |
-| Focus | autofocus, single and continuous, with a movable point; manual focus with magnification and peaking, **focus-ring input experimental**; face detection | macro; AE/AF lock; face recognition by name |
+| Focus | autofocus, single and continuous, with a movable point; manual focus with magnification and peaking, **focus-ring input experimental**; face detection; AF illuminator with its own setting | macro; AE/AF lock; face recognition by name |
 | Exposure modes | P, S, A, M; SR+; Auto; C as a bank of named settings in place of stock's single custom set | SP, Adv., Portrait, Landscape and Sport dial positions; multiple exposure |
 | Exposure | exposure compensation; ISO with auto ISO; metering; shutter speeds up to 30 s | bulb; long-exposure noise reduction |
 | Drive | single frames; bracketing of exposure, ISO, film simulation and dynamic range; self-timer | continuous shooting |
-| Flash | built-in flash | hot-shoe flash; red-eye removal |
+| Flash | built-in flash | hot-shoe flash |
 | Image | JPEG with film simulation, dynamic range, white balance, tone, color, sharpness and noise reduction; RAW; image size and quality; date stamp | |
 | Movie | recording with sound; playing clips without sound | |
-| Playback | view, zoom, browse, erase; RAW conversion | crop, resize, rotate, protect; slide show, search, favorites, photobook; panorama playback; voice memo; copying between folders |
+| Playback | view, zoom, browse, erase; RAW conversion | crop, resize, rotate, protect; red-eye removal of a saved picture; slide show, search, favorites, photobook; panorama playback; voice memo; copying between folders |
 | Card | SD, SDHC and SDXC with FAT and exFAT; format | |
 | Connections | copying to a computer over USB; HDMI | Wi-Fi, PC auto save, geotagging; printing; shooting from a computer |
 | Display | display options, sunlight mode | |
-| System | date and time; automatic power-off; orderly switch-off with sensor cleaning; settings kept across a switch-off; English | other languages; sounds and the silent mode; the sensor-cleaning menu row; control lock |
+| System | date and time; automatic power-off; orderly switch-off with sensor cleaning; settings kept across a switch-off; English; the project's own memory readback over USB and lamp witness | other languages; sounds and the silent mode; the sensor-cleaning menu row; control lock; stock's service commands and script task |
 
-Four rules go with the table:
+Two items are open and stand in neither column: the flash menu's red-eye removal, and saving the original image beside an edited one.
+
+These rules go with the table:
 
 - **Excluded means closed, not destroyed.** Every way to reach an excluded capability gets a defined refusal: a dial position, a key, a drive or shutter value, a stored setting, an accessory or a USB host. Its stored settings stay as they are, so stock finds them unchanged.
+- **Stock's service entries are closed too.** They are the stored USB flag `0xf7`, the maintenance boot selection and the configuration opcode handlers. 0.1 presents its own USB personality, whatever the stored flag holds. The project's own readback and lamp witness are the release's only service surface, and the release documentation declares them.
 - **Brackets switch the flash off,** as in stock.
 - **A capability in neither column is not implicitly in.** It needs a decision before code for it is written or its stock code is retired.
 - **Stored data is read, not converted.** 0.1 keeps its own settings in a file on the card. Stock's stored settings and calibration stay as they are until a separately reviewed step changes that for the installed version.
@@ -87,9 +90,9 @@ For each retirement, distinguish executable code, data, initialization duties an
 
 Use a simple contiguous composition layout during implementation. Do not fit subsystems into scattered retired-code holes or optimize early reservations from pre-link size estimates. Keep explicit address, overlap and admission checks; a contiguous layout does not waive correctness or permit overwriting live stock state.
 
-**Reusing retired ranges.** When linked code no longer fits the contiguous reservation, owned code may take the range of retired stock code or of an excluded capability. Four conditions apply:
+**Reusing retired ranges.** When linked code no longer fits the contiguous reservation, owned code may take the range of retired stock code or of an excluded capability, on these conditions:
 
-- Every entry into the range is refused at the entry, or its caller is changed.
+- Every entry into the range is refused at the entry, or its caller is changed. A refusal that stays inside the range keeps its bytes. The layout lists each of these islands, and the build refuses an overlap.
 - A reference scan finds no other way in, and no retained code reads the range as data.
 - No on-demand loader extent covers the range.
 - An earlier image has passed on the camera with stop words in the range. Reuse starts with the image after it.
@@ -236,8 +239,11 @@ Track three distinct startup milestones: replacement startup in emulation; repla
 Host qualification is per subsystem; a camera session is not. A session starts with the largest composition that is worth trying and falls back on failure, instead of confirming small, isolated steps one by one.
 
 - **Largest first.** The session carries the largest frozen composition whose emulator gates pass.
-- **Frozen prefixes are the way back.** Every composition is built as a chain of frozen images, each containing the one before. If the top image fails, the next lower one runs, until one passes. The difference between the two holds the fault.
+- **Frozen prefixes are the way back.** Every composition is built as a chain of frozen images, each containing the one before.
+- **The readings choose the next image.** After a failure, the image that runs next is the one below the stage the readings name. If no reading names a stage, the middle of the remaining chain runs next. The fault lies between the largest image that passed and the smallest that failed.
 - **Diagnostics stay in.** A composed image keeps the observations of all images it contains, so that a failure names its stage.
+- **Stock entries are declared.** Owned code in an image that still holds stock code calls stock only through entries that the image declares. The link checks this.
+- **Stock's share is recorded.** Each session's record states stock's share of the executed instructions of its images, from full counts.
 
 **First use of a mechanical or high-energy output.** An image that drives such an output for the first time contains nothing else that has not passed on the camera. This covers the shutter, a lens motor, the flash charger, sensor cleaning and the release of the power hold. The image gets a start of its own. Several such starts may follow each other in one session, each only after the one before has passed. The subsystem's safety contract, the independent review and the maintainer's go stay as the [camera-run procedure](07-governance-and-handoff.md#3-camera-runs) requires them.
 

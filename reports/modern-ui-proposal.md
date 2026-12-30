@@ -10,7 +10,7 @@ The [inventory of version 0.1](../spec/11-incremental-firmware-replacement.md#ac
 
 - **Silent mode:** 0.1 makes no sounds, so there is no silent mode, no toast for it and no sound row. Holding DISP/BACK does nothing until it gets another job. The flash and the AF illuminator follow their own settings.
 - **Control lock:** left out. Holding MENU/OK does nothing. Holding Q still switches sunlight mode.
-- **Rows that are left out:** scene position, Adv. mode and multiple exposure, macro, IS mode, AE/AF-lock button, continuous shooting, long exposure NR, red-eye removal, save original image, everything under Connect except USB, language, sound, sensor cleaning, and in playback crop, resize, rotate, protect, favorites, slide show, search, photobook, panorama, voice memo and printing.
+- **Rows that are left out:** scene position, Adv. mode and multiple exposure, macro, IS mode, AE/AF-lock button, continuous shooting, long exposure NR, everything under Connect except USB, language, sound, sensor cleaning, and in playback crop, resize, rotate, protect, red-eye removal, favorites, slide show, search, photobook, panorama, voice memo and printing. The flash menu's red-eye removal and "save original image" are open.
 - **Refused dial positions:** SP, Adv., Portrait, Landscape and Sport show that the position is not in this version, and take no picture. The rule for grey tiles applies to AUTO and SR+ only.
 - **Shutter scale:** it ends at 30 s. Bulb is refused.
 - **Brackets** switch the flash off, and the drive editor says so.
