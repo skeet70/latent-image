@@ -24,14 +24,15 @@ xm1_rust_staticlib(
     tags = ["manual"],
 )
 
-# The placed render unit's terminal path and halt records, at their addresses in its own link.
+# The placed render unit's terminal path and halt records, at their addresses in its own link, which is the parent
+# image's or the build fails.
 genrule(
     name = "placed-units",
-    srcs = ["//replacement/saclac:render-s2.symbols"],
+    srcs = ["//replacement/saclac:render-s2.symbols", "//replacement/saclac:render-s2.elf"],
     outs = ["placed-units.S"],
-    cmd = """awk 'BEGIN { split("rb_unit_panic_enter rb_unit_panic rb_unit_halt_record rb_render_frame_record __rb_menu_engine_stack_bottom __rb_menu_engine_stack_top", names); for (i in names) wanted[names[i]] = 1 }
+    cmd = """echo "fa118c04cd15d54532cc9178faeec50782a9cf9ccb48c26487274e766372e496  $(location //replacement/saclac:render-s2.elf)" | sha256sum --check --quiet && awk 'BEGIN { split("rb_unit_panic_enter rb_unit_panic rb_unit_halt_record rb_render_frame_record __rb_menu_engine_stack_bottom __rb_menu_engine_stack_top", names); for (i in names) wanted[names[i]] = 1 }
 $$NF in wanted { printf ".global %s\\n.type %s,%%%s\\n.set %s, 0x%s\\n", $$NF, $$NF, $$3 == "T" ? "function" : "object", $$NF, $$1; seen++ }
-END { if (seen != 6) exit 1 }' $< > $@""",
+END { if (seen != 6) exit 1 }' $(location //replacement/saclac:render-s2.symbols) > $@""",
 )
 
 _PROFILE_NAMES = {profile: "root-image" + ("-" + profile if profile else "") for profile in RUST_PROFILES}

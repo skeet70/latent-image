@@ -47,16 +47,19 @@ fn call_into_core() -> usize {
 
 #[cfg(xm1_root_panic)]
 #[allow(unsafe_code)]
-pub(crate) fn fatal(unit: xm1_witness_panic::Unit, line: u32) -> ! {
+pub(crate) fn fatal<const UNIT: u32>(line: u32) -> ! {
+    // The witness bank this image is staged over sends five unit bits, and the stage tool cannot read a unit through
+    // `xm1_root_fatal`.
+    const { assert!(UNIT < 0x20) }
     unsafe extern "C" { fn xm1_root_fatal(unit: u32, line: u32) -> !; }
-    unsafe { xm1_root_fatal(unit as u32, line) }
+    unsafe { xm1_root_fatal(UNIT, line) }
 }
 
 /// Stops at `line` of Root's own code.
 #[cfg(xm1_root_panic)]
 #[allow(unsafe_code)]
 #[no_mangle]
-extern "C" fn xm1_root_halt(line: u32) -> ! { fatal(xm1_witness_panic::Unit::SaclacRoot, line) }
+extern "C" fn xm1_root_halt(line: u32) -> ! { fatal::<{ xm1_witness_panic::Unit::SaclacRoot as u32 }>(line) }
 
 /// Whether the caller runs in an interrupt handler or with IRQ masked, where no task can park.
 #[cfg(xm1_root_panic)]
@@ -108,5 +111,5 @@ fn record_and_park(site: usize, line: u32) {
 fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
     let line = info.location().map_or(0, |at| at.line());
     if !masked_or_handler() { record_and_park(call_into_core(), line); }
-    fatal(xm1_witness_panic::Unit::SaclacRoot, line)
+    fatal::<{ xm1_witness_panic::Unit::SaclacRoot as u32 }>(line)
 }

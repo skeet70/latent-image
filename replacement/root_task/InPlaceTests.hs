@@ -5,7 +5,7 @@ import Control.Monad (unless)
 import Data.Bits (shiftR)
 import qualified Data.ByteString as B
 import Data.Either (isLeft)
-import Data.List (sort)
+import Data.List (isInfixOf, sort)
 import Data.Word (Word32)
 import Replacement.RootTask.InPlace
 import Replacement.RootTask.NandGuards (Change (..))
@@ -31,9 +31,30 @@ forward = 0xea000000
 linkSpins :: FilePath -> IO [Word32]
 linkSpins path = do
   bytes <- B.readFile path
-  elf <- either fail pure (E.parseElf bytes)
+  elf <- parsed path
   pure (sort (concat [ spins (E.sectionAddress s) (B.take (fromIntegral (E.sectionSize s)) (B.drop (fromIntegral (E.sectionOffset s)) bytes))
     | s <- E.elfSections elf, E.sectionAllocated s, E.sectionExecutable s, E.sectionSize s > 0 ]))
+
+parsed :: FilePath -> IO E.Elf
+parsed path = B.readFile path >>= either fail pure . E.parseElf
+
+inside :: Word32 -> Bool
+inside at = any (\(low, high) -> low <= at && at < high) settingsExtents
+
+-- | The link lies inside the stock extents, and it spins only in the two functions the stage turns into numbered stops.
+settingsLink :: FilePath -> IO ()
+settingsLink path = do
+  elf <- parsed path
+  let sections = [s | s <- E.elfSections elf, E.sectionAllocated s, E.sectionSize s > 0]
+      stopped at = or [ any (`isInfixOf` E.symbolName symbol) ["rust_begin_unwind", "contract_violation"]
+        | symbol <- E.elfSymbols elf, E.symbolValue symbol <= at, at < E.symbolValue symbol + E.symbolSize symbol ]
+  check (path ++ " leaves the settings extents") (and [inside (E.sectionAddress s) && inside (E.sectionAddress s + E.sectionSize s - 1) | s <- sections])
+  found <- linkSpins path
+  check (path ++ " spins outside its panic and contract stops: " ++ show found) (all stopped found)
+
+-- | Where stock's callers enter the record store.
+recordEntries :: [Word32]
+recordEntries = [0x6ac2b4, 0x6ac328, 0x6ac478, 0x6ac4c8, 0x6ac7d4, 0x6ac984, 0x6acab8, 0x6acda0, 0x6ae0fc]
 
 main :: IO ()
 main = do
@@ -64,6 +85,7 @@ main = do
     [numbering, playback, property, record] -> do
       placed <- concat <$> mapM linkSpins [numbering, playback]
       check ("numbering or playback spins: " ++ show placed) (null placed)
-      settings <- concat <$> mapM linkSpins [property, record]
-      check ("the settings links spin elsewhere: " ++ show settings) (settings == settingsSpins)
+      mapM_ settingsLink [property, record]
+      records <- parsed record
+      check "the record store does not branch into itself at each stock entry" (and [maybe False inside (E.wordAt records at >>= E.directBranchTarget at) | at <- recordEntries])
     _ -> fail "usage: in-place-tests NUMBERING PLAYBACK PROPERTY RECORD_STORE"
