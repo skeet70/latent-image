@@ -70,7 +70,7 @@ loadStock files = do
   image5 <- pinned "image5" image5Digest (stockImage5 files)
   plain <- pinned "plain" plainDigest (stockPlain files)
   let program = Program StockSide [paged 0x40000 kernel0,paged 0x61c400 image4,paged 0xbf1a00 image5,paged 0x1100000 plain]
-        (M.union functions (M.fromList unindexedFunctions)) False
+        (M.union functions (M.fromList unindexedFunctions)) Nothing
   pure (Stock program (image4 <> image5) image5)
  where
   pinned name digest path = do
@@ -138,7 +138,7 @@ stageCaseIds = go []
 ownedProgram :: Program -> E.Elf -> IO Program
 ownedProgram program elf = do
   image <- foldr place (B.replicate candidateSize 0) <$> traverse loaded [segment | segment <- E.elfSegments elf,E.loadSegment segment,E.segmentMemorySize segment > 0]
-  pure (Program OwnedSide (CodeImage candidateBase image : programImages program) (M.union (M.fromList spans) (programFunctions program)) False)
+  pure (Program OwnedSide (CodeImage candidateBase image : programImages program) (M.union (M.fromList spans) (programFunctions program)) Nothing)
  where
   loaded segment = do
     let start = toInteger (E.segmentAddress segment)
@@ -175,7 +175,8 @@ data Outcome = Outcome
 -- A case whose script names stock functions we replace cannot stop our run there. Composed, both
 -- sides run their own bodies of those functions, and the other scripted services become leaves:
 -- code that logs its scripted arguments and returns the scripted value. Every kernel wait returns
--- at once, and device registers hold what was written, so what is compared is the submissions.
+-- at once. Device registers hold what was written, and a reset answers at the first read, then in
+-- a second run at the fourth, so what is compared is the submissions.
 composed :: M.Map Word32 Word32 -> CaseSpec -> CaseSpec
 composed published spec = spec
   { specInitial = [Patch (Address leafLog) (B.replicate 0x4000 0)] ++ Buffers.criticalInitial ++ ImagePlanes.priorityInitial 0x123 ++ specInitial spec
@@ -220,12 +221,17 @@ scriptLeaves published spec = M.unions [kernel,processor,M.mapMaybe leaf scripts
       ++ [(address,Leaf (Just 0) (Just mask)) | (address,mask) <- [(0x8f0108,3),(0x8f0110,7),(0x8f0118,3),(0x8f011c,3),(0x8f0120,3),(0x8f0124,1),(0x8f0128,1),(0x8f012c,3),(0x8f0184,1)]]
       ++ [(0x8f0100,Leaf (Just 0) Nothing),(0x8f0104,Leaf (Just 0x123) Nothing),(0x8f0114,Leaf (Just 0) Nothing),(0x8f0180,Leaf (Just 0x123) (Just 0)),(0x8f0188,Leaf (Just 0x11) (Just 1))])
 
+-- Control registers whose reset is a bit written 0 and then polled until it reads 1: still
+-- processor, motion search, crop, filter, warp and copy engine.
+resetBits :: M.Map Word32 Word32
+resetBits = M.fromList [(0xfff20000,1),(0xfff40000,0x10001),(0xfff43000,1),(0xfff48000,1),(0xfff65000,0x10000),(0xfff6f000,0x10000)]
+
 -- The program with a branch to its leaf at each leaf's address.
-withLeaves :: M.Map Word32 Leaf -> Program -> Program
-withLeaves leaves program = program
+withLeaves :: Int -> M.Map Word32 Leaf -> Program -> Program
+withLeaves pendingReads leaves program = program
   { programImages = CodeImage leafCode (B.concat [leafBody address leaf | (address,leaf) <- M.toList leaves]) : pages ++ map patchImage (programImages program)
   , programFunctions = M.unions [M.fromList [(address,4) | address <- M.keys leaves],M.fromList [(body,64) | body <- bodies],programFunctions program]
-  , programRegistersHold = True
+  , programRegisters = Just pendingReads
   }
  where
   bodies = take (M.size leaves) [leafCode,leafCode+64 ..]
@@ -271,7 +277,7 @@ runSide runner directory program learned entry spec = do
   go turn mapping = do
     let layout = segments program fixed touched (specInitial spec) mapping
         functions = [span' | span'@(address,size) <- declaredFunctions program mapping,not (any (\target -> address <= target && target < address + fromIntegral size) (S.toList scripted))]
-    outcome <- try (execute runner directory (programSide program) entry functions spec layout) :: IO (Either SomeException (Value,Outcome))
+    outcome <- try (execute runner directory program entry functions spec layout) :: IO (Either SomeException (Value,Outcome))
     case outcome of
       Left exception -> pure (unrun (takeWhile (/= '\n') (displayException exception)),mapping)
       Right (report,result)
@@ -319,16 +325,17 @@ stopText program report = str (get report "status") ++ " " ++ case str (get repo
   demandText (DemandFunction address) = [hex address]
   demandText _ = []
 
-execute :: FilePath -> FilePath -> ProgramSide -> Word32 -> [(Word32,Int)] -> CaseSpec -> [Segment] -> IO (Value,Outcome)
-execute runner directory side entry functions spec layout = do
+execute :: FilePath -> FilePath -> Program -> Word32 -> [(Word32,Int)] -> CaseSpec -> [Segment] -> IO (Value,Outcome)
+execute runner directory program entry functions spec layout = do
   let contents = B.concat (map segmentContent layout)
       offsets = scanl (+) 0 (map (B.length . segmentContent) layout)
-      regions = [object ["id" .= name,"address" .= hex (segmentStart segment),"size" .= B.length (segmentContent segment),"permissions" .= permission segment,"initial" .= object ["artifact" .= ("memory"::String),"offset" .= offset,"length" .= B.length (segmentContent segment)]] | (name,segment,offset) <- zip3 names layout offsets]
+      resets segment = ["reset" .= object ["mask" .= hex mask,"pending_reads" .= pending] | Just pending <- [programRegisters program],Just mask <- [M.lookup (segmentStart segment) resetBits]]
+      regions = [object (resets segment ++ ["id" .= name,"address" .= hex (segmentStart segment),"size" .= B.length (segmentContent segment),"permissions" .= permission segment,"initial" .= object ["artifact" .= ("memory"::String),"offset" .= offset,"length" .= B.length (segmentContent segment)]]) | (name,segment,offset) <- zip3 names layout offsets]
       names = ["m" ++ show index | index <- [0::Int ..]]
       permission segment = case segmentPermission segment of Code -> "rx"; Data -> "rw" :: String
       memory = object ["id" .= ("memory"::String),"path" .= ("memory.bin"::String),"size" .= B.length contents,"sha256" .= sha256Hex (sha256 contents)]
   B.writeFile (directory </> "memory.bin") contents
-  BL.writeFile (directory </> "case.json") (encode (caseDocument Resource8 (case side of StockSide -> "stock"; OwnedSide -> "owned") entry functions spec [memory] regions))
+  BL.writeFile (directory </> "case.json") (encode (caseDocument Resource8 (case programSide program of StockSide -> "stock"; OwnedSide -> "owned") entry functions spec [memory] regions))
   (_,loaded,wire,_) <- loadCase (directory </> "case.json")
   (timed,code,out,err) <- runBounded 20000000 (40*1024*1024) runner [] wire
   ensure (not timed) ("native runner timeout: "++BC.unpack err)
@@ -502,11 +509,16 @@ runStage files name selection runnerPath candidatePath output = do
         (stockAlone,ownedAlone,unequalAlone,afterAlone) <- both "" program owned (stockSpec,ownedSpec) learned
         let alone = judge published unequalAlone (isJust issue) stockAlone ownedAlone
         (verdict,stockOutcome,ownedOutcome,unequal,afterCase) <- if alone /= NotRun then pure (alone,stockAlone,ownedAlone,unequalAlone,afterAlone) else do
-          (stockRun,ownedRun,unequalRun,afterRun) <- both "-composed" (withLeaves leaves program) (withLeaves leaves owned) (composed published stockSpec,composed published ownedSpec) afterAlone
-          let judged = case judge published unequalRun (isJust issue) stockRun ownedRun of
-                verdict' | verdict' `elem` [Passed,OrderDiffers,OrderUnseen,EqualUnpredicted] -> EqualComposed
-                         | otherwise -> verdict'
-              alonePart outcome run = run { outcomeProblems = map ("composed: "++) (outcomeProblems run) ++ outcomeProblems outcome }
+          let answering pending known = do
+                (stockRun,ownedRun,unequalRun,afterRun) <- both ("-composed-" ++ show pending) (withLeaves pending leaves program) (withLeaves pending leaves owned) (composed published stockSpec,composed published ownedSpec) known
+                let judged = case judge published unequalRun (isJust issue) stockRun ownedRun of
+                      verdict' | verdict' `elem` [Passed,OrderDiffers,OrderUnseen,EqualUnpredicted] -> EqualComposed
+                               | otherwise -> verdict'
+                pure (judged,stockRun,ownedRun,unequalRun,afterRun)
+          early@(judgedEarly,earlyStock,_,_,afterEarly) <- answering 0 afterAlone
+          let meetsReset = any ((`M.member` resetBits) . fst) (outcomeWrites earlyStock)
+          (judged,stockRun,ownedRun,unequalRun,afterRun) <- if judgedEarly == EqualComposed && meetsReset then answering 3 afterEarly else pure early
+          let alonePart outcome run = run { outcomeProblems = map ("composed: "++) (outcomeProblems run) ++ outcomeProblems outcome }
           pure (judged,alonePart stockAlone stockRun,alonePart ownedAlone ownedRun,unequalRun,afterRun)
         let retained = [hex address | address <- outcomeEntered ownedOutcome,not (inCandidate address),not (leafAddress address)]
         when (verdict `elem` [Passed,OrderDiffers,OrderUnseen,EqualUnpredicted,EqualComposed]) $ removeDirectoryRecursive (output </> ident)

@@ -4045,6 +4045,26 @@ fn kernel_vfp_movement_follows_the_case_cpacr_and_fpexc() {
     assert_eq!(observed.kernel().fpexc, Some("0x00000000".into()));
 }
 
+/// `str r0, [r1]; ldr r2, [r1]; tst r2, #1; beq` back to the load, then `bx lr`.
+const RESET_WAIT: [u32; 5] = [0xe581_0000, 0xe591_2000, 0xe312_0001, 0x0aff_fffc, BX_LR];
+
+fn reset_wait(reset: &str) -> String {
+    let case = Case::new(&RESET_WAIT).register(0, 0x80).register(1, LOCK).region(LOCK, READ_WRITE, &words(&[0x81]));
+    case.wire().replace("4000 4 3 ", &format!("4000 4 3 {reset}"))
+}
+
+#[test]
+fn a_reset_answers_after_its_pending_reads() {
+    for pending in [0, 3] {
+        let observed = observe(reset_wait(&format!("s 1 {pending} ")).as_bytes());
+        observed.assert_returned();
+        assert_eq!(observed.register("r2"), 0x81);
+        assert_eq!(observed.instructions(), 1 + 3 * (pending + 1) + 1);
+    }
+    observe(reset_wait("").as_bytes()).assert_stopped(Status::InstructionBudget, CODE + 4);
+    assert_eq!(observe(reset_wait("s 0 1 ").as_bytes()).status(), Status::InvalidCase);
+}
+
 const TIMER: u32 = 0xfff9_1000;
 const LOCK: u32 = 0x4000;
 
