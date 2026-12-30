@@ -9,6 +9,9 @@ import Data.Either (isLeft)
 import Replacement.FixedImage.Record (crc32)
 import SdBootCard (cardGeometry, readCard, renderCard)
 
+word :: Int -> B.ByteString
+word value = B.pack [fromIntegral (value `div` 256 ^ i) | i <- [0 .. 3 :: Int]]
+
 expect :: String -> Bool -> IO ()
 expect name ok = unless ok (ioError (userError ("failed: " ++ name)))
 
@@ -51,7 +54,16 @@ main = do
     (unit, bytes) <- right (repair number (settings damaged))
     let repaired = over (fromIntegral (unitFirst unit) * 512) bytes damaged
     expect "repair makes both slots whole" (isWhole (slotA (settings repaired)) && isWhole (slotB (settings repaired))
-      && outsideSettings repaired == outsideSettings card)
+      && outsideArea repaired == outsideArea card)
+  -- The same check runs in the firmware, whose tests cover the kinds of tables.
+  let starting at = over (0x1c6) (word at) card
+  expect "a partition that starts in the area or before it leaves no area" (all ((== Nothing) . readArea . starting) [34, 63, 64, 127])
+  expect "a partition that starts behind the area leaves it" (all ((== Just number) . readArea . starting) [128, 8192])
+  expect "a volume without a table leaves no area" (readArea (over 0 (sectorsAt 2048 1 card) card) == Nothing)
+  expect "the area is not laid out where a partition starts" (isLeft (withArea number (over 0x1c6 (word 100) plain)))
+  expect "unused slots do not look used" (not (looksUsed card || looksUsed plain))
+  expect "a used slot looks used without a marker" (looksUsed (over (88 * 512) (B.replicate 512 0) (over (112 * 512 + 16) (B.singleton 1) card)))
+  expect "a slot that could not be read is foreign" (slotState number SettingsA B.empty == Foreign)
   expect "a slot at the other's place is foreign" (slotB (settings (over (112 * 512) (sectorsAt 64 8 card) card)) == Foreign)
   expect "two whole slots need no repair" (isLeft (repair number (settings card)))
   expect "two damaged slots cannot be repaired" (isLeft (repair number (settings (flipped (64 * 512) (flipped (112 * 512) card)))))

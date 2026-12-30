@@ -3,17 +3,27 @@
 module CardArea
   ( CardNumber, cardNumber, cardNumberText
   , Unit (..), unitFirst, slotBytes
-  , withArea, readArea
-  , SlotState (..), Slots (..), settingsSlots, unused, repair, outsideSettings
+  , areaIsFree, withArea, readArea
+  , SlotState (..), Slots (..), settingsSlots, slotState, looksUsed, unused, repair, outsideArea
   ) where
 
 import Control.Monad (guard, unless)
 import Data.Bits (shiftL, shiftR)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as BC
-import Data.Word (Word32)
+import qualified Data.ByteString.Unsafe as BU
+import Data.Word (Word32, Word8)
+import Foreign.Ptr (Ptr, castPtr)
 import Numeric (showHex)
 import Replacement.FixedImage.Record (crc32)
+import System.IO.Unsafe (unsafePerformIO)
+
+foreign import ccall unsafe "xm1_leaves_the_area_free"
+  c_leavesTheAreaFree :: Ptr Word8 -> IO Word8
+
+-- | The firmware's own check that a card's partitions all start behind the area.
+areaIsFree :: B.ByteString -> Bool
+areaIsFree card = B.length card >= sectorBytes && unsafePerformIO (BU.unsafeUseAsCString card (fmap (/= 0) . c_leavesTheAreaFree . castPtr))
 
 newtype CardNumber = CardNumber B.ByteString deriving (Eq, Show)
 
@@ -73,10 +83,13 @@ marker number@(CardNumber bytes) = tagged number Marker 0 (padded payloadBytes
 withRecordCrc :: B.ByteString -> B.ByteString
 withRecordCrc body = body <> littleEndian 4 (crc32 body)
 
+recordMagic :: B.ByteString
+recordMagic = BC.pack "XM1SET01"
+
 -- | A record of generation 0 that belongs to no body yet.
 emptyRecord :: CardNumber -> B.ByteString
 emptyRecord (CardNumber number) = withRecordCrc (padded (recordBytes - 4)
-  (B.concat [BC.pack "XM1SET01", littleEndian 2 1, littleEndian 2 64, littleEndian 4 64, B.replicate 8 0, number]))
+  (B.concat [recordMagic, littleEndian 2 1, littleEndian 2 64, littleEndian 4 64, B.replicate 8 0, number]))
 
 unitBytes :: B.ByteString -> Unit -> Int -> B.ByteString
 unitBytes card unit size = B.take size (B.drop (fromIntegral (unitFirst unit) * sectorBytes) card)
@@ -88,13 +101,14 @@ put unit bytes card = B.concat [B.take at card, bytes, B.drop (at + B.length byt
 -- | A card prefix with the marker and two empty settings slots in its area, which must be zero.
 withArea :: CardNumber -> B.ByteString -> Either String B.ByteString
 withArea number card = do
-  unless (B.length card > 128 * sectorBytes && B.all (== 0) (B.take (64 * sectorBytes) (B.drop (64 * sectorBytes) card)))
+  unless (areaIsFree card && B.length card > 128 * sectorBytes && B.all (== 0) (B.take (64 * sectorBytes) (B.drop (64 * sectorBytes) card)))
     (Left "the card's area is not free")
   pure (foldr (\unit -> put unit (encodeSlot number unit (emptyRecord number))) (put Marker (marker number) card) [SettingsA, SettingsB])
 
--- | The number of a card with a whole marker.
+-- | The number of a card whose partitions leave the area free and whose marker is whole.
 readArea :: B.ByteString -> Maybe CardNumber
 readArea card = do
+  guard (areaIsFree card)
   let sector = unitBytes card Marker sectorBytes
   number <- either (const Nothing) Just (cardNumber (B.take 8 (B.drop 8 sector)))
   guard (sector == marker number)
@@ -110,14 +124,19 @@ data Slots = Slots { slotA :: SlotState, slotB :: SlotState } deriving (Eq, Show
 
 settingsSlots :: CardNumber -> B.ByteString -> Slots
 settingsSlots number card = Slots (state SettingsA) (state SettingsB)
-  where
-    state unit
-      | encodeSlot number unit record /= bytes = Foreign
-      | B.take 8 record == BC.pack "XM1SET01" && withRecordCrc (B.take (recordBytes - 4) record) == record = Whole (word32At record 16) record
-      | otherwise = Torn
-      where
-        bytes = unitBytes card unit slotBytes
-        record = B.concat (map (B.take payloadBytes) (chunks sectorBytes bytes))
+  where state unit = slotState number unit (unitBytes card unit slotBytes)
+
+-- | What a unit's bytes are; fewer than a slot's are foreign.
+slotState :: CardNumber -> Unit -> B.ByteString -> SlotState
+slotState number unit bytes
+  | B.length bytes /= slotBytes || encodeSlot number unit record /= bytes = Foreign
+  | B.take 8 record == recordMagic && withRecordCrc (B.take (recordBytes - 4) record) == record = Whole (word32At record 16) record
+  | otherwise = Torn
+  where record = B.concat (map (B.take payloadBytes) (chunks sectorBytes bytes))
+
+-- | A slot starts like a record of generation 1 or later, whatever the marker and the tags say.
+looksUsed :: B.ByteString -> Bool
+looksUsed card = or [B.take 8 slot == recordMagic && word32At slot 16 /= 0 | unit <- [SettingsA, SettingsB], let slot = unitBytes card unit sectorBytes, B.length slot == sectorBytes]
 
 -- | Both slots are as 'withArea' leaves them.
 unused :: CardNumber -> Slots -> Bool
@@ -131,7 +150,7 @@ repair number slots = case (slotA slots, slotB slots) of
   (_, Whole _ record) -> Right (SettingsA, encodeSlot number SettingsA record)
   _ -> Left "neither settings slot is whole"
 
--- | A card prefix without its settings slots.
-outsideSettings :: B.ByteString -> B.ByteString
-outsideSettings = put SettingsA zeros . put SettingsB zeros
+-- | A card prefix with the marker and the settings slots blanked.
+outsideArea :: B.ByteString -> B.ByteString
+outsideArea = put Marker (B.replicate sectorBytes 0) . put SettingsA zeros . put SettingsB zeros
   where zeros = B.replicate slotBytes 0

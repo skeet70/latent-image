@@ -242,6 +242,7 @@ haskell_library(
         "//host:base",
         "//host:bytestring",
         "//replacement/fixed_image:contract",
+        "//replacement/settings_file:area-check",
     ],
 )
 
