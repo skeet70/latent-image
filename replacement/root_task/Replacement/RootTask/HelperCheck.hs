@@ -183,8 +183,7 @@ panicUnits boot = go 0
     svc = B.pack [0x4e, 0x54, 0x57, 0xef]
 
 -- | Refuses an image with a panic whose unit its witness would not send whole, and names the panics whose unit is not at the
--- `svc`, as in Root's shared halt. A bank that sends six unit bits ends in `page::code::UNIT_BITS`; the banks before it, and
--- the images without one, hold other words there.
+-- `svc`, as in Root's shared halt. A bank that sends six unit bits ends in `page::code::UNIT_BITS`.
 checkPanicUnits :: B.ByteString -> Either String [Word32]
 checkPanicUnits boot = do
   forM_ [(at, unit) | (at, Just unit) <- found, unit >= limit] $ \(at, unit) ->
