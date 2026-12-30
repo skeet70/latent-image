@@ -10,6 +10,7 @@ pub mod fault;
 pub mod form;
 pub mod forms;
 pub mod leaf;
+pub mod off;
 pub mod page;
 pub mod spin;
 
@@ -21,5 +22,7 @@ pub mod scenarios;
 #[cfg(all(target_arch = "arm", not(test)))]
 mod target;
 
+#[cfg(test)]
+mod off_tests;
 #[cfg(test)]
 mod tests;

@@ -142,6 +142,7 @@ haskell_binary(
         ":root-image",
         ":render-update",
         ":settings",
+        ":switch-off",
         ":witness-placement",
         "//replacement/property_service:property-service-artifact",
         "//replacement/startup_artifact:startup-artifact",
@@ -271,6 +272,7 @@ haskell_library(
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
         ":nand-guards",
+        ":root-image",
         ":witness-placement",
         "//host:base",
         "//host:bytestring",
@@ -492,10 +494,19 @@ haskell_test(
     deps = [
         ":helper-check",
         ":nand-guards",
+        ":root-image",
         ":witness-placement",
         "//host:base",
         "//host:bytestring",
     ],
+)
+
+haskell_library(
+    name = "switch-off",
+    srcs = ["Replacement/RootTask/SwitchOff.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":nand-guards", "//host:base", "//host:bytestring"],
 )
 
 haskell_library(

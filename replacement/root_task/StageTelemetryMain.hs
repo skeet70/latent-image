@@ -21,6 +21,7 @@ import qualified FujiAF.Host as H
 import qualified FujiAF.UpdateContainer as U
 import qualified JournalTable as Table
 import Numeric (showHex)
+import System.IO (hPutStrLn, stderr)
 import qualified PlaybackJournal as Journal
 import qualified Replacement.DisplayScanout.Artifact as Scanout
 import qualified Replacement.FileService.Cold as FS
@@ -42,6 +43,7 @@ import qualified Replacement.RootTask.LampFrames as Lamp
 import qualified Replacement.RootTask.NandGuards as Guards
 import qualified Replacement.RootTask.OperationLog as OperationLog
 import qualified Replacement.RootTask.RootImage as RootImage
+import qualified Replacement.RootTask.SwitchOff as SwitchOff
 import qualified Replacement.RootTask.RenderUpdate as RenderUpdate
 import qualified Replacement.RootTask.Settings as Settings
 import qualified Replacement.Saclac.RenderUnit as RenderUnit
@@ -3364,6 +3366,19 @@ stageColdHelperCheck bootPath sysPath prefix = do
         | (at, old, new) <- rows, offset <- [0, 4 .. B.length new - 4]]
       ++ [Guards.Change at (word at) new | (at, new) <- table])) bootPath sysPath bootPath
 
+-- | Puts the path that switches armed outputs off in an image with the K-form witness. Nothing arms it. The twin is the
+-- parent.
+stageColdSwitchOff :: FilePath -> FilePath -> FilePath -> IO ()
+stageColdSwitchOff bootPath sysPath prefix = do
+  runs <- forM [minBound .. maxBound] $ \part ->
+    (,) part <$> H.readRegular (fromIntegral (SwitchOff.runSpace part)) (prefix ++ "-" ++ SwitchOff.runName part ++ ".bin")
+  let linked part = maybe B.empty id (lookup part runs)
+      (start, bytes) = SwitchOff.stateBlock
+  stageColdChanges "cold-switch-off-sd.json" TwinKeepsParent
+    [ "state" .= object ["start" .= start, "bytes" .= bytes]
+    , "linked" .= [object ["run" .= SwitchOff.runName part, "start" .= SwitchOff.runStart part, "bytes" .= B.length code, "sha256" .= sha code] | (part, code) <- runs] ]
+    (SwitchOff.switchOffChanges linked) bootPath sysPath bootPath
+
 -- | Replaces a checked image's witness by a later link, each given by the prefixes of `witness-check-runs` and
 -- `witness-spin-runs`.
 stageColdWitnessUpdate :: (FilePath, FilePath) -> (FilePath, FilePath) -> FilePath -> FilePath -> FilePath -> IO ()
@@ -3373,8 +3388,12 @@ stageColdWitnessUpdate oldPaths newPaths bootPath sysPath twinPath = do
       digests runs = [object ["start" .= start, "bytes" .= B.length bytes, "sha256" .= sha bytes] | ((start, _), bytes) <- zip Check.witnessSpaces runs]
   old <- link oldPaths
   new <- link newPaths
-  stageColdChanges "cold-witness-update-sd.json" TwinKeepsParent ["old_witness" .= digests old, "new_witness" .= digests new]
-    (\parent -> (,) [] <$> Check.witnessUpdate parent old new) bootPath sysPath twinPath
+  parent <- H.readRegular 0x2000000 bootPath
+  hook <- checked (Check.tickHook parent old)
+  stageColdChanges "cold-witness-update-sd.json" TwinKeepsParent
+    ["old_witness" .= digests old, "new_witness" .= digests new, "core1_tick_hook" .= show hook
+    , "interrupt_exit_word" .= Lamp.hex8 (Guards.wordAt parent 0x40360)]
+    (\boot -> (,) [] <$> Check.witnessUpdate boot old new) bootPath sysPath twinPath
 
 -- | The frames an image's witness sends besides the status stream, for `replacement/witness/lamp-frames-json.sh`.
 printLampFrames :: FilePath -> IO ()
@@ -3444,13 +3463,18 @@ withFields value _ = value
 -- directory's `lineage/`.
 writeColdStage :: FilePath -> B.ByteString -> B.ByteString -> [(FilePath, Value)] -> IO ()
 writeColdStage parentBoot sys boot reports = do
+  unread <- checked (Check.checkPanicUnits boot)
+  forM_ unread $ \at -> hPutStrLn stderr ("no unit is loaded at the panic at 0x" ++ showHex at "; its callers' units are not checked")
+  let withUnread report = case (report, object ["panics_without_a_unit" .= unread]) of
+        (Object fields, Object extra) | not (null unread) -> Object (fields <> extra)
+        _ -> report
   work <- getEnv "XM1_RUN_WORK"
   result <- getEnv "XM1_RUN_RESULT"
   lineage <- parentLineage (takeDirectory parentBoot)
   B.writeFile (work </> "ffboot.bin") boot
   B.writeFile (work </> "ffsys.bin") sys
   forM_ [work, result] $ \directory -> do
-    mapM_ (\(name, value) -> L.writeFile (directory </> name) (encode value <> "\n")) reports
+    mapM_ (\(name, value) -> L.writeFile (directory </> name) (encode (withUnread value) <> "\n")) reports
     createDirectoryIfMissing False (directory </> "lineage")
     mapM_ (\(name, bytes) -> B.writeFile (directory </> "lineage" </> name) bytes) lineage
 
@@ -3717,6 +3741,7 @@ main = getArgs >>= \args -> case args of
   ["cold-root-image", "owned-alone", parentBoot, parentSys, prefix] -> stageColdRootImage RootImage.OwnedAlone RootImage.RestoringExit Nothing parentBoot parentSys prefix
   ["cold-helper-check", parentBoot, parentSys, prefix] -> stageColdHelperCheck parentBoot parentSys prefix
   ["lamp-frames", boot] -> printLampFrames boot
+  ["cold-switch-off", parentBoot, parentSys, prefix] -> stageColdSwitchOff parentBoot parentSys prefix
   ["cold-witness-update", oldPrefix, oldBank, newPrefix, newBank, parentBoot, parentSys, twin] ->
     stageColdWitnessUpdate (oldPrefix, oldBank) (newPrefix, newBank) parentBoot parentSys twin
   ["cold-helper-check-control", "loader-a-compare", mutants, parentBoot, parentSys] -> do
@@ -3724,6 +3749,9 @@ main = getArgs >>= \args -> case args of
     stageColdHelperCheckControl (Check.LoaderACompare mutantRun) parentBoot parentSys
   ["cold-helper-check-control", "probe-without-it", parentBoot, parentSys] -> stageColdHelperCheckControl Check.ProbeWithoutIt parentBoot parentSys
   ["cold-helper-check-control", "probe-svc", parentBoot, parentSys] -> stageColdHelperCheckControl Check.ProbeSvc parentBoot parentSys
+  ["cold-helper-check-control", "tick-start-panic", parentBoot, parentSys] -> stageColdHelperCheckControl Check.TickStartPanic parentBoot parentSys
+  ["cold-helper-check-control", "core1-thumb-ticks", parentBoot, parentSys] -> stageColdHelperCheckControl Check.Core1ThumbTicks parentBoot parentSys
+  ["cold-helper-check-control", "first-helper-svc", parentBoot, parentSys] -> stageColdHelperCheckControl Check.FirstHelperSvc parentBoot parentSys
   ["cold-nand-guards", rows, parentBoot, parentSys, twin] | Just set <- Guards.parseRowSet rows -> stageColdNandGuards set parentBoot parentSys twin
   ["cold-nand-guards-control", name, parentBoot, parentSys] | Just control <- Guards.parseControl name -> stageColdNandGuardsControl control parentBoot parentSys
   ["root-startup-resident", image5, image5Symbols, plain, plainSymbols, parentBoot, parentSys, dat, image4] -> do
@@ -3789,8 +3817,9 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-held-loops PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-helper-check PARENT_FFBOOT PARENT_FFSYS WITNESS_CHECK_PREFIX"
       ,"       stage-root-telemetry lamp-frames FFBOOT"
+      ,"       stage-root-telemetry cold-switch-off PARENT_FFBOOT PARENT_FFSYS OFF_PREFIX"
       ,"       stage-root-telemetry cold-witness-update OLD_CHECK_PREFIX OLD_SPIN_PREFIX NEW_CHECK_PREFIX NEW_SPIN_PREFIX CHECKED_FFBOOT CHECKED_FFSYS STOCK_ROLE_FFBOOT"
-      ,"       stage-root-telemetry cold-helper-check-control (loader-a-compare LOADER_A_MUTANTS_MEMORY_RUN | probe-without-it | probe-svc) CHECKED_FFBOOT CHECKED_FFSYS"
+      ,"       stage-root-telemetry cold-helper-check-control (loader-a-compare LOADER_A_MUTANTS_MEMORY_RUN | probe-without-it | probe-svc | tick-start-panic | core1-thumb-ticks | first-helper-svc) CHECKED_FFBOOT CHECKED_FFSYS"
       ,"       stage-root-telemetry cold-nand-guards (none | nand | nand-backup) PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-nand-guards-control (write-pages | write-pages-dma | write-transfer | erase-block | erase-repeated | map-erase | fifo-control) GUARDED_FFBOOT GUARDED_FFSYS"
       ,"       stage-root-telemetry cold-core1-regions PARENT_FFBOOT PARENT_FFSYS CORE1_REGIONS_A_PREFIX [TWIN_FFBOOT]"

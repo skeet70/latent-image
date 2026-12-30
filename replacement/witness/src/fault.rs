@@ -24,7 +24,7 @@ const _: () = assert!(core1::FAULT_STEP - core1::FAULT_FRAME == FRAME_TO_STEP &&
 const FRAME_R0: u32 = 0x00;
 const FRAME_R1: u32 = 0x04;
 const FRAME_SPSR: u32 = 0x34;
-const FRAME_PC: u32 = 0x3c;
+pub(crate) const FRAME_PC: u32 = 0x3c;
 const SPSR_THUMB: u32 = 1 << 5;
 /// The shared panic's `svc`, condition always.
 pub const PANIC_SVC: u32 = 0xef00_0000 | code::PANIC_SVC_IMMEDIATE;
@@ -35,6 +35,15 @@ pub const PANIC_SVC: u32 = 0xef00_0000 | code::PANIC_SVC_IMMEDIATE;
 pub const STALL_POLLS: u32 = 1 << 17;
 /// The reload word stock's `0x41668` / `0xd1668` reads beside the count (`0x416d0`, `0xd16d0`).
 pub const TIMER_RELOAD_WORD: u32 = 0xfff9_1004;
+/// The timer's control word, its prescale in bits 4 to 6: 6 from the boot records, 2 from the tick start (`0x40c2c`).
+pub const TIMER_CONTROL_WORD: u32 = 0xfff9_1008;
+const PRESCALE_SHIFT: u32 = 4;
+const PRESCALE_MASK: u32 = 7;
+const BOOT_PRESCALE: u32 = 6;
+/// At the boot records' prescale a tick is 1,875 counts (stock's division at `0x40bb4` and `0x40be8`), each worth
+/// `1 << BOOT_COUNT_SHIFT` of `TIMER_RELOAD`'s.
+const BOOT_COUNT_SHIFT: u32 = 4;
+const _: () = assert!(TIMER_RELOAD >> BOOT_COUNT_SHIFT == 1875);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -44,7 +53,7 @@ pub enum Outcome {
     Park,
 }
 
-/// `value` modulo `reload` for `value` below twice `reload`.
+/// `value` modulo `reload` for `value` below twice `reload`; `reload` 0 stands for 2^32.
 #[inline(always)]
 fn reduce(value: u32, reload: u32) -> u32 {
     if value >= reload { value - reload } else { value }
@@ -61,10 +70,14 @@ pub fn wait<B: Bus>(bus: &mut B, counts: u32) {
 /// measures.
 #[inline(always)]
 pub fn wait_unless<B: Bus>(bus: &mut B, counts: u32, mut ended: impl FnMut(&mut B) -> bool) -> bool {
+    // The boot records write reload 0xffffffff. Twice a reload from 2^31 up does not fit `reduce`'s argument.
     let reload = match bus.load32(TIMER_RELOAD_WORD) {
         0 => TIMER_RELOAD,
+        value if value >> 31 != 0 => 0,
         value => value,
     };
+    let boot = bus.load32(TIMER_CONTROL_WORD) >> PRESCALE_SHIFT & PRESCALE_MASK == BOOT_PRESCALE;
+    let shift = if boot { BOOT_COUNT_SHIFT } else { 0 };
     let mut previous = bus.load32(TIMER_COUNT);
     let mut elapsed = 0u32;
     let mut polls = 0u32;
@@ -76,14 +89,14 @@ pub fn wait_unless<B: Bus>(bus: &mut B, counts: u32, mut ended: impl FnMut(&mut 
         if now == previous {
             polls += 1;
             if polls >= STALL_POLLS {
-                elapsed = elapsed.saturating_add(reload);
+                elapsed = elapsed.saturating_add(TIMER_RELOAD);
                 polls = 0;
             }
             continue;
         }
         let up = reduce(now.wrapping_sub(previous).wrapping_add(reload), reload);
         let down = reduce(previous.wrapping_sub(now).wrapping_add(reload), reload);
-        elapsed = elapsed.saturating_add(up.min(down));
+        elapsed = elapsed.saturating_add(up.min(down) << shift);
         previous = now;
         polls = 0;
     }
@@ -121,9 +134,9 @@ pub fn code_word<B: Bus>(bus: &mut B, class: u32, frame: u32, core1: bool, neste
     if panics && class == code::SVC && bus.load32(frame + FRAME_SPSR) & SPSR_THUMB == 0 {
         let pc = bus.load32(frame + FRAME_PC);
         if bus.load32(pc.wrapping_sub(4)) == PANIC_SVC {
-            let unit = bus.load32(frame + FRAME_R0) & code::UNIT_MASK;
+            let unit = bus.load32(frame + FRAME_R0);
             let line = bus.load32(frame + FRAME_R1).min(code::LINE_MAX);
-            word |= unit << code::UNIT_SHIFT | line << code::LINE_SHIFT;
+            word |= (unit & code::UNIT_MASK) << code::UNIT_SHIFT | unit << 2 & code::UNIT_HIGH | line << code::LINE_SHIFT;
         }
     }
     word

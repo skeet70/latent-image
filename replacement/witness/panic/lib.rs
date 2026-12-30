@@ -44,7 +44,7 @@ pub enum Unit {
     ThumbProbe = 0x1c,
     PropertyService = 0x1d,
     RecordStore = 0x1e,
-    /// Root's separate image, the last value of the 5-bit field.
+    /// Root's separate image.
     SaclacRoot = 0x1f,
 }
 
