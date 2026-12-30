@@ -1,0 +1,3 @@
+from	to	kind	ruling	reason
+0x96ca50	0x96ca53	C	read in place	the address of the configuration bytes
+0x16f0088	0x16f008b	A	maintained	a word of the envelopes, whose address the message still passes to stock's functions

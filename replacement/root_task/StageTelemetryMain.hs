@@ -3058,13 +3058,16 @@ stageInPlace reportName fields changesOf bootPath sysPath twinPath = do
 -- the parent must come from.
 data ColdUnit = ColdUnit FilePath InPlace.Unit (E.Elf -> B.ByteString -> Either String InPlace.Stock) [FilePath]
 
-coldTimeServices, coldTaskCreation, coldKernelWrappers, coldStartUp, coldFlickerDetector, coldCaptureFloor, coldLoaderServicesA, coldLoaderServicesB :: ColdUnit
+coldTimeServices, coldTaskCreation, coldKernelWrappers, coldStartUp, coldFlickerDetector, coldCaptureFloor, coldFrameMeasurement, coldFrameBalance, coldLoaderServicesA, coldLoaderServicesB :: ColdUnit
 coldTimeServices = ColdUnit "cold-time-services-sd.json" InPlace.timeServices (const sameStock) []
 coldTaskCreation = ColdUnit "cold-task-creation-sd.json" InPlace.taskCreation (const sameStock) []
 coldKernelWrappers = ColdUnit "cold-kernel-wrappers-sd.json" InPlace.kernelWrappers (const sameStock) ["cold-time-services-sd.json", "cold-task-creation-sd.json"]
 coldStartUp = ColdUnit "cold-start-up-sd.json" InPlace.startUp InPlace.startStock ["cold-kernel-wrappers-sd.json"]
 coldFlickerDetector = ColdUnit "cold-flicker-detector-sd.json" InPlace.flickerDetector (const sameStock) []
 coldCaptureFloor = ColdUnit "cold-capture-floor-sd.json" InPlace.captureFloor (const sameStock) []
+-- Core 1 runs both, so their faults need core 1's own witness.
+coldFrameMeasurement = ColdUnit "cold-frame-measurement-sd.json" InPlace.frameMeasurement (const sameStock) ["cold-domain-b-sd.json"]
+coldFrameBalance = ColdUnit "cold-frame-balance-sd.json" InPlace.frameBalance (const sameStock) ["cold-domain-b-sd.json"]
 coldLoaderServicesA = ColdUnit "cold-loader-services-a-sd.json" InPlace.loaderServicesA (const sameStock) []
 coldLoaderServicesB = ColdUnit "cold-loader-services-b-sd.json" InPlace.loaderServicesB (const sameStock) []
 
@@ -3893,6 +3896,10 @@ main = getArgs >>= \args -> case args of
     stageColdUnit coldFlickerDetector image5 elf root parentBoot parentSys twin
   ["cold-capture-floor", image5, elf, root, parentBoot, parentSys, twin] ->
     stageColdUnit coldCaptureFloor image5 elf root parentBoot parentSys twin
+  ["cold-frame-measurement", image5, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldFrameMeasurement image5 elf root parentBoot parentSys twin
+  ["cold-frame-balance", image5, elf, root, parentBoot, parentSys, twin] ->
+    stageColdUnit coldFrameBalance image5 elf root parentBoot parentSys twin
   ["cold-loader-services-a", loader, elf, root, parentBoot, parentSys, twin] ->
     stageColdUnit coldLoaderServicesA loader elf root parentBoot parentSys twin
   ["cold-loader-services-b", loader, elf, root, parentBoot, parentSys, twin] ->
@@ -3994,7 +4001,7 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-witness-control (withhold-2d | held-lock | nested-fault | timer-stopped | udf | prefetch-abort | core1-fault | core1-prefetch-abort | core1-prefetch-no-copy | core1-data-abort | park-loop | stack-guard | handler-hang | terminal-off) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry (cold-journal-table | cold-journal-table-exception-words | cold-journal-table-outside-control | cold-journal-table-over-budget-control | cold-journal-table-exception-words-control) PARENT_FFBOOT PARENT_FFSYS FILE_SERVICE_ELF STAGE_MANIFEST..."
       ,"       stage-root-telemetry (cold-time-services | cold-task-creation | cold-kernel-wrappers | cold-start-up) CANONICAL_IMAGE4 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
-      ,"       stage-root-telemetry (cold-flicker-detector | cold-capture-floor) CANONICAL_IMAGE5 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
+      ,"       stage-root-telemetry (cold-flicker-detector | cold-capture-floor | cold-frame-measurement | cold-frame-balance) CANONICAL_IMAGE5 UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry (cold-loader-services-a | cold-loader-services-b) CANONICAL_LOADER UNIT_ELF ROOT_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-task-creation-control (refuse-timer-task | core1-fault) PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry cold-log-closed PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"

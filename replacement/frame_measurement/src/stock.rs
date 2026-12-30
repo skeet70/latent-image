@@ -1,4 +1,4 @@
-use crate::measurement;
+use crate::{balance, measurement};
 use core::{mem::transmute, ptr::{read_volatile, write_volatile}};
 
 const CONFIGURATION: u32 = 0x96_ca50;
@@ -52,6 +52,18 @@ extern "C" {
     fn xm1_stock_film_level(film: u32) -> i32;
     fn xm1_stock_brightness(red: u64, green: u64, blue: u64, unused: u32, weights: *const u16) -> u64;
     fn xm1_stock_selected_levels(selection: u32, shapes: u32, areas: u32, correction: i32, first: *mut i16, second: *mut i16, unused: u32);
+    fn xm1_stock_slots_prepare(settings: *const balance::Settings, slots: u32, one: u32);
+    fn xm1_stock_slots_clear(envelopes: u32);
+    fn xm1_stock_slots_fill(slots: u32, levels: u32, first: u32, last: u32);
+    fn xm1_stock_slots_classify(slots: u32, envelopes: u32, first: u32, last: u32, light: u32, zero: u32);
+    fn xm1_stock_slots_reclassify(slots: u32, envelopes: u32, first: u32, last: u32, light: u32, zero: u32);
+    fn xm1_stock_slots_move(slots: u32, levels: u32, first: u32, last: u32, film_level: i32, light: u32, zero: u32);
+    fn xm1_stock_slots_weigh(slots: u32, levels: u32, first: u32, last: u32);
+    fn xm1_stock_envelopes_sum(envelopes: u32, totals: u32);
+    fn xm1_stock_envelopes_limit(envelopes: u32, first: u32, last: u32, light: u32);
+    fn xm1_stock_envelopes_centre(envelopes: u32, light: u32);
+    fn xm1_stock_slots_blend(slots: u32, levels: u32);
+    fn xm1_stock_slots_output(slots: u32, levels: u32);
 }
 
 unsafe fn load(address: u32) -> u32 { unsafe { read_volatile(address as *const u32) } }
@@ -143,6 +155,86 @@ impl measurement::Stock for Measurement {
         let [first, second] = &mut levels;
         unsafe { xm1_stock_selected_levels(SELECTION + 4, SELECTION_SHAPES, SELECTED_AREAS, i32::from(correction), first, second, 0) };
         levels
+    }
+}
+
+/// The request of `0x3d02` and its callback in core 1's receive buffer.
+const BALANCE_REQUEST: u32 = 0x146_00fc;
+const BALANCE_CALLBACK: u32 = 0x146_0178;
+const BALANCE_STATE: u32 = 0x16e_f820;
+const BALANCE_ANSWER: u32 = 0x16f_07c0;
+/// The 64 areas' slots, their levels, the light sources' envelopes, and what is summed over those.
+const SLOTS: u32 = BALANCE_STATE + 0x158;
+const SLOT_LEVELS: u32 = BALANCE_STATE + 0x1f0;
+const ENVELOPES: u32 = BALANCE_STATE + 0x5f8;
+const TOTALS: u32 = BALANCE_STATE + 0xef8;
+const CENTRE_LIGHT: u32 = BALANCE_STATE + 0xf04;
+const LAST: u32 = balance::AREAS as u32 - 1;
+/// Whether settled slots are weighed and moved once more.
+const WEIGH_SLOTS: u32 = 0x8067;
+
+struct Balance { settings: *const balance::Settings }
+
+impl balance::Stock for Balance {
+    fn key(&self, key: u32) -> u8 { configured(key) }
+    fn weight_class(&self, area: usize) -> u8 { unsafe { read_volatile((WEIGHT_CLASSES + area as u32) as *const u8) } }
+    fn linear(&self, level: i16) -> u32 { unsafe { xm1_stock_linear(i32::from(level)) } }
+    fn mean(&self, sum: u64, count: u32) -> i16 { unsafe { xm1_stock_mean(sum, u64::from(count & 0xffff)) as i16 } }
+    fn film_level(&self, film: u32) -> i16 { unsafe { xm1_stock_film_level(film) as i16 } }
+    fn cell_size(&self, cells: u32) -> u32 { unsafe { xm1_stock_cell_size(cells) } }
+    #[inline(always)]
+    fn scaled(&self, sum: u32) -> u32 { unsafe { xm1_stock_scaled(u64::from(sum)) as u32 } }
+    fn feature_gains(&self, feature: u32) -> [u8; 2] {
+        let mut gains = [0; 2];
+        let [first, second] = &mut gains;
+        unsafe { xm1_stock_feature_gains(feature, first, second) };
+        gains
+    }
+    fn prepare_slots(&self) {
+        unsafe {
+            xm1_stock_slots_prepare(self.settings, SLOTS, 1);
+            xm1_stock_slots_clear(ENVELOPES);
+        }
+    }
+    fn classify_slots(&self, light: u32) {
+        unsafe {
+            xm1_stock_slots_fill(SLOTS, SLOT_LEVELS, 0, LAST);
+            xm1_stock_slots_classify(SLOTS, ENVELOPES, 0, LAST, light, 0);
+        }
+    }
+    fn settle_slots(&self, light: u32, film_level: i16) {
+        unsafe {
+            xm1_stock_slots_reclassify(SLOTS, ENVELOPES, 0, LAST, light, 0);
+            xm1_stock_slots_move(SLOTS, SLOT_LEVELS, 0, LAST, i32::from(film_level), light, 0);
+            if configured(WEIGH_SLOTS) != 0 { xm1_stock_slots_weigh(SLOTS, SLOT_LEVELS, 0, LAST); }
+            xm1_stock_envelopes_sum(ENVELOPES, TOTALS);
+            xm1_stock_envelopes_limit(ENVELOPES, 0, LAST, light);
+            xm1_stock_envelopes_centre(ENVELOPES, CENTRE_LIGHT);
+            xm1_stock_slots_blend(SLOTS, SLOT_LEVELS);
+            xm1_stock_slots_output(SLOTS, SLOT_LEVELS);
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn xm1_balance_message() {
+    let state: *mut balance::State = BALANCE_STATE as *mut _;
+    unsafe {
+        (*state).request = *(BALANCE_REQUEST as *const balance::Request);
+        (*state).callback = load(BALANCE_CALLBACK);
+        let stock = Balance { settings: &raw const (*state).settings };
+        match (*state).step() {
+            Some(balance::Step::Prepare) => {
+                let (areas, sums) = ((*state).request.areas, (*state).request.sums);
+                (*state).prepare(owned(areas), owned(sums), &stock);
+            }
+            Some(balance::Step::Classify) => (*state).classify(&stock),
+            Some(balance::Step::Settle) => (*state).settle(&stock),
+            None => {}
+        }
+        if (*state).is_valid() { *owned::<balance::Answer>(BALANCE_ANSWER) = (*state).answer(); }
+        if (*state).callback != 0 { transmute::<usize, extern "C" fn(u32, *const balance::Answer)>((*state).callback as usize)(0, BALANCE_ANSWER as *const _); }
+        xm1_stock_clean(BALANCE_ANSWER, size_of::<balance::Answer>() as u32);
     }
 }
 

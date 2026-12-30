@@ -324,7 +324,8 @@ impl State {
         }
         if request.start == 1 {
             for plane in planes {
-                for other in (0..usize::from(self.slots)).filter(|other| *other != slot) { copy_frame(plane, slot, other); }
+                // As in stock, from the slot on: the frame before it keeps the start level.
+                for other in slot + 1..(slot + usize::from(self.slots)).min(FRAMES) { copy_frame(plane, slot, other); }
             }
         }
     }

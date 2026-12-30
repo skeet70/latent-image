@@ -7,7 +7,7 @@ xm1_rust_rlib(
     name = "arm",
     src = "src/lib.rs",
     crate_name = "xm1_frame_measurement",
-    data = ["src/measurement.rs", "src/stock.rs"],
+    data = ["src/balance.rs", "src/measurement.rs", "src/stock.rs"],
     out = "arm/libxm1_frame_measurement.rlib",
 )
 
@@ -27,6 +27,15 @@ xm1_rust_elf(
     rust_staticlib = ":in-place-rust",
     entry = "xm1_measurement_message",
     link_script = "measurement.ld",
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
+    link_map = True,
+)
+
+xm1_rust_elf(
+    name = "balance-image",
+    rust_staticlib = ":in-place-rust",
+    entry = "xm1_balance_message",
+    link_script = "balance.ld",
     extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
     link_map = True,
 )

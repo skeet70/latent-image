@@ -1,0 +1,8 @@
+from	to	kind	ruling	reason
+0x96ca50	0x96ca53	C	read in place	the address of the configuration bytes
+0x16d4280	0x16d4283	B	read in place	whether the owner selected areas, which core 0 writes
+0x16d47a0	0x16d47a3	A	maintained	0x3d01's results, which a start clears
+0x16d47c8	0x16d47cb	A	maintained	0x3d01's results, which a start clears
+0x16d47f0	0x16d47f3	A	maintained	0x3d01's results, which a start clears
+0x1717768	0x171776b	C	maintained	the latest brightness plane, for the exposure module
+0x171776c	0x171776f	C	maintained	the latest level, for the exposure module
