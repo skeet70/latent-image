@@ -307,10 +307,12 @@ fn open_menu(bridge: &Ff80) -> Result<Value, String> {
 impl Action {
     fn perform(&self, bridge: &mut Ff80) -> Result<Value, String> {
         const PULSE: KeyPulse = KeyPulse::ticks(100 * TICKS_PER_MS, 100 * TICKS_PER_MS);
+        /// As the RAM-push bridge turns the dial.
+        const DIAL_PULSE: KeyPulse = KeyPulse::ticks(180 * TICKS_PER_MS, 50 * TICKS_PER_MS);
         Ok(match self {
             Self::Key(key) => { bridge.key(*key, PULSE)?; open_menu(bridge)? }
             Self::ModeDial(position) => json!(bridge.machine.set_mode_dial(*position)?.midpoint()),
-            Self::Dial(turn) => { bridge.machine.turn_dial(*turn, PULSE)?; open_menu(bridge)? }
+            Self::Dial(turn) => { bridge.machine.turn_dial(*turn, DIAL_PULSE)?; open_menu(bridge)? }
             Self::DialPush => json!(format!("{:?}", bridge.machine.dial_push(PULSE)?)),
             Self::Fn => json!(format!("{:?}", bridge.machine.fn_key(PULSE)?)),
             Self::Play => { bridge.machine.play(PULSE)?; json!("pressed") }
