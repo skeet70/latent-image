@@ -122,6 +122,7 @@ data Options = Options
   , optSetDial :: Bool
   , optMenuFirst :: Bool
   , optQuickMenu :: Bool
+  , optNoPhoto :: Bool
   }
 
 usage :: String
@@ -140,6 +141,7 @@ usage = unlines
   , "  [--play-plan kd1|kd2|rt1|app1a|app1b|root1|pl1] [--menu-first] [--quick-menu] [--browse KEY,KEY...] [--no-read] [--no-plug] [--to-terminal] [--after-terminal SECONDS] [--tick-records] (keys after the photo, then the USB read, then the witness's test terminal; tick-records.json holds the trigger and reply words at each kernel tick)"
   , "  [--composed-elf ELF --composed-publications JSON] (requires capture observation or --native-sd-gate)"
   , "A native gate with \"cable\": \"out\" boots without the cable; the route plugs it in after the keys unless --no-plug, which also skips the read."
+  , "--no-photo: PLAY on a card no photo comes from, 20 s, the USB read, 60 s more; no-photo.json holds the screen and the trigger at each step, and the photo's findings fail."
   , "Without --checkpoints the bridge uses private-data/emulator-checkpoints/xm1-ram-push-fujimod."
   , "Without --native-sd-gate it restores a matching keyed attach checkpoint or cold-boots and saves one."
   , "Without --run-document the bridge runs the SDK's share/fujimod-xm1/xm1-150.json." ]
@@ -210,6 +212,7 @@ parseOptions = go Nothing Nothing Nothing Nothing defaults
       | names <- T.splitOn "," (T.pack v), all (`elem` ["left", "right", "wait"]) names = go s h out r o { optBrowse = names } rest
     go s h out r o ("--no-read" : rest) = go s h out r o { optRead = False } rest
     go s h out r o ("--no-plug" : rest) = go s h out r o { optPlug = False, optRead = False } rest
+    go s h out r o ("--no-photo" : rest) = go s h out r o { optNoPhoto = True } rest
     go s h out r o ("--tick-records" : rest) = go s h out r o { optTickRecords = True } rest
     go s h out r o ("--after-terminal" : v : rest)
       | [(seconds, "")] <- reads v, seconds >= 0 = go s h out r o { optAfterTerminal = seconds } rest
@@ -2880,7 +2883,18 @@ main = do
       forM_ mismatch (harness . ("booted composed image: " ++) . show)
       note journal "composed-image-verified" (CU.composedImageJson image)
     snapshot TraceReady
-    stopped <- try (runRoute options gateSpec owned fileService snapshotTrace ownedPreparation ownedWitness cardCapacity directory card bridge journal observed)
+    noPhoto <- newIORef []
+    let noPhotoStep label seconds = when (optNoPhoto options) $ do
+          replicateM_ seconds (idleSecond Unrecorded bridge)
+          step <- stepRecord bridge label
+          modifyIORef' noPhoto (step :)
+          readIORef noPhoto >>= writeJson (directory </> "no-photo.json") . toJSON . reverse
+    stopped <- try (if optNoPhoto options
+      then do
+        _ <- call bridge (command "mode-dial" ["position" .= windowDial])
+        key bridge "play" >>= note journal "no-photo-play" . Object
+        noPhotoStep "no-photo" 20
+      else runRoute options gateSpec owned fileService snapshotTrace ownedPreparation ownedWitness cardCapacity directory card bridge journal observed)
     case stopped of
       Left (BridgeStopped message) -> do
         writeIORef (obsStop observed) (Just message)
@@ -2924,6 +2938,7 @@ main = do
               (if any (/= "wait") (optBrowse options) then AnotherPhoto else FirstPhotoOnly) bridge (directory </> "play-files-usb") file
           writeJson (directory </> label ++ ".json") result
           note journal (T.pack label) result
+        noPhotoStep "after-read" 60
         terminal <- if optToTerminal options then toTerminal recorder (optAfterTerminal options) bridge else pure []
         when (optTickRecords options) $ readIORef records >>= writeJson (directory </> "tick-records.json") . toJSON . reverse
         unless (null (browseSteps ++ terminal)) $ writeJson (directory </> "browse.json") (toJSON (browseSteps ++ terminal))

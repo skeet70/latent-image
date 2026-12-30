@@ -2677,6 +2677,10 @@ fn drive() -> Result<(), String> {
                 ).with_record_nand(record_bytes.as_deref()).with_committed_nand(committed_bytes.as_deref()))
             } else { None };
             let (mut machine, template) = inputs.into_machine()?;
+            // `XM1_BRIDGE_SD_FAULTS=READ:(data-crc|silent|pulled)[,...]` fails those CMD18 reads of a fresh boot, counted from reset.
+            if let Ok(spec) = std::env::var("XM1_BRIDGE_SD_FAULTS") {
+                machine.inject_read_faults(spec.split(',').map(str::parse).collect::<Result<_, String>>()?)?;
+            }
             initialized_template = Some(template);
             if let Some(identity) = identity {
                 let af_proof = arguments.af_reset == AfResetMode::RequireRestored;
