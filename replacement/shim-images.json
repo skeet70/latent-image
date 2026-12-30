@@ -3047,22 +3047,6 @@
       "reason": "Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images."
     },
     {
-      "id": "//replacement/rtos_objects:objects-family-stage-a",
-      "units": [
-        "rtos_objects"
-      ],
-      "contract": "replacement/rtos_platform/carriers.json",
-      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images."
-    },
-    {
-      "id": "//replacement/rtos_objects:objects-family-stage-b",
-      "units": [
-        "rtos_objects"
-      ],
-      "contract": "replacement/rtos_platform/carriers.json",
-      "reason": "Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images."
-    },
-    {
       "id": "//replacement/rtos_global_lock:global-lock-a",
       "units": [
         "rtos_global_lock"

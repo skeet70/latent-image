@@ -119,8 +119,6 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/rtos_cyclic:cyclic-b` | rtos_cyclic | Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images. |
 | `//replacement/rtos_fixed_pool:fixed-pool-a` | rtos_fixed_pool | Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images. |
 | `//replacement/rtos_fixed_pool:fixed-pool-b` | rtos_fixed_pool | Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images. |
-| `//replacement/rtos_objects:objects-family-stage-a` | rtos_objects | Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images. |
-| `//replacement/rtos_objects:objects-family-stage-b` | rtos_objects | Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images. |
 | `//replacement/rtos_global_lock:global-lock-a` | rtos_global_lock | Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images. |
 | `//replacement/rtos_global_lock:global-lock-b` | rtos_global_lock | Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images. |
 | `//replacement/rtos_semaphore:semaphore-a` | rtos_semaphore | Frozen standalone function-reference artifact. Current linked coverage uses the kernel links of the camera images. |
