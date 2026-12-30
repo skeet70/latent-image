@@ -3,6 +3,8 @@ load("//replacement/toolchain:rust.bzl", "xm1_rust_debuginfo_cmd", "xm1_rust_rli
 
 package(default_visibility = ["//visibility:public"])
 
+exports_files(glob(["filesystem_*.rs"]))
+
 # debug_runtime needs `xm1_power_lifecycle::record_task43_application`, which main's Power crate
 # declares only for the ARM target.
 _POWER_APPLICATION_SOURCES = [
