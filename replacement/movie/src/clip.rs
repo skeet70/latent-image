@@ -117,6 +117,7 @@ pub struct Clip<'a, const SLOTS: usize> {
 
 impl<'a, const SLOTS: usize> Clip<'a, SLOTS> {
     /// `most_seconds` is stock's limit for the format or the space on the card, whichever is less.
+    /// `most_bytes` is the space on the card, `u32::MAX` for more of it, on exFAT too: PTP counts a file in 32 bits.
     pub fn new(header: &'a mut [u8; HEADER_BYTES], format: Format, ring: Ring, most_seconds: u32, most_bytes: u32) -> Self {
         const { assert!(SLOTS as u32 > SOUND_AHEAD) };
         Self {
