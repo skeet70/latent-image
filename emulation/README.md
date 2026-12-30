@@ -2872,6 +2872,10 @@ On the `s1-s2` route, select `--capture-second-filter-save-observation --windows
 
 For owned code that makes the two stores itself, `"second_filter_stores": [ADDRESS, ...]` and `"second_filter_starts": [ADDRESS, ...]` in the run document name the further instructions that may, as decimal numbers. Every other check stays, and the receipt lists them under `owned`.
 
+###### Declared face search without a face
+
+`"face_search_ticks": T` in the run document lets the face search end: T ticks after the store of 1 to `0xfff14004` interrupt 63 is raised at the core that made it. The register bank keeps its words, so no face is reported. The time is a choice, not a measurement. `face_search` in the result of `observe-native-run` lists the starts, completions and acknowledgements, and every register read after a completion with its instruction and value. Without the field a search never ends, and stock's brackets and bursts stop after the first picture's sensor frame.
+
 Use the SourceBit0 capture document with only the scenario field added. With the built launchers and readback SDK selected, run:
 
 ```sh
@@ -2930,7 +2934,7 @@ With `"supply_stays": true` in the plan the board stays supplied after the guest
 
 #### Recording a stock shot
 
-`emulation/stock-shot.sh SDK FFBOOT PLAN DOCUMENT NAME`, from a worktree with `//recovery:prepare-sd-boot-card` and `//emulation:emulator-slot` built, boots FFBOOT with a card of three photos and opens its own managed run. The run's `result` holds `native-run.json`, a frame for each sample, the files the run left in `DCIM` and `fsck.txt`. Below, `S` is `private-data/scratch/Trunk/shot`.
+`emulation/stock-shot.sh SDK FFBOOT PLAN DOCUMENT NAME`, from a worktree with `//recovery:prepare-sd-boot-card` and `//emulation:emulator-slot` built, boots FFBOOT with a card of three photos and opens its own managed run. The run's `result` holds `native-run.json`, a frame for each sample, the files the run left in `DCIM` and `fsck.txt`. Below, `S` is `private-data/scratch/Trunk/shot`; run with `XM1_SHOT_INPUTS=S`, the directory with the photos, the NAND scenario and the loader files of the card.
 
 - SDK: the readback build, `build-support/fujimod-xm1-enable-readback.nix`. The default build takes no photo.
 - FFBOOT for stock: `private-data/scratch/RootSize/inputs/root1-2-90c96ab5/all-stock-ffboot.bin`. DOCUMENT: `S/run-v2-sensor.json`.

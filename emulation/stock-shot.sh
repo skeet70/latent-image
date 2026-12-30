@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # stock-shot.sh SDK FFBOOT PLAN DOCUMENT NAME: one native run of FFBOOT with a card that holds the photos DSCF3093 to 3095.
 # The run's result directory gets native-run.json, the frames, the card's changes, the files the run left in DCIM and fsck.txt.
-# XM1_SHOT_INPUTS names another directory with the photos, the NAND scenario and the card's loader files.
+# XM1_SHOT_INPUTS names the directory with the photos, the NAND scenario and the card's loader files.
 set -uo pipefail
 [[ $# == 5 ]] || { sed -n 2,4p "$0" >&2; exit 2; }
 if [[ -z ${XM1_RUN_WORK:-} ]]; then
@@ -9,7 +9,7 @@ if [[ -z ${XM1_RUN_WORK:-} ]]; then
   exec devenv shell -- run-output exec --label "stock-shot-$5" -- bash "$0" "$@"
 fi
 sdk=$1 image=$2 plan=$3 document=$4 w=$XM1_RUN_WORK r=$XM1_RUN_RESULT sectors=15126528
-i=${XM1_SHOT_INPUTS:-private-data/scratch/Trunk/shot}; export TMPDIR=$w MTOOLS_SKIP_CHECK=1
+i=${XM1_SHOT_INPUTS:?}; export TMPDIR=$w MTOOLS_SKIP_CHECK=1
 bazel-bin/recovery/prepare-sd-boot-card journal-image $sectors "$image" "$i/card/ffsys.bin" "$i/card/seed.bin" "$w/card.img" \
   "963_FUJI/DSCF3093.JPG=$i/jpeg/a.jpg" "963_FUJI/DSCF3094.JPG=$i/jpeg/b.jpg" "963_FUJI/DSCF3095.JPG=$i/jpeg/c.jpg" > "$r/layout.json" || exit 1
 truncate -s $((sectors * 512)) "$w/card.img"; chmod 0600 "$w/card.img"

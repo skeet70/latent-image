@@ -968,6 +968,7 @@ fn run_plan(
     let report = json!({"schema": 1, "inputs": identities, "vector_tick": progress.vector_tick, "end_tick": machine.session.board.now(),
         "instructions": machine.instructions(), "reached_end": failure.is_none(), "run_error": failure,
         "posts": posts, "sites": sites, "watched": watched, "second_filter_scenario": crate::second_filter::receipt(&machine.session)?,
+        "face_search": crate::face_search::receipt(&machine.session)?,
         "last_photo": plan.last_photo, "card_from_sha256": resumed, "checkpoint": checkpoint,
         "guest_failure": machine.failure, "core_pcs": pcs, "usb_connected": usb_connected, "samples": progress.samples,
         "lost_interrupts": machine.session.board.lost_interrupts(),

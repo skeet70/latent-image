@@ -100,6 +100,9 @@ pub struct RunDocument {
     second_filter_stores: Vec<Address>,
     #[serde(default)]
     second_filter_starts: Vec<Address>,
+    /// Ticks from the face search's START to its completion without a face. Without it a search never ends.
+    #[serde(default)]
+    face_search_ticks: Option<u64>,
 }
 
 fn guest(address: Address) -> Result<Guest, String> {
@@ -309,6 +312,7 @@ pub fn open(document: &RunDocument, update: &ValidatedUpdate, boot_rom: &[u8]) -
             return Err(format!("run document uses reserved node name {name}"));
         }
     }
+    crate::face_search::install(&mut devices, &nodes, document.face_search_ticks)?;
     let bus = Bus::from_graph(Mode::Strict, devices)?;
     let mut board = graph.build(factory::Options { engine, translation_cache_bytes: 16 << 20 }, bus, None)?;
     for controller in built.core_interrupts {
