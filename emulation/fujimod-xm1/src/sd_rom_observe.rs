@@ -207,8 +207,8 @@ pub fn run_startup_journal(args: &[OsString]) -> Result<(), String> {
 }
 
 const NATIVE_RUN_USAGE: &str = "observe-native-run RUN ROM DAT COMMITTED_NAND CARD FFBOOT_BYTES SAMPLES OUTPUT";
-/// Ticks after the vector one native run may last, 30 s of board time.
-const NATIVE_RUN_LIMIT: u64 = 30_000 * TICKS_PER_MS;
+/// Ticks after the vector one native run may last, 60 s of board time.
+const NATIVE_RUN_LIMIT: u64 = 60_000 * TICKS_PER_MS;
 const NATIVE_RUN_READ_LIMIT: u64 = 1 << 20;
 
 /// One physical read: address and byte count.
@@ -227,11 +227,70 @@ enum Action {
     Play,
     /// Moves the shutter button; a finger passes `half` on the way to `full`.
     Shutter(PhysicalShutterPosition),
+    /// From here on records every message either kernel commits to a queue, with its header and first payload words, and every fault
+    /// reaction of task 43 with its stack.
+    TracePosts,
+    /// Turns SHOOT WITHOUT LENS on through the shooting menu, from live view and back to it.
+    ShootWithoutLens,
     /// Attaches the USB cable and enumerates.
     Attach,
     /// Reads RAM through the FF80 service.
     UsbRead(u32, u32),
     PowerOff { budget_instructions: u64 },
+}
+
+/// The kernels' service tables, one pointer per core, and the slots that commit a message block from a task and from a
+/// handler: `r0` names the queue and `r1` the block, whose header starts at its second word.
+const SERVICE_TABLES: u64 = 0x4096_bd20;
+/// Task 43's fault reaction, which a controller enters for an event its state has no row for.
+const FAULT_REACTION: u32 = 0x00f4_6c20;
+const FAULT_SITE: &str = "fault";
+const COMMITS: [(u64, &str); 2] = [(0xac, "post"), (0xb0, "post-from-handler")];
+
+fn trace_posts(bridge: &mut Ff80) -> Result<Value, String> {
+    let machine = &mut bridge.machine;
+    let mut sites = std::collections::BTreeMap::new();
+    for core in 0..2 {
+        let table = u64::from(machine.word(SERVICE_TABLES + 4 * core)?);
+        for (slot, label) in COMMITS {
+            let entry = machine.word((table | DRAM) + slot)? & !(1 | DRAM as u32);
+            for address in [entry, entry | DRAM as u32] {
+                machine.traces.site_reads.insert(address, vec![SiteRead::Register { register: 1, offset: 4, bytes: 48, indirect: false }]);
+                sites.insert(address, label.to_owned());
+            }
+        }
+    }
+    for address in [FAULT_REACTION, FAULT_REACTION | DRAM as u32] {
+        machine.traces.site_reads.insert(address, vec![SiteRead::Register { register: 13, offset: 0, bytes: 2048, indirect: false }]);
+        sites.insert(address, FAULT_SITE.to_owned());
+    }
+    let entries: Vec<_> = sites.keys().map(|address| format!("{address:#x}")).collect();
+    machine.traces.bound_registers(NonZeroUsize::new(200_000).unwrap(), RegisterCapture::General);
+    machine.traces.arm(&machine.session, sites)?;
+    Ok(json!(entries))
+}
+
+fn shoot_without_lens(bridge: &mut Ff80, pulse: KeyPulse) -> Result<Value, String> {
+    const ROW: u32 = 20;
+    const SETTING: u32 = 0xa3;
+    const ON: u32 = 0;
+    let mut press = |key| -> Result<[u32; 3], String> {
+        bridge.key(key, pulse)?;
+        bridge.advance_ticks(300 * TICKS_PER_MS)?;
+        let menu = bridge.machine.menu()?.ok_or("no menu is open")?;
+        Ok([menu.menu_id, menu.setting_id, menu.cursor])
+    };
+    let mut at = press(RouteKey::Ok)?;
+    for _ in 0..64 {
+        if at[2] == ROW { break; }
+        at = press(RouteKey::Down)?;
+    }
+    let editor = press(RouteKey::Right)?;
+    let on = press(RouteKey::Up)?;
+    if editor[1] != SETTING || on[1..] != [SETTING, ON] { return Err(format!("the menu shows {at:?}, {editor:?}, {on:?}, not SHOOT WITHOUT LENS")); }
+    let committed = press(RouteKey::Ok)?;
+    bridge.key(RouteKey::Back, pulse)?;
+    Ok(json!({"row": at, "editor": editor, "on": on, "committed": committed}))
 }
 
 impl Action {
@@ -240,6 +299,8 @@ impl Action {
         Ok(match self {
             Self::Key(key) => { bridge.key(*key, PULSE)?; json!("pressed") }
             Self::Play => { bridge.machine.play(PULSE)?; json!("pressed") }
+            Self::TracePosts => trace_posts(bridge)?,
+            Self::ShootWithoutLens => shoot_without_lens(bridge, PULSE)?,
             Self::Shutter(position) => { bridge.machine.set_shutter_position(*position)?; json!("moved") }
             Self::Attach => {
                 let enumeration = bridge.enumerate().map_err(String::from)?;
@@ -323,11 +384,14 @@ pub fn run_native(args: &[OsString]) -> Result<(), String> {
     if failure.is_none() {
         failure = advance(&mut bridge, vector.tick + plan.until_after_vector_ticks).err();
     }
+    let posts: Vec<_> = bridge.machine.traces.hits.iter().filter(|hit| hit.site == FAULT_SITE || COMMITS.iter().any(|(_, label)| hit.site == *label))
+        .map(|hit| json!([hit.tick, hit.core, hit.site, hit.registers.get("r0"), hit.lr, hit.task, hit.stack_memory])).collect();
     let machine = &bridge.machine;
     let pcs: Vec<_> = (0..2).map(|core| machine.session.board.read_register(core, Register::Pc).ok()).collect();
     let usb_connected = machine.session.usb_status(&machine.document.usb.0).ok().and_then(|status| status["connected"].as_bool());
     let report = json!({"schema": 1, "inputs": identities, "vector_tick": vector.tick, "end_tick": machine.session.board.now(),
         "instructions": machine.instructions(), "reached_end": failure.is_none(), "run_error": failure,
+        "posts": posts,
         "guest_failure": machine.failure, "core_pcs": pcs, "usb_connected": usb_connected, "samples": taken,
         "retired": machine.retired.receipt()});
     write(&output.join("native-run.json"), &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
