@@ -336,7 +336,10 @@ fn a_hung_switch_off_shows_how_far_it_came() {
         let cause = machine.get(STATE + state::CAUSE);
         assert_eq!(cause, Cause::StillPowered as u32 | made << 8 | state::CAUSE_BEGUN | state::CAUSE_HELD);
         assert_eq!(machine.get(STATE + state::HOLD) & 1, !released as u32);
-        assert_eq!(machine.devices.iter().any(|&(at, _)| at < 0xfff8_93c0), released, "stock released no pad before the hold");
+        if !released {
+            assert_eq!(machine.devices[..OUTPUTS_LOW.len()], OUTPUTS_LOW, "the frame ends the motors' handlers");
+            assert!(machine.devices[OUTPUTS_LOW.len()..].iter().all(|&(at, _)| at >= 0xfff8_93c0), "stock released no pad before the hold");
+        }
     }
 }
 
@@ -374,7 +377,7 @@ fn a_hold_that_always_reads_0_neither_stops_a_start_nor_counts_as_released() {
         off::tick(&mut machine, form) == Some(Cause::StillPowered)
     });
     assert_eq!(ticks, Some(1501));
-    assert!(machine.devices.is_empty(), "stock may still drive its pads");
+    assert_eq!(machine.devices, OUTPUTS_LOW, "no pad is released");
     off::announce(&mut machine, form);
     assert_eq!(machine.get(STATE + state::CAUSE), Cause::StillPowered as u32 | state::CAUSE_BEGUN);
 }

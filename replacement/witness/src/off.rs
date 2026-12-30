@@ -450,7 +450,15 @@ fn still_powered<B: Bus>(bus: &mut B, tick: u32, armed: bool) -> bool {
             bus.store32(STATE + state::DETAIL, tick.max(1));
             return false;
         }
-        return tick.wrapping_sub(since) >= HANG_TICKS;
+        if tick.wrapping_sub(since) < HANG_TICKS {
+            return false;
+        }
+        // The frame ends the motors' own handlers.
+        if seen & state::LOW_BIT == 0 {
+            bus.store32(STATE + state::SWITCH_OFF, seen | state::LOW_BIT);
+            store_all(bus, &IDLE, 0);
+        }
+        return true;
     }
     if tick.wrapping_sub(since) < RELEASE_TICKS {
         return false;

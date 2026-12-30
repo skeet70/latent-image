@@ -3366,18 +3366,27 @@ stageColdHelperCheck bootPath sysPath prefix = do
         | (at, old, new) <- rows, offset <- [0, 4 .. B.length new - 4]]
       ++ [Guards.Change at (word at) new | (at, new) <- table])) bootPath sysPath bootPath
 
--- | Puts the path that switches armed outputs off in an image with the K-form witness. Nothing arms it. The twin is the
--- parent.
-stageColdSwitchOff :: FilePath -> FilePath -> FilePath -> IO ()
-stageColdSwitchOff bootPath sysPath prefix = do
+newtype IdleReport = IdleReport [(Word32, Word32, Word32)]
+
+instance FromJSON IdleReport where
+  parseJSON = withObject "idle stage report" $ \o ->
+    IdleReport <$> (o .: "patches" >>= mapM (withObject "patch" (\row -> (,,) <$> row .: "address" <*> row .: "old" <*> row .: "new")))
+
+-- | Puts the path that switches armed outputs off in an image with the K-form witness, or, given the idle stage's report, in
+-- front of that stage. Nothing arms it. The twin is the parent.
+stageColdSwitchOff :: FilePath -> FilePath -> FilePath -> Maybe FilePath -> IO ()
+stageColdSwitchOff bootPath sysPath prefix idlePath = do
   runs <- forM [minBound .. maxBound] $ \part ->
     (,) part <$> H.readRegular (fromIntegral (SwitchOff.runSpace part)) (prefix ++ "-" ++ SwitchOff.runName part ++ ".bin")
+  idle <- traverse B.readFile idlePath
+  report <- traverse (either H.failH pure . eitherDecodeStrict') idle
   let linked part = maybe B.empty id (lookup part runs)
-      (start, bytes) = SwitchOff.stateBlock
+      changes = maybe (SwitchOff.switchOffChanges linked) (\(IdleReport rows) -> SwitchOff.overIdleParkChanges linked rows) report
   stageColdChanges "cold-switch-off-sd.json" TwinKeepsParent
-    [ "state" .= object ["start" .= start, "bytes" .= bytes]
+    [ "state" .= [object ["start" .= start, "bytes" .= bytes] | (start, bytes) <- SwitchOff.stateBlocks]
+    , "idle_report_sha256" .= fmap sha idle
     , "linked" .= [object ["run" .= SwitchOff.runName part, "start" .= SwitchOff.runStart part, "bytes" .= B.length code, "sha256" .= sha code] | (part, code) <- runs] ]
-    (SwitchOff.switchOffChanges linked) bootPath sysPath bootPath
+    changes bootPath sysPath bootPath
 
 -- | Replaces a checked image's witness by a later link, each given by the prefixes of `witness-check-runs` and
 -- `witness-spin-runs`.
@@ -3742,7 +3751,9 @@ main = getArgs >>= \args -> case args of
   ["cold-helper-check", parentBoot, parentSys, prefix] -> stageColdHelperCheck parentBoot parentSys prefix
   ["lamp-frames", boot] -> printLampFrames boot
   ["cold-switch-off-control", parentBoot, parentSys] -> stageChangesControl "cold-switch-off-control-sd.json" SwitchOff.armedFaultChanges parentBoot parentSys
-  ["cold-switch-off", parentBoot, parentSys, prefix] -> stageColdSwitchOff parentBoot parentSys prefix
+  ["cold-switch-off-terminal", parentBoot, parentSys] -> stageChangesControl "cold-switch-off-terminal-sd.json" SwitchOff.armedTerminalChanges parentBoot parentSys
+  ["cold-switch-off", parentBoot, parentSys, prefix] -> stageColdSwitchOff parentBoot parentSys prefix Nothing
+  ["cold-switch-off", parentBoot, parentSys, prefix, idle] -> stageColdSwitchOff parentBoot parentSys prefix (Just idle)
   ["cold-witness-update", oldPrefix, oldBank, newPrefix, newBank, parentBoot, parentSys, twin] ->
     stageColdWitnessUpdate (oldPrefix, oldBank) (newPrefix, newBank) parentBoot parentSys twin
   ["cold-helper-check-control", "loader-a-compare", mutants, parentBoot, parentSys] -> do
@@ -3818,8 +3829,9 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-held-loops PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-helper-check PARENT_FFBOOT PARENT_FFSYS WITNESS_CHECK_PREFIX"
       ,"       stage-root-telemetry lamp-frames FFBOOT"
-      ,"       stage-root-telemetry cold-switch-off PARENT_FFBOOT PARENT_FFSYS OFF_PREFIX"
+      ,"       stage-root-telemetry cold-switch-off PARENT_FFBOOT PARENT_FFSYS OFF_PREFIX [IDLE_PARK_REPORT]"
        ,"       stage-root-telemetry cold-switch-off-control FFBOOT FFSYS"
+      ,"       stage-root-telemetry cold-switch-off-terminal FFBOOT FFSYS"
       ,"       stage-root-telemetry cold-witness-update OLD_CHECK_PREFIX OLD_SPIN_PREFIX NEW_CHECK_PREFIX NEW_SPIN_PREFIX CHECKED_FFBOOT CHECKED_FFSYS STOCK_ROLE_FFBOOT"
       ,"       stage-root-telemetry cold-helper-check-control (loader-a-compare LOADER_A_MUTANTS_MEMORY_RUN | probe-without-it | probe-svc | tick-start-panic | core1-thumb-ticks | first-helper-svc) CHECKED_FFBOOT CHECKED_FFSYS"
       ,"       stage-root-telemetry cold-nand-guards (none | nand | nand-backup) PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"

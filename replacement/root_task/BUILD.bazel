@@ -506,7 +506,7 @@ haskell_library(
     srcs = ["Replacement/RootTask/SwitchOff.hs"],
     src_strip_prefix = ".",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
-    deps = [":nand-guards", "//host:base", "//host:bytestring"],
+    deps = [":nand-guards", "//host:base", "//host:bytestring", "//host:containers"],
 )
 
 haskell_library(

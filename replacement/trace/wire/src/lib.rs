@@ -936,7 +936,7 @@ pub mod switch_off_progress {
     /// seen in the low half, the last levels, then the first `LOG_ENTRIES` changes, a tick and the levels each. Levels are
     /// port 3's low half above port 1's. A tick or count carries motor A's command (1 runs, 2 both pins high, 0 both low) from
     /// bit 28 and drive B's (1 and 2 its directions, 0 both high) from bit 30.
-    pub const LOG: u32 = BASE - LOG_BYTES;
+    pub const LOG: u32 = 0xb2_0cc0;
     pub const LOG_COUNT: u32 = 0x00;
     pub const LOG_LAST: u32 = 0x04;
     pub const LOG_FIRST: u32 = 0x08;
@@ -946,7 +946,13 @@ pub mod switch_off_progress {
     pub const LOG_TICK_MASK: u32 = (1 << LOG_COMMAND_A_SHIFT) - 1;
     pub const LOG_ENTRIES: u32 = 63;
     pub const LOG_BYTES: u32 = LOG_FIRST + LOG_ENTRY_BYTES * LOG_ENTRIES;
-    const _: () = assert!(LOG == 0xb2_0dc0);
+    const _: () = assert!(LOG + LOG_BYTES <= BASE);
+
+    /// Set by core 0 before the first of its idle stores (`replacement/witness/idle-park.S`), so that a fault in one does not
+    /// repeat them.
+    pub const IDLE_MARKER: u32 = 0xb2_0cbc;
+    /// The flash charger's words end at 0xb20c40.
+    const _: () = assert!(IDLE_MARKER + 4 <= LOG && IDLE_MARKER >= 0xb2_0c40);
 }
 
 /// Owned domain-A task lifecycle counters (K7b) in the fixed bank, written through the uncached alias by the S3d
