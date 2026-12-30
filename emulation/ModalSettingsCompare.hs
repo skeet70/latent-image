@@ -3,19 +3,20 @@
 module Main (main) where
 
 import Control.Monad (unless, when)
-import Data.Aeson (Value (..), eitherDecodeStrict', encode, object, toJSON, (.=))
+import Data.Aeson (Value (..), eitherDecodeStrict', encode, object, (.=))
 import qualified Data.Aeson.Key as K
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as BL
 import qualified Data.Text as T
 import Emulation.ComposedUnit (ComposedFiles (..), composedSettingsWriters, loadComposedReceipt)
-import Emulation.ModalObservation (SettingsWrite, compareSettingsWrites, completedSettingsWrites, parseRecordedModalBeginRequest, settingsReloadJson, settingsWritesFrom, settingsWritesJson, stockSettingsReloads, stockSettingsWriters)
+import Emulation.ModalObservation (SettingsReload, SettingsWrite, compareSettingsWrites, completedSettingsWrites, parseRecordedModalBeginRequest, parseSettingsReloads, settingsWritesFrom, settingsWritesJson, stockSettingsReloads, stockSettingsWriters)
 import Emulation.ModalWatchStream (readFinalModalWatch)
 import Emulation.NoPushSession (checkNoPushResult)
 import Emulation.Sha256 (sha256File, sha256Hex)
 import Emulation.WatchObservation (WatchRange, fixedWatchRecords, parseFixedWatchObservation, watchLimit, watchRangeBounds)
 import Data.Scientific (Scientific, floatingOrInteger)
+import Replacement.RuntimeHelpers.CopyRoutine (CopyAccess (..), CopyRoutine (..), copyRoutines)
 import System.Directory (doesPathExist)
 import System.Environment (getArgs, lookupEnv)
 import System.Exit (die, exitFailure)
@@ -32,6 +33,7 @@ data Role = Role
   , roleSettingsWriters :: Value
   , roleWriterBounds :: [(Integer, Integer)]
   , roleSettingsReloads :: Value
+  , roleReloadSites :: [SettingsReload]
   , roleCaptures :: [Value]
   , roleKeys :: [Value]
   , roleFinalDigest :: String
@@ -55,7 +57,7 @@ main = do
     (\files -> loadComposedRole (files {filesDat = resolve (filesDat files), filesElf = resolve (filesElf files), filesPublications = resolve (filesPublications files)}) (resolve ownedPath))
     composed >>= either (die . ("modal-settings-compare: owned: " ++)) pure
   let outcome = do
-        unless (roleSettingsReloads stock == roleSettingsReloads owned) (Left "the roles declare different settings reloads")
+        unless (roleReloadSites stock == roleReloadSites owned) (Left "the roles declare different settings reloads")
         sameRoute stock owned
         checkWriterIdentity stock
         checkWriterIdentity owned
@@ -131,15 +133,16 @@ loadRole scoped directory = do
         writerBounds <- parseExtents writers
         runtime <- field "runtime" lifetime >>= parseExtent
         reloads <- field "settings_reloads" lifetime
+        (_, sites) <- settingsReloads lifetime
         finalFile <- field "watch_final_file" observation
         finalName <- text "path" finalFile
         finalDigest <- text "sha256" finalFile
         session <- eitherDecodeStrict' sessionBytes
         (captures, keys) <- route result session
-        pure (request, writers, writerBounds, runtime, reloads, finalName, finalDigest, captures, keys, package)
+        pure (request, writers, writerBounds, runtime, (reloads, sites), finalName, finalDigest, captures, keys, package)
   case binding of
     Left problem -> pure (Left problem)
-    Right (request, writers, writerBounds, runtime, reloads, finalName, finalDigest, captures, keys, package) -> do
+    Right (request, writers, writerBounds, runtime, (reloads, sites), finalName, finalDigest, captures, keys, package) -> do
       let finalPath = directory </> takeFileName (T.unpack finalName)
       digest <- sha256Hex <$> sha256File finalPath
       parsed <- readFinalModalWatch finalPath
@@ -147,7 +150,16 @@ loadRole scoped directory = do
         unless (T.unpack finalDigest == digest) (Left "the final watch file differs from its observation binding")
         final <- parsed
         writes <- completedSettingsWrites request final
-        pure (Role (if scoped then PackageRuntime runtime else StockSetter) directory writes writers writerBounds reloads captures keys digest package)
+        pure (Role (if scoped then PackageRuntime runtime else StockSetter) directory writes writers writerBounds reloads sites captures keys digest package)
+
+-- | A document's copy stores and reloads, whose stores must be a declared byte copy's, or the one halfword store that
+-- receipts recorded before `settings_copy_stores` name.
+settingsReloads :: Value -> Either String ([CopyAccess], [SettingsReload])
+settingsReloads value = do
+  parsed@(stores, reloads) <- parseSettingsReloads value
+  let recorded = [CopyAccess 0x00722134 2]
+  unless (null reloads || stores `elem` recorded : map copyStores copyRoutines) (Left "the receipt's settings copy stores are not a declared byte copy's")
+  pure parsed
 
 -- | A composed route, whose receipt must bind FILES, with the image's settings writers.
 loadComposedRole :: ComposedFiles -> FilePath -> IO (Either String Role)
@@ -182,12 +194,13 @@ loadWatchRole scope declared directory = do
     unless (writerBounds == [(toInteger low, toInteger high) | (low, high) <- map watchRangeBounds expectedWriters])
       (Left "the receipt's settings writers are not its role's")
     reloads <- field "settings_reloads" watch
-    unless (reloads == toJSON (map settingsReloadJson stockSettingsReloads)) (Left "the receipt's settings reloads are not the stock reloads")
+    (stores, sites) <- settingsReloads watch
+    unless (sites == stockSettingsReloads) (Left "the receipt's settings reloads are not the stock reloads")
     limit <- field "limit" watch >>= integer >>= watchLimit . fromInteger
     final <- field "final_state" watch >>= parseFixedWatchObservation limit
-    writes <- settingsWritesFrom expectedWriters stockSettingsReloads (fixedWatchRecords final)
+    writes <- settingsWritesFrom expectedWriters stores sites (fixedWatchRecords final)
     (captures, keys) <- route result session
-    pure (Role scope directory writes writers writerBounds reloads captures keys digest Null)
+    pure (Role scope directory writes writers writerBounds reloads sites captures keys digest Null)
  where
   integer (Number value) | Just count <- whole value = Right count
   integer _ = Left "the execution watch limit is not an integer"

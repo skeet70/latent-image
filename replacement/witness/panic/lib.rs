@@ -39,7 +39,12 @@ pub enum Unit {
     HeldSource36 = 0x18,
     HeldSource102 = 0x19,
     HeldTask = 0x1a,
-    /// Root's separate image. `RT1Check` holds 0x1b and 0x1c.
+    /// The runtime-helper check's lamp frames, which halt nothing.
+    HelperCheck = 0x1b,
+    ThumbProbe = 0x1c,
+    PropertyService = 0x1d,
+    RecordStore = 0x1e,
+    /// Root's separate image.
     SaclacRoot = 0x1f,
     /// Needs the witness bank with the 6-bit unit field.
     TimeServices = 0x20,

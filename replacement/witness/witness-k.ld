@@ -20,7 +20,9 @@ SECTIONS
     *(.text .text.*)
     . = ALIGN(4);
     __witness_end = .;
-  } > BANK
+    . = __witness_start + 0xffc;
+    KEEP(*(.unit_bits))
+  } > BANK = 0
   .tables : ALIGN(4)
   {
     *(.rodata .rodata.*)

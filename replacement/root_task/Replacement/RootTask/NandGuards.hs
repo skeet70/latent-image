@@ -10,6 +10,8 @@ module Replacement.RootTask.NandGuards
   , parseRowSet
   , Change (..)
   , guardChanges
+  , guardsHeld
+  , guardsPublished
   , Guard (..)
   , nandGuards
   , backupGuard
@@ -20,6 +22,10 @@ module Replacement.RootTask.NandGuards
   , entryWord
   , lastWord
   , jump
+  , call
+  , callsTo
+  , branchTarget
+  , sliceOf
   , wordAt
   ) where
 
@@ -31,6 +37,7 @@ import Data.List (sortOn)
 import Data.Word (Word32)
 import Emulation.Sha256 (sha256, sha256Hex)
 import Numeric (showHex)
+import Replacement.RootTask.GuardTable
 import Replacement.PersistenceCheck (GuardedImage (..), backupAdmittedFor, imageAdmissions)
 import Replacement.RootTask.OperationLog (logClosed)
 
@@ -45,38 +52,6 @@ parseRowSet = \case
   _ -> Nothing
 
 data Change = Change {changeAddress :: Word32, changeOld :: Word32, changeNew :: Word32} deriving (Eq, Show)
-
-data Guard = Guard
-  { guardIndex :: Word32  -- ^ its place in the unit's `ENTRIES`
-  , guardName :: String
-  , guardEntry :: Word32
-  , guardEnd :: Word32
-  , guardStock :: Word32  -- ^ the entry's stock word
-  , guardRefuser :: Word32
-  } deriving (Eq, Show)
-
-nandGuards :: [Guard]
-nandGuards =
-  [ Guard 0 "write_physical_blocks" 0x6faf5c 0x6fb058 0xe92d4830 0xaef000
-  , Guard 1 "erase_physical_blocks" 0x6fb13c 0x6fb1f4 0xe92d4810 0xaef05c
-  , Guard 2 "write_mapped_blocks" 0x6fb38c 0x6fb49c 0xe92d49f0 0xaef0b8
-  , Guard 3 "erase_mapped_blocks" 0x6fb57c 0x6fb644 0xe92d4870 0xaef114
-  , Guard 4 "write_mapped_blocks_default" 0x6fb644 0x6fb710 0xe92d4830 0xaef170
-  , Guard 5 "write_mapped_bytes" 0x6fb7c8 0x6fb904 0xe92d4ff0 0xaef1cc
-  , Guard 6 "raw_erase" 0x6a9010 0x6a90ac 0xe92d4870 0xaef228
-  , Guard 7 "raw_write" 0x6a9268 0x6a9354 0xe92d48f0 0xaef284
-  , Guard 8 "trailer_erase" 0x6a9aa4 0x6a9ac4 0xe92d4800 0xaef2e0
-  , Guard 9 "firmware_write" 0x6ab4cc 0x6ab750 0xe92d4ff0 0xaef33c
-  , Guard 10 "configuration_flush_all" 0x69fea8 0x69fec8 0xe92d4800 0xaef398
-  , Guard 11 "configuration_flush" 0x6a9fdc 0x6aa12c 0xe92d49f8 0xaef3f4
-  , Guard 12 "write_pages" 0x6efbac 0x6eff70 0xe92d4ff0 0xaef5e0
-  , Guard 13 "write_pages_dma" 0x6f0278 0x6f063c 0xe92d4df0 0xaef63c
-  , Guard 14 "write_transfer" 0x6f0f6c 0x6f1440 0xe92d4ff0 0xaef698
-  , Guard 15 "erase_block" 0x6f0670 0x6f07f4 0xe92d4830 0xaef6f4
-  , Guard 16 "erase_repeated" 0x6f0e18 0x6f0f6c 0xe92d4b70 0xaef750 ]
-
-backupGuard :: Guard
-backupGuard = Guard 17 "backup_write" 0x6a59b8 0x6a5aac 0xe92d4830 0xaef4ac
 
 -- | KD1's guard unit from its first refuser to the end of its stacks.
 guardUnit :: (Word32, Word32, String)
@@ -99,11 +74,6 @@ admissionTable = 0xaf0e40
 deviceFailure, completed :: Word32
 deviceFailure = 0xffffff01
 completed = 0
-
--- | The last refusal's words in the journal copier's bank window (`xm1_trace_wire::guard_progress`).
-entryWord, lastWord :: Word32
-entryWord = 0xb20bf8
-lastWord = 0xb20bfc
 
 -- | The unit's `persist_refused_from`, which every refusal but the FIFO guard's enters.
 refusalRecord :: Word32
@@ -280,6 +250,27 @@ guardChanges rows boot = do
     pointers = [(at, value) | at <- [0, 4 .. fromIntegral (B.length boot) - 4], let value = word at, value >= 0x6a57e4 && value < 0x6eef80
       , any (\(low, high) -> value >= low && value < high) unnamed]
 
+-- | An image in which every NAND program and erase entry and the backup-register writer enters its refuser, and the
+-- backup writer admits the start-up's rows alone.
+guardsPublished :: B.ByteString -> Either String ()
+guardsPublished boot = do
+  unless (B.length boot >= 0x1000000) (Left "the image is shorter than its guarded code")
+  forM_ (backupGuard : nandGuards) $ \guard' -> do
+    refuse <- jump (guardEntry guard') (guardRefuser guard')
+    unless (wordAt boot (guardEntry guard') == refuse) (Left (guardName guard' ++ " is not guarded"))
+  hook <- jump refusalRecord progressCode
+  unless (wordAt boot admissionPointer == admissionTable && wordAt boot refusalRecord == hook) (Left "the backup writer's admissions or the refusal words are not published")
+
+-- | Refused: an image `guardsPublished` refuses, or whose admitted backup writes are not the K images', each
+-- returning from a call of the writer.
+guardsHeld :: B.ByteString -> Either String ()
+guardsHeld boot = do
+  guardsPublished boot
+  admitted <- backupAdmittedFor . KImage <$> rootBackupReturn boot
+  unless (imageAdmissions (wordAt boot) == admitted) (Left "the admitted backup writes are not the K images'")
+  forM_ admitted $ \(_, _, _, caller) -> unless (callsTo boot (caller - 4) (guardEntry backupGuard))
+    (Left ("no backup write returns to " ++ hex caller))
+
 guardsOf :: RowSet -> [Guard]
 guardsOf = \case
   NoRows -> []
@@ -308,10 +299,12 @@ ownedRoot boot = case branchTarget 0x69d160 (wordAt boot 0x69d160) of
 data Control
   = ForceIssuer Guard  -- ^ owned Root104 calls the issuer once before it opens the record service
   | ForceMapErase  -- ^ the first block-map build erases its last block
+  | ForceFifo  -- ^ every SPI0 FIFO-control store takes the masked path
 
 parseControl :: String -> Maybe Control
 parseControl name
   | name == "map-erase" = Just ForceMapErase
+  | name == "fifo-control" = Just ForceFifo
   | otherwise = case [guard' | guard' <- nandGuards, guardIndex guard' >= 12, guardName guard' == map dash name] of
       [guard'] -> Just (ForceIssuer guard')
       _ -> Nothing
@@ -331,6 +324,7 @@ controlChanges control boot = do
       (classify, classifyCode) <- forLastBlock 0x6feb60 0x6fbd2c controlCode 0xe3a00001  -- mov r0, #1
       (decode, decodeCode) <- forLastBlock 0x6feba8 0x6fe9b0 (controlCode + 24) 0xe30f0fff  -- movw r0, #0xffff
       place [classify, decode] (classifyCode ++ decodeCode)
+    ForceFifo -> place [Change 0xaef534 0xe1b0c821 0xe3b0c001] []  -- lsrs r12, r1, #16 to movs r12, #1
     ForceIssuer guard' -> do
       root <- ownedRoot boot
       site <- case [pc | pc <- [root, root + 4 .. root + 0x400], callsTo boot pc 0x6ac2b4] of

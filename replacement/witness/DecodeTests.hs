@@ -8,6 +8,7 @@ import Data.List (isPrefixOf)
 import Data.Word (Word32)
 import Replacement.Witness.Camera
 import Replacement.Witness.Decode
+import Replacement.Witness.HelperCheck (checkFields)
 import Replacement.Witness.Scenario
 import System.Directory (createDirectoryIfMissing)
 import System.Environment (getArgs, lookupEnv)
@@ -17,7 +18,7 @@ import System.IO (hPutStrLn, stderr)
 import System.Process (callProcess)
 
 videoScenarios :: [String]
-videoScenarios = ["healthy", "panic-held-lock", "fatal-svc", "data-abort", "undefined", "nested-fault", "core1-fault", "core1-record-only", "tick-stopped", "park-loop", "lost-insert", "lost-switch", "guard-refusal", "wait-core1-abort", "wait-core1-lock", "wait-self", "wait-scheduler"]
+videoScenarios = ["healthy", "panic-held-lock", "panic-wide-unit", "fatal-svc", "data-abort", "undefined", "nested-fault", "core1-fault", "core1-record-only", "tick-stopped", "park-loop", "lost-insert", "lost-switch", "guard-refusal", "check-passed", "check-failed", "check-hung-core1", "check-thumb", "wait-core1-abort", "wait-core1-lock", "wait-self", "wait-scheduler"]
 
 half :: Int
 half = 10
@@ -41,7 +42,7 @@ main = do
   let failures = concatMap (uncurry storeChecks) (streamed ++ [("c1-cut", cut)]) ++ concatMap (uncurry videoChecks) streamed
       -- A start that finds the clock chip without power asks for nine backup writes.
       powerLoss = lookup "backup_requests" (statusFields (replicate 13 0 ++ [0x00800009]))
-      failures' = failures ++ savedAddresses ++ ["power-loss start: " ++ show powerLoss | powerLoss /= Just "9 of 9"]
+      failures' = failures ++ savedAddresses ++ otherReadings ++ ["power-loss start: " ++ show powerLoss | powerLoss /= Just "9 of 9"]
   mapM_ (hPutStrLn stderr) failures'
   unless (null failures') exitFailure
   putStrLn ("decoded " ++ show (length streamed + 1) ++ " scenarios")
@@ -51,13 +52,23 @@ savedAddresses :: [String]
 savedAddresses =
   ["class " ++ show exception ++ " pc " ++ show word ++ " reads " ++ show got | (exception, word, want) <- traps, let got = trappedAt exception word, got /= want]
     ++ ["class " ++ show fault ++ " on core " ++ show core ++ " reads " ++ show got | (fault, core, word, want) <- software, let got = softwareFault (FaultCode 0 fault core False 0 0) word, got /= want]
+    ++ ["wait record class " ++ show exception ++ " pc " ++ show word ++ " reads " ++ show got | (exception, word, want) <- waits, let got = lookup "record_pc" (waitFields [0x0004de00, 0, exception, word]), got /= Just want]
   where
+    waits = [(2, 0x43614, "0x43610"), (2, 0xb4a013, "0xb4a010 Thumb"), (1, 0xb4a00f, "0xb4a010 Thumb"), (5, 0xb4a011, "0xb4a010 Thumb")]
     traps =
       [ (1, 0x48ee0, (0x48ee0, False)), (1, 0xb4a00f, (0xb4a010, True)), (2, 0x43614, (0x43610, False)), (2, 0xb4a013, (0xb4a010, True))
       , (3, 0xda600, (0xda600, False)), (4, 0xb4a011, (0xb4a010, True)) ]
     software =
       [ (5, 1, 0xb4a011, Just (Core1Thumb 0xb4a010)), (5, 1, 0xb4a010, Just (RootPanic 0xb4a010)), (5, 0, 0xb4a011, Nothing)
-      , (7, 1, 0xb4a010, Nothing) ] -- a fast interrupt
+        , (7, 1, 0xb4a010, Nothing) ] -- a fast interrupt
+
+-- | The sector-read byte, and the two code words whose low byte is not a task and a unit bit.
+otherReadings :: [String]
+otherReadings =
+  ["sector reads " ++ show word ++ " read " ++ show got | (word, want) <- reads', let got = lookup "sector_reads" (statusFields (replicate 13 0 ++ [word])), got /= Just want]
+    ++ ["a wait's tag reads " ++ show got | let got = lookup "tag" (waitFields [0x0004ce92]), got /= Just "0x92"]
+  where
+    reads' = [(0x00000003, "not present, or not entered"), (0x80000003, "none failed"), (0xff000003, "failed: 7 or more though the card was ready, 15 or more because it never became ready")]
 
 -- | Stretched by 8 % with a deterministic jitter of up to 3 % of the half-bit on each store.
 warp :: Double -> [(Double, Word32)] -> [(Double, Word32)]
@@ -104,20 +115,25 @@ near tolerance want = maybe False (\got -> abs (got / want - 1) < tolerance)
 semantic :: String -> [Frame] -> [String]
 semantic name frames = case takeWhile (/= ' ') name of
   "panic-held-lock" -> expect Fault (FaultCode 28 2 0 False 0x0f 1) [0x00b20a10]
+  "panic-wide-unit" -> expect Fault (FaultCode 28 2 0 False 0x2b 5) [0x00b20a10]
   "fatal-svc" -> expect Fault (FaultCode 28 2 0 False 0 0) [0x00043610]
   "data-abort" -> expect Fault (FaultCode 28 4 0 False 0 0) [0x00721b10, 0x00721a5c]
   "undefined" -> expect Fault (FaultCode 28 1 0 False 0 0) [0x00048ee0, 0x006d3118]
   "nested-fault" -> expect Nested (FaultCode 0 4 0 True 0 0) [0x0004cbe0]
   "core1-fault" -> expect Fault (FaultCode 7 3 1 False 0 0) [0x000da600, 0]
-  "wait-core1-abort" -> fields Waiting waitFields [("site", "IRQ vector"), ("running", "28"), ("holder", "core 1"), ("tag", "0x12"), ("core_1_exception", "3"), ("core_1_pc", "0xb28100 Thumb"), ("scheduler_lock_b", "free")]
-  "wait-core1-lock" -> fields Waiting waitFields [("holder", "core 1"), ("core_1_exception", "0"), ("core_1_pc", "0x0"), ("scheduler_lock_b", "core 1"), ("object_lock_b", "free")]
+  "wait-core1-abort" -> fields Waiting waitFields [("site", "IRQ vector"), ("running", "28"), ("holder", "core 1"), ("tag", "0x12"), ("record_class", "3"), ("record_pc", "0xb28100 Thumb"), ("scheduler_lock_b", "free")]
+  "wait-core1-lock" -> fields Waiting waitFields [("holder", "core 1"), ("record_class", "0"), ("record_pc", "0x0"), ("scheduler_lock_b", "core 1"), ("object_lock_b", "free")]
   "wait-self" -> fields Waiting waitFields [("site", "critical pair"), ("holder", "core 0"), ("tag", "0x21")]
   "wait-scheduler" -> fields Waiting waitFields [("site", "scheduler acquire"), ("holder", "core 0"), ("holder_site", "core 0 at 0xb210d0 in K7b lifecycle"), ("waiter_site", "core 0 at 0xb19224 in K3 semaphores")]
   -- The two lost-work controls, told apart by the task selected and the reschedule word.
   "lost-insert" -> fields Status statusFields [("state_73", "0x1"), ("running_a", "27"), ("selected_a", "27"), ("last_list_change", "insert-lost task 73"), ("last_switch", "save task 73"), ("reschedule_a", "0x0"), ("guard_refused", "no")]
   "lost-switch" -> fields Status statusFields [("state_73", "0x1"), ("running_a", "27"), ("selected_a", "73"), ("last_list_change", "insert-selected task 73"), ("last_switch", "save task 73"), ("reschedule_a", "0x1"), ("guard_refused", "no")]
   "guard-refusal" -> fields Status statusFields [("guard_refused", "yes")]
-    ++ [name ++ ": the guard's words" | not (any (\f -> all (`elem` statusFields (values f)) [("guard_refusals", "1"), ("guard_core", "0"), ("guard_caller", "0x69d048"), ("guard_entry", "17"), ("guard_field", "0x2c"), ("backup_requests", "4 of 3"), ("start_status", "0x40")]) frames)]
+    ++ [name ++ ": the guard's words" | not (any (\f -> all (`elem` statusFields (values f)) [("guard_refusals", "1"), ("guard_core", "0"), ("guard_caller", "0x69d048"), ("guard_entry", "17"), ("guard_field", "0x2c"), ("backup_requests", "4 of 3"), ("start_status", "0x40"), ("sector_reads", "failed: 2 though the card was ready, 3 because it never became ready")]) frames)]
+  "check-failed" -> fields HelperCheck checkFields [("check_core", "0"), ("failed", "loader A compare"), ("differs", "result"), ("failed_helpers", "1"), ("returned", "0x20")]
+  "check-hung-core1" -> fields HelperCheck checkFields [("check_core", "1"), ("stopped_in", "loader B uidiv")]
+  "check-thumb" -> fields HelperCheck checkFields [("thumb_probe", "wrong result"), ("taken_result", "0x8e0330"), ("not_taken_result", "0x8e0330")]
+  "check-passed" -> [name ++ ": a check frame on a boot that passed" | any ((== HelperCheck) . frameKind) frames]
   "core1-record-only" -> expect Fault (FaultCode 0 4 1 False 0 0) [0x000db000, 0]
   _ -> []
   where

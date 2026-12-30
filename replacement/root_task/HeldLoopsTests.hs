@@ -9,7 +9,7 @@ import qualified Data.ByteString as B
 import Data.Either (isLeft)
 import Data.List (sortOn)
 import Data.Word (Word32)
-import Replacement.RootTask.HeldLoops (heldLoopChanges)
+import Replacement.RootTask.HeldLoops (heldLoopChanges, publishedTable)
 import Replacement.RootTask.NandGuards (Change (..))
 import Replacement.RootTask.WitnessPlacement (trapFill, witnessRetiredRuns)
 import Replacement.Witness.HeldLoops
@@ -58,6 +58,13 @@ main = do
           , maybe True (\(immediate, unit, line) -> immediate /= 0x57544e || heldLoopAt unit line /= Just loop) reached ]
         ++ ["a site that is not a loop was admitted" | not (isLeft (heldLoopChanges (image (without 0x6df054))))]
         ++ ["code over words that are not the trap fill was admitted" | not (isLeft (heldLoopChanges (image (without 0x4b41c))))]
+        ++ ["stock's loops have a table" | publishedTable boot /= Right Nothing]
+        ++ ["the changed image does not have the table" | fmap (publishedTable . changed) made /= Right (Right (Just heldLoopTable))]
+        ++ ["an image with another line at a loop was admitted" | not (either (const False) (isLeft . publishedTable . changed . map renumbered) made)]
+      made = snd <$> heldLoopChanges boot
+      changed changes = foldl (\bytes c -> let at = fromIntegral (changeAddress c) in B.concat [B.take at bytes, word32 (changeNew c), B.drop (at + 4) bytes]) boot changes
+      renumbered c = if changeNew c == 0xe3a01002 then c {changeNew = 0xe3a01003} else c
+      word32 word = B.pack [fromIntegral (word `shiftR` place) | place <- [0, 8, 16, 24]]
   mapM_ putStrLn failures
   unless (null failures) exitFailure
   putStrLn ("held loops: " ++ show (length allLoops) ++ " loops")

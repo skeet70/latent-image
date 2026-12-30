@@ -382,6 +382,9 @@ pub mod display_progress {
     /// Timing+0x30 as the interrupt dispatch read it, first (with bit 31 set) and last.
     pub const ISR_TIMING_STATUS_FIRST: u32 = BRING_UP + 0x28;
     pub const ISR_TIMING_STATUS_LAST: u32 = BRING_UP + 0x2c;
+    /// The owned sector read, written by Task 28: bit 31 once it has been entered, then the reads refused although the card
+    /// answered ready (28..31, stopping at 7) and those refused because it never did (24..28, stopping at 15).
+    pub const CARD_READS: u32 = BRING_UP + 0x4c;
     /// Commits that applied a pending image, and the tick of the first.
     pub const BUFFERS_PUBLISHED: u32 = BRING_UP + 0x30;
     pub const BUFFERS_PUBLISHED_FIRST_TICK: u32 = BRING_UP + 0x34;

@@ -18,11 +18,14 @@ use crate::{fault, leaf};
 #[cfg(xm1_witness_spin)]
 #[path = "spin_stubs.rs"]
 mod spin_stubs;
+#[cfg(xm1_witness_check)]
+#[path = "check_stubs.rs"]
+mod check_stubs;
 
-#[cfg(xm1_witness_form = "k")]
+#[cfg(not(xm1_witness_check))]
 static FORM: &Form = &crate::forms::k::FORM;
-#[cfg(xm1_witness_form = "c1")]
-static FORM: &Form = &crate::forms::c1::FORM;
+#[cfg(xm1_witness_check)]
+static FORM: &Form = &crate::forms::k::CHECKED;
 
 #[cfg(not(xm1_witness_spin))]
 const CORE1_LAMP: bool = cfg!(xm1_witness_core1_lamp);
@@ -31,6 +34,13 @@ const _: () = assert!(
         && xm1_witness_panic::witness_line::CORE1_PROVEN == crate::leaf::TERMINAL_LINE + 1
 );
 const _: () = assert!(xm1_witness_panic::SVC_IMMEDIATE == crate::page::code::PANIC_SVC_IMMEDIATE);
+const _: () = assert!(
+    xm1_witness_panic::Unit::HelperCheck as u32 == crate::page::code::HELPER_CHECK
+        && xm1_witness_panic::Unit::ThumbProbe as u32 == crate::page::code::THUMB_PROBE
+);
+
+#[cfg(not(xm1_witness_spin))]
+global_asm!(".pushsection .unit_bits, \"a\", %progbits", ".word {bits}", ".popsection", bits = const crate::page::code::UNIT_BITS);
 
 /// `entry_sp` is sp at `xm1_witness_tick_a`, 0 outside the tick.
 struct Hardware {
@@ -46,6 +56,28 @@ impl Bus for Hardware {
     fn load8(&mut self, address: u32) -> u8 { unsafe { read_volatile(address as *const u8) } }
     #[inline(always)]
     fn store32(&mut self, address: u32, value: u32) { unsafe { write_volatile(address as *mut u32, value) } }
+    #[inline(always)]
+    fn anchor(&mut self, address: u32) -> u32 {
+        let anchored: u32;
+        unsafe { asm!("/* {} */", inlateout(reg) address => anchored, options(pure, nomem, nostack, preserves_flags)) };
+        anchored
+    }
+    #[inline(always)]
+    fn reply_function(&mut self) -> u32 {
+        const WORD: u32 = crate::bus::SERVICE_REPLY + crate::bus::REPLY_FUNCTION;
+        let address: u32;
+        unsafe {
+            asm!(
+                "movw {0}, #{1}",
+                "movt {0}, #{2}",
+                out(reg) address,
+                const WORD & 0xffff,
+                const WORD >> 16,
+                options(pure, nomem, nostack, preserves_flags),
+            )
+        };
+        address
+    }
     #[inline(always)]
     fn claim(&mut self, address: u32, value: u32) -> bool {
         let held: u32;
