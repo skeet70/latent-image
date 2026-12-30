@@ -118,7 +118,8 @@ serialPort = Unit
 
 -- | The keys, dials and shutter button (`//replacement/input_driver:in-place-image`). The unit relies on stock's power
 -- interrupt handler and its attach, which set the power word's countdown, on the tables of handlers and keys with the two
--- triplet pointers it has no code for, and on the table of interrupt pads.
+-- triplet pointers it has no code for, and on the table of interrupt pads. The two pointers are 16-bit samples in two
+-- copies of one table.
 input :: Unit
 input = Unit
   { unitCode = [(0x6a03f0, 0x6a1b40), (0x6a1c50, 0x6a299c), (0x6a2d00, 0x6a3698), (0x6a3b4c, 0x6a3f1c), (0x6a406c, 0x6a4310)]
@@ -127,7 +128,7 @@ input = Unit
                   , 0x6a2f94, 0x6a33f0, 0x6a3b4c, 0x6a406c ]
   , unitGuarded = []
   , unitReliesOn = [(0x6a00a8, 0x6a01c0), (0x7c9124, 0x7c94f0), (0x82809c, 0x828510)]
-  , unitPointers = [] }
+  , unitPointers = [(0x7e6b74, 0x6a113c), (0x80ca54, 0x6a113c)] }
 
 -- | The unit's link over its extents, `bothTrap` in each byte the link leaves undefined. Refused: a section outside the
 -- unit's code or state, and state with initial values.
