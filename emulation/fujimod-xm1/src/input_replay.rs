@@ -5,7 +5,7 @@ use fujimod_emulator_cpu::{Cpu, Hook, HookRange, Mmio, Model, Register, Run, arm
 use fujimod_emulator_cpu_unicorn::Library;
 use fujimod_xm1::bridge::{read, sha256, write};
 use serde::{Deserialize, Serialize};
-use std::{cell::UnsafeCell, collections::{BTreeMap, BTreeSet, VecDeque}, ffi::c_void, path::{Path, PathBuf}, process::ExitCode, ptr::NonNull};
+use std::{cell::UnsafeCell, collections::{BTreeMap, BTreeSet, HashMap, VecDeque}, ffi::c_void, path::{Path, PathBuf}, process::ExitCode, ptr::NonNull};
 
 type Result<T, E = String> = std::result::Result<T, E>;
 const USAGE: &str = "input-replay IMAGE4 LINK_ELF|- CONFIGURATION_WINDOWS RECORDING_DIR|- OUTPUT_JSON";
@@ -19,6 +19,11 @@ const RAM_BYTES: usize = 0x2000000;
 const ALIAS: u32 = 0x40000000;
 const PORTS: u32 = 0xfff89000;
 const PORT_INPUT: u32 = 0x14;
+/// The tick timer's page. Only the owned driver's telemetry reads it.
+const TIMER: u32 = 0xfff91000;
+const TIMER_RELOAD: u32 = 30_000;
+/// The owned driver's telemetry, in the start's private copy of the early codes.
+const TELEMETRY: (u32, usize) = (0x91690c, 408);
 const ANALOG: u32 = 0xfff8a000;
 const ANALOG_RESULTS: u32 = 0xfff8a030;
 /// Stock's reader of an analog result, which tasks outside the driver call too.
@@ -37,6 +42,7 @@ const END: u32 = 0x60000000;
 const DIAGNOSTIC: u32 = 0x60000100;
 const OUTPUT: u32 = 0x60001000;
 const STACK: u32 = 0x60020000;
+const INTERRUPT_STACK: u32 = 0x60028000;
 
 /// The power word, the key table, the scan's timer flag and power countdown, the interrupt handles, the start's callback
 /// and the supply sample: what stock outside the unit reads or writes.
@@ -128,7 +134,7 @@ enum Action {
 #[derive(Clone, Copy, Debug, Serialize)]
 struct Step { pads: Pads, action: Action }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 enum Effect { Read { address: u32, value: u32 }, Service { entry: u32, arguments: [u32; 3] }, Diagnostic(u32) }
 
 enum Registers { Pads, Recorded { rows: VecDeque<Row>, power: VecDeque<u32> } }
@@ -140,6 +146,10 @@ struct State {
     attached: BTreeMap<u32, (u32, u32)>,
     handles: u32,
     depth: usize,
+    /// The tick timer's counter, new for each step.
+    clock: u32,
+    /// The count of the unit's instructions at which the next one waits for an interrupt.
+    interrupt_at: Option<usize>,
     foreign_reads: usize,
     instructions: usize,
     lowest: u32,
@@ -150,8 +160,8 @@ struct Context { cpu: *const dyn Cpu, state: *const UnsafeCell<State>, base: u32
 /// The CPU drops first: its hooks and mappings point into the other fields.
 struct Guest { cpu: Box<dyn Cpu>, state: Box<UnsafeCell<State>>, _contexts: Vec<Box<Context>>, _ram: Backing, early: Vec<(u32, u32)> }
 
-#[derive(Clone, PartialEq, Eq)]
-struct Seen { ran: bool, result: u32, output: u32, effects: Vec<Effect>, state: Vec<u32>, half: bool }
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Seen { ran: bool, result: u32, output: u32, effects: Vec<Effect>, state: Vec<u32>, half: bool, telemetry: Vec<u32> }
 impl Seen {
     fn posts(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
         self.effects.iter().filter_map(|effect| match effect { Effect::Service { entry: POST, arguments } => Some((arguments[0], arguments[1])), _ => None })
@@ -179,6 +189,7 @@ impl State {
         let _ = cpu.stop();
     }
     fn load(&mut self, address: u32) -> Result<u32> {
+        match address.wrapping_sub(TIMER) { 0 => return Ok(TIMER_RELOAD), 4 => return Ok(self.clock), _ => {} }
         let value = match &mut self.registers {
             Registers::Pads => {
                 let offset = address.wrapping_sub(PORTS);
@@ -260,6 +271,10 @@ unsafe fn stub(address: u64, _: u32, data: *mut c_void) {
 unsafe fn trace(address: u64, _: u32, data: *mut c_void) {
     let context = unsafe { &*data.cast::<Context>() };
     let (cpu, state) = unsafe { (&*context.cpu, &mut *(*context.state).get()) };
+    if state.interrupt_at == Some(state.instructions) {
+        if let Err(error) = cpu.stop() { state.fail(cpu, error); }
+        return;
+    }
     state.instructions += 1;
     state.executed.insert(address as u32);
     match get(cpu, arm::CORE[13]) { Ok(stack) => state.lowest = state.lowest.min(stack), Err(error) => state.fail(cpu, error) }
@@ -277,9 +292,9 @@ impl Guest {
         let pointer = NonNull::new(ram.as_ptr()).ok_or("null RAM")?;
         for base in [0, u64::from(ALIAS)] { unsafe { cpu.map_backing(base, RAM_BYTES, 7, pointer)? }; }
         cpu.map_zeroed(u64::from(END), 0x30000, 7)?;
-        let state = Box::new(UnsafeCell::new(State { pads: Pads::idle(), registers: Registers::Pads, effects: Vec::new(), attached: BTreeMap::new(), handles: 0, depth: 0, foreign_reads: 0,
+        let state = Box::new(UnsafeCell::new(State { pads: Pads::idle(), registers: Registers::Pads, effects: Vec::new(), attached: BTreeMap::new(), handles: 0, depth: 0, clock: 0, interrupt_at: None, foreign_reads: 0,
             instructions: 0, lowest: STACK, executed: BTreeSet::new(), failure: None }));
-        let mut contexts: Vec<Box<Context>> = [0, PORTS, ANALOG].into_iter().map(|base| Box::new(Context { cpu: &raw const *cpu, state: &raw const *state, base })).collect();
+        let mut contexts: Vec<Box<Context>> = [0, PORTS, ANALOG, TIMER].into_iter().map(|base| Box::new(Context { cpu: &raw const *cpu, state: &raw const *state, base })).collect();
         for context in &mut contexts {
             let data = (&raw mut **context).cast();
             unsafe {
@@ -312,8 +327,6 @@ impl Guest {
 
     /// Stock's data and cleared BSS, as the loader leaves them, and the configuration.
     fn reset(&mut self, images: &Images<'_>) -> Result<()> {
-        const DATA: u32 = 0x828000;
-        const BSS_END: u32 = 0xa71a00;
         let (cpu, data) = (&*self.cpu, images.stock);
         let bss = IMAGE4 + data.len() as u32;
         cpu.write_memory(u64::from(CONFIGURATION), images.configuration)?;
@@ -322,14 +335,51 @@ impl Guest {
         put(cpu, CONFIGURATION_POINTER, &[CONFIGURATION])?;
         let state = self.state.get_mut();
         state.attached.clear();
-        (state.handles, state.depth) = (0, 0);
+        (state.handles, state.depth, state.clock) = (0, 0, 0);
         self.early.clear();
         Ok(())
     }
 
-    fn run(&mut self, step: &Step, registers: Registers) -> Result<Seen> {
+    /// Runs the code at `entry` to its return, or to the instruction that waits for an interrupt.
+    fn execute(&mut self, entry: u32) -> Result<()> {
+        let exit = self.cpu.run(Run { begin: u64::from(entry), until: None, watchdog_us: 10_000_000, instructions: Some(400_000) });
+        if let Some(failure) = self.state.get_mut().failure.take() { return Err(failure); }
+        exit.map(drop).map_err(|error| error.to_string())
+    }
+    fn serve(&mut self, pad: u32) -> Result<bool> {
+        let Some((_, handler)) = self.state.get_mut().attached.get(&pad).copied() else { return Ok(false) };
+        set(&*self.cpu, arm::CPSR, 0x13)?;
+        set(&*self.cpu, arm::CORE[13], INTERRUPT_STACK)?;
+        set(&*self.cpu, arm::CORE[14], END)?;
+        self.execute(handler)?;
+        if get(&*self.cpu, arm::PC)? != END { return Err("the interrupt does not return".into()); }
+        Ok(true)
+    }
+    /// Serves the interrupts attached now, goes on, and serves the rest once the call has returned.
+    fn interrupt(&mut self, interruption: &Interruption) -> Result<()> {
+        let mut saved = [0; 16];
+        for (index, value) in saved.iter_mut().enumerate() { *value = get(&*self.cpu, arm::CORE[index])?; }
+        let flags = get(&*self.cpu, arm::CPSR)?;
+        let state = self.state.get_mut();
+        (state.pads, state.interrupt_at) = (interruption.pads, None);
+        let mut waiting = Vec::new();
+        for pad in &interruption.order { if !self.serve(*pad)? { waiting.push(*pad); } }
+        set(&*self.cpu, arm::CPSR, flags)?;
+        for (index, value) in saved.into_iter().take(15).enumerate() { set(&*self.cpu, arm::CORE[index], value)?; }
+        self.execute(saved[15])?;
+        if get(&*self.cpu, arm::PC)? != END { return Err("the interrupted call does not return".into()); }
+        for pad in waiting { self.serve(pad)?; }
+        Ok(())
+    }
+
+    fn run(&mut self, step: &Step, registers: Registers) -> Result<Seen> { self.run_interrupted(step, registers, None).map(|(seen, _)| seen) }
+    /// Also whether the call ran as far as the interruption.
+    fn run_interrupted(&mut self, step: &Step, registers: Registers, interruption: Option<&Interruption>) -> Result<(Seen, bool)> {
         let cpu = &*self.cpu;
         let state = self.state.get_mut();
+        state.clock = (state.clock + 97) % TIMER_RELOAD;
+        state.interrupt_at = interruption.map(|interruption| interruption.at);
+        let mut interrupted = false;
         (state.pads, state.registers) = (step.pads, registers);
         state.effects.clear();
         let (entry, arguments) = match step.action {
@@ -353,29 +403,54 @@ impl Guest {
             for (index, value) in arguments.into_iter().enumerate() { set(cpu, arm::CORE[index], value)?; }
             set(cpu, arm::CORE[13], STACK)?;
             set(cpu, arm::CORE[14], END)?;
-            let exit = cpu.run(Run { begin: u64::from(entry), until: None, watchdog_us: 10_000_000, instructions: Some(400_000) });
+            self.execute(entry)?;
+            let at = get(&*self.cpu, arm::PC)?;
+            if at != END {
+                let Some(interruption) = interruption else { return Err(format!("stops at {at:#x}")) };
+                interrupted = true;
+                self.interrupt(interruption)?;
+            }
             let state = self.state.get_mut();
-            if let Some(failure) = state.failure.take() { return Err(failure); }
-            exit.map_err(|error| error.to_string())?;
-            let at = get(cpu, arm::PC)?;
-            if at != END { return Err(format!("stops at {at:#x}")); }
             if state.depth != 0 { return Err("returns inside a critical section".into()); }
             if let Registers::Recorded { rows, power } = &state.registers {
                 if let Some(row) = rows.iter().find(|row| !ANALOG_READER.contains(&row.pc)) { return Err(format!("returns before the recorded {row:x?}")); }
                 if !power.is_empty() { return Err("returns before the recorded power read".into()); }
             }
         }
+        let cpu = &*self.cpu;
+        self.state.get_mut().interrupt_at = None;
         let mut shared = Vec::new();
         for (address, bytes) in STATE { shared.extend(words(cpu, address, bytes)?); }
         let mut half = [0];
         cpu.read_memory(u64::from(HALF_SETTLED), &mut half)?;
         let returns = matches!(step.action, Action::Call { entry, .. } if RESULTS.contains(&entry));
         let seen = Seen { ran: entry.is_some(), result: if returns { get(cpu, arm::CORE[0])? } else { 0 }, output: words(cpu, OUTPUT, 4)?[0],
-            effects: std::mem::take(&mut self.state.get_mut().effects), state: shared, half: half[0] != 0 };
+            effects: std::mem::take(&mut self.state.get_mut().effects), state: shared, half: half[0] != 0, telemetry: words(cpu, TELEMETRY.0, TELEMETRY.1)? };
         if matches!(step.action, Action::Call { entry: EARLY_START, .. }) { self.early = seen.posts().collect(); }
-        Ok(seen)
+        Ok((seen, interrupted))
+    }
+
+    fn save(&mut self) -> Result<Saved> {
+        let mut ram = vec![0; (BSS_END - DATA) as usize];
+        self.cpu.read_memory(u64::from(DATA), &mut ram)?;
+        let state = self.state.get_mut();
+        Ok(Saved { ram, attached: state.attached.clone(), handles: state.handles, clock: state.clock })
+    }
+    fn restore(&mut self, saved: &Saved) -> Result<()> {
+        self.cpu.write_memory(u64::from(DATA), &saved.ram)?;
+        let state = self.state.get_mut();
+        state.attached.clone_from(&saved.attached);
+        (state.handles, state.clock) = (saved.handles, saved.clock);
+        Ok(())
     }
 }
+struct Saved { ram: Vec<u8>, attached: BTreeMap<u32, (u32, u32)>, handles: u32, clock: u32 }
+const DATA: u32 = 0x828000;
+const BSS_END: u32 = 0xa71a00;
+
+/// Contacts that close, and their interrupts, before the unit's instruction `at` of a call.
+#[derive(Clone)]
+struct Interruption { at: usize, pads: Pads, order: Vec<u32> }
 
 fn difference(stock: &Seen, owned: &Seen) -> Option<String> {
     if stock.ran != owned.ran { return Some("one role has no handler attached".into()); }
@@ -476,6 +551,131 @@ fn walk(seed: u64) -> Scenario {
     scenario.settle()
 }
 
+/// A state, the scan an interrupt lands in, and the steps after it.
+struct Moment { before: Scenario, pads: Pads, order: Vec<u32>, after: Vec<Step> }
+
+fn moments() -> Vec<Moment> {
+    let base = |name: &str, act: &dyn Fn(&mut Scenario)| {
+        let mut scenario = Scenario::started(name, Pads::idle());
+        act(&mut scenario);
+        scenario
+    };
+    let press = |scenario: &mut Scenario, pins: &[(usize, u32)], scans: usize| {
+        for pin in pins { scenario.contact(*pin, true); }
+        scenario.scans(scans);
+    };
+    let open = |scenario: &mut Scenario, pins: &[(usize, u32)], scans: usize| {
+        for pin in pins { scenario.contact(*pin, false); }
+        scenario.scans(scans);
+    };
+    let states: [(&str, &dyn Fn(&mut Scenario)); 15] = [
+        ("idle", &|_| {}),
+        ("half held", &|s| press(s, &[HALF], 2)),
+        ("full held alone", &|s| press(s, &[FULL], 0)),
+        ("full held alone, a scan later", &|s| press(s, &[FULL], 1)),
+        ("half's release settles", &|s| { press(s, &[HALF], 2); open(s, &[HALF], 1); }),
+        ("full's release settles", &|s| { press(s, &[HALF, FULL], 2); open(s, &[FULL], 1); }),
+        ("both releases settle", &|s| { press(s, &[HALF, FULL], 2); open(s, &[FULL, HALF], 1); }),
+        ("half's release settles under full", &|s| { press(s, &[HALF, FULL], 2); open(s, &[HALF], 1); }),
+        ("the remote arrives", &|s| { s.pads.analog[REMOTE] = 0x200; s.scans(15); }),
+        ("the remote arrives under full alone", &|s| { press(s, &[FULL], 0); s.pads.analog[REMOTE] = 0x200; s.scans(15); }),
+        ("the remote goes", &|s| { s.pads.analog[REMOTE] = 0x200; s.scans(18); s.pads.analog[REMOTE] = 1023; s.scans(15); }),
+        ("keys settle", &|s| { s.pads.analog[ARROWS] = 100; s.pads.analog[KEYS] = 0; s.pads.set(PLAY, false); s.scans(1); }),
+        ("the diagnostic keys are held", &|s| { s.pads.analog[ARROWS] = 100; s.pads.analog[KEYS] = 650; s.scans(3); }),
+        ("the power word is counted down", &|s| { s.pads.set(POWER_LINE, false); s.scans(5); s.pads.power = 1; }),
+        ("the power word is no longer read", &|s| { s.pads.set(POWER_LINE, false); s.scans(10); s.pads.power = 1; }),
+    ];
+    let mut all = Vec::new();
+    for (name, act) in states {
+        for order in [&[HALF_PAD][..], &[FULL_PAD], &[HALF_PAD, FULL_PAD], &[FULL_PAD, HALF_PAD], &[POWER_PAD]] {
+            let power = order == [POWER_PAD];
+            if power != name.starts_with("the power word") { continue; }
+            let before = base(&format!("{name}, then interrupts {order:?} inside a scan"), act);
+            let mut pads = before.pads;
+            for pad in order { match *pad { HALF_PAD => pads.set(HALF, false), FULL_PAD => pads.set(FULL, false), _ => {} } }
+            let mut after = Scenario::new("", pads);
+            after.scans(if power { 10 } else { 1 });
+            open(&mut after, &[HALF, FULL], 4);
+            all.push(Moment { before, pads, order: order.to_vec(), after: after.steps });
+        }
+    }
+    all
+}
+
+/// What each instruction of the scan lets an interrupt do there, and the instruction's count. One outcome is the scan
+/// and the steps after it.
+type Outcomes = HashMap<Vec<Seen>, usize>;
+fn outcomes(guest: &mut Guest, images: &Images<'_>, moment: &Moment) -> Result<Outcomes> {
+    guest.reset(images)?;
+    for step in &moment.before.steps { guest.run(step, Registers::Pads)?; }
+    let saved = guest.save()?;
+    let scan = Step { pads: moment.before.pads, action: Action::Call { entry: SCAN, arguments: [0; 3] } };
+    let mut found = Outcomes::new();
+    for at in 0.. {
+        guest.restore(&saved)?;
+        guest.state.get_mut().instructions = 0;
+        let interruption = Interruption { at, pads: moment.pads, order: moment.order.clone() };
+        let (seen, interrupted) = guest.run_interrupted(&scan, Registers::Pads, Some(&interruption)).map_err(|error| format!("instruction {at}: {error}"))?;
+        if !interrupted { break; }
+        let mut all = vec![seen];
+        for step in &moment.after { all.push(guest.run(step, Registers::Pads).map_err(|error| format!("after instruction {at}: {error}"))?); }
+        for seen in &mut all { seen.telemetry.clear(); }
+        found.entry(all).or_insert(at);
+    }
+    Ok(found)
+}
+
+#[derive(Default, Serialize)]
+struct Interrupted {
+    moment: String,
+    stock_outcomes: usize,
+    owned_outcomes: usize,
+    /// Instructions at which the owned scan does what stock's does at none, with the difference from stock's nearest.
+    foreign: Vec<(usize, String)>,
+    /// Outcomes that end with the half contact open and Root holding, by role.
+    held: [usize; 2],
+    error: Option<String>,
+}
+fn interrupted(stock_images: &Images<'_>, owned_images: &Images<'_>, moment: &Moment) -> Interrupted {
+    let mut report = Interrupted { moment: moment.before.name.clone(), ..Interrupted::default() };
+    let holds = |found: &Outcomes| found.keys().filter(|seen| root_holds(seen, Reader::EVERY_CODE, true)).count();
+    let run = |images: &Images<'_>| -> Result<Outcomes> { outcomes(&mut Guest::open(images, None, true)?, images, moment) };
+    let stock = match run(stock_images) { Ok(stock) => stock, Err(error) => { report.error = Some(format!("stock, {error}")); return report; } };
+    (report.stock_outcomes, report.held[0]) = (stock.len(), holds(&stock));
+    if owned_images.link.is_none() { return report; }
+    let owned = match run(owned_images) { Ok(owned) => owned, Err(error) => { report.error = Some(format!("owned, {error}")); return report; } };
+    (report.owned_outcomes, report.held[1]) = (owned.len(), holds(&owned));
+    for (seen, at) in &owned {
+        if stock.contains_key(seen) { continue; }
+        let nearest = stock.keys().filter_map(|stock| stock.iter().zip(seen).enumerate().find_map(|(step, (stock, owned))| {
+            let what = difference(stock, owned)?;
+            let effects = stock.effects.iter().zip(&owned.effects).take_while(|(stock, owned)| stock == owned).count();
+            Some(((step, effects), format!("step {step}: {what}")))
+        })).max_by_key(|(reached, _)| *reached);
+        report.foreign.push((*at, nearest.map_or_else(String::new, |(_, what)| what)));
+    }
+    report.foreign.sort_unstable();
+    report
+}
+
+fn on_threads<T: Send>(count: usize, run: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    let threads = std::thread::available_parallelism().map_or(1, |count| count.get().min(12));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut done: Vec<(usize, T)> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..threads).map(|_| scope.spawn(|| {
+            let mut done = Vec::new();
+            loop {
+                let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if index >= count { return done; }
+                done.push((index, run(index)));
+            }
+        })).collect();
+        threads.into_iter().flat_map(|thread| thread.join().unwrap()).collect()
+    });
+    done.sort_by_key(|(index, _)| *index);
+    done.into_iter().map(|(_, result)| result).collect()
+}
+
 /// Every order of two presses and two releases, each release after its press.
 const SHUTTER_ORDERS: [[((usize, u32), bool); 4]; 6] = [
     [(HALF, true), (FULL, true), (FULL, false), (HALF, false)], [(HALF, true), (FULL, true), (HALF, false), (FULL, false)],
@@ -493,6 +693,15 @@ fn shutter(all: &mut Vec<Scenario>) {
             all.push(scenario.settle());
         }
     }
+    // Stock's list of interrupts to attach again reaches the handles it compares after 1,494 presses without its reset.
+    let mut presses = Scenario::started("1,600 half presses", Pads::idle());
+    for _ in 0..1600 {
+        presses.contact(HALF, true);
+        presses.scans(1);
+        presses.contact(HALF, false);
+        presses.scans(2);
+    }
+    all.push(presses.settle());
     // A press whose interrupt is served only after the other contact's, or after scans.
     for (first, second) in [(HALF_PAD, FULL_PAD), (FULL_PAD, HALF_PAD)] {
         for late in 0..4 {
@@ -758,20 +967,56 @@ fn scenarios() -> Vec<Scenario> {
     all
 }
 
-/// Whether Root still holds its half press after a reader took the codes from a queue of `capacity` every `period`
-/// steps. With `rule`, the reader answers dropped codes from the settled state.
-fn root_holds(seen: &[Seen], capacity: usize, period: usize, rule: bool) -> bool {
-    let (mut queue, mut lost, mut holds) = (Vec::new(), false, false);
-    for (index, step) in seen.iter().enumerate() {
-        for (code, _) in step.posts() { if queue.len() < capacity { queue.push(code); } else { lost = true; } }
-        if index % period == period - 1 || index == seen.len() - 1 {
+/// A reader that takes the codes from a queue of `capacity` every `period` steps, and the settled state `delay` steps
+/// after them.
+#[derive(Clone, Copy, Debug)]
+struct Reader {
+    capacity: usize,
+    period: usize,
+    delay: usize,
+    drops_oldest: bool,
+    /// Clears the mark of dropped codes with the state read, not before the codes are taken.
+    clears_late: bool,
+}
+impl Reader {
+    const EVERY_CODE: Self = Self { capacity: 1 << 16, period: 1, delay: 0, drops_oldest: false, clears_late: false };
+}
+fn readers() -> impl Iterator<Item = Reader> {
+    const QUEUES: [(usize, usize); 6] = [(1 << 16, 1), (1, 1), (1, 3), (1, 7), (2, 5), (3, 11)];
+    QUEUES.into_iter().flat_map(|(capacity, period)| [0, 1].into_iter().flat_map(move |delay|
+        [false, true].map(|drops_oldest| Reader { capacity, period, delay: delay.min(period - 1), drops_oldest, clears_late: false })))
+}
+/// Whether Root still holds its half press at the end. With `rule`, the reader answers dropped codes from the settled state.
+fn root_holds(seen: &[Seen], reader: Reader, rule: bool) -> bool {
+    let (mut queue, mut lost, mut holds) = (VecDeque::new(), false, false);
+    let mut answers = None;
+    let last = seen.len() - 1;
+    // The last state repeats until the reader has caught up.
+    for index in 0..seen.len() + 2 * reader.period {
+        let step = &seen[index.min(last)];
+        if index <= last {
+            for (code, _) in step.posts() {
+                if queue.len() == reader.capacity {
+                    lost = true;
+                    if !reader.drops_oldest { continue; }
+                    queue.pop_front();
+                }
+                queue.push_back(code);
+            }
+        }
+        if index % reader.period == 0 {
+            answers = Some((index + reader.delay, lost));
+            if !reader.clears_late { lost = false; }
             for code in queue.drain(..) { match code { HALF_CODE => holds = true, HALF_RELEASE_CODE => holds = false, _ => {} } }
-            if std::mem::take(&mut lost) && rule && !step.half { holds = false; }
+        }
+        if let Some((_, dropped)) = answers.filter(|(at, _)| *at == index) {
+            if dropped && rule && !step.half { holds = false; }
+            if reader.clears_late { lost = false; }
+            answers = None;
         }
     }
     holds
 }
-const QUEUES: [(usize, usize); 6] = [(1 << 16, 1), (1, 1), (1, 3), (1, 7), (2, 5), (3, 11)];
 /// Whether an action changes the shutter's settled state in a way no stock caller does: standby only marks the half
 /// press held, and the flash driver only delivers its own codes.
 fn forces_shutter(action: Action) -> bool {
@@ -789,8 +1034,9 @@ struct Releases {
     checked: usize,
     /// Those where Root is left holding a half press, by queue.
     held: Vec<String>,
-    /// Those that a reader without the rule leaves holding one: the check's control.
+    /// The check's controls: those that a reader without the rule leaves holding one, and one that clears its mark late.
     held_without_rule: usize,
+    held_clearing_late: usize,
     /// Half releases posted while the half contact reads closed.
     posted_while_closed: usize,
 }
@@ -802,8 +1048,9 @@ impl Releases {
         let open = scenario.steps.iter().rev().take(20).all(|step| matches!(step.action, Action::Call { entry: SCAN, .. }) && step.pads.high(HALF) && step.pads.analog[REMOTE] == 1023);
         if !open || scenario.steps.iter().any(|step| forces_shutter(step.action)) { return; }
         self.checked += 1;
-        for (capacity, period) in QUEUES { if root_holds(seen, capacity, period, true) { self.held.push(format!("{}: {capacity} codes, read every {period} steps", scenario.name)); } }
-        self.held_without_rule += usize::from(QUEUES.iter().any(|(capacity, period)| root_holds(seen, *capacity, *period, false)));
+        for reader in readers() { if root_holds(seen, reader, true) { self.held.push(format!("{}: {reader:?}", scenario.name)); } }
+        self.held_without_rule += usize::from(readers().any(|reader| root_holds(seen, reader, false)));
+        self.held_clearing_late += usize::from(readers().any(|reader| root_holds(seen, Reader { clears_late: true, ..reader }, true)));
     }
 }
 
@@ -838,13 +1085,16 @@ fn charge(guest: &mut Guest, step: &Step, costs: &mut Costs) {
     cost.stack = cost.stack.max(STACK - state.lowest);
 }
 
-/// The first step at which `guest` differs from what stock did.
-fn compare(guest: &mut Guest, images: &Images<'_>, scenario: &Scenario, stock: &[Seen]) -> Result<Option<(usize, String)>> {
+/// The first step at which `guest` differs from what its role did without a fault.
+fn compare(guest: &mut Guest, images: &Images<'_>, scenario: &Scenario, reference: &[Seen]) -> Result<Option<(usize, String)>> {
     guest.reset(images)?;
-    for (index, (step, stock)) in scenario.steps.iter().zip(stock).enumerate() {
+    for (index, (step, reference)) in scenario.steps.iter().zip(reference).enumerate() {
         match guest.run(step, Registers::Pads) {
             Err(error) => return Ok(Some((index, error))),
-            Ok(owned) => if let Some(what) = difference(stock, &owned) { return Ok(Some((index, what))); },
+            Ok(seen) => {
+                if let Some(what) = difference(reference, &seen) { return Ok(Some((index, what))); }
+                if reference.telemetry != seen.telemetry { return Ok(Some((index, "telemetry".into()))); }
+            }
         }
     }
     Ok(None)
@@ -869,24 +1119,14 @@ fn faults(images: &Images<'_>, executed: &BTreeSet<u32>) -> Vec<Mutation> {
         .filter_map(|(word, address)| fault(u32::from_le_bytes(word.try_into().unwrap())).map(|word| Mutation { address, word })).collect()
 }
 /// The faults no scenario shows.
-fn missed(images: &Images<'_>, faults: &[Mutation], all: &[Scenario], stock: &[Vec<Seen>]) -> Result<Vec<Mutation>> {
+fn missed(images: &Images<'_>, faults: &[Mutation], all: &[Scenario], reference: &[Vec<Seen>]) -> Result<Vec<Mutation>> {
     let survives = |mutation: Mutation| -> Result<bool> {
         let mut guest = Guest::open(images, Some(mutation), false)?;
-        for (scenario, stock) in all.iter().zip(stock) { if compare(&mut guest, images, scenario, stock)?.is_some() { return Ok(false); } }
+        for (scenario, reference) in all.iter().zip(reference) { if compare(&mut guest, images, scenario, reference)?.is_some() { return Ok(false); } }
         Ok(true)
     };
-    let threads = std::thread::available_parallelism().map_or(1, |count| count.get().min(12));
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let mut missed = std::thread::scope(|scope| {
-        let threads: Vec<_> = (0..threads).map(|_| scope.spawn(|| -> Result<Vec<Mutation>> {
-            let mut found = Vec::new();
-            while let Some(fault) = faults.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) { if survives(*fault)? { found.push(*fault); } }
-            Ok(found)
-        })).collect();
-        threads.into_iter().map(|thread| thread.join().unwrap()).collect::<Result<Vec<_>>>()
-    })?.concat();
-    missed.sort_by_key(|fault| fault.address);
-    Ok(missed)
+    let survivors = on_threads(faults.len(), |index| survives(faults[index]));
+    faults.iter().zip(survivors).filter_map(|(fault, survives)| survives.map(|survives| survives.then_some(*fault)).transpose()).collect()
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -994,7 +1234,7 @@ fn configuration(directory: &Path) -> Result<Vec<u8>> {
 
 #[derive(Default, Serialize)]
 struct Report { image4: String, link: Option<String>, configuration: String, scenarios: usize, steps: usize, posts: usize, failures: Vec<Failure>, stock: Costs, owned: Costs,
-    releases: Releases, recording: Vec<Replayed>, faults: usize, missed: Vec<Mutation>, passed: bool }
+    releases: Releases, recording: Vec<Replayed>, interrupted: Vec<Interrupted>, faults: usize, missed: Vec<Mutation>, passed: bool }
 
 fn report() -> Result<bool> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -1022,7 +1262,8 @@ fn report() -> Result<bool> {
     }
 
     let all = scenarios();
-    let mut seen = Vec::with_capacity(all.len());
+    // What the role under test did, which its faults are compared with.
+    let mut reference = Vec::with_capacity(all.len());
     for scenario in &all {
         report.scenarios += 1;
         report.steps += scenario.steps.len();
@@ -1040,19 +1281,25 @@ fn report() -> Result<bool> {
                         report.failures.push(failure(Role::Owned, found));
                     }
                     report.releases.add(scenario, &owned_seen);
+                    reference.push(owned_seen);
                 }
             }
-        } else { report.releases.add(scenario, &stock_seen); }
-        seen.push(stock_seen);
+        } else {
+            report.releases.add(scenario, &stock_seen);
+            reference.push(stock_seen);
+        }
     }
+    let moments = moments();
+    report.interrupted = on_threads(moments.len(), |index| interrupted(&stock_images, &owned_images, &moments[index]));
+    let as_stock = report.interrupted.iter().all(|found| found.error.is_none() && found.foreign.is_empty() && found.held[1] <= found.held[0]);
     for replay in &report.recording { if let Some(failure) = &replay.failure { eprintln!("recording: {failure}"); } }
     let replayed = report.recording.iter().all(|replay| replay.failure.is_none());
-    report.passed = report.failures.is_empty() && replayed && report.releases.held.is_empty() && report.releases.held_without_rule > 0;
+    report.passed = report.failures.is_empty() && replayed && as_stock && report.releases.held.is_empty() && report.releases.held_without_rule > 0 && report.releases.held_clearing_late > 0;
     if report.passed {
         let executed = std::mem::take(&mut guests.1.as_mut().unwrap_or(&mut guests.0).state.get_mut().executed);
         let faults = faults(&owned_images, &executed);
         report.faults = faults.len();
-        report.missed = missed(&owned_images, &faults, &all, &seen)?;
+        report.missed = missed(&owned_images, &faults, &all, &reference)?;
     }
     write(&PathBuf::from(output), &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
     Ok(report.passed)
