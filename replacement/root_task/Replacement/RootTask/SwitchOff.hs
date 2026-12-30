@@ -9,7 +9,7 @@ import Data.Word (Word32)
 import Numeric (showHex)
 import Replacement.RootTask.NandGuards (Change (..), jump, wordAt)
 
-data Run = Entries | Tails | Body | Core1 deriving (Eq, Show, Enum, Bounded)
+data Run = Entries | Tails | Body | Core1 | Ticks deriving (Eq, Show, Enum, Bounded)
 
 -- | The section's name in the link.
 runName :: Run -> String
@@ -18,6 +18,7 @@ runName run = case run of
   Tails -> "tails"
   Body -> "body"
   Core1 -> "core1"
+  Ticks -> "ticks"
 
 -- | Where `witness-off.ld` links a run, and the bytes it may take there.
 runStart, runSpace :: Run -> Word32
@@ -26,11 +27,13 @@ runStart run = case run of
   Tails -> faultTail
   Body -> 0xb27800
   Core1 -> 0xb35800
+  Ticks -> 0xb35880
 runSpace run = case run of
   Entries -> 0x1f8
   Tails -> 8
   Body -> 0x800
   Core1 -> 0x80
+  Ticks -> 0x380
 
 -- | `xm1_trace_wire::switch_off_progress`, start and bytes.
 stateBlock :: (Word32, Word32)
@@ -54,7 +57,7 @@ tickExit = 0x40b58
 leafCompare = 0xb2ac58
 waitCompare = 0xb2a0e0
 
--- | The `Core1` run's entries (`off_stubs.rs`), and the filler of its range in an image whose core 1 has its own witness.
+-- | The `Core1` run's entries (`off_stubs.rs`), and the filler of its and `Ticks`' range in an image whose core 1 has its own witness.
 watchedTick, core1Leaf, core1Wait, filler :: Word32
 watchedTick = 0xb35800
 core1Leaf = 0xb3580c
@@ -71,11 +74,11 @@ switchOffChanges linked boot = do
   own <- if wordAt boot core1Park == 0xeafffffe then pure False
     else if wordAt boot core1Park == toWitness then pure True
     else Left "core 1's faults go to an unknown place"
-  let runs = [Body, Entries, Tails] ++ [Core1 | own]
+  let runs = [Body, Entries, Tails, Ticks] ++ [Core1 | own]
   forM_ runs $ \run -> do
     let bytes = B.length (linked run)
     unless (bytes > 0 && bytes .&. 3 == 0 && bytes <= fromIntegral (runSpace run)) (Left ("the " ++ runName run ++ " run does not fit"))
-    holds (if run == Core1 then filler else 0) (runName run) (runStart run) (runSpace run)
+    holds (if own && run `elem` [Core1, Ticks] then filler else 0) (runName run) (runStart run) (runSpace run)
   holds 0 "state" (fst stateBlock) (snd stateBlock)
   fault <- target 0xeb faultCall
   toFault <- jump faultCall faultEntry

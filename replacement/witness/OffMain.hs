@@ -30,7 +30,7 @@ data Entry = Stock | Fault | Tick | Panic | Test | Core1 | Released | WatchedTic
 
 data Row = Row {rowEntry :: Entry, rowArmed :: [(Word32, Word32)]}
 
-data Images = Images {record1, entries, body, core1 :: B.ByteString}
+data Images = Images {record1, entries, body, core1, ticks :: B.ByteString}
 
 ga :: Word32 -> GuestAddress
 ga = GuestAddress . fromIntegral
@@ -89,8 +89,12 @@ spec images label row =
         ]
           ++ [ region | not stock, region <-
                  [ mkRegion (RegionId "body") (ga 0xb27800) (B.length (body images)) ReadExecute (body images)
+                 , mkRegion (RegionId "ticks") (ga 0xb35880) (B.length (ticks images)) ReadExecute (ticks images)
+                 , mkRegion (RegionId "backup-calls") (ga 0x40adc004) 4 ReadOnly (le [4])
+                 , mkRegion (RegionId "screen-state") (ga 0x009500ec) 4 ReadOnly (le [if rowEntry row == Released then 0xd else 0])
+                 , mkRegion (RegionId "guard-refusal") (ga 0x40b20bfc) 4 ReadOnly (le [0])
                  , mkRegion (RegionId "core1") (ga 0xb35800) (B.length (core1 images)) ReadExecute (core1 images)
-                  , mkRegion (RegionId "state") (ga stateBase) 0x40 ReadWrite (le [fromMaybe (if class' == 8 && rowEntry row == Released then tickNow - 200 else 0) (lookup class' (rowArmed row)) | class' <- [0 .. 15]])
+                  , mkRegion (RegionId "state") (ga stateBase) 0x40 ReadWrite (le [fromMaybe (if rowEntry row /= Released then 0 else case class' of 8 -> tickNow - 200; 6 -> 0xc0000003; _ -> 0) (lookup class' (rowArmed row)) | class' <- [0 .. 15]])
                  , mkRegion (RegionId "tick-cell") (ga 0x400c0800) 4 ReadOnly (le [tickNow])
                  , withCountingTimer 3750 30000 [] (mkRegion (RegionId "tick-timer") (ga 0xfff91000) 12 ReadOnly (le [0, 30000, 0x23]))
                  , mkRegion (RegionId "timers") (ga 0xfffa9000) 4 ReadWrite (le [0])
@@ -99,7 +103,7 @@ spec images label row =
                  , mkRegion (RegionId "shot-state") (ga 0x016f83ac) 4 ReadOnly (le [0])
                  , mkRegion (RegionId "vector-frame") (ga vectorFrame) 0x40 ReadOnly (B.replicate 0x3c 0 <> le [0x00721b10])
                  , mkRegion (RegionId "lamp-stacks") (ga 0xb29c00) 0x400 ReadWrite (B.replicate 0x400 0) ] ]
-    , caseFunctions = if stock then [(ga 0x1de8, 0x1e4c - 0x1de8)] else [(ga 0xb27800, fromIntegral (B.length (body images))), (ga 0xb28614, 0x1ec), (ga 0xb35800, 12), (ga 0xb3580c, 28), (ga 0xb35828, fromIntegral (B.length (core1 images)) - 0x28)] ++ [(ga at, 4) | at <- [0xb28600, 0xb28604 .. 0xb28610]]
+    , caseFunctions = if stock then [(ga 0x1de8, 0x1e4c - 0x1de8)] else [(ga 0xb27800, fromIntegral (B.length (body images))), (ga 0xb28614, 0x1ec), (ga 0xb35880, fromIntegral (B.length (ticks images))), (ga 0xb35800, 12), (ga 0xb3580c, 28), (ga 0xb35828, fromIntegral (B.length (core1 images)) - 0x28)] ++ [(ga at, 4) | at <- [0xb28600, 0xb28604 .. 0xb28610]]
     , caseInitial = initial
     , caseExpectedStatus = if switches row || rowEntry row == Released && null (rowArmed row) then InstructionBudget else Returned
     , caseExpectedRegisters = [(R4, value) | (R4, value) <- initial]
@@ -175,7 +179,7 @@ checks :: [(Word32, Word32)] -> Row -> NativeObservation -> [String]
 checks stock row subject
   | rowEntry row == Released && null (rowArmed row) =
       ["stores outside the lamp's port " ++ show stores | any (\(at, _) -> at < 0xfff893c0 || at >= 0xfff89400) stores]
-        ++ ["the lamp does not blink" | lampStores subject < 8] ++ ["the claim" | claim `shiftR` 8 /= 1]
+        ++ ["the lamp does not blink" | lampStores subject < 8] ++ ["the claim" | claim `shiftR` 8 /= 1] ++ ["the cause " ++ showHex cause "" | cause /= 0x20107]
   | not (switches row) =
       ["device stores " ++ show stores | stores /= [store | (1, _) <- rowArmed row, store <- [(0xfff89080, 0x80000000), (0xfff89080, 0x40000000)]]]
         ++ ["lamp stores" | lampStores subject /= 0]
@@ -198,6 +202,7 @@ checks stock row subject
     hex = maybe "missing" (\(at, value) -> showHex at (' ' : showHex value ""))
     wanted = idleStores ++ map withoutLamp stock
     core = if onCore1 row then 1 else 0
+    cause = readWordAt (fromMaybe B.empty (lookup (RegionId "state") (nativeMemory subject))) 0x1c
     claim = readWordAt (fromMaybe B.empty (lookup (RegionId "state") (nativeMemory subject))) 0x14
 
 main :: IO ()
@@ -206,7 +211,7 @@ main = do
   (runner, record, prefix, work, result) <- case args of
     [r, b, p, w, o] -> pure (r, b, p, w, o)
     _ -> die "usage: witness-off-oracle RUNNER RECORD_1 OFF_PREFIX WORK RESULT"
-  images <- Images <$> B.readFile record <*> B.readFile (prefix ++ "-entries.bin") <*> B.readFile (prefix ++ "-body.bin") <*> B.readFile (prefix ++ "-core1.bin")
+  images <- Images <$> B.readFile record <*> B.readFile (prefix ++ "-entries.bin") <*> B.readFile (prefix ++ "-body.bin") <*> B.readFile (prefix ++ "-core1.bin") <*> B.readFile (prefix ++ "-ticks.bin")
   createDirectoryIfMissing True work
   stockBatch <- writeBatch (work </> "stock") [spec images "stock" (Row Stock [])]
   ownedBatch <- writeBatch (work </> "owned") [spec images name row | (name, row) <- rows]

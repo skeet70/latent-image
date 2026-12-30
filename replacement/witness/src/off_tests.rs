@@ -4,7 +4,7 @@ use crate::bus::{TICK_CELL, TIMER_RELOAD};
 use crate::forms;
 use crate::model::Machine;
 use crate::off::{self, Cause, CLEANING, POWER_HOLD, SHOT_STATE, TIMERS};
-use xm1_trace_wire::switch_off_progress as state;
+use xm1_trace_wire::{guard_progress, switch_off_progress as state};
 
 const STATE: u32 = state::ALIAS | state::BASE;
 const MOTOR_A_LEVELS: u32 = 0xfff8_9040;
@@ -270,11 +270,57 @@ fn a_camera_still_powered_two_seconds_after_stocks_switch_off_says_so() {
     machine.put(POWER_HOLD, 0x1234_0000);
     assert_eq!(ticks(&mut machine), Some(201), "the count starts again");
     machine.devices.clear();
-    off::announce(&mut machine);
+    off::announce(&mut machine, form);
     assert!(machine.devices.iter().all(|&(at, _)| (0xfff8_93c0..0xfff8_9400).contains(&at)), "another pad moved");
     let pads = pads(&machine.devices);
     assert_eq!(pads[&0xfff8_93c4] & 4, 4);
     let stores = machine.devices.len();
     assert!(!off::switch_off(&mut machine, 1, Cause::Core0Stopped as u32, 0));
     assert_eq!(machine.devices.len(), stores);
+}
+
+#[test]
+fn a_hung_switch_off_shows_how_far_it_came() {
+    let form = &forms::k::FORM;
+    let calls = guard_progress::ALIAS | guard_progress::BACKUP_REQUESTS;
+    let ticks = |machine: &mut Machine| {
+        (1..3000).find(|_| {
+            machine.advance_tick(false);
+            off::tick(machine, form) == Some(Cause::StillPowered)
+        })
+    };
+    for (made, released, want) in [(0, false, 1500), (1, false, 1500), (5, true, 201)] {
+        let mut machine = machine();
+        machine.put(calls, 3);
+        machine.put(off::SCREEN_STATE, off::SCREEN_SWITCHING_OFF);
+        machine.advance_tick(false);
+        assert_eq!(off::tick(&mut machine, form), None);
+        machine.put(calls, 3 + made);
+        if released {
+            // A release late in the switch-off starts the count again.
+            for _ in 0..1000 {
+                machine.advance_tick(false);
+                assert_eq!(off::tick(&mut machine, form), None);
+            }
+            machine.put(POWER_HOLD, 0x1234_0000);
+        }
+        assert_eq!(ticks(&mut machine), Some(want), "{made} {released}");
+        off::announce(&mut machine, form);
+        let cause = machine.get(STATE + state::CAUSE);
+        assert_eq!(cause, Cause::StillPowered as u32 | made << 8 | state::CAUSE_BEGUN);
+        assert_eq!(machine.get(STATE + state::HOLD) & 1, !released as u32);
+    }
+}
+
+#[test]
+fn a_screen_that_leaves_the_switch_off_again_starts_no_frame() {
+    let form = &forms::k::FORM;
+    let mut machine = machine();
+    for state in [off::SCREEN_SWITCHING_OFF, 0xe, 0xc].into_iter().cycle().take(6) {
+        machine.put(off::SCREEN_STATE, state);
+        for _ in 0..1400 {
+            machine.advance_tick(false);
+            assert_eq!(off::tick(&mut machine, form), None, "{state:#x}");
+        }
+    }
 }

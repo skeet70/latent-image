@@ -30,7 +30,7 @@ extern "C" fn xm1_switch_off(core: u32, cause: u32, detail: u32) -> ! {
         bus.load32(TICK_CELL)
     };
     let running = if cause == Cause::StillPowered as u32 {
-        off::announce(bus);
+        off::announce(bus, FORM);
         true
     } else {
         off::switch_off(bus, core, cause, detail)

@@ -8,6 +8,7 @@ MEMORY
   TAILS (rx) : ORIGIN = 0xb287f8, LENGTH = 8
   BODY (rx) : ORIGIN = 0xb27800, LENGTH = 0x800
   CORE1 (rx) : ORIGIN = 0xb35800, LENGTH = 0x80
+  TICKS (rx) : ORIGIN = 0xb35880, LENGTH = 0x380
 }
 
 /* The lamp code's stacks (witness-spin.ld). */
@@ -25,11 +26,11 @@ SECTIONS
   .entries :
   {
     KEEP(*(.text.xm1_off_entries))
-    *(.text.xm1_off_ticks)
     . = ALIGN(4);
   } > ENTRIES
   .tails : { KEEP(*(.text.xm1_off_tails)) } > TAILS
   .core1 : { KEEP(*(.text.xm1_off_core1)) } > CORE1
+  .ticks : { *(.text.xm1_off_ticks) . = ALIGN(4); } > TICKS
   .body :
   {
     *(.text .text.*)

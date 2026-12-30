@@ -6,7 +6,7 @@ use crate::channel;
 use crate::fault;
 use crate::form::Form;
 use crate::page::{code, core0, DEFAULT_HALF_BIT};
-use xm1_trace_wire::switch_off_progress as state;
+use xm1_trace_wire::{guard_progress, switch_off_progress as state};
 
 const STATE: u32 = state::ALIAS | state::BASE;
 
@@ -31,8 +31,8 @@ pub enum Cause {
     Panic = 5,
     /// OFF1's test entry; the detail is the tick.
     Test = 6,
-    /// Stock released the hold with nothing armed and the camera still runs; the detail is the tick the hold was first seen
-    /// released. Nothing is switched off.
+    /// Stock's own switch-off left the camera running, with nothing armed; the detail is the tick that state began. Nothing
+    /// is switched off.
     StillPowered = 7,
 }
 
@@ -114,10 +114,15 @@ const fn pins(register: u32, mask: u32) -> u32 {
 
 /// Ticks before a camera that is still running blinks.
 const RELEASE_TICKS: u32 = 200;
+/// Ticks a switch-off may take before it counts as hung. The frame parks core 0, so one that is only slow must end first.
+const HANG_TICKS: u32 = 1500;
 /// Ticks between two read-backs of the pads, a power of two.
 const READBACK_PERIOD: u32 = 16;
 /// The image task's shot state, on core 0 alone: 0 when idle, 8 or 9 once a shot's movement is over (`shot_over`).
 pub const SHOT_STATE: u32 = 0x016f_83ac;
+/// The user interface's current screen state (`0x639784`), and its value during stock's switch-off.
+pub const SCREEN_STATE: u32 = 0x0095_00ec;
+pub const SCREEN_SWITCHING_OFF: u32 = 0xd;
 
 const fn port(number: u32) -> u32 {
     PADS + PORT_BYTES * number
@@ -347,30 +352,53 @@ fn expire_lens<B: Bus>(bus: &mut B, word: u32) {
     }
 }
 
-/// Whether the hold has read released for `RELEASE_TICKS` with nothing armed. Until the path is claimed `DETAIL` keeps the
-/// first such tick.
+/// Whether, with nothing armed, the camera still runs `RELEASE_TICKS` after stock released the hold, or `HANG_TICKS` into a
+/// switch-off that has not. Until the path is claimed `DETAIL` keeps the tick that state began.
 #[inline(never)]
 #[cfg_attr(target_arch = "arm", link_section = ".text.xm1_off_ticks")]
 fn still_powered<B: Bus>(bus: &mut B, tick: u32, armed: bool) -> bool {
     let since = bus.load32(STATE + state::DETAIL);
-    if bus.load32(POWER_HOLD) & 1 != 0 || armed {
+    let mut seen = bus.load32(STATE + state::SWITCH_OFF);
+    let begun = bus.load32(SCREEN_STATE) == SCREEN_SWITCHING_OFF;
+    if begun != (seen & state::BEGUN_BIT != 0) {
+        let calls = bus.load32(guard_progress::ALIAS | guard_progress::BACKUP_REQUESTS) & 0xffff;
+        seen = seen & state::RELEASED_BIT | if begun { state::BEGUN_BIT | calls } else { 0 };
+        bus.store32(STATE + state::SWITCH_OFF, seen);
+    }
+    let released = bus.load32(POWER_HOLD) & 1 == 0;
+    if armed || !released && !begun {
         if since != 0 {
             bus.store32(STATE + state::DETAIL, 0);
+            bus.store32(STATE + state::SWITCH_OFF, seen & !state::RELEASED_BIT);
         }
         return false;
     }
-    if since == 0 {
+    if since == 0 || released && seen & state::RELEASED_BIT == 0 {
         bus.store32(STATE + state::DETAIL, tick.max(1));
+        if released {
+            bus.store32(STATE + state::SWITCH_OFF, seen | state::RELEASED_BIT);
+        }
         return false;
     }
-    tick.wrapping_sub(since) >= RELEASE_TICKS
+    tick.wrapping_sub(since) >= if released { RELEASE_TICKS } else { HANG_TICKS }
 }
 
-/// Core 0's claim for `Cause::StillPowered`, with the lamp's pin an output again. Core 1 parks on the claim.
-#[inline(always)]
-pub fn announce<B: Bus>(bus: &mut B) {
+/// Core 0's claim for `Cause::StillPowered`, with the lamp's pin an output again. Core 1 parks on the claim. The cause word
+/// also gets the backup-register calls since the switch-off began, where step bits go otherwise.
+#[inline(never)]
+#[cfg_attr(target_arch = "arm", link_section = ".text.xm1_off_ticks")]
+pub fn announce<B: Bus>(bus: &mut B, form: &Form) {
     bus.store32(STATE + state::CLAIM, 1 << state::OWNER_SHIFT | step::BLINK);
-    bus.store32(STATE + state::CAUSE, Cause::StillPowered as u32);
+    let mut cause = Cause::StillPowered as u32;
+    let begun = bus.load32(STATE + state::SWITCH_OFF);
+    if begun & state::BEGUN_BIT != 0 {
+        let calls = bus.load32(guard_progress::ALIAS | guard_progress::BACKUP_REQUESTS);
+        cause |= state::CAUSE_BEGUN | (calls.wrapping_sub(begun) & 0xff) << state::FAULTED_SHIFT;
+    }
+    if form.guard.is_some_and(|guard| bus.load32(guard.last) != 0) {
+        cause |= state::CAUSE_REFUSED;
+    }
+    bus.store32(STATE + state::CAUSE, cause);
     let held = bus.load32(POWER_HOLD);
     bus.store32(STATE + state::HOLD, held);
     drive_lamp(bus, true);
