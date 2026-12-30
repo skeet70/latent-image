@@ -125,10 +125,11 @@ const PHOTO: [u8; 11] = *b"DSCF0099JPG";
 
 /// Saves a photo of `clusters` clusters as the camera does.
 fn save_photo(disk: &mut Disk, clusters: usize) -> Result<File, SaveError> {
+    let insertions = Insertions(disk.insertions);
     let layout = Session::new(disk).mounted.layout;
     let mut photo = picture(&PHOTO, &vec![0; clusters], 0x5830_0000);
     let mut writer = Box::new(PictureWriter::new());
-    writer.open(disk, layout, "A:/DCIM/100_FUJI", "DSCF0099.JPG", None)?;
+    writer.open(disk, insertions, layout, "A:/DCIM/100_FUJI", "DSCF0099.JPG", None)?;
     for piece in photo.data().chunks(5000) {
         writer.write(disk, piece)?;
     }
@@ -182,6 +183,22 @@ fn an_erase_gives_back_the_space_and_changes_nothing_else() {
             gone[0] = 0xe5;
             wanted.folder_slot(slot, &gone);
             assert_eq!(changed(&wanted.bytes, &disk.bytes), [0usize; 0], "{kind:?} {index}");
+        }
+    }
+}
+
+#[test]
+fn a_volume_may_start_anywhere() {
+    for start in [0, 63, 127, 128] {
+        for kind in KINDS {
+            let mut disk = Disk::starting_at(start, kind, 0, &[picture(b"DSCF0001JPG", &[30, 31], 1), picture(&TARGET, &[40, 41, 50], 2)]);
+            let before = disk.clone();
+            assert_eq!(erase(&mut disk, None), Ok(Space::Returned), "{start} {kind:?}");
+            assert_all_whole(&disk, "erased");
+            let saved = save_photo(&mut disk, 3).unwrap();
+            assert_all_whole(&disk, "saved");
+            assert!(whole(&disk, 0, &saved), "{start} {kind:?}");
+            assert_eq!(disk.bytes[..start as usize * 512], before.bytes[..start as usize * 512]);
         }
     }
 }

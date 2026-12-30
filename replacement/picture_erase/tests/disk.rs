@@ -129,13 +129,18 @@ impl Disk {
     /// `pictures` go into `DCIM/100_FUJI`, whose clusters are 4 and 5. Cluster 3 is `DCIM`, 2 the root on FAT32, 8 and 9
     /// `FFBOOT.BIN`. Empty slots before the first picture: `gap`.
     pub fn new(kind: FatKind, gap: usize, pictures: &[File]) -> Self {
+        Self::starting_at(PARTITION, kind, gap, pictures)
+    }
+
+    /// A volume that starts at sector 0 leaves no place for a partition table.
+    pub fn starting_at(partition: u32, kind: FatKind, gap: usize, pictures: &[File]) -> Self {
         let (clusters, cluster_sectors, reserved, fat_sectors, root_sectors) = match kind {
             FatKind::Fat12 => (3000, 1, 1, 9, 4),
             FatKind::Fat16 => (5000, 1, 1, 20, 4),
             FatKind::Fat32 => (66_000, 1, 32, 516, 0),
             FatKind::ExFat => unreachable!(),
         };
-        let fat_start = PARTITION + reserved;
+        let fat_start = partition + reserved;
         let root_start = fat_start + 2 * fat_sectors;
         let data_start = root_start + root_sectors;
         let total = data_start + clusters * cluster_sectors;
@@ -145,14 +150,17 @@ impl Disk {
             before_last: None, dead: false,
         };
         let table = &mut disk.bytes[..SECTOR];
-        put32(table, 454, PARTITION);
-        put32(table, 458, total - PARTITION);
+        put32(table, 454, partition);
+        put32(table, 458, total - partition);
         table[450] = match kind { FatKind::Fat12 => 1, FatKind::Fat16 => 6, _ => 12 };
         table[510..512].copy_from_slice(&[0x55, 0xaa]);
-        for (at, byte) in disk.bytes[64 * SECTOR..PARTITION as usize * SECTOR].iter_mut().enumerate() {
+        if partition == 0 {
+            table.fill(0);
+        }
+        for (at, byte) in disk.bytes[64.min(partition as usize) * SECTOR..partition as usize * SECTOR].iter_mut().enumerate() {
             *byte = at as u8 ^ 0x5a;
         }
-        let at = PARTITION as usize * SECTOR;
+        let at = partition as usize * SECTOR;
         let boot = &mut disk.bytes[at..at + SECTOR];
         boot[..11].copy_from_slice(b"\xeb\x58\x90ERASE   ");
         put16(boot, 11, SECTOR as u32);
@@ -160,12 +168,12 @@ impl Disk {
         put16(boot, 14, reserved);
         boot[16] = 2;
         put16(boot, 17, root_sectors * 16);
-        let volume = total - PARTITION;
+        let volume = total - partition;
         if volume < 0x1_0000 && kind != FatKind::Fat32 { put16(boot, 19, volume) } else { put32(boot, 32, volume) }
         boot[21] = 0xf8;
         put16(boot, 24, 32);
         put16(boot, 26, 4);
-        put32(boot, 28, PARTITION);
+        put32(boot, 28, partition);
         let extended = if kind == FatKind::Fat32 {
             put32(boot, 36, fat_sectors);
             put32(boot, 44, 2);
@@ -183,9 +191,9 @@ impl Disk {
         boot[510..512].copy_from_slice(&[0x55, 0xaa]);
         if kind == FatKind::Fat32 {
             let boot = boot.to_vec();
-            disk.sector_mut(PARTITION + 6).copy_from_slice(&boot);
+            disk.sector_mut(partition + 6).copy_from_slice(&boot);
             for information in [1, 7] {
-                let sector = disk.sector_mut(PARTITION + information);
+                let sector = disk.sector_mut(partition + information);
                 put32(sector, 0, 0x4161_5252);
                 put32(sector, 484, 0x6141_7272);
                 put32(sector, 488, 12_345);
