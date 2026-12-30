@@ -230,7 +230,12 @@ pub extern "C" fn xm1_exif_cb_image_records(source: u32, _: u32, cursor: u32, _:
     callback::image_records(&mut Stock, source, cursor, entry)
 }
 
+unsafe extern "C" {
+    /// Defined nowhere: the link fails while any panic of this image is reachable.
+    fn xm1_no_panic_is_reachable() -> !;
+}
+
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
-    loop {}
+    unsafe { xm1_no_panic_is_reachable() }
 }
