@@ -22,10 +22,15 @@ mod start_tests;
 
 use irq::controller::{self, Controller};
 use page::Step;
-use startup::layout::{GuestAddress, Task, TaskDefinition};
+use startup::layout::{GuestAddress, Task, TaskDefinition, TaskSlot};
 use startup::{shared, CodeAddress, Machine, Phase, PhaseRoutine, Startup, DISPATCH_CODE};
 
 pub const DOORBELL_LINE: i32 = 120;
+/// The only task phase 1 creates. It starts all others.
+const FIRST_TASK: TaskSlot = match TaskSlot::new(104) {
+    Some(slot) => slot,
+    None => panic!(),
+};
 
 /// One loader's words beside those of [`Startup`].
 #[derive(Clone, Copy)]
@@ -50,6 +55,8 @@ pub trait PrimaryBoard: Board + meeting::Lamp {
     fn darken_lamp(&self);
     /// Blinks code 6, or 7 once core 1 has faulted, until the POWER switch stays off.
     fn report_missing_peer(&self) -> !;
+    /// Blinks code 8 until the POWER switch stays off.
+    fn report_missing_first_task(&self) -> !;
 }
 
 #[inline(always)]
@@ -126,6 +133,11 @@ pub fn start_primary<B: PrimaryBoard>(board: &B, loader: &Loader, phase: PhaseRo
     startup::start_tick_timer(board, startup);
     begin(board, loader, Step::FirstTasks);
     board.phase(phase, Phase::Root);
+    if board.load(startup.words.task_definition(FIRST_TASK).exists()) != 1 {
+        begin(board, loader, Step::FirstTaskMissing);
+        meeting::take_lamp(board);
+        board.report_missing_first_task();
+    }
     board.phase(phase, Phase::Idle);
     run(board, loader, phase)
 }

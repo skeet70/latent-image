@@ -6,6 +6,7 @@ xm1_stock_power_switch = 0x40df8;
 xm1_stock_halt = 0x410fc;
 xm1_stock_dispatch = 0x43688;
 xm1_record_meeting_missed = 0x6018;
+xm1_record_first_task_missing = 0x601c;
 
 /* KD4c's vector bodies (`rtos_exception/vectors-a.ld`). */
 INCLUDE vector-entries-a.ld
@@ -113,6 +114,7 @@ SECTIONS
     . = 0x4b41c;
   } > pools =0xf000f0e7
   .objects : {
+    *(.text.*take_lamp*)
     . = 0x4d094;
   } > objects =0xf000f0e7
   .settings : {

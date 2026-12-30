@@ -54,6 +54,7 @@ const HALT: u32 = 0x410fc;
 const DISPATCH: u32 = 0x43688;
 const FAULT: u32 = 0x40cac;
 const MEETING_MISSED: u32 = 0x6018;
+const FIRST_TASK_MISSING: u32 = 0x601c;
 const SERVICES: [(u32, usize); 3] = [(LOG_START, 1), (LOG, 2), (POWER_SWITCH, 0)];
 
 /// The answer of a service whose caller must not depend on it.
@@ -85,6 +86,7 @@ const TASK_DEFINITIONS: u32 = 0xe3cc;
 const TASK_DEFINITION_BYTES: u32 = 40;
 /// Task slots the first phase marks for the autostart.
 const AUTOSTARTED: [u32; 3] = [0, 41, 119];
+const FIRST_TASK_EXISTS: u32 = TASK_DEFINITIONS + 103 * TASK_DEFINITION_BYTES + 0x24;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Role { Stock, Owned }
@@ -115,6 +117,7 @@ struct State {
     count: u32,
     per_read: u32,
     switch_polls: u32,
+    first_task: bool,
     /// Counts after the wait began at which core 1 gives the lamp back.
     gives_back: Option<u32>,
     ended: Option<u32>,
@@ -175,7 +178,7 @@ fn step(cpu: &dyn Cpu, state: &mut State, pc: u32) -> Result<()> {
     let argument = |index: usize| get(cpu, arm::CORE[index]);
     let loader = state.loader;
     let place = if (loader.code.0..loader.code.1).contains(&pc) { pc - loader.code.0 + 0x40000 } else { pc };
-    if [END, HALT, DISPATCH, MEETING_MISSED].contains(&place) {
+    if [END, HALT, DISPATCH, MEETING_MISSED, FIRST_TASK_MISSING].contains(&place) {
         state.ended = Some(place);
         if place == DISPATCH { state.effects.push(Effect::Call { entry: place, arguments: vec![argument(0)?] }); }
         return cpu.stop();
@@ -207,6 +210,7 @@ fn step(cpu: &dyn Cpu, state: &mut State, pc: u32) -> Result<()> {
         let arguments = if pc == TICK { Vec::new() } else { vec![argument(0)?] };
         let phase = argument(0)?;
         state.effects.push(Effect::Call { entry: pc, arguments });
+        if (pc, phase, loader.core, state.first_task) == (PHASE, 1, 0, true) { cpu.write_memory(u64::from(loader.data + FIRST_TASK_EXISTS), &1u32.to_le_bytes())?; }
         if pc == PHASE && phase == [1, 4][loader.core as usize] {
             for slot in AUTOSTARTED { cpu.write_memory(u64::from(loader.data + TASK_DEFINITIONS + slot * TASK_DEFINITION_BYTES), &2u32.to_le_bytes())?; }
         }
@@ -257,7 +261,7 @@ impl Guest {
         put(STUBS, &[RETURN; 4])?;
         if let Some(mutation) = mutation { put(mutation.address, &[mutation.word])?; }
         let state = Box::new(UnsafeCell::new(State { loader, entered: 0, lowest: u32::MAX, effects: Vec::new(), lamp: Vec::new(), shared: Vec::new(), steps: Vec::new(), executed: BTreeSet::new(),
-            peer: Peer { after: Some(5_000), open: None }, primary: Primary { done: 0, ends: 3, quiet: false }, limit: LIMIT, count: 0, per_read: 0, switch_polls: 0, gives_back: None, ended: None, failure: None }));
+            peer: Peer { after: Some(5_000), open: None }, primary: Primary { done: 0, ends: 3, quiet: false }, limit: LIMIT, count: 0, per_read: 0, switch_polls: 0, first_task: true, gives_back: None, ended: None, failure: None }));
         let mut context = Box::new(Context { cpu: &raw const *cpu, state: &raw const *state });
         let data: *mut c_void = (&raw mut *context).cast();
         unsafe { cpu.install_hooks(&[Hook::Instruction { callback: instruction, data, range: HookRange::All }, Hook::Memory { callback: memory, data, read: true, write: true, range: HookRange::All }])? };
@@ -431,7 +435,7 @@ fn waits(images: &Images<'_>, mutation: Option<Mutation>, executed: &mut BTreeSe
     Ok(checks)
 }
 
-/// The owned start alone, whose other core never comes. Core 0 waits on a running timer.
+/// The owned start alone: core 1 never comes, or phase 1 leaves no first task. Core 0 waits on a running timer.
 fn missing(images: &Images<'_>, mutation: Option<Mutation>, executed: &mut BTreeSet<u32>) -> Result<Vec<(&'static str, bool)>> {
     if images.loader.core == 1 { return waits(images, mutation, executed); }
     let mut checks = Vec::new();
@@ -455,6 +459,19 @@ fn missing(images: &Images<'_>, mutation: Option<Mutation>, executed: &mut BTree
         let expected = match (holds, half_bit) { (false, _) => 1_875_000, (_, 10) => 2_250_000, (_, 100) => 2_625_000, _ => 5_625_000 };
         executed.append(&mut state.executed);
         checks.push((name, state.ended == Some(MEETING_MISSED) && lamp == [1, 1] && page[0] == 0x80 && page[4] == 0 && released == 0 && owner == if holds && half_bit != 0xffff_ffff { 2 } else { 1 } && (expected - 5_000..expected + 5_000).contains(&waited)));
+    }
+    for (name, holds) in [("no first task: code 8", false), ("no first task: a still fault frame loses the lamp", true)] {
+        let mut guest = Guest::open(images, Role::Owned, mutation)?;
+        guest.put(HALF_BIT, &[10])?;
+        guest.put(RELEASE, &[0])?;
+        guest.put(OWNER, &[if holds { 2 } else { 0 }])?;
+        (guest.state().first_task, guest.state().per_read) = (false, 750);
+        guest.call(images.loader.service(ENTRY), [PHASE; 4], SVC)?;
+        let (step, owner) = (words(&*guest.cpu, PAGE, 1)?[0], words(&*guest.cpu, OWNER, 1)?[0]);
+        let state = guest.state();
+        let phases: Vec<_> = state.effects.iter().filter_map(|effect| match effect { Effect::Call { entry: PHASE, arguments } => Some(arguments[0]), _ => None }).collect();
+        executed.append(&mut state.executed);
+        checks.push((name, state.ended == Some(FIRST_TASK_MISSING) && step == 0x81 && phases == [0, 1] && owner == if holds { 2 } else { 1 }));
     }
     Ok(checks)
 }

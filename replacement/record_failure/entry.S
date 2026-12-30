@@ -13,6 +13,7 @@ xm1_record_failure_entry:
     bl xm1_record_wait_for_peer
     b xm1_record_wait_done
     b xm1_record_meeting_missed
+    b xm1_record_first_task_missing
     .size xm1_record_failure_entry, . - xm1_record_failure_entry
 
     .section .note.GNU-stack, "", %progbits

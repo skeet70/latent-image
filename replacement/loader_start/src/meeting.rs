@@ -124,7 +124,7 @@ pub fn arrive<M: Machine>(machine: &M) {
 }
 
 /// Waits until core 1's fault frame has left the lamp or stands still.
-#[inline(always)]
+#[inline(never)]
 pub fn take_lamp<M: Machine + Lamp>(machine: &M) {
     let mut step = machine.peer_frame_step();
     let mut still = Elapsed::start(machine);

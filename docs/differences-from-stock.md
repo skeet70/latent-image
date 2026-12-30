@@ -1,0 +1,52 @@
+# Intended differences from stock, X-M1 1.50
+
+Where owned code behaves differently from stock on purpose. A unit adds its row when it settles the difference, with the case, both behaviors and what someone could notice. Corrections with longer contracts stay where they are: [the measurement and saclac corrections](../spec/11-incremental-firmware-replacement.md#compatibility-and-redesign) and [the general heap](../reports/general-heap-cutover.md#declared-corrections-and-caller-evidence).
+
+**State:** *decided*, *written* (code and host comparison), *image* (in a staged image), *body* (ran on a camera). A state says nothing about whether the case itself ever occurred.
+
+## What the owner can notice
+
+| Case | Stock | Ours | State |
+| --- | --- | --- | --- |
+| The first task cannot be created | goes on, and the camera stays dark without a sign | lamp blinks 8 until the switch stays off, then power off (`loader_start`, `record_failure`) | written |
+| Core 1 does not arrive at the start | waits forever | after 10 s the lamp blinks 6, or 7 if core 1 has faulted | written |
+| A file with that name exists, in any spelling the card's format treats as equal | overwrites it | the create fails and the old file stays (`file_backend`) | written |
+| No picture name is free | finds out after the shot | refuses the shot before it is taken | decided |
+| A save is cancelled while the file machine is idle | deletes the last finished file | deletes only the file the cancelled request created | decided |
+| A card command still fails after the last try, and the card is ready again | reports success | reports the failure (`file_backend`) | image |
+| The card never becomes ready after a failed command | polls on | gives up and reports it (`file_backend`) | image |
+| The panel's clock is not ready when the display starts | waits | stops with panic unit `0x32` (`clocks`) | written |
+| The sensor's clock is not ready | goes on to the sensor | no sensor start, one error, no shot (`clocks`) | written |
+| Zoomed picture, last move to the photo's edge | up to 88 pixels in one move | stops at the edge; every move is at most 64 | written |
+| Erased pictures on the upload-mark list | taken off the list | the list is not touched. Back on stock it can name pictures that are gone | written |
+| HDMI at 480 lines | canvas 640 wide | canvas 720 wide, so no column of our screen is cut | written |
+| A clip reaches its time limit | its own limit | ends at 7,198 s (`movie`) | written |
+| A clip's file time | 22 seconds or more too late, because leap seconds are counted | without leap seconds (`movie`) | written |
+
+## What only another part of the firmware can notice
+
+| Case | Stock | Ours | State |
+| --- | --- | --- | --- |
+| A task's queue n is deleted (`0x4d654`) | also clears the settings of event flag n-1, for example task 7's when queue 8 goes and task 40's when queue 41 goes | the flag stays usable (`loader_services`). After the deletes of queues 8 and 41 at the switch-off nothing touched the two flags in the recorded runs | written |
+| A mailbox is created | creates it | halts with panic unit `0x27`. No caller was found | written |
+| A log name shorter than 8 characters (`0x42188`) | stores the stack bytes behind it | stores zeros | written |
+| The log is off (`0x41a34`) | copies a record over the header | does nothing | written |
+| An interface table of another version, or no tick at the first wait | hangs later without a sign | stops with a numbered panic (`time_services`, `startup_dispatch`) | image |
+| A task's first delay while another task waits | the delay can end at once | the delay lasts its time (`time_services`) | written |
+| A timer entry that has already run is removed again | disturbs another entry | does nothing (K1) | body |
+| Task creation or deletion for slot 0, a slot above 120, a priority outside 1 to 16 or a size above `0xfffffffc` | returns 0 | returns -18 (KD2) | image |
+| A clock number above 9, or an AV user above 1 | writes past its tables | returns -30 (`clocks`) | written |
+| Message `0x3d00`: a start with 12 or more history slots | writes past the planes | writes only the planes (`frame_measurement`). Recorded value: 2 | written |
+| Message `0x3d00`: more than 10 selected areas | reads past the table | uses 10 | written |
+| Message `0x3d00`: a repeat before any start | copies from address 0 | copies nothing | written |
+| Message `0x3d00`: answer bytes `+0x3a`, `+0x40`, `+0x48`, and the debug copies of `0x3d00` and `0x3d02` | answer bytes keep what was there; copies are written | answer bytes are 0; copies are not made. No reader was found that runs | written |
+| Repeated parameter sets in a clip | counted into the picture's length | not counted (`movie`) | written |
+| The sound channel, clock or chip does not answer | waits forever | 5 ms each, 150 ms for a missing interrupt (`movie`) | written |
+
+## Only while images start from the SD card
+
+| Case | Stock | Ours |
+| --- | --- | --- |
+| A write to internal memory: settings header, calendar, calibration | writes it | refused. The admitted keys are listed with the guards |
+| The built-in flash's capacitor | charges when the camera starts | the charge is refused |
+| A fault on either core | reaction depends on the place | both cores stop and the lamp or USB reports it |

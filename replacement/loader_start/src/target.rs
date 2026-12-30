@@ -55,6 +55,8 @@ extern "C" {
     fn xm1_loader_clear(start: u32, bytes: u32);
     #[cfg(feature = "domain-a")]
     fn xm1_record_meeting_missed() -> !;
+    #[cfg(feature = "domain-a")]
+    fn xm1_record_first_task_missing() -> !;
     fn xm1_stock_dispatch(reason: u32) -> !;
 }
 
@@ -282,6 +284,11 @@ impl PrimaryBoard for Cpu {
     #[inline(always)]
     fn report_missing_peer(&self) -> ! {
         unsafe { xm1_record_meeting_missed() }
+    }
+
+    #[inline(always)]
+    fn report_missing_first_task(&self) -> ! {
+        unsafe { xm1_record_first_task_missing() }
     }
 }
 

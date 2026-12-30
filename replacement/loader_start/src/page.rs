@@ -33,4 +33,5 @@ pub enum Step {
     AwaitRelease = 0x10,
     AwaitOpening = 0x11,
     PeerMissing = 0x80,
+    FirstTaskMissing = 0x81,
 }

@@ -115,6 +115,7 @@ fn each_failure_repeats_its_own_blink_count() {
         (Failure::Trailer, 3),
         (Failure::ImageStep, 4),
         (Failure::PeerMissing, 5),
+        (Failure::FirstTaskMissing, 8),
     ] {
         let groups = Camera::new().blink_groups(failure);
         assert!(groups.len() >= 5, "{failure:?} {groups:?}");

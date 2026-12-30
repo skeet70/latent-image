@@ -45,6 +45,7 @@ pub enum Failure {
     PeerMissing = 5,
     MeetingMissed = 6,
     PeerFaulted = 7,
+    FirstTaskMissing = 8,
 }
 
 pub trait Registers {
@@ -275,6 +276,11 @@ mod target {
     #[no_mangle]
     extern "C" fn xm1_record_meeting_missed() -> ! {
         stop(meeting_failure)
+    }
+
+    #[no_mangle]
+    extern "C" fn xm1_record_first_task_missing() -> ! {
+        stop(|_| Failure::FirstTaskMissing)
     }
 
     #[no_mangle]
