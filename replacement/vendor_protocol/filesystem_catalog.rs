@@ -1,10 +1,10 @@
 //! Sector-backed catalog shared by USB and wireless callers.
 //! Source pin: x70view 55436fc85c0560dd252b0410af6f2427fe198cd3.
 use crate::filesystem_format::{Cluster, FatKind, FormatError, Layout, Sector};
-use crate::filesystem_sector::SectorIo;
+use crate::filesystem_sector::{write_checked, SectorIo, WriteFault};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CatalogError { Io(FormatError), InvalidPath, InvalidName, InvalidDrive, WrongDrive, InvalidLayout, CorruptChain, CorruptEntry, NotFound, NotDirectory, ShortOutput, AlreadyExists, DirectoryFull, DirectoryNotEmpty, ReadOnly, File(crate::filesystem_file_cpu::FileError) }
+pub enum CatalogError { Io(FormatError), InvalidPath, InvalidName, InvalidDrive, WrongDrive, InvalidLayout, CorruptChain, CorruptEntry, NotFound, NotDirectory, ShortOutput, AlreadyExists, DirectoryFull, DirectoryNotEmpty, ReadOnly, File(crate::filesystem_file_cpu::FileError), Write(WriteFault) }
 impl From<FormatError> for CatalogError { fn from(value: FormatError) -> Self { Self::Io(value) } }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Drive(u8);
@@ -38,7 +38,7 @@ impl EntryName {
         } Some(padded)
     }
     /// The 8.3 name that says all of the name.
-    fn plain_short(&self) -> Option<[u8;11]> {
+    pub(crate) fn plain_short(&self) -> Option<[u8;11]> {
         let plain=self.units().iter().all(|unit|u8::try_from(*unit).is_ok_and(|byte|byte.is_ascii_uppercase()||byte.is_ascii_digit()||matches!(byte,b'_'|b'-'|b'.')));
         self.padded().filter(|padded|plain && !padded.contains(&b'.'))
     }
@@ -321,8 +321,9 @@ pub fn storage_catalog_scan_wrapper<'s,'a,I:SectorIo>(catalog:&'s mut Catalog<'a
 pub fn storage_path_pair_option<'s,'a,I:SectorIo>(catalog:&'s mut Catalog<'a,I>,path:&MediaPath,pattern:Pattern)->Result<Scan<'s,'a,I>,CatalogError> {catalog.scan(path,pattern,EntryFilter::Files)}
 
 fn write_record(io:&mut impl SectorIo,layout:&Layout,location:EntryLocation,record:&[u8;32])->Result<(),CatalogError> {
-    let mut buffer=[0;2048];let bytes=usize::from(layout.sector_bytes);io.read(location.sector,&mut buffer[..bytes])?;
-    let offset=usize::from(location.offset);buffer[offset..offset+32].copy_from_slice(record);io.write(location.sector,&buffer[..bytes])?;Ok(())
+    let bytes=usize::from(layout.sector_bytes);let mut before=[0;2048];io.read(location.sector,&mut before[..bytes])?;
+    let mut intended=before;let offset=usize::from(location.offset);intended[offset..offset+32].copy_from_slice(record);
+    write_checked(io,location.sector,&before[..bytes],&intended[..bytes],&mut [0;2048][..bytes]).map_err(CatalogError::Write)
 }
 pub fn commit_file(io:&mut impl SectorIo,layout:&Layout,entry:&Entry)->Result<(),CatalogError> {
     let mut cursor=entry.position;
@@ -401,6 +402,25 @@ impl<I:SectorIo> Catalog<'_,I> {
                 if same_name(short.units(),name.units()) {return Ok(true);}
             }
         } Ok(false)
+    }
+    pub fn name_taken(&mut self,folder:&MediaPath,name:&EntryName)->Result<bool,CatalogError> {
+        let directory=self.directory(folder,&mut Damaged::Refuse)?;self.taken(directory,name)
+    }
+    /// The place of the next plain 8.3 name in a FAT folder. The folder grows if it has none.
+    pub fn free_entry(&mut self,folder:&MediaPath)->Result<EntryLocation,CatalogError> {
+        if self.layout.kind==FatKind::ExFat {return Err(CatalogError::InvalidLayout);}
+        let directory=self.directory(folder,&mut Damaged::Refuse)?;let mut position=self.free_run(directory,1)?;
+        Ok(position.raw(self.io,&self.layout)?.ok_or(CatalogError::DirectoryFull)?.1)
+    }
+    /// Puts a finished file's name into a place that is still free.
+    pub fn publish(&mut self,place:EntryLocation,name:&[u8;11],first:Cluster,size:FileSize,written:FatTimestamp)->Result<(),CatalogError> {
+        let mut record=[0u8;32];self.io.read_bytes(place.sector,usize::from(place.offset),&mut record)?;
+        if !matches!(record[0],0|0xe5) {return Err(CatalogError::AlreadyExists);}
+        let size=u32::try_from(size.0).map_err(|_|CatalogError::InvalidLayout)?;
+        record.fill(0);record[..11].copy_from_slice(name);record[11]=32;
+        record[14..18].copy_from_slice(&written.0.to_le_bytes());record[18..20].copy_from_slice(&((written.0>>16) as u16).to_le_bytes());record[22..26].copy_from_slice(&written.0.to_le_bytes());
+        record[20..22].copy_from_slice(&((first.0>>16) as u16).to_le_bytes());record[26..28].copy_from_slice(&(first.0 as u16).to_le_bytes());record[28..32].copy_from_slice(&size.to_le_bytes());
+        write_record(self.io,&self.layout,place,&record)
     }
     pub fn create(&mut self,parent:&MediaPath,name:EntryName,kind:CreateKind)->Result<Entry,CatalogError> {
         let path=parent.join(&name)?;

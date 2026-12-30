@@ -2,7 +2,8 @@
 //! may be the last good one, so nothing here writes to it.
 
 use crate::filesystem_format::{Cluster, FatKind, Layout, Sector};
-use crate::filesystem_sector::SectorIo;
+use crate::filesystem_sector::{write_checked, SectorIo, WriteFault};
+pub use crate::filesystem_sector::Holds;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TableEdit { pub cluster: Cluster, pub value: u32 }
@@ -16,20 +17,10 @@ pub enum TableError {
     CopiesDiffer,
     /// The copy could not be read, or table 2 reads differently than before table 1 was written. That copy was not written.
     Read(TableCopy),
-    /// A write that did not both end well and read back as intended. `reported`: the card called it failed. The read-back can
-    /// come from the card's own buffer, so a reported error counts even where the sector reads as intended.
+    /// See [`WriteFault`].
     Write { copy: TableCopy, reported: bool, holds: Holds },
     /// A cluster outside the volume, or edits that start in different sectors.
     InvalidCluster,
-}
-
-/// What a sector reads as after its write failed.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Holds {
-    Before,
-    Intended,
-    /// Something else, or nothing: the card must not be written again before the next start.
-    Neither,
 }
 
 /// Three sectors of the largest size.
@@ -103,6 +94,50 @@ pub fn entry_in_both(io: &mut impl SectorIo, layout: &Layout, cluster: Cluster, 
     Ok(u32::from_le_bytes(encoded) >> place.shift & place.mask)
 }
 
+impl TableEdit {
+    /// Whether [`edit_tables`] takes both in one call.
+    pub(crate) fn shares_sector(&self, other: &Self, layout: &Layout) -> bool {
+        let page = |edit: &Self| Place::of(layout, edit.cluster).map(|place| place.page(layout));
+        page(self) == page(other)
+    }
+}
+
+/// Goes once over the volume's clusters, and never hands one out twice.
+pub(crate) struct FreeClusters {
+    next: u32,
+    /// The table sector compared last, and whether it may be written.
+    compared: Option<(u32, bool)>,
+    closed: Option<TableError>,
+}
+impl FreeClusters {
+    pub(crate) const fn new() -> Self { Self { next: 2, compared: None, closed: None } }
+    /// Why the volume has fewer free clusters than table 1 says.
+    pub(crate) fn closed(&self) -> Option<TableError> { self.closed }
+
+    /// The next cluster that both tables call free, in table sectors that are equal in both. `pages` keeps the last sector
+    /// between two calls.
+    pub(crate) fn next(&mut self, io: &mut impl SectorIo, layout: &Layout, pages: &mut TablePages) -> Result<Option<Cluster>, TableError> {
+        while self.next - 2 < layout.clusters {
+            let cluster = Cluster(self.next);
+            self.next += 1;
+            let place = Place::of(layout, cluster)?;
+            let mut encoded = [0; 4];
+            let mut open = true;
+            for page in place.page(layout)..=place.last_page(layout) {
+                if self.compared.is_none_or(|(compared, _)| compared != page) {
+                    let result = read_equal(io, layout, page, pages);
+                    self.closed = self.closed.or(result.err());
+                    self.compared = Some((page, result.is_ok()));
+                }
+                open &= self.compared == Some((page, true));
+                for (index, at) in place.within(layout, page) { encoded[index] = pages.0[0][at]; }
+            }
+            if open && u32::from_le_bytes(encoded) >> place.shift & place.mask == 0 { return Ok(Some(cluster)); }
+        }
+        Ok(None)
+    }
+}
+
 /// Changes entries that start in one table sector: table 1 first, and table 2 only after table 1 reads as intended.
 pub fn edit_tables(io: &mut impl SectorIo, layout: &Layout, edits: &[TableEdit], pages: &mut TablePages) -> Result<(), TableError> {
     let Some(first) = edits.first() else { return Ok(()) };
@@ -142,15 +177,9 @@ fn edit_page(io: &mut impl SectorIo, layout: &Layout, copy: TableCopy, page: u32
         if differs { return Err(TableError::Read(copy)); }
     }
     if intended == before { return Ok(()); }
-    let reported = io.write(at, intended).and_then(|()| io.flush()).is_err();
-    let holds = match io.read(at, read) {
-        Ok(()) if read == intended => Holds::Intended,
-        Ok(()) if read == before => Holds::Before,
-        _ => Holds::Neither,
-    };
-    if !reported && holds == Holds::Intended { Ok(()) } else { Err(TableError::Write { copy, reported, holds }) }
+    write_checked(io, at, before, intended, read).map_err(|WriteFault { reported, holds }| TableError::Write { copy, reported, holds })
 }
 
 #[cfg(test)]
 #[path = "filesystem_tables_tests.rs"]
-mod tests;
+pub(crate) mod tests;
