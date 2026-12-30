@@ -160,7 +160,7 @@ fn an_editor_reaches_every_code_of_the_settings_table() {
     reaches_all::<Stops>();
 }
 
-/// Codes as read from the image: `private-data/scratch/StockRemainder`, the commit `0xd4fc74`.
+/// Codes as read from the image, at the commit `0xd4fc74`.
 #[test]
 fn applying_a_value_commits_the_property_of_its_mode() {
     let Screen::Control(screen) = example("control-screen") else { panic!("a Control Screen") };

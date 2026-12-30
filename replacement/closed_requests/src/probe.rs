@@ -17,6 +17,8 @@ const RAM: [(u32, usize); 2] = [(0x14e_a400, 0x400), (0x151_4000, 0x800)];
 /// The command that starts the network. Its second word names the record it fills.
 const ENTER: u16 = 0x800;
 const NETWORK_ANSWERS: u16 = 0xe600;
+/// Its second word is the result a service command ends with.
+const SERVICE_RESULT: u16 = 0x3408;
 const QUEUED: usize = 32;
 const NODES: usize = 256;
 const LONGEST_PATH: usize = 32;
@@ -138,7 +140,8 @@ static mut xm1_probe_report: Report = unsafe { core::mem::zeroed() };
 unsafe extern "C" fn xm1_probe_send(to: u32, message: &Message) -> u32 {
     let queue = &mut *addr_of_mut!(QUEUE);
     if queue.held < QUEUED {
-        queue.messages[queue.held] = (to as u8, message.event, if message.length == 0 { 0 } else { *message.value });
+        let value = message.value.add(if message.event == SERVICE_RESULT { 1 } else { 0 });
+        queue.messages[queue.held] = (to as u8, message.event, if message.length == 0 { 0 } else { *value });
     }
     queue.held += 1;
     0

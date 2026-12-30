@@ -67,6 +67,7 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/settings_storage:custom-settings-image` | Production | kernel, record_store, settings_storage | 14 | reported |
 | `//replacement/settings_storage:custom-settings-published-image` | Production | kernel, record_store, settings_storage | 13 | reported |
 | `//replacement/startup_dispatch:startup-dispatch-image` | Production | startup_dispatch | 3 | reported |
+| `//replacement/closed_requests:closed-requests-image` | Production | closed_requests | 3 | reported |
 | `//replacement/startup_services:start-image` | Production | startup_services | 3 | reported |
 | `//replacement/startup_services:wrappers-image` | Production | startup_services | 3 | reported |
 | `//replacement/task1_actor:task1-actor-image` | Production | task1_actor | 3 | reported |
@@ -330,6 +331,18 @@ Classification: `module`. [Declarations](clock_chip/shims.json).
 
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+
+## closed_requests
+
+Stock's requests into Wi-Fi and the search database, refused at their stock entries.
+
+Classification: `linked`. [Declarations](closed_requests/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| One entry per refused request at its stock address, by `entries.S` and `closed-requests.ld` | stock-ABI export | stock's callers in images 4 and 5 | no | no owned task makes the requests and their stock callers are gone | required | unestablished | `//replacement/closed_requests:closed-requests-image` (Export, 4 symbols, 0 definite references) |
+| `closed_service_result` at 0xdba464 by `closed-requests.ld` | trampoline into retained stock | stock's store of a service's result | partly | the refused services have no stock caller | required | unestablished | `//replacement/closed_requests:closed-requests-image` (Import, 1 symbols, 0 definite references) |
+| `xm1_refused`, six counts at 0x13eb3f8 by `closed-requests.ld` | guest-memory layout view | the read over USB that checks which refusals ran | no | the refusals are gone | required | unestablished | `//replacement/closed_requests:closed-requests-image` (Layout, 1 symbols, 0 definite references) |
 
 ## completion_delay
 
