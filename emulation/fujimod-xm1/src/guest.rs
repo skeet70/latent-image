@@ -35,7 +35,7 @@ impl RouteKey {
 }
 
 /// One sub-command dial step.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum DialTurn {
     Left,

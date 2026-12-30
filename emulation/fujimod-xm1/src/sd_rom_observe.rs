@@ -2,8 +2,8 @@ use crate::bridge::{BACKUP_NODE, BootSource, Inputs, load_card, read, sha256, wr
 use crate::card_changes;
 use crate::checkpoint::{BootIdentity, CacheLookup, CheckpointKey, post_boot};
 use crate::ff80::{Ff80, RendezvousInputs};
-use crate::guest::{PhysicalShutterPosition, RouteKey};
-use crate::machine::{KeyPulse, Machine, RunOutcome, TICKS_PER_MS};
+use crate::guest::{DialTurn, PhysicalShutterPosition, RouteKey};
+use crate::machine::{Hold, KeyPulse, Machine, RunOutcome, TICKS_PER_MS};
 use crate::nand_image::CommittedImage;
 use crate::native_sd_application::{Gate, JournalPlan};
 use crate::power_hold::{HOLD, HoldState};
@@ -212,7 +212,7 @@ pub fn run_startup_journal(args: &[OsString]) -> Result<(), String> {
 const NATIVE_RUN_USAGE: &str = "observe-native-run RUN ROM DAT COMMITTED_NAND CARD FFBOOT_BYTES SAMPLES OUTPUT";
 /// Ticks after the vector one native run may last, 180 s of board time.
 const NATIVE_RUN_LIMIT: u64 = 180_000 * TICKS_PER_MS;
-const NATIVE_RUN_READ_LIMIT: u64 = 1 << 20;
+const NATIVE_RUN_READ_LIMIT: u64 = 1 << 25;
 
 /// One physical read: address and byte count.
 #[derive(Deserialize)]
@@ -227,6 +227,10 @@ struct Sample { label: String, after_vector_ticks: u64, ranges: Vec<SampleRange>
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 enum Action {
     Key(RouteKey),
+    /// Holds the key for this many milliseconds.
+    Hold(RouteKey, u64),
+    /// One click of the sub-command dial.
+    Dial(DialTurn),
     Play,
     /// Moves the shutter button; a finger passes `half` on the way to `full`.
     Shutter(PhysicalShutterPosition),
@@ -235,6 +239,10 @@ enum Action {
     TracePosts,
     /// Turns SHOOT WITHOUT LENS on through the shooting menu, from live view and back to it.
     ShootWithoutLens,
+    /// Chooses an entry of a row's editor in the shooting menu, from live view and back to it.
+    Choose { row: u32, property: u32, entry: u32 },
+    /// Chooses an entry of the editor that `key` opens in live view.
+    ChooseAt { key: RouteKey, property: u32, entry: u32 },
     /// Chooses IMAGE QUALITY through the shooting menu, from live view and back to it.
     ImageQuality(ImageQuality),
     /// Plugs in a television of `televisions.json`, by its set's name.
@@ -289,32 +297,41 @@ struct MenuRow { row: u32, property: u32 }
 const SHOOT_WITHOUT_LENS: MenuRow = MenuRow { row: 20, property: 0xa3 };
 const IMAGE_QUALITY: MenuRow = MenuRow { row: 4, property: 0xfa };
 
-/// Sets a row of the shooting menu to the editor's entry `value`, from live view and back to it.
-fn choose(bridge: &mut Ff80, pulse: KeyPulse, item: MenuRow, value: u32) -> Result<Value, String> {
-    let mut press = |key| -> Result<[u32; 3], String> {
-        bridge.key(key, pulse)?;
-        bridge.advance_ticks(300 * TICKS_PER_MS)?;
-        let menu = bridge.machine.menu()?.ok_or("no menu is open")?;
-        Ok([menu.menu_id, menu.setting_id, menu.cursor])
-    };
-    let mut at = press(RouteKey::Ok)?;
-    for _ in 0..64 {
-        if at[2] == item.row { break; }
-        at = press(RouteKey::Down)?;
-    }
-    let editor = press(RouteKey::Right)?;
-    if editor[1] != item.property {
-        return Err(format!("row {at:?} opens {editor:?}, not the editor of {:#x}", item.property));
+/// Presses `key` and gives the menu, setting and cursor that are open 300 ms later.
+fn press(bridge: &mut Ff80, key: RouteKey, pulse: KeyPulse) -> Result<[u32; 3], String> {
+    bridge.key(key, pulse)?;
+    bridge.advance_ticks(300 * TICKS_PER_MS)?;
+    let menu = bridge.machine.menu()?.ok_or("no menu is open")?;
+    Ok([menu.menu_id, menu.setting_id, menu.cursor])
+}
+
+/// Moves an open editor to the entry `value` and accepts it. Gives the entry before the accepting key and what is open after it.
+fn accept(bridge: &mut Ff80, pulse: KeyPulse, editor: [u32; 3], property: u32, value: u32) -> Result<[[u32; 3]; 2], String> {
+    if editor[1] != property {
+        return Err(format!("{editor:?} is open, not the editor of {property:#x}"));
     }
     let mut chosen = editor;
     while chosen[2] != value {
-        let next = press(if chosen[2] < value { RouteKey::Down } else { RouteKey::Up })?;
-        if next[1] != item.property || next[2].abs_diff(value) >= chosen[2].abs_diff(value) {
-            return Err(format!("the editor of {:#x} goes from {chosen:?} to {next:?} on the way to entry {value}", item.property));
+        let next = press(bridge, if chosen[2] < value { RouteKey::Down } else { RouteKey::Up }, pulse)?;
+        if next[1] != property || next[2].abs_diff(value) >= chosen[2].abs_diff(value) {
+            return Err(format!("the editor of {property:#x} goes from {chosen:?} to {next:?} on the way to entry {value}"));
         }
         chosen = next;
     }
-    let committed = press(RouteKey::Ok)?;
+    Ok([chosen, press(bridge, RouteKey::Ok, pulse)?])
+}
+
+/// Sets a row of the shooting menu to the editor's entry `value`, from live view and back to it.
+fn choose(bridge: &mut Ff80, pulse: KeyPulse, item: MenuRow, value: u32) -> Result<Value, String> {
+    // The owned interface opens the menu when the key is held for two seconds.
+    let held = KeyPulse { hold: Hold::BoardTicks(2_300 * TICKS_PER_MS), ..pulse };
+    let mut at = press(bridge, RouteKey::Ok, pulse).or_else(|_| press(bridge, RouteKey::Ok, held))?;
+    for _ in 0..64 {
+        if at[2] == item.row { break; }
+        at = press(bridge, RouteKey::Down, pulse)?;
+    }
+    let editor = press(bridge, RouteKey::Right, pulse)?;
+    let [chosen, committed] = accept(bridge, pulse, editor, item.property, value)?;
     bridge.key(RouteKey::Back, pulse)?;
     Ok(json!({"row": at, "editor": editor, "chosen": chosen, "committed": committed}))
 }
@@ -366,9 +383,23 @@ impl Action {
         const PULSE: KeyPulse = KeyPulse::ticks(100 * TICKS_PER_MS, 100 * TICKS_PER_MS);
         Ok(match self {
             Self::Key(key) => { bridge.key(*key, PULSE)?; json!("pressed") }
+            Self::Hold(key, milliseconds) => {
+                bridge.key(*key, KeyPulse::ticks(milliseconds * TICKS_PER_MS, 100 * TICKS_PER_MS))?;
+                json!("held")
+            }
+            Self::Dial(turn) => {
+                bridge.machine.turn_dial(*turn, KeyPulse::ticks(180 * TICKS_PER_MS, 50 * TICKS_PER_MS))?;
+                json!("turned")
+            }
             Self::Play => { bridge.machine.play(PULSE)?; json!("pressed") }
             Self::TracePosts => trace_posts(bridge)?,
             Self::ShootWithoutLens => choose(bridge, PULSE, SHOOT_WITHOUT_LENS, 0)?,
+            Self::Choose { row, property, entry } => choose(bridge, PULSE, MenuRow { row: *row, property: *property }, *entry)?,
+            Self::ChooseAt { key, property, entry } => {
+                let editor = press(bridge, *key, PULSE)?;
+                let [chosen, committed] = accept(bridge, PULSE, editor, *property, *entry)?;
+                json!({"editor": editor, "chosen": chosen, "committed": committed})
+            }
             Self::ImageQuality(quality) => choose(bridge, PULSE, IMAGE_QUALITY, *quality as u32)?,
             Self::TelevisionIn { set, answer } => { bridge.machine.attach_television(&television(set, *answer)?)?; json!("plugged in") }
             Self::TelevisionOut => { bridge.machine.detach_television()?; json!("taken out") }
