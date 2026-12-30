@@ -1,5 +1,6 @@
 ENTRY(xm1_card_reader_open)
 card_reader_volume_read = 0x700cd8;
+card_reader_volume_of = 0x7021b0;
 card_reader_stock_open_rest = 0x701638;
 SECTIONS {
   .open_branch 0x701634 : { KEEP(*(.text.card_reader_open_branch)) }

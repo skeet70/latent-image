@@ -83,7 +83,7 @@ pub unsafe extern "C" fn xm1_card_reader_open(path: *const u8, mode: u32, index:
         let receipt = addr_of_mut!(RECEIPT);
         if mode as u8 == b'r' && bytes[2..8].eq_ignore_ascii_case(b"\\DCIM\\") && read_volatile(addr_of_mut!((*receipt).magic)) == 0 {
             write_volatile(addr_of_mut!((*receipt).magic), MAGIC);
-            let volume = Volume(u32::from(bytes[0].to_ascii_uppercase() - b'A'));
+            let volume = Volume::of(bytes[0]);
             let session = &mut *addr_of_mut!(SESSION);
             let buffer = &mut (*addr_of_mut!(BYTES)).0;
             let end = bytes.iter().position(|&byte| byte == 0).unwrap_or(bytes.len());
