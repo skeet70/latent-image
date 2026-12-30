@@ -278,8 +278,9 @@ pub(super) unsafe extern "C" fn xm1_pipeline_image_warp_completion() {
         let status = Address32(0xfff65144).word();
         mmio(0x144, status);
         if status & 1 != 0 && get(RUNTIME, 2) == 1 { put(RUNTIME, 21, 0); }
-        if get(RUNTIME, 2) == 0 { ResetLine::Warp.begin(); }
+        // Nobody waits for this reset here, and the engine takes no other store until it has answered.
         mmio(0x148, 0);
+        if get(RUNTIME, 2) == 0 { ResetLine::Warp.begin(); }
         release_resource();
         let callback = get(RUNTIME, 21); put(RUNTIME, 21, 0);
         xm1_warp_leave(context);

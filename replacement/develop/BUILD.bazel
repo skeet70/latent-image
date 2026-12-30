@@ -118,6 +118,20 @@ xm1_rust_elf(
     extra_ldflags = ["-Wl,--gc-sections"],
 )
 
+# The same code at DEV1's place.
+xm1_rust_elf(
+    name = "develop-image",
+    rust_staticlib = ":develop-rust",
+    rust_components = [":property-service-component", _PROPERTY_CORE, "//replacement/kernel:arm"],
+    asm_srcs = glob(["*_stock.S", "src/**/*_stock.S"]) + [
+        "//replacement/save:save_stock.S",
+        "//replacement/media_permit:rb_media_permit_stock.S",
+    ],
+    link_script = "develop-image.ld",
+    entry = "xm1_develop_dispatch",
+    extra_ldflags = ["-Wl,--gc-sections"],
+)
+
 haskell_toolchain_library(name = "array")
 
 haskell_library(

@@ -580,5 +580,7 @@ listStages files = do
         ungenerated = length [() | (_,False) <- rows]
     putStrLn ("stage " ++ stageName stage ++ " cases " ++ show (length rows) ++ " runner " ++ (if executable then "yes" else "no") ++ " unindexed-entry " ++ show unindexed ++ " not-generated " ++ show ungenerated)
     forM_ (zip cases rows) $ \(current,(entry,generated)) -> when generated (putStrLn ("  case " ++ caseName current ++ " entry " ++ hex entry ++ " calls " ++ unwords (map hex (caseCalls current))))
+    let published = nub [(addressWord (stageStockEntry publication),ours) | Just make <- [stageExecutable stage],scenario <- make (case stageImage stage of Bundle -> stockBundle stock'; Image5 -> stockImage5Bytes stock') stageStockEntry,let publication@(StagePublication _ (StageSymbol ours)) = stagePublication scenario]
+    forM_ published $ \(entry,ours) -> putStrLn ("  published " ++ hex entry ++ " " ++ ours)
     pure (length rows,if executable then length rows - unindexed - ungenerated else 0)
   putStrLn ("total stages " ++ show (length stages) ++ " cases " ++ show (sum (map fst totals)) ++ " runnable " ++ show (sum (map snd totals)))
