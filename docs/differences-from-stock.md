@@ -81,7 +81,7 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | The camera is to clean its sensor at the switch-off | cleans, and waits for it | Root reports it as done without cleaning, and the switch-off goes on | OFF2 |
 | The shutter is pressed all the way | takes the photo | no photo request is sent and Task 43 stops: the picture stands still. In the emulator the camera then did not switch off for at least 8 s | SHOT0 |
 | The photo request differs from the one measured on the body, in a byte that did not vary between shots | sends it | the shot is refused and Root stops (`saclac/peers/shot.rs`) | the image whose request no longer depends on the measured table |
-| White balance is set to custom | the choice and its gains are kept | both work while the camera is on and are lost at power-off | the gains' entry in the settings area, before 0.1 |
+| White balance is set to custom | the choice and its gains are kept | both work while the camera is on; after the next start it has the white balance stored last | their entry in the settings area, before 0.1 |
 
 ## Only while images start from the SD card
 
