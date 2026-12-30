@@ -1044,7 +1044,23 @@ devenv shell -- host-build build //replacement/hdmi:all
 bazel-bin/replacement/hdmi/hdmi-compare-bin private-data/sessions/20261025T050355Z-read-bulk/ram-00000000-05aa0000.bin 7
 ```
 
-`replacement/stock_compare` holds what both comparisons share: stock in Unicorn with recorded device registers, the random input and the command line. `compare.bzl` builds such a program.
+`replacement/stock_compare` holds what these comparisons share: stock in Unicorn with recorded device registers, the random input and the command line. `compare.bzl` builds such a program.
+
+## Clock and power chip
+
+`replacement/clock_chip` (crate `xm1_clock_chip`) is the hardware-free part of the owned clock and power unit (#188). No image links it yet.
+
+- `chip.rs` has the chip's transactions with a time limit, stock `0x6a5750` and `0x6a57e4`: status, clock, setting the clock, the start's acknowledgement and the switch-off's announcement. The settings header cannot be written through it. A clock reading counts when two in a row agree.
+- `calendar.rs` turns the counter into a date and back, stock `0x6a5ce8` and `0x6a5ed0`, for 2000 to 2050, and applies the time difference, stock `0x6b1770`.
+- `start.rs` says what the chip's status asks of a start, stock `0x6a5aac` and `0x69cfa4`.
+- `requests.rs` has the two things that ask for a switch-off: the switch after four equal scans, stock `0x6a2fa8` and `0x6a30e0`, and the auto-off timer.
+
+`clock-chip-compare` runs stock's functions in Unicorn and compares results and every register write in its order. The arguments are those of `player-compare`.
+
+```sh
+devenv shell -- host-build build //replacement/clock_chip:all
+bazel-bin/replacement/clock_chip/clock-chip-compare-bin private-data/sessions/20261025T050355Z-read-bulk/ram-00000000-05aa0000.bin 7
+```
 
 ## DCF numbering
 
