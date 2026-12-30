@@ -87,8 +87,8 @@ struct State {
     executed: BTreeSet<u32>,
     /// The slot whose next call answers with this status.
     answer: Option<(u32, i32)>,
-    /// The task whose creation is refused.
-    refused: Option<u32>,
+    /// The task whose creation is refused, with the status.
+    refused: Option<(u32, i32)>,
     halted: Option<(u32, u32)>,
     timer: Timer,
     reload: u32,
@@ -179,7 +179,8 @@ fn step(cpu: &dyn Cpu, state: &mut State, pc: u32) -> Result<()> {
         let mut result = 0;
         if pc == CREATE {
             let task: [u32; 6] = words(cpu, argument(0)?, 6)?.try_into().unwrap();
-            if state.refused == Some(task[0]) { result = -50i32 as u32; }
+            // Before a kernel runs, its start call answers -25 for a task it created.
+            result = state.refused.filter(|(refused, _)| *refused == task[0]).map_or(-25, |(_, status)| status) as u32;
             state.effects.push(Effect::Create(task));
         } else {
             if pc == PRELOADED { result = u32::from(state.preloaded); }
@@ -382,12 +383,15 @@ impl Suite<'_> {
         }
         self.guest.state().preloaded = false;
         for phase in 1..=5 { self.row(format!("phase {phase}"), PHASE, [phase, 0, 0, 0])?; }
-        for (task, phase) in [(102, 3), (103, 4), (93, 4)] {
-            self.guest.state().refused = Some(task);
-            self.row(format!("phase {phase}, Task {task} refused"), PHASE, [phase, 0, 0, 0])?;
+        let counters = words(&*self.guest.cpu, TELEMETRY.0, 3)?;
+        if self.role == Role::Owned && counters != [3, 1, 0] { return Err(format!("the start counters are {counters:x?}")); }
+        // Every other answer of `create` before a kernel runs: no room for the stack, the stack in use, the task exists.
+        for status in [-33, -18, -41] {
+            for (task, phase) in [(104, 1), (102, 3), (103, 4), (93, 4)] {
+                self.guest.state().refused = Some((task, status));
+                self.row(format!("phase {phase}, Task {task} answers {status}"), PHASE, [phase, 0, 0, 0])?;
+            }
         }
-        self.guest.state().refused = Some(104);
-        self.ends("phase 1, Task 104 refused", PHASE, [1, 0, 0, 0], Ends::Stops { unit: START_UNIT, line: 1050 })?;
         self.guest.state().refused = None;
         self.guest.put(0x7caf3c, &[2])?;
         self.ends("phase 0, interface version 2", PHASE, [0; 4], Ends::Stops { unit: START_UNIT, line: 5002 })?;

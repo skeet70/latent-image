@@ -871,6 +871,7 @@ impl Run<'_> {
             let chunked = (self.fetch_profile.is_some() || self.observer.stall_readout && !self.observer.guard.ranges.is_empty()) && left > FETCH_DRAIN_INSTRUCTIONS;
             let outcome = self.machine.run_until(if chunked { FETCH_DRAIN_INSTRUCTIONS } else { left }, until);
             self.machine.require_running()?;
+            self.machine.follow_pulled_card()?;
             if outcome == RunOutcome::Completed {
                 if chunked { self.drain(true)?; }
                 continue;
@@ -1133,6 +1134,12 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     require(machine.session.board.execution_policy() == fujimod_emulator_cpu::ExecutionPolicy::Exact
         && rate.numerator == INSTRUCTIONS_PER_TICK as u64 && rate.denominator == 1,
         "per-core accounting needs the exact policy at INSTRUCTIONS_PER_TICK instructions a tick")?;
+    // `XM1_SCANOUT_SD_FAULTS=READ:(data-crc|silent|pulled)[,...]` fails those CMD18 reads of the route, counted from reset.
+    if let Ok(spec) = std::env::var("XM1_SCANOUT_SD_FAULTS") {
+        let faults = spec.split(',').map(str::parse).collect::<Result<Vec<fujimod_xm1::sd_host::ReadFault>, _>>()?;
+        eprintln!("injected SD faults: {faults:?}");
+        machine.inject_read_faults(faults)?;
+    }
     let maps = run::memory_maps(&machine.document)?;
     let watched: Vec<u32> = std::env::var("XM1_SCANOUT_WATCH_STORE").ok().map(|value| value.split(',')
         .map(|pc| u32::from_str_radix(pc.trim_start_matches("0x"), 16)).collect::<Result<Vec<_>, _>>())
@@ -1189,13 +1196,15 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
         std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
         for (name, bytes) in &stages { write(&directory.join(name), bytes)?; }
     }
-    // `XM1_SCANOUT_DUMP_SECTORS=FIRST:COUNT` writes those card sectors as the route left them.
-    if let Some(spec) = std::env::var_os("XM1_SCANOUT_DUMP_SECTORS").and_then(|value| value.into_string().ok()) {
-        let (first, count) = spec.split_once(':').and_then(|(a, b)| Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?))).ok_or("XM1_SCANOUT_DUMP_SECTORS is FIRST:COUNT")?;
+    // `XM1_SCANOUT_DUMP_SECTORS=FIRST:COUNT[,FIRST:COUNT...]` writes those card sectors as the route left them, the first
+    // range to `card-sectors.bin`, each other to `card-sectors-FIRST.bin`, and none when it pulled the card.
+    let ranges = std::env::var_os("XM1_SCANOUT_DUMP_SECTORS").and_then(|value| value.into_string().ok()).unwrap_or_default();
+    for (index, spec) in ranges.split(',').filter(|spec| !spec.is_empty()).enumerate() {
+        let (first, count) = spec.split_once(':').and_then(|(a, b)| Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?))).ok_or("XM1_SCANOUT_DUMP_SECTORS is FIRST:COUNT[,...]")?;
         let count = fujimod_xm1::sd_host::SectorCount::try_from(count)?;
         let bytes = machine.session.board.inspect_device::<fujimod_xm1::sd_host::SdHost, _>(machine.session.node(&machine.document.sd.0)?,
-            |host| host.read_sectors(fujimod_xm1::sd_host::SectorAddress(first), count).map(|read| read.bytes))?;
-        write(&output.join("card-sectors.bin"), &bytes)?;
+            |host| if host.present()? { host.read_sectors(fujimod_xm1::sd_host::SectorAddress(first), count).map(|read| Some(read.bytes)) } else { Ok(None) })?;
+        if let Some(bytes) = bytes { write(&output.join(if index == 0 { "card-sectors.bin".into() } else { format!("card-sectors-{first}.bin") }), &bytes)?; }
     }
     // `XM1_SCANOUT_DUMP_WINDOWS=ADDRESS:BYTES,…` (hex addresses) writes each RAM window as the route left it, to
     // `windows/000-<address>.bin`, the names of a read-ram archive.

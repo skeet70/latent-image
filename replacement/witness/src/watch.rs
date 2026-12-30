@@ -100,11 +100,18 @@ fn give_back<B: Bus>(bus: &mut B, form: &Form) {
 pub fn behind<B: Bus>(bus: &mut B, form: &Form) -> bool {
     let base = form.core1;
     let seen = bus.load32(base + core1::SEEN_TICK);
-    // Core 1 has not ticked yet.
-    if seen == 0 || bus.load32(form.core0 + core0::MAGIC) != page::MAGIC_VALUE {
+    if bus.load32(form.core0 + core0::MAGIC) != page::MAGIC_VALUE {
         return false;
     }
     let tick = bus.load32(TICK_CELL);
+    // Core 1 has not ticked yet: it answers for the time since the watch's first look. The cell counts from the boot.
+    if seen == 0 {
+        if bus.load32(base + watch::EXCUSED) == 0 {
+            bus.store32(base + watch::EXCUSED, tick);
+        }
+        let started = bus.load32(base + watch::EXCUSED);
+        bus.store32(base + watch::START_GAP, tick.wrapping_sub(started));
+    }
     if bus.load32(form.running[1]) == STANDBY_TASK {
         bus.store32(base + watch::EXCUSED, tick);
     }

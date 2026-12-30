@@ -115,6 +115,7 @@ haskell_binary(
         "//host:aeson",
         "//host:base",
         "//host:bytestring",
+        "//host:containers",
         "//host:directory",
         "//host:filepath",
         "//host:first-stage",
@@ -136,6 +137,9 @@ haskell_binary(
         ":held-loops",
         ":in-place",
         ":domain-b",
+        ":primary-interrupts",
+        ":vectors",
+        ":journal-place",
         ":helper-check",
         ":lamp-frames",
         ":nand-guards",
@@ -301,10 +305,39 @@ haskell_library(
         ":nand-guards",
         ":root-image",
         ":witness-placement",
+        "//emulation:case-sha256",
         "//host:base",
         "//host:bytestring",
         "//host/firmware:bank-allowlist",
         "//replacement/shim_check:reference-census",
+    ],
+)
+
+haskell_library(
+    name = "primary-interrupts",
+    srcs = ["Replacement/RootTask/PrimaryInterrupts.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":domain-b",
+        ":nand-guards",
+        ":witness-placement",
+        "//host:base",
+        "//host:bytestring",
+    ],
+)
+
+haskell_test(
+    name = "primary-interrupts-tests",
+    srcs = ["PrimaryInterruptsTests.hs"],
+    main_file = "PrimaryInterruptsTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":domain-b",
+        ":nand-guards",
+        ":primary-interrupts",
+        "//host:base",
+        "//host:bytestring",
     ],
 )
 
@@ -318,6 +351,7 @@ haskell_test(
         ":nand-guards",
         ":root-image",
         ":witness-placement",
+        "//emulation:case-sha256",
         "//host:base",
         "//host:bytestring",
     ],
@@ -468,12 +502,58 @@ haskell_library(
     ],
 )
 
+haskell_library(
+    name = "vectors",
+    srcs = ["Replacement/RootTask/Vectors.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":domain-b",
+        ":nand-guards",
+        ":witness-placement",
+        "//host:base",
+        "//host:bytestring",
+    ],
+)
+
+haskell_library(
+    name = "journal-place",
+    srcs = ["Replacement/RootTask/JournalPlace.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":in-place",
+        ":nand-guards",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//replacement/file_service:native-lib",
+    ],
+)
+
+haskell_test(
+    name = "journal-place-tests",
+    size = "small",
+    srcs = ["JournalPlaceTests.hs"],
+    main_file = "JournalPlaceTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":in-place",
+        ":journal-place",
+        ":nand-guards",
+        "//host:base",
+        "//host:bytestring",
+        "//replacement/file_service:native-lib",
+    ],
+)
+
 # The linked units the APP1 stages place.
 _IN_PLACE_UNITS = [
     "//replacement/dcf_numbering:dcf-numbering-image.elf",
     "//replacement/playback_actor:playback-actor-image.elf",
     "//replacement/property_service:property-service-public-image.elf",
     "//replacement/record_store_carrier:record-store-image.elf",
+    "//replacement/card_host:card-read-image.elf",
 ]
 
 haskell_test(

@@ -6,7 +6,7 @@
 -- and the other core's release is its store at a declared wrap. Each owned row is held to: the stop or return stock
 -- reaches with the word free, with the same callee-saved registers, stack pointer, CPSR control bits, lock word and
 -- kernel writes; its longest-wait word; its lamp stores; the frame it recorded; and the witness block otherwise
--- unwritten.
+-- unwritten. A bank longer than the waits' own holds KD4c's called wait (vector-wait.ld).
 module Main (main) where
 
 import Control.Monad (unless)
@@ -122,7 +122,7 @@ spec images label row =
         , mkRegion (RegionId "running") (ga 0x40054760) 4 ReadOnly (le [0x4005ff0c + 27 * 56])
         , mkRegion (RegionId "record-a") (ga 0x4004f118) 0x44 ReadOnly (record 0x4004f118)
         , mkRegion (RegionId "record-b") (ga 0x400df0d8) 0x44 ReadOnly (record 0x400df0d8)
-        , mkRegion (RegionId "witness") (ga blockBase) 0x100 ReadWrite (block [])
+        , mkRegion (RegionId "witness") (ga blockBase) 0x100 ReadWrite (block [(at - blockBase, value) | (at, value) <- rowSpr row, at >= blockBase, at < blockBase + 0x100])
         , mkRegion (RegionId "lamp") (ga 0xfff893c0) 4 ReadWrite (le [0])
         , mkRegion (RegionId "critical-count") (ga 0x40a0f824) 4 ReadWrite (le [0])
         , mkRegion (RegionId "roots") (ga 0x0096bd20) 8 ReadOnly (le [rootBase, rootBase])
@@ -183,8 +183,8 @@ data Lamp = Untouched | Sent deriving (Eq, Show)
 
 data Wanted = Wanted {wantedWait :: Word32, wantedLamp :: Lamp, wantedFrame :: [(String, String)]}
 
-wanted :: Row -> Wanted
-wanted row = case (rowHeld row, rowRelease row) of
+wanted :: Bool -> Row -> Wanted
+wanted called row = case (rowHeld row, rowRelease row) of
   (0, _) -> Wanted 0 Untouched []
   _ | rowSite row == CriticalPair && rowCore row == Core1 && rowRole row == Owned -> Wanted 0 Untouched []
   (held, FreedAt wrap)
@@ -201,8 +201,13 @@ wanted row = case (rowHeld row, rowRelease row) of
           Acquire -> ("site", "scheduler acquire") : [("holder_site", "core 0 at 0xb210d0 in K7b lifecycle") | held == holderSite] ++ [("scheduler_lock_b", "core 1") | (0x400e4580, 1) `elem` rowSpr row]
           CriticalPair -> [("site", "critical pair")]
           _ -> [("site", "IRQ vector")]
+        ++ [("core_1_interrupt", stage) | called, (at, value) <- rowSpr row, at == vectorStage, Just stage <- [lookup value [(0x22, "lock claimed, depth 2"), (0x1f4, "exit reached, depth 7")]]]
         ++ [("record_class", "3") | (0x4004f118, 3) `elem` rowSpr row]
         ++ [("record_pc", if thumbStatus `elem` rowSpr row then "0xb28100 Thumb" else "0xb28100") | (0x4004f118, 3) `elem` rowSpr row]
+
+-- | `vector_progress::STAGES[1]`. The bank with KD4c's wait puts it in the frame, stage and nesting count.
+vectorStage :: Word32
+vectorStage = 0x40b206dc
 
 -- | Domain A's record with a Thumb status word.
 thumbStatus :: (Word32, Word32)
@@ -219,6 +224,8 @@ rows =
     ++ [ ("Vector-core1-abort", Row Vector Core0 0x12 Held [(0x4004f118, 3), (0x4004f118 + 0x40, 0xb28100)] Owned)
        , ("Vector-core1-thumb-abort", Row Vector Core0 0x12 Held [(0x4004f118, 3), thumbStatus, (0x4004f118 + 0x40, 0xb28100)] Owned)
        , ("Acquire-core1-holder", Row Acquire Core0 1 (FreedAt 230) [(0x400e4580, 1)] Owned)
+       , ("Vector-core1-vector-claimed", Row Vector Core0 0x12 Held [(vectorStage, 0x22)] Owned)
+       , ("Vector-core1-first-exit-deep", Row Vector Core0 0x12 Held [(vectorStage, 0x1f4)] Owned)
        , ("CriticalPair-core1-gated", Row CriticalPair Core1 0x11 Held [] Owned)
        , ("CriticalPair-core1-gated-free", Row CriticalPair Core1 0 Held [] Owned)
        , ("CriticalPair-core1-ungated-released", Row CriticalPair Core1 0x11 (FreedAt 3) [] OwnedUngated)
@@ -235,8 +242,8 @@ rows =
 kept :: [Register]
 kept = [R4 .. R11] ++ [Sp]
 
-checks :: Row -> CaseSpec -> NativeObservation -> NativeObservation -> [String]
-checks row owned stock subject =
+checks :: Bool -> Row -> CaseSpec -> NativeObservation -> NativeObservation -> [String]
+checks called row owned stock subject =
   [ "ends " ++ show (caseOutcome owned subject) | not (outcomeHolds (caseOutcome owned subject)) ]
     ++ (if endsWait row then
           ["register " ++ show register | register <- kept, registerValue stock register /= registerValue subject register]
@@ -255,7 +262,7 @@ checks row owned stock subject =
         ++ ["the owner word" | endsWait row, word "witness" 0x34 subject /= 0]
     ++ ["the block's configuration changed" | B.take 0x34 (region "witness" subject) /= B.take 0x34 (block [])]
   where
-    want = wanted row
+    want = wanted called row
     outcomeHolds outcome = case outcome of
       OutcomeReturned -> endsWait row && rowSite row == Acquire
       OutcomeStopped _ -> endsWait row && rowSite row /= Acquire
@@ -302,7 +309,7 @@ main = do
   ownedBatch <- writeBatch (work </> "owned") [owned | (_, _, owned, _) <- labelled]
   stockRuns <- map snd <$> loadObservedBatch runner stockBatch
   ownedRuns <- map snd <$> loadObservedBatch runner ownedBatch
-  let verdicts = [(name, checks row owned stock subject, subject) | ((name, row, owned, _), stock, subject) <- zip3 labelled stockRuns ownedRuns]
+  let verdicts = [(name, checks (B.length (runs M.! "bank") > 0x5b8) row owned stock subject, subject) | ((name, row, owned, _), stock, subject) <- zip3 labelled stockRuns ownedRuns]
       failed = [name | (name, _ : _, _) <- verdicts]
   mapM_ (\(name, failures, _) -> putStrLn (name ++ ": " ++ if null failures then "holds" else show failures)) verdicts
   hFlush stdout

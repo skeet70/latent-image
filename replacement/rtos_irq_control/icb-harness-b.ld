@@ -83,7 +83,7 @@ SECTIONS {
     . = 0xdd93c;
   } > define =0xf000f0e7
   .harness : {
-    __icb_harness_start = .;
+    __icb_harness_bank_start = .;
     KEEP(*(.text.irq_body_controller_enable))
     KEEP(*(.text.irq_body_configure))
     KEEP(*(.text.irq_body_cache_enable_instruction))
@@ -98,7 +98,7 @@ SECTIONS {
     KEEP(*(.text.irq_body_mask_restore_irq_fiq))
     KEEP(*(.text.irq_body_mask_save_fiq))
     KEEP(*(.text.irq_body_mask_restore_fiq))
-    __icb_harness_end = .;
+    __icb_harness_bank_end = .;
   } > harness
   /DISCARD/ : { *(.text.irq_body_mask_save_irq .text.irq_body_mask_restore_irq .text.irq_body_identity .text.irq_body_core_index .text.irq_body_initialize) }
   .forbidden (NOLOAD) : { *(.text .text.* .rodata .rodata.* .data .data.* .bss .bss.* COMMON) } > harness

@@ -108,6 +108,16 @@ pub mod journal {
     /// The slot's CRC32 of every byte before it.
     pub const CRC_OFFSET: u32 = SLOT_BYTES - 4;
 
+    /// The copy in the card area: the same record without the summary's last `GAP_BYTES`, which only more rows than any
+    /// recorded run had would reach, with its own tag and CRC.
+    pub mod area {
+        pub const TAG: [u8; 16] = *b"XM1JNL01BOOTJ004";
+        pub const RECORD_BYTES: u32 = 4032;
+        pub const CRC_OFFSET: u32 = RECORD_BYTES - 4;
+        pub const GAP_BYTES: u32 = super::SLOT_BYTES - RECORD_BYTES;
+        pub const GAP_OFFSET: u32 = super::STACK_OFFSET - GAP_BYTES;
+    }
+
     /// The startup-state block, read-only samples taken as each generation is encoded, from `STATE_OFFSET` to the
     /// CRC. Offsets are from `STATE_OFFSET`; every field is a little-endian word.
     pub mod state {
@@ -306,24 +316,138 @@ pub mod journal_rows {
     /// `core1_regions`' settled record `[DONE, SAMPLED)`, written by core 1 through the uncached alias.
     pub const CORE1_SETTLED: u32 =
         ALIAS | (super::core1_regions::BASE + super::core1_regions::SETTLED + super::core1_regions::DONE);
-    /// Through the uncached alias: the K2 to K4 counter pages and the run from K5's page through K9's. Then the
-    /// three single words, the core-1 settled record's head, the backup guard's request count and the start-up status.
-    pub const WINDOWS: [[u32; 2]; 10] = [
+    /// The counter pages of domain B's owned kernel families.
+    pub const DOMAIN_B_PAGES: [u32; 2] = [ALIAS | 0xb2_4600, ALIAS | 0xb2_5000];
+    /// Domain B's kernel cells: two lock words, the reschedule word, then running, dispatch enabled and selected.
+    pub const B_KERNEL: [[u32; 2]; 3] = [[0x400e_4580, 0x400e_4588], [0x400e_4698, 0x400e_469c], [0x400e_4720, 0x400e_472c]];
+    /// Through the uncached alias: the K2 to K4 counter pages and the run from K5's page to the end of K9's and the pages after it. Then the
+    /// three single words, the core-1 settled record's head, the backup guard's request count, the start-up status and domain B's.
+    pub const WINDOWS: [[u32; 2]; 14] = [
         [ALIAS | super::queue_progress::BASE, ALIAS | (super::queue_progress::BASE + super::queue_progress::BYTES)],
         [ALIAS | super::semaphore_progress::BASE, ALIAS | (super::semaphore_progress::BASE + super::semaphore_progress::BYTES)],
         [ALIAS | super::flag_progress::BASE, ALIAS | (super::flag_progress::BASE + super::flag_progress::BYTES)],
-        [ALIAS | super::helper_progress::BASE, ALIAS | (super::scheduler_progress::BASE + super::scheduler_progress::BYTES)],
+        [ALIAS | super::helper_progress::BASE, ALIAS | 0xb2_1000],
         [VFP_OWNER_A, VFP_OWNER_A + 4],
         [EXCEPTION_CLASS[0], EXCEPTION_CLASS[0] + 4],
         [EXCEPTION_CLASS[1], EXCEPTION_CLASS[1] + 4],
         [CORE1_SETTLED, CORE1_SETTLED + super::core1_regions::SAMPLED - super::core1_regions::DONE],
         [ALIAS | super::guard_progress::BACKUP_REQUESTS, (ALIAS | super::guard_progress::BACKUP_REQUESTS) + 4],
         [ALIAS | super::guard_progress::START_STATUS, (ALIAS | super::guard_progress::START_STATUS) + 4],
+        DOMAIN_B_PAGES,
+        B_KERNEL[0],
+        B_KERNEL[1],
+        B_KERNEL[2],
     ];
     /// The slot bytes rows fill.
     pub const ROWS: u32 = super::journal::STATE_OFFSET + super::journal::state::ROWS;
     pub const ROWS_END: u32 = super::journal::CRC_OFFSET;
     const _: () = assert!(TABLE >= super::task_progress::BASE + super::task_progress::BYTES);
+}
+
+/// The owned SD sector read's failures, in `display_progress::CARD_READS`, which every journal generation copies.
+pub mod card_reads {
+    /// The read has been entered.
+    const ENTERED: u32 = 1 << 31;
+    /// Reads refused although the card answered ready after the last try, saturating.
+    const REFUSED: Count = Count { shift: 28, limit: 7 };
+    /// Reads refused because the card stopped answering ready, saturating.
+    const NEVER_READY: Count = Count { shift: 24, limit: 15 };
+    /// Transfers that ended in an error interrupt or an error response, saturating.
+    const REPORTED: Count = Count { shift: 18, limit: 63 };
+    /// Transfers without an interrupt before the timeout, saturating.
+    const SILENT: Count = Count { shift: 12, limit: 63 };
+    /// The union of the controller's error status bits 0..12 over the reported failures.
+    const ERRORS: u32 = 0xfff;
+
+    struct Count {
+        shift: u32,
+        limit: u32,
+    }
+
+    impl Count {
+        #[inline(always)]
+        const fn raise(&self, word: u32) -> u32 {
+            if word >> self.shift & self.limit == self.limit { word } else { word + (1 << self.shift) }
+        }
+    }
+
+    #[inline(always)]
+    pub const fn entered(before: u32) -> u32 {
+        before | ENTERED
+    }
+
+    #[inline(always)]
+    pub const fn refused(before: u32) -> u32 {
+        REFUSED.raise(before)
+    }
+
+    #[inline(always)]
+    pub const fn never_ready(before: u32) -> u32 {
+        NEVER_READY.raise(before)
+    }
+
+    #[inline(always)]
+    pub const fn reported(before: u32, errors: u16) -> u32 {
+        REPORTED.raise(before) | errors as u32 & ERRORS
+    }
+
+    #[inline(always)]
+    pub const fn silent(before: u32) -> u32 {
+        SILENT.raise(before)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn full_counts_leave_the_other_fields_alone() {
+            let mut word = 0;
+            for _ in 0..300 {
+                word = silent(reported(word, 1 << 5 | 1 << 12));
+            }
+            assert_eq!(word, 0x00ff_f020);
+            for _ in 0..20 {
+                word = refused(word);
+            }
+            assert_eq!(word, 0x70ff_f020);
+            assert_eq!(entered(word), 0xf0ff_f020);
+            assert_eq!(refused(never_ready(reported(silent(0), 1))), 0x1104_1001);
+        }
+    }
+}
+
+/// The journal's copies in the card area, written by Task 28 through the uncached alias.
+pub mod journal_area_progress {
+    pub const BASE: u32 = 0xb2_0c00;
+    pub const ALIAS: u32 = 0x4000_0000;
+    /// Bit n: the write of generation n's copy returned success. The camera does not read it back.
+    pub const COPIES: u32 = BASE;
+    /// `failure` of the one failure that ended the copies.
+    pub const FAILURE: u32 = BASE + 4;
+    pub const BYTES: u32 = 8;
+
+    /// The `Step`, the generation from bit 8 and, for a failed transfer, bit 31 with the low 15 bits of its raw status
+    /// from bit 16. Status 0 is a volume that changed. Stock's driver reports a read whose four tries failed as good, so such a
+    /// read is contents that are not as expected.
+    pub const fn failure(generation: u32, step: Step, transfer: Option<u32>) -> u32 {
+        generation << 8 | step as u32 | match transfer { Some(raw) => 1 << 31 | (raw & 0x7fff) << 16, None => 0 }
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    #[repr(u32)]
+    pub enum Step {
+        /// Sector 0: a partition starts in the area.
+        Table = 1,
+        /// The marker is not whole.
+        Marker = 2,
+        /// The slot to be written holds a sector that is not ours.
+        Target = 3,
+        /// The record just written to the file is another one.
+        Source = 4,
+        Write = 5,
+    }
+    const _: () = assert!(BASE >= super::scheduler_progress::BASE + super::scheduler_progress::BYTES);
 }
 
 /// Per-engine storage of the S2 display commit path's pending state (`[PENDING_SLOT; 2]`), above the
@@ -382,9 +506,6 @@ pub mod display_progress {
     /// Timing+0x30 as the interrupt dispatch read it, first (with bit 31 set) and last.
     pub const ISR_TIMING_STATUS_FIRST: u32 = BRING_UP + 0x28;
     pub const ISR_TIMING_STATUS_LAST: u32 = BRING_UP + 0x2c;
-    /// The owned sector read, written by Task 28: bit 31 once it has been entered, then the reads refused although the card
-    /// answered ready (28..31, stopping at 7) and those refused because it never did (24..28, stopping at 15).
-    pub const CARD_READS: u32 = BRING_UP + 0x4c;
     /// Commits that applied a pending image, and the tick of the first.
     pub const BUFFERS_PUBLISHED: u32 = BRING_UP + 0x30;
     pub const BUFFERS_PUBLISHED_FIRST_TICK: u32 = BRING_UP + 0x34;
@@ -412,6 +533,9 @@ pub mod display_progress {
     pub const TIMER_LINKED: u32 = 0x00;
     pub const TIMER_EXHAUSTED: u32 = 0x04;
     pub const TIMER_LAST_ENTRY: u32 = 0x08;
+    /// `card_reads`' word, the last of A's row.
+    pub const CARD_READS: u32 = TIMER + 0x0c;
+    const _: () = assert!(CARD_READS == TIMER + TIMER_LAST_ENTRY + 4 && CARD_READS + 4 == TIMER + TIMER_ROW_BYTES);
     const _: () = assert!(TIMER >= BRING_UP + 0x3c && TIMER + 2 * TIMER_ROW_BYTES <= FRAME);
     /// The owned LCD register write (0x6d3e64, Task 34). `PANEL_LAST_WRITE` is register << 16 | value.
     pub const PANEL_WRITE: u32 = 0x1c0;
@@ -949,8 +1073,14 @@ pub mod dispatch_progress {
 /// through the uncached alias. The words are in witness core 0's block, above the runtime-helper check's.
 pub mod vector_progress {
     pub const ALIAS: u32 = 0x4000_0000;
-    /// The step the journal's writer took last: 1 B armed, 2 B switched and A armed, 3 A switched.
+    /// The step the journal's writer took last.
     pub const STEP: u32 = 0xb2_06d4;
+    pub const SECONDARY_ARMED: u32 = 1;
+    /// The switch is with a worker of core 1. `STAGES[1]` says whether it has run.
+    pub const SECONDARY_ASKED: u32 = 2;
+    pub const PRIMARY_SWITCHED: u32 = 3;
+    /// No worker of core 1 took the switch.
+    pub const SECONDARY_UNREACHED: u32 = 4;
     /// A's word, then B's. 0 until the loader's slots are switched.
     pub const STAGES: [u32; 2] = [0xb2_06d8, 0xb2_06dc];
     /// Core 0's interrupt returns into a Thumb IT block.

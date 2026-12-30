@@ -4,6 +4,8 @@ module Replacement.RootTask.InPlace
   , placeOver
   , numberingPlaced
   , playbackPlaced
+  , cardReadExtents
+  , cardReadPlaced
   , applyChanges
   , spins
   , serviceStops
@@ -97,6 +99,24 @@ playbackPlaced plain unit elf = do
   (staged, _) <- either (Left . show) Right (Plain.stagePlain plain [(unit, elf)])
   let slice bytes (Plain.Span start end) = B.take (fromIntegral (end - start)) (B.drop (fromIntegral (start - Plain.plainBase)) bytes)
   pure [Placed (Plain.spanStart s) (slice plain s) (slice staged s) | s <- Plain.unitSpans unit]
+
+-- | Stock's sector read, then the bodies of the file service's retired position and select workers behind their entry
+-- branches.
+cardReadExtents :: [(Word32, Word32)]
+cardReadExtents = [(0x6f4910, 0x6f4b2c), (0x718de8, 0x719098), (0x71909c, 0x719614)]
+
+-- | The sector read (`//replacement/card_host`) over image 4, with `udf #0xde0` in every extent word its ELF leaves
+-- undefined, and the spans its sections occupy.
+cardReadPlaced :: B.ByteString -> E.Elf -> Either String ([Placed], [(Word32, Word32)])
+cardReadPlaced image4 elf = do
+  let sections = [(E.sectionAddress s, E.sectionAddress s + E.sectionSize s) | s <- E.elfSections elf, E.sectionAllocated s, E.sectionSize s > 0]
+  forM_ sections $ \(low, high) -> unless (any (\(start, end) -> start <= low && high <= end) cardReadExtents)
+    (Left ("the section at " ++ hex low ++ " leaves the sector read's extents"))
+  pure ( [ Placed start (B.take (fromIntegral (end - start)) (B.drop (fromIntegral (start - image4Base)) image4))
+             (B.pack [fromMaybe (unusedByte at) (E.byteAt elf at) | at <- [start .. end - 1]])
+         | (start, end) <- cardReadExtents ]
+       , sections )
+  where unusedByte at = fromIntegral ((0xe7f0def0 :: Word32) `shiftR` (8 * fromIntegral (at .&. 3)))
 
 -- | The stock image a unit replaces code in.
 data StockImage = LoaderA | LoaderB | Image4 | Image5 deriving (Eq, Show)

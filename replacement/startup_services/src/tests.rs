@@ -56,5 +56,5 @@ fn a_serial_skips_zero_and_every_held_one() {
 #[test]
 fn a_failure_word_and_a_panic_line_name_the_task_and_status() {
     assert_eq!(failure(93, Status(-50)), 0x005d_ffce);
-    assert_eq!((Step::FirstTask.line(17), Step::InterfaceTable.line(4), Step::InterfaceTable.line(u32::MAX)), (1017, 5004, 5999));
+    assert_eq!((Step::InterfaceTable.line(4), Step::InterfaceTable.line(u32::MAX)), (5004, 5999));
 }

@@ -950,10 +950,32 @@ fn the_watch_reports_core_1_only_after_two_and_a_half_seconds_without_its_tick()
 }
 
 #[test]
-fn the_watch_is_silent_before_core_1s_first_tick_and_during_its_standby() {
+fn the_watch_reports_a_core_1_that_never_ticks_two_and_a_half_seconds_after_its_first_look() {
     let form = &forms::k::FORM;
     let mut machine = watched(0, 5000);
-    assert_eq!(watch_ticks(&mut machine, 1000), 0);
+    assert_eq!(watch_ticks(&mut machine, page::WATCH_TICKS), 0);
+    assert!(machine.lamp.is_empty());
+    assert_eq!(watch_ticks(&mut machine, 1), 1);
+    assert_eq!(machine.lamp.len(), 1);
+    assert_eq!(machine.get(form.core1 + page::watch::REPORTS), 1);
+}
+
+#[test]
+fn a_late_first_tick_of_core_1_is_measured_and_not_reported() {
+    let form = &forms::k::FORM;
+    let mut machine = watched(0, 5000);
+    assert_eq!(watch_ticks(&mut machine, 100), 0);
+    let now = machine.get(TICK_CELL);
+    machine.put(form.core1 + core1::SEEN_TICK, now);
+    assert_eq!(watch_ticks(&mut machine, page::WATCH_TICKS - 1), 0);
+    assert_eq!(machine.get(form.core1 + page::watch::START_GAP), 99);
+    assert_eq!(machine.get(form.core1 + page::watch::REPORTS), 0);
+    assert_eq!(watch_ticks(&mut machine, 1), 1);
+}
+
+#[test]
+fn the_watch_is_silent_during_core_1s_standby() {
+    let form = &forms::k::FORM;
     let mut machine = watched(1000, 1000);
     machine.put(form.running[1], crate::core1::STANDBY_TASK);
     assert_eq!(watch_ticks(&mut machine, 1000), 0);

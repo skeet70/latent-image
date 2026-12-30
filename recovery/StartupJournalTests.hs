@@ -7,7 +7,8 @@ import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (parseMaybe)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy.Char8 as L
-import Data.Bits (complement, shiftL, (.&.), (.|.))
+import Data.Bits (complement, shiftL, testBit, (.&.), (.|.))
+import Data.Either (isLeft)
 import Data.String (fromString)
 import Data.List (isInfixOf)
 import qualified Data.Map.Strict as M
@@ -51,19 +52,32 @@ layoutSlot = capacitySlot 64
 -- | `layoutSlot` with the given keep-first capacity: 64 up to K7a, 53 in KD1.
 capacitySlot :: Int -> Int -> Int -> Word32 -> Word32 -> Word32 -> [Word32] -> [(Word32, Word16, Word8, Word32, Word32)]
   -> (Word32, Word32, [(Int, (Word32, Word16, Word8, Word32, Word32))]) -> [Word32] -> B.ByteString
-capacitySlot capacity wrapCapacity_ stateBytes generation build tick traceWords_ records (wrapFirst, wrapWritten, wrapRecords) state = body <> le32 (crc32 body)
+capacitySlot = formatSlot ("XM1JNL01BOOTJ003", 4096, 24)
+
+-- | `capacitySlot` for a record with the given tag, bytes and request rows.
+formatSlot :: (B.ByteString, Int, Int) -> Int -> Int -> Int -> Word32 -> Word32 -> Word32 -> [Word32] -> [(Word32, Word16, Word8, Word32, Word32)]
+  -> (Word32, Word32, [(Int, (Word32, Word16, Word8, Word32, Word32))]) -> [Word32] -> B.ByteString
+formatSlot (tag, size, requestRows) capacity wrapCapacity_ stateBytes generation build tick traceWords_ records (wrapFirst, wrapWritten, wrapRecords) state = body <> le32 (crc32 body)
   where
-    header = "XM1JNL01BOOTJ003" <> le32 generation <> le32 build <> le32 tick <> le32 0 <> le32 0 <> le32 15126528
+    header = tag <> le32 generation <> le32 build <> le32 tick <> le32 0 <> le32 0 <> le32 15126528
     trace = B.concat (map le32 (take 14 (traceWords_ ++ repeat 0)))
     ringHeader = B.concat (map le32 [16, fromIntegral capacity, fromIntegral (length records), 0, 0, 0x4b434954, 2996400, 0])
     keep = B.concat (map record records) <> B.replicate ((capacity - length records) * 16) 0
     wrapHeader = B.concat (map le32 [16, fromIntegral wrapCapacity_, wrapFirst, wrapWritten])
     wrapArea = B.concat [maybe (B.replicate 16 0) record (lookup index wrapRecords) | index <- [0 .. wrapCapacity_ - 1]]
-    summary = B.replicate (8 + 24 * 16 + 64 * 12) 0
+    summary = B.replicate (8 + requestRows * 16 + 64 * 12) 0
     stack = B.replicate 16 0
     stateBlock = B.concat (map le32 state) <> B.replicate (stateBytes - 4 * length state) 0
     padded = header <> B.replicate (168 - B.length header) 0 <> trace <> ringHeader <> keep <> wrapHeader <> wrapArea <> summary <> stack <> stateBlock
-    body = padded <> B.replicate (4092 - B.length padded) 0
+    body = padded <> B.replicate (size - 4 - B.length padded) 0
+
+-- | A record in the card area: K1's rings, and the state block up to the CRC.
+areaRecord :: Word32 -> B.ByteString
+areaRecord generation = formatSlot ("XM1JNL01BOOTJ004", 4032, 20) 52 7 0x6a4 generation 7 (10 * generation) [] [] (0, 0, []) [0x32425453, 99]
+
+areaSeed :: Word32 -> B.ByteString
+areaSeed word = body <> le32 (crc32 body)
+  where body = "XM1JNL01BOOTJ001" <> le32 word <> B.replicate (4028 - 20) 0
 
 genSlot :: Word32 -> Word32 -> Word32 -> [(Word32, Word16, Word8, Word32, Word32)] -> B.ByteString
 genSlot generation build tick records = slot generation build tick [] records (0, 0, [])
@@ -134,6 +148,25 @@ main = do
       unknownKind = genSlot 3 7 20 [(1, 0x0a01, 0xff, 0, 0)]
       unknownKindSecond = genSlot 3 7 20 [(1, 0x0a01, 1, 0, 0), (2, 0x0a01, 0xff, 0, 0)]
   expect "A seed and B empty is seed" (status seedSlot emptySlot == "seed")
+  let inArea a b = startupAreaJournal M.empty (a, b)
+      areaStatus a b = recoveryStatus (inArea a b)
+      (first, next) = (Just (areaSeed 1), Just (areaSeed 0))
+  expect "the area's empty slots are the seed" (areaStatus first next == "seed")
+  expect "the area's generations reach the same milestones" ([areaStatus first (Just (areaRecord 2)), areaStatus (Just (areaRecord 3)) (Just (areaRecord 2))
+    , areaStatus (Just (areaRecord 5)) (Just (areaRecord 4))] == ["attach-checkpoint", "capacity-checkpoint", "play-complete"])
+  expect "the area's state block starts at its own offset" ((take 2 . generationState <$> recoverySample (inArea first (Just (areaRecord 2)))) == Just [0x32425453, 99])
+  expect "a slot with a foreign sector is no journal" (areaStatus first Nothing == "newer-invalid")
+  expect "a record of the file's format is refused in the area, and the other way round" (areaStatus first (Just (B.take 4032 (genSlot 2 7 10 []))) == "newer-invalid"
+    && status seedSlot (areaRecord 2 <> B.replicate 64 0) == "newer-invalid")
+  let copyOf record_ = let body = "XM1JNL01BOOTJ004" <> B.drop 16 (B.take 2312 record_) <> B.take (4092 - 2376) (B.drop 2376 record_) in body <> le32 (crc32 body)
+      file generation = formatSlot ("XM1JNL01BOOTJ003", 4096, 24) 52 7 0x6a4 generation 7 (10 * generation) [] [] (0, 0, []) [0x32425453, 99]
+      seeds = (Just (areaSeed 1), Just (areaSeed 0))
+  expect "unwritten slots agree" (areaCopies (seedSlot, emptySlot) seeds == [CopyEqual, CopyEqual])
+  expect "a copy is the file's record without the empty end of its summary" (areaCopies (file 3, file 2) (Just (copyOf (file 3)), Just (copyOf (file 2))) == [CopyEqual, CopyEqual]
+    && areaStatus (Just (copyOf (file 3))) (Just (copyOf (file 2))) == "capacity-checkpoint")
+  expect "a missing copy, another generation's and a foreign slot are told apart" (areaCopies (file 3, file 2) (Just (areaSeed 1), Just (copyOf (file 4))) == [CopyMissing, CopyDiffers]
+    && areaCopies (file 3, file 2) (Nothing, Just (copyOf (file 2))) == [CopyForeign, CopyEqual])
+  expect "the area's second seed is not one of the file's" (status (areaSeed 0 <> B.replicate 64 0) emptySlot == "inconsistent")
   expect "A seed and B generation 2 is attach-checkpoint" (status seedSlot two == "attach-checkpoint")
   expect "A generation 3 and B generation 2 is capacity-checkpoint" (status three two == "capacity-checkpoint")
   expect "A generation 3 and B generation 4 is play-open-checkpoint" (status three four == "play-open-checkpoint")
@@ -383,7 +416,7 @@ main = do
         , (0x40b20bf8, 18 `shiftL` 24 .|. 0x2c), (0x40b20bfc, 2 `shiftL` 24 .|. 1 `shiftL` 23 .|. 0x69d048 `div` 4)
         , (0x40adc004, 4), (0x4089f824, 0x40) ]
       kd2Layout keepFirst = kd1Layout { layoutRows = 0xe1c - (64 - keepFirst) * 16 }
-      kd2Groups = filter ((/= "helper_check") . pageName) currentGroups
+      kd2Groups = filter ((`notElem` ["helper_check", "journal_copies", "vectors"]) . pageName) currentGroups
       kd2Table = either error id (buildTable (kd2Layout 52) kd2Groups [])
       slotOf memory' table = capacitySlot 52 7 (0x404 + 672) 2 7 10 [] [] (0, 0, []) (0x32425453 : replicate (0x370 `div` 4 - 1) 0
         ++ sampled ++ [0] ++ concat [span' memory' address bytes | Row address bytes <- tableRows table])
@@ -430,7 +463,7 @@ main = do
   expect "KD1's table has none of the KD2 groups"
     (all (\name -> field name kd1Slot == Nothing) ["task_records", "scheduler", "dispatch"])
   -- RT1: KD2's table with the runtime-helper check's row appended in place.
-  let rt1Table = either error id (buildTable (kd2Layout 52) currentGroups [])
+  let rt1Table = either error id (buildTable (kd2Layout 52) (filter ((`notElem` ["journal_copies", "vectors"]) . pageName) currentGroups) [])
       tableWord table at = let offset = fromIntegral (at - layoutTable (kd2Layout 52)) in
         if offset + 4 > B.length (tableBytes table) then 0 else foldr (\i rest -> rest `shiftL` 8 .|. fromIntegral (B.index (tableBytes table) (offset + i))) 0 [0 .. 3]
       append table = appendGroup "helper_check" (layoutTable (kd2Layout 52)) (layoutTableEnd (kd2Layout 52)) 672 (tableWord table)
@@ -449,5 +482,20 @@ main = do
     (checkHolds 0x1028f051 "helper_check" ["\"first_failed\":\"image 4 copy_bytes\"", "\"failed_helpers\":1", "\"stopped_in\":\"loader B uidiv\""])
   expect "a failed probe is no helper failure"
     (checkHolds 0x30007000 "thumb_probe" ["failed"] && checkHolds 0x30007000 "helper_check" ["\"core0\":{\"outcome\":\"passed\"}"])
-  expect "KD2's table has no check fields" (field "helper_check" (kd2Slot 59) == Nothing && field "thumb_probe" (kd2Slot 59) == Nothing)
+  expect "a table without the check's row says so" (text (field "helper_check" (kd2Slot 59)) == Just "\"not in the journal\"" && field "thumb_probe" (kd2Slot 59) == Nothing)
+  let copiesLayout = (kd2Layout 52) { layoutWindows = (0x40b20000, 0x40b21000) : layoutWindows (kd2Layout 52) }
+      regrouped drops adds = regroup copiesLayout drops adds (tableWord rt1Table)
+      copiesTable = regrouped ["core1_regions"] ["journal_copies"]
+      namesOf changes = [pageName page | (index, page) <- zip [0 :: Int ..] catalog, Just groups <- [lookup (layoutTable (kd2Layout 52)) changes], testBit groups index]
+  expect "a group leaves the table and another joins it" (fmap namesOf copiesTable == Right (filter (/= "core1_regions") (namesOf (either (const []) id (regrouped [] []))) ++ ["journal_copies"]))
+  expect "a group that is not there cannot leave, and one that is cannot join" (isLeft (regrouped ["journal_copies"] []) && isLeft (regrouped [] ["queue"]))
+  expect "a table without room refuses a group" (isLeft (regrouped [] ["journal_copies"]))
+  let vectorsTable = either error id (buildTable (kd2Layout 52) (filter ((/= "own_first") . pageName) kd2Groups ++ [page | page <- currentGroups, pageName page == "vectors"]) [])
+      vectorsOf words' = text (field "vectors" (slotOf (\address -> fromMaybe (memoryWith vectorsTable address) (lookup address (zip [0x40b206d4, 0x40b206d8 ..] words' ++ kd2Words 59 ++ kd1Words))) vectorsTable))
+      vectorsHold words' fields = fmap (\value -> all (`contains` value) fields) (vectorsOf words') == Just True
+  expect "core 1's switch is asked for and has not run" (vectorsHold [2, 0, 0, 0] ["\"step\":\"core 1 asked\"", "\"core1\":{\"switched\":false}"])
+  expect "core 0 switched and core 1 is in its first interrupt" (vectorsHold [3, 0x014, 0x112, 5]
+    ["\"step\":\"core 0 switched\"", "\"it_returns\":5", "\"first_ended\":true,\"stage\":\"exit reached\"", "\"first_ended\":false,\"stage\":\"lock claimed\""])
+  expect "a table without K6's row does not show its words as zero"
+    (text (field "own_first" (slotOf (memoryWith vectorsTable) vectorsTable)) == Just "\"not in the journal\"")
   putStrLn "startup journal tests passed"

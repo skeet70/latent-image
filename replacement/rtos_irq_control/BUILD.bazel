@@ -141,13 +141,16 @@ _ICB_RUNS = {
     for domain in ["a", "b"]
 ]
 
-xm1_rust_elf(
-    name = "icb-harness-b",
-    rust_staticlib = ":icb-b-rust",
-    entry = "xm1_rtos_irq_enter_b",
-    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
-    link_script = "icb-harness-b.ld",
-)
+[
+    xm1_rust_elf(
+        name = "icb-harness-%s" % domain,
+        rust_staticlib = ":icb-%s-rust" % domain,
+        entry = "xm1_rtos_irq_enter_" + domain,
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
+        link_script = "icb-harness-%s.ld" % domain,
+    )
+    for domain in ["a", "b"]
+]
 
 [
     genrule(

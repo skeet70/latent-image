@@ -94,7 +94,7 @@ impl<V> Field<V> {
     #[inline(never)]
     pub(crate) fn replace(&self, destination: &mut [u8], base: usize, value: u32) {
         let offset = base + self.offset;
-        let mask = self.bits.mask() << self.bits.lsb();
+        let mask = (if cfg!(storage_shared_mask) { self.bits.mask() << 1 | 1 } else { self.bits.mask() }) << self.bits.lsb();
         let bits = (value << self.bits.lsb()) & mask;
         match self.bits.width() {
             Width::Byte => {

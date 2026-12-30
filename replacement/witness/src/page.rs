@@ -162,7 +162,7 @@ pub mod watch {
     pub const SENDING: u32 = u32::MAX;
     /// The most ticks core 1 was behind and came back from, below `super::WATCH_TICKS`.
     pub const LONGEST: u32 = 0x84;
-    /// The last tick on which core 1's standby task ran.
+    /// The last tick on which core 1's standby task ran, or before core 1's first tick the one of the watch's first look.
     pub const EXCUSED: u32 = 0x88;
     /// Times the watch began to send.
     pub const REPORTS: u32 = 0x8c;
@@ -170,7 +170,9 @@ pub mod watch {
     pub const COUNTDOWN: u32 = 0x94;
     /// `crate::watch::FRAME_WORDS` words.
     pub const FRAME: u32 = 0x98;
-    pub const BYTES: u32 = 0xac;
+    /// The ticks from the watch's first look to its last one before core 1's first tick.
+    pub const START_GAP: u32 = 0xac;
+    pub const BYTES: u32 = 0xb0;
     const _: () = assert!(LIMIT >= super::core1::BYTES);
 }
 
