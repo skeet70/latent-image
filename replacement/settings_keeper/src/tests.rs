@@ -486,3 +486,89 @@ fn many_changes_send_one_message_until_the_next_look() {
     wake.changed(send);
     assert_eq!(sent.get(), 2);
 }
+
+/// A body whose sleep lets the media task run every `every` ticks, on the session's desk and card.
+struct Closing<'a, 'b> {
+    hands: &'b mut Hands,
+    desk: &'b Desk,
+    raw: &'b mut Raw<Reader<'a>>,
+    every: u32,
+}
+
+impl Body for Closing<'_, '_> {
+    fn now(&self) -> Tick { self.hands.now() }
+    fn holds(&self) -> Busy { self.hands.holds() }
+    fn ordinary(&self, id: PropertyId) -> StoredCode { self.hands.ordinary(id) }
+    fn put(&mut self, settings: impl Iterator<Item = Note>) { self.hands.put(settings) }
+    fn tell_media(&mut self) -> bool { self.hands.tell_media() }
+    fn wake_later(&mut self) { self.hands.wake_later() }
+    fn sleep(&mut self) {
+        self.hands.sleep();
+        if self.hands.slept % self.every == 0 {
+            unsafe { self.desk.serve(self.raw, Event::Asked, || (BODY, BuildId(1)), || true) };
+        }
+    }
+    fn show(&mut self, not_kept: Option<NotKept>) { self.hands.show(not_kept) }
+}
+
+impl Session<'_> {
+    fn switch_off(&mut self, every: u32) {
+        self.hands.slept = 0;
+        let Session { desk, raw, keeper, hands } = self;
+        unsafe { keeper.switched_off(desk, &mut Closing { hands, desk, raw, every }) }
+    }
+}
+
+#[test]
+fn switching_off_writes_what_is_noted_at_once() {
+    let card = prepared();
+    let mut session = Session::started(&card);
+    session.commit(COMPENSATION, StoredCode(3));
+    session.commit(FILM, VELVIA);
+    session.switch_off(3);
+    assert_eq!((card.borrow().writes, session.hands.slept), (1, 3));
+    assert_eq!(Session::started(&card).hands.applied.len(), 2);
+
+    let mut unchanged = Session::started(&card);
+    unchanged.switch_off(3);
+    assert_eq!((card.borrow().writes, unchanged.hands.slept), (1, 0));
+}
+
+#[test]
+fn a_change_during_a_write_is_written_before_the_camera_is_off() {
+    let card = prepared();
+    let mut session = Session::started(&card);
+    session.commit(FILM, VELVIA);
+    session.hands.tick += 200;
+    session.step();
+    session.commit(white_balance::ID, StoredCode(2));
+    session.switch_off(5);
+    assert_eq!((card.borrow().writes, session.hands.slept), (2, 10));
+    assert_eq!(Session::started(&card).hands.applied.len(), 2);
+}
+
+#[test]
+fn a_media_task_that_does_not_come_back_holds_the_camera_for_a_second_and_writes_no_more() {
+    let card = prepared();
+    let mut session = Session::started(&card);
+    session.commit(FILM, VELVIA);
+    session.switch_off(1000);
+    assert_eq!(session.hands.slept, 100);
+    session.media(Event::Asked, true);
+    session.step();
+    assert_eq!(card.borrow().writes, 0);
+
+    session.desk.closing(false);
+    (0..12).for_each(|_| session.second(true));
+    assert_eq!(card.borrow().writes, 1);
+}
+
+#[test]
+fn a_camera_in_use_is_switched_off_without_a_write() {
+    let card = prepared();
+    let mut session = Session::started(&card);
+    session.commit(FILM, VELVIA);
+    session.hands.holds.pictures_open = true;
+    session.switch_off(1);
+    assert_eq!((card.borrow().writes, session.hands.slept), (0, 0));
+}

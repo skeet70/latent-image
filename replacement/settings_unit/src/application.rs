@@ -13,6 +13,8 @@ const APPLICATION_TASK: u32 = 1;
 const HALF_PRESSED: u32 = 0x07;
 const HALF_RELEASED: u32 = 0x87;
 const CARD_PIN: u32 = 0x11;
+const SWITCHED_ON: u32 = 0x06;
+const SWITCHED_OFF: u32 = 0x86;
 
 /// What stock's loop gives its receive.
 #[repr(C)]
@@ -101,6 +103,9 @@ unsafe extern "C" fn xm1_settings_receive(request: *const ReceiveRequest) -> i32
             DESK.card_moved();
             look_after_change();
         }
+        // Stock switches off once this task has the code.
+        SWITCHED_OFF => this.keeper.switched_off(&DESK, &mut Camera),
+        SWITCHED_ON => DESK.closing(false),
         _ => {}
     }
     0

@@ -698,6 +698,7 @@ fn a_card_whose_table_reaches_into_the_area_or_is_no_table_is_not_written() {
         table(&[]),
         table(&[(0x0c, 127)]),
         table(&[(0x0c, 63)]),
+        table(&[(0x0c, 0)]),
         table(&[(0xee, 1)]),
         table(&[(0xee, 2048)]),
         table(&[(0x0c, 2048), (0xee, 1)]),

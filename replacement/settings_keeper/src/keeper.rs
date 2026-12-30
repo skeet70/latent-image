@@ -27,6 +27,9 @@ pub trait Body {
 /// How long the start waits for the slots, in `Body::sleep`s of a tick.
 const START_TICKS: u32 = 100;
 
+/// How long switching off waits for a write. The longest of 32 slots measured on Body B took 202 ms.
+const CLOSING_TICKS: u32 = 100;
+
 /// Set with a dial, one step after the other.
 const DIALLED: [PropertyId; 7] = [exposure_compensation::ID, aperture_manual::ID, aperture_priority::ID, shutter_manual::ID, shutter_priority::ID,
     focus_point_x::ID, focus_point_y::ID];
@@ -79,11 +82,30 @@ impl<const N: usize> Keeper<N> {
         self.notes.bank_restored(self.table, |id| body.ordinary(id), body.now());
     }
 
+    /// The switch was moved to off. Returns once every change is written, or the time is up.
+    ///
+    /// # Safety
+    /// See `start`.
+    pub unsafe fn switched_off(&mut self, desk: &Desk, body: &mut impl Body) {
+        for _ in 0..CLOSING_TICKS {
+            unsafe { self.look(desk, body, true) };
+            if !desk.writing() {
+                break;
+            }
+            body.sleep();
+        }
+        desk.closing(true);
+    }
+
     /// After each message and at each wake.
     ///
     /// # Safety
     /// See `start`.
     pub unsafe fn step(&mut self, desk: &Desk, body: &mut impl Body) {
+        unsafe { self.look(desk, body, false) }
+    }
+
+    unsafe fn look(&mut self, desk: &Desk, body: &mut impl Body, switched_off: bool) {
         let now = body.now();
         let card_moved = desk.has_card_moved();
         let mut writes = !card_moved;
@@ -102,7 +124,7 @@ impl<const N: usize> Keeper<N> {
                 }
             }
             let busy = Busy { half_pressed: desk.is_half_pressed(), ..body.holds() };
-            let asks = store.begin(&mut self.notes, busy, now, false).is_some();
+            let asks = store.begin(&mut self.notes, busy, now, switched_off).is_some();
             self.not_kept = store.not_kept(&self.notes, now);
             writes = store.writes();
             if asks {

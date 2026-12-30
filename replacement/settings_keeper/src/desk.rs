@@ -48,6 +48,7 @@ pub struct Desk {
     started: AtomicBool,
     card_moved: AtomicBool,
     half_pressed: AtomicBool,
+    closing: AtomicBool,
 }
 
 // SAFETY: `turn` says which of the two tasks may use `shared`. Each hands it on with its last access.
@@ -62,6 +63,7 @@ impl Desk {
             started: AtomicBool::new(false),
             card_moved: AtomicBool::new(false),
             half_pressed: AtomicBool::new(false),
+            closing: AtomicBool::new(false),
         }
     }
 
@@ -92,6 +94,16 @@ impl Desk {
 
     pub(crate) fn is_half_pressed(&self) -> bool {
         self.half_pressed.load(Relaxed)
+    }
+
+    /// The camera goes on with switching off, or is on again. While it does, no write begins.
+    pub fn closing(&self, closing: bool) {
+        self.closing.store(closing, Relaxed);
+    }
+
+    /// A write is with the media task.
+    pub(crate) fn writing(&self) -> bool {
+        self.is(Turn::Asked)
     }
 
     /// The slots are still to be read.
@@ -131,7 +143,7 @@ impl Desk {
             Answer::Read(answer)
         } else {
             let Some(replace) = shared.store.replacing() else { return false };
-            Answer::Written(raw.replace(&replace, || free() && !self.has_card_moved() && !self.is_half_pressed()))
+            Answer::Written(raw.replace(&replace, || free() && !self.closing.load(Relaxed) && !self.has_card_moved() && !self.is_half_pressed()))
         };
         self.give(next);
         true

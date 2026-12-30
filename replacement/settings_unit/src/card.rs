@@ -15,16 +15,12 @@ const ATTACH: u16 = 0x2c00;
 /// The uncached view of memory.
 const ALIAS: u32 = 0x4000_0000;
 
-/// A page that does not begin at a multiple of 32 bytes is moved word by word, without DMA.
+/// Aligned, so that stock's driver moves it by DMA. Word by word, each try of a write that fails would take 20 s.
 #[repr(C, align(32))]
-struct Page {
-    before: u32,
-    bytes: SlotPage,
-    after: [u32; 7],
-}
+struct Page(SlotPage);
 
 /// Reached through `ALIAS` alone.
-static mut PAGE: Page = Page { before: 0, bytes: [0; SLOT_SECTORS * 512], after: [0; 7] };
+static mut PAGE: Page = Page([0; SLOT_SECTORS * 512]);
 
 unsafe extern "C" {
     fn xm1_stock_attach(done: extern "C" fn()) -> i32;
@@ -36,7 +32,7 @@ struct MediaCard;
 
 impl MediaCard {
     fn page(&self) -> u32 {
-        (&raw const PAGE) as u32 + ALIAS + core::mem::offset_of!(Page, bytes) as u32
+        (&raw const PAGE) as u32 + ALIAS
     }
 
     fn transfer(&self, service: unsafe extern "C" fn(u32, u32, u32, u32) -> u32, Sector(first): Sector, count: usize) -> bool {
