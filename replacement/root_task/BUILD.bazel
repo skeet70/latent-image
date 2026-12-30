@@ -340,6 +340,7 @@ haskell_library(
     src_strip_prefix = ".",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
+        "//host/firmware:bank-allowlist",
         ":in-place",
         ":nand-guards",
         "//emulation:case-sha256",

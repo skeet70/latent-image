@@ -2998,9 +2998,9 @@ controlMarker :: Guards.Change
 controlMarker = Guards.Change (loaderLimit - 4) 0 0x4c525443
 
 -- | Places the owned property service over the getter's and setter's retired bodies, trapped where it leaves them empty.
--- @prefix@ names its linked `.bin`, `.symbols` and `.elf`.
-stageColdProperty :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
-stageColdProperty datPath analysis prefix bootPath sysPath twinPath = do
+-- @prefix@ names its linked `.bin`, `.symbols` and `.elf`, @thumbLink@ the parent's links that hold Thumb code.
+stageColdProperty :: FilePath -> FilePath -> FilePath -> [FilePath] -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdProperty datPath analysis prefix thumbLink bootPath sysPath twinPath = do
   (dat, stock) <- settingsStock datPath analysis
   linked <- H.readRegular (Property.carrierBytes Property.stage4Carrier) (prefix ++ ".bin")
   symbols <- H.readRegular 0x10000 (prefix ++ ".symbols")
@@ -3014,20 +3014,29 @@ stageColdProperty datPath analysis prefix bootPath sysPath twinPath = do
   artifact <- admitted' (Property.derivePublicArtifact Property.ProductionArtifact (Property.sourceProperties source) Property.stage4Carrier (Property.ArtifactInput linked symbols elf))
   staged <- admitted' (Property.stageNativeImage4 Property.AdmittedRetirement source artifact)
   placed <- checked (Settings.propertyPlaced (Settings.stockImage4 stock) (Property.stagedBytes staged) symbols)
-  stageInPlace "cold-property-sd.json" (("linked_sha256" .= sha linked) : placedFields placed)
-    (placeUnreferenced (Settings.propertyReferences stock) placed) bootPath sysPath twinPath
+  (known, linkField) <- codeMapOf thumbLink bootPath
+  stageInPlace "cold-property-sd.json" (("linked_sha256" .= sha linked) : linkField : placedFields placed)
+    (placeUnreferenced (Settings.propertyReferences known stock) placed) bootPath sysPath twinPath
 
 -- | Places the owned record store over stock's record service and its retired RAM.
-stageColdRecords :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
-stageColdRecords datPath analysis prefix bootPath sysPath twinPath = do
+stageColdRecords :: FilePath -> FilePath -> FilePath -> [FilePath] -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdRecords datPath analysis prefix thumbLink bootPath sysPath twinPath = do
   (_, stock) <- settingsStock datPath analysis
   linked <- H.readRegular 0x1e60 (prefix ++ ".bin")
   symbols <- H.readRegular 0x10000 (prefix ++ ".symbols")
   elf <- H.readRegular 0x1000000 (prefix ++ ".elf") >>= checked . E.parseElf
   placed <- checked (Settings.recordsPlaced (Settings.stockImage4 stock) linked symbols
     [(E.sectionAddress s, E.sectionAddress s + E.sectionSize s) | s <- E.elfSections elf, E.sectionAllocated s])
-  stageInPlace "cold-record-store-sd.json" (("linked_sha256" .= sha linked) : placedFields placed)
-    (placeUnreferenced (Settings.recordReferences stock) placed) bootPath sysPath twinPath
+  (known, linkField) <- codeMapOf thumbLink bootPath
+  stageInPlace "cold-record-store-sd.json" (("linked_sha256" .= sha linked) : linkField : placedFields placed)
+    (placeUnreferenced (Settings.recordReferences known stock) placed) bootPath sysPath twinPath
+
+codeMapOf :: [FilePath] -> FilePath -> IO (Settings.CodeMap, Pair)
+codeMapOf links bootPath = do
+  parent <- H.readRegular 0x2000000 bootPath
+  elves <- mapM (H.readRegular 0x4000000) links
+  known <- forM elves (\elf -> checked (E.parseElf elf >>= (`Settings.codeMap` parent)))
+  pure (mconcat known, "thumb_link_sha256" .= map sha elves)
 
 -- | Puts the relinked render unit over the old link. @oldPrefix@ and @newPrefix@ name `.bin`, `.symbols` and `.elf` files.
 stageColdRenderUpdate :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
@@ -3708,8 +3717,8 @@ main = getArgs >>= \args -> case args of
   ["cold-numbering", image4, elf, symbols, parentBoot, parentSys, twin] -> stageColdNumbering image4 elf symbols parentBoot parentSys twin
   ["cold-machines", image4, plain, unit, elf, parentBoot, parentSys, twin] -> stageColdMachines image4 plain unit elf parentBoot parentSys twin
   ["cold-app1-control", name, symbols, parentBoot, parentSys] | Just control <- App1.parseControl name -> stageApp1Control control symbols parentBoot parentSys
-  ["cold-property", dat, analysis, prefix, parentBoot, parentSys, twin] -> stageColdProperty dat analysis prefix parentBoot parentSys twin
-  ["cold-record-store", dat, analysis, prefix, parentBoot, parentSys, twin] -> stageColdRecords dat analysis prefix parentBoot parentSys twin
+  "cold-property" : dat : analysis : prefix : parentBoot : parentSys : twin : link | length link <= 1 -> stageColdProperty dat analysis prefix link parentBoot parentSys twin
+  "cold-record-store" : dat : analysis : prefix : parentBoot : parentSys : twin : link | length link <= 1 -> stageColdRecords dat analysis prefix link parentBoot parentSys twin
   ["cold-render-update", dat, analysis, old, new, parentBoot, parentSys, twin] -> stageColdRenderUpdate dat analysis old new parentBoot parentSys twin
   ["all-stock", image4, plain, unit, twin] -> writeAllStock image4 plain unit twin
   ["cold-loader", parentBoot, parentSys, prefix] -> stageColdLoader parentBoot parentSys prefix
