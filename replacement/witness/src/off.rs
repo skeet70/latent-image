@@ -6,7 +6,7 @@ use crate::channel;
 use crate::fault;
 use crate::form::Form;
 use crate::page::{code, core0, DEFAULT_HALF_BIT};
-use xm1_trace_wire::switch_off_progress as state;
+use xm1_trace_wire::{guard_progress, switch_off_progress as state};
 
 const STATE: u32 = state::ALIAS | state::BASE;
 
@@ -23,7 +23,7 @@ pub enum Cause {
     Fault = 1,
     /// A class's due tick passed; the detail is the tick.
     Deadline = 2,
-    /// A motor's pins stayed unequal for `DRIVE_TICKS`; the detail is the tick.
+    /// A motor's pins stayed unequal for its class's limit; the detail is the tick.
     Drive = 3,
     /// Core 0's tick stopped; the detail is the tick cell.
     Core0Stopped = 4,
@@ -31,6 +31,9 @@ pub enum Cause {
     Panic = 5,
     /// OFF1's test entry; the detail is the tick.
     Test = 6,
+    /// Stock's own switch-off left the camera running, with nothing armed; the detail is the tick that state began. Nothing
+    /// is switched off.
+    StillPowered = 7,
 }
 
 /// The path's steps, in order. The claim word holds the one under way, and a core whose step faulted goes on with the next.
@@ -56,7 +59,9 @@ const PORT_COUNT: u32 = 16;
 /// A port's registers. The first five take a mask in their upper half.
 const LEVEL: u32 = 0x00;
 const DIRECTION: u32 = 0x04;
-const ENABLE: u32 = 0x08;
+/// Not an output enable: `0x741b94` drives a pin with 0 here and direction 1, and makes an input with 1 here. Record 1 gives
+/// the known outputs 1.
+const WORD_08: u32 = 0x08;
 const FUNCTION_LOW: u32 = 0x0c;
 const FUNCTION_HIGH: u32 = 0x10;
 const INPUT: u32 = 0x14;
@@ -76,41 +81,48 @@ const MOTOR_A: u32 = 1;
 const MOTOR_B: u32 = 3;
 const LENS: u32 = 2;
 /// The known outputs to their level at boot, all low, then to GPIO, since a level register can hold 1 behind the hardware
-/// function: motor A (1.1, 1.2); drive B and the position sensors (3.4,
-/// 3.5, 3.7); the curtain outputs, the charger and the flash trigger (7.0, 7.1, 7.4, 7.5); the lens supply in the order of
-/// stock's lens stop (2.15, 2.14, `0x6c1f80`); the cleaning drive's gate (2.11).
-static IDLE: [(u32, u32); 9] = [
-    (port(MOTOR_A) + LEVEL, 0x0006_0000),
-    (port(MOTOR_A) + FUNCTION_LOW, 0x003c_0000),
-    (port(MOTOR_B) + LEVEL, 0x00b0_0000),
-    (port(MOTOR_B) + FUNCTION_LOW, 0xcf00_0000),
-    (port(7) + LEVEL, 0x0033_0000),
-    (port(7) + FUNCTION_LOW, 0x0f0f_0000),
-    (port(LENS) + LEVEL, 0x8000_0000),
-    (port(LENS) + LEVEL, 0x4000_0000),
-    (port(LENS) + LEVEL, 0x0800_0000),
+/// function: motor A (1.1, 1.2); drive B and the position sensors (3.4, 3.5, 3.7); the curtain outputs, the charger and the
+/// flash trigger (7.0, 7.1, 7.4, 7.5); 1.0 and 7.3, which stock hands to the image unit in turn; the lens supply in the order
+/// of stock's lens stop (2.15, 2.14, `0x6c1f80`); the cleaning drive's gate (2.11).
+static IDLE: [u32; 9] = [
+    pins(port(MOTOR_A) + LEVEL, 0x0007),
+    pins(port(MOTOR_A) + FUNCTION_LOW, 0x003f),
+    pins(port(MOTOR_B) + LEVEL, 0x00b0),
+    pins(port(MOTOR_B) + FUNCTION_LOW, 0xcf00),
+    pins(port(7) + LEVEL, 0x003b),
+    pins(port(7) + FUNCTION_LOW, 0x0fcf),
+    pins(port(LENS) + LEVEL, 0x8000),
+    pins(port(LENS) + LEVEL, 0x4000),
+    pins(port(LENS) + LEVEL, 0x0800),
 ];
 /// The same pins as driven outputs, after `IDLE`, but 2.11, which rests as an input.
-static DRIVEN: [(u32, u32); 9] = [
-    (port(LENS) + FUNCTION_HIGH, 0xf000_0000),
-    (port(MOTOR_A) + ENABLE, 0x0006_0006),
-    (port(MOTOR_A) + DIRECTION, 0x0006_0006),
-    (port(MOTOR_B) + ENABLE, 0x00b0_00b0),
-    (port(MOTOR_B) + DIRECTION, 0x00b0_00b0),
-    (port(7) + ENABLE, 0x0033_0033),
-    (port(7) + DIRECTION, 0x0033_0033),
-    (port(LENS) + ENABLE, 0xc000_c000),
-    (port(LENS) + DIRECTION, 0xc000_c000),
+static DRIVEN: [u32; 8] = [
+    pins(port(MOTOR_A) + WORD_08, 0x0007),
+    pins(port(MOTOR_A) + DIRECTION, 0x0007),
+    pins(port(MOTOR_B) + WORD_08, 0x00b0),
+    pins(port(MOTOR_B) + DIRECTION, 0x00b0),
+    pins(port(7) + WORD_08, 0x003b),
+    pins(port(7) + DIRECTION, 0x003b),
+    pins(port(LENS) + WORD_08, 0xc000),
+    pins(port(LENS) + DIRECTION, 0xc000),
 ];
+
+/// A pad register's offset, and in the low half the bits stored to.
+const fn pins(register: u32, mask: u32) -> u32 {
+    register - PADS << 16 | mask
+}
 
 /// Ticks before a camera that is still running blinks.
 const RELEASE_TICKS: u32 = 200;
-/// Ticks a motor's two pins may differ. Stock's longest run is 300 ms in the emulator, 150 ms if its timer counts in 1 us.
-pub const DRIVE_TICKS: u32 = 45;
+/// Ticks a switch-off may take before it counts as hung. The frame parks core 0, so one that is only slow must end first.
+const HANG_TICKS: u32 = 1500;
 /// Ticks between two read-backs of the pads, a power of two.
 const READBACK_PERIOD: u32 = 16;
 /// The image task's shot state, on core 0 alone: 0 when idle, 8 or 9 once a shot's movement is over (`shot_over`).
 pub const SHOT_STATE: u32 = 0x016f_83ac;
+/// The user interface's current screen state (`0x639784`), and its value during stock's switch-off.
+pub const SCREEN_STATE: u32 = 0x0095_00ec;
+pub const SCREEN_SWITCHING_OFF: u32 = 0xd;
 
 const fn port(number: u32) -> u32 {
     PADS + PORT_BYTES * number
@@ -134,10 +146,12 @@ fn due(word: u32, tick: u32) -> bool {
     word != 0 && (word & state::ARMED_BIT == 0 || (tick.wrapping_sub(word) << state::FLAG_BITS) as i32 >= 0)
 }
 
+/// Gives the bits of each register in `registers` their level in `levels`, 0 or `u32::MAX`.
 #[inline(never)]
-fn store_all<B: Bus>(bus: &mut B, stores: &[(u32, u32); 9]) {
-    for &(address, value) in stores {
-        bus.store32(address, value);
+fn store_all<B: Bus>(bus: &mut B, registers: &[u32], levels: u32) {
+    for &register in registers {
+        let mask = register & 0xffff;
+        bus.store32(PADS + (register >> 16), mask << 16 | mask & levels);
     }
     bus.dsb();
 }
@@ -153,7 +167,7 @@ fn release_ports<B: Bus>(bus: &mut B) {
         bus.store32(at + SENSE, 0);
         bus.store32(at + FUNCTION_LOW, if lamp { ALL & !(3 << 16 + 2 * LAMP_PIN) } else { ALL });
         bus.store32(at + FUNCTION_HIGH, ALL);
-        bus.store32(at + ENABLE, pins);
+        bus.store32(at + WORD_08, pins);
         bus.store32(at + DIRECTION, pins);
         bus.store32(at + LEVEL, pins);
         at += PORT_BYTES;
@@ -203,7 +217,7 @@ pub fn switch_off<B: Bus>(bus: &mut B, core: u32, cause: u32, detail: u32) -> bo
         bus.store32(claim, owner | at);
         bus.dsb();
         match at {
-            step::IDLE | step::IDLE_AGAIN => store_all(bus, &IDLE),
+            step::IDLE | step::IDLE_AGAIN => store_all(bus, &IDLE, 0),
             step::PORTS | step::PORTS_AGAIN => release_ports(bus),
             step::HOLD | step::HOLD_AGAIN => release_hold(bus),
             step::TIMERS => bus.store32(TIMERS, ALL_TIMERS_OFF),
@@ -215,8 +229,9 @@ pub fn switch_off<B: Bus>(bus: &mut B, core: u32, cause: u32, detail: u32) -> bo
             }
             step::WAIT => pause(bus, RELEASE_TICKS),
             _ => {
-                store_all(bus, &IDLE);
-                store_all(bus, &DRIVEN);
+                store_all(bus, &IDLE, 0);
+                bus.store32(port(LENS) + FUNCTION_HIGH, 0xf000_0000);
+                store_all(bus, &DRIVEN, u32::MAX);
             }
         }
         at += 1;
@@ -297,22 +312,100 @@ pub fn tick<B: Bus>(bus: &mut B, form: &Form) -> Option<Cause> {
                 bus.store32(reset, 0);
             }
         }
-        if run_a >= DRIVE_TICKS || run_b >= DRIVE_TICKS {
+        let limit = if watch != 0 { state::RESET_DRIVE_TICKS } else { state::SHOT_DRIVE_TICKS };
+        if run_a >= limit || run_b >= limit {
             return Some(Cause::Drive);
         }
         if shot != 0 && !over {
             bus.store32(shutter, shot | state::SEEN_BIT);
         }
     }
+    let mut words = 0;
     let mut class = 0;
     while class < state::CLASSES {
         let word = bus.load32(STATE + state::ARMED + 4 * class);
-        if due(word, tick) && !(class == state::MOTOR_RESET && word & state::ARMED_BIT != 0) {
-            return Some(Cause::Deadline);
+        words |= word;
+        if due(word, tick) {
+            match class {
+                state::MOTOR_RESET if word & state::ARMED_BIT != 0 => {}
+                state::LENS if word & state::ARMED_BIT != 0 => expire_lens(bus, word),
+                _ => return Some(Cause::Deadline),
+            }
         }
         class += 1;
     }
+    if still_powered(bus, tick, words != 0) {
+        return Some(Cause::StillPowered);
+    }
     None
+}
+
+/// A lens drive past its tick: the supply off, once. The word stays set, so no later drive is armed in this boot.
+#[inline(never)]
+#[cfg_attr(target_arch = "arm", link_section = ".text.xm1_off_ticks")]
+fn expire_lens<B: Bus>(bus: &mut B, word: u32) {
+    if word & state::EXPIRED_BIT == 0 {
+        bus.store32(port(LENS) + LEVEL, 0x8000_0000);
+        bus.store32(port(LENS) + LEVEL, 0x4000_0000);
+        bus.dsb();
+        bus.store32(STATE + state::ARMED + 4 * state::LENS, word | state::EXPIRED_BIT);
+    }
+}
+
+/// Whether, with nothing armed, the camera still runs `RELEASE_TICKS` after stock released the hold, or `HANG_TICKS` into a
+/// switch-off that has not. Until the path is claimed `DETAIL` keeps the tick that state began.
+#[inline(never)]
+#[cfg_attr(target_arch = "arm", link_section = ".text.xm1_off_ticks")]
+fn still_powered<B: Bus>(bus: &mut B, tick: u32, armed: bool) -> bool {
+    let since = bus.load32(STATE + state::DETAIL);
+    let mut seen = bus.load32(STATE + state::SWITCH_OFF);
+    let begun = bus.load32(SCREEN_STATE) == SCREEN_SWITCHING_OFF;
+    if begun != (seen & state::BEGUN_BIT != 0) {
+        let calls = bus.load32(guard_progress::ALIAS | guard_progress::BACKUP_REQUESTS) & 0xffff;
+        seen = seen & state::RELEASED_BIT | if begun { state::BEGUN_BIT | calls } else { 0 };
+        bus.store32(STATE + state::SWITCH_OFF, seen);
+    }
+    let released = bus.load32(POWER_HOLD) & 1 == 0;
+    if armed || !released && !begun {
+        if since != 0 {
+            bus.store32(STATE + state::DETAIL, 0);
+            bus.store32(STATE + state::SWITCH_OFF, seen & !state::RELEASED_BIT);
+        }
+        return false;
+    }
+    if since == 0 || released && seen & state::RELEASED_BIT == 0 {
+        bus.store32(STATE + state::DETAIL, tick.max(1));
+        if released {
+            bus.store32(STATE + state::SWITCH_OFF, seen | state::RELEASED_BIT);
+        }
+        return false;
+    }
+    tick.wrapping_sub(since) >= if released { RELEASE_TICKS } else { HANG_TICKS }
+}
+
+/// Core 0's claim for `Cause::StillPowered`, with the lamp's pin an output again. Core 1 parks on the claim. The cause word
+/// also gets the backup-register calls since the switch-off began, where step bits go otherwise.
+#[inline(never)]
+#[cfg_attr(target_arch = "arm", link_section = ".text.xm1_off_ticks")]
+pub fn announce<B: Bus>(bus: &mut B, form: &Form) {
+    bus.store32(STATE + state::CLAIM, 1 << state::OWNER_SHIFT | step::BLINK);
+    let mut cause = Cause::StillPowered as u32;
+    let begun = bus.load32(STATE + state::SWITCH_OFF);
+    if begun & state::BEGUN_BIT != 0 {
+        let calls = bus.load32(guard_progress::ALIAS | guard_progress::BACKUP_REQUESTS);
+        cause |= state::CAUSE_BEGUN | (calls.wrapping_sub(begun) & 0xff) << state::FAULTED_SHIFT;
+    }
+    if form.guard.is_some_and(|guard| bus.load32(guard.last) != 0) {
+        cause |= state::CAUSE_REFUSED;
+    }
+    bus.store32(STATE + state::CAUSE, cause);
+    let held = bus.load32(POWER_HOLD);
+    bus.store32(STATE + state::HOLD, held);
+    drive_lamp(bus, true);
+    bus.store32(port(LAMP_PORT) + FUNCTION_LOW, 3 << 16 + 2 * LAMP_PIN);
+    bus.store32(port(LAMP_PORT) + WORD_08, 0x0001_0001 << LAMP_PIN);
+    bus.store32(port(LAMP_PORT) + DIRECTION, 0x0001_0001 << LAMP_PIN);
+    bus.dsb();
 }
 
 /// Keeps what the pads' level and input registers read, two halves a word: the lamp's port with the lamp lit, then dark, drive

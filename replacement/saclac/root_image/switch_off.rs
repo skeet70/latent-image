@@ -11,8 +11,6 @@ static XM1_ROOT_NEEDS_SWITCH_OFF: [u8; 16] = *b"XM1:needs b28608";
 /// Stock's image task may run the shutter's motors on either.
 const VIEW_START: u16 = 0x3f26;
 const VIEW_STOP: u16 = 0x3f27;
-/// Ticks of 10 ms from a request to the end of its watch.
-const MOTOR_TICKS: u32 = 300;
 const TICK_COUNT: *const u32 = 0x400c_0800 as *const u32;
 /// Position inputs 29 and 30 are bits 9 and 6 of the first register, 31 is bit 8 of the second.
 const POSITION_INPUTS: [*const u32; 2] = [0xfff8_9014 as *const u32, 0xfff8_9094 as *const u32];
@@ -33,7 +31,7 @@ extern "C" fn xm1_root_before_post(operation: u16) {
             (&raw mut XM1_ROOT_POSITION_INPUTS).write_volatile(POSITION_INPUTS.map(|register| register.read_volatile()));
         }
     }
-    arm(state::MOTOR_RESET, MOTOR_TICKS);
+    arm(state::MOTOR_RESET, state::RESET_WATCH_TICKS);
 }
 
 fn armed_word(class: u32) -> *mut u32 { (state::ALIAS + state::BASE + state::ARMED + 4 * class) as *mut u32 }

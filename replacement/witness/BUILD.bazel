@@ -96,10 +96,10 @@ genrule(
 genrule(
     name = "witness-off-runs",
     srcs = [":witness-off.elf"],
-    outs = ["witness-off-%s.bin" % run for run in ["entries", "tails", "body"]],
+    outs = ["witness-off-%s.bin" % run for run in ["entries", "tails", "body", "core1", "ticks"]],
     cmd = " && ".join([
         "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j .%s $(location :witness-off.elf) $(location witness-off-%s.bin)" % (run, run)
-        for run in ["entries", "tails", "body"]
+        for run in ["entries", "tails", "body", "core1", "ticks"]
     ]),
     tools = ["@lab_llvm//:bin/llvm-objcopy"],
 )
