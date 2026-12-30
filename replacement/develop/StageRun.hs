@@ -6,6 +6,7 @@ module StageRun (Selection (..), StockFiles (..), runStage, listStages) where
 import Control.Exception (SomeException, displayException, evaluate, try)
 import Control.Monad (forM, forM_, when)
 import qualified ArmElf as E
+import AsymmetricInputs (asymmetricVariants)
 import CaseEncoding
 import Data.Aeson (Value, encode, object, (.=))
 import Data.Aeson.Key (fromString)
@@ -492,8 +493,9 @@ runStage files name selection runnerPath candidatePath output = do
   let image = case stageImage stage of Bundle -> stockBundle stock'; Image5 -> stockImage5Bytes stock'
       ownedSymbols = M.fromList [(E.symbolName item,E.symbolValue item) | item <- E.elfSymbols elf,E.symbolKind item == E.FunctionSymbol,E.symbolSection item /= E.Undefined]
       ownedResolve (StagePublication _ (StageSymbol text)) = Address (M.findWithDefault (error ("owned symbol missing: " ++ text)) text ownedSymbols)
-      stockScenarios = build image stageStockEntry
-      ownedScenarios = build image ownedResolve
+      withVariants cases = cases ++ asymmetricVariants name cases
+      stockScenarios = withVariants (build image stageStockEntry)
+      ownedScenarios = withVariants (build image ownedResolve)
       indexed = zip3 (stageCaseIds (map stageCaseText stockScenarios)) stockScenarios ownedScenarios
       entryOf current = addressWord (stageStockEntry (stagePublication current))
       selected = case selection of
