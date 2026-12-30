@@ -3,17 +3,18 @@ use crate::card_changes;
 use crate::checkpoint::{BootIdentity, CacheLookup, CheckpointKey, post_boot};
 use crate::ff80::{Ff80, RendezvousInputs};
 use crate::guest::{DialTurn, ModeDialPosition, PhysicalShutterPosition, RouteKey};
-use crate::machine::{KeyPulse, Machine, RunOutcome, TICKS_PER_MS};
+use crate::machine::{Hold, KeyPulse, Machine, RunOutcome, TICKS_PER_MS};
 use crate::nand_image::CommittedImage;
 use crate::native_sd_application::{Gate, JournalPlan};
 use crate::power_hold::{HOLD, HoldState};
 use crate::provenance::Guest;
-use crate::sd_host::{Backing, DmaAddress, MediaImage, SdHost};
+use crate::sd_host::{Backing, CardPull, DmaAddress, MediaImage, SdHost};
 use crate::sd_ram_image::{ROM_HANDOFF, RamImage, Substitution};
 use crate::trace::{Hit, RegisterCapture, SiteRead};
 use fujimod_emulator::board::bus::Transaction;
 use fujimod_emulator::board::observation::{ViewPolicy, WatchKinds, WatchRange};
 use fujimod_emulator_cpu::Register;
+use fujimod_emulator_devices::exr2::clock::Clocks;
 use fujimod_emulator_devices::parts::hdmi_sink::{Answer, Television};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -212,7 +213,7 @@ pub fn run_startup_journal(args: &[OsString]) -> Result<(), String> {
 const NATIVE_RUN_USAGE: &str = "observe-native-run RUN ROM DAT COMMITTED_NAND CARD FFBOOT_BYTES SAMPLES OUTPUT";
 /// Ticks after the vector one native run may last, 180 s of board time.
 const NATIVE_RUN_LIMIT: u64 = 180_000 * TICKS_PER_MS;
-const NATIVE_RUN_READ_LIMIT: u64 = 1 << 20;
+const NATIVE_RUN_READ_LIMIT: u64 = 1 << 25;
 
 /// One physical read: address and byte count.
 #[derive(Deserialize)]
@@ -227,6 +228,8 @@ struct Sample { label: String, after_vector_ticks: u64, ranges: Vec<SampleRange>
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 enum Action {
     Key(RouteKey),
+    /// Holds the key for this many milliseconds.
+    Hold(RouteKey, u64),
     Play,
     /// Turns the mode dial.
     ModeDial(ModeDialPosition),
@@ -241,6 +244,10 @@ enum Action {
     TracePosts,
     /// Turns SHOOT WITHOUT LENS on through the shooting menu, from live view and back to it.
     ShootWithoutLens,
+    /// Chooses an entry of a row's editor in the shooting menu, from live view and back to it.
+    Choose { row: u32, property: u32, entry: u32 },
+    /// Chooses an entry of the editor that `key` opens in live view.
+    ChooseAt { key: RouteKey, property: u32, entry: u32 },
     /// Chooses IMAGE QUALITY through the shooting menu, from live view and back to it.
     ImageQuality(ImageQuality),
     /// Plugs in a television of `televisions.json`, by its set's name.
@@ -251,6 +258,20 @@ enum Action {
     /// Reads RAM through the FF80 service.
     UsbRead(u32, u32),
     PowerOff { budget_instructions: u64 },
+    /// Loses the next `count` requests of an interrupt line, on either core.
+    DropInterrupts { line: u32, count: u32 },
+    /// Takes the card out later, with its detect pad at most 1 ms behind.
+    CardOut(CardPull),
+    /// Puts the same card back.
+    CardIn,
+    /// Calls a guest function once from the task that next reaches `at`.
+    Call { at: u32, entry: u32, arguments: Vec<u32> },
+    /// A control request with a data stage to the host: the eight setup bytes in hexadecimal.
+    ControlRead { setup: String },
+    /// Takes the USB cable out; with `cause` the controller also reports it.
+    CableOut { #[serde(default)] cause: bool },
+    /// From here on a started USB DMA channel neither finishes nor stops.
+    StickUsbChannels,
 }
 
 /// The kernels' service tables, one pointer per core, and the slots that commit a message block from a task and from a
@@ -295,32 +316,41 @@ struct MenuRow { row: u32, property: u32 }
 const SHOOT_WITHOUT_LENS: MenuRow = MenuRow { row: 20, property: 0xa3 };
 const IMAGE_QUALITY: MenuRow = MenuRow { row: 4, property: 0xfa };
 
-/// Sets a row of the shooting menu to the editor's entry `value`, from live view and back to it.
-fn choose(bridge: &mut Ff80, pulse: KeyPulse, item: MenuRow, value: u32) -> Result<Value, String> {
-    let mut press = |key| -> Result<[u32; 3], String> {
-        bridge.key(key, pulse)?;
-        bridge.advance_ticks(300 * TICKS_PER_MS)?;
-        let menu = bridge.machine.menu()?.ok_or("no menu is open")?;
-        Ok([menu.menu_id, menu.setting_id, menu.cursor])
-    };
-    let mut at = press(RouteKey::Ok)?;
-    for _ in 0..64 {
-        if at[2] == item.row { break; }
-        at = press(RouteKey::Down)?;
-    }
-    let editor = press(RouteKey::Right)?;
-    if editor[1] != item.property {
-        return Err(format!("row {at:?} opens {editor:?}, not the editor of {:#x}", item.property));
+/// Presses `key` and gives the menu, setting and cursor that are open 300 ms later.
+fn press(bridge: &mut Ff80, key: RouteKey, pulse: KeyPulse) -> Result<[u32; 3], String> {
+    bridge.key(key, pulse)?;
+    bridge.advance_ticks(300 * TICKS_PER_MS)?;
+    let menu = bridge.machine.menu()?.ok_or("no menu is open")?;
+    Ok([menu.menu_id, menu.setting_id, menu.cursor])
+}
+
+/// Moves an open editor to the entry `value` and accepts it. Gives the entry before the accepting key and what is open after it.
+fn accept(bridge: &mut Ff80, pulse: KeyPulse, editor: [u32; 3], property: u32, value: u32) -> Result<[[u32; 3]; 2], String> {
+    if editor[1] != property {
+        return Err(format!("{editor:?} is open, not the editor of {property:#x}"));
     }
     let mut chosen = editor;
     while chosen[2] != value {
-        let next = press(if chosen[2] < value { RouteKey::Down } else { RouteKey::Up })?;
-        if next[1] != item.property || next[2].abs_diff(value) >= chosen[2].abs_diff(value) {
-            return Err(format!("the editor of {:#x} goes from {chosen:?} to {next:?} on the way to entry {value}", item.property));
+        let next = press(bridge, if chosen[2] < value { RouteKey::Down } else { RouteKey::Up }, pulse)?;
+        if next[1] != property || next[2].abs_diff(value) >= chosen[2].abs_diff(value) {
+            return Err(format!("the editor of {property:#x} goes from {chosen:?} to {next:?} on the way to entry {value}"));
         }
         chosen = next;
     }
-    let committed = press(RouteKey::Ok)?;
+    Ok([chosen, press(bridge, RouteKey::Ok, pulse)?])
+}
+
+/// Sets a row of the shooting menu to the editor's entry `value`, from live view and back to it.
+fn choose(bridge: &mut Ff80, pulse: KeyPulse, item: MenuRow, value: u32) -> Result<Value, String> {
+    // The owned interface opens the menu when the key is held for two seconds.
+    let held = KeyPulse { hold: Hold::BoardTicks(2_300 * TICKS_PER_MS), ..pulse };
+    let mut at = press(bridge, RouteKey::Ok, pulse).or_else(|_| press(bridge, RouteKey::Ok, held))?;
+    for _ in 0..64 {
+        if at[2] == item.row { break; }
+        at = press(bridge, RouteKey::Down, pulse)?;
+    }
+    let editor = press(bridge, RouteKey::Right, pulse)?;
+    let [chosen, committed] = accept(bridge, pulse, editor, item.property, value)?;
     bridge.key(RouteKey::Back, pulse)?;
     Ok(json!({"row": at, "editor": editor, "chosen": chosen, "committed": committed}))
 }
@@ -372,6 +402,63 @@ fn open_menu(bridge: &Ff80) -> Result<Value, String> {
     Ok(bridge.machine.menu()?.map_or(Value::Null, |menu| json!([menu.menu_id, menu.setting_id, menu.cursor])))
 }
 
+const CALL_SITE: &str = "call";
+/// Board time a call waits for its site, and then for its return.
+const CALL_LIMIT: u64 = 10_000 * TICKS_PER_MS;
+
+/// Runs until a core reaches the call's site; returns that core.
+fn next_call_site(machine: &mut Machine, until: u64) -> Result<usize, String> {
+    let seen = machine.traces.hit_count();
+    while machine.session.board.now() < until {
+        let left = until - machine.session.board.now();
+        let outcome = machine.run_until(machine.hold_bound(left), Some(until));
+        machine.require_running()?;
+        if outcome == RunOutcome::Stopped && let Some(hit) = machine.traces.hits_from(seen)?.iter().rev().find(|hit| hit.site == CALL_SITE) {
+            return Ok(hit.core);
+        }
+    }
+    Err("the call's site was not reached within 10 s".into())
+}
+
+/// Calls `entry` where a task next reaches `at`, with `at` as its return address, and gives r0. The task then goes on at `at`
+/// with the registers it had. Another task that passes `at` meanwhile has another stack pointer and goes on.
+fn call_guest(machine: &mut Machine, at: u32, entry: u32, arguments: &[u32]) -> Result<Value, String> {
+    use fujimod_emulator_cpu::arm::{self, CORE};
+    if at % 4 != 0 || entry % 4 != 0 {
+        return Err("a call needs A32 addresses".into());
+    }
+    let sites = [at, at | DRAM as u32];
+    machine.traces.add_sites(&machine.session, sites.map(|site| (site, CALL_SITE.to_owned())).into())?;
+    let earlier = std::mem::replace(&mut machine.traces.stop_labels, [CALL_SITE.to_owned()].into());
+    let cpsr = Register::Arm32(arm::Register::Cpsr);
+    let result = (|| {
+        let started = machine.session.board.now();
+        let core = next_call_site(machine, started + CALL_LIMIT)?;
+        let read = |machine: &Machine, register| machine.session.board.read_register(core, register);
+        let saved = CORE.into_iter().chain([cpsr]).map(|register| Ok((register, read(machine, register)?))).collect::<Result<Vec<_>, String>>()?;
+        let (stack, site) = (saved[13].1, saved[15].1);
+        let (registers, rest) = arguments.split_at(arguments.len().min(4));
+        let below = stack - (4 * rest.len() as u64).next_multiple_of(8);
+        let bytes: Vec<u8> = rest.iter().flat_map(|word| word.to_le_bytes()).collect();
+        machine.session.board.write_memory(core, below, &bytes)?;
+        let values = registers.iter().map(|&value| u64::from(value)).zip(CORE).map(|(value, register)| (register, value));
+        for (register, value) in values.chain([(CORE[13], below), (CORE[14], site), (CORE[15], u64::from(entry))]) {
+            machine.session.board.write_register(core, register, value)?;
+        }
+        let called = machine.session.board.now();
+        while next_call_site(machine, called + CALL_LIMIT).map_err(|error| format!("the called function did not return: {error}"))? != core
+            || read(machine, CORE[13])? != below {}
+        let answer = read(machine, CORE[0])?;
+        for (register, value) in saved {
+            machine.session.board.write_register(core, register, value)?;
+        }
+        Ok(json!({"core": core, "called_tick": called, "returned_tick": machine.session.board.now(), "r0": answer}))
+    })();
+    machine.traces.stop_labels = earlier;
+    machine.traces.remove_sites(&machine.session, &sites.map(Guest))?;
+    result
+}
+
 impl Action {
     fn perform(&self, bridge: &mut Ff80) -> Result<Value, String> {
         const PULSE: KeyPulse = KeyPulse::ticks(100 * TICKS_PER_MS, 100 * TICKS_PER_MS);
@@ -383,9 +470,19 @@ impl Action {
             Self::Dial(turn) => { bridge.machine.turn_dial(*turn, DIAL_PULSE)?; open_menu(bridge)? }
             Self::DialPush => json!(format!("{:?}", bridge.machine.dial_push(PULSE)?)),
             Self::Fn => json!(format!("{:?}", bridge.machine.fn_key(PULSE)?)),
+            Self::Hold(key, milliseconds) => {
+                bridge.key(*key, KeyPulse::ticks(milliseconds * TICKS_PER_MS, 100 * TICKS_PER_MS))?;
+                json!("held")
+            }
             Self::Play => { bridge.machine.play(PULSE)?; json!("pressed") }
             Self::TracePosts => trace_posts(bridge)?,
             Self::ShootWithoutLens => choose(bridge, PULSE, SHOOT_WITHOUT_LENS, 0)?,
+            Self::Choose { row, property, entry } => choose(bridge, PULSE, MenuRow { row: *row, property: *property }, *entry)?,
+            Self::ChooseAt { key, property, entry } => {
+                let editor = press(bridge, *key, PULSE)?;
+                let [chosen, committed] = accept(bridge, PULSE, editor, *property, *entry)?;
+                json!({"editor": editor, "chosen": chosen, "committed": committed})
+            }
             Self::ImageQuality(quality) => choose(bridge, PULSE, IMAGE_QUALITY, *quality as u32)?,
             Self::TelevisionIn { set, answer } => { bridge.machine.attach_television(&television(set, *answer)?)?; json!("plugged in") }
             Self::TelevisionOut => { bridge.machine.detach_television()?; json!("taken out") }
@@ -395,6 +492,20 @@ impl Action {
                 json!({"device": crate::ff80::encode_hex(&enumeration.device), "attempts": enumeration.attempts})
             }
             Self::UsbRead(address, count) => json!(crate::ff80::encode_hex(&bridge.service_read(*address, *count)?)),
+            Self::DropInterrupts { line, count } => { bridge.machine.session.board.drop_interrupts(*line, *count); json!("declared lost") }
+            Self::CardOut(pull) => { bridge.machine.pull_card(*pull)?; json!("declared") }
+            Self::CardIn => { bridge.machine.return_card()?; json!("inserted") }
+            Self::Call { at, entry, arguments } => call_guest(&mut bridge.machine, *at, *entry, arguments)?,
+            Self::ControlRead { setup } => {
+                let setup = crate::ff80::decode_hex(setup)?.try_into().map_err(|_| "a control request has eight setup bytes")?;
+                bridge.control_read(setup)?.map_or(json!("refused"), |bytes| json!(crate::ff80::encode_hex(&bytes)))
+            }
+            Self::CableOut { cause } => { bridge.take_cable_out(*cause)?; json!("taken out") }
+            Self::StickUsbChannels => {
+                let usb = bridge.machine.document.usb.0.clone();
+                bridge.machine.session.usb_stick_channels(&usb, true)?;
+                json!("declared")
+            }
             Self::PowerOff { budget_instructions } => {
                 let off = bridge.power_off(*budget_instructions)?;
                 json!({"switched_instructions": off.switched, "terminal_instructions": off.terminal})
@@ -414,6 +525,9 @@ struct NativeRunPlan {
     /// The output directory of an earlier run on the same card image, whose changes the card starts with.
     card_from: Option<PathBuf>,
     checkpoint: Option<CheckpointAfter>,
+    /// The board stays supplied after the guest releases the power hold.
+    #[serde(default)]
+    supply_stays: bool,
 }
 
 /// Keeps the machine as it is after the sample `after`, under `root`. A later run with the same inputs, emulator and samples
@@ -455,7 +569,9 @@ impl Progress {
     fn advance(&self, bridge: &mut Ff80, after_vector_ticks: u64) -> Result<(), String> {
         let until = self.vector_tick + after_vector_ticks;
         while bridge.machine.session.board.now() < until {
-            bridge.advance_to_tick(until)?;
+            let step = if bridge.machine.card_pull_pending()? { until.min(bridge.machine.session.board.now() + TICKS_PER_MS) } else { until };
+            bridge.advance_to_tick(step)?;
+            bridge.machine.follow_pulled_card()?;
         }
         Ok(())
     }
@@ -481,8 +597,9 @@ impl NativeRunPlan {
         let Some(checkpoint) = &self.checkpoint else { return Ok(0) };
         let last = self.samples.iter().position(|sample| sample.label == checkpoint.after)
             .ok_or_else(|| format!("the checkpoint names the sample {}, which the plan lacks", checkpoint.after))?;
-        if self.samples[..=last].iter().any(|sample| matches!(sample.action, Some(Action::TracePosts | Action::Attach | Action::UsbRead(..) | Action::PowerOff { .. }))) {
-            return Err("a checkpoint holds neither a post trace nor the USB host nor a power-off".into());
+        if self.samples[..=last].iter().any(|sample| matches!(sample.action, Some(Action::TracePosts | Action::Attach | Action::UsbRead(..) | Action::PowerOff { .. }
+            | Action::DropInterrupts { .. } | Action::CardOut(..) | Action::CardIn | Action::ControlRead { .. } | Action::CableOut { .. } | Action::StickUsbChannels))) {
+            return Err("a checkpoint holds neither a post trace nor the USB host nor a power-off nor a declared fault".into());
         }
         Ok(last + 1)
     }
@@ -554,6 +671,10 @@ fn run_plan(
             (progress, Some(CheckpointUse { key: receipt.key, lookup: receipt.lookup, snapshot_sha256: receipt.record.snapshot_sha256 }))
         }
     };
+    let clocks = bridge.machine.session.node(crate::power_hold::CLOCKS)?;
+    if plan.supply_stays {
+        bridge.machine.session.board.device_input::<Clocks, _>(clocks, |clocks, _| { clocks.keep_supply(); Ok(()) })?;
+    }
     let failure = progress.take(bridge, &plan.samples[prepared..], output)
         .and_then(|()| progress.advance(bridge, plan.until_after_vector_ticks)).err();
     let posts: Vec<_> = bridge.machine.traces.hits.iter().filter(|hit| hit.site == FAULT_SITE || COMMITS.iter().any(|(_, label)| hit.site == *label))
@@ -566,6 +687,8 @@ fn run_plan(
         "posts": posts, "second_filter_scenario": crate::second_filter::receipt(&machine.session)?,
         "last_photo": plan.last_photo, "card_from_sha256": resumed, "checkpoint": checkpoint,
         "guest_failure": machine.failure, "core_pcs": pcs, "usb_connected": usb_connected, "samples": progress.samples,
+        "lost_interrupts": machine.session.board.lost_interrupts(),
+        "supply_ends": machine.session.board.inspect_device::<Clocks, _>(clocks, |clocks| Ok(clocks.supply_ends().to_vec()))?,
         "retired": machine.retired.receipt()});
     write(&output.join("native-run.json"), &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
     match failure {
@@ -727,10 +850,32 @@ mod tests {
     }
 
     #[test]
+    fn a_call_returns_to_its_task_which_goes_on_with_its_own_registers() {
+        // The task counts in r5; the function adds its first and fifth argument and spoils r1 to r3, r12 and the flags.
+        let task = [0xe3a0_5000u32, 0xe3a0_0007, 0xe285_5001, 0xeaff_fffd];
+        let function = [0xe59d_1000u32, 0xe090_0001, 0xe3e0_2000, 0xe1a0_3002, 0xe1a0_c002, 0xe12f_ff1e];
+        let mut machine = crate::machine::tests::machine_with_code(&[&task[..], &function].concat());
+        let base = machine.session.board.read_register(0, Register::Pc).unwrap() as u32;
+        let stack = 0x0020_0000;
+        machine.session.board.write_register(0, fujimod_emulator_cpu::arm::CORE[13], stack).unwrap();
+        machine.run(3);
+        let answer = call_guest(&mut machine, base + 8, base + 16, &[40, 0, 0, 0, 2]).unwrap();
+        assert_eq!(answer["r0"], 42);
+        let register = |machine: &Machine, index: usize| machine.session.board.read_register(0, fujimod_emulator_cpu::arm::CORE[index]).unwrap();
+        assert_eq!([0, 1, 2, 3, 12, 13].map(|index| register(&machine, index)), [7, 0, 0, 0, 0, stack]);
+        let counted = register(&machine, 5);
+        machine.run(20);
+        assert_eq!(register(&machine, 5), counted + 10);
+        machine.require_running().unwrap();
+    }
+
+    #[test]
     fn a_plan_names_its_televisions_and_picture_qualities() {
         let plan = |action: Value| serde_json::from_value::<Sample>(
             json!({"label": "live", "after_vector_ticks": 1, "ranges": [], "action": action}));
-        for action in [json!({"television-in": {"set": "interlaced-60"}}), json!("television-out"), json!({"image-quality": "fine-raw"})] {
+        for action in [json!({"television-in": {"set": "interlaced-60"}}), json!("television-out"), json!({"image-quality": "fine-raw"}),
+            json!({"drop-interrupts": {"line": 111, "count": 3}}), json!({"card-out": {"after-writes": 2}}), json!({"card-out": {"at-write-in": [2049, 8]}}), json!("card-in"),
+            json!({"call": {"at": 4096, "entry": 8192, "arguments": [1]}}), json!({"control-read": {"setup": "c049000000100010"}}), json!({"cable-out": {"cause": true}}), json!("stick-usb-channels")] {
             assert!(plan(action).is_ok());
         }
         assert!(plan(json!({"image-quality": "best"})).is_err());

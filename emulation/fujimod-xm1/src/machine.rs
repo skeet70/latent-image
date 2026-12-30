@@ -6,7 +6,7 @@ use crate::guest::{HDMI_CONNECTOR, DialTurn, GpioKey, MenuState, ModeDialPositio
 use crate::modal_permit::CoreId;
 use crate::r4f::Guard;
 use crate::run::RunDocument;
-use crate::sd_host::{Contacts, MediaRead, ReadFault, RetainedCard, SectorAddress, SectorCount, SdHost};
+use crate::sd_host::{CardPull, Contacts, MediaRead, ReadFault, RetainedCard, SectorAddress, SectorCount, SdHost};
 use crate::trace::{CaptureMemory, CaptureScope, CollectionOutcome, InstructionCount, TraceSites};
 use fujimod_emulator::session::Session;
 use fujimod_emulator_devices::exr2::scanout_frame::Frame as ScanoutFrame;
@@ -1072,6 +1072,25 @@ impl Machine {
             self.session.gpio(&gpio.0, detect.port, detect.pin, true)?;
         }
         Ok(())
+    }
+
+    pub fn pull_card(&mut self, pull: CardPull) -> Result<(), String> {
+        let node = self.session.node(&self.document.sd.0)?;
+        self.session.board.device_input::<SdHost, _>(node, |host, _| host.pull(pull))
+    }
+
+    /// Whether a declared pull has not happened yet.
+    pub fn card_pull_pending(&self) -> Result<bool, String> {
+        let node = self.session.node(&self.document.sd.0)?;
+        self.session.board.inspect_device::<SdHost, _>(node, |host| Ok(host.pull_pending()))
+    }
+
+    /// Puts a pulled card back and lowers card detect.
+    pub fn return_card(&mut self) -> Result<(), String> {
+        let node = self.session.node(&self.document.sd.0)?;
+        self.session.board.device_input::<SdHost, _>(node, |host, _| host.push_back())?;
+        let Contacts { gpio, detect, .. } = self.card_contacts()?;
+        self.session.gpio(&gpio.0, detect.port, detect.pin, false)
     }
 
     /// Drives the SD host's write-protect pad.

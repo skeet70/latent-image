@@ -361,6 +361,12 @@ impl Registers {
     }
 }
 
+/// When a declared pull takes the card out: once this many write commands have ended, or in place of the first write command that
+/// touches a range of first sector and count.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum CardPull { AfterWrites(u32), AtWriteIn(u32, u32) }
+
 pub struct SdHost {
     options: Options,
     contacts: Box<dyn InputPins>,
@@ -386,6 +392,7 @@ pub struct SdHost {
     reads: u64,
     pulled: bool,
     failing: Option<Failing>,
+    pull: Option<CardPull>,
 }
 
 impl SdHost {
@@ -422,7 +429,32 @@ impl SdHost {
             reads: 0,
             pulled: false,
             failing: None,
+            pull: None,
         })
+    }
+
+    /// Takes the card out at `pull`. No checkpoint holds the declaration.
+    pub fn pull(&mut self, pull: CardPull) -> Result<(), String> {
+        if self.pulled || !self.present()? || matches!(pull, CardPull::AfterWrites(0)) {
+            return Err("a card pull needs a card and a write".into());
+        }
+        self.pull = Some(pull);
+        Ok(())
+    }
+
+    pub fn pull_pending(&self) -> bool { self.pull.is_some() }
+
+    /// The pulled card again, as after power-on; the detect pad is the board's to move.
+    pub fn push_back(&mut self) -> Result<(), String> {
+        if !self.pulled || self.request.is_some() {
+            return Err("only a pulled card can be put back".into());
+        }
+        self.pulled = false;
+        self.state = CardState::Idle;
+        self.block_length = 512;
+        self.bus_width = 1;
+        self.application_pending = false;
+        Ok(())
     }
 
     pub fn inject(&mut self, faults: Vec<ReadFault>) {
@@ -772,6 +804,13 @@ impl SdHost {
                 self.preflight_write(*first, &source)?;
             }
         }
+        if let (Some(CardPull::AtWriteIn(low, count)), Data::Sectors { first, count: sectors, write: true }) = (self.pull, &request.data)
+            && *first < low.saturating_add(count) && low < first.saturating_add(*sectors) {
+            self.pull = None;
+            self.pulled = true;
+            self.accept(word);
+            return self.fail_after_latency(cx, COMMAND_TIMEOUT);
+        }
         if request.command == 18 {
             self.reads += 1;
             if let Some(fault) = self.faults.iter().find(|fault| fault.read == self.reads).copied() {
@@ -926,6 +965,13 @@ impl SdHost {
         self.bus_width = request.bus_width;
         if matches!(request.command, 18 | 25) {
             self.regs.set(6, 0);
+        }
+        if let (Some(CardPull::AfterWrites(left)), Data::Sectors { write: true, .. }) = (&mut self.pull, &request.data) {
+            *left -= 1;
+            if *left == 0 {
+                self.pull = None;
+                self.pulled = true;
+            }
         }
         self.regs.or(0x30, status);
         self.counters.completed += 1;
@@ -1833,6 +1879,21 @@ mod tests {
         rig.write(12, 4, 0x193a_0027).unwrap();
         rig.elapse();
         rig.write(0x30, 2, 0xffff).unwrap();
+    }
+
+    #[test]
+    fn a_declared_pull_loses_the_card_after_a_write_or_in_place_of_one() {
+        for (pull, kept) in [(CardPull::AfterWrites(2), 2), (CardPull::AtWriteIn(11, 4), 1)] {
+            let mut rig = Rig::selected();
+            rig.host.pull(pull).unwrap();
+            for (lba, seed) in [(9, 0x11), (12, 0x22), (13, 0x33)] { sdma_write(&mut rig, lba, seed); }
+            assert!(rig.host.pulled() && !rig.host.pull_pending());
+            assert_eq!(counters(&rig).0, kept);
+            let held = |lba| rig.host.card().sector(lba).unwrap().iter().any(|byte| *byte != 0);
+            assert_eq!([held(9), held(12), held(13)], [true, kept == 2, false]);
+            rig.host.push_back().unwrap();
+            assert!(rig.host.push_back().is_err());
+        }
     }
 
     #[test]
