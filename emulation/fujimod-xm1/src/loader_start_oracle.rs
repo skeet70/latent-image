@@ -3,7 +3,7 @@
 use fujimod_emulator_cpu::{Access, Cpu, Hook, HookRange, Model, Register, Run, arm, memory::Backing};
 use fujimod_emulator_cpu_unicorn::Library;
 use fujimod_xm1::bridge::{read, sha256, write};
-use linked_unit::{fault, Elf, Fault};
+use linked_unit::{fault, with_identity, Elf, Fault};
 use serde::Serialize;
 use std::{cell::UnsafeCell, collections::BTreeSet, ffi::c_void, path::PathBuf, process::ExitCode, ptr::NonNull};
 
@@ -230,14 +230,6 @@ struct Measure { instructions: usize, stack: u32 }
 #[derive(Clone, PartialEq, Eq)]
 struct Seen { ended: Option<u32>, registers: Vec<u32>, effects: Vec<Effect>, memory: Vec<(u32, Vec<u8>)> }
 struct Observed { name: String, measure: Measure, seen: Seen, checks: Vec<(&'static str, bool)> }
-
-/// `mrc p14, 0, rd, c2, c0, 0`, which the CPU model refuses, as `movw rd` of 0x4003 on core 0 and 0x5003 on core 1.
-fn with_identity(bytes: &[u8], core: u32) -> Vec<u8> {
-    bytes.chunks_exact(4).flat_map(|word| {
-        let word = u32::from_le_bytes(word.try_into().unwrap());
-        (if word & 0xffff0fff == 0xee120e10 { 0xe3040003 | core << 16 | word & 0xf000 } else { word }).to_le_bytes()
-    }).collect()
-}
 
 impl Guest {
     fn open(images: &Images<'_>, role: Role, mutation: Option<Mutation>) -> Result<Self> { Self::on(images, role, mutation, images.loader.core) }

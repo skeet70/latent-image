@@ -144,6 +144,10 @@ scoped-watch = []
 
 # build-support/fujimod-xm1.nix places FujiMod's source at ../fujimod.
 [[bin]]
+name = "fujimod-xm1-loader-services-oracle"
+path = "src/loader_services_oracle.rs"
+
+[[bin]]
 name = "fujimod-xm1-loader-start-oracle"
 path = "src/loader_start_oracle.rs"
 

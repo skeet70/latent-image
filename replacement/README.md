@@ -1131,6 +1131,14 @@ Core 0 waits 10 s for core 1. Then it takes the lamp, after a fault frame core 1
 
 `bazel run //emulation:loader-start-oracle -- a|b PARENT_FFBOOT LOADER_ELF INTERRUPT_ELF OUTPUT_JSON` runs stock's start and ours over a parent whose loader is stock in these extents. `INTERRUPT_ELF` is `//replacement/rtos_irq_control:icb-a` or `:icb-b`. The other core is simulated. It compares every device store in order, the calls of the phases and services, and RAM at the first dispatch, then the single entries, and lists single-word faults no case notices.
 
+## The kernel log and the mailbox services
+
+`replacement/loader_services` owns the kernel log of both loaders and loader A's mailbox services, linked over the stock extents they replace (`:loader-a`, `:loader-b`), each entry at its stock address. Of the log it holds the entries stock's images call: twelve in loader A, three in loader B.
+
+No code creates a mailbox. Send, receive and poll therefore answer as stock does for a missing one, and create halts with the panic unit `LoaderServices`. The delete accepts every number and stores nothing, because `0x724f08` calls it with the number of each task queue it deletes. Stock's delete also marks the event flag of the task before as missing.
+
+`bazel run //emulation:loader-services-oracle -- a|b PARENT_FFBOOT UNIT_ELF OUTPUT_JSON` makes each call on stock and on ours, over a parent whose loader is stock in these extents. It compares the registers, the bytes each call changes, the log hook's calls and the timer reads in order, and lists single-word faults no case notices.
+
 ## Playback decode observation
 
 <!-- evidence-record E-FUJIMOD-XM1-PLAY-JPEG-150 -->

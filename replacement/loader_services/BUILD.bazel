@@ -1,0 +1,36 @@
+load("//build-support:rust_source_boundary.bzl", "rust_source_boundary_test")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_staticlib")
+
+package(default_visibility = ["//visibility:public"])
+
+_LOADERS = ["a", "b"]
+
+[
+    xm1_rust_staticlib(
+        name = "loader-%s-rust" % loader,
+        src = "src/lib.rs",
+        crate_name = "xm1_loader_services",
+        data = ["src/log.rs", "src/mailbox.rs", "src/target.rs"],
+        rlib_deps = {"xm1_witness_panic": "//replacement/witness:panic"},
+        rustc_flags = ["--cfg", "'feature=\"domain-%s\"'" % loader, "-C", "jump-tables=no", "-C", "lto=fat"],
+    )
+    for loader in _LOADERS
+]
+
+[
+    xm1_rust_elf(
+        name = "loader-%s" % loader,
+        rust_staticlib = ":loader-%s-rust" % loader,
+        entry = "xm1_log_start",
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
+        link_map = True,
+        link_script = "loader-%s.ld" % loader,
+    )
+    for loader in _LOADERS
+]
+
+rust_source_boundary_test(
+    name = "unsafe-boundary-check",
+    srcs = glob(["src/**/*.rs"]),
+    declaration = "unsafe-boundary.json",
+)

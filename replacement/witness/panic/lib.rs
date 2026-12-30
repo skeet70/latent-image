@@ -46,6 +46,7 @@ pub enum Unit {
     RecordStore = 0x1e,
     /// Root's separate image.
     SaclacRoot = 0x1f,
+    LoaderServices = 0x27,
 }
 
 /// Lines of `Unit::Witness` panics that are not source lines.

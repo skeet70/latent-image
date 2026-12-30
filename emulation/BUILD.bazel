@@ -1056,6 +1056,12 @@ sh_binary(
 )
 
 sh_binary(
+    name = "loader-services-oracle",
+    srcs = ["@lab_fujimod_xm1//:bin/fujimod-xm1-loader-services-oracle"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
     name = "loader-start-oracle",
     srcs = ["@lab_fujimod_xm1//:bin/fujimod-xm1-loader-start-oracle"],
     visibility = ["//visibility:public"],
