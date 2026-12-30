@@ -284,6 +284,7 @@ core1WaitFields (first : rest) =
   [("site", fromMaybe "" (lookup (codeUnit code) core1Sites)), (if onCore0 then "running" else "running_b", show (codeLine code))]
     ++ [("tag", hex (codeTask code)) | codeUnit code `elem` [core1Vector, core0Fault]]
     ++ take 1 [("status", hex word) | word <- rest]
+    ++ [("core_1_regions", "changed") | word <- take 1 rest, not onCore0, testBit word 7]
     ++ zip (map (other ++) ["_exception", "_pc"] ++ ["lock_word", "waiter"]) (zipWith ($) [show, trappedText (fromMaybe 0 (listToMaybe (drop 1 rest))), hex, hex] (drop 1 rest))
   where
     code = faultCode first

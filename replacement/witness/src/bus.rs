@@ -8,6 +8,8 @@ pub trait Bus {
     /// Exclusively stores `value` in a word that reads 0, and returns whether the word holds `value` now.
     fn claim(&mut self, address: u32, value: u32) -> bool;
     fn dsb(&mut self);
+    /// DRBAR, and DRSR with DRACR from bit 16, of the executing core's MPU region, with its region select kept.
+    fn region(&mut self, region: u32) -> [u32; 2];
     /// The test terminal: `xm1_witness_panic::halt(Unit::Witness, line)` on the target, which does not return.
     fn test_terminal(&mut self, line: u32);
     /// `address`, which the target keeps in one register instead of folding it into each access.

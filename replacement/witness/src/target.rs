@@ -105,6 +105,30 @@ impl Bus for Hardware {
     #[inline(always)]
     fn dsb(&mut self) { unsafe { asm!("dsb sy", options(nostack, preserves_flags)) } }
     #[inline(always)]
+    fn region(&mut self, region: u32) -> [u32; 2] {
+        let (base, rest): (u32, u32);
+        unsafe {
+            asm!(
+                "mrc p15, 0, {kept}, c6, c2, 0",
+                "mcr p15, 0, {region}, c6, c2, 0",
+                "isb",
+                "mrc p15, 0, {base}, c6, c1, 0",
+                "mrc p15, 0, {rest}, c6, c1, 2",
+                "mrc p15, 0, {access}, c6, c1, 4",
+                "orr {rest}, {rest}, {access}, lsl #16",
+                "mcr p15, 0, {kept}, c6, c2, 0",
+                "isb",
+                kept = out(reg) _,
+                region = in(reg) region,
+                base = out(reg) base,
+                rest = out(reg) rest,
+                access = out(reg) _,
+                options(nomem, nostack, preserves_flags),
+            )
+        };
+        [base, rest]
+    }
+    #[inline(always)]
     fn test_terminal(&mut self, line: u32) {
         xm1_witness_panic::halt(xm1_witness_panic::Unit::Witness, line)
     }

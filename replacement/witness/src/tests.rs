@@ -1122,3 +1122,53 @@ fn core_1s_fault_frame_starts_again_after_core_0_took_the_lamp_back() {
     assert_eq!(machine.get(form.core0 + core0::OWNER), owner::LEAF);
     assert_eq!(sent(&mut machine), first);
 }
+
+fn region_ticks(machine: &mut Machine, count: u32) {
+    for _ in 0..count {
+        machine.advance_tick(false);
+        crate::core1::tick(machine, &forms::k::FORM);
+    }
+}
+
+#[test]
+fn a_changed_register_of_any_region_is_recorded_with_its_value() {
+    let form = &forms::k::FORM;
+    let block = form.core1;
+    let pass = 8 * crate::regions::PERIOD;
+    for region in 0..8u32 {
+        for register in 0..2u32 {
+            let mut machine = core1_machine();
+            machine.put(crate::regions::SAVED_WINDOW, 0x0146_0000);
+            region_ticks(&mut machine, 2 * pass);
+            assert_eq!(machine.get(block + core1::REGION_CHANGE), 0);
+            machine.regions[region as usize][register as usize] ^= 0x1000;
+            region_ticks(&mut machine, pass);
+            assert_eq!(machine.get(block + core1::REGION_CHANGE), 1 << 16 | region << 4 | register);
+            assert_eq!(machine.get(block + core1::REGION_VALUE), crate::regions::SETTLED[region as usize][register as usize] ^ 0x1000);
+            assert!(machine.lamp.is_empty());
+        }
+    }
+}
+
+#[test]
+fn image_4s_guards_are_no_change_while_the_plain_image_loads() {
+    let form = &forms::k::FORM;
+    let mut machine = core1_machine();
+    machine.regions[6] = [0x0110_0000, 0x0003_0027];
+    for window in [(0, 0), (0x011e_0000, 0x0028_0000)] {
+        machine.put(crate::regions::SAVED_WINDOW, window.0);
+        machine.put(crate::regions::SAVED_WINDOW + 4, window.1);
+        region_ticks(&mut machine, 256);
+        assert_eq!(machine.get(form.core1 + core1::REGION_CHANGE), 0);
+    }
+}
+
+#[test]
+fn a_frame_from_core_1_says_its_regions_changed() {
+    let form = &forms::k::FORM;
+    let mut machine = core1_machine();
+    machine.regions[0][1] = 0x1303_003b;
+    region_ticks(&mut machine, 256);
+    let (words, _) = crate::core1::frame(&mut machine, form, CORE1_WAIT, 1);
+    assert_eq!(words[1] & status::CORE1_REGIONS, status::CORE1_REGIONS);
+}

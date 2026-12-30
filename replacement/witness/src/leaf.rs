@@ -475,12 +475,13 @@ fn after_w0(flags: u32) -> u32 {
 /// back when the cell moves.
 #[inline(never)]
 pub fn core1_tick<B: Bus>(bus: &mut B, form: &Form) {
-    core1_tick_with(bus, form, |bus| core1_step(bus, form));
+    core1_tick_with(bus, form, |bus| core1_step(bus, form, 0));
 }
 
 /// One tick of core 1's stream while core 0's tick stands still.
-pub fn core1_step<B: Bus>(bus: &mut B, form: &Form) {
-    stream_step(bus, form, Stream::core1(form), status::SENT_BY_CORE1 | status::CORE0_TICK_STOPPED);
+/// `extra` joins the status word.
+pub fn core1_step<B: Bus>(bus: &mut B, form: &Form, extra: u32) {
+    stream_step(bus, form, Stream::core1(form), extra | status::SENT_BY_CORE1 | status::CORE0_TICK_STOPPED);
 }
 
 /// `core1_tick` with `step` as what core 1 sends in a tick.

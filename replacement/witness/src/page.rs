@@ -137,7 +137,17 @@ pub mod core1 {
     pub const INTERRUPTED_PC: u32 = 0x58;
     /// The frame of core 1's bounded wait, `crate::core1::FRAME_WORDS` words.
     pub const SPIN_FRAME: u32 = 0x5c;
-    pub const BYTES: u32 = 0x74;
+    /// The first of core 1's MPU registers found changed (`super::region_change`), its value and the tick (`crate::regions`).
+    pub const REGION_CHANGE: u32 = 0x74;
+    pub const REGION_VALUE: u32 = 0x78;
+    pub const REGION_TICK: u32 = 0x7c;
+    pub const BYTES: u32 = 0x80;
+}
+
+/// `core1::REGION_CHANGE`: 0 for DRBAR or 1 for DRSR with DRACR from bit 16, and the region from bit 4.
+pub mod region_change {
+    pub const REGION_SHIFT: u32 = 4;
+    pub const SEEN: u32 = 1 << 16;
 }
 
 /// Core 0's watch on core 1 (`crate::watch`), offsets from core 1's block, above the words core 1 writes. Core 0 alone writes
@@ -258,6 +268,8 @@ pub const PROGRESS_TICKS: u32 = 64;
 /// Status word bits (word 0 of every stream frame).
 pub mod status {
     pub const MASK_SHIFT: u32 = 0;
+    /// In a frame core 1 sends: one of its MPU registers changed (`core1::REGION_CHANGE`). The gate's mask has six bits.
+    pub const CORE1_REGIONS: u32 = 1 << 7;
     pub const CODE_SHIFT: u32 = 8;
     pub const PENDING: u32 = 1 << 12;
     pub const CORE1_FAULT: u32 = 1 << 13;

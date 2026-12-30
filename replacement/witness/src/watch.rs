@@ -36,29 +36,53 @@ fn snapshot<B: Bus>(bus: &mut B, form: &Form) {
     }
 }
 
-/// One tick of the frame, `page::watch::SLOT`'s half-bit for the configured number of ticks.
+/// A frame of `count` words at `words`, sent a half-bit at a time. `at` holds the next half-bit's slot, then the ticks left of
+/// the present one.
+#[derive(Clone, Copy)]
+pub struct Held {
+    pub at: u32,
+    pub words: u32,
+    pub count: u32,
+}
+
+impl Held {
+    /// Whether this tick needs the next half-bit and the frame has none left.
+    #[inline(always)]
+    pub fn ended<B: Bus>(self, bus: &mut B) -> bool {
+        bus.load32(self.at + 4) <= 1 && bus.load32(self.at) >= channel::slots(self.count)
+    }
+
+    /// One tick of the frame.
+    #[inline(never)]
+    pub fn step<B: Bus>(self, bus: &mut B, form: &Form) {
+        let left = bus.load32(self.at + 4);
+        if left > 1 {
+            bus.store32(self.at + 4, left - 1);
+            return;
+        }
+        let slot = bus.load32(self.at);
+        let word = match channel::position(slot) {
+            Some((index, _, _)) => bus.load32(self.words + 4 * index),
+            None => 0,
+        };
+        bus.store32(self.at, slot + 1);
+        let half = leaf::half_bit(bus, form);
+        bus.store32(self.at + 4, half);
+        leaf::drive(bus, form, channel::lit(word, slot));
+    }
+}
+
+/// One tick of the watch's frame, whose words are taken as it starts.
 fn send<B: Bus>(bus: &mut B, form: &Form) {
     let base = form.core1;
-    let left = bus.load32(base + watch::COUNTDOWN);
-    if left > 1 {
-        bus.store32(base + watch::COUNTDOWN, left - 1);
-        return;
+    let held = Held { at: base + watch::SLOT, words: base + watch::FRAME, count: FRAME_WORDS };
+    if held.ended(bus) {
+        bus.store32(held.at, 0);
     }
-    let mut slot = bus.load32(base + watch::SLOT);
-    if slot >= channel::slots(FRAME_WORDS) {
-        slot = 0;
-    }
-    if slot == 0 {
+    if bus.load32(held.at) == 0 {
         snapshot(bus, form);
     }
-    let word = match channel::position(slot) {
-        Some((index, _, _)) => bus.load32(base + watch::FRAME + 4 * index),
-        None => 0,
-    };
-    bus.store32(base + watch::SLOT, slot + 1);
-    let half = leaf::half_bit(bus, form);
-    bus.store32(base + watch::COUNTDOWN, half);
-    leaf::drive(bus, form, channel::lit(word, slot));
+    held.step(bus, form);
 }
 
 /// Core 0's leaf starts its frame again, or finds the lamp dark after the latch.

@@ -8,7 +8,9 @@ use crate::fault;
 use crate::form::Form;
 use crate::leaf::{self, Stream};
 use crate::page::{self, code, core0, core1, frame as kind, owner, phase, status, wait};
+use crate::regions;
 use crate::spin::{released, FRAME_WORDS};
+use crate::watch::Held;
 
 /// Tick-timer wraps before a wait looks at the tick cell, and between two looks.
 pub const EXPIRY_WRAPS: u32 = 200;
@@ -73,7 +75,7 @@ pub fn frame<B: Bus>(bus: &mut B, form: &Form, wait: Wait, held: u32) -> ([u32; 
     let (state, _) = leaf::status(bus, form);
     let class = bus.load32(record);
     let pc = if class == 0 { 0 } else { fault::saved_pc(bus, record + 4) };
-    let words = [word, state | sender, class, pc, held, wait.caller];
+    let words = [word, state | sender | regions::status(bus, form), class, pc, held, wait.caller];
     (words, if short { SHORT_WORDS } else { 6 })
 }
 
@@ -160,13 +162,15 @@ pub fn tick<B: Bus>(bus: &mut B, form: &Form) {
     bus.store32(block + core1::WAIT_LOCK, 0);
     bus.store32(block + core1::WAIT_CALLER, 0);
     check_entry(bus, form, nested);
+    regions::step(bus, form);
     if standby(bus, form) {
         bus.store32(block + core1::STALL, 0);
         return;
     }
     leaf::core1_tick_with(bus, form, |bus| {
         if !fault_step(bus, form) {
-            leaf::core1_step(bus, form);
+            let changed = regions::status(bus, form);
+            leaf::core1_step(bus, form, changed);
         }
     });
 }
@@ -179,33 +183,19 @@ fn fault_step<B: Bus>(bus: &mut B, form: &Form) -> bool {
     if bus.load32(stream.cycle) != 0 || bus.load32(form.core0 + core0::PHASE) != phase::FAULT {
         return false;
     }
-    let words_at = form.core1 + core1::SPIN_FRAME;
-    let mut slot = bus.load32(stream.slot);
-    if bus.load32(stream.frame) != kind::CORE0_FAULT << 16 | SHORT_WORDS {
-        let held = bus.load32(GLOBAL_LOCK);
-        let (words, count) = frame(bus, form, Wait { site: Site::Core0Fault, lock: GLOBAL_LOCK, caller: 0 }, held);
+    let held = Held { at: stream.slot, words: form.core1 + core1::SPIN_FRAME, count: SHORT_WORDS };
+    if bus.load32(stream.frame) != kind::CORE0_FAULT << 16 {
+        let lock = bus.load32(GLOBAL_LOCK);
+        let (words, _) = frame(bus, form, Wait { site: Site::Core0Fault, lock: GLOBAL_LOCK, caller: 0 }, lock);
         for (index, word) in words.iter().enumerate() {
-            bus.store32(words_at + 4 * index as u32, *word);
+            bus.store32(held.words + 4 * index as u32, *word);
         }
-        bus.store32(stream.frame, kind::CORE0_FAULT << 16 | count);
-        slot = 0;
-    } else {
-        let left = bus.load32(stream.countdown);
-        if left > 1 {
-            bus.store32(stream.countdown, left - 1);
-            return true;
-        }
-        if slot >= channel::slots(SHORT_WORDS) {
-            return false;
-        }
+        bus.store32(stream.frame, kind::CORE0_FAULT << 16);
+        bus.store32(stream.slot, 0);
+        bus.store32(stream.countdown, 0);
+    } else if held.ended(bus) {
+        return false;
     }
-    let word = match channel::position(slot) {
-        Some((index, _, _)) => bus.load32(words_at + 4 * index),
-        None => 0,
-    };
-    bus.store32(stream.slot, slot + 1);
-    let half = leaf::half_bit(bus, form);
-    bus.store32(stream.countdown, half);
-    leaf::drive(bus, form, channel::lit(word, slot));
+    held.step(bus, form);
     true
 }

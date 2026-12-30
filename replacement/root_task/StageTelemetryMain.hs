@@ -2310,6 +2310,10 @@ data WitnessControl = Withhold2d | HeldLock | NestedFault | TimerStopped | Retir
   | Core1HoldsLock | Core1KeepsLock | StepNoFetch
   -- On an image with KD3a: a core stops and comes back.
   | Core0Pause | SchedulerLockPause | Core1Pause
+  -- On an image with KD3a: core 1's standby, and a tag and a slot that are not its tick's.
+  | Core1Standby | Core1WrongTag
+  -- One of core 1's MPU registers changes.
+  | Core1Region
   deriving (Eq, Enum, Bounded)
 
 witnessControlName :: WitnessControl -> String
@@ -2333,6 +2337,9 @@ witnessControlName StepNoFetch = "step-no-fetch"
 witnessControlName Core0Pause = "core0-pause"
 witnessControlName SchedulerLockPause = "b-lock-pause"
 witnessControlName Core1Pause = "core1-pause"
+witnessControlName Core1Standby = "core1-standby"
+witnessControlName Core1WrongTag = "core1-wrong-tag"
+witnessControlName Core1Region = "core1-region"
 
 -- | Panic lines of `Unit::Witness` after `witness_line::TEST_TERMINAL`.
 controlLine :: WitnessControl -> Word32
@@ -2356,6 +2363,9 @@ controlLine StepNoFetch = 0
 controlLine Core0Pause = 8
 controlLine SchedulerLockPause = 9
 controlLine Core1Pause = 0
+controlLine Core1Standby = 0
+controlLine Core1WrongTag = 0
+controlLine Core1Region = 10
 
 -- | Core 0's `HALF_BIT` the control sets: 1 tick for the timer-driven fault controls, so W2's three cycles fit
 -- observe-native-run's 30 s. `TimerStopped` keeps the parent's: with the timer stopped a half-bit is `HALF_BIT`
@@ -2467,6 +2477,43 @@ controlPatches control = case control of
       ++ [0xf57ff05f, 0xe3a01000, 0xe5801000] ++ unmask ++ hold 1 ++ panic)]
   -- Core 1 masks for 7 s: the watch's 2.5 s and a whole frame.
   Core1Pause -> (placed lockSite (mask ++ hold 7 ++ unmask ++ [0xe12fff1e]) :) <$> submitted lockSite
+  -- Task 93's notification puts core 1 in its standby `wfi`. Core 0 ticks for 4 s, masks for 3 s, submits an empty call,
+  -- whose doorbell wakes core 1, and ticks for 4 s.
+  Core1Standby -> do
+    enter <- branch Call panelCall lockSite
+    let sleep = [0xe92d4010, 0xe12fff33, 0xe1a04000, 0xe3a0005d, 0xe3a01001]  -- push {r4, lr}; blx r3; mov r4, r0
+        still = hold 4 ++ mask ++ hold 3 ++ unmask
+        at count = lockSite + 4 * fromIntegral count
+        submitAt = length sleep + 1 + length still + 5
+        end = submitAt + 1 + 4 + 2
+        empty = at end
+    notify <- branch Call (at (length sleep)) 0x724558
+    submit <- branch Call (at submitAt) 0x6b0aa8
+    Right [panel [enter], placed lockSite (sleep ++ [notify] ++ still
+      ++ [0xe3a00001, movw 1 empty, movt 1 empty, 0xe1a0200d, 0xe3a03008, submit] ++ hold 4 ++ [0xe1a00004, 0xe8bd8010, 0xe12fff1e])]
+  -- Core 1 sets execute-never in region 4's DRACR. Core 0 ticks for 2 s, a whole pass of core 1's check, then does as
+  -- `Core0Pause`, so that core 1 sends its status word.
+  Core1Region -> do
+    enter <- branch Call panelCall lockSite
+    let begin = [0xe3a00001] ; tailWords = [0xe1a0200d, 0xe3a03008]
+        submitAt = length begin + 2 + length tailWords
+        rest = hold 2 ++ mask ++ hold 3 ++ unmask ++ hold 1 ++ panic
+        job = lockSite + 4 * fromIntegral (submitAt + 1 + length rest)
+    submit <- branch Call (lockSite + 4 * fromIntegral submitAt) 0x6b0aa8
+    -- mov r0, #4; RGNR; isb; movw r0, #0x1303; DRACR; isb; mov r0, #0; bx lr
+    Right [panel [enter], placed lockSite (begin ++ [movw 1 job, movt 1 job] ++ tailWords ++ [submit] ++ rest
+      ++ [0xe3a00004, 0xee060f12, 0xf57ff06f, movw 0 0x1303, 0xee060f91, 0xf57ff06f, 0xe3a00000, 0xe12fff1e])]
+  -- Around core 1's leaf, masked: the global lock reads 0x13 and the tick's active slot names line 99.
+  Core1WrongTag -> do
+    old <- branch Jump 0xd0b58 0x4b500
+    away <- branch Jump 0xd0b58 lockSite
+    let words' tag line = [movw 1 0x400c0804, movt 1 0x400c0804, 0xe3a02000 .|. tag, 0xe5812000
+          , movw 1 0x400e44cc, movt 1 0x400e44cc, 0xe3a02000 .|. line, 0xe5812000]
+        -- mrs r12, cpsr; cpsid i; push {r12}, then add lr, pc, #4; push {r11, lr}; b the step gate.
+        before = [0xe10fc000, 0xf10c0080, 0xe52dc004] ++ words' 0x13 99 ++ [0xe28fe004, 0xe92d4800]
+    gate <- branch Jump (lockSite + 4 * fromIntegral (length before)) 0x4b500
+    -- pop {r12}; msr cpsr_c, r12; pop {r11, pc}
+    Right [(0xd0b58, [old], [away]), placed lockSite (before ++ [gate] ++ words' 0x12 32 ++ [0xe49dc004, 0xe121f00c, 0xe8bd8800])]
   where
     schedulerLock = 0x400e4580
     -- mrs r3, cpsr; cpsid i
