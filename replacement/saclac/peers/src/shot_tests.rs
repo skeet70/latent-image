@@ -220,7 +220,7 @@ fn live_view_never_starts_over_a_run_that_does_not_end() {
             assert_eq!(camera.send(Request13), refused(ShotRefusal::DriveRuns));
             assert!(camera.received().is_empty());
             assert_eq!(camera.state.waited.get(), RUN_LIMIT - 10);
-            assert_eq!(camera.state.armed.get(), left_armed, "the panic that follows has to switch the outputs off");
+            assert_eq!(camera.state.armed.get(), left_armed, "the watch's next tick has to switch the outputs off");
         }
     }
 }

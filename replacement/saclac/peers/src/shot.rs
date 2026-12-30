@@ -139,7 +139,7 @@ fn hold_image_unit(state: &impl ShotState) -> Result<(), ShotRefusal> {
         state.wait_tick();
         if !state.commands().run() { return Ok(()); }
     }
-    // The caller's panic takes the path that switches off only while an output is armed.
+    // Due at once: the watch's next tick switches the outputs off. Task 43's panic only parks it.
     if !state.armed() { state.arm(0); }
     Err(ShotRefusal::DriveRuns)
 }
