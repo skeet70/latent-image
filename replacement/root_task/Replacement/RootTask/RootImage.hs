@@ -2,14 +2,20 @@
 module Replacement.RootTask.RootImage
   ( Step (..)
   , ExitForm (..)
+  , Control (..)
+  , controlWords
   , imageStart
+  , parentDigest
+  , linkDigest
   , exitStub
+  , core1Stub
+  , core1Leaving
   , usbWindows
   , rootChanges
   ) where
 
 import Control.Monad (forM, unless)
-import Data.Bits (shiftR, (.&.), (.|.))
+import Data.Bits (complement, shiftR, testBit, (.&.), (.|.))
 import qualified Data.ByteString as B
 import Data.List (sortOn)
 import Data.Word (Word32)
@@ -17,22 +23,132 @@ import Numeric (showHex)
 import Replacement.RootTask.NandGuards (Change (..), jump, wordAt)
 import Replacement.RootTask.WitnessPlacement (checkWitnessPatches, trapFill)
 
--- | `Soak` runs the Thumb soak beside stock's Task 43; `Owned` also enters the owned Task 43 and keeps the soak.
-data Step = Soak | Owned deriving (Eq, Show)
+-- | `Soak` runs the Thumb soak beside stock's Task 43; `Owned` also enters the owned Task 43 and keeps the soak;
+-- `OwnedAlone` is `Owned` without Task 42's creation.
+data Step = Soak | Owned | OwnedAlone deriving (Eq, Show)
 
 -- | `StockExit` is the control: the interrupt exit keeps the last resumed task's IT bits.
 data ExitForm = RestoringExit | StockExit deriving (Eq, Show)
 
+-- | What a control image does in Task 42, whose burst becomes the call, or on the first return into an IT block.
+data Control
+  = TaskPanic -- ^ Task 42 panics after 600 bursts, when the boot's lamp stream has ended.
+  | MaskedPanic -- ^ Task 42 panics with IRQ masked.
+  | HandlerPanic -- ^ The interrupt exit panics.
+  | RootPanic -- ^ Task 43 panics at its first message after 400 bursts, in live view, in place of the stack check.
+  | GuardDamage -- ^ Task 42 clears the lowest word of Task 43's stack before each burst.
+  | ThumbAbort -- ^ Task 42 loads from stock's no-access window at 0x1450000 in Thumb state.
+  | ThumbService -- ^ Task 42 makes an svc in Thumb state.
+  deriving (Eq, Show)
+
+-- | The control's words, below `core1Stub`, and the call of `xm1_root_soak_burst` it replaces, in the image. The panic
+-- enters core's `panic_bounds_check` with a location of its own, line 777.
+controlWords :: Control -> (String -> Either String Word32) -> (Word32 -> Word32) -> Either String ([(Word32, Word32)], [Change])
+controlWords control symbol imageWord = do
+  panics <- symbol "_RNvNtCsjw6Ar5Xz5I4_4core9panicking18panic_bounds_check"
+  site <- symbol "xm1_root_soak_call"
+  burst <- symbol "xm1_root_soak_burst"
+  let code = case control of
+        TaskPanic -> -- ldr r12, [pc, #12]; ldr r12, [r12]; cmp r12, #600; ldrlo pc, [pc, #4]; b past the two words
+          [0xe59fc00c, 0xe59cc000, 0xe35c0f96, 0x359ff004, 0xea000001, burstCount, burst .|. 1] ++ panicking panics
+        MaskedPanic -> 0xf10c0080 : panicking panics -- cpsid i
+        HandlerPanic -> panicking panics
+        RootPanic -> -- ldr r12, [pc, #12]; ldr r12, [r12]; cmp r12, #400; bxlo lr; b past the word
+          [0xe59fc00c, 0xe59cc000, 0xe35c0f64, 0x312fff1e, 0xea000000, burstCount] ++ panicking panics
+        GuardDamage -> -- ldr r12, [pc, #4]; str r12, [r12]; ldr pc, [pc]
+          [0xe59fc004, 0xe58cc000, 0xe59ff000, taskStack, burst .|. 1]
+        ThumbAbort -> [0xe3a00000, 0xe3400145] ++ inThumb 0xbf006800 -- mov r0, #0; movt r0, #0x145; ldr r0, [r0]; nop
+        ThumbService -> inThumb 0xbf00df4e -- svc #0x4e; nop
+      start = core1Stub - 4 * fromIntegral (length code)
+      stays = 0xfa000000 .|. ((burst - site - 8) `shiftR` 2 .&. 0xffffff)
+      fill = [(at, if word == here then at else word) | (at, word) <- zip [start, start + 4 ..] code]
+  unless (imageWord site == stays) (Left "the soak does not call its burst where the control replaces it")
+  entry <- (.|. 0x01000000) <$> jump site start
+  handler <- jump (exitStub + 20) start
+  check <- (.&. complement 1) <$> symbol "xm1_saclac_check_stack_guard"
+  unless (check .&. 3 == 0) (Left "the stack check is not at a word")
+  pure (fill, case control of
+    HandlerPanic -> [Change (exitStub + 20) 0 handler]
+    RootPanic -> [Change check (imageWord check) 0xf000f8df, Change (check + 4) (imageWord (check + 4)) start] -- ldr.w pc, [pc]
+    _ -> [Change site stays entry])
+  where
+    here = 0xffffffff -- the location's own address, a file name of no bytes
+    burstCount = 0xbf19cc
+    panicking target =
+      [ 0xe3a00005, 0xe3a01003, 0xe28f2008, 0xe59fc000, 0xe12fff3c -- mov r0, #5; mov r1, #3; add r2, pc, #8; ldr r12, [pc]; blx r12
+      , target .|. 1, here, 0, 777, 1 ]
+    inThumb word = [0xe28fc001, 0xe12fff1c, word, 0xe7fee7fe] -- add r12, pc, #1; bx r12; the case; b .
+
 imageStart :: Word32
-imageStart = 0xb36000
+imageStart = 0xb3e000
+
+-- | The admitted parent FFBOOT, and `root-image-fits-link.bin`.
+parentDigest, linkDigest :: String
+parentDigest = "48bd84988bb1d1bc5dcc73fd9353c9090c95b01978f853c624fea85cb49cf0d4"
+linkDigest = "9aa55851e234bf0e7a80eebd6bc37ee4898d1cf22730a7fdd0821e77b76f4a5c"
 
 -- | In the retired run "blocks", at its end; the held loops fill it from `0x4b518` up.
-exitStub :: Word32
-exitStub = 0x4bd38
+exitStub, core1Stub :: Word32
+exitStub = 0x4bd34
+core1Stub = exitStub - 4 * fromIntegral (length core1Words)
 
--- | What the USB read adds: the last message Task 43 staged and the image's record.
+-- | Core 1's tick callback leaves through this. A tick that interrupted Thumb code writes class `thumbOnCore1`, the
+-- interrupted pc with bit 0 set and the status to domain B's exception record, and counts in its frame word 0. A record of
+-- another class stays. The frame is `{status, r0-r3, r12, lr, pc}`: an outermost tick's at the address the interrupt entry
+-- pushed at `0x70001ffc`, a nested tick's above the callback's own two words.
+core1Words :: [Word32]
+core1Words =
+  [ 0xe3010ff4 -- movw r0, #0x1ff4
+  , 0xe3470000 -- movt r0, #0x7000
+  , 0xe15d0000 -- cmp sp, r0
+  , 0x05900008 -- ldreq r0, [r0, #8]
+  , 0x128d0008 -- addne r0, sp, #8
+  , 0xe5901000 -- ldr r1, [r0]
+  , 0xe3110020 -- tst r1, #0x20
+  , 0x0a00000f -- beq done
+  , 0xe30f20d8 -- movw r2, #0xf0d8
+  , 0xe344200d -- movt r2, #0x400d
+  , 0xe5923000 -- ldr r3, [r2]
+  , 0xe3530000 -- cmp r3, #0
+  , 0x13530000 .|. thumbOnCore1 -- cmpne r3, #thumbOnCore1
+  , 0x1a000009 -- bne done
+  , 0xe5821038 -- str r1, [r2, #0x38]
+  , 0xe590101c -- ldr r1, [r0, #0x1c]
+  , 0xe3811001 -- orr r1, r1, #1
+  , 0xe5821040 -- str r1, [r2, #0x40]
+  , 0xe5921004 -- ldr r1, [r2, #4]
+  , 0xe2811001 -- add r1, r1, #1
+  , 0xe5821004 -- str r1, [r2, #4]
+  , 0xf57ff05f -- dmb sy
+  , 0xe3a01000 .|. thumbOnCore1 -- mov r1, #thumbOnCore1
+  , 0xe5821000 -- str r1, [r2]
+  , 0 ] -- done: b to the word the hook replaced
+
+-- | The words at `core1Stub` that go on to @passed@.
+core1Leaving :: Word32 -> Either String [Word32]
+core1Leaving passed = (\leave' -> init core1Words ++ [leave']) <$> jump (exitStub - 4) passed
+
+-- | The class of the vector at 0x14, which ARMv7-R does not take.
+thumbOnCore1 :: Word32
+thumbOnCore1 = 5
+
+-- | Tasks 42 and 43 and each task a callback of Root runs on (`root1-callbacks.tsv`). Task 45, on core 1, keeps its stock
+-- callback.
+core0Tasks :: [Word32]
+core0Tasks = [28, 42, 43, 44, 47, 48, 50, 55, 99]
+
+-- | Task ids of `core0Tasks` whose word in stock's class table, 1 for core 0 and 2 for core 1, is not 1.
+misplacedTasks :: B.ByteString -> [Word32]
+misplacedTasks boot = [task | task <- core0Tasks, wordAt boot (0x7cad9c + 4 * (task - 1)) /= 1]
+
+-- | Task 43's stack, 32 KiB that end at the image. The bank's body holds zeros there; task creation paints it.
+taskStack :: Word32
+taskStack = imageStart - 0x8000
+
+-- | What the USB read adds: the last message Task 43 staged, the image's CRC with its record, and core 1's exception
+-- record.
 usbWindows :: [(String, Word32, Word32)]
-usbWindows = [("task43_message", 0x4169d374, 12), ("root_record", 0xbf19e0, 0x20)]
+usbWindows = [("task43_message", 0x4169d374, 12), ("root_record", 0xbf19bc, 0x44), ("core1_exception", 0x400df0d8, 0x44)]
 
 -- | The retired spans the step occupies and its word changes, with the linked image's symbols. `0xef8d1c` and `0xef8d48`
 -- are in the parent's owned Task 43 constructor. Refused: a site that does not hold the word replaced, and whatever
@@ -40,33 +156,44 @@ usbWindows = [("task43_message", 0x4169d374, 12), ("root_record", 0xbf19e0, 0x20
 rootChanges :: Step -> ExitForm -> (String -> Either String Word32) -> B.ByteString -> Either String ([(Word32, Word32)], [Change])
 rootChanges step form symbol boot = do
   createTask <- call 0xef8d1c "xm1_root_create_task_bridge"
-  soak <- call 0xef8d48 "xm1_root_start_soak"
+  soak <- case step of
+    OwnedAlone -> pure []
+    _ -> (\word -> [Change 0xef8d48 0xeb03c5ae word]) <$> call 0xef8d48 "xm1_root_start_soak"
   resume <- to 0x437a4 "xm1_root_count_resume"
   entries <- case step of
     Soak -> pure []
-    Owned -> sequence
+    _ -> sequence
       [ to 0xf01bc8 "xm1_saclac_driver_bridge" >>= \word -> pure (Change 0xf01bc8 0xe92d48f0 word)
       , to 0xefcb88 "xm1_saclac_router_entry_bridge" >>= \word -> pure (Change 0xefcb88 0xe92d4800 word)
       , to 0xefca6c "xm1_saclac_dispatch_entry_bridge" >>= \word -> pure (Change 0xefca6c 0xe92d4ff0 word) ]
-  counted <- to (exitStub + 16) "xm1_root_count_return"
-  back <- jump (exitStub + 12) 0x40364
+  counted <- to (exitStub + 20) "xm1_root_count_return"
+  back <- jump (exitStub + 16) 0x40364
   enter <- jump 0x40360 exitStub
-  let -- bic r1, r1, #0x100 (A); msr SPSR_fsxc, r1; tst r1, #0xfc00; beq 0x40364; b count
-      code = [0xe3c11c01, 0xe16ff001, 0xe3110b3f, (back .&. 0x0fffffff), counted]
+  hook <- jump 0xd0b58 core1Stub
+  passed <- branchTarget 0xd0b58 (wordAt boot 0xd0b58)
+  core1Code <- core1Leaving passed
+  unless (null (misplacedTasks boot)) (Left ("tasks " ++ show (misplacedTasks boot) ++ " do not run on core 0"))
+  let -- bic r1, r1, #0x100 (A); msr SPSR_fsxc, r1; tst r1, #0xfc00; tsteq r1, #0x6000000 (IT); beq 0x40364; b count
+      code = [0xe3c11c01, 0xe16ff001, 0xe3110b3f, 0x03110406, (back .&. 0x0fffffff), counted]
       stub = [Change at trapFill word | (at, word) <- zip [exitStub, exitStub + 4 ..] code]
       exit = case form of
         RestoringExit -> Change 0x40360 0xe169f001 enter : stub
         StockExit -> []
-      sites = [Change 0xef8d1c 0xebe0b42d createTask, Change 0xef8d48 0xeb03c5ae soak, Change 0x437a4 0xe8bd0ff0 resume] ++ entries
-      changes = sortOn changeAddress (exit ++ sites)
+      sites = [Change 0xef8d1c 0xebe0b42d createTask, Change 0x437a4 0xe8bd0ff0 resume] ++ soak ++ entries
+      watch = Change 0xd0b58 (wordAt boot 0xd0b58) hook : [Change at trapFill word | (at, word) <- zip [core1Stub, core1Stub + 4 ..] core1Code]
+      changes = sortOn changeAddress (exit ++ watch ++ sites)
   _ <- forM changes $ \change ->
     unless (wordAt boot (changeAddress change) == changeOld change)
       (Left ("0x" ++ showHex (changeAddress change) " does not hold the word the step replaces"))
   occupied <- case form of
-    RestoringExit -> checkWitnessPatches boot [(exitStub, bytes code)]
-    StockExit -> pure []
+    RestoringExit -> checkWitnessPatches boot [(core1Stub, bytes (core1Code ++ code))]
+    StockExit -> checkWitnessPatches boot [(core1Stub, bytes core1Code)]
   pure (occupied, changes)
   where
     to at name = symbol name >>= jump at
     call at name = (.|. 0x01000000) <$> to at name
+    -- The callback ends in a branch to the witness's step gate.
+    branchTarget at word
+      | word .&. 0xff000000 == 0xea000000 = Right (at + 8 + 4 * (word .&. 0xffffff) - (if testBit word 23 then 0x4000000 else 0))
+      | otherwise = Left ("0x" ++ showHex at " is not a branch")
     bytes = B.concat . map (\word -> B.pack [fromIntegral (word `shiftR` place) | place <- [0, 8, 16, 24]])

@@ -2,8 +2,14 @@ load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_host_test", "
 
 package(default_visibility = ["//visibility:public"])
 
-xm1_rust_staticlib(
-    name = "card-read-rust",
+# The control never restarts a transfer that stops at a buffer boundary.
+_VARIANTS = {
+    "": [],
+    "-control-no-resume": ["--cfg", "card_control_no_resume"],
+}
+
+[xm1_rust_staticlib(
+    name = "card-read-rust" + suffix,
     src = "src/lib.rs",
     crate_name = "xm1_card_host",
     rlib_deps = {"xm1_trace_wire": "//replacement/trace/wire:arm"},
@@ -11,18 +17,18 @@ xm1_rust_staticlib(
         "src/sectors.rs",
         "src/stock.rs",
     ],
-    rustc_flags = ["-C", "overflow-checks=off"],
-)
+    rustc_flags = ["-C", "overflow-checks=off"] + flags,
+) for suffix, flags in _VARIANTS.items()]
 
 # `stage-root-telemetry cold-card-read` places it.
-xm1_rust_elf(
-    name = "card-read-image",
-    rust_staticlib = ":card-read-rust",
+[xm1_rust_elf(
+    name = "card-read-image" + suffix,
+    rust_staticlib = ":card-read-rust" + suffix,
     asm_srcs = ["entry.S"],
     entry = "card_entry_read",
     link_script = "card-read.ld",
     extra_ldflags = ["-Wl,--gc-sections"],
-)
+) for suffix in _VARIANTS]
 
 xm1_rust_host_test(
     name = "tests",

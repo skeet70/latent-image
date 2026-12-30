@@ -50,8 +50,11 @@ pub enum MeasurementControl {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AcquisitionControl {
+    /// 0xfd.
     Initialize,
+    /// 0xff, sent when the S1 imaging job reports (completion 0x59).
     Start,
+    /// 0xfe, sent when S1 statistics end or restart.
     Stop,
 }
 

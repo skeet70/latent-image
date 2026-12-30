@@ -45,18 +45,71 @@ fn call_into_core() -> usize {
     }
 }
 
-/// Enters the placed render unit's terminal path as `record_store`'s handler does; that one is off under the same cfg.
-/// `rb_unit_panic_record`'s first word is `call_into_core`'s address and its column 0.
 #[cfg(xm1_root_panic)]
 #[allow(unsafe_code)]
-#[panic_handler]
-fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
+pub(crate) fn fatal<const UNIT: u32>(line: u32) -> ! {
+    // The witness bank this image is staged over sends five unit bits, and the stage tool cannot read a unit through
+    // `xm1_root_fatal`.
+    const { assert!(UNIT < 0x20) }
+    unsafe extern "C" { fn xm1_root_fatal(unit: u32, line: u32) -> !; }
+    unsafe { xm1_root_fatal(UNIT, line) }
+}
+
+/// Stops at `line` of Root's own code.
+#[cfg(xm1_root_panic)]
+#[allow(unsafe_code)]
+#[no_mangle]
+extern "C" fn xm1_root_halt(line: u32) -> ! { fatal::<{ xm1_witness_panic::Unit::SaclacRoot as u32 }>(line) }
+
+/// Whether the caller runs in an interrupt handler or with IRQ masked, where no task can park.
+#[cfg(xm1_root_panic)]
+#[allow(unsafe_code)]
+fn masked_or_handler() -> bool {
+    const IRQ_NESTING: *const u32 = 0x4005_45a4 as *const u32;
+    const IRQ_MASKED: u32 = 0x80;
+    let status: u32;
+    unsafe {
+        core::arch::asm!("mrs {}, cpsr", out(reg) status, options(nomem, nostack, preserves_flags));
+        status & IRQ_MASKED != 0 || IRQ_NESTING.read_volatile() != 0
+    }
+}
+
+/// The first panic of a task: what USB reads, and domain B's exception record, from which core 0's leaf repeats a lamp
+/// frame while the camera runs. Class 5 with a site whose bit 0 is clear is this panic
+/// (`Replacement.Witness.Decode`). Returns when the kernel refuses the sleep.
+#[cfg(xm1_root_panic)]
+#[allow(unsafe_code)]
+fn record_and_park(site: usize, line: u32) {
+    use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    #[repr(C)]
+    struct Record { count: AtomicU32, site: AtomicU32, line: AtomicU32 }
+    const EXCEPTION_CLASS: *mut u32 = 0x400d_f0d8 as *mut u32;
+    const EXCEPTION_PC: usize = 0x40 / 4;
+    const SOFTWARE: u32 = 5;
+    const PARK_MS: u32 = 1000;
     unsafe extern "C" {
-        fn rb_unit_panic_enter();
-        fn rb_unit_panic(site: usize, line: u32, column: u32) -> !;
+        static XM1_ROOT_PANIC: Record;
+        fn xm1_root_sleep(milliseconds: u32) -> u32;
     }
     unsafe {
-        rb_unit_panic_enter();
-        rb_unit_panic(call_into_core(), info.location().map_or(0, |at| at.line()), 0)
+        if XM1_ROOT_PANIC.count.fetch_add(1, Relaxed) == 0 {
+            XM1_ROOT_PANIC.site.store(site as u32, Relaxed);
+            XM1_ROOT_PANIC.line.store(line, Relaxed);
+            if EXCEPTION_CLASS.read_volatile() == 0 {
+                EXCEPTION_CLASS.add(EXCEPTION_PC).write_volatile(site as u32);
+                EXCEPTION_CLASS.write_volatile(SOFTWARE);
+            }
+        }
+        while xm1_root_sleep(PARK_MS) == 0 {}
     }
+}
+
+/// A task that can sleep parks and the rest of the camera runs on. Elsewhere the witness stops it and blinks the unit and
+/// line.
+#[cfg(xm1_root_panic)]
+#[panic_handler]
+fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
+    let line = info.location().map_or(0, |at| at.line());
+    if !masked_or_handler() { record_and_park(call_into_core(), line); }
+    fatal::<{ xm1_witness_panic::Unit::SaclacRoot as u32 }>(line)
 }

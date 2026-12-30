@@ -204,8 +204,10 @@ pub fn interrupt(host: &mut impl Notify) {
     if status & ERROR_SUMMARY == 0 && host.word(Word::Command) == Command::ReadSectors as u32 {
         if host.half(Half::BlockCount) != 0 {
             // The store restarts SDMA after a buffer boundary.
-            let next = host.word(Word::DmaAddress);
-            host.set_word(Word::DmaAddress, next);
+            if !cfg!(card_control_no_resume) {
+                let next = host.word(Word::DmaAddress);
+                host.set_word(Word::DmaAddress, next);
+            }
             return;
         }
         if status & TRANSFER_COMPLETE == 0 {
