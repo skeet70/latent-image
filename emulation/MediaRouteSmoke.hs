@@ -209,7 +209,7 @@ parseOptions = go Nothing Nothing Nothing Nothing defaults
     go s h out r o ("--play-plan" : v : rest)
       | Just plan <- parsePlan v = go s h out r o { optPlayPlan = plan } rest
     go s h out r o ("--browse" : v : rest)
-      | names <- T.splitOn "," (T.pack v), all (`elem` ["left", "right", "wait"]) names = go s h out r o { optBrowse = names } rest
+      | names <- T.splitOn "," (T.pack v), all (`elem` ["left", "right", "wait", "left-frames", "right-frames"]) names = go s h out r o { optBrowse = names } rest
     go s h out r o ("--no-read" : rest) = go s h out r o { optRead = False } rest
     go s h out r o ("--no-plug" : rest) = go s h out r o { optPlug = False, optRead = False } rest
     go s h out r o ("--no-photo" : rest) = go s h out r o { optNoPhoto = True } rest
@@ -2077,19 +2077,32 @@ checkFileServiceGuest bridge journal plan service = do
     , "journal_layout_excluded" .= fmap (\at -> object ["address" .= at, "bytes" .= (16 :: Int)]) layout])
 
 -- | Each key `browsePause` seconds after the last, with the frame it leaves and the witness's trigger words before the first
--- key and after each.
+-- key and after each. A key with "-frames" does not wait for its picture and keeps the frame of each of the next
+-- `browseFrames` ticks: a key's reply can come between two drawings of one picture.
 browse :: Recorder -> Bridge -> [T.Text] -> IO [Value]
 browse _ _ [] = pure []
 browse recorder bridge names = do
   first <- stepRecord bridge "photo-0"
   (first :) <$> forM (zip [1 :: Int ..] names) (\(index, name) -> do
     seconds <- replicateM browsePause (idleSecond recorder bridge >> wakeRecord bridge)
-    pressed <- if name == "wait" then pure KM.empty else key bridge name
-    record <- stepRecord bridge (T.pack ("photo-" ++ show index))
-    pure (object ["key" .= name, "reply" .= Object pressed, "seconds" .= seconds, "after" .= record]))
+    let label = T.pack ("photo-" ++ show index)
+    case T.stripSuffix "-frames" name of
+     Just plain -> do
+      before <- wakeRecord bridge
+      pressed <- call bridge (command "key" ["key" .= plain, "settle_instructions" .= (1 :: Int)])
+      first' <- stepRecord bridge (label <> "-tick-0")
+      frames <- forM [1 .. browseFrames] (\tick -> do
+        _ <- call bridge (command "idle-ticks" ["ticks" .= (120000 :: Int)])
+        stepRecord bridge (label <> "-tick-" <> T.pack (show (tick :: Int))))
+      pure (object ["key" .= plain, "reply" .= Object pressed, "seconds" .= seconds, "before" .= before, "frames" .= (first' : frames)])
+     Nothing -> do
+      pressed <- if name == "wait" then pure KM.empty else key bridge name
+      record <- stepRecord bridge label
+      pure (object ["key" .= name, "reply" .= Object pressed, "seconds" .= seconds, "after" .= record]))
 
-browsePause :: Int
+browsePause, browseFrames :: Int
 browsePause = 5
+browseFrames = 60
 
 -- | `EachTick` keeps a `wakeRecord` for each kernel tick, latest first.
 data Recorder = Unrecorded | EachTick (IORef [Value])
