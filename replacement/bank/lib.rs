@@ -20,6 +20,12 @@ extern crate xm1_image5_decoder;
 pub static XM1_KERNEL_BOUNDARY: xm1_kernel::slot_table::Boundary<7, 26> =
     xm1_kernel::slot_table::FULL_BOUNDARY;
 
+/// The bank form of the time services runs in the emulator only.
+#[cfg(rb_time_services_owned)]
+#[no_mangle]
+#[used]
+pub static XM1_REQUIRES_LENS_SAFETY_CONTRACT: u32 = 1;
+
 #[cfg(all(rb_menu_engine_owned, not(rb_time_services_owned)))]
 #[no_mangle]
 #[used]

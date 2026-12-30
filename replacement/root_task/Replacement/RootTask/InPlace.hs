@@ -11,11 +11,21 @@ module Replacement.RootTask.InPlace
   , settingsExtents
   , keepsStock
   , stockSpans
+  , Unit (..)
+  , timeServices
+  , taskCreation
+  , unitPlaced
+  , unitHeldStock
+  , strayBranches
+  , stagedFrom
+  , CreationControl (..)
+  , creationControls
+  , creationControl
   ) where
 
 import qualified ArmElf as E
 import Control.Monad (forM_, unless)
-import Data.Bits (shiftR, (.&.))
+import Data.Bits (shiftR, (.&.), (.|.))
 import qualified Data.ByteString as B
 import Data.List (find, sortOn)
 import Data.Maybe (fromMaybe)
@@ -27,20 +37,20 @@ import qualified Replacement.DcfNumbering.Carrier as Numbering
 import qualified Replacement.PlainOverlay.Stage as Plain
 import qualified Replacement.PlainOverlay.Unit as Plain
 import Replacement.RootTask.NandGuards (Change (..), jump, wordAt)
-import Replacement.RootTask.WitnessPlacement (trapFill)
+import Replacement.RootTask.WitnessPlacement (censusImages, trapFill)
 
 -- | A span's stock bytes and the owned bytes that replace them.
 data Placed = Placed {placedStart :: Word32, placedStock :: B.ByteString, placedOwned :: B.ByteString}
 
 -- | The changes that publish @placed@ in @boot@. Refused: a span the image does not hold as stock, and owned code that
--- can spin in place.
+-- can spin in place, except behind the shared panic's svc.
 placeOver :: [Placed] -> B.ByteString -> Either String [Change]
 placeOver placed boot = concat <$> mapM one placed
   where
     one (Placed start stock owned) = do
       unless (B.length stock == B.length owned && B.length stock `mod` 4 == 0) (Left ("the span at " ++ hex start ++ " changes length"))
       keepsStock [(start, stock)] boot
-      forM_ (spins start owned) $ \at -> Left ("owned code spins at " ++ hex at)
+      forM_ [at | at <- spins start owned, at < start + 4 || wordAt owned (at - start - 4) /= panicCall] $ \at -> Left ("owned code spins at " ++ hex at)
       pure [ Change (start + fromIntegral at) old new
            | at <- [0, 4 .. B.length stock - 4]
            , let old = wordAt stock (fromIntegral at); new = wordAt owned (fromIntegral at), old /= new ]
@@ -73,6 +83,85 @@ playbackPlaced plain unit elf = do
   (staged, _) <- either (Left . show) Right (Plain.stagePlain plain [(unit, elf)])
   let slice bytes (Plain.Span start end) = B.take (fromIntegral (end - start)) (B.drop (fromIntegral (start - Plain.plainBase)) bytes)
   pure [Placed (Plain.spanStart s) (slice plain s) (slice staged s) | s <- Plain.unitSpans unit]
+
+-- | A linked unit's stock code extents in image 4, the stock RAM its state takes, and its entries that other code calls.
+data Unit = Unit {unitCode, unitState :: [(Word32, Word32)], unitEntries :: [Word32]}
+
+-- | Tasks 6 and 9 with the timers, the delay and the interrupt attachment (`//replacement/time_services:in-place-image`).
+timeServices :: Unit
+timeServices = Unit
+  { unitCode = [(0x64e918, 0x64ebd0), (0x69b1a0, 0x69c77c)]
+  , unitState = [(0x954de4, 0x955180), (0x95ab1c, 0x95ada0)]
+  , unitEntries = [0x64e918, 0x64eb20, 0x69b1a0, 0x69b228, 0x69b328, 0x69b7a4, 0x69b9c4, 0x69bdc0, 0x69c364, 0x69c3f8, 0x69c430, 0x69c4a4, 0x69c628] }
+
+-- | Task creation and its storage release (`//replacement/task_submission:task-submission-image`).
+taskCreation :: Unit
+taskCreation = Unit {unitCode = [(0x725dd8, 0x72612c)], unitState = [], unitEntries = [0x725dd8, 0x726098]}
+
+-- | The unit's link over its extents, `bothTrap` in each byte the link leaves undefined. Refused: a section outside the
+-- unit's code or state, and state with initial values.
+unitPlaced :: Unit -> B.ByteString -> E.Elf -> Either String [Placed]
+unitPlaced unit image4 elf = do
+  forM_ [s | s <- E.elfSections elf, E.sectionAllocated s, E.sectionSize s > 0] $ \s -> do
+    let inside = any (\(from, to) -> E.sectionAddress s >= from && E.sectionAddress s + E.sectionSize s <= to)
+        room = if E.sectionType s == 8 then unitState unit else unitCode unit
+    unless (inside room) (Left ("section " ++ E.sectionName s ++ " leaves the unit's extents"))
+  forM_ (unitEntries unit) $ \at -> unless (all (\i -> E.byteAt elf (at + i) /= Nothing) [0 .. 3]) (Left ("the link has no entry at " ++ hex at))
+  pure [ Placed from stock (B.pack [fromMaybe (byteOf bothTrap a) (E.byteAt elf a) | a <- [from .. to - 1]])
+       | ((from, to), (_, stock)) <- zip (unitCode unit) (unitStock unit image4), to > from ]
+
+unitStock :: Unit -> B.ByteString -> [(Word32, B.ByteString)]
+unitStock unit image4 = [(from, B.take (fromIntegral (to - from)) (B.drop (fromIntegral (from - image4Base)) image4)) | (from, to) <- unitCode unit]
+
+-- | Refused: an image that is not stock in the unit's code.
+unitHeldStock :: Unit -> B.ByteString -> B.ByteString -> Either String ()
+unitHeldStock unit image4 = keepsStock (unitStock unit image4)
+
+-- | The A32 branches in `censusImages`, outside the unit, to a word of its code that is not an entry: site and target.
+strayBranches :: Unit -> B.ByteString -> [(Word32, Word32)]
+strayBranches unit boot =
+  [ (at, target) | (base, size) <- censusImages, at <- [base, base + 4 .. base + size - 4], not (inUnit at)
+  , let w = wordAt boot at, w .&. 0x0e000000 == 0x0a000000, w < 0xf0000000
+  , let field = w .&. 0xffffff; target = at + 8 + 4 * field - (if field >= 0x800000 then 0x4000000 else 0)
+  , inUnit target, target `notElem` unitEntries unit ]
+  where inUnit a = any (\(from, to) -> a >= from && a < to) (unitCode unit)
+
+-- | Whether the image with this digest, or one it was staged from, is marked. A receipt is an image's digest, its
+-- parent's and its mark.
+stagedFrom :: [(String, String, Bool)] -> String -> Bool
+stagedFrom receipts image' = go [] [image']
+  where
+    go _ [] = False
+    go seen (image : rest)
+      | image `elem` seen = go seen rest
+      | or [marked | (_, _, marked) <- named] = True
+      | otherwise = go (image : seen) ([parent | (_, parent, _) <- named] ++ rest)
+      where named = [receipt | receipt@(owned, _, _) <- receipts, owned == image]
+
+-- | A start-up fault in an image with `taskCreation` placed: Task 9's creation answers -50, or a creation on core 1 meets
+-- a `udf` between the critical pair's entry and exit.
+data CreationControl = RefuseTimerTask | Core1Fault deriving (Eq, Show)
+
+creationControls :: [(String, CreationControl)]
+creationControls = [("refuse-timer-task", RefuseTimerTask), ("core1-fault", Core1Fault)]
+
+-- | The control's words, its stub in the unit's fill. Refused: an image without this link of the unit.
+creationControl :: CreationControl -> B.ByteString -> Either String [Change]
+creationControl control boot = do
+  stay <- jump entry submit
+  let (site, held) = case control of RefuseTimerTask -> (entry, stay); Core1Fault -> (entered, 0xe1a0a000)
+  enter <- jump site stub
+  back <- jump (stub + 16) entered
+  submitted <- jump (stub + 8) submit
+  let code = case control of
+        RefuseTimerTask -> [0xe1d0c0b0, 0xe35c0009, 0x1a000000 .|. submitted .&. 0xffffff, 0xe3e00031, 0xe12fff1e] -- ldrh r12, [r0]; cmp r12, #9; bne submit; mvn r0, #49; bx lr
+        Core1Fault -> [0xe1a0a000, 0xee120e10, 0xe3041003, 0xe1500001, 0x0a000000 .|. (back + 1) .&. 0xffffff, bothTrap] -- mov r10, r0; mrc p14, 0, r0, c2, c0, 0; movw r1, #0x4003; cmp r0, r1; beq past the site
+      changes = Change site held enter : [Change at bothTrap word | (at, word) <- zip [stub, stub + 4 ..] code, word /= bothTrap]
+  forM_ changes $ \change -> unless (wordAt boot (changeAddress change) == changeOld change)
+    (Left (hex (changeAddress change) ++ " does not hold the word the control replaces"))
+  pure changes
+  where
+    entry = 0x725dd8; submit = 0x725ea4; entered = 0x725ed0; stub = 0x7260a4
 
 applyChanges :: B.ByteString -> [Change] -> B.ByteString
 applyChanges boot = B.concat . go 0 . sortOn changeAddress
@@ -128,7 +217,19 @@ image4Base :: Word32
 image4Base = 0x61c400
 
 trapByte :: Word32 -> Word8
-trapByte at = fromIntegral (trapFill `shiftR` (8 * fromIntegral (at .&. 3)))
+trapByte = byteOf trapFill
+
+-- | The byte at an address of memory filled with a word.
+byteOf :: Word32 -> Word32 -> Word8
+byteOf word at = fromIntegral (word `shiftR` (8 * fromIntegral (at .&. 3)))
+
+-- | `udf` as an A32 word and as its low Thumb half.
+bothTrap :: Word32
+bothTrap = 0xe7f0def0
+
+-- | `svc #xm1_witness_panic::SVC_IMMEDIATE`.
+panicCall :: Word32
+panicCall = 0xef57544e
 
 hex :: Word32 -> String
 hex value = "0x" ++ showHex value ""
