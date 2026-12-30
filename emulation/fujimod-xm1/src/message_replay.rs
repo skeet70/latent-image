@@ -36,6 +36,8 @@ struct Message {
     entry: u32,
     extent: (u32, u32),
     pieces: &'static [u32],
+    /// Pieces a recording holds again after the call, at its site NAME-end.
+    ends: &'static [u32],
     compared: &'static [(u32, u32)],
     /// What stock alone writes.
     unlike: &'static [(u32, u32)],
@@ -66,7 +68,9 @@ const MEASUREMENT: Message = Message {
     site: "3d00",
     entry: 0xf7448c,
     extent: (0xf7448c, 0xf76414),
-    pieces: &[0x146_00f0, 0x146_0558, SELECTION, STATISTICS, 0x5ffc_0140, 0x5ffc_1140, 0x5ffc_2140, 0x5ffc_3140, 0x5ffc_4140, 0x5ffc_5140, 0x5ffc_6140],
+    pieces: &[0x146_00f0, 0x146_0558, SELECTION, STATISTICS, 0x5ffc_0140, 0x5ffc_1140, 0x5ffc_2140, 0x5ffc_3140, 0x5ffc_4140, 0x5ffc_5140, 0x5ffc_6140,
+        0x10e_3850, LENS, LENS + 0x1000, LENS + 0x2000, LENS + 0x3000, LENS + 0x4000, LENS_TABLE, COLOURS],
+    ends: &[0x146_0558, 0x16d_4200, 0x16d_5200, 0x10e_3850, 0x5ffc_0140, 0x5ffc_1140, 0x5ffc_2140, 0x5ffc_3140, 0x5ffc_4140, 0x5ffc_5140, 0x5ffc_6140],
     compared: &[(0x146_00f0, 0x146_0e68), (0x16d_4200, 0x16d_5420), (0x10e_3850, 0x10e_385c), (0x171_7768, 0x171_7770), (0x5ffc_0000, 0x5ffc_7000)],
     unlike: &UNLIKE,
     dropped: Some(0xfa7ecc),
@@ -78,7 +82,8 @@ const BALANCE: Message = Message {
     site: "3d02",
     entry: 0xfe6cdc,
     extent: (0xfe6cdc, 0xfe7300),
-    pieces: &[0x146_00f0, 0x16e_f820, SUMS, AREAS],
+    pieces: &[0x146_00f0, 0x16e_f820, SUMS, AREAS, LENS, LENS + 0x1000, LENS + 0x2000, LENS + 0x3000, LENS + 0x4000, LENS_TABLE, COLOURS],
+    ends: &[0x16e_f820],
     compared: &[(0x146_00f0, 0x146_01e4), (0x16e_f820, 0x16f_07cc), (SUMS, SUMS + 0x1000), (AREAS, AREAS + 0x80)],
     // A copy of the received message nothing reads.
     unlike: &[(0x146_01e4, 0x146_02d8)],
@@ -89,14 +94,16 @@ const BALANCE: Message = Message {
 
 /// The lens's data in the configuration bank.
 const LENS: u32 = BANK + 0x3e_0000;
-/// How many pieces, from the second on, a recording holds again after the call.
-const END_PIECES: usize = 14;
+const LENS_TABLE: u32 = BANK + 0x3f_2400;
+/// White balance coefficients that image 4 computes at the start.
+const COLOURS: u32 = 0x94_0b00;
 const CONTRAST: Message = Message {
     site: "3d01",
     entry: 0xf7aa88,
     extent: (0xf7aa88, 0xf7e364),
     pieces: &[0x146_00f0, 0x146_0300, 0x146_1300, 0x146_2300, 0x10e_3850, 0x16c_c900, 0x16c_d900, 0x16c_e900, 0x16c_f900, 0x16d_0900, 0x16d_1900, 0x16d_2900, 0x16d_3900, 0x16d_4900, 0x16d_8700, 0x171_7b80,
-        0x5ffc_0000, 0x5ffc_1000, 0x5ffc_2000, 0x5ffc_3000, 0x5ffc_4000, 0x5ffc_5000, 0x5ffc_6000, LENS, LENS + 0x1000, LENS + 0x2000, LENS + 0x3000, LENS + 0x4000, BANK + 0x3f_2400],
+        0x5ffc_0000, 0x5ffc_1000, 0x5ffc_2000, 0x5ffc_3000, 0x5ffc_4000, 0x5ffc_5000, 0x5ffc_6000, LENS, LENS + 0x1000, LENS + 0x2000, LENS + 0x3000, LENS + 0x4000, LENS_TABLE, 0x91_4db8],
+    ends: &[0x146_0300, 0x146_1300, 0x146_2300, 0x10e_3850, 0x16c_c900, 0x16c_d900, 0x16c_e900, 0x16c_f900, 0x16d_0900, 0x16d_1900, 0x16d_2900, 0x16d_3900, 0x16d_4900, 0x16d_8700],
     compared: &[(0x146_00f0, 0x146_01e4), (0x146_0300, 0x146_2600), (0x10e_3850, 0x10e_385c), (0x16c_c900, 0x16d_5600), (0x16d_8700, 0x16d_8720)],
     unlike: &[],
     dropped: None,
@@ -119,7 +126,7 @@ impl Dice {
 }
 
 #[derive(Default)]
-struct Seen { written: BTreeSet<(u32, u32)>, executed: BTreeSet<u32>, lowest: u32, instructions: u64, longest: u64, supplied: Vec<(u32, u32)>, own: BTreeSet<u32>, unsupplied: BTreeMap<u32, u32>, stops: BTreeMap<u32, u32> }
+struct Seen { written: BTreeSet<(u32, u32)>, executed: BTreeSet<u32>, lowest: u32, instructions: u64, longest: u64, supplied: Vec<(u32, u32)>, own: BTreeSet<u32>, unsupplied: BTreeMap<u32, u32>, settings: BTreeSet<u32>, stops: BTreeMap<u32, u32> }
 struct Context { cpu: *const dyn Cpu, seen: UnsafeCell<Seen> }
 /// The CPU drops first: its hooks and mapping point into the other fields.
 struct Guest { cpu: Box<dyn Cpu>, context: Box<Context>, _ram: Backing }
@@ -139,15 +146,16 @@ unsafe fn store(_: Access, address: u64, _: i32, _: i64, data: *mut c_void) {
     seen.written.insert((from, from + 64));
 }
 
-/// The guest's RAM past the loaded images; below it a load finds what the camera's flash holds.
-const DATA: u32 = 0x10e_0000;
+/// The variables of image 4, and the RAM past the images. A load elsewhere finds what the camera's flash holds.
+const DATA: [(u32, u32); 2] = [(0x89_ec00, 0xac_a400), (0x10e_0000, STUBS)];
 unsafe fn trace(access: Access, address: u64, bytes: i32, _: i64, data: *mut c_void) {
     let context = unsafe { &*data.cast::<Context>() };
     let seen = unsafe { &mut *context.seen.get() };
     let words = (physical(address as u32) & !3..physical(address as u32) + bytes as u32).step_by(4);
     if access == Access::Write { return seen.own.extend(words); }
     for word in words {
-        if (DATA..STUBS).contains(&word) && !seen.own.contains(&word) && !seen.supplied.iter().any(|(from, to)| (*from..*to).contains(&word)) {
+        if (BANK..BANK + 0x40_0000).contains(&word) { seen.settings.insert(word); }
+        if word != BANK_WORD && DATA.iter().any(|(from, to)| (*from..*to).contains(&word)) && !seen.own.contains(&word) && !seen.supplied.iter().any(|(from, to)| (*from..*to).contains(&word)) {
             let mut pc = [0; 4];
             if unsafe { &*context.cpu }.read_register(arm::PC, &mut pc).is_ok() { seen.unsupplied.entry(word).or_insert(u32::from_le_bytes(pc)); }
         }
@@ -247,7 +255,7 @@ const KEYS: [(u32, u32); 5] = [(0x6399, 0x639e), (0x6423, 0x6499), (0x6499, 0x65
 
 /// A stream's configuration, the owner's areas and their statistics.
 fn surroundings(guest: &Guest, images: &Images<'_>, dice: &mut Dice) -> Result<()> {
-    // 0 takes the white balance weights from the configuration, 1 from a table the replay does not hold.
+    // 0 takes the white balance weights from the configuration, 1 from `COLOURS`.
     guest.bytes(BANK + 0x8e40, &[dice.below(2) as u8])?;
     for (from, to) in KEYS { guest.bytes(BANK + from, &images.configuration[from as usize..to as usize])?; }
     if dice.once_in(2) {
@@ -345,6 +353,7 @@ fn balances(guest: &Guest, images: &Images<'_>, dice: &mut Dice, seed: u64, take
     let areas: Vec<u8> = (0..64).flat_map(|_| dice.around(middle, 250).to_le_bytes()).collect();
     guest.bytes(AREAS, &areas)?;
     guest.bytes(BANK + 0x8067, &[dice.below(2) as u8])?;
+    guest.bytes(BANK + 0x8e40, &[dice.below(2) as u8])?;
     for at in ZEROED { guest.bytes(BALANCE_STATE + at, &dice.word().to_le_bytes()[..2])?; }
     for step in [1, 2, 3, dice.below(6) as u8] {
         request[4] = step;
@@ -393,7 +402,7 @@ fn recorded(name: &str, pieces: usize, path: &PathBuf) -> Result<Vec<Vec<Vec<u8>
         .map(|site| site.5.iter().map(decode).collect()).collect()
 }
 
-fn recorded_ends(message: &Message, path: &PathBuf) -> Result<Vec<Vec<Vec<u8>>>> { recorded(&format!("{}-end", message.site), END_PIECES, path) }
+fn recorded_ends(message: &Message, path: &PathBuf) -> Result<Vec<Vec<Vec<u8>>>> { recorded(&format!("{}-end", message.site), message.ends.len(), path) }
 
 #[derive(Serialize)]
 struct Report { parent: String, configuration: String, unit: String, recorded: usize, calls: usize, stopped: usize, stock_stops: BTreeMap<u32, u32>, differences: Vec<Difference>, strays: [Vec<(u32, u32)>; 2], stack: [u32; 2], most_instructions: [u64; 2], faults: usize, missed: Vec<(Fault, Mutation)>, unexecuted: Vec<u32>, passed: bool }
@@ -407,8 +416,8 @@ fn main() -> ExitCode {
 }
 
 /// Runs stock alone on the recorded calls and prints each word it reads that neither the recording, the configuration nor
-/// the call itself has set, with the first instruction that read it. A site NAME-end holds the RAM after the call, from the
-/// second piece on; each word that differs from it is printed.
+/// the call itself has set, with the first instruction that read it. Then each word that differs from the RAM recorded after
+/// the call, and the code that ran.
 fn inputs(arguments: &[PathBuf]) -> Result<bool> {
     let [name, parent, configuration, recordings @ ..] = arguments else { return Err(USAGE.into()) };
     let message = [&MEASUREMENT, &CONTRAST, &BALANCE].into_iter().find(|message| name.as_os_str() == message.site).ok_or(USAGE)?;
@@ -421,7 +430,9 @@ fn inputs(arguments: &[PathBuf]) -> Result<bool> {
     let data: *mut c_void = (&raw const *guest.context).cast_mut().cast();
     unsafe { guest.cpu.install_hooks(&[Hook::Memory { callback: trace, data, read: true, write: true, range: HookRange::All }])? };
     guest.bytes(BANK, &configuration)?;
-    let (mut returned, mut unlike) = (0, BTreeMap::<u32, u32>::new());
+    let (mut returned, mut unlike) = (0, BTreeMap::<u32, Vec<usize>>::new());
+    let supplied = |word: u32| message.pieces.iter().zip(&calls[0]).any(|(at, bytes)| (*at..at + bytes.len() as u32).contains(&word));
+    let own = |word: u32| message.callback == word || message.unlike.iter().any(|(from, to)| (*from..*to).contains(&word));
     for (index, call) in calls.iter().enumerate() {
         guest.load(message, call)?;
         guest.put(message.callback, &[CALLBACK])?;
@@ -429,9 +440,11 @@ fn inputs(arguments: &[PathBuf]) -> Result<bool> {
         seen.own.clear();
         seen.supplied = message.pieces.iter().zip(call).map(|(at, bytes)| (*at, at + bytes.len() as u32)).chain([(BANK, BANK + configuration.len() as u32)]).collect();
         returned += usize::from(guest.call(message)?.returned);
-        for (at, end) in message.pieces[1..].iter().zip(ends.get(index).into_iter().flatten()) {
+        for (at, end) in message.ends.iter().zip(ends.get(index).into_iter().flatten()) {
             let left = guest.get(*at, end.len())?;
-            for word in (0..end.len()).step_by(4).filter(|word| left[*word..word + 4] != end[*word..word + 4]) { *unlike.entry(at + word as u32).or_default() += 1; }
+            for at in (0..end.len()).step_by(4).filter(|word| left[*word..word + 4] != end[*word..word + 4]).map(|word| at + word as u32) {
+                if (supplied(at) || seen.own.contains(&at)) && !own(at) { unlike.entry(at).or_default().push(index); }
+            }
         }
     }
     let seen = unsafe { &*guest.context.seen.get() };
@@ -439,8 +452,11 @@ fn inputs(arguments: &[PathBuf]) -> Result<bool> {
     for (at, pc) in &seen.stops { println!("stopped at {at:#x}: {pc}"); }
     for (word, pc) in &seen.unsupplied { println!("{word:#x} read at {pc:#x}"); }
     println!("{} ends compared", ends.len());
-    for (word, count) in &unlike { println!("{word:#x} differs from the recording in {count} calls"); }
+    for (word, calls) in &unlike { println!("{word:#x} differs from the recording in {} calls: {:?}", calls.len(), &calls[..calls.len().min(12)]); }
     for (from, to) in seen.written.iter().filter(|(from, to)| *from < STUBS && !message.compared.iter().any(|(start, end)| from < end && to > start)) { println!("{from:#x} written, not compared"); }
+    let ran: Vec<u32> = seen.executed.iter().copied().filter(|address| *address < STUBS).collect();
+    println!("configuration read: {}", seen.settings.iter().map(|word| format!("{:x}", word - BANK)).collect::<Vec<_>>().join(" "));
+    for run in ran.chunk_by(|address, next| *next == address + 4) { println!("ran {:#x} to {:#x}", run[0], run[run.len() - 1] + 4); }
     Ok(!calls.is_empty() && returned == calls.len() && seen.unsupplied.is_empty())
 }
 
