@@ -15,11 +15,11 @@ package(default_visibility = ["//visibility:public"])
     for domain in ["a", "b"]
 ]
 
-# K7b: loader A's S3d services and tick callbacks over stock S1/S2 and K1's timer, counting into
+# K7b: each loader's S3d services and tick callbacks over stock S1/S2 and K1's timer, counting into
 # `lifecycle_progress`.
 [
     xm1_rust_staticlib(
-        name = "k7b%s-a-rust" % variant,
+        name = "k7b%s-%s-rust" % (variant, domain),
         src = "s3d_abi.rs",
         crate_name = "xm1_rtos_scheduler_s3d",
         data = [
@@ -37,11 +37,11 @@ package(default_visibility = ["//visibility:public"])
         },
         rustc_flags = [
             flag
-            for feature in ["domain-a", "stage", "timer-entry", "k7b"] + features
+            for feature in ["domain-" + domain, "stage", "timer-entry", "k7b"] + features
             for flag in ["--cfg", "'feature=\"%s\"'" % feature]
         ],
     )
-    for variant, features in K7B_BUILDS
+    for variant, domain, features in K7B_BUILDS
 ]
 
 haskell_library(

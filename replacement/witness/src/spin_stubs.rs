@@ -5,6 +5,9 @@
 //! The wait uses r0 to r3 and r12 and no stack: r0 the lock word's address, r1 the word as last seen held, r2 the timer
 //! count, r3 the wraps in bits 0..8 and the site in bits 24..31. Bit 31 marks the vector's second back-edge, whose loop
 //! head differs. The acquire site keeps r0 and lr for its loop head.
+//!
+//! With `xm1_witness_vectors` the owned interrupt vector's lock loop calls the vector's wait, which returns once the word
+//! reads 0.
 
 use core::arch::global_asm;
 
@@ -14,6 +17,10 @@ use crate::page::{core0, core1, wait};
 use crate::spin::{self, Site, Wait, EXPIRY_WRAPS};
 use xm1_trace_wire::witness_progress;
 use xm1_witness_panic::Unit;
+
+/// Bits of r3 that number the site, from bit 24; the called wait marks itself in the seventh.
+const CALLED: u32 = cfg!(xm1_witness_vectors) as u32;
+const SITE_BITS: u32 = 7 - CALLED;
 
 const CORE1: u32 = witness_progress::ALIAS | witness_progress::CORE1;
 
@@ -51,6 +58,9 @@ xm1_spin_\name:
     site vector_claim, 0x80000000, 1f
     site critical, 0x01000000, 1f
     site acquire, 0x02000000, 2f
+    .if {called}
+    site vector_wait, 0x40000000, 1f
+    .endif
 1:  movw r0, #:lower16:LOCK
     movt r0, #:upper16:LOCK
 2:  mov r1, #0
@@ -82,13 +92,13 @@ xm1_spin_\name:
     stmdb r12!, {{r0, r3, lr}}
     mov sp, r12
     mov r2, lr
-    ubfx r3, r3, #24, #7
+    ubfx r3, r3, #24, #{site_bits}
     bl xm1_spin_blink
     mov r1, r0
     ldm sp, {{r0, r3, lr}}
     ldr sp, [sp, #12]
     orr r3, r3, #EXPIRED
-6:  ubfx r2, r3, #24, #7
+6:  ubfx r2, r3, #24, #{site_bits}
     movw r12, #:lower16:WAITS
     movt r12, #:upper16:WAITS
     add r12, r12, r2, lsl #2
@@ -103,6 +113,10 @@ xm1_spin_\name:
     beq xm1_spin_head_critical
     cmp r12, #2
     beq xm1_spin_head_acquire
+    .if {called}
+    cmp r12, #0x40
+    bxeq lr
+    .endif
     b xm1_spin_head_vector_claim
     .size xm1_spin_acquire, . - xm1_spin_acquire
     .popsection
@@ -138,6 +152,8 @@ xm1_spin_critical_gate:
     expired = const wait::EXPIRED,
     wraps_shift = const wait::WRAPS_SHIFT,
     expiry = const EXPIRY_WRAPS,
+    called = const CALLED,
+    site_bits = const SITE_BITS,
 );
 
 // Core 1's armed step. Domain B's tick callback ends in `pop {r11, pc}` at `0xd0b58`; the hook sends it to a gate in

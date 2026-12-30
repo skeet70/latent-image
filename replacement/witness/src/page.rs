@@ -1,6 +1,11 @@
 //! Offsets in the two state blocks. Core 0's block holds the configuration, the lamp's level and owner, and the
 //! words both cores share; core 1's block holds only its own stream.
 
+use xm1_trace_wire::witness_progress;
+
+const _: () = assert!(witness_progress::LAMP_LEVEL == witness_progress::BASE + core0::LEVEL);
+const _: () = assert!(witness_progress::LAMP_OWNER == witness_progress::BASE + core0::OWNER && owner::LEAF == 0);
+
 pub const MAGIC_VALUE: u32 = u32::from_le_bytes(*b"WTN1");
 
 pub mod core0 {
@@ -119,7 +124,52 @@ pub mod core1 {
     /// `PROVEN_VALUE` once core 1 fetched and read the bank's step (`spin_stubs.rs`).
     pub const PROVEN: u32 = 0x38;
     pub const PROVEN_VALUE: u32 = 1;
-    pub const BYTES: u32 = 0x3c;
+    /// The lock of an acquire on core 1 that expired, 0 again at core 1's next tick, and its waiter's return address.
+    pub const WAIT_LOCK: u32 = 0x3c;
+    pub const WAIT_CALLER: u32 = 0x40;
+    /// A `super::wait` word per `crate::core1::Site`.
+    pub const LONGEST_WAITS: u32 = 0x44;
+    /// As core 0's `FOREIGN_TAG` and `SLOT_MISSES`, for core 1's ticks, and the largest nesting count of a nested one.
+    pub const FOREIGN_TAG: u32 = 0x4c;
+    pub const SLOT_MISSES: u32 = 0x50;
+    pub const NESTING: u32 = 0x54;
+    /// The pc core 1's last tick interrupted.
+    pub const INTERRUPTED_PC: u32 = 0x58;
+    /// The frame of core 1's bounded wait, `crate::core1::FRAME_WORDS` words.
+    pub const SPIN_FRAME: u32 = 0x5c;
+    /// The first of core 1's MPU registers found changed (`super::region_change`), its value and the tick (`crate::regions`).
+    pub const REGION_CHANGE: u32 = 0x74;
+    pub const REGION_VALUE: u32 = 0x78;
+    pub const REGION_TICK: u32 = 0x7c;
+    pub const BYTES: u32 = 0x80;
+}
+
+/// `core1::REGION_CHANGE`: 0 for DRBAR or 1 for DRSR with DRACR from bit 16, and the region from bit 4.
+pub mod region_change {
+    pub const REGION_SHIFT: u32 = 4;
+    pub const SEEN: u32 = 1 << 16;
+}
+
+/// Core 0's watch on core 1 (`crate::watch`), offsets from core 1's block, above the words core 1 writes. Core 0 alone writes
+/// these.
+pub mod watch {
+    /// The ticks core 1 may be behind before the watch looks closer: the most seen, or `SENDING`, which every count exceeds.
+    pub const LIMIT: u32 = 0x80;
+    pub const SENDING: u32 = u32::MAX;
+    /// The most ticks core 1 was behind and came back from, below `super::WATCH_TICKS`.
+    pub const LONGEST: u32 = 0x84;
+    /// The last tick on which core 1's standby task ran, or before core 1's first tick the one of the watch's first look.
+    pub const EXCUSED: u32 = 0x88;
+    /// Times the watch began to send.
+    pub const REPORTS: u32 = 0x8c;
+    pub const SLOT: u32 = 0x90;
+    pub const COUNTDOWN: u32 = 0x94;
+    /// `crate::watch::FRAME_WORDS` words.
+    pub const FRAME: u32 = 0x98;
+    /// The ticks from the watch's first look to its last one before core 1's first tick.
+    pub const START_GAP: u32 = 0xac;
+    pub const BYTES: u32 = 0xb0;
+    const _: () = assert!(LIMIT >= super::core1::BYTES);
 }
 
 /// A `core0::LONGEST_WAITS` word: the lock word's low bits as last seen held, and the tick timer's wraps the wait lasted.
@@ -140,6 +190,8 @@ pub mod frame {
     pub const FAULT: u32 = 2;
     /// The runtime-helper check's frame.
     pub const CHECK: u32 = 3;
+    /// Core 1's frame of core 0's fault (`core1::Site::Core0Fault`).
+    pub const CORE0_FAULT: u32 = 4;
 }
 
 /// W2's step word: the half-bit slot within the frame, the cycle, the cycles to send and the lamp's level on entry.
@@ -209,12 +261,17 @@ pub const DEFAULT_DEADLINE: u32 = 18_000;
 pub const STEP_TICKS: u32 = 3000;
 /// Core-1 ticks with the tick cell unmoved before core 1 claims the lamp.
 pub const STALL_TICKS: u32 = 200;
+/// Core 0's ticks after core 1's last before the watch reports it: a bounded wait that began up to a tick later has
+/// expired and is recorded.
+pub const WATCH_TICKS: u32 = 250;
 /// Ticks per unit of the progress word's time since the last gate change.
 pub const PROGRESS_TICKS: u32 = 64;
 
 /// Status word bits (word 0 of every stream frame).
 pub mod status {
     pub const MASK_SHIFT: u32 = 0;
+    /// In a frame core 1 sends: one of its MPU registers changed (`core1::REGION_CHANGE`).
+    pub const CORE1_REGIONS: u32 = 1 << 7;
     pub const CODE_SHIFT: u32 = 8;
     pub const PENDING: u32 = 1 << 12;
     pub const CORE1_FAULT: u32 = 1 << 13;
@@ -265,6 +322,12 @@ pub mod code {
     /// The bounded wait's frame: `TASK_MASK`'s bits hold the global lock's tag (0 for a scheduler lock), `CORE1` says the
     /// holder is core 1, the unit names the site and the line holds the waiting core's running task id.
     pub const BOUNDED_WAIT: u32 = 6;
+    /// In a bounded wait's frame that names core 1, above the task id: core 1's last `vector_progress` stage and its
+    /// nesting count, saturating. 0 before core 1's first owned interrupt.
+    pub const STAGE_SHIFT: u32 = 26;
+    pub const STAGE_MASK: u32 = 0x7;
+    pub const STAGE_DEPTH_SHIFT: u32 = 3;
+    pub const STAGE_DEPTH_MAX: u32 = 0x7;
     /// `xm1_witness_panic::Unit`'s ids of the runtime-helper check's frame, whose class is 0. The Thumb probe's line is its
     /// state.
     pub const HELPER_CHECK: u32 = 0x1b;

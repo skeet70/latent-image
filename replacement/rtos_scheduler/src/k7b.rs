@@ -1,4 +1,4 @@
-//! K7b: loader A's S3d services and tick callbacks count into `xm1_trace_wire::lifecycle_progress`. Each call that
+//! K7b: the entry domain's S3d services and tick callbacks count into its `xm1_trace_wire::lifecycle_progress` page. Each call that
 //! takes the scheduler lock makes one counter increment and one store of `LAST`, inline, with the lock held and IRQ
 //! masked.
 
@@ -6,10 +6,16 @@ use core::ptr::{read_volatile, write_volatile};
 
 use crate::s3d::layout::{Domain, Task};
 use crate::s3d::{Entry, Outcome};
-use xm1_trace_wire::lifecycle_progress as page;
+use crate::EXECUTING;
+use xm1_trace_wire::{domain_b_progress, lifecycle_progress as page};
 
-const PAGE: u32 = page::ALIAS | page::BASE;
-const TASKS: u32 = Domain::A.words().task_table.0;
+const PAGE: u32 = page::ALIAS
+    | match EXECUTING {
+        Domain::A => page::BASE,
+        Domain::B => domain_b_progress::LIFECYCLE,
+    };
+#[cfg(feature = "domain-a")]
+const TASKS: u32 = EXECUTING.words().task_table.0;
 
 /// The `COUNTS` index of an (entry, outcome) pair, `page::OTHER` for a pair no entry reports.
 const fn counter(entry: Entry, outcome: Outcome) -> u32 {
@@ -45,6 +51,20 @@ const fn counter(entry: Entry, outcome: Outcome) -> u32 {
     }
 }
 
+/// `LAST`'s task and value.
+#[cfg(feature = "domain-a")]
+#[inline(always)]
+fn last(task: Task, value: u32) -> u32 {
+    task.0 .0.wrapping_sub(TASKS) << page::LAST_TASK_SHIFT | value << page::LAST_VALUE_SHIFT
+}
+
+/// `LAST`'s task and the value's low bits.
+#[cfg(feature = "domain-b")]
+#[inline(always)]
+fn last(task: Task, value: u32) -> u32 {
+    domain_b_progress::last_task(task.0 .0, page::LAST_TASK_SHIFT) | value << domain_b_progress::LAST_VALUE_SHIFT
+}
+
 #[inline(always)]
 pub(crate) fn note(entry: Entry, outcome: Outcome, task: Task, value: u32) {
     let index = counter(entry, outcome);
@@ -53,7 +73,7 @@ pub(crate) fn note(entry: Entry, outcome: Outcome, task: Task, value: u32) {
         write_volatile(at, read_volatile(at).wrapping_add(1));
         write_volatile(
             (PAGE + page::LAST) as *mut u32,
-            index | task.0 .0.wrapping_sub(TASKS) << page::LAST_TASK_SHIFT | value << page::LAST_VALUE_SHIFT,
+            index | last(task, value),
         );
     }
 }

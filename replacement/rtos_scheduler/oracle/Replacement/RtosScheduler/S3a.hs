@@ -1,5 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
-module Replacement.RtosScheduler.S3a (Service (..), services, serviceName, serviceExtent, Scenario (..), scenarios, Linked (..), makeSpec, difference, expected, contractHolds, controlSpec) where
+module Replacement.RtosScheduler.S3a (Service (..), services, serviceName, serviceExtent, Scenario (..), scenarios, handlerRotationRows, Linked (..), makeSpec, difference, expected, contractHolds, controlSpec) where
 
 import Data.Bits ((.&.), (.|.), shiftL)
 import qualified Data.ByteString as B
@@ -14,7 +14,7 @@ import Replacement.RtosScheduler.Layout
 import Replacement.RtosScheduler.Oracle (Env (..), Row (..), Locality (..), Body (..), caseGrid, caseSpec, taskAddress, recordAddress)
 import qualified Replacement.RtosPlatform.Aggregate as Agg
 import Replacement.RtosScheduler.Regions (Helper (Rotate))
-import Replacement.RtosScheduler.Staged (countRoutines, pageRegion, tickTimer, withoutPages)
+import Replacement.RtosScheduler.Staged (countRoutines, pageRegions, tickTimer, withoutPages)
 
 data Service = Disable | Enable | Exit | RotateTask | RotateInterrupt | RotateCore | RotateInterruptCore deriving (Eq, Show, Enum, Bounded)
 services :: [Service]
@@ -45,6 +45,8 @@ data Scenario = Scenario
   { context :: Word32, irqMasked :: Bool, selector :: Word32, priority :: Word32
   , members :: Int, selectedQueue :: Bool, dispatchWord :: Word32, rescheduleWord :: Word32
   , discarded :: Word32, flags :: Word32, ready :: Bool, held :: Bool, retryAcquire :: Bool, entryControl :: Word32
+  , refusedFor :: Maybe Int -- ^ Every acquire fails, and the case stops after this many instructions.
+  , thirdRecord :: Bool -- ^ Selector 3 finds a record after the two contexts.
   } deriving (Eq, Show)
 
 interruptService :: Service -> Bool
@@ -57,7 +59,7 @@ rotation s = s `elem` [RotateTask, RotateInterrupt, RotateCore, RotateInterruptC
 scenarios :: Service -> [Scenario]
 scenarios s = baseRows ++ refusalRows ++ specialRows
   where
-    base = Scenario (if interruptService s then 1 else 0) False 0 4 2 True 1 0 0 0 True False False 0x53
+    base = baseScenario s
     baseRows
       | rotation s = [base {selector=c, priority=p, members=n, selectedQueue=q, dispatchWord=d, rescheduleWord=r} | c <- if coreService s then [0,1,2] else [0], p <- if s==RotateTask then [0,1,4,16] else [1,4,16], n <- [0,1,2,3], q <- [False,True], d <- [0,1,2,0x80000000], r <- [0,1,0x80000000]]
       | s==Exit = [base {dispatchWord=d, discarded=x, flags=f, context=c, irqMasked=i, selectedQueue=q} | d <- [0,1,2,0x80000000], x <- [0,1,2], f <- [0,1,6,7,0xff], c <- [0,1], i <- [False,True], q <- [False,True]]
@@ -65,6 +67,24 @@ scenarios s = baseRows ++ refusalRows ++ specialRows
       | otherwise = [base {dispatchWord=d} | d <- [0,1,2,0x80000000]]
     refusalRows = [base {context=c, irqMasked=i, priority=p, selector=k} | c <- [0,1,2,0x80000000], i <- [False,True], p <- if rotation s then [0,1,16,17,0xffffffff] else [4], k <- if s==RotateCore then [0,3,0xffffffff] else [0]]
     specialRows = [base {held=True},base {retryAcquire=True}] ++ [base {ready=False} | s==Disable] ++ [base {entryControl=control,irqMasked=masked} | control<-[0x13,0x53,0x1f,0x5f,0xa0000053,0x080f005f],masked<-[False,True]]
+
+baseScenario :: Service -> Scenario
+baseScenario s = Scenario (if interruptService s then 1 else 0) False 0 4 2 True 1 0 0 0 True False False 0x53 Nothing False
+
+-- | A handler rotation's interrupt mask at every instruction of its lock retries, and the unchecked record selector.
+-- Domain A's K7a build differs on both without `stock-handler-rotation`.
+handlerRotationRows :: Service -> [Scenario]
+handlerRotationRows s =
+  [(baseScenario s) {refusedFor=Just limit} | interruptService s, limit <- [200 .. 239]]
+    ++ [(baseScenario s) {selector=3, priority=1, thirdRecord=True} | s==RotateInterruptCore]
+
+-- | The third record's address, its ready queues, and the word each of its lock methods stores its argument in.
+thirdRecordAddress :: Env -> Domain -> Word32
+thirdRecordAddress env domain = wordsContexts (domainWords (envLayout env) domain) + 2*0x84
+thirdQueues, thirdAcquired, thirdReleased :: Word32
+thirdQueues=0x0096d100
+thirdAcquired=0x0096d180
+thirdReleased=0x0096d184
 
 handlerAddress :: Domain -> Word32
 handlerAddress d = if d==DomainA then 0x400545a4 else 0x400e4564
@@ -78,14 +98,14 @@ poke at value region@(CaseRegion raw permission)
     offset = fromIntegral (at-base)
     bytes = C.regionBytes raw
 
--- | `Staged` is a whole staged loader A whose services count into the progress pages, with the bank bodies its entries
+-- | `Staged` is a whole staged loader whose services count into the progress pages, with the bank bodies its entries
 -- reach.
-data Linked = Standalone B.ByteString | Aggregate B.ByteString [Agg.AggregateSymbol] [Agg.SectionPlacement] | Staged B.ByteString [(Word32, B.ByteString)]
+data Linked = Standalone B.ByteString | Aggregate B.ByteString [Agg.AggregateSymbol] [Agg.SectionPlacement] | Staged Agg.StagedSide B.ByteString [(Word32, B.ByteString)]
 
 makeSpec :: Env -> Domain -> B.ByteString -> Maybe Linked -> Service -> Scenario -> String -> CaseSpec
 makeSpec env domain loader owned service scenario label = spec
   { caseId=label, caseEntry=address entry, caseRegions=regions, caseFunctions=functions
-  , caseInitial=initial, caseExpectedStatus=endStatus, caseKernel=Just (KernelCase (InstructionLimit 1600) stop Nothing Nothing Nothing excluded [] Nothing Nothing)
+  , caseInitial=initial, caseExpectedStatus=endStatus, caseKernel=Just (KernelCase (InstructionLimit (maybe 1600 fromIntegral (refusedFor scenario))) stop Nothing Nothing Nothing excluded [] Nothing Nothing)
   , caseExpectedRegisters=[(R0,expectedR0 service scenario endStatus)], caseProvenance="X-M1 1.50 exact S3a contracts, x70view 55436fc85c", caseExclusion="One service call; retained helpers execute at stock addresses; dispatcher entry is a stop boundary."
   }
   where
@@ -110,14 +130,15 @@ makeSpec env domain loader owned service scenario label = spec
       Just (Aggregate bin symbols _) -> Just (Agg.AggregateImage (minimum (map Agg.symbolAddress symbols)) bin)
       _ -> Nothing
     staged = case owned of
-      Just (Staged _ _) -> True
-      _ -> False
+      Just (Staged side _ _) -> Just side
+      _ -> Nothing
+    counts = maybe [] countRoutines staged
     banks = case owned of
-      Just (Staged _ reached) -> reached
+      Just (Staged _ _ reached) -> reached
       _ -> []
     bytes=case owned of
       Nothing -> loader
-      Just (Staged whole _) -> whole
+      Just (Staged _ whole _) -> whole
       Just (Standalone bin) -> foldl' replace loader services
         where
           ownBase=fst (serviceExtent domain Exit)
@@ -140,7 +161,7 @@ makeSpec env domain loader owned service scenario label = spec
     body = case owned of
       Just (Aggregate _ _ _) -> Body entry [(aggregateBase, slice aggregateBase (aggregateTop-aggregateBase))] [] [] [(tableAt,slice tableAt 16)] []
       _ -> Body entry ([(entry,slice entry (snd (serviceExtent domain service))),(helperBase,slice helperBase (helperEnd-helperBase))]
-             ++ [(fst countRoutines, slice (fst countRoutines) (snd countRoutines)) | staged] ++ banks) [] [] [(tableAt,slice tableAt 16)] []
+             ++ [(at, slice at size) | (at, size) <- counts] ++ banks) [] [] [(tableAt,slice tableAt 16)] []
     spec=caseSpec env domain body label Rotate row
     rawRegions=map extendContext (caseRegions spec)
     extendContext region@(CaseRegion raw permission)
@@ -166,14 +187,16 @@ makeSpec env domain loader owned service scenario label = spec
         ++ [w (wordsRunning targetWords) targetTask | target==domain]
         ++ [w (recordAddress layout domain target+0xc) 0x00101000 | retryAcquire scenario]
         ++ [w (recordAddress layout domain target+0x10) 0x00102000 | not (ready scenario)]
-    regions=foldl' (\rs (at,value)->map (poke at value) rs) (rawRegions++fixtureRegions++concat [[pageRegion,tickTimer] | staged]) patches
+        ++ [w (recordAddress layout domain target+0xc) 0x00103000 | Just _ <- [refusedFor scenario]]
+        ++ [w (thirdRecordAddress env domain+offset) value | thirdRecord scenario, (offset,value) <- [(0xc,0x00104000),(0x10,0x00104020),(0x20,thirdQueues)]]
+    regions=foldl' (\rs (at,value)->map (poke at value) rs) (rawRegions++fixtureRegions++concat [tickTimer ++ pageRegions | Just _ <- [staged]]) patches
     helpers=if domain==DomainA then [(0x439d8,0x3c),(0x43a14,0x28),(0x43c48,0x5c),(0x43ca4,0x7c),(0x43d20,0xb0),(0x43dd0,0x48),(0x43f70,0x2c),(0x44018,0x2c),(0x44134,0x80),(0x433e4,0x60)] else [(0xd398c,0x3c),(0xd39c8,0x28),(0xd3c04,0x5c),(0xd3c60,0x7c),(0xd3cdc,0xb0),(0xd3d8c,0x48),(0xd3f2c,0x2c),(0xd3fd4,0x30),(0xd40f4,0x80),(0xd33e4,0x60)]
     overlaps (left, size) (right, count) = left < right + count && right < left + size
     retainedHelpers = [extent | extent <- helpers, not (any (overlaps extent) (symbolSpans ++ placementSpans))]
     placementFunctions = [(Agg.placementAddress placement, Agg.placementBytes placement) | placement <- placements, ".text." `isPrefixOf` Agg.placementSection placement]
     functions=(case owned of
       Just (Aggregate _ _ _) -> [(address at,size) | (at,size)<-mergeSpans (symbolSpans ++ retainedHelpers ++ placementFunctions)]
-      _ -> [(address at,size) | (at,size)<-serviceExtent domain service:helpers ++ [countRoutines | staged] ++ [(at, fromIntegral (B.length bank)) | (at, bank) <- banks]]) ++ fixtureFunctions
+      _ -> [(address at,size) | (at,size)<-serviceExtent domain service:helpers ++ counts ++ [(at, fromIntegral (B.length bank)) | (at, bank) <- banks]]) ++ fixtureFunctions
     (endStatus,stop)=expected env domain service scenario
     excluded=Cpsr : (if endStatus==InstructionBudget then [R0,R1,R2,R3,R4,R5,R6,R7,R8,R9,R10,R11,R12,Sp,Lr,Pc] else if stop/=Nothing then [R1,R2,R3,R4,R5,R6,R7,R8,R9,R10,R11,R12,Sp,Lr] else [R1,R2,R3,R12,Lr])
     initial=map (\(reg,value)->(reg,case reg of R0 -> if coreService service then selector scenario else priority scenario; R1 -> priority scenario; Cpsr -> entryControl scenario .|. (if irqMasked scenario then 0x80 else 0); _ -> value)) (caseInitial spec)
@@ -183,8 +206,12 @@ makeSpec env domain loader owned service scenario label = spec
     fixtureRegions=
       [fixtureCode 0x00101000 [0xe59f2018,0xe5921000,0xe3510000,0x12411001,0x15821000,0x13a00001,0x112fff1e,branchWord (0x00101000+28) acquireAt,0x0096d000] | retryAcquire scenario]
       ++ [mkRegion (RegionId "retry-state") (address 0x0096d000) 4 ReadWrite (word32le 1) | retryAcquire scenario]
+      ++ [fixtureCode 0x00103000 [0xe3a00001,0xe12fff1e] | Just _ <- [refusedFor scenario]]
+      ++ concat [[fixtureCode 0x00104000 (storeArgument thirdAcquired), fixtureCode 0x00104020 (storeArgument thirdReleased)
+          , mkRegion (RegionId "third-record") (address thirdQueues) 0x88 ReadWrite (B.concat ([word32le head' | index <- [0..15], let head'=thirdQueues+8*index, _ <- [(),()]]) <> B.replicate 8 0)] | thirdRecord scenario]
       ++ [fixtureCode 0x00102000 [0xe59f1008,0xe3a02001,0xe5c12000,branchWord (0x00102000+12) releaseAt,localTask+0xc] | not (ready scenario)]
-    fixtureFunctions=[(address 0x00101000,32) | retryAcquire scenario] ++ [(address 0x00102000,16) | not (ready scenario)]
+    storeArgument at=[0xe59f1008,0xe5810000,0xe3a00000,0xe12fff1e,at]
+    fixtureFunctions=[(address 0x00103000,8) | Just _ <- [refusedFor scenario]] ++ [(address at,16) | thirdRecord scenario, at <- [0x00104000,0x00104020]] ++ [(address 0x00101000,32) | retryAcquire scenario] ++ [(address 0x00102000,16) | not (ready scenario)]
 
 mergeSpans :: [(Word32, Word32)] -> [(Word32, Word32)]
 mergeSpans spans = go (sortOn fst spans)
@@ -205,7 +232,7 @@ valid s c = s==Exit || ((context c/=0)==interruptService s && not (irqMasked c) 
 expected :: Env -> Domain -> Service -> Scenario -> (RunnerStatus,Maybe GuestAddress)
 expected _ domain s c
   | not (valid s c) = (Returned,Nothing)
-  | held c = (InstructionBudget,Nothing)
+  | held c || refusedFor c /= Nothing = (InstructionBudget,Nothing)
   | s==Exit || (s==Enable && discarded c/=0) = (StopAddress,Just (address (0x43688+delta)))
   | s==Enable && not (selectedQueue c) = (StopAddress,Just (address (0x43640+delta)))
   | rotation s && not (interruptService s) && changes && local = (StopAddress,Just (address (0x43640+delta)))
@@ -252,6 +279,7 @@ contractHolds env domain service scenario spec observation =
       [] -> Nothing
     effects
       | not (valid service scenario) || status==InstructionBudget = True
+      | thirdRecord scenario = map readOut [thirdAcquired,thirdReleased]==replicate 2 (Just (thirdRecordAddress env domain+8))
       | service==Disable = readOut (wordsDispatchEnabled words')==Just 0
       | service==Enable = readOut (wordsDispatchEnabled words')==Just 1
       | service==Exit = readOut (wordsDispatchEnabled words')==Just (if dispatchWord scenario==0 then 1 else dispatchWord scenario) && exitEffects

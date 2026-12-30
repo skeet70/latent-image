@@ -1,6 +1,7 @@
-//! K7a: loader A's S3a, S3b and S3c services count into `xm1_trace_wire::task_progress`. Each service calls `note`
-//! once with interrupts masked and the scheduler lock held, and a blocked sleep once more after it resumes. A note
-//! increments one counter and makes at most one last-operation store: the gate task's row word, or `PEER_LAST`.
+//! K7a: the entry domain's S3a, S3b and S3c services count into its `xm1_trace_wire::task_progress` page. Each service
+//! calls `note` once with interrupts masked and the scheduler lock held, and a blocked sleep once more after it resumes.
+//! A note increments one counter and makes at most one last-operation store: `PEER_LAST`, or domain A's gate-task row
+//! word, or domain B's last note.
 
 use core::ptr::{read_volatile, write_volatile};
 
@@ -10,9 +11,15 @@ pub(crate) use xm1_trace_wire::task_progress::{
     OUTCOME_RESUMED,
 };
 
-use crate::DOMAIN;
+use crate::{DomainId, DOMAIN};
+#[cfg(feature = "domain-b")]
+use xm1_trace_wire::domain_b_progress;
 
-const _: () = assert!(matches!(DOMAIN, crate::Domain::A), "K7a is loader A's");
+/// The domain whose tasks a service of this one counts as `PEER_CALLS`.
+pub(crate) const PEER_DOMAIN: DomainId = match DOMAIN {
+    crate::Domain::A => DomainId::B,
+    crate::Domain::B => DomainId::A,
+};
 
 xm1_witness_panic::panic_handler!(xm1_witness_panic::Unit::K7aTasks);
 
@@ -86,7 +93,10 @@ pub(crate) fn note(task: u32, op: u32) {
     let _ = (task, op);
 }
 
+#[cfg(feature = "domain-a")]
 const PAGE: u32 = page::ALIAS | page::BASE;
+#[cfg(feature = "domain-b")]
+const PAGE: u32 = page::ALIAS | domain_b_progress::TASK;
 
 #[inline(always)]
 fn read(offset: u32) -> u32 {
@@ -98,18 +108,24 @@ fn write(offset: u32, value: u32) {
     unsafe { write_volatile((PAGE + offset) as *mut u32, value) }
 }
 
+#[cfg(feature = "domain-a")]
 const TASKS: u32 = DOMAIN.words().task_table.0;
+#[cfg(feature = "domain-a")]
 const TASK_BYTES: u32 = crate::Task::SIZE;
 /// The inverse of 7 modulo 2^32: a multiple of 7 times it is the quotient, any other value is at least 2^32 / 7.
+#[cfg(feature = "domain-a")]
 const SEVENTH: u32 = 0xb6db_6db7;
+#[cfg(feature = "domain-a")]
 const _: () = assert!(TASK_BYTES == 7 * 8 && SEVENTH.wrapping_mul(7) == 1);
 /// `GATE_TASKS` less one, a byte each, the first four in the low word.
+#[cfg(feature = "domain-a")]
 const GATE_INDICES: (u32, u32) = {
     let g = page::GATE_TASKS;
     ((g[0] - 1) | (g[1] - 1) << 8 | (g[2] - 1) << 16 | (g[3] - 1) << 24, (g[4] - 1) | (g[5] - 1) << 8 | (g[6] - 1) << 16)
 };
 
 /// Bit `i % 32` of word `i / 32` is set for each gate task's index `i` (task id less one).
+#[cfg(feature = "domain-a")]
 const GATE_BITS: [u32; 3] = {
     let mut bits = [0; 3];
     let mut k = 0;
@@ -131,7 +147,7 @@ fn bump(offset: u32) {
 #[link_section = ".text.k7a_note"]
 pub extern "C" fn xm1_k7a_note(_task: u32, _op: u32) {}
 
-#[cfg(feature = "no-telemetry")]
+#[cfg(all(feature = "no-telemetry", feature = "domain-a"))]
 #[no_mangle]
 #[link_section = ".text.k7a_gate"]
 pub extern "C" fn xm1_k7a_gate(_task: u32, _op: u32) {}
@@ -144,6 +160,8 @@ pub extern "C" fn xm1_k7a_note(task: u32, op: u32) {
     if op & PEER != 0 {
         bump(page::PEER_CALLS);
         write(page::PEER_LAST, op & 0xfff);
+        #[cfg(feature = "domain-b")]
+        note_last(page::PEER_CALLS, task, op);
         return;
     }
     let counter = if op & DISPATCH != 0 {
@@ -161,17 +179,37 @@ pub extern "C" fn xm1_k7a_note(task: u32, op: u32) {
         }
     };
     bump(counter);
-    xm1_k7a_gate(task, op)
+    #[cfg(feature = "domain-a")]
+    xm1_k7a_gate(task, op);
+    #[cfg(feature = "domain-b")]
+    note_last(counter, task, op);
+}
+
+/// The running task's record when `task` is 0.
+#[cfg(not(feature = "no-telemetry"))]
+#[inline(always)]
+fn named(task: u32) -> u32 {
+    if task == 0 { unsafe { read_volatile(DOMAIN.words().running.0 as *const u32) } } else { task }
+}
+
+#[cfg(all(feature = "domain-b", not(feature = "no-telemetry")))]
+#[inline(always)]
+fn note_last(counter: u32, task: u32, op: u32) {
+    write(
+        page::GATE,
+        counter / 4
+            | domain_b_progress::last_task(named(task), domain_b_progress::LAST_TASK_SHIFT)
+            | ((op >> OUTCOME_SHIFT) & 7) << domain_b_progress::LAST_OUTCOME_SHIFT,
+    );
 }
 
 /// Records `op` in the `GATE` row of `task` (0: the running task) when it is a gate task's record.
-#[cfg(not(feature = "no-telemetry"))]
+#[cfg(all(feature = "domain-a", not(feature = "no-telemetry")))]
 #[no_mangle]
 #[inline(never)]
 #[link_section = ".text.k7a_gate"]
 pub extern "C" fn xm1_k7a_gate(task: u32, op: u32) {
-    let task = if task == 0 { unsafe { read_volatile(DOMAIN.words().running.0 as *const u32) } } else { task };
-    let offset = task.wrapping_sub(TASKS);
+    let offset = named(task).wrapping_sub(TASKS);
     let index = (offset >> 3).wrapping_mul(SEVENTH);
     let bits = if index < 32 {
         GATE_BITS[0]
