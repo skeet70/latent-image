@@ -2,6 +2,7 @@
 
 use crate::state::*;
 use crate::theme::*;
+use crate::stored::{offered, Stored};
 use crate::values::*;
 use ui_drawing::{Align, Colour, DisplayList, Face, Label, Point, Radius, Rect, Short, Stroke};
 
@@ -425,8 +426,8 @@ fn strip(list: &mut DisplayList, settings: &Settings, editor: Editor) {
     }
 }
 
-fn choices<T: Choice>(list: &mut DisplayList, proposed: T) {
-    choices_of(list, T::ALL.iter().map(|choice| (choice.label(), *choice == proposed)));
+fn choices<T: Stored>(list: &mut DisplayList, proposed: T) {
+    choices_of(list, offered().map(|choice: T| (choice.label(), choice == proposed)));
 }
 
 fn choices_of(list: &mut DisplayList, choices: impl Iterator<Item = (Label, bool)> + Clone) {

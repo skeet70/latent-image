@@ -4,6 +4,7 @@ mod gallery;
 mod states;
 
 use ui_drawing::{Command, DisplayList, Rect};
+use settings_table::{Codes, StoredCode};
 use ui_screens::*;
 
 fn laid_out(screen: &Screen) -> DisplayList {
@@ -122,16 +123,55 @@ fn a_high_dynamic_range_needs_its_sensitivity() {
 /// The owner's logged settings changes: `reports/settings-byte-map-150.md` section 3.
 #[test]
 fn stored_codes_read_as_the_menus_showed_them() {
-    let iso = |name| Ok(Sensitivity::Fixed(Iso::named(name).expect("an ISO step")));
-    assert_eq!(Sensitivity::from_setting_codes(1, 8), iso("200"));
-    assert_eq!(Sensitivity::from_setting_codes(1, 23), iso("6400"));
-    assert_eq!(Sensitivity::from_setting_codes(0, 2), Ok(Sensitivity::Auto { picked: None }));
-    assert_eq!(DynamicRange::from_setting_code(1), Ok(DynamicRange::Dr100));
-    assert_eq!(Drive::from_setting_code(1), Err(UnknownSettingCode(1)));
-    assert_eq!(WhiteBalance::from_setting_code(1), Ok(WhiteBalance::Fine));
-    assert_eq!(FocusMode::from_setting_code(2), Ok(FocusMode::Area));
-    assert_eq!(FocusMode::from_setting_code(3), Ok(FocusMode::Continuous));
-    assert_eq!(FileKind::from_setting_code(2), Ok(FileKind::Jpeg { quality: JpegQuality::Fine, with_raw: true }));
+    let iso = |name| Some(Sensitivity::Fixed(Iso::named(name).expect("an ISO step")));
+    let code = StoredCode;
+    assert_eq!(Sensitivity::from_codes(code(1), code(8)), iso("200"));
+    assert_eq!(Sensitivity::from_codes(code(1), code(23)), iso("6400"));
+    assert_eq!(Sensitivity::from_codes(code(1), code(26)), iso("H25600"));
+    assert_eq!(Sensitivity::from_codes(code(0), code(2)), Some(Sensitivity::Auto { picked: None }));
+    assert_eq!(DynamicRange::from_code(code(1)), Some(DynamicRange::Dr100));
+    assert_eq!(Drive::from_code(code(1)), None);
+    assert_eq!(WhiteBalance::from_code(code(1)), Some(WhiteBalance::Fine));
+    assert_eq!(FocusMode::from_code(code(2)), Some(FocusMode::Area));
+    assert_eq!(FocusMode::from_code(code(3)), Some(FocusMode::Continuous));
+    let raw_and_fine = ImageFormat::Jpeg { size: ImageSize::Small, aspect: Aspect::Wide, quality: JpegQuality::Fine, with_raw: true };
+    assert_eq!(ImageFormat::from_codes(code(2), code(2), code(2)), Some(raw_and_fine));
+}
+
+/// Every code the table lists has a choice, so an editor reaches all of 0.1's values.
+#[test]
+fn an_editor_reaches_every_code_of_the_settings_table() {
+    fn reaches_all<T: Stored + std::fmt::Debug>() {
+        match T::SETTING.codes {
+            Codes::Listed(codes) => assert!(codes.iter().all(|code| T::from_code(*code).is_some()), "{:?}", T::SETTING.id),
+            Codes::Range(first, last) => assert!(T::from_code(first).is_some() && T::from_code(last).is_some(), "{:?}", T::SETTING.id),
+        }
+    }
+    reaches_all::<WhiteBalance>();
+    reaches_all::<FocusMode>();
+    reaches_all::<Metering>();
+    reaches_all::<Drive>();
+    reaches_all::<FlashMode>();
+    reaches_all::<DynamicRange>();
+    reaches_all::<FilmSimulation>();
+    reaches_all::<ImageSize>();
+    reaches_all::<Aspect>();
+    reaches_all::<ShutterSpeed>();
+    reaches_all::<Stops>();
+}
+
+/// Codes as read from the image: `private-data/scratch/StockRemainder`, the commit `0xd4fc74`.
+#[test]
+fn applying_a_value_commits_the_property_of_its_mode() {
+    let Screen::Control(screen) = example("control-screen") else { panic!("a Control Screen") };
+    let shutter = ShutterSpeed::named("30\"").expect("a speed");
+    let manual = Shooting::Dial(Exposure::Manual { shutter, aperture: None, deviation: None });
+    let settings = Settings { shooting: manual, ..*screen.settings() };
+    let commits = |value, effect| settings.changes(value, effect).iter().map(|change| (change.property.0, change.code.0)).collect::<Vec<_>>();
+    assert_eq!(commits(Editor::Shutter(shutter), Effect::Alone), [(0x1cf, 1)]);
+    assert_eq!(commits(Editor::Aperture(Aperture::named("F5.6").expect("a step")), Effect::Alone), [(0x1cb, 560)]);
+    let low = Editor::Sensitivity(IsoChoice::Fixed(Iso::named("200").expect("a step")));
+    assert_eq!(commits(low, Effect::LowersRange(DynamicRange::Dr100)), [(0x104, 1), (0x141, 8)]);
 }
 
 /// The record of an emulated stock boot in S, whose screen showed 60 and ISO 200, with an aperture and an ISO put in.

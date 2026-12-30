@@ -14,21 +14,24 @@ xm1_rust_rlib(
     out = "arm/libui_screens.rlib",
     data = _MODULES + [_FACES],
     env = {"UI_FONTS_RS": "$$PWD/$(location %s)" % _FACES},
-    rlib_deps = {"ui_drawing": "//replacement/ui_drawing:arm"},
+    rlib_deps = {
+        "settings_table": "//replacement/settings_table:arm",
+        "ui_drawing": "//replacement/ui_drawing:arm",
+    },
     visibility = ["//visibility:public"],
 )
 
 genrule(
     name = "host",
-    srcs = ["src/lib.rs", _FACES, "//replacement/ui_drawing:host"] + _MODULES,
+    srcs = ["src/lib.rs", _FACES, "//replacement/settings_table:host", "//replacement/ui_drawing:host"] + _MODULES,
     outs = ["libui_screens.rlib"],
-    cmd = "UI_FONTS_RS=$$PWD/$(location %s) $(location @lab_rustc//:bin/rustc) --crate-name=ui_screens --edition=2021 --crate-type=rlib -D warnings -C opt-level=2 --extern ui_drawing=$(location //replacement/ui_drawing:host) $(location src/lib.rs) -o $@" % _FACES,
+    cmd = "UI_FONTS_RS=$$PWD/$(location %s) $(location @lab_rustc//:bin/rustc) --crate-name=ui_screens --edition=2021 --crate-type=rlib -D warnings -C opt-level=2 --extern settings_table=$(location //replacement/settings_table:host) --extern ui_drawing=$(location //replacement/ui_drawing:host) $(location src/lib.rs) -o $@" % _FACES,
     tools = ["@lab_rustc//:bin/rustc"],
     visibility = ["//visibility:public"],
 )
 
-_HOST_RUSTC = "$(location @lab_rustc//:bin/rustc) --edition=2021 -D warnings -C opt-level=2 -C linker=$(location @lab_clang//:bin/clang) --extern ui_drawing=$(location //replacement/ui_drawing:host) --extern ui_screens=$(location :host) "
-_HOST_DEPS = [":host", "//replacement/ui_drawing:host", "//replacement/ui_drawing:host/png.rs"] + glob(["examples/*.rs"])
+_HOST_RUSTC = "$(location @lab_rustc//:bin/rustc) --edition=2021 -D warnings -C opt-level=2 -C linker=$(location @lab_clang//:bin/clang) -Ldependency=$$(dirname $(location //replacement/settings_table:host)) --extern settings_table=$(location //replacement/settings_table:host) --extern ui_drawing=$(location //replacement/ui_drawing:host) --extern ui_screens=$(location :host) "
+_HOST_DEPS = [":host", "//replacement/settings_table:host", "//replacement/ui_drawing:host", "//replacement/ui_drawing:host/png.rs"] + glob(["examples/*.rs"])
 
 genrule(
     name = "ui-shots-build",

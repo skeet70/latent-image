@@ -7,6 +7,7 @@ xm1_rust_staticlib(
     crate_name = "xm1_ui_test_screen",
     data = ["//replacement/ui_screens:examples/states.rs"],
     rlib_deps = {
+        "settings_table": "//replacement/settings_table:arm",
         "ui_drawing": "//replacement/ui_drawing:arm",
         "ui_screens": "//replacement/ui_screens:arm",
     },

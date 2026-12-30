@@ -30,6 +30,9 @@ macro_rules! steps {
         pub struct $name(u8);
         impl $name {
             const LABELS: &'static [&'static str] = &[$($label),+];
+            pub(crate) const fn index(self) -> u16 {
+                self.0 as u16
+            }
             /// The step written `label`.
             pub fn named(label: &str) -> Option<Self> {
                 Self::LABELS.iter().position(|step| *step == label).map(|index| Self(index as u8))
@@ -46,7 +49,7 @@ macro_rules! steps {
                 all
             };
             fn label(self) -> Label {
-                Self::LABELS[usize::from(self.0)].into()
+                Self::LABELS[usize::from(self.index())].into()
             }
         }
     };
@@ -226,6 +229,9 @@ impl AutoIso {
     /// A default above the maximum becomes the maximum, as in the owner's manual.
     pub fn new(default: Iso, maximum: Iso, slowest: ShutterSpeed) -> Self {
         Self { default: default.min(maximum), maximum, slowest }
+    }
+    pub(crate) const fn maximum(self) -> Iso {
+        self.maximum
     }
     pub(crate) fn label(self) -> Label {
         let short = |text: Short, label: Label| text.text(label.as_str());
