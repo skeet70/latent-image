@@ -403,7 +403,7 @@ stateJson block = object (
   ++ ["semaphore" .= semaphoreJson | holds semaphoreStateBytes]
   ++ ["flag" .= flagJson | holds flagStateBytes]
   ++ ["helper" .= helperJson | holds helperStateBytes]
-  ++ ["own_first" .= ownFirstJson | holds ownFirstStateBytes]
+  ++ ["own_first" .= (if table && null (inTable "own_first") then absent else ownFirstJson) | holds ownFirstStateBytes]
   ++ ["task_services" .= taskServicesJson | holds taskStateBytes]
   ++ ["journal_rows" .= rowsJson | table]
   ++ ["exception_words" .= exceptionJson (rowsWords p) | p <- inTable "exception_words"]
@@ -419,6 +419,7 @@ stateJson block = object (
   ++ ["start_status" .= hex (pageWord p 0) | p <- inTable "start_status"]
   ++ ["journal_copies" .= copiesJson (pageWord p 0) (pageWord p 4) | p <- inTable "journal_copies"]
   ++ ["vectors" .= vectorsJson (pageWord p) | p <- inTable "vectors"]
+  ++ ["helper_check" .= absent | table, null (inTable "helper_check")]
   ++ [field | p <- inTable "helper_check", let word = C.checkWord (pageWord p 0), field <-
        [ "helper_check" .= object ["core0" .= checkHalf (C.checkCore0 word), "core1" .= checkHalf (C.checkCore1 word)]
        , "thumb_probe" .= maybe ("not run" :: String) (\passed -> if passed then "passed" else "failed") (C.checkThumb word) ]])
@@ -426,6 +427,8 @@ stateJson block = object (
     at :: Int -> Word32
     at offset = if offset `div` 4 < length block then block !! (offset `div` 4) else 0
     table = at 0 == stateTableMagic
+    -- The row's words may still be in the camera's memory.
+    absent = toJSON ("not in the journal" :: String)
     holds bytes = table || length block >= bytes `div` 4
     (gateChannelsAt, lastErrorAt, namedAt, gateWaitsAt, criticalAt) =
       if table then (0x370, 0x378, 0x37c, 0x39c, 0x3ec) else (0x3b0, 0x3b8, 0x400, 0x420, 0x550)

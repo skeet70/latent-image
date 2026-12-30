@@ -12,6 +12,7 @@ module Replacement.RootTask.RootImage
   , core1Leaving
   , usbWindows
   , rootChanges
+  , soakStart
   ) where
 
 import Control.Monad (forM, unless)
@@ -132,6 +133,24 @@ core1Leaving passed = (\leave' -> init core1Words ++ [leave']) <$> jump (exitStu
 thumbOnCore1 :: Word32
 thumbOnCore1 = 5
 
+-- | Starts Task 42 in an image that `OwnedAlone` staged. @flat@ is the link's image; its soak must be in @boot@.
+soakStart :: (String -> Either String (Word32, Word32)) -> B.ByteString -> B.ByteString -> Either String [Change]
+soakStart symbol flat boot = do
+  _ <- forM ["xm1_root_start_soak", "xm1_root_soak", "xm1_root_soak_burst", "xm1_root_soak_descriptor"] $ \name -> do
+    (at, bytes) <- symbol name
+    let from = at .&. complement 1
+        run base = B.take (fromIntegral bytes) . B.drop (fromIntegral (from - base))
+    unless (bytes /= 0 && run imageStart flat == run 0 boot) (Left (name ++ " is not in the image as linked"))
+  (start, _) <- symbol "xm1_root_start_soak"
+  word <- (.|. 0x01000000) <$> jump soakCall start
+  unless (wordAt boot soakCall == soakCallBefore) (Left "the constructor's call after Task 43's creation is not the parent's")
+  pure [Change soakCall soakCallBefore word]
+
+-- | The owned constructor's call after Task 43's creation, and its word without the soak.
+soakCall, soakCallBefore :: Word32
+soakCall = 0xef8d48
+soakCallBefore = 0xeb03c5ae
+
 -- | Tasks 42 and 43 and each task a callback of Root runs on (`root1-callbacks.tsv`). Task 45, on core 1, keeps its stock
 -- callback.
 core0Tasks :: [Word32]
@@ -158,7 +177,7 @@ rootChanges step form symbol boot = do
   createTask <- call 0xef8d1c "xm1_root_create_task_bridge"
   soak <- case step of
     OwnedAlone -> pure []
-    _ -> (\word -> [Change 0xef8d48 0xeb03c5ae word]) <$> call 0xef8d48 "xm1_root_start_soak"
+    _ -> (\word -> [Change soakCall soakCallBefore word]) <$> call soakCall "xm1_root_start_soak"
   resume <- to 0x437a4 "xm1_root_count_resume"
   entries <- case step of
     Soak -> pure []

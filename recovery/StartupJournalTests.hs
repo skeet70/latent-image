@@ -482,7 +482,7 @@ main = do
     (checkHolds 0x1028f051 "helper_check" ["\"first_failed\":\"image 4 copy_bytes\"", "\"failed_helpers\":1", "\"stopped_in\":\"loader B uidiv\""])
   expect "a failed probe is no helper failure"
     (checkHolds 0x30007000 "thumb_probe" ["failed"] && checkHolds 0x30007000 "helper_check" ["\"core0\":{\"outcome\":\"passed\"}"])
-  expect "KD2's table has no check fields" (field "helper_check" (kd2Slot 59) == Nothing && field "thumb_probe" (kd2Slot 59) == Nothing)
+  expect "a table without the check's row says so" (text (field "helper_check" (kd2Slot 59)) == Just "\"not in the journal\"" && field "thumb_probe" (kd2Slot 59) == Nothing)
   let copiesLayout = (kd2Layout 52) { layoutWindows = (0x40b20000, 0x40b21000) : layoutWindows (kd2Layout 52) }
       regrouped drops adds = regroup copiesLayout drops adds (tableWord rt1Table)
       copiesTable = regrouped ["core1_regions"] ["journal_copies"]
@@ -496,4 +496,6 @@ main = do
   expect "core 1's switch is asked for and has not run" (vectorsHold [2, 0, 0, 0] ["\"step\":\"core 1 asked\"", "\"core1\":{\"switched\":false}"])
   expect "core 0 switched and core 1 is in its first interrupt" (vectorsHold [3, 0x014, 0x112, 5]
     ["\"step\":\"core 0 switched\"", "\"it_returns\":5", "\"first_ended\":true,\"stage\":\"exit reached\"", "\"first_ended\":false,\"stage\":\"lock claimed\""])
+  expect "a table without K6's row does not show its words as zero"
+    (text (field "own_first" (slotOf (memoryWith vectorsTable) vectorsTable)) == Just "\"not in the journal\"")
   putStrLn "startup journal tests passed"
