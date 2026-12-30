@@ -215,7 +215,7 @@ fn live_view_belongs_to_the_interface_and_playback_to_stock() {
     assert!(!bench.camera.focus_rectangle);
     bench.press(Key::Play);
     assert_eq!(bench.camera.screens, Screens::default());
-    assert!(bench.camera.focus_rectangle);
+    assert!(!bench.camera.focus_rectangle, "the frame would lie over the picture");
     assert_eq!(bench.camera.stock_draws, 1);
     assert_eq!(bench.session.next_refresh(&bench.camera, bench.now), None);
     bench.camera.stock = StockScreen::Shooting;
@@ -288,6 +288,7 @@ fn the_dial_decides_between_the_screens_the_notice_and_stock() {
     assert_eq!(bench.camera.screens, Screens { up: true, shoots: false });
     turn_to(&mut bench, ModePosition::Custom);
     assert_eq!(bench.camera.screens, Screens::default());
+    assert!(bench.camera.focus_rectangle);
     turn_to(&mut bench, ModePosition::Program);
     assert!(bench.camera.panel() == &bench.camera.live_view());
 }

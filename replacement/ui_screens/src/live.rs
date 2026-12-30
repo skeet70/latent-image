@@ -8,7 +8,7 @@ use crate::values::{Aperture, Aspect, Choice, ImageFormat, ImageSize, Iso, JpegQ
 pub struct LiveExposure {
     /// `+0xf4`: 6000 is 1/60 and -250 is 2.5 seconds.
     pub shutter: i32,
-    /// `+0x106`: the f-number times 100.
+    /// `+0x106`: the f-number times 100. Stock leaves 100 there without a lens; 0 is no aperture.
     pub aperture: u16,
     /// `+0x108`: the metered difference in M, in thirds of a stop.
     pub deviation: i8,

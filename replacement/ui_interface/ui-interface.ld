@@ -19,6 +19,7 @@ xm1_stock_set_focus_column = 0x633fec;
 xm1_stock_set_focus_row = 0x63400c;
 xm1_stock_set_focus_size = 0x6341cc;
 xm1_stock_battery = 0x6a0bb0;
+xm1_stock_input_is_on = 0x6a0d00;
 
 MEMORY {
   /* Stock's Wi-Fi code. */

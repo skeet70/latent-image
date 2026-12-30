@@ -18,6 +18,8 @@ const SHOOTING_SCREEN: u16 = 2;
 
 unsafe extern "C" {
     fn xm1_stock_property(property: u32, record: u32) -> u32;
+    /// Whether a row of stock's input table is on.
+    fn xm1_stock_input_is_on(code: u32) -> bool;
     fn xm1_stock_battery(flags: *mut u32);
     fn xm1_stock_schedule_frame(slot: u32, completion: u32) -> i32;
 }
@@ -57,10 +59,11 @@ impl Body for Xm1 {
         StoredCode(unsafe { xm1_stock_property(property.0.into(), 0) } as u16)
     }
     fn live(&self) -> LiveExposure {
+        const LENS_PRESENT: u32 = 0x38;
         unsafe {
             LiveExposure {
                 shutter: stock(LIVE + 0xf4),
-                aperture: stock(LIVE + 0x106),
+                aperture: if xm1_stock_input_is_on(LENS_PRESENT) { stock(LIVE + 0x106) } else { 0 },
                 deviation: stock(LIVE + 0x108),
                 sensitivity: stock(LIVE + 0x168),
             }

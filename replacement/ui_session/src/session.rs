@@ -213,7 +213,10 @@ impl Session {
         body.set_screens(Screens::default());
         if self.controller.is_some() && self.committer.give_back(body.display()) {
             self.controller = None;
-            body.switch_focus_rectangle(true);
+            // Stock switches its frame off itself when it leaves the shooting screen.
+            if body.stock_shoots() {
+                body.switch_focus_rectangle(true);
+            }
             body.draw_stock();
         }
     }
