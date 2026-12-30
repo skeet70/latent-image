@@ -6,6 +6,7 @@ pub const PAGE: GuestAddress = GuestAddress(0x400a_0600);
 pub const PAGE_BYTES: u32 = 0x40;
 
 pub const PRIMARY_STEP: GuestAddress = PAGE;
+pub const PEER_STEP: GuestAddress = PAGE.offset(0x04);
 /// The boot record's word at `LENS_POWER`, as the entry found it. Image 4 clears the original at `0x6c292c`.
 pub const LENS_POWER_COPY: GuestAddress = PAGE.offset(0x08);
 pub const LENS_POWER: GuestAddress = GuestAddress(0x400a_0140);
@@ -13,7 +14,7 @@ pub const LENS_POWER: GuestAddress = GuestAddress(0x400a_0140);
 pub const WAIT_BEGAN: GuestAddress = PAGE.offset(0x0c);
 pub const PEER_ARRIVED: GuestAddress = PAGE.offset(0x10);
 
-/// The last step core 0 began.
+/// The last step a core began.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u32)]
 pub enum Step {
@@ -29,5 +30,7 @@ pub enum Step {
     FirstTasks = 10,
     Autostart = 11,
     Dispatch = 12,
+    AwaitRelease = 0x10,
+    AwaitOpening = 0x11,
     PeerMissing = 0x80,
 }

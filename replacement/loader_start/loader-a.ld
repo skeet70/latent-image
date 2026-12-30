@@ -8,7 +8,7 @@ xm1_stock_dispatch = 0x43688;
 xm1_record_meeting_missed = 0x6018;
 
 /* KD4c's vector bodies (`rtos_exception/vectors-a.ld`). */
-INCLUDE vector-entries.ld
+INCLUDE vector-entries-a.ld
 
 MEMORY
 {

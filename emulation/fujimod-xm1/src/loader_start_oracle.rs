@@ -1,4 +1,4 @@
-//! Compares loader A's owned start with stock from the boot record's entry to the first dispatch, and its exception and
+//! Compares a loader's owned start with stock from the boot record's entry to the first dispatch, and its exception and
 //! interrupt entries one call at a time.
 use fujimod_emulator_cpu::{Access, Cpu, Hook, HookRange, Model, Register, Run, arm, memory::Backing};
 use fujimod_emulator_cpu_unicorn::Library;
@@ -11,15 +11,31 @@ use std::{cell::UnsafeCell, collections::BTreeSet, ffi::c_void, path::PathBuf, p
 mod linked_unit;
 
 type Result<T, E = String> = std::result::Result<T, E>;
-const USAGE: &str = "loader-start-oracle PARENT_FFBOOT LOADER_A_ELF INTERRUPT_A_ELF OUTPUT_JSON";
+const USAGE: &str = "loader-start-oracle a|b PARENT_FFBOOT LOADER_ELF INTERRUPT_ELF OUTPUT_JSON";
 
-const LOADER: (u32, u32) = (0x40000, 0x4dae0);
+/// The parts of a loader the unit replaces, and the addresses that differ between the two.
+struct Loader {
+    core: u32,
+    code: (u32, u32),
+    extents: &'static [(u32, u32)],
+    data: u32,
+    vectors: u32,
+}
 const IMAGE: u32 = 0xc00000;
-/// The parts of the loader the unit replaces.
-const EXTENTS: [(u32, u32); 24] = [(0x40000, 0x40100), (0x40128, 0x40168), (0x40368, 0x40b00), (0x40b24, 0x40c8c), (0x40cac, 0x40de4), (0x424f8, 0x4252c),
+const EXTENTS_A: [(u32, u32); 24] = [(0x40000, 0x40100), (0x40128, 0x40168), (0x40368, 0x40b00), (0x40b24, 0x40c8c), (0x40cac, 0x40de4), (0x424f8, 0x4252c),
     (0x42574, 0x42588), (0x4259c, 0x425c8), (0x427b8, 0x427d4), (0x42830, 0x42a98), (0x42b00, 0x42eb0), (0x434f0, 0x43550), (0x43810, 0x439d8), (0x43a3c, 0x43c48),
     (0x43e18, 0x43f70), (0x43f9c, 0x44018), (0x47580, 0x47604), (0x48044, 0x480cc), (0x48e38, 0x48edc), (0x4a9bc, 0x4aa44), (0x4b38c, 0x4b41c), (0x4ccbc, 0x4cd24),
     (0x4ce38, 0x4d094), (0x4daa0, 0x4dae0)];
+const EXTENTS_B: [(u32, u32); 26] = [(0xd0000, 0xd0100), (0xd0128, 0xd0168), (0xd0368, 0xd0b00), (0xd0b24, 0xd0c8c), (0xd0cac, 0xd0de4), (0xd24f8, 0xd252c),
+    (0xd2574, 0xd2588), (0xd259c, 0xd25c8), (0xd27b8, 0xd27d4), (0xd2830, 0xd2a98), (0xd2b00, 0xd2eb0), (0xd34f0, 0xd3550), (0xd3810, 0xd398c), (0xd39f0, 0xd3c04),
+    (0xd3d8c, 0xd3dd4), (0xd3dd4, 0xd3f2c), (0xd3f58, 0xd3fd4), (0xd7540, 0xd75c4), (0xd8004, 0xd808c), (0xd8df8, 0xd8e9c), (0xda97c, 0xdaa04), (0xdb34c, 0xdb3dc),
+    (0xdbdfc, 0xdbe44), (0xdcc7c, 0xdcce4), (0xdcdf8, 0xdd054), (0xdda64, 0xddaa0)];
+const LOADERS: [Loader; 2] = [Loader { core: 0, code: (0x40000, 0x4dae0), extents: &EXTENTS_A, data: 0x4dae0, vectors: 0 },
+    Loader { core: 1, code: (0xd0000, 0xddaa0), extents: &EXTENTS_B, data: 0xddaa0, vectors: 0xffff0000 }];
+impl Loader {
+    fn stack(&self) -> (u32, u32) { (self.data + 0x15174, self.data + 0x15980) }
+    fn service(&self, entry: u32) -> u32 { self.code.0 + entry - 0x40000 }
+}
 const HOOK_WORDS: [(u32, u32); 2] = [(0x40b58, 0xe8bd8800), (0x40cf4, 0xeb00025b)];
 const RAM_BYTES: usize = 0x1000000;
 const ALIAS: u32 = 0x40000000;
@@ -39,7 +55,6 @@ const DISPATCH: u32 = 0x43688;
 const FAULT: u32 = 0x40cac;
 const MEETING_MISSED: u32 = 0x6018;
 const SERVICES: [(u32, usize); 3] = [(LOG_START, 1), (LOG, 2), (POWER_SWITCH, 0)];
-const ENDS: [u32; 4] = [END, HALT, DISPATCH, MEETING_MISSED];
 
 const STUBS: u32 = 0x60000000;
 const PHASE: u32 = STUBS;
@@ -57,14 +72,14 @@ const LENS_POWER: u32 = 0xa0140;
 const OWNER: u32 = 0xb20634;
 const PEER_STEP: u32 = 0xb20730;
 const HALF_BIT: u32 = 0xb20608;
-/// RAM the boot leaves undefined: the loader's data and stack, and the shared blocks.
-const RESIDUE: [(u32, u32); 2] = [(0x4dae0, 0x64000), (0xa0000, 0xc1000)];
-const SLOTS: (u32, u32) = (0x24, 0x40);
-/// The start-up stack; neither start reaches below `STACK_USED`.
-const START_STACK: (u32, u32) = (0x62c54, 0x63460);
-const STACK_USED: u32 = 0x63000;
+/// The blocks both cores share, undefined at the hand-over like the loader's data and stack.
+const SHARED: (u32, u32) = (0xa0000, 0xc1000);
+const SLOTS: u32 = 0x24;
+/// How far below the start-up stack's end neither start reaches.
+const STACK_USED: u32 = 0x460;
 const LAMP_LEVEL: u32 = 0xb20618;
-const TASK_DEFINITIONS: u32 = 0x5beac;
+/// From the loader's data.
+const TASK_DEFINITIONS: u32 = 0xe3cc;
 const TASK_DEFINITION_BYTES: u32 = 40;
 /// Task slots the first phase marks for the autostart.
 const AUTOSTARTED: [u32; 3] = [0, 41, 119];
@@ -79,7 +94,12 @@ enum Effect { Device { address: u32, value: u32 }, Call { entry: u32, arguments:
 #[derive(Clone, Copy)]
 struct Peer { after: Option<usize>, open: Option<usize> }
 
+/// Core 0 as loader B sees it: it lets core 1 go, opens the meeting, and lets core 1 go on. It stops after `ends` of them.
+#[derive(Clone, Copy)]
+struct Primary { done: u8, ends: u8, quiet: bool }
+
 struct State {
+    loader: &'static Loader,
     entered: usize,
     lowest: u32,
     effects: Vec<Effect>,
@@ -88,6 +108,8 @@ struct State {
     steps: Vec<u32>,
     executed: BTreeSet<u32>,
     peer: Peer,
+    primary: Primary,
+    limit: usize,
     count: u32,
     per_read: u32,
     switch_polls: u32,
@@ -135,43 +157,63 @@ unsafe fn memory(access: Access, address: u64, _: i32, value: i64, data: *mut c_
     }
     match address {
         LAMP => state.lamp.push((state.effects.len(), value)),
-        0xfff80000.. => state.effects.push(Effect::Device { address, value }),
+        0xfff80000..0xffff0000 => state.effects.push(Effect::Device { address, value }),
+        // Core 1's vector slots.
+        0xffff0000.. => {}
         _ => {
             let at = address & !ALIAS;
             if at == RELEASE || (MEETING..MEETING + 16).contains(&at) { state.shared.push((at, value)); }
             if at == MEETING + 4 && value == 0x87654321 { state.peer.open = Some(state.entered); }
-            if at == PAGE { state.steps.push(value); }
+            if at == PAGE + 4 * state.loader.core { state.steps.push(value); }
         }
     }
 }
 
 fn step(cpu: &dyn Cpu, state: &mut State, pc: u32) -> Result<()> {
     let argument = |index: usize| get(cpu, arm::CORE[index]);
-    if ENDS.contains(&pc) {
-        state.ended = Some(pc);
-        if pc == DISPATCH { state.effects.push(Effect::Call { entry: pc, arguments: vec![argument(0)?] }); }
+    let loader = state.loader;
+    let place = if (loader.code.0..loader.code.1).contains(&pc) { pc - loader.code.0 + 0x40000 } else { pc };
+    if [END, HALT, DISPATCH, MEETING_MISSED].contains(&place) {
+        state.ended = Some(place);
+        if place == DISPATCH { state.effects.push(Effect::Call { entry: place, arguments: vec![argument(0)?] }); }
         return cpu.stop();
     }
     state.entered += 1;
     let stack = argument(13)?;
-    if !(ALIAS..STUBS).contains(&stack) || (START_STACK.0..=START_STACK.1).contains(&(stack & !ALIAS)) { state.lowest = state.lowest.min(stack); }
+    if !(ALIAS..STUBS).contains(&stack) || (loader.stack().0..=loader.stack().1).contains(&(stack & !ALIAS)) { state.lowest = state.lowest.min(stack); }
     if let Peer { after: Some(after), open: Some(open) } = state.peer && state.entered >= open + after && words(cpu, RELEASE, 1)? == [1] {
         state.peer.open = None;
         cpu.write_memory(u64::from(MEETING + 12), &1u32.to_le_bytes())?;
+    }
+    if let (1, Some(after)) = (loader.core, state.peer.after) && state.primary.done < state.primary.ends {
+        let put = |address: u32, words: &[u32]| cpu.write_memory(u64::from(address), &words.iter().flat_map(|word| word.to_le_bytes()).collect::<Vec<_>>());
+        let due = match state.primary.done {
+            0 => state.entered >= after,
+            1 => state.entered >= 2 * after + 200,
+            _ => state.entered % 97 == 0 && words(cpu, MEETING + 12, 1)? == [1],
+        };
+        if due {
+            match state.primary.done {
+                0 => { state.primary.quiet = state.effects.is_empty(); put(MEETING, &[0; 4])?; put(RELEASE, &[1])?; }
+                1 => put(MEETING + 4, &[0x87654321])?,
+                _ => put(MEETING, &[0x87654321, 0])?,
+            }
+            state.primary.done += 1;
+        }
     }
     if (STUBS..END).contains(&pc) {
         let arguments = if pc == TICK { Vec::new() } else { vec![argument(0)?] };
         let phase = argument(0)?;
         state.effects.push(Effect::Call { entry: pc, arguments });
-        if pc == PHASE && phase == 1 {
-            for slot in AUTOSTARTED { cpu.write_memory(u64::from(TASK_DEFINITIONS + slot * TASK_DEFINITION_BYTES), &2u32.to_le_bytes())?; }
+        if pc == PHASE && phase == [1, 4][loader.core as usize] {
+            for slot in AUTOSTARTED { cpu.write_memory(u64::from(loader.data + TASK_DEFINITIONS + slot * TASK_DEFINITION_BYTES), &2u32.to_le_bytes())?; }
         }
         return set(cpu, arm::CORE[0], if pc == PHASE && phase == 2 { REPORT } else { 0 });
     }
-    if let Some((_, count)) = SERVICES.iter().find(|(entry, _)| *entry == pc) {
-        state.effects.push(Effect::Call { entry: pc, arguments: (0..*count).map(argument).collect::<Result<_>>()? });
+    if let Some((_, count)) = SERVICES.iter().find(|(entry, _)| *entry == place) {
+        state.effects.push(Effect::Call { entry: place, arguments: (0..*count).map(argument).collect::<Result<_>>()? });
         let mut result = 0;
-        if pc == POWER_SWITCH { state.switch_polls += 1; result = u32::from(state.switch_polls == 3); }
+        if place == POWER_SWITCH { state.switch_polls += 1; result = u32::from(state.switch_polls == 3); }
         return set(cpu, arm::CORE[0], result);
     }
     state.executed.insert(pc);
@@ -181,7 +223,7 @@ fn step(cpu: &dyn Cpu, state: &mut State, pc: u32) -> Result<()> {
 
 #[derive(Clone, Copy, Debug, Serialize)]
 struct Mutation { address: u32, word: u32 }
-struct Images<'a> { parent: &'a [u8], unit: &'a Elf, interrupts: &'a Elf }
+struct Images<'a> { loader: &'static Loader, parent: &'a [u8], unit: &'a Elf, interrupts: &'a Elf }
 
 #[derive(Clone, Serialize)]
 struct Measure { instructions: usize, stack: u32 }
@@ -189,36 +231,39 @@ struct Measure { instructions: usize, stack: u32 }
 struct Seen { ended: Option<u32>, registers: Vec<u32>, effects: Vec<Effect>, memory: Vec<(u32, Vec<u8>)> }
 struct Observed { name: String, measure: Measure, seen: Seen, checks: Vec<(&'static str, bool)> }
 
-/// `mrc p14, 0, rd, c2, c0, 0`, which the CPU model refuses, as `movw rd, #0x4003`.
-fn with_identity(bytes: &[u8]) -> Vec<u8> {
+/// `mrc p14, 0, rd, c2, c0, 0`, which the CPU model refuses, as `movw rd` of 0x4003 on core 0 and 0x5003 on core 1.
+fn with_identity(bytes: &[u8], core: u32) -> Vec<u8> {
     bytes.chunks_exact(4).flat_map(|word| {
         let word = u32::from_le_bytes(word.try_into().unwrap());
-        (if word & 0xffff0fff == 0xee120e10 { 0xe3040003 | word & 0xf000 } else { word }).to_le_bytes()
+        (if word & 0xffff0fff == 0xee120e10 { 0xe3040003 | core << 16 | word & 0xf000 } else { word }).to_le_bytes()
     }).collect()
 }
 
 impl Guest {
-    fn open(images: &Images<'_>, role: Role, mutation: Option<Mutation>) -> Result<Self> {
+    fn open(images: &Images<'_>, role: Role, mutation: Option<Mutation>) -> Result<Self> { Self::on(images, role, mutation, images.loader.core) }
+    fn on(images: &Images<'_>, role: Role, mutation: Option<Mutation>, core: u32) -> Result<Self> {
+        let loader = images.loader;
         let cpu: Box<dyn Cpu> = Box::new(Library::linked()?.open(Model::CortexR5F, 1 << 22)?);
         let ram = Backing::aligned_zeros(RAM_BYTES, 0x1000)?;
         let pointer = NonNull::new(ram.as_ptr()).ok_or("null RAM")?;
         for base in [0, u64::from(ALIAS)] { unsafe { cpu.map_backing(base, RAM_BYTES, 7, pointer)? }; }
         cpu.map_zeroed(u64::from(STUBS), 0x10000, 7)?;
         cpu.map_zeroed(u64::from(DEVICES.0), DEVICES.1, 3)?;
+        cpu.map_zeroed(0xffff0000, 0x1000, 3)?;
         let at = |address: u32, bytes: &[u8]| cpu.write_memory(u64::from(address), bytes);
         let put = |address: u32, words: &[u32]| at(address, &words.iter().flat_map(|word| word.to_le_bytes()).collect::<Vec<_>>());
-        at(LOADER.0, &with_identity(&images.parent[LOADER.0 as usize..LOADER.1 as usize]))?;
+        at(loader.code.0, &with_identity(&images.parent[loader.code.0 as usize..loader.code.1 as usize], core))?;
         at(0x100000, &images.parent[0x100000..IMAGE as usize])?;
-        for (address, word) in HOOK_WORDS { put(address, &[word])?; }
+        for (address, word) in HOOK_WORDS { put(loader.service(address), &[word])?; }
         if role == Role::Owned {
-            for (from, to) in EXTENTS { put(from, &vec![UNDEFINED; ((to - from) / 4) as usize])?; }
-            for (address, bytes) in images.interrupts.sections.iter().chain(&images.unit.sections) { at(*address, &with_identity(bytes))?; }
+            for (from, to) in loader.extents { put(*from, &vec![UNDEFINED; ((to - from) / 4) as usize])?; }
+            for (address, bytes) in images.interrupts.sections.iter().chain(&images.unit.sections) { at(*address, &with_identity(bytes, core))?; }
         }
-        for (service, _) in SERVICES { put(service, &[RETURN])?; }
+        for (service, _) in SERVICES { put(loader.service(service), &[RETURN])?; }
         put(STUBS, &[RETURN; 4])?;
         if let Some(mutation) = mutation { put(mutation.address, &[mutation.word])?; }
-        let state = Box::new(UnsafeCell::new(State { entered: 0, lowest: u32::MAX, effects: Vec::new(), lamp: Vec::new(), shared: Vec::new(), steps: Vec::new(), executed: BTreeSet::new(),
-            peer: Peer { after: Some(5_000), open: None }, count: 0, per_read: 0, switch_polls: 0, gives_back: None, ended: None, failure: None }));
+        let state = Box::new(UnsafeCell::new(State { loader, entered: 0, lowest: u32::MAX, effects: Vec::new(), lamp: Vec::new(), shared: Vec::new(), steps: Vec::new(), executed: BTreeSet::new(),
+            peer: Peer { after: Some(5_000), open: None }, primary: Primary { done: 0, ends: 3, quiet: false }, limit: LIMIT, count: 0, per_read: 0, switch_polls: 0, gives_back: None, ended: None, failure: None }));
         let mut context = Box::new(Context { cpu: &raw const *cpu, state: &raw const *state });
         let data: *mut c_void = (&raw mut *context).cast();
         unsafe { cpu.install_hooks(&[Hook::Instruction { callback: instruction, data, range: HookRange::All }, Hook::Memory { callback: memory, data, read: true, write: true, range: HookRange::All }])? };
@@ -233,17 +278,18 @@ impl Guest {
         let state = self.state();
         (state.entered, state.lowest, state.ended, state.switch_polls, state.peer.open) = (0, u32::MAX, None, 0, None);
         (state.effects, state.lamp, state.shared, state.steps) = Default::default();
-        let count = state.count;
+        (state.primary.done, state.primary.quiet) = (0, false);
+        let (count, limit) = (state.count, state.limit);
         self.put(TIMER, &[count])?;
         set(&*self.cpu, arm::CPSR, cpsr)?;
         for (index, register) in arm::CORE.iter().enumerate().take(13) { set(&*self.cpu, *register, arguments.get(index).copied().unwrap_or(0x1111_1111 * index as u32))?; }
         set(&*self.cpu, arm::CORE[13], STACK)?;
         set(&*self.cpu, arm::CORE[14], END)?;
-        let exit = self.cpu.run(Run { begin: u64::from(entry), until: None, watchdog_us: 60_000_000, instructions: Some(LIMIT) });
+        let exit = self.cpu.run(Run { begin: u64::from(entry), until: None, watchdog_us: 60_000_000, instructions: Some(limit) });
         if let Some(failure) = self.state().failure.take() { return Err(failure); }
         if let Err(error) = exit { return Err(format!("{error} at {:#x}", get(&*self.cpu, arm::PC)?)); }
         let state = self.state();
-        let top = if state.lowest < STUBS { START_STACK.1 | ALIAS } else { STACK };
+        let top = if state.lowest < STUBS { state.loader.stack().1 | ALIAS } else { STACK };
         Ok(Measure { instructions: state.entered, stack: top.saturating_sub(state.lowest) })
     }
 
@@ -252,7 +298,7 @@ impl Guest {
     }
 }
 
-struct Suite<'a> { guest: Guest, images: &'a Images<'a>, role: Role, rows: Vec<Observed> }
+struct Suite<'a> { guest: Guest, images: &'a Images<'a>, role: Role, flipped: bool, rows: Vec<Observed> }
 const LIMIT: usize = 3_000_000;
 const SVC: u32 = 0x13;
 
@@ -263,36 +309,49 @@ impl Suite<'_> {
         // Without the entry's clears every store of 0 behind them shows.
         for (name, cleared, residue, count, after, lens, cpsr) in [("RAM full of a5", true, 0xa5a5_a5a5u32, 1_874, 5_000, 1, SVC), ("RAM full of ones, core 1 at once", true, 0xffff_ffff, 0xffff_fc00, 0, 0, SVC),
             ("RAM of zeros, core 1 late", true, 0, 1_875_000_123, 60_000, 1, 0x93), ("RAM not cleared", false, 0xa5a5_a5a5, 7, 5_000, 1, SVC)] {
-            for (from, to) in RESIDUE { self.guest.put(from, &vec![residue; ((to - from) / 4) as usize])?; }
-            self.guest.put(SLOTS.0, &[0; 7])?;
+            let loader = self.images.loader;
+            for (from, to) in [(loader.data, loader.data + 0x16000), SHARED] { self.guest.put(from, &vec![residue; ((to - from) / 4) as usize])?; }
+            self.guest.put(loader.vectors + SLOTS, &[0; 7])?;
             // Record 1 clears word 3 before it lets core 1 go.
             self.guest.put(RELEASE, &[0])?;
             self.guest.put(LENS_POWER, &[lens])?;
             for register in (0xfffb3000..0xfffb5000).step_by(4) { self.guest.put(register, &[register.wrapping_mul(0x9e37_79b1)])?; }
             (self.guest.state().count, self.guest.state().peer.after) = (count, Some(after));
             if self.role == Role::Owned { self.guest.put(LAMP_LEVEL, &[9, 1])?; }
-            let entry = match (cleared, self.role) { (true, _) => ENTRY, (false, Role::Stock) => 0x409ac, (false, Role::Owned) => self.symbol("xm1_loader_start")? };
+            let entry = match (cleared, self.role) { (true, _) => loader.service(ENTRY), (false, Role::Stock) => loader.service(0x409ac), (false, Role::Owned) => self.symbol("xm1_loader_start")? };
             let measure = self.guest.call(entry, [PHASE; 4], cpsr)?;
             let status = get(&*self.guest.cpu, arm::CPSR)? & 0xff;
-            let slots = words(&*self.guest.cpu, SLOTS.0, 7)?;
+            let slots = words(&*self.guest.cpu, loader.vectors + SLOTS, 7)?;
             let lamp = words(&*self.guest.cpu, LAMP_LEVEL, 2)?;
             let page = words(&*self.guest.cpu, PAGE, 5)?;
-            let expected = if self.role == Role::Stock { vec![0x40100, 0x401b4, 0x40128, 0x40148, 0x40168, 0x40204, 0x40184] } else {
+            let expected = if self.role == Role::Stock { [0x40100, 0x401b4, 0x40128, 0x40148, 0x40168, 0x40204, 0x40184].map(|entry| loader.service(entry)).to_vec() } else {
                 ["xm1_vector_undefined", "xm1_vector_svc", "xm1_loader_prefetch", "xm1_loader_data", "xm1_vector_reserved", "xm1_vector_irq", "xm1_vector_fiq"].map(|name| self.symbol(name)).into_iter().collect::<Result<_>>()?
             };
             let mut checks = if cleared { vec![("vector slots", slots == expected)] } else { Vec::new() };
             if self.role == Role::Owned {
                 let state = self.guest.state();
-                let timer = state.effects.iter().position(|effect| matches!(effect, Effect::Device { address, .. } if *address & !0xf == TIMER));
-                let dark = |store: &(usize, u32)| store.1 == 0x40004 && timer.is_some_and(|timer| store.0 <= timer);
-                checks.push(("lamp lit first, dark before the tick timer", match state.lamp.as_slice() { [lit, last] => cleared && *lit == (0, 0x40000) && dark(last), [last] => !cleared && dark(last), _ => false }));
-                checks.push(("the witness's lamp words", lamp == [0, 2]));
-                checks.push(("steps", state.steps == (if cleared { 1 } else { 2 }..=12).collect::<Vec<_>>()));
-                let at = |word: (u32, u32)| state.shared.iter().position(|store| *store == word);
-                checks.push(("core 1 released after the meeting's words are cleared", at((RELEASE, 1)) > at((MEETING + 4, 0x87654321))));
-                checks.push(("start page", (!cleared || page[2] == lens) && page[3] == count && page[4] == count));
+                let first = if cleared { 1 } else { 2 };
+                if loader.core == 1 {
+                    let steps = [1, 0x10, 2, 3, 0x11, 6, 7, 8, 9, 10, 11, 12];
+                    checks.push(("steps", state.steps == steps[first - 1..]));
+                    checks.push(("the lamp is left alone", state.lamp.is_empty() && lamp == [9, 1]));
+                    checks.push(("no device before the release", state.primary.quiet));
+                } else {
+                    let timer = state.effects.iter().position(|effect| matches!(effect, Effect::Device { address, .. } if *address & !0xf == TIMER));
+                    let dark = |store: &(usize, u32)| store.1 == 0x40004 && timer.is_some_and(|timer| store.0 <= timer);
+                    checks.push(("lamp lit first, dark before the tick timer", match state.lamp.as_slice() { [lit, last] => cleared && *lit == (0, 0x40000) && dark(last), [last] => !cleared && dark(last), _ => false }));
+                    checks.push(("the witness's lamp words", lamp == [0, 2]));
+                    checks.push(("steps", state.steps == (first as u32..=12).collect::<Vec<_>>()));
+                    let at = |word: (u32, u32)| state.shared.iter().position(|store| *store == word);
+                    checks.push(("core 1 released once the meeting is open", at((RELEASE, 1)) > at((MEETING + 4, 0x87654321))));
+                    checks.push(("start page", (!cleared || page[2] == lens) && page[3] == count && page[4] == count));
+                }
             }
-            let memory = self.guest.memory(&[(0, 0x24), (0x40, LOADER.0), (LOADER.1, STACK_USED), (START_STACK.1, PAGE), (PAGE + 0x40, 0xb20000), (0xb25000, RAM_BYTES as u32)]);
+            // Not compared: core 0's vector slots, the code, the stack in use, the start page and the witness's pages.
+            let mut holes = [(SLOTS, 0x40), loader.code, (loader.stack().1 - STACK_USED, loader.stack().1), (PAGE, PAGE + 0x40), (0xb20000, 0xb25000), (RAM_BYTES as u32, 0)];
+            holes.sort_unstable();
+            let compared: Vec<_> = std::iter::once(0).chain(holes.iter().map(|hole| hole.1)).zip(holes.iter().map(|hole| hole.0)).collect();
+            let memory = self.guest.memory(&compared);
             let state = self.guest.state();
             let seen = Seen { ended: state.ended, registers: vec![status], effects: state.effects.clone(), memory };
             self.rows.push(Observed { name: format!("start, {name}"), measure, seen, checks });
@@ -302,37 +361,49 @@ impl Suite<'_> {
 
     fn row(&mut self, name: impl Into<String>, entry: u32, arguments: [u32; 4], cpsr: u32, results: &[usize], ranges: &[(u32, u32)]) -> Result<()> {
         let measure = self.guest.call(entry, arguments, cpsr)?;
+        let name = if self.flipped { format!("{}, on the other core", name.into()) } else { name.into() };
         let mut registers = results.iter().map(|index| get(&*self.guest.cpu, arm::CORE[*index])).collect::<Result<Vec<_>>>()?;
         registers.push(get(&*self.guest.cpu, arm::CPSR)? & 0xff);
         let memory = self.guest.memory(ranges);
         let state = self.guest.state();
         let seen = Seen { ended: state.ended, registers, effects: state.effects.clone(), memory };
-        self.rows.push(Observed { name: name.into(), measure, seen, checks: Vec::new() });
+        self.rows.push(Observed { name, measure, seen, checks: Vec::new() });
         Ok(())
     }
 
     fn entries(&mut self) -> Result<()> {
-        const RECORD: (u32, u32) = (0x4f0f0, 0x4f160);
+        let loader = self.images.loader;
+        let record = (loader.data + 0x1610, loader.data + 0x1680);
         for cpsr in [0x13, 0x53, 0x93, 0xd3] {
-            self.row(format!("mask I, status {cpsr:#x}"), 0x42574, [0; 4], cpsr, &[0], &[])?;
-            for saved in [0, 0x80, 0xffff_ffff] { self.row(format!("restore I from {saved:#x}, status {cpsr:#x}"), 0x4257c, [saved, 0, 0, 0], cpsr, &[], &[])?; }
+            self.row(format!("mask I, status {cpsr:#x}"), loader.service(0x42574), [0; 4], cpsr, &[0], &[])?;
+            for saved in [0, 0x80, 0xffff_ffff] { self.row(format!("restore I from {saved:#x}, status {cpsr:#x}"), loader.service(0x4257c), [saved, 0, 0, 0], cpsr, &[], &[])?; }
         }
-        self.row("identity", 0x427b8, [0; 4], SVC, &[0], &[])?;
-        self.row("empty handler", 0x42840, [7, 0, 0, 0], SVC, &[], &[])?;
+        self.row("identity", loader.service(0x427b8), [0; 4], SVC, &[0], &[])?;
+        self.row("empty handler", loader.service(0x42840), [7, 0, 0, 0], SVC, &[], &[])?;
         for bytes in [0x80c, 0x20, 0x24, 0x15174, 4, 0] {
             self.guest.put(0x200000, &vec![0x5a5a_5a5a; 0x6000])?;
-            self.row(format!("clear {bytes:#x} B"), 0x434f0, [0x200010, bytes, 0, 0], SVC, &[], &[(0x200000, 0x218000)])?;
+            self.row(format!("clear {bytes:#x} B"), loader.service(0x434f0), [0x200010, bytes, 0, 0], SVC, &[], &[(0x200000, 0x218000)])?;
         }
-        self.guest.put(0x4dbe4, &[TICK])?;
+        self.guest.put(loader.data + 0x104, &[TICK])?;
         self.guest.put(0xc0800, &[0xffff_ffff])?;
-        for _ in 0..2 { self.row("tick", 0x40b24, [32, 0, 0, 0], 0x93, &[0], &[(0xc0800, 0xc0804)])?; }
+        // A loader's tick runs on its own core only.
+        for _ in 0..if self.flipped { 0 } else { 2 } { self.row("tick", loader.service(0x40b24), [32, 0, 0, 0], 0x93, &[0], &[(0xc0800, 0xc0804)])?; }
+        if loader.core == 1 {
+            const TASK: u32 = 0x200000;
+            for (priority, flags) in [(9, 0xff), (0x10f, 0xf9), (0, 6)] {
+                self.guest.put(TASK, &[0x5a5a_5a5a; 32])?;
+                self.guest.put(TASK + 8, &[TASK + 0x40, 0x5a00_5a5a | flags << 16])?;
+                self.guest.put(TASK + 0x4c, &[priority])?;
+                self.row(format!("reset a task of priority {priority:#x}, flags {flags:#x}"), 0xd3d8c, [TASK, 0, 0, 0], SVC, &[], &[(TASK, TASK + 0x80)])?;
+            }
+        }
         self.guest.put(FRAME, &(0..16).map(|word| 0xf00d_0000 + word).collect::<Vec<_>>())?;
         for (name, hook, gate) in [("no hook", 0, 0), ("hook", EXCEPTION, 0), ("hook, resumed", EXCEPTION, 1)] {
-            self.guest.put(RECORD.0, &[0; 28])?;
-            self.guest.put(0x4f10c, &[gate, 0, hook])?;
+            self.guest.put(record.0, &[0; 28])?;
+            self.guest.put(loader.data + 0x162c, &[gate, 0, hook])?;
             for kind in 1..=5 {
                 let saved: Vec<usize> = if gate == 1 { (0..15).collect() } else { Vec::new() };
-                self.row(format!("fault {kind}, {name}"), FAULT, [kind, FRAME, 0, 0], 0xd3, &saved, &[RECORD])?;
+                self.row(format!("fault {kind}, {name}"), loader.service(FAULT), [kind, FRAME, 0, 0], 0xd3, &saved, &[record])?;
             }
         }
         Ok(())
@@ -341,16 +412,34 @@ impl Suite<'_> {
     /// The abort entries, stopped where they reach the fault dispatcher.
     fn aborts(&mut self) -> Result<()> {
         for (name, stock, owned) in [("prefetch", 0x40128, "xm1_loader_prefetch"), ("data", 0x40148, "xm1_loader_data")] {
-            let entry = if self.role == Role::Stock { stock } else { self.symbol(owned)? };
-            self.guest.put(0x4f10c, &[1, 0, 0])?;
-            self.row(format!("{name} abort"), entry, [1, 2, 3, 4], 0xd3, &(0..15).collect::<Vec<_>>(), &[(0x4f118, 0x4f15c)])?;
+            let loader = self.images.loader;
+            let entry = if self.role == Role::Stock { loader.service(stock) } else { self.symbol(owned)? };
+            self.guest.put(loader.data + 0x162c, &[1, 0, 0])?;
+            self.row(format!("{name} abort"), entry, [1, 2, 3, 4], 0xd3, &(0..15).collect::<Vec<_>>(), &[(loader.data + 0x1638, loader.data + 0x167c)])?;
         }
         Ok(())
     }
 }
 
-/// Core 1 never comes: the owned start alone, with a running timer.
+/// Core 0 stops before each of its three steps.
+fn waits(images: &Images<'_>, mutation: Option<Mutation>, executed: &mut BTreeSet<u32>) -> Result<Vec<(&'static str, bool)>> {
+    let mut checks = Vec::new();
+    for (name, ends, step) in [("core 1 waits for its release", 0, 0x10), ("core 1 waits for the meeting to open", 1, 0x11), ("core 1 waits to go on", 2, 7)] {
+        let mut guest = Guest::open(images, Role::Owned, mutation)?;
+        guest.put(RELEASE, &[0])?;
+        guest.put(MEETING, &[1; 4])?;
+        (guest.state().primary.ends, guest.state().limit) = (ends, 250_000);
+        guest.call(images.loader.service(ENTRY), [PHASE; 4], SVC)?;
+        let state = guest.state();
+        executed.append(&mut state.executed);
+        checks.push((name, state.ended.is_none() && state.steps.last() == Some(&step) && state.lamp.is_empty() && (ends > 0 || state.effects.is_empty())));
+    }
+    Ok(checks)
+}
+
+/// The owned start alone, whose other core never comes. Core 0 waits on a running timer.
 fn missing(images: &Images<'_>, mutation: Option<Mutation>, executed: &mut BTreeSet<u32>) -> Result<Vec<(&'static str, bool)>> {
+    if images.loader.core == 1 { return waits(images, mutation, executed); }
     let mut checks = Vec::new();
     for (name, holds, half_bit) in [("core 1 missing: code 6 after 10 s", false, 10), ("core 1 missing: a still fault frame loses the lamp after 2 s", true, 10),
         ("core 1 missing: a still fault frame with half-bits of 1 s", true, 100), ("core 1 missing: an endless half-bit", true, 0xffff_ffff)] {
@@ -364,7 +453,7 @@ fn missing(images: &Images<'_>, mutation: Option<Mutation>, executed: &mut BTree
         (guest.state().peer.after, guest.state().per_read, guest.state().count) = (None, 750, 0xffff_0000);
         // The release of an endless wait is core 1's, given back once the timer has run 40 s.
         guest.state().gives_back = (half_bit == 0xffff_ffff).then_some(40 * 187_500);
-        guest.call(ENTRY, [PHASE; 4], SVC)?;
+        guest.call(images.loader.service(ENTRY), [PHASE; 4], SVC)?;
         let page = words(&*guest.cpu, PAGE, 5)?;
         let (released, owner) = (words(&*guest.cpu, MEETING, 1)?[0], words(&*guest.cpu, OWNER, 1)?[0]);
         let lamp = words(&*guest.cpu, LAMP_LEVEL, 2)?;
@@ -378,10 +467,15 @@ fn missing(images: &Images<'_>, mutation: Option<Mutation>, executed: &mut BTree
 }
 
 fn suite<'a>(images: &'a Images<'a>, role: Role, mutation: Option<Mutation>) -> Result<Suite<'a>> {
-    let mut suite = Suite { guest: Guest::open(images, role, mutation)?, images, role, rows: Vec::new() };
+    let mut suite = Suite { guest: Guest::open(images, role, mutation)?, images, role, flipped: false, rows: Vec::new() };
     suite.start()?;
     suite.entries()?;
     suite.aborts()?;
+    // Both cores enter the masks, the identity and the fault dispatcher of either loader.
+    let own = std::mem::replace(&mut suite.guest, Guest::on(images, role, mutation, 1 - images.loader.core)?);
+    suite.flipped = true;
+    suite.entries()?;
+    suite.guest = own;
     Ok(suite)
 }
 
@@ -415,7 +509,7 @@ fn faults(images: &Images<'_>, stock: &[Observed], owned: &Suite<'_>, waited: &B
 }
 
 #[derive(Serialize)]
-struct Report { parent: String, unit: String, interrupts: String, rows: Vec<Row>, missing_core_1: Vec<(&'static str, bool)>, faults: usize, missed: Vec<(Fault, Mutation)>, not_run: Vec<u32>, passed: bool }
+struct Report { parent: String, unit: String, interrupts: String, rows: Vec<Row>, other_core_missing: Vec<(&'static str, bool)>, faults: usize, missed: Vec<(Fault, Mutation)>, not_run: Vec<u32>, passed: bool }
 
 fn main() -> ExitCode {
     match report() {
@@ -427,20 +521,21 @@ fn main() -> ExitCode {
 
 fn report() -> Result<bool> {
     let arguments: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
-    let [parent, unit, interrupts, output] = arguments.as_slice() else { return Err(USAGE.into()) };
+    let [which, parent, unit, interrupts, output] = arguments.as_slice() else { return Err(USAGE.into()) };
+    let loader = match which.to_str() { Some("a") => &LOADERS[0], Some("b") => &LOADERS[1], _ => return Err(USAGE.into()) };
     let (parent, unit_bytes, interrupt_bytes) = (read(parent)?, read(unit)?, read(interrupts)?);
     if parent.len() < IMAGE as usize { return Err("the parent is too short".into()); }
     let (unit, interrupts) = (Elf::parse(&unit_bytes)?, Elf::parse(&interrupt_bytes)?);
-    if let Some((at, _)) = unit.sections.iter().find(|(from, bytes)| !EXTENTS.iter().any(|(start, end)| start <= from && from + bytes.len() as u32 <= *end)) { return Err(format!("the unit leaves its extents at {at:#x}")); }
-    let images = Images { parent: &parent, unit: &unit, interrupts: &interrupts };
+    if let Some((at, _)) = unit.sections.iter().find(|(from, bytes)| !loader.extents.iter().any(|(start, end)| start <= from && from + bytes.len() as u32 <= *end)) { return Err(format!("the unit leaves its extents at {at:#x}")); }
+    let images = Images { loader, parent: &parent, unit: &unit, interrupts: &interrupts };
     let stock = suite(&images, Role::Stock, None).map_err(|error| format!("stock: {error}"))?;
     let owned = suite(&images, Role::Owned, None).map_err(|error| format!("owned: {error}"))?;
     let rows = compare(&stock.rows, &owned.rows);
     let mut waited = BTreeSet::new();
-    let missing_core_1 = missing(&images, None, &mut waited)?;
-    let passed = rows.iter().all(|row| row.equal) && missing_core_1.iter().all(|(_, holds)| *holds);
+    let other_core_missing = missing(&images, None, &mut waited)?;
+    let passed = rows.iter().all(|row| row.equal) && other_core_missing.iter().all(|(_, holds)| *holds);
     let (faults, missed, not_run) = if passed { faults(&images, &stock.rows, &owned, &waited) } else { Default::default() };
-    let report = Report { parent: sha256(&parent), unit: sha256(&unit_bytes), interrupts: sha256(&interrupt_bytes), rows, missing_core_1, faults, missed, not_run, passed };
+    let report = Report { parent: sha256(&parent), unit: sha256(&unit_bytes), interrupts: sha256(&interrupt_bytes), rows, other_core_missing, faults, missed, not_run, passed };
     write(output, &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
     Ok(passed)
 }

@@ -1,26 +1,59 @@
-//! Loader A's bindings and entries.
+//! The bindings and entries of the loader the build selects.
 
+#[cfg(feature = "domain-a")]
 #[path = "../../primary_initializer/src.rs"]
 mod publisher;
 
-use crate::irq::{self, mask, mask::Cpsr, mask::MaskBits, Backend, Bank, SavedInterrupts};
+use crate::irq::{self, controller::Controller, mask, mask::Cpsr, mask::MaskBits, Backend, Bank, Handler, SavedInterrupts, Table};
+#[cfg(feature = "domain-a")]
 use crate::meeting::Lamp;
-use crate::page::{LENS_POWER, LENS_POWER_COPY, PAGE, PEER_ARRIVED};
+use crate::page::{LENS_POWER, LENS_POWER_COPY, PAGE, PEER_ARRIVED, PEER_STEP, PRIMARY_STEP};
 use crate::startup::layout::{Domain, GuestAddress};
 use crate::startup::{CodeAddress, Machine, Phase, PhaseRoutine, Startup};
-use crate::{Board, EXCEPTION_HOOK};
+use crate::{Board, Loader};
+#[cfg(feature = "domain-a")]
+use crate::PrimaryBoard;
 use core::arch::{asm, global_asm};
 use core::ptr::{read_volatile, write_volatile};
-use xm1_trace_wire::witness_progress::{ALIAS, CORE1_FAULT_STEP, HALF_BIT, LAMP_LEVEL, LAMP_OWNER, LAMP_STORES};
+use xm1_trace_wire::witness_progress::{ALIAS, LAMP_LEVEL};
+#[cfg(feature = "domain-a")]
+use xm1_trace_wire::witness_progress::{CORE1_FAULT_STEP, HALF_BIT, LAMP_OWNER, LAMP_STORES};
 
-const STARTUP: Startup = Startup::of(Domain::A);
+#[cfg(feature = "domain-a")]
+const PRIMARY: bool = true;
+#[cfg(feature = "domain-b")]
+const PRIMARY: bool = false;
+
+/// Where each loader links and where its data starts, in the uncached alias.
+const CODE: u32 = if PRIMARY { 0x4_0000 } else { 0xd_0000 };
+const DATA: u32 = if PRIMARY { 0x4004_dae0 } else { 0x400d_daa0 };
+/// The empty handler, whose address marks a line without a handler.
+const UNHANDLED: u32 = CODE + 0x2840;
+#[cfg(feature = "domain-b")]
+const CYCLIC_EXPIRE: CodeAddress = CodeAddress(0xd_be70);
+
+const LOADER: Loader = Loader {
+    startup: Startup::of(if PRIMARY { Domain::A } else { Domain::B }),
+    controller: Controller {
+        table: Table::new(irq::layout::GuestAddress(DATA + 0x5e1c), Handler::from_static(UNHANDLED)),
+        active: irq::layout::GuestAddress(DATA + 0x6a20),
+        unhandled: irq::layout::GuestAddress(DATA + 0x6a1c),
+    },
+    doorbell_handler: CodeAddress(CODE + 0xb00),
+    exception_hook: GuestAddress(DATA + 0x1634),
+    step: if PRIMARY { PRIMARY_STEP } else { PEER_STEP },
+};
+const STARTUP: Startup = LOADER.startup;
 const LAMP_PAD: u32 = 0xfff8_93c0;
 const LAMP_LIT: u32 = 0x0004_0000;
+#[cfg(feature = "domain-a")]
 const LAMP_DARK: u32 = 0x0004_0004;
+#[cfg(feature = "domain-a")]
 const OWNER_CORE0: u32 = 1;
 
 extern "C" {
     fn xm1_loader_clear(start: u32, bytes: u32);
+    #[cfg(feature = "domain-a")]
     fn xm1_record_meeting_missed() -> !;
     fn xm1_stock_dispatch(reason: u32) -> !;
 }
@@ -62,10 +95,15 @@ impl Machine for Cpu {
     fn call(&self, routine: CodeAddress, arguments: [u32; 3]) -> u32 {
         let routines = &STARTUP.routines;
         if routine == routines.core_index {
+            return u32::from(!PRIMARY);
+        }
+        // Stock's object hook is empty, and its vector patch writes a 0 to the loader's `+0x3a0`, which holds 0.
+        if routine == routines.object_hook || routine == routines.patch_vectors {
             return 0;
         }
-        // Stock's object hook is empty, and its vector patch writes a 0 to `0x403a0`, which holds 0.
-        if routine == routines.object_hook || routine == routines.patch_vectors {
+        #[cfg(feature = "domain-b")]
+        if routine == routines.configure_cyclics {
+            crate::configure_cyclics(self, &STARTUP, CYCLIC_EXPIRE);
             return 0;
         }
         if routine == routines.zero_words {
@@ -90,7 +128,10 @@ impl Machine for Cpu {
 
     #[inline(always)]
     fn publish_interfaces(&self) {
+        #[cfg(feature = "domain-a")]
         unsafe { publisher::xm1_primary_initializer_publish() };
+        #[cfg(feature = "domain-b")]
+        crate::startup::interfaces_b::publish(self);
     }
 
     #[inline(always)]
@@ -168,10 +209,11 @@ impl Backend for Cpu {
 
     #[inline(always)]
     fn bank(&self) -> Bank {
-        Bank::Primary
+        if PRIMARY { Bank::Primary } else { Bank::Secondary }
     }
 }
 
+#[cfg(feature = "domain-a")]
 impl Lamp for Cpu {
     #[inline(always)]
     fn claim(&self) -> bool {
@@ -223,6 +265,14 @@ impl Board for Cpu {
     }
 
     #[inline(always)]
+    fn dispatch(&self, reason: u32) -> ! {
+        unsafe { xm1_stock_dispatch(reason) }
+    }
+}
+
+#[cfg(feature = "domain-a")]
+impl PrimaryBoard for Cpu {
+    #[inline(always)]
     fn darken_lamp(&self) {
         store(LAMP_PAD, LAMP_DARK);
         store(LAMP_LEVEL | ALIAS, 0);
@@ -233,20 +283,30 @@ impl Board for Cpu {
     fn report_missing_peer(&self) -> ! {
         unsafe { xm1_record_meeting_missed() }
     }
-
-    #[inline(always)]
-    fn dispatch(&self, reason: u32) -> ! {
-        unsafe { xm1_stock_dispatch(reason) }
-    }
 }
 
 #[no_mangle]
 extern "C" fn xm1_loader_start(phase: u32) -> ! {
-    crate::start(&Cpu, &STARTUP, PhaseRoutine(phase))
+    #[cfg(feature = "domain-a")]
+    crate::start_primary(&Cpu, &LOADER, PhaseRoutine(phase));
+    #[cfg(feature = "domain-b")]
+    crate::start_peer(&Cpu, &LOADER, PhaseRoutine(phase))
+}
+
+/// The scheduler and the task services of KD3 call it at its stock address.
+#[cfg(feature = "domain-b")]
+#[no_mangle]
+#[link_section = ".text.loader_reset_task"]
+extern "C" fn xm1_loader_reset_task(task: u32) {
+    crate::reset_task(&Cpu, crate::startup::layout::Task(GuestAddress(task)));
 }
 
 global_asm!(
     include_str!("entry.S"),
+    primary = const PRIMARY as u32,
+    image = const CODE,
+    data = const DATA,
+    vectors = const if PRIMARY { 0 } else { 0xffff_0000u32 },
     lamp = const LAMP_PAD,
     lit = const LAMP_LIT,
     level = const (LAMP_LEVEL | ALIAS),
@@ -254,5 +314,5 @@ global_asm!(
     lens_power = const LENS_POWER.0,
     copy = const (LENS_POWER_COPY.0 - PAGE.0),
     arrived = const (PEER_ARRIVED.0 - PAGE.0),
-    hook = const EXCEPTION_HOOK.0,
+    step = const (PEER_STEP.0 - PAGE.0),
 );

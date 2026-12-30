@@ -1,8 +1,8 @@
-//! Core 0's half of the cross-core start. The words and their values are stock's, which core 1's loader reads.
+//! The cross-core start. The words and their values are stock's.
 
-use crate::page::{Step, PEER_ARRIVED, PRIMARY_STEP, WAIT_BEGAN};
+use crate::page::{PEER_ARRIVED, WAIT_BEGAN};
 use crate::startup::layout::GuestAddress;
-use crate::startup::{shared, Machine, TIMER_COUNTS_PER_TICK};
+use crate::startup::{shared, Machine, RELEASE_POLL_PAUSES, TIMER_COUNTS_PER_TICK};
 
 pub const RELEASED: GuestAddress = GuestAddress(0x400c_0808);
 pub const OPEN: GuestAddress = GuestAddress(0x400c_080c);
@@ -63,7 +63,6 @@ pub fn meet<M: Machine>(machine: &M) -> Result<(), PeerMissing> {
             break;
         }
         if expired {
-            machine.store(PRIMARY_STEP, Step::PeerMissing as u32);
             return Err(PeerMissing);
         }
     }
@@ -72,6 +71,26 @@ pub fn meet<M: Machine>(machine: &M) -> Result<(), PeerMissing> {
     machine.store(RELEASED, KEY);
     machine.store(OPEN, 0);
     Ok(())
+}
+
+/// Core 1's wait for a word of core 0's, without a limit.
+#[inline(always)]
+pub fn await_word<M: Machine>(machine: &M, word: GuestAddress, value: u32) {
+    while machine.load(word) != value {
+        for _ in 0..RELEASE_POLL_PAUSES {
+            machine.pause();
+        }
+    }
+    machine.barrier();
+}
+
+/// Core 1's half of [`meet`].
+#[inline(always)]
+pub fn arrive<M: Machine>(machine: &M) {
+    machine.barrier();
+    machine.store(PEER_HERE, 1);
+    machine.barrier();
+    await_word(machine, RELEASED, KEY);
 }
 
 /// Waits until core 1's fault frame has left the lamp or stands still.

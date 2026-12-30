@@ -23,33 +23,44 @@ _MODULES = [
     "//replacement/rtos_wait:src/lib.rs",
 ]
 
-xm1_rust_staticlib(
-    name = "loader-a-rust",
-    src = "src/lib.rs",
-    crate_name = "xm1_loader_start",
-    data = _MODULES,
-    rlib_deps = {"xm1_trace_wire": "//replacement/trace/wire:arm"},
-    rustc_flags = ["--cfg", "'feature=\"bank\"'", "-C", "jump-tables=no", "-C", "lto=fat"],
-)
+_LOADERS = ["a", "b"]
+
+[
+    xm1_rust_staticlib(
+        name = "loader-%s-rust" % loader,
+        src = "src/lib.rs",
+        crate_name = "xm1_loader_start",
+        data = _MODULES,
+        rlib_deps = {"xm1_trace_wire": "//replacement/trace/wire:arm"},
+        rustc_flags = ["--cfg", "'feature=\"bank\"'", "--cfg", "'feature=\"domain-%s\"'" % loader, "-C", "jump-tables=no", "-C", "lto=fat"],
+    )
+    for loader in _LOADERS
+]
 
 # KD4c's entries, by name, for the vector slots.
-genrule(
-    name = "vector-entries",
-    srcs = ["//replacement/rtos_exception:vectors-a.elf"],
-    outs = ["vector-entries.ld"],
-    cmd = "$(location @lab_llvm//:bin/llvm-nm) $< | awk '$$3 ~ /^xm1_vector_(undefined|svc|reserved|irq|fiq)$$/ { print $$3 \" = 0x\" $$1 \";\" }' > $@",
-    tools = ["@lab_llvm//:bin/llvm-nm"],
-)
+[
+    genrule(
+        name = "vector-entries-%s" % loader,
+        srcs = ["//replacement/rtos_exception:vectors-%s.elf" % loader],
+        outs = ["vector-entries-%s.ld" % loader],
+        cmd = "$(location @lab_llvm//:bin/llvm-nm) $< | awk '$$3 ~ /^xm1_vector_(undefined|svc|reserved|irq|fiq)$$/ { print $$3 \" = 0x\" $$1 \";\" }' > $@",
+        tools = ["@lab_llvm//:bin/llvm-nm"],
+    )
+    for loader in _LOADERS
+]
 
-xm1_rust_elf(
-    name = "loader-a",
-    rust_staticlib = ":loader-a-rust",
-    entry = "xm1_loader_entry",
-    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
-    link_includes = [":vector-entries.ld"],
-    link_map = True,
-    link_script = "loader-a.ld",
-)
+[
+    xm1_rust_elf(
+        name = "loader-%s" % loader,
+        rust_staticlib = ":loader-%s-rust" % loader,
+        entry = "xm1_loader_entry",
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
+        link_includes = [":vector-entries-%s.ld" % loader],
+        link_map = True,
+        link_script = "loader-%s.ld" % loader,
+    )
+    for loader in _LOADERS
+]
 
 rust_source_boundary_test(
     name = "unsafe-boundary-check",

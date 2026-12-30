@@ -1123,13 +1123,13 @@ Scope: X-M1 1.50. Staged native cases use the actual linked loader slices and fi
 
 <!-- /evidence-record E-RTOS-KERNEL-POOLED-PLACEMENT-150 -->
 
-## Loader A's start
+## The loaders' starts
 
-`replacement/loader_start` owns loader A from the boot record's hand-over at `0x40020` to the first dispatch, linked over the stock extents it replaces (`:loader-a`). It reuses the start-up group's and the interrupt controller's sources, and writes KD4c's vector entries into the slots. The link keeps nine stock addresses: the header, the entry, the fault dispatcher, the tick handler, the two IRQ mask services, the core identity, the empty handler, and with them both words the witness hooks, `0x40b58` and `0x40cf4`.
+`replacement/loader_start` owns both loaders from the boot record's hand-over to the first dispatch, linked over the stock extents it replaces (`:loader-a` from `0x40020`, `:loader-b` from `0xd0020`). It reuses the start-up group's and the interrupt controller's sources, and writes KD4c's vector entries into the slots. Each link keeps these stock addresses: the header, the entry, the fault dispatcher, the tick handler, the two IRQ mask services, the core identity, the empty handler, both words the witness hooks (`+0xb58`, `+0xcf4`), and in loader B the task reset `0xd3d8c`, which KD3's code calls.
 
-Core 0 waits 10 s for core 1. Then it takes the lamp, after a fault frame core 1 may be sending, and enters `record_failure` at `0x6018`: code 6 for a missing core 1, code 7 once core 1 has counted a fault. The start page at `0x400a0600` (`src/page.rs`) holds the step core 0 began last.
+Core 0 waits 10 s for core 1. Then it takes the lamp, after a fault frame core 1 may be sending, and enters `record_failure` at `0x6018`: code 6 for a missing core 1, code 7 once core 1 has counted a fault. Core 1 waits without a limit, reports nothing, and touches no device before core 0 releases it. The start page at `0x400a0600` (`src/page.rs`) holds the step each core began last.
 
-`bazel run //emulation:loader-start-oracle -- PARENT_FFBOOT LOADER_A_ELF INTERRUPT_A_ELF OUTPUT_JSON` runs both starts over a parent whose loader A is stock in these extents. `INTERRUPT_A_ELF` is `//replacement/rtos_irq_control:icb-a`. It compares every device store in order, the calls of the phases and services, and RAM at the first dispatch, then the single entries, and lists single-word faults no case notices.
+`bazel run //emulation:loader-start-oracle -- a|b PARENT_FFBOOT LOADER_ELF INTERRUPT_ELF OUTPUT_JSON` runs stock's start and ours over a parent whose loader is stock in these extents. `INTERRUPT_ELF` is `//replacement/rtos_irq_control:icb-a` or `:icb-b`. The other core is simulated. It compares every device store in order, the calls of the phases and services, and RAM at the first dispatch, then the single entries, and lists single-word faults no case notices.
 
 ## Playback decode observation
 

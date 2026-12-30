@@ -15,11 +15,12 @@ xm1_loader_\name:
 
     @ Image 4's install reads the interface table's address at +0x10.
     .section .text.loader_header, "a", %progbits
-    .word 0, 0x40000, 0xdae0, xm1_loader_entry, 0x4004dae0, 0, 0, 0xaaaaffff
+    .word 0, {image}, {data} - {image} - 0x40000000, xm1_loader_entry, {data}, 0, 0, 0xaaaaffff
 
     @ r0 is the phase routine, on the boot record's stack.
     entry entry, entry
     mov r5, r0
+    .if {primary}
     address r1, {lamp}
     mov r2, #{lit}
     str r2, [r1]
@@ -34,19 +35,24 @@ xm1_loader_\name:
     str r3, [r1, #{copy}]
     mov r2, #0
     str r2, [r1, #{arrived}]
+    .else
+    address r1, {page}
+    mov r2, #1
+    str r2, [r1, #{step}]
+    .endif
     adr r1, 2f
-    mov r2, #0x24
+    address r2, {vectors} + 0x24
 1:  ldr r3, [r1], #4
     str r3, [r2], #4
-    cmp r2, #0x40
-    bne 1b
+    tst r2, #0x40
+    beq 1b
     dsb sy
-    address r0, 0x40062c54
+    address r0, {data} + 0x15174
     movw r1, #0x80c
     bl xm1_loader_clear
-    address r4, 0x40063460
+    address r4, {data} + 0x15980
     mov sp, r4
-    address r0, 0x4004dae0
+    address r0, {data}
     address r1, 0x15174
     bl xm1_loader_clear
     mov r0, r5
@@ -71,14 +77,18 @@ xm1_loader_\name:
     @ The witness's hook replaces the last word.
     entry tick, tick
     push {{r11, lr}}
-    address r3, 0x4004dbe4
+    address r3, {data} + 0x104
     ldr r3, [r3]
     blx r3
+    .if {primary}
     address r3, 0x400c0800
     ldr r2, [r3]
     add r2, r2, #1
     str r2, [r3]
     mov r0, #0
+    .else
+    mov r0, #1
+    .endif
     .rept (0x34 - (. - xm1_loader_tick)) / 4
     nop
     .endr
@@ -92,7 +102,7 @@ xm1_loader_tick_hook:
     push {{r4, r5, r11, lr}}
     mov r5, r0
     mov r4, r1
-    address r12, 0x4004f118
+    address r12, {data} + 0x1638
     str r0, [r12], #4
     mov r2, #64
 1:  subs r2, r2, #4
@@ -107,13 +117,13 @@ xm1_loader_tick_hook:
     .global xm1_loader_fault_hook
 xm1_loader_fault_hook:
     bl xm1_stock_log
-    address r3, {hook}
+    address r3, {data} + 0x1634
     ldr r3, [r3]
     cmp r3, #0
     movne r0, r5
     ldrne r1, [r4, #0x3c]
     blxne r3
-    address r3, 0x4004f10c
+    address r3, {data} + 0x162c
     ldr r3, [r3]
     cmp r3, #0
     beq 2f
@@ -174,4 +184,7 @@ xm1_loader_fault_hook:
     @ Image versions, then the table lengths.
     .section .text.loader_settings, "a", %progbits
     .word 0x02000100, 0x03000100, 0x02000100, 0x00000100
-    .word 122, 1, 250, 120, 120, 120, 64, 64, 1, 0xffffffff, 0, 0
+    .word 122, 1, 250, 120, 120, 120, 64, 64, 1, 0xffffffff, 0
+    .if {primary}
+    .word 0
+    .endif

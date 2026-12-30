@@ -1,5 +1,5 @@
 use crate::meeting::{meet, open, take_lamp, Lamp, PeerMissing, KEY, OPEN, PEER_HERE, PEER_LIMIT, RELEASED};
-use crate::page::{Step, PRIMARY_STEP, WAIT_BEGAN};
+use crate::page::WAIT_BEGAN;
 use crate::startup::layout::GuestAddress;
 use crate::startup::{shared, CodeAddress, Machine, Phase, PhaseRoutine};
 use std::cell::{Cell, RefCell};
@@ -98,7 +98,7 @@ fn a_missing_core_1_ends_the_wait_at_ten_seconds_and_is_never_let_go() {
     assert_eq!(meet(&board), Err(PeerMissing));
     let waited = board.clock.get().wrapping_sub(board.word(WAIT_BEGAN));
     assert!((10 * SECOND..10 * SECOND + 10_000).contains(&waited), "{waited}");
-    assert_eq!((board.word(RELEASED), board.word(PRIMARY_STEP)), (0, Step::PeerMissing as u32));
+    assert_eq!(board.word(RELEASED), 0);
 }
 
 #[test]
