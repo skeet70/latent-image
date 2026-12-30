@@ -23,6 +23,25 @@ genrule(
     tools = ["@lab_xm1_rust//:bin/rustc"],
 )
 
+genrule(
+    name = "clip-decodes",
+    srcs = ["src/lib.rs", "decode/main.rs"] + _SOURCES,
+    outs = ["clip-decodes.passed"],
+    cmd = """
+set -eu
+work=$$(mktemp -d)
+trap 'rm -rf "$$work"' EXIT
+$(location @lab_xm1_rust//:bin/rustc) --edition=2021 -O --crate-type=rlib --crate-name=xm1_movie $(location src/lib.rs) -o $$work/libxm1_movie.rlib
+$(location @lab_xm1_rust//:bin/rustc) --edition=2021 -O --extern xm1_movie=$$work/libxm1_movie.rlib $(location decode/main.rs) -o $$work/clip-decodes
+$$work/clip-decodes $(location @lab_ffmpeg//:bin/ffmpeg) $(location @lab_ffmpeg//:bin/ffprobe) $$work > $@
+""",
+    tools = [
+        "@lab_ffmpeg//:bin/ffmpeg",
+        "@lab_ffmpeg//:bin/ffprobe",
+        "@lab_xm1_rust//:bin/rustc",
+    ],
+)
+
 stock_compare(
     name = "movie-compare",
     crate = "src/lib.rs",

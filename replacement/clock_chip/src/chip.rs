@@ -96,9 +96,26 @@ enum Address {
     Power = 0x60,
 }
 
+/// A register of the chip's sound part. `xm1_movie` has the order of the writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SoundRegister(u8);
+
+impl SoundRegister {
+    pub const fn new(address: u8) -> Option<Self> {
+        if address < 0x30 { Some(Self(address)) } else { None }
+    }
+}
+
 const SECONDS: [Address; 4] = [Address::Seconds0, Address::Seconds1, Address::Seconds2, Address::Seconds3];
 /// One tick can spoil one reading, between two good ones that differ.
 const READINGS: usize = 4;
+
+/// The chip's two parts take their commands with different timing.
+#[derive(Clone, Copy)]
+enum Part {
+    Clock,
+    Sound,
+}
 
 pub struct Chip<P>(pub P);
 
@@ -110,8 +127,8 @@ impl<P: Port> Chip<P> {
     /// Clears the start's mark, bit 2. Stock `0x6a5b30`.
     pub fn acknowledge_start(&mut self) -> Result<(), Silent> {
         const MARK: u8 = 1 << 2;
-        self.open();
-        let done = self.transfer(read_command(Address::Power)).and_then(|status| self.transfer(write_command(Address::Power, status & !MARK)));
+        self.open(Part::Clock);
+        let done = self.transfer(read_command(Address::Power)).and_then(|status| self.transfer(write_command(Address::Power as u8, status & !MARK)));
         self.close(done).map(drop)
     }
 
@@ -145,6 +162,11 @@ impl<P: Port> Chip<P> {
         self.write(Address::AfterSetting, 0)
     }
 
+    /// Stock `0x6e7858`.
+    pub fn write_sound(&mut self, register: SoundRegister, value: u8) -> Result<(), Silent> {
+        self.store(Part::Sound, register.0, value)
+    }
+
     fn seconds(&mut self) -> Result<u32, Silent> {
         let mut bytes = [0; 4];
         for (byte, address) in bytes.iter_mut().zip(SECONDS) {
@@ -154,13 +176,17 @@ impl<P: Port> Chip<P> {
     }
 
     fn read(&mut self, address: Address) -> Result<u8, Silent> {
-        self.open();
+        self.open(Part::Clock);
         let done = self.transfer(read_command(address));
         self.close(done)
     }
 
     fn write(&mut self, address: Address, value: u8) -> Result<(), Silent> {
-        self.open();
+        self.store(Part::Clock, address as u8, value)
+    }
+
+    fn store(&mut self, part: Part, address: u8, value: u8) -> Result<(), Silent> {
+        self.open(part);
         let done = self.transfer(write_command(address, value));
         self.close(done).map(drop)
     }
@@ -170,8 +196,8 @@ impl<P: Port> Chip<P> {
         self.0.write(register, value & !clear | set);
     }
 
-    /// Stock `0x64a65c` with the chip's row of `0x7c884c`.
-    fn open(&mut self) {
+    /// Stock `0x64a65c` with row 9 or 0 of `0x7c884c`.
+    fn open(&mut self, part: Part) {
         for bit in [28, 16, 19, 24, 27, 0, 4, 8, 9, 12, 13] {
             self.change(register::INTERRUPTS, 1 << bit, 0);
         }
@@ -179,10 +205,14 @@ impl<P: Port> Chip<P> {
         self.change(register::CONTROL, 1 << 4, 0);
         self.change(register::CONTROL, 1 << 5, 1 << 5);
         self.change(register::CONTROL, 0xf << 16, 0);
-        self.change(register::CLOCK, 0x3fff << 1, 3 << 1);
-        for bit in [16, 17, 15] {
-            self.change(register::CLOCK, 1 << bit, 0);
-        }
+        let (divider, edges) = match part {
+            Part::Clock => (3 << 1, [0, 0]),
+            Part::Sound => (2 << 1, [1 << 16, 1 << 17]),
+        };
+        self.change(register::CLOCK, 0x3fff << 1, divider);
+        self.change(register::CLOCK, 1 << 16, edges[0]);
+        self.change(register::CLOCK, 1 << 17, edges[1]);
+        self.change(register::CLOCK, 1 << 15, 0);
         self.change(register::INTERRUPTS, 0, RESET);
         self.change(register::INTERRUPTS, RESET, 0);
         for bit in [0, 4, 8, 9, 12, 13] {
@@ -240,6 +270,6 @@ const fn read_command(address: Address) -> u16 {
     (address as u16) << 8
 }
 
-const fn write_command(address: Address, value: u8) -> u16 {
+const fn write_command(address: u8, value: u8) -> u16 {
     0x8000 | (address as u16) << 8 | value as u16
 }

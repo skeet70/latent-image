@@ -18,6 +18,9 @@ struct Bench<'a> {
     engine_time: u32,
     write_time: u32,
     fail_write: Option<u32>,
+    /// This request for sound comes too late.
+    late_sound: Option<u32>,
+    sounds_asked: u32,
     writes: u32,
     coding: Option<u32>,
     sounds: Vec<(u32, BusAddress)>,
@@ -37,6 +40,8 @@ impl<'a> Bench<'a> {
             engine_time: 0,
             write_time: 3,
             fail_write: None,
+            late_sound: None,
+            sounds_asked: 0,
             writes: 0,
             coding: None,
             sounds: Vec::new(),
@@ -55,6 +60,11 @@ impl<'a> Bench<'a> {
                 Command::WriteHeaderSpace => self.writing = Some(self.now + self.write_time),
                 Command::RecordSound { to, .. } => {
                     assert!(!self.stopped);
+                    self.sounds_asked += 1;
+                    if self.late_sound == Some(self.sounds_asked) {
+                        self.clip.sound_late();
+                        continue;
+                    }
                     let start = self.sounds.last().map_or(self.now, |sound| sound.0);
                     self.sounds.push((start + PICTURES, to));
                 }
@@ -185,6 +195,15 @@ fn slow_card_ends_the_clip_and_loses_nothing() {
     assert_eq!(bench.clip.end(), End::CardTooSlow);
     assert_eq!(bench.seconds_in_file(), bench.pieces.len() as u32);
     assert!(bench.pieces.len() > SLOTS);
+}
+
+#[test]
+fn sound_with_a_gap_ends_the_clip_before_it() {
+    let mut header = header();
+    let mut bench = Bench::new(&mut header, 100, u32::MAX);
+    bench.late_sound = Some(4);
+    bench.run_out();
+    assert_eq!((bench.last, bench.clip.end(), bench.seconds_in_file()), (Some(Command::Close), End::CardTooSlow, 3));
 }
 
 #[test]

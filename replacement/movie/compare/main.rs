@@ -1,21 +1,38 @@
-//! `movie-compare MEMORY SEED [CHECK=COUNT ...]`: stock's clip header and video engine driver and the owned ones, on the same input.
+//! `movie-compare MEMORY SEED [CHECK=COUNT ...]`: stock's clip header, video engine and sound drivers and the owned ones, on the same input.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use stock_compare::{Check, Fault, Random, Requests, Stock};
 use xm1_movie::clip::{BusAddress, Part};
+use xm1_movie::codec::{Level, Step, Steps};
 use xm1_movie::engine::{self, register, Bank, Banks, Coder, CodingStep, Decoder, DecodingStep, FinishStep, Port, Register, Source};
 use xm1_movie::file::{FileTime, Header, ParameterSets, StoredLength, HEADER_BYTES, MOST_SECONDS};
 use xm1_movie::format::{Format, Rate, Size};
+use xm1_movie::sound::{self, Heard, Recording, Speed};
 
 type Case = stock_compare::Case<String>;
 
-const CHECKS: [Check<String>; 5] =
-    [("header", header_check, 300), ("start", start_check, 500), ("coding", coding_check, 1000), ("decoding", decoding_check, 1000), ("stop", stop_check, 200)];
+const CHECKS: [Check<String>; 9] = [
+    ("header", header_check, 300),
+    ("start", start_check, 500),
+    ("coding", coding_check, 1000),
+    ("decoding", decoding_check, 1000),
+    ("stop", stop_check, 200),
+    ("converter", converter_check, 300),
+    ("clock", clock_check, 300),
+    ("sound", sound_check, 300),
+    ("break", break_check, 100),
+];
 
 const ENGINE_PAGE: u32 = 0xfff6_0000;
+const SOUND_PAGES: [u32; 4] = [0xfffa_0000, 0xfff8_8000, 0xfff9_8000, 0xfff0_2000];
+/// No device of the camera: what the converter gets, waits in microseconds, and which clock was set.
+const LOG: u32 = 0xfff7_0000;
+const LOG_WAIT: u32 = LOG + 4;
+const LOG_CLOCK: u32 = LOG + 8;
 /// Free memory.
 const BUFFER: u32 = 0x4010_0000;
 const PARAMETERS: u32 = 0x7001_0000;
@@ -23,6 +40,17 @@ const CALLBACK: u32 = 0x7001_1000;
 const RESULT: u32 = 0x7001_1100;
 const TAGS: u32 = 0x7002_0000;
 const CONFIGURATION: u32 = 0x41ac_d800;
+/// Configuration bytes 0 to `0x3ff` for the sound.
+const STORED: u32 = 0x7003_0000;
+
+const AUDIO: u32 = 0x008f_aef0;
+const STREAM: u32 = 0x0095_66b0;
+const TRANSFER: u32 = 0x0093_b5f8;
+const CHANNELS: u32 = 0x0091_8b98;
+const CHANNEL_HANDLE: u32 = 0x5500_0002;
+const UNIT_HANDLE: u32 = 0x6600_0001;
+const TRANSFER_HANDLE: u32 = 0x4400_0001;
+const SOUND_REQUEST: u32 = 0x014d_e8d8;
 
 const WRITER: u32 = 0x014d_dd80;
 const CONTEXT: u32 = 0x014d_e068;
@@ -39,6 +67,27 @@ fn prepare(stock: &mut Stock) {
         stock.answer(call, 0);
     }
     stock.keep_request(CALLBACK, RESULT);
+    prepare_sound(stock);
+}
+
+fn prepare_sound(stock: &mut Stock) {
+    for page in SOUND_PAGES.into_iter().chain([LOG]) {
+        stock.add_devices(page);
+    }
+    stock.log_calls(0x006e_7858, LOG);
+    stock.log_calls(0x0072_3ffc, LOG_WAIT);
+    // Semaphores, locks, handles taken and given back, what the writer's start sends to the sound task.
+    for call in [0x0072_4b68, 0x0072_4c00, 0x0004_2574, 0x0004_257c, 0x0065_722c, 0x0065_744c, 0x006e_c570] {
+        stock.answer(call, 0);
+    }
+    // The configuration byte `key`: ldr r1, [pc, #4]; ldrb r0, [r1, r0]; bx lr
+    stock.write_words(0x0069_f8fc, &[0xe59f_1004, 0xe7d1_0000, 0xe12f_ff1e, STORED]);
+    // The channel's status, enabled: mov r3, #4; str r3, [r1]; mov r0, #0; bx lr
+    stock.write_words(0x0066_6014, &[0xe3a0_3004, 0xe581_3000, 0xe3a0_0000, 0xe12f_ff1e]);
+    let handles = |first: u32, count: u32| (first..first + count).collect::<Vec<_>>();
+    stock.write_words(CHANNELS + 0x40, &handles(CHANNEL_HANDLE - 1, 8));
+    stock.write_words(0x0094_2d54, &handles(UNIT_HANDLE, 2));
+    stock.write_words(0x409c_2588, &handles(0x3300_0001, 47));
 }
 
 fn formats() -> Vec<Format> {
@@ -139,6 +188,7 @@ struct Bench<'a> {
     stock: &'a Stock,
     registers: RefCell<BTreeMap<u32, u32>>,
     writes: RefCell<Requests>,
+    now: Cell<u32>,
 }
 
 #[derive(Clone, Copy)]
@@ -165,7 +215,7 @@ impl<'a> Bench<'a> {
             stock.set_register(ENGINE_PAGE + offset, 0);
         }
         stock.take_writes();
-        Self { stock, registers: RefCell::default(), writes: RefCell::default() }
+        Self { stock, registers: RefCell::default(), writes: RefCell::default(), now: Cell::default() }
     }
 
     /// Both sides read `value` from now on.
@@ -419,6 +469,267 @@ fn stop_check(random: &mut Random, stock: &Stock) -> Case {
     };
     let result = run_all();
     Case { input: format!("{:?}", engine.format), owned: Ok(bench.writes.take()), stock: result.map(|()| theirs) }
+}
+
+impl sound::Port for Wires<'_> {
+    fn read(&mut self, register: Register) -> u32 {
+        Port::read(self, register)
+    }
+
+    fn write(&mut self, register: Register, value: u32) {
+        Port::write(self, register, value);
+    }
+
+    fn change(&mut self, register: Register, clear: u32, set: u32) {
+        let value = Port::read(self, register);
+        Port::write(self, register, value & !clear | set);
+    }
+
+    fn now(&mut self) -> Duration {
+        self.0.now.set(self.0.now.get() + 1);
+        Duration::from_micros(self.0.now.get().into())
+    }
+}
+
+fn speed_number(speed: Speed) -> u32 {
+    match speed {
+        Speed::Idle => 0,
+        Speed::Recording => 1,
+        Speed::RecordingFullThirty => 2,
+    }
+}
+
+/// Waits that follow each other count as one.
+fn joined(requests: Requests) -> Requests {
+    let mut joined: Requests = Vec::new();
+    for request in requests {
+        match joined.last_mut() {
+            Some(last) if last[0] == LOG_WAIT && request[0] == LOG_WAIT => last[1] += request[1],
+            _ => joined.push(request),
+        }
+    }
+    joined
+}
+
+/// Runs one of stock's lists from its first step: wait, function, next. The last function only reports the end.
+fn run_list(stock: &Stock, list: u32, speed: Speed) -> Result<Requests, Fault> {
+    let mut requests = Vec::new();
+    let mut node = list;
+    loop {
+        let [wait, function, next] = stock.words(node, 3)[..] else { unreachable!() };
+        if !requests.is_empty() {
+            requests.push(vec![LOG_WAIT, wait * 1000]);
+        }
+        if next == 0 {
+            return Ok(joined(requests));
+        }
+        match function {
+            0x006e_745c | 0x006e_75fc => requests.push(vec![LOG_CLOCK, speed_number(if function == 0x006e_75fc { Speed::Idle } else { speed })]),
+            _ => requests.append(&mut run(stock, function, &[])?),
+        }
+        node = next;
+    }
+}
+
+fn converter_check(random: &mut Random, stock: &Stock) -> Case {
+    const CACHE: u32 = 0x0082_916c;
+    /// Stock's image, registers 0 to 47.
+    const AT_START: [u8; 48] = [
+        0x20, 0x0c, 0, 0x01, 0x1b, 0x26, 0x18, 0, 0x60, 0xb0, 0x70, 0x28, 0, 0, 0, 0x2f, 0, 0, 0x01, 0, 0, 0, 0, 0, 0x38, 0x1c, 0x04, 0x0e, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0x77, 0, 0, 0,
+    ];
+    let mut stored: Vec<u8> = (0..0x400).map(|_| random.below(256) as u8).collect();
+    stored[0x306] &= 3;
+    stored[0x34e..0x352].iter_mut().for_each(|level| *level &= 0x7f);
+    let configuration = |byte: xm1_movie::codec::ConfigurationByte| stored[usize::from(byte.0)];
+    let cache: Vec<u16> = AT_START.iter().zip(0x80u16..).map(|(&value, address)| address << 8 | u16::from(value)).collect();
+    stock.write(STORED, &stored);
+    stock.write_halves(CACHE, &cache);
+    stock.write_words(AUDIO + 0x1868, &[0, 0, 4, 0, 0, 0]);
+
+    let requests = |steps: &mut dyn Iterator<Item = Step>| -> Requests {
+        let request = |step| match step {
+            Step::Write { to, value } => vec![LOG, 0x8000 | u32::from(to.0) << 8 | u32::from(value)],
+            Step::SetClock(speed) => vec![LOG_CLOCK, speed_number(speed)],
+            Step::Wait(time) => vec![LOG_WAIT, time.as_micros() as u32],
+        };
+        joined(steps.map(request).collect())
+    };
+    let clips: Vec<(Level, Speed)> = (0..random.within(1, 3))
+        .map(|_| (random.pick(&[Level::One, Level::Two, Level::Three, Level::Four]), random.pick(&[Speed::Recording, Speed::RecordingFullThirty])))
+        .collect();
+    let mut owned = requests(&mut Steps::start_up(configuration));
+    for &(level, speed) in &clips {
+        owned.append(&mut requests(&mut Steps::record(configuration, level, speed)));
+        owned.append(&mut requests(&mut Steps::rest(configuration)));
+    }
+    owned.append(&mut requests(&mut Steps::off(configuration)));
+
+    let run_all = || -> Result<Requests, Fault> {
+        let mut theirs = run_list(stock, 0x0082_91cc, Speed::Idle)?;
+        for &(level, speed) in &clips {
+            stock.write_words(AUDIO + 0x1864, &[level as u32 + 1]);
+            theirs.append(&mut run_list(stock, 0x007d_1c90, speed)?);
+            theirs.append(&mut run_list(stock, 0x007d_1e80, Speed::Idle)?);
+        }
+        theirs.append(&mut run_list(stock, 0x007d_1b34, Speed::Idle)?);
+        Ok(theirs)
+    };
+    Case { input: format!("{clips:?}"), owned: Ok(owned), stock: run_all() }
+}
+
+fn clock_check(random: &mut Random, stock: &Stock) -> Case {
+    let format = random.pick(&formats());
+    let recording = random.one_in(2);
+    let bench = Bench::new(stock);
+    for register in [sound::register::UNIT_CLOCK, sound::register::SOURCE, sound::register::GATES, sound::register::GENERATOR] {
+        bench.set(register, random.below(u32::MAX) | if register == sound::register::GENERATOR { 1 << 24 } else { 0 });
+    }
+    let speed = if recording { Speed::of(format) } else { Speed::Idle };
+    sound::set_clock(&mut Wires(&bench), speed).expect("the generator is steady");
+    let run_stock = || -> Result<Requests, Fault> {
+        stock.write_words(WRITER, &[0, stock_size(format.size()), format.rate().pictures()]);
+        stock.call(0x011d_a7e8, &[stock_size(format.size()), 48_048])?;
+        // The sound task's table at `0x6ec0a8`.
+        let row = match stock.words(SOUND_REQUEST + 4, 1)[0] {
+            3 => 1,
+            4 => 2,
+            5 => 3,
+            6 => 4,
+            _ => 0,
+        };
+        stock.write_words(AUDIO + 0x0c, &[0x3300_0001 + 31]);
+        stock.write_words(AUDIO + 0x186c, &[row, 4, 0]);
+        run(stock, if recording { 0x006e_745c } else { 0x006e_75fc }, &[])
+    };
+    Case { input: format!("{format:?} {speed:?}"), owned: Ok(bench.writes.take()), stock: run_stock() }
+}
+
+/// Stock's pieces of these buffers (`0x6eb680`).
+fn stock_pieces(stock: &Stock, buffers: &[Part]) -> Result<Vec<[u32; 2]>, Fault> {
+    const COMMAND: u32 = 0x7001_2000;
+    stock.call(0x006e_b28c, &[])?;
+    stock.write_words(STREAM + 0x28, &[COMMAND]);
+    for buffer in buffers {
+        stock.write_words(COMMAND, &[0x2e03, buffer.at.0, buffer.bytes, 1]);
+        stock.call(0x006e_b680, &[])?;
+    }
+    let mut pieces = Vec::new();
+    loop {
+        let index = stock.call(0x006e_b368, &[0, 1])?;
+        if index == u32::MAX {
+            return Ok(pieces);
+        }
+        pieces.push([stock.call(0x006e_b2d8, &[index])?, stock.call(0x006e_b308, &[index])?]);
+        stock.call(0x006e_b584, &[index])?;
+        assert!(pieces.len() < 900, "stock's queue does not empty");
+    }
+}
+
+fn sound_check(random: &mut Random, stock: &Stock) -> Case {
+    const SPILL: Part = Part { at: BusAddress(0x0093_adf8), bytes: 2048 };
+    const NEXT: usize = 10;
+    /// Five buffers of at most 21.
+    const MOST_PIECES: u32 = 5 * 21;
+    const NOTHING: u32 = 0x006e_4c94;
+    let count = random.within(2, 5);
+    let buffers: Vec<Part> = (0..count)
+        .map(|index| Part {
+            at: BusAddress(0x4400_0000 + index * 0x40_0000),
+            bytes: if random.one_in(2) { random.pick(&[Rate::Thirty, Rate::TwentyFour]).sound_bytes() } else { 4 * random.within(4800, 20_000) },
+        })
+        .collect();
+    let bench = Bench::new(stock);
+    for page in SOUND_PAGES {
+        for offset in (0..0x200).step_by(4) {
+            stock.set_register(page + offset, 0);
+        }
+    }
+    let run_all = || -> Result<(Requests, Requests), Fault> {
+        let mut pieces = stock_pieces(stock, &buffers)?.into_iter();
+        stock.write_words(SOUND_REQUEST, &[2, 6, 1, 1, 0, 48_048, 0, 0]);
+        stock.write_words(STREAM + 0x0c, &[SOUND_REQUEST]);
+        stock.write_words(STREAM + 0x70, &[0, 0, 0, 0, 0, 0, NOTHING, NOTHING, 0]);
+        stock.write_words(TRANSFER, &[0; 24]);
+        stock.write_words(CHANNELS, &[0; 8]);
+        bench.registers.borrow_mut().insert(sound::register::STATUS.0, 1 << 2);
+        bench.registers.borrow_mut().insert(sound::register::DEVICES.0, 0);
+
+        let mut theirs = run(stock, 0x006e_b10c, &[SOUND_REQUEST])?;
+        stock.call(0x006e_58d0, &[STREAM + 0x70, STREAM + 0x94])?;
+        stock.write_words(TRANSFER + 0x10, &[TRANSFER_HANDLE]);
+        let mut give = |first: u32| -> Result<Option<Requests>, Fault> {
+            let Some([at, bytes]) = pieces.next() else { return Ok(None) };
+            let writes = run(stock, 0x006e_59e8, &[TRANSFER_HANDLE, at, bytes, 1, first])?;
+            Ok(Some(writes))
+        };
+        theirs.append(&mut give(0)?.expect("a first piece"));
+        theirs.append(&mut give(1)?.expect("a second piece"));
+
+        let (mut recording, mut open) = match Recording::start(Wires(&bench), SPILL, buffers[0]) {
+            Ok(recording) => (recording, buffers[1..].iter()),
+            Err(_) => return Err(Fault("the owned channel did not start".into())),
+        };
+        recording.follow(*open.next().expect("two buffers")).map_err(|_| Fault("too late".into()))?;
+        let mut left = buffers.len();
+        for turn in 0.. {
+            if left == 0 {
+                break;
+            }
+            if turn > MOST_PIECES {
+                return Err(Fault("the owned buffers never fill".into()));
+            }
+            let mut spilled = run(stock, 0x006e_5298, &[])?;
+            theirs.append(&mut give(1)?.unwrap_or_else(|| spilled.split_off(spilled.len() - NEXT)));
+            recording = match recording.interrupt() {
+                Ok(Heard::More(recording)) => recording,
+                Ok(Heard::Buffer(mut recording)) => {
+                    left -= 1;
+                    if let Some(&buffer) = open.next() {
+                        recording.follow(buffer).map_err(|_| Fault("too late".into()))?;
+                    }
+                    recording
+                }
+                _ => return Err(Fault("the owned channel stopped".into())),
+            };
+        }
+        theirs.append(&mut run(stock, 0x006e_5d4c, &[TRANSFER_HANDLE])?);
+        recording.stop();
+        theirs.append(&mut run(stock, 0x006e_5298, &[])?);
+        let Ok(Heard::More(recording)) = recording.interrupt() else { return Err(Fault("the owned channel stopped too early".into())) };
+        theirs.append(&mut run(stock, 0x006e_5298, &[])?);
+        let Ok(Heard::End(_)) = recording.interrupt() else { return Err(Fault("the owned channel did not stop".into())) };
+        Ok((bench.writes.take(), theirs))
+    };
+    let input = format!("{buffers:?}");
+    match run_all() {
+        Ok((owned, theirs)) => Case { input, owned: Ok(owned), stock: Ok(theirs) },
+        Err(fault) => Case { input, owned: Ok(Vec::new()), stock: Err(fault) },
+    }
+}
+
+fn break_check(random: &mut Random, stock: &Stock) -> Case {
+    const IDLE: u32 = 0;
+    const PAUSED_BUSY: u32 = 1 | 1 << 3;
+    let status = random.pick(&[IDLE, PAUSED_BUSY]);
+    let control = random.below(2);
+    let bench = Bench::new(stock);
+    bench.registers.borrow_mut().insert(sound::register::STATUS.0, 1 << 2);
+    let part = Part { at: BusAddress(0x4400_0000), bytes: 9600 };
+    let Ok(recording) = Recording::start(Wires(&bench), part, part) else { panic!("the channel is enabled") };
+    bench.writes.take();
+    bench.set(sound::register::STATUS, status);
+    bench.set(sound::register::CONTROL, control);
+    bench.set(sound::register::FORMAT, 1 << 16 | 2);
+    recording.break_off();
+    stock.write_words(CHANNELS, &[0, 2]);
+    stock.write_words(CHANNELS + 0x60, &[0; 8]);
+    let run_stock = || {
+        let mut theirs = run(stock, 0x0066_5880, &[CHANNEL_HANDLE])?;
+        theirs.append(&mut run(stock, 0x006e_6738, &[UNIT_HANDLE])?);
+        Ok(theirs)
+    };
+    Case { input: format!("status {status:#x} control {control:#x}"), owned: Ok(bench.writes.take()), stock: run_stock() }
 }
 
 fn main() -> ExitCode {

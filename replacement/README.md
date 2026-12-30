@@ -1046,11 +1046,18 @@ bazel-bin/replacement/hdmi/hdmi-compare-bin private-data/sessions/20261025T05035
 
 `replacement/stock_compare` holds what these comparisons share: stock in Unicorn with recorded device registers, the random input and the command line. `compare.bzl` builds such a program.
 
+`wrong-versions` tries a comparison and the tests of its crate on wrong versions of the crate, one after the other. A list names them: lines `wrong FILE OLD NEW` for bash, where `OLD` stands once in `CRATE/src/FILE`. Every compiler, test and comparison runs with at most 2 GiB, no swap and 120 seconds, a build 300 seconds. A version that meets a limit counts as caught, and the output names the limit.
+
+```sh
+devenv shell -- host-build build //replacement/stock_compare:wrong-versions //emulation:emulator-slot
+devenv shell -- env XM1_NATIVE_MEMORY_MAX=2G run-output exec --label wrong-versions -- bazel-bin/emulation/emulator-slot --native bazel-bin/replacement/stock_compare/wrong-versions replacement/movie LIST private-data/sessions/20261025T050355Z-read-bulk/ram-00000000-05aa0000.bin header=20
+```
+
 ## Clock and power chip
 
 `replacement/clock_chip` (crate `xm1_clock_chip`) is the hardware-free part of the owned clock and power unit (#188). No image links it yet.
 
-- `chip.rs` has the chip's transactions with a time limit, stock `0x6a5750` and `0x6a57e4`: status, clock, setting the clock, the start's acknowledgement and the switch-off's announcement. The settings header cannot be written through it. A clock reading counts when two in a row agree.
+- `chip.rs` has the chip's transactions with a time limit, stock `0x6a5750` and `0x6a57e4`: status, clock, setting the clock, the start's acknowledgement and the switch-off's announcement. The settings header cannot be written through it. The chip's sound part takes its registers from it too, stock `0x6e7858`. A clock reading counts when two in a row agree.
 - `calendar.rs` turns the counter into a date and back, stock `0x6a5ce8` and `0x6a5ed0`, for 2000 to 2050, and applies the time difference, stock `0x6b1770`.
 - `start.rs` says what the chip's status asks of a start, stock `0x6a5aac` and `0x69cfa4`.
 - `requests.rs` has the two things that ask for a switch-off: the switch after four equal scans, stock `0x6a2fa8` and `0x6a30e0`, and the auto-off timer.
@@ -1070,8 +1077,12 @@ bazel-bin/replacement/clock_chip/clock-chip-compare-bin private-data/sessions/20
 - `file.rs` writes the MOV header, stock `0x11d60ac`, `0x11d6e40`, `0x11d7154` and `0x11cb4a0`. It has a fixed length and stands in front of the data. Each second is one piece: its sound, then its pictures. A clip consists of whole seconds.
 - `clip.rs` says what comes next while a clip is recorded: sound, pictures, writes, the header, and what stays in the file after each reason to end.
 - `engine.rs` drives the H.264 engine at `0xfff60000`, stock `0xd9a420` to `0xd9b1b0`, for coding and decoding. A call in the wrong state does not compile. The caller sets the time limit.
+- `codec.rs` has what the chip's sound part gets for the camera's own microphones at 48 kHz, stock's lists `0x8291cc`, `0x7d1c90`, `0x7d1e80` and `0x7d1b34`: start, recording, rest and off. Levels come from configuration bytes.
+- `sound.rs` drives the serial sound unit at `0xfffa0000`, its clock and its transfer channel, stock `0x6e745c`, `0x6e75fc`, `0x6e5590`, `0x6e5298` and `0x665880`. The sound of the seconds follows without a gap, or the next buffer is refused. Every wait has a limit.
 
-`movie-compare` runs stock's functions in Unicorn and compares the whole header and every register write in its order. The arguments are those of `player-compare`. Three things differ from stock on purpose: file times leave out leap seconds, repeated parameter sets are not counted into a picture, and a clip ends at 7198 seconds, because stock's header is damaged at 7199.
+`clip-decodes` builds a clip of every format around pictures and sound that ffmpeg made, and ffmpeg has to give the same pictures and the same sound back.
+
+`movie-compare` runs stock's functions in Unicorn and compares the whole header, the chip's sound registers with their waits, and every register write in its order. The arguments are those of `player-compare`. Three things differ from stock on purpose: file times leave out leap seconds, repeated parameter sets are not counted into a picture, and a clip ends at 7198 seconds, because stock's header is damaged at 7199.
 
 ```sh
 devenv shell -- host-build build //replacement/movie:all

@@ -228,6 +228,12 @@ impl<'a, const SLOTS: usize> Clip<'a, SLOTS> {
         }
     }
 
+    /// The last sound asked for came too late to follow the one before.
+    pub fn sound_late(&mut self) {
+        self.sounds_asked -= 1;
+        self.cut(End::CardTooSlow, self.sounds_asked);
+    }
+
     pub fn written(&mut self) {
         if self.card != Card::Writing {
             return;
