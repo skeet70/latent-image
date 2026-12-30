@@ -10,38 +10,45 @@ type History = [i16; FRAMES];
 #[derive(Clone, Copy)]
 pub struct Request {
     start: u32,
-    mode: u32,
-    _8: [u32; 5],
-    frame_time: u32,
-    _20: [u16; 2],
+    pub mode: u32,
+    _8: u32,
+    pub _c: u32,
+    _10: [u32; 3],
+    pub frame_time: u32,
+    pub _20: u32,
     held_film: u16,
-    compensation: i16,
-    _28: u16,
+    pub compensation: i16,
+    least: i16,
     time_shift: i16,
     _2c: u32,
-    movie: u32,
-    _34: u32,
-    target: u16,
+    pub movie: u32,
+    /// The exposure time the current frame has.
+    pub current_time: u32,
+    pub target: u16,
     /// How often the current frame counts beside the held ones.
     current_weight: u16,
     tolerance: i16,
     most: i16,
     percent: u8,
     _41: u8,
-    aperture: i16,
+    pub aperture: i16,
     /// Exposure time as stock numbers it.
-    time: u32,
+    pub time: u32,
     _48: u32,
-    film: u32,
+    pub film: u32,
     _50: u32,
-    exposure: i16,
+    pub exposure: i16,
     exposure_limit: i16,
     raised_gain: i16,
-    _5a: [u16; 3],
+    pub kind: u8,
+    _5b: u8,
+    pub _5c: u32,
     faces: u32,
     _64: u32,
-    scene: u32,
-    _6c: [u32; 2],
+    pub scene: u32,
+    pub _6c: i16,
+    _6e: u16,
+    _70: u32,
     film_gain: u32,
     _78: [u32; 2],
     /// Not 0: the scene's level stands without corrections.
@@ -49,9 +56,14 @@ pub struct Request {
     preset: u16,
     _86: u16,
     two_levels: u32,
-    _8c: [u32; 9],
+    pub series: u32,
+    _90: u32,
+    flash: u32,
+    _98: [u32; 4],
+    _a8: u32,
+    _ac: u32,
     /// Row of stock's program table.
-    program: u32,
+    pub program: u32,
     _b4: u32,
     exposes: u32,
     pub profile: u32,
@@ -63,7 +75,8 @@ pub struct Request {
     fixed: u32,
     _d8: u32,
     pressed: u8,
-    _dd: [u8; 3],
+    pub step_kind: u8,
+    _de: u16,
     own_time: u32,
 }
 
@@ -72,7 +85,9 @@ pub struct Request {
 pub struct State {
     _0: [u32; 6],
     frame_mode: u32,
-    _1c: [u32; 35],
+    _1c: [u32; 32],
+    narrow: u32,
+    _a0: [u32; 2],
     pub request: Request,
     _18c: [u32; 8],
     pub callback: u32,
@@ -88,16 +103,22 @@ pub struct State {
     /// The corrected level the next exposure starts from.
     corrected: i16,
     selection_level: i16,
-    _1e8: u16,
+    selection_first: i16,
     selection_second: i16,
     selected: [i16; 10],
-    _200: [u16; 46],
+    /// What `Stock::with_selection` found beside the level.
+    selection_details: [i16; 6],
+    selection_word: u32,
+    _210: [u16; 4],
+    _218: i16,
+    _21a: [u16; 33],
     /// The last ones `Stock::corrected` applied.
     corrections: Corrections,
     gain_corrections: [i16; 2],
-    _2ac: [u16; 2],
+    change: i16,
+    _2ae: u16,
     pub scene_level: i16,
-    _2b2: u16,
+    next_level: i16,
     /// By the standard correction, by that of mode 11, and by the profile's own.
     levels_by_correction: [i16; 3],
     _2ba: u16,
@@ -213,7 +234,7 @@ pub type Entry = [u8; 2];
 
 /// What is to be exposed: the level that time and aperture answer, and that of the film.
 #[derive(Clone, Copy)]
-pub struct Exposure { pub level: i16, pub film: i16, pub settled: bool }
+pub struct Exposure { level: i16, pub film: i16, settled: bool }
 
 /// Tenths of a stop between which all corrections together stay.
 const MOST_RAISED: u32 = 0x641e;
@@ -298,6 +319,29 @@ pub trait Stock {
     fn exposure_level(&self, time: u32, frame_time: u32) -> i16;
     /// The film's level in an entry of the table, its decade included.
     fn entry_film(&self, entry: Entry) -> i16;
+
+    /// The number of an exposure time, and its opposite.
+    fn time_index(&self, time: u32) -> u32;
+    fn time(&self, index: u32) -> u32;
+    /// The longest time of the program, as an index.
+    fn longest(&self, program: u32, frame_time: u32) -> u32;
+    /// Whether the program goes straight to the owner's time.
+    fn is_direct(&self, program: u32) -> bool;
+    /// Four levels around the target: for the frame, and on the way there.
+    fn spread(&self, answer: &mut Answer, request: &Request, level: i16) -> [i16; 4];
+    fn direct_step(&self, answer: &mut Answer, request: &Request, exposure: &Exposure, level: i16, time: u32, value: &mut i16, corrections: &mut Corrections) -> [i16; 4];
+    /// The levels at which the program leaves a time for a shorter and for a longer one.
+    fn reach(&self, request: &Request, time: u32, first: u32, last: u32) -> [i16; 2];
+    /// Goes further than one time, as far as `level` needs.
+    fn settle(&self, request: &Request, longer: bool, first: u32, last: u32, next: &mut u32, level: &mut i16);
+    fn step(&self, answer: &mut Answer, level: i16, times: [u32; 2], first: u32, last: u32, series: u32) -> [i16; 4];
+    /// Fills the table's head for a level without a profile.
+    fn unadjusted(&self, state: &mut State, level: i16);
+    fn found(&self, request: &Request, level: i16, change: i16) -> u32;
+    /// Keeps the scene's level and the next one beside the frame's planes.
+    fn record(&self, levels: [i16; 2]);
+    fn compensation_level(&self, compensation: i16) -> i16;
+    fn gain_word(&self, gain: i16) -> u32;
     fn set_steady(&self, steady: bool);
     fn set_compensation(&self, compensation: i16);
 }
@@ -553,4 +597,207 @@ impl State {
         let level = (self.adjustment[ADJUSTMENT_LEVEL / 2] >> (16 * (ADJUSTMENT_LEVEL % 2))) as i16;
         level.wrapping_sub(stock.film_level(self.request.film)).wrapping_sub(self.request.exposure)
     }
+}
+
+/// Four levels, for each: the exposure's, the film's, a correction and what is left.
+type Steps = [[i16; 4]; 4];
+
+/// What the callback receives.
+#[repr(C)]
+pub struct Answer {
+    level: i16,
+    _2: u16,
+    found: u32,
+    _8: [u16; 7],
+    selection: [i16; 2],
+    selection_levels: [i16; 2],
+    selection_details: [i16; 6],
+    _2a: u16,
+    selection_word: u32,
+    _30: i16,
+    _32: u16,
+    time: u32,
+    steps: Steps,
+    next_time: u32,
+    next_steps: Steps,
+    _7c: [i16; 3],
+    pub entry_level: i16,
+    _84: [i16; 13],
+    compensation: i16,
+    compensated: u32,
+    flash: u32,
+    pub brighter: u32,
+    searches: u32,
+    pub _b0: u32,
+    by_correction: [i16; 2],
+    next_level: i16,
+    _ba: u16,
+    series: u32,
+    _c0: u32,
+    comparison: u32,
+    candidates: u32,
+    steady: u32,
+    exposes: u32,
+    held: [u32; 2],
+    scene: u32,
+    _e0: u32,
+    _e4: u32,
+    fixed: u32,
+    _ec: [u32; 10],
+}
+
+/// The table's head.
+#[repr(C)]
+pub struct Head {
+    _0: u32,
+    entry_level: i16,
+    _6: u16,
+    time: u32,
+    _c: i16,
+    level: i16,
+    film: i16,
+    _12: u16,
+    rest: i16,
+    _16: [i16; 2],
+    compensation: i16,
+    _1c: i16,
+    gain: i16,
+    gain_word: u32,
+    _24: u32,
+    _28: u32,
+    kind: u32,
+    _30: u8,
+    _31: [u8; 11],
+    films: [i16; 3],
+    percent: i16,
+    _44: i16,
+    _46: u8,
+    _47: u8,
+    _48: [i16; 6],
+    _54: u32,
+}
+
+const _: () = {
+    use core::mem::offset_of;
+    assert!(size_of::<Answer>() == 0x114 && offset_of!(Answer, time) == 0x34 && offset_of!(Answer, next_steps) == 0x5c && offset_of!(Answer, entry_level) == 0x82);
+    assert!(offset_of!(Answer, compensation) == 0x9e && offset_of!(Answer, by_correction) == 0xb4 && offset_of!(Answer, held) == 0xd4 && offset_of!(Answer, fixed) == 0xe8);
+    assert!(size_of::<Head>() == 0x58 && offset_of!(Head, compensation) == 0x1a && offset_of!(Head, kind) == 0x2c && offset_of!(Head, films) == 0x3c && offset_of!(Head, _48) == 0x48);
+};
+
+/// The addresses that the answer names.
+pub struct Places { pub comparison: u32, pub candidates: u32 }
+
+/// The next time in either direction, within the program's bounds.
+fn longer(time: u32, first: u32, last: u32) -> u32 { if first > last { time.min(last) } else { (time + 1).max(first).min(last) } }
+fn shorter(time: u32, first: u32, last: u32) -> u32 { if last < first { time.max(first) } else { (time - 1).min(last).max(first) } }
+
+impl Answer {
+    fn is_free(&self, limits: &Limits) -> bool { self.searches == 0 && self.held == [0; 2] && limits.moved == 0 }
+
+    fn set_steps(steps: &mut Steps, index: usize, step: [i16; 4]) {
+        for (row, value) in steps.iter_mut().zip(step) { row[index] = value; }
+    }
+}
+
+impl State {
+    /// Chooses the next exposure time for `exposure`.
+    pub fn search(&mut self, answer: &mut Answer, limits: &mut Limits, corrections: &mut Corrections, exposure: Exposure, stock: &impl Stock) {
+        self.next_level = exposure.level;
+        answer.brighter = u32::from(exposure.level > self.request.target as i16);
+        if self.request.flash != 0 { answer.searches = 1; }
+        if stock.is_direct(self.request.program) || (self.request.fixed == 1 && self.narrow != 0) {
+            self.answer_directly(answer, corrections, exposure, stock);
+        } else {
+            self.answer_stepwise(answer, limits, exposure, stock);
+        }
+    }
+
+    fn answer_directly(&mut self, answer: &mut Answer, corrections: &mut Corrections, exposure: Exposure, stock: &impl Stock) {
+        let request = &self.request;
+        let levels = stock.spread(answer, request, exposure.level);
+        let times = [request.current_time, request.time];
+        let mut value = 0;
+        for (round, time) in times.into_iter().enumerate() {
+            if round == 0 { answer.time = time; } else { answer.next_time = time; }
+            corrections.0[4] = stock.film_level(STANDARD_FILM);
+            for (index, level) in levels.into_iter().enumerate() {
+                let step = stock.direct_step(answer, request, &exposure, level, time, &mut value, corrections);
+                Answer::set_steps(if round == 0 { &mut answer.steps } else { &mut answer.next_steps }, index, step);
+            }
+        }
+        if stock.time_index(times[0]) == stock.time_index(times[1]) { answer.held[1] = 0; }
+    }
+
+    fn answer_stepwise(&mut self, answer: &mut Answer, limits: &mut Limits, exposure: Exposure, stock: &impl Stock) {
+        let request = &self.request;
+        let frame = request.current_time;
+        let last = stock.longest(request.program, request.frame_time);
+        let time = stock.time_index(frame);
+        let bounds = stock.limits(request.program, request.frame_time);
+        if limits.moved == 0 && limits.bounds != bounds { limits.moved = 1; }
+        limits.bounds = bounds;
+        let [first, bend] = bounds;
+        let (mut level, mut next) = (exposure.level, frame);
+        if last < time {
+            next = stock.time(last);
+        } else {
+            let [shorter_level, longer_level] = stock.reach(request, time, first, last);
+            if request.flash != 1 {
+                if (shorter_level < level && time < bend) || time < first {
+                    next = longer(time, first, last);
+                    if answer.is_free(limits) && next != last { stock.settle(request, true, first, last, &mut next, &mut level); }
+                } else if longer_level >= level && time > first {
+                    next = shorter(time, first, last);
+                    if answer.is_free(limits) && next != first { stock.settle(request, false, first, last, &mut next, &mut level); }
+                } else {
+                    (answer.searches, answer.held, limits.moved) = (0, [0; 2], 0);
+                }
+            }
+        }
+        answer._b0 = 0;
+        let levels = stock.spread(answer, request, level).map(|level| level.max(request.least));
+        answer.time = frame;
+        for (index, level) in levels.into_iter().enumerate() {
+            let step = stock.step(answer, level, [frame, next], first, last, request.series);
+            Answer::set_steps(&mut answer.steps, index, step);
+        }
+        answer.next_time = next;
+        for (index, level) in levels.into_iter().enumerate() {
+            let step = stock.step(answer, level, [next, frame], first, last, request.series);
+            Answer::set_steps(&mut answer.next_steps, index, step);
+        }
+    }
+
+    /// `level` is what `correct` returned.
+    pub fn answer(&mut self, answer: &mut Answer, head: &mut Head, places: &Places, level: i16, stock: &impl Stock) {
+        let request = &self.request;
+        if request.exposes == 1 || request.pressed == 1 {
+            let film = stock.film_level(request.film);
+            let steps = &answer.next_steps;
+            (head.entry_level, head.time) = (answer.entry_level, stock.time_index(answer.next_time));
+            (head._c, head.level, head.film, head.rest) = (0, steps[0][3], steps[1][3].wrapping_add(film), steps[3][3]);
+            head.compensation = stock.compensation_level(answer.compensation);
+            (head._16, head._1c, head.gain, head.gain_word) = ([0; 2], 0, request.raised_gain, stock.gain_word(request.raised_gain));
+            (head._28, head.kind, head._30) = (0, 12, 0);
+            (head.films, head.percent) = ([film, steps[1][3], steps[2][3]], 100);
+            (head._44, head._46, head._48, head._54) = (0, 0, [0; 6], 0);
+            (answer.comparison, answer.candidates) = (places.comparison, places.candidates);
+        } else {
+            stock.unadjusted(self, level);
+        }
+        let request = &self.request;
+        answer.compensated = u32::from(request.compensation > 99);
+        if request.pressed == 0 { self.found = stock.found(request, self.level, self.change); }
+        stock.record([self.scene_level, self.next_level]);
+        let less = |level: i16| level.wrapping_sub(request.exposure);
+        (answer.level, answer.found, answer.flash, answer.series) = (level, self.found, request.flash, request.series);
+        (answer.exposes, answer.scene, answer._e0, answer.fixed) = (request.exposes, request.scene, request._a8, request.fixed);
+        answer.by_correction = [less(self.levels_by_correction[0]), less(self.levels_by_correction[1])];
+        answer.compensation = request.compensation;
+        answer.selection = if stock.has_selection() { [less(self.with_selection), less(self.corrected)] } else { [0; 2] };
+        answer.selection_levels = [less(self.selection_first), self.selection_second];
+        (answer.selection_details, answer.selection_word, answer._30) = (self.selection_details, self.selection_word, self._218);
+        answer.next_level = less(self.next_level);
+    }
+
 }

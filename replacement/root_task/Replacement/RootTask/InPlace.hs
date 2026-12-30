@@ -20,6 +20,7 @@ module Replacement.RootTask.InPlace
   , flickerDetector
   , captureFloor
   , frameMeasurement
+  , frameEvaluation
   , frameBalance
   , loaderServicesA
   , loaderServicesB
@@ -138,6 +139,10 @@ flickerDetector = Unit {unitImage = Image5, unitCode = [(0xf7e624, 0xf7fb04)], u
 -- | Message 0x3d00 (`//replacement/frame_measurement:measurement-image`).
 frameMeasurement :: Unit
 frameMeasurement = Unit {unitImage = Image5, unitCode = [(0xf7448c, 0xf76414)], unitState = [], unitEntries = [0xf7448c]}
+
+-- | Message 0x3d01 (`//replacement/frame_measurement:evaluation-image`).
+frameEvaluation :: Unit
+frameEvaluation = Unit {unitImage = Image5, unitCode = [(0xf7aa88, 0xf7e364)], unitState = [], unitEntries = [0xf7aa88]}
 
 -- | Message 0x3d02 (`//replacement/frame_measurement:balance-image`).
 frameBalance :: Unit

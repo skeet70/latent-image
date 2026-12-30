@@ -11,9 +11,10 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | The first task cannot be created | goes on, and the camera stays dark without a sign | lamp blinks 8 until the switch stays off, then power off (`loader_start`, `record_failure`) | written |
 | Core 1 does not finish its boot record | waits forever | after 2 s the lamp blinks 5 (`record_failure`) | image |
 | Core 1 does not come to the loaders' meeting | waits forever | after 10 s the lamp blinks 6, or 7 if core 1 has faulted (`loader_start`) | written |
-| A file with that name exists, in any spelling the card's format treats as equal | overwrites it | the create fails and the old file stays (`file_backend`) | written |
-| No picture name is free | finds out after the shot | refuses the shot before it is taken | decided |
-| A save is cancelled while the file machine is idle | deletes the last finished file | deletes only the file the cancelled request created | decided |
+| A file with that name exists, in any spelling the card's format treats as equal | overwrites it | the picture takes the next free number, and the old file stays (`card_create`, `next_name`) | image |
+| RAW with JPEG, and one of the two names is taken | opens each file by itself, so it overwrites or damages the taken one | both files take the next number (`card_create`) | image |
+| No picture name is free | finds out after the shot | refuses the shot before it is taken, with stock's own message FRAME NO. FULL | image |
+| A save is cancelled while the file machine is idle | deletes the last finished file | deletes only the file the cancelled request created | written |
 | An operation fails while a shot is developed | not settled for every operation | an output file is written when every operation it depends on has ended well; a failed operation ends only what depends on it (development, DEV1) | decided |
 | A card command still fails after the last try, and the card is ready again | reports success | reports the failure (`file_backend`) | image |
 | The card never becomes ready after a failed command | polls on | gives up and reports it (`file_backend`) | image |
@@ -35,10 +36,27 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | A shutter motor runs longer than its limit in a shot | runs until its own timeout, or forever if that is lost | the camera switches off. The limit is not measured yet (SHOT0) | written |
 | The lens drive does not end within its limit | the lens keeps its supply | the lens loses its supply once, and the camera stays on | written |
 | The switch is turned off on the external supply | sleeps, and keeps the power hold | the switch always leads to off | decided |
-| A device does not answer its reset within the limit | waits forever | the device is lost until the next start | decided |
+| A device does not answer its reset within the limit | waits forever | the device is lost until the next start | written for the four resets of development (`develop`, 1,000,000 polls), decided for the others |
+| A service refuses an operation of development, or its configuration is invalid | the task stops for good | the operation never starts and ends as cancelled (`develop`: still processor, warp engine, motion search) | written |
+| The output of a raw frame or of the finished picture does not start or never answers, or a frame fails (`0x3f0a`), in Tasks 47 and 48 | ignores the failed start, and waits forever; no capture state handles `0x3f0a` | one limit for each unit: requested exposure, readout and a stated margin. Then, or at a failed start, it stops its outputs, reports one error and is ready again, without a second try. The error ends the picture. Shutter motors and curtain follow SHOT0 | decided |
+| No raw frame comes after the press | the picture never ends, and the switch does not turn the camera off | after a limit the picture ends without a file, further shots are refused until the next start, and the screen asks for a restart and names the battery (`picture_sequence`) | decided |
+| Live view does not come back after a shot | waits forever | the file is still saved, then as in the row above | decided |
+| The still processor, the card or the media task (free space) never answers a shot | waits forever | after a limit as above. A file may be incomplete; it is not deleted | decided |
+| A message of the recording task cannot be posted | Task 3 loops at `0xdcb6b4` and holds every task below it | the picture ends as above | decided |
+| The capture unit reports that an exposure never started | no such report exists | the picture ends with a notice, and the next one is allowed once live view runs | decided |
 | The still processor never answers | waits forever | the picture ends without a file, further shots are refused, and the screen asks for a restart | decided |
 | A shutter motor is still commanded to run when the image unit is about to start again | starts it, which clears the command and leaves the pins | waits up to 450 ms from the run's start, then never starts it, and the outputs go off | written |
 | A clip's file time | 22 seconds or more too late, because leap seconds are counted | without leap seconds (`movie`) | written |
+| Focus mode TRACKING, or face detection on with a face in live view | asks Task 65 to follow the subject (`0x5100`) | never asks. Task 65 does not run, and in TRACKING nothing follows the subject. The list of faces and every message to Task 43 stay the same | decided: not in 0.1 |
+| Live view in P, S, A and M | stock's overlay, which DISP/BACK changes | our overlay, one layout (`ui_interface`) | image |
+| Q is pressed | stock's Quick Menu | our Control Screen | image |
+| An arrow key is pressed in live view | opens one of stock's menus (white balance, drive and others) | does what the owner's list says | image |
+| MENU/OK is pressed briefly in live view | opens the menu | does nothing. Held for 2 s it opens stock's menu | image |
+| The mode dial stands on Portrait, Landscape, Sport, SP or Adv. | shoots with the scene's program | shows "Not in this version", and no half press is passed on. AUTO, SR+ and C keep stock's screens for now | image |
+| A burst drive or another value that 0.1 leaves out is stored | uses it | the default takes its place when live view opens | image |
+| The aperture without a lens | F0 or F--- | a dash | image |
+| White balance FINE | called FINE | called DAYLIGHT, the same setting | image |
+| A setting that the card does not keep | no sign | "NOT SAVED" in live view, and the reason in the Control Screen | image |
 
 ## What only another part of the firmware can notice
 
@@ -77,6 +95,7 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | Message `0x3d00`: more than 10 selected areas | reads past the table | uses 10 | written |
 | Message `0x3d00`: a repeat before any start | copies from address 0 | copies nothing | written |
 | Message `0x3d00`: answer bytes `+0x3a`, `+0x40`, `+0x48`, and the debug copies of `0x3d00` and `0x3d02` | answer bytes keep what was there; copies are written | answer bytes are 0; copies are not made. No reader was found that runs | written |
+| Message `0x3d01`: configuration `0xe8` bits 3 and 11, the text dump and two log lines | written to the log when the bits are set | never written (`frame_measurement`) | written |
 | Repeated parameter sets in a clip | counted into the picture's length | not counted (`movie`) | written |
 | The sound channel, clock or chip does not answer | waits forever | 5 ms each, 150 ms for a missing interrupt (`movie`) | written |
 

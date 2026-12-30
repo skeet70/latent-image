@@ -304,16 +304,22 @@ fn report() -> Result<bool> {
         .flat_map(|(base, bytes)| bytes.chunks_exact(4).enumerate().map(move |(index, word)| (base + 4 * index as u32, u32::from_le_bytes(word.try_into().unwrap())))).collect();
     let trials: Vec<_> = code.iter().filter(|(address, _)| seen.executed.contains(address))
         .filter_map(|&(address, word)| fault(word).map(|(fault, word)| (fault, Mutation { address, word }))).collect();
-    let survives = |mutation| -> bool {
-        let Ok(guest) = Guest::open(&images, Role::Owned, Some(mutation), false) else { return false };
+    let survives = |mutation| -> Result<bool> {
+        let guest = Guest::open(&images, Role::Owned, Some(mutation), false)?;
         let (mut index, mut same) = (0, true);
-        cases(&guest, STREAMS, CAPTURES, &mut |_, left| { same = stock[index].1 == left; index += 1; same }).is_ok() && same
+        cases(&guest, STREAMS, CAPTURES, &mut |_, left| { same = stock[index].1 == left; index += 1; same })?;
+        Ok(same)
     };
     let share = trials.len().div_ceil(std::thread::available_parallelism().map_or(1, |count| count.get().min(8))).max(1);
     let missed: Vec<_> = std::thread::scope(|scope| {
-        let threads: Vec<_> = trials.chunks(share).map(|trials| scope.spawn(|| trials.iter().copied().filter(|(_, mutation)| survives(*mutation)).collect::<Vec<_>>())).collect();
-        threads.into_iter().flat_map(|thread| thread.join().unwrap()).collect()
-    });
+        let survives = &survives;
+        let threads: Vec<_> = trials.chunks(share).map(|trials| scope.spawn(move || -> Result<Vec<_>> {
+            let mut missed = Vec::new();
+            for trial in trials { if survives(trial.1)? { missed.push(*trial); } }
+            Ok(missed)
+        })).collect();
+        threads.into_iter().map(|thread| thread.join().unwrap()).collect::<Result<Vec<_>>>()
+    })?.concat();
     let unexecuted = code.iter().filter(|(address, word)| !seen.executed.contains(address) && fault(*word).is_some()).map(|(address, _)| *address).collect();
     let passed = differences.is_empty() && strays.is_empty() && index == stock.len();
     let report = Report { parent: sha256(&parent), flicker: sha256(&flicker), floor: sha256(&floor), messages: index, reached, differences, strays: strays.into_iter().collect(),

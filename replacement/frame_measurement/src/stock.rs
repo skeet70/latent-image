@@ -100,6 +100,31 @@ extern "C" {
     );
     fn xm1_stock_exposure_level(time: u32, frame_time: u32) -> i32;
     fn xm1_stock_entry_decade(entry: *const evaluation::Entry) -> u32;
+    fn xm1_stock_time_index(time: u32) -> u32;
+    fn xm1_stock_time(index: u32) -> u32;
+    fn xm1_stock_longest(program: u32, frame_time: u32) -> u32;
+    fn xm1_stock_spread(movie: u32, kind: u32, scene: u32, series: u32, target: i32, level: i32, levels: *mut [i16; 4]);
+    fn xm1_stock_step_pressed(
+        program: u32, compensation: i32, frame_time: u32, level: i32, film: i32, time: u32, kind: u32, value: *mut i16, corrections: *mut evaluation::Corrections,
+    );
+    fn xm1_stock_step_direct(
+        program: u32, compensation: i32, frame_time: u32, level: i32, film: i32, time: u32, brighter: u32, corrections: *mut evaluation::Corrections, value: *mut i16,
+    );
+    fn xm1_stock_reach(
+        program: u32, time: u32, index: u32, first: u32, last: u32, level: i32, frame_time: u32, shorter: *mut i16, longer: *mut i16,
+    );
+    fn xm1_stock_settle_longer(program: u32, first: u32, last: u32, frame_time: u32, next: *mut u32, level: *mut i16);
+    fn xm1_stock_settle_shorter(program: u32, first: u32, last: u32, frame_time: u32, next: *mut u32, level: *mut i16);
+    fn xm1_stock_step(
+        level: i32, time: u32, second: *mut i16, third: *mut i16, first: *mut i16, fourth: *mut i16, other: u32, first_time: u32, series: u32, last_time: u32, zero: u32,
+    );
+    fn xm1_stock_unadjusted(level: i32);
+    fn xm1_stock_found(
+        movie: u32, mode: u32, time: u32, aperture: i32, level: i32, exposure: i32, own: u32, film: u32, option: u32, change: i32, frame_time: u32, speed: i32, limit: u32,
+        found: *mut u32,
+    );
+    fn xm1_stock_compensation_level(zero: u32, compensation: i32, zero_too: u32) -> i32;
+    fn xm1_stock_gain_word(gain: i32, zero: u32) -> u32;
 }
 
 unsafe fn load(address: u32) -> u32 { unsafe { read_volatile(address as *const u32) } }
@@ -312,6 +337,10 @@ const STEADY: u32 = 0x16d_54ec;
 const ENTRY_DIFFERENCE: u32 = 0x16d_5518;
 /// Stock's program table, in rows of 64 bytes.
 const PROGRAMS: u32 = 0xf8_3484;
+const LEVEL_RECORDS: u32 = 0x5ffc_635c;
+const LEVEL_RECORD_BYTES: u32 = 1076;
+const EVALUATION_ANSWER: u32 = 0x16d_5420;
+const EVALUATION_PLACES: evaluation::Places = evaluation::Places { comparison: COMPARISON, candidates: CANDIDATES };
 /// Two words of the answer that keep their value from one message to the next.
 const EVALUATION_COUNTERS: u32 = 0x16d_54f4;
 
@@ -403,6 +432,79 @@ impl evaluation::Stock for Evaluation {
         let half = |address: u32| unsafe { read_volatile(address as *const u16) };
         half(candidate + 108).wrapping_add(half(candidate + 104)).wrapping_add(unsafe { xm1_stock_entry_decade(&entry) } as u16) as i16
     }
+    fn time_index(&self, time: u32) -> u32 { unsafe { xm1_stock_time_index(time) } }
+    fn time(&self, index: u32) -> u32 { unsafe { xm1_stock_time(index) } }
+    fn longest(&self, program: u32, frame_time: u32) -> u32 { unsafe { xm1_stock_longest(program, frame_time) } }
+    fn is_direct(&self, program: u32) -> bool {
+        let row = PROGRAMS + 64 * program;
+        unsafe { load(row + 0x28) == 1 || load(row + 0x24) == 46 || self.is_pressed_program(program) }
+    }
+    fn spread(&self, answer: &mut evaluation::Answer, request: &evaluation::Request, level: i16) -> [i16; 4] {
+        let mut levels = [0; 4];
+        let shared = black_box((&raw mut *answer, &raw const *request));
+        unsafe { xm1_stock_spread(request.movie, u32::from(request.kind), request.scene, request.series, i32::from(request.target as i16), i32::from(level), &mut levels) };
+        black_box(shared);
+        levels
+    }
+    fn direct_step(
+        &self, answer: &mut evaluation::Answer, request: &evaluation::Request, exposure: &evaluation::Exposure, level: i16, time: u32, value: &mut i16, corrections: &mut evaluation::Corrections,
+    ) -> [i16; 4] {
+        let (program, compensation, film) = (request.program, i32::from(request.compensation), i32::from(exposure.film));
+        let shared = black_box((&raw mut *answer, &raw const *request));
+        unsafe {
+            if self.is_pressed_program(program) {
+                xm1_stock_step_pressed(program, compensation, request.frame_time, i32::from(level), film, time, u32::from(request.step_kind), value, corrections);
+            } else {
+                xm1_stock_step_direct(program, compensation, request.frame_time, i32::from(level), film, time, answer.brighter, corrections, value);
+            }
+        }
+        black_box(shared);
+        let left = corrections.first();
+        [left[1], left[5], *value, left[6]]
+    }
+    fn reach(&self, request: &evaluation::Request, time: u32, first: u32, last: u32) -> [i16; 2] {
+        let mut levels = [0; 2];
+        let [shorter, longer] = &mut levels;
+        let frame = request.current_time;
+        unsafe {
+            let level = xm1_stock_exposure_level(frame, request.frame_time);
+            xm1_stock_reach(request.program, frame, time, first, last, level, request.frame_time, shorter, longer);
+        }
+        levels
+    }
+    fn settle(&self, request: &evaluation::Request, longer: bool, first: u32, last: u32, next: &mut u32, level: &mut i16) {
+        let settle = if longer { xm1_stock_settle_longer } else { xm1_stock_settle_shorter };
+        unsafe { settle(request.program, first, last, request.frame_time, next, level) }
+    }
+    fn step(&self, answer: &mut evaluation::Answer, level: i16, times: [u32; 2], first: u32, last: u32, series: u32) -> [i16; 4] {
+        let mut step = [0; 4];
+        let [one, two, three, four] = &mut step;
+        let shared = black_box(&raw mut *answer);
+        unsafe { xm1_stock_step(i32::from(level), times[0], two, three, one, four, times[1], first, series, last, answer._b0) };
+        black_box(shared);
+        step
+    }
+    fn unadjusted(&self, state: &mut evaluation::State, level: i16) {
+        let shared = black_box(&raw mut *state);
+        unsafe { xm1_stock_unadjusted(i32::from(level)) };
+        black_box(shared);
+    }
+    fn found(&self, request: &evaluation::Request, level: i16, change: i16) -> u32 {
+        let mut found = 0;
+        unsafe {
+            xm1_stock_found(
+                request.movie, request.mode, request.time, i32::from(request.aperture), i32::from(level), i32::from(request.exposure), request._20, request.film, request._c, i32::from(change),
+                request.frame_time, i32::from(request._6c), request._5c, &mut found,
+            );
+        }
+        found
+    }
+    fn record(&self, levels: [i16; 2]) {
+        let at = LEVEL_RECORDS + LEVEL_RECORD_BYTES * unsafe { load(COUNT) };
+        unsafe { write_volatile(at as *mut [i32; 2], levels.map(i32::from)) };
+    }
+    fn compensation_level(&self, compensation: i16) -> i16 { unsafe { xm1_stock_compensation_level(0, i32::from(compensation), 0) as i16 } }
+    fn gain_word(&self, gain: i16) -> u32 { unsafe { xm1_stock_gain_word(i32::from(gain), 0) } }
     fn set_steady(&self, steady: bool) { unsafe { write_volatile(STEADY as *mut u32, u32::from(steady)) } }
     fn set_compensation(&self, compensation: i16) { unsafe { write_volatile(COMPENSATION as *mut i16, compensation) } }
 }
@@ -428,5 +530,16 @@ pub extern "C" fn xm1_evaluation_message() {
     let mut corrections = evaluation::Corrections::NONE;
     let level = state.correct(&mut corrections, comparison, unsafe { owned(EVALUATION) }, &Evaluation);
     let exposure = state.aim(level, &Evaluation);
-    let _ = state.adjust(&mut corrections, comparison, exposure, &Evaluation);
+    let exposure = state.adjust(&mut corrections, comparison, exposure, &Evaluation);
+    let answer: &mut evaluation::Answer = unsafe { owned(EVALUATION_ANSWER) };
+    state.search(answer, unsafe { owned(EVALUATION_LIMITS) }, &mut corrections, exposure, &Evaluation);
+    state.answer(answer, unsafe { owned(CANDIDATES) }, &EVALUATION_PLACES, level, &Evaluation);
+    unsafe {
+        if state.callback != 0 { transmute::<usize, extern "C" fn(u32, *const evaluation::Answer)>(state.callback as usize)(0, answer); }
+        xm1_stock_clean(EVALUATION, 0xc5c);
+        xm1_stock_clean(EVALUATION_ANSWER, size_of::<evaluation::Answer>() as u32);
+        xm1_stock_clean(COMPARISON, size_of::<evaluation::Comparison>() as u32);
+        xm1_stock_clean(CANDIDATES, 0x63ec);
+        xm1_stock_invalidate(SELECTION, 0x4b4);
+    }
 }

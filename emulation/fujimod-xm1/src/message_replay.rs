@@ -31,6 +31,8 @@ const CALLBACK: u32 = STUBS;
 const RECORDED: [u32; 3] = [0x740e3c, 0x740e74, 0x72872c];
 const LIMIT: usize = 8_000_000;
 
+type Unset = (fn(&Guest) -> Result<bool>, &'static [(u32, u32)]);
+
 struct Message {
     site: &'static str,
     entry: u32,
@@ -41,6 +43,8 @@ struct Message {
     compared: &'static [(u32, u32)],
     /// What stock alone writes.
     unlike: &'static [(u32, u32)],
+    /// Words that stock publishes from unset stack slots, and when it does.
+    unset: Option<Unset>,
     /// A stock function the owned message does not call.
     dropped: Option<u32>,
     streams: u64,
@@ -56,10 +60,18 @@ const SUMS: u32 = 0x5ffe_d304;
 const BALANCE_STATE: u32 = 0x16e_f820;
 /// What the first step sets anew.
 const SETTINGS: (u32, u32) = (0x7c, 0x158);
+const EVALUATION_BOUNDS: u32 = 0x16d_4760;
+/// Stock's live times are numbered from 0 to 30.
+const EXPOSURE_TIMES: u32 = 31;
+const EVALUATION_ANSWER: u32 = 0x16d_5420;
+/// The head of the table of entries, which each evaluation writes.
+const ENTRIES: u32 = 0x16c_dd40;
 const AREAS: u32 = 0x5ffc_0140;
 const SELECTED_STATISTICS: u32 = 0x5ff1_0000;
 const HISTORIES: (u32, u32) = (0x146_0b46, 0x146_0da2);
 const HISTORY_SLOT: u32 = 0x146_0b44;
+/// Two numbers of weight tables in stock's colour correction, whose lookup has no end check.
+const COLOUR_WEIGHTS: (u32, u32) = (0x6535, 0x653b);
 const FRAME_MODE: u32 = 0x146_0570;
 /// Frames in a row that were brighter, and darker, than `0x3d00`'s bounds.
 const CHANGED_FRAMES: u32 = 0x146_0708;
@@ -82,6 +94,7 @@ const MEASUREMENT: Message = Message {
     ends: &[0x146_0558, 0x16d_4200, 0x16d_5200, 0x10e_3850, 0x5ffc_0140, 0x5ffc_1140, 0x5ffc_2140, 0x5ffc_3140, 0x5ffc_4140, 0x5ffc_5140, 0x5ffc_6140],
     compared: &[(0x146_00f0, 0x146_0e68), (0x16d_4200, 0x16d_5420), (0x10e_3850, 0x10e_385c), (0x171_7768, 0x171_7770), (0x5ffc_0000, 0x5ffc_7000)],
     unlike: &UNLIKE,
+    unset: None,
     dropped: Some(0xfa7ecc),
     callback: REQUEST + 0xa8,
     streams: 400,
@@ -97,6 +110,7 @@ const BALANCE: Message = Message {
     compared: &[(0x146_00f0, 0x146_01e4), (0x16e_f820, 0x16f_07cc), (SUMS, SUMS + 0x1000), (AREAS, AREAS + 0x80)],
     // A copy of the received message nothing reads.
     unlike: &[(0x146_01e4, 0x146_02d8)],
+    unset: None,
     dropped: Some(0xf49c58),
     callback: REQUEST + 0x7c,
     streams: 400,
@@ -106,6 +120,10 @@ const BALANCE: Message = Message {
 /// The lens's data in the configuration bank.
 const LENS: u32 = BANK + 0x3e_0000;
 const LENS_TABLE: u32 = BANK + 0x3f_2400;
+/// The number of live exposure times; by frame time the first and the last one, each twice; their levels. Recordings have one.
+const TIME_COUNT: u32 = LENS + 0xf82;
+const FIRST_TIMES: [u32; 2] = [LENS + 0x22c8, LENS + 0x47c6];
+const LAST_TIMES: [u32; 2] = [LENS + 0x232d, LENS + 0x4761];
 /// White balance coefficients that image 4 computes at the start.
 const COLOURS: u32 = 0x94_0b00;
 const CONTRAST: Message = Message {
@@ -115,8 +133,9 @@ const CONTRAST: Message = Message {
     pieces: &[0x146_00f0, 0x146_0300, 0x146_1300, 0x146_2300, 0x10e_3850, 0x16c_c900, 0x16c_d900, 0x16c_e900, 0x16c_f900, 0x16d_0900, 0x16d_1900, 0x16d_2900, 0x16d_3900, 0x16d_4900, 0x16d_8700, 0x171_7b80,
         0x5ffc_0000, 0x5ffc_1000, 0x5ffc_2000, 0x5ffc_3000, 0x5ffc_4000, 0x5ffc_5000, 0x5ffc_6000, LENS, LENS + 0x1000, LENS + 0x2000, LENS + 0x3000, LENS + 0x4000, LENS_TABLE, 0x91_4db8],
     ends: &[0x146_0300, 0x146_1300, 0x146_2300, 0x10e_3850, 0x16c_c900, 0x16c_d900, 0x16c_e900, 0x16c_f900, 0x16d_0900, 0x16d_1900, 0x16d_2900, 0x16d_3900, 0x16d_4900, 0x16d_8700],
-    compared: &[(0x146_00f0, 0x146_01e4), (0x146_0300, 0x146_2600), (0x10e_3850, 0x10e_385c), (0x16c_c900, 0x16d_5600), (0x16d_8700, 0x16d_8720)],
+    compared: &[(0x146_00f0, 0x146_01e4), (0x146_0300, 0x146_2600), (0x10e_3850, 0x10e_385c), (0x16c_c900, 0x16d_5600), (0x16d_8700, 0x16d_8720), (0x5ffc_6340, 0x5ffd_3580)],
     unlike: &[],
+    unset: Some((without_profile, &[(0x16d_54a4, 0x16d_54a8), (0x16d_551c, 0x16d_5520)])),
     dropped: None,
     callback: REQUEST + 0xe4,
     streams: 60,
@@ -133,6 +152,7 @@ const FLICKER: Message = Message {
     ends: &[0x16d_5554, 0x16d_5800, 0x16d_5c00],
     compared: &[(0x16d_5554, 0x16d_6058)],
     unlike: &[],
+    unset: None,
     dropped: None,
     callback: RECEIVED + 0x58,
     streams: 0,
@@ -143,10 +163,11 @@ const FLOOR: Message = Message {
     site: "3c0e",
     entry: 0xf4977c,
     extent: (0xfb1ee4, 0xfb236c),
-    pieces: &[RECEIVED, 0x5ffb_6120],
+    pieces: &[RECEIVED, 0x5ffb_6120, LENS + 0x4000],
     ends: &[RECEIVED],
     compared: &[(RECEIVED, RECEIVED + 252)],
     unlike: &[],
+    unset: None,
     dropped: None,
     callback: RECEIVED + 0xc,
     streams: 0,
@@ -262,6 +283,7 @@ impl Guest {
 
     fn call(&self, message: &Message) -> Result<Left> {
         self.put(LOG, &[0; 0x400])?;
+        self.bytes(STACK - 0x800, &[0x5a; 0x800])?;
         for (from, to) in message.unlike { self.bytes(*from, &vec![0; (to - from) as usize])?; }
         unsafe { (*self.context.seen.get()).instructions = 0; }
         self.cpu.write_register(arm::CPSR, &0x13u32.to_le_bytes())?;
@@ -272,9 +294,10 @@ impl Guest {
         let mut pc = [0; 4];
         self.cpu.read_register(arm::PC, &mut pc)?;
         if u32::from_le_bytes(pc) != self.stop { *seen.stops.entry(u32::from_le_bytes(pc)).or_default() += 1; }
+        let unset = match message.unset { Some((applies, words)) if applies(self)? => words, _ => &[] };
         let memory = message.compared.iter().map(|(from, to)| {
             let mut bytes = self.get(*from, (to - from) as usize)?;
-            for (unlike, end) in message.unlike { for address in (*unlike).max(*from)..(*end).min(*to) { bytes[(address - from) as usize] = 0; } }
+            for (unlike, end) in message.unlike.iter().chain(unset) { for address in (*unlike).max(*from)..(*end).min(*to) { bytes[(address - from) as usize] = 0; } }
             Ok(bytes)
         }).collect::<Result<_>>()?;
         let log = self.get(LOG, 0x1000)?;
@@ -282,6 +305,12 @@ impl Guest {
         let calls = (0..word(0) as usize / 16).take(200).map(|entry| [0x18, 0x10, 0x14].map(|at| word(16 * entry + at))).collect();
         Ok(Left { returned: exit.is_ok() && u32::from_le_bytes(pc) == self.stop, calls, memory })
     }
+}
+
+/// `0xf7a4c8` for a movie: its branch at `0xf7a69c` leaves the level and the last word unset that it hands to `0xf738b8`.
+fn without_profile(guest: &Guest) -> Result<bool> {
+    let request = guest.get(REQUEST, 0xe4)?;
+    Ok(request[0x30..0x34] != [0; 4] && request[0xb8..0xbc] != [1, 0, 0, 0] && request[0xdc] != 1)
 }
 
 /// Runs the cases and hands each call's result to `take`, which ends the run by answering false.
@@ -386,7 +415,10 @@ const PROGRAMS: u32 = 213;
 /// shows none.
 fn evaluations(guest: &Guest, images: &Images<'_>, dice: &mut Dice, seed: u64, take: Take<'_>) -> Result<bool> {
     guest.bytes(BANK + 0x6394, &[dice.word() as u8])?;
+    let settings = guest.get(BANK + COLOUR_WEIGHTS.0, (COLOUR_WEIGHTS.1 - COLOUR_WEIGHTS.0) as usize)?;
     if dice.once_in(3) { for (from, to) in KEYS { guest.bytes(BANK + from, &(from..to).map(|_| dice.below(40) as u8).collect::<Vec<_>>())?; } }
+    guest.bytes(BANK + COLOUR_WEIGHTS.0, &settings)?;
+    guest.put(CONTRAST.callback, &[if dice.once_in(12) { 0 } else { CALLBACK }])?;
     let recorded = guest.get(REQUEST, 0xe4)?;
     let (middle, reach) = (dice.below(700) as i32 - 400, dice.of(&[5, 60, 300]));
     // Within the measured range: stock's colour table has no end check.
@@ -406,12 +438,30 @@ fn evaluations(guest: &Guest, images: &Images<'_>, dice: &mut Dice, seed: u64, t
         guest.put(profile + 0xa8 + 0x28, &[dice.below(2)])?;
     }
     guest.put(FRAME_MODE, &[dice.below(31)])?;
+    if !dice.once_in(4) {
+        guest.bytes(TIME_COUNT, &[EXPOSURE_TIMES as u8])?;
+        let step = dice.of(&[20, 33, 50]);
+        for frame in 0..3 {
+            let first = dice.below(8);
+            let last = first + dice.below(EXPOSURE_TIMES - first);
+            for (tables, time) in [(FIRST_TIMES, first), (LAST_TIMES, last)] { for table in tables { guest.bytes(table + frame, &[time as u8])?; } }
+            let base = dice.around(-200, 200);
+            guest.bytes(LENS_TABLE + 2 * EXPOSURE_TIMES * frame, &(0..EXPOSURE_TIMES as i16).flat_map(|time| (base + step * time).to_le_bytes()).collect::<Vec<_>>())?;
+        }
+    }
     for call in 0..CALLS {
         let mut request = recorded.clone();
         let mut set = |at: usize, value: &[u8]| request[at..at + value.len()].copy_from_slice(value);
         let (word, half) = (|value: u32| value.to_le_bytes(), |value: i16| value.to_le_bytes());
         set(0x00, &word(u32::from(call == 0 || dice.once_in(4))));
         set(0x04, &word(dice.of(&[0, 11, 44, 45, 46, 47, 54, 56])));
+        // Every recorded call has time 0 in all of these.
+        for at in [0x34, 0x44, 0xe0] { set(at, &word(dice.below(EXPOSURE_TIMES))); }
+        set(0x1c, &word(dice.of(&[0, 0, 1, 2])));
+        set(0x28, &half(dice.of(&[0, 0, -100, 100])));
+        set(0x5a, &[dice.below(4) as u8]);
+        set(0x8c, &word(dice.of(&[0, 0, 1, 2])));
+        set(0xdd, &[dice.below(5) as u8]);
         set(0x26, &half(dice.of(&[0, 0, 33, 67, 100, 133, 167, 200, -33, -67, -100, -133, -167, -200, 300, -300])));
         set(0x30, &word(u32::from(dice.once_in(5))));
         set(0x38, &half(dice.around(100, 500)));
@@ -431,9 +481,17 @@ fn evaluations(guest: &Guest, images: &Images<'_>, dice: &mut Dice, seed: u64, t
         set(0x94, &word(u32::from(dice.once_in(4))));
         set(0xb0, &word(if dice.once_in(2) { dice.of(&[0, 76, 147]) } else { dice.below(PROGRAMS) }));
         for at in [0xb8, 0xd4] { set(at, &word(dice.below(2))); }
-        set(0xdc, &[u8::from(dice.once_in(3))]);
+        let pressed = dice.once_in(3);
+        set(0xdc, &[u8::from(pressed)]);
+        // A half press brings its profile, that one's adjustment and the table of its own.
+        if pressed { for (at, address) in [(0xbc, 0x4171_7b80), (0xc0, 0x4171_7c28), (0xc4, 0x4171_7d54)] { set(at, &word(address)); } }
         guest.bytes(REQUEST, &request)?;
         guest.bytes(CHANGED_FRAMES, &[dice.below(4) as u8, 0, dice.below(4) as u8, 0])?;
+        for (address, bytes) in [(EVALUATION_ANSWER, 0x114), (ENTRIES, 0x58)] { guest.bytes(address, &(0..bytes).map(|_| dice.word() as u8).collect::<Vec<_>>())?; }
+        // How often it searched, and whether either end held it.
+        guest.put(EVALUATION_ANSWER + 0xac, &[u32::from(dice.once_in(3))])?;
+        guest.put(EVALUATION_ANSWER + 0xd4, &[u32::from(dice.once_in(5)), u32::from(dice.once_in(5))])?;
+        if dice.once_in(3) { guest.put(EVALUATION_BOUNDS, &[dice.below(2), dice.below(EXPOSURE_TIMES), dice.below(EXPOSURE_TIMES)])?; }
         if !take(format!("stream {seed}, call {call}"), guest.call(images.message)?) { return Ok(false); }
     }
     Ok(true)
@@ -444,7 +502,7 @@ fn balances(guest: &Guest, images: &Images<'_>, dice: &mut Dice, seed: u64, take
     let mut set = |at: usize, value: &[u8]| request[at..at + value.len()].copy_from_slice(value);
     for at in (0..0x80).step_by(4) { set(at, &dice.word().to_le_bytes()); }
     let half = |value: i16| value.to_le_bytes();
-    let words = [(0x00, u32::from(!dice.once_in(20))), (0x0c, dice.of(&[45, 0, 1, 6, 13, 20, 33, 47])), (0x1c, dice.below(20)), (0x2c, dice.below(20)),
+    let words = [(0x00, u32::from(!dice.once_in(20))), (0x0c, dice.of(&[45, 0, 1, 6, 13, 20, 33, 47])), (0x1c, dice.below(20)), (0x24, dice.below(EXPOSURE_TIMES)), (0x2c, dice.below(20)), (0x30, dice.below(3)),
         (0x34, dice.of(&[48, 24, 96])), (0x38, dice.of(&[153, 76, 102])), (0x3c, dice.of(&[48, 24, 96])), (0x40, dice.of(&[153, 76, 102])),
         (0x58, SUMS), (0x64, 100 + dice.below(60)), (0x68, dice.of(&[0, 1, 2])), (0x74, AREAS), (0x7c, if dice.once_in(12) { 0 } else { CALLBACK })];
     for (at, value) in words { set(at, &value.to_le_bytes()); }
@@ -597,25 +655,31 @@ fn report() -> Result<bool> {
     })?;
     let seen = guests.each_ref().map(|guest| unsafe { &*guest.context.seen.get() });
     let known = |from: u32, to: u32| from >= STUBS || message.compared.iter().chain(message.unlike).any(|(start, end)| from < *end && to > *start);
-    let strays = seen.map(|seen| seen.written.iter().copied().filter(|(from, to)| !known(*from, *to)).collect());
+    let strays: [Vec<(u32, u32)>; 2] = seen.map(|seen| seen.written.iter().copied().filter(|(from, to)| !known(*from, *to)).collect());
     let code: Vec<(u32, u32)> = unit.sections.iter()
         .flat_map(|(base, bytes)| bytes.chunks_exact(4).enumerate().map(move |(index, word)| (base + 4 * index as u32, u32::from_le_bytes(word.try_into().unwrap())))).collect();
     let trials: Vec<_> = code.iter().filter(|(address, _)| seen[1].executed.contains(address))
         .filter_map(|&(address, word)| fault(word).map(|(fault, word)| (fault, Mutation { address, word }))).collect();
-    let survives = |mutation| -> bool {
-        let Ok(guest) = Guest::open(&images, Role::Owned, Some(mutation), false) else { return false };
+    let survives = |mutation| -> Result<bool> {
+        let guest = Guest::open(&images, Role::Owned, Some(mutation), false)?;
         let (mut index, mut same) = (0, true);
-        cases(&guest, &images, &recorded, &mut |_, left| { same = stock[index] == left; index += 1; same }).is_ok() && same
+        cases(&guest, &images, &recorded, &mut |_, left| { same = stock[index] == left; index += 1; same })?;
+        Ok(same)
     };
     let trials = if differences.is_empty() { trials } else { Vec::new() };
     let share = trials.len().div_ceil(std::thread::available_parallelism().map_or(1, |count| count.get().min(8))).max(1);
     let missed: Vec<_> = std::thread::scope(|scope| {
-        let threads: Vec<_> = trials.chunks(share).map(|trials| scope.spawn(|| trials.iter().copied().filter(|(_, mutation)| survives(*mutation)).collect::<Vec<_>>())).collect();
-        threads.into_iter().flat_map(|thread| thread.join().unwrap()).collect()
-    });
+        let survives = &survives;
+        let threads: Vec<_> = trials.chunks(share).map(|trials| scope.spawn(move || -> Result<Vec<_>> {
+            let mut missed = Vec::new();
+            for trial in trials { if survives(trial.1)? { missed.push(*trial); } }
+            Ok(missed)
+        })).collect();
+        threads.into_iter().map(|thread| thread.join().unwrap()).collect::<Result<Vec<_>>>()
+    })?.concat();
     let unexecuted = code.iter().filter(|(address, word)| !seen[1].executed.contains(address) && fault(*word).is_some()).map(|(address, _)| *address).collect();
     let stopped = stock.iter().filter(|left| !left.returned).count();
-    let passed = differences.is_empty() && index == stock.len();
+    let passed = differences.is_empty() && index == stock.len() && strays[0] == strays[1];
     let report = Report { parent: sha256(&parent), configuration: sha256(&configuration), unit: sha256(&unit_bytes), recorded: recorded.len(), calls: index, stopped, stock_stops: seen[0].stops.clone(), differences, strays,
         stack: seen.map(|seen| STACK - seen.lowest), most_instructions: seen.map(|seen| seen.longest), faults: trials.len(), missed, unexecuted, passed };
     write(output, &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
