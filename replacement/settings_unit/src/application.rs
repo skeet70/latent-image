@@ -4,7 +4,7 @@ use xm1_settings_keeper::{Body, Keeper};
 use xm1_settings_table::{PropertyId, SETTINGS};
 
 use crate::camera::Camera;
-use crate::message::LOOK;
+use crate::message::{tell_application, LOOK};
 use crate::DESK;
 
 const APPLICATION_TASK: u32 = 1;
@@ -54,6 +54,15 @@ struct Application {
     changed: bool,
 }
 
+impl Application {
+    /// The interface may set something and then wait in its receive, so a message ends the wait.
+    fn look_again(&mut self) {
+        if !core::mem::replace(&mut self.changed, true) {
+            tell_application();
+        }
+    }
+}
+
 const SETTINGS_ROWS: usize = SETTINGS.len();
 
 static mut APPLICATION: Application = Application { keeper: Keeper::new(&SETTINGS), started: false, owner: false, changed: false };
@@ -100,7 +109,7 @@ unsafe extern "C" fn xm1_settings_receive(request: *const ReceiveRequest) -> i32
         HALF_RELEASED => this.keeper.half_pressed(false),
         CARD_PIN => {
             this.keeper.card_moved();
-            this.changed = true;
+            this.look_again();
         }
         _ => {}
     }
@@ -118,7 +127,7 @@ unsafe extern "C" fn set(property: u32, code: u32, copy: u32) -> u32 {
     let result = xm1_stock_set_outer(property, code, copy);
     let this = application();
     this.keeper.set(&Camera, id, before, Camera.at_custom());
-    this.changed = true;
+    this.look_again();
     result
 }
 
@@ -138,7 +147,7 @@ unsafe fn restored() {
     if file_service_current_task() == APPLICATION_TASK && !Camera.in_temporary_session() {
         let this = application();
         this.keeper.restored(&Camera);
-        this.changed = true;
+        this.look_again();
     }
 }
 
