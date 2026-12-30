@@ -17,8 +17,9 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | An operation fails while a shot is developed | not settled for every operation | an output file is written when every operation it depends on has ended well; a failed operation ends only what depends on it (development, DEV1) | decided |
 | A card command still fails after the last try, and the card is ready again | reports success | reports the failure (`file_backend`) | image |
 | The card never becomes ready after a failed command | polls on | gives up and reports it (`file_backend`) | image |
-| The panel's clock is not ready when the display starts | waits | stops with panic unit `0x32` (`clocks`) | written |
-| The sensor's clock is not ready | goes on to the sensor | no sensor start, one error, no shot (`clocks`) | written |
+| The panel's clock is not ready when the display starts | waits forever | waits up to 100 ms, then stops with panic unit `0x32` (`clocks`) | written |
+| The ADC finishes no first round at the start | waits forever in the first task, dark and without a sign | after 100 ms stops with panic unit `0x33` (`adc`) | written |
+| The sensor's clock is not ready | waits forever, with interrupts masked | after 100 ms the request is taken back and -255 is returned and counted (`clocks`). Stock's sensor code still drops that answer and goes on; once it is owned: no sensor start, one error, no shot | written |
 | Zoomed picture, last move to the photo's edge | up to 88 pixels in one move | stops at the edge; every move is at most 64 | written |
 | Erased pictures on the upload-mark list | taken off the list | the list is not touched. Back on stock it can name pictures that are gone | written |
 | HDMI at 480 lines | canvas 640 wide | canvas 720 wide, so no column of our screen is cut | written |
@@ -59,7 +60,8 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | The interrupt mask is restored with I and F moving in opposite directions | one write | up to two; the end state is equal (`rtos_irq_control`) | image |
 | A fast interrupt arrives | pushes on its own stack | takes the lamp code's stack first (KD4c) | written |
 | Core 1's vectors cannot be switched | the call for it stops forever | the journal says "core 1 not switched" and the camera goes on (KD4c) | written |
-| A clock number above 9, or an AV user above 1 | writes past its tables | returns -30 (`clocks`) | written |
+| A clock number above 9, or an AV user above 1 | writes past its tables | the clock number returns -30, the AV user stops with panic unit `0x32` (`clocks`) | written |
+| The tick's timer stands still while a clock or the ADC is waited for | waits forever | the wait ends after 1,000 equal readings (`bounded_wait`) | written |
 | Message `0x3d00`: a start with 12 or more history slots | writes past the planes | writes only the planes (`frame_measurement`). Recorded value: 2 | written |
 | Message `0x3d00`: more than 10 selected areas | reads past the table | uses 10 | written |
 | Message `0x3d00`: a repeat before any start | copies from address 0 | copies nothing | written |
