@@ -62,6 +62,7 @@ mod stage;
 mod strip_planner;
 mod transforms;
 mod warp_engine;
+mod device_reset;
 
 use shared::{OperationCode, StageContext};
 

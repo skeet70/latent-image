@@ -1,3 +1,4 @@
+use super::device_reset::Reset;
 use super::image_planes::{current_task, ImagePlane};
 use super::shared::{Address32, ByteOffset};
 use core::ptr::{read_volatile, write_volatile};
@@ -193,7 +194,13 @@ pub unsafe extern "C" fn xm1_pipeline_image_resize_planes(
     unsafe { resize_log(0x00e6_6670 as *const u8) };
     let owned_configuration = configuration.is_null();
     let configuration = if owned_configuration {
-        unsafe { xm1_pipeline_image_warp_initialize() };
+        if unsafe { xm1_pipeline_image_warp_initialize() } == Reset::Lost {
+            unsafe {
+                xm1_pipeline_image_warp_release();
+                resize_log(0x00e6_668c as *const u8);
+            }
+            return 0;
+        }
         0x0157_58cc as *mut ResizeConfiguration
     } else {
         configuration
@@ -335,10 +342,11 @@ pub unsafe extern "C" fn xm1_pipeline_image_resize_planes(
         if unsafe { resize_configuration_byte(0xa8) } & 0x80 != 0
             && unsafe { frame.offset(ByteOffset(0x220c)).word() } != 0 {
             unsafe {
-                xm1_pipeline_image_warp_initialize();
-                xm1_pipeline_image_warp_configure(configuration);
-                xm1_pipeline_image_snapshot_warp(stage);
-                xm1_pipeline_image_warp_cancel();
+                if xm1_pipeline_image_warp_initialize() == Reset::Ready {
+                    xm1_pipeline_image_warp_configure(configuration);
+                    xm1_pipeline_image_snapshot_warp(stage);
+                    xm1_pipeline_image_warp_cancel();
+                }
                 xm1_pipeline_image_warp_release();
             }
         }
@@ -405,7 +413,7 @@ unsafe extern "C" {
     fn resize_trace_begin(operation: u32);
     #[link_name = "xm1_pipeline_image_trace_end"]
     fn resize_trace_end(operation: u32);
-    fn xm1_pipeline_image_warp_initialize();
+    fn xm1_pipeline_image_warp_initialize() -> Reset;
     fn xm1_pipeline_image_warp_configure(configuration: *const ResizeConfiguration);
     fn xm1_pipeline_image_warp_start();
     fn xm1_pipeline_image_warp_cancel();

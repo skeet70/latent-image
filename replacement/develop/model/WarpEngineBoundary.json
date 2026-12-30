@@ -15,11 +15,6 @@
     ["0x006df978","xm1_pipeline_image_warp_configure","u32(configuration)"],
     ["0x0068c264","xm1_pipeline_image_warp_write_geometry","void(setup17words)"],
     ["0x0068c738","xm1_pipeline_image_warp_write_filter","void(filter37words)"],
-    ["0x006499d0","xm1_pipeline_image_route_request","i32(selector,slot,level)"],
-    ["0x00649c4c","xm1_pipeline_image_route_acquire","i32(index,handleOutput)"],
-    ["0x00649ddc","xm1_pipeline_image_route_release","i32(handle)"],
-    ["0x0064a0bc","xm1_pipeline_image_route_resolve","u32(channel)"],
-    ["0x0064a224","xm1_pipeline_image_route_apply","i32(channel,level)"],
     ["0x0065722c","xm1_pipeline_image_driver_allocate","i32(index,count,handles)"],
     ["0x00657384","xm1_pipeline_image_driver_find","i32(handle,count,handles,indexOutput)"],
     ["0x0065744c","xm1_pipeline_image_driver_clear","i32(index,count,handles)"],
@@ -33,11 +28,6 @@
     ["0x007239a0","xm1_pipeline_image_irq_release","i32(line)"]
   ],
   "sharedExtents": [
-    ["0x006499d0",224,"1535dcb1a27d6cb67f1fa7ccd31d6b52baef728f7c574709e2feaa5ddf10cbb2"],
-    ["0x00649c4c",400,"b52b7b9b32b4179290694ced0c5f8759ba48d90448ee28c4d657411f30ea2c88"],
-    ["0x00649ddc",564,"a9dd33460b1b170391778733820db1fa00638743b1280a28e707cb7cb7c0727a"],
-    ["0x0064a0bc",360,"929aaea7576732a9a8008b87ba04f9f0de4fbab3c22ecaf741af806a7341b884"],
-    ["0x0064a224",1008,"5020375e1deb3f9dcecccdef35fc4da80c4bf6a5f1ad6bbcd9d72b6311c896d4"],
     ["0x0065722c",344,"586895bacfe3ad6ed738b7bd629ca35dc07e037a21884e0f2e1f90272248fa7f"],
     ["0x00657384",200,"906044b5d122e5b38be1c45ff5cdc3a443efed825b96ed816f0f7a81d4d1ad57"],
     ["0x0065744c",104,"c4bb3980c11c048de8e422ded354347ee9cf6040dc314cd40f01e5e02b22b435"],

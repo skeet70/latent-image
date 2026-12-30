@@ -14,6 +14,7 @@
 .endm
 
 service xm1_warp_barrier, 0x00042634
-service xm1_warp_save_irq, 0x00042574
-service xm1_warp_restore_irq, 0x0004257c
 service xm1_warp_kernel_diagnostic, 0x000422d8
+service xm1_pipeline_image_route_request, 0x006499d0
+service xm1_pipeline_image_route_acquire, 0x00649c4c
+service xm1_pipeline_image_route_release, 0x00649ddc

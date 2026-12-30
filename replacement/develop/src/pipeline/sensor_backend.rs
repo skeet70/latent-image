@@ -1,4 +1,5 @@
 use super::shared::{Address32, ByteOffset};
+use super::device_reset::{Reset, ResetLine, SensorProgress};
 use super::sensor_requests::{clear, store, word};
 
 #[derive(Clone, Copy)]
@@ -83,16 +84,11 @@ pub unsafe extern "C" fn xm1_pipeline_sensor_driver_release(features: SensorFeat
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn xm1_pipeline_sensor_stop(mode: SensorMode) {
+pub(super) unsafe extern "C" fn xm1_pipeline_sensor_stop(mode: SensorMode) -> Reset {
     let record = mode_record(mode);
-    if unsafe { word(record, 0x1c) } == 0 {
-        unsafe { store(Address32(0xfff40000), 0, word(Address32(0xfff40000), 0) & !(1 << 16)) };
-        while unsafe { word(Address32(0xfff40000), 0) } & (1 << 16) == 0 { core::hint::spin_loop(); }
-    }
-    if unsafe { word(record, 0x20) } == 0 {
-        unsafe { store(Address32(0xfff40000), 0, word(Address32(0xfff40000), 0) & !1) };
-        while unsafe { word(Address32(0xfff40000), 0) } & 1 == 0 { core::hint::spin_loop(); }
-    }
+    if unsafe { word(record, 0x1c) == 0 && ResetLine::StillSecondary.reset() == Reset::Lost } { return Reset::Lost; }
+    if unsafe { word(record, 0x20) == 0 && ResetLine::StillPrimary.reset() == Reset::Lost } { return Reset::Lost; }
+    Reset::Ready
 }
 
 #[unsafe(no_mangle)]
@@ -108,14 +104,14 @@ pub unsafe extern "C" fn xm1_pipeline_sensor_reset(mode: SensorMode) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn xm1_pipeline_image_sensor_initialize(mode: SensorMode) -> i32 {
+pub(super) unsafe extern "C" fn xm1_pipeline_image_sensor_initialize(mode: SensorMode) -> Reset {
     unsafe {
         clear(runtime(mode).0, 0x378);
         xm1_pipeline_sensor_reset(mode);
-        xm1_pipeline_sensor_stop(mode);
+        if xm1_pipeline_sensor_stop(mode) == Reset::Lost { return Reset::Lost; }
         xm1_pipeline_sensor_reset_irq();
     }
-    0
+    Reset::Ready
 }
 
 #[unsafe(no_mangle)]
@@ -143,7 +139,16 @@ unsafe fn release_interrupts(state: SensorRuntime) {
 pub unsafe extern "C" fn xm1_pipeline_image_sensor_wait(mode: SensorMode) -> i32 {
     let state = unsafe { runtime(mode) };
     let token = unsafe { xm1_develop_enter_critical() };
-    unsafe { store(state.0, 0x10c, 0); xm1_develop_leave_critical(token); xm1_pipeline_sensor_stop(SensorMode(word(state.0, 0x20))); release_interrupts(state); }
+    unsafe {
+        store(state.0, 0x10c, 0);
+        xm1_develop_leave_critical(token);
+        let mode = SensorMode(word(state.0, 0x20));
+        let stopped = xm1_pipeline_sensor_stop(mode);
+        if stopped == Reset::Ready && word(state.0, 0x374) != 0 {
+            xm1_pipeline_sensor_program_filters(Address32(0xda5298), Address32(0xda5298), Address32(0xda52a8), Address32(0xda52a8), Address32(0xda52a8), word(mode_record(mode), 0x54));
+        }
+        release_interrupts(state);
+    }
     0
 }
 
@@ -174,14 +179,11 @@ pub unsafe extern "C" fn xm1_pipeline_image_sensor_start(mode: SensorMode) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn xm1_pipeline_sensor_interrupt() {
     let state = ORDINARY_RUNTIME;
-    let mode = SensorMode(unsafe { word(state.0, 0x20) });
     let token = unsafe { xm1_develop_enter_critical() };
     if unsafe { xm1_pipeline_sensor_ack_irq() } != 0 { xm1_pipeline_sensor_fault(); }
     unsafe {
         store(state.0, 0x374, word(state.0, 0x374).wrapping_add(1));
         store(state.0, 0x1c, word(state.0, 0x1c).wrapping_sub(1));
-        xm1_pipeline_sensor_stop(SensorMode(word(state.0, 0x20)));
-        xm1_pipeline_sensor_program_filters(Address32(0xda5298), Address32(0xda5298), Address32(0xda52a8), Address32(0xda52a8), Address32(0xda52a8), word(mode_record(mode), 0x54));
         release_interrupts(state);
     }
     let callback = unsafe { core::ptr::read_volatile(state.0.offset(ByteOffset(0x10c)).0 as *const Option<unsafe extern "C" fn()>) };
@@ -330,45 +332,47 @@ pub unsafe extern "C" fn xm1_pipeline_sensor_center_request(request: SensorReque
         store(state.0, 0x2b4, 16);
         store(state.0, 0x2b8, 0);
         store(state.0, 0x2bc, 0);
-        register_interrupt(state, 0, InterruptCallback(xm1_pipeline_sensor_center_interrupt));
+        register_interrupt(state, 0, InterruptCallback(xm1_pipeline_sensor_strip_interrupt));
         xm1_pipeline_sensor_configure_channels(centered, configuration);
     }
 }
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn xm1_pipeline_sensor_center_interrupt() {
-    let state = SensorRuntime(Address32(0x14cdd64));
-    let mode = SensorMode(unsafe { word(state.0, 0x20) });
-    let token = unsafe { xm1_develop_enter_critical() };
-    if unsafe { xm1_pipeline_sensor_ack_irq() } != 0 { xm1_pipeline_sensor_fault(); }
-    unsafe {
-        store(state.0, 0x374, word(state.0, 0x374).wrapping_add(1));
-        store(state.0, 0x1c, word(state.0, 0x1c).wrapping_sub(1));
-        xm1_develop_leave_critical(token);
-        xm1_pipeline_sensor_stop(SensorMode(word(state.0, 0x20)));
-    }
-    if unsafe { word(state.0, 12) } == 0 { xm1_pipeline_sensor_fault(); }
-    if unsafe { xm1_pipeline_image_interrupt_release(DriverHandle(word(state.0, 0))) } != 0 { xm1_pipeline_sensor_fault(); }
-    let record = mode_record(mode);
-    unsafe { store(state.0, 12, 0); store(state.0, 0x374, 0) };
-    let token = unsafe { xm1_develop_enter_critical() };
-    unsafe {
-        store(state.0, 0x18, 2);
-        xm1_pipeline_image_sensor_configure(SensorRequest(state.0.offset(ByteOffset(0x20))));
-        xm1_develop_leave_critical(token);
-        xm1_pipeline_sensor_start_output(SensorFeatures(word(record, 4)), word(record, 0x60), word(record, 0x5c), 0);
-    }
-}
-
+/// Stock starts the next strip inside the interrupt; here the waiting task does it in `xm1_pipeline_sensor_continue`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn xm1_pipeline_sensor_strip_interrupt() {
     let state = SensorRuntime(Address32(0x14cdd64));
-    let mode = SensorMode(unsafe { word(state.0, 0x20) });
     let token = unsafe { xm1_develop_enter_critical() };
     if unsafe { xm1_pipeline_sensor_ack_irq() } != 0 { xm1_pipeline_sensor_fault(); }
+    let phase = unsafe { word(state.0, 0x18) };
+    unsafe {
+        store(state.0, 0x374, word(state.0, 0x374).wrapping_add(1));
+        if phase != 2 { store(state.0, 0x1c, word(state.0, 0x1c).wrapping_sub(1)); }
+        if phase == 0 { release_interrupts(state); }
+    }
+    let callback = unsafe { core::ptr::read_volatile(state.0.offset(ByteOffset(0x10c)).0 as *const Option<unsafe extern "C" fn()>) };
+    if phase == 0 { unsafe { store(state.0, 0x10c, 0) }; }
+    unsafe { xm1_develop_leave_critical(token) };
+    if let Some(callback) = callback { unsafe { callback() }; }
+}
+
+/// Runs on the task that waits for the picture, after each completion.
+#[unsafe(no_mangle)]
+pub(super) unsafe extern "C" fn xm1_pipeline_sensor_continue(mode: SensorMode) -> SensorProgress {
+    let state = unsafe { runtime(mode) };
     let record = mode_record(mode);
-    unsafe { store(state.0, 0x374, word(state.0, 0x374).wrapping_add(1)) };
-    if unsafe { word(state.0, 0x18) } == 2 {
+    let phase = unsafe { word(state.0, 0x18) };
+    if phase == 0 { return SensorProgress::Finished; }
+    if unsafe { xm1_pipeline_sensor_stop(mode) } == Reset::Lost { return SensorProgress::Lost; }
+    if phase == 1 {
+        if unsafe { word(state.0, 12) } == 0 { xm1_pipeline_sensor_fault(); }
+        if unsafe { xm1_pipeline_image_interrupt_release(DriverHandle(word(state.0, 0))) } != 0 { xm1_pipeline_sensor_fault(); }
+        unsafe {
+            store(state.0, 12, 0);
+            store(state.0, 0x374, 0);
+            store(state.0, 0x18, 2);
+            xm1_pipeline_image_sensor_configure(SensorRequest(state.0.offset(ByteOffset(0x20))));
+        }
+    } else {
         unsafe {
             store(state.0, 0x244, word(state.0, 0x244).wrapping_add(word(state.0, 0x228)));
             store(state.0, 0x2e8, word(state.0, 0x2e8).wrapping_add(word(state.0, 0x2e4)));
@@ -385,21 +389,8 @@ pub unsafe extern "C" fn xm1_pipeline_sensor_strip_interrupt() {
                 xm1_pipeline_sensor_update_center(word(state.0, 0x238) & 0xffff, word(state.0, 0x234) & 0xffff);
             }
         }
-        unsafe {
-            xm1_develop_leave_critical(token);
-            xm1_pipeline_sensor_stop(SensorMode(word(state.0, 0x20)));
-            super::sensor_geometry::xm1_pipeline_sensor_program_configuration(SensorRequest(state.0.offset(ByteOffset(0x20))), SensorConfiguration(state.0.offset(ByteOffset(0x200))));
-            xm1_pipeline_sensor_start_output(SensorFeatures(word(record, 4)), word(record, 0x60), word(record, 0x5c), 0);
-        }
-    } else {
-        unsafe {
-            store(state.0, 0x1c, word(state.0, 0x1c).wrapping_sub(1));
-            xm1_pipeline_sensor_stop(SensorMode(word(state.0, 0x20)));
-            xm1_pipeline_sensor_program_filters(Address32(0xda5298), Address32(0xda5298), Address32(0xda52a8), Address32(0xda52a8), Address32(0xda52a8), word(record, 0x54));
-            release_interrupts(state);
-        }
-        let callback = unsafe { core::ptr::read_volatile(state.0.offset(ByteOffset(0x10c)).0 as *const Option<unsafe extern "C" fn()>) };
-        unsafe { store(state.0, 0x10c, 0); xm1_develop_leave_critical(token) };
-        if let Some(callback) = callback { unsafe { callback() }; }
+        unsafe { super::sensor_geometry::xm1_pipeline_sensor_program_configuration(SensorRequest(state.0.offset(ByteOffset(0x20))), SensorConfiguration(state.0.offset(ByteOffset(0x200)))) };
     }
+    unsafe { xm1_pipeline_sensor_start_output(SensorFeatures(word(record, 4)), word(record, 0x60), word(record, 0x5c), 0) };
+    SensorProgress::Running
 }

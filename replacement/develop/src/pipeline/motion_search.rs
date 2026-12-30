@@ -1,3 +1,4 @@
+use super::device_reset::{Reset, ResetLine};
 use super::callbacks::{self, CallbackWord};
 use core::ptr::{read_volatile, write_volatile};
 
@@ -186,10 +187,13 @@ pub unsafe extern "C" fn xm1_pipeline_image_motion_search_local(point: *mut Moti
     unsafe { (*point).0 = best[0]; (*point.add(1)).0 = best[1]; *score = cost; }
 }
 
-unsafe fn prepare(s: *mut MotionSearch, best: [i32; 2], sample_key: MotionHalfKey) {
+unsafe fn prepare(s: *mut MotionSearch, best: [i32; 2], sample_key: MotionHalfKey) -> Reset {
     let mut event = 0;
     unsafe {
-        xm1_pipeline_image_resample_initialize();
+        if xm1_pipeline_image_resample_initialize() == Reset::Lost {
+            xm1_pipeline_image_resample_release();
+            return Reset::Lost;
+        }
         xm1_pipeline_image_resample_defaults();
         store(0x014e2a30, xm1_motion_current_task());
         xm1_pipeline_image_resample_start(xm1_pipeline_image_motion_complete as usize as u32);
@@ -214,6 +218,7 @@ unsafe fn prepare(s: *mut MotionSearch, best: [i32; 2], sample_key: MotionHalfKe
             xm1_motion_debug(0, word((*s).target) as *const u32, length, 0, 0x00dad718);
         }
     }
+    Reset::Ready
 }
 
 unsafe fn bind_inputs(s: *mut MotionSearch, source: *const u32, target: *const u32) {
@@ -227,12 +232,16 @@ unsafe fn bind_inputs(s: *mut MotionSearch, source: *const u32, target: *const u
 unsafe fn initialize(s: *mut MotionSearch, refinement: bool) -> [i32; 2] {
     unsafe {
         (*s).evaluated = 0;
-        let hardware = (*s).flags & 1 != 0;
-        (*s).sample_x = if hardware { 1 } else if refinement { 8 } else { 2 };
-        (*s).sample_y = if hardware { half(if refinement { MotionHalfKey::RefineSample } else { MotionHalfKey::CoarseSample }) } else if refinement { 6 } else { 2 };
         let scale = if refinement { 1 } else { 4 };
         let best = [rounded_x((*s).origin_x.wrapping_add((word(0x014e2a28) as i32) / scale)), (*s).origin_y.wrapping_add((word(0x014e2a2c) as i32) / scale)];
-        if hardware { prepare(s, best, if refinement { MotionHalfKey::RefineDivisor } else { MotionHalfKey::CoarseDivisor }); }
+        if (*s).flags & 1 != 0 {
+            (*s).sample_x = 1;
+            (*s).sample_y = half(if refinement { MotionHalfKey::RefineSample } else { MotionHalfKey::CoarseSample });
+            if prepare(s, best, if refinement { MotionHalfKey::RefineDivisor } else { MotionHalfKey::CoarseDivisor }) == Reset::Ready { return best; }
+            (*s).flags &= !1;
+        }
+        (*s).sample_x = if refinement { 8 } else { 2 };
+        (*s).sample_y = if refinement { 6 } else { 2 };
         best
     }
 }
@@ -390,11 +399,8 @@ pub unsafe extern "C" fn xm1_pipeline_image_resample_release() {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn xm1_pipeline_image_resample_reset_hardware() {
-    unsafe {
-        store(REGISTERS, word(REGISTERS) & !1);
-        while word(REGISTERS) & 1 == 0 { core::hint::spin_loop(); }
-    }
+pub(super) unsafe extern "C" fn xm1_pipeline_image_resample_reset_hardware() -> Reset {
+    unsafe { ResetLine::Resample.reset() }
 }
 
 #[no_mangle]
@@ -517,14 +523,15 @@ pub unsafe extern "C" fn xm1_pipeline_image_resample_defaults() {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn xm1_pipeline_image_resample_initialize() {
+pub(super) unsafe extern "C" fn xm1_pipeline_image_resample_initialize() -> Reset {
     unsafe {
         xm1_pipeline_image_resample_acquire();
         for index in 0..561 { store(RESAMPLE + index * 4, 0); }
-        xm1_pipeline_image_resample_reset_hardware();
+        if xm1_pipeline_image_resample_reset_hardware() == Reset::Lost { return Reset::Lost; }
         store(REGISTERS + 0x584, 0x331);
         xm1_pipeline_image_resample_defaults();
     }
+    Reset::Ready
 }
 
 unsafe fn release_active() {

@@ -1,3 +1,4 @@
+use super::device_reset::Reset;
 use core::ptr::{read_volatile, write_volatile};
 
 #[derive(Clone, Copy)]
@@ -75,7 +76,7 @@ unsafe extern "C" {
     fn xm1_pipeline_image_diagnostic_event(group: u32, code: u32);
     fn xm1_pipeline_image_configure_task(task: u32, priority: u32) -> i32;
     fn xm1_develop_append_stream_text(category: u32, text: u32);
-    fn xm1_pipeline_image_warp_initialize() -> u32;
+    fn xm1_pipeline_image_warp_initialize() -> Reset;
     fn xm1_pipeline_image_warp_configure(configuration: u32) -> u32;
     fn xm1_pipeline_image_warp_start();
     fn xm1_pipeline_image_warp_cancel();
@@ -702,8 +703,12 @@ pub unsafe extern "C" fn xm1_pipeline_image_submit_compression(request: u32) {
     let previous = request.at(0x20u32.wrapping_add(index.wrapping_sub(1).wrapping_mul(8)));
     let quality = unsafe { xm1_pipeline_image_metadata_request_value(request.at(16).word(), request.at(20).word(), previous.at(4).word() as i32, previous.word() as i32, index as i32) };
     unsafe { request.at(0x20u32.wrapping_add(index.wrapping_mul(8))).put(quality as u32); xm1_pipeline_image_prepare_compression_tables(request.at(0xa0).0, quality, request.at(24).word(), request.at(28).word()) };
-    if unsafe { request.at(0xc0).word() } == 1 { unsafe { xm1_pipeline_image_warp_initialize() }; }
+    let warp = if unsafe { request.at(0xc0).word() } == 1 { unsafe { xm1_pipeline_image_warp_initialize() } } else { Reset::Ready };
     unsafe { xm1_pipeline_image_channel8_acquire() };
+    if warp == Reset::Lost {
+        unsafe { request.at(0xb8).put(0); request.at(0xbc).put(3); xm1_pipeline_image_metadata_request_completed() };
+        return;
+    }
     if unsafe { request.at(0xc0).word() } == 1 { unsafe { xm1_pipeline_image_warp_configure(request.at(0xdc).0) }; }
     unsafe { xm1_pipeline_image_channel8_configure(request.at(0xa0).0) };
     if unsafe { request.at(0xc0).word() } == 1 { unsafe { xm1_pipeline_image_warp_start() }; }
