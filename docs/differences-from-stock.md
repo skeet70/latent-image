@@ -101,6 +101,11 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | The interrupt of an image input channel cannot be attached | the channel counts as started, so every later start is refused | the start fails with -255 and can be tried again (`image_input`) | written |
 | The USB service command `0xdc0e08` reads a sensor register back | returns the register | returns zeros and -30 (`image_input`) | written |
 | The image input block refuses a request | writes a log line | counts it in its telemetry (`image_input`) | written |
+| The companion chip does not answer a transfer (`0x6a5798`, `0x6a5854`, `0x6a58c4`) | waits forever | after 20 ms the transfer counts as silent and reads 0 (`clock_chip`) | written |
+| A field of the companion chip is written (`0x6a59b8`, 35 fields) | writes it | makes nine writes only: set-up after a lost supply, the start's mark, registers `0x68`, `0xf0` and `0xf4`. The others answer 0 and are not made (`clock_chip`); KD1's guard refuses them too | written |
+| Fields 0 to 4 of the companion chip are read | sends a write command | reads 0 and sends nothing (`clock_chip`). No caller reads them | written |
+| The clock stands past 2050 | reads as its year | reads as year 51, for which stock's calendar takes the same default (`clock_chip`) | written |
+| The camera switches off and item `0x3ba` is not 0 | makes four more writes to the companion chip | leaves them out (`clock_chip`). The item is 0 on Body B | written |
 | Repeated parameter sets in a clip | counted into the picture's length | not counted (`movie`) | written |
 | The sound channel, clock or chip does not answer | waits forever | 5 ms each, 150 ms for a missing interrupt (`movie`) | written |
 
