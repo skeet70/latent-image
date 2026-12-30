@@ -287,6 +287,24 @@ This view is maintained for [#127](https://github.com/skeet70/latent-image/issue
 
 Terms: **owned, qualified** is owned code with a published qualification record. **Retained executable** is stock code that an owned path calls, or that runs because nothing replaces it. **Shared data** is stock cells, tables and records that owned code reads or writes. **Initialization and resources** are setup inherited from stock and resources the payload holds. Source increments under an open issue are named by issue only and are not qualified.
 
+### Owner map
+
+Every stock function of the X-M1 1.50 firmware has one state, taken from the images' bytes, their linked files and the image plans by [`replacement/owner_map`](../replacement/owner_map/README.md). The figures below describe the staged APP1b image (settings and record store) on ROOT1 (owned Task 43). They cover 42,050 functions: 41,910 from x70view `55436fc85c0560dd252b0410af6f2427fe198cd3` and 140 in the two boot records.
+
+| State | Functions | Bytes | Share of bytes | PLAY opens | Menu |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Owned, in a frozen image | 501 | 127,576 | 1.5 % | 13.6 % | 15.4 % |
+| Owned, staged | 155 | 122,436 | 1.4 % | 10.9 % | 3.1 % |
+| Retired: no live caller, or overwritten | 2,702 | 441,840 | 5.1 % | 0.0 % | 0.1 % |
+| Planned for a named image | 832 | 194,216 | 2.2 % | 10.8 % | 3.2 % |
+| Source exists, no image plan | 5,253 | 1,379,080 | 15.9 % | 12.5 % | 14.5 % |
+| No plan | 32,607 | 6,431,716 | 74.0 % | 25.4 % | 37.7 % |
+| In no listed function | | | | 26.8 % | 26.0 % |
+
+- **PLAY opens and Menu** are shares of all instructions both cores fetched in those phases in the emulator, counted without sampling. The last row is almost all owned code in the bank. In this image owned code runs 40 % of the instructions while PLAY opens and 41 % in the menu.
+- **"Staged" includes trial images** that are not part of the described image. In that image itself 209,796 B are owned.
+- **"Source exists" does not mean qualified.** 593,400 B have a named owned body, 161,704 B only a pinned hash, and 623,976 B only a mention of the source file.
+
 ### 8.1 Qualified owned increments
 
 | Increment | Owned | Retained | Runtime position |

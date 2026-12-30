@@ -1,0 +1,3 @@
+40020   # loader A, from record 1
+d0020   # loader B, from record 2
+69cdf8  # start-up phases, *0x61c40c

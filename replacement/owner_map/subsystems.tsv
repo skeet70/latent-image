@@ -1,0 +1,41 @@
+kernel0/	Kernel, loader A
+kernel1/	Kernel, loader B
+app/runtime/	Runtime helpers and math
+app/math/	Runtime helpers and math
+app/graphics/fonts/	Fonts
+app/graphics/	OpenVG and GLES
+app/platform/	Start-up, kernel wrappers, timers
+app/drivers/nand/	NAND and block mapping
+app/storage/ftl/	NAND and block mapping
+app/drivers/sdhc/	Files, filesystem, SD card
+app/storage/	Files, filesystem, SD card
+app/settings/	Settings and properties
+app/ui/machines/	UI state machines
+app/ui/playback/	Playback
+app/ui/record/	Record-screen drawing
+app/ui/	Menus and UI drawing
+app/playback/	Playback
+app/capture/	Capture and recording control
+app/control/	Autofocus, exposure, shot control
+app/drivers/lens/	Lens
+app/drivers/display/	Display and panel
+app/drivers/lcd/	Display and panel
+app/drivers/hdmi/	HDMI
+app/drivers/isp/routes/	SPI, clocks, ADC
+app/drivers/isp/	Sensor, ISP and image processing
+app/imaging/	Sensor, ISP and image processing
+app/vision/	Faces and tracking
+app/media/	Exif, codecs, save file
+app/drivers/audio/	Audio
+app/drivers/input/	Keys and dials
+app/drivers/strobe/	Flash
+app/drivers/power/	Power
+app/drivers/gpio/	Pads, clock chip, GPS
+app/drivers/rtc/	Pads, clock chip, GPS
+app/drivers/gps/	Pads, clock chip, GPS
+app/drivers/sata/	Pads, clock chip, GPS
+app/drivers/usb/	USB and PTP
+app/connectivity/ptp/	USB and PTP
+app/connectivity/	Wi-Fi, network, remote
+app/third_party/hostap/	Wi-Fi, network, remote
+app/third_party/sqlite/	SQLite

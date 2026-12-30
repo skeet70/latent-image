@@ -1,0 +1,1 @@
+f11580-f13480  # tables of the stock Task 43, which only replaced code reads
