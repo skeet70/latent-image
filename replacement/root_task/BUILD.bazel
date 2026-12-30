@@ -143,6 +143,7 @@ haskell_binary(
         ":root-image",
         ":render-update",
         ":settings",
+        ":switch-off",
         ":ui-test-screen",
         ":witness-placement",
         "//replacement/property_service:property-service-artifact",
@@ -520,6 +521,14 @@ haskell_test(
 haskell_library(
     name = "idle-park",
     srcs = ["Replacement/RootTask/IdlePark.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":nand-guards", "//host:base", "//host:bytestring"],
+)
+
+haskell_library(
+    name = "switch-off",
+    srcs = ["Replacement/RootTask/SwitchOff.hs"],
     src_strip_prefix = ".",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [":nand-guards", "//host:base", "//host:bytestring"],

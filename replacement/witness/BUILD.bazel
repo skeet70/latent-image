@@ -20,6 +20,7 @@ _IMAGES = [
     ("witness-k-stream", "witness-k.ld"),
     ("witness-spin", "witness-spin.ld"),
     ("witness-check", "witness-check.ld"),
+    ("witness-off", "witness-off.ld"),
 ]
 
 [
@@ -35,6 +36,7 @@ _IMAGES = [
         rustc_flags = (["--cfg", "xm1_witness_debug"] if name.endswith("-debug") else []) +
                       (["--cfg", "xm1_witness_stream"] if name.endswith("-stream") else []) +
                       (["--cfg", "xm1_witness_spin"] if name.endswith("-spin") else []) +
+                      (["--cfg", "xm1_witness_off"] if name.endswith("-off") else []) +
                       (["--cfg", "xm1_witness_check"] if name.endswith("-check") else []) +
                       ["-C", "lto=fat", "-C", "llvm-args=-min-jump-table-entries=1000"],
     )
@@ -86,6 +88,18 @@ genrule(
     cmd = " && ".join([
         "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j %s $(location :witness-spin.elf) $(location witness-spin-%s.bin)" % (section, run)
         for run, section in _SPIN_RUNS.items()
+    ]),
+    tools = ["@lab_llvm//:bin/llvm-objcopy"],
+)
+
+# The switch-off path's runs, each installed at its section's address (witness-off.ld).
+genrule(
+    name = "witness-off-runs",
+    srcs = [":witness-off.elf"],
+    outs = ["witness-off-%s.bin" % run for run in ["entries", "tails", "body", "core1", "ticks"]],
+    cmd = " && ".join([
+        "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j .%s $(location :witness-off.elf) $(location witness-off-%s.bin)" % (run, run)
+        for run in ["entries", "tails", "body", "core1", "ticks"]
     ]),
     tools = ["@lab_llvm//:bin/llvm-objcopy"],
 )
@@ -248,6 +262,24 @@ haskell_binary(
         "//host:base",
         "//host:bytestring",
         "//host:containers",
+        "//host:directory",
+        "//host:filepath",
+        "//host:json",
+    ],
+)
+
+# witness-off-oracle RUNNER RECORD_1 OFF_PREFIX WORK RESULT: the switch-off path against boot record 1's failure path.
+haskell_binary(
+    name = "witness-off-oracle",
+    srcs = ["OffMain.hs"],
+    main_file = "OffMain.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        "//emulation:native-observation",
+        "//emulation:owned-case",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
         "//host:directory",
         "//host:filepath",
         "//host:json",

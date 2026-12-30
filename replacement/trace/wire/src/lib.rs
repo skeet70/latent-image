@@ -861,6 +861,70 @@ pub mod witness_progress {
     const _: () = assert!(BASE >= super::task_record_progress::BASE + super::task_record_progress::BYTES);
 }
 
+/// The armed outputs and the path that switches them off (`replacement/witness/src/off.rs`). Every access goes through the
+/// uncached alias.
+pub mod switch_off_progress {
+    pub const BASE: u32 = 0xb2_0fc0;
+    pub const ALIAS: u32 = 0x4000_0000;
+    /// A word per class of output, 0 while nothing of it is on: `ARMED_BIT` with the tick by which it must be off again in
+    /// the low 30 bits. Core 0 sets a word that is 0, before it switches the output on.
+    pub const ARMED: u32 = 0x00;
+    pub const SHUTTER: u32 = 0;
+    pub const LENS: u32 = 1;
+    pub const CHARGER: u32 = 2;
+    pub const CLEANING: u32 = 3;
+    /// The shutter motors' reset at the start of live view. From its tick on, core 0's tick clears the word once both motors
+    /// stand. A later attempt stores a new tick over it.
+    pub const MOTOR_RESET: u32 = 4;
+    pub const CLASSES: u32 = 5;
+    pub const ARMED_BIT: u32 = 1 << 31;
+    /// In the shutter's word, set by core 0's tick once it has seen the shot running.
+    pub const SEEN_BIT: u32 = 1 << 30;
+    /// In the lens's word, set by core 0's tick with the lens's supply off. The owner then closes the link; the word stays set.
+    pub const EXPIRED_BIT: u32 = 1 << 30;
+    pub const FLAG_BITS: u32 = 2;
+    /// From a lens drive's command to its completion: 3 s, or twice the longest drive ST2 times if that is more.
+    pub const LENS_DRIVE_TICKS: u32 = 300;
+    /// From each `0x3f26` and `0x3f27`.
+    pub const RESET_WATCH_TICKS: u32 = 300;
+    /// One motor's run in a reset. Stock's return takes 300 ms in the emulator, 600 ms if its timer counts in 4 us.
+    pub const RESET_DRIVE_TICKS: u32 = 90;
+    /// One motor's run in a shot. A placeholder for the emulator until ST1 has measured it.
+    pub const SHOT_DRIVE_TICKS: u32 = 45;
+    /// The core that switches off, plus one, from `OWNER_SHIFT`, and its step below; 0 before.
+    pub const CLAIM: u32 = 0x14;
+    pub const OWNER_SHIFT: u32 = 8;
+    pub const STEP_MASK: u32 = 0xff;
+    /// The power hold's register as read back after its release.
+    pub const HOLD: u32 = 0x18;
+    /// The same word before a claim, kept by core 0's tick, 0 until stock's switch-off: `BEGUN_BIT` once it has begun, with
+    /// `guard_progress::BACKUP_REQUESTS` of that moment in the low half, and `RELEASED_BIT` once the hold is released.
+    pub const SWITCH_OFF: u32 = HOLD;
+    pub const BEGUN_BIT: u32 = 1 << 31;
+    pub const RELEASED_BIT: u32 = 1 << 30;
+    /// The known outputs have been driven low after that release.
+    pub const LOW_BIT: u32 = 1 << 29;
+    /// `off::Cause`, and from `FAULTED_SHIFT` a bit per step that faulted.
+    pub const CAUSE: u32 = 0x1c;
+    pub const FAULTED_SHIFT: u32 = 8;
+    /// With `off::Cause::StillPowered`, which has no steps: the backup guard refused a call in this boot, and the
+    /// switch-off was seen to begin, with the guard's calls since then in bits 8 to 15.
+    pub const CAUSE_REFUSED: u32 = 1 << 16;
+    pub const CAUSE_BEGUN: u32 = 1 << 17;
+    /// The frame's third word. Before a claim, the tick the hold was first seen released, 0 while it is held.
+    pub const DETAIL: u32 = 0x20;
+    /// Ticks in a row each motor's pins differed, motor A in the low half. Bit 31 says that they count with the shutter or its
+    /// motors' reset armed; both start at 0 when that changes.
+    pub const RUNS: u32 = 0x24;
+    /// All such ticks since the boot in the low half, and above them the longest run with neither the shutter nor its motors'
+    /// reset armed.
+    pub const UNEQUAL_TICKS: u32 = 0x28;
+    /// Five words of pad levels (`off::read_back`).
+    pub const READBACK: u32 = 0x2c;
+    pub const BYTES: u32 = 0x40;
+    const _: () = assert!(BASE + BYTES <= 0xb2_1000);
+}
+
 /// Owned domain-A task lifecycle counters (K7b) in the fixed bank, written through the uncached alias by the S3d
 /// bodies and the timeout and delay callbacks with interrupts masked and the scheduler lock held, on core 0. Each call
 /// that takes the lock increments one `COUNTS` word and stores `LAST`. `[BASE, BASE + WINDOW_BYTES)` is the USB
