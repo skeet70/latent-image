@@ -3,12 +3,13 @@
 --
 -- `field` is the property's place in the bank image at `0x96cc64`, `custom_record` says whether C's record holds it too,
 -- and `default` is stock's stored default, null where stock takes it from the body's adjustment data. `codes` and `range`
--- are the stored codes 0.1 allows; `left_out` are codes stock offers and 0.1 does not. `menu` is the property whose
+-- are the stored codes 0.1 allows; `unsaved` are codes 0.1 offers and does not keep, `left_out` codes stock offers and
+-- 0.1 does not. `menu` is the property whose
 -- conversion table turns `row`, the word in the values array of the menu node `node`, into the code. `commit` is the
 -- case of stock's commit `0xd4fc74` that sets it, null where a dial or an arrow does; `live` is the cell the commit
 -- writes for the running camera. `kept` is false where stock resets the property at every start.
 --
--- White balance `custom` is left out until its gains are kept: twelve bytes at `0x128` of the settings image (`0x631938`),
+-- White balance `custom` is unsaved until its gains are kept: twelve bytes at `0x134` of the settings image (`0xd1d368`),
 -- which are no property. `0x1c6` has no row; it is only a companion.
 module SettingsTable
   ( Table (..), Setting (..), Field (..), Choice (..), Values (..), Companion (..)
@@ -56,6 +57,7 @@ data Setting = Setting
   , settingKept :: Bool
   , settingMenu :: Maybe (Word32, Word32)
   , settingValues :: Values
+  , settingUnsaved :: [Choice]
   , settingLeftOut :: [Choice]
   , settingScreen :: Maybe String
   , settingCompanions :: [Companion]
@@ -89,7 +91,7 @@ instance FromJSON Setting where
     Setting <$> o .: "name" <*> pure property <*> o .: "field" <*> o .: "custom_record" <*> o .: "default"
       <*> o .:? "kept" .!= True
       <*> pure (do { Hex m <- menu; Hex n <- node; pure (m, n) })
-      <*> pure values <*> (maybe (pure []) choices =<< o .:? "left_out") <*> o .: "screen" <*> o .: "companions"
+      <*> pure values <*> (maybe (pure []) choices =<< o .:? "unsaved") <*> (maybe (pure []) choices =<< o .:? "left_out") <*> o .: "screen" <*> o .: "companions"
 
 instance FromJSON Table where
   parseJSON = withObject "settings table" $ \o -> do
@@ -110,7 +112,7 @@ parseTable bytes = do
         allowed code = case settingValues s of
           Listed codes -> code `elem` map choiceCode codes
           Range first end -> code >= first && code <= end
-        named = case settingValues s of { Listed codes -> codes; Range _ _ -> [] } ++ settingLeftOut s
+        named = case settingValues s of { Listed codes -> codes; Range _ _ -> [] } ++ settingUnsaved s ++ settingLeftOut s
     unless (identifier (settingName s) && all (identifier . choiceName) named) (bad "a name is not lower-case with underscores")
     case settingValues s of
       Range first end -> unless (first <= end && fits end) (bad "the range does not fit the field")
@@ -149,7 +151,7 @@ checkImage image manifest (Table settings) = concatMap check settings
                   | fmap conversionStored (at rows row) /= Just (choiceCode choice) -> [choiceName choice ++ " is not the code of row " ++ show row]
                   | otherwise -> []
               listed = case settingValues s of { Listed cs -> cs; Range _ _ -> [] }
-              named = listed ++ settingLeftOut s
+              named = listed ++ settingUnsaved s ++ settingLeftOut s
               missing = [row | row <- offered, Just code <- [conversionStored <$> at rows row], code `notElem` map choiceCode named]
           in concatMap one named ++ ["the menu offers row " ++ show row ++ ", which the table does not name" | row <- missing, not (null offered)]
         _ -> ["its menu property has no conversion table"]
@@ -216,7 +218,7 @@ render (Table settings) = unlines (concatMap setting settings ++ ["pub static SE
       [ "pub mod " ++ settingName s ++ " {"
       , "    use super::*;"
       , "    pub const ID: PropertyId = PropertyId(" ++ hex (settingProperty s) ++ ");" ]
-      ++ named s
+      ++ named s ++ map constant (settingUnsaved s)
       ++ [ "    pub const SETTING: Setting = Setting {"
          , "        id: ID,"
          , "        codes: " ++ codes s ++ ","
@@ -227,8 +229,9 @@ render (Table settings) = unlines (concatMap setting settings ++ ["pub static SE
          , "    };"
          , "}" ]
     named s = case settingValues s of
-      Listed cs -> ["    pub const " ++ map toUpper (choiceName c) ++ ": StoredCode = StoredCode(" ++ show (choiceCode c) ++ ");" | c <- cs]
+      Listed cs -> map constant cs
       Range first end -> ["    pub const FIRST: StoredCode = StoredCode(" ++ show first ++ ");", "    pub const LAST: StoredCode = StoredCode(" ++ show end ++ ");"]
+    constant c = "    pub const " ++ map toUpper (choiceName c) ++ ": StoredCode = StoredCode(" ++ show (choiceCode c) ++ ");"
     codes s = case settingValues s of
       Listed cs -> "Codes::Listed(&[" ++ intercalate ", " [map toUpper (choiceName c) | c <- cs] ++ "])"
       Range _ _ -> "Codes::Range(FIRST, LAST)"
