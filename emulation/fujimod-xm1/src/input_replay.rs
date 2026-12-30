@@ -62,7 +62,8 @@ const RESULTS: [u32; 8] = [EARLY_START, START, STOP, DELIVER, REPEAT, PROFILE, I
 
 const POST: u32 = 0x6a1b40;
 const POWER: u32 = 0x6a5920;
-const POWER_RESULT: u32 = 0x6a3138;
+/// Where the early start's helper and the scan take the power register's value from r0.
+const POWER_RESULTS: [u32; 2] = [0x6a0118, 0x6a3138];
 const ATTACH: u32 = 0x64e918;
 const DETACH: u32 = 0x64eb20;
 const ENTER: u32 = 0x7235d8;
@@ -920,11 +921,10 @@ fn recorded(rows: &[Row], hits: &[Hit]) -> Result<Recording> {
         let arguments = [hit.registers[0], hit.registers[1], hit.registers[2]];
         match hit.pc & !ALIAS {
             POST => if in_unit(hit.lr) { recording.posts.push((arguments[0], arguments[1])); },
-            POWER_RESULT => { let target: usize = target.ok_or("a power read before the first scan")?; recording.calls[target].power.push_back(arguments[0]); }
+            pc if POWER_RESULTS.contains(&pc) => { let target: usize = target.ok_or("a power read before the first scan")?; recording.calls[target].power.push_back(arguments[0]); }
             SHUTTER_HANDLER => { push(&mut recording.calls, Action::Slot(arguments[0])); }
             entry if WATCHED.contains(&entry) => if !in_unit(hit.lr) {
                 let arguments = if entry == SUPPLY { [OUTPUT, 0, 0] } else if entry == COMBINATION { [DIAGNOSTIC, 0, 0] } else { arguments };
-                if entry == START { push(&mut recording.calls, Action::KeepPosts); }
                 let index = push(&mut recording.calls, Action::Call { entry, arguments });
                 if [EARLY_START, START, SCAN].contains(&entry) { target = Some(index); }
             },
@@ -942,7 +942,10 @@ fn replay(guest: &mut Guest, reference: Option<&[Seen]>, images: &Images<'_>, re
     let mut report = Replayed { calls: recording.calls.len(), posts: recording.posts.len(), ..Replayed::default() };
     let mut all = Vec::new();
     for (index, call) in recording.calls.iter().enumerate() {
-        let step = Step { pads: Pads::idle(), action: call.action };
+        // Only the early start reads the reset sample, and a recording's pads hold still from reset to there.
+        let mut pads = Pads::idle();
+        for row in &call.rows { if let Some(port) = pads.ports.get_mut((row.address.wrapping_sub(PORTS) >> 6) as usize) { *port = row.value; } }
+        let step = Step { pads, action: call.action };
         match guest.run(&step, Registers::Recorded { rows: call.rows.clone(), power: call.power.clone() }) {
             Ok(seen) => {
                 report.reads += seen.effects.iter().filter(|effect| matches!(effect, Effect::Read { .. })).count();
@@ -1042,6 +1045,7 @@ fn report() -> Result<bool> {
         } else { report.releases.add(scenario, &stock_seen); }
         seen.push(stock_seen);
     }
+    for replay in &report.recording { if let Some(failure) = &replay.failure { eprintln!("recording: {failure}"); } }
     let replayed = report.recording.iter().all(|replay| replay.failure.is_none());
     report.passed = report.failures.is_empty() && replayed && report.releases.held.is_empty() && report.releases.held_without_rule > 0;
     if report.passed {
