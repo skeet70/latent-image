@@ -21,6 +21,7 @@ import qualified FujiAF.Host as H
 import qualified FujiAF.UpdateContainer as U
 import qualified JournalTable as Table
 import Numeric (showHex)
+import System.IO (hPutStrLn, stderr)
 import qualified PlaybackJournal as Journal
 import qualified Replacement.DisplayScanout.Artifact as Scanout
 import qualified Replacement.FileService.Cold as FS
@@ -3424,7 +3425,8 @@ withFields value _ = value
 -- directory's `lineage/`.
 writeColdStage :: FilePath -> B.ByteString -> B.ByteString -> [(FilePath, Value)] -> IO ()
 writeColdStage parentBoot sys boot reports = do
-  checked (Check.checkPanicUnits boot)
+  unread <- checked (Check.checkPanicUnits boot)
+  forM_ unread $ \at -> hPutStrLn stderr ("no unit is loaded at the panic at 0x" ++ showHex at "; its callers' units are not checked")
   work <- getEnv "XM1_RUN_WORK"
   result <- getEnv "XM1_RUN_RESULT"
   lineage <- parentLineage (takeDirectory parentBoot)

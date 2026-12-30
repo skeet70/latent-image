@@ -80,13 +80,13 @@ main = do
         , ("an update refuses an image whose tick goes elsewhere", isLeft (witnessUpdate (place checked (0x40b58, le (wordAt checked 0x40b58), le 0)) held' (replaced 0xb25000 shorter)))
         , ("an update refuses an image whose fault dispatch goes elsewhere", isLeft (witnessUpdate (place checked (0x4b448, le (wordAt checked 0x4b448), le 0)) held' (replaced 0xb25000 shorter)))
         , ("a panic's unit is read across the words after it", panicUnits (panic 0x1f) == [(0x700000, Just 0x1f)])
-        , ("a five-bit unit passes over an older bank", checkPanicUnits (panic 0x1f) == Right ())
+        , ("a five-bit unit passes over an older bank", checkPanicUnits (panic 0x1f) == Right [])
         , ("a six-bit unit is refused over an older bank", isLeft (checkPanicUnits (panic 0x20)))
-        , ("a six-bit unit passes over a bank that sends it", checkPanicUnits (place (panic 0x3f) (0xb25ffc, le 0, le 6)) == Right ())
-        , ("an image with other data there takes five-bit units", checkPanicUnits (place (panic 0x1f) (0xb25ffc, le 0, le 0xe1a00000)) == Right ())
+        , ("a six-bit unit passes over a bank that sends it", checkPanicUnits (place (panic 0x3f) (0xb25ffc, le 0, le 6)) == Right [])
+        , ("an image with other data there takes five-bit units", checkPanicUnits (place (panic 0x1f) (0xb25ffc, le 0, le 0xe1a00000)) == Right [])
         , ("and no six-bit unit", isLeft (checkPanicUnits (place (panic 0x20) (0xb25ffc, le 0, le 0xe1a00000))))
         , ("a seven-bit unit is refused there", isLeft (checkPanicUnits (place (panic 0x40) (0xb25ffc, le 0, le 6))))
-        , ("a panic without a unit is refused", isLeft (checkPanicUnits (image [(0x700004, le 0xef57544e)])))
+        , ("a panic without a unit is named", checkPanicUnits (image [(0x700004, le 0xef57544e)]) == Right [0x700004])
         , ("an update refuses a run past its space", isLeft (witnessUpdate checked held' (replaced 0xb28000 (B.replicate 0x804 1)))) ]
       -- `mov r0, #unit`, `mov r1, #7`, the panic's `svc`.
       panic unit = image [(0x6ffff8, B.concat (map le [0xe3a00000 + unit, 0xe3a01007, 0xef57544e]))]

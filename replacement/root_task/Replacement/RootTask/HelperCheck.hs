@@ -157,13 +157,16 @@ panicUnits boot = go 0
           inBank = address >= runAddress Bank && address < runAddress Bank + runSpace Bank
     svc = B.pack [0x4e, 0x54, 0x57, 0xef]
 
--- | Refuses an image with a panic whose unit its witness would not send whole. A bank that sends six unit bits ends in
--- `page::code::UNIT_BITS`; the banks before it, and the images without one, hold other words there.
-checkPanicUnits :: B.ByteString -> Either String ()
-checkPanicUnits boot = forM_ (panicUnits boot) $ \(at, unit) -> case unit of
-  Nothing -> Left ("the panic at 0x" ++ showHex at " loads no unit")
-  Just value -> unless (value < limit) (Left ("the panic at 0x" ++ showHex at (" has unit 0x" ++ showHex value ", which the image's witness cuts")))
+-- | Refuses an image with a panic whose unit its witness would not send whole, and names the panics whose unit is not at the
+-- `svc`, as in Root's shared halt. A bank that sends six unit bits ends in `page::code::UNIT_BITS`; the banks before it, and
+-- the images without one, hold other words there.
+checkPanicUnits :: B.ByteString -> Either String [Word32]
+checkPanicUnits boot = do
+  forM_ [(at, unit) | (at, Just unit) <- found, unit >= limit] $ \(at, unit) ->
+    Left ("the panic at 0x" ++ showHex at (" has unit 0x" ++ showHex unit ", which the image's witness cuts"))
+  pure [at | (at, Nothing) <- found]
   where
+    found = panicUnits boot
     limit = if wordAt boot 0xb25ffc == 6 then 0x40 else 0x20
 
 -- | A fault the check or the witness must report in the emulator.
