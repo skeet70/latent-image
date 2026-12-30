@@ -26,16 +26,15 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | A clip reaches its time limit | its own limit | ends at 7,198 s (`movie`) | written |
 | The owner changes a setting | saved in internal memory at power-off | written to the card 2 s later, 10 s for dials (`settings_keeper`) | written |
 | The camera starts with another card, without one, or with one another camera wrote | keeps his settings | starts with the settings the stock firmware saved last; the screen says that settings are not kept | written |
-| White balance is set to custom | kept | not kept over power-off, until its measured gains have an entry | written |
 | Core 0 faults, or stops for good | the pins stay as they were, so a shutter motor can stay under current | motors, drive B, curtain outputs, charger, flash trigger and lens supply go to their idle level first, then the lamp (`idle-park`) | image |
 | Core 0 waits 200 ms for a kernel lock | waits on, the motors as they were | sets both shutter motors to their idle level and waits on (`idle-park`) | image |
 | A fault, or Root's panic with interrupts masked, while an output is armed | the pins stay as they were | outputs low, all pads and the power hold released, so the camera switches off without a report. If a supply keeps it on, the lamp names the cause (fault path, which excludes `idle-park`) | image |
 | A switch-off does not end | the camera stays on, dark and without a sign | 2 s after the hold's release, or 15 s after its last part answered, the lamp says so and core 0 parks. A part that never answers gives no sign, as in stock | written; OFF1's image counts the 15 s from the start of the switch-off, and the 2 s only if the hold has read 1 before in that boot |
 | A shutter motor runs longer than its limit in a shot | runs until its own timeout, or forever if that is lost | the camera switches off. The limit is not measured yet (SHOT0) | written |
 | The lens drive does not end within its limit | the lens keeps its supply | the lens loses its supply once, and the camera stays on | written |
-| The camera is to clean its sensor at the switch-off | cleans, and waits for it | Root reports it as done without cleaning, and the switch-off goes on | image |
-| The shutter is pressed all the way, before SHOT0 | takes the photo | no photo request is sent and Task 43 stops: the picture stands still. In the emulator the camera then did not switch off for at least 8 s | image |
-| The photo request differs from the one measured on the body, in a byte that did not vary between shots | sends it | the shot is refused and Root stops (`saclac/peers/shot.rs`) | written, with the measured table |
+| The switch is turned off on the external supply | sleeps, and keeps the power hold | the switch always leads to off | decided |
+| A device does not answer its reset within the limit | waits forever | the device is lost until the next start | decided |
+| The still processor never answers | waits forever | the picture ends without a file, further shots are refused, and the screen asks for a restart | decided |
 | A shutter motor is still commanded to run when the image unit is about to start again | starts it, which clears the command and leaves the pins | waits up to 450 ms from the run's start, then never starts it, and the outputs go off | written |
 | A clip's file time | 22 seconds or more too late, because leap seconds are counted | without leap seconds (`movie`) | written |
 
@@ -74,6 +73,15 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | Message `0x3d00`: answer bytes `+0x3a`, `+0x40`, `+0x48`, and the debug copies of `0x3d00` and `0x3d02` | answer bytes keep what was there; copies are written | answer bytes are 0; copies are not made. No reader was found that runs | written |
 | Repeated parameter sets in a clip | counted into the picture's length | not counted (`movie`) | written |
 | The sound channel, clock or chip does not answer | waits forever | 5 ms each, 150 ms for a missing interrupt (`movie`) | written |
+
+## Only until a later image
+
+| Case | Stock | Ours | Ends with |
+| --- | --- | --- | --- |
+| The camera is to clean its sensor at the switch-off | cleans, and waits for it | Root reports it as done without cleaning, and the switch-off goes on | OFF2 |
+| The shutter is pressed all the way | takes the photo | no photo request is sent and Task 43 stops: the picture stands still. In the emulator the camera then did not switch off for at least 8 s | SHOT0 |
+| The photo request differs from the one measured on the body, in a byte that did not vary between shots | sends it | the shot is refused and Root stops (`saclac/peers/shot.rs`) | the image whose request no longer depends on the measured table |
+| White balance is set to custom | the choice and its gains are kept | both work while the camera is on and are lost at power-off | the gains' entry in the settings area, before 0.1 |
 
 ## Only while images start from the SD card
 
