@@ -3,8 +3,12 @@
 use fujimod_emulator_cpu::{Access, Cpu, Hook, HookRange, Model, Register, Run, arm, memory::Backing};
 use fujimod_emulator_cpu_unicorn::Library;
 use fujimod_xm1::bridge::{read, sha256, write};
+use linked_unit::{fault, Elf, Fault};
 use serde::Serialize;
 use std::{cell::UnsafeCell, collections::{BTreeMap, BTreeSet}, ffi::c_void, path::PathBuf, process::ExitCode, ptr::NonNull};
+
+#[path = "linked_unit.rs"]
+mod linked_unit;
 
 type Result<T, E = String> = std::result::Result<T, E>;
 const USAGE: &str = "time-oracle PARENT_FFBOOT IMAGE4 TIME_ELF SUBMISSION_BIN OUTPUT_JSON";
@@ -61,39 +65,7 @@ const TIME_START: u32 = 0x21;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Role { Stock, Owned }
 
-struct Elf { sections: Vec<(u32, Vec<u8>)>, symbols: BTreeMap<String, u32> }
-impl Elf {
-    fn parse(bytes: &[u8]) -> Result<Self> {
-        let word = |at: usize| bytes.get(at..at + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).ok_or("short ELF");
-        if bytes.get(..6) != Some(b"\x7fELF\x01\x01".as_slice()) { return Err("not a 32-bit little-endian ELF".into()); }
-        let count = u32::from(u16::from_le_bytes(bytes[48..50].try_into().unwrap()));
-        let table = word(32)?;
-        let mut headers = Vec::new();
-        for index in 0..count {
-            let mut header = [0u32; 10];
-            for (field, value) in header.iter_mut().enumerate() { *value = word((table + 40 * index) as usize + 4 * field)?; }
-            headers.push(header);
-        }
-        let body = |header: &[u32; 10]| bytes.get(header[4] as usize..(header[4] + header[5]) as usize).ok_or("section leaves the ELF");
-        let (mut sections, mut symbols) = (Vec::new(), BTreeMap::new());
-        for header in &headers {
-            match header[1] {
-                1 if header[2] & 2 != 0 => sections.push((header[3], body(header)?.to_vec())),
-                2 => {
-                    let names = body(&headers[header[6] as usize])?;
-                    for entry in body(header)?.chunks_exact(16) {
-                        let at = |o: usize| u32::from_le_bytes(entry[o..o + 4].try_into().unwrap());
-                        let name = names[at(0) as usize..].split(|byte| *byte == 0).next().unwrap();
-                        symbols.insert(String::from_utf8_lossy(name).into_owned(), at(4));
-                    }
-                }
-                _ => {}
-            }
-        }
-        Ok(Self { sections, symbols })
-    }
-    fn symbol(&self, name: &str) -> Result<u32> { self.symbols.get(name).copied().ok_or_else(|| format!("missing symbol {name}")) }
-}
+fn symbol(elf: &Elf, name: &str) -> Result<u32> { elf.symbols.get(name).copied().ok_or_else(|| format!("missing symbol {name}")) }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 enum Effect { Slot { offset: u32, arguments: [u32; 3], message: Vec<u32> }, Service { entry: u32, argument: u32, words: Vec<u32> }, Hook { entry: u32, word: u32 }, Callback(u32) }
@@ -310,7 +282,7 @@ impl Guest {
         // The storage cursor start-up sets, at the pool's base.
         words(0x4089ea98, &[0x40a10200])?;
         let actor = Actor { handler: false, task: 9 };
-        let codes = if role == Role::Owned && !tasks { CODE_WORDS.iter().map(|(stock, symbol)| Ok((images.time.symbol(symbol)?, *stock))).collect::<Result<_>>()? } else { Vec::new() };
+        let codes = if role == Role::Owned && !tasks { CODE_WORDS.iter().map(|(stock, name)| Ok((symbol(images.time, name)?, *stock))).collect::<Result<_>>()? } else { Vec::new() };
         let state = Box::new(UnsafeCell::new(State { actor, core_masked: false, lock: 0, entered: 0, since: None, holds: Vec::new(), lowest: u32::MAX,
             effects: Vec::new(), executed: BTreeSet::new(), preempt: Preempt::Never, preempted: false, refuse: None, halted: None, messages: 0, codes, stores: Vec::new(), lines: BTreeSet::new(), failure: None }));
         let mut context = Box::new(Context { cpu: &raw const *cpu, state: &raw const *state });
@@ -395,7 +367,7 @@ impl Suite<'_> {
         self.rows.push(Observed { stops: None, name, measure, seen, counters });
         Ok(())
     }
-    fn entry(&self, stock: u32, symbol: &str) -> Result<u32> { if self.role == Role::Owned { self.images.time.symbol(symbol) } else { Ok(stock) } }
+    fn entry(&self, stock: u32, name: &str) -> Result<u32> { if self.role == Role::Owned { symbol(self.images.time, name) } else { Ok(stock) } }
     fn waiting(&mut self) -> Result<Vec<u32>> {
         if self.role == Role::Owned {
             let at = *self.images.time.symbols.iter().find(|(name, _)| name.contains("6DELAYS")).ok_or("missing delay state")?.1;
@@ -599,21 +571,6 @@ fn compare(stock: &[Observed], owned: &[Observed]) -> Vec<Row> {
     }).collect()
 }
 
-const NOP: u32 = 0xe320f000;
-#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
-enum Fault { BranchInverted, StoreDropped, CallDropped }
-/// The fault an A32 word takes: a conditional branch, a store other than a push, or a call.
-fn fault(word: u32) -> Option<(Fault, u32)> {
-    let (condition, base) = (word >> 28, word >> 16 & 15);
-    if condition == 15 { return None; }
-    let single = word & 0x0c100000 == 0x04000000 && word & 0x02000010 != 0x02000010;
-    let half_or_double = word & 0x0e1000f0 == 0x000000b0 || word & 0x0e1000f0 == 0x000000f0;
-    let multiple = word & 0x0e100000 == 0x08000000;
-    if (single || half_or_double || multiple) && base != 13 { return Some((Fault::StoreDropped, NOP)); }
-    if word & 0x0f000000 == 0x0b000000 || word & 0x0ffffff0 == 0x012fff30 { return Some((Fault::CallDropped, NOP)); }
-    if word & 0x0f000000 == 0x0a000000 && condition != 14 { return Some((Fault::BranchInverted, word ^ 1 << 28)); }
-    None
-}
 fn mutations(suite: &Suite<'_>, images: &Images<'_>, tasks: bool) -> Vec<(Fault, Mutation)> {
     let sections: Vec<(u32, &[u8])> = if tasks { vec![(SUBMISSION.0, images.submission)] } else { images.time.sections.iter().map(|(at, bytes)| (*at, bytes.as_slice())).collect() };
     let executed = unsafe { &(*suite.guest.state.get()).executed };

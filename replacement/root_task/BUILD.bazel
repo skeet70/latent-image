@@ -431,6 +431,7 @@ haskell_library(
         "//host:update-container",
         "//host/firmware:bank-allowlist",
         "//replacement/dcf_numbering:carrier",
+        "//replacement/fixed_image:contract",
         "//replacement/plain_overlay:plain-overlay",
     ],
 )

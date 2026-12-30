@@ -14,6 +14,10 @@ module Replacement.RootTask.InPlace
   , Unit (..)
   , timeServices
   , taskCreation
+  , kernelWrappers
+  , startUp
+  , Stock (..)
+  , startStock
   , unitPlaced
   , unitHeldStock
   , strayBranches
@@ -34,6 +38,8 @@ import FujiAF.UpdateContainer (putWord32)
 import Numeric (showHex)
 import Replacement.DcfNumbering.Carrier (extentEnd, extentStart, inExtents)
 import qualified Replacement.DcfNumbering.Carrier as Numbering
+import Replacement.FixedImage.Layout (imageBase)
+import Replacement.FixedImage.Record (Publication (..), reservationPublications)
 import qualified Replacement.PlainOverlay.Stage as Plain
 import qualified Replacement.PlainOverlay.Unit as Plain
 import Replacement.RootTask.NandGuards (Change (..), jump, wordAt)
@@ -97,6 +103,33 @@ timeServices = Unit
 -- | Task creation and its storage release (`//replacement/task_submission:task-submission-image`).
 taskCreation :: Unit
 taskCreation = Unit {unitCode = [(0x725dd8, 0x72612c)], unitState = [], unitEntries = [0x725dd8, 0x726098]}
+
+-- | The message, handle and delay wrappers (`//replacement/startup_services:wrappers-image`).
+kernelWrappers :: Unit
+kernelWrappers = Unit
+  { unitCode = [(0x65722c, 0x6574b4), (0x723ffc, 0x7240c8), (0x72503c, 0x725214), (0x725318, 0x725424)], unitState = []
+  , unitEntries = [0x65722c, 0x657384, 0x65744c, 0x723ffc, 0x72503c, 0x725318] }
+
+-- | The start-up phases and the kernel install (`//replacement/startup_services:start-image`), with the space the
+-- wrappers leave free.
+startUp :: Unit
+startUp = Unit {unitCode = [wrapperSpace, (0x69cdf8, 0x69cf84), (0x725a04, 0x725b54)], unitState = [], unitEntries = [0x69cdf8]}
+
+wrapperSpace :: (Word32, Word32)
+wrapperSpace = (0x657300, 0x657384)
+
+-- | Image 4 as a unit's parent and its twin hold it.
+data Stock = Stock {parentImage4, twinImage4 :: B.ByteString}
+
+-- | Image 4 under `startUp`: both images' clear ends at the bank, and `kernelWrappers` left traps in the parent.
+-- Refused: a link whose clear ends elsewhere.
+startStock :: E.Elf -> B.ByteString -> Either String Stock
+startStock elf image4 = do
+  unless (E.wordAt elf 0x69cf80 == Just imageBase) (Left "the link's clear does not end at the bank's base")
+  let reserved = applyChanges image4 [Change (at - image4Base) old new | Publication _ at old new <- reservationPublications, at >= 0x69cdf8, at < 0x69cf84]
+      (from, to) = wrapperSpace
+      freed = [Change (at - image4Base) (wordAt image4 (at - image4Base)) bothTrap | at <- [from, from + 4 .. to - 4]]
+  pure (Stock (applyChanges reserved freed) reserved)
 
 -- | The unit's link over its extents, `bothTrap` in each byte the link leaves undefined. Refused: a section outside the
 -- unit's code or state, and state with initial values.
