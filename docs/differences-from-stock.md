@@ -100,6 +100,7 @@ Where owned code behaves differently from stock on purpose. A unit adds its row 
 | A request to the image input block has one field out of range | writes the registers before that field, then refuses with -30 | refuses with -30 and writes nothing (`image_input`) | written |
 | The interrupt of an image input channel cannot be attached | the channel counts as started, so every later start is refused | the start fails with -255 and can be tried again (`image_input`) | written |
 | The USB service command `0xdc0e08` reads a sensor register back | returns the register | returns zeros and -30 (`image_input`) | written |
+| Bits 1 to 31 of `0xfff1035c` when a raw frame's channel is set up | whatever the stack held: `0x662f90` at the channel's start, the channel's handle at a new address | always `0x662f90` (`image_input`). Zero comes later as a change of its own | written |
 | The image input block refuses a request | writes a log line | counts it in its telemetry (`image_input`) | written |
 | The companion chip does not answer a transfer (`0x6a5798`, `0x6a5854`, `0x6a58c4`) | waits forever | after 20 ms the transfer counts as silent and reads 0 (`clock_chip`) | written |
 | A field of the companion chip is written (`0x6a59b8`, 35 fields) | writes it | makes nine writes only: set-up after a lost supply, the start's mark, registers `0x68`, `0xf0` and `0xf4`. The others answer 0 and are not made (`clock_chip`); KD1's guard refuses them too | written |
