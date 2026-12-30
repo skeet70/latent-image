@@ -93,7 +93,7 @@ pureChecks env regions =
       slotsOf row = concat (M.elems (rowLists row))
       validRow row = nub (slotsOf row) == slotsOf row && all (\slot -> slot >= 1 && slot <= 12) (slotsOf row) && maybe True (`elem` slotsOf row) (rowSelected row)
       insertRow = maybe (error "no prepare row") snd (rowWhere layout Prepare (const True))
-      prepareSpec = caseSpec env DomainA (Body 0x43f70 [] [(0x43f70, 4)] [] []) "probe" Prepare insertRow
+      prepareSpec = caseSpec env DomainA (Body 0x43f70 [] [(0x43f70, 4)] [] [] []) "probe" Prepare insertRow
       task = taskAddress layout DomainA 1
       t = layoutTask layout
       reference = kernelObservation [write (task + taskSavedSp t) 1, write (task + taskResumePc t) 2, OrderedBarrier Dmb, write (task + taskState t) 1]
@@ -145,7 +145,7 @@ nativeChecks scope runner temporary env domain table fill image helper = do
       Left problem -> pure [name ++ ": " ++ problem]
       Right built -> do
         let directory = temporary </> domainLabel domain ++ "-" ++ helperName helper
-        run <- runHelper env runner directory domain helper keys (Role "owned" owned True) (Role "owned-repeat" owned True : [Role (controlName control) body True | (control, body) <- built])
+        run <- runHelper env runner directory domain helper keys (Role "owned" owned True StoresOne) (Role "owned-repeat" owned True StoresOne : [Role (controlName control) body True StoresOne | (control, body) <- built])
         removeDirectoryRecursive directory
         let outcomes = M.fromList (runSubjects run)
             results = ControlResult "owned-repeat" MustPass "the owned body against itself" (outcomes M.! "owned-repeat") : [ControlResult (controlName control) (controlExpectation control) (controlNote control) (outcomes M.! controlName control) | (control, _) <- built]

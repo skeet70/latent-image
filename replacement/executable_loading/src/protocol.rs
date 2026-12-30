@@ -89,7 +89,8 @@ impl Request {
         let mut bytes = [0; ENVELOPE_BYTES];
         let words = [1, self.id.word(), self.deadline.instant().count() as u32,
             (self.deadline.instant().count() >> 32) as u32, self.callback.word(), self.argument.0];
-        for (chunk, word) in bytes.chunks_exact_mut(4).zip(words) { chunk.copy_from_slice(&word.to_le_bytes()); }
+        let (chunks, _) = bytes.as_chunks_mut::<4>();
+        for (chunk, word) in chunks.iter_mut().zip(words) { *chunk = word.to_le_bytes(); }
         bytes
     }
     pub fn decode(operation: u16, bytes: &[u8]) -> Result<Self, ProtocolError> {

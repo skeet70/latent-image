@@ -4,6 +4,14 @@
 #[path = "../src/lib.rs"]
 mod fixed_pool;
 
+#[cfg(feature = "k2")]
+#[path = "../../rtos_data_queue/stage/queue_progress.rs"]
+mod queue_progress;
+
+#[cfg(all(feature = "k2", feature = "domain-b"))]
+#[path = "../../rtos_layout/src/executing_core.rs"]
+mod executing_core;
+
 use core::arch::asm;
 use fixed_pool::layout::*;
 use fixed_pool::*;
@@ -91,6 +99,13 @@ impl Machine for Cpu {
         unsafe { xm1_fixed_pool_stock_restore(saved.0) };
     }
 
+    #[cfg(feature = "k2")]
+    #[inline(always)]
+    fn prepare_dispatch(&self, saved: SavedInterrupts) {
+        unsafe { xm1_fixed_pool_stock_restore((saved.0 & 0x40) | 0x80) };
+    }
+
+    #[cfg(not(feature = "k2"))]
     #[inline(always)]
     fn prepare_dispatch(&self, saved: SavedInterrupts) {
         let cpsr: u32;
@@ -103,7 +118,44 @@ impl Machine for Cpu {
     fn dmb(&self) {
         unsafe { asm!("dmb", options(nostack)) };
     }
+
+    #[cfg(feature = "k2")]
+    fn note(&self, event: PoolEvent, id: PoolId) {
+        use xm1_trace_wire::queue_progress as page;
+        let (shift, mask, total) = match event {
+            PoolEvent::Placeholder => (page::PLACEHOLDER_SHIFT, 0xff, page::PLACEHOLDERS),
+            PoolEvent::DivergentRelease => (page::DIVERGENT_RELEASE_SHIFT, 0xff, page::DIVERGENT_RELEASES),
+            PoolEvent::Exhausted => (page::EXHAUSTION_SHIFT, 0xffff, page::EXHAUSTIONS),
+            PoolEvent::DivergentCreate => (page::EXHAUSTION_SHIFT, 0, page::DIVERGENT_CREATES),
+        };
+        let slot = id.slot.get();
+        // Domain A's pool creates run on core 0 alone; domain B's run on both cores under no lock.
+        #[cfg(feature = "domain-b")]
+        if let PoolEvent::DivergentCreate = event {
+            queue_progress::tally_at(xm1_trace_wire::domain_b_progress::POOL_CREATE[executing_core::index()], slot);
+            return;
+        }
+        let _ = queue_progress::count(block(id), page::POOLS + 4 * (slot - 1), shift, mask, total, slot);
+    }
+
+    #[cfg(feature = "pool-refusal-control")]
+    fn control_exhausted(&self, id: PoolId) -> bool {
+        id.domain == Domain::A && id.slot.get() == CONTROL_POOL && queue_progress::control(block(id)) >= CONTROL_TAKES
+    }
 }
+
+#[cfg(feature = "k2")]
+#[inline(always)]
+fn block(id: PoolId) -> queue_progress::Block {
+    queue_progress::Block(id.domain.id().word() - 1)
+}
+
+/// The pool-refusal control's pool: Task 59's channel pool, domain A.
+#[cfg(feature = "pool-refusal-control")]
+const CONTROL_POOL: u32 = 0x3b;
+/// `+0x170` allocations from `CONTROL_POOL` served before every later one is refused as exhausted.
+#[cfg(feature = "pool-refusal-control")]
+const CONTROL_TAKES: u32 = 4;
 
 impl Locks for Cpu {
     #[inline(always)]
@@ -117,6 +169,20 @@ impl Locks for Cpu {
     }
 }
 
+#[cfg(feature = "k2")]
+impl Irq for Cpu {
+    #[inline(always)]
+    fn disable_irq(&self) {
+        unsafe { xm1_fixed_pool_stock_save_irq() };
+    }
+
+    #[inline(always)]
+    fn enable_irq(&self) {
+        unsafe { xm1_fixed_pool_stock_restore_irq(0) };
+    }
+}
+
+#[cfg(not(feature = "k2"))]
 impl Irq for Cpu {
     #[inline(always)]
     fn disable_irq(&self) {
@@ -193,6 +259,7 @@ impl Wake for Cpu {
 
     #[inline(always)]
     fn release(&self, owner: KernelContext, task: Task) -> Selection {
+        if cfg!(feature = "mutant-skip-wake") { return Selection::Unchanged; }
         match unsafe { xm1_fixed_pool_stock_wait_release(owner, task) } {
             0 => Selection::Unchanged,
             _ => Selection::Changed,

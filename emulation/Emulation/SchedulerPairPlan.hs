@@ -13,6 +13,7 @@ import Data.List (nub, sortOn)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import Data.Word (Word32)
+import Emulation.SchedulerLockValue (AcquireSites, acquireSites, fromAcquireSites, noAcquireSites)
 import Emulation.SchedulerPairCatalog
 import Emulation.Sha256 (Sha256, parseSha256Hex, sha256, sha256Hex)
 import Replacement.RtosOwnFirst.Regions (Domain (..), domains, domainLabel)
@@ -217,6 +218,8 @@ data Plan = Plan
   { planRole :: Role, planDat :: String, planEntries :: [Entry], planGuards :: [Guard], planFills :: [Address], planProbes :: [Probe]
   , planArmingEntries :: ArmingEntries, planStops :: [Stop], planDroppedStops :: [DroppedStop]
   , planTransitionExtents :: [TransitionExtent], planDispatchTargets :: [Entry]
+  , -- | K9's acquire call sites in the role's image; none when its loader A keeps stock's acquire.
+    planAcquireSites :: AcquireSites
   } deriving (Eq, Show)
 base :: Domain -> Word32
 base DomainA = 0x40000
@@ -355,7 +358,7 @@ derivePlanWithAggregate aggregate role dat catalogs loaders = do
     (concat [probes' | (_,_,probes',_,_) <- perDomain])
     retainedArmingEntries
     (concat [stops' | (_,_,_,stops',_) <- perDomain])
-    (concat [dropped | (_,_,_,_,dropped) <- perDomain]) transitions targets)
+    (concat [dropped | (_,_,_,_,dropped) <- perDomain]) transitions targets noAcquireSites)
  where
   unAddress (Address address) = address
   stockEntry entry@(Entry domain (DispatchSemantic Select) _) | role==Stock = entry { entryAddress=Address (base domain+0x36ac) }
@@ -416,7 +419,7 @@ planValue plan = object
   , "probes" .= [object ["domain" .= domainLabel d,"address" .= hex a,"kind" .= probeKindName kind,"register" .= registerName register] | Probe d (Address a) kind register <- planProbes plan]
   , "transition_extents" .= planTransitionExtents plan
   , "dispatch_targets" .= [object ["domain" .= domainLabel d,"entry" .= hex a,"semantic" .= semanticValue semantic] | Entry d semantic (Address a) <- planDispatchTargets plan]
-  ] ++ if planRole plan == Stock then [] else
+  ] ++ ["acquire_sites" .= map hex sites | let sites=fromAcquireSites (planAcquireSites plan), not (null sites)] ++ if planRole plan == Stock then [] else
   [ "stops" .= [object ["domain" .= domainLabel d,"address" .= hex a,"kind" .= stopKindName kind] | Stop d (Address a) kind <- planStops plan]
   , "dropped_stops" .= [object ["domain" .= domainLabel d,"name" .= name,"reason" .= reason] | DroppedStop d name reason <- planDroppedStops plan]
   ])
@@ -437,3 +440,4 @@ instance FromJSON Plan where
     transitions<-o .:? "transition_extents" >>= maybe (pure stockTransitions) pure
     targets<-o .:? "dispatch_targets" >>= maybe (pure (fixedDispatchEntries role)) (mapM (withObject "dispatch target" $ \e->Entry <$> (e .: "domain" >>= parseDomain) <*> e .: "semantic" <*> (Address <$> (e .: "entry" >>= parseHex))))
     Plan role <$> o .: "dat_sha256" <*> pure entries <*> pure guards <*> (o .: "fills" >>= mapM (fmap Address . parseHex)) <*> pure probes <*> pure parsedArmings <*> pure stops <*> pure dropped <*> pure transitions <*> pure targets
+      <*> (maybe noAcquireSites acquireSites <$> (o .:? "acquire_sites" >>= traverse (mapM parseHex)))

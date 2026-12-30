@@ -9,7 +9,7 @@ _MODULES = [
     "src/controller.rs",
     "src/mask.rs",
     "//replacement/rtos_exception:src/lib.rs",
-    "//replacement/rtos_layout:src/lib.rs",
+    "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs",
     "//replacement/rtos_reservation:src/lib.rs",
 ]
 
@@ -97,6 +97,71 @@ xm1_rust_staticlib(
         extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
         link_includes = ["//replacement/fixed_image:memory-region"],
         link_script = "irq-bank-probe-%s.ld" % domain,
+    )
+    for domain in ["a", "b"]
+]
+
+# KD4: the entries in each loader's stock extents, counting into `interrupt_progress`.
+_ICB_RUNS = {
+    "slots": ".irq_slots",
+    "mask-irq-fiq": ".irq_mask_irq_fiq",
+    "mask-fiq": ".irq_mask_fiq",
+    "cache": ".irq_cache",
+    "reset": ".irq_reset",
+    "controller": ".irq_controller",
+    "define": ".irq_define",
+    "fill-enable": ".irq_fill_enable",
+    "fill-rest": ".irq_fill_rest",
+}
+
+[
+    xm1_rust_staticlib(
+        name = "icb-%s-rust" % domain,
+        src = "stage/abi.rs",
+        crate_name = "xm1_rtos_irq_bank_%s" % domain,
+        data = ["src/lib.rs", "src/tests.rs", "stage/note.rs"] + _MODULES,
+        rlib_deps = {"xm1_trace_wire": "//replacement/trace/wire:arm"},
+        rustc_flags = [
+            flag
+            for feature in ["domain-" + domain, "stage", "bank", "in-place"]
+            for flag in ["--cfg", "'feature=\"%s\"'" % feature]
+        ],
+    )
+    for domain in ["a", "b"]
+]
+
+[
+    xm1_rust_elf(
+        name = "icb-%s" % domain,
+        rust_staticlib = ":icb-%s-rust" % domain,
+        entry = "xm1_rtos_irq_enter_" + domain,
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
+        link_script = "icb-%s.ld" % domain,
+    )
+    for domain in ["a", "b"]
+]
+
+[
+    xm1_rust_elf(
+        name = "icb-harness-%s" % domain,
+        rust_staticlib = ":icb-%s-rust" % domain,
+        entry = "xm1_rtos_irq_enter_" + domain,
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
+        link_script = "icb-harness-%s.ld" % domain,
+    )
+    for domain in ["a", "b"]
+]
+
+[
+    genrule(
+        name = "icb-%s-runs" % domain,
+        srcs = [":icb-%s.elf" % domain],
+        outs = ["icb-%s-%s.bin" % (domain, run) for run in _ICB_RUNS],
+        cmd = " && ".join([
+            "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j %s $(location :icb-%s.elf) $(location icb-%s-%s.bin)" % (section, domain, domain, run)
+            for run, section in _ICB_RUNS.items()
+        ]),
+        tools = ["@lab_llvm//:bin/llvm-objcopy"],
     )
     for domain in ["a", "b"]
 ]
@@ -251,6 +316,7 @@ haskell_binary(
         ":irq-bank-suite",
         "//emulation:cached-native-batch",
         "//emulation:case-sha256",
+        "//emulation:owned-case",
         "//host:aeson",
         "//host:base",
         "//host:bytestring",

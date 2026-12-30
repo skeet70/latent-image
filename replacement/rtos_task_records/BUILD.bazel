@@ -9,7 +9,7 @@ xm1_rust_rlib(
     crate_name = "xm1_rtos_task_records",
     data = [
         "src/tests.rs",
-        "//replacement/rtos_layout:src/lib.rs",
+        "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs",
         "//replacement/rtos_reservation:src/lib.rs",
     ],
 )
@@ -22,7 +22,7 @@ xm1_rust_rlib(
         data = [
             "src/lib.rs",
             "src/tests.rs",
-            "//replacement/rtos_layout:src/lib.rs",
+            "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs",
             "//replacement/rtos_reservation:src/lib.rs",
         ],
         rustc_flags = ["--cfg", "'feature=\"domain-%s\"'" % domain, "--cfg", "'feature=\"stage\"'"],
@@ -44,12 +44,94 @@ xm1_rust_rlib(
     for domain in ["a", "b"]
 ]
 
+# K7c: each loader's entries as branches into bank bodies with the stock record policy, its controls and mutants.
+_K7C_BUILDS = [
+    ("", "a", []),
+    ("-c1-refusals-control", "a", ["c1-refusals-control"]),
+    ("-publish-stock-control", "a", ["publish-stock-control"]),
+    ("-mutant-keep-state", "a", ["mutant-keep-state"]),
+    ("-mutant-uncounted", "a", ["mutant-uncounted"]),
+    # Domain B, over stock loader B, for the native oracles: the build, and mutants they must refuse.
+    ("", "b", []),
+    ("-mutant-keep-state", "b", ["mutant-keep-state"]),
+    ("-mutant-uncounted", "b", ["mutant-uncounted"]),
+]
+
+_K7C_RUNS = {
+    "a": {
+        "records": ".records",
+        "bank": ".bank",
+    },
+    "b": {
+        "records": ".records",
+        "bank": ".bank",
+    },
+}
+
+[
+    xm1_rust_staticlib(
+        name = "k7c%s-%s-rust" % (variant, domain),
+        src = "stage/k7c.rs",
+        crate_name = "xm1_rtos_task_records_k7c",
+        data = [
+            "src/lib.rs",
+            "src/tests.rs",
+            "//replacement/rtos_layout:src/lib.rs",
+            "//replacement/rtos_layout:src/executing_core.rs",
+            "//replacement/rtos_reservation:src/lib.rs",
+        ],
+        rlib_deps = {
+            "xm1_trace_wire": "//replacement/trace/wire:arm",
+            "xm1_witness_panic": "//replacement/witness:panic",
+        },
+        rustc_flags = [
+            flag
+            for feature in ["domain-" + domain, "stage"] + features
+            for flag in ["--cfg", "'feature=\"%s\"'" % feature]
+        ],
+    )
+    for variant, domain, features in _K7C_BUILDS
+]
+
+[
+    xm1_rust_elf(
+        name = "k7c%s-%s" % (variant, domain),
+        rust_staticlib = ":k7c%s-%s-rust" % (variant, domain),
+        entry = "xm1_k7c_task_create",
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"] +
+                        (["-Wl,--defsym=__control_bank=0xbe8000"] if (variant, domain) == ("-mutant-keep-state", "b") else []),
+        link_script = "k7c-%s.ld" % domain,
+    )
+    for variant, domain, _ in _K7C_BUILDS
+]
+
+[
+    genrule(
+        name = "k7c%s-%s-runs" % (variant, domain),
+        srcs = [":k7c%s-%s.elf" % (variant, domain)],
+        outs = ["k7c%s-%s-%s.bin" % (variant, domain, run) for run in _K7C_RUNS[domain]],
+        cmd = " && ".join([
+            "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j %s $(location :k7c%s-%s.elf) $(location k7c%s-%s-%s.bin)" % (
+                section,
+                variant,
+                domain,
+                variant,
+                domain,
+                run,
+            )
+            for run, section in _K7C_RUNS[domain].items()
+        ]),
+        tools = ["@lab_llvm//:bin/llvm-objcopy"],
+    )
+    for variant, domain, _ in _K7C_BUILDS
+]
+
 genrule(
     name = "task-records-host-tests-build",
     srcs = [
         "src/lib.rs",
         "src/tests.rs",
-        "//replacement/rtos_layout:src/lib.rs",
+        "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs",
         "//replacement/rtos_reservation:src/lib.rs",
     ],
     outs = ["task-records-host-tests-bin"],

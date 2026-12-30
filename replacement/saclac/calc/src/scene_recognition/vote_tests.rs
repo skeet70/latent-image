@@ -47,8 +47,8 @@ fn live_view_publishes_the_majority_of_its_queries_and_calls_back_on_a_change() 
 fn live_view_settles_on_its_recording_and_holds_until_released() {
     let mut scenery = landscape_scenery();
     let mut state = reset(&mut scenery);
-    state.request_classification(&mut ClassificationPeer::default(), CLASSIFICATION_FRAME, [3, 2], 1, CLASSIFICATION_COMPLETE).unwrap();
-    state.choose_group_hint(&mut scenery, Scene(18));
+    SceneRecognition::request_classification(&mut ClassificationPeer::default(), &mut scenery, CLASSIFICATION_FRAME, [3, 2], 1, CLASSIFICATION_COMPLETE).unwrap();
+    SceneRecognition::choose_group_hint(&mut scenery, Scene(18));
     property(&mut scenery, 0x75b0, 1);
     property(&mut scenery, 0x75b1, 2);
     assert_eq!(state.vote(&mut scenery, handle(), Mode::Live), Recognition::AUTO);

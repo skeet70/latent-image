@@ -1,5 +1,5 @@
 module Replacement.Image5Load.Admission
-  ( AdmissionError (..), ProducerProof, deriveProducerProof
+  ( AdmissionError (..), ProducerProof, deriveProducerProof, deriveResidentProducerProof
   , scratchLow, refusalPc, executionPcs, callSites, returnPcs
   , Service (..), serviceAddress
   , carrierBytes, retainedTargets, fillCallback, feedCallback, fillFlag, finalLr
@@ -59,6 +59,8 @@ data Machine = Machine
   , low :: Int, steps :: Int, fetched :: S.Set Word32, calls :: S.Set (Word32,Word32)
   }
 data Path = Path Int Word32 (S.Set Word32) (S.Set (Word32,Word32)) Bool
+
+data PreloadedPolicy = ReadStaging | ResidentOnSd deriving (Eq)
 
 -- Conditional finite host admission, not natural qualification or a universal kernel ABI proof.
 -- Premises: a tagged nonaliasing segment record, a fill flag written only by the producer and the retained
@@ -150,8 +152,8 @@ flagValue (FlagReads values) index = case drop index values of
   [] -> 1
 
 -- The oracle is the ordered stock source contract, independent of instruction selection.
-sourceEffects :: Scenario -> [Effect]
-sourceEffects scenario = Retained SegmentLookup [constant 5] : if nullSegment scenario then [] else body
+sourceEffects :: PreloadedPolicy -> Scenario -> [Effect]
+sourceEffects preloaded scenario = Retained SegmentLookup [constant 5] : if nullSegment scenario then [] else body
   where
     first = ReadOrdinal 0
     second = ReadOrdinal 1
@@ -173,6 +175,7 @@ sourceEffects scenario = Retained SegmentLookup [constant 5] : if nullSegment sc
     lengthOrdinal = if aligned base0 then second else first
     storage feed = Retained StorageRead [block,count,constant stagingBuffer,constant feed,constant 1]
     load
+      | preloaded == ResidentOnSd = []
       | modeWord scenario == 0 =
           [ marker LoadStart,FieldRead Destination first
           , Retained DecoderInit [field Destination first (destinationWord scenario),constant stagingBuffer]
@@ -187,21 +190,21 @@ sourceEffects scenario = Retained SegmentLookup [constant 5] : if nullSegment sc
               [ field BssBase second (temporal (bssBase scenario) second),constant 0
               , field BssLength lengthOrdinal (temporal (bssLength scenario) lengthOrdinal) ]
           , Retained Cache [constant 0,constant 0] ]
-    body = [FieldRead FlashOffset first,FieldRead FlashLength first,marker MainStart] ++ policy
-      ++ [Retained ModeGetter []] ++ load ++ completion ++ [marker MainEnd]
+    mediaFields = [fieldRead | preloaded == ReadStaging, fieldRead <- [FieldRead FlashOffset first,FieldRead FlashLength first]]
+    body = mediaFields ++ [marker MainStart] ++ policy ++ [Retained ModeGetter []] ++ load ++ completion ++ [marker MainEnd]
 
 -- Finite discrimination over both modes, both BSS policies, alignment and fill-result cases, flag wait
 -- lengths, rounding/wrapping lengths and storage statuses. Nonzero modes and results are representatives.
 corpus :: [Scenario]
 corpus = [base,base {nullSegment = True},base {modeWord = 1}]
   ++ [ base {modeWord = mode,bssBase = bases,bssLength = lengths,fillResult = result,flagReads = FlagReads waits}
-     | mode <- [0,1,0x80000000,maxBound]
+     | mode <- [0,1,2,0x80000000,maxBound]
      , (bases,lengths) <- bss
      , result <- [0,1,2,0xffffffff,0x80000000]
      , waits <- [[1],[0,0,1],[0,0,0,0,0,0x80000000],[0xffffffff]] ]
   ++ [ base {modeWord = mode,flashOffset = offset,flashLength = len,destinationWord = dest,readStatus = status
             ,fillResult = result,ignoredResults = ignored}
-     | mode <- [0,7]
+     | mode <- [0,1,7]
      , (offset,len,dest) <- [ (0x2c0000,0x2e0000,0xbf1a00),(0x12345678,0x40001,0x81234560),(0xfffeffff,0,0x10203040)
                             , (0x1ffff,0x1ffff,0),(0x20000,0x20000,4),(0x20001,0x20001,8),(0,0xfffe0001,0xc)
                             , (0,0xffffffff,0x10) ]
@@ -351,8 +354,12 @@ fieldAt displacement = case displacement of
   24 -> Just FlashLength
   _ -> Nothing
 
-deriveProducerProof :: B.ByteString -> Either AdmissionError ProducerProof
-deriveProducerProof bytes = do
+deriveProducerProof, deriveResidentProducerProof :: B.ByteString -> Either AdmissionError ProducerProof
+deriveProducerProof = deriveWith ReadStaging
+deriveResidentProducerProof = deriveWith ResidentOnSd
+
+deriveWith :: PreloadedPolicy -> B.ByteString -> Either AdmissionError ProducerProof
+deriveWith preloaded bytes = do
   require (not (B.null bytes) && B.length bytes <= carrierBytes && B.length bytes `mod` 4 == 0) InvalidCarrier
   paths <- mapM run corpus
   let bottoms = [bottom | Path bottom _ _ _ _ <- paths]
@@ -366,14 +373,21 @@ deriveProducerProof bytes = do
     inside pc = pc >= origin && toInteger pc+4 <= toInteger origin+toInteger (B.length bytes) && pc .&. 3 == 0
     run scenario = walk scenario origin (Machine
       (M.fromList ([(A.Reg n,Incoming (A.Reg n)) | n <- [0..12]] ++ [(A.sp,Stack 0),(A.lr,ReturnAddress)]))
-      M.empty (Flags Nothing Nothing Nothing Nothing) (sourceEffects scenario) M.empty 0 0 0 0 S.empty S.empty)
+      M.empty (Flags Nothing Nothing Nothing Nothing) (sourceEffects preloaded scenario) M.empty 0 0 0 0 S.empty S.empty)
     finish scenario spins pc machine = do
       require (null (remaining machine)) OrderedEffectsDiffer
       require (spins == nullSegment scenario) OutcomeDiffer
       unless spins $ do
         require (get machine A.sp == Stack 0) ReturnStackDiffers
         require (all (\n -> get machine (A.Reg n) == Incoming (A.Reg n)) [4..11]) PreservedRegisterDiffers
-        require (get machine (A.Reg 0) == sourced ReadStatusSource (readStatus scenario)) ReturnStatusDiffer
+        let result = get machine (A.Reg 0)
+            admissible = case preloaded of
+              ReadStaging -> result == sourced ReadStatusSource (readStatus scenario)
+              ResidentOnSd -> case result of
+                Number status sources -> status == (if modeWord scenario == 1 then 0 else 0xffffff01)
+                  && sources `S.isSubsetOf` S.singleton ModeSource
+                _ -> False
+        require admissible ReturnStatusDiffer
         require (get machine A.lr == constant finalLr) ReturnLrDiffers
       pure (Path (low machine) pc (fetched machine) (calls machine) spins)
     load scenario machine address = case address of

@@ -67,6 +67,10 @@
 //! A kernel case may declare up to sixteen private stacks; its `ldr pc, [Rn, #imm]`
 //! then also resumes the context holding SP, which may be the active one.
 //!
+//! A plain data region of a kernel case may declare a timer: its first word counts up by a fixed step at each guest
+//! read and reloads, and the stores of another bus master are applied at declared wraps. Those stores appear in no
+//! log.
+//!
 //! # Cache admission prerequisite
 //!
 //! A kernel case that declares cache registers is served, by conditional CP15 words
@@ -183,6 +187,7 @@ impl MemoryEnvelope {
 }
 const MAX_FUNCTIONS: u32 = 512;
 const MAX_STUBS: u32 = 32;
+const MAX_TIMER_STORES: u32 = 16;
 const MAX_INSTRUCTIONS: u32 = 4_000_000;
 const MAX_WALL_MS: u32 = 10_000;
 /// Engine limit on recorded stub events, separate from the 128 expected events.
@@ -492,7 +497,43 @@ struct Region {
     views: Views,
     /// The case's region id, carried only by an access-coverage wire.
     id: Option<Box<str>>,
+    timer: Option<Timer>,
     initial: Box<[u8]>,
+}
+
+/// A region whose first word counts up: each guest read of it returns the previous value plus `step`, less `reload` at
+/// or past it. The `stores` are the writes another bus master makes, each applied at the read that wraps the count for
+/// the `wraps`-th time.
+#[derive(Debug)]
+struct Timer {
+    step: u32,
+    reload: u32,
+    stores: Box<[TimerStore]>,
+}
+
+#[derive(Debug)]
+struct TimerStore {
+    wraps: u32,
+    address: Address,
+    value: u32,
+}
+
+impl Timer {
+    /// `STEP RELOAD COUNT` in decimal, then `WRAPS ADDRESS VALUE` per store.
+    fn parse(tokens: &mut Tokens<'_>) -> Result<Self, WireError> {
+        let step = tokens.count(u32::MAX / 2)?;
+        let reload = tokens.count(u32::MAX / 2)?;
+        if step == 0 || step >= reload {
+            return Err(WireError("a timer's step must be nonzero and below its reload"));
+        }
+        let count = tokens.count(MAX_TIMER_STORES)?;
+        let mut stores = Vec::with_capacity(count as usize);
+        for _ in 0..count {
+            let wraps = tokens.count(MAX_INSTRUCTIONS)?;
+            stores.push(TimerStore { wraps, address: Address(tokens.word()?), value: tokens.word()? });
+        }
+        Ok(Self { step, reload, stores: stores.into() })
+    }
 }
 
 impl Region {
@@ -1330,7 +1371,22 @@ fn parse_case(
         {
             return Err(WireError("an uncached alias needs a non-device, page-aligned region below 0x40000000"));
         }
-        let region = Region { span, permission, views, id, initial: Box::default() };
+        let timer = if tokens.peek() == Some(b"t") {
+            tokens.next()?;
+            Some(Timer::parse(&mut tokens)?)
+        } else {
+            None
+        };
+        if timer.is_some()
+            && (profile.kernel().is_none()
+                || !matches!(permission, Permission::Read | Permission::ReadWrite)
+                || views != Views::Plain
+                || base % 4 != 0
+                || bytes % 4 != 0)
+        {
+            return Err(WireError("a timer is a plain, word-aligned r or rw region of a kernel case"));
+        }
+        let region = Region { span, permission, views, id, timer, initial: Box::default() };
         let executable_end = region.alias().unwrap_or(span).end();
         if permission == Permission::ReadExecute && executable_end > EXECUTABLE_END {
             return Err(WireError("executable region must end by 0x7ffffffc"));
@@ -1489,6 +1545,11 @@ fn validate(case: &Case) -> Result<(), WireError> {
         }
         if case.stubs[..index].iter().any(|prior| prior.address == stub.address) {
             return Err(WireError("stub address is declared twice"));
+        }
+    }
+    for store in case.regions.iter().filter_map(|region| region.timer.as_ref()).flat_map(|timer| timer.stores.iter()) {
+        if !case.admits(u64::from(store.address.0), 4, Need::Write) {
+            return Err(WireError("a timer store needs an aligned writable word"));
         }
     }
     if let Some(stop) = case.profile.kernel().and_then(|kernel| kernel.stop)
@@ -2585,6 +2646,8 @@ struct State {
     vfp_touched: bool,
     captures: Vec<Capture>,
     snapshots: Vec<StubSnapshot>,
+    /// How often each region's timer has wrapped.
+    timer_wraps: Vec<u32>,
 }
 
 impl State {
@@ -2627,6 +2690,7 @@ impl State {
                 csselr: case.cache().map(|cache| cache.csselr),
             },
             vfp_touched: false,
+            timer_wraps: vec![0; case.regions.len()],
         }
     }
 
@@ -3176,6 +3240,9 @@ impl State {
                 return refuse(cpu);
             }
         }
+        if need == Need::Read {
+            self.advance_timer(cpu, case, address)?;
+        }
         if self.entered == 0 {
             return Ok(());
         }
@@ -3188,6 +3255,29 @@ impl State {
             (kind, u64::from_le_bytes(bytes))
         };
         self.record_access(kind, address as u32, size, observed);
+        Ok(())
+    }
+
+    /// Steps the timer whose count word is at `address`, before the read that asked for it completes.
+    fn advance_timer(&mut self, cpu: &dyn Cpu, case: &Case, address: u64) -> Result<(), Step> {
+        let Some((index, timer)) = case
+            .regions
+            .iter()
+            .enumerate()
+            .filter(|(_, region)| u64::from(region.span.base) == address)
+            .find_map(|(index, region)| Some((index, region.timer.as_ref()?)))
+        else {
+            return Ok(());
+        };
+        let mut count = (read_word(cpu, address)? % timer.reload) + timer.step;
+        if count >= timer.reload {
+            count -= timer.reload;
+            self.timer_wraps[index] += 1;
+            for store in timer.stores.iter().filter(|store| store.wraps == self.timer_wraps[index]) {
+                cpu.write_memory(u64::from(store.address.0), &store.value.to_le_bytes())?;
+            }
+        }
+        cpu.write_memory(address, &count.to_le_bytes())?;
         Ok(())
     }
 

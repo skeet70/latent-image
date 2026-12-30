@@ -22,6 +22,10 @@ pub trait Poster {
     /// What 0x723cb8 returns in this context.
     fn running_task(&self) -> Option<NonZeroU8>;
     fn post(&self, queue: MessageQueue, header: Header, payload: &[u8]) -> Result<(), PostError>;
+    fn header(&self, operation: PeerOperation) -> Header {
+        let route = peers::route(operation);
+        Header { operation: peers::operation_code(operation), sender: route.sender.byte(self.running_task()), destination: route.queue.number() }
+    }
 }
 
 impl<B: Backend> Poster for TaskContext<'_, B> {
@@ -78,6 +82,9 @@ impl LensAccess for EmulatorOnly {
 pub enum PeerError {
     /// Not posted: the policy refuses the request's lens effect.
     LensSafetyContract(LensEffect),
+    /// Not posted: the separate Root image takes no picture (`xm1_saclac_interface::still_sequence`).
+    #[cfg(xm1_root_placed)]
+    StillSequence,
     /// The kernel refused the post and reported it as 0x72503c does.
     Refused(PostError),
 }
@@ -91,18 +98,15 @@ impl<'c, P: Poster, L: LensAccess> PeerPorts<'c, P, L> {
     pub fn new(poster: &'c P, lens: L) -> Self { Self { poster, lens } }
 
     fn post(&self, operation: PeerOperation, parameters: Parameters<'_>) -> Result<(), PeerError> {
+        #[cfg(xm1_root_placed)]
+        if xm1_saclac_interface::still_sequence(operation) { return Err(PeerError::StillSequence); }
         let effect = lens_effect(operation);
         if !self.lens.admits(effect) {
             #[cfg(xm1_c1)]
             c1::refused(self.poster.running_task(), operation, effect);
             return Err(PeerError::LensSafetyContract(effect));
         }
-        let route = peers::route(operation);
-        let header = Header {
-            operation: peers::operation_code(operation),
-            sender: route.sender.byte(self.poster.running_task()),
-            destination: route.queue.number(),
-        };
+        let header = self.poster.header(operation);
         #[cfg(xm1_c1)]
         return c1::posted(self.poster.running_task(), header, self.poster.post(kernel_queue(operation), header, parameters.bytes())).map_err(PeerError::Refused);
         self.poster.post(kernel_queue(operation), header, parameters.bytes()).map_err(PeerError::Refused)
@@ -182,12 +186,10 @@ port!(ImageProcessor, ImageProcessorRequest);
 #[cfg(any(test, xm1_c1))]
 mod lensless {
     use xm1_saclac_interface::LensEffect;
+    use xm1_saclac_shared::lens_entries::{self, LensPresence, LENS_ATTACHED_WORD, LENS_DETECT_FLAG};
     use xm1_saclac_shared::stock::Machine;
 
     use super::{sealed, LensAccess};
-
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-    pub enum LensPresence { Absent, Present, Unknown }
 
     pub trait LensPresenceSource {
         /// One sample, taken when a lens-reaching post is admitted. Absent requires an established
@@ -196,12 +198,6 @@ mod lensless {
         /// run condition (no lens mounted, body cap on).
         fn presence(&self) -> LensPresence;
     }
-
-    /// Stock's S1-gate lens words, `0x00944580 + 0xbf54` and `+ 0xbf88` (literal `0x00d2529c`, test
-    /// at `0x00d25158..0x00d2517c`). The stock application images write them only through
-    /// `0x00634b1c` and `0x00634ed8`, with 0 or 1; the gate treats either word nonzero as a lens.
-    /// Read, never written.
-    pub const LENS_WORDS: [u32; 2] = [0x0095_04d4, 0x0095_0508];
 
     /// Lens presence from [`LENS_WORDS`] through the machine's reads: Absent only when both read 0,
     /// Present when both hold a value stock writes and one is 1, otherwise Unknown. Zero-sized over
@@ -213,23 +209,7 @@ mod lensless {
         fn presence(&self) -> LensPresence { s1_gate(&self.0) }
     }
 
-    fn s1_gate(machine: &impl Machine) -> LensPresence {
-        match LENS_WORDS.map(|address| machine.read_u32(address)) {
-            [0, 0] => LensPresence::Absent,
-            [0 | 1, 0 | 1] => LensPresence::Present,
-            _ => LensPresence::Unknown,
-        }
-    }
-
-    /// The UI's lens-detect flag: bit `0x38` of stock's flag bitmap at `0x00944580 + 4 * 0x2cce`,
-    /// set by notification `0x38` and cleared by `0xb8` (`0x006329c4`/`0x00632a00`, bit index from
-    /// the range table at `0x007748dc`).
-    pub const LENS_DETECT_FLAG: (u32, u32) = (0x0094_f8bc, 1 << 24);
-
-    /// The lens driver's attach word, `0x0095e1d0 + 4`. In the application images only the retained
-    /// lens driver stores it (`0x006c1f00`, `0x006c2460`, `0x006c2868`, `0x006c28c0`, `0x006c2968`,
-    /// `0x006c6288`, `0x006c629c`), with 0 or 1.
-    pub const LENS_ATTACHED_WORD: u32 = 0x0095_e1d4;
+    fn s1_gate(machine: &impl Machine) -> LensPresence { lens_entries::s1_gate(machine) }
 
     /// [`StockLensWords`] that also requires stock's own detect state: Absent only when both S1-gate
     /// words, the detect flag and the attach word all read 0; Present when every word holds a value
@@ -277,7 +257,6 @@ mod lensless {
 }
 
 #[cfg(any(test, xm1_c1))]
-pub use lensless::{
-    C1LensSource, LensPresence, LensPresenceSource, LenslessAccess, StockLensDetect, StockLensWords, LENS_ATTACHED_WORD,
-    LENS_DETECT_FLAG, LENS_WORDS,
-};
+pub use lensless::{C1LensSource, LensPresenceSource, LenslessAccess, StockLensDetect, StockLensWords};
+#[cfg(any(test, xm1_c1))]
+pub use xm1_saclac_shared::lens_entries::{LensPresence, LENS_ATTACHED_WORD, LENS_DETECT_FLAG, LENS_WORDS};

@@ -30,7 +30,7 @@ const _: () = {
     }
 
     check_cell::<Shot>(9540);
-    check_cell::<Services<Guest, StockMemory, Stock, Peer>>(2828);
+    check_cell::<Services<Guest, StockMemory, Stock, Peer>>(2812);
     check_cell::<xm1_saclac_calc::exposure::context::ExposureContext>(6572);
     check_cell::<crate::measurement_runtime::MeasurementRuntime<'static, Guest, StockMemory, Stock, Peer, Isp, StockTables, ShotMemory, External>>(10888);
 };
@@ -89,7 +89,7 @@ fn initialize_shot_callbacks(slot: &mut MaybeUninit<shot_services::Callbacks<'st
         place_fields!(slot;
             calculation = word!(cb::xm1_saclac_root_calculated),
             statistics = word!(cb::xm1_saclac_root_exposure_statistics),
-            capture_selection_hook = word!(xm1_power_lifecycle::record_task43_selection_publish::xm1_power_record_helper_10029a8));
+            capture_selection_hook = StockCallbackWord(xm1_power_lifecycle::record_task43_selection_publish::selection_hook()));
         let calculations = place_field!(slot, capture_calculations);
         place_fields!(calculations;
             first = word!(cb::xm1_saclac_root_capture_first),

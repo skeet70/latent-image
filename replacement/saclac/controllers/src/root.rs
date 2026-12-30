@@ -31,6 +31,8 @@ pub enum Utility {
 
 pub trait Port: lifecycle::Effects {
     fn startup(&mut self) -> Startup;
+    /// The start has used `startup`; the next one is `Normal` until the power driver says otherwise.
+    fn startup_used(&mut self);
     fn initialize_contexts(&mut self);
     fn context(&mut self, context: Context, allocation: Allocation, trigger: Input<'_>) -> RecordHandle;
     fn release(&mut self, context: Context, generation: Generation);
@@ -117,6 +119,7 @@ impl Root {
                     if resume_live && port.child(Branch::Live, Input::Control(Control::ResumeLive), record) != Outcome::Complete {
                         return Self::fault(port);
                     }
+                    port.startup_used();
                     port.emit(lifecycle::Request::ReplyStarted);
                     port.release(Context::Lens, Generation::Current);
                     port.release(Context::Lens, Generation::Previous);

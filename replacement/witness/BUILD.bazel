@@ -1,0 +1,318 @@
+load("@rules_haskell//haskell:defs.bzl", "haskell_binary", "haskell_library", "haskell_test")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_host_rlib", "xm1_rust_host_test", "xm1_rust_rlib", "xm1_rust_staticlib")
+
+package(default_visibility = ["//visibility:public"])
+
+_SOURCES = glob(["src/**/*.rs"], exclude = ["src/lib.rs"])
+
+# The shared owned panic, for every owned unit's `#[panic_handler]`.
+xm1_rust_rlib(
+    name = "panic",
+    src = "panic/lib.rs",
+    crate_name = "xm1_witness_panic",
+    out = "panic/libxm1_witness_panic.rlib",
+)
+
+# (name, link script). No image drives the lamp from core 1 (`--cfg xm1_witness_core1_lamp`).
+_IMAGES = [
+    ("witness-k", "witness-k.ld"),
+    ("witness-k-debug", "witness-k.ld"),
+    ("witness-k-stream", "witness-k.ld"),
+    ("witness-spin", "witness-spin.ld"),
+    # KD4c: with the wait the owned interrupt vector calls.
+    ("witness-spin-vectors", "witness-spin.ld"),
+    ("witness-check", "witness-check.ld"),
+    ("witness-core1", "witness-core1.ld"),
+]
+
+[
+    xm1_rust_staticlib(
+        name = name + "-rust",
+        src = "src/lib.rs",
+        crate_name = "xm1_witness",
+        data = _SOURCES,
+        rlib_deps = {
+            "xm1_trace_wire": "//replacement/trace/wire:arm",
+            "xm1_witness_panic": ":panic",
+        },
+        rustc_flags = (["--cfg", "xm1_witness_debug"] if name.endswith("-debug") else []) +
+                      (["--cfg", "xm1_witness_stream"] if name.endswith("-stream") else []) +
+                      (["--cfg", "xm1_witness_spin"] if script == "witness-spin.ld" else []) +
+                      (["--cfg", "xm1_witness_vectors"] if name.endswith("-vectors") else []) +
+                      (["--cfg", "xm1_witness_core1"] if name.endswith("-core1") else []) +
+                      (["--cfg", "xm1_witness_check"] if name.endswith("-check") else []) +
+                      ["-C", "lto=fat", "-C", "llvm-args=-min-jump-table-entries=1000"],
+    )
+    for name, script in _IMAGES
+]
+
+[
+    xm1_rust_elf(
+        name = name,
+        rust_staticlib = ":%s-rust" % name,
+        link_script = script,
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
+    )
+    for name, script in _IMAGES
+]
+
+# The K images' two runs: code in the first bank, word tables in the second.
+[
+    genrule(
+        name = name + "-runs",
+        srcs = [":%s.elf" % name],
+        outs = ["%s-%s.bin" % (name, run) for run in ["bank", "tables"]],
+        cmd = " && ".join([
+            "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j .%s $(location :%s.elf) $(location %s-%s.bin)" % (run, name, name, run)
+            for run in ["bank", "tables"]
+        ]),
+        tools = ["@lab_llvm//:bin/llvm-objcopy"],
+    )
+    for name, script in _IMAGES
+    if script == "witness-k.ld"
+]
+
+# Core 1's witness: its bank and each word that leads there (witness-core1.ld).
+_CORE1_RUNS = ["bank", "watch-hook", "gate-arm", "tick-arm", "vector-core0", "vector", "vector-claim", "dispatcher", "acquire"]
+
+genrule(
+    name = "witness-core1-runs",
+    srcs = [":witness-core1.elf"],
+    outs = ["witness-core1-%s.bin" % run for run in _CORE1_RUNS],
+    cmd = " && ".join([
+        "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j .%s $(location :witness-core1.elf) $(location witness-core1-%s.bin)" % (run.replace("-", "_"), run)
+        for run in _CORE1_RUNS
+    ]),
+    tools = ["@lab_llvm//:bin/llvm-objcopy"],
+)
+
+# The bounded waits' code runs, each installed at its section's address (witness-spin.ld).
+_SPIN_RUNS = {
+    "bank": ".bank",
+    "critical": ".critical",
+    "gate": ".gate",
+    "step-gate": ".step_gate",
+    "step-hook": ".step_hook",
+    "vector": ".vector",
+    "vector-claim": ".vector_claim",
+    "vector-core0": ".vector_core0",
+}
+
+[
+    genrule(
+        name = name + "-runs",
+        srcs = [":%s.elf" % name],
+        outs = ["%s-%s.bin" % (name, run) for run in _SPIN_RUNS],
+        cmd = " && ".join([
+            "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j %s $(location :%s.elf) $(location %s-%s.bin)" % (section, name, name, run)
+            for run, section in _SPIN_RUNS.items()
+        ]),
+        tools = ["@lab_llvm//:bin/llvm-objcopy"],
+    )
+    for name in ["witness-spin", "witness-spin-vectors"]
+]
+
+# The Thumb probe takes nothing from the archive, which `xm1_rust_elf` requires.
+xm1_rust_elf(
+    name = "thumb-probe",
+    rust_staticlib = ":witness-check-rust",
+    asm_srcs = ["thumb-probe.S"],
+    link_script = "thumb-probe.ld",
+    extra_ldflags = ["-Wl,--orphan-handling=error"],
+)
+
+# The idle-level stores before core 0 parks (idle-park.ld), which take nothing from the archive either.
+xm1_rust_elf(
+    name = "idle-park",
+    rust_staticlib = ":witness-check-rust",
+    asm_srcs = ["idle-park.S"],
+    link_script = "idle-park.ld",
+    extra_ldflags = ["-Wl,--orphan-handling=error"],
+)
+
+# The K form with the runtime-helper check, each run installed at its section's address (witness-check.ld, thumb-probe.ld).
+_CHECK_RUNS = {
+    "bank": ".bank",
+    "check": ".check",
+    "core1": ".check_core1",
+    "core1-rows": ".check_core1_rows",
+    "idle-hook": ".idle_hook",
+    "media-hook": ".media_hook",
+    "tables": ".tables",
+}
+
+genrule(
+    name = "witness-check-runs",
+    srcs = [":witness-check.elf", ":thumb-probe.elf"],
+    outs = ["witness-check-%s.bin" % run for run in _CHECK_RUNS] + ["witness-check-probe.bin"],
+    cmd = " && ".join([
+        "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j %s $(location :witness-check.elf) $(location witness-check-%s.bin)" % (section, run)
+        for run, section in _CHECK_RUNS.items()
+    ] + ["$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j .probe $(location :thumb-probe.elf) $(location witness-check-probe.bin)"]),
+    tools = ["@lab_llvm//:bin/llvm-objcopy"],
+)
+
+xm1_rust_host_test(
+    name = "host-tests",
+    src = "src/lib.rs",
+    crate_name = "xm1_witness",
+    data = _SOURCES,
+    rlib_deps = {"xm1_trace_wire": "//replacement/trace/wire:host"},
+    rustc_flags = ["-O"],
+)
+
+xm1_rust_host_rlib(
+    name = "host",
+    src = "src/lib.rs",
+    crate_name = "xm1_witness",
+    data = _SOURCES,
+    rlib_deps = {"xm1_trace_wire": "//replacement/trace/wire:host"},
+    rustc_flags = ["--cfg", "xm1_witness_host", "-O"],
+)
+
+genrule(
+    name = "witness-scenarios",
+    srcs = ["scenarios_main.rs", ":host", "//replacement/trace/wire:host"],
+    outs = ["witness-scenarios.bin"],
+    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 -O --crate-name=witness_scenarios " +
+          "--extern=xm1_witness=$(location :host) -Ldependency=$$(dirname $(location :host)) " +
+          "-Ldependency=$$(dirname $(location //replacement/trace/wire:host)) $(location scenarios_main.rs) -o $@",
+    executable = True,
+    tools = ["@lab_xm1_rust//:bin/rustc"],
+)
+
+haskell_library(
+    name = "lock-holder",
+    srcs = ["Replacement/Witness/LockHolder.hs", "Replacement/Witness/StartStatus.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = ["//host:base"],
+)
+
+haskell_library(
+    name = "held-loops",
+    srcs = ["Replacement/Witness/HeldLoops.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = ["//host:base"],
+)
+
+haskell_library(
+    name = "helper-check",
+    srcs = ["Replacement/Witness/HelperCheck.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = ["//host:base"],
+)
+
+haskell_library(
+    name = "decode",
+    srcs = ["Replacement/Witness/Decode.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":lock-holder", "//host:base"],
+)
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = glob(["shims.json", "**/*.ld"]) + ["BUILD.bazel"],
+    visibility = ["//replacement/shim_check:__pkg__"],
+)
+
+# The camera model, the scenario loader and store-log reader, and frame checks against the encoder.
+haskell_library(
+    name = "qualify",
+    srcs = ["Replacement/Witness/Camera.hs", "Replacement/Witness/Scenario.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":decode", "//host:aeson", "//host:base", "//host:bytestring", "//host:filepath"],
+)
+
+haskell_binary(
+    name = "witness-decode",
+    srcs = ["DecodeMain.hs"],
+    main_file = "DecodeMain.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":decode", ":held-loops", ":helper-check", ":qualify", "//host:base"],
+)
+
+haskell_test(
+    name = "witness-decode-tests",
+    srcs = ["DecodeTests.hs"],
+    main_file = "DecodeTests.hs",
+    args = ["$(rootpath :witness-scenarios)"],
+    data = [":witness-scenarios"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":decode", ":helper-check", ":qualify", "//host:base", "//host:directory", "//host:filepath", "//host:process"],
+)
+
+# witness-rate-table SCENARIOS WORK RESULT; SCENARIOS is `:witness-scenarios`.
+haskell_binary(
+    name = "witness-rate-table",
+    srcs = ["RateTable.hs"],
+    main_file = "RateTable.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2", "-rtsopts"],
+    deps = [":decode", ":qualify", "//host:base", "//host:directory", "//host:filepath", "//host:process"],
+)
+
+# witness-spin-oracle RUNNER LOADER_A IMAGE_4 K9_LOCK_RUN SPIN_PREFIX WORK RESULT: the bounded waits at each site over the
+# stock bytes, with the lock freed at declared wraps of the tick timer.
+haskell_binary(
+    name = "witness-spin-oracle",
+    srcs = ["SpinMain.hs"],
+    main_file = "SpinMain.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":decode",
+        "//emulation:native-observation",
+        "//emulation:owned-case",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host:directory",
+        "//host:filepath",
+        "//host:json",
+    ],
+)
+
+haskell_binary(
+    name = "witness-core1-oracle",
+    srcs = ["Core1Main.hs"],
+    main_file = "Core1Main.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":decode",
+        "//emulation:native-observation",
+        "//emulation:owned-case",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host:directory",
+        "//host:filepath",
+        "//host:json",
+    ],
+)
+
+# witness-check-oracle RUNNER LOADER_A LOADER_B IMAGE_4 HELPER_DIR CHECK_PREFIX CHECK_SYMBOLS WORK RESULT: the runtime-helper
+# check on each core over stock's helpers, the owned ones and each seeded mutant.
+haskell_binary(
+    name = "witness-check-oracle",
+    srcs = ["CheckMain.hs"],
+    main_file = "CheckMain.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":helper-check",
+        "//emulation:native-observation",
+        "//emulation:owned-case",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host:directory",
+        "//host:filepath",
+        "//host:json",
+        "//replacement/runtime_helpers:runtime-helpers-contract",
+    ],
+)

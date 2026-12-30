@@ -1,4 +1,5 @@
 use crate::commit::*;
+use crate::shadow::{Field, FieldBits, Storage};
 use crate::{Bank, Engine, Hardware, Register};
 use std::vec::Vec;
 
@@ -99,9 +100,9 @@ fn both_engines_emit_complete_register_sequence_and_preserve_captured_words() {
     for engine in [Engine::Zero, Engine::One] {
         let mut state = EngineState::zero();
         let mut device = Device::default();
-        let mut registrar = Registrar { calls: Vec::new(), result: 0 };
-        capture(engine, &mut state, config(), &mut device, &mut registrar);
-        device.writes.clear();
+        visit_registers(engine, &mut state.saved, |word, offset| word.0 = 0x12340000 | u32::from(offset));
+        state.saved.control = RegisterWord(0x12350006);
+        state.saved.rectangle_mask = RegisterWord(0);
         state.runtime.pending = CommitPending(1);
         state.input.geometry_control = RegisterWord(0x98760000);
         state.input.origin = RegisterWord(0xc1238123);
@@ -237,13 +238,40 @@ fn signed_zeros_deduplicate_but_identical_nan_payloads_exhaust_capacity() {
     assert_eq!(collect_defaults(&state, false, &mut packet), -30);
     assert_eq!(packet.levels, [FloatBits(0x7fc00001); 4]);
 }
+/// An engine's capture runtime (22 words) and saved image (105 words), as the stock RAM holds them.
+struct Memory { runtime: [u32; 22], saved: [u32; 105] }
+impl Memory {
+    fn new() -> Self { Self { runtime: [0x5a5a_5a5a; 22], saved: [0xa5a5_a5a5; 105] } }
+    fn count(&self) -> u8 { self.runtime[21] as u8 }
+}
+impl Storage for Memory {
+    fn read(&self, field: Field) -> FieldBits {
+        FieldBits(match field {
+            Field::Initialized => u32::from(self.count()),
+            Field::CaptureSelector => self.runtime[0],
+            Field::CaptureMode => self.runtime[1],
+            Field::CaptureAuxiliary => self.runtime[2],
+            Field::RuntimeWord(index) => self.runtime[usize::from(index.0)],
+            Field::SavedWord(offset) => self.saved[usize::from(offset.0) / 4],
+            other => panic!("capture reads {other:?}"),
+        })
+    }
+    fn write(&mut self, field: Field, value: FieldBits) {
+        match field {
+            Field::Initialized => self.runtime[21] = (self.runtime[21] & !0xff) | (value.0 & 0xff),
+            Field::CaptureSelector => self.runtime[0] = value.0,
+            Field::CaptureMode => self.runtime[1] = value.0,
+            Field::CaptureAuxiliary => self.runtime[2] = value.0,
+            Field::RuntimeWord(index) => self.runtime[usize::from(index.0)] = value.0,
+            Field::SavedWord(offset) => self.saved[usize::from(offset.0) / 4] = value.0,
+            other => panic!("capture writes {other:?}"),
+        }
+    }
+}
 struct Registrar { calls: Vec<Engine>, result: i32 }
 impl Registration for Registrar {
-    fn register_commit(&mut self, engine: Engine, state: &mut EngineState) -> i32 {
-        assert_eq!(state.runtime.capture_count, 0);
-        assert_eq!(state.saved.control.0 & 6, 6);
+    fn register_commit(&mut self, engine: Engine) -> i32 {
         self.calls.push(engine);
-        state.runtime.registration = RegistrationId(if self.result == 0 { 71 } else { 0 });
         self.result
     }
 }
@@ -251,38 +279,53 @@ fn config() -> CaptureConfiguration {
     CaptureConfiguration { mode: CaptureMode(0), selector: ConfigurationSelector(8), auxiliary: ConfigurationAuxiliary(9) }
 }
 #[test]
+fn first_capture_reads_every_register_but_the_mask_into_its_saved_word() {
+    for engine in [Engine::Zero, Engine::One] {
+        let mut memory = Memory::new();
+        memory.runtime[21] = 0;
+        let mut device = Device::default();
+        assert_eq!(capture(engine, config(), &mut memory, &mut device, &mut Registrar { calls: Vec::new(), result: 0 }), 0);
+        let expected: Vec<_> = write_offsets(engine).into_iter().filter(|&offset| offset != 0x108).collect();
+        let captured: Vec<_> = device.reads[3..].iter().map(|register| register.offset).collect();
+        assert_eq!(captured, expected);
+        let saved = |offset: usize| memory.saved[offset / 4];
+        // The stock saved image: control with bits 1 and 2 set, then words that do not sit at their register offset.
+        assert_eq!(saved(0), 0x12350006);
+        for (register, offset) in [(0x38, 0x24), (0x88, 0x2c), (0x24, 0x34), (0xd4, 0x44), (0x34, 0x50), (0x84, 0x9c),
+            (0x54, 0x60), (0x194, 0x174), (0x198, 0x178), (0xe8, 0x17c), (0x100, 0x194), (0x1bc, 0x198), (0x9d4, 0x1a0)] {
+            assert_eq!(saved(offset), 0x12340000 | register, "register {register:#x}");
+        }
+        assert_eq!(saved(0xe8), 0xa5a5_a5a5);
+        assert_eq!(saved(0x18), if engine == Engine::One { 0x12340018 } else { 0xa5a5_a5a5 });
+    }
+}
+#[test]
 fn capture_recaptures_only_first_configuration_and_keeps_registration_errors() {
     for engine in [Engine::Zero, Engine::One] {
         for result in [0,-20,-77] {
-            let mut state = EngineState::zero();
-            state.saved.rectangle_mask = RegisterWord(0xdeadbeef);
-            state.saved.engine_one_control = RegisterWord(0xcafebabe);
-            state.runtime.completion_callbacks[0] = Some(CallbackId(99));
+            let mut memory = Memory::new();
+            memory.runtime[21] = 0;
             let mut device = Device::default();
             let mut registrar = Registrar { calls: Vec::new(), result };
-            assert_eq!(capture(engine, &mut state, config(), &mut device, &mut registrar), result);
-            assert_eq!(state.runtime.capture_count, 1);
-            assert_eq!(state.runtime.mode, CaptureMode(if engine == Engine::Zero { 3 } else { 1 }));
-            assert_eq!(state.runtime.completion_callbacks, [None; 6]);
-            assert_eq!(state.saved.rectangle_mask, RegisterWord(0xdeadbeef));
-            assert_eq!(state.saved.interrupt_end, RegisterWord(0x123409d4));
+            assert_eq!(capture(engine, config(), &mut memory, &mut device, &mut registrar), result);
+            assert_eq!(memory.count(), 1);
+            assert_eq!(memory.runtime[..3], [8, if engine == Engine::Zero { 3 } else { 1 }, 9]);
+            assert_eq!(memory.runtime[3..21], [0; 18]);
             assert_eq!(registrar.calls, [engine]);
-            let expected: Vec<_> = write_offsets(engine).into_iter().filter(|&offset| offset != 0x108).collect();
-            let captured: Vec<_> = device.reads[3..].iter().map(|register| register.offset).collect();
-            assert_eq!(captured, expected);
-            if engine == Engine::Zero { assert_eq!(state.saved.engine_one_control, RegisterWord(0xcafebabe)); }
             let reads = device.reads.len();
-            let same = CaptureConfiguration { mode: state.runtime.mode, ..config() };
-            assert_eq!(capture(engine, &mut state, same, &mut device, &mut registrar), 0);
-            assert_eq!(state.runtime.capture_count, 1);
-            assert_eq!(capture(engine, &mut state, config(), &mut device, &mut registrar), 0);
-            assert_eq!(state.runtime.capture_count, 2);
-            assert_eq!(state.runtime.mode, CaptureMode(0));
+            let same = CaptureConfiguration { mode: CaptureMode(memory.runtime[1]), ..config() };
+            assert_eq!(capture(engine, same, &mut memory, &mut device, &mut registrar), 0);
+            assert_eq!(memory.count(), 1);
+            memory.runtime[9] = 99;
+            assert_eq!(capture(engine, config(), &mut memory, &mut device, &mut registrar), 0);
+            assert_eq!(memory.count(), 2);
+            assert_eq!(memory.runtime[1], 0);
+            assert_eq!(memory.runtime[9], 99);
             assert_eq!(device.reads.len(), reads);
             assert_eq!(registrar.calls.len(), 1);
-            state.runtime.capture_count = 255;
-            assert_eq!(capture(engine, &mut state, same, &mut device, &mut registrar), 0);
-            assert_eq!(state.runtime.capture_count, 0);
+            memory.runtime[21] = 255;
+            assert_eq!(capture(engine, same, &mut memory, &mut device, &mut registrar), 0);
+            assert_eq!(memory.count(), 0);
         }
     }
 }

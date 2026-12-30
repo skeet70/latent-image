@@ -22,7 +22,7 @@ main :: IO ()
 main = do
   arguments <- getArgs
   case arguments of
-    [imagePath,symbolsPath] -> do
+    [imagePath,symbolsPath,residentPath,residentSymbolsPath] -> do
       image <- B.readFile imagePath
       symbols <- B.readFile symbolsPath
       _ <- either (fail . show) pure (deriveArtifact image symbols)
@@ -37,11 +37,18 @@ main = do
       assert (refuses ExtentRejected (deriveArtifact image (changeSymbol End end symbols)))
         "symbol extent different from bytes accepted"
       assert (refuses SourceMismatch (canonicalSource B.empty B.empty)) "noncanonical source accepted"
-      case deriveArtifact (B.replicate (B.length image) 0) symbols of
-        Left (CodeRejected _) -> pure ()
-        _ -> fail "invalid instruction body bypassed semantic admission"
-      putStrLn "image5 loading artifact: emitted image and typed source/symbol/extent/code refusals pass"
-    _ -> fail "usage: image5-load-artifact-tests LINKED_BIN SYMBOLS"
+      codeRefuses "invalid instruction body bypassed semantic admission" (deriveArtifact (B.replicate (B.length image) 0) symbols)
+      resident <- B.readFile residentPath
+      residentSymbols <- B.readFile residentSymbolsPath
+      _ <- either (fail . show) pure (deriveResidentArtifact resident residentSymbols)
+      codeRefuses "SD resident producer accepted by ordinary DAT admission" (deriveArtifact resident residentSymbols)
+      codeRefuses "NAND staging read accepted by SD resident admission" (deriveResidentArtifact image symbols)
+      putStrLn "image5 loading artifacts: ordinary and resident contracts and reciprocal refusals pass"
+    _ -> fail "usage: image5-load-artifact-tests LINKED_BIN SYMBOLS RESIDENT_BIN RESIDENT_SYMBOLS"
+
+codeRefuses :: String -> Either ArtifactError a -> IO ()
+codeRefuses _ (Left (CodeRejected _)) = pure ()
+codeRefuses message _ = fail message
 
 changeSymbol :: Symbol -> SymbolAddress -> B.ByteString -> B.ByteString
 changeSymbol wanted (SymbolAddress replacement) = C.unlines . map change . C.lines

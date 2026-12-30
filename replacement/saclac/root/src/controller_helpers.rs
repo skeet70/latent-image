@@ -157,7 +157,7 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P: ImageProcessor, I: Isp, 
         machine.enter(0x74_9be4, &[position as i32 as usize, first as usize, 0, reference as usize, second as usize]) as u16
     }
     fn trace_snapshot(&mut self) { self.calculation.services.machine.enter(0x72_872c, &[0x0700_0000]); }
-    fn release_channel(&mut self) { self.calculation.services.machine.enter(0x74_2a6c, &[5, 0]); }
+    fn release_channel(&mut self) { let _ = self.calculation.services.machine.enter_lens(xm1_saclac_shared::lens_entries::LensEntry::Request, &[5, 0]); }
     fn searched_lens_pair(&mut self, record: RecordHandle) -> u32 { SharedHelpers::searched_lens_pair(self, record) }
     fn extended_results(&mut self) -> bool { settings::Adjustments::byte(&self.calculation.services.stock, settings::AdjustmentKey(0x1307)) != 0 }
     fn query_records(&mut self, query: &RecordQuery, out: &mut [u8; RECORD_QUERY_BYTES]) {
@@ -169,7 +169,7 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P: ImageProcessor, I: Isp, 
             areas.write_into(out);
         }
     }
-    fn ticks(&mut self) -> u32 { self.calculation.services.machine.enter(0x74_3dc8, &[]) }
+    fn ticks(&mut self) -> u32 { crate::motion_services::stored_ticks(&self.calculation.services.machine, 0x74_3dc8) }
     fn admits_selection(&mut self, requested: u32, offered: u32) -> bool {
         xm1_saclac_controllers::layers::Geometry::admits(self.calculation.services, requested, offered)
     }

@@ -338,7 +338,7 @@ impl Controller {
         status
     }
 
-    unsafe fn address(&mut self, page: PhysicalPage, sector: u32) {
+    unsafe fn address(page: PhysicalPage, sector: u32) {
         unsafe {
             write(NAND + 0x60, page.0);
             write(NAND + 0x20, if sector == 4 { 0x200 } else { sector * 0x210 });
@@ -346,15 +346,23 @@ impl Controller {
         }
     }
 
-    unsafe fn spare(&mut self, page: PhysicalPage, timeout: Timeout) -> Result<[u8; 16], Error> {
-        self.require_configured()?;
+    unsafe fn configure_spare(page: PhysicalPage) {
         unsafe {
             write(NAND + 0x1c, 0x0030_0000);
             write(NAND + 0x18, 0x8083);
-            self.address(page, 4);
+            Self::address(page, 4);
             write(NAND + 4, 0x108);
+        }
+    }
+
+    unsafe fn issue_spare() { unsafe { write(NAND + 8, 0x0080_2041); } }
+
+    unsafe fn spare(&mut self, page: PhysicalPage, timeout: Timeout) -> Result<[u8; 16], Error> {
+        self.require_configured()?;
+        unsafe {
+            Self::configure_spare(page);
             let pending = self.prepare_command()?;
-            write(NAND + 8, 0x0080_2041);
+            Self::issue_spare();
             let status = self.wait(pending, timeout);
             if let Err(error) = status { self.finish(); return Err(error); }
             let mut spare = [0; 16];
@@ -371,7 +379,7 @@ impl Controller {
         unsafe {
             write(NAND + 0x1c, 0x60d0_7000);
             write(NAND + 0x18, 0x8093);
-            self.address(block.page(0), 0);
+            Self::address(block.page(0), 0);
             write(NAND + 4, 0x108);
             let pending = self.prepare_command()?;
             write(NAND + 8, 0x0080_2046);
@@ -391,7 +399,7 @@ impl Controller {
             for sector in 0..4 {
                 write(NAND + 0x1c, 0x0030_0001);
                 write(NAND + 0x18, 0x8083);
-                self.address(page, sector);
+                Self::address(page, sector);
                 write(NAND + 4, 0x108);
                 let pending = self.prepare_command()?;
                 write(NAND + 8, if transfer == Transfer::Tagged { 0x0080_20f3 } else { 0x0080_20c3 });
@@ -446,7 +454,7 @@ impl Controller {
                 };
                 write(NAND + 0x1c, command);
                 write(NAND + 0x5c, 0x1010);
-                self.address(page, sector);
+                Self::address(page, sector);
                 write(NAND + 0x18, 0x8093);
                 write(NAND + 4, 0x108);
                 let pending = self.prepare_command()?;

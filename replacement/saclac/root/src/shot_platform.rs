@@ -78,7 +78,11 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P, I, T, A, Q>
         self.services.borrow().machine.clone().write_u32(frame.0.wrapping_add(xm1_shot_sequence::stock::pipeline::FRAME_WORK), 0);
     }
     fn store_bound_frame(&mut self, frame: Option<xm1_shot_sequence::boundary::Frame>) {
-        self.services.borrow_mut().pipeline.frame = frame;
+        /// 0xefc9e8 answers its callers with this word, 0 for no frame.
+        const BOUND_FRAME: u32 = 0x16b_5298;
+        let mut services = self.services.borrow_mut();
+        services.pipeline.frame = frame;
+        services.machine.write_u32(BOUND_FRAME, frame.map_or(0, |frame| frame.0));
     }
     fn restart_marked(&mut self) -> bool { self.services.borrow().pipeline.restart }
     fn mark_restart(&mut self) { self.services.borrow_mut().pipeline.restart = true; }

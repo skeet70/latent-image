@@ -1,7 +1,8 @@
 {
   "source_roots": ["src"],
   "boundary_files": [
-    {"path": "src/stock.rs", "reason": "Translates retained layouts, code words and device timer requests at the time-service boundary."}
+    {"path": "src/stock.rs", "reason": "Translates retained layouts, code words and device timer requests at the time-service boundary."},
+    {"path": "src/word.rs", "reason": "Volatile access to a word that other tasks and handlers also change."}
   ],
   "boundary_items": [],
   "known_exceptions": []

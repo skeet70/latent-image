@@ -90,16 +90,21 @@ impl<'a, B> SettingsStorage<'a, B> {
     }
     #[inline(never)]
     fn write_at<V: FieldValue>(&mut self, bank: SettingsBank, field: Field<V>, live_base: usize, saved_base: usize, value: V, update: PreviousUpdate) {
-        let old = field.load(self.banks, live_base);
         if bank == SettingsBank::Active {
-            let saved = match update {
-                PreviousUpdate::None => None,
-                PreviousUpdate::WholeContainer => Some(old),
-                PreviousUpdate::FieldBits => Some(field.insert(field.load(self.previous.bytes(), saved_base), field.extract(old))),
-            };
-            if let Some(saved) = saved { field.store(self.previous.bytes_mut(), saved_base, saved); }
+            match update {
+                PreviousUpdate::None => {}
+                PreviousUpdate::WholeContainer => {
+                    let old = field.load(self.banks, live_base);
+                    field.store(self.previous.bytes_mut(), saved_base, old);
+                }
+                PreviousUpdate::FieldBits => {
+                    let old = field.extract(field.load(self.banks, live_base));
+                    let saved = field.insert(field.load(self.previous.bytes(), saved_base), old);
+                    field.store(self.previous.bytes_mut(), saved_base, saved);
+                }
+            }
         }
-        field.store(self.banks, live_base, field.insert(old, value.bits()));
+        field.replace(self.banks, live_base, value.bits());
     }
     #[inline(always)]
     pub fn read_slot<V: FieldValue>(&self, bank: SettingsBank, selection: ProfileSelection, field: &SlotField<V>) -> V {

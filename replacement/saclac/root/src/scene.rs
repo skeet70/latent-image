@@ -17,12 +17,13 @@ impl<M, P: CalcSub> CalcSub for ClassificationPorts<'_, M, P> {
 }
 
 /// The retained 0xf4eae0 argument order. Its caller ignores the post result.
-pub fn request_classification<M: Machine, P: CalcSub>(state: &mut SceneRecognition, ports: &mut ClassificationPorts<'_, M, P>, arguments: [u32; 11]) {
+pub fn request_classification<M: Machine + Clone, P: CalcSub>(ports: &mut ClassificationPorts<'_, M, P>, arguments: [u32; 11]) {
     let [samples, plane, aspect, orientation, levels, columns, rows, average_levels, motion_regions, region_list, completion] = arguments;
     let frame = Frame {
         samples: SharedAddress(samples), plane: SharedAddress(plane), levels: SharedAddress(levels),
         columns: SharedAddress(columns), rows: SharedAddress(rows), average_levels, motion_regions,
         region_list: SharedAddress(region_list),
     };
-    let _ = state.request_classification(ports, frame, [(aspect >> 16) as u16, aspect as u16], orientation, StockCallbackWord(completion));
+    let mut machine = ports.machine.clone();
+    let _ = SceneRecognition::request_classification(ports, &mut crate::calculation_memory::MachineMemory(&mut machine), frame, [(aspect >> 16) as u16, aspect as u16], orientation, StockCallbackWord(completion));
 }

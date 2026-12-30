@@ -83,7 +83,7 @@ pub extern "C" fn rb_unit_park() -> ! {
     spin_masked()
 }
 
-// The park controls (menu_engine/park_controls.bzl); none ships.
+// The park controls; no target sets their cfgs.
 
 /// The `-park-control-menu-down` and `-park-control-sleep-panic` banks' halt argument, `PARK`: the engine halts on
 /// task 1 at the first MoveDown stage event, so the park can be observed without a unit defect.

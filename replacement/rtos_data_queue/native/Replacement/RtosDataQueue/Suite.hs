@@ -1,6 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Replacement.RtosDataQueue.Suite
-  ( Image (..), Aggregate (..), CaseRun (..), ControlRun (..), extents, runDomain ) where
+  ( Image (..), Aggregate (..), Staged (..), CaseRun (..), ControlRun (..), extents, runDomain ) where
 
 import Control.Monad (forM, unless)
 import Data.Aeson (FromJSON (..), eitherDecodeStrict', withObject, (.:), (.:?))
@@ -8,9 +8,10 @@ import Data.Bits ((.&.), (.|.), complement, shiftL, shiftR)
 import qualified Data.ByteString as B
 import qualified Data.Map.Strict as M
 import Data.List (intercalate, isPrefixOf, isSuffixOf, sortOn)
-import Data.Maybe (fromMaybe)
+import Data.Maybe (catMaybes, fromMaybe)
 import Data.Word (Word32, Word8)
 import Emulation.CachedNativeBatch (BatchReuse (..), ResultPolicy (WriteAllResults), cachedObservedBatch, cachedObservedBatchWith)
+import Emulation.SchedulerLockValue (acquireSitesIn, schedulerLocks, underStockValue)
 import Emulation.NativeCase (CaseId (..), caseIdText)
 import qualified Emulation.NativeObservation as N
 import Emulation.NativeObservation (Barrier (..), KernelObservation (..), NativeObservation (..), Ordered (..), RegionId (..), Register (..), RunnerStatus (..), Write (..), WriteValue (..), regionName, runnerStatusLabel)
@@ -24,6 +25,30 @@ import System.FilePath ((</>))
 data Image = Image { imageBase :: Word32, imageBytes :: B.ByteString }
 
 data Aggregate = Aggregate { aggregateImage :: Agg.AggregateImage, aggregateSymbols :: [Agg.AggregateSymbol], aggregatePlacements :: [Agg.SectionPlacement], aggregateCarriers :: [Regions.Extent] }
+
+-- | K2: the owned image is a staged loader, over the stock scheduler and helpers, with its bodies in a bank
+-- image.
+-- | `stagedHelperBank` is K5's helper bank body when the image owns the five wait helpers behind entry stubs;
+-- `stagedSliceBanks` are later slices' bank bodies (K9), whose entry veneers lie in stock extents already listed.
+data Staged = Staged { stagedBank :: Maybe Image, stagedHelperBank :: Maybe Image, stagedSliceBanks :: [Image] }
+
+-- | The stock bodies a staged K2 image retains and its bodies call: the helpers outside the retired ring run, each CPSR
+-- mask entry and its two tails, and the divider.
+stagedHelpers :: Domain -> [(Word32, Word32)]
+stagedHelpers domain =
+  [helper | helper@(address, _) <- helperFunctions domain, address /= masks, address < ring || address >= ring + 0x1ae0]
+    ++ [(masks, 8), (masks + 8, 12), (masks + 0x14, 8), (masks + 0x1c, 12), (masks + 0x3c, 0x14), (masks + 0x50, 0x18)]
+    ++ [(divider, 244), (divider + 0xf4, 32)]
+  where
+    (masks, ring, divider) = if domain == DomainA then (0x42560, 0x48edc, 0x4d978) else (0xd2560, 0xd8e9c, 0xdd93c)
+
+stagedSideOf :: Domain -> Agg.StagedSide
+stagedSideOf domain = if domain == DomainA then Agg.stagedSideA else Agg.stagedSideB
+
+-- | `xm1_trace_wire::queue_progress`, through the uncached alias the K2 bodies write it by.
+queueProgressBase, queueProgressBytes :: Word32
+queueProgressBase = 0x40b18000
+queueProgressBytes = 0x810
 
 data Call = Create | Delete | Send | SendPoll | SendPollHandler | SendTimeout
           | ForceSend | ForceSendHandler | Receive | ReceivePoll | ReceiveTimeout
@@ -834,6 +859,9 @@ pages facts domain one =
   , page "stack" (stackPointer - 0x400) 0x400 ReadWrite
   , page "actor-stack" actorStackLow (fromIntegral (actorStackHigh - actorStackLow)) ReadWrite
   , page "exit" exitAddress 0x10 ReadExecute
+  , page "queue-progress" queueProgressBase (fromIntegral queueProgressBytes) ReadWrite
+  , page "helper-progress" 0x40b20000 0x1000 ReadWrite
+  , page "domain-b-progress" (fst Agg.domainBPages) (fromIntegral (snd Agg.domainBPages)) ReadWrite
   , Page (RegionId "bank-a") (GuestAddress (fromIntegral (bank DomainA))) 4 Device (B.replicate 4 0)
   , Page (RegionId "bank-b") (GuestAddress (fromIntegral (bank DomainB))) 4 Device (B.replicate 4 0)
   , Page (RegionId "caller-frame") (GuestAddress (fromIntegral stackPointer)) (B.length callerBytes) ReadWrite callerBytes
@@ -851,8 +879,8 @@ initialRegisters facts _ one =
   where
     value register = maybe (seedRegister register) id (lookup register (caseArgs one))
 
-caseFor :: Facts -> Domain -> Bool -> Maybe Aggregate -> Image -> [(Word32, Word32)] -> Image -> Image -> Case -> CaseSpec
-caseFor facts domain owned aggregate timerImage ownedSymbols image stockImage one =
+caseFor :: Facts -> Domain -> Bool -> Maybe Aggregate -> Maybe Staged -> Image -> [(Word32, Word32)] -> Image -> Image -> Case -> CaseSpec
+caseFor facts domain owned aggregate staged timerImage ownedSymbols image stockImage one =
   CaseSpec
     { caseId = caseIdText (caseName one) ++ "-" ++ domainLabel domain
     , caseProvenance = "X-M1 1.50 data-queue stock ABI, x70view 55436fc85c0560dd252b0410af6f2427fe198cd3; synthetic queue, task, actor and timer-heap state"
@@ -860,6 +888,12 @@ caseFor facts domain owned aggregate timerImage ownedSymbols image stockImage on
     , caseEntry = N.GuestAddress (fromIntegral (entryAddress domain (caseCall one)))
     , caseExit = N.GuestAddress (fromIntegral exitAddress)
     , caseRegions = codeRegions
+        ++ [ mkRegion (RegionId "bank") (N.GuestAddress (fromIntegral (imageBase body))) (B.length (imageBytes body)) ReadExecute (imageBytes body)
+           | owned, Just (Staged (Just body) _ _) <- [staged] ]
+        ++ [ mkRegion (RegionId "bank-1") (N.GuestAddress (fromIntegral (imageBase body))) (B.length (imageBytes body)) ReadExecute (imageBytes body)
+           | owned, Just (Staged _ (Just body) _) <- [staged] ]
+        ++ [ mkRegion (RegionId ("bank-2-" ++ show index)) (N.GuestAddress (fromIntegral (imageBase body))) (B.length (imageBytes body)) ReadExecute (imageBytes body)
+           | owned, Just (Staged _ _ banks) <- [staged], (index, body) <- zip [0 :: Int ..] banks ]
         ++ [mkRegion ident (N.GuestAddress (fromIntegral address)) size permission (overlay address background (wordsFor owned ident)) | Page ident (GuestAddress address) size permission background <- dataPages]
     , caseFunctions = [(N.GuestAddress (fromIntegral address), size) | (address, size) <- functions]
     , caseInitial = initialRegisters facts domain one
@@ -886,10 +920,17 @@ caseFor facts domain owned aggregate timerImage ownedSymbols image stockImage on
       toInteger address + toInteger size <= toInteger low || high <= address) . aggregateCarriers) aggregate
     functions = splitEntries (mergeSpans $
       actorFunction ++ wrapperFunction ++
-        if owned then case aggregate of
-          Just _ -> aggregateFunctions ++ filter retained (helperFunctions domain)
-          Nothing -> ownedSymbols ++ [(timerModuleStart domain, timerModuleSpan domain), (timeoutCallback domain, fromIntegral timeoutCallbackSize)]
+        if owned then case (aggregate, staged) of
+          (Just _, _) -> aggregateFunctions ++ filter retained (helperFunctions domain)
+          (Nothing, Just (Staged _ Nothing banks)) -> ownedSymbols ++ [(timerModuleStart domain, timerModuleSpan domain)] ++ stagedHelpers domain
+            ++ map span' banks
+          (Nothing, Just (Staged _ (Just body) banks)) -> ownedSymbols ++ [(timerModuleStart domain, timerModuleSpan domain)]
+            ++ [helper | helper@(address, _) <- stagedHelpers domain, not (any (\(low, size) -> address >= low && address < low + size) (Agg.sideHelperRuns (stagedSideOf domain)))]
+            ++ [(stub, 16) | stub <- Agg.sideHelperEntries (stagedSideOf domain)]
+            ++ map span' (body : banks)
+          (Nothing, Nothing) -> ownedSymbols ++ [(timerModuleStart domain, timerModuleSpan domain), (timeoutCallback domain, fromIntegral timeoutCallbackSize)]
         else extents domain)
+    span' body = (imageBase body, fromIntegral (B.length (imageBytes body)))
     entryBoundaries = sortOn id $ entryAddress domain (caseCall one) :
       [Agg.symbolAddress symbol | joined <- maybe [] pure aggregate, symbol <- aggregateSymbols joined, "xm1_platform_veneer_" `isPrefixOf` Agg.symbolName symbol]
     splitEntries spans = [(low, high - low) | (address, size) <- spans, let points = address : filter (\point -> address < point && point < address + size) entryBoundaries ++ [address + size], (low, high) <- zip points (drop 1 points), high > low]
@@ -1206,11 +1247,11 @@ readonlyCases aggregate template =
         program = assemble [movw 0 (address .&. 0xffff), movt 0 (address `shiftR` 16), instruction, 0xe12fff1e]
   ]
 
-runDomain :: FilePath -> FilePath -> FilePath -> Facts -> Domain -> Maybe Aggregate -> Image -> Image -> Image -> [(Word32, Word32)] -> IO ([CaseRun], [ControlRun])
-runDomain runner cacheRoot directory facts domain aggregate stockImage ownedImage timerImage ownedSymbols = do
+runDomain :: FilePath -> FilePath -> FilePath -> Facts -> Domain -> Maybe Aggregate -> Maybe Staged -> Image -> Image -> Image -> [(Word32, Word32)] -> IO ([CaseRun], [ControlRun])
+runDomain runner cacheRoot directory facts domain aggregate staged stockImage ownedImage timerImage ownedSymbols = do
   let selected = cases facts domain
-      stockSpecs = [(one, caseFor facts domain False Nothing timerImage [] stockImage stockImage one) | one <- selected]
-      ownedSpecs = [(one, caseFor facts domain True aggregate timerImage ownedSymbols ownedImage stockImage one) | one <- selected]
+      stockSpecs = [(one, caseFor facts domain False Nothing Nothing timerImage [] stockImage stockImage one) | one <- selected]
+      ownedSpecs = [(one, caseFor facts domain True aggregate staged timerImage ownedSymbols ownedImage stockImage one) | one <- selected]
   stockBatch <- writeBatch (directory </> "stock") (map snd stockSpecs)
   ownedBatch <- writeBatch (directory </> "owned") (map snd ownedSpecs)
   (stockReuse, stockRaw) <- cachedObservedBatchWith WriteAllResults cacheRoot runner stockBatch
@@ -1227,7 +1268,11 @@ runDomain runner cacheRoot directory facts domain aggregate stockImage ownedImag
                in ControlRun domain (caseId spec) "aggregate-storage" True holds True holds
              | (status, spec) <- refusals]
   let reference = M.fromList [(caseIdText ident, observation) | (ident, observation) <- stockRaw]
-      subject = M.fromList [(caseIdText ident, observation) | (ident, observation) <- ownedRaw]
+      -- K9's acquire stores its return address in the lock words and so in the callback's copy, stock's 1.
+      declared = case staged of
+        Just (Staged bank helperBank banks) -> underStockValue (acquireSitesIn [(imageBase code, imageBytes code) | code <- ownedImage : catMaybes [bank, helperBank] ++ banks]) (recordBase + cbLockOff : schedulerLocks)
+        Nothing -> const id
+      subject = M.fromList [(caseIdText ident, declared spec observation) | ((_, spec), (ident, observation)) <- zip ownedSpecs ownedRaw]
   results <- forM selected $ \one -> do
     let ident = caseIdText (caseName one) ++ "-" ++ domainLabel domain
         blocking = case caseActor one of

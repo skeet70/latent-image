@@ -11,6 +11,7 @@ xm1_rust_rlib(
     src = "src/lib.rs",
     crate_name = "xm1_trace",
     data = _SOURCES,
+    rlib_deps = {"xm1_trace_wire": "//replacement/trace/wire:arm"},
     out = "arm/libxm1_trace.rlib",
 )
 
@@ -19,6 +20,7 @@ xm1_rust_host_rlib(
     src = "src/lib.rs",
     crate_name = "xm1_trace",
     data = _SOURCES,
+    rlib_deps = {"xm1_trace_wire": "//replacement/trace/wire:host"},
 )
 
 xm1_rust_host_test(
@@ -26,6 +28,7 @@ xm1_rust_host_test(
     src = "src/lib.rs",
     crate_name = "xm1_trace",
     data = _SOURCES,
+    rlib_deps = {"xm1_trace_wire": "//replacement/trace/wire:host"},
 )
 
 rust_source_boundary_test(
@@ -37,9 +40,9 @@ rust_source_boundary_test(
 # Synthetic captures for the tool tests, written by the crate's own host writer (fixture.rs).
 genrule(
     name = "fixtures",
-    srcs = ["fixture.rs", ":host"],
+    srcs = ["fixture.rs", ":host", "//replacement/trace/wire:host"],
     outs = ["fixture-emulator.bin", "fixture-body.bin", "fixture-overflow.bin"],
-    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-type=bin --crate-name=trace_fixture --extern=xm1_trace=$(location :host) -Ldependency=$$(dirname $(location :host)) $(location fixture.rs) -o $(@D)/trace-fixture && $(@D)/trace-fixture $(@D)",
+    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-type=bin --crate-name=trace_fixture --extern=xm1_trace=$(location :host) --extern=xm1_trace_wire=$(location //replacement/trace/wire:host) -Ldependency=$$(dirname $(location :host)) -Ldependency=$$(dirname $(location //replacement/trace/wire:host)) $(location fixture.rs) -o $(@D)/trace-fixture && $(@D)/trace-fixture $(@D)",
     tools = ["@lab_xm1_rust//:bin/rustc"],
     testonly = True,
 )
@@ -97,7 +100,7 @@ xm1_rust_staticlib(
     testonly = True,
     src = "panic-gate-fixture.rs",
     crate_name = "xm1_trace_panic_gate_fixture",
-    rlib_deps = {"xm1_trace": ":arm"},
+    rlib_deps = {"xm1_trace": ":arm", "xm1_trace_wire": "//replacement/trace/wire:arm"},
 )
 
 xm1_rust_elf(

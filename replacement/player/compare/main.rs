@@ -2,12 +2,9 @@
 //!
 //! MEMORY is a copy of the camera's memory from address 0.
 
-mod stock;
-
-use std::collections::BTreeMap;
 use std::process::ExitCode;
 
-use stock::{Fault, Stock};
+use stock_compare::{Check, Fault, Random, Requests, Stock};
 use xm1_player::border::{Frame, PixelPair, Sides};
 use xm1_player::geometry::{place, Align, Aspect, Margins, Part, Picture, PictureKind, Placement, Scaling, Target};
 use xm1_player::measure::{BlownFrom, Channel, Histogram, MeasuredArea};
@@ -37,40 +34,9 @@ const STOP_PICTURE_TASK: u32 = 0x0151_52d0;
 
 const DEVICE_CALLS: [u32; 6] = [0x006d_f094, 0x006d_f978, 0x006d_f134, 0x00da_9824, 0x00da_9914, 0x00da_98f4];
 
-struct Random(u64);
+type Case = stock_compare::Case<Refusal>;
 
-impl Random {
-    fn below(&mut self, bound: u32) -> u32 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        ((self.0 >> 20) % u64::from(bound)) as u32
-    }
-
-    fn within(&mut self, low: u32, high: u32) -> u32 {
-        low + self.below(high - low)
-    }
-
-    fn one_in(&mut self, times: u32) -> bool {
-        self.below(times) == 0
-    }
-
-    fn pick<T: Copy>(&mut self, from: &[T]) -> T {
-        from[self.below(from.len() as u32) as usize]
-    }
-}
-
-type Requests = Vec<Vec<u32>>;
-
-struct Case {
-    input: String,
-    owned: Result<Requests, Refusal>,
-    stock: Result<Requests, Fault>,
-}
-
-type Check = fn(&mut Random, &Stock) -> Case;
-
-const CHECKS: [(&str, Check, u32); 9] = [
+const CHECKS: [Check<Refusal>; 9] = [
     ("place", place_check, 2000),
     ("passes", passes_check, 1000),
     ("frame", frame_check, 500),
@@ -545,42 +511,5 @@ fn blown_check(random: &mut Random, stock: &Stock) -> Case {
 }
 
 fn main() -> ExitCode {
-    let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let [memory, seed, wanted @ ..] = &arguments[..] else {
-        eprintln!("player-compare MEMORY SEED [CHECK=COUNT ...]");
-        return ExitCode::from(2);
-    };
-    let memory = std::fs::read(memory).expect("MEMORY is readable");
-    let seed: u64 = seed.parse().expect("SEED is a number");
-    let wanted: BTreeMap<&str, u32> =
-        wanted.iter().map(|check| check.split_once('=').expect("CHECK=COUNT")).map(|(name, count)| (name, count.parse().expect("COUNT is a number"))).collect();
-    assert!(wanted.keys().all(|name| CHECKS.iter().any(|(check, ..)| check == name)), "unknown check");
-
-    let mut different = 0;
-    for (name, check, usual) in CHECKS {
-        let count = if wanted.is_empty() { usual } else { wanted.get(name).copied().unwrap_or(0) };
-        if count == 0 {
-            continue;
-        }
-        let mut random = Random((seed + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
-        let stock = Stock::new(&memory);
-        let (mut equal, mut refused, mut both, mut wrong) = (0, 0, 0, 0);
-        for _ in 0..count {
-            let case = check(&mut random, &stock);
-            match (&case.owned, &case.stock) {
-                (Ok(owned), Ok(stock)) if owned == stock => equal += 1,
-                (Err(_), Ok(_)) => refused += 1,
-                (Err(_), Err(_)) => both += 1,
-                _ => {
-                    wrong += 1;
-                    if wrong <= 3 {
-                        println!("{name}: {}\n  owned {:x?}\n  stock {:x?}", case.input, case.owned, case.stock.as_ref().map_err(|fault| &fault.0));
-                    }
-                }
-            }
-        }
-        println!("{name}: {count} cases, {equal} equal, {wrong} different, {both} refused by both, {refused} refused only by the player");
-        different += wrong;
-    }
-    ExitCode::from(u8::from(different != 0))
+    stock_compare::run(&CHECKS, |_| {})
 }

@@ -35,7 +35,7 @@ impl RouteKey {
 }
 
 /// One sub-command dial step.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum DialTurn {
     Left,
@@ -257,6 +257,16 @@ pub struct PowerSwitch {
 }
 
 pub const POWER_SWITCH: PowerSwitch = PowerSwitch { node: "serial_spi1", route: 1, register: 0x60, off: 1 };
+
+/// The HDMI connector: cable detection is GPIO port 0's pin 1, low with a cable (`0x006d5be0` reads bit 1 of
+/// `0xfff89014`).
+pub struct HdmiConnector {
+    pub sink: &'static str,
+    pub transmitter: &'static str,
+    pub detect: Pin,
+}
+
+pub const HDMI_CONNECTOR: HdmiConnector = HdmiConnector { sink: "hdmisink", transmitter: "hdmi", detect: Pin { port: 0, pin: 1 } };
 
 /// Core 0's stock power-off self-branch, `b .` at `0x00ec5818` (image 5).
 pub const POWER_OFF_TERMINAL: u32 = 0x00ec_5818;

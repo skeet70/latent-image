@@ -6,6 +6,7 @@ module StackWalk
   , Refused (..)
   , refusedReason
   , classify
+  , thumbEffect
   , written
   , writes
   , framePointer
@@ -125,7 +126,22 @@ always (A32.Cond c) = c == 14
 
 -- | The effect of the word at the address.
 classify :: Strictness -> Word32 -> Word32 -> Effect
-classify strictness address word = case A32.decode address word of
+classify strictness address word = effectOf strictness address word (A32.decode address word)
+
+-- | The `Permissive` effect of a decoded Thumb instruction (`T32`). r11 is an ordinary register in Thumb code.
+thumbEffect :: A32.Instruction -> Effect
+thumbEffect instruction = case instruction of
+  A32.Rejected A32.UndefinedEncoding -> Stop
+  A32.Rejected (A32.Coprocessor n) | n `notElem` [14, 15] -> Refuse FloatingPoint
+  A32.Rejected reason
+    | reason `elem` [A32.Unadmitted, A32.ExceptionReturn] -> Refuse UnadmittedEncoding
+    | otherwise -> Neutral
+  _ -> case effectOf Permissive 0 0 instruction of
+    FromFrame _ -> Refuse UnaccountedSpWrite
+    effect -> effect
+
+effectOf :: Strictness -> Word32 -> Word32 -> A32.Instruction -> Effect
+effectOf strictness address word decoded = case decoded of
   A32.StoreMultiple cond base A32.DecrementBefore True regs | base == A32.sp && admitted cond -> Reserve (4 * fromIntegral (length regs))
   A32.StoreMultiple _ base mode False _ | strictness == Strict && base == A32.sp && mode `elem` [A32.DecrementBefore, A32.DecrementAfter] ->
     Refuse BelowStackWrite

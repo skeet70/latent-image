@@ -1,9 +1,9 @@
 #![deny(unsafe_code)]
 
 use xm1_kernel::{Backend, Context, FlagBits, TaskFlags, TaskId, Timeout};
-use xm1_saclac_interface::{lens_effect, Calc, Calc1, Calc1Request, CalcRequest, CalcSub, CalcSubRequest, Flash, FlashRequest, ImageProcessor, ImageProcessorRequest, ImgDc, ImgDcRequest, LensCom, LensComRequest, LensDc, LensDcOperation, LensDcRequest, PeerOperation, Statistics, StatisticsRequest, stock::{parameters, StockCallbackWord}};
-use xm1_saclac_peers::{LensAccess, PeerError, PeerPorts};
-use xm1_saclac_shared::stock::Machine;
+use xm1_saclac_interface::{lens_effect, Calc, Calc1, Calc1Request, CalcRequest, CalcSub, CalcSubRequest, Flash, FlashRequest, ImageProcessor, ImageProcessorRequest, ImgDc, ImgDcRequest, LensCom, LensComRequest, LensDc, LensDcOperation, LensDcRequest, LensEffect, PeerOperation, Statistics, StatisticsRequest, stock::{parameters, StockCallbackWord}};
+use xm1_saclac_peers::{LensAccess, PeerError, PeerPorts, Poster as _};
+use xm1_saclac_shared::{lens_entries::LensEntry, stock::Machine};
 use crate::peer_context::Poster;
 
 /// The two rendezvous actually produced by the shot sequence.
@@ -45,6 +45,21 @@ impl<'a, M, B: Backend, L> Peers<'a, M, B, L> {
     }
 }
 
+/// The posters whose refusal stock's callers ignore: a refused message is counted (`crate::stock::drops`).
+macro_rules! unanswered_peer {
+    ($contract:ident, $request:ident) => {
+        impl<M, B: Backend, L: LensAccess + Copy> $contract for Peers<'_, M, B, L> {
+            type Error = PeerError;
+            fn request(&mut self, request: $request<'_>) -> Result<(), PeerError> {
+                let operation = PeerOperation::$contract(request.operation);
+                match $contract::request(&mut PeerPorts::new(self.poster, self.lens), request) {
+                    Err(PeerError::Refused(_)) => { crate::stock::drops::message(self.poster.header(operation)); Ok(()) }
+                    answer => answer,
+                }
+            }
+        }
+    };
+}
 macro_rules! peer {
     ($contract:ident, $request:ident) => {
         impl<M, B: Backend, L: LensAccess + Copy> $contract for Peers<'_, M, B, L> {
@@ -55,15 +70,15 @@ macro_rules! peer {
         }
     };
 }
-peer!(Calc, CalcRequest);
-peer!(Calc1, Calc1Request);
-peer!(CalcSub, CalcSubRequest);
-peer!(Flash, FlashRequest);
+unanswered_peer!(Calc, CalcRequest);
+unanswered_peer!(Calc1, Calc1Request);
+unanswered_peer!(CalcSub, CalcSubRequest);
+unanswered_peer!(Flash, FlashRequest);
 peer!(ImageProcessor, ImageProcessorRequest);
-peer!(ImgDc, ImgDcRequest);
+unanswered_peer!(ImgDc, ImgDcRequest);
 peer!(LensCom, LensComRequest);
 peer!(LensDc, LensDcRequest);
-peer!(Statistics, StatisticsRequest);
+unanswered_peer!(Statistics, StatisticsRequest);
 
 impl<M: Machine, B: Backend, L: LensAccess + Copy> Peers<'_, M, B, L> {
     /// f4727c/f472bc: publish the waiter before requesting, then hold task 43 for its flag.
@@ -76,7 +91,11 @@ impl<M: Machine, B: Backend, L: LensAccess + Copy> Peers<'_, M, B, L> {
         }
         self.machine.write_u32(crate::stock::RENDEZVOUS_WAITERS + kind.offset(), u32::from(context.id().get()));
         match kind {
-            Rendezvous::Adjustment => { self.machine.enter(crate::stock::REQUEST_ADJUSTMENT_SYNCHRONIZATION, &[self.callbacks.adjustment.0 as usize]); }
+            Rendezvous::Adjustment => {
+                if self.machine.enter_lens(LensEntry::SynchronizeAdjustment, &[self.callbacks.adjustment.0 as usize]).is_none() {
+                    return Err(Error::Peer(PeerError::LensSafetyContract(LensEffect::Unclassified)));
+                }
+            }
             Rendezvous::Lens => {
                 // 76f678..76f6b4 clears all eight bytes, stores the callback word and byte 0.
                 let mut bytes = [0; 8];
@@ -116,12 +135,11 @@ impl<M: Machine, B: Backend, L> SubjectSelection for Peers<'_, M, B, L> {
 
 impl<M: Machine, B: Backend, L> xm1_shot_sequence::boundary::Completions for Peers<'_, M, B, L> {
     fn self_complete(&mut self, completion: xm1_saclac_interface::Completion) {
-        let result = if completion == xm1_saclac_interface::Completion::Calculation8f {
-            crate::completion_callbacks::exposure_correction(&self.machine, self.poster, None)
+        if completion == xm1_saclac_interface::Completion::Calculation8f {
+            crate::completion_callbacks::exposure_correction(&self.machine, self.poster, None);
         } else {
-            crate::completion_callbacks::post(self.poster, completion, &[])
-        };
-        assert!(result.is_ok(), "saclac self completion enqueue failed");
+            crate::completion_callbacks::post(self.poster, completion, &[]);
+        }
     }
 }
 

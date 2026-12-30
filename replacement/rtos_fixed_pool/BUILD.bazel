@@ -21,7 +21,7 @@ xm1_rust_staticlib(
     name = "fixed-pool-rust",
     src = "src/lib.rs",
     crate_name = "xm1_rtos_fixed_pool",
-    data = _MODULES + ["//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs"],
+    data = _MODULES + ["//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs"],
 )
 
 [
@@ -29,7 +29,7 @@ xm1_rust_staticlib(
         name = "fixed-pool-stage-%s" % domain,
         src = "stage/adapter.rs",
         crate_name = "xm1_rtos_fixed_pool_stage",
-        data = _MODULES + ["src/lib.rs", "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs"],
+        data = _MODULES + ["src/lib.rs", "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs"],
         rustc_flags = [
             "--cfg",
             "'feature=\"domain-%s\"'" % domain,
@@ -61,7 +61,7 @@ genrule(
         "src/lib.rs",
         "src/sim.rs",
         "src/tests.rs",
-        "//replacement/rtos_layout:src/lib.rs",
+        "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs",
         "//replacement/rtos_reservation:src/lib.rs",
     ],
     outs = ["fixed-pool-host-tests-bin"],
@@ -85,7 +85,7 @@ genrule(
     name = "layout-facts-build",
     srcs = [
         "native/layout-facts.rs",
-        "//replacement/rtos_layout:src/lib.rs",
+        "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_wait:src/lib.rs",
         "//replacement/rtos_reservation:src/lib.rs",
     ],
     outs = ["layout-facts-bin"],

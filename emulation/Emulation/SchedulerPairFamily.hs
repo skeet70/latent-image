@@ -12,6 +12,7 @@ import Data.Bits ((.&.), (.|.), complement, shiftL, shiftR)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import Data.Word (Word32, Word64)
+import Emulation.SchedulerLockValue (AcquireSites, acquires)
 import Emulation.SchedulerPairCatalog (Address (..), FamilyService (..), Semantic (..))
 import Emulation.SchedulerPairModel (Memory)
 import Replacement.RtosOwnFirst.Regions (Domain (..))
@@ -162,8 +163,8 @@ data Pending = Pending
 data ReleaseWitness = ReleaseWitness { releaseTask :: Word32, releaseCore :: Int, releaseCall :: Word64, releaseAt :: Word64, releaseAddress :: Address, releaseValue :: Word32 } deriving (Eq,Show)
 
 -- | Only a forever timed flag wait is modeled; every other pending family call fails closed.
-checkPendingFamily :: [ReleaseWitness] -> Pending -> Either FamilyRefusal ()
-checkPendingFamily releases pending = case (pendingSemantic pending, pendingTerminal pending) of
+checkPendingFamily :: AcquireSites -> [ReleaseWitness] -> Pending -> Either FamilyRefusal ()
+checkPendingFamily sites releases pending = case (pendingSemantic pending, pendingTerminal pending) of
   (FamilySemantic FlagTimedWait, Just terminal) -> foreverTimedWait terminal
   _ -> Left FamilyLifetime
   where
@@ -215,8 +216,8 @@ checkPendingFamily releases pending = case (pendingSemantic pending, pendingTerm
       let unlocked lock = [w | w <- releases, releaseTask w == task, releaseCore w == pendingCore pending,
               releaseCall w >= pendingEntryOrder pending, releaseAt w < saveOrder, releaseAddress w == Address lock, releaseValue w == 0]
           callerUnlockAt lock = maximum (0 : map releaseAt (unlocked lock))
-          acquired lock = [w | w <- releases, releaseTask w /= task, releaseAt w > callerUnlockAt lock, releaseAddress w == Address lock, releaseValue w == 1]
-          lockOk lock value = not (null (unlocked lock)) && (value == 0 || (value == 1 && not (null (acquired lock))))
+          acquired lock = [w | w <- releases, releaseTask w /= task, releaseAt w > callerUnlockAt lock, releaseAddress w == Address lock, acquires sites (releaseCore w) (releaseValue w)]
+          lockOk lock value = not (null (unlocked lock)) && (value == 0 || any ((== value) . releaseValue) (acquired lock))
       expect FamilyLifetime (lockOk lockWord objectLock && lockOk schedulerLockAddress schedulerLock)
       savedSp <- wordAt (task+0x18) terminal
       savedPc <- wordAt (task+0x1c) terminal

@@ -41,6 +41,11 @@ struct DestinationPointer(u32);
 #[repr(transparent)]
 pub struct Status(u32);
 
+impl Status {
+    const RESIDENT: Self = Self(0);
+    const REFUSED_MODE: Self = Self((-255_i32) as u32);
+}
+
 #[repr(transparent)]
 struct ModeValue(u32);
 
@@ -238,8 +243,11 @@ pub unsafe extern "C" fn xm1_image5_load() -> Status {
         if segment.is_null() {
             loop {}
         }
-        let offset = segment.flash_offset();
-        let length = segment.flash_length();
+        let media = if cfg!(xm1_sd_resident) {
+            None
+        } else {
+            Some((segment.flash_offset(), segment.flash_length()))
+        };
         xm1_image5_marker(MarkerId::MainStart);
         let base = segment.bss_base();
         let policy = if !base.is_word_aligned() {
@@ -254,32 +262,39 @@ pub unsafe extern "C" fn xm1_image5_load() -> Status {
                     .policy()
             }
         };
-        let block = offset.block();
-        let blocks = length.rounded_blocks();
-        let status = match xm1_image5_mode().classify() {
-            LoadMode::Read => {
-                xm1_image5_marker(MarkerId::LoadStart);
-                xm1_image5_decoder_init(segment.destination(), StagingPointer::Image5);
-                let status = xm1_image5_read(
+        let mode = xm1_image5_mode();
+        let status = if let Some((offset, length)) = media {
+            let block = offset.block();
+            let blocks = length.rounded_blocks();
+            match mode.classify() {
+                LoadMode::Read => {
+                    xm1_image5_marker(MarkerId::LoadStart);
+                    xm1_image5_decoder_init(segment.destination(), StagingPointer::Image5);
+                    let status = xm1_image5_read(
+                        block,
+                        blocks,
+                        StagingPointer::Image5,
+                        Some(xm1_image5_feed),
+                        SkipPolicy::SkipBadBlocks,
+                    );
+                    xm1_image5_marker(MarkerId::LoadEnd);
+                    xm1_image5_marker(MarkerId::DecodeStart);
+                    xm1_image5_decoder_finish();
+                    xm1_image5_marker(MarkerId::DecodeEnd);
+                    status
+                }
+                LoadMode::Skip => xm1_image5_read(
                     block,
                     blocks,
                     StagingPointer::Image5,
-                    Some(xm1_image5_feed),
+                    None,
                     SkipPolicy::SkipBadBlocks,
-                );
-                xm1_image5_marker(MarkerId::LoadEnd);
-                xm1_image5_marker(MarkerId::DecodeStart);
-                xm1_image5_decoder_finish();
-                xm1_image5_marker(MarkerId::DecodeEnd);
-                status
+                ),
             }
-            LoadMode::Skip => xm1_image5_read(
-                block,
-                blocks,
-                StagingPointer::Image5,
-                None,
-                SkipPolicy::SkipBadBlocks,
-            ),
+        } else if mode.0 == 1 {
+            Status::RESIDENT
+        } else {
+            Status::REFUSED_MODE
         };
         match policy {
             BssPolicy::Requested => FillFlag::wait(),

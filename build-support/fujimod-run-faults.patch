@@ -1,0 +1,717 @@
+Faults and supplies a run declares: lost interrupt requests, a kept supply, a cable pulled in a USB session, a USB DMA channel
+that never stops, a statistics record lost at an overrun and a course of statistics over the live frames. None is in a
+checkpoint, and without a declaration nothing changes. Each interrupt controller also tells which lines interrupted each other.
+
+diff --git a/crates/emulator-devices/src/capability.rs b/crates/emulator-devices/src/capability.rs
+index cad43df..8290d80 100644
+--- a/crates/emulator-devices/src/capability.rs
++++ b/crates/emulator-devices/src/capability.rs
+@@ -79,6 +79,10 @@ pub trait UsbPort {
+     fn host_out(&mut self, cx: &mut Cx<'_>, endpoint: u8, packet: &[u8]) -> Result<(), String>;
+     fn host_in(&mut self, cx: &mut Cx<'_>, endpoint: u8, size: usize) -> Result<Vec<u8>, String>;
+     fn host_in_token(&mut self, cx: &mut Cx<'_>, endpoint: u8) -> Result<(), String>;
++    /// Reports a cable pulled in a session.
++    fn host_detach(&mut self, cx: &mut Cx<'_>) -> Result<(), String>;
++    /// Keeps a started DMA channel from finishing or stopping.
++    fn host_stick_channels(&mut self, stuck: bool) -> Result<(), String>;
+ }
+ impl Capability for dyn UsbPort {
+     fn of(device: &dyn Device) -> Option<&Self> {
+diff --git a/crates/emulator-devices/src/exr2/clock.rs b/crates/emulator-devices/src/exr2/clock.rs
+index ff46048..75fda4f 100644
+--- a/crates/emulator-devices/src/exr2/clock.rs
++++ b/crates/emulator-devices/src/exr2/clock.rs
+@@ -65,8 +65,30 @@ pub struct Clocks {
+     state: State,
+     output: Output,
+     words: Words,
++    supply: Supply,
++}
++/// Whether the supply ends with the power hold; no checkpoint holds it.
++#[derive(Default)]
++enum Supply {
++    #[default]
++    EndsWithHold,
++    /// It stays; the ticks at which it would have ended.
++    Stays(Vec<u64>),
+ }
+ impl Clocks {
++    /// From here on a released power hold is noted and the board stays supplied.
++    pub fn keep_supply(&mut self) {
++        if matches!(self.supply, Supply::EndsWithHold) {
++            self.supply = Supply::Stays(Vec::new());
++        }
++    }
++    /// The ticks at which a kept supply would have ended.
++    pub fn supply_ends(&self) -> &[u64] {
++        match &self.supply {
++            Supply::EndsWithHold => &[],
++            Supply::Stays(ends) => ends,
++        }
++    }
+     pub fn new(options: Options, _: ()) -> Result<Self, String> {
+         if options.output_settle_ticks == 0 {
+             return Err("clock control requires positive settling time".into());
+@@ -78,6 +100,7 @@ impl Clocks {
+             options,
+             output: Output::default(),
+             words,
++            supply: Supply::default(),
+             state: State {
+                 registers,
+                 output_due: None,
+@@ -235,6 +258,10 @@ impl Device for Clocks {
+             self.state.output_due = None;
+             self.publish();
+         }
++        if let (Some(due), Supply::Stays(ends)) = (self.state.power_off_due.filter(|at| *at <= cx.now()), &mut self.supply) {
++            ends.push(due);
++            self.state.power_off_due = None;
++        }
+         if self.state.power_off_due.is_some_and(|at| at <= cx.now()) {
+             cx.fail(format!(
+                 "supply off: power hold FFF88084 bit 0 released for {POWER_HOLD_RELEASE_LIMIT_TICKS} ticks"
+@@ -276,6 +303,22 @@ mod tests {
+         .unwrap()
+     }
+     #[test]
++    fn a_kept_supply_outlives_the_power_hold_and_notes_each_release() {
++        let hold = BASE + 0x84;
++        let (mut clock, mut host) = (clock(), TestHost::new());
++        clock.keep_supply();
++        for value in [1, 0] {
++            write(&mut clock, &mut host, hold, value);
++        }
++        let first = POWER_HOLD_RELEASE_LIMIT_TICKS;
++        advance(&mut clock, &mut host, first);
++        assert_eq!((clock.supply_ends(), clock.next_deadline(host.now)), (&[first][..], None));
++        assert_eq!(read(&mut clock, &mut host, hold) & 1, 0);
++        write(&mut clock, &mut host, hold, 0);
++        advance(&mut clock, &mut host, 2 * first);
++        assert_eq!(clock.supply_ends(), [first, 2 * first]);
++    }
++    #[test]
+     fn released_power_hold_cuts_the_supply_unless_held_again() {
+         let hold = BASE + 0x84;
+         let mut clock = clock();
+diff --git a/crates/emulator-devices/src/exr2/irq.rs b/crates/emulator-devices/src/exr2/irq.rs
+index 60d268b..0d2e4fd 100644
+--- a/crates/emulator-devices/src/exr2/irq.rs
++++ b/crates/emulator-devices/src/exr2/irq.rs
+@@ -184,6 +184,43 @@ struct Source {
+     priority: u8,
+ }
+ 
++/// What one controller's interrupts did to each other. No checkpoint holds it.
++#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
++pub struct Nesting {
++    /// The most lines in service at once, the outermost first.
++    pub deepest: Vec<u8>,
++    /// How often a line was taken while another was in service, by the interrupted line and the taken one.
++    pub pairs: BTreeMap<(u8, u8), u64>,
++    /// The longest time each line stood pending and enabled before the guest took it.
++    pub longest_waits: BTreeMap<u8, Wait>,
++}
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
++pub struct Wait {
++    pub ticks: u64,
++    pub since: u64,
++    /// The line in service when the wait began.
++    pub behind: Option<u8>,
++}
++/// Each line that is pending and enabled, since when, and behind which line in service.
++struct Waiting {
++    lines: [u32; 4],
++    since: [(u64, Option<u8>); 128],
++}
++impl Waiting {
++    fn note(&mut self, state: &State, now: u64) {
++        let behind = state.active.last().map(|source| source.line);
++        for group in 0..4 {
++            let lines = state.pending[group] & state.enabled[group];
++            let mut fresh = lines & !self.lines[group];
++            while fresh != 0 {
++                self.since[group * 32 + fresh.trailing_zeros() as usize] = (now, behind);
++                fresh &= fresh - 1;
++            }
++            self.lines[group] = lines;
++        }
++    }
++}
++
+ #[derive(Clone, Serialize, Deserialize)]
+ #[serde(deny_unknown_fields)]
+ struct State {
+@@ -217,6 +254,8 @@ pub struct InterruptController {
+     enables: Option<Box<dyn EnableOutput>>,
+     software: Vec<SoftwareOutput>,
+     state: State,
++    nesting: Nesting,
++    waiting: Waiting,
+ }
+ 
+ enum RegisterError {
+@@ -263,6 +302,11 @@ impl InterruptController {
+                 active: Vec::with_capacity(16),
+                 reset: [0; 2],
+             },
++            nesting: Nesting::default(),
++            waiting: Waiting {
++                lines: [0; 4],
++                since: [(0, None); 128],
++            },
+         };
+         controller.rebuild_configuration();
+         Ok(controller)
+@@ -371,7 +415,34 @@ impl InterruptController {
+         }
+         Ok(selected)
+     }
+-    fn publish(&self, cx: &mut Cx<'_>) {
++    pub fn nesting(&self) -> &Nesting {
++        &self.nesting
++    }
++    /// Notes the line the guest just took.
++    fn note_taken(&mut self, now: u64) {
++        let active = &self.state.active;
++        let Some(taken) = active.last().map(|source| source.line) else {
++            return;
++        };
++        let (since, behind) = self.waiting.since[taken as usize];
++        let wait = Wait {
++            ticks: now.saturating_sub(since),
++            since,
++            behind,
++        };
++        let longest = self.nesting.longest_waits.entry(taken).or_insert(wait);
++        if wait.ticks > longest.ticks {
++            *longest = wait;
++        }
++        if let [.., interrupted, _] = active.as_slice() {
++            *self.nesting.pairs.entry((interrupted.line, taken)).or_default() += 1;
++        }
++        if active.len() > self.nesting.deepest.len() {
++            self.nesting.deepest = active.iter().map(|source| source.line).collect();
++        }
++    }
++    fn publish(&mut self, cx: &mut Cx<'_>) {
++        self.waiting.note(&self.state, cx.now());
+         self.publish_state_outputs();
+         if let Some(output) = &self.enables {
+             output.publish(self.state.enabled);
+@@ -588,9 +659,13 @@ impl Device for InterruptController {
+             cx.unmodeled();
+             return 0;
+         };
++        let in_service = self.state.active.len();
+         match self.read_register(offset) {
+             Ok(value) => {
+                 if offset == 0x200 {
++                    if self.state.active.len() > in_service {
++                        self.note_taken(cx.now());
++                    }
+                     self.publish(cx);
+                 }
+                 u64::from(value)
+@@ -645,10 +720,11 @@ impl Device for InterruptController {
+ mod tests {
+     use super::*;
+     use crate::{Host, Record};
++    thread_local!(static TICK: std::cell::Cell<u64> = const { std::cell::Cell::new(7) });
+     struct Services;
+     impl Host for Services {
+         fn now(&self) -> u64 {
+-            7
++            TICK.get()
+         }
+         fn schedule(&mut self, _: usize, _: u64, _: u64) {
+             panic!("unexpected schedule")
+@@ -756,6 +832,45 @@ mod tests {
+         assert!(pins.irq());
+     }
+     #[test]
++    fn nesting_names_the_interrupted_line_and_the_longest_wait() {
++        let (mut d, pins) = model(Arbitration::ActiveBitmap);
++        for (line, priority) in [(3, 7), (1, 2), (5, 7)] {
++            source(&mut d, line, priority);
++        }
++        assert_eq!(d.nesting(), &Nesting::default());
++        let take = |d: &mut InterruptController, tick| {
++            TICK.set(tick);
++            access(d, 0x200, None).unwrap()
++        };
++        let end = |d: &mut InterruptController, line: u32| {
++            access(d, 0x120, Some(1 << line)).unwrap();
++            access(d, 0x200, Some(0)).unwrap();
++        };
++        TICK.set(10);
++        access(&mut d, 0xc0, Some(1 << 3)).unwrap();
++        take(&mut d, 12);
++        TICK.set(20);
++        for line in [1, 5] {
++            pins.pulse(line).unwrap();
++        }
++        advance(&mut d).unwrap();
++        take(&mut d, 21);
++        // A read with nothing to take gives the line in service again.
++        take(&mut d, 22);
++        end(&mut d, 1);
++        end(&mut d, 3);
++        take(&mut d, 60);
++        end(&mut d, 5);
++        let nesting = d.nesting();
++        assert_eq!(nesting.deepest, [3, 1]);
++        assert_eq!(nesting.pairs, BTreeMap::from([((3, 1), 1)]));
++        let wait = |ticks, since, behind| Wait { ticks, since, behind };
++        assert_eq!(
++            nesting.longest_waits,
++            BTreeMap::from([(1, wait(1, 20, Some(3))), (3, wait(2, 10, None)), (5, wait(40, 20, Some(3)))])
++        );
++    }
++    #[test]
+     fn bitmap_arbitration_nests_only_strictly_higher_priorities_and_restores_the_parent() {
+         let (mut d, pins) = model(Arbitration::ActiveBitmap);
+         for (line, priority) in [(3, 7), (5, 7), (1, 2)] {
+diff --git a/crates/emulator-exr2-io/src/usb/device.rs b/crates/emulator-exr2-io/src/usb/device.rs
+index 5e3bf30..5533669 100644
+--- a/crates/emulator-exr2-io/src/usb/device.rs
++++ b/crates/emulator-exr2-io/src/usb/device.rs
+@@ -192,4 +192,11 @@ impl fujimod_emulator_devices::capability::UsbPort for UsbController {
+     fn host_in_token(&mut self, cx: &mut fujimod_emulator_devices::Cx<'_>, endpoint: u8) -> std::result::Result<(), String> {
+         self.endpoint_mut()?.host_in_token(cx, endpoint)
+     }
++    fn host_detach(&mut self, cx: &mut fujimod_emulator_devices::Cx<'_>) -> std::result::Result<(), String> {
++        self.endpoint_mut()?.host_detach(cx)
++    }
++    fn host_stick_channels(&mut self, stuck: bool) -> std::result::Result<(), String> {
++        self.endpoint_mut()?.host_stick_channels(stuck);
++        Ok(())
++    }
+ }
+diff --git a/crates/emulator-exr2-isp-statistics/src/producer.rs b/crates/emulator-exr2-isp-statistics/src/producer.rs
+index 3f87390..f80af99 100644
+--- a/crates/emulator-exr2-isp-statistics/src/producer.rs
++++ b/crates/emulator-exr2-isp-statistics/src/producer.rs
+@@ -162,8 +162,17 @@ pub struct Block18000 {
+     pixel_cache: crate::pixel_statistics::Cache,
+     /// Session telemetry, kept across restores and outside saved state.
+     edges: FrameEdgeCounts,
++    /// The ticks of the records a host declares lost where a completion has no modeled law; outside saved state.
++    dropped: Option<Vec<u64>>,
+ }
+ impl Block18000 {
++    /// From here on a record that completes beside an unacknowledged one is lost and noted.
++    pub fn drop_overruns(&mut self) {
++        self.dropped.get_or_insert_default();
++    }
++    pub fn dropped_records(&self) -> &[u64] {
++        self.dropped.as_deref().unwrap_or_default()
++    }
+     pub fn new(options: Options, wiring: Wiring) -> Result<Self, String> {
+         if options.clock.delay(1).is_err() || options.ack_ticks == 0 || options.stop_ticks == 0 {
+             return Err("statistics clocks must be positive".into());
+@@ -227,6 +236,7 @@ impl Block18000 {
+             histogram_bytes: [0; 1024],
+             pixel_cache: Default::default(),
+             edges: FrameEdgeCounts::default(),
++            dropped: None,
+         })
+     }
+     fn offset(address: u64, size: u8) -> Result<(bool, usize), String> {
+@@ -674,6 +684,12 @@ impl Block18000 {
+                 // completion beside an unacknowledged record has no modeled law.
+                 let queue = self.ack_channel.is_some();
+                 if queue && (self.ack_queued || !self.acknowledged()) {
++                    if let Some(dropped) = &mut self.dropped {
++                        dropped.push(p.due);
++                        self.pending = None;
++                        self.raster_completion = None;
++                        return self.latch(cx.now());
++                    }
+                     return Err("unsupported statistics completion overrun: a record completed while the previous record was unacknowledged".into());
+                 }
+                 self.finish_raster()?;
+diff --git a/crates/emulator-exr2-isp-statistics/src/tests/producer.rs b/crates/emulator-exr2-isp-statistics/src/tests/producer.rs
+index 3999b21..5c71386 100644
+--- a/crates/emulator-exr2-isp-statistics/src/tests/producer.rs
++++ b/crates/emulator-exr2-isp-statistics/src/tests/producer.rs
+@@ -342,6 +342,23 @@ fn a_completion_beside_an_unacknowledged_record_stops_as_an_overrun() {
+     assert_eq!(m.effects.len(), effects);
+ }
+ 
++#[test]
++fn a_declared_loss_drops_the_overrun_and_the_next_record_completes() {
++    let (mut d, frames, _, _, mut m) = producer(false);
++    d.drop_overruns();
++    for (index, tick) in [(1, 10), (2, 15), (3, 25)] {
++        frames.publish(FrameEdge { index, tick }).unwrap();
++        advance(&mut d, &mut m, tick);
++    }
++    assert_eq!(d.dropped_records(), [20]);
++    let interrupts = |m: &Memory| m.effects.iter().filter(|effect| matches!(effect, Effect::Irq(..))).count();
++    assert_eq!(interrupts(&m), 1);
++    acknowledge(&mut d, &mut m, 0);
++    acknowledge(&mut d, &mut m, 1);
++    advance(&mut d, &mut m, 30);
++    assert_eq!((d.dropped_records(), interrupts(&m)), (&[20][..], 2));
++}
++
+ #[test]
+ fn switching_from_sensor_statistics_restores_the_external_span_layout() {
+     use fujimod_emulator_imaging::exposure::{Calibration, ExposedFrame, Exposure};
+diff --git a/crates/emulator-imaging/src/scene/frames.rs b/crates/emulator-imaging/src/scene/frames.rs
+index 92557a3..e4c7eef 100644
+--- a/crates/emulator-imaging/src/scene/frames.rs
++++ b/crates/emulator-imaging/src/scene/frames.rs
+@@ -261,6 +261,14 @@ pub struct StatisticsSpan {
+ pub struct StatisticsFrame {
+     pub edge: Option<FrameEdge>,
+     pub spans: Vec<StatisticsSpan>,
++    /// No checkpoint holds it.
++    #[serde(skip)]
++    course: Option<Course>,
++}
++/// Spans that a host declares for later frames, each from its offset to the first followed frame on, in ascending order.
++struct Course {
++    first: Option<FrameEdge>,
++    steps: std::collections::VecDeque<(u64, Vec<StatisticsSpan>)>,
+ }
+ /// A fixed-layout bank input, including optional destination 9 (histogram).
+ /// External producers update bytes in place before publishing the next edge.
+@@ -310,7 +318,11 @@ impl StatisticsFrames {
+                 return Err("invalid statistics span layout".into());
+             }
+         }
+-        let result = Self(Arc::new(Mutex::new(StatisticsFrame { edge: None, spans })));
++        let result = Self(Arc::new(Mutex::new(StatisticsFrame {
++            edge: None,
++            spans,
++            course: None,
++        })));
+         drop(result.0.lock().unwrap());
+         Ok(result)
+     }
+@@ -335,9 +347,37 @@ impl StatisticsFrames {
+         {
+             return Err("statistics frame edge must be monotonic".into());
+         }
++        let frame = &mut *frame;
++        if let Some(course) = &mut frame.course {
++            let first = course.first.get_or_insert(edge).index;
++            while let Some((_, spans)) = course
++                .steps
++                .pop_front_if(|(offset, _)| *offset <= edge.index - first)
++            {
++                frame.spans = spans;
++            }
++        }
+         frame.edge = Some(edge);
+         Ok(())
+     }
++    /// From the next frame on takes each step's spans at its frame offset; the last ones stay.
++    pub fn follow(&self, steps: Vec<(u64, Vec<StatisticsSpan>)>) -> Result<(), String> {
++        if !steps.windows(2).all(|pair| pair[0].0 < pair[1].0) {
++            return Err("a statistics course needs ascending frame offsets".into());
++        }
++        for (_, spans) in &steps {
++            Self::new(spans.clone())?;
++        }
++        self.0.lock().map_err(|_| "statistics-frame poisoned")?.course = Some(Course {
++            first: None,
++            steps: steps.into(),
++        });
++        Ok(())
++    }
++    /// The first frame that followed the declared course.
++    pub fn course_start(&self) -> Option<FrameEdge> {
++        self.0.lock().ok()?.course.as_ref()?.first
++    }
+     pub fn update(&self, index: usize, bytes: &[u8]) -> Result<(), String> {
+         let mut frame = self.0.lock().unwrap();
+         let span = frame
+@@ -407,4 +447,30 @@ mod checkpoint_tests {
+         assert!(image.restore_checkpoint(&invalid).is_err());
+         assert_eq!(image.fingerprint(), before);
+     }
++
++    #[test]
++    fn a_course_counts_frames_from_its_first_edge_and_keeps_the_last_spans() {
++        let spans = |value: u8| {
++            vec![StatisticsSpan {
++                destination: 2,
++                offset: 0,
++                bytes: vec![value; 4],
++            }]
++        };
++        let frames = StatisticsFrames::new(spans(0)).unwrap();
++        assert!(frames.follow(vec![(1, spans(1)), (1, spans(2))]).is_err());
++        frames.publish(FrameEdge { index: 7, tick: 10 }).unwrap();
++        frames.follow(vec![(0, spans(1)), (2, spans(2)), (3, spans(3))]).unwrap();
++        let seen: Vec<u8> = [8, 9, 11, 12]
++            .map(|index| {
++                frames.publish(FrameEdge { index, tick: index * 10 }).unwrap();
++                frames.0.lock().unwrap().spans[0].bytes[0]
++            })
++            .into();
++        assert_eq!(seen, [1, 1, 3, 3]);
++        assert_eq!(frames.course_start(), Some(FrameEdge { index: 8, tick: 80 }));
++        let saved = frames.checkpoint().unwrap();
++        frames.restore_checkpoint(&saved).unwrap();
++        assert_eq!(frames.course_start(), None);
++    }
+ }
+diff --git a/crates/emulator-parts-io/src/usb_endpoint.rs b/crates/emulator-parts-io/src/usb_endpoint.rs
+index 5309d81..aabe3de 100644
+--- a/crates/emulator-parts-io/src/usb_endpoint.rs
++++ b/crates/emulator-parts-io/src/usb_endpoint.rs
+@@ -158,6 +158,8 @@ pub struct Endpoint {
+     fresh: [bool; 2],
+     active: Option<Transfer>,
+     scratch: Box<[u8]>,
++    /// A host's choice that no checkpoint holds: a started channel never finishes and never stops.
++    channels_stuck: bool,
+ }
+ impl Endpoint {
+     pub fn new(options: EndpointOptions, wiring: Wiring) -> Result<Self, String> {
+@@ -212,6 +214,7 @@ impl Endpoint {
+             fresh: [false; 2],
+             active: None,
+             scratch: vec![0; limit].into_boxed_slice(),
++            channels_stuck: false,
+         })
+     }
+     fn reg(&self, o: usize) -> u32 {
+@@ -259,6 +262,13 @@ impl Endpoint {
+         }
+         self.flag(cx, 0x34, 0x1000)
+     }
++    /// The cause a cable pulled in a session leaves: bit 46 of the three cause registers taken together.
++    pub fn host_detach(&mut self, cx: &mut Cx<'_>) -> Result<(), String> {
++        self.flag(cx, 0x34, 0x4000)
++    }
++    pub fn host_stick_channels(&mut self, stuck: bool) {
++        self.channels_stuck = stuck;
++    }
+     pub fn host_setup(&mut self, cx: &mut Cx<'_>, packet: &[u8]) -> Result<(), String> {
+         if packet.len() != 8 || self.setup_position < self.setup_length {
+             return Err("USB setup requires eight bytes and empty FIFO".into());
+@@ -430,7 +440,7 @@ impl Endpoint {
+         self.signal(cx)
+     }
+     fn complete(&mut self, cx: &mut Cx<'_>) -> Result<(), String> {
+-        let Some(a) = self.active.as_ref() else {
++        let Some(a) = self.active.as_ref().filter(|_| !self.channels_stuck) else {
+             return Ok(());
+         };
+         if a.due.is_none_or(|due| due > cx.now()) {
+@@ -553,7 +563,7 @@ impl Endpoint {
+                     if value & !0x10001 != 0 {
+                         return Err("USB DMA control bits unsupported".into());
+                     }
+-                    if value & 0x10000 != 0 {
++                    if value & 0x10000 != 0 && !self.channels_stuck {
+                         if self.active.as_ref().is_some_and(|a| a.channel == channel) {
+                             self.active = None;
+                         }
+@@ -710,7 +720,7 @@ impl Device for Endpoint {
+         self.advance(cx);
+     }
+     fn next_deadline(&self, _: u64) -> Option<u64> {
+-        self.active.as_ref().and_then(|a| a.due)
++        self.active.as_ref().filter(|_| !self.channels_stuck).and_then(|a| a.due)
+     }
+     fn pollable(&self, address: u64, size: u8) -> bool {
+         Self::offset(address, size)
+@@ -843,6 +853,30 @@ mod tests {
+         assert!(m.host_in(&mut h.cx(), 0x82, 64).is_err());
+     }
+     #[test]
++    fn a_pulled_cable_sets_bit_46_of_the_causes_until_it_is_cleared() {
++        let (mut m, mut h) = (model(), Ram::new(0x10000));
++        m.host_detach(&mut h.cx()).unwrap();
++        let causes = [0x2c, 0x30, 0x34].map(|o| read(&mut m, &mut h, CORE + o, 2));
++        assert_eq!(causes[0] | causes[1] << 16 | causes[2] << 32, 1 << 46);
++        assert_eq!(h.effects.last(), Some(&Effect::Irq(84, true)));
++        write(&mut m, &mut h, CORE + 0x5c, 2, 0xbfff);
++        assert_eq!(h.effects.last(), Some(&Effect::Irq(84, false)));
++    }
++    #[test]
++    fn a_stuck_channel_stays_busy_through_its_deadline_and_a_stop() {
++        let (mut m, mut h) = (model(), Ram::new(0x10000));
++        m.host_stick_channels(true);
++        arm(&mut m, &mut h, true, 128, 100);
++        assert_eq!(m.next_deadline(0), None);
++        h.now = 100;
++        m.advance(&mut h.cx());
++        write(&mut m, &mut h, PHY + 0x804, 4, 0x10000);
++        assert_eq!(read(&mut m, &mut h, PHY + 0x810, 4) & 7, 1);
++        m.host_stick_channels(false);
++        write(&mut m, &mut h, PHY + 0x804, 4, 0x10000);
++        assert_eq!(read(&mut m, &mut h, PHY + 0x810, 4) & 7, 0);
++    }
++    #[test]
+     fn unread_status_packets_fill_port_two_then_drop_while_control_refuses() {
+         let mut device = model();
+         let mut host = Ram::new(0x10000);
+diff --git a/crates/emulator/src/board/keyframe.rs b/crates/emulator/src/board/keyframe.rs
+index 5b861ce..2ffecfb 100644
+--- a/crates/emulator/src/board/keyframe.rs
++++ b/crates/emulator/src/board/keyframe.rs
+@@ -113,6 +113,7 @@ impl State {
+             error,
+             records,
+             irq_observations,
++            dropped_interrupts: _,
+             console,
+             frames,
+             outputs,
+diff --git a/crates/emulator/src/board/mod.rs b/crates/emulator/src/board/mod.rs
+index 5663b7e..b7b1a93 100644
+--- a/crates/emulator/src/board/mod.rs
++++ b/crates/emulator/src/board/mod.rs
+@@ -92,6 +92,7 @@ struct State {
+     error: Option<String>,
+     records: Vec<Record>,
+     irq_observations: Option<(usize, Vec<Value>)>,
++    dropped_interrupts: DroppedInterrupts,
+     console: Vec<String>,
+     frames: std::collections::BTreeMap<usize, fujimod_emulator_devices::graphics::scanout::Frame>,
+     outputs: std::collections::BTreeMap<usize, Value>,
+@@ -319,6 +320,7 @@ impl Board {
+             error: None,
+             records: vec![],
+             irq_observations: None,
++            dropped_interrupts: DroppedInterrupts::default(),
+             console: vec![],
+             frames: Default::default(),
+             outputs: Default::default(),
+@@ -533,6 +535,13 @@ impl Board {
+     }
+     /// Explicit external interrupt input. Applying its effect remains guest
+     /// work at the controller's immediate deadline, rather than a host read.
++    /// Loses the next `count` requests of `line`, on any core, in place of an earlier count.
++    pub fn drop_interrupts(&mut self, line: u32, count: u32) {
++        self.state.borrow_mut().dropped_interrupts.left.insert(line, count);
++    }
++    pub fn lost_interrupts(&self) -> Vec<LostInterrupt> {
++        self.state.borrow().dropped_interrupts.lost.clone()
++    }
+     pub fn raise_irq(&mut self, core: usize, line: u32) -> Result<(), String> {
+         let mut s = self.state.borrow_mut();
+         s.with_host(&self.cpus, |_, host| host.raise_irq(core, line))?;
+@@ -1253,6 +1262,7 @@ impl State {
+             error,
+             records,
+             irq_observations,
++            dropped_interrupts,
+             console,
+             frames,
+             outputs,
+@@ -1278,6 +1288,7 @@ impl State {
+             error,
+             records,
+             irq_observations,
++            dropped_interrupts,
+             console,
+             frames,
+             outputs,
+@@ -1505,6 +1516,29 @@ impl State {
+         )
+     }
+ }
++/// Interrupt requests a host declares lost: the number left for each line, and every one lost so far. No checkpoint holds them.
++#[derive(Default)]
++struct DroppedInterrupts {
++    left: std::collections::BTreeMap<u32, u32>,
++    lost: Vec<LostInterrupt>,
++}
++/// One lost request.
++#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
++pub struct LostInterrupt {
++    pub tick: u64,
++    pub core: usize,
++    pub line: u32,
++}
++impl DroppedInterrupts {
++    fn take(&mut self, tick: u64, core: usize, line: u32) -> bool {
++        let Some(left) = self.left.get_mut(&line).filter(|left| **left > 0) else {
++            return false;
++        };
++        *left -= 1;
++        self.lost.push(LostInterrupt { tick, core, line });
++        true
++    }
++}
+ struct Services<'a> {
+     execution_policy: ExecutionPolicy,
+     device_workers: usize,
+@@ -1518,6 +1552,7 @@ struct Services<'a> {
+     error: &'a mut Option<String>,
+     records: &'a mut Vec<Record>,
+     irq_observations: &'a mut Option<(usize, Vec<Value>)>,
++    dropped_interrupts: &'a mut DroppedInterrupts,
+     console: &'a mut Vec<String>,
+     frames: &'a mut std::collections::BTreeMap<
+         usize,
+@@ -1587,6 +1622,9 @@ impl Host for Services<'_> {
+         self.remember(r);
+     }
+     fn raise_irq(&mut self, cpu: usize, line: u32) -> Result<(), String> {
++        if self.dropped_interrupts.take(self.timeline.now(), cpu, line) {
++            return Ok(());
++        }
+         if let Some(Some(controller)) = self.core_interrupts.get(cpu) {
+             controller.inputs.pulse(line)?;
+             if let Some((limit, rows)) = self.irq_observations.as_mut()
+@@ -1603,6 +1641,9 @@ impl Host for Services<'_> {
+         self.set_core_irq(cpu, line, true)
+     }
+     fn set_core_irq(&mut self, cpu: usize, line: u32, level: bool) -> Result<(), String> {
++        if level && self.dropped_interrupts.take(self.timeline.now(), cpu, line) {
++            return Ok(());
++        }
+         if let Some(Some(controller)) = self.core_interrupts.get(cpu) {
+             controller.inputs.level(line, level)?;
+             if let Some((limit, rows)) = self.irq_observations.as_mut()
+diff --git a/crates/emulator/src/board/tests.rs b/crates/emulator/src/board/tests.rs
+index a9965ab..7464f74 100644
+--- a/crates/emulator/src/board/tests.rs
++++ b/crates/emulator/src/board/tests.rs
+@@ -208,6 +208,20 @@ fn build_rprofile_with_inputs(
+     (board, probe)
+ }
+ #[test]
++fn declared_lost_interrupts_never_reach_the_controller_and_the_next_one_does() {
++    let inputs = fujimod_emulator_devices::exr2::irq::Inputs::default();
++    let (mut board, _) = build_rprofile_with_inputs(bus::Mode::Strict, true, Some(inputs));
++    board.observe_transactions(Some(8));
++    board.drop_interrupts(0x6f, 2);
++    for line in [0x6f, 0x6e, 0x6f, 0x6f] {
++        board.raise_irq(0, line).unwrap();
++    }
++    let lost: Vec<_> = board.lost_interrupts().iter().map(|lost| (lost.core, lost.line)).collect();
++    assert_eq!(lost, [(0, 0x6f), (0, 0x6f)]);
++    let delivered: Vec<_> = board.transactions()["irq_events"].as_array().unwrap().iter().map(|row| row["line"].as_u64().unwrap()).collect();
++    assert_eq!(delivered, [0x6e, 0x6f]);
++}
++#[test]
+ fn counted_rprofile_services_exact_deadlines_and_preserves_host_pause_state() {
+     let run = |pause| {
+         let (mut board, probe) = build_rprofile(bus::Mode::Strict, true);
+diff --git a/crates/emulator/src/session/usb.rs b/crates/emulator/src/session/usb.rs
+index f12beda..00bb563 100644
+--- a/crates/emulator/src/session/usb.rs
++++ b/crates/emulator/src/session/usb.rs
+@@ -31,6 +31,12 @@ impl Session {
+     pub fn usb_in_token(&mut self, name: &str, endpoint: u8) -> Result<(), String> {
+         self.usb_input(name, |port, cx| port.host_in_token(cx, endpoint))
+     }
++    pub fn usb_detach(&mut self, name: &str) -> Result<(), String> {
++        self.usb_input(name, |port, cx| port.host_detach(cx))
++    }
++    pub fn usb_stick_channels(&mut self, name: &str, stuck: bool) -> Result<(), String> {
++        self.usb_input(name, |port, _| port.host_stick_channels(stuck))
++    }
+     pub fn usb_status(&self, name: &str) -> Result<serde_json::Value, String> {
+         self.board.inspect_capability::<dyn UsbPort, _>(self.node(name)?,|controller| Ok(serde_json::json!({"connected":controller.cable_connected(),"endpoint":controller.bus_status()?})))
+     }

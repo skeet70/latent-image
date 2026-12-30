@@ -337,5 +337,5 @@ impl crate::requests::Peers for Posted {
         Ok(())
     }
     fn calc1(&mut self, _payload: &xm1_saclac_interface::calc::Calc1Payload) -> Result<(), ()> { Ok(()) }
-    fn store_acquisition_grid(&mut self, _grid: &xm1_saclac_interface::calc::AcquisitionGrid) {}
+    fn store_acquisition_grid(&mut self, _grid: crate::requests::GridSource<'_>) {}
 }

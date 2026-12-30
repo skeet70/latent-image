@@ -61,7 +61,7 @@ impl SceneRecognition {
             match published_group.filter(|_| considered) {
                 Some(published_group) if !self.capture_changed(ports, handle) => {
                     group = published_group.base();
-                    self.group_hint = group;
+                    super::store_group_hint(ports, group);
                     filtered = filter(ports, &features, group, candidate).0;
                     selection = with_person(candidate, filtered);
                 }
@@ -73,13 +73,14 @@ impl SceneRecognition {
         }
         let (selection, flags) = self.finish_selection(ports, handle, selection, flags, |trace, promoted| trace.capture_trace.promoted = promoted);
         self.evaluation.features.selection = Recognition { scene: selection, flags };
+        let hint = super::group_hint(ports);
         let trace = &mut self.capture_trace;
         trace.query = query;
         trace.option = option;
         trace.candidate = candidate;
         trace.ready = self.ready;
         trace.group = group;
-        trace.hint = self.group_hint;
+        trace.hint = hint;
         trace.filtered = filtered;
         trace.selection = Recognition { scene: selection, flags };
 
@@ -198,7 +199,7 @@ impl SceneRecognition {
             choices.held = choices.held.wrapping_add(1);
             if u32::from(self.evaluation.choices.held) >= ports.property(stock::HOLD_FRAMES) {
                 self.evaluation.choices.held = 0;
-                self.release();
+                self.release(ports);
             }
             return;
         }
@@ -216,16 +217,16 @@ impl SceneRecognition {
         if changes as u32 >= ports.property(stock::RELEASE_CHANGES) {
             self.changes = History::empty();
             self.evaluation.choices.tally = Tally::ZERO;
-            self.release();
+            self.release(ports);
         }
     }
 
-    fn release(&mut self) {
+    fn release(&mut self, memory: &mut impl StockMemory) {
         let choices = &mut self.evaluation.choices;
         choices.holding = false;
         choices.unchanged = false;
-        self.adjustments_changed = true;
-        self.group_hint = Scene::NO_HINT;
+        super::mark_adjustments_changed(memory);
+        super::store_group_hint(memory, Scene::NO_HINT);
     }
 
     /// Asks the detectors `keys` name until their summed weight reaches `threshold`, keeping each
@@ -294,7 +295,8 @@ impl SceneRecognition {
         self.candidate = candidate;
         let mut flags = found.flags;
         let chosen = if filtering {
-            let (mut filtered, outcome) = filter(ports, &features, self.group_hint, candidate);
+            let hint = super::group_hint(ports);
+            let (mut filtered, outcome) = filter(ports, &features, hint, candidate);
             self.live_trace.filter = outcome;
             if ports.property(stock::GROUP_SWITCHES) != 0 && !self.evaluation.choices.unchanged {
                 if let Some(group) = SceneGroup::of(filtered) {
@@ -326,7 +328,7 @@ impl SceneRecognition {
         }
         self.live_trace.flags = flags;
 
-        let skip = !record_selected(ports, handle) && ((self.ready && self.group_hint == Scene::NO_HINT) || self.adjustments_changed);
+        let skip = !record_selected(ports, handle) && ((self.ready && super::group_hint(ports) == Scene::NO_HINT) || super::adjustments_changed(ports));
         if skip {
             if self.evaluation.choices.recorded != 0 {
                 self.evaluation.choices.recorded = 0;

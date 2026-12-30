@@ -14,6 +14,14 @@ module Replacement.RtosPlatform.Aggregate
   , parseCarrierUnion
   , BankImage (..)
   , parseBankImage
+  , stagedBank
+  , StagedSide (..)
+  , stagedSideA
+  , stagedSideB
+  , stagedSide
+  , stagedHelpers
+  , domainBPages
+  , branchedBody
   , installPlacements
   , aggregateImage
   , symbolsWithPrefixes
@@ -26,11 +34,11 @@ module Replacement.RtosPlatform.Aggregate
 
 import Control.Monad (foldM)
 import Data.Aeson (FromJSON (..), eitherDecodeStrict', withObject, (.:), (.:?), (.!=))
-import Data.Bits (shiftR)
+import Data.Bits (shiftR, (.&.))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import qualified Data.Text as T
-import Data.List (isPrefixOf, sortOn)
+import Data.List (isPrefixOf, sortOn, stripPrefix)
 import Data.Maybe (catMaybes)
 import qualified Data.Set as S
 import Data.Word (Word32)
@@ -160,6 +168,67 @@ parseBankImage symbols body = do
     lastName rest = case reverse rest of
       (name : _) -> Just (C.unpack name)
       [] -> Nothing
+
+-- | The bank body a staged slice's link bounds with its one @__<name>_bank_start@ / @__<name>_bank_end@ pair of
+-- @llvm-nm -S@ rows, cut from the FFBOOT, whose offsets are load addresses.
+stagedBank :: B.ByteString -> B.ByteString -> Either String BankImage
+stagedBank ffboot symbols =
+  case [ (low, high) | (start, low) <- named, Just stem <- [reverse <$> stripPrefix (reverse "_bank_start") (reverse start)]
+       , (end, high) <- named, end == stem ++ "_bank_end", low < high ] of
+    [(low, high)] | fromIntegral high <= B.length ffboot ->
+      Right (BankImage low (B.take (fromIntegral (high - low)) (B.drop (fromIntegral low) ffboot)))
+    _ -> Left "the staged symbols do not bound one bank body inside the FFBOOT"
+  where
+    named = [ (C.unpack name, fromInteger address :: Word32) | row <- C.lines symbols, [a, _, _, name] <- [C.words row]
+            , [(address, "")] <- [readHex (C.unpack a)], address <= toInteger (maxBound :: Word32) ]
+
+-- | The loader a staged run boots as the owned role: its load address and size, the end of its code below the count words, and
+-- K5's five entry stubs and the runs they retire.
+data StagedSide = StagedSide
+  { sideLoader :: Word32
+  , sideLoaderBytes :: Word32
+  , sideCodeEnd :: Word32
+  , sideHelperEntries :: [Word32]
+  , sideHelperRuns :: [(Word32, Word32)]
+  }
+  deriving (Eq, Show)
+
+stagedSideA, stagedSideB :: StagedSide
+stagedSideA = StagedSide 0x40000 0xdae0 0x4da80 [0x444e4, 0x44568, 0x44744, 0x44800, 0x448e4] [(0x444e4, 0x150), (0x44744, 0x27c)]
+stagedSideB = StagedSide 0xd0000 0xdaa0 0xdda40 [0xd44a4, 0xd4528, 0xd4704, 0xd47c0, 0xd48a4] [(0xd44a4, 0x150), (0xd4704, 0x27c)]
+
+-- | @--staged-domain a|b@, loader A when absent.
+stagedSide :: [String] -> Either String StagedSide
+stagedSide arguments = case [value | (flag, value) <- zip arguments (drop 1 arguments), flag == "--staged-domain"] of
+  [] -> Right stagedSideA
+  ["a"] -> Right stagedSideA
+  ["b"] -> Right stagedSideB
+  _ -> Left "--staged-domain takes a or b, once"
+
+-- | K5's entry stubs and bank body, named by its link's @llvm-nm -S@ rows.
+stagedHelpers :: StagedSide -> B.ByteString -> B.ByteString -> Either String ([(Word32, Word32)], BankImage)
+stagedHelpers side ffboot symbols = do
+  body <- stagedBank ffboot symbols
+  let stubs = [ (address, size) | row <- C.lines symbols, [a, s, _, _] <- [C.words row]
+              , [(address, "")] <- [readHex (C.unpack a)], [(size, "")] <- [readHex (C.unpack s)], size > 0, address < 0xb00000 ]
+  if sortOn id (map fst stubs) == sideHelperEntries side && all ((== 16) . snd) stubs
+    then Right (stubs, body)
+    else Left "the K5 symbols do not name five 16-byte entry stubs at the helper entries"
+
+-- | Where an entry holding a lone @b@ goes, up to the next trap word, as offsets in the image the entry is given in.
+branchedBody :: B.ByteString -> Word32 -> [(Word32, Word32)]
+branchedBody bytes entry
+  | word entry `shiftR` 24 == 0xea = [(target, until ((== 0xe7f0_00f0) . word) (+ 4) target)]
+  | otherwise = []
+  where
+    word :: Word32 -> Word32
+    word at = B.foldr' (\byte acc -> acc * 256 + fromIntegral byte) 0 (B.take 4 (B.drop (fromIntegral at) bytes))
+    offset = word entry .&. 0xff_ffff
+    target = entry + 8 + 4 * offset - (if offset >= 0x80_0000 then 0x400_0000 else 0)
+
+-- | @xm1_trace_wire::domain_b_progress@'s pages through the uncached alias.
+domainBPages :: (Word32, Word32)
+domainBPages = (0x40b24600, 0xa00)
 
 hexPlacement :: T.Text -> Either String Word32
 hexPlacement text =

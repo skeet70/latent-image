@@ -166,14 +166,6 @@ fn window_request_places_each_value_and_the_statistics_buffer() {
     }
 }
 
-#[test]
-fn release_posts_nothing_under_its_own_code() {
-    let (operation, message) = stock::calc_payload(&CalcPayload::Release);
-    assert_eq!(operation, CalcOperation::Request12);
-    assert!(message.bytes().is_empty());
-    assert_eq!(stock::calc_operation(operation), 0x3c12);
-}
-
 /// The message bytes with each `(offset, bytes)` placed and every other byte zero.
 fn placed<const N: usize>(fields: &[(usize, &[u8])]) -> [u8; N] {
     let mut bytes = [0; N];

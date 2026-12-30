@@ -153,9 +153,15 @@ fn refused(edit: impl FnOnce(&mut Value)) -> CatalogRefusal {
 
 fn scratch() -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let directory = std::env::temp_dir().join(format!("application-observation-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-    std::fs::create_dir_all(&directory).unwrap();
-    directory
+    // `create_dir` claims a name no earlier run or test holds; process ids repeat across runs.
+    loop {
+        let directory = std::env::temp_dir().join(format!("application-observation-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        match std::fs::create_dir(&directory) {
+            Ok(()) => return directory,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => panic!("{}: {error}", directory.display()),
+        }
+    }
 }
 
 #[test]

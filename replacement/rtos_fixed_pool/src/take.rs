@@ -7,7 +7,8 @@ pub struct BlockAddress(pub GuestAddress);
 
 /// The allocator A `0x4b41c` / B `0xdb3dc`: pop the free list, else bump below the region end. The
 /// output is stored before the frontier advances; the caller holds the object lock.
-#[inline(never)]
+#[cfg_attr(not(feature = "k2"), inline(never))]
+#[cfg_attr(feature = "k2", inline(always))]
 #[cfg_attr(target_os = "none", link_section = ".text.fp_body_take")]
 pub fn take<M: Machine>(m: &M, id: PoolId, out: GuestAddress) -> Option<BlockAddress> {
     let words = id.domain.words();

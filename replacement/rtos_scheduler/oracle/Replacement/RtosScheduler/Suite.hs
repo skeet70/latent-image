@@ -2,6 +2,7 @@
 -- 4096 cases, compared case by case.
 module Replacement.RtosScheduler.Suite
   ( Role (..)
+  , LockValue (..)
   , HelperRun (..)
   , runHelper
   ) where
@@ -17,7 +18,12 @@ data Role = Role
   , roleBody :: Body
   , -- | Whether the barrier order is asserted on its runs.
     roleAsserted :: Bool
+  , roleLockValue :: LockValue
   }
+
+-- | What the role's acquire stores in a free word: 1, or K9's return address.
+data LockValue = StoresOne | StoresReturnAddress
+  deriving (Eq)
 
 data HelperRun = HelperRun
   { runReference :: M.Map CaseKey NativeObservation
@@ -38,9 +44,12 @@ runHelper env runner directory domain helper keys reference subjects = do
   let runsOf role = M.fromList [(key, observation) | (key, _) <- rows, Just observation <- [M.lookup (caseLabel (roleName role) domain helper key) observed]]
       referenceRuns = runsOf reference
       referenceSpec key = specOf reference key (grid M.! key)
+      expectedOf role key = case roleLockValue role of
+        StoresOne -> id
+        StoresReturnAddress -> acquiredAsOwned env domain (grid M.! key) (referenceSpec key)
       completed key = endsAsExpected env domain helper (grid M.! key) (referenceSpec key)
       outcome role = outcomeOf completed referenceRuns (runsOf role) $ \key expected actual ->
-        compareCase env domain helper (grid M.! key) (referenceSpec key) (roleAsserted role) expected actual
+        compareCase env domain helper (grid M.! key) (referenceSpec key) (roleAsserted role) (expectedOf role key expected) actual
   pure
     HelperRun
       { runReference = referenceRuns

@@ -50,7 +50,8 @@ impl Ring {
     }
 
     /// A8 `0x48edc` / B8 `0xd8e9c`.
-    #[inline(never)]
+    #[cfg_attr(not(feature = "k2"), inline(never))]
+    #[cfg_attr(feature = "k2", inline(always))]
     pub fn append<M: Env>(self, m: &M, payload: Payload) -> bool {
         let capacity = m.load_word(self.config.capacity());
         let count = m.load_word(self.control.count());
@@ -82,7 +83,8 @@ impl Ring {
     }
 
     /// A8 `0x48fa4` / B8 `0xd8f64`; the caller has already checked the count.
-    #[inline(never)]
+    #[cfg_attr(not(feature = "k2"), inline(never))]
+    #[cfg_attr(feature = "k2", inline(always))]
     pub fn pop<M: Env>(self, m: &M, out: OutWord) -> Payload {
         let capacity = m.load_word(self.config.capacity());
         let head = m.load_word(self.control.read());

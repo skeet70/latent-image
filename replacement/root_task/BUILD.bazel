@@ -14,7 +14,707 @@ xm1_rust_elf(
     rust_staticlib = ":root-task-rust",
     entry = "xm1_root_task",
     link_script = "root-task.ld",
+    link_includes = ["root-services.ld"],
     extra_ldflags = ["-Wl,--gc-sections"],
+)
+
+xm1_rust_staticlib(
+    name = "root-telemetry-rust",
+    testonly = True,
+    src = "src.rs",
+    data = ["telemetry.rs", "telemetry-entry.S"],
+    rlib_deps = {"xm1_trace": "//replacement/trace:arm", "xm1_trace_wire": "//replacement/trace/wire:arm"},
+    rustc_flags = ["--cfg", "xm1_root_telemetry"],
+)
+
+xm1_rust_elf(
+    name = "root-telemetry-image",
+    testonly = True,
+    rust_staticlib = ":root-telemetry-rust",
+    entry = "xm1_root_telemetry",
+    link_script = "telemetry.ld",
+    link_includes = ["root-services.ld", "//replacement/fixed_image:fixed-memory.ld"],
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
+)
+
+xm1_rust_staticlib(
+    name = "root-milestones-rust",
+    testonly = True,
+    src = "src.rs",
+    data = ["milestones.rs"],
+    rustc_flags = ["--cfg", "xm1_root_milestones"],
+)
+
+xm1_rust_elf(
+    name = "root-milestones",
+    testonly = True,
+    rust_staticlib = ":root-milestones-rust",
+    entry = "xm1_root_task",
+    link_script = "milestones.ld",
+    link_includes = ["root-services.ld", "//replacement/fixed_image:fixed-memory.ld"],
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
+)
+
+xm1_rust_elf(
+    name = "root-startup-receipt",
+    testonly = True,
+    rust_staticlib = ":root-milestones-rust",
+    asm_srcs = ["application-receipt.S"],
+    entry = "xm1_root_task",
+    link_script = "milestones.ld",
+    link_includes = ["root-services.ld", "//replacement/fixed_image:fixed-memory.ld"],
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
+)
+
+xm1_rust_staticlib(
+    name = "root-registration-probe-rust",
+    testonly = True,
+    src = "registration_probe.rs",
+)
+
+xm1_rust_elf(
+    name = "root-registration-probe",
+    testonly = True,
+    rust_staticlib = ":root-registration-probe-rust",
+    entry = "xm1_record_root_registration",
+    link_script = "registration-probe.ld",
+    link_includes = ["//replacement/fixed_image:fixed-memory.ld"],
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
+)
+
+xm1_rust_staticlib(
+    name = "root-owned-registration-rust",
+    testonly = True,
+    src = "registration_probe.rs",
+    crate_name = "xm1_root_owned_registration",
+    rlib_deps = {"xm1_rtos_cyclic_app": "//replacement/rtos_cyclic:app-callback-rlib"},
+    rustc_flags = ["--cfg", "xm1_owned_registration"],
+)
+
+xm1_rust_elf(
+    name = "root-owned-registration",
+    testonly = True,
+    rust_staticlib = ":root-owned-registration-rust",
+    entry = "xm1_record_root_registration",
+    link_script = "registration-probe.ld",
+    link_includes = ["//replacement/fixed_image:fixed-memory.ld"],
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
+)
+
+haskell_binary(
+    name = "stage-root-telemetry",
+    testonly = True,
+    srcs = ["StageTelemetryMain.hs"],
+    main_file = "StageTelemetryMain.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":root-task-artifact",
+        "//emulation:case-sha256",
+        "//emulation:image4-staging-lib",
+        "//emulation:playback-owned-lib",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host:directory",
+        "//host:filepath",
+        "//host:first-stage",
+        "//host:host-support",
+        "//host:update-container",
+        "//host/firmware:bank-allowlist",
+        "//recovery:sd-telemetry-journal",
+        "//replacement/display_scanout:display-scanout-artifact",
+        "//replacement/file_service:native-lib",
+        "//replacement/fixed_image:charger-refusal",
+        "//replacement/fixed_image:contract",
+        "//replacement/image5_load:image5-load-artifact",
+        "//replacement/plain_load:plain-load-artifact",
+        "//replacement/plain_overlay:plain-overlay",
+        "//replacement/record5_staging:record5-staging",
+        "//replacement/runtime_helpers:runtime-helpers-contract",
+        "//replacement/saclac:saclac-render-unit",
+        ":app1-controls",
+        ":held-loops",
+        ":in-place",
+        ":domain-b",
+        ":primary-interrupts",
+        ":helper-check",
+        ":idle-park",
+        ":lamp-frames",
+        ":nand-guards",
+        ":operation-log",
+        ":root-image",
+        ":render-update",
+        ":settings",
+        ":kernel-numbers",
+        ":ui-units",
+        ":witness-placement",
+        "//replacement/property_service:property-service-artifact",
+        "//replacement/startup_artifact:startup-artifact",
+        "//replacement/task_storage:task-storage-artifact",
+        "//replacement/witness:held-loops",
+    ],
+)
+
+# Where the witness stages may place code, and the `occupied` spans their reports carry.
+haskell_library(
+    name = "witness-placement",
+    srcs = ["Replacement/RootTask/WitnessPlacement.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = ["//host:base", "//host:bytestring", "//replacement/shim_check:reference-census"],
+)
+
+haskell_test(
+    name = "witness-placement-tests",
+    srcs = ["WitnessPlacementTests.hs"],
+    main_file = "WitnessPlacementTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":witness-placement", "//host:base", "//host:bytestring"],
+)
+
+haskell_binary(
+    name = "root-telemetry-check",
+    testonly = True,
+    srcs = ["Task60Publication.hs", "TelemetryMain.hs"],
+    main_file = "TelemetryMain.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:host-support",
+        "//replacement/trace:trace-lib",
+    ],
+)
+
+haskell_binary(
+    name = "startup-receipt-cases",
+    testonly = True,
+    srcs = ["StartupReceiptCases.hs"],
+    main_file = "StartupReceiptCases.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        "//emulation:native-observation",
+        "//emulation:owned-case",
+        "//host:base",
+        "//host:bytestring",
+        "//host:first-stage",
+        "//host:host-support",
+        "//host:update-container",
+    ],
+)
+
+# The stock operation-log paths, run on an unpatched and a patched FFBOOT.
+haskell_binary(
+    name = "log-closed-cases",
+    testonly = True,
+    srcs = ["LogClosedCases.hs"],
+    main_file = "LogClosedCases.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":operation-log",
+        "//emulation:native-observation",
+        "//emulation:owned-case",
+        "//host:base",
+        "//host:bytestring",
+        "//host:filepath",
+        "//host:host-support",
+        "//host:update-container",
+    ],
+)
+
+# Stock's NAND write and erase paths and the backup write, run on a parent and a guarded FFBOOT.
+haskell_binary(
+    name = "nand-guard-cases",
+    testonly = True,
+    srcs = ["NandGuardCases.hs"],
+    main_file = "NandGuardCases.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":guard-windows-lib",
+        ":nand-guards",
+        ":read-ram",
+        "//emulation:native-observation",
+        "//emulation:owned-case",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host:filepath",
+        "//host:host-support",
+        "//host:update-container",
+        "//replacement/persistence_check:persistence-check-lib",
+    ],
+)
+
+haskell_library(
+    name = "guard-table",
+    srcs = ["Replacement/RootTask/GuardTable.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = ["//host:base"],
+)
+
+haskell_library(
+    name = "nand-guards",
+    srcs = ["Replacement/RootTask/NandGuards.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":guard-table",
+        ":operation-log",
+        "//emulation:case-sha256",
+        "//host:base",
+        "//host:bytestring",
+        "//replacement/persistence_check:persistence-check-lib",
+    ],
+)
+
+haskell_library(
+    name = "helper-check",
+    srcs = ["Replacement/RootTask/HelperCheck.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":nand-guards",
+        ":root-image",
+        ":witness-placement",
+        "//host:base",
+        "//host:bytestring",
+    ],
+)
+
+haskell_library(
+    name = "root-image",
+    srcs = ["Replacement/RootTask/RootImage.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":nand-guards",
+        ":witness-placement",
+        "//host:base",
+        "//host:bytestring",
+    ],
+)
+
+haskell_library(
+    name = "domain-b",
+    srcs = ["Replacement/RootTask/DomainB.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":nand-guards",
+        ":root-image",
+        ":witness-placement",
+        "//host:base",
+        "//host:bytestring",
+        "//host/firmware:bank-allowlist",
+        "//replacement/shim_check:reference-census",
+    ],
+)
+
+haskell_library(
+    name = "primary-interrupts",
+    srcs = ["Replacement/RootTask/PrimaryInterrupts.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":domain-b",
+        ":nand-guards",
+        ":witness-placement",
+        "//host:base",
+        "//host:bytestring",
+    ],
+)
+
+haskell_test(
+    name = "primary-interrupts-tests",
+    srcs = ["PrimaryInterruptsTests.hs"],
+    main_file = "PrimaryInterruptsTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":domain-b",
+        ":nand-guards",
+        ":primary-interrupts",
+        "//host:base",
+        "//host:bytestring",
+    ],
+)
+
+haskell_test(
+    name = "domain-b-tests",
+    srcs = ["DomainBTests.hs"],
+    main_file = "DomainBTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":domain-b",
+        ":nand-guards",
+        ":root-image",
+        ":witness-placement",
+        "//host:base",
+        "//host:bytestring",
+    ],
+)
+
+haskell_library(
+    name = "shared-state",
+    srcs = ["Replacement/RootTask/SharedState.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = ["//host:base", "//host:bytestring", "//host:containers", "//host/firmware:bank-allowlist"],
+)
+
+haskell_test(
+    name = "shared-state-tests",
+    srcs = ["SharedStateTests.hs"],
+    main_file = "SharedStateTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":shared-state", "//host:base", "//host:bytestring"],
+)
+
+# Runs on Root's parent, `root-image-fits-link` and `replacement/saclac/root_image/shared-state-rulings.tsv` before an image
+# is staged; stock bytes are not build inputs. Stock Task 43's unit in image 5 is `--retired 0xed8000-0x1010000`, its task,
+# message handler and callback `--entry 0xf01bc8 --entry 0xefcb88 --entry 0xefca6c`, its machines' tables
+# `--tables 0xf11580-0xf13480`.
+haskell_binary(
+    name = "check-shared-state",
+    srcs = ["SharedStateMain.hs"],
+    main_file = "SharedStateMain.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":shared-state", "//host:base", "//host:bytestring"],
+)
+
+haskell_test(
+    name = "root-image-tests",
+    srcs = ["RootImageTests.hs"],
+    main_file = "RootImageTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":nand-guards",
+        ":root-image",
+        ":witness-placement",
+        "//host:base",
+        "//host:bytestring",
+        "//host/firmware:bank-allowlist",
+    ],
+)
+
+haskell_library(
+    name = "settings",
+    srcs = ["Replacement/RootTask/Settings.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        "//host/firmware:bank-allowlist",
+        ":in-place",
+        ":nand-guards",
+        "//emulation:case-sha256",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host:update-container",
+        "//replacement/media_permit:service-inventory",
+        "//replacement/property_service:property-service-artifact",
+        "//replacement/record_store_carrier:record-store-artifact",
+    ],
+)
+
+haskell_library(
+    name = "kernel-numbers",
+    srcs = ["Replacement/RootTask/KernelNumbers.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":nand-guards", "//host:base", "//host:bytestring", "//host:containers", "//host/firmware:bank-allowlist"],
+)
+
+haskell_binary(
+    name = "check-kernel-numbers",
+    srcs = ["KernelNumbersMain.hs"],
+    main_file = "KernelNumbersMain.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":kernel-numbers", "//host:base", "//host:bytestring"],
+)
+
+haskell_test(
+    name = "kernel-numbers-tests",
+    srcs = ["KernelNumbersTests.hs"],
+    args = ["$(location //replacement:kernel-numbers.tsv)"],
+    data = ["//replacement:kernel-numbers.tsv"],
+    main_file = "KernelNumbersTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":kernel-numbers", ":nand-guards", "//host:base", "//host:bytestring"],
+)
+
+haskell_library(
+    name = "ui-units",
+    srcs = ["Replacement/RootTask/UiUnits.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":nand-guards",
+        ":witness-placement",
+        "//host:base",
+        "//host:bytestring",
+        "//host/firmware:bank-allowlist",
+    ],
+)
+
+haskell_library(
+    name = "render-update",
+    srcs = ["Replacement/RootTask/RenderUpdate.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":in-place",
+        ":nand-guards",
+        ":settings",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//replacement/property_service:property-service-artifact",
+        "//replacement/saclac:saclac-render-unit",
+    ],
+)
+
+haskell_library(
+    name = "app1-controls",
+    srcs = ["Replacement/RootTask/App1Controls.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":nand-guards", "//host:base", "//host:bytestring"],
+)
+
+haskell_binary(
+    name = "app1-cases",
+    testonly = True,
+    srcs = ["App1Cases.hs"],
+    main_file = "App1Cases.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":app1-controls",
+        ":nand-guards",
+        "//emulation:native-observation",
+        "//emulation:owned-case",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host:filepath",
+        "//host:host-support",
+        "//host:update-container",
+    ],
+)
+
+haskell_binary(
+    name = "settings-race-cases",
+    testonly = True,
+    srcs = ["SettingsRaceCases.hs"],
+    main_file = "SettingsRaceCases.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":nand-guards",
+        "//emulation:native-observation",
+        "//emulation:owned-case",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host:filepath",
+        "//host:host-support",
+        "//host:update-container",
+    ],
+)
+
+haskell_library(
+    name = "in-place",
+    srcs = ["Replacement/RootTask/InPlace.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":nand-guards",
+        ":witness-placement",
+        "//host:base",
+        "//host:bytestring",
+        "//host:update-container",
+        "//host/firmware:bank-allowlist",
+        "//replacement/dcf_numbering:carrier",
+        "//replacement/fixed_image:contract",
+        "//replacement/plain_overlay:plain-overlay",
+    ],
+)
+
+# The linked units the APP1 stages place.
+_IN_PLACE_UNITS = [
+    "//replacement/dcf_numbering:dcf-numbering-image.elf",
+    "//replacement/playback_actor:playback-actor-image.elf",
+    "//replacement/property_service:property-service-public-image.elf",
+    "//replacement/record_store_carrier:record-store-image.elf",
+    "//replacement/card_host:card-read-image.elf",
+]
+
+haskell_test(
+    name = "in-place-tests",
+    srcs = ["InPlaceTests.hs"],
+    main_file = "InPlaceTests.hs",
+    args = ["$(rootpath %s)" % unit for unit in _IN_PLACE_UNITS],
+    data = _IN_PLACE_UNITS,
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":in-place",
+        ":nand-guards",
+        "//host:base",
+        "//host:bytestring",
+        "//host/firmware:bank-allowlist",
+    ],
+)
+
+haskell_library(
+    name = "lamp-frames",
+    srcs = ["Replacement/RootTask/LampFrames.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":held-loops",
+        ":helper-check",
+        ":nand-guards",
+        "//host:base",
+        "//host:bytestring",
+    ],
+)
+
+haskell_test(
+    name = "lamp-frames-tests",
+    srcs = ["LampFramesTests.hs"],
+    main_file = "LampFramesTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":lamp-frames",
+        "//host:base",
+        "//host:bytestring",
+        "//replacement/witness:held-loops",
+    ],
+)
+
+haskell_test(
+    name = "helper-check-tests",
+    srcs = ["HelperCheckTests.hs"],
+    main_file = "HelperCheckTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":helper-check",
+        ":nand-guards",
+        ":root-image",
+        ":witness-placement",
+        "//host:base",
+        "//host:bytestring",
+    ],
+)
+
+haskell_library(
+    name = "idle-park",
+    srcs = ["Replacement/RootTask/IdlePark.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":nand-guards", "//host:base", "//host:bytestring"],
+)
+
+haskell_library(
+    name = "held-loops",
+    srcs = ["Replacement/RootTask/HeldLoops.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":nand-guards",
+        ":witness-placement",
+        "//host:base",
+        "//host:bytestring",
+        "//replacement/witness:held-loops",
+    ],
+)
+
+haskell_test(
+    name = "held-loops-tests",
+    srcs = ["HeldLoopsTests.hs"],
+    main_file = "HeldLoopsTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":held-loops",
+        ":nand-guards",
+        ":witness-placement",
+        "//host:base",
+        "//host:bytestring",
+        "//host/firmware:bank-allowlist",
+        "//replacement/witness:held-loops",
+    ],
+)
+
+haskell_library(
+    name = "read-ram",
+    srcs = ["Replacement/RootTask/ReadRam.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = ["//host:aeson", "//host:base", "//host:bytestring", "//host:directory", "//host:filepath"],
+)
+
+haskell_library(
+    name = "settings-windows-lib",
+    srcs = ["Replacement/RootTask/SettingsWindows.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":read-ram", "//host:base", "//host:bytestring"],
+)
+
+haskell_binary(
+    name = "settings-windows",
+    srcs = ["SettingsWindowsMain.hs"],
+    main_file = "SettingsWindowsMain.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":read-ram", ":settings-windows-lib", "//host:aeson", "//host:base", "//host:bytestring"],
+)
+
+haskell_test(
+    name = "settings-windows-tests",
+    srcs = ["SettingsWindowsTests.hs"],
+    main_file = "SettingsWindowsTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":read-ram", ":settings-windows-lib", "//host:base", "//host:bytestring"],
+)
+
+haskell_library(
+    name = "guard-windows-lib",
+    srcs = ["Replacement/RootTask/GuardWindows.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":guard-table", ":read-ram", "//host:base", "//host:bytestring"],
+)
+
+haskell_binary(
+    name = "guard-windows",
+    srcs = ["GuardWindowsMain.hs"],
+    main_file = "GuardWindowsMain.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":guard-windows-lib",
+        ":nand-guards",
+        ":read-ram",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+    ],
+)
+
+haskell_test(
+    name = "guard-windows-tests",
+    srcs = ["GuardWindowsTests.hs"],
+    main_file = "GuardWindowsTests.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":guard-windows-lib", "//host:base", "//host:bytestring"],
+)
+
+haskell_library(
+    name = "operation-log",
+    srcs = ["Replacement/RootTask/OperationLog.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = ["//emulation:case-sha256", "//host:base", "//host:bytestring"],
 )
 
 haskell_library(
@@ -82,6 +782,10 @@ haskell_test(
 
 filegroup(
     name = "shim-catalog-data",
-    srcs = glob(["shims.json", "**/*.json", "**/*.ld"]) + ["BUILD.bazel"],
+    srcs = glob(["shims.json", "**/*.json", "**/*.ld"]) + [
+        "BUILD.bazel",
+        "Replacement/RootTask/WitnessPlacement.hs",
+        "StageTelemetryMain.hs",
+    ],
     visibility = ["//replacement/shim_check:__pkg__"],
 )

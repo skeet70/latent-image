@@ -1,0 +1,18 @@
+{
+  "stock_sha256": "8fb0c322a22443a3783cdab9071db17212a5629f6375646218ac1e043dc672ec",
+  "differences": {
+    "cached-copy-by-words": "A word-aligned copy of 4 bytes or more with both addresses below 0x40000000 loads and stores words where stock uses bytes.",
+    "divide-scratch": "Scratch registers hold the owned algorithm's values. No direct stock caller reads them after the call.",
+    "divide-flags": "The flags come from the owned algorithm. No direct stock caller reads them after the call."
+  },
+  "helpers": [
+    { "symbol": "xm1_rt_loader_fill", "extents": [["0x000d3550", "0x000d357c"]] },
+    { "symbol": "xm1_rt_loader_copy", "extents": [["0x000d357c", "0x000d35ac"], ["0x000d35e0", "0x000d3604"]], "stores": "cached-copy-by-words" },
+    { "symbol": "xm1_rt_loader_compare", "extents": [["0x000d35ac", "0x000d35e0"]] },
+    { "symbol": "xm1_rt_loader_uidiv", "extents": [["0x000dd93c", "0x000dda30"]], "registers": { "r1": "divide-scratch", "r2": "divide-scratch", "r3": "divide-scratch", "cpsr": "divide-flags" } },
+    { "symbol": "xm1_rt_loader_uidivmod", "extents": [["0x000dda30", "0x000dda50"]], "registers": { "cpsr": "divide-flags" } }
+  ],
+  "together": [
+    { "helpers": ["xm1_rt_loader_uidiv", "xm1_rt_loader_uidivmod"], "reason": "uidivmod's zero divisor enters uidiv past its entry." }
+  ]
+}

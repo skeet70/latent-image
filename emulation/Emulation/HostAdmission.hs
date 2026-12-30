@@ -73,8 +73,8 @@ classConcurrency NativeVerification = 8
 
 -- | The memory cap of one admission; an emulator run may ask for less.
 classMemoryMax :: ResourceClass -> MemoryMax
-classMemoryMax Build = MemoryMax "12G"
-classMemoryMax Emulator = MemoryMax "8G"
+classMemoryMax Build = MemoryMax "4G"
+classMemoryMax Emulator = MemoryMax "2G"
 classMemoryMax NativeVerification = MemoryMax "12G"
 
 classMemorySwapMax :: ResourceClass -> MemorySwapMax
@@ -192,7 +192,7 @@ parseScopeName text
   | otherwise = Nothing
 
 -- | A history key: a slot run's label, or a host build's command and targets.
--- Its first word names its class: @full-@, @native-@ or @host-build@.
+-- Its first word names its class: @full-own@, @native-own@ or @build-own@.
 newtype MemoryKey = MemoryKey String
 
 memoryKey :: String -> MemoryKey
@@ -276,8 +276,9 @@ writePendingPeak (MemoryKey key) name peak = do
   writeFile temporary (unlines [show peak, key])
   renameFile temporary final
 
--- | Records this scope's @memory.peak@ under KEY once this process, after any
--- exec, and every descendant that inherits the pipe have exited. After an OOM
+-- | Records this scope's peak under KEY once this process, after any exec, and
+-- every descendant that inherits the pipe have exited: the most memory and swap
+-- in use without the unmapped page cache, sampled each second. After an OOM
 -- kill in the scope it records @memory.peak@ plus @memory.swap.peak@, at least
 -- @memory.max@. A scope stopped by systemd otherwise leaves no record.
 startPeakRecorder :: MemoryKey -> ScopeName -> IO ()
@@ -296,14 +297,33 @@ startPeakRecorder (MemoryKey key) (ScopeName unit) = do
   let final = pending </> unit
       script = unlines
         [ "trap '' TERM"
+        , "sample() {"
+        , "  read -r used < \"$1/memory.current\" || return 1"
+        , "  read -r swapped < \"$1/memory.swap.current\" || swapped=0"
+        , "  cache=0"
+        , "  while read -r name value; do"
+        , "    case $name in file) cache=$((cache + value));; file_mapped|shmem) cache=$((cache - value));; esac"
+        , "  done < \"$1/memory.stat\""
+        , "  [ \"$cache\" -ge 0 ] || cache=0"
+        , "  used=$((used - cache + swapped))"
+        , "} 2>/dev/null"
+        , "most=0"
+        , "while :; do"
+        , "  if sample \"$1\" && [ \"$used\" -gt \"$most\" ]; then most=$used; echo \"$most\" > \"$7\" && mv -f \"$7\" \"$6\"; fi"
+        , "  sleep 1"
+        , "done &"
+        , "sampler=$!"
         , "while read -r _; do :; done"
+        , "kill -9 \"$sampler\""
         , "read -r peak < \"$1/memory.peak\" || exit 0"
+        , "if [ -e \"$6\" ]; then read -r peak < \"$6\"; rm -f \"$6\"; fi"
         , "kills=0"
         , "while read -r name value; do [ \"$name\" != oom_kill ] || kills=$value; done < \"$1/memory.events\""
         , "if [ \"$kills\" -gt 0 ]; then"
         , "  read -r swap < \"$1/memory.swap.peak\" || swap=0"
         , "  read -r cap < \"$1/memory.max\" || cap=0"
         , "  [ \"$cap\" != max ] || cap=0"
+        , "  read -r peak < \"$1/memory.peak\""
         , "  peak=$((peak + swap))"
         , "  [ \"$cap\" -le \"$peak\" ] || peak=$cap"
         , "elif [ \"$(systemctl --user show \"$5\" -p ActiveState --value)\" = deactivating ]; then"
@@ -311,7 +331,7 @@ startPeakRecorder (MemoryKey key) (ScopeName unit) = do
         , "fi"
         , "printf '%s\\n%s\\n' \"$peak\" \"$4\" > \"$2\" && mv -f \"$2\" \"$3\""
         ]
-  void $ createProcess (proc "sh" ["-c", script, "sh", root ++ group, final ++ ".partial", final, key, unit])
+  void $ createProcess (proc "sh" ["-c", script, "sh", root ++ group, final ++ ".partial", final, key, unit, final ++ ".sample.partial", final ++ ".sample-new.partial"])
     { std_in = UseHandle watch, std_out = NoStream, std_err = NoStream, close_fds = True }
 
 -- | @/sys/fs/cgroup@, or @XM1_HOST_CGROUP_ROOT@.
@@ -759,7 +779,7 @@ admit requestedBase command rest = do
 -- | The command and its targets: arguments before @--@ that are not flags.
 buildMemoryKey :: String -> [String] -> MemoryKey
 buildMemoryKey command rest =
-  memoryKey (unwords ("host-build" : command : filter (not . isPrefixOf "-") (takeWhile (/= "--") rest)))
+  memoryKey (unwords ("build-own" : command : filter (not . isPrefixOf "-") (takeWhile (/= "--") rest)))
 
 -- | Waiting for the build lock while holding an emulator slot, or from inside an
 -- admitted command, can deadlock.

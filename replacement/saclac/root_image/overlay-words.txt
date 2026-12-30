@@ -1,0 +1,6 @@
+# Values in [0x1100000, 0x1460000) the Root link may hold: overlay entries it calls, then values that are not addresses.
+0x1110918 the debug text overlay's entry
+0x1110a84 the auxiliary text overlay's release entry
+0x1101000 TraceMark::AcquisitionRequest
+0x11c0002 width and offset in a field table
+0x1440002 width and offset in a field table

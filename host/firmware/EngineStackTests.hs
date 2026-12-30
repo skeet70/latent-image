@@ -1,8 +1,9 @@
+{-# LANGUAGE OverloadedStrings #-}
 module Main (main) where
 
 import qualified ArmElf as ELF
 import Control.Monad (unless)
-import Data.Aeson (eitherDecodeStrict')
+import Data.Aeson (Value (Null), eitherDecodeStrict', object, (.=))
 import Data.Aeson.Types (parseEither)
 import Data.Bits (shiftR, (.&.), (.|.))
 import qualified Data.ByteString as B
@@ -10,6 +11,7 @@ import qualified Data.ByteString.Char8 as C
 import Data.Either (isLeft)
 import Data.List (mapAccumL)
 import Data.Word (Word32)
+import CallbackStacks (callbackDepths, fits, parseCallbackStacks)
 import EngineStack
 import qualified StackWalk as W
 import System.Exit (exitFailure)
@@ -103,6 +105,20 @@ main = do
       rootRow = ("root", 4, "fixture register binding", [OwnedTarget "callback"])
       callbackRow targets = ("callback", 0, "fixture tail binding", targets)
       declare = either error id . stackTable 64
+      exact :: [Value] -> [Value] -> StackTable
+      exact rows bounds = either error id (parseEither parseStackTable (object
+        ["schema" .= (1 :: Int), "retained_reserve" .= Null, "sites" .= rows, "retained_bounds" .= bounds]))
+      exactBound target bytes = object
+        ["target" .= (target :: Word32), "bytes" .= (bytes :: Word32), "evidence" .= ("fixture leaf" :: String)]
+      exactRow symbol offset target = object
+        ["symbol" .= (symbol :: String), "offset" .= (offset :: Word32), "evidence" .= ("fixture target" :: String)
+        , "targets" .= [target]]
+      targetAddress = 0x00d52684
+      directImage = load base (root ++ callee) functions
+      explicitLeaf table' = pathBytes <$> stackPathWithTable directImage inRuntime table' "root"
+      explicitIndirect bounds = pathBytes <$> stackPathWithTable indirect inRuntime
+        (exact [exactRow "root" 4 (object ["owned" .= ("callback" :: String)]),
+                exactRow "callback" 0 (object ["retained" .= targetAddress])] bounds) "root"
       indirectPath rows = stackPathWithTable indirect inRuntime (declare rows) "root"
       inventory tableInput = fmap (map (\site -> (transferSymbol site, transferOffset site, transferLinks site)))
         (stackInventory indirect inRuntime tableInput "root")
@@ -130,6 +146,23 @@ main = do
       switchTable word = either error id (eitherDecodeStrict' (C.pack
         ("{\"schema\":1,\"retained_reserve\":0,\"sites\":[],\"switches\":[{\"symbol\":\"pivot\",\"offset\":8,\"word\":"
         ++ show (word :: Word32) ++ ",\"evidence\":\"fixture leaves the current stack\"}]}")) >>= parseEither parseStackTable)
+      -- Halfwords in memory order; an odd count is padded with `nop`.
+      halves (low : high : rest) = (low .|. high * 0x10000) : halves rest
+      halves [low] = [low .|. 0xbf000000]
+      halves [] = []
+      thumbImage code functions' = load base (halves code) (functions' ++ [("$t", base, 0)])
+      thumbDepth code size = stackDepth (thumbImage code [("root", base + 1, size)]) inRuntime "root"
+      -- push {r4, lr}; sub sp, #16; bl callee; add sp, #16; pop {r4, pc} | callee: push {r4-r7, lr}; pop {r4-r7, pc}
+      thumbCalls = [0xb510, 0xb084, 0xf000, 0xf802, 0xb004, 0xbd10, 0xb5f0, 0xbdf0]
+      thumbFunctions = [("root", base + 1, 12), ("callee", base + 13, 4)]
+      -- A callback `cb_root` and its callee, 44 bytes deep, on a stack that leaves `room`.
+      callbackStacks = callbacksOn 0 (thumbImage thumbCalls [("cb_root", base + 1, 12), ("module6callee", base + 13, 4)])
+      callbacksOn (core :: Int) image declared stack room = do
+        declaration <- parseEither parseCallbackStacks (object
+          [ "schema" .= (1 :: Int), "exported_prefix" .= ("cb_" :: String)
+          , "stacks" .= [object ["name" .= ("peer" :: String), "bytes" .= (100 + room :: Word32), "reserve" .= (100 :: Word32), "core" .= core, "evidence" .= ("fixture" :: String)]]
+          , "callbacks" .= [object [key .= (name :: String), "stacks" .= [stack :: String]] | (key, name) <- declared] ])
+        map fits <$> callbackDepths image inRuntime declaration
       cases =
         [ ("a frame adds its pushes, its reservation and its deepest callee", depthOf (root ++ callee) functions "root" == Right 44)
         , ("the path reports the deeper sibling rather than summing sibling frames",
@@ -163,6 +196,14 @@ main = do
         , ("table mode charges retained direct calls without adding sibling frames",
             (pathBytes <$> stackPathWithTable (either error id (ELF.parseElf (textElf base (root ++ callee) functions)))
               inRuntime (declare []) "root") == Right 108)
+        , ("exact mode refuses a retained direct call without its bound", explicitLeaf (exact [] []) == Left (UnboundedRetainedCall targetAddress))
+        , ("exact mode refuses a retained indirect target without its bound", explicitIndirect [] == Left (UnboundedRetainedCall targetAddress))
+        , ("exact mode charges the bound of the actual retained target",
+            explicitLeaf (exact [] [exactBound targetAddress 32]) == Right 76
+            && explicitIndirect [exactBound targetAddress 32] == Right 40)
+        , ("a zero bound is usable only when declared for the reached target",
+            explicitLeaf (exact [] [exactBound targetAddress 0]) == Right 44
+            && explicitLeaf (exact [] [exactBound (targetAddress + 4) 0]) == Left (UnboundedRetainedCall targetAddress))
         , ("inventory discovers nested transfers through a partial table",
             inventory Nothing == Right [("root", 4, True)] &&
               inventory (Just (declare [rootRow])) == Right [("root",4,True), ("callback",0,False)])
@@ -171,7 +212,7 @@ main = do
         , ("a direct veneer into a second ELF charges the remote frame, and reports the retained edge",
             stackLinkedPaths linkedImages (declare []) [StackEntryAddress base] == [Right (StackPath 88
               [StackFrame "loader_root" base 8, StackFrame "bank_target" remote 16, StackFrame "<retained reserve>" 0x00d52684 64])]
-              && stackLinkedInventory linkedImages Nothing [StackEntryAddress base] == [Right (StackInventory [] [DirectSite (remote + 4) 0x00d52684])])
+              && stackLinkedInventory linkedImages Nothing [StackEntryAddress base] == [Right (StackInventory [] [DirectSite (remote + 4) 0x00d52684] [])])
         , ("a retained target published as a veneer into a second ELF charges the owned frame",
             stackLinkedPaths veneered (declare [("root", 4, "fixture veneer binding", [RetainedTarget (base + 12)])]) [StackEntryAddress base]
               == [Right (StackPath 24 [StackFrame "root" base 8, StackFrame "bank_target" remote 16])])
@@ -189,6 +230,39 @@ main = do
             depthOf ([push4lr, sub16, bl (base + 8) (base + 24), add16, pop4pc] ++ callee) functions "root" == Right 44)
         , ("a missing root refuses", isLeft (depthOf (root ++ callee) functions "absent"))
         , ("a bounded mapped branch table accounts for every arm", depthOf table tableSymbols "table" == Right 24)
+        , ("a Thumb frame adds its pushes, its reservation and its deepest callee",
+            stackDepth (thumbImage thumbCalls thumbFunctions) inRuntime "root" == Right 44)
+        , ("an ARM caller's blx reaches a Thumb callee's frame",
+            stackDepth (load base ([push4lr, 0xfa000000, pop4pc] ++ halves [0xb5f0, 0xbdf0])
+              [("root", base, 12), ("callee", base + 13, 4), ("$a", base, 0), ("$t", base + 12, 0)]) inRuntime "root" == Right 28)
+        , ("a wide Thumb reservation is decoded", thumbDepth [0xb510, 0xf5ad, 0x7d00, 0xf50d, 0x7d00, 0xbd10] 12 == Right 520)
+        , ("a conditional return in an IT block does not end the frame", thumbDepth [0xb580, 0xbf08, 0xbd80, 0xb082, 0xb002, 0xbd80] 12 == Right 16)
+        , ("a Thumb register call is in the inventory",
+            (map (\site -> (transferSymbol site, transferOffset site, transferLinks site))
+              <$> stackInventory (thumbImage [0xb510, 0x4798, 0xbd10] [("root", base + 1, 6)]) inRuntime Nothing "root") == Right [("root", 2, True)])
+        , ("a callback is held to the room its stack leaves",
+            callbackStacks [("symbol", "cb_root"), ("path", "6callee")] "peer" 44 == Right [True, True]
+              && callbackStacks [("symbol", "cb_root")] "peer" 43 == Right [False])
+        , ("an exported callback with no declared stack refuses", isLeft (callbackStacks [("path", "6callee")] "peer" 44))
+        , ("a declared callback the link lacks refuses", isLeft (callbackStacks [("symbol", "cb_root"), ("symbol", "cb_absent")] "peer" 44))
+        , ("a callback on core 1 refuses",
+            isLeft (callbacksOn 1 (thumbImage thumbCalls [("cb_root", base + 1, 12), ("module6callee", base + 13, 4)]) [("symbol", "cb_root")] "peer" 100))
+        , ("a callback on an undeclared stack refuses", isLeft (callbackStacks [("symbol", "cb_root")] "other" 44))
+        , ("a linker thunk charges its target and is no register transfer",
+            let -- root: push {r4, lr}; b.w thunk | thunk: movw r12, #17; movt r12, #0xc4; bx r12 | callee: push {r4-r7, lr}; pop {r4-r7, pc}
+                image = thumbImage [0xb510, 0xf000, 0xb800, 0xf240, 0x0c11, 0xf2c0, 0x0cc4, 0x4760, 0xb5f0, 0xbdf0]
+                  [("root", base + 1, 6), ("__Thumbv7ABSLongThunk_callee", base + 7, 10), ("callee", base + 17, 4)]
+            in stackDepth image inRuntime "root" == Right 28 && stackInventory image inRuntime Nothing "root" == Right [])
+        , ("an undecodable Thumb word refuses the bound and the inventory",
+            let image = thumbImage [0xb510, 0xfa00, 0x0000, 0xbd10] [("root", base + 1, 8)]
+                refusal = InstructionRefused (base + 2) W.UnadmittedEncoding
+            in stackDepth image inRuntime "root" == Left refusal && stackInventory image inRuntime Nothing "root" == Left refusal)
+        , ("a floating-point instruction in Thumb refuses", thumbDepth [0xb510, 0xee30, 0x0a20, 0xbd10] 8 == Left (InstructionRefused (base + 2) W.FloatingPoint))
+        , ("a register move into sp in Thumb refuses", thumbDepth [0xb510, 0x46a5, 0xbd10] 6 == Left (InstructionRefused (base + 2) W.UnaccountedSpWrite))
+        , ("a Thumb function no mapping symbol marks refuses",
+            stackInventory (load base (halves thumbCalls) thumbFunctions) inRuntime Nothing "root" == Left (InstructionSetMismatch base))
+        , ("an ARM symbol over Thumb code refuses",
+            stackInventory (thumbImage thumbCalls [("root", base, 12), ("callee", base + 13, 4)]) inRuntime Nothing "root" == Left (InstructionSetMismatch base))
         , ("the engine and the stock margin fit the engine stack", engineBound [512] [136] [] (512 + 1024) 512 == Right (512, 512 + 1024, 0))
         , ("the engine and the stock margin one byte past the engine stack refuse", isLeft (engineBound [512] [136] [] (512 + 1023) 512))
         , ("the engine is not charged to task 1's headroom", engineBound [1020, 1020] [136] [] 4096 2040 == Right (2040, 4096, 0))

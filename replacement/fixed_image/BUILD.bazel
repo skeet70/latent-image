@@ -60,6 +60,14 @@ haskell_library(
     deps = ["//host:base", "//host:bytestring", "//host:update-container"],
 )
 
+haskell_library(
+    name = "charger-refusal",
+    srcs = ["Replacement/FixedImage/ChargerRefusal.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [":contract", "//host:aeson", "//host:base", "//host:bytestring", "//host:update-container", "//host/firmware:bank-allowlist"],
+)
+
 haskell_binary(
     name = "fixed-image-layout",
     srcs = ["LayoutMain.hs"],

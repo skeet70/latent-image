@@ -26,6 +26,7 @@ usage = unlines
   , "  captures are one boot's attaches (stops) in order; each stop decodes on its own under stops, and each merged window comes from the latest stop holding it"
   , "  --expected: the route stop each capture is, one name for the latest capture or one per capture in order: the refusal sites that fired (latest) are checked against the latest name's set, and each named capture's heap break against its stop's"
   , "  exit status 3 when the unit halted or panicked or a CPU exception was recorded at any stop (C1 HALTED / C1 PANIC / CPU EXCEPTION lines first, then the operator's instruction), or anything UNEXPECTED is present (a site outside the expected set, a full refusal area, a core's trace rejected count above the expected 0 at any capture, a heap break more than 0x1000 above the emulator's, task 1's stack low end touched); the FIFO-control guard 0x0397 is optional with no count limit"
+  , "trace-tool decode-stopped SYMBOLS XMTR_BIN OUT_JSON"
   , "trace-tool expect DECODED_JSON ROUTE STOP OUT_EXPECTED_JSON"
   , "  the refusal sites a decoded emulator capture fired per core (the FIFO-control guard 0x0397 apart), with counts, its heap break and rejected 0, as route ROUTE stop STOP; added to OUT if it exists (replacing that route and stop); warns when the emulator capture itself rejected calls"
   , "trace-tool compare EMULATOR_JSON BODY_JSON OUT_JSON"
@@ -102,6 +103,13 @@ main = hSetEncoding stdout utf8 >> getArgs >>= \case
       Nothing -> pure False
     when (decodedUnexpected decoded) (putStrLn "task 1's stack low end: touched (UNEXPECTED)")
     when (not (null (decodedTerminal decoded)) || decodedUnexpected decoded || heapUnexpected || maybe False (\(_, check, _) -> guardUnexpected check) checked)
+      (exitWith (ExitFailure 3))
+  ["decode-stopped", symbolsPath, snapshot, out] -> do
+    symbols <- symbolsFrom symbolsPath
+    bytes <- B.readFile snapshot
+    decoded <- either die pure (decodeStopped symbols snapshot bytes)
+    L.writeFile out (encode (decodedJson decoded))
+    when (not (null (decodedTerminal decoded)) || decodedUnexpected decoded)
       (exitWith (ExitFailure 3))
   ["expect", decodedPath, route, stop, out] -> do
     decoded <- B.readFile decodedPath >>= either (die . ((decodedPath ++ ": ") ++)) pure . eitherDecodeStrict'

@@ -6,6 +6,7 @@ import qualified Data.ByteString.Char8 as B
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import Data.Word (Word32)
+import Emulation.SchedulerLockValue (acquireSites, noAcquireSites)
 import Emulation.SchedulerPairCheck
 import Emulation.SchedulerPairFamily (Pending (..), ReleaseWitness (..), TimerKind (..), TimerWitness (..), checkPendingFamily)
 import qualified Emulation.SchedulerPairFamily as F
@@ -467,8 +468,15 @@ main = do
       callerObject = release task 0 95 102 0x400545c4 0
       foreignScheduler = release 0x9001 0 95 101 0x400545c0 1
       earlyForeign = release 0x9001 0 95 99 0x400545c0 1
-  assert "interleaved same-lock reacquisition" (checkPendingFamily [callerScheduler,foreignScheduler,callerObject] pending == Right ())
-  assert "acquisition before same-lock release" (checkPendingFamily [callerScheduler,earlyForeign,callerObject] pending == Left F.FamilyLifetime)
+  assert "interleaved same-lock reacquisition" (checkPendingFamily noAcquireSites [callerScheduler,foreignScheduler,callerObject] pending == Right ())
+  assert "acquisition before same-lock release" (checkPendingFamily noAcquireSites [callerScheduler,earlyForeign,callerObject] pending == Left F.FamilyLifetime)
+  let site = 0xb210d0
+      heldBy value = pending { F.pendingTerminal = Just (M.insert (Address 0x400545c0) value pendingTerminal) }
+      k9 = acquireSites [site, 0x443b8]
+      reacquired core value = checkPendingFamily k9 [callerScheduler, release 0x9001 core 95 101 0x400545c0 value, callerObject] (heldBy value)
+  assert "K9's acquire holds the word with its call site" (reacquired 0 site == Right ())
+  assert "core 1's acquire stays stock's" (reacquired 1 1 == Right () && reacquired 1 site == Left F.FamilyLifetime)
+  assert "no other value is an acquire of K9's" (all ((== Left F.FamilyLifetime) . reacquired 0) [1, site + 4, 0xb210d1])
   assertRight "flag delete releases waiter" (checkFamilyCall (flagDeleteCall flagDeleteWrites) [])
   assertRight "delete removes waiter timer" (checkFamilyCall (flagDeleteTimerCall flagDeleteWrites [timerBoundary TimerRemoveBoundary flagTimerAddress 0x9000]) [])
   assertLeft "delete leaves waiter timer" FamilyTimer (checkFamilyCall (flagDeleteTimerCall flagDeleteWrites []) [])

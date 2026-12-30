@@ -57,24 +57,7 @@
           "requirement": "`rb_ui_route_page`, `rb_ui_route_slot`, `rb_ui_route_item` exports. stock bank route callers. the owned bank route calls them directly"
         },
         {
-          "image": "//host/firmware:engine-elf-modal75-menu-engine",
-          "kind": "export",
-          "symbols": [
-            "rb_ui_route_item",
-            "rb_ui_route_page",
-            "rb_ui_route_slot"
-          ],
-          "contract": "menu/recipe_bank_ram_engine.ld",
-          "requirement": "`rb_ui_route_page`, `rb_ui_route_slot`, `rb_ui_route_item` exports. stock bank route callers. the owned bank route calls them directly"
-        },
-        {
-          "image": "//host/firmware:engine-elf-modal75-menu-engine-render",
-          "kind": "export",
-          "symbols": [
-            "rb_ui_route_item",
-            "rb_ui_route_page",
-            "rb_ui_route_slot"
-          ],
+          "kind": "reference-only",
           "contract": "menu/recipe_bank_ram_engine.ld",
           "requirement": "`rb_ui_route_page`, `rb_ui_route_slot`, `rb_ui_route_item` exports. stock bank route callers. the owned bank route calls them directly"
         }

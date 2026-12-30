@@ -27,8 +27,8 @@ binPin :: Group -> Domain -> Digest
 binPin group domain = Digest $ case (group,domain) of
   (S1,DomainA) -> "fad6b0462e8fdf38b6aedcca2859d7b2fc1aee689d00f5e0656e9367d691b0ac"
   (S1,DomainB) -> "60f4e310f618324a7ae529f66c82a3653fed83265a22e68588c97ad9632f5fdd"
-  (S2,DomainA) -> "935f849c154a382d475ae97f2973e5635ea1851003cc95d0ff75b34090ea7695"
-  (S2,DomainB) -> "186cf5a041e1e9be4420e3e729a48183dc811c4f3a38f0018ca4f6aa8bee2f38"
+  (S2,DomainA) -> "b54bd703ced07d4f4c0d1adaf998eae67d6ce4a915ec05bc4efa6f61ee412ffa"
+  (S2,DomainB) -> "63c2d94b0afd708f9f7a6f728439842c62746910f0689536a967025734dca286"
   (S3a,DomainA) -> "10452e08920a6b4a562668266f38b45e5182dcf016cc12b5e1498849dff962b4"
   (S3a,DomainB) -> "3fc256d552b27a4043e40bbf0f948dc73dc7ce267e5428bf0beb679ab982f51d"
   (S3b,DomainA) -> "4a8c4bd211619225712174cf66856c18517b2af68126a1b21482c38784cea97b"
@@ -42,8 +42,8 @@ symbolPin :: Group -> Domain -> Maybe Digest
 symbolPin group domain = fmap Digest $ case (group,domain) of
   (S1,DomainA) -> Just "b1d316ea80ba5bc7298c608c1e5501764fce8640fd2f8d64fc76572ef38acea0"
   (S1,DomainB) -> Just "7ff40d737fbbcf22c37b8aea5f157ab1d95fd8a1840499e60d8e9e9d26bae2f5"
-  (S2,DomainA) -> Just "8991919d06b1f9776457ef76e863cd1ab72148b16a5ce8be8099c3add46de7fe"
-  (S2,DomainB) -> Just "f2a5abf505d56d23bd918590d951b8301b9aa330d9fc28de92cf9fcac991d4d5"
+  (S2,DomainA) -> Just "8c84a47ef5cb7496c4ccfd029cfd717f1feef2a96bfc80ca3095ab458492010a"
+  (S2,DomainB) -> Just "992d9c23eb5ada31a8e02c2734fedb9e2030763948d3bd0287367831a0c57ed2"
   (S3a,DomainA) -> Just "151d419a020d026200b8649a49929148e41228f40e2534550a1ef5377fe80461"
   (S3a,DomainB) -> Just "09088c69ceb234e2c9d2f6f1781945df4c2c47fbc90613731844ef078b04bc3a"
   (S3b,DomainA) -> Just "b36055c6445b22bc98fd5574e6ac9024bc2e5b4efa7c4145b11c022c3640e1ab"

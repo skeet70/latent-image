@@ -1,7 +1,18 @@
 #![cfg_attr(not(test), no_std)]
 #![deny(unsafe_code)]
 
+mod boundary;
 pub mod catalog;
+#[cfg(file_service_cold_receipt)]
+#[allow(unsafe_code)]
+mod cold_receipt;
+#[cfg(file_service_journal_read_probe)]
+#[allow(unsafe_code)]
+mod journal_probe;
+#[cfg(file_service_journal_write_probe)]
+#[allow(unsafe_code)]
+mod journal_writer;
+pub mod journal_rows;
 pub mod completion;
 pub mod counts;
 pub mod handles;
@@ -38,6 +49,8 @@ pub mod workers;
 mod catalog_tests;
 #[cfg(test)]
 mod counts_tests;
+#[cfg(test)]
+mod journal_rows_tests;
 #[cfg(test)]
 mod media_io_tests;
 #[cfg(test)]

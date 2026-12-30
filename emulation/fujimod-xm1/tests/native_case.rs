@@ -4044,3 +4044,42 @@ fn kernel_vfp_movement_follows_the_case_cpacr_and_fpexc() {
     assert_eq!(observed.register("r1"), 0);
     assert_eq!(observed.kernel().fpexc, Some("0x00000000".into()));
 }
+
+const TIMER: u32 = 0xfff9_1000;
+const LOCK: u32 = 0x4000;
+
+/// `ldr r2, [r1]; ldr r0, [r3]; cmp r0, #0; bne` back to the first word, then `bx lr`: spins on the word at r3 while
+/// reading the timer at r1.
+const SPIN: [u32; 5] = [0xe591_2000, 0xe593_0000, 0xe350_0000, 0x1aff_fffb, BX_LR];
+
+fn spin(timer: &str) -> String {
+    let case = Case::new(&SPIN)
+        .kernel(Kernel::default())
+        .register(1, TIMER)
+        .register(3, LOCK)
+        .region(TIMER, READ, &[0; 8])
+        .region(LOCK, READ_WRITE, &words(&[0x22]));
+    case.wire().replace("fff91000 8 1 ", &format!("fff91000 8 1 {timer} "))
+}
+
+#[test]
+fn a_timer_counts_reads_and_applies_the_other_masters_store_at_its_wrap() {
+    // Four reads a wrap; the store at the third wrap frees the word read on the same pass.
+    let observed = observe(spin("t 25 100 1 3 4000 0").as_bytes());
+    observed.assert_returned();
+    assert_eq!(observed.register("r0"), 0);
+    assert_eq!(observed.register("r2"), 0, "the twelfth read wraps to 0");
+    assert_eq!(observed.instructions(), 12 * 4 + 1);
+    let held = observe(spin("t 25 100 0").as_bytes());
+    held.assert_stopped(Status::InstructionBudget, CODE);
+    assert_eq!(held.register("r0"), 0x22);
+}
+
+#[test]
+fn a_timer_outside_its_contract_is_refused() {
+    for timer in ["t 0 100 0", "t 100 100 0", "t 25 100 1 3 4001 0", "t 25 100 1 3 1000 0", "t 25 100 1 3 8000 0"] {
+        assert_eq!(observe(spin(timer).as_bytes()).status(), Status::InvalidCase, "{timer}");
+    }
+    let user = Case::new(&[BX_LR]).region(LOCK, READ, &[0; 4]).wire().replace("4000 4 1 ", "4000 4 1 t 25 100 0 ");
+    assert_eq!(observe(user.as_bytes()).status(), Status::InvalidCase, "a timer in a user case");
+}

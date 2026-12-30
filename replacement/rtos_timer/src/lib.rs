@@ -156,6 +156,8 @@ pub enum TimerError {
     CorruptIndex,
     CorruptCount,
     AlreadyLinked,
+    /// Insert into an arena holding its capacity.
+    Exhausted,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -188,7 +190,7 @@ impl TimerHeap {
         self.capacity
     }
 
-    fn count<M: Machine>(self, m: &M) -> u32 {
+    pub fn count<M: Machine>(self, m: &M) -> u32 {
         m.load_word(self.count)
     }
 
@@ -295,7 +297,7 @@ pub fn insert<M: Machine>(m: &M, heap: TimerHeap, entry: TimerEntry, expiry: Exp
     }
     let count = heap.count(m);
     if count >= heap.capacity.get() {
-        return Err(TimerError::CorruptCount);
+        return Err(TimerError::Exhausted);
     }
     let count = count + 1;
     let index = Index::new(count, heap.capacity)?;
@@ -329,9 +331,9 @@ pub fn remove<M: Machine>(m: &M, heap: TimerHeap, entry: TimerEntry) -> Result<R
     Ok(Removed::Detached)
 }
 
-#[cfg_attr(feature = "component", link_section = ".text.timer_repair_after_removal")]
-#[cfg_attr(feature = "component", inline(never))]
-#[cfg_attr(not(feature = "component"), inline(always))]
+#[cfg_attr(any(feature = "component", feature = "progress"), link_section = ".text.timer_repair_after_removal")]
+#[cfg_attr(any(feature = "component", feature = "progress"), inline(never))]
+#[cfg_attr(not(any(feature = "component", feature = "progress")), inline(always))]
 fn repair_after_removal<M: Machine>(m: &M, heap: TimerHeap, index: Index, count: u32) {
     let new_count = count - 1;
     if new_count == 0 || index.get() == count {

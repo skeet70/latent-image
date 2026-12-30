@@ -1,3 +1,4 @@
+load("//replacement/stock_compare:compare.bzl", "stock_compare")
 load("//replacement/toolchain:rust.bzl", "xm1_rust_rlib")
 
 package(default_visibility = ["//visibility:public"])
@@ -22,28 +23,16 @@ genrule(
     tools = ["@lab_xm1_rust//:bin/rustc"],
 )
 
-alias(
-    name = "unicorn-library",
-    actual = select({
-        "@platforms//os:macos": "@lab_unicorn//:lib/libunicorn.2.dylib",
-        "//conditions:default": "@lab_unicorn//:lib/libunicorn.so.2",
-    }),
-    visibility = ["//visibility:private"],
+stock_compare(
+    name = "player-compare",
+    crate = "src/lib.rs",
+    crate_name = "xm1_player",
+    crate_sources = _SOURCES,
+    main = "compare/main.rs",
 )
 
-genrule(
-    name = "player-compare",
-    srcs = ["src/lib.rs", "compare/main.rs", "compare/stock.rs", ":unicorn-library"] + _SOURCES,
-    outs = ["player-compare-bin"],
-    cmd = """
-set -eu
-library=$$(realpath $(location :unicorn-library))
-mkdir -p $(@D)/link
-for suffix in so dylib; do ln -sf $$library $(@D)/link/libunicorn.$$suffix; done
-$(location @lab_xm1_rust//:bin/rustc) --edition=2021 -O --crate-type=rlib --crate-name=xm1_player $(location src/lib.rs) -o $(@D)/libxm1_player.rlib
-$(location @lab_xm1_rust//:bin/rustc) --edition=2021 -O --crate-name=player_compare --extern xm1_player=$(@D)/libxm1_player.rlib \
-  -L $(@D)/link -C link-arg=-Wl,-rpath,$$(dirname $$library) $(location compare/main.rs) -o $@
-""",
-    executable = True,
-    tools = ["@lab_xm1_rust//:bin/rustc"],
+filegroup(
+    name = "shim-catalog-data",
+    srcs = ["BUILD.bazel", "shims.json"],
+    visibility = ["//replacement/shim_check:__pkg__"],
 )

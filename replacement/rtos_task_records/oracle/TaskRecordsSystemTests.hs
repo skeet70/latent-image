@@ -5,6 +5,7 @@ import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import Data.Word (Word32)
 import qualified Emulation.SchedulerPairCheck as C
+import Emulation.SchedulerLockValue (noAcquireSites)
 import Emulation.SchedulerPairModel
 import Emulation.SchedulerPairPlan
 import qualified Emulation.SchedulerPairS2 as D
@@ -132,7 +133,7 @@ compareSequences :: [C.Call] -> [C.Call] -> Either SystemRefusal ()
 compareSequences stock owned=compareSystemEvidence (sequenceObservation Stock) (captured Stock stock)
   (sequenceObservation Owned) (captured Owned owned)
  where
-  captured role=foldl' (accumulateSystem (Plan role "" [] [] [] [] retainedArmingEntries [] [] stockTransitions (fixedDispatchEntries role))) emptySystemEvidence
+  captured role=foldl' (accumulateSystem (Plan role "" [] [] [] [] retainedArmingEntries [] [] stockTransitions (fixedDispatchEntries role) noAcquireSites)) emptySystemEvidence
 
 main :: IO ()
 main=do

@@ -27,11 +27,18 @@ enum Register {
 }
 
 impl Register {
+    #[cfg_attr(xm1_playback_telemetry, inline(always))]
     unsafe fn read(self) -> RegisterWord {
-        RegisterWord(unsafe { read_volatile(self as u32 as *const u32) })
+        let value = unsafe { read_volatile(self as u32 as *const u32) };
+        #[cfg(xm1_playback_telemetry)]
+        crate::cold_telemetry::mmio(xm1_trace::Kind::MmioRead, self as u32, value);
+        RegisterWord(value)
     }
+    #[cfg_attr(xm1_playback_telemetry, inline(always))]
     unsafe fn write(self, value: RegisterWord) {
         unsafe { write_volatile(self as u32 as *mut u32, value.0) };
+        #[cfg(xm1_playback_telemetry)]
+        crate::cold_telemetry::mmio(xm1_trace::Kind::MmioWrite, self as u32, value.0);
     }
 }
 
@@ -58,6 +65,8 @@ pub(super) unsafe extern "C" fn xm1_jpeg_reset() {
         if status.0 & (1 << 16) != 0 { break status; }
         core::hint::spin_loop();
     };
+    #[cfg(xm1_playback_telemetry)]
+    crate::cold_telemetry::reset_control();
     unsafe {
         Register::Status.write(status);
         Register::Control.write(RegisterWord(1 << 8));
@@ -65,6 +74,8 @@ pub(super) unsafe extern "C" fn xm1_jpeg_reset() {
     while unsafe { Register::Control.read().0 } & (1 << 8) != 0 {
         core::hint::spin_loop();
     }
+    #[cfg(xm1_playback_telemetry)]
+    crate::cold_telemetry::reset_returned();
 }
 
 #[inline(never)]
