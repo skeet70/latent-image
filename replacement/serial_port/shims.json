@@ -1,0 +1,122 @@
+{
+  "unit": "serial_port",
+  "summary": "The serial port driver over stock's bodies, in stock's port table, but for the DMA transfer.",
+  "classification": "linked",
+  "rows": [
+    {
+      "id": "serial_port-01",
+      "shim": "The seven `xm1_serial_*` entries in `src/stock.rs`, each at its stock address by `in-place.ld`",
+      "kind": "stock-ABI export",
+      "other_side": "stock's panel, power, codec, strobe and lens callers and the owned panel link",
+      "owned": "partly",
+      "removal": "every caller uses the driver's typed interface",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/serial_port:in-place-image",
+          "kind": "export",
+          "symbols": [
+            "xm1_serial_close",
+            "xm1_serial_open",
+            "xm1_serial_receive",
+            "xm1_serial_send",
+            "xm1_serial_start",
+            "xm1_serial_status",
+            "xm1_serial_stop"
+          ],
+          "contract": "replacement/serial_port/in-place.ld",
+          "requirement": "The seven entries stock callers branch to, with stock's arguments, results and error codes."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "serial_port-02",
+      "shim": "Kernel, delay, interrupt mask and handle services in `src/stock.rs`",
+      "kind": "trampoline into retained stock",
+      "other_side": "critical pair 0x7235d8 and 0x7236b0, semaphores 0x724b68 and 0x724c00, delay 0x723ffc, handle allocator 0x65722c, interrupt masks 0x42574 and 0x4257c",
+      "owned": "partly",
+      "removal": "the driver links the kernel, time and handle crates",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/serial_port:in-place-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_serial_allocate_handle",
+            "xm1_serial_enter_critical",
+            "xm1_serial_leave_critical",
+            "xm1_serial_mask",
+            "xm1_serial_signal",
+            "xm1_serial_spin",
+            "xm1_serial_unmask",
+            "xm1_serial_wait"
+          ],
+          "contract": "replacement/serial_port/in-place.ld",
+          "requirement": "The services at their stock entries, whichever body the image holds there."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "serial_port-03",
+      "shim": "DMA channel services in `src/stock.rs`",
+      "kind": "trampoline into retained stock",
+      "other_side": "DMA channel open 0x665304, close 0x665424 and stop 0x665880",
+      "owned": "no",
+      "removal": "the DMA transfer at 0x64c61c and its channel driver are owned",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/serial_port:in-place-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_serial_dma_close",
+            "xm1_serial_dma_open",
+            "xm1_serial_dma_stop"
+          ],
+          "contract": "replacement/serial_port/in-place.ld",
+          "requirement": "Port 2's two channels, opened, stopped and closed with the port."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "serial_port-04",
+      "shim": "`Table` in `src/port.rs` over stock's port table 0x409c2644",
+      "kind": "guest-memory layout view",
+      "other_side": "the DMA transfer at 0x64c61c and its four end handlers",
+      "owned": "partly",
+      "removal": "the DMA transfer is owned and the table moves to the driver's own storage",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/serial_port:in-place-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_serial_table"
+          ],
+          "contract": "replacement/serial_port/in-place.ld",
+          "requirement": "Port states, descriptor numbers, handles, DMA channels and port 2's DMA programs where stock reads them."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}

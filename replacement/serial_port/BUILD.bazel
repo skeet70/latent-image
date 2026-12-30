@@ -36,6 +36,12 @@ xm1_rust_host_test(
     data = _MODULES,
 )
 
+filegroup(
+    name = "shim-catalog-data",
+    srcs = glob(["shims.json", "**/*.json", "**/*.ld"]) + ["BUILD.bazel"],
+    visibility = ["//replacement/shim_check:__pkg__"],
+)
+
 rust_source_boundary_test(
     name = "unsafe-boundary-check",
     declaration = "unsafe-boundary.json",
