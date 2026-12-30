@@ -503,13 +503,14 @@ pub fn core1_tick<B: Bus>(bus: &mut B, form: &Form) {
 }
 
 /// Leaves the lamp to core 0's leaf after another sender used it: dark and recorded so, whatever `LEVEL` held, and a frame
-/// of the stream starts again.
+/// of the stream starts again. The stores are ordered before the caller's store of the owner word.
 #[inline(never)]
 pub fn release<B: Bus>(bus: &mut B, form: &Form) {
     drive_lamp(bus, false);
     bus.store32(form.core0 + core0::LEVEL, 0);
     bus.store32(form.core0 + core0::CYCLE, 0);
     bus.store32(form.core1 + core1::CYCLE, 0);
+    bus.dsb();
 }
 
 /// The longest frame a form sends, in words.

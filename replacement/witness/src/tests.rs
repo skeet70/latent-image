@@ -1055,7 +1055,7 @@ fn a_wait_on_core_1_stops_sending_within_a_half_bit_of_core_0s_return() {
 }
 
 #[test]
-fn after_core_0s_fault_frames_core_1_sends_core_0s_class_and_pc() {
+fn after_core_0s_fault_frames_core_1_takes_the_lamp() {
     let form = &forms::k::FORM;
     let mut machine = core1_machine();
     machine.put(TICK_CELL, 700);
@@ -1085,6 +1085,7 @@ fn a_wait_leaves_the_lamp_dark_and_its_level_true() {
                 machine.put(TICK_CELL, 5);
                 machine.put(form.core0 + core0::PHASE, phase_then);
                 machine.put(form.core0 + core0::LEVEL, level);
+                machine.put(form.core0 + core0::STORES, 1);
                 machine.put(form.core0 + core0::CYCLE, 1);
                 machine.put(CORE1_WAIT.lock, 0x00b2_10d0);
                 machine.release = Some((half_bits * 10 * TIMER_RELOAD as u64 - 5000, CORE1_WAIT.lock));

@@ -111,7 +111,7 @@ spec images role label row =
         , mkRegion (RegionId "machines") (ga 0x40972e8c) 8 ReadOnly (le [0, 0])
         , mkRegion (RegionId "task-1") (ga (0x4005ff0c + 0x0c)) 4 ReadOnly (le [1])
         , mkRegion (RegionId "guard") (ga 0x40b20bf8) 8 ReadOnly (le [0, 0])
-        , mkRegion (RegionId "witness") (ga core0Block) 0x200 ReadWrite (page 0x200 ([(0x20, 5) | site == Watch] ++ [(0, 0x314e5457), (0x08, 1), (0x18, 1), (0x2c, 1), (0x34, rowOwner row), (0x114, rowSeen row), (0x134, 1), (0x158, 0x69cbf4)]))
+        , mkRegion (RegionId "witness") (ga core0Block) 0x200 ReadWrite (page 0x200 ([(0x20, 5) | site == Watch] ++ [(0, 0x314e5457), (0x08, 1), (0x18, if site == Watch then 0 else 1), (0x1c, 1), (0x2c, 1), (0x34, rowOwner row), (0x114, rowSeen row), (0x134, 1), (0x158, 0x69cbf4)]))
         , mkRegion (RegionId "active-a") (ga 0x40054500) 0x80 ReadOnly (page 0x80 [(0x0c, 32)])
         , mkRegion (RegionId "nesting-a") (ga 0x400545a4) 4 ReadOnly (le [1])
         , mkRegion (RegionId "helper-check") (ga 0x40a5b0c0) 0x80 ReadWrite (page 0x80 [])
