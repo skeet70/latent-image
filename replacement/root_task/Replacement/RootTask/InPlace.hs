@@ -145,12 +145,15 @@ serialPort = Unit
 kernelWrappers :: Unit
 kernelWrappers = Unit
   { unitCode = [(0x65722c, 0x6574b4), (0x723ffc, 0x7240c8), (0x72503c, 0x725214), (0x725318, 0x725424)], unitState = []
-  , unitEntries = [0x65722c, 0x657384, 0x65744c, 0x723ffc, 0x72503c, 0x725318] }
+  , unitEntries = [0x65722c, 0x657384, 0x65744c, 0x723ffc, 0x72503c, 0x725318]
+  , unitGuarded = [], unitReliesOn = []
+  , unitPointers = [(0xdad714, 0x657270)] -- the text "pre"
+  }
 
 -- | The start-up phases and the kernel install (`//replacement/startup_services:start-image`), with the space the
 -- wrappers leave free.
 startUp :: Unit
-startUp = Unit {unitCode = [wrapperSpace, (0x69cdf8, 0x69cf84), (0x725a04, 0x725b54)], unitState = [], unitEntries = [0x69cdf8]}
+startUp = Unit {unitCode = [wrapperSpace, (0x69cdf8, 0x69cf84), (0x725a04, 0x725b54)], unitState = [], unitEntries = [0x69cdf8], unitGuarded = [], unitReliesOn = [], unitPointers = []}
 
 wrapperSpace :: (Word32, Word32)
 wrapperSpace = (0x657300, 0x657384)
@@ -203,12 +206,12 @@ strayBranches unit boot =
   , inUnit target, target `notElem` unitEntries unit ]
   where inUnit a = any (\(from, to) -> a >= from && a < to) (unitCode unit)
 
--- | The words in `censusImages`, outside the unit and its @unitPointers@, that hold an address in its code past its
--- entries: site and value.
+-- | The words in `censusImages`, outside the unit and its @unitPointers@, that hold the address of an instruction in its
+-- code past its entries: site and value.
 strayPointers :: Unit -> B.ByteString -> [(Word32, Word32)]
 strayPointers unit boot =
   [ (at, word) | (base, size) <- censusImages, at <- [base, base + 4 .. base + size - 4], let word = wordAt boot at
-  , inCode word, word `notElem` unitEntries unit, not (inCode at), (at, word) `notElem` unitPointers unit ]
+  , word .&. 3 == 0, inCode word, word `notElem` unitEntries unit, not (inCode at), (at, word) `notElem` unitPointers unit ]
   where inCode a = any (\(from, to) -> a >= from && a < to) (unitCode unit)
 
 -- | Whether the image with this digest, or one it was staged from, is marked. A receipt is an image's digest, its
