@@ -1,0 +1,228 @@
+use std::panic::{catch_unwind, AssertUnwindSafe};
+
+use crate::bus::{TICK_CELL, TIMER_RELOAD};
+use crate::forms;
+use crate::model::Machine;
+use crate::off::{self, Cause, CLEANING, DRIVE_TICKS, POWER_HOLD, SHOT_STATE, TIMERS};
+use xm1_trace_wire::switch_off_progress as state;
+
+const STATE: u32 = state::ALIAS | state::BASE;
+const MOTOR_A_LEVELS: u32 = 0xfff8_9040;
+const DRIVE_B_LEVELS: u32 = 0xfff8_90c0;
+/// The outputs' level stores, and the pins back to GPIO.
+const OUTPUTS_LOW: [(u32, u32); 9] = [
+    (0xfff8_9040, 0x0006_0000),
+    (0xfff8_904c, 0x003c_0000),
+    (0xfff8_90c0, 0x00b0_0000),
+    (0xfff8_90cc, 0xcf00_0000),
+    (0xfff8_91c0, 0x0033_0000),
+    (0xfff8_91cc, 0x0f0f_0000),
+    (0xfff8_9080, 0x8000_0000),
+    (0xfff8_9080, 0x4000_0000),
+    (0xfff8_9080, 0x0800_0000),
+];
+
+fn arm(class: u32) -> u32 {
+    STATE + state::ARMED + 4 * class
+}
+
+fn machine() -> Machine {
+    let mut machine = Machine::new();
+    machine.read_step = 3000;
+    machine.put(TICK_CELL, 1000);
+    machine.put(POWER_HOLD, 0x1234_0001);
+    machine
+}
+
+fn stock_release(lamp_port: bool) -> Vec<(u32, u32)> {
+    let mut stores = Vec::new();
+    for port in 0..16 {
+        let at = 0xfff8_9000 + 0x40 * port;
+        let last = lamp_port && port == 15;
+        let (pins, function) = if last { (0xfffb_0000, 0xffcf_0000) } else { (0xffff_0000, 0xffff_0000) };
+        stores.extend([(at + 0x18, 0), (at + 0x0c, function), (at + 0x10, 0xffff_0000), (at + 0x08, pins), (at + 0x04, pins), (at, pins)]);
+    }
+    stores
+}
+
+/// The state a pad ends in after `stores`: level, enable and direction per port.
+fn pads(stores: &[(u32, u32)]) -> std::collections::HashMap<u32, u32> {
+    let mut words = std::collections::HashMap::new();
+    for &(address, value) in stores {
+        if (0xfff8_9000..0xfff8_9400).contains(&address) && address & 0x3f <= 8 {
+            let word = words.entry(address).or_insert(0xffff);
+            *word = *word & !(value >> 16) | value & value >> 16;
+        }
+    }
+    words
+}
+
+#[test]
+fn outputs_go_low_before_the_pads_and_the_hold_are_released() {
+    let mut machine = machine();
+    assert!(off::switch_off(&mut machine, 0, Cause::Fault as u32, 0x0072_1b10));
+    let mut wanted = OUTPUTS_LOW.to_vec();
+    wanted.extend(stock_release(true));
+    wanted.push((POWER_HOLD, 0x1234_0000));
+    assert_eq!(machine.devices[..wanted.len()], wanted);
+    assert_eq!(machine.devices[wanted.len()], (TIMERS, 0x0fff_0000));
+}
+
+#[test]
+fn a_camera_that_stays_on_drives_its_outputs_low_again() {
+    let mut machine = machine();
+    off::switch_off(&mut machine, 0, Cause::Fault as u32, 0);
+    let pads = pads(&machine.devices);
+    for (at, pins) in [(0xfff8_9040, 0x0006), (0xfff8_90c0, 0x00b0), (0xfff8_91c0, 0x0033), (0xfff8_9080, 0xc000)] {
+        assert_eq!((pads[&at] & pins, pads[&(at + 4)] & pins, pads[&(at + 8)] & pins), (0, pins, pins), "{at:#x}");
+    }
+    assert_eq!(machine.get(POWER_HOLD) & 1, 0);
+    assert!(machine.counts >= 200 * TIMER_RELOAD as u64);
+}
+
+#[test]
+fn the_cleaning_drive_is_touched_only_while_it_is_armed() {
+    for armed in [false, true] {
+        let mut machine = machine();
+        machine.put(CLEANING, 0x31);
+        machine.put(arm(state::CLEANING), if armed { state::ARMED_BIT | 9000 } else { 0 });
+        off::switch_off(&mut machine, 0, Cause::Fault as u32, 0);
+        assert_eq!(machine.get(CLEANING), if armed { 0x30 } else { 0x31 });
+        assert_eq!(machine.devices.iter().any(|&(at, _)| at == CLEANING), armed);
+    }
+}
+
+#[test]
+fn a_fault_at_any_device_still_releases_the_hold() {
+    let reached = {
+        let mut machine = machine();
+        off::switch_off(&mut machine, 0, Cause::Fault as u32, 0);
+        machine.devices
+    };
+    for address in reached.iter().map(|&(address, _)| address).filter(|&address| address != POWER_HOLD) {
+        let mut machine = machine();
+        machine.faulting = Some(address);
+        let mut entries = 0;
+        while catch_unwind(AssertUnwindSafe(|| off::switch_off(&mut machine, 0, Cause::Fault as u32, 7))).is_err() {
+            entries += 1;
+            assert!(entries < 12, "{address:#x} never ends");
+        }
+        assert!(entries > 0, "{address:#x}");
+        assert_eq!(machine.get(POWER_HOLD) & 1, 0, "{address:#x}");
+        let cause = machine.get(STATE + state::CAUSE);
+        assert_eq!((cause & 0xff, (cause >> state::FAULTED_SHIFT).count_ones()), (Cause::Fault as u32, entries), "{address:#x}");
+        assert_eq!(machine.get(STATE + state::DETAIL), 7);
+    }
+}
+
+#[test]
+fn the_second_core_leaves_the_outputs_to_the_first() {
+    let mut machine = machine();
+    assert!(off::switch_off(&mut machine, 1, Cause::Core0Stopped as u32, 0));
+    let stores = machine.devices.len();
+    assert!(!off::switch_off(&mut machine, 0, Cause::Fault as u32, 0));
+    assert_eq!(machine.devices.len(), stores);
+    assert!(off::tick(&mut machine, &forms::k::FORM).is_some());
+}
+
+#[test]
+fn a_stopped_timer_still_ends_the_wait() {
+    let mut machine = machine();
+    machine.timer_stopped = true;
+    assert!(off::switch_off(&mut machine, 0, Cause::Fault as u32, 0));
+}
+
+#[test]
+fn a_class_is_due_from_its_tick_on_across_the_wrap() {
+    let form = &forms::k::FORM;
+    for due in [1000u32, 0x3fff_ffff, 0x4000_0000, 0xffff_ffff, 0] {
+        for class in [state::SHUTTER, state::LENS, state::CHARGER, state::CLEANING] {
+            for (offset, taken) in [(-1i32, None), (0, Some(Cause::Deadline)), (1, Some(Cause::Deadline))] {
+                let mut machine = Machine::new();
+                machine.put(TICK_CELL, due.wrapping_add_signed(offset));
+                machine.put(arm(class), state::ARMED_BIT | due & 0x3fff_ffff);
+                assert_eq!(off::tick(&mut machine, form), taken, "{due:#x} {offset} class {class}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_damaged_word_is_due_and_nothing_armed_is_not() {
+    let mut machine = machine();
+    assert_eq!(off::tick(&mut machine, &forms::k::FORM), None);
+    machine.put(arm(state::LENS), 0x0001_0000);
+    assert_eq!(off::tick(&mut machine, &forms::k::FORM), Some(Cause::Deadline));
+}
+
+#[test]
+fn a_motor_left_running_is_switched_off_long_before_the_shot_is_due() {
+    for (levels, one, both) in [(MOTOR_A_LEVELS, 0x0002, 0x0006), (DRIVE_B_LEVELS, 0x0020, 0x0030)] {
+        let mut machine = machine();
+        machine.put(arm(state::SHUTTER), state::ARMED_BIT | 9000);
+        machine.put(SHOT_STATE, 3);
+        machine.put(levels, one);
+        let ticks = (1..200).find(|_| {
+            machine.advance_tick(false);
+            off::tick(&mut machine, &forms::k::FORM) == Some(Cause::Drive)
+        });
+        assert_eq!(ticks, Some(DRIVE_TICKS));
+        // Both ends high is a stopped motor.
+        machine.put(levels, both);
+        assert_eq!(off::tick(&mut machine, &forms::k::FORM), None);
+    }
+}
+
+#[test]
+fn the_shutter_is_disarmed_once_its_shot_has_run_and_its_motors_stand() {
+    let form = &forms::k::FORM;
+    let mut machine = machine();
+    let word = arm(state::SHUTTER);
+    machine.put(word, state::ARMED_BIT | 9000);
+    assert_eq!(off::tick(&mut machine, form), None);
+    machine.put(SHOT_STATE, 9);
+    assert_eq!(off::tick(&mut machine, form), None);
+    assert_ne!(machine.get(word), 0, "before the image task took the shot, with the last one's state");
+    machine.put(SHOT_STATE, 1);
+    machine.put(MOTOR_A_LEVELS, 0x0002);
+    assert_eq!(off::tick(&mut machine, form), None);
+    machine.put(MOTOR_A_LEVELS, 0);
+    assert_eq!(off::tick(&mut machine, form), None);
+    assert_ne!(machine.get(word), 0, "during the exposure");
+    machine.put(SHOT_STATE, 9);
+    for levels in [0x0004, 0x0006] {
+        machine.put(MOTOR_A_LEVELS, levels);
+        assert_eq!(off::tick(&mut machine, form), None);
+        assert_ne!(machine.get(word), 0, "{levels:#x}");
+    }
+    machine.put(MOTOR_A_LEVELS, 0);
+    assert_eq!(off::tick(&mut machine, form), None);
+    assert_eq!(machine.get(word), 0);
+    assert_eq!(machine.get(STATE + state::UNEQUAL_TICKS), 2);
+}
+
+#[test]
+fn the_motors_reset_ends_with_its_watch_unless_one_still_runs() {
+    let form = &forms::k::FORM;
+    for (levels, taken) in [(0, None), (0x0006, None), (0x0002, Some(Cause::Deadline))] {
+        let mut machine = machine();
+        machine.put(arm(state::MOTOR_RESET), state::ARMED_BIT | 1002);
+        machine.put(MOTOR_A_LEVELS, levels);
+        machine.put(TICK_CELL, 1001);
+        assert_eq!(off::tick(&mut machine, form), None);
+        assert_ne!(machine.get(arm(state::MOTOR_RESET)), 0);
+        machine.put(TICK_CELL, 1002);
+        assert_eq!(off::tick(&mut machine, form), taken, "{levels:#x}");
+        assert_eq!(machine.get(arm(state::MOTOR_RESET)) == 0, taken.is_none());
+    }
+}
+
+#[test]
+fn a_curtain_output_never_drives_the_level_it_held_behind_the_hardware_function() {
+    let mut machine = machine();
+    off::switch_off(&mut machine, 0, Cause::Fault as u32, 0);
+    let first = |address: u32, pin: u32| machine.devices.iter().position(|&(at, value)| at == address && value >> 16 + pin & 1 == 1).unwrap();
+    for pin in [0, 1, 4, 5] {
+        assert!(first(0xfff8_91c0, pin) < first(0xfff8_91cc, 2 * pin), "7.{pin}");
+    }
+}

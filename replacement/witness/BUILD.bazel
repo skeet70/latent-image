@@ -20,6 +20,7 @@ _IMAGES = [
     ("witness-k-stream", "witness-k.ld"),
     ("witness-spin", "witness-spin.ld"),
     ("witness-check", "witness-check.ld"),
+    ("witness-off", "witness-off.ld"),
 ]
 
 [
@@ -35,6 +36,7 @@ _IMAGES = [
         rustc_flags = (["--cfg", "xm1_witness_debug"] if name.endswith("-debug") else []) +
                       (["--cfg", "xm1_witness_stream"] if name.endswith("-stream") else []) +
                       (["--cfg", "xm1_witness_spin"] if name.endswith("-spin") else []) +
+                      (["--cfg", "xm1_witness_off"] if name.endswith("-off") else []) +
                       (["--cfg", "xm1_witness_check"] if name.endswith("-check") else []) +
                       ["-C", "lto=fat", "-C", "llvm-args=-min-jump-table-entries=1000"],
     )

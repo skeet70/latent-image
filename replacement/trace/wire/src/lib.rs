@@ -861,6 +861,45 @@ pub mod witness_progress {
     const _: () = assert!(BASE >= super::task_record_progress::BASE + super::task_record_progress::BYTES);
 }
 
+/// The armed outputs and the path that switches them off (`replacement/witness/src/off.rs`). Every access goes through the
+/// uncached alias.
+pub mod switch_off_progress {
+    pub const BASE: u32 = 0xb2_0fc0;
+    pub const ALIAS: u32 = 0x4000_0000;
+    /// A word per class of output, 0 while nothing of it is on: `ARMED_BIT` with the tick by which it must be off again in
+    /// the low 30 bits. Core 0 sets a word that is 0, before it switches the output on.
+    pub const ARMED: u32 = 0x00;
+    pub const SHUTTER: u32 = 0;
+    pub const LENS: u32 = 1;
+    pub const CHARGER: u32 = 2;
+    pub const CLEANING: u32 = 3;
+    /// The shutter motors' reset at the start of live view. Its tick ends the watch: core 0's tick clears the word then, or
+    /// switches off if a motor still runs.
+    pub const MOTOR_RESET: u32 = 4;
+    pub const CLASSES: u32 = 5;
+    pub const ARMED_BIT: u32 = 1 << 31;
+    /// In the shutter's word, set by core 0's tick once it has seen the shot running.
+    pub const SEEN_BIT: u32 = 1 << 30;
+    pub const FLAG_BITS: u32 = 2;
+    /// The core that switches off, plus one, from `OWNER_SHIFT`, and its step below; 0 before.
+    pub const CLAIM: u32 = 0x14;
+    pub const OWNER_SHIFT: u32 = 8;
+    pub const STEP_MASK: u32 = 0xff;
+    /// The power hold's register as read back after its release.
+    pub const HOLD: u32 = 0x18;
+    /// `off::Cause`, and from `FAULTED_SHIFT` a bit per step that faulted.
+    pub const CAUSE: u32 = 0x1c;
+    pub const FAULTED_SHIFT: u32 = 8;
+    pub const DETAIL: u32 = 0x20;
+    /// Ticks in a row each motor's pins differed, motor A in the low half, and all such ticks since the boot.
+    pub const RUNS: u32 = 0x24;
+    pub const UNEQUAL_TICKS: u32 = 0x28;
+    /// Five words of pad levels (`off::read_back`).
+    pub const READBACK: u32 = 0x2c;
+    pub const BYTES: u32 = 0x40;
+    const _: () = assert!(BASE + BYTES <= 0xb2_1000);
+}
+
 /// Owned domain-A task lifecycle counters (K7b) in the fixed bank, written through the uncached alias by the S3d
 /// bodies and the timeout and delay callbacks with interrupts masked and the scheduler lock held, on core 0. Each call
 /// that takes the lock increments one `COUNTS` word and stores `LAST`. `[BASE, BASE + WINDOW_BYTES)` is the USB

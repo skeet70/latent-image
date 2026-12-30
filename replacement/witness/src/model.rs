@@ -10,6 +10,8 @@ use crate::page::core0;
 
 /// Tick timer counts per second (`xm1_trace_wire::journal::CLOCK_HZ`).
 pub const COUNTS_PER_SECOND: f64 = 2_996_400.0;
+/// The first device address.
+const DEVICES: u32 = 0xfff0_0000;
 /// The control word the boot records write.
 const BOOT_CONTROL: u32 = 0x63;
 
@@ -25,6 +27,10 @@ pub struct Machine {
     pub counts_down: bool,
     /// Lamp stores: (counts, lit).
     pub lamp: Vec<(u64, bool)>,
+    /// Every store to a device but the lamp's own, in order.
+    pub devices: Vec<(u32, u32)>,
+    /// A device address whose stores and loads fault, as a panic of the model.
+    pub faulting: Option<u32>,
     /// The tick cell and the panic line at each test terminal.
     pub terminals: Vec<(u32, u32)>,
     /// Whether the leaf runs in the outermost interrupt.
@@ -48,6 +54,8 @@ impl Machine {
             timer_stopped: false,
             counts_down: false,
             lamp: Vec::new(),
+            devices: Vec::new(),
+            faulting: None,
             terminals: Vec::new(),
             outermost: true,
             interrupted_lr: 0,
@@ -110,6 +118,7 @@ impl Default for Machine {
 
 impl Bus for Machine {
     fn load32(&mut self, address: u32) -> u32 {
+        assert_ne!(Some(address), self.faulting, "device fault");
         if address == TIMER_COUNT {
             if !self.timer_stopped {
                 self.counts += self.read_step;
@@ -136,8 +145,15 @@ impl Bus for Machine {
     }
 
     fn store32(&mut self, address: u32, value: u32) {
+        assert_ne!(Some(address), self.faulting, "device fault");
+        if address >= DEVICES && !(address == LAMP && (value == LAMP_LIT || value == LAMP_DARK)) {
+            self.devices.push((address, value));
+        }
         if address == LAMP {
-            assert!(value == LAMP_LIT || value == LAMP_DARK, "lamp store {value:#x}");
+            assert!(value == LAMP_LIT || value == LAMP_DARK || value >> 16 & LAMP_DARK == 0, "lamp store {value:#x}");
+            if value >> 16 & LAMP_DARK == 0 {
+                return;
+            }
             self.lamp.push((self.counts, value == LAMP_LIT));
             return;
         }
