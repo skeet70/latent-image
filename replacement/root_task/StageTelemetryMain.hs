@@ -3367,14 +3367,15 @@ stageColdHelperCheck bootPath sysPath prefix = do
       ++ [Guards.Change at (word at) new | (at, new) <- table])) bootPath sysPath bootPath
 
 -- | The last stage of a camera image: outputs idle before core 0 parks. The twin is the parent.
-stageColdIdlePark :: FilePath -> FilePath -> FilePath -> IO ()
-stageColdIdlePark bootPath sysPath linkedPath = do
+stageColdIdlePark :: FilePath -> FilePath -> FilePath -> Maybe FilePath -> IO ()
+stageColdIdlePark bootPath sysPath linkedPath core1Path = do
   linked <- H.readRegular 0x200 linkedPath
+  core1 <- traverse (H.readRegular 0x40) core1Path
   parent <- sha <$> H.readRegular 0x2000000 bootPath
   name <- checked (maybe (Left "the parent is not one of the frozen images this stage takes") Right (lookup parent [(digest, title) | (title, digest) <- IdlePark.parents]))
   stageColdChanges "cold-idle-park-sd.json" TwinKeepsParent
-    ["parent" .= name, "linked_sha256" .= sha linked, "linked_bytes" .= B.length linked]
-    (IdlePark.idleParkChanges linked) bootPath sysPath bootPath
+    ["parent" .= name, "linked_sha256" .= sha linked, "linked_bytes" .= B.length linked, "core1_linked_sha256" .= fmap sha core1]
+    (IdlePark.idleParkChanges linked core1) bootPath sysPath bootPath
 
 -- | Replaces a checked image's witness by a later link, each given by the prefixes of `witness-check-runs` and
 -- `witness-spin-runs`.
@@ -3738,7 +3739,9 @@ main = getArgs >>= \args -> case args of
   ["cold-root-image", "owned-alone", parentBoot, parentSys, prefix] -> stageColdRootImage RootImage.OwnedAlone RootImage.RestoringExit Nothing parentBoot parentSys prefix
   ["cold-helper-check", parentBoot, parentSys, prefix] -> stageColdHelperCheck parentBoot parentSys prefix
   ["lamp-frames", boot] -> printLampFrames boot
-  ["cold-idle-park", parentBoot, parentSys, stores] -> stageColdIdlePark parentBoot parentSys stores
+  ["cold-idle-park", parentBoot, parentSys, stores] -> stageColdIdlePark parentBoot parentSys stores Nothing
+  ["cold-idle-park", parentBoot, parentSys, stores, core1] -> stageColdIdlePark parentBoot parentSys stores (Just core1)
+  ["cold-idle-park-control", "motor-held-domain-b", parentBoot, parentSys] -> stageChangesControl "cold-idle-park-control-sd.json" (IdlePark.controlChanges IdlePark.MotorHeldDomainB) parentBoot parentSys
   ["cold-idle-park-control", "motor-fault", parentBoot, parentSys] -> stageChangesControl "cold-idle-park-control-sd.json" (IdlePark.controlChanges IdlePark.MotorFault) parentBoot parentSys
   ["cold-idle-park-control", "drive-fault", parentBoot, parentSys] -> stageChangesControl "cold-idle-park-control-sd.json" (IdlePark.controlChanges IdlePark.DriveFault) parentBoot parentSys
   ["cold-idle-park-control", "first-store-fault", parentBoot, parentSys] -> stageChangesControl "cold-idle-park-control-sd.json" (IdlePark.controlChanges IdlePark.FirstStoreFault) parentBoot parentSys
@@ -3819,8 +3822,8 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-held-loops PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"
       ,"       stage-root-telemetry cold-helper-check PARENT_FFBOOT PARENT_FFSYS WITNESS_CHECK_PREFIX"
       ,"       stage-root-telemetry lamp-frames FFBOOT"
-      ,"       stage-root-telemetry cold-idle-park PARENT_FFBOOT PARENT_FFSYS IDLE_PARK_BIN"
-      ,"       stage-root-telemetry cold-idle-park-control (motor-fault | drive-fault | first-store-fault | last-store-fault | motor-held-lock) FFBOOT FFSYS"
+      ,"       stage-root-telemetry cold-idle-park PARENT_FFBOOT PARENT_FFSYS IDLE_PARK_BIN [IDLE_PARK_CORE1_BIN]"
+      ,"       stage-root-telemetry cold-idle-park-control (motor-fault | drive-fault | first-store-fault | last-store-fault | motor-held-lock | motor-held-domain-b) FFBOOT FFSYS"
       ,"       stage-root-telemetry cold-witness-update OLD_CHECK_PREFIX OLD_SPIN_PREFIX NEW_CHECK_PREFIX NEW_SPIN_PREFIX CHECKED_FFBOOT CHECKED_FFSYS STOCK_ROLE_FFBOOT"
       ,"       stage-root-telemetry cold-helper-check-control (loader-a-compare LOADER_A_MUTANTS_MEMORY_RUN | probe-without-it | probe-svc | tick-start-panic | core1-thumb-ticks | first-helper-svc) CHECKED_FFBOOT CHECKED_FFSYS"
       ,"       stage-root-telemetry cold-nand-guards (none | nand | nand-backup) PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"

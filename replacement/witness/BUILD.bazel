@@ -108,6 +108,15 @@ xm1_rust_elf(
     extra_ldflags = ["-Wl,--orphan-handling=error"],
 )
 
+# The same in the wait loop of an image whose core 1 has its own witness (idle-park-core1.ld).
+xm1_rust_elf(
+    name = "idle-park-core1",
+    rust_staticlib = ":witness-check-rust",
+    asm_srcs = ["idle-park-core1.S"],
+    link_script = "idle-park-core1.ld",
+    extra_ldflags = ["-Wl,--orphan-handling=error"],
+)
+
 # The K form with the runtime-helper check, each run installed at its section's address (witness-check.ld, thumb-probe.ld).
 _CHECK_RUNS = {
     "bank": ".bank",

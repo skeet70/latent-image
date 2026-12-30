@@ -5,6 +5,7 @@ module Replacement.RootTask.IdlePark (parents, idleParkChanges, Control (..), co
 import Control.Monad (unless)
 import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import qualified Data.ByteString as B
+import Data.Maybe (isJust)
 import Data.Word (Word32)
 import Numeric (showHex)
 import Replacement.RootTask.NandGuards (Change (..), jump, wordAt)
@@ -12,7 +13,9 @@ import Replacement.RootTask.NandGuards (Change (..), jump, wordAt)
 -- | The frozen images this stage takes, by FFBOOT digest.
 parents :: [(String, String)]
 parents =
-  [ ("PL1", "f09570cc0b95fb30da67d39f2717a69de520d8fa702b5d27f023d8a690319556")
+  [ ("KD3b over PL2, trial", "e2fdaccc680488d1deb227b959461c9ab974725879dc2a4f1c66a9c65031ad83")
+  , ("FB1", "6057762334b686a2585510424615b101cf461f1ecb68cd2c2e547903b6085bd0")
+  , ("PL1", "f09570cc0b95fb30da67d39f2717a69de520d8fa702b5d27f023d8a690319556")
   , ("APP1b", "c166f98e19fd421ff040910a135c3c2e89919287a5d79e682997bb816a5b0d54")
   , ("ROOT1 step 2", "90c96ab5891b5839f214e35df865117f1c57e1f6826a37f9005f61922cb1b4f1")
   , ("ROOT1 step 1", "f75023d29a7c273bfd5ec4396e6b5af6d6c24d2b08592fb0894fc55d61e2edf2")
@@ -34,10 +37,17 @@ faultCall, waitCompare :: Word32
 faultCall = 0xb25028
 waitCompare = 0xb2806c
 
--- | The span taken and the changes for the linked `.idle` section. Refused: a parent whose bank is not clear or whose two
--- sites are not the witness's.
-idleParkChanges :: B.ByteString -> B.ByteString -> Either String ([(Word32, Word32)], [Change])
-idleParkChanges linked boot = do
+-- | Core 1's fault call, which its own witness takes; the compare in that witness's wait loop with the branch after it; and
+-- `idle-park-core1.ld`.
+core1Fault, core1Compare, ownWait :: Word32
+core1Fault = 0xd0cf4
+core1Compare = 0xb2a0e0
+ownWait = 0xb28780
+
+-- | The span taken and the changes for the linked `.idle` section, and for `idle-park-core1`'s where core 1 has its own
+-- witness. Refused: a parent whose bank is not clear, whose sites are not the witness's, or which needs the other set of runs.
+idleParkChanges :: B.ByteString -> Maybe B.ByteString -> B.ByteString -> Either String ([(Word32, Word32)], [Change])
+idleParkChanges linked core1 boot = do
   unless (B.length boot >= 0x1040000) (Left "the image is shorter than its witness")
   unless (B.length linked .&. 3 == 0 && at' waitEntry < B.length linked && B.length linked <= fromIntegral bankSpace - 4) (Left "the linked stores do not fit their bank")
   unless (B.all (== 0) (B.take (fromIntegral bankSpace) (B.drop (fromIntegral bank) boot))) (Left ("the bank at 0x" ++ showHex bank " is not clear"))
@@ -50,9 +60,18 @@ idleParkChanges linked boot = do
   toStores <- jump faultCall bank
   toWait <- jump waitCompare waitEntry
   toW2 <- jump faultTail w2
+  toCore1Witness <- jump core1Fault 0xb2a00c
+  unless (isJust core1 == (wordAt boot core1Fault == toCore1Witness)) (Left "the runs for core 1's own witness belong exactly to an image with it")
+  own <- case core1 of
+    Nothing -> pure []
+    Just run -> do
+      unless (B.length run .&. 3 == 0 && B.length run <= 0x40 && at' ownWait >= B.length linked) (Left "the linked stop does not fit its place")
+      unless (wordAt boot core1Compare == 0xe35c00c8 && wordAt boot (core1Compare + 4) == 0x1affffef) (Left "core 1's wait loop is not the one the stop returns to")
+      toOwn <- jump core1Compare ownWait
+      pure (Change core1Compare 0xe35c00c8 toOwn : [Change (ownWait + fromIntegral offset') 0 (wordAt run (fromIntegral offset')) | offset' <- [0, 4 .. B.length run - 4]])
   let code = [ Change at 0 (if at == faultTail then toW2 else wordAt linked (fromIntegral offset'))
              | offset' <- [0, 4 .. B.length linked - 4], let at = bank + fromIntegral offset', wordAt linked (fromIntegral offset') /= 0 ]
-  pure ([(bank, bank + bankSpace)], Change faultCall call (toStores .&. 0xffffff .|. 0xeb000000) : Change waitCompare 0xe35c00c7 toWait : code)
+  pure ([(bank, bank + bankSpace)], Change faultCall call (toStores .&. 0xffffff .|. 0xeb000000) : Change waitCompare 0xe35c00c7 toWait : code ++ own)
   where at' = fromIntegral . subtract bank
 
 -- | What a control image forces at the start of live view, in the handler that ends a drive of the shutter while it still runs.
@@ -68,6 +87,9 @@ data Control
   | -- | Once a boot, after motor A's start: core 0's next interrupt that finds the global lock free finds it held, under a tag
     -- of neither core. The bounded wait frees it after 50 wraps.
     MotorHeldLock
+  | -- | The same for a lock of domain B, a word of the control's own that core 0 acquires through domain B's `0xd398c` in that
+    -- interrupt. Only in an image whose core 1 has its own witness.
+    MotorHeldDomainB
   deriving (Eq, Show)
 
 -- | The changes to an image this stage made.
@@ -121,6 +143,44 @@ controlChanges control boot = do
       unless (all ((== 0) . wordAt boot . fst) words') (Left "the control's code is not in clear space")
       unless (wordAt boot motorStarted == 0xe3a00001 && wordAt boot vectorLock == 0xe59f01bc) (Left "the motor's start or core 0's vector is elsewhere")
       pure (Change motorStarted 0xe3a00001 toArm : Change vectorLock 0xe59f01bc toHold : Change waitCount 0xe35c00c7 toFree : [Change at 0 word | (at, word) <- words'])
+    MotorHeldDomainB -> do
+      toArm <- jump motorStarted arm
+      fromArm <- jump (arm + 4 * 7) (motorStarted + 4)
+      toHold <- jump vectorLock hold
+      acquire <- jump (hold + 4 * 13) 0xd398c
+      fromHold <- jump (hold + 4 * 16) (vectorLock + 4)
+      toFree <- jump ownCount freeOwn
+      fromFree <- jump (freeOwn + 4 * 8) (core1Compare + 4)
+      let words' =
+            zip [arm, arm + 4 ..]
+              [ 0xe3001fc0, 0xe34410b2 -- r1 = 0x40b20fc0
+              , 0xe5910000, 0xe3500000, 0x03a00001, 0x05810000 -- the flag 0 becomes 1
+              , 0xe3a00001 -- mov r0, #1
+              , fromArm ]
+            ++ zip [hold, hold + 4 ..]
+              [ 0xe3001fc0, 0xe34410b2
+              , 0xe5912000 -- ldr r2, [r1]
+              , 0xe3520001 -- cmp r2, #1
+              , 0x1a000008 -- bne to the lock's address
+              , 0xe3a02002, 0xe5812000 -- the flag becomes 2
+              , 0xe3a02013, 0xe5812008 -- mov r2, #0x13; str r2, [r1, #8]: the lock, held
+              , 0xe2812008, 0xe5812004 -- add r2, r1, #8; str r2, [r1, #4]: the pointer the acquire takes
+              , 0xe2810004 -- add r0, r1, #4
+              , 0xf57ff04f -- dsb
+              , acquire .&. 0xffffff .|. 0xeb000000
+              , 0xe3000804, 0xe344000c -- r0 = 0x400c0804, the global lock
+              , fromHold ]
+            ++ zip [freeOwn, freeOwn + 4 ..]
+              [ 0xe35c0032 -- cmp r12, #50
+              , 0x1a000004 -- bne to the compare
+              , 0xe590c000, 0xe35c0013, 0x03a0c000, 0x0580c000 -- the lock 0x13 becomes 0
+              , 0xe3a0c032 -- mov r12, #50
+              , 0xe35c00c8 -- cmp r12, #200
+              , fromFree ]
+      unless (all ((== 0) . wordAt boot . fst) words') (Left "the control's code is not in clear space")
+      unless (wordAt boot motorStarted == 0xe3a00001 && wordAt boot vectorLock == 0xe59f01bc && wordAt boot ownCount == 0xe35c00c8)
+        (Left "the motor's start, core 0's vector or the stop in core 1's loop is elsewhere")
+      pure (Change motorStarted 0xe3a00001 toArm : Change vectorLock 0xe59f01bc toHold : Change ownCount 0xe35c00c8 toFree : [Change at 0 word | (at, word) <- words'])
   where
     storeFault at pad = do
       unless (wordAt boot at == pad) (Left "the idle stores' table is elsewhere")
@@ -147,3 +207,5 @@ controlChanges control boot = do
     arm = 0xb28700
     hold = 0xb28720
     free = 0xb28760
+    ownCount = 0xb287b8
+    freeOwn = 0xb287c0
