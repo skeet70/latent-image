@@ -30,6 +30,9 @@ macro_rules! steps {
         pub struct $name(u8);
         impl $name {
             const LABELS: &'static [&'static str] = &[$($label),+];
+            pub(crate) const fn index(self) -> u16 {
+                self.0 as u16
+            }
             /// The step written `label`.
             pub fn named(label: &str) -> Option<Self> {
                 Self::LABELS.iter().position(|step| *step == label).map(|index| Self(index as u8))
@@ -46,7 +49,7 @@ macro_rules! steps {
                 all
             };
             fn label(self) -> Label {
-                Self::LABELS[usize::from(self.0)].into()
+                Self::LABELS[usize::from(self.index())].into()
             }
         }
     };
@@ -68,7 +71,44 @@ steps! {
         "6400", "H12800", "H25600"]
 }
 
+/// The decimal number in `text`, times 100, without its other characters.
+fn hundredths(text: &str) -> u32 {
+    let mut places = None;
+    let mut value = 0;
+    for byte in text.bytes() {
+        match (byte, places) {
+            (b'.', _) => places = Some(0),
+            (b'0'..=b'9', _) => {
+                value = 10 * value + u32::from(byte - b'0');
+                places = places.map(|count| count + 1);
+            }
+            _ => {}
+        }
+    }
+    value * 10_u32.pow(2 - places.unwrap_or(0))
+}
+
+impl ShutterSpeed {
+    /// As stock keeps it: 6000 is 1/60 and -250 is 2.5 seconds.
+    pub(crate) fn hundredths(self) -> i32 {
+        let label = Self::LABELS[usize::from(self.0)];
+        match label.strip_prefix("1/") {
+            Some(rate) => hundredths(rate) as i32,
+            None => -(hundredths(label) as i32),
+        }
+    }
+}
+
+impl Aperture {
+    pub(crate) fn hundredths(self) -> u32 {
+        hundredths(Self::LABELS[usize::from(self.0)])
+    }
+}
+
 impl Iso {
+    pub(crate) fn number(self) -> u32 {
+        hundredths(Self::LABELS[usize::from(self.0)]) / 100
+    }
     /// The step at `index` from L100.
     pub(crate) const fn at(index: u8) -> Self {
         assert!((index as usize) < Self::LABELS.len());
@@ -115,7 +155,7 @@ impl Choice for Stops {
 }
 
 choices! { WhiteBalance {
-    Auto => "AUTO", Custom => "CUSTOM", Fine => "FINE", Shade => "SHADE", Fluorescent1 => "FLUOR 1", Fluorescent2 => "FLUOR 2",
+    Auto => "AUTO", Custom => "CUSTOM", Fine => "DAYLIGHT", Shade => "SHADE", Fluorescent1 => "FLUOR 1", Fluorescent2 => "FLUOR 2",
     Fluorescent3 => "FLUOR 3", Incandescent => "INCAND",
 } }
 choices! {
@@ -189,6 +229,9 @@ impl AutoIso {
     /// A default above the maximum becomes the maximum, as in the owner's manual.
     pub fn new(default: Iso, maximum: Iso, slowest: ShutterSpeed) -> Self {
         Self { default: default.min(maximum), maximum, slowest }
+    }
+    pub(crate) const fn maximum(self) -> Iso {
+        self.maximum
     }
     pub(crate) fn label(self) -> Label {
         let short = |text: Short, label: Label| text.text(label.as_str());

@@ -1,0 +1,6 @@
+{
+  "unit": "ui_commit",
+  "summary": "Decides which of the display's two buffers is drawn, when it is shown and when the old one is free. Portable; the display, the frame lock and the frame interrupt come in through a trait.",
+  "classification": "module",
+  "rows": []
+}

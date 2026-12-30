@@ -2,6 +2,7 @@
 
 use crate::state::*;
 use crate::theme::*;
+use crate::stored::{offered, Stored};
 use crate::values::*;
 use ui_drawing::{Align, Colour, DisplayList, Face, Label, Point, Radius, Rect, Short, Stroke};
 
@@ -100,7 +101,7 @@ fn battery(list: &mut DisplayList, corner: Point, state: Battery) {
     let colour = if state == Battery::Low { FAULT } else { TEXT };
     list.outline(Rect::new(corner.x, corner.y, 34, 16), Radius::new(3), Stroke(2), colour);
     list.fill(Rect::new(corner.x + 34, corner.y + 5, 3, 6), Radius::SQUARE, colour);
-    let bars = match state { Battery::Full => 3, Battery::TwoThirds => 2, Battery::OneThird | Battery::Low => 1 };
+    let bars = match state { Battery::Full => 3, Battery::TwoThirds => 2, Battery::Low => 1 };
     for bar in 0..3 {
         if bar < bars {
             list.fill(Rect::new(corner.x + 4 + 9 * bar, corner.y + 4, 8, 8), Radius::SQUARE, colour);
@@ -425,8 +426,8 @@ fn strip(list: &mut DisplayList, settings: &Settings, editor: Editor) {
     }
 }
 
-fn choices<T: Choice>(list: &mut DisplayList, proposed: T) {
-    choices_of(list, T::ALL.iter().map(|choice| (choice.label(), *choice == proposed)));
+fn choices<T: Stored>(list: &mut DisplayList, proposed: T) {
+    choices_of(list, offered().map(|choice: T| (choice.label(), choice == proposed)));
 }
 
 fn choices_of(list: &mut DisplayList, choices: impl Iterator<Item = (Label, bool)> + Clone) {

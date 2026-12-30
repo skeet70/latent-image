@@ -2,6 +2,10 @@
 module Replacement.RootTask.InPlace
   ( Placed (..)
   , placeOver
+  , trapsOver
+  , linkedInto
+  , trapRuns
+  , closedStart
   , numberingPlaced
   , playbackPlaced
   , cardReadExtents
@@ -71,6 +75,55 @@ keepsStock held boot = forM_ held $ \(start, stock) -> do
   let found = B.take (B.length stock) (B.drop (fromIntegral start) boot)
   unless (found == stock) $ Left $ "the image is not stock at "
     ++ maybe (hex start) (\at -> hex (start + fromIntegral at)) (find (\at -> B.indexMaybe found at /= B.indexMaybe stock at) [0 .. B.length stock - 1])
+
+-- | Traps over the pieces of a list of `START END` lines. Each of @images@ is a base and stock's bytes there. Refused: a
+-- list that is not ascending, disjoint and 4-aligned, and a piece that no image holds whole.
+trapsOver :: [(Word32, B.ByteString)] -> String -> Either String [Placed]
+trapsOver images text = do
+  pieces <- mapM piece [row | row <- map words (lines text), not (null row), take 1 (concat row) /= "#"]
+  unless (not (null pieces) && and (zipWith (\(_, end) (start, _) -> end <= start) pieces (drop 1 pieces))) (Left "the pieces are not ascending and disjoint")
+  mapM trap pieces
+  where
+    piece row = case [value | field <- row, (value, "") <- reads field] of
+      [start, end] | length row == 2, start < end, (start .|. end) .&. 3 == 0 -> Right (start, end)
+      _ -> Left ("not a piece: " ++ unwords row)
+    trap (start, end) = case [B.take size (B.drop at bytes) | (base, bytes) <- images, start >= base, let at = fromIntegral (start - base); size = fromIntegral (end - start), at + size <= B.length bytes] of
+      [stock] -> Right (Placed start stock (B.pack [byteOf bothTrap at | at <- [start .. end - 1]]))
+      _ -> Left ("no single image holds the piece at " ++ hex start)
+
+-- | The link's bytes over the pieces. Refused: a section that does not lie in one piece.
+linkedInto :: E.Elf -> [Placed] -> Either String [Placed]
+linkedInto elf placed = do
+  forM_ sections $ \s -> unless (any (holds s) placed) (Left ("section " ++ E.sectionName s ++ " leaves the pieces"))
+  pure [if any (`holds` p) sections then p {placedOwned = B.pack [fromMaybe byte (E.byteAt elf at) | (at, byte) <- zip [placedStart p ..] (B.unpack (placedOwned p))]} else p | p <- placed]
+  where
+    sections = [s | s <- E.elfSections elf, E.sectionAllocated s, E.sectionSize s > 0]
+    holds s p = E.sectionAddress s >= placedStart p && E.sectionAddress s + E.sectionSize s <= placedStart p + fromIntegral (B.length (placedOwned p))
+
+-- | The stretches of trap words in the pieces.
+trapRuns :: [Placed] -> [(Word32, Word32)]
+trapRuns = concatMap (\p -> go (placedStart p) (placedOwned p))
+  where
+    go at bytes
+      | B.length bytes < 4 = []
+      | traps > 0 = (at, at + traps) : go (at + traps) (B.drop (fromIntegral traps) bytes)
+      | otherwise = let kept = 4 * stretch (/= bothTrap) in go (at + kept) (B.drop (fromIntegral kept) bytes)
+      where
+        traps = 4 * stretch (== bothTrap)
+        stretch wanted = fromIntegral (length (takeWhile (wanted . wordAt bytes) [0, 4 .. fromIntegral (B.length bytes) - 4]))
+
+-- | Overlay 47's constructors without those of the search, `wificont`, `netdrvsub` and `netdrv` tasks, and the loader's
+-- total and overlay 47's length cut to the end of what stays.
+-- @plain@ is stock's plain image.
+closedStart :: B.ByteString -> Either String [Change]
+closedStart plain = do
+  unless (all (`elem` constructors) closed && length constructors == 14) (Left "stock's constructor list differs")
+  pure ([Change at old new | (at, old, new) <- zip3 [constructorList, constructorList + 4 ..] constructors (filter (`notElem` closed) constructors ++ replicate (length closed) 0), old /= new]
+    ++ [Change 0x61c1ac 0x360000 0x190000, Change 0x61c1e8 0x26a5e0 0xb0000])
+  where
+    constructorList = 0x11e0000
+    constructors = takeWhile (/= 0) [wordAt plain (at - Plain.plainBase) | at <- [constructorList, constructorList + 4 ..]]
+    closed = [0x125f16c, 0x1274628, 0x13e4d98, 0x13ed5c0]
 
 -- | The numbering unit (`//replacement/dcf_numbering`) over image 4, with a trap in every extent byte its ELF leaves
 -- undefined.

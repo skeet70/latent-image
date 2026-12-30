@@ -8,9 +8,11 @@ import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (Pair)
 import Data.Bits (complement, shiftL, shiftR, (.&.), (.|.))
 import qualified Data.ByteString as B
+import qualified Data.ByteString.Char8 as C
 import qualified Data.ByteString.Lazy.Char8 as L
 import Data.Either (isLeft, rights)
 import Data.List (find, isPrefixOf, isSuffixOf, sort, sortOn, (\\))
+import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe, isJust, listToMaybe)
 import Data.Word (Word32)
 import qualified Emulation.Image4Staging as I
@@ -50,7 +52,7 @@ import qualified Replacement.RootTask.RootImage as RootImage
 import qualified Replacement.RootTask.RenderUpdate as RenderUpdate
 import qualified Replacement.RootTask.Settings as Settings
 import qualified Replacement.RootTask.KernelNumbers as KernelNumbers
-import qualified Replacement.RootTask.UiTestScreen as UiTestScreen
+import qualified Replacement.RootTask.UiUnits as UiUnits
 import qualified Replacement.Saclac.RenderUnit as RenderUnit
 import qualified Replacement.RootTask.WitnessPlacement as Placement
 import Replacement.RootTask.WitnessPlacement (trapFill)
@@ -3032,7 +3034,12 @@ data TwinChanges = TwinTakesChanges | TwinKeepsParent deriving (Eq)
 -- | Publishes the word changes, and the spans they claim in retired fill, that @changesOf@ reads from an owned FFBOOT.
 stageColdChanges :: FilePath -> TwinChanges -> [Pair] -> (B.ByteString -> Either String ([(Word32, Word32)], [Guards.Change]))
   -> FilePath -> FilePath -> FilePath -> IO ()
-stageColdChanges reportName twinTakes fields changesOf bootPath sysPath twinPath = do
+stageColdChanges = stageColdChangesListed id
+
+-- | 'stageColdChanges' whose receipt lists only the changes @listed@ keeps. Its changed spans still hold them all.
+stageColdChangesListed :: ([Guards.Change] -> [Guards.Change]) -> FilePath -> TwinChanges -> [Pair] -> (B.ByteString -> Either String ([(Word32, Word32)], [Guards.Change]))
+  -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdChangesListed listed reportName twinTakes fields changesOf bootPath sysPath twinPath = do
   parent <- H.readRegular 0x2000000 bootPath
   sys <- H.readRegular 4096 sysPath
   twinParent <- H.readRegular 0x2000000 twinPath
@@ -3054,7 +3061,7 @@ stageColdChanges reportName twinTakes fields changesOf bootPath sysPath twinPath
     , "ffboot_sha256" .= sha owned, "stock_role_ffboot_sha256" .= sha twin, "ffsys_sha256" .= coldSysDigest
     , "build_id" .= imageId owned, "parent_build_id" .= imageId parent
     , "stock_role_build_id" .= imageId twin, "stock_role_parent_build_id" .= imageId twinParent
-    , "patches" .= guardChangeRows changes
+    , "patches" .= guardChangeRows (listed changes)
     , "occupied" .= [object ["start" .= low, "end" .= high] | (low, high) <- occupied]
     , "changed_spans" .= map span' ((Layout.imageBase, Layout.imageBase + Layout.headerBytes)
         : mergeWords (sort (map Guards.changeAddress changes))) ] ++ fields))]
@@ -3122,9 +3129,12 @@ stageApp1 reportName fields image4 changesOf = stageInPlace reportName fields $ 
 
 -- | @changesOf@ over a parent that carries KD2's guards, which the result still holds. The twin stays the parent's.
 stageInPlace :: FilePath -> [Pair] -> (B.ByteString -> Either String [Guards.Change]) -> FilePath -> FilePath -> FilePath -> IO ()
-stageInPlace reportName fields changesOf bootPath sysPath twinPath = do
+stageInPlace = stageInPlaceListed id
+
+stageInPlaceListed :: ([Guards.Change] -> [Guards.Change]) -> FilePath -> [Pair] -> (B.ByteString -> Either String [Guards.Change]) -> FilePath -> FilePath -> FilePath -> IO ()
+stageInPlaceListed listed reportName fields changesOf bootPath sysPath twinPath = do
   refuseControlParent bootPath
-  stageColdChanges reportName TwinKeepsParent fields (\parent -> do
+  stageColdChangesListed listed reportName TwinKeepsParent fields (\parent -> do
     changes <- changesOf parent
     Guards.guardsHeld (InPlace.applyChanges parent changes)
     pure ([], changes)) bootPath sysPath twinPath
@@ -3198,13 +3208,80 @@ refuseControlParent bootPath = do
 controlMarker :: Guards.Change
 controlMarker = Guards.Change (loaderLimit - 4) 0 0x4c525443
 
--- | An emulator image: @elfPath@ is `//replacement/ui_test_screen`'s link.
-stageColdUiTestScreen :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
-stageColdUiTestScreen elfPath bootPath sysPath twinPath = do
+-- | An emulator image: @elfPath@ is `//replacement/ui_interface`'s link.
+stageColdUiInterface :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdUiInterface elfPath bootPath sysPath twinPath = do
   linked <- H.readRegular 0x100000 elfPath
   elf <- checked (E.parseElf linked)
-  stageColdChanges "cold-ui-test-screen-control-sd.json" TwinKeepsParent ["elf_sha256" .= sha linked]
-    (fmap ((,) [] . (controlMarker :)) . UiTestScreen.testScreenChanges elf) bootPath sysPath twinPath
+  stageColdChanges "cold-ui-interface-control-sd.json" TwinKeepsParent ["elf_sha256" .= sha linked]
+    (fmap ((,) [] . (controlMarker :)) . UiUnits.interfaceChanges elf) bootPath sysPath twinPath
+
+-- | Places the drawing measurement, @elfPath@ `//replacement/ui_measure`'s link, over the one image it was checked on.
+stageColdUiMeasure :: UiUnits.StripUse -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdUiMeasure use elfPath bootPath sysPath twinPath = do
+  linked <- H.readRegular 0x100000 elfPath
+  elf <- checked (E.parseElf linked)
+  parent <- H.readRegular 0x2000000 bootPath
+  H.ensure (sha parent == uiMeasureParent) "the parent is not the measurement's pinned image"
+  let changes = UiUnits.measureChanges use elf
+      fields = ["elf_sha256" .= sha linked]
+  case use of
+    UiUnits.StripClear -> stageInPlace "cold-ui-measure-sd.json" fields changes bootPath sysPath twinPath
+    UiUnits.StripInUse -> stageInPlace "cold-ui-measure-control-sd.json" fields (fmap (controlMarker :) . changes) bootPath sysPath twinPath
+
+-- | Traps over Root's retired stock functions (`retired-root-code.tsv`). @links@ are the parent's own links; a reference
+-- that stock makes at the same place passes. Refused: a parent whose core 1 has no owned fault report.
+stageColdRootTraps :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> [FilePath] -> IO ()
+stageColdRootTraps datPath analysis piecesPath bootPath sysPath twinPath links =
+  stageTraps "cold-root-traps-sd.json" "root-retired" [] Right (const (Right [])) datPath analysis piecesPath bootPath sysPath twinPath links
+
+-- | Closes Wi-Fi and the search database: traps over their stock code (`closed-stock-code.tsv`) with the refusals of
+-- `//replacement/closed_requests` in it, their tasks' constructors left out, and the loader's end before their range.
+-- Refused: a parent without the traps over Root's old code.
+stageColdClosedRequests :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> [FilePath] -> IO ()
+stageColdClosedRequests datPath analysis piecesPath elfPath bootPath sysPath twinPath links = do
+  linked <- H.readRegular 0x1000000 elfPath
+  elf <- checked (E.parseElf linked)
+  receipts <- map fst <$> parentLineage (takeDirectory bootPath)
+  H.ensure (any ("cold-root-traps-sd.json" `isSuffixOf`) receipts) "no receipt of the parent names the traps over Root's old code"
+  stageTraps "cold-closed-requests-sd.json" "closed-stock" ["elf_sha256" .= sha linked] (InPlace.linkedInto elf) InPlace.closedStart datPath analysis piecesPath bootPath sysPath twinPath links
+
+-- | Traps over a list of stock code, what @fill@ links into it, and @besides@ from stock's plain image.
+stageTraps :: FilePath -> String -> [Pair] -> ([InPlace.Placed] -> Either String [InPlace.Placed]) -> (B.ByteString -> Either String [Guards.Change])
+  -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> [FilePath] -> IO ()
+stageTraps reportName runName fields fill besides datPath analysis piecesPath bootPath sysPath twinPath links = do
+  (_, stock) <- settingsStock datPath analysis
+  pieces <- H.readRegular 0x10000 piecesPath
+  let images = [(label, base, bytes) | (label, base, bytes) <- Settings.stockImages stock, label `elem` [Property.ScanImage4, Property.ScanImage5, Property.ScanPlain]]
+  placed <- checked (InPlace.trapsOver [(base, bytes) | (_, base, bytes) <- images] (C.unpack pieces) >>= fill)
+  others <- checked (besides (head' [bytes | (Property.ScanPlain, _, bytes) <- images]))
+  receipts <- parentLineage (takeDirectory bootPath)
+  H.ensure (or ["witness-core1" `elem` units | (_, bytes) <- receipts, Right (LinkedUnits units) <- [eitherDecodeStrict' bytes]]) "no receipt of the parent names core 1's witness"
+  parent <- H.readRegular 0x2000000 bootPath
+  elves <- mapM (H.readRegular 0x4000000) links
+  known <- mconcat <$> mapM (fmap (`Settings.heldCodeMap` parent) . checked . E.parseElf) elves
+  let runs = InPlace.trapRuns placed
+      starts = M.fromList runs
+      member at = maybe False ((at <) . snd) (M.lookupLE at starts)
+      spans = [Property.Carrier (Property.GuestAddress (minimum (map fst held))) (Property.GuestAddress (maximum (map snd held))) | held <- [filter ((< 0xaca400) . fst) runs, filter ((>= 0xaca400) . fst) runs], not (null held)]
+      changesOf boot = case [at | Guards.Change at old _ <- others, Guards.wordAt boot at /= old] of
+        at : _ -> Left ("the parent is not stock at 0x" ++ showHex at "")
+        [] -> (++ others) <$> placeUnreferenced (Settings.newReferencesInto spans member [] known stock) placed boot
+  -- One row per trap word would take the receipt past what the next stage reads.
+  stageInPlaceListed (filter (not . member . Guards.changeAddress)) reportName
+    (fields ++ [ "pieces_sha256" .= sha pieces, "link_sha256" .= map sha elves
+    , "runs" .= [object ["name" .= runName, "start" .= start, "end" .= end] | (start, end) <- runs] ])
+    changesOf bootPath sysPath twinPath
+  where head' = foldr const B.empty
+
+-- | The units a domain B receipt links.
+newtype LinkedUnits = LinkedUnits [String]
+instance FromJSON LinkedUnits where
+  parseJSON = withObject "receipt" $ \o -> LinkedUnits <$> (o .: "links" >>= mapM (withObject "link" (.: "unit")))
+
+-- | The second composition's KD3b image.
+uiMeasureParent :: String
+uiMeasureParent = "898e36454102e13240971775834d8f8479e3cb19a80a5754eed571e094bd7243"
 
 -- | Places the owned property service over the getter's and setter's retired bodies, trapped where it leaves them empty.
 -- @prefix@ names its linked `.bin`, `.symbols` and `.elf`, @thumbLink@ the parent's links that hold Thumb code.
@@ -4014,7 +4091,11 @@ main = getArgs >>= \args -> case args of
     stageChangesControl "cold-task-creation-control-sd.json" (InPlace.creationControl control) parentBoot parentSys
   ["cold-machines", image4, plain, unit, elf, parentBoot, parentSys, twin] -> stageColdMachines image4 plain unit elf parentBoot parentSys twin
   ["cold-app1-control", name, symbols, parentBoot, parentSys] | Just control <- App1.parseControl name -> stageApp1Control control symbols parentBoot parentSys
-  ["cold-ui-test-screen", elf, parentBoot, parentSys, twin] -> stageColdUiTestScreen elf parentBoot parentSys twin
+  ["cold-ui-interface", elf, parentBoot, parentSys, twin] -> stageColdUiInterface elf parentBoot parentSys twin
+  "cold-root-traps" : dat : analysis : pieces : parentBoot : parentSys : twin : links -> stageColdRootTraps dat analysis pieces parentBoot parentSys twin links
+  "cold-closed-requests" : dat : analysis : pieces : elf : parentBoot : parentSys : twin : links -> stageColdClosedRequests dat analysis pieces elf parentBoot parentSys twin links
+  ["cold-ui-measure", elf, parentBoot, parentSys, twin] -> stageColdUiMeasure UiUnits.StripClear elf parentBoot parentSys twin
+  ["cold-ui-measure-control", elf, parentBoot, parentSys, twin] -> stageColdUiMeasure UiUnits.StripInUse elf parentBoot parentSys twin
   "cold-property" : dat : analysis : prefix : parentBoot : parentSys : twin : link | length link <= 1 -> stageColdProperty dat analysis prefix link parentBoot parentSys twin
   "cold-record-store" : dat : analysis : prefix : parentBoot : parentSys : twin : link | length link <= 1 -> stageColdRecords dat analysis prefix link parentBoot parentSys twin
   ["cold-render-update", dat, analysis, old, new, parentBoot, parentSys, twin] -> stageColdRenderUpdate dat analysis old new parentBoot parentSys twin

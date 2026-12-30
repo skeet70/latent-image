@@ -4,6 +4,7 @@ mod gallery;
 mod states;
 
 use ui_drawing::{Command, DisplayList, Rect};
+use settings_table::{Codes, StoredCode, SETTINGS};
 use ui_screens::*;
 
 fn laid_out(screen: &Screen) -> DisplayList {
@@ -122,18 +123,134 @@ fn a_high_dynamic_range_needs_its_sensitivity() {
 /// The owner's logged settings changes: `reports/settings-byte-map-150.md` section 3.
 #[test]
 fn stored_codes_read_as_the_menus_showed_them() {
-    let iso = |name| Ok(Sensitivity::Fixed(Iso::named(name).expect("an ISO step")));
-    assert_eq!(Sensitivity::from_setting_codes(1, 8), iso("200"));
-    assert_eq!(Sensitivity::from_setting_codes(1, 23), iso("6400"));
-    assert_eq!(Sensitivity::from_setting_codes(0, 2), Ok(Sensitivity::Auto { picked: None }));
-    assert_eq!(DynamicRange::from_setting_code(1), Ok(DynamicRange::Dr100));
-    assert_eq!(Drive::from_setting_code(1), Err(UnknownSettingCode(1)));
-    assert_eq!(WhiteBalance::from_setting_code(1), Ok(WhiteBalance::Fine));
-    assert_eq!(FocusMode::from_setting_code(2), Ok(FocusMode::Area));
-    assert_eq!(FocusMode::from_setting_code(3), Ok(FocusMode::Continuous));
-    assert_eq!(FileKind::from_setting_code(2), Ok(FileKind::Jpeg { quality: JpegQuality::Fine, with_raw: true }));
+    let iso = |name| Some(Sensitivity::Fixed(Iso::named(name).expect("an ISO step")));
+    let code = StoredCode;
+    assert_eq!(Sensitivity::from_codes(code(1), code(8)), iso("200"));
+    assert_eq!(Sensitivity::from_codes(code(1), code(23)), iso("6400"));
+    assert_eq!(Sensitivity::from_codes(code(1), code(26)), iso("H25600"));
+    assert_eq!(Sensitivity::from_codes(code(0), code(2)), Some(Sensitivity::Auto { picked: None }));
+    assert_eq!(DynamicRange::from_code(code(1)), Some(DynamicRange::Dr100));
+    assert_eq!(Drive::from_code(code(1)), None);
+    assert_eq!(WhiteBalance::from_code(code(1)), Some(WhiteBalance::Fine));
+    assert_eq!(FocusMode::from_code(code(2)), Some(FocusMode::Area));
+    assert_eq!(FocusMode::from_code(code(3)), Some(FocusMode::Continuous));
+    let raw_and_fine = ImageFormat::Jpeg { size: ImageSize::Small, aspect: Aspect::Wide, quality: JpegQuality::Fine, with_raw: true };
+    assert_eq!(ImageFormat::from_codes(code(2), code(2), code(2)), Some(raw_and_fine));
 }
 
+/// Every code the table lists has a choice, so an editor reaches all of 0.1's values.
+#[test]
+fn an_editor_reaches_every_code_of_the_settings_table() {
+    fn reaches_all<T: Stored + std::fmt::Debug>() {
+        match T::SETTING.codes {
+            Codes::Listed(codes) => assert!(codes.iter().all(|code| T::from_code(*code).is_some()), "{:?}", T::SETTING.id),
+            Codes::Range(first, last) => assert!(T::from_code(first).is_some() && T::from_code(last).is_some(), "{:?}", T::SETTING.id),
+        }
+    }
+    reaches_all::<WhiteBalance>();
+    reaches_all::<FocusMode>();
+    reaches_all::<Metering>();
+    reaches_all::<Drive>();
+    reaches_all::<FlashMode>();
+    reaches_all::<DynamicRange>();
+    reaches_all::<FilmSimulation>();
+    reaches_all::<ImageSize>();
+    reaches_all::<Aspect>();
+    reaches_all::<ShutterSpeed>();
+    reaches_all::<Stops>();
+}
+
+/// Codes as read from the image: `private-data/scratch/StockRemainder`, the commit `0xd4fc74`.
+#[test]
+fn applying_a_value_commits_the_property_of_its_mode() {
+    let Screen::Control(screen) = example("control-screen") else { panic!("a Control Screen") };
+    let shutter = ShutterSpeed::named("30\"").expect("a speed");
+    let manual = Shooting::Dial(Exposure::Manual { shutter, aperture: None, deviation: None });
+    let settings = Settings { shooting: manual, ..*screen.settings() };
+    let commits = |value, effect| settings.changes(value, effect).iter().map(|change| (change.property.0, change.code.0)).collect::<Vec<_>>();
+    assert_eq!(commits(Editor::Shutter(shutter), Effect::Alone), [(0x1cf, 1)]);
+    assert_eq!(commits(Editor::Aperture(Aperture::named("F5.6").expect("a step")), Effect::Alone), [(0x1cb, 560)]);
+    let low = Editor::Sensitivity(IsoChoice::Fixed(Iso::named("200").expect("a step")));
+    assert_eq!(commits(low, Effect::LowersRange(DynamicRange::Dr100)), [(0x104, 1), (0x141, 8)]);
+}
+
+/// The property service with the table's defaults. Its commit sets AUTO ISO's flag with the ISO code, as stock's does.
+struct Properties(std::collections::HashMap<u16, StoredCode>);
+
+impl Properties {
+    fn new() -> Self {
+        let codes = SETTINGS.iter().map(|setting| (setting.id.0, setting.default.unwrap_or(StoredCode(1)))).collect();
+        Self(codes)
+    }
+    fn commit(&mut self, change: Change) {
+        self.0.insert(change.property.0, change.code);
+        if change.property.0 == 0x141 {
+            self.0.insert(0x146, StoredCode(u16::from(change.code.0 >= 7)));
+        }
+    }
+    fn read(&self, mode: ExposureMode) -> Result<Settings, Change> {
+        let live = LiveExposure { shutter: 6000, aperture: 560, deviation: 2, sensitivity: 400 };
+        Settings::read(mode, live, |property| self.0[&property.0])
+    }
+}
+
+#[test]
+fn an_applied_value_is_read_back_from_the_property_service() {
+    let modes = [ExposureMode::Program, ExposureMode::ShutterPriority, ExposureMode::AperturePriority, ExposureMode::Manual];
+    let tiles = [Tile::WhiteBalance, Tile::Focus, Tile::Shutter, Tile::Exposure, Tile::Sensitivity, Tile::Metering, Tile::Drive,
+        Tile::Flash, Tile::DynamicRange, Tile::Film, Tile::Format];
+    for (mode, tile) in modes.into_iter().flat_map(|mode| tiles.map(|tile| (mode, tile))) {
+        for steps in [-128, -1, 1, 3, 127] {
+            let mut properties = Properties::new();
+            let settings = properties.read(mode).expect("the defaults");
+            let Some(editor) = Editor::open(&settings, tile) else { continue };
+            let value = editor.moved(&settings, steps);
+            let Ok(effect) = settings.effect_of(value) else { continue };
+            settings.changes(value, effect).iter().for_each(|change| properties.commit(change));
+            let applied = properties.read(mode).expect("the applied value");
+            assert_eq!(Editor::open(&applied, tile), Some(value), "{mode:?}, {steps} steps");
+        }
+    }
+}
+
+#[test]
+fn codes_this_version_leaves_out_are_replaced_until_the_settings_can_be_read() {
+    let mut properties = Properties::new();
+    let (burst, tracking, dr400) = ((0x1b1, 1), (0x129, 5), (0x104, 3));
+    for (property, code) in [burst, tracking, dr400] {
+        properties.0.insert(property, StoredCode(code));
+    }
+    let settings = (0..8).find_map(|_| properties.read(ExposureMode::Program).map_err(|change| properties.commit(change)).ok()).expect("readable");
+    assert!(matches!(settings.release, Release::Single { .. }));
+    assert_eq!(settings.gain.range(), DynamicRange::Dr100);
+    assert_eq!(settings.gain.sensitivity(), Sensitivity::Fixed(Iso::named("200").expect("a step")));
+}
+
+/// The record of an emulated stock boot in S, whose screen showed 60 and ISO 200, with an aperture and an ISO put in.
+#[test]
+fn stocks_live_words_read_as_its_screen_shows_them() {
+    let live = LiveExposure { shutter: 6000, aperture: 350, deviation: -4, sensitivity: 200 };
+    assert_eq!(live.shutter(), ShutterSpeed::named("1/60"));
+    assert_eq!(live.aperture(), Aperture::named("F3.5"));
+    assert_eq!(live.deviation(), Stops::from_thirds(-4));
+    assert_eq!(live.sensitivity(), Iso::named("200"));
+    for (words, label) in [(-3000, "30\""), (-250, "2.5\""), (-100, "1\""), (130, "1/1.3"), (250, "1/2.5"), (400_000, "1/4000")] {
+        assert_eq!(LiveExposure { shutter: words, ..live }.shutter(), ShutterSpeed::named(label));
+    }
+    assert_eq!(LiveExposure { aperture: 380, ..live }.aperture(), Aperture::named("F4.0"));
+}
+
+#[test]
+fn a_live_word_outside_the_steps_shows_no_value() {
+    let live = LiveExposure { shutter: 0, aperture: 0, deviation: 7, sensitivity: 0 };
+    assert_eq!((live.shutter(), live.aperture(), live.deviation(), live.sensitivity()), (None, None, None, None));
+}
+
+#[test]
+fn frames_left_stop_at_four_digits() {
+    assert_eq!(FramesLeft::from_count(99_999), FramesLeft(9999));
+    assert_eq!(FramesLeft::from_count(412), FramesLeft(412));
+}
 #[test]
 fn the_control_screen_opens_on_the_bank_at_c_only() {
     let opened = |name: &str| {

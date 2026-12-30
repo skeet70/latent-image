@@ -14,7 +14,7 @@ pub fn gallery() -> Vec<(&'static str, Screen)> {
     let locked = LiveView {
         shooting: Shooting::Dial(Exposure::AperturePriority { shutter: Some(speed("1/1000")), aperture: Aperture::named("F2.8"), compensation: stops(-4) }),
         gain: gain("200", DynamicRange::Dr100),
-        battery: Battery::OneThird,
+        battery: Battery::TwoThirds,
         readiness: ready(Focus::Auto { area: FocusArea::new(4, 2, AreaSize::Percent75).expect("a cell"), state: FocusState::Locked }),
     };
     let unmetered = LiveView {

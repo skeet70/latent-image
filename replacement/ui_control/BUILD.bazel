@@ -12,6 +12,7 @@ xm1_rust_rlib(
     data = _MODULES,
     rlib_deps = {
         "input": "//replacement/input:arm",
+        "settings_table": "//replacement/settings_table:arm",
         "ui_drawing": "//replacement/ui_drawing:arm",
         "ui_screens": "//replacement/ui_screens:arm",
     },
@@ -20,6 +21,7 @@ xm1_rust_rlib(
 
 _HOST_CRATES = {
     "input": "//replacement/input:host",
+    "settings_table": "//replacement/settings_table:host",
     "ui_drawing": "//replacement/ui_drawing:host",
     "ui_screens": "//replacement/ui_screens:host",
 }

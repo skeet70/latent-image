@@ -2975,12 +2975,12 @@
       "reason": "Native comparison support artifact, not a current production composition."
     },
     {
-      "id": "//replacement/ui_test_screen:ui-test-screen",
+      "id": "//replacement/ui_interface:ui-interface",
       "units": [
-        "ui_test_screen"
+        "ui_interface"
       ],
-      "contract": "replacement/ui_test_screen/BUILD.bazel",
-      "reason": "Emulator-only test screen. Its staged image is refused as a parent."
+      "contract": "replacement/ui_interface/BUILD.bazel",
+      "reason": "The owned interface, staged for the emulator only. Its image is refused as a parent."
     },
     {
       "id": "//replacement/rtos_own_first:own-first-a",

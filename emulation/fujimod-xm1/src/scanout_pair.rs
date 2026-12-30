@@ -775,9 +775,14 @@ struct PowerOff { switched: u64, ended: u64, terminal: bool }
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum Pad { Port { port: u8, pin: u8, high: bool }, Analog { channel: usize, sample: u16 } }
-/// The next step's pad changes `hold_ms` later, and at the same instant for 0.
-#[derive(Clone, Copy, Deserialize)]
-struct PadStep { pad: Pad, hold_ms: u64 }
+#[derive(Clone, Deserialize)]
+struct PadStep {
+    pad: Pad,
+    /// The next step's pad changes `hold_ms` later, and at the same instant for 0.
+    hold_ms: u64,
+    /// Keeps the frame and the checkpoint windows at the step's end under this name.
+    #[serde(default)] picture: Option<String>,
+}
 
 struct Run<'a> {
     inputs: &'a Inputs,
@@ -1099,7 +1104,7 @@ impl Run<'_> {
         self.extra_keys("XM1_SCANOUT_PLAY_KEYS", "key")?;
         self.advance(40_000_000)?;
         self.checkpoint("final".into(), Binding::FrameBetweenCalls)?;
-        for PadStep { pad, hold_ms } in self.pad_script.clone() {
+        for PadStep { pad, hold_ms, picture } in self.pad_script.clone() {
             match pad {
                 Pad::Port { port, pin, high } => {
                     let gpio = self.machine.document.gpio.0.clone();
@@ -1107,9 +1112,16 @@ impl Run<'_> {
                 }
                 Pad::Analog { channel, sample } => set_adc(&mut self.machine.session, &self.machine.document.adc, channel, sample)?,
             }
-            if hold_ms == 0 { continue; }
-            let tick = self.machine.session.board.now() + hold_ms * TICKS_PER_MS;
-            self.advance_to_tick(tick)?;
+            if hold_ms > 0 {
+                let tick = self.machine.session.board.now() + hold_ms * TICKS_PER_MS;
+                self.advance_to_tick(tick)?;
+            }
+            if let Some(name) = picture {
+                if let Ok(Some(png)) = self.machine.frame() { self.frames.push((name.clone(), png)); }
+                for &(address, length) in &self.checkpoint_windows {
+                    self.stages.push((format!("pads-{name}-{address:08x}.bin"), self.machine.read(u64::from(address), length)?));
+                }
+            }
         }
         // `XM1_SCANOUT_TAIL_INSTRUCTIONS=N`: one more step of N instructions past `final`, recorded as `tail`.
         if let Some(budget) = std::env::var("XM1_SCANOUT_TAIL_INSTRUCTIONS").ok().map(|value| value.parse::<u64>()).transpose().map_err(|error| error.to_string())? {

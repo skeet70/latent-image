@@ -76,6 +76,13 @@ main = do
   check "a parent that is not stock is refused" (isLeft (place (code [9, 9, 1, 2, 7, 4, 9])))
   check "owned code that spins is refused" (isLeft (placeOver [Placed 8 stock (code [1, 2, 3, self])] boot))
 
+  let pieces = trapsOver [(0x100, code [1 .. 8]), (0x200, code [9 .. 12])]
+      trapped = map (\(Placed start held new) -> (start, held, new)) <$> pieces "# start end\n0x104 0x10c\n0x200 0x204\n"
+  check "traps cover each piece and nothing else" (trapped == Right [(0x104, code [2, 3], code [0xe7f0def0, 0xe7f0def0]), (0x200, code [9], code [0xe7f0def0])])
+  check "pieces that overlap, descend, lie across an image's end or are not whole words are refused"
+    (all (isLeft . pieces) ["0x104 0x10c\n0x108 0x110", "0x200 0x204\n0x104 0x108", "0x11c 0x124", "0x105 0x10c", "0x104 0x104", ""])
+  check "a piece that already holds other code is refused" (isLeft (pieces "0x104 0x108" >>= (`placeOver` (B.replicate 0x100 0 <> code [1, 7]))))
+
   let service = code [0xe92d4800, 0xe1a0b00d, yield, back1, self, 5, 6, 7]
       stopped = applyChanges service . concat <$> mapM (serviceStops 20 service) (spins 0 service)
   check "both service spins become unit 3 panics at their lines"

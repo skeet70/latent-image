@@ -115,6 +115,7 @@ haskell_binary(
         "//host:aeson",
         "//host:base",
         "//host:bytestring",
+        "//host:containers",
         "//host:directory",
         "//host:filepath",
         "//host:first-stage",
@@ -146,7 +147,7 @@ haskell_binary(
         ":render-update",
         ":settings",
         ":kernel-numbers",
-        ":ui-test-screen",
+        ":ui-units",
         ":witness-placement",
         "//replacement/property_service:property-service-artifact",
         "//replacement/startup_artifact:startup-artifact",
@@ -445,8 +446,8 @@ haskell_test(
 )
 
 haskell_library(
-    name = "ui-test-screen",
-    srcs = ["Replacement/RootTask/UiTestScreen.hs"],
+    name = "ui-units",
+    srcs = ["Replacement/RootTask/UiUnits.hs"],
     src_strip_prefix = ".",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
