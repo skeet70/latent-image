@@ -83,12 +83,13 @@ impl Link for Serial {
             xm1_clock_chip_serial_send(self.handle, command.into());
             let done = until(&mut Tick, TRANSFER_TICKS, |_| self.transferred());
             if done.is_ok() { xm1_clock_chip_serial_receive(self.handle, &mut received); }
-            xm1_clock_chip_serial_stop(self.handle);
             let (Ok(waited) | Err(waited)) = done;
             *state!(transfers) += 1;
             *state!(silent) += u32::from(done.is_err());
             *state!(longest_wait) = waited.counts.max(*state!(longest_wait));
             *state!(most_polls) = waited.polls.max(*state!(most_polls));
+            // Waits without a limit while the serial port is busy.
+            xm1_clock_chip_serial_stop(self.handle);
             done.map(|_| received as u8).map_err(|_| Silent)
         }
     }

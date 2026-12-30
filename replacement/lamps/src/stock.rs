@@ -40,8 +40,7 @@ struct Lamps {
     requests: [Request; 3],
 }
 struct Shared(UnsafeCell<Lamps>);
-// SAFETY: the display's and the key driver's tasks and Task 9's timers use it, on core 0. As in stock, a request for a
-// blinking light can meet its timer.
+// SAFETY: Tasks 1 and 3 and Task 9's timers use it, on core 0. No requester's task preempts Task 9.
 unsafe impl Sync for Shared {}
 const DARK: Request = Request { row: 0, look: 0, blink: Blink { lit: 0, dark: 0 }, phase: 0 };
 static STATE: Shared = Shared(UnsafeCell::new(Lamps { initialized: 0, timers: [0; 3], requests: [DARK; 3] }));
