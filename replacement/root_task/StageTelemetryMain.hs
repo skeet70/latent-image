@@ -8,9 +8,11 @@ import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (Pair)
 import Data.Bits (complement, shiftL, shiftR, (.&.), (.|.))
 import qualified Data.ByteString as B
+import qualified Data.ByteString.Char8 as C
 import qualified Data.ByteString.Lazy.Char8 as L
 import Data.Either (isLeft, rights)
 import Data.List (find, isPrefixOf, isSuffixOf, sort, sortOn, (\\))
+import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe, isJust, listToMaybe)
 import Data.Word (Word32)
 import qualified Emulation.Image4Staging as I
@@ -3071,6 +3073,32 @@ stageColdUiMeasure use elfPath bootPath sysPath twinPath = do
     UiUnits.StripClear -> stageInPlace "cold-ui-measure-sd.json" fields changes bootPath sysPath twinPath
     UiUnits.StripInUse -> stageInPlace "cold-ui-measure-control-sd.json" fields (fmap (controlMarker :) . changes) bootPath sysPath twinPath
 
+-- | Traps over Root's retired stock functions (`retired-root-code.tsv`). @links@ are the parent's own links; a reference
+-- that stock makes at the same place passes. Refused: a parent whose core 1 has no owned fault report.
+stageColdRootTraps :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> [FilePath] -> IO ()
+stageColdRootTraps datPath analysis piecesPath bootPath sysPath twinPath links = do
+  (_, stock) <- settingsStock datPath analysis
+  pieces <- H.readRegular 0x10000 piecesPath
+  placed <- checked (InPlace.trapsOver [(base, bytes) | (label, base, bytes) <- Settings.stockImages stock, label `elem` [Property.ScanImage4, Property.ScanImage5]] (C.unpack pieces))
+  receipts <- parentLineage (takeDirectory bootPath)
+  H.ensure (or ["witness-core1" `elem` units | (_, bytes) <- receipts, Right (LinkedUnits units) <- [eitherDecodeStrict' bytes]]) "no receipt of the parent names core 1's witness"
+  parent <- H.readRegular 0x2000000 bootPath
+  elves <- mapM (H.readRegular 0x4000000) links
+  known <- mconcat <$> mapM (fmap (`Settings.heldCodeMap` parent) . checked . E.parseElf) elves
+  let runs = [(InPlace.placedStart p, InPlace.placedStart p + fromIntegral (B.length (InPlace.placedOwned p))) | p <- placed]
+      starts = M.fromList runs
+      member at = maybe False ((at <) . snd) (M.lookupLE at starts)
+      spans = [Property.Carrier (Property.GuestAddress (minimum (map fst held))) (Property.GuestAddress (maximum (map snd held))) | held <- [filter ((< 0xaca400) . fst) runs, filter ((>= 0xaca400) . fst) runs], not (null held)]
+  stageInPlace "cold-root-traps-sd.json"
+    [ "pieces_sha256" .= sha pieces, "link_sha256" .= map sha elves
+    , "runs" .= [object ["name" .= ("root-retired" :: String), "start" .= start, "end" .= end] | (start, end) <- runs] ]
+    (placeUnreferenced (Settings.newReferencesInto spans member [] known stock) placed) bootPath sysPath twinPath
+
+-- | The units a domain B receipt links.
+newtype LinkedUnits = LinkedUnits [String]
+instance FromJSON LinkedUnits where
+  parseJSON = withObject "receipt" $ \o -> LinkedUnits <$> (o .: "links" >>= mapM (withObject "link" (.: "unit")))
+
 -- | The second composition's KD3b image.
 uiMeasureParent :: String
 uiMeasureParent = "898e36454102e13240971775834d8f8479e3cb19a80a5754eed571e094bd7243"
@@ -3814,6 +3842,7 @@ main = getArgs >>= \args -> case args of
   ["cold-machines", image4, plain, unit, elf, parentBoot, parentSys, twin] -> stageColdMachines image4 plain unit elf parentBoot parentSys twin
   ["cold-app1-control", name, symbols, parentBoot, parentSys] | Just control <- App1.parseControl name -> stageApp1Control control symbols parentBoot parentSys
   ["cold-ui-interface", elf, parentBoot, parentSys, twin] -> stageColdUiInterface elf parentBoot parentSys twin
+  "cold-root-traps" : dat : analysis : pieces : parentBoot : parentSys : twin : links -> stageColdRootTraps dat analysis pieces parentBoot parentSys twin links
   ["cold-ui-measure", elf, parentBoot, parentSys, twin] -> stageColdUiMeasure UiUnits.StripClear elf parentBoot parentSys twin
   ["cold-ui-measure-control", elf, parentBoot, parentSys, twin] -> stageColdUiMeasure UiUnits.StripInUse elf parentBoot parentSys twin
   "cold-property" : dat : analysis : prefix : parentBoot : parentSys : twin : link | length link <= 1 -> stageColdProperty dat analysis prefix link parentBoot parentSys twin

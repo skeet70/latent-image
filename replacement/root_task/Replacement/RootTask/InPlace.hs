@@ -2,6 +2,7 @@
 module Replacement.RootTask.InPlace
   ( Placed (..)
   , placeOver
+  , trapsOver
   , numberingPlaced
   , playbackPlaced
   , applyChanges
@@ -63,6 +64,21 @@ keepsStock held boot = forM_ held $ \(start, stock) -> do
   let found = B.take (B.length stock) (B.drop (fromIntegral start) boot)
   unless (found == stock) $ Left $ "the image is not stock at "
     ++ maybe (hex start) (\at -> hex (start + fromIntegral at)) (find (\at -> B.indexMaybe found at /= B.indexMaybe stock at) [0 .. B.length stock - 1])
+
+-- | Traps over the pieces of a list of `START END` lines. Each of @images@ is a base and stock's bytes there. Refused: a
+-- list that is not ascending, disjoint and 4-aligned, and a piece that no image holds whole.
+trapsOver :: [(Word32, B.ByteString)] -> String -> Either String [Placed]
+trapsOver images text = do
+  pieces <- mapM piece [row | row <- map words (lines text), not (null row), take 1 (concat row) /= "#"]
+  unless (not (null pieces) && and (zipWith (\(_, end) (start, _) -> end <= start) pieces (drop 1 pieces))) (Left "the pieces are not ascending and disjoint")
+  mapM trap pieces
+  where
+    piece row = case [value | field <- row, (value, "") <- reads field] of
+      [start, end] | length row == 2, start < end, (start .|. end) .&. 3 == 0 -> Right (start, end)
+      _ -> Left ("not a piece: " ++ unwords row)
+    trap (start, end) = case [B.take size (B.drop at bytes) | (base, bytes) <- images, start >= base, let at = fromIntegral (start - base); size = fromIntegral (end - start), at + size <= B.length bytes] of
+      [stock] -> Right (Placed start stock (B.pack [byteOf bothTrap at | at <- [start .. end - 1]]))
+      _ -> Left ("no single image holds the piece at " ++ hex start)
 
 -- | The numbering unit (`//replacement/dcf_numbering`) over image 4, with a trap in every extent byte its ELF leaves
 -- undefined.
