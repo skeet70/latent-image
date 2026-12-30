@@ -1,11 +1,12 @@
 //! The opt-in scenarios that let the save software run past the second geometry filter and the still processor (#139).
-//! v1 admits the filter store. v2 also admits stock's one still START and stands a declared picture in for its result.
+//! v1 admits the filter store. v2 also admits stock's two still STARTs, stands a declared picture in for
+//! the colour result and copies the source samples where the RAW result goes.
 
 use fujimod_emulator::session::Session;
 use fujimod_emulator_devices::checkpoint::Checkpoint;
 use fujimod_emulator_devices::graph::{DeviceGraph, Mapping};
 use fujimod_emulator_devices::{Cx, Device};
-use fujimod_emulator_imaging::exr2_isp::dma::Raster;
+use fujimod_emulator_imaging::exr2_isp::dma::{Raster, physical};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -27,15 +28,33 @@ const OUTPUT_WINDOW: u64 = STILL + 0x38;
 const OUTPUT_PITCH: u64 = STILL + 0x48;
 const OUTPUT_ADDRESS: u64 = STILL + 0x58;
 const STATUS: u64 = STILL + 0x84;
-/// Mode, source and output windows, pitches and addresses, as programmed at START.
-const PROGRAMMED: [u64; 8] = [STILL + 8, STILL + 0x2c, OUTPUT_WINDOW, STILL + 0x44, OUTPUT_PITCH, STILL + 0x50, OUTPUT_ADDRESS, STILL + 0x64];
-/// Source 1 with the filter record present: `0x67472c(1, 0, 0, 1)`.
+const MODE: u64 = STILL + 8;
+/// Source and RAW result in packed 12-bit samples. Stock's RAF holds the RAW result as it lies in memory: 5120 samples of 12 bits a row.
+const PACKED: u32 = 0x0001_0100;
+const SOURCE_PITCH: u64 = STILL + 0x44;
+const SOURCE_ADDRESS: u64 = STILL + 0x50;
+/// Width less one and height less one.
+const SOURCE_WINDOW: u64 = STILL + 0x64;
+const RAW_WINDOW: u64 = STILL + 0x40;
+const RAW_PITCH: u64 = STILL + 0x4c;
+const RAW_ADDRESS: u64 = STILL + 0x60;
+/// The registers a START's record keeps, in this order.
+const PROGRAMMED: [u64; 11] = [
+    MODE, STILL + 0x2c, OUTPUT_WINDOW, SOURCE_PITCH, OUTPUT_PITCH, SOURCE_ADDRESS, OUTPUT_ADDRESS, SOURCE_WINDOW, RAW_WINDOW, RAW_PITCH, RAW_ADDRESS,
+];
+/// The colour result with the filter record present: `0x67472c(1, 0, 0, 1)`.
 const START_WORD: u64 = 0x0100_0001;
+/// The RAW result beside it: `0x67472c(3, 0, 0, 1)`.
+const RAW_RESULT: u64 = 2;
 const START_PC: u64 = 0x0067_47dc;
-const WIDTH_PIXELS: usize = 4896;
 const ROWS: usize = 3264;
-const ROW_BYTES: usize = 2 * WIDTH_PIXELS;
 const PITCH: usize = 9984;
+
+/// The width stock programs for the colour result: 4896 pixels alone, a whole row beside the RAW result.
+fn picture_width(start: u64) -> usize { if start & RAW_RESULT == 0 { 4896 } else { PITCH / 2 } }
+
+fn packed_bytes(samples: usize) -> usize { samples * 3 / 2 }
+
 const PICTURE_TICKS: u64 = 1_000;
 const PICTURE_IRQ: (usize, u32) = (0, 61);
 
@@ -120,12 +139,46 @@ struct Start {
     programmed: [u32; PROGRAMMED.len()],
     tick: u64,
     picture_sha256: Option<String>,
+    /// The samples stored as the RAW result, row by row.
+    raw_sha256: Option<String>,
 }
 
 impl Start {
+    fn register(&self, register: u64) -> u32 {
+        self.programmed[PROGRAMMED.iter().position(|programmed| *programmed == register).unwrap()]
+    }
+
     fn raster(&self) -> Raster {
-        let address = self.programmed[PROGRAMMED.iter().position(|register| *register == OUTPUT_ADDRESS).unwrap()];
-        Raster { address: address.into(), width: WIDTH_PIXELS, height: ROWS, pitch: PITCH }
+        Raster { address: self.register(OUTPUT_ADDRESS).into(), width: picture_width(self.value), height: ROWS, pitch: PITCH }
+    }
+
+    /// Source and destination of the RAW result.
+    fn raw(&self) -> Result<Option<[Raster; 2]>, String> {
+        if self.value & RAW_RESULT == 0 {
+            return Ok(None);
+        }
+        if self.register(MODE) & PACKED != PACKED {
+            return Err(format!("the RAW result in mode {:#x} is not of packed samples", self.register(MODE)));
+        }
+        let halves = |register| { let word = self.register(register); ((word >> 16) as usize, (word & 0xffff) as usize) };
+        let raster = |address, (width, height), pitch| Raster {
+            address: self.register(address).into(), width, height, pitch: packed_bytes((self.register(pitch) & 0xffff) as usize),
+        };
+        let (last_column, last_row) = halves(SOURCE_WINDOW);
+        let source = raster(SOURCE_ADDRESS, (last_column + 1, last_row + 1), SOURCE_PITCH);
+        let output = raster(RAW_ADDRESS, halves(RAW_WINDOW), RAW_PITCH);
+        for raster in [source, output] { raster.validate(packed_bytes(raster.width))?; }
+        if (source.width, source.height) != (output.width, output.height) || source.width % 2 != 0 {
+            return Err(format!("the RAW result of {}x{} samples has a source of {}x{}", output.width, output.height, source.width, source.height));
+        }
+        if self.raster().overlaps(source)? || self.raster().overlaps(output)? {
+            return Err("the picture overlaps the source or the RAW result".into());
+        }
+        if source.overlaps(output)? && (source.pitch != output.pitch
+            || physical(output.address, output.pitch * output.height)? > physical(source.address, source.pitch * source.height)?) {
+            return Err("the RAW result overlaps its source other than backward with an equal pitch".into());
+        }
+        Ok(Some([source, output]))
     }
 }
 
@@ -135,7 +188,7 @@ struct Record {
     /// A filter store since the last START.
     filter_set: bool,
     /// The admitted word still in the START register.
-    start_word: bool,
+    start_word: Option<u64>,
     /// The declared picture's completion, unacknowledged in the status register.
     done: bool,
     due: Option<u64>,
@@ -154,7 +207,7 @@ fn picture_row(index: usize, y: usize, row: &mut [u8]) {
     for (group, bytes) in row.chunks_exact_mut(4).enumerate() {
         let x = 2 * group;
         let luminance = |x: usize| (32 + (x / 32 + y / 32 + 16 * index) % 192) as u8;
-        bytes.copy_from_slice(&[luminance(x), luminance(x + 1), (64 + x * 128 / WIDTH_PIXELS) as u8, (64 + y * 128 / ROWS) as u8]);
+        bytes.copy_from_slice(&[luminance(x), luminance(x + 1), (64 + x * 256 / PITCH) as u8, (64 + y * 128 / ROWS) as u8]);
     }
 }
 
@@ -164,30 +217,31 @@ impl DeclaredStill {
         cx.unsupported(format!("{V2} refuses the {access} at {address:#x} from CPU{} PC {:#x}: {reason}", cx.cpu, cx.pc));
     }
 
-    fn start(&mut self, cx: &mut Cx<'_>) {
+    fn start(&mut self, cx: &mut Cx<'_>, value: u64) {
         if (cx.cpu, cx.pc) != (0, START_PC) {
-            return Self::refuse(cx, START, Some(START_WORD), "not stock's START store");
+            return Self::refuse(cx, START, Some(value), "not stock's START store");
         }
         if !self.record.filter_set {
-            return Self::refuse(cx, START, Some(START_WORD), "no filter store since the last START");
+            return Self::refuse(cx, START, Some(value), "no filter store since the last START");
         }
         let mut programmed = [0; PROGRAMMED.len()];
         for (word, register) in programmed.iter_mut().zip(PROGRAMMED) {
             *word = self.model.read(cx, register, 4) as u32;
         }
-        let start = Start { cpu: cx.cpu, pc: cx.pc, value: START_WORD, programmed, tick: cx.now(), picture_sha256: None };
+        let start = Start { cpu: cx.cpu, pc: cx.pc, value, programmed, tick: cx.now(), picture_sha256: None, raw_sha256: None };
         let window = self.model.read(cx, OUTPUT_WINDOW, 4);
         let pitch = self.model.read(cx, OUTPUT_PITCH, 4) & 0xffff;
-        if window != (WIDTH_PIXELS << 16 | ROWS) as u64 || pitch != PITCH as u64 / 2 {
-            return Self::refuse(cx, START, Some(START_WORD),
-                &format!("output window {window:#x} and pitch {pitch:#x} are not 4896x3264 with rows of 9984 bytes"));
+        let width = picture_width(value);
+        if window != (width << 16 | ROWS) as u64 || pitch != PITCH as u64 / 2 {
+            return Self::refuse(cx, START, Some(value),
+                &format!("output window {window:#x} and pitch {pitch:#x} are not {width}x3264 with rows of 9984 bytes"));
         }
-        if let Err(error) = start.raster().validate(ROW_BYTES) {
-            return Self::refuse(cx, START, Some(START_WORD), &error);
+        if let Err(error) = start.raster().validate(2 * width).and_then(|()| start.raw()) {
+            return Self::refuse(cx, START, Some(value), &error);
         }
         self.record.due = Some(cx.now() + PICTURE_TICKS);
         self.record.filter_set = false;
-        self.record.start_word = true;
+        self.record.start_word = Some(value);
         self.record.starts.push(start);
     }
 
@@ -197,8 +251,19 @@ impl DeclaredStill {
         }
         let index = self.record.starts.len() - 1;
         let start = self.record.starts.last_mut().ok_or("a declared picture is due without its START")?;
+        if let Some([source, output]) = start.raw()? {
+            let mut samples = vec![0; source.pitch * source.height];
+            cx.ram_read(source.address, &mut samples)?;
+            let mut digest = Sha256::new();
+            for (y, row) in samples.chunks_exact(source.pitch).enumerate() {
+                let row = &row[..packed_bytes(output.width)];
+                cx.ram_write(output.address + (y * output.pitch) as u64, row)?;
+                digest.update(row);
+            }
+            start.raw_sha256 = Some(format!("{:x}", digest.finalize()));
+        }
         let raster = start.raster();
-        let mut row = vec![0; ROW_BYTES];
+        let mut row = vec![0; 2 * raster.width];
         let mut digest = Sha256::new();
         for y in 0..ROWS {
             let address = raster.address + (y * PITCH) as u64;
@@ -237,7 +302,7 @@ impl Device for DeclaredStill {
         }
         let value = self.model.read(cx, address, width);
         match address {
-            START if self.record.start_word => START_WORD,
+            START => self.record.start_word.unwrap_or(value),
             STATUS => value | u64::from(self.record.done),
             _ => value,
         }
@@ -259,10 +324,10 @@ impl Device for DeclaredStill {
             return Self::refuse(cx, address, Some(value), "the declared picture is not complete");
         }
         if (address, width) == (START, 4) {
-            if value == START_WORD {
-                return self.start(cx);
+            if value & !RAW_RESULT == START_WORD {
+                return self.start(cx, value);
             }
-            self.record.start_word = false;
+            self.record.start_word = None;
         }
         self.model.write(cx, address, width, value);
     }
@@ -536,6 +601,38 @@ mod tests {
         assert!(rig.host.ram[..OUTPUT as usize].iter().chain(&rig.host.ram[end..]).all(|byte| *byte == 0xa5));
         rig.store((0, 0x0067_5000, 0xfff4_0084, 1)).unwrap();
         assert_eq!(rig.load(0xfff4_0084), Ok(0));
+    }
+
+    #[test]
+    fn a_raw_start_also_stores_the_source_samples_over_a_window_that_slides_back() {
+        const RAW_START: (usize, u64, u64, u64) = (0, 0x0067_47dc, 0xfff4_0004, 0x0100_0003);
+        let (source, output) = (OUTPUT as usize + 9984 * 3264 + 4096, OUTPUT as usize + 9984 * 3264);
+        let mut rig = Rig::new();
+        rig.host.ram.resize(source + 8 * 48, 0xa5);
+        let sample = |x: usize, y: usize| (100 * y + x) as u8;
+        for y in 0..8 { for x in 0..24 { rig.host.ram[source + 48 * y + x] = sample(x, y); } }
+        for (address, value) in [(0x08, 0x1_0115), (0x50, source), (0x64, 15 << 16 | 7), (0x44, 32), (0x60, output), (0x40, 16 << 16 | 8), (0x4c, 32)] {
+            rig.store((0, 0, 0xfff4_0000 + address, value as u64)).unwrap();
+        }
+        rig.store(STOCK_FILTER).unwrap();
+        assert!(rig.store(RAW_START).unwrap_err().contains("4992x3264"));
+        rig.store((0, 0, 0xfff4_0038, 0x1380_0cc0)).unwrap();
+        rig.store(RAW_START).unwrap();
+        assert_eq!(rig.load(0xfff4_0004), Ok(0x0100_0003));
+        rig.at(1_000);
+        assert_eq!(rig.host.irqs, [(0, 61)]);
+        for y in 0..8 {
+            assert!((0..24).all(|x| rig.host.ram[output + 48 * y + x] == sample(x, y)), "row {y}");
+            assert!(rig.host.ram[output + 48 * y + 24..output + 48 * (y + 1)].iter().all(|byte| *byte == 0xa5));
+        }
+        rig.store((0, 0, 0xfff4_0084, 1)).unwrap();
+        for (address, value) in [(0x40, 16 << 16 | 7), (0x08, 0x115), (0x60, OUTPUT), (0x4c, 8)] {
+            let before = rig.load(0xfff4_0000 + address).unwrap();
+            rig.store((0, 0, 0xfff4_0000 + address, value)).unwrap();
+            rig.store(STOCK_FILTER).unwrap();
+            assert!(rig.store(RAW_START).unwrap_err().contains("second-filter-save-software-v2"), "{address:#x}");
+            rig.store((0, 0, 0xfff4_0000 + address, before)).unwrap();
+        }
     }
 
     #[test]
