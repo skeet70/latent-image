@@ -16,6 +16,31 @@ pub(crate) fn before_post(operation: u16) {
 }
 #[cfg(not(all(target_arch = "arm", xm1_root_placed)))]
 pub(crate) fn before_post(_: u16) {}
+
+#[cfg(all(target_arch = "arm", xm1_root_placed))]
+pub(crate) struct Shutter;
+#[cfg(all(target_arch = "arm", xm1_root_placed))]
+impl xm1_saclac_peers::shot::ShotState for Shutter {
+    fn armed(&self) -> bool {
+        unsafe extern "C" { safe fn xm1_root_shutter_armed() -> bool; }
+        xm1_root_shutter_armed()
+    }
+    fn arm(&self, ticks: u32) {
+        unsafe extern "C" { safe fn xm1_root_arm_shutter(ticks: u32); }
+        xm1_root_arm_shutter(ticks);
+    }
+    fn disarm(&self) {
+        unsafe extern "C" { safe fn xm1_root_disarm_shutter(); }
+        xm1_root_disarm_shutter();
+    }
+    fn sent(&self) -> Option<usize> { usize::from(SENT.load(Relaxed)).checked_sub(1) }
+    fn set_sent(&self, sent: usize) { SENT.store(sent as u8 + 1, Relaxed); }
+}
+/// One more than the messages sent after the last shot's 0x3f49; 0 before the first shot.
+#[cfg(all(target_arch = "arm", xm1_root_placed))]
+static SENT: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+#[cfg(all(target_arch = "arm", xm1_root_placed))]
+use core::sync::atomic::Ordering::Relaxed;
 pub(crate) mod capture_moves;
 pub(crate) mod capture_statistics;
 pub mod statistics;

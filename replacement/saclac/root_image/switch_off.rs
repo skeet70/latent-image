@@ -28,15 +28,29 @@ unsafe extern "C" {
 #[no_mangle]
 extern "C" fn xm1_root_before_post(operation: u16) {
     if !matches!(operation, VIEW_START | VIEW_STOP) { return; }
-    let word = (state::ALIAS + state::BASE + state::ARMED + 4 * state::MOTOR_RESET) as *mut u32;
-    let mask = (1 << (32 - state::FLAG_BITS)) - 1;
     unsafe {
         if operation == VIEW_START {
             (&raw mut XM1_ROOT_POSITION_INPUTS).write_volatile(POSITION_INPUTS.map(|register| register.read_volatile()));
         }
-        word.write_volatile(state::ARMED_BIT | TICK_COUNT.read_volatile().wrapping_add(MOTOR_TICKS) & mask);
     }
+    arm(state::MOTOR_RESET, MOTOR_TICKS);
 }
+
+fn armed_word(class: u32) -> *mut u32 { (state::ALIAS + state::BASE + state::ARMED + 4 * class) as *mut u32 }
+
+fn arm(class: u32, ticks: u32) {
+    let mask = (1 << (32 - state::FLAG_BITS)) - 1;
+    unsafe { armed_word(class).write_volatile(state::ARMED_BIT | TICK_COUNT.read_volatile().wrapping_add(ticks) & mask); }
+}
+
+#[no_mangle]
+extern "C" fn xm1_root_shutter_armed() -> bool { unsafe { armed_word(state::SHUTTER).read_volatile() != 0 } }
+
+#[no_mangle]
+extern "C" fn xm1_root_arm_shutter(ticks: u32) { arm(state::SHUTTER, ticks); }
+
+#[no_mangle]
+extern "C" fn xm1_root_disarm_shutter() { unsafe { armed_word(state::SHUTTER).write_volatile(0); } }
 
 /// Does not return while an output is armed, except for a task other than the image task.
 pub(crate) fn on_panic(address: usize, line: u32, parks: bool) {

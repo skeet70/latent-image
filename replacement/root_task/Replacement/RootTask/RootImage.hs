@@ -81,14 +81,14 @@ controlWords control symbol imageWord = do
       , target .|. 1, here, 0, 777, 1 ]
     inThumb word = [0xe28fc001, 0xe12fff1c, word, 0xe7fee7fe] -- add r12, pc, #1; bx r12; the case; b .
 
--- | Runs the fault path (`xm1_off_test`) from Task 43's first message at tick 3072 or later, 10 ms each, in place of the
+-- | Runs the fault path (`xm1_off_test`) from Task 43's first message at tick 5120 or later, 10 ms each, in place of the
 -- stack check. The words go below `core1Stub`, in an image that holds the link.
 testStart :: (B.ByteString, String -> Either String Word32) -> B.ByteString -> Either String [Change]
 testStart (link, symbol) boot = do
   check <- (.&. complement 1) <$> symbol "xm1_saclac_check_stack_guard"
   let at = fromIntegral (check - imageStart)
-      code = [0xe59fc00c, 0xe59cc000, 0xe35c0c0c, 0x312fff1e, 0xe59ff000, 0x400c0800, 0xb2860c]
-        -- ldr r12, [pc, #12]; ldr r12, [r12]; cmp r12, #3072; bxlo lr; ldr pc, [pc]
+      code = [0xe59fc00c, 0xe59cc000, 0xe35c0b05, 0x312fff1e, 0xe59ff000, 0x400c0800, 0xb2860c]
+        -- ldr r12, [pc, #12]; ldr r12, [r12]; cmp r12, #5120; bxlo lr; ldr pc, [pc]
       start = core1Stub - 4 * fromIntegral (length code)
       spans = zip [start, start + 4 ..] code
   unless (check .&. 3 == 0 && check > imageStart && at + 8 <= B.length link) (Left "the stack check is not at a word of the link")
@@ -103,7 +103,7 @@ imageStart = 0xb3e000
 -- | The admitted parent FFBOOT, and `root-image-fits-link.bin`.
 parentDigest, linkDigest :: String
 parentDigest = "48bd84988bb1d1bc5dcc73fd9353c9090c95b01978f853c624fea85cb49cf0d4"
-linkDigest = "0b9072833b810fd0b4973facec5b5d19a3352e7bc51dae8c42d76c188ab1869c"
+linkDigest = "6160bea7927b2d4d5ed14c87cefe5156917928c1705e57b6206ae58981e8e73f"
 
 -- | In the retired run "blocks", at its end; the held loops fill it from `0x4b518` up.
 exitStub, core1Stub :: Word32
