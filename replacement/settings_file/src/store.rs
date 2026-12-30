@@ -33,10 +33,14 @@ pub enum MediumError {
     Failed,
 }
 
+/// What the medium found in a slot at a start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Readable {
-    Both,
-    Only(Side),
+pub enum Reading {
+    /// Every sector is ours. A cut can have left a record that is not whole.
+    Ours,
+    /// A sector is not ours.
+    Foreign,
+    Unreadable,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,8 +58,8 @@ enum Obstacle {
     /// The next try may pass.
     Passing(NotKept),
     /// Waits for `confirmed(Ok)` or another card.
-    Card(NotKept),
-    /// Two writes in a row failed. Waits for another card.
+    OtherCard,
+    /// Two tries in a row failed, reading or writing. Waits for another card.
     Failing,
 }
 
@@ -65,11 +69,13 @@ pub struct Busy {
     pub pictures_open: bool,
     pub armed: bool,
     pub half_pressed: bool,
+    /// From before a computer can write to the card until the next mount has read sector 0.
+    pub usb_session: bool,
 }
 
 impl Busy {
     fn any(self) -> bool {
-        self.pictures_open || self.armed || self.half_pressed
+        self.pictures_open || self.armed || self.half_pressed || self.usb_session
     }
 }
 
@@ -111,7 +117,8 @@ impl Store {
         }
     }
 
-    /// The buffers for the two candidates, A then B. What was held is gone.
+    /// The buffers for the two candidates, A then B, at a start or after another card was put in. What was held is gone,
+    /// and so is the stop after two failures.
     pub fn candidates(&mut self) -> [&mut Record; 2] {
         self.state = State::Closed(NotKept::Unread);
         self.card_changed();
@@ -119,12 +126,24 @@ impl Store {
     }
 
     /// The medium's answer to reading the candidates.
-    pub fn read(&mut self, answer: Result<Readable, MediumError>) -> Result<Slot<'_>, NotKept> {
+    pub fn read(&mut self, answer: Result<[Reading; 2], MediumError>) -> Result<Slot<'_>, NotKept> {
         let generation = |record| Slot::parse(record, &self.body).map(|slot| slot.generation());
+        // Beside a slot that is not ours or cannot be read, the other one may be the older.
+        let alone = |side, record, reason| match choose(generation(record), Err(Fault::Broken)) {
+            Ok(_) => Ok((side, State::ReadOnly(reason))),
+            Err(NotKept::Broken) => Err(reason),
+            Err(fault) => Err(fault),
+        };
         let chosen = match answer {
-            Ok(Readable::Both) => choose(generation(&self.held), generation(&self.draft)).map(|(side, generation)| (side, State::Open { winner: side, generation })),
-            // The other slot may be the newer one.
-            Ok(Readable::Only(side)) => Ok((side, State::ReadOnly(NotKept::Unread))),
+            Ok([Reading::Ours, Reading::Ours]) => {
+                choose(generation(&self.held), generation(&self.draft)).map(|(side, generation)| (side, State::Open { winner: side, generation }))
+            }
+            Ok([Reading::Ours, Reading::Foreign]) => alone(Side::A, &self.held, NotKept::Damaged),
+            Ok([Reading::Ours, Reading::Unreadable]) => alone(Side::A, &self.held, NotKept::Unread),
+            Ok([Reading::Foreign, Reading::Ours]) => alone(Side::B, &self.draft, NotKept::Damaged),
+            Ok([Reading::Unreadable, Reading::Ours]) => alone(Side::B, &self.draft, NotKept::Unread),
+            Ok([Reading::Foreign, Reading::Foreign]) => Err(NotKept::Damaged),
+            Ok(_) => Err(NotKept::Unread),
             Err(MediumError::NotOurs) => Err(NotKept::NoArea),
             Err(MediumError::Absent) => Err(NotKept::Absent),
             Err(MediumError::Locked | MediumError::Damaged | MediumError::Failed) => Err(NotKept::Unread),
@@ -148,7 +167,8 @@ impl Store {
         match self.state {
             State::Closed(reason) | State::ReadOnly(reason) => Some(reason),
             State::Open { .. } | State::Writing { .. } => self.obstacle.map(|obstacle| match obstacle {
-                Obstacle::Passing(reason) | Obstacle::Card(reason) => reason,
+                Obstacle::Passing(reason) => reason,
+                Obstacle::OtherCard => NotKept::OtherCard,
                 Obstacle::Failing => NotKept::Failing,
             }),
         }
@@ -183,15 +203,15 @@ impl Store {
             MediumError::Locked => Obstacle::Passing(NotKept::Locked),
             MediumError::Absent => Obstacle::Passing(NotKept::Absent),
             MediumError::Failed => Obstacle::Passing(NotKept::Unread),
-            MediumError::NotOurs => Obstacle::Card(NotKept::OtherCard),
-            MediumError::Damaged => Obstacle::Card(NotKept::Damaged),
+            MediumError::Damaged => Obstacle::Passing(NotKept::Damaged),
+            MediumError::NotOurs => Obstacle::OtherCard,
         });
     }
 
     /// Builds the next slot over the one that holds. `None` while nothing is due, something is in the way or nothing is kept.
     pub fn begin<const N: usize>(&mut self, notes: &mut Notes<N>, busy: Busy, now: Tick, power_off: bool) -> Option<Replace<'_>> {
         let State::Open { winner, generation: previous } = self.state else { return None };
-        if matches!(self.obstacle, Some(Obstacle::Card(_) | Obstacle::Failing)) || busy.any() || !(notes.due(now) || power_off && notes.any()) {
+        if matches!(self.obstacle, Some(Obstacle::OtherCard | Obstacle::Failing)) || busy.any() || !(notes.due(now) || power_off && notes.any()) {
             return None;
         }
         let Some(generation) = previous.next() else {
@@ -219,6 +239,10 @@ impl Store {
             self.failures = 0;
             self.state = State::Open { winner: target, generation };
             notes.written(stamp);
+            return;
+        }
+        if answer == Err(MediumError::Damaged) {
+            self.state = State::ReadOnly(NotKept::Damaged);
             return;
         }
         self.state = State::Open { winner: target.other(), generation: previous };

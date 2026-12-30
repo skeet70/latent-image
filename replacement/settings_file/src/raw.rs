@@ -2,7 +2,7 @@
 
 use crate::area::{decode, leaves_the_area_free, read_marker, Place, Sector, SectorPage, SlotPage, Unit, SLOT_SECTORS};
 use crate::record::{may_follow, CardNumber, Record, Side};
-use crate::store::{Held, MediumError, Readable, Replace};
+use crate::store::{Held, MediumError, Reading, Replace};
 
 /// The card as the media task reaches it.
 pub trait Card {
@@ -63,19 +63,21 @@ impl<C: Card> Session<'_, C> {
         read_marker(self.sector(Unit::Marker.first())?).ok_or(MediumError::NotOurs)
     }
 
-    /// Reads a slot, once more if the first try fails. One that is not whole comes back as zeros, which are no record.
-    fn candidate(&mut self, card: CardNumber, side: Side, into: &mut Record) -> Result<(), MediumError> {
+    /// Reads a slot, once more if the first try fails. Only one of ours is copied.
+    fn candidate(&mut self, card: CardNumber, side: Side, into: &mut Record) -> Result<Reading, MediumError> {
         let unit = Unit::from(side);
-        if self.slot(unit).is_err() {
-            self.slot(unit)?;
+        for _ in 0..2 {
+            match self.slot(unit) {
+                Ok(page) if (Place { card, unit }).wrote(page) => {
+                    into.copy_from_slice(decode(page));
+                    return Ok(Reading::Ours);
+                }
+                Ok(_) => return Ok(Reading::Foreign),
+                Err(MediumError::Failed) => {}
+                Err(error) => return Err(error),
+            }
         }
-        let page = self.card.page();
-        if (Place { card, unit }).wrote(page) {
-            into.copy_from_slice(decode(page));
-        } else {
-            into.fill(0);
-        }
-        Ok(())
+        Ok(Reading::Unreadable)
     }
 
     fn confirm(&mut self, held: &Held) -> Result<CardNumber, MediumError> {
@@ -105,15 +107,10 @@ impl<C: Card> Raw<C> {
     }
 
     /// Reads slot A, then B.
-    pub fn read_candidates(&mut self, [a, b]: [&mut Record; 2]) -> Result<Readable, MediumError> {
+    pub fn read_candidates(&mut self, [a, b]: [&mut Record; 2]) -> Result<[Reading; 2], MediumError> {
         self.session(|session| {
             let card = session.card_number()?;
-            match (session.candidate(card, Side::A, a), session.candidate(card, Side::B, b)) {
-                (Ok(()), Ok(())) => Ok(Readable::Both),
-                (Ok(()), Err(_)) => Ok(Readable::Only(Side::A)),
-                (Err(_), Ok(())) => Ok(Readable::Only(Side::B)),
-                (Err(error), Err(_)) => Err(error),
-            }
+            Ok([session.candidate(card, Side::A, a)?, session.candidate(card, Side::B, b)?])
         })
     }
 

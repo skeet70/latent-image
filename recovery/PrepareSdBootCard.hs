@@ -3,7 +3,7 @@
 module Main (main) where
 
 import CardArea
-import Control.Exception (SomeException, displayException, try)
+import Control.Exception (IOException, SomeException, displayException, try)
 import Control.Monad (forM_, unless, when)
 import Data.Aeson (Value (Object), encode, object, toJSON, (.=))
 import qualified Data.Aeson.KeyMap as KM
@@ -23,13 +23,12 @@ import System.Environment (getArgs)
 import System.Exit (exitFailure)
 import System.FilePath (takeFileName, (</>))
 import System.IO (IOMode (ReadMode), hPutStrLn, stderr, withBinaryFile)
-import Numeric (readHex)
 import System.Process (callProcess, readProcess)
 
 usage :: String
 usage = unlines
   [ "usage: prepare-sd-boot-card image SECTORS FFBOOT FFSYS OUTPUT [FOLDER/NAME=JPEG ...]"
-  , "       prepare-sd-boot-card journal-image [--settings new|CARD_NUMBER] SECTORS FFBOOT FFSYS SLOTS OUTPUT [FOLDER/NAME=JPEG ...]"
+  , "       prepare-sd-boot-card journal-image [--settings] SECTORS FFBOOT FFSYS SLOTS OUTPUT [FOLDER/NAME=JPEG ...]"
   , "       prepare-sd-boot-card journal-layout CARD_PREFIX"
   , "       prepare-sd-boot-card settings-area CARD_PREFIX"
   , "       prepare-sd-boot-card settings-repair BY_ID_DEVICE SECTORS"
@@ -38,14 +37,15 @@ usage = unlines
   , "       prepare-sd-boot-card journal-plan CARD_PREFIX [WRITES]"
   , "       prepare-sd-boot-card journal-compare PREPARED_PREFIX PREFIX_SHA256 BUILD_ID READBACK_PREFIX"
   , "       prepare-sd-boot-card verify CARD_OR_PREFIX FFBOOT_SHA256 FFSYS_SHA256 [FOLDER/NAME=SHA256 ...]"
-  , "       prepare-sd-boot-card write [--replace-contents] [--reset-settings] BY_ID_DEVICE SECTORS FFBOOT FFBOOT_SHA256 FFSYS FFSYS_SHA256 [FOLDER/NAME=JPEG ...]"
-  , "       prepare-sd-boot-card journal-write [--settings CARD_NUMBER] [--replace-contents] [--reset-settings] BY_ID_DEVICE SECTORS FFBOOT FFBOOT_SHA256 FFSYS FFSYS_SHA256 SLOTS SLOTS_SHA256 PREFIX_SHA256 [FOLDER/NAME=JPEG ...]"
+  , "       prepare-sd-boot-card write [--replace-contents] [--reset-journal] [--reset-settings] BY_ID_DEVICE SECTORS FFBOOT FFBOOT_SHA256 FFSYS FFSYS_SHA256 [FOLDER/NAME=JPEG ...]"
+  , "       prepare-sd-boot-card journal-write [--settings] [--replace-contents] [--reset-journal] [--reset-settings] BY_ID_DEVICE SECTORS FFBOOT FFBOOT_SHA256 FFSYS FFSYS_SHA256 SLOTS SLOTS_SHA256 PREFIX_SHA256 [FOLDER/NAME=JPEG ...]"
   , ""
   , "image writes the card's written prefix for a card of SECTORS 512-byte sectors to the new file OUTPUT."
   , "journal-image additionally reserves xm1trace.bin with exactly two allocation units from SLOTS in an image file."
   , "journal-layout independently reads the prefix and reports the two exclusive sector extents as JSON."
-  , "--settings lays out the settings area before the partition: a marker with the card's number, which new draws at"
-  , "random, and two empty slots. settings-area reports the number and the slots of a prefix. settings-repair puts a"
+  , "--settings lays out the settings area before the partition: a marker with a card number drawn at random, and two"
+  , "empty slots. journal-write does it after checking PREFIX_SHA256, which is that of a prefix without the area, so every"
+  , "card gets its own number. settings-area reports the number and the slots of a prefix. settings-repair puts a"
   , "copy of the whole slot in the place of one that is not."
   , "journal-seed creates the playback or startup experiment's two-slot seed."
   , "journal-recover selects the latest complete telemetry record from a regular card prefix file."
@@ -58,8 +58,9 @@ usage = unlines
   , "with 512-byte logical blocks and nothing mounted, writes the prefix and zeros its last 2048 sectors through"
   , "sudo dd, then reads the prefix back and verifies it. journal-write does the same for the journal-image prefix,"
   , "which must have PREFIX_SHA256, and also requires xm1trace.bin with SLOTS_SHA256 and the two exclusive slots."
-  , "Both refuse a card that holds other files than these, unless --replace-contents, and one whose settings slots were"
-  , "used, unless --reset-settings."
+  , "Both refuse a card that they cannot read or that holds other files than these, unless --replace-contents, a journal"
+  , "that was written, unless --reset-journal, and settings slots that were, unless --reset-settings. With all three the"
+  , "card is not read first."
   , "Only write, journal-write and settings-repair touch a device."
   , "Each FOLDER/NAME=JPEG puts the file JPEG on the card as DCIM/FOLDER/NAME, a DCF folder (NNNXXXXX) and file"
   , "(XXXXNNNN.JPG); folders and files keep the order given."
@@ -95,31 +96,31 @@ sectorsArgument text = case reads text of
   _ -> H.failH ("not a sector count: " ++ text)
 
 -- | The options before the arguments of a command.
-data Options = Options { optionSettings :: Maybe CardNumber, replaceContents :: Bool, resetSettings :: Bool }
+data Options = Options { withSettings :: Bool, replaceContents :: Bool, resetJournal :: Bool, resetSettings :: Bool }
 
-optionsArgument :: [String] -> IO (Options, [String])
-optionsArgument = go (Options Nothing False False)
+optionsArgument :: [String] -> (Options, [String])
+optionsArgument = go (Options False False False False)
   where
-    go options ("--settings" : "new" : rest) = do
-      bytes <- withBinaryFile "/dev/urandom" ReadMode (`B.hGet` 8)
-      number <- either H.failH pure (cardNumber bytes)
-      go options {optionSettings = Just number} rest
-    go options ("--settings" : text : rest) = do
-      let bytes = B.pack [value | pair <- pairs text, (value, "") <- readHex pair]
-      number <- either H.failH pure (cardNumber bytes)
-      unless (cardNumberText number == text) (H.failH "a card number is 16 lower-case hexadecimal digits")
-      go options {optionSettings = Just number} rest
-    go options ("--replace-contents" : rest) = go options {replaceContents = True} rest
-    go options ("--reset-settings" : rest) = go options {resetSettings = True} rest
-    go options rest = pure (options, rest)
-    pairs (a : b : rest) = [a, b] : pairs rest
-    pairs _ = []
+    go options arguments = case arguments of
+      "--settings" : rest -> go options {withSettings = True} rest
+      "--replace-contents" : rest -> go options {replaceContents = True} rest
+      "--reset-journal" : rest -> go options {resetJournal = True} rest
+      "--reset-settings" : rest -> go options {resetSettings = True} rest
+      _ -> (options, arguments)
 
-prefix :: Maybe CardNumber -> Word64 -> [CardFile] -> Inputs -> IO B.ByteString
-prefix settings sectors extra inputs = either H.failH pure $ do
+-- | The prefix with a settings area of its own number, if asked for.
+addArea :: Options -> B.ByteString -> IO B.ByteString
+addArea options bytes
+  | withSettings options = do
+      number <- withBinaryFile "/dev/urandom" ReadMode (`B.hGet` 8)
+      either H.failH pure ((`withArea` bytes) =<< cardNumber number)
+  | otherwise = pure bytes
+
+prefix :: Word64 -> [CardFile] -> Inputs -> IO B.ByteString
+prefix sectors extra inputs = either H.failH pure $ do
   geometry <- cardGeometry sectors
   files <- sequence [cardFile "ffsys.bin" (inputSystem inputs), cardFile "ffboot.bin" (inputBoot inputs)]
-  maybe pure withArea settings =<< renderCard geometry (files ++ extra) (inputDcim inputs)
+  renderCard geometry (files ++ extra) (inputDcim inputs)
 
 -- | The card holds exactly ffsys.bin, ffboot.bin and the DCIM files (FOLDER, [(NAME, SHA256)]) with the expected
 -- digests.
@@ -142,7 +143,7 @@ verify bytes bootDigest systemDigest extra dcim = do
 image :: [String] -> IO ()
 image (sectorsText : boot : system : output : dcim) = do
   sectors <- sectorsArgument sectorsText
-  bytes <- prefix Nothing sectors [] =<< readInputs boot system dcim
+  bytes <- prefix sectors [] =<< readInputs boot system dcim
   writePrefix output bytes
   digest <- H.sha256 bytes
   putStrLn (output ++ ": card prefix of " ++ show (B.length bytes) ++ " bytes for " ++ show sectors ++ " sectors, sha256 " ++ digest)
@@ -162,7 +163,7 @@ journalImage options (sectorsText : boot : system : seed : output : dcim) = do
   contents <- H.readRegular size seed
   unless (B.length contents == size) (H.failH "the journal seed must fill two allocation units")
   file <- either H.failH pure (cardFile "xm1trace.bin" contents)
-  bytes <- prefix (optionSettings options) sectors [file] =<< readInputs boot system dcim
+  bytes <- addArea options =<< prefix sectors [file] =<< readInputs boot system dcim
   slots <- either H.failH pure (readJournalSlots bytes)
   writePrefix output bytes
   reportSlots slots
@@ -241,8 +242,8 @@ journalCompare args = do
       readback <- H.readRegular prefixLimit readbackPath
       let slotStart = fromIntegral (startupFirstLba layout) * 512
           slotEnd = slotStart + 16 * 512
-          area = readArea prepared
-          compared = if isJust area then outsideSettings else id
+          area = readArea readback
+          compared = if isJust area then outsideArea else id
           (before, after) = (compared prepared, compared readback)
       unless (B.length readback == B.length prepared) (H.failH "STOP readback length differs from the prepared prefix")
       unless (B.take slotStart after == B.take slotStart before
@@ -250,11 +251,12 @@ journalCompare args = do
       settings <- case area of
         Nothing -> pure []
         Just number -> do
+          unless (maybe True (== number) (readArea prepared)) (H.failH "STOP the settings area is another card's")
           let slots = settingsSlots number readback
               states = [slotA slots, slotB slots]
           when (Foreign `elem` states) (H.failH "STOP a settings slot holds a sector that is not ours")
           when (all (== Torn) states) (H.failH "STOP no settings slot is whole")
-          pure ["settings_slots" .= slotsJson slots, "settings_changed" .= (slots /= settingsSlots number prepared)]
+          pure ["settings_slots" .= slotsJson slots, "settings_changed" .= not (unused number slots)]
       let report value = BL.putStrLn (encode (case value of
             Object fields -> Object (KM.fromList settings <> fields)
             other -> other))
@@ -330,28 +332,38 @@ dcimDigests inputs = mapM (\folder -> (,) (dcimFolderName folder) <$> mapM (\(na
 -- | The prepared journal slots and the digests a journal card is written against.
 data JournalInput = JournalInput { journalSeed :: FilePath, journalSeedDigest :: String, journalPrefixDigest :: String }
 
--- | Stops before a card whose files or settings the write would destroy.
+-- | Stops before a card whose files, journal or settings the write would destroy.
 guardCard :: Options -> Inputs -> B.ByteString -> IO ()
 guardCard options inputs card = do
-  unless (replaceContents options || B.all (== 0) (B.take (1024 * 1024) card)) $ case readCard card of
-    Left reason -> H.failH ("STOP cannot tell what the card holds: " ++ reason ++ "; --replace-contents writes it anyway")
+  case readCard card of
+    Left reason -> unless (replaceContents options || B.all (== 0) (B.take (1024 * 1024) card)) $
+      H.failH ("STOP cannot tell what the card holds: " ++ reason ++ "; --replace-contents writes it anyway")
     Right entries -> do
       let ours = ["ffsys.bin", "ffboot.bin", "xm1trace.bin"]
           photos = [("DCIM/" ++ dcimFolderName folder ++ "/" ++ name, bytes) | folder <- inputDcim inputs, (name, bytes) <- dcimFolderFiles folder]
           others = [entryName entry | entry <- entries, not (entryDirectory entry), entryName entry `notElem` ours
             , lookup (entryName entry) photos /= Just (entryBytes entry)]
-      unless (null others) (H.failH ("STOP the card holds other files: " ++ unwords (take 10 others) ++ "; --replace-contents destroys them"))
-  case readArea card of
-    Just number | not (resetSettings options || unused number (settingsSlots number card)) ->
-      H.failH "STOP the card's settings slots were used; --reset-settings empties them"
-    _ -> pure ()
+          written = or [entryBytes entry `notElem` [playbackSeed, startupSeed] | entry <- entries, entryName entry == "xm1trace.bin"]
+      unless (replaceContents options || null others)
+        (H.failH ("STOP the card holds other files: " ++ unwords (take 10 others) ++ "; --replace-contents destroys them"))
+      when (written && not (resetJournal options)) (H.failH "STOP the card's journal was written; --reset-journal empties it")
+  let used = looksUsed card || maybe False (\number -> not (unused number (settingsSlots number card))) (readArea card)
+  when (used && not (resetSettings options)) (H.failH "STOP the card's settings slots were used; --reset-settings empties them")
 
--- | The device's first COUNT bytes, or all of a smaller one.
-readDevice :: FilePath -> FilePath -> Int -> IO B.ByteString
-readDevice directory device count = do
+-- | COUNT sectors of the device from FIRST, fewer at its end, or nothing if they cannot be read.
+readSectors :: FilePath -> FilePath -> Word32 -> Int -> IO (Maybe B.ByteString)
+readSectors directory device first count = do
   let path = directory </> "device.bin"
-  callProcess "sudo" ["dd", "if=" ++ device, "of=" ++ path, "bs=4M", "iflag=count_bytes", "count=" ++ show count, "status=none"]
-  H.readRegular prefixLimit path
+  result <- try (callProcess "sudo" ["dd", "if=" ++ device, "of=" ++ path, "bs=512", "skip=" ++ show first, "count=" ++ show count, "status=none"])
+  case result of
+    Left problem -> do
+      hPutStrLn stderr (displayException (problem :: IOException))
+      pure Nothing
+    Right () -> Just <$> H.readRegular prefixLimit path
+
+readDevice :: FilePath -> FilePath -> Int -> IO B.ByteString
+readDevice directory device bytes =
+  readSectors directory device 0 (bytes `div` 512) >>= maybe (H.failH "STOP the card cannot be read") pure
 
 settingsRepair :: String -> String -> IO ()
 settingsRepair byId sectorsText = do
@@ -359,20 +371,26 @@ settingsRepair byId sectorsText = do
   facts <- deviceFacts byId
   either H.failH pure (checkDevice sectors facts)
   let device = deviceResolved facts
-      areaBytes = 128 * 512
   H.withTemporary "settings-repair" $ \directory -> do
-    card <- readDevice directory device areaBytes
-    number <- maybe (H.failH "STOP the card has no settings area") pure (readArea card)
-    (unit, bytes) <- either (H.failH . ("STOP " ++)) pure (repair number (settingsSlots number card))
+    let sector at = maybe (H.failH ("STOP sector " ++ show at ++ " cannot be read")) pure =<< readSectors directory device at 1
+        area = do
+          table <- sector 0
+          marker <- sector (unitFirst Marker)
+          let card = B.concat [table, B.replicate (fromIntegral (unitFirst Marker - 1) * 512) 0, marker]
+          maybe (H.failH "STOP the card has no settings area in front of its partitions") pure (readArea card)
+        -- An unreadable slot is what a cut can leave; writing it makes it readable again.
+        slot number unit = maybe Foreign (slotState number unit) <$> readSectors directory device (unitFirst unit) (slotBytes `div` 512)
+        slots number = Slots <$> slot number SettingsA <*> slot number SettingsB
+    number <- area
+    before <- slots number
+    (unit, bytes) <- either (H.failH . ("STOP " ++)) pure (repair number before)
     let written = directory </> "slot.bin"
     B.writeFile written bytes
     callProcess "sudo" ["dd", "if=" ++ written, "of=" ++ device, "bs=512", "seek=" ++ show (unitFirst unit), "conv=notrunc,fsync", "status=none"]
     callProcess "sudo" ["blockdev", "--flushbufs", device]
-    back <- readDevice directory device areaBytes
-    unless (outsideSettings back == outsideSettings card) (H.failH "STOP the read-back changed outside the settings slots")
-    case settingsSlots number back of
-      Slots Whole {} Whole {} -> putStrLn ("PASS " ++ show unit ++ " is a copy of the other slot")
-      _ -> H.failH "STOP the read-back slot is not whole"
+    after <- (\again found -> if again == number then found else Slots Foreign Foreign) <$> area <*> slots number
+    unless (slotA after == slotB after) (H.failH "STOP the read-back slots are not equal")
+    putStrLn ("PASS " ++ show unit ++ " is a copy of the other slot")
 
 write :: Options -> Maybe JournalInput -> [String] -> IO ()
 write options journal (byId : sectorsText : boot : bootDigest : system : systemDigest : dcim) = do
@@ -392,21 +410,22 @@ write options journal (byId : sectorsText : boot : bootDigest : system : systemD
       unless (B.length contents == size && seedActual == journalSeedDigest slots) (H.failH "STOP the journal seed differs from the given one")
       file <- either H.failH pure (cardFile "xm1trace.bin" contents)
       pure [(file, ("xm1trace.bin", seedActual))]
-  bytes <- prefix (optionSettings options) sectors (map fst extra) inputs
+  reviewed <- prefix sectors (map fst extra) inputs
   case journal of
     Nothing -> pure ()
     Just slots -> do
-      prefixActual <- H.sha256 bytes
+      prefixActual <- H.sha256 reviewed
       unless (prefixActual == journalPrefixDigest slots) (H.failH "STOP the journal prefix differs from the reviewed one")
-      _ <- either H.failH pure (readJournalSlots bytes)
+      _ <- either H.failH pure (readJournalSlots reviewed)
       pure ()
+  bytes <- addArea options reviewed
   facts <- deviceFacts byId
   either H.failH pure (checkDevice sectors facts)
   let device = deviceResolved facts
   putStrLn ("target " ++ device ++ " (" ++ show (sectors * 512) ++ " bytes), prefix " ++ show (B.length bytes) ++ " bytes")
   H.withTemporary "sd-boot-card" $ \directory -> do
     let written = directory </> "prefix.bin"
-    guardCard options inputs =<< readDevice directory device prefixLimit
+    unless (replaceContents options && resetJournal options && resetSettings options) (guardCard options inputs =<< readDevice directory device prefixLimit)
     B.writeFile written bytes
     callProcess "sudo" ["dd", "if=" ++ written, "of=" ++ device, "bs=4M", "conv=notrunc,fsync", "status=none"]
     callProcess "sudo" ["dd", "if=/dev/zero", "of=" ++ device, "bs=512", "seek=" ++ show (sectors - 2048), "count=2048", "conv=notrunc,fsync", "status=none"]
@@ -419,7 +438,7 @@ write _ _ _ = H.failH usage
 
 run :: [String] -> IO ()
 run ("image" : rest) = image rest
-run ("journal-image" : rest) = uncurry journalImage =<< optionsArgument rest
+run ("journal-image" : rest) = uncurry journalImage (optionsArgument rest)
 run ["settings-area", path] = settingsArea path
 run ["settings-repair", byId, sectors] = settingsRepair byId sectors
 run ["journal-layout", path] = journalLayout path
@@ -432,16 +451,10 @@ run ("verify" : card : bootDigest : systemDigest : dcim) = do
   bytes <- withBinaryFile card ReadMode (`B.hGet` prefixLimit)
   verify bytes bootDigest systemDigest [] =<< dcimArguments dcim
   putStrLn "PASS card holds ffsys.bin, ffboot.bin and the listed DCIM files only, digests match"
-run ("write" : rest) = do
-  (options, arguments) <- optionsArgument rest
-  when (isJust (optionSettings options)) (H.failH usage)
-  write options Nothing arguments
-run ("journal-write" : rest) = do
-  (options, arguments) <- optionsArgument rest
-  case arguments of
-    byId : sectors : boot : bootDigest : system : systemDigest : seed : seedDigest : prefixDigest : dcim ->
+run ("write" : rest) | (options, arguments) <- optionsArgument rest, not (withSettings options) = write options Nothing arguments
+run ("journal-write" : rest)
+  | (options, byId : sectors : boot : bootDigest : system : systemDigest : seed : seedDigest : prefixDigest : dcim) <- optionsArgument rest =
       write options (Just (JournalInput seed seedDigest prefixDigest)) (byId : sectors : boot : bootDigest : system : systemDigest : dcim)
-    _ -> H.failH usage
 run _ = H.failH usage
 
 main :: IO ()
