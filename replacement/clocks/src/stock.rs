@@ -1,13 +1,11 @@
 use crate::clocks::{AvUser, Board, Clock, Clocks, Error, Handle, Level, PerformanceUser, Register, Requester};
 use crate::gates::{Gate, LINES};
+use bounded_wait::{camera, Timer};
 use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
 use core::ptr::{read_volatile, write_volatile};
 
 const REGISTERS: u32 = 0xfff8_8000;
-/// The kernel's tick timer counts up to its reload value.
-const TIMER_COUNT: u32 = 0xfff9_1000;
-const TIMER_RELOAD: u32 = 0xfff9_1004;
 const KEEP_GATES_OPEN: u32 = 0x1979_0515;
 
 extern "C" {
@@ -18,6 +16,10 @@ extern "C" {
 }
 
 struct Camera;
+impl Timer for Camera {
+    fn count(&mut self) -> u32 { camera::count() }
+    fn reload(&mut self) -> u32 { camera::reload() }
+}
 impl Board for Camera {
     fn read(&mut self, register: Register) -> u32 { unsafe { read_volatile((REGISTERS + register.offset()) as *const u32) } }
     fn write(&mut self, register: Register, value: u32) { unsafe { write_volatile((REGISTERS + register.offset()) as *mut u32, value) } }
@@ -25,12 +27,6 @@ impl Board for Camera {
         unsafe { xm1_clocks_allocate_handle(gate.index() as u32, LINES.len() as u32, handles.as_mut_ptr()) };
     }
     fn keeps_gates_open(&mut self) -> bool { unsafe { read_volatile(&raw const xm1_clocks_keep_gates_open) == KEEP_GATES_OPEN } }
-    fn count(&mut self) -> u32 { unsafe { read_volatile(TIMER_COUNT as *const u32) } }
-    fn elapsed(&mut self, earlier: u32) -> (u32, u32) {
-        let now = self.count();
-        let reload = if now < earlier { unsafe { read_volatile(TIMER_RELOAD as *const u32) } } else { 0 };
-        (now.wrapping_sub(earlier).wrapping_add(reload), now)
-    }
 }
 
 #[repr(transparent)]

@@ -32,23 +32,21 @@
     },
     {
       "id": "adc-02",
-      "shim": "The delay, the millisecond count and the kernel's error entry in `src/stock.rs`",
+      "shim": "The delay in `src/stock.rs`",
       "kind": "trampoline into retained stock",
-      "other_side": "delay 0x723ffc, milliseconds 0x69bdc0, error entry 0x726c74",
+      "other_side": "delay 0x723ffc",
       "owned": "partly",
-      "removal": "the driver links the time and kernel crates",
+      "removal": "the driver links the time crate",
       "state": "required",
       "evidence": [
         {
           "image": "//replacement/adc:in-place-image",
           "kind": "retained-import",
           "symbols": [
-            "xm1_adc_delay",
-            "xm1_adc_milliseconds",
-            "xm1_adc_report"
+            "xm1_adc_delay"
           ],
           "contract": "replacement/adc/in-place.ld",
-          "requirement": "The services at their stock entries, whichever body the image holds there."
+          "requirement": "The delay at its stock entry, whichever body the image holds there."
         }
       ],
       "predicates": {

@@ -3,8 +3,6 @@
 ENTRY(xm1_adc_start)
 
 xm1_adc_delay = 0x723ffc;
-xm1_adc_milliseconds = 0x69bdc0;
-xm1_adc_report = 0x726c74;
 
 MEMORY
 {

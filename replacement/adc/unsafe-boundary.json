@@ -1,7 +1,7 @@
 {
   "source_roots": ["src"],
   "boundary_files": [
-    {"path": "src/stock.rs", "reason": "The converter's registers, retained time and error services, the start's state, and the C entries stock callers use."}
+    {"path": "src/stock.rs", "reason": "The converter's registers, the retained delay, the start's state, and the C entries stock callers use."}
   ],
   "boundary_items": [],
   "known_exceptions": []

@@ -405,11 +405,9 @@
       ],
       "required_exports": [],
       "allowed_imports": [
-        "xm1_adc_delay",
-        "xm1_adc_milliseconds",
-        "xm1_adc_report"
+        "xm1_adc_delay"
       ],
-      "expected_sha256": "8c3b8e44b94765cbb75ea11ba95734f61167c367bacc43020633a42722a38be3"
+      "expected_sha256": "fc8dc635f12b8db5e8b276a2fb78314ee83d0cb03634120227478c3000e5b060"
     },
     {
       "id": "//replacement/af_result:af-result",
@@ -492,7 +490,7 @@
         "xm1_clocks_keep_gates_open",
         "xm1_clocks_leave_critical"
       ],
-      "expected_sha256": "0216024532c0136bf4b2b2ba5129bbb0962e9040460756ca40c434913834b982"
+      "expected_sha256": "f0c516cd17fdfc21f30e43e7cdb1b611d1171071cfefc30acbfe6d73ca4467d9"
     },
     {
       "id": "//replacement/completion_delay:completion-delay-image",

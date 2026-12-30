@@ -1,4 +1,5 @@
 use crate::gates::{Bank, Gate, LINES};
+use bounded_wait::{until, Timer, Waited};
 
 /// One of the ten clocks with a level, by its register's place from `0xfff88000`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,16 +93,13 @@ impl Register {
 pub(crate) type Handle = u32;
 
 /// Called with interrupts masked and the cross-core lock held.
-pub(crate) trait Board {
+pub(crate) trait Board: Timer {
     fn read(&mut self, register: Register) -> u32;
     fn write(&mut self, register: Register, value: u32);
     /// Gives the free place `gate` of `handles` a handle no other has.
     fn allocate(&mut self, gate: Gate, handles: &mut [Handle; LINES.len()]);
     /// Whether stock has asked for the gates to stay open, which it does once and for good.
     fn keeps_gates_open(&mut self) -> bool;
-    /// Counts of 1/3 us since `earlier`, which was read less than 10 ms before, and the count now.
-    fn elapsed(&mut self, earlier: u32) -> (u32, u32);
-    fn count(&mut self) -> u32;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,10 +109,8 @@ impl AvUser {
 }
 const AV_REQUEST: u32 = 1 << 28;
 const AV_READY: u32 = 1 << 24;
-/// 100 ms. No ready time has been measured on a camera; `AvWaits::longest` measures it.
-const AV_WAIT: u32 = 300_000;
-/// Polls without a count, which a running timer ends after a few.
-const STILL_POLLS: u32 = 1_000;
+/// 100 ms, in ticks. No ready time has been measured on a camera; `AvWaits::longest` measures it.
+const AV_WAIT: u32 = 10;
 
 /// What the AV clock's waits showed, read over USB.
 #[repr(C)]
@@ -221,23 +217,14 @@ impl Clocks {
         board.write(Register::AvClock, value & !AV_REQUEST);
         Err(Error::NotReady)
     }
-    /// The kernel's tick does not run here.
     #[inline(never)]
     fn await_av_clock(&mut self, board: &mut impl Board) -> bool {
-        let (mut waited, mut polls, mut still, mut last) = (0, 0, 0, board.count());
-        let ready = loop {
-            polls += 1;
-            if board.read(Register::AvClock) & AV_READY != 0 { break true; }
-            if waited >= AV_WAIT || still >= STILL_POLLS { break false; }
-            let (elapsed, now) = board.elapsed(last);
-            waited += elapsed;
-            still = if elapsed == 0 { still + 1 } else { 0 };
-            last = now;
-        };
+        let result = until(board, AV_WAIT, |board| board.read(Register::AvClock) & AV_READY != 0);
+        let (Ok(Waited { counts, polls }) | Err(Waited { counts, polls })) = result;
         let waits = &mut self.av_waits;
         waits.waits += 1;
-        waits.longest = waits.longest.max(waited);
+        waits.longest = waits.longest.max(counts);
         waits.longest_polls = waits.longest_polls.max(polls);
-        ready
+        result.is_ok()
     }
 }

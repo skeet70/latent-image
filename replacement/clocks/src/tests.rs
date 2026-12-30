@@ -1,5 +1,6 @@
 use crate::clocks::{AvUser, Board, Clocks, Error, Handle, Register};
 use crate::gates::{Gate, LINES};
+use bounded_wait::Timer;
 
 /// A clock that answers `ready_after` counts from its request, and a timer that gains `step` counts between reads.
 struct Bench { av: u32, count: u32, requested_at: Option<u32>, ready_after: u32, step: u32, polls: usize }
@@ -20,9 +21,12 @@ impl Board for Bench {
     }
     fn allocate(&mut self, _: Gate, _: &mut [Handle; LINES.len()]) { unreachable!() }
     fn keeps_gates_open(&mut self) -> bool { false }
-    fn count(&mut self) -> u32 { self.count += self.step; self.count }
-    fn elapsed(&mut self, earlier: u32) -> (u32, u32) { let now = self.count(); (now - earlier, now) }
 }
+impl Timer for Bench {
+    fn count(&mut self) -> u32 { self.count += self.step; self.count % RELOAD }
+    fn reload(&mut self) -> u32 { RELOAD }
+}
+const RELOAD: u32 = 30_000;
 
 #[test]
 fn a_clock_that_never_answers_leaves_no_request_and_the_next_caller_waits_again() {

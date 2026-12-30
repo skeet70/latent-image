@@ -1,15 +1,10 @@
+use bounded_wait::{until, Timer, Waited};
+
 /// One of the twelve results.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Channel(u8);
 impl Channel {
     pub(crate) const fn new(number: u32) -> Option<Self> { if number < 12 { Some(Self(number as u8)) } else { None } }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(i32)]
-pub(crate) enum Error {
-    Argument = -30,
-    NotReady = -255,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,11 +32,10 @@ impl Register {
     }
 }
 
-pub(crate) trait Board {
+pub(crate) trait Board: Timer {
     fn read(&mut self, register: Register) -> u32;
     fn write(&mut self, register: Register, value: u32);
     fn delay(&mut self, microseconds: u32);
-    fn milliseconds(&mut self) -> i32;
 }
 
 const POWERED: u32 = 0x8000;
@@ -52,10 +46,11 @@ const CHANNELS: u32 = 0x3ff;
 const REPEATS: u32 = 8;
 const TIMING: u32 = 0xff0b_0005;
 const INTERVAL: u32 = 16;
-const START_TIME: i32 = 40;
+/// 100 ms, in ticks. Stock has no limit here: the count it asks for the time starts later.
+const FIRST_ROUND: u32 = 10;
 
-/// Returns the milliseconds to the first full round.
-pub(crate) fn start(board: &mut impl Board) -> Result<u32, Error> {
+/// `Err` if no full round came.
+pub(crate) fn start(board: &mut impl Board) -> Result<Waited, Waited> {
     board.write(Register::Control, POWERED);
     board.delay(1);
     for (register, value) in [(Register::Mode, REPEATS), (Register::Channels, CHANNELS), (Register::Timing, TIMING), (Register::Interval, INTERVAL), (Register::Control, POWERED | RELEASED)] {
@@ -63,15 +58,9 @@ pub(crate) fn start(board: &mut impl Board) -> Result<u32, Error> {
     }
     board.delay(2);
     board.write(Register::Control, POWERED | RELEASED | CONVERTING);
-    let begun = board.milliseconds();
-    loop {
-        let done = board.read(Register::Done) & CHANNELS == CHANNELS;
-        if done { board.write(Register::Done, CHANNELS); }
-        let now = board.milliseconds();
-        let elapsed = now.wrapping_sub(begun);
-        if now < begun || elapsed > START_TIME { return Err(Error::NotReady); }
-        if done { return Ok(elapsed as u32); }
-    }
+    let waited = until(board, FIRST_ROUND, |board| board.read(Register::Done) & CHANNELS == CHANNELS)?;
+    board.write(Register::Done, CHANNELS);
+    Ok(waited)
 }
 pub(crate) fn stop(board: &mut impl Board) { board.write(Register::Control, POWERED | RELEASED); }
 pub(crate) fn result(board: &mut impl Board, channel: Channel) -> u16 { board.read(Register::Result(channel)) as u16 }
