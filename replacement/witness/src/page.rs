@@ -30,8 +30,8 @@ pub mod core0 {
     pub const OWNER: u32 = 0x34;
     /// `super::trigger` bits.
     pub const TRIGGER: u32 = 0x38;
-    /// The tick the test terminal falls due at (play-complete plus `DEADLINE`, or the last USB-row change after it
-    /// plus `QUIET`), and the USB rows' tick words summed.
+    /// The tick the test terminal falls due at (play-complete plus `DEADLINE`, or the last reply change after it
+    /// plus `QUIET`), and the reply words summed.
     pub const DUE_TICK: u32 = 0x3c;
     pub const ACTIVITY_STAMP: u32 = 0x40;
     /// The form's diagnostic stream word at the arm.
@@ -68,7 +68,43 @@ pub mod core0 {
     pub const NESTING: u32 = 0x94;
     /// The bounded wait's frame, `spin::FRAME_WORDS` words, written when each cycle of it starts.
     pub const SPIN_FRAME: u32 = 0x98;
-    pub const BYTES: u32 = 0xb0;
+    /// Core 0's `super::check` block.
+    pub const CHECK: u32 = 0xb0;
+    pub const BYTES: u32 = CHECK + super::check::BYTES;
+}
+
+/// A core's runtime-helper check block (`check_stubs.rs`), zero until its check starts.
+pub mod check {
+    /// The word the journal copies: core 0's half in bits 0..16 and core 1's above it, as below. Core 1 writes its half to
+    /// bits 0..16 of its own block and core 0's leaf copies it here.
+    pub const JOURNAL: u32 = 0x00;
+    /// Two words, a bit per helper whose calls all matched, written when the check ends.
+    pub const PASS: u32 = 0x04;
+    /// While the check runs, the helper last entered in bits 0..6. Then the first that failed (0 for none), what differed
+    /// from bit 8, and the failed helpers' count from bit 16. Bit 30 is set from the start and bit 31 at the end.
+    pub const STATE: u32 = 0x0c;
+    pub const START: u32 = 0x10;
+    /// r0 as the first failing call returned it.
+    pub const OBSERVED: u32 = 0x14;
+    /// Core 0's Thumb probe: 1 entered or 2 returned, then its two results.
+    pub const THUMB: u32 = 0x18;
+    pub const BYTES: u32 = 0x24;
+
+    /// A half of `JOURNAL`: bits 0..6 as in `STATE`, the failed helpers' count, and these bits.
+    pub const COUNT_SHIFT: u32 = 6;
+    pub const COUNT_MASK: u32 = 0x3f;
+    pub const STARTED: u32 = 1 << 12;
+    pub const DONE: u32 = 1 << 13;
+    pub const THUMB_RAN: u32 = 1 << 14;
+    pub const THUMB_PASSED: u32 = 1 << 15;
+    /// Both checks ended with no failure and the probe passed.
+    pub const HEALTHY: u32 = (STARTED | DONE) << 16 | STARTED | DONE | THUMB_RAN | THUMB_PASSED;
+
+    /// The `STATE` bits a fault frame's line carries, and the line bit of a check that did not end.
+    pub const STATE_LINE: u32 = 0x1f3f;
+    pub const LINE_HUNG: u32 = 1 << 7;
+    /// Ticks after its start at which a check that has not ended is reported.
+    pub const DEADLINE: u32 = 1000;
 }
 
 pub mod core1 {
@@ -107,6 +143,8 @@ pub mod frame {
     pub const FAULT_B: u32 = 1;
     /// The fault frame W2 sends.
     pub const FAULT: u32 = 2;
+    /// The runtime-helper check's frame.
+    pub const CHECK: u32 = 3;
 }
 
 /// W2's step word: the half-bit slot within the frame, the cycle, the cycles to send and the lamp's level on entry.
@@ -211,7 +249,8 @@ pub mod status {
 /// Word 0 of a fault frame. `MARKER` is set in every code word and clear in every status word, whose lamp code is
 /// at most 7.
 pub mod code {
-    /// The running task's id in its domain's table, 0 when the running word names no task.
+    /// The running task's id in its domain's table, at most 120, or 0 when the running word names no task. A bounded
+    /// wait's tag takes all eight bits.
     pub const TASK_MASK: u32 = 0xff;
     pub const CLASS_SHIFT: u32 = 8;
     pub const CLASS_MASK: u32 = 0x7;
@@ -221,7 +260,11 @@ pub mod code {
     pub const NESTED: u32 = 1 << 13;
     /// For an owned panic (`fault::code_word`): the unit (r0) and the line (r1, saturated).
     pub const UNIT_SHIFT: u32 = 14;
+    /// The unit's low bits, at `UNIT_SHIFT`; its sixth bit is sent as `UNIT_HIGH`.
     pub const UNIT_MASK: u32 = 0x1f;
+    pub const UNIT_HIGH: u32 = 1 << 7;
+    /// How many unit bits the code word carries, the word at `0xb25ffc`. Banks before it hold 0 there and send five.
+    pub const UNIT_BITS: u32 = 6;
     pub const LINE_SHIFT: u32 = 19;
     pub const LINE_MAX: u32 = 0x1fff;
     /// The bounded wait's frame: `TASK_MASK`'s bits hold the global lock's tag (0 for a scheduler lock), `CORE1` says the
@@ -233,6 +276,10 @@ pub mod code {
     pub const STAGE_MASK: u32 = 0x7;
     pub const STAGE_DEPTH_SHIFT: u32 = 3;
     pub const STAGE_DEPTH_MAX: u32 = 0x7;
+    /// `xm1_witness_panic::Unit`'s ids of the runtime-helper check's frame, whose class is 0. The Thumb probe's line is its
+    /// state.
+    pub const HELPER_CHECK: u32 = 0x1b;
+    pub const THUMB_PROBE: u32 = 0x1c;
     /// Stock's exception types: 1 undefined, 2 SWI, 3 prefetch abort, 4 data abort, 5 reserved vector, 7 FIQ.
     pub const SVC: u32 = 2;
     /// `xm1_witness_panic::SVC_IMMEDIATE`, checked equal in `target`.

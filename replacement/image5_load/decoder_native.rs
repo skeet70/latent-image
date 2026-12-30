@@ -49,6 +49,7 @@ impl Port for Native {
     fn route(&mut self, level: RouteLevel) -> ServiceStatus { unsafe { xm1_decoder_route(Routing::Decoder, Owner::Decoder, level) } }
     fn reserve_clock(&mut self) -> ServiceStatus { unsafe { xm1_decoder_clock_take(Clock::Decoder, cell_pointer(CLOCK).cast()) } }
     fn release_clock(&mut self, handle: Handle) -> ServiceStatus { unsafe { xm1_decoder_clock_give(handle.0) } }
+    #[cfg_attr(not(decoder_standalone), inline(always))]
     fn attach(&mut self, callback: Callback) -> ServiceStatus {
         let handler: unsafe extern "C" fn() = match callback { Callback::Progress => xm1_decoder_progress_entry, Callback::Final => xm1_decoder_complete_entry };
         unsafe { xm1_decoder_irq_attach(Interrupt::Decoder, handler, cell_pointer(IRQ).cast()) }
@@ -138,11 +139,11 @@ pub unsafe fn task60_init(destination: Destination, staging: Source, remaining: 
 
 /// # Safety
 /// `loaded` is a completed prefix of the current Task60 staging mapping.
-pub unsafe fn task60_feed(loaded: u32, remaining: &dyn Fn() -> Option<RemainingCounts>) -> Result<(), DecoderFailure> {
+pub unsafe fn task60_feed(loaded: u32, image: ImageExtent, remaining: &dyn Fn() -> Option<RemainingCounts>) -> Result<(), DecoderFailure> {
     let mut decoder = Decoder::new(Native);
     match decoder.port.load(STAGE) {
         Stage::Complete => Ok(()),
-        Stage::Streaming => decoder.feed(Bytes(loaded), Budget(Some(remaining))).inspect_err(|_| decoder.quarantine()),
+        Stage::Streaming => decoder.admit(Bytes(loaded), image).and_then(|()| decoder.feed(Bytes(loaded), Budget(Some(remaining)))).inspect_err(|_| decoder.quarantine()),
         _ => Err(DecoderFailure::Unproved),
     }
 }

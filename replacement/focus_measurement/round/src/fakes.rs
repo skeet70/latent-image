@@ -392,6 +392,7 @@ impl<X> auxiliary::Ports for Ports<X> {
         self.auxiliary.curves.push(*inputs);
         fake_curve(inputs)
     }
+    fn share_averages(&mut self, _: [u32; 3]) {}
     fn lens_resource(&mut self) -> ResourceIndex { self.auxiliary.lens }
     fn resource_level(&mut self, resource: ResourceIndex) -> i16 { (resource.0 as i16).wrapping_add(self.auxiliary.resource_base) }
     fn follow_limit(&mut self, _: ProfileSelection, _: RetainedWord, _: TimingWord) -> u32 { self.auxiliary.follow_limit }

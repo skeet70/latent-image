@@ -51,8 +51,6 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P: ImageProcessor + Calc + 
             ImageLaneRequest::Cancel(_) | ImageLaneRequest::Stop => StockCallbackWord(0),
         };
         let (operation, bytes) = codec::image_lane_request(&request, callback);
-        if ImgDc::request(&mut self.services.peers, ImgDcRequest { operation, parameters: wire::parameters(bytes.bytes()), completions: &[] }).is_err() {
-            crate::stock::acquisition::fault(&self.services.machine);
-        }
+        let _ = ImgDc::request(&mut self.services.peers, ImgDcRequest { operation, parameters: wire::parameters(bytes.bytes()), completions: &[] });
     }
 }

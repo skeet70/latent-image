@@ -1606,7 +1606,7 @@
     },
     {
       "id": "power_lifecycle-03",
-      "shim": "14 `.S` residue files in `src/` (`native.S`, `record_task43_*`, `capture_profile_*`, `mode_*`, `serial_write_residue.S`, and the rest)",
+      "shim": "15 `.S` residue files in `src/` (`native.S`, `standby_task.S`, `record_task43_*`, `capture_profile_*`, `mode_*`, `serial_write_residue.S`, and the rest)",
       "kind": "retained stock seam in assembly",
       "other_side": "stock bodies and register/stack frames the owned code must reproduce",
       "owned": "no",

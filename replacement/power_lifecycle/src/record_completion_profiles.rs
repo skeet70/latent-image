@@ -1,6 +1,8 @@
 #![cfg(target_arch = "arm")]
 
+#[cfg(not(xm1_root_placed))]
 use crate::callback_registry::{registry as callbacks, CallbackWord};
+#[cfg(not(xm1_root_placed))]
 use crate::callback_slots;
 use core::mem::MaybeUninit;
 use core::ptr::{copy_nonoverlapping, read_volatile, write_volatile};
@@ -37,6 +39,14 @@ unsafe fn word(address: u32) -> u32 { unsafe { read_volatile(address as *const u
 unsafe fn put(address: u32, value: u32) { unsafe { write_volatile(address as *mut u32, value); } }
 unsafe fn copy(destination: u32, source: u32, size: usize) {
     unsafe { copy_nonoverlapping(source as *const u8, destination as *mut u8, size); }
+}
+/// Enters the word in a completion slot. In a separate Root image other units own the slots' code, so no registry of
+/// this image admits it.
+unsafe fn notify(callback: u32, status: u32) {
+    #[cfg(not(xm1_root_placed))]
+    let _ = callback_slots::call_argument(callbacks(), CallbackWord(callback as usize), status);
+    #[cfg(xm1_root_placed)]
+    if callback != 0 { unsafe { core::mem::transmute::<usize, unsafe extern "C" fn(u32)>(callback as usize)(status) } }
 }
 unsafe fn clear(channel: u32, status: u32) {
     if (status as i32) <= 0 || status == 20 || status == 21 {
@@ -182,8 +192,7 @@ pub unsafe extern "C" fn xm1_power_record_helper_efab18(profile: u32, status: u3
             }
             _ => {}
         }
-        let callback = word(slot);
-        let _ = callback_slots::call_argument(callbacks(), CallbackWord(callback as usize), status);
+        notify(word(slot), status);
     }
 }
 
@@ -198,7 +207,6 @@ pub unsafe extern "C" fn xm1_power_record_helper_efae88(profile: u32, status: u3
             let destination = word(word(slot + 36));
             if destination != 0 { xm1_power_record_helper_75af54(destination, snapshot.as_ptr() as u32); }
         }
-        let callback = word(slot);
-        let _ = callback_slots::call_argument(callbacks(), CallbackWord(callback as usize), 0);
+        notify(word(slot), 0);
     }
 }

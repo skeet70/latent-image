@@ -115,7 +115,7 @@ spec images label row =
         , mkRegion (RegionId "bank") (ga 0xb28000) (B.length bank) ReadExecute bank
         , mkRegion (RegionId "try-lock") (ga tryLock) 12 ReadExecute tryLockCode
         , mkRegion (RegionId "waiter") (ga waiterSite) 4 ReadExecute (le [0xe12fff1e])
-        , withCountingTimer timerStep timerReload releases (mkRegion (RegionId "tick-timer") (ga 0xfff91000) 8 ReadOnly (le [0, fromIntegral timerReload]))
+        , withCountingTimer timerStep timerReload releases (mkRegion (RegionId "tick-timer") (ga 0xfff91000) 12 ReadOnly (le [0, fromIntegral timerReload, 0x23]))
         , mkRegion (RegionId "global-lock") (ga 0x400c0800) 0x10 ReadWrite (le [0, if lock == globalLock then held else 0, 0, 0])
         , mkRegion (RegionId "scheduler-locks") (ga 0x400545c0) 8 ReadWrite (le [if lock == schedulerLock then held else 0, 0])
         , mkRegion (RegionId "locks-b") (ga 0x400e4580) 8 ReadOnly (le [fromMaybe 0 (lookup 0x400e4580 (rowSpr row)), 0])
@@ -201,8 +201,12 @@ wanted row = case (rowHeld row, rowRelease row) of
           Acquire -> ("site", "scheduler acquire") : [("holder_site", "core 0 at 0xb210d0 in K7b lifecycle") | held == holderSite] ++ [("scheduler_lock_b", "core 1") | (0x400e4580, 1) `elem` rowSpr row]
           CriticalPair -> [("site", "critical pair")]
           _ -> [("site", "IRQ vector")]
-        ++ [("core_1_exception", "3") | (0x4004f118, 3) `elem` rowSpr row]
-        ++ [("core_1_pc", "0xb28100") | (0x4004f118, 3) `elem` rowSpr row]
+        ++ [("record_class", "3") | (0x4004f118, 3) `elem` rowSpr row]
+        ++ [("record_pc", if thumbStatus `elem` rowSpr row then "0xb28100 Thumb" else "0xb28100") | (0x4004f118, 3) `elem` rowSpr row]
+
+-- | Domain A's record with a Thumb status word.
+thumbStatus :: (Word32, Word32)
+thumbStatus = (0x4004f118 + 0x38, 0x73)
 
 rows :: [(String, Row)]
 rows =
@@ -213,6 +217,7 @@ rows =
   ]
     ++ [(show site ++ "-free", Row site Core0 0 Held [] Owned) | site <- [minBound .. maxBound]]
     ++ [ ("Vector-core1-abort", Row Vector Core0 0x12 Held [(0x4004f118, 3), (0x4004f118 + 0x40, 0xb28100)] Owned)
+       , ("Vector-core1-thumb-abort", Row Vector Core0 0x12 Held [(0x4004f118, 3), thumbStatus, (0x4004f118 + 0x40, 0xb28100)] Owned)
        , ("Acquire-core1-holder", Row Acquire Core0 1 (FreedAt 230) [(0x400e4580, 1)] Owned)
        , ("CriticalPair-core1-gated", Row CriticalPair Core1 0x11 Held [] Owned)
        , ("CriticalPair-core1-gated-free", Row CriticalPair Core1 0 Held [] Owned)

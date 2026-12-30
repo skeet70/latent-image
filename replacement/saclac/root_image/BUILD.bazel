@@ -1,0 +1,120 @@
+load("//replacement/saclac:bank.bzl", "BANK_ARM_DEPS", "BANK_ARM_SEARCH_DEPS")
+load("//replacement/toolchain:c1.bzl", "C1_CFG", "C1_TRACE", "c1_label")
+load("//replacement/toolchain:profiles.bzl", "RUST_PROFILES", "profiled_archive")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_staticlib")
+
+# Root (task 43) alone at 0xb3e000: its lens-absent form (`--cfg xm1_c1`), one link per code-generation profile
+# (`replacement/toolchain/profiles.bzl`; "" is the composed bank's). The links are for measurement and may pass the
+# 768,480-byte limit; `root-image-fits` refuses to link past it. All are `manual`.
+
+package(default_visibility = ["//visibility:public"])
+
+_ROOT_CRATES = ["xm1_saclac_root", "xm1_kernel", "xm1_saclac_interface", "xm1_fixed_image_layout"]
+
+xm1_rust_staticlib(
+    name = "root-image-rust",
+    src = "bank.rs",
+    crate_name = "xm1_saclac",
+    rustc_flags = ["-C", "jump-tables=no", "-C", "lto=fat", "-Z", "merge-functions=disabled", "--cfg", C1_CFG],
+    env = {"RUSTC_BOOTSTRAP": "1"},
+    data = ["//replacement/saclac:src/%s.rs" % module for module in ["c1", "driver", "engine", "stock", "task_stack"]],
+    rlib_deps = dict([(crate, c1_label(BANK_ARM_DEPS[crate])) for crate in _ROOT_CRATES] + [("xm1_trace", C1_TRACE), ("xm1_witness_panic", "//replacement/witness:panic")]),
+    rlib_search_deps = [c1_label(label) for label in BANK_ARM_SEARCH_DEPS],
+    dependency_archives = ["//replacement/vendor_protocol:arm/wireless-crypto-deps.tar"],
+    tags = ["manual"],
+)
+
+# The placed render unit's terminal path and halt records, at their addresses in its own link, which is the parent
+# image's or the build fails.
+genrule(
+    name = "placed-units",
+    srcs = ["//replacement/saclac:render-s2.symbols", "//replacement/saclac:render-s2.elf"],
+    outs = ["placed-units.S"],
+    cmd = """echo "fa118c04cd15d54532cc9178faeec50782a9cf9ccb48c26487274e766372e496  $(location //replacement/saclac:render-s2.elf)" | sha256sum --check --quiet && awk 'BEGIN { split("rb_unit_panic_enter rb_unit_panic rb_unit_halt_record rb_render_frame_record __rb_menu_engine_stack_bottom __rb_menu_engine_stack_top", names); for (i in names) wanted[names[i]] = 1 }
+$$NF in wanted { printf ".global %s\\n.type %s,%%%s\\n.set %s, 0x%s\\n", $$NF, $$NF, $$3 == "T" ? "function" : "object", $$NF, $$1; seen++ }
+END { if (seen != 6) exit 1 }' $(location //replacement/saclac:render-s2.symbols) > $@""",
+)
+
+_PROFILE_NAMES = {profile: "root-image" + ("-" + profile if profile else "") for profile in RUST_PROFILES}
+
+[
+    profiled_archive(
+        name = name + "-archive",
+        archive = ":root-image-rust",
+        profile = profile,
+        tags = ["manual"],
+    )
+    for profile, name in _PROFILE_NAMES.items()
+]
+
+[
+    genrule(
+        name = name + "-core-text",
+        srcs = [":%s-archive" % name],
+        outs = [name + "/core-text.ld"],
+        cmd = "$(location core-text.sh) $(location @lab_llvm//:bin/llvm-nm) $< > $@",
+        tools = ["core-text.sh", "@lab_llvm//:bin/llvm-nm"],
+        tags = ["manual"],
+    )
+    for name in _PROFILE_NAMES.values()
+]
+
+[
+    xm1_rust_elf(
+        name = name,
+        rust_staticlib = ":%s-archive" % name,
+        asm_srcs = ["entry.S", "soak.S", ":placed-units.S"],
+        link_script = "root-image.ld",
+        link_includes = [":%s-core-text" % name],
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs", "-Wl,--error-limit=0", "-Wl,--defsym=__root_enforce=0"] + RUST_PROFILES[profile].link,
+        link_map = True,
+        tags = ["manual"],
+    )
+    for profile, name in _PROFILE_NAMES.items()
+]
+
+# The link of each profile that `thumb-float-check.sh` admits; a Root image to stage is taken from here.
+[
+    genrule(
+        name = name + "-checked",
+        srcs = [":%s.elf" % name, ":%s.disasm" % name],
+        outs = [name + ".checked.elf"],
+        cmd = "$(location thumb-float-check.sh) $(location @lab_llvm//:bin/llvm-readelf) $(location :%s.elf) $(location :%s.disasm) && cp $(location :%s.elf) $@" % (name, name, name),
+        tools = ["thumb-float-check.sh", "@lab_llvm//:bin/llvm-readelf"],
+        tags = ["manual"],
+    )
+    for profile, name in _PROFILE_NAMES.items()
+]
+
+# The candidate: the size profile's link under the limit, admitted by the checks below.
+xm1_rust_elf(
+    name = "root-image-fits-link",
+    rust_staticlib = ":root-image-thumb-size-archive",
+    asm_srcs = ["entry.S", "soak.S", ":placed-units.S"],
+    link_script = "root-image.ld",
+    link_includes = [":root-image-thumb-size-core-text"],
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs", "-Wl,--defsym=__root_enforce=1"] + RUST_PROFILES["thumb-size"].link,
+    tags = ["manual"],
+)
+
+# `Artifact.hs` `ownedStackBudget` for the C1 form.
+_TASK43_OWNED_STACK = 20900
+
+genrule(
+    name = "root-image-fits",
+    srcs = [":root-image-fits-link.elf", ":root-image-fits-link.disasm", "root-state.txt", "overlay-words.txt", "callback-stacks.json"],
+    outs = ["root-image-fits.elf"],
+    cmd = " && ".join([
+        "$(location thumb-float-check.sh) $(location @lab_llvm//:bin/llvm-readelf) $(location :root-image-fits-link.elf) $(location :root-image-fits-link.disasm)",
+        "$(location root-state-check.sh) $(location @lab_llvm//:bin/llvm-readelf) $(location :root-image-fits-link.elf) $(location root-state.txt)",
+        "$(location overlay-check.sh) $(location @lab_llvm//:bin/llvm-readelf) $(location :root-image-fits-link.elf) $(location :root-image-fits-link.disasm) $(location overlay-words.txt)",
+        "$(location lens-entry-check.sh) $(location @lab_llvm//:bin/llvm-readelf) $(location :root-image-fits-link.elf) $(location :root-image-fits-link.disasm)",
+        "$(location core-text-check.sh) $(location @lab_llvm//:bin/llvm-readelf) $(location :root-image-fits-link.elf)",
+        "$(location thumb-state-check.sh) $(location @lab_llvm//:bin/llvm-readelf) $(location :root-image-fits-link.elf) $(location :root-image-fits-link.disasm)",
+        "$(location //replacement/fixed_image:check-fixed-image) --stack-depth $(location :root-image-fits-link.elf) xm1_saclac_driver %d" % _TASK43_OWNED_STACK,
+        "$(location //replacement/fixed_image:check-fixed-image) --callback-stacks $(location callback-stacks.json) $(location :root-image-fits-link.elf)",
+        "cp $(location :root-image-fits-link.elf) $@",
+    ]),
+    tools = ["core-text-check.sh", "lens-entry-check.sh", "overlay-check.sh", "root-state-check.sh", "thumb-float-check.sh", "thumb-state-check.sh", "//replacement/fixed_image:check-fixed-image", "@lab_llvm//:bin/llvm-readelf"],
+    tags = ["manual"],
+)

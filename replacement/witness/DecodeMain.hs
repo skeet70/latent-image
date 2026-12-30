@@ -9,7 +9,7 @@
 --
 -- Prints each frame (sync time, half-bit length, half-bit in ticks once W0 gave the tick, kind, whether cut, whether
 -- off the stream's half-bit length, each word with "!" after a parity failure, and for a fault frame its code word's
--- fields; a bounded wait's frame and a K-form status frame are followed by their words' names and values), then W0's frames, the stream's half-bit length and the tick length.
+-- fields; a bounded wait's frame, the helper check's and a K-form status frame are followed by their words' names and values), then W0's frames, the stream's half-bit length and the tick length.
 {-# LANGUAGE LambdaCase #-}
 
 module Main (main) where
@@ -17,7 +17,8 @@ module Main (main) where
 import Numeric (showHex)
 import Replacement.Witness.Camera (Camera (..), record)
 import Replacement.Witness.Decode
-import Replacement.Witness.HeldLoops (heldLoopAt)
+import Replacement.Witness.HeldLoops (heldLoopAt, heldLoopTable)
+import Replacement.Witness.HelperCheck (checkFields)
 import Replacement.Witness.Scenario (readStores)
 import System.Environment (getArgs)
 import System.Exit (die)
@@ -61,13 +62,22 @@ main = do
             ++ named f
         )
     code f = case frameWords f of
-      Decoded w True : _ | frameKind f `elem` [Fault, Nested] ->
+      Decoded w True : rest | frameKind f `elem` [Fault, Nested] ->
         let c = faultCode w
-         in printf " (task %d class %d core %d unit 0x%02x line %d)" (codeTask c) (codeClass c) (codeCore c) (codeUnit c) (codeLine c)
-              ++ maybe "" (\loop -> " held loop 0x" ++ showHex loop "") (heldLoopAt (codeUnit c) (codeLine c))
+            pcs = [pc | Decoded pc True <- take 1 rest]
+            -- The code word's task is the one core 1 ran, which did not panic.
+            core1Task = if null [() | pc <- pcs, Just (RootPanic _) <- [softwareFault c pc]] then "task" else "core 1's task"
+         in printf " (%s %d class %d core %d unit 0x%02x line %d)" core1Task (codeTask c) (codeClass c) (codeCore c) (codeUnit c) (codeLine c)
+              ++ concatMap (saved c) pcs
+              ++ maybe "" (\loop -> " held loop 0x" ++ showHex loop "" ++ " if the image's held_loop_table is 0x" ++ showHex heldLoopTable "") (heldLoopAt (codeUnit c) (codeLine c))
       _ -> ""
+    saved c pc = case softwareFault c pc of
+      Just (Core1Thumb at) -> printf " core 1 ran Thumb code at 0x%08x" at
+      Just (RootPanic at) -> printf " Root panicked in a task, call before 0x%08x" at
+      Nothing -> let (at, thumb) = trappedAt (codeClass c) pc in printf " at 0x%08x%s" at (if thumb then " Thumb" else "")
     named f = case frameKind f of
       Waiting -> fieldText waitFields f
+      HelperCheck -> fieldText checkFields f
       Status | length (frameWords f) > 16 -> fieldText statusFields f
       _ -> ""
     -- Fields up to the first word that failed its parity.

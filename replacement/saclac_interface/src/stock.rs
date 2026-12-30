@@ -652,8 +652,11 @@ impl Encoded {
 /// X-M1 1.50: the primary statistics buffer the window calculation reads, as 0xf3a564..0xf3a73c names it.
 const WINDOW_STATISTICS: (u32, u32) = (0x5ffe_c1b4, 4096);
 
+/// 0xf4c88c posts 0x3c12 with no payload and no callback.
+pub const CALC_RELEASE: CalcOperation = CalcOperation::Request12;
+
 /// X-M1 1.50: 0xf601fc (0x3c02), 0xf4c7d0 (0x3c03), 0xf4c82c (0x3c04), 0xf4c8ac (0x3c05),
-/// 0xf4c400 (0x3c09), 0xf4c448 (0x3c0a), 0xf4c6e8 (0x3c0c), 0xf4c4d8 (0x3c11) and 0xf4c88c (0x3c12)
+/// 0xf4c400 (0x3c09), 0xf4c448 (0x3c0a), 0xf4c6e8 (0x3c0c) and 0xf4c4d8 (0x3c11)
 /// lay out and size each message they post through 0xf49598.
 pub fn calc_payload(payload: &calc::CalcPayload) -> (CalcOperation, Encoded) {
     use calc::CalcPayload as P;
@@ -692,7 +695,6 @@ pub fn calc_payload(payload: &calc::CalcPayload) -> (CalcOperation, Encoded) {
         P::CaptureFirst { request, callback } => (CalcOperation::Request0f, capture_first(&request, callback)),
         P::CaptureSecond { request, callback } => (CalcOperation::Request10, capture_second(&request, callback)),
         P::Source { request, callback } => (CalcOperation::Request11, source(request, callback)),
-        P::Release => (CalcOperation::Request12, Encoded::new(0)),
     }
 }
 

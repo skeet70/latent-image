@@ -4,6 +4,8 @@
 
 mod scanout_pair_clock;
 mod scanout_pair_laws;
+mod scanout_pair_media;
+mod scanout_pair_ranges;
 mod scanout_pair_registrations;
 mod scanout_pair_route;
 
@@ -11,13 +13,16 @@ use fujimod_emulator::board::factory::MemoryMap;
 use fujimod_emulator::board::observation::{MemoryWatch, ViewPolicy, WatchKinds, WatchRange};
 use fujimod_emulator_cpu::{Register, arm};
 use fujimod_xm1::bridge::{Inputs as SdInputs, read, sha256, write};
-use fujimod_xm1::guest::RouteKey;
+use fujimod_xm1::guest::{RouteKey, ShutterStage};
+use fujimod_xm1::r4f::Thumb;
 use fujimod_xm1::machine::{Machine, RunOutcome, TICKS_PER_MS};
 use fujimod_xm1::retired::Receipt as RetiredReceipt;
 use fujimod_xm1::run::{self, RunDocument, ValidatedUpdate};
 use fujimod_xm1::sd_rom_observe::{RomInputs, load_inputs, observe_vector};
 use scanout_pair_clock::{Clock, INSTRUCTIONS_PER_TICK, Span, VECTOR_ACQUIRED, VECTOR_HEADS, VectorCounts, annotate, commit_clocks, windows};
 use scanout_pair_laws::*;
+use scanout_pair_media::Media;
+use scanout_pair_ranges::{Access, AccessBatch, Ranges};
 use scanout_pair_route::{Binding, Presenting, bind_frame};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,8 +33,8 @@ use std::process::ExitCode;
 
 const USAGE: &str = "scanout-pair stock CONTRACT DAT ANALYSIS RUN ROM OUTPUT\n\
     scanout-pair owned CONTRACT DAT ANALYSIS RUN ROM STOCK_DIR OUTPUT\n\
-    scanout-pair stock-sd (play|menu|play-engine-zero|menu-engine-zero) CONTRACT ANALYSIS RUN ROM DAT COMMITTED_NAND CARD FFBOOT_BYTES OUTPUT\n\
-    scanout-pair owned-sd (play|menu|play-engine-zero|menu-engine-zero) CONTRACT ANALYSIS RUN ROM DAT COMMITTED_NAND CARD FFBOOT_BYTES STOCK_DIR OUTPUT\n\
+    scanout-pair stock-sd (play|menu|live-view|play-engine-zero|menu-engine-zero) CONTRACT ANALYSIS RUN ROM DAT COMMITTED_NAND CARD FFBOOT_BYTES OUTPUT\n\
+    scanout-pair owned-sd (play|menu|live-view|play-engine-zero|menu-engine-zero) CONTRACT ANALYSIS RUN ROM DAT COMMITTED_NAND CARD FFBOOT_BYTES STOCK_DIR OUTPUT\n\
     scanout-pair check STOCK_DIR OWNED_DIR REPORT_JSON\n\
     scanout-pair qualify STOCK_DIR OWNED_DIR REGISTER_ORDER_DIR SKIPPED_DRAIN_DIR REPORT_JSON\n\
     scanout-pair transactions STOCK_DIR OWNED_DIR REPORT_JSON\n\
@@ -57,6 +62,8 @@ const RECEIPT_SCHEMA: u32 = 3;
 /// The native gate's detached scanout deadline after the mode-1 vector.
 const DETACHED_TICKS: u64 = 2_600 * TICKS_PER_MS;
 const GPIO_HOLD_TICKS: u64 = 100 * TICKS_PER_MS;
+const LIVE_VIEW_WINDOW_TICKS: u64 = 5_000 * TICKS_PER_MS;
+const HALF_PRESS_HOLD_TICKS: u64 = 1_000 * TICKS_PER_MS;
 /// The display selection copy `0x6ce930(state 0x955af8, request)`: a nonzero request word 2 becomes the selection
 /// word `0x955b08` (0 becomes 1), and the selected engine is 1 only when `0x955b20` is 0 and `0x955b08` is 1.
 const SELECTION_COPY: u32 = 0x6ce930;
@@ -123,11 +130,11 @@ impl Line56 {
 enum Role { Stock, Owned }
 
 /// The no-card boot to the shooting menu, or a native SD cold boot through the detached scanout deadline
-/// followed by PLAY, or by MENU, down, BACK and PLAY. An engine-zero route writes `ENGINE_ZERO_SELECTION` to
+/// followed by PLAY, by MENU, down, BACK and PLAY, or by a minute of live view, MENU, BACK, two half presses, Q, BACK and PLAY. An engine-zero route writes `ENGINE_ZERO_SELECTION` to
 /// request word 2 at every entry to `SELECTION_COPY`, so every display selection takes the engine-0 arm.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
-enum Route { #[default] NoCardMenu, SdPlay, SdMenu, SdPlayEngineZero, SdMenuEngineZero }
+enum Route { #[default] NoCardMenu, SdPlay, SdMenu, SdPlayEngineZero, SdMenuEngineZero, SdLiveView }
 
 impl Route {
     fn sd(self) -> bool { self != Route::NoCardMenu }
@@ -141,7 +148,7 @@ enum Boot {
 }
 
 #[derive(Clone, Copy)]
-enum Input { Key(RouteKey), Play }
+enum Input { Key(RouteKey), Play, HalfPress }
 
 #[derive(Deserialize)]
 struct Range { low: u32, high: u32 }
@@ -177,7 +184,7 @@ fn load(arguments: &[String]) -> Result<Inputs, String> {
         command => {
             let role = if command == "stock-sd" { Role::Stock } else { Role::Owned };
             let route = match arguments[1].as_str() {
-                "play" => Route::SdPlay, "menu" => Route::SdMenu,
+                "play" => Route::SdPlay, "menu" => Route::SdMenu, "live-view" => Route::SdLiveView,
                 "play-engine-zero" => Route::SdPlayEngineZero, "menu-engine-zero" => Route::SdMenuEngineZero,
                 _ => return Err(USAGE.into()),
             };
@@ -320,14 +327,9 @@ fn menu(machine: &Machine) -> Result<Option<[u32; 3]>, String> {
     machine.menu().map(|value| value.map(|value| [value.menu_id, value.setting_id, value.cursor]))
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "kebab-case")]
-enum Access { CpuFetch, CpuWrite, CpuRead, HostRead, HostWrite, ModelBusRead, ModelBusWrite }
-#[derive(Deserialize)]
-struct AccessRecord { source: Access, physical: u64, size: u64, core: Option<usize>, pc: Option<u64>, tick: Option<u64> }
 /// The physical code range `XM1_SCANOUT_FETCH_PROFILE` records fetches in: the loaders, the images and the bank.
 const FETCH_PROFILE: (u64, u64) = (0x40000, 0x150_0000);
-/// The longest run between drains while a fetch profile records, so no watch interval reaches `WATCH_LIMIT` rows.
+/// The longest run between drains while a fetch profile records or readout mode counts ranges, so no watch interval reaches `WATCH_LIMIT` rows.
 const FETCH_DRAIN_INSTRUCTIONS: u64 = 400_000;
 
 /// What `XM1_SCANOUT_FETCH_PROFILE` keeps of each fetch in `FETCH_PROFILE` inside the tick windows.
@@ -363,77 +365,31 @@ impl FetchProfile {
     }
 }
 
-#[derive(Deserialize)]
-struct AccessBatch { enabled: bool, violation: Option<String>, records: Vec<AccessRecord> }
-
 /// The guard's fetch/write classes, and CPU reads and writes of the compared record words.
-fn guard_ranges(carriers: &[(u32, u32)], body: (u32, u32), watched: &[RangeWatch]) -> Vec<WatchRange> {
+fn guard_ranges(carriers: &[(u32, u32)], body: (u32, u32), watched: &Ranges) -> Vec<WatchRange> {
     carriers.iter().map(|(low, high)| WatchRange { start: u64::from(*low), end: u64::from(*high), kinds: WatchKinds::CPU_FETCH.union(WatchKinds::WRITES) })
         .chain([WatchRange { start: u64::from(body.0), end: u64::from(body.1), kinds: WatchKinds::CPU_FETCH }])
-        .chain(watched.iter().map(|range| WatchRange { start: u64::from(range.low), end: u64::from(range.high),
-            kinds: WatchKinds::CPU_FETCH.union(WatchKinds::CPU_READ).union(WatchKinds::WRITES) }))
+        .chain(watched.classes())
         .chain(REGIONS.iter().map(|(start, length)| WatchRange {
             start: u64::from(*start), end: u64::from(start + length), kinds: WatchKinds::CPU_READ.union(WatchKinds::CPU_WRITE),
         }))
         .collect()
 }
 
-/// One `XM1_SCANOUT_WATCH_RANGES` range: instruction fetches and CPU data reads per address, and writes per access
-/// class, split at the first fetch from any watched range.
-#[derive(Serialize)]
-struct RangeWatch { low: u32, high: u32, fetches: BTreeMap<u32, u64>, reads: BTreeMap<u32, u64>,
-    writes_before_fetch: BTreeMap<&'static str, u64>, writes_after_fetch: BTreeMap<&'static str, u64> }
-
-/// `XM1_SCANOUT_WATCH_RANGES=LOW:HIGH[,LOW:HIGH...]` (hex, high exclusive), disjoint from each other, the carriers and the body.
-fn watched_ranges(carriers: &[(u32, u32)], body: (u32, u32)) -> Result<Vec<RangeWatch>, String> {
-    let Ok(spec) = std::env::var("XM1_SCANOUT_WATCH_RANGES") else { return Ok(Vec::new()) };
-    let hex = |text: &str| u32::from_str_radix(text.trim_start_matches("0x"), 16).map_err(|error| error.to_string());
-    let mut ranges: Vec<RangeWatch> = Vec::new();
-    for item in spec.split(',') {
-        let (low, high) = item.split_once(':').ok_or("XM1_SCANOUT_WATCH_RANGES is LOW:HIGH,…")?;
-        let (low, high) = (hex(low)?, hex(high)?);
-        let overlaps = |(start, end): (u32, u32)| low < end && start < high;
-        require(low < high && !carriers.iter().any(|carrier| overlaps(*carrier)) && !overlaps(body)
-            && !ranges.iter().any(|range| overlaps((range.low, range.high))), "watched ranges overlap each other, a carrier or the body")?;
-        ranges.push(RangeWatch { low, high, fetches: BTreeMap::new(), reads: BTreeMap::new(), writes_before_fetch: BTreeMap::new(),
-            writes_after_fetch: BTreeMap::new() });
-    }
-    Ok(ranges)
-}
-
 /// `fetches` counts instruction fetches per address in the retired bodies and the owned range.
 #[derive(Default)]
 struct Guard { carrier_fetches: u64, body_fetches: u64, installation_writes: u64, first_fetch: bool, fetches: BTreeMap<u32, u64>,
-    ranges: Vec<RangeWatch>, range_fetched: bool }
+    ranges: Ranges }
 
 impl Guard {
     /// Retired bodies change only through the image-4 load before their first fetch. In the owned role the only
     /// retired words fetched are the published entry branches.
     fn batch(&mut self, batch: &AccessBatch, role: Role, entries: &[u32], body: (u32, u32), carriers: &[(u32, u32)]) -> Result<(), String> {
-        require(batch.enabled && batch.violation.is_none() && batch.records.len() < WATCH_LIMIT, "guard watch overflowed or refused")?;
+        require(batch.complete(WATCH_LIMIT), "guard watch overflowed or refused")?;
         for row in &batch.records {
+            if self.ranges.count(row)? { continue; }
             let low = u32::try_from(row.physical).map_err(|error| error.to_string())?;
             let high = low.checked_add(u32::try_from(row.size).map_err(|error| error.to_string())?).ok_or("guard row overflows")?;
-            if let Some(range) = self.ranges.iter_mut().find(|range| low < range.high && range.low < high) {
-                let class = match row.source {
-                    Access::CpuFetch => {
-                        *range.fetches.entry(low).or_insert(0) += 1;
-                        self.range_fetched = true;
-                        continue;
-                    }
-                    Access::CpuRead => {
-                        *range.reads.entry(low).or_insert(0) += 1;
-                        continue;
-                    }
-                    Access::CpuWrite => "cpu",
-                    Access::HostWrite => "host",
-                    Access::ModelBusWrite => "model-bus",
-                    Access::HostRead | Access::ModelBusRead => continue,
-                };
-                let writes = if self.range_fetched { &mut range.writes_after_fetch } else { &mut range.writes_before_fetch };
-                *writes.entry(class).or_insert(0) += 1;
-                continue;
-            }
             if matches!(row.source, Access::CpuFetch) && body.0 <= low && high <= body.1 {
                 self.body_fetches += 1;
                 *self.fetches.entry(low).or_insert(0) += 1;
@@ -761,6 +717,8 @@ struct Receipt {
     /// Entries to `SELECTION_COPY` whose request word 2 an engine-zero route overwrote.
     #[serde(default)] forced_selections: u64,
     #[serde(default)] retired: Option<RetiredReceipt>,
+    /// Per core. Core 1's kernel and leaves assume ARM state, so a role with any Thumb there is refused.
+    #[serde(default)] thumb: Vec<Thumb>,
 }
 
 struct Run<'a> {
@@ -773,6 +731,9 @@ struct Run<'a> {
     checkpoints: Vec<Checkpoint>,
     /// Each checkpoint's presented frame as PNG, written to `frames/<label>.png`.
     frames: Vec<(String, Vec<u8>)>,
+    /// `XM1_SCANOUT_CHECKPOINT_WINDOWS`, and their bytes at each checkpoint, by file name.
+    checkpoint_windows: Vec<(u32, usize)>,
+    stages: Vec<(String, Vec<u8>)>,
     /// `XM1_SCANOUT_WATCH_STORE=PC[,PC...]` (hex): every execution of the instruction at each PC, in order, written to
     /// `store-hits.json`.
     watched: Vec<u32>,
@@ -818,7 +779,10 @@ impl Run<'_> {
         board.memory_watch_end(&mut active)?;
         let records: AccessBatch = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
         if self.observer.stall_readout {
-            self.observer.bus_omitted += u64::from(records.records.len() >= WATCH_LIMIT || !records.enabled);
+            let complete = records.complete(WATCH_LIMIT);
+            require(complete || self.observer.guard.ranges.is_empty(), "the watched ranges' batch overflowed")?;
+            self.observer.bus_omitted += u64::from(!complete);
+            for row in &records.records { self.observer.guard.ranges.count(row)?; }
         } else {
             self.observer.guard.batch(&records, self.inputs.role, &self.inputs.entries, self.inputs.body, &self.inputs.carriers)?;
         }
@@ -904,7 +868,7 @@ impl Run<'_> {
         let reached = |machine: &Machine| machine.instructions() >= target || until.is_some_and(|tick| machine.session.board.now() >= tick);
         while !reached(&self.machine) {
             let left = target - self.machine.instructions();
-            let chunked = self.fetch_profile.is_some() && left > FETCH_DRAIN_INSTRUCTIONS;
+            let chunked = (self.fetch_profile.is_some() || self.observer.stall_readout && !self.observer.guard.ranges.is_empty()) && left > FETCH_DRAIN_INSTRUCTIONS;
             let outcome = self.machine.run_until(if chunked { FETCH_DRAIN_INSTRUCTIONS } else { left }, until);
             self.machine.require_running()?;
             if outcome == RunOutcome::Completed {
@@ -968,8 +932,12 @@ impl Run<'_> {
         match input {
             Input::Key(key) if pressed => self.machine.press(key).map(|_| ()),
             Input::Key(key) => self.machine.release_key(key),
-            Input::Play => {
-                let pad = self.machine.document.firmware.play(&self.machine.session)?;
+            Input::Play | Input::HalfPress => {
+                let firmware = &self.machine.document.firmware;
+                let pad = match input {
+                    Input::HalfPress => firmware.shutter(&self.machine.session, ShutterStage::Half)?,
+                    _ => firmware.play(&self.machine.session)?,
+                };
                 let gpio = self.machine.document.gpio.0.clone();
                 self.machine.session.gpio(&gpio, pad.port, pad.pin, if pressed { pad.pressed_high } else { !pad.pressed_high })
             }
@@ -982,6 +950,11 @@ impl Run<'_> {
         self.set(input, true)?;
         match input {
             Input::Play => { let tick = self.machine.session.board.now() + GPIO_HOLD_TICKS; self.advance_to_tick(tick)?; }
+            Input::HalfPress => {
+                let tick = self.machine.session.board.now() + HALF_PRESS_HOLD_TICKS;
+                self.advance_to_tick(tick)?;
+                self.checkpoint("held".into(), Binding::Frame)?;
+            }
             Input::Key(_) => self.advance(KEY_HOLD)?,
         }
         self.set(input, false)?;
@@ -999,6 +972,29 @@ impl Run<'_> {
                 self.checkpoint(label.into(), Binding::Frame)?;
             }
         }
+        if self.inputs.route == Route::SdLiveView {
+            for window in 1..=12 {
+                let tick = self.machine.session.board.now() + LIVE_VIEW_WINDOW_TICKS;
+                self.advance_to_tick(tick)?;
+                self.checkpoint(format!("live-{window}"), Binding::Frame)?;
+            }
+            for (label, key) in [("menu", RouteKey::Ok), ("back", RouteKey::Back)] {
+                self.input(Input::Key(key))?;
+                self.advance(40_000_000)?;
+                self.checkpoint(label.into(), Binding::Frame)?;
+            }
+            for _ in 0..2 {
+                self.input(Input::HalfPress)?;
+                self.advance(40_000_000)?;
+                self.checkpoint("released".into(), Binding::Frame)?;
+            }
+            for (label, key) in [("quick-menu", RouteKey::Q), ("quick-back", RouteKey::Back)] {
+                self.input(Input::Key(key))?;
+                self.advance(40_000_000)?;
+                self.checkpoint(label.into(), Binding::Frame)?;
+            }
+        }
+        self.extra_keys("XM1_SCANOUT_MENU_KEYS", "menu-key")?;
         // `XM1_SCANOUT_CABLE_AFTER_PLAY=N`: the USB cable attaches N instructions after PLAY, inside the first window,
         // and no host traffic follows.
         let cable_after = std::env::var("XM1_SCANOUT_CABLE_AFTER_PLAY").ok().map(|value| value.parse::<u64>()).transpose().map_err(|error| error.to_string())?;
@@ -1017,12 +1013,27 @@ impl Run<'_> {
             }
             self.checkpoint(format!("play-{window}"), Binding::Frame)?;
         }
+        self.extra_keys("XM1_SCANOUT_PLAY_KEYS", "key")?;
         self.advance(40_000_000)?;
         self.checkpoint("final".into(), Binding::FrameBetweenCalls)?;
         // `XM1_SCANOUT_TAIL_INSTRUCTIONS=N`: one more step of N instructions past `final`, recorded as `tail`.
         if let Some(budget) = std::env::var("XM1_SCANOUT_TAIL_INSTRUCTIONS").ok().map(|value| value.parse::<u64>()).transpose().map_err(|error| error.to_string())? {
             self.advance(budget)?;
             self.checkpoint("tail".into(), Binding::FrameBetweenCalls)?;
+        }
+        Ok(())
+    }
+
+    /// `VARIABLE=KEY:N,...`: each key in turn, then N instructions. A key with N above 0 ends in a checkpoint.
+    fn extra_keys(&mut self, variable: &str, label: &str) -> Result<(), String> {
+        for (number, step) in std::env::var(variable).unwrap_or_default().split(',').filter(|step| !step.is_empty()).enumerate() {
+            let (key, after) = step.split_once(':').ok_or_else(|| format!("{variable} step {step} is not KEY:N"))?;
+            let after = after.parse::<u64>().map_err(|error| error.to_string())?;
+            self.input(Input::Key(RouteKey::parse(key)?))?;
+            if after > 0 {
+                self.advance(after)?;
+                self.checkpoint(format!("{label}-{number}-{key}"), Binding::Frame)?;
+            }
         }
         Ok(())
     }
@@ -1040,6 +1051,9 @@ impl Run<'_> {
         let machine = &self.machine;
         let clock = Some(Clock { tick: machine.session.board.now(), core_instructions: core_instructions(machine)?, vector: Some(self.vector) });
         let engine = selected_engine([machine.word(u64::from(SELECTION + 0x10))?, machine.word(u64::from(SELECTION + 0x28))?]);
+        for &(address, length) in &self.checkpoint_windows {
+            self.stages.push((format!("{:03}-{label}-{address:08x}.bin", self.checkpoints.len()), machine.read(u64::from(address), length)?));
+        }
         let checkpoint = Checkpoint { label, waits, menu: menu(machine)?, frame_sha256, front: front_state(machine, engine)?, extra_rows, clock };
         self.checkpoints.push(checkpoint);
         Ok(())
@@ -1078,6 +1092,14 @@ impl Presenting for Run<'_> {
     }
     fn open_calls(&self) -> usize { self.observer.open.iter().map(Vec::len).sum() }
     fn wait(&mut self) -> Result<(), String> { self.advance(FRAME_WAIT) }
+}
+
+/// The RAM windows `variable` names, `ADDRESS:BYTES,…` with hex addresses; none when it is unset.
+fn ram_windows(variable: &str) -> Result<Vec<(u32, usize)>, String> {
+    let Some(spec) = std::env::var_os(variable).and_then(|value| value.into_string().ok()) else { return Ok(Vec::new()) };
+    spec.split(',').map(|window| window.split_once(':')
+        .and_then(|(a, b)| Some((u32::from_str_radix(a.trim_start_matches("0x"), 16).ok()?, b.parse().ok()?)))
+        .ok_or_else(|| format!("{variable} is ADDRESS:BYTES,…"))).collect()
 }
 
 fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
@@ -1127,7 +1149,9 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     machine.traces.bound_full_registers(std::num::NonZeroUsize::new(HIT_LIMIT).ok_or("invalid hit limit")?);
     machine.traces.arm(&machine.session, armed.iter().map(|address| (*address, LABEL.into())).collect())?;
     machine.traces.stop_labels = [LABEL.into()].into_iter().collect();
-    let guard = Guard { ranges: watched_ranges(&inputs.carriers, inputs.body)?, ..Guard::default() };
+    let reserved: Vec<_> = inputs.carriers.iter().copied().chain([inputs.body]).collect();
+    let ranges = std::env::var("XM1_SCANOUT_WATCH_RANGES").ok().map(|spec| Ranges::parse(&spec, &reserved)).transpose()?.unwrap_or_default();
+    let guard = Guard { ranges, ..Guard::default() };
     let observer = Observer { body: inputs.body, calls: Vec::new(), open: [Vec::new(), Vec::new()], unattributed: Vec::new(), extra: Vec::new(), guard, armed,
         stall_readout: std::env::var_os("XM1_SCANOUT_STALL_READOUT").is_some(), bus_omitted: 0 };
     let watch_ticks = std::env::var("XM1_SCANOUT_WATCH_TICKS").ok().map(|value| value.split(',').map(|window| window.split_once(':')
@@ -1139,11 +1163,13 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     require(fetch_profile.is_none() || !watch_ticks.is_empty(), "XM1_SCANOUT_FETCH_PROFILE needs XM1_SCANOUT_WATCH_TICKS")?;
     let irq_events = std::env::var("XM1_SCANOUT_IRQ_EVENTS").ok().map(|value| value.parse::<usize>().map_err(|error| error.to_string())).transpose()?;
     if irq_events.is_some() { machine.session.board.observe_transactions(irq_events); }
-    let mut run = Run { inputs, machine, observer, watch: None, maps, points: Vec::new(), checkpoints: Vec::new(), frames: Vec::new(), forced_selections: 0, watched, stack_words, watch_ticks, fetch_profile, irq_events, timing_writes: Vec::new(), store_hits: Vec::new(), registrations, registration_only, shift: 0, vector: VectorCounts::default() };
+    let mut run = Run { inputs, machine, observer, watch: None, maps, points: Vec::new(), checkpoints: Vec::new(), frames: Vec::new(), checkpoint_windows: ram_windows("XM1_SCANOUT_CHECKPOINT_WINDOWS")?, stages: Vec::new(), forced_selections: 0, watched, stack_words, watch_ticks, fetch_profile, irq_events, timing_writes: Vec::new(), store_hits: Vec::new(), registrations, registration_only, shift: 0, vector: VectorCounts::default() };
+    let media = Media::read(&run.machine)?;
     run.begin()?;
     let result = if inputs.route.sd() { run.sd_route(vector_tick) } else { run.route() };
     let drained = run.drain(false);
-    let Run { machine, observer, points, checkpoints, frames, forced_selections, store_hits, watched, watch_ticks, fetch_profile, irq_events, timing_writes, registrations, .. } = run;
+    let Run { machine, observer, points, checkpoints, frames, stages, forced_selections, store_hits, watched, watch_ticks, fetch_profile, irq_events, timing_writes, registrations, .. } = run;
+    write(&output.join("media-changes.json"), &serde_json::to_vec(&media.changed(&Media::read(&machine)?)).map_err(|error| error.to_string())?)?;
     write(&output.join("timing-writes.json"), &serde_json::to_vec(&timing_writes).map_err(|error| error.to_string())?)?;
     if let Some(registrations) = &registrations { write(&output.join("registrations.json"), &registrations.json()?)?; }
     if !watched.is_empty() { write(&output.join("store-hits.json"), &serde_json::to_vec(&store_hits).map_err(|error| error.to_string())?)?; }
@@ -1158,6 +1184,11 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
         std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
         for (label, png) in &frames { write(&directory.join(format!("{label}.png")), png)?; }
     }
+    if !stages.is_empty() {
+        let directory = output.join("stages");
+        std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+        for (name, bytes) in &stages { write(&directory.join(name), bytes)?; }
+    }
     // `XM1_SCANOUT_DUMP_SECTORS=FIRST:COUNT` writes those card sectors as the route left them.
     if let Some(spec) = std::env::var_os("XM1_SCANOUT_DUMP_SECTORS").and_then(|value| value.into_string().ok()) {
         let (first, count) = spec.split_once(':').and_then(|(a, b)| Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?))).ok_or("XM1_SCANOUT_DUMP_SECTORS is FIRST:COUNT")?;
@@ -1168,13 +1199,11 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     }
     // `XM1_SCANOUT_DUMP_WINDOWS=ADDRESS:BYTES,…` (hex addresses) writes each RAM window as the route left it, to
     // `windows/000-<address>.bin`, the names of a read-ram archive.
-    if let Some(spec) = std::env::var_os("XM1_SCANOUT_DUMP_WINDOWS").and_then(|value| value.into_string().ok()) {
+    let windows = ram_windows("XM1_SCANOUT_DUMP_WINDOWS")?;
+    if !windows.is_empty() {
         let directory = output.join("windows");
         std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
-        for window in spec.split(',') {
-            let (address, length) = window.split_once(':')
-                .and_then(|(a, b)| Some((u32::from_str_radix(a.trim_start_matches("0x"), 16).ok()?, b.parse::<usize>().ok()?)))
-                .ok_or("XM1_SCANOUT_DUMP_WINDOWS is ADDRESS:BYTES,…")?;
+        for (address, length) in windows {
             write(&directory.join(format!("000-{address:08x}.bin")), &machine.read(u64::from(address), length)?)?;
         }
     }
@@ -1192,12 +1221,17 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
     write(&output.join("unattributed.json"), &unattributed_bytes)?;
     write(&output.join("fetches.json"), &serde_json::to_vec(&observer.guard.fetches).map_err(|error| error.to_string())?)?;
     if !observer.guard.ranges.is_empty() {
-        write(&output.join("range-accesses.json"), &serde_json::to_vec(&observer.guard.ranges).map_err(|error| error.to_string())?)?;
+        write(&output.join("range-accesses.json"), &serde_json::to_vec(observer.guard.ranges.rows()).map_err(|error| error.to_string())?)?;
     }
     write(&output.join("extra-banks.json"), &serde_json::to_vec(&observer.extra).map_err(|error| error.to_string())?)?;
     let mut entry_counts = BTreeMap::new();
     for call in &observer.calls { *entry_counts.entry(serde_json::to_value(call.entry).map_err(|error| error.to_string())?.as_str().unwrap_or("").to_owned()).or_insert(0) += 1; }
+    let thumb = machine.guard.thumb();
+    for (core, seen) in thumb.iter().enumerate() {
+        eprintln!("thumb: core {core} {} instructions translated, first {}", seen.instructions, seen.first.map_or("none".into(), |at| format!("{at:#010x}")));
+    }
     let error = result.err().or(drained.err())
+        .or_else(|| thumb.get(1).and_then(|seen| seen.first).map(|at| format!("core 1 fetched Thumb code at {at:#010x}")))
         .or_else(|| (!carriers_match).then(|| "retired body bytes differ from the role's image 4".into()))
         .or_else(|| (!executed).then(|| "the role did not execute the code its image publishes".into()));
     let receipt = Receipt {
@@ -1213,6 +1247,7 @@ fn execute(inputs: Inputs, output: &Path) -> Result<(), String> {
         bus_omitted: observer.bus_omitted,
         forced_selections,
         retired: Some(machine.retired.receipt()),
+        thumb,
     };
     write(&output.join("receipt.json"), &serde_json::to_vec_pretty(&receipt).map_err(|error| error.to_string())?)?;
     require(receipt.complete, "scanout role refused; receipt retained")

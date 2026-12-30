@@ -11,7 +11,7 @@ use crate::form::Form;
 use crate::forms::{self, task};
 use crate::leaf::{self, Stream};
 use crate::model::{Machine, COUNTS_PER_SECOND};
-use crate::page::{self, core0, flag};
+use crate::page::{self, check, core0, flag};
 use crate::spin::{self, Site, Wait};
 use xm1_trace_wire::vector_progress::{self, Stage};
 use xm1_trace_wire::{dispatch_progress, guard_progress, guard_refusal, scheduler_progress};
@@ -87,17 +87,78 @@ fn frame_ticks(form: &Form, half: u32) -> u32 {
 /// K form: the gate pending at machine 2 step 2c for one frame and part of the next, then healthy: the latch and
 /// W0's calibration.
 pub fn healthy(half: u32) -> Scenario {
-    let form = &forms::k::FORM;
+    latched("healthy", half, &forms::k::FORM, |_| {})
+}
+
+fn latched(name: &'static str, half: u32, form: &Form, blocks: impl Fn(&mut Machine)) -> Scenario {
     let mut machine = Machine::new();
     machine.stage(form, half, flag::LATCH | flag::CALIBRATE, 300, 0);
     pending_gate(&mut machine, form);
+    blocks(&mut machine);
     let mut frames = Vec::new();
     run_core0(&mut machine, form, frame_ticks(form, half) + 300 * half, &mut frames);
     healthy_gate(&mut machine, form);
     let segments: u32 = channel::CALIBRATION_HALF_BITS.iter().map(|half| half * channel::slots(1)).sum();
     run_core0(&mut machine, form, 300 + segments + 100, &mut frames);
     assert_eq!(machine.get(form.core0 + core0::PHASE), page::phase::STEADY);
-    finish("healthy", &machine, frames, channel::CALIBRATION_HALF_BITS.to_vec())
+    finish(name, &machine, frames, channel::CALIBRATION_HALF_BITS.to_vec())
+}
+
+/// The K form with the runtime-helper check, its blocks as `blocks` leaves them, through the latch; then as `later` leaves
+/// them for two of the check's frames.
+fn checked(name: &'static str, half: u32, blocks: impl Fn(&mut Machine), later: impl Fn(&mut Machine)) -> Scenario {
+    let form = &forms::k::CHECKED;
+    let mut machine = Machine::new();
+    machine.stage(form, half, flag::LATCH, 0, 0);
+    machine.put(GLOBAL_LOCK, GLOBAL_LOCK_CORE0_IRQ);
+    machine.put(ACTIVE_LINES + TICK_PRIORITY * ACTIVE_SLOT_BYTES, TICK_LINE);
+    healthy_gate(&mut machine, form);
+    blocks(&mut machine);
+    let mut frames = Vec::new();
+    run_core0(&mut machine, form, 50, &mut frames);
+    later(&mut machine);
+    run_core0(&mut machine, form, page::check::DEADLINE + 2 * half * channel::slots(fault::FRAME_WORDS) + half, &mut frames);
+    finish(name, &machine, frames, Vec::new())
+}
+
+pub const CHECK: [u32; 2] = forms::k::CHECK_BLOCKS;
+const ENDED: u32 = check::STARTED | check::DONE;
+const STATE_ENDED: u32 = 0xc000_0000;
+
+/// `healthy` with both cores' checks ended, no failure and the probe passed.
+pub fn check_passed(half: u32) -> Scenario {
+    latched("check-passed", half, &forms::k::CHECKED, |machine| {
+        machine.put(CHECK[0] + check::JOURNAL, ENDED | check::THUMB_RAN | check::THUMB_PASSED);
+        machine.put(CHECK[1] + check::JOURNAL, ENDED);
+    })
+}
+
+/// Core 0's loader A compare (helper 34) returned 32 for -32; the check ended after the latch.
+pub fn check_failed(half: u32) -> Scenario {
+    checked("check-failed", half, |_| {}, |machine| {
+        machine.put(CHECK[0] + check::STATE, STATE_ENDED | 1 << 16 | 1 << 8 | 34);
+        machine.put(CHECK[0] + check::OBSERVED, 32);
+        machine.put(CHECK[0] + check::JOURNAL, ENDED | check::THUMB_RAN | check::THUMB_PASSED | 1 << check::COUNT_SHIFT | 34);
+    })
+}
+
+/// Core 1 never left loader B's divide (helper 40).
+pub fn check_hung_core1(half: u32) -> Scenario {
+    checked("check-hung-core1", half, |machine| {
+        machine.put(CHECK[0] + check::JOURNAL, ENDED | check::THUMB_RAN | check::THUMB_PASSED);
+        machine.put(CHECK[1] + check::STATE, 1 << 30 | 40);
+        machine.put(CHECK[1] + check::JOURNAL, check::STARTED | 40);
+    }, |_| {})
+}
+
+/// The Thumb probe ran both halves of its IT block.
+pub fn check_thumb(half: u32) -> Scenario {
+    checked("check-thumb", half, |_| {}, |machine| {
+        for (index, word) in [2, 0x008e_0330, 0x008e_0330].into_iter().enumerate() {
+            machine.put(CHECK[0] + check::THUMB + 4 * index as u32, word);
+        }
+        machine.put(CHECK[0] + check::JOURNAL, ENDED | check::THUMB_RAN);
+    })
 }
 
 /// Idle, slot 27 of domain A's table.
@@ -127,6 +188,7 @@ pub fn guard_refusal(half: u32) -> Scenario {
         machine.put(guard.entry, guard_progress::entry(guard_refusal::BACKUP_WRITE, 0x2c));
         machine.put(guard.backup_requests, 4);
         machine.put(guard.start_status, 0x40);
+        machine.put(forms::k::CARD_READS, 0xa300_0000);
     })
 }
 
@@ -191,10 +253,11 @@ fn bounded_wait(name: &'static str, half: u32, site: Site, lock: u32, held: u32,
 pub const HOLDER: u32 = 0x00b2_10d0;
 pub const WAITER: u32 = 0x00b1_9224;
 
-/// The vector waits on the lock core 1 holds, core 1 having taken a prefetch abort, which loader A's dispatcher records.
+/// The vector waits on the lock core 1 holds, core 1 having taken a prefetch abort in Thumb state, which loader A's dispatcher records.
 pub fn wait_core1_abort(half: u32) -> Scenario {
     bounded_wait("wait-core1-abort", half, Site::IrqVector, GLOBAL_LOCK, 0x12, |machine| {
         machine.put(0x4004_f118, 3);
+        machine.put(0x4004_f118 + 4 + 0x34, 0x3f);
         machine.put(0x4004_f118 + 4 + 0x3c, 0x00b2_8100);
     })
 }
@@ -278,6 +341,11 @@ fn core0_fault(name: &'static str, half: u32, class: u32, r0: u32, r1: u32, pc: 
 /// An owned panic (`xm1_witness_panic::halt`, class 2) of unit 0x0f line 1 taken with the global lock held.
 pub fn panic_held_lock(half: u32) -> Scenario {
     core0_fault("panic-held-lock", half, 2, 0x0f, 1, 0x00b2_0a10, 0, 0x11, fault::PANIC_SVC)
+}
+
+/// An owned panic of a unit past five bits.
+pub fn panic_wide_unit(half: u32) -> Scenario {
+    core0_fault("panic-wide-unit", half, 2, 0x2b, 5, 0x00b2_0a10, 0, 0, fault::PANIC_SVC)
 }
 
 /// Stock `kernel_supervisor_trap`'s `svc #0x1010` at `0x4360c` (class 2, saved pc `0x43610`) with a small r0.
@@ -395,6 +463,7 @@ pub fn at(half: u32) -> Vec<Scenario> {
     vec![
         healthy(half),
         panic_held_lock(half),
+        panic_wide_unit(half),
         fatal_svc(half),
         data_abort(half),
         undefined(half),
@@ -406,6 +475,10 @@ pub fn at(half: u32) -> Vec<Scenario> {
         lost_insert(half),
         lost_switch(half),
         guard_refusal(half),
+        check_passed(half),
+        check_failed(half),
+        check_hung_core1(half),
+        check_thumb(half),
         wait_core1_abort(half),
         wait_core1_lock(half),
         wait_core1_vector(half),

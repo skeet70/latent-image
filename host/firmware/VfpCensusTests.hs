@@ -36,6 +36,10 @@ main = do
         [ ("a $t mapping symbol", [arm, ELF.Symbol "$t" (at 4) 0 ELF.OtherSymbol placed])
         , ("a numbered $t mapping symbol", [arm, ELF.Symbol "$t.1" (at 4) 0 ELF.OtherSymbol placed])
         , ("a function with bit 0 set", [arm, ELF.Symbol "f" (at 4 .|. 1) 4 ELF.FunctionSymbol placed]) ]
+      -- An 8-byte ARM body, then Thumb halfwords, in one executable section.
+      declared halves = ELF.Elf 0 [ELF.Section ".text" 1 6 base 0 16] [] [arm, ELF.Symbol "$t" (at 2) 0 ELF.OtherSymbol placed]
+        (B.concat ([B.pack [fromIntegral (w `shiftR` s) | s <- [0, 8, 16, 24]] | w <- [0xe92d4010, 0xe8bd8010 :: Word32]]
+          ++ [B.pack [fromIntegral h, fromIntegral (h `shiftR` 8)] | h <- halves :: [Word32]]))
       -- root: push {r4, lr}; bl 3; pop {r4, pc}; 3: vpush {d8}; vpop {d8}; bx lr
       program = [0xe92d4010, bl 1 3, 0xe8bd8010, 0xed2d8b02, 0xecbd8b02, 0xe12fff1e]
       code = stockCode [(base, B.concat [B.pack [fromIntegral (w `shiftR` s) | s <- [0, 8, 16, 24]] | w <- program])] []
@@ -54,6 +58,13 @@ main = do
                  , "vfp_unit callee 0x1000c 0x10018 words=2 reachable=2" ] ) ]
         ++ [ (name ++ " is refused", isLeft (refuseThumb (image symbols))) | (name, symbols) <- thumb ]
         ++ [ ("an ARM image is admitted", refuseThumb (image [arm]) == Right ()) ]
+        ++ [ (name, isLeft (admitThumb start (at 4) (declared halves)) == refused)
+           | (name, start, halves, refused) <-
+               [ ("a declared Thumb body is admitted", at 2, [0xfbb3, 0xf3fc, 0xbf07, 0x4770], False)
+               , ("Thumb code before the declared extent is refused", at 3, [0xfbb3, 0xf3fc, 0xbf07, 0x4770], True)
+               , ("a vldr in declared Thumb code is refused", at 2, [0xed90, 0x0a00, 0xbf07, 0x4770], True)
+               , ("a vld1 in declared Thumb code is refused", at 2, [0xf960, 0x078f, 0xbf07, 0x4770], True) ] ]
+        ++ [ ("an extent that does not end its section is refused", isLeft (admitThumb (at 2) (at 3) (declared [0x4770, 0x4770, 0x4770, 0x4770]))) ]
       failures = [name | (name, False) <- cases]
   mapM_ (putStrLn . ("FAIL " ++)) failures
   unless (null failures) exitFailure

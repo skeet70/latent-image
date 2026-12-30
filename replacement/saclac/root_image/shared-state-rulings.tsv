@@ -1,0 +1,37 @@
+from	to	kind	ruling	reason
+0x954dbc	0x954dc8	A B A+B	read in place	lens command words; Root reads and writes them at stock's addresses
+0x954dcc	0x954dcc	A+B	maintained	stock's start clears it (controller_lifecycle.rs)
+0x954dd0	0x954de0	A B A+B	read in place	lens command words; Root reads and writes them at stock's addresses
+0x1698a34	0x1699d74	A A+B B	maintained	profile geometry's block, placed at stock's address (layout.rs)
+0x1699d78	0x169b23b	A A+B B	maintained	the pipeline dump's block, placed at stock's address (dumps.rs)
+0x169b8f0	0x169b934	B	read in place	the geometry operation's block (layout.rs)
+0x169b950	0x169b950	A	maintained	measurement_runtime.rs
+0x169c1d4	0x169c314	A A+B B	maintained	the record-mode block, placed at stock's address (layout.rs)
+0x169d374	0x169d467	B	read in place	the staged message, header and payload, which the kernel's receive also fills (saclac/src/stock.rs)
+0x169d468	0x169d4b1	A	not needed	the machines' row bytes; their only live reader is the memory-dump service's 0xef8c08
+0x169d4b4	0x169d4fd	A	maintained	the machines' states (saclac/src/stock.rs); the memory-dump service reads them (0xef8c4c)
+0x16b5298	0x16b5298	A	maintained	the bound frame 0xefc9e8 returns (shot_platform.rs)
+0x16b5ab4	0x16b5ab4	A	not needed	its only reader 0xf22730 is a callback that Root replaces with its own gate
+0x16bfe60	0x16bfe60	A	maintained	the round's auxiliary word (round_auxiliary.rs)
+0x16c2214	0x16c2214	A	maintained	the rendezvous waiter
+0x16c2228	0x16c2228	A	not needed	its reader 0xf48e74 has retired callers only
+0x16c236c	0x16c236c	B	not needed	Task 44's own number, 0x2c; Root holds the constant
+0x16c2370	0x16c2370	A	maintained	Task 44's creation (controller_lifecycle.rs)
+0x16c73e0	0x16c73ec	B	read in place	the statistics task's motion (controller_services.rs)
+0x16c73f0	0x16c9163	B	read in place	calc's joint tables, one block of 0x1d74 bytes; the capture dump copies them (diagnostics.rs)
+0x16cb1fc	0x16cb1fc	A	maintained	the grid source
+0x16cb88c	0x16cb88c	B	read in place	the group hint
+0x16cba90	0x16cba90	A	maintained	the level and lens offsets of the live frame (scene_recognition/frame.rs)
+0x16cba94	0x16cba94	A+B	maintained	the restart flag
+0x16cbca4	0x16cbea5	B	read in place	calc's shifted grid, 256 halfwords from 0x16cbca6 (scene_recognition/detectors.rs)
+0x16d4280	0x16d4753	A	maintained	the acquisition grid placed before calc1's 0x3d00 (acquisition.rs)
+0x16d47a0	0x16d4817	A B	read in place	the sample history (diagnostics.rs); its retired writer 0xf73c20 has no caller in stock
+0x16d6cbc	0x16d738c	A A+B	maintained	the rate recorder's block, at stock's address (rate_samples.rs)
+0x16d870c	0x16d8760	B	read in place	the shared configuration words (configuration.rs)
+0x16f0ff0	0x16f102c	B	read in place	the imaging status words (capture_samples.rs, shot_measurement)
+0x16f1314	0x16f1373	B	read in place	the two 48-byte sample blocks (record_hardware_deep_samples.rs)
+0x16f1374	0x16f1454	A B A+B	read in place	the imaging snapshot (capture_samples.rs)
+0x16f224c	0x16f229b	A	maintained	the focus table placed before 0x3f45 (acquisition.rs)
+0x16f247c	0x16f253b	B	read in place	two 96-byte capture measurements (record_capture_grid_ff29b8.rs)
+0x16f4488	0x16f45af	A	maintained	the selection table placed before 0x3f2c (acquisition.rs)
+0x16f84f4	0x16f84f7	B	read in place	the capture completion's descriptor, passed on by address (record_task43_selection_resources.rs)

@@ -5,6 +5,7 @@ module Main where
 import qualified A32
 import qualified ArmElf as E
 import qualified BankAllowlist as A
+import qualified CallbackStacks as C
 import Control.Monad (forM, forM_, unless)
 import Data.Aeson (eitherDecodeStrict', encode, object, (.=))
 import qualified Data.Aeson.Key as K
@@ -56,9 +57,34 @@ inventory table elfPath root output = do
     ,"direct_retained_sites" .= [object ["address" .= S.directAddress site, "target" .= S.directTarget site]
                                 | site <- S.inventoryDirect sites]])))
 
+stackDepth :: Maybe S.StackTable -> FilePath -> String -> String -> IO ()
+stackDepth table elfPath root budgetText = do
+  budget <- maybe (H.failH ("invalid stack budget for " ++ root)) pure (readMaybe budgetText :: Maybe Word32)
+  elf <- H.readRegularWith (pure ()) False 0x2000000 elfPath >>= either H.failH pure . E.parseElf
+  let inside = inCode (filter E.sectionExecutable (E.elfSections elf))
+  path <- either (H.failH . show) pure (maybe (S.stackPath elf inside) (S.stackPathWithTable elf inside) table root)
+  forM_ (S.pathFrames path) $ \frame -> putStrLn (show (S.frameBytes frame) ++ " " ++ S.frameSymbol frame)
+  putStrLn (root ++ ": " ++ show (S.pathBytes path) ++ " of " ++ show budget ++ " owned stack bytes")
+  H.ensure (S.pathBytes path <= budget) "owned stack budget exceeded"
+
+callbacks :: FilePath -> FilePath -> IO ()
+callbacks declarationPath elfPath = do
+  declaration <- H.readRegularWith (pure ()) False 0x100000 declarationPath
+    >>= \bytes -> either H.failH pure (eitherDecodeStrict' bytes >>= parseEither C.parseCallbackStacks)
+  elf <- H.readRegularWith (pure ()) False 0x2000000 elfPath >>= either H.failH pure . E.parseElf
+  depths <- either H.failH pure (C.callbackDepths elf (inCode (filter E.sectionExecutable (E.elfSections elf))) declaration)
+  forM_ depths $ \depth -> putStrLn (C.callbackSymbol depth ++ " on " ++ C.callbackStack depth ++ ": "
+    ++ show (C.callbackOwned depth) ++ " of " ++ show (C.callbackAllowed depth) ++ " owned stack bytes")
+  let exceeded = [C.callbackSymbol depth ++ " on " ++ C.callbackStack depth | depth <- depths, not (C.fits depth)]
+  unless (null exceeded) (H.failH ("owned callbacks exceed the stacks that run them: " ++ unwords exceeded))
+
 main :: IO ()
 main = do
   getArgs >>= \case
+    ["--callback-stacks", declaration, elf] -> callbacks declaration elf
+    ["--stack-depth", elf, root, budget] -> stackDepth Nothing elf root budget
+    ["--stack-depth", "--stack-table", file, elf, root, budget] ->
+      readTable file >>= \table -> stackDepth (Just table) elf root budget
     ["--stack-inventory", elf, root, output] -> inventory Nothing elf root output
     ["--stack-inventory", "--stack-table", file, elf, root, output] ->
       readTable file >>= \table -> inventory (Just table) elf root output
@@ -70,7 +96,7 @@ main = do
         Just value | value >= 0 && value <= toInteger (maxBound :: Word32) -> pure (EntryName entryName, OwnedStackBudget (fromInteger value))
         _ -> H.failH ("invalid stack budget for " ++ entryName)
       check table allowlistPath elfPath bodyPath entries (last rest)
-    admit _ _ = H.failH "usage: check-fixed-image [--stack-table TABLE] ALLOWLIST ELF BODY ENTRY STACK_BYTES [ENTRY STACK_BYTES ...] OUTPUT_JSON | check-fixed-image --stack-inventory [--stack-table TABLE] ELF ROOT OUTPUT_JSON"
+    admit _ _ = H.failH "usage: check-fixed-image [--stack-table TABLE] ALLOWLIST ELF BODY ENTRY STACK_BYTES [ENTRY STACK_BYTES ...] OUTPUT_JSON | check-fixed-image --stack-inventory [--stack-table TABLE] ELF ROOT OUTPUT_JSON | check-fixed-image --stack-depth [--stack-table TABLE] ELF ROOT STACK_BYTES | check-fixed-image --callback-stacks DECLARATION ELF"
     pairs (name : budget : more) = (name, budget) : pairs more
     pairs _ = []
 

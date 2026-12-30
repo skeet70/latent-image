@@ -10,6 +10,9 @@ module Replacement.Witness.Decode
   , Kind (..)
   , FaultCode (..)
   , faultCode
+  , trappedAt
+  , SoftwareFault (..)
+  , softwareFault
   , waitFields
   , statusFields
   , Reading (..)
@@ -29,7 +32,7 @@ module Replacement.Witness.Decode
   , parseSamples
   ) where
 
-import Data.Bits (popCount, shiftL, shiftR, testBit, (.&.), (.|.))
+import Data.Bits (clearBit, popCount, shiftL, shiftR, testBit, (.&.), (.|.))
 import Data.Function (on)
 import Data.List (minimumBy, sort, sortOn)
 import qualified Data.List.NonEmpty as NE
@@ -51,7 +54,7 @@ data Run = Run {runLit :: !Bool, runStart :: !Double, runLength :: !Double, runO
 -- | A word and whether its parity bit matched.
 data Decoded = Decoded {decodedValue :: !Word32, decodedParity :: !Bool} deriving (Eq, Show)
 
-data Kind = Status | Fault | Nested | Waiting | Calibration deriving (Eq, Show)
+data Kind = Status | Fault | Nested | Waiting | HelperCheck | Calibration deriving (Eq, Show)
 
 -- | A frame's sync time, half-bit length in seconds, whole words, and whether it ended before a sync.
 data Frame = Frame {frameTime :: !Double, frameUnit :: !Double, frameWords :: ![Decoded], frameCut :: !Bool, frameKind :: !Kind}
@@ -210,25 +213,60 @@ frameAt litRun dark rest = do
        in Decoded value parity
 
 -- | A fault frame's code word (`page::code`): task id (0 for none), exception type, core, nested, and for an owned
--- panic its unit and line (0 and 0 otherwise).
+-- panic its unit and line (0 and 0 otherwise). A task id is at most 120, so bit 7 is the unit's sixth bit, except in a
+-- bounded wait, whose tag takes the whole byte.
 data FaultCode = FaultCode {codeTask :: !Word32, codeClass :: !Word32, codeCore :: !Word32, codeNested :: !Bool, codeUnit :: !Word32, codeLine :: !Word32}
   deriving (Eq, Show)
 
 faultCode :: Word32 -> FaultCode
-faultCode w =
-  FaultCode (w .&. 0xff) (w `shiftR` 8 .&. 7) (if testBit w 12 then 1 else 0) (testBit w 13) (w `shiftR` 14 .&. 0x1f) (w `shiftR` 19)
+faultCode w
+  | class' == boundedWait = code (w .&. 0xff) low
+  | otherwise = code (w .&. 0x7f) (low .|. (w .&. 0x80) `shiftR` 2)
+  where
+    class' = w `shiftR` 8 .&. 7
+    low = w `shiftR` 14 .&. 0x1f
+    code task unit = FaultCode task class' (if testBit w 12 then 1 else 0) (testBit w 13) unit (w `shiftR` 19)
+
+-- | A fault frame's second word for an exception class: the instruction that trapped, and whether it is Thumb. An svc
+-- saves the address after itself; the undefined entry takes 4 from the link register in either state.
+trappedAt :: Word32 -> Word32 -> (Word32, Bool)
+trappedAt exception word = (case exception of
+  1 | thumb -> pc + 2
+  2 -> pc - (if thumb then 2 else 4)
+  _ -> pc, thumb)
+  where
+    thumb = testBit word 0
+    pc = clearBit word 0
+
+-- | What domain B's exception record holds with class 5, the vector at 0x14 that ARMv7-R does not take: Root's core-1 tick stub, or Root's panic
+-- handler in a task, which records the address after the call that panicked (`replacement/saclac/root_image`).
+data SoftwareFault = Core1Thumb Word32 | RootPanic Word32 deriving (Eq, Show)
+
+softwareFault :: FaultCode -> Word32 -> Maybe SoftwareFault
+softwareFault code word
+  | codeClass code /= 5 || codeCore code /= 1 = Nothing
+  | testBit word 0 = Just (Core1Thumb (clearBit word 0))
+  | otherwise = Just (RootPanic word)
 
 -- | A fault frame's code word has bit 11 set (`page::code::MARKER`), bit 13 for a nested entry; a status word's
--- lamp code leaves bit 11 clear. The bounded wait's code word has the class no exception has.
+-- lamp code leaves bit 11 clear. The bounded wait's code word and the runtime-helper check's have classes no exception has.
 kindOf :: [Decoded] -> Kind
 kindOf [Decoded w _] | w == calibrationWord = Calibration
 kindOf (Decoded first _ : _)
-  | testBit first 11 = if codeClass (faultCode first) == boundedWait then Waiting else if testBit first 13 then Nested else Fault
+  | testBit first 11 = case codeClass (faultCode first) of
+      0 -> HelperCheck
+      class' | class' == boundedWait -> Waiting
+      _ | testBit first 13 -> Nested
+      _ -> Fault
 kindOf _ = Status
 
 -- | `page::code::BOUNDED_WAIT`.
 boundedWait :: Word32
 boundedWait = 6
+
+-- | A pc whose bit 0 marks Thumb state.
+statePc :: Word32 -> String
+statePc w = hex (clearBit w 0) ++ (if testBit w 0 then " Thumb" else "")
 
 -- | The words of a bounded wait's frame (`spin::frame`) that arrived, by name.
 waitFields :: [Word32] -> [(String, String)]
@@ -254,8 +292,10 @@ waitFields (first : rest) =
       other -> hex other
     lock = holderText . lockHolder
     (names, shows')
-      | codeCore code == 1 = (["core_1_w2", "core_1_exception", "core_1_pc", "scheduler_lock_b", "object_lock_b"], [entry, show, hex, lock, lock])
+      | codeCore code == 1 = (["core_1_w2", "record_class", "record_pc", "scheduler_lock_b", "object_lock_b"], [entry, show, recordPc, lock, lock])
       | otherwise = (["holder_site", "waiter_site", "scheduler_lock_b", "object_lock_b"], [lock, lock, lock, lock])
+    recordPc word = case trappedAt (fromMaybe 0 (listToMaybe (drop 1 rest))) word of
+      (at, thumb) -> hex at ++ (if thumb then " Thumb" else "")
     entry word = "class " ++ show (word `shiftR` 16) ++ " count " ++ show (word .&. 0xffff)
 
 -- | The words of a K-form status frame (`forms/k.rs`) that arrived, by name, up to the persistence guard's words
@@ -267,7 +307,7 @@ statusFields words' = concat (zipWith ($) readers words')
       [ \w -> [("status", hex w), ("guard_refused", if testBit w 21 then "yes" else "no")]
       , one "gate_states" hex
       , one "progress" hex
-      , one "interrupted_pc" hex
+      , one "interrupted_pc" statePc
       , \w -> [("running_a", task 0xff0c (w .&. 0xffff)), ("selected_a", task 0xff0c (w `shiftR` 16))]
       , \w -> [("last_list_change", listChange (w .&. 0x7fff)), ("last_switch", switch (w `shiftR` 16))]
       , one "task_59_link" hex
@@ -278,8 +318,14 @@ statusFields words' = concat (zipWith ($) readers words')
       , \w -> [("guard_refusals", show (w `shiftR` 24)), ("guard_core", show (w `shiftR` 23 .&. 1)), ("guard_caller", hex (4 * (w .&. 0x7fffff)))]
       , \w -> [("guard_entry", if w == 0 then "none" else show (w `shiftR` 24 - 1)), ("guard_field", hex (w .&. 0xffffff))]
       , \w -> let status = w `shiftR` 16 .&. 0xff
-               in [("backup_requests", show (w .&. 0xffff) ++ " of " ++ show (startRequests (startOf status))), ("start_status", hex status)]
+               in [("backup_requests", show (w .&. 0xffff) ++ " of " ++ show (startRequests (startOf status))), ("start_status", hex status), ("sector_reads", sectorReads (w `shiftR` 24))]
       ]
+    -- The owned sector read's byte (`xm1_trace_wire::display_progress::CARD_READS`). An image without it holds 0.
+    sectorReads byte
+      | not (testBit byte 7) = if byte == 0 then "not present, or not entered" else "unexpected bits " ++ hex byte
+      | byte == 0x80 = "none failed"
+      | otherwise = "failed: " ++ count 7 (byte `shiftR` 4 .&. 7) ++ " though the card was ready, " ++ count 15 (byte .&. 0xf) ++ " because it never became ready"
+    count most n = show n ++ (if n == most then " or more" else "")
     one name show' w = [(name, show' w)]
     bytes names w = [(name, hex (w `shiftR` (8 * index) .&. 0xff)) | (index, name) <- zip [0 ..] names]
     -- A record's low half against its table's; tables end within 64 KiB of their start.

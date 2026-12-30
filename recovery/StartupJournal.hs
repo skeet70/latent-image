@@ -15,6 +15,7 @@ import qualified Data.Map.Strict as M
 import Data.Word (Word16, Word32)
 import JournalTable (Page (..), PageRows (..), catalog, copies, pagePresent, pageWord, splitRows)
 import Numeric (showHex)
+import qualified Replacement.Witness.HelperCheck as C
 import qualified Replacement.Witness.LockHolder as H
 import Replacement.Witness.StartStatus (startOf, startRequests)
 import qualified Replacement.Trace.Decode as D
@@ -368,7 +369,10 @@ stateJson block = object (
   ++ ["dispatch" .= dispatchJson p | p <- inTable "dispatch"]
   ++ ["guard" .= guardJson (pageWord p 0) (pageWord p 4) | p <- inTable "guard"]
   ++ ["guard_requests" .= object (["backup" .= pageWord p 0] ++ ["backup_expected" .= startRequests (startOf (pageWord s 0)) | s <- inTable "start_status"]) | p <- inTable "guard_requests"]
-  ++ ["start_status" .= hex (pageWord p 0) | p <- inTable "start_status"])
+  ++ ["start_status" .= hex (pageWord p 0) | p <- inTable "start_status"]
+  ++ [field | p <- inTable "helper_check", let word = C.checkWord (pageWord p 0), field <-
+       [ "helper_check" .= object ["core0" .= checkHalf (C.checkCore0 word), "core1" .= checkHalf (C.checkCore1 word)]
+       , "thumb_probe" .= maybe ("not run" :: String) (\passed -> if passed then "passed" else "failed") (C.checkThumb word) ]])
   where
     at :: Int -> Word32
     at offset = if offset `div` 4 < length block then block !! (offset `div` 4) else 0
@@ -431,6 +435,12 @@ stateJson block = object (
            , "nested_ticks" .= object ["priorities" .= [priority | priority <- [0 .. 15 :: Int], testBit (pageWord p 0x94) priority], "deepest" .= (pageWord p 0x94 `shiftR` 16)] ]])
     -- The two global-lock sites hold a tag, the scheduler site a lock value.
     waitHolder i word = if i == (2 :: Word32) then H.holderText (H.lockHolder word) else hex word
+    -- One core's half of the runtime-helper check's word. Core 1's covers the loaders' helpers alone.
+    checkHalf core
+      | not (C.halfStarted core) = object ["outcome" .= ("not run" :: String)]
+      | not (C.halfEnded core) = object ["outcome" .= ("did not end" :: String), "stopped_in" .= C.helperName (C.halfHelper core)]
+      | C.halfFailures core == 0 = object ["outcome" .= ("passed" :: String)]
+      | otherwise = object ["outcome" .= ("failed" :: String), "first_failed" .= C.helperName (C.halfHelper core), "failed_helpers" .= C.halfFailures core]
     -- `guard_progress`: the last refused entry and field, then the refusals, saturating at 255, over the core and the
     -- return address of the last refused caller.
     guardJson entry word = object

@@ -4,20 +4,25 @@
 use std::collections::HashMap;
 
 use crate::bus::{Bus, LAMP, LAMP_DARK, LAMP_LIT, TICK_CELL, TIMER_COUNT, TIMER_RELOAD};
+use crate::fault::{TIMER_CONTROL_WORD, TIMER_RELOAD_WORD};
 use crate::form::Form;
 use crate::page::core0;
 
 /// Tick timer counts per second (`xm1_trace_wire::journal::CLOCK_HZ`).
 pub const COUNTS_PER_SECOND: f64 = 2_996_400.0;
+/// The control word the boot records write.
+const BOOT_CONTROL: u32 = 0x63;
 
 pub struct Machine {
     words: HashMap<u32, u32>,
-    /// Timer counts since the model started.
+    /// Tick timer counts since the model started. The boot records' timer (`boot_timer`) shows a sixteenth of them.
     pub counts: u64,
     /// Counts each read of the count register advances.
     pub read_step: u64,
     /// The count register holds still.
     pub timer_stopped: bool,
+    /// The boot records' timer counts down.
+    pub counts_down: bool,
     /// Lamp stores: (counts, lit).
     pub lamp: Vec<(u64, bool)>,
     /// The tick cell and the panic line at each test terminal.
@@ -41,6 +46,7 @@ impl Machine {
             counts: 0,
             read_step: 30,
             timer_stopped: false,
+            counts_down: false,
             lamp: Vec::new(),
             terminals: Vec::new(),
             outermost: true,
@@ -49,6 +55,12 @@ impl Machine {
             release: None,
             next_release: None,
         }
+    }
+
+    /// The timer as the boot records leave it.
+    pub fn boot_timer(&mut self) {
+        self.put(TIMER_RELOAD_WORD, u32::MAX);
+        self.put(TIMER_CONTROL_WORD, BOOT_CONTROL);
     }
 
     pub fn put(&mut self, address: u32, value: u32) {
@@ -106,6 +118,10 @@ impl Bus for Machine {
                 self.put(address, 0);
                 self.release = self.next_release.take();
             }
+            if self.get(TIMER_CONTROL_WORD) == BOOT_CONTROL {
+                let count = (self.counts / 16) as u32;
+                return if self.counts_down { count.wrapping_neg() } else { count };
+            }
             return (self.counts % TIMER_RELOAD as u64) as u32;
         }
         self.get(address)
@@ -128,6 +144,8 @@ impl Bus for Machine {
         self.put(address, value);
     }
 
+    fn anchor(&mut self, address: u32) -> u32 { address }
+    fn reply_function(&mut self) -> u32 { crate::bus::SERVICE_REPLY + crate::bus::REPLY_FUNCTION }
     fn claim(&mut self, address: u32, value: u32) -> bool {
         if self.get(address) == 0 {
             self.put(address, value);

@@ -208,6 +208,23 @@ genrule(
     for suffix in ["", "-controls", "-indexed", "-calibration", "-calibration-retained"]
 ]
 
+# The services and calls around the staged `resident-task60` body.
+xm1_rust_staticlib(
+    name = "staged-wait-fixture-rust",
+    src = "staged_wait_fixture.rs",
+    crate_name = "xm1_staged_wait_fixture",
+    testonly = True,
+)
+
+xm1_rust_elf(
+    name = "staged-wait-fixture",
+    rust_staticlib = ":staged-wait-fixture-rust",
+    entry = "xm1_staged_wait",
+    link_script = "staged_wait_fixture.ld",
+    extra_ldflags = ["-Wl,--gc-sections"],
+    testonly = True,
+)
+
 haskell_library(
     name = "image4-classes",
     srcs = ["Replacement/ExecutableLoading/Image4Classes.hs"],

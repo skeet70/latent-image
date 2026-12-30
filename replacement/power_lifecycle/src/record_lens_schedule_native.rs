@@ -59,7 +59,14 @@ entry!(xm1_power_record_helper_76ddb0, Focus, callback, first, second);
 entry!(xm1_power_record_helper_76de3c, Iris, callback, first, second);
 entry!(xm1_power_record_helper_76df7c, Finish, callback, first, second);
 entry!(xm1_power_record_helper_76ffec, ZoomParameters, callback, first, second, third);
+#[cfg(not(xm1_root_placed))]
 entry!(xm1_power_record_helper_76f394, Select, selection, value, enabled);
+#[cfg(xm1_root_placed)]
+#[no_mangle]
+pub extern "C" fn xm1_power_record_helper_76f394(selection: u32, value: u32, enabled: u32) -> u32 {
+    extern "C" { fn xm1_root_select_drive(selection: u32, value: u32, enabled: u32) -> u32; }
+    unsafe { xm1_root_select_drive(selection, value, enabled) }
+}
 entry!(xm1_power_record_helper_76f5dc, Configure, callback, enabled);
 entry!(xm1_power_record_helper_76ff38, Adjust, value);
 

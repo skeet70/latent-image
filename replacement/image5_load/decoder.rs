@@ -1,8 +1,11 @@
 #![cfg_attr(target_arch = "arm", no_std)]
+#![cfg_attr(not(target_arch = "arm"), allow(dead_code))]
 
 #[path = "../first_stage/engine.rs"]
 mod engine;
+#[cfg(target_arch = "arm")]
 mod decoder_native;
+#[cfg(target_arch = "arm")]
 pub use decoder_native::{task60_feed, task60_finish, task60_init, task60_quarantine, xm1_decoder_init, xm1_decoder_feed, xm1_decoder_progress, xm1_decoder_complete, xm1_decoder_finish};
 pub use engine::{Destination, Source};
 
@@ -27,7 +30,17 @@ pub enum DecoderFailure {
     AlreadyOwned,
     Kernel(NonZeroI32),
     Unproved,
+    /// The record's header does not describe the expected image, or the engine produced another size.
+    Malformed,
 }
+
+/// What the caller's segment table says of the image: its decoded size and the bytes its record may occupy.
+#[derive(Clone, Copy)]
+pub struct ImageExtent { pub decoded: u32, pub stored: u32 }
+
+/// The standalone image keeps stock's arithmetic.
+const BOUNDED: bool = cfg!(not(decoder_standalone));
+const HEADER_BYTES: u32 = 20;
 
 #[derive(Clone, Copy)]
 struct Budget<'a>(Option<&'a dyn Fn() -> Option<RemainingCounts>>);
@@ -270,6 +283,32 @@ impl<P: Port> Decoder<P> {
         Ok(Bytes((available.0 / page * page).wrapping_sub(20)))
     }
 
+    fn admit(&mut self, loaded: Bytes, image: ImageExtent) -> Result<(), DecoderFailure> {
+        let header = self.port.load(HEADER);
+        let decoded = self.port.word(header);
+        let length = self.length().0;
+        let page = self.port.word(Address(header.0.wrapping_add(12)));
+        if decoded == image.decoded && length > HEADER_BYTES && length <= image.stored && page > HEADER_BYTES && page <= loaded.0 { Ok(()) }
+        else { Err(DecoderFailure::Malformed) }
+    }
+
+    /// `ready`, or the last page end before it that one job reaches from `consumed`.
+    fn one_job(&mut self, ready: Bytes, consumed: Bytes) -> Result<Bytes, DecoderFailure> {
+        if !BOUNDED || self.port.load(STAGE) != Stage::Streaming || ready.0.saturating_sub(consumed.0) <= JobLength::MAX { return Ok(ready); }
+        let header = self.port.load(HEADER);
+        let page = self.port.word(Address(header.0.wrapping_add(12)));
+        let reach = consumed.0 + HEADER_BYTES + JobLength::MAX;
+        match reach.checked_rem(page) { Some(over) => Ok(Bytes(reach - over - HEADER_BYTES)), None => Err(DecoderFailure::Malformed) }
+    }
+
+    #[cfg_attr(not(decoder_standalone), inline(always))]
+    fn attach_next(&mut self, ready: Bytes, available: Bytes, total: Bytes) -> Result<(), DecoderFailure> {
+        if total.0 == available.0 && (!BOUNDED || ready.0 == total.0.wrapping_sub(HEADER_BYTES)) {
+            self.port.store(FINAL, Flag::SET);
+            self.attach(Callback::Final)
+        } else { self.attach(Callback::Progress) }
+    }
+
     fn submit_tail(&mut self, length: Bytes) -> Result<(), DecoderFailure> {
         let source = self.port.load(INPUT);
         let consumed = self.port.load(CONSUMED);
@@ -315,6 +354,7 @@ impl<P: Port> Decoder<P> {
         Ok(())
     }
 
+    #[cfg_attr(not(decoder_standalone), inline(always))]
     fn attach(&mut self, kind: Callback) -> Result<(), DecoderFailure> {
         let status = self.port.attach(kind);
         if self.port.load(STAGE) == Stage::Streaming {
@@ -335,30 +375,36 @@ impl<P: Port> Decoder<P> {
         let ready = self.ready_length(header, loaded)?;
         let consumed = self.port.load(CONSUMED);
         if ready.0 <= consumed.0 { return Ok(()); }
+        let ready = self.one_job(ready, consumed)?;
         self.port.store(ACTIVE, Flag::SET);
-        if total.0 == loaded.0 {
-            self.port.store(FINAL, Flag::SET);
-            self.attach(Callback::Final)?;
-        } else { self.attach(Callback::Progress)?; }
+        self.attach_next(ready, loaded, total)?;
         budget.check()?;
         self.submit_tail(Bytes(ready.0.wrapping_sub(consumed.0)))?;
         self.port.store(CONSUMED, ready);
         self.kick()
     }
 
+    #[cfg_attr(not(decoder_standalone), inline(always))]
     fn account(&mut self) -> Result<(), DecoderFailure> {
         self.ready()?;
         let strict = self.port.load(STAGE) == Stage::Streaming;
         let complete = !strict || engine::completed(&mut self.port) == Ok(true);
         let count = engine::take_output(&mut self.port);
+        let mut overrun = false;
         if complete {
             let produced = self.port.load(PRODUCED);
-            self.port.store(PRODUCED, Bytes(produced.0.wrapping_add(count)));
+            let produced = Bytes(produced.0.wrapping_add(count));
+            self.port.store(PRODUCED, produced);
+            if BOUNDED && strict {
+                let header = self.port.load(HEADER);
+                overrun = produced.0 > self.port.word(header);
+            }
         }
         let handle = self.port.load(IRQ);
         let status = self.port.detach(handle);
         if strict { status.check()?; }
         self.port.store(IRQ, Handle(0));
+        if overrun { return Err(DecoderFailure::Malformed); }
         if complete { Ok(()) } else { Err(DecoderFailure::Unproved) }
     }
 
@@ -377,11 +423,9 @@ impl<P: Port> Decoder<P> {
             let header = self.port.load(HEADER);
             let ready = self.ready_length(header, available)?;
             if consumed.0 < ready.0 {
+                let ready = self.one_job(ready, consumed)?;
                 let total = self.length();
-                if available.0 == total.0 {
-                    self.port.store(FINAL, Flag::SET);
-                    self.attach(Callback::Final)?;
-                } else { self.attach(Callback::Progress)?; }
+                self.attach_next(ready, available, total)?;
                 self.submit_tail(Bytes(ready.0.wrapping_sub(consumed.0)))?;
                 self.port.store(CONSUMED, ready);
                 self.kick()?;
@@ -414,6 +458,8 @@ impl<P: Port> Decoder<P> {
         self.port.marker(Marker::Wait);
         self.take(Resource::Stream, budget)?;
         if self.port.load(STAGE) != Stage::Complete { return Err(DecoderFailure::Unproved); }
+        let header = self.port.load(HEADER);
+        if self.port.load(PRODUCED).0 != self.port.word(header) { return Err(DecoderFailure::Malformed); }
         Ok(())
     }
 
@@ -453,3 +499,7 @@ impl<P: Port> Decoder<P> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "decoder_tests.rs"]
+mod tests;

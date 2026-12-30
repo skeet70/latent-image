@@ -107,9 +107,15 @@ pub fn classify_t32(word: u32) -> Option<Refusal> {
     None
 }
 
+/// The Thumb instructions translated for a core, and the first one's address. A core translates only what it is about to
+/// run and the rest of that block.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+pub struct Thumb { pub instructions: u64, pub first: Option<u64> }
+
 #[derive(Default)]
 struct Admission {
     substitution: bool,
+    thumb: Thumb,
     refusal: Option<(Refusal, u64, u32)>,
 }
 
@@ -125,6 +131,10 @@ unsafe fn admit(address: u64, word: u32, thumb: bool, data: *mut c_void) -> bool
     let admission = unsafe { &*data.cast::<RefCell<Admission>>() };
     let refusal = if thumb { classify_t32(word) } else { classify_a32(word) };
     let mut admission = admission.borrow_mut();
+    if thumb {
+        admission.thumb.instructions += 1;
+        admission.thumb.first.get_or_insert(address);
+    }
     match refusal {
         Some(refusal) if !(admission.substitution && !thumb && Substitution::admits(refusal)) => {
             admission.refusal = Some((refusal, address, word));
@@ -221,6 +231,9 @@ impl Guard {
         }
         Ok(())
     }
+
+    /// Each core's Thumb translations.
+    pub fn thumb(&self) -> Vec<Thumb> { self.cores.iter().map(|core| core.admission.borrow().thumb).collect() }
 
     pub fn scan(&mut self, board: &Board) -> Result<(), String> {
         for core in &mut self.cores {

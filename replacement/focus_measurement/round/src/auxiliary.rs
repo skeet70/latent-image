@@ -113,6 +113,8 @@ pub trait Ports: RecordPorts {
     /// The levels a restarted measurement starts from.
     fn default_levels(&mut self) -> [u16; 3];
     fn curve(&mut self, inputs: &CurveInputs) -> Curve;
+    /// Called with the averages, in hundredths of a level, each time they change.
+    fn share_averages(&mut self, averages: [u32; 3]);
     fn lens_resource(&mut self) -> ResourceIndex;
     fn resource_level(&mut self, resource: ResourceIndex) -> i16;
     /// Out-of-band readings a settled measurement takes before it follows again.
@@ -230,6 +232,7 @@ impl Auxiliary {
         if !ports.auxiliary_continues(record) {
             let levels = ports.default_levels();
             self.averages = levels.map(|level| u32::from(level) * 100);
+            ports.share_averages(self.averages);
             self.means = levels;
             self.following = true;
             self.readings = 0;
@@ -258,6 +261,7 @@ impl Auxiliary {
         let published = ports.auxiliary_publication(record);
         if ports.auxiliary_settings().restore_on_release && published.curve_word == RetainedWord(0) {
             self.averages = published.levels.map(|level| u32::from(level) * 100);
+            ports.share_averages(self.averages);
             ports.publish_auxiliary(record, AuxiliaryPublication { curve: published.levels, ..published });
         }
         ports.record_capture_levels(record, self.ring.newest());
@@ -326,6 +330,7 @@ impl Auxiliary {
                 let step = (mean.wrapping_mul(100) as i32).wrapping_sub(*average as i32).wrapping_mul(gain) / 100;
                 *average = average.wrapping_add(step as u32);
             }
+            ports.share_averages(self.averages);
         }
         self.means = means.map(|mean| mean as u16);
     }

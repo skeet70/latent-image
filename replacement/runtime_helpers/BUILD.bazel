@@ -1,0 +1,194 @@
+load("@rules_haskell//haskell:defs.bzl", "haskell_binary", "haskell_library", "haskell_test")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_staticlib")
+
+package(default_visibility = ["//visibility:public"])
+
+_SRCS = {
+    "image4-integer": [
+        "src/decimal.rs",
+        "src/divide.rs",
+        "src/memory.rs",
+        "src/seeded.rs",
+        "src/string.rs",
+        "src/string16.rs",
+    ],
+    "loader": ["src/seeded.rs"],
+}
+
+# Each run spans whole stock extents, unused words filled with `udf`.
+_RUNS = {
+    "image4-integer": ["strings", "strings16", "divide32", "divide64"],
+    "loader-a": ["memory", "divide"],
+    "loader-b": ["memory", "divide"],
+}
+
+[
+    xm1_rust_staticlib(
+        name = "%s%s-rust" % (crate, variant),
+        src = root,
+        crate_name = crate_name,
+        data = _SRCS[crate],
+        opt_level = "2",
+        rustc_flags = flags,
+    )
+    for crate, root, crate_name in [
+        ("image4-integer", "src/lib.rs", "xm1_runtime_helpers"),
+        ("loader", "src/loader.rs", "xm1_runtime_helpers_loader"),
+    ]
+    for variant, flags in [
+        ("", []),
+        ("-mutants", ["--cfg", "'feature=\"mutants\"'"]),
+    ]
+]
+
+[
+    xm1_rust_elf(
+        name = "%s%s" % (image, variant),
+        rust_staticlib = ":%s%s-rust" % (crate, variant),
+        entry = entry,
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
+        link_script = "%s.ld" % image,
+    )
+    for image, crate, entry in [
+        ("image4-integer", "image4-integer", "xm1_rt_fill_u32"),
+        ("loader-a", "loader", "xm1_rt_loader_copy"),
+        ("loader-b", "loader", "xm1_rt_loader_copy"),
+    ]
+    for variant in ["", "-mutants"]
+]
+
+[
+    genrule(
+        name = "%s%s-runs" % (image, variant),
+        srcs = [":%s%s.elf" % (image, variant)],
+        outs = ["%s%s-%s.bin" % (image, variant, run) for run in runs],
+        cmd = " && ".join([
+            "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j .%s $(location :%s%s.elf) $(location %s%s-%s.bin)" % (run, image, variant, image, variant, run)
+            for run in runs
+        ]),
+        tools = ["@lab_llvm//:bin/llvm-objcopy"],
+    )
+    for image, runs in _RUNS.items()
+    for variant in ["", "-mutants"]
+]
+
+filegroup(
+    name = "shim-catalog-data",
+    srcs = glob(["*.json", "*.ld"]) + ["BUILD.bazel"],
+    visibility = ["//replacement/shim_check:__pkg__"],
+)
+
+_GHCOPTS = ["-XGHC2021", "-Wall", "-Werror", "-O2"]
+
+haskell_library(
+    name = "runtime-helpers-contract",
+    srcs = ["Replacement/RuntimeHelpers/Contract.hs"],
+    src_strip_prefix = ".",
+    ghcopts = _GHCOPTS,
+    deps = [
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+    ],
+)
+
+haskell_test(
+    name = "runtime-helpers-contract-tests",
+    srcs = ["ContractTests.hs"],
+    args = [
+        "$(rootpath contract.json)",
+        "$(rootpath loader-a.json)",
+        "$(rootpath loader-b.json)",
+    ],
+    data = [
+        "contract.json",
+        "loader-a.json",
+        "loader-b.json",
+    ],
+    ghcopts = _GHCOPTS,
+    deps = [
+        ":runtime-helpers-contract",
+        "//host:base",
+        "//host:bytestring",
+    ],
+)
+
+haskell_library(
+    name = "copy-routine",
+    srcs = [
+        "Replacement/RuntimeHelpers/CopyRoutine.hs",
+        "Replacement/RuntimeHelpers/LongDivide.hs",
+    ],
+    src_strip_prefix = ".",
+    ghcopts = _GHCOPTS,
+    deps = [
+        "//emulation:case-sha256",
+        "//host:base",
+        "//host:bytestring",
+    ],
+)
+
+haskell_test(
+    name = "copy-routine-tests",
+    srcs = ["CopyRoutineTests.hs"],
+    args = [
+        "$(rootpath :image4-integer-strings.bin)",
+        "$(rootpath :image4-integer-divide64.bin)",
+    ],
+    data = [
+        ":image4-integer-divide64.bin",
+        ":image4-integer-strings.bin",
+    ],
+    ghcopts = _GHCOPTS,
+    deps = [
+        ":copy-routine",
+        ":runtime-helpers-contract",
+        "//host:base",
+        "//host:bytestring",
+    ],
+)
+
+haskell_library(
+    name = "runtime-helpers-cases",
+    srcs = [
+        "oracle/Replacement/RuntimeHelpers/Cases.hs",
+        "oracle/Replacement/RuntimeHelpers/Cost.hs",
+    ],
+    src_strip_prefix = "oracle",
+    ghcopts = _GHCOPTS,
+    deps = ["//host:base", "//host:bytestring"],
+)
+
+haskell_binary(
+    name = "runtime-helpers-oracle",
+    srcs = ["oracle/Main.hs"],
+    main_file = "oracle/Main.hs",
+    data = [
+        "contract.json",
+        "loader-a.json",
+        "loader-b.json",
+        "//emulation:native-runner",
+    ] + [
+        ":%s%s" % (image, suffix)
+        for image in _RUNS
+        for suffix in [".symbols", "-runs", "-mutants-runs"]
+    ],
+    ghcopts = _GHCOPTS,
+    deps = [
+        ":copy-routine",
+        ":runtime-helpers-cases",
+        ":runtime-helpers-contract",
+        "//emulation:cached-native-batch",
+        "//emulation:case-sha256",
+        "//emulation:native-observation",
+        "//emulation:owned-case",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host:directory",
+        "//host:filepath",
+        "//host:host-support",
+    ],
+)

@@ -9,6 +9,7 @@ enum Case {
     RegionFontHit, RegionInvalid, LastOverlay, OverlayInvalid, Sections, SectionTwoRefused, SectionThreeRefused,
     MissingSection,
     FixedRefused, AdjustmentSkipped, AdjustmentSelected, AdjustmentHeld, ReleaseSleepRefused, ReceiptOverflow,
+    Contended,
 }
 
 impl Case {
@@ -91,6 +92,7 @@ pub extern "C" fn xm1_resident_wait_control(role: u32, output: *mut [u32; 24]) -
             18 => Case::SectionThreeRefused, 19 => Case::MissingSection,
             20 => Case::FixedRefused, 21 => Case::AdjustmentSkipped, 22 => Case::AdjustmentSelected,
             23 => Case::AdjustmentHeld, 24 => Case::ReleaseSleepRefused, 25 => Case::ReceiptOverflow,
+            26 => Case::Contended,
             _ => return -30,
         };
         RESULT = output.cast::<u32>();
@@ -100,6 +102,12 @@ pub extern "C" fn xm1_resident_wait_control(role: u32, output: *mut [u32; 24]) -
             if CASE == Case::ReceiptOverflow {
                 for _ in 0..3 { selected_request(CommandKind::RegisterCompletion, CallbackArgument(0)); }
             }
+            return 0;
+        }
+        if CASE == Case::Contended {
+            observe(1, native::xm1_loading_legacy_request(7, callback as *const () as u32, 0x13579) as u32);
+            observe(2, native::xm1_loading_receive_once() as u32);
+            observe(3, native::xm1_loading_legacy_request(1, 0, 0) as u32);
             return 0;
         }
         if CASE != Case::OtherMode {
@@ -166,6 +174,11 @@ extern "C" fn xm1_loading_send_message(queue: u32, message: *const Message) -> i
             header: (*message).header, id: (*message).data.read_unaligned(), kind: (*message).data.wrapping_add(1).read_unaligned(),
         });
         SENT += 1;
+        // The caller holds the sender for the length of its post.
+        if CASE == Case::Contended && SENT == 2 {
+            observe(4, native::xm1_loading_legacy_request(7, callback as *const () as u32, 0x2468) as u32);
+            observe(5, native::xm1_loading_legacy_cancel(8) as u32);
+        }
     }
     0
 }
@@ -196,11 +209,15 @@ extern "C" fn xm1_loading_wait_reserved(semaphore: u32, timeout: u32) -> i32 {
                 _ => {}
             }
         }
-        if CASE == Case::Interleaved {
+        if CASE == Case::Interleaved && WAITS == 2 {
+            // A second task waits for the same command; its own wait below completes it.
             observe(4, native::xm1_loading_legacy_cancel(7) as u32);
+            observe(20, (0x94445c as *const u32).read_volatile());
             observe(5, native::xm1_loading_legacy_request(1, 0, 0) as u32);
+        } else {
+            observe(6, native::xm1_loading_receive_once() as u32);
+            if CASE == Case::Interleaved { return -50; }
         }
-        observe(6, native::xm1_loading_receive_once() as u32);
         if matches!(CASE, Case::RefusedProducer | Case::RefusedSignal) {
             let mut receipt = MaybeUninit::<CompletionWords>::uninit();
             let status = native::xm1_loading_observe_completion(7, receipt.as_mut_ptr());
@@ -223,6 +240,13 @@ extern "C" fn xm1_loading_wait_reserved(semaphore: u32, timeout: u32) -> i32 {
 #[no_mangle]
 extern "C" fn xm1_loading_signal_reserved(_: u32) -> i32 {
     if unsafe { CASE } == Case::RefusedSignal { -17 } else { 0 }
+}
+
+#[no_mangle]
+extern "C" fn xm1_loading_delay(_: u32) -> i32 {
+    let delays = observed(14) + 1;
+    observe(14, delays);
+    if delays < 3 { 0 } else { -18 }
 }
 
 #[no_mangle]

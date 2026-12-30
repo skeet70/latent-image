@@ -59,6 +59,9 @@ module Emulation.ModalObservation
   , SettingsReload
   , stockSettingsReloads
   , settingsReloadJson
+  , settingsCopyStoresJson
+  , parseSettingsReloads
+  , withSettingsCopy
   , reloadSiteRanges
   , liveSettingsBlock
   , settingsWritesFrom
@@ -97,7 +100,7 @@ module Emulation.ModalObservation
 
 import Control.Monad (foldM, forM, forM_, unless, when)
 import qualified ArmElf as ELF
-import Data.Aeson (Value (..), object, (.=))
+import Data.Aeson (Value (..), object, toJSON, (.=))
 import qualified Data.Aeson.Key as K
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString as B
@@ -115,6 +118,7 @@ import qualified FujiAF.RamPush as Ram
 import Emulation.LoaderCode (loaderSpans)
 import qualified Emulation.ContextCatalogue as Catalogue
 import qualified RamPushLayout as Layout
+import Replacement.RuntimeHelpers.CopyRoutine (CopyAccess (..), CopyRoutine (..), stockCopy)
 import Numeric (readHex)
 
 
@@ -1143,6 +1147,7 @@ data ModalLifetimeSource = ModalLifetimeSource
   , lifetimeSettingsWriters :: [WatchRange]
   -- | Reloads whose copy stores the guard admits between a core's call and return fetches.
   , lifetimeSettingsReloads :: [SettingsReload]
+  , lifetimeSettingsCopyStores :: [CopyAccess]
   , lifetimeTask33StackGuard :: Maybe Task33StackGuard
   , lifetimeLoaderDigests :: Maybe (Sha256, Sha256)
   , lifetimeCatalogueBinding :: CatalogueBinding
@@ -1156,6 +1161,10 @@ withTask33StackGuard :: Word32 -> B.ByteString -> ModalLifetimeSource -> Either 
 withTask33StackGuard base baseline source = do
   unless (B.length baseline == 64) (Left "task33 stack guard requires exactly 64 baseline bytes")
   pure source { lifetimeTask33StackGuard = Just (Task33StackGuard base baseline) }
+
+-- | Binds the byte copy the running image holds. A bound source starts with stock's.
+withSettingsCopy :: CopyRoutine -> ModalLifetimeSource -> ModalLifetimeSource
+withSettingsCopy routine source = source { lifetimeSettingsCopyStores = copyStores routine }
 
 task33StackGuardRange :: Task33StackGuard -> WatchRange
 task33StackGuardRange stackGuard =
@@ -1257,22 +1266,21 @@ ownedSettingsWriters elfBytes = do
     _ -> Left ("modal lifetime requires the owned image's complete ELF function: " ++ name)
 
 -- | A settings-image reload: the call instruction, the instruction the call returns
--- to, the copy routine's store instruction, and the live-settings bytes it may change.
--- Between the call and return fetches, the copy stores on the calling core write
--- consecutive halfwords from the target's start.
+-- to, and the live-settings bytes it may change. Between the call and return fetches,
+-- the byte copy's stores on the calling core write consecutive bytes from the target's
+-- start.
 data SettingsReload = SettingsReload
   { reloadCall :: WatchAddress
   , reloadReturn :: WatchAddress
-  , reloadCopyStore :: WatchAddress
   , reloadTarget :: WatchRange
   } deriving (Eq, Show)
 
 -- | The stock settings-image reload of property write `0x6309c4`: `bl 0x61d9ec` at
 -- `0x6309ec` (`0xebffb3fe` in id4) returns to `0x6309f0` (`0xe1a00005`), and in between
--- the copy routine's `strh r5,[r12],#2` at `0x722134` stores 140 halfwords covering
--- `[0x96cc74, 0x96cd8c)` on the calling core (menu-observe-5, cardless no-install route).
+-- the byte copy covers `[0x96cc74, 0x96cd8c)` on the calling core (menu-observe-5,
+-- cardless no-install route).
 stockSettingsReload :: SettingsReload
-stockSettingsReload = SettingsReload (watchAddress 0x006309ec) (watchAddress 0x006309f0) (watchAddress 0x00722134)
+stockSettingsReload = SettingsReload (watchAddress 0x006309ec) (watchAddress 0x006309f0)
   (either error id (watchRange (watchAddress 0x0096cc74) (watchAddress 0x0096cd8c)))
 
 stockSettingsReloads :: [SettingsReload]
@@ -1280,16 +1288,15 @@ stockSettingsReloads = [stockSettingsReload, stockSettingsRestore, stockSettings
 
 -- | The stock BACK settings restore of `0x637ed0`: `bl 0x61c90c` at `0x637ee4`
 -- (`0xebff9288` in id4) returns to `0x637ee8` (`0xe1a00004`). With r0=1, `0x61c90c`
--- reaches `0x61daa8`, whose `strh r5,[r12],#2` at `0x722134` copies the 450-byte
--- backup at `0x96ce26` over the whole live block, 225 halfwords from `0x96cc64` to
--- `0x96ce24` on the calling core (menu-observe-6, BACK from the setting-246 picker).
+-- reaches `0x61daa8`, which copies the 450-byte backup at `0x96ce26` over the whole
+-- live block on the calling core (menu-observe-6, BACK from the setting-246 picker).
 stockSettingsRestore :: SettingsReload
-stockSettingsRestore = SettingsReload (watchAddress 0x00637ee4) (watchAddress 0x00637ee8) (watchAddress 0x00722134) liveSettingsBlock
+stockSettingsRestore = SettingsReload (watchAddress 0x00637ee4) (watchAddress 0x00637ee8) liveSettingsBlock
 
 -- | The setter's header reload at `0x62fef0` calls `0x61da3c` and returns to
--- `0x62fef4`. Its eight ordered halfword stores cover `[0x96cc64, 0x96cc74)`.
+-- `0x62fef4`. It covers `[0x96cc64, 0x96cc74)`.
 stockSettingsHeaderReload :: SettingsReload
-stockSettingsHeaderReload = SettingsReload (watchAddress 0x0062fef0) (watchAddress 0x0062fef4) (watchAddress 0x00722134)
+stockSettingsHeaderReload = SettingsReload (watchAddress 0x0062fef0) (watchAddress 0x0062fef4)
   (either error id (watchRange (watchAddress 0x0096cc64) (watchAddress 0x0096cc74)))
 
 -- | The call and return instruction words, in that order.
@@ -1303,21 +1310,49 @@ lifetimeFetchClasses binding = lifetimeRetired binding ++ concatMap reloadSiteRa
 settingsReloadJson :: SettingsReload -> Value
 settingsReloadJson reload = object
   [ "call" .= watchAddressValue (reloadCall reload), "return" .= watchAddressValue (reloadReturn reload)
-  , "copy_store" .= watchAddressValue (reloadCopyStore reload), "target" .= extentJson (reloadTarget reload) ]
+  , "target" .= extentJson (reloadTarget reload) ]
+
+settingsCopyStoresJson :: [CopyAccess] -> Value
+settingsCopyStoresJson stores = toJSON [object ["pc" .= accessPc store, "width" .= accessWidth store] | store <- stores]
+
+-- | The byte copy's stores and the reloads of a lifetime request or an execution watch. Documents recorded before
+-- `settings_copy_stores` name one halfword store in each reload.
+parseSettingsReloads :: Value -> Either String ([CopyAccess], [SettingsReload])
+parseSettingsReloads value = do
+  entries <- modalField "settings_reloads" value >>= modalList (either error id (modalLimit 4))
+  case optionalField "settings_copy_stores" value of
+    Just declared -> do
+      stores <- modalList (either error id (modalLimit 16)) declared >>= mapM parseStore
+      unless (length (nub (map accessPc stores)) == length stores) (Left "modal settings copy stores repeat a PC")
+      reloads <- forM entries (\entry -> modalKeys ["call", "return", "target"] entry >> parseSettingsReload entry)
+      pure (stores, reloads)
+    Nothing -> do
+      parsed <- forM entries $ \entry -> do
+        modalKeys ["call", "return", "copy_store", "target"] entry
+        store <- modalField "copy_store" entry >>= modalWord32 >>= storeAt 2
+        (,) store <$> parseSettingsReload entry
+      pure (nub (map fst parsed), map snd parsed)
+ where
+  parseStore entry = do
+    modalKeys ["pc", "width"] entry
+    width <- modalField "width" entry >>= modalWord
+    unless (width `elem` [1, 2, 4]) (Left "modal settings copy store width is not 1, 2 or 4")
+    modalField "pc" entry >>= modalWord32 >>= storeAt (fromIntegral width)
+  storeAt width pc = do
+    unless (pc `mod` 4 == 0 && pc < 0x20000000) (Left "modal settings copy store is not an aligned canonical PC")
+    pure (CopyAccess pc width)
 
 parseSettingsReload :: Value -> Either String SettingsReload
 parseSettingsReload entry = do
-  modalKeys ["call", "return", "copy_store", "target"] entry
   call <- modalField "call" entry >>= modalWord32
   resume <- modalField "return" entry >>= modalWord32
-  store <- modalField "copy_store" entry >>= modalWord32
   target <- modalField "target" entry >>= parseModalExtent
   let (low, high) = watchRangeBounds target
       (blockLow, blockHigh) = watchRangeBounds liveSettingsBlock
-  unless (all (\pc -> pc `mod` 4 == 0 && pc < 0x20000000) [call, resume, store] && call /= resume
+  unless (all (\pc -> pc `mod` 4 == 0 && pc < 0x20000000) [call, resume] && call /= resume
     && blockLow <= low && low < high && high <= blockHigh)
     (Left "modal settings reload requires aligned canonical sites and a nonempty target inside the live-settings block")
-  pure (SettingsReload (watchAddress call) (watchAddress resume) (watchAddress store) target)
+  pure (SettingsReload (watchAddress call) (watchAddress resume) target)
 
 -- | Up to 64 sorted, word-aligned, nonempty, pairwise disjoint canonical extents.
 checkRetiredExtents :: [WatchRange] -> Either String ()
@@ -1367,6 +1402,7 @@ lifetimeContractFields source =
   , "retired" .= map extentJson (lifetimeRetired source)
   , "settings_writers" .= map extentJson (lifetimeSettingsWriters source)
   , "settings_reloads" .= map settingsReloadJson (lifetimeSettingsReloads source)
+  , "settings_copy_stores" .= settingsCopyStoresJson (lifetimeSettingsCopyStores source)
   ]
   ++ ["task33_stack_guard" .= task33StackGuardJson guard | Just guard <- [lifetimeTask33StackGuard source]]
  where
@@ -1508,7 +1544,7 @@ bindModalRuntimeSource writers manifest elfBytes = do
     else Right []
   pure (ModalRuntimeSource (ModalLifetimeSource variant Catalogue.StockContextCatalogue
     runtimeExtent residentExtent readonly install rollback bindings [] (Just (sha256 elfBytes)) (Just runtimeDigest)
-    (Just manifestHash) retired writers stockSettingsReloads
+    (Just manifestHash) retired writers stockSettingsReloads (copyStores stockCopy)
     Nothing Nothing RuntimeContextUnbound propertyPlan))
 
 littleWord :: Word32 -> B.ByteString
@@ -1942,15 +1978,16 @@ liveSettingsBlock :: WatchRange
 liveSettingsBlock = either error id (watchRange (watchAddress 0x0096cc64) (watchAddress 0x0096ce26))
 
 lifetimeSettingsWrites :: ModalLifetimeSource -> [WatchRecord] -> Either String [SettingsWrite]
-lifetimeSettingsWrites binding = settingsWritesFrom (lifetimeSettingsWriters binding) (lifetimeSettingsReloads binding)
+lifetimeSettingsWrites binding =
+  settingsWritesFrom (lifetimeSettingsWriters binding) (lifetimeSettingsCopyStores binding) (lifetimeSettingsReloads binding)
 
 -- | The value-changing live-settings stores in row order. Each lies wholly in the
--- block and comes from one of `writers`, or from a reload's copy store at
--- the core's halfword cursor while that reload's call fetch is the core's latest
--- reload-site fetch. A call fetch sets the cursor to the target's start; a copy store
--- into the target anywhere else, or of another width, closes the bracket.
-settingsWritesFrom :: [WatchRange] -> [SettingsReload] -> [WatchRecord] -> Either String [SettingsWrite]
-settingsWritesFrom writers reloads rows = reverse . snd <$> foldM step ([], []) rows
+-- block and comes from one of `writers`, or from one of `stores` at the core's cursor
+-- while a reload's call fetch is the core's latest reload-site fetch. A call fetch sets
+-- the cursor to the target's start; a copy store into the target anywhere else, or of
+-- another width than its own, closes the bracket.
+settingsWritesFrom :: [WatchRange] -> [CopyAccess] -> [SettingsReload] -> [WatchRecord] -> Either String [SettingsWrite]
+settingsWritesFrom writers stores reloads rows = reverse . snd <$> foldM step ([], []) rows
  where
   closed core = filter ((/= core) . fst)
   step (open, writes) row = case row of
@@ -1963,9 +2000,9 @@ settingsWritesFrom writers reloads rows = reverse . snd <$> foldM step ([], []) 
           size = toInteger (watchBytesValue bytes)
           inside range = let (low, high) = watchRangeBounds range in toInteger low <= start && start + size <= toInteger high
           (open', reloadStore) = case lookup core open of
-            Just (reload, cursor) | pc == reloadCopyStore reload && overlapsWatchRange (reloadTarget reload) physical bytes ->
-              if start == cursor && size == 2 && inside (reloadTarget reload)
-                then ((core, (reload, cursor + 2)) : closed core open, True)
+            Just (reload, cursor) | Just store <- find ((== pc) . watchAddress . accessPc) stores, overlapsWatchRange (reloadTarget reload) physical bytes ->
+              if start == cursor && size == toInteger (accessWidth store) && inside (reloadTarget reload)
+                then ((core, (reload, cursor + size)) : closed core open, True)
                 else (closed core open, False)
             _ -> (open, False)
       case row of
@@ -2018,13 +2055,15 @@ parseSettingsWrites value = do
     unless (size >= 1 && fromIntegral size == B.length before) (Left "settings write size differs from its before bytes")
     pure (SettingsWrite writer (instructionCount instructions) (watchAddress pc) (watchAddress address) before written))
 
--- | Stock and owned roles must make the same ordered settings stores: address,
--- width and value. The writer identity that admitted each store is the role's own
--- image's.
+-- | Stock and owned roles must make the same ordered changes to settings bytes. The
+-- writer identity that admitted each store is the role's own image's.
 compareSettingsWrites :: [SettingsWrite] -> [SettingsWrite] -> Either String ()
 compareSettingsWrites stock owned =
-  let key write = (settingsAddress write, B.length (settingsBefore write), settingsValue write)
-  in unless (map key stock == map key owned)
+  let changed write =
+        [ (watchAddressValue (settingsAddress write) + fromIntegral index, before, after)
+        | (index, before) <- zip [0 :: Int ..] (B.unpack (settingsBefore write))
+        , let after = fromIntegral (settingsValue write `div` (256 ^ index)), after /= before ]
+  in unless (concatMap changed stock == concatMap changed owned)
        (Left ("settings write sequences differ: stock " ++ show (length stock) ++ ", owned " ++ show (length owned)))
 
 optionalField :: K.Key -> Value -> Maybe Value
@@ -2051,6 +2090,7 @@ parseLifetimeBinding format parseCatalogue scoped contextValue value = do
   let guardValue = optionalField "task33_stack_guard" value
       propertyValue = optionalField "property_delta_words" value
   modalKeys (["bank_variant", "runtime", "resident", "readonly", "install", "rollback", "publications", "retired", "settings_writers", "settings_reloads"]
+    ++ ["settings_copy_stores" | isJust (optionalField "settings_copy_stores" value)]
     ++ ["context_catalogue" | format == CurrentBeginRequest]
     ++ ["task33_stack_guard" | isJust guardValue]
     ++ ["property_delta_words" | format == CurrentBeginRequest && isJust propertyValue]) value
@@ -2127,15 +2167,15 @@ parseLifetimeBinding format parseCatalogue scoped contextValue value = do
   unless (all (\(low, high) -> low `mod` 4 == 0 && high `mod` 4 == 0) writerBounds
     && and (zipWith (\(_, high) (low, _) -> high <= low) writerBounds (drop 1 writerBounds)))
     (Left "modal settings writers must be sorted aligned disjoint extents")
-  settingsReloads <- modalField "settings_reloads" value >>= modalList (either error id (modalLimit 4)) >>= mapM parseSettingsReload
+  (settingsStores, settingsReloads) <- parseSettingsReloads value
   let reloadSites = concatMap reloadSiteRanges settingsReloads
       inWriter pc = any (\(low, high) -> low <= fromIntegral pc && fromIntegral pc < high) writerBounds
   unless (length (nub reloadSites) == length reloadSites && not (any (rangesOverlap runtime) reloadSites)
-    && not (any (inWriter . watchAddressValue . reloadCopyStore) settingsReloads))
+    && not (any (inWriter . accessPc) settingsStores))
     (Left "modal settings reload sites repeat or enter the runtime, or a copy store lies in a settings writer")
   pure (ModalLifetimeSource variant (Catalogue.contextCatalogueKind catalogue)
     runtime resident allImages install rollback publications context Nothing Nothing Nothing
-    retired settingsWriters settingsReloads stackGuard Nothing (SourceContextBound catalogue) propertyCounts)
+    retired settingsWriters settingsReloads settingsStores stackGuard Nothing (SourceContextBound catalogue) propertyCounts)
 
 modalLifetimeWatchRanges :: ModalRequest -> Either String [WatchRange]
 modalLifetimeWatchRanges (ModalRequest _ scoped _ source _) = do

@@ -1,7 +1,6 @@
 -- | The guards' counters, last-refusal words and refusal records, as the USB windows of a guarded image show them.
 module Replacement.RootTask.GuardWindows
-  ( Window (..)
-  , guardWindows
+  ( guardWindows
   , GuardReading (..)
   , Refused (..)
   , LastRefusal (..)
@@ -13,9 +12,8 @@ module Replacement.RootTask.GuardWindows
 import Data.Bits (shiftL, shiftR, testBit, (.&.), (.|.))
 import qualified Data.ByteString as B
 import Data.Word (Word32)
-import Replacement.RootTask.NandGuards (backupGuard, entryWord, guardIndex, lastWord, nandGuards)
-
-data Window = Window {windowAddress :: Word32, windowBytes :: Int, windowPurpose :: String} deriving (Eq, Show)
+import Replacement.RootTask.GuardTable (backupGuard, entryWord, guardIndex, lastWord, nandGuards)
+import Replacement.RootTask.ReadRam (Window (..))
 
 -- | Core 0's counters, core 1's, the last refusal, and each core's refusal records. A record area ends at its last whole
 -- record within a 248-byte read.
