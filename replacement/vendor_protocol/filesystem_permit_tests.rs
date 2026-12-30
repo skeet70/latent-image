@@ -1,4 +1,5 @@
 use super::*;
+use crate::filesystem_format::SectorCount;
 use crate::filesystem_card_fixture::CardKind;
 use crate::filesystem_tables::tests::{card, free_clusters, Medium, KINDS};
 
@@ -49,7 +50,7 @@ fn a_permit_lets_its_own_bytes_through_and_no_other() {
 }
 
 #[test]
-fn nothing_is_written_after_a_stop_with_another_card_or_below_the_files() {
+fn nothing_is_written_after_a_stop_with_another_card_or_outside_the_volume() {
     let (mut card, layout) = card(CardKind::Fat32);
     let cluster = Cluster(free_clusters(&card, &layout)[0]);
     let data = cluster_sector(&layout, cluster).unwrap();
@@ -58,6 +59,8 @@ fn nothing_is_written_after_a_stop_with_another_card_or_below_the_files() {
     assert!(write(&mut io, &layout, Permit::Cluster(cluster), data));
     let low = Layout { data_start: Sector(100), ..layout };
     assert!(!write(&mut io, &low, Permit::Cluster(Cluster(2)), Sector(100)));
+    let short = Layout { volume_sectors: SectorCount(data.0 - layout.partition.0), ..layout };
+    assert!(!write(&mut io, &short, Permit::Cluster(cluster), data));
     io.insertions = 2;
     assert!(!write(&mut io, &layout, Permit::Cluster(cluster), data));
     io.insertions = 1;
