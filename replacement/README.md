@@ -1389,6 +1389,78 @@ Scope: FujiMod on emulator-only FFBOOT cb6fe9f620c6fbe15278f5c7b1e42a279bfc5f884
 
 <!-- /evidence-record E-XM1-NATIVE-SD-JOURNAL-READ-PROBE-150 -->
 
+<!-- evidence-record E-LATER-PLAIN-STARTUP-DEADLINE-150 -->
+
+E-LATER-PLAIN-STARTUP-DEADLINE-150: The linked Root startup gate keeps the Task59 publication deadline independent of the Task60 load deadline. The normal reset preserves the first plain hook before the final cycle and admits the Task1 replay with fresh loading, an accepted final notice and cycle 120979456. All 3 controls refuse replay: expiry while queue59 is quiet, expiry on return with a real queued message, and a reported final-notice failure despite the later worker receipt. The exact opt-in image and unchanged Root DAT d5fdde202fedf05309771750123ffc9f3418a788f9d0787b10ff77368899c4f9 both complete the first-start key route and render the same shooting menu at the 393000000-instruction sample. The later exact link b4d329e2f32155a7c8adb17c35e2a6963221ef0f882b6f58c51b63230b4eb780 uses the owned semaphore API for Task60's initial credits, changing the wait return address from the stock wrapper to the owned bank. It submits the same nine wait words with the same infinite timeout, and every wait returns zero before queue receive. All seven reset cases and the shooting-menu comparison pass; the default bank remains byte-identical.
+
+Scope: On the initial X-M1 1.50 DAT 7006e8b0832fa6400be6a10ae13650fd8dd2c4288da4788c1f2f3f2892a3799d, the opt-in link shares equal immutable menu row arrays and has 7496 bytes free; the default bank matches 5a12b94df7af2403ae771fa1147aa2059f53a7d9471e607ccda072a7d423d636. Its direct owned stack walk charges 464 bytes to Task59 issue, 104 to Task59 receive and 88 to Task1 resume. Task1 drops the gate frame before entering retained replay. The initial link's configured native clock needs 40 bytes including either primary loader mask leaf. The fixed-word encoding link cf874de38f66a9175c64d39b63675548edad7b7f343d5deba60f6879a68da073 lowers the Task59 issue bound to 264 bytes by removing the slice-length panic path. The opt-in successor abd15ab5a1c792da28a3aaa1595fda679a0ed0fe81158386fb7bed62f17f1f6e uses the owned kernel query when building the loading request. Both queries match independently observed Task59, the queue60 sender and the accepted request ID. The successor passes 4 reset cases, preserves the final shooting-menu PNG and leaves the default bank byte-identical to the fixed-word default. Its direct owned Task59 issue bound is 344 bytes. The retained queue wrapper preserves the descriptor through its hook, allocates for object 65596, then transfers the same block through the task send slot after the mode query returns zero. On exact link 6dd7d45ab71aa6f945a79d5cf684956160b531579ea6194205d23412276679cd, only Task59's plain startup post uses the owned queue API. It reaches the same hook, allocation and task send slots with the expected descriptor and block. The allocation refusal maps to -62 without submission; the send refusal returns -50 and calls release once for the same block. Neither refusal publishes a request or reaches deferred replay. The default bank and shooting-menu PNG are unchanged. The direct owned issue bound is 256 bytes. Exact opt-in link cd1298108ccea3710cb980a4d99a788f4ca457b982a85845843a83f3d36aebf8 uses the typed queue receive for Task60. In the retained control and the owned link, Task60 receives and releases the block Task59 posted for request 8. A first receive that reports timeout does not consume the later plain request; neither Task59 post refusal delivers one. Seven reset cases pass, and the normal route preserves the shooting-menu PNG. The rebuilt default link 71c7b7a39cee855106a9d62fb18352b0201f948eb2f6b4057b7dff02b0fbfe88 still uses the retained receive and completes natural loading with 8 deadlines. The direct owned bounds are 216 bytes at the receive helper and 1208 bytes at Task60 entry.
+
+<!-- /evidence-record E-LATER-PLAIN-STARTUP-DEADLINE-150 -->
+
+<!-- evidence-record E-LATER-PLAIN-STARTUP-REPLAY-150 -->
+
+E-LATER-PLAIN-STARTUP-REPLAY-150: On the linked Root reset, Task59 submits plain kind 3 while handling 0x4b04 at instruction 41448378, then reenters queue59 after image5 with an infinite stock timeout at 48213073. The first extent hook runs with no final receipt at 52517975. Task1 later enters the deferred UILIB resume from 0xd0c3c8 at 53948245 with final receipt 120979456 and 6 queued events; it clears defer, posts 0x1000, replays pending events, posts 0xb000, requests 0x50b and returns.
+
+Scope: Exact linked Root DAT d5fdde202fedf05309771750123ffc9f3418a788f9d0787b10ff77368899c4f9 under FujiMod. The stock image5 initializer, SysCont and early Task1 receives run before the final receipt. The ordinary default loader observation also passes on the same DAT. Source call chain checked against X-M1 1.50 image4/image5 bytes and x70view 55436fc85c0560dd252b0410af6f2427fe198cd3.
+
+<!-- /evidence-record E-LATER-PLAIN-STARTUP-REPLAY-150 -->
+
+<!-- evidence-record E-LATER-TASK60-BSS-DEADLINE-150 -->
+
+E-LATER-TASK60-BSS-DEADLINE-150: Task60 clears image5 BSS on the CPU and completes cache maintenance before success. The prefilled ARM fixture clears all 2866752 bytes with both halos preserved. The original-deadline partial control clears 32768 bytes and performs 0 post-clear sweeps; the late-cache control clears the extent but also refuses success. The late role's latch and busy state are 0 and 0: it has no outstanding fill DMA lease. From reset the Root image reads all 2866752 BSS bytes as zero at the success callback and at the first observed image5 consumer.
+
+Scope: X-M1 1.50, 9 linked ARM cases including synthetic CPU-clear deadline controls and three FujiMod reset roles. The default DAT is a12b78dc0a1373fcdffa6fb34be75e3946d5811ff9935ae8da5038c9254b2171. The next request's tick brackets the image5 callback at least 89943559 modeled counts before the original deadline.
+
+<!-- /evidence-record E-LATER-TASK60-BSS-DEADLINE-150 -->
+
+<!-- evidence-record E-LATER-TASK60-DECODER-ADMISSION-150 -->
+
+E-LATER-TASK60-DECODER-ADMISSION-150: Task60 uses the original request deadline for decoder acquisition, reset, feed and final completion. An unavailable Stream refuses the initial poll (0 ms); a missing reset refuses without starting NAND. With half the request time elapsed during the read, the linked final wait passes 14980 ms. A missing final interrupt refuses on deadline; a successful semaphore wake without final interrupt accounting also refuses. Both controls leave the decoder held, busy 1, image5 latch 0 and BSS unchanged. Exact staged Root normal-load, false-drain and image5 read-refusal routes pass.
+
+Scope: X-M1 1.50 with 11 linked ARM cases and three FujiMod reset routes. The default DAT is e43aac45a886fa4c04be78a0685ac5ab962b43f285ffb05a3abd934c78f09608. All five standalone decoder veneers still link. The default and false-drain Root links have 264 and 248 bytes of margin without moving the fixed limit.
+
+<!-- /evidence-record E-LATER-TASK60-DECODER-ADMISSION-150 -->
+
+<!-- evidence-record E-LATER-TASK60-IMAGE5-COMMITTED-VIEW-150 -->
+
+E-LATER-TASK60-IMAGE5-COMMITTED-VIEW-150: The complete 5,185,120-byte decoded image5 in Root matches the independent software decode of the exact staged DAT at the successful load callback (instruction 41410157) and first observed image5 entry (47944823). Its digest is 60a522e1beb90c72ab2e87358e720b72c8e1669d2d9ef4bf4f08b741f80e32a6. All 2866752 BSS bytes also read as zero at both boundaries. A fixed-view watch spans that entire interval with 0 CPU, host or model-bus writes to either extent. A crossed expected digest refuses at the callback without accepting the image.
+
+Scope: X-M1 1.50 FujiMod reset on the staged Root DAT e43aac45a886fa4c04be78a0685ac5ab962b43f285ffb05a3abd934c78f09608. The native watch is armed before executing the callback and read at consumer entry. The two earlier refusal routes publish no committed-image witness. The host observer and contract changed; guest bytes did not.
+
+<!-- /evidence-record E-LATER-TASK60-IMAGE5-COMMITTED-VIEW-150 -->
+
+<!-- evidence-record E-LATER-TASK60-IMAGE5-READ-REFUSAL-150 -->
+
+E-LATER-TASK60-IMAGE5-READ-REFUSAL-150: After Task60 initializes the image5 decoder, a synthetic skip-count rejection releases the idle NAND channel (handle 143 at release, 0 at callback) without starting owned NAND DMA. The decoder changes only from streaming to quarantined and normal finish is not called. The image5 latch is 0, busy is 1, and the failure callback reports 1.
+
+Scope: One X-M1 1.50 FujiMod reset with the exact staged Root bank and candidate DAT e43aac45a886fa4c04be78a0685ac5ab962b43f285ffb05a3abd934c78f09608. The observer changes the skip count after decoder initialization and stops at the image5 failure callback entry. BSS bytes match the pre-read sample while the decoder stays held.
+
+<!-- /evidence-record E-LATER-TASK60-IMAGE5-READ-REFUSAL-150 -->
+
+<!-- evidence-record E-LATER-TASK60-OWNED-PLAIN-PROGRESS-150 -->
+
+E-LATER-TASK60-OWNED-PLAIN-PROGRESS-150: Rust owns the plain-image high-water and first eligible extent decision in Root. The first 705952-byte extent matches staged raw bytes at sufficient progress and at the first hook, before command completion and without an early fetch or an intervening write. Task95 receives the final prefix before the sender returns, completes all 14 final-extent hooks and releases the resource. At the next receive the owned Rust boundary publishes the actual final prefix and three done bits (word 120979456). All 2532832 final-extent bytes match the staged raw image at receipt and handback. The linked ARM final-notice refusal completes the read without publishing the extent or sending twice. Older progress, callback-only traffic and rejected receive frames do not publish a cycle.
+
+Scope: X-M1 1.50 Root DAT d5fdde202fedf05309771750123ffc9f3418a788f9d0787b10ff77368899c4f9, with 276 bytes free in the unchanged reservation. Two FujiMod reset runs check the first and final extent boundaries and the producer lifecycle. The oracle refuses stock raw bytes as the selected DAT reference. The 17 linked ARM cases use synthetic lower services and include a preloaded plain skip.
+
+<!-- /evidence-record E-LATER-TASK60-OWNED-PLAIN-PROGRESS-150 -->
+
+<!-- evidence-record E-LATER-TASK60-PLAIN-EXTENT0-COMMITTED-150 -->
+
+E-LATER-TASK60-PLAIN-EXTENT0-COMMITTED-150: Root's first plain-image extent compares byte-for-byte with the staged DAT's raw source at first sufficient Task60 progress and at the retained extent worker's first hook. The 705952 bytes match physical memory and both aliases on each core. Fixed-view observation from Task60 entry finds no earlier extent fetch; the 10543 instructions after sufficient progress contain no CPU, host or model-bus write to the extent and only the stopped entry fetch at the hook. The hook runs with the plain command still busy and its completion latch clear.
+
+Scope: X-M1 1.50 FujiMod cold reset with Root DAT e43aac45a886fa4c04be78a0685ac5ab962b43f285ffb05a3abd934c78f09608. The extent-0 digest is a558febbf706fc306381df68e938b3902a7e28de6bfd0da9411bf0f3837ae2b2. The oracle extracts the exact staged media, which has four admitted carrier words within this extent. Unmodified stock plain bytes are refused as the reference.
+
+<!-- /evidence-record E-LATER-TASK60-PLAIN-EXTENT0-COMMITTED-150 -->
+
+<!-- evidence-record E-LATER-TASK60-TERMINAL-TIMING-150 -->
+
+E-LATER-TASK60-TERMINAL-TIMING-150: The actual linked ARM plain producer and task60 publication passed 4 conditional native cases. An early-only timing bit still loads. A timing bit first observed after stop on the sixth block yields status 10, keeps 655360 validated bytes and 5 progress notifications, and does not set the completion latch. The last block is still submitted. False drain retains busy state without inventing a terminal primary error.
+
+Scope: Native ARM loader qualification with synthetic RTOS, controller status and drain; the separate Root composition linked as ELF 1eb6caf8f444cc190620ed304e1466bdb9738da55afc97664591473cb1bf4aa5. No guest reset session or hardware access.
+
+<!-- /evidence-record E-LATER-TASK60-TERMINAL-TIMING-150 -->
+
 ### Task60 loading owner in the Root bank
 
 [Startup workflow](startup.md#typed-lower-read-and-task60-owner).
@@ -1470,6 +1542,154 @@ E-RECORD-STORE-REBOOT-ATTACH-150: In the crossed reboots, the stock DAT attached
 Scope: Emulated X-M1 1.50 DAT 43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490 and its standalone record-store candidate. Crossed reboots preserve each export's committed pages and use the booting DAT's flash base. The reset-offset sweeps boot each DAT on its own aligned erased power-off export and reset the USB bus 0 to 300,000 instructions after activation, in steps of 10,000, with activation polled every 1,000 instructions. The retry-only sweep uses diagnostic bridge 7f47c45b526f0938cc04e6ff4b9f8253b8c629bb8a37eb8ed354a99f03f94f0b built from shipping bridge cb82985779e15fbe4608bc22b3816f0f85ccd9fb8c1ef8abd6c96bd5c32d9d17 source with the reset-offset patch.
 
 <!-- /evidence-record E-RECORD-STORE-REBOOT-ATTACH-150 -->
+
+## Native SD startup qualification
+
+Records of the owned startup on native SD boots, in FujiMod. The [startup workflow](startup.md) names the targets.
+
+<!-- evidence-record E-ROOT-COLD-DATE-ACK-150 -->
+
+E-ROOT-COLD-DATE-ACK-150: Stock X-M1 1.50 DAT 43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490 and the opt-in Task60 Root DAT cd1298108ccea3710cb980a4d99a788f4ca457b982a85845843a83f3d36aebf8 both accept the same changed first-start date in FujiMod. The year-edit PNG matches at SHA-256 d3f937265a79944d231b77ee2ca05fc0de9239a7df480ac164ca007c6381ad0c with a fresh consumer token and completed and acknowledged graphics work. Only after OK does the date-set bit flip in both the current profile and modeled companion, which takes the clock base 441849600 s from 2000-01-01. Both then acknowledge the same idle live-view PNG 21c58ac954bb7a536812e7a4a68fcaeb6973f77c809dfda82598c2582c7bed0e and, after MENU, the same shooting-menu PNG 56c5cd815aa1959d37c03cb9aae21a2c040be50d5c1f292e91835e4d4aecda41 with fresh token 28 and 308 independently completed and acknowledged graphics jobs.
+
+Scope: Paired cold resets from erased settings with lens detect deasserted and no card. The last language movement and arrival at the Date prompt have matching acknowledged renders. The Date PNG SHA-256 is 6acbd23e2bb4cc3aa9b830f460b85df4afb0729ce0e58064ca8da05c294c604a with consumed token 16 and 183 completed and acknowledged jobs, up from 165 before language OK. With board-timed date key pulses, both select 2014 before OK. Instruction-bounded Up selected 2015 on stock and 2014 on Root. The early post-OK sample was not drained; the later pair checks drained UI, packet and renderer before MENU and the new acknowledgement following MENU. Duplicate render and backup queries preserve guest state and time. A separate bridge pair on the same DATs answers the same changed date over the adjustment seed, reaches the ordinary OFF terminal and exports NAND and companion without advancing guest time. Each cold boot imports its own committed NAND and carried companion with the modeled ON status 18, runs no first-start answers, reaches the same live-view PNG and reads a set Date flag in the current profile and companion. Both clocks read 441849634 s from 2000-01-01 on reboot.
+
+<!-- /evidence-record E-ROOT-COLD-DATE-ACK-150 -->
+
+<!-- evidence-record E-ROOT-TASK60-FIXED-HEADROOM-150 -->
+
+E-ROOT-TASK60-FIXED-HEADROOM-150: Replacing three exclusive Task60 NAND owners with one increases Root's linked headroom from 24 to 648 bytes. Halfword Task43 count arrays bring it to 952 bytes in the default link and 936 bytes in the false-drain link. The reservation does not move.
+
+Scope: X-M1 1.50 Root links with the contiguous fixed extent. The shared-owner links pass the natural loading, false-drain and read-refusal FujiMod cases. The halfword links are measured separately, with the default checked by exact ELF and count admission.
+
+<!-- /evidence-record E-ROOT-TASK60-FIXED-HEADROOM-150 -->
+
+<!-- evidence-record E-XM1-C1-NATIVE-STARTUP-150 -->
+
+E-XM1-C1-NATIVE-STARTUP-150: Frozen C1 boots from native X-M1 ROM on the exact regular-file card in the configured no-lens emulator. At vector tick 19408157 both FFBOOT views match. Core 0 freshly writes XMTR at tick 19577530, takes linked task 43 at 23056307 and reaches the Root-cycle callback at 28796428. At +31197501 ticks from the vector the USB-detached frame matches C1's ordinary no-lens reference. The camera model enumerates once and the reviewed 22-window read decodes its bank header, startup state and bounded refusal area. The ROM reads 53256 sectors; the application reads 14764 including two allocated directory clusters, without SD or NAND mutation. The 448-byte ROM DMA suffix is unchanged with 0 observed accesses through the read.
+
+Scope: FujiMod with the original C1 bytes, deasserted lens detect and programmed NAND, native mode-1 strap, no injected image or hold. A substituted calibration measures only the old pre-instruction vector at tick 2499. Actual green-latch store sites and bracketed device observations do not measure light. The historical asserted-detect endpoint pass had no completed output plane and is a different fixture.
+
+<!-- /evidence-record E-XM1-C1-NATIVE-STARTUP-150 -->
+
+<!-- evidence-record E-XM1-DISPATCH-FIRST-TASK-150 -->
+
+E-XM1-DISPATCH-FIRST-TASK-150: ABI7 Observe at dispatcher 0xbfb028 attributes the first patched hit to domain A task 1 by independent live-node and descriptor witnesses. Journal-off and journal-on each call and return through stock 0x723cb8 once before the stock continuation; the stack overlaps are 148 and 260 bytes. The slot-2 refusal control calls zero times. Visits are 6, 8 and 8. The TK0W samples read 3507.
+
+Scope: Three fresh cardless FujiMod boots share the automatic installer dial condition and controller/menu tuple. Scanout and timing equivalence are not established. The journal corroborates a separate PC, register and memory witness. The guest specializes to slot 1; the compiler folded the task-id calculation. The external judge derives the slot from the live node and binds both samples to the actual stack and context.
+
+<!-- /evidence-record E-XM1-DISPATCH-FIRST-TASK-150 -->
+
+<!-- evidence-record E-XM1-NATIVE-ROM-SD-INGESTION-150 -->
+
+E-XM1-NATIVE-ROM-SD-INGESTION-150: The captured X-M1 1.50 ROM selects mode 1, applies FFSYS and performs its own power hold from the exact stock SD1 and SDInstall FAT32 files. Both runs reach vector 0 at 19408157 ticks with exact logical FFBOOT in both DRAM views; the ROM reads 53256 sectors (47380 distinct) and its final 512-byte SDMA write includes 448 source bytes beyond the file and image-5 BSS. The same native boots reach the byte-identical detached stock shooting icons 31200000 ticks after the vector, enumerate once and complete one reviewed 11-window vendor read apiece. The application reads 14748 sectors, including all 14744 first-FAT sectors, and does not read FFBOOT again. Neither phase reads the partition gap, unallocated interior or partition tail. No accepted SD write or application NAND program or erase occurs; the suffix stays unchanged with 0 classified accesses through read end. The pair matches 46464 selected SPI and companion-select stores and 1346 individually attributed FIFO stores, plus the observed backup, charger and lens-exit effects.
+
+Scope: Native FujiMod on programmed X-M1 1.50, using the frozen stock and installer-only synthetic SD files from reset to the one read, with the same machine and medium and no checkpoint restore, RAM image or power-hold injection. The pre-correction control applies FFSYS and holds power before the first SDMA bus refusal at LBA 31584. The packaged mode-4 endpoint and guest boundary match, but the strict comparison of the serialized checkpoint archives fails.
+
+<!-- /evidence-record E-XM1-NATIVE-ROM-SD-INGESTION-150 -->
+
+<!-- evidence-record E-XM1-NATIVE-SD-PLAYBACK-JOURNAL-150 -->
+
+E-XM1-NATIVE-SD-PLAYBACK-JOURNAL-150: A cold Rust SD image writes a playback receipt recoverable from the card with modeled USB detached. The intact run recovers generation 2 from 4096 bytes. Stopping before the second sector leaves 512 bytes in the newer slot and the write command pending; the offline decoder rejects that slot and returns intact generation 1. A different initial slot is refused before any write.
+
+Scope: FujiMod on emulator-only FFBOOT 0fef5f5d112c153a31642c7a4cde2c981f538a2a40667f5c04a81ac6b6164cb1 and ordinary PLAY. The natural second successful close emits its normal notification before Task28 reads and validates both exclusive FAT allocation units, then issues a single retained PIO multi-sector write to the newer unit. Only the expected attach-status stores touched the watched device binding during the selected transaction; the preflush branch was a no-op. The complete run matches the stock PLAY frame. The interrupted run reads both slots directly from the modeled medium and closes without resuming the guest.
+
+<!-- /evidence-record E-XM1-NATIVE-SD-PLAYBACK-JOURNAL-150 -->
+
+<!-- evidence-record E-XM1-NATIVE-SD-STARTUP-JOURNAL-150 -->
+
+E-XM1-NATIVE-SD-STARTUP-JOURNAL-150: Cold startup persists an owned Root and application checkpoint before USB attachment, without PLAY or another application input. Offline card recovery returns 97 Root resource returns, 11 successful startup checks and Task1's first successful normal receive and pump handback. A later receive is in flight in that checkpoint.
+
+Scope: FujiMod on emulator-only FFBOOT b37835b37dd3860c8b7a87a4a7625d709e9e73c40d288ef701581e669962a272, built from the previously exercised Body B Task60 parent, and a regular card image with Card A's last measured 15126528-sector capacity. The staged image preserves FFSYS and all stock dispatch except the 4-byte volume-attach entry. After natural attachment Task28 completes one 4096-byte PIO write at LBA 78920 before both modeled charger requests. The first slot, NAND and the detached shooting frame stay unchanged. A writer bound to the smaller geometry reads the partition boot sector and refuses before reading either slot; a wrong seed on the matched layout refuses with zero writes. The separate 4 GiB calibration-parent role also recovers the checkpoint.
+
+<!-- /evidence-record E-XM1-NATIVE-SD-STARTUP-JOURNAL-150 -->
+
+<!-- evidence-record E-XM1-OWNED-HEAP-NATIVE-SD-150 -->
+
+E-XM1-OWNED-HEAP-NATIVE-SD-150: The Rust general heap runs on the guarded native SD startup route with the owned Root, initializer, constructors and Task1. Against the stock heap over that same startup, 2185 completed allocator calls match by task, request and allocation lifetime: 1318 successful allocations and 867 frees, with 451 allocations still live at Finish. Both roles reach the same four shooting and MENU frames with 18, 6 and 18 render acknowledgments on open, exit and reentry.
+
+Scope: Exact FFBOOT 1f49314b324fa620c9dc19bfc2232efc11143b1f455c84d44fa34bad01ef8c08 in FujiMod. The candidate changes five heap carriers and the fixed-bank build ID. Both roles clear the 32-byte heap boundary before first allocation, with no subsequent write to the guard or bank header in the watch. The owned role initializes its sentinel once; the stock sentinel stays zero. All 22 owned carrier digests agree in both aliases at attachment and Finish, with no intervening write. The receipt continues to decode both lanes, and modeled SD and NAND are unchanged.
+
+<!-- /evidence-record E-XM1-OWNED-HEAP-NATIVE-SD-150 -->
+
+<!-- evidence-record E-XM1-OWNED-STARTUP-RECEIPT-NATIVE-SD-150 -->
+
+E-XM1-OWNED-STARTUP-RECEIPT-NATIVE-SD-150: On native SD, the owned initializer and Task1 publish a 64-byte receipt in two independent lanes. The complete initializer records 11 successful checked boundaries and its final raw marker result. Task1 records successful AV submission, raw result and command of the first normal receive, and the pump handback. An ordinary journaled 11-window USB pass reads both matching RAM aliases at sequence 41. A separate matched MENU run advances the sequence to 53 without changing the first attempt's result.
+
+Scope: Exact emulator-only FFBOOT 5b5a03cfcfba2cd70d94169a3b1ed4a802f14b409f48c19a09922eb3ceff7e58 over the stock loaders and kernel. The uninstrumented e8092a71 parent restages byte for byte. All 13 observed constructor submissions and 407 Task1 edges still match, with 18 render acknowledgments and byte-identical shooting and MENU images. The recorder starts Empty at vector and all 72 and 84 stores to its two lanes on the USB and MENU runs are attributed to the linked observer. The initial normal-issue marker to retained receive distance is 14 observed instructions, with the original SP, LR and request pointer. Modeled SD and NAND are unchanged.
+
+<!-- /evidence-record E-XM1-OWNED-STARTUP-RECEIPT-NATIVE-SD-150 -->
+
+<!-- evidence-record E-XM1-ROOT-GUARDED-REGISTRATION-SD-150 -->
+
+E-XM1-ROOT-GUARDED-REGISTRATION-SD-150: The guarded owned-registration SD image completes the same normal shooting and 11-window vendor read in FujiMod. The CPU trace records 2 calls returning zero through the preloaded charger leaf, 2 charger latch deassertion writes, and no observed slot-3 program or enable attempts. Registration returns 0 with token 30001.
+
+Scope: Official X-M1 1.50 NAND 43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490, exact FFBOOT 3033bc2cd83a1d32bb2c47685f97f10b799cbda46f310938e4b00ed84230ce60, guarded stock base identity 27e832ae78c1771795d561b5ca750c5f326b7bb012ec1843cc69239516011633. Compared with the unguarded owned-registration image, only the two charger leaf words and four-byte bank build ID differ; the 10 known direct call sites are unchanged. The ROM loads the guard before application execution, the memory observer sees it unchanged through Finish, and the vendor pass reads back the exact leaf. Stock status-check and charger-stop paths are retained. The separate CPU peripheral-store census covers the modeled GPIO and slot-3 destinations; SD and NAND are unchanged.
+
+<!-- /evidence-record E-XM1-ROOT-GUARDED-REGISTRATION-SD-150 -->
+
+<!-- evidence-record E-XM1-ROOT-ONLY-OWNED-REGISTRATION-SD-150 -->
+
+E-XM1-ROOT-ONLY-OWNED-REGISTRATION-SD-150: The guarded stock-first native SD image replaces registration for the Root104 caller alone. The fixed-bank Rust registration returns status 0 and token 30001, and the retained cyclic service receives ID 0x10040. The retained dispatcher pairs 173 slot-64 invocations with the stock Root guard callback, and 5 later calls to the stock registration entry still occur.
+
+Scope: Official X-M1 1.50 NAND 43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490, exact FFBOOT d7dc00b8b3a25db90cc0457da0f7a8e27dd12dea1eed0d31820c8b2f54aa495e. All stock registration, unregister and dispatch entry bytes are unchanged. The 928-byte fixed bank publishes the observed lane with 6 attributed stores. The mixed owned-to-stock registry, five creation words, later stock slot selection, detached shooting and 11 readback windows pass. The same preloaded charger guard returns zero to 2 requests, with no observed slot-3 program or enable attempt. Neither modeled medium changes. The two-window candidate plan separately passes offline rehearsal.
+
+<!-- /evidence-record E-XM1-ROOT-ONLY-OWNED-REGISTRATION-SD-150 -->
+
+<!-- evidence-record E-XM1-ROOT-ONLY-PRELOADED-150 -->
+
+E-XM1-ROOT-ONLY-PRELOADED-150: A stock-loader SD RAM image with only the owned Root task replacing image-4 code ran continuously from native mode-1 ROM through detached shooting in FujiMod. Both stock and Root SD images reached vector zero at tick 19408157, with both DRAM views matching their exact FFBOOT. Task104 executed the linked Root entry at tick 19654999, and both roles reached the same detached shooting PNG 21c58ac954bb7a536812e7a4a68fcaeb6973f77c809dfda82598c2582c7bed0e at tick 50608157 before one emulated USB enumeration each. Neither role mutated the modeled SD or NAND through the observation.
+
+Scope: Official 43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490 in NAND with the established no-lens programmed fixture. Candidate DAT e45ec789a19dd66f6cfd3e6f6048968d1195c698f08012101ead2e794735c4ff changes only the Root task in image 4. Its FFBOOT ef63687cd4e2691338cdd0ef031ef07a938dd502e3470ca60643f673f95d1007 and stock FFBOOT ebf77d9e0117237ff5406a26373103d0c41072c7a53816099e069b9b53de31f7 keep the official boot records and stock later-loader actor; the prepared regular files carry the same FFSYS. The trace binds the exact Root carrier at entry and same-session readback, the selected Root service order, stock Task60, and the preloaded image5 and plain producers. The 448-byte ROM DMA suffix has no observed application access. The earlier mode-4 handoff substitution on the same FFBOOT and a separate programmed no-card fixture also reaches matching shooting and observes the same explicit Root carrier change without a modeled NAND mutation.
+
+<!-- /evidence-record E-XM1-ROOT-ONLY-PRELOADED-150 -->
+
+<!-- evidence-record E-XM1-ROOT-ONLY-TRACE-NATIVE-150 -->
+
+E-XM1-ROOT-ONLY-TRACE-NATIVE-150: In continuous native mode-1 FujiMod boot, owned Root104 records 120 retained entries, 119 returns and 97 resource calls in XMTR. No drop, wrap, or unmasked record is admitted. Each returned r0 word agrees with the independent retained continuation sample. The terminal cleanup has no return and the next independently sampled scheduler task is 95. The same detached shooting frame as the stock control is observed, with no modeled SD or NAND mutation.
+
+Scope: Canonical X-M1 43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490 NAND on the existing programmed fixture and exact emulator-only FFBOOT 7cc082442e8ddd1abb15833502874f64e854fa8e1aef184e0d3821223aabd5a2. The first writer masks interrupts for 5772 core instructions and 241 board ticks. The fixed-image check bounds 376 bytes of owned stack, excluding retained call demand. One emulated enumeration precedes an exact 28416-byte bridge memory capture; its decoder accepts the path and refuses 6 malformed controls.
+
+<!-- /evidence-record E-XM1-ROOT-ONLY-TRACE-NATIVE-150 -->
+
+<!-- evidence-record E-XM1-ROOT-OWNED-REGISTRATION-SD-150 -->
+
+E-XM1-ROOT-OWNED-REGISTRATION-SD-150: The stock-first native SD image with the owned app callback unit gives Root104 the same registration status 0 and immediate token 30001 as stock. It calls the retained cyclic allocator and starter for ID 0x10040. After Root returns, 173 owned slot-64 dispatch entries pair with the retained guard callback on the same core and IRQ frame.
+
+Scope: Official X-M1 1.50 NAND 43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490 and exact synthetic FFBOOT f30e36f5106082246873031f91110b5fff2de48bc42b3d8649ee5df20befd35f using callback artifact c815915b8e5107ba42da76206806cce81c0655a7cb1c68e3af1fc09bc540b0c6. Only the app callback carriers change beyond the earlier registration probe and reservation. The six probe stores, two record aliases and exact linked carrier bytes are verified with one 11-window USB pass. Detached shooting matches stock and neither medium changes. The standalone linked app oracle passes 13 cases including create and start refusal, token reuse and wrap, and unregister boundaries. The delivery comparator refuses omitted callbacks and wrong return addresses.
+
+<!-- /evidence-record E-XM1-ROOT-OWNED-REGISTRATION-SD-150 -->
+
+<!-- evidence-record E-XM1-ROOT-REGISTRATION-SD-150 -->
+
+E-XM1-ROOT-REGISTRATION-SD-150: The stock-first Root104 registration probe matches the unmodified stock call result in native FujiMod: retained status 0 and immediate token 30001. The probe records entry and return at core-0 tick 0 and 0, restores the original caller stack, and reaches unchanged detached shooting. Its exact header and 32-byte result match across one vendor pass with 11 reads and unchanged modeled SD and NAND.
+
+Scope: Official X-M1 1.50 NAND 43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490, exact synthetic FFBOOT 816a737d911e20377a00e41a4d6b83fe6ba82f55bf5e212407b3f0875a736693, stock records, kernels, Root caller and callback service. The fixed image contains only a one-call observer with a 24-byte owned stack bound and the existing bank reservation. A second bridge observes all 6 core-0 record stores, with no header writes, Intent before retained entry and Returned before the first observed modeled charger entry. The isolated controls preserve a create-refused result of -41 with token -1, a start-refused result of -5 with token 30001, and an intent-only stop with no reported return. The two-window plan separately passes offline rehearsal.
+
+<!-- /evidence-record E-XM1-ROOT-REGISTRATION-SD-150 -->
+
+<!-- evidence-record E-XM1-WHOLE-ROOT-APP-INIT-NATIVE-SD-150 -->
+
+E-XM1-WHOLE-ROOT-APP-INIT-NATIVE-SD-150: The stock-first SD startup image adds the owned image5 initializer, hook walk and 13 constructors between its already-owned Root104 and Task1. The control retains the image5 initializer and constructors. The natural configured FujiMod route joins every sampled constructor to the same six consumed descriptor words, effective auxiliary flag, queue and creation methods, create payload and result. The same settled MENU/OK route follows 407 matching Task1 edges and 18 new render acknowledgments per role.
+
+Scope: Exact owned FFBOOT e8092a7176dcbe0554d81946d1859dfd8e2d53153abd9a2134d61c05f97a66fb, with stock later-image loading and both stock kernels. All 17 application carrier extents match the staged view at attach and Finish in both aliases, with no intervening CPU, host or model-bus writes. The detached shooting and opened-menu PNGs match the Task1-only control. Modeled SD and NAND are unchanged. The one changed unwritten descriptor tail belongs to USB task 36 and still classifies to flag 4. Task80's separate inherited argument reaches the create payload unchanged at zero in both roles.
+
+<!-- /evidence-record E-XM1-WHOLE-ROOT-APP-INIT-NATIVE-SD-150 -->
+
+<!-- evidence-record E-XM1-WHOLE-ROOT-MILESTONES-NATIVE-SD-150 -->
+
+E-XM1-WHOLE-ROOT-MILESTONES-NATIVE-SD-150: On the stock-first cold SD route, the whole owned Root104 task completes 97 resource calls with 0 failures, accepts both checked initializers, records the retained registration status 0 and token 30001, and requests cleanup. The independent trace confirms 173 complete dispatch, owned witness, retained guard and callback return sequences. The 64-byte receipt records callback entry at kernel tick 3.
+
+Scope: Official X-M1 1.50 NAND 43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490, exact guarded FFBOOT cd48708b439a8eb9f00cf3587e4cbc6b430d7198ad920b59404d781042151a0a, and a guarded stock-Root reference before its registration observation. Both roles make 28 identical effective task submissions by tag, descriptor address, auxiliary flag and method; 6 raw inherited descriptor words change but map to the same flag. FujiMod attributes 118 receipt writes, finds no writes to the watched header, charger leaf or callback code and literals, and reads back the exact receipt and identity in one 11-window pass with unchanged detached shooting and media. Both charger attempts return through the refusal without observed CPU charger assertion, timer programming or enabling. The three-window, 160-byte live plan passes offline rehearsal and includes both receipt aliases.
+
+<!-- /evidence-record E-XM1-WHOLE-ROOT-MILESTONES-NATIVE-SD-150 -->
+
+<!-- evidence-record E-XM1-WHOLE-ROOT-TASK1-NATIVE-SD-150 -->
+
+E-XM1-WHOLE-ROOT-TASK1-NATIVE-SD-150: On the guarded whole-Root SD lineage, the owned Task1 startup and event loop plus its owned pump match the retained Task1 on the configured native SD shooting-to-MENU route. Initialization matches, 407 observed Task1 edges agree by semantic label, the normal queue receive remains blocked over a 1000000-instruction sample, and the MENU/OK press and release each pass through the expected queue, pump and return. Each image receives 18 new graphics acknowledgments and renders the same shooting menu.
+
+Scope: FujiMod cold SD ROM, exact owned FFBOOT 152e03b8b8f63be9bc2dcb7f815b9a763f8dc7c6c5e12fd549741bbec865208e and the guarded whole-Root comparison parent cd48708b. The stager admits only the three application code carriers plus the existing Root and charger changes and the child identity. The linked actor enters at SP 0xa4ce00 and calls its pump at 0xa4cde0, 16 bytes above the retained actor's call. Both views of all three executable carriers match the staged bytes at attachment and Finish, with no intervening writes. Both roles enumerate once. No modeled SD or NAND changes.
+
+<!-- /evidence-record E-XM1-WHOLE-ROOT-TASK1-NATIVE-SD-150 -->
 
 ## Body B live view and lens cells
 

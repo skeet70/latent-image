@@ -664,7 +664,7 @@
         "xm1_stock_61d8a4",
         "xm1_stock_61df44"
       ],
-      "expected_sha256": "0b6e62d3701fe00e8eb777fa3debec5545c9232b1ce58ade1601020afa7530b7"
+      "expected_sha256": "c0d75debb1fb4dd99a02a937093f95573aea7c15fb0974e0df7ce615f67b36a3"
     },
     {
       "id": "//replacement/display_scanout:display-scanout",
@@ -684,7 +684,7 @@
         "scanout_leave_critical",
         "scanout_yield"
       ],
-      "expected_sha256": "b6612f410b4f74f1744840d5f52ae5b871e39ad26beaa70a2700503c34fff0a7"
+      "expected_sha256": "75ecf7c8c3a7d2eaf44d1cac4ff2964b20257fccea81ca68366d6687de5c88cf"
     },
     {
       "id": "//replacement/display_scanout:display-scanout-panel",
@@ -708,7 +708,7 @@
         "xm1_power_restore_irq",
         "xm1_power_save_irq"
       ],
-      "expected_sha256": "a1f689d7421026343995889a7fd0a12ce03964be78261ad9878b7f31d42b59e9"
+      "expected_sha256": "ab09292bad2e39d8a7d425166935ad67b24196fc65a080c10c500d9e559de47c"
     },
     {
       "id": "//replacement/exif_writer:exif-writer-image",
@@ -929,7 +929,7 @@
         "xm1_decoder_route",
         "xm1_decoder_take"
       ],
-      "expected_sha256": "9a3be3280c65ba6b3abf8c57095d4c29145df9aff8234b7f5349500f062011fd"
+      "expected_sha256": "d18dcfd3c9d1e5c1adc3367faca364b411bd9f96ef77b729f31b21bf52dbd35e"
     },
     {
       "id": "//replacement/image5_load:image5-load-image",
@@ -2755,6 +2755,20 @@
       "required_exports": [],
       "allowed_imports": [],
       "expected_sha256": "2b17ed6e977a1bb01c84db7749e37320f49f130827d3e36689eae93552095d6a"
+    },
+    {
+      "id": "//replacement/witness:witness-k",
+      "elf": "replacement/witness/witness-k.elf",
+      "units": [
+        "witness"
+      ],
+      "classification": "production",
+      "contracts": [
+        "replacement/witness/witness-k.ld"
+      ],
+      "required_exports": [],
+      "allowed_imports": [],
+      "expected_sha256": "32da6ac737e7feaf8ec9cd123565f05722f038b6283b887be514dc580fd3f398"
     }
   ],
   "references": [
@@ -3117,6 +3131,54 @@
       ],
       "contract": "replacement/save/BUILD.bazel",
       "reason": "Synthetic native comparison fixture, not a current production composition."
+    },
+    {
+      "id": "//replacement/witness:witness-k-debug",
+      "units": [
+        "witness"
+      ],
+      "contract": "replacement/witness/BUILD.bazel",
+      "reason": "Another build of the same sources; witness-k is the declared composition."
+    },
+    {
+      "id": "//replacement/witness:witness-k-stream",
+      "units": [
+        "witness"
+      ],
+      "contract": "replacement/witness/BUILD.bazel",
+      "reason": "Another build of the same sources; witness-k is the declared composition."
+    },
+    {
+      "id": "//replacement/witness:witness-k-core1-lamp",
+      "units": [
+        "witness"
+      ],
+      "contract": "replacement/witness/BUILD.bazel",
+      "reason": "Another build of the same sources; witness-k is the declared composition."
+    },
+    {
+      "id": "//replacement/witness:witness-c1-a",
+      "units": [
+        "witness"
+      ],
+      "contract": "replacement/witness/BUILD.bazel",
+      "reason": "Another build of the same sources; witness-k is the declared composition."
+    },
+    {
+      "id": "//replacement/witness:witness-c1-b",
+      "units": [
+        "witness"
+      ],
+      "contract": "replacement/witness/BUILD.bazel",
+      "reason": "Another build of the same sources; witness-k is the declared composition."
+    },
+    {
+      "id": "//replacement/witness:witness-c1-b-core1-lamp",
+      "units": [
+        "witness"
+      ],
+      "contract": "replacement/witness/BUILD.bazel",
+      "reason": "Another build of the same sources; witness-k is the declared composition."
     }
   ]
 }

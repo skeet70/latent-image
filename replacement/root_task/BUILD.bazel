@@ -676,6 +676,10 @@ haskell_test(
 
 filegroup(
     name = "shim-catalog-data",
-    srcs = glob(["shims.json", "**/*.json", "**/*.ld"]) + ["BUILD.bazel"],
+    srcs = glob(["shims.json", "**/*.json", "**/*.ld"]) + [
+        "BUILD.bazel",
+        "Replacement/RootTask/WitnessPlacement.hs",
+        "StageTelemetryMain.hs",
+    ],
     visibility = ["//replacement/shim_check:__pkg__"],
 )

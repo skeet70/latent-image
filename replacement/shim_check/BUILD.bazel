@@ -76,6 +76,7 @@ filegroup(
         "//replacement/time_services:image.elf",
         "//replacement/validator:area3-arm.elf",
         "//replacement/vendor_protocol:session-native.elf",
+        "//replacement/witness:witness-k.elf",
     ],
 )
 
@@ -178,6 +179,7 @@ filegroup(
         "//replacement/trace:shim-catalog-data",
         "//replacement/validator:shim-catalog-data",
         "//replacement/vendor_protocol:shim-catalog-data",
+        "//replacement/witness:shim-catalog-data",
         "//replacement:shim-images.json",
         "//replacement:stock-entries.json",
         "//replacement:shims.md",

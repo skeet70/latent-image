@@ -1899,6 +1899,7 @@
   {"address":"0x000415a0","c":"exact","name":"FUN_000415a0","sha256":"0abab179a0903cb503e1f88144295f6c1e4ec677cd9776d87479908728656623","size":"0x000000c8","stack_words":4},
   {"address":"0x00041668","c":"nonmatching","name":"FUN_00041668","sha256":"c96e42c9e3008ef2afd15449227de9ba590999a5cdf9ef84c11921464fa3ebed","size":"0x000000c8","stack_words":4},
   {"address":"0x00041a34","c":"nonmatching","name":"FUN_00041a34","sha256":"46b047b884cc5d65be42e6e3f5ca9b5fa9ca6ac74efacdf6c0a83e6c1ce1685b","size":"0x00000158","stack_words":4},
+  {"address":"0x0004208c","c":"exact","name":"FUN_0004208c","sha256":"2cb67365697235bef41e6aee27b8392f851561a66c0ef529cc88655874d80c74","size":"0x000000fc","stack_words":4},
   {"address":"0x00042188","c":"nonmatching","name":"FUN_00042188","sha256":"94f2cd1cba9b37172b93a59072b293bb07966fe314b75ae413ec3aff3c951a9c","size":"0x00000150","stack_words":4},
   {"address":"0x00042420","c":"nonmatching","name":"FUN_00042420","sha256":"c7dfb19378a4b5babecf69d5f2f22c0ba56bde12d08a1ddc1fb99587de0ef317","size":"0x000000d8","stack_words":4},
   {"address":"0x000424f8","c":"exact","name":"FUN_00042500","sha256":"24dc9ce5e5b660196fb5eaf2cf66af251bfe1c9b7dc90f5f0d30fed877df2256","size":"0x00000034","stack_words":4},
@@ -2147,7 +2148,6 @@
   {"address":"0x006a8040","c":"exact","name":"profile_read_limit_wrapper","sha256":"6aab602502c8e7d6186b799f8db8bb0f59f719e9f1fdeddd9c2769417c185378","size":"0x00000010","stack_words":4},
   {"address":"0x006a8050","c":"exact","name":"profile_reset_counter","sha256":"6480157ce010bf908ea487fe701db02425d9e062fdbb7ba7061624c08a24545e","size":"0x00000024","stack_words":4},
   {"address":"0x006a86c4","c":"nonmatching","name":"FUN_006a86c4","sha256":"6e1f926cfdb1900f9ca32a2984912784a7e31205f74926fbade1e76bc35e8ddd","size":"0x000000b8","stack_words":4},
-  {"address":"0x006a8bec","c":"exact","name":"storage_request_refresh","sha256":"0fb91729db7d36a0a0cd985e226a46272ba6aea195feacffb15fa9ce9a2ba7b0","size":"0x00000024","stack_words":4},
   {"address":"0x006a8f1c","c":"nonmatching","name":"FUN_006a8f1c","sha256":"8f43c00b5d6f0a446f09d5375f73f01817c947adc6c363c4090266ab4153e253","size":"0x000000d4","stack_words":5},
   {"address":"0x006a9354","c":"exact","name":"FUN_006a9354","sha256":"7f585dc6326b4fdca734317e60f627a0ef95d846a2bde5f35377522ba886b9df","size":"0x00000094","stack_words":4},
   {"address":"0x006a9ac4","c":"nonmatching","name":"FUN_006a9ac4","sha256":"8c4c011a74ddaf180d9334a3750ecfac20511dc5a7a7e189d4f16d527b9e0cb4","size":"0x000001ac","stack_words":4},
@@ -2361,6 +2361,7 @@
   {"address":"0x0073ac60","c":"exact","name":"loadtest_read_setting","sha256":"e3215d1053f9154a92d579db4edd49c42940ab3d94b609ba8b04a1f203cf7f18","size":"0x00000014","stack_words":4},
   {"address":"0x0073aca4","c":"exact","name":"flashloader_cancel_wrapper","sha256":"961d3ae62976195216f5c06bcf50f8138aebad68f269878035895b1b172c80d5","size":"0x00000010","stack_words":4},
   {"address":"0x0073b378","c":"exact","name":"flashloader_release_task","sha256":"986e12b59a69252f8b679e169f5efcd43d9828a3ab12baee9063c3a7f93e5c62","size":"0x00000028","stack_words":4},
+  {"address":"0x0073b760","c":"nonmatching","name":"FUN_0073b760","sha256":"16df5037121d7f20dda5a9ebe9032d33ae9dffba7dbe1559ee129ff55f113067","size":"0x00000040","stack_words":4},
   {"address":"0x0073b924","c":"exact","name":"FUN_0073b924","sha256":"ece2848b192562bce3510ee618706b6f8b37400a60055e31fa20c256593606a9","size":"0x000000c8","stack_words":4},
   {"address":"0x0073ed94","c":"exact","name":"configuration_copy_selected_words","sha256":"0312b62427f22e1d5281cb0155548b45fada6ac4489dbfc5325dc66104f045c3","size":"0x00000048","stack_words":4},
   {"address":"0x00740384","c":"exact","name":"configuration_reset_channel_flags","sha256":"af61b1e6d601256b9a5a3d58d62d05f0b991718de775bf116ea9ac38578568c7","size":"0x00000010","stack_words":4},
@@ -3137,4 +3138,8 @@
   {"address":"0x012524a0","c":"exact","name":"playback_transfer_clear_display","sha256":"b92916fe8f53fca2bb00709c57556a16f2fa83a06e167cd696bd0e58ea67fd0e","size":"0x00000030","stack_words":4}
  ],
  "words": [
+  {"address":"0x00040b58","word":"0xe8bd8800"},
+  {"address":"0x00040cf4","word":"0xeb00025b"},
+  {"address":"0x000d0cf4","word":"0xeb00025b"},
+  {"address":"0x0069cc3c","word":"0xeafffffe"}
  ]}

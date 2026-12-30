@@ -191,6 +191,12 @@ haskell_library(
     deps = [":lock-holder", "//host:base"],
 )
 
+filegroup(
+    name = "shim-catalog-data",
+    srcs = glob(["shims.json", "**/*.ld"]) + ["BUILD.bazel"],
+    visibility = ["//replacement/shim_check:__pkg__"],
+)
+
 # The camera model, the scenario loader and store-log reader, and frame checks against the encoder.
 haskell_library(
     name = "qualify",
