@@ -278,7 +278,7 @@ struct Call { entry: u32, arguments: [u32; 4], actor: Actor }
 struct Measure { result: u32, instructions: usize, holds: Vec<usize>, stack: u32 }
 
 #[derive(Clone, PartialEq, Eq)]
-struct Seen { result: Option<u32>, effects: Vec<Effect>, timers: Vec<u8>, interrupts: Vec<u8>, ticks: u32, waiting: Vec<u32>, shared: Vec<u32>, halted: Option<(u32, u32)>, released: bool, stores: Vec<(u32, u32)> }
+struct Seen { result: Option<u32>, effects: Vec<Effect>, timers: Vec<u8>, interrupts: Vec<u8>, outputs: Vec<u32>, ticks: u32, waiting: Vec<u32>, shared: Vec<u32>, halted: Option<(u32, u32)>, released: bool, stores: Vec<(u32, u32)> }
 
 struct Images<'a> { parent: &'a [u8], time: &'a Elf, submission: &'a [u8] }
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -411,6 +411,7 @@ impl Suite<'_> {
             word.copy_from_slice(&stock[0].to_le_bytes());
         }
         let interrupts = self.guest.bytes(INTERRUPT_STATE.0, INTERRUPT_STATE.1)?;
+        let outputs = words(&*self.guest.cpu, OUTPUTS, 2)?;
         let ticks = self.guest.word(TICKS)?;
         let waiting = self.waiting()?;
         let mut shared = Vec::new();
@@ -419,7 +420,7 @@ impl Suite<'_> {
         let state = self.guest.state();
         if result.is_none_or(|result| (result as i32) < 0) || state.halted.is_some() { shared[12] = 0; }
         let stores = state.stores.clone();
-        Ok(Seen { result, effects: state.effects.clone(), timers, interrupts, ticks, waiting, shared: state.stock(shared), halted: state.halted, stores, released: !state.core_masked && state.lock == if handler { 0x11 } else { 0 } })
+        Ok(Seen { result, effects: state.effects.clone(), timers, interrupts, outputs, ticks, waiting, shared: state.stock(shared), halted: state.halted, stores, released: !state.core_masked && state.lock == if handler { 0x11 } else { 0 } })
     }
     /// `returns` is whether stock's callers read r0.
     fn row(&mut self, name: &'static str, entry: u32, arguments: [u32; 4], actor: Actor, returns: bool) -> Result<u32> {
@@ -592,7 +593,7 @@ fn compare(stock: &[Observed], owned: &[Observed]) -> Vec<Row> {
             None => *before == end && after.released && (stores_equal || !name.starts_with("tick") && states(before) == states(after)),
         };
         let fields = [("result", before.result == after.result), ("effects", before.effects == after.effects), ("timers", before.timers == after.timers),
-            ("interrupts", before.interrupts == after.interrupts), ("ticks", before.ticks == after.ticks), ("waiting", before.waiting == after.waiting), ("shared", before.shared == after.shared), ("released", after.released)];
+            ("interrupts", before.interrupts == after.interrupts), ("outputs", before.outputs == after.outputs), ("ticks", before.ticks == after.ticks), ("waiting", before.waiting == after.waiting), ("shared", before.shared == after.shared), ("released", after.released)];
         let differs = fields.into_iter().filter(|(_, same)| !same).map(|(field, _)| field).collect();
         let first_effects = (0..before.effects.len().max(after.effects.len())).map(|index| (before.effects.get(index).cloned(), after.effects.get(index).cloned())).find(|(stock, owned)| stock != owned);
         Row { name, stock: stock.clone(), owned: owned.clone(), equal, stores_equal, differs, first_effects }
@@ -634,26 +635,31 @@ fn survivors(images: &Images<'_>, tasks: bool, stock: &[Observed], owned: &[Obse
     })
 }
 
-/// The second caller's calls, on the tick and the timer in slot 0.
+/// A callback that clears the handle word of the timer it runs for: `ldr r1, =OUTPUTS`, `mov r0, #0`, `str r0, [r1]`, `bx lr`.
+const CLEARING_CALLBACK: (u32, [u32; 5]) = (CALLBACKS + 0x40, [0xe59f1008, 0xe3a00000, 0xe5810000, RETURN, OUTPUTS]);
+
+/// The second caller's calls, on the tick and the timer in slot 0. `start` runs them on the start of that timer instead.
 #[derive(Clone, Copy)]
-struct Scene { name: &'static str, due: bool, periodic: bool, delay: bool, others: &'static [Other] }
+struct Scene { name: &'static str, due: bool, periodic: bool, delay: bool, start: bool, others: &'static [Other] }
 #[derive(Clone, Copy)]
-enum Other { Cancel, StartOnce, StartPeriodic, Delay }
-const SCENES: [Scene; 12] = {
+enum Other { Cancel, StartOnce, StartPeriodic, Delay, Tick }
+const SCENES: [Scene; 14] = {
     use Other::*;
     [
-        Scene { name: "not due, cancelled", due: false, periodic: true, delay: false, others: &[Cancel] },
-        Scene { name: "not due, replaced", due: false, periodic: true, delay: false, others: &[Cancel, StartPeriodic] },
-        Scene { name: "not due, another starts", due: false, periodic: true, delay: false, others: &[StartPeriodic] },
-        Scene { name: "once and due, cancelled", due: true, periodic: false, delay: false, others: &[Cancel] },
-        Scene { name: "once and due, replaced by once", due: true, periodic: false, delay: false, others: &[Cancel, StartOnce] },
-        Scene { name: "once and due, replaced by periodic", due: true, periodic: false, delay: false, others: &[Cancel, StartPeriodic] },
-        Scene { name: "once and due, another starts", due: true, periodic: false, delay: false, others: &[StartOnce] },
-        Scene { name: "periodic and due, cancelled", due: true, periodic: true, delay: false, others: &[Cancel] },
-        Scene { name: "periodic and due, replaced by once", due: true, periodic: true, delay: false, others: &[Cancel, StartOnce] },
-        Scene { name: "periodic and due, replaced by periodic", due: true, periodic: true, delay: false, others: &[Cancel, StartPeriodic] },
-        Scene { name: "delay ending, another task delays", due: true, periodic: true, delay: true, others: &[Delay] },
-        Scene { name: "no delay left, another task delays", due: false, periodic: true, delay: true, others: &[Delay] },
+        Scene { name: "not due, cancelled", due: false, periodic: true, delay: false, start: false, others: &[Cancel] },
+        Scene { name: "not due, replaced", due: false, periodic: true, delay: false, start: false, others: &[Cancel, StartPeriodic] },
+        Scene { name: "not due, another starts", due: false, periodic: true, delay: false, start: false, others: &[StartPeriodic] },
+        Scene { name: "once and due, cancelled", due: true, periodic: false, delay: false, start: false, others: &[Cancel] },
+        Scene { name: "once and due, replaced by once", due: true, periodic: false, delay: false, start: false, others: &[Cancel, StartOnce] },
+        Scene { name: "once and due, replaced by periodic", due: true, periodic: false, delay: false, start: false, others: &[Cancel, StartPeriodic] },
+        Scene { name: "once and due, another starts", due: true, periodic: false, delay: false, start: false, others: &[StartOnce] },
+        Scene { name: "periodic and due, cancelled", due: true, periodic: true, delay: false, start: false, others: &[Cancel] },
+        Scene { name: "periodic and due, replaced by once", due: true, periodic: true, delay: false, start: false, others: &[Cancel, StartOnce] },
+        Scene { name: "periodic and due, replaced by periodic", due: true, periodic: true, delay: false, start: false, others: &[Cancel, StartPeriodic] },
+        Scene { name: "delay ending, another task delays", due: true, periodic: true, delay: true, start: false, others: &[Delay] },
+        Scene { name: "no delay left, another task delays", due: false, periodic: true, delay: true, start: false, others: &[Delay] },
+        Scene { name: "starting once, expires", due: true, periodic: false, delay: false, start: true, others: &[Tick] },
+        Scene { name: "starting periodic, expires", due: true, periodic: true, delay: false, start: true, others: &[Tick] },
     ]
 };
 
@@ -663,14 +669,20 @@ fn outcomes<'a>(images: &'a Images<'a>, role: Role, scene: Scene, callback: bool
     loop {
         let mut suite = Suite { guest: Guest::open(images, role, false, None)?, images, role, rows: Vec::new() };
         suite.row("", 0x69b1a0, [CALLBACKS, 0, 0, 0], TASK, true)?;
-        let entry = if scene.delay {
+        let tick = suite.entry(0x69bde4, "xm1_time_tick")?;
+        let mut main = Call { entry: 0, arguments: [0; 4], actor: TIMER_TASK };
+        main.entry = if scene.start {
+            suite.guest.cpu.write_memory(u64::from(CLEARING_CALLBACK.0), &CLEARING_CALLBACK.1.iter().flat_map(|word| word.to_le_bytes()).collect::<Vec<_>>())?;
+            main = Call { arguments: [0, u32::from(scene.periodic), CLEARING_CALLBACK.0, OUTPUTS], actor: TASK, ..main };
+            0x69b328
+        } else if scene.delay {
             let entry = suite.entry(DELAY_TICK, "xm1_time_delay_tick")?;
             suite.row("", 0x69b9c4, [0; 4], Actor { task: 5, ..TASK }, true)?;
             if !scene.due { suite.row("", entry, [0; 4], TIMER_TASK, false)?; }
             entry
         } else {
             suite.row("", 0x69b328, [if scene.due { 0 } else { 100 }, u32::from(scene.periodic), CALLBACKS, OUTPUTS], TASK, true)?;
-            suite.entry(0x69bde4, "xm1_time_tick")?
+            tick
         };
         let handle = suite.guest.word(OUTPUTS)?;
         let actor = if callback { TIMER_TASK } else { Actor { task: 95, ..TASK } };
@@ -679,9 +691,10 @@ fn outcomes<'a>(images: &'a Images<'a>, role: Role, scene: Scene, callback: bool
             Other::StartOnce => Call { entry: 0x69b328, arguments: [1000, 0, CALLBACKS + 4, OUTPUTS + 4], actor },
             Other::StartPeriodic => Call { entry: 0x69b328, arguments: [1000, 1, CALLBACKS + 4, OUTPUTS + 4], actor },
             Other::Delay => Call { entry: 0x69b9c4, arguments: [1000, 0, 0, 0], actor },
+            Other::Tick => Call { entry: tick, arguments: [0; 4], actor: TIMER_TASK },
         }).collect();
         let place = if callback { Preempt::Callback(CALLBACKS) } else { Preempt::Before(boundary) };
-        let (_, preempted) = suite.guest.call(Call { entry, arguments: [0; 4], actor: TIMER_TASK }, place, &others)?;
+        let (_, preempted) = suite.guest.call(main, place, &others)?;
         let entered = suite.guest.state().entered;
         if preempted {
             places += 1;
@@ -700,7 +713,7 @@ fn races(images: &Images<'_>) -> Result<Vec<Race>> {
     let mut races = Vec::new();
     for scene in SCENES {
         for callback in [false, true] {
-            if callback && (!scene.due || scene.delay) { continue; }
+            if callback && (!scene.due || scene.delay || scene.start) { continue; }
             let (places_stock, stock) = outcomes(images, Role::Stock, scene, callback)?;
             let (places_owned, owned) = outcomes(images, Role::Owned, scene, callback)?;
             let only_owned = owned.iter().filter(|end| !stock.contains(end)).count();
