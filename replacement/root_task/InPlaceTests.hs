@@ -95,8 +95,8 @@ main = do
   check "a link without an entry is refused" (isLeft (ownedOf (linked [text 0x61c40c 8])))
   check "a branch to itself behind the shared panic's svc is placed" (placeOver [Placed 8 stock (code [1, 2, panicSvc, self])] boot == Right [Change 16 3 panicSvc, Change 20 4 self])
   let receipts = [("c", "b", False), ("b", "a", True), ("x", "w", False)]
-  check "the lens stamp comes from the parent or one it was staged from" (map (lensAbsentOnly receipts) ["c", "b", "a", "x"] == [True, True, False, False])
-  check "receipts in a ring end" (not (lensAbsentOnly [("a", "b", False), ("b", "a", False)] "a"))
+  check "a marked image is found through its descendants' receipts" (map (stagedFrom receipts) ["c", "b", "a", "x"] == [True, True, False, False])
+  check "receipts in a ring end" (not (stagedFrom [("a", "b", False), ("b", "a", False)] "a"))
 
   getArgs >>= \units -> case units of
     [numbering, playback, property, record] -> do

@@ -17,12 +17,15 @@ module Replacement.RootTask.InPlace
   , unitPlaced
   , unitHeldStock
   , strayBranches
-  , lensAbsentOnly
+  , stagedFrom
+  , CreationControl (..)
+  , creationControls
+  , creationControl
   ) where
 
 import qualified ArmElf as E
 import Control.Monad (forM_, unless)
-import Data.Bits (shiftR, (.&.))
+import Data.Bits (shiftR, (.&.), (.|.))
 import qualified Data.ByteString as B
 import Data.List (find, sortOn)
 import Data.Maybe (fromMaybe)
@@ -123,13 +126,42 @@ strayBranches unit boot =
   , inUnit target, target `notElem` unitEntries unit ]
   where inUnit a = any (\(from, to) -> a >= from && a < to) (unitCode unit)
 
--- | Whether the image with this digest, or one it was staged from, was stamped `lens_absent_only`. A receipt is the
--- image's digest, its parent's and the stamp.
-lensAbsentOnly :: [(String, String, Bool)] -> String -> Bool
-lensAbsentOnly receipts = go (length receipts)
+-- | Whether the image with this digest, or one it was staged from, is marked. A receipt is an image's digest, its
+-- parent's and its mark.
+stagedFrom :: [(String, String, Bool)] -> String -> Bool
+stagedFrom receipts image' = go [] [image']
   where
-    go 0 _ = False
-    go left image = or [stamped || go (left - 1) parent | (owned, parent, stamped) <- receipts, owned == image]
+    go _ [] = False
+    go seen (image : rest)
+      | image `elem` seen = go seen rest
+      | or [marked | (_, _, marked) <- named] = True
+      | otherwise = go (image : seen) ([parent | (_, parent, _) <- named] ++ rest)
+      where named = [receipt | receipt@(owned, _, _) <- receipts, owned == image]
+
+-- | A start-up fault in an image with `taskCreation` placed: Task 9's creation answers -50, or a creation on core 1 meets
+-- a `udf` between the critical pair's entry and exit.
+data CreationControl = RefuseTimerTask | Core1Fault deriving (Eq, Show)
+
+creationControls :: [(String, CreationControl)]
+creationControls = [("refuse-timer-task", RefuseTimerTask), ("core1-fault", Core1Fault)]
+
+-- | The control's words, its stub in the unit's fill. Refused: an image without this link of the unit.
+creationControl :: CreationControl -> B.ByteString -> Either String [Change]
+creationControl control boot = do
+  stay <- jump entry submit
+  let (site, held) = case control of RefuseTimerTask -> (entry, stay); Core1Fault -> (entered, 0xe1a0a000)
+  enter <- jump site stub
+  back <- jump (stub + 16) entered
+  submitted <- jump (stub + 8) submit
+  let code = case control of
+        RefuseTimerTask -> [0xe1d0c0b0, 0xe35c0009, 0x1a000000 .|. submitted .&. 0xffffff, 0xe3e00031, 0xe12fff1e] -- ldrh r12, [r0]; cmp r12, #9; bne submit; mvn r0, #49; bx lr
+        Core1Fault -> [0xe1a0a000, 0xee120e10, 0xe3041003, 0xe1500001, 0x0a000000 .|. (back + 1) .&. 0xffffff, bothTrap] -- mov r10, r0; mrc p14, 0, r0, c2, c0, 0; movw r1, #0x4003; cmp r0, r1; beq past the site
+      changes = Change site held enter : [Change at bothTrap word | (at, word) <- zip [stub, stub + 4 ..] code, word /= bothTrap]
+  forM_ changes $ \change -> unless (wordAt boot (changeAddress change) == changeOld change)
+    (Left (hex (changeAddress change) ++ " does not hold the word the control replaces"))
+  pure changes
+  where
+    entry = 0x725dd8; submit = 0x725ea4; entered = 0x725ed0; stub = 0x7260a4
 
 applyChanges :: B.ByteString -> [Change] -> B.ByteString
 applyChanges boot = B.concat . go 0 . sortOn changeAddress
