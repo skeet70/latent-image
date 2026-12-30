@@ -16,7 +16,7 @@ pub(crate) fn read_halfword(source: &[u8], index: usize) -> u16 {
     if !cfg!(storage_halfword_split) && bytes.as_ptr() as usize & 1 == 0 {
         u16::from_le(unsafe { bytes.as_ptr().cast::<u16>().read_volatile() })
     } else {
-        if cfg!(storage_halfword_split) { u16::from_le_bytes([read_live(&bytes[0]), read_live(&bytes[1])]) } else { u16::from_le_bytes([bytes[0], bytes[1]]) }
+        if cfg!(storage_halfword_split) { u16::from_be_bytes([read_live(&bytes[1]), read_live(&bytes[0])]) } else { u16::from_le_bytes([bytes[0], bytes[1]]) }
     }
 }
 
