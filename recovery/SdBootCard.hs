@@ -12,6 +12,7 @@ module SdBootCard
   , JournalSlot, slotFirstSector, slotSectorCount, readJournalSlots
   , JournalCard (..), readJournalCard
   , DeviceFacts (..), checkDevice
+  , admitSwitchOff
   ) where
 
 import Control.Monad (forM, unless, when)
@@ -21,6 +22,18 @@ import qualified Data.ByteString.Char8 as BC
 import Data.Char (isAsciiLower, isAsciiUpper, isDigit, toLower, toUpper)
 import Data.List (sort, sortOn)
 import Data.Word (Word32, Word64, Word8)
+
+-- | Refuses an FFBOOT that holds the marker of `replacement/saclac/root_image/switch_off.rs` without the fault path of
+-- `Replacement.RootTask.SwitchOff`.
+admitSwitchOff :: B.ByteString -> Either String ()
+admitSwitchOff boot = when (needs && not entered)
+  (Left "this Root enters the fault path at 0xb28608 when it panics, and the image does not hold that path")
+  where
+    needs = not (B.null (snd (B.breakSubstring (BC.pack "XM1:needs b28608") boot)))
+    -- Core 0's fault and tick calls, as `bl` and `bleq` into the path, and its panic entry's `b`.
+    entered = B.length boot > 0xb28610 && word 0xb25028 == 0xeb000d74 && word 0xb25008 == 0x0b000d7d && word 0xb28608 `shiftR` 24 == 0xea
+    word :: Int -> Word32
+    word at = sum [fromIntegral (B.index boot (at + i)) `shiftL` (8 * i) | i <- [0 .. 3]]
 
 sectorBytes :: Int
 sectorBytes = 512

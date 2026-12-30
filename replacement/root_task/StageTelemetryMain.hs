@@ -2,7 +2,7 @@
 module Main (main) where
 
 import qualified ArmElf as E
-import Control.Monad (foldM, forM, forM_)
+import Control.Monad (foldM, forM, forM_, unless)
 import Data.Aeson (FromJSON (..), Value (Object), eitherDecodeStrict', encode, object, toJSON, withObject, (.:), (.:?), (.=))
 import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (Pair)
@@ -3296,6 +3296,7 @@ stageColdRootImage step form control bootPath sysPath prefix = do
   constants <- checked (symbol "__root_constants_end")
   H.ensure (sha sys == coldSysDigest) "the stage requires the admitted FFSYS"
   H.ensure (sha parent == RootImage.parentDigest) "the parent is not the pinned image"
+  H.ensure (SwitchOff.hasSwitchOff parent) "the parent lacks the fault path that Root's panics enter"
   H.ensure (sha flat == RootImage.linkDigest) "the link is not the pinned Root image"
   H.ensure (linked == start && start < end && end <= recordAt && end .&. 3 == 0 && fromIntegral (end - start) <= B.length flat)
     "the image is not linked at the Root range"
@@ -3341,6 +3342,36 @@ stageColdRootImage step form control bootPath sysPath prefix = do
     , "loaded_range" .= object ["start" .= start, "bytes" .= (constants - start), "sha256" .= sha (B.take (fromIntegral (constants - start)) flat)
         , "crc32" .= R.crc32 (B.take (fromIntegral (constants - start)) flat)]
     , "changed_spans" .= map span' ((Layout.imageBase, Layout.imageBase + Layout.headerBytes) : (start, end) : occupied ++ sites) ])]
+
+-- | Clears the test terminal's flag in the witness's block, so the image runs until the switch. The twin is the parent.
+stageColdTerminalOff :: FilePath -> FilePath -> IO ()
+stageColdTerminalOff bootPath sysPath =
+  stageColdChanges "cold-terminal-off-sd.json" TwinKeepsParent [] (\boot -> do
+    let at = witnessBlock + 0x0c
+        flags = U.word32At boot (fromIntegral at)
+    unless (flags .&. 4 /= 0) (Left "the image has no test terminal armed")
+    pure ([], [Guards.Change at flags (flags .&. complement 4)])) bootPath sysPath bootPath
+
+-- | Replaces the Root link an image holds by the pinned one. The twin is the parent.
+stageColdRootUpdate :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdRootUpdate oldPrefix newPrefix bootPath sysPath = do
+  let link prefix = do
+        bytes <- H.readRegular 0x1000000 (prefix ++ ".bin")
+        symbols <- H.readRegular 0x1000000 (prefix ++ ".symbols") >>= checked . F.parseSymbols
+        pure (bytes, \name -> F.symbolAddress <$> F.lookupSymbol symbols name)
+  old <- link oldPrefix
+  new <- link newPrefix
+  parent <- H.readRegular 0x2000000 bootPath
+  H.ensure (sha (fst new) == RootImage.linkDigest) "the link is not the pinned Root image"
+  H.ensure (SwitchOff.hasSwitchOff parent) "the parent lacks the fault path that Root's panics enter"
+  constants <- checked (snd new "__root_constants_end")
+  let start = RootImage.imageStart
+      loaded = B.take (fromIntegral (constants - start)) (fst new)
+  stageColdChanges "cold-root-update-sd.json" TwinKeepsParent
+    [ "old_link_sha256" .= sha (fst old), "new_link_sha256" .= sha (fst new)
+    , "usb_windows" .= [object ["name" .= name, "start" .= at, "bytes" .= bytes] | (name, at, bytes) <- RootImage.usbWindows]
+    , "loaded_range" .= object ["start" .= start, "bytes" .= (constants - start), "sha256" .= sha loaded, "crc32" .= R.crc32 loaded] ]
+    (\boot -> (,) [] <$> RootImage.rootUpdate old new boot) bootPath sysPath bootPath
 
 rootControl :: RootImage.Step -> RootImage.Control -> FilePath -> FilePath -> FilePath -> IO ()
 rootControl step = stageColdRootImage step RootImage.RestoringExit . Just
@@ -3742,6 +3773,8 @@ main = getArgs >>= \args -> case args of
   ["cold-helper-check", parentBoot, parentSys, prefix] -> stageColdHelperCheck parentBoot parentSys prefix
   ["lamp-frames", boot] -> printLampFrames boot
   ["cold-switch-off", parentBoot, parentSys, prefix] -> stageColdSwitchOff parentBoot parentSys prefix
+  ["cold-root-update", oldPrefix, newPrefix, parentBoot, parentSys] -> stageColdRootUpdate oldPrefix newPrefix parentBoot parentSys
+  ["cold-terminal-off", parentBoot, parentSys] -> stageColdTerminalOff parentBoot parentSys
   ["cold-witness-update", oldPrefix, oldBank, newPrefix, newBank, parentBoot, parentSys, twin] ->
     stageColdWitnessUpdate (oldPrefix, oldBank) (newPrefix, newBank) parentBoot parentSys twin
   ["cold-helper-check-control", "loader-a-compare", mutants, parentBoot, parentSys] -> do
@@ -3818,6 +3851,8 @@ main = getArgs >>= \args -> case args of
       ,"       stage-root-telemetry cold-helper-check PARENT_FFBOOT PARENT_FFSYS WITNESS_CHECK_PREFIX"
       ,"       stage-root-telemetry lamp-frames FFBOOT"
       ,"       stage-root-telemetry cold-switch-off PARENT_FFBOOT PARENT_FFSYS OFF_PREFIX"
+      ,"       stage-root-telemetry cold-root-update OLD_LINK_PREFIX NEW_LINK_PREFIX PARENT_FFBOOT PARENT_FFSYS"
+      ,"       stage-root-telemetry cold-terminal-off PARENT_FFBOOT PARENT_FFSYS"
       ,"       stage-root-telemetry cold-witness-update OLD_CHECK_PREFIX OLD_SPIN_PREFIX NEW_CHECK_PREFIX NEW_SPIN_PREFIX CHECKED_FFBOOT CHECKED_FFSYS STOCK_ROLE_FFBOOT"
       ,"       stage-root-telemetry cold-helper-check-control (loader-a-compare LOADER_A_MUTANTS_MEMORY_RUN | probe-without-it | probe-svc | tick-start-panic | core1-thumb-ticks | first-helper-svc) CHECKED_FFBOOT CHECKED_FFSYS"
       ,"       stage-root-telemetry cold-nand-guards (none | nand | nand-backup) PARENT_FFBOOT PARENT_FFSYS TWIN_FFBOOT"

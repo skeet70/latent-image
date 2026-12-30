@@ -12,6 +12,7 @@ module Replacement.RootTask.RootImage
   , core1Leaving
   , usbWindows
   , rootChanges
+  , rootUpdate
   ) where
 
 import Control.Monad (forM, unless)
@@ -85,7 +86,7 @@ imageStart = 0xb3e000
 -- | The admitted parent FFBOOT, and `root-image-fits-link.bin`.
 parentDigest, linkDigest :: String
 parentDigest = "48bd84988bb1d1bc5dcc73fd9353c9090c95b01978f853c624fea85cb49cf0d4"
-linkDigest = "a54103a5282972c790a19a1874aab49be0a4f59e0f08c9192668592acf634f0a"
+linkDigest = "0b9072833b810fd0b4973facec5b5d19a3352e7bc51dae8c42d76c188ab1869c"
 
 -- | In the retired run "blocks", at its end; the held loops fill it from `0x4b518` up.
 exitStub, core1Stub :: Word32
@@ -149,6 +150,37 @@ taskStack = imageStart - 0x8000
 -- record.
 usbWindows :: [(String, Word32, Word32)]
 usbWindows = [("task43_message", 0x4169d374, 12), ("root_record", 0xbf19bc, 0x44), ("live_view_position_inputs", 0xbf19b4, 8), ("core1_exception", 0x400df0d8, 0x44)]
+
+-- | The word changes that put a later link in the place of the one an image holds. A link is its bytes from `imageStart`
+-- and its symbols.
+rootUpdate :: (B.ByteString, String -> Either String Word32) -> (B.ByteString, String -> Either String Word32) -> B.ByteString -> Either String [Change]
+rootUpdate (old, oldSymbol) (new, newSymbol) boot = do
+  oldBytes <- linked "old" old oldSymbol
+  newBytes <- linked "new" new newSymbol
+  let bank = B.take (0xbf1a00 - fromIntegral imageStart) (B.drop (fromIntegral imageStart) boot)
+      held = oldBytes <> B.replicate (B.length bank - B.length oldBytes) 0
+      next = newBytes <> B.replicate (B.length bank - B.length newBytes) 0
+  unless (bank == held) (Left "the bank does not hold the old link")
+  sites <- forM published $ \(at, link, name, needed) -> do
+    was <- (.|. link) <$> (oldSymbol name >>= jump at)
+    now <- (.|. link) <$> (newSymbol name >>= jump at)
+    let word = wordAt boot at
+    if word == was then pure [Change at word now]
+      else if needed then Left ("0x" ++ showHex at " does not enter the old link") else pure []
+  pure ([Change (imageStart + fromIntegral at) (wordAt held (fromIntegral at)) (wordAt next (fromIntegral at))
+      | at <- [0, 4 .. B.length bank - 4], B.take 4 (B.drop at held) /= B.take 4 (B.drop at next)]
+    ++ filter (\change -> changeOld change /= changeNew change) (concat sites))
+  where
+    linked which bytes symbol = do
+      size <- subtract imageStart <$> symbol "__root_end"
+      unless (size .&. 3 == 0 && fromIntegral size <= B.length bytes && size <= 0xbf19b4 - imageStart) (Left ("the " ++ which ++ " link does not fit"))
+      pure (B.take (fromIntegral size) bytes)
+    -- Site, link bit, symbol, and whether every step publishes it.
+    published =
+      [ (0xef8d1c, 0x01000000, "xm1_root_create_task_bridge", True), (0xef8d48, 0x01000000, "xm1_root_start_soak", False)
+      , (0x437a4, 0, "xm1_root_count_resume", True), (exitStub + 20, 0, "xm1_root_count_return", True)
+      , (0xf01bc8, 0, "xm1_saclac_driver_bridge", True), (0xefcb88, 0, "xm1_saclac_router_entry_bridge", True)
+      , (0xefca6c, 0, "xm1_saclac_dispatch_entry_bridge", True) ]
 
 -- | The retired spans the step occupies and its word changes, with the linked image's symbols. `0xef8d1c` and `0xef8d48`
 -- are in the parent's owned Task 43 constructor. Refused: a site that does not hold the word replaced, and whatever

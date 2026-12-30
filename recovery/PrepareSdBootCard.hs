@@ -76,7 +76,9 @@ readInputs boot system dcim = do
   dcimFolders <- mapM (\(folder, files) -> do
       contents <- mapM (\(name, path) -> (,) name <$> H.readRegular (32 * 1024 * 1024) path) files
       either H.failH pure (dcimFolder folder contents)) folders
-  Inputs <$> H.readRegular (32 * 1024 * 1024) boot <*> H.readRegular 4096 system <*> pure dcimFolders
+  ffboot <- H.readRegular (32 * 1024 * 1024) boot
+  either H.failH pure (admitSwitchOff ffboot)
+  Inputs ffboot <$> H.readRegular 4096 system <*> pure dcimFolders
 
 sectorsArgument :: String -> IO Word64
 sectorsArgument text = case reads text of

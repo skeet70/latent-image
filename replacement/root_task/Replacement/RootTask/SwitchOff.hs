@@ -1,6 +1,6 @@
 -- | Puts the fault path that switches outputs off (`//replacement/witness:witness-off-runs`) in an image with the K-form
 -- witness: its three runs, and core 0's fault and tick calls sent through its entries to their old targets.
-module Replacement.RootTask.SwitchOff (Run (..), runName, runStart, runSpace, stateBlock, switchOffChanges) where
+module Replacement.RootTask.SwitchOff (Run (..), runName, runStart, runSpace, stateBlock, switchOffChanges, hasSwitchOff) where
 
 import Control.Monad (forM_, unless, when)
 import Data.Bits (shiftL, shiftR, (.&.), (.|.))
@@ -44,6 +44,13 @@ faultCall, tickCall, core1Park :: Word32
 faultCall = 0xb25028
 tickCall = 0xb25008
 core1Park = 0xd0cf4
+
+-- | Whether both of core 0's calls enter the path, and its panic entry and body hold code.
+hasSwitchOff :: B.ByteString -> Bool
+hasSwitchOff boot = B.length boot >= 0x1040000
+  && fmap (.&. 0xffffff) (jump faultCall faultEntry) == Right (wordAt boot faultCall .&. 0xffffff)
+  && fmap (.&. 0xffffff) (jump tickCall tickEntry) == Right (wordAt boot tickCall .&. 0xffffff)
+  && wordAt boot (runStart Entries + 8) `shiftR` 24 == 0xea && wordAt boot (runStart Body) /= 0
 
 -- | The spans taken and the changes. Refused: a parent whose runs or state are not clear, whose two calls are not `bl` and
 -- `bleq` into the bank, or whose core 1 reaches the bank's second fault entry.

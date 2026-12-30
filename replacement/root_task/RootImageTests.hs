@@ -83,6 +83,21 @@ main = do
         ++ ["the control changes the interrupt exit" | either (const True) (elem 0x40360) (sites Soak StockExit)]
         ++ ["a site without its stock word was admitted" | not (isLeft (changesOf Soak RestoringExit (without 0xef8d48)))]
         ++ ["a stub over words that are not the trap fill was admitted" | not (isLeft (changesOf Soak RestoringExit (without 0x4b41c)))]
+        ++ ["the update of a " ++ show step ++ " image differs from staging the later link" | step <- [Owned, OwnedAlone]
+           , let updated = staged step oldLink >>= \boot -> foldl put boot <$> rootUpdate oldLink newLink boot
+           , isLeft updated || updated /= staged step newLink]
+        ++ ["an image with another link was updated" | not (isLeft (staged Owned newLink >>= rootUpdate oldLink newLink))]
+      linkOf byte size shift =
+        ( B.replicate (fromIntegral size) byte
+        , \name -> if name == "__root_end" then Right (imageStart + size) else maybe (Left name) (Right . (+ shift)) (lookup name symbols) )
+      oldLink = linkOf 1 0x60 0
+      newLink = linkOf 2 0x40 8
+      staged step (bytes, symbol) = do
+        let boot = image stock
+        changes <- snd <$> rootChanges step RestoringExit symbol boot
+        pure (foldl put (let (before, after) = B.splitAt (fromIntegral imageStart) boot in B.concat [before, bytes, B.drop (B.length bytes) after]) changes)
+      put boot change = let (before, after) = B.splitAt (fromIntegral (changeAddress change)) boot in
+        B.concat [before, B.pack [fromIntegral (changeNew change `shiftR` place) | place <- [0, 8, 16, 24]], B.drop 4 after]
   mapM_ putStrLn failures
   unless (null failures) exitFailure
   putStrLn "root image words: ok"

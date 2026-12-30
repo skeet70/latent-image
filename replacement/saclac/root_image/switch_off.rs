@@ -3,6 +3,11 @@
 
 use xm1_trace_wire::switch_off_progress as state;
 
+/// The stage tool and the card tool refuse an image that holds this without the path (`recovery/SdBootCard.hs`).
+#[used]
+#[no_mangle]
+static XM1_ROOT_NEEDS_SWITCH_OFF: [u8; 16] = *b"XM1:needs b28608";
+
 /// Stock's image task may run the shutter's motors on either.
 const VIEW_START: u16 = 0x3f26;
 const VIEW_STOP: u16 = 0x3f27;

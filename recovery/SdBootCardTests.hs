@@ -46,6 +46,16 @@ flipAt at bytes = B.take at bytes <> B.singleton (complement (B.index bytes at))
 
 main :: IO ()
 main = do
+  let le :: Int -> B.ByteString
+      le value = B.pack [fromIntegral (value `div` place) | place <- [1, 0x100, 0x10000, 0x1000000]]
+      put bytes (at, new) = B.concat [B.take at bytes, new, B.drop (at + B.length new) bytes]
+      plain = B.replicate 0xb40000 0
+      marked = put plain (0xb3f000, B.pack (map (fromIntegral . fromEnum) "XM1:needs b28608"))
+      path' = [(0xb25028, le 0xeb000d74), (0xb25008, le 0x0b000d7d), (0xb28608, le 0xea000010)]
+  expect "an image whose Root needs no fault path is admitted" (admitSwitchOff plain == Right ())
+  expect "a Root that needs the fault path is refused without it" (isLeft (admitSwitchOff marked))
+  expect "a Root that needs the fault path is admitted with it" (admitSwitchOff (foldl put marked path') == Right ())
+  expect "each word of the fault path is needed" (all (isLeft . admitSwitchOff . foldl put marked) [filter (/= gone) path' | gone <- path'])
   directory <- getEnv "TEST_TMPDIR"
   geometry <- either (ioError . userError) pure (cardGeometry (fromIntegral readerCard))
   -- mkfs.fat 4.2 -F 32 -S 512 -h 2048 --invariant on a 15,124,480-sector file reports 255 heads, 63 sectors per

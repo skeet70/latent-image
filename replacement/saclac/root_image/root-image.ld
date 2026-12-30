@@ -5,7 +5,7 @@
 ENTRY(xm1_saclac_dispatch_entry)
 EXTERN(XM1_KERNEL_BOUNDARY XM1_SACLAC_TASK_STACK XM1_SACLAC_CONSTRUCTOR_STACK xm1_root_create_task_bridge)
 EXTERN(xm1_saclac_dispatch_entry xm1_saclac_router_entry xm1_saclac_driver_entry)
-EXTERN(xm1_root_start_soak xm1_root_count_return xm1_root_count_resume)
+EXTERN(xm1_root_start_soak xm1_root_count_return xm1_root_count_resume XM1_ROOT_NEEDS_SWITCH_OFF)
 XM1_ROOT_RECORD = 0x00bf19c0;
 XM1_ROOT_IMAGE_CRC = XM1_ROOT_RECORD - 4;
 XM1_ROOT_POSITION_INPUTS = XM1_ROOT_IMAGE_CRC - 8;
@@ -40,7 +40,7 @@ SECTIONS {
   } > ROOT
   .rodata : ALIGN(4) {
     KEEP(*(.rodata.XM1_KERNEL_BOUNDARY)) KEEP(*(.rodata.XM1_SACLAC_TASK_STACK)) KEEP(*(.rodata.XM1_SACLAC_CONSTRUCTOR_STACK))
-    KEEP(*(.rodata.XM1_REQUIRES_LENS_SAFETY_CONTRACT)) KEEP(*(.rodata.XM1_LENS_ABSENT_ONLY))
+    KEEP(*(.rodata.XM1_REQUIRES_LENS_SAFETY_CONTRACT)) KEEP(*(.rodata.XM1_LENS_ABSENT_ONLY)) KEEP(*(.rodata.XM1_ROOT_NEEDS_SWITCH_OFF))
     *(.rodata .rodata.* .data.rel.ro .data.rel.ro.*)
     . = ALIGN(4);
     __root_constants_end = .;
