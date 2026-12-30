@@ -51,6 +51,8 @@ let
     # the parameter sets the lengths the clip header expects. The sound patch
     # adds a serial audio node with both directions. Both port upstream
     # (76832f248, e3da89e09).
+    # The first-line patch lets a run document name the interrupt line served
+    # first at equal priority.
     patches = [
       ./fujimod-unicorn-context-align.patch
       ./fujimod-classified-watch.patch
@@ -77,6 +79,7 @@ let
       ./fujimod-hdmi-television.patch
       ./fujimod-video-starts.patch
       ./fujimod-sound-duplex.patch
+      ./fujimod-irq-first-line.patch
     ] ++ extraPatches;
   };
   # Upstream's mise.toml pins Rust 1.99.1; cargo 1.98 rejects the workspace's
@@ -106,6 +109,8 @@ rustPlatform.buildRustPackage {
       --target ${pkgs.stdenv.targetPlatform.rust.rustcTargetSpec} --offline
     cargo test -p fujimod-emulator-devices -p fujimod-emulator-exr2-io hdmi --locked -j "$CARGO_BUILD_JOBS" --profile release \
       --target ${pkgs.stdenv.targetPlatform.rust.rustcTargetSpec} --offline --lib
+    cargo test -p fujimod-emulator-devices --locked -j "$CARGO_BUILD_JOBS" --profile release \
+      --target ${pkgs.stdenv.targetPlatform.rust.rustcTargetSpec} --offline --lib exr2::irq
     cargo test -p fujimod-emulator-exr2-codecs --all-features --locked -j "$CARGO_BUILD_JOBS" --profile release \
       --target ${pkgs.stdenv.targetPlatform.rust.rustcTargetSpec} --offline
     cargo test -p fujimod-emulator --locked -j "$CARGO_BUILD_JOBS" --profile release \
