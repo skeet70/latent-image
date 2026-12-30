@@ -1,8 +1,22 @@
 # A Hasselblad-style UI for the X-M1: proposal
 
-Status: design proposal for [#80](https://github.com/skeet70/latent-image/issues/80), for evaluation. Nothing is decided or implemented. It targets the owned menu system ([#128](https://github.com/skeet70/latent-image/issues/128)), the owned renderer ([#176](https://github.com/skeet70/latent-image/issues/176)) and the settings service ([#127](https://github.com/skeet70/latent-image/issues/127)), not a patch to stock firmware.
+Status: design proposal for [#80](https://github.com/skeet70/latent-image/issues/80), accepted on 2026-12-30 as the interface of version 0.1, with the changes below. The screens are mockups; none is implemented. It targets the owned menu system ([#128](https://github.com/skeet70/latent-image/issues/128)), the owned renderer ([#176](https://github.com/skeet70/latent-image/issues/176)) and the settings service ([#127](https://github.com/skeet70/latent-image/issues/127)), not a patch to stock firmware.
 
 Sources: the Hasselblad user manuals for the [X2D II 100C](https://cdn.hasselblad.com/manuals/X2D_II_100C_User_Manual/User_Manual/X2D_II_100C_User_Manual_v1.0_en.pdf), [X2D 100C](https://cdn.hasselblad.com/manuals/X2D_100C_User_Manual/User_Manual/X2D_100C_User_Manual_v1.4_EN.pdf), [X1D II 50C](https://cdn.hasselblad.com/manuals/X1D-II-50C-User-Manual/1.0.0.0/X1D-II-50C-User-Guide-en.pdf) and [907X & CFV 100C](https://cdn.hasselblad.com/manuals/907X_&_CFV_100C_User_Manual/User_Manual/CFV_100C_User_Manual_EN.pdf), reviews cited where quoted, and the [X-M1 owner's manual](https://dl.fujifilm-x.com/support/manual/x/fujifilm_xm1_manual_en.pdf) (cited by PDF page as "X-M1 manual p.N"). X-M1 menu rows and their order are also bound to firmware 1.50 nodes in this repository ([settings byte map](settings-byte-map-150.md), [recipe-bank UI census](recipe-bank-ui-ownership.md), [owner-recorded menus](../docs/camera-menus-human-recorded-1.50.txt)).
+
+## What version 0.1 changes
+
+The [inventory of version 0.1](../spec/11-incremental-firmware-replacement.md#accepted-inventory-of-version-01) decides what the interface has to offer. Where it differs from the sections below, it applies.
+
+- **Silent mode:** 0.1 makes no sounds, so there is no silent mode, no toast for it and no sound row. Holding DISP/BACK does nothing until it gets another job. The flash and the AF illuminator follow their own settings.
+- **Control lock:** left out. Holding MENU/OK does nothing. Holding Q still switches sunlight mode.
+- **Rows that are left out:** scene position, Adv. mode and multiple exposure, macro, IS mode, AE/AF-lock button, continuous shooting, long exposure NR, red-eye removal, save original image, everything under Connect except USB, language, sound, sensor cleaning, and in playback crop, resize, rotate, protect, favorites, slide show, search, photobook, panorama, voice memo and printing.
+- **Refused dial positions:** SP, Adv., Portrait, Landscape and Sport show that the position is not in this version, and take no picture. The rule for grey tiles applies to AUTO and SR+ only.
+- **Shutter scale:** it ends at 30 s. Bulb is refused.
+- **Brackets** switch the flash off, and the drive editor says so.
+- **C** is a bank of named settings instead of stock's CUSTOM SET. Turning the dial to C loads the entry chosen as the default. The Control Screen is to open with the focus on the bank at C, so that Q and one turn of the main dial switch the entry; whether that is quick enough is open ([#236](https://github.com/skeet70/latent-image/issues/236)).
+- **Aperture control and the focus-ring aids** are shown like the rest and are experimental until a suitable lens has been tested.
+- **English only.** The font needs Latin characters.
 
 ## 1. What people like about Hasselblad's UI
 
