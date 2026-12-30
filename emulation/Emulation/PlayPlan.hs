@@ -11,7 +11,7 @@ import Data.Word (Word32)
 import Replacement.RootTask.GuardWindows (guardWindows)
 import Replacement.RootTask.ReadRam (Window (..))
 
-data PlayPlan = Kd1 | Kd2 | Rt1 | App1a | App1b deriving (Eq, Show, Enum, Bounded)
+data PlayPlan = Kd1 | Kd2 | Rt1 | App1a | App1b | Root1 deriving (Eq, Show, Enum, Bounded)
 
 parsePlan :: String -> Maybe PlayPlan
 parsePlan name = case name of
@@ -20,6 +20,7 @@ parsePlan name = case name of
   "rt1" -> Just Rt1
   "app1a" -> Just App1a
   "app1b" -> Just App1b
+  "root1" -> Just Root1
   _ -> Nothing
 
 -- | Whether a key opened another photo after the first.
@@ -51,7 +52,7 @@ playWindows plan receipt =
     Kd2 -> guardedWindows (Window 0x40a5b0c0 0x30 "core-1 MPU regions, settled sample log") 0xb0
     Rt1 -> checkedWindows
     App1a -> routedWindows
-    App1b -> routedWindows ++
+    App1b -> routedWindows ++ rootWindows ++
       -- The settings bank, its saved header, area 3's live record, and the record store's registration state, which holds
       -- 0x89f8f0 and 0x89f9c0.
       [ Window 0x0096cc64 248 "settings bank, first 248 bytes", Window 0x0096cd5c 202 "settings bank, rest"
@@ -60,7 +61,17 @@ playWindows plan receipt =
       , Window 0x008e0080 12 "record store cache tags"
       -- Its header is the same with and without the boot failure codes.
       , Window 0x00002028 4 "boot record 1, core 0's wait for core 1" ]
+    Root1 -> routedWindows ++ rootWindows ++
+      -- Stock's boot records: loader A's log and clock page, the bad-block list and the lens power flag.
+      [ Window 0x400a0000 192 "pad inputs and boot logs", Window 0x400a00c0 136 "clock status, conversions, lens power flag"
+      , Window 0x00004310 84 "bad-block count and list", Window 0x0061c188 4 "image 4's bad-block pointer"
+      , Window 0x008e1f5c 4 "lens driver's power flag" ]
   where alias = receipt + 0x40000000
+
+rootWindows :: [Window]
+rootWindows =
+  [ Window 0x00bf19bc 68 "Root's image CRC and record", Window 0x400df0d8 68 "domain B's exception record"
+  , Window 0x4169d374 12 "Task 43's last message" ]
 
 -- | RT1's windows with the loader's receipt and the routing session.
 routedWindows :: [Window]
