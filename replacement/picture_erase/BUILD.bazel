@@ -1,0 +1,78 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_host_rlib", "xm1_rust_host_test", "xm1_rust_rlib")
+
+package(default_visibility = ["//visibility:public"])
+
+_SOURCES = glob(["src/*.rs"], exclude = ["src/lib.rs"]) + [
+    "//replacement/vendor_protocol:filesystem_%s.rs" % name
+    for name in ["catalog", "exfat", "file_cpu", "format", "mount", "sector", "survey", "tables"]
+]
+
+xm1_rust_rlib(
+    name = "arm",
+    src = "src/lib.rs",
+    crate_name = "xm1_picture_erase",
+    data = _SOURCES,
+)
+
+xm1_rust_host_rlib(
+    name = "host",
+    src = "src/lib.rs",
+    crate_name = "xm1_picture_erase",
+    data = _SOURCES,
+)
+
+xm1_rust_host_test(
+    name = "tests",
+    src = "tests/tests.rs",
+    crate_name = "xm1_picture_erase_tests",
+    data = ["tests/disk.rs"],
+    rlib_deps = {"xm1_picture_erase": ":host"},
+)
+
+# Each control breaks one rule, and the named test has to fail on it.
+_CONTROLS = {
+    "chain_first": "a_cut_at_any_write_costs_no_other_picture",
+    "identity_ignored": "a_picture_that_is_not_the_one_shown_stays",
+    "read_error_is_damage": "a_read_error_is_not_a_damaged_chain",
+    "unconfirmed_name_frees": "the_folder_sector_decides_what_an_erase_answers",
+}
+
+[xm1_rust_host_rlib(
+    name = "host-control-" + control,
+    src = "src/lib.rs",
+    crate_name = "xm1_picture_erase",
+    data = _SOURCES,
+    out = "control-%s/libxm1_picture_erase.rlib" % control,
+    rustc_flags = ["--cfg", "picture_erase_control_" + control],
+    testonly = True,
+) for control in _CONTROLS]
+
+[xm1_rust_host_test(
+    name = "tests-control-" + control,
+    src = "tests/tests.rs",
+    crate_name = "xm1_picture_erase_tests",
+    data = ["tests/disk.rs"],
+    rlib_deps = {"xm1_picture_erase": ":host-control-" + control},
+    tags = ["manual"],
+) for control in _CONTROLS]
+
+sh_test(
+    name = "controls",
+    srcs = ["controls.sh"],
+    args = ["$(location :tests-control-%s-binary)=%s" % item for item in _CONTROLS.items()],
+    data = [":tests-control-%s-binary" % control for control in _CONTROLS],
+)
+
+sh_test(
+    name = "computer-check",
+    srcs = ["computer-check.sh"],
+    args = [
+        "$(rootpath :tests-binary)",
+        "$(rootpath @lab_dosfstools//:bin/fsck.fat)",
+    ],
+    data = [
+        ":tests-binary",
+        "@lab_dosfstools//:bin/fsck.fat",
+    ],
+)

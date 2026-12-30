@@ -1,0 +1,686 @@
+//! Erases on cards in memory, with a fault at every write.
+
+mod disk;
+
+use xm1_picture_erase::chain::{uncrossed, CardFault, Damage};
+use disk::{entry, Cut, Disk, Fault, File, BOOT_FILE_CLUSTERS, PARTITION};
+use xm1_picture_erase::erase::{erase_picture, identify, DamagedChain, Failure, Refusal, Space, Volume, Workspace};
+use xm1_picture_erase::filesystem_file_cpu::allocate_cluster;
+use xm1_picture_erase::filesystem_format::{Cluster, FatKind, FormatControl, SectorCount};
+use xm1_picture_erase::filesystem_mount::{mount, Mounted};
+use xm1_picture_erase::list::{Doubt, Next, Tally};
+use xm1_picture_erase::picture::{CardIdentity, Conditions, Insertions, PictureIdentity, PictureName, ShortName, Supply};
+
+const KINDS: [FatKind; 3] = [FatKind::Fat12, FatKind::Fat16, FatKind::Fat32];
+const GOOD: Conditions = Conditions { supply: Supply::Sufficient, file_open: false, write_protected: false };
+const FOLDER: ShortName = ShortName(*b"100_FUJI   ");
+const TARGET: [u8; 11] = *b"DSCF0002JPG";
+
+fn picture(name: &[u8; 11], clusters: &[u32], time: u32) -> File {
+    File { name: *name, long: None, attributes: 0x20, clusters: clusters.to_vec(), size: (clusters.len() as u32 * 512).saturating_sub(100), time }
+}
+fn name(file: &[u8; 11]) -> PictureName {
+    PictureName::new(FOLDER, ShortName(*file)).unwrap()
+}
+
+/// The first cluster whose entry starts in the second sector of a table. On FAT12 the entry before it lies in both.
+fn edge(kind: FatKind) -> u32 {
+    match kind {
+        FatKind::Fat12 => 342,
+        FatKind::Fat16 => 256,
+        _ => 128,
+    }
+}
+fn shapes(kind: FatKind) -> Vec<Vec<u32>> {
+    let edge = edge(kind);
+    vec![
+        vec![40],
+        vec![60, 58, 70, 71],
+        (edge - 6..edge + 6).collect(),
+        // Leaves the first sector and comes back to it.
+        vec![40, 41, edge + 3, 42, 43],
+        vec![edge - 1, 44],
+    ]
+}
+/// Pictures around the one to erase, with entries in the same sectors of folder and tables.
+fn disk(kind: FatKind, target: File) -> Disk {
+    let edge = edge(kind);
+    Disk::new(kind, 0, &[
+        picture(b"DSCF0001JPG", &[30, 31, edge + 20, 32], 0x5822_1111),
+        target,
+        picture(b"DSCF0003RAF", &[33, edge + 21, edge + 22], 0x5822_2222),
+        picture(b"DSCF0004MOV", &[34], 0x5822_3333),
+    ])
+}
+
+struct Session {
+    mounted: Mounted,
+    capacity: SectorCount,
+    marks: Vec<u8>,
+    workspace: Box<Workspace>,
+}
+impl Session {
+    fn new(disk: &mut Disk) -> Self {
+        let capacity = SectorCount((disk.bytes.len() / 512) as u32);
+        let mounted = mount(disk, capacity, &FormatControl::new()).unwrap();
+        Self { mounted, capacity, marks: vec![0; 66_002 / 8 + 1], workspace: Box::new(Workspace::new()) }
+    }
+    fn volume(&self) -> Volume<'_> {
+        Volume { mounted: &self.mounted, capacity: self.capacity, card: CardIdentity { number: [7; 16], insertions: Insertions(1) } }
+    }
+    fn identify(&mut self, disk: &mut Disk, file: &[u8; 11]) -> Result<PictureIdentity, Refusal> {
+        let mut workspace = std::mem::replace(&mut self.workspace, Box::new(Workspace::new()));
+        let identity = identify(disk, &self.volume(), name(file), &mut workspace);
+        self.workspace = workspace;
+        identity
+    }
+    fn erase_with(&mut self, disk: &mut Disk, picture: &PictureIdentity, conditions: Conditions, damaged: DamagedChain) -> Result<Space, Failure> {
+        let others: Vec<Cluster> = disk.files.iter()
+            .filter(|file| file.name != picture.name.file().0 && file.name[8..] != *b"BIN")
+            .filter_map(|file| file.clusters.first().map(|first| Cluster(*first)))
+            .collect();
+        let volume = Volume { mounted: &self.mounted, capacity: self.capacity, card: CardIdentity { number: [7; 16], insertions: Insertions(1) } };
+        erase_picture(disk, &volume, conditions, picture, others, damaged, &mut self.marks, &mut self.workspace)
+    }
+    fn erase(&mut self, disk: &mut Disk, picture: &PictureIdentity) -> Result<Space, Failure> {
+        self.erase_with(disk, picture, GOOD, DamagedChain::Refuse)
+    }
+}
+/// Mounts, takes the target's identity, sets the fault and erases.
+fn erase(disk: &mut Disk, fault: Option<Fault>) -> Result<Space, Failure> {
+    let mut session = Session::new(disk);
+    let identity = session.identify(disk, &TARGET).unwrap();
+    disk.fault = fault;
+    session.erase(disk, &identity)
+}
+
+fn named(disk: &Disk, file: &File) -> bool {
+    let first = file.clusters.first().copied().unwrap_or(0);
+    let wanted = entry(&file.name, file.attributes, first, file.size, file.time);
+    disk.folder_entries().contains(&wanted) || file.name == *b"FFBOOT  BIN"
+}
+fn whole(disk: &Disk, table: u32, file: &File) -> bool {
+    let taken = file.clusters.iter().all(|cluster| disk.get(table, *cluster) != 0);
+    taken && disk.read_file(table, file.clusters.first().copied().unwrap_or(0), file.size).as_ref() == Some(&file.data())
+}
+fn others(disk: &Disk) -> Vec<File> {
+    disk.files.iter().filter(|file| file.name != TARGET).cloned().collect()
+}
+/// By the camera's own reading: every named file is whole. The target may be gone, but not named without its data.
+fn assert_all_whole(disk: &Disk, case: &str) {
+    for file in others(disk) {
+        assert!(named(disk, &file), "{case}: a name is gone");
+        assert!(whole(disk, 0, &file), "{case}: {:?} is damaged", std::str::from_utf8(&file.name));
+    }
+    let target = disk.files.iter().find(|file| file.name == TARGET).unwrap();
+    assert!(!named(disk, target) || whole(disk, 0, target), "{case}: a name without its picture");
+}
+
+/// Which tables say that a cluster is free.
+#[derive(Clone, Copy)]
+enum FreeIf {
+    BothSay,
+    FirstSays,
+}
+/// Takes a photo of `clusters` clusters as the camera's writer will: free clusters from the start of the volume, both tables.
+/// `None` without room.
+fn take_photo(disk: &mut Disk, clusters: usize, free: FreeIf) -> Option<File> {
+    let is_free = |cluster: &u32| disk.get(0, *cluster) == 0 && (matches!(free, FreeIf::FirstSays) || disk.get(1, *cluster) == 0);
+    let chain: Vec<u32> = (2..disk.clusters + 2).filter(is_free).take(clusters).collect();
+    if chain.len() < clusters {
+        return None;
+    }
+    let photo = picture(b"DSCF0099JPG", &chain, 0x5830_0000);
+    disk.chain(&chain);
+    let bytes = disk.cluster_bytes();
+    for (cluster, data) in chain.iter().zip(photo.data().chunks(bytes)) {
+        disk.cluster_mut(*cluster)[..data.len()].copy_from_slice(data);
+    }
+    disk.folder_slot(disk.free_folder_slot(), &entry(&photo.name, 0x20, chain[0], photo.size, photo.time));
+    Some(photo)
+}
+
+fn changed(before: &[u8], after: &[u8]) -> Vec<usize> {
+    before.chunks(512).zip(after.chunks(512)).enumerate()
+        .filter(|(_, (before, after))| before != after)
+        .flat_map(|(sector, (before, after))| (0..512).filter(move |at| before[*at] != after[*at]).map(move |at| sector * 512 + at))
+        .collect()
+}
+
+#[test]
+fn an_erase_gives_back_the_space_and_changes_nothing_else() {
+    for kind in KINDS {
+        for (index, clusters) in shapes(kind).into_iter().chain([vec![]]).enumerate() {
+            let mut disk = disk(kind, picture(&TARGET, &clusters, 0x5822_4444));
+            let before = disk.clone();
+            assert_eq!(erase(&mut disk, None), Ok(Space::Returned), "{kind:?} {index}");
+            assert_all_whole(&disk, "finished");
+            let mut wanted = before.clone();
+            for cluster in &clusters {
+                wanted.set_both(*cluster, 0);
+            }
+            if kind == FatKind::Fat32 {
+                for information in [1, 7] {
+                    wanted.sector_mut(PARTITION + information)[488..496].fill(0xff);
+                }
+            }
+            // The upper four bits of a FAT32 entry stay, and `set_both` writes the same ones.
+            let slot = 3;
+            let mut gone = entry(&TARGET, 0x20, clusters.first().copied().unwrap_or(0), before.files[2].size, 0x5822_4444);
+            gone[0] = 0xe5;
+            wanted.folder_slot(slot, &gone);
+            assert_eq!(changed(&wanted.bytes, &disk.bytes), [0usize; 0], "{kind:?} {index}");
+        }
+    }
+}
+
+#[test]
+fn a_long_erase_writes_each_table_sector_once() {
+    let clusters: Vec<u32> = (200..991).collect();
+    let mut disk = Disk::new(FatKind::Fat32, 0, &[picture(&TARGET, &clusters, 1)]);
+    assert_eq!(erase(&mut disk, None), Ok(Space::Returned));
+    assert_eq!(disk.writes.len(), 2 + 1 + 2 * 7);
+}
+
+#[test]
+fn a_cut_at_any_write_costs_no_other_picture() {
+    for kind in KINDS {
+        for clusters in shapes(kind) {
+            let start = disk(kind, picture(&TARGET, &clusters, 0x5822_4444));
+            let mut finished = start.clone();
+            erase(&mut finished, None).unwrap();
+            for at in 0..finished.writes.len() {
+                for cut in [Cut::Clean, Cut::LastLost] {
+                    let case = format!("{kind:?} {clusters:?} write {at} {cut:?}");
+                    let mut disk = start.clone();
+                    let _ = erase(&mut disk, Some(Fault::Cut { at, cut }));
+                    disk.restart();
+                    assert_all_whole(&disk, &case);
+                    Session::new(&mut disk);
+                    // One photo into the freed space, and one that takes all space there is in the first sectors.
+                    for size in [clusters.len(), 400] {
+                        let mut disk = disk.clone();
+                        let photo = take_photo(&mut disk, size, FreeIf::BothSay).unwrap();
+                        assert_all_whole(&disk, &case);
+                        assert!(whole(&disk, 0, &photo), "{case}: the new photo");
+                        // Half of a FAT12 entry over a sector's edge leads anywhere, and nobody owns it.
+                        let straddling = edge(kind) - 1;
+                        let half = kind == FatKind::Fat12 && clusters.contains(&straddling) && ![0, start.get(0, straddling)].contains(&disk.get(0, straddling));
+                        assert!(half || is_uncrossed(&mut disk) == Ok(()), "{case}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_torn_write_harms_only_what_shares_its_sector_and_never_both_tables() {
+    for kind in KINDS {
+        for clusters in shapes(kind) {
+            let start = disk(kind, picture(&TARGET, &clusters, 0x5822_4444));
+            let mut finished = start.clone();
+            erase(&mut finished, None).unwrap();
+            for (at, &sector) in finished.writes.iter().enumerate() {
+                for cut in [Cut::HalfWritten, Cut::Garbage] {
+                    let case = format!("{kind:?} {clusters:?} write {at} {cut:?}");
+                    let mut disk = start.clone();
+                    let _ = erase(&mut disk, Some(Fault::Cut { at, cut }));
+                    disk.restart();
+                    let in_table = |table: u32| (start.fat_start + table * start.fat_sectors..start.fat_start + (table + 1) * start.fat_sectors).contains(&sector);
+                    let folder = !in_table(0) && !in_table(1) && sector >= start.root_start;
+                    let good = u32::from(in_table(0));
+                    let check = |disk: &Disk| for file in others(disk) {
+                        assert!(whole(disk, good, &file), "{case}: {:?} lost its data", std::str::from_utf8(&file.name));
+                        assert!(folder || named(disk, &file), "{case}: a name is gone");
+                    };
+                    check(&disk);
+                    if !folder {
+                        take_photo(&mut disk, 400, FreeIf::BothSay).unwrap();
+                        check(&disk);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The camera's own allocator after a torn write in either table.
+#[test]
+fn the_allocator_gives_out_no_cluster_of_a_picture_after_a_torn_write() {
+    for kind in KINDS {
+        let start = disk(kind, picture(&TARGET, &[40, 41], 1));
+        let mut finished = start.clone();
+        erase(&mut finished, None).unwrap();
+        let tables = start.fat_start..start.fat_start + 2 * start.fat_sectors;
+        for at in (0..finished.writes.len()).filter(|at| tables.contains(&finished.writes[*at])) {
+            let mut disk = start.clone();
+            let _ = erase(&mut disk, Some(Fault::Cut { at, cut: Cut::Garbage }));
+            disk.restart();
+            let layout = Session::new(&mut disk).mounted.layout;
+            let owned: Vec<u32> = others(&disk).into_iter().flat_map(|file| file.clusters).collect();
+            for _ in 0..10 {
+                let cluster = allocate_cluster(&mut disk, &layout, None, None).unwrap();
+                assert!(!owned.contains(&cluster.0), "{kind:?} write {at}: {cluster:?}");
+            }
+        }
+    }
+}
+
+fn table_sectors(disk: &Disk, index: u32) -> [Vec<u8>; 2] {
+    [0, 1].map(|table| disk.sector(disk.fat_start + table * disk.fat_sectors + index).to_vec())
+}
+
+#[test]
+fn a_sector_left_with_different_copies_stays_as_it_is() {
+    for kind in KINDS {
+        let mut disk = disk(kind, picture(&TARGET, &[60], 1));
+        let between_the_tables = if kind == FatKind::Fat32 { 4 } else { 2 };
+        let _ = erase(&mut disk, Some(Fault::Cut { at: between_the_tables, cut: Cut::Clean }));
+        disk.restart();
+        let closed = table_sectors(&disk, 0);
+        assert_ne!(closed[0], closed[1]);
+        let layout = Session::new(&mut disk).mounted.layout;
+        let taken = allocate_cluster(&mut disk, &layout, None, None).unwrap();
+        assert!(taken.0 >= edge(kind), "{kind:?}: {taken:?}");
+        let mut session = Session::new(&mut disk);
+        let identity = session.identify(&mut disk, b"DSCF0004MOV").unwrap();
+        assert_eq!(session.erase(&mut disk, &identity), Err(Failure::Refused(Refusal::Damaged(Damage::TablesDiffer))));
+        assert_eq!(session.erase_with(&mut disk, &identity, GOOD, DamagedChain::EraseNameOnly), Ok(Space::KeptDamaged));
+        assert_eq!(table_sectors(&disk, 0), closed, "{kind:?}");
+    }
+}
+
+#[test]
+fn a_difference_in_any_entry_closes_the_sector() {
+    for kind in KINDS {
+        for (entry, value) in [(34, 0), (100, 77)] {
+            let mut disk = disk(kind, picture(&TARGET, &[60], 1));
+            disk.set(1, entry, value);
+            assert_eq!(refused(&mut disk, |_| {}, GOOD), Refusal::Damaged(Damage::TablesDiffer), "{kind:?} {entry}");
+        }
+    }
+}
+
+#[test]
+fn a_second_cut_leaves_the_good_copy_of_a_damaged_table_sector() {
+    for kind in KINDS {
+        let mut damaged = disk(kind, picture(&TARGET, &[edge(kind) + 40], 1));
+        let good = table_sectors(&damaged, 0)[1].clone();
+        // The entry of DSCF0004 is the one that still agrees.
+        for cluster in (30..34).chain(35..64) {
+            damaged.set(0, cluster, 0);
+        }
+        for at in 0..8 {
+            for cut in [Cut::Clean, Cut::HalfWritten, Cut::Garbage, Cut::LastLost] {
+                let mut disk = damaged.clone();
+                let mut session = Session::new(&mut disk);
+                let identity = session.identify(&mut disk, b"DSCF0004MOV").unwrap();
+                disk.fault = Some(Fault::Cut { at, cut });
+                let _ = session.erase_with(&mut disk, &identity, GOOD, DamagedChain::EraseNameOnly);
+                assert_eq!(table_sectors(&disk, 0)[1], good, "{kind:?} write {at} {cut:?}");
+            }
+        }
+    }
+}
+
+/// The volumes of `cards_for_a_computers_check`, after `computer-check.sh` had them repaired.
+#[test]
+#[ignore = "reads files from PICTURE_ERASE_CARDS"]
+fn repaired_cards_are_open_again() {
+    let folder = std::path::PathBuf::from(std::env::var_os("PICTURE_ERASE_CARDS").unwrap());
+    for kind in KINDS {
+        for at in 2.. {
+            let Ok(volume) = std::fs::read(folder.join(format!("{kind:?}-{at}"))) else {
+                assert!(at > 4);
+                break;
+            };
+            let mut disk = disk(kind, picture(&TARGET, &shapes(kind)[3], 1));
+            disk.bytes[PARTITION as usize * 512..].copy_from_slice(&volume);
+            let mut session = Session::new(&mut disk);
+            let identity = session.identify(&mut disk, b"DSCF0001JPG").unwrap();
+            assert_eq!(session.erase(&mut disk, &identity), Ok(Space::Returned), "{kind:?} {at}");
+        }
+    }
+}
+
+/// Writes the volumes for `computer-check.sh`: each erase cut before every write, and finished. `crossed` holds a damaged one.
+#[test]
+#[ignore = "writes files into PICTURE_ERASE_CARDS"]
+fn cards_for_a_computers_check() {
+    let folder = std::path::PathBuf::from(std::env::var_os("PICTURE_ERASE_CARDS").unwrap());
+    for kind in KINDS {
+        let write = |name: String, disk: &Disk| std::fs::write(folder.join(name), &disk.bytes[PARTITION as usize * 512..]).unwrap();
+        let start = disk(kind, picture(&TARGET, &shapes(kind)[3], 1));
+        let mut finished = start.clone();
+        erase(&mut finished, None).unwrap();
+        for at in 0..=finished.writes.len() {
+            let mut disk = start.clone();
+            let _ = erase(&mut disk, Some(Fault::Cut { at, cut: Cut::Clean }));
+            write(format!("{kind:?}-{at}"), &disk);
+        }
+        let mut crossed = start.clone();
+        crossed.set_both(42, 32);
+        write(format!("crossed-{kind:?}"), &crossed);
+    }
+}
+
+/// The control for the rule the photo's writer has to keep.
+#[test]
+fn a_writer_that_asks_table_1_alone_would_overwrite_a_picture_after_a_torn_write() {
+    let clusters = shapes(FatKind::Fat32).swap_remove(0);
+    let start = disk(FatKind::Fat32, picture(&TARGET, &clusters, 1));
+    let mut disk = start.clone();
+    let table_1 = 3;
+    let _ = erase(&mut disk, Some(Fault::Cut { at: table_1, cut: Cut::Garbage }));
+    assert_eq!(disk.writes[table_1], start.fat_start);
+    disk.restart();
+    take_photo(&mut disk, 400, FreeIf::FirstSays).unwrap();
+    assert!(others(&disk).iter().any(|file| !whole(&disk, 1, file)));
+}
+
+#[test]
+fn the_folder_sector_decides_what_an_erase_answers() {
+    let kind = FatKind::Fat16;
+    let start = disk(kind, picture(&TARGET, &[60, 58, 70], 1));
+    let run = |fault| {
+        let mut disk = start.clone();
+        let result = erase(&mut disk, Some(fault));
+        (result, disk)
+    };
+    let (result, disk) = run(Fault::WriteLost { at: 0 });
+    assert_eq!((result, disk.bytes == start.bytes, disk.closed), (Err(Failure::NotErased), true, false));
+    let (result, disk) = run(Fault::WriteError { at: 0, arrives: false });
+    assert_eq!((result, disk.bytes == start.bytes, disk.closed), (Err(Failure::NotErased), true, false));
+    // The card may bring the name back: its chain stays.
+    let (result, disk) = run(Fault::WriteError { at: 0, arrives: true });
+    assert_eq!((result, disk.writes.len(), disk.closed), (Ok(Space::Kept), 1, false));
+    for fault in [Fault::Neighbour { at: 0 }, Fault::Unreadable { at: 0 }] {
+        let (result, disk) = run(fault);
+        assert_eq!((result, disk.writes.len(), disk.closed), (Err(Failure::FolderDamaged), 1, true));
+        assert!([60, 58, 70].iter().all(|cluster| disk.get(0, *cluster) != 0));
+    }
+}
+
+#[test]
+fn a_table_sector_that_fails_ends_the_erase_and_only_a_damaged_one_closes_the_card() {
+    let start = disk(FatKind::Fat16, picture(&TARGET, &[60, 58, 70], 1));
+    for at in [1, 2] {
+        for (fault, space, closed) in [
+            (Fault::WriteLost { at }, Space::Kept, false),
+            (Fault::WriteError { at, arrives: false }, Space::Kept, false),
+            (Fault::WriteError { at, arrives: true }, Space::Kept, false),
+            (Fault::Neighbour { at }, Space::CardDamaged, true),
+            (Fault::Unreadable { at }, Space::CardDamaged, true),
+        ] {
+            let mut disk = start.clone();
+            assert_eq!(erase(&mut disk, Some(fault)), Ok(space), "{fault:?}");
+            assert_eq!((disk.writes.len(), disk.closed), (at + 1, closed), "{fault:?}");
+        }
+    }
+}
+
+#[test]
+fn a_closed_card_takes_no_other_erase() {
+    let mut disk = disk(FatKind::Fat16, picture(&TARGET, &[60], 1));
+    let mut session = Session::new(&mut disk);
+    let identities = [TARGET, *b"DSCF0004MOV"].map(|file| session.identify(&mut disk, &file).unwrap());
+    disk.fault = Some(Fault::Neighbour { at: 0 });
+    assert_eq!(session.erase(&mut disk, &identities[0]), Err(Failure::FolderDamaged));
+    assert_eq!(session.erase(&mut disk, &identities[1]), Err(Failure::Refused(Refusal::CardClosed)));
+}
+
+fn refused(disk: &mut Disk, edit: impl Fn(&mut PictureIdentity), conditions: Conditions) -> Refusal {
+    let mut session = Session::new(disk);
+    let mut identity = session.identify(disk, &TARGET).unwrap();
+    edit(&mut identity);
+    let before = disk.bytes.clone();
+    let result = session.erase_with(disk, &identity, conditions, DamagedChain::Refuse);
+    assert!(disk.writes.is_empty() && disk.bytes == before);
+    match result {
+        Err(Failure::Refused(refusal)) => refusal,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_picture_that_is_not_the_one_shown_stays() {
+    let mut disk = disk(FatKind::Fat16, picture(&TARGET, &[60, 61], 1));
+    for edit in [
+        |identity: &mut PictureIdentity| identity.size += 1,
+        |identity: &mut PictureIdentity| identity.first.0 += 1,
+        |identity: &mut PictureIdentity| identity.modified.0 += 1,
+        |identity: &mut PictureIdentity| identity.head.0 ^= 1,
+        |identity: &mut PictureIdentity| identity.name = name(b"DSCF0003JPG"),
+        |identity: &mut PictureIdentity| identity.name = name(b"_SCF0002JPG"),
+        |identity: &mut PictureIdentity| identity.name = PictureName::new(ShortName(*b"100OLYMP   "), ShortName(TARGET)).unwrap(),
+    ] {
+        assert_eq!(refused(&mut disk, edit, GOOD), Refusal::PictureChanged);
+    }
+    assert_eq!(refused(&mut disk, |identity| identity.card.number[0] ^= 1, GOOD), Refusal::CardChanged);
+    assert_eq!(refused(&mut disk, |identity| identity.card.insertions.0 += 1, GOOD), Refusal::CardChanged);
+}
+
+#[test]
+fn pictures_that_share_the_number_stay() {
+    let same = |name: &[u8; 11], cluster| picture(name, &[cluster], 1);
+    let mut disk = Disk::new(FatKind::Fat16, 0, &[same(b"_SCF0002JPG", 60), same(b"DSCF0002RAF", 61), same(&TARGET, 62)]);
+    // A second folder with a picture of the same name, size and time.
+    let twin = same(&TARGET, 71);
+    disk.chain(&[70]);
+    disk.chain(&[71]);
+    disk.slots(70, 0, &[entry(b".          ", 0x10, 70, 0, 0), entry(b"..         ", 0x10, 3, 0, 0), entry(&twin.name, 0x20, 71, twin.size, 1)]);
+    disk.cluster_mut(71)[..twin.size as usize].copy_from_slice(&twin.data());
+    disk.slots(3, 3, &[entry(b"100OLYMP   ", 0x10, 70, 0, 0)]);
+    let before = disk.clone();
+
+    assert_eq!(erase(&mut disk, None), Ok(Space::Returned));
+
+    let mut wanted = before;
+    wanted.set_both(62, 0);
+    let mut gone = entry(&TARGET, 0x20, 62, twin.size, 1);
+    gone[0] = 0xe5;
+    wanted.folder_slot(4, &gone);
+    assert!(wanted.bytes == disk.bytes);
+}
+
+/// Same names, sizes, places and times: only the content differs.
+#[test]
+fn a_twin_on_another_card_stays() {
+    let mut shown = disk(FatKind::Fat32, picture(&TARGET, &[60, 61], 1));
+    let mut twin = shown.clone();
+    twin.cluster_mut(60)[4] ^= 1;
+    let mut session = Session::new(&mut shown);
+    let identity = session.identify(&mut shown, &TARGET).unwrap();
+    assert_eq!(session.erase(&mut twin, &identity), Err(Failure::Refused(Refusal::PictureChanged)));
+    twin.insertions += 1;
+    assert_eq!(session.erase(&mut twin, &identity), Err(Failure::Refused(Refusal::CardChanged)));
+}
+
+#[test]
+fn a_card_put_in_during_the_erase_is_never_written() {
+    for kind in KINDS {
+        let start = disk(kind, picture(&TARGET, &shapes(kind)[2], 1));
+        let mut finished = start.clone();
+        erase(&mut finished, None).unwrap();
+        for at in 0..finished.writes.len() {
+            let other = disk(kind, picture(&TARGET, &[50], 2));
+            let mut disk = start.clone();
+            disk.other_card = Some(other.bytes.clone());
+            let result = erase(&mut disk, Some(Fault::Swapped { at }));
+            assert!(disk.bytes == other.bytes, "{kind:?} write {at}");
+            assert!(!disk.closed && disk.writes.len() == at + 1, "{kind:?} write {at}: {result:?}");
+            assert_ne!(result, Ok(Space::Returned), "{kind:?} write {at}");
+        }
+    }
+}
+
+#[test]
+fn conditions_are_checked_first() {
+    let mut disk = disk(FatKind::Fat16, picture(&TARGET, &[60], 1));
+    assert_eq!(refused(&mut disk, |_| {}, Conditions { supply: Supply::Low, ..GOOD }), Refusal::SupplyLow);
+    assert_eq!(refused(&mut disk, |_| {}, Conditions { file_open: true, ..GOOD }), Refusal::FileOpen);
+    assert_eq!(refused(&mut disk, |_| {}, Conditions { write_protected: true, ..GOOD }), Refusal::WriteProtected);
+    let allowed = [0, 1, 2, 3, 4, 5, 10, u32::MAX].map(|level| Supply::from_level(level) == Supply::Sufficient);
+    assert_eq!(allowed, [true, true, false, false, true, false, false, false]);
+}
+
+#[test]
+fn protected_and_foreign_entries_stay() {
+    for (attributes, refusal) in [(0x21, Refusal::Protected), (0x22, Refusal::NotAPicture), (0x24, Refusal::NotAPicture), (0x10, Refusal::NotAPicture)] {
+        let mut disk = disk(FatKind::Fat16, File { attributes, ..picture(&TARGET, &[60], 1) });
+        assert_eq!(refused(&mut disk, |_| {}, GOOD), refusal, "{attributes:#x}");
+    }
+}
+
+#[test]
+fn only_dcf_pictures_have_a_name() {
+    let named = |folder: &[u8; 11], file: &[u8; 11]| PictureName::new(ShortName(*folder), ShortName(*file)).is_some();
+    assert!(named(b"100_FUJI   ", b"DSCF9999JPG") && named(b"999ABCDE   ", b"_ABC0001RAF"));
+    for (folder, file) in [
+        (b"099_FUJI   ", b"DSCF0001JPG"),
+        (b"100_FUJ    ", b"DSCF0001JPG"),
+        (b"MISC       ", b"DSCF0001JPG"),
+        (b"100_FUJI   ", b"DSCF0000JPG"),
+        (b"100_FUJI   ", b"DSCF00A1JPG"),
+        (b"100_FUJI   ", b"DSCF0001TXT"),
+        (b"100_FUJI   ", b"FFBOOT  BIN"),
+    ] {
+        assert!(!named(folder, file));
+    }
+}
+
+/// Damages the card in memory after it was built.
+fn damaged_card(damage: impl Fn(&mut Disk)) -> Disk {
+    let mut disk = disk(FatKind::Fat32, picture(&TARGET, &[60, 61, 62], 1));
+    damage(&mut disk);
+    disk
+}
+#[test]
+fn a_chain_that_is_not_the_pictures_own_frees_nothing() {
+    let end = 0x0fff_ffff;
+    let cases: [(&str, fn(&mut Disk), Damage); 11] = [
+        ("too long", |disk| disk.chain(&[60, 61, 62, 63]), Damage::Chain),
+        ("too short", |disk| disk.chain(&[60, 61]), Damage::Chain),
+        ("circle", |disk| disk.set_both(61, 60), Damage::Chain),
+        ("free cluster", |disk| disk.set_both(61, 0), Damage::Chain),
+        ("bad cluster", |disk| disk.set_both(61, 0x0fff_fff7), Damage::Chain),
+        ("outside", |disk| disk.set_both(61, 70_000), Damage::Chain),
+        ("tables differ", |disk| disk.set(1, 61, 63), Damage::TablesDiffer),
+        ("boot file", |disk| disk.chain(&[60, BOOT_FILE_CLUSTERS[0], BOOT_FILE_CLUSTERS[1]]), Damage::Shared),
+        ("its folder", |disk| disk.chain(&[60, 4, 5]), Damage::Shared),
+        ("root", |disk| disk.chain(&[60, 61, 2]), Damage::Shared),
+        ("another picture", |disk| disk.chain(&[60, 61, 34]), Damage::Shared),
+    ];
+    for (case, damage, wanted) in cases {
+        let _ = end;
+        let mut disk = damaged_card(damage);
+        assert_eq!(refused(&mut disk, |_| {}, GOOD), Refusal::Damaged(wanted), "{case}");
+        let before = disk.clone();
+        let mut session = Session::new(&mut disk);
+        let identity = session.identify(&mut disk, &TARGET).unwrap();
+        assert_eq!(session.erase_with(&mut disk, &identity, GOOD, DamagedChain::EraseNameOnly), Ok(Space::KeptDamaged), "{case}");
+        assert_eq!((disk.writes.len(), changed(&before.bytes, &disk.bytes).len()), (1, 1), "{case}: only the name's first byte");
+    }
+}
+
+#[test]
+fn a_read_error_is_not_a_damaged_chain() {
+    let clean = disk(FatKind::Fat16, picture(&TARGET, &[60, 300], 1));
+    for table in [clean.fat_start + 1, clean.fat_start + clean.fat_sectors + 1] {
+        let mut disk = clean.clone();
+        let mut session = Session::new(&mut disk);
+        let identity = session.identify(&mut disk, &TARGET);
+        disk.fault = Some(Fault::ReadError { sector: table });
+        let result = session.erase_with(&mut disk, &identity.unwrap(), GOOD, DamagedChain::EraseNameOnly);
+        assert_eq!((result, disk.writes.len()), (Err(Failure::Refused(Refusal::Read)), 0));
+    }
+}
+
+#[test]
+fn a_folder_that_contradicts_itself_is_not_written() {
+    let gone = |disk: &mut Disk| disk.folder_slot(1, &entry(b"..         ", 0x10, 9, 0, 0));
+    let twice = |disk: &mut Disk| disk.folder_slot(20, &entry(&TARGET, 0x20, 60, 1436, 1));
+    for damage in [gone as fn(&mut Disk), twice] {
+        let mut disk = disk(FatKind::Fat16, picture(&TARGET, &[60, 61, 62], 1));
+        let mut session = Session::new(&mut disk);
+        let identity = session.identify(&mut disk, &TARGET).unwrap();
+        for slot in 6..20 {
+            disk.folder_slot(slot, &{ let mut gone = entry(b"GONE    JPG", 0x20, 0, 0, 0); gone[0] = 0xe5; gone });
+        }
+        damage(&mut disk);
+        assert_eq!(session.erase(&mut disk, &identity), Err(Failure::Refused(Refusal::Damaged(Damage::Folder))));
+        assert!(disk.writes.is_empty());
+    }
+}
+
+#[test]
+fn a_long_name_goes_with_its_entry_across_sectors() {
+    for gap in [0, 9, 10, 11, 12, 13] {
+        let long = File { long: Some("A picture with a longer name.jpg"), ..picture(&TARGET, &[60], 1) };
+        let mut disk = Disk::new(FatKind::Fat16, gap, &[long, picture(b"DSCF0003JPG", &[61], 1)]);
+        let before = disk.clone();
+        assert_eq!(erase(&mut disk, None), Ok(Space::Returned));
+        assert_all_whole(&disk, "long name");
+        let marked = changed(&before.bytes, &disk.bytes).into_iter().filter(|at| disk.bytes[*at] == 0xe5).count();
+        assert_eq!(marked, 4, "gap {gap}");
+    }
+}
+
+#[test]
+fn an_information_sector_without_its_marks_stays() {
+    let mut disk = disk(FatKind::Fat32, picture(&TARGET, &[60], 1));
+    disk.sector_mut(PARTITION + 1)[484] = 0;
+    // The copy's place falls on the copy of the boot sector.
+    disk.sector_mut(PARTITION)[48] = 6;
+    let before = disk.clone();
+    assert_eq!(erase(&mut disk, None), Ok(Space::Returned));
+    assert!((0..32).all(|sector| disk.sector(PARTITION + sector) == before.sector(PARTITION + sector)));
+}
+
+fn is_uncrossed(disk: &mut Disk) -> Result<(), CardFault> {
+    let layout = Session::new(disk).mounted.layout;
+    uncrossed(disk, &layout, &mut vec![0; 66_002 / 8 + 1], &mut [0; 512])
+}
+#[test]
+fn a_list_starts_only_on_a_card_without_crossed_chains() {
+    for kind in KINDS {
+        let mut clean = disk(kind, picture(&TARGET, &[60, 61, 62], 1));
+        assert_eq!(is_uncrossed(&mut clean), Ok(()), "{kind:?}");
+        for crossing in [
+            |disk: &mut Disk| disk.set_both(62, 31),
+            |disk: &mut Disk| disk.set_both(62, 34),
+            |disk: &mut Disk| disk.set_both(62, 4),
+            |disk: &mut Disk| disk.folder_slot(disk.free_folder_slot(), &entry(b"DSCF0050JPG", 0x20, 60, 10, 0)),
+        ] {
+            let mut disk = clean.clone();
+            crossing(&mut disk);
+            assert_eq!(is_uncrossed(&mut disk), Err(CardFault::Damaged), "{kind:?}");
+        }
+        let layout = Session::new(&mut clean).mounted.layout;
+        assert_eq!(uncrossed(&mut clean, &layout, &mut [0; 8], &mut [0; 512]), Err(CardFault::Memory));
+    }
+}
+
+#[test]
+fn a_list_ends_at_the_first_surprise_and_names_the_picture() {
+    let mut disk = Disk::new(FatKind::Fat16, 0, &[
+        picture(b"DSCF0001JPG", &[60], 1),
+        File { attributes: 0x21, ..picture(b"DSCF0002JPG", &[61], 1) },
+        picture(b"DSCF0003JPG", &[62, 63], 1),
+        picture(b"DSCF0004JPG", &[64], 1),
+    ]);
+    disk.set_both(63, 60);
+    let mut session = Session::new(&mut disk);
+    let mut tally = Tally::default();
+    for file in [b"DSCF0004JPG", b"DSCF0002JPG", b"DSCF0003JPG", b"DSCF0001JPG"] {
+        let identity = session.identify(&mut disk, file).unwrap();
+        let result = session.erase(&mut disk, &identity);
+        if tally.take(identity.name, result) == Next::Stop {
+            break;
+        }
+    }
+    let doubt = Doubt::Kept(Failure::Refused(Refusal::Damaged(Damage::Chain)));
+    assert_eq!(tally, Tally { erased: 1, protected: 1, doubt: Some((name(b"DSCF0003JPG"), doubt)) });
+    assert_eq!(disk.folder_entries().len(), 3);
+}
