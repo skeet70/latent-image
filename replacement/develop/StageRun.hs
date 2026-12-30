@@ -1,7 +1,7 @@
 {-# LANGUAGE GHC2021 #-}
 {-# LANGUAGE OverloadedStrings #-}
 -- One stage's cases, run on the stock functions and on the owned ones from the same scenario.
-module StageRun (StockFiles (..), runStage, listStages) where
+module StageRun (Selection (..), StockFiles (..), runStage, listStages) where
 
 import Control.Exception (SomeException, displayException, evaluate, try)
 import Control.Monad (forM, forM_, when)
@@ -9,7 +9,8 @@ import qualified ArmElf as E
 import CaseEncoding
 import Data.Aeson (Value, encode, object, (.=))
 import Data.Aeson.Key (fromString)
-import Data.Bits ((.&.), shiftR)
+import qualified BuffersScenarios as Buffers
+import Data.Bits ((.&.), (.|.), shiftR)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as BC
 import qualified Data.ByteString.Lazy as BL
@@ -24,6 +25,7 @@ import qualified Emulation.NativeObservation as N
 import Emulation.Sha256 (sha256, sha256Hex)
 import FujiAF.Host hiding (sha256)
 import GHC.Clock (getMonotonicTime)
+import qualified ImagePlanesScenarios as ImagePlanes
 import PipelineModel (StageCaseName (..), StagePublication (..), StageScenario (..), StageSymbol (..), stageStockEntry)
 import Scenarios hiding (base)
 import StageCatalogue (Stage (..), StageCaseView (..), StageImage (..), stages)
@@ -68,7 +70,7 @@ loadStock files = do
   image5 <- pinned "image5" image5Digest (stockImage5 files)
   plain <- pinned "plain" plainDigest (stockPlain files)
   let program = Program StockSide [paged 0x40000 kernel0,paged 0x61c400 image4,paged 0xbf1a00 image5,paged 0x1100000 plain]
-        (M.union functions (M.fromList unindexedFunctions))
+        (M.union functions (M.fromList unindexedFunctions)) False
   pure (Stock program (image4 <> image5) image5)
  where
   pinned name digest path = do
@@ -136,7 +138,7 @@ stageCaseIds = go []
 ownedProgram :: Program -> E.Elf -> IO Program
 ownedProgram program elf = do
   image <- foldr place (B.replicate candidateSize 0) <$> traverse loaded [segment | segment <- E.elfSegments elf,E.loadSegment segment,E.segmentMemorySize segment > 0]
-  pure (Program OwnedSide (CodeImage candidateBase image : programImages program) (M.union (M.fromList spans) (programFunctions program)))
+  pure (Program OwnedSide (CodeImage candidateBase image : programImages program) (M.union (M.fromList spans) (programFunctions program)) False)
  where
   loaded segment = do
     let start = toInteger (E.segmentAddress segment)
@@ -169,6 +171,80 @@ data Outcome = Outcome
   , outcomeEntered :: [Word32]
   , outcomeAssumed :: [Word32]
   }
+
+-- A case whose script names stock functions we replace cannot stop our run there. Composed, both
+-- sides run their own bodies of those functions, and the other scripted services become leaves:
+-- code that logs its scripted arguments and returns the scripted value. Every kernel wait returns
+-- at once, and device registers hold what was written, so what is compared is the submissions.
+composed :: M.Map Word32 Word32 -> CaseSpec -> CaseSpec
+composed published spec = spec
+  { specInitial = [Patch (Address leafLog) (B.replicate 0x4000 0)] ++ Buffers.criticalInitial ++ ImagePlanes.priorityInitial 0x123 ++ specInitial spec
+  , specCalls = [current | current <- specCalls spec,let address = addressWord (callAddress current),not (replacedService published address),address `M.notMember` leaves]
+  }
+ where
+  leaves = scriptLeaves published spec
+
+-- Services that run as code on both sides: ours by stage name, and all in development's own range.
+replacedService :: M.Map Word32 Word32 -> Word32 -> Bool
+replacedService published address = (address >= 0xe40000 && address < 0xeb2000) || address `elem` M.elems published
+
+-- The returned value, and the argument registers the log keeps.
+data Leaf = Leaf (Maybe Word32) (Maybe Word32)
+
+leafCode, leafLog :: Word32
+leafCode = 0x01e00000
+leafLog = 0x01e40000
+
+scriptLeaves :: M.Map Word32 Word32 -> CaseSpec -> M.Map Word32 Leaf
+scriptLeaves published spec = M.unions [kernel,processor,M.mapMaybe leaf scripts,M.singleton callback (Leaf (Just 0) (Just 7))]
+ where
+  scripts = M.fromListWith (flip (++)) [(address,[current]) | current <- specCalls spec,let address = addressWord (callAddress current),not (replacedService published address)]
+  leaf calls
+    | any effects calls || length (nub (map callOutputs calls)) /= 1 = Nothing
+    | otherwise = case map callOutputs (take 1 calls) of
+        [[]] -> Just (Leaf Nothing (Just mask))
+        [[(N.R0,value)]] -> Just (Leaf (Just value) (Just mask))
+        _ -> Nothing
+   where mask = foldr1 (.&.) [sum [bit' | (bit',register) <- zip [1,2,4,8] [N.R0,N.R1,N.R2,N.R3],register `elem` map fst (callInputs current)] | current <- calls]
+  effects (Call _ _ _ stored) = not (null stored)
+  effects (ScriptCall _ _ _ loaded stored) = not (null loaded && null stored)
+  -- Cache maintenance by range or, at (0, 0), whole; then the interrupt masks, which return the
+  -- previous one. The native runner has neither coprocessor 15 nor a writable CPSR.
+  processor = M.fromList
+    ([(address,Leaf (Just 0) (Just 3)) | address <- [0x4262c,0x42634,0x4263c,0x42644]]
+      ++ [(address,Leaf (Just 0) (Just 0)) | address <- [0x42560,0x42574,0x42588]]
+      ++ [(address,Leaf (Just 0) (Just 1)) | address <- [0x42568,0x4257c,0x42590]])
+  -- The kernel table's entries. The ones that only read kernel state are not logged.
+  kernel = M.fromList
+    ([(address,Leaf (Just 0) (Just 0)) | address <- [0x8f010c,0x8f018c,0x8f0190]]
+      ++ [(address,Leaf (Just 0) (Just mask)) | (address,mask) <- [(0x8f0108,3),(0x8f0110,7),(0x8f0118,3),(0x8f011c,3),(0x8f0120,3),(0x8f0124,1),(0x8f0128,1),(0x8f012c,3),(0x8f0184,1)]]
+      ++ [(0x8f0100,Leaf (Just 0) Nothing),(0x8f0104,Leaf (Just 0x123) Nothing),(0x8f0114,Leaf (Just 0) Nothing),(0x8f0180,Leaf (Just 0x123) (Just 0)),(0x8f0188,Leaf (Just 0x11) (Just 1))])
+
+-- The program with a branch to its leaf at each leaf's address.
+withLeaves :: M.Map Word32 Leaf -> Program -> Program
+withLeaves leaves program = program
+  { programImages = CodeImage leafCode (B.concat [leafBody address leaf | (address,leaf) <- M.toList leaves]) : pages ++ map patchImage (programImages program)
+  , programFunctions = M.unions [M.fromList [(address,4) | address <- M.keys leaves],M.fromList [(body,64) | body <- bodies],programFunctions program]
+  , programRegistersHold = True
+  }
+ where
+  bodies = take (M.size leaves) [leafCode,leafCode+64 ..]
+  branches = [Patch (Address address) (wordBytes (0xea000000 .|. (((body - address - 8) `shiftR` 2) .&. 0xffffff))) | (address,body) <- zip (M.keys leaves) bodies]
+  held image address = address >= imageBase image && address - imageBase image < fromIntegral (B.length (imageBytes image))
+  outside = nub [ramPage address | address <- M.keys leaves,not (any (`held` address) (programImages program))]
+  pages = [CodeImage page (apply page (B.replicate 0x1000 0) branches) | page <- outside]
+  patchImage image
+    | any (\(Patch (Address address) _) -> held image address) branches = image { imageBytes = apply (imageBase image) (imageBytes image) branches }
+    | otherwise = image
+
+-- Log entries are 20 bytes: the service's address, then its scripted arguments.
+leafBody :: Word32 -> Leaf -> B.ByteString
+leafBody address (Leaf value logged) = B.concat (map wordBytes (case logged of
+  Nothing -> [0xe59f0000,0xe12fff1e,maybe 0 id value] ++ replicate 13 0
+  Just mask ->
+    [0xe59fc028,0xe52d4004,0xe59c4000,0xe2844014,0xe58c4000,0xe08cc004,0xe59f4014,0xe48c4004
+    ,if mask == 0 then 0xe1a00000 else 0xe88c0000 .|. mask,0xe49d4004,maybe 0xe1a00000 (const 0xe59f0008) value,0xe12fff1e
+    ,leafLog,address,maybe 0 id value,0]))
 
 unrun :: String -> Outcome
 unrun problem = Outcome "refused" [problem] M.empty Nothing (arr []) [] True [] []
@@ -319,7 +395,7 @@ canonicalBytes published bytes = B.concat (go bytes)
 comparable :: M.Map Word32 Word32 -> Outcome -> M.Map Word32 B.ByteString
 comparable published outcome = M.fromList [(start,canonicalBytes published bytes) | (start,bytes) <- M.toList (outcomeFinal outcome),not (inCandidate start)]
 
-data Verdict = Passed | OrderDiffers | OrderUnseen | EqualUnpredicted | Intentional | Different | NotRun deriving (Eq, Ord, Show)
+data Verdict = Passed | OrderDiffers | OrderUnseen | EqualUnpredicted | EqualComposed | Intentional | Different | NotRun deriving (Eq, Ord, Show)
 
 verdictText :: Verdict -> String
 verdictText verdict = case verdict of
@@ -327,6 +403,7 @@ verdictText verdict = case verdict of
   OrderDiffers -> "passed-write-order-differs"
   OrderUnseen -> "passed-write-log-truncated"
   EqualUnpredicted -> "equal-against-expectation"
+  EqualComposed -> "equal-composed"
   Intentional -> "intentional-difference"
   Different -> "different"
   NotRun -> "not-run"
@@ -350,8 +427,11 @@ inequalities published program spec stock' owned
   | outcomeStatus stock' /= "returned" || outcomeStatus owned /= "returned" = []
   | otherwise = ["return " ++ maybe "?" hex (outcomeReturn stock') ++ " and " ++ maybe "?" hex (outcomeReturn owned) | returns,fmap (canonicalWord published) (outcomeReturn stock') /= fmap (canonicalWord published) (outcomeReturn owned)]
       ++ ["service events" | outcomeEvents stock' /= outcomeEvents owned,not (null (outcomeProblems stock' ++ outcomeProblems owned))]
+      ++ ["device write order" | outcomeWritesComplete stock',outcomeWritesComplete owned,deviceWrites stock' /= deviceWrites owned]
       ++ unequalMemory published (specInitial spec) program (comparable published stock') (comparable published owned)
- where returns = not (null [() | (N.R0,_) <- expectationRegisters (specExpectation spec)])
+ where
+  returns = not (null [() | (N.R0,_) <- expectationRegisters (specExpectation spec)])
+  deviceWrites outcome = [(address,canonicalBytes published bytes) | (address,bytes) <- outcomeWrites outcome,deviceRegister address]
 
 judge :: M.Map Word32 Word32 -> [String] -> Bool -> Outcome -> Outcome -> Verdict
 judge published unequal declaredDifference stock' owned
@@ -372,8 +452,11 @@ intentionalIssue entry ident
   | "image-reduce-pair-owned-outcome-" `isPrefixOf` ident = Just 173
   | otherwise = Nothing
 
-runStage :: StockFiles -> String -> Int -> FilePath -> FilePath -> FilePath -> IO Bool
-runStage files name limit runnerPath candidatePath output = do
+-- The cases to run: the first ones round-robin over the entries, or the listed ids.
+data Selection = FirstCases Int | CasesOnly [String]
+
+runStage :: StockFiles -> String -> Selection -> FilePath -> FilePath -> FilePath -> IO Bool
+runStage files name selection runnerPath candidatePath output = do
   stock' <- loadStock files
   elf <- either failH pure . E.parseElf =<< B.readFile candidatePath
   let program = stockProgram stock'
@@ -388,7 +471,9 @@ runStage files name limit runnerPath candidatePath output = do
       ownedScenarios = build image ownedResolve
       indexed = zip3 (stageCaseIds (map stageCaseText stockScenarios)) stockScenarios ownedScenarios
       entryOf current = addressWord (stageStockEntry (stagePublication current))
-      selected = take limit (concat (transpose [[row | row@(_,current,_) <- indexed,entryOf current == entry] | entry <- nub (map entryOf stockScenarios)]))
+      selected = case selection of
+        FirstCases limit -> take limit (concat (transpose [[row | row@(_,current,_) <- indexed,entryOf current == entry] | entry <- nub (map entryOf stockScenarios)]))
+        CasesOnly idents -> [row | row@(ident,_,_) <- indexed,ident `elem` idents]
   ensure (length stockScenarios == length ownedScenarios) "stage case count differs between sides"
   -- A scenario whose generator fails publishes nothing.
   published <- fmap M.unions $ forM [scenario | current <- stages,Just make <- [stageExecutable current],scenario <- make (case stageImage current of Bundle -> stockBundle stock'; Image5 -> stockImage5Bytes stock') stageStockEntry] $ \scenario -> do
@@ -407,24 +492,35 @@ runStage files name limit runnerPath candidatePath output = do
     case prepared of
       Left exception -> pure (learned,(NotRun,object ["id" .= ident,"status" .= ("not-generated"::String),"problems" .= [takeWhile (/= '\n') (displayException exception)]]))
       Right (stockSpec,ownedSpec,ownedEntry) -> do
-        (stockOutcome,afterStock) <- runSide runner (output </> ident </> "stock") program learned (entryOf stockScenario) stockSpec
-        (ownedOutcome,afterOwned) <- runSide runner (output </> ident </> "owned") owned afterStock ownedEntry ownedSpec
         let issue = intentionalIssue (entryOf stockScenario) ident
-            unequal = inequalities published program stockSpec stockOutcome ownedOutcome
-            verdict = judge published unequal (isJust issue) stockOutcome ownedOutcome
-            retained = [hex address | address <- outcomeEntered ownedOutcome,not (inCandidate address)]
-        when (verdict `elem` [Passed,OrderDiffers,OrderUnseen,EqualUnpredicted]) $ removeDirectoryRecursive (output </> ident)
-        kept afterOwned verdict (object
+            both suffix stockSide ownedSide (stockCase,ownedCase) known = do
+              (stockRun,afterStock) <- runSide runner (output </> ident </> "stock" ++ suffix) stockSide known (entryOf stockScenario) stockCase
+              (ownedRun,afterOwned) <- runSide runner (output </> ident </> "owned" ++ suffix) ownedSide afterStock ownedEntry ownedCase
+              pure (stockRun,ownedRun,inequalities published stockSide stockCase stockRun ownedRun,afterOwned)
+            leaves = scriptLeaves published stockSpec
+            leafAddress address = address `M.member` leaves || (address >= leafCode && address < leafLog)
+        (stockAlone,ownedAlone,unequalAlone,afterAlone) <- both "" program owned (stockSpec,ownedSpec) learned
+        let alone = judge published unequalAlone (isJust issue) stockAlone ownedAlone
+        (verdict,stockOutcome,ownedOutcome,unequal,afterCase) <- if alone /= NotRun then pure (alone,stockAlone,ownedAlone,unequalAlone,afterAlone) else do
+          (stockRun,ownedRun,unequalRun,afterRun) <- both "-composed" (withLeaves leaves program) (withLeaves leaves owned) (composed published stockSpec,composed published ownedSpec) afterAlone
+          let judged = case judge published unequalRun (isJust issue) stockRun ownedRun of
+                verdict' | verdict' `elem` [Passed,OrderDiffers,OrderUnseen,EqualUnpredicted] -> EqualComposed
+                         | otherwise -> verdict'
+              alonePart outcome run = run { outcomeProblems = map ("composed: "++) (outcomeProblems run) ++ outcomeProblems outcome }
+          pure (judged,alonePart stockAlone stockRun,alonePart ownedAlone ownedRun,unequalRun,afterRun)
+        let retained = [hex address | address <- outcomeEntered ownedOutcome,not (inCandidate address),not (leafAddress address)]
+        when (verdict `elem` [Passed,OrderDiffers,OrderUnseen,EqualUnpredicted,EqualComposed]) $ removeDirectoryRecursive (output </> ident)
+        kept afterCase verdict (object
           ["id" .= ident,"status" .= verdictText verdict,"entry_stock" .= hex (entryOf stockScenario),"issue" .= issue
           ,"problems" .= (map ("stock: "++) (outcomeProblems stockOutcome) ++ map ("owned: "++) (outcomeProblems ownedOutcome))
           ,"unequal" .= take 6 unequal
-          ,"stock_functions" .= map hex (outcomeEntered stockOutcome),"owned_calls_stock" .= retained
+          ,"stock_functions" .= map hex (filter (not . leafAddress) (outcomeEntered stockOutcome)),"owned_calls_stock" .= retained
           ,"assumed_zero_pages" .= map hex (outcomeAssumed stockOutcome)])
   finished <- getMonotonicTime
   let count verdict = length [() | (current,_) <- receipts,current == verdict]
       ran = length receipts - count NotRun
       summary = ["stage" .= name,"declared_cases" .= length stockScenarios,"selected_cases" .= length selected,"ran" .= ran
-        ,"verdicts" .= object [fromString (verdictText verdict) .= count verdict | verdict <- [Passed,OrderDiffers,OrderUnseen,EqualUnpredicted,Intentional,Different,NotRun]]
+        ,"verdicts" .= object [fromString (verdictText verdict) .= count verdict | verdict <- [Passed,OrderDiffers,OrderUnseen,EqualUnpredicted,EqualComposed,Intentional,Different,NotRun]]
         ,"seconds" .= (finished-started)]
   BL.writeFile (output </> "results.json") (encode (object (("cases" .= map snd receipts) : summary)))
   BL.putStr (encode (object summary) <> "\n")
