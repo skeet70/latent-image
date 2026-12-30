@@ -57,7 +57,9 @@ playWindows plan receipt =
       [ Window 0x0096cc64 248 "settings bank, first 248 bytes", Window 0x0096cd5c 202 "settings bank, rest"
       , Window 0x409c281c 32 "settings header", Window 0x0089f834 56 "area-3 live record"
       , Window 0x0089f8b4 248 "record store state, first 248 bytes", Window 0x0089f9ac 188 "record store state, rest"
-      , Window 0x008e0080 12 "record store cache tags" ]
+      , Window 0x008e0080 12 "record store cache tags"
+      -- Its header is the same with and without the boot failure codes.
+      , Window 0x00002028 4 "boot record 1, core 0's wait for core 1" ]
   where alias = receipt + 0x40000000
 
 -- | RT1's windows with the loader's receipt and the routing session.
