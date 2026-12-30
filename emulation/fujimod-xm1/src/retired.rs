@@ -118,13 +118,13 @@ struct ScanoutContract { carriers: Vec<LowHigh> }
 struct PlatformCarrier { group: String, start: Address, end: Address }
 #[derive(Deserialize)]
 struct PlatformLoader { domain: String, carriers: Vec<PlatformCarrier> }
-/// `stage-platform stage`'s `contract.json`: each loader's carriers.
+/// The retired combined kernel link's `contract.json`: each loader's carriers.
 #[derive(Deserialize)]
 struct PlatformContract { loaders: Vec<PlatformLoader> }
 
 #[derive(Deserialize)]
 struct FitDomain { domain: String, runs: Vec<StartEnd> }
-/// `stage-platform fit`'s report: each domain's retired runs.
+/// The retired combined kernel link's fit report: each domain's retired runs.
 #[derive(Deserialize)]
 struct PlatformFit { domains: Vec<FitDomain> }
 

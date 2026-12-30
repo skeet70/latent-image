@@ -1,17 +1,128 @@
 {
-  "entries": [266560, 266596, 266636, 266700, 266940, 285908, 292356, 292932, 294352, 296384, 297776, 299784, 300328, 304492, 309944, 314328, 314436],
+  "entries": [
+    266560,
+    266596,
+    266636,
+    266700,
+    266940,
+    285908,
+    292356,
+    292932,
+    294352,
+    296384,
+    297776,
+    299784,
+    300328,
+    304492,
+    309944,
+    314328,
+    314436
+  ],
   "table": {
     "schema": 1,
-    "retained_reserve": 0,
+    "retained_reserve": null,
     "sites": [
-      {"symbol": "s3c_sleep", "offset": 100, "evidence": "rtos_scheduler/src/s3c.rs SchedulerGuard::release calls the current context record's +16 word; rtos_kernel_init/src/lib.rs Startup::of stores the domain's release carrier there, a veneer into xm1_rtos_scheduler_release.", "targets": [{"owned": "xm1_rtos_scheduler_release"}]},
-      {"symbol": "s3c_sleep", "offset": 176, "evidence": "rtos_scheduler/src/s3c.rs SchedulerGuard::release calls the current context record's +16 word; rtos_kernel_init/src/lib.rs Startup::of stores the domain's release carrier there, a veneer into xm1_rtos_scheduler_release.", "targets": [{"owned": "xm1_rtos_scheduler_release"}]},
-      {"symbol": "s3c_sleep", "offset": 220, "evidence": "rtos_scheduler/src/s3c.rs SchedulerGuard::release calls the current context record's +16 word; rtos_kernel_init/src/lib.rs Startup::of stores the domain's release carrier there, a veneer into xm1_rtos_scheduler_release.", "targets": [{"owned": "xm1_rtos_scheduler_release"}]},
-      {"symbol": "_RNvCs3y6HzzU3kPn_22xm1_rtos_scheduler_s3c4lock", "offset": 28, "evidence": "rtos_scheduler/src/s3c.rs SchedulerGuard::acquire calls the current context record's +12 word; rtos_kernel_init/src/lib.rs Startup::of stores the domain's acquire carrier there, a veneer into xm1_rtos_scheduler_acquire.", "targets": [{"owned": "xm1_rtos_scheduler_acquire"}]}
+      {
+        "symbol": "s3c_sleep",
+        "offset": 84,
+        "evidence": "rtos_scheduler/src/s3c.rs SchedulerGuard::acquire calls the current context record's +12 word, which held 0x439d8, K9's entry, in a RAM dump of the camera (private-data/sessions/20261025T050355Z-read-bulk, context 0x400545cc).",
+        "targets": [
+          {
+            "owned": "xm1_rtos_scheduler_acquire"
+          }
+        ]
+      },
+      {
+        "symbol": "s3c_sleep",
+        "offset": 128,
+        "evidence": "rtos_scheduler/src/s3c.rs SchedulerGuard::release calls the current context record's +16 word, which held 0x43a14, K9's entry, in a RAM dump of the camera (private-data/sessions/20261025T050355Z-read-bulk, context 0x400545cc).",
+        "targets": [
+          {
+            "owned": "xm1_rtos_scheduler_release"
+          }
+        ]
+      },
+      {
+        "symbol": "s3c_sleep",
+        "offset": 228,
+        "evidence": "rtos_scheduler/src/s3c.rs SchedulerGuard::release calls the current context record's +16 word, which held 0x43a14, K9's entry, in a RAM dump of the camera (private-data/sessions/20261025T050355Z-read-bulk, context 0x400545cc).",
+        "targets": [
+          {
+            "owned": "xm1_rtos_scheduler_release"
+          }
+        ]
+      },
+      {
+        "symbol": "s3c_sleep",
+        "offset": 304,
+        "evidence": "rtos_scheduler/src/s3c.rs SchedulerGuard::release calls the current context record's +16 word, which held 0x43a14, K9's entry, in a RAM dump of the camera (private-data/sessions/20261025T050355Z-read-bulk, context 0x400545cc).",
+        "targets": [
+          {
+            "owned": "xm1_rtos_scheduler_release"
+          }
+        ]
+      }
     ],
     "switches": [
-      {"symbol": "xm1_rtos_scheduler_select", "offset": 52, "word": 3851538456, "evidence": "rtos_scheduler/src/s2.rs:94: restore the selected task's SP before resuming. Same-task resume releases the saved registers; task 43 has no registered task exception routine."},
-      {"symbol": "xm1_rtos_scheduler_select", "offset": 72, "word": 3818969098, "evidence": "rtos_scheduler/src/s2.rs:99: move to the domain A idle stack."}
+      {
+        "symbol": "xm1_rtos_scheduler_select",
+        "offset": 52,
+        "word": 3851538456,
+        "evidence": "rtos_scheduler/src/s2.rs:94: restore the selected task's SP before resuming. Same-task resume releases the saved registers; task 43 has no registered task exception routine."
+      },
+      {
+        "symbol": "xm1_rtos_scheduler_select",
+        "offset": 72,
+        "word": 3818969098,
+        "evidence": "rtos_scheduler/src/s2.rs:99: move to the domain A idle stack."
+      }
+    ],
+    "retained_bounds": [
+      {
+        "target": 271732,
+        "bytes": 0,
+        "evidence": "Stock's loader A, from the bytes: every push and sub of sp on any path, calls included."
+      },
+      {
+        "target": 271740,
+        "bytes": 0,
+        "evidence": "Stock's loader A, from the bytes: every push and sub of sp on any path, calls included."
+      },
+      {
+        "target": 275428,
+        "bytes": 4,
+        "evidence": "Stock's loader A, from the bytes: every push and sub of sp on any path, calls included."
+      },
+      {
+        "target": 281696,
+        "bytes": 40,
+        "evidence": "Stock's loader A, from the bytes: every push and sub of sp on any path, calls included."
+      },
+      {
+        "target": 281768,
+        "bytes": 44,
+        "evidence": "Stock's loader A, from the bytes: every push and sub of sp on any path, calls included."
+      },
+      {
+        "target": 11698200,
+        "bytes": 0,
+        "evidence": "witness/src/spin_stubs.rs xm1_spin_acquire: registers only until it expires, then sp is 0xb29e00."
+      },
+      {
+        "target": 11694080,
+        "bytes": 0,
+        "evidence": "rtos_scheduler/src/s2.rs xm1_k10_save_switch: registers only, then the select code, which loads the next task's sp without a push."
+      },
+      {
+        "target": 11694112,
+        "bytes": 0,
+        "evidence": "rtos_scheduler/src/s2.rs xm1_k10_save_discard: as xm1_k10_save_switch."
+      },
+      {
+        "target": 275988,
+        "bytes": 16,
+        "evidence": "Stock's loader A, from the bytes: every push and sub of sp on any path, calls included."
+      }
     ]
   }
 }

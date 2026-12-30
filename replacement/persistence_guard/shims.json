@@ -15,8 +15,29 @@
         {
           "kind": "reference-only",
           "contract": "replacement/persistence_guard/BUILD.bazel",
-          "addresses": [7273388, 7275128, 7278444, 7276144, 7278104, 7319388, 7319868, 7320460, 7320956, 7321156, 7321544, 6983696, 6984296, 6986404, 6993100, 6946472, 6987740, 6969784, 7035712, 6604256],
-          "requirement": "`issuerGuards`, `lockGuards` and `siteGuards` in `Replacement.Saclac.Artifact` list the published words; the C1 stager writes them and `//replacement/persistence_check:guard-check` checks each in a staged C1 DAT. No produced image in the shim manifest carries them."
+          "addresses": [
+            7273388,
+            7275128,
+            7278444,
+            7276144,
+            7278104,
+            7319388,
+            7319868,
+            7320460,
+            7320956,
+            7321156,
+            7321544,
+            6983696,
+            6984296,
+            6986404,
+            6993100,
+            6946472,
+            6987740,
+            6969784,
+            7035712,
+            6604256
+          ],
+          "requirement": "`issuerGuards`, `lockGuards` and `siteGuards` in `Replacement.PersistenceCheck` list the published words. No produced image in the shim manifest carries them."
         }
       ],
       "predicates": {
@@ -37,7 +58,10 @@
         {
           "kind": "reference-only",
           "contract": "replacement/persistence_guard/BUILD.bazel",
-          "addresses": [6969784, 6969788],
+          "addresses": [
+            6969784,
+            6969788
+          ],
           "requirement": "The backup trampoline's literal `.word 0x006a59bc` (`src/target.rs`); continuing into stock at a word other than an entry is outside what shim-check's retained-target walk sees in the manifest images."
         }
       ],
@@ -59,7 +83,10 @@
         {
           "kind": "reference-only",
           "contract": "replacement/persistence_guard/BUILD.bazel",
-          "addresses": [6604256, 6604260],
+          "addresses": [
+            6604256,
+            6604260
+          ],
           "requirement": "The FIFO-control trampolines' literal `.word 0x0064c5e4` (`src/target.rs`; E-XM1-SPI0-FIFO-CONTROL-UNINITIALISED-150); continuing into stock mid-function is outside what shim-check's retained-target walk sees in the manifest images."
         }
       ],
@@ -81,7 +108,10 @@
         {
           "kind": "reference-only",
           "contract": "replacement/persistence_guard/BUILD.bazel",
-          "addresses": [8162448, 9882192],
+          "addresses": [
+            8162448,
+            9882192
+          ],
           "requirement": "`TRAILER_COUNT_WORD` and `CONFIGURATION_CACHE_WORD` (`src/lib.rs`), read only to report the refused operation's extent."
         }
       ],

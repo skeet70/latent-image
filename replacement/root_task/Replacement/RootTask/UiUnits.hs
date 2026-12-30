@@ -17,15 +17,18 @@ import Replacement.RootTask.WitnessPlacement (trapFill)
 -- interface task and the owned application task.
 interfaceChanges :: E.Elf -> B.ByteString -> Either String [Change]
 interfaceChanges elf parent = do
-  frame <- symbolAddress elf "xm1_ui_frame_entry"
+  frame <- symbolAddress elf "xm1_ui_frame_hook"
+  hookStep <- symbolAddress elf "xm1_ui_frame_step"
   receive <- symbolAddress elf "xm1_ui_receive"
-  application <- symbolAddress elf "xm1_ui_application_receive"
+  application <- symbolAddress elf "xm1_ui_receive_hook"
+  hookReceive <- symbolAddress elf "xm1_ui_application_step"
   parentStep <- symbolAddress elf "xm1_ui_parent_frame_step"
   parentReceiveWord <- symbolAddress elf "xm1_ui_parent_receive"
   parentFrame <- maybe (Left "the parent's frame step is not owned") Right (branchTarget frameStep (wordAt parent frameStep))
   parentReceive <- maybe (Left "the parent's application task is not owned") Right (branchTarget applicationReceive (wordAt parent applicationReceive))
   unless (wordAt parent interfaceReceive == receiveWord) (Left "the parent's interface task does not call stock's receive")
-  placed <- overWifi (unitSections elf) elf parent (0x12a0000, 0x12c8000) [(parentStep, parentFrame), (parentReceiveWord, parentReceive)]
+  placed <- overWifi elf parent (0x12a0000, 0x12e0000)
+    [(parentStep, parentFrame), (hookStep, parentFrame), (hookReceive, parentReceive), (parentReceiveWord, parentReceive)]
   frameBranch <- jump frameStep frame
   receiveCall <- call interfaceReceive receive
   applicationCall <- call applicationReceive application
@@ -50,15 +53,13 @@ settingsChanges elf parent = do
   idle <- mediaIdle parent
   parentIdle <- maybe (Left "the media task does not call its idle function") Right (branchTarget idle (wordAt parent idle))
   unless (parentIdle == stockIdle) (Left ("the media task's idle function is at " ++ hex parentIdle))
-  let (low, high) = span ((< 0x12f0000) . E.sectionAddress) (unitSections elf)
-  forM_ low $ \s -> unless (all ((== 0) . wordAt parent) (addresses s)) (Left ("the parent uses " ++ hex (E.sectionAddress s)))
-  placed <- overWifi high elf parent (0x12f0000, 0x1300000) []
+  placed <- overWifi elf parent (0x12f0000, 0x1300000) [(receiveWord, parentReceive)]
   forM_ stockCalls $ \(site, target, _) -> do
     expected <- call site target
     unless (wordAt parent site == expected) (Left ("the parent does not make stock's call at " ++ hex site))
   calls <- mapM (\(site, name) -> (,) site <$> (symbolAddress elf name >>= call site))
     ([(applicationReceive, "xm1_settings_gate"), (idle, "xm1_settings_switch_idle")] ++ [(site, name) | (site, _, name) <- stockCalls])
-  pure ([Change at 0 (if at == receiveWord then parentReceive else sectionWord elf s at) | s <- low, at <- addresses s] ++ placed ++ [Change site (wordAt parent site) word | (site, word) <- calls])
+  pure (placed ++ [Change site (wordAt parent site) word | (site, word) <- calls])
   where
     stockCalls =
       [ (0x61c924, 0x6309c4, "xm1_settings_switch_set_outer"), (0xc2d920, 0xd4fc74, "xm1_settings_commit"), (0xc321dc, 0xd4fc74, "xm1_settings_commit")
@@ -76,12 +77,12 @@ mediaIdle parent = case [ at + 16 | at <- [0xae0000, 0xae0004 .. 0xaea000 - 24],
     isCall at = wordAt parent at `shiftR` 24 == 0xeb
 
 -- | The unit's words over @[start, end)@ of stock's Wi-Fi code, which no route enters. What it leaves of them becomes trap
--- words. @bound@ holds the words the stage writes.
-overWifi :: [E.Section] -> E.Elf -> B.ByteString -> (Word32, Word32) -> [(Word32, Word32)] -> Either String [Change]
-overWifi sections elf parent (start, end) bound = do
-  forM_ sections $ \s -> unless (E.sectionAddress s >= start && E.sectionAddress s + E.sectionSize s <= end)
-    (Left ("the unit leaves its place at " ++ hex (E.sectionAddress s)))
-  pure [ Change at (wordAt parent at) word | at <- [start, start + 4 .. end - 4]
+-- words. Its sections outside have to be zero in the parent. @bound@ holds the words the stage writes.
+overWifi :: E.Elf -> B.ByteString -> (Word32, Word32) -> [(Word32, Word32)] -> Either String [Change]
+overWifi elf parent (start, end) bound = do
+  let outside = [s | s <- unitSections elf, not (E.sectionAddress s >= start && E.sectionAddress s + E.sectionSize s <= end)]
+  forM_ outside $ \s -> unless (all ((== 0) . wordAt parent) (addresses s)) (Left ("the parent uses " ++ hex (E.sectionAddress s)))
+  pure [ Change at (wordAt parent at) word | at <- concatMap addresses outside ++ [start, start + 4 .. end - 4]
        , let word = fromMaybe (fromMaybe trapFill (unitWord elf at)) (lookup at bound), word /= wordAt parent at ]
 
 -- | Whether the measurement finds its strip clear. `StripInUse` is the control for its refusal.

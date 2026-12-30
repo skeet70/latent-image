@@ -377,6 +377,79 @@ pub mod journal_area_progress {
     const _: () = assert!(BASE >= super::scheduler_progress::BASE + super::scheduler_progress::BYTES);
 }
 
+/// The owned SD sector read's failures, in `display_progress::CARD_READS`, which every journal generation copies.
+pub mod card_reads {
+    /// The read has been entered.
+    const ENTERED: u32 = 1 << 31;
+    /// Reads refused although the card answered ready after the last try, saturating.
+    const REFUSED: Count = Count { shift: 28, limit: 7 };
+    /// Reads refused because the card stopped answering ready, saturating.
+    const NEVER_READY: Count = Count { shift: 24, limit: 15 };
+    /// Transfers that ended in an error interrupt or an error response, saturating.
+    const REPORTED: Count = Count { shift: 18, limit: 63 };
+    /// Transfers without an interrupt before the timeout, saturating.
+    const SILENT: Count = Count { shift: 12, limit: 63 };
+    /// The union of the controller's error status bits 0..12 over the reported failures.
+    const ERRORS: u32 = 0xfff;
+
+    struct Count {
+        shift: u32,
+        limit: u32,
+    }
+
+    impl Count {
+        #[inline(always)]
+        const fn raise(&self, word: u32) -> u32 {
+            if word >> self.shift & self.limit == self.limit { word } else { word + (1 << self.shift) }
+        }
+    }
+
+    #[inline(always)]
+    pub const fn entered(before: u32) -> u32 {
+        before | ENTERED
+    }
+
+    #[inline(always)]
+    pub const fn refused(before: u32) -> u32 {
+        REFUSED.raise(before)
+    }
+
+    #[inline(always)]
+    pub const fn never_ready(before: u32) -> u32 {
+        NEVER_READY.raise(before)
+    }
+
+    #[inline(always)]
+    pub const fn reported(before: u32, errors: u16) -> u32 {
+        REPORTED.raise(before) | errors as u32 & ERRORS
+    }
+
+    #[inline(always)]
+    pub const fn silent(before: u32) -> u32 {
+        SILENT.raise(before)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn full_counts_leave_the_other_fields_alone() {
+            let mut word = 0;
+            for _ in 0..300 {
+                word = silent(reported(word, 1 << 5 | 1 << 12));
+            }
+            assert_eq!(word, 0x00ff_f020);
+            for _ in 0..20 {
+                word = refused(word);
+            }
+            assert_eq!(word, 0x70ff_f020);
+            assert_eq!(entered(word), 0xf0ff_f020);
+            assert_eq!(refused(never_ready(reported(silent(0), 1))), 0x1104_1001);
+        }
+    }
+}
+
 /// Per-engine storage of the S2 display commit path's pending state (`[PENDING_SLOT; 2]`), above the
 /// FIFO guard's stacks. `PENDING_BUSY` holds one word per engine, nonzero while that engine's slot is in use.
 pub mod display_storage {
@@ -433,9 +506,6 @@ pub mod display_progress {
     /// Timing+0x30 as the interrupt dispatch read it, first (with bit 31 set) and last.
     pub const ISR_TIMING_STATUS_FIRST: u32 = BRING_UP + 0x28;
     pub const ISR_TIMING_STATUS_LAST: u32 = BRING_UP + 0x2c;
-    /// The owned sector read, written by Task 28: bit 31 once it has been entered, then the reads refused although the card
-    /// answered ready (28..31, stopping at 7) and those refused because it never did (24..28, stopping at 15).
-    pub const CARD_READS: u32 = BRING_UP + 0x4c;
     /// Commits that applied a pending image, and the tick of the first.
     pub const BUFFERS_PUBLISHED: u32 = BRING_UP + 0x30;
     pub const BUFFERS_PUBLISHED_FIRST_TICK: u32 = BRING_UP + 0x34;
@@ -463,6 +533,9 @@ pub mod display_progress {
     pub const TIMER_LINKED: u32 = 0x00;
     pub const TIMER_EXHAUSTED: u32 = 0x04;
     pub const TIMER_LAST_ENTRY: u32 = 0x08;
+    /// `card_reads`' word, the last of A's row.
+    pub const CARD_READS: u32 = TIMER + 0x0c;
+    const _: () = assert!(CARD_READS == TIMER + TIMER_LAST_ENTRY + 4 && CARD_READS + 4 == TIMER + TIMER_ROW_BYTES);
     const _: () = assert!(TIMER >= BRING_UP + 0x3c && TIMER + 2 * TIMER_ROW_BYTES <= FRAME);
     /// The owned LCD register write (0x6d3e64, Task 34). `PANEL_LAST_WRITE` is register << 16 | value.
     pub const PANEL_WRITE: u32 = 0x1c0;

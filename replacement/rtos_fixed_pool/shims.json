@@ -15,19 +15,12 @@
         {
           "kind": "reference-only",
           "contract": "replacement/rtos_fixed_pool/BUILD.bazel",
-          "requirement": "Standalone family qualification images are frozen reference artifacts; the current linked boundary is the platform aggregate, not a rebuilt standalone family image."
+          "requirement": "The standalone family images are reference artifacts; the camera images carry the `k*-a` links."
         },
         {
-          "image": "//replacement/rtos_platform:platform-a",
+          "image": "//replacement/rtos_data_queue:k2-a",
           "kind": "export",
           "symbols": [
-            "xm1_platform_veneer_fixed_pool_create",
-            "xm1_platform_veneer_fixed_pool_delete",
-            "xm1_platform_veneer_fixed_pool_get",
-            "xm1_platform_veneer_fixed_pool_poll",
-            "xm1_platform_veneer_fixed_pool_poll_unchecked",
-            "xm1_platform_veneer_fixed_pool_release",
-            "xm1_platform_veneer_fixed_pool_timed_get",
             "xm1_rtos_fixed_pool_create",
             "xm1_rtos_fixed_pool_create_body",
             "xm1_rtos_fixed_pool_delete",
@@ -43,39 +36,8 @@
             "xm1_rtos_fixed_pool_timed_get",
             "xm1_rtos_fixed_pool_timed_get_body"
           ],
-          "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "`xm1_rtos_fixed_pool_*` exports in `stage/entries.S`, placed by `fp-a.ld`/`fp-b.ld`. stock pool callers. every pool caller is owned or migrated",
-          "retained_targets": []
-        },
-        {
-          "image": "//replacement/rtos_platform:platform-b",
-          "kind": "export",
-          "symbols": [
-            "xm1_platform_veneer_fixed_pool_create",
-            "xm1_platform_veneer_fixed_pool_delete",
-            "xm1_platform_veneer_fixed_pool_get",
-            "xm1_platform_veneer_fixed_pool_poll",
-            "xm1_platform_veneer_fixed_pool_poll_unchecked",
-            "xm1_platform_veneer_fixed_pool_release",
-            "xm1_platform_veneer_fixed_pool_timed_get",
-            "xm1_rtos_fixed_pool_create",
-            "xm1_rtos_fixed_pool_create_body",
-            "xm1_rtos_fixed_pool_delete",
-            "xm1_rtos_fixed_pool_delete_body",
-            "xm1_rtos_fixed_pool_get",
-            "xm1_rtos_fixed_pool_get_body",
-            "xm1_rtos_fixed_pool_poll",
-            "xm1_rtos_fixed_pool_poll_body",
-            "xm1_rtos_fixed_pool_poll_unchecked",
-            "xm1_rtos_fixed_pool_poll_unchecked_body",
-            "xm1_rtos_fixed_pool_release",
-            "xm1_rtos_fixed_pool_release_body",
-            "xm1_rtos_fixed_pool_timed_get",
-            "xm1_rtos_fixed_pool_timed_get_body"
-          ],
-          "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "`xm1_rtos_fixed_pool_*` exports in `stage/entries.S`, placed by `fp-a.ld`/`fp-b.ld`. stock pool callers. every pool caller is owned or migrated",
-          "retained_targets": []
+          "contract": "replacement/rtos_data_queue/k2-a.ld",
+          "requirement": "`xm1_rtos_fixed_pool_*` exports in `stage/entries.S`, placed by `fp-a.ld`/`fp-b.ld`. stock pool callers. every pool caller is owned or migrated"
         }
       ],
       "predicates": {
@@ -96,25 +58,16 @@
         {
           "kind": "reference-only",
           "contract": "replacement/rtos_fixed_pool/BUILD.bazel",
-          "requirement": "Standalone family qualification images are frozen reference artifacts; the current linked boundary is the platform aggregate, not a rebuilt standalone family image."
+          "requirement": "The standalone family images are reference artifacts; the camera images carry the `k*-a` links."
         },
         {
-          "image": "//replacement/rtos_platform:platform-a",
-          "kind": "publication",
+          "image": "//replacement/rtos_data_queue:k2-a",
+          "kind": "retained-import",
           "symbols": [
             "xm1_fixed_pool_stock_acquire"
           ],
-          "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "These aliases name linked code in the pooled loader for this domain."
-        },
-        {
-          "image": "//replacement/rtos_platform:platform-b",
-          "kind": "publication",
-          "symbols": [
-            "xm1_fixed_pool_stock_acquire"
-          ],
-          "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "These aliases name linked code in the pooled loader for this domain."
+          "contract": "replacement/rtos_data_queue/k2-a.ld",
+          "requirement": "These aliases name linked code in loader A."
         }
       ],
       "predicates": {
@@ -135,24 +88,15 @@
         {
           "kind": "reference-only",
           "contract": "replacement/rtos_fixed_pool/BUILD.bazel",
-          "requirement": "Standalone family qualification images are frozen reference artifacts; the current linked boundary is the platform aggregate, not a rebuilt standalone family image."
+          "requirement": "The standalone family images are reference artifacts; the camera images carry the `k*-a` links."
         },
         {
-          "image": "//replacement/rtos_platform:platform-a",
+          "image": "//replacement/rtos_data_queue:k2-a",
           "kind": "retained-import",
           "symbols": [
             "xm1_fixed_pool_stock_wait_release"
           ],
-          "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "`xm1_fixed_pool_stock_wait_release`, `_wait_cancel`, `_wait_enqueue`, `_wait_enqueue_timed` externs at A `0x44568`/`0x44744`/`0x44800`/`0x448e4` (B `0xd4528`/`0xd4704`/`0xd47c0`/`0xd48a4`). rtos_objects event-flag carriers. the pool crate links the object crate directly and both sides compare with stock in one image"
-        },
-        {
-          "image": "//replacement/rtos_platform:platform-b",
-          "kind": "retained-import",
-          "symbols": [
-            "xm1_fixed_pool_stock_wait_release"
-          ],
-          "contract": "replacement/rtos_platform/carriers.json",
+          "contract": "replacement/rtos_data_queue/k2-a.ld",
           "requirement": "`xm1_fixed_pool_stock_wait_release`, `_wait_cancel`, `_wait_enqueue`, `_wait_enqueue_timed` externs at A `0x44568`/`0x44744`/`0x44800`/`0x448e4` (B `0xd4528`/`0xd4704`/`0xd47c0`/`0xd48a4`). rtos_objects event-flag carriers. the pool crate links the object crate directly and both sides compare with stock in one image"
         }
       ],
@@ -168,31 +112,22 @@
       "kind": "trampoline into retained stock",
       "other_side": "retained mask/restore and divide helpers",
       "owned": "no",
-      "removal": "the RTOS platform and owned division own those helpers",
+      "removal": "the owned kernel and owned division own those helpers",
       "state": "required",
       "evidence": [
         {
           "kind": "reference-only",
           "contract": "replacement/rtos_fixed_pool/BUILD.bazel",
-          "requirement": "Standalone family qualification images are frozen reference artifacts; the current linked boundary is the platform aggregate, not a rebuilt standalone family image."
+          "requirement": "The standalone family images are reference artifacts; the camera images carry the `k*-a` links."
         },
         {
-          "image": "//replacement/rtos_platform:platform-a",
-          "kind": "publication",
+          "image": "//replacement/rtos_data_queue:k2-a",
+          "kind": "retained-import",
           "symbols": [
             "xm1_fixed_pool_stock_mask"
           ],
-          "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "These aliases name linked code in the pooled loader for this domain."
-        },
-        {
-          "image": "//replacement/rtos_platform:platform-b",
-          "kind": "publication",
-          "symbols": [
-            "xm1_fixed_pool_stock_mask"
-          ],
-          "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "These aliases name linked code in the pooled loader for this domain."
+          "contract": "replacement/rtos_data_queue/k2-a.ld",
+          "requirement": "These aliases name linked code in loader A."
         }
       ],
       "predicates": {

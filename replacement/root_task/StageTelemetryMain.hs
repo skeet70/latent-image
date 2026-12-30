@@ -49,6 +49,7 @@ import qualified Replacement.RootTask.OperationLog as OperationLog
 import qualified Replacement.RootTask.RootImage as RootImage
 import qualified Replacement.RootTask.RenderUpdate as RenderUpdate
 import qualified Replacement.RootTask.Settings as Settings
+import qualified Replacement.RootTask.KernelNumbers as KernelNumbers
 import qualified Replacement.RootTask.UiUnits as UiUnits
 import qualified Replacement.Saclac.RenderUnit as RenderUnit
 import qualified Replacement.RootTask.WitnessPlacement as Placement
@@ -3163,6 +3164,23 @@ codeMapOf links bootPath = do
   known <- forM elves (\elf -> checked (E.parseElf elf >>= (`Settings.codeMap` parent)))
   pure (mconcat known, "thumb_link_sha256" .= map sha elves)
 
+-- | Places the owned SD sector read. The report declares its extents retired and the code in them occupied.
+stageColdCardRead :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdCardRead datPath analysis elfPath bootPath sysPath twinPath = do
+  refuseControlParent bootPath
+  (_, stock) <- settingsStock datPath analysis
+  input <- H.readRegular 0x100000 elfPath
+  elf <- checked (E.parseElf input)
+  (placed, occupied) <- checked (InPlace.cardReadPlaced (Settings.stockImage4 stock) elf)
+  stageColdChanges "cold-card-read-sd.json" TwinKeepsParent
+    [ "elf_sha256" .= sha input
+    , "runs" .= [object ["name" .= ("card-read" :: String), "start" .= low, "end" .= high] | (low, high) <- InPlace.cardReadExtents] ]
+    (\parent -> do
+      changes <- placeUnreferenced (Settings.cardReadReferences mempty stock) placed parent
+      Guards.guardsHeld (InPlace.applyChanges parent changes)
+      pure (occupied, changes))
+    bootPath sysPath twinPath
+
 -- | Puts the relinked render unit over the old link. @oldPrefix@ and @newPrefix@ name `.bin`, `.symbols` and `.elf` files.
 stageColdRenderUpdate :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
 stageColdRenderUpdate datPath analysis oldPrefix newPrefix bootPath sysPath twinPath = do
@@ -3594,6 +3612,11 @@ withFields value _ = value
 writeColdStage :: FilePath -> B.ByteString -> B.ByteString -> [(FilePath, Value)] -> IO ()
 writeColdStage parentBoot sys boot reports = do
   unread <- checked (Check.checkPanicUnits boot)
+  parent <- H.readRegular 0x2000000 parentBoot
+  numbers <- checked . KernelNumbers.parseRows =<< readFile "replacement/kernel-numbers.tsv"
+  let created = KernelNumbers.creations boot (KernelNumbers.changesBetween parent boot)
+      refused = concat [KernelNumbers.refusals numbers name created | (name, _) <- take 1 reports]
+  H.ensure (null refused) (unlines refused)
   forM_ unread $ \at -> hPutStrLn stderr ("no unit is loaded at the panic at 0x" ++ showHex at "; its callers' units are not checked")
   let withUnread report = case (report, object ["panics_without_a_unit" .= unread]) of
         (Object fields, Object extra) | not (null unread) -> Object (fields <> extra)
@@ -3863,6 +3886,11 @@ main = getArgs >>= \args -> case args of
   "cold-property" : dat : analysis : prefix : parentBoot : parentSys : twin : link | length link <= 1 -> stageColdProperty dat analysis prefix link parentBoot parentSys twin
   "cold-record-store" : dat : analysis : prefix : parentBoot : parentSys : twin : link | length link <= 1 -> stageColdRecords dat analysis prefix link parentBoot parentSys twin
   ["cold-render-update", dat, analysis, old, new, parentBoot, parentSys, twin] -> stageColdRenderUpdate dat analysis old new parentBoot parentSys twin
+  ["cold-card-read", dat, analysis, elf, parentBoot, parentSys, twin] -> stageColdCardRead dat analysis elf parentBoot parentSys twin
+  -- Clears the lamp page's `LATCH` flag: status frames go on after the start-up gate.
+  ["cold-card-read-control", "status-frames", parentBoot, parentSys] -> stageChangesControl "cold-card-read-control-sd.json"
+    (\boot -> let flags = 0xb2060c in if Guards.wordAt boot flags == 0xf then Right [Guards.Change flags 0xf 0xe] else Left "the witness flags are not the ones the control expects")
+    parentBoot parentSys
   ["all-stock", image4, plain, unit, twin] -> writeAllStock image4 plain unit twin
   ["cold-loader", parentBoot, parentSys, prefix] -> stageColdLoader parentBoot parentSys prefix
   ["cold-root-image", "soak", parentBoot, parentSys, prefix] -> stageColdRootImage RootImage.Soak RootImage.RestoringExit Nothing parentBoot parentSys prefix

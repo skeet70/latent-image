@@ -49,12 +49,12 @@
           "requirement": "`rb_modal_entry` in `src/entry.S`, published at `0xbfb028`, with the stock+4 fallback for every controller other than 75. the stock dispatcher and 173 stock controllers. the owned dispatcher owns all 174 controllers"
         },
         {
-          "image": "//replacement/saclac:saclac-image",
+          "image": "//replacement/saclac:render-s2",
           "kind": "publication",
           "symbols": [
             "rb_modal_entry"
           ],
-          "contract": "replacement/saclac/Replacement/Saclac/RenderUnit.hs",
+          "contract": "replacement/saclac/render_s2/render-s2.ld",
           "requirement": "`rb_modal_entry` in `src/entry.S`, published at `0xbfb028`, with the stock+4 fallback for every controller other than 75. the stock dispatcher and 173 stock controllers. the owned dispatcher owns all 174 controllers"
         }
       ],
@@ -110,12 +110,12 @@
           "requirement": "`rb_modal_dispatch` export. power_lifecycle. power links the dispatch crate directly and both sides compare with stock in one image"
         },
         {
-          "image": "//replacement/saclac:saclac-image",
+          "image": "//replacement/saclac:render-s2",
           "kind": "export",
           "symbols": [
             "rb_modal_dispatch"
           ],
-          "contract": "replacement/saclac/Replacement/Saclac/RenderUnit.hs",
+          "contract": "replacement/saclac/render_s2/render-s2.ld",
           "requirement": "`rb_modal_dispatch` export. power_lifecycle. power links the dispatch crate directly and both sides compare with stock in one image"
         }
       ],
@@ -175,17 +175,14 @@
           "requirement": "`rb_modal_call_prehook`, `rb_modal_call` and `dispatch.S` callback glue. the retained prehook `0xd0cc68` and stock action/transition callbacks. every callback is owned"
         },
         {
-          "image": "//replacement/saclac:saclac-image",
+          "image": "//replacement/saclac:render-s2",
           "kind": "retained-entry",
           "symbols": [
             "rb_modal_call",
             "rb_modal_call_prehook"
           ],
-          "contract": "replacement/saclac/Replacement/Saclac/RenderUnit.hs",
-          "requirement": "`rb_modal_call_prehook`, `rb_modal_call` and `dispatch.S` callback glue. the retained prehook `0xd0cc68` and stock action/transition callbacks. every callback is owned",
-          "retained_targets": [
-            13683816
-          ]
+          "contract": "replacement/saclac/render_s2/render-s2.ld",
+          "requirement": "`rb_modal_call_prehook`, `rb_modal_call` and `dispatch.S` callback glue. the retained prehook `0xd0cc68` and stock action/transition callbacks. every callback is owned"
         }
       ],
       "predicates": {
@@ -276,15 +273,15 @@
           "requirement": "`rb_call_modal_query`, `rb_call_redraw`, `rb_call_stage_open`, `rb_call_transition`, `rb_bank_key_left/right`, `rb_lifecycle_*` retained services. stock modal and bank services. those services are owned"
         },
         {
-          "image": "//replacement/saclac:saclac-image",
-          "kind": "retained-entry",
+          "image": "//replacement/saclac:render-s2",
+          "kind": "retained-import",
           "symbols": [
             "rb_call_modal_query",
             "rb_call_redraw",
             "rb_call_stage_open",
             "rb_call_transition"
           ],
-          "contract": "replacement/saclac/Replacement/Saclac/RenderUnit.hs",
+          "contract": "replacement/saclac/render_s2/render-s2.ld",
           "requirement": "`rb_call_modal_query`, `rb_call_redraw`, `rb_call_stage_open`, `rb_call_transition`, `rb_bank_key_left/right`, `rb_lifecycle_*` retained services. stock modal and bank services. those services are owned"
         }
       ],
