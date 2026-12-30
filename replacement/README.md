@@ -871,7 +871,7 @@ Delay waiters retain the allocator's complete creation word, poll it even after 
 
 `bazel run //emulation:message-replay -- 3d00|3d02 PARENT_FFBOOT IMAGE5 CONFIGURATION UNIT_ELF OUTPUT_JSON RECORDING...` runs both on the inputs of recorded calls and on made-up streams, then with single-word faults. CONFIGURATION is a camera's configuration bytes from offset 0. A RECORDING is a `native-run.json` whose sites hold the pieces named in `message_replay.rs`.
 
-`stage-root-telemetry cold-frame-measurement` and `cold-frame-balance` need a parent whose lineage holds `cold-domain-b-sd.json`. `check-shared-state --whole` runs with `measurement-shared-state.tsv` and `--retired 0xf7448c-0xf76414`, or `balance-shared-state.tsv` and `--retired 0xfe6cdc-0xfe7300`.
+`stage-root-telemetry cold-frame-measurement` and `cold-frame-balance` refuse a parent without KD3b, by the marks of domain B's pages. `check-shared-state --whole` runs with `measurement-shared-state.tsv` and `--retired 0xf7448c-0xf76414`, or `balance-shared-state.tsv` and `--retired 0xfe6cdc-0xfe7300`.
 
 `bazel run //emulation:calculation-oracle -- PARENT_FFBOOT IMAGE5 FLICKER_ELF FLOOR_ELF OUTPUT_JSON` compares both with stock, message by message: streams of frames under changing light, settings and requests, then single captures. It compares the callback's arguments, stock's state, the cache clean and the trace, refuses stores outside them, and lists single-word faults the messages do not catch.
 

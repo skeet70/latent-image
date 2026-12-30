@@ -13,6 +13,7 @@ module Replacement.RootTask.DomainB
   , linked
   , Changes (..)
   , domainBChanges
+  , domainBOwned
   , strayReferences
   ) where
 
@@ -84,6 +85,12 @@ pageMagics :: Step -> [(Word32, Word32)]
 pageMagics step = case step of
   Families -> [(0xb24600, 0x31425048), (0xb24800, 0x31424b54), (0xb24900, 0x3142434c), (0xb24a00, 0x31425254), (0xb24a40, 0x31435254), (0xb24b00, 0x31425943), (0xb24c00, 0x31435943)]
   Scheduler -> [(0xb24d00, 0x31424353), (0xb24e00, 0x31425344)]
+
+-- | Refuses an image one of whose domain B pages is unused: that unit is stock's.
+domainBOwned :: B.ByteString -> Either String ()
+domainBOwned image = case [at | step <- [minBound ..], (at, magic) <- pageMagics step, wordAt image at /= magic] of
+  [] -> Right ()
+  at : _ -> Left ("domain B is stock's: " ++ hex at ++ " holds no page of KD3a and KD3b")
 
 -- | What the bank holds where no body is: `udf`, undefined in ARM and in Thumb state.
 filler :: Word32
