@@ -45,6 +45,7 @@ import qualified Replacement.RootTask.OperationLog as OperationLog
 import qualified Replacement.RootTask.RootImage as RootImage
 import qualified Replacement.RootTask.RenderUpdate as RenderUpdate
 import qualified Replacement.RootTask.Settings as Settings
+import qualified Replacement.RootTask.UiTestScreen as UiTestScreen
 import qualified Replacement.Saclac.RenderUnit as RenderUnit
 import qualified Replacement.RootTask.WitnessPlacement as Placement
 import Replacement.RootTask.WitnessPlacement (trapFill)
@@ -2997,6 +2998,14 @@ refuseControlParent bootPath = do
 controlMarker :: Guards.Change
 controlMarker = Guards.Change (loaderLimit - 4) 0 0x4c525443
 
+-- | An emulator image: @elfPath@ is `//replacement/ui_test_screen`'s link.
+stageColdUiTestScreen :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+stageColdUiTestScreen elfPath bootPath sysPath twinPath = do
+  linked <- H.readRegular 0x100000 elfPath
+  elf <- checked (E.parseElf linked)
+  stageColdChanges "cold-ui-test-screen-control-sd.json" TwinKeepsParent ["elf_sha256" .= sha linked]
+    (fmap ((,) [] . (controlMarker :)) . UiTestScreen.testScreenChanges elf) bootPath sysPath twinPath
+
 -- | Places the owned property service over the getter's and setter's retired bodies, trapped where it leaves them empty.
 -- @prefix@ names its linked `.bin`, `.symbols` and `.elf`, @thumbLink@ the parent's links that hold Thumb code.
 stageColdProperty :: FilePath -> FilePath -> FilePath -> [FilePath] -> FilePath -> FilePath -> FilePath -> IO ()
@@ -3717,6 +3726,7 @@ main = getArgs >>= \args -> case args of
   ["cold-numbering", image4, elf, symbols, parentBoot, parentSys, twin] -> stageColdNumbering image4 elf symbols parentBoot parentSys twin
   ["cold-machines", image4, plain, unit, elf, parentBoot, parentSys, twin] -> stageColdMachines image4 plain unit elf parentBoot parentSys twin
   ["cold-app1-control", name, symbols, parentBoot, parentSys] | Just control <- App1.parseControl name -> stageApp1Control control symbols parentBoot parentSys
+  ["cold-ui-test-screen", elf, parentBoot, parentSys, twin] -> stageColdUiTestScreen elf parentBoot parentSys twin
   "cold-property" : dat : analysis : prefix : parentBoot : parentSys : twin : link | length link <= 1 -> stageColdProperty dat analysis prefix link parentBoot parentSys twin
   "cold-record-store" : dat : analysis : prefix : parentBoot : parentSys : twin : link | length link <= 1 -> stageColdRecords dat analysis prefix link parentBoot parentSys twin
   ["cold-render-update", dat, analysis, old, new, parentBoot, parentSys, twin] -> stageColdRenderUpdate dat analysis old new parentBoot parentSys twin

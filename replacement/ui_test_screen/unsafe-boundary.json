@@ -1,0 +1,11 @@
+{
+  "source_roots": ["src"],
+  "boundary_files": [
+    {
+      "path": "src/lib.rs",
+      "reason": "VGLIB's frame state and callbacks, the display's back buffer and the stock frame services."
+    }
+  ],
+  "boundary_items": [],
+  "known_exceptions": []
+}
