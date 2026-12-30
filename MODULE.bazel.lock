@@ -106,7 +106,7 @@
   "moduleExtensions": {
     "//build-support:repositories.bzl%lab_dependencies": {
       "general": {
-        "bzlTransitiveDigest": "IOuz1YrF2p9rHm2GPvaHXngtt2SbwneQgIdjrU7X78U=",
+        "bzlTransitiveDigest": "OabII5lBa4Zlh11NP7GONjGPBUOpN4tUlC4T83vtK8U=",
         "usagesDigest": "sSVILObhZPULwVuoQBqb/6f057l8rpC1qQ7SV+EjoRI=",
         "recordedFileInputs": {},
         "recordedDirentsInputs": {},
@@ -648,6 +648,7 @@
                 "@@//build-support:fujimod.nix": "//build-support:fujimod.nix",
                 "@@//build-support:nixpkgs.nix": "//build-support:nixpkgs.nix",
                 "@@//replacement/fixed_image:layout.json": "//replacement/fixed_image:layout.json",
+                "@@//emulation:fujimod-xm1-host-only.txt": "//emulation:fujimod-xm1-host-only.txt",
                 "@@//emulation:fujimod-xm1/Cargo.lock": "//emulation:fujimod-xm1/Cargo.lock",
                 "@@//emulation:fujimod-xm1/Cargo.toml": "//emulation:fujimod-xm1/Cargo.toml",
                 "@@//emulation:fujimod-xm1/data/xm1-150.json": "//emulation:fujimod-xm1/data/xm1-150.json",
@@ -899,6 +900,7 @@
                 "@@//build-support:fujimod.nix": "//build-support:fujimod.nix",
                 "@@//build-support:nixpkgs.nix": "//build-support:nixpkgs.nix",
                 "@@//replacement/fixed_image:layout.json": "//replacement/fixed_image:layout.json",
+                "@@//emulation:fujimod-xm1-host-only.txt": "//emulation:fujimod-xm1-host-only.txt",
                 "@@//emulation:fujimod-xm1/Cargo.lock": "//emulation:fujimod-xm1/Cargo.lock",
                 "@@//emulation:fujimod-xm1/Cargo.toml": "//emulation:fujimod-xm1/Cargo.toml",
                 "@@//emulation:fujimod-xm1/data/xm1-150.json": "//emulation:fujimod-xm1/data/xm1-150.json",
@@ -1150,6 +1152,7 @@
                 "@@//build-support:fujimod.nix": "//build-support:fujimod.nix",
                 "@@//build-support:nixpkgs.nix": "//build-support:nixpkgs.nix",
                 "@@//replacement/fixed_image:layout.json": "//replacement/fixed_image:layout.json",
+                "@@//emulation:fujimod-xm1-host-only.txt": "//emulation:fujimod-xm1-host-only.txt",
                 "@@//emulation:fujimod-xm1/Cargo.lock": "//emulation:fujimod-xm1/Cargo.lock",
                 "@@//emulation:fujimod-xm1/Cargo.toml": "//emulation:fujimod-xm1/Cargo.toml",
                 "@@//emulation:fujimod-xm1/data/xm1-150.json": "//emulation:fujimod-xm1/data/xm1-150.json",
@@ -1404,6 +1407,7 @@
                 "@@//build-support:fujimod.nix": "//build-support:fujimod.nix",
                 "@@//build-support:nixpkgs.nix": "//build-support:nixpkgs.nix",
                 "@@//replacement/fixed_image:layout.json": "//replacement/fixed_image:layout.json",
+                "@@//emulation:fujimod-xm1-host-only.txt": "//emulation:fujimod-xm1-host-only.txt",
                 "@@//emulation:fujimod-xm1/Cargo.lock": "//emulation:fujimod-xm1/Cargo.lock",
                 "@@//emulation:fujimod-xm1/Cargo.toml": "//emulation:fujimod-xm1/Cargo.toml",
                 "@@//emulation:fujimod-xm1/data/xm1-150.json": "//emulation:fujimod-xm1/data/xm1-150.json",
@@ -1658,6 +1662,7 @@
                 "@@//build-support:fujimod.nix": "//build-support:fujimod.nix",
                 "@@//build-support:nixpkgs.nix": "//build-support:nixpkgs.nix",
                 "@@//replacement/fixed_image:layout.json": "//replacement/fixed_image:layout.json",
+                "@@//emulation:fujimod-xm1-host-only.txt": "//emulation:fujimod-xm1-host-only.txt",
                 "@@//emulation:fujimod-xm1/Cargo.lock": "//emulation:fujimod-xm1/Cargo.lock",
                 "@@//emulation:fujimod-xm1/Cargo.toml": "//emulation:fujimod-xm1/Cargo.toml",
                 "@@//emulation:fujimod-xm1/data/xm1-150.json": "//emulation:fujimod-xm1/data/xm1-150.json",

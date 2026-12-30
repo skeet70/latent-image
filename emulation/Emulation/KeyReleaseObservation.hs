@@ -11,7 +11,7 @@ module Emulation.KeyReleaseObservation
   ) where
 
 import Control.Monad (unless)
-import Data.Aeson (FromJSON (..), ToJSON (..), Value (String), eitherDecodeStrict', encode, object, withObject, withText, (.:), (.=))
+import Data.Aeson (FromJSON (..), ToJSON (..), Value (String), eitherDecodeStrict', encode, object, withObject, withText, (.:), (.:?), (.=))
 import Data.Aeson.Types (parseEither)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
@@ -60,6 +60,9 @@ instance ToJSON CapUnit where
 
 newtype TickCount = TickCount Word64
   deriving newtype (FromJSON, ToJSON)
+
+-- | How a release cap was counted. The retained engine records an instruction cap with no unit or tick count.
+data CapAccounting = RetainedInstructionCap | BridgeCap CapUnit TickCount
 
 newtype KeyRow = KeyRow Word64
   deriving newtype (ToJSON)
@@ -112,9 +115,8 @@ data KeyReleaseObservation = KeyReleaseObservation
   , observedKey :: ReleaseKey
   , observedRow :: Maybe KeyRow
   , observedCap :: ReleaseCap
-  , observedCapUnit :: CapUnit
+  , observedAccounting :: CapAccounting
   , observedUsed :: InstructionCount
-  , observedTicksUsed :: TickCount
   , observedInstruction :: InstructionCount
   }
 
@@ -124,18 +126,25 @@ instance FromJSON KeyReleaseObservation where
     row <- value .: "row"
     unless ((key `elem` [DialLeft, DialRight, MainDialUp, MainDialDown]) == maybe True (const False) row)
       (fail "Only rotary inputs have no key-table row")
+    unit <- value .:? "cap_unit"
+    ticks <- value .:? "ticks_used"
+    accounting <- case (unit, ticks) of
+      (Nothing, Nothing) -> pure RetainedInstructionCap
+      (Just capUnit, Just used) -> pure (BridgeCap capUnit used)
+      _ -> fail "cap_unit and ticks_used appear together"
     KeyReleaseObservation <$> value .: "route" <*> value .: "segment" <*> pure key <*> pure row
-      <*> value .: "cap" <*> value .: "cap_unit" <*> value .: "instructions_used" <*> value .: "ticks_used"
-      <*> value .: "instructions"
+      <*> value .: "cap" <*> pure accounting <*> value .: "instructions_used" <*> value .: "instructions"
 
 instance ToJSON KeyReleaseObservation where
-  toJSON observation = object
+  toJSON observation = object $
     [ "route" .= observedRoute observation, "segment" .= observedSegment observation
     , "key" .= observedKey observation, "row" .= observedRow observation
-    , "cap" .= observedCap observation, "cap_unit" .= observedCapUnit observation
-    , "instructions_used" .= observedUsed observation, "ticks_used" .= observedTicksUsed observation
+    , "cap" .= observedCap observation
+    , "instructions_used" .= observedUsed observation
     , "instructions" .= observedInstruction observation
-    ]
+    ] ++ case observedAccounting observation of
+      RetainedInstructionCap -> []
+      BridgeCap unit ticks -> ["cap_unit" .= unit, "ticks_used" .= ticks]
 
 readReleaseObservationLog :: FilePath -> IO [KeyReleaseObservation]
 readReleaseObservationLog path = do

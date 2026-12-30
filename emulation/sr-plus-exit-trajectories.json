@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entry": "Stock 1.50 live view on FujiMod, cardless, with no RAM installation. One process turns the dial to SR+, presses BACK, turns to S and then SP, and opens the SP shooting menu.",
+  "source_bindings": "0x00683a18 is the image-4 MOVRSZ trigger store that 0x00ef3114 reaches from the SR+ descriptor builder 0x00ef2ec8. Each entry reads the compact SR request at 0x0169bcb8 (60 bytes), the request queue at 0x01706c6c (its index word and six 0x5c-byte entries) and the expanded descriptor at 0x0169c0e4 (116 bytes). The SR+ segment pins the compact request: source pitch and width 416, destination width 208, before the normalizer rounds the queued widths to 448 and 256.",
+  "trace_sites": [
+    ["00683a18", "sr-movrsz-trigger", {"reads": [["0169bcb8", 60], ["01706c6c", 556], ["0169c0e4", 116]]}]
+  ],
+  "before_unload": [
+    {"phase": "sr-plus-exit", "mode_dial": "SR+", "capture": "sr-plus", "steps": [], "trace_requires": ["sr-movrsz-trigger"], "reads": [["sr-request", "0169bcb8", 60], ["sr-queue", "01706c6c", 556]], "read_expectations": [{"read": "sr-request", "hex": "00de3f4ba001a00150010000000000000001400000fe614b4003d000a8000000010000008000400001000000201c14443c2200000000000040000000"}]},
+    {"phase": "sr-plus-exit", "capture": "sr-plus-back", "steps": [["back", 16, 472, 1]]},
+    {"phase": "sr-plus-exit", "mode_dial": "S", "capture": "s", "steps": []},
+    {"phase": "sr-plus-exit", "mode_dial": "SP", "capture": "sp-menu", "steps": [["menu", 1, 5, 1]]}
+  ],
+  "after_unload": []
+}

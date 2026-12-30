@@ -72,6 +72,9 @@ The range rule (every stock code address an image references is a verified stock
 | `//replacement/startup_dispatch:startup-dispatch-image` | Production | startup_dispatch | 3 | reported |
 | `//replacement/task1_actor:task1-actor-image` | Production | task1_actor | 3 | reported |
 | `//replacement/task_constructors:task-constructors-image` | Production | task_constructors | 3 | reported |
+| `//replacement/runtime_helpers:image4-integer` | Production | runtime_helpers | 1 | reported |
+| `//replacement/runtime_helpers:loader-a` | Production | runtime_helpers | 1 | reported |
+| `//replacement/runtime_helpers:loader-b` | Production | runtime_helpers | 1 | reported |
 | `//replacement/task_storage:task-storage-image` | Production | task_storage | 2 | reported |
 | `//replacement/task_submission:task-submission-image` | Production | task_submission | 4 | reported |
 | `//replacement/time_services:image` | Production | kernel, time_services | 14 | reported |
@@ -382,9 +385,9 @@ Classification: `linked`. [Declarations](executable_loading/shims.json).
 
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| xm1_loading_configuration, xm1_loading_startup, xm1_loading_ready, xm1_loading_legacy_request, xm1_loading_legacy_cancel, xm1_loading_configure, xm1_loading_deadline_after_ms, xm1_loading_initialize, xm1_loading_request, xm1_loading_request_sync, xm1_loading_cancel, xm1_loading_wait_channel and xm1_loading_observe_completion | stock-ABI export | startup construction, stock task60 wrapper callers and Develop loading callers | yes | all callers use the Rust API in one final composition | required | unestablished | `//replacement/saclac:saclac-image` (Export, 8 symbols, 0 definite references); reference-only: No linked caller reaches these Rust-API entries, so the bank link drops them. |
-| task60 queue, task, wait, signal and current-task leaves | trampoline into retained stock | retained RTOS message and semaphore services | partly | the kernel owns typed queue and wait APIs | required | unestablished | `//replacement/saclac:saclac-image` (Import, 7 symbols, 0 definite references); `//replacement/saclac:saclac-image` (Export, 4 symbols, 0 definite references) |
-| NAND, decoder, segment, extent, progress and delegated-command leaves | trampoline into retained stock | retained X-M1 services; the owned image5 decoder and NAND owner are called directly in the same bank | partly | the corresponding device and delegated command units are owned | required | unestablished | `//replacement/saclac:saclac-image` (Import, 18 symbols, 0 definite references); `//replacement/saclac:saclac-image` (Export, 1 symbols, 0 definite references) |
+| xm1_loading_configuration, xm1_loading_startup, xm1_loading_ready, xm1_loading_legacy_request, xm1_loading_legacy_cancel, xm1_loading_configure, xm1_loading_deadline_after_ms, xm1_loading_initialize, xm1_loading_request, xm1_loading_request_sync, xm1_loading_cancel, xm1_loading_wait_channel and xm1_loading_observe_completion | stock-ABI export | startup construction, stock task60 wrapper callers and Develop loading callers | yes | all callers use the Rust API in one final composition | required | unestablished | `//replacement/saclac:saclac-image` (Export, 9 symbols, 0 definite references); reference-only: No linked caller reaches these Rust-API entries, so the bank link drops them. |
+| task60 queue, task, wait, signal and current-task leaves | trampoline into retained stock | retained RTOS message and semaphore services | partly | the kernel owns typed queue and wait APIs | required | unestablished | `//replacement/saclac:saclac-image` (Import, 7 symbols, 0 definite references); `//replacement/saclac:saclac-image` (Export, 8 symbols, 0 definite references) |
+| NAND, decoder, segment, extent, progress and delegated-command leaves | trampoline into retained stock | retained X-M1 services; the owned image5 decoder and NAND owner are called directly in the same bank | partly | the corresponding device and delegated command units are owned | required | unestablished | `//replacement/saclac:saclac-image` (Import, 19 symbols, 0 definite references); `//replacement/saclac:saclac-image` (Export, 1 symbols, 0 definite references) |
 
 ## exif_writer
 
@@ -1027,6 +1030,17 @@ Classification: `linked`. [Declarations](rtos_timer/shims.json).
 | Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Stock-address veneers and owned timer entry bodies in the pooled loaders | veneer or carrier at a stock address | stock callers in both loader domains | no | every stock caller is owned or migrated | required | unestablished | `//replacement/rtos_platform:platform-a` (Export, 11 symbols, 0 definite references); `//replacement/rtos_platform:platform-b` (Export, 11 symbols, 0 definite references) |
+
+## runtime_helpers
+
+Image 4's string, memory, decimal and integer-divide helpers, and both loaders' memory and unsigned-divide helpers.
+
+Classification: `linked`. [Declarations](runtime_helpers/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Naked bodies at the stock helper entries that keep each stock twin's scratch registers and flags | veneer or carrier at a stock address | every stock caller in images 4, 5 and 6 | no | every stock caller is owned, and owned callers use the compiler's own helpers | required | unestablished | `//replacement/runtime_helpers:image4-integer` (Export, 36 symbols, 0 definite references); `//replacement/runtime_helpers:image4-integer` (Import, 1 symbols, 0 definite references) |
+| Naked bodies at both loaders' stock helper entries that keep each stock twin's scratch registers and flags | veneer or carrier at a stock address | every stock caller in both loaders and in the images that call loader A | no | every stock caller is owned, and owned callers use the compiler's own helpers | required | unestablished | `//replacement/runtime_helpers:loader-a` (Export, 8 symbols, 0 definite references); `//replacement/runtime_helpers:loader-a` (Import, 1 symbols, 0 definite references); `//replacement/runtime_helpers:loader-b` (Export, 8 symbols, 0 definite references); `//replacement/runtime_helpers:loader-b` (Import, 1 symbols, 0 definite references) |
 
 ## saclac
 

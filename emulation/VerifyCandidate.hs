@@ -79,6 +79,11 @@ routeReceiptRequirement route = case route of
   UsbToggleEmu -> NoE2EQualification
   FujiModUsbToggleE8 -> NoE2EQualification
   FujiModUsbToggleEmu -> NoE2EQualification
+  FujiModUpdaterRc0Toggle -> NoE2EQualification
+  FujiModUpdaterCcToggle -> NoE2EQualification
+  FujiModFlashCandidateIcon -> RequireE2ECandidateQualification
+  FujiModFlashCandidateQTile -> RequireE2ECandidateQualification
+  FujiModFlashCandidateRefresh -> RequireE2ECandidateQualification
 
 candidateQualification :: FilePath -> IO (Maybe String)
 candidateQualification receipt = do
@@ -133,6 +138,8 @@ data Check
   -- | @e2e-observation-compare@ of the counterpart's receipt and this one,
   -- passing with no difference; the flag requires this route to exit 0.
   | AgainstCounterpart Route Bool
+  -- | Both receipts observed under the spec, passing with no difference and a zero exit.
+  | AgainstCounterpartObservation Route ObservationSpec
   -- | Run only as a counterpart's reference; not judged.
   | Reference
 
@@ -148,8 +155,9 @@ emulatorOrder :: [Route]
 emulatorOrder =
   [ UsbToggleEmu, RamPushVolatile, RamPushClassicChromeIcon, RamPushClassicChrome, UsbToggleE8
   , FlashCandidateIcon, FlashCandidateQTile, FlashCandidateRefresh, UpdaterRc0Toggle, UpdaterCcToggle, RamPushCcIconCardless, RamPushCcCardless
-  , FujiModUsbToggleEmu, FlashBootCheck, FujiModRamPushVolatile, FujiModRamPushCcIconCardless, FujiModRamPushCcCardless
-  , FujiModRamPushCc, FujiModUsbToggleE8, FujiModFlashBootCheck ]
+  , FujiModUsbToggleEmu, FujiModFlashCandidateIcon, FujiModFlashCandidateQTile, FujiModFlashCandidateRefresh
+  , FlashBootCheck, FujiModRamPushVolatile, FujiModRamPushCcIconCardless, FujiModRamPushCcCardless
+  , FujiModRamPushCc, FujiModUsbToggleE8, FujiModUpdaterRc0Toggle, FujiModUpdaterCcToggle, FujiModFlashBootCheck ]
 
 newtype Workspace = Workspace FilePath
 newtype OutputBase = OutputBase FilePath
@@ -188,6 +196,11 @@ volatileScenario = "private-data/analysis/x-m1-1.50/ram-push/VolatileBank/scenar
 classicChromeTrajectories = "emulation/ram-push-cc-e2e-trajectories.json"
 classicChromeIconTrajectories = "emulation/ram-push-cc-icon-e2e-trajectories.json"
 
+iconFlashTrajectories, qTileFlashTrajectories, refreshTrajectories :: FilePath
+iconFlashTrajectories = "emulation/classic-chrome-icon-trajectories.json"
+qTileFlashTrajectories = "emulation/classic-chrome-q-tile-trajectories.json"
+refreshTrajectories = "emulation/ui-trajectories.json"
+
 -- | @NAME.fujimod.json@ beside a retained @NAME.json@.
 fujimodVariant :: FilePath -> FilePath
 fujimodVariant path = dropExtension path ++ ".fujimod.json"
@@ -208,14 +221,14 @@ routeInvocation context route receipt = case route of
   RamPushClassicChrome -> ramPush (["--classic-chrome", "--firmware", prefixDat, "--installed-nand", storedF7One] ++ card)
   RamPushClassicChromeIcon -> ramPush (["--classic-chrome-icon", "--firmware", prefixDat, "--installed-nand", storedF7One] ++ card)
   FlashCandidateIcon -> ramPush (["--flash-candidate", "--firmware", iconFlashDat, "--installed-nand", storedF7One] ++ card
-    ++ ["--trajectories", "emulation/classic-chrome-icon-trajectories.json"])
+    ++ ["--trajectories", iconFlashTrajectories])
   FlashCandidateQTile -> ramPush (["--flash-candidate", "--firmware", iconFlashDat, "--installed-nand", storedF7One] ++ card
-    ++ ["--trajectories", "emulation/classic-chrome-q-tile-trajectories.json"])
+    ++ ["--trajectories", qTileFlashTrajectories])
   FlashCandidateRefresh -> ramPush (["--flash-candidate", "--firmware", refreshFlashDat, "--installed-nand", storedF7One
-    , "--sd-card-image", refreshCard, "--trajectories", "emulation/ui-trajectories.json", "--segments", "dial-refresh"])
+    , "--sd-card-image", refreshCard, "--trajectories", refreshTrajectories, "--segments", "dial-refresh"])
   UsbToggleE8 -> ramPush (["--classic-chrome", "--attach-hold-q", "--firmware", rc0ToggleDat, "--installed-nand", storedF7Zero] ++ card)
-  UpdaterRc0Toggle -> updater "restore-rc0-toggle"
-  UpdaterCcToggle -> updater "restore-cc-toggle"
+  UpdaterRc0Toggle -> updater "//emulation:updater-f7" "--receipt-output" "restore-rc0-toggle"
+  UpdaterCcToggle -> updater "//emulation:updater-f7" "--receipt-output" "restore-cc-toggle"
   NativeVolatile -> native "volatile"
   NativeSd -> native "sd"
   -- Unpinned: against a pinned run the icon e2e's develop passes differed from FujiMod's.
@@ -231,6 +244,15 @@ routeInvocation context route receipt = case route of
   FujiModUsbToggleE8 -> fujimod classicChromeTrajectories
     (["--classic-chrome", "--attach-hold-q", "--firmware", rc0ToggleDat, "--installed-nand", storedF7Zero] ++ card)
   FujiModUsbToggleEmu -> launcher "//emulation:usb-toggle-emu" ["--fujimod", "--fresh-boot", "--runs", "all", "--receipt-output", receipt]
+  FujiModFlashCandidateIcon -> fujimod iconFlashTrajectories
+    (["--flash-candidate", "--firmware", iconFlashDat, "--installed-nand", storedF7One] ++ card)
+  FujiModFlashCandidateQTile -> fujimod qTileFlashTrajectories
+    (["--flash-candidate", "--firmware", iconFlashDat, "--installed-nand", storedF7One] ++ card)
+  FujiModFlashCandidateRefresh -> fujimod refreshTrajectories
+    ["--flash-candidate", "--firmware", refreshFlashDat, "--installed-nand", storedF7One, "--sd-card-image", refreshCard
+    , "--segments", "dial-refresh"]
+  FujiModUpdaterRc0Toggle -> updater "//emulation:fujimod-updater-f7" "--output" "restore-rc0-toggle"
+  FujiModUpdaterCcToggle -> updater "//emulation:fujimod-updater-f7" "--output" "restore-cc-toggle"
   where
     Workspace root = contextWorkspace context
     RunDirectory run = contextRun context
@@ -245,11 +267,11 @@ routeInvocation context route receipt = case route of
     -- FujiMod variant when one exists.
     fujimod trajectories arguments = viewer (["--fujimod"] ++ arguments ++
       ["--trajectories", if fujimodVariant trajectories `elem` contextVariants context then fujimodVariant trajectories else trajectories])
-    updater restore =
+    updater target receiptFlag restore =
       let card' = "private-data/analysis/usb-toggle/emu-updater" </> restore
-       in launcher "//emulation:updater-f7"
+       in launcher target
             [ "--recovery-ram", card' </> "terminal-valid-ram.bin", "--sd-image", card' </> "firmware-ram-recovery-sd.img"
-            , "--installed-nand", storedF7One, "--receipt-output", receipt ]
+            , "--installed-nand", storedF7One, receiptFlag, receipt ]
     native mode = Invocation (tool "emulator-slot")
       [ "--native", "bash", root </> "emulation" </> "build-recipe-bank-cases.sh" ]
       [ ("RB_MODE", mode), ("JOBS", show (contextNativeJobs context))
@@ -347,6 +369,29 @@ updaterSpec = ObservationSpec
   []
 
 
+-- | The FujiMod updater's receipt against the retained one: the exported NAND, expectations, stored and
+-- cached bytes, reboot words and each hit's address, core and r0-r3 are compared.
+updaterCounterpartSpec :: ObservationSpec
+updaterCounterpartSpec = ObservationSpec
+  [filePattern "receipt.json"]
+  ([ exclude "receipt.json" "/exported_nand/path" RunLocation
+   , exclude "receipt.json" "/inputs/*/path" RunLocation
+   , exclude "receipt.json" "/engine" CandidateIdentity
+   , exclude "receipt.json" "/scope" CandidateIdentity
+   , exclude "receipt.json" "/reboot/instructions" Timing
+   , exclude "receipt.json" "/reboot/seconds" Timing
+   , exclude "receipt.json" "/updater/instructions" Timing
+   , exclude "receipt.json" "/updater/seconds" Timing
+   , exclude "receipt.json" "/updater/hits/*/instructions" Timing
+   , exclude "receipt.json" "/updater/hits/*/tick" Timing ]
+   ++ [ exclude "receipt.json" pointer EngineRecord
+      | pointer <-
+          [ "/inputs/firmware", "/inputs/recovery_ram/route", "/reboot/menu", "/updater/nand_at_idle"
+          , "/updater/hits/*/registers/lr", "/updater/hits/*/registers/sp", "/updater/hits/*/lr", "/updater/hits/*/sp"
+          , "/updater/hits/*/cpsr", "/updater/hits/*/site", "/updater/hits/*/windows"
+          , "/reboot/first_start_frame", "/reboot/shooting_frame", "/updater/frames/*/png_sha256" ] ])
+  []
+
 fujimodFlashBootSpec :: ObservationSpec
 fujimodFlashBootSpec = ObservationSpec
   [filePattern "fujimod-flash-boot-receipt.json"]
@@ -384,6 +429,11 @@ routeCheck route = case route of
   FujiModUsbToggleE8 -> AgainstCounterpart UsbToggleE8 True
   -- usb-toggle-emu exits 1 while any scenario blocks; the summary's results are compared.
   FujiModUsbToggleEmu -> AgainstCounterpart UsbToggleEmu False
+  FujiModFlashCandidateIcon -> AgainstCounterpart FlashCandidateIcon True
+  FujiModFlashCandidateQTile -> AgainstCounterpart FlashCandidateQTile True
+  FujiModFlashCandidateRefresh -> AgainstCounterpart FlashCandidateRefresh True
+  FujiModUpdaterRc0Toggle -> AgainstCounterpartObservation UpdaterRc0Toggle updaterCounterpartSpec
+  FujiModUpdaterCcToggle -> AgainstCounterpartObservation UpdaterCcToggle updaterCounterpartSpec
 
 data Options = Options
   { optionRoutes :: Maybe [Route]
@@ -1260,6 +1310,24 @@ judgeKnown judging route receipt execution = do
                 (ExitSuccess, Just problem) -> outcome "fail" (Just problem)
                 (ExitFailure _, _) -> outcome "fail" (Just (intercalate "; " (maybe [] pure exitProblem
                   ++ [case reported of first : _ : _ -> last reported ++ ", first " ++ first; _ -> unwords (lines (out ++ err))])))
+        AgainstCounterpartObservation counterpart spec -> do
+          let reference = judgingReceipt judging counterpart
+              outcome result problem differences =
+                Outcome route receipt execution result problem differences Nothing (Just (counterpart, reference)) ReleasesNotApplicable [] [] Nothing
+          referencePresent <- doesDirectoryExist reference
+          if not referencePresent then pure (outcome "fail" (Just ("counterpart " ++ routeName counterpart ++ " has no receipt")) [])
+          else if not (commandSucceeded (judgingExecution judging counterpart))
+            then pure (outcome "fail" (Just ("counterpart " ++ routeName counterpart ++ ": counterpart command did not succeed")) [])
+          else do
+            expected <- observe spec (ReceiptDirectory reference)
+            observed <- observe spec (ReceiptDirectory receipt)
+            let differences = compareObservations expected observed
+            pure $ case failedRun of
+              Just problem -> outcome "fail" (Just problem) differences
+              Nothing
+                | null observed -> outcome "fail" (Just "no observed files") []
+                | null differences -> outcome "pass" Nothing []
+                | otherwise -> outcome "fail" Nothing differences
         AgainstBaseline spec -> do
           let baselinePath = judgingBaselines judging </> (routeName route ++ ".json")
               outcome result problem differences generation provenance =
@@ -1547,7 +1615,8 @@ main = do
   writeCheckpoint checkpointPath (checkpointOf initialEvidence)
 
   variants <- filterM (doesFileExist . resolve root)
-    (map fujimodVariant [volatileScenario, classicChromeTrajectories, classicChromeIconTrajectories])
+    (map fujimodVariant [volatileScenario, classicChromeTrajectories, classicChromeIconTrajectories
+      , iconFlashTrajectories, qTileFlashTrajectories, refreshTrajectories])
   clockStart <- getMonotonicTime
   evidenceLock <- newMVar initialEvidence
   executions <- if null toExecute then pure Map.empty else do
