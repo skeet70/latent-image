@@ -78,6 +78,14 @@ pub enum Incident {
     RefusedWhileReady,
     /// The card did not answer ready before, between or after transfers.
     NeverReady,
+    /// Stock loops forever here.
+    RootEndangered,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    FromCard,
+    ToCard,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,7 +115,7 @@ pub trait Platform: Registers {
     fn clock(&mut self, clock: CardClock);
     /// Whether a write of these sectors with these bytes would damage the root folder.
     fn endangers_root(&mut self, request: Request) -> bool;
-    fn record(&mut self, incident: Incident);
+    fn record(&mut self, command: Direction, incident: Incident);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -171,9 +179,17 @@ impl Command {
         match self {
             Command::Stop | Command::SendStatus => Ticks(110),
             Command::ReadSectors => Ticks(20_010),
-            // The card may take 500 ms for one block, and the longest write moves 1 MiB.
+            // Of the time without progress. The card may take 500 ms for one block.
             Command::WriteSectors => Ticks(2_000),
         }
+    }
+
+    fn writes(self) -> bool {
+        self == Command::WriteSectors
+    }
+
+    fn direction(self) -> Direction {
+        if self.writes() { Direction::ToCard } else { Direction::FromCard }
     }
 
     fn moves_data(word: u32) -> bool {
@@ -194,6 +210,10 @@ impl CardStatus {
 
     fn ready(&self) -> bool {
         self.0 & 1 << 8 != 0
+    }
+
+    fn in_transfer_state(&self) -> bool {
+        self.0 >> 9 & 15 == 4
     }
 }
 
@@ -247,14 +267,32 @@ fn close_interrupts(host: &mut impl Platform) {
     host.set_half(Half::ErrorSignal, 0);
 }
 
+/// A write that moves on may take as long as stock allows. [`interrupt`] stores the DMA address at every buffer boundary.
+fn await_interrupt(host: &mut impl Platform, command: Command, mut write_at: Option<u32>) -> Result<u16, CommandFailed> {
+    const PERIODS: u32 = 10;
+    for _ in 0..PERIODS {
+        if let Wait::Status(status) = host.wait(command.timeout()) {
+            return Ok(status);
+        }
+        let Some(before) = write_at else { break };
+        let now = host.word(Word::DmaAddress);
+        if now == before {
+            break;
+        }
+        write_at = Some(now);
+    }
+    Err(CommandFailed::Silent)
+}
+
 fn issue(host: &mut impl Platform, command: Command, argument: u32) -> Result<CardStatus, CommandFailed> {
     if !host.usable() {
         return Err(CommandFailed::Unusable);
     }
     host.set_half(Half::ArgumentLow, argument as u16);
     host.set_half(Half::ArgumentHigh, (argument >> 16) as u16);
+    let start = (command.writes()).then(|| host.word(Word::DmaAddress));
     host.set_word(Word::Command, command as u32);
-    let Wait::Status(status) = host.wait(command.timeout()) else { return Err(CommandFailed::Silent) };
+    let status = await_interrupt(host, command, start)?;
     if !host.usable() {
         return Err(CommandFailed::Unusable);
     }
@@ -264,6 +302,11 @@ fn issue(host: &mut impl Platform, command: Command, argument: u32) -> Result<Ca
     }
     let response = u32::from(host.half(Half::ResponseHigh)) << 16 | u32::from(host.half(Half::ResponseLow));
     CardStatus::parse(response)
+}
+
+fn ask_status(host: &mut impl Platform) -> Result<CardStatus, CommandFailed> {
+    let CardAddress(card) = host.card_address();
+    execute(host, Command::SendStatus, u32::from(card) << 16)
 }
 
 fn execute(host: &mut impl Platform, command: Command, argument: u32) -> Result<CardStatus, CommandFailed> {
@@ -294,13 +337,7 @@ fn poll_ready(host: &mut impl Platform, tries: u32, answer: Option<CardStatus>) 
     let mut answer = answer;
     let mut unanswered = 0;
     for attempt in 0..tries {
-        let status = answer.take().map_or_else(
-            || {
-                let CardAddress(card) = host.card_address();
-                execute(host, Command::SendStatus, u32::from(card) << 16)
-            },
-            Ok,
-        );
+        let status = answer.take().map_or_else(|| ask_status(host), Ok);
         match status {
             Ok(status) if status.ready() => return Poll::Ready,
             // `Reported(0)` is a response with error bits, as after an illegal CMD12.
@@ -321,6 +358,27 @@ fn poll_ready(host: &mut impl Platform, tries: u32, answer: Option<CardStatus>) 
 
 fn await_ready(host: &mut impl Platform, tries: u32, answer: Option<CardStatus>) -> Result<(), Incident> {
     if poll_ready(host, tries, answer) == Poll::Ready { Ok(()) } else { Err(Incident::NeverReady) }
+}
+
+/// The end of a write. The write's own response came before its data, so only a later answer tells of an error with them.
+fn await_stored(host: &mut impl Platform) -> Result<(), CommandFailed> {
+    const TRIES: u32 = 1000;
+    let mut unanswered = 0;
+    for _ in 0..TRIES {
+        match ask_status(host) {
+            Ok(status) if status.ready() && status.in_transfer_state() => return Ok(()),
+            Ok(_) => unanswered = 0,
+            Err(failure @ (CommandFailed::Reported(0) | CommandFailed::Unusable)) => return Err(failure),
+            Err(failure) => {
+                unanswered += 1;
+                if unanswered == UNANSWERED {
+                    return Err(failure);
+                }
+            }
+        }
+        host.sleep(Ticks(1));
+    }
+    Err(CommandFailed::Silent)
 }
 
 fn reset(host: &mut impl Platform, line: u16) {
@@ -374,20 +432,32 @@ fn transfer(host: &mut impl Platform, command: Command, argument: u32, count: Se
     host.set_half(Half::HostControl, control & !DMA_SELECT);
     host.set_word(Word::DmaAddress, memory.0);
     host.clean_invalidate_cache();
-    match execute(host, command, argument) {
+    let outcome = execute(host, command, argument).and_then(|status| {
+        if command.writes() {
+            await_stored(host)?;
+        }
+        Ok(status)
+    });
+    match outcome {
         Ok(status) => Some(status),
         Err(failure) => {
-            host.record(Incident::Failed(failure));
+            host.record(command.direction(), Incident::Failed(failure));
             None
         }
     }
 }
 
 fn transfer_with_retries(host: &mut impl Platform, command: Command, argument: u32, count: SectorCount, memory: Address) -> Result<(), Incident> {
-    let (retries, ready_after) = if command == Command::WriteSectors { (1, 1000) } else { (3, 4000) };
+    let writes = command.writes();
+    let retries = if writes { 1 } else { 3 };
     let mut answer = transfer(host, command, argument, count, memory);
     if answer.is_none() {
         settle(host)?;
+        // The controller may still hold the failed write's data.
+        if writes {
+            reset(host, RESET_COMMAND);
+            reset(host, RESET_DATA);
+        }
         let mut settled = Err(Incident::NeverReady);
         for _ in 0..retries {
             host.delay(Ticks(50));
@@ -403,12 +473,12 @@ fn transfer_with_retries(host: &mut impl Platform, command: Command, argument: u
             return Err(Incident::RefusedWhileReady);
         }
     }
-    await_ready(host, ready_after, answer)
+    if writes { Ok(()) } else { await_ready(host, 4000, answer) }
 }
 
 fn move_all(host: &mut impl Platform, command: Command, request: Request) -> Result<(), Incident> {
     const READY_BEFORE: u32 = 3;
-    let writes = command == Command::WriteSectors;
+    let writes = command.writes();
     await_ready(host, READY_BEFORE, None)?;
     let (mut done, mut memory) = (0, request.buffer);
     while done < request.count.0 {
@@ -443,7 +513,7 @@ fn run(host: &mut impl Platform, command: Command, request: Request) -> Result<(
     let outcome = move_all(host, command, request);
     if let Err(incident) = outcome {
         if host.usable() {
-            host.record(incident);
+            host.record(command.direction(), incident);
         }
         stop(host);
     }
@@ -466,6 +536,7 @@ pub fn read(host: &mut impl Platform, request: Request) -> Result<(), TransferEr
 /// After an error the sectors may hold old bytes, new bytes or both.
 pub fn write(host: &mut impl Platform, request: Request) -> Result<(), TransferError> {
     if host.endangers_root(request) {
+        host.record(Direction::ToCard, Incident::RootEndangered);
         return Err(TransferError::Failed);
     }
     within(host, request)?;

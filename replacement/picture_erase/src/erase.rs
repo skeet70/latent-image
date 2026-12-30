@@ -7,8 +7,8 @@ use crate::filesystem_format::{Cluster, FatKind, FormatControl, Layout, Sector, 
 use crate::filesystem_mount::{MountError, Mounted};
 use crate::filesystem_sector::SectorIo;
 use crate::filesystem_tables::{self, edit_tables, entry_in_both, TableEdit, TableError, TablePages};
-use crate::permit::{Card, Holds, Page, Permit, Permitted, ENTRY, ERASED, HINT, SECTOR};
-use crate::picture::{CardIdentity, Conditions, Insertions, Modified, PictureIdentity, PictureName, ShortName, Supply};
+use crate::filesystem_permit::{forget_free_count, Card, Cause, CountFault, Holds, Insertions, Page, Permit, Permitted, ENTRY, ERASED, SECTOR};
+use crate::picture::{CardIdentity, Conditions, Modified, PictureIdentity, PictureName, ShortName, Supply};
 
 /// Nothing was written.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -97,7 +97,7 @@ pub struct Workspace {
 }
 impl Workspace {
     pub const fn new() -> Self {
-        Self { tables: TablePages::new(), old: [0; SECTOR], page: [0; SECTOR], edits: [TableEdit { cluster: Cluster(0), value: 0 }; STRETCH] }
+        Self { tables: TablePages::new(), old: [0; SECTOR], page: [0; SECTOR], edits: [TableEdit { cluster: Cluster(0), from: 0, value: 0 }; STRETCH] }
     }
 }
 
@@ -233,7 +233,13 @@ pub fn erase_picture<C: Card>(
     };
     let insertions = picture.card.insertions;
     if whole {
-        forget_free_count(card, layout, insertions, workspace)?;
+        let Workspace { old, page, .. } = &mut *workspace;
+        forget_free_count(card, layout, insertions, old, page).map_err(|fault| match fault {
+            CountFault::Read => Failure::Refused(Refusal::Read),
+            CountFault::NotWritten => Failure::NotErased,
+            CountFault::CardGone => Failure::CardGone,
+            CountFault::Damaged => Failure::CountDamaged,
+        })?;
     }
     if cfg!(picture_erase_control_chain_first) {
         free_chain(card, layout, picture, insertions, workspace);
@@ -244,7 +250,7 @@ pub fn erase_picture<C: Card>(
     }
     match erase_long_name(card, layout, &place.found, insertions, workspace) {
         Holds::New => {}
-        Holds::Other => return Ok(close(card)),
+        Holds::Other => return Ok(close(card, Cause::Folder)),
         Holds::Old | Holds::NewUnconfirmed | Holds::Gone => return Ok(Space::Kept),
     }
     if !whole {
@@ -253,8 +259,8 @@ pub fn erase_picture<C: Card>(
     Ok(free_chain(card, layout, picture, insertions, workspace))
 }
 
-fn close(card: &mut impl Card) -> Space {
-    card.stop().set();
+fn close(card: &mut impl Card, cause: Cause) -> Space {
+    card.stop().set(cause);
     Space::CardDamaged
 }
 
@@ -304,40 +310,6 @@ fn chain_is_own(
     Ok(())
 }
 
-/// Sets FAT32's free count and next free cluster to "unknown" in both information sectors. A place that does not carry the
-/// marks of such a sector is left alone.
-fn forget_free_count(card: &mut impl Card, layout: &Layout, insertions: Insertions, workspace: &mut Workspace) -> Result<(), Failure> {
-    if layout.kind != FatKind::Fat32 {
-        return Ok(());
-    }
-    let Workspace { old, page, .. } = workspace;
-    card.read(layout.partition, page).map_err(|_| Refusal::Read)?;
-    let (information, copy) = (u16::from_le_bytes([page[48], page[49]]), u16::from_le_bytes([page[50], page[51]]));
-    let reserved = |sector: u16| (sector != 0 && sector != copy && sector < layout.reserved_sectors).then_some(sector);
-    let second = information.checked_add(copy).filter(|_| copy != 0);
-    for sector in [Some(information), second].into_iter().flatten().filter_map(reserved) {
-        let sector = Sector(layout.partition.0 + u32::from(sector));
-        card.read(sector, page).map_err(|_| Refusal::Read)?;
-        let marked = u32_at(page, 0) == 0x4161_5252 && u32_at(page, 484) == 0x6141_7272 && u32_at(page, 508) == 0xaa55_0000;
-        if !marked || page[HINT] == [0xff; 8] {
-            continue;
-        }
-        page[HINT].fill(0xff);
-        let mut permitted = Permitted::new(card, layout, Permit::Hint { sector }, insertions, old);
-        let _ = permitted.write(sector, page);
-        match permitted.holds(page) {
-            Holds::New => {}
-            Holds::Gone => return Err(Failure::CardGone),
-            Holds::NewUnconfirmed | Holds::Old => return Err(Failure::NotErased),
-            Holds::Other => {
-                card.stop().set();
-                return Err(Failure::CountDamaged);
-            }
-        }
-    }
-    Ok(())
-}
-
 #[derive(Eq, PartialEq)]
 enum Name {
     Gone,
@@ -366,7 +338,7 @@ fn erase_name(card: &mut impl Card, layout: &Layout, found: &Found, insertions: 
         Holds::Old => Err(Failure::NotErased),
         Holds::Gone => Err(Failure::CardGone),
         Holds::Other => {
-            card.stop().set();
+            card.stop().set(Cause::Folder);
             Err(Failure::FolderDamaged)
         }
     }
@@ -415,23 +387,19 @@ fn free_chain(card: &mut impl Card, layout: &Layout, picture: &PictureIdentity, 
         let Some(sector) = table_sector(layout, cluster) else { return Space::Kept };
         let mut count = 0;
         while count < STRETCH && left > 0 && (count == 0 || sector.alone() && table_sector(layout, cluster) == Some(sector)) {
-            workspace.edits[count] = TableEdit { cluster, value: 0 };
+            let Ok(next) = entry_in_both(card, layout, cluster, &mut workspace.tables) else { return Space::Kept };
+            workspace.edits[count] = TableEdit { cluster, from: next, value: 0 };
+            cluster = Cluster(next);
             count += 1;
             left -= 1;
-            if left > 0 {
-                match entry_in_both(card, layout, cluster, &mut workspace.tables) {
-                    Ok(next) => cluster = Cluster(next),
-                    Err(_) => return Space::Kept,
-                }
-            }
         }
         let edits = &workspace.edits[..count];
-        let mut permitted = Permitted::new(card, layout, Permit::Free(edits), insertions, &mut workspace.old);
+        let mut permitted = Permitted::new(card, layout, Permit::Table(edits), insertions, &mut workspace.old);
         match edit_tables(&mut permitted, layout, edits, &mut workspace.tables) {
             // Entries that another card holds free already are not written.
             Ok(()) if card.insertions() == insertions => {}
             Ok(()) => return Space::Kept,
-            Err(TableError::Write { holds: filesystem_tables::Holds::Neither, .. }) if card.insertions() == insertions => return close(card),
+            Err(TableError::Write { holds: filesystem_tables::Holds::Neither, .. }) if card.insertions() == insertions => return close(card, Cause::Table),
             Err(_) => return Space::Kept,
         }
     }

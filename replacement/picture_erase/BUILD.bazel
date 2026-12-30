@@ -5,7 +5,7 @@ package(default_visibility = ["//visibility:public"])
 
 _SOURCES = glob(["src/*.rs"], exclude = ["src/lib.rs"]) + [
     "//replacement/vendor_protocol:filesystem_%s.rs" % name
-    for name in ["catalog", "exfat", "file_cpu", "format", "mount", "sector", "survey", "tables", "writer"]
+    for name in ["catalog", "exfat", "file_cpu", "format", "mount", "permit", "sector", "survey", "tables", "writer"]
 ]
 
 xm1_rust_rlib(

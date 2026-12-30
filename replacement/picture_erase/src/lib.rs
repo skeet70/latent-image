@@ -16,6 +16,8 @@ pub mod filesystem_file_cpu;
 pub mod filesystem_format;
 #[path = "../../vendor_protocol/filesystem_mount.rs"]
 pub mod filesystem_mount;
+#[path = "../../vendor_protocol/filesystem_permit.rs"]
+pub mod filesystem_permit;
 #[path = "../../vendor_protocol/filesystem_sector.rs"]
 pub mod filesystem_sector;
 #[path = "../../vendor_protocol/filesystem_survey.rs"]
@@ -28,5 +30,4 @@ pub mod filesystem_writer;
 pub mod chain;
 pub mod erase;
 pub mod list;
-pub mod permit;
 pub mod picture;

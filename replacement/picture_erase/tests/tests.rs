@@ -9,10 +9,12 @@ use xm1_picture_erase::filesystem_file_cpu::allocate_cluster;
 use xm1_picture_erase::filesystem_format::{Cluster, FatKind, FormatControl, Sector, SectorCount};
 use xm1_picture_erase::filesystem_sector::SectorIo;
 use xm1_picture_erase::filesystem_tables::TableEdit;
-use xm1_picture_erase::permit::{Permit, Permitted};
+use xm1_picture_erase::filesystem_permit::{Insertions, Permit, Permitted};
+use xm1_picture_erase::filesystem_catalog::FatTimestamp;
+use xm1_picture_erase::filesystem_writer::{PictureWriter, SaveError};
 use xm1_picture_erase::filesystem_mount::{mount, Mounted};
 use xm1_picture_erase::list::{Doubt, Next, Tally};
-use xm1_picture_erase::picture::{CardIdentity, Conditions, Insertions, PictureIdentity, PictureName, ShortName, Supply};
+use xm1_picture_erase::picture::{CardIdentity, Conditions, PictureIdentity, PictureName, ShortName, Supply};
 
 const KINDS: [FatKind; 3] = [FatKind::Fat12, FatKind::Fat16, FatKind::Fat32];
 const GOOD: Conditions = Conditions { supply: Supply::Sufficient, file_open: false, write_protected: false };
@@ -119,28 +121,35 @@ fn assert_all_whole(disk: &Disk, case: &str) {
     assert!(!named(disk, target) || whole(disk, 0, target), "{case}: a name without its picture");
 }
 
-/// Which tables say that a cluster is free.
-#[derive(Clone, Copy)]
-enum FreeIf {
-    BothSay,
-    FirstSays,
+const PHOTO: [u8; 11] = *b"DSCF0099JPG";
+
+/// Saves a photo of `clusters` clusters as the camera does.
+fn save_photo(disk: &mut Disk, clusters: usize) -> Result<File, SaveError> {
+    let layout = Session::new(disk).mounted.layout;
+    let mut photo = picture(&PHOTO, &vec![0; clusters], 0x5830_0000);
+    let mut writer = Box::new(PictureWriter::new());
+    writer.open(disk, layout, "A:/DCIM/100_FUJI", "DSCF0099.JPG", None)?;
+    for piece in photo.data().chunks(5000) {
+        writer.write(disk, piece)?;
+    }
+    writer.close(disk, FatTimestamp(photo.time))?;
+    let entries = disk.folder_entries();
+    let saved = entries.iter().find(|entry| entry[..11] == PHOTO).unwrap();
+    let mut cluster = u32::from(u16::from_le_bytes([saved[26], saved[27]])) | u32::from(u16::from_le_bytes([saved[20], saved[21]])) << 16;
+    for place in &mut photo.clusters {
+        *place = cluster;
+        cluster = disk.get(0, cluster);
+    }
+    Ok(photo)
 }
-/// Takes a photo of `clusters` clusters as the camera's writer will: free clusters from the start of the volume, both tables.
-/// `None` without room.
-fn take_photo(disk: &mut Disk, clusters: usize, free: FreeIf) -> Option<File> {
-    let is_free = |cluster: &u32| disk.get(0, *cluster) == 0 && (matches!(free, FreeIf::FirstSays) || disk.get(1, *cluster) == 0);
-    let chain: Vec<u32> = (2..disk.clusters + 2).filter(is_free).take(clusters).collect();
-    if chain.len() < clusters {
-        return None;
-    }
-    let photo = picture(b"DSCF0099JPG", &chain, 0x5830_0000);
+
+/// A writer that takes every cluster table 1 calls free.
+fn save_by_table_1(disk: &mut Disk, clusters: usize) {
+    let chain: Vec<u32> = (2..disk.clusters + 2).filter(|cluster| disk.get(0, *cluster) == 0).take(clusters).collect();
     disk.chain(&chain);
-    let bytes = disk.cluster_bytes();
-    for (cluster, data) in chain.iter().zip(photo.data().chunks(bytes)) {
-        disk.cluster_mut(*cluster)[..data.len()].copy_from_slice(data);
+    for cluster in chain {
+        disk.cluster_mut(cluster).fill(0x33);
     }
-    disk.folder_slot(disk.free_folder_slot(), &entry(&photo.name, 0x20, chain[0], photo.size, photo.time));
-    Some(photo)
 }
 
 fn changed(before: &[u8], after: &[u8]) -> Vec<usize> {
@@ -203,7 +212,7 @@ fn a_cut_at_any_write_costs_no_other_picture() {
                     // One photo into the freed space, and one that takes all space there is in the first sectors.
                     for size in [clusters.len(), 400] {
                         let mut disk = disk.clone();
-                        let photo = take_photo(&mut disk, size, FreeIf::BothSay).unwrap();
+                        let photo = save_photo(&mut disk, size).unwrap_or_else(|error| panic!("{case}: {error:?}"));
                         assert_all_whole(&disk, &case);
                         assert!(whole(&disk, 0, &photo), "{case}: the new photo");
                         // Half of a FAT12 entry over a sector's edge leads anywhere, and nobody owns it.
@@ -239,7 +248,9 @@ fn a_torn_write_harms_only_what_shares_its_sector_and_never_both_tables() {
                     };
                     check(&disk);
                     if !folder {
-                        take_photo(&mut disk, 400, FreeIf::BothSay).unwrap();
+                        // The first sector of a table holds the chains of `DCIM` and the folder.
+                        let folder_chain = cut == Cut::Garbage && [0, start.fat_sectors].contains(&(sector.wrapping_sub(start.fat_start)));
+                        assert_eq!(save_photo(&mut disk, 400).err(), folder_chain.then_some(SaveError::NeedsCheck), "{case}");
                         check(&disk);
                     }
                 }
@@ -378,7 +389,7 @@ fn a_writer_that_asks_table_1_alone_would_overwrite_a_picture_after_a_torn_write
     let _ = erase(&mut disk, Some(Fault::Cut { at: table_1, cut: Cut::Garbage }));
     assert_eq!(disk.writes[table_1], start.fat_start);
     disk.restart();
-    take_photo(&mut disk, 400, FreeIf::FirstSays).unwrap();
+    save_by_table_1(&mut disk, 400);
     assert!(others(&disk).iter().any(|file| !whole(&disk, 1, file)));
 }
 
@@ -392,17 +403,17 @@ fn the_folder_sector_decides_what_an_erase_answers() {
         (result, disk)
     };
     let (result, disk) = run(Fault::WriteLost { at: 0 });
-    assert_eq!((result, disk.bytes == start.bytes, disk.stop.stopped()), (Err(Failure::NotErased), true, false));
+    assert_eq!((result, disk.bytes == start.bytes, disk.stop.0.stopped()), (Err(Failure::NotErased), true, false));
     let (result, disk) = run(Fault::WriteError { at: 0, arrives: false });
-    assert_eq!((result, disk.bytes == start.bytes, disk.stop.stopped()), (Err(Failure::NotErased), true, false));
+    assert_eq!((result, disk.bytes == start.bytes, disk.stop.0.stopped()), (Err(Failure::NotErased), true, false));
     // The card may bring the name back: its chain stays.
     for fault in [Fault::WriteError { at: 0, arrives: true }, Fault::FlushError { at: 0 }] {
         let (result, disk) = run(fault);
-        assert_eq!((result, disk.writes.len(), disk.stop.stopped()), (Ok(Space::Kept), 1, false));
+        assert_eq!((result, disk.writes.len(), disk.stop.0.stopped()), (Ok(Space::Kept), 1, false));
     }
     for fault in [Fault::Neighbour { at: 0 }, Fault::Unreadable { at: 0 }] {
         let (result, disk) = run(fault);
-        assert_eq!((result, disk.writes.len(), disk.stop.stopped()), (Err(Failure::FolderDamaged), 1, true));
+        assert_eq!((result, disk.writes.len(), disk.stop.0.stopped()), (Err(Failure::FolderDamaged), 1, true));
         assert!([60, 58, 70].iter().all(|cluster| disk.get(0, *cluster) != 0));
     }
 }
@@ -421,7 +432,7 @@ fn a_table_sector_that_fails_ends_the_erase_and_only_a_damaged_one_closes_the_ca
         ] {
             let mut disk = start.clone();
             assert_eq!(erase(&mut disk, Some(fault)), Ok(space), "{fault:?}");
-            assert_eq!((disk.writes.len(), disk.stop.stopped()), (at + 1, closed), "{fault:?}");
+            assert_eq!((disk.writes.len(), disk.stop.0.stopped()), (at + 1, closed), "{fault:?}");
         }
     }
 }
@@ -440,7 +451,7 @@ fn a_free_count_that_fails_leaves_the_picture_and_only_a_damaged_one_closes_the_
         ] {
             let mut disk = start.clone();
             assert_eq!(erase(&mut disk, Some(fault)), Err(failure), "{fault:?}");
-            assert_eq!((disk.writes.len(), disk.stop.stopped()), (at + 1, closed), "{fault:?}");
+            assert_eq!((disk.writes.len(), disk.stop.0.stopped()), (at + 1, closed), "{fault:?}");
             assert!(disk.files.iter().all(|file| named(&disk, file) && whole(&disk, 0, file)), "{fault:?}");
         }
     }
@@ -480,8 +491,8 @@ fn the_permit_refuses_a_wrong_sector_byte_or_bit() {
             // The upper four bits belong to no entry.
             card.sector_mut(card.fat_start)[60 * 4 + 3] |= 0xa0;
         }
-        let edits = [TableEdit { cluster: Cluster(60), value: 0 }];
-        let free = Permit::Free(&edits);
+        let edits = [TableEdit { cluster: Cluster(60), from: card.get(0, 60), value: 0 }];
+        let free = Permit::Table(&edits);
         let (at, own): (usize, &[u8]) = match kind {
             FatKind::Fat12 => (90, &[0xff, 0x0f]),
             FatKind::Fat16 => (120, &[0xff, 0xff]),
@@ -502,6 +513,50 @@ fn the_permit_refuses_a_wrong_sector_byte_or_bit() {
             assert!(!permitted(&card, free, Sector(outside), |page| page[0] ^= 1), "{kind:?} sector {outside}");
         }
     }
+}
+
+#[test]
+fn a_photo_saved_and_erased_leaves_every_other_file_and_all_the_space() {
+    for kind in KINDS {
+        let mut disk = disk(kind, picture(&TARGET, &[60], 1));
+        let taken = |disk: &Disk| (2..disk.clusters + 2).filter(|cluster| disk.get(0, *cluster) != 0 || disk.get(1, *cluster) != 0).collect::<Vec<_>>();
+        let before = taken(&disk);
+        let photo = save_photo(&mut disk, 300).unwrap();
+        assert!(whole(&disk, 0, &photo) && whole(&disk, 1, &photo), "{kind:?}");
+        let mut session = Session::new(&mut disk);
+        let identity = session.identify(&mut disk, &PHOTO).unwrap();
+        assert_eq!(session.erase(&mut disk, &identity), Ok(Space::Returned), "{kind:?}");
+        assert_eq!(taken(&disk), before, "{kind:?}");
+        assert_all_whole(&disk, "saved and erased");
+        assert!(disk.folder_entries().iter().all(|entry| entry[..11] != PHOTO), "{kind:?}");
+    }
+}
+
+#[test]
+fn a_card_stopped_by_an_erase_takes_no_photo() {
+    let mut disk = disk(FatKind::Fat32, picture(&TARGET, &[60, 61], 1));
+    let first_table_write = 3;
+    assert_eq!(erase(&mut disk, Some(Fault::Neighbour { at: first_table_write })), Ok(Space::CardDamaged));
+    let (bytes, writes) = (disk.bytes.clone(), disk.writes.len());
+    assert_eq!(save_photo(&mut disk, 3).err(), Some(SaveError::Stopped));
+    assert!(disk.bytes == bytes && disk.writes.len() == writes);
+}
+
+#[test]
+fn a_card_stopped_by_a_photo_loses_no_picture_to_an_erase() {
+    let start = disk(FatKind::Fat16, picture(&TARGET, &[60, 61], 1));
+    let mut finished = start.clone();
+    save_photo(&mut finished, 3).unwrap();
+    let tables = start.fat_start..start.fat_start + 2 * start.fat_sectors;
+    let first_table_write = finished.writes.iter().position(|sector| tables.contains(sector)).unwrap();
+    let mut disk = start.clone();
+    disk.fault = Some(Fault::Neighbour { at: first_table_write });
+    assert!(save_photo(&mut disk, 3).is_err());
+    let bytes = disk.bytes.clone();
+    let mut session = Session::new(&mut disk);
+    let identity = session.identify(&mut disk, b"DSCF0004MOV").unwrap();
+    assert_eq!(session.erase(&mut disk, &identity), Err(Failure::Refused(Refusal::CardClosed)));
+    assert!(disk.bytes == bytes);
 }
 
 #[test]
@@ -593,7 +648,7 @@ fn a_card_put_in_during_the_erase_is_never_written() {
             disk.other_card = Some(other.bytes.clone());
             let result = erase(&mut disk, Some(Fault::Swapped { at }));
             assert!(disk.bytes == other.bytes, "{kind:?} write {at}");
-            assert!(!disk.stop.stopped() && disk.writes.len() == at + 1, "{kind:?} write {at}: {result:?}");
+            assert!(!disk.stop.0.stopped() && disk.writes.len() == at + 1, "{kind:?} write {at}: {result:?}");
             assert_ne!(result, Ok(Space::Returned), "{kind:?} write {at}");
         }
     }

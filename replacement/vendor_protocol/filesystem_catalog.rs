@@ -373,10 +373,6 @@ impl<I:SectorIo> Catalog<'_,I> {
         let bitmap=self.allocation_bitmap()?;
         crate::filesystem_file_cpu::allocate_cluster(self.io,&self.layout,bitmap,after).map_err(CatalogError::File)
     }
-    fn zero_cluster(&mut self,cluster:Cluster)->Result<(),CatalogError> {
-        let first=cluster_sector(&self.layout,cluster)?;let zero=[0;2048];
-        for offset in 0..u32::from(self.layout.cluster_sectors) {self.io.write(Sector(first.0+offset),&zero[..usize::from(self.layout.sector_bytes)])?;}Ok(())
-    }
     fn free_run(&mut self,mut cursor:Cursor,count:usize)->Result<Cursor,CatalogError> {
         let mut start=cursor;let mut available=0;
         loop {
@@ -386,7 +382,7 @@ impl<I:SectorIo> Catalog<'_,I> {
                 None=>{
                     let previous=before.cluster.ok_or(CatalogError::DirectoryFull)?;
                     if before.contiguous {return Err(CatalogError::DirectoryFull);}
-                    let cluster=self.allocate(Some(previous))?;self.zero_cluster(cluster)?;
+                    let cluster=self.allocate(Some(previous))?;
                     cursor=Cursor {cluster:Some(cluster),index:0,ended:false,..before};continue;
                 }
             };
@@ -408,21 +404,12 @@ impl<I:SectorIo> Catalog<'_,I> {
     pub fn name_taken(&mut self,folder:&MediaPath,name:&EntryName)->Result<bool,CatalogError> {
         let directory=self.directory(folder,&mut Damaged::Refuse)?;self.taken(directory,name)
     }
-    /// The place of the next plain 8.3 name in a FAT folder. The folder grows if it has none.
-    pub fn free_entry(&mut self,folder:&MediaPath)->Result<EntryLocation,CatalogError> {
+    /// The next free place for a plain 8.3 name in a FAT folder. `None` if the folder has to grow for it.
+    pub fn free_entry(&mut self,folder:&MediaPath)->Result<Option<EntryLocation>,CatalogError> {
         if self.layout.kind==FatKind::ExFat {return Err(CatalogError::InvalidLayout);}
-        let directory=self.directory(folder,&mut Damaged::Refuse)?;let mut position=self.free_run(directory,1)?;
-        Ok(position.raw(self.io,&self.layout)?.ok_or(CatalogError::DirectoryFull)?.1)
-    }
-    /// Puts a finished file's name into a place that is still free.
-    pub fn publish(&mut self,place:EntryLocation,name:&[u8;11],first:Cluster,size:FileSize,written:FatTimestamp)->Result<(),CatalogError> {
-        let mut record=[0u8;32];self.io.read_bytes(place.sector,usize::from(place.offset),&mut record)?;
-        if !matches!(record[0],0|0xe5) {return Err(CatalogError::AlreadyExists);}
-        let size=u32::try_from(size.0).map_err(|_|CatalogError::InvalidLayout)?;
-        record.fill(0);record[..11].copy_from_slice(name);record[11]=32;
-        record[14..18].copy_from_slice(&written.0.to_le_bytes());record[18..20].copy_from_slice(&((written.0>>16) as u16).to_le_bytes());record[22..26].copy_from_slice(&written.0.to_le_bytes());
-        record[20..22].copy_from_slice(&((first.0>>16) as u16).to_le_bytes());record[26..28].copy_from_slice(&(first.0 as u16).to_le_bytes());record[28..32].copy_from_slice(&size.to_le_bytes());
-        write_record(self.io,&self.layout,place,&record)
+        let mut position=self.directory(folder,&mut Damaged::Refuse)?;
+        while let Some((raw,at))=position.raw(self.io,&self.layout)? {if matches!(raw[0],0|0xe5) {return Ok(Some(at));}}
+        Ok(None)
     }
     pub fn create(&mut self,parent:&MediaPath,name:EntryName,kind:CreateKind)->Result<Entry,CatalogError> {
         let path=parent.join(&name)?;
@@ -447,7 +434,7 @@ impl<I:SectorIo> Catalog<'_,I> {
             }
             Err(error)=>return Err(error)
         };
-        let first=if kind==CreateKind::Directory {let cluster=self.allocate(None)?;self.zero_cluster(cluster)?;cluster}else{Cluster(0)};
+        let first=if kind==CreateKind::Directory {self.allocate(None)?}else{Cluster(0)};
         let mut records=[[0u8;32];21];
         if exfat {
             records[0][0]=0x85;records[0][1]=(count-1) as u8;records[0][4]=if kind==CreateKind::Directory {16}else{32};

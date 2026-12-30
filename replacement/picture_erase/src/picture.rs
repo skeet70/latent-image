@@ -1,6 +1,7 @@
 //! Which picture is meant, and what the camera allows.
 
 use crate::filesystem_format::Cluster;
+use crate::filesystem_permit::Insertions;
 use crate::filesystem_survey::{file_number, folder_number};
 
 /// An 8.3 name in capitals, padded with spaces.
@@ -34,8 +35,6 @@ pub struct CardIdentity {
     pub number: [u8; 16],
     pub insertions: Insertions,
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Insertions(pub u32);
 
 /// CRC-32 of a file's first 4 KiB.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

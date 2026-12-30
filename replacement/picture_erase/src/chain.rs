@@ -5,7 +5,7 @@ use crate::filesystem_file_cpu::fat_address;
 use crate::filesystem_format::{Cluster, FatKind, Layout, Sector};
 use crate::filesystem_sector::SectorIo;
 use crate::filesystem_tables::{entry_in_both, TableError, TablePages};
-use crate::permit::{Page, ENTRY, ERASED, SECTOR};
+use crate::filesystem_permit::{Page, ENTRY, ERASED, SECTOR};
 use crate::picture::HeadDigest;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
